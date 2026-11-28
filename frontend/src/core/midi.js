@@ -1,6 +1,71 @@
 // MIDI 解析 / 编码 / 歌曲模型（从 legacy FuFumidi.html 抽取，保持行为一致）
 import { clamp, t } from './midi_deps.js';
 
+/* ---------------- MIDI 文本编码：日文 MIDI 基本都是 Shift-JIS ---------------- */
+//
+// MIDI 规范说 meta 文本是「ASCII」，但真实文件从来不是：日文曲的歌词（0x05）、
+// 轨道名（0x03）、marker（0x06）几乎全是 **Shift-JIS（CP932）**，中文曲则常用 UTF-8。
+// 旧实现一律 `TextDecoder('utf-8')`，Shift-JIS 的日文会整句变成「�」——
+// 这是「MIDI 里的日语支持不全」的直接原因。
+//
+// 判定顺序：BOM → 严格 UTF-8（合法即用）→ 严格 Shift-JIS → 宽松 UTF-8 兜底。
+// 纯 ASCII 在两条路径下结果相同，所以英文曲名不受影响。
+// 返回的 `enc` 会跟着事件走，导出时按原编码写回（见 encodeMidiText）。
+export function decodeMidiText(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!b.length) return { text: '', enc: 'utf8' };
+  if (b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) {
+    return { text: new TextDecoder('utf-8').decode(b.subarray(3)), enc: 'utf8' };
+  }
+  try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(b), enc: 'utf8' }; } catch (e) { /* 不是 UTF-8 */ }
+  try { return { text: new TextDecoder('shift_jis', { fatal: true }).decode(b), enc: 'sjis' }; } catch (e) { /* 也不是 SJIS */ }
+  return { text: new TextDecoder('utf-8').decode(b), enc: 'utf8' };
+}
+
+// Shift-JIS 编码器：浏览器只有解码器，没有编码器。
+// 这里**按需反查**：遍历所有合法单/双字节组合喂给 TextDecoder，建 Unicode→字节 的反表。
+// 不用 core/shift_jis.js 那张 80KB 静态表 —— midi.js 在主包里，首屏不值得为「导出日文 MIDI」付这份体积。
+// 首次调用约 1 万次 decode（几毫秒），之后复用。
+let _sjisRev = null;
+function sjisReverseMap() {
+  if (_sjisRev) return _sjisRev;
+  const m = new Map();
+  let dec = null;
+  try { dec = new TextDecoder('shift_jis', { fatal: true }); } catch (e) { dec = null; }
+  if (dec) {
+    // 单字节：半角片假名区（0xA1-0xDF）。0x80-0xA0 / 0xFD-0xFF 是未定义或 ASCII 区，不收录。
+    for (let b = 0xA1; b <= 0xDF; b++) {
+      try { const s = dec.decode(Uint8Array.of(b)); if (s.length === 1) m.set(s.codePointAt(0), [b]); } catch (e) { /* 未定义字节 */ }
+    }
+    // 双字节：首字节 0x81-0xFC，尾字节 0x40-0xFC（不含 0x7F）
+    for (let hi = 0x81; hi <= 0xFC; hi++) {
+      for (let lo = 0x40; lo <= 0xFC; lo++) {
+        if (lo === 0x7F) continue;
+        try { const s = dec.decode(Uint8Array.of(hi, lo)); if (s.length === 1) m.set(s.codePointAt(0), [hi, lo]); } catch (e) { /* 未定义组合 */ }
+      }
+    }
+  }
+  _sjisRev = m;
+  return m;
+}
+
+/** 按编码把文本编成 MIDI meta 字节。enc='sjis' 时若含编不出的字符（简体汉字/emoji）整条退回 UTF-8，避免写成 '?' 丢字。 */
+export function encodeMidiText(text, enc = 'utf8') {
+  const s = String(text == null ? '' : text);
+  if (enc !== 'sjis') return new TextEncoder().encode(s);
+  const rev = sjisReverseMap();
+  if (!rev.size) return new TextEncoder().encode(s);
+  const out = [];
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if (cp < 0x80) { out.push(cp); continue; }       // ASCII 直通
+    const b = rev.get(cp);
+    if (!b) return new TextEncoder().encode(s);      // 有编不出的字符 → 整条 UTF-8，别写问号
+    out.push(b[0], ...(b.length > 1 ? [b[1]] : []));
+  }
+  return Uint8Array.from(out);
+}
+
 /* ---------------- 解析 ---------------- */
 export function parseMidi(bytes) {
   if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
@@ -9,7 +74,10 @@ export function parseMidi(bytes) {
   const u8 = () => bytes[p++];
   const u16 = () => ((u8() << 8) | u8()) & 0xffff;
   const u32 = () => ((u8() << 24) | (u8() << 16) | (u8() << 8) | u8()) >>> 0;
-  function ascii(len) { const b = new Uint8Array(len); for (let i = 0; i < len; i++) b[i] = u8(); return new TextDecoder('utf-8').decode(b); }
+  // 结构标签（MThd/MTrk）与 meta 文本分开：前者一定是 ASCII，后者要带编码回传
+  function readBytes(len) { const b = new Uint8Array(len); for (let i = 0; i < len; i++) b[i] = u8(); return b; }
+  function ascii(len) { return decodeMidiText(readBytes(len)).text; }
+  function metaStr(len) { return decodeMidiText(readBytes(len)); }
   function vlq() { let v = 0, b, n = 0; do { b = u8(); v = (v << 7) | (b & 0x7f); } while ((b & 0x80) && ++n < 4); return v; }
 
   if (ascii(4) !== 'MThd') throw t('不是有效的 MIDI 文件（缺少 MThd 头）');
@@ -32,7 +100,7 @@ export function parseMidi(bytes) {
   for (let tr = 0; tr < ntrks; tr++) {
     if (ascii(4) !== 'MTrk') throw t('轨道块损坏');
     const len = u32(), end = p + len;
-    let tick = 0, running = 0, ch = 0, program = -1, name = '';
+    let tick = 0, running = 0, ch = 0, program = -1, name = '', nameEnc = 'utf8';
     const notes = [], active = new Map(), events = [], ccs = [];
     const close = n => {
       const a = active.get(n);
@@ -48,14 +116,15 @@ export function parseMidi(bytes) {
         if (mt === 0x51) { const us = (u8() << 16) | (u8() << 8) | u8(); events.push({ tick, type: 'tempo', us }); }
         else if (mt === 0x58) { const num = u8(), den = Math.pow(2, u8()); u8(); u8(); events.push({ tick, type: 'sig', num, den }); }
         else if (mt === 0x59) { let sf = u8(); if (sf >= 128) sf -= 256; const mi = u8(); events.push({ tick, type: 'key', sf, mi }); }  // sf 是带符号字节（-7..7）
-        else if (mt === 0x02) { events.push({ tick, type: 'copyright', text: ascii(ml) }); }
-        else if (mt === 0x03) { const s = ascii(ml); if (!name) name = s; events.push({ tick, type: 'name', text: s }); }
+        else if (mt === 0x02) { const s = metaStr(ml); events.push({ tick, type: 'copyright', text: s.text, enc: s.enc }); }
+        else if (mt === 0x03) { const s = metaStr(ml); if (!name) { name = s.text; nameEnc = s.enc; } events.push({ tick, type: 'name', text: s.text, enc: s.enc }); }
         /* ★ v6.0.0 P0-1：meta 文本要按类型分开保留 —— 0x01 文本 / 0x05 歌词 / 0x06 marker / 0x07 cue。
-           旧实现把 0x06 和 0x01 都记成 'text'，导出时 marker 与普通文本会互相覆盖。 */
-        else if (mt === 0x01) { events.push({ tick, type: 'text', text: ascii(ml) }); }
-        else if (mt === 0x05) { events.push({ tick, type: 'lyric', text: ascii(ml) }); }
-        else if (mt === 0x06) { events.push({ tick, type: 'marker', text: ascii(ml) }); }
-        else if (mt === 0x07) { events.push({ tick, type: 'cue', text: ascii(ml) }); }
+           旧实现把 0x06 和 0x01 都记成 'text'，导出时 marker 与普通文本会互相覆盖。
+           ★ 6.7.6：每条文本都带 `enc`（utf8/sjis），导出按原编码写回。 */
+        else if (mt === 0x01) { const s = metaStr(ml); events.push({ tick, type: 'text', text: s.text, enc: s.enc }); }
+        else if (mt === 0x05) { const s = metaStr(ml); events.push({ tick, type: 'lyric', text: s.text, enc: s.enc }); }
+        else if (mt === 0x06) { const s = metaStr(ml); events.push({ tick, type: 'marker', text: s.text, enc: s.enc }); }
+        else if (mt === 0x07) { const s = metaStr(ml); events.push({ tick, type: 'cue', text: s.text, enc: s.enc }); }
         else { for (let i = 0; i < ml; i++) u8(); }
       } else if (status === 0xf0 || status === 0xf7) {
         const sl = vlq(); for (let i = 0; i < sl; i++) u8();
@@ -74,7 +143,7 @@ export function parseMidi(bytes) {
       }
     }
     for (const [n, a] of active) notes.push({ start: a.start, end: tick, midi: n, vel: a.vel, ch: a.ch });
-    tracks.push({ name, program, ch, notes, events, ccs });
+    tracks.push({ name, nameEnc, program, ch, notes, events, ccs });
   }
   return { format, ntrks, ticksPerBeat, divisionRaw: div, smpte, tracks };
 }
@@ -89,8 +158,10 @@ function vlqBytes(v) {
 function asciiBytes(s) { return Array.from(new TextEncoder().encode(s)); }
 
 /* ---------------- 编码（v6.0.0 P0-1：事件级保真 + 正确的 format 1） ---------------- */
-function metaText(type, text) {
-  const b = asciiBytes(String(text == null ? "" : text));
+// 文本类 meta 事件：编码跟着事件走（解析时判定，见 decodeMidiText）。
+// 没带 enc 的（用户新加的歌词/文本）用调用方给的默认编码。
+function metaText(type, text, enc) {
+  const b = encodeMidiText(String(text == null ? "" : text), enc);
   return [0xff, type, ...vlqBytes(b.length), ...b];
 }
 function metaKey(sf, mi) {
@@ -170,7 +241,11 @@ export function encodeMidi(tracks, opts = {}) {
     const ev = [];
     const ch = (tr.ch != null ? tr.ch : 0) & 0x0f;
     const push = (tick, bytes) => ev.push({ tick: Math.max(0, Math.round(Number(tick) || 0)), bytes, rank: evRank(bytes) });
-    if (tr.name) push(0, metaText(0x03, tr.name));
+    // 本轨的默认文本编码：优先看歌词事件的实测编码（日文曲整轨都是 SJIS），
+    // 其次看轨道名，最后 UTF-8。用户新加的歌词（没有 enc）按它写，不会把整轨变成两种编码混排。
+    const firstLyric = (tr.events || []).find((e) => e && e.type === 'lyric' && e.enc);
+    const trackEnc = (firstLyric && firstLyric.enc) || tr.nameEnc || 'utf8';
+    if (tr.name) push(0, metaText(0x03, tr.name, tr.nameEnc || trackEnc));
     if (ti === 0) for (const m of metaEvs) push(m.tick, m.bytes);
 
     // 轨道事件：歌词/文本/marker/cue/bend/触后/中途 program
@@ -179,10 +254,10 @@ export function encodeMidi(tracks, opts = {}) {
       if (!e || e.type == null) continue;
       const tick = Math.max(0, Math.round(Number(e.tick) || 0));
       const chn = e.ch != null ? (e.ch & 0x0f) : ch;
-      if (e.type === "lyric") push(tick, metaText(0x05, e.text));
-      else if (e.type === "marker") push(tick, metaText(0x06, e.text));
-      else if (e.type === "cue") push(tick, metaText(0x07, e.text));
-      else if (e.type === "text") push(tick, metaText(0x01, e.text));
+      if (e.type === "lyric") push(tick, metaText(0x05, e.text, e.enc || trackEnc));
+      else if (e.type === "marker") push(tick, metaText(0x06, e.text, e.enc || trackEnc));
+      else if (e.type === "cue") push(tick, metaText(0x07, e.text, e.enc || trackEnc));
+      else if (e.type === "text") push(tick, metaText(0x01, e.text, e.enc || trackEnc));
       else if (e.type === "program") { push(tick, [0xc0 | chn, (Number(e.program) || 0) & 0x7f]); progTicks.add(tick); }
       else if (e.type === "bend") {
         const v = clamp(Math.round(Number(e.val) || 0), 0, 0x3fff);
@@ -275,6 +350,8 @@ export function buildSong(mid, meta = {}) {
   const tracks = mid.tracks.map((tk, i) => ({
     index: i,
     name: tk.name || (t('音轨 ') + (i + 1)),
+    // 轨道名/歌词的原始编码（utf8/sjis）：导出 MIDI 时按它写回，日文曲不会变成 UTF-8 乱码
+    nameEnc: tk.nameEnc || 'utf8',
     ch: tk.ch || 0,
     program: tk.program != null && tk.program >= 0 ? tk.program : 0,
     isDrum: tk.ch === 9,
