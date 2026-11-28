@@ -105,3 +105,44 @@ test('UTF-8 曲目导出后仍是 UTF-8（不被强行改成 SJIS）', () => {
   assert.equal(back.tracks[0].nameEnc, 'utf8');
   assert.equal(back.tracks[0].events.find((e) => e.type === 'lyric').text, '你好');
 });
+
+/* ---------------- 中文 MIDI（GBK）：只看 SJIS 会解成一串半角片假名 ---------------- */
+// 实测样本：国内做的「鸟之诗」MIDI 轨名是 GBK 的 C4F1 D6AE CAAB，只按 SJIS 解得到「ﾄｮﾊｫ」。
+
+test('decodeMidiText：GBK 中文不会被 SJIS 抢走（半角片假名是误判信号）', () => {
+  const cases = [
+    [[0xc4, 0xf1, 0xd6, 0xae, 0xca, 0xab], '鸟之诗'],
+    [[0xc8, 0xcb, 0xc9, 0xf9, 0x56, 0x6f, 0x69, 0x63, 0x65], '人声Voice'],
+    [[0xc4, 0xe3, 0xba, 0xc3], '你好'],
+  ];
+  for (const [b, want] of cases) {
+    const r = decodeMidiText(Uint8Array.from(b));
+    assert.equal(r.text, want, want + ' 应被识别为 GBK');
+    assert.equal(r.enc, 'gbk');
+  }
+});
+
+test('decodeMidiText：带假名的 SJIS 不会被 GBK 抢走', () => {
+  const r = decodeMidiText(Uint8Array.from([0x41, 0x49, 0x52, 0x20, 0x81, 0x75, 0x96, 0x7b, 0x82, 0xcc, 0x8e, 0x8d]));
+  assert.equal(r.enc, 'sjis');
+  assert.ok(r.text.includes('の') && r.text.includes('詩'), '实际内容：' + r.text);
+});
+
+test('encodeMidiText：GBK 字节级还原', () => {
+  assert.deepEqual(Array.from(encodeMidiText('鸟之诗', 'gbk')), [0xc4, 0xf1, 0xd6, 0xae, 0xca, 0xab]);
+  assert.deepEqual(Array.from(encodeMidiText('你好', 'gbk')), [0xc4, 0xe3, 0xba, 0xc3]);
+});
+
+test('encodeMidi：GBK 曲目导出后仍是 GBK，新歌词一并继承', () => {
+  const raw = rawMidi([evName([0xc4, 0xf1, 0xd6, 0xae, 0xca, 0xab]), evLyric([0xc4, 0xe3, 0xba, 0xc3]), evNote, evOff, evEot]);
+  const song = buildSong(parseMidi(raw), {});
+  assert.equal(song.tracks[0].name, '鸟之诗');
+  assert.equal(song.tracks[0].nameEnc, 'gbk');
+  song.tracks[0].events.push({ tick: 480, type: 'lyric', text: '再见' });
+  const out = encodeMidi(song.tracks, { division: 480 });
+  const back = parseMidi(out);
+  assert.equal(back.tracks[0].name, '鸟之诗');
+  assert.equal(back.tracks[0].nameEnc, 'gbk');
+  const list = back.tracks[0].events.filter((e) => e.type === 'lyric').map((e) => [e.text, e.enc]);
+  assert.deepEqual(list, [['你好', 'gbk'], ['再见', 'gbk']]);
+});
