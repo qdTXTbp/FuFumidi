@@ -168,7 +168,11 @@ function writeGpuManifest(kind, meta) {
     fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ kind, installedAt: new Date().toISOString(), ...(meta || {}) }, null, 2), 'utf8');
   } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
 }
-function installGpuSite(kind, srcSite, meta) {
+// ★ 异步：解压出来的 site-packages 是 3~5 GB、几万个文件，原来用 fs.cpSync 同步复制，
+//   会把主进程整条卡住 1~3 分钟 —— 窗口白屏、进度条不动，用户只能以为死机
+//   （2026-11-29 反馈「进度停住不推进」就是这个阶段）。改成 await fs.promises.cp，
+//   事件循环不被占住，前端浮层的阶段文案能持续刷新。
+async function installGpuSite(kind, srcSite, meta) {
   if (!fs.existsSync(srcSite)) throw new Error('缺少 site-packages 目录');
   const finalDir = gpuEnhanceDir(kind);
   const tmpDir = finalDir + '.tmp-' + Date.now();
@@ -177,7 +181,7 @@ function installGpuSite(kind, srcSite, meta) {
     fs.mkdirSync(tmpDir, { recursive: true });
     const tmpSite = path.join(tmpDir, 'site-packages');
     fs.mkdirSync(tmpSite, { recursive: true });
-    fs.cpSync(srcSite, tmpSite, { recursive: true, force: true });
+    await fs.promises.cp(srcSite, tmpSite, { recursive: true, force: true });
     fs.writeFileSync(path.join(tmpDir, 'manifest.json'), JSON.stringify({ kind, installedAt: new Date().toISOString(), ...(meta || {}) }, null, 2), 'utf8');
     fs.rmSync(finalDir, { recursive: true, force: true });
     fs.renameSync(tmpDir, finalDir);

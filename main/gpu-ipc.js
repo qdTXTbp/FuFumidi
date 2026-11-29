@@ -261,7 +261,7 @@ function registerGpuIpc({
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) return { ok: false, error: '压缩包内缺少 site-packages 目录' };
       await stopEngineWorker();
-      installGpuSite(k, spSrc, { name: path.basename(first), source: 'local', requiresPython: requiredPython(k) });
+      await installGpuSite(k, spSrc, { name: path.basename(first), source: 'local', requiresPython: requiredPython(k) });
       try { fs.unlinkSync(zipTmp); } catch {}
       try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
       return { ok: true, kind: k, split: localPaths.length > 1 || isSplitPackagePath(first), requiresPython: requiredPython(k), active: !!fitsPython(k, currentPythonMinor()) };
@@ -338,6 +338,17 @@ function registerGpuIpc({
         }
       };
       let cursor = 0;
+      // 阶段提示：下载之后还有「合并分卷 → 解压 → 安装到运行时」三步，几 GB 数据要花 5~15 分钟，
+      // 而这三步都没有百分比可报。此前只发 percent，浮层就停在 99% 一动不动 —— 用户看到的是
+      // 「CUDA 下载卡在 99%，点下载进程里没有任何信息」（2026-11-29 的真实反馈）。
+      // 前端浮层早已预留了 gpuInstall.text 的展示位（App.vue 的 .gpu-bar-tip），这里把话说清楚。
+      const sendStage = (text) => {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('gpu:progress', {
+            received: receivedAll, total: totalAll, percent: 99, text, speed: 0,
+          });
+        }
+      };
       const worker = async () => {
         for (;;) {
           if (_gpuCanceled) return;
@@ -374,19 +385,33 @@ function registerGpuIpc({
         return { ok: false, canceled: true, error: '已取消下载' };
       }
       if (isSplit) {
+        sendStage('下载完成，正在合并分卷…');
         await combineSplitParts(paths, zipTmp);
       } else {
+        sendStage('下载完成，正在整理安装包…');
         fs.copyFileSync(paths[0], zipTmp);
       }
       fs.rmSync(extractDir, { recursive: true, force: true });
       fs.mkdirSync(extractDir, { recursive: true });
+      // 解压是整条链里最慢的一步（CUDA 包 3~4 GB，Expand-Archive 实测 3~8 分钟），
+      // 期间百分比起不来，必须靠文案让用户知道还在动。
+      const zipMB = (() => { try { return (fs.statSync(zipTmp).size / 1048576).toFixed(0); } catch (e) { return ''; } })();
+      sendStage('正在解压增强包' + (zipMB ? '（' + zipMB + ' MB）' : '') + '，这一步没有进度条，通常 3~8 分钟，请勿关闭应用…');
       const psCmd = 'Expand-Archive -Path "' + zipTmp + '" -DestinationPath "' + extractDir + '" -Force';
       const ps = spawn('powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-Command', psCmd], { windowsHide: true });
-      await new Promise((res2, rej2) => { ps.on('close', c => c === 0 ? res2() : rej2(new Error('extract failed'))); ps.on('error', rej2); });
+      // 收集 PowerShell 的报错：解压失败最常见的原因是磁盘空间不足或下载包损坏，
+      // 原来只抛 'extract failed'，用户和日志里都看不出是哪种。
+      let psErr = '';
+      try { ps.stderr.on('data', (d) => { if (psErr.length < 600) psErr += String(d); }); } catch (e) { /* 日志收集失败不影响解压 */ }
+      await new Promise((res2, rej2) => {
+        ps.on('close', (c) => c === 0 ? res2() : rej2(new Error('解压失败（PowerShell 退出码 ' + c + '）' + (psErr.trim() ? '：' + psErr.trim().slice(0, 400) : ''))));
+        ps.on('error', rej2);
+      });
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) throw new Error('压缩包内缺少 site-packages 目录');
       await stopEngineWorker();
-      installGpuSite(kind, spSrc, { name: opts.name || 'fufumidi-gpu-' + kind + '.zip', url: opts.url, source: 'download', split: isSplit, requiresPython: requiredPython(kind) });
+      sendStage('正在安装到运行时（复制 ' + (zipMB || '数') + ' MB 解压结果，请稍候）…');
+      await installGpuSite(kind, spSrc, { name: opts.name || 'fufumidi-gpu-' + kind + '.zip', url: opts.url, source: 'download', split: isSplit, requiresPython: requiredPython(kind) });
       try { fs.unlinkSync(zipTmp); } catch {}
       try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
       try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch {}
