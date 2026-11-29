@@ -340,6 +340,19 @@ function registerGpuIpc({
     // 前置条件（如 ROCm 需 Python 3.12）：先拦下来，别让用户白下 1.9GB
     const block = prereqError(kind);
     if (block) return { ok: false, kind, error: block, requiresPython: requiredPython(kind) };
+    // 空间预检：下载（约 3.5 GB）+ 解压（约 5 GB）+ 装进运行时（再复制一份），峰值要 12 GB 以上。
+    // 不先查的话，用户会白下 3.5 GB、等完解压，最后在复制阶段拿到一个 EPERM ——
+    // 2026-11-29 的反馈正是如此（数据目录在 C 盘、C 盘写满，报 EPERM，用户以为是中文路径的锅）。
+    const needBytes = 12 * 1024 ** 3;
+    let freeBytes = -1;
+    try { const st = fs.statfsSync(Paths.tempDir()); freeBytes = st.bavail * st.bsize; } catch (e) { /* 拿不到剩余空间就不拦 */ }
+    if (freeBytes >= 0 && freeBytes < needBytes) {
+      return {
+        ok: false, kind,
+        error: '磁盘空间不足：安装 GPU 加速包峰值需要约 12 GB，当前数据目录所在磁盘只剩 ' + (freeBytes / 1024 ** 3).toFixed(1) + ' GB。请在「设置 → 存储」把数据目录改到空间充足的磁盘（比如 D 盘），或清理空间后重试。',
+        requiresPython: requiredPython(kind),
+      };
+    }
     const win = BrowserWindow.fromWebContents(evt.sender);
     const dlDir = path.join(Paths.tempDir(), 'fufumidi-gpu-dl');
     const extractDir = path.join(Paths.tempDir(), 'fufumidi-gpu-extract');

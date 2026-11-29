@@ -187,6 +187,14 @@ async function installGpuSite(kind, srcSite, meta) {
     fs.renameSync(tmpDir, finalDir);
   } catch (e) {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    // EPERM/EACCES/ENOSPC 在这种"复制几 GB、几万个文件"的场景里，绝大多数不是权限问题，
+    // 而是数据目录所在磁盘写满了（Windows 对写满有时报 EPERM 而不是 ENOSPC）。
+    // 2026-11-29 的反馈：软件装在 D 盘、数据目录默认在 C 盘，C 盘满了之后报 EPERM，
+    // 用户完全看不出是空间问题。这里翻译成能直接照做的说明。
+    const msg = String((e && e.message) || e);
+    if (/EPERM|EACCES|ENOSPC|EBUSY|EROFS/i.test(msg)) {
+      throw new Error('写入 GPU 增强包失败：' + msg.slice(0, 180) + ' —— 常见原因是数据目录所在磁盘空间不足、被杀毒软件拦截或文件被占用。可在「设置 → 存储」把数据目录改到空间充足的磁盘（比如 D 盘）后重试。');
+    }
     throw e;
   }
 }
