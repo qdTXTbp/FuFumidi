@@ -175,25 +175,31 @@ function writeGpuManifest(kind, meta) {
 async function installGpuSite(kind, srcSite, meta) {
   if (!fs.existsSync(srcSite)) throw new Error('缺少 site-packages 目录');
   const finalDir = gpuEnhanceDir(kind);
-  const tmpDir = finalDir + '.tmp-' + Date.now();
+  // ★ Windows MAX_PATH = 260：torch 包里的 include 路径本身就很深，临时目录再挂一个
+  //   长名字（原来是 tmp-179595286186，多 19 个字符）就会把总长顶破。此时 fs 抛的是
+  //   **EPERM 而不是「路径太长」**，极易被误判成权限或磁盘问题
+  //   （2026-11-29 实测：用户 C 盘还剩 60 GB，仍报 EPERM 指向 ...\tmp-xxx\site-packages）。
+  //   两个对策：临时目录后缀压到最短；所有文件操作加 \\?\ 长路径前缀。
+  const tmpDir = finalDir + '.t' + Date.now().toString(36).slice(-4);
+  const long = (p) => (process.platform === 'win32' ? '\\\\?\\' + path.resolve(p) : p);
   try {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.rmSync(long(tmpDir), { recursive: true, force: true });
+    fs.mkdirSync(long(tmpDir), { recursive: true });
     const tmpSite = path.join(tmpDir, 'site-packages');
-    fs.mkdirSync(tmpSite, { recursive: true });
-    await fs.promises.cp(srcSite, tmpSite, { recursive: true, force: true });
-    fs.writeFileSync(path.join(tmpDir, 'manifest.json'), JSON.stringify({ kind, installedAt: new Date().toISOString(), ...(meta || {}) }, null, 2), 'utf8');
-    fs.rmSync(finalDir, { recursive: true, force: true });
-    fs.renameSync(tmpDir, finalDir);
+    fs.mkdirSync(long(tmpSite), { recursive: true });
+    await fs.promises.cp(long(srcSite), long(tmpSite), { recursive: true, force: true });
+    fs.writeFileSync(long(path.join(tmpDir, 'manifest.json')), JSON.stringify({ kind, installedAt: new Date().toISOString(), ...(meta || {}) }, null, 2), 'utf8');
+    fs.rmSync(long(finalDir), { recursive: true, force: true });
+    fs.renameSync(long(tmpDir), long(finalDir));
   } catch (e) {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-    // EPERM/EACCES/ENOSPC 在这种"复制几 GB、几万个文件"的场景里，绝大多数不是权限问题，
-    // 而是数据目录所在磁盘写满了（Windows 对写满有时报 EPERM 而不是 ENOSPC）。
-    // 2026-11-29 的反馈：软件装在 D 盘、数据目录默认在 C 盘，C 盘满了之后报 EPERM，
-    // 用户完全看不出是空间问题。这里翻译成能直接照做的说明。
+    try { fs.rmSync(long(tmpDir), { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    // EPERM/EACCES 在这种「复制几 GB、几万个文件」的场景里多半不是权限：
+    // 磁盘写满（Windows 有时报 EPERM）、路径超过 260 字符、或被杀软/进程占用。
+    // 2026-11-29 的反馈：软件装在 D 盘、数据目录默认在 C 盘，C 盘还剩 60 GB 仍报 EPERM ——
+    // 实际是路径长度。这里把三种可能一次说清。
     const msg = String((e && e.message) || e);
-    if (/EPERM|EACCES|ENOSPC|EBUSY|EROFS/i.test(msg)) {
-      throw new Error('写入 GPU 增强包失败：' + msg.slice(0, 180) + ' —— 常见原因是数据目录所在磁盘空间不足、被杀毒软件拦截或文件被占用。可在「设置 → 存储」把数据目录改到空间充足的磁盘（比如 D 盘）后重试。');
+    if (/EPERM|EACCES|ENOSPC|EBUSY|EROFS|ENAMETOOLONG|path too long/i.test(msg)) {
+      throw new Error('写入 GPU 增强包失败：' + msg.slice(0, 180) + ' —— 常见原因：数据目录所在磁盘空间不足、路径过长（Windows 260 字符限制）、被杀毒软件拦截或文件被占用。可在「设置 → 存储」把数据目录改到路径更短、空间充足的磁盘（例如 D:\\FFData）后重试。');
     }
     throw e;
   }
