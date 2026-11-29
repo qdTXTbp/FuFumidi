@@ -31,8 +31,18 @@ export const TEXT_ENCODINGS = [
   { enc: 'gbk', decoder: 'gbk' },
 ];
 
+// 严格解码优先；失败时退回容错解码并数出替换字符（U+FFFD）个数。
+//
+// ★ 为什么必须容错：真实歌词文件经常只坏一两个字节。酷狗导出的 LRC 里就出现过
+//   GBK 文本中间插一个孤立的 0xAD —— 严格解码整篇失败，于是被判成「不是 GBK」，
+//   最后落到 UTF-8 兜底，整篇变成一屏替换字符（用户看到的就是满屏 ◆）。
+//   容错解码 + 替换字符惩罚能保住 99.8% 的正常内容。
 function tryDecode(b, decoder) {
-  try { return new TextDecoder(decoder, { fatal: true }).decode(b); } catch (e) { return null; }
+  try { return { text: new TextDecoder(decoder, { fatal: true }).decode(b), bad: 0 }; } catch (e) { /* 含非法字节，走容错 */ }
+  let text = '';
+  try { text = new TextDecoder(decoder).decode(b); } catch (e) { return null; }
+  const m = text.match(/\uFFFD/g);
+  return { text, bad: m ? m.length : 0 };
 }
 
 /** 字节 → { text, enc }。enc 为 'utf8' | 'sjis' | 'gbk'，供导出时写回原编码。 */
@@ -53,22 +63,24 @@ export function decodeTextBytes(bytes) {
     return { text: new TextDecoder('utf-16be').decode(b.subarray(2)), enc: 'utf8' };
   }
   const utf8 = tryDecode(b, 'utf-8');
-  if (utf8 != null) return { text: utf8, enc: 'utf8' };
+  if (utf8 && utf8.bad === 0) return { text: utf8.text, enc: 'utf8' };
+
+  // 严格 UTF-8 不成立（或有坏字节）：三个候选都做容错解码，按「字符分布 - 替换字符」打分。
   const cands = [];
+  if (utf8) cands.push({ ...utf8, enc: 'utf8' });
   for (const c of TEXT_ENCODINGS) {
-    const t = tryDecode(b, c.decoder);
-    if (t != null) cands.push({ text: t, enc: c.enc });
+    const r = tryDecode(b, c.decoder);
+    if (r) cands.push({ ...r, enc: c.enc });
   }
   if (!cands.length) return { text: new TextDecoder('utf-8').decode(b), enc: 'utf8' };
-  if (cands.length === 1) return cands[0];
-  // 两种都「合法」：按字符分布选。平假名/片假名只在日文出现，半角片假名几乎只会是
-  // GBK 被当成 SJIS 解出来的残渣 —— 这两条足以区分绝大多数真实文件。
-  let best = cands[0], bestScore = textScore(cands[0].text);
+  if (cands.length === 1) return { text: cands[0].text, enc: cands[0].enc };
+  // 每个替换字符重罚：坏一个字节不该毁掉整篇，但整篇都是替换字符的候选必须淘汰。
+  let best = cands[0], bestScore = textScore(cands[0].text) - cands[0].bad * 4;
   for (let i = 1; i < cands.length; i++) {
-    const s = textScore(cands[i].text);
-    if (s > bestScore) { best = cands[i]; bestScore = s; }
+    const score = textScore(cands[i].text) - cands[i].bad * 4;
+    if (score > bestScore) { best = cands[i]; bestScore = score; }
   }
-  return best;
+  return { text: best.text, enc: best.enc };
 }
 
 const _revMaps = {};

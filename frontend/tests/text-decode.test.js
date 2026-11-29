@@ -70,3 +70,24 @@ test('UTF-16 的中文 LRC 也解得对', () => {
   const r = decodeTextBytes(Uint8Array.from([0xff, 0xfe, ...utf16(src, true)]));
   assert.equal(r.text, src);
 });
+
+/* ---------------- 只坏一两个字节的真实文件（酷狗 LRC） ---------------- */
+// 实测样本：酷狗导出的 GBK 歌词里，正文中间插了一个孤立的 0xAD。
+// 严格解码整篇失败 → 旧实现判成「不是 GBK」→ 落到 UTF-8 兜底 → 满屏 ◆。
+test('GBK 文本里夹一个非法字节：仍判 gbk，且 99% 内容保住', () => {
+  const src = '[ti:月が綺麗ねと言われたい！]\n[00:12.97]センチメンタル 嫌になる\n[00:15.45]悲しみの君の言葉遊び';
+  const raw = Array.from(encodeTextBytes(src, 'gbk'));
+  raw.splice(20, 0, 0xad);                       // 插一个孤立高字节
+  const r = decodeTextBytes(Uint8Array.from(raw));
+  assert.equal(r.enc, 'gbk', '不能因为一个坏字节就整篇放弃 GBK');
+  const bad = (r.text.match(/\uFFFD/g) || []).length;
+  assert.ok(bad <= 2, '替换字符应只有 1~2 个，实际 ' + bad);
+  assert.ok(r.text.includes('センチメンタル'), '正文必须保住：' + r.text.slice(0, 40));
+  assert.ok(r.text.includes('月が綺麗ね'), '标题必须保住');
+});
+
+test('整篇都是垃圾字节时不会崩，仍返回字符串', () => {
+  const junk = Uint8Array.from(Array.from({ length: 64 }, (_, i) => (i % 2 ? 0x81 : 0xfe)));
+  const r = decodeTextBytes(junk);
+  assert.equal(typeof r.text, 'string');
+});
