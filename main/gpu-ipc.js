@@ -59,6 +59,62 @@ function registerGpuIpc({
   let _gpuDownloadCtl = null;
   let _gpuCanceled = false;
 
+  /**
+   * 展开增强包 ZIP，带停滞看门狗。
+   *
+   * Expand-Archive 既不报进度、也不会超时，卡住就是无限等 —— 有用户实测挂了两小时，
+   * 界面停在 99%、既不报错也不退出（2026-11-29 反馈）。解压几万个 .pyd/.dll 时
+   * 杀毒软件的实时扫描能把 5 分钟拖成几小时，所以这里每 8 秒采样解压目录：
+   * 体积/文件数有增长就回调 onTick，连续 10 分钟零增长即判定停滞、杀掉进程并给出可操作的原因。
+   */
+  async function extractGpuZip(zipPath, destDir, onTick, extraHint) {
+    const cmd = 'Expand-Archive -Path "' + zipPath + '" -DestinationPath "' + destDir + '" -Force';
+    const ps = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true });
+    let stderr = '';
+    try { ps.stderr.on('data', (d) => { if (stderr.length < 600) stderr += String(d); }); } catch (e) { /* 收集失败不影响解压 */ }
+    const stats = () => {
+      let files = 0, bytes = 0;
+      const walk = (p) => {
+        let ents;
+        try { ents = fs.readdirSync(p, { withFileTypes: true }); } catch (e) { return; }
+        for (const e of ents) {
+          const q = path.join(p, e.name);
+          if (e.isDirectory()) walk(q);
+          else { files++; try { bytes += fs.statSync(q).size; } catch (e2) { /* 正在写入，跳过 */ } }
+        }
+      };
+      walk(destDir);
+      return { files, bytes };
+    };
+    let last = stats(), stall = 0, killed = false;
+    const timer = setInterval(() => {
+      const s = stats();
+      if (s.bytes > last.bytes || s.files > last.files) {
+        last = s;
+        stall = 0;
+        if (onTick) { try { onTick(s); } catch (e) { /* 回调失败不影响解压 */ } }
+      } else if (++stall >= 75) {          // 75 × 8s = 10 分钟
+        killed = true;
+        clearInterval(timer);
+        try { ps.kill(); } catch (e) { /* 可能已自行退出 */ }
+      }
+    }, 8000);
+    try {
+      await new Promise((res, rej) => {
+        ps.on('close', (c) => {
+          clearInterval(timer);
+          if (killed) {
+            return rej(new Error('解压停滞超过 10 分钟，已中止。常见原因：杀毒软件逐个扫描解压出来的文件（可临时关闭实时保护后重试）、磁盘空间不足、或安装包损坏' + (extraHint ? '。' + extraHint : '')));
+          }
+          return c === 0 ? res() : rej(new Error('解压失败（退出码 ' + c + '）' + (stderr.trim() ? '：' + stderr.trim().slice(0, 400) : '')));
+        });
+        ps.on('error', (e) => { clearInterval(timer); rej(e); });
+      });
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
   function _killProcTree(pid) {
     try {
       if (!pid) return;
@@ -255,9 +311,7 @@ function registerGpuIpc({
       const extractDir = path.join(Paths.tempDir(), 'fufumidi-gpu-import');
       fs.rmSync(extractDir, { recursive: true, force: true });
       fs.mkdirSync(extractDir, { recursive: true });
-      const psCmd = 'Expand-Archive -Path "' + zipTmp + '" -DestinationPath "' + extractDir + '" -Force';
-      const ps = spawn('powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-Command', psCmd], { windowsHide: true });
-      await new Promise((res, rej) => { ps.on('close', c => c === 0 ? res() : rej(new Error('解压失败'))); ps.on('error', rej); });
+      await extractGpuZip(zipTmp, extractDir, null);
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) return { ok: false, error: '压缩包内缺少 site-packages 目录' };
       await stopEngineWorker();
@@ -397,16 +451,9 @@ function registerGpuIpc({
       // 期间百分比起不来，必须靠文案让用户知道还在动。
       const zipMB = (() => { try { return (fs.statSync(zipTmp).size / 1048576).toFixed(0); } catch (e) { return ''; } })();
       sendStage('正在解压增强包' + (zipMB ? '（' + zipMB + ' MB）' : '') + '，这一步没有进度条，通常 3~8 分钟，请勿关闭应用…');
-      const psCmd = 'Expand-Archive -Path "' + zipTmp + '" -DestinationPath "' + extractDir + '" -Force';
-      const ps = spawn('powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-Command', psCmd], { windowsHide: true });
-      // 收集 PowerShell 的报错：解压失败最常见的原因是磁盘空间不足或下载包损坏，
-      // 原来只抛 'extract failed'，用户和日志里都看不出是哪种。
-      let psErr = '';
-      try { ps.stderr.on('data', (d) => { if (psErr.length < 600) psErr += String(d); }); } catch (e) { /* 日志收集失败不影响解压 */ }
-      await new Promise((res2, rej2) => {
-        ps.on('close', (c) => c === 0 ? res2() : rej2(new Error('解压失败（PowerShell 退出码 ' + c + '）' + (psErr.trim() ? '：' + psErr.trim().slice(0, 400) : ''))));
-        ps.on('error', rej2);
-      });
+      await extractGpuZip(zipTmp, extractDir, (st) => {
+        sendStage('正在解压… 已解压 ' + (st.bytes / 1048576).toFixed(0) + ' MB / ' + st.files + ' 个文件');
+      }, '也可以改用下方「下载并安装 CUDA」预制包');
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) throw new Error('压缩包内缺少 site-packages 目录');
       await stopEngineWorker();
@@ -666,14 +713,31 @@ function registerGpuIpc({
           const c = spawn(py, args, { env: engineEnv() });
           _gpuInstallProc = c;   // 供 gpu:cancelInstall 杀掉进程树
           let out = '', err = '';
+          let lastLine = '', lastTick = 0, warnedForeign = false;
           const push = (s) => {
             out += s;
-            const lines = s.split(/\r?\n/);
-            for (const l of lines) {
-              const t = l.trim();
-              if (!t) continue;
-              if (/^(Collecting|Downloading|Installing|Successfully|Requirement already|Using cached|Looking in)/.test(t)) {
-                send({ percent: -1, text: t.slice(0, 120), installing: true });
+            // pip 的下载进度是同一行用 \r 反复刷新：\r 和 \n 都要当分隔符，
+            // 否则进度行永远被后一条覆盖，日志面板只剩开头那句 "Downloading ... (2862.6 MB)"，
+            // 用户看到的就是「日志没有内容、进度不动」（2026-11-29 的反馈截图正是如此）。
+            for (const raw of s.split(/[\r\n]+/)) {
+              const t = raw.trim();
+              if (!t || t === lastLine) continue;
+              const isStep = /^(Collecting|Downloading|Installing|Successfully|Requirement already|Using cached|Looking in)/.test(t);
+              const isPct = /^\d{1,3}%[\s|]/.test(t) || /^\|\s*\d{1,3}%/.test(t);
+              if (!isStep && !isPct) continue;
+              const now = Date.now();
+              if (isPct && now - lastTick < 400) continue;   // 进度行节流，别把 IPC 刷爆
+              lastTick = now;
+              lastLine = t;
+              send({ percent: -1, text: t.slice(0, 110), installing: true });
+              // 从 pytorch 官方源 / 国外 PyPI 拉几百 MB 的轮子：国内基本几十 KB/s，等于几小时。
+              // 静默回退到这里是这次反馈的根因之一 —— 必须立刻说清并给出替代路径。
+              if (!warnedForeign && /Downloading https?:\/\/(download-r2\.pytorch\.org|download\.pytorch\.org|pypi\.org|files\.pythonhosted\.org)/i.test(t)) {
+                warnedForeign = true;
+                send({
+                  percent: -1, installing: true,
+                  text: '注意：正在从国外源下载大文件，国内通常只有几十 KB/s。可以点「取消安装」，改用下方「下载并安装 CUDA」预制包（国内镜像，快得多）',
+                });
               }
             }
           };
