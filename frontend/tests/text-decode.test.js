@@ -38,3 +38,35 @@ test('LRC：UTF-8（含 BOM）与无 BOM 都走 UTF-8', () => {
 test('空文件不报错', () => {
   assert.deepEqual(decodeTextBytes(new Uint8Array(0)), { text: '', enc: 'utf8' });
 });
+
+/* ---------------- UTF-16：记事本「Unicode」保存的 LRC ---------------- */
+function utf16(s, little) {
+  const out = [];
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if (little) out.push(cp & 0xff, (cp >> 8) & 0xff);
+    else out.push((cp >> 8) & 0xff, cp & 0xff);
+  }
+  return out;
+}
+
+test('UTF-16LE（BOM FF FE）的日文 LRC 解得对', () => {
+  const src = '[00:08.60]月が綺麗ね';
+  const raw = Uint8Array.from([0xff, 0xfe, ...utf16(src, true)]);
+  const r = decodeTextBytes(raw);
+  assert.equal(r.text, src);
+  assert.equal(r.enc, 'utf8');
+});
+
+test('UTF-16BE（BOM FE FF）的日文 LRC 解得对', () => {
+  const src = '[00:08.60]月が綺麗ね';
+  const raw = Uint8Array.from([0xfe, 0xff, ...utf16(src, false)]);
+  const r = decodeTextBytes(raw);
+  assert.equal(r.text, src);
+});
+
+test('UTF-16 的中文 LRC 也解得对', () => {
+  const src = '[00:12.34]我们走过的路';
+  const r = decodeTextBytes(Uint8Array.from([0xff, 0xfe, ...utf16(src, true)]));
+  assert.equal(r.text, src);
+});

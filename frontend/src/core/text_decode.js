@@ -39,8 +39,18 @@ function tryDecode(b, decoder) {
 export function decodeTextBytes(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (!b.length) return { text: '', enc: 'utf8' };
+  // UTF-8 BOM
   if (b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) {
     return { text: new TextDecoder('utf-8').decode(b.subarray(3)), enc: 'utf8' };
+  }
+  // UTF-16 BOM：Windows 记事本「Unicode / Unicode big endian」保存的 .lrc/.txt 就是这种。
+  // 不认 BOM 的话 UTF-8 严格解码会因 0xFF/0xFE 失败，落到 SJIS/GBK 再失败，
+  // 最后整篇变成替换字符 —— 用户看到的就是一屏 ◆。
+  if (b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) {
+    return { text: new TextDecoder('utf-16le').decode(b.subarray(2)), enc: 'utf8' };
+  }
+  if (b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) {
+    return { text: new TextDecoder('utf-16be').decode(b.subarray(2)), enc: 'utf8' };
   }
   const utf8 = tryDecode(b, 'utf-8');
   if (utf8 != null) return { text: utf8, enc: 'utf8' };
