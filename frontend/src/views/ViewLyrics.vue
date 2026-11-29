@@ -12,6 +12,7 @@ const togglePlay = () => app.togglePlay();
 const toast = (m, t) => app.toast(m, t);
 import { t } from '../core/i18n.js';
 import { esc } from '../core/util.js';
+import { decodeTextBytes, withBom } from '../core/text_decode.js';
 
 /* ---------------- 歌词数据 ---------------- */
 function collectLyrics(song) {
@@ -145,14 +146,9 @@ function importText() {
       const s = song.value;
       if (!s) return;
       const u8 = new Uint8Array(r.result);
-      // 优先按 UTF-8 严格解码；失败（日文 LRC 常为 Shift-JIS 编码）则回退 Shift-JIS，
-      // 避免 readAsText 按 UTF-8 强解导致日文显示乱码
-      let text;
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(u8); }
-      catch (e) {
-        try { text = new TextDecoder('shift_jis').decode(u8); }
-        catch (e2) { text = new TextDecoder('utf-8').decode(u8); }
-      }
+      // 编码自动判定（UTF-8 / Shift-JIS / GBK）：日文 LRC 多是 Shift-JIS、国内多是 GBK，
+      // 写死 UTF-8 会整篇乱码；只试 SJIS 又会把 GBK 解成半角片假名（规则见 core/text_decode.js）
+      const text = decodeTextBytes(u8).text;
       const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
       let added = 0;
       // 兼容 [mm:ss.xx] 标签
@@ -188,9 +184,7 @@ async function tryAutoLoadSidecar() {
     const r = await bridge.readSidecarLyrics(fp);
     if (!r || !r.ok || !r.b64) return;
     const u8 = Uint8Array.from(atob(r.b64), c => c.charCodeAt(0));
-    let text;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(u8); }
-    catch (e) { try { text = new TextDecoder('shift_jis').decode(u8); } catch (e2) { text = new TextDecoder('utf-8').decode(u8); } }
+    const text = decodeTextBytes(u8).text;
     let added = 0;
     for (const line of text.split(/\r?\n/).map(x => x.trim()).filter(Boolean)) {
       const mm = line.match(/\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)/);
@@ -212,7 +206,8 @@ function exportLrc() {
     const m = Math.floor(totalMs / 60000), ss = Math.floor((totalMs % 60000) / 1000), ms = totalMs % 1000;
     return '[' + String(m).padStart(2, '0') + ':' + String(ss).padStart(2, '0') + '.' + String(ms).padStart(3, '0').slice(0, 2) + ']' + l.text;
   });
-  const blob = new Blob(['[ti:' + s.name + ']\n' + lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  // 带 BOM 的 UTF-8：记事本、车载机、老播放器不看 charset 声明，BOM 是唯一能让它们认 UTF-8 的标记
+  const blob = new Blob([withBom('[ti:' + s.name + ']\n' + lines.join('\n'))], { type: 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
   a.download = s.name + '.lrc';
   a.href = URL.createObjectURL(blob);
@@ -233,7 +228,7 @@ function exportSrt() {
     };
     return (i + 1) + '\n' + fmt(t0) + ' --> ' + fmt(t1) + '\n' + l.text + '\n';
   });
-  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const blob = new Blob([withBom(lines.join('\n'))], { type: 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
   a.download = s.name + '.srt'; a.href = URL.createObjectURL(blob); a.click();
   URL.revokeObjectURL(a.href);
@@ -243,7 +238,7 @@ function exportTxt() {
   const s = song.value;
   if (!s || !lyrics.value.length) { toast(t('暂无歌词'), 'warn'); return; }
   const lines = lyrics.value.map(l => l.text);
-  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const blob = new Blob([withBom(lines.join('\n'))], { type: 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
   a.download = s.name + '.txt'; a.href = URL.createObjectURL(blob); a.click();
   URL.revokeObjectURL(a.href);
@@ -256,7 +251,9 @@ function splitWords() {
   for (const lyr of lyrics.value) {
     const ev = lyr.ev;
     if (!ev) continue;
-    const parts = String(lyr.text).split('');
+    // Array.from 按「字符」切，不是按 UTF-16 码元：日文假名/汉字本来一字一码元，
+    // 但 emoji、罕见汉字（代理对）用 split('') 会被拆成两个残片，导出 MIDI 就成乱码
+    const parts = Array.from(String(lyr.text));
     if (parts.length <= 1) continue;
     const tickSize = Math.max(1, Math.round((s.tpb || 480) / 8));
     parts.forEach((ch, i) => {
