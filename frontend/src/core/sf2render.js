@@ -122,7 +122,7 @@ export async function renderSongWithSf2(song, opts = {}) {
       if (e0 <= t0) continue;
       evs.push({
         t: Math.max(0, t0), on: 1, key: n.midi, vel: n.vel, ch,
-        isDrum: ch === 9,
+        isDrum: ch === 9 || (s && s.bank === 127),   // ch9 或 XG/GS 的 Bank MSB=127 鼓通道
         prog: s && s.program != null ? s.program : (tr.program || 0),
         bank: s ? (s.bank || 0) : 0,
       });

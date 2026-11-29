@@ -132,7 +132,10 @@ export class Player {
             trk: tr.index, ch,
             prog: st0 && st0.program != null ? st0.program : tr.program,
             bank: st0 ? st0.bank : 0,
-            isDrum: ch === 9,
+            // 鼓通道：除了标准的 ch9，还要认 XG / GS 的「用 Bank Select MSB=127 把任意通道设成鼓」。
+            // 日系 MIDI（SC-88Pro / XG 制作）常这么写，只按 ch9 判断会让那些音符走旋律音色，
+            // 听感就是「手机端有牛铃、电脑端没有」。
+            isDrum: ch === 9 || (st0 && st0.bank === 127),
           });
         }
       }
@@ -158,7 +161,8 @@ export class Player {
         prog: artProg != null ? artProg
           : (s && s.program != null ? s.program : tr.program),
         bank: s ? s.bank : 0,
-        isDrum: ch === 9,
+        // 同上：ch9 或 Bank MSB=127（XG/GS 把任意通道设成鼓）
+        isDrum: ch === 9 || (s && s.bank === 127),
       });
     }
 
