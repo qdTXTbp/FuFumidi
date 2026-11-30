@@ -147,7 +147,7 @@ if (!gotLock) {
 } else {
   if (!E2E_MODE) app.on('second-instance', (_e, argv) => {
     const win = BrowserWindow.getAllWindows()[0];
-    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+    if (win) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); }
     openFileFromArgv(argv, (p) => openPath({ BrowserWindow, fs }, p));
   });
 
@@ -365,7 +365,12 @@ if (!gotLock) {
 ipcMain.handle('open-file:take', () => takePendingOpen());
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname });
+      const wins = BrowserWindow.getAllWindows();
+      if (!wins.length) { createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname }); return; }
+      const win = wins[0];
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      win.focus();
     });
   });
 }

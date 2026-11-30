@@ -152,20 +152,6 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
 
 <template>
   <div class="pc">
-    <section class="pc-hero">
-      <div class="pc-hero-emblem"><Icon name="extension" :size="24" /></div>
-      <div class="pc-hero-copy">
-        <div class="pc-kicker">{{ t('资源中心 · 扩展能力') }}</div>
-        <h2>{{ t('插件中心') }}</h2>
-        <p>{{ t('从官方插件平台浏览并安装扩展；安装完成并重扫后立即启用。') }}</p>
-      </div>
-      <div class="pc-hero-stats">
-        <div class="pc-stat"><b>{{ localPlugins.length }}</b><span>{{ t('已安装') }}</span></div>
-        <div class="pc-stat"><b>{{ loading ? '…' : plugins.length }}</b><span>{{ t('平台上架') }}</span></div>
-        <div class="pc-stat pc-stat-ch"><b>{{ channel === 'beta' ? 'BETA' : 'STABLE' }}</b><span>{{ t('当前通道') }}</span></div>
-      </div>
-    </section>
-
     <div class="pc-toolbar">
       <div class="pc-tabs">
         <button class="pc-tab" :class="{ on: tab === 'store' }" @click="tab = 'store'">

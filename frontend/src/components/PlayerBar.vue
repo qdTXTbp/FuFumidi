@@ -45,6 +45,7 @@ const dragging = ref(false);
 const dragRatio = ref(0);
 const displayProgress = computed(() => (dragging.value ? dragRatio.value : state.progress));
 const compact = ref(false);
+const moreOpen = ref(false);
 
 const pbStyle = computed(() => ({ '--fill': (displayProgress.value * 100) + '%' }));
 const volStyle = computed(() => ({ '--fill': (state.volume * 100) + '%' }));
@@ -295,31 +296,48 @@ function toggleCrossfade() {
     </div>
 
     <div class="pb-right">
-      <button class="tp-btn" data-guide="pb-midiout" :class="{ 'toggle-on': midiOn }" :title="t('MIDI 硬件输出')" :aria-label="t('MIDI 硬件输出')" @click="toggleMidiOut"><Icon name="music" :size="16" /></button>
-      <button class="tp-btn" data-guide="pb-skip-silence" :class="{ 'toggle-on': playbackPrefs.skipSilence }"
-              :title="t('跳过空白片段（没有音符的段落自动跳过）')" :aria-label="t('跳过空白片段')"
-              @click="toggleSkipSilence" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="skipGap" :size="16" /></button>
-<button class="tp-btn" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="t('节拍器')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
-      <button class="tp-btn" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="cclane" :size="16" /></button>
-      <button class="tp-btn" data-guide="pb-fx" :class="{ 'toggle-on': fxOpen || fx.enabled }" :title="t('音效调节')" :aria-label="t('音效调节')" @click="toggleFxOpen"><Icon name="cresc" :size="16" /></button>
-      <button class="tp-btn" :class="{ 'toggle-on': compact }" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="menu" :size="16" /></button>
+      <div class="pb-group pb-tools">
+        <button class="tp-btn pb-tool-secondary" data-guide="pb-midiout" :class="{ 'toggle-on': midiOn }" :title="t('MIDI 硬件输出')" :aria-label="t('MIDI 硬件输出')" @click="toggleMidiOut"><Icon name="music" :size="16" /></button>
+        <button class="tp-btn pb-tool-secondary" data-guide="pb-skip-silence" :class="{ 'toggle-on': playbackPrefs.skipSilence }" :title="t('跳过空白片段（没有音符的段落自动跳过）')" :aria-label="t('跳过空白片段')" @click="toggleSkipSilence" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="skipGap" :size="16" /></button>
+        <button class="tp-btn pb-tool-secondary" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="t('节拍器')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
+        <button class="tp-btn pb-tool-secondary" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="cclane" :size="16" /></button>
+        <button class="tp-btn pb-tool-secondary" data-guide="pb-fx" :class="{ 'toggle-on': fxOpen || fx.enabled }" :title="t('音效调节')" :aria-label="t('音效调节')" @click="toggleFxOpen"><Icon name="cresc" :size="16" /></button>
+        <button class="tp-btn" :class="{ 'toggle-on': compact }" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="menu" :size="16" /></button>
+        <button class="tp-btn pb-more" :class="{ 'toggle-on': moreOpen }" :title="t('更多播放工具')" :aria-label="t('更多播放工具')" @click="moreOpen = !moreOpen"><Icon name="list" :size="16" /></button>
+      </div>
 
-      <div class="row" style="gap:var(--sp-1)">
+      <div class="pb-group pb-tempo">
         <button class="chip-btn" @click="stepTempo(-0.05)" :title="t('减速')" :aria-label="t('减速')">−</button>
         <input id="pb-tempo" name="pb-tempo" class="num-input" :aria-label="t('速度倍率')" type="number" min="0.25" max="4" step="0.05" v-model.number="state.tempo" style="width:52px;text-align:center" :title="t('速度倍率')">
         <button class="chip-btn" @click="stepTempo(0.05)" :title="t('加速')" :aria-label="t('加速')">＋</button>
       </div>
 
-      <div class="bpm-wrap">
-        <input id="pb-bpm" name="pb-bpm" class="num-input" :aria-label="t('BPM（修改后应用到歌曲）')" type="number" min="20" max="400" step="1" v-model.number="bpmVal" style="width:64px;text-align:center" :title="t('BPM（修改后应用到歌曲）')">
-        <span class="bpm-lbl">BPM</span>
+      <div class="pb-group pb-bpm">
+        <div class="bpm-wrap">
+          <input id="pb-bpm" name="pb-bpm" class="num-input" :aria-label="t('BPM（修改后应用到歌曲）')" type="number" min="20" max="400" step="1" v-model.number="bpmVal" style="width:64px;text-align:center" :title="t('BPM（修改后应用到歌曲）')">
+          <span class="bpm-lbl">BPM</span>
+        </div>
       </div>
 
-      <div class="vol-wrap">
-        <span class="vol-ic"><Icon name="volume" :size="16" /></span>
-        <NumSlider :model-value="state.volume" @update:model-value="v => { setVolume(parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="volStyle" input-id="pb-volume" input-name="pb-volume" :aria-label="t('音量')" :input-width="46" no-input />
+      <div class="pb-group pb-vol">
+        <div class="vol-wrap">
+          <span class="vol-ic"><Icon name="volume" :size="16" /></span>
+          <NumSlider :model-value="state.volume" @update:model-value="v => { setVolume(parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="volStyle" input-id="pb-volume" input-name="pb-volume" :aria-label="t('音量')" :input-width="46" no-input />
+        </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <Transition name="mnu">
+        <div v-if="moreOpen" class="pb-more-pop" role="menu" aria-label="更多播放工具">
+          <button class="pb-more-item" :class="{ on: midiOn }" @click="toggleMidiOut(); moreOpen = false"><Icon name="music" :size="15" /><span>{{ t('MIDI 硬件输出') }}</span></button>
+          <button class="pb-more-item" :class="{ on: playbackPrefs.skipSilence }" :disabled="isAudio" @click="toggleSkipSilence(); moreOpen = false"><Icon name="skipGap" :size="15" /><span>{{ t('跳过空白片段') }}</span></button>
+          <button class="pb-more-item" :class="{ on: state.metro }" :disabled="isAudio" @click="toggleMetro(); moreOpen = false"><Icon name="metro" :size="15" /><span>{{ t('节拍器') }}</span></button>
+          <button class="pb-more-item" :class="{ on: mixerOpen }" :disabled="isAudio || !state.tracks.length" @click="mixerOpen = true; moreOpen = false"><Icon name="cclane" :size="15" /><span>{{ t('混音台') }}</span></button>
+          <button class="pb-more-item" :class="{ on: fxOpen || fx.enabled }" @click="toggleFxOpen(); moreOpen = false"><Icon name="cresc" :size="15" /><span>{{ t('音效调节') }}</span></button>
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- 混音台弹窗 -->
     <!-- 必须 Teleport 到 body：.playerbar 带 backdrop-filter，会为 fixed 后代创建包含块，
@@ -478,7 +496,7 @@ function toggleCrossfade() {
 .eq-lbl { font-size: var(--fs-sm); color: var(--steel); flex: none; }
 .eq-note { padding: var(--sp-3) 2px 0; font-size: var(--fs-sm); color: var(--stone); }
 .bpm-wrap { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
-.bpm-lbl { font-size: var(--fs-xs); color: rgba(255, 255, 255, 0.55); font-weight: 600; }
+.bpm-lbl { font-size: var(--fs-xs); color: color-mix(in srgb, var(--on-footer) 58%, transparent); font-weight: 600; }
 .mx-overlay {
   position: fixed; inset: 0; z-index: 90;
   background: rgba(10, 10, 10, 0.28);
@@ -555,7 +573,7 @@ function toggleCrossfade() {
 .pb-progress { position: relative; }
 .pb-hoverline {
   position: absolute; bottom: -3px; width: 2px; height: 10px;
-  background: rgba(255, 255, 255, 0.9); border-radius: var(--r-sm);
+  background: var(--on-footer); border-radius: var(--r-sm);
   transform: translateX(-1px); pointer-events: none;
 }
 .pb-hovertip {

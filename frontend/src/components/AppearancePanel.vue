@@ -7,11 +7,11 @@ import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
-import { MATERIALS, applyMaterial } from '../core/material.js';
+import { MATERIALS, applyMaterial, applyMaterialBlur, defaultMaterialBlur, loadMaterialBlur, saveMaterialBlur } from '../core/material.js';
 import { THEMES, themeById, saveTheme, loadTheme, loadMode, setMode } from '../core/theme.js';
 import WallpaperLibrary from './WallpaperLibrary.vue';
 import WallpaperEnginePanel from './WallpaperEnginePanel.vue';
-import { applyDisplayPrefs, loadDisplayPrefs, saveFontSize, saveDensity, saveUiScale, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP } from '../core/display.js';
+import { applyDisplayPrefs, loadDisplayPrefs, saveFontSize, saveDensity, saveUiScale, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP, RADIUS_MIN, RADIUS_MAX, RADIUS_DEFAULT, applyRadius, saveRadius, applyMotionSpeed, saveMotionSpeed } from '../core/display.js';
 import { setLang, getLang } from '../core/i18n.js';
 
 const app = useAppStore();
@@ -22,6 +22,19 @@ const vbg = vizBg.bg;
 const wpApplyTarget = ref('app'); // app | viz
 const tab = ref('theme');
 const material = computed(() => String((settingsStore.settings && settingsStore.settings.ui_material) || 'default'));
+const materialBlur = ref(loadMaterialBlur());
+const materialBlurValue = computed(() => (materialBlur.value === null ? defaultMaterialBlur(material.value) : materialBlur.value));
+function setMaterialBlur(v) {
+  const n = Math.max(0, Math.min(40, Math.round(Number(v) || 0)));
+  materialBlur.value = n;
+  applyMaterialBlur(n);
+  saveMaterialBlur(n);
+}
+function resetMaterialBlur() {
+  materialBlur.value = null;
+  applyMaterialBlur(null);
+  saveMaterialBlur(null);
+}
 function setMaterial(id) { try { applyMaterial(id); } catch (e) {} settingsStore.setLocal({ ui_material: id }); settingsStore.save({ ui_material: id }).catch(() => {}); }             // theme | wallpaper | display
 const wpSource = ref('local');         // local | library | we
 const bridge = window.fuBridge;
@@ -55,6 +68,10 @@ const dp0 = loadDisplayPrefs();
 const fontSize = ref(dp0.font_size || 'standard');
 const density = ref(dp0.density || 'comfortable');
 const uiScale = ref(dp0.ui_scale || 1);
+const radius = ref(dp0.radius == null ? RADIUS_DEFAULT : dp0.radius);
+const motionSpeed = ref(dp0.motion_speed == null ? 1 : dp0.motion_speed);
+function setRadius(v) { radius.value = Number(v); applyRadius(radius.value); saveRadius(radius.value); }
+function setMotionSpeed(v) { motionSpeed.value = Number(v); applyMotionSpeed(motionSpeed.value); saveMotionSpeed(motionSpeed.value); }
 function chooseAccent() { theme.value = loadTheme().name; saveTheme(theme.value, accent.value, mode.value); }
 function resetAccent() { accent.value = ''; theme.value = loadTheme().name; saveTheme(theme.value, '', mode.value); }
 function setFont(v) { fontSize.value = v; saveFontSize(v); applyDisplayPrefs({ font_size: v, density: density.value, ui_scale: uiScale.value }); }
@@ -144,6 +161,8 @@ onMounted(async () => {
           </div>
           <div class="ap-row"><span>{{ t('强调色') }}</span><div class="ap-color"><input type="color" :value="accent || themeById(theme).accent" @input="accent = $event.target.value; chooseAccent()" /><button class="ap-link" @click="resetAccent">{{ t('还原默认') }}</button></div></div>
           <div class="ap-row"><span>{{ t('界面材质') }}</span><div class="ap-material-grid"><button v-for="m in MATERIALS" :key="m.id" class="ap-material" :class="[ 'mat-' + m.id, { on: material === m.id } ]" :title="t(m.label)" @click="setMaterial(m.id)"><i></i><span>{{ t(m.label) }}</span></button></div></div>
+          <div class="ap-slider"><label>{{ t('材质模糊') }}<b>{{ materialBlurValue }} px</b></label><input type="range" min="0" max="40" step="1" :value="materialBlurValue" @input="setMaterialBlur($event.target.value)" /></div>
+          <div v-if="materialBlur !== null" class="ap-row ap-row-tight"><span></span><button class="ap-link" @click="resetMaterialBlur">{{ t('恢复材质默认') }}</button></div>
         </section>
 
         <section v-show="tab === 'wallpaper'" class="ap-sec ap-sec-first">
@@ -173,6 +192,7 @@ onMounted(async () => {
                 <button v-else class="btn sm ghost" @click="toggleWallpaper">{{ t('启用壁纸') }}</button>
               </div>
               <div class="ap-row"><span>{{ t('适配方式') }}</span><div class="ap-seg"><button :class="{ on: fit === 'cover' }" @click="setFit('cover')">{{ t('填充') }}</button><button :class="{ on: fit === 'contain' }" @click="setFit('contain')">{{ t('完整显示') }}</button></div></div>
+              <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ dim }}%</b></label><input type="range" min="0" max="80" step="5" :value="dim" @input="dim = Number($event.target.value)" /></div>
               <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ blur }} px</b></label><input type="range" min="0" max="24" step="1" :value="blur" @input="blur = Number($event.target.value)" /></div>
             </template>
             <template v-else>
@@ -207,6 +227,8 @@ onMounted(async () => {
           <div class="ap-sec-head"><span>{{ t('显示与语言') }}</span></div>
           <div class="ap-row"><span>{{ t('界面字号') }}</span><div class="ap-seg"><button :class="{ on: fontSize === 'standard' }" @click="setFont('standard')">{{ t('标准') }}</button><button :class="{ on: fontSize === 'large' }" @click="setFont('large')">{{ t('大') }}</button><button :class="{ on: fontSize === 'xlarge' }" @click="setFont('xlarge')">{{ t('超大') }}</button></div></div>
           <div class="ap-row"><span>{{ t('界面密度') }}</span><div class="ap-seg"><button :class="{ on: density === 'compact' }" @click="setDensity('compact')">{{ t('紧凑') }}</button><button :class="{ on: density === 'comfortable' }" @click="setDensity('comfortable')">{{ t('舒适') }}</button><button :class="{ on: density === 'relaxed' }" @click="setDensity('relaxed')">{{ t('宽松') }}</button></div></div>
+          <div class="ap-slider"><label>{{ t('界面圆角') }}<b>{{ radius }} px</b></label><input type="range" :min="RADIUS_MIN" :max="RADIUS_MAX" step="1" :value="radius" @input="setRadius($event.target.value)" /></div>
+          <div class="ap-row"><span>{{ t('动效速度') }}</span><div class="ap-seg"><button :class="{ on: motionSpeed === 0.6 }" @click="setMotionSpeed(0.6)">0.6×</button><button :class="{ on: motionSpeed === 1 }" @click="setMotionSpeed(1)">{{ t('标准') }}</button><button :class="{ on: motionSpeed === 1.4 }" @click="setMotionSpeed(1.4)">1.4×</button></div></div>
           <div class="ap-slider"><label>{{ t('界面缩放') }}<b>{{ Math.round(uiScale * 100) }}%</b></label><input type="range" :min="UI_SCALE_MIN" :max="UI_SCALE_MAX" :step="UI_SCALE_STEP" :value="uiScale" @input="setUiScale($event.target.value)" /></div>
           <div class="ap-row"><span>{{ t('界面语言') }}</span><select class="ap-select" :value="lang" @change="setLanguage($event.target.value)"><option value="zh">简体中文</option><option value="zh-Hant">繁體中文</option><option value="en">English</option><option value="ja">日本語</option></select></div>
           <div class="ap-row"><span>{{ t('减少动态效果') }}</span><button class="ap-switch" :class="{ on: reduceMotion }" :aria-pressed="reduceMotion" @click="toggleMotion"><i></i></button></div>

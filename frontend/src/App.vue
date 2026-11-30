@@ -328,10 +328,12 @@ async function initGlobal() {
   }
 
   // 6) 更新完成后首次启动：展示更新日志（对比上次记录的版本号）
-  checkChangeLog();
+  // 延后到首屏稳定后，避免远端日志请求抢启动资源
+  setTimeout(() => { try { checkChangeLog(); } catch (e) {} }, 1500);
 
   // 7) 启动时自动检查更新：有新版则弹窗询问是否更新（仅桌面端）
-  startupUpdateCheck();
+  // 首屏后再检查，避免启动阶段网络/弹窗竞争
+  setTimeout(() => { try { startupUpdateCheck(); } catch (e) {} }, 5000);
 }
 
 /* 更新完成后首次启动检测：当前版本 > 上次记录版本 → 展示更新日志 */

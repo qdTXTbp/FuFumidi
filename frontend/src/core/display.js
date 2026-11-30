@@ -15,6 +15,47 @@ export const UI_SCALE_MIN = 0.9;
 export const UI_SCALE_MAX = 1.3;
 export const UI_SCALE_STEP = 0.05;
 
+
+/* 界面圆角：0–20px，默认 10；按 medium 半径派生 small / large，统一覆盖设计 token */
+export const RADIUS_MIN = 0;
+export const RADIUS_MAX = 20;
+export const RADIUS_DEFAULT = 10;
+export function clampRadius(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return RADIUS_DEFAULT;
+  return Math.min(RADIUS_MAX, Math.max(RADIUS_MIN, Math.round(n)));
+}
+export function applyRadius(v) {
+  if (typeof document === 'undefined') return clampRadius(v);
+  const md = clampRadius(v);
+  const sm = Math.max(0, Math.round(md * 0.6));
+  const xs = Math.max(0, Math.round(md * 0.4));
+  const lg = Math.max(0, Math.round(md * 1.4));
+  const R = document.documentElement.style;
+  R.setProperty('--r-xs', xs + 'px');
+  R.setProperty('--r-sm', sm + 'px');
+  R.setProperty('--r-md', md + 'px');
+  R.setProperty('--r-lg', lg + 'px');
+  try { document.documentElement.dataset.uiRadius = String(md); } catch (e) {}
+  return md;
+}
+/* 动效速度：0.6x / 1x / 1.4x；只改时长，不改曲线 */
+export const MOTION_SPEEDS = [0.6, 1, 1.4];
+export function normalizeMotionSpeed(v) {
+  const n = Number(v);
+  return MOTION_SPEEDS.includes(n) ? n : 1;
+}
+export function applyMotionSpeed(v) {
+  if (typeof document === 'undefined') return normalizeMotionSpeed(v);
+  const speed = normalizeMotionSpeed(v);
+  const R = document.documentElement.style;
+  R.setProperty('--motion-fast', (0.14 * speed).toFixed(3) + 's');
+  R.setProperty('--motion-base', (0.22 * speed).toFixed(3) + 's');
+  R.setProperty('--motion-slow', (0.32 * speed).toFixed(3) + 's');
+  try { document.documentElement.dataset.motionSpeed = String(speed); } catch (e) {}
+  return speed;
+}
+
 export function normalizeDensity(v) {
   return DENSITIES.indexOf(v) >= 0 ? v : 'comfortable';
 }
@@ -56,23 +97,38 @@ export function applyDisplayPrefs(s) {
   document.body.style.fontSize = FONT_SIZES[normalizeFont(src.font_size)] || '';
   document.body.dataset.density = normalizeDensity(src.density);
   applyUiScale(src.ui_scale == null ? 1 : src.ui_scale);
+  applyRadius(src.radius == null ? loadRadius() : src.radius);
+  applyMotionSpeed(src.motion_speed == null ? loadMotionSpeed() : src.motion_speed);
 }
 
 /* ---------------- 持久化（localStorage 优先 + settings 兜底，与主题同一套约定） ---------------- */
 /** 读三件设置：**没存过就是 null**（让调用方有机会回落到 settings），不要在这里编默认值 ——
     否则"设置里存过、localStorage 没有"的机器上，这里的默认值会把 settings 里的值盖掉。 */
 export function loadDisplayPrefs() {
-  const out = { font_size: null, density: null, ui_scale: null };
+  const out = { font_size: null, density: null, ui_scale: null, radius: null, motion_speed: null };
   try {
     const f = localStorage.getItem('fufumidi_font');
     const d = localStorage.getItem('fufumidi_density');
     const u = localStorage.getItem('fufumidi_ui_scale');
+    const rad = localStorage.getItem('fufumidi_ui_radius');
+    const mot = localStorage.getItem('fufumidi_motion_speed');
     if (f) out.font_size = normalizeFont(f);
     if (d) out.density = normalizeDensity(d);
     if (u) out.ui_scale = clampScale(u);
+    if (rad !== null && rad !== '') out.radius = clampRadius(rad);
+    if (mot !== null && mot !== '') out.motion_speed = normalizeMotionSpeed(mot);
   } catch (e) { /* 隐私模式等，忽略 */ }
   return out;
+}
+export function loadRadius() {
+  try { const v = localStorage.getItem('fufumidi_ui_radius'); return v === null || v === '' ? RADIUS_DEFAULT : clampRadius(v); } catch (e) { return RADIUS_DEFAULT; }
+}
+export function loadMotionSpeed() {
+  try { const v = localStorage.getItem('fufumidi_motion_speed'); return v === null || v === '' ? 1 : normalizeMotionSpeed(v); } catch (e) { return 1; }
 }
 export function saveFontSize(v) { try { localStorage.setItem('fufumidi_font', normalizeFont(v)); } catch (e) {} }
 export function saveDensity(v) { try { localStorage.setItem('fufumidi_density', normalizeDensity(v)); } catch (e) {} }
 export function saveUiScale(v) { try { localStorage.setItem('fufumidi_ui_scale', String(clampScale(v))); } catch (e) {} }
+
+export function saveRadius(v) { try { localStorage.setItem('fufumidi_ui_radius', String(clampRadius(v))); } catch (e) {} }
+export function saveMotionSpeed(v) { try { localStorage.setItem('fufumidi_motion_speed', String(normalizeMotionSpeed(v))); } catch (e) {} }

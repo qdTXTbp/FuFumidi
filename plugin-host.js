@@ -178,7 +178,7 @@ class PluginHost {
     worker.on('message', (msg) => this._handleWorkerMessage(pl, msg));
     worker.on('error', (err) => this._log(`插件 ${manifest.id} Worker 出错：${err.message}`));
     worker.on('exit', () => { if (this._plugins.get(manifest.id) === pl) this._plugins.delete(manifest.id); });
-    if (manifest.renderer) {
+    if (pl.enabled && manifest.renderer) {
       const rp = path.join(dir, manifest.renderer);
       if (fs.existsSync(rp)) {
         try { this._broadcast('plugins:script', { id: manifest.id, code: fs.readFileSync(rp, 'utf8') }); }
@@ -280,7 +280,7 @@ class PluginHost {
       return;
     }
     this._plugins.set(manifest.id, pl);
-    if (manifest.renderer) {
+    if (pl.enabled && manifest.renderer) {
       const rp = path.join(dir, manifest.renderer);
       if (fs.existsSync(rp)) {
         try { this._broadcast('plugins:script', { id: manifest.id, code: fs.readFileSync(rp, 'utf8') }); }

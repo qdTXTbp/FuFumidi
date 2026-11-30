@@ -393,3 +393,40 @@ html.reduce-motion video.app-wallpaper { display: none; }
   padding-right: 4px;
   justify-content: flex-start;
 }
+
+
+/* ── 可读性 / 主题自适应（2026-11-30）──
+   所有颜色走 theme.js 发布的语义 token；浅色、深色、高对比、工作室主题都自动适配。
+   只把“说明/元信息”抬到 text2~text3 之间，不改变布局。 */
+.res-sec-head,
+.pc-name b,
+.pc-inst-title b,
+.card-title,
+.fr-label {
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: -.01em;
+}
+.fr-hint,
+.pc-sum,
+.pc-meta,
+.pc-note span,
+.pc-inst-info small,
+.pc-net-tx small,
+.res-sec .fr-hint,
+.song-item .si-name small {
+  color: color-mix(in srgb, var(--text3) 60%, var(--text2));
+}
+.fr-hint,
+.pc-meta,
+.song-item .si-name small {
+  font-size: max(11px, var(--fs-xs));
+}
+.rc-tabs .rc-tab { color: var(--text2); }
+.rc-tabs .rc-tab.on { color: var(--text); }
+.rc-tabs .rc-tab.on svg { opacity: 1; }
+/* 插件中心的二级页签不再套一层“标题卡”，与资源中心的页签保持一致 */
+.pc-toolbar { border: 0; background: transparent; padding: 0; border-radius: 0; }
+.pc-tabs { padding: 3px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: color-mix(in srgb, var(--surface) 60%, transparent); }
+.pc-tab { border-radius: var(--r-pill); }
+.pc-tab.on { background: color-mix(in srgb, var(--accent-sapphire) 24%, var(--surface)); color: var(--text); }

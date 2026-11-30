@@ -35,6 +35,24 @@ export function loadCustomHue() {
   return 213;
 }
 // 内置主题用自带 hue；自定义主题（不在 THEMES 中）用存储 hue
+
+// 强调色上的文字：亮强调色（金/绿/粉/橙）用深色字，深强调色用白字。
+// 这是“所有主题可用”的关键：不能永远白字，也不能永远黑字。
+function onAccentColor(hex) {
+  const m = String(hex || '').match(/^#([0-9a-f]{6})$/i);
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16);
+  const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => {
+    const x = v / 255;
+    return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  });
+  const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  // 比较黑/白与强调色的实际对比度，浅橙、浅绿、金色都会自动落到深色字。
+  const contrastWhite = 1.05 / (lum + 0.05);
+  const contrastDark = (lum + 0.05) / 0.05;
+  return contrastDark > contrastWhite ? '#081018' : '#ffffff';
+}
+
 function hueOf(name, fallbackHue) {
   if (THEMES.some(x => x.id === name)) return fallbackHue;
   return loadCustomHue();
@@ -186,6 +204,18 @@ export function applyTheme(name, accent, mode) {
   R.setProperty('--brand-blue-deep', pal['brand-blue-deep']);
   R.setProperty('--brand-blue-700', pal['brand-blue-700']);
   R.setProperty('--brand-blue-200', pal['brand-blue-200']);
+  // 品牌层（brand.css）原先只会用蓝宝石色；这里把它接到主题色上，
+  // 否则切到晨曦橙/苔藓绿/玫瑰粉时，页签和主按钮仍然是蓝色。
+  const onAccent = onAccentColor(pal.accent);
+  R.setProperty('--accent-sapphire', pal.accent);
+  R.setProperty('--accent-sapphire-bright', pal.accent2);
+  R.setProperty('--accent-sky', pal.accent2);
+  R.setProperty('--accent-sea', pal['brand-blue-deep']);
+  R.setProperty('--accent-sapphire-bright', pal.accent2);
+  R.setProperty('--on-sapphire', onAccent);
+  R.setProperty('--on-accent', onAccent);
+  // 播放条/底栏的文字必须跟 footer 底色走（浅色主题底栏是白底，不能再用白字）
+  R.setProperty('--on-footer', onAccentColor(pal.bg1));
 
   // 工作站语义令牌（网格 / 走带 / 车道 / 轨道色板）——随明暗基底切换
   const ws = dark ? {
@@ -234,8 +264,8 @@ export function applyTheme(name, accent, mode) {
     't-stage': pal.bg0, 't-panel': pal.panel, 't-raised': pal.card, 't-sunken': pal.bg2,
     't-line': pal.border, 't-line-strong': pal.border2,
     't-text': pal.text, 't-text-soft': pal.text2, 't-text-dim': pal.text3,
-    // 压在饱和强调色上的文字：两档都用白（强调色本身够深，白字对比度最高）
-    'on-accent': '#ffffff',
+    // 压在饱和强调色上的文字：按强调色亮度选黑/白，兼容金色、绿色等浅强调色
+    'on-accent': onAccentColor(pal.accent),
     // 语义色：浅色档必须压深 —— 白底上 #ff6b6b 只有 2.6:1，正文可读性不达标
     't-ok': dark ? '#3ecf8e' : '#0f7a4a',
     't-warn': dark ? '#ffb340' : '#8a5a00',

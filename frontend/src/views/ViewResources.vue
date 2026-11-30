@@ -619,7 +619,7 @@ onBeforeUnmount(() => {
     </div>
 
     <Transition name="group-tab" mode="out-in">
-      <div :key="rcTab" class="rc-tab-content">
+      <div :key="rcTab" class="rc-tab-content" :class="{ 'rc-grid': rcTab === 'resources' }">
       <template v-if="rcTab === 'model'">
       <ViewModels />
 
@@ -763,7 +763,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ============ 曲库文件与 Rust 核心 ============ -->
-    <div class="card res-sec">
+    <div class="card res-sec rc-wide">
       <div class="res-sec-head"><Icon name="box" :size="15" /> {{ t('曲库文件与 Rust 核心') }}</div>
       <div class="field-row top">
         <div>
@@ -812,7 +812,7 @@ onBeforeUnmount(() => {
          声库属于资源，和模型放在同一处，用户只需要记住一个入口。 -->
 
     <!-- ============ 识谱引擎（变谱页的光学识谱增强包，Plan §6.2） ============ -->
-    <div v-if="expertMode" class="card res-sec" data-guide="res-omr">
+    <div v-if="expertMode" class="card res-sec rc-wide" data-guide="res-omr">
       <div class="res-sec-head"><Icon name="score" :size="15" /> {{ t('识谱引擎') }}</div>
       <div class="field-row">
         <div>
@@ -905,7 +905,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ============ 诊断与配置 ============ -->
-    <div class="card res-sec">
+    <div class="card res-sec rc-wide">
       <div class="res-sec-head"><Icon name="save" :size="15" /> {{ t('诊断与配置') }}</div>
       <div class="field-row">
         <div>
@@ -1015,6 +1015,14 @@ onBeforeUnmount(() => {
 .res-sec[data-guide="res-omr"] .fr-hint { word-break: break-all; }
 
 /* ===== 资源页页签统一：分段控件 + 全部带图标，与工作台页签同构 ===== */
+.rc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); align-items: start; }
+.rc-grid .res-sec { margin-bottom: 0; }
+.rc-grid .res-sec.rc-wide { grid-column: 1 / -1; }
+@media (max-width: 1050px) {
+  .rc-grid { grid-template-columns: 1fr; }
+  .rc-grid .res-sec.rc-wide { grid-column: auto; }
+}
+
 .rc-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: color-mix(in srgb, var(--surface) 60%, transparent); margin-bottom: 14px; flex-wrap: wrap; }
 .rc-tabs .rc-tab { display: inline-flex; align-items: center; gap: var(--sp-1); border: 1px solid transparent; border-radius: var(--r-pill); background: transparent; color: var(--text2); padding: 7px 13px; font-size: var(--fs-sm); line-height: 1.4; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
 .rc-tabs .rc-tab:hover { background: color-mix(in srgb, var(--accent-sky) 8%, transparent); color: var(--text); }

@@ -17,16 +17,23 @@ function createDbService({ app, path: p, fs: f }) {
   let jsonData = { kv: {}, songs: {}, playlists: {} };
   // 写入队列：串行化 SQLite 写入 + persist 导出，close() 前先冲刷，避免退出丢数据
   let writeQ = Promise.resolve();
+  let persistTimer = null;
+  let dirty = false;
   function enqueueWrite(fn) {
     writeQ = writeQ.then(fn).catch(() => {});
     return writeQ;
   }
 
-  function saveJson() {
+  function atomicWrite(file, data) {
     try {
-      f.mkdirSync(dbDir, { recursive: true });
-      f.writeFileSync(jsonPath, JSON.stringify(jsonData), 'utf8');
-    } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+      f.mkdirSync(p.dirname(file), { recursive: true });
+      const tmp = file + '.tmp-' + process.pid;
+      f.writeFileSync(tmp, data);
+      f.renameSync(tmp, file);
+    } catch (e) { try { require('./log').write('WARN', 'persist', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+  }
+  function saveJson() {
+    try { atomicWrite(jsonPath, JSON.stringify(jsonData)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
   }
 
   async function init() {
@@ -51,13 +58,20 @@ function createDbService({ app, path: p, fs: f }) {
     }
   }
 
-  function persist() {
+  function persistNow() {
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+    dirty = false;
     if (mode === 'sqlite' && db) {
-      const data = db.export();
-      try { f.writeFileSync(dbPath, Buffer.from(data)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+      try { atomicWrite(dbPath, Buffer.from(db.export())); } catch (e) { try { require('./log').write('WARN', 'persist', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     } else if (mode === 'json') {
       saveJson();
     }
+  }
+  function schedulePersist() {
+    dirty = true;
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => { persistTimer = null; persistNow(); }, 1200);
+    if (persistTimer && typeof persistTimer.unref === 'function') persistTimer.unref();
   }
 
   async function kvGet(key) {
@@ -79,7 +93,7 @@ function createDbService({ app, path: p, fs: f }) {
       } else {
         jsonData.kv[key] = value;
       }
-      persist();
+      schedulePersist();
     });
     return true;
   }
@@ -94,7 +108,7 @@ function createDbService({ app, path: p, fs: f }) {
       } else {
         jsonData.songs[item.id] = item;
       }
-      persist();
+      schedulePersist();
     });
     return true;
   }
@@ -117,7 +131,7 @@ function createDbService({ app, path: p, fs: f }) {
       } else {
         delete jsonData.songs[id];
       }
-      persist();
+      schedulePersist();
     });
     return true;
   }
@@ -131,7 +145,7 @@ function createDbService({ app, path: p, fs: f }) {
       } else {
         jsonData.playlists[item.id] = item;
       }
-      persist();
+      schedulePersist();
     });
     return true;
   }
@@ -155,7 +169,7 @@ function createDbService({ app, path: p, fs: f }) {
       } else {
         delete jsonData.playlists[id];
       }
-      persist();
+      schedulePersist();
     });
     return true;
   }
@@ -198,11 +212,11 @@ function createDbService({ app, path: p, fs: f }) {
   }
 
   async function close() {
-    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; persistNow(); }
-    try { await persistPromise; } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    try { persistNow(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     try { await writeQ; } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    // 先等待写入队列落盘，再关闭数据库（避免退出时歌单/收藏写丢失）
+    // 写入队列排空后再落一次盘，避免队列里最后一次写入没有持久化
     return writeQ.then(() => {
+      try { persistNow(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       try { if (db) { db.close(); db = null; } } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     });
   }
