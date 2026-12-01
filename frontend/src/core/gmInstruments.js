@@ -1,3 +1,6 @@
+import { getLang } from './i18n.js';
+import { zhToHant } from './zhHant.js';
+
 // General MIDI 标准音色表：128 个旋律音色，按 16 个族分组，每组 8 个。
 // 顺序严格遵循 GM 规范，program 号可直接用于 MIDI Program Change。
 // 与手机端 FuMiVoice 的 GmInstruments 保持一致，供「轨道音色选择」使用。
@@ -162,4 +165,15 @@ export const GM_INSTRUMENTS = [
 /** 按 program 号取音色；非法返回 null */
 export function gmByProgram(program) {
   return GM_INSTRUMENTS[program] || null;
+}
+
+/** 当前界面语言下的 GM 音色显示名。中文/繁体用内置中文名，英文用英文名，
+ *  日文暂无逐条译名时回退英文，避免界面里出现中文与英文混排。 */
+export function gmDisplayName(program) {
+  const it = gmByProgram(program);
+  if (!it) return String(program);
+  const lang = getLang();
+  if (lang === 'en' || lang === 'ja') return it.englishName;
+  if (lang === 'zh-Hant') return zhToHant(it.name);
+  return it.name;
 }

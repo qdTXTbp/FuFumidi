@@ -6,7 +6,7 @@ import { getPlayer, getCtx, getSynth } from '../audio.js';
 import { t } from '../core/i18n.js';
 import { playbackPrefs } from '../core/playback_prefs.js';
 import { useSettingsStore } from '../stores/settings';
-import { GM_INSTRUMENTS, gmByProgram } from '../core/gmInstruments.js';
+import { GM_INSTRUMENTS, gmByProgram, gmDisplayName } from '../core/gmInstruments.js';
 import { initMidiOutput, setMidiOutEnabled, midiOutOn, midiOutOff, midiAllOff, getMidiOutDeviceName } from '../core/midiout.js';
 import NumSlider from './NumSlider.vue';
 
@@ -144,7 +144,7 @@ function instPicked(i, prog) { app.setTrackProgram(i, prog); instQuery.value = '
 function instReset(i) { app.setTrackProgram(i, -1); instQuery.value = ''; }
 function instrumentNameOf(program) {
   const it = gmByProgram(program);
-  return it ? it.name : (program >= 0 ? (program + 1) : '');
+  return it ? gmDisplayName(program) : (program >= 0 ? (program + 1) : '');
 }
 function instrumentFamilyOf(program) {
   const it = gmByProgram(program);

@@ -1,5 +1,6 @@
 <script setup>
 import { themeColor, trackColorOf, TRACK_COLOR_PRESETS } from '../core/palette.js';
+import { GM_INSTRUMENTS, gmDisplayName } from '../core/gmInstruments.js';
 // 编辑视图：钢琴卷帘工作台（走带工具栏 + 左侧检查器 + 多车道舞台 + 状态栏）
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import Icon from '../components/Icon.vue';
@@ -1773,19 +1774,7 @@ async function toggleAudioSync() {
 }
 
 /* ---- 音色 ---- */
-const GM_NAMES = {
-  0:'Acoustic Grand Piano',1:'Bright Piano',4:'Electric Piano',5:'Honky-tonk',6:'Electric Piano 2',7:'Harpsichord',8:'Clavinet',11:'Music Box',
-  12:'Marimba',13:'Xylophone',14:'Tubular Bells',15:'Dulcimer',16:'Drawbar Organ',17:'Percussive Organ',19:'Church Organ',20:'Reed Organ',
-  24:'Acoustic Guitar Nylon',25:'Acoustic Guitar Steel',26:'Electric Guitar Jazz',27:'Electric Guitar Clean',28:'Electric Guitar Muted',29:'Overdriven Guitar',30:'Distortion Guitar',31:'Guitar Harmonics',
-  32:'Acoustic Bass',33:'Electric Bass Finger',34:'Electric Bass Pick',35:'Fretless Bass',36:'Slap Bass 1',38:'Synth Bass 1',39:'Synth Bass 2',
-  40:'Violin',41:'Viola',42:'Cello',43:'Contrabass',44:'Tremolo Strings',45:'Pizzicato Strings',46:'Orchestral Harp',47:'Timpani',48:'String Ensemble 1',49:'String Ensemble 2',50:'Synth Strings 1',
-  52:'Choir Aahs',53:'Voice Oohs',54:'Synth Voice',55:'Orchestra Hit',
-  56:'Trumpet',57:'Trombone',58:'Tuba',59:'Muted Trumpet',60:'French Horn',61:'Brass Section',62:'Synth Brass 1',63:'Synth Brass 2',
-  64:'Soprano Sax',65:'Alto Sax',66:'Tenor Sax',67:'Baritone Sax',68:'Oboe',69:'English Horn',70:'Bassoon',71:'Clarinet',72:'Piccolo',73:'Flute',74:'Recorder',75:'Pan Flute',76:'Blown Bottle',77:'Shakuhachi',78:'Whistle',79:'Ocarina',
-  80:'Lead 1 Square',81:'Lead 2 Sawtooth',82:'Lead 3 Calliope',88:'Pad 1 New Age',89:'Pad 2 Warm',91:'Pad 4 Choir',95:'Pad 7 Halo',
-  103:'FX 7 Echoes',104:'Sitar',105:'Banjo',106:'Shamisen',107:'Koto',108:'Kalimba',109:'Bagpipe',110:'Fiddle',111:'Shanai',
-  112:'Tinkle Bell',113:'Agogo',114:'Steel Drums',115:'Woodblock',116:'Taiko Drum',117:'Melodic Tom',118:'Synth Drum',119:'Reverse Cymbal',
-};
+
 function loadTimbreFavs() {
   try { return new Set(JSON.parse(localStorage.getItem('fufumidi_timbre_favs') || '[]')); } catch (e) { return new Set(); }
 }
@@ -1796,7 +1785,7 @@ function toggleTimbreFav() {
   if (s.has(p)) s.delete(p); else s.add(p);
   timbreFavs.value = s;
   try { localStorage.setItem('fufumidi_timbre_favs', JSON.stringify([...s])); } catch (e) {}
-  toast(s.has(p) ? t('已收藏音色：') + (GM_NAMES[p] || p) : t('已取消收藏音色'), 'ok');
+  toast(s.has(p) ? t('已收藏音色：') + (gmDisplayName(p)) : t('已取消收藏音色'), 'ok');
 }
 /** 把音色写到轨道本身：更新 tr.program，并同步 tick0 的 program 事件。
  *  源 MIDI 几乎都带 track 首音色事件；只改 tr.program 时 encodeMidi 会因为
@@ -1826,7 +1815,7 @@ function timbreChange() {
   applyProgramToTrack(tr, Number(timbre.value));
   const { player } = ensureAudio();
   player.load(song.value); player.setScale(state.tempo);
-  toast(t('音色已切换：') + (GM_NAMES[timbre.value] || (t('音色 ') + timbre.value)), 'ok');
+  toast(t('音色已切换：') + (gmDisplayName(timbre.value)), 'ok');
 }
 function timbreAll() {
   const s = song.value; if (!s) return;
@@ -1858,7 +1847,7 @@ function smartTimbre() {
   applyProgramToTrack(tr, p);
   const { player } = ensureAudio();
   player.load(song.value); player.setScale(state.tempo);
-  toast(t('智能音色：') + (GM_NAMES[p] || p), 'ok');
+  toast(t('智能音色：') + (gmDisplayName(p)), 'ok');
 }
 
 /* ------------------------------------------------------------ 检查器宽度 / 折叠
@@ -2807,7 +2796,7 @@ onBeforeUnmount(() => {
             <div class="insp-row"><span>{{ t('通道') }}</span><b>{{ (curTrackInfo?.ch ?? 0) + 1 }}</b></div>
             <div class="insp-row"><span>{{ t('音色') }}</span><b>{{ String(timbre).padStart(3, '0') }}</b></div>
             <select v-model.number="timbre" class="select-input" style="width:100%" @change="timbreChange">
-              <option v-for="(nm, p) in GM_NAMES" :key="p" :value="Number(p)">{{ p }} {{ nm }}</option>
+              <option v-for="it in GM_INSTRUMENTS" :key="it.program" :value="it.program">{{ it.program }} {{ gmDisplayName(it.program) }}</option>
             </select>
             <div class="insp-h" style="margin-top:6px">
               <Icon name="layers" :size="12" />{{ t('跨轨编辑') }}
