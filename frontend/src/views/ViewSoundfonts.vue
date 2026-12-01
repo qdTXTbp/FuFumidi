@@ -5,7 +5,7 @@ import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { setActiveSoundfontRef, tryDefaultGm } from '../audio.js';
-import { t } from '../core/i18n.js';
+import { t, getLang } from '../core/i18n.js';
 import { orderList, isPinned, togglePin, saveOrder, mergeSubsetOrder } from '../core/usermeta.js';
 
 const app = useAppStore();
@@ -42,11 +42,17 @@ async function loadMeta() {
   } catch (e) {}
 }
 const sfMeta = (item) => ((item && item.id) ? (meta['sf:' + item.id] || {}) : {});
-/** 展示名：用户改过就用用户的，否则原始名 —— "空 = 用原始值"这条约定在这里落地。 */
-const sfName = (item) => sfMeta(item).name || (item ? item.name : '');
+function sfLocale(item) {
+  const lang = getLang();
+  const table = (item && item.i18n) || {};
+  return table[lang] || table[lang === 'zh-Hant' ? 'zh-Hant' : String(lang).split('-')[0]] || table.en || null;
+}
+/** 展示名：用户改过就用用户的，其次当前语言 i18n，最后原始名。 */
+const sfName = (item) => sfMeta(item).name || ((sfLocale(item) && sfLocale(item).name) || (item ? item.name : ''));
+const sfDesc = (item) => (sfLocale(item) && sfLocale(item).desc) || (item ? item.desc : '');
 const sfAuthor = (item) => sfMeta(item).author || '';
 const sfTags = (item) => sfMeta(item).tags || [];
-const sfCategory = (item) => sfMeta(item).category || (item ? (item.category || '') : '');
+const sfCategory = (item) => sfMeta(item).category || ((sfLocale(item) && sfLocale(item).category) || (item ? (item.category || '') : ''));
 
 /** 来源标签：**只按 source 出**，不再看 downloaded —— "来源分不清"的根因就是看了 downloaded。 */
 const SF_SOURCE_LABEL = () => ({ builtin: t('随包内置'), downloaded: t('精选下载'), imported: t('本地导入'), curated: t('未安装') });
@@ -87,7 +93,7 @@ const customsOrdered = computed(() => orderList('sf', customs.value));
 const customsShown = computed(() => {
   const q = sfQuery.value.trim().toLowerCase();
   if (!q) return customsOrdered.value;
-  return customsOrdered.value.filter((it) => [sfName(it), it.name, sfAuthor(it), sfCategory(it), sfTags(it).join(' '), it.desc || '']
+  return customsOrdered.value.filter((it) => [sfName(it), it.name, sfAuthor(it), sfCategory(it), sfTags(it).join(' '), sfDesc(it) || '']
     .join(' ').toLowerCase().indexOf(q) >= 0);
 });
 
@@ -175,12 +181,12 @@ async function enable(item) {
     if (r && r.using === 'sf2') {
       await settings.save({ active_soundfont: item.path });
       activePath.value = item.path;
-      toast(t('已启用音色「') + item.name + t('」'), 'ok');
+      toast(t('已启用音色「') + sfName(item) + t('」'), 'ok');
     } else {
       // 加载失败：回退默认合成器并提示具体原因，避免“显示已启用实则未生效”
       await settings.save({ active_soundfont: 'internal' });
       activePath.value = 'internal';
-      toast(t('「') + item.name + t('」加载失败，已回退默认合成器：') + ((r && r.error) || t('未知原因')) + t('。可重启应用后再试一次。'), 'warn');
+      toast(t('「') + sfName(item) + t('」加载失败，已回退默认合成器：') + ((r && r.error) || t('未知原因')) + t('。可重启应用后再试一次。'), 'warn');
     }
   } finally {
     busySf.value = false;
@@ -206,12 +212,12 @@ async function download(item) {
   if (!bridge || !bridge.sfWorkshop || !item || !item.id) return;
   if (prog[item.id] && prog[item.id].active) return;
   prog[item.id] = { percent: 0, active: true, error: '' };
-  toast(t('开始下载「') + item.name + t('」') + '…');
+  toast(t('开始下载「') + sfName(item) + t('」') + '…');
   try {
     const r = await bridge.sfWorkshop.download(item.id);
     if (r && r.ok) {
       prog[item.id] = { percent: 100, active: false };
-      toast(t('音色「') + item.name + t('」下载完成') + (r.existed ? t('（已存在）') : ''), 'ok');
+      toast(t('音色「') + sfName(item) + t('」下载完成') + (r.existed ? t('（已存在）') : ''), 'ok');
     } else {
       prog[item.id] = { percent: 0, active: false, error: (r && r.error) || t('下载失败') };
       toast(t('下载失败：') + ((r && r.error) || ''), 'error');
@@ -266,7 +272,7 @@ async function removeItem(item) {
   const isActiveNow = isActive(item);
   const r = await (bridge.sfWorkshop.remove(item.id));
   if (r && r.ok) {
-    toast(t('已删除音色「') + item.name + t('」'), 'ok');
+    toast(t('已删除音色「') + sfName(item) + t('」'), 'ok');
     if (isActiveNow) { await settings.save({ active_soundfont: 'internal' }); setActiveSoundfontRef('internal'); activePath.value = 'internal'; toast(t('已回退到默认合成器'), 'warn'); }
     await refresh();
   } else {
@@ -302,7 +308,7 @@ async function preview(item) {
       setTimeout(() => syn.preview(72, 0, 100, 0.5), 300);
       setTimeout(() => syn.preview(76, 0, 100, 0.7), 600);
     }
-    toast(t('已预览「') + item.name + t('」音色'), 'ok');
+    toast(t('已预览「') + sfName(item) + t('」音色'), 'ok');
   } catch (e) {
     toast(t('预览失败：') + String(e.message || e), 'error');
   } finally {
@@ -404,8 +410,8 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
             <div class="sf-tile-name">{{ sfName(item) }}<span v-if="item.version" class="sf-ver"> v{{ item.version }}</span></div>
             <span v-if="item.source === 'builtin' || item.source === 'downloaded'" :class="['plg-tag', 'on']">{{ sfSourceLabel(item) }}</span>
           </div>
-          <div class="sf-tile-desc">{{ item.desc }}</div>
-          <div class="sf-tile-meta"><span class="sf-cat">{{ item.category }}</span>{{ fmtSize(item.expected) }} · {{ item.license }}</div>
+          <div class="sf-tile-desc">{{ sfDesc(item) }}</div>
+          <div class="sf-tile-meta"><span class="sf-cat">{{ sfCategory(item) }}</span>{{ fmtSize(item.expected) }} · {{ item.license }}</div>
           <div v-if="item.slow" class="sf-tile-slow">{{ t('该音色源较慢，下载可能需数分钟，请耐心等待') }}</div>
           <div v-if="item.downloaded" class="sf-tile-meta" style="color:var(--success-text)">{{ t('本地 ') + fmtSize(item.size) }}</div>
           <!-- ★ 磁盘上有文件但不合格（旧版本/截断/过大）：说清要重新下载，别让「启用」点下去才失败 -->
@@ -468,7 +474,7 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
                     :title="isPinned('sf', item) ? t('取消顶置') : t('顶置')">📌</button>
             <span class="plg-tag on">{{ sfSourceLabel(item) }}</span>
           </div>
-          <div class="sf-tile-desc">{{ item.desc }}</div>
+          <div class="sf-tile-desc">{{ sfDesc(item) }}</div>
           <div class="sf-tile-meta" v-if="sfAuthor(item) || sfCategory(item) || sfTags(item).length">
             <span v-if="sfAuthor(item)">{{ t('作者：') + sfAuthor(item) }}</span>
             <span v-if="sfCategory(item)" class="sf-cat">{{ sfCategory(item) }}</span>

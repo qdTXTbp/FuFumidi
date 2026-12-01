@@ -78,7 +78,7 @@ if (has('skip-zip') && fs.existsSync(zipPath)) {
   console.log('  （复用已有）' + zipName);
 } else {
   console.log('\n[压缩] ' + zipName + '（约 5 万个文件，需要几分钟）');
-  const sevenZip = 'C:/Program Files/7-Zip/7z.exe';
+  const sevenZip = process.env.FUFUMIDI_7ZIP || 'C:/Program Files/7-Zip/7z.exe';
   if (!fs.existsSync(sevenZip)) throw new Error('找不到 7z：' + sevenZip);
   try { fs.unlinkSync(zipPath); } catch (_) {}
   // -mx=1：安装包内已经是压缩过的二进制，再高压只是白烧 CPU

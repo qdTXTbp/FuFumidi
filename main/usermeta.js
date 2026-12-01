@@ -24,7 +24,7 @@ const pathMod = require('path');
 
 const SCHEMA_VERSION = 1;
 /** 允许的 kind：白名单 + 拒绝。前端传错 kind 时不写盘，免得变成静默丢数据。 */
-const KINDS = ['model', 'utau', 'ds', 'sf', 'voice', 'rvc'];
+const KINDS = ['model', 'utau', 'ds', 'sf', 'voice', 'rvc', 'song'];
 const STR_FIELDS = ['name', 'author', 'source', 'category'];
 const MAX_TAGS = 24;
 
@@ -43,6 +43,17 @@ function cleanItem(item) {
   }
   if (typeof src.order === 'number' && Number.isFinite(src.order)) o.order = Math.trunc(src.order);
   if (src.pinned === true) o.pinned = true;   // 只有 true 有意义
+  // 歌曲的轨道显示色（不写进 MIDI；只影响本软件的卷帘/混音台/分析/乐谱）
+  if (src.trackColors && typeof src.trackColors === 'object' && !Array.isArray(src.trackColors)) {
+    const tc = {};
+    for (const [k, v] of Object.entries(src.trackColors)) {
+      const n = Number(k);
+      if (!Number.isInteger(n) || n < 0 || n > 127) continue;
+      const color = String(v || '').trim();
+      if (/^#[0-9a-f]{3,8}$/i.test(color)) tc[String(n)] = color;
+    }
+    if (Object.keys(tc).length) o.trackColors = tc;
+  }
   return o;
 }
 

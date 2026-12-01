@@ -223,7 +223,7 @@ export interface PresetListResult {
 }
 
 /** 用户元数据条目的 kind —— 必须与 main/usermeta.js 的 KINDS 白名单一致。 */
-export type UserMetaKind = 'model' | 'utau' | 'ds' | 'sf' | 'voice';
+export type UserMetaKind = 'model' | 'utau' | 'ds' | 'sf' | 'voice' | 'song';
 
 /** 用户改过的一个条目。**空字段不会出现**（空 = 用原始名/原始值）。 */
 export interface UserMetaItem {
@@ -234,6 +234,8 @@ export interface UserMetaItem {
   category?: string;
   order?: number;
   pinned?: boolean;
+  /** 歌曲轨道显示色，index -> #rrggbb（不写进 MIDI） */
+  trackColors?: Record<string, string>;
 }
 
 export interface UserMetaListResult {

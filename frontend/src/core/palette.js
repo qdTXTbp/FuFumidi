@@ -78,10 +78,50 @@ export function trackPalette() {
  * —— GitHub issue #39 的根因（drum 轨 index 4：红 vs 天蓝；Voice index 3：土黄 vs 紫）。
  * 凡「这条轨是什么颜色」一律走这里；10 色序列只留给波形/视频导出这类固定画布场景。
  */
-export function trackColor(i) {
-  const n = ((Math.trunc(Number(i) || 0) % 8) + 8) % 8;
-  return themeColor('--track-' + (n + 1), TRACK_FALLBACK[n]);
+const TRACK_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+function hashSeed(seed) {
+  const str = String(seed == null ? '' : seed);
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0) % 360;
 }
+function canvasIsDark() {
+  const c = cssVar('--canvas', '#ffffff').trim();
+  const m = c.match(/^#([0-9a-f]{6})$/i);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const lum = (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+  return lum < 0.42;
+}
+/**
+ * 轨道标识色：不再按 8 色循环。用稳定 seed + 黄金角生成高分离度色相，
+ * 并在深浅主题上使用不同明度；同一曲目的颜色稳定，不同曲目有不同起点。
+ * opts: { total, seed, dark }
+ */
+export function trackColor(i, opts = {}) {
+  const idx = Math.max(0, Math.trunc(Number(i) || 0));
+  const total = Math.max(1, Math.trunc(Number(opts.total) || 8));
+  const base = hashSeed(opts.seed == null ? '' : opts.seed);
+  const hue = (base + idx * 137.508 + Math.floor(idx / 24) * 11) % 360;
+  const dark = opts.dark == null ? canvasIsDark() : !!opts.dark;
+  // 前 24 轨用同一明度带保证色相可辨；之后交替明度，避免再次回到前 24 色。
+  const band = Math.floor(idx / 24) % 2;
+  const lum = dark ? (band ? 72 : 62) : (band ? 57 : 45);
+  const sat = dark ? 68 : 72;
+  return 'hsl(' + Math.round(hue) + ', ' + sat + '%, ' + lum + '%)';
+}
+/** 自定义色优先；非法色回退自动色。 */
+export function trackColorOf(track, index, opts = {}) {
+  const own = track && typeof track.color === 'string' ? track.color.trim() : '';
+  if (own && TRACK_COLOR_RE.test(own)) return own;
+  return trackColor(index, opts);
+}
+/** 检查器色板的内联预设（深浅主题都能读）。 */
+export const TRACK_COLOR_PRESETS = [
+  '#2f6fed', '#e25822', '#0f9d76', '#c026d3', '#e0b000', '#7c3aed',
+  '#0891b2', '#dc2626', '#65a30d', '#db2777', '#0d9488', '#a21caf',
+  '#475569', '#b45309', '#15803d', '#be123c'
+];
 
 /** 元素数据色（7 档，读 --data-1..7） */
 export function dataPalette() {

@@ -1,5 +1,5 @@
 <script setup>
-import { themeColor, trackColor } from '../core/palette.js';
+import { themeColor, trackColorOf, TRACK_COLOR_PRESETS } from '../core/palette.js';
 // 编辑视图：钢琴卷帘工作台（走带工具栏 + 左侧检查器 + 多车道舞台 + 状态栏）
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import Icon from '../components/Icon.vue';
@@ -95,6 +95,31 @@ watch([frameSnapOn, videoFps, videoOffsetSec], () => {
   } catch (e) {}
 });
 const trackIndex = ref(0);
+const trackColorOpen = ref(false);
+const currentTrackColor = computed(() => {
+  const s = song.value, tr = s && s.tracks[trackIndex.value];
+  return tr ? trackColorOf(tr, trackIndex.value, { total: s.tracks.length, seed: s.name || '' }) : 'var(--stone)';
+});
+function renameTrack(e) {
+  const s = song.value, tr = s && s.tracks[trackIndex.value];
+  if (!tr) return;
+  const i = trackIndex.value;
+  const v = String(e.target.value || '').trim().slice(0, 64) || (t('音轨 ') + (i + 1));
+  e.target.value = v;
+  if (tr.name === v) return;
+  tr.name = v; tr.nameEnc = 'utf8';
+  const st = state.tracks[i]; if (st) st.name = v;
+  toast(t('轨道名已更新，保存后写入 MIDI'), 'ok');
+}
+async function applyTrackColor(c) {
+  const s = song.value, tr = s && s.tracks[trackIndex.value];
+  if (!tr) return;
+  await app.setTrackColor(trackIndex.value, c);
+  trackColorOpen.value = false;
+  editor.value?.refreshVisual?.();
+  scheduleDraw();
+}
+
 let focusLockUntil = 0;
 const timbre = ref(0);
 const zoomPct = ref(100);
@@ -511,7 +536,9 @@ const menuGroups = computed(() => {
       { label: t('载入视频轨道…'), run: loadVideo },
       { label: t('移除视频轨道'), disabled: !videoUrl.value, run: removeVideo },
       { sep: true },
-      { label: t('导出 MIDI'), hint: 'Ctrl+S', run: exportMidi },
+      { label: t('保存'), hint: 'Ctrl+S', run: saveMidi },
+      { label: autoSaveOn.value ? t('自动保存：开') : t('自动保存：关'), run: toggleAutoSave },
+      { label: t('导出 MIDI'), hint: 'Ctrl+Shift+S', run: exportMidi },
     ] },
     { label: t('编辑'), items: [
       { label: t('撤销'), hint: 'Ctrl+Z', run: undo },
@@ -1771,16 +1798,39 @@ function toggleTimbreFav() {
   try { localStorage.setItem('fufumidi_timbre_favs', JSON.stringify([...s])); } catch (e) {}
   toast(s.has(p) ? t('已收藏音色：') + (GM_NAMES[p] || p) : t('已取消收藏音色'), 'ok');
 }
+/** 把音色写到轨道本身：更新 tr.program，并同步 tick0 的 program 事件。
+ *  源 MIDI 几乎都带 track 首音色事件；只改 tr.program 时 encodeMidi 会因为
+ *  已有 program 事件而跳过它，导出仍然是旧音色（本次 bug 的根因）。 */
+function applyProgramToTrack(tr, program) {
+  if (!tr) return;
+  const p = Math.max(0, Math.min(127, Math.round(Number(program) || 0)));
+  tr.program = p;
+  if (!Array.isArray(tr.events)) tr.events = [];
+  let hasProgram = false;
+  let hasTickZero = false;
+  for (const e of tr.events) {
+    if (!e || e.type !== 'program') continue;
+    hasProgram = true;
+    if (Math.max(0, Math.round(Number(e.tick) || 0)) === 0) {
+      e.program = p;
+      hasTickZero = true;
+    }
+  }
+  // 只有中途 program、没有 tick0 时，encoder 也不会补 tr.program；补一条初始音色。
+  if (hasProgram && !hasTickZero) {
+    tr.events.push({ tick: 0, type: 'program', program: p, ch: tr.ch == null ? 0 : tr.ch });
+  }
+}
 function timbreChange() {
   const tr = song.value?.tracks[trackIndex.value]; if (!tr) return;
-  tr.program = timbre.value;
+  applyProgramToTrack(tr, Number(timbre.value));
   const { player } = ensureAudio();
   player.load(song.value); player.setScale(state.tempo);
   toast(t('音色已切换：') + (GM_NAMES[timbre.value] || (t('音色 ') + timbre.value)), 'ok');
 }
 function timbreAll() {
   const s = song.value; if (!s) return;
-  for (const tr of s.tracks) if (!tr.isDrum) tr.program = timbre.value;
+  for (const tr of s.tracks) if (!tr.isDrum) applyProgramToTrack(tr, Number(timbre.value));
   const { player } = ensureAudio();
   player.load(s); player.setScale(state.tempo);
   toast(t('已把当前音色应用到全部非鼓轨'), 'ok');
@@ -1805,7 +1855,7 @@ function smartTimbre() {
   else if (/piano|钢琴/.test(name)) p = 0;
   else p = hi > 72 ? 80 : hi > 60 ? 0 : 40;
   timbre.value = p;
-  tr.program = p;
+  applyProgramToTrack(tr, p);
   const { player } = ensureAudio();
   player.load(song.value); player.setScale(state.tempo);
   toast(t('智能音色：') + (GM_NAMES[p] || p), 'ok');
@@ -2029,6 +2079,22 @@ async function exportMidiPerTrack() {
    草稿只写数据根的 temp/autosave/，**绝不覆盖用户工程文件**；恢复时作为新曲目导入。 */
 const AUTOSAVE_SEC = 30;
 const AUTOSAVE_TICK_MS = 4000;
+const AUTO_FILE_KEY = 'fufumidi_edit_autosave';
+const AUTO_FILE_MS = 60000;
+function loadAutoSavePref() {
+  try { return localStorage.getItem(AUTO_FILE_KEY) === '1'; } catch (e) { return false; }
+}
+const autoSaveOn = ref(loadAutoSavePref());
+const autoSaveBusy = ref(false);
+const autoSaveLast = ref(0);
+const autoSaveError = ref('');
+let autoFileTimer = 0;
+const autoSaveTitle = computed(() => {
+  if (!autoSaveOn.value) return t('自动保存：关闭（开启后每 60 秒把有改动的曲目写回原 MIDI 文件）');
+  if (autoSaveError.value) return t('自动保存失败：') + autoSaveError.value;
+  const ts = autoSaveLast.value ? new Date(autoSaveLast.value).toLocaleTimeString() : t('等待改动');
+  return t('自动保存：开 · 上次 ') + ts + t(' · 每 60 秒检查一次');
+});
 const docId = computed(() => (song.value ? 'edit:' + (app.currentId || song.value.name || 'untitled') : ''));
 const recoverInfo = ref(null);
 const recoverClock = computed(() => {
@@ -2052,6 +2118,58 @@ function fnv1a(bytes) {
   let h = 0x811c9dc5;
   for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(16) + ':' + bytes.length;
+}
+
+/** 保存按钮：写回当前曲目原文件（不是另存/导出对话框），并同步 IndexedDB/SQLite。 */
+async function saveMidi(opts = {}) {
+  const silent = !!opts.silent;
+  const s = song.value;
+  if (!s) { if (!silent) toast(t('请先载入 MIDI'), 'warn'); return false; }
+  try {
+    const bytes = encodeMidi(tracksForExport(), {
+      division: s.tpb, tempoMap: s.tempoMap, sigMap: s.sigMap,
+      keySig: s.keySig, copyright: 'FuFumidi · ' + (s.name || ''),
+    });
+    const saver = app.saveCurrentSongBytes;
+    if (typeof saver !== 'function') { await exportMidi(); return false; }
+    const r = await saver.call(app, bytes);
+    if (!r || !r.ok) { if (!silent) toast(t('保存失败：') + ((r && r.error) || t('未知错误')), 'warn'); return false; }
+    lastHash = fnv1a(bytes);
+    autoSaveError.value = '';
+    try { appSession.markSaved(docId.value); } catch (e) {}
+    if (!silent) toast(t('已保存到当前 MIDI 文件'), 'ok');
+    return true;
+  } catch (e) {
+    if (!silent) toast(t('保存失败：') + String((e && e.message) || e), 'warn');
+    return false;
+  }
+}
+async function autoSaveTick() {
+  if (!autoSaveOn.value || autoSaveBusy.value) return;
+  const s = song.value;
+  if (!s) return;
+  const bytes = encodeForAutosave();
+  if (!bytes) return;
+  if (fnv1a(bytes) === lastHash) return;
+  autoSaveBusy.value = true;
+  try {
+    const ok = await saveMidi({ silent: true });
+    if (ok) autoSaveLast.value = Date.now();
+    else autoSaveError.value = t('写入失败');
+  } finally {
+    autoSaveBusy.value = false;
+  }
+}
+function toggleAutoSave() {
+  autoSaveOn.value = !autoSaveOn.value;
+  autoSaveError.value = '';
+  try { localStorage.setItem(AUTO_FILE_KEY, autoSaveOn.value ? '1' : '0'); } catch (e) {}
+  if (autoSaveOn.value) {
+    toast(t('已开启自动保存：有改动时每 60 秒写回当前 MIDI 文件'), 'ok');
+    void autoSaveTick();
+  } else {
+    toast(t('已关闭自动保存'), 'ok');
+  }
 }
 async function flushAutosave(reason) {
   if (flushingAutosave) return false;
@@ -2144,6 +2262,7 @@ watch(docId, () => { void bindSessionDoc(); }, { immediate: true });
 onMounted(async () => {
   await loadRecoveryHint();
   autoTimer = setInterval(() => { void checkAutosave(); }, AUTOSAVE_TICK_MS);
+  autoFileTimer = setInterval(() => { void autoSaveTick(); }, AUTO_FILE_MS);
   videoSyncTimer = setInterval(syncVideoToPlayhead, 200);
   window.addEventListener('beforeunload', onEditBeforeUnload);
 });
@@ -2151,6 +2270,7 @@ onDeactivated(() => { void flushAutosave('deactivate'); });
 onBeforeUnmount(() => {
   endAdvDrag();
   if (autoTimer) { clearInterval(autoTimer); autoTimer = 0; }
+  if (autoFileTimer) { clearInterval(autoFileTimer); autoFileTimer = 0; }
   if (videoSyncTimer) { clearInterval(videoSyncTimer); videoSyncTimer = 0; }
   window.removeEventListener('beforeunload', onEditBeforeUnload);
   void flushAutosave('unmount');
@@ -2180,7 +2300,7 @@ function drawMini() {
     og.setTransform(dpr, 0, 0, dpr, 0, 0);
     const scale = W / s.totalTicks;
     for (const tr of s.tracks) {
-      og.fillStyle = trackColor(tr.index);
+      og.fillStyle = trackColorOf(tr, tr.index, { total: song.value?.tracks.length || 1, seed: song.value?.name || '' });
       for (const n of tr.notes) {
         const x = n.start * scale, w2 = Math.max(1, (n.end - n.start) * scale);
         og.fillRect(x, 12 + (tr.index % 2) * 8, w2, 4);
@@ -2211,7 +2331,7 @@ function onKey(e) {
   if (mod && e.key === 'a') { e.preventDefault(); selectAll(); return; }
   if (mod && e.key === 'c') { e.preventDefault(); copy(); return; }
   if (mod && e.key === 'v') { e.preventDefault(); paste(); return; }
-  if (mod && e.key === 's') { e.preventDefault(); exportMidi(); return; }
+  if (mod && e.key === 's') { e.preventDefault(); if (e.shiftKey) void exportMidi(); else void saveMidi(); return; }
   if (e.key === 'Delete' || e.key === 'Backspace') { del(); return; }
   if (stepOn.value && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); editor.value?.stepBy(e.key === 'ArrowRight' ? 1 : -1); return; }
   if (stepOn.value && e.key === 'Escape') { stepOn.value = false; return; }
@@ -2401,8 +2521,10 @@ onBeforeUnmount(() => {
                   :title="t(p.hint)" @click="applyPreset(p.id)">{{ t(p.label) }}</button>
         </div>
         <button class="st-btn" :title="t('快捷键一览（?）')" @click="shortcutsOpen = true"><Icon name="info" :size="12" />{{ t('快捷键') }}</button>
+        <button class="btn sm primary" :title="t('保存到当前 MIDI 文件（Ctrl+S）')" @click="saveMidi"><Icon name="save" :size="13" />{{ t('保存') }}</button>
+        <button class="btn sm auto-save-btn" :class="{ 'auto-save-on': autoSaveOn }" :title="autoSaveTitle" @click="toggleAutoSave"><span class="auto-dot" :class="{ on: autoSaveOn }"></span>{{ autoSaveOn ? t('自动保存开') : t('自动保存') }}</button>
         <button class="btn sm" :title="t('每轨一个 MIDI 文件（多乐器分轨交给不同宿主/音源时用）')" @click="exportMidiPerTrack"><Icon name="folder" :size="13" />{{ t('按轨导出') }}</button>
-        <button class="btn sm primary" @click="exportMidi"><Icon name="save" :size="13" />{{ t('导出 MIDI') }}</button>
+        <button class="btn sm" @click="exportMidi"><Icon name="save" :size="13" />{{ t('导出 MIDI') }}</button>
       </div>
 
       <!-- P0-3b 录音面板：挂在工具栏下方，不遮挡卷帘（打开时才占高度） -->
@@ -2673,6 +2795,15 @@ onBeforeUnmount(() => {
             <select class="select-input" v-model="trackIndex" style="width:100%">
               <option v-for="{ tr, i } in visibleTracks" :key="i" :value="i">{{ tr.name }}{{ t('（') }}{{ state.tracks[i]?.noteCount ?? tr.notes.length }}{{ t('）') }}</option>
             </select>
+            <div class="track-edit-row">
+              <span class="track-swatch" :style="{ background: currentTrackColor }" :title="t('轨道颜色')"></span>
+              <input class="track-name-input" :value="curTrackInfo?.name || ''" maxlength="64" :placeholder="t('轨道名称')" @change="renameTrack" data-guide="edit-track-name" />
+              <button class="color-btn" :class="{ on: trackColorOpen }" :title="t('修改轨道显示颜色')" data-guide="edit-track-color" @click="trackColorOpen = !trackColorOpen">▾</button>
+            </div>
+            <div v-if="trackColorOpen" class="track-color-pop">
+              <button v-for="c in TRACK_COLOR_PRESETS" :key="c" class="track-color-chip" :style="{ background: c }" :title="c" @click="applyTrackColor(c)"></button>
+              <button class="track-color-reset" @click="applyTrackColor('')">{{ t('自动') }}</button>
+            </div>
             <div class="insp-row"><span>{{ t('通道') }}</span><b>{{ (curTrackInfo?.ch ?? 0) + 1 }}</b></div>
             <div class="insp-row"><span>{{ t('音色') }}</span><b>{{ String(timbre).padStart(3, '0') }}</b></div>
             <select v-model.number="timbre" class="select-input" style="width:100%" @change="timbreChange">
@@ -2687,6 +2818,7 @@ onBeforeUnmount(() => {
               <label v-for="{ tr, i } in visibleTracks" :key="i" class="et-item" :class="{ cur: i === trackIndex }">
                 <input type="checkbox" :checked="i === trackIndex || editTracks.includes(i)" :disabled="i === trackIndex"
                        @change="toggleEditTrack(i)" />
+                <span class="et-swatch" :style="{ background: trackColorOf(tr, i, { total: song?.tracks.length || 1, seed: song?.name || '' }) }"></span>
                 <span class="et-name">{{ tr.name }}</span>
                 <span class="muted small">{{ tr.notes.length }}</span>
               </label>
@@ -3685,4 +3817,23 @@ onBeforeUnmount(() => {
 .ed-adv .adv-row > .et-label:first-child { flex: 0 0 100%; font-size: var(--fs-xs); margin-bottom: 0; }
 .ed-adv .adv-row .et-btn { height: 21px; min-height: 21px; padding: 0 6px; font-size: var(--fs-xs); }
 .ed-adv .adv-row .select-input, .ed-adv .adv-row .num-input { height: 21px; font-size: var(--fs-xs); }
+
+.auto-save-btn { gap: 6px; }
+.auto-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--stone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--stone) 10%, transparent); flex: none; }
+.auto-dot.on { background: var(--t-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--t-ok) 16%, transparent); }
+.auto-save-on { border-color: color-mix(in srgb, var(--t-ok) 45%, var(--hairline)); background: color-mix(in srgb, var(--t-ok) 9%, transparent); }
+
+
+.track-edit-row { display:flex; align-items:center; gap:6px; margin-top:6px; }
+.track-swatch { width:14px; height:14px; border-radius:4px; border:1px solid var(--hairline); flex:none; }
+.track-name-input { flex:1; min-width:0; height:24px; padding:2px 6px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--ink); font-size:var(--fs-sm); }
+.track-name-input:focus { border-color:var(--accent); outline:none; }
+.color-btn { width:24px; height:24px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--slate); cursor:pointer; }
+.color-btn.on { border-color:var(--accent); color:var(--accent); }
+.track-color-pop { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; padding:6px; margin-top:5px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--surface); }
+.track-color-chip { width:100%; aspect-ratio:1; border:1px solid color-mix(in srgb, var(--hairline) 80%, transparent); border-radius:4px; cursor:pointer; }
+.track-color-chip:hover { transform:scale(1.12); }
+.track-color-reset { grid-column:span 8; height:22px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--slate); font-size:var(--fs-xs); cursor:pointer; }
+.et-swatch { width:9px; height:9px; border-radius:3px; flex:none; }
+
 </style>

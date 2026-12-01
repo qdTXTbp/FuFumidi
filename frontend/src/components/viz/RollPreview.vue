@@ -18,7 +18,7 @@ import {
   ROLL_LIMITS, collectNotes, collectTracks, rollWidth, rollHeight,
   noteRect, isNoteActive, followScroll, centerScrollTop, tempoFactorOf,
 } from '../../core/roll_preview.js';
-import { trackColor } from '../../core/palette.js';
+import { trackColorOf } from '../../core/palette.js';
 import { ensureAudio } from '../../audio.js';
 
 const props = defineProps({ page: { type: Boolean, default: false } });
@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
               :class="{ active: picked.has(tr.index) }" :disabled="!tr.count"
               :title="tr.count ? '' : t('这条轨没有音符')"
               @click="toggleTrack(tr.index)">
-        <span class="trk-dot" :style="{ background: trackColor(tr.index) }"></span>
+        <span class="trk-dot" :style="{ background: trackColorOf(tr, tr.index, { total: allTracks.length, seed: app.currentSong?.song?.name || '' }) }"></span>
         {{ tr.name || (t('轨') + ' ' + (tr.index + 1)) }}
         <span class="trk-n">{{ tr.count }}</span>
       </button>

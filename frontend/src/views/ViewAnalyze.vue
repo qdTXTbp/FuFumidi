@@ -10,7 +10,7 @@ const currentSong = computed(() => app.currentSong);
 const setView = (v) => app.setView(v);
 const toast = (m, t) => app.toast(m, t);
 import { KEY_NAME, noteName, fmtTime } from '../core/util.js';
-import { trackColor } from '../core/palette.js';
+import { trackColorOf } from '../core/palette.js';
 import { getPlayer } from '../audio.js';
 import { t } from '../core/i18n.js';
 
@@ -76,7 +76,7 @@ function draw() {
   barChart(byId('azDur'), a.dur, { labels: DUR_LABELS });
   // 音轨概览
   hBarChart(byId('azTracks'), song.tracks.map((tr, i) => ({
-    label: tr.name, val: tr.notes.length, color: trackColor(i),
+    label: tr.name, val: tr.notes.length, color: trackColorOf(tr, i, { total: song.tracks.length, seed: song.name || '' }),
   })));
   // 小节密度（可缩放）
   const sigN = a.sig.num || 4, barTicks = song.tpb * sigN;

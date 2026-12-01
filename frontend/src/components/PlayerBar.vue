@@ -388,6 +388,7 @@ function toggleCrossfade() {
               <Icon name="search" :size="13" />
               <input v-model="instQuery" class="text-input" :placeholder="t('搜索音色，如「钢琴」')" autofocus />
             </div>
+            <div class="mx-inst-note">{{ t('这里只改变试听音色，不写入 MIDI 文件；要保存请到编辑页修改音色并按「保存」。') }}</div>
             <div class="mx-inst-list">
               <button v-for="it in instFiltered" :key="it.program" class="mx-inst-item"
                       :class="{ sel: it.program === state.tracks[instrumentFor].program }"
@@ -534,6 +535,7 @@ function toggleCrossfade() {
   border: 1px solid var(--border); border-radius: var(--r-md);
   color: var(--steel);
 }
+.mx-inst-note { margin: 0 2px var(--sp-2); padding: 6px 8px; border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--hairline)); border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--text2); font-size: var(--fs-xs); line-height: 1.5; }
 .mx-inst-list {
   flex: 1; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; gap: 2px;

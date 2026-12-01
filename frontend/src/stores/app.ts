@@ -4,7 +4,7 @@ import { defineStore } from 'pinia';
 import { ensureAudio, ensureEngineHealthy } from '../audio';
 import { parseMidi, buildSong } from '../core/midi';
 import { fmtTime } from '../core/util';
-import { trackColor } from '../core/palette';
+import { trackColorOf } from '../core/palette';
 import { usePlaylistStore } from './playlist';
 import { bridge } from '../api';
 import { t } from '../core/i18n';
@@ -16,6 +16,38 @@ import { seekTarget } from '../core/transport_keys';
      既没必要也容易出怪问题（`instanceof`、方法接收者）。全仓库只有本文件用它们（grep 过）。 */
 let audioEl: HTMLAudioElement | null = null;
 let audioUrl = '';
+
+/* 歌曲轨道显示色的用户覆盖（usermeta kind=song）。 */
+let _songMetaCache: Record<string, any> | null = null;
+let _songMetaPromise: Promise<Record<string, any>> | null = null;
+async function loadSongMetaMap(): Promise<Record<string, any>> {
+  if (_songMetaCache) return _songMetaCache;
+  if (_songMetaPromise) return _songMetaPromise;
+  _songMetaPromise = (async () => {
+    try {
+      const r = bridge && bridge.usermeta && bridge.usermeta.list ? await bridge.usermeta.list() : null;
+      _songMetaCache = (r && r.ok && r.items) ? r.items : {};
+    } catch (e) { _songMetaCache = {}; }
+    return _songMetaCache || {};
+  })();
+  const v = await _songMetaPromise;
+  _songMetaPromise = null;
+  return v;
+}
+async function hydrateTrackColors(item: any): Promise<void> {
+  const song = item && item.song;
+  if (!song || !Array.isArray(song.tracks) || !item.id) return;
+  try {
+    const map = await loadSongMetaMap();
+    const colors = map['song:' + item.id] && map['song:' + item.id].trackColors;
+    if (!colors || typeof colors !== 'object') return;
+    for (const [k, v] of Object.entries(colors)) {
+      const i = Number(k);
+      if (!Number.isInteger(i) || i < 0 || i >= song.tracks.length) continue;
+      if (typeof v === 'string' && /^#[0-9a-f]{3,8}$/i.test(v)) song.tracks[i].color = v;
+    }
+  } catch (e) {}
+}
 
 /* hint = 悬停解释。用户复核里点名「调教 / 声部轨 / 曲库 / 对齐偏移」这类圈内术语没有解释 ——
    导航是最需要解释的一层（新用户第一眼看到的就是它）。 */
@@ -616,15 +648,82 @@ export const useAppStore = defineStore('app', {
         else await this.selectSong(this.songs[0].id);
       }
     },
-    /** 把字节写成曲目的真实 .mid 文件；失败返回空串（不影响入库，后续自检会重建） */
-    async writeMidiFile(name: string, bytes: any): Promise<string> {
+    /** 把字节写成曲目的真实 .mid 文件；path 用于覆盖当前曲目原文件。
+     *  失败返回空串（不影响入库，后续自检会重建） */
+    async writeMidiFile(name: string, bytes: any, path: string = ''): Promise<string> {
       try {
         if (!bridge || typeof bridge.writeMidi !== 'function') return '';
         const b = toBytes(bytes);
         if (!b) return '';
-        const r = await bridge.writeMidi({ name, bytes: b });
+        const r = await bridge.writeMidi({ name, bytes: b, path: path || undefined });
         return (r && r.ok && r.path) ? String(r.path) : '';
       } catch (e) { return ''; }
+    },
+    /** 保存当前曲目：覆盖原 .mid、更新内存字节、IndexedDB 与 SQLite。
+     *  这是编辑页「保存」按钮的后端；与「导出」不同，不弹保存对话框。 */
+    async saveCurrentSongBytes(bytes: any): Promise<{ ok: boolean; path?: string; error?: string }> {
+      const s: any = this.currentSong;
+      if (!s || !s.song) return { ok: false, error: t('没有当前曲目') };
+      const b = toBytes(bytes);
+      if (!b) return { ok: false, error: t('MIDI 编码为空') };
+      const oldPath = String((s.meta && s.meta.path) || '');
+      const filePath = await this.writeMidiFile(s.name, b, oldPath);
+      if (!filePath) return { ok: false, error: t('文件写入失败') };
+      const now = Date.now();
+      s.__bytes = b;
+      s.meta = {
+        ...(s.meta || {}),
+        size: b.byteLength,
+        time: now,
+        tracks: Array.isArray(s.song.tracks) ? s.song.tracks.length : 0,
+        dur: Number(s.song.totalSec) || 0,
+        fp: contentFp(s.name, b),
+        path: filePath,
+      };
+      try {
+        await idbPut(STORE_SONGS, {
+          id: s.id, name: s.name, size: s.meta.size, time: now, dur: s.meta.dur,
+          fp: s.meta.fp, path: filePath, bytes: b,
+        });
+      } catch (e) { /* IndexedDB 失败不阻断文件保存 */ }
+      try {
+        await dbSongPut({
+          id: s.id, name: s.name, size: s.meta.size, time: now, dur: s.meta.dur,
+          fp: s.meta.fp, path: filePath, bytes: Array.from(b as any),
+        });
+      } catch (e) { /* SQLite 失败不阻断文件保存 */ }
+      return { ok: true, path: filePath };
+    },
+    /** 保存某曲目的轨道显示色覆盖；color='' 表示恢复自动。 */
+    async setTrackColor(index: number, color: string): Promise<boolean> {
+      const item: any = this.currentSong;
+      const song = item && item.song;
+      if (!song || !Array.isArray(song.tracks) || !song.tracks[index] || !item.id) return false;
+      const next = color && /^#[0-9a-f]{3,8}$/i.test(color) ? color : '';
+      if (next) song.tracks[index].color = next; else delete song.tracks[index].color;
+      const st = (this.tracks || []).find((x: any) => x.index === index);
+      if (st) st.color = next || trackColorOf(song.tracks[index], index, { total: song.tracks.length, seed: song.name || item.name || '' });
+      try {
+        const map = await loadSongMetaMap();
+        const key = 'song:' + item.id;
+        const cur = (map[key] && map[key].trackColors) ? { ...map[key].trackColors } : {};
+        if (next) cur[String(index)] = next; else delete cur[String(index)];
+        if (bridge && bridge.usermeta && bridge.usermeta.set) {
+          const r = await bridge.usermeta.set('song', item.id, { trackColors: cur });
+          if (r && r.ok) {
+            _songMetaCache = { ...map, [key]: { ...(map[key] || {}), trackColors: cur } };
+            return true;
+          }
+        }
+      } catch (e) {}
+      try {
+        const raw = JSON.parse(localStorage.getItem('fufumidi_track_colors') || '{}');
+        const bag = raw[item.id] || {};
+        if (next) bag[String(index)] = next; else delete bag[String(index)];
+        raw[item.id] = bag;
+        localStorage.setItem('fufumidi_track_colors', JSON.stringify(raw));
+      } catch (e) {}
+      return true;
     },
     /**
      * 曲库文件自检：保证「每个 MIDI 曲目都有真实 .mid 文件」。
@@ -820,7 +919,7 @@ export const useAppStore = defineStore('app', {
           mute: false,
           solo: false,
           pan: 0,
-          color: trackColor(i),
+          color: trackColorOf(tr, i, { total: item.song.tracks.length, seed: item.song.name || item.name || '' }),
           noteCount: tr.notes.length,
         };
       });

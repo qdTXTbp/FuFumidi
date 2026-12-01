@@ -346,8 +346,10 @@ html.reduce-motion video.app-wallpaper { display: none; }
 .topbar-tabs-slot .song-tabs .st-scroll { justify-content: space-between; }
 .topbar-tabs-slot .song-tabs .song-tab { flex: 1 1 0 !important; min-width: 90px !important; max-width: none !important; }
 
-/* 页面标题贴片已彻底退出界面：页面上下文由分组页签/内容本身承担，不要再渲染大标题条 */
-.page-head, .page-head-sm { display: none !important; }
+/* 页面标题：资源中心的子页/资源主页仍由页签承担；其余无页签的次级页面恢复紧凑标题，避免只剩空白。 */
+.rc-page > .page-head,
+.rc-tab-content .page-head,
+.rc-tab-content .page-head-sm { display: none !important; }
 
 .topbar-tabs-slot .song-tabs .song-tab:only-child { flex: 0 1 320px !important; }
 

@@ -8,16 +8,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { trackColor, TRACK_FALLBACK, VIEW_TRACK_RAMP } from '../src/core/palette.js';
+import { trackColor, trackColorOf, TRACK_FALLBACK, VIEW_TRACK_RAMP } from '../src/core/palette.js';
 
-test('issue #39：轨色按 8 色主题色板取值（node 无 document 时走 TRACK_FALLBACK）', () => {
-  assert.equal(trackColor(0), '#3b82f6');
-  assert.equal(trackColor(3), '#f59e0b', 'Voice 在用户截图里是土黄');
-  assert.equal(trackColor(4), '#ef4444', 'drum 在用户截图里是红');
-  assert.equal(trackColor(8), trackColor(0), '超过 8 轨按 8 回绕');
-  assert.equal(trackColor(-1), trackColor(7), '负数也回绕');
-  assert.equal(trackColor(undefined), trackColor(0));
+test('轨道颜色：稳定、唯一、支持 seed 与自定义色', () => {
+  assert.match(trackColor(0), /^hsl\(/);
+  assert.equal(trackColor(0), trackColor(0), '同一索引必须稳定');
   assert.equal(trackColor('2'), trackColor(2), '字符串轨号也能用');
+  const colors = Array.from({ length: 24 }, (_, i) => trackColor(i, { total: 24, seed: 'song-a' }));
+  assert.equal(new Set(colors).size, 24, '24 轨颜色必须唯一');
+  assert.notDeepEqual(
+    Array.from({ length: 8 }, (_, i) => trackColor(i, { total: 8, seed: 'a' })),
+    Array.from({ length: 8 }, (_, i) => trackColor(i, { total: 8, seed: 'b' })),
+    '不同曲目 seed 应得到不同颜色映射',
+  );
+  assert.equal(trackColorOf({ color: '#ff0000' }, 3), '#ff0000', '自定义色优先');
+  assert.notEqual(trackColorOf({ color: 'not-a-color' }, 3), 'not-a-color', '非法色回退自动色');
 });
 
 test('issue #39 的核心断言：同索引在两套色板上必须是不同颜色', () => {

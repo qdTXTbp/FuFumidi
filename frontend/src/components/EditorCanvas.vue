@@ -1,5 +1,5 @@
 <script setup>
-import { themeColor, TRACK_FALLBACK } from '../core/palette.js';
+import { themeColor, trackColorOf, TRACK_FALLBACK } from '../core/palette.js';
 // 可编辑钢琴卷帘：选择 / 画笔 / 橡皮 · 拖拽移动 · 缩放平移 · 撤销重做
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import { useAppStore } from '../stores/app';
@@ -859,7 +859,7 @@ function draw() {
   // 大工程 LOD：缩到很小时只画中高力度音符，静音/轻力度音符留到放大后；选中项始终保留。
   const lod = rowH.value < 3 || pxPerTick.value < 0.02;
   for (const tr of s.tracks) {
-    const col = noteColor(tr.index, pal);
+    const col = trackColorOf(tr, tr.index, { total: s.tracks.length, seed: s.name || '' });
     const ns = tr.notes;
     if (!ns.length) continue;
     // 上界：start <= viewT1
@@ -966,10 +966,15 @@ function draw() {
   // 框选
   if (dragState.value && dragState.value.type === 'marquee' && dragState.value.box) {
     const b = dragState.value.box;
-    ctx2d.strokeStyle = pal.curve; ctx2d.lineWidth = 1;
-    ctx2d.strokeRect(b.x, b.y, b.w, b.h);
+    // 先铺淡填充，再画高对比虚线边框：深色/浅色主题下都能看见
     ctx2d.fillStyle = pal.tintStrong;
     ctx2d.fillRect(b.x, b.y, b.w, b.h);
+    ctx2d.save();
+    ctx2d.strokeStyle = pal.sel;
+    ctx2d.lineWidth = 1.5;
+    ctx2d.setLineDash([5, 3]);
+    ctx2d.strokeRect(b.x + 0.5, b.y + 0.5, Math.max(0, b.w - 1), Math.max(0, b.h - 1));
+    ctx2d.restore();
   }
 }
 const dragState = ref(null);
@@ -1456,6 +1461,8 @@ function onMove(e) {
         if (n.start <= t1 && n.end >= t0 && n.midi >= m0 && n.midi <= m1) selection.add(n);
       }
     }
+    // 框选期间必须重绘；此前只有 pointerup 才 draw，拖动过程中框几乎不可见
+    draw();
   } else if (d.type === 'vel') {
     // 竖直拖动改力度：约 2px = 1 级，够细也够快
     const dv = (d.startY - y) * 0.5;
@@ -2054,6 +2061,8 @@ function pushStateForTrack(ti, label) {
   redoStack.length = 0;
 }
 function notifyExternalEdit() { afterEdit(); }
+/** 仅刷新显示层（改轨道颜色后调用，不写入撤销栈）。 */
+function refreshVisual() { markDirty(); draw(); }
 function resetView() { computeRange(); viewTick.value = 0; zoom.value = 1; fit(); }
 
 defineExpose({
@@ -2064,7 +2073,7 @@ defineExpose({
   selectAll, selectNone, selCount, selInfo,
   setSelVel, setSelBend, setSelMidi, setSelStart, setSelLen, applyVelCurve, replaceNotes, selNotes, selRef, selectNotes, applyDraft,
   toggleMute, setSelMuted, selMuted,
-  addPedal, delPedal, selSpan, addNote, deleteNotes, pushStateForTrack, notifyExternalEdit,
+  addPedal, delPedal, selSpan, addNote, deleteNotes, pushStateForTrack, notifyExternalEdit, refreshVisual,
   // 参数化工具的实时预览（M2）
   beginPreview, previewing, previewCount, applyPreviewNow, commitPreview, cancelPreview,
   // 悬停工具条（M3）

@@ -15,6 +15,7 @@ const CommandPalette = defineAsyncComponent(() => import('./components/CommandPa
 const GuideOverlay = defineAsyncComponent(() => import('./components/GuideOverlay.vue'));
 const AppearancePanel = defineAsyncComponent(() => import('./components/AppearancePanel.vue'));
 const ChangeLogOverlay = defineAsyncComponent(() => import('./components/ChangeLogOverlay.vue'));
+const LanguageWelcome = defineAsyncComponent(() => import('./components/LanguageWelcome.vue'));
 const TaskCenter = defineAsyncComponent(() => import('./components/TaskCenter.vue'));
 const XmlBatchExport = defineAsyncComponent(() => import('./components/XmlBatchExport.vue'));
 import { ref, computed, reactive } from 'vue';
@@ -44,6 +45,8 @@ const tabsStore = useTabsStore();
 const settingsStore = useSettingsStore();
 const vizBg = useVizBgStore();
 const wallpaperPromptOpen = ref(false);
+const firstRunLangOpen = ref(false);
+let guidePending = false;
 const route = useRoute();
 const router = useRouter();
 // P1-14 B3：启动时先同步抓一次会话（避免首帧路由 watcher 写入把上次会话覆盖掉）
@@ -256,6 +259,19 @@ const toggleLoop = () => app.toggleLoop();
 const toggleMetro = () => app.toggleMetro();
 
 const bridge = window.fuBridge;
+function markFirstRunDone() {
+  try { localStorage.setItem('fufumidi_first_run_done', '1'); } catch (e) {}
+  try { bridge && bridge.saveSettings && bridge.saveSettings({ first_run_done: true }); } catch (e) {}
+}
+async function finishLanguage(pick) {
+  const chosen = pick || browserLang();
+  setLang(chosen);
+  try { localStorage.setItem('fufumidi_lang', chosen); } catch (e) {}
+  try { localStorage.setItem('fufumidi_first_run_done', '1'); } catch (e) {}
+  try { if (bridge && bridge.saveSettings) await bridge.saveSettings({ lang: chosen, first_run_done: true }); } catch (e) {}
+  firstRunLangOpen.value = false;
+  if (guidePending) { guidePending = false; state.ui.guideOpen = true; }
+}
 
 /* 字号 / 密度 / 全局缩放：取值域与落点都在 core/display.js（设置面板用的是同一份），
    这里只负责"启动时先按 localStorage 应用一次"（防闪烁）。 */
@@ -275,24 +291,30 @@ async function initGlobal() {
   if (!hasLsTheme && s.theme) applyTheme(s.theme, s.accent || '', lt.mode);
 
   // 2) 语言 / 字号 / 密度（localStorage 优先，settings 兜底）
-  // 语言“首次启动”语义：安装后的第一次运行才按浏览器语言确定并记住；
-  // 更新/覆盖安装会保留本地存储，不会重置用户语言（见 setLang / browserLang）。
+  // 首次安装：先选语言，再开新手引导；自动更新保留设置，绝不重复弹。
   let lang = 'zh', font = null, density = null;
+  let storedLang = '', sLang = '';
+  let guideDone = false, guideUiSeen = false;
+  try { guideDone = !!localStorage.getItem('fufumidi_guide_done'); } catch (e) {}
+  try { guideUiSeen = !!localStorage.getItem('fufumidi_guide_ui4_seen'); } catch (e) {}
+  let firstRunDone = !!(s && s.first_run_done);
+  try { firstRunDone = firstRunDone || localStorage.getItem('fufumidi_first_run_done') === '1'; } catch (e) {}
   try {
-    const stored = localStorage.getItem('fufumidi_lang');
-    const sLang = (s && s.lang) || '';
-    if (stored) {
-      lang = stored;                       // 用户已设定过（或更新后保留）→ 用它
-    } else if (sLang) {
-      lang = sLang;                        // 设置里存过 → 用它
-    } else {
-      lang = browserLang();                // 安装后首次启动 → 按浏览器语言
-      try { localStorage.setItem('fufumidi_lang', lang); } catch (e) {}
+    storedLang = localStorage.getItem('fufumidi_lang') || '';
+    sLang = (s && s.lang) || '';
+    const initialized = !!(storedLang || sLang || firstRunDone || guideDone || guideUiSeen || (s && s.guide_done));
+    if (storedLang) lang = storedLang;
+    else if (sLang) lang = sLang;
+    else {
+      lang = browserLang();
+      if (!initialized) firstRunLangOpen.value = true;
     }
+    if (storedLang || sLang || guideDone || guideUiSeen || (s && s.guide_done)) firstRunDone = true;
     font = localStorage.getItem('fufumidi_font');
     density = localStorage.getItem('fufumidi_density');
   } catch (e) { lang = (s && s.lang) || 'zh'; }
-  setLang(lang);
+  if (!firstRunLangOpen.value) setLang(lang);
+  else guidePending = true;
   /* 三件一起应用：localStorage 优先、settings 兜底（缩放同理，见 core/display.js） */
   const dp = loadDisplayPrefs();
   applyDisplayPrefs({
@@ -311,14 +333,13 @@ async function initGlobal() {
     }).catch(() => { state.integrity = { ok: true, issues: [], error: '' }; });
   }
 
-  // 4) 新手引导：首次启动展示
-  let guideDone = false;
-  let guideUiSeen = false;
-  try { guideDone = !!localStorage.getItem('fufumidi_guide_done'); } catch (e) {}
-  try { guideUiSeen = !!localStorage.getItem('fufumidi_guide_ui4_seen'); } catch (e) {}
-  // UI 改版后的首次启动也弹一次新版引导；E2E 实例不弹，避免遮挡自动用例。
+  // 4) 新手引导：只有真正首次安装才自动展示；更新用户绝不重复弹。
   const guideE2E = !!(window.fuBridge && window.fuBridge.e2e);
-  if (!guideE2E && (!guideUiSeen || (!guideDone && !s.guide_done))) state.ui.guideOpen = true;
+  if (!guideE2E) {
+    if (firstRunLangOpen.value) guidePending = true;
+    else if (!firstRunDone && !guideDone && !guideUiSeen) state.ui.guideOpen = true;
+    else if (!firstRunDone) markFirstRunDone();
+  }
 
   // 5) 首次启动壁纸询问（仅一次，未设置壁纸时）
   if (!s.wallpaper_prompt_done && !s.custom_wallpaper) {
@@ -969,6 +990,7 @@ _endHold();
     </Transition>
     <Transition name="ov">
       <AppearancePanel v-if="state.ui.appearanceOpen" />
+    <LanguageWelcome v-if="firstRunLangOpen" @done="finishLanguage" />
     <GuideOverlay v-if="state.ui.guideOpen" />
     </Transition>
     <Transition name="ov">

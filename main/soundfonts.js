@@ -5,6 +5,7 @@
 const Paths = require('./paths');
 const DS = require('./download-source');
 const createFastDownload = require('./fast-download');
+const { SOUNDFONT_I18N } = require('./soundfont-i18n');
 
 // 自定义目录（用户上传/下载的 SF2）在数据根目录的 soundfonts/ 下（默认位于工具目录旁，
 // 不挤占 C 盘）；内置随包分发的（如 renderer/vendor/soundfonts/GeneralUser.sf2）由 soundfont:list 单独列出。
@@ -488,6 +489,7 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
       const isBuiltin = !!it.bundledPath && complete;
       out.push({
         id: it.id, name: it.name, version: it.version, desc: it.desc,
+        i18n: SOUNDFONT_I18N[it.id] || null,
         size, expected: it.size, license: it.license,
         downloaded: complete,
         builtin: isBuiltin,

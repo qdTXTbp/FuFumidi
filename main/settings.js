@@ -24,6 +24,7 @@ const DEFAULT_SETTINGS = {
      两者用户常想放不同地方（B 站 2026-11-09 反馈）。 */
   'export.default_dir': '',
   guide_done: false,
+  first_run_done: false,
   advanced_mode: false,
   /* P2-6 AI 生成（可选、默认关）：本地生成命令由用户自备；
      默认命令留空 = not-configured，不会联网也不会内置模型。 */

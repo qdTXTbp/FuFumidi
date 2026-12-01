@@ -601,7 +601,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page rc-page">
     <div class="page-head">
       <div class="page-ic"><Icon name="box" :size="20" /></div>
       <div class="grow">
