@@ -1182,28 +1182,45 @@ export const useAppStore = defineStore('app', {
         localStorage.setItem('fufumidi_tags', JSON.stringify(m));
       } catch (e) {}
     },
-    /** 重命名曲目（用户：「侧边栏对歌曲的编辑信息功能要可以重命名」）。
-     *  只改**曲库里的名字**并写回库，不动磁盘上的文件 —— 改名不改文件是刻意的：
-     *  文件名一改，用户的播放列表/云同步/历史里引用的路径全会失效。 */
+    /** 重命名曲目：先改磁盘文件名，再同步曲库/数据库。
+     *  旧实现误用 s.path（实际路径在 s.meta.path），因此只改了显示名；
+     *  dbSongsPut 又传了整条 item 而不是扁平记录，重启后旧记录覆盖回来。 */
     async renameSong(id: string, name: string) {
       const n = String(name || '').trim();
       const s: any = this.songs.find((x: any) => x.id === id);
       if (!s || !n || n === s.name) return false;
       const b: any = (typeof window !== 'undefined') ? (window as any).fuBridge : null;
-      /* ★ 用户要求「重命名同步动磁盘文件名」：**先改文件**，改不动就整个放弃 ——
-         库里改了、磁盘还是旧名，是最糟的中间态（导出、分享、"在文件夹中显示"全对不上）。 */
-      if (b && typeof b.renameMidi === 'function' && s.path) {
-        const oldPath = String(s.path);
+      const oldPath = String(s.meta?.path || s.path || '');
+      if (b && typeof b.renameMidi === 'function' && oldPath) {
         let r: any = null;
         try { r = await b.renameMidi(oldPath, n); } catch (e: any) { r = { ok: false, error: String((e && e.message) || e) }; }
         if (!r || !r.ok) { this.toast(t('重命名失败：') + String((r && r.error) || ''), 'error'); return false; }
-        if (r.path) {
-          s.path = r.path;
-          if (s.meta && s.meta.fp === oldPath) s.meta.fp = r.path;   // 指纹里也存了路径，一起换
-        }
+        if (r.path) s.meta.path = String(r.path);
       }
       s.name = n;
-      if (b && typeof b.dbSongsPut === 'function') { try { await b.dbSongsPut(s); } catch (e) {} }
+      if (s.song) s.song.name = n;
+      // 异步读取字节只用于把完整记录写回 DB；不会改变 MIDI 内容。
+      let bytes: any = toBytes(s.__bytes);
+      if (!bytes) { try { const rec = await idbGet(STORE_SONGS, s.id); bytes = toBytes(rec && rec.bytes); } catch (e) {} }
+      const size = Number(s.meta?.size) || (bytes ? bytes.length : 0);
+      const time = Number(s.meta?.time) || 0;
+      const dur = Number(s.meta?.dur) || 0;
+      const fp = String(s.meta?.fp || '');
+      const pathNow = String(s.meta?.path || '');
+      try {
+        await idbPut(STORE_SONGS, {
+          id: s.id, name: n, size, time, dur, fp, path: pathNow,
+          bytes: bytes || new Uint8Array(0),
+        });
+      } catch (e) {}
+      if (b && typeof b.dbSongsPut === 'function') {
+        try {
+          await b.dbSongsPut({
+            id: s.id, name: n, size, time, dur, fp, path: pathNow,
+            bytes: bytes ? Array.from(bytes as any) : [],
+          });
+        } catch (e) {}
+      }
       return true;
     },
     async editTags(id: string) {

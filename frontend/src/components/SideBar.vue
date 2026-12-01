@@ -201,7 +201,9 @@ function removeInfoTag(i) { infoForm.tags = removeTagAt(infoForm.tags, i); }
 async function saveInfo() {
   const s = infoTarget.value;
   if (!s) return;
+  const nameChanged = infoForm.name.trim() && infoForm.name.trim() !== s.name;
   const renamed = await app.renameSong(s.id, infoForm.name);
+  if (nameChanged && !renamed) return;
   app.setSongTags(s.id, {
     artist: infoForm.artist.trim(), album: infoForm.album.trim(), genre: infoForm.genre.trim(),
     tags: cleanTags(infoForm.tags),
