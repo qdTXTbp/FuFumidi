@@ -1190,7 +1190,8 @@ export const useAppStore = defineStore('app', {
       const s: any = this.songs.find((x: any) => x.id === id);
       if (!s || !n || n === s.name) return false;
       const b: any = (typeof window !== 'undefined') ? (window as any).fuBridge : null;
-      const oldPath = String(s.meta?.path || s.path || '');
+      if (!s.meta) s.meta = {};
+      const oldPath = String(s.meta.path || s.path || '');
       if (b && typeof b.renameMidi === 'function' && oldPath) {
         let r: any = null;
         try { r = await b.renameMidi(oldPath, n); } catch (e: any) { r = { ok: false, error: String((e && e.message) || e) }; }

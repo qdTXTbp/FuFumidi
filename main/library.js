@@ -130,6 +130,7 @@ function registerLibraryIpc({ ipcMain, path, fs, shell, rustInvoke }) {
       .replace(/\s+/g, ' ')
       .trim()
       .replace(/[. ]+$/, '');              // 结尾的点/空格 Windows 不接受
+    base = base.replace(/\.(mid|midi|kar|rmi)$/i, '').trim();
     if (!base) return { ok: false, error: '名字不能为空' };
     if (base.length > 120) base = base.slice(0, 120);
     let dst = path.join(dir, base + ext);
