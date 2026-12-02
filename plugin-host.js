@@ -466,6 +466,22 @@ class PluginHost {
     }
   }
 
+  /** 读取旧版 renderer 脚本，交给前端 iframe 宿主执行。 */
+  getUi(id) {
+    const pl = this._plugins.get(id);
+    if (!pl) return { ok: false, error: '插件不存在：' + id };
+    if (!pl.manifest || !pl.manifest.renderer) return { ok: false, error: '插件没有界面' };
+    const file = path.resolve(pl.dir, String(pl.manifest.renderer));
+    const root = path.resolve(pl.dir);
+    if (file !== root && !file.startsWith(root + path.sep)) return { ok: false, error: 'UI 路径越界' };
+    try {
+      const code = fs.readFileSync(file, 'utf8');
+      return { ok: true, id: pl.id, name: pl.manifest.name || pl.id, code };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e) };
+    }
+  }
+
   list() {
     return Array.from(this._plugins.values()).map(pl => ({
       id: pl.id,
@@ -475,6 +491,7 @@ class PluginHost {
       description: pl.manifest.description || '',
       icon: pl.manifest.icon || '',
       enabled: pl.enabled,
+      hasUi: !!(pl.manifest && pl.manifest.renderer),
       commands: Array.from(pl.commands.keys()),
     }));
   }

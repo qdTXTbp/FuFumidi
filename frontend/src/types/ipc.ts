@@ -252,6 +252,7 @@ export interface PluginInfo {
   description?: string;
   icon?: string;
   enabled: boolean;
+  hasUi?: boolean;
   commands?: string[];
 }
 
@@ -1342,6 +1343,7 @@ export interface FuBridge {
     setEnabled(id: string, enabled: boolean): Promise<GeneralResult>;
     uninstall(id: string, opts?: { keepSettings?: boolean }): Promise<GeneralResult & { trashedTo?: string }>;
     invoke(id: string, cmd: string, payload: any): Promise<any>;
+    getUi(id: string): Promise<{ ok: boolean; id?: string; name?: string; code?: string; error?: string }>;
     rescan(): Promise<PluginInfo[]>;
     openDocs(): Promise<void>;
     openDir(): Promise<void>;

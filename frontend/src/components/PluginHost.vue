@@ -1,0 +1,128 @@
+<template>
+  <div class="plugin-host-mask" @click.self="$emit('close')">
+    <div class="plugin-host-card" role="dialog" aria-modal="true" :aria-label="plugin?.name || '插件'">
+      <div class="plugin-host-head">
+        <b>{{ plugin?.name || '插件' }}</b>
+        <span v-if="plugin?.version">v{{ plugin.version }}</span>
+        <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="$emit('close')"><Icon name="close" :size="14" /></button>
+      </div>
+      <div v-if="loading" class="plugin-host-state">{{ t('正在加载插件界面…') }}</div>
+      <div v-else-if="error" class="plugin-host-state err">{{ error }}</div>
+      <iframe
+        v-else
+        ref="frameEl"
+        class="plugin-host-frame"
+        sandbox="allow-scripts allow-forms"
+        :srcdoc="srcdoc"
+        :title="plugin?.name || '插件'"
+      ></iframe>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import Icon from './Icon.vue';
+import { t } from '../core/i18n.js';
+import { useAppStore } from '../stores/app';
+
+const props = defineProps<{ plugin: any }>();
+const emit = defineEmits<{ close: [] }>();
+const app = useAppStore();
+const bridge = (window as any).fuBridge;
+const loading = ref(true);
+const error = ref('');
+const code = ref('');
+const frameEl = ref<HTMLIFrameElement | null>(null);
+let removeListener: (() => void) | null = null;
+
+const srcdoc = computed(() => {
+  if (!code.value) return '';
+  const id = String(props.plugin?.id || '');
+  const readyEvent = 'fuplugin:' + id + ':ready';
+  const safeCode = code.value.replace(/<\/script/gi, '<\\/script');
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    html,body{margin:0;padding:0;background:transparent;color:var(--ink,#0c0d10);font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+    *{box-sizing:border-box}
+  </style></head><body>
+  <div id="plugin-panel"></div>
+  <script>
+  (function(){
+    var pending = new Map(); var seq = 0;
+    function rpc(method, payload) {
+      return new Promise(function(resolve, reject) {
+        var rid = ++seq;
+        pending.set(rid, { resolve: resolve, reject: reject });
+        parent.postMessage({ type: 'fufumidi-plugin-rpc', id: rid, method: method, payload: payload }, '*');
+      });
+    }
+    window.fuBridge = {
+      pickFile: function(o) { return rpc('pickFile', o || {}); },
+      plugins: { invoke: function(id, cmd, payload) { return rpc('invoke', { id: id, cmd: cmd, payload: payload }); } }
+    };
+    window.addEventListener('message', function(ev) {
+      var d = ev.data || {};
+      if (!d || d.type !== 'fufumidi-plugin-rpc-reply') return;
+      var p = pending.get(d.id); if (!p) return;
+      pending.delete(d.id);
+      if (d.ok) p.resolve(d.result); else p.reject(new Error(d.error || 'plugin rpc failed'));
+    });
+    window.addEventListener('load', function() {
+      setTimeout(function() { window.dispatchEvent(new CustomEvent(${JSON.stringify(readyEvent)})); }, 120);
+    });
+  })();
+  <\/script>
+  <script>${safeCode}<\/script>
+  </body></html>`;
+});
+
+function onMessage(ev: MessageEvent) {
+  const frame = frameEl.value && frameEl.value.contentWindow;
+  if (!frame || ev.source !== frame) return;
+  const d = ev.data || {};
+  if (!d || d.type !== 'fufumidi-plugin-rpc') return;
+  const reply = (ok: boolean, result?: any, err?: string) => {
+    try { frame.postMessage({ type: 'fufumidi-plugin-rpc-reply', id: d.id, ok: ok, result: result, error: err }, '*'); } catch (e) {}
+  };
+  (async () => {
+    try {
+      if (d.method === 'invoke') {
+        const p = d.payload || {};
+        const r = await bridge.plugins.invoke(p.id, p.cmd, p.payload);
+        reply(true, r);
+      } else if (d.method === 'pickFile') {
+        const p = await bridge.pickFile(d.payload || {});
+        reply(true, p || null);
+      } else {
+        reply(false, null, '不支持的插件接口：' + d.method);
+      }
+    } catch (e: any) {
+      reply(false, null, String((e && e.message) || e));
+    }
+  })();
+}
+
+onMounted(async () => {
+  window.addEventListener('message', onMessage);
+  removeListener = () => window.removeEventListener('message', onMessage);
+  try {
+    const r = await bridge.plugins.getUi(props.plugin.id);
+    if (!r || !r.ok || !r.code) error.value = (r && r.error) || t('插件没有可用的界面');
+    else code.value = r.code;
+  } catch (e: any) { error.value = String((e && e.message) || e); }
+  finally { loading.value = false; }
+});
+onBeforeUnmount(() => { if (removeListener) removeListener(); });
+</script>
+
+<style scoped>
+.plugin-host-mask { position: fixed; inset: 0; z-index: 180; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(4, 10, 18, .55); backdrop-filter: blur(8px); }
+.plugin-host-card { width: min(860px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: var(--canvas); box-shadow: var(--shadow-lg); overflow: hidden; }
+.plugin-host-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--hairline); flex: none; }
+.plugin-host-head b { font-size: var(--fs-lg); color: var(--ink); }
+.plugin-host-head span { font-size: var(--fs-xs); color: var(--text3); }
+.plugin-host-head .icon-btn { margin-left: auto; }
+.plugin-host-state { padding: 40px 24px; text-align: center; color: var(--text3); }
+.plugin-host-state.err { color: var(--error); }
+.plugin-host-frame { width: 100%; height: min(620px, 72vh); border: 0; background: transparent; display: block; }
+</style>

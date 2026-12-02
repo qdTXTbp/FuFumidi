@@ -344,6 +344,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
     setEnabled: (id, enabled) => ipcRenderer.invoke('plugins:setEnabled', id, enabled),
     uninstall: (id, opts) => ipcRenderer.invoke('plugins:uninstall', id, opts),
     invoke: (id, cmd, payload) => ipcRenderer.invoke('plugins:invoke', id, cmd, payload),
+    getUi: (id) => ipcRenderer.invoke('plugins:getUi', id),
     rescan: () => ipcRenderer.invoke('plugins:rescan'),
     openDocs: () => ipcRenderer.invoke('plugins:openDocs'),
     // 插件网（第三方作者发布插件的地方）

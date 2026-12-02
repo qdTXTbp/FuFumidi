@@ -41,6 +41,7 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
     ipcMain.handle('plugins:list', () => pluginHost.list());
     ipcMain.handle('plugins:setEnabled', (_e, id, enabled) => pluginHost.setEnabled(id, !!enabled));
     ipcMain.handle('plugins:invoke', (_e, id, cmd, payload) => pluginHost.invoke(id, cmd, payload));
+    ipcMain.handle('plugins:getUi', (_e, id) => pluginHost.getUi(id));
     ipcMain.handle('plugins:rescan', () => { pluginHost.loadAll(); return pluginHost.list(); });
 
     // ---- 插件市场安装 ----

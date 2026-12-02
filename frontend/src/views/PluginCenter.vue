@@ -12,6 +12,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import PluginIcon from '../components/PluginIcon.vue';
+import PluginHost from '../components/PluginHost.vue';
 import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
 
@@ -35,6 +36,7 @@ const localPlugins = ref<any[]>([]);     // 本地插件宿主列表（含内置
 const pluginLog = ref('');
 const uninstallTarget = ref<any>(null);
 const uninstallKeepSettings = ref(true);
+const uiPlugin = ref<any>(null);
 
 const bridge = window.fuBridge as any;
 
@@ -119,6 +121,7 @@ async function rescanPlugins() {
   try { localPlugins.value = await bridge.plugins.rescan() || []; } catch (e) { /* 忽略 */ }
   toast(t('已重新扫描插件目录'), 'ok');
 }
+function openPlugin(p: any) { if (p && p.hasUi) uiPlugin.value = p; }
 function askUninstall(p: any) {
   uninstallTarget.value = p;
   uninstallKeepSettings.value = true;
@@ -230,6 +233,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
             <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span class="pc-badge" :class="{ on: p.enabled }">{{ p.enabled ? t('已启用') : t('已禁用') }}</span></div>
             <small>{{ p.description || p.id }}</small>
           </div>
+          <button v-if="p.hasUi" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
           <button class="btn sm pc-inst-uninstall" @click.stop="askUninstall(p)">{{ t('卸载') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
             <input type="checkbox" :checked="p.enabled" @change="(e) => { p.enabled = (e.target as HTMLInputElement).checked; togglePlugin(p); }" />
@@ -325,6 +329,8 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         </div>
       </div>
     </div>
+    <PluginHost v-if="uiPlugin" :plugin="uiPlugin" @close="uiPlugin = null" />
+
     <div v-if="uninstallTarget" class="pc-mask" @click.self="closeUninstall">
       <div class="pc-dlg" role="dialog" aria-modal="true">
         <div class="pc-dlg-head">
@@ -420,6 +426,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
 .pc-note span { font-size: var(--fs-sm); line-height: 1.55; }
 .pc-inst-list { display: flex; flex-direction: column; gap: var(--sp-2); }
 .pc-inst { display: flex; align-items: center; gap: var(--sp-3); padding: 13px 15px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 72%, transparent); }
+.pc-inst-open { flex: none; }
 .pc-inst-uninstall { flex: none; color: var(--error); border-color: color-mix(in srgb, var(--error) 35%, var(--hairline)); }
 .pc-keep { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text2); }
 .pc-inst-ic { width: 36px; height: 36px; flex: none; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 9%, transparent); }
