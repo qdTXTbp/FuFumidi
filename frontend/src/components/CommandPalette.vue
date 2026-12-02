@@ -147,7 +147,12 @@ function onKey(e) {
   else if (e.key === 'Escape') { e.preventDefault(); close(); }
 }
 
-onMounted(async () => { await nextTick(); inputEl.value && inputEl.value.focus(); });
+onMounted(async () => {
+  await nextTick();
+  inputEl.value && inputEl.value.focus();
+  await loadPluginCommands();
+  commands.value = buildCommands();
+});
 
 /* ---------------- 导入 MIDI（命令面板内隐藏文件选择） ---------------- */
 function onFileChange(e) {
