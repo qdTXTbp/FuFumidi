@@ -1,46 +1,112 @@
-# VST3 离线渲染（P2-1 Phase A）
+# FuFumidi 插件使用与开发
 
-> 真实 VST3 插件需要宿主库。应用不内置宿主/插件：宿主用 **pedalboard**（Python，JUCE 封装），
-> 插件由用户自备。找不到宿主时明确返回 backend-missing，不会静默退化成内置节点。
+## 用户使用
 
-## 组件
+1. 打开「资源 → 插件中心」。
+2. 在「插件中心」页签选择正式通道，下载并安装。
+3. 安装确认页会显示名称、版本、作者、入口和声明的权限；确认后安装。
+4. 切到「已安装」：
+   - 开关：启用/禁用插件。禁用会停止插件运行时。
+   - 打开：有界面的插件在沙箱 iframe 中打开；不在应用页面里执行插件全局脚本。
+   - 卸载：先停止插件，再把目录移到插件根目录的 `.trash`；可选择保留设置。
+   - 重新扫描：手动放入插件目录后刷新。
+5. 插件目录：
 
-| 文件 | 作用 |
-|---|---|
-| `engine/plugin_render.py` | 离线宿主 CLI：`list` / `fx` / `instrument`，输出单行 JSON |
-| `main/plugin-host.js` | IPC：`plugin:status/list/pickDir/pickFile/pickAudio/savePath/renderFile` |
-| `frontend/src/views/ViewConvert.vue` | 转换页「VST3 离线渲染（实验）」按钮：选插件 → 选输入 WAV → 选输出 → 渲染 |
-
-## 宿主环境（自备，不随包分发）
-
-```powershell
-# 任意 Python 3.12 环境（示例用 uv）
-uv venv --python 3.12 E:\Midi\_attic\envs\plugin-uv
-uv pip install --python E:\Midi\_attic\envs\plugin-uv\Scripts\python.exe pedalboard numpy soundfile mido
+```text
+%APPDATA%/FuFumidi/fufumidi/plugins/<插件目录>/
 ```
 
-- 解释器：设置 `plugin.host_python`，或环境变量 `FUFUMIDI_PLUGIN_PYTHON`；开发机默认回退 `_attic/envs/plugin-uv`。
-- 插件目录：设置 `plugin.dirs`（数组）或 `FUFUMIDI_PLUGIN_DIRS`（`;` 分隔）；开发机默认 `_attic/plugins`。
-- 插件路径：`.vst3` 包目录或包内 DLL 均可（Windows 上 pedalboard 实际加载包内 `Contents/x86_64-win/*.vst3`）。
+插件是本地可信代码；只安装来源可信的包。
 
-## 实测（本机，2026-10-18）
+## 插件结构
 
-从各项目 GitHub Release 自行获取（均为开源/免费）：
+最小插件：
 
-| 插件 | 版本 | 类型 | 加载 | 离线渲染实测 |
-|---|---|---|---|---|
-| Dexed | 1.0.1 | 乐器 | OK（158 参数） | C4 音符 1.5s：rms −27.6dB，频谱质心 921Hz；**重复渲染频谱最大差 0.0000dB** |
-| OB-Xf | 1.0.3 | 乐器 | OK（103 参数） | rms −25.8dB，质心 4.9kHz；插件内部振荡器随机 → 重复渲染有差异（宿主误差已由 Dexed 验证） |
-| Surge XT | nightly | 乐器 | OK（599 参数） | rms −21.6dB，质心 4.0kHz；同上（内部随机） |
-| Surge XT Effects | nightly | 效果器 | OK（22 参数） | 白噪/音源输入均渲染成功（rms 0.024，1.5s） |
+```text
+my-plugin/
+  plugin.json
+  index.js
+```
 
-> 验收锚点「3 插件频谱差 <1dB」原指与参考 DAW 的渲染对比；本机没有可脚本化的参考 DAW。
-> 已量化的是**宿主自身误差**：确定性插件（Dexed）重复渲染频谱差 0.0000dB；
-> 非确定性音源（OB-Xf/Surge XT 的自由振荡器）差异来自插件内部，不能归因于宿主。
+`plugin.json` 示例：
 
-## 限制
+```json
+{
+  "id": "my-plugin",
+  "name": "我的插件",
+  "version": "1.0.0",
+  "author": "作者",
+  "description": "一句话说明",
+  "entry": "index.js",
+  "renderer": "ui.js",
+  "commands": ["hello"],
+  "permissions": ["engine.run", "files.pick"]
+}
+```
 
-- **CLAP**：pedalboard 只宿主 VST3（Phase A 只承诺 VST3；CLAP 需要专门宿主）。
-- **UI 流程只做效果器**（选输入 WAV → 输出）；乐器渲染已在 CLI 实现（`instrument` 子命令），UI 后续再接。
-- **链顺序**：外部 VST3 当前是独立离线流程，尚未与内置 gain/EQ/压缩节点交错插入导出链。
-- 插件/宿主目录都在 `_attic`，不随仓库提交；安装包不包含 pedalboard。
+- `id`：小写字母/数字/`-`/`_`，安装目录必须与 id 一致。
+- `entry`：CommonJS 入口，导出 `activate(ctx)` 或函数。
+- `renderer`：可选旧版 UI 脚本。现在在 sandbox iframe 中运行，只提供受限桥。
+- `commands`：命令名列表。
+- `permissions`：可选的权限声明；未声明时兼容旧插件。
+
+## 插件入口 API
+
+```js
+module.exports = {
+  activate(ctx) {
+    ctx.commands.register('hello', async (payload) => {
+      return { ok: true, message: 'hello' };
+    });
+    ctx.log('ready');
+  },
+  deactivate() {}
+};
+```
+
+可用能力：
+
+- `ctx.commands.register(name, fn)`
+- `ctx.engine.run(args, { script, timeoutMs })`（声明 `engine.run` 权限）
+- `ctx.settings.get/set`
+- `ctx.log(...)`
+- `ctx.ui.broadcast/notify`
+- `ctx.events.on/emit`
+- `ctx.app.getSongMeta()`
+
+默认 worker 隔离；命令参数上限 1 MiB，执行超时 5 分钟，超时会终止并禁用插件。
+
+## 渲染层 UI
+
+旧版 `ui.js` 由应用注入到 sandbox iframe：
+
+- iframe 有 `#plugin-panel` 容器。
+- `window.fuBridge.pickFile(opts)` 打开系统文件选择器。
+- `window.fuBridge.plugins.invoke(id, command, payload)` 调用插件命令。
+- 不提供 `fs`、`child_process` 或应用 DOM。
+- 应用会在 iframe load 后派发 `fuplugin:<id>:ready`，旧 UI 可据此首次渲染。
+
+## 安装与升级
+
+- 安装包先下载到缓存，展示清单后才解压。
+- 升级前先 `quiesce` 旧运行时；备份目录在插件根目录 `.backup`，同卷短路径。
+- Windows 文件占用错误会重试；仍失败则保留旧版本并返回原因。
+- 卸载目录在 `.trash`，扫描插件时会跳过 `.backup`/`.trash`/`.staging` 等隐藏目录。
+
+## 安全边界
+
+- 插件默认 worker，不直接进入主进程。
+- 插件 UI 不注入应用 body；使用 sandbox iframe 和 postMessage。
+- 引擎调用需声明 `engine.run`；文件选择走系统对话框。
+- 当前版本尚未强制签名；只安装可信来源。正式插件平台后续会增加 manifest 签名。
+- 不要安装能读取敏感文件的未知插件。
+
+## 开发自检
+
+```bash
+npm run build:ui
+npm run test:ui
+npm run check:i18n
+```
+
+插件界面改动必须在 `E:\Midi\FuFumidi` 安装版里打开验证：安装、启用、打开、禁用、卸载、重启各走一遍。
