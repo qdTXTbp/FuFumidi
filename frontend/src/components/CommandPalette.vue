@@ -30,6 +30,7 @@ function close() { state.ui.paletteOpen = false; }
 /* ---------------- 命令定义 ---------------- */
 function buildCommands() {
   return [
+    ...pluginCommands.value,
     ...visibleViews(VIEWS, settingsStore.settings).map(v => ({
       group: t('视图'),
       label: t(v.label),
@@ -80,6 +81,37 @@ function buildCommands() {
     },
   ];
 }
+const pluginCommands = ref([]);
+async function loadPluginCommands() {
+  try {
+    const bridge = window.fuBridge;
+    if (!bridge || !bridge.plugins || !bridge.plugins.list) return;
+    const list = await bridge.plugins.list();
+    const out = [];
+    for (const p of (list || [])) {
+      if (!p || !p.enabled) continue;
+      for (const cmd of (p.commands || [])) {
+        out.push({
+          group: t('插件'),
+          label: p.name + ' · ' + cmd,
+          icon: 'extension',
+          hint: t('运行'),
+          run: async () => {
+            close();
+            try {
+              const r = await window.fuBridge.plugins.invoke(p.id, cmd, {});
+              const ok = r && r.ok !== false;
+              toast(ok ? t('插件命令完成') : ((r && r.error) || t('插件命令失败')), ok ? 'ok' : 'error');
+            } catch (e) {
+              toast(String((e && e.message) || e), 'error');
+            }
+          },
+        });
+      }
+    }
+    pluginCommands.value = out;
+  } catch (e) { pluginCommands.value = []; }
+}
 const commands = ref(buildCommands());
 
 /* ---------------- 过滤与分组 ---------------- */
@@ -95,7 +127,12 @@ const groups = computed(() => {
 });
 watch(filtered, () => { idx.value = 0; });
 // 语言切换时命令文案需要重建（label 来自 t()）
-watch(() => state.ui.paletteOpen, (open) => { if (open) commands.value = buildCommands(); });
+watch(() => state.ui.paletteOpen, async (open) => {
+  if (!open) return;
+  commands.value = buildCommands();
+  await loadPluginCommands();
+  commands.value = buildCommands();
+});
 
 function runAt(i) {
   const c = filtered.value[i];
