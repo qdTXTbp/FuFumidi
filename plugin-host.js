@@ -122,13 +122,23 @@ class PluginHost {
     for (const root of this._dirs) {
       if (!fs.existsSync(root)) continue;
       let entries = [];
-      let removed = new Set();
-      try {
-        const reg = JSON.parse(fs.readFileSync(path.join(root, '.registry.json'), 'utf8'));
-        if (reg && reg.plugins) {
-          for (const [id, v] of Object.entries(reg.plugins)) if (v && v.removed) removed.add(id);
+      const removed = new Set();
+      let reg = null;
+      try { reg = JSON.parse(fs.readFileSync(path.join(root, '.registry.json'), 'utf8')); } catch (e) {}
+      if (reg && reg.plugins) {
+        for (const [id, v] of Object.entries(reg.plugins)) if (v && v.removed) removed.add(id);
+      }
+      // registry 的 active 版本优先；旧版扁平目录作为 legacy 回退。
+      if (reg && reg.plugins) {
+        for (const [id, rec] of Object.entries(reg.plugins)) {
+          if (!rec || rec.removed || !rec.dir) continue;
+          const activeDir = path.isAbsolute(rec.dir) ? rec.dir : path.join(root, rec.dir);
+          try {
+            this._loadPlugin(activeDir);
+            seen.add(id);
+          } catch (e) { this._log('插件加载失败：' + activeDir + ' — ' + (e && e.message)); }
         }
-      } catch (e) {}
+      }
       try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (e) { continue; }
       for (const ent of entries) {
         if (!ent.isDirectory()) continue;
@@ -137,7 +147,7 @@ class PluginHost {
         const dir = path.join(root, ent.name);
         try {
           const id = this._manifestId(dir);
-          if (removed.has(id)) continue;
+          if (removed.has(id) || seen.has(id)) continue;
           this._loadPlugin(dir);
           seen.add(id);
         } catch (e) { this._log('插件加载失败：' + dir + ' — ' + (e && e.message)); }

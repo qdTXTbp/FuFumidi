@@ -97,14 +97,29 @@ function readInstalledManifest(dir) {
 /** 递归列出已安装插件：{ id, dir, name, version } */
 function listInstalled(userPluginsDir) {
   const out = [];
+  const seen = new Set();
+  const reg = Registry.read(userPluginsDir);
+  // registry 的 active 目录优先（新版本安装到 .store）
+  for (const [id, rec] of Object.entries(reg.plugins || {})) {
+    if (!rec || rec.removed || !rec.dir) continue;
+    const dir = path.isAbsolute(rec.dir) ? rec.dir : path.join(userPluginsDir, rec.dir);
+    const m = readInstalledManifest(dir);
+    if (!m || !m.id) continue;
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push({ id: m.id, dir, name: m.name || m.id, version: m.version || rec.version || '0.0.0', icon: m.icon || '' });
+  }
+  // 旧版扁平目录兼容（registry 已登记 active 的同 id 跳过）
   let entries = [];
   try { entries = fs.readdirSync(userPluginsDir, { withFileTypes: true }); } catch (e) { return out; }
   for (const ent of entries) {
     if (!ent.isDirectory()) continue;
+    if (String(ent.name).startsWith('.')) continue;
     const dir = path.join(userPluginsDir, ent.name);
     const m = readInstalledManifest(dir);
-    if (!m || !m.id) continue;
+    if (!m || !m.id || seen.has(m.id)) continue;
     if (Registry.isRemoved(userPluginsDir, m.id)) continue;
+    seen.add(m.id);
     out.push({ id: m.id, dir, name: m.name || m.id, version: m.version || '0.0.0', icon: m.icon || '' });
   }
   return out;
@@ -388,34 +403,22 @@ async function install(opts) {
     return { ok: false, error: `清单声明的入口 ${entryRel} 在包里不存在` };
   }
 
-  // 到位：目标目录 = <userPlugins>/<targetDirName>
-  const destDir = path.join(userPluginsDir, info.targetDirName);
+  // 版本目录：不覆盖、不移动正在使用的旧目录，避免 Windows EPERM。
+  const versionTag = String(info.manifest.version || '0.0.0').replace(/[^\w.-]/g, '_');
+  const buildId = crypto.randomBytes(4).toString('hex');
+  const destDir = path.join(userPluginsDir, '.store', info.manifest.id, versionTag + '+' + buildId);
   const realDest = path.resolve(destDir);
   const realRoot = path.resolve(userPluginsDir);
-  // 双保险：目标必须落在插件根目录内
   if (realDest !== realRoot && !realDest.startsWith(realRoot + path.sep)) {
-    try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e) { /* ignore */ }
     return { ok: false, error: '目标路径越界，已中止' };
   }
-
-  let backupDir = null;
   try {
-    if (fs.existsSync(destDir)) {
-      // 升级：先把旧版挪到备份，出问题可回滚
-      // 备份放在插件根目录内，路径短、与目标同卷，减少 EPERM/跨卷复制。
-      backupDir = path.join(userPluginsDir, '.backup', info.manifest.id + '-' + Date.now());
-      ensureDir(path.dirname(backupDir));
-      movePath(destDir, backupDir);
-    }
+    ensureDir(path.dirname(destDir));
+    if (fs.existsSync(destDir)) throw new Error('版本目录已存在：' + destDir);
     movePath(srcRoot, destDir);
   } catch (e) {
-    // 回滚
-    try {
-      if (backupDir && fs.existsSync(backupDir) && !fs.existsSync(destDir)) {
-        movePath(backupDir, destDir);
-      }
-    } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
-    try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
+    try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) {}
     return { ok: false, error: '安装失败：' + (e && e.message || e) };
   }
 
@@ -437,7 +440,7 @@ async function install(opts) {
     isUpgrade: info.isUpgrade,
     upgradedFrom: info.existing ? info.existing.version : null,
     fileCount: info.fileCount,
-    backupDir,
+    backupDir: null,
   };
 }
 
