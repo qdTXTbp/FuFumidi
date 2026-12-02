@@ -606,7 +606,7 @@ select { min-height: 28px; }
 .song-actions .icon-btn:disabled { opacity: .35; cursor: default; }
 
 .song-item .si-name { flex: 1 1 auto; min-width: 0; font-size: var(--fs-md); padding-right: var(--sp-1); }
-.song-item .si-name b { display: block; overflow: visible; text-overflow: clip; white-space: normal; word-break: break-word; line-height: 1.3; font-weight: 600; color: var(--ink); }
+.song-item .si-name b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: break-word; line-height: 1.3; font-weight: 600; color: var(--ink); }
 .song-item .si-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--stone); font-size: var(--fs-xs); }
 .song-item .si-tools {
   position: static;

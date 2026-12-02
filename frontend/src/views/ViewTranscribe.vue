@@ -2891,9 +2891,14 @@ onBeforeUnmount(() => {
     padding-left: var(--sp-4);
     padding-right: var(--sp-4);
   }
+  .tr-view > .page-head {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-bottom: 0;
+  }
   .tr-view > .tr-drop-card {
     grid-column: 1;
-    grid-row: 1;
+    grid-row: 2;
     margin-top: 0;
     position: sticky;
     top: 0;
@@ -2902,14 +2907,13 @@ onBeforeUnmount(() => {
   }
   .tr-view > .tr-card {
     grid-column: 2;
-    grid-row: auto;
+    grid-row: 2;
     margin-top: 0;
     min-width: 0;
   }
-  .tr-view > .tr-engine { grid-column: 2; grid-row: 1; }
   .tr-view > .tr-run-panel {
     grid-column: 2;
-    grid-row: 2;
+    grid-row: 3;
     position: static;
     margin-top: 0;
     max-height: none;
