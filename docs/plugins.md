@@ -98,7 +98,8 @@ module.exports = {
 - 插件默认 worker，不直接进入主进程。
 - 插件 UI 不注入应用 body；使用 sandbox iframe 和 postMessage。
 - 引擎调用需声明 `engine.run`；文件选择走系统对话框。
-- 当前版本尚未强制签名；只安装可信来源。正式插件平台后续会增加 manifest 签名。
+- manifest 可带 Ed25519 signature。应用可用 plugin_signing_pubkey 设置或 FUFUMIDI_PLUGIN_PUBKEY 环境变量提供公钥；验签失败会拒绝安装，未签名/缺少公钥只标记状态。
+- 当前平台包显示「未签名」；正式发布前应给插件包补签名。
 - 不要安装能读取敏感文件的未知插件。
 
 ## 开发自检
