@@ -247,6 +247,7 @@ export interface UserMetaListResult {
 
 export interface PluginInfo {
   id: string;
+  dir?: string;
   name: string;
   version?: string;
   description?: string;

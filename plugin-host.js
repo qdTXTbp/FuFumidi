@@ -505,6 +505,7 @@ class PluginHost {
   list() {
     return Array.from(this._plugins.values()).map(pl => ({
       id: pl.id,
+      dir: pl.dir,
       name: pl.manifest.name || pl.id,
       version: pl.manifest.version || '',
       author: pl.manifest.author || '',

@@ -37,6 +37,7 @@ const pluginLog = ref('');
 const uninstallTarget = ref<any>(null);
 const uninstallKeepSettings = ref(true);
 const uiPlugin = ref<any>(null);
+const detailTarget = ref<any>(null);
 
 const bridge = window.fuBridge as any;
 
@@ -122,6 +123,8 @@ async function rescanPlugins() {
   toast(t('已重新扫描插件目录'), 'ok');
 }
 function openPlugin(p: any) { if (p && p.hasUi) uiPlugin.value = p; }
+function openDetails(p: any) { detailTarget.value = p; }
+function closeDetails() { detailTarget.value = null; }
 function askUninstall(p: any) {
   uninstallTarget.value = p;
   uninstallKeepSettings.value = true;
@@ -233,6 +236,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
             <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span class="pc-badge" :class="{ on: p.enabled }">{{ p.enabled ? t('已启用') : t('已禁用') }}</span></div>
             <small>{{ p.description || p.id }}</small>
           </div>
+          <button class="btn sm" @click.stop="openDetails(p)">{{ t('详情') }}</button>
           <button v-if="p.hasUi" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
           <button class="btn sm pc-inst-uninstall" @click.stop="askUninstall(p)">{{ t('卸载') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
@@ -331,6 +335,30 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
       </div>
     </div>
     <PluginHost v-if="uiPlugin" :plugin="uiPlugin" @close="uiPlugin = null" />
+
+    <div v-if="detailTarget" class="pc-mask" @click.self="closeDetails">
+      <div class="pc-dlg" role="dialog" aria-modal="true">
+        <div class="pc-dlg-head">
+          <span class="pc-dlg-ic"><Icon name="info" :size="17" /></span>
+          <div><b>{{ detailTarget.name }}</b><small>{{ t('插件详情') }}</small></div>
+          <button class="pc-x" @click="closeDetails" :aria-label="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+        </div>
+        <div class="pc-dlg-body">
+          <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ detailTarget.version || '—' }}</b></div>
+          <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ detailTarget.author || '—' }}</b></div>
+          <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ detailTarget.enabled ? t('已启用') : t('已禁用') }}</b></div>
+          <div class="pc-kv"><span>{{ t('权限') }}</span><b>{{ (detailTarget.permissions && detailTarget.permissions.length) ? detailTarget.permissions.join(' · ') : t('未声明') }}</b></div>
+          <div class="pc-kv"><span>{{ t('命令') }}</span><b>{{ (detailTarget.commands && detailTarget.commands.length) ? detailTarget.commands.join(' · ') : t('无') }}</b></div>
+          <p class="pc-desc">{{ detailTarget.description || '—' }}</p>
+          <p class="pc-warn"><Icon name="info" :size="14" /> {{ detailTarget.hasUi ? t('点击「打开」使用插件界面。') : t('此插件没有独立界面，命令可通过插件 API 调用。') }}</p>
+        </div>
+        <div class="pc-dlg-foot">
+          <button class="btn sm" @click="closeDetails">{{ t('关闭') }}</button>
+          <button v-if="detailTarget.hasUi" class="btn sm primary" @click="closeDetails(); openPlugin(detailTarget)">{{ t('打开') }}</button>
+        </div>
+      </div>
+    </div>
+
 
     <div v-if="uninstallTarget" class="pc-mask" @click.self="closeUninstall">
       <div class="pc-dlg" role="dialog" aria-modal="true">
