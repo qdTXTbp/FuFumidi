@@ -128,6 +128,10 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       const keepSettings = !!(opts && opts.keepSettings);
       const pid = String(id || '');
       if (!pid) return { ok: false, error: '缺少插件 id' };
+      if (pluginHost.isBuiltin && pluginHost.isBuiltin(pid)) {
+        pluginHost.setEnabled(pid, false);
+        return { ok: false, error: '这是内置插件，不能卸载；已将它禁用。', builtin: true, disabled: true };
+      }
       await pluginHost.quiesce(pid);
       const r = Installer.remove({ userPluginsDir: PLUGINS_USER_DIR(), id: pid });
       if (r.ok) {

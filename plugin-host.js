@@ -421,6 +421,14 @@ class PluginHost {
     } catch (e) { this._log(`插件 ${pl.id} 卸载出错：${e.message}`); }
   }
 
+  isBuiltin(id) {
+    const pl = this._plugins.get(id);
+    if (!pl || !pl.dir) return false;
+    const builtinRoot = path.resolve(path.join(__dirname, 'plugins'));
+    const dir = path.resolve(pl.dir);
+    return dir === builtinRoot || dir.startsWith(builtinRoot + path.sep);
+  }
+
   /** 升级/卸载前彻底停掉插件，等待 worker 退出；失败也返回，由上层决定是否继续。 */
   async quiesce(id) {
     const pl = this._plugins.get(id);
@@ -532,6 +540,7 @@ class PluginHost {
       author: pl.manifest.author || '',
       description: pl.manifest.description || '',
       icon: pl.manifest.icon || '',
+      builtin: this.isBuiltin(pl.id),
       permissions: Array.isArray(pl.manifest.permissions) ? pl.manifest.permissions.slice(0, 30) : [],
       enabled: pl.enabled,
       hasUi: !!(pl.manifest && pl.manifest.renderer),

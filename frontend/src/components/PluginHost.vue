@@ -44,6 +44,25 @@ const srcdoc = computed(() => {
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     html,body{margin:0;padding:0;background:transparent;color:var(--ink,#0c0d10);font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
     *{box-sizing:border-box}
+  </style><style>
+    /* 旧版插件（akc/其它浅色 UI）在应用深色面板里的兼容主题 */
+    body { color: #e6edf7; background: transparent; }
+    .akc-root { color: #e6edf7 !important; }
+    .akc-drop { background: rgba(255,255,255,.045) !important; border-color: rgba(255,255,255,.18) !important; color: #e6edf7 !important; }
+    .akc-drop:hover { background: rgba(79,148,224,.10) !important; border-color: #4f94e0 !important; }
+    .akc-main { color: #f2f6fc !important; }
+    .akc-sub, .akc-note { color: #9aa8ba !important; }
+    .akc-key { background: rgba(255,255,255,.05) !important; }
+    .akc-keybadge { color: #e6edf7 !important; }
+    .akc-meter { background: rgba(255,255,255,.10) !important; }
+    .akc-lbl { color: #9aa8ba !important; }
+    .akc-chip { background: rgba(255,255,255,.06) !important; border-color: rgba(255,255,255,.16) !important; color: #dfe8f5 !important; }
+    .akc-chip.on { background: #2f6fb8 !important; border-color: #2f6fb8 !important; color: #fff !important; }
+    .akc-btn { background: #2f6fb8 !important; color: #fff !important; }
+    .akc-btn.ghost { background: rgba(255,255,255,.05) !important; color: #dfe8f5 !important; border-color: rgba(255,255,255,.16) !important; }
+    .akc-log { background: rgba(0,0,0,.20) !important; color: #9aa8ba !important; }
+    .akc-log b { color: #e6edf7 !important; }
+    .akc-err { color: #ff9f9f !important; }
   </style></head><body>
   <div id="plugin-panel"></div>
   <script>

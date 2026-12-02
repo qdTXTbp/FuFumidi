@@ -240,12 +240,12 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <div v-for="p in localPlugins" :key="p.id" class="pc-inst">
           <div class="pc-inst-ic"><PluginIcon :icon="localIcon(p)" :name="p.name" :size="18" /></div>
           <div class="pc-inst-info">
-            <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span class="pc-badge" :class="{ on: p.enabled }">{{ p.enabled ? t('已启用') : t('已禁用') }}</span></div>
+            <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span v-if="p.builtin" class="pc-badge">{{ t('内置') }}</span><span v-else class="pc-badge" :class="{ on: p.enabled }">{{ p.enabled ? t('已启用') : t('已禁用') }}</span></div>
             <small>{{ p.description || p.id }}</small>
           </div>
           <button class="btn sm" @click.stop="openDetails(p)">{{ t('详情') }}</button>
           <button v-if="p.hasUi" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
-          <button class="btn sm pc-inst-uninstall" @click.stop="askUninstall(p)">{{ t('卸载') }}</button>
+          <button v-if="!p.builtin" class="btn sm pc-inst-uninstall" @click.stop="askUninstall(p)">{{ t('卸载') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
             <input type="checkbox" :checked="p.enabled" @change="(e) => { p.enabled = (e.target as HTMLInputElement).checked; togglePlugin(p); }" />
             <span></span>
@@ -354,7 +354,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <div class="pc-dlg-body">
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ detailTarget.version || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ detailTarget.author || '—' }}</b></div>
-          <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ detailTarget.enabled ? t('已启用') : t('已禁用') }}</b></div>
+          <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ detailTarget.builtin ? t('内置') : (detailTarget.enabled ? t('已启用') : t('已禁用')) }}</b></div>
           <div class="pc-kv"><span>{{ t('权限') }}</span><b>{{ (detailTarget.permissions && detailTarget.permissions.length) ? detailTarget.permissions.join(' · ') : t('未声明') }}</b></div>
           <div class="pc-kv"><span>{{ t('命令') }}</span><b>{{ (detailTarget.commands && detailTarget.commands.length) ? detailTarget.commands.join(' · ') : t('无') }}</b></div>
           <p class="pc-desc">{{ detailTarget.description || '—' }}</p>

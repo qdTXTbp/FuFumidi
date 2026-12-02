@@ -254,6 +254,7 @@ export interface PluginInfo {
   icon?: string;
   enabled: boolean;
   hasUi?: boolean;
+  builtin?: boolean;
   permissions?: string[];
   commands?: string[];
 }
