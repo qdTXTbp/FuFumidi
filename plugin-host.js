@@ -207,6 +207,10 @@ class PluginHost {
       return;
     }
     if (msg.type === 'ctx:engine:run') {
+      if (!this._can(pl, 'engine')) {
+        pl.worker.postMessage({ type: 'engine:result', result: { code: -1, result: null, out: '', err: '插件没有 engine.run 权限' } });
+        return;
+      }
       const self = this;
       self._spawnEngine(msg.args, {
         script: msg.opts?.script || 'music2midi.py',
@@ -295,7 +299,8 @@ class PluginHost {
 
   _can(pl, cap) {
     if (!Array.isArray(pl.manifest.permissions)) return true; // 未声明 permissions 保持向后兼容
-    return pl.manifest.permissions.includes(cap);
+    const aliases = cap === 'engine' ? ['engine', 'engine.run'] : [cap];
+    return aliases.some((x) => pl.manifest.permissions.includes(x));
   }
 
   _makeCtx(pl) {
