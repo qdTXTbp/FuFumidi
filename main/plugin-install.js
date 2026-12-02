@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const { safeExtractAllTo } = require('./zip-safe');
 const Paths = require('./paths');
 const Registry = require('./plugin-registry');
+const Signature = require('./plugin-signature');
 
 /** 插件包体积上限：与平台端 MAX_UPLOAD_BYTES 对齐（20 MB） */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -132,7 +133,7 @@ function listInstalled(userPluginsDir) {
  * @returns {{ok:true, token:string, ...}} 待安装信息
  */
 async function download(opts) {
-  const { baseUrl, slug, version, timeoutMs = 120000 } = opts || {};
+  const { baseUrl, slug, version, timeoutMs = 120000, publicKey = '' } = opts || {};
   if (!baseUrl || !slug) return { ok: false, error: '缺少 baseUrl 或 slug' };
 
   const url = new URL(
@@ -195,6 +196,7 @@ async function download(opts) {
     size: buf.length,
     sha256: sha256(buf),
     serverVersion: res.headers.get('x-plugin-version') || version || '',
+    publicKey: String(publicKey || ''),
     downloadedAt: Date.now(),
   };
   pending.set(token, meta);
@@ -268,6 +270,9 @@ function inspect(meta, userPluginsDir) {
   if (!PLUGIN_ID_RE.test(id)) {
     return { ok: false, error: `plugin.json 里的 id「${id}」不合法`, problems };
   }
+  const sig = Signature.verify(manifest, meta.publicKey || '');
+  if (sig.state === 'invalid') problems.push('插件签名验证失败：' + sig.reason);
+
   // 包目录名必须与 id 一致，否则解压后宿主扫不到（宿主按 plugin.json 定位）
   const rootName = manifestEntry.includes('/') ? manifestEntry.slice(0, manifestEntry.indexOf('/')) : '';
   if (rootName && rootName !== id) {
@@ -299,6 +304,7 @@ function inspect(meta, userPluginsDir) {
       description: String(manifest.description || '').slice(0, 300),
       entry: manifest.entry || 'index.js',
       renderer: manifest.renderer || null,
+      signature: sig,
       permissions: Array.isArray(manifest.permissions) ? manifest.permissions.slice(0, 30).map(String) : [],
       commands: Array.isArray(manifest.commands) ? manifest.commands.slice(0, 50) : [],
     },
@@ -347,7 +353,7 @@ async function install(opts) {
 
   // inspect 里的 problems 是安全类问题（路径穿越、体积超限等），一律拒绝安装
   const fatal = (info.problems || []).filter((p) =>
-    /不安全|超过上限|条目数|是空的/.test(p)
+    /不安全|超过上限|条目数|是空的|签名/.test(p)
   );
   if (fatal.length) {
     return { ok: false, error: '压缩包安全校验未通过', problems: fatal };

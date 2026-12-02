@@ -90,11 +90,14 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
     });
 
     ipcMain.handle('plugins:installFromPlatform', async (_e, slug, version) => {
+      const st = readSettings ? (readSettings() || {}) : {};
+      const publicKey = String(st.plugin_signing_pubkey || process.env.FUFUMIDI_PLUGIN_PUBKEY || '');
       const r = await Installer.download({
         baseUrl: platformBase(),
         slug,
         version,
         userPluginsDir: PLUGINS_USER_DIR(),
+        publicKey,
       });
       if (!r.ok) return r;
       // 记下用户装这个插件的意图：rescan 后据此回报「新装/升级」

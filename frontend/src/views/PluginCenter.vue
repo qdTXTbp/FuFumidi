@@ -125,6 +125,13 @@ async function rescanPlugins() {
 function openPlugin(p: any) { if (p && p.hasUi) uiPlugin.value = p; }
 function openDetails(p: any) { detailTarget.value = p; }
 function closeDetails() { detailTarget.value = null; }
+function sigLabel(sig: any) {
+  const st = sig && sig.state;
+  if (st === 'valid') return t('验签通过');
+  if (st === 'invalid') return t('验签失败');
+  if (st === 'unknown') return t('缺少验签公钥');
+  return t('未签名');
+}
 function askUninstall(p: any) {
   uninstallTarget.value = p;
   uninstallKeepSettings.value = true;
@@ -324,6 +331,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ confirm.manifest.author || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('入口') }}</span><b>{{ confirm.manifest.entry || 'index.js' }}</b></div>
           <div v-if="confirm.manifest.permissions && confirm.manifest.permissions.length" class="pc-kv"><span>{{ t('权限') }}</span><b>{{ confirm.manifest.permissions.join(' · ') }}</b></div>
+          <div class="pc-kv"><span>{{ t('签名') }}</span><b>{{ sigLabel(confirm.manifest.signature) }}</b></div>
           <p class="pc-desc">{{ confirm.manifest.description || confirm.p.summary || '' }}</p>
           <p v-if="confirm.files.length" class="pc-files">{{ t('包内文件（') }}{{ confirm.files.length }}{{ t(' 个）：') }}{{ confirm.files.slice(0, 12).join('、') }}{{ confirm.files.length > 12 ? ' …' : '' }}</p>
           <p class="pc-warn"><Icon name="info" :size="14" /> {{ t('插件等同本地可信代码，会在独立 worker 中运行；确认来源可信后再安装。') }}</p>
