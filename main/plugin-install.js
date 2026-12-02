@@ -282,6 +282,7 @@ function inspect(meta, userPluginsDir) {
       description: String(manifest.description || '').slice(0, 300),
       entry: manifest.entry || 'index.js',
       renderer: manifest.renderer || null,
+      permissions: Array.isArray(manifest.permissions) ? manifest.permissions.slice(0, 30).map(String) : [],
       commands: Array.isArray(manifest.commands) ? manifest.commands.slice(0, 50) : [],
     },
     files: entries

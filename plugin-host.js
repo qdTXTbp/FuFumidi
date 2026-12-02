@@ -261,7 +261,8 @@ class PluginHost {
       throw new Error('entry 路径越界：' + manifest.entry);
     }
     if (!entryPath || !fs.existsSync(entryPath)) throw new Error('entry 不存在：' + (manifest.entry || ''));
-    if (manifest.sandbox === 'worker') return this._loadWorkerPlugin(dir, manifest);
+    // 默认 worker 隔离；只有显式 sandbox:'main' 的受信任内置插件才跑主进程 vm。
+    if (manifest.sandbox !== 'main') return this._loadWorkerPlugin(dir, manifest);
     const pl = {
       id: manifest.id,
       dir,
@@ -433,9 +434,23 @@ class PluginHost {
     const pl = this._plugins.get(id);
     if (pl && pl.worker) {
       if (!pl.enabled) return { ok: false, error: '插件未启用：' + id };
+      let payloadSize = 0;
+      try { payloadSize = payload == null ? 0 : JSON.stringify(payload).length; } catch (e) { return { ok: false, error: '命令参数无法序列化' }; }
+      if (payloadSize > 1024 * 1024) return { ok: false, error: '命令参数过大：' + payloadSize };
       const requestId = ++this._workerRequestId;
       return new Promise((resolve) => {
-        this._workerRequests.set(requestId, resolve);
+        const timer = setTimeout(() => {
+          this._workerRequests.delete(requestId);
+          try { pl.worker.terminate(); } catch (e) {}
+          pl.enabled = false;
+          try {
+            const set = this._enabledSet(); set.delete(id);
+            this._save({ plugins_enabled: Array.from(set) });
+          } catch (e) {}
+          this._log('插件 ' + id + ' 命令超时，已停止该插件');
+          resolve({ ok: false, error: '命令执行超时（5 分钟），插件已停止' });
+        }, 5 * 60 * 1000);
+        this._workerRequests.set(requestId, (r) => { clearTimeout(timer); resolve(r); });
         pl.worker.postMessage({ type: 'invoke', requestId, command, payload });
       });
     }
@@ -490,6 +505,7 @@ class PluginHost {
       author: pl.manifest.author || '',
       description: pl.manifest.description || '',
       icon: pl.manifest.icon || '',
+      permissions: Array.isArray(pl.manifest.permissions) ? pl.manifest.permissions.slice(0, 30) : [],
       enabled: pl.enabled,
       hasUi: !!(pl.manifest && pl.manifest.renderer),
       commands: Array.from(pl.commands.keys()),

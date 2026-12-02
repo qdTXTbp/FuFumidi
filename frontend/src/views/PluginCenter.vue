@@ -319,6 +319,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ confirm.manifest.version || confirm.p.version }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ confirm.manifest.author || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('入口') }}</span><b>{{ confirm.manifest.entry || 'index.js' }}</b></div>
+          <div v-if="confirm.manifest.permissions && confirm.manifest.permissions.length" class="pc-kv"><span>{{ t('权限') }}</span><b>{{ confirm.manifest.permissions.join(' · ') }}</b></div>
           <p class="pc-desc">{{ confirm.manifest.description || confirm.p.summary || '' }}</p>
           <p v-if="confirm.files.length" class="pc-files">{{ t('包内文件（') }}{{ confirm.files.length }}{{ t(' 个）：') }}{{ confirm.files.slice(0, 12).join('、') }}{{ confirm.files.length > 12 ? ' …' : '' }}</p>
           <p class="pc-warn"><Icon name="info" :size="14" /> {{ t('插件等同本地可信代码，会在独立 worker 中运行；确认来源可信后再安装。') }}</p>

@@ -253,6 +253,7 @@ export interface PluginInfo {
   icon?: string;
   enabled: boolean;
   hasUi?: boolean;
+  permissions?: string[];
   commands?: string[];
 }
 

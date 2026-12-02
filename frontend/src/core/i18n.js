@@ -57,6 +57,7 @@ export const I18N_MAP = {
   '正在加载插件界面…': 'Loading plugin UI…',
   '插件没有可用的界面': 'This plugin has no interface',
   '插件界面': 'Plugin UI',
+  '权限': 'Permissions',
   '探测段长': "Probe segment length",
   '自动探测（分段）': "Auto probe (segmented)",
   '固定长度': "Fixed length",
