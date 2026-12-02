@@ -250,7 +250,9 @@ export interface PluginInfo {
   name: string;
   version?: string;
   description?: string;
+  icon?: string;
   enabled: boolean;
+  commands?: string[];
 }
 
 export interface UpdateAsset {
@@ -1338,6 +1340,7 @@ export interface FuBridge {
   plugins: {
     list(): Promise<PluginInfo[]>;
     setEnabled(id: string, enabled: boolean): Promise<GeneralResult>;
+    uninstall(id: string, opts?: { keepSettings?: boolean }): Promise<GeneralResult & { trashedTo?: string }>;
     invoke(id: string, cmd: string, payload: any): Promise<any>;
     rescan(): Promise<PluginInfo[]>;
     openDocs(): Promise<void>;

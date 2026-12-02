@@ -52,14 +52,27 @@ function ensureDir(dir) {
  *   `EXDEV: cross-device link not permitted`。这不是边缘情况 ——
  *   数据根目录可被用户改到别的盘，而暂存目录固定在 temp 下。
  */
+function sleepSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) {}
+}
+
 function movePath(src, dest) {
-  try {
-    fs.renameSync(src, dest);
-    return;
-  } catch (e) {
-    if (!e || (e.code !== 'EXDEV' && e.code !== 'EPERM')) throw e;
+  let last = null;
+  // Windows 上杀毒软件/资源管理器/旧插件运行时可能短暂占用目录，
+  // rename 会返回 EPERM/EBUSY/EACCES。先重试几次，全部失败再走复制。
+  for (let i = 0; i < 5; i++) {
+    try {
+      fs.renameSync(src, dest);
+      return;
+    } catch (e) {
+      last = e;
+      const code = e && e.code;
+      if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw e;
+      if (code === 'EXDEV') break;
+      sleepSync(150 + i * 100);
+    }
   }
-  // 跨设备：逐级复制后删源
+  // 跨设备或持续占用：逐级复制后删源
   fs.cpSync(src, dest, { recursive: true, force: true, errorOnExist: false });
   try { fs.rmSync(src, { recursive: true, force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
 }
@@ -90,7 +103,7 @@ function listInstalled(userPluginsDir) {
     const dir = path.join(userPluginsDir, ent.name);
     const m = readInstalledManifest(dir);
     if (!m || !m.id) continue;
-    out.push({ id: m.id, dir, name: m.name || m.id, version: m.version || '0.0.0' });
+    out.push({ id: m.id, dir, name: m.name || m.id, version: m.version || '0.0.0', icon: m.icon || '' });
   }
   return out;
 }
@@ -305,7 +318,7 @@ function pickManifestEntry(names) {
  * 执行安装。把缓存里的包解压到用户插件目录，然后触发 rescan。
  * @param {boolean} overwrite 是否允许覆盖已安装的同 id 插件（升级）
  */
-function install(opts) {
+async function install(opts) {
   const { token, userPluginsDir, overwrite = false, removePending = true } = opts || {};
   if (!token) return { ok: false, error: '缺少 token' };
   const meta = pending.get(token);
@@ -333,6 +346,11 @@ function install(opts) {
   }
 
   ensureDir(userPluginsDir);
+
+  // 升级前先让运行时卸载旧版本。Windows 不允许 renming 仍被 worker/引擎占用的目录。
+  if (info.isUpgrade && typeof opts.beforeReplace === 'function') {
+    try { await opts.beforeReplace(info.manifest.id); } catch (e) { /* 卸载失败仍尝试重试移动，最终错误由 movePath 给出 */ }
+  }
 
   // 先解压到暂存目录，校验通过后再移动到位 ——
   // 避免解到一半失败留下半个插件目录
@@ -381,7 +399,8 @@ function install(opts) {
   try {
     if (fs.existsSync(destDir)) {
       // 升级：先把旧版挪到备份，出问题可回滚
-      backupDir = path.join(Paths.tempDir(), 'plugin-install', 'backup-' + token + '-' + Date.now());
+      // 备份放在插件根目录内，路径短、与目标同卷，减少 EPERM/跨卷复制。
+      backupDir = path.join(userPluginsDir, '.backup', info.manifest.id + '-' + Date.now());
       ensureDir(path.dirname(backupDir));
       movePath(destDir, backupDir);
     }
@@ -417,6 +436,22 @@ function install(opts) {
   };
 }
 
+/** 卸载已安装插件：先由调用方 quiesce 运行时，再把目录移到 .trash。 */
+function remove(opts) {
+  const { userPluginsDir, id } = opts || {};
+  if (!userPluginsDir || !id) return { ok: false, error: '缺少插件目录或 id' };
+  const found = listInstalled(userPluginsDir).find((p) => p.id === id);
+  if (!found) return { ok: false, error: '没有找到已安装插件：' + id };
+  const trashDir = ensureDir(path.join(userPluginsDir, '.trash'));
+  const dest = path.join(trashDir, id + '-' + Date.now());
+  try {
+    movePath(found.dir, dest);
+  } catch (e) {
+    return { ok: false, error: '插件文件被占用，无法删除：' + String((e && e.message) || e) };
+  }
+  return { ok: true, id, trashedTo: dest };
+}
+
 /** 放弃一次待安装的下载 */
 function discard(token) {
   const meta = pending.get(token);
@@ -426,4 +461,4 @@ function discard(token) {
   return { ok: true };
 }
 
-module.exports = { download, inspect, install, discard, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };
+module.exports = { download, inspect, install, remove, discard, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };

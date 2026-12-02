@@ -105,17 +105,43 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       return r;
     });
 
-    ipcMain.handle('plugins:confirmInstall', (_e, token, overwrite) => {
-      const r = Installer.install({
+    ipcMain.handle('plugins:confirmInstall', async (_e, token, overwrite) => {
+      const r = await Installer.install({
         token,
         overwrite: !!overwrite,
         userPluginsDir: PLUGINS_USER_DIR(),
+        beforeReplace: (id) => pluginHost.quiesce(id),
       });
-      if (!r.ok) return r;
-      // 装完立刻重扫，让新插件马上可用
+      // 失败时也重扫，避免旧插件被 quiesce 后从列表消失
       const list = pluginHost.loadAll();
+      if (!r.ok) return { ...r, total: list.length };
       const activated = list.find((p) => p.id === r.id) || null;
       return { ...r, activated, total: list.length };
+    });
+
+    ipcMain.handle('plugins:uninstall', async (_e, id, opts) => {
+      const keepSettings = !!(opts && opts.keepSettings);
+      const pid = String(id || '');
+      if (!pid) return { ok: false, error: '缺少插件 id' };
+      await pluginHost.quiesce(pid);
+      const r = Installer.remove({ userPluginsDir: PLUGINS_USER_DIR(), id: pid });
+      if (r.ok) {
+        try {
+          const s = readSettings ? (readSettings() || {}) : {};
+          const enabled = Array.isArray(s.plugins_enabled) ? s.plugins_enabled.filter((x) => String(x) !== pid) : [];
+          const installs = Object.assign({}, s.plugin_installs || {});
+          delete installs[pid];
+          const patch = { plugins_enabled: enabled, plugin_installs: installs };
+          if (!keepSettings && s.plugins && s.plugins[pid]) {
+            const plugins = Object.assign({}, s.plugins);
+            delete plugins[pid];
+            patch.plugins = plugins;
+          }
+          if (writeSettings) writeSettings(patch);
+        } catch (e) {}
+        pluginHost.loadAll();
+      }
+      return r;
     });
 
     ipcMain.handle('plugins:cancelInstall', (_e, token) => Installer.discard(token));

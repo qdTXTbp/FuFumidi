@@ -125,6 +125,8 @@ class PluginHost {
       try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (e) { continue; }
       for (const ent of entries) {
         if (!ent.isDirectory()) continue;
+        // .trash/.backup/.store/.staging 是内部目录，不能当插件扫描
+        if (String(ent.name).startsWith('.')) continue;
         const dir = path.join(root, ent.name);
         try { this._loadPlugin(dir); seen.add(this._manifestId(dir)); }
         catch (e) { this._log('插件加载失败：' + dir + ' — ' + (e && e.message)); }
@@ -392,6 +394,23 @@ class PluginHost {
     } catch (e) { this._log(`插件 ${pl.id} 卸载出错：${e.message}`); }
   }
 
+  /** 升级/卸载前彻底停掉插件，等待 worker 退出；失败也返回，由上层决定是否继续。 */
+  async quiesce(id) {
+    const pl = this._plugins.get(id);
+    if (!pl) return true;
+    try {
+      if (pl.worker) {
+        try { pl.worker.postMessage({ type: 'deactivate' }); } catch (e) {}
+        try { await Promise.race([pl.worker.terminate(), new Promise((r) => setTimeout(r, 1500))]); } catch (e) {}
+      } else {
+        try { this._deactivate(pl); } catch (e) {}
+      }
+    } finally {
+      this._plugins.delete(id);
+    }
+    return true;
+  }
+
   // ---- 启用状态 ----
   _enabledSet() {
     const s = this._get() || {};
@@ -454,6 +473,7 @@ class PluginHost {
       version: pl.manifest.version || '',
       author: pl.manifest.author || '',
       description: pl.manifest.description || '',
+      icon: pl.manifest.icon || '',
       enabled: pl.enabled,
       commands: Array.from(pl.commands.keys()),
     }));

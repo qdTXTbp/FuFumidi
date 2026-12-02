@@ -9,8 +9,9 @@
     必须在解压前把清单摊给用户看。所以这里只取**目录数据**，下载与安装仍走主进程。
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
+import PluginIcon from '../components/PluginIcon.vue';
 import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
 
@@ -32,6 +33,8 @@ const installed = ref<any[]>([]);
 const tab = ref<'store' | 'installed'>('store');
 const localPlugins = ref<any[]>([]);     // 本地插件宿主列表（含内置）
 const pluginLog = ref('');
+const uninstallTarget = ref<any>(null);
+const uninstallKeepSettings = ref(true);
 
 const bridge = window.fuBridge as any;
 
@@ -93,6 +96,7 @@ async function doInstall() {
     await load();
     await bridge.plugins.setEnabled?.(r.id, true);
     await bridge.plugins.rescan?.();
+    await loadLocal();
   } catch (e: any) { toast(String((e && e.message) || e), 'bad'); }
   finally { busySlug.value = ''; }
 }
@@ -115,7 +119,30 @@ async function rescanPlugins() {
   try { localPlugins.value = await bridge.plugins.rescan() || []; } catch (e) { /* 忽略 */ }
   toast(t('已重新扫描插件目录'), 'ok');
 }
+function askUninstall(p: any) {
+  uninstallTarget.value = p;
+  uninstallKeepSettings.value = true;
+}
+function closeUninstall() { uninstallTarget.value = null; }
+async function doUninstall() {
+  const p = uninstallTarget.value;
+  if (!p) return;
+  try {
+    const r = await bridge.plugins.uninstall?.(p.id, { keepSettings: uninstallKeepSettings.value });
+    if (!r || !r.ok) { toast((r && r.error) || t('无法删除插件'), 'bad'); return; }
+    toast(t('已卸载插件：') + p.name + (r.trashedTo ? t('（文件已移入回收目录）') : ''), 'ok');
+    uninstallTarget.value = null;
+    await loadLocal();
+    await load();
+  } catch (e: any) { toast(String((e && e.message) || e), 'bad'); }
+}
+function localIcon(p: any) {
+  if (p && p.icon) return p.icon;
+  const hit = plugins.value.find((x) => x.slug === p.id || (x.manifest && x.manifest.id === p.id));
+  return (hit && hit.icon) || '';
+}
 function openPluginDir() { if (bridge.plugins.openDir) bridge.plugins.openDir(); }
+
 function openDocs() { if (bridge.plugins.openDocs) bridge.plugins.openDocs(); }
 /* 插件网（第三方作者的发布入口）：只允许打开平台域名下的相对路径，主进程侧也做了白名单 */
 const platformHost = ref('');
@@ -133,6 +160,7 @@ async function loadPlatformInfo() {
 }
 
 let offLog: any = null;
+watch(tab, (v) => { if (v === 'installed') loadLocal(); });
 onMounted(async () => {
   await Promise.all([loadLocal(), loadPlatformInfo()]);
   if (!catalogFresh) await load();
@@ -197,11 +225,12 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
       </div>
       <div v-else class="pc-inst-list">
         <div v-for="p in localPlugins" :key="p.id" class="pc-inst">
-          <div class="pc-inst-ic"><Icon name="extension" :size="18" /></div>
+          <div class="pc-inst-ic"><PluginIcon :icon="localIcon(p)" :name="p.name" :size="18" /></div>
           <div class="pc-inst-info">
             <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span class="pc-badge" :class="{ on: p.enabled }">{{ p.enabled ? t('已启用') : t('已禁用') }}</span></div>
             <small>{{ p.description || p.id }}</small>
           </div>
+          <button class="btn sm pc-inst-uninstall" @click.stop="askUninstall(p)">{{ t('卸载') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
             <input type="checkbox" :checked="p.enabled" @change="(e) => { p.enabled = (e.target as HTMLInputElement).checked; togglePlugin(p); }" />
             <span></span>
@@ -248,8 +277,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <article v-for="p in plugins" :key="p.slug" class="pc-card">
           <div class="pc-card-top">
             <div class="pc-ic">
-              <img v-if="p.icon" :src="p.icon" alt="" />
-              <Icon v-else name="extension" :size="22" />
+              <PluginIcon :icon="p.icon" :name="p.name" :base="url" :size="22" />
             </div>
             <div class="pc-name">
               <b>{{ p.name || p.slug }}</b>
@@ -294,6 +322,25 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <div class="pc-dlg-foot">
           <button class="btn sm" @click="cancel">{{ t('取消') }}</button>
           <button class="btn sm primary" :disabled="!!busySlug" @click="doInstall">{{ confirm.overwrite ? t('覆盖安装') : t('安装') }}</button>
+        </div>
+      </div>
+    </div>
+    <div v-if="uninstallTarget" class="pc-mask" @click.self="closeUninstall">
+      <div class="pc-dlg" role="dialog" aria-modal="true">
+        <div class="pc-dlg-head">
+          <span class="pc-dlg-ic"><Icon name="trash" :size="17" /></span>
+          <div><b>{{ t('卸载插件') }}</b><small>{{ t('插件目录会被移动到回收目录，之后可手动清理') }}</small></div>
+          <button class="pc-x" @click="closeUninstall" :aria-label="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+        </div>
+        <div class="pc-dlg-body">
+          <div class="pc-kv"><span>{{ t('名称') }}</span><b>{{ uninstallTarget.name }}</b></div>
+          <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ uninstallTarget.version || '—' }}</b></div>
+          <label class="pc-keep"><input type="checkbox" v-model="uninstallKeepSettings" /> {{ t('保留插件设置') }}</label>
+          <p class="pc-warn"><Icon name="info" :size="14" /> {{ t('卸载会先停止插件；如果文件被占用，会提示原因。') }}</p>
+        </div>
+        <div class="pc-dlg-foot">
+          <button class="btn sm" @click="closeUninstall">{{ t('取消') }}</button>
+          <button class="btn sm danger" @click="doUninstall">{{ t('卸载') }}</button>
         </div>
       </div>
     </div>
@@ -373,6 +420,8 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
 .pc-note span { font-size: var(--fs-sm); line-height: 1.55; }
 .pc-inst-list { display: flex; flex-direction: column; gap: var(--sp-2); }
 .pc-inst { display: flex; align-items: center; gap: var(--sp-3); padding: 13px 15px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 72%, transparent); }
+.pc-inst-uninstall { flex: none; color: var(--error); border-color: color-mix(in srgb, var(--error) 35%, var(--hairline)); }
+.pc-keep { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text2); }
 .pc-inst-ic { width: 36px; height: 36px; flex: none; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 9%, transparent); }
 .pc-inst-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pc-inst-title { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
