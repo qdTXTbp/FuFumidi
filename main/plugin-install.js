@@ -20,6 +20,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { safeExtractAllTo } = require('./zip-safe');
 const Paths = require('./paths');
+const Registry = require('./plugin-registry');
 
 /** 插件包体积上限：与平台端 MAX_UPLOAD_BYTES 对齐（20 MB） */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -103,6 +104,7 @@ function listInstalled(userPluginsDir) {
     const dir = path.join(userPluginsDir, ent.name);
     const m = readInstalledManifest(dir);
     if (!m || !m.id) continue;
+    if (Registry.isRemoved(userPluginsDir, m.id)) continue;
     out.push({ id: m.id, dir, name: m.name || m.id, version: m.version || '0.0.0', icon: m.icon || '' });
   }
   return out;
@@ -424,6 +426,8 @@ async function install(opts) {
     try { fs.rmSync(meta.zipPath, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
   }
 
+  try { Registry.markInstalled(userPluginsDir, { id: info.manifest.id, version: info.manifest.version, dir: destDir }); } catch (e) {}
+
   return {
     ok: true,
     id: info.manifest.id,
@@ -442,15 +446,26 @@ function remove(opts) {
   const { userPluginsDir, id } = opts || {};
   if (!userPluginsDir || !id) return { ok: false, error: '缺少插件目录或 id' };
   const found = listInstalled(userPluginsDir).find((p) => p.id === id);
-  if (!found) return { ok: false, error: '没有找到已安装插件：' + id };
+  if (!found) {
+    Registry.markRemoved(userPluginsDir, id, '');
+    return { ok: true, id, removed: true };
+  }
+  // 先写 tombstone：即使目录被占用、移动失败，重新扫描也不会再加载它。
+  Registry.markRemoved(userPluginsDir, id, found.dir);
   const trashDir = ensureDir(path.join(userPluginsDir, '.trash'));
   const dest = path.join(trashDir, id + '-' + Date.now());
   try {
     movePath(found.dir, dest);
+    return { ok: true, id, trashedTo: dest };
   } catch (e) {
-    return { ok: false, error: '插件文件被占用，无法删除：' + String((e && e.message) || e) };
+    return {
+      ok: true,
+      id,
+      removed: true,
+      residual: found.dir,
+      warning: '插件已标记为卸载，但文件仍被占用；重启后会尝试清理：' + String((e && e.message) || e),
+    };
   }
-  return { ok: true, id, trashedTo: dest };
 }
 
 /** 放弃一次待安装的下载 */

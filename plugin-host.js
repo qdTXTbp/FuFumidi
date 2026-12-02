@@ -122,14 +122,25 @@ class PluginHost {
     for (const root of this._dirs) {
       if (!fs.existsSync(root)) continue;
       let entries = [];
+      let removed = new Set();
+      try {
+        const reg = JSON.parse(fs.readFileSync(path.join(root, '.registry.json'), 'utf8'));
+        if (reg && reg.plugins) {
+          for (const [id, v] of Object.entries(reg.plugins)) if (v && v.removed) removed.add(id);
+        }
+      } catch (e) {}
       try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (e) { continue; }
       for (const ent of entries) {
         if (!ent.isDirectory()) continue;
         // .trash/.backup/.store/.staging 是内部目录，不能当插件扫描
         if (String(ent.name).startsWith('.')) continue;
         const dir = path.join(root, ent.name);
-        try { this._loadPlugin(dir); seen.add(this._manifestId(dir)); }
-        catch (e) { this._log('插件加载失败：' + dir + ' — ' + (e && e.message)); }
+        try {
+          const id = this._manifestId(dir);
+          if (removed.has(id)) continue;
+          this._loadPlugin(dir);
+          seen.add(id);
+        } catch (e) { this._log('插件加载失败：' + dir + ' — ' + (e && e.message)); }
       }
     }
     // 清理：目录已消失的插件卸载
