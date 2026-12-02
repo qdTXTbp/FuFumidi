@@ -35,6 +35,7 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
 
   function registerPluginsIpc() {
     try { fs.mkdirSync(PLUGINS_USER_DIR(), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    try { Installer.cleanupTrash(PLUGINS_USER_DIR()); } catch (e) {}
     pluginHost.setRoots([PLUGINS_USER_DIR(), path.join(__dirname, '..', 'plugins')]);
     pluginHost.loadAll();
 

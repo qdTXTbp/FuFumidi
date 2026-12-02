@@ -471,6 +471,16 @@ function remove(opts) {
   }
 }
 
+/** 启动时清理已卸载插件的 .trash；失败（文件占用）不阻塞启动。 */
+function cleanupTrash(userPluginsDir) {
+  const trash = path.join(String(userPluginsDir || ''), '.trash');
+  let entries = [];
+  try { entries = fs.readdirSync(trash, { withFileTypes: true }); } catch (e) { return; }
+  for (const ent of entries) {
+    try { fs.rmSync(path.join(trash, ent.name), { recursive: true, force: true }); } catch (e) {}
+  }
+}
+
 /** 放弃一次待安装的下载 */
 function discard(token) {
   const meta = pending.get(token);
@@ -480,4 +490,4 @@ function discard(token) {
   return { ok: true };
 }
 
-module.exports = { download, inspect, install, remove, discard, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };
+module.exports = { download, inspect, install, remove, discard, cleanupTrash, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };
