@@ -107,7 +107,17 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   async function pickUpdateSource(channel) {
     const ch = normChannel(channel);
     const ordered = orderedUpdateSources(channel);
-    if (lastGoodSource) {
+    // ★ 只有「用户没表过态」时，才用"最近成功过的源"提速。
+    //
+    //   之前无条件把 lastGoodSource 提到最前，而它会被两处覆盖：
+    //     · 拉版本信息成功（fetchRelease）—— 那只是个小 JSON，能拉通不代表能下几百 MB；
+    //     · 用户手动选源。
+    //   于是用户明明在设置里指定了「国内源」，只要某次 gh-proxy 拉版本成功过，
+    //   更新就又被推回 gh-proxy，下载 163 MB 时超时，安装目录留下缺失文件
+    //   （2026-12-04 反馈：已配置国内源，错误里却是 gh-proxy）。
+    const explicit = preferred();                       // 更新面板里手动选的线路
+    const globalPref = pref();                          // 设置 → 下载源（auto / cnb / github）
+    if (!explicit && globalPref === 'auto' && lastGoodSource) {
       const i = ordered.findIndex(s => s.id === lastGoodSource);
       if (i > 0) { const hit = ordered.splice(i, 1)[0]; ordered.unshift(hit); }
     }
