@@ -102,13 +102,24 @@ def main():
             continue
 
         t0 = time.time()
-        try:
-            with open(local, 'rb') as f:
-                pr = requests.put(up, data=f,
-                                  headers={'Content-Type': 'application/octet-stream'},
-                                  timeout=3600)
-        except Exception as e:
-            print('上传异常 %s: %s' % (name, e))
+        pr = None
+        last_err = None
+        # 大文件（700 MB 以上）PUT 时 asset.cnb.cool 偶发 SSLEOFError（连接被中途断开）。
+        # 预签名 URL 在有效期内可重复 PUT，所以同 URL 重试 3 次能救回大部分情况。
+        for attempt in range(1, 4):
+            try:
+                with open(local, 'rb') as f:
+                    pr = requests.put(up, data=f,
+                                      headers={'Content-Type': 'application/octet-stream'},
+                                      timeout=3600)
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                print('上传异常 %s（第 %d/3 次）: %s' % (name, attempt, e))
+                time.sleep(5)
+        if pr is None:
+            print('上传失败 %s: %s' % (name, last_err))
             fail += 1
             continue
 
