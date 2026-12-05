@@ -879,7 +879,13 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // 2) 已存在且完整 → 直接返回（避免重复下载）
     if (fs.existsSync(outFile)) {
       const sz = fs.statSync(outFile).size;
-      if (sz >= (spec.minSize || 0)) { sendP({ received: sz, total: sz, percent: 100, done: true }); return { ok: true, path: destDir, size: sz, existed: true }; }
+      // ★ 用清单里的精确总大小判断，minSize 只在没有清单时兜底。
+      //   minSize 是「至少有这么大」的下限（Medium 才 200MB，实际 1.2GB），
+      //   合并中途失败留下的半成品也能过 —— 下次点下载会直接报 100% 完成，
+      //   但模型是坏的（2026-12-05 反馈：进度秒完成、日志空白）。
+      const want = total || (spec.minSize || 0);
+      const tol = total ? Math.max(1 << 20, Math.floor(total * 0.001)) : 0;   // 允许 1MB 或 0.1%
+      if (sz >= want - tol) { sendP({ received: sz, total: sz, percent: 100, done: true }); return { ok: true, path: destDir, size: sz, existed: true }; }
       try { fs.rmSync(outFile, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }   // 上次中断残留的半成品
     }
     try { fs.rmSync(outFile + '.tmp', { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
@@ -1218,7 +1224,26 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // HuggingFace 整仓下载（MuScriptor / Aria-AMT）
     if (spec.type === 'hf') {
       const destDir = path.join(modelsDir(), spec.dest);
-      const curSize = fs.existsSync(destDir) ? (() => { try { let s = 0; const walk = (p) => { const st = fs.statSync(p); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(p)) walk(path.join(p, f)); }; walk(destDir); return s; } catch (e) { return 0; } })() : 0;
+      // ★ 只统计「最终的模型文件」，必须跳过 .parts 分卷与 .tmp 临时文件。
+      //   分卷总和本来就接近模型大小，把它们算进去会让「下到一大半、合并还没跑」的
+      //   状态被判成已完成 —— 用户再点下载会立刻显示 100% 且没有任何日志，
+      //   但模型其实不可用（2026-12-05 反馈：Medium 模型下载失败后再点，进度秒完成）。
+      const curSize = fs.existsSync(destDir) ? (() => {
+        try {
+          let s = 0;
+          const walk = (p) => {
+            let ents;
+            try { ents = fs.readdirSync(p, { withFileTypes: true }); } catch (e) { return; }
+            for (const f of ents) {
+              if (f.isDirectory()) { if (f.name !== '.parts') walk(path.join(p, f.name)); continue; }
+              if (/\.(tmp|part\d*)$/i.test(f.name)) continue;
+              try { s += fs.statSync(path.join(p, f.name)).size; } catch (e) { /* 正在写入，跳过 */ }
+            }
+          };
+          walk(destDir);
+          return s;
+        } catch (e) { return 0; }
+      })() : 0;
       if (curSize >= spec.minSize) {
         _activeDownloads.delete(id);
         if (win && !win.isDestroyed()) win.webContents.send('model:progress', { id, received: curSize, total: curSize, percent: 100, done: true });
@@ -1241,7 +1266,26 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // GitHub Models 仓库分卷下载（MuScriptor）
     if (spec.type === 'ghsplit') {
       const destDir = path.join(modelsDir(), spec.dest);
-      const curSize = fs.existsSync(destDir) ? (() => { try { let s = 0; const walk = (p) => { const st = fs.statSync(p); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(p)) walk(path.join(p, f)); }; walk(destDir); return s; } catch (e) { return 0; } })() : 0;
+      // ★ 只统计「最终的模型文件」，必须跳过 .parts 分卷与 .tmp 临时文件。
+      //   分卷总和本来就接近模型大小，把它们算进去会让「下到一大半、合并还没跑」的
+      //   状态被判成已完成 —— 用户再点下载会立刻显示 100% 且没有任何日志，
+      //   但模型其实不可用（2026-12-05 反馈：Medium 模型下载失败后再点，进度秒完成）。
+      const curSize = fs.existsSync(destDir) ? (() => {
+        try {
+          let s = 0;
+          const walk = (p) => {
+            let ents;
+            try { ents = fs.readdirSync(p, { withFileTypes: true }); } catch (e) { return; }
+            for (const f of ents) {
+              if (f.isDirectory()) { if (f.name !== '.parts') walk(path.join(p, f.name)); continue; }
+              if (/\.(tmp|part\d*)$/i.test(f.name)) continue;
+              try { s += fs.statSync(path.join(p, f.name)).size; } catch (e) { /* 正在写入，跳过 */ }
+            }
+          };
+          walk(destDir);
+          return s;
+        } catch (e) { return 0; }
+      })() : 0;
       if (curSize >= spec.minSize) {
         _activeDownloads.delete(id);
         if (win && !win.isDestroyed()) win.webContents.send('model:progress', { id, received: curSize, total: curSize, percent: 100, done: true });
