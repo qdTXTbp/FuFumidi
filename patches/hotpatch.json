@@ -1,27 +1,22 @@
 {
   "format": "fufumidi-hotpatch/v1",
-  "id": "2026-11-13-01",
-  "notes": "修限定乐器：人声不再被整曲硬约束挡掉；手动限定留空与文案一致；预分析日志写明未锁定乐器",
+  "id": "2026-12-05-01",
+  "notes": "任务中心在浅色模式下显示为深色：配色改为跟随主题",
   "target": {
-    "min": "6.5.0",
-    "max": "6.6.99"
+    "min": "6.7.9",
+    "max": "6.7.15"
   },
   "package": {
-    "name": "hotpatch-2026-11-13-01.zip",
-    "size": 17212,
-    "sha256": "a736b1ec34616666e4e38c1be7dabe60feee578570831ba403ffb3968379486c"
+    "name": "hotpatch-2026-12-05-01.zip",
+    "size": 8667,
+    "sha256": "1615ab319627db8b517a4a26be8349b771e92a9d74b42b14bc39db6745f70c45"
   },
   "files": [
     {
-      "path": "resources/app.asar.unpacked/engine/engine_muscriptor.py",
-      "size": 27118,
-      "sha256": "3ae501145ff9ad5f5e478fc12bddbb65832810323cb8d913d826f98f2b4f905b"
-    },
-    {
-      "path": "resources/app.asar.unpacked/engine/instrument_probe.py",
-      "size": 13423,
-      "sha256": "0ce8ce8e50ac5bf18ef0c5ed216bced0cd2ef1d43779a66b721c886384b8d06f"
+      "path": "resources/app.asar.unpacked/renderer/dist/task-center-pro.js",
+      "size": 26315,
+      "sha256": "1a8d814d1b60c80891f1c12dc67b570d4ca2daeff91c0aeb22e72b9cfddc9546"
     }
   ],
-  "sig": "3q0zpY1zVEiGOH8cV7r8M6Bop12EvgUMSDNF6G83c49wE/LoMo2B8hf5hive0ZDJFl/f4mJ2gqkcsfDzBAvRBQ=="
+  "sig": "dIwcYQxylfZK2oz7G8tbFvftP4IPxAvEFNKsUrzJKTDfFm0PU+KTZdpEnl+uJWQhZneBbhlUSeWklM5fzmFJBg=="
 }
