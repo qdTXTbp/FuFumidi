@@ -41,6 +41,7 @@ const {
 const { createEngineService } = require('./main/engine');
 const { DEFAULT_SETTINGS, SETTINGS_PATH, readSettings, writeSettings } = require('./main/settings');
 const { registerUpdateIpc } = require('./main/update');
+const { acknowledge: acknowledgeUpdate, recoverInterrupted } = require('./main/update-transaction');
 const { registerScoreIpc } = require('./main/score');
 const { registerOmrIpc } = require('./main/omr');
 const { createPluginService } = require('./main/plugins');
@@ -155,7 +156,7 @@ if (!gotLock) {
     configureSession({ session, dialog, app });
     try { installLogging({ app, dir: Paths.logDir(), fs }); } catch (e) { try { require('./main/log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app, fs, spawnEngine, dialog });
-    registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings });
+    registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, getDb: () => DbService });
     // 热补丁：与版本更新解耦的小改动通道，启动后延迟自动验签+静默应用。
     // 只在打包版生效（开发版直接用工作区源码），FUFUMIDI_NO_HOTPATCH=1 可彻底关闭。
     require('./main/hotpatch').registerHotpatchIpc({ ipcMain, net, app, BrowserWindow, readSettings });
@@ -324,7 +325,17 @@ if (!gotLock) {
       if (splash) Splash.fadeOut(splash, 320);
     }
 
+    if (await recoverInterrupted(app).catch((error) => { console.error('[update] recovery failed:', error); return false; })) return;
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash });
+    if (process.env.FUFUMIDI_UPDATE_TOKEN) {
+      const onUpdateReady = (event) => {
+        if (event.sender !== mainWin.webContents) return;
+        ipcMain.removeListener('app:ui-ready', onUpdateReady);
+        Promise.resolve().then(() => acknowledgeUpdate({ app, dataRoot: fs.realpathSync(Paths.dataRoot()), db: DbService }))
+          .catch((error) => console.error('[update] startup verification failed:', error));
+      };
+      ipcMain.on('app:ui-ready', onUpdateReady);
+    }
     if (!noSplash) {
       ipcMain.on('app:ui-ready', () => finishSplash());
       ipcMain.on('splash:expanded', () => revealMain());

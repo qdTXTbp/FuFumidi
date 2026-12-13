@@ -59,6 +59,13 @@ jobs:
       - name: Run plugin sandbox tests
         run: npm run test:plugin
 
+      - name: Verify plugin install, update protection and version consistency
+        run: |
+          node --test test/plugin-install.test.js test/update-transaction.test.js
+          npm run test:update-sign
+          npm run test:update-channel
+          npm run check:version
+
       - name: Empty catch gate
         run: npm run check:empty-catch
 

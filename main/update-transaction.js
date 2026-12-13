@@ -1,0 +1,164 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { safeExtractAllTo } = require('./zip-safe');
+
+const FILE = 'FuFumidi.Update.zip';
+const MANIFEST = 'update-transaction-manifest.json';
+const ROOT_FILES = new Set([
+  'fufumidi.exe', 'chrome_100_percent.pak', 'chrome_200_percent.pak', 'd3dcompiler_47.dll',
+  'dxcompiler.dll', 'dxil.dll', 'ffmpeg.dll', 'icudtl.dat', 'libegl.dll', 'libglesv2.dll',
+  'licenses.chromium.html', 'license.electron.txt', 'resources.pak', 'snapshot_blob.bin',
+  'v8_context_snapshot.bin', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json', 'vulkan-1.dll', 'version',
+  'resources/app.asar', 'resources/icon.png',
+]);
+const REQUIRED = ['fufumidi.exe', 'resources/app.asar'];
+const DELTA_INDEX = 'fufumidi-delta.json';
+function hashFile(file) {
+  const hash = crypto.createHash('sha256');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = fs.openSync(file, 'r');
+  try {
+    let count;
+    while ((count = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0) hash.update(buffer.subarray(0, count));
+    return hash.digest('hex');
+  } finally { fs.closeSync(fd); }
+}
+
+function allowedFile(relative) {
+  if (!/^[A-Za-z0-9_.@ +()/-]+$/.test(relative)
+      || relative.split('/').some((part) => !part || part === '.' || part === '..' || /[. ]$/.test(part)
+        || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) return false;
+  const lower = relative.toLowerCase();
+  return ROOT_FILES.has(lower) || /^locales\/[a-z0-9-]+\.pak$/.test(lower)
+    || lower.startsWith('resources/app.asar.unpacked/');
+}
+
+function findFiles(directory, prefix = '') {
+  const files = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const name = prefix + entry.name;
+    if (entry.isFile() && allowedFile(name)) files.push(name);
+    else if (entry.isDirectory() && /^(locales|resources|resources\/app\.asar\.unpacked)(\/|$)/i.test(name)
+        && (!name.startsWith('resources/') || name.startsWith('resources/app.asar.unpacked'))) {
+      files.push(...findFiles(path.join(directory, entry.name), name + '/'));
+    }
+  }
+  return files;
+}
+
+function validateFiles(files, full = true) {
+  const normalized = new Set();
+  for (const file of files) {
+    if (!allowedFile(file) || normalized.has(file.toLowerCase())) throw new Error('Unexpected update entry: ' + file);
+    normalized.add(file.toLowerCase());
+  }
+  for (const name of (full ? REQUIRED : [])) {
+    if (!normalized.has(name)) throw new Error('Missing update entry: ' + name);
+  }
+}
+
+function assertPlainPath(root, file) {
+  let target = root;
+  for (const part of file.split('/')) {
+    target = path.join(target, part);
+    const entry = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink()) throw new Error('Update target is a link: ' + target);
+  }
+}
+
+function prepare({ archive, root, dataRoot, version, previousDbMode, baseVersion }) {
+  const zip = new (require('adm-zip'))(archive);
+  const entries = zip.getEntries().filter((entry) => !entry.isDirectory);
+  const files = entries.map((entry) => entry.entryName);
+  const hasDelta = files.includes(DELTA_INDEX);
+  if (hasDelta !== !!baseVersion) throw new Error('Invalid update package type');
+  if (hasDelta) {
+    validateFiles(files.filter((file) => file !== DELTA_INDEX), false);
+    const index = JSON.parse(zip.readAsText(DELTA_INDEX));
+    if (index.baseVersion !== baseVersion || index.version !== version) throw new Error('Differential version mismatch');
+    const unchanged = Object.keys(index.unchanged);
+    const changed = files.filter((file) => file !== DELTA_INDEX);
+    validateFiles([...unchanged, ...changed]);
+    for (const file of unchanged) {
+      assertPlainPath(root, file);
+      if (hashFile(path.join(root, file)) !== index.unchanged[file]) throw new Error('Differential base mismatch: ' + file);
+    }
+    files.splice(files.indexOf(DELTA_INDEX), 1);
+  } else { validateFiles(files); }
+  for (const file of files) {
+    const destination = path.resolve(root, file).toLowerCase();
+    const data = path.resolve(dataRoot).toLowerCase();
+    if (destination === data || destination.startsWith(data + path.sep)) {
+      throw new Error('Update target overlaps the data directory: ' + file);
+    }
+    assertPlainPath(root, file);
+  }
+  fs.accessSync(dataRoot, fs.constants.R_OK);
+  const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
+  try {
+    const extracted = safeExtractAllTo(zip, path.join(work, 'stage'), {
+      maxEntries: 15000, maxTotalBytes: 1400 * 1024 * 1024,
+    });
+    if (!extracted.ok) throw new Error(extracted.error);
+    const state = { work, root, dataRoot, version, previousDbMode, files, pid: process.pid, token: crypto.randomUUID() };
+    fs.writeFileSync(path.join(work, 'transaction.json'), JSON.stringify(state), { flag: 'wx' });
+    return state;
+  } catch (error) {
+    fs.rmSync(work, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function launch(state, recover = false) {
+  const script = path.join(state.work, 'apply.ps1');
+  if (!recover) fs.copyFileSync(path.join(__dirname, 'update-transaction.ps1'), script);
+  return new Promise((resolve, reject) => {
+    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
+    if (recover) args.push('-Recover', '-ParentPid', String(process.pid));
+    const child = spawn(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      args, {
+        cwd: state.work, stdio: 'ignore', windowsHide: true, detached: true,
+      });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+
+async function recoverInterrupted(app) {
+  if (!app.isPackaged || process.platform !== 'win32' || process.env.FUFUMIDI_UPDATE_TOKEN) return false;
+  const root = path.dirname(process.execPath);
+  let result;
+  try {
+    result = JSON.parse(fs.readFileSync(path.join(root, '.fufumidi-update-result.json'), 'utf8').replace(/^\uFEFF/, ''));
+  } catch (_) { return false; }
+  if (!['replacing', 'verifying'].includes(result.phase) || !Number.isSafeInteger(result.runnerPid)) return false;
+  try { process.kill(result.runnerPid, 0); return false; }
+  catch (error) { if (error.code !== 'ESRCH') return false; }
+  const work = path.resolve(result.work);
+  if (path.dirname(work).toLowerCase() !== root.toLowerCase() || !path.basename(work).startsWith('.fufumidi-update-')) return false;
+  await launch({ work }, true);
+  app.quit();
+  return true;
+}
+
+async function acknowledge({ app, dataRoot, db }) {
+  const work = process.env.FUFUMIDI_UPDATE_WORK;
+  const token = process.env.FUFUMIDI_UPDATE_TOKEN;
+  if (!work || !token) return;
+  const root = path.dirname(process.execPath);
+  if (path.dirname(path.resolve(work)).toLowerCase() !== root.toLowerCase()
+      || !path.basename(work).startsWith('.fufumidi-update-')) return;
+  const state = JSON.parse(fs.readFileSync(path.join(work, 'transaction.json'), 'utf8'));
+  if (state.token !== token || state.version !== app.getVersion()
+      || path.resolve(dataRoot).toLowerCase() !== path.resolve(state.dataRoot).toLowerCase()) return;
+  fs.accessSync(dataRoot, fs.constants.R_OK);
+  const status = await db.status();
+  if (!status.ok || (state.previousDbMode === 'sqlite' && status.mode !== 'sqlite')) return;
+  fs.writeFileSync(path.join(work, 'ready'), token, { flag: 'wx' });
+}
+
+module.exports = { FILE, MANIFEST, DELTA_INDEX, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, acknowledge, recoverInterrupted };

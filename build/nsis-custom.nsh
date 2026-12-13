@@ -11,47 +11,56 @@
 ;   用户卸载即等于把这些数据全删了。更新路径不受影响（走 isUpdated 分支）。
 ; ============================================================
 
-; ---------- 1) 安装前清理残留卸载项 ----------
-; Root cause (electron-builder assistedInstaller.nsh):
-;   The installer checks BOTH HKCU and HKLM uninstall keys to detect
-;   a previous installation. If the same app was installed at different
-;   privilege scopes over time (per-user -> HKCU, admin -> HKLM), a stale
-;   entry remains in the OTHER scope. The installer then thinks BOTH a
-;   per-user and a per-machine installation exist -> ambiguous state ->
-;   prompts "overwrite / reinstall" on every install.
-;
-; Fix:
-;   preInit is the earliest hook in .onInit (installer.nsi line 56),
-;   running before electron-builder's install-mode detection.
-;   Delete the FuFumidi uninstall key from every scope, so the installer
-;   always starts from a clean "no previous install" state.
-;
-; Note: the GUID is deterministically derived from appId (com.fufumidi.app)
-; by electron-builder and stays identical across versions.
-!macro preInit
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ee90ae64-4313-5a31-857b-d4c295bf71e7"
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ee90ae64-4313-5a31-857b-d4c295bf71e7"
-  DeleteRegKey HKLM "Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\ee90ae64-4313-5a31-857b-d4c295bf71e7"
+; 保留 electron-builder 的 InstallLocation 和快捷方式信息。
+; 覆盖安装时跳过可能递归删除数据的旧版卸载器。
+!ifndef BUILD_UNINSTALLER
+Var FuOldUninstallerUser
+Var FuOldUninstallerMachine
+Var FuOldUninstallerUserLegacy
+Var FuOldUninstallerMachineLegacy
+
+!macro FuClearUninstallCommand ROOT KEY SAVED
+  ReadRegStr ${SAVED} ${ROOT} "${KEY}" "UninstallString"
+  ${If} ${SAVED} != ""
+    DeleteRegValue ${ROOT} "${KEY}" "UninstallString"
+  ${EndIf}
 !macroend
 
-; ---------- 2) 已有 E 盘安装时，更新继续装回 E 盘 ----------
-; 背景：6.2.4 的 NSIS 安装器默认安装到 Program Files；用户原本的
-; E:\Midi\FuFumidi 便携安装被当成“另一份程序”，更新后数据根也跟着
-; 切到 %APPDATA%，看起来模型/音色全丢。
-; customInit 在 electron-builder 判定完安装模式之后、页面显示之前执行，
-; 这里强制沿用已有的 E 盘安装目录并切回 current-user，避免更新再生成
-; 一份 Program Files 副本，也避免触发管理员提权。
-; 只有 E:\Midi\FuFumidi\FuFumidi.exe 已存在时才生效，不影响全新机器。
+!macro FuRestoreUninstallCommand ROOT KEY SAVED
+  ${If} ${SAVED} != ""
+    ReadRegStr $R8 ${ROOT} "${KEY}" "UninstallString"
+    ${If} $R8 == ""
+      WriteRegStr ${ROOT} "${KEY}" "UninstallString" ${SAVED}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customInit
-  IfFileExists "E:\Midi\FuFumidi\FuFumidi.exe" 0 fu_keep_default_install
-    StrCpy $INSTDIR "E:\Midi\FuFumidi"
-    StrCpy $installMode "CurrentUser"
-    StrCpy $hasPerMachineInstallation "0"
-    StrCpy $hasPerUserInstallation "1"
-    SetShellVarContext current
-  fu_keep_default_install:
+  !insertmacro FuClearUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerUser
+  !insertmacro FuClearUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerMachine
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    !insertmacro FuClearUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerUserLegacy
+    !insertmacro FuClearUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerMachineLegacy
+  !endif
 !macroend
 
+Function FuRestoreUninstallCommands
+  !insertmacro FuRestoreUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerUser
+  !insertmacro FuRestoreUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerMachine
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    !insertmacro FuRestoreUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerUserLegacy
+    !insertmacro FuRestoreUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerMachineLegacy
+  !endif
+FunctionEnd
+
+Function .onGUIEnd
+  Call FuRestoreUninstallCommands
+FunctionEnd
+
+Function .onInstFailed
+  Call FuRestoreUninstallCommands
+FunctionEnd
+!endif
 ; ---------- 2) 卸载首页：把「是否保留数据」做成一个**页面** ----------
 ; 这一步替换 electron-builder 默认的卸载欢迎页（assistedInstaller.nsh:67-71：
 ; 定义了 customUnWelcomePage 就不再插 MUI_UNPAGE_WELCOME）。
@@ -143,23 +152,8 @@
 
 !macro customRemoveFiles
   ${if} ${isUpdated}
-    ; 覆盖安装 / 应用内更新：保持 electron-builder 原行为
-    ; （整体改名到 $PLUGINSDIR，失败可回滚，数据不会丢）
-    CreateDirectory "$PLUGINSDIR\old-install"
-
-    Push ""
-    Call un.atomicRMDir
-    Pop $R0
-
-    ${if} $R0 != 0
-      DetailPrint "File is busy, aborting: $R0"
-
-      Push ""
-      Call un.restoreFiles
-      Pop $R0
-
-      Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
-    ${endif}
+    ; 若由其他版本的安装器调用，保留目录，允许它直接覆盖程序文件。
+    DetailPrint "已保留现有安装目录及用户数据"
   ${else}
     ; Move out of $INSTDIR so it can be removed
     SetOutPath $TEMP

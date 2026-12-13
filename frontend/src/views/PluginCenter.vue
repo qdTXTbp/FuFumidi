@@ -9,7 +9,7 @@
     必须在解压前把清单摊给用户看。所以这里只取**目录数据**，下载与安装仍走主进程。
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import PluginIcon from '../components/PluginIcon.vue';
 import PluginHost from '../components/PluginHost.vue';
@@ -19,54 +19,73 @@ import { useAppStore } from '../stores/app';
 const app = useAppStore();
 const toast = (m: string, kind?: string) => app.toast(m, kind as any);
 
-const CACHE_KEY = 'fufumidi_plugin_catalog_v1';
-const cachedCatalog = (() => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch (e) { return null; } })();
-const catalogFresh = !!(cachedCatalog && cachedCatalog.at && Date.now() - Number(cachedCatalog.at) < 10 * 60 * 1000 && Array.isArray(cachedCatalog.plugins));
-const loading = ref(!catalogFresh);
+const loading = ref(false);
 const err = ref('');
-const url = ref((cachedCatalog && cachedCatalog.url) || '');
-const plugins = ref<any[]>((cachedCatalog && Array.isArray(cachedCatalog.plugins)) ? cachedCatalog.plugins : []);
+const url = ref('');
+const plugins = ref<any[]>([]);
 const channel = ref<'stable' | 'beta'>('stable');
+const stale = ref(false);
+const fetchedAt = ref(0);
+const query = ref('');
+const category = ref('');
 const busySlug = ref('');
-const confirm = ref<any>(null);          // 待确认的安装（含包内清单）
-const installed = ref<any[]>([]);
-/* 两个页签：插件中心（平台目录）/ 已安装（原来的「设置 → 插件」页，整页搬到这里） */
+const installError = ref('');
+const confirm = ref<any>(null);
+const storeDetail = ref<any>(null);
+const detailFields = [['input', '输入'], ['output', '输出'], ['usage', '使用位置'], ['releaseNotes', '更新说明']];
+async function copyLog() {
+  try { await navigator.clipboard.writeText(pluginLog.value); } catch (e) { toast(String(e), 'bad'); }
+}
 const tab = ref<'store' | 'installed'>('store');
-const localPlugins = ref<any[]>([]);     // 本地插件宿主列表（含内置）
-const pluginLog = ref('');
+const localPlugins = ref<any[]>([]);
+const logs = ref<Record<string, string>>({});
+const logId = ref('');
+const pluginLog = computed(() => logs.value[logId.value] || '');
 const uninstallTarget = ref<any>(null);
 const uninstallKeepSettings = ref(true);
 const uiPlugin = ref<any>(null);
 const detailTarget = ref<any>(null);
-
 const bridge = window.fuBridge as any;
-
+const categories = { midi: 'MIDI 处理', batch: '批量操作', note: '分析与检查' } as Record<string, string>;
+const categoryKeys = computed(() => [...new Set<string>(plugins.value.map(p => p.category).filter(Boolean))]);
+const visiblePlugins = computed(() => {
+  const search = query.value.trim().toLocaleLowerCase();
+  return plugins.value.filter(p => (!category.value || p.category === category.value) &&
+    (!search || [p.name, p.slug, p.summary, p.manifest?.description, p.manifest?.author].some(v => String(v || '').toLocaleLowerCase().includes(search))));
+});
+let requestId = 0;
+let displayedChannel = '';
 async function load() {
-  if (!bridge || typeof bridge.plugins?.catalog !== 'function') { err.value = t('当前版本不支持插件中心'); return; }
+  const id = ++requestId;
+  const requested = channel.value;
+  if (displayedChannel !== requested) {
+    plugins.value = [];
+    category.value = '';
+    stale.value = false;
+    fetchedAt.value = 0;
+  }
   loading.value = true;
   err.value = '';
   try {
-    const r = await bridge.plugins.catalog(channel.value);
-    if (!r || !r.ok) { err.value = (r && r.error) || t('加载插件中心失败'); plugins.value = []; return; }
-    url.value = r.url || '';
-    plugins.value = r.plugins || [];
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ url: url.value, plugins: plugins.value, at: Date.now() })); } catch (e) {}
-    const il = await bridge.plugins.installedList().catch(() => null);
-    installed.value = (il && il.plugins) || [];
-  } catch (e: any) {
-    err.value = String((e && e.message) || e);
-  } finally { loading.value = false; }
+    const r = await bridge.plugins.catalog(requested);
+    if (id !== requestId) return;
+    displayedChannel = requested;
+    if (r.ok) {
+      url.value = r.url;
+      plugins.value = r.plugins;
+      stale.value = !!r.stale;
+      fetchedAt.value = r.fetchedAt || 0;
+    } else { err.value = r.error || t('加载插件中心失败'); }
+  } catch (e) {
+    if (id === requestId) err.value = String(e);
+  } finally {
+    if (id === requestId) loading.value = false;
+  }
 }
-
-/** 已装版本（按 id 匹配，平台 slug 与插件 id 通常一致） */
-function installedVersion(p: any) {
-  const hit = installed.value.find((x) => x.id === p.slug || x.id === (p.manifest && p.manifest.id));
-  return hit ? hit.version : '';
-}
-function isInstalled(p: any) { return !!installedVersion(p); }
-function hasUpdate(p: any) {
-  const v = installedVersion(p);
-  return !!v && String(v) !== String(p.version);
+function isInstalled(p: any) { return !!p.installedVersion; }
+function hasUpdate(p: any) { return !!p.update && p.compatible !== false; }
+function failure(r: any, fallback: string) {
+  return r?.error || (r?.code === 'BUSY' ? t('有任务正在处理，请稍后重试') : t(fallback));
 }
 function human(n: number) {
   if (!n) return '—';
@@ -75,54 +94,72 @@ function human(n: number) {
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 
-/** 第一步：下载到缓存并回报包内清单（不落地） */
-async function download(p: any) {
-  busySlug.value = p.slug;
+let mounted = true;
+async function download(p?: any) {
+  if (busySlug.value || confirm.value) return;
+  busySlug.value = p?.slug || 'local';
+  installError.value = '';
   try {
-    const r = await bridge.plugins.installFromPlatform(p.slug, p.version);
-    if (!r || !r.ok) { toast((r && r.error) || t('下载失败'), 'bad'); return; }
-    confirm.value = { p, token: r.token, manifest: r.manifest || {}, files: r.files || [], overwrite: isInstalled(p) };
-  } catch (e: any) { toast(String((e && e.message) || e), 'bad'); }
+    const r = p ? await bridge.plugins.installFromPlatform(p.slug, p.version) : await bridge.plugins.importZip();
+    if (!r.ok) {
+      if (r.code !== 'CANCELED') toast(failure(r, '下载失败'), 'bad');
+      return;
+    }
+    if (!mounted) { await bridge.plugins.cancelInstall(r.token); return; }
+    storeDetail.value = null;
+    confirm.value = { ...r, source: p ? url.value : t('导入本地 ZIP') };
+  } catch (e) { toast(String(e), 'bad'); }
   finally { busySlug.value = ''; }
 }
-
-/** 第二步：用户确认后解压安装，装完主进程会重扫插件，立即可用 */
 async function doInstall() {
   const c = confirm.value;
-  if (!c) return;
-  busySlug.value = c.p.slug;
+  if (!c || busySlug.value) return;
+  busySlug.value = 'install';
+  installError.value = '';
   try {
-    const r = await bridge.plugins.confirmInstall(c.token, c.overwrite);
-    if (!r || !r.ok) { toast((r && r.error) || t('安装失败'), 'bad'); return; }
-    toast(t('已安装并启用：') + (r.manifest?.name || r.id), 'ok');
+    const r = await bridge.plugins.confirmInstall(c.token, !!c.existing, !!c.downgrade);
+    if (!r.ok) { installError.value = failure(r, '安装失败'); confirm.value = { ...c, failed: true }; return; }
     confirm.value = null;
-    await load();
-    await bridge.plugins.setEnabled?.(r.id, true);
-    await bridge.plugins.rescan?.();
+    toast(r.plugin?.status === 'ready' ? t('已安装') : t('已安装，可以启用插件'), 'ok');
+    tab.value = 'installed';
     await loadLocal();
-  } catch (e: any) { toast(String((e && e.message) || e), 'bad'); }
+  } catch (e) { installError.value = String(e); }
   finally { busySlug.value = ''; }
 }
-
 function cancel() {
-  const c = confirm.value;
-  if (c && bridge.plugins.cancelInstall) bridge.plugins.cancelInstall(c.token);
+  if (busySlug.value === 'install') return;
+  if (confirm.value) void bridge.plugins.cancelInstall(confirm.value.token);
   confirm.value = null;
 }
-
-/* ---------------- 已安装（原「设置 → 插件」页） ---------------- */
+const switching = ref('');
 async function loadLocal() {
-  if (!bridge || !bridge.plugins) return;
-  try { localPlugins.value = await bridge.plugins.list() || []; } catch (e) { localPlugins.value = []; }
+  try { localPlugins.value = await bridge.plugins.list(); }
+  catch (e) { toast(String(e), 'bad'); }
 }
-async function togglePlugin(p: any) {
-  try { await bridge.plugins.setEnabled(p.id, p.enabled); } catch (e) { p.enabled = !p.enabled; }
+async function togglePlugin(p: any, enabled: boolean, open = false) {
+  if (switching.value || busySlug.value || confirm.value) return;
+  switching.value = p.id;
+  try {
+    const r = await bridge.plugins.setEnabled(p.id, enabled);
+    if (!r?.ok) toast(failure(r, '加载失败'), 'bad');
+    else if (open) uiPlugin.value = p;
+  } catch (e) { toast(String(e), 'bad'); }
+  finally { await loadLocal(); switching.value = ''; }
 }
 async function rescanPlugins() {
-  try { localPlugins.value = await bridge.plugins.rescan() || []; } catch (e) { /* 忽略 */ }
-  toast(t('已重新扫描插件目录'), 'ok');
+  try { localPlugins.value = await bridge.plugins.rescan(); toast(t('已重新扫描插件目录'), 'ok'); }
+  catch (e) { toast(String(e), 'bad'); }
 }
-function openPlugin(p: any) { if (p && p.hasUi) uiPlugin.value = p; }
+function openPlugin(p: any) { if (p?.hasUi && p.status === 'ready') uiPlugin.value = p; }
+function statusLabel(p: any) {
+  return p.status === 'starting' ? t('启动中') : p.status === 'failed' ? t('加载失败') : p.status === 'ready' ? t('可用') : t('已禁用');
+}
+async function runCommand(p: any, command: string) {
+  try {
+    const r = await bridge.plugins.invoke(p.id, command, {});
+    toast(r?.ok ? t('运行完成') : failure(r, '加载失败'), r?.ok ? 'ok' : 'bad');
+  } catch (e) { toast(String(e), 'bad'); }
+}
 function openDetails(p: any) { detailTarget.value = p; }
 function closeDetails() { detailTarget.value = null; }
 function sigLabel(sig: any) {
@@ -146,7 +183,6 @@ async function doUninstall() {
     toast(t('已卸载插件：') + p.name + (r.trashedTo ? t('（文件已移入回收目录）') : ''), 'ok');
     uninstallTarget.value = null;
     await loadLocal();
-    await load();
   } catch (e: any) { toast(String((e && e.message) || e), 'bad'); }
 }
 function localIcon(p: any) {
@@ -172,23 +208,41 @@ async function loadPlatformInfo() {
   } catch (e) { /* 拿不到就不显示 */ }
 }
 
-let offLog: any = null;
-watch(tab, (v) => { if (v === 'installed') loadLocal(); });
-onMounted(async () => {
-  await Promise.all([loadLocal(), loadPlatformInfo()]);
-  if (!catalogFresh) await load();
-  else if (bridge.plugins?.installedList) { try { const il = await bridge.plugins.installedList(); installed.value = (il && il.plugins) || []; } catch (e) {} }
-  // 有缓存时不重复请求网络；刷新按钮 / 切通道仍会 load()
-  // 插件日志：原来的设置页里也有，搬过来一起显示
-  if (bridge.plugins.onLog) {
-    offLog = bridge.plugins.onLog((p: any) => {
-      const line = p && p.line != null ? String(p.line) : JSON.stringify(p || '');
-      pluginLog.value = (pluginLog.value ? pluginLog.value + '\n' : '') + line;
-      if (pluginLog.value.length > 8000) pluginLog.value = pluginLog.value.slice(-8000);
-    });
-  }
+const modal = ref<HTMLElement | null>(null);
+let previousFocus: HTMLElement | null = null;
+const activeModal = computed(() => confirm.value || storeDetail.value || detailTarget.value || uninstallTarget.value);
+watch(activeModal, async (current, previous) => {
+  if (current && !previous) previousFocus = document.activeElement as HTMLElement;
+  await nextTick();
+  if (current) modal.value?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+  else previousFocus?.focus();
 });
-onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = null; } });
+function modalKeys(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    e.stopPropagation();
+    if (confirm.value) cancel();
+    else if (storeDetail.value) storeDetail.value = null;
+    else if (detailTarget.value) closeDetails();
+    else closeUninstall();
+  }
+  if (e.key !== 'Tab') return;
+  const buttons = Array.from(modal.value?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])') || []);
+  const target = e.shiftKey ? buttons.at(-1) : buttons[0];
+  if (document.activeElement === (e.shiftKey ? buttons[0] : buttons.at(-1))) { e.preventDefault(); target?.focus(); }
+}
+let offLog: any;
+let offState: any;
+watch(tab, (v) => { if (v === 'installed') void loadLocal(); else void load(); });
+onMounted(() => {
+  void loadLocal();
+  void load();
+  offState = bridge.plugins.onState?.(() => void loadLocal());
+  offLog = bridge.plugins.onLog?.((item: any) => {
+    const id = item?.id || '*';
+    logs.value[id] = ((logs.value[id] || '') + '\n' + String(item?.line || '')).trim().slice(-8000);
+  });
+});
+onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 </script>
 
 <template>
@@ -196,7 +250,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
     <div class="pc-toolbar">
       <div class="pc-tabs">
         <button class="pc-tab" :class="{ on: tab === 'store' }" @click="tab = 'store'">
-          <Icon name="extension" :size="14" /> {{ t('插件中心') }}
+          <Icon name="extension" :size="14" /> {{ t('发现插件') }}
           <span class="pc-tab-count">{{ loading ? '…' : plugins.length }}</span>
         </button>
         <button class="pc-tab" :class="{ on: tab === 'installed' }" @click="tab = 'installed'">
@@ -206,7 +260,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
       </div>
       <div class="pc-actions">
         <template v-if="tab === 'store'">
-          <select class="pc-ch" :value="channel" @change="channel = ($event.target as HTMLSelectElement).value as any; load()">
+          <select class="pc-ch" :aria-label="t('正式通道')" :value="channel" @change="channel = ($event.target as HTMLSelectElement).value as any; load()">
             <option value="stable">{{ t('正式通道') }}</option>
             <option value="beta">{{ t('测试通道') }}</option>
           </select>
@@ -215,9 +269,11 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
           </button>
         </template>
         <template v-else>
-          <button class="btn sm" @click="openPluginDir"><Icon name="folder" :size="13" /> {{ t('打开插件目录') }}</button>
-          <a class="pc-docs" @click="openDocs"><Icon name="info" :size="13" /> {{ t('开发者文档') }} ↗</a>
-          <button class="btn sm" @click="rescanPlugins"><Icon name="refresh" :size="13" /> {{ t('重新扫描') }}</button>
+          <button class="btn sm" :disabled="!!busySlug || !!confirm" @click="download()"><Icon name="import" :size="13" /> {{ t('导入本地 ZIP') }}</button>
+          <details class="pc-more"><summary>{{ t('更多操作') }}</summary>
+            <button class="btn sm" @click="openPluginDir">{{ t('打开插件目录') }}</button>
+            <button class="btn sm" @click="rescanPlugins">{{ t('重新扫描') }}</button>
+          </details>
         </template>
       </div>
     </div>
@@ -240,38 +296,44 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <div v-for="p in localPlugins" :key="p.id" class="pc-inst">
           <div class="pc-inst-ic"><PluginIcon :icon="localIcon(p)" :name="p.name" :size="18" /></div>
           <div class="pc-inst-info">
-            <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span v-if="p.builtin" class="pc-badge">{{ t('内置') }}</span><span v-else class="pc-badge" :class="{ on: p.enabled }">{{ p.enabled ? t('已启用') : t('已禁用') }}</span></div>
-            <small>{{ p.description || p.id }}</small>
+            <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span v-if="p.builtin" class="pc-badge">{{ t('内置') }}</span><span class="pc-badge" :class="{ on: p.status === 'ready' }">{{ statusLabel(p) }}</span></div>
+            <small>{{ p.error || p.description || p.id }}</small>
           </div>
           <button class="btn sm" @click.stop="openDetails(p)">{{ t('详情') }}</button>
-          <button v-if="p.hasUi" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
-          <button v-if="!p.builtin" class="btn sm pc-inst-uninstall" @click.stop="askUninstall(p)">{{ t('卸载') }}</button>
+          <button v-if="p.hasUi && p.status === 'ready'" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
+          <button v-if="p.hasUi && p.status !== 'ready'" class="btn sm" :disabled="!!switching" @click="togglePlugin(p, true, true)">{{ t('启用并打开') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
-            <input type="checkbox" :checked="p.enabled" @change="(e) => { p.enabled = (e.target as HTMLInputElement).checked; togglePlugin(p); }" />
+            <input type="checkbox" :checked="p.enabled" :disabled="!!switching" :aria-label="p.name" @change="togglePlugin(p, ($event.target as HTMLInputElement).checked)" />
             <span></span>
           </label>
         </div>
       </div>
       <section class="pc-log-card">
-        <div class="pc-log-head"><Icon name="list" :size="14" /><b>{{ t('插件日志') }}</b><span class="pc-log-dot"></span></div>
+        <div class="pc-log-head"><b>{{ t('插件日志') }}</b>
+          <select class="pc-ch" v-model="logId" :aria-label="t('插件日志')">
+            <option value="">{{ t('暂无日志') }}</option>
+            <option v-for="p in localPlugins" :key="p.id" :value="p.id">{{ p.name }}</option>
+          </select>
+          <button class="btn sm" :disabled="!pluginLog" @click="copyLog">{{ t('复制日志') }}</button>
+        </div>
         <div class="pc-log">{{ pluginLog || t('暂无日志') }}</div>
       </section>
     </template>
 
     <template v-else>
-      <div class="pc-net">
-        <div class="pc-net-ic"><Icon name="extension" :size="18" /></div>
-        <div class="pc-net-tx">
-          <b>{{ t('插件网') }}</b>
-          <small>{{ t('第三方作者在这里上传、更新与维护插件；上架后就会出现在下方列表里。') }}</small>
-          <small v-if="platformHost" class="pc-net-host">{{ platformHost }}</small>
-        </div>
-        <div class="pc-net-act">
-          <button class="btn sm primary" @click="openPlatform('/upload')"><Icon name="import" :size="13" /> {{ t('上传插件 ↗') }}</button>
+      <div class="pc-filter">
+        <input v-model="query" :placeholder="t('搜索插件名称、用途或作者')" :aria-label="t('搜索插件名称、用途或作者')" />
+        <select v-model="category" class="pc-ch" :aria-label="t('所有类别')">
+          <option value="">{{ t('所有类别') }}</option>
+          <option v-for="key in categoryKeys" :key="key" :value="key">{{ t(categories[key] || key) }}</option>
+        </select>
+        <details class="pc-more"><summary>{{ t('更多操作') }}</summary>
+          <button class="btn sm" @click="openPlatform('/upload')">{{ t('上传插件 ↗') }}</button>
           <button class="btn sm" @click="openPlatform('/')">{{ t('打开插件网 ↗') }}</button>
-        </div>
+          <button class="btn sm" @click="openDocs">{{ t('开发者文档') }}</button>
+        </details>
       </div>
-
+      <p v-if="stale" class="pc-note" role="status">{{ t('已离线，显示上次成功刷新的目录') }} · {{ new Date(fetchedAt).toLocaleString() }}</p>
       <div v-if="err" class="pc-alert">
         <Icon name="info" :size="15" />
         <div><b>{{ t('插件中心暂时不可用') }}</b><span>{{ err }}</span><em v-if="url">{{ url }}</em></div>
@@ -288,8 +350,9 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <button class="btn sm" @click="load"><Icon name="refresh" :size="13" /> {{ t('刷新') }}</button>
       </div>
 
+      <div v-else-if="plugins.length && !visiblePlugins.length" class="pc-empty">{{ t('没有符合条件的插件') }}</div>
       <div v-else class="pc-grid">
-        <article v-for="p in plugins" :key="p.slug" class="pc-card">
+        <article v-for="p in visiblePlugins" :key="p.slug" class="pc-card">
           <div class="pc-card-top">
             <div class="pc-ic">
               <PluginIcon :icon="p.icon" :name="p.name" :base="url" :size="22" />
@@ -302,50 +365,69 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
           </div>
           <p class="pc-sum">{{ p.summary || (p.manifest && p.manifest.description) || t('暂无简介') }}</p>
           <div class="pc-meta">
-            <span v-if="p.category" class="pc-chip">{{ p.category }}</span>
+            <span v-if="p.category" class="pc-chip">{{ t(categories[p.category] || p.category) }}</span>
             <span v-if="p.size">{{ human(p.size) }}</span>
             <span v-if="p.downloads != null">{{ p.downloads }} {{ t('次下载') }}</span>
-            <span v-if="p.manifest && p.manifest.author">{{ p.manifest.author }}</span>
           </div>
           <div class="pc-card-foot">
             <span class="pc-author">{{ p.manifest && p.manifest.author ? p.manifest.author : p.slug }}</span>
-            <button class="btn sm primary" :disabled="busySlug === p.slug" @click="download(p)">
-              <Icon name="download" :size="13" />
-              {{ busySlug === p.slug ? t('下载中…') : (isInstalled(p) ? (hasUpdate(p) ? t('更新') : t('重新安装')) : t('下载并安装')) }}
-            </button>
+            <button class="btn sm primary" @click="storeDetail = p">{{ t('查看详情') }}</button>
           </div>
         </article>
       </div>
     </template>
 
+    <div v-if="storeDetail" class="pc-mask" @click.self="storeDetail = null">
+      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" aria-labelledby="pc-store-title" @keydown="modalKeys">
+        <div class="pc-dlg-head"><b id="pc-store-title">{{ storeDetail.name || storeDetail.slug }}</b></div>
+        <div class="pc-dlg-body">
+          <p class="pc-desc">{{ storeDetail.summary || storeDetail.manifest?.description }}</p>
+          <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ storeDetail.version }}</b></div>
+          <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ storeDetail.manifest?.author || "—" }}</b></div>
+          <div v-for="[field, label] in detailFields" :key="field" v-show="storeDetail[field] || storeDetail.manifest?.[field]" class="pc-kv">
+            <span>{{ t(label) }}</span><b>{{ storeDetail[field] || storeDetail.manifest?.[field] }}</b>
+          </div>
+          <p v-if="storeDetail.compatible !== true" class="pc-warn">{{ storeDetail.compatible === false ? t('与当前版本不兼容') : t('兼容性未声明') }}</p>
+        </div>
+        <div class="pc-dlg-foot">
+          <button class="btn sm" @click="storeDetail = null">{{ t('关闭') }}</button>
+          <button class="btn sm primary" :disabled="!!busySlug || !!confirm || storeDetail.compatible === false" @click="download(storeDetail)">
+            {{ busySlug ? t('下载中…') : hasUpdate(storeDetail) ? t('更新') : storeDetail.downgrade ? t('安装较旧版本') : isInstalled(storeDetail) ? t('重新安装') : t('下载并检查') }}
+          </button>
+        </div>
+      </div>
+    </div>
     <div v-if="confirm" class="pc-mask" @click.self="cancel">
-      <div class="pc-dlg">
+      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" aria-labelledby="pc-install-title" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="box" :size="17" /></span>
-          <div><b>{{ t('确认安装插件') }}</b><small>{{ t('请确认包内清单与来源') }}</small></div>
+          <div><b id="pc-install-title">{{ t('确认安装插件') }}</b><small>{{ t('请确认包内清单与来源') }}</small></div>
           <button class="pc-x" @click="cancel" :aria-label="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
         </div>
         <div class="pc-dlg-body">
-          <div class="pc-kv"><span>{{ t('名称') }}</span><b>{{ confirm.manifest.name || confirm.p.slug }}</b></div>
-          <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ confirm.manifest.version || confirm.p.version }}</b></div>
+          <div class="pc-kv"><span>{{ t('名称') }}</span><b>{{ confirm.manifest.name }}</b></div>
+          <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ confirm.manifest.version }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ confirm.manifest.author || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('入口') }}</span><b>{{ confirm.manifest.entry || 'index.js' }}</b></div>
+          <div v-if="confirm.existing" class="pc-kv"><span>{{ t('当前版本') }}</span><b>{{ confirm.existing.version }}</b></div>
+          <p class="pc-desc">{{ confirm.source }}</p>
           <div v-if="confirm.manifest.permissions && confirm.manifest.permissions.length" class="pc-kv"><span>{{ t('权限') }}</span><b>{{ confirm.manifest.permissions.join(' · ') }}</b></div>
           <div class="pc-kv"><span>{{ t('签名') }}</span><b>{{ sigLabel(confirm.manifest.signature) }}</b></div>
-          <p class="pc-desc">{{ confirm.manifest.description || confirm.p.summary || '' }}</p>
-          <p v-if="confirm.files.length" class="pc-files">{{ t('包内文件（') }}{{ confirm.files.length }}{{ t(' 个）：') }}{{ confirm.files.slice(0, 12).join('、') }}{{ confirm.files.length > 12 ? ' …' : '' }}</p>
+          <p class="pc-desc">{{ confirm.manifest.description || '' }}</p>
+          <p v-if="confirm.files.length" class="pc-files">{{ t('包内文件（') }}{{ confirm.files.length }}{{ t(' 个）：') }}{{ confirm.files.slice(0, 12).map((file: any) => file.path).join('、') }}{{ confirm.files.length > 12 ? ' …' : '' }}</p>
+          <p v-if="installError" class="pc-warn" role="alert">{{ installError }}</p>
           <p class="pc-warn"><Icon name="info" :size="14" /> {{ t('插件等同本地可信代码，会在独立 worker 中运行；确认来源可信后再安装。') }}</p>
         </div>
         <div class="pc-dlg-foot">
-          <button class="btn sm" @click="cancel">{{ t('取消') }}</button>
-          <button class="btn sm primary" :disabled="!!busySlug" @click="doInstall">{{ confirm.overwrite ? t('覆盖安装') : t('安装') }}</button>
+          <button class="btn sm" :disabled="!!busySlug" @click="cancel">{{ t('取消') }}</button>
+          <button class="btn sm primary" :disabled="!!busySlug || confirm.failed" @click="doInstall">{{ busySlug ? t('正在安装…') : confirm.downgrade ? t('安装较旧版本') : confirm.existing ? t('覆盖安装') : t('安装') }}</button>
         </div>
       </div>
     </div>
     <PluginHost v-if="uiPlugin" :plugin="uiPlugin" @close="uiPlugin = null" />
 
     <div v-if="detailTarget" class="pc-mask" @click.self="closeDetails">
-      <div class="pc-dlg" role="dialog" aria-modal="true">
+      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="info" :size="17" /></span>
           <div><b>{{ detailTarget.name }}</b><small>{{ t('插件详情') }}</small></div>
@@ -354,22 +436,26 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
         <div class="pc-dlg-body">
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ detailTarget.version || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ detailTarget.author || '—' }}</b></div>
-          <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ detailTarget.builtin ? t('内置') : (detailTarget.enabled ? t('已启用') : t('已禁用')) }}</b></div>
+          <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ statusLabel(detailTarget) }}</b></div>
           <div class="pc-kv"><span>{{ t('权限') }}</span><b>{{ (detailTarget.permissions && detailTarget.permissions.length) ? detailTarget.permissions.join(' · ') : t('未声明') }}</b></div>
           <div class="pc-kv"><span>{{ t('命令') }}</span><b>{{ (detailTarget.commands && detailTarget.commands.length) ? detailTarget.commands.join(' · ') : t('无') }}</b></div>
           <p class="pc-desc">{{ detailTarget.description || '—' }}</p>
-          <p class="pc-warn"><Icon name="info" :size="14" /> {{ detailTarget.hasUi ? t('点击「打开」使用插件界面。') : t('此插件没有独立界面，命令可通过插件 API 调用。') }}</p>
+          <p class="pc-warn"><Icon name="info" :size="14" /> {{ detailTarget.hasUi ? t('点击「打开」使用插件界面。') : t('需要当前 MIDI 时，请先打开曲目。') }}</p>
         </div>
         <div class="pc-dlg-foot">
           <button class="btn sm" @click="closeDetails">{{ t('关闭') }}</button>
-          <button v-if="detailTarget.hasUi" class="btn sm primary" @click="closeDetails(); openPlugin(detailTarget)">{{ t('打开') }}</button>
+          <button v-if="!detailTarget.builtin" class="btn sm danger" @click="askUninstall(detailTarget); closeDetails()">{{ t('卸载') }}</button>
+          <template v-if="detailTarget.status === 'ready' && !detailTarget.hasUi">
+            <button v-for="command in detailTarget.userCommands" :key="command" class="btn sm" @click="runCommand(detailTarget, command)">{{ t('运行') }} · {{ command }}</button>
+          </template>
+          <button v-if="detailTarget.hasUi && detailTarget.status === 'ready'" class="btn sm primary" @click="openPlugin(detailTarget); closeDetails()">{{ t('打开') }}</button>
         </div>
       </div>
     </div>
 
 
     <div v-if="uninstallTarget" class="pc-mask" @click.self="closeUninstall">
-      <div class="pc-dlg" role="dialog" aria-modal="true">
+      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="trash" :size="17" /></span>
           <div><b>{{ t('卸载插件') }}</b><small>{{ t('插件目录会被移动到回收目录，之后可手动清理') }}</small></div>
@@ -391,6 +477,13 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
 </template>
 
 <style scoped>
+.pc-filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.pc-filter input { flex: 1 1 16rem; min-width: 0; padding: 8px 10px; color: var(--text); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-sm); }
+.pc-more { position: relative; padding: 6px; }
+.pc-more summary { cursor: pointer; }
+.pc-more[open] { display: flex; }
+.pc-more button { margin-top: 4px; }
+.pc :focus-visible { outline: 2px solid var(--accent-sapphire); outline-offset: 2px; }
 /* ===== 插件中心：嵌入资源中心，使用统一卡片/标签/表格语言 ===== */
 .pc { display: flex; flex-direction: column; gap: var(--sp-4); }
 
@@ -490,7 +583,7 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
 @keyframes pcShimmer { from { background-position: 180% 0; } to { background-position: -20% 0; } }
 
 .pc-mask { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; padding: 24px; background: rgba(4, 10, 18, .55); backdrop-filter: blur(8px); }
-.pc-dlg { width: 500px; max-width: 94vw; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 96%, var(--canvas)); box-shadow: var(--shadow-lg); overflow: hidden; }
+.pc-dlg { width: 500px; max-width: 94vw; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 96%, var(--canvas)); box-shadow: var(--shadow-lg); max-height: 90vh; overflow: auto; }
 .pc-dlg-head { display: flex; align-items: center; gap: var(--sp-2); padding: 14px 16px; border-bottom: 1px solid var(--hairline); }
 .pc-dlg-ic { width: 34px; height: 34px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 12%, transparent); flex: none; }
 .pc-dlg-head > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -512,6 +605,8 @@ onBeforeUnmount(() => { if (offLog) { try { offLog(); } catch (e) {} offLog = nu
   .pc-hero-stats { width: 100%; margin-left: 0; }
   .pc-net { flex-wrap: wrap; }
   .pc-net-act { width: 100%; margin-left: 0; }
-  .pc-grid { grid-template-columns: 1fr; }
+  .pc-grid { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); }
+  .pc-inst { flex-wrap: wrap; }
+  .pc-dlg-foot { flex-wrap: wrap; }
 }
 </style>

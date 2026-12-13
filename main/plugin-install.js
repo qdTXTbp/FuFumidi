@@ -22,6 +22,7 @@ const { safeExtractAllTo } = require('./zip-safe');
 const Paths = require('./paths');
 const Registry = require('./plugin-registry');
 const Signature = require('./plugin-signature');
+const semver = require('semver');
 
 /** 插件包体积上限：与平台端 MAX_UPLOAD_BYTES 对齐（20 MB） */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -55,7 +56,7 @@ function ensureDir(dir) {
  *   数据根目录可被用户改到别的盘，而暂存目录固定在 temp 下。
  */
 function sleepSync(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) {}
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (e) { /* Optional cleanup or cache access. */ }
 }
 
 function movePath(src, dest) {
@@ -185,6 +186,17 @@ async function download(opts) {
     return { ok: false, error: `插件包超过 ${MAX_DOWNLOAD_BYTES / 1024 / 1024}MB 上限` };
   }
 
+  return stagePackage(buf, { ...opts, serverVersion: version || res.headers.get("x-plugin-version") });
+}
+
+function importLocal(opts) {
+  const file = fs.statSync(opts.filePath);
+  if (!file.isFile() || file.size > MAX_DOWNLOAD_BYTES) return { ok: false, error: '插件包大小无效' };
+  return stagePackage(fs.readFileSync(opts.filePath), opts);
+}
+
+function stagePackage(buf, opts) {
+  if (!buf.length || buf.length > MAX_DOWNLOAD_BYTES) return { ok: false, error: '插件包大小无效' };
   const token = randToken();
   const zipPath = path.join(cacheDir(), token + '.zip');
   fs.writeFileSync(zipPath, buf);
@@ -192,20 +204,18 @@ async function download(opts) {
   const meta = {
     token,
     zipPath,
-    slug,
+    slug: opts.slug || '',
     size: buf.length,
     sha256: sha256(buf),
-    serverVersion: res.headers.get('x-plugin-version') || version || '',
-    publicKey: String(publicKey || ''),
+    serverVersion: opts.serverVersion || '',
+    publicKey: String(opts.publicKey || ''),
     downloadedAt: Date.now(),
   };
   pending.set(token, meta);
 
-  return { ok: true, ...inspect(meta, userPluginsDirOf(opts)) };
-}
-
-function userPluginsDirOf(opts) {
-  return (opts && opts.userPluginsDir) || null;
+  const result = inspect(meta, opts.userPluginsDir);
+  if (!result.ok) discard(token);
+  return result;
 }
 
 // ---------------------------------------------------------------- 检查
@@ -270,6 +280,9 @@ function inspect(meta, userPluginsDir) {
   if (!PLUGIN_ID_RE.test(id)) {
     return { ok: false, error: `plugin.json 里的 id「${id}」不合法`, problems };
   }
+  if (meta.serverVersion && String(manifest.version) !== String(meta.serverVersion)) {
+    return { ok: false, error: '包内版本与请求版本不一致' };
+  }
   const sig = Signature.verify(manifest, meta.publicKey || '');
   if (sig.state === 'invalid') problems.push('插件签名验证失败：' + sig.reason);
 
@@ -304,6 +317,7 @@ function inspect(meta, userPluginsDir) {
       description: String(manifest.description || '').slice(0, 300),
       entry: manifest.entry || 'index.js',
       renderer: manifest.renderer || null,
+      appVersionRange: typeof manifest.appVersionRange === 'string' ? manifest.appVersionRange : '',
       signature: sig,
       permissions: Array.isArray(manifest.permissions) ? manifest.permissions.slice(0, 30).map(String) : [],
       commands: Array.isArray(manifest.commands) ? manifest.commands.slice(0, 50) : [],
@@ -349,7 +363,18 @@ async function install(opts) {
   if (!meta) return { ok: false, error: '下载记录已失效，请重新下载' };
   if (!userPluginsDir) return { ok: false, error: '缺少插件目录' };
 
+  if (sha256(fs.readFileSync(meta.zipPath)) !== meta.sha256) {
+    return { ok: false, code: 'PACKAGE_CHANGED', error: '插件包已变更，请重新下载' };
+  }
   const info = inspect(meta, userPluginsDir);
+  const range = info.manifest?.appVersionRange;
+  if (range && opts.appVersion && !semver.satisfies(opts.appVersion, range, { includePrerelease: true })) {
+    return { ok: false, code: 'INCOMPATIBLE', error: '插件与当前应用版本不兼容' };
+  }
+  if (info.existing && semver.valid(info.existing.version) && semver.valid(info.manifest?.version)
+      && semver.lt(info.manifest.version, info.existing.version) && !opts.allowDowngrade) {
+    return { ok: false, code: 'DOWNGRADE', error: '请确认是否安装较旧版本' };
+  }
 
   // inspect 里的 problems 是安全类问题（路径穿越、体积超限等），一律拒绝安装
   const fatal = (info.problems || []).filter((p) =>
@@ -358,7 +383,7 @@ async function install(opts) {
   if (fatal.length) {
     return { ok: false, error: '压缩包安全校验未通过', problems: fatal };
   }
-  if (!info.manifest) {
+  if (!info.ok || !info.manifest) {
     return { ok: false, error: info.error || '无法识别插件包' };
   }
   if (info.isUpgrade && !overwrite) {
@@ -370,11 +395,6 @@ async function install(opts) {
   }
 
   ensureDir(userPluginsDir);
-
-  // 升级前先让运行时卸载旧版本。Windows 不允许 renming 仍被 worker/引擎占用的目录。
-  if (info.isUpgrade && typeof opts.beforeReplace === 'function') {
-    try { await opts.beforeReplace(info.manifest.id); } catch (e) { /* 卸载失败仍尝试重试移动，最终错误由 movePath 给出 */ }
-  }
 
   // 先解压到暂存目录，校验通过后再移动到位 ——
   // 避免解到一半失败留下半个插件目录
@@ -424,7 +444,7 @@ async function install(opts) {
     if (fs.existsSync(destDir)) throw new Error('版本目录已存在：' + destDir);
     movePath(srcRoot, destDir);
   } catch (e) {
-    try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) {}
+    try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { /* Preserve the install error. */ }
     return { ok: false, error: '安装失败：' + (e && e.message || e) };
   }
 
@@ -435,7 +455,33 @@ async function install(opts) {
     try { fs.rmSync(meta.zipPath, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
   }
 
-  try { Registry.markInstalled(userPluginsDir, { id: info.manifest.id, version: info.manifest.version, dir: destDir }); } catch (e) {}
+  const id = info.manifest.id;
+  const previous = Registry.get(userPluginsDir, id);
+  let switched = false;
+  try {
+    if (info.isUpgrade && opts.beforeReplace) await opts.beforeReplace(id);
+    Registry.markInstalled(userPluginsDir, {
+      id, version: info.manifest.version, dir: destDir,
+      pendingActivation: opts.verifyInstalled ? { previous } : null,
+    });
+    switched = true;
+    if (opts.verifyInstalled) {
+      await opts.verifyInstalled(id, destDir);
+      Registry.finalize(userPluginsDir, id);
+    }
+  } catch (error) {
+    try {
+      if (switched) {
+        if (opts.beforeReplace) await opts.beforeReplace(id);
+        Registry.restore(userPluginsDir, id, previous);
+      }
+      if (opts.reload) await opts.reload();
+      fs.rmSync(destDir, { recursive: true, force: true });
+    } catch (rollbackError) {
+      return { ok: false, code: 'ROLLBACK_FAILED', error: String(rollbackError.message || rollbackError) };
+    }
+    return { ok: false, code: 'INSTALL_FAILED', error: String(error.message || error) };
+  }
 
   return {
     ok: true,
@@ -483,7 +529,7 @@ function cleanupTrash(userPluginsDir) {
   let entries = [];
   try { entries = fs.readdirSync(trash, { withFileTypes: true }); } catch (e) { return; }
   for (const ent of entries) {
-    try { fs.rmSync(path.join(trash, ent.name), { recursive: true, force: true }); } catch (e) {}
+    try { fs.rmSync(path.join(trash, ent.name), { recursive: true, force: true }); } catch (e) { /* Optional cleanup or cache access. */ }
   }
 }
 
@@ -496,4 +542,4 @@ function discard(token) {
   return { ok: true };
 }
 
-module.exports = { download, inspect, install, remove, discard, cleanupTrash, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };
+module.exports = { download, importLocal, inspect, install, remove, discard, cleanupTrash, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };

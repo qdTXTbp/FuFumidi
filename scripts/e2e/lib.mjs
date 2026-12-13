@@ -243,7 +243,9 @@ class Harness {
 export async function launchApp(opts = {}) {
   ensureArtifacts();
   const port = opts.port || (9400 + Math.floor(Math.random() * 400));
-  if (!fs.existsSync(ELECTRON)) throw new Error("找不到 Electron：" + ELECTRON);
+  const packed = process.env.FUFUMIDI_E2E_EXECUTABLE;
+  const executable = packed ? path.resolve(packed) : ELECTRON;
+  if (!fs.existsSync(executable)) throw new Error("找不到 Electron：" + executable);
   const logFile = path.join(ARTIFACTS, `app-${Date.now()}-${port}.log`);
   const out = fs.createWriteStream(logFile, { flags: "a" });
   // ★ 数据根隔离（main/paths.js 的 FUFUMIDI_E2E_DATA_ROOT）：每次启动一个干净目录，
@@ -256,9 +258,10 @@ export async function launchApp(opts = {}) {
   const userDataDir = path.join(ARTIFACTS, "ud-" + port);
   try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {}
   fs.mkdirSync(userDataDir, { recursive: true });
-  const args = [ROOT, `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`];
+  const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`];
+  if (!packed) args.unshift(ROOT);
   if (Array.isArray(opts.args)) args.push(...opts.args);
-  const child = spawn(ELECTRON, args, {
+  const child = spawn(executable, args, {
     cwd: ROOT,
     env: Object.assign({}, process.env, {
       FUFUMIDI_E2E: "1",

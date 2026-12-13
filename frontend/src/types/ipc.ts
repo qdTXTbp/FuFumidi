@@ -253,6 +253,8 @@ export interface PluginInfo {
   description?: string;
   icon?: string;
   enabled: boolean;
+  status?: 'disabled' | 'starting' | 'ready' | 'failed';
+  error?: string;
   hasUi?: boolean;
   builtin?: boolean;
   permissions?: string[];
@@ -1303,7 +1305,9 @@ export interface FuBridge {
   update: {
     list(): Promise<UpdateRelease[]>;
     openExternal(url: string): Promise<GeneralResult>;
-    launchUpdater(version?: string): Promise<GeneralResult>;
+    launchUpdater(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { code?: string; phase?: string }>;
+    protectionStatus(): Promise<{ dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
+    onProtectionProgress(cb: (state: { phase: string; bytes: number; total: number }) => void): () => void;
   };
 
   // models / deps / folders
@@ -1348,6 +1352,12 @@ export interface FuBridge {
     invoke(id: string, cmd: string, payload: any): Promise<any>;
     getUi(id: string): Promise<{ ok: boolean; id?: string; name?: string; code?: string; error?: string }>;
     rescan(): Promise<PluginInfo[]>;
+    catalog(channel: 'stable' | 'beta'): Promise<GeneralResult & { plugins?: unknown[]; channel: string; url: string; stale?: boolean; fetchedAt?: number }>;
+    installFromPlatform(slug: string, version: string): Promise<GeneralResult & { token?: string }>;
+    cancelInstall(token: string): Promise<boolean>;
+    importZip(): Promise<GeneralResult & { token?: string }>;
+    confirmInstall(token: string, overwrite: boolean, allowDowngrade?: boolean): Promise<GeneralResult & { id?: string }>;
+    onState(cb: (state: { id: string; status: string; error?: string }) => void): () => void;
     openDocs(): Promise<void>;
     openDir(): Promise<void>;
     onUi(cb: (p: any) => void): () => void;

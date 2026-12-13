@@ -13,7 +13,7 @@ function read(root) {
   try {
     const j = JSON.parse(fs.readFileSync(fileOf(root), 'utf8'));
     if (j && j.schemaVersion === 2 && j.plugins && typeof j.plugins === 'object') return j;
-  } catch (e) {}
+  } catch (e) { /* Optional cleanup or cache access. */ }
   return { schemaVersion: 2, plugins: {} };
 }
 
@@ -24,9 +24,8 @@ function write(root, data) {
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   try {
     fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.copyFileSync(tmp, file); } catch (e2) {}
-    try { fs.rmSync(tmp, { force: true }); } catch (e2) {}
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) { /* Optional cleanup or cache access. */ }
   }
 }
 
@@ -43,6 +42,7 @@ function markInstalled(root, info) {
     removedAt: 0,
     residual: '',
     installedAt: Date.now(),
+    pendingActivation: info.pendingActivation || null,
   });
   write(root, j);
 }
@@ -60,6 +60,33 @@ function markRemoved(root, id, residual) {
   write(root, j);
 }
 
+function finalize(root, id) {
+  const registry = read(root);
+  if (!registry.plugins[id]?.pendingActivation) return;
+  registry.plugins[id].pendingActivation = null;
+  write(root, registry);
+}
+
+function recover(root) {
+  const registry = read(root);
+  let changed = false;
+  for (const [id, value] of Object.entries(registry.plugins)) {
+    if (!value?.pendingActivation) continue;
+    const previous = value.pendingActivation.previous;
+    if (previous) registry.plugins[id] = previous;
+    else delete registry.plugins[id];
+    changed = true;
+  }
+  if (changed) write(root, registry);
+}
+
+function restore(root, id, previous) {
+  const registry = read(root);
+  if (previous) registry.plugins[id] = previous;
+  else delete registry.plugins[id];
+  write(root, registry);
+}
+
 function isRemoved(root, id) {
   const p = read(root).plugins[String(id || '')];
   return !!(p && p.removed);
@@ -67,4 +94,4 @@ function isRemoved(root, id) {
 
 function get(root, id) { return read(root).plugins[String(id || '')] || null; }
 
-module.exports = { read, write, markInstalled, markRemoved, isRemoved, get, fileOf };
+module.exports = { read, write, markInstalled, markRemoved, recover, finalize, restore, isRemoved, get, fileOf };

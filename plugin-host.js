@@ -161,9 +161,9 @@ class PluginHost {
   }
 
   /** 重播所有已加载插件的渲染脚本（供窗口 did-finish-load 后补发，避免启动时序丢失） */
-  broadcastScripts() {
+  broadcastScripts(id) {
     for (const pl of this._plugins.values()) {
-      if (!pl.enabled || !pl.manifest || !pl.manifest.renderer) continue;
+      if ((id && id !== pl.id) || !pl.enabled || pl.status !== 'ready' || !pl.manifest.renderer) continue;
       const rp = path.join(pl.dir, pl.manifest.renderer);
       if (!fs.existsSync(rp)) continue;
       try { this._broadcast('plugins:script', { id: pl.id, code: fs.readFileSync(rp, 'utf8') }); }
@@ -196,30 +196,29 @@ class PluginHost {
       listeners: [],
       ctx: null,
       worker,
+      status: 'starting',
     };
     this._plugins.set(manifest.id, pl);
     worker.on('message', (msg) => this._handleWorkerMessage(pl, msg));
-    worker.on('error', (err) => this._log(`插件 ${manifest.id} Worker 出错：${err.message}`));
-    worker.on('exit', () => { if (this._plugins.get(manifest.id) === pl) this._plugins.delete(manifest.id); });
-    if (pl.enabled && manifest.renderer) {
-      const rp = path.join(dir, manifest.renderer);
-      if (fs.existsSync(rp)) {
-        try { this._broadcast('plugins:script', { id: manifest.id, code: fs.readFileSync(rp, 'utf8') }); }
-        catch (e) { this._log(`插件 ${manifest.id} 渲染脚本读取失败：${e.message}`); }
-      }
-    }
+    worker.on('error', (error) => this._runtimeStatus(pl, 'failed', error.message));
+    worker.on('exit', (code) => {
+      if (!pl.stopping && pl.status !== 'failed') this._runtimeStatus(pl, 'failed', 'Worker exited (' + code + ')');
+    });
     this._log(`已加载插件（Worker）：${manifest.name}（${manifest.id}）`);
     return pl;
   }
 
   _handleWorkerMessage(pl, msg) {
-    if (!msg || !msg.type) return;
+    if (!msg || !msg.type || this._plugins.get(pl.id) !== pl || pl.stopping) return;
     if (msg.type === 'ready') {
       for (const c of (msg.commands || [])) pl.commands.set(String(c), async () => {});
+      this._runtimeStatus(pl, 'ready');
+      this.broadcastScripts(pl.id);
       return;
     }
     if (msg.type === 'load:error') {
-      this._log(`插件 ${pl.id} Worker 加载失败：${msg.error}`);
+      this._runtimeStatus(pl, 'failed', msg.error);
+      void pl.worker.terminate();
       return;
     }
     if (msg.type === 'invoke:result') {
@@ -264,6 +263,25 @@ class PluginHost {
     }
   }
 
+  _runtimeStatus(pl, status, error = '') {
+    pl.status = status;
+    pl.error = error;
+    if (error) this._broadcast('plugins:log', { id: pl.id, line: error });
+    this._broadcast('plugins:state', { id: pl.id, status, error });
+  }
+
+  async waitUntilReady(id, dir, timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const pl = this._plugins.get(id);
+      if (!pl || (dir && path.resolve(pl.dir) !== path.resolve(dir))) throw new Error('插件未加载：' + id);
+      if (pl.status === 'failed') throw new Error(pl.error);
+      if (pl.status !== 'starting') return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    throw new Error('插件加载超时：' + id);
+  }
+
   _loadPlugin(dir) {
     const mfPath = path.join(dir, 'plugin.json');
     if (!fs.existsSync(mfPath)) return;
@@ -286,6 +304,13 @@ class PluginHost {
       throw new Error('entry 路径越界：' + manifest.entry);
     }
     if (!entryPath || !fs.existsSync(entryPath)) throw new Error('entry 不存在：' + (manifest.entry || ''));
+    if (!this._enabledSet().has(manifest.id)) {
+      this._plugins.set(manifest.id, {
+        id: manifest.id, dir: pluginRoot, manifest, enabled: false, status: 'disabled',
+        commands: new Map(), listeners: [],
+      });
+      return;
+    }
     // 默认 worker 隔离；只有显式 sandbox:'main' 的受信任内置插件才跑主进程 vm。
     if (manifest.sandbox !== 'main') return this._loadWorkerPlugin(dir, manifest);
     const pl = {
@@ -304,9 +329,11 @@ class PluginHost {
       else if (typeof mod === 'function') mod(pl.ctx);
       else throw new Error('entry 需导出 activate(ctx) 或导出函数');
     } catch (e) {
-      this._log(`插件 ${manifest.id} 激活失败：${e.message}`);
+      this._plugins.set(manifest.id, pl);
+      this._runtimeStatus(pl, 'failed', e.message);
       return;
     }
+    pl.status = 'ready';
     this._plugins.set(manifest.id, pl);
     if (pl.enabled && manifest.renderer) {
       const rp = path.join(dir, manifest.renderer);
@@ -408,6 +435,7 @@ class PluginHost {
   }
 
   _deactivate(pl) {
+    pl.stopping = true;
     if (pl.worker) {
       try { pl.worker.postMessage({ type: 'deactivate' }); } catch (e) {}
       setImmediate(() => { try { pl.worker.terminate(); } catch (e) {} });
@@ -433,6 +461,7 @@ class PluginHost {
   async quiesce(id) {
     const pl = this._plugins.get(id);
     if (!pl) return true;
+    pl.stopping = true;
     try {
       if (pl.worker) {
         try { pl.worker.postMessage({ type: 'deactivate' }); } catch (e) {}
@@ -452,20 +481,22 @@ class PluginHost {
     const arr = Array.isArray(s.plugins_enabled) ? s.plugins_enabled : [];
     return new Set(arr);
   }
-  setEnabled(id, enabled) {
+  async setEnabled(id, enabled) {
     const pl = this._plugins.get(id);
     if (!pl) return false;
     const set = this._enabledSet();
     if (enabled) set.add(id); else set.delete(id);
     this._save({ plugins_enabled: Array.from(set) });
-    pl.enabled = enabled;
-    if (!enabled) { try { this._deactivate(pl); } catch (e) {} }
+    await this.quiesce(id);
+    this.loadAll();
+    if (enabled) await this.waitUntilReady(id, pl.dir);
     return true;
   }
 
   // ---- 命令调用（来自渲染层） ----
   async invoke(id, command, payload) {
     const pl = this._plugins.get(id);
+    if (pl?.status === 'failed' || pl?.status === 'starting') return { ok: false, error: pl.error || '插件正在启动' };
     if (pl && pl.worker) {
       if (!pl.enabled) return { ok: false, error: '插件未启用：' + id };
       let payloadSize = 0;
@@ -477,6 +508,7 @@ class PluginHost {
           this._workerRequests.delete(requestId);
           try { pl.worker.terminate(); } catch (e) {}
           pl.enabled = false;
+          this._runtimeStatus(pl, 'failed', 'Command timed out');
           try {
             const set = this._enabledSet(); set.delete(id);
             this._save({ plugins_enabled: Array.from(set) });
@@ -519,6 +551,7 @@ class PluginHost {
   getUi(id) {
     const pl = this._plugins.get(id);
     if (!pl) return { ok: false, error: '插件不存在：' + id };
+    if (pl.status !== 'ready') return { ok: false, error: '插件未就绪' };
     if (!pl.manifest || !pl.manifest.renderer) return { ok: false, error: '插件没有界面' };
     const file = path.resolve(pl.dir, String(pl.manifest.renderer));
     const root = path.resolve(pl.dir);
@@ -543,8 +576,13 @@ class PluginHost {
       builtin: this.isBuiltin(pl.id),
       permissions: Array.isArray(pl.manifest.permissions) ? pl.manifest.permissions.slice(0, 30) : [],
       enabled: pl.enabled,
+      status: pl.status,
+      error: pl.error || '',
       hasUi: !!(pl.manifest && pl.manifest.renderer),
       commands: Array.from(pl.commands.keys()),
+      userCommands: Array.isArray(pl.manifest.commands)
+        ? pl.manifest.commands.filter((command) => typeof command === 'string' && pl.commands.has(command))
+        : [],
     }));
   }
 

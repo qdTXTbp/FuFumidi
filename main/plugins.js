@@ -6,6 +6,9 @@
 const PluginHost = require('../plugin-host');
 const Paths = require('./paths');
 const Installer = require('./plugin-install');
+const Registry = require('./plugin-registry');
+const semver = require('semver');
+const { createHash } = require('node:crypto');
 
 /**
  * 插件平台地址。
@@ -35,15 +38,26 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
 
   function registerPluginsIpc() {
     try { fs.mkdirSync(PLUGINS_USER_DIR(), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    try { Installer.cleanupTrash(PLUGINS_USER_DIR()); } catch (e) {}
+    try { Installer.cleanupTrash(PLUGINS_USER_DIR()); } catch (e) { /* Optional cleanup or cache access. */ }
+    Registry.recover(PLUGINS_USER_DIR());
     pluginHost.setRoots([PLUGINS_USER_DIR(), path.join(__dirname, '..', 'plugins')]);
     pluginHost.loadAll();
+    const runtimeBusy = new Set();
 
     ipcMain.handle('plugins:list', () => pluginHost.list());
-    ipcMain.handle('plugins:setEnabled', (_e, id, enabled) => pluginHost.setEnabled(id, !!enabled));
+    ipcMain.handle('plugins:setEnabled', async (_e, id, enabled) => {
+      if (installJob || runtimeBusy.has(id)) return { ok: false, code: 'BUSY' };
+      runtimeBusy.add(id);
+      try { return { ok: await pluginHost.setEnabled(id, !!enabled) }; }
+      catch (error) { return { ok: false, code: 'ACTIVATION_FAILED', error: error.message }; }
+      finally { runtimeBusy.delete(id); }
+    });
     ipcMain.handle('plugins:invoke', (_e, id, cmd, payload) => pluginHost.invoke(id, cmd, payload));
     ipcMain.handle('plugins:getUi', (_e, id) => pluginHost.getUi(id));
-    ipcMain.handle('plugins:rescan', () => { pluginHost.loadAll(); return pluginHost.list(); });
+    ipcMain.handle('plugins:rescan', () => {
+      if (installJob || runtimeBusy.size) throw new Error('Plugin operation in progress');
+      return pluginHost.loadAll();
+    });
 
     // ---- 插件市场安装 ----
     // 两段式：download 只落缓存并回报包内清单，install 在用户确认后才解压落地。
@@ -61,99 +75,151 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
      * 在主进程里取（渲染进程直连会撞 CSP / CORS），失败**如实回报**而不是空列表 ——
      * 界面要能区分「平台连不上」和「平台上一个插件都没有」。
      */
+    const catalogRequests = new Map();
+    async function fetchCatalog(url, channel) {
+      const hash = createHash('sha256').update(url).digest('hex');
+      let file, cached;
+      try {
+        file = path.join(Paths.cacheDir('plugin-catalog'), hash + '.json');
+        cached = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch (_) { /* Optional cleanup or cache access. */ }
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        if (!data || (data.channel && data.channel !== channel) || !Array.isArray(data.plugins)
+            || data.plugins.some((p) => !p || typeof p.slug !== 'string' || typeof p.version !== 'string')) {
+          throw new Error('Invalid plugin catalog');
+        }
+        const result = { url, channel, fetchedAt: Date.now(), plugins: data.plugins };
+        if (file) {
+          try {
+            fs.writeFileSync(file + '.tmp', JSON.stringify(result));
+            fs.renameSync(file + '.tmp', file);
+          } catch (_) { /* Optional cleanup or cache access. */ }
+        }
+        return { ...result, ok: true, stale: false };
+      } catch (error) {
+        const valid = cached?.channel === channel && cached.url === url && Array.isArray(cached.plugins);
+        return { ...(valid ? cached : {}), ok: valid, stale: valid, url, channel, code: 'CATALOG_UNAVAILABLE', error: error.message };
+      }
+    }
     ipcMain.handle('plugins:catalog', async (_e, channel) => {
       const ch = channel === 'beta' ? 'beta' : 'stable';
       const url = platformBase().replace(/\/+$/, '') + '/api/store/manifest/' + ch;
-      try {
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(), 15000);
-        let res;
-        try {
-          res = await fetch(url, { signal: ac.signal, headers: { accept: 'application/json' } });
-        } finally { clearTimeout(timer); }
-        if (!res.ok) return { ok: false, error: '插件中心返回 ' + res.status, url };
-        const j = await res.json();
-        return {
-          ok: true,
-          url,
-          channel: j.channel || ch,
-          generatedAt: j.generatedAt || '',
-          plugins: Array.isArray(j.plugins) ? j.plugins : [],
-        };
-      } catch (e) {
-        return {
-          ok: false,
-          url,
-          error: (e && e.name === 'AbortError') ? '连接插件中心超时（15s）' : String((e && e.message) || e),
-        };
+      if (!catalogRequests.has(url)) {
+        catalogRequests.set(url, fetchCatalog(url, ch).finally(() => catalogRequests.delete(url)));
       }
+      const result = await catalogRequests.get(url);
+      const installed = new Map(Installer.listInstalled(PLUGINS_USER_DIR()).map((p) => [p.id, p.version]));
+      return { ...result, plugins: result.plugins?.map((p) => {
+        const range = p.manifest?.appVersionRange || p.appVersionRange;
+        const current = installed.get(p.manifest?.id || p.slug);
+        return { ...p, appVersionRange: range || '', compatible: range ? semver.satisfies(app.getVersion(), range, { includePrerelease: true }) : null,
+          installedVersion: current, update: !!(semver.valid(current) && semver.valid(p.version) && semver.gt(p.version, current)),
+          downgrade: !!(semver.valid(current) && semver.valid(p.version) && semver.lt(p.version, current)) };
+      }) };
     });
 
-    ipcMain.handle('plugins:installFromPlatform', async (_e, slug, version) => {
-      const st = readSettings ? (readSettings() || {}) : {};
-      const publicKey = String(st.plugin_signing_pubkey || process.env.FUFUMIDI_PLUGIN_PUBKEY || '');
-      const r = await Installer.download({
-        baseUrl: platformBase(),
-        slug,
-        version,
-        userPluginsDir: PLUGINS_USER_DIR(),
-        publicKey,
-      });
-      if (!r.ok) return r;
-      // 记下用户装这个插件的意图：rescan 后据此回报「新装/升级」
+    let installJob = null;
+    const busy = { ok: false, code: 'BUSY' };
+    const installOptions = () => ({
+      userPluginsDir: PLUGINS_USER_DIR(),
+      publicKey: String(readSettings?.()?.plugin_signing_pubkey || process.env.FUFUMIDI_PLUGIN_PUBKEY || ''),
+    });
+    function clearJob(job) {
+      if (job.token) Installer.discard(job.token);
+      job.sender.removeListener('destroyed', job.onDestroy);
+      if (installJob === job) installJob = null;
+    }
+    async function prepareInstall(event, prepare) {
+      if (installJob || runtimeBusy.size) return busy;
+      const job = installJob = { sender: event.sender, token: '', installing: false };
+      job.onDestroy = () => { if (!job.installing) clearJob(job); };
+      job.sender.once('destroyed', job.onDestroy);
       try {
-        const s = readSettings ? (readSettings() || {}) : {};
-        const store = Object.assign({}, s.plugin_installs || {});
-        store[slug] = { version: r.manifest && r.manifest.version, at: Date.now() };
-        if (writeSettings) writeSettings({ plugin_installs: store });
-      } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      return r;
+        const result = await prepare();
+        job.token = result.token || '';
+        if (!result.ok || installJob !== job) {
+          clearJob(job);
+          return result.ok ? { ok: false, code: 'CANCELED' } : result;
+        }
+        const { existing, manifest } = result;
+        const downgrade = !!(semver.valid(existing?.version) && semver.valid(manifest.version)
+          && semver.lt(manifest.version, existing.version));
+        return { ...result, downgrade };
+      } catch (error) {
+        clearJob(job);
+        return { ok: false, code: 'PACKAGE_READ_FAILED', error: error.message };
+      }
+    }
+    ipcMain.handle('plugins:installFromPlatform', (event, slug, version) => prepareInstall(event, () =>
+      Installer.download({ ...installOptions(), baseUrl: platformBase(), slug, version })));
+    ipcMain.handle('plugins:importZip', (event) => prepareInstall(event, async () => {
+      const { dialog } = require('electron');
+      const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'ZIP', extensions: ['zip'] }] });
+      if (result.canceled || !result.filePaths.length) return { ok: false, code: 'CANCELED' };
+      return Installer.importLocal({ ...installOptions(), filePath: result.filePaths[0] });
+    }));
+    ipcMain.handle('plugins:confirmInstall', async (event, token, overwrite, allowDowngrade) => {
+      const job = installJob;
+      if (!job || job.sender !== event.sender || job.token !== token || !token || job.installing) return busy;
+      job.installing = true;
+      try {
+        const result = await Installer.install({
+          token, overwrite: overwrite === true, allowDowngrade: allowDowngrade === true,
+          appVersion: app.getVersion(), userPluginsDir: PLUGINS_USER_DIR(),
+          beforeReplace: (id) => pluginHost.quiesce(id), reload: () => pluginHost.loadAll(),
+          verifyInstalled: async (id, dir) => { pluginHost.loadAll(); await pluginHost.waitUntilReady(id, dir); },
+        });
+        return { ...result, plugin: pluginHost.list().find((p) => p.id === result.id) || null };
+      } catch (error) {
+        return { ok: false, code: 'INSTALL_FAILED', error: error.message };
+      } finally { clearJob(job); }
     });
-
-    ipcMain.handle('plugins:confirmInstall', async (_e, token, overwrite) => {
-      const r = await Installer.install({
-        token,
-        overwrite: !!overwrite,
-        userPluginsDir: PLUGINS_USER_DIR(),
-        beforeReplace: (id) => pluginHost.quiesce(id),
-      });
-      // 失败时也重扫，避免旧插件被 quiesce 后从列表消失
-      const list = pluginHost.loadAll();
-      if (!r.ok) return { ...r, total: list.length };
-      const activated = list.find((p) => p.id === r.id) || null;
-      return { ...r, activated, total: list.length };
-    });
-
     ipcMain.handle('plugins:uninstall', async (_e, id, opts) => {
-      const keepSettings = !!(opts && opts.keepSettings);
-      const pid = String(id || '');
-      if (!pid) return { ok: false, error: '缺少插件 id' };
-      if (pluginHost.isBuiltin && pluginHost.isBuiltin(pid)) {
-        pluginHost.setEnabled(pid, false);
-        return { ok: false, error: '这是内置插件，不能卸载；已将它禁用。', builtin: true, disabled: true };
-      }
-      await pluginHost.quiesce(pid);
-      const r = Installer.remove({ userPluginsDir: PLUGINS_USER_DIR(), id: pid });
-      if (r.ok) {
-        try {
-          const s = readSettings ? (readSettings() || {}) : {};
-          const enabled = Array.isArray(s.plugins_enabled) ? s.plugins_enabled.filter((x) => String(x) !== pid) : [];
-          const installs = Object.assign({}, s.plugin_installs || {});
-          delete installs[pid];
-          const patch = { plugins_enabled: enabled, plugin_installs: installs };
-          if (!keepSettings && s.plugins && s.plugins[pid]) {
-            const plugins = Object.assign({}, s.plugins);
-            delete plugins[pid];
-            patch.plugins = plugins;
-          }
-          if (writeSettings) writeSettings(patch);
-        } catch (e) {}
+      if (installJob || runtimeBusy.has(id)) return busy;
+      runtimeBusy.add(id);
+      try {
+        const keepSettings = !!(opts && opts.keepSettings);
+        const pid = String(id || '');
+        if (!pid) return { ok: false, error: '缺少插件 id' };
+        if (pluginHost.isBuiltin && pluginHost.isBuiltin(pid)) {
+          await pluginHost.setEnabled(pid, false);
+          return { ok: false, error: '这是内置插件，不能卸载；已将它禁用。', builtin: true, disabled: true };
+        }
+        await pluginHost.quiesce(pid);
+        const r = Installer.remove({ userPluginsDir: PLUGINS_USER_DIR(), id: pid });
+        if (r.ok) {
+          try {
+            const s = readSettings ? (readSettings() || {}) : {};
+            const enabled = Array.isArray(s.plugins_enabled) ? s.plugins_enabled.filter((x) => String(x) !== pid) : [];
+            const installs = Object.assign({}, s.plugin_installs || {});
+            delete installs[pid];
+            const patch = { plugins_enabled: enabled, plugin_installs: installs };
+            if (!keepSettings && s.plugins && s.plugins[pid]) {
+              const plugins = Object.assign({}, s.plugins);
+              delete plugins[pid];
+              patch.plugins = plugins;
+            }
+            if (writeSettings) writeSettings(patch);
+          } catch (e) { /* Optional cleanup or cache access. */ }
+          pluginHost.loadAll();
+        }
+        if (!r.ok) pluginHost.loadAll();
+        return r;
+      } catch (error) {
         pluginHost.loadAll();
-      }
-      return r;
+        return { ok: false, code: 'UNINSTALL_FAILED', error: error.message };
+      } finally { runtimeBusy.delete(id); }
     });
 
-    ipcMain.handle('plugins:cancelInstall', (_e, token) => Installer.discard(token));
+    ipcMain.handle('plugins:cancelInstall', (event, token) => {
+      const job = installJob;
+      if (!job || job.sender !== event.sender || job.token !== token || job.installing) return false;
+      clearJob(job);
+      return true;
+    });
 
     ipcMain.handle('plugins:installedList', () => ({
       ok: true,

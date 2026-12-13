@@ -320,8 +320,41 @@ onBeforeUnmount(() => { try { hpOff && hpOff(); } catch (e) {} });
 
 /* ---------------- 更新 ---------------- */
 // 简化更新：只显示当前版本号 + 检查更新。检查到新版本 → 弹窗询问是否更新。
+const updateDetail = ref('');
+const updateBusy = ref(false);
+const updateResults = { complete: '应用更新已完成', rolledBack: '应用更新失败，已恢复上一版', rollbackFailed: '应用更新回滚失败', verifying: '正在验证更新后的启动…' };
+let stopUpdateProgress;
+async function readUpdateStatus() {
+  const state = await bridge?.update?.protectionStatus?.();
+  const result = state?.result;
+  if (result) {
+    upd.status = t(updateResults[result.phase] || '正在准备替换程序文件…') + ' · ' + result.version;
+    upd.failed = result.phase === 'rolledBack' || result.phase === 'rollbackFailed';
+    updateDetail.value = JSON.stringify(result, null, 2);
+  }
+  return state;
+}
+async function copyUpdateDiagnostics() {
+  try { await navigator.clipboard.writeText(updateDetail.value); }
+  catch (error) { toast(String(error), 'bad'); }
+}
+function openInstallerDownload() {
+  const base = 'https://github.com/qdTXTbp/FuFumidi/releases/';
+  bridge?.update?.openExternal?.(base + (updateChannel.value === 'beta' ? 'tag/beta' : 'latest'));
+}
+onMounted(() => {
+  void readUpdateStatus().catch(() => {});
+  stopUpdateProgress = bridge?.update?.onProtectionProgress?.(({ phase, bytes, total }) => {
+    const labels = { downloading: '正在下载应用更新…', validating: '正在校验更新包…', preparing: '正在准备替换程序文件…', fallback: '差分包不可用，正在尝试完整包…' };
+    const percent = phase === 'downloading' && total ? ' ' + Math.min(100, Math.round(bytes * 100 / total)) + '%' : '';
+    upd.status = t(labels[phase] || '正在准备替换程序文件…') + percent;
+  });
+});
+onBeforeUnmount(() => stopUpdateProgress?.());
 async function updLaunch() {
   if (!bridge || !bridge.updateCheck) { upd.status = t('当前环境不支持检查更新'); upd.failed = true; return; }
+  if (updateBusy.value) return;
+  updateBusy.value = true;
   upd.status = t('正在检查更新…'); upd.failed = false; upd.launched = false;
   try {
     // ★ 通道以设置面板已加载的权威值为准（updateChannel 从 settings 加载，
@@ -345,25 +378,28 @@ async function updLaunch() {
       return;
     }
     if (!bridge.update || !bridge.update.launchUpdater) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
-    const ok = await app.confirmDialog({ msg: t('发现新版本 ') + latest + t('，当前 ') + cur + t('。\n是否启动更新器增量更新？') });
+    const protection = await bridge.update.protectionStatus?.();
+    const dataPath = protection?.dataRoot ? '\n' + t('数据目录') + ' · ' + protection.dataRoot : '';
+    const ok = await app.confirmDialog({ msg: t('发现新版本 ') + latest + t('，当前 ') + cur + dataPath + '\n' + t('是否下载并安装更新？') });
     if (!ok) { upd.status = t('已取消'); return; }
     if (!bridge.update || !bridge.update.launchUpdater) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
     upd.status = t('正在启动更新器…');
     // 传「这个 latest 实际来自哪个通道」：测试通道下当时若没有测试版，latest 来自正式通道
     // ★ 正式通道用户永远传 stable —— 不信任响应里的 channel（可能已被发布侧污染）。
     const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
-    const rr = await bridge.update.launchUpdater(launchChannel);
+    const rr = await bridge.update.launchUpdater(launchChannel, latest);
     if (rr && rr.ok) {
       upd.status = t('更新器已启动，下载与更新进度请在更新器窗口内查看…');
       upd.launched = true;
     } else {
-      upd.status = (rr && rr.error) || t('启动失败');
+      upd.status = rr?.code === 'MANUAL_INSTALL' ? t('请使用完整安装包覆盖安装') : (rr?.error || t('启动失败'));
+      updateDetail.value = JSON.stringify(rr || {}, null, 2);
       upd.failed = true;
     }
   } catch (e) {
     upd.status = t('检查更新失败：') + ((e && e.message) || e);
     upd.failed = true;
-  }
+  } finally { updateBusy.value = false; }
 }
 
 /* ---------------- 更新通道 ---------------- */
@@ -1216,20 +1252,7 @@ async function repairIntegrity() {
     const r = await bridge.repairIntegrity(issues.map(i => i.id));
     const re = (r && r.results || []).find(x => x && x.action === 'reinstall');
     if (re) {
-      // 一键修复：用户已点击修复 = 已授权，直接自动下载安装包并静默重装（应用内更新流程，下载中断不影响当前安装）
-      if (bridge.update && typeof bridge.update.launchUpdater === 'function') {
-        app.toast(t('正在修复：下载更新包并重装…'));
-        bridge.update.launchUpdater('').then(rr => {
-          if (!rr || !rr.ok) {
-            app.alertDialog({
-              title: t('修复失败'),
-              msg: t('自动修复未完成：') + ((rr && rr.error) || t('下载失败，当前安装未受影响')) + t('。可到 GitHub Releases 下载最新安装包手动重装。'),
-            });
-          }
-        }).catch(() => {});
-      } else if (bridge && typeof bridge.openExternal === 'function') {
-        bridge.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/latest');
-      }
+      openInstallerDownload();
     } else {
       toast(t('修复完成'));
     }
@@ -1758,11 +1781,13 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
       </div>
             </div>
             <div class="fr-ctl">
-              <button class="btn sm primary" @click="updLaunch">{{ t('检查更新') }}</button>
+              <button class="btn sm primary" :disabled="updateBusy" @click="updLaunch">{{ t('检查更新') }}</button>
             </div>
           </div>
           <div style="display:flex;gap:var(--sp-2);margin-top:10px;flex-wrap:wrap;align-items:center">
-            <span style="font-size:var(--fs-sm);color:var(--stone)">{{ upd.status }}</span>
+            <span role="status" style="font-size:var(--fs-sm);color:var(--stone)">{{ upd.status }}</span>
+            <button v-if="upd.failed" class="btn sm" @click="openInstallerDownload">{{ t('打开完整安装包下载页') }}</button>
+            <button v-if="updateDetail" class="btn sm" @click="copyUpdateDiagnostics">{{ t('复制更新诊断') }}</button>
             <!-- 走到「失败」或「已启动更新器」都显示重试：更新器窗口内的实际失败应用无法感知，
                  只要更新未让应用重启成功（成功会重启到新版本，此态自然消失），即可点重试重新发起 -->
             <button v-if="upd.failed || upd.launched" class="btn sm primary" @click="updLaunch"><Icon name="redo" :size="13" /> {{ t('重试') }}</button>

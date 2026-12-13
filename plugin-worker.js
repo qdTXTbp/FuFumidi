@@ -106,8 +106,8 @@ parentPort.on('message', async (msg) => {
       };
       const mod = loadPluginModule(entryPath, pluginRoot);
       const ctx = createCtx();
-      if (mod && typeof mod.activate === 'function') mod.activate(ctx);
-      else if (typeof mod === 'function') mod(ctx);
+      if (mod && typeof mod.activate === 'function') await mod.activate(ctx);
+      else if (typeof mod === 'function') await mod(ctx);
       else throw new Error('entry 需导出 activate(ctx) 或导出函数');
       post({ type: 'ready', commands: Array.from(pl.commands.keys()) });
     } catch (e) {

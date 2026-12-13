@@ -5,7 +5,7 @@
 const Paths = require('./paths');
 const DS = require('./download-source');
 const createFastDownload = require('./fast-download');
-const { updaterLooksConfigured } = require('./update_util');
+const UpdateTransaction = require('./update-transaction');
 const ST = require('./update-speedtest');
 const UC = require('./update-channel');
 const { fetchManifest, verifyManifest } = require('./update_sign');
@@ -42,17 +42,13 @@ const CHANNEL_API_PATH = {
 // ★ 2026-11-07：只认 beta|rc 是漏洞 —— 线上实际发过 v6.5.0-alpha.3，
 //   beta 用户看不到它还其次，更要命的是这类 tag 混进正式通道时不会被识别成预发布。
 //   统一交给 update-channel.js 判定（alpha/beta/rc/dev/preview/nightly 都算预发布）。
-const BETA_TAG_RE = /^v?\d+\.\d+\.\d+-(?:alpha|beta|rc|dev|preview|nightly|a|b)[.\-\d]*$/i;
 
 function normChannel(v) { return UC.normChannel(v); }
 function sourceIdOf(mirrorId, channel) { return normChannel(channel) === 'beta' ? mirrorId + '-beta' : mirrorId; }
 
-function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings }) {
+function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, getDb }) {
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
-  // 最近一次「检查更新」实际访问成功的源 id（先探测它，命中率高）
-  let lastGoodSource = null;
-
   // 当前下载源偏好：'auto' | 'cnb' | 'github'（见 main/download-source.js）
   function pref() {
     try { return DS.normSource(readSettings && readSettings() && readSettings().download_source); } catch (e) { return 'auto'; }
@@ -104,36 +100,6 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   }
 
   // HEAD 探测可用下载源（每个 6s 超时），失败自动换下一个；全部失败回退最近可达源，再退官方直连
-  async function pickUpdateSource(channel) {
-    const ch = normChannel(channel);
-    const ordered = orderedUpdateSources(channel);
-    // ★ 只有「用户没表过态」时，才用"最近成功过的源"提速。
-    //
-    //   之前无条件把 lastGoodSource 提到最前，而它会被两处覆盖：
-    //     · 拉版本信息成功（fetchRelease）—— 那只是个小 JSON，能拉通不代表能下几百 MB；
-    //     · 用户手动选源。
-    //   于是用户明明在设置里指定了「国内源」，只要某次 gh-proxy 拉版本成功过，
-    //   更新就又被推回 gh-proxy，下载 163 MB 时超时，安装目录留下缺失文件
-    //   （2026-12-04 反馈：已配置国内源，错误里却是 gh-proxy）。
-    const explicit = preferred();                       // 更新面板里手动选的线路
-    const globalPref = pref();                          // 设置 → 下载源（auto / cnb / github）
-    if (!explicit && globalPref === 'auto' && lastGoodSource) {
-      const i = ordered.findIndex(s => s.id === lastGoodSource);
-      if (i > 0) { const hit = ordered.splice(i, 1)[0]; ordered.unshift(hit); }
-    }
-    for (const s of ordered) {
-      try {
-        const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 6000);
-        const r = await net.fetch(s.uri, { method: 'HEAD', headers: { 'user-agent': UA }, signal: ctrl.signal });
-        clearTimeout(to);
-        if (r.ok) return s.id;
-      } catch (e) { /* 该源不可达，尝试下一个 */ }
-    }
-    return lastGoodSource || sourceIdOf('github', ch);
-  }
-
-  // 测试通道的最新版：releases 列表里第一个 prerelease 版本。
-  // 必须排除固定锚点 release（tag 就叫 `beta`）—— 它只承载分发资产，不对应版本。
   function pickBetaRelease(list) {
     if (!Array.isArray(list)) return null;
     for (const r of list) {
@@ -169,7 +135,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           lastErr = new Error('镜像 ' + m.id + ' 返回了不属于 ' + ch + ' 通道的版本 ' + rel.tag_name);
           continue;
         }
-        lastGoodSource = sourceIdOf(m.id, ch);
+
         return rel;
       } catch (e) { lastErr = e; }
     }
@@ -438,7 +404,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   // 把用户选定的线路提到最前（并清掉"最近成功的源"，否则旧选择会压过新选择）
   ipcMain.handle('update:setPreferredSource', async (_e, id) => {
     const v = String(id || '');
-    lastGoodSource = v || null;
+
     return v;
   });
 
@@ -522,204 +488,95 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
-  /** 配置好的更新器资产地址（随 Release 上传的 FuFumidi.update.exe） */
-  function updaterUrls(channel) {
-    const ch = normChannel(channel);
-    const cnb = ch === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.update.exe') : DS.cnbLatestUrl('FuFumidi.update.exe');
-    const gh = 'https://github.com/' + GH_REPO + '/releases/' + (ch === 'beta' ? 'download/beta' : 'latest/download') + '/FuFumidi.update.exe';
-    return [cnb, ...DS.githubMirrorCandidates(gh)];
-  }
-  /** 已安装更新器未嵌入配置时：下载 Release 里带配置的更新器到 temp，返回其路径 */
-  async function downloadConfiguredUpdater(channel) {
-    let dest = path.join(Paths.tempDir(), 'fufumidi-update', 'FuFumidi.update.exe');
-    try { fs.mkdirSync(path.dirname(dest), { recursive: true }); }
-    catch (_) {
-      dest = path.join(app.getPath('temp'), 'fufumidi-update', 'FuFumidi.update.exe');
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // Signed 6.8+ update bundles use the local transaction runner.
+  let updating = false;
+  const installRoot = () => path.dirname(process.execPath);
+  ipcMain.handle('update:protectionStatus', () => {
+    let result = null;
+    if (app.isPackaged) {
+      try {
+        const raw = fs.readFileSync(path.join(installRoot(), '.fufumidi-update-result.json'), 'utf8');
+        result = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      } catch (_) { /* Optional cleanup or cache access. */ }
     }
-    const mirrors = [...new Set(updaterUrls(channel))].filter(Boolean);
-    const r = await FastDL.downloadFast({
-      urls: mirrors,
-      dest,
-      minSize: 4 * 1024 * 1024,
-      headers: { 'user-agent': 'FuFumidi' },
-      label: 'FuFumidi.update.exe',
-    });
-    if (r && r.size && updaterLooksConfigured(fs.readFileSync(dest))) {
-      try { fs.chmodSync(dest, 0o755); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      return { ok: true, path: dest, size: r.size };
-    }
-    return { ok: false, error: '下载到的更新器仍未嵌入应用配置（大小 ' + (r && r.size) + '）' };
-  }
-
-  // 增量更新流程（kachina 更新器方案，见 UPDATING.md）：
-  //  1) 更新器内嵌源配置（ghfast 等镜像，指向 releases/latest/download/FuFumidi.Install.exe）
-  //     —— 由更新器自行差分下载（Range 请求）并显示进度，主进程不做整包预下载
-  //  2) 主进程探测可用下载源（HEAD，最多约 24s）→ 拉起 FuFumidi.update.exe
-  //  3) 主进程再写一份独立守护脚本，用 WMI（Win32_Process.Create）把它拉起来 ——
-  //     不能直接 spawn：detached 的 PowerShell 起不来，不 detached 的又会随主进程结束。
-  //     守护脚本先等更新器出现、再等它退出（完成文件替换）→ 短暂等待落盘 → 启动新版主程序
-  ipcMain.handle('update:launchUpdater', async (evt, channel) => {
+    return { dataRoot: Paths.dataRoot(), result };
+  });
+  ipcMain.handle('update:launchUpdater', async (event, channel, version) => {
+    if (updating) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
+    if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, code: 'MANUAL_INSTALL' };
+    updating = true;
+    let work;
+    let handingOff = false;
+    let phase = 'checking';
+    const progress = (state, bytes = 0, total = 0) => {
+      if (!event.sender.isDestroyed()) event.sender.send('update:protectionProgress', { phase: state, bytes, total });
+    };
     try {
-      const { spawn } = require('child_process');
-      // ★ 2026-11-07 通道串味硬约束：更新器的 --source 决定它去哪个锚点拉包，
-      //   一旦选错就会「拿正式包去装测试版」（或反过来）→ 更新必然失败。
-      //   channel 参数来自前端 r.channel（可能被污染的检查结果），所以这里以
-      //   **用户设置里的通道**为最终裁决：正式通道用户永远只能走正式源。
-      //   测试通道下若当时没有测试版而回退到正式版，requested 会是 stable，照准。
-      const requested = normChannel(channel);
-      const configured = currentChannel();
-      const ch = configured === 'stable' ? 'stable' : requested;
-      if (requested !== ch) {
-        try { require('./log').write('WARN', 'update channel guard',
-          '阻止以 ' + requested + ' 通道启动更新器（用户当前是 ' + configured + ' 通道）'); } catch (_) { /* log failure ignored */ }
-      }
-      const updaterDir = app.isPackaged ? path.dirname(process.execPath) : path.join(app.getAppPath(), 'release', 'win-unpacked');
-      let updaterPath = path.join(updaterDir, 'FuFumidi.update.exe');
-      const mainExe = path.join(updaterDir, 'FuFumidi.exe');
-      if (!fs.existsSync(updaterPath)) {
-        return { ok: false, error: '更新器不存在：' + updaterPath + '（请使用新版便携版 / 重新下载完整安装包）' };
-      }
-      // ★ 旧安装包/手动部署可能留下「未嵌入应用配置」的更新器：它会把安装路径认成
-      //   C:Program FilesKachinaInstaller，点更新直接报「安装包损坏，请重新下载」。
-      //   这里检测并自动改用 Release 里带配置的更新器；下载失败则明确报原因（不再让用户猜）。
-      let stagedUpdater = '';
-      try {
-        if (!updaterLooksConfigured(fs.readFileSync(updaterPath))) {
-          try { fs.appendFileSync(path.join(Paths.tempDir(), 'fufumidi-restart.log'), new Date().toTimeString().slice(0, 8) + ' [main] installed updater lacks embedded config; fetching configured one\n'); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-          const got = await downloadConfiguredUpdater(ch);
-          if (!got.ok) {
-            return { ok: false, error: '已安装的更新器未嵌入应用配置，自动获取新版更新器失败：' + (got.error || '未知错误') + '。请下载完整安装包覆盖安装。' };
-          }
-          stagedUpdater = got.path;
-          updaterPath = got.path;
-        }
-      } catch (e) {
-        return { ok: false, error: '检查/修复更新器失败：' + String((e && e.message) || e) };
-      }
-      // 1) 守护脚本：等更新器退出（完成替换）→ 短暂等待落盘 → 启动新版主程序
-      //    独立进程跑，脱离主进程，即便主程序被更新器结束也能继续完成重启
-      // 守护脚本也放数据根目录 temp/（同样被更新器 ignoreFolderPath 保护）
-      let daemon = path.join(Paths.tempDir(), 'fufumidi-restart.ps1');
-      try { fs.mkdirSync(path.dirname(daemon), { recursive: true }); }
-      catch (_) { daemon = path.join(app.getPath('temp'), 'fufumidi-restart.ps1'); }
-      // 路径按普通字符串写进脚本：PowerShell 双引号里反斜杠不是转义字符，不需要加倍
-      const _q = (p) => '"' + p + '"';
-      const _log = path.join(path.dirname(daemon), 'fufumidi-restart.log');
-      // 必须用 String.raw：普通模板字符串会把 `'resources\app.asar'` 里的 `\a` 当转义吃掉，
-      // 生成出来的路径变成 `resourcesapp.asar` —— 那个「等 asar 写稳」的检查因此一直是空转。
-      fs.writeFileSync(daemon, '\ufeff' + String.raw`$procName = 'FuFumidi.update'
-$log = ${_q(_log)}
-function L($m) { try { Add-Content -LiteralPath $log -Value ((Get-Date).ToString('HH:mm:ss') + ' ' + $m) } catch {} }
-L '[guard] start'
-# 1) 先等更新器**出现**（最多 90s）。
-#    主进程在拉起更新器之前要探测下载源（最多约 24s），更新器因此可能晚几十秒才起；
-#    若这里只查一次就往下走，守护进程会在「还没有更新器」时误判成「更新已结束」，
-#    提前把旧版主程序拉起来 —— 随后被更新器杀掉，等真正替换完成就再也没人重启它。
-$t0 = (Get-Date)
-$appeared = $false
-while ((Get-Date) -lt $t0.AddSeconds(90)) {
-  if (Get-Process -Name $procName -ErrorAction SilentlyContinue) { $appeared = $true; break }
-  Start-Sleep -Milliseconds 500
-}
-L ('updater appeared=' + $appeared)
-# 2) 再等它退出（此时文件替换才真正结束）。更新器窗口若停在完成态等用户关闭，
-#    这里最多等 10 分钟，超时也照常拉起主程序，不让用户面对一个空桌面。
-if ($appeared) {
-  $deadline = (Get-Date).AddSeconds(600)
-  while (Get-Process -Name $procName -ErrorAction SilentlyContinue) {
-    if ((Get-Date) -gt $deadline) { L 'wait timeout'; break }
-    Start-Sleep -Seconds 1
-  }
-  L 'updater exited'
-}
-Start-Sleep -Seconds 3
-# 更新器替换 core 文件（app.asar 数十 MB）需数秒：等 asar 头完整且稳定后再启动主程序，
-# 避免读到半写/缺失的 asar 一启动即崩溃或触发完整性误报（最多等 60s）
-$asar = Join-Path ${_q(updaterDir)} 'resources\app.asar'
-L ('asar path=' + $asar)
-$t0 = (Get-Date)
-while ($true) {
-  $ok = $false
-  $st = Get-Item $asar -ErrorAction SilentlyContinue
-  if ($st -and $st.Length -gt 1048576) {
-    try {
-      $fs = [System.IO.File]::OpenRead($asar)
-      $b = New-Object byte[] 8
-      [void]$fs.Read($b, 0, 8)
-      $fs.Close()
-      $headerSize = [BitConverter]::ToUInt32($b, 4)
-      if ([BitConverter]::ToUInt32($b, 0) -eq 4 -and $headerSize -gt 0 -and $headerSize -lt $st.Length) { $ok = $true }
-    } catch { $ok = $false }
-  }
-  if ($ok -or ((Get-Date) -gt $t0.AddSeconds(60))) { L ('asar ready=' + $ok); break }
-  Start-Sleep -Milliseconds 500
-}
-L 'starting app'
-Start-Process -FilePath ${_q(mainExe)} -WorkingDirectory ${_q(updaterDir)}
-L 'app started'
-`, 'utf8');
-      // 顺序很重要：**先探测下载源、再起更新器、最后起守护进程**。
-      // 反过来（旧写法：先起守护、再探测源、最后起更新器）会让守护进程在「更新器还没出现」
-      // 的那一刻就查到空结果，误判成「更新已结束」而提前拉起旧版主程序 —— 随后被更新器杀掉，
-      // 真正替换完成后再也没人重启它，用户只看到一个停在完成态的更新器窗口。
-      // 探测下载源要走 HEAD 请求（最多约 24s），所以这一步必须排在守护进程之前。
-      // 主进程也往同一个日志里写几行：更新流程不生效时，看这一份就能知道卡在哪一步。
-      const _t = (m) => { try { fs.appendFileSync(_log, new Date().toTimeString().slice(0, 8) + ' [main] ' + m + '\n'); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } };
-      let source = sourceIdOf('github', ch);
-      _t('channel=' + ch + ' (configured=' + configured + ', requested=' + requested + ')');
-      _t('probing update source');
-      try { source = await pickUpdateSource(ch); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      _t('source=' + source);
-      try {
-        const upd = spawn(updaterPath, ['-I', '-O', '--source', source], { cwd: updaterDir, detached: true, stdio: 'ignore' });
-        upd.on('error', (e) => _t('updater spawn error: ' + String((e && e.message) || e)));
-        upd.unref();
-        _t('updater spawned pid=' + upd.pid);
-      } catch (e) {
-        _t('updater spawn threw: ' + String((e && e.message) || e));
-        return { ok: false, error: '启动更新器失败：' + String((e && e.message) || e) };
-      }
-      // 守护进程为什么要绕一层 WMI：
-      //   1) detached 的 PowerShell 根本起不来 —— 实测 DETACHED_PROCESS 下
-      //      `powershell.exe -File` 一秒内退出、退出码 0、脚本一行都没执行（宿主机与
-      //      虚拟机都能复现，与脚本内容无关）；
-      //   2) 而不 detached 的子进程会随主进程一起结束，也活不到"更新器退出"那一刻；
-      //   3) Win32_Process.Create 建出来的进程挂在 WmiPrvSE 下，既不在本进程的进程树里、
-      //      也不带 DETACHED_PROCESS，PowerShell 能正常执行脚本。
-      // 实测：主进程退出后守护脚本仍把后续流程跑完（日志 start / after 3s / done 齐全）。
-      const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const launcher = path.join(path.dirname(daemon), 'fufumidi-guard-launch.ps1');
-      try {
-        const cmd = psExe + ' -NoProfile -ExecutionPolicy Bypass -File "' + daemon + '"';
-        fs.writeFileSync(launcher, 'Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = \'' + cmd + '\' } | Out-Null\r\n', 'utf8');
-      } catch (e) { _t('launcher write failed: ' + String((e && e.message) || e)); }
-      const launchGuard = () => new Promise((res) => {
-        let done = false;
-        const fin = (why) => { if (!done) { done = true; _t('launcher ' + why); res(); } };
+      const ch = currentChannel() === 'stable' ? 'stable' : normChannel(channel);
+      const release = await resolveRelease(ch);
+      const candidate = release?.release;
+      const target = String(candidate?.tag_name || '').replace(/^v/, '');
+      const current = app.getVersion();
+      if (!target || target !== version || cmpSemver(target, current) <= 0) return { ok: false, code: 'MANUAL_INSTALL' };
+      const root = fs.realpathSync(installRoot());
+      const dataRoot = fs.realpathSync(Paths.dataRoot());
+      fs.accessSync(dataRoot, fs.constants.R_OK);
+      const db = getDb?.();
+      const previousDbMode = (await db?.status())?.mode;
+      const packages = [
+        { file: 'FuFumidi.Update.from-' + current + '.zip', manifest: 'update-transaction-from-' + current + '.json', baseVersion: current },
+        { file: UpdateTransaction.FILE, manifest: UpdateTransaction.MANIFEST },
+      ];
+      let state;
+      for (const pkg of packages) {
+        const assets = candidate.assets || [];
+        const asset = assets.find((entry) => entry.name === pkg.file);
+        const signed = assets.find((entry) => entry.name === pkg.manifest);
+        if (!asset || !signed) continue;
         try {
-          const p = spawn(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcher], { stdio: 'ignore', windowsHide: true });
-          p.on('error', (e) => fin('error: ' + String((e && e.message) || e)));
-          p.on('exit', (c) => fin('exit code=' + c));
-        } catch (e) { fin('threw: ' + String((e && e.message) || e)); }
-        setTimeout(() => fin('timeout'), 20000);
-      });
-      await launchGuard();
-      // 确认守护进程真的起来了（它第一件事就是往日志里写 [guard] start）再让本进程退出：
-      // 否则主进程先没了，守护是否起来就无从判断，出了问题也只剩「应用没回来」一个现象。
-      const t0 = Date.now();
-      while (Date.now() - t0 < 10000) {
-        let seen = false;
-        try { seen = fs.readFileSync(_log, 'utf8').indexOf('[guard]') >= 0; } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-        if (seen) { _t('guard confirmed alive'); break; }
-        await new Promise((r) => setTimeout(r, 200));
+          const manifest = await fetchManifest([signed.browser_download_url], net);
+          if (!manifest || manifest.file !== pkg.file || manifest.version !== target
+              || !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.size > 1400 * 1024 * 1024) {
+            throw new Error('Invalid signed update manifest');
+          }
+          const dest = path.join(Paths.tempDir(), 'fufumidi-update', target, pkg.file);
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          phase = 'downloading';
+          progress(phase);
+          await FastDL.downloadFast({
+            urls: [asset.browser_download_url], dest, expectSize: manifest.size, label: pkg.file,
+            onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size),
+          });
+          phase = 'validating';
+          progress(phase);
+          const verified = await verifyManifest({ filePath: dest, manifest });
+          if (!verified.ok) { fs.rmSync(dest, { force: true }); throw new Error(verified.error); }
+          phase = 'preparing';
+          progress(phase);
+          state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, baseVersion: pkg.baseVersion });
+          break;
+        } catch (error) {
+          if (!pkg.baseVersion) throw error;
+          require('./log').write('WARN', 'update differential fallback', error.message);
+          progress('fallback');
+        }
       }
-      // 更新器要替换主程序 exe；若本进程仍运行，exe 被内存映射（user-mapped section）占用，
-      // 更新器覆盖时会报 CREATE_TARGET_FILE_ERR / os error 1224。故先让应用自行退出，
-      // 释放 exe 映射，再交给守护进程等待更新器完成后拉起新版本。
-      try { setTimeout(() => { try { app.exit(0); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }, 400); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      return { ok: true, launching: true, updaterPath, source };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      if (!state) return { ok: false, code: 'MANUAL_INSTALL' };
+      work = state.work;
+      await UpdateTransaction.launch(state);
+      const deadline = Date.now() + 10000;
+      let started = false;
+      while (!started && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        try { started = fs.readFileSync(path.join(work, 'started'), 'utf8') === state.token; } catch (_) { /* Optional cleanup or cache access. */ }
+      }
+      if (!started) throw new Error('Update worker did not start');
+      handingOff = true;
+      setTimeout(() => app.quit(), 200);
+      return { ok: true, launching: true };
+    } catch (error) {
+      return { ok: false, code: 'UPDATE_FAILED', phase, error: error.message };
+    } finally { if (!handingOff) updating = false; }
   });
 }
 

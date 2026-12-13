@@ -11,6 +11,8 @@ param([Parameter(Mandatory=$true)][string]$Version, [switch]$SkipUi)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+$appVersion = (Get-Content (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if ($Version -ne $appVersion) { throw ('Release version differs from package.json: ' + $appVersion) }
 # ★ 只给 electron-builder 进程注入 fs 写入重试：它给 200MB exe 回写 asar 完整性时会
 #   撞上 Defender 对刚落盘文件的瞬时独占（EPERM）。重试整个 dir 阶段无效，必须让
 #   这一次 writeFile 本身重试。见 scripts/retry-fs-write.cjs。
@@ -28,7 +30,7 @@ Write-Host "[1/3] electron-builder --win dir" -ForegroundColor Cyan
 #   再完整重跑一次 dir；最多 3 次。
 $dirOk = $false
 for ($try = 1; $try -le 3 -and -not $dirOk; $try++) {
-  & cmd /c "npx electron-builder --win dir --x64"
+  & cmd /c "npx electron-builder --win dir --x64 --publish never"
   if ($LASTEXITCODE -eq 0) { $dirOk = $true; break }
   Write-Host ("[1/3] 第 " + $try + " 次 dir 失败，挪开半成品后重试…") -ForegroundColor Yellow
   Start-Sleep -Seconds 5
@@ -39,6 +41,12 @@ for ($try = 1; $try -le 3 -and -not $dirOk; $try++) {
   }
 }
 if (-not $dirOk) { throw "dir build failed" }
+$updateBundleArgs = @((Join-Path $root "scripts\build-update-transaction.cjs"), (Join-Path $root "release\win-unpacked"), (Join-Path $root "release\update"), $Version)
+if ($env:FUFUMIDI_UPDATE_BASES) {
+  $updateBundleArgs += @($env:FUFUMIDI_UPDATE_BASES.Split(";") | Where-Object { $_.Trim() })
+}
+& node @updateBundleArgs
+if ($LASTEXITCODE -ne 0) { throw "Protected update bundle failed" }
 # 让杀软/索引器把刚落盘的句柄放掉，再做下一步的裁剪（裁剪本身也会重试 + 告警）
 Start-Sleep -Seconds 3
 # P1 包体：bundle-python 产出的运行时仍带 pyc/lib/headers/tests（实测约 296 MiB），
@@ -65,7 +73,7 @@ Write-Host "[3/3] electron-builder --win nsis (更新器已在 gen 之后同步)
 # 与 dir 阶段同样会回写 exe 的 asar 完整性，同样可能撞上 EPERM；失败就挪开半成品重试。
 $nsisOk = $false
 for ($try = 1; $try -le 3 -and -not $nsisOk; $try++) {
-  & cmd /c "npx electron-builder --win nsis --x64"
+  & cmd /c "npx electron-builder --win nsis --x64 --publish never"
   if ($LASTEXITCODE -eq 0) { $nsisOk = $true; break }
   Write-Host ("[3/3] 第 " + $try + " 次 nsis 失败，挪开半成品后重试…") -ForegroundColor Yellow
   Start-Sleep -Seconds 5

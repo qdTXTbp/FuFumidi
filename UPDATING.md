@@ -1,4 +1,12 @@
 # FuFumidi 更新流程
+## 6.8 起的 Windows 应用内更新
+
+- 继续使用 GitHub Releases 和现有正式／测试通道。建议 6.7.16 用户首次迁移时使用 NSIS 完整包并选择现有安装目录。先完成 Windows 覆盖安装及数据保护验证，再开放应用内分发。
+- Windows 构建仍运行 `scripts/build-release.ps1 -Version <version>`。该脚本从同一份 `release/win-unpacked` 构建 `release/update/FuFumidi.Update.zip`。使用现有 `FUFUMIDI_UPDATE_KEY` 环境变量指向本地 Ed25519 私钥。构建会用内置公钥复核签名。未提供私钥时只生成可检查的 ZIP。
+- 可选设置 `FUFUMIDI_UPDATE_BASES`，格式为 `6.8.0-beta.1=C:\base\win-unpacked;6.8.0=C:\other-base\win-unpacked`。每个基础版本各生成 `FuFumidi.Update.from-<base>.zip` 和 `update-transaction-from-<base>.json`。基础目录应来自相应的已发布 Windows 构建。
+- 发布时将完整 ZIP 和 `update-transaction-manifest.json` 一起放到目标 GitHub Release。差分 ZIP 和对应签名清单也成对上传。NSIS 完整安装包按原流程上传。差分只替换变化的程序文件，基础文件核对失败时回到签名完整包。
+- 下方旧版 Kachina 产物说明用于兼容历史版本。首个 6.8 版本要先验证旧更新器的迁移路径，再决定是否发布旧版客户端使用的自动安装包。
+
 
 本文档固定 FuFumidi 的**增量更新（客户端侧）**与**版本发布（制作侧）**完整流程。
 

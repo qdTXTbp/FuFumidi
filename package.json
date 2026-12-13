@@ -1,7 +1,7 @@
 {
   "name": "fufumidi",
   "productName": "FuFumidi",
-  "version": "6.7.15",
+  "version": "6.8.0-beta.1",
   "description": "离线 MIDI 播放 / 编辑 / 可视化 / 分析 / 乐谱 / 转录（音频转 MIDI）一体工具",
   "main": "main.js",
   "author": {
@@ -74,6 +74,7 @@
   },
   "dependencies": {
     "adm-zip": "^0.6.0",
+    "semver": "^6.3.1",
     "sql.js": "^1.14.2",
     "webwallgl": "^3.0.0"
   },

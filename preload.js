@@ -326,7 +326,9 @@ contextBridge.exposeInMainWorld('fuBridge', {
   update: {
     list: () => ipcRenderer.invoke('update:list'),
     openExternal: (url) => ipcRenderer.invoke('update:openExternal', url),
-    launchUpdater: (channel) => ipcRenderer.invoke('update:launchUpdater', channel),
+    launchUpdater: (channel, version) => ipcRenderer.invoke('update:launchUpdater', channel, version),
+    protectionStatus: () => ipcRenderer.invoke('update:protectionStatus'),
+    onProtectionProgress: (cb) => { const w = (_e, state) => cb(state); ipcRenderer.on('update:protectionProgress', w); return () => ipcRenderer.removeListener('update:protectionProgress', w); },
     sources: (channel) => ipcRenderer.invoke('update:sources', channel),
     speedtest: (channel) => ipcRenderer.invoke('update:speedtest', channel),
     setPreferredSource: (id) => ipcRenderer.invoke('update:setPreferredSource', id),
@@ -355,7 +357,9 @@ contextBridge.exposeInMainWorld('fuBridge', {
     // 插件中心目录（主进程代取，避免渲染进程直连撞 CSP/CORS）
     catalog: (channel) => ipcRenderer.invoke('plugins:catalog', channel),
     installFromPlatform: (slug, version) => ipcRenderer.invoke('plugins:installFromPlatform', slug, version),
-    confirmInstall: (token, overwrite) => ipcRenderer.invoke('plugins:confirmInstall', token, overwrite),
+    importZip: () => ipcRenderer.invoke('plugins:importZip'),
+    confirmInstall: (token, overwrite, allowDowngrade) => ipcRenderer.invoke('plugins:confirmInstall', token, overwrite, allowDowngrade),
+    onState: (cb) => { const wrapped = (_e, state) => cb(state); ipcRenderer.on('plugins:state', wrapped); return () => ipcRenderer.removeListener('plugins:state', wrapped); },
     cancelInstall: (token) => ipcRenderer.invoke('plugins:cancelInstall', token),
     installedList: () => ipcRenderer.invoke('plugins:installedList'),
     onUi: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('plugins:ui', w); return () => ipcRenderer.removeListener('plugins:ui', w); },

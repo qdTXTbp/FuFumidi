@@ -418,10 +418,13 @@ async function startupUpdateCheck() {
   if (!versionAllowedForChannel(userChannel, latest)) return;
   if (r.channel === 'beta' && userChannel === 'stable') return;
   if (!latest || cmpVersion(latest, cur) <= 0) return;
+  const protection = await bridge.update?.protectionStatus?.().catch(() => null);
+  if (protection?.result?.phase === 'rolledBack' && protection.result.version === latest) return;
   setTimeout(() => {
     if (state.dialog) return; // 已有其他弹窗时不叠加
     const notes = String(r.notes || '').trim();
-    const msg = t('发现新版本 ') + latest + t('，当前 ') + cur + t('。\n是否现在更新？') +
+    const dataPath = protection?.dataRoot ? '\n' + t('数据目录') + ' · ' + protection.dataRoot : '';
+    const msg = t('发现新版本 ') + latest + t('，当前 ') + cur + dataPath + '\n' + t('是否下载并安装更新？') +
       (notes ? '\n\n' + t('更新内容') + t('：') + '\n' + notes.slice(0, 200) : '');
     app.confirmDialog({ title: t('发现新版本'), msg, okText: t('立即更新'), cancelText: t('暂不更新') })
       .then(ok => {
@@ -430,12 +433,17 @@ async function startupUpdateCheck() {
           app.toast(t('当前环境不支持增量更新器'), 'warn');
           return;
         }
-        app.toast(t('正在启动增量更新器，完成后自动重启…'));
+        app.toast(t('正在下载应用更新…'));
         // 更新器要按「这个 latest 实际来自哪个通道」去下载：测试通道下若当时没有测试版，
         // latest 其实是正式版，必须用正式锚点，否则会下载错包。
         // ★ 但正式通道用户永远传 stable —— 不信任响应里的 channel 字段（可能已被污染）。
         const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
-        bridge.update.launchUpdater(launchChannel).then(rr => {
+        bridge.update.launchUpdater(launchChannel, latest).then(rr => {
+          if (rr?.code === 'MANUAL_INSTALL') {
+            const base = 'https://github.com/qdTXTbp/FuFumidi/releases/';
+            void bridge.update.openExternal(base + (launchChannel === 'beta' ? 'tag/beta' : 'latest'));
+            return;
+          }
           if (!rr || !rr.ok) app.toast((rr && rr.error) || t('更新失败，当前安装未受影响'), 'error');
         }).catch(() => {});
       });

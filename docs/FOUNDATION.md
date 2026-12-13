@@ -27,6 +27,7 @@
 1. **`window.fuBridge`（owner: `preload.js`）↔ `ipcMain.handle`（owner: `main/*.js`）**
    - 约 146 个桥成员 ↔ 157 个 `ipcMain.handle`（2026-10 实测）。新增一个能力 = 三处同改：
      `preload.js` 暴露 → `main/<area>.js` 里 `registerXxxIpc` 注册 handler → 在 `frontend/src/types/ipc.ts` 补类型。
+   - 插件安装先检查实际包并返回确认令牌，安装和启用分别回报。应用更新的完整包和差分包均通过主进程验签，更新进度和上次结果通过 update 桥读取。
    - **事件通道**（`webContents.send` → `onXxx(cb)`）必须返回**退订函数**，组件卸载时要调用（现有代码一律如此，别开例外）。
 2. **主进程 ↔ 引擎（owner: `main/engine.js` 的 `spawnEngine`）**
    - 入参是 CLI 参数；出参是 **stdout 上的一段 JSON**（`{ok, ...}`）；进度是 `###PROG` 前缀行。
