@@ -1,4 +1,4 @@
-﻿; ============================================================
+; ============================================================
 ; nsis-custom.nsh —— FuFumidi 安装 / 卸载自定义脚本
 ;
 ; 1) preInit            安装前清理历史作用域残留的卸载注册表项
@@ -13,11 +13,14 @@
 
 ; 保留 electron-builder 的 InstallLocation 和快捷方式信息。
 ; 覆盖安装时跳过可能递归删除数据的旧版卸载器。
+!include "LogicLib.nsh"
 !ifndef BUILD_UNINSTALLER
 Var FuOldUninstallerUser
 Var FuOldUninstallerMachine
+!ifdef UNINSTALL_REGISTRY_KEY_2
 Var FuOldUninstallerUserLegacy
 Var FuOldUninstallerMachineLegacy
+!endif
 
 !macro FuClearUninstallCommand ROOT KEY SAVED
   ReadRegStr ${SAVED} ${ROOT} "${KEY}" "UninstallString"
@@ -36,8 +39,8 @@ Var FuOldUninstallerMachineLegacy
 !macroend
 
 !macro customInit
-  !insertmacro FuClearUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerUser
-  !insertmacro FuClearUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerMachine
+  !insertmacro FuClearUninstallCommand HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerUser
+  !insertmacro FuClearUninstallCommand HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerMachine
   !ifdef UNINSTALL_REGISTRY_KEY_2
     !insertmacro FuClearUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerUserLegacy
     !insertmacro FuClearUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerMachineLegacy
@@ -45,8 +48,8 @@ Var FuOldUninstallerMachineLegacy
 !macroend
 
 Function FuRestoreUninstallCommands
-  !insertmacro FuRestoreUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerUser
-  !insertmacro FuRestoreUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY}" $FuOldUninstallerMachine
+  !insertmacro FuRestoreUninstallCommand HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerUser
+  !insertmacro FuRestoreUninstallCommand HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerMachine
   !ifdef UNINSTALL_REGISTRY_KEY_2
     !insertmacro FuRestoreUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerUserLegacy
     !insertmacro FuRestoreUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerMachineLegacy
