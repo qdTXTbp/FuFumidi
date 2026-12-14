@@ -7,6 +7,7 @@ import { useSettingsStore } from '../stores/settings';
 import { playbackPrefs, playbackSettingsPatch } from '../core/playback_prefs.js';
 import { useCloudStore } from '../stores/cloud';
 import CloudSyncChoiceDialog from './CloudSyncChoiceDialog.vue';
+import { updatePrompt, updateFailure } from '../core/updatePrompt.js';
 import { t, setLang, getLang } from '../core/i18n.js';
 // P1-14 B4：设置可搜索（索引是纯逻辑，见 core/settings_index.js）
 import { searchSettings } from '../core/settings_index.js';
@@ -379,20 +380,24 @@ async function updLaunch() {
     }
     if (!bridge.update || !bridge.update.launchUpdater) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
     const protection = await bridge.update.protectionStatus?.();
-    const dataPath = protection?.dataRoot ? '\n' + t('数据目录') + ' · ' + protection.dataRoot : '';
-    const ok = await app.confirmDialog({ msg: t('发现新版本 ') + latest + t('，当前 ') + cur + dataPath + '\n' + t('是否下载并安装更新？') });
+    if (protection?.hasTasks) { upd.status = updateFailure({ code: 'TASKS_RUNNING' }); return; }
+    const ok = await app.confirmDialog({ msg: updatePrompt(r, protection) });
     if (!ok) { upd.status = t('已取消'); return; }
-    if (!bridge.update || !bridge.update.launchUpdater) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
+    if (r.plan?.kind === 'installer') {
+      bridge.update.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/' + (r.channel === 'beta' ? 'tag/beta' : 'latest'));
+      upd.status = t('请使用完整安装包覆盖安装');
+      return;
+    }
     upd.status = t('正在启动更新器…');
     // 传「这个 latest 实际来自哪个通道」：测试通道下当时若没有测试版，latest 来自正式通道
     // ★ 正式通道用户永远传 stable —— 不信任响应里的 channel（可能已被发布侧污染）。
     const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
     const rr = await bridge.update.launchUpdater(launchChannel, latest);
     if (rr && rr.ok) {
-      upd.status = t('更新器已启动，下载与更新进度请在更新器窗口内查看…');
+      upd.status = t('更新包已校验，应用即将重启。');
       upd.launched = true;
     } else {
-      upd.status = rr?.code === 'MANUAL_INSTALL' ? t('请使用完整安装包覆盖安装') : (rr?.error || t('启动失败'));
+      upd.status = updateFailure(rr);
       updateDetail.value = JSON.stringify(rr || {}, null, 2);
       upd.failed = true;
     }

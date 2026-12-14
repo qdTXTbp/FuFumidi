@@ -210,3 +210,26 @@ test('Windows differential commits only after a real Electron process opens the 
     assert.equal(fs.existsSync(database + '.' + state.token + '.backup'), false);
     assert.equal(Transaction.hashFile(path.join(root, 'resources/app.asar')), Transaction.hashFile(target));
   });
+
+test('Windows package selection pairs manifests and uses only the actual baseline', () => {
+  const assets = [
+    'FuFumidi.Update.zip', 'update-transaction-manifest.json',
+    'FuFumidi.Update.from-6.7.16.zip', 'update-transaction-from-6.7.16.json',
+  ].map(name => ({ name, browser_download_url: 'https://example.invalid/' + name }));
+  const select = (list, current = '6.7.16') => Transaction.packagesFor(list, current, 'win32', 'x64');
+  assert.deepEqual(select(assets).map(pkg => pkg.file), [assets[2].name, assets[0].name]);
+  assert.equal(select(assets, '6.7.15')[0].file, assets[0].name);
+  assert.equal(select(assets.slice(0, 3))[0].file, assets[0].name);
+  assert.deepEqual(select(assets.slice(0, 1)), []);
+  assert.deepEqual(Transaction.packagesFor(assets, '6.7.16', 'win32', 'arm64'), []);
+  assert.deepEqual(Transaction.packagesFor(assets, '6.7.16', 'linux', 'x64'), []);
+});
+
+test('low disk space aborts before staging or modifying the old program', (t) => {
+  const opts = fixture(t);
+  const zip = archive(opts.root, { 'FuFumidi.exe': 'new', 'resources/app.asar': 'new' });
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 0, bsize: 4096 }));
+  assert.throws(() => Transaction.prepare({ ...opts, archive: zip }), { code: 'ENOSPC' });
+  assert.equal(fs.readdirSync(opts.root).some(name => name.startsWith('.fufumidi-update-')), false);
+  assert.equal(fs.readFileSync(path.join(opts.root, 'FuFumidi.exe'), 'utf8'), 'before exe');
+});

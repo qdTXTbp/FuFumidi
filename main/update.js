@@ -452,7 +452,12 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const mirrorUrl = DS.preferCnb(pref())
         ? (hit === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe'))
         : directUrl;
-      return { ok: true, current: app.getVersion(), latest: ver, tag: rel.tag_name, channel: hit, notes: (rel.body || '').slice(0, 500), url: asset ? asset.browser_download_url : null, name: asset ? asset.name : null, mirror: mirrorUrl, source: pref() };
+      const [pkg] = UpdateTransaction.packagesFor(rel.assets, app.getVersion());
+      const plan = {
+        kind: pkg ? (pkg.baseVersion ? 'delta' : 'full') : 'installer',
+        bytes: Number(pkg ? pkg.asset.size : asset?.size) || 0,
+      };
+      return { ok: true, plan, current: app.getVersion(), latest: ver, tag: rel.tag_name, channel: hit, notes: (rel.body || '').slice(0, 500), url: asset ? asset.browser_download_url : null, name: asset ? asset.name : null, mirror: mirrorUrl, source: pref() };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
   // 更新完成后首次启动：按 tag 拉取该版本完整 release 说明（离线时前端回退到内置 changelog）
@@ -490,6 +495,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
 
   // Signed 6.8+ update bundles use the local transaction runner.
   let updating = false;
+  const hasTasks = () => Boolean(require('./taskcenter').peekTaskCenter()?.list().some((task) => task.status === 'running'));
   const installRoot = () => path.dirname(process.execPath);
   ipcMain.handle('update:protectionStatus', () => {
     let result = null;
@@ -499,10 +505,11 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         result = JSON.parse(raw.replace(/^\uFEFF/, ''));
       } catch (_) { /* Optional cleanup or cache access. */ }
     }
-    return { dataRoot: Paths.dataRoot(), result };
+    return { dataRoot: Paths.dataRoot(), result, hasTasks: hasTasks() };
   });
   ipcMain.handle('update:launchUpdater', async (event, channel, version) => {
-    if (updating) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
+    if (hasTasks()) return { ok: false, code: 'TASKS_RUNNING' };
+    if (updating || process.env.FUFUMIDI_UPDATE_TOKEN) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
     if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, code: 'MANUAL_INSTALL' };
     updating = true;
     let work;
@@ -517,7 +524,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const candidate = release?.release;
       const target = String(candidate?.tag_name || '').replace(/^v/, '');
       const current = app.getVersion();
-      if (!target || target !== version || cmpSemver(target, current) <= 0) return { ok: false, code: 'MANUAL_INSTALL' };
+      if (!target || require('semver').valid(target) !== target || target !== version || cmpSemver(target, current) <= 0) return { ok: false, code: 'MANUAL_INSTALL' };
       const root = fs.realpathSync(installRoot());
       const dataRoot = fs.realpathSync(Paths.dataRoot());
       fs.accessSync(dataRoot, fs.constants.R_OK);
@@ -525,16 +532,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const status = await db.status();
       const previousDbMode = status.mode;
       const database = status.mode === 'sqlite' ? status.dbPath : status.jsonPath;
-      const packages = [
-        { file: 'FuFumidi.Update.from-' + current + '.zip', manifest: 'update-transaction-from-' + current + '.json', baseVersion: current },
-        { file: UpdateTransaction.FILE, manifest: UpdateTransaction.MANIFEST },
-      ];
+      const packages = UpdateTransaction.packagesFor(candidate.assets, current);
       let state;
       for (const pkg of packages) {
-        const assets = candidate.assets || [];
-        const asset = assets.find((entry) => entry.name === pkg.file);
-        const signed = assets.find((entry) => entry.name === pkg.manifest);
-        if (!asset || !signed) continue;
+        const { asset, signed } = pkg;
         try {
           const manifest = await fetchManifest([signed.browser_download_url], net);
           if (!manifest || manifest.file !== pkg.file || manifest.version !== target
@@ -558,6 +559,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion });
           break;
         } catch (error) {
+          if (error.code === 'ENOSPC') return { ok: false, code: 'NO_SPACE', required: error.required };
           if (!pkg.baseVersion) throw error;
           require('./log').write('WARN', 'update differential fallback', error.message);
           progress('fallback');
@@ -565,6 +567,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       }
       if (!state) return { ok: false, code: 'MANUAL_INSTALL' };
       work = state.work;
+      if (hasTasks()) {
+        fs.rmSync(work, { recursive: true, force: true });
+        return { ok: false, code: 'TASKS_RUNNING' };
+      }
       await UpdateTransaction.launch(state);
       const deadline = Date.now() + 10000;
       let started = false;

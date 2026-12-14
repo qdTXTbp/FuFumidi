@@ -27,6 +27,7 @@ import { useAppStore, VIEWS, viewParentOf } from './stores/app';
 import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
+import { updatePrompt, updateFailure } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
 import { applyMaterial } from './core/material.js';
@@ -418,19 +419,28 @@ async function startupUpdateCheck() {
   if (!versionAllowedForChannel(userChannel, latest)) return;
   if (r.channel === 'beta' && userChannel === 'stable') return;
   if (!latest || cmpVersion(latest, cur) <= 0) return;
-  const protection = await bridge.update?.protectionStatus?.().catch(() => null);
+  let protection = await bridge.update?.protectionStatus?.().catch(() => null);
+  while (protection?.hasTasks) {
+    await new Promise(resolve => setTimeout(resolve, 30000));
+    if (effectiveUpdateChannel(settingsStore.settings) !== userChannel) return;
+    protection = await bridge.update?.protectionStatus?.().catch(() => null);
+  }
+  if (protection?.result?.phase === 'rollbackFailed') return;
   if (protection?.result?.phase === 'rolledBack' && protection.result.version === latest) return;
   setTimeout(() => {
     if (state.dialog) return; // 已有其他弹窗时不叠加
     const notes = String(r.notes || '').trim();
-    const dataPath = protection?.dataRoot ? '\n' + t('数据目录') + ' · ' + protection.dataRoot : '';
-    const msg = t('发现新版本 ') + latest + t('，当前 ') + cur + dataPath + '\n' + t('是否下载并安装更新？') +
+    const msg = updatePrompt(r, protection) +
       (notes ? '\n\n' + t('更新内容') + t('：') + '\n' + notes.slice(0, 200) : '');
-    app.confirmDialog({ title: t('发现新版本'), msg, okText: t('立即更新'), cancelText: t('暂不更新') })
+    app.confirmDialog({ title: t('发现新版本'), msg, okText: r.plan?.kind === 'installer' ? t('完整安装包') : t('立即更新'), cancelText: t('暂不更新') })
       .then(ok => {
         if (!ok) return;
         if (!bridge || !bridge.update || typeof bridge.update.launchUpdater !== 'function') {
           app.toast(t('当前环境不支持增量更新器'), 'warn');
+          return;
+        }
+        if (r.plan?.kind === 'installer') {
+          void bridge.update.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/' + (r.channel === 'beta' ? 'tag/beta' : 'latest'));
           return;
         }
         app.toast(t('正在下载应用更新…'));
@@ -444,7 +454,7 @@ async function startupUpdateCheck() {
             void bridge.update.openExternal(base + (launchChannel === 'beta' ? 'tag/beta' : 'latest'));
             return;
           }
-          if (!rr || !rr.ok) app.toast((rr && rr.error) || t('更新失败，当前安装未受影响'), 'error');
+          if (!rr || !rr.ok) app.toast(updateFailure(rr), 'error');
         }).catch(() => {});
       });
   }, 2500);

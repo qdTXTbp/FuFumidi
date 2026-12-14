@@ -17,6 +17,32 @@ const ROOT_FILES = new Set([
 ]);
 const REQUIRED = ['fufumidi.exe', 'resources/app.asar'];
 const DELTA_INDEX = 'fufumidi-delta.json';
+function packagesFor(assets, current, platform = process.platform, arch = process.arch) {
+  if (platform !== 'win32' || arch !== 'x64' || !Array.isArray(assets)) return [];
+  const candidates = [
+    { file: 'FuFumidi.Update.from-' + current + '.zip', manifest: 'update-transaction-from-' + current + '.json', baseVersion: current },
+    { file: FILE, manifest: MANIFEST },
+  ];
+  return candidates.flatMap((pkg) => {
+    const find = (name) => assets.find((asset) => asset?.name === name && asset.browser_download_url);
+    const asset = find(pkg.file);
+    const signed = find(pkg.manifest);
+    return asset && signed ? [{ ...pkg, asset, signed }] : [];
+  });
+}
+
+function checkSpace(root, entries) {
+  let required = 32 * 1024 * 1024;
+  for (const entry of entries) {
+    required += entry.header.size;
+    required += fs.statSync(path.join(root, entry.entryName), { throwIfNoEntry: false })?.size || 0;
+  }
+  const stats = fs.statfsSync(root);
+  if (stats.bavail * stats.bsize < required) {
+    throw Object.assign(new Error('Insufficient update staging space'), { code: 'ENOSPC', required });
+  }
+}
+
 function hashFile(file) {
   const hash = crypto.createHash('sha256');
   const buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -98,6 +124,7 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, database, b
     assertPlainPath(root, file);
   }
   fs.accessSync(dataRoot, fs.constants.R_OK);
+  checkSpace(root, entries);
   const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
   try {
     const extracted = safeExtractAllTo(zip, path.join(work, 'stage'), {
@@ -187,4 +214,4 @@ async function acknowledge({ work, token, db }) {
   throw new Error('Update commit timed out');
 }
 
-module.exports = { FILE, MANIFEST, DELTA_INDEX, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted };
+module.exports = { FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted };

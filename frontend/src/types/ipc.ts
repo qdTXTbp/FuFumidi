@@ -1265,7 +1265,11 @@ export interface FuBridge {
   onGpuProgress(cb: (p: any) => void): () => void;
 
   // updates
-  updateCheck(): Promise<any>;
+  updateCheck(channel?: string): Promise<{
+    ok: boolean; error?: string; latest?: string; current?: string; channel?: 'stable' | 'beta';
+    plan?: { kind: 'delta' | 'full' | 'installer'; bytes: number }; notes?: string;
+    tag?: string; url?: string | null; name?: string | null; mirror?: string | null; source?: string;
+  }>;
   getVersion(): Promise<string>;
   appUninstall(): Promise<GeneralResult>;
   autostartGet(): Promise<{ ok: boolean; openAtLogin: boolean; error?: string }>;
@@ -1305,8 +1309,8 @@ export interface FuBridge {
   update: {
     list(): Promise<UpdateRelease[]>;
     openExternal(url: string): Promise<GeneralResult>;
-    launchUpdater(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { code?: string; phase?: string }>;
-    protectionStatus(): Promise<{ dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
+    launchUpdater(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { code?: string; phase?: string; required?: number }>;
+    protectionStatus(): Promise<{ hasTasks: boolean; dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
     onProtectionProgress(cb: (state: { phase: string; bytes: number; total: number }) => void): () => void;
   };
 
