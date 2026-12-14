@@ -18,6 +18,7 @@ export function updatePrompt(release, protection) {
 }
 
 export function updateFailure(result) {
+  if (result?.code === 'BUSY') return t('有任务正在处理，请稍后重试');
   if (result?.code === 'TASKS_RUNNING') return t('仍有任务运行，完成后请重新检查更新。');
   if (result?.code === 'NO_SPACE') return t('更新空间不足，所需空间') + size(result.required);
   if (result?.code === 'MANUAL_INSTALL') return t('请使用完整安装包覆盖安装');

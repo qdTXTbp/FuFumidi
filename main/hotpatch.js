@@ -304,17 +304,24 @@ function registerHotpatchIpc(opts) {
   const appVersion = opts.appVersion || (app && app.getVersion ? app.getVersion() : '0.0.0');
   const mk = () => ({ net, appVersion, readSettings, targetRoot, stateRoot, fs: injectedFs || fs, path: injectedPath || path });
 
-  ipcMain.handle('hotpatch:check', async () => check({ ...mk(), force: true }));
+  async function exclusive(action) {
+    const release = require('./update-transaction').acquire();
+    if (!release) return { ok: false, code: 'BUSY', status: 'busy', error: 'Update already in progress' };
+    try { return await action(); }
+    finally { release(); }
+  }
+
+  ipcMain.handle('hotpatch:check', () => exclusive(() => check({ ...mk(), force: true })));
   ipcMain.handle('hotpatch:status', async () => status(stateRoot, targetRoot));
-  ipcMain.handle('hotpatch:rollback', async () => {
+  ipcMain.handle('hotpatch:rollback', () => exclusive(() => {
     const r = rollback(stateRoot, targetRoot);
     try { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('hotpatch:changed', r); } catch (_) { /* 窗口可能已关闭，广播失败不影响补丁本身 */ }
     return r;
-  });
+  }));
 
   if (app && app.isPackaged && opts.autoCheck !== false) {
     const t = setTimeout(() => {
-      check(mk()).then((r) => {
+      exclusive(() => check(mk())).then((r) => {
         if (r && r.ok && (r.status === 'applied' || r.status === 'replayed')) {
           try { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('hotpatch:changed', r); } catch (_) { /* 窗口可能已关闭，广播失败不影响补丁本身 */ }
         }

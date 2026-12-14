@@ -494,7 +494,6 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   });
 
   // Signed 6.8+ update bundles use the local transaction runner.
-  let updating = false;
   const hasTasks = () => Boolean(require('./taskcenter').peekTaskCenter()?.list().some((task) => task.status === 'running'));
   const installRoot = () => path.dirname(process.execPath);
   ipcMain.handle('update:protectionStatus', () => {
@@ -509,9 +508,9 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   });
   ipcMain.handle('update:launchUpdater', async (event, channel, version) => {
     if (hasTasks()) return { ok: false, code: 'TASKS_RUNNING' };
-    if (updating || process.env.FUFUMIDI_UPDATE_TOKEN) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
     if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, code: 'MANUAL_INSTALL' };
-    updating = true;
+    const releaseFiles = UpdateTransaction.acquire();
+    if (!releaseFiles) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
     let work;
     let handingOff = false;
     let phase = 'checking';
@@ -585,7 +584,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       return { ok: true, launching: true };
     } catch (error) {
       return { ok: false, code: 'UPDATE_FAILED', phase, error: error.message };
-    } finally { if (!handingOff) updating = false; }
+    } finally { if (!handingOff) releaseFiles(); }
   });
 }
 

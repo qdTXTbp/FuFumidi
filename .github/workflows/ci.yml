@@ -64,6 +64,7 @@ jobs:
           node --test test/plugin-install.test.js test/update-transaction.test.js
           npm run test:update-sign
           npm run test:update-channel
+          npm run test:hotpatch
           npm run check:version
 
       - name: Verify task lifecycle and download progress

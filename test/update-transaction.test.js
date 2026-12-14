@@ -233,3 +233,58 @@ test('low disk space aborts before staging or modifying the old program', (t) =>
   assert.equal(fs.readdirSync(opts.root).some(name => name.startsWith('.fufumidi-update-')), false);
   assert.equal(fs.readFileSync(path.join(opts.root, 'FuFumidi.exe'), 'utf8'), 'before exe');
 });
+
+test('hotpatch IPC cannot mutate program files while the updater owns them', async (t) => {
+  const { root, dataRoot } = fixture(t);
+  const handlers = {};
+  require('../main/hotpatch').registerHotpatchIpc({
+    ipcMain: { handle: (name, fn) => { handlers[name] = fn; } },
+    BrowserWindow: { getAllWindows: () => [] },
+    targetRoot: root, stateRoot: dataRoot, appVersion: '6.8.0', autoCheck: false,
+  });
+  const release = Transaction.acquire();
+  try {
+    assert.equal((await handlers['hotpatch:check']()).code, 'BUSY');
+    assert.equal((await handlers['hotpatch:rollback']()).code, 'BUSY');
+  } finally { release(); }
+  const rollback = handlers['hotpatch:rollback']();
+  assert.equal(Transaction.acquire(), null);
+  await rollback;
+  const next = Transaction.acquire();
+  assert.equal(typeof next, 'function');
+  release();
+  assert.equal(Transaction.acquire(), null);
+  next();
+});
+
+test('Windows rejects a modified stage or changed base after preparation',
+  { skip: process.platform !== 'win32' }, t => {
+    const { spawnSync } = require('node:child_process');
+    for (const change of ['stage', 'base']) {
+      const opts = fixture(t);
+      const exe = 'FuFumidi.exe';
+      fs.copyFileSync(path.join(process.env.SystemRoot, 'System32/where.exe'), path.join(opts.root, exe));
+      const baseVersion = '6.7.16';
+      fs.writeFileSync(path.join(opts.root, 'version'), 'original');
+      const unchanged = { [exe]: Transaction.hashFile(path.join(opts.root, exe)),
+        version: Transaction.hashFile(path.join(opts.root, 'version')) };
+      const zip = archive(opts.root, {
+        [Transaction.DELTA_INDEX]: JSON.stringify({ baseVersion, version: opts.version, unchanged }),
+        'resources/app.asar': 'next',
+      });
+      const state = Transaction.prepare({ ...opts, archive: zip, baseVersion });
+      fs.writeFileSync(path.join(state.work, 'transaction.json'), JSON.stringify({ ...state, pid: 2147483647 }));
+      const script = path.join(state.work, 'apply.ps1');
+      fs.copyFileSync(path.join(__dirname, '../main/update-transaction.ps1'), script);
+      const file = change === 'stage' ? path.join(state.work, 'stage/resources/app.asar') : path.join(opts.root, 'version');
+      fs.writeFileSync(file, 'modified');
+      const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+      const result = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
+        { cwd: state.work, timeout: 30000, windowsHide: true, encoding: 'utf8' });
+      assert.equal(result.status, 1, result.stderr);
+      const record = JSON.parse(fs.readFileSync(path.join(opts.root, '.fufumidi-update-result.json'), 'utf8').replace(/^\uFEFF/, ''));
+      assert.equal(record.phase, 'rolledBack');
+      assert.match(record.detail, /checksum mismatch/);
+      assert.equal(fs.readFileSync(path.join(opts.root, 'resources/app.asar'), 'utf8'), 'before archive');
+    }
+  });

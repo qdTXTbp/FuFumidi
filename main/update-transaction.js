@@ -6,6 +6,15 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { safeExtractAllTo } = require('./zip-safe');
 
+// Electron has one main process. Keep ownership across awaits and through the
+// hand-off to PowerShell. The next process is guarded by its startup token.
+let owner;
+function acquire() {
+  if (owner || process.env.FUFUMIDI_UPDATE_TOKEN) return null;
+  const token = owner = Symbol('application files');
+  return () => { if (owner === token) owner = undefined; };
+}
+
 const FILE = 'FuFumidi.Update.zip';
 const MANIFEST = 'update-transaction-manifest.json';
 const ROOT_FILES = new Set([
@@ -100,6 +109,7 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, database, b
   const zip = new (require('adm-zip'))(archive);
   const entries = zip.getEntries().filter((entry) => !entry.isDirectory);
   const files = entries.map((entry) => entry.entryName);
+  const hashes = Object.create(null);
   const hasDelta = files.includes(DELTA_INDEX);
   if (hasDelta !== !!baseVersion) throw new Error('Invalid update package type');
   if (hasDelta) {
@@ -113,6 +123,7 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, database, b
       assertPlainPath(root, file);
       if (hashFile(path.join(root, file)) !== index.unchanged[file]) throw new Error('Differential base mismatch: ' + file);
     }
+    Object.assign(hashes, index.unchanged);
     files.splice(files.indexOf(DELTA_INDEX), 1);
   } else { validateFiles(files); }
   for (const file of files) {
@@ -131,7 +142,8 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, database, b
       maxEntries: 15000, maxTotalBytes: 1400 * 1024 * 1024,
     });
     if (!extracted.ok) throw new Error(extracted.error);
-    const state = { work, root, dataRoot, version, previousDbMode, database, files, pid: process.pid, token: crypto.randomUUID() };
+    for (const file of files) hashes[file] = hashFile(path.join(work, 'stage', file));
+    const state = { work, root, dataRoot, version, previousDbMode, database, files, hashes, pid: process.pid, token: crypto.randomUUID() };
     fs.writeFileSync(path.join(work, 'transaction.json'), JSON.stringify(state), { flag: 'wx' });
     return state;
   } catch (error) {
@@ -214,4 +226,4 @@ async function acknowledge({ work, token, db }) {
   throw new Error('Update commit timed out');
 }
 
-module.exports = { FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted };
+module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted };

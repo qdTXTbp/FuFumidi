@@ -24,7 +24,7 @@ function Put-File([string]$source, [string]$destination) {
     else { [IO.File]::Move($source, $destination) }
 }
 
-function Get-LibraryDigest([string]$file) {
+function Get-UpdateDigest([string]$file) {
     $hash = [Security.Cryptography.SHA256]::Create()
     $stream = [IO.File]::OpenRead($file)
     try { return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '') }
@@ -35,11 +35,11 @@ function Save-Library {
     if (-not $state.database) { return }
     $digest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'database.sha256'))
     $saved = "$($state.database).$($state.token).backup"
-    if ((Get-LibraryDigest $state.database) -ne $digest) {
+    if ((Get-UpdateDigest $state.database) -ne $digest) {
         throw 'Library changed before backup.'
     }
     [IO.File]::Copy($state.database, $saved)
-    if ((Get-LibraryDigest $saved) -ne $digest) {
+    if ((Get-UpdateDigest $saved) -ne $digest) {
         throw 'Library backup verification failed.'
     }
     [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'library.saved'), $digest)
@@ -50,8 +50,8 @@ function Restore-Library {
     if (-not $state.database -or -not [IO.File]::Exists($marker)) { return }
     $digest = [IO.File]::ReadAllText($marker)
     $saved = "$($state.database).$($state.token).backup"
-    if ([IO.File]::Exists($state.database) -and (Get-LibraryDigest $state.database) -eq $digest) { return }
-    if ((Get-LibraryDigest $saved) -ne $digest) {
+    if ([IO.File]::Exists($state.database) -and (Get-UpdateDigest $state.database) -eq $digest) { return }
+    if ((Get-UpdateDigest $saved) -ne $digest) {
         throw 'Cannot restore a damaged library backup.'
     }
     $restore = "$saved.restore"
@@ -115,6 +115,14 @@ try {
         [IO.File]::AppendAllText((Join-Path $PSScriptRoot "applied.log"), $file + [Environment]::NewLine)
         Put-File (Join-Path $stage $file) (Join-Path $state.root $file)
         $changed.Add($file)
+    }
+    # Check both the replaced files and the unchanged differential base after
+    # the old process has exited, before executing any new application code.
+    foreach ($entry in $state.hashes.PSObject.Properties) {
+        $file = Join-Path $state.root $entry.Name
+        if ((Get-UpdateDigest $file) -ne $entry.Value) {
+            throw ('Update destination checksum mismatch: ' + $entry.Name)
+        }
     }
     Write-Result 'verifying'
     $env:FUFUMIDI_UPDATE_WORK = $PSScriptRoot
