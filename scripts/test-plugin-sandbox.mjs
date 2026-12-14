@@ -154,3 +154,27 @@ test('worker-mode plugin runs in a separate worker thread', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+test('worker settings are scoped and incomplete activation cannot change them', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-plugin-settings-'));
+  const settings = { theme: 'blue', plugins_enabled: ['bad', 'good', 'slow'],
+    plugins: { bad: { keep: 1 }, good: { gain: 42 }, slow: { keep: 2 } } };
+  const host = makeHost(settings);
+  t.after(async () => {
+    for (const id of ['bad', 'slow', 'good']) await host.quiesce(id);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const dir = createPlugin(root, 'bad', "module.exports = async ctx => { ctx.settings.set('keep', 0); throw Error('activation failed'); }");
+  fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'bad', sandbox: 'main', entry: 'index.js' }));
+  createPlugin(root, 'good', "module.exports = ctx => ctx.commands.register('read', () => ctx.settings.get())");
+  createPlugin(root, 'slow', "module.exports = async ctx => { ctx.settings.set('keep', 0); await new Promise(() => {}); }");
+  host.setRoots([root]);
+  host.loadAll();
+  await assert.rejects(host.waitUntilReady('bad'), /activation failed/);
+  await assert.rejects(host.waitUntilReady('slow', undefined, 100), /超时/);
+  await host.waitUntilReady('good');
+  assert.deepEqual((await host.invoke('good', 'read')).result, { gain: 42 });
+  assert.equal(settings.plugins.bad.keep, 1);
+  assert.equal(settings.plugins.slow.keep, 2);
+  assert.equal(host.list().find(p => p.id === 'slow').status, 'failed');
+  assert.equal(settings.theme, 'blue');
+});

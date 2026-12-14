@@ -42,6 +42,7 @@ function markInstalled(root, info) {
     removedAt: 0,
     residual: '',
     installedAt: Date.now(),
+    rollback: info.rollback || null,
     pendingActivation: info.pendingActivation || null,
   });
   write(root, j);
@@ -54,6 +55,8 @@ function markRemoved(root, id, residual) {
   j.plugins[key] = Object.assign({}, j.plugins[key] || {}, {
     id: key,
     removed: true,
+    rollback: null,
+    pendingActivation: null,
     removedAt: Date.now(),
     residual: residual ? String(residual) : '',
   });
@@ -67,12 +70,13 @@ function finalize(root, id) {
   write(root, registry);
 }
 
-function recover(root) {
+function recover(root, restoreSettings) {
   const registry = read(root);
   let changed = false;
   for (const [id, value] of Object.entries(registry.plugins)) {
     if (!value?.pendingActivation) continue;
-    const previous = value.pendingActivation.previous;
+    const { previous, settings } = value.pendingActivation;
+    if (settings !== undefined) restoreSettings(id, settings);
     if (previous) registry.plugins[id] = previous;
     else delete registry.plugins[id];
     changed = true;

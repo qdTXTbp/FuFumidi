@@ -39,14 +39,44 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
   function registerPluginsIpc() {
     try { fs.mkdirSync(PLUGINS_USER_DIR(), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     try { Installer.cleanupTrash(PLUGINS_USER_DIR()); } catch (e) { /* Optional cleanup or cache access. */ }
-    Registry.recover(PLUGINS_USER_DIR());
+    function restoreSettings(id, snapshot) {
+      const settings = readSettings();
+      const plugins = { ...settings.plugins };
+      if (snapshot === null) delete plugins[id];
+      else plugins[id] = snapshot;
+      writeSettings({ ...settings, plugins });
+    }
+    const activation = {
+      appVersion: app.getVersion(), userPluginsDir: PLUGINS_USER_DIR(),
+      snapshotSettings: (id) => structuredClone(readSettings()?.plugins?.[id] ?? null),
+      restoreSettings,
+      beforeReplace: (id) => pluginHost.quiesce(id),
+      reload: () => pluginHost.loadAll(),
+      verifyInstalled: async (id, dir) => { pluginHost.loadAll(); await pluginHost.waitUntilReady(id, dir); },
+    };
+    Registry.recover(PLUGINS_USER_DIR(), restoreSettings);
     pluginHost.setRoots([PLUGINS_USER_DIR(), path.join(__dirname, '..', 'plugins')]);
     pluginHost.loadAll();
     const runtimeBusy = new Set();
 
-    ipcMain.handle('plugins:list', () => pluginHost.list());
+    function listPlugins() {
+      const registry = Registry.read(PLUGINS_USER_DIR());
+      return pluginHost.list().map(plugin => {
+        const entry = registry.plugins[plugin.id];
+        const previous = entry && !entry.removed && !entry.pendingActivation && entry.rollback;
+        return { ...plugin, previousVersion: previous?.version || null };
+      });
+    }
+    ipcMain.handle('plugins:list', listPlugins);
+    ipcMain.handle('plugins:rollback', async (_event, id, expectedVersion) => {
+      if (installJob || runtimeBusy.size) return busy;
+      runtimeBusy.add(id);
+      try { return await Installer.rollback({ ...activation, id, expectedVersion }); }
+      catch (error) { return { ok: false, code: 'ROLLBACK_FAILED', error: error.message }; }
+      finally { runtimeBusy.delete(id); }
+    });
     ipcMain.handle('plugins:setEnabled', async (_e, id, enabled) => {
-      if (installJob || runtimeBusy.has(id)) return { ok: false, code: 'BUSY' };
+      if (installJob || runtimeBusy.size) return { ok: false, code: 'BUSY' };
       runtimeBusy.add(id);
       try { return { ok: await pluginHost.setEnabled(id, !!enabled) }; }
       catch (error) { return { ok: false, code: 'ACTIVATION_FAILED', error: error.message }; }
@@ -56,7 +86,8 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
     ipcMain.handle('plugins:getUi', (_e, id) => pluginHost.getUi(id));
     ipcMain.handle('plugins:rescan', () => {
       if (installJob || runtimeBusy.size) throw new Error('Plugin operation in progress');
-      return pluginHost.loadAll();
+      pluginHost.loadAll();
+      return listPlugins();
     });
 
     // ---- 插件市场安装 ----
@@ -168,9 +199,7 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       try {
         const result = await Installer.install({
           token, overwrite: overwrite === true, allowDowngrade: allowDowngrade === true,
-          appVersion: app.getVersion(), userPluginsDir: PLUGINS_USER_DIR(),
-          beforeReplace: (id) => pluginHost.quiesce(id), reload: () => pluginHost.loadAll(),
-          verifyInstalled: async (id, dir) => { pluginHost.loadAll(); await pluginHost.waitUntilReady(id, dir); },
+          ...activation,
         });
         return { ...result, plugin: pluginHost.list().find((p) => p.id === result.id) || null };
       } catch (error) {
@@ -178,7 +207,7 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       } finally { clearJob(job); }
     });
     ipcMain.handle('plugins:uninstall', async (_e, id, opts) => {
-      if (installJob || runtimeBusy.has(id)) return busy;
+      if (installJob || runtimeBusy.size) return busy;
       runtimeBusy.add(id);
       try {
         const keepSettings = !!(opts && opts.keepSettings);
@@ -202,7 +231,7 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
               delete plugins[pid];
               patch.plugins = plugins;
             }
-            if (writeSettings) writeSettings(patch);
+            if (writeSettings) writeSettings({ ...s, ...patch });
           } catch (e) { /* Optional cleanup or cache access. */ }
           pluginHost.loadAll();
         }

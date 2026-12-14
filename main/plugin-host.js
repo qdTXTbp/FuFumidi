@@ -102,7 +102,7 @@ function registerPluginIpc({ ipcMain, app, dialog, BrowserWindow, readSettings, 
       const s = readSettings ? readSettings() : {};
       const list = Array.isArray(s['plugin.dirs']) ? s['plugin.dirs'].slice() : [];
       if (!list.includes(dir)) list.push(dir);
-      try { writeSettings({ 'plugin.dirs': list.slice(0, 20) }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+      try { writeSettings({ ...s, 'plugin.dirs': list.slice(0, 20) }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     }
     return { ok: true, dir };
   });

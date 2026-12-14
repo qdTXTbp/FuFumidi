@@ -84,3 +84,34 @@ test('download, local ZIP, compatibility, confirmation and failed activation rol
   Registry.recover(current);
   assert.equal(Registry.get(current, old.id).version, '0.9.0');
 });
+
+test('manual rollback and interrupted installation restore matching plugin settings', async () => {
+  const userPluginsDir = path.join(root, 'versions');
+  const id = 'test-plugin';
+  let settings = { gain: 1 };
+  const hooks = {
+    userPluginsDir, id, appVersion: '6.8.0', overwrite: true,
+    snapshotSettings: () => structuredClone(settings),
+    restoreSettings: (_, snapshot) => { settings = snapshot; },
+    beforeReplace: async () => {}, reload: async () => {},
+    verifyInstalled: async () => {},
+  };
+  const install = version => Installer.install({ ...hooks, token: local(version, userPluginsDir).token });
+  assert.equal((await install('1.0.0')).ok, true);
+  assert.equal((await install('2.0.0')).ok, true);
+  settings = { gain: 2 };
+  assert.equal((await Installer.rollback({ ...hooks, expectedVersion: '0.9.0' })).code, 'NO_ROLLBACK');
+  const fail = await Installer.rollback({ ...hooks, expectedVersion: '1.0.0', verifyInstalled: () => { throw Error('broken'); } });
+  assert.equal(fail.ok, false);
+  assert.equal(Registry.get(userPluginsDir, id).version, '2.0.0');
+  assert.equal(settings.gain, 2);
+  assert.equal((await Installer.rollback({ ...hooks, expectedVersion: '1.0.0' })).ok, true);
+  assert.equal(settings.gain, 1);
+  const previous = Registry.get(userPluginsDir, id);
+  assert.equal(previous.rollback.version, '2.0.0');
+  Registry.markInstalled(userPluginsDir, { id, version: '3.0.0', pendingActivation: { previous, settings } });
+  settings = { gain: 3 };
+  Registry.recover(userPluginsDir, hooks.restoreSettings);
+  assert.equal(settings.gain, 1);
+  assert.equal(Registry.get(userPluginsDir, id).version, '1.0.0');
+});

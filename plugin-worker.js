@@ -1,7 +1,7 @@
 'use strict';
 // Worker 线程内的插件宿主：每个 worker-mode 插件跑在独立线程中，
 // 通过 postMessage 与主进程桥接 ctx 能力。
-const { parentPort, workerData } = require('worker_threads');
+const { parentPort } = require('worker_threads');
 const path = require('path');
 const fs = require('fs');
 const vm = require('vm');

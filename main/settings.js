@@ -108,15 +108,13 @@ function readSettings() {
   }
 }
 
-let _settingsWrites = Promise.resolve();
+// Keep reads immediately after a plugin change consistent with the last atomic rename.
 function writeSettings(s) {
-  _settingsWrites = _settingsWrites.then(() => {
-    const p = settingsPath();
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    const tmp = p + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
-    fs.renameSync(tmp, p);
-  }).catch(() => {});
+  const p = settingsPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = p + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
+  fs.renameSync(tmp, p);
 }
 
 module.exports = {

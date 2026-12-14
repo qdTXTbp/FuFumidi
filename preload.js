@@ -344,6 +344,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),
     setEnabled: (id, enabled) => ipcRenderer.invoke('plugins:setEnabled', id, enabled),
+    rollback: (id, version) => ipcRenderer.invoke('plugins:rollback', id, version),
     uninstall: (id, opts) => ipcRenderer.invoke('plugins:uninstall', id, opts),
     invoke: (id, cmd, payload) => ipcRenderer.invoke('plugins:invoke', id, cmd, payload),
     getUi: (id) => ipcRenderer.invoke('plugins:getUi', id),

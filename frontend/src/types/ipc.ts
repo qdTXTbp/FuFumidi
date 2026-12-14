@@ -256,6 +256,7 @@ export interface PluginInfo {
   status?: 'disabled' | 'starting' | 'ready' | 'failed';
   error?: string;
   hasUi?: boolean;
+  previousVersion?: string | null;
   builtin?: boolean;
   permissions?: string[];
   commands?: string[];
@@ -1352,6 +1353,7 @@ export interface FuBridge {
   plugins: {
     list(): Promise<PluginInfo[]>;
     setEnabled(id: string, enabled: boolean): Promise<GeneralResult>;
+    rollback(id: string, version: string): Promise<GeneralResult & { version?: string; code?: string }>;
     uninstall(id: string, opts?: { keepSettings?: boolean }): Promise<GeneralResult & { trashedTo?: string }>;
     invoke(id: string, cmd: string, payload: any): Promise<any>;
     getUi(id: string): Promise<{ ok: boolean; id?: string; name?: string; code?: string; error?: string }>;

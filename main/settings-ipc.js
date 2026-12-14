@@ -33,7 +33,12 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
           // SQLite 优先，但必须与 DEFAULT_SETTINGS / settings.json 合并，
           // 否则旧快照缺失的默认字段（如 wallpaper_prompt_done）会变成 undefined，
           // 导致「是否首次启动」等判断失效。
-          return { ...DEFAULT_SETTINGS, ...fileSettings, ...sqliteSettings };
+          const merged = { ...DEFAULT_SETTINGS, ...fileSettings, ...sqliteSettings };
+          // Plugin changes can be made outside settings:save, including uninstall.
+          for (const key of ['plugins', 'plugins_enabled', 'plugin_installs', 'plugin.dirs']) {
+            if (Object.hasOwn(fileSettings, key)) merged[key] = fileSettings[key];
+          }
+          return merged;
         }
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       // 首次迁移：把 settings.json 写入 SQLite

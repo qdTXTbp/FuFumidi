@@ -457,12 +457,15 @@ async function install(opts) {
 
   const id = info.manifest.id;
   const previous = Registry.get(userPluginsDir, id);
+  let settings;
   let switched = false;
   try {
     if (info.isUpgrade && opts.beforeReplace) await opts.beforeReplace(id);
+    settings = opts.snapshotSettings?.(id);
     Registry.markInstalled(userPluginsDir, {
       id, version: info.manifest.version, dir: destDir,
-      pendingActivation: opts.verifyInstalled ? { previous } : null,
+      rollback: info.existing ? { ...info.existing, settings } : null,
+      pendingActivation: opts.verifyInstalled ? { previous, settings } : null,
     });
     switched = true;
     if (opts.verifyInstalled) {
@@ -473,6 +476,7 @@ async function install(opts) {
     try {
       if (switched) {
         if (opts.beforeReplace) await opts.beforeReplace(id);
+        if (settings !== undefined) opts.restoreSettings(id, settings);
         Registry.restore(userPluginsDir, id, previous);
       }
       if (opts.reload) await opts.reload();
@@ -492,8 +496,47 @@ async function install(opts) {
     isUpgrade: info.isUpgrade,
     upgradedFrom: info.existing ? info.existing.version : null,
     fileCount: info.fileCount,
-    backupDir: null,
+    backupDir: info.existing?.dir || null,
   };
+}
+
+// The renderer can only select the recorded previous version, never a filesystem path.
+async function rollback(opts) {
+  const { id, userPluginsDir: root, expectedVersion } = opts;
+  const current = Registry.get(root, id);
+  const target = current?.rollback;
+  if (!target || current.removed || current.pendingActivation || target.version !== expectedVersion) {
+    return { ok: false, code: 'NO_ROLLBACK' };
+  }
+  const dir = path.resolve(root, target.dir);
+  const inside = (parent, child) => child.startsWith(parent + path.sep);
+  if (!inside(path.resolve(root), dir) || !inside(fs.realpathSync(root), fs.realpathSync(dir))) {
+    return { ok: false, code: 'INVALID_BACKUP' };
+  }
+  const manifest = readInstalledManifest(dir);
+  if (!manifest || manifest.id !== id || manifest.version !== target.version ||
+      (manifest.appVersionRange && !semver.satisfies(opts.appVersion, manifest.appVersionRange, { includePrerelease: true }))) {
+    return { ok: false, code: 'INVALID_BACKUP' };
+  }
+  const settings = opts.snapshotSettings(id);
+  await opts.beforeReplace(id);
+  try {
+    Registry.markInstalled(root, {
+      id, version: target.version, dir,
+      pendingActivation: { previous: current, settings },
+      rollback: { version: current.version, dir: current.dir, settings },
+    });
+    if (target.settings !== undefined) opts.restoreSettings(id, target.settings);
+    await opts.verifyInstalled(id, dir);
+    Registry.finalize(root, id);
+    return { ok: true, id, version: target.version };
+  } catch (error) {
+    await opts.beforeReplace(id);
+    opts.restoreSettings(id, settings);
+    Registry.restore(root, id, current);
+    await opts.reload();
+    return { ok: false, code: 'ROLLBACK_FAILED', error: error.message };
+  }
 }
 
 /** 卸载已安装插件：先由调用方 quiesce 运行时，再把目录移到 .trash。 */
@@ -542,4 +585,4 @@ function discard(token) {
   return { ok: true };
 }
 
-module.exports = { download, importLocal, inspect, install, remove, discard, cleanupTrash, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };
+module.exports = { download, importLocal, inspect, install, rollback, remove, discard, cleanupTrash, listInstalled, MAX_DOWNLOAD_BYTES, MAX_UNPACKED_BYTES };

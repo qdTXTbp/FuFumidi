@@ -9,8 +9,8 @@ export default async function (app) {
   const manifest = { id: 'catalog-fixture', name: 'Catalog Fixture', version: '1.0.0', author: 'Fixture Author', entry: 'index.js', commands: ['hello'] };
   const zip = new AdmZip();
   zip.addFile('plugin.json', Buffer.from(JSON.stringify(manifest)));
-  zip.addFile('index.js', Buffer.from("module.exports = (ctx) => ctx.commands.register('hello', () => 'hello');"));
-  const pkg = zip.toBuffer();
+  zip.addFile('index.js', Buffer.from("module.exports = ctx => { if (!ctx.settings.get('preset')) ctx.settings.set('preset', 'hello'); ctx.commands.register('hello', () => ctx.settings.get('preset')); };"));
+  let pkg = zip.toBuffer();
   let offline = false;
   const server = createServer((req, res) => {
     const channel = req.url.split('/').at(-1);
@@ -52,6 +52,40 @@ export default async function (app) {
     const result = await app.eval("window.fuBridge.plugins.invoke('catalog-fixture', 'hello', {})");
     assert.equal(result.result, 'hello');
     await app.screenshot('plugin-center-installed');
+    offline = false;
+    manifest.version = '2.0.0';
+    zip.updateFile('plugin.json', Buffer.from(JSON.stringify(manifest)));
+    zip.updateFile('index.js', Buffer.from("module.exports = ctx => { ctx.settings.set('preset', 'new'); ctx.commands.register('hello', () => ctx.settings.get('preset')); };"));
+    pkg = zip.toBuffer();
+    await app.click('[data-filter=update]');
+    await app.click('.pc-update-source button');
+    await app.waitFor("document.querySelector('.pc-upgrade')?.innerText.includes('2.0.0')");
+    await app.screenshot('plugin-center-updates');
+    await app.click('.pc-upgrade');
+    await app.waitFor("!!document.querySelector('#pc-install-title')");
+    await app.click('.pc-dlg-foot .primary');
+    await app.waitFor("document.querySelector('[data-plugin=catalog-fixture] .pc-ver')?.innerText.includes('2.0.0') && !document.querySelector('#pc-install-title')");
+    const invoke = () => app.eval("window.fuBridge.plugins.invoke('catalog-fixture', 'hello', {})");
+    assert.equal((await invoke()).result, 'new');
+    await app.click('[data-plugin=catalog-fixture] .pc-local-details');
+    await app.waitFor("!!document.querySelector('.pc-rollback')");
+    await app.click('.pc-rollback');
+    await app.waitFor("!!document.querySelector('.ed-modal-foot .primary')");
+    await app.click('.ed-modal-foot .primary');
+    await app.waitFor("document.querySelector('[data-plugin=catalog-fixture] .pc-ver')?.innerText.includes('1.0.0') && !!document.querySelector('[data-plugin=catalog-fixture] .pc-badge.on')");
+    assert.equal((await invoke()).result, 'hello');
+    await app.click('[data-filter=failed]');
+    await app.waitFor("!document.querySelector('[data-plugin=catalog-fixture]')");
+    await app.click('[data-filter=all]');
+    await app.click('[data-plugin=catalog-fixture] .pc-switch');
+    await app.waitFor("!document.querySelector('[data-plugin=catalog-fixture] .pc-badge.on')");
+    await app.click('[data-filter=disabled]');
+    await app.waitFor("!!document.querySelector('[data-plugin=catalog-fixture]')");
+    const removed = await app.eval("window.fuBridge.plugins.uninstall('catalog-fixture', { keepSettings: false })");
+    assert.equal(removed.ok, true);
+    const after = await app.eval("window.fuBridge.getSettings()");
+    assert.equal(after.plugin_platform_url, url);
+    assert.equal(after.plugins?.['catalog-fixture'], undefined);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

@@ -178,15 +178,9 @@ class PluginHost {
 
   _loadWorkerPlugin(dir, manifest) {
     const pluginRoot = path.resolve(dir);
-    const worker = new Worker(path.join(__dirname, 'plugin-worker.js'), {
-      workerData: {
-        pluginDir: pluginRoot,
-        manifest,
-        songMeta: this._songMeta ? this._songMeta() : null,
-        settings: this._get() || {},
-      },
-    });
-    worker.postMessage({ type: 'load', pluginDir: pluginRoot, manifest, songMeta: this._songMeta ? this._songMeta() : null, settings: this._get() || {} });
+    const worker = new Worker(path.join(__dirname, 'plugin-worker.js'));
+    const settings = this._get()?.plugins?.[manifest.id] || {};
+    worker.postMessage({ type: 'load', pluginDir: pluginRoot, manifest, songMeta: this._songMeta?.() || null, settings });
     const pl = {
       id: manifest.id,
       dir: pluginRoot,
@@ -199,8 +193,16 @@ class PluginHost {
       status: 'starting',
     };
     this._plugins.set(manifest.id, pl);
+    pl.startTimer = setTimeout(() => {
+      if (this._plugins.get(pl.id) !== pl || pl.status !== 'starting' || pl.stopping) return;
+      this._runtimeStatus(pl, 'failed', '插件加载超时：' + pl.id);
+      void worker.terminate();
+    }, 5000);
+    pl.startTimer.unref();
     worker.on('message', (msg) => this._handleWorkerMessage(pl, msg));
-    worker.on('error', (error) => this._runtimeStatus(pl, 'failed', error.message));
+    worker.on('error', (error) => {
+      if (!pl.stopping) this._runtimeStatus(pl, 'failed', error.message);
+    });
     worker.on('exit', (code) => {
       if (!pl.stopping && pl.status !== 'failed') this._runtimeStatus(pl, 'failed', 'Worker exited (' + code + ')');
     });
@@ -211,6 +213,12 @@ class PluginHost {
   _handleWorkerMessage(pl, msg) {
     if (!msg || !msg.type || this._plugins.get(pl.id) !== pl || pl.stopping) return;
     if (msg.type === 'ready') {
+      if (pl.status !== 'starting') return;
+      if (pl.pendingSettings) {
+        try { this._savePluginSettings(pl, pl.pendingSettings); }
+        catch (e) { this._runtimeStatus(pl, 'failed', e.message); void pl.worker.terminate(); return; }
+        delete pl.pendingSettings;
+      }
       for (const c of (msg.commands || [])) pl.commands.set(String(c), async () => {});
       this._runtimeStatus(pl, 'ready');
       this.broadcastScripts(pl.id);
@@ -242,11 +250,13 @@ class PluginHost {
       return;
     }
     if (msg.type === 'ctx:settings:set') {
-      const s = this._get() || {};
-      const base = (s.plugins && s.plugins[pl.id]) || {};
-      if (typeof msg.key === 'object' && msg.key !== null) Object.assign(base, msg.key);
-      else if (msg.key != null) base[msg.key] = msg.val;
-      this._save({ plugins: { ...(s.plugins || {}), [pl.id]: base } });
+      if (!['starting', 'ready'].includes(pl.status)) return;
+      const patch = typeof msg.key === 'object' && msg.key !== null ? msg.key : { [msg.key]: msg.val };
+      if (pl.status === 'starting') pl.pendingSettings = { ...pl.pendingSettings, ...patch };
+      else {
+        try { this._savePluginSettings(pl, patch); }
+        catch (e) { this._broadcast('plugins:log', { id: pl.id, line: e.message }); }
+      }
       return;
     }
     if (msg.type === 'ctx:log') {
@@ -263,7 +273,15 @@ class PluginHost {
     }
   }
 
+  _savePluginSettings(pl, patch) {
+    const plugins = this._get()?.plugins || {};
+    const next = { ...plugins[pl.id], ...patch };
+    JSON.stringify(next); // Refuse non-serializable worker values before touching persisted settings.
+    this._save({ plugins: { ...plugins, [pl.id]: next } });
+  }
+
   _runtimeStatus(pl, status, error = '') {
+    clearTimeout(pl.startTimer);
     pl.status = status;
     pl.error = error;
     if (error) this._broadcast('plugins:log', { id: pl.id, line: error });
@@ -278,6 +296,11 @@ class PluginHost {
       if (pl.status === 'failed') throw new Error(pl.error);
       if (pl.status !== 'starting') return;
       await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    const pl = this._plugins.get(id);
+    if (pl?.status === 'starting' && (!dir || path.resolve(pl.dir) === path.resolve(dir))) {
+      this._runtimeStatus(pl, 'failed', '插件加载超时：' + id);
+      if (pl.worker) await pl.worker.terminate();
     }
     throw new Error('插件加载超时：' + id);
   }
@@ -312,7 +335,7 @@ class PluginHost {
       return;
     }
     // 默认 worker 隔离；只有显式 sandbox:'main' 的受信任内置插件才跑主进程 vm。
-    if (manifest.sandbox !== 'main') return this._loadWorkerPlugin(dir, manifest);
+    if (manifest.sandbox !== 'main' || !pluginRoot.startsWith(path.resolve(__dirname, 'plugins') + path.sep)) return this._loadWorkerPlugin(dir, manifest);
     const pl = {
       id: manifest.id,
       dir,
@@ -436,6 +459,7 @@ class PluginHost {
 
   _deactivate(pl) {
     pl.stopping = true;
+    clearTimeout(pl.startTimer);
     if (pl.worker) {
       try { pl.worker.postMessage({ type: 'deactivate' }); } catch (e) {}
       setImmediate(() => { try { pl.worker.terminate(); } catch (e) {} });

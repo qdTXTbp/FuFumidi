@@ -38,6 +38,25 @@ async function copyLog() {
 }
 const tab = ref<'store' | 'installed'>('store');
 const localPlugins = ref<any[]>([]);
+const localQuery = ref('');
+const localFilter = ref('all');
+const available = computed(() => new Map(plugins.value.filter(hasUpdate)
+  .map(p => [p.manifest?.id || p.slug, p] as const)));
+const installedRows = computed(() => localPlugins.value.map(p => ({
+  ...p, upgrade: available.value.get(p.id)?.installedVersion === p.version ? available.value.get(p.id) : null,
+})));
+const filters = computed(() => [
+  { id: 'all', label: '全部', count: installedRows.value.length },
+  { id: 'update', label: '可更新', count: installedRows.value.filter(p => p.upgrade).length },
+  { id: 'failed', label: '异常插件', count: installedRows.value.filter(p => p.status === 'failed').length },
+  { id: 'disabled', label: '已禁用', count: installedRows.value.filter(p => p.status === 'disabled').length },
+]);
+const visibleLocal = computed(() => {
+  const q = localQuery.value.trim().toLocaleLowerCase();
+  return installedRows.value.filter(p => (localFilter.value === 'all' ||
+    (localFilter.value === 'update' ? !!p.upgrade : p.status === localFilter.value)) &&
+    [p.id, p.name, p.description, p.author].some(v => String(v || '').toLocaleLowerCase().includes(q)));
+});
 const logs = ref<Record<string, string>>({});
 const logId = ref('');
 const pluginLog = computed(() => logs.value[logId.value] || '');
@@ -121,7 +140,10 @@ async function doInstall() {
     if (!r.ok) { installError.value = failure(r, '安装失败'); confirm.value = { ...c, failed: true }; return; }
     confirm.value = null;
     toast(r.plugin?.status === 'ready' ? t('已安装') : t('已安装，可以启用插件'), 'ok');
+    localFilter.value = 'all';
+    localQuery.value = '';
     tab.value = 'installed';
+    void load();
     await loadLocal();
   } catch (e) { installError.value = String(e); }
   finally { busySlug.value = ''; }
@@ -168,6 +190,24 @@ function sigLabel(sig: any) {
   if (st === 'invalid') return t('验签失败');
   if (st === 'unknown') return t('缺少验签公钥');
   return t('未签名');
+}
+async function rollback(p: any) {
+  if (switching.value || busySlug.value || !p.previousVersion) return;
+  closeDetails();
+  const accepted = await app.confirmDialog({
+    title: t('恢复插件版本'), okText: t('确认恢复'),
+    msg: p.name + ' · v' + p.version + ' → v' + p.previousVersion + '\n' + t('将同时恢复升级前的插件设置，是否继续？'),
+  });
+  if (!accepted || !mounted) return;
+  switching.value = p.id;
+  try {
+    const result = await bridge.plugins.rollback(p.id, p.previousVersion);
+    if (!result.ok) { toast(failure(result, '无法恢复插件版本'), 'bad'); return; }
+    toast(t('已恢复插件版本') + ' · v' + result.version, 'ok');
+    localFilter.value = 'all';
+    void load();
+  } catch (e) { toast(String(e), 'bad'); }
+  finally { await loadLocal(); switching.value = ''; }
 }
 function askUninstall(p: any) {
   uninstallTarget.value = p;
@@ -239,6 +279,7 @@ onMounted(() => {
   offState = bridge.plugins.onState?.(() => void loadLocal());
   offLog = bridge.plugins.onLog?.((item: any) => {
     const id = item?.id || '*';
+    if (!logId.value && id !== '*') logId.value = id;
     logs.value[id] = ((logs.value[id] || '') + '\n' + String(item?.line || '')).trim().slice(-8000);
   });
 });
@@ -279,7 +320,21 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
     </div>
 
     <template v-if="tab === 'installed'">
-      <div class="pc-note">
+      <div class="pc-filter pc-library-filter">
+        <div class="pc-pills">
+          <button v-for="f in filters" :key="f.id" class="pc-tab" :data-filter="f.id"
+            :aria-pressed="localFilter === f.id" :class="{ on: localFilter === f.id }" @click="localFilter = f.id">
+            {{ t(f.label) }} <span class="pc-tab-count">{{ f.count }}</span>
+          </button>
+        </div>
+        <input v-model="localQuery" type="search" :placeholder="t('搜索已安装插件')" :aria-label="t('搜索已安装插件')" />
+      </div>
+      <div v-if="localFilter === 'update'" class="pc-update-source" role="status">
+        <span>{{ t(channel === 'stable' ? '正式通道' : '测试通道') }} ·
+          {{ loading ? t('加载中…') : err ? t('加载插件中心失败') : stale ? t('正在显示缓存目录') : t('可更新') }}</span>
+        <button class="btn sm" :disabled="loading" @click="load">{{ t('刷新') }}</button>
+      </div>
+      <div v-if="!localPlugins.length" class="pc-note">
         <Icon name="info" :size="15" />
         <div>
           <b>{{ t('插件目录') }}</b>
@@ -292,14 +347,20 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         <p>{{ t('去插件中心挑一个，或把插件文件夹放进插件目录后点「重新扫描」。') }}</p>
         <button class="btn sm" @click="tab = 'store'"><Icon name="extension" :size="13" /> {{ t('去插件中心') }}</button>
       </div>
+      <div v-else-if="!visibleLocal.length" class="pc-empty">
+        <b>{{ localFilter === 'update' && loading ? t('加载中…') : t('没有匹配的已安装插件') }}</b>
+        <button class="btn sm" @click="localFilter = 'all'; localQuery = ''">{{ t('显示全部插件') }}</button>
+      </div>
       <div v-else class="pc-inst-list">
-        <div v-for="p in localPlugins" :key="p.id" class="pc-inst">
+        <div v-for="p in visibleLocal" :key="p.id" :data-plugin="p.id" class="pc-inst" :class="{ 'pc-failed': p.status === 'failed' }">
           <div class="pc-inst-ic"><PluginIcon :icon="localIcon(p)" :name="p.name" :size="18" /></div>
           <div class="pc-inst-info">
             <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span v-if="p.builtin" class="pc-badge">{{ t('内置') }}</span><span class="pc-badge" :class="{ on: p.status === 'ready' }">{{ statusLabel(p) }}</span></div>
             <small>{{ p.error || p.description || p.id }}</small>
           </div>
-          <button class="btn sm" @click.stop="openDetails(p)">{{ t('详情') }}</button>
+          <button v-if="p.upgrade" class="btn sm primary pc-upgrade" :disabled="!!busySlug || !!switching || loading"
+            @click="download(p.upgrade)">{{ t('更新') }} · v{{ p.upgrade.version }}</button>
+          <button class="btn sm pc-local-details" @click.stop="openDetails(p)">{{ t('详情') }}</button>
           <button v-if="p.hasUi && p.status === 'ready'" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
           <button v-if="p.hasUi && p.status !== 'ready'" class="btn sm" :disabled="!!switching" @click="togglePlugin(p, true, true)">{{ t('启用并打开') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
@@ -308,7 +369,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           </label>
         </div>
       </div>
-      <section class="pc-log-card">
+      <section v-if="localPlugins.some(p => logs[p.id] || p.error)" class="pc-log-card">
         <div class="pc-log-head"><b>{{ t('插件日志') }}</b>
           <select class="pc-ch" v-model="logId" :aria-label="t('插件日志')">
             <option value="">{{ t('暂无日志') }}</option>
@@ -439,11 +500,14 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ statusLabel(detailTarget) }}</b></div>
           <div class="pc-kv"><span>{{ t('权限') }}</span><b>{{ (detailTarget.permissions && detailTarget.permissions.length) ? detailTarget.permissions.join(' · ') : t('未声明') }}</b></div>
           <div class="pc-kv"><span>{{ t('命令') }}</span><b>{{ (detailTarget.commands && detailTarget.commands.length) ? detailTarget.commands.join(' · ') : t('无') }}</b></div>
+          <p v-if="detailTarget.error" class="pc-warn">{{ detailTarget.error }}</p>
           <p class="pc-desc">{{ detailTarget.description || '—' }}</p>
           <p class="pc-warn"><Icon name="info" :size="14" /> {{ detailTarget.hasUi ? t('点击「打开」使用插件界面。') : t('需要当前 MIDI 时，请先打开曲目。') }}</p>
         </div>
         <div class="pc-dlg-foot">
           <button class="btn sm" @click="closeDetails">{{ t('关闭') }}</button>
+          <button v-if="detailTarget.previousVersion" class="btn sm pc-rollback" :disabled="!!switching || !!busySlug"
+            @click="rollback(detailTarget)">{{ t('恢复插件版本') }} · v{{ detailTarget.previousVersion }}</button>
           <button v-if="!detailTarget.builtin" class="btn sm danger" @click="askUninstall(detailTarget); closeDetails()">{{ t('卸载') }}</button>
           <template v-if="detailTarget.status === 'ready' && !detailTarget.hasUi">
             <button v-for="command in detailTarget.userCommands" :key="command" class="btn sm" @click="runCommand(detailTarget, command)">{{ t('运行') }} · {{ command }}</button>
@@ -485,7 +549,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-more button { margin-top: 4px; }
 .pc :focus-visible { outline: 2px solid var(--accent-sapphire); outline-offset: 2px; }
 /* ===== 插件中心：嵌入资源中心，使用统一卡片/标签/表格语言 ===== */
-.pc { display: flex; flex-direction: column; gap: var(--sp-4); }
+.pc { padding: clamp(10px, 1.8vw, 24px); display: flex; flex-direction: column; gap: var(--sp-4); }
 
 .pc-hero { display: flex; align-items: center; gap: var(--sp-4); padding: 20px 22px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: linear-gradient(120deg, color-mix(in srgb, var(--accent-sapphire) 16%, var(--surface)), color-mix(in srgb, var(--accent-sky) 6%, var(--surface)) 55%, var(--surface)); box-shadow: var(--shadow-sm); }
 .pc-hero-emblem { width: 52px; height: 52px; flex: none; display: grid; place-items: center; border-radius: var(--r-lg); color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent-sky) 24%, transparent); }
@@ -555,14 +619,20 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-note b { color: var(--text); font-size: var(--fs-sm); }
 .pc-note span { font-size: var(--fs-sm); line-height: 1.55; }
 .pc-inst-list { display: flex; flex-direction: column; gap: var(--sp-2); }
-.pc-inst { display: flex; align-items: center; gap: var(--sp-3); padding: 13px 15px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 72%, transparent); }
+.pc-inst { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: 13px 15px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 72%, transparent); }
 .pc-inst-open { flex: none; }
 .pc-inst-uninstall { flex: none; color: var(--error); border-color: color-mix(in srgb, var(--error) 35%, var(--hairline)); }
 .pc-keep { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text2); }
 .pc-inst-ic { width: 36px; height: 36px; flex: none; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 9%, transparent); }
-.pc-inst-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pc-inst-info { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pc-inst-title { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
-.pc-inst-title b { font-size: var(--fs-md); color: var(--text); }
+.pc-pills, .pc-update-source { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.pc-update-source { justify-content: space-between; color: var(--text2); font-size: var(--fs-sm); }
+.pc-library-filter input { flex: 1 1 12rem; }
+.pc-inst.pc-failed { border-color: color-mix(in srgb, var(--error) 40%, var(--hairline)); }
+.pc-failed .pc-inst-info small { color: var(--error); }
+.pc-switch input:focus-visible + span { outline: 2px solid var(--accent-sapphire); outline-offset: 3px; }
+.pc-inst-title b { overflow-wrap: anywhere; font-size: var(--fs-md); color: var(--text); }
 .pc-inst-info small { color: var(--text3); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pc-switch { position: relative; width: 38px; height: 21px; flex: none; cursor: pointer; }
 .pc-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
@@ -598,7 +668,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-desc { margin: 2px 0 0; color: var(--text2); font-size: var(--fs-sm); line-height: 1.7; }
 .pc-files { margin: 0; color: var(--text3); font-size: var(--fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .pc-warn { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 4px 0 0; padding: 9px 10px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--brand-coral) 8%, transparent); color: var(--brand-coral); font-size: var(--fs-xs); line-height: 1.6; }
-.pc-dlg-foot { display: flex; justify-content: flex-end; gap: var(--sp-2); padding: 12px 16px; border-top: 1px solid var(--hairline); background: color-mix(in srgb, var(--canvas) 32%, transparent); }
+.pc-dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); padding: 12px 16px; border-top: 1px solid var(--hairline); background: color-mix(in srgb, var(--canvas) 32%, transparent); }
 
 @media (max-width: 900px) {
   .pc-hero { flex-wrap: wrap; }
