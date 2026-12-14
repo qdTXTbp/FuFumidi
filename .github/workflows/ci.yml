@@ -66,6 +66,9 @@ jobs:
           npm run test:update-channel
           npm run check:version
 
+      - name: Verify task lifecycle and download progress
+        run: node --test scripts/test-taskcenter.mjs scripts/test-download-registry.mjs
+
       - name: Empty catch gate
         run: npm run check:empty-catch
 

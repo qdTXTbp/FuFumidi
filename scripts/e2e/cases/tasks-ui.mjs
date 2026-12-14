@@ -7,6 +7,8 @@ export default async function (app) {
   const demo = await app.eval('(async () => { const r = await window.fuBridge.tasks.demo({ intervalMs: 250, steps: 8 }); return JSON.stringify(r); })()');
   const demoId = JSON.parse(demo).id;
   app.assert(!!demoId, 'demo 任务已登记：' + demoId);
+  await app.waitFor("document.querySelector('.tc-dock')?.innerText.includes('E2E 演示任务')");
+  app.assert(await app.eval("!document.querySelector('#fufumidi-task-center-pro')"), '只加载一套任务中心');
   await app.click('[data-guide="task-center-btn"]');
   await app.waitFor('!!document.querySelector("[data-guide=task-center] .tc-panel")', { timeout: 15000, message: '任务面板打开' });
   await app.waitFor('document.body.innerText.indexOf("E2E 演示任务") >= 0', { timeout: 15000, message: '面板显示演示任务' });
@@ -22,5 +24,19 @@ export default async function (app) {
   const t1 = after.find((x) => x.id === demoId);
   app.assert(t1 && t1.status === 'canceled', '取消后状态为 canceled：' + JSON.stringify(t1 && t1.status));
   await app.waitFor('[...document.querySelectorAll(".tc-status")].some((e) => e.innerText.indexOf("已取消") >= 0)', { timeout: 20000, message: '面板显示已取消状态' });
+  for (const width of [1440, 1024]) {
+    await app.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const fits = await app.eval(`(() => {
+      const box = sel => document.querySelector(sel).getBoundingClientRect();
+      const panel = box('.tc-panel'), dock = box('.tc-dock'), player = box('.playerbar'), main = box('.app-main');
+      return panel.bottom <= dock.top + 1 && dock.bottom <= player.top + 1 && panel.right <= innerWidth + 1 &&
+        panel.left >= 0 && dock.width > 0 && panel.height > 0 && (innerWidth < 1251 || main.right <= panel.left + 1);
+    })()`);
+    await app.screenshot('task-drawer-' + width);
+    app.assert(fits, '任务栏与播放器不重叠 ' + width);
+  }
+  await app.key('Escape');
+  await app.waitFor("!document.querySelector('.tc-panel') && document.activeElement.matches('.tc-dock')");
   app.assert(true, '任务中心链路通过（running → 取消 → canceled）');
 }

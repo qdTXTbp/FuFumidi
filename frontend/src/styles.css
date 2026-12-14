@@ -267,8 +267,19 @@ body.resize-col, body.resize-col * { cursor: col-resize !important; user-select:
    透明底会直接压在动态壁纸上、选项读不清。这里给原生控件一份实心兜底色。 */
 .app-shell.wallpaper-on select option { background: var(--canvas); color: var(--ink); }
 
-.app-main {
+.work-area {
   grid-area: main;
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
+  position: relative;
+}
+.app-shell.immersive .task-center { display: none; }
+.app-main {
+  grid-column: 1;
+  grid-row: 1;
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;

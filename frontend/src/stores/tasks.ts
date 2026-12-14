@@ -2,12 +2,8 @@
 import { defineStore } from 'pinia';
 import { fuApi } from '../api';
 
-export interface TaskItem {
-  id: string; kind: string; title: string;
-  status: 'running' | 'done' | 'error' | 'canceled';
-  progress: number; startedAt: number; endedAt: number | null;
-  result?: any; error?: string; logs?: string[]; cancelable?: boolean;
-}
+import type { TaskItem } from '../types/ipc';
+export type { TaskItem } from '../types/ipc';
 
 let bound = false;
 
@@ -23,14 +19,14 @@ export const useTasksStore = defineStore("tasks", {
   actions: {
     async refresh() {
       try {
-        const list = await (fuApi as any).tasks?.list?.();
+        const list = await fuApi.tasks?.list?.();
         if (Array.isArray(list)) this.tasks = list;
       } catch (e) { /* 主进程不可用时保持空列表 */ }
       this.loaded = true;
       if (!bound) {
         bound = true;
         try {
-          (fuApi as any).tasks?.onUpdate?.((ev: any) => { if (ev && Array.isArray(ev.tasks)) this.tasks = ev.tasks; });
+          fuApi.tasks?.onUpdate?.((ev: any) => { if (ev && Array.isArray(ev.tasks)) this.tasks = ev.tasks; });
         } catch (e) {}
       }
     },
@@ -38,11 +34,11 @@ export const useTasksStore = defineStore("tasks", {
       if (ev && Array.isArray(ev.tasks)) this.tasks = ev.tasks;
     },
     async cancel(id: string) {
-      try { return await (fuApi as any).tasks?.cancel?.(id); } catch (e) { return { ok: false, error: String(e) }; }
+      try { return await fuApi.tasks?.cancel?.(id); } catch (e) { return { ok: false, error: String(e) }; }
     },
     async clearFinished() {
       try {
-        const r = await (fuApi as any).tasks?.clearFinished?.();
+        const r = await fuApi.tasks?.clearFinished?.();
         await this.refresh();
         return r || { ok: true, removed: 0 };
       } catch (e) { return { ok: false, error: String(e) }; }

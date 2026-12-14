@@ -112,3 +112,15 @@ test('C2 logs 上限与 clear', () => {
   assert.equal(c.size(), 0);
   assert.deepEqual(c.list(), []);
 });
+
+test('late completion cannot overwrite a canceled task, and clearing broadcasts immediately', () => {
+  const { c, emits } = makeCenter();
+  const task = c.register({ kind: 'download', title: 'download', cancelable: true });
+  task.progress(0.42);
+  task.cancel();
+  task.done({ out: 'ignored' });
+  assert.equal(c.get(task.id).progress, 0.42);
+  assert.equal(c.get(task.id).status, 'canceled');
+  c.clearFinished();
+  assert.deepEqual(emits.at(-1).tasks, []);
+});

@@ -90,6 +90,7 @@ function start(spec = {}) {
   if (!center) return noopTask(ctrl, gate, id);
   const h = center.register({
     id,
+    modelId: spec.modelId,
     kind: spec.kind || DOMAIN_KIND[domain] || 'download',
     title,
     cancelable: spec.cancelable !== false,
@@ -114,11 +115,11 @@ function start(spec = {}) {
     log(line) { if (!settled && line) h.log(String(line)); },
     done(result) { settle(() => h.done(result)); },
     fail(err) { settle(() => h.fail(err)); },
-    canceled() {
+    canceled(paused = false) {
       // 不可从任务中心取消的任务（下载桥接）没有 cancelable=true，h.cancel() 会被拒；
       // 用 markCanceled 如实终态化，不留一个永远 running 的幽灵任务。
       settle(() => {
-        if (typeof center.markCanceled === 'function') center.markCanceled(h.id);
+        if (typeof center.markCanceled === 'function') center.markCanceled(h.id, paused);
         else h.cancel();
       });
     },
@@ -127,7 +128,7 @@ function start(spec = {}) {
       if (settled) return;
       if (res == null) { this.done(); return; }
       if (res.ok === false) {
-        if (res.canceled || res.paused) this.canceled();
+        if (res.canceled || res.paused) this.canceled(!!res.paused);
         else this.fail(res.error || '下载失败');
       } else this.done(res);
     },
@@ -164,11 +165,11 @@ function observe(channel, p) {
   if (!task) {
     // cancelable:false —— 各资源页已有自己的取消按钮与 abort 表，
     // 这里不重复造取消通道（挂错会把断点丢掉）。
-    task = start({ domain: spec.domain, key, title: p.name || p.label || key, cancelable: false });
+    task = start({ domain: spec.domain, key, modelId: channel === 'model:progress' ? p.id : undefined, title: p.name || p.label || key, cancelable: false });
     _active.set(mapKey, task);
   }
+  if (p.canceled || p.paused) { task.canceled(!!p.paused); _active.delete(mapKey); return; }
   if (p.error) { task.fail(p.error); _active.delete(mapKey); return; }
-  if (p.canceled || p.paused) { task.canceled(); _active.delete(mapKey); return; }
   task.progress(p);
   if (p.done) { task.done(); _active.delete(mapKey); }
 }

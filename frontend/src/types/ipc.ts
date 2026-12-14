@@ -967,6 +967,8 @@ export interface TaskItem {
   error?: string;
   logs?: string[];
   cancelable?: boolean;
+  modelId?: string;
+  paused?: boolean;
 }
 
 /** P2-1 VST3 离线渲染（宿主自备） */
@@ -1077,6 +1079,7 @@ export interface FuBridge {
   /** C2 任务中心：长任务列表/取消/事件订阅（离开页面不丢） */
   tasks?: {
     list(): Promise<TaskItem[]>;
+    clearFinished(): Promise<{ ok: boolean; removed: number }>;
     cancel(id: string): Promise<{ ok: boolean; error?: string }>;
     /** 仅 E2E 实例可用：造一个演示任务验证进度/取消链路 */
     demo?(opts?: { intervalMs?: number }): Promise<{ id: string }>;
@@ -1317,7 +1320,7 @@ export interface FuBridge {
 
   // models / deps / folders
   depInstall(group: string): Promise<GeneralResult>;
-  modelDownload(id: string): Promise<GeneralResult>;
+  modelDownload(id: string, channel?: string): Promise<GeneralResult>;
   modelCancel(id: string): Promise<GeneralResult>;
   modelPause(id: string): Promise<GeneralResult>;
   modelDelete(id: string): Promise<GeneralResult>;

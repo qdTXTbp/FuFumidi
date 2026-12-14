@@ -124,3 +124,15 @@ test('observe：非对象 / 未知通道一律忽略', () => {
   assert.equal(DL.activeCount(), 0);
   assert.equal(center.size(), 0);
 });
+
+test('paused model transfer keeps its resource ID and is not treated as an error', () => {
+  reset();
+  DL.observe('model:progress', { id: 'demo-model', percent: 40 });
+  DL.observe('model:progress', { id: 'demo-model', paused: true, error: 'aborted' });
+  const [item] = center.list();
+  assert.equal(item.status, 'canceled');
+  assert.equal(item.paused, true);
+  assert.equal(item.modelId, 'demo-model');
+  assert.equal(item.progress, 0.4);
+  assert.equal(DL.activeCount(), 0);
+});

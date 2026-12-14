@@ -902,6 +902,7 @@ _endHold();
     <PrimaryRail />
     <SideBar />
     <TopBar />
+    <div class="work-area">
     <main class="app-main">
       <router-view v-slot="{ Component }">
         <Transition name="view" mode="out-in">
@@ -911,6 +912,8 @@ _endHold();
         </Transition>
       </router-view>
     </main>
+    <TaskCenter />
+    </div>
     <Transition name="pb">
       <PlayerBar v-if="state.playerbarOpen" />
     </Transition>
@@ -1014,9 +1017,6 @@ _endHold();
     <Transition name="ov">
       <ChangeLogOverlay v-if="state.ui.changelogOpen" />
     </Transition>
-    <!-- C2：全局长任务中心（任何页面都能看进度/取消）；必须是 Transition 的兄弟节点，
-         放进 Transition 里会被当成第二个子节点（切换时被一起移除）。 -->
-    <TaskCenter />
     <!-- 批量导出 MusicXML：乐谱工具栏与曲库批量栏共用同一个全局弹窗 -->
     <XmlBatchExport />
   </div>

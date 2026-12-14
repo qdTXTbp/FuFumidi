@@ -29,7 +29,7 @@ function createTaskCenter(opts = {}) {
       id: t.id, kind: t.kind, title: t.title, status: t.status, progress: t.progress,
       startedAt: t.startedAt, endedAt: t.endedAt,
       result: t.result, error: t.error, logs: t.logs.slice(-maxLogs),
-      cancelable: t.cancelable,
+      cancelable: t.cancelable, modelId: t.modelId, paused: !!t.paused,
     };
   }
   /** 对外只给**可结构化克隆**的快照（内部对象带 onCancel 函数，直接回给 IPC 会报 "could not be cloned"） */
@@ -67,7 +67,7 @@ function createTaskCenter(opts = {}) {
     const id = String(spec.id || (spec.kind || 'task') + '-' + (++seq) + '-' + now());
     const t = {
       id, kind: String(spec.kind || 'task'), title: String(spec.title || id),
-      status: 'running', progress: 0,
+      status: 'running', progress: 0, modelId: spec.modelId || undefined,
       startedAt: now(), endedAt: null, result: undefined, error: undefined,
       logs: [], cancelable: !!spec.cancelable, onCancel: typeof spec.onCancel === 'function' ? spec.onCancel : null,
     };
@@ -100,7 +100,7 @@ function createTaskCenter(opts = {}) {
         markDirty();
         return true;
       },
-      done(result) { t.progress = 1; done('done', { result }); },
+      done(result) { done('done', { result, progress: 1 }); },
       fail(err) { done('error', { error: String((err && err.message) || err || 'unknown') }); },
       cancel() { return cancel(id); },
       snapshot() { return snapshot(t); },
@@ -122,11 +122,12 @@ function createTaskCenter(opts = {}) {
   }
   /** 业务侧自己报告「已取消/已暂停」：不需要 onCancel，也不要求任务 cancelable。
    *  下载桥接的任务刻意不可从任务中心取消（断点在各资源页手里），但仍要如实终态化。 */
-  function markCanceled(id) {
+  function markCanceled(id, paused = false) {
     const t = tasks.get(String(id));
     if (!t) return { ok: false, error: '任务不存在' };
     if (t.status !== 'running') return { ok: false, error: '任务已结束' };
     t.status = 'canceled';
+    t.paused = paused;
     t.endedAt = now();
     dirty = true;
     flush();
@@ -135,13 +136,13 @@ function createTaskCenter(opts = {}) {
   }
   function get(id) { const t = tasks.get(String(id)); return t ? snapshot(t) : null; }
   function size() { return tasks.size; }
-  function clear() { tasks.clear(); flush(); }
+  function clear() { tasks.clear(); dirty = true; flush(); }
   function clearFinished() {
     let n = 0;
     for (const [id, t] of [...tasks]) {
       if (t.status !== 'running') { tasks.delete(id); n++; }
     }
-    if (n) flush();
+    if (n) { dirty = true; flush(); }
     return { ok: true, removed: n };
   }
 

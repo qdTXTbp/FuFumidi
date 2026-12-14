@@ -74,11 +74,11 @@ const CHAPTERS = computed(() => [
     ],
   },
   {
-    id: 'appearance', icon: 'palette', title: t('第六章 · 外观与效率'), desc: t('主题、壁纸、任务中心小球、设置与快捷键。'),
+    id: 'appearance', icon: 'palette', title: t('第六章 · 外观与效率'), desc: t('主题、壁纸、任务中心、设置与快捷键。'),
     steps: [
       { title: t('外观抽屉'), desc: t('主题 / 深浅 / 强调色 / 字号 / 密度 / 缩放 / 语言 / 减弱动态，全部集中在左侧调色板打开的抽屉里。'), selector: '.wlib', route: '#/home', onEnter: () => { state.ui.appearanceOpen = true; } },
       { title: t('统一壁纸库'), desc: t('动态仓库 / 在线静态 / 本地文件夹三类；静态动态同网格，支持直链下载，外链文件夹只登记路径不复制。'), selector: '.wlib', route: '#/home', onEnter: () => { state.ui.appearanceOpen = true; } },
-      { title: t('任务中心小球'), desc: t('右下角任务图标可拖动；拖到左右边缘自动收成侧边条，点击恢复，面板里也能隐藏到侧边。'), selector: '.task-center', route: '#/home' },
+      { title: t('任务中心'), desc: t('点击工作区底部的任务摘要，在右侧查看进度、日志和输出文件。'), selector: '.tc-dock', route: '#/home' },
       { title: t('设置、音效与快捷键'), desc: t('设置里改 GPU / 功能 / 快捷键 / 更新；音效默认全 100%，可分类调音量；F1 随时重开本引导。'), selector: '[data-guide=\'topbar-settings\']', route: '#/home' },
     ],
   },
