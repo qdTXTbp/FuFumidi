@@ -522,7 +522,9 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const dataRoot = fs.realpathSync(Paths.dataRoot());
       fs.accessSync(dataRoot, fs.constants.R_OK);
       const db = getDb?.();
-      const previousDbMode = (await db?.status())?.mode;
+      const status = await db.status();
+      const previousDbMode = status.mode;
+      const database = status.mode === 'sqlite' ? status.dbPath : status.jsonPath;
       const packages = [
         { file: 'FuFumidi.Update.from-' + current + '.zip', manifest: 'update-transaction-from-' + current + '.json', baseVersion: current },
         { file: UpdateTransaction.FILE, manifest: UpdateTransaction.MANIFEST },
@@ -553,7 +555,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           if (!verified.ok) { fs.rmSync(dest, { force: true }); throw new Error(verified.error); }
           phase = 'preparing';
           progress(phase);
-          state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, baseVersion: pkg.baseVersion });
+          state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion });
           break;
         } catch (error) {
           if (!pkg.baseVersion) throw error;
@@ -571,6 +573,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         try { started = fs.readFileSync(path.join(work, 'started'), 'utf8') === state.token; } catch (_) { /* Optional cleanup or cache access. */ }
       }
       if (!started) throw new Error('Update worker did not start');
+      db.expectUpdateExit(work);
       handingOff = true;
       setTimeout(() => app.quit(), 200);
       return { ok: true, launching: true };

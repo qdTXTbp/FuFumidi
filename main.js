@@ -41,7 +41,7 @@ const {
 const { createEngineService } = require('./main/engine');
 const { DEFAULT_SETTINGS, SETTINGS_PATH, readSettings, writeSettings } = require('./main/settings');
 const { registerUpdateIpc } = require('./main/update');
-const { acknowledge: acknowledgeUpdate, recoverInterrupted } = require('./main/update-transaction');
+const { verifyStartup, acknowledge: acknowledgeUpdate, recoverInterrupted } = require('./main/update-transaction');
 const { registerScoreIpc } = require('./main/score');
 const { registerOmrIpc } = require('./main/omr');
 const { createPluginService } = require('./main/plugins');
@@ -153,6 +153,24 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    try {
+      if (await recoverInterrupted(app)) return;
+    } catch (error) {
+      console.error('[update] recovery failed:', error);
+      app.exit(1);
+      return;
+    }
+    DbService = createDbService({ app, path, fs });
+    let startup;
+    if (process.env.FUFUMIDI_UPDATE_TOKEN) {
+      try {
+        startup = await verifyStartup({ app, dataRoot: fs.realpathSync(Paths.dataRoot()), db: DbService });
+      } catch (error) {
+        console.error('[update] preflight failed:', error);
+        app.exit(1);
+        return;
+      }
+    }
     configureSession({ session, dialog, app });
     try { installLogging({ app, dir: Paths.logDir(), fs }); } catch (e) { try { require('./main/log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app, fs, spawnEngine, dialog });
@@ -190,7 +208,6 @@ if (!gotLock) {
     try { healModelsDir(); } catch (_) { try { require('./main/log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } // 清除断链（安装器替换 resources/models 后旧 junction 目标消失）
     migrateUserModels();
     ModelsService = registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsDir, engineDir, sha256File, readSettings, resolvePython });
-    DbService = createDbService({ app, path, fs });
     DbService.registerDbIpc({ ipcMain });
     // 可选 Rust 核心：先建好服务，供曲库文件体检/重复检测等热点路径优先使用
     const RustService = createRustService({ app, path, fs });
@@ -325,14 +342,13 @@ if (!gotLock) {
       if (splash) Splash.fadeOut(splash, 320);
     }
 
-    if (await recoverInterrupted(app).catch((error) => { console.error('[update] recovery failed:', error); return false; })) return;
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash });
     if (process.env.FUFUMIDI_UPDATE_TOKEN) {
       const onUpdateReady = (event) => {
         if (event.sender !== mainWin.webContents) return;
         ipcMain.removeListener('app:ui-ready', onUpdateReady);
-        Promise.resolve().then(() => acknowledgeUpdate({ app, dataRoot: fs.realpathSync(Paths.dataRoot()), db: DbService }))
-          .catch((error) => console.error('[update] startup verification failed:', error));
+        Promise.resolve().then(() => acknowledgeUpdate({ ...startup, db: DbService }))
+          .catch((error) => { console.error('[update] startup verification failed:', error); app.exit(1); });
       };
       ipcMain.on('app:ui-ready', onUpdateReady);
     }

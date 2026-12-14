@@ -10,7 +10,7 @@ const Transaction = require('../main/update-transaction');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufumidi-update-test-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }));
   const dataRoot = path.join(root, 'FuFumidiData');
   fs.mkdirSync(path.join(root, 'resources'));
   fs.mkdirSync(dataRoot);
@@ -68,7 +68,10 @@ test('Windows replacement rolls program files back when the new process exits be
   zip.addFile('resources/app.asar', Buffer.from('after archive'));
   const zipPath = path.join(opts.root, 'fixture.zip');
   zip.writeZip(zipPath);
-  const state = Transaction.prepare({ ...opts, archive: zipPath });
+  const database = path.join(opts.dataRoot, '曲库 示例.sqlite');
+  fs.writeFileSync(database, 'original contents');
+  const state = Transaction.prepare({ ...opts, archive: zipPath, database });
+  fs.writeFileSync(path.join(state.work, 'database.sha256'), Transaction.hashFile(database));
   fs.writeFileSync(path.join(state.work, 'transaction.json'), JSON.stringify({ ...state, pid: 2147483647 }));
   const script = path.join(state.work, 'apply.ps1');
   fs.copyFileSync(path.join(__dirname, '../main/update-transaction.ps1'), script);
@@ -80,6 +83,130 @@ test('Windows replacement rolls program files back when the new process exits be
   const record = JSON.parse(fs.readFileSync(path.join(opts.root, '.fufumidi-update-result.json'), 'utf8').replace(/^\uFEFF/, ''));
   assert.equal(record.phase, 'rolledBack', record.detail || result.stderr);
   assert.match(record.detail, /did not confirm startup/);
+  assert.equal(fs.readFileSync(database + '.' + state.token + '.backup', 'utf8'), 'original contents');
+  fs.writeFileSync(database, 'failed migration');
+  const recovered = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', script, '-Recover'], { cwd: state.work, timeout: 30000, windowsHide: true, encoding: 'utf8' });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(fs.readFileSync(database, 'utf8'), 'original contents');
+  assert.equal(fs.readFileSync(database + '.' + state.token + '.backup.failed', 'utf8'), 'failed migration');
   assert.equal(fs.readFileSync(path.join(opts.root, 'resources/app.asar'), 'utf8'), 'before archive');
   assert.equal(fs.readFileSync(path.join(opts.dataRoot, 'models.marker'), 'utf8'), 'keep');
 });
+
+test('database receipt covers final queued writes and commit gates persistence', async (t) => {
+  const { createDbService } = require('../main/db');
+  const { root, dataRoot } = fixture(t);
+  const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
+  const open = () => createDbService({ app: { getPath: () => dataRoot }, path, fs });
+  const old = open();
+  const { dbPath, mode } = await old.status();
+  assert.equal(mode, 'sqlite');
+  await old.songPut({ id: '1', name: '旧曲' });
+  old.expectUpdateExit(work);
+  const write = old.playlistPut({ id: 'mix', name: 'list', songIds: ['1'] });
+  await old.close();
+  await write;
+  const digest = fs.readFileSync(path.join(work, 'database.sha256'), 'utf8');
+  assert.equal(Transaction.hashFile(dbPath), digest);
+
+  process.env.FUFUMIDI_UPDATE_TOKEN = 'test';
+  t.after(() => { delete process.env.FUFUMIDI_UPDATE_TOKEN; });
+  const pending = open();
+  await assert.rejects(pending.verifyUpdateDatabase(dbPath, 'wrong'), /identity mismatch/);
+  await assert.rejects(pending.verifyUpdateDatabase(dbPath + '.other', digest), /identity mismatch/);
+  await pending.verifyUpdateDatabase(dbPath, digest);
+  assert.deepEqual((await pending.playlistsAll())[0].songIds, ['1']);
+  await pending.songDelete('1');
+  await pending.close();
+  assert.equal(Transaction.hashFile(dbPath), digest);
+  const next = open();
+  await next.verifyUpdateDatabase(dbPath, digest);
+  assert.equal((await next.songsAll())[0].name, '旧曲');
+  await next.songPut({ id: '2', name: 'new' });
+  const ack = Transaction.acknowledge({ work, token: 'test', db: next });
+  assert.equal(fs.readFileSync(path.join(work, 'ready'), 'utf8'), 'test');
+  fs.writeFileSync(path.join(root, '.fufumidi-update-result.json'), JSON.stringify({ work, phase: 'complete' }));
+  await ack;
+  await next.close();
+  const reopened = open();
+  assert.equal((await reopened.songsAll()).length, 2);
+  await reopened.close();
+});
+
+test('schema loss cannot be hidden by automatically creating empty tables', async (t) => {
+  const { createDbService } = require('../main/db');
+  const { dataRoot } = fixture(t);
+  const SQL = await require('sql.js')();
+  const invalid = new SQL.Database();
+  invalid.run('CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)');
+  const file = path.join(dataRoot, 'fufumidi', 'fufumidi.sqlite');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, invalid.export());
+  invalid.close();
+  process.env.FUFUMIDI_UPDATE_TOKEN = 'test';
+  t.after(() => { delete process.env.FUFUMIDI_UPDATE_TOKEN; });
+  const pending = createDbService({ app: { getPath: () => dataRoot }, path, fs });
+  const digest = Transaction.hashFile(file);
+  await assert.rejects(pending.verifyUpdateDatabase(file, digest), /no such table/);
+  await pending.close();
+  assert.equal(Transaction.hashFile(file), digest);
+});
+
+test('Windows differential commits only after a real Electron process opens the same SQLite library',
+  { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
+    const { root, dataRoot, version } = fixture(t);
+    const { createDbService } = require('../main/db');
+    const { spawnSync } = require('node:child_process');
+    const electron = require('electron');
+    fs.cpSync(path.dirname(electron), root, { recursive: true });
+    fs.copyFileSync(path.join(root, 'electron.exe'), path.join(root, 'FuFumidi.exe'));
+    const old = createDbService({ app: { getPath: () => dataRoot }, path, fs });
+    await old.songPut({ id: 'song', name: 'test' });
+    const database = (await old.status()).dbPath;
+    const appDir = path.join(root, 'source');
+    fs.mkdirSync(appDir);
+    fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'update-test', version, main: 'index.js' }));
+    fs.writeFileSync(path.join(appDir, 'index.js'), [
+      "const { app } = require('electron');",
+      "const fs = require('fs'), path = require('path');",
+      "const dataRoot = " + JSON.stringify(dataRoot) + ";",
+      "app.setPath('userData', dataRoot);",
+      "app.whenReady().then(async () => {",
+      "  const tx = require(" + JSON.stringify(require.resolve('../main/update-transaction')) + ");",
+      "  const db = require(" + JSON.stringify(require.resolve('../main/db')) + ").createDbService({ app, path, fs });",
+      "  const startup = await tx.verifyStartup({ app, dataRoot, db });",
+      "  if ((await db.songsAll())[0].id !== 'song') throw new Error('Library mismatch');",
+      "  await tx.acknowledge({ ...startup, db });",
+      "  await db.close();",
+      "  fs.writeFileSync(path.join(dataRoot, 'verified'), 'ok');",
+      "  app.exit(0);",
+      "}).catch(e => { fs.writeFileSync(path.join(dataRoot, 'error'), e.stack); app.exit(1); });",
+    ].join('\n'));
+    const target = path.join(root, 'new.asar');
+    await require('@electron/asar').createPackage(appDir, target);
+    const baseVersion = '6.8.0-beta.1';
+    const unchanged = { 'FuFumidi.exe': Transaction.hashFile(path.join(root, 'FuFumidi.exe')) };
+    const zip = archive(root, {
+      [Transaction.DELTA_INDEX]: JSON.stringify({ baseVersion, version, unchanged }),
+      'resources/app.asar': fs.readFileSync(target),
+    });
+    const state = Transaction.prepare({ root, dataRoot, version, database, previousDbMode: 'sqlite', baseVersion, archive: zip });
+    old.expectUpdateExit(state.work);
+    await old.close();
+    fs.writeFileSync(path.join(state.work, 'transaction.json'), JSON.stringify({ ...state, pid: 2147483647 }));
+    const script = path.join(state.work, 'apply.ps1');
+    fs.copyFileSync(path.join(__dirname, '../main/update-transaction.ps1'), script);
+    const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const result = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script],
+      { cwd: state.work, timeout: 35000, windowsHide: true, stdio: 'ignore' });
+    const failure = path.join(dataRoot, 'error');
+    assert.equal(result.status, 0, fs.existsSync(failure) ? fs.readFileSync(failure, 'utf8')
+      : fs.readFileSync(path.join(root, '.fufumidi-update-result.json'), 'utf8'));
+    for (let n = 0; n < 50 && !fs.existsSync(path.join(dataRoot, 'verified')); n++) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(fs.readFileSync(path.join(dataRoot, 'verified'), 'utf8'), 'ok');
+    assert.equal(fs.existsSync(database + '.' + state.token + '.backup'), false);
+    assert.equal(Transaction.hashFile(path.join(root, 'resources/app.asar')), Transaction.hashFile(target));
+  });

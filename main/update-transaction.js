@@ -70,7 +70,7 @@ function assertPlainPath(root, file) {
   }
 }
 
-function prepare({ archive, root, dataRoot, version, previousDbMode, baseVersion }) {
+function prepare({ archive, root, dataRoot, version, previousDbMode, database, baseVersion }) {
   const zip = new (require('adm-zip'))(archive);
   const entries = zip.getEntries().filter((entry) => !entry.isDirectory);
   const files = entries.map((entry) => entry.entryName);
@@ -104,7 +104,7 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, baseVersion
       maxEntries: 15000, maxTotalBytes: 1400 * 1024 * 1024,
     });
     if (!extracted.ok) throw new Error(extracted.error);
-    const state = { work, root, dataRoot, version, previousDbMode, files, pid: process.pid, token: crypto.randomUUID() };
+    const state = { work, root, dataRoot, version, previousDbMode, database, files, pid: process.pid, token: crypto.randomUUID() };
     fs.writeFileSync(path.join(work, 'transaction.json'), JSON.stringify(state), { flag: 'wx' });
     return state;
   } catch (error) {
@@ -136,7 +136,12 @@ async function recoverInterrupted(app) {
     result = JSON.parse(fs.readFileSync(path.join(root, '.fufumidi-update-result.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch (_) { return false; }
   if (!['replacing', 'verifying'].includes(result.phase) || !Number.isSafeInteger(result.runnerPid)) return false;
-  try { process.kill(result.runnerPid, 0); return false; }
+  try {
+    process.kill(result.runnerPid, 0);
+    // A manual launch must not write the library during a live replacement.
+    app.quit();
+    return true;
+  }
   catch (error) { if (error.code !== 'ESRCH') return false; }
   const work = path.resolve(result.work);
   if (path.dirname(work).toLowerCase() !== root.toLowerCase() || !path.basename(work).startsWith('.fufumidi-update-')) return false;
@@ -145,20 +150,41 @@ async function recoverInterrupted(app) {
   return true;
 }
 
-async function acknowledge({ app, dataRoot, db }) {
+async function verifyStartup({ app, dataRoot, db }) {
   const work = process.env.FUFUMIDI_UPDATE_WORK;
   const token = process.env.FUFUMIDI_UPDATE_TOKEN;
-  if (!work || !token) return;
+  if (!work || !token) throw new Error('Missing update credentials');
   const root = path.dirname(process.execPath);
   if (path.dirname(path.resolve(work)).toLowerCase() !== root.toLowerCase()
-      || !path.basename(work).startsWith('.fufumidi-update-')) return;
+      || !path.basename(work).startsWith('.fufumidi-update-')) throw new Error('Invalid update directory');
   const state = JSON.parse(fs.readFileSync(path.join(work, 'transaction.json'), 'utf8'));
   if (state.token !== token || state.version !== app.getVersion()
-      || path.resolve(dataRoot).toLowerCase() !== path.resolve(state.dataRoot).toLowerCase()) return;
+      || path.resolve(dataRoot).toLowerCase() !== path.resolve(state.dataRoot).toLowerCase()) throw new Error('Update startup mismatch');
+  if (state.database) {
+    const digest = fs.readFileSync(path.join(work, 'database.sha256'), 'utf8');
+    await db.verifyUpdateDatabase(state.database, digest);
+  }
   fs.accessSync(dataRoot, fs.constants.R_OK);
   const status = await db.status();
-  if (!status.ok || (state.previousDbMode === 'sqlite' && status.mode !== 'sqlite')) return;
-  fs.writeFileSync(path.join(work, 'ready'), token, { flag: 'wx' });
+  if (!status.ok || (state.previousDbMode === 'sqlite' && status.mode !== 'sqlite')) throw new Error('Unable to open library');
+  return { work, token };
 }
 
-module.exports = { FILE, MANIFEST, DELTA_INDEX, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, acknowledge, recoverInterrupted };
+async function acknowledge({ work, token, db }) {
+  fs.writeFileSync(path.join(work, 'ready'), token, { flag: 'wx' });
+  const deadline = Date.now() + 15000;
+  const result = path.join(path.dirname(work), '.fufumidi-update-result.json');
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const record = JSON.parse(fs.readFileSync(result, 'utf8').replace(/^\uFEFF/, ''));
+    if (record.work === work && record.phase === 'complete') {
+      db.commitUpdate();
+      delete process.env.FUFUMIDI_UPDATE_WORK;
+      delete process.env.FUFUMIDI_UPDATE_TOKEN;
+      return;
+    }
+  }
+  throw new Error('Update commit timed out');
+}
+
+module.exports = { FILE, MANIFEST, DELTA_INDEX, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted };

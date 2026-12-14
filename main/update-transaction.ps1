@@ -24,6 +24,43 @@ function Put-File([string]$source, [string]$destination) {
     else { [IO.File]::Move($source, $destination) }
 }
 
+function Get-LibraryDigest([string]$file) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($file)
+    try { return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '') }
+    finally { $stream.Dispose(); $hash.Dispose() }
+}
+
+function Save-Library {
+    if (-not $state.database) { return }
+    $digest = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'database.sha256'))
+    $saved = "$($state.database).$($state.token).backup"
+    if ((Get-LibraryDigest $state.database) -ne $digest) {
+        throw 'Library changed before backup.'
+    }
+    [IO.File]::Copy($state.database, $saved)
+    if ((Get-LibraryDigest $saved) -ne $digest) {
+        throw 'Library backup verification failed.'
+    }
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'library.saved'), $digest)
+}
+
+function Restore-Library {
+    $marker = Join-Path $PSScriptRoot 'library.saved'
+    if (-not $state.database -or -not [IO.File]::Exists($marker)) { return }
+    $digest = [IO.File]::ReadAllText($marker)
+    $saved = "$($state.database).$($state.token).backup"
+    if ([IO.File]::Exists($state.database) -and (Get-LibraryDigest $state.database) -eq $digest) { return }
+    if ((Get-LibraryDigest $saved) -ne $digest) {
+        throw 'Cannot restore a damaged library backup.'
+    }
+    $restore = "$saved.restore"
+    [IO.File]::Copy($saved, $restore, $true)
+    if ([IO.File]::Exists($state.database)) {
+        [IO.File]::Replace($restore, $state.database, "$saved.failed")
+    } else { [IO.File]::Move($restore, $state.database) }
+}
+
 function Restore-ProgramFiles([string[]]$files) {
     for ($i = $files.Count - 1; $i -ge 0; $i--) {
         $file = $files[$i]
@@ -49,6 +86,7 @@ if ($Recover) {
             })
         }
         Restore-ProgramFiles $files
+        Restore-Library
         Write-Result 'rolledBack' 'Update was interrupted.'
         Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden
         exit 0
@@ -63,6 +101,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'started'), $state.token)
     $old = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
     if ($old -and -not $old.WaitForExit(45000)) { throw 'Current application did not exit.' }
+    Save-Library
     Write-Result 'replacing'
     foreach ($file in $state.files) {
         $target = Join-Path $state.root $file
@@ -87,6 +126,9 @@ try {
     while ([DateTime]::UtcNow -lt $deadline -and -not $newProcess.HasExited) {
         if ([IO.File]::Exists($ready) -and [IO.File]::ReadAllText($ready) -eq $state.token) {
             Write-Result 'complete'
+            if ($state.database) {
+                Remove-Item -LiteralPath "$($state.database).$($state.token).backup" -Force -ErrorAction SilentlyContinue
+            }
             Remove-Item -LiteralPath $backup, $stage -Recurse -Force -ErrorAction SilentlyContinue
             exit 0
         }
@@ -101,6 +143,7 @@ try {
             $newProcess.WaitForExit(15000) | Out-Null
         }
         Restore-ProgramFiles ($changed.ToArray())
+        Restore-Library
         Write-Result 'rolledBack' $detail
         if (-not $old -or $old.HasExited) { Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden }
     } catch {

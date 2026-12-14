@@ -19,18 +19,20 @@ function createDbService({ app, path: p, fs: f }) {
   let writeQ = Promise.resolve();
   let persistTimer = null;
   let dirty = false;
+  let holdPersistence = Boolean(process.env.FUFUMIDI_UPDATE_TOKEN);
+  let exitReceipt = null;
   function enqueueWrite(fn) {
     writeQ = writeQ.then(fn).catch(() => {});
     return writeQ;
   }
 
-  function atomicWrite(file, data) {
+  function atomicWrite(file, data, strict = false) {
     try {
       f.mkdirSync(p.dirname(file), { recursive: true });
       const tmp = file + '.tmp-' + process.pid;
       f.writeFileSync(tmp, data);
       f.renameSync(tmp, file);
-    } catch (e) { try { require('./log').write('WARN', 'persist', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    } catch (e) { if (strict) throw e; try { require('./log').write('WARN', 'persist', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
   }
   function saveJson() {
     try { atomicWrite(jsonPath, JSON.stringify(jsonData)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -59,6 +61,7 @@ function createDbService({ app, path: p, fs: f }) {
   }
 
   function persistNow() {
+    if (holdPersistence) return;
     if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
     dirty = false;
     if (mode === 'sqlite' && db) {
@@ -211,17 +214,66 @@ function createDbService({ app, path: p, fs: f }) {
     ipcMain.handle('db:cloud-song:dir', () => cloudSongsDirPath());
   }
 
+  // Old process: publish the final digest only after all queued writes have drained.
+  function expectUpdateExit(work) {
+    if (holdPersistence) throw new Error('Another update is pending');
+    exitReceipt = p.join(work, 'database.sha256');
+  }
+
+  async function verifyUpdateDatabase(file, expected) {
+    if (!holdPersistence) throw new Error('Database is not in update mode');
+    const { hashFile } = require('./update-transaction');
+    if (![dbPath, jsonPath].includes(file) || hashFile(file) !== expected) {
+      throw new Error('Update database identity mismatch');
+    }
+    await init();
+    if (mode === 'sqlite' && file === dbPath) {
+      if (db.exec('PRAGMA quick_check')[0]?.values[0][0] !== 'ok') throw new Error('Database integrity check failed');
+      // Check the original schema too. init() can create missing tables in memory.
+      const SQL = await require('sql.js')();
+      const original = new SQL.Database(f.readFileSync(file));
+      try {
+        for (const query of ['SELECT key,value FROM kv', 'SELECT id,name,data,meta,updated_at FROM songs',
+          'SELECT id,name,song_ids FROM playlists']) {
+          original.exec(query + ' LIMIT 0');
+          const count = 'SELECT COUNT(*) FROM (' + query + ')';
+          if (original.exec(count)[0].values[0][0] !== db.exec(count)[0].values[0][0]) {
+            throw new Error('Update database row count mismatch');
+          }
+        }
+      } finally { original.close(); }
+    } else if (mode === 'json' && file === jsonPath) {
+      const saved = JSON.parse(f.readFileSync(file, 'utf8'));
+      for (const key of ['kv', 'songs', 'playlists']) {
+        if (!saved[key] || typeof saved[key] !== 'object' || Array.isArray(saved[key])
+          || JSON.stringify(saved[key]) !== JSON.stringify(jsonData[key])) throw new Error('Invalid JSON library');
+      }
+    } else throw new Error('Database storage mode changed');
+  }
+
+  function commitUpdate() {
+    holdPersistence = false;
+    if (dirty) schedulePersist();
+  }
+
   async function close() {
-    try { persistNow(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     try { await writeQ; } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     // 写入队列排空后再落一次盘，避免队列里最后一次写入没有持久化
     return writeQ.then(() => {
+      if (exitReceipt) {
+        const bytes = mode === 'sqlite' ? Buffer.from(db.export()) : Buffer.from(JSON.stringify(jsonData));
+        atomicWrite(mode === 'sqlite' ? dbPath : jsonPath, bytes, true);
+        f.writeFileSync(exitReceipt, require('node:crypto').createHash('sha256').update(bytes).digest('hex'), { flag: 'wx' });
+        if (persistTimer) clearTimeout(persistTimer);
+        if (db) db.close();
+        return;
+      }
       try { persistNow(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       try { if (db) { db.close(); db = null; } } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     });
   }
 
-  return { init, status, kvGet, kvSet, songPut, songsAll, songDelete, playlistPut, playlistsAll, registerDbIpc, close, cloudSongPut, cloudSongsDirPath };
+  return { expectUpdateExit, verifyUpdateDatabase, commitUpdate, init, status, kvGet, kvSet, songPut, songsAll, songDelete, playlistPut, playlistsAll, registerDbIpc, close, cloudSongPut, cloudSongsDirPath };
 }
 
 module.exports = { createDbService };
