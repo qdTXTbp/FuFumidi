@@ -162,7 +162,11 @@ let drift = 0;
 for (const pair of [[OUT_JS, jsText], [OUT_MD, mdText]]) {
   let actual = '';
   try { actual = read(pair[0]); } catch (e) { actual = ''; }
-  if (actual !== pair[1]) {
+  // Windows CI checks out text files with CRLF (core.autocrlf); generated
+  // files are LF, so compare normalized line endings instead of failing on checkout.
+  const actualNorm = actual.replace(/\r\n/g, '\n');
+  const expectedNorm = String(pair[1]).replace(/\r\n/g, '\n');
+  if (actualNorm !== expectedNorm) {
     console.error('✗ 许可清单与数据源不一致：' + path.relative(ROOT, pair[0]) + '（运行 node scripts/gen-licenses.mjs --write）');
     drift += 1;
   }
