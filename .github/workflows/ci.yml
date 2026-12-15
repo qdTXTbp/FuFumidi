@@ -166,11 +166,11 @@ jobs:
         run: |
           $ProgressPreference = 'SilentlyContinue'
           $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-7.0.0.exe'
-          curl.exe --fail --location --silent --show-error --retry 3 `-
-            -H "Authorization: Bearer $env:GH_TOKEN" `-
-            -H "Accept: application/octet-stream" `-
-            -H "User-Agent: fufumidi-ci" `-
-            -o $out `-
+          curl.exe --fail --location --silent --show-error --retry 3 `
+            -H "Authorization: Bearer $env:GH_TOKEN" `
+            -H "Accept: application/octet-stream" `
+            -H "User-Agent: fufumidi-ci" `
+            -o $out `
             "https://api.github.com/repos/qdTXTbp/FuFumidi/releases/assets/$env:ASSET_ID"
           if (!(Test-Path $out)) { throw 'installer download missing' }
           Write-Host ('Downloaded installer: ' + (Get-Item $out).Length + ' bytes')
