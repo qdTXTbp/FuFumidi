@@ -112,3 +112,24 @@ jobs:
         # 在仓库根跑会整片 ModuleNotFoundError。
         working-directory: engine
         run: python -m pytest tests -q --basetemp="$env:RUNNER_TEMP\pytest"
+
+  e2e:
+    # Manual-only: verifies a real Electron window on a clean GitHub-hosted Windows VM.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Install root dependencies
+        run: npm ci
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+      - name: Build frontend
+        run: npm --prefix frontend run build
+      - name: Run cloud E2E subset
+        run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui edit-basic storage-ui tasks-ui dawproject-ui plugin-center
+
