@@ -191,6 +191,8 @@ jobs:
           Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
       - name: Install E2E script dependencies
         run: npm ci
+      - name: Install frontend test dependencies
+        run: npm --prefix frontend ci
       - name: Run E2E against installed application
         env:
           FUFUMIDI_E2E_EXECUTABLE: C:/FuFumidiInstalledTest/FuFumidi.exe
