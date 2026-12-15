@@ -199,6 +199,15 @@ jobs:
         run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui
 
 
+      - name: Uninstall clean 7.0.0 test instance before upgrade scenario
+        shell: pwsh
+        run: |
+          $un = 'C:\FuFumidiInstalledTest\Uninstall FuFumidi.exe'
+          if (!(Test-Path $un)) { throw 'clean-install uninstaller missing' }
+          $p = Start-Process -FilePath $un -ArgumentList '/S' -PassThru -Wait
+          Write-Host ('clean-install uninstaller exit code: ' + $p.ExitCode)
+          if ($p.ExitCode -ne 0) { throw ('clean-install uninstaller failed: ' + $p.ExitCode) }
+          Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
       - name: Download 6.7.16 installer from public release
         shell: pwsh
         run: |

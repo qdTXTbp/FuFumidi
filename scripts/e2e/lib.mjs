@@ -255,8 +255,8 @@ export async function launchApp(opts = {}) {
   fs.mkdirSync(dataRoot, { recursive: true });
   // ★ Chromium userData 也必须隔离：IndexedDB / localStorage 里的曲库快照、最近播放都
   //   存在 userData 下 —— 只隔离 FuFumidiData 的话，dev 实例仍会读到用户真实曲库（实测 280 首）。
-  const userDataDir = path.join(ARTIFACTS, "ud-" + port);
-  try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {}
+  const userDataDir = opts.userDataDir ? path.resolve(opts.userDataDir) : path.join(ARTIFACTS, "ud-" + port);
+  if (!opts.userDataDir) { try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {} }
   fs.mkdirSync(userDataDir, { recursive: true });
   const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`];
   if (!packed) args.unshift(ROOT);

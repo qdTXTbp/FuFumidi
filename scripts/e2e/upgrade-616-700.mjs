@@ -20,7 +20,28 @@ const appVersion = () => JSON.parse(asar.extractFile(asarPath, 'package.json').t
 assert.equal(appVersion(), '6.7.16', 'old installer version');
 
 const dataRoot = path.join(ARTIFACTS, 'upgrade-616-700-' + Date.now());
+const userDataDir = path.join(ARTIFACTS, 'upgrade-ud-616-700-' + Date.now());
 fs.mkdirSync(dataRoot, { recursive: true });
+fs.mkdirSync(userDataDir, { recursive: true });
+function installedVersions() {
+  const out = [];
+  const roots = ['C:/'];
+  const programs = path.join(process.env.LOCALAPPDATA || '', 'Programs');
+  if (programs) roots.push(programs);
+  for (const root of roots) {
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (_) {}
+    for (const e of entries) {
+      if (!e.isDirectory() || !/^FuFumidi/i.test(e.name)) continue;
+      const p = path.join(root, e.name, 'resources', 'app.asar');
+      if (!fs.existsSync(p)) continue;
+      let v = '?';
+      try { v = JSON.parse(asar.extractFile(p, 'package.json').toString('utf8')).version; } catch (_) {}
+      out.push(e.name + '=' + v);
+    }
+  }
+  return out;
+}
 const MIDI = Array.from(encodeMidi([{
   name: 'Upgrade Legacy', ch: 0, program: 0,
   notes: [{ start: 0, end: 480, midi: 60, vel: 100, ch: 0 }, { start: 480, end: 960, midi: 64, vel: 90, ch: 0 }],
@@ -30,7 +51,8 @@ const MIDI = Array.from(encodeMidi([{
 let oldApp = null;
 try {
   process.env.FUFUMIDI_E2E_EXECUTABLE = exe;
-  oldApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot } });
+  console.log('installed versions before:', installedVersions());
+  oldApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot }, userDataDir });
   await oldApp.waitFor('!!window.__fufumidiE2E', { timeout: 20000, message: '6.7.16 E2E hook' });
   assert.equal(await oldApp.eval('window.__fufumidiE2E.songCount()'), 0, 'isolated dataRoot starts empty');
   await oldApp.eval("window.__fufumidiE2E.importMidi('upgrade-616.mid', " + JSON.stringify(MIDI) + ')');
@@ -45,10 +67,12 @@ try {
   if (inst.error) throw inst.error;
   if (inst.status !== 0) throw new Error('7.0.0 installer exit code ' + inst.status);
   await sleep(1000);
+  console.log('installed versions after:', installedVersions());
+  console.log('asar after upgrade:', appVersion(), 'mtime', fs.statSync(asarPath).mtime);
   assert.equal(appVersion(), '7.0.0', 'installed app.asar after in-place upgrade');
 
   process.env.FUFUMIDI_E2E_EXECUTABLE = exe;
-  const newApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot } });
+  const newApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot }, userDataDir });
   try {
     await newApp.waitFor('!!window.__fufumidiE2E', { timeout: 20000, message: '7.0.0 E2E hook' });
     await newApp.waitFor('window.__fufumidiE2E.songCount() >= 1', { timeout: 25000, message: '7.0.0 sees migrated song' });
