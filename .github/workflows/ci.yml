@@ -150,7 +150,7 @@ jobs:
     # into a clean runner directory, then runs E2E against the installed executable.
     if: github.event_name == 'workflow_dispatch' && inputs.installer_asset_id != ''
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     permissions:
       contents: write
     steps:
@@ -197,4 +197,25 @@ jobs:
         env:
           FUFUMIDI_E2E_EXECUTABLE: C:/FuFumidiInstalledTest/FuFumidi.exe
         run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui
+
+
+      - name: Download 6.7.16 installer from public release
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-6.7.16.exe'
+          curl.exe --fail --location --silent --show-error --retry 3 -o $out 'https://github.com/qdTXTbp/FuFumidi/releases/download/v6.7.16/FuFumidi-Setup-6.7.16.exe'
+          Write-Host ('Downloaded 6.7.16 installer: ' + (Get-Item $out).Length + ' bytes')
+      - name: Install 6.7.16 silently into upgrade test directory
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-6.7.16.exe') -ArgumentList '/S', '/D=C:\FuFumidiUpgradeTest' -PassThru -Wait
+          Write-Host ('6.7.16 installer exit code: ' + $p.ExitCode)
+          if ($p.ExitCode -ne 0) { throw ('6.7.16 installer failed with exit code ' + $p.ExitCode) }
+          if (!(Test-Path 'C:\FuFumidiUpgradeTest\FuFumidi.exe')) { throw '6.7.16 installed executable missing' }
+          Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      - name: Upgrade 6.7.16 to 7.0.0 in place and verify data persistence
+        env:
+          FUFUMIDI_E2E_INSTALL_DIR: C:/FuFumidiUpgradeTest
+          FUFUMIDI_E2E_NEW_INSTALLER: ${{ runner.temp }}\FuFumidi-Setup-7.0.0.exe
+        run: node scripts/e2e/upgrade-616-700.mjs
 
