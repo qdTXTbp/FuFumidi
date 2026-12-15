@@ -117,6 +117,10 @@ jobs:
     # Manual-only: verifies a real Electron window on a clean GitHub-hosted Windows VM.
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    env:
+      # E2E plugin-center fixture is served on 127.0.0.1; never route it via a runner proxy.
+      NO_PROXY: 127.0.0.1,localhost
+      no_proxy: 127.0.0.1,localhost
     permissions:
       contents: read
     steps:
