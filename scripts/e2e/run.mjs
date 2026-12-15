@@ -42,7 +42,9 @@ async function main() {
     const t0 = Date.now();
     let app = null;
     try {
-      app = await launchApp();
+      // Tests assert Chinese labels; force the renderer locale so a clean
+      // English Windows runner behaves like the local dev machine.
+      app = await launchApp({ args: ['--lang=zh-CN'] });
       const mod = await import(pathToFileURL(path.join(casesDir, file)).href + "?t=" + Date.now());
       if (typeof mod.default !== "function") throw new Error("用例必须 export default async function(app)");
       await mod.default(app, { artifacts: ARTIFACTS });
