@@ -18,6 +18,12 @@ on:
       - master
       - main
   workflow_dispatch:
+    inputs:
+      installer_asset_id:
+        description: "Optional GitHub release asset id of a built installer for a real install + E2E check"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -115,7 +121,7 @@ jobs:
 
   e2e:
     # Manual-only: verifies a real Electron window on a clean GitHub-hosted Windows VM.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.installer_asset_id == ''
     runs-on: windows-latest
     env:
       # E2E plugin-center fixture is served on 127.0.0.1; never route it via a runner proxy.
@@ -137,4 +143,56 @@ jobs:
         # plugin-center (test-local 127.0.0.1 HTTP fixture) times out on hosted runners;
         # it remains covered by the local 30-case E2E run and unit tests.
         run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui edit-basic storage-ui tasks-ui dawproject-ui
+
+
+  install-e2e:
+    # Manual-only: downloads a built installer from a release asset, installs it silently
+    # into a clean runner directory, then runs E2E against the installed executable.
+    if: github.event_name == 'workflow_dispatch' && inputs.installer_asset_id != ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Download installer from draft release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.installer_asset_id }}
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-7.0.0.exe'
+          curl.exe --fail --location --silent --show-error --retry 3 `-
+            -H "Authorization: Bearer $env:GH_TOKEN" `-
+            -H "Accept: application/octet-stream" `-
+            -H "User-Agent: fufumidi-ci" `-
+            -o $out `-
+            "https://api.github.com/repos/qdTXTbp/FuFumidi/releases/assets/$env:ASSET_ID"
+          if (!(Test-Path $out)) { throw 'installer download missing' }
+          Write-Host ('Downloaded installer: ' + (Get-Item $out).Length + ' bytes')
+      - name: Install silently into isolated directory
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-7.0.0.exe'
+          $installDir = 'C:\FuFumidiInstalledTest'
+          $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$installDir" -PassThru -Wait
+          Write-Host ('Installer exit code: ' + $p.ExitCode)
+          if ($p.ExitCode -ne 0) { throw ('Installer failed with exit code ' + $p.ExitCode) }
+          if (!(Test-Path (Join-Path $installDir 'FuFumidi.exe'))) {
+            Write-Host 'C:\FuFumidiInstalledTest not found; listing per-user Programs instead'
+            Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Directory -ErrorAction SilentlyContinue | Select-Object FullName
+            throw 'Installed FuFumidi.exe not found at isolated path'
+          }
+          Get-ChildItem $installDir | Select-Object Name,Length | Format-Table -AutoSize
+          Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      - name: Install E2E script dependencies
+        run: npm ci
+      - name: Run E2E against installed application
+        env:
+          FUFUMIDI_E2E_EXECUTABLE: C:/FuFumidiInstalledTest/FuFumidi.exe
+        run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui
 
