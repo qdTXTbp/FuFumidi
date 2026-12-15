@@ -42,19 +42,35 @@ class Config(object):
                 _PAD_TABLE['half'] if is_half else _PAD_TABLE['full'])
 
 
+def resolve_device(prefer='auto'):
+    """按请求选择设备，返回实际设备、fp16 决策及回退依据。
+
+    界面保存的是「请求设备」（auto/cuda/cpu），这里返回的 device 才是本次真正
+    执行的设备。用户明确要求 GPU 但 CUDA 不可用时，标记 GPU_INIT，避免把 CPU
+    结果误报成 GPU 实测。"""
+    import torch
+    requested = str(prefer or 'auto').strip().lower()
+    if requested not in ('auto', 'cuda', 'cpu'):
+        requested = 'auto'
+    if requested in ('cuda', 'auto'):
+        try:
+            if torch.cuda.is_available():
+                mem_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3) + 0.4
+                major, minor = torch.cuda.get_device_capability(0)
+                sm = major + minor / 10.0
+                # 上游规则：<4G 或 SM<5.3 不用；SM 6.1（Pascal）与 GTX16 系列强制 fp32
+                if mem_gb >= 4 and sm >= 5.3:
+                    is_half = not (sm == 6.1)
+                    return torch.device('cuda:0'), is_half, mem_gb, requested, None
+        except Exception:
+            pass
+    fallback = 'GPU_INIT' if requested == 'cuda' else None
+    return torch.device('cpu'), False, 0.0, requested, fallback
+
+
 def pick_device(prefer='auto'):
     """选设备：CUDA 可用就用（并按上游规则决定 fp16）；否则 CPU + fp32。"""
-    import torch
-    if prefer in ('cuda', 'auto'):
-        if torch.cuda.is_available():
-            mem_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3) + 0.4
-            major, minor = torch.cuda.get_device_capability(0)
-            sm = major + minor / 10.0
-            # 上游规则：<4G 或 SM<5.3 不用；SM 6.1（Pascal）与 GTX16 系列强制 fp32
-            if mem_gb >= 4 and sm >= 5.3:
-                is_half = not (sm == 6.1)
-                return torch.device('cuda:0'), is_half, mem_gb
-    return torch.device('cpu'), False, 0.0
+    return resolve_device(prefer)[:3]
 
 
 def hubert_dir():
@@ -138,7 +154,8 @@ def split_points(audio, sr, chunk_sec):
     target = int(float(chunk_sec) * sr)
     if target <= 0 or n <= target * 1.2:
         return [0, n]
-    win = int(0.5 * sr)                     # 在目标点前后半秒内找最安静的一帧
+    target = max(target, sr)
+    win = min(int(0.5 * sr), target // 3)                     # 在目标点前后半秒内找最安静的一帧
     pts = [0]
     t = target
     while t < n - target * 0.5:
@@ -170,8 +187,10 @@ def convert(in_wav, out_wav, model_path, index_path='', transpose=0, f0_method='
         if on_progress:
             on_progress(pct, stage)
 
-    dev, is_half, mem_gb = pick_device(device)
+    dev, is_half, mem_gb, requested, fallback = resolve_device(device)
     log('设备：%s（fp16=%s%s）' % (dev, is_half, ('，显存 %.1fGB' % mem_gb) if mem_gb else ''))
+    if fallback:
+        log('请求设备 %s 不可用，已回退到 %s' % (requested, dev))
     prog(5, '加载模型')
     net_g, cpt, tgt_sr, version, if_f0 = load_net_g(model_path, dev, is_half, log=log)
     hubert = load_hubert(dev, is_half, log=log)
@@ -201,15 +220,23 @@ def convert(in_wav, out_wav, model_path, index_path='', transpose=0, f0_method='
             float(index_rate), int(if_f0), int(tgt_sr), 0, float(rms_mix_rate),
             version, float(protect),
         )
-        parts.append(np.asarray(out, dtype='float32'))
+        # 上游返回 int16，先归一化再转浮点，否则写 WAV 时几乎所有非零采样都会削波。
+        samples = np.asarray(out)
+        if samples.dtype == np.int16:
+            samples = samples.astype('float32') / 32768.0
+        else:
+            samples = samples.astype('float32', copy=False)
+        # 每段按绝对采样位置对齐，防止模型逐段取整造成长歌累积漂移。
+        expected = round(pts[i + 1] * tgt_sr / 16000) - round(pts[i] * tgt_sr / 16000)
+        if not len(samples) or not np.isfinite(samples).all() or abs(len(samples) - expected) > tgt_sr * 0.1:
+            raise RuntimeError('第 %d 段变声结果无效或时长偏差超过 100 ms' % (i + 1))
+        parts.append(np.pad(samples[:expected], (0, max(0, expected - len(samples)))))
         prog(12 + 80.0 * (i + 1) / max(1, len(pts) - 1), '合成', )
     if not parts:
         raise RuntimeError('没有可合成的音频段')
     prog(94, '写出')
     merged = np.concatenate(parts)
-    # 上游返回 int16 幅度（见 Pipeline.pipeline 末尾的 max_int16 缩放），写盘前归一回 float
-    if np.issubdtype(merged.dtype, np.integer):
-        merged = merged.astype('float32') / 32768.0
     sf.write(out_wav, merged, int(tgt_sr))
     return {'ok': True, 'out': out_wav, 'sr': int(tgt_sr), 'seconds': round(len(merged) / float(tgt_sr), 2),
-            'version': version, 'if_f0': int(if_f0), 'parts': len(parts), 'device': str(dev), 'fp16': is_half}
+            'version': version, 'if_f0': int(if_f0), 'parts': len(parts), 'device': str(dev), 'fp16': is_half,
+            'requested_device': requested, 'fallback': fallback}

@@ -182,8 +182,36 @@ function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine }) {
   // 保存二进制（WAV / MIDI 导出）：原生保存对话框 → fs 写盘。
   // 绕开 Electron 33 失效的下载子系统：<a download> 经 will-download 的
   // preventDefault+setSavePath+resume 后下载会被 0 字节取消（blob/data/http 均如此）。
-  ipcMain.handle('file:writeBinary', async (_e, target, data) => {
-    try { await fs.promises.writeFile(target, Buffer.from(data)); return { ok: true }; }
+  ipcMain.handle('file:writeBinary', async (_e, target, data, conflict) => {
+    try {
+      const bytes = Buffer.from(data);
+      if (conflict == null) {
+        await fs.promises.writeFile(target, bytes);
+        return { ok: true };
+      }
+      if (!['rename', 'skip'].includes(conflict) || !bytes.length) throw new Error('导出参数无效');
+      const { dir, name, ext } = path.parse(target);
+      for (let index = 1; index <= 10000; index++) {
+        const file = index === 1 ? target : path.join(dir, name + ' (' + index + ')' + ext);
+        let handle;
+        try {
+          handle = await fs.promises.open(file, 'wx');
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+          if (conflict === 'skip') return { ok: true, skipped: true, path: file };
+          continue;
+        }
+        try {
+          try { await handle.writeFile(bytes); }
+          finally { await handle.close(); }
+          return { ok: true, path: file };
+        } catch (e) {
+          await fs.promises.unlink(file).catch(() => {});
+          throw e;
+        }
+      }
+      throw new Error('同名文件过多');
+    }
     catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   });
   ipcMain.handle('file:saveBinary', async (_e, opts) => {

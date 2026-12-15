@@ -25,7 +25,7 @@ export default async function (app) {
   }
   await app.navigate('#/convert');
   await app.waitFor('location.hash.indexOf("convert") >= 0', { timeout: 15000, message: '路由到转换页' });
-  await app.waitFor('document.body.innerText.indexOf("音频导出") >= 0', { timeout: 20000, message: '音频导出卡片出现' });
+  await app.waitFor('!!document.querySelector(".conv-form")', { timeout: 20000, message: '音频导出卡片出现' });
   const r = JSON.parse(await app.eval(PROBE));
   const allOpts = r.opts.flat().join('|');
   app.assert(r.labels.some((x) => x.indexOf('导出格式') >= 0), '有「导出格式」控件：' + JSON.stringify(r.labels).slice(0, 200));

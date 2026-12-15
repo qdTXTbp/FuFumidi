@@ -30,6 +30,7 @@ files:
   - "**/*"
   - "!dist/**"
   - "!.git/**"
+  - "!_artifacts/**"
   - "!release/**"
   - "!release-*/**"
   - "!*-unpacked/**"

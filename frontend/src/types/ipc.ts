@@ -53,7 +53,17 @@ export interface DiagHealthResult {
   raw?: string;
 }
 
+export type EngineIssue = 'GPU_MEMORY' | 'MODEL_MISSING' | 'INVALID_INPUT' | 'RUNTIME_MISSING' | 'NO_SPACE' | 'BUSY';
+export interface EngineExecution {
+  engine: string;
+  device: string;
+  /** 界面请求的设备；device 才是实际执行设备 */
+  requested?: string;
+  fallback?: 'UNSUPPORTED' | 'GPU_INIT' | 'GPU_MEMORY' | 'GPU_RUNTIME' | null;
+}
 export interface ConvertResult {
+  execution?: EngineExecution;
+  issue?: EngineIssue;
   ok: boolean;
   out?: string;
   note_count?: number;
@@ -257,6 +267,10 @@ export interface PluginInfo {
   error?: string;
   hasUi?: boolean;
   previousVersion?: string | null;
+  author?: string;
+  appVersionRange?: string;
+  permissionsDeclared?: boolean;
+  receipt?: { source: 'platform' | 'local'; sha256: string; signature: 'valid' | 'unsigned' | 'unknown' } | null;
   builtin?: boolean;
   permissions?: string[];
   commands?: string[];
@@ -301,6 +315,7 @@ export interface Settings {
   lang?: 'zh' | 'zh-Hant' | 'en' | '';
   /** UTAU 引擎里的合成路线：'CLASSIC'（默认）| 'WORLDLINE-R' | 'WORLDLINE-R1.1' | 'WORLDLINE-R2' */
   utau_renderer?: string;
+  utau_engine?: string;
   /** P0-5：首次播放时后台加载随包内置的 GeneralUser GS（默认 true；关掉则始终用内置合成器） */
   default_gm?: boolean;
   /** P0-3b：MIDI 键盘录音的输入延迟补偿（ms） */
@@ -359,6 +374,7 @@ export interface DataRootEntry {
   pending?: boolean;
   /** true = 数据目录里已有同名内容，为避免覆盖已跳过迁移（当前沿用旧位置） */
   conflict?: boolean;
+  retained?: boolean;
   /** true = 体积统计超出预算（只统计了一部分） */
   sizePartial?: boolean;
   size: number;
@@ -656,7 +672,7 @@ export interface DataRootOverview {
   legacyBase?: string;
   configured?: string;
   entries?: DataRootEntry[];
-  migration?: { moved: string[]; failed: { name: string; error: string }[]; at: string } | null;
+  migration?: { moved: string[]; retained?: Array<{ name: string; dir: string; bytes: number }>; failed: { name: string; error: string; required?: number }[]; at: string } | null;
   error?: string;
 }
 
@@ -697,7 +713,11 @@ export interface ProjectSaveRequest {
   /** `serializeProject()` 产出的清单 */
   json: any;
   assets?: ProjectAssetSource[];
-  /** 给了就直接覆盖写（"保存"），不给就弹"另存为"对话框 */
+  /** 旧包原路径禁止写入。revision 用于检查当前文件是否在外部被修改。 */
+  originalPath?: string;
+  currentPath?: string;
+  revision?: string;
+  migratedAt?: string;
   filePath?: string;
   suggestName?: string;
 }
@@ -707,11 +727,18 @@ export interface ProjectSaveResult {
   cancelled?: boolean;
   error?: string;
   filePath?: string;
-  /** 源文件读不到的资产名 —— 保存仍然成功，但伴奏不会被打包进去 */
+  revision?: string;
+  migratedAt?: string;
+  code?: string;
+  missingIds?: string[];
+  /** 缺少源文件时中止保存，原件保持不变。 */
   missing?: string[];
 }
 
 export interface ProjectOpenResult {
+  legacy?: boolean;
+  revision?: string;
+  code?: string;
   ok: boolean;
   cancelled?: boolean;
   error?: string;
@@ -883,6 +910,7 @@ export interface CoverProgress {
   ok?: boolean;
   aborted?: boolean;
   code?: number;
+  issue?: EngineIssue;
   error?: string;
   result?: any;
 }
@@ -956,6 +984,7 @@ export interface StorageReport {
 }
 
 export interface TaskItem {
+  issue?: EngineIssue;
   id: string;
   kind: string;
   title: string;
@@ -991,6 +1020,7 @@ export interface PluginRenderResult {
 
 /** P0-4c 分轨打包导出 */
 export interface StemZipFile {
+  format?: string;
   name: string;
   bytes: Uint8Array;
   ext?: string;
@@ -1074,7 +1104,8 @@ export interface FuBridge {
   /** P1-9 存储治理：分类占用与安全清理 */
   storage?: {
     report(): Promise<StorageReport>;
-    cleanup(payload: { includeAssets?: boolean }): Promise<{ ok: boolean; freedBytes: number; removed: Array<{ id: string; bytes: number; files: number }>; errors: string[] }>;
+    preview(scope: 'temp' | 'safe'): Promise<{ ok: false; code: 'BUSY' } | { ok: true; token: string; items: Array<{ label: string; bytes: number }>; totalBytes: number }>;
+    cleanup(payload: { token: string }): Promise<{ ok: boolean; code?: 'BUSY' | 'STALE'; skipped: number; freedBytes: number; removed: Array<{ id: string; bytes: number; files: number }>; errors: string[] }>;
   };
   /** C2 任务中心：长任务列表/取消/事件订阅（离开页面不丢） */
   tasks?: {
@@ -1095,6 +1126,9 @@ export interface FuBridge {
 
   // engine
   convert(cfg: ConvertRequest): Promise<ConvertResult>;
+  separateAudio(cfg: { id: string; audio: string; sep_model: string; [key: string]: unknown }): Promise<
+    GeneralResult & { execution?: EngineExecution; outputs?: string[]; out_dir?: string; issue?: EngineIssue }
+  >;
   cancel(id: string | number): Promise<GeneralResult>;
   /** 转录「暂停 / 继续」：正在转录的那一首当场停住，继续后从原处接着跑（只对分块引擎有效） */
   setTranscribePause(on: boolean): Promise<GeneralResult>;
@@ -1130,10 +1164,10 @@ export interface FuBridge {
   soundfonts: { list(): Promise<SoundFontItem[]> };
   pickMusicXML(): Promise<string | null>;
   exportScorePdf(): Promise<GeneralResult>;
-  exportScorePdfPages(payload: { name: string; pages: string[] }): Promise<GeneralResult>;
+  exportScorePdfPages(payload: { name: string; pages: string[]; print?: boolean }): Promise<GeneralResult>;
   /* 视频导出。opts.name = 曲名，主进程拿它当保存对话框的默认文件名（main/video.js 的 safeVideoBase
      会再洗一遍 Windows 非法字符）。旧调用方只传前两个参数仍然有效。 */
-  transcodeVideo(data: any, audio: any, opts?: { name?: string; audioOffset?: number }): Promise<GeneralResult>;
+  transcodeVideo(data: any, audio: any, opts?: { name?: string; audioOffset?: number; duration?: number; fps?: number }): Promise<GeneralResult>;
   /* 流式导出（main/video.js 的 video:exportBegin/Write/Abort/End）。
      begin → 多次 write（data 为编码后的字节片段）→ end（封装 MP4，弹保存对话框）。
      container: 'h264'（WebCodecs 硬件编码，Annex B）| 'webm'（MediaRecorder 回退路径）。
@@ -1160,11 +1194,15 @@ export interface FuBridge {
   readBinary(p: string): Promise<Uint8Array | null>;
   saveBinary(opts: { name: string; data: any }): Promise<GeneralResult>;
   /** 直接写入指定绝对路径，不弹保存框（批量导出用） */
-  writeBinary(p: string, data: any): Promise<GeneralResult>;
+  writeBinary(p: string, data: any, conflict?: 'rename' | 'skip'): Promise<GeneralResult & { path?: string; skipped?: boolean }>;
   openOutput(p: string): Promise<GeneralResult>;
   utauExportVoicebank(opts: { dir: string; files: { name: string; data: string }[] }): Promise<GeneralResult>;
   utauExportVoicebankZip(opts: { files: { name: string; data: string }[] }): Promise<GeneralResult & { canceled?: boolean; path?: string; count?: number }>;
-  utauRenderTrack(cfg: { voicebank: string; notes: any[]; sampleNote: string; bpm?: number }): Promise<GeneralResult & { out?: string; bytes?: Uint8Array | number[]; duration_ms?: number; warnings?: string[]; engineVersion?: string }>;
+  utauRenderTrack(cfg: {
+    voicebank: string; notes: any[]; sampleNote: string; bpm?: number; renderer?: string; outPath?: string;
+    tempoMap?: { beat: number; bpm: number }[];
+    curves?: { abbr: string; points: { beat: number; value: number }[] }[];
+  }): Promise<GeneralResult & { engine?: string; savedTo?: string; out?: string; bytes?: Uint8Array | number[]; duration_ms?: number; warnings?: string[]; engineVersion?: string }>;
   utauAliases(cfg: { voicebank: string; query?: string; limit?: number }): Promise<{ ok: boolean; aliases?: string[]; count?: number; total?: number; error?: string }>;
   /** M8 音域热力图：每个别名的录制音高（引擎分析采样得出） */
   utauAliasRange(cfg: { voicebank: string; query?: string; limit?: number }): Promise<{ ok: boolean; count?: number; items?: { alias: string; file: string; f0_hz?: number; note?: number | null; voiced?: number; ms?: number; offset?: number; error?: string }[]; error?: string }>;
@@ -1271,7 +1309,7 @@ export interface FuBridge {
   // updates
   updateCheck(channel?: string): Promise<{
     ok: boolean; error?: string; latest?: string; current?: string; channel?: 'stable' | 'beta';
-    plan?: { kind: 'delta' | 'full' | 'installer'; bytes: number }; notes?: string;
+    plan?: { kind: 'delta' | 'full' | 'installer'; bytes: number; fallbackBytes?: number }; notes?: string;
     tag?: string; url?: string | null; name?: string | null; mirror?: string | null; source?: string;
   }>;
   getVersion(): Promise<string>;
@@ -1282,11 +1320,15 @@ export interface FuBridge {
   /** 数据目录概览：依赖 / 环境 / 模型 / 缓存的统一落点 */
   dataRoot(): Promise<DataRootOverview>;
   openDataRoot(sub?: string): Promise<{ ok: boolean; dir?: string; error?: string }>;
-  cleanTemp(): Promise<{ ok: boolean; freed?: number; dir?: string; error?: string }>;
+  cleanTemp(token: string): Promise<{ ok: boolean; freed?: number; dir?: string; error?: string }>;
   /** 曲库文件：每个 MIDI 曲目对应的真实 .mid 文件 */
   writeMidi(opts: { name: string; bytes: Uint8Array | number[]; path?: string }): Promise<{ ok: boolean; path?: string; existed?: boolean; error?: string }>;
   hasMidi(p: string): Promise<{ ok: boolean; exists: boolean; size?: number }>;
-  checkMidi(items: { id: string; name: string; path?: string }[]): Promise<{ ok: boolean; missing: { id: string; name: string }[]; root?: string }>;
+  restoreMidi(request: {
+    id: string; name: string; bytes: Uint8Array; fp: string; time: number; dur: number;
+    expected: { path: string; fp: string; time: number; missing: boolean };
+  }): Promise<{ ok: boolean; path?: string; code?: string }>;
+  checkMidi(items: { id: string; name: string; path?: string }[]): Promise<{ ok: boolean; missing: { id: string; name: string }[]; inaccessible?: { id: string; name: string }[]; root?: string }>;
   deleteMidi(p: string): Promise<{ ok: boolean; deleted?: boolean; error?: string }>;
   revealMidi(p: string): Promise<{ ok: boolean; path?: string; fellBackToDir?: boolean; error?: string }>;
   midiStats(): Promise<{ ok: boolean; dir?: string; count: number; bytes: number; error?: string }>;
@@ -1314,7 +1356,8 @@ export interface FuBridge {
     list(): Promise<UpdateRelease[]>;
     openExternal(url: string): Promise<GeneralResult>;
     launchUpdater(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { code?: string; phase?: string; required?: number }>;
-    protectionStatus(): Promise<{ hasTasks: boolean; dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
+    onRestartCheck(check: () => string | null): () => void;
+    protectionStatus(): Promise<{ downloadFree?: number; hasTasks: boolean; dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
     onProtectionProgress(cb: (state: { phase: string; bytes: number; total: number }) => void): () => void;
   };
 
@@ -1362,7 +1405,7 @@ export interface FuBridge {
     getUi(id: string): Promise<{ ok: boolean; id?: string; name?: string; code?: string; error?: string }>;
     rescan(): Promise<PluginInfo[]>;
     catalog(channel: 'stable' | 'beta'): Promise<GeneralResult & { plugins?: unknown[]; channel: string; url: string; stale?: boolean; fetchedAt?: number }>;
-    installFromPlatform(slug: string, version: string): Promise<GeneralResult & { token?: string }>;
+    installFromPlatform(slug: string, version: string, expectedId?: string): Promise<GeneralResult & { token?: string }>;
     cancelInstall(token: string): Promise<boolean>;
     importZip(): Promise<GeneralResult & { token?: string }>;
     confirmInstall(token: string, overwrite: boolean, allowDowngrade?: boolean): Promise<GeneralResult & { id?: string }>;
@@ -1404,7 +1447,11 @@ export interface FuBridge {
   dbKvGet(key: string): Promise<any>;
   dbKvSet(key: string, value: any): Promise<boolean>;
   dbSongsList(): Promise<DbSongItem[]>;
-  dbSongsPut(item: DbSongItem): Promise<boolean>;
+  dbSongsPage?(offset: number, revision?: number): Promise<
+    { stale: true } | { stale?: false; rows: DbSongItem[]; revision: number; next: number; more: boolean }
+  >;
+  dbSongGet?(id: string): Promise<DbSongItem | null>;
+  dbSongsPut(item: DbSongItem, backfill?: boolean): Promise<boolean>;
   dbSongsDelete(id: string): Promise<boolean>;
   dbPlaylistsList(): Promise<any[]>;
   dbPlaylistsPut(item: any): Promise<boolean>;
@@ -1430,7 +1477,8 @@ export interface FuBridge {
     /** P0-2 自动保存草稿：写数据根 temp/autosave/，返回落盘路径与时间戳 */
     autosaveWrite(payload: { docId: string; model: any; meta?: any }): Promise<{ ok: boolean; path?: string; ts?: number; bytes?: number; error?: string }>;
     autosaveList(): Promise<Array<{ docId: string; id: string; ts: number; meta: any; bytes: number; path: string }>>;
-    autosaveRead(docId: string): Promise<{ ok: boolean; docId?: string; ts?: number; meta?: any; data?: any; path?: string; error?: string }>;
+    autosaveHistory(docId: string): Promise<Array<{ name: string; ts: number; meta: any }>>;
+    autosaveRead(docId: string, name?: string): Promise<{ ok: boolean; docId?: string; ts?: number; meta?: any; data?: any; path?: string; error?: string }>;
     autosaveClear(docId: string): Promise<{ ok: boolean; removed?: boolean }>;
   };
 }

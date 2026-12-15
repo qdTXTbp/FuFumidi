@@ -48,7 +48,59 @@ function writeAutosave(root, docId, model, meta) {
 }
 
 /** 异步版本：JSON 序列化仍在主线程，但 32MB 写盘挪到 libuv，不再同步阻塞 IPC。 */
-async function writeAutosaveAsync(root, docId, model, meta) {
+const queues = new Map();
+function serialize(root, docId, action) {
+  const key = path.join(autosaveDir(root), safeId(docId)).toLowerCase();
+  const job = (queues.get(key) || Promise.resolve()).then(action, action);
+  queues.set(key, job);
+  return job.finally(() => { if (queues.get(key) === job) queues.delete(key); });
+}
+
+function historyDir(root, docId) {
+  return path.join(autosaveDir(root), '.history', 'doc-' + safeId(docId));
+}
+const REVISION = /^\d{13}-[a-f0-9]{12}\.json$/;
+async function revisions(root, docId) {
+  try {
+    const names = await fs.promises.readdir(historyDir(root, docId));
+    return names.filter(name => REVISION.test(name)).sort().reverse();
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+async function archiveCurrent(root, docId, file) {
+  const dir = historyDir(root, docId);
+  const name = Date.now() + '-' + crypto.randomBytes(6).toString('hex') + '.json';
+  await fs.promises.mkdir(dir, { recursive: true });
+  try { await fs.promises.copyFile(file, path.join(dir, name), fs.constants.COPYFILE_EXCL); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const old of (await revisions(root, docId)).slice(5)) {
+    await fs.promises.unlink(path.join(dir, old));
+  }
+}
+async function readRevision(root, docId, name) {
+  if (!name) return readAutosave(root, docId);
+  if (!REVISION.test(name)) return { ok: false, error: 'Invalid revision' };
+  try {
+    const file = path.join(historyDir(root, docId), name);
+    const j = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    if (j.format !== 'fufumidi-autosave' || j.docId !== docId || j.version !== 1) throw Error('Invalid draft');
+    return { ok: true, data: j.data, ts: j.ts, meta: j.meta, docId };
+  } catch (error) { return { ok: false, error: error.message }; }
+}
+async function listRevisions(root, docId) {
+  const out = [];
+  for (const name of await revisions(root, docId)) {
+    const item = await readRevision(root, docId, name);
+    if (item.ok) out.push({ name, ts: item.ts, meta: item.meta });
+  }
+  return out;
+}
+function writeAutosaveAsync(root, docId, model, meta) {
+  return serialize(root, docId, () => saveQueued(root, docId, model, meta));
+}
+async function saveQueued(root, docId, model, meta) {
   const dir = ensureDir(autosaveDir(root));
   const id = safeId(docId);
   let payload;
@@ -62,6 +114,7 @@ async function writeAutosaveAsync(root, docId, model, meta) {
   const tmp = file + ".tmp";
   try {
     await fs.promises.writeFile(tmp, payload, "utf8");
+    await archiveCurrent(root, docId, file);
     await fs.promises.rename(tmp, file);
     return { ok: true, path: file, ts: JSON.parse(payload).ts, bytes };
   } catch (e) {
@@ -121,8 +174,12 @@ function registerAutosaveIpc({ ipcMain, root }) {
     return writeAutosaveAsync(root, p.docId, p.model, p.meta);
   });
   ipcMain.handle("autosave:list", () => listAutosaves(root));
-  ipcMain.handle("autosave:read", (_e, docId) => readAutosave(root, docId));
-  ipcMain.handle("autosave:clear", (_e, docId) => clearAutosave(root, docId));
+  ipcMain.handle("autosave:history", (_e, docId) => serialize(root, docId, () => listRevisions(root, docId)));
+  ipcMain.handle("autosave:read", (_e, docId, name) => serialize(root, docId, () => readRevision(root, docId, name)));
+  ipcMain.handle("autosave:clear", (_e, docId) => serialize(root, docId, async () => {
+    for (const name of await revisions(root, docId)) await fs.promises.unlink(path.join(historyDir(root, docId), name));
+    return clearAutosave(root, docId);
+  }));
 }
 
 module.exports = { writeAutosave, writeAutosaveAsync, listAutosaves, readAutosave, clearAutosave, registerAutosaveIpc, autosaveDir, safeId, MAX_BYTES };

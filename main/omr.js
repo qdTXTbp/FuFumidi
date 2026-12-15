@@ -13,6 +13,7 @@
 const { spawn, execFile } = require('child_process');
 const Paths = require('./paths');
 const Platform = require('./platform');
+const { StringDecoder } = require('node:string_decoder');
 const createFastDownload = require('./fast-download');
 
 const VERSION = '5.11.0';
@@ -190,15 +191,17 @@ function registerOmrIpc({ ipcMain, BrowserWindow, app, path, fs, shell, net, bun
     if (Date.now() - homrProbeCache.at < 60000 && homrProbeCache.at) return Promise.resolve(homrProbeCache);
     return new Promise((resolve) => {
       let buf = '', done = false;
+      const outDec = new StringDecoder('utf8');
+      const errDec = new StringDecoder('utf8');
       const fin = (v) => { if (!done) { done = true; resolve(v); } };
       let ch = null;
       try {
         ch = spawn(vpy, ['-c', 'import numpy,onnxruntime as o;print("OK",o.get_available_providers())'],
           { windowsHide: true, env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }) });
       } catch (e) { fin({ code: -1, out: String((e && e.message) || e) }); return; }
-      ch.stdout.on('data', (d) => { buf += d.toString('utf8'); });
-      ch.stderr.on('data', (d) => { buf += d.toString('utf8'); });
-      ch.on('close', (code) => fin({ code, out: buf }));
+      ch.stdout.on('data', (d) => { buf += outDec.write(d); });
+      ch.stderr.on('data', (d) => { buf += errDec.write(d); });
+      ch.on('close', (code) => { buf += outDec.end() + errDec.end(); fin({ code, out: buf }); });
       ch.on('error', (e) => fin({ code: -1, out: String((e && e.message) || e) }));
       setTimeout(() => { try { ch.kill(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } fin({ code: -2, out: 'probe timeout' }); }, 60000);
     }).then((r) => {

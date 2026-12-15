@@ -58,5 +58,62 @@ test('clearHistory：换工程语义（undo 不跨工程）', () => {
   s.pushUndo();
   s.addNote(1, 60);
   s.clearHistory();
-  assert.equal(s.canUndo(), false);
+  assert.equal(s.canUndo, false);
+});
+
+test('undo/redo：轨道结构、FX 与调参随快照恢复', () => {
+  const s = freshStore();
+  const before = s.tracks.length;
+  const id = s.addTrack('diffsinger');
+  assert.equal(s.tracks.length, before + 1, '新增轨生效');
+  s.undo();
+  assert.equal(s.tracks.length, before, 'undo 删除刚添加的轨');
+  assert.equal(s.tracks.some(t => t.id === id), false);
+  s.redo();
+  assert.equal(s.tracks.length, before + 1, 'redo 恢复轨道结构');
+  assert.equal(s.tracks.some(t => t.id === id), true);
+
+  const s2 = freshStore();
+  const tr = s2.tracks[0];
+  s2.addFx(tr.id, 'gain');
+  assert.equal((s2.tracks.find(t => t.id === tr.id).fx || []).length, 1);
+  s2.undo();
+  assert.equal((s2.tracks.find(t => t.id === tr.id).fx || []).length, 0, 'undo 恢复效果链');
+  s2.redo();
+  assert.equal((s2.tracks.find(t => t.id === tr.id).fx || []).length, 1, 'redo 恢复效果链');
+  s2.pushUndo();
+  s2.patchTrack(tr.id, { depth: 0.37 });
+  s2.undo();
+  assert.notEqual(s2.tracks.find(t => t.id === tr.id).depth, 0.37, 'undo 恢复轨道调参');
+  const audioId = s2.addAudioTrack('x.wav', 'x.wav', 1234);
+  s2.undo();
+  assert.equal(s2.tracks.some(t => t.id === audioId), false, 'undo 删除新增音频轨');
+});
+
+test('patchTrack：切换引擎清理另一侧歌手与不适用曲线', () => {
+  const s = freshStore();
+  const tr = s.tracks[0];
+  s.patchTrack(tr.id, { singer: 'voice-old', singerName: '旧声库' });
+  s.patchTrack(tr.id, { engine: tr.engine === 'utau' ? 'diffsinger' : 'utau' });
+  assert.equal(s.tracks[0].singer, '', '换引擎必须清空另一侧歌手路径');
+  assert.equal(s.tracks[0].singerName, '');
+});
+
+test('staleRenderIds：更换歌手的渲染标记为过期', () => {
+  const s = freshStore();
+  const tr = s.tracks[0];
+  s._acceptResult({ ok: true, bytes: new Uint8Array([1, 2, 3, 4]) }, 'test', tr.id);
+  assert.equal(s.staleRenderIds.includes(tr.id), false);
+  s.patchTrack(tr.id, { singer: 'other-voice' });
+  assert.equal(s.staleRenderIds.includes(tr.id), true, '改歌手必须提示旧渲染已过期');
+});
+
+test('staleRenderIds：replaceNotes 批量替换后标为过期', () => {
+  const s = freshStore();
+  const tr = s.tracks[0];
+  s.addNote(0, 60);
+  s._acceptResult({ ok: true, bytes: new Uint8Array([5, 6, 7, 8]) }, 'test', tr.id);
+  assert.equal(s.staleRenderIds.includes(tr.id), false);
+  s.replaceNotes(tr.id, []);
+  assert.equal(s.staleRenderIds.includes(tr.id), true, '批量替换音符后旧渲染必须过期');
 });

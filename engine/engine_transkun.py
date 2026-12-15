@@ -61,6 +61,8 @@ def transcribe_transkun(audio_path, output_midi, params=None, log_cb=None,
         else:
             cmd = [sys.executable, "-m", "transkun.transcribe"]
         _stage(log_cb, 20, "推理中")
+        from engine_perf import report_execution
+        report_execution("Transkun", device)
         cmd += [wav, output_midi, "--device", device]
         if weight:
             cmd += ["--weight", weight]

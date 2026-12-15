@@ -9,6 +9,7 @@ const vm = require('vm');
 // 与 plugin-host.js 共用同一份白名单/黑名单与沙箱全局对象（见 plugin-sandbox-context.js）。
 // 抽出来之前这里少给了 structuredClone，导致同一个插件在 worker 模式下行为不同。
 const { createSandboxGlobals, SANDBOX_ALLOWED_BUILTINS, SANDBOX_DENIED_BUILTINS } = require('./plugin-sandbox-context');
+const { hasCapability, apiVersionOf } = require('./plugin-contract');
 
 function loadPluginModule(entryPath, pluginRoot) {
   const sandboxContext = vm.createContext(createSandboxGlobals({ version: 'worker-sandbox' }));
@@ -40,6 +41,7 @@ function loadPluginModule(entryPath, pluginRoot) {
 }
 
 let pl = null;
+let loadedModule = null;
 let pendingEngine = null;
 let listeners = [];
 
@@ -47,6 +49,7 @@ const post = (msg) => parentPort.postMessage(msg);
 
 function createCtx() {
   const m = pl.manifest;
+  const can = (cap) => hasCapability(m, cap);
   return {
     id: pl.id,
     manifest: m,
@@ -54,19 +57,23 @@ function createCtx() {
       register(name, fn) { if (typeof fn === 'function') pl.commands.set(String(name), fn); },
       list() { return Array.from(pl.commands.keys()); },
     },
-    events: {
+    events: can('events') ? {
       on(name, cb) { if (typeof cb !== 'function') return () => {}; const l = { name, cb }; listeners.push(l); return () => { listeners = listeners.filter(x => x !== l); }; },
       emit(name, payload) { post({ type: 'ctx:event:emit', name, payload }); },
-    },
-    engine: {
+    } : null,
+    engine: can('engine') ? {
       run(args, opts = {}) {
+        if (!Array.isArray(args)) return Promise.resolve({ code: -1, result: null, out: '', err: 'engine.run 参数必须是数组' });
+        if (pendingEngine) return Promise.resolve({ code: -1, result: null, out: '', err: 'engine.run 正在运行' });
         return new Promise((resolve) => {
           pendingEngine = resolve;
           post({ type: 'ctx:engine:run', args, opts });
         });
       },
-    },
-    settings: {
+    } : (apiVersionOf(m) === null ? {
+      run() { return Promise.resolve({ code: -1, result: null, out: '', err: '插件没有 engine.run 权限' }); },
+    } : null),
+    settings: can('settings') ? {
       get(key) { const base = pl.settings || {}; return key ? base[key] : base; },
       set(key, val) {
         const base = pl.settings || {};
@@ -75,15 +82,15 @@ function createCtx() {
         post({ type: 'ctx:settings:set', key, val });
         return { ...base };
       },
-    },
-    ui: {
+    } : null,
+    ui: can('ui') ? {
       broadcast(name, payload) { post({ type: 'ctx:ui', name: 'broadcast', payload }); },
       notify(text, type) { post({ type: 'ctx:ui', name: '__toast', payload: { text: String(text || ''), type: type || 'info' } }); },
-    },
+    } : null,
     log: (...args) => { post({ type: 'ctx:log', line: args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ') }); },
-    app: {
+    app: can('app') ? {
       getSongMeta() { return pl.songMeta; },
-    },
+    } : null,
   };
 }
 
@@ -105,6 +112,7 @@ parentPort.on('message', async (msg) => {
         songMeta: msg.songMeta || null,
       };
       const mod = loadPluginModule(entryPath, pluginRoot);
+      loadedModule = mod;
       const ctx = createCtx();
       if (mod && typeof mod.activate === 'function') await mod.activate(ctx);
       else if (typeof mod === 'function') await mod(ctx);
@@ -135,7 +143,8 @@ parentPort.on('message', async (msg) => {
     return;
   }
   if (msg.type === 'deactivate') {
-    try { const mod = loadPluginModule(pl.entryPath, pl.dir); if (mod && typeof mod.deactivate === 'function') mod.deactivate(); } catch (e) {}
+    try { if (loadedModule && typeof loadedModule.deactivate === 'function') await loadedModule.deactivate(); } catch (e) {}
+    try { post({ type: 'deactivated' }); } catch (e) {}
     return;
   }
   if (msg.type === 'engine:result') {

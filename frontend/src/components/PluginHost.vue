@@ -46,23 +46,23 @@ const srcdoc = computed(() => {
     *{box-sizing:border-box}
   </style><style>
     /* 旧版插件（akc/其它浅色 UI）在应用深色面板里的兼容主题 */
-    body { color: #e6edf7; background: transparent; }
-    .akc-root { color: #e6edf7 !important; }
-    .akc-drop { background: rgba(255,255,255,.045) !important; border-color: rgba(255,255,255,.18) !important; color: #e6edf7 !important; }
-    .akc-drop:hover { background: rgba(79,148,224,.10) !important; border-color: #4f94e0 !important; }
-    .akc-main { color: #f2f6fc !important; }
-    .akc-sub, .akc-note { color: #9aa8ba !important; }
+    body { color: #e6edf7; background: transparent; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-root { color: #e6edf7 !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-drop { background: rgba(255,255,255,.045) !important; border-color: rgba(255,255,255,.18) !important; color: #e6edf7 !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-drop:hover { background: rgba(79,148,224,.10) !important; border-color: #4f94e0 !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-main { color: #f2f6fc !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-sub, .akc-note { color: #9aa8ba !important; } /* ui-tokens-allow: isolated plugin iframe theme */
     .akc-key { background: rgba(255,255,255,.05) !important; }
-    .akc-keybadge { color: #e6edf7 !important; }
+    .akc-keybadge { color: #e6edf7 !important; } /* ui-tokens-allow: isolated plugin iframe theme */
     .akc-meter { background: rgba(255,255,255,.10) !important; }
-    .akc-lbl { color: #9aa8ba !important; }
-    .akc-chip { background: rgba(255,255,255,.06) !important; border-color: rgba(255,255,255,.16) !important; color: #dfe8f5 !important; }
-    .akc-chip.on { background: #2f6fb8 !important; border-color: #2f6fb8 !important; color: #fff !important; }
-    .akc-btn { background: #2f6fb8 !important; color: #fff !important; }
-    .akc-btn.ghost { background: rgba(255,255,255,.05) !important; color: #dfe8f5 !important; border-color: rgba(255,255,255,.16) !important; }
-    .akc-log { background: rgba(0,0,0,.20) !important; color: #9aa8ba !important; }
-    .akc-log b { color: #e6edf7 !important; }
-    .akc-err { color: #ff9f9f !important; }
+    .akc-lbl { color: #9aa8ba !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-chip { background: rgba(255,255,255,.06) !important; border-color: rgba(255,255,255,.16) !important; color: #dfe8f5 !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-chip.on { background: #2f6fb8 !important; border-color: #2f6fb8 !important; color: #fff !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-btn { background: #2f6fb8 !important; color: #fff !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-btn.ghost { background: rgba(255,255,255,.05) !important; color: #dfe8f5 !important; border-color: rgba(255,255,255,.16) !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-log { background: rgba(0,0,0,.20) !important; color: #9aa8ba !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-log b { color: #e6edf7 !important; } /* ui-tokens-allow: isolated plugin iframe theme */
+    .akc-err { color: #ff9f9f !important; } /* ui-tokens-allow: isolated plugin iframe theme */
   </style></head><body>
   <div id="plugin-panel"></div>
   <script>
@@ -107,7 +107,10 @@ function onMessage(ev: MessageEvent) {
     try {
       if (d.method === 'invoke') {
         const p = d.payload || {};
-        const r = await bridge.plugins.invoke(p.id, p.cmd, p.payload);
+        const ownId = String(props.plugin?.id || '');
+        const requestedId = p.id == null || p.id === '' ? ownId : String(p.id);
+        if (!ownId || requestedId !== ownId) { reply(false, null, '插件界面不能调用其他插件的命令'); return; }
+        const r = await bridge.plugins.invoke(ownId, p.cmd, p.payload);
         reply(true, r);
       } else if (d.method === 'pickFile') {
         const p = await bridge.pickFile(d.payload || {});
@@ -137,7 +140,7 @@ onBeforeUnmount(() => { if (removeListener) removeListener(); });
 <style scoped>
 .plugin-host-mask { position: fixed; inset: 0; z-index: 180; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(4, 10, 18, .55); backdrop-filter: blur(8px); }
 .plugin-host-card { width: min(860px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: var(--canvas); box-shadow: var(--shadow-lg); overflow: hidden; }
-.plugin-host-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--hairline); flex: none; }
+.plugin-host-head { display: flex; align-items: center; gap: var(--sp-2); padding: 12px 14px; border-bottom: 1px solid var(--hairline); flex: none; }
 .plugin-host-head b { font-size: var(--fs-lg); color: var(--ink); }
 .plugin-host-head span { font-size: var(--fs-xs); color: var(--text3); }
 .plugin-host-head .icon-btn { margin-left: auto; }

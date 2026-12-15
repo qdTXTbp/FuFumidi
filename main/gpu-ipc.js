@@ -6,6 +6,7 @@
 //   3.11 下安装/启用都会被拒（并给出可操作的说明），避免下 1.9GB 却装而无用。
 // ============================================================
 'use strict';
+const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
 const DS = require('./download-source');
 // ★ 统一走 fast-download：多源测速 + Range 分段（8 段 × 4 并发）+ 断点续传 + 慢源自动轮换。
@@ -726,6 +727,8 @@ function registerGpuIpc({
           const c = spawn(py, args, { env: engineEnv() });
           _gpuInstallProc = c;   // 供 gpu:cancelInstall 杀掉进程树
           let out = '', err = '';
+          const outDec = new StringDecoder('utf8');
+          const errDec = new StringDecoder('utf8');
           let lastLine = '', lastTick = 0, warnedForeign = false;
           const push = (s) => {
             out += s;
@@ -754,9 +757,14 @@ function registerGpuIpc({
               }
             }
           };
-          c.stdout.on('data', (x) => push(x.toString('utf8')));
-          c.stderr.on('data', (x) => { err += x.toString('utf8'); push(x.toString('utf8')); });
-          c.on('close', (code) => { if (_gpuInstallProc === c) _gpuInstallProc = null; res({ code, out: out.slice(-800), err: err.slice(-800) }); });
+          c.stdout.on('data', (x) => push(outDec.write(x)));
+          c.stderr.on('data', (x) => { const s = errDec.write(x); err += s; push(s); });
+          c.on('close', (code) => {
+            const rest = outDec.end(); if (rest) push(rest);
+            const restErr = errDec.end(); if (restErr) { err += restErr; push(restErr); }
+            if (_gpuInstallProc === c) _gpuInstallProc = null;
+            res({ code, out: out.slice(-800), err: err.slice(-800) });
+          });
           c.on('error', (e) => { if (_gpuInstallProc === c) _gpuInstallProc = null; res({ code: -1, err: String(e) }); });
         });
         if (_gpuCanceled) break;

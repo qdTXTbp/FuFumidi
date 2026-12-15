@@ -26,6 +26,7 @@
 import { ref } from 'vue';
 import { defineStore } from 'pinia';
 import { bridge, isDesktop } from '../api';
+import { t as translate } from '../core/i18n.js';
 import {
   missingAssets, parseProject, resolveAssetPaths, serializeProject,
   convertExternalProject,
@@ -70,6 +71,7 @@ export interface TrackPhraseCache {
   key: string;
   /** 尾音时长（引擎总时长 - 最后一个音符结束），用来推整轨时长 */
   tailMs: number;
+  engineKey?: string;
   sr: number;
   totalMs: number;
   phrases: PhraseSeg[];
@@ -310,7 +312,7 @@ export interface SingTrack {
   curves?: AutomationCurve[];
   /** 本轨独享的效果链（顺序即信号流顺序） */
   fx?: FxNode[];
-  /** 渲染这一版时的音符指纹（用于"渲染已过期"提示，见 staleRenderIds getter） */
+  /** 渲染这一版时的完整渲染状态签名（用于"渲染已过期"提示，见 staleRenderIds getter） */
   renderSig?: string;
 
   /* ---- 混音（多轨同时播放时按轨生效；音频轨的同类字段在 `audio` 上）---- */
@@ -476,10 +478,40 @@ function noteSignature(notes: any[]): string {
       : '';
     const s = [n.startBeat, n.durBeat, n.pitch, n.lyric || '', n.velocity ?? '', n.volume ?? '',
       n.gender ?? '', n.breath ?? '', n.dyn ?? '', n.atk ?? '', n.dec ?? '', n.shft ?? '', n.clr ?? '',
-      n.vibrato ? 1 : 0, n.vibDepth ?? '', n.vibFreq ?? '', pe].join('|');
+      n.vibrato ? 1 : 0, n.vibDepth ?? '', n.vibFreq ?? '', pe,
+      n.vibIn ?? '', n.vibOut ?? '', n.vibShift ?? '', n.vibDrift ?? '', n.vibVolLink ?? '',
+      JSON.stringify(n.phonemeOverrides || []), n.pitchOffset ?? ''].join('|');
     for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   }
   return notes.length + ':' + (h >>> 0);
+}
+
+/**
+ * Render state signature: notes plus every track/project field that changes the
+ * synthesized audio (singer, engine, resampler, depth/steps, curves, tempo ...).
+ * Without this, changing the singer or depth left the old render looking current.
+ */
+function renderSignature(track: any, ctx: { bpm?: number; tempoMap?: any[]; sampleNote?: string; automationClips?: any[]; device?: string } = {}): string {
+  const base = noteSignature(track.notes || []);
+  let dsEnv = '';
+  try {
+    dsEnv = [
+      localStorage.getItem('fufumidi_ds_vocoder') || '',
+      localStorage.getItem('fufumidi_ds_speaker') || '',
+      localStorage.getItem('fufumidi_utau_renderer') || 'CLASSIC',
+      localStorage.getItem('fufumidi_utau_engine') || '',
+    ].join('|');
+  } catch (_) { /* optional */ }
+  const extra = JSON.stringify([
+    track.engine || '', track.singer || '', track.language || '',
+    track.resampler || '', track.wavtool || '', track.depth ?? null, track.steps ?? null,
+    track.curves || [], track.pitchCurve || [], track.partStarts || [],
+    ctx.device || '', ctx.bpm ?? null, ctx.tempoMap || [], ctx.sampleNote || '', dsEnv,
+    (ctx.automationClips || []).filter((c: any) => c && c.trackId === track.id),
+  ]);
+  let h = 0;
+  for (let i = 0; i < extra.length; i++) h = (h * 31 + extra.charCodeAt(i)) | 0;
+  return base + ':' + (h >>> 0);
 }
 
 /** 取最近一次渲染的 wav 字节（导出用）。 */
@@ -514,6 +546,9 @@ export const useSingerStore = defineStore('singer', {
     /* ---- 工程文件（.fufumidi 自包含包）---- */
     /** 当前工程路径；空 = 还没保存过（此时"保存"会走另存为对话框） */
     projectPath: '' as string,
+    projectRevision: '',
+    originalProject: '',
+    migratedAt: '',
     /** 编辑历史栈（song_history 实例；非序列化字段，不进工程文件） */
     _hist: null as any,
     createdAt: '' as string,
@@ -539,7 +574,7 @@ export const useSingerStore = defineStore('singer', {
     /** 调号（-7..7），对应 ustx 的 key */
     keySf: 0,
     /** 打开工程后没落到本地的伴奏（包里缺文件 / 解包失败） */
-    missingAudio: [] as { trackId: string; fileName: string; asset: string }[],
+    missingAudio: [] as { trackId: string; fileName: string; asset: string; sourcePath?: string }[],
     /**
      * ★ **按轨道**存放渲染结果 —— 多条声部轨要能同时发声，就不能像以前那样
      *   只留"最后一次渲染"的一份字节（那等于"渲一条就顶掉上一条"）。
@@ -586,16 +621,17 @@ export const useSingerStore = defineStore('singer', {
 
   getters: {
     /**
-     * 渲染结果是否**已过期**（音符/歌词在渲染之后被改过）。
+     * 渲染结果是否**已过期**（渲染之后音符、歌词、曲线、歌手或调参等变化）。
      *
      * 以前没有任何标记：改了音符再播放，听到的还是上一次渲染的音频，
-     * 用户只会觉得"调了没反应"。这里按"渲染当时的音符指纹"比对。
+     * 用户只会觉得"调了没反应"。这里按完整的渲染状态签名比对。
      */
     staleRenderIds(state): string[] {
       const out: string[] = [];
       for (const t0 of state.tracks) {
         if (!state.renderByTrack[t0.id]) continue;
-        if (t0.renderSig && t0.renderSig !== noteSignature(t0.notes)) out.push(t0.id);
+        const sig = renderSignature(t0, { bpm: state.bpm, tempoMap: state.tempoMap, sampleNote: state.sampleNote, automationClips: state.automationClips, device: state.device });
+        if (t0.renderSig && t0.renderSig !== sig) out.push(t0.id);
       }
       return out;
     },
@@ -915,16 +951,17 @@ export const useSingerStore = defineStore('singer', {
     patchTrack(id: string, patch: Partial<SingTrack>) {
       const t = this.tracks.find(x => x.id === id);
       if (!t) return;
+      const engineChanged = patch.engine !== undefined && patch.engine !== t.engine;
       Object.assign(t, patch);
       // 轨增益 = 可自动化参数（注册表 track.gain）
       if (patch.gainDb !== undefined) this.touchParam('track.gain', Number(patch.gainDb), { trackId: id });
       // ★ 换引擎时清掉另一侧的歌手，避免「UTAU 轨指向 DiffSinger 声库」这类脏数据
-      if (patch.engine && patch.engine !== t.engine) {
+      if (engineChanged) {
         t.singer = '';
         t.singerName = '';
         // 新引擎用不到的自动化目标一并清掉（DiffSinger 没有 DYN/BRE/GEN，
         // 留着就是"文件里有数据、界面上永远看不见"）
-        t.curves = normalizeCurves(t.curves || [], patch.engine, t.kind);
+        t.curves = normalizeCurves(t.curves || [], t.engine, t.kind);
       }
     },
     /** 轨道按引擎分组（渲染时用） */
@@ -1183,7 +1220,8 @@ export const useSingerStore = defineStore('singer', {
         return n;
       });
       tr.notes.sort((a, b) => a.startBeat - b.startBeat);
-      tr.renderSig = '';            // 音符变了 → 之前的渲染标为过期
+      // Keep the old renderSig so staleRenderIds can detect the mismatch; an empty
+      // signature was previously ignored and made the replaced notes look current.
       this.selectedIds = [];
       this.selectedId = '';
       return tr.notes.length;
@@ -1205,22 +1243,61 @@ export const useSingerStore = defineStore('singer', {
       }
     },
 
-    /* ---------------- 撤销 / 重做（音符级编辑快照） ----------------
-     * 快照 = 各轨的 notes / curves / pitchCurve（JSON 序列化去响应式）。
-     * PianoRoll 的画布编辑（拖拽/删除/泳道/音素）都会先 pushUndo ——
-     * 之前 rollApi 没提供这些方法、全部判空跳过，等于**没有撤销**。 */
+    /* ---------------- 撤销 / 重做（完整轨道状态快照 v2） ----------------
+     * 快照 = 全部轨道（含结构、FX、调参、音频剪辑；不含 renderSig）、
+     * automationClips、soloMuted 与 activeTrackId。旧 v1 快照仍走仅音符路径。
+     * 所有编辑动作应在修改前 pushUndo；历史栈最多 50 份。 */
     _snapshotNotes(): string {
+      // v2 restores the full editable track state (tracks array, FX, params,
+      // audio clip metadata), not only note data. `renderSig` is deliberately
+      // excluded: it describes which rendered audio is still current and must
+      // not be rewound with the model.
+      const tracks = (this.tracks || []).map((t: any) => {
+        const row: any = {};
+        for (const k of Object.keys(t)) if (k !== 'renderSig') row[k] = t[k];
+        row.notes = Array.isArray(row.notes) ? row.notes : [];
+        row.curves = Array.isArray(row.curves) ? row.curves : [];
+        row.pitchCurve = Array.isArray(row.pitchCurve) ? row.pitchCurve : [];
+        return row;
+      });
       return JSON.stringify({
-        tracks: (this.tracks || []).map((t: any) => ({
-          id: t.id, notes: t.notes, curves: t.curves || [], pitchCurve: t.pitchCurve || [],
-        })),
+        v: 2, tracks,
         // automation clip 也是工程内容：撤销「加/删/拖动 clip」必须能一起回滚
         clips: this.automationClips || [],
+        soloMuted: this._soloMuted || [],
+        activeTrackId: this.activeTrackId || '',
       });
     },
     _restoreNotes(s: string) {
       const parsed: any = JSON.parse(s);
-      // 兼容旧快照（纯数组 = 只有 tracks）
+      if (parsed && !Array.isArray(parsed) && parsed.v === 2) {
+        const sigById = new Map<string, any>((this.tracks || []).map((t: any) => [t.id, t.renderSig]));
+        const rows: any[] = Array.isArray(parsed.tracks) ? parsed.tracks : [];
+        this.tracks = rows.map((r: any) => {
+          const row = { ...r };
+          row.renderSig = sigById.get(r.id) || '';
+          row.notes = Array.isArray(row.notes) ? row.notes : [];
+          row.curves = Array.isArray(row.curves) ? row.curves : [];
+          row.pitchCurve = Array.isArray(row.pitchCurve) ? row.pitchCurve : [];
+          return row;
+        });
+        this.automationClips = Array.isArray(parsed.clips) ? parsed.clips : [];
+        if (Array.isArray(parsed.soloMuted)) this._soloMuted = parsed.soloMuted;
+        this.activeTrackId = parsed.activeTrackId || '';
+        if (!this.tracks.some((t: any) => t.id === this.activeTrackId)) this.activeTrackId = this.tracks[0]?.id || '';
+        const ids = new Set<string>(this.tracks.map((t: any) => t.id));
+        for (const mapName of ['renderByTrack', 'renderPrevByTrack', '_phraseCache']) {
+          const map: any = (this as any)[mapName];
+          if (!map) continue;
+          for (const id of Object.keys(map)) if (!ids.has(id)) delete map[id];
+        }
+        const live = new Set<string>();
+        for (const t of this.tracks as any[]) for (const n of (t.notes || [])) live.add(n.id);
+        if (this.selectedId && !live.has(this.selectedId)) this.selectedId = null;
+        this.selectedIds = (this.selectedIds || []).filter((id: string) => live.has(id));
+        return;
+      }
+      // 兼容旧快照（纯数组 = 只有 tracks；v1 对象仅有 notes/curves/pitchCurve）
       const rows: any[] = Array.isArray(parsed) ? parsed : (parsed.tracks || []);
       const byId = new Map<string, any>(rows.map(r => [r.id, r]));
       for (const t of this.tracks as any[]) {
@@ -1366,10 +1443,10 @@ export const useSingerStore = defineStore('singer', {
      * `replace=true` 清空原有音符（导入通常是"换一首"）。
      */
     applyMidiTrack(trackId: string, midiTrack: any, tpb: number,
-                   bpm?: number, replace = true): number {
+                   bpm?: number, replace = true, pushHistory = true): number {
       const tr = this.tracks.find(t => t.id === trackId);
       if (!tr) return 0;
-      this.pushUndo();
+      if (pushHistory) this.pushUndo();
       const spq = tpb || 480;                       // ticks per quarter note
       const items = (midiTrack.notes || []).map((n: any) => ({
         startBeat: n.start / spq,
@@ -1422,6 +1499,9 @@ export const useSingerStore = defineStore('singer', {
     newProject() {
       this.clearAll();
       this.projectPath = '';
+      this.projectRevision = '';
+      this.originalProject = '';
+      this.migratedAt = '';
       this.createdAt = '';
       this.meta = { title: '', comment: '', artist: '', timeSig: '4/4', alignMs: 0, groups: [] };
       this.tempoMap = [];
@@ -1440,9 +1520,9 @@ export const useSingerStore = defineStore('singer', {
      *      —— 走一次 JSON 往返彻底断开响应式 Proxy；
      *   2. `assets` 同理。结构化克隆对 Proxy 一律拒绝（渲染那边已踩过一次）。
      *
-     * @returns 空串 = 成功；非空 = 要显示给用户的提示/错误
+     * @returns null = 取消，空串 = 保存完成，其余为错误提示。
      */
-    async saveProject(saveAs = false): Promise<string> {
+    async saveProject(saveAs = false): Promise<string | null> {
       if (!isDesktop || !bridge) return '桌面版才能保存工程';
       const b = bridge as any;
       if (!b.project || typeof b.project.save !== 'function') return '当前版本不支持工程文件';
@@ -1465,15 +1545,31 @@ export const useSingerStore = defineStore('singer', {
           json: plain,
           assets: assets.map((a: any) => ({ id: a.id, srcPath: a.srcPath, fileName: a.fileName })),
           filePath: saveAs ? '' : this.projectPath,
+          currentPath: this.projectPath,
+          originalPath: this.originalProject,
+          revision: this.projectRevision,
+          migratedAt: this.migratedAt,
           suggestName: this.meta.title || 'song',
         });
-        if (!r || !r.ok) return (r && r.cancelled) ? '' : ((r && r.error) || '保存失败');
-        this.projectPath = r.filePath || this.projectPath;
-        this.createdAt = plain.createdAt;
-        const miss = (r.missing || []) as string[];
-        if (miss.length) {
-          return '已保存，但有 ' + miss.length + ' 个伴奏文件没读到、未打进包：' + miss.join('、');
+        if (r?.cancelled) return null;
+        if (!r?.ok) {
+          if (r?.code === 'COPY_REQUIRED') return translate('请选择与原工程不同的文件名。');
+          if (r?.code === 'CHANGED') return translate('工程已在其他窗口或程序中更改，请另存为副本。');
+          if (r?.code === 'VERIFY_FAILED') return translate('工程包校验失败，原文件未被替换。');
+          if (r?.code === 'MISSING_AUDIO') {
+            const ids = new Set(r.missingIds || []);
+            this.missingAudio = plain.tracks.filter((track: any) => track.audio && ids.has(track.audio.asset))
+              .map((track: any) => ({ trackId: track.id, fileName: track.audio.fileName, asset: track.audio.asset,
+                sourcePath: assets.find((a: any) => a.id === track.audio.asset)?.srcPath }));
+            return translate('有伴奏缺失，已停止保存。请重新关联或移除对应轨道。');
+          }
+          return r?.error || translate('保存失败');
         }
+        this.projectPath = r.filePath;
+        this.projectRevision = r.revision;
+        this.migratedAt = r.migratedAt || '';
+        this.createdAt = plain.createdAt;
+        this.missingAudio = missingAssets(this.tracks);
         return '';
       } catch (e) {
         return String((e as any)?.message || e);
@@ -1483,21 +1579,28 @@ export const useSingerStore = defineStore('singer', {
     /**
      * 打开工程：弹窗选 `.fufumidi` → 校验 → 解包伴奏 → 灌进 store。
      *
-     * 返回的提示串分两类，UI 都要显示：
-     *   * 失败（非空且 `projectPath` 没变）：工程没打开
-     *   * 成功但有缺失（以「工程已打开」开头）：能继续用，只是伴奏听不了
+     * 取消返回 null，失败返回原因，成功返回空串。缺少的伴奏由轨道列表提示。
      */
-    async openProject(): Promise<string> {
+    async openProject(): Promise<string | null> {
       if (!isDesktop || !bridge) return '桌面版才能打开工程';
       const b = bridge as any;
       if (!b.project || typeof b.project.open !== 'function') return '当前版本不支持工程文件';
       let r: any;
       try {
+        const revision = this.histRev;
+        const metadata = JSON.stringify([this.meta, this.bpm, this.keySf, this.tempoMap, this.sigMap]);
         r = await b.project.open();
+        if (r?.ok && (revision !== this.histRev || metadata !== JSON.stringify([this.meta, this.bpm, this.keySf, this.tempoMap, this.sigMap]))) {
+          return translate('工程打开期间发生了编辑，请保存后重试。');
+        }
       } catch (e) {
         return String((e as any)?.message || e);
       }
-      if (!r || !r.ok) return (r && r.cancelled) ? '' : ((r && r.error) || '打开失败');
+      if (r?.cancelled) return null;
+      if (r?.code === 'INVALID_AUDIO') return translate('无法验证工程中的伴奏文件，请使用原工程或备份。');
+      if (r?.code === 'CHANGED') return translate('工程已在其他窗口或程序中更改，请另存为副本。');
+      if (r?.code === 'UNSUPPORTED_PROJECT') return translate('工程格式或版本不受支持，请检查文件或升级应用。');
+      if (!r?.ok) return r?.error || translate('打开失败');
 
       // ★ OpenUTAU 工程（.ust/.ustx）：引擎侧给的是 tick/ms 单位的导入数据，
       //   先转成 `.fufumidi` 形状（拍），再走同一套 parseProject 校验。
@@ -1535,15 +1638,18 @@ export const useSingerStore = defineStore('singer', {
       this.automationClips = (proj.automationClips || []) as AutomationClip[];
       // ★ 导入的 OpenUTAU 工程：projectPath 置空 —— 用户的 .ustx 原文件不能被
       //   「保存」覆盖（保存会写 zip 包），首次保存时走另存为生成 .fufumidi。
-      this.projectPath = r.external ? '' : (r.filePath || '');
+      this.originalProject = r.legacy ? r.filePath : '';
+      this.projectPath = r.external || r.legacy ? '' : (r.filePath || '');
+      this.projectRevision = this.projectPath ? r.revision : '';
+      this.migratedAt = !r.legacy && typeof rawJson.migration?.at === 'string' &&
+        Number.isFinite(Date.parse(rawJson.migration.at)) ? rawJson.migration.at : '';
       this.selectedId = null;
       this.selectedIds = [];
       this.lastTweaked = null;              // 新工程：上一条「最后调整」已失效
       this.missingAudio = missingAssets(tracks);
       this.clearHistory();
 
-      const n = this.missingAudio.length;
-      return n ? '工程已打开，但有 ' + n + ' 个伴奏文件缺失（包里没有或解包失败）' : '';
+      return '';
     },
 
     /* ---------------- OpenUtau .ustx 互转 ---------------- */
@@ -1602,6 +1708,9 @@ export const useSingerStore = defineStore('singer', {
       this.automationClips = (proj.automationClips || []) as AutomationClip[];
       // ★ 导入的 .ustx 不是 .fufumidi —— projectPath 置空，"保存"会走另存为
       this.projectPath = '';
+      this.projectRevision = '';
+      this.originalProject = '';
+      this.migratedAt = '';
       this.selectedId = null;
       this.selectedIds = [];
       this.lastTweaked = null;              // 新工程：上一条「最后调整」已失效
@@ -1990,7 +2099,7 @@ export const useSingerStore = defineStore('singer', {
           this.renderByTrack[trackId] = bytes;
           // 记下"这一版是拿什么音符渲出来的"，之后改音符就能提示"渲染已过期"
           const t0 = this.tracks.find((x) => x.id === trackId);
-          if (t0) t0.renderSig = noteSignature(t0.notes);
+          if (t0) t0.renderSig = renderSignature(t0, { bpm: this.bpm, tempoMap: this.tempoMap, sampleNote: this.sampleNote, automationClips: this.automationClips, device: this.device });
           /* ★ A/B 对比（§4.6）：把**上一版**留成 A。新开一条 URL 给 A ——
              紧接着 revoke 掉的是旧的 renderUrl（它指向的正是这一版旧音频），不会误伤。 */
           if (prev && prev.length) {
@@ -2159,17 +2268,6 @@ export const useSingerStore = defineStore('singer', {
       return mergedCurvePoints(base, 'PIT', this.automationClips || [], tr.id);
     },
 
-    /** 渲染上下文串：这些设置一变，所有乐句缓存作废（换歌手/换引擎/改 BPM 都不能复用旧音频） */
-    _renderCtxKey(tr: SingTrack): string {
-      return [
-        'utau', tr.singer || '', String(this.bpm),
-        normalizeSampleNote(this.sampleNote), tr.language || '',
-        tr.resampler || '', tr.wavtool || '',
-        // PIT 不进每音符 payload，只能靠上下文串带动缓存失效
-        'pit:' + JSON.stringify(this._pitPoints(tr)),
-      ].join('|');
-    },
-
     /**
      * UTAU 渲染 —— §4.6 **乐句级增量**。
      *
@@ -2179,10 +2277,46 @@ export const useSingerStore = defineStore('singer', {
     async _renderUtau(tr: SingTrack, outPath?: string): Promise<string> {
       if (!isDesktop || !bridge) return '网页端暂不支持 UTAU 渲染';
       const t0 = performance.now();
+      const settings = await (bridge as any).getSettings?.();
+      try {
+        localStorage.setItem('fufumidi_utau_renderer', String(settings?.utau_renderer || 'CLASSIC'));
+        localStorage.setItem('fufumidi_utau_engine', String(settings?.utau_engine || ''));
+      } catch (_) { /* localStorage unavailable in tests */ }
       const notes = this._utauPayload(tr);
-      const ctxKey = this._renderCtxKey(tr);
+      const pit = this._pitPoints(tr);
+      const context = {
+        voicebank: tr.singer,
+        renderer: settings?.utau_renderer || 'CLASSIC',
+        // 老工程里可能存着 'a'（当年当成别名用）→ 渲染前归一化成音名，否则整轨渲染直接报"无法解析音名"
+        sampleNote: normalizeSampleNote(this.sampleNote),
+        bpm: this.bpm,
+        // 多点变速（拍单位）：导入的 ustx 变速段在这里进渲染管线
+        tempoMap: this.tempoMap.map((p: any) => ({ beat: p.beat, bpm: p.bpm })),
+        // 自动化子轨（连续曲线值进渲染）：只送 render 模式的曲线（DYN/BRE/GEN）；
+        // 音高曲线（音分，相对音符音高的偏差）镜像成 PIT —— render_phrase 会对
+        // 渲染音高做 pitches[i] += pitd.sample(...) 偏差应用。
+        // ★ 送的是**烘焙后**的点：clip 覆盖已经合并进去，引擎侧不需要认识 clip。
+        curves: ['DYN', 'BRE', 'GEN']
+          .map((abbr) => ({
+            abbr,
+            points: mergedCurvePoints(
+              (curveOf(tr, abbr)?.points) || [], abbr, this.automationClips || [], tr.id),
+          }))
+          .filter((c) => c.points.length)
+          .concat(pit.length
+            ? [{ abbr: 'PIT', points: pit }]
+            : []),
+      };
+      // 直写必须实际生成文件。变速工程交给引擎整轨处理，避免用固定拍长切错窗口。
+      if (outPath || context.tempoMap.some(p => p.bpm !== context.bpm)) {
+        const r = await (bridge as any).utauRenderTrack({ ...context, notes, outPath });
+        return this._acceptResult(r, 'UTAU', outPath ? undefined : tr.id);
+      }
       const phrases = splitPhrases(tr.notes, PHRASE_GAP_BEATS);
       if (!phrases.length) return '该轨道没有音符';
+      // 切点受相邻乐句影响，时间布局改变时不能把旧字节移到新的起点。
+      const ctxKey = JSON.stringify([context, settings?.utau_engine, tr.language, tr.resampler,
+        tr.wavtool, phrases.map(p => [p.startBeat, p.endBeat])]);
       let entry = this._phraseCache[tr.id];
       if (!entry || entry.key !== ctxKey) {
         entry = { key: ctxKey, tailMs: 0, sr: 44100, totalMs: 0, phrases: [] };
@@ -2191,7 +2325,7 @@ export const useSingerStore = defineStore('singer', {
       const cache: TrackPhraseCache = entry;
       const beatMs = 60000 / Math.max(1, this.bpm);
       const lastEndMs = phrases.reduce((mx, p) => Math.max(mx, p.endBeat * beatMs), 0);
-      const sigs = phrases.map((p) => phraseSignature(p.idx.map((i) => notes[i]), ctxKey));
+      const sigs = phrases.map((p) => phraseSignature(p.idx.map((i) => notes[i]), ''));
       const hits = phrases.map((p, i) => !!cache.phrases[i] && cache.phrases[i].hash === sigs[i]);
       const missIdx = phrases.map((p, i) => i).filter((i) => !hits[i]);
       let calls = 0, rendered = 0, warnings: string[] = this.renderWarnings;
@@ -2201,38 +2335,24 @@ export const useSingerStore = defineStore('singer', {
         // 索引越界时宁可少送一个音符，也不要把 undefined 塞进 payload（引擎会解析失败）
         const missNotes = missIdx.flatMap((i) => (phrases[i]?.idx || []).map((k) => notes[k]).filter(Boolean));
         const r = await (bridge as any).utauRenderTrack({
-          voicebank: tr.singer,
-          notes: outPath ? notes : missNotes,
-          ...(outPath ? { outPath } : {}),
-          // 老工程里可能存着 'a'（当年当成别名用）→ 渲染前归一化成音名，否则整轨渲染直接报"无法解析音名"
-          sampleNote: normalizeSampleNote(this.sampleNote),
-          bpm: this.bpm,
-          // 多点变速（拍单位）：导入的 ustx 变速段在这里进渲染管线
-          tempoMap: this.tempoMap.map((p: any) => ({ beat: p.beat, bpm: p.bpm })),
-          // 自动化子轨（连续曲线值进渲染）：只送 render 模式的曲线（DYN/BRE/GEN）；
-          // 音高曲线（音分，相对音符音高的偏差）镜像成 PIT —— render_phrase 会对
-          // 渲染音高做 pitches[i] += pitd.sample(...) 偏差应用。
-          // ★ 送的是**烘焙后**的点：clip 覆盖已经合并进去，引擎侧不需要认识 clip。
-          curves: ['DYN', 'BRE', 'GEN']
-            .map((abbr) => ({
-              abbr,
-              points: mergedCurvePoints(
-                (curveOf(tr, abbr)?.points) || [], abbr, this.automationClips || [], tr.id),
-            }))
-            .filter((c) => c.points.length)
-            .concat(this._pitPoints(tr).length
-              ? [{ abbr: 'PIT', points: this._pitPoints(tr) }]
-              : []),
+          notes: missNotes,
+          ...context,
         });
         calls = 1;
         if (!r || !r.ok) return (r && r.error) || '渲染失败';
-        if (outPath) return this._acceptResult(r, 'UTAU', undefined);
+
         warnings = r.warnings || [];
         const bytes = r.bytes instanceof Uint8Array ? r.bytes : new Uint8Array(r.bytes || []);
         const wav = parseWav(bytes);
+        const engineKey = JSON.stringify([r.engine, r.engineVersion, wav.sr]);
+        if (missIdx.length < phrases.length && cache.engineKey !== engineKey) {
+          delete this._phraseCache[tr.id];
+          return this._renderUtau(tr);
+        }
+        cache.engineKey = engineKey;
         cache.sr = wav.sr || 44100;
-        if (missIdx.length === phrases.length) {
-          // 整轨都在这一次里 → 顺便重新量"尾音"（引擎给的时长 - 最后一个音符结束）
+        if (missIdx.includes(phrases.length - 1)) {
+          // 包含最后一句 → 顺便重新量"尾音"（引擎给的时长 - 最后一个音符结束）
           const dur = Number(r.duration_ms) || (wav.frames / wav.sr) * 1000;
           cache.tailMs = Math.max(0, dur - lastEndMs);
         }
@@ -2245,15 +2365,6 @@ export const useSingerStore = defineStore('singer', {
           const w = sliceSegment(wav, win.startMs, win.endMs);
           cache.phrases[i] = { hash: sig, startMs: w.startMs, endMs: w.endMs, bytes: w.bytes };
           rendered += 1;
-        }
-        // 命中的句子：字节可复用，窗口照新的写（窗口只有在邻居变了时才会动，那时邻居也在 miss 里）
-        for (let i = 0; i < phrases.length; i++) {
-          const cp = cache.phrases[i];
-          const win = wins[i];
-          if (hits[i] && cp && win) {
-            cp.startMs = win.startMs;
-            cp.endMs = win.endMs;
-          }
         }
       }
       const totalMs = cache.totalMs || Math.max(1, lastEndMs + cache.tailMs + 120);

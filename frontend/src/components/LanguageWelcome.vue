@@ -46,18 +46,18 @@ function skip() {
 <style scoped>
 .lang-welcome-mask { position: fixed; inset: 0; z-index: var(--z-overlay); display: grid; place-items: center; padding: var(--sp-4); background: color-mix(in srgb, var(--canvas) 66%, transparent); backdrop-filter: blur(8px); }
 .lang-welcome-card { width: min(620px, 100%); padding: clamp(22px, 4vw, 36px); border: 1px solid color-mix(in srgb, var(--ornament) 45%, var(--hairline)); border-radius: var(--r-xl, 18px); background: color-mix(in srgb, var(--surface) 92%, transparent); box-shadow: var(--sh-3); color: var(--text); }
-.lw-brand { display: flex; align-items: center; gap: 9px; margin-bottom: 18px; }
-.lw-logo { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 800; }
+.lw-brand { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 18px; }
+.lw-logo { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--accent); color: var(--on-accent); font-weight: 800; }
 .lw-brand b { font-size: var(--fs-lg); letter-spacing: -.02em; }
 .lw-eyebrow { margin-left: auto; color: var(--accent-sky); font: var(--fs-xs) var(--font-num); letter-spacing: .16em; }
 .lang-welcome-card h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); letter-spacing: -.03em; }
 .lw-lead { margin: 8px 0 20px; color: var(--text2); font-size: var(--fs-sm); }
-.lw-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.lw-item { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; padding: 14px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); color: var(--text); text-align: left; cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.lw-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
+.lw-item { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px var(--sp-2); padding: 14px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); color: var(--text); text-align: left; cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
 .lw-item:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--canvas)); transform: translateY(-1px); }
 .lw-item b { font-size: var(--fs-md); }
 .lw-item small { grid-column: 1; color: var(--text3); font-size: var(--fs-xs); }
 .lw-item svg { grid-column: 2; grid-row: 1 / span 2; color: var(--accent); }
-.lw-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; color: var(--text3); font-size: var(--fs-xs); }
+.lw-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-top: 18px; color: var(--text3); font-size: var(--fs-xs); }
 @media (max-width: 520px) { .lw-grid { grid-template-columns: 1fr; } .lw-foot { align-items: flex-start; flex-direction: column; } }
 </style>

@@ -52,9 +52,10 @@ function usedKeys(file) {
 function dictKeys(file) {
   const text = fs.readFileSync(file, 'utf8');
   const keys = new Set();
-  const re = /^\s*'((?:\\.|[^'\\])*)'\s*:/gm;
+  // 两种引号都是有效的词典键，和 usedKeys 一样处理转义。
+  const re = /^\s*(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*:/gm;
   let m;
-  while ((m = re.exec(text))) keys.add(m[1].replace(/\\'/g, "'"));
+  while ((m = re.exec(text))) keys.add(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'));
   return keys;
 }
 

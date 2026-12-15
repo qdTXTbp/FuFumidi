@@ -130,8 +130,8 @@
     </div>
   </div>
   <div class="note">
-    <span class="zh">建议：所有引擎调用、文件操作都放在主进程插件里；渲染层脚本只负责界面反馈。</span>
-    <span class="en">Tip: keep engine calls and file operations in the main-process plugin; the renderer script only handles UI feedback.</span>
+    <span class="zh">建议：引擎调用放在入口脚本（worker）里；渲染层脚本只负责界面反馈。</span>
+    <span class="en">Tip: keep engine calls in the entry script (worker); the renderer script only handles UI feedback.</span>
   </div>
 
   <!-- ==================== 2. 安装 ==================== -->
@@ -155,21 +155,25 @@
   <h2><span class="num">03</span><span class="zh">插件清单 plugin.json</span><span class="en">The plugin.json manifest</span></h2>
   <pre><code>{
   <span class="s">"id"</span>: <span class="s">"my-plugin"</span>,      <span class="c">// 唯一 ID：小写字母/数字/-/_，必填</span>
+  <span class="s">"apiVersion"</span>: 1,            <span class="c">// 新插件声明 API 1；不声明按旧版兼容加载</span>
+  <span class="s">"permissions"</span>: [<span class="s">"engine.run"</span>, <span class="s">"settings"</span>, <span class="s">"ui"</span>, <span class="s">"events"</span>, <span class="s">"app"</span>],  <span class="c">// 声明 apiVersion 后按能力裁剪</span>
   <span class="s">"name"</span>: <span class="s">"我的插件"</span>,      <span class="c">// 展示名</span>
   <span class="s">"version"</span>: <span class="s">"1.0.0"</span>,
   <span class="s">"author"</span>: <span class="s">"作者"</span>,
   <span class="s">"description"</span>: <span class="s">"一句话说明"</span>,
-  <span class="s">"entry"</span>: <span class="s">"index.js"</span>,    <span class="c">// 主进程入口，必填（CommonJS）</span>
-  <span class="s">"renderer"</span>: <span class="s">"ui.js"</span>,     <span class="c">// 可选：注入到界面环境的脚本</span>
+  <span class="s">"entry"</span>: <span class="s">"index.js"</span>,    <span class="c">// 插件入口，默认在独立 worker 运行，必填（CommonJS）</span>
+  <span class="s">"renderer"</span>: <span class="s">"ui.js"</span>,     <span class="c">// 可选：sandbox iframe 中的界面脚本</span>
   <span class="s">"commands"</span>: [<span class="s">"hello"</span>]   <span class="c">// 可选：声明命令，设置页会列出按钮</span>
 }</code></pre>
   <table>
     <tr><th><span class="zh">字段</span><span class="en">Field</span></th><th><span class="zh">必填</span><span class="en">Required</span></th><th><span class="zh">说明</span><span class="en">Notes</span></th></tr>
     <tr><td><code>id</code></td><td><span class="zh">是</span><span class="en">yes</span></td><td><span class="zh">全局唯一，用于启用状态与消息路由。只能含小写/大写字母、数字、<code>-</code>、<code>_</code></span><span class="en">Globally unique; used for enable state and message routing. Letters, digits, <code>-</code>, <code>_</code> only</span></td></tr>
     <tr><td><code>name</code></td><td><span class="zh">否</span><span class="en">no</span></td><td><span class="zh">展示名，缺省用 id</span><span class="en">Display name, defaults to id</span></td></tr>
-    <tr><td><code>entry</code></td><td><span class="zh">是</span><span class="en">yes</span></td><td><span class="zh">主进程入口，相对本目录</span><span class="en">Main-process entry, relative to this folder</span></td></tr>
-    <tr><td><code>renderer</code></td><td><span class="zh">否</span><span class="en">no</span></td><td><span class="zh">渲染层脚本，随启用注入一次</span><span class="en">Renderer script, injected once when enabled</span></td></tr>
+    <tr><td><code>entry</code></td><td><span class="zh">是</span><span class="en">yes</span></td><td><span class="zh">插件入口，相对本目录；默认在独立 worker 运行</span><span class="en">Plugin entry relative to this folder; runs in an isolated worker by default</span></td></tr>
+    <tr><td><code>renderer</code></td><td><span class="zh">否</span><span class="en">no</span></td><td><span class="zh">渲染层脚本，在 sandbox iframe 中加载</span><span class="en">Renderer script loaded in a sandbox iframe</span></td></tr>
     <tr><td><code>commands</code></td><td><span class="zh">否</span><span class="en">no</span></td><td><span class="zh">声明命令名，设置页据此列出按钮（实际仍须在 activate 中 register）</span><span class="en">Declared command names shown as buttons (still must be register()ed in activate)</span></td></tr>
+    <tr><td><code>apiVersion</code></td><td><span class="zh">否（新插件建议声明）</span><span class="en">no (recommended for new plugins)</span></td><td><span class="zh">当前支持 1；不声明时沿用旧版兼容模式并提示；声明的版本不被支持时安装和加载都会拒绝。</span><span class="en">Currently supports 1; omitted manifests keep the legacy compatibility mode with a notice; unsupported declared versions are refused on install and load.</span></td></tr>
+    <tr><td><code>permissions</code></td><td><span class="zh">否</span><span class="en">no</span></td><td><span class="zh">声明 apiVersion 后仅开放列出的可选能力（<code>commands</code>/<code>log</code> 始终可用；可选 <code>engine.run</code>、<code>settings</code>、<code>ui</code>、<code>events</code>、<code>app</code>）。未声明 apiVersion 时按旧规则兼容。</span><span class="en">With apiVersion, only listed optional capabilities are exposed (commands/log always; optional engine.run, settings, ui, events, app). Legacy manifests keep old rules.</span></td></tr>
   </table>
 
   <!-- ==================== 4. 入口 ==================== -->
@@ -196,10 +200,10 @@
   <div class="api-item">
     <div class="sig">ctx.commands.register(name, fn)</div>
     <div class="desc">
-      <span class="zh">注册一个命令。<code>fn</code> 返回 Promise 或值；渲染层点击「设置 → 插件」页对应按钮时调用，返回值会以 toast 展示（对象会被 JSON 序列化）。注册前建议先 <code>unregister</code> 旧的同名命令，避免重复注册。</span>
-      <span class="en">Register a command. <code>fn</code> returns a Promise or value; it is invoked when the user clicks the matching button on the Settings → Plugins page, and the return value is shown as a toast (objects are JSON-serialized). Unregister any previous same-name command first to avoid duplicates.</span>
+      <span class="zh">注册一个命令。<code>fn</code> 返回 Promise 或值；渲染层点击「设置 → 插件」页对应按钮时调用，返回值会以 toast 展示（对象会被 JSON 序列化）。同名命令再次 <code>register</code> 会覆盖旧处理器；无需先注销。</span>
+      <span class="en">Register a command. <code>fn</code> returns a Promise or value; it is invoked when the user clicks the matching button on the Settings → Plugins page, and the return value is shown as a toast (objects are JSON-serialized). Registering the same command name again replaces the previous handler.</span>
     </div>
-    <div class="ret"><span class="zh">注意：重复 activate 不会覆盖，请自行 unregister。</span><span class="en">Note: repeated activate does not overwrite; unregister yourself.</span></div>
+    <div class="ret"><span class="zh">注意：同名命令再次 register 会覆盖旧处理器；没有 unregister。</span><span class="en">Note: registering the same command name again replaces the old handler; there is no unregister.</span></div>
   </div>
 
   <div class="api-item">
@@ -257,7 +261,7 @@
   <div class="api-item">
     <div class="sig">ctx.log(...args)</div>
     <div class="desc">
-      <span class="zh">输出到「设置 → 插件」日志区与主进程控制台，自动带插件名前缀。</span>
+      <span class="zh">输出到「设置 → 插件」日志区与宿主日志，自动带插件名前缀。</span>
       <span class="en">Log to the plugin log panel and the main-process console, prefixed with the plugin id.</span>
     </div>
   </div>
@@ -301,8 +305,8 @@
   <!-- ==================== 7. 渲染层 ==================== -->
   <h2><span class="num">07</span><span class="zh">渲染层脚本 renderer</span><span class="en">Renderer scripts</span></h2>
   <p>
-    <span class="zh"><code>renderer</code> 指向的脚本会被注入界面环境，可操作 DOM、调用 <code>window.fuBridge</code> 与 <code>toast()</code>。主进程插件用 <code>ctx.ui.broadcast</code> 发消息：</span>
-    <span class="en">The <code>renderer</code> script is injected into the UI and can manipulate the DOM, call <code>window.fuBridge</code> and <code>toast()</code>. The main-process plugin sends messages with <code>ctx.ui.broadcast</code>:</span>
+    <span class="zh"><code>renderer</code> 指向的脚本在 sandbox iframe 中运行：可操作该 iframe 的 DOM，使用受限的 <code>window.fuBridge</code>（pickFile / plugins.invoke）与 <code>toast()</code>；不提供 <code>fs</code>、<code>child_process</code> 或应用主界面 DOM。入口脚本（worker）用 <code>ctx.ui.broadcast</code> 发消息：</span>
+    <span class="en">The <code>renderer</code> script runs in a sandbox iframe: it can manipulate that iframe's DOM and use the limited <code>window.fuBridge</code> (pickFile / plugins.invoke) and <code>toast()</code>; there is no <code>fs</code>, <code>child_process</code>, or app DOM. The entry script (worker) sends messages with <code>ctx.ui.broadcast</code>:</span>
   </p>
   <pre><code><span class="c">// ui.js —— 界面环境</span>
 (<span class="k">function</span> () {
@@ -313,8 +317,8 @@
   });
 })();</code></pre>
   <div class="warn">
-    <span class="zh">渲染层脚本一旦注入，跨插件重载不会再次注入（按插件 id 去重）。渲染层异常不会影响主进程，但请自行 try/catch。</span>
-    <span class="en">A renderer script is injected once per plugin id across rescans. Renderer errors do not affect the main process, but do wrap your code in try/catch.</span>
+    <span class="zh">渲染层脚本在 sandbox iframe 中加载，每次打开该插件界面都会重新加载。异常不会影响宿主，但请自行 try/catch。</span>
+    <span class="en">The renderer script loads in a sandbox iframe and reloads each time that plugin UI is opened. Errors do not affect the host, but do wrap your code in try/catch.</span>
   </div>
 
   <!-- ==================== 8. 事件 ==================== -->
@@ -370,15 +374,15 @@
   <ul>
     <li><span class="zh">命令与事件回调保持异步安全：返回 Promise，或使用 try/catch，勿让异常抛出到主程序。</span><span class="en">Keep command and event callbacks async-safe: return Promises or use try/catch; never let exceptions escape to the host.</span></li>
     <li><span class="zh">勿在 <code>activate</code> 中做长时间同步阻塞（如同步读大文件）；如需耗时工作，用 <code>ctx.engine.run</code> 或异步接口。</span><span class="en">Do not block synchronously in <code>activate</code>; move heavy work into <code>ctx.engine.run</code> or async APIs.</span></li>
-    <li><span class="zh">重复注册同名命令不会覆盖——先 <code>unregister</code>。</span><span class="en">Re-registering the same command does not overwrite — <code>unregister</code> first.</span></li>
+    <li><span class="zh">同名命令再次 <code>register</code> 会覆盖旧处理器；没有 <code>unregister</code>。</span><span class="en">Registering the same command name again replaces the old handler; there is no <code>unregister</code>.</span></li>
     <li><span class="zh">插件之间通过 <code>ctx.events.emit</code> 协作时，注意避免互相触发形成死循环。</span><span class="en">When collaborating via <code>ctx.events.emit</code>, guard against mutual triggering loops.</span></li>
     <li><span class="zh">依赖其它模块请本地打包进插件目录，应用不保证全局 Node 模块存在。</span><span class="en">Bundle third-party Node dependencies inside your plugin folder; global modules are not guaranteed.</span></li>
     <li><span class="zh">设置的值会长期保留；改名或升级时做好迁移，避免读到旧结构。</span><span class="en">Settings persist; handle migrations on upgrade so stale structures don't break reads.</span></li>
   </ul>
 
   <div class="foot">
-    <span class="zh">FuFumidi 插件开发文档 · 版本 1.0 · 随应用内置。示例插件见同目录 <code>example-hello/</code>。</span>
-    <span class="en">FuFumidi Plugin Developer Docs · v1.0 · Bundled with the app. See <code>example-hello/</code> in the same directory.</span>
+    <span class="zh">FuFumidi 插件开发文档 · 版本 1.1 · 随应用内置。新插件的 apiVersion / permissions 说明见上。</span>
+    <span class="en">FuFumidi Plugin Developer Docs · v1.1 · Bundled with the app. New plugins should declare apiVersion and permissions.</span>
   </div>
 </div>
 

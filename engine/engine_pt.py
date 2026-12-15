@@ -17,6 +17,7 @@ import os
 import pause_gate
 
 _ENGINE = None
+_DEVICE_FALLBACK = None
 _ENGINE_SEGMENT = None   # 当前推理器使用的 segment_samples（换片段长度要重建）
 _DEVICE = "cpu"   # 引擎实际运行的设备（规范化后：cuda / cpu）
 _QUIET = True
@@ -223,7 +224,7 @@ def _engine_init(onset_threshold=0.3, frame_threshold=0.1, num_threads=None, per
     静默跑 CPU 却误标 GPU，因此这里把设备规范化成 'cuda' / 'cpu' 两种；
     初始化失败时回退 CPU，保证转录不中断。
     """
-    global _ENGINE, _DEVICE, _ENGINE_SEGMENT
+    global _ENGINE, _DEVICE, _ENGINE_SEGMENT, _DEVICE_FALLBACK
     # ★ 识别片段长度：**默认不开启**（用户 2026-10-23）。None = 用库默认
     #   segment_samples（= 训练块长 10s），行为与"没有这个选项"时完全一致；
     #   只有用户显式调了滑条才按 秒*16000 建推理器。
@@ -241,6 +242,7 @@ def _engine_init(onset_threshold=0.3, frame_threshold=0.1, num_threads=None, per
 
         from engine_gpu import torch_device
         _device = torch_device()
+        _DEVICE_FALLBACK = None if _device in ("cpu", "cuda") else "UNSUPPORTED"
         if _device not in ("cuda", "cpu"):
             _device = "cpu"   # DirectML / MPS → CPU（该库不真正支持）
 
@@ -275,6 +277,7 @@ def _engine_init(onset_threshold=0.3, frame_threshold=0.1, num_threads=None, per
         except Exception:
             # 设备初始化失败（DirectML/MPS 兼容性等）→ 回退 CPU
             if _device != "cpu":
+                _DEVICE_FALLBACK = "GPU_INIT"
                 _device = "cpu"
                 _cap = _batch_cap(perf_mode, _device, memory_mode)
                 _inf.forward = _make_patch(_cap)
@@ -346,6 +349,8 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
                           memory_mode=kwargs.get("memory_mode"),
                           log_cb=log_cb)
     _dev = _DEVICE
+    from engine_perf import report_execution
+    report_execution("Piano Transcription", _dev, _DEVICE_FALLBACK)
     _log(log_cb, f"加载钢琴模型（{'GPU · ' + (_gpu.get('name') or _dev) if _dev == 'cuda' else 'CPU 多核'}）…")
     _emit(log_cb, 20, "推理中")
 

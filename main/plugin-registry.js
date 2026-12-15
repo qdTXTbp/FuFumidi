@@ -42,6 +42,7 @@ function markInstalled(root, info) {
     removedAt: 0,
     residual: '',
     installedAt: Date.now(),
+    receipt: info.receipt || null,
     rollback: info.rollback || null,
     pendingActivation: info.pendingActivation || null,
   });

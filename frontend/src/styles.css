@@ -1438,6 +1438,9 @@ body[data-density="relaxed"] .card { border-radius: var(--r-lg); }
 }
 .view-enter-from { opacity: 0; transform: translateY(6px) scale(0.998); }
 .view-leave-to { opacity: 0; transform: translateY(-4px) scale(0.998); }
+/* out-in 路由切换的 warm 延迟计入性能门禁（B5）：离场只保留短反馈，
+   避免先等满 220ms 才挂载目标页；入场仍保留常规 --motion-base。 */
+.view-leave-active { transition-duration: var(--motion-fast); }
 
 /* ---------- 分组页内子页签切换（ViewMusic / ViewViews / ViewTranscode / ViewResources） ---------- */
 .group-tab-enter-active, .group-tab-leave-active {

@@ -395,6 +395,8 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
 
     model = _load_model(size, device, log_cb)
     _dev = getattr(getattr(model, "_device", None), "type", "") or "?"
+    from engine_perf import report_execution
+    report_execution("MuScriptor", _dev)
     _log(log_cb, "设备：%s" % ("GPU（%s）" % _dev if _dev != "cpu" else "CPU（较慢）"))
 
     # 官方能直读的文件一律原样交给 libsndfile（保持原采样率/声道，由官方重采样）；
@@ -453,7 +455,8 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
                 _log(log_cb, "GPU 推理失败：%s（%s）—— 已改用 CPU 重跑本次转录"
                      % (kind or "oom", str(e).strip().splitlines()[0][:200]))
                 model = _load_model(size, "cpu", log_cb)
-                _dev = "cpu"
+                _dev = getattr(getattr(model, "_device", None), "type", "") or "cpu"
+                report_execution("MuScriptor", _dev, "GPU_MEMORY" if oom else "GPU_RUNTIME")
                 continue
             # 失败路径也要清掉全曲大小的临时 wav（lead-in 副本可达几百 MB）。
             # remove_temp 幂等且不抛错；真漏了还有 audio_io.sweep_stale_temp 兜底。

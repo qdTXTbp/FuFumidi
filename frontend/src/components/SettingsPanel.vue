@@ -1,5 +1,7 @@
 <script setup>
 // 设置面板（全局系统功能）：外观 / 引擎 / 功能 / 快捷键 / 插件 + 完整性检验警告条
+import LibraryRepair from './LibraryRepair.vue';
+import { previewCleanup } from '../core/previewCleanup.js';
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import Icon from './Icon.vue';
 import { useAppStore } from '../stores/app';
@@ -7,6 +9,7 @@ import { useSettingsStore } from '../stores/settings';
 import { playbackPrefs, playbackSettingsPatch } from '../core/playback_prefs.js';
 import { useCloudStore } from '../stores/cloud';
 import CloudSyncChoiceDialog from './CloudSyncChoiceDialog.vue';
+import { updateBlocker } from '../core/updateGuard';
 import { updatePrompt, updateFailure } from '../core/updatePrompt.js';
 import { t, setLang, getLang } from '../core/i18n.js';
 // P1-14 B4：设置可搜索（索引是纯逻辑，见 core/settings_index.js）
@@ -322,6 +325,24 @@ onBeforeUnmount(() => { try { hpOff && hpOff(); } catch (e) {} });
 /* ---------------- 更新 ---------------- */
 // 简化更新：只显示当前版本号 + 检查更新。检查到新版本 → 弹窗询问是否更新。
 const updateDetail = ref('');
+const stagingMiB = ref('');
+const updateInfo = ref(null);
+function updSize(bytes) {
+  const n = Number(bytes);
+  return Number.isFinite(n) && n > 0 ? (n / 1048576).toFixed(1) + ' MiB' : '';
+}
+function updMethod(kind) {
+  return kind === 'delta' ? t('优先使用差分包') : kind === 'installer' ? t('完整安装包') : t('完整程序包');
+}
+// Shared diagnostics deliberately omit raw messages, paths, URLs and process IDs.
+function updateDiagnostics(result) {
+  const fields = {};
+  if (/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(result?.version || '')) fields.version = result.version;
+  if (/^[A-Za-z]{1,32}$/.test(result?.phase || '')) fields.phase = result.phase;
+  if (/^[A-Z_]{1,32}$/.test(result?.code || '')) fields.code = result.code;
+  if (Number.isSafeInteger(result?.required)) fields.required = result.required;
+  return Object.keys(fields).length ? JSON.stringify(fields, null, 2) : '';
+}
 const updateBusy = ref(false);
 const updateResults = { complete: '应用更新已完成', rolledBack: '应用更新失败，已恢复上一版', rollbackFailed: '应用更新回滚失败', verifying: '正在验证更新后的启动…' };
 let stopUpdateProgress;
@@ -331,7 +352,7 @@ async function readUpdateStatus() {
   if (result) {
     upd.status = t(updateResults[result.phase] || '正在准备替换程序文件…') + ' · ' + result.version;
     upd.failed = result.phase === 'rolledBack' || result.phase === 'rollbackFailed';
-    updateDetail.value = JSON.stringify(result, null, 2);
+    updateDetail.value = updateDiagnostics(result);
   }
   return state;
 }
@@ -347,6 +368,7 @@ onMounted(() => {
   void readUpdateStatus().catch(() => {});
   stopUpdateProgress = bridge?.update?.onProtectionProgress?.(({ phase, bytes, total }) => {
     const labels = { downloading: '正在下载应用更新…', validating: '正在校验更新包…', preparing: '正在准备替换程序文件…', fallback: '差分包不可用，正在尝试完整包…' };
+    stagingMiB.value = phase === 'staged' ? (bytes / 1048576).toFixed(1) : '';
     const percent = phase === 'downloading' && total ? ' ' + Math.min(100, Math.round(bytes * 100 / total)) + '%' : '';
     upd.status = t(labels[phase] || '正在准备替换程序文件…') + percent;
   });
@@ -356,6 +378,9 @@ async function updLaunch() {
   if (!bridge || !bridge.updateCheck) { upd.status = t('当前环境不支持检查更新'); upd.failed = true; return; }
   if (updateBusy.value) return;
   updateBusy.value = true;
+  updateInfo.value = null;
+  updateDetail.value = '';
+  stagingMiB.value = '';
   upd.status = t('正在检查更新…'); upd.failed = false; upd.launched = false;
   try {
     // ★ 通道以设置面板已加载的权威值为准（updateChannel 从 settings 加载，
@@ -378,9 +403,23 @@ async function updLaunch() {
         : t('已是最新版本（') + cur + t('）');
       return;
     }
+    updateInfo.value = {
+      latest, channel: r.channel === 'beta' ? 'beta' : 'stable',
+      kind: r.plan?.kind || 'installer',
+      bytes: Number(r.plan?.bytes) || 0,
+      fallbackBytes: Number(r.plan?.fallbackBytes) || 0,
+    };
     if (!bridge.update || !bridge.update.launchUpdater) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
     const protection = await bridge.update.protectionStatus?.();
+    const last = protection?.result;
+    if (last?.phase === 'rollbackFailed' || (last?.phase === 'rolledBack' && last.version === latest)) {
+      upd.status = updateFailure({ code: last.phase === 'rollbackFailed' ? 'RECOVERY_REQUIRED' : 'ROLLED_BACK_VERSION' });
+      updateDetail.value = updateDiagnostics(last);
+      return;
+    }
     if (protection?.hasTasks) { upd.status = updateFailure({ code: 'TASKS_RUNNING' }); return; }
+    const blocker = updateBlocker();
+    if (blocker) { upd.status = updateFailure({ code: blocker }); return; }
     const ok = await app.confirmDialog({ msg: updatePrompt(r, protection) });
     if (!ok) { upd.status = t('已取消'); return; }
     if (r.plan?.kind === 'installer') {
@@ -398,7 +437,7 @@ async function updLaunch() {
       upd.launched = true;
     } else {
       upd.status = updateFailure(rr);
-      updateDetail.value = JSON.stringify(rr || {}, null, 2);
+      updateDetail.value = updateDiagnostics({ ...rr, version: latest });
       upd.failed = true;
     }
   } catch (e) {
@@ -599,22 +638,33 @@ async function loadDataRoot() {
       dataRoot.from = r.from || '';
       dataRoot.lastRoot = r.lastRoot || '';
       dataRoot.installRoot = r.installRoot || '';
-      dataRoot.entries = Array.isArray(r.entries) ? r.entries : [];
+      dataRoot.entries = (Array.isArray(r.entries) ? r.entries : []).map(entry => {
+        const failure = r.migration?.failed?.find(item => item.name === entry.key);
+        return { ...entry, notice: migrationNotice(entry, failure) };
+      });
     }
   } catch (e) {}
 }
 function openDataRoot(sub) {
   try { if (bridge && bridge.openDataRoot) bridge.openDataRoot(sub || ''); } catch (e) {}
 }
+function migrationNotice(entry, failure) {
+  if (entry.conflict) return t('目标已有内容，已保留两边文件');
+  if (failure?.required) return t('迁移空间不足，需要') + ' ' + fmtSize(failure.required);
+  if (failure?.error === 'SOURCE_CHANGED') return t('源文件发生变化，请关闭相关程序后重启。');
+  if (failure?.error === 'VERIFY_FAILED') return t('副本校验失败，已保留原文件。');
+  if (failure?.error === 'UNSUPPORTED_LINK') return t('迁移遇到链接或特殊文件，请检查旧目录。');
+  if (entry.pending) return t('迁移未完成，仍在使用旧目录');
+  if (entry.retained) return t('已保留旧目录');
+  return '';
+}
 async function cleanTemp() {
+  if (dataRoot.busy || !bridge?.storage) return;
   dataRoot.busy = true;
   try {
-    const r = await bridge.cleanTemp();
-    if (r && r.ok) app.toast(t('已清理中间产物，释放 ') + fmtSize(r.freed), 'ok');
-    else app.toast(t('清理失败：') + ((r && r.error) || ''), 'error');
-    loadDataRoot();
+    if (await previewCleanup(app, bridge.storage, 'temp', fmtSize)) await loadDataRoot();
   } catch (e) { app.toast(t('清理失败：') + String(e), 'error'); }
-  dataRoot.busy = false;
+  finally { dataRoot.busy = false; }
 }
 function fmtSize(b) {
   const n = Number(b) || 0;
@@ -1112,20 +1162,6 @@ function resetGuide() {
   if (bridge && bridge.saveSettings) bridge.saveSettings({ guide_done: false }).catch(() => {});
   state.ui.guideOpen = true;
 }
-/* 曲库维护：清理本地字节已丢失的失效曲目（转录产物文件被删后留下的空壳条目） */
-const pruneBusy = ref(false);
-async function pruneLibrary() {
-  if (pruneBusy.value) return;
-  pruneBusy.value = true;
-  try {
-    const n = await app.pruneBrokenSongs();
-    toast(n > 0 ? (t('已清理 ') + n + t(' 首失效曲目')) : t('没有发现失效曲目'), n > 0 ? 'ok' : 'info');
-  } catch (e) {
-    toast(t('清理失败：') + String((e && e.message) || e), 'error');
-  }
-  pruneBusy.value = false;
-}
-
 /* ---------------- 快捷键 ---------------- */
 function resetKeys() { toast(t('恢复默认快捷键')); }
 /* ---------------- 操作系统级全局热键（用户自己录制） ----------------
@@ -1678,15 +1714,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               </label>
             </div>
           </div>
-          <div class="field-row">
-            <div>
-              <div class="fr-label">{{ t('清理失效曲目') }}</div>
-              <div class="fr-hint">{{ t('移除本地文件已丢失、无法播放的空壳条目') }}</div>
-            </div>
-            <div class="fr-ctl">
-              <button class="btn sm" :disabled="pruneBusy" @click="pruneLibrary">{{ pruneBusy ? t('清理中…') : t('开始清理') }}</button>
-            </div>
-          </div>
+          <LibraryRepair />
         </div>
 
         <!-- ============ 快捷键 ============ -->
@@ -1789,14 +1817,22 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <button class="btn sm primary" :disabled="updateBusy" @click="updLaunch">{{ t('检查更新') }}</button>
             </div>
           </div>
+          <div v-if="updateInfo" class="small" style="margin-top:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:var(--r-sm);color:var(--stone);white-space:pre-wrap;overflow-wrap:anywhere">
+            <div>{{ t('目标版本') }}: {{ updateInfo.latest }} · {{ t('更新通道') }}: {{ updateInfo.channel === 'beta' ? t('测试版') : t('正式版') }}</div>
+            <div>{{ t('更新方式') }}: {{ updMethod(updateInfo.kind) }}<template v-if="updateInfo.bytes"> · {{ t('下载量') }}: {{ updSize(updateInfo.bytes) }}</template></div>
+            <div v-if="updateInfo.kind === 'delta' && updateInfo.fallbackBytes">{{ t('差分失败时额外下载完整程序包') }}: {{ updSize(updateInfo.fallbackBytes) }}</div>
+            <div>{{ t('安装更新会重启应用，请先保存工程。') }}</div>
+          </div>
           <div style="display:flex;gap:var(--sp-2);margin-top:10px;flex-wrap:wrap;align-items:center">
             <span role="status" style="font-size:var(--fs-sm);color:var(--stone)">{{ upd.status }}</span>
             <button v-if="upd.failed" class="btn sm" @click="openInstallerDownload">{{ t('打开完整安装包下载页') }}</button>
+            <span v-if="stagingMiB">{{ t('程序暂存及回滚所需空间') }} · {{ stagingMiB }} MiB</span>
             <button v-if="updateDetail" class="btn sm" @click="copyUpdateDiagnostics">{{ t('复制更新诊断') }}</button>
             <!-- 走到「失败」或「已启动更新器」都显示重试：更新器窗口内的实际失败应用无法感知，
                  只要更新未让应用重启成功（成功会重启到新版本，此态自然消失），即可点重试重新发起 -->
             <button v-if="upd.failed || upd.launched" class="btn sm primary" @click="updLaunch"><Icon name="redo" :size="13" /> {{ t('重试') }}</button>
           </div>
+          <pre v-if="updateDetail" class="small" style="margin:8px 0 0;padding:8px 10px;border:1px solid var(--hairline);border-radius:var(--r-sm);color:var(--stone);white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-num)">{{ updateDetail }}</pre>
 
           <!-- 热补丁：小文件覆盖，不发版、不改版本号 -->
           <div class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
@@ -1910,6 +1946,9 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <div class="dr-meta">
                 <span class="dr-badge">{{ dataRoot.reason || t('读取中…') }}</span>
                 <span v-if="dataRoot.installRoot" class="dr-path" :title="dataRoot.installRoot">{{ t('工具目录：') }}{{ dataRoot.installRoot }}</span>
+              </div>
+              <div v-for="entry in dataRoot.entries.filter(item => item.notice)" :key="entry.key" class="small" style="overflow-wrap:anywhere">
+                {{ entry.label }} · {{ entry.notice }} · {{ entry.legacyDir }}
               </div>
               <div class="dr-entries">
                 <button v-for="e in dataRoot.entries" :key="e.key" class="dr-entry" :title="e.dir + (e.pending ? t('（迁移待完成，当前仍使用旧位置）') : '')" @click="openDataRoot(e.key)">

@@ -19,7 +19,7 @@ const STABLE = { tag_name: 'v6.4.5', prerelease: false, assets: [{ name: 'FuFumi
  *  cnbVersion：CNB latest.yml 的 version；ghStable：GitHub releases/latest 的返回；
  *  ghList：GitHub releases?per_page=20（beta 通道用）；
  *  settings：主进程 readSettings() 返回（通道权威来源）。 */
-function harness({ cnbVersion = '6.4.5', ghStable = STABLE, ghList = [], cnbBetaVersion = null, settings = { update_channel: 'stable' } } = {}) {
+function harness({ cnbVersion = '6.4.5', ghStable = STABLE, ghList = [], cnbBetaVersion = null, settings = { update_channel: 'stable' }, writeSettings } = {}) {
   const handlers = {};
   const calls = [];
   const net = {
@@ -43,8 +43,9 @@ function harness({ cnbVersion = '6.4.5', ghStable = STABLE, ghList = [], cnbBeta
     app: { getVersion: () => '6.4.5' },
     path, fs,
     readSettings: () => settings,
+    writeSettings,
   });
-  return { check: handlers['update:check'], calls };
+  return { check: handlers['update:check'], calls, handlers };
 }
 
 // ── 纯函数：通道判定（与主进程同规则） ─────────────────────────────────
@@ -86,6 +87,19 @@ test('CNB latest 锚点被测试版顶替时，正式通道忽略该源、只报
   assert.equal(r.latest, '6.4.5');
   assert.equal(r.channel, 'stable');
 });
+
+test('update:setPreferredSource validates current-channel source and persists it', async () => {
+  const settings = { update_channel: 'stable', keep: 1 };
+  const { handlers } = harness({ settings, writeSettings: (next) => Object.assign(settings, next) });
+  const set = handlers['update:setPreferredSource'];
+  assert.equal(await set(null, 'ghproxy'), 'ghproxy');
+  assert.equal(settings.update_preferred_source, 'ghproxy');
+  assert.equal(settings.keep, 1);
+  assert.equal(await set(null, 'ghproxy-beta'), '', 'beta source id must not be accepted on stable channel');
+  assert.equal(settings.update_preferred_source, '');
+  assert.equal(await set(null, '../bad'), '');
+});
+
 
 test('GitHub latest 返回测试版（哪怕标成非 prerelease）时，正式通道忽略该源', async () => {
   const polluted = { tag_name: 'v6.5.0-alpha.2', prerelease: false, assets: STABLE.assets };

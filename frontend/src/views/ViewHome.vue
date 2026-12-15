@@ -1,6 +1,8 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { useTasksStore } from '../stores/tasks';
+import { computed, onActivated, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
+import ExportHistory from '../components/ExportHistory.vue';
 import { useAppStore } from '../stores/app';
 import { ensureAudio } from '../audio.js';
 import { encodeMidi } from '../core/midi.js';
@@ -62,6 +64,63 @@ function openUpdate() {
 }
 
 const bridge = window.fuBridge;
+const tasks = useTasksStore();
+const failedPlugins = ref(0);
+const updateProblem = ref('');
+const drafts = ref([]);
+const selectedDraft = ref('');
+const versions = ref([]);
+const selectedRevision = ref('');
+const recoveryBusy = ref(false);
+const selectedItem = computed(() => selectedRevision.value
+  ? versions.value.find(item => item.name === selectedRevision.value)
+  : drafts.value.find(item => item.docId === selectedDraft.value));
+async function loadVersions() {
+  const id = selectedDraft.value;
+  versions.value = [];
+  selectedRevision.value = '';
+  if (!id) return;
+  const history = await bridge.project.autosaveHistory(id);
+  if (selectedDraft.value === id) versions.value = history;
+}
+async function openRecovery() {
+  recoveryBusy.value = true;
+  try {
+    const list = await bridge.project.autosaveList();
+    drafts.value = list.filter(item => item.meta?.kind === 'edit');
+    selectedDraft.value = drafts.value[0]?.docId || '';
+    if (!selectedDraft.value) app.toast(t('暂无编辑草稿'));
+    else await loadVersions();
+  } catch (error) { app.toast(String(error), 'warn'); }
+  finally { recoveryBusy.value = false; }
+}
+async function restoreCopy() {
+  if (recoveryBusy.value || !selectedItem.value) return;
+  const expected = selectedItem.value.ts;
+  recoveryBusy.value = true;
+  try {
+    const draft = await bridge.project.autosaveRead(selectedDraft.value, selectedRevision.value);
+    if (!draft.ok || !draft.data?.midi?.length) throw Error(draft.error || t('草稿为空'));
+    if (draft.ts !== expected) throw Error(t('草稿已变化，请重新打开草稿列表'));
+    const name = (draft.meta.title || t('未命名')) + t('（恢复）') + '-' + draft.ts + '.mid';
+    const ids = await app.importFiles([{ name, bytes: new Uint8Array(draft.data.midi) }]);
+    if (ids?.length) {
+      drafts.value = [];
+      setView('edit');
+    }
+  } catch (error) { app.toast(t('恢复失败：') + error.message, 'warn'); }
+  finally { recoveryBusy.value = false; }
+}
+onActivated(async () => {
+  drafts.value = [];
+  if (!bridge) return;
+  const [plugins, update] = await Promise.allSettled([bridge.plugins?.list(), bridge.update?.protectionStatus()]);
+  if (plugins.status === 'fulfilled') failedPlugins.value = plugins.value?.filter(p => p.status === 'failed').length || 0;
+  const result = update.status === 'fulfilled' && update.value?.result;
+  updateProblem.value = result?.phase === 'rollbackFailed' ? t('应用更新回滚失败')
+    : result?.phase === 'rolledBack' ? t('应用更新失败，已恢复上一版') : '';
+});
+const needsAttention = computed(() => !!(failedPlugins.value || updateProblem.value || tasks.tasks.some(item => item.status === 'error')));
 function bufToB64(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
@@ -161,11 +220,26 @@ async function openProject() {
         <p class="home-sub">{{ currentSong ? t('继续编辑、转录或导出。') : t('导入 MIDI 或音频，本地完成其余工作。') }}</p>
       </div>
       <div class="home-head-actions">
+        <button v-if="bridge?.project?.autosaveList" class="btn ghost" :disabled="recoveryBusy" @click="openRecovery">{{ t('恢复草稿') }}</button>
         <button class="btn ghost" @click="openProject"><Icon name="folder" :size="14" />{{ t('打开工程') }}</button>
         <button class="btn primary" @click="pickMidi"><Icon name="import" :size="14" />{{ t('导入 MIDI') }}</button>
       </div>
     </div>
 
+    <section v-if="drafts.length" class="card home-recovery">
+      <b>{{ t('工程草稿与历史快照') }}</b>
+      <select v-model="selectedDraft" :disabled="recoveryBusy" :aria-label="t('恢复草稿')" @change="loadVersions().catch(e => app.toast(String(e), 'warn'))">
+        <option v-for="draft in drafts" :key="draft.docId" :value="draft.docId">{{ draft.meta.title || t('未命名') }} · {{ new Date(draft.ts).toLocaleString() }}</option>
+      </select>
+      <select v-model="selectedRevision" :disabled="recoveryBusy" :aria-label="t('历史快照')">
+        <option value="">{{ t('最近一次自动保存') }}</option>
+        <option v-for="rev in versions" :key="rev.name" :value="rev.name">{{ new Date(rev.ts).toLocaleString() }}</option>
+      </select>
+      <span v-if="selectedItem">{{ selectedItem.meta.tracks }} {{ t('音轨') }} · {{ fmtTime(selectedItem.meta.totalSec || 0) }}</span>
+      <button class="btn sm primary" :disabled="recoveryBusy || !selectedItem" @click="restoreCopy">{{ t('恢复为新曲目') }}</button>
+      <button class="btn sm ghost" @click="drafts = []">{{ t('关闭') }}</button>
+    </section>
+    <ExportHistory />
     <div class="home-top">
       <section class="card home-hero brand-frame">
         <img class="home-hero-mascot" :src="mascot" alt="" aria-hidden="true" />
@@ -205,10 +279,12 @@ async function openProject() {
       </section>
 
       <section class="card home-status">
-        <div class="home-status-head"><span>{{ t('系统就绪') }}</span><span class="tag ok">{{ t('可用') }}</span></div>
+        <div class="home-status-head"><span>{{ t('工作区状态') }}</span><span class="tag" :class="{ ok: !needsAttention }">{{ needsAttention ? t('需要处理') : t('可用') }}</span></div>
         <div class="home-status-row"><span class="dot" :class="{ warn: !engineReady }"></span><span>{{ t('本地引擎') }}</span><b>{{ engineReady ? t('桌面版') : t('仅浏览器') }}</b></div>
         <div class="home-status-row"><span class="dot"></span><span>{{ t('曲库') }}</span><b>{{ state.songs.length }} {{ t('首') }}</b></div>
         <div class="home-status-row"><span class="dot"></span><span>{{ t('运行模式') }}</span><b>{{ t('离线') }}</b></div>
+        <button v-if="updateProblem" class="btn sm ghost" @click="openUpdate">{{ updateProblem }}</button>
+        <button v-if="failedPlugins" class="btn sm ghost" @click="setView('plugins')">{{ t('异常插件') }} · {{ failedPlugins }}</button>
         <div class="home-status-sep"></div>
         <div class="home-status-row muted"><span>{{ t('版本') }}</span><b>v{{ appVersion || '—' }}</b></div>
         <div class="home-status-actions">
@@ -236,6 +312,13 @@ async function openProject() {
       </button>
     </div>
 
+    <section v-if="tasks.tasks.length" class="card home-recovery">
+      <b>{{ t('最近任务') }}</b>
+      <button v-for="item in tasks.tasks.slice(0, 3)" :key="item.id" class="btn ghost sm home-task"
+        :title="item.error || item.title" @click="tasks.inspect(item.id)">
+        {{ item.title }} · {{ item.status === 'running' ? Math.round(item.progress * 100) + '%' : t(item.status === 'error' ? '失败' : item.status === 'done' ? '已完成' : item.paused ? '已暂停' : '已取消') }}
+      </button>
+    </section>
     <section class="card home-fumivoice">
       <div class="home-fumivoice-ic"><Icon name="logo" :size="26" /></div>
       <div class="home-fumivoice-copy">
@@ -280,6 +363,9 @@ async function openProject() {
 .home-hero { position: relative; padding: 18px 126px 18px 20px; overflow: hidden; background: linear-gradient(120deg, color-mix(in srgb, var(--accent-sapphire) 15%, transparent), color-mix(in srgb, var(--accent-sea) 8%, transparent) 55%, var(--surface)); }
 .home-hero-mascot { position: absolute; right: 8px; top: 4px; height: 170px; width: auto; max-width: 130px; object-fit: contain; pointer-events: none; user-select: none; filter: drop-shadow(0 18px 30px rgba(0,0,0,.28)); z-index: 0; opacity: .98; }
 .home-hero > :not(.home-hero-mascot) { position: relative; z-index: 1; }
+.home-recovery { margin: 12px 0; padding: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.home-recovery select { min-width: 0; max-width: 100%; color: var(--text); background: var(--surface); padding: 6px; border: 1px solid var(--hairline); border-radius: var(--r-sm); }
+.home-task { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .home-hero-top { display: flex; align-items: flex-start; gap: var(--sp-3); }
 .home-cover { width: 66px; height: 66px; border-radius: var(--r-md); display: grid; place-items: center; background: linear-gradient(145deg, color-mix(in srgb, var(--accent-sapphire) 28%, var(--surface)), var(--surface-soft)); color: var(--accent-sky); border: 1px solid color-mix(in srgb, var(--ornament) 35%, var(--hairline)); flex: none; }
 .home-hero-copy { min-width: 0; }

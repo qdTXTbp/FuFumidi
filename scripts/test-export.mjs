@@ -73,3 +73,69 @@ test('P0-4 buildManifest：字段完整、时间可注入（可复现）', () =>
   assert.equal(m.audio.peakDb, -1);
   assert.equal(m.audio.targetLufs, -14);
 });
+
+test('writeExport rolls back the audio when manifest publication fails', () => {
+  const dir = tmpDir();
+  const target = path.join(dir, 'paired.wav');
+  const manifestPath = path.join(dir, 'paired.manifest.json');
+  fs.writeFileSync(target, Buffer.from('old-audio'));
+  fs.writeFileSync(manifestPath, Buffer.from('old-manifest'));
+  const rename = fs.renameSync;
+  fs.renameSync = function(src, dst) {
+    if (String(src).endsWith('.tmp.manifest')) throw new Error('injected manifest publish failure');
+    return rename.apply(fs, arguments);
+  };
+  try {
+    const res = E.writeExport({ dir, fileName: 'paired.wav', bytes: Buffer.from('new-audio') });
+    assert.equal(res.ok, false);
+  } finally { fs.renameSync = rename; }
+  assert.equal(fs.readFileSync(target, 'utf8'), 'old-audio');
+  assert.equal(fs.readFileSync(manifestPath, 'utf8'), 'old-manifest');
+  assert.equal(fs.readdirSync(dir).filter((name) => name.includes('.tmp') || name.includes('.bak') || name.includes('.mbak')).length, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('writeExport keeps the manifest backup when rollback cleanup fails', () => {
+  const dir = tmpDir();
+  const target = path.join(dir, 'paired.wav');
+  const manifestPath = path.join(dir, 'paired.manifest.json');
+  fs.writeFileSync(target, Buffer.from('old-audio'));
+  fs.writeFileSync(manifestPath, Buffer.from('old-manifest'));
+  const rename = fs.renameSync;
+  const rm = fs.rmSync;
+  let manifestPublishFailed = false;
+  fs.renameSync = function(src, dst) {
+    if (String(src).endsWith('.tmp.manifest')) { manifestPublishFailed = true; throw new Error('injected manifest publish failure'); }
+    return rename.apply(fs, arguments);
+  };
+  fs.rmSync = function(p, opts) {
+    if (manifestPublishFailed && String(p).endsWith('.mbak')) throw new Error('injected backup cleanup failure');
+    return rm.apply(fs, arguments);
+  };
+  let res;
+  try { res = E.writeExport({ dir, fileName: 'paired.wav', bytes: Buffer.from('new-audio') }); }
+  finally { fs.renameSync = rename; fs.rmSync = rm; }
+  assert.equal(res.ok, false);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'old-audio');
+  assert.equal(fs.readFileSync(manifestPath, 'utf8'), 'old-manifest');
+  const kept = fs.readdirSync(dir).filter((name) => name.endsWith('.mbak'));
+  assert.equal(kept.length, 1, 'the last-good manifest backup must survive a failed cleanup');
+  assert.equal(res.recoveryBackups.length, 1, 'the failed call reports the retained backup for recovery');
+  assert.match(res.error, /旧文件备份保留在/);
+  assert.equal(fs.readFileSync(path.join(dir, kept[0]), 'utf8'), 'old-manifest');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('writeExport replaces an existing pair and cleans its backups', () => {
+  const dir = tmpDir();
+  const target = path.join(dir, 'replace.wav');
+  const manifestPath = path.join(dir, 'replace.manifest.json');
+  fs.writeFileSync(target, Buffer.from('old-audio'));
+  fs.writeFileSync(manifestPath, Buffer.from('old-manifest'));
+  const res = E.writeExport({ dir, fileName: 'replace.wav', bytes: Buffer.from('new-audio') });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'new-audio');
+  assert.ok(fs.readFileSync(manifestPath, 'utf8').includes('"fufumidi-export"'));
+  assert.equal(fs.readdirSync(dir).filter((name) => name.includes('.bak') || name.includes('.mbak') || name.includes('.tmp')).length, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

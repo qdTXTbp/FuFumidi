@@ -12,6 +12,8 @@ export default async function (app) {
   app.assert(hashOk, '导航到资源中心存储页签');
   await app.waitFor('!!document.querySelector("[data-guide=storage-panel]")', { timeout: 30000, message: '存储面板出现' });
   await app.waitFor('document.body.innerText.indexOf("存储治理") >= 0', { timeout: 15000 });
+  // 面板首帧先出现、分类行异步加载；短过渡下必须等数据行就绪再断言。
+  await app.waitFor('document.querySelectorAll("[data-area]").length >= 8', { timeout: 30000, message: '分类行加载' });
   const info = JSON.parse(await app.eval('JSON.stringify({ rows: document.querySelectorAll(".st-row").length, areas: document.querySelectorAll("[data-area]").length, text: document.querySelector("[data-guide=storage-panel]").innerText })'));
   app.assert(info.areas >= 8, '分类行数 >= 8，实际 ' + info.areas);
   app.assert(info.text.indexOf('总计') >= 0, '有总计');

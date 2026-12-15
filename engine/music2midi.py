@@ -238,6 +238,8 @@ def _resolve_params(args, mode):
 
 
 def cmd_convert(args):
+    import engine_perf
+    engine_perf.reset_execution()
     from engine import transcribe
 
     src = os.path.abspath(args.input)
@@ -280,7 +282,7 @@ def cmd_convert(args):
 
     print(f"[2/2] 完成！识别出 {note_count} 个音符")
     print(f"      输出: {out}")
-    res = {'ok': True, 'note_count': note_count, 'out': out}
+    res = {'ok': True, 'note_count': note_count, 'out': out, **engine_perf.execution_result()}
     if stems:
         res['stems'] = stems
         for s in stems:
@@ -338,6 +340,8 @@ def cmd_batch(args):
 
 def cmd_separate(args):
     """音频处理（MSST 分离）：把单个音频分离为所选音轨，写入输出目录。"""
+    import engine_perf
+    engine_perf.reset_execution()
     import engine_msst
 
     src = os.path.abspath(args.input)
@@ -378,7 +382,7 @@ def cmd_separate(args):
         return 1
 
     print(f"[2/2] 完成！共 {len(outputs)} 个音轨")
-    res = {'ok': True, 'outputs': outputs, 'out_dir': out_dir}
+    res = {'ok': True, 'outputs': outputs, 'out_dir': out_dir, **engine_perf.execution_result()}
     print(f"###RESULT {json.dumps(res, ensure_ascii=False)}")
     return 0
 

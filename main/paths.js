@@ -15,7 +15,7 @@
 //     temp/              引擎与主进程的中间产物
 //
 // 兼容：升级自旧版时，把原先散落在 <userData>/fufumidi 下的重型目录
-//       一次性迁移到 root（同盘 rename，跨盘 copy+delete），迁移完成后
+//       一次性迁移到 root（同盘 rename，跨盘校验后保留原件），迁移完成后
 //       不再读旧路径；迁移失败则该项继续沿用旧路径并在 UI 中提示。
 // ============================================================
 'use strict';
@@ -26,7 +26,7 @@ const Pick = require('./data-root-pick');
 
 const DIR_NAME = Pick.DATA_DIR_NAME;
 const READY_MARK = '.fufumidi-ready';
-const MIGRATING_MARK = '.fufumidi-migrating';
+const { migrateArea } = require('./migrate-area');
 
 // 需要从旧位置迁移过来的重型目录（目录名即 root 下的子目录名）
 // legacy 指向旧版本的真实落点（历史上并不统一，逐一列出）
@@ -443,10 +443,6 @@ async function dirSizeAsync(dir, budgetMs = 3000) {
   await walk(root);
   return { size: total, partial: partial && total > 0 };
 }
-function freeSpace(dir) {
-  try { return fs.statfsSync(dir).bavail * fs.statfsSync(dir).bsize; } catch (_) { return null; }
-}
-
 /**
  * 计算待迁移项（不复制任何数据，供启动时快速判断）。
  * 返回 [{ name, from, to, size }]
@@ -458,17 +454,17 @@ function pendingMigration() {
     const from = spec.legacy();
     const to = path.join(root, spec.name);
     // 配置把数据根目录指到了旧位置本身：from === to，迁移毫无意义且绝不能删目录
-    if (path.resolve(from) === path.resolve(to)) {
+    if (!path.relative(from, to)) {
       markReady(to);
       continue;
     }
     if (!fs.existsSync(from)) {
       // 旧位置没有：若目标目录存在但没有 ready 标记，补一个（说明是本次新建的空目录）
-      if (fs.existsSync(to) && !areaReady(to)) markReady(to);
+      if (fs.existsSync(to) && !areaReady(to) && !fs.existsSync(path.join(to, '.fufumidi-migrating'))) markReady(to);
       continue;
     }
     if (areaReady(to)) continue;                  // 已迁移
-    // 目标已有内容，且不是「上次迁移中断留下的半成品」→ 不能整体清空；
+    // 目标已有内容时保留现场，包括旧版迁移中断留下的文件；
     // 报为冲突并沿用旧路径，保住两边数据（旧版手工拷贝过数据、便携版自带 models 等场景）
     if (hasForeignContent(to)) {
       out.push({ name: spec.name, from, to, size: 0, conflict: true });
@@ -481,95 +477,35 @@ function pendingMigration() {
 
 /** 目标目录里是否有「不属于本应用迁移流程」的既有内容 */
 function hasForeignContent(dir) {
-  try {
-    if (!fs.existsSync(dir)) return false;
-    if (fs.existsSync(path.join(dir, MIGRATING_MARK))) return false;   // 上次中断的半成品：允许清掉重来
-    return fs.readdirSync(dir).length > 0;
-  } catch (_) { return false; }
+  try { return !fs.lstatSync(dir).isDirectory() || fs.readdirSync(dir).length > 0; }
+  catch (error) { return error.code !== 'ENOENT'; }
 }
 
-/**
- * 递归复制目录，按字节回报进度（跨盘迁移用；fs.cpSync 无法给进度）。
- * 返回复制的字节数。
- */
-function copyDirProgress(src, dst, totalBytes, onBytes) {
-  let copied = 0;
-  const walk = async (s, d) => {
-    await fs.promises.mkdir(d, { recursive: true });
-    let items = [];
-    try { items = await fs.promises.readdir(s, { withFileTypes: true }); } catch (_) { return; }
-    let since = 0;
-    for (const it of items) {
-      const sp = path.join(s, it.name), dp = path.join(d, it.name);
-      if (it.isDirectory()) { await walk(sp, dp); continue; }
-      if (!it.isFile()) continue;                 // 跳过符号链接/junction，避免复制出畸形结构
-      try {
-        await fs.promises.copyFile(sp, dp);
-      } catch (e) {
-        throw new Error('复制失败 ' + it.name + '：' + ((e && e.message) || e));
-      }
-      let sz = 0;
-      try { sz = (await fs.promises.stat(sp)).size; } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      copied += sz; since += sz;
-      if (onBytes) onBytes(copied, totalBytes);
-      // 每累计 ~8MB 让出一次事件循环：迁移期间进度窗才能持续刷新
-      if (since >= 8 * 1024 * 1024) { since = 0; await new Promise(r => setImmediate(r)); }
-    }
-  };
-  return walk(src, dst).then(() => copied);
-}
-
-/**
- * 执行迁移。同步阻塞，调用方负责显示进度窗口。
- * onProgress({ name, index, total, phase, copied, size })
- * 返回 { moved:[], failed:[{name,error}] }
- */
-function runMigration(items, onProgress) {
-  const moved = [], failed = [];
-  const steps = items.map((it, i) => async () => {
-    const report = (phase, copied) => {
-      try { onProgress && onProgress({ ...it, index: i + 1, total: items.length, phase, copied: copied || 0 }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+async function runMigration(items, onProgress) {
+  const moved = [], failed = [], retained = [];
+  for (const [i, it] of items.entries()) {
+    let last = 0;
+    const report = (phase, copied = 0) => {
+      if (['copy', 'verify'].includes(phase) && copied < it.size && Date.now() - last < 100) return;
+      last = Date.now();
+      try { onProgress?.({ ...it, index: i + 1, total: items.length, phase, copied }); }
+      catch (error) { console.warn('[migration] progress', error.message); }
     };
     report('start');
     try {
-      // 目标已有他人数据：跳过迁移（绝不清空），让调用方沿用旧路径
-      if (it.conflict) throw new Error('数据目录中已有同名内容，为避免覆盖已跳过迁移');
-      // 半成品清理：目标存在但没 ready 标记 → 上次中断，整目录重来
-      try { fs.rmSync(it.to, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      try { fs.mkdirSync(path.dirname(it.to), { recursive: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      // 先落「迁移中」标记：中途崩溃/断电时下次启动才知道这个半成品可以安全清掉
-      try {
-        fs.mkdirSync(it.to, { recursive: true });
-        fs.writeFileSync(path.join(it.to, MIGRATING_MARK), new Date().toISOString());
-      } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      const free = freeSpace(path.dirname(it.to));
-      if (free != null && it.size && free < it.size * 1.05) {
-        throw new Error('目标磁盘剩余空间不足（需要 ' + Math.ceil(it.size / 1048576) + ' MB）');
-      }
-      // 同盘 rename 瞬时完成；跨盘回退「逐文件复制 + 进度 + 删除旧副本」
-      let done = false;
-      try { fs.renameSync(it.from, it.to); done = true; } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      if (!done) {
-        report('copy', 0);
-        await copyDirProgress(it.from, it.to, it.size, (copied) => report('copy', copied));
-        report('cleanup', it.size);
-        fs.rmSync(it.from, { recursive: true, force: true });
-      }
-      markReady(it.to);
-      try { fs.rmSync(path.join(it.to, MIGRATING_MARK), { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+      const result = await migrateArea(it, READY_MARK, report);
+      if (result.retained) retained.push({ name: it.name, dir: result.retained, bytes: result.verified });
+      clearLegacy(it.name);
       moved.push(it.name);
       report('done', it.size);
-    } catch (e) {
-      failed.push({ name: it.name, error: String((e && e.message) || e) });
-      // 迁移失败：该项继续沿用旧路径（不只是本次进程，重启后 pendingMigration 也会再试）
-      try { fs.rmSync(it.to, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    } catch (error) {
+      failed.push({ name: it.name, error: error.message, required: error.required });
+      useLegacyFor(it.name, it.from);
       report('failed');
     }
-  });
-  return steps.reduce((p, fn) => p.then(fn), Promise.resolve()).then(() => {
-    _migrationReport = { moved, failed, at: new Date().toISOString() };
-    return _migrationReport;
-  });
+  }
+  _migrationReport = { moved, failed, retained, at: new Date().toISOString() };
+  return _migrationReport;
 }
 
 /** 迁移结果（供 UI 展示） */
@@ -617,8 +553,9 @@ async function overview() {
     out.push({
       key: e.key, label: e.label, dir, exists,
       legacyDir,
-      pending: !!(legacyDir && exists2(legacyDir) && !areaReady(dir)),
-      conflict: !!(legacyDir && exists2(legacyDir) && !areaReady(dir) && hasForeignContent(dir)),
+      pending: !!_legacy[e.key],
+      conflict: !!(_legacy[e.key] && hasForeignContent(path.join(root, e.key))),
+      retained: !!(legacyDir && !_legacy[e.key] && path.relative(dir, legacyDir) && exists2(legacyDir) && areaReady(dir)),
       size: r.size,
       sizePartial: r.partial,
     });

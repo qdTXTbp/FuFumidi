@@ -17,6 +17,7 @@
 'use strict';
 const path = require('path');
 const fs = require('fs');
+const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
 
 /* ---------------- 目录与清单 ---------------- */
@@ -290,9 +291,10 @@ async function refreshCatalog(net) {
   const body = await new Promise((resolve, reject) => {
     const req = net.request({ url, method: 'GET', headers: { 'user-agent': 'FuFumidi' } });
     let buf = '';
+    const decoder = new StringDecoder('utf8');
     req.on('response', (res) => {
-      res.on('data', (c) => { buf += String(c); });
-      res.on('end', () => resolve(buf));
+      res.on('data', (c) => { buf += decoder.write(c); });
+      res.on('end', () => resolve(buf + decoder.end()));
     });
     req.on('error', reject);
     req.end();

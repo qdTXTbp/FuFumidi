@@ -165,30 +165,13 @@ function registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app
       const root = Paths.dataRoot();
       let target = root;
       if (sub2 && !/[\\/]/.test(sub2) && sub2 !== '.' && sub2 !== '..') {
-        const cand = path.join(root, sub2);
+        const cand = Paths.legacyOf(sub2) || path.join(root, sub2);
         if (fs.existsSync(cand)) target = cand;
       }
       shell.openPath(target);
       return { ok: true, dir: target };
     } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   });
-  // 清理数据根目录下的中间产物（temp/）：可随时安全清理
-  ipcMain.handle('system:cleanTemp', () => {
-    try {
-      const dir = Paths.tempDir();
-      let freed = 0;
-      for (const name of fs.readdirSync(dir)) {
-        const p = path.join(dir, name);
-        try {
-          const sz = (() => { try { return fs.statSync(p).size; } catch (_) { return 0; } })();
-          fs.rmSync(p, { recursive: true, force: true });
-          freed += sz;
-        } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      }
-      return { ok: true, freed, dir };
-    } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
-  });
-
   // 打开输出位置：文件存在则在资源管理器/访达中定位；否则打开其所在目录，再兜底下载目录
   ipcMain.handle('shell:openOutput', async (_e, p) => {
     try {

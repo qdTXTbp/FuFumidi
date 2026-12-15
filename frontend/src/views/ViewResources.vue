@@ -9,6 +9,7 @@ import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import ViewModels from './ViewModels.vue';
 import ViewSoundfonts from './ViewSoundfonts.vue';
+import LibraryRepair from '../components/LibraryRepair.vue';
 import StoragePanel from '../components/StoragePanel.vue';
 import PluginCenter from './PluginCenter.vue';
 import { useAppStore } from '../stores/app';
@@ -201,7 +202,7 @@ async function loadRust() {
 /* ---------------- 曲库文件 + Rust 核心 ---------------- */
 const lib = reactive({
   files: 0, bytes: 0, dir: '',
-  verifyBusy: false, verifyResult: null, orphanCount: 0,
+  verifyBusy: false, verifyResult: null, fileLimit: 10, groupLimit: 5,
   dupeBusy: false, dupeResult: null,
   err: '',
 });
@@ -218,47 +219,33 @@ async function verifyLibrary() {
   try {
     const r = await bridge.verifyMidi();
     lib.verifyResult = r || null;
-    if (!r || !r.ok) lib.err = (r && r.error) || 'unknown';
+    if (!r || !r.ok) lib.err = t('检查未完成，请稍后重试。');
     else {
       const bad = r.badCount || 0;
-      toast(bad ? t('体检完成：发现 ') + bad + t(' 个无法解析的文件') : t('体检完成：全部曲目文件可正常解析'),
+      toast(bad ? t('体检完成：发现 ') + bad + t(' 个无法解析的文件') : (r.engine === 'rust' ? t('未发现可读文件异常') : t('已检查文件头，未发现异常。')),
         bad ? 'warn' : 'ok');
-      if (bad) await pruneBadFiles(r.bad || []);
-      // 反向一致性：磁盘上不应存在「曲库已没有对应曲目」的孤儿文件
-      const orphans = await cleanOrphanFiles(r.files || []);
-      lib.orphanCount = orphans;
+      lib.fileLimit = 10;
+      await app.scanLibraryFiles();
     }
-    loadLibStats();
+    await loadLibStats();
   } catch (e) { lib.err = String(e); }
-  lib.verifyBusy = false;
+  finally { lib.verifyBusy = false; }
 }
-/** 清理孤儿文件：磁盘上存在但曲库已无对应曲目的 .mid（保证文件与曲目一一对应） */
-async function cleanOrphanFiles(files) {
-  try {
-    const known = new Set((app.songs || [])
-      .filter((s) => s.meta && s.meta.path)
-      .map((s) => String(s.meta.path).toLowerCase()));
-    const orphans = (files || []).filter((f) => !known.has(String(f.file || '').toLowerCase()));
-    for (const f of orphans) { try { await bridge.deleteMidi(f.file); } catch (e) {} }
-    if (orphans.length) toast(t('已清理 ') + orphans.length + t(' 个无主文件'), 'ok');
-    return orphans.length;
-  } catch (e) { return 0; }
-}
-/** 把体检发现的问题文件对应的曲目从曲库清理掉（避免留下打不开的空壳） */
-async function pruneBadFiles(bad) {
-  try {
-    const paths = new Set((bad || []).map((b) => String(b.file || '').toLowerCase()));
-    if (!paths.size) return;
-    const victims = (app.songs || []).filter((s) => s.meta && s.meta.path && paths.has(String(s.meta.path).toLowerCase()));
-    for (const s of victims) await app.removeSong(s.id, { deleteFile: true });
-    if (victims.length) toast(t('已清理 ') + victims.length + t(' 个损坏曲目'), 'ok');
-  } catch (e) {}
+const unlisted = computed(() => {
+  const paths = new Set(app.songs.map(s => s.meta?.path).filter(Boolean));
+  return (lib.verifyResult?.files || []).filter(row => !paths.has(row.file));
+});
+const attentionFiles = computed(() => [...(lib.verifyResult?.bad || []), ...unlisted.value.filter(row => row.ok)]);
+function libraryUpdated() {
+  lib.dupeResult = null;
+  void loadLibStats();
 }
 async function findDupes() {
   if (!bridge || !bridge.dupeMidi) return;
   lib.dupeBusy = true; lib.err = '';
   try {
     const r = await bridge.dupeMidi();
+    lib.groupLimit = 5;
     lib.dupeResult = r || null;
     if (!r || !r.ok) lib.err = (r && r.error) || 'unknown';
     else toast(r.dupeGroups ? t('发现 ') + r.dupeGroups + t(' 组重复文件') : t('未发现重复文件'), r.dupeGroups ? 'warn' : 'ok');
@@ -785,25 +772,32 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <div v-if="lib.verifyResult" class="lib-result">
+      <LibraryRepair :bad="lib.verifyResult?.bad || []" @updated="libraryUpdated" />
+      <p class="fr-hint">{{ t('检查不会删除曲目、歌单或磁盘文件。') }}</p>
+      <div v-if="lib.verifyResult?.ok" class="lib-result">
         <div>{{ t('体检引擎：') }}<b>{{ lib.verifyResult.engine === 'rust' ? 'Rust 核心' : 'JS 回退' }}</b>
           · {{ t('文件 ') }}{{ lib.verifyResult.count }} · {{ t('总音符 ') }}{{ lib.verifyResult.totalNotes }}
           · {{ t('异常 ') }}<b :class="{ bad: lib.verifyResult.badCount }">{{ lib.verifyResult.badCount }}</b>
-          <span v-if="lib.orphanCount"> · {{ t('已清理无主文件 ') }}<b>{{ lib.orphanCount }}</b></span>
+          <span v-if="unlisted.length"> · {{ t('未登记的文件') }} <b>{{ unlisted.length }}</b></span>
         </div>
-        <div v-if="lib.verifyResult.badCount" class="lib-bad">
-          <div v-for="b in lib.verifyResult.bad.slice(0, 6)" :key="b.file">· {{ b.file }}</div>
-          <div v-if="lib.verifyResult.badCount > 6">… {{ t('等 ') }}{{ lib.verifyResult.badCount }}{{ t(' 个') }}</div>
+        <div v-for="row in attentionFiles.slice(0, lib.fileLimit)" :key="row.file" class="lib-bad">
+          {{ row.ok ? t('未登记的文件') : t('异常 ') }} · {{ row.file }}
+          <button class="btn sm" @click="bridge.revealMidi(row.file)">{{ t('定位文件') }}</button>
         </div>
+        <button v-if="attentionFiles.length > lib.fileLimit"
+                class="btn sm" @click="lib.fileLimit += 10">{{ t('显示更多结果') }}</button>
       </div>
-      <div v-if="lib.dupeResult" class="lib-result">
+      <div v-if="lib.dupeResult?.ok" class="lib-result">
         <div>{{ t('重复检测引擎：') }}<b>{{ lib.dupeResult.engine === 'rust' ? 'Rust 核心' : 'JS 回退' }}</b>
           · {{ t('扫描 ') }}{{ lib.dupeResult.count }}{{ t(' 个文件') }} · {{ t('重复组 ') }}<b :class="{ bad: lib.dupeResult.dupeGroups }">{{ lib.dupeResult.dupeGroups }}</b>
           · {{ t('可清理 ') }}{{ lib.dupeResult.dupeFiles }}
         </div>
-        <div v-for="(g, gi) in lib.dupeResult.groups.slice(0, 3)" :key="gi" class="lib-bad">
-          <div v-for="f in g" :key="f.file">· {{ f.file }}</div>
+        <div v-for="(g, gi) in lib.dupeResult.groups.slice(0, lib.groupLimit)" :key="gi" class="lib-bad">
+          <div v-for="f in g" :key="f.file">· {{ f.file }}
+            <button class="btn sm" @click="bridge.revealMidi(f.file)">{{ t('定位文件') }}</button>
+          </div>
         </div>
+        <button v-if="lib.dupeResult.groups.length > lib.groupLimit" class="btn sm" @click="lib.groupLimit += 5">{{ t('显示更多结果') }}</button>
       </div>
       <div v-if="lib.err" class="lib-err">{{ lib.err }}</div>
     </div>

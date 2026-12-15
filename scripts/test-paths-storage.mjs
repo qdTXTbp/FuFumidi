@@ -86,3 +86,143 @@ test('P1-9 不存在的目录/空目录：报告安全、计划不列', async ()
   const r = S.runCleanup([{ id: 'cache', dir: path.join(root, 'nope') }], rep, {});
   assert.equal(r.freedBytes, 0);
 });
+
+// 7.0 · IPC preview contract. Run with the existing test:storage entry.
+function previewFixture(t) {
+  const root = fs.mkdtempSync(path.join(process.cwd(), '.storage-case-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const temp = path.join(root, 'temp');
+  const score = path.join(temp, 'fufumidi-score-png');
+  const handlers = new Map();
+  const event = { sender: { isDestroyed: () => false } };
+  let running = false;
+  S.registerStorageIpc({
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    areas: () => [{ id: 'temp', dir: temp }, { id: 'models', dir: path.join(root, 'models') }],
+    busy: () => running,
+  });
+  const old = new Date(Date.now() - 2 * 86400000);
+  const add = (dir, name) => {
+    writeFile(dir, name, 64);
+    const file = path.join(dir, name);
+    fs.utimesSync(file, old, old);
+    return file;
+  };
+  const file = add(score, 'score-001.png');
+  return {
+    root, temp, score, add, file, old,
+    busy: value => { running = value; },
+    preview: () => handlers.get('storage:preview')(event, 'safe'),
+    apply: token => handlers.get('storage:cleanup')(event, { token, includeAssets: true }),
+    legacy: token => handlers.get('system:cleanTemp')(event, token),
+  };
+}
+
+test('C01 · 预览只包含可重建文件，草稿、历史和资产不参与清理', async t => {
+  const f = previewFixture(t);
+  const keep = [
+    f.add(path.join(f.temp, 'autosave'), 'song.json'),
+    f.add(path.join(f.temp, 'autosave', '.history', 'doc-song'), 'history.json'),
+    f.add(path.join(f.root, 'models'), 'weights.bin'),
+    f.add(f.temp, 'song.mid'),
+    f.add(path.join(f.temp, 'fufumidi-update'), 'package.zip'),
+  ];
+  const plan = await f.preview();
+  assert.equal(plan.items.length, 1);
+  assert.equal(plan.totalBytes, 64);
+  assert.equal((await f.legacy()).code, 'STALE');
+  assert.equal((await f.apply(plan.token)).freedBytes, 64);
+  assert.ok(!fs.existsSync(f.file));
+  for (const file of keep) assert.deepEqual(fs.readFileSync(file), Buffer.alloc(64, 1));
+  assert.equal((await f.apply(plan.token)).code, 'STALE');
+});
+
+test('C02 · 替换同名等长文件后保留新内容，其余预览项继续清理', async t => {
+  const f = previewFixture(t);
+  const untouched = f.add(f.score, 'score-002.png');
+  const plan = await f.preview();
+  fs.renameSync(f.file, f.file + '.old');
+  const replacement = Buffer.alloc(64, 2);
+  fs.writeFileSync(f.file, replacement);
+  fs.utimesSync(f.file, f.old, f.old);
+  const extra = f.add(f.score, 'score-003.png');
+  const result = await f.apply(plan.token);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(fs.readFileSync(f.file), replacement);
+  assert.ok(fs.existsSync(extra));
+  assert.ok(!fs.existsSync(untouched));
+});
+
+test('C03 · 确认前启动任务，旧预览失效且无删除', async t => {
+  const f = previewFixture(t);
+  const plan = await f.preview();
+  f.busy(true);
+  assert.equal((await f.apply(plan.token)).code, 'BUSY');
+  assert.ok(fs.existsSync(f.file));
+  f.busy(false);
+  assert.equal((await f.apply(plan.token)).code, 'STALE');
+  assert.ok((await f.apply((await f.preview()).token)).ok);
+  assert.ok(!fs.existsSync(f.file));
+});
+
+// 7.0 · JSON fallback -> SQLite migration and update-verification mode.
+const { createDbService } = require('../main/db.js');
+function dbFixture(t) {
+  const userData = tmp();
+  const dir = path.join(userData, 'fufumidi');
+  fs.mkdirSync(dir, { recursive: true });
+  const jsonPath = path.join(dir, 'fufumidi-db.json');
+  const data = { kv: { theme: 'dark' }, songs: { s1: { id: 's1', name: 'Song One', notes: [60] } },
+    playlists: { p1: { id: 'p1', name: 'List', songIds: ['s1'] } } };
+  fs.writeFileSync(jsonPath, JSON.stringify(data));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  return { userData, jsonPath, data };
+}
+const dbApp = (userData) => ({ getPath: () => userData });
+
+test('7.0 DB: JSON-only library is imported into SQLite and JSON is kept', async (t) => {
+  const f = dbFixture(t);
+  const db = createDbService({ app: dbApp(f.userData), path, fs });
+  try {
+    const status = await db.status();
+    assert.equal(status.mode, 'sqlite');
+    assert.equal(await db.kvGet('theme'), 'dark');
+    const songs = await db.songsAll();
+    assert.equal(songs.length, 1);
+    assert.equal(songs[0].name, 'Song One');
+    const lists = await db.playlistsAll();
+    assert.deepEqual(lists[0].songIds, ['s1']);
+    const page = await db.songPage(0, 0);
+    assert.equal(page.rows.length, 1);
+    assert.equal(page.rows[0].id, 's1');
+    assert.ok(fs.existsSync(f.jsonPath), 'old JSON stays as a backup');
+  } finally { await db.close(); }
+});
+
+test('7.0 DB: update verification keeps JSON mode instead of creating an empty DB', async (t) => {
+  const f = dbFixture(t);
+  const old = process.env.FUFUMIDI_UPDATE_TOKEN;
+  process.env.FUFUMIDI_UPDATE_TOKEN = 'db-test-token';
+  t.after(() => { if (old === undefined) delete process.env.FUFUMIDI_UPDATE_TOKEN; else process.env.FUFUMIDI_UPDATE_TOKEN = old; });
+  const db = createDbService({ app: dbApp(f.userData), path, fs });
+  try {
+    const status = await db.status();
+    assert.equal(status.mode, 'json');
+    const digest = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(f.jsonPath)).digest('hex');
+    await db.verifyUpdateDatabase(f.jsonPath, digest);
+    assert.equal(await db.kvGet('theme'), 'dark');
+  } finally { await db.close(); }
+});
+
+test('7.0 DB: fresh library is persisted before an update snapshots it', async (t) => {
+  const userData = tmp();
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+  const db = createDbService({ app: dbApp(userData), path, fs });
+  try {
+    const status = await db.status();
+    assert.equal(status.mode, 'sqlite');
+    assert.equal(fs.existsSync(status.dbPath), false, 'no disk file before first write');
+    assert.equal(db.ensurePersisted(), true);
+    assert.ok(fs.existsSync(status.dbPath), 'snapshot target now exists');
+  } finally { await db.close(); }
+});

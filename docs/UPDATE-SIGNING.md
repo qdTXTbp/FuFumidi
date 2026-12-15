@@ -45,6 +45,10 @@ node scripts/archive-release.mjs 6.0.0
 兼容策略：Release 没有 `update-manifest.json`（6.0.0 之前的旧版本）时跳过并打警告，
 否则老用户会觉得"更新永远失败"。从 6.0.0 起每次发版都必须带清单。
 
+## 事务更新的运行时兼容闸门（6.9+/7.0）
+
+事务更新只替换程序文件，不搬运 `resources/python`。新应用在启动确认阶段会读取自身 `runtime-requirements.json`（`runtimeApi: 1`、所需 Python ABI 与 `python3xx.dll`），并核对安装目录里已有的 `resources/python/python.exe` 与对应 DLL；缺失或不匹配即让更新回滚，并提示使用完整安装包升级运行时。该检查在 `main/update-transaction.js::verifyStartup` 中 fail-closed，完整安装包路径不受它拦截。`scripts/build-update-transaction.cjs` 构建更新包前也会断言 `app.asar` 含该清单且解包 Python 符合要求，避免发出启动必回滚的包。
+
 ## 密钥管理
 
 - 私钥：`E:\ed25519-private.pem`（构建机本地；**绝不入库**，备份丢失则无法再签同一版本，但可以轮换）。
@@ -117,4 +121,3 @@ signtool verify /pa /v "release-6.4.3\FuFumidi Setup 6.4.3.exe"
   **只保留 4 种语言**的 dist，再 `-c.electronDist=<dir>` 指过去（复制时跳过，不删任何文件）。
 - `electron-builder.yml` 的 `electronVersion` 必须跟 `package.json` 的 devDependency 同步。
   6.4 升级到 37 时只改了 `package.json` 与 lock，忘了 yml，结果打出来的是 33 的二进制。
-

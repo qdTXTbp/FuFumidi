@@ -5,7 +5,8 @@
 // 曲库里的其它曲目是懒解析的（item.song 要 selectSong 之后才有）。批量导出不能
 // 靠循环 selectSong —— 那会切当前曲、停播放、写 localStorage，一首首把用户的
 // 工作状态冲掉。这里按 app.ts:759-783 的四级回退**只读**地把字节捞出来解析。
-import { parseMidi, buildSong } from './midi.js';
+import { t } from './i18n.js';
+import { parseMidi, buildSong, encodeMidi } from './midi.js';
 import { songToMusicXML, songToMusicXMLTrack } from './musicxml_out.js';
 
 const ILLEGAL = /[\\/:*?"<>|\u0000-\u001f]/g;
@@ -20,7 +21,8 @@ export function safeFileBase(name, fallback = 'score') {
     .replace(/[.\s]+$/g, '')
     .trim()
     .slice(0, 120);
-  return s || fallback;
+  const stem = s.replace(/[.\s]+$/g, '') || fallback;
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(stem) ? '_' + stem : stem;
 }
 
 /**
@@ -28,12 +30,13 @@ export function safeFileBase(name, fallback = 'score') {
  * used 是 Set，由整批导出共享，避免两首同名曲 / 同名轨互相覆盖。
  */
 export function uniqueName(used, desired) {
-  const raw = String(desired || '').slice(0, 220);
+  const raw = String(desired || '');
   const dot = raw.lastIndexOf('.');
   const stem = dot > 0 ? raw.slice(0, dot) : raw;
   const ext = dot > 0 ? raw.slice(dot) : '';
-  let fn = raw, n = 2;
-  while (used.has(fn.toLowerCase())) { fn = stem + ' (' + n + ')' + ext; n++; }
+  const base = stem.slice(0, 210);
+  let fn = base + ext, n = 2;
+  while (used.has(fn.toLowerCase())) { fn = base + ' (' + n + ')' + ext; n++; }
   used.add(fn.toLowerCase());
   return fn;
 }
@@ -44,20 +47,52 @@ export function uniqueName(used, desired) {
  * 一首歌一条可导出轨都没有时退回总谱，避免静默产出 0 个文件。
  * @returns {{file:string, xml:string}[]}
  */
-export function jobsForSong(item, song, mode, used) {
+export function jobsForSong(item, song, mode, used, template = '{song}', index = 1) {
   const base = safeFileBase((item && item.name) || (song && song.name));
-  const full = () => [{ file: uniqueName(used, base + '.musicxml'), xml: songToMusicXML(song) }];
+  const title = safeFileBase(template.replace(/\{(song|n)\}/g,
+    (_, token) => token === 'song' ? base : String(index).padStart(2, '0')), base);
+  if (mode === 'midi') {
+    const bytes = encodeMidi(song.tracks, { division: song.tpb, tempoMap: song.tempoMap,
+      sigMap: song.sigMap, keySig: song.keySig, smpte: song.smpte, copyright: song.copyright });
+    const decoded = buildSong(parseMidi(bytes));
+    if (!matchesMidi(song, decoded)) throw new Error(t('MIDI 回读不一致，已停止写入该文件'));
+    return [{ file: uniqueName(used, title + '.mid'), bytes }];
+  }
+  const full = () => [{ file: uniqueName(used, title + '.musicxml'), xml: songToMusicXML(song) }];
   if (mode !== 'parts') return full();
   const jobs = [];
   (song.tracks || []).forEach((tr, ti) => {
     if (!tr || !tr.notes || !tr.notes.length || tr.isDrum) return;
     const part = safeFileBase(tr.name || ('Part ' + (ti + 1)), 'Part');
     jobs.push({
-      file: uniqueName(used, base + ' - ' + part + '.musicxml'),
+      file: uniqueName(used, title + ' - ' + part + '.musicxml'),
       xml: songToMusicXMLTrack(song, ti),
     });
   });
   return jobs.length ? jobs : full();
+}
+
+// 只核对编码器承诺保留的字段。同一 tick 内排序可能变化，按事件内容比较。
+function matchesMidi(source, result) {
+  const equal = (a, b, project) => {
+    if (!a?.length) return !b?.length;
+    if (a.length !== b?.length) return false;
+    const keys = list => list.map(x => JSON.stringify(project(x))).sort();
+    const right = keys(b);
+    return keys(a).every((key, i) => key === right[i]);
+  };
+  if (source.tracks.length !== result.tracks.length || source.tpb !== result.tpb ||
+      source.smpte?.fps !== result.smpte?.fps ||
+      source.smpte?.ticksPerFrame !== result.smpte?.ticksPerFrame) return false;
+  if (source.tempoMap?.length && !equal(source.tempoMap, result.tempoMap, e => [e.tick, e.us])) return false;
+  if (source.sigMap?.length && !equal(source.sigMap, result.sigMap, e => [e.tick, e.num, e.den])) return false;
+  const lyrics = tr => (tr.events || []).filter(e => e.type === 'lyric');
+  return source.tracks.every((tr, i) => {
+    const restored = result.tracks[i];
+    return equal(tr.notes, restored.notes, n => [n.start, n.end, n.midi, n.ch ?? tr.ch ?? 0, n.vel ?? 100]) &&
+      equal(tr.ccs, restored.ccs, c => [c.tick, c.ch ?? tr.ch ?? 0, c.cc, c.cv ?? c.val]) &&
+      equal(lyrics(tr), lyrics(restored), e => [e.tick, e.text]);
+  });
 }
 
 /** 把各种来源的字节（Uint8Array / ArrayBuffer / 数字数组 / {bytes}）归一化 */
@@ -115,8 +150,12 @@ export async function loadSongForExport(item, bridge) {
   if (item.song) return item.song;
   const name = item.name || 'score';
   let song = songFromBytes(item.__bytes, name);
+  if (!song && bridge?.dbSongGet) {
+    try { song = songFromBytes((await bridge.dbSongGet(item.id))?.bytes, name); }
+    catch (_) { /* 继续尝试浏览器备份和磁盘 */ }
+  }
   if (!song) song = songFromBytes(await idbSongBytes(item.id), name);
-  if (!song && bridge && typeof bridge.dbSongsList === 'function') {
+  if (!song && bridge && !bridge.dbSongGet && typeof bridge.dbSongsList === 'function') {
     try {
       const all = await bridge.dbSongsList();
       const rec = Array.isArray(all) ? all.find((x) => x && x.id === item.id) : null;

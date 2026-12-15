@@ -166,6 +166,10 @@ test('Windows differential commits only after a real Electron process opens the 
     const database = (await old.status()).dbPath;
     const appDir = path.join(root, 'source');
     fs.mkdirSync(appDir);
+    fs.writeFileSync(path.join(appDir, 'runtime-requirements.json'), fs.readFileSync(path.join(__dirname, '../runtime-requirements.json')));
+    fs.mkdirSync(path.join(root, 'resources', 'python'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'resources', 'python', 'python.exe'), 'stub');
+    fs.writeFileSync(path.join(root, 'resources', 'python', 'python312.dll'), 'stub');
     fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'update-test', version, main: 'index.js' }));
     fs.writeFileSync(path.join(appDir, 'index.js'), [
       "const { app } = require('electron');",

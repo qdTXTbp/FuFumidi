@@ -54,7 +54,9 @@ jobs:
           python -c "import sys; sys.path.insert(0,'engine'); import presets; print('presets ok')"
 
       - name: Run UI tests
-        run: npm run test:ui
+        run: |
+          npm run test:ui
+          npm run test:store
 
       - name: Run plugin sandbox tests
         run: npm run test:plugin
@@ -70,8 +72,8 @@ jobs:
       - name: Verify task lifecycle and download progress
         run: node --test scripts/test-taskcenter.mjs scripts/test-download-registry.mjs
 
-      - name: Empty catch gate
-        run: npm run check:empty-catch
+      - name: Static audit gates
+        run: npm run audit
 
       - name: Pack full asar
         run: node build.js full

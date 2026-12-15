@@ -16,6 +16,7 @@ import { seekTarget } from '../core/transport_keys';
      既没必要也容易出怪问题（`instanceof`、方法接收者）。全仓库只有本文件用它们（grep 过）。 */
 let audioEl: HTMLAudioElement | null = null;
 let audioUrl = '';
+let selectionEpoch = 0;
 
 /* 歌曲轨道显示色的用户覆盖（usermeta kind=song）。 */
 let _songMetaCache: Record<string, any> | null = null;
@@ -170,9 +171,49 @@ async function dbSongsAll(): Promise<any[]> {
   }
   return [];
 }
-async function dbSongPut(rec: any): Promise<void> {
+async function libraryIndex(): Promise<any[]> {
+  if (bridge?.dbSongsPage) {
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const rows = [];
+        let offset = 0, revision: number | undefined;
+        for (;;) {
+          const page = await bridge.dbSongsPage(offset, revision);
+          if (page.stale) break;
+          rows.push(...page.rows);
+          if (!page.more) return rows;
+          if (!(page.next > offset)) throw new Error('Invalid library cursor');
+          offset = page.next;
+          revision = page.revision;
+        }
+      }
+    } catch (_) { /* 旧主进程或不支持分页的桥接使用完整快照 */ }
+  }
+  return dbSongsAll();
+}
+
+async function storedSongBytes(id: string): Promise<Uint8Array | null> {
+  try {
+    const rec = bridge?.dbSongGet ? await bridge.dbSongGet(id)
+      : (await dbSongsAll()).find((row: any) => row.id === id);
+    return toBytes(rec?.bytes);
+  } catch (_) { return null; }
+}
+
+async function cachedSongBytes(item: any): Promise<Uint8Array | null> {
+  const cached = toBytes(item.__bytes);
+  if (cached) return cached;
+  if (item.__dbBytes) {
+    const bytes = await storedSongBytes(item.id);
+    if (bytes) return bytes;
+  }
+  const rec = await idbGet(STORE_SONGS, item.id).catch(() => null);
+  return toBytes(rec?.bytes) || (item.__dbBytes ? null : storedSongBytes(item.id));
+}
+
+async function dbSongPut(rec: any, backfill = false): Promise<void> {
   if (bridge && typeof bridge.dbSongsPut === 'function') {
-    try { await bridge.dbSongsPut(rec); } catch (e) {}
+    try { await bridge.dbSongsPut(rec, backfill); } catch (e) {}
   }
 }
 async function dbSongDelete(id: string): Promise<void> {
@@ -186,7 +227,23 @@ function cryptoId() {
 }
 
 /** 曲库文件自检的 single-flight 句柄（并发调用复用同一轮） */
-let _ensureLibP: Promise<{ rebuilt: number; pruned: number }> | null = null;
+let _ensureLibP: Promise<number> | null = null;
+
+function readableMidi(raw: unknown): { bytes: Uint8Array; dur: number } | null {
+  const bytes = toBytes(raw);
+  if (!bytes) return null;
+  try {
+    const parsed = buildSong(parseMidi(bytes), { name: '' });
+    if (!parsed.tracks?.length) return null;
+    return { bytes, dur: Number(parsed.totalSec) || 0 };
+  } catch { return null; }
+}
+
+function fingerprintMatches(fp: string, name: string, bytes: Uint8Array) {
+  // Names are editable. Only compare the byte count and FNV suffix of local fingerprints.
+  const suffix = /\|\d+\|[0-9a-f]+$/i.exec(fp)?.[0];
+  return !suffix || contentFp(name, bytes).endsWith(suffix.toLowerCase());
+}
 
 /* 内容指纹：名称 + 大小 + FNV-1a 哈希，用于导入去重 */
 function contentFp(name: string, bytes: Uint8Array): string {
@@ -239,6 +296,10 @@ export const useAppStore = defineStore('app', {
     playlistSort: 'added' as string,
     playlistFavOnly: false,
     songs: [] as any[],
+    libraryTags: null as Record<string, any> | null,
+    libraryMissing: [] as string[],
+    libraryInaccessible: [] as string[],
+    libraryBusy: false,
     currentId: null as string | null,
     playing: false,
     curSec: 0,
@@ -310,7 +371,7 @@ export const useAppStore = defineStore('app', {
         const ids = pl.songIds;
         const order = new Map(ids.map((id, idx) => [id, idx]));
         list = state.songs
-          .filter(s => ids.includes(s.id))
+          .filter(s => order.has(s.id))
           .slice()
           .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
       }
@@ -522,6 +583,7 @@ export const useAppStore = defineStore('app', {
       } else if (items.length) {
         this.toast(t('没有可导入的 MIDI 文件'), 'warn');
       }
+      return imported;
     },
     // 用户主动导入（按钮/拖放/命令面板）：先选目标歌单，确认后再真正导入
     importWithPicker(items: any[]) {
@@ -546,7 +608,7 @@ export const useAppStore = defineStore('app', {
       // 只读一边时，任一次写入没落库（历史上迁移就把 ArrayBuffer 写成了空字节数组），
       // 那部分曲目会从界面消失，但云同步是"IndexedDB 优先 + 补 SQLite"仍看得到它们，
       // 于是界面数量与云备份数量长期对不上。这里以 SQLite 为基准，把 IndexedDB 里缺的补进来。
-      const sqliteRecs = await dbSongsAll();
+      const sqliteRecs = await libraryIndex();
       const byId = new Map<string, any>();
       for (const r of sqliteRecs) if (r && r.id) byId.set(String(r.id), r);
 
@@ -556,42 +618,42 @@ export const useAppStore = defineStore('app', {
         if (k === undefined || k === null) continue;
         const id = String(k);
         const cur = byId.get(id);
-        if (cur && toBytes(cur.bytes)) continue;   // SQLite 那份已完整，无需回填
+        if (cur && (cur.hasBytes || toBytes(cur.bytes))) continue;   // SQLite 那份已完整，无需回填
         const r = await idbGet(STORE_SONGS, k);
         if (!r || !r.id) continue;
+        const fallback = toBytes(r.bytes);
+        if (cur && fallback && !fingerprintMatches(cur.fp || '', cur.name || '', fallback)) continue;
         const merged = cur ? { ...cur, bytes: r.bytes } : r;
         byId.set(id, merged);
-        // 仅在确实能从 IndexedDB 补到字节时才回写，避免对"两边都没字节"的记录反复写库
-        if (toBytes(merged.bytes)) backfill.push(merged);
+        // Keep an index row even when an IndexedDB-only track has lost its bytes.
+        if (!cur || fallback) backfill.push(merged);
       }
       // 回写 SQLite：补齐缺失记录、修正空字节记录（IndexedDB 里的 ArrayBuffer 必须先归一化，
       // 否则 Array.from(ArrayBuffer) 又会写成空数组）。写完即收敛，不会每次启动都重写。
       for (const r of backfill) {
-        const rb = toBytes(r.bytes)!;
-        await dbSongPut({ id: r.id, name: r.name, size: r.size || 0, time: r.time || 0, dur: r.dur || 0, fp: r.fp || '', path: r.path || '', bytes: Array.from(rb) });
+        const rb = toBytes(r.bytes);
+        await dbSongPut({ ...r, bytes: rb ? Array.from(rb) : [] }, true);
       }
 
+      const present = new Set(this.songs.map(s => s.id));
       for (const r of byId.values()) {
-        if (!r || !r.id || this.songs.some((s: any) => s.id === r.id)) continue;
+        if (!r || !r.id || present.has(r.id)) continue;
         this.songs.push({
           id: r.id,
           name: String(r.name || t('未命名')).replace(/\.(mid|midi|kar|rmi)$/i, ''),
           kind: r.kind || 'midi',
           song: null,
           meta: { size: r.size || 0, time: r.time || 0, dur: r.dur || 0, fp: r.fp || '', path: r.path || '' },
-          __bytes: toBytes(r.bytes),
+          __bytes: toBytes(r.bytes), __dbBytes: !!r.hasBytes,
         });
       }
       if (!this.songs.length) return;
-      // 启动自愈：清理歌单/收藏中指向已不存在曲目的悬空引用（历史版本删除曲目时未同步所致）
-      try {
-        usePlaylistStore().pruneMissing(new Set(this.songs.map((s: any) => s.id)));
-      } catch (e) {}
+      // A partial index read is not evidence of deletion. Explicit removal updates playlists.
       let active: string | null = null;
       try { active = localStorage.getItem('fufumidi_active'); } catch (e) {}
       if (active && this.songs.some((s: any) => s.id === active)) await this.selectSong(active);
       else await this.selectSong(this.songs[this.songs.length - 1].id);
-      // 曲库文件自检（后台）：补齐缺失的 .mid 文件、清掉取不到内容的空壳曲目
+      // 仅补齐可验证的 MIDI 镜像。无法恢复的条目保留给用户重新关联。
       this.ensureLibraryFiles().catch(() => {});
     },
     /** 云同步用：仅从内存移除曲目（DB 侧由同步逻辑负责），不触发其它副作用 */
@@ -602,16 +664,18 @@ export const useAppStore = defineStore('app', {
     },
     /** 云同步用：把 DB 中新增的曲目补进内存（保持当前选中/播放不变） */
     async mergeSongsFromDb() {
-      const recs = await dbSongsAll();
+      const recs = await libraryIndex();
+      const present = new Set(this.songs.map(s => s.id));
       for (const r of recs) {
-        if (!r || !r.id || this.songs.some((s: any) => s.id === r.id)) continue;
+        if (!r || !r.id || present.has(r.id)) continue;
+        present.add(r.id);
         this.songs.push({
           id: r.id,
           name: String(r.name || t('未命名')).replace(/\.(mid|midi|kar|rmi)$/i, ''),
           kind: r.kind || 'midi',
           song: null,
           meta: { size: r.size || 0, time: r.time || 0, dur: r.dur || 0, fp: r.fp || '', path: r.path || '' },
-          __bytes: toBytes(r.bytes),
+          __bytes: toBytes(r.bytes), __dbBytes: !!r.hasBytes,
         });
       }
     },
@@ -628,7 +692,8 @@ export const useAppStore = defineStore('app', {
       // 曲目对应的真实 .mid 文件：只有「删除」语义才删磁盘文件，「移除」只解除歌单归属
       if (opts && opts.deleteFile) {
         const p = item && item.meta && item.meta.path;
-        if (p && bridge) { try { await bridge.deleteMidi(p); } catch (e) {} }
+        const shared = p && this.songs.some(other => other.meta?.path?.toLowerCase() === p.toLowerCase());
+        if (p && !shared && bridge) { try { await bridge.deleteMidi(p); } catch (e) {} }
       }
       // 同步清理歌单与收藏中的引用：否则会残留悬空 id，歌单显示数大于实际曲目数
       try {
@@ -667,10 +732,12 @@ export const useAppStore = defineStore('app', {
       const b = toBytes(bytes);
       if (!b) return { ok: false, error: t('MIDI 编码为空') };
       const oldPath = String((s.meta && s.meta.path) || '');
-      const filePath = await this.writeMidiFile(s.name, b, oldPath);
+      const shared = oldPath && this.songs.some(other => other.id !== s.id && other.meta?.path?.toLowerCase() === oldPath.toLowerCase());
+      const filePath = await this.writeMidiFile(s.name, b, shared ? '' : oldPath);
       if (!filePath) return { ok: false, error: t('文件写入失败') };
       const now = Date.now();
       s.__bytes = b;
+      this.libraryMissing = this.libraryMissing.filter(key => key !== s.id);
       s.meta = {
         ...(s.meta || {}),
         size: b.byteLength,
@@ -725,84 +792,90 @@ export const useAppStore = defineStore('app', {
       } catch (e) {}
       return true;
     },
-    /**
-     * 曲库文件自检：保证「每个 MIDI 曲目都有真实 .mid 文件」。
-     * 1) 文件缺失且有字节（内存 / IndexedDB / SQLite）→ 重建文件并回写 path；
-     * 2) 文件缺失且到处都取不到字节 → 判定为空壳曲目，从曲库与歌单中清理。
-     * 返回 { rebuilt, pruned }。
-     */
-    async ensureLibraryFiles(): Promise<{ rebuilt: number; pruned: number }> {
-      // single-flight：启动自检与「清理失效曲目」可能同时触发，
-      // 并发跑会让同一曲目被写两次（主进程同名写入存在竞态 → 产生「名字 (1).mid」副本）
+    /** Scan by identity. A failed read, disconnected drive or malformed file never implies deletion. */
+    async scanLibraryFiles(): Promise<string[]> {
+      if (!bridge?.checkMidi) throw Error(t('检查未完成，请稍后重试。'));
+      const entries = this.songs.filter(s => (s.kind || 'midi') === 'midi')
+        .map(s => ({ id: s.id, name: s.name, path: s.meta?.path || '' }));
+      const result = await bridge.checkMidi(entries);
+      if (!result?.ok || !Array.isArray(result.missing)) throw Error(t('检查未完成，请稍后重试。'));
+      const paths = new Map(entries.map(s => [s.id, s.path]));
+      const missing = new Set(result.missing.map(row => row.id));
+      this.libraryInaccessible = (result.inaccessible || []).map(row => row.id);
+      this.libraryMissing = this.songs.filter(s => missing.has(s.id) && paths.get(s.id) === (s.meta?.path || '')).map(s => s.id);
+      return this.libraryMissing;
+    },
+    async ensureLibraryFiles(): Promise<number> {
       if (_ensureLibP) return _ensureLibP;
-      _ensureLibP = this._ensureLibraryFilesImpl().finally(() => { _ensureLibP = null; });
+      _ensureLibP = this.rebuildLibraryFiles().finally(() => { _ensureLibP = null; });
       return _ensureLibP;
     },
-    async _ensureLibraryFilesImpl(): Promise<{ rebuilt: number; pruned: number }> {
-      const midi = (this.songs as any[]).filter((s: any) => (s.kind || 'midi') === 'midi');
-      if (!midi.length) return { rebuilt: 0, pruned: 0 };
-      let missing: any[] = [];
+    async rebuildLibraryFiles(): Promise<number> {
+      if (this.libraryBusy || !bridge?.restoreMidi) return 0;
+      this.libraryBusy = true;
       try {
-        if (bridge && typeof bridge.checkMidi === 'function') {
-          const r = await bridge.checkMidi(midi.map((s: any) => ({ id: s.id, name: s.name, path: (s.meta && s.meta.path) || '' })));
-          if (r && r.ok && Array.isArray(r.missing)) missing = r.missing;
-          else return { rebuilt: 0, pruned: 0 };
-        } else return { rebuilt: 0, pruned: 0 };
-      } catch (e) { return { rebuilt: 0, pruned: 0 }; }
-      if (!missing.length) return { rebuilt: 0, pruned: 0 };
-      const need = new Set(missing.map((m: any) => String(m.id)));
-      const broken: string[] = [];
-      let rebuilt = 0;
-      for (const s of midi) {
-        if (!need.has(s.id)) continue;
-        let bytes = toBytes(s.__bytes);
-        if (!bytes) {
-          try { const r = await idbGet(STORE_SONGS, s.id); bytes = toBytes(r && r.bytes); } catch (e) {}
+        const ids = [...await this.scanLibraryFiles()];
+        let restored = 0;
+        for (const id of ids) {
+          const result = await this.restoreLibrarySong(id, false, true).catch(() => null);
+          if (result?.ok) restored++;
         }
-        if (!bytes && s.meta && s.meta.path) {
-          try { const b = await bridge.readBinary(s.meta.path); bytes = toBytes(b); } catch (e) {}
-        }
-        if (!bytes) { broken.push(s.id); continue; }
-        const p = await this.writeMidiFile(s.name, bytes);
-        if (p) {
-          s.meta = { ...(s.meta || {}), path: p };
-          rebuilt++;
-          // 回写 path（字节照旧由调用方决定是否补写，这里只在确实缺字节时补）
-          try { await dbSongPut({ id: s.id, name: s.name, size: s.meta.size || bytes.length, time: s.meta.time || 0, dur: s.meta.dur || 0, fp: s.meta.fp || '', path: p, bytes: Array.from(bytes as any) }); } catch (e) {}
-        } else broken.push(s.id);
-      }
-      let pruned = 0;
-      if (broken.length) {
-        // 空壳曲目：任何来源都取不到内容 → 不留在曲库里（同时清掉歌单/收藏引用）
-        for (const id of broken) await this.removeSong(id);
-        pruned = broken.length;
-      }
-      return { rebuilt, pruned };
+        return restored;
+      } finally { this.libraryBusy = false; }
     },
-    /** 清理「失效曲目」：内存与本地库都取不到字节的条目（例如转录产物文件被删、
-     *  临时目录也被清理后留下的空壳）。这类条目光占列表且无法播放/编辑。
-     *  返回清理掉的数量。 */
-    async pruneBrokenSongs(): Promise<number> {
-      // 先做一次曲库文件自检：能靠磁盘文件/IndexedDB/SQLite 重建的就不算失效
-      let rebuiltPruned = 0;
-      try { rebuiltPruned = (await this.ensureLibraryFiles()).pruned; } catch (e) {}
-      const broken: string[] = [];
-      for (const s of this.songs as any[]) {
-        const mem = s && s.__bytes;
-        if (mem && (mem.length || mem.byteLength)) continue;
-        let has = false;
-        try {
-          const r = await idbGet(STORE_SONGS, s.id);
-          has = !!(r && r.bytes && (r.bytes.length || r.bytes.byteLength));
-        } catch (e) {}
-        // 磁盘上的真实文件同样算有效来源（避免把「有文件、索引字节缺失」的曲目误判为空壳）
-        if (!has && s.meta && s.meta.path && bridge && typeof bridge.hasMidi === 'function') {
-          try { const h = await bridge.hasMidi(s.meta.path); has = !!(h && h.exists); } catch (e) {}
+    async restoreLibrarySong(id: string, choose: boolean, missing: boolean): Promise<{ ok: boolean; message?: string }> {
+      const stale = { ok: false, message: t('曲目状态已变化，请重新检查。') };
+      const item = this.songs.find(s => s.id === id);
+      if (!item || (item.kind || 'midi') !== 'midi' || !bridge?.restoreMidi) return stale;
+      const expected = { path: item.meta?.path || '', fp: item.meta?.fp || '', time: item.meta?.time || 0, missing };
+      const name = item.name;
+      const current = () => this.songs.includes(item) && item.name === name &&
+        (item.meta?.time || 0) === expected.time && (item.meta?.fp || '') === expected.fp &&
+        (item.meta?.path || '') === expected.path;
+      const previous = await idbGet(STORE_SONGS, id).catch(() => null);
+      let backup = readableMidi(item.__bytes);
+      if (!backup && item.__dbBytes) backup = readableMidi(await storedSongBytes(id));
+      if (!backup) backup = readableMidi(previous?.bytes);
+      if (!backup && !item.__dbBytes) backup = readableMidi(await storedSongBytes(id));
+      let candidate = backup;
+      if (choose) {
+        const source = await bridge.pickFile({ filters: [{ name: t('选择对应的 MIDI 文件'), extensions: ['mid', 'midi', 'kar', 'rmi'] }] });
+        if (!source) return { ok: false };
+        candidate = readableMidi(await bridge.readBinary(source).catch(() => null));
+        if (!candidate) return { ok: false, message: t('无法读取或解析所选 MIDI 文件。') };
+        const known = backup?.bytes;
+        if (known && (known.length !== candidate.bytes.length || !candidate.bytes.every((b, i) => known[i] === b))) {
+          return { ok: false, message: t('所选文件与现有备份不同，请选择相同的 MIDI 文件。') };
         }
-        if (!has) broken.push(s.id);
+        if (!known && item.song) return { ok: false, message: t('请先保存当前编辑，再重新关联。') };
+        const match = fingerprintMatches(expected.fp, name, candidate.bytes);
+        if (!current()) return stale;
+        const ok = await this.confirmDialog({
+          title: t('重新关联 MIDI'),
+          msg: [name, source, !match && t('所选文件与原曲目指纹不一致，请确认选对了文件。'),
+            t('将所选文件复制到曲库，保留曲目名称、收藏和歌单。原文件保持不变。')].filter(Boolean).join('\n'),
+        });
+        if (!ok) return { ok: false };
+      } else if (!candidate || !fingerprintMatches(expected.fp, name, candidate.bytes)) {
+        return { ok: false, message: t('未找到可用的备份，请重新关联 MIDI。') };
       }
-      for (const id of broken) await this.removeSong(id);
-      return rebuiltPruned + broken.length;
+      if (!current()) return stale;
+      const { bytes, dur } = candidate;
+      const time = expected.time || Date.now();
+      const fp = contentFp(name, bytes);
+      const result = await bridge.restoreMidi({ id, expected, name, bytes, dur, fp, time });
+      if (!result.ok || !result.path) {
+        if (result.code === 'STALE') return stale;
+        return { ok: false, message: result.code === 'WRITE_FAILED'
+          ? t('曲库文件写入失败，原记录已保留。') : t('曲库索引更新失败，请重新检查。') };
+      }
+      if (!current()) return stale;
+      const meta = { size: bytes.length, path: result.path, dur, time, fp };
+      item.meta = { ...item.meta, ...meta };
+      item.__bytes = bytes;
+      this.libraryMissing = this.libraryMissing.filter(key => key !== id);
+      const synced = await idbPut(STORE_SONGS, { ...previous, id, name, ...meta, bytes });
+      return { ok: true, message: synced ? undefined : t('本地备用索引写入失败，主索引已更新。') };
     },
     // 音频曲目播放元素：接入合成器效果链（EQ/空间声对音频同样生效）
     ensureAudioEl(): any {
@@ -818,7 +891,8 @@ export const useAppStore = defineStore('app', {
       audioEl = el;
       return el;
     },
-    async selectSong(id: string) {
+    async selectSong(id: string): Promise<true | undefined> {
+      const epoch = ++selectionEpoch;
       // 切歌前保存上一首的断点（≥30s 且未播完）
       try {
         if (this.currentId && this.curSec >= 30) {
@@ -835,26 +909,24 @@ export const useAppStore = defineStore('app', {
       if (!item) return;
       // 音频曲目：不经 MIDI 解析/player，改走 <audio> 元素（仍接 EQ 效果链）
       if (item.kind === 'audio') {
+        const bytes = await cachedSongBytes(item);
+        if (selectionEpoch !== epoch || !this.songs.includes(item)) return;
+        if (!bytes) { this.toast(t('请先选择音频文件'), 'warn'); return; }
         const el = this.ensureAudioEl();
+        ensureAudio().player.stop();
+        el.pause();
+        if (audioUrl) URL.revokeObjectURL(audioUrl);
+        audioUrl = URL.createObjectURL(new Blob([bytes.slice().buffer]));
+        el.src = audioUrl;
+        el.onended = () => { try { window.__fufumidiAutoNext?.(); } catch (e) {} };
         try { localStorage.setItem('fufumidi_active', id); } catch (e) {}
         this.currentId = id; this.playing = false; this.curSec = 0; this.progress = 0; this.tracks = []; this.totalSec = 0;
-        (async () => {
-          let bytes: any = item.__bytes;
-          if (!bytes) { const r = await idbGet(STORE_SONGS, id); if (r && r.bytes) { bytes = new Uint8Array(r.bytes); item.__bytes = bytes; } }
-          if (!bytes) { try { const all = await dbSongsAll(); const r = all.find((x: any) => x.id === id); if (r && r.bytes) { bytes = new Uint8Array(r.bytes); item.__bytes = bytes; } } catch (e) {} }
-          if (bytes) {
-            try { if (audioUrl) URL.revokeObjectURL(audioUrl); } catch (e) {}
-            audioUrl = URL.createObjectURL(new Blob([bytes]));
-            el.src = audioUrl;
-          }
-          el.onended = () => { try { window.__fufumidiAutoNext?.(); } catch (e) {} };
-        })();
         try {
           const rp = JSON.parse(localStorage.getItem('fufumidi_resume') || '{}');
           const pos = rp[id];
-          if (pos && pos >= 30) { el.addEventListener('loadedmetadata', () => { try { el.currentTime = Math.min(pos, (el.duration || pos) * 0.98); } catch (e) {} }, { once: true }); this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok'); }
+          if (pos && pos >= 30) { el.addEventListener('loadedmetadata', () => { if (epoch !== selectionEpoch) return; try { el.currentTime = Math.min(pos, (el.duration || pos) * 0.98); } catch (e) {} }, { once: true }); this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok'); }
         } catch (e) {}
-        return;
+        return true;
       }
       if (!item.song) {
         let lastErr = null;
@@ -870,18 +942,21 @@ export const useAppStore = defineStore('app', {
         };
         // 1) 内存中的字节缓冲（本会话导入时缓存）
         //    解析失败说明该缓冲损坏（如 SQLite 大文件字节数组异常），清掉避免下次再用坏缓存
+        if (!item.__bytes && item.__dbBytes) item.__bytes = await storedSongBytes(id);
         if (item.__bytes && !tryParse(item.__bytes)) item.__bytes = null;
         // 2) IndexedDB 原生字节（最可靠；形态可能是 Uint8Array 或早期版本存入的 ArrayBuffer，由 toBytes 统一）
         if (!item.song) { const r = await idbGet(STORE_SONGS, id); if (r && r.bytes) tryParse(r.bytes); }
         // 3) SQLite 字节（兜底，JSON 数字数组对较大 MIDI 可能丢失）
-        if (!item.song) { const all = await dbSongsAll(); const r = all.find((x: any) => x.id === id); if (r && r.bytes) tryParse(r.bytes); }
+        if (!item.song && !item.__dbBytes) tryParse(await storedSongBytes(id));
         // 4) 磁盘上的真实 .mid 文件（每个曲目都必须有；索引字节丢失时靠它救回）
         if (!item.song && item.meta && item.meta.path) {
           try { const b = await bridge?.readBinary(item.meta.path); if (b) tryParse(b); } catch (e) {}
         }
+        if (selectionEpoch !== epoch || !this.songs.includes(item)) return;
         if (!item.song) this.toast(t('无法解析已保存的 MIDI：') + ((lastErr as any)?.message || ''), 'warn');
       }
       if (!item.song) return;
+      audioEl?.pause();
       try { localStorage.setItem('fufumidi_active', id); } catch (e) {}
       const { player } = ensureAudio();
       player.stop();
@@ -934,6 +1009,7 @@ export const useAppStore = defineStore('app', {
           this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok');
         }
       } catch (e) {}
+      return true;
     },
     async togglePlay() {
       // 音频曲目：走 <audio>
@@ -1022,10 +1098,20 @@ export const useAppStore = defineStore('app', {
     // 载入并播放指定曲目（上一首/下一首/自动切歌共用）
     async playSongById(id: string) {
       // ★ 先体检再选曲：若引擎需要重建，selectSong 会把曲目装进**新** player
+      const requested = ++selectionEpoch;
       await ensureEngineHealthy();
-      await this.selectSong(id);
-      const { player } = ensureAudio();
-      player.play();
+      if (requested !== selectionEpoch) return;
+      const selected = await this.selectSong(id);
+      if (!selected || this.currentId !== id || requested + 1 !== selectionEpoch) return;
+      const epoch = selectionEpoch;
+      if (this.isAudio) {
+        const el = this.ensureAudioEl();
+        try { await el.play(); }
+        catch (_) { if (epoch === selectionEpoch) this.playing = false; return; }
+        if (epoch !== selectionEpoch) return;
+      } else {
+        ensureAudio().player.play();
+      }
       this.playing = true;
       this.preloadNext();
       try { // 播放统计（最近/最常播放）
@@ -1048,8 +1134,7 @@ export const useAppStore = defineStore('app', {
         _preloading.add(nid);
         (async () => {
           try {
-            let bytes: any = item.__bytes;
-            if (!bytes) { const r = await idbGet(STORE_SONGS, nid); if (r && r.bytes) bytes = r.bytes; }
+            const bytes = await cachedSongBytes(item);
             if (bytes && !item.song) {
               try {
                 const b = toBytes(bytes);
@@ -1173,13 +1258,22 @@ export const useAppStore = defineStore('app', {
       this.seekRatio(r);
     },
     /* ---------------- 曲目标签与封面（存 localStorage，不改动 MIDI 文件） ---------------- */
-    tagsMap(): Record<string, any> { try { return JSON.parse(localStorage.getItem('fufumidi_tags') || '{}'); } catch (e) { return {}; } },
+    tagsMap(): Record<string, any> {
+      if (!this.libraryTags) {
+        try {
+          const data = JSON.parse(localStorage.getItem('fufumidi_tags') || '{}');
+          this.libraryTags = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+        } catch (_) { this.libraryTags = {}; }
+      }
+      return this.libraryTags!;
+    },
     songTags(id?: string) { const m = this.tagsMap(); return (id && m[id]) || {}; },
     setSongTags(id: string, patch: any) {
       try {
         const m = this.tagsMap();
-        m[id] = Object.assign(m[id] || {}, patch);
-        localStorage.setItem('fufumidi_tags', JSON.stringify(m));
+        const next = { ...m, [id]: { ...m[id], ...patch } };
+        localStorage.setItem('fufumidi_tags', JSON.stringify(next));
+        this.libraryTags = next;
       } catch (e) {}
     },
     /** 重命名曲目：先改磁盘文件名，再同步曲库/数据库。
@@ -1191,6 +1285,9 @@ export const useAppStore = defineStore('app', {
       if (!s || !n || n === s.name) return false;
       const b: any = (typeof window !== 'undefined') ? (window as any).fuBridge : null;
       if (!s.meta) s.meta = {};
+      const bytes = await cachedSongBytes(s);
+      if (!bytes && s.__dbBytes) { this.toast(t('无法读取曲目备份，已取消重命名'), 'warn'); return false; }
+      if (!this.songs.includes(s)) return false;
       const oldPath = String(s.meta.path || s.path || '');
       if (b && typeof b.renameMidi === 'function' && oldPath) {
         let r: any = null;
@@ -1201,8 +1298,6 @@ export const useAppStore = defineStore('app', {
       s.name = n;
       if (s.song) s.song.name = n;
       // 异步读取字节只用于把完整记录写回 DB；不会改变 MIDI 内容。
-      let bytes: any = toBytes(s.__bytes);
-      if (!bytes) { try { const rec = await idbGet(STORE_SONGS, s.id); bytes = toBytes(rec && rec.bytes); } catch (e) {} }
       const size = Number(s.meta?.size) || (bytes ? bytes.length : 0);
       const time = Number(s.meta?.time) || 0;
       const dur = Number(s.meta?.dur) || 0;
@@ -1210,14 +1305,14 @@ export const useAppStore = defineStore('app', {
       const pathNow = String(s.meta?.path || '');
       try {
         await idbPut(STORE_SONGS, {
-          id: s.id, name: n, size, time, dur, fp, path: pathNow,
+          id: s.id, name: n, kind: s.kind || 'midi', size, time, dur, fp, path: pathNow,
           bytes: bytes || new Uint8Array(0),
         });
       } catch (e) {}
       if (b && typeof b.dbSongsPut === 'function') {
         try {
           await b.dbSongsPut({
-            id: s.id, name: n, size, time, dur, fp, path: pathNow,
+            id: s.id, name: n, kind: s.kind || 'midi', size, time, dur, fp, path: pathNow,
             bytes: bytes ? Array.from(bytes as any) : [],
           });
         } catch (e) {}

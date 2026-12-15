@@ -4,12 +4,31 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const AdmZip = require('adm-zip');
+const asar = require('@electron/asar');
 const Transaction = require('../main/update-transaction');
 const { signManifest, verifyManifest } = require('../main/update_sign');
+
+// Fail at build time when the transaction startup gate would later roll back a
+// perfectly valid package because its requirements or bundled Python were omitted.
+function assertRuntimeRequirements(root) {
+  const req = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime-requirements.json'), 'utf8'));
+  if (!req || req.runtimeApi !== 1) throw new Error('Unsupported runtime-requirements.json');
+  const archive = path.join(root, 'resources', 'app.asar');
+  if (!fs.existsSync(archive)) throw new Error('Missing app.asar in update source');
+  const entries = asar.listPackage(archive).map((name) => name.replace(/\\/g, '/').replace(/^\/+/, ''));
+  if (!entries.includes('runtime-requirements.json')) throw new Error('app.asar is missing runtime-requirements.json');
+  if (req.python?.dll) {
+    const py = path.join(root, 'resources', 'python');
+    if (!fs.existsSync(path.join(py, 'python.exe')) || !fs.existsSync(path.join(py, String(req.python.dll)))) {
+      throw new Error('Unpacked Python runtime does not match runtime-requirements.json');
+    }
+  }
+}
 
 async function main() {
   const [root, output, version, ...bases] = process.argv.slice(2);
   if (!root || !output || !version) throw new Error('Expected: unpacked-dir output-dir version [base-version=base-dir]');
+  assertRuntimeRequirements(root);
   const files = Transaction.findFiles(root).sort();
   Transaction.validateFiles(files);
   fs.mkdirSync(output, { recursive: true });

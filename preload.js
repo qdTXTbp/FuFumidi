@@ -184,12 +184,13 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 数据目录（依赖 / 环境 / 模型 / 缓存的统一落点）
   dataRoot: () => ipcRenderer.invoke('system:dataRoot'),
   openDataRoot: (sub) => ipcRenderer.invoke('system:openDataRoot', sub),
-  cleanTemp: () => ipcRenderer.invoke('system:cleanTemp'),
+  cleanTemp: (token) => ipcRenderer.invoke('system:cleanTemp', token),
   // 曲目封面选择（返回 data URL）
   pickCover: () => ipcRenderer.invoke('sys:pickCover'),
   // 曲库文件（每个 MIDI 曲目对应的真实 .mid 文件）
   writeMidi: (opts) => ipcRenderer.invoke('library:writeMidi', opts),
   hasMidi: (p) => ipcRenderer.invoke('library:hasMidi', p),
+  restoreMidi: (request) => ipcRenderer.invoke('library:restoreMidi', request),
   checkMidi: (items) => ipcRenderer.invoke('library:checkMidi', items),
   deleteMidi: (p) => ipcRenderer.invoke('library:deleteMidi', p),
   renameMidi: (p, name) => ipcRenderer.invoke('library:renameMidi', p, name),
@@ -233,7 +234,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   readBinary: (p) => ipcRenderer.invoke('file:readBinary', p),
   // 保存二进制（WAV / MIDI 导出）：原生保存对话框 → fs 写盘
   saveBinary: (opts) => ipcRenderer.invoke('file:saveBinary', opts),
-  writeBinary: (p, data) => ipcRenderer.invoke('file:writeBinary', p, data),
+  writeBinary: (p, data, conflict) => ipcRenderer.invoke('file:writeBinary', p, data, conflict),
   // 打开输出位置（资源管理器/访达定位文件或目录）
   openOutput: (p) => ipcRenderer.invoke('shell:openOutput', p),
   // 声库导出：把 {name, base64} 文件列表写入用户选择的目录
@@ -327,6 +328,15 @@ contextBridge.exposeInMainWorld('fuBridge', {
     list: () => ipcRenderer.invoke('update:list'),
     openExternal: (url) => ipcRenderer.invoke('update:openExternal', url),
     launchUpdater: (channel, version) => ipcRenderer.invoke('update:launchUpdater', channel, version),
+    onRestartCheck: (check) => {
+      const listener = (_event, id) => {
+        let reason = 'CHECK_FAILED';
+        try { reason = check(); } catch (_) { /* Missing state blocks restart. */ }
+        ipcRenderer.send('update:restartAnswer', id, reason);
+      };
+      ipcRenderer.on('update:restartCheck', listener);
+      return () => ipcRenderer.removeListener('update:restartCheck', listener);
+    },
     protectionStatus: () => ipcRenderer.invoke('update:protectionStatus'),
     onProtectionProgress: (cb) => { const w = (_e, state) => cb(state); ipcRenderer.on('update:protectionProgress', w); return () => ipcRenderer.removeListener('update:protectionProgress', w); },
     sources: (channel) => ipcRenderer.invoke('update:sources', channel),
@@ -357,7 +367,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
     // 插件市场安装：两段式，download 只落缓存并返回包内清单，确认后才 install
     // 插件中心目录（主进程代取，避免渲染进程直连撞 CSP/CORS）
     catalog: (channel) => ipcRenderer.invoke('plugins:catalog', channel),
-    installFromPlatform: (slug, version) => ipcRenderer.invoke('plugins:installFromPlatform', slug, version),
+    installFromPlatform: (slug, version, expectedId) => ipcRenderer.invoke('plugins:installFromPlatform', slug, version, expectedId),
     importZip: () => ipcRenderer.invoke('plugins:importZip'),
     confirmInstall: (token, overwrite, allowDowngrade) => ipcRenderer.invoke('plugins:confirmInstall', token, overwrite, allowDowngrade),
     onState: (cb) => { const wrapped = (_e, state) => cb(state); ipcRenderer.on('plugins:state', wrapped); return () => ipcRenderer.removeListener('plugins:state', wrapped); },
@@ -404,7 +414,9 @@ contextBridge.exposeInMainWorld('fuBridge', {
   dbKvGet: (key) => ipcRenderer.invoke('db:kv:get', key),
   dbKvSet: (key, value) => ipcRenderer.invoke('db:kv:set', key, value),
   dbSongsList: () => ipcRenderer.invoke('db:songs:list'),
-  dbSongsPut: (item) => ipcRenderer.invoke('db:songs:put', item),
+  dbSongsPage: (offset, revision) => ipcRenderer.invoke('db:songs:page', offset, revision),
+  dbSongGet: id => ipcRenderer.invoke('db:songs:get', id),
+  dbSongsPut: (item, backfill) => ipcRenderer.invoke('db:songs:put', item, backfill),
   dbSongsDelete: (id) => ipcRenderer.invoke('db:songs:delete', id),
   dbPlaylistsList: () => ipcRenderer.invoke('db:playlists:list'),
   dbPlaylistsPut: (item) => ipcRenderer.invoke('db:playlists:put', item),
@@ -429,7 +441,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
     // P0-2 自动保存草稿：只写数据根 temp/autosave/，绝不覆盖用户工程文件
     autosaveWrite: (payload) => ipcRenderer.invoke('autosave:write', payload),
     autosaveList: () => ipcRenderer.invoke('autosave:list'),
-    autosaveRead: (docId) => ipcRenderer.invoke('autosave:read', docId),
+    autosaveHistory: (docId) => ipcRenderer.invoke('autosave:history', docId),
+    autosaveRead: (docId, name) => ipcRenderer.invoke('autosave:read', docId, name),
     autosaveClear: (docId) => ipcRenderer.invoke('autosave:clear', docId),
   },
   // P2-1 VST3 离线渲染（宿主与插件均为可选、自备）
@@ -454,6 +467,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // P1-9 存储治理：分类占用报告 + 安全清理（曲库永不清，资产需显式 includeAssets）
   storage: {
     report: () => ipcRenderer.invoke('storage:report'),
+    preview: (scope) => ipcRenderer.invoke('storage:preview', scope),
     cleanup: (payload) => ipcRenderer.invoke('storage:cleanup', payload),
   },
   // C2 任务中心：长任务登记在主进程（离开页面不丢）；事件 10Hz 合并广播

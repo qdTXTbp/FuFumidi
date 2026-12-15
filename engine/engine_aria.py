@@ -139,6 +139,9 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
                 pass
             raise RuntimeError(_out[-600:])
 
+        from engine_perf import report_execution
+        report_execution("Aria", "cuda" if device.startswith("cuda") else "cpu",
+                         "UNSUPPORTED" if device.startswith("xpu") else None)
         mid = _pick_new_midi(out_dir, before)
         if not mid:
             raise RuntimeError(

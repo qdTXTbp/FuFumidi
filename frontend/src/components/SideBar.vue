@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue';
+import SongWindow from './SongWindow.vue';
 import Icon from './Icon.vue';
 import CloudUserDialog from './CloudUserDialog.vue';
 import { useAppStore, SIDEBAR_DEFAULT_W, SIDEBAR_MIN_W } from '../stores/app';
@@ -175,7 +176,9 @@ const visibleSongs = computed(() => {
     }
     return s.name.toLowerCase();
   };
-  return base.slice().sort((a, b) => key(a).localeCompare(key(b), 'zh'));
+  const collator = new Intl.Collator('zh');
+  return base.map(song => ({ song, key: key(song) }))
+    .sort((a, b) => collator.compare(a.key, b.key)).map(row => row.song);
 });
 /* ---------------- 编辑信息弹窗（重命名 + 艺术家/专辑/流派 + 自定义标签） ----------------
    ★ 2026-10-17 用户：「侧边栏对歌曲的编辑信息功能要可以重命名和自定义标签」。
@@ -234,8 +237,8 @@ const bmSel = ref(new Set());
 const bmSongs = computed(() => {
   const pl = batchManagerPl.value;
   if (!pl) return [];
-  const all = app.songs || [];
-  return (pl.songIds || []).map(id => all.find(s => s.id === id)).filter(Boolean);
+  const byId = new Map(app.songs.map(s => [s.id, s]));
+  return (pl.songIds || []).map(id => byId.get(id)).filter(Boolean);
 });
 function openBatchManager(pl) {
   if (!pl) return;
@@ -302,7 +305,7 @@ function bmFav() {
   const ids = [...bmSel.value];
   if (!ids.length) { toast(t('请先勾选曲目'), 'warn'); return; }
   const turnOff = ids.every(id => playlist.isFavorite(id));
-  for (const id of ids) if (turnOff === playlist.isFavorite(id)) playlist.toggleFavorite(id);
+  playlist.setFavorites(ids, !turnOff);
   toast((turnOff ? t('已取消收藏 ') : t('已收藏 ')) + ids.length + t(' 首'), 'ok');
 }
 /** 单行收藏切换（不改变勾选状态） */
@@ -708,7 +711,7 @@ function batchFavorite() {
   if (!ids.length) { toast(t('请先勾选曲目'), 'warn'); return; }
   // 选中的全部已收藏 → 这次取消收藏；否则统一设为收藏
   const turnOff = ids.every(id => playlist.isFavorite(id));
-  for (const id of ids) if (turnOff === playlist.isFavorite(id)) playlist.toggleFavorite(id);
+  playlist.setFavorites(ids, !turnOff);
   playlist.setBatchSelected([]);
   toast((turnOff ? t('已取消收藏 ') : t('已收藏 ')) + ids.length + t(' 首'), 'ok');
 }
@@ -961,7 +964,7 @@ const showAuth = ref(false);
         </select>
         <button class="btn sm" @click="batchFavorite" :disabled="!playlist.batchSelection.length">{{ allSelectedFav ? t('取消收藏') : t('收藏') }}</button>
         <!-- 批量导出 MusicXML：把勾选的曲目一次写成多个 .musicxml -->
-        <button class="btn sm" @click="openXmlBatch(playlist.batchSelection)" :disabled="!playlist.batchSelection.length" :title="t('批量导出 MusicXML（从曲库多选）')">{{ t('导出 XML') }}</button>
+        <button class="btn sm" @click="openXmlBatch(playlist.batchSelection)" :disabled="!playlist.batchSelection.length" :title="t('批量导出 MIDI / MusicXML')">{{ t('批量导出') }}</button>
         <!-- 移除：仅解除与当前歌单的归入关系（智能筛选视图下不适用） -->
         <button v-if="!isVirtualView" class="btn sm" @click="batchRemove" :disabled="!playlist.batchSelection.length">{{ t('移除') }}</button>
         <!-- 删除：从全部曲目与所有歌单移除，并删除本地 MIDI 文件 -->
@@ -970,9 +973,11 @@ const showAuth = ref(false);
       </div>
 
       <!-- 曲目行：listbox + option（P1-3）。行内仍有收藏/加歌单/编辑/删除按钮，键盘处理判 e.target 避免抢键 -->
-      <div class="song-list" role="listbox" :aria-label="t('曲库')" :aria-multiselectable="playlist.batchOn ? 'true' : undefined"
+      <SongWindow class="song-list" :items="visibleSongs" :row-height="70" :pinned="dragId"
+           :reset-key="playlist.activePlaylistId + '|' + playlist.search" role="listbox" :aria-label="t('曲库')" :aria-multiselectable="playlist.batchOn ? 'true' : undefined"
            :class="{ 'drag-active': dragId && canReorder && !playlist.batchOn }" @dragover.prevent="dragOverList" @drop.prevent.stop="dropOnList">
-        <div class="song-item" v-for="(s, i) in visibleSongs" :key="s.id"
+        <template #default="{ item: s, index: i, style }">
+        <div class="song-item" :data-song-index="i" :style="style" :aria-posinset="i + 1" :aria-setsize="visibleSongs.length"
            role="option" tabindex="0" :aria-selected="playlist.batchOn ? batchIsSel(s.id) : s.id === state.currentId"
            :aria-label="s.name"
            @keydown="onSongRowKey($event, s)"
@@ -997,7 +1002,8 @@ const showAuth = ref(false);
         </div>
 
         </div>
-      </div>
+        </template>
+      </SongWindow>
       <div class="song-actions" v-if="!playlist.batchOn">
         <span class="sa-current" :title="currentSong ? currentSong.name : t('未选择曲目')">{{ currentSong ? currentSong.name : t('未选择曲目') }}</span>
         <div class="sa-btns">
@@ -1215,9 +1221,10 @@ const showAuth = ref(false);
             <button class="btn sm danger" @click="bmDeleteForever" :disabled="!bmSel.size">{{ t('删除') }}</button>
             <button class="btn sm ghost" @click="closeBatchManager">{{ t('完成') }}</button>
           </div>
-          <div class="bm-list">
-            <div v-if="!bmSongs.length" class="muted small" style="padding:var(--sp-3) var(--sp-1)">{{ t('当前歌单没有曲目') }}</div>
-            <div v-for="s in bmSongs" :key="s.id" class="bm-item" :class="{ 'bm-drag-target': bmDragOverId === s.id, 'bm-fav-on': playlist.isFavorite(s.id) }"
+          <SongWindow class="bm-list" :items="bmSongs" :row-height="48" :pinned="bmDragId">
+            <template #empty><div class="muted small" style="padding:var(--sp-3) var(--sp-1)">{{ t('当前歌单没有曲目') }}</div></template>
+            <template #default="{ item: s, index: i, style }">
+            <div :data-song-index="i" :style="style" class="bm-item" :class="{ 'bm-drag-target': bmDragOverId === s.id, 'bm-fav-on': playlist.isFavorite(s.id) }"
                  draggable="true"
                  @dragstart="bmDragStart(s, $event)"
                  @dragover.prevent="bmDragOver($event, s)"
@@ -1233,7 +1240,8 @@ const showAuth = ref(false);
                       :aria-label="playlist.isFavorite(s.id) ? t('取消收藏') : t('收藏')"
                       @click.stop="bmToggleFav(s.id)">{{ playlist.isFavorite(s.id) ? '♥' : '♡' }}</button>
             </div>
-          </div>
+            </template>
+          </SongWindow>
         </div>
       </div>
     </Transition>

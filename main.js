@@ -174,7 +174,7 @@ if (!gotLock) {
     configureSession({ session, dialog, app });
     try { installLogging({ app, dir: Paths.logDir(), fs }); } catch (e) { try { require('./main/log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app, fs, spawnEngine, dialog });
-    registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, getDb: () => DbService });
+    registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, writeSettings, getDb: () => DbService });
     // 热补丁：与版本更新解耦的小改动通道，启动后延迟自动验签+静默应用。
     // 只在打包版生效（开发版直接用工作区源码），FUFUMIDI_NO_HOTPATCH=1 可彻底关闭。
     require('./main/hotpatch').registerHotpatchIpc({ ipcMain, net, app, BrowserWindow, readSettings });
@@ -214,7 +214,7 @@ if (!gotLock) {
     RustService.registerRustIpc({ ipcMain });
     // 曲库文件服务：每个 MIDI 曲目都必须对应一个真实 .mid 文件（<数据根目录>/midi）
     registerLibraryIpc({
-      ipcMain, path, fs, shell,
+      ipcMain, path, fs, shell, db: DbService,
       rustInvoke: (args, timeoutMs) => RustService.invoke(args, timeoutMs),
     });
     registerSettingsIpc({ ipcMain, readSettings, writeSettings, db: DbService });
@@ -224,6 +224,7 @@ if (!gotLock) {
   // P1-9 存储治理：分类占用 + 安全清理（曲库永远 protected；资产需显式 includeAssets）
   registerStorageIpc({
     ipcMain,
+    busy: () => taskCenter.list().some(task => task.status === 'running'),
     areas: () => [
       { id: 'models', dir: Paths.modelsDir() },
       { id: 'soundfonts', dir: Paths.soundfontsDir() },
@@ -233,6 +234,7 @@ if (!gotLock) {
       { id: 'gpuEnhancements', dir: Paths.gpuEnhanceRoot() },
       { id: 'cache', dir: Paths.cacheRoot() },
       { id: 'temp', dir: Paths.tempDir() },
+      { id: 'autosave', dir: path.join(Paths.tempDir(), 'autosave') },
       { id: 'logs', dir: Paths.logDir() },
       { id: 'midi', dir: Paths.midiDir() },
     ],
@@ -248,7 +250,7 @@ if (!gotLock) {
     registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv });
     // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）：引擎是 engine_cover.py，
     // 变声这一步走 engine_rvc.py（导入的 RVC 模型）。
-    registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spawnEngine, engineEnv, readSettings, modelsService: ModelsService });
+    registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv, readSettings, modelsService: ModelsService });
   // P2-6 AI 生成（可选、默认关）：只调用用户自备的本地命令；产物强制 AI 标注
   registerAiIpc({ ipcMain, app, readSettings });
   // P2-5 DAW 互通：DAWproject 导出（渲染进程出 XML，主进程写 ZIP）
@@ -608,7 +610,7 @@ async function prepareDataRoot() {
   let rep = { moved: [], failed: [] };
   try {
     rep = await Paths.runMigration(pending, (p) => {
-      const verb = p.phase === 'copy' ? '正在复制' : p.phase === 'cleanup' ? '正在清理旧副本' : '正在处理';
+      const verb = p.phase === 'copy' ? '正在复制' : p.phase === 'verify' ? '正在校验副本' : '正在处理';
       const pct = p.size ? Math.round((p.copied || 0) / p.size * 100) : null;
       setText(verb + ' ' + p.name + '（' + p.index + '/' + p.total + '）' + (pct != null ? ' ' + pct + '%' : ''), pct);
     });

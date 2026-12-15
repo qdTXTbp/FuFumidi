@@ -3,11 +3,13 @@
 // ============================================================
 'use strict';
 const Paths = require('./paths');
+const { randomUUID } = require('crypto');
+const { writeVerifiedZip } = require('./export-archive');
 const { exportDefaultDir } = require('./export-dir');
 
 /** 变谱的按页缓存目录会随每次整批跑增长（每页一份解析 JSON）—— 只留最近 8 个，其余删掉。
  *  正在被引用的目录不会被删（重试发生在同一次会话里，8 个足够覆盖）。 */
-function pruneOmrRuns() {
+function pruneOmrRuns(fs, path) {
   try {
     const root = Paths.cacheDir('omr');
     const dirs = fs.readdirSync(root, { withFileTypes: true })
@@ -19,33 +21,22 @@ function pruneOmrRuns() {
 }
 
 
-function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, spawnEngine }) {
+function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawnEngine }) {
   ipcMain.handle('score:exportPngZip', async (evt, opts) => {
     try {
       if (!opts || !Array.isArray(opts.tiles) || !opts.tiles.length) return { ok: false, error: 'empty tiles' };
-      const win = BrowserWindow.fromWebContents(evt.sender);
       const save = await dialog.showSaveDialog({
         title: '导出乐谱 PNG 分页包',
         defaultPath: path.join(exportDefaultDir(app), (opts.name || 'score') + '.zip'),
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
       });
       if (save.canceled || !save.filePath) return { ok: false, canceled: true };
-      const tmpDir = path.join(Paths.tempDir(), 'fufumidi-score-png');
-      fs.mkdirSync(tmpDir, { recursive: true });
-      for (let i = 0; i < opts.tiles.length; i++) {
-        fs.writeFileSync(path.join(tmpDir, 'score-' + String(i + 1).padStart(3, '0') + '.png'), Buffer.from(opts.tiles[i].data));
-      }
-      const code = 'import zipfile, glob, os\n' +
-        'out = r' + JSON.stringify(save.filePath) + '\n' +
-        'd = r' + JSON.stringify(tmpDir) + '\n' +
-        'z = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)\n' +
-        'for f in glob.glob(os.path.join(d, "*.png")):\n' +
-        '    z.write(f, os.path.basename(f))\n' +
-        'z.close()\n' +
-        'print("###RESULT " + str({"ok": True, "out": out}))';
-      const rr = await runEngineInline(code);
-      try { for (const f of fs.readdirSync(tmpDir)) fs.unlinkSync(path.join(tmpDir, f)); } catch {}
-      return rr && rr.ok ? { ok: true, path: save.filePath } : { ok: false, error: rr.out.slice(-300) };
+      const items = opts.tiles.map((tile, i) => ({
+        name: 'score-' + String(i + 1).padStart(3, '0') + '.png',
+        bytes: Buffer.from(tile.data),
+      }));
+      await writeVerifiedZip(save.filePath, items);
+      return { ok: true, path: save.filePath };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
@@ -112,42 +103,59 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
      两件事都要做 —— 先标记 canceled，再 kill 子进程：只标记要等当前页跑完才停，
      只 kill 的话 onDone 会带回"引擎退出码 1"，界面会把它当失败弹错误。 */
   let activeRun = null;
-  // 乐谱 PDF：前端把已经栅格化成 A4 比例的谱面 PNG 页传进来，PIL 直接合成 PDF。
-  // 不再对主窗口 printToPDF，避免把深色 UI / 侧栏 / 播放条一起打进 PDF。
+  // 预览、PDF 和系统打印使用同一组分页图。独立页面不加载主窗口的工具栏、主题和脚本。
   ipcMain.handle('score:exportPdfPages', async (_evt, opts) => {
+    let win, htmlPath, staged;
     try {
-      const pages = Array.isArray(opts && opts.pages) ? opts.pages.filter((x) => typeof x === 'string' && x.length > 32) : [];
-      if (!pages.length) return { ok: false, error: '没有可导出的乐谱页' };
-      const r = await dialog.showSaveDialog({
-        title: '导出乐谱 PDF',
-        defaultPath: path.join(exportDefaultDir(app), (opts.name || 'score') + '.pdf'),
-        filters: [{ name: 'PDF', extensions: ['pdf'] }],
-      });
-      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-      const tmpDir = path.join(Paths.tempDir(), 'fufumidi-score-pdf');
-      fs.mkdirSync(tmpDir, { recursive: true });
-      for (let i = 0; i < pages.length; i++) {
-        const b64 = String(pages[i]).split(',').pop() || '';
-        fs.writeFileSync(path.join(tmpDir, 'page-' + String(i + 1).padStart(3, '0') + '.png'), Buffer.from(b64, 'base64'));
+      const pages = opts?.pages;
+      if (!Array.isArray(pages) || !pages.length || pages.some(p =>
+        typeof p !== 'string' || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(p))) {
+        return { ok: false, error: '乐谱页为空或格式不正确' };
       }
-      const code = 'import glob, os, json\n' +
-        'from PIL import Image, ImageOps\n' +
-        'files = sorted(glob.glob(os.path.join(r' + JSON.stringify(tmpDir) + ', "page-*.png")))\n' +
-        'imgs = []\n' +
-        'for f in files:\n' +
-        '    im = Image.open(f).convert("RGB")\n' +
-        '    im = ImageOps.pad(im, (1240, 1754), color="white", method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))\n' +
-        '    imgs.append(im)\n' +
-        'if not imgs:\n' +
-        '    print(json.dumps({"ok": False, "err": "no pages"}))\n' +
-        'else:\n' +
-        '    imgs[0].save(r' + JSON.stringify(r.filePath) + ', "PDF", resolution=150, save_all=True, append_images=imgs[1:])\n' +
-        '    print(json.dumps({"ok": True, "out": r' + JSON.stringify(r.filePath) + '}))';
-      const rr = await runEngineInline(code);
-      try { for (const f of fs.readdirSync(tmpDir)) fs.unlinkSync(path.join(tmpDir, f)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      if (rr && rr.ok) return { ok: true, path: r.filePath };
-      return { ok: false, error: String((rr && rr.out) || 'PDF 合成失败').slice(-400) };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      let target;
+      if (opts.print !== true) {
+        const r = await dialog.showSaveDialog({
+          title: '导出乐谱 PDF',
+          defaultPath: path.join(exportDefaultDir(app), path.basename(opts.name || 'score') + '.pdf'),
+          filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        });
+        if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+        target = r.filePath;
+      }
+      const root = path.join(Paths.tempDir(), 'fufumidi-score-pdf');
+      await fs.promises.mkdir(root, { recursive: true });
+      htmlPath = path.join(root, randomUUID() + '.html');
+      const html = '<!doctype html><meta charset="utf-8"><style>' +
+        '@page{size:A4;margin:0}body{margin:0}img{display:block;width:100%;height:296mm;' +
+        'object-fit:contain;break-inside:avoid}img+img{break-before:page}</style>' +
+        pages.map(p => '<img src="' + p + '">').join('');
+      await fs.promises.writeFile(htmlPath, html, { flag: 'wx' });
+      win = new BrowserWindow({ show: false, webPreferences: {
+        sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false,
+      } });
+      await win.loadFile(htmlPath);
+      if (opts.print === true) {
+        return await new Promise(resolve => win.webContents.print({
+          silent: false, printBackground: true, pageSize: 'A4', margins: { marginType: 'none' },
+        }, (ok, reason) => resolve(ok ? { ok: true } : {
+          ok: false, canceled: /cancel/i.test(reason || ''), error: reason,
+        })));
+      }
+      const data = await win.webContents.printToPDF({
+        printBackground: true, pageSize: 'A4', preferCSSPageSize: true,
+      });
+      if (data.toString('ascii', 0, 5) !== '%PDF-') throw new Error('PDF 合成失败');
+      staged = path.join(path.dirname(target), '.' + randomUUID() + '.tmp');
+      await fs.promises.writeFile(staged, data, { flag: 'wx' });
+      await fs.promises.rename(staged, target);
+      staged = null;
+      return { ok: true, path: target };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    } finally {
+      if (win && !win.isDestroyed()) win.destroy();
+      for (const file of [htmlPath, staged]) if (file) await fs.promises.unlink(file).catch(() => {});
+    }
   });
 
   ipcMain.handle('score:cancel', () => {
@@ -249,7 +257,7 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       // MusicXML 解析器一次只吃一个文件：多选时只转第一个并如实回报
       const multiOnlyFirst = kind === 'score' && items.length > 1;
 
-      pruneOmrRuns();
+      pruneOmrRuns(fs, path);
       const args = ['to-midi'];
       const feed = kind === 'score' ? inputs.slice(0, 1) : inputs;
       for (const p of feed) args.push('--in', p);

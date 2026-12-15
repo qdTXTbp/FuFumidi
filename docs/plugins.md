@@ -40,7 +40,8 @@ my-plugin/
   "entry": "index.js",
   "renderer": "ui.js",
   "commands": ["hello"],
-  "permissions": ["engine.run", "files.pick"]
+  "apiVersion": 1,
+  "permissions": ["engine.run", "settings", "ui"]
 }
 ```
 
@@ -48,7 +49,8 @@ my-plugin/
 - `entry`：CommonJS 入口，导出 `activate(ctx)` 或函数。
 - `renderer`：可选旧版 UI 脚本。现在在 sandbox iframe 中运行，只提供受限桥。
 - `commands`：命令名列表。
-- `permissions`：可选的权限声明；未声明时兼容旧插件。
+- `apiVersion`：新插件声明 `1`（当前支持的 Plugin API 版本）；不声明时按旧版兼容模式加载并在插件中心提示。声明的 API 版本高于应用支持版本时，安装和加载都会被拒绝。
+- `permissions`：可选能力声明。声明 `apiVersion` 后，主进程只向插件开放列出的可选能力（`commands`/`log` 始终可用；可选：`engine` 或 `engine.run`、`settings`、`ui`、`events`、`app`）。旧插件未声明 `apiVersion` 时保留旧兼容行为：未列出 `engine` 就没有引擎调用权限，其余旧能力继续可用。
 
 ## 插件入口 API
 
@@ -110,4 +112,4 @@ npm run test:ui
 npm run check:i18n
 ```
 
-插件界面改动必须在 `E:\Midi\FuFumidi` 安装版里打开验证：安装、启用、打开、禁用、卸载、重启各走一遍。
+插件界面改动必须在隔离的 7.0 验证环境（不要使用日常安装目录）里打开验证：安装、启用、打开、禁用、卸载、重启各走一遍。

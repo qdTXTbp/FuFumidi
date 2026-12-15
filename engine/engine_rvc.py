@@ -145,7 +145,7 @@ def cmd_probe(a):
 def cmd_convert(a):
     """整轨变声：读音频 → 加载模型/HuBERT → 分段合成 → 写出。
 
-    推理全部走 `rvc/rvc.py` → vendor 的上游代码；这里只负责协议、进度与**如实报错**。
+    推理全部走 `rvc/adapter.py` → vendor 的上游代码；这里只负责协议、进度与**如实报错**。
     """
     d = deps()
     hint = missing_hint(d)
@@ -174,7 +174,7 @@ def cmd_convert(a):
         emit_result({'ok': False, 'error': '模型目录里没有权重（.pth / .pt）：%s' % model_dir})
         return 0
     try:
-        import rvc.rvc as RVC
+        import rvc.adapter as RVC
     except Exception as e:                               # noqa: BLE001
         emit_result({'ok': False, 'error': '加载 RVC 推理适配层失败：%s' % str(e)[:200], 'deps': d})
         return 0

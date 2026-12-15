@@ -30,3 +30,38 @@ test('更新器自检：latin1 字符串输入同样可按标记识别', () => {
   const s = 'MZ' + 'x'.repeat(2000) + 'FuFumidiData' + 'FuFumidi.exe';
   assert.equal(updaterLooksConfigured(s), true);
 });
+
+// 7.0 runtime gate for transactional updates.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const Transaction = require('../main/update-transaction.js');
+function runtimeFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-runtime-root-'));
+  const appDir = path.join(root, 'app');
+  const py = path.join(root, 'resources', 'python');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(py, { recursive: true });
+  fs.writeFileSync(path.join(appDir, 'runtime-requirements.json'), JSON.stringify({
+    runtimeApi: 1, python: { version: '3.12', abi: 'cp312', dll: 'python312.dll' },
+  }));
+  fs.writeFileSync(path.join(py, 'python.exe'), 'stub');
+  fs.writeFileSync(path.join(py, 'python312.dll'), 'stub');
+  return { root, appDir, py };
+}
+test('runtime gate accepts the bundled cp312 runtime', () => {
+  const f = runtimeFixture();
+  try { assert.equal(Transaction.checkRuntimeRequirements(f.root, f.appDir).python.abi, 'cp312'); }
+  finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+test('runtime gate fails closed when the updated app needs another Python runtime', () => {
+  const f = runtimeFixture();
+  try {
+    fs.writeFileSync(path.join(f.appDir, 'runtime-requirements.json'), JSON.stringify({
+      runtimeApi: 1, python: { version: '3.13', abi: 'cp313', dll: 'python313.dll' },
+    }));
+    assert.throws(() => Transaction.checkRuntimeRequirements(f.root, f.appDir), /full installer/);
+    fs.writeFileSync(path.join(f.appDir, 'runtime-requirements.json'), '{bad json');
+    assert.throws(() => Transaction.checkRuntimeRequirements(f.root, f.appDir), /Missing runtime requirements/);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});

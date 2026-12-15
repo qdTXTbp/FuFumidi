@@ -54,7 +54,7 @@ function round(v, d = 1) { return Math.round(v * Math.pow(10, d)) / Math.pow(10,
 
 const SWITCHES = [
   { hash: '#/home', marker: '导入到曲库' },
-  { hash: '#/music', marker: 'MIDI 歌单' },
+  { hash: '#/music', marker: '演奏工作区' },
   { hash: '#/views', marker: '可视化' },
   { hash: '#/resources', marker: '模型管理' },
 ];

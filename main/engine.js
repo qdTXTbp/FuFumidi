@@ -9,6 +9,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const Paths = require('./paths');
 const { createSupervisor } = require('./engine_supervisor');
+const { StringDecoder } = require('node:string_decoder');
 
 function createEngineService({ resolvePython, engineDir, engineEnv }) {
   const activeChildren = new Set();
@@ -62,8 +63,21 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       env: envOverride || engineEnv(),
     });
     activeChildren.add(child);
+    // 只结束本次创建且仍存活的进程树。翻唱和部分转录器会派生独立推理进程。
+    child.killTree = () => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null || child.killed) return;
+      if (process.platform === 'win32') {
+        const tool = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+        const r = require('child_process').spawnSync(tool, ['/PID', String(child.pid), '/T', '/F'],
+          { windowsHide: true, timeout: 3000, stdio: 'ignore' });
+        if (r.status === 0) return;
+      }
+      child.kill();
+    };
     try { if (process.platform === 'win32') os.setPriority(child.pid, -1); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     let outBuf = '', errBuf = '';
+    const outDec = new StringDecoder('utf8');
+    const errDec = new StringDecoder('utf8');
     let result = null;
     let settled = false;
     let _lastActivity = Date.now();   // 最近一次有输出的时刻（idle 看门狗用）
@@ -71,31 +85,38 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill(); } catch {}
+      try { child.killTree(); } catch {}
       try { fn(); } catch {}
+    };
+    const handleLine = (line) => {
+      const t = String(line || '').trim();
+      if (!t) return;
+      const m = t.match(/^###RESULT\s+(\{.*\})\s*$/);
+      if (m) { try { result = JSON.parse(m[1]); } catch {} return; }
+      const p = t.match(/^###PROG\s+(\{.*\})\s*$/);
+      if (p) { try { onProgress && onProgress(JSON.parse(p[1])); } catch {} return; }
+      try { onLog && onLog(t); } catch {}
     };
     const pumpOut = (d) => {
       _lastActivity = Date.now();
-      outBuf += d.toString('utf8');
+      outBuf += outDec.write(d);
       const lines = outBuf.split(/\r?\n/);
       outBuf = lines.pop();
-      for (const l of lines) {
-        const t = l.trim();
-        if (!t) continue;
-        const m = t.match(/^###RESULT\s+(\{.*\})\s*$/);
-        if (m) { try { result = JSON.parse(m[1]); } catch {} continue; }
-        const p = t.match(/^###PROG\s+(\{.*\})\s*$/);
-        if (p) { try { onProgress && onProgress(JSON.parse(p[1])); } catch {} continue; }
-        try { onLog && onLog(t); } catch {}
-      }
+      for (const l of lines) handleLine(l);
     };
-    const pumpErr = (d) => { _lastActivity = Date.now(); errBuf += d.toString('utf8'); };
+    const pumpErr = (d) => { _lastActivity = Date.now(); errBuf += errDec.write(d); };
     child.stdout.on('data', pumpOut);
     child.stderr.on('data', pumpErr);
     child.on('error', (e) => finish(() => onError && onError(String(e))));
     child.on('close', (code) => {
       activeChildren.delete(child);
-      finish(() => onDone && onDone(code, { result, out: outBuf, err: errBuf }));
+      // Flush split UTF-8 bytes and a final JSON line without a trailing newline.
+      outBuf += outDec.end();
+      const tail = outBuf;
+      for (const l of outBuf.split(/\r?\n/)) handleLine(l);
+      outBuf = '';
+      errBuf += errDec.end();
+      finish(() => onDone && onDone(code, { result, out: tail, err: errBuf }));
     });
     // ★ 计时与「暂停/继续」配合（用户 2026-10-14 要求转录可暂停）：被暂停的进程还活着、
     //   只是零进展 —— 按真实时钟算，一次长暂停会被误判成「引擎执行超时，已强制终止」。
@@ -276,6 +297,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       if (l < bestLoad) { bestLoad = l; best = s; }
     }
     const child = await ensureEngineWorker(best);
+    if (cfg.__isCanceled?.()) return { ok: false, canceled: true };
     reapWorker(best);
     const id = 'w' + (++_engineWorkerSeq);
     const req = {
@@ -319,15 +341,17 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
         env: engineEnv(),
       });
       let out = '';
-      child.stdout.on('data', (d) => { out += d.toString('utf8'); });
-      child.stderr.on('data', (d) => { out += d.toString('utf8'); });
+      const outDec = new StringDecoder('utf8');
+      const errDec = new StringDecoder('utf8');
+      child.stdout.on('data', (d) => { out += outDec.write(d); });
+      child.stderr.on('data', (d) => { out += errDec.write(d); });
       child.on('error', (e) => resolve({ ok: false, code: -1, out, error: String(e) }));
-      child.on('close', (code) => resolve({ ok: code === 0, code, out }));
+      child.on('close', (code) => { out += outDec.end() + errDec.end(); resolve({ ok: code === 0, code, out }); });
     });
   }
 
   function killAll() {
-    for (const c of activeChildren) { try { c.kill(); } catch {} }
+    for (const c of activeChildren) { try { if (c.killTree) c.killTree(); else c.kill(); } catch {} }
   }
 
   /**
@@ -345,6 +369,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     let child = null;
     let seq = 0;
     let buf = '';
+    let decoder = new StringDecoder('utf8');
     const pending = new Map();   // 请求 id -> { resolve, reject, timer, onProgress }
 
     function start() {
@@ -354,8 +379,10 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
         env: engineEnv(),
       });
       activeChildren.add(child);
+      buf = '';
+      decoder = new StringDecoder('utf8');
       child.stdout.on('data', (d) => {
-        buf += d.toString('utf8');
+        buf += decoder.write(d);
         const lines = buf.split(/\r?\n/);
         buf = lines.pop();
         for (const l of lines) {
@@ -486,8 +513,32 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
         let slot = -1;
         for (const [s, c] of _workers.entries()) if (c === p.child) { slot = s; break; }
         const sup = slot >= 0 ? _workerSupervisors.get(slot) : null;
-        if (sup) sup.stop();
-        else if (p.child && !p.child.killed && p.child.exitCode === null) p.child.kill();
+        // 同一个 worker 可以排队多个请求。supervisor.stop() 按设计不触发 onExit
+        // （主动停止不算崩溃），因此这里必须一并结算同进程上的其它请求：否则
+        // 它们的 Promise 永远不返回，会一直占住全局并发闸门，后续任务全被饿死。
+        // 这些请求没完成，交回调用方的一次性进程路径重跑，旧 worker 已停止不会并行跑两遍。
+        const rejectSiblings = (reason) => {
+          for (const [otherKey, other] of [..._engineWorkerPending]) {
+            if (!other || other.child !== p.child) continue;
+            _engineWorkerPending.delete(otherKey);
+            const restarted = new Error(reason);
+            restarted.code = 'ENGINE_WORKER_STOPPED';
+            try { other.reject(restarted); } catch (e) { /* 调用方可能已取消 */ }
+          }
+        };
+        if (sup) {
+          rejectSiblings('engine worker restarted after another job stopped');
+          sup.stop();
+          // stop() 不会走 onExit，旧句柄要从账上移除，别让下一次取消或空闲回收命中僵尸。
+          _workers.delete(slot);
+          _workerSupervisors.delete(slot);
+          activeChildren.delete(p.child);
+          const idle = _workerIdle.get(slot);
+          if (idle) { clearTimeout(idle); _workerIdle.delete(slot); }
+        } else if (p.child && !p.child.killed && p.child.exitCode === null) {
+          rejectSiblings('engine worker stopped for another task');
+          p.child.kill();
+        }
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       hit = true;
     }

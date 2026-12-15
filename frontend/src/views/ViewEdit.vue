@@ -1,4 +1,5 @@
 <script setup>
+import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 import { themeColor, trackColorOf, TRACK_COLOR_PRESETS } from '../core/palette.js';
 import { GM_INSTRUMENTS, gmDisplayName } from '../core/gmInstruments.js';
 // 编辑视图：钢琴卷帘工作台（走带工具栏 + 左侧检查器 + 多车道舞台 + 状态栏）
@@ -13,6 +14,7 @@ import EditorMenuBar from '../components/editor/EditorMenuBar.vue';
 import MidiToolPanel from '../components/editor/MidiToolPanel.vue';
 import CommandPalette from '../components/editor/CommandPalette.vue';
 import { MIDI_TOOLS } from '../core/midi-tools.js';
+import { recordExport } from '../core/export_history.js';
 import { ensureAudio } from '../audio.js';
 
 const app = useAppStore();
@@ -1331,9 +1333,7 @@ function loudScale(f) {
   const arr = editor.value?.selCount() ? editor.value.selRef() : tr.notes;
   if (!arr.length) { toast(t('没有可处理的音符'), 'warn'); return; }
   editor.value.pushStateForTrack(trackIndex.value, '力度');
-  // 选区可能是整轨（一屏几万个音符），此时直接对全轨生效，省掉 Set 与逐音符成员判断
-  const sel = arr === tr.notes ? null : new Set(arr);
-  for (const n of tr.notes) if (!sel || sel.has(n)) n.vel = clamp(Math.round(n.vel * f), 1, 127);
+  for (const n of arr) n.vel = clamp(Math.round(n.vel * f), 1, 127);
   editor.value.notifyExternalEdit();
   toast(t('已调整响度 ') + (f > 1 ? '+' : '') + Math.round((f - 1) * 100) + '%', 'ok');
 }
@@ -1342,22 +1342,7 @@ function applyBpm() {
   if (!s) { toast(t('请先载入 MIDI'), 'warn'); return; }
   const bpm = clamp(bpmInput.value || 120, 20, 400);
   const us = Math.round(60e6 / bpm);
-  const map = s.tempoMap;
-  for (const e of map) e.us = us;
-  // 重算时间映射
-  for (let i = 1; i < map.length; i++) map[i].sec = map[i - 1].sec + (map[i].tick - map[i - 1].tick) * map[i - 1].us / 1e6 / s.tpb;
-  s.baseSec = (function (m, tpb, orig) {
-    return function (tick) {
-      let seg = m[0];
-      for (let i = m.length - 1; i >= 0; i--) if (m[i].tick <= tick) { seg = m[i]; break; }
-      return seg.sec + (tick - seg.tick) * seg.us / 1e6 / tpb;
-    };
-  })(map, s.tpb);
-  s.totalSec = s.baseSec(s.totalTicks);
-  s.initialBpm = bpm;
-  const { player } = ensureAudio();
-  player.load(s);
-  player.setScale(state.tempo);
+  commitTempo(map => { for (const point of map) point.us = us; });
   toast(t('BPM 已应用到歌曲：') + bpm, 'ok');
 }
 
@@ -1723,12 +1708,17 @@ function openLyricEditor() {
 function addLyricToSel() {
   const s = song.value, text = lyricText.value.trim();
   if (!s || !text) { toast(t('请输入歌词'), 'warn'); return; }
-  const notes = editor.value?.selNotes();
-  if (!notes || !notes.length) return;
-  const tr = s.tracks[trackIndex.value];
+  const notes = editor.value?.selRef();
+  if (!notes?.length) return;
+  const selected = new Set(notes);
   editor.value.pushStateForTrack(trackIndex.value, '歌词');
-  for (const n of notes) tr.events.push({ tick: n.start, type: 'lyric', text });
-  tr.events.sort((a, b) => a.tick - b.tick);
+  for (const tr of s.tracks) {
+    const matches = tr.notes.filter(n => selected.has(n));
+    if (!matches.length) continue;
+    tr.events ||= [];
+    for (const n of matches) tr.events.push({ tick: n.start, type: 'lyric', text });
+    tr.events.sort((a, b) => a.tick - b.tick);
+  }
   editor.value.notifyExternalEdit();
   lyricOpen.value = false;
   toast(t('已为 ') + notes.length + t(' 个音符添加歌词'), 'ok');
@@ -1812,16 +1802,16 @@ function applyProgramToTrack(tr, program) {
 }
 function timbreChange() {
   const tr = song.value?.tracks[trackIndex.value]; if (!tr) return;
+  editor.value?.pushStateForTrack(trackIndex.value, '音色');
   applyProgramToTrack(tr, Number(timbre.value));
-  const { player } = ensureAudio();
-  player.load(song.value); player.setScale(state.tempo);
+  editor.value?.notifyExternalEdit();
   toast(t('音色已切换：') + (gmDisplayName(timbre.value)), 'ok');
 }
 function timbreAll() {
   const s = song.value; if (!s) return;
+  editor.value?.pushStateForTrack(-1, '音色');
   for (const tr of s.tracks) if (!tr.isDrum) applyProgramToTrack(tr, Number(timbre.value));
-  const { player } = ensureAudio();
-  player.load(s); player.setScale(state.tempo);
+  editor.value?.notifyExternalEdit();
   toast(t('已把当前音色应用到全部非鼓轨'), 'ok');
 }
 function smartTimbre() {
@@ -1844,9 +1834,9 @@ function smartTimbre() {
   else if (/piano|钢琴/.test(name)) p = 0;
   else p = hi > 72 ? 80 : hi > 60 ? 0 : 40;
   timbre.value = p;
+  editor.value?.pushStateForTrack(trackIndex.value, '音色');
   applyProgramToTrack(tr, p);
-  const { player } = ensureAudio();
-  player.load(song.value); player.setScale(state.tempo);
+  editor.value?.notifyExternalEdit();
   toast(t('智能音色：') + (gmDisplayName(p)), 'ok');
 }
 
@@ -1992,6 +1982,9 @@ function newMidi() {
   toast(t('已新建空白 MIDI'), 'ok');
 }
 async function exportMidi() {
+  return protectWrite(() => exportMidiImpl());
+}
+async function exportMidiImpl() {
   const s = song.value;
   if (!s) { toast(t('请先载入 MIDI'), 'warn'); return; }
   try {
@@ -2003,7 +1996,7 @@ async function exportMidi() {
     const bytes = encodeMidi(tracksForExport(), { division: s.tpb, tempoMap: s.tempoMap, sigMap: s.sigMap, keySig: s.keySig, copyright: 'FuFumidi · ' + (s.name || '') });
     if (bridge && bridge.saveBinary) {
       const r = await bridge.saveBinary({ name: s.name + '.mid', data: Array.from(bytes) });
-      if (r && r.ok) toast(t('已导出 MIDI'), 'ok');
+      if (r && r.ok) { toast(t('已导出 MIDI'), 'ok'); recordExport({ kind: 'MIDI', name: s.name + '.mid', path: r.path || '' }); }
       else if (!(r && r.canceled)) toast(t('导出失败：') + ((r && r.error) || ''), 'warn');
     } else {
       const blob = new Blob([bytes], { type: 'audio/midi' });
@@ -2011,6 +2004,7 @@ async function exportMidi() {
       a.download = s.name + '.mid'; a.href = URL.createObjectURL(blob); a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       toast(t('已导出 MIDI'), 'ok');
+      recordExport({ kind: 'MIDI', name: s.name + '.mid', path: '' });
     }
   } catch (e) { toast(t('导出失败：') + (e.message || e), 'warn'); }
 }
@@ -2023,6 +2017,9 @@ async function exportMidi() {
  * 调号照常写进每份），文件名「曲名 - 轨名.mid」，重名自动加序号。
  */
 async function exportMidiPerTrack() {
+  return protectWrite(() => exportMidiPerTrackImpl());
+}
+async function exportMidiPerTrackImpl() {
   const s = song.value;
   if (!s) { toast(t('请先载入 MIDI'), 'warn'); return; }
   const list = tracksForExport();
@@ -2050,8 +2047,8 @@ async function exportMidiPerTrack() {
         division: s.tpb, tempoMap: s.tempoMap, sigMap: s.sigMap, keySig: s.keySig,
         copyright: 'FuFumidi · ' + (s.name || ''),
       });
-      const r = await bridge.writeBinary(dirClean + '/' + fn, Array.from(bytes));
-      if (r && r.ok) okN += 1;
+      const r = await bridge.writeBinary(dirClean + '/' + fn, bytes, 'rename');
+      if (r && r.ok) { okN += 1; recordExport({ kind: 'MIDI', name: fn, path: r.path || (dirClean + '/' + fn) }); }
       else fails.push(raw + t('：') + ((r && r.error) || t('写入失败')));
     } catch (e) { fails.push(raw + t('：') + ((e && e.message) || e)); }
   }
@@ -2094,13 +2091,23 @@ const recoverClock = computed(() => {
 let autoTimer = 0;
 let lastHash = '';
 let lastDocId = '';
-let flushingAutosave = false;
+let flushingAutosave = 0;
+let sessionGeneration = 0;
+const savedFiles = new WeakMap();
+let fileHash = '';
+useUpdateGuard(() => {
+  if (recording.value) return 'RECORDING';
+  if (flushingAutosave || autoSaveBusy.value) return 'WORK_ACTIVE';
+  if (!song.value) return null;
+  const bytes = encodeForAutosave();
+  if (!bytes || lastDocId !== docId.value) return 'CHECK_FAILED';
+  return fnv1a(bytes) !== fileHash ? 'UNSAVED' : null;
+});
 
-function encodeForAutosave() {
-  const s = song.value;
+function encodeForAutosave(s = song.value) {
   if (!s) return null;
   try {
-    return encodeMidi(tracksForExport(), { division: s.tpb, tempoMap: s.tempoMap, sigMap: s.sigMap, keySig: s.keySig });
+    return encodeMidi(augmentTracks(s.tracks, ksMap.value, exprMap.value), { division: s.tpb, tempoMap: s.tempoMap, sigMap: s.sigMap, keySig: s.keySig });
   } catch (e) { return null; }
 }
 function fnv1a(bytes) {
@@ -2111,6 +2118,9 @@ function fnv1a(bytes) {
 
 /** 保存按钮：写回当前曲目原文件（不是另存/导出对话框），并同步 IndexedDB/SQLite。 */
 async function saveMidi(opts = {}) {
+  return protectWrite(() => saveMidiImpl(opts));
+}
+async function saveMidiImpl(opts = {}) {
   const silent = !!opts.silent;
   const s = song.value;
   if (!s) { if (!silent) toast(t('请先载入 MIDI'), 'warn'); return false; }
@@ -2119,11 +2129,17 @@ async function saveMidi(opts = {}) {
       division: s.tpb, tempoMap: s.tempoMap, sigMap: s.sigMap,
       keySig: s.keySig, copyright: 'FuFumidi · ' + (s.name || ''),
     });
+    const savingDoc = docId.value;
+    const snapshot = encodeForAutosave();
     const saver = app.saveCurrentSongBytes;
     if (typeof saver !== 'function') { await exportMidi(); return false; }
     const r = await saver.call(app, bytes);
     if (!r || !r.ok) { if (!silent) toast(t('保存失败：') + ((r && r.error) || t('未知错误')), 'warn'); return false; }
-    lastHash = fnv1a(bytes);
+    if (!snapshot) return true;
+    const savedHash = fnv1a(snapshot);
+    savedFiles.set(s, savedHash);
+    if (savingDoc !== docId.value || s !== song.value) return true;
+    fileHash = lastHash = savedHash;
     autoSaveError.value = '';
     try { appSession.markSaved(docId.value); } catch (e) {}
     if (!silent) toast(t('已保存到当前 MIDI 文件'), 'ok');
@@ -2139,7 +2155,7 @@ async function autoSaveTick() {
   if (!s) return;
   const bytes = encodeForAutosave();
   if (!bytes) return;
-  if (fnv1a(bytes) === lastHash) return;
+  if (fnv1a(bytes) === fileHash) return;
   autoSaveBusy.value = true;
   try {
     const ok = await saveMidi({ silent: true });
@@ -2160,15 +2176,15 @@ function toggleAutoSave() {
     toast(t('已关闭自动保存'), 'ok');
   }
 }
-async function flushAutosave(reason) {
-  if (flushingAutosave) return false;
-  const s = song.value, d = docId.value;
-  if (!s || !d || !bridge || !bridge.project || !bridge.project.autosaveWrite) return false;
-  const bytes = encodeForAutosave();
+async function flushAutosave(reason, s = song.value, d = docId.value) {
+  if (flushingAutosave && reason === 'timer') return false;
+  if (!s || !d || !bridge?.project?.autosaveWrite) return false;
+  const generation = sessionGeneration;
+  const bytes = encodeForAutosave(s);
   if (!bytes) return false;
   const hash = fnv1a(bytes);
   if (hash === lastHash && !appSession.isDirty(d)) return false;
-  flushingAutosave = true;
+  flushingAutosave++;
   try {
     const r = await bridge.project.autosaveWrite({
       docId: d,
@@ -2176,30 +2192,34 @@ async function flushAutosave(reason) {
       meta: { kind: 'edit', title: s.name || '', tracks: (s.tracks || []).length, totalSec: Math.round((s.totalSec || 0) * 10) / 10, reason: reason || 'timer' },
     });
     if (r && r.ok) {
+      if (generation !== sessionGeneration || s !== song.value) return true;
       lastHash = hash;
       appSession.markSaved(d, r.ts);
       return true;
     }
-    if (r && r.error && reason === 'manual') toast(t('草稿保存失败：') + r.error, 'warn');
+    if (r && r.error && (reason === 'manual' || reason === 'switch')) toast(t('草稿保存失败：') + r.error, 'warn');
     return false;
   } catch (e) {
-    if (reason === 'manual') toast(t('草稿保存失败：') + ((e && e.message) || e), 'warn');
+    if (reason === 'manual' || reason === 'switch') toast(t('草稿保存失败：') + ((e && e.message) || e), 'warn');
     return false;
-  } finally { flushingAutosave = false; }
+  } finally { flushingAutosave--; }
 }
-async function bindSessionDoc() {
-  const d = docId.value;
-  if (!d) return;
-  if (lastDocId && lastDocId !== d) {
-    await flushAutosave('switch');
-    appSession.close(lastDocId);
+function bindSessionDoc([d, current], previous) {
+  const [oldId, oldSong] = previous || [];
+  if (oldId && oldSong) {
+    // Capture the outgoing song before changing the session's hash baseline.
+    void flushAutosave('switch', oldSong, oldId);
+    appSession.close(oldId);
   }
+  sessionGeneration++;
   lastDocId = d;
-  if (!appSession.get(d)) {
-    appSession.open({ docId: d, kind: 'edit', title: (song.value && song.value.name) || '' });
-  }
-  const bytes = encodeForAutosave();
+  fileHash = lastHash = '';
+  if (!d || !current) return;
+  if (!appSession.get(d)) appSession.open({ docId: d, kind: 'edit', title: current.name || '' });
+  const bytes = encodeForAutosave(current);
   lastHash = bytes ? fnv1a(bytes) : '';
+  if (!savedFiles.has(current)) savedFiles.set(current, lastHash);
+  fileHash = savedFiles.get(current);
 }
 async function checkAutosave() {
   const s = song.value, d = docId.value;
@@ -2227,8 +2247,8 @@ async function restoreRecovered() {
     const r = await bridge.project.autosaveRead(info.docId);
     if (!r || !r.ok || !r.data || !r.data.midi) throw new Error((r && r.error) || '草稿为空');
     const base = (r.meta && r.meta.title) || info.title || t('未命名');
-    app.importFiles([{ name: base + t('（恢复）'), bytes: new Uint8Array(r.data.midi) }]);
-    await bridge.project.autosaveClear(info.docId);
+    const imported = await app.importFiles([{ name: base + t('（恢复）'), bytes: new Uint8Array(r.data.midi) }]);
+    if (!imported?.length) return;
     recoverInfo.value = null;
     toast(t('已恢复草稿（作为新曲目导入）'), 'ok');
   } catch (e) { toast(t('恢复失败：') + ((e && e.message) || e), 'warn'); }
@@ -2247,7 +2267,7 @@ function onEditBeforeUnload(e) {
     e.returnValue = '';
   }
 }
-watch(docId, () => { void bindSessionDoc(); }, { immediate: true });
+watch([docId, song], bindSessionDoc, { immediate: true });
 onMounted(async () => {
   await loadRecoveryHint();
   autoTimer = setInterval(() => { void checkAutosave(); }, AUTOSAVE_TICK_MS);
@@ -2380,6 +2400,13 @@ watch(currentSong, () => {
   _miniCache = { key: '', cv: null };
   nextTick(scheduleDraw);
 }, { immediate: true });
+watch(() => song.value?.tracks.length, count => {
+  if (count && trackIndex.value >= count) trackIndex.value = count - 1;
+  editTracks.value = editTracks.value.filter(i => i < (count || 0));
+});
+watch(() => song.value?.tracks[trackIndex.value]?.program, program => {
+  if (program != null) timbre.value = program;
+});
 watch(trackIndex, () => {
   trackIndex.value = Math.min(trackIndex.value, Math.max(0, (song.value?.tracks.length || 1) - 1));
   refreshSel();
@@ -3807,22 +3834,22 @@ onBeforeUnmount(() => {
 .ed-adv .adv-row .et-btn { height: 21px; min-height: 21px; padding: 0 6px; font-size: var(--fs-xs); }
 .ed-adv .adv-row .select-input, .ed-adv .adv-row .num-input { height: 21px; font-size: var(--fs-xs); }
 
-.auto-save-btn { gap: 6px; }
+.auto-save-btn { gap: var(--sp-2); }
 .auto-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--stone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--stone) 10%, transparent); flex: none; }
 .auto-dot.on { background: var(--t-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--t-ok) 16%, transparent); }
 .auto-save-on { border-color: color-mix(in srgb, var(--t-ok) 45%, var(--hairline)); background: color-mix(in srgb, var(--t-ok) 9%, transparent); }
 
 
-.track-edit-row { display:flex; align-items:center; gap:6px; margin-top:6px; }
-.track-swatch { width:14px; height:14px; border-radius:4px; border:1px solid var(--hairline); flex:none; }
+.track-edit-row { display:flex; align-items:center; gap:var(--sp-1); margin-top:6px; }
+.track-swatch { width:14px; height:14px; border-radius:var(--r-sm); border:1px solid var(--hairline); flex:none; }
 .track-name-input { flex:1; min-width:0; height:24px; padding:2px 6px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--ink); font-size:var(--fs-sm); }
 .track-name-input:focus { border-color:var(--accent); outline:none; }
 .color-btn { width:24px; height:24px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--slate); cursor:pointer; }
 .color-btn.on { border-color:var(--accent); color:var(--accent); }
-.track-color-pop { display:grid; grid-template-columns:repeat(8,1fr); gap:4px; padding:6px; margin-top:5px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--surface); }
-.track-color-chip { width:100%; aspect-ratio:1; border:1px solid color-mix(in srgb, var(--hairline) 80%, transparent); border-radius:4px; cursor:pointer; }
+.track-color-pop { display:grid; grid-template-columns:repeat(8,1fr); gap:var(--sp-1); padding:6px; margin-top:5px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--surface); }
+.track-color-chip { width:100%; aspect-ratio:1; border:1px solid color-mix(in srgb, var(--hairline) 80%, transparent); border-radius:var(--r-sm); cursor:pointer; }
 .track-color-chip:hover { transform:scale(1.12); }
 .track-color-reset { grid-column:span 8; height:22px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--slate); font-size:var(--fs-xs); cursor:pointer; }
-.et-swatch { width:9px; height:9px; border-radius:3px; flex:none; }
+.et-swatch { width:9px; height:9px; border-radius:var(--r-sm); flex:none; }
 
 </style>

@@ -1,10 +1,13 @@
 <script setup>
+import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 import { themeColor } from '../core/palette.js';
-import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { onDeactivated, ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import ExportCompatibility from '../components/ExportCompatibility.vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
+import { recordExport } from '../core/export_history.js';
 
 const app = useAppStore();
 const currentSong = computed(() => app.currentSong);
@@ -17,14 +20,15 @@ import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothE
 import { playVoice, presetFromMode } from '../core/synth.js';
 import { renderSongWithSf2 } from '../core/sf2render.js';
 // P0-4b：导出的编码/DSP/选项映射（纯模块，有单测）
-import { encodeWav, measureLufs, measurePeakDb, applyLimiter, normalizeLoudness } from '../core/export_audio.js';
+import { encodeWav, decodeWavHeader, measureLufs, measurePeakDb, applyLimiter, normalizeLoudness } from '../core/export_audio.js';
 import { EXPORT_FORMATS, LOUDNESS_TARGETS, formatInfo, normalizeExportOptions, exportOptionsToSettings, buildExportMeta, estimateFileBytes } from '../core/export_options.js';
 // P1-1c：按编排片段导出
 import { clipsRenderJobs, readArrangeFromSong } from '../core/arrange.js';
 // P2-1：离线插件节点（在渲染后、响度处理前应用）
 import { applyPluginChain } from '../core/plugin_node.js';
 // P2-5：DAW 互通（DAWproject：模型 → project.xml/metadata.xml → 主进程写 ZIP）
-import { songToDawprojectModel, makeDawprojectFiles } from '../core/dawproject.js';
+import { getAppVersion } from '../core/version.js';
+import { songToDawprojectModel, makeDawprojectFiles, verifyDawproject } from '../core/dawproject.js';
 import { timelineOfSong } from '../core/timeline.js';
 import NumSlider from '../components/NumSlider.vue';
 
@@ -213,7 +217,7 @@ async function renderAudio() {
       const ab = await renderArrangeToBuffer(s, g);
       if (!ab) { toast(t('编排时间线里还没有片段'), 'warn'); return; }
       progress.value = 92;
-      await exportRendered(ab, s.name + '_arrange', 1);
+      if (!await exportRendered(ab, s.name + '_arrange', 1)) return;
       progress.value = 100; done.value = true;
       toast(t('已按编排片段导出'));
     } else if (exp.stems) {
@@ -221,7 +225,7 @@ async function renderAudio() {
     } else {
       const buf = await renderAudioBuffer(s, { rate: rate.value, scale: tempo.value, mode: preset.value, onProgress: (p) => { progress.value = Math.round(p * 90); } });
       progress.value = 92;
-      await exportRendered(buf, s.name + '_render', g);
+      if (!await exportRendered(buf, s.name + '_render', g)) return;
       progress.value = 100; done.value = true;
       toast(t('音频已导出'));
     }
@@ -273,11 +277,11 @@ async function encodeRendered(buf, baseName, gainMul) {
     } catch (e) { console.warn('[export] 插件链失败，跳过：', (e && e.message) || e); }
   }
   if (exp.loudness !== 'off') {
-    const n = normalizeLoudness(chs, sr, { targetLufs: Number(exp.loudness), ceilingDb: -1, limiter: exp.limiter !== false });
+    const n = normalizeLoudness(out, sr, { targetLufs: Number(exp.loudness), ceilingDb: -1, limiter: exp.limiter !== false });
     out = n.channels;
     report = n.report;
   } else if (exp.limiter !== false) {
-    const lim = applyLimiter(chs, sr, { ceilingDb: -1 });
+    const lim = applyLimiter(out, sr, { ceilingDb: -1 });
     out = lim.channels;
     report = { outputLufs: measureLufs(out, sr), outputPeakDb: measurePeakDb(out), targetLufs: null, reductionDb: lim.reductionDb };
   }
@@ -298,6 +302,9 @@ async function encodeRendered(buf, baseName, gainMul) {
   };
   void pluginReport;
   const bytes = encodeWav(out, sr, { bitDepth: fi.bitDepth, dither: exp.dither && fi.bitDepth === 16, metadata: wavMeta });
+  const wav = decodeWavHeader(bytes);
+  if (!wav || wav.frames !== buf.length || wav.sampleRate !== sr ||
+      wav.channels !== out.length || wav.bits !== fi.bitDepth) throw new Error(t('音频回读不一致'));
   const peakDb = report ? report.outputPeakDb : measurePeakDb(out);
   const lufs = report ? report.outputLufs : measureLufs(out, sr);
   const meta = buildExportMeta({
@@ -314,7 +321,7 @@ async function saveEncoded(enc) {
   const { bytes, meta, fi } = enc;
   if (bridge && bridge.exportAudio) {
     const r = await bridge.exportAudio(Object.assign({ bytes }, meta));
-    if (r && r.ok) { toast(t('已保存到：') + r.path, 'ok'); return true; }
+    if (r && r.ok) { toast(t('已保存到：') + r.path, 'ok'); recordExport({ kind: 'Audio', name: meta.name, path: r.path || '' }); return true; }
     if (!(r && r.canceled)) { toast(t('保存失败：') + ((r && r.error) || ''), 'warn'); return false; }
     return false;
   }
@@ -323,6 +330,7 @@ async function saveEncoded(enc) {
   a.download = meta.name + '.' + fi.ext;
   a.href = URL.createObjectURL(blob);
   a.click();
+  recordExport({ kind: 'Audio', name: meta.name + '.' + fi.ext, path: '' });
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   return true;
 }
@@ -387,41 +395,58 @@ async function renderStems(s, gainMul) {
   if (exp.stemsZip && bridge && typeof bridge.exportStemsZip === 'function') {
     try {
       const r = await bridge.exportStemsZip({
-        files: encoded.map((e) => ({ name: e.meta.name + '.' + e.fi.ext, bytes: e.bytes })),
+        files: encoded.map((e) => ({ format: e.meta.format, name: e.meta.name + '.' + e.fi.ext, bytes: e.bytes })),
         suggestedName: s.name + '_stems.zip',
       });
-      if (r && r.ok) { ok = encoded.length; toast(t('分轨已打包：') + r.path, 'ok'); }
+      if (r && r.ok) { ok = r.count ?? encoded.length; toast(t('分轨已打包：') + r.path, 'ok'); recordExport({ kind: 'Stems ZIP', name: s.name + '_stems.zip', path: r.path || '' }); }
       else if (!(r && r.canceled)) toast(t('打包分轨失败：') + ((r && r.error) || ''), 'warn');
     } catch (e) { toast(t('打包分轨失败：') + String((e && e.message) || e), 'warn'); }
   } else {
     for (const e of encoded) { if (await saveEncoded(e)) ok++; }
   }
-  progress.value = 100;
-  done.value = true;
-  toast(t('分轨导出完成：') + ok + t(' 轨'), 'ok');
+  if (ok) {
+    progress.value = 100;
+    done.value = ok === encoded.length;
+    toast(t('分轨导出完成：') + ok + '/' + encoded.length + t(' 轨'), done.value ? 'ok' : 'warn');
+  }
   return ok;
 }
 
 /** P2-5：导出 DAWproject（Studio One / Bitwig 等支持该交换格式） */
 async function exportDawproject() {
+  return protectWrite(() => exportDawprojectImpl());
+}
+async function exportDawprojectImpl() {
   const s = song.value;
   if (!s) { toast(t('请先载入 MIDI 文件'), 'warn'); return; }
   try {
     const model = songToDawprojectModel(s, { title: s.name });
     if (!model.tracks.length) { toast(t('没有可导出的音符'), 'warn'); return; }
-    const { files } = makeDawprojectFiles(model);
+    const appVersion = (await getAppVersion()).replace(/^v/i, '');
+    const { files } = makeDawprojectFiles(model, { appVersion });
+    const xml = files.find(f => f.name === 'project.xml')?.data;
+    if (!xml || !verifyDawproject(s, model, xml)) {
+      toast(t('DAWproject 回读不一致，已停止导出'), 'warn');
+      return;
+    }
     if (!bridge || typeof bridge.exportDawproject !== 'function') {
       toast(t('桌面版才支持导出 DAWproject'), 'warn');
       return;
     }
     const r = await bridge.exportDawproject({ files, suggestedName: (s.name || 'project') + '.dawproject' });
-    if (r && r.ok) toast(t('已导出 DAWproject：') + (r.filePath || ''), 'ok');
+    if (r && r.ok) {
+      toast(t('已导出 DAWproject：') + (r.filePath || ''), 'ok');
+      recordExport({ kind: 'DAWproject', name: (s.name || 'project') + '.dawproject', path: r.filePath || r.path || '' });
+    }
     else if (r && !r.canceled) toast(t('导出 DAWproject 失败：') + ((r && r.error) || ''), 'warn');
   } catch (e) { toast(t('导出 DAWproject 失败：') + String((e && e.message) || e), 'warn'); }
 }
 
 /** P2-1：VST3 离线渲染（实验）—— 依次选择插件/输入/输出，由主进程调 pedalboard 宿主渲染 */
 async function quickVst3Render() {
+  return protectWrite(() => quickVst3RenderImpl());
+}
+async function quickVst3RenderImpl() {
   if (!bridge || !bridge.plugin) { toast(t('桌面版才支持 VST3 离线渲染'), 'warn'); return; }
   try {
     const pk = await bridge.plugin.pickFile();
@@ -439,6 +464,7 @@ async function quickVst3Render() {
 /* P2-1b：VST3 渲染队列（顺序执行，避免同时开多个宿主吃满显存） */
 const vstQueue = ref([]);
 const vstBusy = ref(false);
+useUpdateGuard(() => busy.value || vstBusy.value || VE.veBusy ? 'WORK_ACTIVE' : null);
 async function enqueueVst3() {
   if (!bridge || !bridge.plugin) { toast(t('桌面版才支持 VST3 离线渲染'), 'warn'); return; }
   try {
@@ -491,20 +517,109 @@ async function initVizBg() {
 /** 动态壁纸：与「可视化」页**共用同一份设置** —— 这里挑的壁纸就是导出的背景（同一绘制函数） */
 const veResCustom = ref(false);
 const vePreviewEl = ref(null);
+const previewTime = ref(0);
+const previewPhase = ref('idle');
+const videoDuration = computed(() => {
+  const full = Math.max(0, Number(song.value?.totalSec) || 0);
+  return VE.durMode === 'custom' ? Math.min(full, Math.max(1, Number(VE.durCustom) || 30)) : full;
+});
+function videoClock(seconds) {
+  const units = Math.floor(seconds * 10);
+  return Math.floor(units / 600) + ':' + String(Math.floor(units / 10) % 60).padStart(2, '0') + '.' + (units % 10);
+}
+let previewAudio, previewSource, previewFrame, previewStart = 0, previewEpoch = 0;
+const previewRendering = ref(false);
+function stopVideoPreview() {
+  previewEpoch++;
+  cancelAnimationFrame(previewFrame);
+  if (previewSource) {
+    previewSource.onended = null;
+    try { previewSource.stop(); } catch (_) { /* 已自然结束 */ }
+    previewSource.disconnect();
+    previewSource = null;
+  }
+  if (previewAudio) void previewAudio.close().catch(() => {});
+  previewAudio = null;
+  previewPhase.value = 'idle';
+}
+function seekPreview(sec) {
+  stopVideoPreview();
+  previewTime.value = Math.min(videoDuration.value, Math.max(0, Number(sec) || 0));
+  if (!VE.veBusy) drawVideoFrame._state = null;
+  drawVideoPreview();
+}
+async function toggleVideoPreview() {
+  if (previewPhase.value !== 'idle') { stopVideoPreview(); return; }
+  const s = song.value;
+  if (!s || VE.veBusy || !videoDuration.value || previewRendering.value) return;
+  const epoch = ++previewEpoch;
+  if (previewTime.value >= videoDuration.value - 0.01) previewTime.value = 0;
+  const start = previewTime.value;
+  const end = Math.min(videoDuration.value, start + 10);
+  previewPhase.value = 'rendering';
+  previewRendering.value = true;
+  try {
+    const ctx = new AudioContext();
+    previewAudio = ctx;
+    await ctx.resume();
+    if (epoch !== previewEpoch) return;
+    const buffer = await renderAudioBuffer(s, { rate: 44100, scale: 1, mode: preset.value,
+      startSec: start, endSec: end });
+    if (epoch !== previewEpoch || VE.veBusy || song.value !== s) return;
+    const node = ctx.createBufferSource();
+    node.buffer = buffer;
+    node.connect(ctx.destination);
+    previewSource = node;
+    previewStart = start;
+    drawVideoFrame._state = null;
+    const duration = Math.min(buffer.duration, end - start);
+    const origin = ctx.currentTime;
+    const step = () => {
+      if (epoch !== previewEpoch) return;
+      previewTime.value = start + Math.min(duration, ctx.currentTime - origin);
+      drawVideoPreview();
+      previewFrame = requestAnimationFrame(step);
+    };
+    node.onended = () => {
+      if (epoch !== previewEpoch) return;
+      previewTime.value = start + duration;
+      drawVideoPreview();
+      stopVideoPreview();
+    };
+    node.start(origin, 0, duration);
+    previewPhase.value = 'playing';
+    step();
+  } catch (error) {
+    if (epoch === previewEpoch) {
+      stopVideoPreview();
+      toast(t('配乐预览失败') + ' · ' + String(error.message || error), 'warn');
+    }
+  } finally {
+    previewRendering.value = false;
+  }
+}
+watch([videoDuration, preset], () => seekPreview(previewTime.value));
+onBeforeUnmount(stopVideoPreview);
+onDeactivated(stopVideoPreview);
 function previewWH() {
   if (VE.template === 'portrait') return { w: 360, h: 640 };
   if (VE.template === 'subtitle') return { w: 640, h: 400 };
   return { w: 640, h: 360 };
 }
 function drawVideoPreview() {
+  if (VE.veBusy) return;
   const canvas = vePreviewEl.value;
   if (!canvas) return;
   const s = song.value;
   if (!s) { const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height); return; }
   const { w, h } = previewWH();
-  canvas.width = w; canvas.height = h;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext('2d');
-  const vf = { winSec: 8, melodyTrack: 0, lyricAt: '', pct: 0 };
+  const time = previewTime.value;
+  const tick = s.secToTick ? s.secToTick(time) : 0;
+  const melodyTrack = s.tracks.findIndex(tr => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
+  const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: time / (videoDuration.value || 1) };
   // ★ 以前这里静默吞异常：绘制中途抛错（实测踩过 'bgMode is not defined'）时预览只剩背景，
   //   看着「像」正常，导出才报错。现在至少把原因打到控制台。
   // ★ 预览与成片必须用**同一套逻辑尺寸**（VIZ_REF_H），否则预览里合适的琴键条/音符密度，
@@ -513,14 +628,17 @@ function drawVideoPreview() {
     const ps = h / VIZ_REF_H;
     drawVideoFrame._bgScale = ps / VIZ_REF_DPR;
     ctx.save(); ctx.scale(ps, ps);
-    drawVideoFrame(ctx, w / ps, VIZ_REF_H, s.secToTick ? s.secToTick(0) : 0, s, null, vf, 0);
-    ctx.restore();
+    try {
+      drawVideoFrame(ctx, w / ps, VIZ_REF_H, tick, s, previewSource?.buffer, vf, time,
+        previewSource ? time - previewStart : time);
+    } finally { ctx.restore(); }
   }
   catch (e) { console.warn('[video] 预览绘制失败：', e); }
 }
 watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, VE.visual, VE.showProgress, VE.showChord, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
 // 曲目是异步切换的：挂载时可能还没选曲，选曲后必须重绘，否则画布永远停在默认 300×150。
-watch(() => song.value && song.value.id, () => {
+watch(song, () => {
+  seekPreview(0);
   nextTick(drawVideoPreview);
   if (song.value) void initVizBg();
 });
@@ -560,7 +678,7 @@ function detectLiveChord(notes) {
   if (has(3) && has(7)) return { name: NAME[root] + 'm', minor: true };
   return { name: NAME[root] + t('（近似）'), minor: false };
 }
-function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec) {
+function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = nowSec) {
   const cvar = (n, fb) => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb; } catch (e) { return fb; } };
   const mode = VE.visual || 'mix';
   const pad = 14, panelH = 178, rollH = Math.max(120, H - panelH - pad);
@@ -583,7 +701,7 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec) {
   const st = drawVideoFrame._state;
   // ★ ③ 按**秒**平滑：dt = 1/fps，与实时的 rAF 间隔同量纲（旧的逐帧系数在两条链路
   //   上时间常数不同 ⇒ 脉动快慢/幅度对不上）
-  st.energy = smoothEnergyDt(st.energy, rmsAt(audioBuf, nowSec), 1 / (VE.fps || 30));
+  st.energy = smoothEnergyDt(st.energy, rmsAt(audioBuf, audioSec), 1 / (VE.fps || 30));
   // ★ 读用户同一份偏好（原来写死 zoom:1 / colorScheme:0，导出与实时看到的不是同一套密度与配色）
   if (!drawVideoFrame._prefs) {
     try { drawVideoFrame._prefs = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; }
@@ -649,8 +767,8 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec) {
     const ch = panelH - 34;
     const cardW = Math.max(60, Math.floor((W - pad * 4) / 3));
     const cards = [
-      { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => drawVizSpectrum(ctx, cw, chh, audioBuf, nowSec) },
-      { title: t('波形示波器'), sub: t('时域'), dot: themeColor('--t-info', '#5ac8fa'), draw: (cx, cy, cw, chh) => drawVizScope(ctx, cw, chh, audioBuf, nowSec) },
+      { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => drawVizSpectrum(ctx, cw, chh, audioBuf, audioSec) },
+      { title: t('波形示波器'), sub: t('时域'), dot: themeColor('--t-info', '#5ac8fa'), draw: (cx, cy, cw, chh) => drawVizScope(ctx, cw, chh, audioBuf, audioSec) },
       { title: t('实时和弦'), sub: t('播放同步'), dot: themeColor('--data-6', '#b48ef0'), draw: (cx, cy, cw, chh) => drawVizChord(ctx, cw, chh, activeNotes) },
     ];
     cards.forEach((card, i) => {
@@ -691,12 +809,20 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec) {
 function roundRect(ctx, x, y, w, h, r) {
   squirclePath(ctx, x, y, w, h, r);
 }
+function collectVideoLyrics(s) {
+  return (s?.tracks || []).flatMap(tr => (tr.events || []).filter(e => e.type === 'lyric' && e.text))
+    .sort((a, b) => a.tick - b.tick);
+}
+const videoLyrics = computed(() => collectVideoLyrics(song.value));
 function lyricAtTick(s, tick) {
-  let hit = '';
-  for (const tr of s.tracks) for (const e of (tr.events || [])) {
-    if (e.type === 'lyric' && e.text && e.tick <= tick) hit = e.text;
+  const events = s === song.value ? videoLyrics.value : collectVideoLyrics(s);
+  let lo = 0, hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (events[mid].tick <= tick) lo = mid + 1;
+    else hi = mid;
   }
-  return hit;
+  return events[lo - 1]?.text || '';
 }
 /* 诊断钩子（只读用途，与 window.__fufumidiVizEnergy 同类）：
  * 用**导出同一条链路**（同一个 drawVideoFrame / 同一个逻辑尺寸 / 同一份背景缓存）渲染一帧，
@@ -793,6 +919,8 @@ async function renderVideo() {
   const bridge = window.fuBridge;
   if (!s) { toast(t('请先载入 MIDI 文件'), 'warn'); return; }
   if (VE.veBusy) return;
+  stopVideoPreview();
+  let streamId = null, activeEncoder = null, capture = null;
   let cv = null;   // 录制画布：finally 里要负责把它从 DOM 摘掉
     if (typeof MediaRecorder === 'undefined' && typeof VideoEncoder === 'undefined') { toast(t('视频导出不可用（当前内核不支持）'), 'err'); return; }
   VE.veBusy = true; VE.veProgress = 0; VE.veStage = t('准备音频（离线渲染）…'); VE.veCancel = false;
@@ -803,8 +931,8 @@ async function renderVideo() {
     if (!W || !H) { W = 1280; H = 720; }
     // 视频时长与起始（需在音频切片渲染前确定）
     const fps = VE.fps || 30;
-    let sec = VE.durMode === 'custom' ? Math.max(1, VE.durCustom || 30) : Math.max(1, s.totalSec || VE.durCustom || 30);
-    sec = Math.min(sec, s.totalSec || sec);
+    const sec = videoDuration.value;
+    if (!sec) { toast(t('没有可导出的音符'), 'warn'); return; }
     // ★ 时长不再设上限（用户明确要求）：新链路是 WebCodecs 逐帧编码 + 流式落盘——
     //   机器多快就多快，成片不再受实时约束，编码产物也直接写进临时文件，
     //   不会像旧链路那样把整段视频堆在内存里（10 分钟 4K ≈ 1.2 GB）。
@@ -860,7 +988,6 @@ async function renderVideo() {
       drawVideoFrame(ctx, W / ds, VIZ_REF_H, tick, s, buf, vf, tSec);
       ctx.restore();
     };
-    let streamId = null;
     if (codec && bridge && bridge.videoExportBegin) {
       // ================= 新链路：GPU 硬件编码 + 流式落盘 =================
       const begin = await bridge.videoExportBegin({ container: 'h264' });
@@ -876,12 +1003,13 @@ async function renderVideo() {
         for (const c of pending) { out.set(c, off); off += c.length; }
         pending = []; pendingBytes = 0;
         const w = await bridge.videoExportWrite(streamId, out);
-        if (w && !w.ok) encErr = encErr || new Error(w.error || 'write-failed');
+        if (!w?.ok) encErr = encErr || new Error(w?.error || 'write-failed');
       };
       const enc = new VideoEncoder({
         output: (chunk) => { const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); pending.push(d); pendingBytes += d.length; },
         error: (e) => { encErr = encErr || e; },
       });
+      activeEncoder = enc;
       enc.configure(codec.config);
       const KEY_EVERY = Math.max(1, Math.round(fps * 2));
       const t0 = performance.now();
@@ -903,7 +1031,7 @@ async function renderVideo() {
           await new Promise((r) => setTimeout(r, 0));   // 让进度条有机会刷新
         }
       }
-      try { await enc.flush(); } catch (e) {}
+      try { await enc.flush(); } catch (e) { encErr = encErr || e; }
       try { enc.close(); } catch (e) {}
       await flushOut(true);
       if (VE.veCancel) { try { await bridge.videoExportAbort(streamId); } catch (e) {} streamId = null; VE.veStage = t('已取消'); toast(t('导出已取消'), 'warn'); return; }
@@ -914,8 +1042,9 @@ async function renderVideo() {
       // duration = 帧数 / 帧率：主进程用它 -t 收尾（不能用 -shortest，见 main/video.js）
       const r = await bridge.videoExportEnd({ id: streamId, fps, duration: totalFrames / fps, audio: wavBytes, name: s.name });
       streamId = null;
-      if (r && r.ok) toast(t('视频已导出：') + (r.path || ''), 'ok');
-      else if (!(r && r.canceled)) toast(t('视频导出失败：') + ((r && r.error) || ''), 'warn');
+      if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
+      else if (r?.canceled) { VE.veStage = t('已取消'); return; }
+      else throw new Error(r?.error || 'video-export-failed');
     } else {
       // ================= 回退链路：MediaRecorder（实时）+ 流式落盘 =================
       if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) throw new Error('no-recorder');
@@ -940,13 +1069,19 @@ async function renderVideo() {
       const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm' }) : null;
       streamId = (begin && begin.ok) ? begin.id : null;
       const blobChunks = [];
-      let writeChain = Promise.resolve();
+      capture = mstream;
+      let writeChain = Promise.resolve(), streamError = null;
       rec.ondataavailable = (e) => {
         if (!e.data || !e.data.size) return;
         if (!streamId) { blobChunks.push(e.data); return; }
-        writeChain = writeChain.then(async () => { const b = new Uint8Array(await e.data.arrayBuffer()); await bridge.videoExportWrite(streamId, b); }).catch(() => {});
+        writeChain = writeChain.then(async () => {
+          if (streamError) return;
+          const b = new Uint8Array(await e.data.arrayBuffer());
+          const result = await bridge.videoExportWrite(streamId, b);
+          if (!result?.ok) throw new Error(result?.error || 'write-failed');
+        }).catch(error => { streamError = error; });
       };
-      rec.onerror = (e) => { console.warn('[video] MediaRecorder error', e); };
+      rec.onerror = e => { streamError = e.error || new Error('recording-failed'); };
       const stopped = new Promise((res) => { rec.onstop = res; });
       rec.start(500);
       // 录制器 start() 之后有一段还没开始收帧的冷启动窗口（本机实测约 0.6 秒）。
@@ -980,25 +1115,29 @@ async function renderVideo() {
       });
       await stopped;
       await writeChain;
+      if (streamError) throw streamError;
       VE.veStage = t('转码为 MP4…');
       if (streamId) {
         if (VE.veCancel) { try { await bridge.videoExportAbort(streamId); } catch (e) {} streamId = null; VE.veStage = t('已取消'); toast(t('导出已取消'), 'warn'); return; }
         const r = await bridge.videoExportEnd({ id: streamId, fps, duration: sec, audio: wavBytes, name: s.name });
         streamId = null;
-        if (r && r.ok) toast(t('视频已导出：') + (r.path || ''), 'ok');
-        else if (!(r && r.canceled)) toast(t('视频导出失败：') + ((r && r.error) || ''), 'warn');
+        if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
+        else if (r?.canceled) { VE.veStage = t('已取消'); return; }
+        else throw new Error(r?.error || 'video-export-failed');
       } else {
         const webm = new Blob(blobChunks, { type: 'video/webm' });
         const data = new Uint8Array(await webm.arrayBuffer());
         if (bridge && bridge.transcodeVideo) {
-          const r = await bridge.transcodeVideo(data, wavBytes, { name: s.name });
-          if (r && r.ok) toast(t('视频已导出：') + (r.path || ''), 'ok');
-          else if (!(r && r.canceled)) toast(t('视频导出失败：') + ((r && r.error) || ''), 'warn');
+          const r = await bridge.transcodeVideo(data, wavBytes, { name: s.name, fps, duration: sec });
+          if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
+          else if (r?.canceled) { VE.veStage = t('已取消'); return; }
+          else throw new Error(r?.error || 'video-export-failed');
         } else {
           const a = document.createElement('a');
           a.download = (s.name || 'FuFumidi-video') + '.webm'; a.href = URL.createObjectURL(webm); a.click();
           setTimeout(() => URL.revokeObjectURL(a.href), 4000);
           toast(t('已导出 WebM（桌面版可转 MP4）'), 'ok');
+          recordExport({ kind: 'Video', name: (s.name || 'FuFumidi-video') + '.webm', path: '' });
         }
       }
     }
@@ -1008,8 +1147,12 @@ async function renderVideo() {
     toast(t('视频导出失败：') + String(e.message || e), 'warn');
   } finally {
     if (VE.veTimer) { clearInterval(VE.veTimer); VE.veTimer = null; }
+    if (activeEncoder && activeEncoder.state !== 'closed') activeEncoder.close();
+    capture?.getTracks().forEach(track => track.stop());
+    if (streamId) await bridge.videoExportAbort(streamId).catch(() => {});
     try { if (cv && cv.remove) cv.remove(); } catch (e) {}
     VE.veBusy = false;
+    seekPreview(previewTime.value);
   }
 }
 </script>
@@ -1096,6 +1239,7 @@ async function renderVideo() {
         <span class="ce-val"><b>{{ estSize }}</b><em>· {{ totalNotes }} {{ t('音符') }}</em></span>
       </div>
 
+      <ExportCompatibility v-if="song" :song="song" format="daw" />
       <button class="btn primary big" @click="renderAudio" :disabled="busy || !song">
         <Icon name="convert" :size="16" />{{ busy ? t('渲染中…') : t('渲染并导出音频') }}
       </button>
@@ -1131,6 +1275,15 @@ async function renderVideo() {
       <div class="ve-preview-wrap" :class="'ve-tpl-' + VE.template">
         <canvas ref="vePreviewEl" class="ve-preview-canvas"></canvas>
         <div v-if="!song" class="ve-preview-empty">{{ t('加载曲目后显示实时预览') }}</div>
+      </div>
+      <div v-if="song" class="ve-timeline">
+        <input type="range" min="0" :max="videoDuration" step="0.01" :value="previewTime"
+          :aria-label="t('视频预览位置')" :aria-valuetext="videoClock(previewTime)"
+          :disabled="VE.veBusy" @input="seekPreview($event.target.value)" />
+        <span class="small mono">{{ videoClock(previewTime) }} / {{ videoClock(videoDuration) }}</span>
+        <button class="btn sm" :disabled="VE.veBusy || !videoDuration || (previewRendering && previewPhase === 'idle')" @click="toggleVideoPreview">
+          {{ previewPhase === 'idle' ? t('试听当前位置 10 秒') : previewPhase === 'rendering' ? t('取消准备') : t('停止试听') }}
+        </button>
       </div>
       <div class="form-grid ve-form-grid">
         <div class="field-row">
@@ -1260,6 +1413,8 @@ async function renderVideo() {
 .ve-preview-wrap.ve-tpl-landscape { aspect-ratio: 16 / 9; }
 .ve-preview-wrap.ve-tpl-portrait { aspect-ratio: 9 / 16; max-width: 320px; }
 .ve-preview-wrap.ve-tpl-subtitle { aspect-ratio: 16 / 10; }
+.ve-timeline { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-block: var(--sp-2); }
+.ve-timeline input { flex: 1 1 140px; min-width: 0; accent-color: var(--accent); }
 .ve-preview-canvas { width: 100%; height: 100%; display: block; }
 .ve-preview-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--stone); font-size: var(--fs-sm); pointer-events: none; }
 /* 背景控件：跟「可视化」页的 .viz-bg-bar 同一套语言（chip-btn + 细滑杆） */

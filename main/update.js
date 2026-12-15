@@ -46,7 +46,7 @@ const CHANNEL_API_PATH = {
 function normChannel(v) { return UC.normChannel(v); }
 function sourceIdOf(mirrorId, channel) { return normChannel(channel) === 'beta' ? mirrorId + '-beta' : mirrorId; }
 
-function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, getDb }) {
+function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, writeSettings, getDb }) {
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
   // 当前下载源偏好：'auto' | 'cnb' | 'github'（见 main/download-source.js）
@@ -305,27 +305,24 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         onProgress: (p) => { if (!p.done) sendUpdateProgress(win, p.received || 0, p.total || 0, false); },
       });
       sendUpdateProgress(win, r.size, r.size, true);
-      // P1-8：下载完成后先验签再允许启动更新器。
-      // 兼容策略：Release 没有 update-manifest.json（旧版本）时跳过并告警；
-      // 一旦清单存在，验签失败就删除安装包并拒绝更新（不提供"忽略"开关）。
-      let verified = false;
-      try {
-        const manifest = await fetchManifest(updateManifestUrls(ch), net);
-        if (manifest) {
-          const v = await verifyManifest({ filePath: dest, manifest: manifest });
-          if (!v.ok) {
-            try { fs.unlinkSync(dest); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-            return { ok: false, error: '安装包签名校验失败：' + v.error, verified: false };
-          }
-          verified = true;
-          console.log('[update] 安装包签名验证通过：v' + v.version + ' · ' + v.sha256);
-        } else {
-          console.warn('[update] Release 未提供 update-manifest.json，本次跳过签名校验（旧版本兼容）');
-        }
-      } catch (e) {
-        console.warn('[update] 签名校验异常，跳过：' + String((e && e.message) || e));
+      // Fail closed: an installer that cannot be tied to a valid signed manifest
+      // must never be handed to the updater. Older manifests without this file
+      // are no longer accepted by the legacy download path; the signed
+      // transaction path below enforces the same rule without exceptions.
+      let manifest = null;
+      try { manifest = await fetchManifest(updateManifestUrls(ch), net); }
+      catch (e) { console.warn('[update] manifest lookup failed: ' + String((e && e.message) || e)); }
+      if (!manifest) {
+        try { fs.rmSync(dest, { force: true }); } catch (_) { /* installer already absent */ }
+        return { ok: false, verified: false, error: '缺少更新签名清单，已拒绝未校验的安装包' };
       }
-      return { ok: true, path: dest, size: r.size, segments: r.segments, verified: verified };
+      const v = await verifyManifest({ filePath: dest, manifest });
+      if (!v.ok) {
+        try { fs.rmSync(dest, { force: true }); } catch (_) { /* installer cleanup best-effort */ }
+        return { ok: false, error: '安装包签名校验失败：' + v.error, verified: false };
+      }
+      console.log('[update] 安装包签名验证通过：v' + v.version + ' · ' + v.sha256);
+      return { ok: true, path: dest, size: r.size, segments: r.segments, verified: true };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };
     }
@@ -403,8 +400,14 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
 
   // 把用户选定的线路提到最前（并清掉"最近成功的源"，否则旧选择会压过新选择）
   ipcMain.handle('update:setPreferredSource', async (_e, id) => {
-    const v = String(id || '');
-
+    // The renderer also saves settings, but the handler itself must persist and
+    // validate the choice so it is effective even if the renderer write is lost.
+    const allowed = new Set(orderedUpdateSources(currentChannel()).map((item) => item.id));
+    const v = allowed.has(String(id || '')) ? String(id) : '';
+    if (writeSettings) {
+      const current = readSettings ? (readSettings() || {}) : {};
+      writeSettings({ ...current, update_preferred_source: v });
+    }
     return v;
   });
 
@@ -452,9 +455,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const mirrorUrl = DS.preferCnb(pref())
         ? (hit === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe'))
         : directUrl;
-      const [pkg] = UpdateTransaction.packagesFor(rel.assets, app.getVersion());
+      const [pkg, fallback] = UpdateTransaction.packagesFor(rel.assets, app.getVersion());
       const plan = {
         kind: pkg ? (pkg.baseVersion ? 'delta' : 'full') : 'installer',
+        fallbackBytes: fallback ? Number(fallback.asset.size) || 0 : undefined,
         bytes: Number(pkg ? pkg.asset.size : asset?.size) || 0,
       };
       return { ok: true, plan, current: app.getVersion(), latest: ver, tag: rel.tag_name, channel: hit, notes: (rel.body || '').slice(0, 500), url: asset ? asset.browser_download_url : null, name: asset ? asset.name : null, mirror: mirrorUrl, source: pref() };
@@ -496,7 +500,27 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   // Signed 6.8+ update bundles use the local transaction runner.
   const hasTasks = () => Boolean(require('./taskcenter').peekTaskCenter()?.list().some((task) => task.status === 'running'));
   const installRoot = () => path.dirname(process.execPath);
-  ipcMain.handle('update:protectionStatus', () => {
+  // The download can take minutes. Require a fresh answer from its own window.
+  function restartBlocker(sender) {
+    if (sender.isDestroyed()) return 'CHECK_FAILED';
+    const id = require('crypto').randomUUID();
+    return new Promise((resolve) => {
+      const finish = (reason) => {
+        clearTimeout(timer);
+        ipcMain.removeListener('update:restartAnswer', answer);
+        resolve(reason);
+      };
+      const answer = (event, nonce, reason) => {
+        if (event.sender !== sender || nonce !== id) return;
+        finish([null, 'PLUGIN_ACTIVE', 'WORK_ACTIVE', 'UNSAVED', 'RECORDING'].includes(reason) ? reason : 'CHECK_FAILED');
+      };
+      const timer = setTimeout(() => finish('CHECK_FAILED'), 8000);
+      ipcMain.on('update:restartAnswer', answer);
+      try { sender.send('update:restartCheck', id); }
+      catch (_) { finish('CHECK_FAILED'); }
+    });
+  }
+  function previousUpdate() {
     let result = null;
     if (app.isPackaged) {
       try {
@@ -504,7 +528,16 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         result = JSON.parse(raw.replace(/^\uFEFF/, ''));
       } catch (_) { /* Optional cleanup or cache access. */ }
     }
-    return { dataRoot: Paths.dataRoot(), result, hasTasks: hasTasks() };
+    return result;
+  }
+  ipcMain.handle('update:protectionStatus', () => {
+    const result = previousUpdate();
+    let downloadFree;
+    try {
+      const stats = fs.statfsSync(Paths.tempDir());
+      downloadFree = stats.bavail * stats.bsize;
+    } catch (_) { /* The temporary directory may not exist until first use. */ }
+    return { dataRoot: Paths.dataRoot(), result, downloadFree, hasTasks: hasTasks() };
   });
   ipcMain.handle('update:launchUpdater', async (event, channel, version) => {
     if (hasTasks()) return { ok: false, code: 'TASKS_RUNNING' };
@@ -512,6 +545,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const releaseFiles = UpdateTransaction.acquire();
     if (!releaseFiles) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
     let work;
+    let lockedWindow;
     let handingOff = false;
     let phase = 'checking';
     const progress = (state, bytes = 0, total = 0) => {
@@ -524,11 +558,19 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const target = String(candidate?.tag_name || '').replace(/^v/, '');
       const current = app.getVersion();
       if (!target || require('semver').valid(target) !== target || target !== version || cmpSemver(target, current) <= 0) return { ok: false, code: 'MANUAL_INSTALL' };
+      const last = previousUpdate();
+      if (last?.phase === 'rollbackFailed') return { ok: false, code: 'RECOVERY_REQUIRED' };
+      if (last?.phase === 'rolledBack' && last.version === target) return { ok: false, code: 'ROLLED_BACK_VERSION' };
       const root = fs.realpathSync(installRoot());
       const dataRoot = fs.realpathSync(Paths.dataRoot());
       fs.accessSync(dataRoot, fs.constants.R_OK);
       const db = getDb?.();
       const status = await db.status();
+      // A fresh SQLite library lives in memory until its first write. Snapshotting
+      // it by path would otherwise fail ENOENT and block every update for new users.
+      if (typeof db.ensurePersisted === 'function' && db.ensurePersisted() === false) {
+        throw new Error('当前曲库无法写入磁盘，已中止更新');
+      }
       const previousDbMode = status.mode;
       const database = status.mode === 'sqlite' ? status.dbPath : status.jsonPath;
       const packages = UpdateTransaction.packagesFor(candidate.assets, current);
@@ -543,6 +585,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           }
           const dest = path.join(Paths.tempDir(), 'fufumidi-update', target, pkg.file);
           fs.mkdirSync(path.dirname(dest), { recursive: true });
+          const space = fs.statfsSync(path.dirname(dest));
+          if (space.bavail * space.bsize < manifest.size) {
+            return { ok: false, code: 'DOWNLOAD_SPACE', required: manifest.size };
+          }
           phase = 'downloading';
           progress(phase);
           await FastDL.downloadFast({
@@ -566,9 +612,17 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       }
       if (!state) return { ok: false, code: 'MANUAL_INSTALL' };
       work = state.work;
-      if (hasTasks()) {
+      progress('staged', state.stagingBytes);
+      const win = BrowserWindow.fromWebContents(event.sender);
+      let blocker = 'CHECK_FAILED';
+      if (win && !win.isDestroyed() && win.isEnabled()) {
+        win.setEnabled(false);
+        lockedWindow = win;
+        blocker = await restartBlocker(event.sender);
+      }
+      if (blocker || hasTasks() || event.sender.isDestroyed()) {
         fs.rmSync(work, { recursive: true, force: true });
-        return { ok: false, code: 'TASKS_RUNNING' };
+        return { ok: false, code: blocker || (event.sender.isDestroyed() ? 'CHECK_FAILED' : 'TASKS_RUNNING') };
       }
       await UpdateTransaction.launch(state);
       const deadline = Date.now() + 10000;
@@ -584,7 +638,12 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       return { ok: true, launching: true };
     } catch (error) {
       return { ok: false, code: 'UPDATE_FAILED', phase, error: error.message };
-    } finally { if (!handingOff) releaseFiles(); }
+    } finally {
+      if (!handingOff) {
+        releaseFiles();
+        if (lockedWindow && !lockedWindow.isDestroyed()) lockedWindow.setEnabled(true);
+      }
+    }
   });
 }
 

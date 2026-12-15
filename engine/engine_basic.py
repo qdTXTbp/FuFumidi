@@ -190,6 +190,12 @@ def transcribe_basic(audio_path, output_midi,
         _log(log_cb, f"推理识别中（basic-pitch 通用模型）…")
         _stage(log_cb, 20, "推理中")
         _model = make_basic_model(num_threads)
+        session = getattr(_model, 'model', None)
+        if hasattr(session, 'get_providers'):
+            from engine_perf import report_execution
+            providers = session.get_providers()
+            if providers:
+                report_execution('Basic Pitch', providers[0].replace('ExecutionProvider', ''))
 
         def _do_predict(path):
             return predict(

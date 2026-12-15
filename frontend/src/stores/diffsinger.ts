@@ -28,6 +28,10 @@ export const DS_NOTE_DEFAULTS = { vibrato: false, vibDepth: 25, vibFreq: 5.5, vi
 async function readSongBytes(song: any): Promise<Uint8Array | null> {
   if (!song) return null;
   if (song.__bytes) return song.__bytes;
+  if (bridge?.dbSongGet) {
+    const record = await bridge.dbSongGet(song.id).catch(() => null);
+    if (record?.bytes?.length) return new Uint8Array(record.bytes);
+  }
   try {
     const req = indexedDB.open('fufumidi-db', 1);
     const db: any = await new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });

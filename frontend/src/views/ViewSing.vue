@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 /**
  * 歌声合成 · 统一编辑器
  *
@@ -17,6 +18,8 @@ import { shiftRange, shiftCurveRange, shiftBoundsRange, partClusters, PART_GAP_B
 import CurveCanvas from '../components/sing/CurveCanvas.vue';
 import ViewVoicebank from './ViewVoicebank.vue';
 import { t } from '../core/i18n.js';
+import { recordExport } from '../core/export_history.js';
+import { takeProjectImport } from '../core/project_import_queue.js';
 import { fitMenu } from '../core/menu.js';
 import { ENGINES, LANGUAGES, useSingerStore } from '../stores/singer';
 import { useAppStore } from '../stores/app';
@@ -91,11 +94,16 @@ const RENDERER_OPTIONS = [
 const rendererId = ref('CLASSIC');
 async function saveRenderer() {
   try { await (window as any).fuBridge?.saveSettings?.({ utau_renderer: rendererId.value }); } catch (e) {}
+  try { localStorage.setItem('fufumidi_utau_renderer', rendererId.value); } catch (e) {}
 }
 onMounted(async () => {
   try {
     const s = await (window as any).fuBridge?.getSettings?.();
     if (s && typeof s.utau_renderer === 'string' && s.utau_renderer) rendererId.value = s.utau_renderer;
+    try {
+      localStorage.setItem('fufumidi_utau_renderer', rendererId.value);
+      if (s && s.utau_engine != null) localStorage.setItem('fufumidi_utau_engine', String(s.utau_engine));
+    } catch (e) {}
   } catch (e) {}
 });
 const cands = ref([]);
@@ -116,6 +124,63 @@ const sel = computed(() => store.activeNote);
  */
 const propsTab = ref<'params' | 'fx' | 'auto'>('params');
 const fxList = computed<any[]>(() => (tr.value?.fx || []).slice());
+
+/* ---- 调教参数预设：只保存整轨音色/渲染参数（不含音符内容） ---- */
+const SING_PRESET_KEY = 'fufumidi_sing_presets_v1';
+const singPresets = ref<any[]>([]);
+const singPresetSel = ref('');
+function loadSingPresets() {
+  try {
+    const a = JSON.parse(localStorage.getItem(SING_PRESET_KEY) || '[]');
+    singPresets.value = Array.isArray(a) ? a.filter(p => p && p.id && p.name) : [];
+  } catch (e) { singPresets.value = []; }
+}
+function persistSingPresets() {
+  try { localStorage.setItem(SING_PRESET_KEY, JSON.stringify(singPresets.value)); } catch (e) {}
+}
+loadSingPresets();
+function saveSingPreset() {
+  const t0 = tr.value;
+  if (!t0 || t0.kind !== 'voice') return;
+  const name = String(window.prompt(t('预设名'), t0.singerName || t0.name || '') || '').trim();
+  if (!name) return;
+  const preset = {
+    id: 'sp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name, engine: t0.engine, singer: t0.singer || '', singerName: t0.singerName || '',
+    language: t0.language || '', resampler: t0.resampler || '', wavtool: t0.wavtool || '',
+    depth: t0.depth, steps: t0.steps, gainDb: t0.gainDb ?? 0,
+    fx: JSON.parse(JSON.stringify(t0.fx || [])),
+  };
+  singPresets.value = [preset, ...singPresets.value.filter(p => p.name !== name)].slice(0, 30);
+  persistSingPresets();
+  singPresetSel.value = name;
+  toast(t('已保存预设'), 'ok');
+}
+function applySingPreset() {
+  const t0 = tr.value;
+  const p = singPresets.value.find(x => x.name === singPresetSel.value);
+  if (!t0 || !p || t0.kind !== 'voice') return;
+  store.pushUndo();
+  if (p.engine && p.engine !== t0.engine) store.patchTrack(t0.id, { engine: p.engine });
+  const patch: any = {
+    singer: p.singer || '', singerName: p.singerName || '', language: p.language || t0.language,
+    resampler: p.resampler || '', wavtool: p.wavtool || '',
+    gainDb: Number.isFinite(p.gainDb) ? p.gainDb : 0,
+    fx: JSON.parse(JSON.stringify(p.fx || [])),
+  };
+  if (p.depth !== undefined) patch.depth = p.depth;
+  if (p.steps !== undefined) patch.steps = p.steps;
+  store.patchTrack(t0.id, patch);
+  toast(t('已应用预设'), 'ok');
+}
+function deleteSingPreset() {
+  if (!singPresetSel.value) return;
+  singPresets.value = singPresets.value.filter(x => x.name !== singPresetSel.value);
+  persistSingPresets();
+  singPresetSel.value = '';
+  toast(t('预设已删除'), 'ok');
+}
+
 
 /** 这条轨能挂哪些自动化目标（引擎不同，列表不同） */
 const autoTargets = computed<string[]>(() => (tr.value ? store.curveTargets(tr.value.id) : []));
@@ -139,7 +204,7 @@ function onGainDb(e: Event) {
   if (!t0) return;
   const v = Math.max(-60, Math.min(6, nval(e, 0)));
   if (t0.kind === 'audio') store.patchAudio(t0.id, { gainDb: v });
-  else store.patchTrack(t0.id, { gainDb: v });
+  else { store.pushUndo(); store.patchTrack(t0.id, { gainDb: v }); }
 }
 
 function onAddFx(e: Event) {
@@ -154,10 +219,12 @@ function onAddFx(e: Event) {
 function setFxParam(f: any, p: any, e: Event) {
   if (!tr.value) return;
   const v = p.kind === 'enum' ? sval(e) : nval(e, p.def);
+  store.pushUndo();
   store.patchFx(tr.value.id, f.id, { params: { [p.k]: v } });
 }
 function toggleFx(f: any, e: Event) {
   if (!tr.value) return;
+  store.pushUndo();
   store.patchFx(tr.value.id, f.id, { enabled: (e.target as HTMLInputElement).checked });
 }
 
@@ -274,12 +341,14 @@ function onTrackDrop(toId: string) {
   onTrackDragEnd();
 }
 async function toggleMute(x: any) {
+  store.pushUndo();
   store.patchTrack(x.id, { muted: !x.muted });
   await reloadTransport();          // 静音要立刻听得见：lane 是 load 时生成的
 }
 function renameTrack(x: any) {
   const next = window.prompt(t('轨道名称'), x.name || '');
   if (next == null) return;
+  store.pushUndo();
   store.patchTrack(x.id, { name: String(next).trim() });
 }
 const trackMenu = ref<{ x: number; y: number; track: any } | null>(null);
@@ -321,14 +390,16 @@ function banksFor(engine: string) {
 function onSingerPick(id: string, e: Event) {
   const dir = String((e.target as HTMLSelectElement).value || '');
   const hit = store.banks.find((b) => b.dir === dir);
+  store.pushUndo();
   store.patchTrack(id, { singer: dir, singerName: hit ? hit.name : (dir ? String(dir).split(/[\\/]/).pop() || '' : '') });
 }
 
 function onSingerPath(id, e) {
   const d = e.target.value.trim();
+  store.pushUndo();
   store.patchTrack(id, { singer: d, singerName: d ? d.split(/[\\/]/).pop() : '' });
 }
-function onEngine(id, e) { store.patchTrack(id, { engine: e.target.value }); }
+function onEngine(id, e) { store.pushUndo(); store.patchTrack(id, { engine: e.target.value }); }
 
 /* ------------------------------------------------------------ 音符 */
 /**
@@ -1263,7 +1334,7 @@ watch([() => store.activeTrackId, () => ((tr.value && tr.value.pitchCurve) || []
 /* ------------------------------------------------------------ 导入 */
 
 const busyImport = ref(false);
-const midiPick = ref<{ tracks: any[]; tpb: number; bpm: number } | null>(null);
+const midiPick = ref<{ tracks: any[]; tpb: number; bpm: number; forceNew?: boolean } | null>(null);
 
 /** 用 <audio> 探音频时长（Chromium 支持 mp3/wav/flac/m4a/ogg…） */
 function probeDuration(path: string): Promise<number> {
@@ -1327,7 +1398,7 @@ async function importMidi() {
  * 抽出来的原因：曲库里的 115 首本来就已经在数据目录里了，却只能走系统文件对话框
  * 重新找一遍文件 —— 实测时为了导入一首库里的歌，得先把它复制成 ASCII 路径再驱动对话框。
  */
-async function openMidiBytes(bytes: any) {
+async function openMidiBytes(bytes: any, opts: any = {}) {
   const { parseMidi, buildSong } = await import('../core/midi.js');
   const r = store.parseMidiTracks(
     bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
@@ -1335,10 +1406,10 @@ async function openMidiBytes(bytes: any) {
   if (r.error) { sayErr(r.error, t('确认它是标准 MIDI（.mid）；损坏或纯音频文件解析不了。')); return; }
   const list = r.tracks || [];
   if (list.length === 1) {                       // 只有一条就不弹窗了
-    applyPicked(list[0], r.tpb || 480, r.bpm || 120);
+    applyPicked(list[0], r.tpb || 480, r.bpm || 120, opts.forceNew === true);
     return;
   }
-  midiPick.value = { tracks: list, tpb: r.tpb || 480, bpm: r.bpm || 120 };
+  midiPick.value = { tracks: list, tpb: r.tpb || 480, bpm: r.bpm || 120, forceNew: opts.forceNew === true };
 }
 
 /* ------------------------------------------------------------ 从曲库选 MIDI（P1-12） */
@@ -1377,8 +1448,10 @@ async function importFromLibrary(song: any) {
 }
 
 /** 落到当前声部轨；当前是音频轨/无轨时自动新建一条 DiffSinger 轨 */
-function applyPicked(midiTrack: any, tpb: number, bpm: number) {
-  let target = tr.value;
+function applyPicked(midiTrack: any, tpb: number, bpm: number, forceNew = false) {
+  const forceNewTrack = forceNew || midiPick.value?.forceNew === true;
+  let target = forceNewTrack ? null : tr.value;
+  const createdTrack = forceNewTrack || !target || target.kind !== 'voice';
   if (!target || target.kind !== 'voice') {
     const id = store.addTrack('diffsinger');
     target = store.tracks.find(x => x.id === id) || null;
@@ -1387,12 +1460,45 @@ function applyPicked(midiTrack: any, tpb: number, bpm: number) {
   const useTrack = monoPick.value && overlapCount(midiTrack) > 0
     ? { ...midiTrack, notes: monophonic(midiTrack.notes) }
     : midiTrack;
-  const n = store.applyMidiTrack(target.id, useTrack, tpb, bpm, true);
-  store.patchTrack(target.id, { name: target.name || midiTrack.name || '' });
+  // addTrack already pushed the undo snapshot for a brand-new track; adding a
+  // second snapshot here would make one logical import require two undos.
+  const n = store.applyMidiTrack(target.id, useTrack, tpb, bpm, true, !createdTrack);
+  store.patchTrack(target.id, { name: forceNewTrack ? (midiTrack.name || target.name || '') : (target.name || midiTrack.name || '') });
   midiPick.value = null;
   say(t('已导入 ') + String(n) + t(' 个音符'), 'ok', { hint: t('下一步：选歌手 → 渲染。') });
   fitRollSoon();
 }
+
+/** 从转录/翻唱页交接：在新轨道加入当前工程；音频保持同步，MIDI 走已有解析/选轨流程。 */
+async function consumeProjectImport() {
+  if (busyImport.value) return;
+  const job = takeProjectImport();
+  if (!job) return;
+  if (job.kind === 'midi') {
+    busyImport.value = true;
+    try {
+      const bytes = job.bytes instanceof Uint8Array ? job.bytes : new Uint8Array(job.bytes || []);
+      await openMidiBytes(bytes, { forceNew: true });
+    } catch (e) { sayErr(String((e && e.message) || e)); }
+    finally { busyImport.value = false; }
+    return;
+  }
+  if (job.kind === 'audio') {
+    busyImport.value = true;
+    try {
+      let ms = Number(job.durationMs) || 0;
+      const b = window.fuBridge as any;
+      if (b && typeof b.audioDuration === 'function') {
+        const r = await b.audioDuration(String(job.path));
+        if (r && r.ok && Number(r.seconds) > 0) ms = Math.round(Number(r.seconds) * 1000);
+      }
+      store.addAudioTrack(String(job.path), String(job.fileName || 'audio.wav'), ms);
+      say(t('已把结果加入当前工程'), 'ok');
+    } catch (e) { sayErr(String((e && e.message) || e)); }
+    finally { busyImport.value = false; }
+  }
+}
+watch(busyImport, (busy) => { if (!busy) void consumeProjectImport(); });
 
 /* ------------------------------------------------------------ 单音化（P1-6） */
 
@@ -1974,8 +2080,9 @@ onMounted(() => {
   } catch (e) {}
   // 进页即拉声库列表：歌手选择器是**点选**的，列表为空就等于没法选歌手
   void store.loadBanks();
+  void consumeProjectImport();
 });
-onActivated(() => { void store.loadBanks(); });
+onActivated(() => { void store.loadBanks(); void consumeProjectImport(); });
 onBeforeUnmount(() => window.removeEventListener('keydown', onSingKey));
 
 const fmtMs = (ms: number) => {
@@ -2122,6 +2229,7 @@ async function doRenderAll() {
 
 /** 静音要立刻听得见：改的是 lane 上的状态，而 lane 是 load() 时生成的 → 必须重装 */
 async function onMuteVoice(x: any, e: Event) {
+  store.pushUndo();
   store.patchTrack(x.id, { muted: !!(e.target as HTMLInputElement).checked });
   await reloadTransport();
 }
@@ -2177,7 +2285,7 @@ async function doSave() {
     if (b2 && typeof b2.saveBinary === 'function') {
       // 直接传 Uint8Array（结构化克隆），避免 Array.from 生成数千万元素的数组
       const r = await b2.saveBinary({ name, data });
-      if (r && r.ok) say(t('已保存到：') + String(r.path || name), 'ok');
+      if (r && r.ok) { say(t('已保存到：') + String(r.path || name), 'ok'); recordExport({ kind: 'Singing WAV', name, path: r.path || '' }); }
       else if (!(r && r.canceled)) sayErr(t('保存失败：') + ((r && r.error) || t('未知原因')));
       return;
     }
@@ -2186,6 +2294,7 @@ async function doSave() {
     a.href = url;
     a.download = name;
     a.click();
+    recordExport({ kind: 'Singing WAV', name, path: '' });
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
   const hasAudio = store.tracks.some(x => x.kind === 'audio' && x.audio && !x.audio.muted);
@@ -2220,32 +2329,100 @@ async function doSave() {
      比每次渲染都算一遍全量 JSON 便宜得多（工程动辄几千个音符）。 */
 // ★ 撤销栈在 store 里是 createHistory 实例（_hist，非响应式），对外只暴露 histRev 计数器。
 //   这里以前读 store.history.length —— 那个数组字段在合并中已删除，会在 setup 阶段直接抛异常。
+const projectBusy = ref(false);
 const savedHistoryAt = ref(store.histRev);
-const dirty = computed(() => store.histRev !== savedHistoryAt.value);
-const projectFile = computed(() => (store.projectPath ? String(store.projectPath).split(/[\\/]/).pop() : ''));
+const metadata = computed(() => JSON.stringify([store.meta, store.bpm, store.keySf, store.tempoMap, store.sigMap]));
+const savedMeta = ref(metadata.value);
+const dirty = computed(() => store.histRev !== savedHistoryAt.value || metadata.value !== savedMeta.value);
+useUpdateGuard(() => projectBusy.value || store.busy || busyImport.value || pinyinBusy.value
+  ? 'WORK_ACTIVE' : dirty.value ? 'UNSAVED' : null);
+const needsCopy = computed(() => !!store.originalProject && !store.projectPath);
+const projectFile = computed(() => (store.projectPath || store.originalProject).split(/[\\/]/).pop() || '');
 const projectState = computed(() => {
-  if (!store.projectPath) return { text: t('未保存到文件'), kind: 'none' };
-  if (dirty.value) return { text: projectFile.value + t(' · 有未保存改动'), kind: 'dirty' };
-  return { text: projectFile.value, kind: 'saved' };
+  const label = projectFile.value || t('未保存到文件');
+  if (dirty.value) return { text: label + t(' · 有未保存改动'), kind: 'dirty' };
+  if (needsCopy.value) return { text: t('旧工程将另存为副本，原文件保留。'), kind: 'none' };
+  return { text: label, kind: store.projectPath ? 'saved' : 'none' };
 });
-function markSaved() { savedHistoryAt.value = store.histRev; }
-
-async function saveProject(saveAs: boolean) {
-  const err = await store.saveProject(saveAs);
-  if (err) sayErr(err, t('换一个有写入权限的位置（例如桌面）再保存。'));
-  else { markSaved(); say(t('工程已保存：') + String(store.projectPath || '').split(/[\\/]/).pop(), 'ok'); }
+function markSaved() {
+  savedHistoryAt.value = store.histRev;
+  savedMeta.value = metadata.value;
 }
-async function openProject() {
-  const err = await store.openProject();
-  if (err) sayErr(err, t('工程包里的伴奏可能已损坏；也可以只导入 MIDI 重建工程。'));
-  else markSaved();
-  // 伴奏换成了包里解出来的那份 —— 传输器还握着旧字节，必须重装
-  if (store.projectPath) await reloadTransport();
+
+async function projectAction(action: () => Promise<void>) {
+  if (projectBusy.value || busyImport.value || store.busy) {
+    say(t('工程正在保存或打开，请稍后再试。'), 'warn');
+    return;
+  }
+  projectBusy.value = true;
+  try { await protectWrite(action); }
+  catch (error) { sayErr(String(error)); }
+  finally { projectBusy.value = false; }
+}
+
+function saveProject(saveAs: boolean) {
+  return projectAction(async () => {
+    const revision = store.histRev;
+    const meta = metadata.value;
+    const migrating = needsCopy.value;
+    const err = await store.saveProject(saveAs);
+    if (err === null) return;
+    if (err) { sayErr(err); return; }
+    savedHistoryAt.value = revision;
+    savedMeta.value = meta;
+    if (dirty.value) say(t('工程保存期间内容已变更，请再次保存。'), 'warn');
+    else say((migrating ? t('已保存迁移副本') + ' · ' : t('工程已保存：')) + projectFile.value, 'ok');
+  });
+}
+
+async function canReplaceProject() {
+  return !dirty.value || app.confirmDialog({ msg: t('当前工程有未保存的修改，继续将放弃这些修改。') });
+}
+
+function openProject() {
+  return projectAction(async () => {
+    if (!(await canReplaceProject())) return;
+    const err = await store.openProject();
+    if (err === null) return;
+    if (err) { sayErr(err); return; }
+    markSaved();
+    await reloadTransport();
+    if (needsCopy.value) {
+      const audio = store.tracks.filter(track => track.kind === 'audio');
+      await app.alertDialog({
+        title: t('迁移报告'),
+        msg: [
+          t('旧工程将另存为副本，原文件保留。'),
+          t('原工程') + ' · ' + store.originalProject,
+          t('轨道数量') + ' · ' + store.tracks.length,
+          t('已恢复的伴奏') + ' · ' + audio.filter(track => track.audio?.path).length,
+          t('缺失的伴奏') + ' · ' + store.missingAudio.length,
+          t('旧版回退时请打开原工程。'),
+        ].join('\n'),
+      });
+    }
+  });
 }
 function newProject() {
-  store.newProject();
-  markSaved();
-  newTrackOpen.value = false;
+  return projectAction(async () => {
+    if (!(await canReplaceProject())) return;
+    store.newProject();
+    markSaved();
+    newTrackOpen.value = false;
+  });
+}
+
+const missingTracks = computed(() => store.tracks.filter(track => track.kind === 'audio' && track.audio &&
+  (!track.audio.path || store.missingAudio.some(m => m.trackId === track.id && m.sourcePath === track.audio?.path))));
+function relinkAudio(id: string) {
+  return projectAction(async () => {
+    const path = await window.fuBridge?.pickAudio?.();
+    if (!path) return;
+    const durationMs = await probeDuration(path);
+    store.patchAudio(id, { path, asset: '', fileName: path.split(/[\\/]/).pop() || 'audio', durationMs });
+    store.missingAudio = store.missingAudio.filter(m => m.trackId !== id);
+    await reloadTransport();
+  });
 }
 function onTitle(e: Event) {
   store.meta = Object.assign({}, store.meta, { title: sval(e) });
@@ -2400,7 +2577,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               <option v-for="e in ENGINES" :key="e.id" :value="e.id">{{ e.id === 'utau' ? 'UTAU' : 'DS' }}</option>
             </select>
             <input class="nm" :value="x.name" :placeholder="t('未命名轨')" :title="t('双击改名')"
-                   @click.stop @input="store.patchTrack(x.id, { name: sval($event) })" />
+                   @click.stop @change="store.pushUndo(); store.patchTrack(x.id, { name: sval($event) })" />
             <button class="ib" :class="{ on: !!x.muted }" :title="t('静音（M）')" @click.stop="toggleMute(x)">
               <Icon name="volume" :size="11" />
             </button>
@@ -2434,7 +2611,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             </button>
             <div class="trk-row2" @click.stop>
               <select class="lang" :value="x.language" @click.stop
-                      @change="store.patchTrack(x.id, { language: sval($event) })">
+                      @change="store.pushUndo(); store.patchTrack(x.id, { language: sval($event) })">
                 <option v-for="L in LANGUAGES" :key="L.code" :value="L.code">{{ L.label }}</option>
               </select>
               <!-- 渲染状态：已渲染 ● / 已过期 ⚠（音符改过，听到的还是上一版） -->
@@ -2506,15 +2683,15 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <span class="sp" />
         <!-- 工程状态徽标贴着保存按钮：它是**保存**这件事的状态，挂在条子最右边等于放错了地方 -->
         <span class="pstate" :class="projectState.kind" data-guide="sing-project-state"
-              :title="store.projectPath || t('还没有保存过（保存后会生成 .fufumidi 工程包）')">
+              :title="store.projectPath || store.originalProject || t('还没有保存过（保存后会生成 .fufumidi 工程包）')">
           <Icon :name="projectState.kind === 'dirty' ? 'edit' : (projectState.kind === 'saved' ? 'check' : 'info')" :size="11" />
           {{ projectState.text }}
         </span>
         <!-- 显式提交只有这里一处：写工程文件（参数改动都是即时生效的） -->
-        <button class="btn" :class="{ primary: dirty }" data-guide="sing-save" :title="t('保存到当前工程文件（Ctrl+S）')" @click="saveProject(false)">
+        <button class="btn" :class="{ primary: dirty }" data-guide="sing-save" :disabled="projectBusy" :title="t('保存到当前工程文件（Ctrl+S）')" @click="saveProject(false)">
           <Icon name="save" :size="12" /> {{ t('保存') }}
         </button>
-        <button class="btn" :title="t('换一个文件保存')" @click="saveProject(true)">
+        <button class="btn" :title="t('换一个文件保存')" :disabled="projectBusy" @click="saveProject(true)">
           <Icon name="copy" :size="12" /> {{ t('另存为') }}
         </button>
       </div>
@@ -2552,9 +2729,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
                    @select-clip="onClipSelect" @clip-drag-start="onClipDragStart"
                    @move-clip="onClipMove" @resize-clip="onClipResize" @clip-drag-end="onClipDragEnd"
                    @clip-menu="onClipMenu" />
-      <ul v-if="store.missingAudio.length" class="warn small">
-        <li v-for="m in store.missingAudio" :key="m.trackId">
-          {{ t('伴奏文件缺失（工程包里没有或解包失败）：') }}{{ m.fileName }}
+      <ul v-if="missingTracks.length" class="warn small">
+        <li v-for="track in missingTracks" :key="track.id">
+          {{ t('缺失的伴奏') }} · {{ track.audio?.fileName || track.name }}
+          <button class="btn sm" :disabled="projectBusy" @click="relinkAudio(track.id)">{{ t('重新关联伴奏') }}</button>
         </li>
       </ul>
 
@@ -2732,15 +2910,15 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               <input :value="store.sampleNote" placeholder="C4"
                      @change="store.sampleNote = normalizeSampleNote(sval($event))" /></label>
             <label>{{ t('重采样器') }}<input :value="tr.resampler || ''"
-              @change="store.patchTrack(tr.id, { resampler: sval($event) })" /></label>
+              @change="store.pushUndo(); store.patchTrack(tr.id, { resampler: sval($event) })" /></label>
             <label>{{ t('波源工具') }}<input :value="tr.wavtool || ''"
-              @change="store.patchTrack(tr.id, { wavtool: sval($event) })" /></label>
+              @change="store.pushUndo(); store.patchTrack(tr.id, { wavtool: sval($event) })" /></label>
           </template>
           <template v-if="isDs">
             <label>{{ t('深度') }}<input type="number" step="0.05" min="0" max="1" :value="tr.depth ?? 1"
-              @change="store.patchTrack(tr.id, { depth: nval($event, 1) })" /></label>
+              @change="store.pushUndo(); store.patchTrack(tr.id, { depth: nval($event, 1) })" /></label>
             <label>{{ t('采样步数') }}<input type="number" min="1" :value="tr.steps ?? 20"
-              @change="store.patchTrack(tr.id, { steps: nval($event, 20) })" /></label>
+              @change="store.pushUndo(); store.patchTrack(tr.id, { steps: nval($event, 20) })" /></label>
           </template>
           <label>{{ t('BPM') }}<input type="number" min="1" :value="store.bpm"
             @change="store.bpm = nval($event, 120)" /></label>
@@ -2748,6 +2926,15 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <input type="number" step="0.5" min="-60" max="6"
               :value="isAudio ? (tr.audio?.gainDb ?? 0) : (tr.gainDb ?? 0)"
               @change="onGainDb($event)" /><span class="muted">dB</span></label>
+          <label>{{ t('参数预设') }}
+            <select v-model="singPresetSel" :disabled="isAudio">
+              <option value="" disabled>{{ t('选择已保存预设') }}</option>
+              <option v-for="p in singPresets" :key="p.id" :value="p.name">{{ p.name }}</option>
+            </select>
+          </label>
+          <button class="btn sm" :disabled="isAudio || !singPresetSel" @click="applySingPreset">{{ t('应用') }}</button>
+          <button class="btn sm" :disabled="isAudio" @click="saveSingPreset">{{ t('保存预设') }}</button>
+          <button v-if="singPresetSel" class="btn sm" :disabled="isAudio" @click="deleteSingPreset">{{ t('删除预设') }}</button>
         </div>
 
         <!-- ── 效果链（本轨独享，顺序 = 信号流） ── -->
@@ -3035,7 +3222,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <span class="rs-name">{{ tk.name || tk.singerName || t('未命名轨') }}</span>
           <span class="rs-cnt">{{ (tk.notes || []).length }}</span>
           <span class="rs-ib" :title="t('渲染结果')" v-if="store.renderByTrack[tk.id]">●</span>
-          <span class="rs-ib" :class="{ on: tk.muted }" :title="t('静音')" @click.stop="store.patchTrack(tk.id, { muted: !tk.muted })">M</span>
+          <span class="rs-ib" :class="{ on: tk.muted }" :title="t('静音')" @click.stop="store.pushUndo(); store.patchTrack(tk.id, { muted: !tk.muted })">M</span>
           <span class="rs-ib" :title="t('独奏')" @click.stop="store.toggleSolo(tk.id)">S</span>
           <span class="rs-ib" :title="t('在卷帘里显示/隐藏')" @click.stop="store.toggleRollHidden(tk.id)">
             <Icon :name="store.rollHidden.includes(tk.id) ? 'eye-off' : 'eye'" :size="11" /></span>

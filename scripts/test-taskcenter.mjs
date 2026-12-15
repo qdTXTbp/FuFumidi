@@ -124,3 +124,70 @@ test('late completion cannot overwrite a canceled task, and clearing broadcasts 
   c.clearFinished();
   assert.deepEqual(emits.at(-1).tasks, []);
 });
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+function watch(ticket) {
+  const state = { value: 'waiting' };
+  ticket.ready.then((granted) => { state.value = granted ? 'granted' : 'canceled'; });
+  return state;
+}
+
+test('推理闸门：4 路转录共享，独占任务排空后运行，并阻塞后来转录', async () => {
+  const { c } = makeCenter();
+  const shared = Array.from({ length: 4 }, () => c.requestInference('transcribe'));
+  assert.deepEqual(await Promise.all(shared.map((t) => t.ready)), [true, true, true, true]);
+  const fifth = c.requestInference('transcribe');
+  const exclusive = c.requestInference('separate');
+  const fifthState = watch(fifth), exclusiveState = watch(exclusive);
+  await flush();
+  assert.equal(fifthState.value, 'waiting');
+  assert.equal(exclusiveState.value, 'waiting');
+  shared[0].release();
+  await flush();
+  assert.equal(fifthState.value, 'granted', 'FIFO：先排队的转录取得空出的共享槽');
+  assert.equal(exclusiveState.value, 'waiting', '独占必须等已开始的共享任务全部结束');
+  for (const t of shared.slice(1)) t.release();
+  fifth.release();
+  await flush();
+  assert.equal(exclusiveState.value, 'granted');
+  const late = c.requestInference('transcribe');
+  const lateState = watch(late);
+  await flush();
+  assert.equal(lateState.value, 'waiting', '独占执行期间后来的转录不能插队');
+  exclusive.release();
+  await flush();
+  assert.equal(lateState.value, 'granted');
+  late.release();
+  exclusive.release();
+  shared[0].release();
+});
+
+test('推理闸门：取消排队立即结束等待，release 幂等且不误放行', async () => {
+  const { c } = makeCenter();
+  const shared = Array.from({ length: 4 }, () => c.requestInference('transcribe'));
+  await Promise.all(shared.map((t) => t.ready));
+  const canceled = c.requestInference('separate');
+  const retry = c.requestInference('transcribe');
+  assert.equal(canceled.cancelWaiting(), true);
+  assert.equal(await canceled.ready, false);
+  assert.equal(canceled.cancelWaiting(), false);
+  const retryState = watch(retry);
+  await flush();
+  assert.equal(retryState.value, 'waiting');
+  shared[0].release();
+  shared[0].release();
+  await flush();
+  assert.equal(retryState.value, 'granted');
+  retry.release();
+  for (const t of shared.slice(1)) t.release();
+});
+
+test('失败结果保留结构化 issue，快照可序列化', () => {
+  const { c } = makeCenter();
+  const t = c.register({ kind: 'transcribe', title: '转录' });
+  t.fail('CUDA out of memory', 'GPU_MEMORY');
+  const snap = c.get(t.id);
+  assert.equal(snap.issue, 'GPU_MEMORY');
+  assert.equal(snap.error, 'CUDA out of memory');
+  assert.doesNotThrow(() => structuredClone(snap));
+});

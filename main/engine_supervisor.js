@@ -16,6 +16,7 @@
 //   真实崩溃测试成本高，先用假 spawn + 假时钟把状态机钉住。
 // ============================================================
 'use strict';
+const { StringDecoder } = require('node:string_decoder');
 
 const READY_LINE = '###READY';
 
@@ -82,6 +83,7 @@ function createSupervisor(opts) {
   let readyTimer = null;
   let stopFlag = false;
   let buf = '';
+  let decoder = new StringDecoder('utf8');
   let inflight = null;
 
   function logLine(level, msg) {
@@ -102,16 +104,19 @@ function createSupervisor(opts) {
   }
 
   function handleChunk(chunk) {
-    buf += chunk.toString('utf8');
+    buf += decoder.write(chunk);
     const lines = buf.split(/\r?\n/);
     buf = lines.pop();
     for (const l of lines) {
-      const t = l.trim();
-      if (!t) continue;
-      if (t === READY_LINE) { markReady(); continue; }
-      try { onLine(t, child); } catch (e) {
-        logLine('WARN', 'onLine 失败: ' + ((e && e.message) || e));
-      }
+      handleLine(l, child);
+    }
+  }
+  function handleLine(l, source) {
+    const t = String(l || '').trim();
+    if (!t) return;
+    if (t === READY_LINE) { markReady(); return; }
+    try { onLine(t, source); } catch (e) {
+      logLine('WARN', 'onLine 失败: ' + ((e && e.message) || e));
     }
   }
 
@@ -122,6 +127,7 @@ function createSupervisor(opts) {
     const c = spawnChild();
     child = c;
     buf = '';
+    decoder = new StringDecoder('utf8');
     try {
       c.stdout.on('data', handleChunk);
       c.stderr.on('data', () => {});
@@ -144,6 +150,12 @@ function createSupervisor(opts) {
   function handleExit(c, reason) {
     if (child !== c) return;           // 旧进程的迟到事件
     clearReadyTimer();
+    // Flush a trailing line/UTF-8 tail only for a process that was still ours.
+    try {
+      buf += decoder.end();
+      const tail = buf.trim();
+      if (tail && !stopFlag) handleLine(tail, c);
+    } catch (e) { /* flushing a broken stream must not hide process exit */ }
     const wasStop = stopFlag;
     child = null;
     buf = '';

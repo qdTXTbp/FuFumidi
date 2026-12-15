@@ -19,11 +19,15 @@
   all      全流程
 """
 import argparse
+import re
+import shutil
 import json
 import os
 import subprocess
 import sys
 import time
+import tempfile
+from contextlib import contextmanager
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -53,29 +57,43 @@ def _sig(obj):
 
 
 def _file_sig(path):
-    """文件的 (名字, 大小, mtime_ns) —— 拿不到就 None（当作「不知道」，签名会变）。"""
-    try:
-        st = os.stat(path)
-        return [os.path.basename(path), int(st.st_size), int(st.st_mtime_ns)]
-    except OSError:
-        return None
+    """流式摘要，兼容同名、同长度且保留时间戳的替换文件。"""
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _model_sig(model_dir):
-    """模型指纹：模型目录下所有权重/index 的 (相对路径, 大小, mtime)。
-
-    ★ 换模型 / 重下权重都必须让变声缓存失效，否则会拿旧音色的结果。
-    """
-    if not model_dir or not os.path.isdir(model_dir):
-        return None
     items = []
-    for root, _dirs, files in os.walk(model_dir):
-        for f in sorted(files):
-            if f.lower().endswith(('.pth', '.pt', '.index', '.ckpt', '.onnx')):
+    for root, _, files in os.walk(model_dir):
+        for f in files:
+            if f.lower().endswith(('.pth', '.pt', '.index', '.ckpt', '.onnx', '.json')):
                 fp = os.path.join(root, f)
-                items.append(_file_sig(fp) + [os.path.relpath(fp, model_dir)])
-    items.sort()
-    return _sig(items)
+                items.append((os.path.relpath(fp, model_dir), _file_sig(fp)))
+    return _sig(sorted(items))
+
+
+def _audio_sig(path):
+    import soundfile as sf
+    info = sf.info(path)
+    if info.frames <= 0 or info.samplerate <= 0:
+        raise ValueError('音频没有有效采样')
+    return [_file_sig(path), info.samplerate, info.frames, info.channels]
+
+
+@contextmanager
+def _staged_wave(target):
+    """同卷暂存。只有正常退出且产物可读才替换已有音频。"""
+    import soundfile as sf
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as folder:
+        tmp = os.path.join(folder, os.path.basename(target))
+        yield tmp
+        if sf.info(tmp).frames <= 0:
+            raise ValueError('生成的音频为空')
+        os.replace(tmp, target)
 
 
 def _read_meta(path):
@@ -90,8 +108,11 @@ def _read_meta(path):
 
 def _write_meta(path, obj):
     try:
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(obj, f, ensure_ascii=False, indent=1)
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as folder:
+            tmp = os.path.join(folder, 'meta.json')
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(obj, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
     except OSError:
         pass
 
@@ -214,6 +235,33 @@ def do_separate(audio, outdir, model='', config='', arch='', use_tta=False, batc
     return voc, inst, device
 
 
+def _separate_cached(a, outdir, voc, inst, log):
+    import shutil
+    if not a.audio or not os.path.isfile(a.audio):
+        raise ValueError('缺少输入音频')
+    model, config, arch = ((a.sep_model, a.sep_config, a.sep_arch)
+                           if a.sep_model else default_sep_model())
+    if not model:
+        raise ValueError('找不到分离模型')
+    meta = os.path.join(outdir, 'sep', 'stems.meta.json')
+    sig = _sig([_file_sig(a.audio), _file_sig(model), _file_sig(config) if config else None,
+                arch, a.tta, a.device, _file_sig(os.path.join(_HERE, 'music2midi.py'))])
+    cached = _read_meta(meta)
+    if (a.resume and cached.get('sig') == sig and os.path.isfile(voc) and os.path.isfile(inst)
+            and cached.get('voc') == _file_sig(voc) and cached.get('inst') == _file_sig(inst)):
+        return '复用已核对的分离结果', cached.get('device') or ''
+    with tempfile.TemporaryDirectory(dir=outdir) as folder:
+        work = os.path.join(folder, 'src' + (os.path.splitext(a.audio)[1] or '.wav'))
+        shutil.copyfile(a.audio, work)
+        v, i, device = do_separate(work, folder, model, config, arch, a.tta, device=a.device)
+        v_sig, i_sig = _audio_sig(v), _audio_sig(i)
+        os.makedirs(os.path.dirname(meta), exist_ok=True)
+        os.replace(v, voc)
+        os.replace(i, inst)
+        _write_meta(meta, {'sig': sig, 'voc': v_sig[0], 'inst': i_sig[0], 'device': device})
+        return '已分离（%s）' % device, device
+
+
 def resolve_rvc_model(model_id):
     """模型 id → (模型目录, 清单)。
 
@@ -250,11 +298,30 @@ def do_rvc(voc, outdir, model_id, device='auto', log=print, resume=True, params=
     os.makedirs(sdir, exist_ok=True)
     dry = os.path.join(sdir, 'dry.wav')
     meta = os.path.join(sdir, 'dry.meta.json')
-    sig = _sig({'model': _model_sig(model_dir), 'voc': _file_sig(voc), 'params': p})
-    if resume and os.path.isfile(dry) and _read_meta(meta).get('sig') == sig:
+    sig = _sig({'model': _model_sig(model_dir), 'id': model_id, 'voc': _audio_sig(voc),
+                'params': p, 'device': device, 'engine': [_file_sig(os.path.join(_HERE, f))
+                    for f in ('engine_rvc.py', 'rvc/adapter.py', 'rvc/vendor/rvc/infer/vc/pipeline.py')]})
+    cached = _read_meta(meta)
+    if resume and cached.get('sig') == sig and os.path.isfile(dry) and cached.get('wav') == _file_sig(dry):
         log('变声：复用已有干声（模型与人声轨、参数都没变）')
         emit_prog(60, '变声', {'reused': True})
-        return dry, {'reused': True, 'model': manifest.get('name') or model_id}
+        return dry, {'reused': True, 'model': manifest.get('name') or model_id,
+                     'device': cached.get('device'),
+                     'requested_device': cached.get('requested_device') or device,
+                     'fallback': cached.get('fallback')}
+    log('变声：%s（%s）' % (manifest.get('name') or model_id, manifest.get('engine') or 'rvc'))
+    with _staged_wave(dry) as tmp:
+        res = _run_rvc(voc, model_dir, tmp, p, device, log)
+        digest = _file_sig(tmp)
+    res['out'] = dry
+    _write_meta(meta, {'sig': sig, 'model': model_id, 'params': p, 'wav': digest,
+                       'device': res.get('device'),
+                       'requested_device': res.get('requested_device') or device,
+                       'fallback': res.get('fallback')})
+    return dry, res
+
+
+def _run_rvc(voc, model_dir, dry, p, device, log):
     cmd = [sys.executable, os.path.join(_HERE, 'engine_rvc.py'), 'convert', voc,
            '--model', model_dir, '--out', dry,
            '--transpose', str(int(p.get('transpose') or 0)),
@@ -266,7 +333,6 @@ def do_rvc(voc, outdir, model_id, device='auto', log=print, resume=True, params=
            '--device', device]
     if p.get('auto_predict_f0'):
         cmd.append('--auto-predict-f0')
-    log('变声：%s（%s）' % (manifest.get('name') or model_id, manifest.get('engine') or 'rvc'))
     res = {}
     tail = []
     proc = subprocess.Popen(cmd, cwd=_HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -288,19 +354,66 @@ def do_rvc(voc, outdir, model_id, device='auto', log=print, resume=True, params=
             tail.append(line.rstrip()[:200])
             log('  ' + line.rstrip()[:200])
     proc.wait()
-    if not (res.get('ok') and os.path.isfile(dry)):
+    if proc.returncode != 0 or not (res.get('ok') and os.path.isfile(dry)):
         why = str(res.get('error') or ('进程退出码 %s' % proc.returncode))
         if tail:
             why += '｜' + tail[-1]
         raise RuntimeError('变声失败：%s' % why[:400])
-    _write_meta(meta, {'sig': sig, 'model': model_id, 'params': p, 'wav': _file_sig(dry)})
     for w in res.get('warnings') or []:
         log('  ⚠ ' + str(w))
-    return dry, res
+    return res
 
 
-def write_readme(outdir, name, info):
-    p = os.path.join(outdir, '说明.md')
+def _guard_inputs(a, *targets):
+    for src in (a.audio, a.vocals, a.instrumental):
+        if not src:
+            continue
+        for target in targets:
+            if (os.path.normcase(os.path.realpath(src)) == os.path.normcase(os.path.realpath(target))
+                    or (os.path.exists(src) and os.path.exists(target) and os.path.samefile(src, target))):
+                raise ValueError('输入文件与工作缓存重名，请更换输出目录')
+
+
+def _publish_cover(folder, outdir, name, info, mix, dry=None):
+    """先验证整组，独占发布，成品最后可见。冲突时整组换名。"""
+    import soundfile as sf
+    for wav in (mix, dry):
+        if wav and sf.info(wav).frames <= 0:
+            raise ValueError('生成的音频为空')
+    for n in range(1, 10001):
+        stem = name if n == 1 else '%s (%d)' % (name, n)
+        base = os.path.join(outdir, stem)
+        out, voice, doc = base + '.wav', base + '_干声.wav', base + '_说明.md'
+        if any(os.path.lexists(path) for path in (out, voice, doc)):
+            continue
+        note = write_readme(folder, stem, info, mixed=bool(dry))
+        files = [(note, doc)] + ([(dry, voice)] if dry else []) + [(mix, out)]
+        created = []
+        try:
+            for source, target in files:
+                identity = os.stat(source)
+                # Windows rename 已有目标时失败，POSIX rename 则会覆盖。
+                if os.name == 'nt':
+                    os.rename(source, target)
+                else:
+                    os.link(source, target)
+                created.append((source, target, identity))
+            return out, voice if dry else out, doc
+        except OSError as exc:
+            for source, target, identity in reversed(created):
+                if not os.path.samestat(identity, os.lstat(target)):
+                    raise RuntimeError('发布期间文件发生变化，请检查输出目录') from exc
+                if os.name == 'nt':
+                    os.rename(target, source)
+                else:
+                    os.unlink(target)
+            if not isinstance(exc, FileExistsError):
+                raise
+    raise FileExistsError('输出目录同名文件过多，请更换成品名称')
+
+
+def write_readme(outdir, name, info, *, mixed):
+    p = os.path.join(outdir, name + '_说明.md')
     rows = [
         ('原曲', info.get('source', '')),
         ('时长', '%s 秒' % info.get('seconds', '')),
@@ -315,14 +428,16 @@ def write_readme(outdir, name, info):
     ]
     txt = ['# %s · 翻唱工作流产出' % name, '', '| 项 | 值 |', '| --- | --- |']
     txt += ['| %s | %s |' % r for r in rows]
-    txt += ['', '## 文件', '',
-            '- %s.wav —— 成品（变声人声 + 分离伴奏）' % name,
-            '- %s_干声.wav —— 变声后的人声（未混伴奏）' % name,
-            '- sep/ —— 分离出的人声轨与伴奏轨',
-            '- rvc/ —— 变声的中间产物', '',
-            '> 由 FuFumidi 翻唱工作流自动生成。',
+    txt += ['', '## 文件', '']
+    if mixed:
+        txt += ['- %s.wav —— 成品（变声人声 + 分离伴奏）' % name,
+                '- %s_干声.wav —— 变声后的人声（未混伴奏）' % name]
+    else:
+        txt.append('- %s.wav —— 变声整轨（未混伴奏）' % name)
+    txt += ['', '> 由 FuFumidi 翻唱工作流自动生成。',
             '> 模型为社区开源权重（CC-BY-NC-4.0）：禁止商用，须署名训练者。']
-    open(p, 'w', encoding='utf-8').write(chr(10).join(txt))
+    with open(p, 'w', encoding='utf-8') as f:
+        f.write(chr(10).join(txt))
     return p
 
 
@@ -361,6 +476,10 @@ def main():
     outdir = os.path.abspath(a.outdir)
     os.makedirs(outdir, exist_ok=True)
     name = a.name or os.path.splitext(os.path.basename(a.audio or 'cover'))[0]
+    if (not name.strip() or name.endswith((' ', '.')) or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+            or re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]', name.split('.')[0].rstrip(), re.I)):
+        emit_result({'ok': False, 'error': '成品名称无效，请检查特殊字符、保留名称或结尾空格'})
+        return 1
     info = {'source': os.path.basename(a.audio or '')}
     t_all = time.time()
     log_ = print
@@ -368,6 +487,11 @@ def main():
         sep_dir = os.path.join(outdir, 'sep')
         voc = os.path.join(sep_dir, 'src_Vocals.wav')
         inst = os.path.join(sep_dir, 'src_Instrumental.wav')
+        if a.cmd in ('convert', 'all'):
+            _guard_inputs(a, os.path.join(outdir, 'rvc', 'dry.wav'),
+                          os.path.join(outdir, 'rvc', 'dry.meta.json'))
+        if a.cmd != 'analyze':
+            _guard_inputs(a, os.path.join(outdir, 'state.json'))
         prev_state = load_state(outdir) if a.resume else {}
         if prev_state.get('stage'):
             log_('输出目录里已有上次的状态：stage=%s（--no-resume 可全部重算）' % prev_state['stage'])
@@ -381,18 +505,12 @@ def main():
             voc, inst = a.vocals, a.instrumental
             info['separate'] = '复用已有分离结果（跳过分离）'
             log_('复用已有分离结果，跳过分离')
-        elif a.cmd in ('analyze', 'all') and not (os.path.isfile(voc) and os.path.isfile(inst)):
-            src = a.audio
-            if not src:
-                emit_result({'ok': False, 'error': '缺少输入音频'})
-                return 1
-            import shutil
-            work = os.path.join(outdir, 'src' + (os.path.splitext(src)[1] or '.wav'))
-            if os.path.abspath(src) != os.path.abspath(work):
-                shutil.copyfile(src, work)
-            voc, inst, used_dev = do_separate(work, outdir, a.sep_model, a.sep_config, a.sep_arch,
-                                              a.tta, device=a.device)
-            info['separate'] = '已分离（%s）' % used_dev
+        elif a.cmd in ('analyze', 'all'):
+            _guard_inputs(a, voc, inst, os.path.join(sep_dir, 'stems.meta.json'))
+            sep_desc, sep_device = _separate_cached(a, outdir, voc, inst, log_)
+            info['separate'] = sep_desc
+            if sep_device:
+                info['separate_device'] = sep_device
         elif os.path.isfile(voc) and os.path.isfile(inst):
             info['separate'] = '复用本次输出目录里已有的分离结果'
         if a.cmd == 'analyze':
@@ -412,6 +530,9 @@ def main():
             _model_dir, manifest = resolve_rvc_model(a.rvc_model)
             info.update({'singer': manifest.get('name') or a.rvc_model,
                          'engine': manifest.get('engine') or 'rvc',
+                         'device': sres.get('device'),
+                         'requested_device': sres.get('requested_device') or a.device,
+                         'rvc_fallback': sres.get('fallback'),
                          'transpose': a.transpose, 'f0_method': a.f0_method,
                          'index_rate': a.index_rate, 'rvc_reused': bool(sres.get('reused'))})
             save_state(outdir, {'stage': 'convert', 'dry': dry, 'info': info})
@@ -425,39 +546,33 @@ def main():
                 return 1
 
         emit_prog(88, '混音')
-        out_wav = os.path.join(outdir, name + '.wav')
         import soundfile as sf
-        import cover_mix as CM
         seconds = float(sf.info(dry).duration or 0)
-        if not (inst and os.path.isfile(inst)):
-            # 未分离：没有伴奏可配 —— 成品就是变声后的整轨，不走混音链
-            import shutil
-            shutil.copyfile(dry, out_wav)
-            info['separate'] = '未分离（变声整曲，无伴奏混音）'
-            info.update({'seconds': round(seconds, 1), 'clarity_boost_db': 0})
-            readme = write_readme(outdir, name, info)
-            save_state(outdir, {'stage': 'done', 'info': info, 'out': out_wav, 'dry': dry, 'readme': readme})
-            emit_prog(100, '完成')
-            emit_result({'ok': True, 'stage': 'all', 'out': out_wav, 'dry': dry, 'readme': readme,
-                         'elapsed_s': round(time.time() - t_all, 1), 'info': info})
-            return 0
-        # ★ 整轨变声：整条干声都是「演唱区」（没有音符表，不能按句开窗）——
-        #   混音里的句间静音闸因此等效关闭，配平按整轨能量算。
-        stats = CM.mix_song([dry], inst, voc, out_wav, [(0.0, seconds)],
-                            vocal_boost_db=a.clarity_db)
-        try:
-            so, ss = CM.band_shares(voc), CM.band_shares(stats['dry'])
-            info['share_orig'] = '%.3f/%.3f/%.3f' % tuple(so)
-            info['share_syn'] = '%.3f/%.3f/%.3f' % tuple(ss)
-        except Exception:
-            pass
-        info.update({'seconds': stats['seconds'], 'orig_vocal_over_inst': stats['orig_vocal_over_inst'],
-                     'level_match_db': stats['level_match_db'], 'clarity_boost_db': stats['clarity_boost_db']})
-        readme = write_readme(outdir, name, info)
+        with tempfile.TemporaryDirectory(dir=outdir) as folder:
+            tmp = os.path.join(folder, 'mix.wav')
+            voice = None
+            if not inst:
+                shutil.copyfile(dry, tmp)
+                info['separate'] = '未分离（变声整曲，无伴奏混音）'
+                info.update({'seconds': round(seconds, 1), 'clarity_boost_db': 0})
+            else:
+                import cover_mix as CM
+                stats = CM.mix_song([dry], inst, voc, tmp, [(0.0, seconds)],
+                                    vocal_boost_db=a.clarity_db)
+                voice = stats['dry']
+                try:
+                    so, ss = CM.band_shares(voc), CM.band_shares(voice)
+                    info['share_orig'] = '%.3f/%.3f/%.3f' % tuple(so)
+                    info['share_syn'] = '%.3f/%.3f/%.3f' % tuple(ss)
+                except Exception:
+                    pass
+                info.update({k: stats[k] for k in ('seconds', 'orig_vocal_over_inst',
+                                                    'level_match_db', 'clarity_boost_db')})
+            out_wav, dry_path, readme = _publish_cover(folder, outdir, name, info, tmp, voice)
         save_state(outdir, {'stage': 'done', 'info': info, 'out': out_wav,
-                            'dry': stats['dry'], 'readme': readme})
+                            'dry': dry_path, 'readme': readme})
         emit_prog(100, '完成')
-        emit_result({'ok': True, 'stage': 'all', 'out': out_wav, 'dry': stats['dry'], 'readme': readme,
+        emit_result({'ok': True, 'stage': 'all', 'out': out_wav, 'dry': dry_path, 'readme': readme,
                      'elapsed_s': round(time.time() - t_all, 1), 'info': info})
         return 0
     except Exception as e:

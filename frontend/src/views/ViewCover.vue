@@ -5,11 +5,13 @@
 // ★ 扒谱与歌词环节已删除：RVC 是「把原唱的人声换成另一个音色」，旋律/节奏/咬字
 //   本来就来自原唱，不需要歌词也不需要音符表。
 // ★ 音色 = 导入的 RVC 模型（模型管理 → 翻唱模型）。应用不内置、不代下载。
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated } from 'vue';
 import { useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { t } from '../core/i18n.js';
+import { engineHint, executionLabel } from '../core/engineHint.js';
+import { queueProjectImport } from '../core/project_import_queue.js';
 import { useAppStore } from '../stores/app';
 
 const app = useAppStore();
@@ -33,7 +35,7 @@ const advOpen = ref(false);
 const rmsMixRate = ref(0.25);
 const protect = ref(0.33);
 const chunkSec = ref(60);
-const autoPredictF0 = ref(false);
+
 /* ---- 人声分离：**可选**。'' = 不分离（整曲变声）；选了就用用户指定的那个模型 ---- */
 const sepOptions = ref([]);
 const selectedSepId = ref('');
@@ -49,10 +51,21 @@ const stage = ref('');
 const logs = ref([]);
 const result = ref(null);
 const error = ref('');
+const issue = ref('');
 let off = null;
 
 const currentSinger = computed(() => singers.value.find((s) => s.id === singerId.value) || null);
 const canRun = computed(() => !!audio.value && !!currentSinger.value && !!currentSinger.value.ready && !!outdir.value && !running.value);
+const errorText = computed(() => [engineHint(issue.value), error.value].filter(Boolean).join(' · '));
+const rvcExecution = computed(() => {
+  const info = result.value?.info;
+  if (!info?.device || info.rvc_reused) return '';
+  return executionLabel({ engine: 'RVC', device: info.device, fallback: info.rvc_fallback || null });
+});
+function deviceLabel(v) {
+  const s = String(v || '').toLowerCase();
+  return s === 'auto' ? t('自动') : s.startsWith('cuda') ? 'GPU' : s === 'cpu' ? 'CPU' : String(v || '');
+}
 
 /* ★ 选中项与列表必须始终自洽（这个坑上游踩过一次，别重犯）：
    localStorage 里记住的「上次模型」是在列表拉回来**之后**才恢复的 —— 那个模型要是已经被删了，
@@ -82,19 +95,8 @@ async function load() {
     if (selectedSepId.value && !sepOptions.value.some((m) => m.id === selectedSepId.value)) selectedSepId.value = '';
   } catch (e) {}
   try {
-    const pre = JSON.parse(localStorage.getItem('fufumidi_cover_prefill') || '{}');
-    if (pre && (pre.vocals || pre.instrumental)) {
-      preVocals.value = pre.vocals || '';
-      preInst.value = pre.instrumental || '';
-      if (pre.audio) audio.value = pre.audio;
-      if (pre.outdir) outdir.value = pre.outdir;
-      localStorage.removeItem('fufumidi_cover_prefill');
-      toast(t('已带入音频处理面板的分离结果，可直接开始翻唱'), 'ok');
-    }
-  } catch (e) {}
-  try {
     const saved = JSON.parse(localStorage.getItem('fufumidi_cover_opts') || '{}');
-    if (saved.outdir) outdir.value = saved.outdir;
+    if (saved.outdir && !preVocals.value) outdir.value = saved.outdir;
     if (saved.device) device.value = saved.device;
     if (saved.clarityDb != null) clarityDb.value = saved.clarityDb;
     if (saved.singerId) singerId.value = saved.singerId;
@@ -104,6 +106,27 @@ async function load() {
     if (saved.indexRate != null) indexRate.value = saved.indexRate;
   } catch (e) {}
 }
+
+function coverName(path) {
+  return String(path).split(/[\\/]/).pop().replace(/\.[^.]+$/, '') + '_翻唱';
+}
+
+function applyPrefill() {
+  if (running.value) return;
+  try {
+    const pre = JSON.parse(localStorage.getItem('fufumidi_cover_prefill') || '{}');
+    if (pre?.vocals && pre.instrumental && pre.vocals !== pre.instrumental) {
+      preVocals.value = pre.vocals || '';
+      preInst.value = pre.instrumental || '';
+      audio.value = pre.audio || pre.vocals;
+      name.value = coverName(audio.value);
+      if (pre.outdir) outdir.value = pre.outdir;
+      localStorage.removeItem('fufumidi_cover_prefill');
+      toast(t('已带入音频处理面板的分离结果，可直接开始翻唱'), 'ok');
+    }
+  } catch (e) {}
+}
+onActivated(applyPrefill);
 
 function saveOpts() {
   try {
@@ -120,8 +143,9 @@ async function pickAudio() {
   if (!bridge.coverPickAudio) return toast(t('请使用桌面版 FuFumidi'), 'warn');
   const r = await bridge.coverPickAudio();
   if (r && r.ok) {
+    preVocals.value = ''; preInst.value = '';
+    if (!name.value || name.value === coverName(audio.value)) name.value = coverName(r.path);
     audio.value = r.path;
-    if (!name.value) name.value = String(r.path).replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '') + '_翻唱';
     if (!outdir.value) {
       const dir = String(r.path).replace(/[\\/][^\\/]*$/, '');
       outdir.value = dir + '\\' + (name.value || 'cover');
@@ -136,7 +160,7 @@ async function pickDir() {
 
 async function run() {
   if (!canRun.value) return;
-  running.value = true; percent.value = 0; stage.value = ''; logs.value = []; result.value = null; error.value = '';
+  running.value = true; percent.value = 0; stage.value = ''; logs.value = []; result.value = null; error.value = ''; issue.value = '';
   saveOpts();
   const singer = currentSinger.value;
   const payload = {
@@ -153,7 +177,6 @@ async function run() {
     rmsMixRate: Number(rmsMixRate.value),
     protect: Number(protect.value),
     chunkSec: Number(chunkSec.value) || 60,
-    autoPredictF0: !!autoPredictF0.value,
   };
   try {
     const r = await bridge.coverRun(payload);
@@ -168,6 +191,17 @@ async function cancel() {
 }
 
 function openPath(p) { try { bridge.coverOpen(p); } catch (e) {} }
+function addResultToProject() {
+  const out = result.value?.out;
+  if (!out) return;
+  queueProjectImport({
+    kind: 'audio', path: String(out),
+    fileName: String(out).split(/[\\/]/).pop() || 'cover.wav',
+    durationMs: Math.round((Number(result.value?.info?.seconds) || 0) * 1000),
+  });
+  app.setView('singer');
+  toast(t('已发送到调教工程'), 'ok');
+}
 
 /** 没有模型时给一条能走的路：直接去模型管理的翻唱模型页 */
 function gotoModels() {
@@ -228,6 +262,7 @@ async function importRvcZip() {
 }
 
 onMounted(() => {
+  applyPrefill();
   load();
   if (bridge && bridge.onCoverProgress) {
     off = bridge.onCoverProgress((p) => {
@@ -245,8 +280,9 @@ onMounted(() => {
         } else if (p.aborted) {
           stage.value = t('已取消');
         } else {
+          issue.value = p.issue || '';
           error.value = p.error || t('失败');
-          toast(error.value, 'error');
+          toast(engineHint(issue.value) || error.value, 'error');
         }
       }
     });
@@ -280,7 +316,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button class="btn sm ghost" @click="preVocals = ''; preInst = ''">{{ t('清除') }}</button>
         </div>
         <!-- 人声分离：可选。不选 = 整曲直接变声；选了 = 先分离再只变声人声（需要已下载分离模型） -->
-        <div class="cv-row">
+        <div v-if="!preVocals || !preInst" class="cv-row">
           <span class="cv-label">{{ t('人声分离') }}</span>
           <select class="text-input" v-model="selectedSepId" style="max-width:420px" @change="saveOpts">
             <option value="">{{ t('不分离 —— 变声整曲') }}</option>
@@ -325,7 +361,6 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <label class="cv-field"><span>{{ t('包络混入') }}</span><input class="text-input cv-num" type="number" v-model.number="rmsMixRate" step="0.05" min="0" max="1" /></label>
             <label class="cv-field"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
             <label class="cv-field"><span>{{ t('分块秒数') }}</span><input class="text-input cv-num" type="number" v-model.number="chunkSec" step="10" min="10" /></label>
-            <label class="cv-check"><input type="checkbox" v-model="autoPredictF0" /> {{ t('自动预测 f0') }}</label>
           </div>
         </div>
       </div>
@@ -339,6 +374,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
         <div class="cv-row">
           <span class="cv-label">{{ t('名称') }}</span>
           <input class="text-input" v-model="name" style="max-width:260px" :placeholder="t('成品文件名')" />
+          <small>{{ t('同名成品会自动编号，保留已有文件') }}</small>
           <span class="cv-label">{{ t('设备') }}</span>
           <select class="text-input" v-model="device" style="max-width:120px" @change="saveOpts">
             <option value="auto">{{ t('自动') }}</option>
@@ -367,7 +403,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <span class="muted small">{{ stage }}</span>
         </div>
         <div class="cv-bar"><i :style="{ transform: 'scaleX(' + ((Math.max(0, Math.min(100, percent))) / 100) + ')' }"></i></div>
-        <div v-if="error" class="cv-err">{{ error }}</div>
+        <div v-if="errorText" class="cv-err">{{ errorText }}</div>
         <LogPanel v-if="logs.length" :title="t('运行日志')" :lines="logs" @clear="logs = []" />
       </div>
 
@@ -375,8 +411,19 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
         <div class="card-title"><span class="dot"></span>{{ t('成品') }}</div>
         <div class="cv-row"><span class="cv-label">{{ t('成品') }}</span><span class="cv-ellipsis">{{ result.out }}</span>
           <button class="btn sm" @click="openPath(String(result.out).replace(/[^\\/]*$/, ''))">{{ t('打开文件夹') }}</button></div>
-        <div class="cv-row" v-if="result.dry"><span class="cv-label">{{ t('干声') }}</span><span class="cv-ellipsis">{{ result.dry }}</span></div>
+        <div class="cv-row" v-if="result.out"><button class="btn sm" @click="addResultToProject">{{ t('加入工程') }}</button></div>
+        <div class="cv-row" v-if="result.dry && result.dry !== result.out"><span class="cv-label">{{ t('干声') }}</span><span class="cv-ellipsis">{{ result.dry }}</span></div>
         <div class="cv-row" v-if="result.readme"><span class="cv-label">{{ t('说明') }}</span><span class="cv-ellipsis">{{ result.readme }}</span></div>
+        <div class="cv-row" v-if="result.info?.device">
+          <span class="cv-label">{{ result.info.rvc_reused ? t('缓存生成设备') : t('变声设备') }}</span>
+          <span v-if="!result.info.rvc_reused">{{ rvcExecution || String(result.info.device).toUpperCase() }}</span>
+          <span v-else>{{ String(result.info.device).toUpperCase() }}</span>
+          <span v-if="result.info.requested_device" class="muted small">· {{ t('请求设备') }}：{{ deviceLabel(result.info.requested_device) }}</span>
+        </div>
+        <div class="cv-row" v-if="result.info?.separate_device">
+          <span class="cv-label">{{ t('分离设备') }}</span>
+          <span>{{ String(result.info.separate_device).toUpperCase() }}</span>
+        </div>
         <div class="cv-row" v-if="result.info">
           <span class="muted small">
             {{ t('音色') }} {{ result.info.singer || '—' }} ·

@@ -1,4 +1,5 @@
 <script setup>
+import { engineHint, executionLabel } from '../core/engineHint.js';
 // 全局任务中心：转录 / 下载 / 渲染 / 导出 / 更新 / OMR 等长任务的统一入口。
 // 数据仍来自主进程 tasks store；前端只展示与取消，不复制业务逻辑。
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
@@ -45,12 +46,23 @@ const shown = computed(() => {
 const kindOptions = computed(() => [...new Set(list.value.map((x) => x.kind).filter(Boolean))]);
 const counts = computed(() => ({ running: list.value.filter((x) => x.status === 'running').length, done: list.value.filter((x) => x.status === 'done').length, error: list.value.filter((x) => x.status === 'error').length }));
 const STATUS_LABEL = { running: '进行中', done: '已完成', error: '失败', canceled: '已取消' };
-const KIND_LABEL = { transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '转换', task: '任务' };
-const KIND_ICON = { transcribe: 'transcribe', convert: 'convert', render: 'play2', export: 'download', download: 'download', model: 'download', update: 'download', omr: 'score', separate: 'music', task: 'task' };
+const KIND_LABEL = { cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '转换', task: '任务' };
+const KIND_ICON = { cover: 'music', transcribe: 'transcribe', convert: 'convert', render: 'play2', export: 'download', download: 'download', model: 'download', update: 'download', omr: 'score', separate: 'music', task: 'task' };
 
 let timer;
 const prev = new Map();
 onMounted(() => { void tasksStore.refresh(); });
+watch(() => tasksStore.inspectId, async id => {
+  if (!id) return;
+  tasksStore.inspectId = '';
+  hidden.value = hidden.value.filter(item => item !== id);
+  query.value = '';
+  filter.value = kindFilter.value = 'all';
+  expandedId.value = id;
+  open.value = true;
+  await nextTick();
+  document.querySelector('.tc-item.expanded')?.scrollIntoView({ block: 'nearest' });
+}, { immediate: true });
 watch(open, (show) => {
   clearInterval(timer);
   if (show) {
@@ -237,7 +249,8 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             <div class="tc-bar"><i :style="{ transform: 'scaleX(' + (Number(it.progress) || 0) + ')' }"></i></div>
             <div class="tc-foot">
               <span>{{ fmtProgress(it.progress) }}</span>
-              <span v-if="it.error" class="tc-error">{{ it.error }}</span>
+              <span v-if="it.result?.execution" class="tc-sub" :title="executionLabel(it.result.execution)">{{ executionLabel(it.result.execution) }}</span>
+              <span v-if="it.error" class="tc-error">{{ engineHint(it.issue) || it.error }}</span>
               <span class="tc-grow"></span>
               <button v-if="resultPath(it)" class="btn sm ghost" @click="openResult(it)">{{ t('打开输出文件') }}</button>
               <button v-if="it.modelId && (it.status === 'error' || it.status === 'canceled')" class="btn sm ghost"
@@ -247,6 +260,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             </div>
             <div v-if="expandedId === it.id" class="tc-detail">
               <div v-if="resultPath(it)" class="tc-result">{{ t('输出：') }}{{ resultPath(it) }}</div>
+              <strong v-if="engineHint(it.issue)">{{ engineHint(it.issue) }}</strong>
               <div v-if="it.error" class="tc-error">{{ it.error }}</div>
               <div v-for="(l, i) in (it.logs || []).slice(-6)" :key="i" class="tc-log">{{ l }}</div>
               <div v-if="!it.error && !(it.logs && it.logs.length)" class="tc-log muted">{{ t('暂无更多详情') }}</div>
@@ -273,7 +287,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 .tc-dock b, .tc-active { flex: none; }
 .tc-active { color: var(--accent-sky); }
 .tc-summary { flex: 1; min-width: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.tc-meter { width: min(12vw, 140px); height: 4px; background: var(--hairline); border-radius: 4px; overflow: hidden; }
+.tc-meter { width: min(12vw, 140px); height: 4px; background: var(--hairline); border-radius: var(--r-sm); overflow: hidden; }
 .tc-meter i { display: block; height: 100%; background: var(--accent-sapphire); }
 .tc-panel {
   grid-column: 2; grid-row: 1; width: clamp(340px, 27vw, 440px); min-height: 0; overflow: auto;

@@ -125,6 +125,8 @@ def transcribe_hft(audio_path, output_midi, params=None, log_cb=None, num_thread
         amt = hft_amt.AMT(config, None)       # 先只建空对象
         amt.model = _load_model(model_path)   # 权重加载（CPU 映射）
         amt.device = "cpu"
+        from engine_perf import report_execution
+        report_execution("hFT", amt.device)
         # hFT 的 wav2feature 用 torchaudio.load；补丁已在上面统一装好，
         # 这里再兜一次（补丁是幂等的，重复装无副作用）。
         _orig_load = torchaudio.load

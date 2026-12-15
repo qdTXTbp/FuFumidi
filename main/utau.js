@@ -476,16 +476,48 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
               把两次渲染分别放进各自的空目录后，两者才不同。
             表现就是用户最恼火的那种"改了音高，渲染出来没变"。
             这里让缓存按内容隔离：payload 一样 → 复用同一份缓存（快）；payload 变了 → 换目录（准）。 */
-      const payloadKey = crypto.createHash('sha1')
-        .update(JSON.stringify({ voicebank, notes, sampleNote: sampleNote || 'C4', bpm: bpm || 120 }))
+      const rendererId = (() => {
+        try { return String((cfg && cfg.renderer) || readSettings().utau_renderer || 'CLASSIC'); }
+        catch (e) { return 'CLASSIC'; }
+      })();
+      const primary = utauEngineScript();
+      const payloadKey = crypto.createHash('sha256')
+        .update(JSON.stringify({ voicebank, notes, sampleNote: sampleNote || 'C4', bpm: bpm || 120,
+          tempoMap, curves, rendererId, primary, version: app.getVersion() }))
         .digest('hex').slice(0, 16);
       const ouDir = path.join(Paths.tempDir(), 'fufumidi', 'ou', payloadKey);
       fs.mkdirSync(ouDir, { recursive: true });
       pruneOuCacheDirs(path.dirname(ouDir), ouDir);
-      const out = path.join(ouDir, 'render.wav');
+      const requestId = crypto.randomUUID();
+      const out = path.join(ouDir, 'render_' + requestId + '.wav');
+      const deliver = (result, engine) => {
+        const meta = { engine, engineVersion: result.engine_version || '',
+          duration_ms: result.duration_ms, warnings: result.warnings || [] };
+        let staged;
+        try {
+          if (path.resolve(result.out) !== path.resolve(out) || fs.statSync(out).size <= 44) {
+            throw new Error('渲染文件无效');
+          }
+          if (!outPath) return done({ ok: true, ...meta, bytes: fs.readFileSync(out) });
+          // 跨盘时也先在目标目录写完，再替换上次成功的版本。
+          const dir = path.dirname(outPath);
+          fs.mkdirSync(dir, { recursive: true });
+          staged = path.join(dir, '.' + requestId + '.tmp');
+          fs.copyFileSync(out, staged, fs.constants.COPYFILE_EXCL);
+          fs.renameSync(staged, outPath);
+          staged = null;
+          return done({ ok: true, ...meta, savedTo: outPath });
+        } catch (e) {
+          return done({ ok: false, error: String(e) });
+        } finally {
+          for (const file of [out, staged]) {
+            if (file) try { fs.unlinkSync(file); } catch (_) { /* 临时文件由缓存清理兜底 */ }
+          }
+        }
+      };
       // 音符序列走「@临时文件」：整轨数百音符的 JSON 会撞 Windows 32K 命令行上限
       // （spawn ENAMETOOLONG）。两个引擎都原生支持 @file 约定。
-      notesJson = path.join(Paths.tempDir(), 'fufumidi', `utau_notes_${Date.now()}_${process.pid}.json`);
+      notesJson = path.join(Paths.tempDir(), 'fufumidi', `utau_notes_${requestId}.json`);
       // 有自动化子轨时载荷升级为 {notes, curves}（引擎兼容裸数组，见 engine_openutau.py）——
       // 连续曲线值进渲染就靠它（此前曲线只被采样成逐音符值，画了渲染不理）。
       fs.writeFileSync(notesJson, JSON.stringify(
@@ -501,7 +533,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
       // 多点变速（[{beat,bpm}]，拍单位）：给了就覆盖单点 bpm —— 导入的 ustx 变速段
       // 只有走这条路才能在渲染里生效。
       if (Array.isArray(tempoMap) && tempoMap.length) {
-        tempoJson = path.join(Paths.tempDir(), 'fufumidi', `utau_tempo_${Date.now()}_${process.pid}.json`);
+        tempoJson = path.join(Paths.tempDir(), 'fufumidi', `utau_tempo_${requestId}.json`);
         fs.writeFileSync(tempoJson, JSON.stringify(tempoMap), 'utf8');
         args.push('--tempo-map', '@' + tempoJson);
       }
@@ -510,14 +542,10 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
       //   legacy（engine_utau.py）**没有**这个参数，回落时必须把它去掉 ——
       //   否则回落链会被一个未知 flag 直接打断，用户看到"两个引擎都失败"，
       //   而真正的原因只是多传了一个参数。
-      const rendererId = (() => {
-        try { return String((cfg && cfg.renderer) || readSettings().utau_renderer || 'CLASSIC'); }
-        catch (e) { return 'CLASSIC'; }
-      })();
       const argsFor = (script) => (script === UTAU_ENGINES.openutau
         ? args.concat(['--renderer', rendererId]) : args);
 
-      const primary = utauEngineScript();
+
       const fallback = primary === UTAU_ENGINES.legacy
         ? UTAU_ENGINES.openutau : UTAU_ENGINES.legacy;
 
@@ -529,23 +557,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
         if (sess) {
           sess.request(argsFor(UTAU_ENGINES.openutau), { timeoutMs: 15 * 60 * 1000 }).then((r) => {
             if (r && r.ok && r.out && fs.existsSync(r.out)) {
-              try {
-                if (outPath) {
-                  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-                  try { fs.renameSync(r.out, outPath); }
-                  catch (e) { fs.copyFileSync(r.out, outPath); try { fs.unlinkSync(r.out); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } } }
-                  return done({ ok: true, savedTo: outPath, duration_ms: r.duration_ms, warnings: r.warnings || [] });
-                }
-                const bytes = fs.readFileSync(r.out);
-                return done({
-                  ok: true, out: r.out, duration_ms: r.duration_ms, bytes,
-                  warnings: r.warnings || [],
-                  engineVersion: r.engine_version || '',
-                  engine: 'openutau',
-                });
-              } catch (e) {
-                return done({ ok: true, out: r.out, error: String(e) });
-              }
+              return deliver(r, 'openutau');
             }
             // 业务错误或异常形状 → 回一次性路径（保留 legacy 回落链）
             dropOpenUtauSession();
@@ -562,27 +574,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
         script,
         onDone: (code, r) => {
           if (r && r.result && r.result.ok && r.result.out && fs.existsSync(r.result.out)) {
-            try {
-              // 直写模式：产物挪到调用方指定的路径，字节不过 IPC
-              if (outPath) {
-                fs.mkdirSync(path.dirname(outPath), { recursive: true });
-                try { fs.renameSync(r.result.out, outPath); }
-                catch (e) { fs.copyFileSync(r.result.out, outPath); try { fs.unlinkSync(r.result.out); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } } }
-                return done({ ok: true, savedTo: outPath, duration_ms: r.result.duration_ms, warnings: r.result.warnings || [] });
-              }
-              // 直接回 Buffer（结构化克隆按字节传递）：整轨 WAV 可达数十 MB，
-              // 转成 number[] 会有数百 MB 的 JS 数组开销，是长曲渲染的主要瓶颈。
-              const bytes = fs.readFileSync(r.result.out);
-              return done({
-                ok: true, out: r.result.out, duration_ms: r.result.duration_ms, bytes,
-                // 引擎侧提示（歌词回退 / 未支持的 flags / 单个原音渲染失败）透传给 UI
-                warnings: r.result.warnings || [],
-                engineVersion: r.result.engine_version || '',
-                engine: script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy',
-              });
-            } catch (e) {
-              return done({ ok: true, out: r.result.out, error: String(e) });
-            }
+            return deliver(r.result, script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
           }
           const err = (r && r.result && r.result.error)
             || (r && (r.err || r.out || '').slice(-400))

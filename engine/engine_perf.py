@@ -20,6 +20,27 @@
 import os
 import sys
 from pathlib import Path
+from contextvars import ContextVar
+
+# 常驻进程连续处理多个请求，设备信息只属于本次推理。
+_execution = ContextVar("execution", default=None)
+
+
+def reset_execution():
+    _execution.set(None)
+
+
+def report_execution(engine, device, fallback=None):
+    name = str(device or "").lower().split(":")[0]
+    if name not in ("cpu", "cuda", "xpu", "mps", "directml", "dml", "rocm"):
+        return
+    _execution.set({"engine": engine, "device": name, "fallback": fallback})
+
+
+def execution_result():
+    info = _execution.get()
+    return {"execution": dict(info)} if info else {}
+
 
 # 每档限制的线程数；0 表示不限（用全部核心）
 PERF_MODES = {"quality": 0, "balanced": 4, "fast": 2}

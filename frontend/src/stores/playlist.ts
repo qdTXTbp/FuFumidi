@@ -71,6 +71,7 @@ export const usePlaylistStore = defineStore('playlist', {
     favorites: loadFavs() as string[],
   }),
   getters: {
+    favoriteIds(state): Set<string> { return new Set(state.favorites); },
     activePlaylist(state): Playlist | null {
       if (state.activePlaylistId === 'favorites') return null;
       return state.playlists.find(p => p.id === state.activePlaylistId) || null;
@@ -162,13 +163,15 @@ export const usePlaylistStore = defineStore('playlist', {
     addSongs(ids: string[]) {
       const list = this.activePlaylist || this.playlists.find(p => p.id === 'default') || this.playlists[0];
       if (!list) return;
-      for (const id of ids) if (id && !list.songIds.includes(id)) list.songIds.push(id);
+      const existing = new Set(list.songIds);
+      for (const id of ids) if (id && !existing.has(id)) { existing.add(id); list.songIds.push(id); }
       this.persist();
     },
     addToPlaylist(plId: string, ids: string[]) {
       const p = this.playlists.find(x => x.id === plId);
       if (!p) return;
-      for (const id of ids) if (id && !p.songIds.includes(id)) p.songIds.push(id);
+      const existing = new Set(p.songIds);
+      for (const id of ids) if (id && !existing.has(id)) { existing.add(id); p.songIds.push(id); }
       this.persist();
     },
     removeSongs(ids: string[]) {
@@ -263,7 +266,16 @@ export const usePlaylistStore = defineStore('playlist', {
 
     /* ---------------- 收藏 ---------------- */
     isFavorite(id: string): boolean {
-      return this.favorites.includes(id);
+      return this.favoriteIds.has(id);
+    },
+    setFavorites(ids: string[], enabled: boolean) {
+      const next = new Set(this.favorites);
+      for (const id of ids) {
+        if (enabled) next.add(id);
+        else next.delete(id);
+      }
+      this.favorites = [...next];
+      this.persistFavs();
     },
     toggleFavorite(id: string) {
       const i = this.favorites.indexOf(id);

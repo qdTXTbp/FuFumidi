@@ -1,6 +1,7 @@
 <script setup>
 import { themeColor, trackColorOf, TRACK_FALLBACK } from '../core/palette.js';
 // 可编辑钢琴卷帘：选择 / 画笔 / 橡皮 · 拖拽移动 · 缩放平移 · 撤销重做
+import { buildChannelState } from '../core/midi.js';
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import { useAppStore } from '../stores/app';
 import { ensureAudio } from '../audio.js';
@@ -268,6 +269,7 @@ function tempoRestore(s, arr) {
   const tm = s.tempoMap;
   tm.length = 0;
   for (const p of arr) tm.push({ ...p });
+  if (tm[0]?.us) s.initialBpm = Math.round(60000000 / tm[0].us);
 }
 /* 深拷贝 + 体积估算一次做完：和原来的 clone 一样只走一遍 stringify/parse，
    字符串长度就是载荷的 JSON 体量（快照里没有多字节文本，UTF-16 长度≈字节数，够预算用）。 */
@@ -282,35 +284,23 @@ function snapshotMeta(label, bytes, noteCount) {
 function makeTrackSnapshot(ti, label) {
   const tr = song()?.tracks?.[ti];
   if (!tr) return null;
-  const notes = cloneMeasured(tr.notes);
-  const ccs = cloneMeasured(tr.ccs || []);
+  const track = cloneMeasured(tr);
   const tempo = tempoSnap();
   return {
-    ti,
-    tempo,
-    notes: notes.value,
-    ccs: ccs.value,
-    ...snapshotMeta(label, notes.bytes + ccs.bytes + (tempo ? tempo.length * 24 : 0), notes.value.length),
+    ti, tempo, track: track.value,
+    ...snapshotMeta(label, track.bytes + (tempo?.length || 0) * 24, tr.notes.length),
   };
 }
-/** 全量快照（ti = -1：跨轨 / 新增删除轨道的场景） */
+/** 一次快照包含完整轨道结构，覆盖新增、删除、歌词、弯音和音色事件。 */
 function makeAllSnapshot(label) {
   const s = song();
-  if (!s || !s.tracks) return null;
-  let bytes = 0, noteCount = 0;
-  const all = s.tracks.map((t) => {
-    const notes = cloneMeasured(t.notes);
-    const ccs = cloneMeasured(t.ccs || []);
-    bytes += notes.bytes + ccs.bytes;
-    noteCount += notes.value.length;
-    return { notes: notes.value, ccs: ccs.value };
-  });
+  if (!s?.tracks) return null;
+  const all = cloneMeasured(s.tracks);
   const tempo = tempoSnap();
+  const noteCount = all.value.reduce((count, tr) => count + tr.notes.length, 0);
   return {
-    ti: -1,
-    tempo,
-    all,
-    ...snapshotMeta(label, bytes + (tempo ? tempo.length * 24 : 0), noteCount),
+    ti: -1, tempo, all: all.value,
+    ...snapshotMeta(label, all.bytes + (tempo?.length || 0) * 24, noteCount),
   };
 }
 /** 栈裁剪：条数上限 → 超大单条 → 总内存预算（都从最老开始丢） */
@@ -352,6 +342,7 @@ function afterEdit() {
   // 重算曲长
   let totalTicks = 0;
   for (const tr of s.tracks) for (const n of tr.notes) totalTicks = Math.max(totalTicks, n.end);
+  s.chanStateAt = buildChannelState(s.tracks);
   s.totalTicks = totalTicks + s.tpb;
   s.totalSec = s.baseSec(s.totalTicks);
   // 小节数按 TimelineModel 分段算：变拍号时每段小节长度不同，不能拿第一条拍号一刀切
@@ -388,59 +379,36 @@ function afterEdit() {
   draw();
 }
 function clearGhostSelection() {
-  const s = song(); if (!s) return;
-  for (const n of [...selection]) {
-    let alive = false;
-    for (const tr of s.tracks) if (tr.notes.includes(n)) { alive = true; break; }
-    if (!alive) selection.delete(n);
-  }
-}
-function undo() {
-  const st = undoStack.pop(); if (!st) return;
-  if (st.ti < 0) {
-    // 全量快照：恢复所有轨道（智能伴奏等新增/删除轨道场景）
-    const s = song(); if (!s) return;
-    // 当前状态进 redo：label 沿用这一步的操作名，重做后历史面板仍是同一个动作
-    pushSnapshot(redoStack, makeAllSnapshot(st.label));
-    for (let i = 0; i < s.tracks.length; i++) {
-      if (st.all && st.all[i]) { s.tracks[i].notes = st.all[i].notes; s.tracks[i].ccs = st.all[i].ccs || []; }
-      else { s.tracks[i].notes = []; s.tracks[i].ccs = []; }
+  if (!selection.size) return;
+  const stale = new Set(selection);
+  for (const tr of song()?.tracks || []) {
+    for (const n of tr.notes) {
+      stale.delete(n);
+      if (!stale.size) return;
     }
-    tempoRestore(s, st.tempo);
-    selection.clear();
-    afterEdit();
-    return;
   }
-  const tr = song()?.tracks[st.ti]; if (!tr) return;
-  pushSnapshot(redoStack, makeTrackSnapshot(st.ti, st.label));
-  tr.notes = st.notes;
-  tr.ccs = st.ccs || [];
-  tempoRestore(song(), st.tempo);
+  for (const n of stale) selection.delete(n);
+}
+function restoreHistory(from, to) {
+  const s = song();
+  const st = from[from.length - 1];
+  if (!s || !st || (st.ti >= 0 && !s.tracks[st.ti])) return;
+  if (previewBase) cancelPreview();
+  const current = st.ti < 0 ? makeAllSnapshot(st.label) : makeTrackSnapshot(st.ti, st.label);
+  if (!pushSnapshot(to, current)) return;
+  from.pop();
+  if (st.ti < 0) {
+    s.tracks.splice(0, s.tracks.length, ...st.all);
+  } else {
+    s.tracks[st.ti] = st.track;
+  }
+  tempoRestore(s, st.tempo);
   selection.clear();
   afterEdit();
+  nextTick(ccDrawLane);
 }
-function redo() {
-  const st = redoStack.pop(); if (!st) return;
-  if (st.ti < 0) {
-    const s = song(); if (!s) return;
-    pushSnapshot(undoStack, makeAllSnapshot(st.label));
-    for (let i = 0; i < s.tracks.length; i++) {
-      if (st.all && st.all[i]) { s.tracks[i].notes = st.all[i].notes; s.tracks[i].ccs = st.all[i].ccs || []; }
-      else { s.tracks[i].notes = []; s.tracks[i].ccs = []; }
-    }
-    tempoRestore(s, st.tempo);
-    selection.clear();
-    afterEdit();
-    return;
-  }
-  const tr = song()?.tracks[st.ti]; if (!tr) return;
-  pushSnapshot(undoStack, makeTrackSnapshot(st.ti, st.label));
-  tr.notes = st.notes;
-  tr.ccs = st.ccs || [];
-  tempoRestore(song(), st.tempo);
-  selection.clear();
-  afterEdit();
-}
+function undo() { restoreHistory(undoStack, redoStack); }
+function redo() { restoreHistory(redoStack, undoStack); }
 
 /* ---------------- 编辑操作 ---------------- */
 function addNote(tick, midi, len) {
@@ -1061,7 +1029,7 @@ function ccYToVal(y) {
 }
 function ccDown(e) {
   if (!claimPointer(e)) return;              // 笔/单指：CC 泳道同样要挡掌侧与第二根手指
-  const tr = curTrack(); if (!tr) return;
+  const tr = curTrack(); if (!tr) { releasePointer(e); return; }
   const target = e.target === ccCanvas2.value ? props.cc2Number : props.ccNumber;
   pushState('CC');
   ccDrawing.value = true;
@@ -1070,7 +1038,13 @@ function ccDown(e) {
   ccPaint(e);
 }
 function ccMove(e) { if (!isPrimaryPointer(e)) return; if (ccDrawing.value) ccPaint(e); }
-function ccUp(e) { releasePointer(e); ccDrawing.value = false; ccLast.value = null; }
+function ccUp(e) {
+  if (!ccDrawing.value || !releasePointer(e)) return;
+  ccDrawing.value = false;
+  const changed = ccLast.value !== null;
+  ccLast.value = null;
+  if (changed) afterEdit();
+}
 const ccTarget = ref(props.ccNumber);
 function ccPaint(e) {
   const cv = e.target && e.target.tagName === 'CANVAS' ? e.target : ccCanvas.value;
@@ -1082,46 +1056,33 @@ function ccPaint(e) {
   const val = ccYToVal(e.clientY - rect.top);
   const tr = curTrack(); if (!tr) return;
   const isPB = ccNum === PB_LANE;
-  const arr = isPB ? (tr.events = tr.events || []) : (tr.ccs = tr.ccs || []);
-  const put = (t, v) => {
-    if (isPB) {
-      // 弯音事件：0..127 泳道 → 14bit；同 tick ±2 内替换，保持按 tick 排序
-      const idx = arr.findIndex((e) => e && e.type === 'bend' && Math.abs(e.tick - t) < 2);
-      const ev = { tick: t, type: 'bend', val: unitToBend(v), ch: tr.ch || 0 };
-      if (idx >= 0) arr[idx] = ev;
-      else {
-        // 插到正确位置（其它 meta 事件顺序不变）
-        let at = arr.findIndex((e) => e && e.tick > t);
-        if (at < 0) arr.push(ev); else arr.splice(at, 0, ev);
-      }
-    } else {
-      const idx = arr.findIndex(c => c.cc === ccNum && Math.abs(c.tick - t) < 2);
-      if (idx >= 0) arr[idx] = { tick: t, cc: ccNum, cv: v };
-      else arr.push({ tick: t, cc: ccNum, cv: v });
+  const ch = tr.ch ?? 0;
+  const matches = p => (p.ch ?? ch) === ch && (isPB ? p.type === 'bend' : p.cc === ccNum);
+  const arr = (isPB ? tr.events : tr.ccs) || [];
+  const from = ccLast.value;
+  const points = new Map();
+  const put = (tick, value) => points.set(tick, isPB
+    ? { tick, type: 'bend', val: unitToBend(value), ch }
+    : { tick, cc: ccNum, cv: value, ch });
+  const line = from && props.ccMode === 'line';
+  if (line) {
+    // 输入只有 128 级。按数值变化采样，避免长距离拖动逐 tick 搜索整条轨道。
+    const steps = Math.min(Math.abs(tick - from.tick), Math.max(1, Math.abs(val - from.val)));
+    for (let i = 1; i < steps; i++) {
+      put(Math.round(from.tick + (tick - from.tick) * i / steps),
+        Math.round(from.val + (val - from.val) * i / steps));
     }
-  };
-  if (props.ccMode === 'line' && ccLast.value) {
-    // 直线：从上一采样点到当前点线性插值
-    const from = ccLast.value, to = { tick, val };
-    const span = Math.abs(to.tick - from.tick);
-    if (span > 0) {
-      for (let i = 1; i <= span; i++) {
-        const t = Math.round(from.tick + (to.tick - from.tick) * i / span);
-        const v = Math.round(from.val + (to.val - from.val) * i / span);
-        put(t, clamp(v, 0, 127));
-      }
-    }
-  } else if (props.ccMode === 'curve' && ccLast.value) {
-    // 曲线：两段中点平滑（二次贝塞尔近似 → 简化：前半段取平均值过渡）
-    const from = ccLast.value;
-    const midT = Math.round((from.tick + tick) / 2);
-    const midV = Math.round((from.val + val) / 2);
-    put(midT, clamp(midV, 0, 127));
-  } else {
-    if (ccLast.value != null && Math.abs(tick - ccLast.value.tick) < 2) return;
-    put(tick, val);
+  } else if (from && props.ccMode === 'curve') {
+    put(Math.round((from.tick + tick) / 2), Math.round((from.val + val) / 2));
   }
-  if (!isPB) arr.sort((a, b) => a.tick - b.tick);
+  put(tick, val);
+  const lo = line ? Math.min(from.tick, tick) : tick;
+  const hi = line ? Math.max(from.tick, tick) : tick;
+  const next = arr.filter(p => !matches(p) || (!points.has(p.tick) && !(p.tick > lo && p.tick < hi)));
+  next.push(...points.values());
+  next.sort((a, b) => a.tick - b.tick);
+  if (isPB) tr.events = next;
+  else tr.ccs = next;
   ccLast.value = { tick, val };
   ccDrawLane();
 }
@@ -2051,7 +2012,7 @@ function snapSelToAudio() {
    label 可选，只影响历史面板的展示文案。 */
 function pushStateForTrack(ti, label) {
   const s = song(); if (!s) return;
-  if (ti < 0) {
+  if (ti < 0 || isMultiEdit()) {
     pushSnapshot(undoStack, makeAllSnapshot(label));
     redoStack.length = 0;
     return;
@@ -2116,16 +2077,26 @@ function loop(ts) {
 function startLoop() { if (!raf) raf = requestAnimationFrame(loop); }
 function stopLoop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
 
-watch(() => currentSong.value, () => { selection.clear(); _autoScale = null; resetView(); markDirty(); draw(); });
+watch(song, () => {
+  if (previewBase) { restorePreviewBase(); previewBase = null; }
+  clearHistory();
+  if (ccDrawing.value) { releasePointer(); ccDrawing.value = false; ccLast.value = null; }
+  dragState.value = null;
+  selection.clear();
+  _autoScale = null;
+  resetView();
+  markDirty();
+  draw();
+});
 watch(() => props.trackIndex, () => { selection.clear(); markDirty(); draw(); if (props.ccEnabled) ccDrawLane(); });
 watch(() => props.tool, () => { dragState.value = null; markDirty(); draw(); });
 // 视图切换（卷帘 ↔ 五线谱）：绘制是按需重绘的，不标脏就不会自己画
 watch(() => props.view, () => { dragState.value = null; scoreScrollY.value = 0; markDirty(); nextTick(draw); });
 watch(() => props.ccNumber, () => ccDrawLane());
 watch(() => props.cc2Number, () => ccDrawLane());
-watch(() => props.cc2Enabled, (v) => { if (!v) ccDrawing.value = false; markDirty(); ccDrawLane(); });
+watch(() => props.cc2Enabled, (v) => { if (!v) ccUp(); markDirty(); ccDrawLane(); });
 watch(() => props.ccMode, () => markDirty());
-watch(() => props.ccEnabled, (v) => { if (!v) ccDrawing.value = false; markDirty(); ccDrawLane(); });
+watch(() => props.ccEnabled, (v) => { if (!v) ccUp(); markDirty(); ccDrawLane(); });
 watch(() => props.scaleMode, () => { markDirty(); draw(); });
 watch(() => props.scaleSpec, () => { markDirty(); draw(); }, { deep: true });
 /* 着色方案、默认力度、步进参数都是「只影响绘制」的 prop：没有这个 watch，
@@ -2181,10 +2152,10 @@ onBeforeUnmount(() => {
   <div class="ed-canvas-wrap" ref="wrap" data-guide="edit-canvas" @wheel.prevent="onWheel" @contextmenu.prevent="onCtxMenu">
     <canvas ref="canvas" :style="{ height: H + 'px' }" @pointerdown="onDown" @pointermove="onMove($event); onHoverMove($event)" @pointerup="onUp" @pointercancel="onUp" @pointerleave="onUp(); onHoverLeave()"></canvas>
     <div v-if="ccEnabled" class="cc-lane" :style="{ height: CC_LANE_H + 'px' }">
-      <canvas ref="ccCanvas" class="cc-lane-canvas" @pointerdown="ccDown" @pointermove="ccMove" @pointerup="ccUp" @pointerleave="ccUp"></canvas>
+      <canvas ref="ccCanvas" class="cc-lane-canvas" @pointerdown="ccDown" @pointermove="ccMove" @pointerup="ccUp" @pointercancel="ccUp" @pointerleave="ccUp"></canvas>
     </div>
     <div v-if="ccEnabled && cc2Enabled" class="cc-lane" :style="{ height: CC_LANE_H + 'px' }">
-      <canvas ref="ccCanvas2" class="cc-lane-canvas" @pointerdown="ccDown" @pointermove="ccMove" @pointerup="ccUp" @pointerleave="ccUp"></canvas>
+      <canvas ref="ccCanvas2" class="cc-lane-canvas" @pointerdown="ccDown" @pointermove="ccMove" @pointerup="ccUp" @pointercancel="ccUp" @pointerleave="ccUp"></canvas>
     </div>
   </div>
 </template>

@@ -35,8 +35,8 @@ my-plugin/
   "version": "1.0.0",
   "author": "作者",
   "description": "一句话说明",
-  "entry": "index.js",            // 主进程入口，必填
-  "renderer": "ui.js",            // 可选：注入到界面的脚本
+  "entry": "index.js",            // 插件入口（默认在独立 worker 运行），必填
+  "renderer": "ui.js",            // 可选：sandbox iframe 中的界面脚本
   "commands": ["hello"]           // 可选：声明命令（设置页会列出按钮）
 }
 ```
@@ -63,7 +63,7 @@ module.exports = {
 | `settings.get(key)` / `settings.set(key, val)` | 插件私有持久化设置（存于 settings.json） |
 | `ui.broadcast(name, payload)` | 通知渲染层脚本（其用 `fuplugin:<id>:<name>` 事件接收） |
 | `ui.notify(text, type)` | 界面顶部 toast 提示 |
-| `log(...)` | 输出到「设置 → 插件」日志区与主进程控制台 |
+| `log(...)` | 输出到「设置 → 插件」日志区与宿主日志 |
 | `app.getSongMeta()` | 轻量歌曲信息 `{fileName, trackCount, totalTicks, totalSec, bpm}` |
 
 ## 4. 可订阅的应用事件
@@ -85,8 +85,8 @@ module.exports = {
 
 ## 6. 渲染层脚本（可选 renderer）
 
-`ui.js` 会被注入界面环境，可操作 DOM、调用 `window.fuBridge`、`toast()`。
-主进程插件通过 `ctx.ui.broadcast(name, payload)` 发消息，渲染脚本用：
+`ui.js` 在 sandbox iframe 中运行，可操作 iframe DOM、调用受限的 `window.fuBridge`、`toast()`。
+入口脚本（worker）通过 `ctx.ui.broadcast(name, payload)` 发消息，渲染脚本用：
 
 ```js
 window.addEventListener('fuplugin:my-plugin:my-event', function (ev) {
@@ -101,4 +101,4 @@ window.addEventListener('fuplugin:my-plugin:my-event', function (ev) {
 - 未启用的插件不接收事件、不可调用命令。
 - 插件等同本地可信代码：只安装你信任来源的插件。
 
-示例插件见同目录 `example-hello/`。
+新插件请声明 `apiVersion` 与 `permissions`，完整 API 版本/权限与 worker 沙箱说明见 `docs/plugins.md` 与应用内「插件开发文档」。

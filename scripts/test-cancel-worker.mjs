@@ -23,7 +23,7 @@ test("取消不会被当成 worker 失败而回落到 spawn（否则会重跑整
   const tq2 = readFileSync(new URL("../main/task-queue.js", import.meta.url), "utf8");
   const i = tq2.indexOf("engineWorkerConvert(cfg)");
   const blk = tq2.slice(i, i + 600);
-  assert.match(blk, /e\.canceled/, "回落分支没排除取消 —— 取消会重跑整段转录");
+  assert.match(blk, /(?:e|error)\??\.canceled/, "回落分支没排除取消 —— 取消会重跑整段转录");
 });
 
 test("engine:cancel 处理器两条路径都问一次（spawn + worker）", () => {

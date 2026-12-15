@@ -18,6 +18,7 @@
 // ============================================================
 'use strict';
 const Paths = require('./paths');
+const { StringDecoder } = require('node:string_decoder');
 const { safeExtractAllTo } = require('./zip-safe');
 const DS = require('./download-source');
 const createFastDownload = require('./fast-download');
@@ -402,8 +403,10 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
           });
           let outBuf = '';
           let lastSend = 0;
-          const pump = (d) => {
-            outBuf += d.toString('utf8');
+          const outDec = new StringDecoder('utf8');
+          const errDec = new StringDecoder('utf8');
+          const pump = (d, dec) => {
+            outBuf += dec.write(d);
             // pip 进度条用 \r 刷新：按 \r 也切段，限频发送
             const lines = outBuf.split(/[\r\n]+/);
             outBuf = lines.pop();
@@ -413,10 +416,10 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
             const text = lines.filter(Boolean).slice(-3).join(' | ');
             if (text) send({ phase: 'deps', percent: -1, text: text.slice(0, 300), done: false });
           };
-          child.stdout.on('data', pump);
-          child.stderr.on('data', pump);
+          child.stdout.on('data', (d) => pump(d, outDec));
+          child.stderr.on('data', (d) => pump(d, errDec));
           child.on('error', (e) => resolvePip({ ok: false, error: String(e) }));
-          child.on('close', (code) => resolvePip({ ok: code === 0, code }));
+          child.on('close', (code) => { outBuf += outDec.end() + errDec.end(); resolvePip({ ok: code === 0, code }); });
         });
         send({ phase: 'deps', percent: 40, text: '正在安装推理依赖（onnxruntime / pyyaml）…', done: false });
         let r = await runPip(mirrorFirst ? ['-i', 'https://pypi.tuna.tsinghua.edu.cn/simple'] : []);

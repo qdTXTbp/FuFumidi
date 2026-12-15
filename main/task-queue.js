@@ -4,12 +4,18 @@
 'use strict';
 const SepCommon = require('./separate-common');
 const Paths = require('./paths');
+const { engineIssue } = require('./engine-issue');
 
 function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngine, engineWorkerConvert, cancelEngineJob, pluginHost, readSettings, resolveSeparateModel, ensureSepConfig, center }) {
   const convertChildren = new Map();  // jobId -> 子进程句柄（转录/修正取消用）
 
+  const active = new Map();
+  const reserved = new Set();
   // 转录
   ipcMain.handle('engine:convert', async (evt, cfg) => {
+    cfg.id ??= require('node:crypto').randomUUID();
+    if (active.has(cfg.id) || convertChildren.has(cfg.id)) return { ok: false, error: 'Job already running', issue: 'BUSY' };
+    let canceled = false;
     const win = BrowserWindow.fromWebContents(evt.sender);
     if (!cfg.out) {
       const rawName = (cfg.name || cfg.audio || 'audio').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
@@ -35,16 +41,36 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
       }
       cfg.out = path.join(dir, base + '.mid');
-      let n = 1;
-      while (fs.existsSync(cfg.out)) { cfg.out = path.join(dir, base + '_' + n + '.mid'); n++; }
     }
     const baseName = String(cfg.name || cfg.audio || 'audio').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '') || '音频';
-    const task = center ? center.register({
-      kind: 'transcribe',
-      title: '转录：' + baseName,
-      cancelable: true,
-      onCancel: () => { try { if (cancelEngineJob) cancelEngineJob(cfg.id); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } },
-    }) : null;
+    let ticket;
+    const cancel = () => {
+      if (canceled) return;
+      canceled = true;
+      if (ticket?.cancelWaiting()) return;
+      const child = convertChildren.get(cfg.id);
+      if (child?.killTree) child.killTree();
+      else if (child) child.kill();
+      else cancelEngineJob?.(cfg.id);
+    };
+    const task = center?.register({
+      kind: 'transcribe', title: '转录：' + baseName, cancelable: true, onCancel: cancel,
+    });
+    const controller = () => { if (!task || !task.cancel()?.ok) cancel(); };
+    active.set(cfg.id, controller);
+    const held = [];
+    function reserveOutput() {
+      const original = cfg.out;
+      const ext = path.extname(original);
+      const stem = original.slice(0, original.length - ext.length);
+      let suffix = 0;
+      while (reserved.has(path.resolve(cfg.out).toLowerCase()) || fs.existsSync(cfg.out)) {
+        cfg.out = stem + '_' + (++suffix) + ext;
+      }
+      const key = path.resolve(cfg.out).toLowerCase();
+      reserved.add(key);
+      held.push(key);
+    }
     const runSpawn = () => new Promise((resolve, reject) => {
       const args = ['convert', cfg.audio, '-o', cfg.out];
       if (cfg.mode) args.push('--mode', cfg.mode);
@@ -93,6 +119,8 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       };
       try {
         const child = spawnEngine(args, {
+          timeoutMs: 6 * 60 * 60 * 1000,
+          idleTimeoutMs: 20 * 60 * 1000,
           onLog: send,
           // ★ 回落路径原先没有 onProgress：worker 崩了改用一次性 spawn 时，
           //   任务中心与转录页的进度完全不更新（引擎明明在打 ###PROG）。
@@ -114,44 +142,68 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
           },
           onDone: (code, r) => {
             convertChildren.delete(cfg.id);
-            if (r.result) {
-              try { if (r.result.ok) task && task.done(r.result); else task && task.fail(r.result.error || '转录失败'); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-              pluginHost.emit('transcribe-done', { ok: !!r.result.ok, out: r.result.out, note_count: r.result.note_count, mode: cfg.mode, perf: cfg.perf });
-              return resolve(r.result);
-            }
-            if (!r.result) { try { task && task.fail((r.err || r.out || '转录失败').slice(-400)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
-            resolve({ ok: code === 0, code, out: cfg.out, error: (r.err || r.out || '').slice(-400) });
+            if (r.result) return resolve(r.result);
+            const diagnostic = r.err || r.out || '';
+            resolve({ ok: code === 0, code, out: cfg.out, error: diagnostic.slice(-400), issue: engineIssue(diagnostic) });
           },
-          onError: (e) => { convertChildren.delete(cfg.id); try { task && task.fail(e); } catch (err) { try { require('./log').write('WARN', 'optional failure', String((err && err.stack) || err)); } catch (_) { /* log failure ignored */ } } reject(new Error(e)); },
+          onError: (e) => { convertChildren.delete(cfg.id); reject(new Error(String(e))); },
         });
         convertChildren.set(cfg.id, child);
       } catch (e) { reject(new Error(String(e))); }
     });
 
-    if (cfg.audio && !cfg.forceSpawn) {
-      try {
-        cfg.__win = win; cfg.__logId = cfg.id; cfg.__task = task;
-        const workerRes = await engineWorkerConvert(cfg);
-        if (workerRes && workerRes.ok) {
-          try { task && task.done(workerRes); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-          pluginHost.emit('transcribe-done', { ok: true, out: workerRes.out, note_count: workerRes.note_count, mode: cfg.mode, perf: cfg.perf });
-          return workerRes;
-        }
-      } catch (e) {
-        // ★ 取消**不是**"worker 失败"，绝不能回落：回落会另起一个一次性进程
-        //   把整段转录从头重跑一遍（2026-10-14 实测：点「取消」后 python 又起来了，
-        //   用户看到的就是"取消没反应，转录照旧跑完"）。
-        if (e && (e.canceled || /canceled/i.test(String(e && e.message)))) throw e;
-        /* 其它原因（worker 崩溃 / 启动失败）→ 回落到一次性 spawn，功能永远可用 */
-      }
-    }
     try {
-      const _out = await runSpawn();
-      if (!_out || !_out.ok) { try { task && task.fail((_out && _out.error) || '转录失败'); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
-      return _out;
-    } catch (e) {
-      try { task && task.fail(e); } catch (err) { try { require('./log').write('WARN', 'optional failure', String((err && err.stack) || err)); } catch (_) { /* log failure ignored */ } }
-      throw e;
+      ticket = center?.requestInference?.('transcribe');
+      if (ticket?.queued) task?.progress(0, '等待推理资源');
+      if (ticket && !(await ticket.ready) || canceled) return finish({ canceled: true });
+      task?.progress(0, '准备推理');
+      reserveOutput();
+      if (!cfg.audio || !fs.existsSync(cfg.audio)) {
+        return finish({ ok: false, issue: 'INVALID_INPUT', error: '输入文件不存在' });
+      }
+      if (!cfg.forceSpawn) {
+        try {
+          cfg.__win = win;
+          cfg.__logId = cfg.id;
+          cfg.__task = task;
+          cfg.__isCanceled = () => canceled;
+          const result = await engineWorkerConvert(cfg);
+          if (canceled || result?.canceled || result?.ok || engineIssue(result)) return finish(result);
+        } catch (error) {
+          if (canceled || error?.canceled || /cancelled|canceled/i.test(error?.message || '')) {
+            return finish({ canceled: true });
+          }
+          if (engineIssue(error)) return finish({ ok: false, error: error.message, issue: engineIssue(error) });
+        }
+        // A failed worker may already have left output. Never reuse that file.
+        if (fs.existsSync(cfg.out)) reserveOutput();
+      }
+      if (canceled) return finish({ canceled: true });
+      return finish(await runSpawn());
+    } catch (error) {
+      return finish({ ok: false, error: String(error?.message || error), issue: engineIssue(error) });
+    } finally {
+      ticket?.release();
+      active.delete(cfg.id);
+      convertChildren.delete(cfg.id);
+      for (const key of held) reserved.delete(key);
+    }
+
+    function finish(result) {
+      if (canceled || result?.canceled) {
+        if (task) center.markCanceled(task.id);
+        return { ok: false, canceled: true };
+      }
+      const response = result?.ok && result.out && fs.existsSync(result.out)
+        ? result
+        : { ...result, ok: false, error: result?.error || '转录失败', issue: engineIssue(result) };
+      if (response.ok) task?.done(response);
+      else task?.fail(response.error, response.issue);
+      try {
+        pluginHost?.emit('transcribe-done', { ok: response.ok, out: response.out,
+          note_count: response.note_count, mode: cfg.mode, perf: cfg.perf });
+      } catch (error) { require('./log').write('WARN', 'transcribe event', error.message); }
+      return response;
     }
   });
 
@@ -169,10 +221,14 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     }
   });
 
-  // 智能修正（转录 MIDI + 原音频 → 精修 MIDI）
-  ipcMain.handle('engine:refine', (evt, cfg) => new Promise((resolve, reject) => {
+  // 智能修正（转录 MIDI + 原音频 → 精修 MIDI）。
+  // 同样受全局推理闸门约束：独占运行，避免与转录/分离/翻唱同时挤占显存。
+  ipcMain.handle('engine:refine', async (evt, rawCfg) => {
+    const cfg = rawCfg || {};
+    cfg.id ??= require('node:crypto').randomUUID();
+    if (active.has(cfg.id) || convertChildren.has(cfg.id)) return { ok: false, error: 'Job already running', issue: 'BUSY' };
     const win = BrowserWindow.fromWebContents(evt.sender);
-    if (!cfg || !cfg.audio || !cfg.midi) { reject(new Error('缺少输入：需要原始音频与转录 MIDI 路径')); return; }
+    if (!cfg.audio || !cfg.midi) return { ok: false, error: '缺少输入：需要原始音频与转录 MIDI 路径', issue: 'INVALID_INPUT' };
     if (!cfg.out) {
       const base = cfg.midi.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '') + '_refined';
       cfg.out = path.join(Paths.tempDir(), 'fufumidi', `${base}_${Date.now()}.mid`);
@@ -184,23 +240,75 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     const send = (line) => {
       if (win && !win.isDestroyed()) win.webContents.send('engine:refine:log', { id: cfg.id, line });
     };
+    let canceled = false;
+    let ticket;
+    const cancel = () => {
+      if (canceled) return;
+      canceled = true;
+      if (ticket?.cancelWaiting()) return;
+      const child = convertChildren.get(cfg.id);
+      if (child?.killTree) child.killTree();
+      else if (child) child.kill();
+    };
+    const baseName = String(cfg.midi).replace(/^.*[\\/]/, '') || String(cfg.id);
+    const task = center?.register({ kind: 'refine', title: '智能修正：' + baseName, cancelable: true, onCancel: cancel });
+    active.set(cfg.id, () => { if (!task || !task.cancel()?.ok) cancel(); });
+    const finishCanceled = () => {
+      if (task) center.markCanceled(task.id);
+      return { ok: false, canceled: true };
+    };
     try {
-      const child = spawnEngine(args, {
-        script: 'smart_midi.py',
-        onLog: send,
-        onDone: (code, r) => {
-          convertChildren.delete(cfg.id);
-          if (r.result) {
-            pluginHost.emit('refine-done', { ok: !!r.result.ok, out: r.result.out, stats: r.result.stats, mode: cfg.mode });
-            return resolve(r.result);
-          }
-          resolve({ ok: code === 0, code, out: cfg.out, error: (r.err || r.out || '').slice(-400) });
-        },
-        onError: (e) => { convertChildren.delete(cfg.id); reject(new Error(e)); },
+      ticket = center?.requestInference?.('refine');
+      if (ticket?.queued) {
+        task?.progress(0, '等待推理资源');
+        try { send('[智能修正] 等待推理资源…'); } catch (e) { /* window may be gone */ }
+      }
+      if ((ticket && !(await ticket.ready)) || canceled) return finishCanceled();
+      task?.progress(0, '准备推理');
+      const result = await new Promise((resolve, reject) => {
+        try {
+          const child = spawnEngine(args, {
+            script: 'smart_midi.py',
+            timeoutMs: 2 * 60 * 60 * 1000,
+            idleTimeoutMs: 20 * 60 * 1000,
+            onLog: (line) => { task?.log(line); send(line); },
+            onProgress: (d) => {
+              if (!task || !d) return;
+              const pct = Number(d.percent);
+              if (Number.isFinite(pct)) task.progress(Math.max(0, Math.min(1, pct / 100)), d.label || '处理中');
+            },
+            onDone: (code, r) => {
+              convertChildren.delete(cfg.id);
+              if (r.result) return resolve(r.result);
+              const diagnostic = r.err || r.out || '';
+              resolve({ ok: code === 0, code, out: cfg.out, error: diagnostic.slice(-400), issue: engineIssue(diagnostic) });
+            },
+            onError: (e) => { convertChildren.delete(cfg.id); reject(new Error(String(e))); },
+          });
+          convertChildren.set(cfg.id, child);
+        } catch (e) { reject(new Error(String(e))); }
       });
-      convertChildren.set(cfg.id, child);
-    } catch (e) { reject(new Error(String(e))); }
-  }));
+      if (canceled || result?.canceled) return finishCanceled();
+      const response = result?.ok && result.out && fs.existsSync(result.out)
+        ? result
+        : { ...result, ok: false, error: result?.error || '修正失败', issue: engineIssue(result) };
+      if (response.ok) task?.done({ path: response.out, stats: response.stats });
+      else task?.fail(response.error, response.issue);
+      try {
+        pluginHost?.emit('refine-done', { ok: !!response.ok, out: response.out, stats: response.stats, mode: cfg.mode });
+      } catch (e) { require('./log').write('WARN', 'refine event', String((e && e.message) || e)); }
+      return response;
+    } catch (error) {
+      if (canceled || error?.canceled || /cancelled|canceled/i.test(error?.message || '')) return finishCanceled();
+      const issue = engineIssue(error);
+      task?.fail(error, issue);
+      return { ok: false, error: String(error?.message || error), issue };
+    } finally {
+      ticket?.release();
+      active.delete(cfg.id);
+      convertChildren.delete(cfg.id);
+    }
+  });
 
   // 音频时长探测（走 engine/audio_probe.py，用内置 ffmpeg 读头信息）。
   // ★ 不要在渲染进程里 readBinary + decodeAudioData 取时长：1.4 GB 的演唱会 flac
@@ -225,49 +333,75 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
 
   // 音频处理（MSST 分离）：audio + 分离模型 → 输出所选音轨
   ipcMain.handle('engine:separate', async (evt, cfg) => {
+    cfg.id ??= require('node:crypto').randomUUID();
+    if (active.has(cfg.id) || convertChildren.has(cfg.id)) return { ok: false, issue: 'BUSY', error: 'Job already running' };
     const win = BrowserWindow.fromWebContents(evt.sender);
-    // ★ 配置自愈：MSST 的配置是**下载模型时**从上游取的（不内置到工具里）。老安装、
-    //   或下载完但配置没备齐的，这里补一次再构造请求 —— 否则会以「缺配置」直接失败。
-    try {
-      const id = cfg && (cfg.model || cfg.modelId || cfg.sepModel);
-      const cur = resolveSeparateModel ? resolveSeparateModel(id) : null;
-      if (cur && cur.exists && !cur.configPath && ensureSepConfig) await ensureSepConfig(id);
-    } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    return new Promise((resolve, reject) => {
-    const win2 = win;
-    // ★ 参数构造集中在 main/separate-common.js —— 音频处理面板与翻唱工作流共用同一份，
-    //   避免「面板出一个文件名、工作流找另一个文件名」这种只在运行时才炸的错。
-    const req = SepCommon.buildSeparateRequest(cfg, { resolveSeparateModel, readSettings, Paths, fs });
-    if (!req.ok) { reject(new Error(req.error)); return; }
-    const dir = req.dir;
-    const args = req.args;
-
-    const sendLog = (line) => { if (win && !win.isDestroyed()) win.webContents.send('engine:separate:log', { id: cfg.id, line }); };
-    const sendProg = (p) => { if (win && !win.isDestroyed()) win.webContents.send('engine:separate:progress', Object.assign({ id: cfg.id }, p || {})); };
-    try {
-      // ★ 分离对长音频可能要几十分钟到几小时：总超时放宽到 6 小时（与翻唱一致），
-      //   改由「20 分钟没有任何输出」来判定卡死 —— 否则一场演唱会 FLAC 会在 30 分钟被误杀
-      //   （2026-10-17 用户实测：denoise mel-band roformer 分离报「引擎执行超时，已强制终止」）。
-      sendLog('[分离] 已放宽超时：无进展 20 分钟才终止（硬上限 6 小时）');
-      const child = spawnEngine(args, {
-        timeoutMs: 6 * 60 * 60 * 1000,
-        idleTimeoutMs: 20 * 60 * 1000,
-        onLog: sendLog,
-        onProgress: sendProg,
-        onDone: (code, r) => {
-          convertChildren.delete(cfg.id);
-          if (r.result) return resolve(r.result);
-          resolve({ ok: code === 0, code, out_dir: dir, error: (r.err || r.out || '').slice(-400) });
-        },
-        onError: (e) => { convertChildren.delete(cfg.id); reject(new Error(e)); },
-      });
-      convertChildren.set(cfg.id, child);
-    } catch (e) { reject(new Error(String(e))); }
+    let canceled = false;
+    let ticket;
+    const cancel = () => {
+      canceled = true;
+      if (ticket?.cancelWaiting()) return;
+      const child = convertChildren.get(cfg.id);
+      if (child?.killTree) child.killTree();
+      else child?.kill();
+    };
+    const task = center?.register({
+      kind: 'separate', title: '分离：' + path.basename(String(cfg.audio || 'audio')),
+      cancelable: true, onCancel: cancel,
     });
+    active.set(cfg.id, () => { if (!task || !task.cancel()?.ok) cancel(); });
+    try {
+      // ★ 配置自愈：MSST 的配置是**下载模型时**从上游取的（不内置到工具里）。老安装、
+      //   或下载完但配置没备齐的，这里补一次再构造请求 —— 否则会以「缺配置」直接失败。
+      try {
+        const id = cfg && (cfg.sep_model || cfg.model || cfg.modelId || cfg.sepModel);
+        const cur = resolveSeparateModel ? resolveSeparateModel(id) : null;
+        if (cur && cur.exists && !cur.configPath && ensureSepConfig) await ensureSepConfig(id);
+      } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+      if (canceled) return { ok: false, canceled: true };
+      ticket = center?.requestInference?.('separate');
+      if (ticket?.queued) task?.progress(0, '等待推理资源');
+      if (ticket && !(await ticket.ready) || canceled) return { ok: false, canceled: true };
+      task?.progress(0, '准备推理');
+      const req = SepCommon.buildSeparateRequest(cfg, { resolveSeparateModel, readSettings, Paths, fs });
+      if (!req.ok) throw new Error(req.error);
+      const result = await new Promise((resolve, reject) => {
+        const child = spawnEngine(req.args, {
+          timeoutMs: 6 * 60 * 60 * 1000,
+          idleTimeoutMs: 20 * 60 * 1000,
+          onLog(line) {
+            task?.log(line);
+            if (win && !win.isDestroyed()) win.webContents.send('engine:separate:log', { id: cfg.id, line });
+          },
+          onProgress(p) {
+            task?.progress((Number(p?.percent) || 0) / 100, p?.label);
+            if (win && !win.isDestroyed()) win.webContents.send('engine:separate:progress', { ...p, id: cfg.id });
+          },
+          onDone(code, r) {
+            if (code === 0 && r.result?.ok) resolve(r.result);
+            else reject(new Error(r.result?.error || (r.err || r.out || '分离失败').slice(-400)));
+          },
+          onError: e => reject(new Error(String(e))),
+        });
+        convertChildren.set(cfg.id, child);
+      });
+      if (canceled) return { ok: false, canceled: true };
+      task?.done({ path: result.out_dir || req.dir, execution: result.execution });
+      return result;
+    } catch (error) {
+      if (canceled) return { ok: false, canceled: true };
+      const issue = engineIssue(error);
+      task?.fail(error, issue);
+      return { ok: false, error: error.message, issue };
+    } finally {
+      ticket?.release();
+      convertChildren.delete(cfg.id);
+      active.delete(cfg.id);
+    }
   });
-
   // 取消转录 / 修正（终止对应 jobId 的引擎子进程）
   ipcMain.handle('engine:cancel', (_e, id) => {
+    if (active.has(id)) { active.get(id)(); return { ok: true }; }
     const c = convertChildren.get(id);
     if (c) { try { c.kill(); } catch {} convertChildren.delete(id); return { ok: true }; }
     // ★ worker 路径（engine.js 常驻 worker）记的是另一本账，必须也问一次 ——

@@ -1,4 +1,5 @@
 <script setup>
+import { useUpdateGuard } from '../../core/updateGuard';
 // P0-3b MIDI 键盘录音面板：设备选择 / 预备拍 / 量化 / 叠加或替换 / 延迟校准 / take 采用丢弃。
 // 录音引擎在 core/recorder.js（纯逻辑，有单测）；这里只做 UI 与传输控制（走 app 的播放/seek）。
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
@@ -25,6 +26,7 @@ const mode = ref('overdub');
 const offsetMs = ref(0);
 const recording = ref(false);
 const lastTake = ref(null);
+useUpdateGuard(() => recording.value ? 'RECORDING' : lastTake.value ? 'UNSAVED' : null);
 const preRollLeft = ref(0);
 const calibrateOpen = ref(false);
 const calibrating = ref(false);

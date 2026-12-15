@@ -15,9 +15,10 @@
 
 const Paths = require('./paths');
 const RVC = require('./rvc');
+const { engineIssue } = require('./engine-issue');
 
 function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spawnEngine, modelsService,
-                            engineEnv, readSettings }) {
+                            engineEnv, readSettings, center }) {
   //: 当前运行中的翻唱任务（同一时刻只允许一个：它会占满 CPU/GPU）
   let current = null;
   let seq = 0;
@@ -72,8 +73,7 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
 
   ipcMain.handle('cover:cancel', async () => {
     if (!current) return { ok: true, canceled: false };
-    current.aborted = true;
-    try { current.child.kill(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    current.cancel();
     return { ok: true, canceled: true };
   });
 
@@ -103,7 +103,12 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
     //   · o.sepMode === 'off'            → 不分离，整曲直接变声（--no-separate）
     //   · o.sepModel.id（已下载的模型）  → 解析成 ckpt/config/arch 三元组显式下发
     //   · 两者都没有                     → 引擎走默认模型兜底（找不到会明确报错）
-    if (o.sepMode === 'off') {
+    if (o.vocals || o.instrumental) {
+      if (!hasFile(o.vocals) || !hasFile(o.instrumental) || path.resolve(o.vocals) === path.resolve(o.instrumental)) {
+        return { ok: false, error: '请重新选择分离后的人声和伴奏' };
+      }
+      args.push('--vocals', o.vocals, '--instrumental', o.instrumental);
+    } else if (o.sepMode === 'off') {
       args.push('--no-separate');
     } else if (o.sepModel && o.sepModel.id) {
       const res = modelsService && modelsService.resolveSeparateModel
@@ -113,6 +118,10 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
       args.push('--sep-model', res.modelPath);
       if (res.configPath) args.push('--sep-config', res.configPath);
       if (res.arch) args.push('--sep-arch', res.arch);
+    } else if (typeof o.sepModel === 'string' && o.sepModel) {
+      args.push('--sep-model', o.sepModel);
+      if (o.sepConfig) args.push('--sep-config', String(o.sepConfig));
+      if (o.sepArch) args.push('--sep-arch', String(o.sepArch));
     }
 
     // 注意：filter-radius 是**老版 RVC** 的参数，当前上游已不存在，别加回来
@@ -124,49 +133,87 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
     args.push('--rms-mix-rate', String(num(o.rmsMixRate, 0.25)));
     args.push('--protect', String(num(o.protect, 0.33)));
     args.push('--chunk-sec', String(num(o.chunkSec, 60)));
-    if (o.autoPredictF0) args.push('--auto-predict-f0');    args.push('--device', o.device || 'auto');
+    args.push('--device', o.device || 'auto');
     if (o.clarityDb != null) args.push('--clarity-db', String(o.clarityDb));
     if (o.noResume) args.push('--no-resume');
-    if (o.sepModel) args.push('--sep-model', String(o.sepModel));
-    if (o.sepConfig) args.push('--sep-config', String(o.sepConfig));
-    if (o.sepArch) args.push('--sep-arch', String(o.sepArch));
-    // 复用「音频处理」面板刚分离出来的音轨（用户在那里分离完可以直接过来翻唱）
-    if (hasFile(o.vocals) && hasFile(o.instrumental)) {
-      args.push('--vocals', String(o.vocals), '--instrumental', String(o.instrumental));
-    }
-
     send(win, { id, phase: 'start', percent: 0, text: '开始…', done: false });
     const logs = [];
     const env = engineEnv({});
-    const child = spawnEngine(args, {
-      script: 'engine_cover.py',
-      timeoutMs: 6 * 60 * 60 * 1000,
-      env,
-      onProgress: (p) => {
-        const pct = Number(p && p.percent);
-        const text = (p && (p.stage || '')) + ((p && p.part) ? (' ' + p.part + '/' + (p.parts || '?')) : '');
-        send(win, { id, percent: isFinite(pct) ? pct : -1, text, stage: (p && p.stage) || '', done: false });
-      },
-      onLog: (line) => {
-        logs.push(line);
-        if (logs.length > 400) logs.shift();
-        send(win, { id, percent: -1, log: line, done: false });
-      },
-      onError: (msg) => {
-        current = null;
-        send(win, { id, percent: 100, text: String(msg), done: true, ok: false, error: String(msg) });
-      },
-      onDone: (code, info) => {
-        const aborted = !!(current && current.aborted);
-        current = null;
-        const result = (info && info.result) || null;
-        const ok = !aborted && code === 0 && result && result.ok !== false;
-        send(win, { id, percent: 100, done: true, ok, code, aborted,
-          result, error: ok ? '' : ((result && result.error) || (info && info.err || '').slice(-600) || ('退出码 ' + code)),
-          logs: logs.slice(-80) });
-      },
-    });
-    current = { id, child, aborted: false, outdir: o.outdir };
+    const job = { id, child: null, aborted: false, outdir: o.outdir };
+    let ticket;
+    const abort = () => {
+      job.aborted = true;
+      if (ticket?.cancelWaiting()) return;
+      if (job.child?.killTree) job.child.killTree();
+      else job.child?.kill();
+    };
+    const task = center?.register({ kind: 'cover', title: '翻唱：' + path.basename(o.audio),
+      cancelable: true, onCancel: abort });
+    job.cancel = () => { if (!task || !task.cancel()?.ok) abort(); };
+    current = job;
+    const fail = msg => {
+      if (current !== job) return;
+      current = null;
+      ticket?.release();
+      const issue = job.aborted ? undefined : engineIssue(msg);
+      if (!job.aborted) task?.fail(String(msg), issue);
+      send(win, { id, percent: 100, text: String(msg), done: true, aborted: job.aborted, ok: false, error: String(msg), issue });
+    };
+    try {
+      ticket = center?.requestInference?.('cover');
+      if (ticket?.queued) {
+        task?.progress(0, '等待推理资源');
+        send(win, { id, percent: 0, text: '等待推理资源', done: false });
+      }
+      if ((ticket && !(await ticket.ready)) || job.aborted) {
+        fail('已取消');
+        return { ok: true, id };
+      }
+      task?.progress(0, '准备推理');
+      job.child = spawnEngine(args, {
+        script: 'engine_cover.py',
+        timeoutMs: 6 * 60 * 60 * 1000,
+        env,
+        onProgress: (p) => {
+          const pct = Number(p && p.percent);
+          const text = (p && (p.stage || '')) + ((p && p.part) ? (' ' + p.part + '/' + (p.parts || '?')) : '');
+          if (Number.isFinite(pct) && pct >= 0) task?.progress(pct / 100, text);
+          send(win, { id, percent: isFinite(pct) ? pct : -1, text, stage: (p && p.stage) || '', done: false });
+        },
+        onLog: (line) => {
+          task?.log(line);
+          logs.push(line);
+          if (logs.length > 400) logs.shift();
+          send(win, { id, percent: -1, log: line, done: false });
+        },
+        onError: fail,
+        onDone: (code, info) => {
+          if (current !== job) return;
+          const aborted = job.aborted;
+          current = null;
+          ticket?.release();
+          const result = (info && info.result) || null;
+          const ok = !aborted && code === 0 && result?.ok && hasFile(result.out);
+          const error = ok ? '' : (result?.error || info?.err?.slice(-600) || ('退出码 ' + code));
+          const issue = ok || aborted ? undefined : engineIssue(error);
+          if (ok) {
+            const meta = result.info || {};
+            const execution = meta.device && !meta.rvc_reused ? {
+              engine: 'RVC', device: String(meta.device),
+              requested: meta.requested_device || undefined,
+              fallback: meta.rvc_fallback || null,
+            } : undefined;
+            task?.done({ path: result.out, execution });
+          } else if (!aborted) task?.fail(error, issue);
+          send(win, { id, percent: 100, done: true, ok, code, aborted,
+            result, error, issue,
+            logs: logs.slice(-80) });
+        },
+      });
+    } catch (error) {
+      fail(error);
+      return { ok: false, error: String(error) };
+    }
     return { ok: true, id };
   });
 

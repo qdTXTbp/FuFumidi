@@ -13,6 +13,7 @@ const path = require('path');
 
 /** 类别定义：safe=可安全清理（可重建）；protected=永不清理；asset=资产（需显式允许） */
 const CATEGORY_META = {
+  autosave: { label: '工程草稿与历史快照', kind: 'protected' },
   models: { label: '转录/分离模型', kind: 'asset' },
   soundfonts: { label: '音色库', kind: 'asset' },
   voicebanks: { label: 'UTAU 声库', kind: 'asset' },
@@ -45,11 +46,12 @@ function statTree(dir, depth = 0) {
   return { bytes: bytes, files: files };
 }
 
-async function statTreeAsync(dir, depth = 0) {
+async function statTreeAsync(dir, depth = 0, protectDrafts = false) {
   if (depth > 12) return { bytes: 0, files: 0 };
   let ents = [];
   try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (e) { return { bytes: 0, files: 0 }; }
   const parts = await Promise.all(ents.map(async (ent) => {
+    if (protectDrafts && ent.name.toLowerCase() === 'autosave') return { bytes: 0, files: 0 };
     const p = path.join(dir, ent.name);
     try {
       if (ent.isDirectory()) return await statTreeAsync(p, depth + 1);
@@ -70,9 +72,9 @@ async function reportStorage(areas) {
   const out = [];
   let total = 0;
   for (const a of areas || []) {
-    const meta = CATEGORY_META[a.id] || { label: a.id, kind: 'safe' };
+    const meta = CATEGORY_META[a.id] || { label: a.id, kind: 'protected' };
     const exists = !!(a.dir && fs.existsSync(a.dir));
-    const stat = exists ? await statTreeAsync(a.dir) : { bytes: 0, files: 0 };
+    const stat = exists ? await statTreeAsync(a.dir, 0, a.id === 'temp') : { bytes: 0, files: 0 };
     total += stat.bytes;
     out.push({
       id: a.id, label: meta.label, path: a.dir || '', kind: meta.kind,
@@ -113,11 +115,12 @@ function pruneLogs(dir, keepLatest) {
 }
 
 /** 删空一个目录（保留目录本身） */
-function emptyDir(dir) {
+function emptyDir(dir, protectDrafts) {
   let removedBytes = 0, removedFiles = 0;
   let ents = [];
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return { removedBytes: 0, removedFiles: 0 }; }
   for (const ent of ents) {
+    if (protectDrafts && ent.name.toLowerCase() === 'autosave') continue;
     const p = path.join(dir, ent.name);
     try {
       if (ent.isDirectory()) {
@@ -150,7 +153,7 @@ function runCleanup(areas, report, opts = {}) {
     const meta = CATEGORY_META[it.id] || {};
     let r;
     if (meta.keepLatest) r = pruneLogs(area.dir, meta.keepLatest);
-    else r = emptyDir(area.dir);
+    else r = emptyDir(area.dir, it.id === 'temp');
     freed += r.removedBytes;
     removed.push({ id: it.id, bytes: r.removedBytes, files: r.removedFiles });
   }
@@ -158,19 +161,10 @@ function runCleanup(areas, report, opts = {}) {
 }
 
 /** 注册 IPC（由 main.js 调用；areas() 返回当前数据根下的分类目录） */
-function registerStorageIpc({ ipcMain, areas }) {
+function registerStorageIpc({ ipcMain, areas, busy = () => false }) {
   if (!ipcMain || typeof areas !== 'function') return;
   ipcMain.handle('storage:report', async () => reportStorage(areas()));
-  ipcMain.handle('storage:cleanup', async (_e, payload) => {
-    const p = payload || {};
-    try {
-      const list = areas();
-      const rep = await reportStorage(list);
-      return runCleanup(list, rep, { includeAssets: !!p.includeAssets });
-    } catch (e) {
-      return { ok: false, freedBytes: 0, removed: [], errors: [String((e && e.message) || e)] };
-    }
-  });
+  require('./cleanup-preview').registerCleanup({ ipcMain, areas, busy });
 }
 
 module.exports = { CATEGORY_META, reportStorage, cleanupPlan, runCleanup, pruneLogs, emptyDir, statTree, registerStorageIpc };

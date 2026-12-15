@@ -35,6 +35,7 @@ const ID_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 // 白名单/黑名单与沙箱全局对象只有一处定义（plugin-sandbox-context.js）：
 // 这里原来是抄的一份，与 plugin-worker.js 的副本已经漂移过（structuredClone 只在 host 侧）。
 const { createSandboxGlobals, SANDBOX_ALLOWED_BUILTINS, SANDBOX_DENIED_BUILTINS } = require('./plugin-sandbox-context');
+const { PLUGIN_API_VERSION, apiCompatible, hasCapability, apiSummary, apiVersionOf } = require('./plugin-contract');
 
 /**
  * 在受限 vm 上下文中加载插件 CommonJS 入口，并给插件一个白名单 require。
@@ -164,11 +165,19 @@ class PluginHost {
   broadcastScripts(id) {
     for (const pl of this._plugins.values()) {
       if ((id && id !== pl.id) || !pl.enabled || pl.status !== 'ready' || !pl.manifest.renderer) continue;
-      const rp = path.join(pl.dir, pl.manifest.renderer);
-      if (!fs.existsSync(rp)) continue;
+      const rp = this._rendererFile(pl);
+      if (!rp || !fs.existsSync(rp)) continue;
       try { this._broadcast('plugins:script', { id: pl.id, code: fs.readFileSync(rp, 'utf8') }); }
       catch (e) { this._log(`插件 ${pl.id} 渲染脚本重播失败：${e.message}`); }
     }
+  }
+
+  _rendererFile(pl) {
+    if (!pl || !pl.manifest || !pl.manifest.renderer) return null;
+    const root = path.resolve(pl.dir);
+    const file = path.resolve(root, String(pl.manifest.renderer));
+    if (file !== root && !file.startsWith(root + path.sep)) return null;
+    return file;
   }
 
   _manifestId(dir) {
@@ -211,7 +220,11 @@ class PluginHost {
   }
 
   _handleWorkerMessage(pl, msg) {
-    if (!msg || !msg.type || this._plugins.get(pl.id) !== pl || pl.stopping) return;
+    if (!msg || !msg.type || this._plugins.get(pl.id) !== pl) return;
+    // During graceful deactivation the worker may still persist its cleanup
+    // settings (ctx.settings.set) before sending the deactivated acknowledgement;
+    // every other message is ignored once stopping has begun.
+    if (pl.stopping && msg.type !== 'ctx:settings:set') return;
     if (msg.type === 'ready') {
       if (pl.status !== 'starting') return;
       if (pl.pendingSettings) {
@@ -236,20 +249,31 @@ class PluginHost {
     }
     if (msg.type === 'ctx:engine:run') {
       if (!this._can(pl, 'engine')) {
-        pl.worker.postMessage({ type: 'engine:result', result: { code: -1, result: null, out: '', err: '插件没有 engine.run 权限' } });
+        try { pl.worker.postMessage({ type: 'engine:result', result: { code: -1, result: null, out: '', err: '插件没有 engine.run 权限' } }); } catch (_) {}
+        return;
+      }
+      if (!Array.isArray(msg.args)) {
+        try { pl.worker.postMessage({ type: 'engine:result', result: { code: -1, result: null, out: '', err: 'engine.run 参数必须是数组' } }); } catch (_) {}
         return;
       }
       const self = this;
-      self._spawnEngine(msg.args, {
-        script: msg.opts?.script || 'music2midi.py',
-        onLog: (line) => self._broadcast('plugins:log', { id: pl.id, line }),
-        timeoutMs: msg.opts?.timeoutMs || 30 * 60 * 1000,
-        onDone: (code, r) => pl.worker.postMessage({ type: 'engine:result', result: { code, result: r.result, out: r.out, err: r.err } }),
-        onError: (e) => pl.worker.postMessage({ type: 'engine:result', result: { code: -1, result: null, out: '', err: String(e) } }),
-      });
+      const send = (result) => { try { pl.worker.postMessage({ type: 'engine:result', result }); } catch (_) {} };
+      const timeoutMs = Math.max(1000, Math.min(6 * 60 * 60 * 1000, Number(msg.opts?.timeoutMs) || 30 * 60 * 1000));
+      try {
+        self._spawnEngine(msg.args, {
+          script: typeof msg.opts?.script === 'string' && msg.opts.script ? msg.opts.script : 'music2midi.py',
+          onLog: (line) => self._broadcast('plugins:log', { id: pl.id, line }),
+          timeoutMs,
+          onDone: (code, r) => send({ code, result: r.result, out: r.out, err: r.err }),
+          onError: (e) => send({ code: -1, result: null, out: '', err: String(e) }),
+        });
+      } catch (e) {
+        send({ code: -1, result: null, out: '', err: String((e && e.message) || e) });
+      }
       return;
     }
     if (msg.type === 'ctx:settings:set') {
+      if (!this._can(pl, 'settings')) return;
       if (!['starting', 'ready'].includes(pl.status)) return;
       const patch = typeof msg.key === 'object' && msg.key !== null ? msg.key : { [msg.key]: msg.val };
       if (pl.status === 'starting') pl.pendingSettings = { ...pl.pendingSettings, ...patch };
@@ -264,10 +288,12 @@ class PluginHost {
       return;
     }
     if (msg.type === 'ctx:ui') {
+      if (!this._can(pl, 'ui')) return;
       this._broadcast('plugins:ui', { id: pl.id, name: msg.name, payload: msg.payload });
       return;
     }
     if (msg.type === 'ctx:event:emit') {
+      if (!this._can(pl, 'events')) return;
       this.emit(msg.name, msg.payload);
       return;
     }
@@ -312,6 +338,9 @@ class PluginHost {
     if (!manifest || typeof manifest.id !== 'string' || !ID_RE.test(manifest.id)) {
       throw new Error('plugin.json 缺少合法 id');
     }
+    if (!apiCompatible(manifest)) {
+      throw new Error('插件需要 API 版本 ' + manifest.apiVersion + '，当前仅支持 ' + PLUGIN_API_VERSION);
+    }
     if (this._plugins.has(manifest.id)) {
       return; // 同 ID 插件已加载（更高优先级目录），跳过
     }
@@ -327,6 +356,12 @@ class PluginHost {
       throw new Error('entry 路径越界：' + manifest.entry);
     }
     if (!entryPath || !fs.existsSync(entryPath)) throw new Error('entry 不存在：' + (manifest.entry || ''));
+    if (manifest.renderer) {
+      const rendererPath = path.resolve(pluginRoot, String(manifest.renderer));
+      if (rendererPath !== pluginRoot && !rendererPath.startsWith(pluginRoot + path.sep)) {
+        throw new Error('renderer 路径越界：' + manifest.renderer);
+      }
+    }
     if (!this._enabledSet().has(manifest.id)) {
       this._plugins.set(manifest.id, {
         id: manifest.id, dir: pluginRoot, manifest, enabled: false, status: 'disabled',
@@ -348,6 +383,7 @@ class PluginHost {
     pl.ctx = this._makeCtx(pl);
     try {
       const mod = loadPluginModule(entryPath, pluginRoot);
+      pl.module = mod;
       if (mod && typeof mod.activate === 'function') mod.activate(pl.ctx);
       else if (typeof mod === 'function') mod(pl.ctx);
       else throw new Error('entry 需导出 activate(ctx) 或导出函数');
@@ -359,8 +395,8 @@ class PluginHost {
     pl.status = 'ready';
     this._plugins.set(manifest.id, pl);
     if (pl.enabled && manifest.renderer) {
-      const rp = path.join(dir, manifest.renderer);
-      if (fs.existsSync(rp)) {
+      const rp = this._rendererFile(pl);
+      if (rp && fs.existsSync(rp)) {
         try { this._broadcast('plugins:script', { id: manifest.id, code: fs.readFileSync(rp, 'utf8') }); }
         catch (e) { this._log(`插件 ${manifest.id} 渲染脚本读取失败：${e.message}`); }
       }
@@ -369,14 +405,13 @@ class PluginHost {
   }
 
   _can(pl, cap) {
-    if (!Array.isArray(pl.manifest.permissions)) return true; // 未声明 permissions 保持向后兼容
-    const aliases = cap === 'engine' ? ['engine', 'engine.run'] : [cap];
-    return aliases.some((x) => pl.manifest.permissions.includes(x));
+    return hasCapability(pl.manifest, cap);
   }
 
   _makeCtx(pl) {
     const m = pl.manifest;
     const self = this;
+    const can = (cap) => hasCapability(m, cap);
     const pluginSettings = () => {
       const s = self._get() || {};
       return (s.plugins && s.plugins[m.id]) || {};
@@ -388,7 +423,7 @@ class PluginHost {
         register(name, fn) { if (typeof fn === 'function') pl.commands.set(String(name), fn); },
         list() { return Array.from(pl.commands.keys()); },
       },
-      events: {
+      events: can('events') ? {
         on(name, cb) {
           if (typeof cb !== 'function') return () => {};
           const l = { name, cb };
@@ -396,8 +431,8 @@ class PluginHost {
           return () => { pl.listeners = pl.listeners.filter(x => x !== l); };
         },
         emit(name, payload) { self.emit(name, payload); },
-      },
-      engine: this._can(pl, 'engine') ? {
+      } : null,
+      engine: can('engine') ? {
         /**
          * 运行引擎 Python 脚本。script 可为 engine/ 下文件名或绝对路径。
          * 返回 Promise<{ code, result, out, err }>（result 为 ###RESULT 解析对象）
@@ -415,8 +450,10 @@ class PluginHost {
             } catch (e) { resolve({ code: -1, result: null, out: '', err: String(e) }); }
           });
         },
-      } : null,
-      settings: {
+      } : (apiVersionOf(m) === null ? {
+        run() { return Promise.resolve({ code: -1, result: null, out: '', err: '插件没有 engine.run 权限' }); },
+      } : null),
+      settings: can('settings') ? {
         get(key) {
           const base = pluginSettings();
           return key ? (base[key] ?? undefined) : base;
@@ -429,18 +466,18 @@ class PluginHost {
           self._save({ plugins: { ...(s.plugins || {}), [m.id]: base } });
           return { ...base };
         },
-      },
-      ui: {
+      } : null,
+      ui: can('ui') ? {
         broadcast(name, payload) { self._broadcast('plugins:ui', { id: pl.id, name, payload }); },
         notify(text, type) { self._broadcast('plugins:ui', { id: pl.id, name: '__toast', payload: { text: String(text || ''), type: type || 'info' } }); },
-      },
+      } : null,
       log: (...args) => {
         const line = args.map(a => (typeof a === 'string' ? a : safeStr(a))).join(' ');
         self._broadcast('plugins:log', { id: pl.id, line });
       },
-      app: {
+      app: can('app') ? {
         getSongMeta() { return self._songMeta ? self._songMeta() : null; },
-      },
+      } : null,
     };
   }
 
@@ -457,7 +494,7 @@ class PluginHost {
     }
   }
 
-  _deactivate(pl) {
+  async _deactivate(pl) {
     pl.stopping = true;
     clearTimeout(pl.startTimer);
     if (pl.worker) {
@@ -466,10 +503,7 @@ class PluginHost {
       return;
     }
     try {
-      if (pl.ctx && pl.manifest.entry) {
-        const mod = loadPluginModule(path.join(pl.dir, pl.manifest.entry), pl.dir);
-        if (mod && typeof mod.deactivate === 'function') mod.deactivate();
-      }
+      if (pl.ctx && pl.module && typeof pl.module.deactivate === 'function') await pl.module.deactivate();
     } catch (e) { this._log(`插件 ${pl.id} 卸载出错：${e.message}`); }
   }
 
@@ -488,10 +522,23 @@ class PluginHost {
     pl.stopping = true;
     try {
       if (pl.worker) {
-        try { pl.worker.postMessage({ type: 'deactivate' }); } catch (e) {}
-        try { await Promise.race([pl.worker.terminate(), new Promise((r) => setTimeout(r, 1500))]); } catch (e) {}
+        const worker = pl.worker;
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return; done = true;
+            clearTimeout(timer);
+            try { worker.removeListener('message', onMessage); } catch (e) {}
+            resolve();
+          };
+          const onMessage = (msg) => { if (msg && msg.type === 'deactivated') finish(); };
+          const timer = setTimeout(finish, 1500);
+          worker.on('message', onMessage);
+          try { worker.postMessage({ type: 'deactivate' }); } catch (e) { finish(); }
+        });
+        try { await Promise.race([worker.terminate(), new Promise((r) => setTimeout(r, 1000))]); } catch (e) {}
       } else {
-        try { this._deactivate(pl); } catch (e) {}
+        try { await this._deactivate(pl); } catch (e) {}
       }
     } finally {
       this._plugins.delete(id);
@@ -513,7 +560,19 @@ class PluginHost {
     this._save({ plugins_enabled: Array.from(set) });
     await this.quiesce(id);
     this.loadAll();
-    if (enabled) await this.waitUntilReady(id, pl.dir);
+    if (enabled) {
+      try { await this.waitUntilReady(id, pl.dir); }
+      catch (error) {
+        // A plugin that cannot activate must not remain persisted as enabled and
+        // retry/fail on every start (isolation: only this plugin is disabled).
+        const rollback = this._enabledSet();
+        rollback.delete(id);
+        this._save({ plugins_enabled: Array.from(rollback) });
+        const failed = this._plugins.get(id);
+        if (failed) failed.enabled = false;
+        throw error;
+      }
+    }
     return true;
   }
 
@@ -598,6 +657,9 @@ class PluginHost {
       description: pl.manifest.description || '',
       icon: pl.manifest.icon || '',
       builtin: this.isBuiltin(pl.id),
+      ...apiSummary(pl.manifest),
+      permissionsDeclared: Array.isArray(pl.manifest.permissions),
+      appVersionRange: typeof pl.manifest.appVersionRange === 'string' ? pl.manifest.appVersionRange : '',
       permissions: Array.isArray(pl.manifest.permissions) ? pl.manifest.permissions.slice(0, 30) : [],
       enabled: pl.enabled,
       status: pl.status,

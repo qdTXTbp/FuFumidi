@@ -12,7 +12,7 @@ const crypto = require('crypto');
 
 const MIDI_EXT_RE = /\.(mid|midi|kar|rmi)$/i;
 
-function registerLibraryIpc({ ipcMain, path, fs, shell, rustInvoke }) {
+function registerLibraryIpc({ ipcMain, path, fs, shell, db, rustInvoke }) {
   const midiRoot = () => Paths.midiDir();
 
   /** 去掉 Windows 非法字符，得到可用的文件名（保留曲名可读性，便于用户在资源管理器中辨认） */
@@ -92,16 +92,69 @@ function registerLibraryIpc({ ipcMain, path, fs, shell, rustInvoke }) {
     } catch (_) { return { ok: true, exists: false }; }
   });
 
-  /** 批量校验：返回丢失的曲目（前端据此重建） */
-  ipcMain.handle('library:checkMidi', (_e, items) => {
-    const missing = [];
-    for (const it of Array.isArray(items) ? items : []) {
-      if (!it || !it.id) continue;
-      let exists = false;
-      try { exists = !!(it.path && inRoot(it.path) && fs.statSync(String(it.path)).isFile()); } catch (_) { exists = false; }
-      if (!exists) missing.push({ id: String(it.id), name: String(it.name || '') });
+  // Create a distinct mirror for this ID. Do not overwrite or share a file
+  // already owned by a different song, even if its contents happen to match.
+  ipcMain.handle('library:restoreMidi', async (_e, request) => {
+    const { id, name, expected, bytes, fp, dur, time } = request || {};
+    if (typeof id !== 'string' || !id || !expected || !(bytes instanceof Uint8Array) ||
+        !bytes.length || !Number.isFinite(dur) || !Number.isFinite(time) || typeof fp !== 'string') {
+      return { ok: false, code: 'INVALID' };
     }
-    return { ok: true, missing, root: midiRoot() };
+    return db.repairSong(id, expected, async () => {
+      const base = safeBase(name);
+      const root = midiRoot();
+      let handle;
+      let created = '';
+      try {
+        if (expected.missing && expected.path && inRoot(expected.path) &&
+            fs.statSync(expected.path, { throwIfNoEntry: false })?.isFile()) return { ok: false, code: 'STALE' };
+        for (let i = 0; i < 10000; i++) {
+          const target = path.join(root, base + (i ? ' (' + i + ')' : '') + '.mid');
+          try { handle = await fs.promises.open(target, 'wx'); }
+          catch (error) { if (error.code === 'EEXIST') continue; throw error; }
+          created = target;
+          await handle.writeFile(bytes);
+          await handle.sync();
+          await handle.close();
+          handle = null;
+          if (!sameContent(target, bytes)) return { ok: false, code: 'WRITE_FAILED' };
+          created = '';
+          return { ok: true, fields: { path: target, size: bytes.length, bytes: Array.from(bytes), fp, dur, time } };
+        }
+        return { ok: false, code: 'WRITE_FAILED' };
+      } catch (_) {
+        return { ok: false, code: 'WRITE_FAILED' };
+      } finally {
+        if (handle) { try { await handle.close(); } catch (_) { /* close best-effort before unlink */ } }
+        // A failed write/verify must not leave a half-written MIDI that shadows
+        // later repair attempts (the file was created exclusively by this call).
+        if (created) { try { await fs.promises.unlink(created); } catch (_) { /* cleanup best-effort; original failure returned */ } }
+      }
+    });
+  });
+
+  /** 批量校验：返回丢失的曲目（前端据此重建） */
+  ipcMain.handle('library:checkMidi', async (_e, items) => {
+    const root = midiRoot();
+    const base = norm(root) + path.sep;
+    const rows = Array.isArray(items) ? items : [];
+    const missing = [];
+    const inaccessible = [];
+    // Bound concurrent filesystem operations; a large library should not block playback.
+    for (let i = 0; i < rows.length; i += 24) {
+      await Promise.all(rows.slice(i, i + 24).map(async it => {
+        if (!it?.id) return;
+        const row = { id: String(it.id), name: String(it.name || '') };
+        if (!it.path || !norm(it.path).startsWith(base)) { missing.push(row); return; }
+        try {
+          if (!(await fs.promises.stat(it.path)).isFile()) inaccessible.push(row);
+        } catch (error) {
+          if (error.code === 'ENOENT') missing.push(row);
+          else inaccessible.push(row);
+        }
+      }));
+    }
+    return { ok: true, missing, inaccessible, root };
   });
 
   /** 删除曲目对应的磁盘文件（只在数据根目录 midi/ 内生效） */
@@ -174,7 +227,7 @@ function registerLibraryIpc({ ipcMain, path, fs, shell, rustInvoke }) {
   function fallbackScan(dir) {
     const files = [];
     let names = [];
-    try { names = fs.readdirSync(dir); } catch (_) { return files; }
+    names = fs.readdirSync(dir);
     for (const n of names) {
       if (!/\.(mid|midi)$/i.test(n)) continue;
       const full = path.join(dir, n);
@@ -224,7 +277,10 @@ function registerLibraryIpc({ ipcMain, path, fs, shell, rustInvoke }) {
         }
       } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
     }
-    if (engine !== 'rust') files = fallbackScan(dir).map(f => ({ ...f, error: f.ok ? '' : '无法解析（Rust 核心不可用，仅做文件头校验）' }));
+    if (engine !== 'rust') {
+      try { files = fallbackScan(dir).map(f => ({ ...f, error: f.ok ? '' : '无法解析（Rust 核心不可用，仅做文件头校验）' })); }
+      catch (error) { return { ok: false, error: error.code || 'READ_FAILED' }; }
+    }
     // Rust 老版本 batch-stats 不返回 size 时补一次 stat，保证总字节数与曲库一致
     for (const f of files) {
       if (f.size == null) { try { f.size = fs.statSync(f.file).size; } catch (_) { f.size = 0; } }

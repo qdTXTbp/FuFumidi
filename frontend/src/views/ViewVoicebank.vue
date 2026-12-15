@@ -1,4 +1,5 @@
 <script setup>
+import { useUpdateGuard } from '../core/updateGuard';
 import { themeColor } from '../core/palette.js';
 // 声库制作（M3b）：上传音频切分 / 录音 → 片段列表 → oto.ini 可视化标注 → 导出声库
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
@@ -27,6 +28,7 @@ const audio = ref(null);          // { data: Float32Array, sr }
 const segments = ref([]);         // [{ id, name, startMs, endMs, oto, ownData?, ownSr? }]
 const selId = ref(null);
 const recOn = ref(false);
+useUpdateGuard(() => recOn.value ? 'RECORDING' : null);
 const splitParams = ref({ minSilence: 120, minSyllable: 80, silenceDb: -40 });
 
 /* ---------------- 本轮（M8e）新增的三个视图状态 ----------------

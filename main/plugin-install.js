@@ -22,6 +22,7 @@ const { safeExtractAllTo } = require('./zip-safe');
 const Paths = require('./paths');
 const Registry = require('./plugin-registry');
 const Signature = require('./plugin-signature');
+const { PLUGIN_API_VERSION, apiCompatible, apiSummary } = require('../plugin-contract');
 const semver = require('semver');
 
 /** 插件包体积上限：与平台端 MAX_UPLOAD_BYTES 对齐（20 MB） */
@@ -205,6 +206,7 @@ function stagePackage(buf, opts) {
     token,
     zipPath,
     slug: opts.slug || '',
+    expectedId: opts.expectedId || '',
     size: buf.length,
     sha256: sha256(buf),
     serverVersion: opts.serverVersion || '',
@@ -280,6 +282,12 @@ function inspect(meta, userPluginsDir) {
   if (!PLUGIN_ID_RE.test(id)) {
     return { ok: false, error: `plugin.json 里的 id「${id}」不合法`, problems };
   }
+  if (!apiCompatible(manifest)) {
+    return { ok: false, code: 'INCOMPATIBLE', error: '插件需要的 API 版本与当前应用不兼容（当前支持 ' + PLUGIN_API_VERSION + '）' };
+  }
+  if (meta.expectedId && meta.expectedId !== id) {
+    return { ok: false, code: 'ID_MISMATCH', error: '插件包标识与目录不一致' };
+  }
   if (meta.serverVersion && String(manifest.version) !== String(meta.serverVersion)) {
     return { ok: false, error: '包内版本与请求版本不一致' };
   }
@@ -318,7 +326,9 @@ function inspect(meta, userPluginsDir) {
       entry: manifest.entry || 'index.js',
       renderer: manifest.renderer || null,
       appVersionRange: typeof manifest.appVersionRange === 'string' ? manifest.appVersionRange : '',
+      ...apiSummary(manifest),
       signature: sig,
+      permissionsDeclared: Array.isArray(manifest.permissions),
       permissions: Array.isArray(manifest.permissions) ? manifest.permissions.slice(0, 30).map(String) : [],
       commands: Array.isArray(manifest.commands) ? manifest.commands.slice(0, 50) : [],
     },
@@ -367,6 +377,8 @@ async function install(opts) {
     return { ok: false, code: 'PACKAGE_CHANGED', error: '插件包已变更，请重新下载' };
   }
   const info = inspect(meta, userPluginsDir);
+  if (info.code === 'INCOMPATIBLE') return { ok: false, code: 'INCOMPATIBLE', error: info.error };
+  if (info.manifest?.apiCompatible === false) return { ok: false, code: 'INCOMPATIBLE', error: '插件 API 版本不兼容' };
   const range = info.manifest?.appVersionRange;
   if (range && opts.appVersion && !semver.satisfies(opts.appVersion, range, { includePrerelease: true })) {
     return { ok: false, code: 'INCOMPATIBLE', error: '插件与当前应用版本不兼容' };
@@ -384,7 +396,7 @@ async function install(opts) {
     return { ok: false, error: '压缩包安全校验未通过', problems: fatal };
   }
   if (!info.ok || !info.manifest) {
-    return { ok: false, error: info.error || '无法识别插件包' };
+    return { ok: false, code: info.code, error: info.error || '无法识别插件包' };
   }
   if (info.isUpgrade && !overwrite) {
     return {
@@ -464,7 +476,15 @@ async function install(opts) {
     settings = opts.snapshotSettings?.(id);
     Registry.markInstalled(userPluginsDir, {
       id, version: info.manifest.version, dir: destDir,
-      rollback: info.existing ? { ...info.existing, settings } : null,
+      receipt: {
+        source: meta.slug ? 'platform' : 'local',
+        sha256: meta.sha256, signature: info.manifest.signature.state,
+      },
+      rollback: info.existing ? {
+        ...info.existing, settings,
+        receipt: previous?.version === info.existing.version && previous.dir &&
+          path.resolve(userPluginsDir, previous.dir) === path.resolve(info.existing.dir) ? previous.receipt : null,
+      } : null,
       pendingActivation: opts.verifyInstalled ? { previous, settings } : null,
     });
     switched = true;
@@ -524,7 +544,8 @@ async function rollback(opts) {
     Registry.markInstalled(root, {
       id, version: target.version, dir,
       pendingActivation: { previous: current, settings },
-      rollback: { version: current.version, dir: current.dir, settings },
+      receipt: target.receipt,
+      rollback: { version: current.version, dir: current.dir, settings, receipt: current.receipt },
     });
     if (target.settings !== undefined) opts.restoreSettings(id, target.settings);
     await opts.verifyInstalled(id, dir);

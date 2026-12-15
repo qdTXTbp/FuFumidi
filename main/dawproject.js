@@ -6,8 +6,7 @@
 // E2E 模式（FUFUMIDI_E2E=1）允许调用方直接给 filePath，绕过原生保存对话框。
 'use strict';
 const path = require('path');
-const fs = require('fs');
-const AdmZip = require('adm-zip');
+const { writeVerifiedZip } = require('./export-archive');
 
 const MAX_TOTAL = 64 * 1024 * 1024;
 const ALLOWED = new Set(['project.xml', 'metadata.xml']);
@@ -28,8 +27,8 @@ function normalizeFiles(filesIn) {
     if (!name || seen.has(name)) continue;
     if (!ALLOWED.has(name)) continue;
     const data = String((f && f.data) || '');
-    if (!data || data.length > MAX_TOTAL) continue;
-    total += data.length;
+    if (!data) continue;
+    total += Buffer.byteLength(data, 'utf8');
     if (total > MAX_TOTAL) return { ok: false, error: '工程内容过大' };
     seen.add(name);
     out.push({ name, data });
@@ -59,12 +58,13 @@ function registerDawprojectIpc({ ipcMain, dialog, BrowserWindow, app }) {
       filePath = r.filePath;
     }
     try {
-      const zip = new AdmZip();
-      for (const f of v.files) zip.addFile(f.name, Buffer.from(f.data, 'utf8'));
-      zip.writeZip(filePath);
-      return { ok: true, filePath, bytes: fs.statSync(filePath).size, files: v.files.map((f) => f.name) };
+      const bytes = await writeVerifiedZip(filePath, v.files.map(f => ({
+        name: f.name, bytes: Buffer.from(f.data, 'utf8'),
+      })));
+      return { ok: true, filePath, bytes, files: v.files.map((f) => f.name) };
     } catch (e) {
       return { ok: false, error: '写入 DAWproject 失败：' + String(e && e.message || e) };
+
     }
   });
 }

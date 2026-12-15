@@ -154,6 +154,38 @@ test('worker-mode plugin runs in a separate worker thread', async () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+test('API-versioned plugin only receives declared optional capabilities', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-plugin-api-'));
+  try {
+    const dir = path.join(root, 'strictcap');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'strictcap', name: 'StrictCap', version: '1.0.0', apiVersion: 1, entry: 'index.js', permissions: ['commands'] }));
+    fs.writeFileSync(path.join(dir, 'index.js'), `module.exports = { activate(ctx) { ctx.commands.register('caps', () => ({ settings: !!ctx.settings, engine: !!ctx.engine, events: !!ctx.events, ui: !!ctx.ui, app: !!ctx.app })); } };`);
+    const host = makeHost({ plugins_enabled: ['strictcap'] });
+    host.setRoots([root]);
+    host.loadAll();
+    await host.waitUntilReady('strictcap');
+    const r = await host.invoke('strictcap', 'caps', {});
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.result, { settings: false, engine: false, events: false, ui: false, app: false });
+    await host.quiesce('strictcap');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('plugin requiring a newer API version is refused instead of mis-loaded', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-plugin-api2-'));
+  try {
+    const dir = path.join(root, 'futureapi');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'futureapi', name: 'FutureAPI', version: '1.0.0', apiVersion: 2, entry: 'index.js' }));
+    fs.writeFileSync(path.join(dir, 'index.js'), `module.exports = { activate() {} };`);
+    const host = makeHost({ plugins_enabled: ['futureapi'] });
+    host.setRoots([root]);
+    const listed = host.loadAll();
+    assert.equal(listed.some((p) => p.id === 'futureapi'), false);
+    await assert.rejects(host.waitUntilReady('futureapi'), /插件未加载/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
 test('worker settings are scoped and incomplete activation cannot change them', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-plugin-settings-'));
   const settings = { theme: 'blue', plugins_enabled: ['bad', 'good', 'slow'],
@@ -177,4 +209,54 @@ test('worker settings are scoped and incomplete activation cannot change them', 
   assert.equal(settings.plugins.slow.keep, 2);
   assert.equal(host.list().find(p => p.id === 'slow').status, 'failed');
   assert.equal(settings.theme, 'blue');
+});
+
+test('failed enable rolls back plugins_enabled and isolates that plugin', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-plugin-enable-'));
+  const settings = { plugins_enabled: [] };
+  const host = makeHost(settings);
+  t.after(async () => { for (const id of ['boom', 'ok']) await host.quiesce(id); fs.rmSync(root, { recursive: true, force: true }); });
+  createPlugin(root, 'boom', "module.exports = ctx => { throw Error('activation failed'); };");
+  createPlugin(root, 'ok', "module.exports = ctx => ctx.commands.register('ok', () => 1);");
+  host.setRoots([root]);
+  host.loadAll();
+  await assert.rejects(host.setEnabled('boom', true), /activation failed/);
+  assert.equal(settings.plugins_enabled.includes('boom'), false);
+  assert.equal(host.list().find((p) => p.id === 'boom').enabled, false);
+  await host.setEnabled('ok', true);
+  assert.equal(settings.plugins_enabled.includes('ok'), true);
+});
+
+test('plugin contract keeps legacy capability rules but scopes explicit apiVersion', () => {
+  const C = require('../plugin-contract.js');
+  const legacy = { permissions: ['commands'] };
+  assert.equal(C.hasCapability(legacy, 'engine'), false);
+  assert.equal(C.hasCapability(legacy, 'settings'), true);
+  assert.equal(C.hasCapability({ permissions: ['engine.run'] }, 'engine'), true);
+  assert.equal(C.hasCapability({}, 'engine'), true, 'no permissions keeps full legacy access');
+  const strict = { apiVersion: 1, permissions: ['commands', 'engine.run'] };
+  assert.equal(C.hasCapability(strict, 'engine'), true);
+  assert.equal(C.hasCapability(strict, 'settings'), false);
+  assert.equal(C.hasCapability(strict, 'ui'), false);
+  assert.equal(C.apiCompatible({ apiVersion: 2 }), false);
+  assert.equal(C.apiSummary(legacy).legacyApi, true);
+});
+
+test('worker deactivate runs on the activated instance before quiesce resolves', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-plugin-deactivate-'));
+  const settings = { plugins_enabled: ['closer'] };
+  const host = makeHost(settings);
+  t.after(async () => { await host.quiesce('closer'); fs.rmSync(root, { recursive: true, force: true }); });
+  createPlugin(root, 'closer', `
+    let activeCtx = null;
+    module.exports = {
+      activate(ctx) { activeCtx = ctx; ctx.commands.register('noop', () => 'ok'); },
+      deactivate() { if (activeCtx) activeCtx.settings.set('closed', true); }
+    };
+  `);
+  host.setRoots([root]);
+  host.loadAll();
+  await host.waitUntilReady('closer');
+  await host.quiesce('closer');
+  assert.equal(settings.plugins?.closer?.closed, true, 'deactivate must run on the same module instance and acknowledge before termination');
 });

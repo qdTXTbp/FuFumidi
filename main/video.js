@@ -11,6 +11,8 @@
 // ============================================================
 'use strict';
 const Paths = require('./paths');
+const { randomUUID } = require('crypto');
+const { verifyVideoTiming } = require('./video-timing');
 const { exportDefaultDir } = require('./export-dir');
 
 function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson }) {
@@ -41,7 +43,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
   function dropStream(id, removeFile) {
     const st = STREAMS.get(id);
     if (!st) return;
-    try { fs.closeSync(st.fd); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    try { if (st.fd != null) fs.closeSync(st.fd); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     if (removeFile) { try { fs.unlinkSync(st.path); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
     STREAMS.delete(id);
   }
@@ -81,7 +83,12 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
     try {
       const buf = Buffer.from(opts.data);
       // 同步追加：调用方 await 本方法即形成背压，编码快于写盘时不会把内存顶爆
-      fs.writeSync(st.fd, buf, 0, buf.length);
+      let written = 0;
+      while (written < buf.length) {
+        const count = fs.writeSync(st.fd, buf, written, buf.length - written);
+        if (!count) throw new Error('视频写入不完整');
+        written += count;
+      }
       st.bytes += buf.length;
       return { ok: true, bytes: st.bytes };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
@@ -92,12 +99,13 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
     return { ok: true };
   });
 
-  ipcMain.handle('video:exportEnd', async (evt, opts) => {
+  async function finishVideo(evt, opts) {
     const st = STREAMS.get(opts && opts.id);
     if (!st) return { ok: false, error: 'stream-not-found' };
-    try { fs.closeSync(st.fd); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    try { if (st.fd != null) fs.closeSync(st.fd); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     st.fd = null;
     const cleanup = () => { dropStream(opts.id, true); };
+    let wav, staged;
     if (!st.bytes) { cleanup(); return { ok: false, error: 'empty-stream' }; }
     try {
       // targetPath 仅供自动化冒烟使用（跳过保存对话框）；界面一律不传。
@@ -113,9 +121,8 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
         if (save.canceled || !save.filePath) { cleanup(); return { ok: false, canceled: true }; }
         out = save.filePath;
       }
-      let wav = null;
       if (opts.audio && Buffer.from(opts.audio).length) {
-        wav = path.join(tmpDirOf(), Date.now() + '.wav');
+        wav = path.join(tmpDirOf(), randomUUID() + '.wav');
         fs.writeFileSync(wav, Buffer.from(opts.audio));
       }
       const fps = Math.max(1, Math.min(240, Number(opts.fps) || 24));
@@ -140,7 +147,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       }
       // ★ -c:v copy：视频已是 H.264（硬件编码产物），这里只封装 + 编音频，不再重编码一遍。
       //   旧链路是「VP9 录屏 → 解码 → libx264 重编码」，4K 下这一段是纯 CPU 满载。
-      args.push('-c:v', 'copy', '-pix_fmt', 'yuv420p');
+      args.push('-c:v', st.container === 'h264' ? 'copy' : 'libx264', '-pix_fmt', 'yuv420p');
       if (wav) args.push('-c:a', 'aac');
       // ★ 用 -t 按精确时长收尾，**不要用 -shortest**：裸 H.264 输入的包没有时间戳，
       //   ffmpeg 判定视频长度是 0，-shortest 会把整条音轨当成「比视频长」而全部丢掉
@@ -148,7 +155,8 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       const dur = Number(opts.duration);
       if (isFinite(dur) && dur > 0) args.push('-t', dur.toFixed(6));
       else args.push('-shortest');
-      args.push('-movflags', '+faststart', out);
+      staged = path.join(path.dirname(out), '.' + randomUUID() + '.mp4');
+      args.push('-movflags', '+faststart', staged);
       const code =
         'import json, subprocess\n' +
         'import imageio_ffmpeg\n' +
@@ -158,54 +166,34 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
         "print(json.dumps({'ok': r.returncode == 0, 'err': (r.stderr or b'').decode('utf-8', 'replace')[-300:]}))";
       const rr = await runEngineInline(code);
       const d = parsePyJson(rr.out);
-      try { fs.unlinkSync(st.path); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      if (wav) { try { fs.unlinkSync(wav); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
-      STREAMS.delete(opts.id);
-      if (d && d.ok) return { ok: true, path: out, bytes: st.bytes, copy: true };
-      return { ok: false, error: (d && d.err) || (rr.out || 'ffmpeg failed').slice(-300) };
-    } catch (e) { cleanup(); return { ok: false, error: String((e && e.message) || e) }; }
-  });
+      if (!d?.ok) return { ok: false, error: d?.err || (rr.out || 'ffmpeg failed').slice(-300) };
+      const timing = verifyVideoTiming(staged, { audio: !!wav, duration: dur, fps });
+      await fs.promises.rename(staged, out);
+      staged = null;
+      return { ok: true, path: out, ...timing, copy: st.container === 'h264' };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    } finally {
+      cleanup();
+      for (const file of [wav, staged]) if (file) await fs.promises.unlink(file).catch(() => {});
+    }
+  }
+  ipcMain.handle('video:exportEnd', finishVideo);
 
-  // 旧通道：整段 WebM + WAV 一次性送进来（保留兼容；界面已改走流式导出）
+  // 旧版整段 WebM 也走相同的写入、时间轴检查和清理流程。
   ipcMain.handle('video:transcode', async (evt, opts) => {
+    if (!opts?.data) return { ok: false, error: 'empty' };
+    const id = randomUUID();
+    const webm = path.join(tmpDirOf(), id + '.webm');
     try {
-      if (!opts || !opts.data) return { ok: false, error: 'empty' };
-      const win = BrowserWindow.fromWebContents(evt.sender);
-      const save = await dialog.showSaveDialog(win || undefined, {
-        title: '导出视频 MP4',
-        defaultPath: path.join(exportDefaultDir(app), safeVideoBase(opts.name) + '.mp4'),
-        filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
-      });
-      if (save.canceled || !save.filePath) return { ok: false, canceled: true };
-      const tmpDir = tmpDirOf();
-      const webm = path.join(tmpDir, Date.now() + '.webm');
-      fs.writeFileSync(webm, Buffer.from(opts.data));
-      let wav = null;
-      if (opts.audio && Buffer.from(opts.audio).length) {
-        wav = path.join(tmpDir, Date.now() + '.wav');
-        fs.writeFileSync(wav, Buffer.from(opts.audio));
-      }
-      const out = save.filePath;
-      const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', webm];
-      if (wav) {
-        const off = opts && opts.audioOffset ? Math.max(0, Number(opts.audioOffset)) : 0;
-        if (off > 0) args.push('-ss', String(off));
-        args.push('-i', wav, '-map', '0:v:0', '-map', '1:a:0');
-      }
-      args.push('-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', out);
-      const code =
-        'import json, subprocess\n' +
-        'import imageio_ffmpeg\n' +
-        'ff = imageio_ffmpeg.get_ffmpeg_exe()\n' +
-        'r = subprocess.run([ff] + ' + JSON.stringify(args) +
-        ', capture_output=True)\n' +
-        "print(json.dumps({'ok': r.returncode == 0, 'err': (r.stderr or b'').decode('utf-8', 'replace')[-300:]}))";
-      const rr = await runEngineInline(code);
-      try { fs.unlinkSync(webm); if (wav) fs.unlinkSync(wav); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      const d = parsePyJson(rr.out);
-      if (d && d.ok) return { ok: true, path: out };
-      return { ok: false, error: (d && d.err) || (rr.out || 'ffmpeg failed').slice(-300) };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      const bytes = Buffer.from(opts.data);
+      await fs.promises.writeFile(webm, bytes);
+      STREAMS.set(id, { path: webm, fd: null, bytes: bytes.length, container: 'webm' });
+      return await finishVideo(evt, { ...opts, id, targetPath: undefined });
+    } catch (e) {
+      await fs.promises.unlink(webm).catch(() => {});
+      return { ok: false, error: String(e?.message || e) };
+    }
   });
 }
 

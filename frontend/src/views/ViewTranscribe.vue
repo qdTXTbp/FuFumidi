@@ -1,4 +1,6 @@
 <script setup>
+import { engineHint, executionLabel } from '../core/engineHint.js';
+import { queueProjectImport } from '../core/project_import_queue.js';
 import { themeColor } from '../core/palette.js';
 // 转录视图：音频 → MIDI（本地 Python 引擎，桌面端通过 fuBridge 桥接）
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
@@ -19,6 +21,18 @@ const toast = (m, t) => app.toast(m, t);
 // target：队列指定的歌单 id | 'all'（只进全部曲目）| undefined（跟随当前歌单）
 const importFiles = (items, target) => app.importFiles(items, target, { keepPlaying: true });
 const setView = (v) => app.setView(v);
+async function addResultToProject(it) {
+  if (!it?.out || !bridge?.readBinary) { toast(t('请先完成转录并保留输出文件'), 'warn'); return; }
+  try {
+    const bytes = await bridge.readBinary(it.out);
+    if (!bytes || !bytes.length) { toast(t('转录结果文件不存在或为空'), 'warn'); return; }
+    queueProjectImport({ kind: 'midi', bytes, name: String(it.name || '').replace(/\.[^.]+$/, '') });
+    setView('singer');
+    toast(t('已发送到调教工程'), 'ok');
+  } catch (e) {
+    toast(t('加入工程失败：') + String((e && e.message) || e), 'warn');
+  }
+}
 
 const bridge = window.fuBridge;
 const isDesktop = !!(bridge && bridge.convert);
@@ -142,6 +156,8 @@ const jobId = ref(0);
 const logs = ref([]);
 const lastOut = ref('');
 const lastSource = ref('');
+/** 最近一首转录结果的结构体检（analyzeQuality 填充；0.4.0 加时漏了声明导致批量完成 ReferenceError） */
+const quality = ref(null);
 let srcAudio = null;
 const doneInfo = ref('');
 const gpuInfo = ref('');
@@ -360,7 +376,7 @@ function toggleStem(s) { const i = msStems.value.indexOf(s); if (i >= 0) msStems
 function allStems() { msStems.value = msStemOptions.value.slice(); }
 function logSep(txt, isErr) { sepLogs.value.push({ txt, isErr: !!isErr }); if (sepLogs.value.length > 200) sepLogs.value.splice(0, sepLogs.value.length - 200); }
 async function pickSepFile() {
-  if (bridge && bridge.pickAudio) { try { const p = await bridge.pickAudio(); if (p) { sepFile.value = p; sepDur.value = 0; decodeSepDur(p); } } catch (e) {} }
+  if (bridge && bridge.pickAudio) { try { const p = await bridge.pickAudio(); if (p && !sepBusy.value) { sepOutputs.value = []; sepOutDir.value = ''; sepFile.value = p; sepDur.value = 0; decodeSepDur(p); } } catch (e) {} }
   else toast(t('请使用桌面版 FuFumidi 选择音频'), 'warn');
 }
 async function decodeSepDur(p) {
@@ -408,14 +424,14 @@ async function runSeparate() {
   try {
     const res = await bridge.separateAudio(cfg);
     if (res && res.ok) {
-      sepOutputs.value = res.outputs || []; sepOutDir.value = res.out_dir || ''; sepProgress.value = 100; sepStage.value = t('分离完成');
+      sepOutputs.value = res.outputs || []; sepOutDir.value = res.out_dir || ''; sepProgress.value = 100; sepStage.value = [t('分离完成'), executionLabel(res.execution)].filter(Boolean).join(' · ');
       toast(t('分离完成，共 ') + (res.outputs || []).length + t(' 个音轨'), 'ok');
-    } else if (sepCanceled.value) {
+    } else if (sepCanceled.value || res?.canceled) {
       // 取消**不是**失败：引擎被杀掉后 onDone 会带非 0 code 回来，别把"已取消"报成"失败"
       sepStage.value = t('已取消'); toast(t('已取消分离'), 'ok');
     } else {
       const msg = (res && res.error) || t('分离失败');
-      sepStage.value = t('失败'); logSep(msg, true); toast(msg, 'warn');
+      sepStage.value = engineHint(res?.issue) || t('失败'); logSep(msg, true); toast(engineHint(res?.issue) || msg, 'warn');
     }
   } catch (e) {
     if (sepCanceled.value) { sepStage.value = t('已取消'); toast(t('已取消分离'), 'ok'); return; }
@@ -424,6 +440,16 @@ async function runSeparate() {
   finally { sepBusy.value = false; }
 }
 function openSepOut() { if (sepOutDir.value && bridge.openOutput) bridge.openOutput(sepOutDir.value); else toast(t('请使用桌面版打开输出文件夹'), 'warn'); }
+function addSepToProject(o) {
+  if (!o) return;
+  queueProjectImport({
+    kind: 'audio', path: String(o),
+    fileName: String(o).split(/[\\/]/).pop() || 'stem.wav',
+    durationMs: Math.round((Number(sepDur.value) || 0) * 1000),
+  });
+  setView('singer');
+  toast(t('已发送到调教工程'), 'ok');
+}
 /* 取消分离：主进程 engine:cancel 杀的正是 convertChildren 里登记的 'sep<N>'（见 main/task-queue.js），
    面板以前没给按钮 —— 长曲分离要等几十分钟，用户只能干看着。 */
 function cancelSeparate() {
@@ -436,13 +462,16 @@ function cancelSeparate() {
 /* 分离结果 → 翻唱工作流：把音轨路径交给「翻唱」页（那边读 localStorage 接手），
    省掉「再选一次歌、再分离一遍」。人声/伴奏按文件名认，认不出就不带。 */
 function coverFromSep() {
-  const pick = (re) => (sepOutputs.value || []).find((o) => re.test(String(o).replace(/^.*[\\/]/, ''))) || '';
-  const vocals = pick(/vocal/i);
-  const inst = pick(/other|instrument|accompan|no_vocal/i);
+  const filename = path => String(path).split(/[\\/]/).pop();
+  const accompaniment = /(?:^|[ _(-])(?:instrumental|accompaniment|no[ _-]?vocals?|伴奏)[ )]*\.[^.]+$/i;
+  const pick = re => sepOutputs.value.find(path => re.test(filename(path))) || '';
+  const inst = pick(accompaniment) || pick(/(?:^|_)other\./i);
+  const vocals = sepOutputs.value.find(path => path !== inst && !accompaniment.test(filename(path)) &&
+    /(?:^|[ _(-])(?:vocals?|人声)[ )]*\.[^.]+$/i.test(filename(path))) || '';
   if (!vocals || !inst) { toast(t('这里需要同时有「人声」和「伴奏」两条轨'), 'warn'); return; }
   try {
-    localStorage.setItem('fufumidi_cover_prefill', JSON.stringify({ vocals, instrumental: inst, outdir: sepOutDir.value || '' }));
-  } catch (e) {}
+    localStorage.setItem('fufumidi_cover_prefill', JSON.stringify({ audio: sepFile.value, vocals, instrumental: inst, outdir: sepOutDir.value || '' }));
+  } catch (e) { toast(String(e), 'warn'); return; }
   const app = useAppStore();
   app.setView('cover');
 }
@@ -805,7 +834,7 @@ function loadQueueSettings(q) {
   // ★ watch 是异步的，所以这里必须先摆好 lastModelKey，不能只靠 presetApplying。
   lastModelKey = q.params ? currModelKey() : '';
   queue.splice(0, queue.length, ...(q.items || []));
-  queue.forEach((it) => { if (it.status === 'running') it.status = 'pending'; });
+  if (!running.value) queue.forEach((it) => { if (it.status === 'running') it.status = 'pending'; });
   autoApplyForCurrentModel();
 }
 
@@ -818,7 +847,9 @@ function persistQueues() {
       // 上限 500 条/队列：localStorage 只有几 MB，别让一个超大队列把配额撑爆
       items: ((q.id === activeQid.value ? queue : (q.items || []))).slice(0, 500).map((it) => ({
         id: it.id, path: it.path, name: it.name, duration: it.duration || 0,
-        status: it.status === 'done' ? 'done' : (it.status === 'error' ? 'error' : 'pending'),
+        status: ['done', 'error', 'canceled'].includes(it.status) ? it.status : 'pending',
+        issue: it.status === 'error' ? it.issue : undefined,
+        execution: it.status === 'done' ? it.execution : undefined,
         out: it.out || '', note_count: it.note_count || 0, error: it.error || '',
         progress: it.status === 'done' ? 100 : 0, realPct: 0,
       })),
@@ -1658,13 +1689,14 @@ async function runBatch() {
   const para = Math.max(1, Math.min(4, parseInt(localStorage.getItem('fufumidi_parallel') || '1', 10) || 1));
   const totals = {
     total: work.reduce((s, q) => s + pendingItemsOf(q).length, 0),
-    done: 0, err: 0, queueIndex: 0, queueCount: work.length,
+    done: 0, err: 0, canceled: 0, queueIndex: 0, queueCount: work.length,
   };
   logLine(chain
     ? t('顺序转录：共 ') + work.length + t(' 个队列 / ') + totals.total + t(' 首')
     : t('转录队列：共 ') + totals.total + t(' 首') + (para > 1 ? t('，并行 ') + para + t(' 路') : t('，顺序处理')));
   let runQ = null;
   let runItems = [];
+  let lastCompleted = null;
   const t0 = Date.now();
   clearInterval(trTimer);
   trTimer = setInterval(() => {
@@ -1705,7 +1737,7 @@ async function runBatch() {
   const runningJobIds = new Set();
   try { window.__fufumidiRunningJobs = runningJobIds; } catch (e) {}
   const processOne = async (it, cfgBase, target) => {
-    it.status = 'running'; it.progress = 0; it.realPct = 0; it.error = '';
+    it.status = 'running'; it.progress = 0; it.realPct = 0; it.error = ''; it.issue = ''; it.execution = undefined;
     it.startedAt = Date.now();
     it._etaMeasured = false; it._etaLastAt = 0; it._etaLastCompleted = 0;
     await decodeDuration(it);
@@ -1722,9 +1754,10 @@ async function runBatch() {
       cfg.perf = (runQ && runQ.perf) || perf.value;
       cfg.__slots = para;
       const res = await bridge.convert(cfg);
-      if (cancelAll.value) it.status = 'canceled';
+      if (cancelAll.value || res?.canceled) { it.status = 'canceled'; totals.canceled++; }
       else if (res && res.ok && res.out) {
-        it.status = 'done'; it.progress = 100; it.out = res.out; it.note_count = res.note_count || 0;
+        lastCompleted = it;
+        it.status = 'done'; it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
         try { if (!it._etaMeasured) trRecordEta(_etaKey, it.duration || duration.value, (Date.now() - it.startedAt) / 1000, _etaParams); } catch (e) {}
         totals.done += 1;
         try {
@@ -1732,12 +1765,13 @@ async function runBatch() {
           if (bytes) { await importFiles([{ name: String(res.out).replace(/^.*[\\/]/, ''), bytes }], target); }
         } catch (e) {}
       } else {
+        it.issue = res?.issue || '';
         it.status = 'error'; it.error = (res && res.error) || (res ? 'code ' + res.code : '');
         totals.err += 1;
         logLine(it.name + t('：') + it.error, true);
       }
     } catch (e) {
-      if (cancelAll.value) it.status = 'canceled';
+      if (cancelAll.value) { it.status = 'canceled'; totals.canceled++; }
       else { it.status = 'error'; it.error = (e && e.message) || String(e); totals.err += 1; logLine(it.name + t('：') + it.error, true); }
     }
     runningJobIds.delete(jid);
@@ -1789,9 +1823,14 @@ async function runBatch() {
   if (runQ && activeQid.value === runQ.id) queue.splice(0, queue.length, ...(runQ.items || []));
   persistQueues();
   const dN = totals.done; const eN = totals.err;
-  progress.value = dN && !eN ? 100 : (dN ? Math.round(dN / Math.max(1, totals.total) * 100) : progress.value);
+  if (totals.canceled) {
+    const summary = t('本次转录已取消的任务') + ' · ' + totals.canceled;
+    logLine(summary);
+    toast(summary, 'warn');
+  }
+  progress.value = Math.round(dN / Math.max(1, totals.total) * 100);
   if (dN && !eN) {
-    const last = runItems.filter((i) => i.status === 'done').pop();
+    const last = lastCompleted;
     if (last) { lastOut.value = last.out; lastSource.value = last.path || ''; doneInfo.value = t('成功 ') + dN + t(' 首') + (last.note_count != null ? ' · ' + last.note_count + t(' 个音符') : ''); logLine(doneInfo.value); await analyzeQuality(last.out); }
     done.value = true;
     toast(chain ? t('顺序转录完成：成功 ') + dN + t(' 首（各队列产物已按各自歌单加入）') : t('批量转录完成：成功 ') + dN + t(' 首'), 'ok');
@@ -2194,10 +2233,14 @@ onBeforeUnmount(() => {
              @dragstart="trDragStart(it, $event)" @dragenter.prevent="trDragOver($event, it)" @dragover.prevent="trDragOver($event, it)"
              @dragleave="trDragLeave($event)" @drop.stop.prevent="trDrop($event, it)" @dragend="trDragEnd()">
           <span class="tb-grip" :title="sort === 'default' ? t('拖动排序') : t('拖动排序需切回「默认顺序」')" aria-hidden="true">⋮⋮</span>
-          <span class="tb-name" :title="it.path">{{ it.name }}</span>
+          <span class="tb-name" :title="it.path">{{ it.name }}
+            <small v-if="it.status === 'done' && it.execution" class="muted">{{ executionLabel(it.execution) }}</small>
+            <small v-if="it.status === 'error'" class="tb-issue" :title="it.error">{{ engineHint(it.issue) || it.error }}</small>
+          </span>
           <span class="tb-bar"><i :style="{ transform: 'scaleX(' + ((Math.round(it.progress || 0)) / 100) + ')' }"></i></span>
           <span class="tb-badge" :class="it.status">{{ statusTxt(it.status) }}{{ it.status === 'done' && it.note_count ? ' · ' + it.note_count : '' }}</span>
           <button v-if="it.status === 'error'" class="btn sm ghost" @click="retryItem(it)">{{ t('重试') }}</button>
+          <button v-else-if="it.status === 'done' && it.out" class="btn sm ghost" @click="addResultToProject(it)">{{ t('加入工程') }}</button>
           <button v-else-if="it.status === 'pending' || it.status === 'done' || it.status === 'canceled'" class="btn sm ghost danger" @click="removeItem(it)">{{ t('移除') }}</button>
         </div>
       </div>
@@ -2442,7 +2485,8 @@ onBeforeUnmount(() => {
         </div>
         <Transition name="fade">
         <div v-if="sepOutputs.length" class="ms-out-list">
-          <div v-for="o in sepOutputs" :key="o" class="ms-out-item"><Icon name="music" :size="12" /> {{ String(o).replace(/^.*[\\/]/, '') }}</div>
+          <div v-for="o in sepOutputs" :key="o" class="ms-out-item"><Icon name="music" :size="12" /> {{ String(o).replace(/^.*[\\/]/, '') }}
+            <button class="btn sm ghost" @click="addSepToProject(o)">{{ t('加入工程') }}</button></div>
         </div>
         </Transition>
 
@@ -2693,6 +2737,7 @@ onBeforeUnmount(() => {
 .tr-pill.dragging { opacity: .55; }
 .tr-pill.tr-q-drag-before { box-shadow: inset 3px 0 0 var(--brand-blue); }
 .tr-pill.tr-q-drag-after { box-shadow: inset -3px 0 0 var(--brand-blue); }
+.tb-issue { display: block; color: var(--error); white-space: normal; overflow-wrap: anywhere; }
 .tb-name { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .tb-bar { width: 120px; height: 6px; border-radius: var(--r-pill); background: var(--surface-soft); overflow: hidden; flex: none; }
 .tb-bar i { display: block; height: 100%; background: var(--brand-blue); border-radius: var(--r-pill); transition: transform var(--motion-base) var(--ease-out); }

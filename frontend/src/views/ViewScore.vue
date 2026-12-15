@@ -1,5 +1,8 @@
 <script setup>
+import { useUpdateGuard } from '../core/updateGuard';
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
+import ExportCompatibility from '../components/ExportCompatibility.vue';
+import ExportHistory from '../components/ExportHistory.vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { getPlayer } from '../audio.js';
@@ -19,6 +22,7 @@ import { songToAbc, jianpuData, tabData, detectSf, ABC_KEY_NAMES } from '../core
 import { splitNoteAtBarlines } from '../core/musicxml_out.js';
 import { songToMusicXMLTrack, songToMusicXML, buildFullScore } from '../core/musicxml_out.js';
 import { openXmlBatch } from '../core/xml_batch_state.js';
+import { recordExport } from '../core/export_history.js';
 
 const mode = ref('staff');       // staff | score(总谱) | jianpu | guitar | bass
 const modeLabel = computed(() => ({ staff: t('五线谱'), score: t('总谱'), jianpu: t('简谱'), guitar: t('吉他六线谱'), bass: t('贝斯四线谱') }[mode.value] || ''));
@@ -49,6 +53,10 @@ const scoreEl = ref(null);
 const scrollEl = ref(null);
 const showOpts = ref(false);
 const exporting = ref(false);
+useUpdateGuard(() => exporting.value ? 'WORK_ACTIVE' : null);
+function rememberExport(kind, name, path = '') {
+  recordExport({ kind, name, path });
+}
 const midiBusy = ref(false);
 const previewOpen = ref(false);
 const previewBusy = ref(false);
@@ -575,17 +583,18 @@ async function exportStaffPng() {
     if (tiles.length === 1) {
       if (bridge2 && bridge2.saveBinary) {
         const r = await bridge2.saveBinary({ name: tiles[0].name, data: new Uint8Array(tiles[0].data) });
-        if (r && r.ok) toast(t('已导出乐谱 PNG：') + r.path, 'ok');
+        if (r && r.ok) { toast(t('已导出乐谱 PNG：') + r.path, 'ok'); rememberExport('PNG', tiles[0].name, r.path || ''); }
         else if (r && !r.canceled) toast(t('PNG 导出失败'), 'warn');
       } else {
         const blob = new Blob([new Uint8Array(tiles[0].data)], { type: 'image/png' });
         const a = document.createElement('a'); a.download = tiles[0].name; a.href = URL.createObjectURL(blob); a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 2000);
         toast(t('已导出 PNG'));
+        rememberExport('PNG', tiles[0].name, '');
       }
     } else if (bridge2 && bridge2.exportScorePngZip) {
       const r = await bridge2.exportScorePngZip({ name: base, tiles });
-      if (r && r.ok) toast(t('已导出乐谱 PNG 分页包：') + r.path, 'ok');
+      if (r && r.ok) { toast(t('已导出乐谱 PNG 分页包：') + r.path, 'ok'); rememberExport('PNG ZIP', base, r.path || ''); }
       else if (!(r && r.canceled)) toast(t('PNG 导出失败'), 'warn');
     } else {
       toast(t('乐谱过长，请使用 PDF 导出完整版'), 'warn');
@@ -631,7 +640,7 @@ async function exportMusicXML() {
     const name = (s.name || 'score').replace(/\.midi?$/i, '') + '.musicxml';
     if (b && b.saveBinary) {
       const r = await b.saveBinary({ name, data: Array.from(bytes) });
-      if (r && r.ok) toast(t('已导出 MusicXML：') + r.path, 'ok');
+      if (r && r.ok) { toast(t('已导出 MusicXML：') + r.path, 'ok'); rememberExport('MusicXML', name, r.path || ''); }
       else if (r && !r.canceled) toast(t('MusicXML 导出失败'), 'warn');
     } else {
       const blob = new Blob([bytes], { type: 'application/vnd.recordare.musicxml+xml' });
@@ -639,6 +648,7 @@ async function exportMusicXML() {
       a.href = URL.createObjectURL(blob); a.download = name; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
       toast(t('已导出 MusicXML'), 'ok');
+      rememberExport('MusicXML', name, '');
     }
   } catch (e) {
     toast(t('MusicXML 导出失败：') + (e.message || e), 'warn');
@@ -660,33 +670,40 @@ async function exportPartMusicXML() {
     const b = window.fuBridge;
     if (b && b.saveBinary) {
       const r = await b.saveBinary({ name, data: Array.from(bytes) });
-      if (r && r.ok) toast(t('已导出分谱：') + r.path, 'ok');
+      if (r && r.ok) { toast(t('已导出分谱：') + r.path, 'ok'); rememberExport('MusicXML Part', name, r.path || ''); }
       else if (r && !r.canceled) toast(t('分谱导出失败'), 'warn');
     } else { toast(t('当前环境不支持导出'), 'warn'); }
   } catch (e) { toast(t('分谱导出失败：') + (e.message || e), 'warn'); }
 }
 
 /* ---------------- PDF 导出（IPC printToPDF） ---------------- */
-async function exportPdf() {
+async function scorePages(svgs) {
+  const inkPages = [];
+  for (const svg of svgs) {
+    const w = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 986;
+    const tileH = Math.max(240, Math.round(w * 1.414));
+    for (const page of await rasterizeSvg(svg, 2, tileH)) {
+      if (page && await pageHasInk(page)) inkPages.push(page);
+    }
+  }
+  return inkPages;
+}
+async function exportPdf(print = false, fromPreview = false) {
+  if (exporting.value) return;
   const b = window.fuBridge;
-  if (!isStaffLike.value) { toast(t('请先切换到五线谱或总谱模式'), 'warn'); return; }
-  const svgs = scoreEl.value ? scorePageSvgs() : [];
-  if (!svgs.length) { toast(t('请先渲染乐谱'), 'warn'); return; }
   exporting.value = true;
   try {
     const base = (song.value ? song.value.name : 'score').replace(/\.[^.]+$/, '');
-    const pages = [];
-    for (const svg of svgs) {
-      const w = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 986;
-      const tileH = Math.max(240, Math.round(w * 1.414));
-      pages.push(...await rasterizeSvg(svg, 2, tileH));
-    }
-    const inkPages = [];
-    for (const page of pages) { if (page && await pageHasInk(page)) inkPages.push(page); }
+    const inkPages = fromPreview ? previewPages.value.slice() : await scorePages(scorePageSvgs());
     if (!inkPages.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
     if (!b || !b.exportScorePdfPages) { toast(t('当前环境不支持 PDF 导出'), 'warn'); return; }
-    const r = await b.exportScorePdfPages({ name: base, pages: inkPages });
+    const r = await b.exportScorePdfPages({ name: base, pages: inkPages, print });
+    if (print) {
+      if (!r?.ok && !r?.canceled) toast(t('打印失败') + ' · ' + (r?.error || ''), 'warn');
+      return;
+    }
     if (r && r.ok) toast(t('已导出乐谱 PDF：') + r.path, 'ok');
+    if (r && r.ok) rememberExport('PDF', base, r.path || '');
     else if (r && !r.canceled) toast(t('PDF 导出失败：') + ((r && r.error) || ''), 'warn');
   } catch (e) {
     toast(t('PDF 导出失败：') + String(e.message || e), 'warn');
@@ -727,17 +744,7 @@ async function previewScore() {
   previewPages.value = [];
   previewIdx.value = 0;
   try {
-    const pages = [];
-    for (const svg of svgs) {
-      const w = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 986;
-      const h = svg.clientHeight || svg.getBoundingClientRect().height || parseFloat(svg.getAttribute('height')) || 600;
-      if (!w || !h) continue;
-      // 按 A4 比例切页：白底黑谱，和 PDF 导出共用同一套 rasterizeSvg。
-      const tileH = Math.max(240, Math.round(w * 1.414));
-      pages.push(...await rasterizeSvg(svg, 1.8, tileH));
-    }
-    const valid = [];
-    for (const page of pages) { if (page && await pageHasInk(page)) valid.push(page); }
+    const valid = await scorePages(svgs);
     if (!valid.length) throw new Error('empty');
     previewPages.value = valid;
     previewIdx.value = 0;
@@ -877,7 +884,7 @@ onBeforeUnmount(() => {
         <button class="btn sm primary" @click="previewScore" :disabled="!isStaffLike || previewBusy" :title="t('分页预览')">
           <Icon name="eye" :size="14" />{{ previewBusy ? t('生成中…') : t('预览') }}
         </button>
-        <button class="btn sm" @click="exportPdf" :disabled="!isStaffLike" :title="t('导出 PDF（打印当前页面）')">
+        <button class="btn sm" @click="exportPdf()" :disabled="!isStaffLike || exporting" :title="t('导出 PDF（打印当前页面）')">
           <Icon name="save" :size="14" />{{ t('导出') }} PDF
         </button>
         <span class="score-sep"></span>
@@ -900,13 +907,15 @@ onBeforeUnmount(() => {
         <span class="score-sep"></span>
         <button class="btn sm" @click="importMusicXML" :disabled="midiBusy" :title="t('导入 MusicXML 文件')"><Icon name="import" :size="14" />{{ t('导入') }}</button>
         <button class="btn sm" @click="exportMusicXML" :disabled="!song" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')"><Icon name="save" :size="14" />{{ t('XML') }}</button>
-        <button class="btn sm" @click="openXmlBatch([state.currentId])" :disabled="!state.songs.length" :title="t('批量导出 MusicXML（从曲库多选）')"><Icon name="save" :size="14" />{{ t('批量 XML') }}</button>
+        <button class="btn sm" @click="openXmlBatch([state.currentId])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')"><Icon name="save" :size="14" />{{ t('批量导出') }}</button>
         <button class="btn sm" @click="exportPartMusicXML" :disabled="!song" :title="t('导出当前声部的 MusicXML 分谱')"><Icon name="save" :size="14" />{{ t('分谱') }}</button>
         <button class="btn sm" @click="exportStaffPng" :disabled="!isStaffLike || exporting" :title="mode === 'score' ? t('导出总谱 PNG') : ''"><Icon name="save" :size="14" />{{ t('PNG') }}</button>
         <button class="btn sm" @click="openScoreSplit" :disabled="!isStaffLike || !song" :title="t('分屏查看乐谱并点击定位')"><Icon name="viz" :size="14" />{{ t('分屏') }}</button>
       </div>
     </div>
 
+    <ExportCompatibility v-if="song" :song="song" format="score" />
+    <ExportHistory />
     <div class="score-subbar">
       <span class="score-live"><span class="pulse" :class="{ on: state.playing }"></span><span>{{ status || defStatus }}</span></span>
       <span class="score-spacer"></span>
@@ -962,6 +971,8 @@ onBeforeUnmount(() => {
         <div class="pv-head">
           <div class="pv-title"><b>{{ t('乐谱分页预览') }}</b><small v-if="previewPages.length">{{ previewIdx + 1 }} / {{ previewPages.length }}</small></div>
           <div class="pv-head-actions">
+            <button class="btn sm" :disabled="exporting || !previewPages.length" @click="exportPdf(false, true)">PDF</button>
+            <button class="btn sm primary" :disabled="exporting || !previewPages.length" @click="exportPdf(true, true)">{{ t('打印乐谱') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(-1)" :disabled="previewIdx === 0">{{ t('上一页') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(1)" :disabled="previewIdx >= previewPages.length - 1">{{ t('下一页') }}</button>
             <button class="icon-btn" @click="previewOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>

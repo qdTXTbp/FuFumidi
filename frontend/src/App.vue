@@ -27,6 +27,7 @@ import { useAppStore, VIEWS, viewParentOf } from './stores/app';
 import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
+import { updateBlocker, useUpdateGuard } from './core/updateGuard';
 import { updatePrompt, updateFailure } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
@@ -40,6 +41,7 @@ import { applyTheme, loadTheme } from './core/theme.js';
 import { viewFromPath } from './router';
 
 const app = useAppStore();
+useUpdateGuard(() => app.libraryBusy ? 'WORK_ACTIVE' : null);
 const state = app;
 const playlistStore = usePlaylistStore();
 const tabsStore = useTabsStore();
@@ -260,6 +262,8 @@ const toggleLoop = () => app.toggleLoop();
 const toggleMetro = () => app.toggleMetro();
 
 const bridge = window.fuBridge;
+const stopRestartCheck = bridge?.update?.onRestartCheck?.(updateBlocker);
+onBeforeUnmount(() => stopRestartCheck?.());
 function markFirstRunDone() {
   try { localStorage.setItem('fufumidi_first_run_done', '1'); } catch (e) {}
   try { bridge && bridge.saveSettings && bridge.saveSettings({ first_run_done: true }); } catch (e) {}
@@ -419,45 +423,46 @@ async function startupUpdateCheck() {
   if (!versionAllowedForChannel(userChannel, latest)) return;
   if (r.channel === 'beta' && userChannel === 'stable') return;
   if (!latest || cmpVersion(latest, cur) <= 0) return;
+  await new Promise(resolve => setTimeout(resolve, 2500));
   let protection = await bridge.update?.protectionStatus?.().catch(() => null);
-  while (protection?.hasTasks) {
+  while (protection?.hasTasks || state.dialog || updateBlocker()) {
     await new Promise(resolve => setTimeout(resolve, 30000));
     if (effectiveUpdateChannel(settingsStore.settings) !== userChannel) return;
     protection = await bridge.update?.protectionStatus?.().catch(() => null);
   }
   if (protection?.result?.phase === 'rollbackFailed') return;
   if (protection?.result?.phase === 'rolledBack' && protection.result.version === latest) return;
-  setTimeout(() => {
-    if (state.dialog) return; // 已有其他弹窗时不叠加
-    const notes = String(r.notes || '').trim();
-    const msg = updatePrompt(r, protection) +
-      (notes ? '\n\n' + t('更新内容') + t('：') + '\n' + notes.slice(0, 200) : '');
-    app.confirmDialog({ title: t('发现新版本'), msg, okText: r.plan?.kind === 'installer' ? t('完整安装包') : t('立即更新'), cancelText: t('暂不更新') })
-      .then(ok => {
-        if (!ok) return;
-        if (!bridge || !bridge.update || typeof bridge.update.launchUpdater !== 'function') {
-          app.toast(t('当前环境不支持增量更新器'), 'warn');
+  if (effectiveUpdateChannel(settingsStore.settings) !== userChannel) return;
+  const notes = String(r.notes || '').trim();
+  const msg = updatePrompt(r, protection) +
+    (notes ? '\n\n' + t('更新内容') + t('：') + '\n' + notes.slice(0, 200) : '');
+  app.confirmDialog({ title: t('发现新版本'), msg, okText: r.plan?.kind === 'installer' ? t('完整安装包') : t('立即更新'), cancelText: t('暂不更新') })
+    .then(ok => {
+      if (!ok) return;
+      if (!bridge || !bridge.update || typeof bridge.update.launchUpdater !== 'function') {
+        app.toast(t('当前环境不支持增量更新器'), 'warn');
+        return;
+      }
+      if (r.plan?.kind === 'installer') {
+        void bridge.update.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/' + (r.channel === 'beta' ? 'tag/beta' : 'latest'));
+        return;
+      }
+      const code = updateBlocker();
+      if (code) { app.toast(updateFailure({ code }), 'warn'); return; }
+      app.toast(t('正在下载应用更新…'));
+      // 更新器要按「这个 latest 实际来自哪个通道」去下载：测试通道下若当时没有测试版，
+      // latest 其实是正式版，必须用正式锚点，否则会下载错包。
+      // ★ 但正式通道用户永远传 stable —— 不信任响应里的 channel 字段（可能已被污染）。
+      const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
+      bridge.update.launchUpdater(launchChannel, latest).then(rr => {
+        if (rr?.code === 'MANUAL_INSTALL') {
+          const base = 'https://github.com/qdTXTbp/FuFumidi/releases/';
+          void bridge.update.openExternal(base + (launchChannel === 'beta' ? 'tag/beta' : 'latest'));
           return;
         }
-        if (r.plan?.kind === 'installer') {
-          void bridge.update.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/' + (r.channel === 'beta' ? 'tag/beta' : 'latest'));
-          return;
-        }
-        app.toast(t('正在下载应用更新…'));
-        // 更新器要按「这个 latest 实际来自哪个通道」去下载：测试通道下若当时没有测试版，
-        // latest 其实是正式版，必须用正式锚点，否则会下载错包。
-        // ★ 但正式通道用户永远传 stable —— 不信任响应里的 channel 字段（可能已被污染）。
-        const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
-        bridge.update.launchUpdater(launchChannel, latest).then(rr => {
-          if (rr?.code === 'MANUAL_INSTALL') {
-            const base = 'https://github.com/qdTXTbp/FuFumidi/releases/';
-            void bridge.update.openExternal(base + (launchChannel === 'beta' ? 'tag/beta' : 'latest'));
-            return;
-          }
-          if (!rr || !rr.ok) app.toast(updateFailure(rr), 'error');
-        }).catch(() => {});
-      });
-  }, 2500);
+        if (!rr || !rr.ok) app.toast(updateFailure(rr), 'error');
+      }).catch(error => app.toast(updateFailure({ error: error.message }), 'error'));
+    });
 }
 
 function goDownloadWallpaper() {
@@ -1011,8 +1016,12 @@ _endHold();
     </Transition>
     <Transition name="ov">
       <AppearancePanel v-if="state.ui.appearanceOpen" />
-    <LanguageWelcome v-if="firstRunLangOpen" @done="finishLanguage" />
-    <GuideOverlay v-if="state.ui.guideOpen" />
+    </Transition>
+    <Transition name="ov">
+      <LanguageWelcome v-if="firstRunLangOpen" @done="finishLanguage" />
+    </Transition>
+    <Transition name="ov">
+      <GuideOverlay v-if="state.ui.guideOpen" />
     </Transition>
     <Transition name="ov">
       <ChangeLogOverlay v-if="state.ui.changelogOpen" />
@@ -1030,7 +1039,7 @@ _endHold();
             <b>{{ state.dialog.title }}</b>
             <button class="icon-btn" style="margin-left:auto" :title="t('关闭')" :aria-label="t('关闭')" @click="cancelDialog"><Icon name="close" :size="14" /></button>
           </div>
-          <div class="small" style="padding:var(--sp-1) 2px;line-height:1.6;color:var(--ink);white-space:pre-wrap">{{ state.dialog.msg }}</div>
+          <div class="small" style="padding:var(--sp-1) 2px;line-height:1.6;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto" tabindex="0">{{ state.dialog.msg }}</div>
           <input v-if="state.dialog.kind === 'prompt'" id="global-prompt-input" name="global-prompt-input" v-model="state.dialog.value" class="text-input" style="width:100%" :aria-label="state.dialog.title" @keydown.enter.prevent="submitDialog" @keydown.esc.stop="cancelDialog" />
           <div class="ed-modal-foot">
             <button v-if="state.dialog.kind !== 'alert'" class="btn sm ghost" @click="cancelDialog">{{ state.dialog.cancelText || t('取消') }}</button>

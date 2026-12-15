@@ -9,6 +9,7 @@
     必须在解压前把清单摊给用户看。所以这里只取**目录数据**，下载与安装仍走主进程。
 -->
 <script setup lang="ts">
+import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import PluginIcon from '../components/PluginIcon.vue';
@@ -104,6 +105,7 @@ async function load() {
 function isInstalled(p: any) { return !!p.installedVersion; }
 function hasUpdate(p: any) { return !!p.update && p.compatible !== false; }
 function failure(r: any, fallback: string) {
+  if (r?.code === 'ID_MISMATCH') return t('插件包标识与目录不一致');
   return r?.error || (r?.code === 'BUSY' ? t('有任务正在处理，请稍后重试') : t(fallback));
 }
 function human(n: number) {
@@ -119,7 +121,7 @@ async function download(p?: any) {
   busySlug.value = p?.slug || 'local';
   installError.value = '';
   try {
-    const r = p ? await bridge.plugins.installFromPlatform(p.slug, p.version) : await bridge.plugins.importZip();
+    const r = p ? await bridge.plugins.installFromPlatform(p.slug, p.version, p.manifest?.id || p.slug) : await bridge.plugins.importZip();
     if (!r.ok) {
       if (r.code !== 'CANCELED') toast(failure(r, '下载失败'), 'bad');
       return;
@@ -154,6 +156,7 @@ function cancel() {
   confirm.value = null;
 }
 const switching = ref('');
+useUpdateGuard(() => switching.value || busySlug.value || confirm.value ? 'PLUGIN_ACTIVE' : null);
 async function loadLocal() {
   try { localPlugins.value = await bridge.plugins.list(); }
   catch (e) { toast(String(e), 'bad'); }
@@ -191,6 +194,16 @@ function sigLabel(sig: any) {
   if (st === 'unknown') return t('缺少验签公钥');
   return t('未签名');
 }
+const permissionText: Record<string, string> = {
+  'engine': '运行本地 Python 引擎脚本',
+  'engine.run': '运行本地 Python 引擎脚本',
+  'settings': '读写本插件自己的设置',
+  'ui': '向插件窗口发送界面消息和提示',
+  'events': '监听并发送应用事件',
+  'app': '读取当前曲目的基本信息',
+  'commands': '注册可由界面调用的命令',
+};
+function permissionLabel(name: string) { return t(permissionText[name] || name); }
 async function rollback(p: any) {
   if (switching.value || busySlug.value || !p.previousVersion) return;
   closeDetails();
@@ -218,7 +231,7 @@ async function doUninstall() {
   const p = uninstallTarget.value;
   if (!p) return;
   try {
-    const r = await bridge.plugins.uninstall?.(p.id, { keepSettings: uninstallKeepSettings.value });
+    const r = await protectWrite<any>(() => bridge.plugins.uninstall(p.id, { keepSettings: uninstallKeepSettings.value }));
     if (!r || !r.ok) { toast((r && r.error) || t('无法删除插件'), 'bad'); return; }
     toast(t('已卸载插件：') + p.name + (r.trashedTo ? t('（文件已移入回收目录）') : ''), 'ok');
     uninstallTarget.value = null;
@@ -356,6 +369,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           <div class="pc-inst-ic"><PluginIcon :icon="localIcon(p)" :name="p.name" :size="18" /></div>
           <div class="pc-inst-info">
             <div class="pc-inst-title"><b>{{ p.name }}</b><span class="pc-ver">v{{ p.version }}</span><span v-if="p.builtin" class="pc-badge">{{ t('内置') }}</span><span class="pc-badge" :class="{ on: p.status === 'ready' }">{{ statusLabel(p) }}</span></div>
+            <small v-if="p.author">{{ p.author }}</small>
             <small>{{ p.error || p.description || p.id }}</small>
           </div>
           <button v-if="p.upgrade" class="btn sm primary pc-upgrade" :disabled="!!busySlug || !!switching || loading"
@@ -426,6 +440,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           </div>
           <p class="pc-sum">{{ p.summary || (p.manifest && p.manifest.description) || t('暂无简介') }}</p>
           <div class="pc-meta">
+            <span class="pc-badge" :class="{ on: p.compatible === true }">{{ p.compatible === true ? t('兼容当前版本') : p.compatible === false ? t('与当前版本不兼容') : t('兼容性未声明') }}</span>
             <span v-if="p.category" class="pc-chip">{{ t(categories[p.category] || p.category) }}</span>
             <span v-if="p.size">{{ human(p.size) }}</span>
             <span v-if="p.downloads != null">{{ p.downloads }} {{ t('次下载') }}</span>
@@ -444,6 +459,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         <div class="pc-dlg-body">
           <p class="pc-desc">{{ storeDetail.summary || storeDetail.manifest?.description }}</p>
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ storeDetail.version }}</b></div>
+          <div v-if="(storeDetail.manifest?.apiVersion ?? storeDetail.apiVersion) != null" class="pc-kv"><span>{{ t('API 版本') }}</span><b>v{{ storeDetail.manifest?.apiVersion ?? storeDetail.apiVersion }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ storeDetail.manifest?.author || "—" }}</b></div>
           <div v-for="[field, label] in detailFields" :key="field" v-show="storeDetail[field] || storeDetail.manifest?.[field]" class="pc-kv">
             <span>{{ t(label) }}</span><b>{{ storeDetail[field] || storeDetail.manifest?.[field] }}</b>
@@ -468,12 +484,15 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         <div class="pc-dlg-body">
           <div class="pc-kv"><span>{{ t('名称') }}</span><b>{{ confirm.manifest.name }}</b></div>
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ confirm.manifest.version }}</b></div>
+          <div class="pc-kv"><span>{{ t('API 版本') }}</span><b>{{ confirm.manifest.apiVersion == null ? t('旧版兼容接口') : 'v' + confirm.manifest.apiVersion }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ confirm.manifest.author || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('入口') }}</span><b>{{ confirm.manifest.entry || 'index.js' }}</b></div>
           <div v-if="confirm.existing" class="pc-kv"><span>{{ t('当前版本') }}</span><b>{{ confirm.existing.version }}</b></div>
           <p class="pc-desc">{{ confirm.source }}</p>
-          <div v-if="confirm.manifest.permissions && confirm.manifest.permissions.length" class="pc-kv"><span>{{ t('权限') }}</span><b>{{ confirm.manifest.permissions.join(' · ') }}</b></div>
-          <div class="pc-kv"><span>{{ t('签名') }}</span><b>{{ sigLabel(confirm.manifest.signature) }}</b></div>
+          <div v-if="confirm.manifest.permissions && confirm.manifest.permissions.length" class="pc-kv"><span>{{ t('权限') }}</span><b>{{ confirm.manifest.permissions.map(permissionLabel).join(' · ') }}</b></div>
+          <p v-if="!confirm.manifest.permissionsDeclared" class="pc-warn">{{ t('未声明权限，宿主按旧版兼容模式允许调用。') }}</p>
+          <div class="pc-kv"><span>{{ t('清单签名') }}</span><b>{{ sigLabel(confirm.manifest.signature) }}</b></div>
+          <div class="pc-kv"><span>SHA-256</span><b class="pc-hash">{{ confirm.sha256 }}</b></div>
           <p class="pc-desc">{{ confirm.manifest.description || '' }}</p>
           <p v-if="confirm.files.length" class="pc-files">{{ t('包内文件（') }}{{ confirm.files.length }}{{ t(' 个）：') }}{{ confirm.files.slice(0, 12).map((file: any) => file.path).join('、') }}{{ confirm.files.length > 12 ? ' …' : '' }}</p>
           <p v-if="installError" class="pc-warn" role="alert">{{ installError }}</p>
@@ -498,7 +517,18 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ detailTarget.version || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ detailTarget.author || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('状态') }}</span><b>{{ statusLabel(detailTarget) }}</b></div>
-          <div class="pc-kv"><span>{{ t('权限') }}</span><b>{{ (detailTarget.permissions && detailTarget.permissions.length) ? detailTarget.permissions.join(' · ') : t('未声明') }}</b></div>
+          <div class="pc-kv"><span>{{ t('应用版本范围') }}</span><b>{{ detailTarget.appVersionRange || t('兼容性未声明') }}</b></div>
+          <div class="pc-kv"><span>{{ t('API 版本') }}</span><b>{{ detailTarget.apiVersion == null ? t('旧版兼容接口') : 'v' + detailTarget.apiVersion }}</b></div>
+          <div class="pc-kv"><span>{{ t('上一个可用版本') }}</span><b>{{ detailTarget.previousVersion ? 'v' + detailTarget.previousVersion : t('无') }}</b></div>
+          <div class="pc-kv"><span>{{ t('安装来源') }}</span><b>{{ detailTarget.builtin ? t('内置') : detailTarget.receipt?.source === 'platform' ? t('插件平台') : detailTarget.receipt?.source === 'local' ? t('导入本地 ZIP') : t('未记录') }}</b></div>
+          <template v-if="detailTarget.receipt">
+            <div class="pc-kv"><span>{{ t('清单签名') }}</span><b>{{ sigLabel({ state: detailTarget.receipt.signature }) }}</b></div>
+            <div class="pc-kv"><span>SHA-256</span><b class="pc-hash">{{ detailTarget.receipt.sha256 }}</b></div>
+            <p class="pc-desc">{{ t('安装时的压缩包摘要和清单签名仅供核对，未重新检查当前文件。') }}</p>
+          </template>
+          <div class="pc-kv"><span>{{ t('权限') }}</span><b>{{ detailTarget.permissions?.map(permissionLabel).join(' · ') || (detailTarget.permissionsDeclared ? t('无') : t('未声明')) }}</b></div>
+          <p v-if="!detailTarget.permissionsDeclared" class="pc-warn">{{ t('未声明权限，宿主按旧版兼容模式允许调用。') }}</p>
+          <p v-if="detailTarget.apiVersion == null" class="pc-warn">{{ t('旧版插件未声明 API 版本，按兼容模式加载。') }}</p>
           <div class="pc-kv"><span>{{ t('命令') }}</span><b>{{ (detailTarget.commands && detailTarget.commands.length) ? detailTarget.commands.join(' · ') : t('无') }}</b></div>
           <p v-if="detailTarget.error" class="pc-warn">{{ detailTarget.error }}</p>
           <p class="pc-desc">{{ detailTarget.description || '—' }}</p>
@@ -506,6 +536,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         </div>
         <div class="pc-dlg-foot">
           <button class="btn sm" @click="closeDetails">{{ t('关闭') }}</button>
+          <button class="btn sm" @click="openPluginDir">{{ t('打开插件目录') }}</button>
           <button v-if="detailTarget.previousVersion" class="btn sm pc-rollback" :disabled="!!switching || !!busySlug"
             @click="rollback(detailTarget)">{{ t('恢复插件版本') }} · v{{ detailTarget.previousVersion }}</button>
           <button v-if="!detailTarget.builtin" class="btn sm danger" @click="askUninstall(detailTarget); closeDetails()">{{ t('卸载') }}</button>
@@ -622,7 +653,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-inst { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: 13px 15px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 72%, transparent); }
 .pc-inst-open { flex: none; }
 .pc-inst-uninstall { flex: none; color: var(--error); border-color: color-mix(in srgb, var(--error) 35%, var(--hairline)); }
-.pc-keep { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text2); }
+.pc-keep { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text2); }
 .pc-inst-ic { width: 36px; height: 36px; flex: none; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 9%, transparent); }
 .pc-inst-info { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pc-inst-title { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
@@ -663,7 +694,8 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-x:hover { background: var(--surface-soft); color: var(--text); }
 .pc-dlg-body { padding: 14px 16px; display: flex; flex-direction: column; gap: var(--sp-2); }
 .pc-kv { display: flex; gap: var(--sp-3); font-size: var(--fs-sm); }
-.pc-kv span { width: 48px; flex: none; color: var(--text3); }
+.pc-hash { font-family: monospace; user-select: all; }
+.pc-kv span { width: 30%; overflow-wrap: anywhere; flex: none; color: var(--text3); }
 .pc-kv b { min-width: 0; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .pc-desc { margin: 2px 0 0; color: var(--text2); font-size: var(--fs-sm); line-height: 1.7; }
 .pc-files { margin: 0; color: var(--text3); font-size: var(--fs-xs); line-height: 1.6; overflow-wrap: anywhere; }

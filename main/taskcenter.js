@@ -20,6 +20,44 @@ function createTaskCenter(opts = {}) {
   const maxTasks = Math.max(10, Number(opts.maxTasks) || 200);
   const maxLogs = Math.max(10, Number(opts.maxLogs) || 200);
   const tasks = new Map();
+
+  // 同一主进程共享推理资源。转录沿用界面的 1–4 并行，分离和翻唱独占。
+  // 队首独占任务等待时不再放行后来的转录，避免长批次饿死其他任务。
+  const waiting = [];
+  const executing = new Set();
+  const maxSharedInference = Math.max(1, Number(opts.maxSharedInference) || 4);
+  function dispatch() {
+    while (waiting.length) {
+      const next = waiting[0];
+      if (executing.size && (!next.shared || executing.size >= maxSharedInference
+          || !executing.values().next().value.shared)) return;
+      waiting.shift();
+      executing.add(next);
+      next.resolve(true);
+    }
+  }
+  function requestInference(kind) {
+    const entry = { shared: kind === 'transcribe' };
+    const ready = new Promise(resolve => { entry.resolve = resolve; });
+    waiting.push(entry);
+    dispatch();
+    function cancelWaiting() {
+      const index = waiting.indexOf(entry);
+      if (index < 0) return false;
+      waiting.splice(index, 1);
+      entry.resolve(false);
+      dispatch();
+      return true;
+    }
+    return {
+      ready, cancelWaiting,
+      get queued() { return waiting.includes(entry); },
+      release() {
+        if (executing.delete(entry)) dispatch();
+        else cancelWaiting();
+      },
+    };
+  }
   let seq = 0;
   let dirty = false;
   let flushTimer = null;
@@ -28,7 +66,7 @@ function createTaskCenter(opts = {}) {
     return {
       id: t.id, kind: t.kind, title: t.title, status: t.status, progress: t.progress,
       startedAt: t.startedAt, endedAt: t.endedAt,
-      result: t.result, error: t.error, logs: t.logs.slice(-maxLogs),
+      result: t.result, error: t.error, issue: t.issue, logs: t.logs.slice(-maxLogs),
       cancelable: t.cancelable, modelId: t.modelId, paused: !!t.paused,
     };
   }
@@ -101,7 +139,7 @@ function createTaskCenter(opts = {}) {
         return true;
       },
       done(result) { done('done', { result, progress: 1 }); },
-      fail(err) { done('error', { error: String((err && err.message) || err || 'unknown') }); },
+      fail(err, issue) { done('error', { issue, error: String((err && err.message) || err || 'unknown') }); },
       cancel() { return cancel(id); },
       snapshot() { return snapshot(t); },
     };
@@ -146,7 +184,7 @@ function createTaskCenter(opts = {}) {
     return { ok: true, removed: n };
   }
 
-  return { register, cancel, markCanceled, list, get, size, clear, clearFinished, flush };
+  return { requestInference, register, cancel, markCanceled, list, get, size, clear, clearFinished, flush };
 }
 
 /** 单例（主进程用）：main.js 创建并注入 emit（Electron 窗口广播） */

@@ -11,12 +11,14 @@ export const useTasksStore = defineStore("tasks", {
   state: () => ({
     tasks: [] as TaskItem[],
     loaded: false,
+    inspectId: '',
   }),
   getters: {
     running: (s) => s.tasks.filter((t) => t.status === 'running'),
     runningCount(): number { return this.running.length; },
   },
   actions: {
+    inspect(id: string) { this.inspectId = id; },
     async refresh() {
       try {
         const list = await fuApi.tasks?.list?.();

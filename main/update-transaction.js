@@ -50,6 +50,7 @@ function checkSpace(root, entries) {
   if (stats.bavail * stats.bsize < required) {
     throw Object.assign(new Error('Insufficient update staging space'), { code: 'ENOSPC', required });
   }
+  return required;
 }
 
 function hashFile(file) {
@@ -135,7 +136,7 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, database, b
     assertPlainPath(root, file);
   }
   fs.accessSync(dataRoot, fs.constants.R_OK);
-  checkSpace(root, entries);
+  const stagingBytes = checkSpace(root, entries);
   const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
   try {
     const extracted = safeExtractAllTo(zip, path.join(work, 'stage'), {
@@ -143,7 +144,7 @@ function prepare({ archive, root, dataRoot, version, previousDbMode, database, b
     });
     if (!extracted.ok) throw new Error(extracted.error);
     for (const file of files) hashes[file] = hashFile(path.join(work, 'stage', file));
-    const state = { work, root, dataRoot, version, previousDbMode, database, files, hashes, pid: process.pid, token: crypto.randomUUID() };
+    const state = { stagingBytes, work, root, dataRoot, version, previousDbMode, database, files, hashes, pid: process.pid, token: crypto.randomUUID() };
     fs.writeFileSync(path.join(work, 'transaction.json'), JSON.stringify(state), { flag: 'wx' });
     return state;
   } catch (error) {
@@ -199,6 +200,7 @@ async function verifyStartup({ app, dataRoot, db }) {
   const state = JSON.parse(fs.readFileSync(path.join(work, 'transaction.json'), 'utf8'));
   if (state.token !== token || state.version !== app.getVersion()
       || path.resolve(dataRoot).toLowerCase() !== path.resolve(state.dataRoot).toLowerCase()) throw new Error('Update startup mismatch');
+  checkRuntimeRequirements(root, app.getAppPath ? app.getAppPath() : path.join(root, 'resources', 'app.asar'));
   if (state.database) {
     const digest = fs.readFileSync(path.join(work, 'database.sha256'), 'utf8');
     await db.verifyUpdateDatabase(state.database, digest);
@@ -226,4 +228,27 @@ async function acknowledge({ work, token, db }) {
   throw new Error('Update commit timed out');
 }
 
-module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted };
+/** Fail closed when a transactional app update expects a Python runtime that the
+ * installed resources/python does not provide. The caller rolls the update back;
+ * moving the bundled runtime itself requires the full installer path. */
+function checkRuntimeRequirements(root, appPath) {
+  let req;
+  try {
+    req = JSON.parse(fs.readFileSync(path.join(appPath, 'runtime-requirements.json'), 'utf8'));
+  } catch (_) { throw new Error('Missing runtime requirements manifest'); }
+  if (!req || req.runtimeApi !== 1) throw new Error('Unsupported runtime requirements manifest');
+  if (req.python) {
+    const dll = String(req.python.dll || '');
+    const m = /^python(\d)(\d+)\.dll$/i.exec(dll);
+    if (!m || (req.python.abi && String(req.python.abi).toLowerCase() !== ('cp' + m[1] + m[2]))) {
+      throw new Error('Invalid Python runtime requirement');
+    }
+    const pyRoot = path.join(root, 'resources', 'python');
+    if (!fs.existsSync(path.join(pyRoot, 'python.exe')) || !fs.existsSync(path.join(pyRoot, dll))) {
+      throw new Error('Bundled Python runtime does not satisfy ' + String(req.python.version || req.python.abi || dll) + '; use the full installer');
+    }
+  }
+  return req;
+}
+
+module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted, checkRuntimeRequirements };

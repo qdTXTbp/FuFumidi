@@ -7,6 +7,7 @@ const PluginHost = require('../plugin-host');
 const Paths = require('./paths');
 const Installer = require('./plugin-install');
 const Registry = require('./plugin-registry');
+const { apiCompatible } = require('../plugin-contract');
 const semver = require('semver');
 const { createHash } = require('node:crypto');
 
@@ -63,8 +64,16 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       const registry = Registry.read(PLUGINS_USER_DIR());
       return pluginHost.list().map(plugin => {
         const entry = registry.plugins[plugin.id];
-        const previous = entry && !entry.removed && !entry.pendingActivation && entry.rollback;
-        return { ...plugin, previousVersion: previous?.version || null };
+        const active = !plugin.builtin && entry && !entry.removed && !entry.pendingActivation &&
+          entry.version === plugin.version && entry.dir && plugin.dir &&
+          path.resolve(PLUGINS_USER_DIR(), entry.dir) === path.resolve(plugin.dir);
+        const previous = active && entry.rollback;
+        const raw = active && entry.receipt;
+        // Historical ZIP metadata only. Never expose registry settings or backup paths.
+        const receipt = raw && ['platform', 'local'].includes(raw.source) &&
+          ['valid', 'unsigned', 'unknown'].includes(raw.signature) && /^[a-f0-9]{64}$/.test(raw.sha256)
+          ? { source: raw.source, sha256: raw.sha256, signature: raw.signature } : null;
+        return { ...plugin, receipt, previousVersion: previous?.version || null };
       });
     }
     ipcMain.handle('plugins:list', listPlugins);
@@ -146,7 +155,8 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       return { ...result, plugins: result.plugins?.map((p) => {
         const range = p.manifest?.appVersionRange || p.appVersionRange;
         const current = installed.get(p.manifest?.id || p.slug);
-        return { ...p, appVersionRange: range || '', compatible: range ? semver.satisfies(app.getVersion(), range, { includePrerelease: true }) : null,
+        const apiOk = apiCompatible({ apiVersion: p.manifest?.apiVersion ?? p.apiVersion });
+        return { ...p, appVersionRange: range || '', compatible: apiOk ? (range ? semver.satisfies(app.getVersion(), range, { includePrerelease: true }) : null) : false,
           installedVersion: current, update: !!(semver.valid(current) && semver.valid(p.version) && semver.gt(p.version, current)),
           downgrade: !!(semver.valid(current) && semver.valid(p.version) && semver.lt(p.version, current)) };
       }) };
@@ -184,8 +194,8 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
         return { ok: false, code: 'PACKAGE_READ_FAILED', error: error.message };
       }
     }
-    ipcMain.handle('plugins:installFromPlatform', (event, slug, version) => prepareInstall(event, () =>
-      Installer.download({ ...installOptions(), baseUrl: platformBase(), slug, version })));
+    ipcMain.handle('plugins:installFromPlatform', (event, slug, version, expectedId) => prepareInstall(event, () =>
+      Installer.download({ ...installOptions(), baseUrl: platformBase(), slug, version, expectedId })));
     ipcMain.handle('plugins:importZip', (event) => prepareInstall(event, async () => {
       const { dialog } = require('electron');
       const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'ZIP', extensions: ['zip'] }] });

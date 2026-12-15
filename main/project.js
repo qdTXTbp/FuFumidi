@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const Paths = require('./paths');
 const { inspectEntries } = require('./zip-safe');
 const autosave = require('./autosave');
+const Archive = require('./project-archive');
 
 /** 与前端 `song_project.js` 的 ASSET_ID_RE 保持一致 */
 const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -45,42 +46,67 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     const json = p.json;
     if (!json || typeof json !== 'object') return { ok: false, error: '没有可保存的工程数据' };
 
+    if (json.format !== 'fufumidi-song' || json.version !== 1 || !Array.isArray(json.tracks) || !json.tracks.length) {
+      return { ok: false, code: 'VERIFY_FAILED' };
+    }
+    const original = String(p.originalPath || '');
     let target = String(p.filePath || '');
-    if (!target) {
+    const direct = !!target;
+    if (!direct) {
+      const suggestion = String(original ? path.parse(original).name : p.suggestName || 'untitled').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120);
       const r = await dialog.showSaveDialog({
         title: '保存工程',
-        defaultPath: (p.suggestName || 'untitled') + '.fufumidi',
+        defaultPath: suggestion + (original ? '-copy' : '') + '.fufumidi',
         filters: [{ name: 'FuFumidi 工程', extensions: ['fufumidi'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
       target = r.filePath;
     }
-    if (!/\.fufumidi$/i.test(target)) target += '.fufumidi';
 
     try {
+      const selected = target;
+      if (!/\.fufumidi$/i.test(target)) target += '.fufumidi';
+      if (Archive.sameFile(original, target)) return { ok: false, code: 'COPY_REQUIRED' };
+      const expected = Archive.revision(target);
+      // An extension added after the dialog did not receive overwrite confirmation.
+      if ((!direct && Archive.sameFile(p.currentPath, target) && expected !== p.revision) ||
+          (target !== selected && expected) || (direct && (!p.revision || expected !== p.revision))) {
+        return { ok: false, code: 'CHANGED' };
+      }
       const AdmZip = require('adm-zip');
       const zip = new AdmZip();
-      zip.addFile('project.json', Buffer.from(JSON.stringify(json, null, 2), 'utf8'));
-
-      // 逐个塞 `files/`；源文件读不到就记下来，最后一起报给用户 ——
-      // 一次丢文件不该让整次保存失败（否则用户会以为程序坏了）
       const missing = [];
-      for (const a of (p.assets || [])) {
-        const id = String((a && a.id) || '');
-        const name = String((a && a.fileName) || 'audio');
-        if (!ASSET_ID_RE.test(id)) { missing.push(name + '（资产 id 非法）'); continue; }
-        const src = String((a && a.srcPath) || '');
-        if (!src || !fs.existsSync(src)) { missing.push(name); continue; }
-        try {
-          zip.addFile('files/' + id + extOf(name), fs.readFileSync(src));
-        } catch (e) {
-          missing.push(name + '（读取失败：' + String(e && e.message || e) + '）');
-        }
+      const missingIds = [];
+      const assets = Object.create(null);
+      const manifest = json.assets || {};
+      const used = new Set();
+      for (const a of p.assets || []) {
+        const id = String(a?.id || '');
+        const name = String(a?.fileName || 'audio');
+        if (!ASSET_ID_RE.test(id) || !Object.hasOwn(manifest, id)) return { ok: false, code: 'VERIFY_FAILED' };
+        const entry = 'files/' + id + extOf(name);
+        let bytes;
+        try { bytes = fs.readFileSync(String(a.srcPath || '')); }
+        catch (_) { missing.push(name); missingIds.push(id); continue; }
+        if (!bytes.length) { missing.push(name); missingIds.push(id); continue; }
+        if (assets[id] && Archive.validAudio(bytes, assets[id])) continue;
+        if (used.has(id.toLowerCase())) return { ok: false, code: 'VERIFY_FAILED' };
+        used.add(id.toLowerCase());
+        assets[id] = { name, entry, bytes: bytes.length, sha256: Archive.digest(bytes) };
+        zip.addFile(entry, bytes);
       }
-
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      zip.writeZip(target);
-      return { ok: true, filePath: target, missing };
+      if (missing.length) return { ok: false, code: 'MISSING_AUDIO', missing, missingIds };
+      if (Object.keys(manifest).some(id => !assets[id]) ||
+          json.tracks.some(track => track.kind === 'audio' && !assets[track.audio?.asset])) {
+        return { ok: false, code: 'MISSING_AUDIO' };
+      }
+      const document = { ...json, assets, packageRevision: 1 };
+      if (original || p.migratedAt) {
+        const at = p.migratedAt ? new Date(p.migratedAt) : new Date();
+        document.migration = { fromPackageRevision: 0, at: at.toISOString() };
+      }
+      const result = Archive.commitArchive(target, zip, document, expected, original);
+      return { ...result, migratedAt: document.migration?.at };
     } catch (e) {
       return { ok: false, error: '保存失败：' + String(e && e.message || e) };
     }
@@ -126,8 +152,9 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       });
     }
 
-    let zip;
+    let zip, revision;
     try {
+      revision = Archive.revision(fp);
       const AdmZip = require('adm-zip');
       zip = new AdmZip(fp);
     } catch (e) {
@@ -142,7 +169,7 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     }
 
     // 整包先过一遍条目校验（绝对路径 / `..` / 重名 / 解压炸弹），任一不满足就整包拒绝
-    const check = inspectEntries(zip, dir, { maxEntries: 4096, maxTotalBytes: 4 * 1024 * 1024 * 1024 });
+    const check = inspectEntries(zip, dir, Archive.limits);
     if (!check.ok) return { ok: false, error: check.error };
 
     const entry = zip.getEntry('project.json');
@@ -155,6 +182,11 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       return { ok: false, error: 'project.json 解析失败：' + String(e && e.message || e) };
     }
 
+    if (json?.format !== 'fufumidi-song' || json.version !== 1 || !Array.isArray(json.tracks) ||
+        (json.packageRevision != null && json.packageRevision !== 1)) {
+      return { ok: false, code: 'UNSUPPORTED_PROJECT' };
+    }
+    const legacy = json.packageRevision == null;
     // 只解「清单里登记过的」资产
     const allowed = new Set();
     const assets = (json && json.assets && typeof json.assets === 'object') ? json.assets : {};
@@ -162,7 +194,7 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       if (ASSET_ID_RE.test(id)) allowed.add(id.toLowerCase());
     }
 
-    const resolved = {};
+    const resolved = Object.create(null);
     for (const e of zip.getEntries()) {
       const name = String(e.entryName == null ? '' : e.entryName).replace(/\\/g, '/');
       const m = name.match(FILES_ENTRY_RE);
@@ -170,15 +202,36 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       if (!allowed.has(m[1].toLowerCase())) continue;
       try {
         if (e.isDirectory) continue;
-        const dest = path.join(dir, m[1] + (m[2] || ''));
-        fs.writeFileSync(dest, e.getData());
+        const bytes = e.getData();
+        if (!legacy && (resolved[m[1]] || assets[m[1]]?.entry !== name || !Archive.validAudio(bytes, assets[m[1]]))) {
+          return { ok: false, code: 'INVALID_AUDIO' };
+        }
+        // Reuse unchanged audio across edits without overwriting a track still in use.
+        const hash = legacy ? Archive.digest(bytes) : assets[m[1]].sha256;
+        const dest = path.join(dir, hash + (m[2] || ''));
+        const old = fs.lstatSync(dest, { throwIfNoEntry: false });
+        if (old && !old.isFile()) throw Error('Invalid audio cache entry');
+        if (!old || old.size !== bytes.length || Archive.digest(fs.readFileSync(dest)) !== hash) {
+          const tmp = path.join(dir, crypto.randomUUID() + '.tmp');
+          try {
+            fs.writeFileSync(tmp, bytes, { flag: 'wx' });
+            fs.renameSync(tmp, dest);
+          } finally { fs.rmSync(tmp, { force: true }); }
+        }
         resolved[m[1]] = dest;
       } catch (err) {
         // 单个资产解不出来不影响其它轨，缺的会在前端由 missingAssets() 提示
       }
     }
 
-    return { ok: true, filePath: fp, json, resolved, cacheDir: dir };
+    if (!legacy && (Object.keys(assets).some(id => !resolved[id]) ||
+        json.tracks.some(track => track?.kind === 'audio' && !resolved[track.audio?.asset]))) {
+      return { ok: false, code: 'INVALID_AUDIO' };
+    }
+    try {
+      if (revision !== Archive.revision(fp)) return { ok: false, code: 'CHANGED' };
+    } catch (_) { return { ok: false, code: 'CHANGED' }; }
+    return { ok: true, filePath: fp, json, resolved, cacheDir: dir, revision, legacy };
   });
 
   /* ------------------------------------------------ 分轨导出：伴奏源文件复制 */

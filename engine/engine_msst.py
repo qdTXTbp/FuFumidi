@@ -329,6 +329,8 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
                 "normalize": None if model_type == "vr" else normalize,
             },
         )
+        from engine_perf import report_execution
+        report_execution("MSST", getattr(separator, "device", None) or _sep_dev)
         _log(log_cb, "模型加载完成，开始分离…")
 
         instruments = list(separator.config.training.instruments)

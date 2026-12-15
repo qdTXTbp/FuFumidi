@@ -52,7 +52,7 @@ export function normalizeDawprojectModel(raw = {}) {
   let denominator = Math.round(clamp(num(ts.denominator, 4), 1, 32));
   // 拍号分母规范成 2 的幂（XSD 不限制，但 DAW 一般只接受 1/2/4/8/16/32）
   denominator = Math.pow(2, Math.round(Math.log2(denominator)));
-  const tracksIn = Array.isArray(raw.tracks) ? raw.tracks.slice(0, MAX_TRACKS) : [];
+  const tracksIn = Array.isArray(raw.tracks) ? raw.tracks.filter(tr => tr?.notes?.length).slice(0, MAX_TRACKS) : [];
   const tracks = [];
   for (const t of tracksIn) {
     if (!t) continue;
@@ -85,7 +85,7 @@ export function normalizeDawprojectModel(raw = {}) {
     .filter((m) => Number.isFinite(m.time) && m.time >= 0)
     .slice(0, 500);
   const durationBeats = Math.max(0, num(raw.durationBeats, 0)) ||
-    Math.max(1, ...tracks.map((t) => Math.max(...t.notes.map((n) => n.start + n.duration))));
+    tracks.reduce((end, tr) => tr.notes.reduce((max, n) => Math.max(max, n.start + n.duration), end), 1);
   return {
     title: String(raw.title || 'Untitled').slice(0, 200),
     artist: String(raw.artist || '').slice(0, 200),
@@ -111,17 +111,21 @@ export function songToDawprojectModel(song, opts = {}) {
       duration: Math.max(1, Number(n.end) - Number(n.start)) / tpb,
       key: n.midi,
       vel: Number(n.vel == null ? 80 : n.vel) / 127,
-      ch: Number(n.ch) || 0,
+      ch: Number(n.ch ?? tr.ch) || 0,
     })),
   }));
   return normalizeDawprojectModel({
     title: opts.title || (s.name || s.title || 'Untitled'),
     artist: opts.artist || s.artist || '',
     album: opts.album || s.album || '',
-    bpm: s.bpm || 120,
-    timeSignature: s.timeSignature || { numerator: 4, denominator: 4 },
+    bpm: s.tempoMap?.[0]?.us > 0 ? 60e6 / s.tempoMap[0].us : s.initialBpm || s.bpm || 120,
+    timeSignature: s.sigMap?.length
+      ? { numerator: s.sigMap[0].num, denominator: s.sigMap[0].den }
+      : s.timeSignature || { numerator: 4, denominator: 4 },
     tracks,
-    markers: opts.markers || [],
+    markers: opts.markers || (s.tracks || []).flatMap(tr => (tr.events || [])
+      .filter(e => e.type === 'marker' && e.text)
+      .map(e => ({ name: e.text, time: e.tick / tpb }))),
     durationBeats: totalTicks / tpb,
   });
 }
@@ -228,6 +232,28 @@ export function makeDawprojectFiles(model, opts = {}) {
 }
 
 /** 解析 project.xml（只读回本模块能识别的子集；用于自测/导入预览）。 */
+export function verifyDawproject(song, model, xml) {
+  const source = song.tracks.filter(tr => tr.notes?.length);
+  const result = parseProjectXml(xml);
+  const sig = result.timeSignature;
+  if (!result.ok || !result.version || result.tracks.length !== source.length ||
+      result.tracks.length !== model.tracks.length || result.bpm !== model.bpm ||
+      sig.numerator !== model.timeSignature.numerator || sig.denominator !== model.timeSignature.denominator ||
+      result.markers.length !== model.markers.length) return false;
+  const count = song.tracks.reduce((n, tr) => n + (tr.events || []).filter(e => e.type === 'marker' && e.text).length, 0);
+  if (result.markers.length !== count || result.markers.some((m, i) =>
+    m.name !== model.markers[i].name || Math.abs(m.time - model.markers[i].time) > 1e-6)) return false;
+  return result.tracks.every((track, i) => {
+    const expected = model.tracks[i];
+    return track.name === expected.name && track.notes.length === source[i].notes.length &&
+      track.notes.length === expected.notes.length && track.notes.every((note, k) => {
+        const n = expected.notes[k];
+        return n.start === note.start && n.duration === note.duration && n.key === note.key &&
+          n.ch === note.ch && n.vel === note.vel;
+      });
+  });
+}
+
 export function parseProjectXml(xml) {
   const text = String(xml || '');
   if (!/<Project\b/.test(text)) return { ok: false, error: '缺少 Project 根节点' };
