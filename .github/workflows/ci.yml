@@ -120,7 +120,6 @@ jobs:
     env:
       # E2E plugin-center fixture is served on 127.0.0.1; never route it via a runner proxy.
       NO_PROXY: 127.0.0.1,localhost
-      no_proxy: 127.0.0.1,localhost
     permissions:
       contents: read
     steps:
