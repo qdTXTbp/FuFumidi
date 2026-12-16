@@ -688,19 +688,66 @@ function drawScoreNote(g, lay, n, x, y, midY, top, bottom, ctxInfo) {
 }
 function pal_canvas(g) { const p = themeColors(); return p.canvas || '#fff'; }
 function pal_stone(g) { const p = themeColors(); return p.stone || '#888'; }
-function draw() {
+// 播放时 rAF 只移动播放头：把不含播放头的静态层缓存成位图，复用而不是每帧
+// 重画 6 万音符（300Hz 屏上尤其明显）。任何 dirty 重绘/滚动/尺寸变化都会重拍缓存。
+let staticSnapshot = null;
+let staticKey = '';
+let lastPlayheadTick = null;
+function staticKeyOf(W, HK, dpr) {
+  return [W, HK, dpr, viewTick.value, pxPerTick.value, rowH.value, props.trackIndex].join('|');
+}
+function paintPlayhead(pal, W, HK, curTick) {
+  const px = tickToX(curTick);
+  const pg = ctx2d.createLinearGradient(0, 0, 0, HK);
+  pg.addColorStop(0, pal.playhead); pg.addColorStop(1, pal.playheadSoft);
+  ctx2d.fillStyle = pg;
+  ctx2d.fillRect(px - 1, 0, 2.5, HK);
+  ctx2d.fillStyle = pal.playhead; ctx2d.fillRect(px - 4, 0, 8, 3);
+}
+
+function draw(reuseStatic = false) {
   const cv = canvas.value, wEl = wrap.value;
   if (!cv || !wEl) return;
   const s = song();
   const dpr = window.devicePixelRatio || 1;
   const W = wEl.clientWidth || 600;
   const HK = H.value;
+  const pal = themeColors();
+  let curTick = 0;
+  if (s) {
+    curTick = s.secToTick(state.curSec / state.tempo);
+    if (props.followPlay && state.playing) {
+      const nt = followViewTick({ viewTick: viewTick.value, pxPerTick: pxPerTick.value, width: W, curTick });
+      if (nt != null) viewTick.value = nt;
+    }
+  }
+  const keyNow = staticKeyOf(W, HK, dpr);
+  // 缓存命中：没有 dirty，且视口/尺寸/轨道未变，只贴回静态层再画播放头。
+  if (reuseStatic && s && staticSnapshot && staticSnapshot.width === cv.width
+      && staticSnapshot.height === cv.height && keyNow === staticKey) {
+    const oldPx = lastPlayheadTick == null ? null : tickToX(lastPlayheadTick);
+    const newPx = tickToX(curTick);
+    ctx2d.save();
+    ctx2d.setTransform(1, 0, 0, 1, 0, 0);
+    if (oldPx != null && Math.abs(newPx - oldPx) < 80) {
+      // 逐帧小步：只从静态快照恢复旧/新播放头附近的窄条，不再每帧整幅 blit。
+      const x0 = Math.max(0, Math.floor((Math.min(oldPx, newPx) - 8) * dpr));
+      const x1 = Math.min(cv.width, Math.ceil((Math.max(oldPx, newPx) + 12) * dpr));
+      if (x1 > x0) ctx2d.drawImage(staticSnapshot, x0, 0, x1 - x0, cv.height, x0, 0, x1 - x0, cv.height);
+    } else {
+      ctx2d.clearRect(0, 0, cv.width, cv.height);
+      ctx2d.drawImage(staticSnapshot, 0, 0);
+    }
+    ctx2d.restore();
+    paintPlayhead(pal, W, HK, curTick);
+    lastPlayheadTick = curTick;
+    return;
+  }
   if (cv.width !== Math.floor(W * dpr) || cv.height !== Math.floor(HK * dpr)) {
     cv.width = Math.floor(W * dpr); cv.height = Math.floor(HK * dpr);
   }
   ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx2d.clearRect(0, 0, W, HK);
-  const pal = themeColors();
   const bgTop = pal.canvas;
   const bgBottom = pal.surface;
   const hair = pal.hair;
@@ -919,18 +966,21 @@ function draw() {
     ctx2d.strokeRect(sx + 0.5, 0.5, sw - 1, HK - 1);
     ctx2d.fillStyle = pal.curve; ctx2d.fillRect(sx, 0, sw, 3);
   }
-  // 播放头（P1-13 B4：跟随播放时先按策略滚动视口，再画）
-  const curTick = s.secToTick(state.curSec / state.tempo);
-  if (props.followPlay && state.playing) {
-    const nt = followViewTick({ viewTick: viewTick.value, pxPerTick: pxPerTick.value, width: W, curTick });
-    if (nt != null) viewTick.value = nt;
-  }
-  const px = tickToX(curTick);
-  const pg = ctx2d.createLinearGradient(0, 0, 0, HK);
-  pg.addColorStop(0, pal.playhead); pg.addColorStop(1, pal.playheadSoft);
-  ctx2d.fillStyle = pg;
-  ctx2d.fillRect(px - 1, 0, 2.5, HK);
-  ctx2d.fillStyle = pal.playhead; ctx2d.fillRect(px - 4, 0, 8, 3);
+  // 先把不含播放头的静态层拍进快照（失败时退回每帧全画）。
+  try {
+    if (cv.width > 0 && cv.height > 0) {
+      if (!staticSnapshot) staticSnapshot = document.createElement('canvas');
+      if (staticSnapshot.width !== cv.width) staticSnapshot.width = cv.width;
+      if (staticSnapshot.height !== cv.height) staticSnapshot.height = cv.height;
+      const sg = staticSnapshot.getContext('2d');
+      sg.setTransform(1, 0, 0, 1, 0, 0);
+      sg.clearRect(0, 0, cv.width, cv.height);
+      sg.drawImage(cv, 0, 0);
+      staticKey = keyNow;
+    }
+  } catch (_) { staticSnapshot = null; staticKey = ''; }
+  paintPlayhead(pal, W, HK, curTick);
+  lastPlayheadTick = curTick;
   // 框选
   if (dragState.value && dragState.value.type === 'marquee' && dragState.value.box) {
     const b = dragState.value.box;
@@ -2067,9 +2117,10 @@ function markDirty() { dirty = true; }
 function loop(ts) {
   const now = ts || performance.now();
   if (visible && (dirty || state.playing) && (dirty || now - lastPaint >= MIN_FRAME_MS)) {
+    const wasDirty = dirty;
     dirty = false;
     lastPaint = now;
-    draw();
+    draw(!wasDirty);
     if (props.ccEnabled) ccDrawLane();
   }
   raf = requestAnimationFrame(loop);

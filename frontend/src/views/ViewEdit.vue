@@ -11,6 +11,7 @@ import { useAppStore } from '../stores/app';
 import { applyUiScale, saveUiScale, loadDisplayPrefs } from '../core/display.js';
 import { useWorkspace, SCALES } from '../stores/workspace';
 import EditorMenuBar from '../components/editor/EditorMenuBar.vue';
+import EditPositionReadout from '../components/editor/EditPositionReadout.vue';
 import MidiToolPanel from '../components/editor/MidiToolPanel.vue';
 import CommandPalette from '../components/editor/CommandPalette.vue';
 import { MIDI_TOOLS } from '../core/midi-tools.js';
@@ -200,35 +201,6 @@ const SNAPS = [
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
 
-/* P1-6：状态栏时间码统一走 frame_snap.timecodeOfTick（SMPTE 文件用文件 fps，否则用所选 fps） */
-const smpteText = computed(() => {
-  const s = song.value;
-  const fps = (s && s.smpte && s.smpte.fps) || videoFps.value || 25;
-  if (!s) return '00:00:00:00';
-  try {
-    const tick = Math.max(0, Math.round(s.secToTick((state.curSec || 0) / (state.tempo || 1))));
-    return timecodeOfTick(timelineOfSong(s), tick, fps);
-  } catch (e) {
-    const sec = Math.max(0, state.curSec || 0);
-    const totalFrames = Math.round(sec * fps);
-    const ff = totalFrames % Math.round(fps);
-    const tsec = Math.floor(totalFrames / Math.round(fps));
-    const pad = (n) => String(n).padStart(2, '0');
-    return pad(Math.floor(tsec / 3600)) + ':' + pad(Math.floor(tsec / 60) % 60) + ':' + pad(tsec % 60) + ':' + pad(ff);
-  }
-});
-// 状态栏：小节:拍 位置 + 速度 + 当前轨道，给出与 DAW 一致的时间参照
-/* P0-6：位置读数走 TimelineModel（变拍号时按分段算，不再假定 sigMap[0] 贯穿全曲） */
-const posText = computed(() => {
-  const s = song.value; if (!s) return '1:1';
-  const tick = Math.max(0, Math.round(s.secToTick(state.curSec / (state.tempo || 1))));
-  try { return formatBarBeat(timelineOfSong(s), tick); } catch (e) {
-    const tpb = s.tpb || 480;
-    const sig = (s.sigMap && s.sigMap[0]) ? s.sigMap[0].num : 4;
-    const per = tpb * sig;
-    return (Math.floor(tick / per) + 1) + ':' + (Math.floor((tick % per) / tpb) + 1);
-  }
-});
 // 速度取自曲目本身（state.tempo 是播放倍速，不是 BPM）
 const bpmText = computed(() => {
   const s = song.value;
@@ -3054,8 +3026,7 @@ onBeforeUnmount(() => {
 
       <!-- ③ 状态栏：位置 / 时间 / 速度 / 轨道 / 选中 / 缩放 -->
       <div class="ed-status">
-        <span class="st-i">{{ t('位置') }} <b>{{ posText }}</b></span>
-        <span class="st-i">SMPTE <b>{{ smpteText }}</b></span>
+        <EditPositionReadout :song="song" :video-fps="videoFps" />
         <span class="st-i">BPM <b>{{ bpmText }}</b></span>
         <span class="st-i">{{ t('轨道') }} <b>{{ curTrackInfo?.name || '—' }}</b></span>
         <span class="st-i">{{ t('选中') }} <b>{{ sel.count }}</b></span>
