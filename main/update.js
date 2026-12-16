@@ -628,7 +628,9 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         return { ok: false, code: blocker || (event.sender.isDestroyed() ? 'CHECK_FAILED' : 'TASKS_RUNNING') };
       }
       await UpdateTransaction.launch(state);
-      const deadline = Date.now() + 10000;
+      // PowerShell cold-start can exceed 10s on a loaded/AV-scanning machine; wait longer
+      // before declaring the worker dead (the worker itself still validates state/token).
+      const deadline = Date.now() + 90000;
       let started = false;
       while (!started && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
