@@ -62,6 +62,9 @@ try {
   await oldApp.close();
   oldApp = null;
   await sleep(800);
+  // Belt and suspenders: make sure no old renderer/helper still holds app.asar open.
+  spawnSync('taskkill', ['/IM', 'FuFumidi.exe', '/F'], { stdio: 'ignore' });
+  await sleep(1200);
 
   // NSIS /D needs a Windows path with backslashes (the env value uses forward slashes).
   const winInstallDir = installDir.replace(/\//g, '\\');
@@ -69,10 +72,17 @@ try {
   const inst = spawnSync(newInstaller, ['/S', '/D=' + winInstallDir], { stdio: 'inherit', timeout: 900000 });
   if (inst.error) throw inst.error;
   if (inst.status !== 0) throw new Error('7.0.0 installer exit code ' + inst.status);
-  await sleep(1000);
+  console.log('7.0.0 installer exit', inst.status, inst.signal);
+  let afterVersion = null, afterErr = null;
+  for (let i = 0; i < 20; i++) {
+    try { afterVersion = appVersion(); if (afterVersion === '7.0.0') break; } catch (e) { afterErr = e; }
+    await sleep(500);
+  }
   console.log('installed versions after:', installedVersions());
-  console.log('asar after upgrade:', appVersion(), 'mtime', fs.statSync(asarPath).mtime);
-  assert.equal(appVersion(), '7.0.0', 'installed app.asar after in-place upgrade');
+  let asarStat = null; try { asarStat = fs.statSync(asarPath); } catch (_) {}
+  console.log('asar after upgrade:', afterVersion, afterErr && afterErr.message, asarStat ? { size: asarStat.size, mtime: asarStat.mtime } : 'missing');
+  if (afterVersion !== '7.0.0') { try { console.log('asar head hex:', fs.readFileSync(asarPath).subarray(0, 32).toString('hex')); } catch (_) {} }
+  assert.equal(afterVersion, '7.0.0', 'installed app.asar after in-place upgrade');
 
   process.env.FUFUMIDI_E2E_EXECUTABLE = exe;
   const newApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot }, userDataDir });
