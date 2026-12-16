@@ -362,3 +362,30 @@ test('build-update-transaction emits a real diff bundle that prepare accepts aga
   assert.equal(state.hashes['FuFumidi.exe'], Transaction.hashFile(path.join(root, 'FuFumidi.exe')));
   assert.equal(fs.readFileSync(path.join(root, 'FuFumidi.exe'), 'utf8'), 'same launcher');
 });
+
+test('update packager refuses a root whose asar or Python runtime misses the runtime gate', async (t) => {
+  const { spawnSync } = require('node:child_process');
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'fufumidi-runtime-build-test-'));
+  t.after(() => fs.promises.rm(outer, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }));
+  const root = path.join(outer, 'root');
+  const out = path.join(outer, 'out');
+  const appDir = path.join(outer, 'app');
+  fs.mkdirSync(path.join(root, 'resources', 'python'), { recursive: true });
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(path.join(root, 'FuFumidi.exe'), 'exe');
+  fs.writeFileSync(path.join(root, 'resources', 'python', 'python.exe'), 'stub');
+  fs.writeFileSync(path.join(root, 'resources', 'python', 'python312.dll'), 'stub');
+  fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'runtime-build-test', version: '7.0.0' }));
+  const asarPath = path.join(root, 'resources', 'app.asar');
+  const run = () => spawnSync(process.execPath, [path.join(__dirname, '../scripts/build-update-transaction.cjs'), root, out, '7.0.0'], { encoding: 'utf8', env: { ...process.env, FUFUMIDI_UPDATE_KEY: '' } });
+  await require('@electron/asar').createPackage(appDir, asarPath);
+  let result = run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr || result.stdout, /app\.asar is missing runtime-requirements\.json/);
+  fs.copyFileSync(path.join(__dirname, '../runtime-requirements.json'), path.join(appDir, 'runtime-requirements.json'));
+  await require('@electron/asar').createPackage(appDir, asarPath);
+  fs.rmSync(path.join(root, 'resources', 'python', 'python312.dll'));
+  result = run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr || result.stdout, /Unpacked Python runtime does not match runtime-requirements\.json/);
+});
