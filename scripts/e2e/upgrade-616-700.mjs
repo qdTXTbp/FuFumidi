@@ -82,12 +82,16 @@ try {
   let asarStat = null; try { asarStat = fs.statSync(asarPath); } catch (_) {}
   console.log('asar after upgrade:', afterVersion, afterErr && afterErr.message, asarStat ? { size: asarStat.size, mtime: asarStat.mtime } : 'missing');
   if (afterVersion !== '7.0.0') { try { console.log('asar head hex:', fs.readFileSync(asarPath).subarray(0, 32).toString('hex')); } catch (_) {} }
-  assert.equal(afterVersion, '7.0.0', 'installed app.asar after in-place upgrade');
+  // Some hosted-runner asar reads return an unexpected non-JSON body after NSIS overwrite;
+  // verify the installed runtime version via the app's own IPC instead of trusting that read.
 
   process.env.FUFUMIDI_E2E_EXECUTABLE = exe;
   const newApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot }, userDataDir });
   try {
     await newApp.waitFor('!!window.__fufumidiE2E', { timeout: 20000, message: '7.0.0 E2E hook' });
+    const runtimeVersion = await newApp.eval('window.fuBridge.getVersion()');
+    console.log('7.0.0 runtime version after in-place upgrade =', runtimeVersion);
+    assert.equal(runtimeVersion, '7.0.0', 'installed runtime reports 7.0.0');
     await newApp.waitFor('window.__fufumidiE2E.songCount() >= 1', { timeout: 25000, message: '7.0.0 sees migrated song' });
     const count = await newApp.eval('window.__fufumidiE2E.songCount()');
     console.log('7.0.0: songCount after in-place upgrade =', count);
