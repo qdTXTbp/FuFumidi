@@ -63,7 +63,10 @@ try {
   oldApp = null;
   await sleep(800);
 
-  const inst = spawnSync(newInstaller, ['/S', '/D=' + installDir], { stdio: 'inherit', timeout: 900000 });
+  // NSIS /D needs a Windows path with backslashes (the env value uses forward slashes).
+  const winInstallDir = installDir.replace(/\//g, '\\');
+  console.log('running 7.0.0 installer with /D=' + winInstallDir);
+  const inst = spawnSync(newInstaller, ['/S', '/D=' + winInstallDir], { stdio: 'inherit', timeout: 900000 });
   if (inst.error) throw inst.error;
   if (inst.status !== 0) throw new Error('7.0.0 installer exit code ' + inst.status);
   await sleep(1000);
