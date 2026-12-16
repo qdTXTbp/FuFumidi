@@ -292,3 +292,32 @@ test('Windows rejects a modified stage or changed base after preparation',
       assert.equal(fs.readFileSync(path.join(opts.root, 'resources/app.asar'), 'utf8'), 'before archive');
     }
   });
+
+test('differential update rejects malformed, missing and truncated archives before staging', (t) => {
+  const opts = fixture(t);
+  const baseVersion = '6.7.16';
+  const exe = path.join(opts.root, 'FuFumidi.exe');
+  const unchanged = { 'FuFumidi.exe': Transaction.hashFile(exe) };
+  const full = archive(opts.root, { 'FuFumidi.exe': 'after exe', 'resources/app.asar': 'after archive' });
+  assert.throws(() => Transaction.prepare({ ...opts, archive: full, baseVersion }), /Invalid update package type/);
+  const malformed = archive(opts.root, { [Transaction.DELTA_INDEX]: '{broken', 'resources/app.asar': 'after' });
+  assert.throws(() => Transaction.prepare({ ...opts, archive: malformed, baseVersion }));
+  const missingRequired = archive(opts.root, { [Transaction.DELTA_INDEX]: JSON.stringify({ baseVersion, version: opts.version, unchanged }) });
+  assert.throws(() => Transaction.prepare({ ...opts, archive: missingRequired, baseVersion }), /Missing update entry: resources\/app.asar/);
+  const missingBase = archive(opts.root, {
+    [Transaction.DELTA_INDEX]: JSON.stringify({ baseVersion, version: opts.version, unchanged: { 'FuFumidi.exe': unchanged['FuFumidi.exe'], 'locales/en-US.pak': '0'.repeat(64) } }),
+    'resources/app.asar': 'after',
+  });
+  assert.throws(() => Transaction.prepare({ ...opts, archive: missingBase, baseVersion }), /ENOENT/);
+  const good = archive(opts.root, {
+    [Transaction.DELTA_INDEX]: JSON.stringify({ baseVersion, version: opts.version, unchanged }),
+    'resources/app.asar': 'after',
+  });
+  const bytes = fs.readFileSync(good);
+  const truncated = path.join(opts.root, 'truncated.zip');
+  fs.writeFileSync(truncated, bytes.subarray(0, Math.floor(bytes.length / 2)));
+  assert.throws(() => Transaction.prepare({ ...opts, archive: truncated, baseVersion }));
+  assert.equal(fs.readFileSync(exe, 'utf8'), 'before exe');
+  assert.equal(fs.readFileSync(path.join(opts.root, 'resources/app.asar'), 'utf8'), 'before archive');
+  assert.equal(fs.readdirSync(opts.root).filter((name) => name.startsWith('.fufumidi-update-')).length, 0);
+});
