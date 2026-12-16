@@ -457,6 +457,27 @@ export function makeNote(track: SingTrack, startBeat: number, pitch: number): Si
 
 let _lastBytes: Uint8Array | null = null;
 
+/** 渲染环境设置（都是非响应式的 localStorage 键，这里保存一份响应式快照） */
+export interface RenderEnv {
+  dsVocoder: string;
+  dsSpeaker: string;
+  utauRenderer: string;
+  utauEngine: string;
+}
+
+function readRenderEnv(): RenderEnv {
+  try {
+    return {
+      dsVocoder: localStorage.getItem('fufumidi_ds_vocoder') || '',
+      dsSpeaker: localStorage.getItem('fufumidi_ds_speaker') || '',
+      utauRenderer: localStorage.getItem('fufumidi_utau_renderer') || 'CLASSIC',
+      utauEngine: localStorage.getItem('fufumidi_utau_engine') || '',
+    };
+  } catch (_) {
+    return { dsVocoder: '', dsSpeaker: '', utauRenderer: 'CLASSIC', utauEngine: '' };
+  }
+}
+
 /** 撤销栈深度上限：50 步足够覆盖一次编辑会话，也不会让快照吃内存（纯 JSON 字符串）。 */
 const HISTORY_MAX = 50;
 
@@ -478,7 +499,7 @@ function noteSignature(notes: any[]): string {
       : '';
     const s = [n.startBeat, n.durBeat, n.pitch, n.lyric || '', n.velocity ?? '', n.volume ?? '',
       n.gender ?? '', n.breath ?? '', n.dyn ?? '', n.atk ?? '', n.dec ?? '', n.shft ?? '', n.clr ?? '',
-      n.vibrato ? 1 : 0, n.vibDepth ?? '', n.vibFreq ?? '', pe,
+      n.vibrato ? 1 : 0, n.vibDepth ?? '', n.vibFreq ?? '', n.vibFade ?? '', pe,
       n.vibIn ?? '', n.vibOut ?? '', n.vibShift ?? '', n.vibDrift ?? '', n.vibVolLink ?? '',
       JSON.stringify(n.phonemeOverrides || []), n.pitchOffset ?? ''].join('|');
     for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
@@ -491,17 +512,10 @@ function noteSignature(notes: any[]): string {
  * synthesized audio (singer, engine, resampler, depth/steps, curves, tempo ...).
  * Without this, changing the singer or depth left the old render looking current.
  */
-function renderSignature(track: any, ctx: { bpm?: number; tempoMap?: any[]; sampleNote?: string; automationClips?: any[]; device?: string } = {}): string {
+function renderSignature(track: any, ctx: { bpm?: number; tempoMap?: any[]; sampleNote?: string; automationClips?: any[]; device?: string; renderEnv?: RenderEnv } = {}): string {
   const base = noteSignature(track.notes || []);
-  let dsEnv = '';
-  try {
-    dsEnv = [
-      localStorage.getItem('fufumidi_ds_vocoder') || '',
-      localStorage.getItem('fufumidi_ds_speaker') || '',
-      localStorage.getItem('fufumidi_utau_renderer') || 'CLASSIC',
-      localStorage.getItem('fufumidi_utau_engine') || '',
-    ].join('|');
-  } catch (_) { /* optional */ }
+  const env = ctx.renderEnv || readRenderEnv();
+  const dsEnv = [env.dsVocoder, env.dsSpeaker, env.utauRenderer, env.utauEngine].join('|');
   const extra = JSON.stringify([
     track.engine || '', track.singer || '', track.language || '',
     track.resampler || '', track.wavtool || '', track.depth ?? null, track.steps ?? null,
@@ -595,6 +609,11 @@ export const useSingerStore = defineStore('singer', {
     renderUrlB: '' as string,
     /** 当前在听哪一版 */
     abWhich: 'B' as 'A' | 'B',
+    /** 渲染环境设置（localStorage 的非响应式镜像）；改设置必须同步到这份快照并递增 renderEnvRev */
+    renderEnv: readRenderEnv() as RenderEnv,
+    renderEnvRev: 0 as number,
+    /** undo/redo 真正恢复快照后递增：页面据此重装传输器，避免旧声音/旧 EQ 残留 */
+    restoreRev: 0 as number,
     renderWarnings: [] as string[],
     lastDurationMs: 0 as number,
     lastPipeline: '' as string,
@@ -628,9 +647,11 @@ export const useSingerStore = defineStore('singer', {
      */
     staleRenderIds(state): string[] {
       const out: string[] = [];
+      void state.renderEnvRev;
+      const env = state.renderEnv;
       for (const t0 of state.tracks) {
         if (!state.renderByTrack[t0.id]) continue;
-        const sig = renderSignature(t0, { bpm: state.bpm, tempoMap: state.tempoMap, sampleNote: state.sampleNote, automationClips: state.automationClips, device: state.device });
+        const sig = renderSignature(t0, { bpm: state.bpm, tempoMap: state.tempoMap, sampleNote: state.sampleNote, automationClips: state.automationClips, device: state.device, renderEnv: env });
         if (t0.renderSig && t0.renderSig !== sig) out.push(t0.id);
       }
       return out;
@@ -685,6 +706,24 @@ export const useSingerStore = defineStore('singer', {
       return state.tracks.filter(t => !!state.renderByTrack[t.id]).map(t => t.id);
     },
     /**
+     * 传输器实际要装载的字节：B = 当前版；A = 各轨上一版（没有上一版的轨回退到当前版）。
+     * 多轨时按轨各自取 A/B —— 只重新渲了一条轨就只切换那一条，其余轨保持当前版。
+     */
+    transportBytes(state): Record<string, Uint8Array> {
+      const out: Record<string, Uint8Array> = {};
+      for (const t of state.tracks) {
+        const cur = state.renderByTrack[t.id];
+        if (!cur) continue;
+        if (state.abWhich === 'A') {
+          const prev = state.renderPrevByTrack[t.id];
+          out[t.id] = prev && prev.length ? prev : cur;
+        } else {
+          out[t.id] = cur;
+        }
+      }
+      return out;
+    },
+    /**
      * 「导出 WAV」用哪一份字节。
      *
      * 多轨之后"最后一次渲染的结果"不再是唯一答案 —— 优先给**当前轨**的，
@@ -692,7 +731,12 @@ export const useSingerStore = defineStore('singer', {
      */
     exportBytes(): Uint8Array | null {
       const mine = this.activeTrackId ? this.renderByTrack[this.activeTrackId] : null;
-      return mine || _lastBytes;
+      if (mine) return mine;
+      for (const t of this.tracks) {
+        const b = this.renderByTrack[t.id];
+        if (b) return b;
+      }
+      return null;
     },
   },
 
@@ -722,6 +766,7 @@ export const useSingerStore = defineStore('singer', {
       delete this.renderByTrack[id];      // 轨没了，它的渲染结果也没人认领
       delete this._phraseCache[id];       // 乐句缓存同理（换 id 重建轨不会误命中）
       delete this.renderPrevByTrack[id];
+      this._rebuildAudioRefs();
     },
     /** 多轨叠置：切换某条轨在卷帘里是否显示（纯显示，不影响发声/渲染） */
     toggleRollHidden(id: string) {
@@ -1285,12 +1330,17 @@ export const useSingerStore = defineStore('singer', {
         if (Array.isArray(parsed.soloMuted)) this._soloMuted = parsed.soloMuted;
         this.activeTrackId = parsed.activeTrackId || '';
         if (!this.tracks.some((t: any) => t.id === this.activeTrackId)) this.activeTrackId = this.tracks[0]?.id || '';
+        const beforeIds = new Set<string>((this.tracks || []).map((t: any) => t.id));
         const ids = new Set<string>(this.tracks.map((t: any) => t.id));
+        let removedTrack = false;
+        for (const id of beforeIds) if (!ids.has(id)) removedTrack = true;
+        let dropped = false;
         for (const mapName of ['renderByTrack', 'renderPrevByTrack', '_phraseCache']) {
           const map: any = (this as any)[mapName];
           if (!map) continue;
-          for (const id of Object.keys(map)) if (!ids.has(id)) delete map[id];
+          for (const id of Object.keys(map)) if (!ids.has(id)) { delete map[id]; dropped = true; }
         }
+        if (dropped || removedTrack) this._rebuildAudioRefs();
         const live = new Set<string>();
         for (const t of this.tracks as any[]) for (const n of (t.notes || [])) live.add(n.id);
         if (this.selectedId && !live.has(this.selectedId)) this.selectedId = null;
@@ -1324,8 +1374,18 @@ export const useSingerStore = defineStore('singer', {
       try { if (this._hist) this._hist.drop(); } catch (e) { /* 忽略 */ }
       this.histRev++;
     },
-    undo() { if (this._hist) this._hist.undo(); this.histRev++; },
-    redo() { if (this._hist) this._hist.redo(); this.histRev++; },
+    undo() {
+      let ok = false;
+      if (this._hist) ok = !!this._hist.undo();
+      this.histRev++;
+      if (ok) this.restoreRev++;
+    },
+    redo() {
+      let ok = false;
+      if (this._hist) ok = !!this._hist.redo();
+      this.histRev++;
+      if (ok) this.restoreRev++;
+    },
     /** 注：canUndo / canRedo 是上面的 getters（UI 直接读 store.canUndo 当布尔用），这里不再重复定义同名方法 */
     /** 载入新工程 / 导入时清栈（不能 undo 到别的工程去） */
     clearHistory() { if (this._hist) this._hist.clear(); this.histRev++; },
@@ -1483,6 +1543,7 @@ export const useSingerStore = defineStore('singer', {
       this.renderByTrack = {};
       this._phraseCache = {};
       this.renderPrevByTrack = {};
+      this._rebuildAudioRefs();
       this.lastTweaked = null;          // 整盘换掉：上一条「最后调整」已经指向不存在的轨
       this.automationClips = [];        // clip 也指向旧轨，必须一起清
       // 整盘换掉 = 新起点：历史里留着上一批快照，Ctrl+Z 会把旧曲目"复活"
@@ -1622,9 +1683,7 @@ export const useSingerStore = defineStore('singer', {
       this.renderByTrack = {};
       this._phraseCache = {};          // 乐句缓存同理（新工程的音符与旧缓存毫无关系）
       this.renderPrevByTrack = {};
-      this.renderUrlA = '';
-      this.renderUrlB = '';
-      this.abWhich = 'B';
+      this._rebuildAudioRefs();
       this.tracks = tracks;
       this.bpm = proj.bpm;
       this.tempoMap = proj.tempoMap || [];
@@ -2031,23 +2090,78 @@ export const useSingerStore = defineStore('singer', {
       return n;
     },
 
+    /**
+     * 重新从 localStorage 读取渲染环境设置，更新响应式快照并让 staleRenderIds 重算。
+     * 页面在 onActivated / storage / focus 时调用；直接改 localStorage 的调用方也应调它。
+     */
+    syncRenderEnv() {
+      this.renderEnv = readRenderEnv();
+      this.renderEnvRev++;
+    },
+
+    /** 合并更新渲染环境设置：写 localStorage + 响应式快照（未指定的字段保持现值） */
+    setRenderEnv(patch: Partial<RenderEnv>) {
+      const next: RenderEnv = { ...readRenderEnv(), ...patch };
+      next.dsVocoder = next.dsVocoder || '';
+      next.dsSpeaker = next.dsSpeaker || '';
+      next.utauRenderer = next.utauRenderer || 'CLASSIC';
+      next.utauEngine = next.utauEngine || '';
+      try {
+        localStorage.setItem('fufumidi_ds_vocoder', next.dsVocoder);
+        localStorage.setItem('fufumidi_ds_speaker', next.dsSpeaker);
+        localStorage.setItem('fufumidi_utau_renderer', next.utauRenderer);
+        localStorage.setItem('fufumidi_utau_engine', next.utauEngine);
+      } catch (_) { /* localStorage unavailable in tests */ }
+      this.renderEnv = next;
+      this.renderEnvRev++;
+    },
+
+    /**
+     * 丢弃全局音频引用并按当前仍存在的轨重建：
+     * 撤销/删轨后旧轨的字节、Blob URL 和 `_lastBytes` 不能继续被导出/播放引用。
+     */
+    _rebuildAudioRefs() {
+      const oldUrls = new Set<string>();
+      for (const u of [this.renderUrl, this.renderUrlA, this.renderUrlB]) if (u) oldUrls.add(u);
+      for (const u of oldUrls) { try { URL.revokeObjectURL(u); } catch (_) { /* 已失效 */ } }
+      this.renderUrl = '';
+      this.renderUrlA = '';
+      this.renderUrlB = '';
+      this.abWhich = 'B';
+      _lastBytes = null;
+      let id = '';
+      if (this.activeTrackId && this.renderByTrack[this.activeTrackId]) id = this.activeTrackId;
+      if (!id) {
+        for (let i = this.tracks.length - 1; i >= 0; i--) {
+          const t = this.tracks[i];
+          if (t && this.renderByTrack[t.id]) { id = t.id; break; }
+        }
+      }
+      if (!id) return;
+      const bytes = this.renderByTrack[id];
+      if (!bytes || !bytes.length) return;
+      _lastBytes = bytes;
+      this.renderUrl = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: 'audio/wav' }));
+      this.renderUrlB = this.renderUrl;
+      const prev = this.renderPrevByTrack[id];
+      if (prev && prev.length) {
+        this.renderUrlA = URL.createObjectURL(new Blob([prev as any], { type: 'audio/wav' }));
+      }
+    },
+
     /** 丢掉渲染结果（不传则全部清空）；乐句缓存与 A/B 的 A 也一起丢 */
     clearRender(trackId?: string) {
       if (trackId) {
         delete this.renderByTrack[trackId];
         delete this._phraseCache[trackId];
         delete this.renderPrevByTrack[trackId];
+        this._rebuildAudioRefs();
         return;
       }
       this.renderByTrack = {};
       this._phraseCache = {};
       this.renderPrevByTrack = {};
-      for (const u of [this.renderUrlA, this.renderUrlB]) {
-        if (u) { try { URL.revokeObjectURL(u); } catch (_) { /* 已失效 */ } }
-      }
-      this.renderUrlA = '';
-      this.renderUrlB = '';
-      this.abWhich = 'B';
+      this._rebuildAudioRefs();
     },
 
     /**
@@ -2056,10 +2170,16 @@ export const useSingerStore = defineStore('singer', {
      */
     toggleAB(which?: 'A' | 'B') {
       const want = which || (this.abWhich === 'A' ? 'B' : 'A');
-      if (want === 'A' && !this.renderUrlA) return;
-      if (want === 'B' && !this.renderUrlB) return;
+      const hasPrev = Object.keys(this.renderPrevByTrack || {}).some((id) => {
+        const b = this.renderPrevByTrack[id];
+        return !!(b && b.length);
+      });
+      const hasCur = Object.keys(this.renderByTrack || {}).some((id) => !!this.renderByTrack[id]);
+      if (want === 'A' && !this.renderUrlA && !hasPrev) return;
+      if (want === 'B' && !this.renderUrlB && !hasCur) return;
       this.abWhich = want;
-      this.renderUrl = want === 'A' ? this.renderUrlA : this.renderUrlB;
+      if (want === 'A' && this.renderUrlA) this.renderUrl = this.renderUrlA;
+      else if (want === 'B' && this.renderUrlB) this.renderUrl = this.renderUrlB;
     },
 
     /**
@@ -2077,7 +2197,9 @@ export const useSingerStore = defineStore('singer', {
       const ua = this.renderUrlA;
       this.renderUrlA = this.renderUrlB;
       this.renderUrlB = ua;
-      this.renderUrl = this.abWhich === 'A' ? this.renderUrlA : this.renderUrlB;
+      // 采用 A 之后 A 变成新的当前版（B）；若停在 A 的监听态，页面会继续放刚被换下的旧版。
+      this.abWhich = 'B';
+      if (this.renderUrlB) this.renderUrl = this.renderUrlB;
       delete this._phraseCache[id];
     },
 
@@ -2099,7 +2221,7 @@ export const useSingerStore = defineStore('singer', {
           this.renderByTrack[trackId] = bytes;
           // 记下"这一版是拿什么音符渲出来的"，之后改音符就能提示"渲染已过期"
           const t0 = this.tracks.find((x) => x.id === trackId);
-          if (t0) t0.renderSig = renderSignature(t0, { bpm: this.bpm, tempoMap: this.tempoMap, sampleNote: this.sampleNote, automationClips: this.automationClips, device: this.device });
+          if (t0) t0.renderSig = renderSignature(t0, { bpm: this.bpm, tempoMap: this.tempoMap, sampleNote: this.sampleNote, automationClips: this.automationClips, device: this.device, renderEnv: this.renderEnv });
           /* ★ A/B 对比（§4.6）：把**上一版**留成 A。新开一条 URL 给 A ——
              紧接着 revoke 掉的是旧的 renderUrl（它指向的正是这一版旧音频），不会误伤。 */
           if (prev && prev.length) {
@@ -2123,6 +2245,7 @@ export const useSingerStore = defineStore('singer', {
     /** 渲染一条 DiffSinger 轨。`outPath` 给了走直写模式（产物落盘、不回传字节） */
     async _renderDiffSinger(tr: SingTrack, outPath?: string): Promise<string> {
       if (!isDesktop || !bridge) return '网页端暂不支持 DiffSinger 渲染';
+      this.syncRenderEnv();
       // ★ 必须摊平成**普通对象**：notes / pitchCurve 来自 Pinia state，是响应式
       //   Proxy，结构化克隆对 Proxy 一律拒绝（抛 "An object could not be cloned"），
       //   请求根本到不了主进程。空数组也一样会抛。
@@ -2150,11 +2273,11 @@ export const useSingerStore = defineStore('singer', {
       // ★ 通用声码器覆盖（用户在「声库」面板里选的）。空串 = 让主进程回落到数据根里
       //   那一个默认的。主进程曾经是**写死**的，界面上换不了（见 main/diffsinger.js）。
       //   引擎侧语义：声库自带 dsvocoder/ 时它会被忽略。
-      vocoder: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_vocoder')) || '',
+      vocoder: this.renderEnv.dsVocoder || '',
       // ★ 多说话人声库的默认说话人（界面偏好在「声库」面板里选）。空 = 引擎用声明的第一个。
       //   引擎侧链路：render/sing-render --speaker → render_phrase/render_notes
       //   → phonemizer.set_default_speaker + singer.acoustic.speaker → spk_embed 张量。
-      speaker: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_speaker')) || '',
+      speaker: this.renderEnv.dsSpeaker || '',
     },
         ...(outPath ? { outPath } : {}),
       });
@@ -2278,15 +2401,14 @@ export const useSingerStore = defineStore('singer', {
       if (!isDesktop || !bridge) return '网页端暂不支持 UTAU 渲染';
       const t0 = performance.now();
       const settings = await (bridge as any).getSettings?.();
-      try {
-        localStorage.setItem('fufumidi_utau_renderer', String(settings?.utau_renderer || 'CLASSIC'));
-        localStorage.setItem('fufumidi_utau_engine', String(settings?.utau_engine || ''));
-      } catch (_) { /* localStorage unavailable in tests */ }
+      const renderer = String(settings?.utau_renderer || 'CLASSIC');
+      const engine = String(settings?.utau_engine || '');
+      this.setRenderEnv({ utauRenderer: renderer, utauEngine: engine });
       const notes = this._utauPayload(tr);
       const pit = this._pitPoints(tr);
       const context = {
         voicebank: tr.singer,
-        renderer: settings?.utau_renderer || 'CLASSIC',
+        renderer,
         // 老工程里可能存着 'a'（当年当成别名用）→ 渲染前归一化成音名，否则整轨渲染直接报"无法解析音名"
         sampleNote: normalizeSampleNote(this.sampleNote),
         bpm: this.bpm,

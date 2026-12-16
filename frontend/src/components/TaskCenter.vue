@@ -1,5 +1,5 @@
 <script setup>
-import { engineHint, executionLabel } from '../core/engineHint.js';
+import { engineHint, executionLabel, executionRequestedLabel } from '../core/engineHint.js';
 // 全局任务中心：转录 / 下载 / 渲染 / 导出 / 更新 / OMR 等长任务的统一入口。
 // 数据仍来自主进程 tasks store；前端只展示与取消，不复制业务逻辑。
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
@@ -250,6 +250,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             <div class="tc-foot">
               <span>{{ fmtProgress(it.progress) }}</span>
               <span v-if="it.result?.execution" class="tc-sub" :title="executionLabel(it.result.execution)">{{ executionLabel(it.result.execution) }}</span>
+              <span v-if="it.result?.execution && executionRequestedLabel(it.result.execution)" class="tc-sub">{{ executionRequestedLabel(it.result.execution) }}</span>
               <span v-if="it.error" class="tc-error">{{ engineHint(it.issue) || it.error }}</span>
               <span class="tc-grow"></span>
               <button v-if="resultPath(it)" class="btn sm ghost" @click="openResult(it)">{{ t('打开输出文件') }}</button>

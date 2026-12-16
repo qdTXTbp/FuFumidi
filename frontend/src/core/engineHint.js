@@ -13,6 +13,14 @@ export function executionLabel(info) {
   }
 }
 
+// 请求设备与实际执行设备分开显示：GPU 回退到 CPU 时，任务中心也必须同时看见两者。
+export function executionRequestedLabel(info) {
+  if (!info?.requested) return '';
+  const requested = String(info.requested).toUpperCase();
+  if (info.device && requested === String(info.device).toUpperCase()) return '';
+  return t('请求设备') + '：' + requested;
+}
+
 export function engineHint(code) {
   switch (code) {
     case 'GPU_MEMORY': return t('显存不足。请减少并行任务或缩短音频片段。');

@@ -10,7 +10,7 @@ import { playbackPrefs, playbackSettingsPatch } from '../core/playback_prefs.js'
 import { useCloudStore } from '../stores/cloud';
 import CloudSyncChoiceDialog from './CloudSyncChoiceDialog.vue';
 import { updateBlocker } from '../core/updateGuard';
-import { updatePrompt, updateFailure } from '../core/updatePrompt.js';
+import { updatePrompt, updateFailure, installerDownloadUrl } from '../core/updatePrompt.js';
 import { t, setLang, getLang } from '../core/i18n.js';
 // P1-14 B4：设置可搜索（索引是纯逻辑，见 core/settings_index.js）
 import { searchSettings } from '../core/settings_index.js';
@@ -361,8 +361,7 @@ async function copyUpdateDiagnostics() {
   catch (error) { toast(String(error), 'bad'); }
 }
 function openInstallerDownload() {
-  const base = 'https://github.com/qdTXTbp/FuFumidi/releases/';
-  bridge?.update?.openExternal?.(base + (updateChannel.value === 'beta' ? 'tag/beta' : 'latest'));
+  bridge?.update?.openExternal?.(installerDownloadUrl(updateChannel.value));
 }
 onMounted(() => {
   void readUpdateStatus().catch(() => {});
@@ -423,7 +422,7 @@ async function updLaunch() {
     const ok = await app.confirmDialog({ msg: updatePrompt(r, protection) });
     if (!ok) { upd.status = t('已取消'); return; }
     if (r.plan?.kind === 'installer') {
-      bridge.update.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/' + (r.channel === 'beta' ? 'tag/beta' : 'latest'));
+      bridge.update.openExternal(installerDownloadUrl(r.channel));
       upd.status = t('请使用完整安装包覆盖安装');
       return;
     }

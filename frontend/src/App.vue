@@ -28,7 +28,7 @@ import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
 import { updateBlocker, useUpdateGuard } from './core/updateGuard';
-import { updatePrompt, updateFailure } from './core/updatePrompt.js';
+import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
 import { applyMaterial } from './core/material.js';
@@ -409,6 +409,15 @@ async function checkChangeLog() {
 
 /* 启动自动检查更新：对比当前版本，有新版则弹窗询问（仅桌面端）。
    通道（正式 / 测试）来自设置，主进程按通道给出 latest 与它实际命中的通道。 */
+const installerFallback = createInstallerFallbackController({
+  confirmDialog: async (cfg) => {
+    // The app has a single dialog slot: wait for an unrelated modal to close
+    // instead of overwriting it. `pending` in the controller blocks re-entry.
+    while (state.dialog) await new Promise(resolve => setTimeout(resolve, 300));
+    return app.confirmDialog(cfg);
+  },
+  openExternal: (url) => bridge?.update?.openExternal?.(url),
+});
 async function startupUpdateCheck() {
   if (!bridge || typeof bridge.updateCheck !== 'function') return;
   // ★ 通道以 settings 为权威（localStorage 会跨版本残留，见 version.js effectiveUpdateChannel）
@@ -444,7 +453,7 @@ async function startupUpdateCheck() {
         return;
       }
       if (r.plan?.kind === 'installer') {
-        void bridge.update.openExternal('https://github.com/qdTXTbp/FuFumidi/releases/' + (r.channel === 'beta' ? 'tag/beta' : 'latest'));
+        void bridge.update.openExternal(installerDownloadUrl(r.channel));
         return;
       }
       const code = updateBlocker();
@@ -456,11 +465,17 @@ async function startupUpdateCheck() {
       const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
       bridge.update.launchUpdater(launchChannel, latest).then(rr => {
         if (rr?.code === 'MANUAL_INSTALL') {
-          const base = 'https://github.com/qdTXTbp/FuFumidi/releases/';
-          void bridge.update.openExternal(base + (launchChannel === 'beta' ? 'tag/beta' : 'latest'));
+          void bridge.update.openExternal(installerDownloadUrl(launchChannel));
           return;
         }
-        if (!rr || !rr.ok) app.toast(updateFailure(rr), 'error');
+        if (!rr || !rr.ok) {
+          app.toast(updateFailure(rr), 'error');
+          // Final automatic-update failure: keep the toast, then offer the same
+          // official full-installer page as Settings. openExternal is only
+          // called if the user explicitly accepts; the URL is derived from the
+          // launch channel, never from the updater's error text.
+          if (rr?.code === 'UPDATE_FAILED') void installerFallback.offer(rr, launchChannel, latest);
+        }
       }).catch(error => app.toast(updateFailure({ error: error.message }), 'error'));
     });
 }

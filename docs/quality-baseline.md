@@ -53,7 +53,7 @@ Python 侧需要 `mido` + `numpy`（内置运行时已带；也可用 `FUFUMIDI_
 > 真实模型（MuScriptor 等）的 note F1 基线等有 GPU 的机器跑 `--pred-dir` 后再补一节，
 > 并把那次结果作为新基线（默认基线保持合成样本，避免小机器无法复现）。
 
-## 真实钢琴转录实测（2026-12-16，7.0.0 候选）
+## 真实钢琴转录实测（2026-12-16，7.0.0）
 
 - 环境：Windows 11；NVIDIA GeForce RTX 5070 Ti Laptop GPU（12 GB，驱动 617.14）；
   CUDA 增强包 `torch 2.9.1+cu128`；内置 `piano_transcription` 模型；

@@ -120,3 +120,26 @@ test('P2-5 颜色：只接受 #RRGGBB，其它丢弃', () => {
   assert.equal(m.tracks[1].color, '');
   assert.ok(buildProjectXml(m).includes('color="#a2eabf"'));
 });
+
+test('P2-5 颜色接线仅接受 #RRGGBB；混音台字段与 program 不进入 XML，Channel 恒为默认值', () => {
+  const song = {
+    name: 'Colors', bpm: 120, tpb: 480, totalTicks: 480, tracks: [
+      { name: 'A', color: '#a2eabf', program: 40, vol: 0.2, pan: 0.9, mute: true, notes: [{ start: 0, end: 480, midi: 60, vel: 100, ch: 0 }] },
+      { name: 'B', color: 'hsl(10, 50%, 50%)', notes: [{ start: 0, end: 480, midi: 62, vel: 100, ch: 1 }] },
+      { name: 'Empty', color: '#ffffff', notes: [] },
+    ],
+  };
+  const m = songToDawprojectModel(song, { colors: song.tracks.map((t) => t.color) });
+  assert.equal(m.tracks.length, 2, '空轨不导出');
+  assert.equal(m.tracks[0].color, '#a2eabf');
+  assert.equal(m.tracks[1].color, '', '非 #RRGGBB 颜色必须丢弃而不是写入 XML');
+  const xml = buildProjectXml(m);
+  assert.ok(xml.includes('color="#a2eabf"'));
+  assert.ok(!xml.includes('color="hsl'), '非法颜色不应出现在 XML');
+  assert.match(xml, /<Mute value="false"/);
+  assert.match(xml, /<Pan[^>]*value="0\.500000"/);
+  assert.match(xml, /<Volume[^>]*value="1\.000000"/);
+  assert.ok(!/program/i.test(xml), '乐器 program 不写入 DAWproject XML');
+  assert.ok(!xml.includes('0.2') && !xml.includes('0.9'), '混音台状态（音量/声像/静音）不写入 XML');
+  assert.equal(songToDawprojectModel(song).tracks[0].color, '', '不传 colors 时保持旧语义（不读轨道自带颜色）');
+});

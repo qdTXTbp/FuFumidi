@@ -124,7 +124,10 @@ async function run(retry = false) {
             if (r.skipped) skipped.value++;
             else {
               okN.value++;
-              recordExport({ kind: task.mode === 'parts' ? 'MusicXML Part' : 'MusicXML', name: job.file, path: outDir + '/' + job.file });
+              // rename 自动编号后实际落盘路径是 r.path（如 “曲目 (2).musicxml”）；历史必须指向真实文件。
+              const savedPath = r.path || (outDir + '/' + job.file);
+              const savedName = String(savedPath).split(/[\\/]/).pop() || job.file;
+              recordExport({ kind: task.mode === 'midi' ? 'MIDI' : task.mode === 'parts' ? 'MusicXML Part' : 'MusicXML', name: savedName, path: savedPath });
             }
           } catch (e) { fail({ ...task, job }, job.file, e); }
         }

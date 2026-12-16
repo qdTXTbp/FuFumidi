@@ -92,20 +92,42 @@ const RENDERER_OPTIONS = [
   { id: 'WORLDLINE-R2', cn: 'Worldline v20（最新，需通用声码器）' },
 ];
 const rendererId = ref('CLASSIC');
+const RENDER_ENV_STORAGE_KEYS = [
+  'fufumidi_utau_renderer', 'fufumidi_utau_engine',
+  'fufumidi_ds_vocoder', 'fufumidi_ds_speaker',
+];
+/** 从主进程设置 + localStorage 同步渲染环境（mounted / activated 时调用） */
+async function syncRenderEnvFromSettings() {
+  store.syncRenderEnv();
+  let s: any = null;
+  try { s = await (window as any).fuBridge?.getSettings?.(); } catch (e) {}
+  if (s && typeof s.utau_renderer === 'string' && s.utau_renderer) {
+    rendererId.value = s.utau_renderer;
+    store.setRenderEnv({
+      utauRenderer: s.utau_renderer,
+      ...(s.utau_engine != null ? { utauEngine: String(s.utau_engine) } : {}),
+    });
+  } else {
+    rendererId.value = store.renderEnv.utauRenderer || 'CLASSIC';
+    if (s && s.utau_engine != null) store.setRenderEnv({ utauEngine: String(s.utau_engine) });
+  }
+  // 等 getSettings 期间其它页签/声库面板可能改了别的环境键，最后再读一次
+  store.syncRenderEnv();
+}
+function syncRenderEnvFromLocal() {
+  store.syncRenderEnv();
+  rendererId.value = store.renderEnv.utauRenderer || 'CLASSIC';
+}
+function onRenderEnvStorage(e: StorageEvent) {
+  if (e && e.key != null && RENDER_ENV_STORAGE_KEYS.indexOf(e.key) < 0) return;
+  syncRenderEnvFromLocal();
+}
+function onRenderEnvFocus() { syncRenderEnvFromLocal(); }
 async function saveRenderer() {
   try { await (window as any).fuBridge?.saveSettings?.({ utau_renderer: rendererId.value }); } catch (e) {}
-  try { localStorage.setItem('fufumidi_utau_renderer', rendererId.value); } catch (e) {}
+  store.setRenderEnv({ utauRenderer: rendererId.value });
 }
-onMounted(async () => {
-  try {
-    const s = await (window as any).fuBridge?.getSettings?.();
-    if (s && typeof s.utau_renderer === 'string' && s.utau_renderer) rendererId.value = s.utau_renderer;
-    try {
-      localStorage.setItem('fufumidi_utau_renderer', rendererId.value);
-      if (s && s.utau_engine != null) localStorage.setItem('fufumidi_utau_engine', String(s.utau_engine));
-    } catch (e) {}
-  } catch (e) {}
-});
+watch(tab, (v) => { if (v === 'editor') syncRenderEnvFromLocal(); });
 const cands = ref([]);
 const candFor = ref('');
 
@@ -154,7 +176,7 @@ function saveSingPreset() {
   singPresets.value = [preset, ...singPresets.value.filter(p => p.name !== name)].slice(0, 30);
   persistSingPresets();
   singPresetSel.value = name;
-  toast(t('已保存预设'), 'ok');
+  say(t('已保存预设'), 'ok');
 }
 function applySingPreset() {
   const t0 = tr.value;
@@ -168,17 +190,19 @@ function applySingPreset() {
     gainDb: Number.isFinite(p.gainDb) ? p.gainDb : 0,
     fx: JSON.parse(JSON.stringify(p.fx || [])),
   };
-  if (p.depth !== undefined) patch.depth = p.depth;
-  if (p.steps !== undefined) patch.steps = p.steps;
+  // 预设不含的调参字段（例如从 UTAU 轨保存时 depth/steps 本就是 undefined）必须显式覆盖，
+  // 否则曾为 DiffSinger、遗留 depth/steps 的 UTAU 轨会继续带着旧值。
+  patch.depth = (p.depth !== undefined && p.depth !== null) ? p.depth : undefined;
+  patch.steps = (p.steps !== undefined && p.steps !== null) ? p.steps : undefined;
   store.patchTrack(t0.id, patch);
-  toast(t('已应用预设'), 'ok');
+  say(t('已应用预设'), 'ok');
 }
 function deleteSingPreset() {
   if (!singPresetSel.value) return;
   singPresets.value = singPresets.value.filter(x => x.name !== singPresetSel.value);
   persistSingPresets();
   singPresetSel.value = '';
-  toast(t('预设已删除'), 'ok');
+  say(t('预设已删除'), 'ok');
 }
 
 
@@ -1961,9 +1985,12 @@ async function reloadTransport(): Promise<string> {
   }
   // ★ 已渲染的**每一条**声部轨都进来 —— 只塞"最后一份"的话，渲第二条就会
   //   顶掉第一条，听感上永远只有一条人声。各自的静音 / 增益在这里生效。
+  // A/B 对比：A 模式下取各轨的"上一版"字节（没有上一版的轨回退当前版），
+  // 不能只换 renderUrl 却继续从 renderByTrack 装载当前版（那样听到的永远还是 B）。
+  const playbackBytes = store.transportBytes;
   for (const t0 of store.tracks) {
     if (t0.kind === 'audio') continue;
-    const vb = store.renderByTrack[t0.id];
+    const vb = playbackBytes[t0.id];
     if (!vb) continue;
     items.push({
       label: t0.name || t0.singerName || t('渲染结果'),
@@ -1973,13 +2000,20 @@ async function reloadTransport(): Promise<string> {
       ...laneOf(t0),
     });
   }
-  if (!items.length) return t('没有可播放的音频（先导入伴奏或渲染一次）');
+  if (!items.length) {
+    // 撤销删轨/清空渲染后没有可播内容：必须把旧 lane 也清掉，否则仍会放出已删轨的声音。
+    transport.clear();
+    tplaying.value = false;
+    tpos.value = 0;
+    return t('没有可播放的音频（先导入伴奏或渲染一次）');
+  }
   tpending.value = true;
   try {
     const n = await transport.load(items);
     // 装载后把当前倍率带回：新解出的 lane 还没起播，setRate 只改状态不会重起
     transport.setRate(rate.value);
     tpos.value = 0;
+    tplaying.value = transport.playing;
     return n ? '' : t('音频解码失败（可能是浏览器不支持的编码）');
   } finally {
     tpending.value = false;
@@ -2045,12 +2079,27 @@ function tseek(e: Event) {
   tpos.value = ms;
 }
 
-/** 渲染完成后自动重装传输器，这样"渲完就能听" */
-watch(() => store.renderUrl, () => { void reloadTransport(); });
+// 渲染完成（renderUrl）、A/B 切换（abWhich）与撤销/重做（restoreRev）都可能改变
+// 传输器要装的音源或本轨 FX/增益；同一轮里的多个变化合并成一次重装。
+let reloadQueued = false;
+function scheduleTransportReload() {
+  if (reloadQueued) return;
+  reloadQueued = true;
+  queueMicrotask(() => {
+    reloadQueued = false;
+    void reloadTransport();
+  });
+}
+watch([() => store.renderUrl, () => store.abWhich, () => store.restoreRev], () => {
+  scheduleTransportReload();
+});
 
 /* 页面级快捷键只在「调教」页挂载期间生效（切走即摘掉） */
 onMounted(() => {
   window.addEventListener('keydown', onSingKey);
+  window.addEventListener('focus', onRenderEnvFocus);
+  window.addEventListener('storage', onRenderEnvStorage);
+  void syncRenderEnvFromSettings();
   /* 一条轨都没选中时自动选第一条：新建工程的预置轨就在那儿，但 activeTrackId 是空的 ——
      于是整页自相矛盾（左边有轨卡片、空态说"这条声部轨还是空的"、渲染按钮却说"先新建或选中一条轨道"）。
      选中它之后，"还不能渲染"的原因才会落到真正缺的那件事上（没音符 / 没选歌手）。 */
@@ -2064,6 +2113,7 @@ onMounted(() => {
          方向键/批量微调那条真实路径，不用再另写一份等价逻辑。 */
       window.__singDebug = {
         roll: () => prRef.value, singer: store, api: () => rollApi(),
+        transport: () => transport, reloadTransport: () => reloadTransport(),
         // 音素工作区（频谱底图验收用）
         phWave: () => waveCv.value, phSpecOn, drawWave, phItems, phIndex, phNote, waveBuf,
         // M6c：参数行（折叠/Solo）+ 叠加参考轨
@@ -2082,8 +2132,16 @@ onMounted(() => {
   void store.loadBanks();
   void consumeProjectImport();
 });
-onActivated(() => { void store.loadBanks(); void consumeProjectImport(); });
-onBeforeUnmount(() => window.removeEventListener('keydown', onSingKey));
+onActivated(() => {
+  void store.loadBanks();
+  void consumeProjectImport();
+  void syncRenderEnvFromSettings();
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onSingKey);
+  window.removeEventListener('focus', onRenderEnvFocus);
+  window.removeEventListener('storage', onRenderEnvStorage);
+});
 
 const fmtMs = (ms: number) => {
   const s0 = Math.max(0, ms) / 1000;

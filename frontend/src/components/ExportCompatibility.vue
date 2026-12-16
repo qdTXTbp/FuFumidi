@@ -21,6 +21,12 @@ const omitted = computed(() => {
   if (['score', 'parts'].includes(props.format) && tracks.some(tr => tr.isDrum && tr.notes?.length)) items.push(t('鼓轨音符'));
   if (props.format !== 'parts' && tracks.some(tr => tr.events?.some(e => e.type === 'lyric' && e.text))) items.push(t('歌词事件'));
   if (props.format === 'score' && tracks.some(tr => tr.events?.some(e => (e.type === 'marker' || e.type === 'text') && e.text))) items.push(t('标记'));
+  if (props.format === 'daw') {
+    // DAWproject only writes Channel defaults; the mixer state (app.tracks vol/mute/pan) is not read.
+    // Compose from existing translated words so no new i18n keys are required.
+    items.push(t('混音台') + ' ' + t('音量') + '/' + t('声像') + '/' + t('静音') + ' → 1.0 / 0.5 / false');
+    if (tracks.some(tr => tr && tr.program != null)) items.push(t('音色') + ' (program)');
+  }
   return items;
 });
 </script>

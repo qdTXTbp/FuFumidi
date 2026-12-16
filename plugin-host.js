@@ -211,9 +211,11 @@ class PluginHost {
     worker.on('message', (msg) => this._handleWorkerMessage(pl, msg));
     worker.on('error', (error) => {
       if (!pl.stopping) this._runtimeStatus(pl, 'failed', error.message);
+      this._failWorkerRequests(pl, '插件已停止：' + error.message);
     });
     worker.on('exit', (code) => {
       if (!pl.stopping && pl.status !== 'failed') this._runtimeStatus(pl, 'failed', 'Worker exited (' + code + ')');
+      this._failWorkerRequests(pl, '插件已停止');
     });
     this._log(`已加载插件（Worker）：${manifest.name}（${manifest.id}）`);
     return pl;
@@ -229,7 +231,11 @@ class PluginHost {
       if (pl.status !== 'starting') return;
       if (pl.pendingSettings) {
         try { this._savePluginSettings(pl, pl.pendingSettings); }
-        catch (e) { this._runtimeStatus(pl, 'failed', e.message); void pl.worker.terminate(); return; }
+        catch (e) {
+          this._runtimeStatus(pl, 'failed', e.message);
+          void pl.worker.terminate();
+          return;
+        }
         delete pl.pendingSettings;
       }
       for (const c of (msg.commands || [])) pl.commands.set(String(c), async () => {});
@@ -243,8 +249,7 @@ class PluginHost {
       return;
     }
     if (msg.type === 'invoke:result') {
-      const resolve = this._workerRequests.get(msg.requestId);
-      if (resolve) { this._workerRequests.delete(msg.requestId); resolve({ ok: !!msg.ok, result: msg.result, error: msg.error }); }
+      this._settleWorkerRequest(msg.requestId, { ok: !!msg.ok, result: msg.result, error: msg.error });
       return;
     }
     if (msg.type === 'ctx:engine:run') {
@@ -306,10 +311,27 @@ class PluginHost {
     this._save({ plugins: { ...plugins, [pl.id]: next } });
   }
 
+  _settleWorkerRequest(requestId, response) {
+    const request = this._workerRequests.get(requestId);
+    if (!request) return false;
+    this._workerRequests.delete(requestId);
+    clearTimeout(request.timer);
+    try { request.resolve(response); } catch (e) { /* resolver already settled */ }
+    return true;
+  }
+
+  /** Reject in-flight worker commands when their worker stops, so callers never hang until the 5 min timeout. */
+  _failWorkerRequests(pl, error) {
+    for (const [requestId, request] of Array.from(this._workerRequests.entries())) {
+      if (!pl || request.pl === pl) this._settleWorkerRequest(requestId, { ok: false, error: error || '插件已停止' });
+    }
+  }
+
   _runtimeStatus(pl, status, error = '') {
     clearTimeout(pl.startTimer);
     pl.status = status;
     pl.error = error;
+    if (status === 'failed') this._failWorkerRequests(pl, error || '插件已停止');
     if (error) this._broadcast('plugins:log', { id: pl.id, line: error });
     this._broadcast('plugins:state', { id: pl.id, status, error });
   }
@@ -497,6 +519,7 @@ class PluginHost {
   async _deactivate(pl) {
     pl.stopping = true;
     clearTimeout(pl.startTimer);
+    this._failWorkerRequests(pl, '插件已停用');
     if (pl.worker) {
       try { pl.worker.postMessage({ type: 'deactivate' }); } catch (e) {}
       setImmediate(() => { try { pl.worker.terminate(); } catch (e) {} });
@@ -520,6 +543,7 @@ class PluginHost {
     const pl = this._plugins.get(id);
     if (!pl) return true;
     pl.stopping = true;
+    this._failWorkerRequests(pl, '插件已停用');
     try {
       if (pl.worker) {
         const worker = pl.worker;
@@ -588,19 +612,20 @@ class PluginHost {
       const requestId = ++this._workerRequestId;
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
-          this._workerRequests.delete(requestId);
+          if (!this._workerRequests.has(requestId)) return;
+          this._settleWorkerRequest(requestId, { ok: false, error: '命令执行超时（5 分钟），插件已停止' });
           try { pl.worker.terminate(); } catch (e) {}
           pl.enabled = false;
-          this._runtimeStatus(pl, 'failed', 'Command timed out');
           try {
             const set = this._enabledSet(); set.delete(id);
             this._save({ plugins_enabled: Array.from(set) });
           } catch (e) {}
+          this._runtimeStatus(pl, 'failed', '命令执行超时，插件已停止');
           this._log('插件 ' + id + ' 命令超时，已停止该插件');
-          resolve({ ok: false, error: '命令执行超时（5 分钟），插件已停止' });
         }, 5 * 60 * 1000);
-        this._workerRequests.set(requestId, (r) => { clearTimeout(timer); resolve(r); });
-        pl.worker.postMessage({ type: 'invoke', requestId, command, payload });
+        this._workerRequests.set(requestId, { pl, timer, resolve });
+        try { pl.worker.postMessage({ type: 'invoke', requestId, command, payload }); }
+        catch (e) { this._settleWorkerRequest(requestId, { ok: false, error: String((e && e.message) || e) }); }
       });
     }
 

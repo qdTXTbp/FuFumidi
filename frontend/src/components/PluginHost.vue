@@ -1,6 +1,6 @@
 <template>
   <div class="plugin-host-mask" @click.self="$emit('close')">
-    <div class="plugin-host-card" role="dialog" aria-modal="true" :aria-label="plugin?.name || '插件'">
+    <div ref="cardEl" class="plugin-host-card" role="dialog" aria-modal="true" :aria-label="plugin?.name || '插件'">
       <div class="plugin-host-head">
         <b>{{ plugin?.name || '插件' }}</b>
         <span v-if="plugin?.version">v{{ plugin.version }}</span>
@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
 import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
@@ -34,7 +34,9 @@ const loading = ref(true);
 const error = ref('');
 const code = ref('');
 const frameEl = ref<HTMLIFrameElement | null>(null);
+const cardEl = ref<HTMLElement | null>(null);
 let removeListener: (() => void) | null = null;
+let previouslyFocused: HTMLElement | null = null;
 
 const srcdoc = computed(() => {
   if (!code.value) return '';
@@ -89,6 +91,10 @@ const srcdoc = computed(() => {
     window.addEventListener('load', function() {
       setTimeout(function() { window.dispatchEvent(new CustomEvent(${JSON.stringify(readyEvent)})); }, 120);
     });
+    // 弹窗打开时把 Esc 交回宿主（iframe 是独立文档，父窗口收不到它里面的按键）。
+    window.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Escape') parent.postMessage({ type: 'fufumidi-plugin-escape' }, '*');
+    }, true);
   })();
   <\/script>
   <script>${safeCode}<\/script>
@@ -99,6 +105,7 @@ function onMessage(ev: MessageEvent) {
   const frame = frameEl.value && frameEl.value.contentWindow;
   if (!frame || ev.source !== frame) return;
   const d = ev.data || {};
+  if (d && d.type === 'fufumidi-plugin-escape') { emit('close'); return; }
   if (!d || d.type !== 'fufumidi-plugin-rpc') return;
   const reply = (ok: boolean, result?: any, err?: string) => {
     try { frame.postMessage({ type: 'fufumidi-plugin-rpc-reply', id: d.id, ok: ok, result: result, error: err }, '*'); } catch (e) {}
@@ -124,17 +131,59 @@ function onMessage(ev: MessageEvent) {
   })();
 }
 
+function focusableItems(): HTMLElement[] {
+  const card = cardEl.value;
+  if (!card) return [];
+  return Array.from(card.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), iframe'));
+}
+function onDialogKeydown(ev: KeyboardEvent) {
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    emit('close');
+    return;
+  }
+  if (ev.key !== 'Tab') return;
+  const items = focusableItems();
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !cardEl.value?.contains(active)) {
+    ev.preventDefault();
+    (ev.shiftKey ? last : first).focus();
+  } else if (ev.shiftKey && active === first) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && active === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
 onMounted(async () => {
+  previouslyFocused = document.activeElement as HTMLElement | null;
   window.addEventListener('message', onMessage);
+  window.addEventListener('keydown', onDialogKeydown, true);
   removeListener = () => window.removeEventListener('message', onMessage);
   try {
     const r = await bridge.plugins.getUi(props.plugin.id);
     if (!r || !r.ok || !r.code) error.value = (r && r.error) || t('插件没有可用的界面');
     else code.value = r.code;
   } catch (e: any) { error.value = String((e && e.message) || e); }
-  finally { loading.value = false; }
+  finally {
+    loading.value = false;
+    await nextTick();
+    cardEl.value?.querySelector<HTMLElement>('.plugin-host-head .icon-btn')?.focus();
+  }
 });
-onBeforeUnmount(() => { if (removeListener) removeListener(); });
+onBeforeUnmount(() => {
+  if (removeListener) removeListener();
+  window.removeEventListener('keydown', onDialogKeydown, true);
+  if (previouslyFocused && previouslyFocused.isConnected) {
+    try { previouslyFocused.focus(); } catch (e) { /* 焦点目标已被移除 */ }
+  }
+});
 </script>
 
 <style scoped>

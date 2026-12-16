@@ -323,7 +323,15 @@ async function saveEncoded(enc) {
   const { bytes, meta, fi } = enc;
   if (bridge && bridge.exportAudio) {
     const r = await bridge.exportAudio(Object.assign({ bytes }, meta));
-    if (r && r.ok) { toast(t('已保存到：') + r.path, 'ok'); recordExport({ kind: 'Audio', name: meta.name, path: r.path || '' }); return true; }
+    if (r && r.ok) {
+      if (r.cleanupWarnings && r.cleanupWarnings.length) {
+        // 发布已成功，但旧备份/临时文件清理失败：以警告提示残留路径，旧备份仍保留在磁盘。
+        toast(t('已保存到：') + r.path + ' · ' + t('清理期间跳过或未能删除的文件') + '：' + r.cleanupWarnings.map((w) => (w && w.path) || String(w)).join('、'), 'warn');
+      } else {
+        toast(t('已保存到：') + r.path, 'ok');
+      }
+      recordExport({ kind: 'Audio', name: meta.name, path: r.path || '' }); return true;
+    }
     if (!(r && r.canceled)) { toast(t('保存失败：') + ((r && r.error) || ''), 'warn'); return false; }
     return false;
   }
@@ -422,7 +430,7 @@ async function exportDawprojectImpl() {
   const s = song.value;
   if (!s) { toast(t('请先载入 MIDI 文件'), 'warn'); return; }
   try {
-    const model = songToDawprojectModel(s, { title: s.name });
+    const model = songToDawprojectModel(s, { title: s.name, colors: (s.tracks || []).map((t) => t && t.color) });
     if (!model.tracks.length) { toast(t('没有可导出的音符'), 'warn'); return; }
     const appVersion = (await getAppVersion()).replace(/^v/i, '');
     const { files } = makeDawprojectFiles(model, { appVersion });
@@ -1099,11 +1107,11 @@ async function renderVideo() {
       let vtrack = mstream.getVideoTracks()[0];
       const canManual = !!(vtrack && typeof vtrack.requestFrame === 'function');
       if (!canManual) { mstream = cv.captureStream(fps); vtrack = null; }
-      let rec = null;
+      let rec = null, recOpts = null;
       for (const m of ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']) {
         if (!MediaRecorder.isTypeSupported(m)) continue;
         for (const br of [bitrate, Math.max(1e6, Math.floor(bitrate * 0.6)), 2e6]) {
-          try { rec = new MediaRecorder(mstream, { mimeType: m, videoBitsPerSecond: br }); break; } catch (e) {}
+          try { recOpts = { mimeType: m, videoBitsPerSecond: br }; rec = new MediaRecorder(mstream, recOpts); break; } catch (e) {}
         }
         if (rec) break;
       }
@@ -1112,28 +1120,39 @@ async function renderVideo() {
       streamId = (begin && begin.ok) ? begin.id : null;
       const blobChunks = [];
       capture = mstream;
-      let writeChain = Promise.resolve(), streamError = null;
-      rec.ondataavailable = (e) => {
-        if (!e.data || !e.data.size) return;
-        if (!streamId) { blobChunks.push(e.data); return; }
-        writeChain = writeChain.then(async () => {
-          if (streamError) return;
-          const b = new Uint8Array(await e.data.arrayBuffer());
-          const result = await bridge.videoExportWrite(streamId, b);
-          if (!result?.ok) throw new Error(result?.error || 'write-failed');
-        }).catch(error => { streamError = error; });
+      let writeChain = Promise.resolve(), streamError = null, stopped = null;
+      const armRecorder = (r) => {
+        r.ondataavailable = (e) => {
+          if (!e.data || !e.data.size) return;
+          if (!streamId) { blobChunks.push(e.data); return; }
+          writeChain = writeChain.then(async () => {
+            if (streamError) return;
+            const b = new Uint8Array(await e.data.arrayBuffer());
+            const result = await bridge.videoExportWrite(streamId, b);
+            if (!result?.ok) throw new Error(result?.error || 'write-failed');
+          }).catch(error => { streamError = error; });
+        };
+        r.onerror = e => { streamError = e.error || new Error('recording-failed'); };
+        stopped = new Promise((res) => { r.onstop = res; });
       };
-      rec.onerror = e => { streamError = e.error || new Error('recording-failed'); };
-      const stopped = new Promise((res) => { rec.onstop = res; });
+      // ★ 两段式录制：先起一个「预热录制器」等它度过冷启动（首个 dataavailable 约 0.6~0.8s）、
+      //   停掉丢弃数据；再在同一媒体流上新建正式录制器并立即起钟、画第 0 帧。
+      //   旧代码是在同一个录制器上等完冷启动再起钟：MediaRecorder 时间轴从 start() 起算，
+      //   内容整体被推迟 ~0.7s，主进程再按 duration=1.0s 裁剪后只剩首帧 + 末尾 ~0.3s 的 8 帧
+      //   （实测 9 帧/5.5fps；requestFrame 稳定 24fps、录制器并未丢帧，换 VP8 也同样 9~10 帧）。
+      //   而单纯去掉等待也不行：直接开画会撞上录制器起始阶段的丢帧窗口（约 0.4~0.65s，
+      //   Chromium 帧队列 >10 即丢帧），1.0s 成片仅 16~20 帧；先预热再新建录制器可稳定 24 帧。
       rec.start(500);
-      // 录制器 start() 之后有一段还没开始收帧的冷启动窗口（本机实测约 0.6 秒）。
-      // 等它过去再起钟、再画第 0 帧，成片首帧才是内容 0、时长才是目标时长。
       await new Promise((res) => {
         let done = false;
         const fin = () => { if (done) return; done = true; try { rec.removeEventListener('dataavailable', fin); } catch (e) {} res(); };
         try { rec.addEventListener('dataavailable', fin); } catch (e) {}
         setTimeout(fin, 800);
       });
+      await new Promise((res) => { rec.onstop = res; try { rec.stop(); } catch (e) { res(); } });
+      rec = new MediaRecorder(mstream, recOpts);
+      armRecorder(rec);
+      rec.start(500);
       const start = performance.now();
       const stopRec = () => { try { if (rec.state !== 'inactive') rec.stop(); } catch (e) {} setTimeout(() => { try { mstream.getTracks().forEach((t2) => t2.stop()); } catch (e) {} }, 300); };
       const ivMs = Math.max(16, Math.round(1000 / fps));

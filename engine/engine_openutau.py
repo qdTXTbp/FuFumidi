@@ -382,7 +382,10 @@ def build_part(project, track, notes, tpb=480, curves=None):
             position = int(round(axis.ms_pos_to_tick_pos(cursor_ms)))
         cursor_ms = axis.tick_pos_to_ms_pos(position + duration)
 
-        # ---- 音高曲线：两种来源合并（cents 偏移 + 曲线点）
+        # ---- 音高曲线：pitchData/pitchPoints（x=ms，y=0.1 半音）优先；
+        #      其次 pitch_curve（pos 0..1，cents → ms / 0.1 半音）。
+        #      pitch_cents 是整颗音符的移调，走 UNote.tuning（百分之一半音），
+        #      不再塞进弯音点里（那样会被 snapFirst 覆盖、且量纲差 10 倍）。
         pts = []
         raw = n.get('pitchData')
         if not isinstance(raw, list):
@@ -395,15 +398,23 @@ def build_part(project, track, notes, tpb=480, curves=None):
         if not pts:
             for i, p in enumerate(n.get('pitch_curve') or []):
                 if isinstance(p, dict):
-                    pos = int(round(_num(p, 'pos', default=0.0) * duration))
-                    pts.append((pos, int(_num(p, 'cents', default=0.0))))
+                    # PitchPoint.x 的单位是**毫秒**（RenderPhrase 用谱面时间轴换算回 tick），
+                    # y 的单位是 0.1 半音（RenderPhrase 里 y*10 得音分）。
+                    note_ms = (axis.tick_pos_to_ms_pos(position + duration)
+                               - axis.tick_pos_to_ms_pos(position))
+                    pos = int(round(_num(p, 'pos', default=0.0) * note_ms))
+                    cents = _num(p, 'cents', default=0.0)
+                    pts.append((pos, int(round(cents / 10.0))))
         cents = _num(n, 'pitch_cents', 'pitchCents', default=0.0)
-        if cents and pts:
-            pts = [(x, y + int(round(cents))) for x, y in pts]
-        elif cents:
-            pts = [(0, int(round(cents)))]
         if not pts:
-            pts = [(0, 0)]
+            # ★ 默认弯音点（OpenUtau `UProject.CreateNote()` / `DefaultPortamento`
+            #   "Standard"：PortamentoStart=-40ms，PortamentoLength=80ms）：相对音符
+            #   起点 (-40,0) 与 (+40,0)，单位毫秒 / 0.1 半音。
+            #   缺了这两个点，note 只剩 (0,0) 单点；`UNote.Validate` 的 snapFirst 会
+            #   把该点改成「上一音符音高 - 本音符音高」，RenderPhrase 再把单点延伸到
+            #   符尾 → 相邻音符整颗唱成上一个音（gap 音符 snapFirst 归 0 所以正常）。
+            #   有了这两个点，snapFirst 只把起点拉到上一音高，80ms 内滑到本音高。
+            pts = [(-40, 0), (40, 0)]
         pts.sort()
 
         # ---- 颤音：完整 8 参（新字段优先，旧 4 参 vibFade 兜底 in=out）。
@@ -443,6 +454,7 @@ def build_part(project, track, notes, tpb=480, curves=None):
             vib = UVibrato()
 
         unote = UNote(position=position, duration=duration, tone=tone,
+                      tuning=int(round(cents)),
                       lyric=str(n.get('lyric') or ''),
                       pitch=UPitch(data=[PitchPoint(x=x, y=y) for x, y in pts]),
                       vibrato=vib)
@@ -645,7 +657,9 @@ def _assemble(results, phrases):
 
     ★ **本脚本唯一一处自研算法**（上游是 `RenderEngine` + `MixPlanner`，属 M3 未搬）：
     摆位照搬 C# 的 `phraseOffsetMs = layout.positionMs - layout.leadingMs`；
-    重叠区取 **max** 而不是相加 —— UTAU 乐句基本首尾相接，取 max 可避免叠加削波。
+    重叠区**相加**（与上游 `SampleSlot.Mix` 的 `buffer += data` 一致）—— 之前写的是
+    `if v > buf[j]` 取 max，而 buf 初值是 0：**所有负样本都被丢掉**（半波整流），
+    单乐句输出因此出现 0.04~0.075 的直流偏置（约 -23dBFS）和削掉的负半周。
     """
     total = 0
     spans = []
@@ -665,8 +679,7 @@ def _assemble(results, phrases):
             j = start + i
             if j >= len(buf):
                 break
-            if v > buf[j]:
-                buf[j] = v
+            buf[j] += v
     return buf
 
 

@@ -258,9 +258,14 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       onLine: handleWorkerLine,
       onExit: (err, exited) => {
         activeChildren.delete(exited);
-        if (_workers.get(slot) === exited) _workers.delete(slot);
         // err === null：守护被主动 stop（空闲回收 / 取消 / 切换引擎），不算崩溃
-        if (!err) return;
+        if (!err) {
+          if (_workers.get(slot) === exited) _workers.delete(slot);
+          return;
+        }
+        // ★ 不能先删 _workers：failWorker 用 `_workers.get(slot) !== exitedChild`
+        //   识别迟到/已被替换的旧进程；提前 delete 会让崩溃分支永远早退，
+        //   在途请求的 Promise 永不 settle（任务中心卡 dead / 回退不触发）。
         failWorker(slot, err, exited);
       },
       log: (level, msg) => { try { require('./log').write(level, msg); } catch (e) { /* 日志失败不影响引擎 */ } },

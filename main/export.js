@@ -61,10 +61,19 @@ function backupExistingFile(src, dst) {
   fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
 }
 
+/** 记录一条非致命的清理告警：进入返回值，并写主进程日志（日志失败不得影响导出）。 */
+function noteCleanupWarning(warnings, kind, file, err) {
+  const item = { kind: kind, path: file, error: String((err && err.message) || err) };
+  warnings.push(item);
+  try { require('./log').write('WARN', 'export cleanup: ' + kind, JSON.stringify(item)); }
+  catch (_) { /* logging must never throw or break an export */ }
+  return item;
+}
+
 /**
  * 原子写导出文件 + sidecar manifest。
  * @param {{dir:string, name:string, ext?:string, bytes:Buffer|Uint8Array, manifest:object}} o
- * @returns {{ok:boolean, path?:string, manifestPath?:string, error?:string}}
+ * @returns {{ok:boolean, path?:string, manifestPath?:string, error?:string, recoveryBackups?:string[], cleanupWarnings?:Array<{kind:string,path:string,error:string}>}}
  */
 
 function writeExport(o = {}) {
@@ -81,6 +90,7 @@ function writeExport(o = {}) {
   const backupTarget = tmp + '.bak';
   const backupManifest = tmp + '.mbak';
   let backedTarget = false, backedManifest = false, publishedTarget = false, publishedManifest = false;
+  const cleanupWarnings = [];
   try {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, buf);
@@ -102,35 +112,47 @@ function writeExport(o = {}) {
     publishedTarget = true;
     fs.renameSync(mt, manifestPath);
     publishedManifest = true;
+    // Only remove last-good backups after BOTH new files are published. Cleanup
+    // failures keep the backup on disk and are reported in the result + main log,
+    // never silently swallowed.
     for (const old of [backedTarget ? backupTarget : '', backedManifest ? backupManifest : '']) {
-      if (old) { try { fs.rmSync(old, { force: true }); } catch (_) { /* best-effort backup cleanup */ } }
+      if (!old) continue;
+      try { fs.rmSync(old, { force: true }); }
+      catch (cleanupErr) { noteCleanupWarning(cleanupWarnings, 'backup-cleanup', old, cleanupErr); }
     }
-    return { ok: true, path: target, manifestPath, manifest };
+    return { ok: true, path: target, manifestPath, manifest, cleanupWarnings };
   } catch (e) {
     // Roll back each half independently. If restoring either backup fails, leave
     // that backup in place: it is the last good copy and deleting it would turn a
     // recoverable publication failure into permanent data loss.
-    try { if (publishedTarget) fs.rmSync(target, { force: true }); } catch (_) { /* keep backup */ }
-    try { if (publishedManifest) fs.rmSync(manifestPath, { force: true }); } catch (_) { /* keep backup */ }
+    try { if (publishedTarget) fs.rmSync(target, { force: true }); }
+    catch (cleanupErr) { noteCleanupWarning(cleanupWarnings, 'rollback-remove-target', target, cleanupErr); }
+    try { if (publishedManifest) fs.rmSync(manifestPath, { force: true }); }
+    catch (cleanupErr) { noteCleanupWarning(cleanupWarnings, 'rollback-remove-manifest', manifestPath, cleanupErr); }
     try {
       if (backedTarget && fs.existsSync(backupTarget)) {
         if (publishedTarget) fs.renameSync(backupTarget, target);
-        else fs.rmSync(backupTarget, { force: true });
+        // Never delete the only remaining copy if the live target vanished.
+        else if (fs.existsSync(target)) fs.rmSync(backupTarget, { force: true });
       }
-    } catch (_) { /* keep backup */ }
+    } catch (cleanupErr) { noteCleanupWarning(cleanupWarnings, 'rollback-restore-target', backupTarget, cleanupErr); }
     try {
       if (backedManifest && fs.existsSync(backupManifest)) {
         if (publishedManifest) fs.renameSync(backupManifest, manifestPath);
-        else fs.rmSync(backupManifest, { force: true });
+        else if (fs.existsSync(manifestPath)) fs.rmSync(backupManifest, { force: true });
       }
-    } catch (_) { /* keep backup */ }
-    try { fs.rmSync(mt, { force: true }); fs.rmSync(tmp, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    } catch (cleanupErr) { noteCleanupWarning(cleanupWarnings, 'rollback-restore-manifest', backupManifest, cleanupErr); }
+    // Clean both temp files independently: one failure must not skip the other.
+    for (const leftover of [mt, tmp]) {
+      try { fs.rmSync(leftover, { force: true }); }
+      catch (cleanupErr) { noteCleanupWarning(cleanupWarnings, 'temp-cleanup', leftover, cleanupErr); }
+    }
     const recoveryBackups = [];
     if (backedTarget && fs.existsSync(backupTarget)) recoveryBackups.push(backupTarget);
     if (backedManifest && fs.existsSync(backupManifest)) recoveryBackups.push(backupManifest);
     const message = String((e && e.message) || e) + (recoveryBackups.length
       ? '（旧文件备份保留在：' + recoveryBackups.join('、') + '）' : '');
-    return { ok: false, error: message, recoveryBackups };
+    return { ok: false, error: message, recoveryBackups, cleanupWarnings };
   }
 }
 
@@ -185,7 +207,7 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
         }),
       });
       if (task) {
-        if (res && res.ok) { task.progress(1, '已写出 ' + (res.path || '')); task.done({ path: res.path, manifestPath: res.manifestPath }); }
+        if (res && res.ok) { task.progress(1, '已写出 ' + (res.path || '')); task.done({ path: res.path, manifestPath: res.manifestPath, cleanupWarnings: res.cleanupWarnings || [] }); }
         else task.fail((res && res.error) || '导出失败');
       }
       return res;

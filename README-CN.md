@@ -18,7 +18,9 @@ FuFumidi 是一款完全离线的 MIDI 桌面工作站，面向音乐人、编�
 
 正式版请查看 [最新发布](https://github.com/qdTXTbp/FuFumidi/releases/latest)，测试版请查看 [beta 通道](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)。
 
-6.3.1 要点：音符试听、多选拖动与网格吸附、编辑后保持走带/循环、逻辑编辑器与宏撤销修复、界面缩放单一来源；标签页升级为可滚动/固定/分组/全部标签；编排片段进入播放；内置合成器 CC7/CC11/CC64 与弯音；乐谱跨小节 tie；撤销 32MB 预算与动作标签；核心键盘/浮层可访问性；安装包 712MB→596MB；主进程文件日志与空 catch CI 门禁。另含六档界面材质、第三方资源免责声明与首页 FuMiVoice 入口。详见 [6.3.1 发布说明](https://github.com/qdTXTbp/FuFumidi/releases/tag/v6.3.1)。
+**当前正式版：7.0.0**（[7.0.0 发布说明](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0)）。
+
+7.0.0 要点：自动更新加入运行时兼容闸门、签名差分事务与失败回滚；插件中心支持 API 权限裁剪、隔离 UI、超时回收与键盘焦点；歌声调教加入增量渲染、A/B 对比、参数预设、撤销/重做 v2，并修复 UTAU 连续音高错位和直流偏置；新增镜头石阶与光尾可视化；批量 MIDI/MusicXML、DAWproject、分轨 ZIP 与视频导出强化回读、回滚、导出历史和 Windows 24fps 回退录制。详见 [7.0.0 发布说明](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0)。
 
 ### 核心能力
 

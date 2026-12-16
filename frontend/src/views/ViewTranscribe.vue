@@ -24,8 +24,11 @@ const setView = (v) => app.setView(v);
 async function addResultToProject(it) {
   if (!it?.out || !bridge?.readBinary) { toast(t('请先完成转录并保留输出文件'), 'warn'); return; }
   try {
-    const bytes = await bridge.readBinary(it.out);
-    if (!bytes || !bytes.length) { toast(t('转录结果文件不存在或为空'), 'warn'); return; }
+    // file:readBinary 经 IPC 回传的是 ArrayBuffer（只有 byteLength，没有 .length）；
+    // 之前用 `!bytes.length` 判断会把合法结果当成空文件（L59「加入工程」无反应）。
+    const raw = await bridge.readBinary(it.out);
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw || []);
+    if (!bytes.byteLength) { toast(t('转录结果文件不存在或为空'), 'warn'); return; }
     queueProjectImport({ kind: 'midi', bytes, name: String(it.name || '').replace(/\.[^.]+$/, '') });
     setView('singer');
     toast(t('已发送到调教工程'), 'ok');
@@ -391,7 +394,9 @@ async function decodeSepDur(p) {
   // 兜底：只有拿不到时长的小文件才走解码（>48MB 直接放弃，别把内存撑爆）
   try {
     const buf = await bridge.readBinary(p); if (!buf) return;
-    if (buf.length > 48 * 1024 * 1024) return;
+    // IPC 返回 ArrayBuffer（只有 byteLength）；用 .length 比较恒为 false，会绕过 48MB 保护。
+    const bufBytes = buf.byteLength ?? buf.length ?? 0;
+    if (bufBytes > 48 * 1024 * 1024) return;
     const AC = window.AudioContext || window.webkitAudioContext; const actx = new AC();
     await new Promise(res => { try { actx.decodeAudioData(buf.slice(0), ab => { sepDur.value = ab.duration || 0; res(); }, () => res()); } catch (e) { res(); } });
     if (actx.close) actx.close();

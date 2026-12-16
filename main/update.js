@@ -120,10 +120,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const ch = normChannel(channel);
     let lastErr = null;
     for (const m of UPDATE_MIRRORS) {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 12000);
       try {
-        const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 12000);
         const r = await net.fetch(m.prefix + GH_API + CHANNEL_API_PATH[ch], { headers: { 'user-agent': UA }, signal: ctrl.signal });
-        clearTimeout(to);
         if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
         const d = await r.json();
         const rel = ch === 'beta' ? pickBetaRelease(d) : d;
@@ -138,6 +138,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
 
         return rel;
       } catch (e) { lastErr = e; }
+      finally { clearTimeout(to); }
     }
     throw lastErr || new Error('无法访问 GitHub');
   }
@@ -238,14 +239,15 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     let lastErr = null;
     const endpoints = UPDATE_MIRRORS.map(m => m.prefix + GH_API + 'releases/tags/' + tag);
     for (const u of endpoints) {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 12000);
       try {
-        const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 12000);
         const r = await net.fetch(u, { headers: { 'user-agent': UA }, signal: ctrl.signal });
-        clearTimeout(to);
         if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
         const d = await r.json();
         if (d && d.tag_name) return d;
       } catch (e) { lastErr = e; }
+      finally { clearTimeout(to); }
     }
     throw lastErr || new Error('无法访问 GitHub');
   }

@@ -16,9 +16,9 @@ FuFumidi is a fully offline desktop workstation for MIDI. It targets musicians, 
 
 The application is packaged as a classic Electron desktop app with a modern Vue 3 + TypeScript renderer, a bundled Python transcriber/runtime, and an optional Rust core. All audio, model weights and inference execute locally; transcription and editing never upload anything. Only when you opt in to cloud sync does your playlist and MIDI library get uploaded to your own cloud account.
 
-Current release line: **6.3.1** ([release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v6.3.1), stable channel; test builds are published under the [beta](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta) tag).
+Current release line: **7.0.0** ([release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0), stable channel; test builds are published under the [beta](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta) tag).
 
-What's new in 6.3.1: note audition, multi-note dragging and grid snap, preserved transport/loop after edits, logic-editor and macro undo fixes, a single UI-scale source, a redesigned scrollable song-tab bar (pin/group/overflow), arrangement clips in playback, internal CC7/CC11/CC64 and pitch bend, cross-measure MusicXML ties, a 32MB undo budget with action labels, core keyboard/dialog accessibility, a 596MB installer (down from 712MB), main-process file logs, and empty-catch CI gate. 6.3.1 also includes six surface materials, a third-party-resources disclaimer, and the FuMiVoice download entry. See the [6.3.1 release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v6.3.1) for details.
+What's new in 7.0.0: signed differential update transactions with a runtime-compatibility gate and rollback recovery; plugin API permission scoping, isolated UI, timeout cleanup and keyboard focus; incremental singing renders, A/B comparison, tuning presets, undo/redo v2, and fixes for UTAU continuous-pitch and DC-offset defects; Staircase Camera and JMBox Neo Trail visualizers; stronger read-back and rollback for batch MIDI/MusicXML, DAWproject, stem ZIP and video export, with export history and reliable 24fps Windows fallback recording. See the [7.0.0 release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0) for details.
 
 ### What it does
 
