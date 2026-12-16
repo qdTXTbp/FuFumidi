@@ -23,6 +23,7 @@
 | Studio One | 待填 | 含变速、CC、歌词、多轨的工程 | 待验证 | 待填 |
 | Bitwig Studio | 待填 | 同上 | 待验证 | 待填 |
 | MuseScore / 其他 MusicXML 阅读器 | 待填 | 含分谱、歌词、鼓轨的总谱 | 待验证 | 待填 |
+| music21（独立 MusicXML 解析库，非 GUI DAW） | 10.5.2 | 7.0 `musicxml_out.js` 导出的 2 轨/2 小节双谱表总谱（含和弦、分谱布局） | 解析成功：2 parts、每 part 2 measures、8 个事件，C4/E4 和弦与 D4/G4/C5/C6/E6/D6/G6 音高全部保留；未测试歌词/鼓轨 | 2026-12-16 本地 `music21.converter.parse`（临时安装，不入包） |
 | Windows 视频编码路径 | Windows 10/11 x64 | 含配乐时间轴视频 | 待验证 | 待填 |
 
 
