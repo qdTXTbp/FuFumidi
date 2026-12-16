@@ -31,6 +31,8 @@ import { getAppVersion } from '../core/version.js';
 import { songToDawprojectModel, makeDawprojectFiles, verifyDawproject } from '../core/dawproject.js';
 import { timelineOfSong } from '../core/timeline.js';
 import NumSlider from '../components/NumSlider.vue';
+import { prepareFuFumidiSong, drawFuFumidiFrame } from '../core/viz/replica/A/index.mjs';
+import { createSongRenderer as createNeoTrailRenderer } from '../core/viz/replica/B/index.js';
 
 const tempo = ref(1);
 const rate = ref(44100);
@@ -545,7 +547,7 @@ function stopVideoPreview() {
 function seekPreview(sec) {
   stopVideoPreview();
   previewTime.value = Math.min(videoDuration.value, Math.max(0, Number(sec) || 0));
-  if (!VE.veBusy) drawVideoFrame._state = null;
+  if (!VE.veBusy) { drawVideoFrame._state = null; disposeVideoReplica(); }
   drawVideoPreview();
 }
 async function toggleVideoPreview() {
@@ -571,7 +573,7 @@ async function toggleVideoPreview() {
     node.connect(ctx.destination);
     previewSource = node;
     previewStart = start;
-    drawVideoFrame._state = null;
+    drawVideoFrame._state = null; disposeVideoReplica();
     const duration = Math.min(buffer.duration, end - start);
     const origin = ctx.currentTime;
     const step = () => {
@@ -601,6 +603,8 @@ async function toggleVideoPreview() {
 watch([videoDuration, preset], () => seekPreview(previewTime.value));
 onBeforeUnmount(stopVideoPreview);
 onDeactivated(stopVideoPreview);
+onBeforeUnmount(disposeVideoReplica);
+onDeactivated(disposeVideoReplica);
 function previewWH() {
   if (VE.template === 'portrait') return { w: 360, h: 640 };
   if (VE.template === 'subtitle') return { w: 640, h: 400 };
@@ -678,6 +682,25 @@ function detectLiveChord(notes) {
   if (has(3) && has(7)) return { name: NAME[root] + 'm', minor: true };
   return { name: NAME[root] + t('（近似）'), minor: false };
 }
+/* 源码包 A/B：与实时页共用的选项来自同一份 fufumidi_viz 本地偏好。
+ * 导出使用有状态的 prepared/renderer 缓存；每次 _state 复位（导出/预览重开）时释放。 */
+const videoReplica = { song: null, aPrepared: null, aKey: '', b: null, bKey: '' };
+function disposeVideoReplica() {
+  if (videoReplica.b) { try { videoReplica.b.dispose(); } catch (e) {} }
+  videoReplica.song = null; videoReplica.aPrepared = null; videoReplica.aKey = ''; videoReplica.b = null; videoReplica.bKey = '';
+}
+function replicaVizPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; } catch (e) {}
+  return {
+    aLabels: ['auto', 'all', 'off'].includes(p.aLabels) ? p.aLabels : 'auto',
+    aFocus: p.aFocus !== false,
+    bTilt: [45, 60, 75].includes(p.bTilt) ? p.bTilt : 60,
+    bLinkMode: p.bLinkMode === 'lookahead' ? 'lookahead' : 'greedy',
+    bSingleArc: p.bSingleArc === true,
+  };
+}
+
 function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = nowSec) {
   const cvar = (n, fb) => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb; } catch (e) { return fb; } };
   const mode = VE.visual || 'mix';
@@ -742,7 +765,26 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
     ctx.strokeStyle = cvar('--hairline', 'rgba(255,255,255,.08)');
     ctx.beginPath(); ctx.moveTo(x + 1, y + 27); ctx.lineTo(x + w2 - 1, y + 27); ctx.stroke();
   };
-  if (mode === 'waterfall') {
+  if (mode === 'orchestra' || mode === 'neotrail') {
+    const rp = replicaVizPrefs();
+    const sec = (s && typeof s.baseSec === 'function') ? Math.max(0, Number(s.baseSec(tick)) || 0) : Math.max(0, Number(nowSec) || 0);
+    if (mode === 'orchestra') {
+      const key = 'A:' + rp.aLabels + ':' + (rp.aFocus ? '1' : '0');
+      if (!videoReplica.aPrepared || videoReplica.song !== s || videoReplica.aKey !== key) {
+        videoReplica.aPrepared = prepareFuFumidiSong(s, { labels: rp.aLabels === 'off' ? false : rp.aLabels, focus: rp.aFocus });
+        videoReplica.aKey = key; videoReplica.song = s; videoReplica.b = null; videoReplica.bKey = '';
+      }
+      drawFuFumidiFrame(ctx, sec, videoReplica.aPrepared, W, H, { labels: rp.aLabels === 'off' ? false : rp.aLabels, focus: rp.aFocus, useCurrentTransform: true });
+    } else {
+      const key = 'B:' + rp.bTilt + ':' + rp.bLinkMode + ':' + (rp.bSingleArc ? '1' : '0');
+      if (!videoReplica.b || videoReplica.song !== s || videoReplica.bKey !== key) {
+        if (videoReplica.b) { try { videoReplica.b.dispose(); } catch (e) {} }
+        videoReplica.b = createNeoTrailRenderer(s, { neoTrailTilt: rp.bTilt, neoTrailLinkMode: rp.bLinkMode, neoTrailSingleArc: rp.bSingleArc, fixedDeltaTime: 1 / Math.max(1, Number(VE.fps) || 30) });
+        videoReplica.bKey = key; videoReplica.song = s; videoReplica.aPrepared = null; videoReplica.aKey = '';
+      }
+      videoReplica.b.render(ctx, sec, W, H);
+    }
+  } else if (mode === 'waterfall') {
     drawVizWaterfallPost(ctx, W, H, s, tick, opts);
   } else {
     // 仪表盘：顶部瀑布 + 底部三卡片
@@ -851,7 +893,7 @@ if (typeof window !== 'undefined') {
     const vf = { winSec: 8, melodyTrack: 0, lyricAt: o.lyric || '', pct: Number(o.pct) || 0 };
     const prevVisual = VE.visual;
     if (o.visual) VE.visual = o.visual;
-    drawVideoFrame._state = null;
+    drawVideoFrame._state = null; disposeVideoReplica();
     drawVideoFrame._prefs = null;
     const ds = H / VIZ_REF_H;
     drawVideoFrame._bgScale = ds / VIZ_REF_DPR;
@@ -865,7 +907,7 @@ if (typeof window !== 'undefined') {
       //   的时间（4K 只有 0.8ms，看着像不要钱）。getImageData 会把管线冲干净，
       //   量到的才是真实单帧成本（4K 41ms）。flush:false 用来分离「提交」与「光栅化」。
       if (doFlush) c2.getImageData(0, 0, 1, 1);
-      if (!stateful) drawVideoFrame._state = null;
+      if (!stateful) { drawVideoFrame._state = null; disposeVideoReplica(); }
     };
     step(false);
     const reps = Math.max(1, Number(o.reps) || 1);
@@ -963,7 +1005,7 @@ async function renderVideo() {
     drawVideoFrame._bgScale = ds / VIZ_REF_DPR;   // 背景模糊随分辨率等比（见 drawVideoFrame）
     // 每次导出都从干净的帧间状态起笔（粒子 / 能量包络 / 上次绘制时刻）。
     // 否则预览或其他导出遗留的粒子会让同一份工程两次导出的画面不一致。
-    drawVideoFrame._state = null;
+    drawVideoFrame._state = null; disposeVideoReplica();
     // 预热背景位图缓存：底图（模糊 + cover 裁切）在第一帧之前先烘一次。
     try {
       const b0 = vizBg.drawOpts(true);
@@ -1296,6 +1338,8 @@ async function renderVideo() {
           <label>{{ t('可视化模板') }}</label>
           <select class="select-input" v-model="VE.visual">
             <option value="waterfall">{{ t('瀑布流') }}</option>
+            <option value="orchestra">{{ t('镜头石阶') }}</option>
+            <option value="neotrail">{{ t('JMBox 光尾') }}</option>
           </select>
         </div>
         <div class="field-row">

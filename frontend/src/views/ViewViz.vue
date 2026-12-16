@@ -18,10 +18,16 @@ import { rmsFromBytes, smoothEnergy, FX_DEFAULTS } from '../core/viz.js';
 import { COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from '../core/viz/state/colors.js';
 import { t } from '../core/i18n.js';
 import NumSlider from '../components/NumSlider.vue';
+import { createFuFumidiVizA } from '../core/viz/replica/A/index.mjs';
+import { createSongRenderer as createNeoTrailRenderer } from '../core/viz/replica/B/index.js';
 
-const mode = ref('dash'); // 'dash' | 'waterfall'
+const mode = ref('dash'); // 'dash' | 'waterfall' | 'orchestra' (A) | 'neotrail' (B)
 const wfZoom = ref(1);
 const immersive = ref(false);
+// A / B 两个内置视觉引擎的轻量选项。它们和瀑布流共用同一份本地偏好，导出页也读这份。
+const aFocus = ref(true), aLabels = ref('auto');
+const bTilt = ref(60), bLinkMode = ref('greedy'), bSingleArc = ref(false);
+const LABEL_MODES = [{ id: 'auto', label: '自动' }, { id: 'all', label: '全部' }, { id: 'off', label: '关闭' }];
 
 /* ---------------- 音符瀑布的背景 ----------------
    ★ 状态住在 stores/vizbg.ts：**导出视频页读的是同一份**（同一 localStorage 键、
@@ -160,7 +166,13 @@ function clearBgWall() { vizBg.clearWall(); }
 // 启动时把上次选过的图/壁纸读回来（路径有效才用；没了就退回主题，不留假档位）
 onMounted(() => { void vizBg.init().then(() => vizBg.setWallActive(bg.mode === 'wallpaper')); });
 // 沉浸模式下仪表盘那三张卡片没有意义，直接按瀑布流布局铺满
-const isWaterfall = computed(() => mode.value === 'waterfall' || immersive.value);
+const isReplicaA = computed(() => mode.value === 'orchestra');
+const isReplicaB = computed(() => mode.value === 'neotrail');
+const isReplica = computed(() => isReplicaA.value || isReplicaB.value);
+const isWaterfall = computed(() => mode.value !== 'dash' || immersive.value);
+const vizTitle = computed(() => mode.value === 'orchestra' ? '镜头石阶' : mode.value === 'neotrail' ? 'JMBox 光尾' : '音符瀑布');
+const vizCredit = computed(() => mode.value === 'orchestra' ? 'FuFumidi · 镜头与落点' : mode.value === 'neotrail' ? 'JMBox · Neo Trail' : 'Synthesia · 播放同步');
+function resetNeoTrail() { bTilt.value = 60; bLinkMode.value = 'greedy'; bSingleArc.value = false; }
 
 /* 缓存失效就重新查一次：`isConnected === false` 说明这个节点已被 v-if 移除/重建。
    （只查已缓存的那一个 id；画布不存在时返回 null，调用方负责判空。） */
@@ -329,6 +341,55 @@ function drawRoll(ctx2d, c, u, syn, song, player) {
   });
 }
 
+/* ---------------- 源码包 A/B：独立内置引擎 ----------------
+ * 两者都接受「秒」而不是 tick；曲目字段与 tick→秒采用 replica 适配层（与导出共用）。
+ * 引擎只负责画面，播放/计时/界面仍由本页原有逻辑管理。创建一次后按帧 renderAt/render，
+ * 换曲、改选项、离开页面时销毁。 */
+let vizA = null, vizASong = null, vizB = null, vizBSong = null;
+function disposeA() { if (vizA) { try { vizA.destroy(); } catch (e) {} vizA = null; } vizASong = null; }
+function disposeB() { if (vizB) { try { vizB.dispose(); } catch (e) {} vizB = null; } vizBSong = null; }
+function disposeReplicas() { disposeA(); disposeB(); }
+function secondsAtTick(song, tick) {
+  try {
+    if (song && typeof song.baseSec === 'function') {
+      const v = Number(song.baseSec(tick));
+      if (Number.isFinite(v)) return Math.max(0, v);
+    }
+  } catch (e) {}
+  const tpb = Number(song && song.tpb) || 480;
+  return Math.max(0, Number(tick) || 0) * 60 / (120 * tpb);
+}
+function drawReplicaA(cv, song, tick) {
+  if (!cv) return;
+  if (vizA && vizASong !== song) disposeA();
+  if (!vizA) {
+    vizA = createFuFumidiVizA(cv, { focus: aFocus.value === true, labels: aLabels.value === 'off' ? false : aLabels.value, autoResize: false });
+    vizASong = song;
+    vizA.setSong(song);
+  }
+  const w = cv.clientWidth || 200, h = cv.clientHeight || 120;
+  const dpr = window.devicePixelRatio || 1;
+  vizA.resize(w, h, dpr);
+  vizA.renderAt(secondsAtTick(song, tick));
+}
+function drawReplicaB(cv, song, tick) {
+  if (!cv) return;
+  if (vizB && vizBSong !== song) disposeB();
+  if (!vizB) {
+    vizB = createNeoTrailRenderer(song, { neoTrailTilt: bTilt.value, neoTrailLinkMode: bLinkMode.value, neoTrailSingleArc: bSingleArc.value });
+    vizBSong = song;
+  }
+  const { ctx, w, h } = clearCanvas(cv);
+  vizB.render(ctx, secondsAtTick(song, tick), w, h);
+}
+watch([aFocus, aLabels], () => { if (vizA) disposeA(); });
+watch([bTilt, bLinkMode, bSingleArc], () => { if (vizB) disposeB(); });
+watch(mode, (m) => {
+  if (m !== 'orchestra') disposeA();
+  if (m !== 'neotrail') disposeB();
+  if (m === 'orchestra' || m === 'neotrail') fxPanel.value = false;
+});
+
 // 音乐能量：取自 AnalyserNode 的字节波形，与视频导出侧（viz.rmsAt）是同一个度量，
 // 只是那边的信号源是解码后的 PCM。包络平滑把值存回 rollState，供绘制读取。
 function readEnergy(syn) {
@@ -406,8 +467,13 @@ function tick(ts) {
   if (cvs.chord && cvs.chord.clientWidth) drawChord(cvs.chord, syn);
   // 音符瀑布需要谱面数据；没有就跳过这一块（三块小面板不受影响）
   if (cvs.roll && cvs.roll.clientWidth && song) {
-    const { ctx, w, h } = clearCanvas(cvs.roll);
-    drawRoll(ctx, w, h, syn, song, player);
+    const tickNow = player ? player.currentTick() : 0;
+    if (isReplicaA.value) drawReplicaA(cvs.roll, song, tickNow);
+    else if (isReplicaB.value) drawReplicaB(cvs.roll, song, tickNow);
+    else {
+      const { ctx, w, h } = clearCanvas(cvs.roll);
+      drawRoll(ctx, w, h, syn, song, player);
+    }
   }
 }
 
@@ -500,7 +566,12 @@ function loadPrefs() {
     const s = JSON.parse(localStorage.getItem(LS_VIZ) || 'null');
     if (!s) return;
     if (typeof s.zoom === 'number' && isFinite(s.zoom)) wfZoom.value = Math.min(3, Math.max(0.4, s.zoom));
-    if (s.mode === 'dash' || s.mode === 'waterfall') mode.value = s.mode;
+    if (['dash', 'waterfall', 'orchestra', 'neotrail'].includes(s.mode)) mode.value = s.mode;
+    if (typeof s.aFocus === 'boolean') aFocus.value = s.aFocus;
+    if (['auto', 'all', 'off'].includes(s.aLabels)) aLabels.value = s.aLabels;
+    if ([45, 60, 75].includes(s.bTilt)) bTilt.value = s.bTilt;
+    if (s.bLinkMode === 'greedy' || s.bLinkMode === 'lookahead') bLinkMode.value = s.bLinkMode;
+    if (typeof s.bSingleArc === 'boolean') bSingleArc.value = s.bSingleArc;
     if (s.fxPanelPos && typeof s.fxPanelPos.x === 'number' && typeof s.fxPanelPos.y === 'number') {
       fxPanelPos.value = { x: s.fxPanelPos.x, y: s.fxPanelPos.y };
     }
@@ -513,10 +584,11 @@ function savePrefs() {
   try {
     localStorage.setItem(LS_VIZ, JSON.stringify({
       zoom: wfZoom.value, mode: mode.value, fxPanelPos: fxPanelPos.value, fxPanelSize: fxPanelSize.value,
+      aFocus: aFocus.value, aLabels: aLabels.value, bTilt: bTilt.value, bLinkMode: bLinkMode.value, bSingleArc: bSingleArc.value,
     }));
   } catch (e) {}
 }
-watch([wfZoom, mode], savePrefs);
+watch([wfZoom, mode, aFocus, aLabels, bTilt, bLinkMode, bSingleArc], savePrefs);
 
 /* 窗口尺寸变化（含进出全屏 / 拖窗 / 缩放）→ 必须重算画布。
    原先没有任何 resize 监听：画布尺寸只在挂载与切模式时读一次，
@@ -539,12 +611,13 @@ onMounted(() => {
 // 离开本页后继续跑会明显拖慢整个应用
 // 动态壁纸的播放跟着"页面在不在台前"走：离开本页就暂停解码（别在看不见的地方烧 GPU）
 onActivated(() => { grabCanvases(); if (!raf) raf = requestAnimationFrame(tick); vizBg.setWallActive(bg.mode === 'wallpaper'); });
-onDeactivated(() => { if (raf) { cancelAnimationFrame(raf); raf = null; } setImmersive(false); vizBg.setWallActive(false); });
+onDeactivated(() => { if (raf) { cancelAnimationFrame(raf); raf = null; } disposeReplicas(); setImmersive(false); vizBg.setWallActive(false); });
 onBeforeUnmount(() => {
   onPanelUp();   // 摘掉可能还挂着的拖拽监听
   if (raf) cancelAnimationFrame(raf);
   raf = null;
   if (hudTimer) { clearTimeout(hudTimer); hudTimer = null; }
+  disposeReplicas();
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('mousemove', onPointerMove);
   window.removeEventListener('resize', onWindowResize);
@@ -559,9 +632,11 @@ onBeforeUnmount(() => {
     <div class="viz-col">
       <div class="viz-hero card">
         <div class="vc-head" :class="{ 'hud-hidden': immersive && !hudOn }">
-          <span class="dot" style="background:var(--brand-coral)"></span><b>{{ t('音符瀑布') }}</b>
+          <span class="dot" style="background:var(--brand-coral)"></span><b>{{ t(vizTitle) }}</b>
           <button class="chip-btn" :class="{ 'active': mode === 'dash' }" data-guide="viz-modes" @click="mode = 'dash'">{{ t('仪表盘') }}</button>
           <button class="chip-btn" :class="{ 'active': mode === 'waterfall' }" data-guide="viz-waterfall" @click="mode = 'waterfall'">{{ t('瀑布流') }}</button>
+          <button class="chip-btn" :class="{ 'active': isReplicaA }" title="镜头随声部密度推近/拉远，石阶落点随乐器着色" @click="mode = 'orchestra'">{{ t('镜头石阶') }}</button>
+          <button class="chip-btn" :class="{ 'active': isReplicaB }" title="JMBox 原版 Neo Trail：三维光尾、粒子与贪心连接" @click="mode = 'neotrail'">{{ t('光尾') }}</button>
           <!-- 配色原本是工具栏上一个单独循环的 chip；用户要求「配色归入视效」——
                它本来就是视效的一部分（轨道色 / 按音高推导的两套 HSL），现在住进视效面板。 -->
           <!-- 背景：主题 / 纯色 / 图片 / 透明（叠加层）。SeeMusic 那类软件把"背景图 + 模糊"
@@ -570,17 +645,38 @@ onBeforeUnmount(() => {
           <!-- 视效：3D 键盘 / 粒子光效 / 落键光柱 / 击键光带 / 音符质感。
                参考 SeeMusic、Synthesia、Lumiric Stage 那类瀑布流的语言：
                「灯、粒子、键的厚度」才是观感差异，而不是把音符块画得更大。 -->
-          <button class="chip-btn" :class="{ active: fxPanel }" data-guide="viz-fx" :title="t('瀑布流视效（配色 / 3D 键盘 / 粒子 / 光柱 / 光带 / 质感）')" @click="toggleFxPanel">
+          <button v-if="!isReplica" class="chip-btn" :class="{ active: fxPanel }" data-guide="viz-fx" :title="t('瀑布流视效（配色 / 3D 键盘 / 粒子 / 光柱 / 光带 / 质感）')" @click="toggleFxPanel">
             <Icon name="spark" :size="12" />{{ t('视效') }}
           </button>
           <span style="flex:1"></span>
-          <button class="chip-btn" @click="wfZoom = Math.max(0.4, +(wfZoom - 0.1).toFixed(2))">−</button>
-          <span class="vc-zoom">{{ Math.round(wfZoom * 100) }}%</span>
-          <button class="chip-btn" @click="wfZoom = Math.min(3, +(wfZoom + 0.1).toFixed(2))">+</button>
+          <template v-if="!isReplica">
+            <button class="chip-btn" @click="wfZoom = Math.max(0.4, +(wfZoom - 0.1).toFixed(2))">−</button>
+            <span class="vc-zoom">{{ Math.round(wfZoom * 100) }}%</span>
+            <button class="chip-btn" @click="wfZoom = Math.min(3, +(wfZoom + 0.1).toFixed(2))">+</button>
+          </template>
           <button class="chip-btn" :disabled="!currentSong" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
             <Icon name="expand" :size="13" />{{ t('沉浸模式') }}
           </button>
-          <span class="muted small" style="margin-left:10px">{{ t('Synthesia · 播放同步') }}</span>
+          <span class="muted small" style="margin-left:10px">{{ t(vizCredit) }}</span>
+        </div>
+        <div v-if="isReplica && !immersive" class="viz-replica-bar">
+          <template v-if="isReplicaA">
+            <span class="muted small">{{ t('镜头') }}</span>
+            <button class="chip-btn" :class="{ active: aFocus }" @click="aFocus = true">{{ t('自适应') }}</button>
+            <button class="chip-btn" :class="{ active: !aFocus }" @click="aFocus = false">{{ t('固定') }}</button>
+            <span class="muted small">{{ t('标签') }}</span>
+            <button v-for="lm in LABEL_MODES" :key="lm.id" class="chip-btn" :class="{ active: aLabels === lm.id }" @click="aLabels = lm.id">{{ t(lm.label) }}</button>
+            <span class="muted small">{{ t('镜头随声部密度推近/拉远，石阶落点随乐器着色') }}</span>
+          </template>
+          <template v-else>
+            <span class="muted small">{{ t('倾斜') }}</span>
+            <button v-for="deg in [45, 60, 75]" :key="deg" class="chip-btn" :class="{ active: bTilt === deg }" @click="bTilt = deg">{{ deg }}°</button>
+            <span class="muted small">{{ t('连接') }}</span>
+            <button class="chip-btn" :class="{ active: bLinkMode === 'greedy' }" @click="bLinkMode = 'greedy'">{{ t('贪心') }}</button>
+            <button class="chip-btn" :class="{ active: bLinkMode === 'lookahead' }" @click="bLinkMode = 'lookahead'">{{ t('前瞻') }}</button>
+            <button class="chip-btn" :class="{ active: bSingleArc }" @click="bSingleArc = !bSingleArc">{{ t('单弧线') }}</button>
+            <button class="chip-btn" @click="resetNeoTrail">{{ t('原版默认') }}</button>
+          </template>
         </div>
         <!-- ★ 沉浸模式不显示这条：沉浸态的 .vc-head 是绝对定位浮层，设置条留在文档流里会与它重叠，
              而且浅色控件压在满屏画面上很突兀。退出沉浸后设置条原样回来。 -->
@@ -864,4 +960,9 @@ onBeforeUnmount(() => {
 @media (max-width: 720px) {
   .hud-name { display: none; }
 }
+/* A/B 内置引擎：仅在非沉浸态出现的轻量参数条，沿用工具条 chip 语言 */
+.viz-replica-bar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; padding: 0 2px 8px; }
+.viz-replica-bar .muted { margin: 0 2px 0 6px; }
+.viz-replica-bar .muted:first-child { margin-left: 0; }
+
 </style>

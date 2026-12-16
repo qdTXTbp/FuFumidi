@@ -16,6 +16,19 @@ let I18N_JA = {};
 let jaLoad = null;
 
 export const I18N_MAP = {
+  "单弧线": "Single arc",
+  "光尾": "Neo Trail",
+  "镜头": "Camera",
+  "镜头石阶": "Staircase camera",
+  "镜头随声部密度推近/拉远，石阶落点随乐器着色": "The camera pushes in or pulls back as voices thicken or thin out; stair landings take the color of each instrument.",
+  "连接": "Links",
+  "前瞻": "Lookahead",
+  "倾斜": "Tilt",
+  "贪心": "Greedy",
+  "原版默认": "Original defaults",
+  "自适应": "Adaptive",
+  "JMBox 光尾": "JMBox Neo Trail",
+
   "是否下载并安装更新？": "Download and install the update?",
   "正在校验更新包…": "Verifying the update package…",
   "正在准备替换程序文件…": "Preparing replacement files…",
