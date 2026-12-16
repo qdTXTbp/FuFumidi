@@ -408,8 +408,16 @@ def _probe():
                 gpu["onnx_provider"] = "CPUExecutionProvider"
                 gpu["note"] = gpu.get("arch_reason") or gpu.get("note")
             else:
-                gpu["onnx_gpu"] = True
-                gpu["onnx_provider"] = "CUDAExecutionProvider"
+                onnx_ok, onnx_detail = _verify_onnx_provider("CUDAExecutionProvider")
+                if onnx_ok:
+                    gpu["onnx_gpu"] = True
+                    gpu["onnx_provider"] = "CUDAExecutionProvider"
+                else:
+                    # get_available_providers() can advertise CUDA while the DLLs are
+                    # missing and every session silently runs on CPU. Report what runs.
+                    gpu["onnx_provider"] = "CPUExecutionProvider"
+                    gpu["onnx_gpu"] = False
+                    gpu["onnx_note"] = "ONNX CUDA provider 未生效：" + onnx_detail
     except Exception:
         pass
 
@@ -498,6 +506,31 @@ def _onnx_probe_bytes():
     return model.SerializeToString()
 
 
+
+
+def _verify_onnx_provider(ep):
+    """Run a tiny Add model and require `ep` to be in the session's active providers.
+
+    ONNX Runtime silently falls back to CPU when a provider's native DLLs are missing
+    (for example onnxruntime-gpu 1.27+ needing CUDA 13 DLLs next to torch cu128).
+    A successful sess.run() alone is therefore not proof of GPU execution."""
+    try:
+        import numpy as np
+        import onnxruntime as ort
+        blob = _onnx_probe_bytes()
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        sess = ort.InferenceSession(blob, so, providers=[ep])
+        active = list(sess.get_providers()) if hasattr(sess, 'get_providers') else []
+        if ep not in active:
+            return False, "已回退到 CPU（实际运行：%s）" % (", ".join(active) or '?')
+        got = sess.run(None, {"x": np.ones((1, 4), dtype=np.float32)})[0]
+        ok = bool(np.allclose(got, 2.0))
+        return (ok, "真算通过" if ok else "输出不符（期望全 2.0）")
+    except Exception as e:                        # noqa: BLE001
+        return False, str(e)[:120]
+
+
 _EP_LABEL = {
     "CUDAExecutionProvider": "CUDA", "DmlExecutionProvider": "DirectML",
     "ROCMExecutionProvider": "ROCm", "MIGraphXExecutionProvider": "MIGraphX",
@@ -574,18 +607,8 @@ def verify_backends():
         eps = []
     for ep in eps:
         label = _EP_LABEL.get(ep, ep)
-        try:
-            blob = _onnx_probe_bytes()
-            so = ort.SessionOptions()
-            so.log_severity_level = 3
-            sess = ort.InferenceSession(blob, so, providers=[ep])
-            import numpy as np
-            got = sess.run(None, {"x": np.ones((1, 4), dtype=np.float32)})[0]
-            ok = bool(np.allclose(got, 2.0))
-            add("onnx:" + ep, "ONNX · %s" % label, True, ok, ep,
-                "真算通过" if ok else "输出不符（期望全 2.0）")
-        except Exception as e:                    # noqa: BLE001
-            add("onnx:" + ep, "ONNX · %s" % label, True, False, ep, str(e)[:90])
+        ok, detail = _verify_onnx_provider(ep)
+        add("onnx:" + ep, "ONNX · %s" % label, True, ok, ep, detail)
     # 运行时依赖（它们挂了，模型的加载链路就不通）
     for mod, why in (("torchaudio", "音频读取 / 重采样"), ("transformers", "部分识别模型依赖"),
                      ("librosa", "拍点与特征"), ("soundfile", "音频读写"), ("numpy", "数值")):

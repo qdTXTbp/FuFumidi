@@ -162,3 +162,65 @@ def test_muscriptor_cuda_error_falls_back_to_cpu(monkeypatch, tmp_path):
     assert any("no kernel image" in s for s in logs), logs
     assert any("CPU" in s for s in logs), logs      # 日志说明原因，用户知道发生了什么
 
+
+
+def test_verify_onnx_provider_rejects_silent_cpu_fallback(monkeypatch):
+    """get_available_providers() may list CUDA while every session falls back to CPU."""
+    import types
+    import numpy as np
+
+    class _Opt:
+        log_severity_level = 0
+
+    class _Session:
+        def get_providers(self):
+            return ['CPUExecutionProvider']
+
+        def run(self, *args, **kwargs):
+            return [np.full((1, 4), 2.0, dtype=np.float32)]
+
+    fake = types.SimpleNamespace(SessionOptions=_Opt, InferenceSession=lambda *a, **k: _Session())
+    monkeypatch.setitem(sys.modules, 'onnxruntime', fake)
+    monkeypatch.setattr(engine_gpu, '_onnx_probe_bytes', lambda: b'probe')
+    ok, detail = engine_gpu._verify_onnx_provider('CUDAExecutionProvider')
+    assert ok is False
+    assert 'CPU' in detail
+
+
+def test_verify_onnx_provider_accepts_active_requested_provider(monkeypatch):
+    import types
+    import numpy as np
+
+    class _Opt:
+        log_severity_level = 0
+
+    class _Session:
+        def get_providers(self):
+            return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+
+        def run(self, *args, **kwargs):
+            return [np.full((1, 4), 2.0, dtype=np.float32)]
+
+    fake = types.SimpleNamespace(SessionOptions=_Opt, InferenceSession=lambda *a, **k: _Session())
+    monkeypatch.setitem(sys.modules, 'onnxruntime', fake)
+    monkeypatch.setattr(engine_gpu, '_onnx_probe_bytes', lambda: b'probe')
+    ok, detail = engine_gpu._verify_onnx_provider('CUDAExecutionProvider')
+    assert ok is True
+    assert '通过' in detail
+
+
+def test_probe_uses_actual_onnx_provider_state(monkeypatch):
+    """Advertising CUDA is not enough: _probe() must fall back when the probe fails."""
+    import types
+
+    class _ORT:
+        @staticmethod
+        def get_available_providers():
+            return ['CUDAExecutionProvider', 'CPUExecutionProvider']
+
+    monkeypatch.setitem(sys.modules, 'onnxruntime', _ORT)
+    monkeypatch.setattr(engine_gpu, '_verify_onnx_provider', lambda ep: (False, '已回退到 CPU'))
+    gpu = engine_gpu._probe()
+    assert gpu['onnx_provider'] == 'CPUExecutionProvider'
+    assert gpu.get('onnx_gpu') is not True
+    assert 'CPU' in gpu.get('onnx_note', '')
