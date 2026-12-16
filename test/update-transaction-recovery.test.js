@@ -518,3 +518,39 @@ test('update archive cannot target user data paths and is rejected before stagin
   assert.deepEqual(fs.readFileSync(ctx.database), ctx.expected.database);
   userFilesUnchanged(ctx);
 });
+
+test('rollbackFailed is retried on next startup after the file lock is released',
+  { skip: !WIN, timeout: 60000 }, async (t) => {
+    const ctx = fixture(t);
+    const state = prepareState(ctx, updateEntries());
+    const script = installScript(state, pauseAfterFirstReplacement);
+    const running = startApply(ctx, state, script);
+    const pause = path.join(state.work, 'test.pause');
+    await waitFor(() => fs.existsSync(pause), { label: 'mid-replacement pause', child: running.child });
+    running.child.kill();
+    await running.exit;
+    // First recovery attempt collides with a reader that denies delete/write.
+    const lock = await lockFile(ctx, path.join(ctx.root, 'FuFumidi.exe'), 'Read');
+    let failed;
+    try { failed = runRecover(state, script); } finally { await lock.release(); }
+    assert.equal(failed.status, 1, failed.stderr || failed.stdout);
+    assert.equal(record(ctx).phase, 'rollbackFailed');
+    assert.equal(fs.readFileSync(path.join(ctx.root, 'FuFumidi.exe'), 'utf8'), 'new exe');
+    // Next app launch: recoverInterrupted must accept rollbackFailed, spawn the WMI
+    // recovery worker, then quit so -Recover can restore the journaled old files.
+    const modulePath = path.join(__dirname, '..', 'main', 'update-transaction.js');
+    const childCode = [
+      'const T=require(' + JSON.stringify(modulePath) + ');',
+      'process.execPath=' + JSON.stringify(path.join(ctx.root, 'FuFumidi.exe')) + ';',
+      'T.recoverInterrupted({isPackaged:true, quit(){process.exit(0);}}).then(ok=>{if(!ok)process.exit(2);}).catch(e=>{console.error(e);process.exit(1);});',
+    ].join(' ');
+    const launched = spawnSync(process.execPath, ['-e', childCode], {
+      env: childEnv(), encoding: 'utf8', timeout: 30000, windowsHide: true,
+    });
+    assert.equal(launched.status, 0, launched.stderr || launched.stdout);
+    await waitFor(() => record(ctx).phase === 'rolledBack', { timeout: 20000, label: 'retried rollback completion' });
+    oldPrograms(ctx);
+    assert.deepEqual(fs.readFileSync(ctx.database), ctx.expected.database);
+    userFilesUnchanged(ctx);
+    try { processQuery(ctx, 'kill'); } catch (_) { /* launched old stub may already have exited */ }
+  });

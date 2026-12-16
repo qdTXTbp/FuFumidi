@@ -220,7 +220,10 @@ async function recoverInterrupted(app) {
   try {
     result = JSON.parse(fs.readFileSync(path.join(root, '.fufumidi-update-result.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch (_) { return false; }
-  if (!['replacing', 'verifying'].includes(result.phase) || !Number.isSafeInteger(result.runnerPid)) return false;
+  // rollbackFailed is not terminal: a file lock held by AV/indexing at the first
+  // rollback attempt can prevent Restore-ProgramFiles from finishing. Retry the
+  // same journaled rollback on the next launch after the lock is released.
+  if (!['replacing', 'verifying', 'rollbackFailed'].includes(result.phase) || !Number.isSafeInteger(result.runnerPid)) return false;
   try {
     process.kill(result.runnerPid, 0);
     // A manual launch must not write the library during a live replacement.
