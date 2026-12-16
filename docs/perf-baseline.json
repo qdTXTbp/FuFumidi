@@ -1,0 +1,71 @@
+{
+  "format": "fufumidi-perf-baseline",
+  "notesLoaded": 60000,
+  "version": 1,
+  "updatedAt": "2026-12-16T10:40:12.757Z",
+  "env": {
+    "platform": "win32 10.0.26300",
+    "cpus": 32,
+    "totalMemGB": 61.7,
+    "node": "v24.22.3"
+  },
+  "song": {
+    "notes": 60000,
+    "tracks": 4
+  },
+  "startupMs": 915,
+  "switches": {
+    "cold": [
+      {
+        "view": "#/home",
+        "ms": 6
+      },
+      {
+        "view": "#/music",
+        "ms": 270
+      },
+      {
+        "view": "#/views",
+        "ms": 10
+      },
+      {
+        "view": "#/resources",
+        "ms": 381
+      }
+    ],
+    "warm": [
+      {
+        "view": "#/home",
+        "ms": 9
+      },
+      {
+        "view": "#/music",
+        "ms": 264
+      },
+      {
+        "view": "#/views",
+        "ms": 10
+      },
+      {
+        "view": "#/resources",
+        "ms": 253
+      }
+    ],
+    "coldP95": 381,
+    "warmP95": 264
+  },
+  "editColdMs": 392,
+  "frames": {
+    "samples": 180,
+    "p50": 3.4,
+    "p95": 16.7,
+    "idleSamples": 180,
+    "idleP50": 3.3,
+    "idleP95": 3.4
+  },
+  "heap": {
+    "startMB": 11.2,
+    "bigSongMB": 41.8,
+    "growthPct": 273.2
+  }
+}

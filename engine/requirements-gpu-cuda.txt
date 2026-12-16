@@ -1,0 +1,10 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.1+cu128
+# ★ torchaudio 必须与 torch **同版本同构建**（少了 +cu128 会装到 CPU 轮子 → DLL 对不上，WinError 127）
+torchaudio==2.9.1+cu128
+# 部分识别模型（MuScriptor / beat_this 一类）依赖 transformers
+transformers>=4.44,<5
+# ★ 必须停留在 CUDA 12 系列：1.27+ 的 PyPI wheel 为 CUDA 13（要 cublasLt64_13.dll），
+#   与 torch cu128 不自洽，CUDA provider 会静默回退到 CPU。1.26.0 实测在 torch 加载后
+#   CUDAExecutionProvider 真实生效（session.get_providers() 含 CUDA + CPU）。
+onnxruntime-gpu==1.26.0

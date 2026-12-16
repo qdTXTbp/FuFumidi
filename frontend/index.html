@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' http://localhost:5173 ws://localhost:5173; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file: https: http://127.0.0.1:*; media-src 'self' data: blob: file: https: http://127.0.0.1:* http://localhost:*; font-src 'self' data:; connect-src 'self' ws://localhost:5173 http://localhost:5173 https://fusync.de5.net https://fufumidi-cloud-sync.fumivoice.workers.dev; frame-src 'self' data: blob: https://fusync.de5.net https://challenges.cloudflare.com http://127.0.0.1:*; object-src 'none'; base-uri 'self'">
+<title>FuFumidi · 播放器 / 编辑 / 转录 / 乐谱</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+
+</head>
+<body>
+<div id="app"></div>
+<!-- js-synth（libfluidsynth ~2.4MB）改为按需懒加载：仅启用 SF2 音色库时由 core/synth.js
+     动态注入。同步加载会阻塞 Vue 首帧渲染（module 脚本必须等同步脚本执行完），拖慢启动。 -->
+<script src="/startup-probe.js"></script>
+<script src="/perf-guard.js"></script>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

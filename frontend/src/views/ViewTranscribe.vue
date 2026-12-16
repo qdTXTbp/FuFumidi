@@ -1,0 +1,2981 @@
+<script setup>
+import { engineHint, executionLabel } from '../core/engineHint.js';
+import { queueProjectImport } from '../core/project_import_queue.js';
+import { themeColor } from '../core/palette.js';
+// 转录视图：音频 → MIDI（本地 Python 引擎，桌面端通过 fuBridge 桥接）
+import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import Icon from '../components/Icon.vue';
+import LogPanel from '../components/LogPanel.vue';
+import { useAppStore } from '../stores/app';
+import { usePlaylistStore } from '../stores/playlist';
+import { clamp, esc, fmtTime } from '../core/util.js';
+import { t } from '../core/i18n.js';
+import { playDoneChime } from '../core/sfx.js';
+import NumSlider from '../components/NumSlider.vue';
+import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
+
+const app = useAppStore();
+const playlist = usePlaylistStore();
+const toast = (m, t) => app.toast(m, t);
+// 转录结果属于后台产物：正在播放时只入库，不抢切当前曲目（避免打断播放）
+// target：队列指定的歌单 id | 'all'（只进全部曲目）| undefined（跟随当前歌单）
+const importFiles = (items, target) => app.importFiles(items, target, { keepPlaying: true });
+const setView = (v) => app.setView(v);
+async function addResultToProject(it) {
+  if (!it?.out || !bridge?.readBinary) { toast(t('请先完成转录并保留输出文件'), 'warn'); return; }
+  try {
+    // file:readBinary 经 IPC 回传的是 ArrayBuffer（只有 byteLength，没有 .length）；
+    // 之前用 `!bytes.length` 判断会把合法结果当成空文件（L59「加入工程」无反应）。
+    const raw = await bridge.readBinary(it.out);
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw || []);
+    if (!bytes.byteLength) { toast(t('转录结果文件不存在或为空'), 'warn'); return; }
+    queueProjectImport({ kind: 'midi', bytes, name: String(it.name || '').replace(/\.[^.]+$/, '') });
+    setView('singer');
+    toast(t('已发送到调教工程'), 'ok');
+  } catch (e) {
+    toast(t('加入工程失败：') + String((e && e.message) || e), 'warn');
+  }
+}
+
+const bridge = window.fuBridge;
+const isDesktop = !!(bridge && bridge.convert);
+
+/* ---------------- 状态 ---------------- */
+const mode = ref('universal');           // universal | piano | separate
+const umodel = ref('basic');             // 通用子模型：basic | muscriptor
+const msSize = ref('medium');            // MuScriptor 规格：small | medium | large
+// 官方 instruments= 硬约束（对照官方 API / 第三方 --instrument）。
+// 'probe' = 默认：整曲预分析后锁定（2026-10-18 A/B：音色切换 5→0、F1 0.49→0.77）；
+// 'none' = 官方自动识别；逗号分隔组名 = 手动硬约束。
+// 6.4.8 回退时把这一项连同其它补丁一起删了，于是模型逐 5 秒块自由改判乐器，
+// 用户报「同一段旋律突然换音色、鼓点断断续续」——这里按 A/B 固化过的默认恢复。
+const msInstruments = ref('probe');
+/* ★ 2026-11-13 用户反馈「6.6.0 的限定乐器用不懂了」：旧界面要手打
+   drums,acoustic_piano 这类英文 ID，普通用户根本不知道有哪些合法组名；
+   而「清空（自动识别）」把值设成 'none' 会直接跳档、整个输入区收起来，
+   于是「清空重填」变成「只能用自动识别了」。改成中文点选 + 保留自由输入，
+   并把「清空」与「切回自动识别」拆成两个语义明确的按钮。 */
+// 中文标签复用 i18n 里已有的乐器名词表（三语齐全），不要另造一套。
+const MS_GROUPS = [
+  ['voice', '人声'],
+  ['drums', '鼓组'],
+  ['acoustic_piano', '钢琴'],
+  ['electric_piano', '电钢琴'],
+  ['chromatic_percussion', '色彩打击乐'],
+  ['organ', '风琴'],
+  ['acoustic_guitar', '原声吉他'],
+  ['clean_electric_guitar', '清音电吉他'],
+  ['distorted_electric_guitar', '失真电吉他'],
+  ['acoustic_bass', '原声贝斯'],
+  ['electric_bass', '电贝斯'],
+  ['violin', '小提琴'],
+  ['string_ensemble', '弦乐组'],
+  ['synth_lead', '合成主音'],
+  ['synth_pad', '合成铺底'],
+  ['flutes', '长笛'],
+  ['trumpet', '小号'],
+];
+// 官方 MT3_FULL_PLUS_GROUP_NAMES 全 35 组；无效名由引擎 _valid_instruments 过滤并写日志。
+const MS_GROUPS_ALL = [
+  'acoustic_piano', 'electric_piano', 'chromatic_percussion', 'organ',
+  'acoustic_guitar', 'clean_electric_guitar', 'distorted_electric_guitar',
+  'acoustic_bass', 'electric_bass', 'violin', 'viola', 'cello', 'contrabass',
+  'orchestral_harp', 'timpani', 'string_ensemble', 'synth_strings', 'voice',
+  'orchestra_hit', 'trumpet', 'trombone', 'tuba', 'french_horn', 'brass_section',
+  'soprano_and_alto_sax', 'tenor_sax', 'baritone_sax', 'oboe', 'english_horn',
+  'bassoon', 'clarinet', 'flutes', 'synth_lead', 'synth_pad', 'drums',
+];
+const msMoreGroups = ref(false);
+const msManual = computed(() => msInstruments.value !== 'probe' && msInstruments.value !== 'none');
+const msSelected = computed(() => msManual.value
+  ? String(msInstruments.value || '').split(',').map(s => s.trim()).filter(Boolean)
+  : []);
+function toggleMsGroup(id) {
+  const cur = msSelected.value.slice();
+  const i = cur.indexOf(id);
+  if (i >= 0) cur.splice(i, 1); else cur.push(id);
+  msInstruments.value = cur.join(',');
+}
+function msGroupLabel(id) {
+  const hit = MS_GROUPS.find(g => g[0] === id);
+  return hit ? t(hit[1]) : id;
+}
+// 官方解码方式：'greedy' = 官方 Quickstart 默认（贪心，结果可复现，保持不变）；
+// 'sample' = 官方 use_sampling=True + temperature=0.9。2026-11-10 A/B（NightTheater
+// 前 30s，medium/CPU）：采样档把「逐块漏鼓」的空块 2→0、镲占比 75%→70%，耗时相当；
+// 代价是每次结果略有不同。只做可选档位，不偷偷改默认。
+const msDecode = ref('greedy');
+const pmodel = ref('piano_pt');          // 钢琴子模型：piano_pt | aria | transkun | hft
+/* ★ Aria-AMT 需要 CUDA（2026-10-17 用户：「Aria-AMT 在转录页标注需要 CUDA」）。
+   实测：没有 CUDA 时它直接抛 AssertionError: CUDA device not found，而界面只说「未下载」，
+   用户会以为是模型没装。这里把"要不要 CUDA"和"当前有没有 CUDA"都摆到台面上。 */
+const cudaReady = ref(false);
+void (async () => {
+  try {
+    const b = window.fuBridge;
+    if (b && typeof b.gpuStatus === 'function') {
+      const st = await b.gpuStatus();
+      cudaReady.value = !!(st && (st.cudaActive || st.cuda));
+    }
+  } catch (e) { /* 取不到就当没有，提示会显示出来，不会误报可用 */ }
+})();
+const perf = ref('quality');             // quality | balanced | fast
+const perfHint = ref('');
+
+/* 转录前降噪：默认 off（保持旧输出完全一致）。选项来自引擎 audio_chain：
+   off / light（谱减）/ strong（UVR-DeNoise 模型，需资源中心下载）。
+   2026-10-15 实测降噪在部分素材会增加噪声引起的假音符，所以默认关、并写明代价。 */
+const denoiseMode = ref('off');
+/* 显存策略（硬件相关，存 localStorage，不进参数预设）：
+   auto=默认；low=低显存自动降批（推荐，避免驱动共享内存溢出慢 5–10×）；
+   allow=允许驱动借用系统内存（能跑完但可能明显变慢）。 */
+const memoryMode = ref(localStorage.getItem('fufumidi_memory_mode') || 'auto');
+function setMemoryMode(v) {
+  memoryMode.value = ['auto', 'low', 'allow'].includes(v) ? v : 'auto';
+  try { localStorage.setItem('fufumidi_memory_mode', memoryMode.value); } catch (e) {}
+}
+
+const bassBoost = ref(false);            // 低音增强（仅 basic 子模型）：关闭 melodia trick 以保留低音声部
+// 多条弯音曲线（仅 basic 子模型）：basic-pitch 唯一没转发的用户可见参数。
+// 开了以后同一音符可以挂多条弯音（颤音/滑音），**会真的落进导出的 MIDI**。
+// 默认关 —— 对钢琴/鼓这类素材它只会让 MIDI 多出大量无用事件。
+const pitchBends = ref(false);
+// ④ 批 A：引擎早就有、界面一直没入口的模型选项。默认值一律保持「原来的行为」，
+// 所以不碰这些控件时输出与旧版一致（质量相关的开关默认关，见计划文档 §6）。
+const maxFreq = ref(0);                  // 最高音高 Hz（仅 basic，0 = 不限制）：滤掉高频噪声/镲片串音
+const minFreq = ref(0);                  // 最低音高 Hz（仅 basic，0 = 不限制）：滤掉低频隆隆声/次声
+                                         // ★ 2026-10-14：从「低音增强」里独立出来。用户决定**显式控件优先** ——
+                                         //   勾「低音增强」只设 no_melodia（不再顺带把 min_freq 钉成 40）。
+const exportTempo = ref(0);              // 导出 BPM（0 = 用引擎默认 120 / 自动 BPM 优先）
+// ★ 2026-11-07：MuScriptor 的生成参数（采样温度 / 引导系数 / 束搜索 / 跨块延音 / 精度）、
+//   乐器组约束（限定 · 自动探测 · 标签模型 · 探测段长）、节拍网格开关**全部删除**。
+//   引擎已整体回退成官方用法（load_model + transcribe_to_midi 等价调用，默认参数），
+//   这些开关不再有任何消费方 —— 留着只会让人以为「调了它就会变」。
+const busy = ref(false);
+const done = ref(false);
+const progress = ref(0);
+const stage = ref('');
+const jobId = ref(0);
+const logs = ref([]);
+const lastOut = ref('');
+const lastSource = ref('');
+/** 最近一首转录结果的结构体检（analyzeQuality 填充；0.4.0 加时漏了声明导致批量完成 ReferenceError） */
+const quality = ref(null);
+let srcAudio = null;
+const doneInfo = ref('');
+const gpuInfo = ref('');
+const gpuDetail = ref('');          // 驱动版本 / 共享显存回退支持（P2 驱动检测）
+const umBusy = ref(false);
+const umResult = ref('');          // CUDA 统一内存实验输出（P2 实验，不改变转录）
+
+/* ---------------- 模型下载状态（用于标记哪些模型已安装） ---------------- */
+// key → model:list 返回条目的 id；basic / piano_pt 为内置兜底，始终就绪
+const modelStatus = reactive({ basic: true, piano_pt: true });
+async function refreshModelStatus() {
+  try {
+    if (bridge && bridge.modelList) {
+      const arr = await bridge.modelList() || [];
+      for (const m of arr) {
+        if (m && m.id) modelStatus[m.id] = !!m.exists;
+      }
+      // 音频处理可选模型（分离 + 修复·VR）：kind 为 separate（人声分离）或 other（修复·VR）均可选用
+      const sepArr = (arr || []).filter(m => m.kind === 'separate' || m.kind === 'other').map(m => ({ ...m }));
+      sepModels.value = sepArr;
+      if (!sepArr.some(m => m.id === sepModel.value)) {
+        sepModel.value = (sepArr.find(m => m.exists) || sepArr[0] || {}).id || '';
+      }
+      if (sepModel.value) applyMsPresetForModel(sepModel.value);
+    }
+  } catch (e) {}
+}
+function modelInstalled(key) {
+  // 返回 true（已就绪）/ false（未下载）/ null（未知）
+  return modelStatus[key] === true || modelStatus[key] === false ? modelStatus[key] : null;
+}
+// 当前激活模型的可读名称（供日志标注）
+function currentModelLabel() {
+  if (mode.value === 'separate') return t('HTDemucs 人声分离');
+  if (mode.value === 'universal') {
+    if (umodel.value === 'muscriptor') return 'MuScriptor ' + msSize.value.toUpperCase();
+    if (umodel.value === 'yourmt3') return 'YourMT3+';
+    if (umodel.value === 'miros') return 'MIROS';
+    return 'Basic Pitch';
+  }
+  // piano
+  if (pmodel.value === 'hft') return 'hFT-Transformer';
+  if (pmodel.value === 'piano_pt') return 'piano-transcription';
+  return pmodel.value === 'aria' ? 'Aria-AMT' : 'Transkun';
+}
+function currentModelInstalled() {
+  const key = mode.value === 'separate' ? 'demucs_htdemucs'
+    : mode.value === 'universal'
+      ? (umodel.value === 'muscriptor' ? 'muscriptor_' + msSize.value
+        : umodel.value === 'yourmt3' ? 'yourmt3'
+          : umodel.value === 'miros' ? 'miros' : 'basic')
+      : (pmodel.value === 'aria' ? 'aria_amt' : pmodel.value === 'piano_pt' ? 'piano_pt'
+        : pmodel.value === 'hft' ? 'hft_transformer' : 'transkun');
+  const st = modelInstalled(key);
+  return st; // true / false / null
+}
+
+const drumtoast = false;
+const sepModel = ref('demucs_htdemucs');           // 音频处理模型 id
+const sepModels = ref([]);                          // 可选模型列表（含介绍/安装态）
+const sepPickerOpen = ref(false);                   // 模型选择抽屉
+const currentSep = computed(() => sepModels.value.find(m => m.id === sepModel.value));
+function sepKindIcon(m) { return (m && m.id !== 'demucs_htdemucs') ? 'mic' : 'music'; }
+// ★ 别复用 '修复·VR' —— 那个 key 在 i18n 里是「恢复默认」按钮的文案
+//   （EN 译成 "Repair · Restore defaults"），用在这里英文/日文都是错的。凡「模型类别」一律走下面两条。
+// 分类按**用途**判，不按 manifest 分类：vr 分类里既有 UVR-DeNoise（修复）也有 1_HP-UVR（人声分离），
+// 全塞进一个标签下用户找不到东西；名字本身是可靠的判据（模型名都写明 Denoise / De-Echo / DeReverb）。
+function sepPurposeOf(m) {
+  const s = String((m && m.name) || '') + ' ' + String((m && m.id) || '');
+  return /denoise|de-?echo|dereverb|noise/i.test(s) ? 'repair' : 'separate';
+}
+function sepKindName(m) { return sepPurposeOf(m) === 'repair' ? t('修复 · 去噪') : t('人声分离'); }
+/* ---------------- 模型选择抽屉：搜索 + 分类 + 只看已下载 ---------------- */
+// 模型目录里 vocal / multi / single / vr 全列出来有几十条，单列长列表滚半天才找到目标。
+const sepQuery = ref('');
+const sepCat = ref('all');            // all | separate（人声分离） | other（修复 · 去噪）
+// ★ 默认**只显示可用**：仓库里 50 个模型没有任何 .yaml，下完也加载不了；
+//   默认把它们摆出来，用户就会照着我给的「去噪用音频处理」提示下一个跑不动的模型。
+const sepOnlyReady = ref(true);
+function sepCatOf(m) { return sepPurposeOf(m); }
+const sepModelsFiltered = computed(() => {
+  const q = sepQuery.value.trim().toLowerCase();
+  return sepModels.value.filter((m) => {
+    if (sepCat.value !== 'all' && sepCatOf(m) !== sepCat.value) return false;
+    // 「只显示可用」= 已下载 **且** 能真跑起来（缺配置的排除掉）
+    if (sepOnlyReady.value && !(m.exists && m.sepReady !== false)) return false;
+    if (!q) return true;
+    return [m.name, m.arch, m.use, m.note, m.id].some((v) => String(v || '').toLowerCase().includes(q));
+  });
+});
+const sepCatCounts = computed(() => {
+  const c = { all: sepModels.value.length, separate: 0, repair: 0 };
+  for (const m of sepModels.value) c[sepCatOf(m)]++;
+  return c;
+});
+// VR / UVR 去噪模型的音轨名来自权重本身（pymss 的 primary/secondary_stem，通常「Noise / No No Noise」），
+// 不是人声/伴奏那一套 —— 面板上别再摆出「人声 / 伴奏」让用户以为能选。
+const sepIsVr = computed(() => /(^|[^a-z])(vr|uvr)/i.test(String((currentSep.value && currentSep.value.arch) || '')));
+function onDocKeydown(e) { if (e && e.key === 'Escape' && sepPickerOpen.value) sepPickerOpen.value = false; }
+function pickSep(m) {
+  if (!m) return;
+  if (!m.exists) { toast(t('该模型未下载，请先到') + t('模型管理') + t('下载'), 'warn'); return; }
+  // 已下载但跑不动（缺 .yaml 配置）的模型：在这里拦住并说清原因，
+  // 不要等用户点了「开始分离」才在引擎里炸「该模型缺少配置文件」。
+  if (m.sepReady === false) {
+    const why = String(m.sepWhy || '');
+    toast(t('该模型暂时不可用：') + (why.indexOf('配置') >= 0 ? t('缺少配置文件（本机没有它的 .yaml，下载后也加载不了）') : t('未下载')), 'warn');
+    return;
+  }
+  sepModel.value = m.id;
+  msStems.value = [];      // 空 = 输出该模型全部音轨
+  applyMsPresetForModel(m.id);
+  sepPickerOpen.value = false;
+}
+function fmtSize2(b) {
+  if (!b) return '—';
+  if (b >= 1e9) return (b / 1e9).toFixed(2) + ' GB';
+  if (b >= 1e6) return (b / 1e6).toFixed(0) + ' MB';
+  return (b / 1024).toFixed(0) + ' KB';
+}
+const onset = ref(0.5);
+const frame = ref(0.3);
+
+/* ---------------- 音频处理（MSST 分离）面板 ---------------- */
+const sepFile = ref('');              // 待分离音频
+const sepDur = ref(0);                // 待分离音频时长(s)
+const sepBusy = ref(false);
+const sepProgress = ref(0);
+const sepStage = ref('');
+const sepStartAt = ref(0);
+const sepOutputs = ref([]);
+const sepOutDir = ref('');
+const sepLogs = ref([]);
+const sepJobId = ref(0);
+const sepCanceled = ref(false);        // 用户点了「取消分离」——结束时要说"已取消"，不许报"失败"
+const advOpen = ref(false);            // 高级参数是否展开（原来是 <details>，为了能动画改成受控）
+
+/* ---------------- 模式切换：方向 + 整页高度过渡 ----------------
+   为什么还要管"整页高度"：三种模式的内容高度差好几百像素（音频处理比通用识别矮 ~360px，
+   展开高级参数时差得更多）。只做淡入淡出的话，新内容一挂上整页会"咯噔"跳一下 —— 那正是
+   "切换太突兀"的来源。做法是经典的 FLIP：切之前把整页高度钉在旧值，等新内容挂上后量出新高度，
+   再用 height 的 transition 平滑滑过去；期间 overflow: hidden 把溢出裁掉。 */
+const pageEl = ref(null);
+const MODE_ORDER = ['universal', 'piano', 'separate'];
+const swapDir = ref('fwd');            // fwd=往后切（右侧进） / back=往回切（左侧进）
+let _flipToken = 0;
+let _flipH0 = 0;
+let _flipSafety = 0;
+
+function _clearFlip() {
+  const el = pageEl.value;
+  if (!el) return;
+  el.style.transition = '';
+  el.style.height = '';
+  el.style.overflow = '';
+}
+
+watch(mode, (nv, ov) => {
+  swapDir.value = MODE_ORDER.indexOf(nv) >= MODE_ORDER.indexOf(ov) ? 'fwd' : 'back';
+  const el = pageEl.value;
+  if (!el) return;
+  const token = ++_flipToken;
+  _flipH0 = el.offsetHeight;
+  el.style.overflow = 'hidden';
+  el.style.height = _flipH0 + 'px';
+  // 安全网：万一 Transition 没跑（没有动画/被跳过），900ms 后一定要把内联样式清掉
+  window.clearTimeout(_flipSafety);
+  _flipSafety = window.setTimeout(() => { if (token === _flipToken) _clearFlip(); }, 900);
+});
+
+/* ★ 时机要用 Transition 的事件，不能靠"等 150ms"猜：out-in 里如果离场还没结束，
+   pageEl.scrollHeight 量到的仍是旧内容的高度（实测会误判成"高度没变"而直接跳变）。 */
+async function onSwapLeft() {
+  const el = pageEl.value;
+  if (!el) return;
+  const token = _flipToken;
+  await nextTick();                          // 这一刻新内容刚挂上
+  if (token !== _flipToken || !el.isConnected) return;
+  // ★ 量"内容自然高度"不能用 scrollHeight：高度被钉在旧值上时，scrollHeight 取的是
+  //   max(内容, 已钉高度) —— 变矮的情况会量到旧值，于是误判成"高度没变"而直接跳变（实测）。
+  //   先临时 height:auto 量一次再钉回去，中间是同步的、不会闪。
+  el.style.height = 'auto';
+  const h1 = el.offsetHeight;
+  el.style.height = _flipH0 + 'px';
+  if (Math.abs(h1 - _flipH0) < 2) { _clearFlip(); return; }
+  void el.offsetHeight;                      // 强制回流：让下面的 transition 从 _flipH0 起跑
+  el.style.transition = 'height .34s cubic-bezier(.22,.7,.28,1)';
+  el.style.height = h1 + 'px';
+  window.setTimeout(() => { if (token === _flipToken) _clearFlip(); }, 400);
+}
+// MSST 推理参数（无预设体系，逐项独立）
+const msChunk = ref(926100);          // 分块大小（样本数，建议 44100 整数倍）
+const msOverlap = ref(4);             // 重叠数 N → step = chunk // N
+const msBatch = ref(2);               // 批次大小
+const msNormalize = ref(true);        // 音频归一化
+const msTta = ref(false);             // 启用 TTA
+const msFormat = ref('wav');          // wav / flac / mp3
+const msStems = ref([]);              // 勾选的输出音轨（空=全部）
+const chunkSec = computed({
+  get: () => Math.max(1, Math.round(msChunk.value / 44100)),
+  set: v => { msChunk.value = Math.max(1, Math.round(v || 1)) * 44100; },
+});
+
+// ★ 模块作用域里的 t() 会被冻结在启动语言上（语言切换只重渲染，不重跑模块）。
+//   这类表一律写成函数，渲染时求值 —— 下同（MODE_NAMES / PERF_NAMES / WEB_BUILTIN_PRESETS）。
+const SEP_STEM_LABELS = () => ({ vocals: t('人声'), other: t('伴奏'), drums: t('鼓组'), bass: t('贝斯'), guitar: t('吉他'), piano: t('钢琴') });
+function sepStemLabel(s) { return SEP_STEM_LABELS()[s] || s; }
+function sepArchStems(arch) {
+  const a = String(arch || '').toLowerCase();
+  if (a.includes('drumsep')) return ['drums', 'other'];
+  if (a.includes('htdemucs') || a.includes('demucs')) return ['drums', 'bass', 'other', 'vocals'];
+  return ['vocals', 'other'];
+}
+const msStemOptions = computed(() => sepIsVr.value ? [] : sepArchStems(currentSep.value && currentSep.value.arch));
+function toggleStem(s) { const i = msStems.value.indexOf(s); if (i >= 0) msStems.value.splice(i, 1); else msStems.value.push(s); }
+function allStems() { msStems.value = msStemOptions.value.slice(); }
+function logSep(txt, isErr) { sepLogs.value.push({ txt, isErr: !!isErr }); if (sepLogs.value.length > 200) sepLogs.value.splice(0, sepLogs.value.length - 200); }
+async function pickSepFile() {
+  if (bridge && bridge.pickAudio) { try { const p = await bridge.pickAudio(); if (p && !sepBusy.value) { sepOutputs.value = []; sepOutDir.value = ''; sepFile.value = p; sepDur.value = 0; decodeSepDur(p); } } catch (e) {} }
+  else toast(t('请使用桌面版 FuFumidi 选择音频'), 'warn');
+}
+async function decodeSepDur(p) {
+  // ★ 先问主进程（ffmpeg 读头信息，毫秒级、不占内存）。以前无条件 readBinary + decodeAudioData：
+  //   1.4 GB 的演唱会 flac 会把整文件读进渲染进程再解码，界面直接假死（长音频分离必踩）。
+  try {
+    if (bridge && bridge.audioDuration) {
+      const r = await bridge.audioDuration(p);
+      if (r && r.ok && r.seconds > 0) { sepDur.value = r.seconds; return; }
+    }
+  } catch (e) {}
+  // 兜底：只有拿不到时长的小文件才走解码（>48MB 直接放弃，别把内存撑爆）
+  try {
+    const buf = await bridge.readBinary(p); if (!buf) return;
+    // IPC 返回 ArrayBuffer（只有 byteLength）；用 .length 比较恒为 false，会绕过 48MB 保护。
+    const bufBytes = buf.byteLength ?? buf.length ?? 0;
+    if (bufBytes > 48 * 1024 * 1024) return;
+    const AC = window.AudioContext || window.webkitAudioContext; const actx = new AC();
+    await new Promise(res => { try { actx.decodeAudioData(buf.slice(0), ab => { sepDur.value = ab.duration || 0; res(); }, () => res()); } catch (e) { res(); } });
+    if (actx.close) actx.close();
+  } catch (e) {}
+}
+// 长音频（预计 > 30 分钟）要提前说清楚：主进程已放宽超时（无进展 20 分钟才判卡死），
+// 不然用户会以为程序挂了（2026-10-17 实测：演唱会 FLAC 被判「引擎执行超时」）。
+const sepLong = computed(() => { const s = sepEstSec(); return !!s && s > 30 * 60; });
+// 单轨降噪模型（denoise_*，training.target_instrument 非空）不是分离模型：输出≈原音，先说明白
+const sepIsDenoise = computed(() => /^denoise[_-]/i.test(String(sepModel.value || '')));
+function sepEstSec() {
+  if (!sepDur.value) return null;
+  const isGpu = !!gpuInfo.value;
+  let rtf = isGpu ? 1.5 : 10;   // GPU(如 5060)≈0.65x 实时；CPU 兜底较大
+  if (currentSep.value && /scnet|htdemucs|mdx23c|apollo/i.test(currentSep.value.arch || '')) rtf = isGpu ? 1.2 : 6;
+  if (msTta.value) rtf *= 3;
+  return sepDur.value * rtf;
+}
+async function runSeparate() {
+  if (!isDesktop || !bridge.separateAudio) { toast(t('请使用桌面版 FuFumidi 进行分离'), 'warn'); return; }
+  if (!sepFile.value) { toast(t('请先选择要分离的音频'), 'warn'); return; }
+  if (!currentSep.value || !currentSep.value.exists) { toast(t('请先选择/下载处理模型'), 'warn'); return; }
+  if (msChunk.value < 44100) { toast(t('分块大小 chunk_size 至少 44100'), 'warn'); return; }
+  sepBusy.value = true; sepCanceled.value = false; sepProgress.value = 0; sepLogs.value = []; sepOutputs.value = []; sepOutDir.value = ''; sepStage.value = '';
+  sepStartAt.value = Date.now(); sepJobId.value++;
+  const stems = msStems.value.length ? msStems.value.slice() : null;
+  const cfg = { id: 'sep' + sepJobId.value, audio: sepFile.value, sep_model: sepModel.value,
+    chunk_size: msChunk.value, num_overlap: msOverlap.value, batch_size: msBatch.value,
+    normalize: msNormalize.value, tta: msTta.value, format: msFormat.value, stems };
+  try {
+    const res = await bridge.separateAudio(cfg);
+    if (res && res.ok) {
+      sepOutputs.value = res.outputs || []; sepOutDir.value = res.out_dir || ''; sepProgress.value = 100; sepStage.value = [t('分离完成'), executionLabel(res.execution)].filter(Boolean).join(' · ');
+      toast(t('分离完成，共 ') + (res.outputs || []).length + t(' 个音轨'), 'ok');
+    } else if (sepCanceled.value || res?.canceled) {
+      // 取消**不是**失败：引擎被杀掉后 onDone 会带非 0 code 回来，别把"已取消"报成"失败"
+      sepStage.value = t('已取消'); toast(t('已取消分离'), 'ok');
+    } else {
+      const msg = (res && res.error) || t('分离失败');
+      sepStage.value = engineHint(res?.issue) || t('失败'); logSep(msg, true); toast(engineHint(res?.issue) || msg, 'warn');
+    }
+  } catch (e) {
+    if (sepCanceled.value) { sepStage.value = t('已取消'); toast(t('已取消分离'), 'ok'); return; }
+    const msg = (e && e.message) || String(e); sepStage.value = t('失败'); logSep(msg, true); toast(t('分离失败：') + msg, 'warn');
+  }
+  finally { sepBusy.value = false; }
+}
+function openSepOut() { if (sepOutDir.value && bridge.openOutput) bridge.openOutput(sepOutDir.value); else toast(t('请使用桌面版打开输出文件夹'), 'warn'); }
+function addSepToProject(o) {
+  if (!o) return;
+  queueProjectImport({
+    kind: 'audio', path: String(o),
+    fileName: String(o).split(/[\\/]/).pop() || 'stem.wav',
+    durationMs: Math.round((Number(sepDur.value) || 0) * 1000),
+  });
+  setView('singer');
+  toast(t('已发送到调教工程'), 'ok');
+}
+/* 取消分离：主进程 engine:cancel 杀的正是 convertChildren 里登记的 'sep<N>'（见 main/task-queue.js），
+   面板以前没给按钮 —— 长曲分离要等几十分钟，用户只能干看着。 */
+function cancelSeparate() {
+  if (!sepBusy.value) return;
+  sepCanceled.value = true;
+  try { if (bridge && bridge.cancel) bridge.cancel('sep' + sepJobId.value); } catch (e) {}
+  sepStage.value = t('已请求取消…');
+  logSep(t('已请求取消分离…'), true);
+}
+/* 分离结果 → 翻唱工作流：把音轨路径交给「翻唱」页（那边读 localStorage 接手），
+   省掉「再选一次歌、再分离一遍」。人声/伴奏按文件名认，认不出就不带。 */
+function coverFromSep() {
+  const filename = path => String(path).split(/[\\/]/).pop();
+  const accompaniment = /(?:^|[ _(-])(?:instrumental|accompaniment|no[ _-]?vocals?|伴奏)[ )]*\.[^.]+$/i;
+  const pick = re => sepOutputs.value.find(path => re.test(filename(path))) || '';
+  const inst = pick(accompaniment) || pick(/(?:^|_)other\./i);
+  const vocals = sepOutputs.value.find(path => path !== inst && !accompaniment.test(filename(path)) &&
+    /(?:^|[ _(-])(?:vocals?|人声)[ )]*\.[^.]+$/i.test(filename(path))) || '';
+  if (!vocals || !inst) { toast(t('这里需要同时有「人声」和「伴奏」两条轨'), 'warn'); return; }
+  try {
+    localStorage.setItem('fufumidi_cover_prefill', JSON.stringify({ audio: sepFile.value, vocals, instrumental: inst, outdir: sepOutDir.value || '' }));
+  } catch (e) { toast(String(e), 'warn'); return; }
+  const app = useAppStore();
+  app.setView('cover');
+}
+
+/* ---------------- MSST 参数预设（按模型保存 / 还原 / 应用） ---------------- */
+const MS_PRESET_KEY = 'fufumidi_msst_presets';
+const msSaved = ref([]);
+const msPresetSel = ref('');
+function persistMsPresets() { try { localStorage.setItem(MS_PRESET_KEY, JSON.stringify(msSaved.value)); } catch (e) {} }
+function loadMsPresets() { try { const a = JSON.parse(localStorage.getItem(MS_PRESET_KEY) || '[]'); msSaved.value = Array.isArray(a) ? a : []; } catch (e) { msSaved.value = []; } }
+const msPresetOptions = computed(() => msSaved.value.filter(p => p.modelId === sepModel.value));
+// MSST 分离的**每模型默认参数**。判据同预设：最高质量 + 保证稳定性，不考虑速度性能。
+//   · tta: true —— 引擎文档写明「小幅提升质量，推理时间 ×3」= 纯速度代价，按政策取最重的一档；
+//   · format 'wav' —— 无损；
+//   · stems [] —— 空 = 输出该模型全部音轨（含鼓组）。
+// 切 MSST 模型时 applyMsPresetForModel 会套这套默认（用户为这个模型存过预设就用用户的）。
+const msDefaults = () => ({ chunk: 926100, overlap: 4, batch: 2, normalize: true, tta: true, format: 'wav', stems: [] });
+function collectMsParams() { return { chunk: msChunk.value, overlap: msOverlap.value, batch: msBatch.value, normalize: msNormalize.value, tta: msTta.value, format: msFormat.value, stems: msStems.value.slice(), chunkSec: chunkSec.value }; }
+function applyMsParams(params) {
+  const d = msDefaults();
+  msChunk.value = Math.max(44100, Math.round(params.chunk || d.chunk));
+  msOverlap.value = Math.max(1, Math.round(params.overlap || d.overlap));
+  msBatch.value = Math.max(1, Math.round(params.batch || d.batch));
+  msNormalize.value = typeof params.normalize === 'boolean' ? params.normalize : d.normalize;
+  msTta.value = !!params.tta;
+  msFormat.value = ['wav', 'flac', 'mp3'].includes(params.format) ? params.format : d.format;
+  msStems.value = Array.isArray(params.stems) ? params.stems.slice() : [];
+}
+function applyMsPresetForModel(id) {
+  const saved = msSaved.value.filter(p => p.modelId === id).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  const p = saved[0];
+  if (p) { applyMsParams(p.params); msPresetSel.value = p.name; }
+  else { applyMsParams(msDefaults()); msPresetSel.value = ''; }
+}
+async function saveMsPreset() {
+  if (!currentSep.value) { toast(t('请先选择处理模型'), 'warn'); return; }
+  const def = msDefaults();
+  if (msChunk.value === def.chunk && msOverlap.value === def.overlap && msBatch.value === def.batch && msNormalize.value === def.normalize && !msTta.value && msFormat.value === def.format && !msStems.value.length) {
+    toast(t('当前参数即为默认，无需保存'), 'warn'); return;
+  }
+  const name = await app.promptDialog({ title: t('保存「') + currentSep.value.name + t('」参数预设'), value: '' });
+  if (!name || !name.trim()) return;
+  msSaved.value.push({ name: name.trim(), modelId: sepModel.value, params: collectMsParams(), savedAt: Date.now() });
+  persistMsPresets(); msPresetSel.value = name.trim();
+  toast(t('参数预设已保存'), 'ok');
+}
+function applyMsPreset() {
+  const p = msPresetOptions.value.find(x => x.name === msPresetSel.value);
+  if (!p) { toast(t('请选择已保存的预设'), 'warn'); return; }
+  applyMsParams(p.params); toast(t('已应用预设：') + p.name, 'ok');
+}
+function resetMsParams() { applyMsParams(msDefaults()); msPresetSel.value = ''; toast(t('已还原默认参数'), 'ok'); }
+function delMsPreset() {
+  if (!msPresetSel.value) return;
+  msSaved.value = msSaved.value.filter(p => !(p.modelId === sepModel.value && p.name === msPresetSel.value));
+  persistMsPresets(); msPresetSel.value = ''; toast(t('预设已删除'), 'ok');
+}
+const minNote = ref(128);
+const mergeGap = ref(30);
+const pedal = ref(true);
+const drums = ref(false);
+const stemExport = ref(false);
+const stemFormat = ref('wav');
+// 降噪：2026-10-15 实测两档降噪都会增加噪声引起的假音符（12 dB 素材 1 → 14/39），
+// 所以默认关闭；2026-10-18 用户要求补回选项，高级参数里提供 off/light/strong 并写明代价。
+// 电平统一恒定执行（audio_chain 的 −16 dBFS），不设开关。
+const autoBpm = ref(true);   // 默认开启：转写出的 MIDI 按源音频自动测速，播放/导出与原曲速度一致
+
+// 转录队列（**当前激活队列**的条目；多队列见下方「多队列」一节）
+const queue = reactive([]);
+let nextId = 1;
+const sort = ref('default');
+const running = ref(false);
+const paused = ref(false);
+const cancelAll = ref(false);
+const currentJobId = ref(null);
+/* 运行中的队列 id：运行中允许切换**视图**，但正在跑的队列始终是这个 id；
+   顺序转录（chainMode）默认关，用户显式打开后才会一个队列接一个队列跑。 */
+const runningQueueId = ref(0);
+const chainMode = ref(false);
+try { chainMode.value = localStorage.getItem('fufumidi_chain_queues') === '1'; } catch (e) {}
+function setChainMode(v) {
+  chainMode.value = !!v;
+  try { localStorage.setItem('fufumidi_chain_queues', chainMode.value ? '1' : '0'); } catch (e) {}
+}
+let userPinnedQueue = false;     // 运行中用户手动切过视图 → 顺序转录不再自动跟随 */
+function pendingItemsOf(q) { return (q && Array.isArray(q.items) ? q.items : []).filter((i) => i.status === 'pending'); }
+/** 顺序转录的队列顺序：从当前激活队列开始、按列表顺序绕一圈 */
+function queueOrderFrom(activeId) {
+  const list = queues.slice();
+  const i = list.findIndex((q) => q.id === activeId);
+  if (i > 0) return list.slice(i).concat(list.slice(0, i));
+  return list;
+}
+
+// 音频信息 + 波形
+const audioInfo = ref('');
+const duration = ref(0);
+const audioPath = ref('');
+const waveEl = ref(null);
+const waveBox = ref(null);
+
+// 参数预设
+const presets = reactive({ list: [], builtins: [] });
+const presetSel = ref('');
+const presetMgrOpen = ref(false);
+// 预设按**模型**归属（见下方「参数预设」一节）
+let presetApplying = false;      // 正在套用预设 → watch 不要再插一脚（防回环）
+let lastModelKey = '';           // 上次的模型键，用来判断"模型真的换了"
+
+/* ---------------- 多队列：每个队列各自带一份「模型 + 参数」设置 ----------------
+ * 用户要求（2026-10-14）：转录队列要能建多个，用来区分**用什么模型、用什么参数**。
+ * 设计：队列 = { 名字, 模型选择, 参数快照, 条目 }。
+ *   · 切队列 = 先把当前界面的模型/参数存回旧队列（snapshotIntoQueue），
+ *     再把新队列的设置加载到界面（loadQueueSettings）—— 于是"切队列"就是"切模型与参数"；
+ *   · 参数快照直接用 P1 的 collectPresetParams / applyPresetParams，**不另立一套序列化**；
+ *   · 运行中禁止切/新建/删除队列（半路换设置会让同一批条目用两套参数，结果无法解释）。
+ */
+const QUEUES_KEY = 'fufumidi_queues_v1';
+const queues = reactive([]);
+const activeQid = ref(0);
+
+// 智能修正
+const rf = reactive({ audio: '', midi: '', mode: 'auto', stem: true, busy: false, jobId: 0, progress: 0, logs: [], info: '' });
+
+const MODE_NAMES = () => ({ universal: t('通用识别'), piano: t('钢琴专用'), separate: t('音频处理') });
+const PERF_NAMES = () => ({ quality: t('最高质量'), balanced: t('均衡'), fast: t('低配省资源') });
+// ★ 每个档位下面必须写清代价（用户原则：不许只给开关不给代价说明）。
+//   注意 fast 的真实语义是「资源最少」，在正常机器上它**比 quality 慢** ——
+//   引擎侧 PERF_MODES/PERF_BATCH 就是「quality 全核+批量32 / fast 2核+批量8」。
+const PERF_DESC = () => ({
+  quality: t('全部核心 + 最大批量：同一台机器上最快，占内存/显存最多'),
+  balanced: t('限制到 4 核、批量减半：折中'),
+  fast: t('限制到 2 核 + 最小批量：低配/小显存机器更稳，正常机器上会更慢'),
+}[perf.value] || '');
+
+/* ★ 2026-11-07：原「速度组」（束搜索宽度 / 计算精度）两项都随 MuScriptor 回退删除，
+ *   组标题的 showSpeedGroup 判断一并去掉。以后再加「只花时间、不改结果」的控件时，
+ *   记得同时加回它的显隐判断，别留下「只有标题、没有控件」的空组。 */
+
+// 模型键 → 内置默认预设名。★ 权威表在 engine/presets.py:MODEL_DEFAULT_PRESET，
+// 桌面端由 presets.list 下发（model_defaults）；下面这份是**网页版兜底**（无桥接时用），
+// 两边名字必须逐字一致，否则网页版「切模型自动套默认」找不到预设。
+const WEB_MODEL_DEFAULTS = () => ({
+  basic: 'Basic Pitch · 最优',
+  yourmt3: 'YourMT3+ · 最优',
+  miros: 'MIROS · 最优',
+  muscriptor_small: 'MuScriptor · 最优',
+  muscriptor_medium: 'MuScriptor · 最优',
+  muscriptor_large: 'MuScriptor · 最优',
+  piano_pt: '钢琴 · 最优',
+  aria: 'Aria-AMT · 最优',
+  transkun: 'Transkun · 最优',
+  hft: 'hFT-Transformer · 最优',
+  separate: '分离 · 最优',
+});
+
+// 网页版内置预设（与 engine/presets.py 的 _builtin_presets 一一对应；名字必须逐字一致）。
+// 无桥接时 loadPresets 用这份数据填充，避免「应用预设」因列表为空而失效。
+// 判据同引擎侧：最高质量 + 保证稳定性，不考虑速度性能（perf=quality / fp32 / 中性解码值）。
+const WEB_BUILTIN_PRESETS = () => {
+  const basic = {
+    model: 'basic', onset_threshold: 0.5, frame_threshold: 0.3, minimum_note_length: 128,
+    melodia: true, min_freq: 0, max_freq: 0,
+    tempo: 0, perf: 'quality',
+    auto_bpm: true, denoise_mode: 'off',
+  };
+  const piano = {
+    onset_threshold: 0.3, frame_threshold: 0.1, min_note_ms: 60, merge_gap_ms: 30,
+    include_pedal: true, perf: 'quality',
+    auto_bpm: true, denoise_mode: 'off',
+  };
+  return [
+    { name: 'Basic Pitch · 最优', mode: 'universal', params: { ...basic } },
+    { name: 'YourMT3+ · 最优', mode: 'universal', params: { ...basic,
+      model: 'yourmt3' } },
+    { name: 'MIROS · 最优', mode: 'universal', params: { ...basic,
+      model: 'miros' } },
+    { name: 'MuScriptor · 最优', mode: 'universal', params: { ...basic,
+      model: 'muscriptor', model_size: 'medium',
+      // ★ 2026-11-07 回退成官方裸调用；2026-11-08 恢复唯一有效的官方杠杆：
+      //   整曲锁定乐器组（2026-10-18 A/B：音色切换 5→0、F1 0.49→0.77）。
+      //   注意它不是「模型外的补丁层」——只是官方 transcribe(instruments=...) 参数。
+      muscriptor_instruments: 'probe',
+      } },
+    { name: '钢琴 · 最优', mode: 'piano', params: { ...piano, model: 'piano_pt' } },
+    { name: 'Aria-AMT · 最优', mode: 'piano', params: { ...piano, model: 'aria' } },
+    { name: 'Transkun · 最优', mode: 'piano', params: { ...piano, model: 'transkun' } },
+    { name: 'hFT-Transformer · 最优', mode: 'piano', params: { ...piano, model: 'hft' } },
+    { name: '分离 · 最优', mode: 'separate', params: {
+      onset_threshold: 0.5, frame_threshold: 0.3, minimum_note_length: 128,
+      include_drums: true, stem_format: 'wav', perf: 'quality',
+      auto_bpm: true } },
+  ];
+};
+
+const fileInput = ref(null);
+
+function estSec() {
+  return trEstimateSec(currModelKey(), duration.value, collectPresetParams());
+}
+/* 转录时长估算：按模型窗口长度 + 实测「单窗口耗时」校准。
+   · 每种模型先给一个窗口长度（MuScriptor 5s / 钢琴等按各自原生窗口）
+   · 每次跑完一首，记录实际耗时 / 窗口数，写回本地校准表
+   · 单曲、队列、多队列顺序都用同一套窗口估算，不再用固定的「倍速」猜。 */
+const TR_ETA_KEY = 'fufumidi_tr_eta_v1';
+const TR_WINDOW_SEC = {
+  basic: 5, yourmt3: 5, miros: 5,
+  muscriptor_small: 5, muscriptor_medium: 5, muscriptor_large: 5,
+  piano_pt: 10, aria: 30, transkun: 16, hft: 5,
+};
+const TR_DEFAULT_SEC_PER_WINDOW = {
+  basic: 7, yourmt3: 10, miros: 14,
+  muscriptor_small: 6, muscriptor_medium: 11, muscriptor_large: 20,
+  piano_pt: 20, aria: 30, transkun: 18, hft: 10,
+};
+function trWindowSec(key, params) {
+  const seg = Number(params && params.segment_sec);
+  if (seg > 0 && String(key).startsWith('muscriptor_')) return seg;
+  return TR_WINDOW_SEC[key] || 5;
+}
+function trLoadEta() { try { const a = JSON.parse(localStorage.getItem(TR_ETA_KEY) || '{}'); return (a && typeof a === 'object') ? a : {}; } catch (e) { return {}; } }
+let trEtaCache = trLoadEta();
+const trEtaVersion = ref(0);
+function trEtaKey(key) { return String(key) + '|' + String(perf.value || 'quality'); }
+function trSecPerWindow(key) {
+  const v = Number(trEtaCache[trEtaKey(key)]);
+  return Number.isFinite(v) && v > 0 ? v : (TR_DEFAULT_SEC_PER_WINDOW[key] || 8);
+}
+function trEstimateSec(key, dur, params) {
+  const d = Number(dur);
+  if (!Number.isFinite(d) || d <= 0) return null;
+  const n = Math.max(1, Math.ceil(d / trWindowSec(key, params)));
+  return Math.max(2, Math.round(n * trSecPerWindow(key)));
+}
+function trRecordEtaWindows(key, windows, elapsedSec) {
+  const n = Number(windows);
+  if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(elapsedSec) || elapsedSec <= 0) return;
+  const actual = elapsedSec / n;
+  const k = trEtaKey(key);
+  const old = Number(trEtaCache[k]);
+  trEtaCache[k] = old > 0 ? (old * 0.6 + actual * 0.4) : actual;
+  try { localStorage.setItem(TR_ETA_KEY, JSON.stringify(trEtaCache)); } catch (e) {}
+  trEtaVersion.value++;
+}
+function trRecordEta(key, dur, elapsedSec, params) {
+  const d = Number(dur);
+  if (!Number.isFinite(d) || d <= 0 || !Number.isFinite(elapsedSec) || elapsedSec <= 0) return;
+  trRecordEtaWindows(key, Math.max(1, Math.ceil(d / trWindowSec(key, params))), elapsedSec);
+}
+const sumTime = computed(() => {
+  trEtaVersion.value;
+  const qs = chainMode.value ? queues : [currentQueue()];
+  let total = 0;
+  let any = false;
+  for (const q of qs) {
+    if (!q) continue;
+    const key = q.modelKey || currModelKey();
+    const items = (q.id === activeQid.value) ? queue : (q.items || []);
+    for (const it of items) {
+      if (it.status !== 'pending' && it.status !== 'running') continue;
+      const dur = Number(it.duration) || (it.status === 'running' ? Number(duration.value) : 0);
+      const e = trEstimateSec(key, dur, q.params || {});
+      if (e == null) continue;
+      any = true;
+      if (it.status === 'running' && it.startedAt) {
+        const elapsed = (Date.now() - it.startedAt) / 1000;
+        total += Math.max(0, e - elapsed);
+      } else {
+        total += e;
+      }
+    }
+  }
+  return any ? t('约 ') + fmtTime(Math.max(2, Math.round(total))) : null;
+});
+
+const pendingCount = computed(() => queue.filter(i => i.status === 'pending' || i.status === 'error' || i.status === 'canceled').length);
+
+/* ---------------- 队列 ---------------- */
+function addPaths(paths) {
+  const q = currentQueue();
+  for (const p of (paths || [])) {
+    if (!p) continue;
+    if (queue.some(i => i.path === p)) continue;
+    const it = { id: nextId++, path: p, name: String(p).replace(/^.*[\\/]/, ''), status: 'pending', progress: 0, realPct: 0, duration: 0, out: '', note_count: 0, error: '' };
+    queue.push(it);
+    decodeDuration(it);
+    // 运行中往当前视图队列加条目：同时写进队列对象，正在跑的 worker 才能捡到
+    if (q && q.id === runningQueueId.value) {
+      q.items = Array.isArray(q.items) ? q.items : [];
+      if (!q.items.some((x) => x.id === it.id)) q.items.push(it);
+    }
+  }
+  saveQueue();
+}
+function statusTxt(s) {
+  return { pending: t('等待'), running: t('转录中'), done: t('完成'), error: t('失败'), canceled: t('已取消') }[s] || s;
+}
+/* ---------------- 多队列 ---------------- */
+const MODEL_SHORT = () => ({
+  basic: 'Basic Pitch', yourmt3: 'YourMT3+', miros: 'MIROS', muscriptor_small: 'MuScriptor Small', muscriptor_medium: 'MuScriptor Medium',
+  muscriptor_large: 'MuScriptor Large', piano_pt: 'piano-transcription', aria: 'Aria-AMT',
+  transkun: 'Transkun', hft: 'hFT-Transformer', separate: t('音频处理'),
+});
+function currentQueue() { return queues.find((q) => q.id === activeQid.value) || queues[0] || null; }
+/* 每个队列的「转录产物加入哪个歌单」：
+   ''      = 跟随当前歌单（旧队列/旧版本行为，保持兼容）
+   'all'   = 只进「全部曲目」，不归入任何歌单
+   其它    = 歌单 id */
+function queueTarget(q) { return (q && q.playlistTarget) || ''; }
+function targetName(target) {
+  if (target === 'all') return t('全部曲目');
+  if (!target) return t('跟随当前歌单');
+  const pl = playlist.playlists.find((x) => x.id === target);
+  return pl ? pl.name : t('已删除的歌单');
+}
+function setQueueTarget(ev) {
+  const q = currentQueue();
+  if (!q) return;
+  q.playlistTarget = String(ev && ev.target ? ev.target.value : '');
+  persistQueues();
+}
+/** 真正传给 importFiles 的 target；歌单被删/无效时回退旧行为（跟随当前歌单） */
+function effectiveTarget(q) {
+  const v = queueTarget(q);
+  if (v === 'all' || v === '') return v;
+  return playlist.playlists.some((x) => x.id === v) ? v : '';
+}
+/** 队列摘要 —— 用户要的就是"一眼看出这个队列用什么模型、什么参数跑"。 */
+function queueSummary(q) {
+  if (!q) return '';
+  const label = MODEL_SHORT()[q.modelKey] || (MODE_NAMES()[q.mode] || '');
+  return [label, q.preset].filter(Boolean).join(' · ');
+}
+function queueCount(q) { return (q && q.id === activeQid.value) ? queue.length : ((q && q.items) ? q.items.length : 0); }
+
+/** 把当前界面的模型 + 参数 + 条目存回队列对象。所有 saveQueue() 都会先走这一步。 */
+function snapshotIntoQueue(q) {
+  if (!q) return;
+  q.mode = mode.value; q.umodel = umodel.value; q.msSize = msSize.value; q.pmodel = pmodel.value;
+  q.perf = perf.value; q.preset = presetSel.value;
+  q.params = collectPresetParams();       // 与预设共用同一套序列化
+  q.modelKey = currModelKey();
+  q.items = queue.slice();
+}
+
+/** 把队列的模型 + 参数 + 条目加载到界面。 */
+function loadQueueSettings(q) {
+  if (!q) return;
+  presetApplying = true;
+  try {
+    if (q.mode) mode.value = q.mode;
+    if (q.umodel) umodel.value = q.umodel;
+    if (q.msSize) msSize.value = q.msSize;
+    if (q.pmodel) pmodel.value = q.pmodel;
+    if (q.params) applyPresetParams(q.params, { keepModel: true });
+    if (q.preset) presetSel.value = q.preset;
+  } finally { presetApplying = false; }
+  // 队列自带设置 → 别让「切模型自动套默认」再覆盖一遍；没有参数快照（老数据）才交给它套默认。
+  // ★ watch 是异步的，所以这里必须先摆好 lastModelKey，不能只靠 presetApplying。
+  lastModelKey = q.params ? currModelKey() : '';
+  queue.splice(0, queue.length, ...(q.items || []));
+  if (!running.value) queue.forEach((it) => { if (it.status === 'running') it.status = 'pending'; });
+  autoApplyForCurrentModel();
+}
+
+function persistQueues() {
+  try {
+    const dump = queues.map((q) => ({
+      id: q.id, name: q.name, mode: q.mode, umodel: q.umodel, msSize: q.msSize, pmodel: q.pmodel,
+      perf: q.perf, preset: q.preset, modelKey: q.modelKey, params: q.params,
+      playlistTarget: q.playlistTarget || '',
+      // 上限 500 条/队列：localStorage 只有几 MB，别让一个超大队列把配额撑爆
+      items: ((q.id === activeQid.value ? queue : (q.items || []))).slice(0, 500).map((it) => ({
+        id: it.id, path: it.path, name: it.name, duration: it.duration || 0,
+        status: ['done', 'error', 'canceled'].includes(it.status) ? it.status : 'pending',
+        issue: it.status === 'error' ? it.issue : undefined,
+        execution: it.status === 'done' ? it.execution : undefined,
+        out: it.out || '', note_count: it.note_count || 0, error: it.error || '',
+        progress: it.status === 'done' ? 100 : 0, realPct: 0,
+      })),
+    }));
+    localStorage.setItem(QUEUES_KEY, JSON.stringify({
+      v: 1, active: activeQid.value,
+      nextId,
+      queues: dump,
+    }));
+  } catch (e) {}
+}
+
+function saveQueue() { snapshotIntoQueue(currentQueue()); persistQueues(); }
+
+function switchQueue(q) {
+  if (!q || q.id === activeQid.value) return;
+  if (running.value) {
+    // 运行中允许切换视图：不打断正在跑的队列，也不拿当前界面覆盖运行队列的设置。
+    const cur = currentQueue();
+    if (cur && cur.id !== runningQueueId.value) snapshotIntoQueue(cur);
+    userPinnedQueue = true;
+    activeQid.value = q.id;
+    loadQueueSettings(q);
+    persistQueues();
+    const still = (q.id === runningQueueId.value) ? t('（这就是正在转录的队列）') : t('（后台仍在转录另一个队列，完成后可切回）');
+    toast(t('已切换到队列：') + q.name + still, 'ok');
+    return;
+  }
+  snapshotIntoQueue(currentQueue());
+  activeQid.value = q.id;
+  loadQueueSettings(q);
+  persistQueues();
+  toast(t('已切换到队列：') + q.name + t('（模型与参数已同步切换）'), 'ok');
+}
+async function addQueue() {
+  const whileRunning = running.value;
+  const name = await app.promptDialog({ title: t('新建队列'), value: t('队列 ') + (queues.length + 1) });
+  if (!name || !name.trim()) return;
+  const old = currentQueue();
+  snapshotIntoQueue(old);            // 只复制快照，不动正在跑的条目
+  const q = {
+    id: queues.reduce((m, x) => Math.max(m, (x.id || 0) + 1), 1),
+    name: name.trim(), items: [],
+    mode: mode.value, umodel: umodel.value, msSize: msSize.value, pmodel: pmodel.value,
+    perf: perf.value, preset: presetSel.value, modelKey: currModelKey(),
+    params: collectPresetParams(),
+    playlistTarget: (old && old.playlistTarget) || '',
+  };
+  queues.push(q);
+  if (whileRunning) {
+    // 运行中只“加入队列列表”，不能切过去（切走会清空正在跑的 queue → 这一批条目丢失）。
+    // 当前这一批结束后再切；设置已按当时界面复制，切过去后还能改。
+    persistQueues();
+    toast(t('已新建队列：') + q.name + t('（当前转录结束后可切换）'), 'ok');
+    return;
+  }
+  activeQid.value = q.id;
+  queue.splice(0, queue.length);     // 新队列从空开始（旧队列的条目已经在它自己身上了）
+  snapshotIntoQueue(q);              // 但沿用当前界面的模型/参数 —— 想改直接在界面上改
+  persistQueues();
+  toast(t('已新建队列：') + q.name + t('（当前模型与参数已复制过来）'), 'ok');
+}
+async function renameQueue(q) {
+  if (!q) return;
+  const name = await app.promptDialog({ title: t('重命名队列'), value: q.name });
+  if (!name || !name.trim()) return;
+  q.name = name.trim();
+  persistQueues();
+  toast(t('已重命名队列'), 'ok');
+}
+function duplicateQueue(q) {
+  if (!q) return;
+  if (running.value) { toast(t('队列运行中，请先停止再复制'), 'warn'); return; }
+  if (q.id === activeQid.value) snapshotIntoQueue(q);
+  const copy = { ...q, id: queues.reduce((m, x) => Math.max(m, (x.id || 0) + 1), 1), name: q.name + t(' 副本') };
+  copy.items = (q.items || []).map((it) => ({ ...it, id: nextId++, status: it.status === 'done' ? 'done' : 'pending', progress: it.status === 'done' ? 100 : 0 }));
+  queues.push(copy);
+  persistQueues();
+  toast(t('已复制队列：') + copy.name, 'ok');
+}
+async function removeQueue(q) {
+  if (!q) return;
+  if (running.value) { toast(t('队列运行中，请先停止再删除'), 'warn'); return; }
+  if (queues.length <= 1) { toast(t('至少要保留一个队列'), 'warn'); return; }
+  if (!await app.confirmDialog({ msg: t('删除队列「') + q.name + t('」？队列里的条目会一起删掉。') })) return;
+  const wasActive = q.id === activeQid.value;
+  if (wasActive) snapshotIntoQueue(q);
+  const i = queues.indexOf(q);
+  if (i >= 0) queues.splice(i, 1);
+  if (wasActive) {
+    activeQid.value = queues[Math.min(i, queues.length - 1)].id;
+    loadQueueSettings(currentQueue());
+  }
+  persistQueues();
+  toast(t('队列已删除'), 'ok');
+}
+
+function loadQueue() {
+  try {
+    const raw = localStorage.getItem(QUEUES_KEY);
+    if (raw) {
+      const d = JSON.parse(raw) || {};
+      const arr = Array.isArray(d.queues) ? d.queues.filter((q) => q && q.name) : [];
+      if (arr.length) {
+        queues.splice(0, queues.length, ...arr.map((q) => ({ ...q, items: Array.isArray(q.items) ? q.items : [] })));
+        activeQid.value = queues.some((q) => q.id === d.active) ? d.active : queues[0].id;
+        nextId = Math.max(d.nextId || 1, 1 + queues.reduce((m, q) => Math.max(m, ...(q.items || []).map((i) => i.id || 0)), 0));
+        loadQueueSettings(currentQueue());
+        const n = queues.reduce((s, q) => s + q.items.length, 0);
+        if (n) toast(t('已恢复 ') + queues.length + t(' 个转录队列，共 ') + n + t(' 个条目'), 'ok');
+        return;
+      }
+    }
+    // 老版本只有「一个队列 + 路径数组」→ 迁移成第一个队列，别把没跑完的东西丢了
+    let paths = [];
+    const legacy = localStorage.getItem('fufumidi_batch_queue');
+    if (legacy) { const a = JSON.parse(legacy); if (Array.isArray(a)) paths = a.filter(Boolean); }
+    const q = { id: 1, name: t('默认队列'), items: [] };
+    queues.push(q);
+    activeQid.value = q.id;
+    queue.splice(0, queue.length);
+    if (paths.length) {
+      addPaths(paths);
+      toast(t('已恢复上次未完成的转录队列，共 ') + paths.length + t(' 个'), 'ok');
+    }
+    localStorage.removeItem('fufumidi_batch_queue');
+    saveQueue();
+  } catch (e) {}
+}
+function removeItem(it) {
+  if (running.value && it.status === 'running') return;
+  const i = queue.indexOf(it);
+  if (i >= 0) queue.splice(i, 1);
+  saveQueue();
+}
+function retryItem(it) {
+  it.status = 'pending'; it.progress = 0; it.error = '';
+  if (!running.value) runBatch();
+}
+function retryAll() {
+  queue.forEach(i => { if (i.status === 'error' || i.status === 'canceled') { i.status = 'pending'; i.progress = 0; i.error = ''; } });
+  if (!running.value) runBatch();
+}
+function clearDone() {
+  if (running.value) { toast(t('队列运行中，请先停止'), 'warn'); return; }
+  const before = queue.length;
+  for (let i = queue.length - 1; i >= 0; i--) if (queue[i].status === 'done') queue.splice(i, 1);
+  if (queue.length !== before) saveQueue();
+}
+function clearQueue() {
+  if (running.value) { toast(t('队列运行中，请先取消'), 'warn'); return; }
+  queue.length = 0;
+  saveQueue();
+  toast(t('已清空转录队列'), 'ok');
+}
+/* ---------------- 并行数（1-4，持久化） ---------------- */
+const parallelN = ref(Math.max(1, Math.min(4, parseInt(localStorage.getItem('fufumidi_parallel') || '1', 10) || 1)));
+function setParallel(n) {
+  parallelN.value = Math.max(1, Math.min(4, n));
+  try { localStorage.setItem('fufumidi_parallel', String(parallelN.value)); } catch (e) {}
+  toast(t('并行数已设为 ') + parallelN.value + t('（下次开始转录时生效）'), 'ok');
+}
+const sortedQueue = computed(() => {
+  const arr = queue.slice();
+  if (sort.value === 'name') arr.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh'));
+  else if (sort.value === 'type') arr.sort((a, b) => (String(a.name || '').split('.').pop() || '').localeCompare(String(b.name || '').split('.').pop() || ''));
+  else if (sort.value === 'duration') arr.sort((a, b) => (a.duration || 0) - (b.duration || 0));
+  return arr;
+});
+/* ---------------- 队列拖动排序（用户 2026-10-14 要求） ----------------
+   与侧边栏歌单/歌曲一致的交互：整行可拖，落点用 2px accent 线标出（上/下半行决定插前插后）。
+   ★ 只在「默认顺序」下可拖：按名称/类型/时长是**显示层**排序，拖出来的顺序会立刻被排序覆盖，
+     看着像没生效。非默认顺序时右下角给一句提示。 */
+const dragItemId = ref(0);
+const dragQueueId = ref(0);
+const queueDropId = ref(0);
+function qDragStart(q, e) {
+  if (running.value) return;
+  dragQueueId.value = q.id;
+  if (e && e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', String(q.id)); } catch (err) {}
+  }
+}
+function qDragOver(e, q) {
+  if (!dragQueueId.value || dragQueueId.value === q.id) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  queueDropId.value = q.id;
+  e.currentTarget.classList.toggle('tr-q-drag-before', (e.clientY - r.top) < r.height / 2);
+  e.currentTarget.classList.toggle('tr-q-drag-after', (e.clientY - r.top) >= r.height / 2);
+}
+function qDragLeave(e) { e.currentTarget.classList.remove('tr-q-drag-before', 'tr-q-drag-after'); if (queueDropId.value) queueDropId.value = 0; }
+function qDragEnd() { dragQueueId.value = 0; queueDropId.value = 0; document.querySelectorAll('.tr-q-drag-before,.tr-q-drag-after').forEach((x) => x.classList.remove('tr-q-drag-before', 'tr-q-drag-after')); }
+function qDrop(e, target) {
+  e.stopPropagation();
+  const id = dragQueueId.value;
+  const r = e.currentTarget.getBoundingClientRect();
+  const before = (e.clientY - r.top) < r.height / 2;
+  qDragEnd();
+  if (!id || !target || id === target.id || running.value) return;
+  const from = queues.findIndex((q) => q.id === id);
+  if (from < 0) return;
+  const [moved] = queues.splice(from, 1);
+  let to = queues.findIndex((q) => q.id === target.id);
+  if (to < 0) to = queues.length;
+  if (!before) to += 1;
+  queues.splice(to, 0, moved);
+  persistQueues();
+  toast(t('队列顺序已更新'), 'ok');
+}function clearTrDragMarks() {
+  document.querySelectorAll('.tr-batch-item').forEach(x => x.classList.remove('tr-drag-before', 'tr-drag-after'));
+}
+function trDragStart(it, e) {
+  if (sort.value !== 'default') { toast(t('拖动排序要在「默认顺序」下进行'), 'warn'); return; }
+  dragItemId.value = it.id;
+  if (e && e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', String(it.id)); } catch (err) {}
+  }
+}
+function trDragOver(e, it) {
+  if (!dragItemId.value || dragItemId.value === it.id) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  const before = (e.clientY - r.top) < r.height / 2;
+  e.currentTarget.classList.toggle('tr-drag-before', before);
+  e.currentTarget.classList.toggle('tr-drag-after', !before);
+}
+function trDragLeave(e) { e.currentTarget.classList.remove('tr-drag-before', 'tr-drag-after'); }
+function trDragEnd() { dragItemId.value = 0; clearTrDragMarks(); }
+function trDrop(e, target) {
+  e.stopPropagation();
+  const id = dragItemId.value;
+  const r = e.currentTarget.getBoundingClientRect();
+  const before = (e.clientY - r.top) < r.height / 2;
+  clearTrDragMarks();
+  if (!id || !target || id === target.id || sort.value !== 'default') { trDragEnd(); return; }
+  const from = queue.findIndex(x => x.id === id);
+  if (from < 0) { trDragEnd(); return; }
+  const [moved] = queue.splice(from, 1);
+  let to = queue.findIndex(x => x.id === target.id);   // 抽走之后重算落点
+  if (to < 0) to = queue.length;
+  if (!before) to += 1;
+  queue.splice(to, 0, moved);
+  saveQueue();
+  trDragEnd();
+}
+
+const queueStat = computed(() => {
+  const n = queue.length, d = queue.filter(i => i.status === 'done').length, e = queue.filter(i => i.status === 'error').length;
+  if (paused.value) return t('已暂停');
+  if (running.value) return t('队列运行中');
+  if (!n) return t('队列为空');
+  return t('共 ') + n + t(' 首 · 完成 ') + d + (e ? t(' · 失败 ') + e : '');
+});
+
+/* ---------------- 音频选择 / 波形 ---------------- */
+async function pickAudio() {
+  if (isDesktop && bridge.pickAudioFiles) {
+    try {
+      const paths = await bridge.pickAudioFiles();
+      if (paths && paths.length) { addPaths(paths); setPrimary(paths[0]); toast(t('已添加 ') + paths.length + t(' 个音频到队列'), 'ok'); }
+    } catch (err) { toast(t('选择音频失败：') + (err && err.message || err), 'warn'); }
+  } else {
+    fileInput.value && fileInput.value.click();
+  }
+}
+function onFileChange(e) {
+  const files = Array.from(e.target.files || []);
+  if (files.length) {
+    addPaths(files.map(f => f.path || f.name));
+    files.forEach((f, i) => { const q = queue.find(x => x.path === (f.path || f.name)); if (q) q._file = f; });
+    setPrimary(files[0].path || files[0].name);
+    toast(t('已添加 ') + files.length + t(' 个音频到队列'), 'ok');
+  }
+  e.target.value = '';
+}
+async function pickFolder() {
+  if (!bridge || !bridge.pickDirectory || !bridge.listAudioFiles) { toast(t('请使用桌面版选择文件夹'), 'warn'); return; }
+  try {
+    const dir = await bridge.pickDirectory();
+    if (!dir) return;
+    const files = await bridge.listAudioFiles(dir);
+    if (!files || !files.length) { toast(t('文件夹里没有找到音频文件'), 'warn'); return; }
+    addPaths(files);
+    setPrimary(files[0]);
+    toast(t('已添加 ') + files.length + t(' 个音频到队列'), 'ok');
+  } catch (e) { /* ignore */ }
+}
+const dropOver = ref(false);
+function onDrop(e) {
+  dropOver.value = false;
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  if (!files.length) { toast(t('请拖入音频文件'), 'warn'); return; }
+  addPaths(files.map(f => f.path || f.name));
+  files.forEach((f, i) => { const q = queue.find(x => x.path === (f.path || f.name)); if (q) q._file = f; });
+  setPrimary(files[0].path || files[0].name);
+  toast(t('已添加 ') + files.length + t(' 个音频到队列'), 'ok');
+}
+function updateAudioInfo() {
+  if (!audioPath.value) { audioInfo.value = ''; return; }
+  const q = queue.find(i => i.path === audioPath.value);
+  audioInfo.value = (q ? q.name : String(audioPath.value).replace(/^.*[\\/]/, '')) + (duration.value ? ' · ' + fmtTime(duration.value) : '');
+}
+function setPrimary(p) {
+  if (!audioPath.value) { audioPath.value = p; updateAudioInfo(); previewWave(p); }
+}
+async function previewWave(pathOrName) {
+  const box = waveBox.value, cv = waveEl.value;
+  if (!box || !cv) return;
+  let ab = null;
+  try {
+    if (isDesktop && bridge.readBinary) ab = await bridge.readBinary(pathOrName);
+    else {
+      // 浏览器回退：从队列项拿 File
+      const it = queue.find(i => i.path === pathOrName);
+      if (it && it._file) ab = await it._file.arrayBuffer();
+    }
+  } catch (e) {}
+  if (!ab) { box.classList.add('hidden'); return; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const actx = new AC();
+    actx.decodeAudioData(ab.slice(0), abuf => {
+      duration.value = abuf.duration || 0;
+      const w = cv.clientWidth || 700; cv.width = w; cv.height = 64;
+      const g = cv.getContext('2d');
+      g.clearRect(0, 0, w, 64);
+      g.fillStyle = 'rgba(20,86,240,0.08)'; g.fillRect(0, 0, w, 64);
+      const ch = abuf.getChannelData(0), n = ch.length, step = Math.max(1, Math.floor(n / w));
+      g.fillStyle = themeColor('--t-info', '#3daeff');
+      for (let x = 0; x < w; x++) {
+        let mn = 1, mx = -1;
+        for (let i = x * step; i < (x + 1) * step && i < n; i++) { const v = ch[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+        const y1 = 32 - mx * 29, y2 = 32 - mn * 29;
+        g.fillRect(x, Math.min(y1, y2), 1, Math.max(1, Math.abs(y2 - y1)));
+      }
+      box.classList.remove('hidden');
+      updateAudioInfo();
+      if (actx.close) actx.close();
+    }, () => box.classList.add('hidden'));
+  } catch (e) { box.classList.add('hidden'); }
+}
+
+/* ---------------- 引擎探测 / 性能推荐 ---------------- */
+let perfUserSet = false;
+async function loadPerfDefault() {
+  if (perfUserSet || !bridge || !bridge.getSettings) return;
+  try {
+    const s = await bridge.getSettings() || {};
+    if (s.perf_mode) {
+      perf.value = s.perf_mode;
+      perfHint.value = '';
+    }
+  } catch (e) {}
+}
+async function probeEngine() {
+  if (!bridge || !bridge.probe) return;
+  try {
+    const p = await bridge.probe();
+    if (!perfUserSet && p && p.perf && p.perf.recommended) {
+      perf.value = p.perf.recommended;
+      perfHint.value = t('自动推荐：') + (PERF_NAMES()[p.perf.recommended] || p.perf.recommended);
+    }
+    if (p && p.gpu) {
+      const g = p.gpu;
+      let _base = '';
+      if (g.rocm) _base = 'GPU · AMD (ROCm) ✓';
+      else if (g.cuda) _base = 'GPU · ' + (g.vendor === 'nvidia' ? 'NVIDIA' : 'CUDA') + ' ✓';
+      else if (g.mps) _base = 'GPU · Apple (MPS) ✓';
+      else if (g.torch_directml || g.directml) _base = 'GPU · ' + (g.vendor === 'amd' ? 'AMD' : g.vendor === 'intel' ? 'Intel' : 'DirectML') + ' (DirectML) ✓';
+      if (g.vram_total_mb) {
+        const _gb = (x) => (Math.round(x / 102.4) / 10).toFixed(1);
+        _base += ' · 显存 ' + _gb(g.vram_free_mb || 0) + '/' + _gb(g.vram_total_mb) + ' GB 空闲';
+      }
+      gpuInfo.value = _base;
+      const _parts = [];
+      if (g.driver_version) _parts.push(t('驱动 ') + g.driver_version);
+      if (g.sysmem_fallback_supported === true) _parts.push(t('共享显存回退：支持（驱动 ≥536.40；≥546.01 可按应用关闭）'));
+      else if (g.sysmem_fallback_supported === false) _parts.push(t('共享显存回退：不支持（显存不足会直接报 OOM）'));
+      gpuDetail.value = _parts.join(' · ');
+    }
+  } catch (e) {}
+}
+function selectPerf(p) { perfUserSet = true; perf.value = p; }
+async function runUnifiedMemoryExperiment() {
+  if (!bridge || typeof bridge.gpuUnifiedMemoryExperiment !== 'function') { toast(t('当前版本不支持统一内存实验'), 'warn'); return; }
+  if (umBusy.value) return;
+  umBusy.value = true;
+  umResult.value = '';
+  try {
+    const r = await bridge.gpuUnifiedMemoryExperiment();
+    if (r && r.ok) {
+      umResult.value = t('统一内存：可用 · 分配 ') + (r.alloc_ms || 0) + 'ms · ' + t('主机写入 ') + (r.host_touch_ms || 0) + 'ms · ' + t('同步 ') + (r.sync_ms || 0) + 'ms（仅实验，不改变转录分配器）';
+      toast(t('统一内存实验通过（仅实验，不改变转录）'), 'ok');
+    } else {
+      umResult.value = t('统一内存：不可用：') + ((r && (r.error || r.code)) || '');
+      toast(t('统一内存不可用：') + ((r && (r.error || r.code)) || ''), 'warn');
+    }
+  } catch (e) {
+    umResult.value = t('统一内存：不可用：') + String((e && e.message) || e);
+    toast(t('统一内存实验失败'), 'warn');
+  } finally { umBusy.value = false; }
+}
+
+/* ---------------- 参数预设（**按模型归属**） ---------------- */
+// 用户要求（2026-10-14）：
+//   ① 内置预设按**模型**给（每个模型一套「最优」），不再按"用途"命名；
+//   ② 切模型 / 切规格 → 自动套该模型的默认预设；
+//   ③ 用户手动应用某个预设 = 指定"当前模型用它" → 写回 presets.json 的 model_preset，
+//      以后切回这个模型就用它（**以用户为准**）；
+//   ④ 「恢复该模型默认」= 解绑，回到内置默认。
+// 记忆落在**数据根**的 presets.json（与预设同一文件），整包更新不会碰它。
+const modelDefaults = ref({});   // 模型键 → 内置默认预设名（权威表在 engine/presets.py）
+const modelPreset = ref({});     // 模型键 → **用户指定**的预设名
+
+/** 当前模型的键。★ 必须与 engine/presets.py:MODEL_DEFAULT_PRESET 的键逐字一致。 */
+function currModelKey() {
+  if (mode.value === 'separate') return 'separate';
+  if (mode.value === 'universal') {
+    if (umodel.value === 'muscriptor') return 'muscriptor_' + msSize.value;
+    if (umodel.value === 'yourmt3') return 'yourmt3';
+    if (umodel.value === 'miros') return 'miros';
+    return 'basic';
+  }
+  return pmodel.value;                                  // piano_pt | aria | transkun
+}
+
+/** 该模型该用哪个预设：用户指定 > 后端下发的内置默认 > 网页版兜底。找不到返回空串。 */
+function presetForModel(key) {
+  const want = modelPreset.value[key] || modelDefaults.value[key] || WEB_MODEL_DEFAULTS()[key] || '';
+  return (want && presets.list.some((x) => x.name === want)) ? want : '';
+}
+
+/** 当前模型用的是哪套预设（写进界面，让"现在生效的是哪一套"看得见）。 */
+const presetModelHint = computed(() => {
+  const key = currModelKey();
+  const nm = presetForModel(key);
+  if (!nm) return '';
+  return (modelPreset.value[key] ? t('本模型使用你指定的预设：') : t('本模型默认预设：')) + nm;
+});
+
+async function loadPresets() {
+  const local = !bridge || !bridge.presets;
+  let list = [], builtins = [];
+  const useWebFallback = () => {
+    list = WEB_BUILTIN_PRESETS();
+    builtins = list.map((p) => p.name);
+    modelDefaults.value = WEB_MODEL_DEFAULTS();
+  };
+  if (local) {
+    // 网页版无桥接：用前端内置预设，保证「应用预设」可用（保存/删除仅桌面版支持）
+    useWebFallback();
+  } else {
+    try {
+      const r = await bridge.presets.list();
+      if (r && r.ok && r.presets && Object.keys(r.presets).length) {
+        list = Object.entries(r.presets).map(([name, val]) => ({ name, ...val }));
+        builtins = r.builtins || [];
+        modelDefaults.value = r.model_defaults || {};
+        modelPreset.value = r.model_preset || {};
+      } else {
+        // 桌面端后端预设意外为空/失败时兜底前端内置，避免预设列表空导致「应用」无反应
+        toast(t('加载预设失败：') + ((r && r.error) || t('返回空列表')) + t('，已使用内置预设'), 'warn');
+        useWebFallback();
+      }
+    } catch (e) { useWebFallback(); }
+  }
+  presets.list.splice(0, presets.list.length, ...list);
+  presets.builtins.splice(0, presets.builtins.length, ...builtins);
+  const want = presetForModel(currModelKey());
+  if (want) presetSel.value = want;
+  else if (presets.list.length) presetSel.value = presets.list[0].name;
+  autoApplyForCurrentModel();     // 首次进来就把当前模型的默认预设套上
+  // ★ 预设刚生效 → 当前队列的快照必须跟着刷新。
+  //   否则首次启动时 loadQueue() 早于 loadPresets()，落盘的会是"预设生效前"的那份参数，
+  //   下次启动就会拿旧参数覆盖掉模型默认。
+  snapshotIntoQueue(currentQueue());
+  persistQueues();
+}
+
+/** 预设参数快照：**全量**（与 collectParams 的稀疏 cfg 不同 —— 预设要能完整还原界面）。
+ *  只收当前模型适用的键；应用时按「预设没给就保留当前值」处理。 */
+function collectPresetParams() {
+  const n2 = (v) => parseFloat(Number(v).toFixed(2));
+  const iv = (v) => parseInt(v, 10) || 0;
+  const p = {
+    perf: perf.value,
+    auto_bpm: autoBpm.value,
+    tempo: iv(exportTempo.value),
+    denoise_mode: denoiseMode.value || 'off',
+  };
+  if (mode.value === 'universal') {
+    Object.assign(p, {
+      model: umodel.value,
+      onset_threshold: n2(onset.value), frame_threshold: n2(frame.value),
+      minimum_note_length: iv(minNote.value),
+      melodia: !bassBoost.value,
+      min_freq: iv(minFreq.value), max_freq: iv(maxFreq.value),
+    });
+    if (umodel.value === 'basic') p.multiple_pitch_bends = pitchBends.value;
+    // ★ MuScriptor 只传模型规格 + 两个官方可选参数（乐器组硬约束 / 解码方式）；
+    //   其余全走官方默认值。解码默认 'greedy' 与官方 Quickstart 完全一致。
+    if (umodel.value === 'muscriptor') {
+      p.model_size = msSize.value;
+      p.muscriptor_decode = msDecode.value;
+      // 必须始终显式写：漏了这个键，引擎与队列会把 None 当默认 'probe'（自动锁定）。
+      p.muscriptor_instruments = String(msInstruments.value || '').trim() || 'none';
+    }
+  } else if (mode.value === 'piano') {
+    Object.assign(p, {
+      model: pmodel.value,
+      onset_threshold: n2(onset.value), frame_threshold: n2(frame.value),
+      min_note_ms: iv(minNote.value), merge_gap_ms: iv(mergeGap.value),
+      include_pedal: pedal.value,
+    });
+  } else {
+    Object.assign(p, {
+      onset_threshold: n2(onset.value), frame_threshold: n2(frame.value),
+      minimum_note_length: iv(minNote.value),
+      include_drums: drums.value, stem_format: stemFormat.value || 'wav',
+    });
+  }
+  return p;
+}
+
+/** 应用预设参数（只覆盖预设里给了的键）。
+ *
+ *  ★ opts.keepModel：**不写回 mode / model / model_size**。
+ *    这条路径是「切模型/切规格 → 自动套默认」，此刻模式与子模型是用户刚选的；
+ *    MuScriptor 三个规格**共用同一套预设**，写回去就会把规格打回 medium
+ *    （契约见 engine/presets.py 的 ★ 前端契约）。用户手动点「应用」时才允许连子模型一起切。
+ */
+function applyPresetParams(p, opts) {
+  const pr = p || {};
+  const keep = !!(opts && opts.keepModel);
+  const has = (k) => pr[k] !== undefined && pr[k] !== null;
+  const num = (k) => parseFloat(pr[k]);
+  const numOr = (k, d) => (isNaN(num(k)) ? d : num(k));
+  if (!keep && has('model')) {
+    if (pr.model === 'basic' || pr.model === 'muscriptor' || pr.model === 'yourmt3' || pr.model === 'miros') umodel.value = pr.model;
+    else if (['piano_pt', 'aria', 'transkun', 'hft'].indexOf(pr.model) >= 0) pmodel.value = pr.model;
+  }
+  if (!keep && has('model_size') && ['small', 'medium', 'large'].indexOf(pr.model_size) >= 0) msSize.value = pr.model_size;
+  // 官方乐器组硬约束：老预设/旧队列没有这个键时回到 A/B 固化的默认 probe
+  if (has('muscriptor_instruments')) msInstruments.value = String(pr.muscriptor_instruments || 'probe');
+  else if (!keep && umodel.value === 'muscriptor') msInstruments.value = 'probe';
+  // 解码档：老预设/旧队列没有这个键时回到官方默认贪心（不擅自改用户已有任务的行为）
+  if (has('muscriptor_decode') && ['greedy', 'sample'].indexOf(pr.muscriptor_decode) >= 0) msDecode.value = pr.muscriptor_decode;
+  else if (!keep && umodel.value === 'muscriptor') msDecode.value = 'greedy';
+  // 性能档：用户手动选过就尊重用户的选择（自动套预设不改它）
+  if (has('perf') && ['quality', 'balanced', 'fast'].indexOf(pr.perf) >= 0 && !(keep && perfUserSet)) perf.value = pr.perf;
+  if (has('onset_threshold')) onset.value = clamp(num('onset_threshold'), 0, 1);
+  if (has('frame_threshold')) frame.value = clamp(num('frame_threshold'), 0, 1);
+  const mn = has('minimum_note_length') ? num('minimum_note_length') : (has('min_note_ms') ? num('min_note_ms') : null);
+  if (mn !== null && !isNaN(mn)) minNote.value = clamp(Math.round(mn), 10, 300);
+  if (has('merge_gap_ms')) mergeGap.value = clamp(Math.round(num('merge_gap_ms')) || 0, 0, 200);
+  if (has('include_pedal')) pedal.value = pr.include_pedal !== false;
+  // 鼓组：历史预设写 include_drums，界面 cfg 用 with_drums —— 两个都认
+  const dr = has('include_drums') ? pr.include_drums : (has('with_drums') ? pr.with_drums : null);
+  if (dr !== null) drums.value = !!dr;
+  // 旧预设里的 denoise / denoise_mode / normalize 一律忽略：降噪已从转录页移除，
+  // 电平统一恒定开启（见 collectParams 上方的说明）。
+  // ★ 2026-10-15：这里原来还有一行 `if (has('normalize')) normalize.value = ...`，
+  //   `normalize` 这个 ref 早已随降噪开关一起删掉 —— 运行时会抛 ReferenceError，
+  //   把本函数后半段（auto_bpm / tempo / 节拍网格 / 弯音 / 旋律增强）全部吃掉。
+  //   实测在「套用带 normalize 键的预设」时必然触发，故整行删除。
+  // 预设未显式指定 auto_bpm 时保留当前值（默认开），避免把自动测速关掉
+  if (has('auto_bpm')) autoBpm.value = !!pr.auto_bpm;
+  if (has('stem_format') && ['wav', 'flac', 'mp3'].indexOf(pr.stem_format) >= 0) stemFormat.value = pr.stem_format;
+  if (has('tempo')) exportTempo.value = Math.max(0, Math.round(numOr('tempo', 0)));
+  if (has('multiple_pitch_bends')) pitchBends.value = !!pr.multiple_pitch_bends;
+  // 主旋律强化：新键 melodia，历史预设写 no_melodia（界面上的「低音增强」= 关掉 melodia）
+  if (has('melodia')) bassBoost.value = pr.melodia === false;
+  else if (has('no_melodia')) bassBoost.value = !!pr.no_melodia;
+  // 音高范围：新键 min_freq/max_freq；历史预设用 minimum_frequency/maximum_frequency（null = 不限制）
+  const freq = (kNew, kOld) => {
+    if (has(kNew)) return Math.max(0, Math.round(numOr(kNew, 0)));
+    if (kOld in pr) return pr[kOld] == null ? 0 : Math.max(0, Math.round(parseFloat(pr[kOld]) || 0));
+    return null;
+  };
+  const lf = freq('min_freq', 'minimum_frequency');
+  if (lf !== null) minFreq.value = lf;
+  const hf = freq('max_freq', 'maximum_frequency');
+  if (hf !== null) maxFreq.value = hf;
+  // ★ MuScriptor 的生成参数 / 乐器组 / 标签模型 / 精度键一律不再读取：引擎已回退成
+  //   官方默认调用，老预设里残留的这些键会被静默忽略（不报错、不影响结果）。
+  // 降噪档位：只认引擎支持的三个值；老预设没有这个键时保持当前值（默认 off）
+  if (has('denoise_mode') && ['off', 'light', 'strong'].indexOf(String(pr.denoise_mode)) >= 0) {
+    denoiseMode.value = String(pr.denoise_mode);
+  }
+}
+
+function applyPreset(name, opts) {
+  const p = presets.list.find((x) => x.name === name);
+  if (!p) return false;
+  presetApplying = true;                       // 阻断 watch 的自动套用（防回环）
+  try {
+    // 手动应用时才跟着切模式；自动套用（keepModel）连模式都不动
+    if (!(opts && opts.keepModel) && p.mode) mode.value = p.mode;
+    applyPresetParams(p.params || {}, opts);
+  } finally { presetApplying = false; }
+  presetSel.value = name;
+  lastModelKey = currModelKey();
+  return true;
+}
+
+/** 切模型 / 切规格 → 自动套该模型的默认（或用户指定的）预设。
+ *  预设还没加载出来时**不推进 lastModelKey**，等 loadPresets() 末尾再来一次。 */
+function autoApplyForCurrentModel() {
+  if (presetApplying) return;
+  const key = currModelKey();
+  if (key === lastModelKey) return;
+  const want = presetForModel(key);
+  if (!want) return;
+  lastModelKey = key;
+  applyPreset(want, { keepModel: true });
+}
+watch([mode, umodel, msSize, pmodel], autoApplyForCurrentModel);
+
+// 行内「应用」按钮：应用当前选中的预设并给出反馈
+async function applySelectedPreset() {
+  if (!presetSel.value) { toast(t('请先选择预设'), 'warn'); return; }
+  if (applyPreset(presetSel.value)) {
+    await bindPresetToCurrentModel(presetSel.value);
+    toast(t('已应用预设：') + presetSel.value, 'ok');
+  }
+}
+
+/** 用户手动应用预设 = 指定「当前模型用它」→ 写回 model_preset。这就是「记住用户的选择」。 */
+async function bindPresetToCurrentModel(name) {
+  const key = currModelKey();
+  if (bridge && bridge.presets && bridge.presets.setModelPreset) {
+    try {
+      const r = await bridge.presets.setModelPreset(key, name);
+      if (r && r.ok) { modelPreset.value = r.model_preset || {}; return; }
+    } catch (e) {}
+  }
+  modelPreset.value = { ...modelPreset.value, [key]: name };   // 网页版：只留在内存里
+}
+
+/** 「恢复该模型默认」：解绑本模型的用户指定，回到内置默认。 */
+async function restoreModelDefault() {
+  const key = currModelKey();
+  if (bridge && bridge.presets && bridge.presets.setModelPreset) {
+    try {
+      const r = await bridge.presets.setModelPreset(key, '');
+      if (r && r.ok) modelPreset.value = r.model_preset || {};
+    } catch (e) {}
+  } else {
+    const m = { ...modelPreset.value }; delete m[key]; modelPreset.value = m;
+  }
+  lastModelKey = '';                     // 强制重新套用
+  autoApplyForCurrentModel();
+  toast(t('已恢复该模型默认预设'));
+}
+
+function onModeChange(m) {
+  // 切模式后交给 watch：新模式的模型默认预设会自动套上
+  //（旧版是查一张"模式 → 预设名"的表，现在那张表已经删了 —— 预设按模型归属）
+  mode.value = m;
+}
+async function savePreset() {
+  if (!bridge || !bridge.presets) { toast(t('请使用桌面版保存预设'), 'warn'); return; }
+  const name = await app.promptDialog({ title: t('保存预设'), value: '' });
+  if (!name || !name.trim()) return;
+  // ★ 预设存**全量快照**（collectPresetParams），不是发给引擎的稀疏 cfg ——
+  //   否则"保存当前参数"只会存下被显式改动过的那几项，应用时还原不回来。
+  const params = collectPresetParams();
+  try {
+    const r = await bridge.presets.save(name.trim(), mode.value, params);
+    if (r && r.ok) { toast(t('预设已保存'), 'ok'); loadPresets(); }
+    else toast(t('保存预设失败：') + ((r && r.error) || ''), 'warn');
+  } catch (e) {}
+}
+async function delPreset() {
+  if (!bridge || !bridge.presets || !presetSel.value) return;
+  if (!await app.confirmDialog({ msg: t('删除预设「') + presetSel.value + t('」') + t('？') })) return;
+  try {
+    const r = await bridge.presets.delete(presetSel.value);
+    if (r && r.ok) { toast(t('预设已删除'), 'ok'); loadPresets(); }
+  } catch (e) {}
+}
+async function openPresetMgr() {
+  presetMgrOpen.value = true;
+  await loadPresets();
+}
+async function mgrApply(name) {
+  if (applyPreset(name)) {
+    await bindPresetToCurrentModel(name);
+    if (bridge && bridge.presets && bridge.presets.lastUsed) {
+      try { await bridge.presets.lastUsed(name); } catch (e) {}
+    }
+  }
+  presetMgrOpen.value = false;
+  toast(t('已应用预设：') + name, 'ok');
+}
+async function mgrDelete(name) {
+  if (!bridge || !bridge.presets) return;
+  if (!await app.confirmDialog({ msg: t('删除预设「') + name + t('」') + t('？') })) return;
+  try {
+    const r = await bridge.presets.delete(name);
+    if (r && r.ok) { toast(t('预设已删除'), 'ok'); await loadPresets(); }
+    else toast(t('删除失败：') + ((r && r.error) || ''), 'warn');
+  } catch (e) {}
+}
+async function mgrRestore() {
+  if (!bridge || !bridge.presets || !bridge.presets.restore) return;
+  try {
+    const r = await bridge.presets.restore();
+    if (r && r.ok) { toast(t('已恢复全部内置预设'), 'ok'); await loadPresets(); }
+    else toast(t('恢复失败'), 'warn');
+  } catch (e) {}
+}
+const presetDragName = ref('');
+function presetDragStart(p) { presetDragName.value = p.name; }
+async function presetDrop(p) {
+  const drag = presetDragName.value;
+  presetDragName.value = '';
+  if (!drag || drag === p.name || !bridge || !bridge.presets) return;
+  try {
+    const from = presets.list.findIndex(x => x.name === drag);
+    const to = presets.list.findIndex(x => x.name === p.name);
+    if (from < 0 || to < 0) return;
+    const r = await bridge.presets.reorderTo(drag, to);
+    if (r && r.ok) await loadPresets();
+    else toast(t('排序失败'), 'warn');
+  } catch (e) {}
+}
+
+/* ---------------- 参数收集 ---------------- */
+function collectParams() {
+  const cfg = {
+    onset_threshold: parseFloat(onset.value.toFixed(2)),
+    frame_threshold: parseFloat(frame.value.toFixed(2)),
+    min_note_length: parseInt(minNote.value, 10),
+    auto_bpm: autoBpm.value,
+  };
+  if (mode.value === 'piano') {
+    cfg.min_note_ms = parseInt(minNote.value, 10);
+    cfg.no_pedal = !pedal.value;
+    cfg.merge_gap_ms = parseInt(mergeGap.value, 10);
+    cfg.model = pmodel.value;
+  }
+  if (mode.value === 'universal') {
+    cfg.model = umodel.value;
+    // 低音增强（basic 子模型）：melodia trick 会额外强化主旋律、相对压制伴奏声部，
+    // 旋律密集时低音容易被吞；关闭后低音声部保留更完整。下限 40Hz 过滤次声噪声。
+    // ★ 2026-10-14：只设 no_melodia。原先这里顺带 `cfg.min_freq = 40`，
+    //   会把用户自己设的「最低音高」覆盖掉；用户决定**显式控件优先**。
+    if (bassBoost.value && umodel.value === 'basic') {
+      cfg.no_melodia = true;
+    }
+    if (umodel.value === 'muscriptor') {
+      // ★ 2026-11-07 整体回退：MuScriptor 只传模型规格，其余一律用上游默认值。
+      // ★ 2026-11-08：恢复官方 instruments= 硬约束（默认留空 = 官方自动识别）。
+      // ★ 2026-11-10：加官方解码档位（默认 greedy，不改现有行为）。
+      cfg.model_size = msSize.value;
+      cfg.muscriptor_decode = msDecode.value;
+      // ★ 2026-11-13：始终显式传值。留空时若不传这个键，引擎会把 None 解释成
+      //   默认 'probe'（自动锁定），与界面「留空 = 官方自动识别」恰好相反 ——
+      //   用户点「手动限定」却什么都不填，跑出来仍是会挡掉人声的自动锁定。
+      cfg.muscriptor_instruments = String(msInstruments.value || '').trim() || 'none';
+    }
+  }
+  // ④ 批 A：上面三个 if 之外，还有一批「引擎早就有、界面没入口」的选项。
+  // 默认值都保持原行为：不勾不改时发出去的请求与旧版一致。
+  if (mode.value === 'universal') {
+    if (exportTempo.value > 0) cfg.tempo = exportTempo.value;
+    if (umodel.value === 'basic' && pitchBends.value) cfg.multiple_pitch_bends = true;
+    if (umodel.value === 'basic' && maxFreq.value > 0) cfg.max_freq = maxFreq.value;
+    if (umodel.value === 'basic' && minFreq.value > 0) cfg.min_freq = minFreq.value;
+  }
+  // 转录前降噪（默认 off = 旧行为；只有显式选择才发送）
+  if (mode.value !== 'separate' && denoiseMode.value && denoiseMode.value !== 'off') cfg.denoise_mode = denoiseMode.value;
+  if (mode.value !== 'separate' && memoryMode.value) cfg.memory_mode = memoryMode.value;
+  if (mode.value === 'separate') {
+    cfg.with_drums = drums.value;
+    cfg.export_stems = stemExport.value;
+    cfg.stem_format = stemFormat.value || 'wav';
+    cfg.sep_model = sepModel.value;
+  }
+  return cfg;
+}
+
+/* ---------------- 日志 ---------------- */
+function logLine(txt, isErr) {
+  logs.value.push({ txt, isErr: !!isErr });
+  if (logs.value.length > 500) logs.value.splice(0, logs.value.length - 500);
+}
+function clearLog() { logs.value = []; }
+
+/* ---------------- 转录运行 ---------------- */
+let trTimer = null;
+async function decodeDuration(it) {
+  if (!it || it.duration || !bridge) return;
+  // 优先走 main 的 ffprobe（只读文件头）；旧版没有 audioDuration 才退回整文件解码。
+  try {
+    if (bridge.audioDuration) {
+      const r = await bridge.audioDuration(it.path);
+      if (r && r.ok && Number(r.seconds) > 0) { it.duration = Number(r.seconds); return; }
+    }
+  } catch (e) {}
+  if (!bridge.readBinary) return;
+  try {
+    const buf = await bridge.readBinary(it.path);
+    if (!buf) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const actx = new AC();
+    await new Promise(res => {
+      try { actx.decodeAudioData(buf.slice(0), ab => { it.duration = ab.duration || 0; res(); }, () => res()); } catch (e) { res(); }
+    });
+    if (actx.close) actx.close();
+  } catch (e) {}
+}
+async function runBatch() {
+  if (running.value) return;
+  // 当前界面是用户刚选的最终设置（例如 Medium）：先写回当前队列，
+  // 否则 runQueue 里的 loadQueueSettings(q) 会用旧快照把 Large 切回来。
+  saveQueue();
+  if (!isDesktop) { toast(t('请使用桌面版 FuFumidi 进行转录'), 'warn'); return; }
+  const activeQ = currentQueue();
+  const chain = !!chainMode.value;
+  let work = [];
+  if (chain) {
+    work = queueOrderFrom(activeQ && activeQ.id).filter((q) => pendingItemsOf(q).length);
+  } else if (activeQ && pendingItemsOf(activeQ).length) {
+    work = [activeQ];
+  }
+  if (!work.length) {
+    const doneN = (activeQ && Array.isArray(activeQ.items) ? activeQ.items : []).filter((i) => i.status === 'done').length;
+    toast(doneN ? t('队列已完成，可清空后继续添加音频') : t('请先选择音频文件'), doneN ? 'ok' : 'warn');
+    return;
+  }
+  running.value = true; paused.value = false; cancelAll.value = false; busy.value = true; done.value = false; progress.value = 3; stage.value = '';
+  userPinnedQueue = false;
+  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}
+  const para = Math.max(1, Math.min(4, parseInt(localStorage.getItem('fufumidi_parallel') || '1', 10) || 1));
+  const totals = {
+    total: work.reduce((s, q) => s + pendingItemsOf(q).length, 0),
+    done: 0, err: 0, canceled: 0, queueIndex: 0, queueCount: work.length,
+  };
+  logLine(chain
+    ? t('顺序转录：共 ') + work.length + t(' 个队列 / ') + totals.total + t(' 首')
+    : t('转录队列：共 ') + totals.total + t(' 首') + (para > 1 ? t('，并行 ') + para + t(' 路') : t('，顺序处理')));
+  let runQ = null;
+  let runItems = [];
+  let lastCompleted = null;
+  const t0 = Date.now();
+  clearInterval(trTimer);
+  trTimer = setInterval(() => {
+    if (paused.value) {
+      const left = runItems.filter((i) => i.status === 'pending').length;
+      stage.value = t('已暂停') + (left ? ' · ' + t('已暂停：还剩 {n} 首').replace('{n}', String(left)) : '') + (chain ? ' · ' + t('队列 ') + totals.queueIndex + '/' + totals.queueCount : '');
+      return;
+    }
+    const doneN = runItems.filter((i) => i.status === 'done').length;
+    const errN = runItems.filter((i) => i.status === 'error').length;
+    const cur = runItems.find((i) => i.status === 'running');
+    let curP = 0;
+    if (cur) {
+      // ★ 真实进度优先；没有真实进度、或真实进度已停滞 ≥20s（整曲一次性推理的引擎，
+      //   如 Basic Pitch / Aria / TransKun / hFT 只有一个阶段点）→ 用「已用时间 / 预估耗时」
+      //   兜底爬升，与已有值取 max 保证单调，上限 92%（完成后由结果跳到 100）。
+      //   原来把估算值写回 cur.progress 后，下一轮 `else if (cur.progress > 0)` 就先命中
+      //   这个死值，估算只生效一次 —— 表现就是不支持进度透传的引擎一直停在 3%。
+      const _est = (cur.startedAt && cur.estMs)
+        ? Math.min(92, Math.round((Date.now() - cur.startedAt) / cur.estMs * 100)) : 0;
+      const _staleMs = cur._realPctAt ? (Date.now() - cur._realPctAt) : Infinity;
+      if (cur.realPct > 0 && _staleMs < 20000) curP = Math.min(99, cur.realPct);
+      else if (cur.progress >= 100) curP = 100;
+      else curP = Math.max(cur.realPct > 0 ? Math.min(99, cur.realPct) : 0,
+                           _est, Math.min(92, cur.progress || 0));
+      if (curP > 0 && curP < 100) cur.progress = curP;
+      const elS = (Date.now() - (cur.startedAt || Date.now())) / 1000;
+      const estS = ((cur.estMs || estSec() * 1000 || 60000)) / 1000;
+      const remains = (curP > 0 && curP < 100 && elS > 0) ? Math.max(0, Math.round(elS / (curP / 100) - elS)) : Math.max(0, Math.round(estS - elS));
+      stage.value = (chain ? t('队列 ') + totals.queueIndex + '/' + totals.queueCount + ' · ' : '')
+        + t('已用 ') + fmtTime(elS) + (remains > 0 ? ' · ' + t('剩余约 ') + fmtTime(remains) : '');
+    }
+    const _allDone = Math.max(1, totals.total);
+    progress.value = Math.max(3, Math.min(95, Math.round(((totals.done + totals.err) + curP / 100) / _allDone * 100)));
+    if (!cur) stage.value = t('完成 ') + (totals.done + totals.err) + ' / ' + totals.total + (totals.err ? t(' · 失败 ') + totals.err : '') + ' · ' + fmtTime((Date.now() - t0) / 1000);
+  }, 500);
+
+  const runningJobIds = new Set();
+  try { window.__fufumidiRunningJobs = runningJobIds; } catch (e) {}
+  const processOne = async (it, cfgBase, target) => {
+    it.status = 'running'; it.progress = 0; it.realPct = 0; it.error = ''; it.issue = ''; it.execution = undefined;
+    it.startedAt = Date.now();
+    it._etaMeasured = false; it._etaLastAt = 0; it._etaLastCompleted = 0;
+    await decodeDuration(it);
+    const _etaKey = (runQ && runQ.modelKey) || currModelKey();
+    const _etaParams = (runQ && runQ.params) || collectPresetParams();
+    it.estMs = Math.max(5000, (trEstimateSec(_etaKey, it.duration || duration.value, _etaParams) || 60) * 1000);
+    const jid = 'batch' + it.id;
+    runningJobIds.add(jid); currentJobId.value = jid;
+    logLine('→ ' + it.name);
+    try {
+      const cfg = Object.assign({}, cfgBase);
+      cfg.audio = it.path; cfg.id = jid; cfg.out = null;
+      cfg.mode = (runQ && runQ.mode) || mode.value;
+      cfg.perf = (runQ && runQ.perf) || perf.value;
+      cfg.__slots = para;
+      const res = await bridge.convert(cfg);
+      if (cancelAll.value || res?.canceled) { it.status = 'canceled'; totals.canceled++; }
+      else if (res && res.ok && res.out) {
+        lastCompleted = it;
+        it.status = 'done'; it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
+        try { if (!it._etaMeasured) trRecordEta(_etaKey, it.duration || duration.value, (Date.now() - it.startedAt) / 1000, _etaParams); } catch (e) {}
+        totals.done += 1;
+        try {
+          const bytes = await bridge.readBinary(res.out);
+          if (bytes) { await importFiles([{ name: String(res.out).replace(/^.*[\\/]/, ''), bytes }], target); }
+        } catch (e) {}
+      } else {
+        it.issue = res?.issue || '';
+        it.status = 'error'; it.error = (res && res.error) || (res ? 'code ' + res.code : '');
+        totals.err += 1;
+        logLine(it.name + t('：') + it.error, true);
+      }
+    } catch (e) {
+      if (cancelAll.value) { it.status = 'canceled'; totals.canceled++; }
+      else { it.status = 'error'; it.error = (e && e.message) || String(e); totals.err += 1; logLine(it.name + t('：') + it.error, true); }
+    }
+    runningJobIds.delete(jid);
+    const rest = [...runningJobIds];
+    currentJobId.value = rest.length ? rest[rest.length - 1] : null;
+    persistQueues();
+  };
+  const runQueue = async (q, qi) => {
+    runQ = q; runningQueueId.value = q.id; totals.queueIndex = qi + 1;
+    if (!userPinnedQueue) { activeQid.value = q.id; loadQueueSettings(q); }
+    // 取这个队列自己的参数快照：如果用户把视图切到了别的队列，临时加载本队列设置取完再切回
+    let cfgBase;
+    if (activeQid.value === q.id) {
+      cfgBase = collectParams();
+    } else {
+      const prevId = activeQid.value; const prevQ = currentQueue();
+      loadQueueSettings(q);
+      cfgBase = collectParams();
+      if (prevQ) { activeQid.value = prevId; loadQueueSettings(prevQ); }
+    }
+    if (activeQid.value === q.id) q.items = queue.slice();
+    q.items = Array.isArray(q.items) ? q.items : [];
+    runItems = q.items;
+    const target = effectiveTarget(q);
+    const targetLabel = targetName(target);
+    logLine(t('开始队列：') + q.name + (chain ? '（' + totals.queueIndex + '/' + totals.queueCount + '）' : '') + t(' · 产物：') + targetLabel);
+    const worker = async () => {
+      while (true) {
+        if (cancelAll.value) break;
+        const it = (q.items || []).find((x) => x.status === 'pending');
+        if (!it) break;
+        while (paused.value && !cancelAll.value) await new Promise((r) => setTimeout(r, 200));
+        if (cancelAll.value) break;
+        await processOne(it, cfgBase, target);
+      }
+    };
+    await Promise.all(Array.from({ length: para }, () => worker()));
+    if (activeQid.value === q.id) queue.splice(0, queue.length, ...(q.items || []));
+    persistQueues();
+    // 暂停时不要启动下一个队列（继续按钮会解除暂停）
+    while (paused.value && !cancelAll.value) await new Promise((r) => setTimeout(r, 200));
+  };
+  for (let qi = 0; qi < work.length; qi++) {
+    if (cancelAll.value) break;
+    await runQueue(work[qi], qi);
+  }
+  running.value = false; busy.value = false; runningQueueId.value = 0;
+  clearInterval(trTimer);
+  if (runQ && activeQid.value === runQ.id) queue.splice(0, queue.length, ...(runQ.items || []));
+  persistQueues();
+  const dN = totals.done; const eN = totals.err;
+  if (totals.canceled) {
+    const summary = t('本次转录已取消的任务') + ' · ' + totals.canceled;
+    logLine(summary);
+    toast(summary, 'warn');
+  }
+  progress.value = Math.round(dN / Math.max(1, totals.total) * 100);
+  if (dN && !eN) {
+    const last = lastCompleted;
+    if (last) { lastOut.value = last.out; lastSource.value = last.path || ''; doneInfo.value = t('成功 ') + dN + t(' 首') + (last.note_count != null ? ' · ' + last.note_count + t(' 个音符') : ''); logLine(doneInfo.value); await analyzeQuality(last.out); }
+    done.value = true;
+    toast(chain ? t('顺序转录完成：成功 ') + dN + t(' 首（各队列产物已按各自歌单加入）') : t('批量转录完成：成功 ') + dN + t(' 首'), 'ok');
+  } else if (dN) {
+    logLine(t('[失败] ') + eN + t(' 首失败，可在队列中点击「重试」。'), true);
+    toast(t('批量转录完成：成功 ') + dN + t(' 首，失败 ') + eN + t(' 首'), 'warn');
+  } else if (eN) {
+    logLine(t('[失败] ') + eN + t(' 首失败，可在队列中点击「重试」。'), true);
+    toast(t('转录失败'), 'warn');
+  }
+  if (cancelAll.value && !paused.value) logLine(t('已取消转录队列…'), true);
+  if (!cancelAll.value && (dN || eN)) playDoneChime(eN > 0);
+}
+/** 转录结果结构体检：音符/轨道/长音/最大同时发声。MIDI 已落盘，不在主线程重跑模型。 */
+async function analyzeQuality(path) {
+  quality.value = null;
+  try {
+    const bytes = await bridge.readBinary(path);
+    if (!bytes) return;
+    const song = buildSong(parseMidi(bytes));
+    const notes = song.tracks.reduce((a, tr) => a.concat(tr.notes || []), []);
+    const longNotes = notes.filter((n) => song.baseSec(n.end) - song.baseSec(n.start) > 15).length;
+    let maxPoly = 0, active = 0;
+    const ev = [];
+    for (const n of notes) { ev.push([n.start, 1]); ev.push([n.end, -1]); }
+    ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (const [, d] of ev) { active += d; if (active > maxPoly) maxPoly = active; }
+    quality.value = { notes: notes.length, tracks: song.tracks.filter((tr) => (tr.notes || []).length).length, sec: song.totalSec, longNotes, maxPoly };
+  } catch (e) { quality.value = { error: String(e && e.message || e) }; }
+}
+/** 6.3.2：长音修复 —— 把超过 15 秒的音符截到 15 秒，写回原 MIDI。 */
+async function repairLongNotes() {
+  if (!lastOut.value || !quality.value || !quality.value.longNotes) return;
+  try {
+    const bytes = await bridge.readBinary(lastOut.value);
+    const song = buildSong(parseMidi(bytes));
+    let n = 0;
+    for (const tr of song.tracks) for (const note of tr.notes) {
+      if (song.baseSec(note.end) - song.baseSec(note.start) > 15) {
+        note.end = Math.max(note.start + 1, Math.round(song.secToTick(song.baseSec(note.start) + 15)));
+        n++;
+      }
+    }
+    if (!n) { toast(t('没有需要修剪的长音'), 'ok'); return; }
+    const out = encodeMidi(song.tracks.map((tr) => ({ name: tr.name, program: tr.program, ch: tr.ch, notes: tr.notes, ccs: tr.ccs || [] })), { division: song.tpb, tempoMap: song.tempoMap, sigMap: song.sigMap });
+    const r = await bridge.writeBinary(lastOut.value, Array.from(out));
+    if (!r || !r.ok) throw new Error((r && r.error) || 'write failed');
+    await analyzeQuality(lastOut.value);
+    toast(t('已修剪 ') + n + t(' 个超长音'), 'ok');
+  } catch (e) { toast(t('修剪失败：') + (e.message || e), 'warn'); }
+}
+/** 试听原音频：读原文件到 Blob URL，避免 file:// 被渲染进程限制。 */
+async function playSourceAudio() {
+  if (!lastSource.value) { toast(t('没有可试听的原音频'), 'warn'); return; }
+  try {
+    stopSourceAudio();
+    const bytes = await bridge.readBinary(lastSource.value);
+    if (!bytes) { toast(t('无法读取原音频'), 'warn'); return; }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
+    srcAudio = new Audio(url);
+    srcAudio.onended = () => stopSourceAudio();
+    await srcAudio.play();
+    toast(t('试听原音频中'), 'ok');
+  } catch (e) { toast(t('原音频试听失败：') + (e.message || e), 'warn'); }
+}
+function stopSourceAudio() {
+  if (srcAudio) { try { srcAudio.pause(); } catch (e) {} srcAudio = null; }
+}
+/** 试听转录 MIDI：结果已自动入库，按输出路径找到对应曲目直接播放。 */
+function playMidiResult() {
+  if (!lastOut.value) return;
+  const hit = (app.songs || []).find((x) => x && x.meta && x.meta.path === lastOut.value);
+  if (!hit) { toast(t('转录结果尚未入库，请先载入校对'), 'warn'); return; }
+  app.playSongById(hit.id);
+}
+async function openTranscribedForEdit() {
+  if (!lastOut.value) return;
+  try {
+    const bytes = await bridge.readBinary(lastOut.value);
+    if (!bytes) { toast(t('输出文件不存在或已被删除'), 'warn'); return; }
+    await importFiles([{ name: String(lastOut.value).replace(/^.*[\\/]/, ''), bytes }]);
+    setView('edit');
+    toast(t('已载入转录结果，可校对'), 'ok');
+  } catch (e) { toast(t('载入失败：') + (e.message || e), 'warn'); }
+}
+async function startTranscribe() {
+  if (busy.value) return;
+  const chain = !!chainMode.value;
+  const activeQ = currentQueue();
+  const activePending = activeQ ? pendingItemsOf(activeQ).length : 0;
+  const pending = chain ? queues.reduce((s, q) => s + pendingItemsOf(q).length, 0) : activePending;
+  if (!pending) { toast(t('请先选择音频文件'), 'warn'); return; }
+  const est = estSec();
+  const first = activeQ && pendingItemsOf(activeQ)[0] ? pendingItemsOf(activeQ)[0].name : '';
+  const msg = chain
+    ? t('确认开始转录？') + '\n' + t('顺序转录全部队列：') + queues.filter((q) => pendingItemsOf(q).length).length + t(' 个队列，共 ') + pending + t(' 首')
+    : t('确认开始转录？\n文件：') + first + t('\n模式：') + (MODE_NAMES()[mode.value] || mode.value) + t('\n质量：') + (PERF_NAMES()[perf.value] || perf.value) + (est ? t('\n预计耗时：约 ') + fmtTime(est) : '');
+  const ok = await app.confirmDialog({ title: t('开始转录'), msg, okText: t('开始') });
+  if (!ok) return;
+  runBatch();
+}
+/* ---------------- 暂停 / 继续（用户 2026-10-14 要求） ----------------
+   语义：**当前这首跑完就停**。中途硬停会白扔这一首已经算的部分（引擎只在收尾时落盘 MIDI，
+   没有单文件断点），所以暂停落在「不再启动下一首」这个边界上；继续 = 从剩下的 pending 接着跑。 */
+function pauseBatch() {
+  if (!running.value || paused.value) return;
+  paused.value = true;
+  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(true); } catch (e) {}
+  // 暂停点在哪取决于引擎（引擎侧见 engine/pause_gate.py 的表）：
+  //  · MuScriptor 卡在 5 秒块之间、basic-pitch 卡在取窗之间 → 当场停住，继续时从原处接着跑；
+  //  · 钢琴 piano_pt 卡在我们自己的分批前向之间 → 手里这一批算完就停（秒级），同样不重算；
+  //  · Aria-AMT / Transkun 是外部工具、一次调用跑完整首 → 这一首跑完再停（下一首不再启动）。
+  const _rq = queues.find((q) => q.id === runningQueueId.value) || currentQueue();
+  const _rmode = (_rq && _rq.mode) || mode.value;
+  const _rpmodel = (_rq && _rq.pmodel) || pmodel.value;
+  const pianoFast = _rmode === 'piano' && _rpmodel === 'piano_pt';
+  const midFile = _rmode !== 'piano' || pianoFast;
+  stage.value = t('已暂停');
+  logLine(pianoFast
+    ? t('已暂停：当前这首算完手里这一批就停住，点「继续」接着跑')
+    : midFile ? t('已暂停：当前这首当场停住，点「继续」接着跑')
+              : t('已暂停：当前这首跑完停住，点「继续」接着跑'));
+  toast(t('已暂停'), 'ok');
+}
+function resumeBatch() {
+  if (!paused.value) return;
+  paused.value = false;
+  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}
+  logLine(t('继续转录…'));
+  toast(t('继续转录'), 'ok');
+  // 正常情况下 worker 还挂在原来的那一首上（不重启、不重算）；只有「暂停恰好落在两首之间、
+  // worker 已退出」这种边界情况才需要重新起跑。
+  if (!running.value) runBatch();
+}
+function cancelTranscribe() {
+  if (!busy.value && !paused.value) return;
+  cancelAll.value = true;
+  paused.value = false;
+  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}   // 引擎不能卡在暂停里
+  stage.value = '';
+  // 并行模式下取消所有在跑任务
+  const jobs = window.__fufumidiRunningJobs || [];
+  for (const jid of jobs) { if (bridge && bridge.cancel) bridge.cancel(jid); }
+  if (currentJobId.value && bridge && bridge.cancel) bridge.cancel(currentJobId.value);
+  logLine(t('已请求取消转录队列…'), true);
+}
+function openOutput() {
+  if (!lastOut.value) return;
+  if (bridge && bridge.openOutput) bridge.openOutput(lastOut.value);
+  else toast(t('请使用桌面版打开输出文件夹'), 'warn');
+}
+
+/* ---------------- 智能修正 ---------------- */
+async function pickRfAudio() {
+  if (bridge && bridge.pickAudio) { try { const p = await bridge.pickAudio(); if (p) rf.audio = p; } catch (e) {} }
+  else toast(t('请使用桌面版 FuFumidi 选择音频'), 'warn');
+}
+async function pickRfMidi() {
+  if (bridge && bridge.pickFile) {
+    try { const p = await bridge.pickFile({ filters: [{ name: 'MIDI', extensions: ['mid', 'midi', 'kar', 'rmi'] }] }); if (p) rf.midi = p; } catch (e) {}
+  } else toast(t('请使用桌面版 FuFumidi 选择 MIDI'), 'warn');
+}
+function rl(txt, isErr) {
+  rf.logs.push({ txt, isErr: !!isErr });
+  if (rf.logs.length > 500) rf.logs.splice(0, rf.logs.length - 500);
+}
+async function startRefine() {
+  if (rf.busy) return;
+  if (!rf.midi || !rf.audio) { toast(t('请先导入原音频与 MIDI 文件'), 'warn'); return; }
+  if (!bridge || !bridge.refine) { toast(t('请使用桌面版 FuFumidi 进行修正'), 'warn'); return; }
+  rf.busy = true; rf.jobId++; rf.progress = 0; rf.logs = [];
+  rl(t('开始智能修正…（对齐起音 / 还原力度 / ') + (rf.mode === 'vocal' ? t('声部平衡') : t('清理杂音')) + t('）'));
+  try {
+    const res = await bridge.refine({ id: rf.jobId, audio: rf.audio, midi: rf.midi, mode: rf.mode, stemBalance: rf.stem });
+    rf.progress = res.ok ? 100 : 0;
+    if (res.ok && res.out) {
+      const s = res.stats || {};
+      rl(t('完成！起音吸附 ') + (s.onset_moved || 0) + t(' 个 · 尾音修正 ') + (s.offset_moved || 0) + ' · ' +
+        (s.pitch_fixed ? t('音高修正 ') + s.pitch_fixed + ' · ' : '') +
+        (s.micro_removed ? t('清理微音符 ') + s.micro_removed + ' · ' : '') +
+        (s.lead_track ? t('主奏=[') + s.lead_track + '] · ' : '') +
+        (s.vel_balanced ? t('力度调整 ') + s.vel_balanced + t(' 个音符 · ') : '') +
+        t('输出 ') + (s.notes_out || '') + t(' 音符'));
+      rf.midi = res.out;
+      rf.info = t('输出 ') + String(res.out).replace(/^.*[\\/]/, '') + t(' · 耗时 ') + (s.elapsed_s != null ? s.elapsed_s + 's' : '');
+      toast(t('智能修正完成'), 'ok');
+    } else {
+      rl(t('[失败] 修正未成功：') + (res.error || t('请查看上方日志。')), true);
+      toast(t('修正失败'), 'warn');
+    }
+  } catch (e) {
+    rl(t('[错误] ') + (e.message || String(e)), true);
+    toast(t('修正失败'), 'warn');
+  } finally {
+    rf.busy = false;
+  }
+}
+async function openRefineResult() {
+  try {
+    const bytes = await bridge.readBinary(rf.midi);
+    if (!bytes) { toast(t('修正输出文件不存在或已被删除'), 'warn'); return; }
+    await importFiles([{ name: String(rf.midi).replace(/^.*[\\/]/, ''), bytes }]);
+    setView('edit');
+    toast(t('已载入修正结果'), 'ok');
+  } catch (err) { toast(t('载入失败：') + err.message, 'warn'); }
+}
+
+/* ---------------- 引擎日志 ---------------- */
+let offLog = null, offRefine = null, offModelProg = null, offSeparate = null, offSepProg = null;
+onMounted(() => {
+  window.addEventListener('keydown', onDocKeydown);   // 模型选择抽屉：Esc 关闭
+  loadQueue();
+  loadPresets();
+  loadMsPresets();
+  loadPerfDefault();
+  probeEngine();
+  refreshModelStatus();
+  if (bridge && bridge.onEngineLog) {
+    offLog = bridge.onEngineLog(p => {
+      if (!p) return;
+      // MuScriptor 真实分块进度（引擎侧 ###PROG 前缀）：只更新进度，不进日志面板
+      const ln = p.line ? String(p.line).trim() : '';
+      if (ln.indexOf('###PROG ') === 0) {
+        try {
+          const d = JSON.parse(ln.slice(8));
+          const qid = parseInt(String(p.id).replace(/^batch/, ''), 10);
+          const it = queue.find((x) => x.id === qid);
+          if (it && d) {
+            // percent 优先：引擎给的是**总进度**（阶段权重已计入，如 MIROS 的
+            // 加载模型 3% / 推理 20→90 / 整理音符 90→98）。只给 completed/total
+            // 的老引擎（MuScriptor）走分块比例。两者都只前进不后退。
+            if (d.percent != null) {
+              const pp = Math.max(0, Math.min(99, Math.round(Number(d.percent) || 0)));
+              if (pp > (it.realPct || 0)) it.realPct = pp;
+              it._realPctAt = Date.now();
+            } else if (d.total > 0) {
+              const pp = Math.min(99, Math.round(d.completed / d.total * 100));
+              if (pp > (it.realPct || 0)) it.realPct = pp;
+              it._realPctAt = Date.now();
+              const _now = Date.now();
+              const _comp = Number(d.completed) || 0;
+              if (it._etaLastAt && _comp > (it._etaLastCompleted || 0)) {
+                const _q = queues.find((x) => (x.items || []).some((y) => y.id === it.id)) || currentQueue();
+                trRecordEtaWindows((_q && _q.modelKey) || currModelKey(),
+                                   _comp - (it._etaLastCompleted || 0),
+                                   (_now - it._etaLastAt) / 1000);
+                it._etaMeasured = true;
+              }
+              it._etaLastAt = _now; it._etaLastCompleted = _comp;
+            }
+          }
+        } catch (e) {}
+        return;
+      }
+      if (p.id === currentJobId.value || String(p.id).indexOf('batch') === 0) {
+        if (p.line) logLine(p.line);   // 详细引擎日志进日志面板；stage 由统一进度信息接管
+      }
+    });
+  }
+  if (bridge && bridge.onRefineLog) {
+    offRefine = bridge.onRefineLog(p => { if (p && p.id === rf.jobId && p.line) rl(p.line); });
+  }
+  if (bridge && bridge.onModelProgress) {
+    offModelProg = bridge.onModelProgress(p => { if (p && p.done) refreshModelStatus(); });
+  }
+  if (bridge && bridge.onSeparateLog) {
+    offSeparate = bridge.onSeparateLog(p => { if (p && p.id === 'sep' + sepJobId.value && p.line) logSep(p.line); });
+  }
+  if (bridge && bridge.onSeparateProgress) {
+    offSepProg = bridge.onSeparateProgress(p => {
+      if (!p || p.id !== 'sep' + sepJobId.value || p.percent == null) return;
+      const pct = Math.round(p.percent);
+      sepProgress.value = Math.max(sepProgress.value, Math.min(100, pct));
+      const el = (Date.now() - sepStartAt.value) / 1000;
+      const frac = Math.max(0.01, p.percent / 100);
+      const eta = Math.max(0, Math.round(el / frac * (1 - frac)));
+      sepStage.value = t('分块处理 ') + pct + '% · ' + t('已用 ') + fmtTime(el) + (eta > 0 ? ' · ' + t('剩余约 ') + fmtTime(eta) : '');
+    });
+  }
+  // E2E/调试钩子：只暴露队列操作，不改变正常交互；用于无文件对话框验证
+  // 「运行中切换队列」「顺序转录」两条真实流程（见 scripts/e2e/cases/transcribe-queue-chain.mjs）。
+  try {
+    window.__fufumidiTranscribe = {
+      addPaths,
+      runBatch,
+      switchQueue,
+      setChainMode,
+      state: () => ({
+        running: running.value, paused: paused.value, runningQueueId: runningQueueId.value,
+        activeQid: activeQid.value, chainMode: chainMode.value,
+        queues: queues.map((q) => ({ id: q.id, name: q.name, playlistTarget: q.playlistTarget || '', items: (q.items || []).map((i) => ({ id: i.id, name: i.name, status: i.status, note_count: i.note_count || 0 })) })),
+      }),
+    };
+  } catch (e) {}
+});
+onBeforeUnmount(() => {
+  stopSourceAudio();
+  try { delete window.__fufumidiTranscribe; } catch (e) {}
+  try { window.removeEventListener('keydown', onDocKeydown); } catch (e) {}
+  if (trTimer) clearInterval(trTimer);
+  if (offLog) offLog();
+  if (offRefine) offRefine();
+  if (offModelProg) { try { offModelProg(); } catch (e) {} offModelProg = null; }
+  if (offSeparate) { try { offSeparate(); } catch (e) {} offSeparate = null; }
+  if (offSepProg) { try { offSepProg(); } catch (e) {} offSepProg = null; }
+});
+</script>
+
+<template>
+  <div ref="pageEl" class="page tr-view">
+    <div class="page-head">
+      <div class="page-ic"><Icon name="transcribe" :size="20" /></div>
+      <div class="grow">
+        <div class="page-title">{{ t('转录') }}</div>
+        <div class="page-sub">{{ t('音频转 MIDI · 本地 Python 引擎 · 离线完成') }}</div>
+      </div>
+      <span v-if="gpuInfo" class="tag accent">{{ gpuInfo }}</span>
+      <span v-if="gpuDetail" class="tag" data-guide="gpu-detail" :title="gpuDetail">{{ gpuDetail }}</span>
+      <button class="btn sm ghost" @click="state.ui.settingsTab = 'gpu'; state.ui.settingsOpen = true">{{ t('GPU 加速') }}</button>
+      <span class="tag" :class="isDesktop ? '' : 'warn-tag'">{{ isDesktop ? t('桌面引擎就绪') : t('请使用桌面版') }}</span>
+    </div>
+
+    <!-- 音频选择：三种模式**同一个位置、同一套虚线框**（音频处理以前是自己一套图标行） -->
+    <Transition name="trSwap" mode="out-in">
+    <div v-if="mode === 'separate'" class="card tr-drop-card">
+      <div class="tr-drop" @click="pickSepFile">
+        <div class="td-ic"><Icon name="transcribe" :size="26" /></div>
+        <div class="td-txt">
+          <b>{{ sepFile ? String(sepFile).replace(/^.*[\\/]/, '') : t('拖入音频 / 点击选择') }}</b>
+          <span>{{ t('支持 MP3 / WAV / FLAC / M4A 等 · ') }}{{ sepDur ? fmtTime(sepDur) : t('（未选择）') }}</span>
+        </div>
+      </div>
+    </div>
+    <div v-else class="card tr-drop-card">
+      <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop"
+           @dragover.prevent="dropOver = true" @dragleave="dropOver = false" @drop.prevent="onDrop"
+           @click="pickAudio">
+        <div class="td-ic"><Icon name="transcribe" :size="26" /></div>
+        <div class="td-txt">
+          <b>{{ dropOver ? t('释放以上传') : t('拖入音频 / 点击选择') }}</b>
+          <span>{{ t('支持多选 · MP3 / WAV / FLAC / M4A / 视频') }}</span>
+        </div>
+        <input ref="fileInput" type="file" accept="audio/*,video/*" hidden multiple @change="onFileChange">
+      </div>
+      <div v-if="audioInfo" class="tr-audio-info"><Icon name="music" :size="13" /> {{ audioInfo }}</div>
+      <div ref="waveBox" class="tr-wave hidden"><canvas ref="waveEl" width="700" height="64"></canvas></div>
+      <div class="tr-batch-head">
+        <div>
+          <div class="fb-label">{{ t('转录队列') }}</div>
+          <div class="fb-hint">{{ t('支持多选 / 文件夹 / 顺序转录 / 完成后加入歌单') }}</div>
+        </div>
+        <div class="tr-batch-ctls">
+          <button class="btn sm" @click="pickAudio"><Icon name="plus" :size="13" />{{ t('文件') }}</button>
+          <button class="btn sm" @click="pickFolder"><Icon name="folder" :size="13" /> {{ t('文件夹') }}</button>
+          <button v-if="busy && !paused" class="btn sm" @click="pauseBatch"><Icon name="pause" :size="13" />{{ t('暂停') }}</button>
+          <button v-else-if="paused" class="btn sm" @click="resumeBatch"><Icon name="play" :size="13" />{{ t('继续') }}</button>
+          <button class="btn sm ghost" @click="retryAll">{{ t('重试全部') }}</button>
+          <button class="btn sm ghost" @click="clearDone">{{ t('清空完成') }}</button>
+          <select class="select-input" v-model="sort" style="width:auto;padding:4px 8px;font-size:var(--fs-xs)">
+            <option value="default">{{ t('默认顺序') }}</option><option value="name">{{ t('按名称') }}</option>
+            <option value="type">{{ t('按类型') }}</option><option value="duration">{{ t('按时长') }}</option>
+          </select>
+          <button class="btn sm danger" @click="clearQueue">{{ t('清空') }}</button>
+        </div>
+      </div>
+      <div class="fb-hint" v-if="queue.length && sort !== 'default'" style="margin:-4px 0 6px">{{ t('拖动排序需切回「默认顺序」') }}</div>
+      <!-- 多队列：切队列 = 切模型与参数（每个队列自带一份设置） -->
+      <div v-if="queues.length" class="tr-queues">
+        <span class="fb-label" style="margin:0">{{ t('队列') }}</span>
+        <button v-for="q in queues" :key="q.id" class="fu-ctl fu-ctl--sm tr-pill" :class="{ active: q.id === activeQid, dragging: dragQueueId === q.id }"
+                :draggable="!running"
+                :title="t('切换到这个队列（模型与参数一起切）；拖动可调整队列顺序') + ' · ' + queueSummary(q)"
+                @click="switchQueue(q)"
+                @dragstart="qDragStart(q, $event)" @dragover.prevent="qDragOver($event, q)"
+                @dragleave="qDragLeave($event)" @drop.stop.prevent="qDrop($event, q)" @dragend="qDragEnd()">
+          {{ q.name }}<i v-if="q.id === runningQueueId" class="tr-q-run" :title="t('正在转录')">▶</i><i v-if="queueCount(q)" class="tr-q-n">{{ queueCount(q) }}</i>
+        </button>
+        <button class="btn sm ghost" @click="addQueue"><Icon name="plus" :size="13" />{{ t('新建队列') }}</button>
+        <button class="btn sm ghost" :disabled="!currentQueue()" @click="renameQueue(currentQueue())">{{ t('重命名') }}</button>
+        <button class="btn sm ghost" :disabled="!currentQueue()" @click="duplicateQueue(currentQueue())">{{ t('复制') }}</button>
+        <button class="btn sm ghost danger" :disabled="queues.length <= 1 || !currentQueue()" @click="removeQueue(currentQueue())">{{ t('删除队列') }}</button>
+        <label class="tr-chain" data-guide="chain-queues" :title="t('打开后按队列顺序：一个队列跑完自动接着跑下一个（默认关）')">
+          <input type="checkbox" :checked="chainMode" :disabled="running" @change="setChainMode($event.target.checked)">
+          <span>{{ t('依次转录全部队列') }}</span>
+        </label>
+        <label class="tr-queue-target" data-guide="queue-playlist" :title="t('这个队列的转录产物完成后加入哪个歌单')">
+          <span>{{ t('产物歌单') }}</span>
+          <select class="select-input" :value="queueTarget(currentQueue())" :disabled="running || busy" @change="setQueueTarget">
+            <option value="">{{ t('跟随当前歌单') }}</option>
+            <option value="all">{{ t('仅加入全部曲目') }}</option>
+            <option v-for="pl in playlist.playlists" :key="pl.id" :value="pl.id">{{ pl.name }}</option>
+          </select>
+        </label>
+        <span class="fb-hint" v-if="currentQueue()">{{ t('本队列：') }}{{ queueSummary(currentQueue()) }} · {{ targetName(queueTarget(currentQueue())) }}</span>
+      </div>
+      <div v-if="queue.length" class="fb-hint" style="margin:0 0 4px">{{ sort === 'default' ? t('按住左侧 ⋮⋮ 拖动即可调整转录顺序') : t('拖动排序需切回「默认顺序」') }}</div>
+      <div v-if="queue.length" class="tr-batch-list">
+        <div class="tr-batch-item" v-for="it in sortedQueue" :key="it.id"
+             :draggable="sort === 'default'" :class="{ dragging: dragItemId === it.id }"
+             @dragstart="trDragStart(it, $event)" @dragenter.prevent="trDragOver($event, it)" @dragover.prevent="trDragOver($event, it)"
+             @dragleave="trDragLeave($event)" @drop.stop.prevent="trDrop($event, it)" @dragend="trDragEnd()">
+          <span class="tb-grip" :title="sort === 'default' ? t('拖动排序') : t('拖动排序需切回「默认顺序」')" aria-hidden="true">⋮⋮</span>
+          <span class="tb-name" :title="it.path">{{ it.name }}
+            <small v-if="it.status === 'done' && it.execution" class="muted">{{ executionLabel(it.execution) }}</small>
+            <small v-if="it.status === 'error'" class="tb-issue" :title="it.error">{{ engineHint(it.issue) || it.error }}</small>
+          </span>
+          <span class="tb-bar"><i :style="{ transform: 'scaleX(' + ((Math.round(it.progress || 0)) / 100) + ')' }"></i></span>
+          <span class="tb-badge" :class="it.status">{{ statusTxt(it.status) }}{{ it.status === 'done' && it.note_count ? ' · ' + it.note_count : '' }}</span>
+          <button v-if="it.status === 'error'" class="btn sm ghost" @click="retryItem(it)">{{ t('重试') }}</button>
+          <button v-else-if="it.status === 'done' && it.out" class="btn sm ghost" @click="addResultToProject(it)">{{ t('加入工程') }}</button>
+          <button v-else-if="it.status === 'pending' || it.status === 'done' || it.status === 'canceled'" class="btn sm ghost danger" @click="removeItem(it)">{{ t('移除') }}</button>
+        </div>
+      </div>
+      <div class="tr-batch-stat muted small">{{ queueStat }}</div>
+    </div>
+    </Transition>
+
+    <!-- 引擎模式 -->
+    <div class="card tr-card">
+      <div class="fb-label">{{ t('引擎模式') }}</div>
+      <div class="tr-modes">
+        <button class="tr-mode" :class="{ active: mode === 'universal' }" data-guide="mode-universal" @click="onModeChange('universal')">
+          <b>{{ t('通用识别') }}</b><span>{{ t('任意歌曲 · 人声 · 多乐器') }}</span>
+        </button>
+        <button class="tr-mode" :class="{ active: mode === 'piano' }" data-guide="mode-piano" @click="onModeChange('piano')">
+          <b>{{ t('钢琴专用') }}</b><span>{{ t('纯钢琴高精度 · 含踏板') }}</span>
+        </button>
+        <button class="tr-mode" :class="{ active: mode === 'separate' }" data-guide="mode-separate" @click="onModeChange('separate')">
+          <b>{{ t('音频处理') }}</b><span>{{ t('选择处理模型 · 分离 / 修复') }}</span>
+        </button>
+      </div>
+
+      <!-- ★ 切换动画：只包"随模式变化"的内容（引擎模式三张选择卡本身不动）
+           方向感：往后切（通用→钢琴→音频）从右进、往回切从左进，比单纯淡入淡出"有说法" -->
+      <Transition :name="swapDir === 'fwd' ? 'trSwapFwd' : 'trSwapBack'" mode="out-in" @after-leave="onSwapLeft">
+      <div :key="mode" class="tr-mode-body">
+
+      <!-- 通用子模型：Basic Pitch（兜底）/ MuScriptor（可选，三档规格） -->
+      <div v-if="mode === 'universal'" class="tr-submodels">
+        <div class="fb-label">{{ t('通用模型') }}</div>
+        <div class="fu-ctl tr-pills">
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'basic' }" @click="umodel = 'basic'">{{ t('Basic Pitch · 内置兜底') }}<i v-if="modelInstalled('basic') !== null" class="fu-badge ms-badge" :class="modelInstalled('basic') ? 'ok' : 'miss'">{{ modelInstalled('basic') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'muscriptor' }" @click="umodel = 'muscriptor'">MuScriptor<i v-if="currentModelInstalled() !== null" class="fu-badge ms-badge" :class="currentModelInstalled() ? 'ok' : 'miss'">{{ currentModelInstalled() ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'yourmt3' }" @click="umodel = 'yourmt3'">YourMT3+<i v-if="modelInstalled('yourmt3') !== null" class="fu-badge ms-badge" :class="modelInstalled('yourmt3') ? 'ok' : 'miss'">{{ modelInstalled('yourmt3') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'miros' }" @click="umodel = 'miros'">MIROS<i v-if="modelInstalled('miros') !== null" class="fu-badge ms-badge" :class="modelInstalled('miros') ? 'ok' : 'miss'">{{ modelInstalled('miros') ? t('已下载') : t('未下载') }}</i></button>
+        </div>
+        <div v-if="umodel === 'muscriptor'" class="fu-ctl tr-pills">
+          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'small' }" @click="msSize = 'small'">Small · 100M<i v-if="modelInstalled('muscriptor_small') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_small') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_small') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'medium' }" @click="msSize = 'medium'">{{ t('Medium · 300M（推荐）') }}<i v-if="modelInstalled('muscriptor_medium') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_medium') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_medium') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'large' }" @click="msSize = 'large'">Large · 1.3B<i v-if="modelInstalled('muscriptor_large') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_large') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_large') ? t('已下载') : t('未下载') }}</i></button>
+        </div>
+        <div v-if="umodel === 'muscriptor'" class="tr-ms-instruments">
+          <div class="fu-ctl tr-pills">
+            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'probe' }" @click="msInstruments = 'probe'">{{ t('自动锁定（音色稳定 · 默认）') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'none' }" @click="msInstruments = 'none'">{{ t('不限定（官方自动识别）') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msManual }" @click="msInstruments = ''; msMoreGroups = false">{{ t('手动限定（点选乐器）') }}</button>
+          </div>
+          <template v-if="msManual">
+            <div class="fu-ctl tr-pills">
+              <button v-for="g in MS_GROUPS" :key="g[0]" class="fu-ctl tr-pill" :class="{ active: msSelected.includes(g[0]) }" :title="g[0]" @click="toggleMsGroup(g[0])">{{ t(g[1]) }}</button>
+            </div>
+            <div class="fu-ctl tr-pills">
+              <button class="fu-ctl tr-pill" @click="msMoreGroups = !msMoreGroups">{{ msMoreGroups ? t('收起更多乐器') : t('更多乐器（官方 35 组）') }}</button>
+              <button class="fu-ctl tr-pill" @click="msInstruments = ''">{{ t('清空所选') }}</button>
+              <button class="fu-ctl tr-pill" @click="msInstruments = 'none'">{{ t('切回自动识别') }}</button>
+            </div>
+            <div v-if="msMoreGroups" class="fu-ctl tr-pills">
+              <button v-for="id in MS_GROUPS_ALL" :key="id" class="fu-ctl tr-pill" :class="{ active: msSelected.includes(id) }" @click="toggleMsGroup(id)">{{ id }}</button>
+            </div>
+            <input class="text-input" v-model="msInstruments"
+                   :placeholder="t('限定乐器组（留空 = 官方自动识别），例：drums,acoustic_piano,electric_bass')">
+            <div v-if="msSelected.length" class="tr-perf-hint">{{ t('已选：') }}{{ msSelected.map(msGroupLabel).join('、') }}</div>
+            <div v-else class="tr-perf-hint tr-warn">{{ t('还没选乐器组：现在等同「不限定（官方自动识别）」。点上面的中文标签即可添加，带人声的歌请务必勾「人声」。') }}</div>
+            <div class="fu-ctl tr-pills">
+              <button class="fu-ctl tr-pill" @click="msInstruments = 'voice,drums,acoustic_piano,acoustic_guitar,clean_electric_guitar,electric_bass'">{{ t('人声 + 伴奏（带唱的歌）') }}</button>
+              <button class="fu-ctl tr-pill" @click="msInstruments = 'drums,acoustic_piano,acoustic_guitar,clean_electric_guitar,electric_bass,voice'">{{ t('常用编制 + 鼓') }}</button>
+              <button class="fu-ctl tr-pill" @click="msInstruments = 'drums,acoustic_piano'">{{ t('钢琴 + 鼓') }}</button>
+            </div>
+            <div class="tr-perf-hint">{{ t('官方硬约束：填了之后整首只允许这些乐器组，可压住跨块换音色、鼓组时有时无；名字用官方 ID（drums / acoustic_piano / voice / electric_bass …）。留空仍是官方自动识别，条件生成可能降质，请只选曲中确实有的乐器。') }}</div>
+          </template>
+          <div v-else-if="msInstruments === 'probe'" class="tr-perf-hint">{{ t('官方硬约束：整曲锁定乐器组后不再逐 5 秒块改判，可压住跨块换音色、鼓点断续；A/B 实测音色切换 5→0、F1 0.49→0.77。代价是多跑约 1 分钟预分析（CPU 更久），且探测没听到的长尾乐器会被挡住，这类曲子可切「不限定」。') }} {{ t('带人声的歌如果人声断断续续，多半是人声没被探测到：请切「不限定」，或用「手动限定」勾上「人声」。') }}</div>
+          <div v-else class="tr-perf-hint">{{ t('官方自动识别：模型逐 5 秒块自由判定乐器，人声与长尾乐器不会被挡住，但同一段旋律可能突然换音色。') }}</div>
+        </div>
+        <div v-if="umodel === 'muscriptor'" class="tr-ms-instruments">
+          <div class="fu-ctl tr-pills">
+            <button class="fu-ctl tr-pill" :class="{ active: msDecode === 'greedy' }" @click="msDecode = 'greedy'">{{ t('稳定优先（官方默认贪心）') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msDecode === 'sample' }" @click="msDecode = 'sample'">{{ t('补足鼓点（采样 0.9）') }}</button>
+          </div>
+          <div class="tr-perf-hint">{{ t('官方解码参数：采样档实测可补上逐块漏掉的鼓点、并让镲片偏多的程度略降（空鼓块 2→0、镲 75%→70%），耗时基本不变。代价是每次转录结果略有不同、不可复现；默认贪心与官方 Quickstart 完全一致。') }}</div>
+        </div>
+        <div class="tr-perf-hint" v-if="umodel === 'muscriptor'">{{ t('未下载时请到资源中心 → 模型文件 按规格下载') }}</div>
+        <div class="tr-perf-hint tr-warn" v-if="umodel === 'muscriptor' && msSize === 'large'">{{ t('Large 1.3B 是离线转录里最慢的一档：5 秒一段串行生成，3 分钟音频可能等十几到几十分钟；追求速度建议 Medium 300M，质量优先再选 Large。') }}</div>
+        <div class="tr-perf-hint" v-if="umodel === 'yourmt3'">{{ t('YourMT3+ 需先到资源中心下载运行时+权重（约 400 MB）') }}</div>
+        <div class="tr-perf-hint" v-if="umodel === 'miros'">{{ t('MIROS 需先到资源中心下载运行时+权重（约 6 GB）') }}</div>
+      </div>
+
+      <!-- 钢琴子模型：piano-transcription / Aria-AMT / Transkun -->
+      <div v-if="mode === 'piano'" class="tr-submodels">
+        <div class="fb-label">{{ t('钢琴模型') }}</div>
+        <div class="fu-ctl tr-pills">
+          <button class="fu-ctl tr-pill" :class="{ active: pmodel === 'piano_pt' }" @click="pmodel = 'piano_pt'">{{ t('piano-transcription · 内置') }}<i v-if="modelInstalled('piano_pt') !== null" class="fu-badge ms-badge" :class="modelInstalled('piano_pt') ? 'ok' : 'miss'">{{ modelInstalled('piano_pt') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: pmodel === 'aria' }" @click="pmodel = 'aria'">Aria-AMT<b class="tr-cuda" :title="t('Aria-AMT 需要 CUDA（NVIDIA 显卡 + CUDA 加速包）；没有 CUDA 时它无法转录')">{{ t('需 CUDA') }}</b><i v-if="modelInstalled('aria_amt') !== null" class="fu-badge ms-badge" :class="modelInstalled('aria_amt') ? 'ok' : 'miss'">{{ modelInstalled('aria_amt') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: pmodel === 'transkun' }" @click="pmodel = 'transkun'">Transkun<i v-if="modelInstalled('transkun') !== null" class="fu-badge ms-badge" :class="modelInstalled('transkun') ? 'ok' : 'miss'">{{ modelInstalled('transkun') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: pmodel === 'hft' }" @click="pmodel = 'hft'">hFT-Transformer<i v-if="modelInstalled('hft_transformer') !== null" class="fu-badge ms-badge" :class="modelInstalled('hft_transformer') ? 'ok' : 'miss'">{{ modelInstalled('hft_transformer') ? t('已下载') : t('未下载') }}</i></button>
+        </div>
+        <div class="tr-perf-hint" v-if="pmodel !== 'piano_pt'">{{ t('Aria-AMT / Transkun / hFT 需先到资源中心安装对应模型') }}</div>
+        <div class="tr-perf-hint tr-warn" v-if="pmodel === 'aria' && !cudaReady">{{ t('当前没有可用的 CUDA（需 NVIDIA 显卡 + 已安装的 CUDA 加速包）。Aria-AMT 会报「CUDA device not found」——改用 piano-transcription 或 Transkun 可以正常转录。') }}</div>
+      </div>
+
+      <!-- 音频处理：当前模型 + 选择模型（与「通用模型 / 钢琴模型」同一种 pill 行） -->
+      <div v-if="mode === 'separate'" class="tr-submodels">
+        <div class="fb-label">{{ t('处理模型') }}</div>
+        <div class="fu-ctl tr-pills">
+          <button class="fu-ctl tr-pill active" @click="sepPickerOpen = true">
+            {{ currentSep ? currentSep.name : t('内置 Demucs') }}
+            <i class="fu-badge ms-badge ok">{{ currentSep ? (currentSep.arch + ' · ' + fmtSize2(currentSep.size)) : t('HTDemucs · 内置') }}</i>
+          </button>
+          <button class="fu-ctl tr-pill ghost-like" @click="sepPickerOpen = true"><Icon name="search" :size="13" />{{ t('更换模型') }}</button>
+        </div>
+        <div v-if="sepPurposeOf(currentSep) === 'repair'" class="tr-slider-hint">{{ t('这是去噪 / 修复模型：输出「噪声」与「已去噪」两条音轨，不用于人声 / 伴奏分离') }}</div>
+        <div v-else-if="sepIsVr" class="tr-slider-hint">{{ t('VR 模型的音轨名由权重自身决定，面板不预置音轨选项；不勾选即全部输出') }}</div>
+      </div>
+
+      <!-- 模型选择抽屉（搜索 + 分类 + 网格） -->
+      <Teleport to="body">
+      <Transition name="sepFade">
+        <div v-if="sepPickerOpen" class="sep-scrim" @click.self="sepPickerOpen = false">
+          <div class="sep-pane">
+            <div class="sep-head">
+              <b><Icon name="box" :size="15" /> {{ t('选择音频处理模型') }}</b>
+              <span class="sep-head-n">{{ sepModelsFiltered.length }} / {{ sepModels.length }}</span>
+              <button class="icon-btn" style="margin-left:auto" @click="sepPickerOpen = false"><Icon name="close" :size="15" /></button>
+            </div>
+            <div class="sep-tools">
+              <label class="sep-search">
+                <Icon name="search" :size="14" />
+                <input class="text-input" v-model="sepQuery" :placeholder="t('搜索模型名称 / 架构 / 用途…')">
+                <button v-if="sepQuery" class="icon-btn" @click="sepQuery = ''"><Icon name="close" :size="12" /></button>
+              </label>
+              <div class="fu-ctl tr-pills">
+                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'all' }" @click="sepCat = 'all'">{{ t('全部') }}<i class="sep-cnt">{{ sepCatCounts.all }}</i></button>
+                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'separate' }" @click="sepCat = 'separate'">{{ t('人声分离') }}<i class="sep-cnt">{{ sepCatCounts.separate }}</i></button>
+                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'repair' }" @click="sepCat = 'repair'">{{ t('修复 · 去噪') }}<i class="sep-cnt">{{ sepCatCounts.repair }}</i></button>
+                <button class="fu-ctl tr-pill ghost-like" :class="{ active: sepOnlyReady }" :title="t('已下载但缺配置文件的模型跑不起来，勾上就看不到它们')" @click="sepOnlyReady = !sepOnlyReady">{{ t('只显示可用') }}</button>
+              </div>
+            </div>
+            <div class="sep-hint">{{ t('已下载的模型可直接选用；未下载的模型请先到模型管理下载') }}</div>
+            <div class="sep-list">
+              <div v-for="m in sepModelsFiltered" :key="m.id" class="sep-item" :class="{ sel: sepModel === m.id, off: !m.exists }" @click="pickSep(m)">
+                <div class="si-head">
+                  <span class="si-ic"><Icon :name="sepKindIcon(m)" :size="14" /></span>
+                  <span class="si-arch">{{ m.arch }}</span>
+                  <span class="si-kind" :class="m.kind === 'other' ? 'vr' : ''">{{ sepKindName(m) }}</span>
+                  <span class="fu-badge si-pill" :class="(m.exists && m.sepReady !== false) ? 'on' : 'off'"
+                        :title="m.sepWhy && m.sepWhy.indexOf('配置') >= 0 ? t('本机没有这个模型的配置文件（.yaml），下载后也加载不了') : (m.sepWhy ? t(m.sepWhy) : '')">{{
+                    !m.exists ? (String(m.sepWhy || '').indexOf('配置') >= 0 ? t('缺配置') : t('未下载'))
+                              : (m.sepReady === false ? t('不可用') : t('已下载')) }}</span>
+                </div>
+                <div class="si-name">{{ m.name }}<span v-if="m.best" class="si-best" :title="t('该领域效果最佳')">👑 {{ m.best }}</span></div>
+                <div class="si-use">{{ m.use || m.note || '' }}</div>
+                <div v-if="m.useLabel" class="si-usage">{{ t('用途：') }}{{ t(m.useLabel) }}</div>
+                <div v-if="m.useNotFor" class="si-notfor">{{ t('注意：') }}{{ t(m.useNotFor) }}</div>
+                <div class="si-foot">
+                  <span>{{ fmtSize2(m.size) }}<i v-if="m.sepAuto" class="si-auto" :title="t('这个模型上游没有带 .yaml：引擎会从权重本身推出结构，生成后跑一次前向校验再使用（只生成一次）')">{{ t('首次自动配置') }}</i></span>
+                  <span v-if="m.exists" class="si-check" :class="{ cur: sepModel === m.id }">{{ sepModel === m.id ? t('使用中') : t('使用') }}</span>
+                </div>
+              </div>
+              <div v-if="!sepModelsFiltered.length" class="sep-none">{{ sepModels.length ? (sepOnlyReady && !sepQuery.trim() && sepCat === 'all' ? t('本机没有「已下载且可用」的处理模型（缺配置的下载后也跑不起来）；取消勾选「只显示可用」可查看全部') : t('没有匹配的模型（清空搜索或换分类）')) : t('没有可选模型（请到模型管理查看）') }}</div>
+            </div>
+          </div>
+        </div>
+      </Transition>
+      </Teleport>
+
+      <!-- 音频处理（MSST 分离）工作区 -->
+      <div v-if="mode === 'separate'" class="tr-msst">
+        <div class="tr-submodels">
+          <div class="fb-label">{{ t('推理参数') }} <small class="ms-mut">{{ t('（与 MSST-WebUI 一致 · 支持按模型保存预设）') }}</small></div>
+          <!-- 与「高级参数」里的滑条同一种排法：label + 值 → 滑条 → 说明 -->
+          <div class="tr-slider">
+            <label>{{ t('分块大小') }} chunk_size<b>{{ chunkSec }}s</b></label>
+            <NumSlider v-model="chunkSec" :min="1" :max="30" :step="1" unit="s" />
+            <div class="tr-slider-hint">{{ t('增大提高分离效果，也增加耗时与显存') }}</div>
+          </div>
+          <div class="tr-slider">
+            <label>{{ t('重叠数') }} overlap<b>{{ msOverlap }}</b></label>
+            <NumSlider v-model="msOverlap" :min="1" :max="10" :step="1" />
+            <div class="tr-slider-hint">{{ t('建议 4；增大提高效果、增加耗时') }}</div>
+          </div>
+          <div class="tr-slider">
+            <label>{{ t('批次大小') }} batch_size<b>{{ msBatch }}</b></label>
+            <NumSlider v-model="msBatch" :min="1" :max="8" :step="1" />
+            <div class="tr-slider-hint">{{ t('减小降低显存，对效果影响不大') }}</div>
+          </div>
+          <div class="tr-switch"><label><span><b>{{ t('音频归一化') }}</b><small>{{ t('对输入/输出进行归一化（部分模型无此功能）') }}</small></span><input type="checkbox" v-model="msNormalize"></label></div>
+          <div class="tr-switch"><label><span><b>{{ t('启用 TTA（测试时增强）') }}</b><small>{{ t('小幅提升分离质量，推理时间约 ×3') }}</small></span><input type="checkbox" v-model="msTta"></label></div>
+
+          <div class="tr-preset-row">
+            <label class="fb-label" style="margin:0">{{ t('参数预设') }} <small class="ms-mut">{{ t('（按当前模型保存 / 还原 / 应用）') }}</small></label>
+            <div class="row" style="gap:var(--sp-2);flex-wrap:wrap">
+              <select class="select-input" v-model="msPresetSel" style="min-width:130px">
+                <option value="" disabled>{{ t('选择已保存预设') }}</option>
+                <option v-for="p in msPresetOptions" :key="p.name" :value="p.name">{{ t(p.name) }}</option>
+              </select>
+              <button class="btn sm" @click="applyMsPreset">{{ t('应用') }}</button>
+              <button class="btn sm" @click="saveMsPreset"><Icon name="plus" :size="13" />{{ t('保存预设') }}</button>
+              <button class="btn sm ghost" @click="resetMsParams">{{ t('还原默认') }}</button>
+              <button class="btn sm ghost danger" v-if="msPresetSel" @click="delMsPreset">{{ t('删除') }}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tr-submodels">
+          <div class="fb-label">{{ t('输出') }} <small class="ms-mut">{{ t('（不同模型可输出的音轨不同；不勾选即全部）') }}</small></div>
+          <div class="fu-ctl tr-pills" v-if="msStemOptions.length">
+            <button class="fu-ctl tr-pill" v-for="s in msStemOptions" :key="s" :class="{ active: msStems.includes(s) }" @click="toggleStem(s)">{{ sepStemLabel(s) }}</button>
+            <button class="fu-ctl tr-pill ghost-like" @click="allStems()">{{ t('全选') }}</button>
+          </div>
+          <div v-else class="tr-slider-hint">{{ t('该模型的音轨名由权重自身决定（去噪模型一般输出「噪声 / 已去噪」两条），不勾选即全部输出') }}</div>
+          <div class="tr-switch">
+            <label><span><b>{{ t('输出格式') }}</b><small>{{ t('分离音频的保存格式') }}</small></span>
+              <select class="select-input" v-model="msFormat" style="width:104px;padding:2px 6px;font-size:var(--fs-xs)">
+                <option value="wav">{{ t('WAV（默认）') }}</option><option value="flac">FLAC</option><option value="mp3">MP3</option>
+              </select></label>
+          </div>
+        </div>
+
+        <div v-if="sepFile && currentSep" class="tr-sum" style="margin-top:6px">
+          {{ t('即将分离：') }}<b>{{ currentSep.name }}</b><span v-if="sepEstSec()"> · {{ t('预计耗时约 ') }}<b>{{ fmtTime(sepEstSec()) }}</b></span>
+          <span v-if="sepLong" class="tr-warn"> · {{ t('长音频：分离会一直跑下去（无进展 20 分钟才判失败），慢的话建议先裁剪片段') }}</span>
+          <span v-if="sepIsDenoise" class="tr-warn"> · {{ t('这是单轨降噪模型：输出≈原音（只压稳态噪声），不分离人声/伴奏；要分离请选 Mel-Band Roformer（如 duality）') }}</span>
+          <span v-if="currentSep && currentSep.useLabel" class="sep-uselabel"> · {{ t('用途：') }}{{ t(currentSep.useLabel) }}</span>
+          <span v-if="currentSep && currentSep.useNotFor" class="tr-warn"> · {{ t('注意：') }}{{ t(currentSep.useNotFor) }}</span>
+        </div>
+        <button class="btn primary big" style="width:100%;justify-content:center;margin-top:8px" @click="runSeparate"
+                :disabled="!currentSep || !currentSep.exists || sepBusy">
+          <Icon name="box" :size="15" />{{ sepBusy ? t('分离中…') : t('开始分离') }}
+        </button>
+        <!-- 取消：主进程 engine:cancel 本来就认 'sep<N>' 这个 jobId，只是面板以前没给按钮 -->
+        <div v-if="sepBusy" class="row" style="gap:var(--sp-2);margin-top:8px">
+          <button class="btn ghost" style="flex:1;justify-content:center" @click="cancelSeparate"><Icon name="stop" :size="14" /> {{ t('取消分离') }}</button>
+        </div>
+        <div v-if="sepBusy || sepStage" class="tr-progress" style="margin-top:8px">
+          <div class="pfill" :style="{ transform: 'scaleX(' + ((sepProgress) / 100) + ')' }"></div><span>{{ sepProgress }}%</span>
+        </div>
+        <div v-if="sepStage" class="tr-stage muted small">{{ sepStage }}</div>
+
+        <div v-if="sepOutputs.length" class="tr-done">
+          <span class="muted small">{{ t('已生成 ') }}{{ sepOutputs.length }}{{ t(' 个音轨：') }}</span>
+          <button class="btn sm ghost" v-if="sepOutDir" @click="openSepOut"><Icon name="folder" :size="13" /> {{ t('打开输出文件夹') }}</button>
+          <button class="btn sm primary" v-if="sepOutDir" @click="coverFromSep"><Icon name="mic" :size="13" /> {{ t('用分离结果做翻唱') }}</button>
+        </div>
+        <Transition name="fade">
+        <div v-if="sepOutputs.length" class="ms-out-list">
+          <div v-for="o in sepOutputs" :key="o" class="ms-out-item"><Icon name="music" :size="12" /> {{ String(o).replace(/^.*[\\/]/, '') }}
+            <button class="btn sm ghost" @click="addSepToProject(o)">{{ t('加入工程') }}</button></div>
+        </div>
+        </Transition>
+
+        <Transition name="fade">
+        <LogPanel v-if="sepLogs.length" :title="t('分离日志')" :lines="sepLogs" @clear="sepLogs = []" />
+        </Transition>
+      </div>
+
+      <div v-if="mode !== 'separate'">
+        <div class="fb-label">{{ t('性能模式') }}</div>
+        <div class="fu-ctl tr-pills">
+          <button class="fu-ctl tr-pill" :class="{ active: perf === 'quality' }" @click="selectPerf('quality')">{{ t('最高质量') }}</button>
+          <button class="fu-ctl tr-pill" :class="{ active: perf === 'balanced' }" @click="selectPerf('balanced')">{{ t('均衡') }}</button>
+          <button class="fu-ctl tr-pill" :class="{ active: perf === 'fast' }" @click="selectPerf('fast')">{{ t('低配省资源') }}</button>
+        </div>
+        <div class="tr-perf-desc">{{ PERF_DESC() }}</div>
+        <div v-if="perfHint" class="tr-perf-hint">{{ perfHint }}</div>
+      </div>
+
+      <div v-if="mode !== 'separate'" class="tr-adv" :class="{ open: advOpen }" data-guide="adv-panel">
+        <button type="button" class="tr-adv-head" :aria-expanded="advOpen ? 'true' : 'false'" @click="advOpen = !advOpen">{{ t('高级参数') }}<span class="adv-cnt">{{ t('阈值 · 踏板 · 模型选项') }}</span><span class="adv-arr" :class="{ open: advOpen }">▾</span></button>
+        <div class="tr-adv-body">
+        <div class="tr-adv-inner">
+        <div class="tr-params">
+          <!-- WP1-5：原来这里只是两段注释，用户看不到分组。折叠区结构不变，只加可见的分组标题。 -->
+          <div class="tr-group">{{ t('质量组（影响识别与导出结果）') }}</div>
+          <div class="tr-slider">
+            <label>{{ t('起音阈值') }}<b>{{ onset.toFixed(2) }}</b></label>
+            <NumSlider v-model="onset" :min="0" :max="1" :step="0.01" />
+          </div>
+          <div class="tr-slider">
+            <label>{{ t('音符判定阈值') }}<b>{{ frame.toFixed(2) }}</b></label>
+            <NumSlider v-model="frame" :min="0" :max="1" :step="0.01" />
+          </div>
+          <div class="tr-slider">
+            <label>{{ t('最短音符') }}<b>{{ minNote }}ms</b></label>
+            <NumSlider v-model="minNote" :min="10" :max="300" :step="1" />
+            <!-- ★ 钢琴模型的碎音护栏（engine_pt._sane_min_note_ms）：10ms 等于关掉过滤器，
+                 实测 30 秒样例 71 → 8037 个音符、3 分钟样例 47967 个 / 517 秒。 -->
+
+          </div>
+
+          <div class="tr-switch" v-if="mode !== 'separate'" data-guide="memory-mode">
+            <label>
+              <span><b>{{ t('显存策略') }}</b></span>
+              <select class="select-input" :value="memoryMode" @change="setMemoryMode($event.target.value)" style="width:auto;padding:2px 6px;font-size:var(--fs-xs)">
+                <option value="auto">{{ t('自动（默认）') }}</option>
+                <option value="low">{{ t('低显存模式（推荐）') }}</option>
+                <option value="allow">{{ t('允许借用系统内存') }}</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="tr-switch" v-if="mode !== 'separate'" data-guide="denoise-mode">
+            <label>
+              <span><b>{{ t('转录前降噪') }}</b></span>
+              <select class="select-input" v-model="denoiseMode" style="width:auto;padding:2px 6px;font-size:var(--fs-xs)">
+                <option value="off">{{ t('关闭（默认）') }}</option>
+                <option value="light">{{ t('轻降噪（谱减）') }}</option>
+                <option value="strong">{{ t('强降噪（UVR 模型）') }}</option>
+              </select>
+            </label>
+          </div>
+          <div v-if="mode !== 'separate'" class="tr-slider" data-guide="unified-memory">
+            <button class="btn sm ghost" :disabled="umBusy" @click="runUnifiedMemoryExperiment">{{ umBusy ? t('实验中…') : t('运行统一内存实验（CUDA Managed Memory）') }}</button>
+            <small v-if="umResult">{{ umResult }}</small>
+          </div>
+          <div class="tr-slider" v-if="mode === 'piano'">
+            <label>{{ t('音符合并间隔') }}<b>{{ mergeGap }}ms</b></label>
+            <NumSlider v-model="mergeGap" :min="0" :max="200" :step="1" />
+          </div>
+          <div class="tr-switch" v-if="mode === 'piano'">
+            <label><span><b>{{ t('包含踏板事件') }}</b></span><input type="checkbox" v-model="pedal"></label>
+          </div>
+          <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
+            <label><span><b>{{ t('多条弯音曲线') }}</b></span><input type="checkbox" v-model="pitchBends"></label>
+          </div>
+          <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
+            <label><span><b>{{ t('低音增强') }}</b></span><input type="checkbox" v-model="bassBoost"></label>
+          </div>
+          <!-- WP1-5：分组标题按用户要求改为「质量组 / 速度组」，旧的按作用域分组作废 -->
+          <!-- ④ 批 A：模型选项（引擎早就有，只是界面没入口） -->
+          <!-- ★「自动检测 BPM」与「导出速度」是**同一件事**（用户 2026-10-14 定）：
+               导出速度就是写进 MIDI 的那个速度标签；勾了自动测速，这个值由源音频测出来，
+               手动档没有意义 → 直接隐藏，避免两个速度互相打架。
+               引擎侧 _apply_auto_bpm 会把整份 MIDI（含每个音符的 tick）一起换到测出来的
+               速度上、绝对秒数不变 —— 所以隐藏不是「少给一个选项」，它们本来就是同一个值。 -->
+          <div class="tr-switch" v-if="mode !== 'separate'">
+            <label><span><b>{{ t('自动检测 BPM') }}</b></span><input type="checkbox" v-model="autoBpm"></label>
+          </div>
+          <div class="tr-slider" v-if="mode === 'universal' && !autoBpm">
+            <label>{{ t('导出速度') }}<b>{{ exportTempo > 0 ? exportTempo + ' BPM' : t('默认 120 BPM') }}</b></label>
+            <NumSlider v-model="exportTempo" :min="0" :max="240" :step="1" />
+          </div>
+          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
+            <label>{{ t('最高音高') }}<b>{{ maxFreq > 0 ? maxFreq + ' Hz' : t('不限制') }}</b></label>
+            <NumSlider v-model="maxFreq" :min="0" :max="8000" :step="50" />
+          </div>
+          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
+            <label>{{ t('最低音高') }}<b>{{ minFreq > 0 ? minFreq + ' Hz' : t('不限制') }}</b></label>
+            <NumSlider v-model="minFreq" :min="0" :max="2000" :step="5" />
+
+          </div>
+          <!-- ★ 2026-11-07：MuScriptor 的质量类开关（采样温度 / 引导系数 / 跨块延音 /
+               节拍网格 / 乐器组限定与自动探测 / 标签模型 / 探测段长）已全部删除 ——
+               引擎回退成官方一次性调用（默认参数），这些开关没有消费方。 -->
+          <div class="tr-switch" v-if="mode === 'separate'">
+            <label><span><b>{{ t('输出鼓组节奏轨') }}</b></span><input type="checkbox" v-model="drums"></label>
+          </div>
+          <div class="tr-switch" v-if="mode === 'separate'">
+            <label><span><b>{{ t('导出分离音频分轨') }}</b></span>
+              <span style="display:flex;align-items:center;gap:var(--sp-2)"><input type="checkbox" v-model="stemExport">
+              <select v-if="stemExport" class="select-input" v-model="stemFormat" style="width:74px;padding:2px 6px;font-size:var(--fs-xs)">
+                <option value="wav">WAV</option><option value="flac">FLAC</option><option value="m4a">M4A</option>
+              </select></span>
+            </label>
+          </div>
+          <!-- 降噪**不在转录页**：2026-10-15 用「已知旋律 + 注入噪声」的基准实测过两档降噪，
+               结论是负面的（12 dB 素材假音符 1 → 14（谱减法）/ 39（去噪模型）；6 dB 素材 16 → 16 / 50），
+               所以不在这里摆一个"看起来能救、实测反而更糟"的开关 —— 这是用户明确要防的那类选项。
+               要降噪请走「音频处理」：那里能先听效果再决定要不要拿去转录。 -->
+
+
+          <!-- 电平统一：恒定开启，所以不再做成开关（做成开关就等于又造一个"可能没作用"的选项）。 -->
+
+          <!-- ★ 2026-11-07：速度组（束搜索宽度 / 计算精度）随 MuScriptor 回退一并删除，
+               两项都是生成参数，官方默认值已足够。 -->
+          <div class="tr-preset-row">
+            <label class="fb-label" style="margin:0">{{ t('参数预设') }}</label>
+            <div class="row" style="gap:var(--sp-2)">
+              <select class="select-input" v-model="presetSel" :title="t('选择预设并应用')" style="min-width:138px">
+                <option v-for="p in presets.list" :key="p.name" :value="p.name">{{ t(p.name) }}{{ presets.builtins.includes(p.name) ? '' : ' ✎' }}</option>
+              </select>
+              <button class="btn sm" @click="applySelectedPreset()">{{ t('应用') }}</button>
+              <button class="btn sm" @click="savePreset"><Icon name="plus" :size="13" />{{ t('保存') }}</button>
+              <button class="btn sm ghost danger" @click="delPreset"><Icon name="trash" :size="13" />{{ t('删除') }}</button>
+              <button class="btn sm ghost" @click="openPresetMgr"><Icon name="menu" :size="13" /> {{ t('管理') }}</button>
+              <button class="btn sm ghost" @click="restoreModelDefault" :title="t('解绑本模型的自定义预设，回到内置默认')">{{ t('恢复该模型默认') }}</button>
+              <span class="fb-hint" v-if="presetModelHint" style="margin-left:4px">{{ presetModelHint }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div>
+      </div>
+
+      <!-- 任务模板已移除（2026-10-14）："记住一套设置"改由**队列**承担 ——
+           每个队列自带模型与参数，切队列即切设置（用户要求）。 -->
+
+      </div>
+      </Transition>
+    </div>
+
+    <aside v-if="mode !== 'separate'" class="card tr-card tr-run-panel">
+  <div class="fb-label">{{ t('运行') }}</div>
+  <!-- 摘要 + 开始 -->
+        <div v-if="queue.some(i => i.status === 'pending' || i.status === 'error')" class="tr-sum">
+          {{ t('即将转录：') }}<b>{{ queue.find(i => i.status === 'pending' || i.status === 'error')?.name || '—' }}</b> · {{ t('引擎：') }}<b>{{ MODE_NAMES()[mode] }}</b> · {{ t('预计耗时：') }}<b>{{ sumTime || '—' }}</b>
+        </div>
+        <div class="tr-par" style="display:flex;align-items:center;gap:var(--sp-2);margin-top:12px">
+          <span style="font-size:var(--fs-md);color:var(--steel)">{{ t('并行数') }}</span>
+          <select style="background:var(--surface);color:var(--ink);border:1px solid var(--hairline);border-radius:var(--r-md);padding:4px 8px;font-size:var(--fs-md)" :value="parallelN" @change="setParallel(parseInt($event.target.value, 10) || 1)">
+            <option v-for="n in 4" :key="n" :value="n">{{ n }}</option>
+          </select>
+          <span style="font-size:var(--fs-sm);color:var(--stone)">{{ t('多文件同时转录；GPU 模型建议保持 1') }}</span>
+        </div>
+        <button class="btn primary big" style="width:100%;justify-content:center;margin-top:14px" data-guide="start-transcribe" @click="startTranscribe" :disabled="busy || !isDesktop || !queue.length">
+          <Icon name="transcribe" :size="16" />{{ busy ? t('转录中…') : t('开始转录') }}
+        </button>
+        <div v-if="busy || paused" class="row" style="gap:var(--sp-2);margin-top:8px">
+          <button v-if="busy && !paused" class="btn ghost" style="flex:1;justify-content:center" @click="pauseBatch"><Icon name="pause" :size="14" /> {{ t('暂停') }}</button>
+          <button v-else class="btn" style="flex:1;justify-content:center" @click="resumeBatch"><Icon name="play" :size="14" /> {{ t('继续') }}</button>
+          <button v-if="busy" class="btn ghost" style="flex:1;justify-content:center" @click="cancelTranscribe"><Icon name="stop" :size="14" /> {{ t('取消转录') }}</button>
+        </div>
+  
+        <Transition name="fade">
+        <div v-if="busy || done" class="tr-progress">
+          <div class="pfill" :style="{ transform: 'scaleX(' + ((progress) / 100) + ')' }"></div><span>{{ progress }}%</span>
+        </div>
+        </Transition>
+        <div v-if="stage" class="tr-stage muted small">{{ stage }}</div>
+        <Transition name="fade">
+        <div v-if="done" class="tr-done">
+          <button class="btn sm" @click="setView('play')"><Icon name="play2" :size="13" /> {{ t('打开播放') }}</button>
+          <button class="btn sm ghost" @click="openOutput"><Icon name="folder" :size="13" /> {{ t('打开输出文件夹') }}</button>
+          <span class="muted small">{{ doneInfo }}</span>
+        </div>
+        </Transition>
+  
+        <!-- 运行日志 -->
+        <Transition name="fade">
+        <LogPanel v-if="logs.length" :title="t('运行日志')" :lines="logs" @clear="clearLog" />
+        </Transition>
+    </aside>
+
+    <!-- 预设管理 -->
+    <Transition name="ov">
+      <div v-if="presetMgrOpen" class="preset-mgr-overlay" @click.self="presetMgrOpen = false">
+      <div class="preset-mgr-card">
+        <div class="preset-mgr-head">
+          <b>{{ t('参数预设管理') }}</b>
+          <button class="icon-btn" @click="presetMgrOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+        </div>
+        <div class="preset-mgr-list">
+          <div v-if="!presets.list.length" class="muted small" style="padding:16px">{{ t('暂无预设') }}</div>
+          <div v-for="p in presets.list" :key="p.name" class="preset-mgr-row"
+               draggable="true" @dragstart="presetDragStart(p)" @dragover.prevent @drop.prevent="presetDrop(p)" @dragend="presetDragName = ''">
+            <span class="pm-handle" :title="t('拖动排序')">⋮⋮</span>
+            <span class="pm-name" @click="mgrApply(p.name)" :title="t('点击应用')">{{ t(p.name) }}</span>
+            <span class="pm-mode">{{ p.mode }}</span>
+            <button class="btn sm ghost danger" :title="t('删除')" @click="mgrDelete(p.name)">{{ t('删除') }}</button>
+          </div>
+        </div>
+        <div class="preset-mgr-foot">
+          <button class="btn sm" @click="mgrRestore">{{ t('恢复全部内置') }}</button>
+          <span style="flex:1"></span>
+          <button class="btn sm primary" @click="presetMgrOpen = false">{{ t('完成') }}</button>
+        </div>
+      </div>
+      </div>
+    </Transition>
+  </div>
+</template>
+
+<style scoped>
+.tr-view { overflow-x: hidden; max-width: 900px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
+.warn-tag { color: var(--amber); border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1); }
+.tr-drop-card { padding: 16px; display: flex; flex-direction: column; gap: var(--sp-3); }
+.tr-drop { display: flex; align-items: center; gap: var(--sp-4); padding: 22px; border: 1.5px dashed var(--border-strong); border-radius: var(--r-lg); background: var(--canvas); cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), transform var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out); }
+.tr-drop:hover, .tr-drop.over { border-color: var(--brand-blue); background: var(--surface-soft); }
+.td-ic { width: 46px; height: 46px; border-radius: var(--r-md); background: var(--surface); display: flex; align-items: center; justify-content: center; color: var(--brand-blue); flex: none; }
+.td-txt b { display: block; font-size: var(--fs-md); color: var(--ink); }
+.td-txt span { font-size: var(--fs-sm); color: var(--stone); }
+.tr-audio-info { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--slate); }
+.tr-wave { border: 1px solid var(--hairline); border-radius: var(--r-md); overflow: hidden; background: var(--canvas); }
+.tr-wave canvas { display: block; width: 100%; height: 64px; }
+.tr-batch-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; margin-top: 4px; }
+.fb-label { font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
+.fb-hint { font-size: var(--fs-xs); color: var(--stone); margin-top: 1px; }
+.tr-batch-ctls { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.tr-batch-list { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); overflow-y: auto; overflow-x: hidden; max-height: min(48vh, 420px); scrollbar-width: thin; scrollbar-gutter: stable; }
+.tr-batch-item { display: flex; cursor: grab; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
+.tr-batch-item:last-child { border-bottom: none; }
+.tr-batch-item.dragging { opacity: .55; }
+.tr-batch-item.tr-drag-before { box-shadow: inset 0 2px 0 var(--brand-blue); }
+.tr-batch-item.tr-drag-after { box-shadow: inset 0 -2px 0 var(--brand-blue); }
+.tr-pill[draggable="true"] { cursor: grab; }
+.tr-pill.dragging { opacity: .55; }
+.tr-pill.tr-q-drag-before { box-shadow: inset 3px 0 0 var(--brand-blue); }
+.tr-pill.tr-q-drag-after { box-shadow: inset -3px 0 0 var(--brand-blue); }
+.tb-issue { display: block; color: var(--error); white-space: normal; overflow-wrap: anywhere; }
+.tb-name { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+.tb-bar { width: 120px; height: 6px; border-radius: var(--r-pill); background: var(--surface-soft); overflow: hidden; flex: none; }
+.tb-bar i { display: block; height: 100%; background: var(--brand-blue); border-radius: var(--r-pill); transition: transform var(--motion-base) var(--ease-out); }
+.tb-badge { font-size: var(--fs-xs); padding: 2px 8px; border-radius: var(--r-pill); background: var(--surface-soft); color: var(--stone); flex: none; }
+.tb-badge.running { background: rgba(20,86,240,.1); color: var(--brand-blue); }
+.tb-badge.done { background: var(--success-bg); color: var(--success-text); }
+.tb-badge.error { background: rgba(212,86,86,.1); color: var(--error); }
+.tb-badge.canceled { color: var(--muted); }
+.tr-batch-stat { margin-top: 6px; }
+.tr-card { padding: 18px 20px; display: flex; flex-direction: column; gap: var(--sp-3); margin-top: 14px; }
+/* ===== 模式切换动画：只包"随模式变化"的那块，里面的间距与 .tr-card 保持一致 ===== */
+.tr-mode-body { display: flex; flex-direction: column; gap: var(--sp-3); }
+.trSwap-enter-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out); }
+.trSwap-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.trSwap-enter-from { opacity: 0; transform: translateY(6px); }
+.trSwap-leave-to { opacity: 0; transform: translateY(-6px); }
+/* 引擎模式切换：方向感（往后切从右进、往回切从左进）+ 稍慢一点，别像瞬移 */
+.trSwapFwd-enter-active, .trSwapBack-enter-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-slow) var(--ease-out); }
+.trSwapFwd-leave-active, .trSwapBack-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.trSwapFwd-enter-from { opacity: 0; transform: translateX(16px); }
+.trSwapFwd-leave-to { opacity: 0; transform: translateX(-10px); }
+.trSwapBack-enter-from { opacity: 0; transform: translateX(-16px); }
+.trSwapBack-leave-to { opacity: 0; transform: translateX(10px); }
+.tr-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
+.tr-mode { border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; background: var(--surface); text-align: left; cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+.tr-mode b { display: block; font-size: var(--fs-md); color: var(--ink); margin-bottom: 2px; }
+.tr-mode span { font-size: var(--fs-xs); color: var(--stone); line-height: 1.4; }
+.tr-mode:hover { border-color: var(--border-strong); }
+.tr-mode.active { border-color: var(--ink); background: var(--canvas); box-shadow: 0 0 0 1px var(--ink); }
+.tr-mode.active b { color: var(--brand-coral); }
+.tr-pills { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+/* .tr-pill 的形状（盒/内边距/圆角/悬停/选中）一律由 styles/controls.css 的 .fu-ctl 提供，
+   这里只留语义偏差（ghost-like 的虚线描边）。原先本地那份是 5px 14px，与其它页面的胶囊不一致。 */
+.tr-pill .ms-badge { height: 15px; }   /* 形状交给 .fu-badge，只钉高度 */
+.tr-pill .ms-badge.ok { background: rgba(72, 187, 120, 0.16); color: var(--t-ok); }
+.tr-pill .ms-badge.miss { background: rgba(212, 86, 86, 0.16); color: var(--t-err); }
+.tr-pill.active .ms-badge.ok, .tr-pill.active .ms-badge.miss { background: rgba(255,255,255,0.2); color: var(--on-accent); }
+.tr-submodels { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
+.tr-submodels .fb-label { margin-bottom: 8px; }
+.tr-perf-hint { font-size: var(--fs-sm); color: var(--success-text); }
+.tr-slider-hint { margin-top: 4px; font-size: var(--fs-sm); color: var(--stone); line-height: 1.5; }
+.tr-perf-desc { margin-top: 6px; font-size: var(--fs-sm); color: var(--stone); line-height: 1.5; }
+.tr-adv { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
+.tr-adv-head { display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: 10px 14px; font-size: var(--fs-md); font-weight: 600; color: var(--ink); cursor: pointer; user-select: none; background: none; border: 0; font-family: inherit; text-align: left; }
+.tr-adv-head .adv-cnt { font-weight: 400; color: var(--stone); font-size: var(--fs-xs); }
+.tr-adv-head .adv-arr { margin-left: auto; color: var(--stone); transition: transform var(--motion-base) var(--ease-out); }
+.tr-adv-head .adv-arr.open { transform: rotate(180deg); }
+/* 折叠动画用 grid-template-rows 0fr→1fr：不用事先知道内容高度，长短内容都能平滑展开 */
+.tr-adv-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out); }
+.tr-adv.open .tr-adv-body { grid-template-rows: 1fr; opacity: 1; }
+/* 里面再包一层：.tr-params 自带 4/14px 上下 padding，折叠态会留下一条 18px 的边。
+   ★ min-height:0 只能在**折叠态**给：展开态给了它，1fr 会被解析成 0（这套 0fr↔1fr 技巧的关键）。 */
+.tr-adv-body > * { overflow: hidden; }
+.tr-adv:not(.open) .tr-adv-body > * { min-height: 0; }
+/* 折叠/展开时把 .tr-params 的上下 padding 也一起收掉，免得留边 */
+.tr-adv:not(.open) .tr-params { padding-top: 0; padding-bottom: 0; }
+.tr-params { padding: 4px 14px 14px; display: flex; flex-direction: column; gap: var(--sp-3); }
+/* WP1-5：分组标题。第一条不画上边线（它紧跟在容器 padding 之后）。 */
+.tr-group { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--hairline); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .02em; color: var(--stone); }
+.tr-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.tr-slider label { display: flex; justify-content: space-between; font-size: var(--fs-sm); color: var(--slate); margin-bottom: 2px; }
+.tr-slider label b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tr-slider input[type=range] { width: 100%; accent-color: var(--ink); }
+.tr-switch label { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-sm); color: var(--slate); }
+.tr-switch b { display: block; color: var(--ink); font-weight: 600; }
+.tr-switch small { color: var(--stone); font-size: var(--fs-xs); }
+.tr-switch input[type=checkbox] { accent-color: var(--ink); }
+.tr-preset-row { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+/* 多队列条：切队列 = 切模型与参数 */
+.tr-queues { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 8px; }
+.tr-queues .tr-pill { padding: 2px var(--sp-2); font-size: var(--fs-xs); }   /* 与 .fu-ctl--sm 同值 */
+.tr-queues .tr-q-n { font-style: normal; margin-left: 6px; font-size: var(--fs-xs); opacity: .72; }
+.tr-chain { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-xs); color: var(--stone); cursor: pointer; }
+.tr-chain input { accent-color: var(--accent); }
+.tr-q-run { font-style: normal; margin-left: 4px; color: var(--accent); font-size: var(--fs-xs); }
+.tr-queue-target { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-xs); color: var(--stone); }
+.tr-queue-target select { max-width: 160px; padding: 2px 6px; font-size: var(--fs-xs); }
+.tr-sum { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; background: var(--surface-soft); border-radius: var(--r-md); padding: 10px 14px; font-size: var(--fs-sm); color: var(--slate); }
+.tr-sum b { color: var(--ink); font-weight: 600; }
+.tr-progress { position: relative; display: flex; align-items: center; justify-content: flex-end; height: 20px; background: var(--surface-soft); border-radius: var(--r-pill); overflow: hidden; margin-top: 8px; }
+.tr-progress .pfill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: var(--ink); border-radius: var(--r-pill); transition: transform var(--motion-base) var(--ease-out); }
+.tr-progress span { position: relative; z-index: 1; padding: 0 12px; font-size: var(--fs-xs); color: var(--steel); }
+.tr-stage { margin-top: 4px; text-align: center; }
+.tr-done { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-top: 8px; }
+.tr-quality { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; margin-top:6px; padding:6px 8px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--surface-soft); font-size:var(--fs-xs); color:var(--text2); }
+.tq-title { font-weight:600; color:var(--text); }
+.tq-ok { color:var(--t-ok); }
+.tq-warn, .bad { color:var(--t-err); }
+.tr-rf-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.rf-path { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.preset-mgr-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,0.35); -webkit-backdrop-filter: blur(8px) saturate(1.4); backdrop-filter: blur(8px) saturate(1.4); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.preset-mgr-card { width: 560px; max-width: 94vw; max-height: 82vh; background: var(--glass-bg-strong); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
+.preset-mgr-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--hairline); color: var(--ink); font-size: var(--fs-lg); }
+.preset-mgr-list { flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: var(--sp-2); }
+.preset-mgr-row { display: flex; align-items: center; gap: var(--sp-2); padding: 8px 10px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
+.pm-handle { color: var(--stone); cursor: grab; user-select: none; flex: none; }
+.pm-name { flex: 1; cursor: pointer; color: var(--ink); font-weight: 600; }
+.pm-mode { font-size: var(--fs-xs); color: var(--stone); background: var(--surface-soft); padding: 2px 8px; border-radius: var(--r-pill); }
+.preset-mgr-foot { display: flex; align-items: center; gap: var(--sp-2); padding: 10px 14px; border-top: 1px solid var(--hairline); }
+
+/* ===== 音频处理：模型选择 ===== */
+.sep-pick { display: flex; align-items: center; gap: var(--sp-3); padding: 10px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out); }
+.sep-pick:hover { border-color: var(--brand-coral); box-shadow: var(--shadow-sm); }
+.sep-pick-ic { display: inline-flex; width: 30px; height: 30px; align-items: center; justify-content: center; border-radius: var(--r-md); background: linear-gradient(135deg, var(--brand-coral), color-mix(in srgb, var(--brand-coral) 70%, var(--data-6))); color: var(--on-accent); }
+.sep-pick .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sep-pick .grow b { font-size: var(--fs-md); color: var(--ink); }
+.sep-pick .grow small { font-size: var(--fs-xs); color: var(--stone); }
+.sep-scrim { position: fixed; inset: 0; z-index: 140; background: rgba(8,10,16,.45); -webkit-backdrop-filter: blur(8px) saturate(1.4); backdrop-filter: blur(8px) saturate(1.4); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.sep-pane { width: 940px; max-width: 94vw; max-height: 84vh; background: var(--glass-bg-strong); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
+.sep-head { display: flex; align-items: center; gap: var(--sp-2); padding: 13px 16px; border-bottom: 1px solid var(--hairline); font-size: var(--fs-lg); color: var(--ink); }
+/* 搜索 + 分类：模型一多（vocal/multi/single/vr 全列）单列长列表滚很久，改成「搜索 + 分类 + 网格」 */
+.sep-head-n { font-size: var(--fs-xs); color: var(--stone); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.sep-tools { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 10px 16px 0; }
+.sep-tools .tr-pills { flex: 1; min-width: 240px; }
+.sep-search { flex: 1; min-width: 240px; display: flex; align-items: center; gap: var(--sp-2); padding: 0 8px 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--stone); }
+.sep-search:focus-within { border-color: var(--brand-coral); box-shadow: var(--shadow-sm); }
+.sep-search .text-input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 7px 0; font-size: var(--fs-md); }
+.sep-search .text-input:focus { outline: none; }
+.sep-cnt { font-style: normal; margin-left: 5px; font-size: var(--fs-xs); opacity: .72; font-variant-numeric: tabular-nums; }
+.sep-hint { font-size: var(--fs-sm); color: var(--stone); padding: 8px 16px; background: var(--surface-soft); border-bottom: 1px solid var(--hairline); margin-top: 10px; }
+.sep-list { flex: 1; overflow-y: auto; padding: 12px 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: var(--sp-2); align-content: start; }
+.sep-item { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 10px 12px; background: var(--surface); cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+.sep-item:hover { border-color: var(--brand-coral); box-shadow: var(--shadow-sm); }
+.sep-item.sel { border-color: var(--brand-coral); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-coral) 30%, transparent); }
+.sep-item.off { opacity: .45; cursor: not-allowed; }
+.si-head { display: flex; align-items: center; gap: var(--sp-2); }
+.si-ic { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: var(--r-sm); background: var(--surface-soft); color: var(--accent); }
+.si-arch { font-size: var(--fs-xs); font-weight: 600; color: var(--stone); text-transform: uppercase; letter-spacing: .2px; font-family: var(--mono); }
+.si-kind { margin-left: auto; font-size: var(--fs-xs); font-weight: 700; padding: 1px 7px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--brand-coral) 12%, transparent); color: var(--brand-coral); }
+.si-kind.vr { background: color-mix(in srgb, var(--data-6) 14%, transparent); color: var(--data-6); }
+.si-pill { padding: 1px 7px; border-radius: var(--r-lg); font-weight: var(--fw-strong); }   /* 形状交给 .fu-badge */
+.si-pill.on { background: color-mix(in srgb, var(--ok,var(--t-ok)) 16%, transparent); color: var(--ok,var(--t-ok)); }
+.si-pill.off { background: var(--surface-soft); color: var(--stone); }
+.si-name { font-size: var(--fs-md); font-weight: 700; color: var(--ink); margin-top: 5px; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.si-best { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--t-warn); background: linear-gradient(135deg, var(--data-2), var(--data-3)); padding: 0 6px; border-radius: var(--r-lg); line-height: 15px; }
+.si-use { font-size: var(--fs-xs); color: var(--slate); line-height: 1.55; margin-top: 2px; -webkit-box-orient: vertical; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; }
+.si-usage { font-size: var(--fs-xs); color: var(--accent); line-height: 1.5; margin-top: 3px; }
+.si-notfor { font-size: var(--fs-xs); color: var(--t-warn); line-height: 1.5; margin-top: 1px; }
+.sep-uselabel { color: var(--slate); font-size: var(--fs-xs); }
+.si-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: var(--fs-xs); color: var(--stone); font-family: var(--mono); }
+.si-auto { font-style: normal; margin-left: 6px; font-size: var(--fs-xs); font-weight: 700; padding: 1px 6px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--brand-blue) 14%, transparent); color: var(--brand-blue); font-family: system-ui; }
+.si-check { font-size: var(--fs-xs); font-weight: 700; color: var(--stone); font-family: system-ui; }
+.si-check.cur { color: var(--brand-coral); }
+.sep-none { grid-column: 1 / -1; text-align: center; color: var(--stone); padding: 30px 0; font-size: var(--fs-sm); }
+.sepFade-enter-active, .sepFade-leave-active { transition: opacity var(--motion-fast) var(--ease-out); }
+.sepFade-enter-from, .sepFade-leave-to { opacity: 0; }
+.sepFade-enter-active .sep-pane, .sepFade-leave-active .sep-pane { transition: transform var(--motion-base) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+.sepFade-enter-from .sep-pane, .sepFade-leave-to .sep-pane { transform: scale(.94); opacity: 0; }
+
+/* ===== 音频处理：MSST 工作区 ===== */
+.tr-msst { display: flex; flex-direction: column; gap: var(--sp-3); padding: 4px 0; }
+.tr-msst .tr-submodels { margin-top: 0; }
+/* 音频处理的分组框与「通用识别 / 钢琴专用」的分组框用同一套间距，避免第三页看起来是另一个页面 */
+.tr-msst .ms-grid { margin-top: 8px; }
+.tr-msst .tr-switch { margin-top: 8px; }
+.ms-mut { color: var(--stone); font-weight: 400; }
+.ms-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-3); }
+@media (max-width: 640px) { .ms-grid { grid-template-columns: 1fr; } }
+.ms-field { display: flex; flex-direction: column; gap: var(--sp-1); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 8px 10px; background: var(--surface); font-size: var(--fs-sm); color: var(--slate); }
+.ms-field small { color: var(--stone); font-size: var(--fs-xs); line-height: 1.4; }
+.ms-field .text-input { width: 100%; padding: 5px 8px; font-size: var(--fs-md); }
+.ms-range-row { display: flex; align-items: center; gap: var(--sp-2); }
+.ms-range-row input[type=range] { flex: 1; accent-color: var(--ink); }
+.ms-range-row b { flex: none; min-width: 30px; text-align: right; color: var(--ink); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
+.tr-pill.ghost-like { background: transparent; border: 1px dashed var(--border-strong); color: var(--stone); }
+.tr-pill.ghost-like:hover { border-color: var(--brand-coral); color: var(--brand-coral); }
+.ms-out-list { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: 4px; }
+.ms-out-item { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--success-text); background: var(--success-bg); padding: 3px 9px; border-radius: var(--r-pill); font-family: var(--mono); }
+/* Aria-AMT 的「需 CUDA」徽标与不可用提示 */
+.tr-cuda { margin-left: var(--sp-2); padding: 0 var(--sp-1); border-radius: var(--r-sm);
+  font-size: var(--fs-xs); font-weight: 600; color: var(--t-warn);
+  border: 1px solid color-mix(in srgb, var(--t-warn) 45%, var(--line)); background: color-mix(in srgb, var(--t-warn) 12%, transparent); }
+.tr-perf-hint.tr-warn { color: var(--t-warn); }
+
+/* 品牌化布局：宽屏下把“素材/队列”和“引擎/参数”分成两栏，窄屏保持单列。
+   只改视觉位置，不改任何 v-if / 事件 / 数据流；窄窗口或小屏回原顺序。 */
+
+.tr-runbar { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-3); position: sticky; top: var(--sp-2); z-index: 25; backdrop-filter: var(--glass-blur); background: color-mix(in srgb, var(--surface) 92%, transparent); }
+.tr-runbar-main { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
+.tr-runbar-main b { font-size: var(--fs-sm); color: var(--text); }
+.tr-runbar-main span { font-size: var(--fs-xs); color: var(--text3); font-family: var(--font-num); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tr-runbar .btn { margin-left: auto; }
+.tr-runbar-hint { font-size: var(--fs-xs); color: var(--text3); }
+@media (max-width: 760px) { .tr-runbar-hint { display: none; } .tr-runbar { position: static; } }
+
+@media (min-width: 1200px) {
+  /* 宽屏也不强行三栏：左侧队列常驻，右侧主流程单列（引擎 → 高级参数 → 运行）。
+     参数面板需要足够的横向空间，用户不必在窄栏里操作。 */
+  .tr-view {
+    display: grid;
+    grid-template-columns: minmax(360px, 400px) minmax(0, 1fr);
+    grid-template-rows: auto;
+    gap: var(--sp-3);
+    align-items: start;
+    max-width: 1500px;
+    padding-left: var(--sp-4);
+    padding-right: var(--sp-4);
+  }
+  .tr-view > .page-head {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-bottom: 0;
+  }
+  .tr-view > .tr-drop-card {
+    grid-column: 1;
+    grid-row: 2;
+    margin-top: 0;
+    position: sticky;
+    top: 0;
+    max-height: calc(100vh - var(--topbar-h) - var(--playerbar-h) - var(--sp-6));
+    overflow-y: auto;
+  }
+  .tr-view > .tr-card {
+    grid-column: 2;
+    grid-row: 2;
+    margin-top: 0;
+    min-width: 0;
+  }
+  .tr-view > .tr-run-panel {
+    grid-column: 2;
+    grid-row: 3;
+    position: static;
+    margin-top: 0;
+    max-height: none;
+    overflow: visible;
+    overflow-x: clip;
+    min-width: 0;
+  }
+  .tr-batch-item { padding: 8px 10px; min-height: 38px; }
+  .tr-batch-item .tb-name { min-width: 0; }
+  .tr-batch-item .tb-bar { width: 64px; }
+  .tr-view > .tr-run-panel * { min-width: 0; }
+  .tr-view > .tr-run-panel .btn { max-width: 100%; white-space: normal; }
+}
+.tr-run-panel { position: static; margin-top: 0; }
+</style>

@@ -1,0 +1,104 @@
+# FuFumidi 转录引擎 —— 内置运行时依赖清单（Electron CLI 路径专用）
+#
+# 与 requirements.txt 的区别：
+#   - 不含 PySide6 / gui（那是原 AudioMuse 桌面界面的依赖；Electron 只调用
+#     music2midi.py 的 convert / refine / probe 命令行，永远不走 run_gui()）
+#   - 分离走 MSST（pymss，见下方）——**不需要 demucs**。原 demucs 链路
+#     （engine_separate.py）已废弃：engine.py 对 mode=="separate" 直接抛错并引导到
+#     「音频处理」面板，music2midi.py 的 separate 子命令由 engine_msst 接管。
+#   - 含 onnxruntime（basic-pitch 通用模型的推理后端，DirectML/CUDA GPU 加速）
+#
+# 由 scripts/bundle-python.js 安装到 app/python/ 内建的独立运行时中，
+# 使应用“开箱即用”，不依赖用户机器上的任何 Python / pip 包。
+#
+# 注意：torch 的安装来源由 bundle-python.js 控制——
+#   CPU 版（默认，体积小）：默认 PyPI 索引
+#   CUDA 版（--torch cuda）：走 PyTorch 官方 cu121 索引
+
+# ---- 中文歌声合成（DiffSinger / 经典 UTAU 的汉字音素化）----
+# ★ singing/openutau/base_chinese.py 的 Romanize 用它把汉字转成无声调拼音。
+#   缺了它汉字歌词会**静默失效**（hanzi_to_pinyin 返回 None → romanize 原样返回），
+#   而不报错 —— 很难排查。DiffSinger 声库的 dictionary-zh.txt 是「拼音→音素」，
+#   所以没有这一步就完全没法唱中文。
+pypinyin>=0.51
+
+# ---- 通用转录引擎（任意歌曲/人声/乐器）----
+basic-pitch>=0.4.0
+mir-eval>=0.6
+onnxruntime>=1.16
+onnx>=1.16,<1.17  # <1.17：避免与 tensorflow<2.15 的 ml-dtypes~=0.4 冲突（量化步骤 ImportError: float4_e2m1fn）
+ml_dtypes>=0.5.4; platform_system == "Darwin"  # macOS 不装 tensorflow，onnxruntime.quantization 需要 ml_dtypes
+
+# ---- 钢琴专用转录引擎 ----
+piano-transcription-inference>=0.0.6
+
+# ---- 音频处理（MSST 分离，可选增强）----
+# pymss 为原 MSST 推理库封装，加载 msst_configs 的模型配置进行音轨分离。
+# 其中 bs_roformer/mel_band_roformer 等模型实现依赖以下轻量库（pymss 未声明，需显式安装）。
+pymss==2.0.1
+pydub>=0.25.1
+beartype>=0.22
+ml_collections>=0.1.1
+omegaconf>=2.3
+einops>=0.8
+
+# ---- 音频解码（任意格式）----
+librosa>=0.10.0
+soundfile>=0.12.0
+imageio-ffmpeg>=0.4.8
+
+# ---- 转录模型运行时：模型权重之外的推理包 ----
+# 漏掉这组会导致全新安装后「资源管理 → 模型运行时」自检直接报缺失：
+#   aria: missing amt / ariautils / orjson，transkun: missing transkun
+# （4.2.0 的安装包就是这个状态：整条 aria / transkun 转录链路装完即不可用）
+#
+# 注意：aria 组的 amt / ariautils 不在 PyPI，只能从 GitHub 装，
+# 由 scripts/bundle-python.js 单独处理，不能写进这里。
+# ★ WP2-4 定版（2026-10-14）：transkun 用 == 而不是 >=。
+#   它的 CLI 一共只有 5 个选项（--weight / --conf / --device / --segmentHopSize /
+#   --segmentSize），我们**只暴露 device 与 weight**，另外三个是故意不暴露的：
+#     --conf            模型结构配置。仓库自带默认；改它就是换模型，不是"调参"
+#     --segmentHopSize  内部滑窗步长，默认值写在模型 conf 里
+#     --segmentSize     内部滑窗长度，默认值写在模型 conf 里
+#   后两个是"速度/显存"旋钮：调大在长音频上直接 OOM，而收益只有几十秒，
+#   默认值本来就是作者调好的 —— 归入计划 §5「明确不做」那一类。
+#   钉死版本同时保证这三项的默认值不随上游升级漂移。
+transkun==2.0.1
+orjson>=3.10
+
+# ---- MIDI 处理 ----
+pretty_midi>=0.2.10
+# mido：engine.py / engine_omr.py 直接 import（47 处）。它以前只是 pretty_midi 的传递依赖 ——
+# 上游哪天换实现就会静默消失，所以显式声明。
+mido>=1.3
+
+# ---- 渲染与配置解析（2026-10 补齐的「隐式依赖」）----
+# 这三组一直是「装了能用、没装报错但没人知道该装什么」的状态：
+#   PyYAML   ：diffsinger/g2p.py、voicebank.py、singing/ustx/io.py 顶层 import yaml
+#   Pillow   ：engine_omr.py、engine_omr_backends.py 顶层 from PIL import（OMR 乐谱识别）
+#   muscriptor：deps.py 的 REQUIRED + DEEP_PROBE 列表里，却不在任何 requirements 文件里
+# 它们此前靠 librosa→matplotlib 之类的传递依赖侥幸存在 —— 显式写下来。
+PyYAML>=6.0
+Pillow>=10.0
+muscriptor>=0.1
+# ---- 数值与信号（通用依赖，随上面包自动解析，这里显式钉住）----
+# ★ numpy 钉 1.26.4（2026-11-12）：MIROS 自带的 scipy 1.14.1 声明 numpy<2.3，
+#   而 3.12 上 pip 默认会装 numpy 2.x，两者相遇时 scipy 直接拒跑。
+#   运行时自己的 scipy 1.17.1 要求 numpy>=1.26.4，所以 1.26.4 是两边都满足的唯一版本。
+numpy==1.26.4
+scipy>=1.10
+# 不能钉 <4.60：pymss==2.0.1 要求 tqdm>=4.60，钉住会让整份清单无法安装
+# （这是它长期只能靠手工装、进而漂移出「缺依赖」问题的原因之一）。
+# 新版 tqdm 缺 set_lock / get_lock，由 engine/deps.py 的 _patch_tqdm_compat 兜住。
+tqdm>=4.60
+
+# ---- 引擎计算后端：CPU 版即可（自动调用全部 CPU 核 / GPU 可选）----
+# torch 由 bundle-python.js 按 --torch 参数选择 CPU 或 CUDA 版本安装，
+# 因此这里不写版本，避免与脚本的索引冲突。
+
+# ---- 兼容性兜底 ----
+# resampy 等旧库 import pkg_resources；setuptools>=81 已移除该模块，须钉 <81
+setuptools<81
+
+
+

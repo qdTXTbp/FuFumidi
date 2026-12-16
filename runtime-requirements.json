@@ -1,0 +1,9 @@
+{
+  "runtimeApi": 1,
+  "python": {
+    "version": "3.12",
+    "abi": "cp312",
+    "dll": "python312.dll"
+  }
+}
+

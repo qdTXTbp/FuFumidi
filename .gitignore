@@ -1,51 +1,95 @@
-# ============================================================
-# FuFumidi .gitignore
-# ============================================================
-
-# ---- 依赖与构建产物 ----
 node_modules/
 dist/
 release/
-
-# ---- Python ----
+release-msst/
+release-base/
+release-ci/
+# 本地测试用的构建输出目录（内含 win-unpacked，产物数百文件）
+release-beta/
+release-test/
+release-test2/
+release-unpacked/
+gpu-package/
+gpu-package.packbak/
+# GPU 增强包的 staging / 打包输出（解压后都是数 GB，绝不入库）
+gpu-package-rocm*/
+gpu-package-out*/
+tools/
+*.asar
+*.7z
+*.log
+push.log
+push.err.log
+build.log
+build.err.log
+build-base.log
+build-base.err.log
+# lockfile 必须入库：CI 与发布构建改用 npm ci，安装结果可复现（原先忽略它，同一份源码在不同时间装出不同依赖）
 __pycache__/
 *.pyc
-.venv/
-venv/
-
-# 内置 Python 运行时（体积大、构建期生成）。
-# 若确需把 app/python/ 纳入版本库（例如内网离线环境），注释掉下面一行即可。
-app/python/
-
-# 大体积二进制模型（~172MB 超 GitHub 单文件 100MB 上限）：随 Release 资产分发
-app/models/
-
-# ---- 安装包 / 打包素材 ----
-# build/ 下只忽略安装包产物，保留图标与 NSIS 素材（用 ! 白名单恢复）
-build/*
-!build/icon.png
-!build/icon.ico
-!build/icon.icns
-!build/installer.nsh
-!build/installer-finish.bmp
-!build/installer-header.bmp
-!build/installer-welcome.bmp
-!build/gen-bitmaps.js
-!build/_old_icon/
-!build/_old_icon/**
-
-# ---- 日志与临时文件 ----
-*.log
-*.tmp
-*.bak
-*~
-app_tmp_main.js
-
-# ---- 引擎测试残留 ----
-engine/tests/__pycache__/
-
-# ---- 编辑器 / 系统 ----
+*.pyo
 .DS_Store
-Thumbs.db
-.idea/
-.vscode/
+rust-core/target/
+src-tauri/target/
+# 开发模式下的数据根目录（模型 / 缓存 / 中间产物；发布版在安装目录旁）
+FuFumidiData/
+# 本地大体积资源（不在 git 仓库中，构建前按 README 准备）
+resources/
+models/
+frontend/public/wallpapers/
+# 音色工坊：预拉取的 SF2（用于建仓镜像，不进入主仓）
+soundfonts-dist/
+
+# CDP 探针的运行产物（默认写到脚本目录）
+scripts/cdp/*-report.txt
+
+# WorkBuddy / Trae 等编辑器工具的本地项目数据（不入库）
+.workbuddy/
+.trae/
+
+# Cloudflare Worker 的本地密钥文件（**里面是 GitHub 令牌，绝不能入库**）
+# wrangler dev 会读它；部署用的 secret 走 wrangler secret put，也不落盘
+.dev.vars
+**/.dev.vars
+# wrangler 本地状态（miniflare 模拟的 D1/KV 目录，几百 KB，不入库）
+.wrangler/
+**/.wrangler/
+
+# 调试用的一次性产物（渲染样例 wav 等，几 MB 的二进制，不入库）
+_artifacts/
+
+# 打包产物（按构建轮次编号的解包目录）
+release-unpacked2/
+release-unpacked3/
+release-unpacked4/
+release-unpacked5/
+frontend/.tmp/
+
+# Local Netlify folder
+.netlify
+
+# scratch/cache һ�ɷŲֿ��� (E:\Midi\_attic)������
+_attic/
+
+# 前端源码目录例外：components/models 是 Vue 组件，不是模型权重（曾被全局 models/ 规则误伤，
+# 导致 ModelCatalog/ItemMetaEditor 从未入库、发布分支编译失败）
+!frontend/src/components/models/
+
+# E2E artifacts (screenshots/app logs, never commit)
+scripts/e2e/artifacts/
+# Dev data root created when running electron .
+FuFumidiData/
+
+# P1-3 质量基准：生成的合成样本与最近一次真实评估
+engine/tests/quality/
+docs/quality-last-run.json
+
+# 专用音频标签模型（方案 B，27MB）：随安装包分发，源码仓库也需要
+!resources/models/audio-tagger/
+!resources/models/audio-tagger/**
+
+# 历史发版构建产物（抽样单个目录即 350MB+；此前只有 release/ 与 release-unpacked2..5 被忽略，
+# 其余 release-6.4.x / release-643 / release-pack / release-unpacked6..14 一直裸露在 git status 里）
+release-[0-9]*/
+release-unpacked[0-9]*/
+release-pack/

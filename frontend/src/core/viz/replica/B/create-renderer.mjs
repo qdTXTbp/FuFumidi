@@ -1,0 +1,123 @@
+/* FuFumidi adapter only. All scene math, drawing, motion and particles come from MIT JMBox Neo Trail.
+ * Adapted from FuFumidi B package `jmbox/create-renderer.mjs` so FuFumidi can feed
+ * its own song structure (`frontend/src/core/midi.js`) directly into the replica.
+ * See README.md and vendor/LICENSE-JMBox-WebUI.txt in this directory. */
+import { NeoRenderer } from './vendor/neo-renderer.mjs';
+import { mapSongToB } from './from-song.mjs';
+
+export const logicalWidth = 1280, logicalHeight = 720;
+export const upstreamCommit = '6355b998e7c2182c1db8b0f81a99a5ffa6478dd5';
+const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+
+/** Source-compatible B events → JMBox MIDI data. Events use seconds + velocity 0..1. */
+export function toJMBoxMidi(events, options = {}) {
+  const channels = Array.from({ length: 16 }, () => ({ notes: [] }));
+  let lastEventTime = 0;
+  for (const e of events ?? []) {
+    const startTime = Number(e.start ?? e.t);
+    const pitch = Number(e.pitch ?? e.p ?? e.midi);
+    const stopTime = Number(e.end ?? startTime + Number(e.duration ?? e.d ?? .1));
+    if (!Number.isFinite(startTime) || !Number.isFinite(stopTime) || !Number.isInteger(pitch) || pitch < 0 || pitch > 127 || startTime < 0) continue;
+    const v = Number(e.velocity ?? e.v ?? .7);
+    const midiVelocity = clamp(Math.round(Number.isFinite(v) ? v * 127 : 90), 1, 127);
+    const channel = Number(e.channel ?? e.c ?? 0);
+    channels[Number.isInteger(channel) ? clamp(channel, 0, 15) : 0].notes.push({
+      startTime, stopTime: Math.max(startTime, stopTime), pitch, midiVelocity,
+    });
+    lastEventTime = Math.max(lastEventTime, stopTime);
+  }
+  const explicit = Number(options.duration);
+  if (Number.isFinite(explicit)) lastEventTime = Math.max(lastEventTime, explicit);
+  const resolution = Number(options.ticksPerQuarter ?? options.resolution) || 480;
+  const tempoTrack = (options.tempos ?? options.tempoMap ?? [])
+    .filter(x => Number.isFinite(x.tick) && Number.isFinite(x.time) && x.bpm > 0)
+    .map(x => ({ timing: x.tick, time: x.time, value: x.bpm }))
+    .sort((a, b) => a.timing - b.timing);
+  const beatTrack = (options.meter ?? [])
+    .filter(x => Number.isFinite(x.tick) && Number.isFinite(x.numerator) && Number.isFinite(x.denominator) && x.numerator > 0 && x.denominator > 0)
+    .map(x => ({ timing: x.tick, value: [x.numerator, x.denominator] }))
+    .sort((a, b) => a.timing - b.timing);
+  return { channels, lastEventTime, header: { resolution }, tempoTrack, beatTrack };
+}
+
+/**
+ * Create the JMBox Neo Trail renderer from B events (source-compatible API).
+ * render(ctx, t, width, height): width/height are logical (CSS) pixels in the same
+ * coordinate space as ctx's current transform; the internal canvas is resized on
+ * demand (physical buffer capped at 2560×1440) and drawn into ctx with drawImage.
+ * seek(t): discards transient state; the next render() paints the frame.
+ * dispose(): releases renderer state; render()/seek() become no-ops afterwards.
+ */
+export function createBRenderer(events = [], options = {}) {
+  const data = toJMBoxMidi(events, options);
+  const canvas = document.createElement('canvas');
+  let w = logicalWidth, h = logicalHeight;
+  let disposed = false;
+  // A real isolated canvas retains the exact upstream context and works with host canvases that
+  // are hidden, already transformed, or have other layers. Upstream resize reads this rectangle.
+  canvas.getBoundingClientRect = () => ({ width: w, height: h });
+  const settings = {
+    rendererMode: 'neo-trail',
+    ...(options.ticksPerSecond ? { showBarLines: false } : {}),
+    ...Object.fromEntries(['neoTrailTilt', 'neoTrailSingleArc', 'neoTrailLinkMode', 'neoLegacyPalette', 'showBarLines', 'maxNoteDuration', 'fixedDeltaTime']
+      .filter(k => options[k] != null).map(k => [k, options[k]])),
+  };
+  const neo = new NeoRenderer(canvas, settings);
+  neo.resize(); // first layout/first frame (empty score); setMidiData then installs the score
+  neo.setMidiData(data);
+  const notes = data.channels.reduce((sum, c) => sum + c.notes.length, 0);
+  const dur = Number(options.duration);
+  let previousTime;
+
+  // Reset the native renderer's transient state on transport seeks. The ordinary
+  // forward frame path calls the original renderer without modifying its scene state.
+  function seek(t) {
+    if (disposed || !Number.isFinite(t)) return;
+    const time = Math.max(0, t);
+    neo.particles.length = 0;
+    neo.energy = 0;
+    neo._mode.layout(neo); // resets the Trail camera and mode layout (vendor API)
+    neo._resync(time);
+    neo.playing = false;
+    previousTime = time;
+  }
+
+  return Object.freeze({
+    width: logicalWidth,
+    height: logicalHeight,
+    duration: Number.isFinite(dur) ? Math.max(0, dur) : data.lastEventTime + .65,
+    getStats: () => ({
+      duration: data.lastEventTime, notes, engine: 'JMBox Neo Trail', upstreamCommit,
+    }),
+    render(ctx, t, width = logicalWidth, height = logicalHeight) {
+      if (disposed || !ctx || !Number.isFinite(t) || !(width > 0 && height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) return;
+      const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+      const scale = Math.min(1, 2560 / (width * dpr), 1440 / (height * dpr));
+      const rw = Math.max(1, Math.round(width * scale));
+      const rh = Math.max(1, Math.round(height * scale));
+      if (w !== rw || h !== rh || neo.dpr !== dpr) {
+        w = rw; h = rh;
+        neo.resize(); // upstream reads our getBoundingClientRect and rebuilds its buffers
+      }
+      if (previousTime != null && (t < previousTime - .001 || t - previousTime > .45)) seek(t);
+      neo.renderFrame(t);
+      previousTime = t;
+      ctx.drawImage(canvas, 0, 0, width, height);
+    },
+    seek,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      neo.dispose();
+    },
+  });
+}
+
+/** FuFumidi song entry point: maps the song structure and returns the same renderer API. */
+export function createSongRenderer(song, options = {}) {
+  const mapped = mapSongToB(song, options);
+  return createBRenderer(mapped.events, mapped.options);
+}
+export const createBRendererFromSong = createSongRenderer;
+
+export default createBRenderer;
