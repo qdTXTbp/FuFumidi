@@ -1,36 +1,25 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""从品牌母图生成两套东西：**图标 = 头像特写**，**立绘 = 放进工具里**。
+"""从 2026-12 定稿品牌图生成应用图标、logo、首页形象与安装器素材。
 
     python scripts/gen-logo.py
 
-母图只此一份：docs/assets/brand/立绘-定稿-带描边.png（1092x1550，自带透明底）。
-它是用户拍板的那张（带贴纸描边的定稿），上游流水线在
-E:\Midi\_attic\styles\（logo3.py 出立绘 → mkicon.py 出全套图标尺寸）。
-
-★ 两条用户明确的要求，别再弄反（2026-08 定）：
-
-1. **图标要抠白底。** 图标（exe / 安装器 / 窗口 / 托盘）用**头像特写 + 透明底**，
-   不要做成"白底圆角卡"——白底卡在深色任务栏上是一块白板，也会盖掉任务栏主题。
-   母图本身已经是透明底（51% 透明），所以这里不需要"抠"；万一换成白底图，
-   flood_remove_white() 会从四边泛洪把白底去掉（**不能**简单"白变透明"，
-   角色的白头发、白短裤会被一起打洞）。
-2. **立绘放到工具里。** 全身立绘（透明底）进应用内：侧边栏品牌位 + 首页工作区吉祥物
-   + 文档页 nav。所以立绘是**竖构图整幅**输出，不裁成方形。
+两张母图（均为透明 RGBA，用户 2026-12-16 拍板）：
+  docs/assets/brand/图标-定稿-蓝紫.png   1254×1254 蓝紫圆角方形头像 —— exe/窗口/托盘/安装器图标
+  docs/assets/brand/立绘-定稿-带描边.png 1254×1254 透明贴纸角色 —— 侧栏/文档 logo + 首页形象
 
 产出：
-    build/icon.png                     512x512 头像特写（透明）
+    build/icon.png                     512x512 新图标（透明圆角）
     build/icon.ico                     16/32/48/64/128/256
-    frontend/src/assets/logo.png       460x460 头像特写（透明，侧边栏徽标）
-    frontend/src/assets/mascot.png     高 1000 立绘（透明，首页吉祥物）
-    docs/assets/logo.png               460x460 头像特写（透明，文档页 nav）
-
-尺寸分工（别搞反）：**方形小位（38px 侧栏 / 36px 文档 nav）用头像特写**——立绘缩到这个
-尺寸只剩一个竖条，认不出人；**首页那种大位才用整幅立绘**。
+    frontend/src/assets/logo.png       460x460 角色整幅（透明，侧边栏徽标）
+    frontend/src/assets/mascot.png     高 1000 角色整幅（透明，首页形象）
+    docs/assets/logo.png               460x460 角色整幅（透明，文档页 nav）
+    frontend/public/splash-logo.png    128x128 新图标（启动页）
+    frontend/public/favicon.png        64x64 新图标（应用内 favicon）
     dist/logo-preview.png              预览接触印相（仅本地看，不进安装包）
 
-★ 头像取景不能用 alpha 边界框中心：这张图右边有帽子的蕾丝飘带、左边伸出魔杖，
-  两者横向极值差得远，拿 bbox 中心取景会把脸推偏。改用**肤色像素在全身上半段 x 的中位数**。
+★ 图标用第一张蓝紫圆角方图，不再从角色立绘裁头像（2026-12 用户指定）；
+  第二张角色图同时作为 logo 和首页形象。
 """
 import os
 import sys
@@ -40,10 +29,13 @@ from PIL import Image, ImageFilter
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRAND = os.path.join(ROOT, 'docs', 'assets', 'brand')
 MASTER = os.path.join(BRAND, '立绘-定稿-带描边.png')
+ICON_MASTER = os.path.join(BRAND, '图标-定稿-蓝紫.png')
 BUILD = os.path.join(ROOT, 'build')
 LOGO_FE = os.path.join(ROOT, 'frontend', 'src', 'assets', 'logo.png')
 MASCOT_FE = os.path.join(ROOT, 'frontend', 'src', 'assets', 'mascot.png')
 LOGO_DOCS = os.path.join(ROOT, 'docs', 'assets', 'logo.png')
+SPLASH_LOGO = os.path.join(ROOT, 'frontend', 'public', 'splash-logo.png')
+FAVICON = os.path.join(ROOT, 'frontend', 'public', 'favicon.png')
 
 BG_MIN = 228          # 泛洪时"够亮"的门限
 BG_SAT = 14           # 泛洪时"几乎无彩度"的门限
@@ -189,44 +181,53 @@ def contact_sheet(icon, mascot, out_path):
 
 
 def main():
-    if not os.path.exists(MASTER):
-        print('母图不存在：' + MASTER)
-        return 1
+    for p in (MASTER, ICON_MASTER):
+        if not os.path.exists(p):
+            print('母图不存在：' + p)
+            return 1
     cut = prepare(Image.open(MASTER))
-    hb, fb = head_box(cut), alpha_bbox(cut)
-    print('alpha 边界框 = %s  头像框 = %s' % (fb, hb))
+    icon_cut = prepare(Image.open(ICON_MASTER))
+    fb = alpha_bbox(cut)
+    ib = alpha_bbox(icon_cut)
+    print('角色边界框 = %s  图标边界框 = %s' % (fb, ib))
+    full_cut = (0, 0, cut.size[0], cut.size[1])
+    full_icon = (0, 0, icon_cut.size[0], icon_cut.size[1])
 
-    # ---- 图标：头像特写 + 透明底
-    icon = fit_square(cut, hb, 512)
+    # ---- 图标：第一张蓝紫圆角头像整幅（用户 2026-12 指定，不再从立绘裁头）
+    icon = fit_square(icon_cut, full_icon, 512, pad_ratio=0)
     icon.save(os.path.join(BUILD, 'icon.png'))
     icon.save(os.path.join(BUILD, 'icon.ico'),
               sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
-    # ---- 侧栏 / 文档 nav：方形小位，用头像特写（立绘缩到 38px 认不出）
-    logo = fit_square(cut, hb, 460)
+    # ---- 侧栏 / 文档 nav：第二张角色图整幅作为 logo
+    logo = fit_square(cut, full_cut, 460, pad_ratio=0)
     logo.save(LOGO_FE)
     logo.save(LOGO_DOCS)
 
-    # ---- 首页吉祥物：整幅立绘（工具里能看清全身）
+    # ---- 首页形象：同一张角色图整幅
     mascot = fit_height(cut, fb, 1000)
     mascot.save(MASCOT_FE)
 
+    # ---- 启动页 / favicon：使用新图标
+    icon.resize((128, 128), Image.LANCZOS).save(SPLASH_LOGO)
+    icon.resize((64, 64), Image.LANCZOS).save(FAVICON)
+
     # ---- 断言
-    for p in (os.path.join(BUILD, 'icon.png'), LOGO_FE, MASCOT_FE):
+    outputs = (os.path.join(BUILD, 'icon.png'), LOGO_FE, MASCOT_FE, LOGO_DOCS, SPLASH_LOGO, FAVICON)
+    for p in outputs:
         im = Image.open(p)
         assert im.mode == 'RGBA', p + ' 必须是 RGBA'
-        assert im.getchannel('A').getpixel((0, 0)) == 0, p + ' 角落不透明 → 白底没抠掉'
+        assert im.getchannel('A').getpixel((0, 0)) == 0, p + ' 角落不透明'
     assert Image.open(os.path.join(BUILD, 'icon.png')).size == (512, 512)
     assert Image.open(MASCOT_FE).height == 1000
 
     prev = os.path.join(ROOT, 'dist')
     os.makedirs(prev, exist_ok=True)
     contact_sheet(icon, mascot, os.path.join(prev, 'logo-preview.png'))
-    for p in (os.path.join(BUILD, 'icon.png'), os.path.join(BUILD, 'icon.ico'), LOGO_FE, MASCOT_FE, LOGO_DOCS):
+    for p in (os.path.join(BUILD, 'icon.png'), os.path.join(BUILD, 'icon.ico'), LOGO_FE, MASCOT_FE, LOGO_DOCS, SPLASH_LOGO, FAVICON):
         print('%-44s %8d B' % (os.path.relpath(p, ROOT), os.path.getsize(p)))
     print('预览：' + os.path.join(prev, 'logo-preview.png'))
     return 0
-
 
 if __name__ == '__main__':
     sys.exit(main())
