@@ -578,7 +578,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       for (const pkg of packages) {
         const { asset, signed } = pkg;
         try {
-          const manifest = await fetchManifest([signed.browser_download_url], net);
+          // unsigned-ish direct GitHub is unreachable in some regions; update:check
+          // already resolved this release through mirrors, so asset + manifest must
+          // use the same mirror fallback chain as the standalone installer path.
+          const manifest = await fetchManifest(DS.githubMirrorCandidates(signed.browser_download_url), net);
           if (!manifest || manifest.file !== pkg.file || manifest.version !== target
               || !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.size > 1400 * 1024 * 1024) {
             throw new Error('Invalid signed update manifest');
@@ -592,7 +595,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           phase = 'downloading';
           progress(phase);
           await FastDL.downloadFast({
-            urls: [asset.browser_download_url], dest, expectSize: manifest.size, label: pkg.file,
+            urls: DS.githubMirrorCandidates(asset.browser_download_url), dest, expectSize: manifest.size, label: pkg.file,
             onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size),
           });
           phase = 'validating';
