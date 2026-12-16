@@ -50,7 +50,7 @@
     "test:plugin-host": "node --test scripts/test-plugin-host.mjs",
     "test:update-util": "node --test scripts/test-update-util.mjs",
     "test:update-channel": "node --test scripts/test-update-channel-guard.mjs",
-    "test:update-transaction": "node --test test/plugin-install.test.js test/update-transaction.test.js",
+    "test:update-transaction": "node --test test/plugin-install.test.js test/update-transaction.test.js test/update-transaction-recovery.test.js",
     "test:dawproject": "node scripts/validate-dawproject.mjs",
     "i18n:apply": "node scripts/i18n-apply-batch.mjs",
     "build:platform": "node scripts/build-platform.mjs",

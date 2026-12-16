@@ -167,21 +167,49 @@ function prepareInner(opts) {
   }
 }
 
+function psSingle(value) { return "'" + String(value).replace(/'/g, "''") + "'"; }
+
 function launch(state, recover = false) {
   const script = path.join(state.work, 'apply.ps1');
   if (!recover) fs.copyFileSync(path.join(__dirname, 'update-transaction.ps1'), script);
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  // The WMI worker does not inherit Electron's environment. Persist the
+  // FUFUMIDI_* overrides (E2E data root, install root, plugin dirs, ...) in a
+  // wrapper so the restarted app resolves the same data/plugin paths.
+  const envKeys = Object.keys(process.env)
+    .filter((key) => /^FUFUMIDI_[A-Z0-9_]+$/.test(key) && key !== 'FUFUMIDI_UPDATE_WORK' && key !== 'FUFUMIDI_UPDATE_TOKEN')
+    .sort();
+  const entry = path.join(state.work, 'worker-entry.ps1');
+  const lines = ['$ErrorActionPreference = "Stop"'];
+  for (const key of envKeys) lines.push('$env:' + key + ' = ' + psSingle(process.env[key]));
+  lines.push('& ' + psSingle(script) + (recover ? ' -Recover -ParentPid ' + process.pid : ''));
+  lines.push('exit $LASTEXITCODE');
+  fs.writeFileSync(entry, '\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8');
+  // Electron/Windows puts spawned children in a job object that is killed as
+  // soon as the main process exits. A directly spawned PowerShell worker would
+  // write started/waiting, then die before it could replace files (observed).
+  // Create the worker through WMI Win32_Process.Create instead: it runs in the
+  // WMI provider, survives Electron exit, and only then touches the install.
+  // Do not use Node detached:true either: DETACHED_PROCESS makes Windows
+  // PowerShell exit 0 without running the script.
+  const quoteWin = (value) => '"' + String(value).replace(/"/g, '\\"') + '"';
+  const workerArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', entry];
+  const workerCmd = [psExe, ...workerArgs].map(quoteWin).join(' ');
+  const helper = [
+    "$ErrorActionPreference='Stop'",
+    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psSingle(workerCmd)}; CurrentDirectory = ${psSingle(state.work)} }`,
+    "if ($r.ReturnValue -ne 0) { Write-Error ('Win32_Process.Create failed: ' + $r.ReturnValue); exit 1 }",
+  ].join('; ');
+  const encoded = Buffer.from(helper, 'utf16le').toString('base64');
   return new Promise((resolve, reject) => {
-    const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
-    if (recover) args.push('-Recover', '-ParentPid', String(process.pid));
-    const child = spawn(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      args, {
-        // Do NOT set detached:true on Windows: DETACHED_PROCESS makes PowerShell
-        // start and exit 0 without executing the script under Node/Electron spawn.
-        // The worker survives the parent exit anyway (and unref below).
-        cwd: state.work, stdio: 'ignore', windowsHide: true,
-      });
-    child.once('error', reject);
-    child.once('spawn', () => { child.unref(); resolve(); });
+    const broker = spawn(psExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+      windowsHide: true, stdio: 'ignore',
+    });
+    broker.once('error', reject);
+    broker.once('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error('Failed to start update worker (WMI helper exit ' + code + ')'));
+    });
   });
 }
 
