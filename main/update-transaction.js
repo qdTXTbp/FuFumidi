@@ -175,7 +175,10 @@ function launch(state, recover = false) {
     if (recover) args.push('-Recover', '-ParentPid', String(process.pid));
     const child = spawn(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       args, {
-        cwd: state.work, stdio: 'ignore', windowsHide: true, detached: true,
+        // Do NOT set detached:true on Windows: DETACHED_PROCESS makes PowerShell
+        // start and exit 0 without executing the script under Node/Electron spawn.
+        // The worker survives the parent exit anyway (and unref below).
+        cwd: state.work, stdio: 'ignore', windowsHide: true,
       });
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });
