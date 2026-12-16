@@ -321,3 +321,44 @@ test('differential update rejects malformed, missing and truncated archives befo
   assert.equal(fs.readFileSync(path.join(opts.root, 'resources/app.asar'), 'utf8'), 'before archive');
   assert.equal(fs.readdirSync(opts.root).filter((name) => name.startsWith('.fufumidi-update-')).length, 0);
 });
+
+test('build-update-transaction emits a real diff bundle that prepare accepts against the base', async (t) => {
+  const { spawnSync } = require('node:child_process');
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'fufumidi-bundle-test-'));
+  t.after(() => fs.promises.rm(outer, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }));
+  const root = path.join(outer, 'root');
+  const baseRoot = path.join(outer, 'base');
+  const dataRoot = path.join(root, 'FuFumidiData');
+  fs.mkdirSync(dataRoot, { recursive: true });
+  fs.mkdirSync(path.join(root, 'resources', 'python'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'FuFumidi.exe'), 'same launcher');
+  fs.writeFileSync(path.join(root, 'resources', 'python', 'python.exe'), 'stub');
+  fs.writeFileSync(path.join(root, 'resources', 'python', 'python312.dll'), 'stub');
+  const appDir = path.join(outer, 'app');
+  fs.mkdirSync(appDir);
+  fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'bundle-test', version: '7.0.0' }));
+  fs.copyFileSync(path.join(__dirname, '../runtime-requirements.json'), path.join(appDir, 'runtime-requirements.json'));
+  await require('@electron/asar').createPackage(appDir, path.join(root, 'resources', 'app.asar'));
+  fs.mkdirSync(path.join(baseRoot, 'resources'), { recursive: true });
+  fs.writeFileSync(path.join(baseRoot, 'FuFumidi.exe'), 'same launcher');
+  fs.writeFileSync(path.join(baseRoot, 'resources', 'app.asar'), 'old archive');
+  const out = path.join(outer, 'bundle');
+  const env = { ...process.env, FUFUMIDI_UPDATE_KEY: '' };
+  const built = spawnSync(process.execPath, [path.join(__dirname, '../scripts/build-update-transaction.cjs'),
+    root, out, '7.0.0', '6.7.16=' + baseRoot], { encoding: 'utf8', env });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const delta = path.join(out, 'FuFumidi.Update.from-6.7.16.zip');
+  assert.equal(fs.existsSync(path.join(out, 'FuFumidi.Update.zip')), true);
+  assert.equal(fs.existsSync(delta), true);
+  const zip = new AdmZip(delta);
+  assert.deepEqual(zip.getEntries().map((entry) => entry.entryName).sort(), [Transaction.DELTA_INDEX, 'resources/app.asar']);
+  const index = JSON.parse(zip.readAsText(Transaction.DELTA_INDEX));
+  assert.equal(index.baseVersion, '6.7.16');
+  assert.equal(index.version, '7.0.0');
+  assert.deepEqual(Object.keys(index.unchanged), ['FuFumidi.exe']);
+  const state = Transaction.prepare({ root, dataRoot, version: '7.0.0', previousDbMode: 'sqlite',
+    database: path.join(dataRoot, 'library.sqlite'), baseVersion: '6.7.16', archive: delta });
+  assert.deepEqual(state.files, ['resources/app.asar']);
+  assert.equal(state.hashes['FuFumidi.exe'], Transaction.hashFile(path.join(root, 'FuFumidi.exe')));
+  assert.equal(fs.readFileSync(path.join(root, 'FuFumidi.exe'), 'utf8'), 'same launcher');
+});
