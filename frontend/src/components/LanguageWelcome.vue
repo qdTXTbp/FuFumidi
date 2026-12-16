@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue';
 import Icon from './Icon.vue';
+import logoUrl from '../assets/logo.png';
 const emit = defineEmits(['done']);
 const busy = ref(false);
 const langs = [
@@ -25,7 +26,7 @@ function skip() {
   <Teleport to="body">
     <div class="lang-welcome-mask" role="dialog" aria-modal="true">
       <section class="lang-welcome-card">
-        <div class="lw-brand"><span class="lw-logo">F</span><b>FuFumidi</b><span class="lw-eyebrow">FIRST RUN</span></div>
+        <div class="lw-brand"><img class="lw-logo" :src="logoUrl" alt="FuFumidi" /><b>FuFumidi</b><span class="lw-eyebrow">FIRST RUN</span></div>
         <h1>选择界面语言</h1>
         <p class="lw-lead">Choose your language. 言語を選択してください。</p>
         <div class="lw-grid">
@@ -47,7 +48,7 @@ function skip() {
 .lang-welcome-mask { position: fixed; inset: 0; z-index: var(--z-overlay); display: grid; place-items: center; padding: var(--sp-4); background: color-mix(in srgb, var(--canvas) 66%, transparent); backdrop-filter: blur(8px); }
 .lang-welcome-card { width: min(620px, 100%); padding: clamp(22px, 4vw, 36px); border: 1px solid color-mix(in srgb, var(--ornament) 45%, var(--hairline)); border-radius: var(--r-xl, 18px); background: color-mix(in srgb, var(--surface) 92%, transparent); box-shadow: var(--sh-3); color: var(--text); }
 .lw-brand { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 18px; }
-.lw-logo { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r-md); background: var(--accent); color: var(--on-accent); font-weight: 800; }
+.lw-logo { width: 34px; height: 34px; display: block; flex: none; object-fit: contain; }
 .lw-brand b { font-size: var(--fs-lg); letter-spacing: -.02em; }
 .lw-eyebrow { margin-left: auto; color: var(--accent-sky); font: var(--fs-xs) var(--font-num); letter-spacing: .16em; }
 .lang-welcome-card h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); letter-spacing: -.03em; }

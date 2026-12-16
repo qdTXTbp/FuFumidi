@@ -106,7 +106,21 @@ function assertPlainPath(root, file) {
   }
 }
 
-function prepare({ archive, root, dataRoot, version, previousDbMode, database, baseVersion }) {
+function prepare(opts) {
+  // Electron patches fs so any path ending in .asar is treated as an archive,
+  // including our freshly staged / hashed resources/app.asar. Radio silence for
+  // asar interception during this synchronous prepare only; restore immediately.
+  const previousNoAsar = process.noAsar;
+  process.noAsar = true;
+  try { return prepareInner(opts); }
+  finally {
+    if (previousNoAsar === undefined) delete process.noAsar;
+    else process.noAsar = previousNoAsar;
+  }
+}
+
+function prepareInner(opts) {
+  const { archive, root, dataRoot, version, previousDbMode, database, baseVersion } = opts || {};
   const zip = new (require('adm-zip'))(archive);
   const entries = zip.getEntries().filter((entry) => !entry.isDirectory);
   const files = entries.map((entry) => entry.entryName);

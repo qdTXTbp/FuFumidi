@@ -356,7 +356,7 @@ async function safeExtractFile(file, dest, opts) {
     if (!streamed) {
       const AdmZip = require('adm-zip');
       const zip = new AdmZip(file);
-      zip.extractAllTo(dest, (opts && opts.overwrite) !== false);
+      extractEntriesSync(zip, dest, (opts && opts.overwrite) !== false);
     } else {
       await extractStream(file, entries, dest, opts || {});
     }
@@ -374,6 +374,31 @@ async function safeExtractFile(file, dest, opts) {
  * @param {{maxEntries?:number, maxTotalBytes?:number, overwrite?:boolean}} [opts]
  * @returns {{ok:boolean, error?:string, count?:number, bytes?:number}}
  */
+/** Extract synchronously without asking Electron's ASAR-patched fs to open a
+ * freshly written path literally named app.asar. fs.open/write on such a path
+ * resolves through the ASAR layer and fails (ENOENT chmod / Invalid package);
+ * writing a sibling temp name and renaming it into place is safe and keeps the
+ * final bytes identical. Entries are already vetted by validateEntries(). */
+function extractEntriesSync(zip, dest, overwrite) {
+  const base = path.resolve(dest);
+  for (const e of zip.getEntries()) {
+    const norm = String(e.entryName || '').replace(/\\/g, '/');
+    if (!norm) continue;
+    const target = path.resolve(base, norm);
+    if (e.isDirectory || /\/$/.test(norm)) { fs.mkdirSync(target, { recursive: true }); continue; }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (!overwrite && fs.existsSync(target)) continue;
+    const data = e.getData();
+    if (/\.asar$/i.test(target)) {
+      const tmp = target + '.extracting-' + process.pid + '-' + Math.random().toString(36).slice(2);
+      try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, target); }
+      finally { try { fs.unlinkSync(tmp); } catch (_) { /* renamed or not created */ } }
+    } else {
+      fs.writeFileSync(target, data);
+    }
+  }
+}
+
 function safeExtractAllTo(input, dest, opts) {
   let zip = input;
   if (typeof input === 'string') {
@@ -393,7 +418,7 @@ function safeExtractAllTo(input, dest, opts) {
   const check = inspectEntries(zip, dest, opts);
   if (!check.ok) return check;
   try {
-    zip.extractAllTo(dest, (opts && opts.overwrite) !== false);
+    extractEntriesSync(zip, dest, (opts && opts.overwrite) !== false);
   } catch (e) {
     return { ok: false, error: '解压失败：' + errorOf(e), count: 0, bytes: 0 };
   }
