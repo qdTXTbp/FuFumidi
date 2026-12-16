@@ -73,6 +73,8 @@ try {
   if (inst.error) throw inst.error;
   if (inst.status !== 0) throw new Error('7.0.0 installer exit code ' + inst.status);
   console.log('7.0.0 installer exit', inst.status, inst.signal);
+  // @electron/asar caches its filesystem map by archive path; the pre-upgrade read cached 6.7.16 offsets.
+  asar.uncache(asarPath);
   let afterVersion = null, afterErr = null;
   for (let i = 0; i < 20; i++) {
     try { afterVersion = appVersion(); if (afterVersion === '7.0.0') break; } catch (e) { afterErr = e; }
@@ -82,8 +84,7 @@ try {
   let asarStat = null; try { asarStat = fs.statSync(asarPath); } catch (_) {}
   console.log('asar after upgrade:', afterVersion, afterErr && afterErr.message, asarStat ? { size: asarStat.size, mtime: asarStat.mtime } : 'missing');
   if (afterVersion !== '7.0.0') { try { console.log('asar head hex:', fs.readFileSync(asarPath).subarray(0, 32).toString('hex')); } catch (_) {} }
-  // Some hosted-runner asar reads return an unexpected non-JSON body after NSIS overwrite;
-  // verify the installed runtime version via the app's own IPC instead of trusting that read.
+  assert.equal(afterVersion, '7.0.0', 'installed app.asar after in-place upgrade (uncached)');
 
   process.env.FUFUMIDI_E2E_EXECUTABLE = exe;
   const newApp = await launchApp({ args: ['--lang=zh-CN'], env: { FUFUMIDI_E2E_DATA_ROOT: dataRoot }, userDataDir });
