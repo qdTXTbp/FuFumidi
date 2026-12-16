@@ -1,7 +1,7 @@
 # FuFumidi
 
 <p align="center">
-  <img src="docs/EN.png" alt="FuFumidi project logo" />
+  <img src="docs/assets/logo.png" alt="FuFumidi project logo" width="260" />
 </p>
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a></p>
