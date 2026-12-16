@@ -52,3 +52,29 @@ Python 侧需要 `mido` + `numpy`（内置运行时已带；也可用 `FUFUMIDI_
 
 > 真实模型（MuScriptor 等）的 note F1 基线等有 GPU 的机器跑 `--pred-dir` 后再补一节，
 > 并把那次结果作为新基线（默认基线保持合成样本，避免小机器无法复现）。
+
+## 真实钢琴转录实测（2026-12-16，7.0.0 候选）
+
+- 环境：Windows 11；NVIDIA GeForce RTX 5070 Ti Laptop GPU（12 GB，驱动 617.14）；
+  CUDA 增强包 `torch 2.9.1+cu128`；内置 `piano_transcription` 模型；
+  `FUFUMIDI_GPU_KINDS=cuda`（`device=cuda`，未回退）。
+- 方法：对 `engine/tests/quality/case1..6.wav`（确定性合成 fixture，已 gitignore）调用
+  真实 `engine_pt.transcribe_pt` → PianoTranscription 推理；再用 `--pred-dir` 对同一批真值评分。
+  这是真实模型推理，不是 `identity/perturbed` 指标自检。
+- 六个用例总推理 21.0 s（首个含加载 9.7 s，其余约 2.2–2.5 s/例）。
+
+| 用例 | noteF1 | onsetF1 | pedalF1 |
+|---|---:|---:|---:|
+| case1_melody | 0.9333 | 0.9333 | 1.0000 |
+| case2_chords | 0.8000 | 0.8571 | 0.0000 |
+| case3_fast | 0.9841 | 0.9841 | 1.0000 |
+| case4_pedal | 0.6667 | 0.6667 | 0.0000 |
+| case5_wide | 0.8235 | 0.8235 | 1.0000 |
+| case6_dynamics | 0.9412 | 0.9412 | 0.0000 |
+
+注：pedalF1 为 0 的用例没有踏板真值，只有预测误报/无真值时的正常结果；
+本表是硬件相关基线，不替代默认合成自检门禁。该次 JSON 结果在 `docs/quality-last-run.json`。
+
+另：已装 CUDA 包的 `onnxruntime-gpu 1.31.0` 与 `torch cu128` 不自洽（需要 CUDA 13 的
+`cublasLt64_13.dll`，运行时静默回退 CPU）；7.0 起 `engine_gpu` 会在 provider 实际未激活时如实报告 CPU，
+并已把 CUDA 包依赖改回 `onnxruntime-gpu==1.26.0`（CUDA 12 系列）。
