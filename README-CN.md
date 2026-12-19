@@ -17,6 +17,7 @@ FuFumidi 是一款完全离线的 MIDI 桌面工作站，面向音乐人、编�
 应用基于 Electron 桌面壳 + Vue 3 + TypeScript 渲染层 + 内置 Python 转录运行时，并提供可选的原生 Rust 核心以加速曲库的批量操作。所有音频、模型权重与推理都在本地执行，转录与编辑全程不上传任何数据；只有在你自己开启云同步（可选）时，才会把歌单与 MIDI 曲目上传到你自己的云端账号。
 
 正式版请查看 [最新发布](https://github.com/qdTXTbp/FuFumidi/releases/latest)，测试版请查看 [beta 通道](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)。
+小体积便携式在线安装请到https://github.com/monologue82/FuInstaller获取在线安装版.
 
 **当前正式版：7.0.0**（[7.0.0 发布说明](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0)）。
 
