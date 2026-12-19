@@ -16,7 +16,7 @@ FuFumidi is a fully offline desktop workstation for MIDI. It targets musicians, 
 
 The application is packaged as a classic Electron desktop app with a modern Vue 3 + TypeScript renderer, a bundled Python transcriber/runtime, and an optional Rust core. All audio, model weights and inference execute locally; transcription and editing never upload anything. Only when you opt in to cloud sync does your playlist and MIDI library get uploaded to your own cloud account.
 
-Current release line: **7.0.0** ([release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0), stable channel; test builds are published under the [beta](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta) tag).
+Current release line: **7.0.0** ([release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0), stable channel; test builds are published under the [beta](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta) tag).Portable version ([online installer] (https://github.com/monologue82/FuInstaller))
 
 What's new in 7.0.0: signed differential update transactions with a runtime-compatibility gate and rollback recovery; plugin API permission scoping, isolated UI, timeout cleanup and keyboard focus; incremental singing renders, A/B comparison, tuning presets, undo/redo v2, and fixes for UTAU continuous-pitch and DC-offset defects; Staircase Camera and JMBox Neo Trail visualizers; stronger read-back and rollback for batch MIDI/MusicXML, DAWproject, stem ZIP and video export, with export history and reliable 24fps Windows fallback recording. See the [7.0.0 release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0) for details.
 
