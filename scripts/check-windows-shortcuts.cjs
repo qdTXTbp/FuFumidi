@@ -9,7 +9,10 @@ const root = path.resolve(__dirname,'..');
 const packageDir=process.env.FUFUMIDI_TEST_BRAND_PACKAGE;
 const archive=packageDir && path.join(path.resolve(packageDir),'resources','app.asar');
 const {syncIcons,locations} = require(path.join(archive || root,'main','windows-brand.js'));
-const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'fu-link-'));
+// Windows Shell returns expanded targets for links written below an 8.3
+// runner profile. Compare the actual paths, including the working directory,
+// in the same long form returned by Electron for a packaged executable.
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'fu-link-')));
 for (const key of ['appData','userData','sessionData','temp','logs','crashDumps','desktop','home','documents']) {
   const dir=path.join(temp,key);
   fs.mkdirSync(dir);
