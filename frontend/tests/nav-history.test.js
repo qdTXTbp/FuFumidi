@@ -77,3 +77,20 @@ test('P1-14 会话快照清洗：过期/未来/损坏都返回 null', () => {
   assert.equal(normalizeSession(null, now), null);
   assert.equal(normalizeSession({ at: now }, now), null);
 });
+
+test('7.6.0 旧创作链接在恢复和复制时保留调教分区、曲目与翻唱目标', () => {
+  for (const tab of ['singer','cover']) {
+    const old = '#/transcode?tab=' + tab + '&song=two%20notes' + (tab==='singer'?'&singTab=maker':'');
+    const parsed = parseDeepLink(old);
+    assert.equal(parsed.view,'views');
+    assert.equal(parsed.path,'/views');
+    assert.equal(parsed.tab,tab);
+    assert.equal(parsed.query.song,'two notes');
+    assert.equal(buildDeepLink('transcode',{query:parsed.query}),old.replace('transcode','views'));
+    assert.equal(buildDeepLink('transcode',{tab}),'#/views?tab='+tab);
+  }
+  assert.equal(parseDeepLink('#/transcode?tab=score').view,'transcode');
+  assert.equal(parseDeepLink('#/views?tab=score').view,'music');
+  assert.equal(parseDeepLink('#/music?tab=lyrics').view,'views');
+  assert.equal(parseDeepLink('#/views?tab=singer&name=abc%').query.name,'abc%');
+});

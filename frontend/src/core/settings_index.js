@@ -15,8 +15,9 @@ export const SETTINGS_INDEX = [
   { id: 'perf_mode', tab: 'feature', label: '默认性能模式', hint: '最高质量 / 均衡 / 低配省资源', aliases: ['性能', 'CPU', '省资源', 'perf'] },
   { id: 'output_dir', tab: 'feature', label: '默认输出目录', hint: '转录 / 分离结果的保存位置', aliases: ['保存目录', '转录目录', 'output', '路径'] },
   { id: 'export_dir', tab: 'feature', label: '导出默认目录', hint: 'MusicXML / MIDI / 图片 / 音频 / 视频保存框默认打开的文件夹', aliases: ['导出目录', 'XML', 'MusicXML', '批量导出', '下载文件夹', '保存目录', 'export'] },
-  { id: 'expert_mode', tab: 'feature', label: '专家模式', hint: '显示 AI 等高级设置', aliases: ['高级', 'advanced', 'OMR', '翻唱'] },
-  { id: 'ai_mode', tab: 'feature', label: 'AI 生成（可选）', aliases: ['ai', '生成', '人工智能', '平台', '创作助手', 'provider', '助手'] },
+  { id: 'expert_mode', tab: 'feature', label: '专家模式', hint: '显示高级入口', aliases: ['高级', 'advanced', 'OMR', '翻唱'] },
+  { id: 'ai_mode', tab: 'ai', label: 'AI 接入', hint: '配置生成 MIDI 和音频转录服务', aliases: ['ai', '生成', '人工智能', '平台', '创作助手', 'provider', '助手', 'api key', 'model', 'endpoint', '模型', '密钥', '地址', '本地命令', 'API'] },
+  { id: 'ai_guide', tab: 'ai', label: 'AI 接入指南', aliases: ['接口文档', '使用说明', '协议', '环境变量', '配置示例', '接入文档', 'setup', 'guide'] },
   { id: 'batch_concurrency', tab: 'feature', label: '批量并发转录', aliases: ['批处理', 'batch'] },
   { id: 'name_rule', tab: 'feature', label: '导出命名规则', aliases: ['文件名', '命名', 'filename'] },
   { id: 'guide', tab: 'feature', label: '新手引导', aliases: ['帮助', '课程', '音乐工坊', 'help', 'tutorial'] },
@@ -87,7 +88,7 @@ export function tabsOfHits(hits) {
 export function validateSettingsIndex(tabs) {
   const problems = [];
   const ids = new Set();
-  const allowed = new Set(Array.isArray(tabs) && tabs.length ? tabs : ['sound', 'gpu', 'feature', 'keys', 'cloud', 'update', 'feedback']);
+  const allowed = new Set(Array.isArray(tabs) && tabs.length ? tabs : ['sound', 'gpu', 'feature', 'ai', 'keys', 'cloud', 'update', 'feedback']);
   for (const e of SETTINGS_INDEX) {
     if (!e || !e.id) problems.push({ kind: 'invalid', detail: '设置项缺 id' });
     else if (ids.has(e.id)) problems.push({ kind: 'duplicate', detail: '设置项 id 重复：' + e.id });

@@ -48,14 +48,23 @@ function worker(t) {
     const ps = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
     if (recover) args.push('-Recover');
-    const env = { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, USERPROFILE: root,
-      APPDATA: root, LOCALAPPDATA: root, WINDIR: process.env.SystemRoot,
-      // Keep the profile isolated and let Windows PowerShell find its built-in modules.
-      PATH: [path.dirname(ps), path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot].join(';'),
-      PSModulePath: path.join(path.dirname(ps), 'Modules'),
-      ComSpec: path.join(process.env.SystemRoot, 'System32', 'cmd.exe') };
-    const child = spawnSync(ps, args, { cwd: work, env, encoding: 'utf8', timeout: 20000, windowsHide: true });
-    assert.ifError(child.error);
+    // Use the same Windows environment as the installed worker. A hand-built
+    // PATH and PSModulePath can stall Windows PowerShell on hosted runners.
+    // Keep writes in this fixture and never inherit a real update handoff.
+    const env = { ...process.env, TEMP: root, TMP: root, USERPROFILE: root,
+      APPDATA: root, LOCALAPPDATA: root, HOME: root };
+    for (const key of Object.keys(env)) {
+      if (/^(FUFUMIDI_|GITHUB_|ACTIONS_|GH_)|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY/i.test(key)) delete env[key];
+    }
+    const child = spawnSync(ps, args, {
+      cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', timeout: 30000, windowsHide: true,
+    });
+    if (child.error) {
+      const last = path.join(root, '.fufumidi-update-result.json');
+      const phase = fs.existsSync(last) ? JSON.parse(fs.readFileSync(last, 'utf8').replace(/^\uFEFF/, '')).phase : 'startup';
+      assert.fail(`PowerShell ${recover ? 'recovery' : 'update'} failed at ${phase}: ${child.error.message}`);
+    }
     const result = path.join(root, '.fufumidi-update-result.json');
     assert.ok(fs.existsSync(result), child.stderr || child.stdout);
     const record = JSON.parse(fs.readFileSync(result, 'utf8').replace(/^\uFEFF/, ''));

@@ -23,10 +23,10 @@ afterEach(() => {
   delete globalThis.document;
 });
 
-test('34 default bindings are unique, match exactly, and preserve playback aliases', async () => {
+test('35 default bindings are unique, match exactly, and preserve playback aliases', async () => {
   memory();
   const { SHORTCUTS, matchShortcut: match, defaultShortcuts, validateShortcuts } = await load();
-  assert.equal(SHORTCUTS.length, 34);
+  assert.equal(SHORTCUTS.length, 35);
   assert.equal(validateShortcuts(defaultShortcuts()).ok, true);
   for (const { id, defaultKey } of SHORTCUTS) {
     const parts = defaultKey.split('+');
@@ -142,16 +142,19 @@ test('desktop IPC dispatches the requested action once without injecting keys in
   const source = fs.readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('let _hotkeyOff'), source.indexOf('function onBeforeUnload()'));
   const calls = [];
-  let dispatch;
+  let dispatch, playingGame = false;
   const window = {
     fuBridge: { onHotkeyAction: handler => { dispatch = handler; } },
     dispatchEvent: () => calls.push('extra-event'),
   };
   vm.runInNewContext(body + '\nsetupGlobalHotkeys()', {
+    document: { querySelector: s => playingGame && s === '[data-rhythm-stage]' },
     window, KeyboardEvent: class {}, togglePlay: () => calls.push('toggle'),
     playNeighbor: dir => calls.push(dir), state: { cyclePlayMode: () => calls.push('mode') },
   });
   for (const action of ['toggle', 'prev', 'next', 'cycleMode']) dispatch(action);
+  playingGame = true;
+  dispatch('toggle');
   assert.deepEqual(calls, ['toggle', -1, 1, 'mode']);
 });
 
@@ -165,6 +168,7 @@ test('App keyboard dispatcher uses the assigned chord, releases holds on modifie
   let timer;
   const noop = () => {};
   const ctx = {
+    document: { querySelector: () => null },
     ...mod, watch: noop, playbackPrefs: { holdRate: 3, holdDelayMs: 400 },
     state: { ui: {}, currentId: 'current' },
     app: { setTemporaryRate: rate => calls.push(rate), pickNeighborId: () => 'b', playSongById: (...args) => calls.push(args) },
@@ -173,6 +177,11 @@ test('App keyboard dispatcher uses the assigned chord, releases holds on modifie
   ctx.hasPractice = hasPractice;
   const { onKey, onKeyUp, onPracticeReturn, offShortcuts } = vm.runInNewContext(body + '\n({ onKey, onKeyUp, onPracticeReturn, offShortcuts })', ctx);
   const down = (k, rest = {}) => onKey(key(k, { preventDefault: noop, stopImmediatePropagation: noop, ...rest }));
+  ctx.document.querySelector = s => s === '[data-rhythm-stage]';
+  down('F8');
+  down('j', { code: 'KeyJ', altKey: true });
+  assert.deepEqual(calls, []);
+  ctx.document.querySelector = () => null;
   down('ArrowRight');
   down('j', { code: 'KeyJ', altKey: true });
   down('j', { code: 'KeyJ', altKey: true, repeat: true });
@@ -191,4 +200,19 @@ test('App keyboard dispatcher uses the assigned chord, releases holds on modifie
   onPracticeReturn(key('F1', { preventDefault: noop, stopImmediatePropagation: noop }));
   assert.equal(ctx.state.ui.guideOpen, true);
   offShortcuts();
+});
+
+test('upgrading the 34-command shortcut map preserves a user-owned Ctrl+9', async () => {
+  memory();
+  const mod = await load();
+  const old = mod.defaultShortcuts();
+  delete old.view9;
+  assert.equal(mod.restoreShortcuts(old), true);
+  assert.equal(mod.matchShortcut(ctrl('9')), 'view9');
+  old.next = 'Ctrl+9';
+  assert.equal(mod.restoreShortcuts(old), true);
+  assert.equal(mod.matchShortcut(ctrl('9')), 'next');
+  assert.equal(mod.getShortcuts().view9, '');
+  delete old.prev;
+  assert.equal(mod.restoreShortcuts(old), false);
 });

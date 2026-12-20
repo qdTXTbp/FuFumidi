@@ -42,20 +42,6 @@ const setTrackPan = (i, v) => app.setTrackPan(i, v);
 const toggleTrackMute = (i) => app.toggleTrackMute(i);
 const toggleTrackSolo = (i) => app.toggleTrackSolo(i);
 
-const QUICK = [
-  { ic: 'music', title: t('音乐'), sub: t('演奏 · 歌词 · 编辑'), view: 'music', soon: false },
-  { ic: 'workbench', title: t('视图'), sub: t('可视化 · 分析 · 乐谱'), view: 'views', soon: false },
-  { ic: 'create', title: t('转译'), sub: t('转录 · 转换'), view: 'transcode', soon: false },
-  { ic: 'box', title: t('资源中心'), sub: t('模型 · 音色 · 资源'), view: 'resources', soon: false },
-  // ★ 下载进行中的进度弹窗会压在顶部导航上，从首页直接进这一页，
-  //   就不必"先关弹窗再切页"。
-  // 「调教」= 编辑器（选歌手 / 画音符 / 渲染）+ 声库（UTAU / DiffSinger / 组件）同页两页签。
-  { ic: 'utau', title: t('调教'), sub: t('歌声合成 · 声库 · 渲染'), view: 'singer', soon: false },
-  // 插件中心入口（应用内打开，不跳浏览器）
-  { ic: 'extension', title: t('插件中心'), sub: t('浏览 · 一键安装'), view: 'plugins', soon: false },
-];
-
-function go(v) { setView(v); }
 function openGuide() { state.ui.guideOpen = true; }
 /** 首页 → 调试工具 · 全局体检（settingsTab 用 'gpu'，体检区块就在那个标签页里） */
 function openHealth() {
@@ -247,7 +233,7 @@ async function openProject() {
         <button v-if="bridge?.project?.autosaveList" class="btn ghost" :disabled="recoveryBusy" @click="openRecovery">{{ t('恢复草稿') }}</button>
         <StudioLauncher launcher />
         <button class="btn ghost" @click="openProject">{{ t('导入旧工程') }} (.fufu)</button>
-        <button class="btn primary" @click="pickMidi"><Icon name="import" :size="14" />{{ t('导入 MIDI') }}</button>
+        <button v-if="currentSong" class="btn primary" @click="pickMidi"><Icon name="import" :size="14" />{{ t('导入 MIDI') }}</button>
       </div>
     </div>
 
@@ -296,7 +282,7 @@ async function openProject() {
               <p>{{ t('也可从曲库导入，或直接转录。') }}</p>
               <div class="home-hero-actions">
                 <button class="btn primary" @click="pickMidi"><Icon name="import" :size="14" />{{ t('导入 MIDI') }}</button>
-                <button class="btn ghost" @click="setView('transcode')">{{ t('音频转 MIDI') }}</button>
+                <button class="btn ghost" @click="setView('transcode')"><Icon name="transcribe" :size="14" />{{ t('音频转 MIDI') }}</button>
               </div>
             </div>
           </div>
@@ -320,14 +306,14 @@ async function openProject() {
     </div>
 
     <div class="home-actions">
-      <button class="card home-action" @click="setView('transcode')">
-        <span class="home-action-ic"><Icon name="transcribe" :size="18" /></span>
-        <span><b>{{ t('音频转 MIDI') }}</b><small>{{ t('本地转录 · 队列') }}</small></span>
+      <button class="card home-action" @click="setView('rhythm')">
+        <span class="home-action-ic"><Icon name="rhythm" :size="18" /></span>
+        <span><b>{{ t('音游') }}</b><small>{{ t('演奏 · 冒险 · 写谱') }}</small></span>
         <Icon name="forward" :size="14" />
       </button>
       <button class="card home-action" @click="setView('views')">
         <span class="home-action-ic"><Icon name="workbench" :size="18" /></span>
-        <span><b>{{ t('打开工作台') }}</b><small>{{ t('乐谱 · 分析 · 编排') }}</small></span>
+        <span><b>{{ t('打开工作台') }}</b><small>{{ t('编辑 · 编排 · 调教 · 翻唱') }}</small></span>
         <Icon name="forward" :size="14" />
       </button>
       <button class="card home-action" @click="state.ui.appearanceOpen = true">

@@ -18,6 +18,34 @@ import { themeEpoch, activeTrackColors } from './theme.js';
 export { activeTrackColors, setActiveTrackColors } from './theme.js';
 // Black picture during gaps must match the encoded video regardless of theme.
 export const VIDEO_BLACK = '#000';
+
+// The sky, horizon, key light and two shore layers form the background of each
+// original scene. The game renders on dark artwork under either shell theme.
+export const RHYTHM_SCENES = {
+  sky:['#1a5893','#6ac5e2','#ffdfa0','#104875','#0c2e5b'],
+  sail:['#15578c','#2daacd','#ffce8c','#10568a','#102d55'],
+  rain:['#242853','#6979ac','#f7bda4','#363f75','#181d45'],
+  night:['#0d1c44','#324079','#e79387','#1c4471','#131835'],
+  citrus:['#692b59','#eb7859','#ffe49c','#733d61','#222e59'],
+  glass:['#213882','#8389e3','#ffcfeb','#404994','#202556'],
+  reed:['#124150','#389892','#ffda93','#216169','#0b3746'],
+  pixel:['#20204e','#8c52bf','#ffa760','#3a3e9e','#1c2059'],
+  radio:['#3b2561','#cb4e82','#ffa980','#623064','#271641'],
+  beam:['#13274e','#387baf','#ffdb8c','#234874','#0d2449'],
+  storm:['#0e163c','#37689b','#a2fafb','#0e4463','#0d1843'],
+  tide:['#102665','#266ac1','#ffcf80','#264985','#0c2053']
+};
+export const RHYTHM_INK = {
+  sailLight:'#fff3d4', sailShade:'#e9f7ff', stone:'#f4f3e9', tower:'#e6e6ff',
+  frost:'#89cde966', snow:'#e5faff', star:'#fffbe7ab', cloud:'#fff4ee28',
+  reflection:'#dbffff38', shell:'#f3d6bd', rain:'#c1faff61', cyan:'#70f1ff',
+  gold:'#ffd275', ice:'#eefaff', laneA:'#83d8ff', laneB:'#85fff2',
+  laneC:'#9dafff', laneD:'#ffc7e4', coat:'#152949', coatLight:'#254475',
+  body:'#142e5c', fold:'#234e8a', shadeTop:'#06162cbf', shadeMid:'#07183847',
+  shadeBottom:'#051128ea', laneShade:'#04132876', laneTint:'#0d214b82', edge:'#c1e0ff45',
+  bar:'#e8faff1c', minorBar:'#e8faff4d', ink:'#0a2544', miss:'#ff8c9d',
+  ghost:'#de9cff',
+};
 export const PALETTES = {
   auto:[],
   vivid:['#3485ed','#f27242','#20ad91','#de55ad','#8755ef','#d2a31e','#159fc8','#df4857'],

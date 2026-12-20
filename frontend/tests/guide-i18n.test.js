@@ -40,8 +40,9 @@ function hasKey(tableText, key) {
 const guideCode = fs.readFileSync(GUIDE, 'utf8');
 const [guideEn, guideJa] = fs.readFileSync(path.join(SRC, 'core', 'guideI18n750.js'), 'utf8')
   .split('export const guideJa =');
-const enText = fs.readFileSync(EN, 'utf8') + guideEn;
-const jaText = fs.readFileSync(JA, 'utf8') + guideJa;
+import { rhythmEn, rhythmJa } from '../src/core/rhythm/locale.js';
+const enText = JSON.stringify(rhythmEn) + fs.readFileSync(EN, 'utf8') + guideEn;
+const jaText = JSON.stringify(rhythmJa) + fs.readFileSync(JA, 'utf8') + guideJa;
 const keys = [...extractKeys(guideCode)];
 
 test('引导里能静态提取到文案（守卫本身有效）', () => {

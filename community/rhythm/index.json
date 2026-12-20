@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "levels": [
+    {
+      "id": "night-packet",
+      "title": "邮船夜航",
+      "version": 1,
+      "kind": "light",
+      "mode": "story",
+      "author": "FuFumidi",
+      "description": "跟随三连拍划桨，在码头回应船笛。",
+      "hash": "2d765a47fe26c6f24944b6ca0fe645644a2b9762012a1df7d9752686125910a5",
+      "size": 4444,
+      "parts": [],
+      "devices": [],
+      "media": []
+    }
+  ]
+}

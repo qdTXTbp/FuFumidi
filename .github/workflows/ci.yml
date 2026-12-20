@@ -108,8 +108,8 @@ jobs:
       - name: Verify Windows shortcut repair in temporary folders
         run: npx --no-install electron scripts/check-windows-shortcuts.cjs
 
-      - name: Verify task lifecycle and download progress
-        run: node --test scripts/test-taskcenter.mjs scripts/test-download-registry.mjs
+      - name: Verify task lifecycle, download progress and rhythm catalogue mirrors
+        run: node --test scripts/test-taskcenter.mjs scripts/test-download-registry.mjs test/rhythm-download.test.js
 
       - name: Static audit gates
         run: npm run audit
@@ -175,7 +175,9 @@ jobs:
       - name: Run cloud E2E subset
         # plugin-center (test-local 127.0.0.1 HTTP fixture) times out on hosted runners;
         # it remains covered by the local 30-case E2E run and unit tests.
-        run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui edit-basic storage-ui tasks-ui dawproject-ui
+        run: >-
+          node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui edit-basic storage-ui tasks-ui dawproject-ui
+          studio-vocal-tabs nav-history-ui settings-search-ui ai-access-760 rhythm-760
 
 
   install-e2e:

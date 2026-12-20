@@ -72,24 +72,21 @@ async function hydrateTrackColors(item: any): Promise<void> {
   } catch (e) {}
 }
 
+import { VOCAL_TABS } from '../core/workspace_tabs.js';
+
 /* hint = 悬停解释。用户复核里点名「调教 / 声部轨 / 曲库 / 对齐偏移」这类圈内术语没有解释 ——
    导航是最需要解释的一层（新用户第一眼看到的就是它）。 */
 export const VIEWS = [
   { id: 'home', label: '首页', ic: 'home', hint: '继续上次的工作、最近项目与系统状态' },
   { id: 'music', label: '音乐', ic: 'music', hint: '曲库、歌单、播放、可视化与乐谱' },
-  { id: 'views', label: '工作台', ic: 'workbench', hint: '当前曲目的编辑 / 歌词 / 分析 / 编排' },
-  { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 转换 / 变谱 / 翻唱 / 调教' },
+  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 歌词 / 分析 / 编排 / 调教 / 翻唱' },
+  { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 转换 / 变谱' },
   { id: 'resources', label: '资源', ic: 'box', hint: '模型、音色、声库、插件、识谱引擎与诊断' },
-  // 调教：UTAU 与 DiffSinger 是同一条产品线的两种合成引擎（引擎是**轨道属性**），
-  // 声库（做 / 装 / 管）与编辑器（选歌手 / 画音符 / 渲染）也是同一条工作流的两半，
-  // 所以合成**一个**入口；页内在「编辑器 / 声库」两个页签之间切换（?tab=banks）。
-  { id: 'singer', label: '调教', ic: 'utau',
-    hint: '调教 = 让声库把音符唱出来：选歌手、填词、画音高/参数曲线、渲染成音频（声部轨 = 一条人声轨；UTAU / DiffSinger 是两种合成引擎）' },
-  // 翻唱：把「分离 → 变声 → 混音」串成一条工作流。音色 = 导入的 RVC 模型。
-  { id: 'cover', label: '翻唱', ic: 'mic',
-    hint: '一首歌 → 分离人声 → 用导入的模型换音色 → 混音成成品' },
+  // 保留 Ctrl+6、Ctrl+7 的顺序。两个歌声页都在工作台中打开。
+  ...VOCAL_TABS,
   // 插件中心：官方插件平台的应用内入口（下载后由主进程解压安装并立即启用）
   { id: 'plugins', label: '插件中心', ic: 'extension', hint: '扩展功能：下载后由主进程安装并立即启用' },
+  { id: 'rhythm', label: '音游', ic: 'rhythm', hint: '用 MIDI 演奏、指挥、探索音乐海图或编写关卡' },
 ];
 
 // 旧子视图 ID → 所属分组父视图，保留内部跳转（如“同步到乐谱”“打开播放”）
@@ -97,10 +94,7 @@ export const OLD_VIEW_TO_PARENT: Record<string, string> = {
   play: 'music', viz: 'music', score: 'music',
   edit: 'views', lyrics: 'views', analyze: 'views', arrange: 'views',
   transcribe: 'transcode', convert: 'transcode',
-  // 合并前的三个独立视图 → 统一落到「调教」。
-  // 老跳转（setView('utau'|'diffsinger'|'banks')）继续有效：调教页按 ?tab= 落到
-  // 编辑器或声库页签（banks → 声库；utau / diffsinger → 编辑器）。
-  utau: 'singer', diffsinger: 'singer', banks: 'singer',
+  singer: 'views', cover: 'views', utau: 'views', diffsinger: 'views', banks: 'views',
 };
 
 export function viewParentOf(v: string): string {
@@ -222,7 +216,7 @@ async function storedSongBytes(id: string): Promise<Uint8Array | null> {
   } catch (_) { return null; }
 }
 
-async function cachedSongBytes(item: any): Promise<Uint8Array | null> {
+export async function cachedSongBytes(item: any): Promise<Uint8Array | null> {
   const cached = toBytes(item.__bytes);
   if (cached) return cached;
   if (item.__dbBytes) {
@@ -1655,28 +1649,19 @@ export const useAppStore = defineStore('app', {
         // 会出现断流卡顿；预排音符由 Web Audio 渲染线程发声，不受阻塞影响。
         try { const { player } = ensureAudio(); player.bumpAhead(); } catch (e) {}
       }
-      // Vocal actions such as sending a cover back to the editor must not
-      // leave the current tab host. Direct /cover and /singer links still work.
-      if ((this.view === 'views' || this.view === 'transcode') && (v === 'singer' || v === 'cover')) {
-        this.syncHash(v);
-        return;
-      }
       this.view = viewParentOf(v);
-      // v 为旧子视图 id（play/lyrics/edit/viz/analyze/score/transcribe/convert，以及
-      // banks）时，tab 应为该子视图 id 本身；OLD_VIEW_TO_PARENT 的值是父视图名，不能当 tab 用。
-      // banks 是唯一「父视图名 ≠ tab 名」的特例：父视图叫 singer，tab 仍叫 banks，
-      // 调教页据此落在「声库」页签（见 ViewSing 的 tab 状态）。
-      const tab = v === 'banks' ? 'banks' : (OLD_VIEW_TO_PARENT[v] ? v : '');
-      this.syncHash(tab);
+      const section = ['banks', 'utau', 'diffsinger'].includes(v) ? v : '';
+      this.syncHash(section ? 'singer' : (OLD_VIEW_TO_PARENT[v] ? v : ''), section);
     },
     setSidebarWidth(w: number) {
       const v = Math.round(Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, w)));
       this.sidebarWidth = v;
       try { localStorage.setItem('fufumidi_sidebar_w', String(v)); } catch (e) {}
     },
-    syncHash(tab = '') {
+    syncHash(tab = '', singTab = '') {
       if (typeof location === 'undefined') return;
-      const target = '#/' + this.view + (tab ? '?tab=' + encodeURIComponent(tab) : '');
+      const target = '#/' + this.view + (tab ? '?tab=' + encodeURIComponent(tab) : '')
+        + (singTab ? '&singTab=' + encodeURIComponent(singTab) : '');
       if (location.hash !== target) {
         try { location.hash = target; } catch (e) {}
       }

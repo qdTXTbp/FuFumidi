@@ -4,6 +4,7 @@
 export default async function (app) {
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000, message: 'E2E 测试钩子已注册' });
   await app.waitFor('!!(window.fuBridge && window.fuBridge.tasks && window.fuBridge.tasks.list)', { timeout: 15000, message: 'tasks 桥可用' });
+  await app.completeFirstRun();
   const demo = await app.eval('(async () => { const r = await window.fuBridge.tasks.demo({ intervalMs: 250, steps: 8 }); return JSON.stringify(r); })()');
   const demoId = JSON.parse(demo).id;
   app.assert(!!demoId, 'demo 任务已登记：' + demoId);
@@ -26,14 +27,15 @@ export default async function (app) {
   await app.waitFor('[...document.querySelectorAll(".tc-status")].some((e) => e.innerText.indexOf("已取消") >= 0)', { timeout: 20000, message: '面板显示已取消状态' });
   for (const width of [1440, 1024]) {
     await app.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
-    await new Promise(resolve => setTimeout(resolve, 350));
+    await app.waitFor('innerWidth === '+width+' && innerHeight === 720 && !!document.querySelector(".tc-panel:not(.fade-enter-active)")', { message: '抽屉和窗口完成布局' });
+    await app.screenshot('task-drawer-' + width);
     const fits = await app.eval(`(() => {
       const box = sel => document.querySelector(sel).getBoundingClientRect();
       const panel = box('.tc-panel'), dock = box('.tc-dock'), player = box('.playerbar'), main = box('.app-main');
       return panel.bottom <= dock.top + 1 && dock.bottom <= player.top + 1 && panel.right <= innerWidth + 1 &&
         panel.left >= 0 && dock.width > 0 && panel.height > 0 && (innerWidth < 1251 || main.right <= panel.left + 1);
     })()`);
-    await app.screenshot('task-drawer-' + width);
+    if (!fits) console.log(await app.eval(`Object.fromEntries(['.tc-panel','.tc-dock','.playerbar','.app-main','.work-area'].map(selector=>[selector,document.querySelector(selector).getBoundingClientRect().toJSON()]))`));
     app.assert(fits, '任务栏与播放器不重叠 ' + width);
   }
   await app.key('Escape');

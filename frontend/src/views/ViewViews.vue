@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { WORKSPACE_TABS as tabs } from '../core/workspace_tabs.js';
 import Icon from '../components/Icon.vue';
 import ViewEdit from './ViewEdit.vue';
 import ViewLyrics from './ViewLyrics.vue';
@@ -12,6 +13,7 @@ import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
 import StudioBar from '../components/editor/StudioBar.vue';
 const studio = ref(null);
+const page = ref(null);
 provide('studioBar',studio);
 const app = useAppStore();
 function addMidiTrack(drum) {
@@ -21,14 +23,6 @@ function addMidiTrack(drum) {
 }
 const route = useRoute();
 const router = useRouter();
-const tabs = [
-  { id: 'edit', label: t('编辑'), ic: 'edit' },
-  { id: 'lyrics', label: t('歌词'), ic: 'lyrics' },
-  { id: 'analyze', label: t('分析'), ic: 'chart' },
-  { id: 'arrange', label: t('编排'), ic: 'arrange' },
-  { id: 'singer', label: t('调教'), ic: 'music' },
-  { id: 'cover', label: t('翻唱'), ic: 'mic' },
-];
 const comps = { edit: ViewEdit, lyrics: ViewLyrics, analyze: ViewAnalyze, arrange: ViewArrange, singer: ViewSing, cover: ViewCover };
 // 兼容旧深链：#/views?tab=viz|score → 音乐
 if (['viz', 'score'].includes(String(route.query.tab || ''))) router.replace({ path: '/music', query: { ...route.query } });
@@ -54,8 +48,8 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>
     </div>
-    <StudioBar ref="studio" :vocal-tab="tab === 'singer' || tab === 'cover'" @add-midi="addMidiTrack" />
-    <KeepAlive :max="6"><component :is="cur" :key="tab" /></KeepAlive>
+    <StudioBar ref="studio" :vocal-editor="tab === 'singer' ? page?.vocalEditor : null" :vocal-tab="tab === 'singer' || tab === 'cover'" @add-midi="addMidiTrack" />
+    <KeepAlive :max="6"><component ref="page" :is="cur" :key="tab" /></KeepAlive>
   </div>
 </template>
 <style scoped>

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { VOCAL_TABS } from '../src/core/workspace_tabs.js';
 import { stripTypeScriptTypes } from 'node:module';
 
 // Execute the store actions in isolation. Only browser/Pinia bindings and
@@ -20,6 +21,7 @@ function fixture(songs, storage = new Map()) {
   const player = { stop: idle, play: idle, load: idle, setScale: idle, setMetronome: idle, setLoop: idle, bumpAhead: idle };
   let serial = 0;
   const env = {
+    VOCAL_TABS,
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     bridge, t: k => k, window: {}, Blob, Audio: class { constructor() { return media; } },
     URL: { createObjectURL: () => 'blob:' + ++serial, revokeObjectURL: idle },

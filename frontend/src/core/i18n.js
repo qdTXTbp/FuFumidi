@@ -18,7 +18,9 @@ let jaLoad = null;
 import { resourceEn } from './resourceI18n750.js';
 import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
+import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  ...rhythmEn,
   ...workbenchEn,
   ...coverEn,
   ...resourceEn,

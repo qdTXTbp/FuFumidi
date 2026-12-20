@@ -18,7 +18,15 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
-### Getting started with 7.5.4
+### FuFumidi 7.6.0
+
+- **Rhythm** sits between Music and Workspace. Try First Light with D, F, J and K, or start with Demo. Play 12 built-in MIDI pieces across 48 stages, import your own, edit branching charts and share local replays. See the [Rhythm guide](docs/RHYTHM.md) in Chinese.
+- **Workspace** is home to Tuning and Cover. Their pitch-curve and microphone icons, existing links and Ctrl+6 and Ctrl+7 shortcuts lead to the same tools.
+- **Settings → AI setup** lets you configure a local program, a chat-compatible service or a dedicated MIDI API. The assistant is off by default. Checking the configuration stays local. See the [setup guide](docs/AI-ACCESS.md) and [four-note example](scripts/examples/ai-midi-demo.py).
+
+[Download 7.6.0 for Windows x64](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.6.0) · [Release notes](scripts/release-notes-v7.6.0.md)
+
+### Getting started with 7.6.0
 
 **7.5.4 score and downloads**　Read a single piano track on a grand staff or export one hand as MusicXML. Adjust the dividing key under Display. Settings → Updates now downloads a portable ZIP over your preferred route and checks its SHA-256 before saving. Full Windows builds include pip.
 
@@ -26,7 +34,7 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 Projects retain up to 16 portable undo steps (2 MiB total) across MIDI, lyrics, arrangement and vocal edits. Loop a selected range for A/B cover comparisons.
 
-**7.5.2 startup fix**　If 7.5.0 or 7.5.1 fails with a missing js-yaml module or 7.0.0 keeps downloading, back up your projects and FuFumidiData, quit the app and run the full 7.5.4 installer. For portable builds, extract to a new folder and copy your data after exiting.
+**7.5.2 startup fix**　If 7.5.0 or 7.5.1 fails with a missing js-yaml module or 7.0.0 keeps downloading, back up your projects and FuFumidiData, quit the app and run the full 7.6.0 installer. For portable builds, extract to a new folder and copy your data after exiting.
 
 **Fixes in 7.5.1.** You can now save a copy of a cover draft with take history. When a preview and a full render share an output path, A/B comparison drops the overwritten take. This release also fixes backward jumps in DiffSinger progress, pedal conflicts at loop boundaries and incorrect video frames when a sample loops.
 
@@ -34,11 +42,11 @@ Projects retain up to 16 portable undo steps (2 MiB total) across MIDI, lyrics, 
 
 **Make a vocal arrangement.** Copy a melody to a new vocal track, choose a voicebank and render it once. Enable Render when idle to refresh changed vocals locally. Select Include project MIDI in mix to export the instrumental with the vocals. Open the sampler in Arrangement to slice a recording, sequence it to the beat and save a new track. Start voice conversion manually with recordings and voices you have permission to use.
 
-**Install or update.** Choose `FuFumidi-Setup-7.5.4.exe` for a new installation or `FuFumidi-7.5.4-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
+**Install or update.** Choose `FuFumidi-Setup-7.6.0.exe` for a new installation or `FuFumidi-7.6.0-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
 
-Save your projects and back up drafts and their source audio before opening **Settings → Updates**. Separate differential packages are available for 7.0.0 and 7.5.0. The updater checks your version and local files. If neither delta applies, it can verify a full update independently. If an older client offers only manual installation, download the installer from the official release.
+Save your projects and back up drafts and their source audio before opening **Settings → Updates**. Separate differential packages are available for 7.0.0 and 7.5.0 through 7.5.4. The updater checks your version and local files. If neither delta applies, it can verify a full update independently. If an older client offers only manual installation, download the installer from the official release.
 
-**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.5-course.md) and [offline manual](docs/FuFumidi-7.5-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
+**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.6-course.md) and [offline manual](docs/FuFumidi-7.6-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
 
 | Task | How to start |
 | --- | --- |
@@ -46,7 +54,7 @@ Save your projects and back up drafts and their source audio before opening **Se
 | Compare vocal edits | Select a phrase, preview the reference or voicebank and check phonemes and transitions. Render changed phrases and compare takes with A/B. |
 | Change voices by section | Choose a start point and preview up to 15 seconds. Set lead, harmony level and pitch for each section. Save a `.fufucover` draft and relink moved audio. Keep audio and models separately. Check transitions before exporting stems and the mix. |
 | Make a performance video | Try Stone Steps (concept by **音跃Animato**), Neo Trail (concept by **Maple-Kaede**), Waterfall or Dashboard. Preview dense passages and tempo changes before export. |
-| Generate MIDI or transcribe a batch | Enable advanced controls under Settings and follow the [assistant setup guide](docs/ai-workflows-710.md). Pause a batch, retry one file or recheck a retained reply in the current session. |
+| Generate MIDI or transcribe a batch | In 7.6.0, open [Settings → AI setup](docs/AI-ACCESS.md). For 7.5.x, use the [earlier guide](docs/ai-workflows-710.md). Pause a batch, retry one file or recheck a retained reply in the current session. |
 | Change key bindings | Search settings by action or key combination. Record, clear or reset a shortcut and resolve conflicts. System-wide bindings are enabled separately. |
 
 Default shortcuts include `Ctrl+T` to choose a song, `Ctrl+W` to close, `Ctrl+Shift+T` to reopen, and `Ctrl+Tab` or `Ctrl+Shift+Tab` to cycle. `Ctrl+K` opens the command palette.
@@ -95,11 +103,12 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 | --- | --- |
 | Home | Continue or start a project, recent items, system status, appearance shortcut. |
 | Music | Library/playlists, playback, visualization, score. |
-| Workspace | Piano-roll editing, lyrics, analysis and arrangement. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
-| Create | Transcription, conversion, score recognition, covers, vocal tuning and the optional assistant. |
+| Rhythm | Free play, ranked challenges, adventure, chart creation, community stages, scores and replays. |
+| Workspace | Piano-roll editing, lyrics, analysis, arrangement, tuning and covers. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
+| Create | Transcription, conversion, score conversion and the optional assistant. |
 | Resources | Models, soundfonts, storage, plugins and diagnostics. |
 | Appearance (drawer) | Themes, accent colour, wallpapers, font size, density, UI scale, language, reduced motion. |
-| Settings | Sound, GPU, features, shortcuts, cloud sync, updates and feedback. |
+| Settings | Sound, GPU, features, AI setup, shortcuts, cloud sync, updates and feedback. |
 
 ---
 

@@ -28,7 +28,7 @@ function settingsOf(readSettings) {
 function statusOf(s) {
   const enabled = s['ai.enabled'] === true;
   const cmd = String(s['ai.provider_cmd'] || process.env.FUFUMIDI_AI_CMD || '').trim();
-  if (!enabled) return { enabled: false, ready: false, code: 'disabled', reason: 'AI 生成默认关闭（设置 → 功能 → 专家模式里可打开）', kinds: [...KINDS] };
+  if (!enabled) return { enabled: false, ready: false, code: 'disabled', reason: '请在设置 → AI 接入中允许 AI 生成', kinds: [...KINDS] };
   if (!cmd) return { enabled: true, ready: false, code: 'not-configured', reason: '未配置本地生成命令', kinds: [...KINDS] };
   return { enabled: true, ready: true, code: 'ready', reason: '本地生成命令已配置', kinds: [...KINDS] };
 }
@@ -167,7 +167,7 @@ async function localJob(app,cmd,job,input,workflow,signal) {
   }
 }
 
-function registerAiIpc({ipcMain,app,readSettings,dialog}) {
+function registerAiIpc({ipcMain,app,readSettings,dialog,credentials}) {
   const picker = inputPicker(dialog);
   let active;
   const command = s => String(s['ai.provider_cmd'] || process.env.FUFUMIDI_AI_CMD || '').trim();
@@ -175,9 +175,10 @@ function registerAiIpc({ipcMain,app,readSettings,dialog}) {
     const st = statusOf(s);
     if (!st.ready) return st;
     try {
-      const platform = platformConfig(command(s));
+      const platform = platformConfig(command(s),s);
       if (!platform) commandParts(command(s),true);
-      const revision = createHash('sha256').update(JSON.stringify([command(s),platform?.endpoint.href,platform?.model])).digest('hex');
+      const revision = createHash('sha256').update(JSON.stringify([command(s),platform?.endpoint.href,platform?.model,
+        platform?.manual,platform?.manual?s['ai.key_ticket']:''])).digest('hex');
       return {...st,revision,route:platform?.kind || 'command',destination:platform?.endpoint.origin || '',
         reason:platform ? '平台配置格式有效' : '程序命令格式有效', kinds:platform ? ['midi'] : st.kinds,
         model:platform?.model || '',remote:platform ? !platform.local : false};
@@ -187,11 +188,24 @@ function registerAiIpc({ipcMain,app,readSettings,dialog}) {
     }
   }
   ipcMain.handle('ai:status',()=>status());
+  ipcMain.handle('ai:credential-info',()=>{
+    const s=settingsOf(readSettings);
+    let config;
+    try{config=platformConfig(command(s),s);}catch{ /* incomplete configuration */ }
+    return credentials?.info(s,config)||{stored:false,available:false,bound:false};
+  });
   // Validate the unsaved settings form locally. No process launch, network
   // request, credentials, arguments or endpoint path are part of this preview.
-  ipcMain.handle('ai:check-config',(_evt,cmd)=>{
+  ipcMain.handle('ai:check-config',(_evt,cmd,draft)=>{
     if (typeof cmd !== 'string') return {ready:false,code:'command'};
-    const {ready,code,route,destination,model} = status({'ai.enabled':true,'ai.provider_cmd':cmd.trim()});
+    const s={'ai.enabled':true,'ai.provider_cmd':cmd.trim(),'ai.source':draft?.source,
+      'ai.endpoint':draft?.endpoint,'ai.model':draft?.model};
+    const {ready,code,route,destination,model} = status(s);
+    if(ready&&draft?.source==='manual'&&route!=='command'&&credentials){
+      const info=credentials.info(settingsOf(readSettings),platformConfig(cmd.trim(),s));
+      if(info.stored&&!info.bound&&!['replace','forget'].includes(draft.action))return {ready:false,code:'key-address'};
+      if((draft.action==='replace'||info.bound&&draft.action!=='forget')&&!info.available)return {ready:false,code:'key-storage'};
+    }
     return {ready,code,route,destination,model};
   });
   ipcMain.handle('ai:pick-audio',async (evt,replaceToken)=>{
@@ -225,12 +239,13 @@ function registerAiIpc({ipcMain,app,readSettings,dialog}) {
     evt.sender?.once?.('destroyed',cancel);
     const timeout = setTimeout(()=>control.abort('timeout'),TIMEOUT_MS);
     try {
-      const config = platformConfig(cmd);
+      const config = platformConfig(cmd,settings);
       if (workflow && (raw.confirmed !== true || raw.revision !== st.revision)) fail('confirm');
       const input = raw.audioToken ? await picker.resolve(evt.sender,raw.audioToken) : null;
       const createdAt = new Date().toISOString(), promptHash = fnv1a(req.kind+'\n'+req.prompt);
       const job = {format:JOB_FORMAT,...req,createdAt,promptHash,operation:input ? 'transcribe' : 'generate'};
-      const result = config ? {...await platformMidi(config,req,input,signal),meta:{provider:config.endpoint.hostname,model:config.model}}
+      const key=config?(credentials?credentials.read(settings,config):config.manual?'':process.env.FUFUMIDI_AI_API_KEY):'';
+      const result = config ? {...await platformMidi(config,req,input,signal,key),meta:{provider:config.endpoint.hostname,model:config.model}}
         : await localJob(app,cmd,job,input,workflow,signal);
       // A complete workflow response can already be billable. Cancellation
       // still aborts in-flight I/O; let the renderer validate a finished MIDI

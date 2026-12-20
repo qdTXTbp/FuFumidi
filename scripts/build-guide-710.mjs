@@ -5,12 +5,20 @@ import { lessons, morning, stages, stageOf } from '../frontend/src/core/guide_le
 import { studioLabs } from '../frontend/src/core/guide_studio.js';
 
 const reference = [
+  ['音游 · 用一首曲子学会跟拍和写谱', [
+    ['从第一拍开始', '从左侧「音游」进入选曲。选《晨光》、下落式、入门和完整跟奏。先看演示，再用 D、F、J、K 对准亮线按键。长音按住到尾端。空格或 Esc 暂停。若总是偏晚，打开「按键与校准」，跟着十个节拍点击。'],
+    ['听出自己漏了哪个音', '切换到沉浸演奏，选等待演奏和严格演奏。提示 C4 时按 Q。故意试一次 W，听一听演奏停在哪里。换成真实演奏后练同一段，注意漏弹时其余伴奏仍在。'],
+    ['导入和练习', '从资料库选择一首 MIDI 或点「导入 MIDI」。多个独立乐段可分别试听。在「声部与制谱」先独奏一个声部，密集时降低难度，稀疏时试听智能扩展和可选伴奏。打开练习范围，循环最难的两个小节。'],
+    ['音乐海图与回放', '冒险成长里任选海域，每首曲通关一种玩法可推进主线。十二首各四种玩法合计四十八关。同一首完成四种玩法，开放所在海域的隐藏挑战。想比较成绩，改用竞技挑战。可在成绩与回放中导出操作给有同一曲谱的朋友。'],
+    ['写出一条分支', '在谱面工坊复制当前谱。框选两小节，确认动作能按出来。下一小节加条件分支，设定准确率门槛。在之后的动作上选择所属路线，给两个结果各加一条不同的字幕。到「分支路线」分别试玩，确认两边都能继续后保存版本。'],
+    ['独立分享', '轻量谱面要求对方自备相同 MIDI。标准关卡包含 MIDI，豪华关卡另有素材分卷。仅分发有权分享的内容。在社区关卡中导入主文件和分卷，断网再试一次。']
+  ]],
   [
     '统一工程 · 从空白工作台到混音',
     [
       ['建立工程', '先保存进行中的项目。在首页或工作台点「新建工程」，填写标题。第一轨可以直接画音符，无需导入 MIDI。已有 MIDI 可用工作台的「另存为工程」。切回曲库后，点「返回工程」继续。'],
       ['选择轨道', '普通 MIDI 轨记录音高、时值、力度和控制事件。鼓组轨按键位选择打击乐器。空白音频轨、空白伴奏轨先预留位置，绑定录音或文件后才会有声音。要唱出旋律，选择旋律轨并点「复制到新歌声轨」，再选歌手。'],
-      ['四个视图', '在「编辑」写旋律，用「歌词」对齐字和音，用「分析」检查音域与节奏密度，最后到「编排」组织片段和音频采样。保存前回到各页复核编辑范围。调教和翻唱可从工作台直接进入。'],
+      ['工作台的六个标签', '在「编辑」写旋律，用「歌词」对齐字和音，用「分析」检查音域与节奏密度，最后到「编排」组织片段和音频采样。保存前回到各页复核编辑范围。在工作台点曲线笔图标进入「调教」，点麦克风图标进入「翻唱」。创作页保留转录、转换和变谱。'],
       ['工程与交付', '要继续编辑，保存 .fufumidi 工程。旧版 .fufu 从首页「导入旧工程」进入。MIDI 用于交换演奏事件，录音和人声成品另导音频。需要迁移时保留原始素材、声库与模型的来源和版本，先独立重开工程再清理临时目录。'],
     ],
   ],
@@ -58,7 +66,7 @@ const reference = [
     [
       [
         "桌面和导航",
-        "第一次进入先选界面语言。左侧入口依次是首页、音乐、工作台、创作和资源。顶栏切换曲目标签，底栏看进度、播放和速度。文件导入后看顶栏当前曲目，再执行编辑、转换或调教，避免对错曲目操作。"
+        "第一次进入先选界面语言。左侧入口依次是首页、音乐、音游、工作台、创作和资源。顶栏切换曲目标签，底栏看进度、播放和速度。文件导入后看顶栏当前曲目，再执行编辑、转换或调教，避免对错曲目操作。"
       ],
       [
         "学习方式",
@@ -112,7 +120,7 @@ const reference = [
     [
       [
         "选择助手入口",
-        "设置 → 功能中打开高级入口并按需启用 AI。可信本地适配程序会以当前用户权限运行。平台方式会把提示词及选定的音频发送到所配服务。首次提交用无个人信息的短片段，先核对授权、计费和数据保留。"
+        "在「设置 → AI 接入」选择本地程序、对话兼容接口或专用 MIDI 接口。先检查配置，再按需启用「允许 AI 生成」。配置检查不会连接服务。可信本地适配程序会以当前用户权限运行。平台方式会把提示词及选定的音频发送到所配服务。首次提交用无个人信息的短片段，先核对授权、计费和数据保留。"
       ],
       [
         "平台参数",
@@ -144,6 +152,8 @@ const shortcuts = [
   ['Ctrl + Shift + T', '恢复最近关闭的曲目标签'],
   ['Ctrl + Tab / Ctrl + Shift + Tab', '下一标签 / 上一标签'],
   ['Ctrl + 1 至 5', '切换首页、音乐、工作台、创作、资源'],
+  ['Ctrl + 6 / 7 / 8 / 9', '工作台调教、工作台翻唱、插件中心、音游'],
+  ['音游 D / F / J / K', '四轨跟拍。切换到沉浸演奏后，按提示音高和键位演奏。'],
   ['Ctrl + S', '编辑器中保存工程。直接编辑曲库 MIDI 时可能写回原文件。'],
   ['Ctrl + Shift + S', '在编辑器中导出 MIDI，建议选择新文件名'],
 ];
@@ -191,7 +201,7 @@ const content = lessons.map((l,i) => `<section class="lesson" id="${l.id}">
   <h2>${esc(l.title)}</h2><b>${esc(l.where)}</b>
   <blockquote>${esc(l.caption)}</blockquote>
   <ol>${l.steps.map(s=>'<li>'+esc(s)+'</li>').join('')}</ol>
-  ${labHtml(l.id)}${l.id === 'score' ? scoreHtml : ''}
+${labHtml(l.id)}${l.id === 'score' ? scoreHtml : ''}
   <h3>完成标准</h3><p>${esc(l.check)}</p>
   <h3>遇到问题</h3><p>${esc(l.help)}</p>
   <details><summary>${esc(l.question)}</summary><p><b>${esc(l.answers[l.correct])}</b>　${esc(l.why)}</p></details>
@@ -204,7 +214,7 @@ const chart = '<svg viewBox="0 0 640 100" aria-hidden="true">' +
   [0,1,2,3].map(i=>`<rect x="${i*160}" y="88" width="150" height="6" rx="3" fill="#749cc8"/>`).join('') + '</svg>';
 const manual = `<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FuFumidi 7.5 使用说明书与实操课</title>
+<title>FuFumidi 7.6 使用说明书与实操课</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#142849;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
 body>div{display:grid;grid-template-columns:16rem minmax(0,1fr);max-width:1180px;margin:auto}
@@ -218,7 +228,7 @@ li{padding:.3rem 0 .3rem .4rem}li::marker{font-weight:bold;color:#126a60}blockqu
 summary{cursor:pointer;font-weight:bold}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #d2dfed}th{width:34%}.back{font-size:.9rem}
 @media(max-width:800px){body>div{display:block}nav{position:static;max-height:36vh}main,header,section{padding:1rem}}
 header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
-@page{size:A4;margin:18mm 20mm 19mm;@bottom-left{content:"FUFUMIDI    /    7.5     +     音乐工坊";font:9pt "Microsoft YaHei";color:#46627a}@bottom-right{content:counter(page)"  /  "counter(pages);font:9pt Arial;color:#46627a}}
+@page{size:A4;margin:18mm 20mm 19mm;@bottom-left{content:"FUFUMIDI    /    7.6     +     音乐工坊";font:9pt "Microsoft YaHei";color:#46627a}@bottom-right{content:counter(page)"  /  "counter(pages);font:9pt Arial;color:#46627a}}
 @media print{.notes{display:block;color:#456273;margin-top:2.5rem;font-size:10pt}.toc{display:block;columns:2;column-gap:2rem;margin-top:2rem}.toc strong,.toc a{display:block;line-height:1.65;font-size:10.5pt}.toc strong{margin-top:.6rem;break-after:avoid}.lesson{font-size:12pt}.lesson h2{font-size:22pt}.lesson li{padding:.55rem 0}.lesson h3{margin-top:2rem}header{border-top:4pt solid #15345a!important;padding-top:6mm!important}header svg{max-width:130mm}body{background:white;font-size:11pt;color:#111}body>div{display:block}nav,.back,header a{display:none}main,header,section{margin:0;padding:0;background:none;color:#111}section{break-before:page}h2,h3{break-after:avoid}p,li,details{break-inside:avoid}header small{color:#111}details:not([open])>*:not(summary){display:block}details::details-content{content-visibility:visible}}
 </style>
 <div id="top"><nav aria-label="目录"><strong>使用说明书</strong>${nav}<a href="#keys">快捷键与课程路线</a>${index}</nav>
@@ -237,11 +247,17 @@ ${chapters}
 <li>接入助手，先读平台要求，再学 15、16。维护与更新看 18 到 20。</li></ul>
 <p>石阶创意由音跃Animato 提供，光尾创意由 Maple-Kaede 提供。使用第三方素材、声库或插件时请核对许可。</p></section>
 ${content}</main></div></html>\n`;
-const workbook = `# FuFumidi 7.5 实操课程与练习册
+const workbook = `# FuFumidi 7.6 实操课程与练习册
 
-桌面版 · 21 课与 6 个进阶练习 · 约 ${time} 分钟。配套 [使用说明书](./FuFumidi-7.5-manual.html) 和 [原创练习曲《晨光》](./Morning.mid)。
+桌面版 · 21 课与 6 个进阶练习 · 约 ${time} 分钟。配套 [使用说明书](./FuFumidi-7.6-manual.html) 和 [原创练习曲《晨光》](./Morning.mid)。
 
 默认按 F1 或点击左侧问号打开帮助。选择音乐工坊，先做每课的三步练习，再答题。第 1、5、8、11、12、13 课附进阶操作，另计练习时间。软件只记录答题进度。请在此处勾选实操成果，并在自己的目录保留阶段文件。第 9 至 16 课中，有些步骤需要额外的引擎、获准使用的音频或可选平台。没有这些条件可先练习判断与排错，实际操作留到条件齐备后再验收。
+
+## 7.6 选修练习
+
+- [ ] 打开音游，先跟《晨光》完成一局，再用沉浸演奏练同一曲。记录两个结果的差异。
+- [ ] 复制到谱面工坊，写入两条路线并分别预览。保留一个能从本机重新导入的关卡。详见[工坊指南](./RHYTHM.md)。
+- [ ] 打开「设置 → AI 接入」，用[四音示例](./AI-ACCESS.md)生成 C4、E4、G4、A4，送到工作台编辑。没有服务时可仅检查配置。
 
 ## 课程进度
 
@@ -284,7 +300,7 @@ ${lessons.filter(l=>studioLabs[l.id]).map(({id})=> {
 
 ${lessons.map((l,i)=>`${i+1}. **${'ABC'[l.correct]}　${l.answers[l.correct]}**　${l.why}`).join('\n')}
 `;
-for (const [name, data] of [['Morning.mid', midi], ['FuFumidi-7.5-manual.html', manual], ['FuFumidi-7.5-course.md', workbook]]) {
+for (const [name, data] of [['Morning.mid', midi], ['FuFumidi-7.6-manual.html', manual], ['FuFumidi-7.6-course.md', workbook]]) {
   const file = new URL('../docs/' + name, import.meta.url);
   if (process.argv.includes('--check')) {
     if (!readFileSync(file).equals(Buffer.from(data))) throw new Error('Regenerate ' + name);

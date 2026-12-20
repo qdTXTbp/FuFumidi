@@ -318,6 +318,11 @@ export interface UpdateRelease {
 }
 
 export interface Settings {
+  'ai.enabled'?: boolean;
+  'ai.provider_cmd'?: string;
+  'ai.source'?: 'manual'|'environment';
+  'ai.endpoint'?: string;
+  'ai.model'?: string;
   download_source?: 'auto' | 'cnb' | 'github';
   update_preferred_source?: string;
   theme?: string;
@@ -1176,6 +1181,17 @@ export interface StudioInput {
   device: number; name: string; api: 'Windows WASAPI' | 'ASIO'; rate: number; channels: number;
 }
 export interface FuBridge {
+  rhythm: {
+    catalog(): Promise<GeneralResult & { host?: string; levels?: Array<{
+      id: string; title: string; version: number; mode: string; author: string;
+      description: string; hash: string; size: number; kind: 'light'|'standard'|'deluxe';
+      parts: {hash: string; size: number}[];
+      devices?: string[]; media?: {hash:string;size:number;parts:string[]}[];
+    }> }>;
+    object(hash: string): Promise<GeneralResult & { host?: string; data?: Uint8Array }>;
+    cancel(hash: string): Promise<boolean>;
+    onProgress(cb: (p: {hash: string; received: number; total: number; host: string}) => void): () => void;
+  };
   studioInputs(): Promise<{ok:boolean; error?:string; inputs?:StudioInput[]}>;
   studioStartInput(opts: StudioInput & {block:number; exclusive:boolean}): Promise<{
     ok:boolean; error?:string; canceled?:boolean; frames?:number; rate?:number; path?:string;
@@ -1207,7 +1223,9 @@ export interface FuBridge {
   /** P2-6 AI 生成（可选、默认关）：生成文件一律带 AI 标注 */
   ai?: {
     status(): Promise<AiStatus>;
-    checkConfig(cmd: string): Promise<Pick<AiStatus, 'ready' | 'code' | 'route' | 'destination' | 'model'>>;
+    checkConfig(cmd: string, draft?: {source:string;endpoint:string;model:string;action?:string}): Promise<Pick<AiStatus, 'ready' | 'code' | 'route' | 'destination' | 'model'>>;
+    credentialInfo(): Promise<{available:boolean; stored:boolean; bound:boolean}>;
+    saveSettings(patch: Partial<Settings>, change: {action:'replace'|'forget'|'keep';value?:string}): Promise<GeneralResult & {code?:string}>;
     pickAudio(replaceToken?: string): Promise<{ ok: boolean; code?: string; items?: {token:string;name:string;size:number}[] }>;
     forgetAudio(): Promise<void>;
     cancel(): Promise<boolean>;

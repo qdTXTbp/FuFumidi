@@ -79,10 +79,10 @@ function sayErr(m: string, hint = '', detail = '') {
  *   其它 / 缺省 / editor → 编辑器页签 */
 type SingTab = 'editor' | 'banks' | 'maker';
 const asTab = (v: any): SingTab => (v === 'banks' ? 'banks' : (v === 'maker' ? 'maker' : 'editor'));
-// The same component is also embedded in the workbench and creation tabs.
+// Vocal editing is hosted only by the workbench. Old links redirect there.
 // Keep their parent route, toolbars and other cached editors in place.
 const hostPath = route.path;
-const embedded = hostPath === '/views' || hostPath === '/transcode';
+const embedded = hostPath === '/views';
 const visibleRoute = () => route.path === hostPath && (!embedded || route.query.tab === 'singer');
 const section = () => embedded ? route.query.singTab : route.query.tab;
 const tab = ref<SingTab>(asTab(section()));
@@ -1477,8 +1477,6 @@ const emptyKind = computed<'no-track' | 'empty-track' | ''>(() => {
   return '';
 });
 const isEmptyProject = computed(() => !!emptyKind.value);
-/** 空态里的「新建声部轨…」二级：引擎选型不占主按钮位（UX 复核第 4 条） */
-const newTrackOpen = ref(false);
 /* 音高曲线面板：**默认收起**。
    ★ 以前它跟着「详情」一起展开，一屏里卷帘只剩两个八度，而 0 个点的曲线还占着一大块空白
      （本轮 UX 复核第 2 条）。现在折叠状态独立记忆，轨上已经有曲线点时默认展开（别把用户的数据藏起来）。 */
@@ -2671,7 +2669,6 @@ function newProject() {
     store.studio = createStudio(t('未命名工程'),t('音轨 1'));
     syncVocalClock(store,store.studio.song);
     markSaved();
-    newTrackOpen.value = false;
   });
 }
 
@@ -2707,6 +2704,14 @@ watch(() => visibleRoute() ? section() : null, (q) => {
   else store.addTrack(want);
 }, { immediate: true });
 
+// The workbench toolbar delegates to these handlers so opening and saving keep
+// dirty-state protection, migration reports and the voice transport in sync.
+const vocalEditor = computed(() => ({
+  newProject, openProject, saveProject, dirty: dirty.value,
+  busy: projectBusy.value || busyImport.value || mixBusy.value,
+}));
+defineExpose({ vocalEditor });
+
 /* ------------------------------------------------------------ 小工具 */
 const sval = (e) => (e && e.target ? e.target.value : e);
 const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e); return Number.isFinite(v) ? v : d; };
@@ -2717,13 +2722,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <header v-if="!embedded" class="sing-head">
       <div class="sing-head-emblem"><Icon name="utau" :size="22" /></div>
       <div class="sing-head-copy">
-        <div class="sing-kicker">{{ t('创作') }} · {{ t('调教') }}</div>
+        <div class="sing-kicker">{{ t('工作台') }} · {{ t('调教') }}</div>
         <div class="sing-title-row"><h1>{{ t('调教') }}</h1><span class="sing-badge">{{ t('歌声合成') }}</span></div>
         <p>{{ t('选歌手、画音符、填词，渲染成人声。') }}</p>
-      </div>
-      <div class="sing-head-actions">
-        <button class="btn sm" @click="openProject"><Icon name="folder" :size="13" />{{ t('打开工程') }}</button>
-        <button class="btn sm primary" @click="importMidi"><Icon name="import" :size="13" />{{ t('导入') }} MIDI</button>
       </div>
     </header>
     <!-- ==================== 页签：编辑器 / 声库 ====================
@@ -2747,10 +2748,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="mic" :size="13" /> {{ t('声库制作') }}
         <i>{{ t('切片 · 标注 · 导出') }}</i>
       </button>
-      <div v-if="embedded" class="sing-head-actions">
-        <button class="btn sm" @click="openProject"><Icon name="folder" :size="13" />{{ t('打开工程') }}</button>
-        <button class="btn sm primary" @click="importMidi"><Icon name="import" :size="13" />{{ t('导入') }} MIDI</button>
-      </div>
     </div>
 
     <!-- 轨列表右键菜单（复制 / 清空 / 删除） -->
@@ -2763,9 +2760,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <button class="danger" @click="store.removeTrack(trackMenu.track.id); closeTrackMenu()"><Icon name="trash" :size="13" /> {{ t('删除这条轨') }}</button>
     </div>
 
-    <!-- 空态：主按钮是「打开工程 / 导入 MIDI」这类**开始做事**的动作；
-         引擎选型（DiffSinger / UTAU）是技术选型，收进「新建声部轨…」二级里，不占主位。
-         （本轮 UX 复核第 4 条：对空工程来说，把"新建 DiffSinger 轨"当唯一主按钮过重。） -->
     <div v-if="tab === 'editor' && emptyKind" class="sing-empty" data-guide="sing-empty">
       <div class="se-main">
         <Icon :name="emptyKind === 'no-track' ? 'utau' : 'spark'" :size="18" />
@@ -2776,20 +2770,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             : t('导入 MIDI、从曲库选一首，或用画笔在卷帘上写音符；选好声库后点「渲染本轨」') }}
         </span>
       </div>
-      <!-- ★ 这里只留**一个**主操作 + 一句指路：导入音频/MIDI/曲库选曲在左侧面板里已经各有一个，
-           横幅再平铺一遍就是"同文案同功能到处都有"（本轮 UX 复核第 9 条）。 -->
-      <div class="se-acts">
-        <button class="btn sm primary" @click="openProject"><Icon name="folder" :size="12" /> {{ t('打开工程') }}</button>
-        <button class="btn sm" data-guide="sing-new-track" @click="newTrackOpen = !newTrackOpen">
-          <Icon name="plus" :size="12" /> {{ t('新建声部轨…') }}
-        </button>
-        <span class="muted small se-go">{{ t('或从左侧「导入 MIDI / 从曲库选」开始') }}</span>
-      </div>
-      <div v-if="newTrackOpen" class="se-acts se-new">
-        <button class="btn sm" @click="addTrack('diffsinger')"><Icon name="spark" :size="12" /> DiffSinger</button>
-        <button class="btn sm" @click="addTrack('utau')"><Icon name="mic" :size="12" /> UTAU</button>
-        <button class="btn sm ghost" @click="setTab('banks')"><Icon name="box" :size="12" /> {{ t('装声库') }}</button>
-      </div>
     </div>
 
     <div class="sing" v-show="tab === 'editor'">
@@ -2799,17 +2779,17 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="layers" :size="14" />
         <b :title="t('声部轨 = 一条人声轨，用声库唱出来；伴奏轨是音频，只跟着播放不参与合成')">{{ t('轨道') }}</b>
         <span class="sp" />
-        <button class="ib" :title="t('新建 UTAU 轨')" @click="addTrack('utau')">
-          <Icon name="mic" :size="12" />
+        <button class="ib" data-guide="sing-new-track" :title="t('新建 UTAU 轨')" @click="addTrack('utau')">
+          <Icon name="plus" :size="12" /> UTAU
         </button>
         <button class="ib" :title="t('新建 DiffSinger 轨')" @click="addTrack('diffsinger')">
-          <Icon name="spark" :size="12" />
+          <Icon name="plus" :size="12" /> DiffSinger
         </button>
       </div>
 
       <!-- 导入：音频（伴奏轨，对应上游 UWavePart）与 MIDI -->
       <div class="trk-import">
-        <div class="trk-new-audio">
+        <div v-if="!embedded" class="trk-new-audio">
           <button class="ib wide" data-guide="sing-add-audio" :disabled="projectBusy || busyImport"
                   @click="store.addEmptyAudioTrack('audio')"><Icon name="plus" :size="12" />{{ t('空白音频轨') }}</button>
           <button class="ib wide" data-guide="sing-add-backing" :disabled="projectBusy || busyImport"
@@ -2931,10 +2911,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <div class="proj" data-guide="sing-project">
         <input class="ptitle text-input" :value="store.meta.title" :placeholder="t('工程标题')"
                @change="onTitle" />
-        <button class="btn" :title="t('新建一个空工程')" @click="newProject">
+        <button v-if="!embedded" class="btn" :title="t('新建一个空工程')" @click="newProject">
           <Icon name="plus" :size="12" /> {{ t('新建') }}
         </button>
-        <button class="btn" :title="t('打开工程（.fufumidi / OpenUTAU .ustx / .ust）')" @click="openProject">
+        <button v-if="!embedded" class="btn" :title="t('打开工程（.fufumidi / OpenUTAU .ustx / .ust）')" @click="openProject">
           <Icon name="folder" :size="12" /> {{ t('打开') }}
         </button>
         <!-- 工程级参数（P2-3）：BPM / 拍号 / 对齐偏移。三个都是**整个工程**的属性，
@@ -2969,17 +2949,15 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <span class="muted">ms</span>
         </label>
         <span class="sp" />
-        <!-- 工程状态徽标贴着保存按钮：它是**保存**这件事的状态，挂在条子最右边等于放错了地方 -->
         <span class="pstate" :class="projectState.kind" data-guide="sing-project-state"
               :title="store.projectPath || store.originalProject || t('还没有保存过（保存后会生成 .fufumidi 工程包）')">
           <Icon :name="projectState.kind === 'dirty' ? 'edit' : (projectState.kind === 'saved' ? 'check' : 'info')" :size="11" />
           {{ projectState.text }}
         </span>
-        <!-- 显式提交只有这里一处：写工程文件（参数改动都是即时生效的） -->
-        <button class="btn" :class="{ primary: dirty }" data-guide="sing-save" :disabled="projectBusy" :title="t('保存到当前工程文件（Ctrl+S）')" @click="saveProject(false)">
+        <button v-if="!embedded" class="btn" :class="{ primary: dirty }" data-guide="sing-save" :disabled="projectBusy" :title="t('保存到当前工程文件（Ctrl+S）')" @click="saveProject(false)">
           <Icon name="save" :size="12" /> {{ t('保存') }}
         </button>
-        <button class="btn" :title="t('换一个文件保存')" :disabled="projectBusy" @click="saveProject(true)">
+        <button v-if="!embedded" class="btn" :title="t('换一个文件保存')" :disabled="projectBusy" @click="saveProject(true)">
           <Icon name="copy" :size="12" /> {{ t('另存为') }}
         </button>
       </div>
@@ -3880,9 +3858,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .se-main { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex: 1 1 340px; }
 .se-main > b { font-size: var(--fs-md); white-space: nowrap; }
 .se-main > .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.se-acts { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
-/* 「新建声部轨…」展开后的引擎二选一：单独一行、稍微缩进，表明它是二级选择 */
-.se-new { flex-basis: 100%; padding-left: 26px; opacity: .96; }
 .edt-msg.hint { color: var(--stone); }
 /* 多选批量工具行（P2-1）与歌词告警（P2-5） */
 /* 音素级编辑面板（P2-2） */
@@ -4263,7 +4238,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
   color: var(--brand-text); background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .info-dot { font-size: var(--fs-xs); color: var(--stone); cursor: help; }
-.se-go { flex: 1 1 auto; }
 .curves-grid { display: flex; flex-direction: column; gap: var(--sp-1); max-height: 200px; overflow-y: auto; }
 .curve-row { display: flex; align-items: center; gap: var(--sp-2); }
 .curve-row input { width: 84px; }
@@ -4298,7 +4272,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .sing-title-row h1 { margin: 0; font-size: var(--fs-xl); line-height: 1.2; color: var(--text); }
 .sing-badge { padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent-sky) 30%, transparent); color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 8%, transparent); font-size: var(--fs-xs); }
 .sing-head-copy p { margin: 3px 0 0; color: var(--text2); font-size: var(--fs-sm); }
-.sing-head-actions { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 .sing-nav { display: flex; align-items: center; gap: var(--sp-1); padding: 5px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 70%, transparent); flex: none; border-bottom: 1px solid var(--hairline); }
 .sn-tab { border: 0; border-radius: var(--r-md); background: transparent; padding: 8px 13px; gap: var(--sp-2); color: var(--text2); }
 .sn-tab i { opacity: .65; }
@@ -4311,7 +4284,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .trk-head { border-bottom-color: var(--hairline); }
 .sing-banks, .sing-maker { border: 1px solid var(--hairline); border-radius: var(--r-lg); overflow: hidden; background: color-mix(in srgb, var(--surface) 58%, transparent); }
 .sing-page.sing-embedded { container:sing-tools / inline-size; padding:6px 8px; gap:calc(var(--sp-1) * 1.5); }
-.sing-embedded .sing-head-actions { margin-left:auto; flex:none; }
+.sing-embedded .trk-head .ib { width:auto; min-width:0; gap:2px; padding-inline:5px; font-size:var(--fs-sm); }
 .sing-embedded .sing-nav { overflow-x:auto; flex-wrap:nowrap; scrollbar-width:thin; }
 .sing-embedded .sn-tab { flex:none; }
 .sing-embedded .sing-empty { padding:5px 8px; }
@@ -4321,6 +4294,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
   .sing-embedded .sn-tab i, .sing-embedded .sing-empty .se-main > .muted { display:none; }
   .sing-embedded .sn-tab { padding:6px 9px; }
 }
-@media (max-width: 900px) { .sing-head { flex-wrap: wrap; } .sing-head-actions { margin-left: 0; } .sing-nav { flex-wrap: wrap; } }
+@media (max-width: 900px) { .sing-head { flex-wrap: wrap; } .sing-nav { flex-wrap: wrap; } }
 
 </style>

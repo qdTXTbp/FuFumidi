@@ -1,0 +1,3 @@
+# The game verifies exact object bytes on both download routes.
+objects/* -text
+index.json text eol=lf

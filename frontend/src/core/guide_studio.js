@@ -55,7 +55,7 @@ export const studioLabs = {
   },
   pitch: {
     title: '乐句试听和整轨交付',
-    route: 'transcode?tab=singer',
+    route: 'views?tab=singer',
     steps: [
       '在同一首工程里先完整渲染一次。记下需要修正的两个字，听清前一字的收尾和后一字的起音。',
       '只改一个长音的音高或颤音，先试听该句及相邻音，确认没有断口。局部试听方便比较细节，整轨成品仍需重新生成。',

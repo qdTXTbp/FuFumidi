@@ -90,6 +90,22 @@
   --accent-sapphire-bright: #3d74e8;
   --on-sapphire: #ffffff;
   --ornament: #d2b679;
+  /* 音游画布上的文字与按键始终叠在深色插画上。其余控件沿用主题语义色。 */
+  --rh-dark: #04142f;
+  --rh-white: #f3fbff;
+  --rh-soft: #d0e7ff;
+  --rh-deep: #071e3f;
+  --rh-cyan: #96deff;
+  --rh-gold: #ffda92;
+  --rh-sun: #fff8e2;
+  --rh-show: #287468;
+  --rh-event: #6955b5;
+  --rh-pad: #0f294b;
+  --rh-raised: #225a8e;
+  --rh-ice: #c5f3ff;
+  --rh-mint: #95edcf;
+  --rh-pressed: #2976a9;
+  --rh-shadow: #001030;
   --wallpaper-scrim: rgba(6,19,31,.26);
   /* 七元素数据色：可视化、轨道、图表共用同一套（不做彩虹装饰，只做语义） */
   --data-1: #ff5530; --data-2: #ffb340; --data-3: #ffe066; --data-4: #3ecf8e;

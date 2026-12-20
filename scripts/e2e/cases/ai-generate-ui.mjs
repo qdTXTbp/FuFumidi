@@ -1,4 +1,4 @@
-// E2E：P2-6 AI 生成（可选、默认关）—— 专家开关可见、IPC 状态正确、未配置时明确拒绝。
+// E2E：P2-6 AI 生成（可选、默认关）—— 普通模式下 AI 页签可见、IPC 状态正确、未配置时明确拒绝。
 export default async function (app) {
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000, message: 'E2E 测试钩子已注册' });
   // 默认关闭：IPC 状态必须是 disabled（不是"假成功"）
@@ -7,31 +7,28 @@ export default async function (app) {
   const rejected = await app.eval("window.fuBridge.ai.generate({ kind: 'midi', prompt: 'e2e' })");
   app.assert(rejected && rejected.ok === false && rejected.code === 'disabled', '关闭时生成被拒绝：' + JSON.stringify(rejected));
 
-  // 打开专家模式后，功能页出现 AI 生成开关
-  await app.eval("window.fuBridge.saveSettings({ advanced_mode: true }).then(() => true)");
+  // 在普通模式检查独立的 AI 接入页
+  await app.eval("window.fuBridge.saveSettings({ advanced_mode: false }).then(() => true)");
   await app.eval('location.reload()');
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 30000, message: '重载后钩子仍在' });
   await app.waitFor('!!document.querySelector("[data-guide=topbar-settings]")', { timeout: 20000 });
   await app.eval("document.querySelector('[data-guide=topbar-settings]').click()");
   await app.waitFor('!!document.querySelector("[data-guide=settings-search-input]")', { timeout: 20000 });
-  await app.eval("(document.querySelector('[data-guide=set-tab-feature]') || { click() {} }).click()");
-  await app.waitFor('!!document.querySelector("[data-guide=ai-generate-row]")', { timeout: 20000, message: '专家模式下 AI 生成行出现' });
+  await app.eval("(document.querySelector('[data-guide=set-tab-ai]') || { click() {} }).click()");
+  await app.waitFor('!!document.querySelector("[data-guide=ai-generate-row]")', { timeout: 20000, message: '普通模式下 AI 页独立可用' });
 
-  // 打开开关但命令留空 → not-configured
+  // 未填写命令时，留在设置内说明原因，不提交「已启用但不可用」的状态。
+  await app.waitFor('!document.querySelector("[data-guide=settings-save]").disabled');
   await app.eval("(() => { const c = document.querySelector('[data-guide=ai-generate-toggle]'); if (!c.checked) c.click(); return c.checked; })()");
   await app.eval("document.querySelector('[data-guide=settings-save]').click()");
-  await new Promise((r) => setTimeout(r, 400));
+  await app.waitFor('!!document.querySelector("[data-guide=ai-config-result].warn")');
   const noCmd = await app.eval('window.fuBridge.ai.status()');
-  app.assert(noCmd && noCmd.enabled === true && noCmd.code === 'not-configured', '开启但未配置命令：' + JSON.stringify(noCmd));
+  app.assert(noCmd.enabled === false, '配置不完整时保持关闭');
 
-  // 配置一个能启动但不出 result.json 的命令 → 必须报 bad-result，而不是假成功
-  await app.eval("document.querySelector('[data-guide=topbar-settings]').click()");
-  await app.waitFor('!!document.querySelector("[data-guide=settings-search-input]")', { timeout: 20000 });
-  await app.eval("(document.querySelector('[data-guide=set-tab-feature]') || { click() {} }).click()");
-  await app.waitFor('!!document.querySelector("[data-guide=ai-generate-cmd]")', { timeout: 20000 });
+  // 配置一个能启动但不出 result.json 的命令，必须报 bad-result。
   await app.eval("(() => { const i = document.querySelector('[data-guide=ai-generate-cmd]'); i.value = 'node scripts/e2e/fixtures/fake-ai-noresult.cjs'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
   await app.eval("document.querySelector('[data-guide=settings-save]').click()");
-  await new Promise((r) => setTimeout(r, 400));
+  await app.waitFor('!document.querySelector("[data-guide=settings-save]")');
   const ready = await app.eval('window.fuBridge.ai.status()');
   app.assert(ready && ready.code === 'ready', '配置命令后 ready：' + JSON.stringify(ready));
   const bad = await app.eval("window.fuBridge.ai.generate({ kind: 'midi', prompt: 'e2e bad result' })");

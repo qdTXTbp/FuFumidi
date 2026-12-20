@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { compileScript, parse } from 'vue/compiler-sfc';
 import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
+import { VOCAL_TABS, WORKSPACE_TABS, CREATE_TABS } from '../src/core/workspace_tabs.js';
+import { VIEW_TABS } from '../src/core/nav_history.js';
 
 const src = fileURLToPath(new URL('../src/', import.meta.url));
 const read = file => readFileSync(join(src, file), 'utf8');
@@ -58,10 +60,29 @@ test('静态图标、菜单与页签配置、播放模式、任务类型和条�
   for (const name of ['pin','warn','repeat1','repeatAll','modeOnce','skipGap','extension']) assert.ok(refs.has(name), name);
 });
 
+test('调教和翻唱只在工作台出现，快捷入口和历史复用同一份配置', () => {
+  const all = [...WORKSPACE_TABS, ...CREATE_TABS];
+  assert.deepEqual(VOCAL_TABS.map(({id, label, ic}) => [id,label,ic]), [['singer','调教','utau'],['cover','翻唱','mic']]);
+  for (const v of VOCAL_TABS) {
+    assert.ok(WORKSPACE_TABS.includes(v));
+    assert.equal(all.filter(tab => tab.id === v.id || tab.label === v.label).length, 1);
+  }
+  assert.deepEqual(VIEW_TABS.views, WORKSPACE_TABS.map(t => t.id));
+  assert.deepEqual(VIEW_TABS.transcode, CREATE_TABS.map(t => t.id));
+  assert.match(read('stores/app.ts'), /\.\.\.VOCAL_TABS,/);
+  assert.match(read('views/ViewViews.vue'), /WORKSPACE_TABS as tabs/);
+  assert.match(read('views/ViewTranscode.vue'), /CREATE_TABS as tabs/);
+  assert.doesNotMatch(read('views/ViewTranscode.vue'), /ViewSing|ViewCover/);
+});
+
 test('同组功能的图形可区分，窄屏更多菜单与播放栏工具一致', () => {
   for (const page of ['ViewViews', 'ViewTranscode', 'ViewMusic']) {
-    const tabs = [...read('views/'+page+'.vue').matchAll(/\bic: '([-\w]+)'/g)].map(m => m[1]);
-    assert.ok(tabs.length >= 4, page);
+    const tabs = page === 'ViewViews' ? WORKSPACE_TABS.map(t => t.ic) :
+      page === 'ViewTranscode' ? CREATE_TABS.map(t => t.ic) :
+      [...read('views/'+page+'.vue').matchAll(/\bic: '([-\w]+)'/g)].map(m => m[1]);
+    if (page === 'ViewViews') assert.deepEqual(tabs, ['edit', 'lyrics', 'chart', 'arrange', 'utau', 'mic']);
+    else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'convert', 'scan']);
+    else assert.ok(tabs.length >= 4, page);
     assert.equal(new Set(tabs).size, tabs.length, page);
   }
   const player = read('components/PlayerBar.vue');

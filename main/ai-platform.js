@@ -8,16 +8,19 @@ const MAX_MIDI = 8 * 1024 * 1024;
 const AUDIO_EXT = ['wav','mp3','flac','ogg','m4a','aac','opus'];
 const fail = code => { throw Object.assign(new Error(code),{publicCode:code}); };
 
-function platformConfig(cmd) {
+function platformConfig(cmd,settings={}) {
   if (!['@platform','@midi-api'].includes(cmd)) return null;
-  const model = String(process.env.FUFUMIDI_AI_MODEL || '').trim();
+  const manual=settings['ai.source']==='manual';
+  const model=String((manual?settings['ai.model']:process.env.FUFUMIDI_AI_MODEL)||'').trim();
+  const url=String((manual?settings['ai.endpoint']:process.env.FUFUMIDI_AI_ENDPOINT)||'').trim();
+  if(url.length>2048||model.length>160||/[\r\n\0]/.test(url+model)||!/^https?:\/\//i.test(url))fail('endpoint');
   let endpoint;
-  try { endpoint = new URL(process.env.FUFUMIDI_AI_ENDPOINT); } catch { fail('endpoint'); }
+  try { endpoint = new URL(url); } catch { fail('endpoint'); }
   const local = ['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname);
   if ((endpoint.protocol !== 'https:' && !(local && endpoint.protocol === 'http:')) ||
       endpoint.username || endpoint.password || endpoint.hash || endpoint.search ||
       (cmd === '@platform' && !model)) fail('endpoint');
-  return {endpoint,model,local,kind:cmd.slice(1)};
+  return {endpoint,model,local,manual,kind:cmd.slice(1)};
 }
 
 async function verifyInput(input) {
@@ -102,10 +105,9 @@ async function limitedBody(res,limit) {
   }
   return Buffer.concat(parts,size);
 }
-async function platformMidi(config,req,input,signal) {
+async function platformMidi(config,req,input,signal,key='') {
   const {endpoint,model,kind} = config;
   const headers = {};
-  const key = process.env.FUFUMIDI_AI_API_KEY;
   if (key) headers.Authorization = 'Bearer '+key;
   let body;
   if (kind === 'midi-api') {

@@ -168,6 +168,16 @@ class Harness {
     throw new Error("waitFor 超时" + (message ? "：" + message : "") + " — " + expr + (lastErr ? "（最后错误：" + lastErr.message + "）" : ""));
   }
 
+  // Use the same choices a Chinese-language user makes on a new profile.
+  // The renderer's E2E hook can be ready before settings and the language modal.
+  async completeFirstRun() {
+    await this.waitFor('!!document.querySelector(".lang-welcome-mask .lw-item")', { timeout: 20000, message: '首次选择语言' });
+    await this.click('.lang-welcome-mask .lw-item');
+    await this.waitFor('!document.querySelector(".lang-welcome-mask") && !!document.querySelector(".guide-mask")');
+    await this.key('Escape');
+    await this.waitFor('!document.querySelector(".guide-mask,.lang-welcome-mask,.cl-mask") && localStorage.getItem("fufumidi_lang")==="zh"');
+  }
+
   async clickText(text, { includes = true } = {}) {
     const q = JSON.stringify(String(text));
     const mode = includes ? "includes" : "===";
@@ -284,6 +294,7 @@ export async function launchApp(opts = {}) {
     env: Object.assign({}, process.env, {
       FUFUMIDI_E2E: "1",
       FUFUMIDI_E2E_DATA_ROOT: dataRoot,
+      FUFUMIDI_AI_CMD: "", FUFUMIDI_AI_MODEL: "", FUFUMIDI_AI_ENDPOINT: "", FUFUMIDI_AI_API_KEY: "",
     }, opts.env || {}),
     stdio: ["ignore", "pipe", "pipe"],
   });

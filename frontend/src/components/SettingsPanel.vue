@@ -1,6 +1,8 @@
 <script setup>
 // 设置面板。页签和搜索入口共用 data-setting 锚点。
 import AiProviderSettings from './AiProviderSettings.vue';
+import { aiDraft, aiFields, aiChange, aiPreview, aiIssue, AI_ERRORS } from '../core/ai_setup.js';
+import { useTasksStore } from '../stores/tasks';
 import LibraryRepair from './LibraryRepair.vue';
 import { previewCleanup } from '../core/previewCleanup.js';
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
@@ -40,6 +42,9 @@ import {
 
 const bridge = window.fuBridge;
 const settingsStore = useSettingsStore();
+const taskStore = useTasksStore();
+const provider = reactive(aiDraft());
+let originalProvider = '';
 
 /* ---------------- 播放偏好（跳空白 / 方向键步长 / 长按倍数）----------------
    值放在 core/playback_prefs.js（单一来源，App.vue 的键盘与播放器都读它），
@@ -63,6 +68,7 @@ const TABS = computed(() => [
   { id: 'sound', label: t('音效'), icon: 'volume' },
   { id: 'gpu', label: 'GPU', icon: 'zap' },
   { id: 'feature', label: t('功能'), icon: 'folder' },
+  { id: 'ai', label: t('AI 接入'), icon: 'spark' },
   { id: 'keys', label: t('快捷键'), icon: 'kbd' },
   { id: 'cloud', label: t('云同步'), icon: 'cloud' },
   { id: 'update', label: t('更新'), icon: 'download' },
@@ -116,12 +122,11 @@ async function gotoSetting(entry) {
   const a = SHORTCUTS.find(item => 'shortcut_' + item.id === entry.id);
   if (a) shortcutGroup.value = a.group;
   switchTab(entry.tab);
-  const needsExpert = entry.id === 'ai_mode' && !form.advanced_mode;
-  const id = needsExpert ? 'expert_mode' : entry.id;
+  const id = entry.id;
   await nextTick();
   const el = cardRef.value?.querySelector('[data-setting="' + id + '"]');
   if (!el) return;
-  if (needsExpert) toast(t('请先开启专家模式，再设置 AI。'));
+  if (el.tagName === 'DETAILS') el.open = true;
   flashed?.classList.remove('set-flash');
   flashed = el;
   clearTimeout(setFlashTimer);
@@ -160,8 +165,6 @@ const form = reactive({
   engine_path: '', engine_mode: 'universal', perf_mode: 'quality', batch_concurrency: 'auto',
   output_dir: '', export_dir: '', name_rule: '', watch_dir: '', watch_enabled: false, file_assoc: true,
   advanced_mode: false,   // P1-12 专家模式（默认关 = 普通模式，隐藏 OMR/翻唱/GPU 入口）
-  ai_enabled: false,      // P2-6 AI 生成（可选、默认关；仅专家模式可见）
-  ai_provider_cmd: '',    // 自备程序或平台标识，凭据只从启动环境读取
 });
 
 /* ---------------- 更新 ---------------- */
@@ -244,8 +247,12 @@ async function load() {
   form.watch_enabled = !!s.watch_enabled;
   form.file_assoc = s.file_assoc !== false;
   form.advanced_mode = !!s.advanced_mode;
-  form.ai_enabled = s['ai.enabled'] === true;
-  form.ai_provider_cmd = s['ai.provider_cmd'] || '';
+  Object.assign(provider,aiDraft(s));
+  originalProvider = JSON.stringify(aiFields(provider));
+  if (bridge?.ai?.credentialInfo) {
+    const info = await bridge.ai.credentialInfo().catch(() => null);
+    if (info) { provider.available=info.available; provider.stored=info.stored; }
+  }
   // 更新通道：这里必须用**纯归一化**，不能调 rememberUpdateChannel ——
   // 后者会把值写回 localStorage 与设置，而 s 可能来自 store 的内存缓存（未必最新），
   // 会把用户刚选的通道反向覆盖成旧值，表现为「选了测试版，重开设置又变回正式版」。
@@ -1450,16 +1457,16 @@ async function repairIntegrity() {
 const integrityOk = computed(() => !!(state.integrity && state.integrity.ok));
 
 /* ---------------- 保存 / 取消 ---------------- */
-async function apply() {
+async function apply(launch=false) {
   if (initializing.value || loadFailed.value || saving.value || hkBusy.value) return;
   stopRecording();
   if (keysDirty.value && firstIssue.value) { showIssue(); return; }
   saving.value = true;
-  try { await saveForm(); }
+  try { await saveForm(launch===true); }
   catch { toast(t('设置保存失败'), 'error'); }
   finally { saving.value = false; }
 }
-async function saveForm() {
+async function saveForm(launch) {
   const payload = {
     theme: form.theme, accent: form.accent, ui_mode: form.mode,
     font_size: form.font_size, density: form.density, ui_scale: form.ui_scale, lang: form.lang,
@@ -1469,13 +1476,36 @@ async function saveForm() {
     output_dir: form.output_dir, 'export.default_dir': form.export_dir, name_rule: form.name_rule,
     watch_dir: form.watch_dir, watch_enabled: form.watch_enabled,
     file_assoc: form.file_assoc, advanced_mode: form.advanced_mode,
-    'ai.enabled': form.ai_enabled, 'ai.provider_cmd': form.ai_provider_cmd,
   };
   // Include legacy bindings on the first explicit Save. Failed IPC leaves the
   // current session and the browser cache untouched, including explicit unbinds.
   const keys = { ...draft };
   payload.app_shortcuts_v1 = keys;
-  const result = await settingsStore.save(payload);
+  const ai = aiFields(provider);
+  const change = aiChange(provider);
+  const changed = originalProvider!==JSON.stringify(ai) || change.action!=='keep';
+  const rejectAi = code => {
+    provider.error=AI_ERRORS[code]||'配置检查失败，请重试';
+    switchTab('ai');
+  };
+  const issue = aiIssue(provider);
+  if (issue) { rejectAi(issue); return; }
+  if (launch || changed && (ai['ai.provider_cmd']||change.action==='replace'||ai['ai.enabled'])) {
+    const checked = await bridge?.ai?.checkConfig(...aiPreview(provider));
+    if (!checked?.ready) { rejectAi(checked?.code); return; }
+  }
+  const previous = settingsStore.settings || {};
+  const watchChanged = previous.watch_dir !== form.watch_dir || previous.watch_enabled !== form.watch_enabled;
+  const associationChanged = (previous.file_assoc !== false) !== form.file_assoc;
+  let result;
+  if (changed) {
+    if (!bridge?.ai?.saveSettings) { rejectAi('save');return; }
+    Object.assign(payload,ai);
+    result = await bridge.ai.saveSettings(payload,change);
+    if (!result?.ok) { rejectAi(result?.code);return; }
+    provider.key='';provider.forget=false;originalProvider=JSON.stringify(ai);
+    settingsStore.setLocal(payload);
+  } else result = await settingsStore.save(payload);
   if (!result?.ok) { toast(t('设置保存失败'), 'error'); return; }
   if (keysDirty.value && !saveShortcuts(keys, { persisted: true }).ok) {
     toast(t('应用内快捷键保存失败，请检查本地存储。'), 'error');
@@ -1487,15 +1517,19 @@ async function saveForm() {
   setLang(form.lang);
   try { localStorage.setItem('fufumidi_lang', form.lang); } catch (e) {}
   // 监视文件夹（立即应用）
-  if (bridge && bridge.setFolderWatch) {
+  if (watchChanged && bridge && bridge.setFolderWatch) {
     bridge.setFolderWatch(form.watch_dir, form.watch_enabled).catch(() => {});
   }
   // MIDI 文件关联（Windows 注册表，立即应用）
-  if (bridge && bridge.fileAssoc) {
+  if (associationChanged && bridge && bridge.fileAssoc) {
     bridge.fileAssoc(form.file_assoc).catch(() => {});
   }
   toast(t('设置已保存'));
   state.ui.settingsOpen = false;
+  if (launch) {
+    taskStore.openAssistant=true;
+    app.setView('transcribe');
+  }
 }
 function cancel() { if (!saving.value) state.ui.settingsOpen = false; }
 /** P1-7：打开「关于与许可」页（关掉设置浮层再跳） */
@@ -1524,7 +1558,9 @@ onMounted(() => {
   window.addEventListener('blur', stopRecording);
   if (bridge && bridge.onFolderWatch) offWatch = bridge.onFolderWatch(onFolderWatch);
 });
-onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {} 
+onBeforeUnmount(() => {
+  provider.key = '';
+  try { offWatch && offWatch(); } catch (e) {}
   clearTimeout(setFlashTimer);
   window.removeEventListener('blur', stopRecording);
   window.removeEventListener('keydown', hkOnKeydown, true);
@@ -1592,6 +1628,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
       </div>
       <div class="settings-body" :inert="saving || initializing || loadFailed" :aria-busy="initializing" role="tabpanel" :aria-label="sectionName(tab)">
         <div v-if="tab === 'sound'" data-setting="sound"><SoundSettings /></div>
+        <AiProviderSettings v-else-if="tab === 'ai'" :draft="provider" @launch="apply(true)" />
 
         <!-- ============ GPU 加速 ============ -->
         <div v-else-if="tab === 'gpu'" data-setting="gpu_install">
@@ -1827,16 +1864,6 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
             </div>
             <div class="fr-ctl">
               <label class="ov-check"><input type="checkbox" v-model="form.advanced_mode" data-guide="expert-mode-toggle" /> {{ t('显示高级入口') }}</label>
-            </div>
-          </div>
-          <div v-if="form.advanced_mode" class="field-row top" style="flex-wrap:wrap" data-setting="ai_mode" data-guide="ai-generate-row">
-            <div style="flex:1 1 200px">
-              <div class="fr-label">{{ t('AI 生成（可选）') }}</div>
-              <div class="fr-hint">{{ t('平台地址和模型从启动环境读取。请勿填写密钥。检查配置不会发送请求。') }}</div>
-            </div>
-            <div class="fr-ctl col" style="flex:1 1 260px;min-width:0">
-              <label class="ov-check"><input type="checkbox" v-model="form.ai_enabled" data-guide="ai-generate-toggle" /> {{ t('允许 AI 生成') }}</label>
-              <AiProviderSettings v-model="form.ai_provider_cmd" />
             </div>
           </div>
           <div class="field-row" data-setting="output_dir">
@@ -2337,7 +2364,8 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
   .settings-search:focus-within { border-color: var(--accent); }
   .settings-search-input { width: 100%; min-width: 0; min-height: 28px; }
   .settings-search-results { max-width: 80vw; max-height: min(320px, 55vh); }
-  .settings-tabs .ov-tab { flex: 1 0 auto; padding: var(--sp-2); }
+  .settings-tabs .ov-tab { flex: 1 0 auto; padding: var(--sp-2); white-space: nowrap; }
+  .settings-tabs { overflow-x: auto; }
   .settings-tabs .ov-tab.active { background: var(--accent); color: var(--on-accent); }
   .section-select { display: none; }
   .settings-body { padding: 0 var(--sp-2); }

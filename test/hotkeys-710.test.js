@@ -108,11 +108,14 @@ test('local key assignments ignore stale SQLite values and do not enter shared s
   const ctx = { module: {}, process: { platform: 'win32', versions: {}, env: {} }, require(name) {
     if (name === 'electron') return { app: { isPackaged: false } };
     if (name === './settings') return { DEFAULT_SETTINGS: {} };
+    if (name === './ai-credentials') return require('../main/ai-credentials');
     if (name === 'path' || name === 'fs') return require(name);
     throw Error(name);
   } };
   runInNewContext(readFileSync(join(__dirname, '../main/settings-ipc.js'), 'utf8'), ctx);
-  let snapshot = { theme: 'old', global_hotkeys: { next: key('F3') }, app_shortcuts_v1: { prev: 'F4' } };
+  disk['ai.key_ticket'] = 'fixture-ticket';
+  disk['ai.model'] = 'local-choice';
+  let snapshot = { 'ai.model':'stale', 'ai.api_key':'fixture-only', theme: 'old', global_hotkeys: { next: key('F3') }, app_shortcuts_v1: { prev: 'F4' } };
   ctx.module.exports.registerSettingsIpc({
     ipcMain: { handle: (topic, fn) => { handlers[topic] = fn; } },
     readSettings: () => ({ ...disk }),
@@ -122,9 +125,13 @@ test('local key assignments ignore stale SQLite values and do not enter shared s
   save({ next: key('F8') });
   const first = await handlers['settings:load']();
   assert.equal(first.global_hotkeys.next.accel, 'F8');
+  assert.equal(first['ai.model'],'local-choice');
+  assert.ok(!('ai.api_key' in first) && !('ai.key_ticket' in first));
   assert.ok(!('app_shortcuts_v1' in first));
   await handlers['settings:save'](null, { global_hotkeys: {}, app_shortcuts_v1: { prev: 'F9' }, theme: 'blue' });
   assert.equal(snapshot.theme, 'blue');
+  assert.equal(disk['ai.key_ticket'],'fixture-ticket');
+  assert.equal(Object.keys(snapshot).some(k=>k.startsWith('ai.')),false);
   assert.ok(!('app_shortcuts_v1' in snapshot) && !('global_hotkeys' in snapshot));
   manager.dispose();
   assert.equal(manager.init().active.next, 'F8');

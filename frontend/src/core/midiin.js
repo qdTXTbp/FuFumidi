@@ -17,6 +17,36 @@ export function watchMidiInputs(notify) {
   return () => listeners.delete(notify);
 }
 
+// A temporary performance must not replace the recording device or its handlers.
+let performanceInput = null;
+export async function listenForPerformance(id, message, lost) {
+  const api = await midiAccess();
+  const input = api?.inputs.get(id);
+  if (!input || input.state === 'disconnected') throw Error('noDevice');
+  const temporary = input.connection !== 'open';
+  await input.open?.();
+  const prior = performanceInput;
+  prior?.dispose();
+  const onChange = () => { if (input.state === 'disconnected') lost?.(); };
+  const handle = e => {
+    const event = parseChannelMessage(e.data);
+    if (event) message(event, e.timeStamp || nowMs());
+  };
+  let closed = false;
+  function dispose() {
+    if (closed) return;
+    closed = true;
+    input.removeEventListener('midimessage', handle);
+    api.removeEventListener?.('statechange', onChange);
+    if (performanceInput?.input === input) performanceInput = null;
+    if (temporary && activeInput !== input) input.close?.()?.catch?.(() => {});
+  }
+  input.addEventListener('midimessage', handle);
+  api.addEventListener?.('statechange', onChange);
+  performanceInput = {input, dispose};
+  return dispose;
+}
+
 /** 统一时间源：录音用 performance.now()，保证与播放时钟同一单调时基 */
 function nowMs() {
   try { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); } catch (e) { return Date.now(); }
@@ -120,7 +150,7 @@ export async function selectMidiInput(id, handlers = {}) {
     }
     activeInput = input;
     input.onmidimessage = msg => {
-      if (activeInput !== input || token !== generation) return;
+      if (activeInput !== input || token !== generation || performanceInput?.input === input) return;
       const ev = parseChannelMessage(msg.data);
       if (!ev || (handlers.channel >= 0 && ev.ch !== handlers.channel)) return;
       const now = nowMs();

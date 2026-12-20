@@ -12,7 +12,7 @@ import StudioRecorder from './StudioRecorder.vue';
 import StudioTransport from './StudioTransport.vue';
 const recordingTarget = ref(null);
 
-const props = defineProps({ launcher:Boolean, vocalTab:Boolean });
+const props = defineProps({ launcher:Boolean, vocalTab:Boolean, vocalEditor:Object });
 const app = useAppStore(), singer = useSingerStore();
 const emit = defineEmits(['addMidi']);
 const busy = ref(false);
@@ -37,7 +37,7 @@ function copyMelody() {
     app.setView('singer');
   });
 }
-const lock = computed(() => busy.value || singer.busy || !!recordingTarget.value);
+const lock = computed(() => busy.value || singer.busy || props.vocalEditor?.busy || !!recordingTarget.value);
 const warn = msg => app.toast(msg, 'warn');
 const trackName = drum => drum ? t('鼓组轨') : t('音轨 1');
 
@@ -69,11 +69,13 @@ async function start(drum = false) {
   return true;
 }
 function newProject() {
+  if (props.vocalEditor) return props.vocalEditor.newProject();
   return task(async () => {
     if (await start()) app.setView('edit');
   });
 }
 function openProject() {
+  if (props.vocalEditor) return props.vocalEditor.openProject();
   return task(async () => {
     if (!await mayReplace()) return;
     const error = await singer.openProject();
@@ -99,6 +101,7 @@ async function linkCurrent() {
 }
 
 function saveProject(asCopy = false) {
+  if (props.vocalEditor) return props.vocalEditor.saveProject(asCopy);
   return task(async () => {
     if (!await linkCurrent()) return;
     const error = await singer.saveProject(asCopy);
@@ -112,6 +115,8 @@ function addMidi(drum) {
   else void task(() => start(drum));
 }
 function addAudio(role) {
+  // In the voice editor the target is already known, even before the first MIDI import.
+  if (props.vocalEditor) return singer.addEmptyAudioTrack(role);
   return task(async () => {
     if (!await linkCurrent()) return;
     singer.addEmptyAudioTrack(role);
@@ -173,19 +178,20 @@ defineExpose({newProject, saveProject, openProject});
   </template>
   <div v-else class="studio-bar card" data-guide="studio-bar">
     <div class="studio-controls">
-      <button class="btn sm" :class="{ primary: !song }" :disabled="lock" @click="newProject"><Icon name="plus" :size="14" />{{ t('新建工程') }}</button>
+      <button class="btn sm" :class="{ primary: !song && !props.vocalEditor }" :disabled="lock" @click="newProject"><Icon name="plus" :size="14" />{{ t('新建工程') }}</button>
       <button class="btn sm" :disabled="lock" @click="openProject"><Icon name="folder" :size="14" />{{ t('打开工程') }}</button>
-      <button v-if="song" class="btn sm" :disabled="lock" @click="saveProject()"><Icon name="save" :size="14" />{{ active ? t('保存工程') : t('另存为工程') }}</button>
-      <button v-if="active && singer.projectPath" class="btn sm" :disabled="lock" @click="saveProject(true)">{{ t('另存为') }}</button>
+      <button v-if="props.vocalEditor" class="btn sm" :class="{ primary: props.vocalEditor.dirty }" data-guide="sing-save" :disabled="lock" :title="t('保存到当前工程文件（Ctrl+S）')" @click="saveProject()"><Icon name="save" :size="14" />{{ t('保存工程') }}</button>
+      <button v-else-if="song" class="btn sm" :disabled="lock" @click="saveProject()"><Icon name="save" :size="14" />{{ active ? t('保存工程') : t('另存为工程') }}</button>
+      <button v-if="props.vocalEditor || (active && singer.projectPath)" class="btn sm" :disabled="lock" @click="saveProject(true)">{{ t('另存为') }}</button>
       <button v-if="singer.studio && !active" class="btn sm" :disabled="lock" @click="app.selectSong(singer.studio.song.studioId)">{{ t('返回工程') }}</button>
-      <button v-if="active" class="btn sm" :disabled="lock || !history?.undo.length" :title="t('撤销') + ' · Ctrl+Z'" @click="runStudioEdit(song,'undo')">{{ t('撤销') }}</button>
-      <button v-if="active" class="btn sm" :disabled="lock || !history?.redo.length" :title="t('重做') + ' · Ctrl+Y'" @click="runStudioEdit(song,'redo')">{{ t('重做') }}</button>
-      <StudioTransport v-if="active" :key="song.studioId" />
+      <button v-if="active && !props.vocalEditor" class="btn sm" :disabled="lock || !history?.undo.length" :title="t('撤销') + ' · Ctrl+Z'" @click="runStudioEdit(song,'undo')">{{ t('撤销') }}</button>
+      <button v-if="active && !props.vocalEditor" class="btn sm" :disabled="lock || !history?.redo.length" :title="t('重做') + ' · Ctrl+Y'" @click="runStudioEdit(song,'redo')">{{ t('重做') }}</button>
+      <StudioTransport v-if="active && !props.vocalEditor" :key="song.studioId" />
       <span class="studio-rule"></span>
       <button class="btn sm" data-guide="studio-add-midi" :disabled="lock" @click="addMidi(false)"><Icon name="plus" :size="13" />{{ t('MIDI 轨') }}</button>
       <button class="btn sm" :disabled="lock" @click="addMidi(true)">{{ t('鼓组轨') }}</button>
-      <button class="btn sm" :disabled="lock" @click="addAudio('backing')">{{ t('空白伴奏轨') }}</button>
-      <button class="btn sm" :disabled="lock" @click="addAudio('audio')">{{ t('空白音频轨') }}</button>
+      <button class="btn sm" :disabled="lock" @click="addAudio('backing')" :data-guide="props.vocalEditor ? 'sing-add-backing' : null">{{ t('空白伴奏轨') }}</button>
+      <button class="btn sm" :disabled="lock" @click="addAudio('audio')" :data-guide="props.vocalEditor ? 'sing-add-audio' : null">{{ t('空白音频轨') }}</button>
     </div>
     <div v-if="audio.length || melodicTracks.length" class="studio-audio">
       <div v-if="melodicTracks.length" class="studio-lane">

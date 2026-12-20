@@ -31,8 +31,8 @@ export function isAiEnabled(settings) {
 /** 当前可用状态：默认关 → disabled；开了但没配命令 → not-configured；否则 ready。 */
 export function aiStatusOf({ enabled, providerCmd } = {}) {
   const cmd = String(providerCmd == null ? '' : providerCmd).trim();
-  if (enabled !== true) return { code: AI_STATUS.DISABLED, ready: false, reason: 'AI 生成默认关闭（专家模式里可打开）' };
-  if (!cmd) return { code: AI_STATUS.NOT_CONFIGURED, ready: false, reason: '未配置本地生成命令（设置 → AI 生成命令）' };
+  if (enabled !== true) return { code: AI_STATUS.DISABLED, ready: false, reason: '请在设置 → AI 接入中允许 AI 生成' };
+  if (!cmd) return { code: AI_STATUS.NOT_CONFIGURED, ready: false, reason: '请设置自备程序或平台' };
   return { code: AI_STATUS.READY, ready: true, reason: '本地生成命令已配置' };
 }
 
