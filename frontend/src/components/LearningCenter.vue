@@ -8,7 +8,7 @@ onMounted(async () => { appVersion.value = await getAppVersion(); });
 import { lessons, morning, restoreCourse, stageOf, stages, welcome } from '../core/guide_lessons.js';
 import { COURSE_PROGRESS as KEY } from '../core/startup_profile.js';
 import { startPractice } from '../core/guide_practice.js';
-import { studioLabs, matchesLab, explainShortcut } from '../core/guide_studio.js';
+import { studioLabs, matchesLab, explainShortcut, lessonMatches } from '../core/guide_studio.js';
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { keys: shortcutKeys } = useShortcutHints();
@@ -39,8 +39,7 @@ function openLab() {
 const done = computed(() => progress.value.done);
 const search = ref('');
 const filtered = computed(() => lessons.map((l, i) => ({ ...l, i })).filter(l =>
-  [l.title, l.where, l.caption, ...l.steps, l.help, l.check, stages[stageOf(l.i)], studioLabs[l.id]?.title, ...(studioLabs[l.id]?.steps || [])].join(' ').toLowerCase()
-    .includes(search.value.trim().toLowerCase())));
+  lessonMatches(l, stages[stageOf(l.i)], search.value, shortcutKeys.value)));
 const answer = ref(-1);
 const hasNarration = !document.querySelector('meta[name="fufumidi-guide"][content="text-only"]');
 const intro = ref(hasNarration && !props.resumeId && !done.value.length && selected.value === 0);
@@ -188,6 +187,7 @@ function openPage() {
   location.hash = startPractice(state, lesson.value);
 }
 function trap(e) {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'F1') e.preventDefault();
   if (e.key !== 'Tab') return;
   const nodes = [...panel.value.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')];

@@ -73,7 +73,7 @@ test('E2E P11：工程标题修改 → dirty；「新建」确认取消保留当
   } finally { await app.close(); }
 });
 
-test('E2E L59：转录队列 done 条目「加入工程」→ 调教页新增 MIDI 声部轨、dirty、单次撤销回退/重做恢复', async () => {
+test('E2E L59：转录队列 done 条目「作为新轨送到调教」→ 调教页新增 MIDI 声部轨、dirty、单次撤销回退/重做恢复', async () => {
   const lib = await import(pathToFileURL(path.join(ROOT, 'scripts/e2e/lib.mjs')).href);
   const midi = await import(pathToFileURL(path.join(ROOT, 'frontend/src/core/midi.js')).href);
   const app = await lib.launchApp({ args: ['--lang=zh-CN'] });
@@ -98,25 +98,25 @@ test('E2E L59：转录队列 done 条目「加入工程」→ 调教页新增 MI
     await app.waitFor("!!document.querySelector('.tr-batch-item')", { timeout: 30000, message: '转录队列条目渲染' });
     await sleep(500);
     const item = await app.eval("document.querySelector('.tr-batch-item').innerText");
-    assert.ok(item.includes('fake-input') && item.includes('加入工程'), 'done+out 条目应显示「加入工程」：' + item.slice(0, 200));
-    const clicked = await app.eval("(() => { const b = [...document.querySelectorAll('.tr-batch-item button')].find(x => (x.innerText || '').includes('加入工程')); if (!b) return false; b.click(); return true; })()");
+    assert.ok(item.includes('fake-input') && item.includes('作为新轨送到调教'), 'done+out 条目应显示「作为新轨送到调教」：' + item.slice(0, 200));
+    const clicked = await app.eval("(() => { const b = [...document.querySelectorAll('.tr-batch-item button')].find(x => (x.innerText || '').includes('作为新轨送到调教')); if (!b) return false; b.click(); return true; })()");
     assert.equal(clicked, true);
     for (let i = 0; i < 30; i++) { if (await app.eval("location.hash.indexOf('singer') >= 0")) break; await sleep(150); }
     const hash = await app.eval('location.hash');
     if (!String(hash).includes('singer')) {
       const toasts = await app.eval("JSON.stringify([...document.querySelectorAll('[class*=toast]')].map(e => e.innerText).filter(Boolean))");
-      assert.fail('点击「加入工程」后没有切到调教页（hash=' + hash + '，toast=' + String(toasts).slice(0, 300) + '）');
+      assert.fail('点击「作为新轨送到调教」后没有切到调教页（hash=' + hash + '，toast=' + String(toasts).slice(0, 300) + '）');
     }
-    await app.waitFor("document.querySelectorAll('.trk-item').length === 2", { timeout: 20000, message: '加入工程后出现第 2 条轨' });
+    await app.waitFor("document.querySelectorAll('.trk-item').length === 2", { timeout: 20000, message: '作为新轨送到调教后出现第 2 条轨' });
     await sleep(400);
     const afterHandoff = JSON.parse(await app.eval("JSON.stringify({ trks: document.querySelectorAll('.trk-item').length, names: [...document.querySelectorAll('.trk-item .nm')].map(i => i.value), cls: document.querySelector('[data-guide=sing-project-state]').className, text: document.querySelector('[data-guide=sing-project-state]').innerText })"));
     assert.equal(afterHandoff.trks, 2, '新声部轨加入当前工程');
     assert.ok(afterHandoff.names.includes('E2E 转录声部'), '新轨名称来自转录结果 MIDI 轨：' + JSON.stringify(afterHandoff.names));
-    assert.equal(afterHandoff.cls.includes('dirty'), true, '加入工程后 dirty 徽标显示：' + JSON.stringify(afterHandoff));
+    assert.equal(afterHandoff.cls.includes('dirty'), true, '作为新轨送到调教后 dirty 徽标显示：' + JSON.stringify(afterHandoff));
     assert.ok(afterHandoff.text.includes('有未保存改动'), 'dirty 文案：' + afterHandoff.text);
 
     const undoDisabled = await app.eval("document.querySelector('button[title=\"撤销 Ctrl+Z\"]').disabled");
-    assert.equal(undoDisabled, false, '加入工程后撤销按钮可用');
+    assert.equal(undoDisabled, false, '作为新轨送到调教后撤销按钮可用');
     await app.eval("document.querySelector('button[title=\"撤销 Ctrl+Z\"]').click(); true");
     await app.waitFor("document.querySelectorAll('.trk-item').length === 1", { timeout: 10000, message: '一次撤销回退单轨' });
     await app.eval("document.querySelector('button[title=\"重做 Ctrl+Shift+Z\"]').click(); true");

@@ -2602,6 +2602,9 @@ const projectState = computed(() => {
 function markSaved() {
   savedHistoryAt.value = store.histRev;
   savedMeta.value = metadata.value;
+  // The empty project has no file yet, but it is a clean starting point.
+  if (store.studio) store.studio.savedRev = store.studio.song.studioRev;
+  store.projectSaved = { rev:savedHistoryAt.value, meta:savedMeta.value };
 }
 
 async function projectAction(action: () => Promise<void>) {

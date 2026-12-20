@@ -85,6 +85,18 @@ export function matchesLab(lab, picks) {
   return !!lab && lab.target.length === picks.length && lab.target.every(i => picks.includes(i));
 }
 
+// Search the shortcut labels as actually shown, including changes made in Settings.
+export function lessonMatches(lesson, stage, query, keys) {
+  const normalize = s => s.normalize('NFKC').toLowerCase().trim();
+  const term = normalize(query);
+  if (!term) return true;
+  const lab = studioLabs[lesson.id];
+  const labels = [lesson.title, lesson.where, lesson.caption, lesson.help, lesson.check,
+    lesson.question, stage, ...lesson.steps.map(step => explainShortcut(step, keys)),
+    lab?.title, ...(lab?.steps || []), lab?.task];
+  return normalize(labels.join(' ')).includes(term);
+}
+
 export function explainShortcut(text, keys) {
   const resume = keys.guide ? '按 ' + keys.guide + ' 回到这节课。' : '点击帮助返回本课。';
   const reopen = keys.tabReopen ? '也可按 ' + keys.tabReopen + '。' : '。';

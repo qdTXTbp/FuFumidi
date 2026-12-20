@@ -42,7 +42,7 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
       const S = window.__singDebug.singer;
       const first = S.activeTrackId || S.tracks[0].id;
       S.selectTrack(first);
-      S.patchTrack(first, { engine: 'utau', singer: 'fake-vb', singerName: '第一轨', notes: [] });
+      S.patchTrack(first, { engine: 'utau', singer: 'fake-vb', singerName: '第一轨', notes: [{id:'n1',startBeat:0,durBeat:0.2,pitch:60,lyric:'a'}] });
       return JSON.stringify({ first });
     })()`);
     const first = JSON.parse(ids).first;
@@ -51,7 +51,7 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     const other = await app.eval(`(() => {
       const S = window.__singDebug.singer;
       const oid = S.addTrack('utau');
-      S.patchTrack(oid, { singer: 'fake-vb', singerName: '将被撤销', name: '将被撤销的轨' });
+      S.patchTrack(oid, { singer: 'fake-vb', singerName: '将被撤销', name: '将被撤销的轨', notes: [{id:'n2',startBeat:0,durBeat:0.2,pitch:62,lyric:'a'}] });
       S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', oid);
       return oid;
     })()`);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lessons, restoreCourse } from '../src/core/guide_lessons.js';
 import { startPractice, takePractice } from '../src/core/guide_practice.js';
-import { studioLabs, matchesLab, explainShortcut } from '../src/core/guide_studio.js';
+import { studioLabs, matchesLab, explainShortcut, lessonMatches } from '../src/core/guide_studio.js';
 
 test('studio labs preserve all original lesson IDs and resume without changing panels', () => {
   const done = lessons.map(l => l.id);
@@ -30,4 +30,16 @@ test('lesson hints follow remapped and cleared shortcuts', () => {
   assert.match(remapped, /F4/);
   assert.doesNotMatch(remapped, /F1|Ctrl\+Shift\+T/);
   assert.doesNotMatch(explainShortcut(text, {}), /F1|Ctrl\+Shift\+T/);
+});
+
+test('course search indexes actual shortcuts and lab tasks with full-width input', () => {
+  const lesson = lessons[0];
+  const keys = { guide: 'F4', tabReopen: 'Ctrl+I' };
+  const find = query => lessonMatches(lesson, '入门', query, keys);
+  assert.ok(find('ＣＴＲＬ＋Ｉ'));
+  assert.ok(find('F4'));
+  assert.ok(find('显示更多结果'));
+  assert.ok(find(studioLabs.library.task));
+  assert.ok(!find('Ctrl+Shift+T'));
+  assert.ok(!find('F1'));
 });

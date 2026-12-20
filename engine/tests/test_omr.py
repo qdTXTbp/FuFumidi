@@ -170,3 +170,29 @@ def test_accidental_scope_and_duration_in_later_measures():
     assert [n["midi"] for n in notes] == [66, 77, 66, 65, 65]
     assert [n["onset"] for n in notes] == [0, 1, 2, 4, 5]
     assert notes[3]["dur"] == 1
+
+
+def test_meter_uses_actual_end_of_each_note():
+    # 4/4 二分 + 四分 + 四分。把第一音的二拍加到末音会误判超出一拍。
+    staff = dict(clef="treble", spacing=12, bottom=90, measures=[(0, 300)])
+    staff["noteheads"] = [
+        (84, x, 1, {"_duration_features": (kind, 40, 0)})
+        for x, kind in ((24, "open"), (174, "filled"), (249, "filled"))]
+    page = {"systems": [[staff]], "staves": [staff]}
+    E.assign_pitch_time(page, Opts(), _fit_only=True)
+    assert staff["fill"] == 1
+    notes, _ = E.assign_pitch_time(page, Opts())
+    assert [(n["onset"], n["dur"]) for n in notes] == [(0, 2), (2, 1), (3, 1)]
+
+
+@pytest.mark.parametrize("meter", [2, 3])
+def test_auto_meter_long_first_note_then_two_eighths(meter):
+    staff = dict(clef="treble", spacing=12, bottom=90, measures=[(0, 300)])
+    first = "open" if meter == 3 else "filled"
+    staff["noteheads"] = [
+        (84, 24, 1, {"_duration_features": (first, 40, 0)}),
+        (84, 324 - 300 / meter, 1, {"_duration_features": ("filled", 40, 1)}),
+        (84, 324 - 150 / meter, 1, {"_duration_features": ("filled", 40, 1)})]
+    page = {"systems": [[staff]], "staves": [staff]}
+    chosen, _ = E.pick_meter([page], E.argparse.Namespace(beats="auto", beat_type=4))
+    assert chosen == meter

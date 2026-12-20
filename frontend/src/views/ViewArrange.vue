@@ -27,6 +27,7 @@ import {
   readArrangeFromSong, writeArrangeToSong, defaultArrangeState,
 } from '../core/arrange.js';
 
+import { previousArrange } from '../core/studio_checkpoints.js';
 import { rememberEdit, reflectEdit } from '../core/studio_history.js';
 import StudioParts from '../components/arrange/StudioParts.vue';
 import SampleWorkbench from '../components/arrange/SampleWorkbench.vue';
@@ -157,7 +158,8 @@ function syncHist() { histDepth.value = hist.depth(); }
 function pushHistory() {
   hist.push(snapshotArrange()); syncHist();
   const owner = song.value;
-  rememberEdit(owner,'arrange',() => owner === song.value && undoArrange(),() => owner === song.value && redoArrange());
+  rememberEdit(owner,'arrange',() => owner === song.value && undoArrange(),() => owner === song.value && redoArrange(),
+    (doc,offset) => owner === song.value && previousArrange(doc,hist.peekUndo(offset),created.get(owner)));
 }
 function applyArrange(snap) {
   if (!snap) return false;

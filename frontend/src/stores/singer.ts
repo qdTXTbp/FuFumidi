@@ -33,6 +33,8 @@ import {
   convertExternalProject,
 } from '../core/song_project.js';
 import { rememberEdit, reflectEdit, forgetEdits } from '../core/studio_history.js';
+import { embedCover, readCover } from '../core/studio_cover.js';
+import { saveCheckpoints, loadCheckpoints } from '../core/studio_checkpoints.js';
 import { readStudio, studioDocument } from '../core/studio_project.js';
 import { makeFx, normalizeFx } from '../core/track_fx.js';
 import { createHistory } from '../core/song_history.js';
@@ -563,7 +565,7 @@ export const useSingerStore = defineStore('singer', {
     selectedIds: [] as string[],
     bpm: 120,
     sampleRate: 0,
-    studio: null as null | { song: any; savedRev: number },
+    studio: null as null | { song: any; savedRev: number; cover?: ReturnType<typeof readCover> },
     projectSaved: null as null | { rev: number; meta: string },
     busy: false,
     msg: '',
@@ -1438,6 +1440,7 @@ export const useSingerStore = defineStore('singer', {
         if (Number.isFinite(parsed.bpm)) this.bpm = parsed.bpm;
         if (Array.isArray(parsed.tempoMap)) this.tempoMap = parsed.tempoMap;
         if (Array.isArray(parsed.sigMap)) this.sigMap = parsed.sigMap;
+        const beforeIds = new Set<string>(this.tracks.map(t => t.id));
         const rows: any[] = Array.isArray(parsed.tracks) ? parsed.tracks : [];
         this.tracks = rows.map((r: any) => {
           const row = { ...r };
@@ -1451,7 +1454,7 @@ export const useSingerStore = defineStore('singer', {
         if (Array.isArray(parsed.soloMuted)) this._soloMuted = parsed.soloMuted;
         this.activeTrackId = parsed.activeTrackId || '';
         if (!this.tracks.some((t: any) => t.id === this.activeTrackId)) this.activeTrackId = this.tracks[0]?.id || '';
-        const beforeIds = new Set<string>((this.tracks || []).map((t: any) => t.id));
+
         const ids = new Set<string>(this.tracks.map((t: any) => t.id));
         let removedTrack = false;
         for (const id of beforeIds) if (!ids.has(id)) removedTrack = true;
@@ -1491,7 +1494,8 @@ export const useSingerStore = defineStore('singer', {
       this._hist.push();
       const owner = this.studio?.song;
       rememberEdit(owner,'vocal',() => { if (this.studio?.song === owner) this.undo(); },
-        () => { if (this.studio?.song === owner) this.redo(); });
+        () => { if (this.studio?.song === owner) this.redo(); },
+        (_doc: any,offset: number) => this._hist?.peekUndo(offset));
     },
     /** 交互被取消时丢掉刚入栈的那一步（卷帘长按转右键），撤销栈里不留空步 */
     dropUndo() {
@@ -1716,9 +1720,13 @@ export const useSingerStore = defineStore('singer', {
       if (this.sampleRate) { plain.sampleRate = this.sampleRate; plain.version = 2; }
       if (studio) {
         plain.studio = JSON.parse(JSON.stringify(studioDocument(studio.song)));
+        const history = saveCheckpoints(studio.song, plain.studio, assets);
+        if (history) plain.studio.history = history;
         plain.version = 2;
       }
-      return { json:plain, assets:assets.map((a:any)=>({ id:a.id, srcPath:a.srcPath, fileName:a.fileName })) };
+      const files = assets.map((a:any)=>({ id:a.id, srcPath:a.srcPath, fileName:a.fileName }));
+      embedCover(plain, files, studio?.cover);
+      return { json:plain, assets:files };
     },
 
     newProject() {
@@ -1775,6 +1783,7 @@ export const useSingerStore = defineStore('singer', {
           if (r?.code === 'COPY_REQUIRED') return translate('请选择与原工程不同的文件名。');
           if (r?.code === 'CHANGED') return translate('工程已在其他窗口或程序中更改，请另存为副本。');
           if (r?.code === 'VERIFY_FAILED') return translate('工程包校验失败，原文件未被替换。');
+          if (r?.code === 'COVER_CHANGED') return translate('翻唱素材无效或已更改，请重新关联后写入工程。');
           if (r?.code === 'MISSING_AUDIO') {
             const ids = new Set(r.missingIds || []);
             this.missingAudio = plain.tracks.filter((track: any) => track.audio && ids.has(track.audio.asset))
@@ -1847,6 +1856,12 @@ export const useSingerStore = defineStore('singer', {
       } catch {
         return translate('工程中的 MIDI 轨道或编排数据无效，已保留当前工程。');
       }
+      if (rawJson?.cover != null) {
+        try {
+          if (!studio) throw Error('STUDIO_REQUIRED');
+          Object.assign(studio, { cover:readCover(rawJson,resolvedMap) });
+        } catch { return translate('翻唱素材无效或已更改，请重新关联后写入工程。'); }
+      }
       const p = parseProject(rawJson) as any;
       if (!p.ok) return p.error || '工程解析失败';
       const proj = p.project as any;
@@ -1882,6 +1897,7 @@ export const useSingerStore = defineStore('singer', {
       this.missingAudio = missingAssets(tracks);
       this.clearHistory();
       this.studio = studio;
+      if (this.studio) loadCheckpoints(this.studio.song,rawJson.studio?.history,this);
       if (studio && r.draft) studio.savedRev = -1;
       this.projectSaved = { rev: this.histRev, meta: JSON.stringify([this.meta, this.bpm, this.keySf, this.tempoMap, this.sigMap, this.sampleRate]) };
       return '';

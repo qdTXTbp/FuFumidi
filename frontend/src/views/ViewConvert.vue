@@ -687,7 +687,7 @@ function disposeVideoReplica() {
 function replicaVizPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; } catch (e) {}
-  return stagePrefs({...p,aScene:stoneScene.value});
+  return {...stagePrefs({...p,aScene:stoneScene.value}), fx:vizBg.fxOpts()};
 }
 
 function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = nowSec) {

@@ -15,6 +15,7 @@ const importFiles = (items) => app.importFiles(items);
 const setView = (v) => app.setView(v);
 import { t } from '../core/i18n.js';
 import { esc, clamp } from '../core/util.js';
+import { workbenchRange, setWorkbenchRange } from '../core/workbench_range.js';
 import { trackColorOf } from '../core/palette.js';
 import { encodeImportedScore, parseMusicXMLToSong } from '../core/musicxml.js';
 import { songToAbc, jianpuData, tabData, detectSf, ABC_KEY_NAMES } from '../core/score.js';
@@ -92,6 +93,24 @@ function goToBar(number) {
   lastTick = -1;
   tickFollow(true);
 }
+const shared = computed(() => workbenchRange(song.value));
+function selectBar() {
+  const bar = currentBar.value;
+  setWorkbenchRange(song.value, { from: bar.start, to: bar.end });
+}
+function loopSelection() {
+  const range = shared.value;
+  if (!range) return;
+  if (!app.setPracticeLoop(range.from, range.to)) return toast(t('练习区间至少需要 0.1 秒'), 'warn');
+  setWorkbenchRange(song.value, null);
+}
+const paletteRevision = ref(0);
+function refreshColors() { paletteRevision.value++; }
+const scoreColors = computed(() => {
+  void paletteRevision.value;
+  const s = song.value;
+  return s ? s.tracks.map((tr, i) => trackColorOf(tr, i, { total:s.tracks.length, seed:s.name || currentSong.value?.name || '' })) : [];
+});
 function loopBar() {
   const bar = currentBar.value;
   if (!app.setPracticeLoop(bar.start, bar.end)) toast(t('练习区间至少需要 0.1 秒'), 'warn');
@@ -740,6 +759,7 @@ onActivated(() => {
 // KeepAlive 保活期间停掉跟随循环，否则离开乐谱页后仍每帧 tickFollow
 onDeactivated(() => { if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; } });
 onMounted(() => {
+  window.addEventListener('fufu:appearance', refreshColors);
   takeScoreModeHandoff();
   clearTimeout(activationTimer);
   activationTimer = setTimeout(scheduleRender, 320);
@@ -773,6 +793,7 @@ onMounted(() => {
   _scoreRO = { dropRO, observe: () => { try { resizeObserver.observe(scrollEl.value); } catch (e) {} } };
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('fufu:appearance', refreshColors);
   clearTimeout(activationTimer);
   previewGeneration++;
   scoreVerovio?.destroy?.();
@@ -791,7 +812,7 @@ onBeforeUnmount(() => {
       <div class="score-field score-track">
         <span class="score-label">{{ t('乐谱轨道') }}</span>
         <span class="trk-sel">
-          <span class="trk-dot" :style="{ background: (selTrack ? trackColorOf(selTrack, selTrackIdx, { total: song ? song.tracks.length : 1, seed: song ? song.name : '' }) : 'var(--stone)') }"></span>
+          <span class="trk-dot" :style="{ background: (selTrack ? scoreColors[selTrackIdx] : 'var(--stone)') }"></span>
           <select class="select-input" :value="trackSel" @change="trackSel = $event.target.value" :disabled="!tracks.length || mode === 'score'" :title="mode === 'score' ? t('总谱模式显示全部声部') : ''">
             <option v-for="(tr, i) in tracks" :key="i" :value="i">{{ tr.name || (t('音轨 ') + (i + 1)) }}</option>
           </select>
@@ -865,6 +886,12 @@ onBeforeUnmount(() => {
       </label>
       <span>/ {{ meters.count }} · {{ currentBar.num }}/{{ currentBar.den }}</span>
       <button class="btn sm" :disabled="currentBar.index+1 >= meters.count" @click="goToBar(currentBar.index+2)" :title="t('下一小节')">›</button>
+      <button class="btn sm" @click="selectBar">{{ t('选择') }} · {{ t('小节') }} {{ currentBar.index+1 }}</button>
+      <template v-if="shared">
+        <span>{{ midiToSec(song,shared.from).toFixed(2) }} – {{ midiToSec(song,shared.to).toFixed(2) }} s</span>
+        <button class="btn sm" @click="loopSelection">{{ t('循环选区') }}</button>
+        <button class="btn sm" @click="setWorkbenchRange(song,null)">{{ t('取消选区') }}</button>
+      </template>
       <button class="btn sm" @click="loopBar">{{ t('循环本小节') }}</button>
       <button v-if="app.practice" class="btn sm active" @click="app.clearPracticeLoop()">{{ t('结束练习循环') }}</button>
       <template v-if="isStaffLike && pageCount">
@@ -879,7 +906,7 @@ onBeforeUnmount(() => {
       <div ref="scoreEl" id="abcScore" v-show="isStaffLike" @click="onScoreClick" @dblclick="openEditorAtTick"></div>
       <div v-if="mode === 'jianpu'" @click="onScoreClick" @dblclick="openEditorAtTick">
         <div v-for="b in jianpuBlocks" :key="b.ti" class="score-block">
-          <div class="score-block-name">{{ b.name }}</div>
+          <div class="score-block-name"><span class="trk-dot" :style="{ background:scoreColors[b.ti] }"></span> {{ b.name }}</div>
           <div v-if="b.error" class="score-empty">{{ b.error }}</div>
           <template v-else>
             <div v-if="b.truncated" class="score-empty" style="padding:8px">{{ t('该轨道音符过多') }}{{ t('（') }}{{ b.total }}{{ t('），') }}{{ t('简谱仅显示前') }} {{ b.max }} {{ t('个音符') }}</div>
@@ -894,7 +921,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="mode === 'guitar' || mode === 'bass'">
         <div v-for="b in tabBlocks" :key="b.ti" class="score-block">
-          <div class="score-block-name">{{ b.name }}</div>
+          <div class="score-block-name"><span class="trk-dot" :style="{ background:scoreColors[b.ti] }"></span> {{ b.name }}</div>
           <div v-if="b.error" class="score-empty">{{ b.error }}</div>
           <template v-else>
             <div class="score-empty" style="padding:6px">{{ t('自动把位（按音高就近排布，可编辑视图调整音高）') }} · {{ b.placed }} {{ t('音') }}</div>
@@ -968,7 +995,7 @@ onBeforeUnmount(() => {
 }
 .tb-label { font-size: var(--fs-sm); color: var(--stone); font-weight: 600; }
 .trk-sel { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.trk-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.trk-dot { display:inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .sep { width: 1px; height: 20px; background: var(--hairline); margin: 0 2px; }
 .tb-status { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--steel); min-width: 0; }
 .tb-status .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--stone); flex: none; }

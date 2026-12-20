@@ -432,12 +432,12 @@ function secondsAtTick(song, tick) {
 function drawStage(cv, song, tick) {
   if (isReplicaA.value) {
     if (!vizA || vizASong !== song) {
-      vizA = prepareStoneStage(song, stageOptions());
+      vizA = prepareStoneStage(song, {...stageOptions(), fx:vizBg.fxOpts()});
       vizASong = song;
     }
   } else if (!vizB || vizBSong !== song) {
     disposeB();
-    vizB = prepareLightStage(song, stageOptions());
+    vizB = prepareLightStage(song, {...stageOptions(), fx:vizBg.fxOpts()});
     vizBSong = song;
   }
   const stage = isReplicaA.value ? vizA : vizB;
@@ -453,6 +453,7 @@ function drawStage(cv, song, tick) {
   else stage.render(ctx, seconds, w, h);
   lastStageFrame = {stage, cv, tick, w, h, dpr, reduced};
 }
+watch(() => bg.fx, disposeReplicas, {deep:true});
 watch([stoneScene, aFocus, aLabels, aVoices, aPulse], () => { if (vizA) disposeA(); });
 watch([bTilt, bLinkMode, bSingleArc, bSustain, bBalance], () => { if (vizB) disposeB(); });
 watch(mode, (m) => {

@@ -35,7 +35,7 @@ export const COLOR_PRESETS = [
 ];
 
 export const COLOR_DEFAULTS = {
-  colorMode: 'handPitch',
+  colorMode: 'track',
   preset: 'rainbow',
   hueBase: 0,      // 色相基准 0..360
   hueSpan: 330,    // 色相跨度：最低音到最高音之间的色相跨度 0..360
@@ -62,7 +62,7 @@ export function toHsl(c) {
   const s0 = String(c == null ? '' : c).trim();
   let m = /^#([0-9a-f]{3})$/i.exec(s0);
   if (m) { const h = m[1]; return rgbToHsl(parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)); }
-  m = /^#([0-9a-f]{6})$/i.exec(s0);
+  m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(s0);
   if (m) return rgbToHsl(parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16));
   m = /^rgba?\(([^)]+)\)$/i.exec(s0);
   if (m) { const p = m[1].split(',').map(Number); return rgbToHsl(p[0] || 0, p[1] || 0, p[2] || 0); }

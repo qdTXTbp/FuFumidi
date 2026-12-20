@@ -10,6 +10,7 @@ import {
   isNoteActive, followScroll, centerScrollTop, tempoFactorOf,
 } from '../../core/roll_preview.js';
 import { trackColorOf } from '../../core/palette.js';
+import { workbenchRange, setWorkbenchRange } from '../../core/workbench_range.js';
 import { ensureAudio } from '../../audio.js';
 
 const props = defineProps({ page: { type: Boolean, default: false } });
@@ -30,19 +31,34 @@ const snap = ref(false);
 const overview = ref(null), scrub = ref(null);
 const barInput = ref(null);
 let zoomAnchor = null, edgeRaf = 0;
-const selection = ref(null);
+const draft = ref(null);
+const shared = computed(() => workbenchRange(songDoc.value));
+const selection = computed(() => {
+  if (draft.value !== null) return draft.value || null;
+  const r = shared.value;
+  return r ? { start: r.from, end: r.to } : null;
+});
+function commitSelection() {
+  const d = draft.value;
+  if (!d) return;
+  setWorkbenchRange(songDoc.value, { from:d.start, to:d.end, rollDrag:rawSelection });
+  discardDraft();
+}
+function discardDraft() { rawSelection = null; draft.value = null; }
 let rawSelection = null;
 function clearSelection() {
-  rawSelection = null;
-  selection.value = null;
+  discardDraft();
+  setWorkbenchRange(songDoc.value, null);
 }
 function refreshSelection() {
   if (!rawSelection) return;
   const { a, b } = rawSelection;
   const s = songDoc.value;
-  selection.value = snap.value ? barSelection(s,meters.value,a,b) : practiceRange(s,a,b);
+  // false represents an invalid in-progress drag, null means show the shared range.
+  draft.value = (snap.value ? barSelection(s,meters.value,a,b) : practiceRange(s,a,b)) || false;
 }
 function toggleSnap() {
+  if (!rawSelection) rawSelection = shared.value?.rollDrag || null;
   const previous = selection.value;
   snap.value = !snap.value;
   refreshSelection();
@@ -50,9 +66,10 @@ function toggleSnap() {
     // An unrounded drag may be too short, or be wholly inside the release tail.
     // Preserve the visible valid selection rather than hiding its endpoints.
     snap.value = !snap.value;
-    selection.value = previous;
+    draft.value = previous;
     app.toast(t('练习区间至少需要 0.1 秒'),'warn');
   }
+  if (!drag) commitSelection();
 }
 const GUTTER = 38, RULER = 24;
 let drag = null;
@@ -70,7 +87,7 @@ watch(songDoc, () => {
   pickAll();
   cancel();
   scrub.value = null;
-  clearSelection();
+  discardDraft();
   barInput.value = null;
   follow.value = true;
 }, { immediate: true });
@@ -119,7 +136,7 @@ function refreshColors() { paletteRevision.value++; }
 const colors = computed(() => {
   void paletteRevision.value;
   return allTracks.value.map(({index}) => trackColorOf(songDoc.value.tracks[index],
-  index, { total: allTracks.value.length, seed: songDoc.value.name || '' }));
+  index, { total: allTracks.value.length, seed: songDoc.value.name || app.currentSong?.name || '' }));
 });
 const totalWidth = computed(() => GUTTER + model.value.duration*pxPerSec.value + TAIL_PAD);
 const contentH = computed(() => rollHeight(rowPx.value) + RULER);
@@ -308,7 +325,7 @@ function reveal() {
 function jump(sec) {
   cancel();
   scrub.value = null;
-  clearSelection();
+  discardDraft();
   app.seekSec(sec);
   reveal();
 }
@@ -403,20 +420,20 @@ function finish(e) {
   edgeRaf=0;
   drag=null;
   if (!moved) {
-    clearSelection();
+    discardDraft();
     app.seekSec(point(e.clientX));
     locate();
   } else if (!selection.value) {
-    clearSelection();
+    discardDraft();
     app.toast(t('练习区间至少需要 0.1 秒'),'warn');
-  }
+  } else commitSelection();
 }
 function cancel() {
   if (!drag) return;
   cancelAnimationFrame(edgeRaf);
   edgeRaf=0;
   drag = null;
-  clearSelection();
+  discardDraft();
 }
 function applySelection() {
   if (selection.value && app.setPracticeLoop(selection.value.start, selection.value.end)) {

@@ -187,24 +187,44 @@ function ensureActiveVisible() {
   }
   updateArrows();
 }
-const results = computed(() => {
-  const q = filter.value.toLowerCase().trim();
-  const matches = tb => !q || String(tb.name).toLowerCase().includes(q) || groupOf(tb.id).toLowerCase().includes(q);
-  if (!pane.value) return [];
-  if (pane.value === 'new') {
-    const list = [];
-    for (const song of app.songs) {
-      if (matches(song)) list.push(song);
-      if (list.length === 60) break;
+const pageSize = 60;
+const limit = ref(pageSize);
+const normalized = text => String(text ?? '').normalize('NFKC').toLowerCase();
+const query = computed(() => normalized(filter.value).trim());
+watch([query, pane], () => {
+  limit.value = pageSize;
+  if (allMenuEl.value) allMenuEl.value.scrollTop = 0;
+});
+function matchesTab(tb) {
+  return !query.value || normalized(tb.name).includes(query.value) || normalized(groupOf(tb.id)).includes(query.value);
+}
+// Search across playlists without changing the playlist's playing queue or search field.
+const catalog = computed(() => {
+  if (pane.value !== 'new') return [];
+  const q = query.value;
+  const hits = [];
+  const tags = q ? app.tagsMap() : null;
+  for (const song of app.songs) {
+    if (song.studioOnly) continue;
+    if (!matchesTab(song)) {
+      const meta = tags[song.id];
+      if (!meta || ![meta.artist,meta.album,meta.genre,...(Array.isArray(meta.tags) ? meta.tags : [])]
+        .some(value => normalized(value).includes(q))) continue;
     }
-    return list;
+    hits.push(song);
+    if (hits.length > limit.value) break;
   }
-  return store.tabs.filter(matches);
+  return hits;
 });
-const recent = computed(() => {
-  const q = filter.value.toLowerCase().trim();
-  return store.closed.map(item => item.tab).filter(tb => !q || tb.name.toLowerCase().includes(q) || groupOf(tb.id).toLowerCase().includes(q));
-});
+const results = computed(() => pane.value === 'new'
+  ? catalog.value.slice(0,limit.value) : pane.value ? store.tabs.filter(matchesTab) : []);
+const recent = computed(() => store.closed.map(item => item.tab).filter(matchesTab));
+async function loadMore() {
+  const old = limit.value;
+  limit.value += pageSize;
+  await nextTick();
+  allMenuEl.value?.querySelectorAll('.st-result')[old]?.focus();
+}
 function showPane(kind, source = allBtnEl.value) {
   if (pane.value === kind) { closeAllMenu(); return; }
   tabMenu.value = null;
@@ -414,6 +434,7 @@ watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
         <span v-if="groupOf(tb.id)" class="st-all-group">{{ groupOf(tb.id) }}</span>
         <Icon v-if="store.activeId === tb.id" name="check" :size="14" />
       </button>
+      <button v-if="catalog.length > limit" class="st-menu-item st-more" @click="loadMore">{{ t('显示更多结果') }}</button>
       <div v-if="!results.length" class="st-menu-title">{{ t('没有匹配的曲目') }}</div>
       <button v-if="pane === 'new'" class="st-menu-item" @click="closeAllMenu(); app.setView('music')"><Icon name="folder" :size="14" />{{ t('打开曲库') }}</button>
       <template v-else>

@@ -44,7 +44,7 @@ export function createHistoryStack(opts = {}) {
 
   function clear() { undoStack.length = 0; redoStack.length = 0; }
 
-  return { push, undo, redo, canUndo, canRedo, depth, clear };
+  return { push, undo, redo, canUndo, canRedo, depth, clear, peekUndo: offset => undoStack.at(-1-offset) };
 }
 
 /**

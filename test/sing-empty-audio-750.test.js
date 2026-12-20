@@ -40,7 +40,7 @@ test('empty audio and backing lanes survive undo, actual project IPC, and later 
   require(path.join(front, 'node_modules/esbuild')).buildSync({
     stdin: {
       resolveDir: front,
-      contents: "import { createPinia } from 'pinia'; import { useSingerStore } from './src/stores/singer.ts'; export { createStudio } from './src/core/studio_project.js'; export const fresh = () => useSingerStore(createPinia());",
+      contents: "import { createPinia } from 'pinia'; import { useSingerStore } from './src/stores/singer.ts'; export { createStudio } from './src/core/studio_project.js'; export { captureCover, setStudioCover, restoreCover } from './src/core/studio_cover.js'; export { runStudioEdit } from './src/core/studio_history.js'; export const fresh = () => useSingerStore(createPinia());",
     },
     bundle: true, platform: 'node', format: 'cjs', outfile: out, logLevel: 'silent',
   });
@@ -110,6 +110,57 @@ test('empty audio and backing lanes survive undo, actual project IPC, and later 
   assert.equal(linked.studio.song.tracks[0].name, 'Keys');
   assert.equal(linked.tracks.filter(tr => tr.emptyAudio).length, 1);
   assert.equal(linked.sampleRate, 96000);
+
+  // A portable cover moves with the same MIDI/voice project. Two history
+  // entries may contain identical samples without becoming the same file.
+  const {captureCover, setStudioCover, restoreCover, runStudioEdit} = require(out);
+  const bridge = { async readAudioBlock(file) {
+    const s = fs.statSync(file);
+    return {stamp:[s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs].join('/')};
+  }};
+  const takes = ['a.wav','b.wav'].map(name => {
+    const file = path.join(tmp,name);
+    fs.writeFileSync(file,bytes);
+    return {out:file,start:null,seconds:1,singer:'solo',transpose:0,f0Method:'pm',linked:true};
+  });
+  const draft = {
+    audio:media, preVocals:'', preInst:'', name:'demo', singerId:'solo', selectedSepId:'',
+    segments:[{start:0,end:1,transpose:2,model:'solo'}], f0Method:'pm', clarityDb:0,
+    doubling:false, autoLevel:false, transpose:0, indexRate:0, rmsMixRate:0, protect:0, chunkSec:60,
+    previewStart:0, reverbWet:0, backingDb:0, vocalPan:0, ceilingDb:-1, compression:0,
+    versions:{selected:'full',index:1,full:takes,preview:[]}, authorized:true, outdir:tmp
+  };
+  const snapshot = await captureCover(draft,bridge);
+  setStudioCover(linked.studio,snapshot);
+  assert.equal(runStudioEdit(linked.studio.song,'undo'),true);
+  assert.equal(linked.studio.cover,null);
+  assert.equal(runStudioEdit(linked.studio.song,'redo'),true);
+  assert.equal(await linked.saveProject(),'');
+  const portable = JSON.parse(new AdmZip(file).readAsText('project.json'));
+  assert.equal(Object.keys(portable.assets).length,4);
+  assert.ok(!JSON.stringify(portable.cover).includes('a.wav'));
+  assert.ok(!('authorized' in portable.cover.draft) && !('outdir' in portable.cover.draft));
+  assert.match(portable.cover.draft.audio,/^cv_[0-9a-f]{32}$/);
+  const original = fs.readFileSync(file);
+  fs.appendFileSync(takes[0].out,'changed');
+  assert.notEqual(await linked.saveProject(),'');
+  assert.deepEqual(fs.readFileSync(file),original);
+  for (const take of takes) fs.unlinkSync(take.out);
+  fs.unlinkSync(media);
+  const session = fresh();
+  assert.equal(await session.openProject(),'');
+  const savedCover = session.studio.cover;
+  const extracted = await restoreCover(savedCover,bridge);
+  assert.deepEqual(extracted.draft.segments.map(s=>s.transpose),[2]);
+  assert.equal(extracted.draft.versions.index,1);
+  const history = extracted.draft.versions.full;
+  assert.notEqual(history[0].out,history[1].out);
+  for (const item of history) assert.deepEqual(fs.readFileSync(item.out),bytes);
+  assert.equal(await session.saveProject(),'');
+  const badCover = await project.open();
+  badCover.json.cover.draft.audio = media;
+  assert.ok(session.applyProjectData(badCover));
+  assert.equal(session.studio.cover,savedCover);
 
   const bad = [
     { ...manifest, version: 1 },

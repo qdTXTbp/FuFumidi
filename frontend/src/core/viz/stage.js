@@ -1,6 +1,7 @@
 import { createCourt } from './stone-court.js';
 import { measureMap } from '../measure_map.js';
-import { pedalRelease } from '../viz.js';
+import { pedalRelease, vizTrackColor } from '../viz.js';
+import { noteColorOf } from './state/colors.js';
 import { mapFuFumidiSong, prepareOrchestraSong, drawOrchestra } from './replica/A/index.mjs';
 import { mapSongToB, createBRenderer } from './replica/B/index.js';
 
@@ -13,6 +14,19 @@ export function stagePrefs(p={}) {
     bTilt:[45,60,75].includes(p.bTilt) ? p.bTilt : 60,
     bLinkMode:p.bLinkMode === 'lookahead' ? 'lookahead' : 'greedy',
     bSingleArc:p.bSingleArc === true, bSustain:p.bSustain !== false, bBalance:p.bBalance !== false,
+  };
+}
+
+// Match the waterfall's color logic before camera, pedal or exposure effects.
+// A track or one of the 128 pitches/velocities normally needs one conversion.
+function stageColors(song, fx) {
+  const tracks = song.tracks.map((_, i) => vizTrackColor(song, i));
+  const mode = fx?.colorMode || fx?.colorBy || 'track';
+  const cache = new Map();
+  return (index, pitch, vel) => {
+    const key = mode === 'track' ? index : mode === 'vel' ? vel : pitch;
+    if (!cache.has(key)) cache.set(key, noteColorOf(fx, { color: tracks[index], pitch, vel }));
+    return cache.get(key);
   };
 }
 
@@ -33,6 +47,8 @@ function assignLanes(notes) {
 
 export function prepareStoneStage(song,opts) {
   const mapped = mapFuFumidiSong(song);
+  const color = stageColors(song, opts.fx);
+  for (const n of mapped.notes) n.color = color(n.track, n.pitch, Math.round(n.velocity * 127));
   if (opts.aScene !== 'court' && opts.aVoices) assignLanes(mapped.notes);
   const meter = measureMap(song);
   const weights = new Map();
@@ -79,11 +95,13 @@ export function trailEvents(song,opts) {
     stableCamera:opts.bBalance,
   });
   const events = mapped.events;
+  const color = stageColors(song, opts.fx);
   const release = opts.bSustain && song.secToTick && song.baseSec ? pedalRelease(song) : null;
   const retrigger = new Map();
   let lo=events.length,hi=events.length;
   for (let i=events.length-1;i>=0;i--) {
     const e=events[i];
+    e.color = color(e.trackIndex, e.pitch, e.midiVelocity);
     const key=e.channel*128+e.pitch;
     if (release && !e.isDrum) {
       const end = Math.round(song.secToTick(e.end));

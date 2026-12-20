@@ -101,8 +101,25 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
         if (!ASSET_ID_RE.test(id) || !Object.hasOwn(manifest, id)) return { ok: false, code: 'VERIFY_FAILED' };
         const entry = 'files/' + id + extOf(name);
         let bytes;
-        try { bytes = fs.readFileSync(String(a.srcPath || '')); }
-        catch (_) { missing.push(name); missingIds.push(id); continue; }
+        try {
+          if (json.cover && /^cv_[0-9a-f]{32}$/.test(id)) {
+            const changed = { ok:false, code:'COVER_CHANGED' };
+            if (!/\.(wav|flac|m4a|aac|mp3|ogg|opus|aif|aiff|wma|mp4|webm|mka|caf|au|alac|ape|wv|m4b)$/i.test(name)
+                || path.extname(a.srcPath).toLowerCase() !== path.extname(name).toLowerCase()) return changed;
+            const stamp = () => {
+              const item = fs.lstatSync(a.srcPath);
+              return item.isFile() && [item.dev,item.ino,item.size,item.mtimeMs,item.ctimeMs].join('/');
+            };
+            const before = stamp();
+            if (!before || (a.expected && a.expected !== before)) return changed;
+            bytes = fs.readFileSync(a.srcPath);
+            if (!bytes.length || stamp() !== before) return changed;
+          } else bytes = fs.readFileSync(String(a.srcPath || ''));
+        }
+        catch (_) {
+          if (json.cover && /^cv_[0-9a-f]{32}$/.test(id)) return { ok:false, code:'COVER_CHANGED' };
+          missing.push(name); missingIds.push(id); continue;
+        }
         if (!bytes.length) { missing.push(name); missingIds.push(id); continue; }
         if (assets[id] && Archive.validAudio(bytes, assets[id])) continue;
         if (used.has(id.toLowerCase())) return { ok: false, code: 'VERIFY_FAILED' };
@@ -224,7 +241,9 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
         }
         // Reuse unchanged audio across edits without overwriting a track still in use.
         const hash = legacy ? Archive.digest(bytes) : assets[m[1]].sha256;
-        const dest = path.join(dir, hash + (m[2] || ''));
+        // Equal audio bytes may belong to different historical takes.
+        const prefix = json.cover && /^cv_[0-9a-f]{32}$/.test(m[1]) ? m[1] + '-' : '';
+        const dest = path.join(dir, prefix + hash + (m[2] || ''));
         const old = fs.lstatSync(dest, { throwIfNoEntry: false });
         if (old && !old.isFile()) throw Error('Invalid audio cache entry');
         if (!old || old.size !== bytes.length || Archive.digest(fs.readFileSync(dest)) !== hash) {

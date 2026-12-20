@@ -319,8 +319,29 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     models.linguistic = pick(/linguistic/i);
     models.dur = pick(/(^|[/\\])dur|\.dur\./i);
     models.pitch = pick(/\.pitch\.|pit\.|pitch_/i);
-    models.variance = pick(/variance|var\./i);
+    models.variance = files.find(f => /variance|var\./i.test(f.name) && !/linguistic/i.test(f.name))?.rel || '';
     models.vocoder = pick(/hifigan|vocoder|dspvocoder/i);
+    // Report the same files the engine reads. Ria's acoustic weight has no
+    // "acoustic" in its name, and dsvariance also contains a linguistic model.
+    const configured = (folder, fields) => {
+      const dir = path.join(root, folder);
+      const config = path.join(dir, 'dsconfig.yaml');
+      if (!fs.existsSync(config)) return;
+      try {
+        if (fs.statSync(config).size > 1024 * 1024) return;
+        const yaml = require('js-yaml');
+        const data = yaml.load(fs.readFileSync(config, 'utf8'), { schema: yaml.JSON_SCHEMA });
+        for (const field of fields) {
+          if (!data || !Object.hasOwn(data, field)) continue;
+          const file = modelFile(dir, 'dsconfig.yaml', 1, { model: data[field] });
+          models[field] = file ? path.relative(root, file).replace(/\\/g, '/') : '';
+        }
+      } catch { /* The full voicebank inspection reports malformed configurations. */ }
+    };
+    configured('', ['acoustic']);
+    configured('dsdur', ['linguistic', 'dur']);
+    configured('dspitch', ['pitch']);
+    configured('dsvariance', ['variance']);
     models.hasVocoderDir = fs.existsSync(path.join(root, 'dsvocoder'));
     models.totalOnnx = files.length;
     models.files = files.slice(0, 40);
@@ -338,17 +359,6 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     const cnbUrl = spec.cnb ? DS.cnbRepoReleaseUrl(spec.cnb.repo, spec.cnb.tag, spec.cnb.file) : '';
     return DS.orderUrls(cnbUrl, ghUrls, source);
   }
-  /** 当前源标签（进度展示用）：候选列表第一个的 host 归属 */
-  function sourceLabelOf(urls) {
-    const u = String(urls[0] || '');
-    if (u.includes('cnb.cool')) return '国内源 · CNB';
-    if (u.includes('FuFuCloud-mirror/DiffSinger')) return '全球源 · GitHub（自有仓库）';
-    if (u.includes('openvpi')) return '全球源 · openvpi 官方';
-    return '全球源 · GitHub 镜像';
-  }
-
-  const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return ''; } };
-
   /* ---------------- 通用下载器（多源测速选最快 + 分段并发 + 断点续传） ----------------
      实现见 main/fast-download.js，与「模型下载」共用同一条链路。
 
@@ -534,7 +544,8 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
             onProgress: (p) => send({
               phase: 'vocoder', percent: p.total ? Math.min(96, Math.round(p.received / p.total * 96)) : 0,
               received: p.received, total: p.total, host: p.host,
-              text: p.text || p.error || ('当前源：' + sourceLabelOf(vUrls)),
+              // FastDL can switch mirrors after ranking or during a retry.
+              text: p.text || p.error || (p.host ? '当前源：' + p.host : ''),
               speed: p.speed || 0, done: false,
             }),
           });

@@ -1,4 +1,5 @@
 <script setup>
+import { previousMidi } from '../core/studio_checkpoints.js';
 import { rememberEdit, reflectEdit, forgetEdits } from '../core/studio_history.js';
 import { syncMidiLanes } from '../core/arrange.js';
 import { themeColor, trackColorOf, TRACK_FALLBACK } from '../core/palette.js';
@@ -329,7 +330,8 @@ function pushSnapshot(stack, snap, record = true) {
   trimHistoryStack(stack);
   if (record && stack === undoStack) {
     const owner = song();
-    rememberEdit(owner,'midi',() => { if (owner === song()) undo(); },() => { if (owner === song()) redo(); });
+    rememberEdit(owner,'midi',() => { if (owner === song()) undo(); },() => { if (owner === song()) redo(); },
+      (doc,offset) => owner === song() && previousMidi(doc,undoStack.at(-1-offset)));
   }
   return true;
 }
@@ -2142,6 +2144,9 @@ function loop(ts) {
 function startLoop() { if (!raf) raf = requestAnimationFrame(loop); }
 function stopLoop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
 
+watch(() => song()?.checkpointRevision, () => {
+  selection.clear(); markDirty(); draw(); nextTick(ccDrawLane);
+});
 watch(song, (_,previous) => {
   forgetEdits(previous,'midi');
   if (previewBase) { restorePreviewBase(); previewBase = null; }

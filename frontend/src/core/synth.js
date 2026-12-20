@@ -76,14 +76,14 @@ function noiseBuffer(ctx) {
 
 /* 包络：attack → decay 到 sustain → 在 end 时刻进入 release */
 function voiceEnv(ctx, time, out, o) {
-  const { a = 0.01, d = 0.2, s = 0.5, r = 0.12, peak = 0.5, end = null } = o;
+  const { a = 0.01, d = 0.2, s = 0.5, r = 0.12, peak = 0.5 } = o;
   const g = ctx.createGain();
   // Web Audio 的 AudioParam 时间必须非负（高速跳转/快速变速时可能算出微小的负值）
   time = Math.max(0, time);
   // ★ 终点必须是**有限**值：NaN/undefined 会让后面两条 ramp 整段抛错 ——
   //   包络停在 sustain 永不释放，听起来就是「音符结束了还在持续发声」。
   //   （调用方已尽量兜底，这里是最后一道：宁可当成没有终点，也不要抛错。）
-  if (end != null && !Number.isFinite(end)) end = null;
+  const end = Number.isFinite(o.end) ? o.end : null;
   // Note-off can fall inside attack or decay. Release from the instantaneous
   // level instead of extending short notes until the end of the decay phase.
   const floor = .0001;

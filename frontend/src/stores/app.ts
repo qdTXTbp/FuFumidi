@@ -304,6 +304,14 @@ function toBytes(v: any): Uint8Array | null {
   return null;
 }
 
+function loadLibraryTags(): Record<string, any> {
+  try {
+    const data = JSON.parse(localStorage.getItem('fufumidi_tags') || '{}');
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  } catch { return {}; }
+}
+const normalizeQuery = (text: unknown) => String(text ?? '').normalize('NFKC').toLowerCase();
+
 export const useAppStore = defineStore('app', {
   state: () => ({
     view: 'home' as string,
@@ -375,7 +383,7 @@ export const useAppStore = defineStore('app', {
       // currentSong 是**同一 store 的 getter**：在 getter 里要走 this，state 上不存在（TS2339 就是这么来的）
       return !!(this.currentSong && this.currentSong.kind === 'audio');
     },
-    queueSongs(state): any[] {
+    playlistScope(state): any[] {
       const pl = usePlaylistStore();
       const stats = (): Record<string, { c: number; last: number }> => { try { return JSON.parse(localStorage.getItem('fufumidi_stats') || '{}'); } catch (e) { return {}; } };
       let list: any[];
@@ -401,9 +409,22 @@ export const useAppStore = defineStore('app', {
           .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
       }
       if (list.some(s => s.studioOnly)) list = list.filter(s => !s.studioOnly);
-      const q = (pl.search || '').trim().toLowerCase();
-      if (q) list = list.filter(s => String(s.name || '').toLowerCase().includes(q));
       return list;
+    },
+    // Build only on first search. Pinia invalidates this on rename, tag edits or scope changes.
+    libraryIndex(): { song: any; text: string }[] {
+      const tags = this.libraryTags ?? loadLibraryTags();
+      return this.playlistScope.map((song: any) => {
+        const meta = tags[song.id];
+        const fields = meta ? [song.name, meta.artist, meta.album, meta.genre,
+          ...(Array.isArray(meta.tags) ? meta.tags : [])] : [song.name];
+        return { song, text: normalizeQuery(fields.join('\n')) };
+      });
+    },
+    queueSongs(): any[] {
+      const query = normalizeQuery(usePlaylistStore().search).trim();
+      if (!query) return this.playlistScope;
+      return this.libraryIndex.filter(row => row.text.includes(query)).map(row => row.song);
     },
   },
   actions: {
@@ -1366,13 +1387,7 @@ export const useAppStore = defineStore('app', {
     },
     /* ---------------- 曲目标签与封面（存 localStorage，不改动 MIDI 文件） ---------------- */
     tagsMap(): Record<string, any> {
-      if (!this.libraryTags) {
-        try {
-          const data = JSON.parse(localStorage.getItem('fufumidi_tags') || '{}');
-          this.libraryTags = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
-        } catch (_) { this.libraryTags = {}; }
-      }
-      return this.libraryTags!;
+      return this.libraryTags ??= loadLibraryTags();
     },
     songTags(id?: string) { const m = this.tagsMap(); return (id && m[id]) || {}; },
     setSongTags(id: string, patch: any) {

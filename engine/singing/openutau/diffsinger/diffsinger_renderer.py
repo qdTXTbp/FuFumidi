@@ -353,35 +353,36 @@ def _log(msg: str) -> None:
 
 
 def _read_wav_mono(path: str):
-    """读 16-bit mono WAV → float32 [-1,1]（失败返回 None）。"""
-    import wave
+    """Read lossless phrase caches and legacy PCM16, ignoring invalid takes."""
+    import soundfile as sf
     import numpy as np
     try:
-        with wave.open(path, 'rb') as w:
-            if w.getnchannels() != 1 or w.getsampwidth() != 2:
+        with sf.SoundFile(path) as w:
+            if (w.format != 'WAV' or w.channels != 1 or w.samplerate != 44100 or
+                    w.subtype not in ('PCM_16', 'FLOAT') or w.frames <= 0):
                 return None
-            raw = w.readframes(w.getnframes())
-        a = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768.0
-        return a if a.size else None
-    except Exception:  # noqa: BLE001
+            samples = w.read(dtype='float32')
+            if samples.size != w.frames or not np.isfinite(samples).all():
+                return None
+            return samples
+    except (OSError, RuntimeError, ValueError):
         return None
 
 
 def _write_wav_mono(path: str, samples) -> None:
-    """写 16-bit mono WAV（`Wave.WriteMono16Wav` 的等价）。"""
-    import struct
-    import wave
+    """Keep pre-dynamics samples exact so warm renders match the cold mix."""
+    import tempfile
+    import soundfile as sf
     import numpy as np
-    a = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
-    frames = (a * 32767.0).astype('<i2').tobytes()
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    with wave.open(path, 'wb') as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(44100)
-        w.writeframes(frames)
+    audio = np.asarray(samples, dtype=np.float32)
+    if not audio.size or not np.isfinite(audio).all():
+        return
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        draft = os.path.join(tmp, 'take.wav')
+        sf.write(draft, audio, 44100, subtype='FLOAT')
+        os.replace(draft, path)
 
 
 async def _render_phrase_audio(phrase, progress=None, cancellation=None, *,

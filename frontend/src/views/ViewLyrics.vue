@@ -3,6 +3,7 @@ import { themeColor } from '../core/palette.js';
 import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import Icon from '../components/Icon.vue';
 import WorkbenchRange from '../components/WorkbenchRange.vue';
+import { previousLyrics } from '../core/studio_checkpoints.js';
 import { rememberEdit, reflectEdit } from '../core/studio_history.js';
 import { addSelectedLyrics, markLyricsChanged as bumpLyrics, rangeNotes, setWorkbenchRange, workbenchRange } from '../core/workbench_range.js';
 import { useAppStore } from '../stores/app';
@@ -39,7 +40,7 @@ function markLyricsChanged(s,before) {
     bumpLyrics(s);
     reflectEdit(s,'lyrics',action);
   }
-  rememberEdit(s,'lyrics',()=>apply('undo'),()=>apply('redo'));
+  rememberEdit(s,'lyrics',()=>apply('undo'),()=>apply('redo'),doc=>previousLyrics(doc,changed));
 }
 
 /* ---------------- 歌词数据 ---------------- */

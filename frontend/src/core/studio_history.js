@@ -8,10 +8,11 @@ export function studioHistory(song) {
   if (!sessions.has(key)) sessions.set(key,{undo:shallowReactive([]),redo:shallowReactive([])});
   return sessions.get(key);
 }
-export function rememberEdit(song,kind,undo,redo) {
+/** @param {((doc: any, offset: number) => any) | undefined} [previous] */
+export function rememberEdit(song,kind,undo,redo,previous = undefined) {
   const h = studioHistory(song);
   if (!h) return;
-  h.undo.push({kind,undo,redo});
+  h.undo.push({kind,undo,redo,previous});
   if (h.undo.length > 160) h.undo.shift();
   h.redo.length = 0;
 }

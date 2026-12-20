@@ -1211,27 +1211,25 @@ def assign_pitch_time(page, opts, _fit_only=False):
         for k, n in enumerate(raw):
             first_index.setdefault(n["measure"], k)
         first_x = [raw[first_index[i]]["x"] if i in first_index else m[0] for i, m in enumerate(measures)]
+        # 各小节首音以自身为原点，量化后恒为 0；同一组量化值的最小二乘解恒定。
+        offsets = [n["x"] - first_x[n["measure"]] for n in raw]
+        last_slot = beats - 0.25
         for factor in (1.0, 0.92, 0.84, 0.76, 0.68, 0.60):
             s = base_s * factor
-            offs = list(first_x)
-            q = [0.0] * len(raw)
             for _ in range(6):
-                for k, n in enumerate(raw):
-                    b = (n["x"] - offs[n["measure"]]) / s
-                    q[k] = max(0.0, min(beats - 0.25, round(b * 4.0) / 4.0))
+                q = [max(0.0, min(last_slot, round(dx / s * 4.0) / 4.0)) for dx in offsets]
                 num = den = 0.0
-                for n, qq in zip(raw, q):
+                for dx, qq in zip(offsets, q):
                     if qq > 0:
-                        num += (n["x"] - offs[n["measure"]]) * qq
+                        num += dx * qq
                         den += qq * qq
-                if den > 0:
-                    s = max(0.25, num / den)
-                for i, k0 in first_index.items():
-                    if q[k0] <= 0.35:
-                        offs[i] = raw[k0]["x"] - q[k0] * s
-            err = 0.0
-            for k, n in enumerate(raw):
-                err += abs((n["x"] - offs[n["measure"]]) - q[k] * s)
+                if den == 0:
+                    break
+                updated = max(0.25, num / den)
+                if updated == s:
+                    break
+                s = updated
+            err = sum(abs(dx - qq * s) for dx, qq in zip(offsets, q))
             norm = err / max(1, len(raw))
             # 残差按「每拍像素数」归一化：不同拍号的 s 量纲不同，直接比绝对值不公平
             norm = norm / max(1e-6, s)
@@ -1244,9 +1242,9 @@ def assign_pitch_time(page, opts, _fit_only=False):
         st["fitErr"] = best[0]
         # 「小节被填满的程度」：最后一音的结束位置 / 拍数（自动拍号用）
         if raw:
-            last_q = max(q)
-            last_dur = max(n["dur"] for n in raw)
-            st["fill"] = min(1.4, (last_q + last_dur) / max(0.25, beats))
+            # 长音可能在小节开头，不能把其时值拼接到另一颗末音上。
+            last_end = max(qq + n["dur"] for qq, n in zip(q, raw))
+            st["fill"] = min(1.4, last_end / max(0.25, beats))
         else:
             st["fill"] = None
         if _fit_only:

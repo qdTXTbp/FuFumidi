@@ -339,3 +339,38 @@ test('late cancellation keeps a complete MIDI response for local validation and 
   assert.equal(sent,1);
   assert.equal(sender.listenerCount('destroyed'),0);
 });
+
+test('loopback MIDI service receives only the approved prompt or anonymised audio and returns a playable score', async t=>{
+  const {createServer} = await import('node:http');
+  const {call,job,settings}=await make(t);
+  settings['ai.provider_cmd']='@midi-api';
+  const received=[];
+  const server=createServer(async (req,res)=>{
+    const chunks=[];
+    for await (const part of req) chunks.push(part);
+    received.push({body:Buffer.concat(chunks).toString(),method:req.method,auth:!!req.headers.authorization});
+    if(received.length===1) res.end(JSON.stringify(score));
+    else res.end(example.bytes);
+  });
+  t.after(()=>{server.closeAllConnections?.();server.close();});
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const prior=process.env.FUFUMIDI_AI_ENDPOINT;
+  t.after(()=>{process.env.FUFUMIDI_AI_ENDPOINT=prior;});
+  process.env.FUFUMIDI_AI_ENDPOINT='http://127.0.0.1:'+server.address().port+'/test';
+  assert.equal((await call('generate',{...job(),confirmed:false})).ok,false);
+  assert.equal(received.length,0);
+  assert.equal(prepareAiMidi(await call('generate',job())).count,1);
+  const pick=await call('pick-audio');
+  const answer=await call('generate',{...job(),audioToken:pick.items[0].token});
+  assert.equal(prepareAiMidi(answer).count,1);
+  assert.equal(received.length,2);
+  for(const row of received){
+    assert.equal(row.method,'POST');
+    assert.equal(row.auth,false);
+    assert.match(row.body,/Study/);
+    assert.doesNotMatch(row.body,/private-name/);
+  }
+  assert.doesNotMatch(received[0].body,/filename=/);
+  assert.match(received[1].body,/filename="input.wav"/);
+  assert.match(received[1].body,/synthetic/);
+});

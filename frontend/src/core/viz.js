@@ -117,6 +117,12 @@ export function visualSong(song, mixer = []) {
   return changed ? { ...song, tracks } : song;
 }
 
+// Track indexes can be sparse after MIDI import. Use one identity in all scenes.
+export function vizTrackColor(song, ti) {
+  const tr = song.tracks[ti];
+  return trackColorOf(tr, tr?.index ?? ti, { total: song.tracks.length, seed: song.name || '' });
+}
+
 // CC64 is channel-wide. Pair complete down/up transitions once; an unterminated
 // pedal must not light up the keyboard for the rest of a malformed MIDI file.
 export function pedalRelease(song) {
@@ -166,7 +172,7 @@ export function buildVizBlocks(song, pedal = false) {
   const items = [];
   let pitchSum = 0, count = 0;
   song.tracks.forEach((tr, ti) => {
-    const color = trackColorOf(tr, tr.index != null ? tr.index : ti, { total: song.tracks.length, seed: song.name || '' });
+    const color = vizTrackColor(song, ti);
     (tr.notes || []).forEach(n => {
       const item = { trackIndex: ti, pitch: n.midi, start: song.baseSec(n.start), end: song.baseSec(n.end), color, vel: n.vel };
       if (release) item.sustained = song.baseSec(release(n, tr));

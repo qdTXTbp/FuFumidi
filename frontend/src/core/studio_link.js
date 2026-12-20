@@ -4,6 +4,7 @@ import { getActivePinia } from 'pinia';
 import { useTabsStore } from '../stores/tabs';
 import { useUpdateGuard, protectWrite } from './updateGuard';
 import { ensureAudio } from '../audio.js';
+import { trackColorOf } from './palette.js';
 import { refreshArrangeDuration } from './arrange.js';
 
 // Recorded material has a beat anchor but a real-time duration, even across tempo changes.
@@ -108,6 +109,31 @@ export function useStudioLink(app) {
   const timer = setInterval(draft,60000);
   window.addEventListener('blur', draft);
   onScopeDispose(() => { clearInterval(timer); window.removeEventListener('blur',draft); });
+  // Portable history is available even before the piano roll mounts.
+  watch(() => studio()?.song.checkpointRevision, revision => {
+    const song = studio()?.song;
+    if (!revision || !song) return;
+    syncVocalClock(singer(),song);
+    if (app.currentSong?.song !== song) return;
+    const item = app.currentSong;
+    if (item.meta) item.meta.tracks = song.tracks.length;
+    const controls = new Map(app.tracks.map(row=>[row.uid,row]));
+    app.tracks = song.tracks.map((tr,index)=>({
+      vol:1, mute:false, solo:false, pan:0, origProgram:tr.program,
+      ...controls.get(tr.uid), index, uid:tr.uid, name:tr.name, ch:tr.ch,
+      program:tr.program, isDrum:tr.isDrum, noteCount:tr.notes.length,
+      color:trackColorOf(tr,index,{total:song.tracks.length,seed:song.name || ''}),
+    }));
+    const { player } = ensureAudio();
+    const playing = player.playing, tick = playing ? player.currentTick() : player.pausedTick;
+    const {loop,loopStart,loopEnd} = player;
+    player.load(song);
+    player.setScale(app.tempo);
+    if (loop && loopStart < song.totalTicks && loopEnd > loopStart)
+      player.setLoop(true,loopStart,Math.min(loopEnd,song.totalTicks));
+    player.seekTick(Math.min(song.totalTicks,tick || 0));
+    if (playing) player.play();
+  });
   watch(() => singer()?.meta?.title, title => {
     const s = studio()?.song;
     if (!s || !title?.trim() || title === s.name) return;

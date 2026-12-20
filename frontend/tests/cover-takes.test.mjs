@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { computed, ref, watch } from 'vue';
-import { acceptsCoverProgress, comparableTake, previewWindow, updateTakes, takeClock } from '../src/core/cover_takes.js';
+import { compareRegion, acceptsCoverProgress, comparableTake, previewWindow, updateTakes, takeClock } from '../src/core/cover_takes.js';
 
 function take(out, preview_start, source = 'song.wav') {
   return { out, source, info: { preview_start } };
@@ -99,4 +99,53 @@ test('queued dual-voice cancellation and retry ignore the previous start, succes
   view.takes.value.selected = 'preview';
   view.comparingPrevious.value = false;
   assert.equal(view.result.value.out,'new');
+});
+
+test('fixed comparison region handles unknown durations and hundred-millisecond tails', () => {
+  assert.deepEqual(compareRegion(NaN,2,3),{start:0,end:0});
+  assert.deepEqual(compareRegion(3,2.9,3),{start:2.9,end:3});
+  assert.deepEqual(compareRegion(3,2,1),{start:2,end:3});
+  assert.deepEqual(compareRegion(3,2,4),{start:2,end:3});
+});
+
+test('marked A/B phrase restarts every take at A and offsets only the original recording', async () => {
+  const source = readFileSync(new URL('../src/components/CoverCompare.vue', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('const sources ='),source.indexOf('onBeforeUnmount(release)'));
+  const audio = [];
+  let frame;
+  const view = runInNewContext(code + '\n({position, setStart, setEnd, play, change, playing, problem, clearRange, seek})', {
+    ref, computed, compareRegion, URL, t:k=>k, emit:()=>{},
+    requestAnimationFrame:cb=>{frame=cb;return 1;},cancelAnimationFrame:()=>{},
+    props:{result:{...take('a.wav',30),info:{preview_start:30,seconds:15}},previous:take('b.wav',30)},
+    Audio:class {
+      constructor(){audio.push(this);}
+      pause(){}
+      play(){return Promise.resolve();}
+    },
+  });
+  view.position.value=2;
+  view.setStart();
+  view.position.value=4;
+  view.setEnd();
+  assert.equal(audio.length,0);
+  await view.play();
+  assert.equal(audio[0].currentTime,2);
+  audio[0].currentTime=3.2;
+  frame();
+  view.change('source');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(audio[1].currentTime,32);
+  audio[1].currentTime=34;
+  frame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(audio[1].currentTime,32);
+  view.change('previous');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(audio[2].currentTime,2);
+  audio[1].onended();
+  assert.equal(view.playing.value,true);
+  audio[2].currentTime=1;
+  audio[2].onended();
+  assert.equal(view.playing.value,false);
+  assert.equal(view.problem.value,true);
 });

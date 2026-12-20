@@ -394,10 +394,10 @@ async function openProject() {
 @media (max-width: 760px) { .home-fumivoice { flex-wrap: wrap; } .home-fumivoice .btn { width: 100%; } }
 
 .home-view { max-width: 1280px; }
-.home-head { display: flex; align-items: flex-end; gap: var(--sp-4); margin-bottom: 20px; }
+.home-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-4); margin-bottom: 20px; }
 .home-title { font-size: var(--fs-2xl); line-height: 1.15; margin: 7px 0 0; }
 .home-sub { margin: 8px 0 0; color: var(--text3); font-size: var(--fs-sm); }
-.home-head-actions { margin-left: auto; display: flex; gap: var(--sp-2); }
+.home-head-actions { margin-left: auto; display: flex; flex-wrap: wrap; max-width: 100%; gap: var(--sp-2); }
 .home-top { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(260px, .72fr); gap: var(--sp-3); }
 .home-hero { position: relative; padding: 18px 126px 18px 20px; overflow: hidden; background: linear-gradient(120deg, color-mix(in srgb, var(--accent-sapphire) 15%, transparent), color-mix(in srgb, var(--accent-sea) 8%, transparent) 55%, var(--surface)); }
 .home-hero-mascot { position: absolute; right: 8px; top: 4px; height: 170px; width: auto; max-width: 130px; object-fit: contain; pointer-events: none; user-select: none; filter: drop-shadow(0 18px 30px rgba(0,0,0,.28)); z-index: 0; opacity: .98; }

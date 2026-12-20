@@ -56,3 +56,11 @@ export function acceptsCoverProgress(event, requestId, jobId) {
   if (jobId) return event.id === jobId;
   return event.requestId === requestId && event.phase === 'start';
 }
+
+// Positions are measured relative to the rendered take, never the full source.
+export function compareRegion(duration, a, b) {
+  const limit = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const start = Number.isFinite(a) && a > 0 && a <= limit - .1 + 1e-8 ? a : 0;
+  const end = Number.isFinite(b) && b >= start + .1 - 1e-8 && b <= limit ? b : limit;
+  return { start, end };
+}

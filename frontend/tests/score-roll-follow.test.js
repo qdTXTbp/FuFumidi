@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
 import { noteWindow } from '../src/core/note_window.js';
+import * as ranges from '../src/core/workbench_range.js';
 import * as meter from '../src/core/measure_map.js';
 import * as roll from '../src/core/roll_preview.js';
 
@@ -15,7 +16,7 @@ const jianpuData = compileFunction(core + '\nreturn jianpuData')();
 function setup(view, app, exposed) {
   const watchers = [];
   const scope = {
-    ...roll, ...meter, noteWindow, jianpuData, useAppStore: () => app,
+    ...roll, ...meter, ...ranges, trackColorOf: (tr,i,opts) => tr.color || opts.seed + i, noteWindow, jianpuData, useAppStore: () => app,
     ref: value => ({value}), computed: getter => ({get value() { return (getter.get || getter)(); }}),
     watch: (source, fn) => watchers.push({source, fn}), defineProps: noop, useUpdateGuard: noop,
     onActivated: noop, onDeactivated: noop, onMounted: noop, onBeforeUnmount: noop,
@@ -44,7 +45,7 @@ function song() {
 function score() {
   const app = {currentSong:{song:song()}, curSec:0, seekSec(sec) { this.curSec = sec; }};
   const ui = setup('views/ViewScore.vue', app,
-    'app,song,mode,opts,follow,paged,page,pageCount,scrollEl,scoreEl,splitOpen,splitContent,openScoreSplit,previewOpen,goToBar,currentBar,tickFollow,scorePageSvgs,onScoreClick,' +
+    'app,song,shared,selectBar,loopSelection,mode,opts,follow,paged,page,pageCount,scrollEl,scoreEl,splitOpen,splitContent,openScoreSplit,previewOpen,goToBar,currentBar,tickFollow,scorePageSvgs,onScoreClick,' +
     'bind(bars){measureFlow=bars;tune=noteWindow([]);},get highlights(){return [...playingSet].map(n=>n.id).sort();}');
   ui.scrollEl.value = {isConnected:true,scrollTop:0,scrollTo:noop,
     getBoundingClientRect: () => ({top:0,bottom:200,height:200})};
@@ -165,4 +166,37 @@ test('disabling snap on a sub-minimum drag preserves a usable selection', () => 
   assert.equal(warnings,1);
   assert.equal(ui.snap.value,true);
   assert.deepEqual(ui.selection.value,{start:0,end:3360});
+});
+
+test('roll selection survives page transitions, score replaces it by a variable-meter bar, loop consumes it', () => {
+  const ui = score(), app = ui.app;
+  const rollView = () => setup('components/viz/RollPreview.vue',app,
+    'selection,commitSelection,toggleSnap,select(a,b){rawSelection={a,b};refreshSelection();}');
+  const first = rollView();
+  first.select(3300,1870);
+  assert.equal(ui.shared.value,null);
+  first.commitSelection();
+  assert.equal(ui.shared.value.from,1870);
+  const second = rollView();
+  assert.deepEqual(second.selection.value,{start:1870,end:3300});
+  app.curSec=2;
+  ui.selectBar();
+  second.toggleSnap();
+  assert.deepEqual(first.selection.value,{start:1920,end:3360});
+  const old=app.currentSong;
+  app.currentSong={song:song()};
+  assert.equal(first.selection.value,null);
+  app.currentSong=old;
+  app.setPracticeLoop = (start,end) => { assert.deepEqual([start,end],[1920,3360]); return true; };
+  ui.loopSelection();
+  assert.equal(first.selection.value,null);
+});
+
+test('unnamed MIDI uses the library title as palette seed across roll and score, with explicit track colors taking precedence', () => {
+  const app = { currentSong: { name:'untitled.mid', song:song() } };
+  app.currentSong.song.tracks[1].color='#22c55e';
+  const a=setup('components/viz/RollPreview.vue',app,'colors');
+  const b=setup('views/ViewScore.vue',app,'scoreColors');
+  assert.deepEqual(a.colors.value,['untitled.mid0','#22c55e']);
+  assert.deepEqual(b.scoreColors.value,a.colors.value);
 });

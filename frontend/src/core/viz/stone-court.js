@@ -26,6 +26,7 @@ function upper(events, beat) {
 // Pack sounding parts into up to six rows. Chords keep their note count,
 // strongest attack and full sustain. A low and a high voice never swap rows.
 export function courtRows(notes, beatAt, byTrack) {
+  const tones = new Map();
   const parts = new Map();
   for (const n of notes) {
     const key = byTrack ? n.track * 16 + n.channel : n.isDrum ? 16 : Math.floor((n.program ?? 0) / 8);
@@ -66,6 +67,15 @@ export function courtRows(notes, beatAt, byTrack) {
     for (const s of steps) {
       s.height = clamp((s.pitch - average) / 14, -1, 1);
       const n = s.n;
+      if (n.color) {
+        // Keep the lit, front and shaded faces of the original court.
+        if (!tones.has(n.color)) {
+          const tint = target => '#' + [1,3,5].map(i =>
+            Math.round(mix(parseInt(n.color.slice(i,i+2),16),target,.32)).toString(16).padStart(2,'0')).join('');
+          tones.set(n.color, [tint(255),n.color,tint(0)]);
+        }
+        s.colors = tones.get(n.color);
+      }
       s.label = n.isDrum ? (n.trackName || 'Drums') :
         n.program != null ? gmDisplayName(n.program) : (n.trackName || 'MIDI ' + (n.channel+1));
       delete s.n;
@@ -236,7 +246,7 @@ export function courtPose(steps,b,px,unit) {
 }
 
 function paintRow(c,row,b,w,h,y0,unit,px,slope,ax,labels,reduced) {
-  const {steps,colors} = row;
+  const {steps} = row;
   const first=Math.max(0,upper(steps,b-(ax+unit*3)/px)-1);
   const end=upper(steps,b+(w-ax+unit*3)/px);
   const level=(dx,p)=>y0-slope*dx-p*unit*.38;
@@ -259,10 +269,11 @@ function paintRow(c,row,b,w,h,y0,unit,px,slope,ax,labels,reduced) {
       rect(c,face,x+mid,top,post*1.8,foot-top);
     }
     block(c,x,y,Math.max(.6,wide-Math.min(wide*.12,unit*.065)),depth,
-      unit*(.52+rand(i*11)*.26),slope,colors,active,s.count);
+      unit*(.52+rand(i*11)*.26),slope,s.colors || row.colors,active,s.count);
   }
   const actor=courtPose(steps,b,px,unit);
   if (!actor) return;
+  const colors=actor.note.colors || row.colors;
   const x=ax+actor.dx, y=level(actor.dx,actor.height);
   const lift=reduced?0:actor.lift;
   const side=unit*(.71+.15*actor.note.velocity);

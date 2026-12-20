@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { applyTheme } from '../src/core/theme.js';
 import { PALETTES, trackColorOf, refreshTrackColors, setActiveTrackColors } from '../src/core/palette.js';
 
@@ -99,4 +99,24 @@ test('tab arrows honor both the appearance preference and reduced motion from th
     { left: -180, behavior: 'instant' },
     { left: 180, behavior: 'instant' },
   ]);
+});
+
+test('new tab searches all library metadata, pages past 60 results and omits workspace-only songs',async()=>{
+  const {parse}=createRequire(import.meta.url)('vue/compiler-sfc');
+  const script=parse(readFileSync(new URL('../src/components/SongTabs.vue', import.meta.url),'utf8')).descriptor.scriptSetup.content;
+  const code=script.slice(script.indexOf('const pageSize ='),script.indexOf('function showPane'));
+  const songs=Array.from({length:90},(_,i)=>({id:String(i),name:'Piano '+i,studioOnly:i===0}));
+  const app={songs,tagsMap:()=>({'79':{artist:'Astra',tags:['Pop']}})};
+  const filter={value:''};
+  const env={app,filter,pane:{value:'new'},computed,watch:()=>{},ref,groupOf:()=>'',nextTick:async()=>{},allMenuEl:{value:null}};
+  const search=compileFunction(code+'\nreturn {results,loadMore}',Object.keys(env))(...Object.values(env));
+  assert.equal(search.results.value.length,60);
+  assert.equal(search.results.value[0].id,'1');
+  await search.loadMore();
+  assert.equal(search.results.value.length,89);
+  for(const q of ['ＡＳＴＲＡ','pop']){
+    const fresh={...env,filter:{value:q}};
+    const result=compileFunction(code+'\nreturn results.value',Object.keys(fresh))(...Object.values(fresh));
+    assert.deepEqual(result.map(item=>item.id),['79']);
+  }
 });

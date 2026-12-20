@@ -5,12 +5,13 @@
 // ★ 扒谱与歌词环节已删除：RVC 是「把原唱的人声换成另一个音色」，旋律/节奏/咬字
 //   本来就来自原唱，不需要歌词也不需要音符表。
 // ★ 音色 = 导入的 RVC 模型（模型管理 → 翻唱模型）。应用不内置、不代下载。
-import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { useRouter } from 'vue-router';
 import { useUpdateGuard } from '../core/updateGuard';
 import Icon from '../components/Icon.vue';
 import LogPanel from '../components/LogPanel.vue';
 import { restrictedVoiceSource, projectSources, projectSelection, materializeSelection, coverStamps } from '../core/cover_project.js';
+import { captureCover, restoreCover, setStudioCover } from '../core/studio_cover.js';
 import { useSingerStore } from '../stores/singer';
 import { saveVersions, restoreVersions, playableVersion, relinkVersion } from '../core/cover_versions.js';
 import { acceptsCoverProgress, comparableTake, updateTakes, previewWindow } from '../core/cover_takes.js';
@@ -125,8 +126,10 @@ const missingSeparator = computed(() => !(preVocals.value && preInst.value) &&
 const draftEnabled = !!bridge?.coverDraftSave && !!bridge?.coverDraftOpen;
 const draftPath = ref('');
 const savedDraft = ref('');
+const attached = shallowRef(null);
+const inProject = computed(() => !!attached.value && singerStore.studio?.cover === attached.value);
 const draftDirty = computed(() => draftEnabled && !!audio.value &&
-  (draftPath.value ? JSON.stringify(snapshotDraft()) !== savedDraft.value : segments.value.length > 0 || !!takes.value.selected));
+  (draftPath.value || inProject.value ? JSON.stringify(snapshotDraft()) !== savedDraft.value : !!attached.value || segments.value.length > 0 || !!takes.value.selected));
 const draftBusy = ref(false);
 const sourceVersion = ref(0);
 const missingFiles = ref([]);
@@ -187,6 +190,7 @@ onBeforeUnmount(() => {
 const error = ref('');
 const issue = ref('');
 function resetSource() {
+  attached.value = null;
   linkedKeys.value = [];
   leadId.value = backingId.value = '';
   diskStamp.value = '';
@@ -259,7 +263,7 @@ async function load() {
   }
   // Revisiting the model manager must not restore a saved mix over unsaved edits.
   if (initialized) {
-    if (draftPath.value) return; // Missing model IDs belong to the file and can become available again.
+    if (draftPath.value || inProject.value) return; // Missing model IDs belong to the file and can become available again.
     if (!currentSinger.value?.ready) singerId.value = '';
     if (selectedSepId.value && !sepOptions.value.some(s => s.id === selectedSepId.value))
       selectedSepId.value = null;
@@ -375,6 +379,64 @@ function clearStems() {
   replaceSources({audio:audio.value,preVocals:'',preInst:''},segments.value,previewStart.value,
     missingFiles.value.filter(k => k === 'audio'));
 }
+function applyDraft(next,versions,missing,stamp) {
+  initialized = true;
+  replaceSources(next,next.segments,next.previewStart,missing);
+  diskStamp.value = stamp;
+  const restored = restoreVersions(versions, next.audio, sourceStamp.value, stamp, !!missing.length);
+  takes.value = restored.takes;
+  selectedOutput.value = restored.selectedOutput;
+  comparingPrevious.value = false;
+  authorized.value = false;
+  name.value = next.name;
+  singerId.value = next.singerId;
+  selectedSepId.value = next.selectedSepId;
+  useProfile(next);
+  clarityDb.value = next.clarityDb;
+  mix.value = Object.fromEntries(DRAFT_MIX_KEYS.map(k => [k,next[k]]));
+}
+async function projectDraft(action) {
+  const studio = singerStore.studio;
+  if (!studio || singerStore.busy || running.value || importBusy.value || draftBusy.value) return;
+  const prior = studio.cover;
+  const active = () => studio === singerStore.studio && prior === studio.cover && !singerStore.busy;
+  draftBusy.value = true;
+  try {
+    if (action === 'load') {
+      if (!prior || !await confirmDiscard() || !active()) return;
+      const {draft,stamp} = await restoreCover(prior,bridge);
+      if (!active()) return;
+      applyDraft(draft,draft.versions,[],stamp);
+      outdir.value = '';
+      draftPath.value = '';
+      attached.value = prior;
+      savedDraft.value = JSON.stringify(snapshotDraft());
+      toast(t('已读取工程翻唱，请重新选择输出目录并确认授权。'),'ok');
+      return;
+    }
+    if (action === 'remove') {
+      if (prior && await app.confirmDialog({msg:t('从工程移除翻唱方案？不会删除原音频或当前工作副本。')}) && active()) {
+        setStudioCover(studio,null);
+        toast(t('工程已更改，请保存工程。'),'ok');
+      }
+      return;
+    }
+    if (!await app.confirmDialog({msg:t('保存工程时将打包本次翻唱的源音频、分段及历史音频，并替换工程中的旧方案。不会打包模型或授权。')}) || !active()) return;
+    if (!await inspectSources() || missingFiles.value.length || !active()) throw Error('Missing input');
+    const draft = snapshotDraft();
+    if (!draft) return toast(t('翻唱草稿无效'),'warn');
+    const snapshot = JSON.stringify(draft);
+    const current = await captureCover(draft,bridge);
+    if (!active() || JSON.stringify(snapshotDraft()) !== snapshot) return toast(t('工程保存期间内容已变更，请再次保存。'),'warn');
+    setStudioCover(studio,current);
+    attached.value = studio.cover;
+    savedDraft.value = snapshot;
+    draftPath.value = '';
+    toast(t('工程已更改，请保存工程。'),'ok');
+  } catch {
+    toast(t('翻唱素材无效或已更改，请重新关联后写入工程。'),'error');
+  } finally { draftBusy.value = false; }
+}
 async function draftAction(open) {
   if (!draftEnabled || running.value || importBusy.value || draftBusy.value) return;
   draftBusy.value = true;
@@ -399,22 +461,10 @@ async function draftAction(open) {
           '\n' + inputs.join('\n') + '\n' + t('历史版本数') + ' · ' + count,
       })) return;
       const stamp = await coverStamps(bridge, inputs);
-      initialized = true;
-      replaceSources(next,next.segments,next.previewStart,missing);
-      diskStamp.value = stamp;
-      const restored = restoreVersions(versions, next.audio, sourceStamp.value, stamp, !!missing.length);
-      takes.value = restored.takes;
-      selectedOutput.value = restored.selectedOutput;
-      comparingPrevious.value = false;
-      authorized.value = false;
-      name.value = next.name;
-      singerId.value = next.singerId;
-      selectedSepId.value = next.selectedSepId;
-      useProfile(next);
-      clarityDb.value = next.clarityDb;
-      mix.value = Object.fromEntries(DRAFT_MIX_KEYS.map(k => [k,next[k]]));
+      applyDraft(next,versions,missing,stamp);
     }
     savedDraft.value = JSON.stringify(open ? snapshotDraft() : draft);
+    attached.value = null;
     draftPath.value = r.filePath;
     toast(open ? t('翻唱草稿已打开') : t('翻唱草稿已保存'), 'ok');
   } catch (e) {
@@ -714,6 +764,15 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <button class="btn sm" data-guide="cover-draft-save" :disabled="!audio || importBusy" @click="draftAction(false)">
               <Icon name="save" :size="13" /> {{ t('另存翻唱草稿') }}
             </button>
+            <template v-if="singerStore.studio">
+              <button class="btn sm" data-guide="cover-embed" :disabled="!audio || importBusy || draftBusy || singerStore.busy" @click="projectDraft('put')">
+                <Icon name="save" :size="13" /> {{ t('写入当前工程') }}
+              </button>
+              <button v-if="singerStore.studio.cover" class="btn sm" data-guide="cover-restore" :disabled="importBusy || draftBusy || singerStore.busy" @click="projectDraft('load')">
+                <Icon name="folder" :size="13" /> {{ t('读取工程翻唱') }}
+              </button>
+              <button v-if="singerStore.studio.cover" class="btn sm ghost" :disabled="importBusy || draftBusy || singerStore.busy" @click="projectDraft('remove')">{{ t('移出工程') }}</button>
+            </template>
             <button v-if="audio" class="btn sm ghost" data-guide="cover-draft-close"
               :disabled="importBusy || running" @click="closeDraft">{{ t('关闭草稿') }}</button>
             <span v-if="draftDirty" class="cv-dirty small" role="status">{{ t('改动尚未另存') }}</span>
@@ -836,7 +895,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button class="btn sm ghost" :disabled="running" @click="useProfile(DEFAULT_PROFILE); saveOpts()">{{ t('恢复默认参数') }}</button>
         </div>
         <div v-if="!profile" role="alert" class="cv-err">{{ t('请检查音色参数，变调为正负 24 以内的整数，分块为 5 至 600 秒。') }}</div>
-        <CoverSegments v-if="audio" :key="sourceVersion" v-model="segments" :file-draft="!!draftPath" :audio="missingSource ? '' : (preVocals || audio)" @duration="sourceDuration = $event" :singers="singers"
+        <CoverSegments v-if="audio" :key="sourceVersion" v-model="segments" :file-draft="!!draftPath || inProject" :audio="missingSource ? '' : (preVocals || audio)" @duration="sourceDuration = $event" :singers="singers"
           :model="singerId" :transpose="Number(transpose)" :disabled="running" @preview="previewStart = $event" />
         <div class="cv-err" role="alert" v-if="segmentError">{{ segmentError }}</div>
       </div>

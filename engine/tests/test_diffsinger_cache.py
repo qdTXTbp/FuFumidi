@@ -131,6 +131,7 @@ def main():
         res2 = asyncio.run(r.render(ph_hit))
         check('★ 命中缓存 → **没有**再合成', ph_hit._render_count == 0,
               ph_hit._render_count)
+        check('首次与复用缓存的波形逐样一致', np.array_equal(res1.samples, res2.samples))
         check('  返回的波形长度与第一次一致', len(res2.samples) == len(res1.samples),
               (len(res2.samples), len(res1.samples)))
         check('★ 命中缓存时 dynamics **仍被应用一次**（不漏增益）',
