@@ -49,7 +49,11 @@ function worker(t) {
     const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
     if (recover) args.push('-Recover');
     const env = { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root, USERPROFILE: root,
-      APPDATA: root, LOCALAPPDATA: root, WINDIR: process.env.SystemRoot };
+      APPDATA: root, LOCALAPPDATA: root, WINDIR: process.env.SystemRoot,
+      // Keep the profile isolated and let Windows PowerShell find its built-in modules.
+      PATH: [path.dirname(ps), path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot].join(';'),
+      PSModulePath: path.join(path.dirname(ps), 'Modules'),
+      ComSpec: path.join(process.env.SystemRoot, 'System32', 'cmd.exe') };
     const child = spawnSync(ps, args, { cwd: work, env, encoding: 'utf8', timeout: 20000, windowsHide: true });
     assert.ifError(child.error);
     const result = path.join(root, '.fufumidi-update-result.json');

@@ -56,12 +56,16 @@ jobs:
 
       - name: Python syntax check
         run: |
-          python -m py_compile engine/*.py
+          $sources = @(Get-ChildItem -LiteralPath engine -Filter *.py -File | ForEach-Object { $_.FullName })
+          if (!$sources.Count) { throw 'No engine sources found' }
+          python -m py_compile @sources
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -c "import sys; sys.path.insert(0,'engine'); import presets; print('presets ok')"
 
       - name: Run UI tests
         run: |
           npm run test:ui
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run test:store
 
       - name: Check cover drafts, cancellation and studio handoff
@@ -74,12 +78,17 @@ jobs:
         run: node --test test/plugin-center-actions-710.test.js test/plugin-confirmation-710.test.js test/plugin-lifecycle-710.test.js test/hotkeys-710.test.js
 
       - name: Verify plugin install, update protection and version consistency
+        # Electron expands 8.3 aliases in its executable path. Use the same
+        # long temp path for both sides of the update handoff.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           node --test test/electron-runtime-710.test.js test/gpu-backend-710.test.js engine/tests/test_gpu_requirements.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/check-electron-runtime.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test test/plugin-install.test.js test/update-transaction.test.js test/update-transaction-recovery.test.js test/update-transaction-worker.test.js test/windows-brand.test.js test/window-art-710.test.js
+          node --test --test-concurrency=1 test/plugin-install.test.js test/update-transaction.test.js test/update-transaction-recovery.test.js test/update-transaction-worker.test.js test/windows-brand.test.js test/window-art-710.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test test/installer-guard.test.js test/package-asar.test.js test/package-asar-runtime-752.test.js test/swarm-packaged-pip.test.js test/singing-output.test.js test/wav-save.test.js test/swarm-update-release.test.js test/swarm-exportbatch-batch.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

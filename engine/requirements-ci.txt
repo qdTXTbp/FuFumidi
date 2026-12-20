@@ -42,6 +42,8 @@ mir-eval>=0.6
 resampy<0.4.3
 scikit-learn
 soundfile>=0.12.0
+# Cover preview clipping uses the same decoder as the packaged application.
+imageio-ffmpeg>=0.4.8
 
 # ---- 引擎侧用例需要 ----
 pretty_midi>=0.2.10

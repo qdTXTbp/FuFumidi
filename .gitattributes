@@ -48,6 +48,10 @@
 # （tests/test_rvc_rvc_vendor.py），所以不许做任何行尾转换 —— 换台机器 checkout 也不能变。
 engine/rvc/vendor/** -text
 
+# The original renderers and their license are verified byte-for-byte.
+frontend/src/core/viz/replica/A/orchestra.mjs -text
+frontend/src/core/viz/replica/B/vendor/** -text
+
 # 生成物在 diff 里不值得看，也不该参与合并
 package-lock.json -diff
 frontend/package-lock.json -diff
