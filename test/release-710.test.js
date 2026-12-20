@@ -32,17 +32,45 @@ test('NSIS original and published names are accepted, conflicting candidates nev
   assert.throws(find,/blockmap/);
 });
 
-test('7.5 and 7.6 require the 7.0.0 differential baseline even without configured bases', () => {
+test('historical 7.1 and 7.5 releases retain their original baseline rules', () => {
   assert.deepEqual(release.releaseBases('7.5.1'), ['7.0.0','7.5.0']);
   assert.deepEqual(release.releaseBases('7.5.1-beta.1','7.5.0=fixture'), ['7.0.0','7.5.0']);
   assert.throws(() => release.checkReleaseBases('7.5.1', ''), /7\.5\.0/);
-  for (const version of ['7.6.0', '7.6.0-beta.1', '7.5.0', '7.5.0-beta.1', '7.1.0']) {
+  for (const version of ['7.5.0', '7.5.0-beta.1', '7.1.0']) {
     assert.throws(() => release.checkReleaseBases(version, ''), /7\.0\.0/);
     assert.deepEqual(release.releaseBases(version, '6.7.16=fixture'), ['7.0.0', '6.7.16']);
     assert.deepEqual(release.releaseBases(version, '7.0.0=fixture'), ['7.0.0']);
   }
-  assert.deepEqual(release.releaseBases('7.6.0', '7.5.0=old;7.5.4=stable;7.0.0=base'), ['7.0.0','7.5.0','7.5.4']);
   assert.deepEqual(release.releaseBases('7.0.0'), []);
+});
+
+test('from 7.6 only the pinned previous stable version is a differential base', () => {
+  const { target, version } = require('../scripts/release-previous.json');
+  assert.equal(require('../package.json').version.split('-')[0], target);
+  for (const next of [target, target + '-beta.1']) {
+    assert.deepEqual(release.releaseBases(next), [version]);
+    assert.deepEqual(release.releaseBases(next, version + '=fixture'), [version]);
+    assert.throws(() => release.checkReleaseBases(next, ''), e => e.message.includes(version));
+    assert.throws(() => release.releaseBases(next, '7.0.0=old'), /only the previous stable/);
+    assert.throws(() => release.releaseBases(next, '7.0.0=old;' + version + '=fixture'), /only the previous stable/);
+    assert.throws(() => release.releaseBases(next, version + '-rc.1=old'), /only the previous stable/);
+  }
+});
+
+test('refresh accepts one published stable installer and never pins a draft, prerelease or same version', () => {
+  const {pinFromRelease,previousStable} = require('../scripts/release-baselines.cjs');
+  const hash = '1'.repeat(64);
+  const setup = {name:'FuFumidi-Setup-7.5.4.exe',state:'uploaded',digest:'sha256:'+hash};
+  const r = {tag_name:'v7.5.4',draft:false,prerelease:false,assets:[setup]};
+  const pin = pinFromRelease('7.6.0',r);
+  assert.deepEqual(pin, {target:'7.6.0', version:'7.5.4', installerSHA256:hash});
+  for (const change of [{draft:true},{prerelease:true},{assets:[]},{assets:[setup,setup]},
+    {assets:[{...setup,digest:null}]},{assets:[{...setup,state:'starter'}]}]) {
+    assert.throws(()=>pinFromRelease('7.6.0',{...r,...change}));
+  }
+  assert.throws(()=>pinFromRelease('7.5.4',r));
+  assert.throws(()=>previousStable('7.6.1',pin));
+  assert.throws(()=>previousStable('7.6.0',{...pin,version:'7.5.5-beta.1'}));
 });
 
 test('7.1 public builds require a real 7.0.0 differential baseline before packaging',async t=>{

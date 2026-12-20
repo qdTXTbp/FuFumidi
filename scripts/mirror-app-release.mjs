@@ -38,6 +38,7 @@ export function planMirror(release, tag) {
       bases.add(base);
     }
   }
+  requiredBaselines.checkSelection(version, [...bases]);
   const pairs = [legacy, full, ...Array.from(bases, delta)];
   for (const name of [setup, setup + '.blockmap', 'latest.yml', ...pairs.flat()]) {
     check(assets.has(name), '缺少发布文件 ' + name);

@@ -7,8 +7,26 @@ import path from 'node:path';
 import { planMirror, publishVersion } from '../scripts/mirror-app-release.mjs';
 import { canonicalPayload, FORMAT } from '../main/update_sign.js';
 
-test('7.5 and 7.6 CNB mirror rejects a missing delta pair or either half before upload', () => {
-  for (const version of ['7.6.0', '7.6.0-beta.1', '7.5.0', '7.5.1', '7.5.0-beta.1', '7.1.0']) {
+test('from 7.6 CNB requires exactly the previous stable pair, plus the full and legacy packages', () => {
+  const { target:version, version:base } = JSON.parse(fs.readFileSync(new URL('../scripts/release-previous.json', import.meta.url)));
+  const tag = 'v' + version;
+  const setup = 'FuFumidi-Setup-' + version + '.exe';
+  const full = ['FuFumidi.Update.zip', 'update-transaction-manifest.json'];
+  const files = [setup, setup + '.blockmap', 'latest.yml', 'FuFumidi.Install.exe', 'update-manifest.json', ...full];
+  const pair = v => ['FuFumidi.Update.from-' + v + '.zip', 'update-transaction-from-' + v + '.json'];
+  const delta = pair(base);
+  const plan = additions => planMirror({
+    tag_name: tag, draft: false, prerelease: false,
+    assets: [...files, ...additions].map(name => ({ name, size: 1, digest: 'sha256:' + '0'.repeat(64) })),
+  }, tag);
+  assert.deepEqual(plan(delta).pairs.slice(1), [full,delta]);
+  for (const invalid of [[], [delta[0]], [delta[1]], pair('7.0.0'), [...delta, ...pair('7.0.0')]]) {
+    assert.throws(() => plan(invalid), /缺少发布文件|only the previous stable/);
+  }
+});
+
+test('historical CNB mirror rejects a missing delta pair or either half before upload', () => {
+  for (const version of ['7.5.0', '7.5.1', '7.5.0-beta.1', '7.1.0']) {
     const tag = 'v' + version;
     const setup = 'FuFumidi-Setup-' + version + '.exe';
     const files = [setup, setup + '.blockmap', 'latest.yml', 'FuFumidi.Install.exe', 'update-manifest.json',

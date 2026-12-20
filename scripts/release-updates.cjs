@@ -80,10 +80,12 @@ function releaseBases(version, raw = '') {
     if (i < 1 || semver.valid(base) !== base || !semver.lt(base, version)) throw Error('Invalid update baseline');
     bases.add(base);
   }
+  requiredBaselines.checkSelection(version, [...bases]);
   return [...bases];
 }
 
 async function transactions(dir, root, version, bases, publicKeyB64) {
+  requiredBaselines.checkSelection(version, bases);
   const archive = path.join(root, 'resources', 'app.asar');
   const pkg = JSON.parse(asar.extractFile(archive, 'package.json').toString('utf8'));
   if (semver.valid(version) !== version || pkg.version !== version) throw Error('Unpacked version mismatch');

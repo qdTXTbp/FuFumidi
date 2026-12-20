@@ -49,6 +49,10 @@ async function main() {
   assertRuntimeRequirements(root,version);
   const files = Transaction.findFiles(root).sort();
   Transaction.validateFiles(files);
+  // A development-only unsigned full bundle may be built without a baseline.
+  if (bases.length || process.env.FUFUMIDI_UPDATE_KEY) {
+    require('./release-baselines.cjs').checkSelection(version, bases.map(spec => spec.split('=', 1)[0]));
+  }
   // Validate all bases before replacing a previous zip or signature.
   const checkedBases = new Map();
   for (const base of bases) {
