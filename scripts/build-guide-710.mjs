@@ -169,12 +169,29 @@ const labSheet = id => {
   return ['### 进阶练习 · '+lab.title, lab.steps.map(step=>'- [ ] '+step).join('\n'), lab.task,
     lab.choices.map(item=>'- [ ] '+item).join('\n')].join('\n\n')+'\n\n';
 };
+// Keep the single-track and long-score walkthroughs in both offline formats.
+const scorePractice = [
+  [
+    "一条钢琴轨如何分手练习",
+    "选「五线谱 → 自动分谱」。同时有旋律和低音时，上谱表显示右手，下谱表显示左手。若曲子是轮流弹奏或有交叉手，可改用「双手大谱表」，再到「显示」选分界键。分界键及以上划给右手，更低的音给左手。自动判断可能与实际指法不同。",
+    "选择「只看左手」或「只看右手」，用「导出 → 当前分谱 · XML」保存单手练习谱。「完整乐谱」保留完整声部。切换分手不会改变原 MIDI 或让另一只手静音。缩放在小节导航右侧，导出限制和历史在「导出」菜单里。"
+  ],
+  [
+    "读长谱与选段练习",
+    "用「显示」切换紧凑、标准、宽松三档间距。可打开按拍连符、节拍网格、小节光标和纸张底色。有轻微抢拍或拖拍的录音可试「整理节奏」，检查谱面后再导出。原始演奏不受影响。",
+    "点音符定位，按住 Shift 点另一小节选定练习范围，再按「循环选区」。要看更多行，请选「专注读谱」，用 Ctrl 加滚轮缩放，按 Esc 返回。长曲会分批显示，预览、PDF 和分页 PNG 包仍包含全部页面。"
+  ],
+];
+const scoreHtml = scorePractice.map(([title, body, tip]) =>
+  '\n  <h3>'+esc(title)+'</h3><p>'+esc(body)+'</p>\n  <p>'+esc(tip)+'</p>').join('');
+const scoreSheet = scorePractice.map(([title, body, tip]) =>
+  '### '+title+'\n\n'+body+'\n\n'+tip+'\n\n').join('');
 const content = lessons.map((l,i) => `<section class="lesson" id="${l.id}">
   <small>${stages[stageOf(i)]}　 /　 ${number(i)}　 ·　 ${l.min} 分钟</small>
   <h2>${esc(l.title)}</h2><b>${esc(l.where)}</b>
   <blockquote>${esc(l.caption)}</blockquote>
   <ol>${l.steps.map(s=>'<li>'+esc(s)+'</li>').join('')}</ol>
-  ${labHtml(l.id)}
+  ${labHtml(l.id)}${l.id === 'score' ? scoreHtml : ''}
   <h3>完成标准</h3><p>${esc(l.check)}</p>
   <h3>遇到问题</h3><p>${esc(l.help)}</p>
   <details><summary>${esc(l.question)}</summary><p><b>${esc(l.answers[l.correct])}</b>　${esc(l.why)}</p></details>
@@ -240,7 +257,7 @@ ${stages[stageOf(i)]} · ${l.where} · ${l.min} 分钟
 
 ${l.steps.map((s,k)=> (k+1)+'. '+s).join('\n')}
 
-${labSheet(l.id)}**实操自查**　${l.check}
+${labSheet(l.id)}${l.id === 'score' ? scoreSheet : ''}**实操自查**　${l.check}
 
 **排错**　${l.help}
 
