@@ -81,7 +81,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test test/plugin-install.test.js test/update-transaction.test.js test/update-transaction-recovery.test.js test/update-transaction-worker.test.js test/windows-brand.test.js test/window-art-710.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --test test/installer-guard.test.js test/package-asar.test.js test/singing-output.test.js test/wav-save.test.js test/swarm-update-release.test.js test/swarm-exportbatch-batch.test.js
+          node --test test/installer-guard.test.js test/package-asar.test.js test/package-asar-runtime-752.test.js test/swarm-packaged-pip.test.js test/singing-output.test.js test/wav-save.test.js test/swarm-update-release.test.js test/swarm-exportbatch-batch.test.js
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/build-guide-710.mjs --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

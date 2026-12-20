@@ -1,3 +1,4 @@
+import { VIDEO_BLACK } from './palette.js';
 import { pickVideoCodec, waitEncoder } from './video_codec.js';
 import { videoWav } from './export_audio.js';
 import { midiSourceTime } from './sample_midi.js';
@@ -116,7 +117,7 @@ export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,heigh
       const e = locate(t);
       const target = videoAt(e,t - (e?.start || 0),plan.pattern,video.duration);
       if (target !== previous) {
-        ctx.fillStyle = '#000';
+        ctx.fillStyle = VIDEO_BLACK;
         ctx.fillRect(0,0,cv.width,cv.height);
         if (target != null) {
           await seek(video,target,signal);

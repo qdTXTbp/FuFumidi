@@ -46,17 +46,17 @@ const CHANNEL_API_PATH = {
 function normChannel(v) { return UC.normChannel(v); }
 function sourceIdOf(mirrorId, channel) { return normChannel(channel) === 'beta' ? mirrorId + '-beta' : mirrorId; }
 
-function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, readSettings, writeSettings, getDb }) {
+function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, fs, net, readSettings, writeSettings, getDb }) {
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
   // 当前下载源偏好：'auto' | 'cnb' | 'github'（见 main/download-source.js）
   function pref() {
-    try { return DS.normSource(readSettings && readSettings() && readSettings().download_source); } catch (e) { return 'auto'; }
+    try { return DS.sourceOf(readSettings?.()); } catch (e) { return 'auto'; }
   }
   // 用户测速后手动选定的线路（持久化在设置里）。它只是**提到最前**、不是"锁定"：
   // 不可达时后面的回退链照旧生效（这是安全属性，别改成硬绑定）。
   function preferred() {
-    try { return String((readSettings && readSettings() && readSettings().update_preferred_source) || ''); } catch (e) { return ''; }
+    try { return String(readSettings?.()?.update_preferred_source || ''); } catch (e) { return ''; }
   }
   // 某个通道下、按偏好排序的更新源（CNB 国内 / GitHub 镜像 · 官方）
   function orderedUpdateSources(channel) {
@@ -66,17 +66,43 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const github = gh[gh.length - 1];            // 官方直连（UPDATE_MIRRORS 末位 prefix 为空）
     const mirrors = gh.slice(0, gh.length - 1);  // 国内加速镜像
     // 国内优先：[CNB, 镜像…, GitHub 官方]；全球优先：[GitHub 官方, 镜像…, CNB 兜底]
-    const order = DS.preferCnb(pref()) ? [cnb, ...gh] : [github, ...mirrors, cnb];
-    return ST.orderCandidates(order, preferred());
+    const source = pref();
+    const order = DS.preferCnb(source) ? [cnb, ...gh] : [github, ...mirrors, cnb];
+    const pin = preferred();
+    // Older settings could keep a contradictory pin after clicking 国内 / 全球.
+    return ST.orderCandidates(order, source === 'auto' || pin === sourceIdOf(source, ch) ? pin : '');
+  }
+
+  // Use the same route list for speed tests, manifests, signed archives and
+  // installers. Match the outer host, never "github.com" inside a proxy URL.
+  function orderUpdateUrls(channel, candidates) {
+    const rank = new Map(orderedUpdateSources(channel).map((line, i) => [new URL(line.uri).origin, i]));
+    const priority = url => {
+      try { return rank.get(new URL(url).origin) ?? rank.size; }
+      catch (_) { return rank.size; }
+    };
+    return [...new Set(candidates.filter(Boolean))].sort((a, b) => priority(a) - priority(b));
+  }
+
+  function transferOptions(channel, candidates) {
+    const urls = orderUpdateUrls(channel, candidates);
+    return { urls, preferredUrl: urls[0], concurrency: 6 };
+  }
+
+  function orderedGithubMirrors(channel) {
+    const ch = normChannel(channel);
+    return orderedUpdateSources(ch).flatMap(line =>
+      UPDATE_MIRRORS.filter(m => sourceIdOf(m.id, ch) === line.id));
   }
   // 从 CNB 的 latest.yml 读最新版本（公开地址，无需认证），合成 GitHub release 同构对象
-  async function fetchCnbRelease(channel) {
+  async function fetchCnbRelease(channel, signal) {
+    signal?.throwIfAborted();
     const ch = normChannel(channel);
     const versionUrl = ch === 'beta' ? DS.cnbTagUrl('beta', 'latest.yml') : DS.cnbVersionUrl();
     const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 12000);
     let text;
     try {
-      const r = await net.fetch(versionUrl, { headers: { 'user-agent': UA }, signal: ctrl.signal });
+      const r = await net.fetch(versionUrl, { headers: { 'user-agent': UA }, signal: AbortSignal.any([ctrl.signal, signal]) });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       text = await r.text();
     } finally { clearTimeout(to); }
@@ -117,14 +143,15 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   }
 
   // 拉某个通道的 release（多镜像回退）
-  async function fetchChannelRelease(channel) {
+  async function fetchChannelRelease(channel, signal) {
     const ch = normChannel(channel);
     let lastErr = null;
-    for (const m of UPDATE_MIRRORS) {
+    for (const m of orderedGithubMirrors(ch)) {
+      signal.throwIfAborted();
       const ctrl = new AbortController();
       const to = setTimeout(() => ctrl.abort(), 12000);
       try {
-        const r = await net.fetch(m.prefix + GH_API + CHANNEL_API_PATH[ch], { headers: { 'user-agent': UA }, signal: ctrl.signal });
+        const r = await net.fetch(m.prefix + GH_API + CHANNEL_API_PATH[ch], { headers: { 'user-agent': UA }, signal: AbortSignal.any([ctrl.signal, signal]) });
         if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
         const d = await r.json();
         const rel = ch === 'beta' ? pickBetaRelease(d) : d;
@@ -185,27 +212,39 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   //   `channel` 被判成 stable → 更新器拿正式锚点的包去装测试版 → metadata 缺失/验签失败。
   //   现在取最大之前先按通道过滤（正式通道只留正式版），并且 channel 一律由
   //   release 本身（tag 名 + 标记）决定，不再相信调用方传进来的通道。
-  async function resolveRelease(channel) {
+  async function resolveRelease(channel, expected = '', signal) {
     const ch = normChannel(channel);
-    const attempts = [];
-    // CNB：公开地址、免认证；beta 通道读 beta 锚点里的 latest.yml
-    attempts.push(
-      (ch === 'beta' ? fetchCnbRelease(ch).catch(() => fetchCnbRelease('stable')) : fetchCnbRelease(ch)).then(
-        (release) => ({ release, via: 'cnb' }),
-        (e) => { try { require('./log').write('WARN', 'optional failure', 'CNB 版本查询失败：' + String((e && e.message) || e)); } catch (_) { /* log failure ignored */ } return null; }
-      )
-    );
-    // GitHub：beta 通道挑 prerelease，正式通道取 latest；失败再用正式通道兜一次
-    attempts.push(
-      (ch === 'beta'
-        ? fetchChannelRelease('beta').catch(() => fetchChannelRelease('stable'))
-        : fetchChannelRelease('stable')
-      ).then(
-        (release) => ({ release, via: 'github' }),
-        (e) => { try { require('./log').write('WARN', 'optional failure', 'GitHub 版本查询失败：' + String((e && e.message) || e)); } catch (_) { /* log failure ignored */ } return null; }
-      )
-    );
-    const settled = await Promise.all(attempts);
+    const ctrl = new AbortController();
+    const request = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
+    let grace;
+    // Compare both feeds when available. Once the selected feed is valid, a
+    // stalled secondary feed must not block it for four serial 12 s timeouts.
+    const read = async (via, lookup) => {
+      try {
+        const release = ch === 'beta'
+          ? await lookup(ch, request).catch(() => lookup('stable', request))
+          : await lookup(ch, request);
+        const selected = orderedUpdateSources(ch)[0].kind === 'cnb' ? 'cnb' : 'github';
+        if (!grace && UC.allowsRelease(ch, release) &&
+            (!expected || release.tag_name.replace(/^v/i, '') === expected)) {
+          grace = setTimeout(() => ctrl.abort(), via === selected ? 1500 : 4500);
+        }
+        return { release, via };
+      } catch (err) {
+        if (!request.aborted) {
+          try { require('./log').write('WARN', 'update metadata', via + ': ' + (err.code || err.name)); }
+          catch (_) { /* Logging must not block the other source. */ }
+        }
+        return null;
+      }
+    };
+    let settled;
+    try {
+      settled = await Promise.all([read('cnb', fetchCnbRelease), read('github', fetchChannelRelease)]);
+    } finally {
+      clearTimeout(grace);
+      ctrl.abort();
+    }
     // 硬闸门：不属于本通道的 release 一律丢弃，不参与版本比较。
     const hits = settled.filter(Boolean).filter((h) => {
       const ok = UC.allowsRelease(ch, h.release);
@@ -227,7 +266,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const channelHit = UC.channelOfRelease(best.release);
     const cnb = hits.some(h => h.via === 'cnb' && h.release.tag_name === best.release.tag_name &&
       UC.channelOfRelease(h.release) === channelHit);
-    return { release: best.release, channel: channelHit, cnb };
+    return { release: best.release, channel: channelHit, cnb, via: best.via };
   }
 
   function matchesPackage(manifest, file, target) {
@@ -249,9 +288,17 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   async function transactionPackages({ release, channel, cnb }, current) {
     const known = UpdateTransaction.packagesFor(release.assets, current);
     const target = String(release.tag_name || '').replace(/^v/i, '');
-    if (!cnb || require('semver').valid(target) !== target || cmpSemver(target, current) <= 0) return known;
+    if (require('semver').valid(target) !== target || cmpSemver(target, current) <= 0) return known;
     const tagUrl = name => DS.cnbTagUrl('v' + target, name);
     const anchorUrl = name => channel === 'beta' ? DS.cnbTagUrl('beta', name) : DS.cnbLatestUrl(name);
+    const urls = asset => {
+      const gh = DS.githubMirrorCandidates(asset.browser_download_url);
+      // A slow/stale CNB latest pointer must never substitute another version.
+      // A tagged URL is still safe to try for a known, signed release.
+      const cn = cnb ? [tagUrl(asset.name), anchorUrl(asset.name)] : [tagUrl(asset.name)];
+      return orderUpdateUrls(channel, [...cn, ...gh]);
+    };
+    if (!cnb) return known.map(pkg => ({ ...pkg, manifestUrls: urls(pkg.signed), downloadUrls: urls(pkg.asset) }));
     const names = [
       'FuFumidi.Update.from-' + current + '.zip', 'update-transaction-from-' + current + '.json',
       UpdateTransaction.FILE, UpdateTransaction.MANIFEST,
@@ -261,11 +308,6 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const listed = known.find(item => item.file === pkg.file);
       if (listed) {
         // GitHub metadata may work even when its asset hosts are blocked.
-        const urls = asset => {
-          const gh = DS.githubMirrorCandidates(asset.browser_download_url);
-          const cn = [tagUrl(asset.name), anchorUrl(asset.name)];
-          return DS.preferCnb(pref()) ? [...cn, ...gh] : [...gh, ...cn];
-        };
         return { ...listed, manifestUrls: urls(listed.signed), downloadUrls: urls(listed.asset) };
       }
       for (const link of [tagUrl, anchorUrl]) {
@@ -274,7 +316,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         // This is only discovery. Re-resolve on launch, and verify both the
         // actual archive hash and signature before preparing any staged files.
         return { ...pkg, asset: { ...pkg.asset, size: manifest.size }, manifestData: manifest,
-          downloadUrls: [link(pkg.file)] };
+          downloadUrls: [link(pkg.file), ...DS.githubMirrorCandidates(GH_WEB + 'releases/download/v' + target + '/' + pkg.file)] };
       }
       return null;
     }));
@@ -335,7 +377,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   function assetForPlatform(release) {
     const p = process.platform, arch = process.arch;
     const assets = release.assets || [];
-    if (p === 'win32') return assets.find(a => /.exe$/i.test(a.name));
+    if (p === 'win32') return assets.find(a => a.name === 'FuFumidi.Install.exe') || assets.find(a => /\.exe$/i.test(a.name));
     if (p === 'darwin') return assets.find(a => arch === 'arm64' ? /arm64.*.dmg$/i.test(a.name) : /.dmg$/i.test(a.name) && !/arm64/i.test(a.name));
     if (p === 'linux') return assets.find(a => /.AppImage$/i.test(a.name));
     return null;
@@ -343,7 +385,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
   // 按 tag 拉取 release 说明（更新完成后首次启动的更新日志补充，多镜像回退）
   async function fetchReleaseNotes(tag) {
     let lastErr = null;
-    const endpoints = UPDATE_MIRRORS.map(m => m.prefix + GH_API + 'releases/tags/' + tag);
+    const endpoints = orderedGithubMirrors(currentChannel()).map(m => m.prefix + GH_API + 'releases/tags/' + tag);
     for (const u of endpoints) {
       const ctrl = new AbortController();
       const to = setTimeout(() => ctrl.abort(), 12000);
@@ -358,9 +400,13 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     throw lastErr || new Error('无法访问 GitHub');
   }
 
-  function sendUpdateProgress(win, received, total, done) {
+  function transferStats(p) {
+    return { host: p?.host || '', speed: p?.received && p.speed > 0 ? Math.round(p.speed) : 0 };
+  }
+
+  function sendUpdateProgress(win, received, total, done, p) {
     if (!win || win.isDestroyed()) return;
-    win.webContents.send('update:progress', { received, total, percent: total ? Math.min(99, Math.round(received / total * 100)) : 0, done: !!done });
+    win.webContents.send('update:progress', { received, total, ...transferStats(p), percent: total ? Math.min(99, Math.round(received / total * 100)) : 0, done: !!done });
   }
 
   // 主进程下载完整离线安装包（多镜像回退 + 进度 + 大小校验）。
@@ -374,10 +420,10 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const cnb = ch === 'beta'
       ? DS.cnbTagUrl('beta', 'update-manifest.json')
       : DS.cnbLatestUrl('update-manifest.json');
-    return [cnb, ...DS.githubMirrorCandidates(gh)];
+    return orderUpdateUrls(ch, [cnb, ...DS.githubMirrorCandidates(gh)]);
   }
   function currentChannel() {
-    try { return normChannel(readSettings && readSettings() && readSettings().update_channel); } catch (e) { return 'stable'; }
+    try { return normChannel(readSettings?.()?.update_channel); } catch (e) { return 'stable'; }
   }
 
   async function downloadInstallPackage(url, win, channel) {
@@ -389,9 +435,8 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const cnbUrl = ch === 'beta'
       ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe')
       : DS.cnbLatestUrl('FuFumidi.Install.exe');
-    const ghChain = DS.githubMirrorCandidates(url);
-    const ordered = DS.preferCnb(pref()) ? [cnbUrl, ...ghChain] : [...ghChain, cnbUrl];
-    const mirrors = [...new Set(ordered)].filter(Boolean);
+    const official = url.startsWith(GH_WEB + 'releases/') ? url : GH_WEB + CHANNEL_ASSET_PATH[ch];
+    const mirrors = [cnbUrl, ...DS.githubMirrorCandidates(official)];
     // 优先写数据根目录的 temp/（不占 C 盘）；该目录已在 kachina.config.json 的
     // ignoreFolderPath 中，更新器不会在替换安装目录时把它删掉。不可写时回退系统 Temp。
     let dest = path.join(Paths.tempDir(), 'fufumidi-update', 'FuFumidi.Install.exe');
@@ -405,14 +450,14 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     // 仍然只写 temp 目录，失败/中断不影响当前安装。
     try {
       const r = await FastDL.downloadFast({
-        urls: mirrors,
+        ...transferOptions(ch, mirrors),
         dest,
         minSize: 10 * 1024 * 1024,   // 安装包不可能小于 10MB：过小必是错误页
         headers: { 'user-agent': 'FuFumidi' },
         label: 'FuFumidi.Install.exe',
-        onProgress: (p) => { if (!p.done) sendUpdateProgress(win, p.received || 0, p.total || 0, false); },
+        onProgress: (p) => { if (!p.done) sendUpdateProgress(win, p.received || 0, p.total || 0, false, p); },
       });
-      sendUpdateProgress(win, r.size, r.size, true);
+      sendUpdateProgress(win, r.size, r.size, true, r);
       // Fail closed: an installer that cannot be tied to a valid signed manifest
       // must never be handed to the updater. Older manifests without this file
       // are no longer accepted by the legacy download path; the signed
@@ -508,15 +553,19 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
 
   // 把用户选定的线路提到最前（并清掉"最近成功的源"，否则旧选择会压过新选择）
   ipcMain.handle('update:setPreferredSource', async (_e, id) => {
-    // The renderer also saves settings, but the handler itself must persist and
-    // validate the choice so it is effective even if the renderer write is lost.
-    const allowed = new Set(orderedUpdateSources(currentChannel()).map((item) => item.id));
-    const v = allowed.has(String(id || '')) ? String(id) : '';
+    const line = orderedUpdateSources(currentChannel()).find(item => item.id === id);
+    const v = line?.id || '';
     if (writeSettings) {
       const current = readSettings ? (readSettings() || {}) : {};
-      writeSettings({ ...current, update_preferred_source: v });
+      const source = line ? DS.normSource(line.kind) : DS.sourceOf(current);
+      writeSettings({ ...current, download_source: source, update_preferred_source: v });
     }
     return v;
+  });
+
+  require('./update-portable').registerPortableDownload({
+    ipcMain, dialog, BrowserWindow, currentChannel, resolveRelease, transferOptions,
+    orderUpdateUrls, transferStats, fast: FastDL,
   });
 
   ipcMain.handle('update:list', async () => {
@@ -541,7 +590,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       //   **settings 记录了通道就以 settings 为准**（不管值是什么），
       //   settings 没有该字段（旧配置）才回落前端参数。
       const requested = normChannel(channel);
-      const rawConfigured = (readSettings && readSettings() && readSettings().update_channel) || null;
+      const rawConfigured = readSettings?.()?.update_channel || null;
       const ch = rawConfigured ? normChannel(rawConfigured) : requested;
       if (requested !== ch) {
         try { require('./log').write('WARN', 'update channel guard',
@@ -556,21 +605,18 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       if (normChannel(ch) === 'stable' && hit !== 'stable') {
         return { ok: false, error: '正式通道收到测试版版本（' + rel.tag_name + '），已阻止更新' };
       }
-      // 下载源：**直连优先**。以前这里无条件把资源地址套上 ghfast.top ——
-      // 等于让所有用户的更新都经过一个第三方代理（代理挂了就更新不了，代理也能改包）。
-      // 现在只把代理当兜底：downloadInstallPackage 本来就是多源回退（见本文件上方），
-      // 直连失败会自动落到镜像链。
-      const directUrl = asset ? asset.browser_download_url : null;
-      const mirrorUrl = DS.preferCnb(pref())
+      const directUrl = asset?.browser_download_url;
+      const webSource = resolved.cnb && (DS.preferCnb(pref()) || resolved.via === 'cnb') ? 'cnb' : 'github';
+      const mirrorUrl = webSource === 'cnb'
         ? (hit === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe'))
-        : directUrl;
+        : directUrl || null;
       const [pkg, fallback] = await transactionPackages(resolved, app.getVersion());
       const plan = {
         kind: pkg ? (pkg.baseVersion ? 'delta' : 'full') : 'installer',
         fallbackBytes: fallback ? Number(fallback.asset.size) || 0 : undefined,
         bytes: Number(pkg ? pkg.asset.size : asset?.size) || 0,
       };
-      return { ok: true, plan, current: app.getVersion(), latest: ver, tag: rel.tag_name, channel: hit, notes: (rel.body || '').slice(0, 500), url: asset ? asset.browser_download_url : null, name: asset ? asset.name : null, mirror: mirrorUrl, source: pref() };
+      return { ok: true, plan, current: app.getVersion(), latest: ver, tag: rel.tag_name, channel: hit, notes: (rel.body || '').slice(0, 500), url: asset ? asset.browser_download_url : null, name: asset ? asset.name : null, mirror: mirrorUrl, source: pref(), webSource };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
   // 更新完成后首次启动：按 tag 拉取该版本完整 release 说明（离线时前端回退到内置 changelog）
@@ -657,12 +703,12 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     let lockedWindow;
     let handingOff = false;
     let phase = 'checking';
-    const progress = (state, bytes = 0, total = 0) => {
-      if (!event.sender.isDestroyed()) event.sender.send('update:protectionProgress', { phase: state, bytes, total });
+    const progress = (state, bytes = 0, total = 0, p) => {
+      if (!event.sender.isDestroyed()) event.sender.send('update:protectionProgress', { phase: state, bytes, total, ...transferStats(p) });
     };
     try {
       const ch = currentChannel() === 'stable' ? 'stable' : normChannel(channel);
-      const release = await resolveRelease(ch);
+      const release = await resolveRelease(ch, version);
       const candidate = release?.release;
       const target = String(candidate?.tag_name || '').replace(/^v/, '');
       const current = app.getVersion();
@@ -702,8 +748,9 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
             phase = 'downloading';
             progress(phase);
             await FastDL.downloadFast({
-              urls: pkg.downloadUrls || DS.githubMirrorCandidates(pkg.asset.browser_download_url), dest, expectSize: manifest.size, label: pkg.file,
-              onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size),
+              ...transferOptions(release.channel, pkg.downloadUrls || DS.githubMirrorCandidates(pkg.asset.browser_download_url)),
+              dest, expectSize: manifest.size, label: pkg.file,
+              onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size, p),
             });
             validating();
             const verified = await verifyArchive(dest, manifest);

@@ -77,7 +77,7 @@ export function versionAllowedForChannel(channel, v) {
 }
 
 /** 纯归一化：把任意值收敛成合法取值，**不产生任何副作用**（不写 localStorage、不落盘）。
- *  读取设置时必须用它 —— setUpdateChannel 带写副作用，用在「加载」路径上，
+ *  读取设置时必须用它 —— rememberUpdateChannel 带写副作用，用在「加载」路径上，
  *  会拿当前（可能已过期的）值反向覆盖用户已经保存的选择（表现为「选了测试版，重开设置又变回正式版」）。*/
 export function normalizeUpdateChannel(v) {
   return v === 'beta' ? 'beta' : 'stable';
@@ -97,14 +97,9 @@ export function effectiveUpdateChannel(settingsLike) {
   return normalizeUpdateChannel(v || getUpdateChannel());
 }
 
-export function setUpdateChannel(v) {
+export function rememberUpdateChannel(v) {
   const ch = normalizeUpdateChannel(v);
   try { localStorage.setItem(CHANNEL_KEY, ch); } catch (e) {}
-  try {
-    if (window.fuBridge && typeof window.fuBridge.saveSettings === 'function') {
-      window.fuBridge.saveSettings({ update_channel: ch }).catch(() => {});
-    }
-  } catch (e) {}
   return ch;
 }
 
@@ -118,7 +113,7 @@ export function setUpdateChannel(v) {
 const SOURCE_KEY = 'fufumidi_download_source';
 
 /** 纯归一化：把任意值收敛成合法取值，**不产生任何副作用**（不写 localStorage、不落盘）。
- *  读取设置时必须用它 —— setDownloadSource 带写副作用，用在「加载」路径上，
+ *  读取设置时必须用它 —— rememberDownloadSource 带写副作用，用在「加载」路径上，
  *  会拿当前（可能已过期的）值反向覆盖用户已经保存的选择。 */
 export function normalizeDownloadSource(v) {
   return v === 'cnb' || v === 'github' ? v : 'auto';
@@ -130,13 +125,10 @@ export function getDownloadSource() {
   } catch (e) { return 'auto'; }
 }
 
-export function setDownloadSource(v) {
+// The store persists both the source and any reset of the speed-test pin in
+// one IPC call. Only refresh the startup cache after that operation succeeds.
+export function rememberDownloadSource(v) {
   const s = normalizeDownloadSource(v);
   try { localStorage.setItem(SOURCE_KEY, s); } catch (e) {}
-  try {
-    if (window.fuBridge && typeof window.fuBridge.saveSettings === 'function') {
-      window.fuBridge.saveSettings({ download_source: s }).catch(() => {});
-    }
-  } catch (e) {}
   return s;
 }

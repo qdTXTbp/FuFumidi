@@ -64,6 +64,7 @@ function verifyRuntimeDependencies(file) {
   const entries=new Set(asar.listPackage(file).map(n=>n.replace(/\\/g,'/').replace(/^\/+/,'')));
   const read=name=>asar.extractFile(file,path.normalize(name)).toString('utf8');
   const present=name=>entries.has(name) && asar.statFile(file,path.normalize(name)).size>0;
+  if (!present('package.json')) throw Error('Missing ASAR entry: package.json');
   const manifest=JSON.parse(read('package.json'));
   const lock=require('../package-lock.json').packages;
   const seen=new Set();
@@ -119,6 +120,7 @@ function verifyArchive(file) {
   const required=[...rootFiles,'main/ai-platform.js','main/ai-generate.js','main/windows-brand.js',
     'main/update-transaction.ps1','main/voicebank-links.js','main/wav-save.js',
     'frontend/src/views/ViewResources.vue','renderer/dist/index.html','renderer/dist/splash.html',
+    'main/update-portable.js','renderer/dist/score-engraver.js','renderer/dist/vendor/verovio-toolkit-wasm.js',
     'renderer/dist/splash-logo.png','renderer/dist/app-icon.ico','renderer/dist/app-icon.png',
     'renderer/vendor/soundfonts/GeneralUser.sf2','node_modules/sql.js/dist/sql-wasm.wasm',
     ...Object.keys(require('../package.json').dependencies).map(n=>'node_modules/'+n+'/package.json')];

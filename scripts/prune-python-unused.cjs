@@ -14,7 +14,8 @@ if (!process.env.FUFUMIDI_PY || path.resolve(process.env.FUFUMIDI_PY) !== ROOT)
 const SITE = path.join(ROOT, 'Lib', 'site-packages');
 let BACKUP;
 const DRY = process.argv.includes('--dry-run');
-const PACKAGES = ['matplotlib', 'pandas', 'sklearn', 'sympy', 'tensorboard', 'grpc', 'networkx', 'seaborn', 'narwhals', 'pygments', 'pip', 'fontTools', 'hf_xet'];
+// GPU and DiffSinger installers invoke python -m pip. Keep the package and its metadata together.
+const PACKAGES = ['matplotlib', 'pandas', 'sklearn', 'sympy', 'tensorboard', 'grpc', 'networkx', 'seaborn', 'narwhals', 'pygments', 'fontTools', 'hf_xet'];
 if (!fs.existsSync(SITE)) { console.error('site-packages 不存在: ' + SITE); process.exit(1); }
 for (let dir = SITE; dir !== path.dirname(out); dir = path.dirname(dir)) {
   const stat = fs.lstatSync(dir);

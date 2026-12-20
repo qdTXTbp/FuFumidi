@@ -105,7 +105,7 @@ test('failed writes keep the previous map on restart and release only pending ke
 test('local key assignments ignore stale SQLite values and do not enter shared snapshots', async () => {
   const { disk, manager, save } = fixture();
   const handlers = {};
-  const ctx = { module: {}, require(name) {
+  const ctx = { module: {}, process: { platform: 'win32', versions: {}, env: {} }, require(name) {
     if (name === 'electron') return { app: { isPackaged: false } };
     if (name === './settings') return { DEFAULT_SETTINGS: {} };
     if (name === 'path' || name === 'fs') return require(name);

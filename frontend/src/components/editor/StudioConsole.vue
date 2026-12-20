@@ -79,10 +79,10 @@ function reset() { store.pushUndo(); store.meta.mix = mixSettings(); }
   </div>
 </template>
 <style scoped>
-.desk {flex:1 0 100%;order:5;width:0;display:flex;gap:8px;overflow-x:auto;align-items:center;padding:6px 0}
-.strip {flex:1 0 168px;border:1px solid var(--hairline);border-radius:10px;padding:8px;display:grid;gap:5px;font-size:11px}
-.row {display:flex;align-items:center;gap:4px;min-height:22px;white-space:nowrap}
-.row b {margin-inline-end:auto;font-size:13px}
+.desk {flex:1 0 100%;order:5;width:0;display:flex;gap:var(--sp-2);overflow-x:auto;align-items:center;padding:6px 0}
+.strip {flex:1 0 168px;border:1px solid var(--hairline);border-radius:var(--r-md);padding:8px;display:grid;gap:var(--sp-1);font-size:var(--fs-xs)}
+.row {display:flex;align-items:center;gap:var(--sp-1);min-height:22px;white-space:nowrap}
+.row b {margin-inline-end:auto;font-size:var(--fs-md)}
 .row span {font-variant-numeric:tabular-nums;text-align:right;min-width:42px;color:var(--muted)}
 .row input,.row meter {flex:1;width:60px;min-width:40px;accent-color:var(--brand)}
 .strip:last-of-type {border-color:var(--brand)}

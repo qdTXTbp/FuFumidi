@@ -298,6 +298,18 @@ export interface UpdateAsset {
   size: number;
 }
 
+export interface UpdateTransfer {
+  phase: string;
+  bytes?: number;
+  total?: number;
+  host?: string;
+  /** Transferred bytes per second, excluding mirror probes. */
+  speed?: number;
+}
+export interface PortableTransfer extends UpdateTransfer {
+  file?: string;
+  code?: string;
+}
 export interface UpdateRelease {
   tag: string;
   name?: string;
@@ -306,6 +318,8 @@ export interface UpdateRelease {
 }
 
 export interface Settings {
+  download_source?: 'auto' | 'cnb' | 'github';
+  update_preferred_source?: string;
   theme?: string;
   accent?: string;
   ui_mode?: 'light' | 'dark';
@@ -1419,7 +1433,7 @@ export interface FuBridge {
   updateCheck(channel?: string): Promise<{
     ok: boolean; error?: string; latest?: string; current?: string; channel?: 'stable' | 'beta';
     plan?: { kind: 'delta' | 'full' | 'installer'; bytes: number; fallbackBytes?: number }; notes?: string;
-    tag?: string; url?: string | null; name?: string | null; mirror?: string | null; source?: string;
+    tag?: string; url?: string | null; name?: string | null; mirror?: string | null; source?: string; webSource?: 'cnb' | 'github';
   }>;
   getVersion(): Promise<string>;
   appUninstall(): Promise<GeneralResult>;
@@ -1458,16 +1472,21 @@ export interface FuBridge {
   }>;
   onTrayControl(cb: (act: string) => void): () => void;
   readSidecarLyrics(filePath: string): Promise<{ ok: boolean; path?: string; b64?: string; bytes?: number; error?: string }>;
-  updateDownload(url: string): Promise<any>;
+  updateDownload(url: string, channel?: 'stable' | 'beta'): Promise<any>;
+  updateSetPreferredSource(id: string): Promise<string>;
   updateOpen(p: string): Promise<any>;
-  onUpdateProgress(cb: (p: any) => void): () => void;
+  onUpdateProgress(cb: (p: { received: number; total: number; percent: number; done: boolean; host?: string; speed?: number }) => void): () => void;
   update: {
     list(): Promise<UpdateRelease[]>;
     openExternal(url: string): Promise<GeneralResult>;
     launchUpdater(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { code?: string; phase?: string; required?: number }>;
     onRestartCheck(check: () => string | null): () => void;
     protectionStatus(): Promise<{ downloadFree?: number; hasTasks: boolean; dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
-    onProtectionProgress(cb: (state: { phase: string; bytes: number; total: number }) => void): () => void;
+    onProtectionProgress(cb: (state: UpdateTransfer & { bytes: number; total: number }) => void): () => void;
+    downloadPortable(): Promise<{ ok: boolean; file?: string; sha256?: string; code?: string }>;
+    cancelPortable(): Promise<boolean>;
+    portableStatus(): Promise<PortableTransfer>;
+    onPortableProgress(cb: (state: PortableTransfer) => void): () => void;
   };
 
   // models / deps / folders

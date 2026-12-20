@@ -130,16 +130,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1 -V
 
 - 再核对安装包：`(Get-Item ...).VersionInfo.FileVersion` 必须是新版本号。
 
-### 2.4 为什么默认跳过 Python 裁剪
+### 2.4 Python 裁剪与 pip 验收
 
 `prune-python-bundle.cjs` 会删 `*.pdb`、`__pycache__`、`include` 等（约 249 MB）。
 在部分 Windows 机器上，刚落盘的文件会被内核 minifilter 持有，`fs.unlinkSync` **无限阻塞**
 （CPU 0，几分钟不返回），任何重试都无效。
 
-- 设 `FUFUMIDI_SKIP_PRUNE=1` 跳过；功能不受影响，只是包体略大。
+- 设 `FUFUMIDI_SKIP_PRUNE=1` 可跳过裁剪，包体会略大。
 - 跳过要在**构建前**设，脚本会在 `[prune]` 段打印跳过原因。
-- 另外：即使裁剪成功，第 3 步 NSIS 也会重新整目录复制 `resources/python`，裁剪对最终安装包**不生效**
-  —— 想真正瘦身需要改构建结构，不要在发版时临时折腾。
+- Windows 安装程序与便携 ZIP 使用同一份 `release/win-unpacked`。GPU 增强包和 DiffSinger 安装依赖时需要 `python -m pip`。仅保留 `pip-*.dist-info` 或 `ensurepip` 不能满足这个要求。
+- `build-release.ps1` 在生成安装程序前验证内置 pip 和 ASAR 依赖，`assemble-publish.mjs` 在组装时复验。跳过裁剪、复用 ZIP 也需要通过检查。验收时把 ZIP 解压到空目录，在其中执行 `resources\python\python.exe -I -B -m pip --isolated --version` 和 `resources\python\python.exe -I -B -m pip --isolated --disable-pip-version-check --no-cache-dir install --dry-run --no-index --no-deps --no-input pip`。版本输出的路径应位于本次解压目录。
+- 全量与差分应用更新都保留现有 Python。旧版漏装 pip 时，应用可从内置 Python 自带的本地 wheel 启动安装命令，无需覆盖用户环境。此兼容路径不代替新包的 pip 验收。
+- `Cannot find module 'js-yaml'` 发生在 Electron 启动阶段。单独验证 `resources/app.asar` 内的生产依赖和首次启动，勿用 Python 安装修复这个错误。
 
 ### 2.5 常见构建错误
 
@@ -298,7 +300,7 @@ grep -c "LEAD_IN_SEC" release/win-unpacked/resources/app.asar.unpacked/engine/en
 | --- | --- | --- |
 | 假失败 | 退出码 1，但产物齐全 | 看 `[ok]` 两行 + VersionInfo |
 | `win-unpacked` 删不掉 | `EPERM rmdir ... torch-2.13.0.dist-info\...` | `Rename-Item` 挪开，别硬删 |
-| NSIS 重拷 Python | 裁剪成果被冲掉 | 已知；不在发版时处理 |
+| 内置 Python 提示 `No module named pip` | 裁剪误删模块或混入旧包 | 检查 `prune-python-unused.cjs`，从干净运行时重新构建并复验 ZIP |
 | `latest.yml` 换行写成字面量 `\n` | 更新器解析失败 | 用数组 `join('\n')` 生成；优先让 electron-builder 生成 |
 | 更新器配置未嵌入 | 更新器装到错误目录 | 断言 `FuFumidiData` / `FuFumidi.exe` 字节存在 |
 | tag 指向 master 头 | tag 上不含本版源码 | 历史惯例；要带源码需另行 push master |

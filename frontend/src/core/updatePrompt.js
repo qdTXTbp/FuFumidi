@@ -4,8 +4,21 @@ export const RELEASES_BASE = 'https://github.com/qdTXTbp/FuFumidi/releases/';
 
 // Official release page for the channel an update actually came from. Kept in
 // one place so the startup flow and the Settings button open the same URL.
-export function installerDownloadUrl(channel) {
+export function installerDownloadUrl(channel, source) {
+  if (source === 'cnb' || source === 'auto') {
+    const page = 'https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases';
+    return channel === 'beta' ? page + '/tag/beta' : page;
+  }
   return RELEASES_BASE + (channel === 'beta' ? 'tag/beta' : 'latest');
+}
+
+export function transferDetails({ host, speed } = {}) {
+  // Display the selected endpoint only, never a redirect URL or a signed query.
+  if (!/^[a-z0-9.-]+$/i.test(host || '')) return '';
+  const rate = Number.isFinite(speed) && speed > 0
+    ? ' · ' + (speed >= 1048576 ? (speed / 1048576).toFixed(2) + ' MiB/s' : Math.ceil(speed / 1024) + ' KiB/s')
+    : '';
+  return ' · ' + host + rate;
 }
 
 function size(bytes) {
@@ -54,13 +67,13 @@ export function isInstallerFallbackFailure(result) {
 // A terminal automatic-update failure offers the official full installer. The
 // caller only opens the URL after the user accepts this dialog; no package is
 // downloaded or installed by this prompt.
-export function installerFallbackDialog(result, channel) {
+export function installerFallbackDialog(result, channel, source) {
   if (!isInstallerFallbackFailure(result)) return null;
   return {
     msg: updateFailure(result) + '\n\n' + t('是否打开发布页下载完整安装包？'),
     okText: t('打开完整安装包下载页'),
     cancelText: t('关闭'),
-    url: installerDownloadUrl(channel),
+    url: installerDownloadUrl(channel, source),
   };
 }
 
@@ -73,7 +86,7 @@ export function createInstallerFallbackController({ confirmDialog, openExternal 
   return {
     isPending: () => !!pending,
     hasOffered: (channel, version) => handled.has(keyFor(channel, version)),
-    async offer(result, channel, version) {
+    async offer(result, channel, version, source) {
       if (!isInstallerFallbackFailure(result)) return 'not-applicable';
       const key = keyFor(channel, version);
       if (pending || handled.has(key)) return 'duplicate';
@@ -81,7 +94,7 @@ export function createInstallerFallbackController({ confirmDialog, openExternal 
       handled.add(key);
       pending = key;
       try {
-        const dialog = installerFallbackDialog(result, channel);
+        const dialog = installerFallbackDialog(result, channel, source);
         const accepted = await confirmDialog({
           msg: dialog.msg, okText: dialog.okText, cancelText: dialog.cancelText,
         });

@@ -25,15 +25,26 @@ export function midiToPitch(m, fifths = 0) {
 
 /** 导出 MusicXML 前把起止量化到 1/16 拍网格：演奏 MIDI 的微小时值不适合直接当记谱时值。
  * 只影响导出的 MusicXML，不改应用内的音符/播放。 */
-function quantizeForNotation(song) {
+function quantizeForNotation(song, tidy = false) {
   const tpb = song.tpb || 480;
   const grid = Math.max(1, tpb / 16);
   const snap = tick => Math.round(Math.round(tick / grid) * grid);
+  // Optional performance cleanup: move an attack or release only if close
+  // to a sixteenth. Preserve short notes, triplets, source ticks and playback.
+  const align = tick => {
+    if (!tidy) return snap(tick);
+    const nearest = Math.round(Math.round(tick * 4 / tpb) * tpb / 4);
+    return Math.abs(tick-nearest) <= tpb * 0.07 ? nearest : snap(tick);
+  };
   const tracks = (song.tracks || []).map((tr) => ({
     ...tr,
     notes: (tr.notes || []).map((n) => {
-      const start = Math.max(0, snap(n.start || 0));
-      const end = Math.max(snap(start + grid), snap(n.end || start));
+      let start = Math.max(0, align(n.start || 0));
+      let end = align(n.end || start);
+      if (end <= start) {
+        start = Math.max(0,snap(n.start || 0));
+        end = Math.max(snap(start + grid),snap(n.end || start));
+      }
       return { ...n, start, end, velocity: n.velocity ?? n.vel, sourceTick: n.start, sourceEnd: n.end };
     }),
   }));
@@ -312,9 +323,12 @@ function attachLyrics(notes, lyrics, tpb) {
 }
 
 // 单轨 MusicXML（供 Verovio 渲染当前乐谱轨道）
-export function songToMusicXMLTrack(song, ti, noteMap = null) {
-  song = quantizeForNotation(song);
+export function songToMusicXMLTrack(song, ti, noteMap = null, layout = null, options = {}) {
+  song = quantizeForNotation(song, options.tidy);
   const tr = song.tracks[ti];
+  const mode = !tr.isDrum && layout?.staff?.length === tr.notes.length ? layout.mode : 'single';
+  const dual = mode === 'both';
+  const solo = mode === 'left' || mode === 'right';
   const tpb = song.tpb || 480;
   const maxNoteEnd = (tr.notes || []).reduce((m, n) => Math.max(m, n.end || 0), 0);
   const measures = scoreMeasureMap(song, maxNoteEnd);
@@ -322,9 +336,14 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
   const sig = measures.at(0), bars = measures.count;
 
   attachLyrics(tr.notes, lyricRows(song).get(tr), tpb);
+  // Partition before assigning voices or cutting ties. A single piano part
+  // keeps one instrument, one timeline, and one set of tempo/lyric events.
+  const lower = dual ? tr.notes.filter((_, i) => layout.staff[i] === 2) : [];
+  const upper = dual || solo ? tr.notes.filter((_, i) => layout.staff[i] === (mode === 'left' ? 2 : 1)) : tr.notes;
 
   // 段落/文本记号
   const marks = [];
+  let markIndex = 0;
   for (const t of song.tracks) for (const e of (t.events || [])) if ((e.type === 'text' || e.type === 'marker') && e.text && e.text.trim()) marks.push({ tick: e.tick, text: e.text.trim() });
   marks.sort((a, b) => a.tick - b.tick);
 
@@ -335,7 +354,7 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
     if (!changesByBar.has(bar)) changesByBar.set(bar, new Int32Array(12));
     changesByBar.get(bar)[pc] += delta;
   }
-  for (const trk of song.tracks) {
+  if (options.chords !== false) for (const trk of song.tracks) {
     if (trk.isDrum) continue;
     for (const n of trk.notes) {
       const pc = ((n.midi % 12) + 12) % 12;
@@ -347,24 +366,39 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
   function barChord(b) {
     const delta = changesByBar.get(b);
     if (delta) for (let i = 0; i < 12; i++) hist[i] += delta[i];
-    let root = 0, max = 0;
-    for (let i = 0; i < 12; i++) if (hist[i] > max) { max = hist[i]; root = i; }
-    if (!max) return null;
-    const minor = hist[(root + 3) % 12] >= hist[(root + 4) % 12];
-    return { root: CHORD_NAMES[root], minor };
+    // Do not invent a minor chord on a lone note, octave or open fifth.
+    let best = null, bestScore = 0;
+    for (let root = 0; root < 12; root++) {
+      const fifth = hist[(root+7)%12];
+      if (!hist[root] || !fifth) continue;
+      for (const third of [4,3]) {
+        const tone = hist[(root+third)%12];
+        if (!tone) continue;
+        const score = 1.25*hist[root] + tone + fifth;
+        if (score > bestScore) {
+          bestScore = score;
+          best = { root:CHORD_NAMES[root], minor:third === 3 };
+        }
+      }
+    }
+    return best;
   }
 
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1">\n';
   xml += '<part-list><score-part id="P1"><part-name>' + escXml(tr.name || 'Track') + '</part-name>' + instrumentXml(tr, 0) + '</score-part></part-list>\n<part id="P1">\n';
   let idx = 0;
-  const avgMidi = tr.notes.length ? tr.notes.reduce((s2, n) => s2 + n.midi, 0) / tr.notes.length : 60;
+  const avgMidi = upper.length ? upper.reduce((s2, n) => s2 + n.midi, 0) / upper.length : 60;
   let lastChordKey = '', lastDyn = '', curClef = avgMidi < 55 ? 'F' : 'G';
+  if (dual || solo) curClef = mode === 'left' ? 'F' : 'G';
   const kf = scoreKey(song, tr.notes);
-  const segments = notationSegments(tr.notes, measures, tpb);
+  const segments = notationSegments(upper, measures, tpb);
+  const lowerSegments = dual ? notationSegments(lower, measures, tpb) : null;
   for (let b = 0; b < bars; b++) {
     const measure = measures.at(b);
     const {start: mStart, length: barLen} = measure;
-    const notes = segments.get(b) || [];
+    const top = segments.get(b) || [];
+    const bottom = lowerSegments?.get(b) || [];
+    const notes = dual ? top.concat(bottom) : top;
     xml += '<measure number="' + (b + 1) + '"' + (measure.partial ? ' implicit="yes"' : '') + '>\n' + meterChange(measure);
     const mAvg = notes.length ? notes.reduce((s2, s) => s2 + s.note.midi, 0) / notes.length : (curClef === 'F' ? 40 : 70);
     const hasHighAny = notes.some(s => s.note.midi >= 77);
@@ -374,20 +408,25 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
     else if (!hasHighAny && mAvg < 50) newClef = 'F';
     else if (hasLowAny && curClef === 'G' && mAvg < 55) newClef = 'F';
     if (b === 0) {
-      const clefSign = curClef, clefLine = curClef === 'F' ? 4 : 2;
-      xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + kf.fifths + '</fifths><mode>' + kf.mode + '</mode></key><time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time><clef><sign>' + clefSign + '</sign><line>' + clefLine + '</line></clef></attributes>\n';
+      const staffAttributes = dual
+        ? '<staves>2</staves><part-symbol top-staff="1" bottom-staff="2">brace</part-symbol>'
+          + '<clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>'
+        : '<clef><sign>' + curClef + '</sign><line>' + (curClef === 'F' ? 4 : 2) + '</line></clef>';
+      xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + kf.fifths + '</fifths><mode>' + kf.mode + '</mode></key><time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time>' + staffAttributes + '</attributes>\n';
       const _bpm0 = bpmOfSong(song);
       xml += '<direction placement="above"><direction-type>' + metronomeXml(sig, _bpm0) + '</direction-type><sound tempo="' + initialTempo(song, _bpm0) + '"/></direction>\n';
-    } else if (newClef !== curClef) {
+    } else if (!dual && !solo && newClef !== curClef) {
       curClef = newClef;
       const clefLine = curClef === 'F' ? 4 : 2;
       xml += '<attributes><clef><sign>' + curClef + '</sign><line>' + clefLine + '</line></clef></attributes>\n';
     }
     xml += changes(b);
-    const mark = marks.find(m => m.tick >= mStart && m.tick < mStart + Math.min(barLen, Math.max(1, tpb)));
+    while (markIndex < marks.length && marks[markIndex].tick < mStart) markIndex++;
+    const mark = marks[markIndex]?.tick < mStart + Math.min(barLen, Math.max(1, tpb)) ? marks[markIndex] : null;
     if (mark) xml += '<direction placement="above"><direction-type><rehearsal>' + escXml(mark.text) + '</rehearsal></direction-type></direction>\n';
     const ch = barChord(b);
     const chKey = ch ? ch.root + (ch.minor ? 'm' : '') : '';
+    if (!ch) lastChordKey = '';
     if (ch && chKey !== lastChordKey) {
       lastChordKey = chKey;
       xml += '<harmony placement="above"><root><root-step>' + ch.root[0] + '</root-step>' + (ch.root.length > 1 ? '<root-alter>1</root-alter>' : '') + '</root><kind>' + (ch.minor ? 'minor' : 'major') + '</kind></harmony>\n';
@@ -400,7 +439,7 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
         xml += '<direction placement="below"><direction-type><dynamics><' + dyn + '/></dynamics></direction-type><sound dynamics="' + Math.round(avgVel * 100 / 90) + '"/></direction>\n';
       }
     }
-    xml += writeVoices(notes, measure, tpb, kf.fifths, (seg, voice, chord) => {
+    const renderNote = (seg, voice, chord, staff) => {
       const n = seg.note;
       const p = seg.pitch;
       const tieStart = !!seg.tieStart;
@@ -425,21 +464,28 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
         if (arts.length) inner += '<articulations>' + arts.join('') + '</articulations>';
         if (inner) notationXml = '<notations>' + inner + '</notations>';
       }
-      const midLine = curClef === 'F' ? 50 : 71;
+      const midLine = staff === 2 || curClef === 'F' ? 50 : 71;
       const stemDir = n.midi < midLine ? 'up' : (n.midi > midLine ? 'down' : (avgMidi > 64 ? 'down' : 'up'));
       const segDur = Math.max(1, seg.end - seg.start);
       const id = 'n' + (idx++);
       if (noteMap) noteMap.set(id, {
         track: ti, tick: seg.start, dur: segDur, midi: n.midi,
+        ...(dual || solo ? { hand: staff === 2 || mode === 'left' ? 'left' : 'right' } : {}),
         sourceTick: seg.first ? n.sourceTick : seg.start, sourceEnd: seg.last ? n.sourceEnd : seg.end,
       });
       let xml = '<note xml:id="' + id + '" id="' + id + '">' + (chord ? '<chord/>' : '') + '<pitch><step>' + p.step + '</step>';
       if (p.alter !== 0) xml += '<alter>' + p.alter + '</alter>';
       xml += '<octave>' + p.octave + '</octave></pitch><duration>' + segDur + '</duration>' + tieXml
         + '<voice>' + voice + '</voice>' + typeXml(segDur, tpb, seg.triplet, seg.accidental)
-        + '<stem>' + stemDir + '</stem>' + notationXml + (seg.first && n.lyricXml || '') + '</note>\n';
+        + (seg.beams || chord ? '' : '<stem>' + stemDir + '</stem>')
+        + staffXml(staff) + (seg.beams || '') + notationXml + (seg.first && n.lyricXml || '') + '</note>\n';
       return xml;
-    });
+    };
+    xml += writeVoices(top, measure, tpb, kf.fifths, renderNote, dual ? 1 : 0, options.beams);
+    if (dual) {
+      xml += '<backup><duration>' + measure.length + '</duration></backup>\n';
+      xml += writeVoices(bottom, measure, tpb, kf.fifths, renderNote, 2, options.beams);
+    }
     if (b === bars - 1) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>\n';
     xml += '</measure>\n';
   }
@@ -464,8 +510,8 @@ export function songToMusicXMLTrack(song, ti, noteMap = null) {
  *   8. **跨小节时值**：长音按小节线切片，片间用 <tie>/<tied> 连接（F-07）。
  * ============================================================ */
 export function buildFullScore(song, opts) {
-  song = quantizeForNotation(song);
   const o = opts || {};
+  song = quantizeForNotation(song, o.tidy);
   const tpb = song.tpb || 480;
   const maxNoteEnd = (song.tracks || []).reduce((mx, tr) => (tr.notes || []).reduce((m, n) => Math.max(m, n.end || 0), mx), 0);
   const measures = scoreMeasureMap(song, maxNoteEnd);
@@ -557,9 +603,9 @@ export function buildFullScore(song, opts) {
         if (p2.alter !== 0) xml += '<alter>' + p2.alter + '</alter>';
         xml += '<octave>' + p2.octave + '</octave></pitch><duration>' + dur + '</duration>' + tieXml
           + '<voice>' + voice + '</voice>' + typeXml(dur, tpb, seg.triplet, seg.accidental)
-          + notationXml + (seg.first && seg.note.lyricXml || '') + '</note>\n';
+          + (seg.beams || '') + notationXml + (seg.first && seg.note.lyricXml || '') + '</note>\n';
         return xml;
-      });
+      }, 0, o.beams);
       if (b === bars - 1) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>\n';
       xml += '</measure>\n';
     }
@@ -570,8 +616,50 @@ export function buildFullScore(song, opts) {
 }
 
 // 每个声部单独走满一小节，换声部时回到小节头。跨小节的延音保留原声部编号。
-function writeVoices(segments, measure, tpb, fifths, render) {
-  if (!segments.length) return '<note><rest measure="yes"/><duration>' + measure.length + '</duration><voice>1</voice></note>\n';
+function staffXml(staff) { return staff ? '<staff>' + staff + '</staff>' : ''; }
+
+// Assign beams per voice, in notated beats. Chord tones share the first
+// note's stem and the beam must not be repeated on the other chord tones.
+function beamVoice(row, measure, tpb) {
+  const beat = tpb * 4 / measure.den;
+  const group = measure.den >= 8 && measure.num >= 3 && measure.num % 3 === 0 ? beat * 3
+    : measure.den === 8 ? 2 * beat : Math.min(tpb,beat);
+  const levels = { eighth:1, '16th':2, '32nd':3, '64th':4 };
+  const run = [];
+  const finish = () => {
+    if (run.length > 1) {
+      for (let i=0; i<run.length; i++) {
+        const { seg, depth } = run[i];
+        let beams = '';
+        for (let level = 1; level <= depth; level++) {
+          const before = i > 0 && run[i-1].depth >= level;
+          const after = i+1 < run.length && run[i+1].depth >= level;
+          const label = before ? (after ? 'continue' : 'end') : after ? 'begin'
+            : i === 0 ? 'forward hook' : 'backward hook';
+          beams += '<beam number="' + level + '">' + label + '</beam>';
+        }
+        seg.beams = beams;
+      }
+    }
+    run.length = 0;
+  };
+  for (const seg of row) {
+    const previous = run[run.length-1];
+    if (previous && previous.seg.start === seg.start) continue;
+    const bucket = Math.floor((seg.start - measure.start + 0.5) / group);
+    const depth = seg.triplet ? 1 : levels[musicXmlType(seg.end - seg.start, tpb).type];
+    if (!depth || (previous && (previous.seg.end !== seg.start || previous.bucket !== bucket))) finish();
+    if (depth) run.push({seg,depth,bucket});
+  }
+  finish();
+}
+
+function writeVoices(segments, measure, tpb, fifths, render, staff = 0, beams = true) {
+  const staffTag = staffXml(staff);
+  // Odd/even numbers remain unique even when both hands need multiple voices.
+  const voiceNumber = id => staff ? 2 * id + staff : id + 1;
+  if (!segments.length) return '<note><rest measure="yes"/><duration>' + measure.length
+    + '</duration><voice>' + voiceNumber(0) + '</voice>' + staffTag + '</note>\n';
   // <alter> sets sounding pitch. Verovio needs an explicit <accidental>
   // for the visible symbol. Read in time order before emitting separate
   // voices, resetting the accidental state at each barline.
@@ -594,22 +682,23 @@ function writeVoices(segments, measure, tpb, fifths, render) {
   }
   let out = '';
   for (const id of [...rows.keys()].sort((a,b) => a-b)) {
-    const voice = id + 1;
+    const voice = voiceNumber(id);
+    if (beams) beamVoice(rows.get(id),measure,tpb);
     const rest = ticks => durationPieces(0, ticks, tpb).map(({start, end}) =>
       '<note><rest/><duration>' + (end-start) + '</duration><voice>' + voice + '</voice>'
-        + typeXml(end-start, tpb) + '</note>\n').join('');
+        + typeXml(end-start, tpb) + staffTag + '</note>\n').join('');
     const secondary = !!out;
     if (secondary) out += '<backup><duration>' + measure.length + '</duration></backup>\n';
     let cursor = measure.start, lastStart = -1;
     for (const seg of rows.get(id)) {
       if (seg.start > cursor) out += rest(seg.start - cursor);
-      out += render(seg, voice, seg.start === lastStart);
+      out += render(seg, voice, seg.start === lastStart, staff);
       cursor = seg.end;
       lastStart = seg.start;
     }
     if (cursor < measure.end) {
       const gap = measure.end - cursor;
-      out += secondary ? '<forward><duration>' + gap + '</duration><voice>' + voice + '</voice></forward>\n' : rest(gap);
+      out += secondary ? '<forward><duration>' + gap + '</duration><voice>' + voice + '</voice>' + staffTag + '</forward>\n' : rest(gap);
     }
   }
   return out;

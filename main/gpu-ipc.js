@@ -8,6 +8,7 @@
 'use strict';
 const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
+const { pipCommand } = require('./python-pip');
 const Gpu = require('./gpu');
 const DS = require('./download-source');
 // ★ 统一走 fast-download：多源测速 + Range 分段（8 段 × 4 并发）+ 断点续传 + 慢源自动轮换。
@@ -870,7 +871,7 @@ function registerGpuIpc({
         const pins = kind === 'dml' ? ['onnxruntime-directml==1.24.4']
           : fs.readFileSync(reqPath, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(s => /^[\w-]+==[\w.+-]+$/.test(s));
         if (!pins.length) throw new Error('缺少增强包版本清单');
-        const args = ['-m', 'pip', 'install', '--target', targetSite,
+        const args = [...pipCommand(py), 'install', '--target', targetSite,
                       '--no-deps', '--no-compile', '--only-binary=:all:', ...pins,
                       '--no-input', '--disable-pip-version-check',
                       '--retries', '5', '--timeout', '60', '--cache-dir', pipCache];

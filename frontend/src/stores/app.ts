@@ -1655,6 +1655,12 @@ export const useAppStore = defineStore('app', {
         // 会出现断流卡顿；预排音符由 Web Audio 渲染线程发声，不受阻塞影响。
         try { const { player } = ensureAudio(); player.bumpAhead(); } catch (e) {}
       }
+      // Vocal actions such as sending a cover back to the editor must not
+      // leave the current tab host. Direct /cover and /singer links still work.
+      if ((this.view === 'views' || this.view === 'transcode') && (v === 'singer' || v === 'cover')) {
+        this.syncHash(v);
+        return;
+      }
       this.view = viewParentOf(v);
       // v 为旧子视图 id（play/lyrics/edit/viz/analyze/score/transcribe/convert，以及
       // banks）时，tab 应为该子视图 id 本身；OLD_VIEW_TO_PARENT 的值是父视图名，不能当 tab 用。

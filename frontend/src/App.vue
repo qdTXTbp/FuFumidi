@@ -29,7 +29,7 @@ import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
 import { updateBlocker, useUpdateGuard } from './core/updateGuard';
 import { showPluginNotice } from './core/plugin_ui.js';
-import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController } from './core/updatePrompt.js';
+import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController, transferDetails } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
 import { applyMaterial } from './core/material.js';
@@ -455,7 +455,7 @@ async function startupUpdateCheck() {
         return;
       }
       if (r.plan?.kind === 'installer') {
-        void bridge.update.openExternal(installerDownloadUrl(r.channel));
+        void bridge.update.openExternal(installerDownloadUrl(r.channel, r.webSource || r.source));
         return;
       }
       const code = updateBlocker();
@@ -465,9 +465,18 @@ async function startupUpdateCheck() {
       // latest 其实是正式版，必须用正式锚点，否则会下载错包。
       // ★ 但正式通道用户永远传 stable —— 不信任响应里的 channel 字段（可能已被污染）。
       const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
+      let lastStep = -1;
+      const stopStatus = bridge.update.onProtectionProgress?.(p => {
+        if (p.phase !== 'downloading' || !p.bytes || !p.total) return;
+        const pct = Math.min(100, Math.floor(p.bytes * 100 / p.total));
+        const step = Math.floor(pct / 25);
+        if (step === lastStep) return;
+        lastStep = step;
+        app.toast(t('正在下载更新包 ') + pct + '%' + transferDetails(p));
+      });
       bridge.update.launchUpdater(launchChannel, latest).then(rr => {
         if (rr?.code === 'MANUAL_INSTALL') {
-          void bridge.update.openExternal(installerDownloadUrl(launchChannel));
+          void bridge.update.openExternal(installerDownloadUrl(launchChannel, r.webSource || r.source));
           return;
         }
         if (!rr || !rr.ok) {
@@ -476,9 +485,9 @@ async function startupUpdateCheck() {
           // official full-installer page as Settings. openExternal is only
           // called if the user explicitly accepts; the URL is derived from the
           // launch channel, never from the updater's error text.
-          if (rr?.code === 'UPDATE_FAILED') void installerFallback.offer(rr, launchChannel, latest);
+          if (rr?.code === 'UPDATE_FAILED') void installerFallback.offer(rr, launchChannel, latest, r.webSource || r.source);
         }
-      }).catch(error => app.toast(updateFailure({ error: error.message }), 'error'));
+      }).catch(error => app.toast(updateFailure({ error: error.message }), 'error')).finally(() => stopStatus?.());
     });
 }
 
@@ -858,7 +867,7 @@ onMounted(() => {
       if (!p) return;
       const pct = p.percent;
       if (p.done) { updLastPct = -1; app.toast(t('更新包已下载，正在安装…')); }
-      else if (pct != null && pct >= 0 && pct >= updLastPct + 5) { updLastPct = pct; app.toast(t('正在下载更新包 ') + pct + '%'); }
+      else if (pct != null && pct >= 0 && pct >= updLastPct + 5) { updLastPct = pct; app.toast(t('正在下载更新包 ') + pct + '%' + transferDetails(p)); }
     });
   }
   window.addEventListener('keydown', onPracticeReturn, true);

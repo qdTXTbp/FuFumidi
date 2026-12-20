@@ -4,6 +4,8 @@
 // 用法：node scripts/check-i18n-coverage.mjs [--json] [--update] [--top N]
 //   --update  把缺失键打印成可直接粘进两个词典的骨架（不自动改文件）
 import fs from 'node:fs';
+import { I18N_MAP } from '../frontend/src/core/i18n.js';
+import { I18N_JA } from '../frontend/src/core/i18n_ja.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,20 +45,17 @@ function usedKeys(file) {
   const re = /\bt\(\s*(['"])((?:\\.|(?!\1)[^\\])*?)\1\s*\)/g;
   let m;
   while ((m = re.exec(text))) {
-    const key = m[2].replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    const key = m[2].replace(/\\(['"\\nrt])/g, (_, ch) =>
+      ({ n: '\n', r: '\r', t: '\t' })[ch] ?? ch);
     if (key && CJK.test(key)) out.push(key);
   }
   return out;
 }
 
-function dictKeys(file) {
-  const text = fs.readFileSync(file, 'utf8');
-  const keys = new Set();
-  // 两种引号都是有效的词典键，和 usedKeys 一样处理转义。
-  const re = /^\s*(['"])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*:/gm;
-  let m;
-  while ((m = re.exec(text))) keys.add(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'));
-  return keys;
+// Check the dictionaries actually used by the renderer, including imported spreads.
+// Load the two languages independently so a fallback cannot mask a missing entry.
+function dictKeys(dict) {
+  return new Set(Object.keys(dict).filter(k => typeof dict[k] === 'string' && dict[k].trim()));
 }
 
 const files = walk(SRC);
@@ -65,8 +64,8 @@ for (const f of files) for (const k of usedKeys(f)) {
   if (!used.has(k)) used.set(k, new Set());
   used.get(k).add(path.relative(ROOT, f));
 }
-const en = dictKeys(path.join(SRC, 'core', 'i18n.js'));
-const ja = dictKeys(path.join(SRC, 'core', 'i18n_ja.js'));
+const en = dictKeys(I18N_MAP);
+const ja = dictKeys(I18N_JA);
 const wl = new Set(whitelist);
 
 // 很多 t(' …') 是**拼接片段**（前面/后面直接接数字或变量），本来就不该进词典，

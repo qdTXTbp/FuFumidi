@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { effectScope } from 'vue';
 import {
-  updatePrompt, updateFailure, installerDownloadUrl, installerFallbackDialog,
+  updatePrompt, updateFailure, installerDownloadUrl, installerFallbackDialog, transferDetails,
   createInstallerFallbackController,
 } from '../src/core/updatePrompt.js';
 import { cmpVersion, versionAllowedForChannel, effectiveUpdateChannel } from '../src/core/version.js';
@@ -208,8 +208,19 @@ test('L24 browser-open failure is reported without re-prompting, and SFC wiring 
   const settings = fs.readFileSync(new URL('../src/components/SettingsPanel.vue', import.meta.url), 'utf8');
   assert.match(app, /const installerFallback = createInstallerFallbackController\(/);
   assert.match(app, /while \(state\.dialog\) await new Promise\(resolve => setTimeout\(resolve, 300\)\)/);
-  assert.match(app, /if \(rr\?\.code === 'UPDATE_FAILED'\) void installerFallback\.offer\(rr, launchChannel, latest\)/);
+  assert.match(app, /if \(rr\?\.code === 'UPDATE_FAILED'\) void installerFallback\.offer\(rr, launchChannel, latest, r\.webSource \|\| r\.source\)/);
   assert.match(app, /app\.toast\(updateFailure\(rr\), 'error'\)/);
-  assert.match(settings, /openInstallerDownload\(\)[\s\S]{0,160}installerDownloadUrl\(updateChannel\.value\)/);
+  assert.match(settings, /openInstallerDownload\(\)[\s\S]{0,160}installerDownloadUrl\(channel, updateInfo\.value\?\.webSource \|\| downloadSource\.value\)/);
   assert.match(settings, /t\('打开完整安装包下载页'\)/);
+});
+
+test('更新页和失败对话框复用国内发布页，速度只展示线路主机名', () => {
+  const cnb = 'https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases';
+  assert.equal(installerDownloadUrl('stable','cnb'),cnb);
+  assert.equal(installerDownloadUrl('beta','cnb'),cnb+'/tag/beta');
+  assert.equal(installerFallbackDialog({ok:false, code:'UPDATE_FAILED'},'stable','cnb').url,cnb);
+  assert.equal(installerDownloadUrl('stable','https://example.org'),installerDownloadUrl('stable'));
+  assert.equal(transferDetails({host:'cnb.cool', speed:1572864}), ' · cnb.cool · 1.50 MiB/s');
+  assert.equal(transferDetails({host:'cnb.cool', speed:2048}), ' · cnb.cool · 2 KiB/s');
+  assert.equal(transferDetails({host:'https://cnb.cool/file?query=hidden'}), '');
 });

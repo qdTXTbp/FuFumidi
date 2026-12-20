@@ -16,6 +16,8 @@
 /** 读主题变量（documentElement 上的内联样式，即 core/theme.js 的产物）。 */
 import { themeEpoch, activeTrackColors } from './theme.js';
 export { activeTrackColors, setActiveTrackColors } from './theme.js';
+// Black picture during gaps must match the encoded video regardless of theme.
+export const VIDEO_BLACK = '#000';
 export const PALETTES = {
   auto:[],
   vivid:['#3485ed','#f27242','#20ad91','#de55ad','#8755ef','#d2a31e','#159fc8','#df4857'],

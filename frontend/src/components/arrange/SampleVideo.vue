@@ -1,4 +1,5 @@
 <script setup>
+import { VIDEO_BLACK } from '../../core/palette.js';
 import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { videoAt, videoTimeline, exportSampleMovie } from '../../core/sample_video.js';
 import { protectWrite } from '../../core/updateGuard';
@@ -187,7 +188,7 @@ onBeforeUnmount(() => { if (exporting.value) emit('finish'); release(); });
 .video-link { display:grid; gap:var(--sp-2); border-top:1px solid var(--hairline); padding-top:var(--sp-2); }
 .row,label { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); }
 .layout { display:flex; gap:var(--sp-3); flex-wrap:wrap; }
-.monitor { flex:0 1 225px; aspect-ratio:16/9; background:#000; border-radius:var(--r-sm); overflow:hidden; align-self:flex-start; }
+.monitor { flex:0 1 225px; aspect-ratio:16/9; background:v-bind(VIDEO_BLACK); border-radius:var(--r-sm); overflow:hidden; align-self:flex-start; }
 .monitor video { display:block; width:100%; height:100%; object-fit:contain; }
 fieldset { border:0; padding:0; margin:0; flex:1 1 340px; min-width:0; display:grid; gap:var(--sp-2); }
 small,.name { color:var(--muted); overflow-wrap:anywhere; }

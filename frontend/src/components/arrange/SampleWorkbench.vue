@@ -457,7 +457,7 @@ async function render(save) {
 <style scoped>
 .sampler { flex:none; display:grid; gap:var(--sp-2); padding:var(--sp-3); min-width:0; font-size:var(--fs-sm); }
 .line,.sampler label { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; }
-.sampler label { gap:4px; }
+.sampler label { gap:var(--sp-1); }
 .sampler fieldset { border:0; padding:0; margin:0; display:grid; gap:var(--sp-2); min-width:0; }
 .fill { flex:1; }
 .hint,small,kbd { color:var(--muted); font-size:var(--fs-xs); }
@@ -469,7 +469,7 @@ async function render(save) {
 .source { max-width:min(100%, 26em); }
 .wave { width:100%; height:70px; background:color-mix(in srgb,var(--accent-sapphire) 4%,var(--surface));
   color:var(--accent-sapphire); border-radius:var(--r-sm); touch-action:none; cursor:crosshair; }
-.pads,.steps { display:grid; gap:4px; grid-template-columns:repeat(auto-fill,minmax(54px,1fr)); }
+.pads,.steps { display:grid; gap:var(--sp-1); grid-template-columns:repeat(auto-fill,minmax(54px,1fr)); }
 .cell { min-height:34px; padding:2px; gap:3px; font-variant-numeric:tabular-nums; }
 .filled,.pads .cell { background:color-mix(in srgb,var(--accent-sapphire) 10%,var(--surface)); }
 .cell[aria-pressed=true] { border-color:var(--accent-sapphire); box-shadow:inset 0 0 0 1px var(--accent-sapphire); }

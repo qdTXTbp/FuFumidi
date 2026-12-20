@@ -209,9 +209,22 @@ class Harness {
     await this.send("Input.insertText", { text: String(text) });
   }
 
+  async capturePng() {
+    const hidden = process.env.FUFUMIDI_E2E_HIDDEN === "1";
+    // On Windows a hidden Chromium surface can miss the pending frame.
+    // Retry the image request only. Never repeat actions or alter the viewport.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.send("Page.captureScreenshot", { format: "png" }, hidden ? 2600 : 30000);
+      } catch (err) {
+        if (!hidden || attempt >= 6 || !err.message.startsWith("CDP Page.captureScreenshot 超时")) throw err;
+      }
+    }
+  }
+
   async screenshot(name) {
     ensureArtifacts();
-    const r = await this.send("Page.captureScreenshot", { format: "png" });
+    const r = await this.capturePng();
     const p = path.join(ARTIFACTS, `${Date.now()}-${name}.png`);
     fs.writeFileSync(p, Buffer.from(r.data, "base64"));
     return p;

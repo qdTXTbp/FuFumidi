@@ -10,8 +10,15 @@ const { pathToFileURL } = require('node:url');
 const ROOT = path.resolve(__dirname, '..');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+async function waitForStartup(app) {
+  await app.waitFor('!!window.__fufumidiE2E && !!document.querySelector(".app-main > *") && document.readyState === "complete" && location.hash.length > 2',
+    { timeout: 60000, message: '等待启动路由就绪' });
+  await app.waitFor('document.getAnimations().every(a => !a.effect?.target?.parentElement?.classList?.contains("app-main") || a.playState !== "running" || !Number.isFinite(a.effect?.getTiming?.().iterations))',
+    { timeout: 5000, message: '等待首屏过渡完成' });
+}
+
 async function openSinger(app) {
-  await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 60000, message: 'E2E 钩子注册' });
+  await waitForStartup(app);
   let lastErr = null;
   // 冷启动时偶尔路由监听/懒加载还没就绪，首次设置 hash 会被随后的初始导航覆盖。
   // 这不是产品故障，重试导航即可；最终仍失败则保留原错误。
@@ -78,7 +85,7 @@ test('E2E L59：转录队列 done 条目「作为新轨送到调教」→ 调教
   const midi = await import(pathToFileURL(path.join(ROOT, 'frontend/src/core/midi.js')).href);
   const app = await lib.launchApp({ args: ['--lang=zh-CN'] });
   try {
-    await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 60000, message: 'E2E 钩子注册' });
+    await waitForStartup(app);
     const outMidi = path.join(app.dataRoot, 'swarm-transcribe-out.mid');
     const bytes = Array.from(midi.encodeMidi([{
       name: 'E2E 转录声部', ch: 0, program: 0,

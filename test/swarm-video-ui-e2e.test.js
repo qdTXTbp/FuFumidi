@@ -147,6 +147,8 @@ test('E2E SWARM 视频导出：ViewConvert 点击导出 → WebCodecs H.264 硬�
       await sleep(200);
     }
     result.ui = { stages, lastToast, sawBusy, lastState, clickToDoneMs: Date.now() - tClick };
+    // The transient confirmation can disappear while a hidden window repaints.
+    result.toast = lastState?.toast || await app.eval(TOAST_TEXT);
     shot = await app.screenshot('swarm-video-ui-export');
     copyScreenshot(shot, 'ui-e2e-export-done.png');
     assert.ok(fs.existsSync(out), '界面导出后目标 MP4 应存在：' + JSON.stringify(lastState));
@@ -161,7 +163,6 @@ test('E2E SWARM 视频导出：ViewConvert 点击导出 → WebCodecs H.264 硬�
     assert.equal(ve.encoded, 24, '24fps × 1s = 24 帧送入 VideoEncoder（实际 ' + (ve && ve.encoded) + '）');
     assert.equal(ve.closed, 1, '编码器已关闭');
     assert.ok(ve.supported.length >= 1, 'isConfigSupported 命中至少一个 H.264 配置：' + JSON.stringify(ve.supported));
-    result.toast = await app.eval(TOAST_TEXT);
     assert.ok(String(result.toast).includes('视频已导出'), '界面出现导出成功 toast：' + result.toast);
     // 保存对话框只走测试缝：日志必须证明是视频保存框被拦截，而不是跳过保存/直接写文件
     assert.ok(fs.existsSync(hookLog), 'hook 日志存在');
@@ -396,6 +397,7 @@ test('E2E SWARM 视频导出回退：隐藏 WebCodecs → 真实 MediaRecorder V
       await sleep(250);
     }
     result.ui = { stages, lastToast, sawBusy, lastState, clickToDoneMs: Date.now() - tClick };
+    const toast = lastState?.toast || await app.eval(TOAST_TEXT);
     shot = await app.screenshot('swarm-video-ui-export-fallback');
     copyScreenshot(shot, 'ui-e2e-export-fallback.png');
     assert.ok(fs.existsSync(out), '回退路径界面导出后目标 MP4 应存在：' + JSON.stringify(lastState));
@@ -408,7 +410,6 @@ test('E2E SWARM 视频导出回退：隐藏 WebCodecs → 真实 MediaRecorder V
     assert.equal(mr.started, 2); assert.equal(mr.stopped, 2);
     assert.match(String(mr.mime[0]), /^video\/webm;codecs=vp9,opus/, '预热录制 MIME：' + mr.mime[0]);
     assert.match(String(mr.mime[1]), /^video\/webm;codecs=vp9,opus/, '正式录制 MIME：' + mr.mime[1]);
-    const toast = await app.eval(TOAST_TEXT);
     result.toast = toast;
     assert.ok(String(toast).includes('视频已导出'), '回退路径出现导出成功 toast：' + toast);
     assert.ok(fs.existsSync(hookLog), 'hook 日志存在');

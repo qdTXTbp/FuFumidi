@@ -202,7 +202,7 @@ watch([() => props.song, () => props.trackIndex], () => { page.value = 0; start(
   background:var(--canvas); color:var(--ink); border-radius:var(--r-lg); padding:var(--sp-4); box-shadow:0 24px 64px rgba(16,24,40,.2); font-size:var(--fs-sm); }
 .event-form { display:grid; gap:var(--sp-2); background:var(--surface); padding:var(--sp-3); border-radius:var(--r-md); }
 .line,label { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); }
-label { gap:4px; }
+label { gap:var(--sp-1); }
 header strong { font-size:var(--fs-lg); }
 .track { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
 .grow { flex:1; }

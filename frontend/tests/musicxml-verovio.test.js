@@ -146,3 +146,67 @@ test('Verovio 总谱读取多声部的速度位置、空小节、歌词、乐器
     }
   }
 });
+
+import { pianoLayout, splitPitchLabel } from '../src/core/piano-staff.js';
+
+test('单轨左右手共享时间轴，补齐独奏与空小节，保留长音、同拍和弦、变拍和播放定位', () => {
+  const events = [[0,2400,40], [0,480,64], [0,480,67], [480,960,62], [960,1920,72],
+    [1920,2160,65], [2160,2400,67], [2400,2880,69], [3360,4080,36], [6240,6720,72]];
+  const track = { name:'Piano', notes:events.map(([start,end,midi]) => ({start,end,midi,vel:80})), events:[] };
+  const song = { tpb:480, tracks:[track], sigMap:[{tick:0,num:4,den:4},{tick:1920,num:6,den:8}] };
+  const original = structuredClone(song);
+  for (const mode of ['auto', 'both', 'left', 'right']) {
+    const layout = pianoLayout(track, mode);
+    assert.equal(layout.left, 2);
+    assert.equal(layout.right, 8);
+    const map = new Map();
+    const xml = songToMusicXMLTrack(song, 0, map, layout);
+    assert.equal((xml.match(/<part id="P1">/g) || []).length, 1);
+    assert.equal(xml.includes('<staves>2</staves>'), ['auto', 'both'].includes(mode));
+    if (layout.mode === 'both') {
+      assert.match(xml, /<clef number="1"><sign>G/);
+      assert.match(xml, /<clef number="2"><sign>F/);
+      assert.match(xml, /<backup><duration>1440<\/duration><\/backup>/);
+      assert.match(xml, /<rest measure="yes"\/><duration>1440<\/duration><voice>2<\/voice><staff>2<\/staff>/);
+    } else {
+      assert.ok(xml.includes('<sign>' + (mode === 'left' ? 'F' : 'G') + '</sign>'));
+    }
+    for (const n of map.values()) {
+      assert.equal(n.track, 0);
+      assert.equal(n.hand, n.midi < 60 ? 'left' : 'right');
+    }
+    assert.ok(toolkit.loadData(xml));
+    const svg = Array.from({length:toolkit.getPageCount()}, (_,i) => toolkit.renderToSVG(i+1)).join('');
+    for (const id of map.keys()) assert.ok(svg.includes('id="' + id + '"'), id);
+    const midi = parseMidi(Buffer.from(toolkit.renderToMIDI(), 'base64'));
+    const actual = midi.tracks.flatMap(t => t.notes).sort((a,b) => a.start - b.start || a.midi - b.midi);
+    const expected = events.filter(([, , p]) => mode === 'left' ? p < 60 : mode === 'right' ? p >= 60 : true);
+    assert.equal(actual.length, expected.length);
+    expected.forEach(([start,end,pitch],i) => {
+      assert.equal(actual[i].midi,pitch);
+      assert.equal(actual[i].start * 480, start * midi.ticksPerBeat);
+      assert.ok(Math.abs(actual[i].end * 480 - end * midi.ticksPerBeat) <= 480);
+    });
+  }
+  assert.deepEqual(song, original);
+});
+
+test('自动分手不拆独奏与鼓轨，保留紧密和弦，支持手动分界与交叉手', () => {
+  const notes = [72,48,52,55,59,60,64].map((midi, i) => ({start:i < 4 ? 0 : 480, end:i < 4 ? 480 : 960, midi}));
+  const track = {notes};
+  assert.deepEqual([...pianoLayout(track).staff], [1,2,2,2,1,1,1]);
+  assert.equal(pianoLayout({isDrum:true,notes}, 'both').mode, 'single');
+  assert.equal(pianoLayout({notes:notes.map((n,i)=>({...n,start:i*480,end:i*480+480}))}).mode, 'single');
+  assert.equal(pianoLayout(track, 'single').mode, 'single');
+  assert.deepEqual([...pianoLayout(track, 'both', 60).staff], [1,2,2,2,2,1,1]);
+  const crossed = {notes:[{...notes[0],staff:2},{...notes[1],staff:1}]};
+  assert.deepEqual([...pianoLayout(crossed).staff], [2,1]);
+  assert.equal(splitPitchLabel(60), 'C4');
+  assert.equal(splitPitchLabel(61), 'C♯4');
+});
+
+test('左手伴奏越过中央 C 时按独立节奏保留五度和弦', () => {
+  const notes = [[43,480], [50,480], [67,240], [55,480], [62,480], [67,240]].map(([midi,d],i) =>
+    ({midi,start:i < 3 ? 0 : 480,end:(i < 3 ? 0 : 480) + d}));
+  assert.deepEqual([...pianoLayout({notes}).staff],[2,2,1,2,2,1]);
+});

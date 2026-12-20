@@ -137,3 +137,21 @@ test('独立歌词轨只分配给首个旋律声部，空轨和鼓轨不抢词',
   const parsed = read(songToMusicXML(song));
   assert.deepEqual(parsed.tracks.map(t=>t.events.filter(e=>e.type==='lyric').map(e=>e.text)),[['歌'],[]]);
 });
+
+test('MusicXML 双谱表交叉手导入曲库再读回，手的标注不会变成歌词、文字或播放事件', async () => {
+  const { pianoLayout } = await import('../src/core/piano-staff.js');
+  const { encodeMidi } = await import('../src/core/midi.js');
+  const tr = track([[0,480,48],[0,480,72],[480,960,55],[480,960,67]]);
+  const layout = {mode:'both',staff:new Uint8Array([1,2,2,1])};
+  const xml = songToMusicXMLTrack({tpb:480,tracks:[tr]},0,null,layout);
+  const original = read(xml);
+  const round = viaMidi(original);
+  const picked = round.tracks.find(t => t.notes.length);
+  const hands = pianoLayout(picked);
+  assert.equal(hands.mode,'both');
+  assert.deepEqual(picked.notes.map((n,i)=>[n.midi,hands.staff[i]]).sort((a,b)=>a[0]-b[0]),[[48,1],[55,2],[67,1],[72,2]]);
+  assert.equal(picked.events.some(e => e.type === 'text' || e.type === 'lyric'),false);
+  const standard = parseMidi(encodeMidi([picked], { division:round.tpb }));
+  assert.equal(standard.tracks.flatMap(t=>t.notes).some(n=>n.staff),false);
+  assert.deepEqual(positions(picked),positions(original.tracks.find(t=>t.notes.length)));
+});

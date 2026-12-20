@@ -12,7 +12,7 @@ import StudioRecorder from './StudioRecorder.vue';
 import StudioTransport from './StudioTransport.vue';
 const recordingTarget = ref(null);
 
-const props = defineProps({ launcher:Boolean });
+const props = defineProps({ launcher:Boolean, vocalTab:Boolean });
 const app = useAppStore(), singer = useSingerStore();
 const emit = defineEmits(['addMidi']);
 const busy = ref(false);
@@ -146,7 +146,7 @@ function bind(tr) {
   });
 }
 function historyKey(e) {
-  if (!active.value || props.launcher || app.view !== 'views' || e.isComposing || e.defaultPrevented ||
+  if (!active.value || props.launcher || props.vocalTab || app.view !== 'views' || e.isComposing || e.defaultPrevented ||
     !(e.ctrlKey || e.metaKey) || e.altKey || e.target?.closest?.('input,textarea,select,[contenteditable=true],[role=dialog]')) return;
   const key = e.key.toLowerCase();
   if (key === 's' && !e.shiftKey) {
@@ -206,12 +206,12 @@ defineExpose({newProject, saveProject, openProject});
 </template>
 
 <style scoped>
-.studio-bar { display:flex; flex-direction:column; flex:none; min-width:0; gap:6px; padding:7px 10px; }
-.studio-controls,.studio-audio,.studio-lane { display:flex; align-items:center; gap:5px; min-width:0; }
+.studio-bar { display:flex; flex-direction:column; flex:none; min-width:0; gap:var(--sp-1); padding:7px 10px; }
+.studio-controls,.studio-audio,.studio-lane { display:flex; align-items:center; gap:var(--sp-1); min-width:0; }
 .studio-controls { flex-wrap:wrap; }
 .studio-rule { height:18px; border-left:1px solid var(--line); margin-inline:3px; }
 .studio-audio { overflow:auto; padding-block:2px; }
 .studio-lane { border-left:3px solid var(--accent); padding-inline:5px; flex:none; }
-.studio-lane select,.studio-lane span,.studio-lane button { max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
+.studio-lane select,.studio-lane span,.studio-lane button { max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:var(--fs-sm); }
 .studio-lane span { color:var(--muted); }
 </style>

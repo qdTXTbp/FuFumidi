@@ -163,6 +163,6 @@ onBeforeUnmount(detach);
   <StudioConsole v-if="consoleOpen" :transport="mixer" />
 </template>
 <style scoped>
-.mix-transport {display:flex;align-items:center;gap:5px}
-.mix-clock {font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mix-transport {display:flex;align-items:center;gap:var(--sp-1)}
+.mix-clock {font-size:var(--fs-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 </style>

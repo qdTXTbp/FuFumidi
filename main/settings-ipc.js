@@ -43,8 +43,10 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
           // 否则旧快照缺失的默认字段（如 wallpaper_prompt_done）会变成 undefined，
           // 导致「是否首次启动」等判断失效。
           const merged = { ...DEFAULT_SETTINGS, ...fileSettings, ...snapshotSettings(sqliteSettings) };
-          // Plugin changes can be made outside settings:save, including uninstall.
-          for (const key of ['plugins', 'plugins_enabled', 'plugin_installs', 'plugin.dirs']) {
+          // Updates and plugins can change outside settings:save. Use the same
+          // source/channel the updater actually reads, even with a stale DB.
+          for (const key of ['download_source', 'update_preferred_source', 'update_channel',
+            'plugins', 'plugins_enabled', 'plugin_installs', 'plugin.dirs']) {
             if (Object.hasOwn(fileSettings, key)) merged[key] = fileSettings[key];
           }
           return merged;
@@ -60,6 +62,8 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
     // hotkeys:apply is the only path that can register system-wide bindings.
     const patch = { ...(s || {}) };
     delete patch.global_hotkeys;
+    if (Object.hasOwn(patch, 'download_source') && patch.download_source !== cur.download_source &&
+        !Object.hasOwn(patch, 'update_preferred_source')) patch.update_preferred_source = '';
     const merged = { ...cur, ...patch };
     for (const k of ['transcribe_params']) {   // 嵌套对象白名单：深合并，避免部分更新丢失兄弟键
       if (s && s[k] && typeof s[k] === 'object' && !Array.isArray(s[k])) {

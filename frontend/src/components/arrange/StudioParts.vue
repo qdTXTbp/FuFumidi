@@ -148,19 +148,19 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
 <style scoped>
 .parts {padding:0;flex:none;min-width:0;overflow:hidden}
 .lanes {max-height:23vh;overflow:auto}
-.lane,.head,.inspect,.name,.inspect label {display:flex;align-items:center;gap:4px}
+.lane,.head,.inspect,.name,.inspect label {display:flex;align-items:center;gap:var(--sp-1)}
 .lane {height:42px;border-bottom:1px solid var(--hairline);gap:0}
 .head {flex:none;padding-inline:6px;box-sizing:border-box}
-.name,.flag {background:none;color:inherit;font-size:12px;border:0;cursor:pointer;min-width:0}
+.name,.flag {background:none;color:inherit;font-size:var(--fs-sm);border:0;cursor:pointer;min-width:0}
 .name {flex:1;overflow:hidden;white-space:nowrap;height:32px}
-.flag {border:1px solid var(--hairline);border-radius:6px;width:23px;height:23px}
+.flag {border:1px solid var(--hairline);border-radius:var(--r-sm);width:23px;height:23px}
 .picked,.flag:hover {background:color-mix(in srgb,var(--brand) 10%,transparent)}
 .flag[aria-pressed=true] {color:var(--brand-coral)}
 .strip {height:100%;position:relative;overflow:hidden;flex:1;background-image:linear-gradient(90deg,var(--hairline) 1px,transparent 1px);background-size:var(--beat) 100%}
 .strip i {position:absolute;top:0;bottom:0;width:2px;background:var(--brand-coral);pointer-events:none}
-.part {position:absolute;top:4px;height:33px;overflow:hidden;white-space:nowrap;text-align:left;border-radius:6px;padding:0 8px;cursor:grab;touch-action:none;background:color-mix(in srgb,var(--tone,var(--brand)) 16%,transparent);border:1px solid var(--tone,var(--brand));color:var(--text);font-size:12px}
+.part {position:absolute;top:4px;height:33px;overflow:hidden;white-space:nowrap;text-align:left;border-radius:var(--r-sm);padding:0 8px;cursor:grab;touch-action:none;background:color-mix(in srgb,var(--tone,var(--brand)) 16%,transparent);border:1px solid var(--tone,var(--brand));color:var(--text);font-size:var(--fs-sm)}
 .vocal {--tone:var(--brand-coral);cursor:pointer}
 .quiet .part {opacity:.4}
-.inspect {padding:6px;flex-wrap:wrap;font-size:11px;gap:8px}
-.inspect input {width:66px;background:var(--surface);color:var(--text);border:1px solid var(--hairline);border-radius:6px;padding:4px}
+.inspect {padding:6px;flex-wrap:wrap;font-size:var(--fs-xs);gap:var(--sp-2)}
+.inspect input {width:66px;background:var(--surface);color:var(--text);border:1px solid var(--hairline);border-radius:var(--r-sm);padding:4px}
 </style>

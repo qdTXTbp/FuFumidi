@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import tx from '../main/update-transaction.js';
 import updates from './release-updates.cjs';
+import asarChecks from './package-asar.cjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -35,6 +36,9 @@ const rel = path.join(ROOT, 'release');
 const upd = path.join(rel, 'update');
 const out = path.join(rel, 'publish-' + ver);
 const root = path.join(rel, 'win-unpacked');
+// A package can match the staging directory even when both lack a dependency.
+asarChecks.verifyRuntimeDependencies(path.join(root, 'resources', 'app.asar'));
+updates.checkPackagedPip(root);
 // Release-only preflight. Ordinary local test builds do not grant distribution rights.
 updates.checkGuideVoice(path.join(root, 'resources', 'app.asar'), {
   publishing: true, withoutVoice: has('without-guide-voice'), confirmed: has('confirm-guide-voice-rights'),

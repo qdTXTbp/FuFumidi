@@ -11,6 +11,11 @@ import { decodeTextBytes, encodeTextBytes } from './text_decode.js';
 export const decodeMidiText = decodeTextBytes;
 export const encodeMidiText = encodeTextBytes;
 
+// Optional sequencer-specific annotation for a MusicXML part imported into
+// the library. It carries no text, path or playback data. Other readers may
+// ignore this event, and ordinary MIDI exports do not opt in.
+const SCORE_STAFF_TAG = [0x7d, 0x46, 0x75, 0x46, 0x75, 1];
+
 /* ---------------- 解析 ---------------- */
 export function parseMidi(bytes, {strict = false} = {}) {
   if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
@@ -64,14 +69,22 @@ export function parseMidi(bytes, {strict = false} = {}) {
     bound = end;
     let tick = 0, running = 0, ch = 0, program = -1, name = '', nameEnc = 'utf8';
     const notes = [], active = new Map(), events = [], ccs = [];
+    let staffAtTick = null;
     const close = n => {
       const key = (ch << 8) | n;
       const a = active.get(key);
-      if (a) { notes.push({ start: a.start, end: tick, midi: n, vel: a.vel, ch: a.ch }); active.delete(key); }
+      if (a) {
+        const note = { start:a.start, end:tick, midi:n, vel:a.vel, ch:a.ch };
+        if (a.staff) note.staff = a.staff;
+        notes.push(note);
+        active.delete(key);
+      }
     };
     let finished = false;
     while (p < end) {
-      tick += vlq();
+      const delta = vlq();
+      tick += delta;
+      if (delta && staffAtTick) staffAtTick.clear();
       let status = u8();
       if (status < 0x80) {
         if (!running) throw new Error(t('轨道块损坏'));
@@ -103,6 +116,15 @@ export function parseMidi(bytes, {strict = false} = {}) {
         else if (mt === 0x05) { const s = metaStr(ml); events.push({ tick, type: 'lyric', text: s.text, enc: s.enc }); }
         else if (mt === 0x06) { const s = metaStr(ml); events.push({ tick, type: 'marker', text: s.text, enc: s.enc }); }
         else if (mt === 0x07) { const s = metaStr(ml); events.push({ tick, type: 'cue', text: s.text, enc: s.enc }); }
+        else if (mt === 0x7f && ml === SCORE_STAFF_TAG.length + 3 &&
+            SCORE_STAFF_TAG.every((byte,i) => bytes[p+i] === byte)) {
+          p += SCORE_STAFF_TAG.length;
+          const channel = u8(), pitch = u8(), side = u8();
+          if (channel <= 15 && pitch <= 127 && (side === 1 || side === 2)) {
+            staffAtTick ??= new Map();
+            staffAtTick.set((channel << 8) | pitch,side);
+          }
+        }
         else p += ml;
       } else if (status === 0xf0 || status === 0xf7) {
         const sl = vlq(); requireBytes(sl); p += sl;
@@ -111,7 +133,20 @@ export function parseMidi(bytes, {strict = false} = {}) {
         if (strict && (ty === 0xf0 || bytes[p] >= 128 ||
             (ty !== 0xc0 && ty !== 0xd0 && bytes[p+1] >= 128))) throw new Error(t('轨道块损坏'));
         if (ty === 0x80) { const n = u8(); u8(); close(n); }
-        else if (ty === 0x90) { const n = u8(), v = u8(); if (v === 0) close(n); else { const key = (ch << 8) | n; if (active.has(key)) close(n); active.set(key, { start: tick, vel: v, ch }); } }
+        else if (ty === 0x90) {
+          const n = u8(), v = u8();
+          if (v === 0) close(n);
+          else {
+            const key = (ch << 8) | n;
+            if (active.has(key)) close(n);
+            const onset = { start:tick, vel:v, ch };
+            if (staffAtTick?.has(key)) {
+              onset.staff = staffAtTick.get(key);
+              staffAtTick.delete(key);
+            }
+            active.set(key,onset);
+          }
+        }
         else if (ty === 0xc0) { program = u8(); events.push({ tick, type: 'program', program, ch }); }
         else if (ty === 0xb0) { const cc = u8(), cv = u8(); ccs.push({ tick, cc, cv, ch }); if (cc === 7) events.push({ tick, type: 'cc7', val: cv }); }
         else if (ty === 0xe0) { const lo = u8(), hi = u8(); events.push({ tick, type: 'bend', val: (hi << 7) | lo, ch }); }
@@ -280,6 +315,9 @@ export function encodeMidi(tracks, opts = {}) {
       if (!n || n.midi == null) continue;
       const nch = n.ch != null ? (n.ch & 0x0f) : ch;
       const v = clamp(n.vel != null ? n.vel : 100, 1, 127);
+      if (opts.preserveScoreStaff && (n.staff === 1 || n.staff === 2)) {
+        push(n.start, [0xff,0x7f,SCORE_STAFF_TAG.length+3,...SCORE_STAFF_TAG,nch,n.midi & 0x7f,n.staff]);
+      }
       push(n.start, [0x90 | nch, n.midi & 0x7f, v]);
       push(n.end, [0x80 | nch, n.midi & 0x7f, 64]);
     }

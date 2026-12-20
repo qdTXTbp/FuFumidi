@@ -79,18 +79,25 @@ function sayErr(m: string, hint = '', detail = '') {
  *   其它 / 缺省 / editor → 编辑器页签 */
 type SingTab = 'editor' | 'banks' | 'maker';
 const asTab = (v: any): SingTab => (v === 'banks' ? 'banks' : (v === 'maker' ? 'maker' : 'editor'));
-const tab = ref<SingTab>(asTab(route.query.tab));
-
-watch(() => route.query.tab, (v) => {
-  const want = asTab(v);
-  if (want !== tab.value) tab.value = want;
+// The same component is also embedded in the workbench and creation tabs.
+// Keep their parent route, toolbars and other cached editors in place.
+const hostPath = route.path;
+const embedded = hostPath === '/views' || hostPath === '/transcode';
+const visibleRoute = () => route.path === hostPath && (!embedded || route.query.tab === 'singer');
+const section = () => embedded ? route.query.singTab : route.query.tab;
+const tab = ref<SingTab>(asTab(section()));
+watch(() => visibleRoute() ? asTab(section()) : null, (value) => {
+  if (value) tab.value = value;
 });
 
 function setTab(v: SingTab) {
   tab.value = v;
-  // 用 path + query 直接替换：交给顶层 /:pathMatch 兜底，不依赖具体路由名
-  try { void router.replace({ path: '/singer', query: v === 'editor' ? {} : { tab: v } }); }
-  catch (_) { /* 路由不可用时忽略 */ }
+  if (!visibleRoute()) return;
+  const query = { ...route.query };
+  const key = embedded ? 'singTab' : 'tab';
+  if (v === 'editor') delete query[key];
+  else query[key] = v;
+  void router.replace({path:hostPath, query});
 }
 const propsOpen = ref(false);
 
@@ -1354,6 +1361,7 @@ function groupSolo(g: any) {
 
 /** 页面级快捷键：卷帘有焦点时它自己处理，这里负责"没点进卷帘也能用"的那部分 */
 function onSingKey(e: KeyboardEvent) {
+  if (!visibleRoute() || e.defaultPrevented || e.isComposing) return;
   const el = e.target as HTMLElement | null;
   const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   const mod = e.ctrlKey || e.metaKey;
@@ -2689,7 +2697,7 @@ function onTitle(e: Event) {
  * 老书签/内部跳转带 `?tab=utau|diffsinger` 时，这里据此新建并选中对应引擎的轨 ——
  * 不用改调用方（`setView('utau')` 之类照旧有效）。
  */
-watch(() => route.query && route.query.tab, (q) => {
+watch(() => visibleRoute() ? section() : null, (q) => {
   const want = q === 'utau' ? 'utau' : q === 'diffsinger' ? 'diffsinger' : '';
   if (!want) return;
   const cur = store.activeTrack;
@@ -2705,8 +2713,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 </script>
 
 <template>
-  <div class="sing-page">
-    <header class="sing-head">
+  <div class="sing-page" :class="{ 'sing-embedded':embedded }">
+    <header v-if="!embedded" class="sing-head">
       <div class="sing-head-emblem"><Icon name="utau" :size="22" /></div>
       <div class="sing-head-copy">
         <div class="sing-kicker">{{ t('创作') }} · {{ t('调教') }}</div>
@@ -2739,7 +2747,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="mic" :size="13" /> {{ t('声库制作') }}
         <i>{{ t('切片 · 标注 · 导出') }}</i>
       </button>
-      <span class="sp" />
+      <div v-if="embedded" class="sing-head-actions">
+        <button class="btn sm" @click="openProject"><Icon name="folder" :size="13" />{{ t('打开工程') }}</button>
+        <button class="btn sm primary" @click="importMidi"><Icon name="import" :size="13" />{{ t('导入') }} MIDI</button>
+      </div>
     </div>
 
     <!-- 轨列表右键菜单（复制 / 清空 / 删除） -->
@@ -3928,7 +3939,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .sing-maker > * { min-height: 100%; }
 /* 声库制作页切进来时一次性淡入（v-show 不会触发 Transition，用动画类代替） */
 .sing-maker.sing-in { animation: singMakerIn var(--motion-slow) var(--ease-out) both; }
-@keyframes singMakerIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes singMakerIn { from { opacity:0; } to { opacity:1; } }
 
 /* ---- 左：轨道列表 ---- */
 .trk { width: 264px; flex: none; display: flex; flex-direction: column;
@@ -4299,6 +4310,17 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .trk { border-right-color: var(--hairline); background: color-mix(in srgb, var(--canvas) 46%, transparent); }
 .trk-head { border-bottom-color: var(--hairline); }
 .sing-banks, .sing-maker { border: 1px solid var(--hairline); border-radius: var(--r-lg); overflow: hidden; background: color-mix(in srgb, var(--surface) 58%, transparent); }
+.sing-page.sing-embedded { container:sing-tools / inline-size; padding:6px 8px; gap:calc(var(--sp-1) * 1.5); }
+.sing-embedded .sing-head-actions { margin-left:auto; flex:none; }
+.sing-embedded .sing-nav { overflow-x:auto; flex-wrap:nowrap; scrollbar-width:thin; }
+.sing-embedded .sn-tab { flex:none; }
+.sing-embedded .sing-empty { padding:5px 8px; }
+.sing-embedded .sing-maker { overflow:auto; }
+.sing-embedded .sing { min-height:225px; }
+@container sing-tools (max-width:920px) {
+  .sing-embedded .sn-tab i, .sing-embedded .sing-empty .se-main > .muted { display:none; }
+  .sing-embedded .sn-tab { padding:6px 9px; }
+}
 @media (max-width: 900px) { .sing-head { flex-wrap: wrap; } .sing-head-actions { margin-left: 0; } .sing-nav { flex-wrap: wrap; } }
 
 </style>

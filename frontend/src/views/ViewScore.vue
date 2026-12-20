@@ -19,7 +19,10 @@ import { workbenchRange, setWorkbenchRange } from '../core/workbench_range.js';
 import { trackColorOf } from '../core/palette.js';
 import { encodeImportedScore, parseMusicXMLToSong } from '../core/musicxml.js';
 import { songToAbc, jianpuData, tabData, detectSf, ABC_KEY_NAMES } from '../core/score.js';
+import { pianoLayout, splitPitchLabel } from '../core/piano-staff.js';
 import { scoreMeasureMap } from '../core/measure_map.js';
+import { createEngraver } from '../core/score-engraver.js';
+import { createScoreViewport } from '../core/score-viewport.js';
 import { noteWindow } from '../core/note_window.js';
 import { songToMusicXMLTrack, songToMusicXML, buildFullScore } from '../core/musicxml_out.js';
 import { openXmlBatch } from '../core/xml_batch_state.js';
@@ -46,8 +49,50 @@ const defStatus = computed(() => {
 const track = ref(0);
 const fontSz = ref(22);
 const follow = ref(true);
-const zoom = ref(1);
-const opts = reactive({ simple: true, grid: true, beam: false, multi: false });
+const zoom = ref(0.55);
+const opts = reactive({
+  grid:false, multi:false, density:'normal', beams:true, chords:true, tidy:false,
+  paper:false, cursor:true,
+});
+const focusReading = ref(false);
+const notation = computed(() => ({ beams:opts.beams, chords:opts.chords, tidy:opts.tidy }));
+const engravingPrefs = computed(() => [opts.density,opts.beams,opts.chords,opts.tidy].join('/'));
+const handMode = ref('auto');
+const splitPitch = ref(null);
+const studioRevision = ref(0);
+const singlePart = computed(() => mode.value === 'staff' || (mode.value === 'score' && fullScoreParts.value === 1));
+const handLayout = computed(() => {
+  void studioRevision.value;
+  if (!singlePart.value || !selTrack.value || selTrack.value.isDrum) return null;
+  return pianoLayout(selTrack.value,handMode.value,splitPitch.value,song.value?.tpb || 480);
+});
+const soloEmpty = computed(() => {
+  const layout = handLayout.value;
+  return layout && ['left', 'right'].includes(layout.mode) && !layout[layout.mode];
+});
+const handSuffix = computed(() => handLayout.value?.mode === 'left' ? '-LH' : handLayout.value?.mode === 'right' ? '-RH' : '');
+const staffChoices = ['staff', 'score', 'jianpu', 'guitar', 'bass'];
+const staffLabel = id => ({ staff: t('五线谱'), score: t('总谱'), jianpu: t('简谱'), guitar: t('吉他六线谱'), bass: t('贝斯四线谱') }[id]);
+const showExport = ref(false);
+function closePanels() {
+  showOpts.value = false;
+  showExport.value = false;
+}
+function outsideScoreMenu(e) {
+  if (!e.target?.closest?.('.score-pop-wrap')) closePanels();
+}
+function setHandSplit(value) {
+  splitPitch.value = value === '' ? null : Number(value);
+  if (value !== '' && handMode.value === 'auto') handMode.value = 'both';
+}
+function selectHandMode(value) {
+  handMode.value = value;
+  if (value === 'auto') splitPitch.value = null;
+}
+function resetScoreZoom() {
+  if (mode.value === 'score') setZoom(fitZoomForScore());
+  else setZoom((scrollEl.value?.clientWidth || 1000) < 760 ? 0.45 : 0.55);
+}
 const status = ref('');
 
 const scoreEl = ref(null);
@@ -65,13 +110,21 @@ const previewPages = ref([]);
 const previewIdx = ref(0);
 const splitOpen = ref(false);
 const splitContent = ref(null);
+const splitPage = ref(0);
+function clearPreview() {
+  for (const url of previewPages.value) URL.revokeObjectURL(url);
+  previewPages.value = [];
+}
+watch(previewOpen, open => { if (!open) clearPreview(); });
 
-let scoreVerovio = null;
+let engraver = null, viewport = null;
+let layoutEpoch = 0, scrollFrame = 0;
+let lastNotation = null;
+let measureAnchor = null, readingAnchor = 0;
 let tune = null;
-let flow = [], measureFlow = [];
+let measureFlow = [];
 let lastLine = null, lastTick = -1;
 const paged = ref(false), page = ref(0), pageCount = ref(0);
-let previewGeneration = 0;
 let lastStaffKey = '';   // 最近一次五线谱刻版的条件指纹（自验证复用：指纹+谱面实况一致才跳过重刻）
 let activationTimer = 0;     // 激活后延迟重刻定时器（避开切页 enter 过渡，防卡顿）
 let engraving = false;       // Verovio 刻版进行中（异步全程，含 timemap 构建）
@@ -81,7 +134,10 @@ let resizeObserver = null;   // 滚动容器宽度监听（折叠侧栏等布局
 let _scoreRO = null;         // 关闭/复用辅助句柄
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
-const meters = computed(() => scoreMeasureMap(song.value));
+const meters = computed(() => {
+  void studioRevision.value;
+  return scoreMeasureMap(song.value);
+});
 const currentBar = computed(() => {
   const map = meters.value;
   return map.at(Math.min(map.count-1, map.indexAt((song.value?.secToTick(state.curSec) || 0) + 1e-7)));
@@ -115,31 +171,55 @@ function loopBar() {
   const bar = currentBar.value;
   if (!app.setPracticeLoop(bar.start, bar.end)) toast(t('练习区间至少需要 0.1 秒'), 'warn');
 }
-function displayPage(index) {
+function displayPage(index, end = index) {
   page.value = clamp(index, 0, Math.max(0, pageCount.value-1));
-  const sheets = scoreEl.value?.children;
-  if (!sheets) return;
-  for (let i=0; i<sheets.length; ++i) sheets[i].classList.toggle('sheet-hidden', paged.value && i !== page.value);
+  viewport?.show(page.value, paged.value, Math.max(page.value,end));
+  viewport?.select(shared.value);
 }
 function browsePage(delta) {
   follow.value = false;
   displayPage(page.value + delta);
   scrollEl.value.scrollTop = 0;
+  lastTick = -1;
+  tickFollow();
 }
+function onScoreScroll() {
+  if (scrollFrame || paged.value || !viewport || !tune || !isStaffLike.value) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    if (!viewport || !scrollEl.value || paged.value || !tune) return;
+    const box = scrollEl.value.getBoundingClientRect();
+    const start = viewport.pageAt(box.top + Math.min(70,box.height/4));
+    const end = viewport.pageAt(box.bottom);
+    if (start !== page.value || end > start+1) {
+      displayPage(start,end);
+      viewport.mark(currentBar.value.index,lastTick);
+    }
+  });
+}
+watch(shared, range => viewport?.select(range));
 watch(paged, () => {
   displayPage(page.value);
   if (follow.value) tickFollow(true);
-  else if (scrollEl.value) scrollEl.value.scrollTop = scoreEl.value.children[page.value]?.offsetTop || 0;
+  else if (scrollEl.value && viewport) {
+    const sc = scrollEl.value;
+    const sheet = viewport.pages[page.value]?.sheet;
+    sc.scrollTop = paged.value || !sheet ? 0 : sc.scrollTop + sheet.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+  }
 });
 watch(follow, on => { if (on) tickFollow(true); });
-const allTracks = computed(() => (song.value ? song.value.tracks : []));
+const allTracks = computed(() => {
+  void studioRevision.value;
+  return song.value?.tracks?.slice() || [];
+});
 // 乐谱只显示有音符的轨道，空轨道（如轨道1）自动隐藏
 const tracks = computed(() => allTracks.value
   .map((tr, idx) => ({ tr, idx, name: tr.name, notes: tr.notes, noteCount: tr.notes.length }))
   .filter(x => x.notes && x.notes.length));
 
 const trackSel = computed({
-  get: () => clamp(track.value, 0, Math.max(0, tracks.value.length - 1)),
+  get: () => mode.value === 'score' && singlePart.value ? tracks.value.findIndex(t => !t.tr.isDrum)
+    : clamp(track.value, 0, Math.max(0, tracks.value.length - 1)),
   set: v => { track.value = parseInt(v, 10) || 0; },
 });
 const selTrack = computed(() => tracks.value[trackSel.value]?.tr || null);
@@ -204,25 +284,28 @@ async function renderStaff() {
   const sc = scrollEl.value;
   const isFull = mode.value === 'score';
   if (!el) return;
+  const epoch = ++layoutEpoch;
   el.innerHTML = '';
   el.style.cssText = '';
+  el.classList.remove('fu-paged');
+  viewport = null;
   splitOpen.value = false;
-  tune = null; flow = []; measureFlow = []; playingSet.clear();
+  tune = null; measureFlow = []; playingSet.clear();
   pageCount.value = 0;
   lastLine = null; lastTick = -1;
   const key = renderKeyOf();
   if (sc) { sc.scrollTop = 0; sc.scrollLeft = 0; }
+  if (!s) focusReading.value = false;
   if (!s || (!isFull && (!tr || !tr.notes.length))) { el.innerHTML = '<div class="score-empty">' + esc(t('该轨道没有音符')) + '</div>'; setStatus(t('暂无数据')); return; }
-  if (isFull && !fullScoreParts.value) { el.innerHTML = '<div class="score-empty">' + esc(t('没有可刻入总谱的声部')) + '</div>'; setStatus(t('暂无数据')); return; }
-  setStatus(t('正在生成…'));
-  try { await loadVerovio(); } catch (e) { el.innerHTML = '<div class="score-empty">' + esc(String(e.message || e)) + '</div>'; setStatus(t('生成失败')); return; }
-  if (el !== scoreEl.value || !el.isConnected || !isStaffLike.value || s !== song.value || key !== renderKeyOf()) {
-    engraveDirty = !!scoreEl.value;
+  if (soloEmpty.value) {
+    el.innerHTML = '<div class="score-empty">' + esc(t('此手没有音符，请调整分界键或切换双手。')) + '</div>';
+    setStatus(t('暂无数据'));
     return;
   }
-  const vrv = window.verovio;
-  if (!vrv || !vrv.toolkit) { el.innerHTML = '<div class="score-empty">' + esc(t('Verovio 组件未加载（离线资源缺失）')) + '</div>'; setStatus(t('生成失败')); return; }
-
+  if (isFull && !fullScoreParts.value) { el.innerHTML = '<div class="score-empty">' + esc(t('没有可刻入总谱的声部')) + '</div>'; setStatus(t('暂无数据')); return; }
+  setStatus(t('正在生成…'));
+  const valid = () => epoch === layoutEpoch && el === scoreEl.value && el.isConnected
+    && isStaffLike.value && s === song.value && key === renderKeyOf();
   try {
     const vpW = sc ? sc.clientWidth : 900;
     const padL = sc ? (parseFloat(getComputedStyle(sc).paddingLeft) || 0) : 0;
@@ -234,12 +317,24 @@ async function renderStaff() {
        实测那个状态下 Verovio 会因为"纸太窄"把行数翻好几倍（76 行 → 10 页），
        「预览总谱」直接变成一屏看两小节。 */
     const layoutW = Math.round(pageW * 100 / scalePct);
-    const built = isFull ? buildFullScore(s) : {noteMap: new Map()};
-    const xml = isFull ? built.xml : songToMusicXMLTrack(s, selTrackIdx.value, built.noteMap);
+    // Resizing, changing spacing or zooming should not quantize every track
+    // again. Keep just the last notation, keyed by the current project revision.
+    const part = isFull && !handLayout.value?.staff ? -1 : selTrackIdx.value;
+    const revision = s.studioRev || 0;
+    if (!lastNotation || lastNotation.song !== s || lastNotation.revision !== revision ||
+        lastNotation.part !== part || lastNotation.layout !== handLayout.value ||
+        lastNotation.options !== notation.value || lastNotation.count !== tr?.notes.length) {
+      const noteMap = new Map();
+      const result = part < 0 ? buildFullScore(s,notation.value)
+        : { noteMap, xml:songToMusicXMLTrack(s,part,noteMap,handLayout.value,notation.value) };
+      lastNotation = { song:s, revision, part, count:tr?.notes.length, layout:handLayout.value, options:notation.value,
+        noteMap:result.noteMap, xml:result.xml };
+    }
+    const built = lastNotation;
+    const { xml } = built;
 
-    if (scoreVerovio && scoreVerovio.destroy) { try { scoreVerovio.destroy(); } catch (e) {} }
-    scoreVerovio = new vrv.toolkit();
-    scoreVerovio.setOptions({
+    const compact = opts.density === 'compact', loose = opts.density === 'loose';
+    const options = {
       pageWidth: layoutW,
       pageHeight: Math.min(60000, Math.max(1100, Math.round(layoutW * Math.SQRT2), isFull ? fullScoreParts.value*230 : 0)),
       // ★ 下限从 100 放到 30：总谱一行有二十几行谱表，只能放大不能缩小的话
@@ -248,49 +343,43 @@ async function renderStaff() {
       adjustPageHeight: true,
       pageMarginLeft: 30, pageMarginRight: 20, pageMarginTop: 50, pageMarginBottom: 24,
       footer: 'none', header: 'none',
-      spacingLinear: 0.45, spacingNonLinear: 0.8,
+      spacingLinear: compact ? 0.23 : loose ? 0.36 : 0.29,
+      spacingNonLinear: compact ? 0.52 : loose ? 0.68 : 0.6,
       // 总谱一行有十几到二十几行谱表：行距要留够，否则符头/连音线会黏在一起
-      spacingStaff: isFull ? 8 : 5,
+      spacingStaff: (isFull ? 8 : 5) + (loose ? 3 : 0),
+      spacingSystem: (isFull ? 6 : 4) + (loose ? 5 : 0),
       // 总谱不做垂直压缩（压缩会把小字号的乐器名与力度记号叠在一起）
-      condense: isFull ? 'none' : 'auto',
-    });
-    const loadRes = scoreVerovio.loadData(xml);
-    if (loadRes === false || loadRes < 0) { el.innerHTML = '<div class="score-empty">' + esc(t('MusicXML 加载失败')) + '</div>'; setStatus(t('生成失败')); return; }
-    const pages = scoreVerovio.getPageCount();
-    const fragment = document.createDocumentFragment();
-    for (let i = 0; i < pages; i++) {
-      const sheet = document.createElement('div');
-      sheet.className = 'score-sheet';
-      sheet.innerHTML = scoreVerovio.renderToSVG(i+1, {}) || '';
-      if (!sheet.querySelector('svg')) throw new Error(t('生成失败'));
-      fragment.appendChild(sheet);
-      // Every MusicXML part uses the same measure map. Verovio emits a
-      // shared measure per bar, even for pages containing only rests.
-      for (const bar of sheet.querySelectorAll('.measure')) {
-        measureFlow.push({ line: bar.closest('.system') || bar, page:i });
-      }
-      for (const node of sheet.querySelectorAll('.note')) {
-        const info = built.noteMap.get(node.id);
-        if (!info) continue;
-        const start = info.sourceTick ?? info.tick;
-        const end = info.sourceEnd ?? (info.tick + info.dur);
-        node.dataset.tick = String(start);
-        flow.push({ start, end, node, line: node.closest('.system') || node, page:i });
-      }
-    }
-    // Fall back to note positions if the renderer coalesces bars.
-    if (measureFlow.length !== meters.value.count) measureFlow = [];
-    el.appendChild(fragment);
+      condense: isFull || handLayout.value?.mode === 'both' ? 'none' : 'auto',
+    };
     el.style.width = pageW + 'px';
-    el.classList.toggle('fu-grid', !!opts.grid);
-    pageCount.value = pages;
-    displayPage(page.value);
-    flow.sort((a,b) => a.start-b.start);
-    tune = noteWindow(flow);
+    let next;
+    engraver ??= createEngraver(loadVerovio);
+    const completed = await engraver.render(xml, options, (svg,n,total) => {
+      if (!next) next = createScoreViewport(el,meters.value,built.noteMap,total,s.tpb);
+      next.append(svg);
+      if (total > 1) setStatus(t('正在生成…') + ' ' + n + ' / ' + total);
+    }, valid);
+    if (!completed || !valid()) {
+      engraveDirty = !!scoreEl.value;
+      return;
+    }
+    viewport = next;
+    measureFlow = next.bars;
+    pageCount.value = next.pages.length;
+    tune = next.visit;
+    const target = follow.value ? currentBar.value.index : readingAnchor;
+    displayPage(measureFlow[Math.min(target,measureFlow.length-1)]?.page || 0);
+    if (!follow.value) {
+      const line = measureFlow[target]?.line;
+      if (line && sc) sc.scrollTop = Math.max(0,line.getBoundingClientRect().top-sc.getBoundingClientRect().top-18);
+    }
     lastTick = -1;
     tickFollow();
     setStatus(t('渲染完成'));
   } catch (e) {
+    if (!valid()) { engraveDirty = !!scoreEl.value; return; }
+    viewport = null;
+    pageCount.value = 0;
     el.innerHTML = '<div class="score-empty">' + t('乐谱解析失败：') + esc(String(e.message || e)) + '</div>';
     tune = null; setStatus(t('生成失败'));
   }
@@ -335,7 +424,10 @@ function scheduleRender() {
     // 不依赖失效标记（任何真实变化都会改变指纹，虚假失效无法击穿）
     const willSkip = lastStaffKey !== '' && key === lastStaffKey && hasSvg && tune;
     if (willSkip) return;
-    if (engraving) { engraveDirty = true; return; } // 刻版进行中：完成后按脏标记重调度
+    if (engraving) {
+      if (lastStaffKey !== key) { engraveDirty = true; engraver?.stop(); }
+      return;
+    } // 刻版进行中：完成后按脏标记重调度
     lastStaffKey = key;
   }
   // 播放中先扩预排窗口防断流
@@ -350,12 +442,14 @@ function renderKeyOf() {
   const tr = selTrack.value;
   const wBucket = sc ? Math.round(sc.clientWidth / 48) * 48 : 0;
   return [mode.value === 'score' ? 'full' : 'staff', state.currentId || '', s ? (s.totalTicks + ':' + s.tracks.length) : '', tr ? tr.notes.length : -1,
-    selTrackIdx.value, zoom.value.toFixed(2), opts.grid ? 1 : 0, opts.beam ? 1 : 0, opts.simple ? 1 : 0, wBucket].join('|');
+    selTrackIdx.value, s?.studioRev || 0, handMode.value, splitPitch.value, zoom.value.toFixed(2), engravingPrefs.value, wBucket].join('|');
 }
 function doRender() {
   if (isStaffLike.value) {
     // 在途标记覆盖整个异步刻版（含 timemap）：期间的新调度请求只置脏标记，
     // 完成后若条件已变再补一次，避免清空 DOM 造成的 hasSvg 误判引发重复刻版
+    if (viewport && !follow.value) rememberReadingPosition();
+    lastStaffKey = renderKeyOf();
     engraving = true;
     renderStaff().catch(() => {}).finally(() => {
       engraving = false;
@@ -369,7 +463,7 @@ function doRender() {
 function changeMode() {
   lastStaffKey = '';
   // 进入总谱：默认缩小到看得见整行（用户随后仍可自由缩放）
-  if (mode.value === 'score') zoom.value = fitZoomForScore();
+  if (isStaffLike.value) resetScoreZoom();
   scheduleRender();
 }
 function changeTrack() { lastStaffKey = ''; scheduleRender(); }
@@ -382,32 +476,55 @@ function fitZoomForScore() {
   const n = fullScoreParts.value;
   if (n > 12) return 0.45;
   if (n > 6) return 0.6;
-  if (n > 3) return 0.8;
-  return 1;
+  if (n > 3) return 0.65;
+  return 0.7;
 }
 
 // 曲目/模式/缩放等变化是否需要重刻由 renderKeyOf 指纹判定，这里只负责触发调度
-watch(song, () => { lastStaffKey = ''; nextTick(scheduleRender); });
-watch([song, mode, trackSel, zoom], () => {
-  previewGeneration++;
+watch(song, () => {
+  lastStaffKey = '';
+  lastNotation = null;
+  studioRevision.value = song.value?.studioRev || 0;
+  readingAnchor = 0;
+  measureAnchor = null;
+  nextTick(scheduleRender);
+});
+watch([song, trackSel], () => { handMode.value = 'auto'; splitPitch.value = null; });
+watch([song, mode, trackSel, handMode, splitPitch, engravingPrefs, zoom], (now,previous) => {
+  if (viewport && now?.[0] === previous?.[0]) rememberReadingPosition();
+  layoutEpoch++;
+  if (engraving) { engraveDirty = true; engraver?.stop(); }
   splitOpen.value = false;
   tune = null;
-  flow = [];
+  viewport = null;
   measureFlow = [];
   lastLine = null;
   pageCount.value = 0;
-  previewPages.value = [];
+  clearPreview();
   previewOpen.value = previewBusy.value = false;
   page.value = 0;
   lastTick = -1;
 });
-watch([mode, trackSel, () => opts.simple, () => opts.grid, () => opts.beam, zoom], () => { scheduleRender(); });
+watch([mode, trackSel, handMode, splitPitch, engravingPrefs, zoom], () => { scheduleRender(); });
 
 watch([song, mode, trackSel, () => opts.multi], () => {
   lastTick = -1;
   highlightNotes(new Set());
 });
 
+function rememberReadingPosition() {
+  if (!viewport || !scrollEl.value) return;
+  const top = scrollEl.value.getBoundingClientRect().top;
+  const current = viewport.pages[page.value];
+  if (!current) return;
+  readingAnchor = current.first;
+  for (let i = current.first; i < current.first + current.count; i++) {
+    if (measureFlow[i]?.node?.getBoundingClientRect().bottom > top + 16) {
+      readingAnchor = i;
+      break;
+    }
+  }
+}
 function highlightNotes(playing) {
   for (const n of playingSet) if (!playing.has(n)) n.classList.remove('fu-play');
   for (const n of playing) if (!playingSet.has(n)) n.classList.add('fu-play');
@@ -452,25 +569,18 @@ function tickFollow(force = false) {
     return;
   }
   if (!tune) return;
+  const at = Math.max(0,Math.min(measureFlow.length-1, meters.value.indexAt(tick + 1e-7)));
+  const nextPage = measureFlow[at]?.page;
+  if ((force || follow.value) && nextPage != null && nextPage !== page.value &&
+      (paged.value || force || !measureFlow[at].line || measureFlow[at].line !== lastLine)) displayPage(nextPage);
+  const it = measureFlow[at];
+  viewport?.mark(at,tick);
   const playing = new Set();
-  tune(tick, tick, it => playing.add(it.node));
+  tune(tick, tick, item => playing.add(item.node));
   highlightNotes(playing);
   if (!force && !follow.value) return;
-  let it;
-  if (measureFlow.length) {
-    it = measureFlow[Math.min(measureFlow.length - 1, meters.value.indexAt(tick + 1e-7))];
-  } else {
-    let lo = 0, hi = flow.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (flow[mid].start <= tick) lo = mid + 1;
-      else hi = mid;
-    }
-    it = flow[Math.max(0,lo-1)];
-  }
-  if (!it || (!force && it.line === lastLine)) return;
+  if (!it?.line || (!force && it.line === lastLine)) return;
   lastLine = it.line;
-  if (it.page !== page.value) displayPage(it.page);
   const box = it.line.getBoundingClientRect(), view = sc.getBoundingClientRect();
   if (box.top < view.top || box.bottom > view.bottom || force) {
     const target = sc.scrollTop + box.top - view.top - Math.max(10, (view.height-box.height)/2);
@@ -481,28 +591,19 @@ function tickFollow(force = false) {
 /* ---------------- 导出 PNG（五线谱，多页自动打包 ZIP） ---------------- */
 function dataUrlToBytes(dataUrl) {
   const b64 = String(dataUrl).split(',')[1] || '';
-  return Array.from(atob(b64), c => c.charCodeAt(0));
-}
-/** 真正的谱面页 SVG：过滤 Verovio 里隐藏/装饰性的小 SVG（否则会生成 20×29 的空白页）。 */
-function scorePageSvgs() {
-  if (!scoreEl.value || !tune || !isStaffLike.value) return [];
-  return Array.from(scoreEl.value.querySelectorAll(':scope > .score-sheet > svg')).filter((svg) => {
-    const w = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 0;
-    const h = svg.clientHeight || svg.getBoundingClientRect().height || parseFloat(svg.getAttribute('height')) || 0;
-    return w > 0 && h > 0 && !!svg.querySelector('g.system');
-  });
+  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 }
 
+function scorePageSvgs() {
+  if (!scoreEl.value || !tune || !isStaffLike.value || !viewport) return [];
+  // Source pages contain no playhead, selection, UI colours or grid lines.
+  return viewport.pages.map(p => p.svg);
+}
+function pageUrl(svg) {
+  return URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
+}
 async function rasterizeSvg(svg) {
-  const displayW = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 986;
-  const displayH = svg.clientHeight || svg.getBoundingClientRect().height || parseFloat(svg.getAttribute('height')) || 600;
-  if (!displayW || !displayH) throw new Error(t('生成失败'));
-  // 导出必须是白底黑谱：应用主题是深色，直接把 SVG 画到 canvas 上会得到黑谱 + 深底。
-  const clone = svg.cloneNode(true);
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  clone.setAttribute('style', 'color:#000;background:#fff'); /* ui-tokens-allow 导出克隆用纸白/墨黑，不随主题变 */
-  // Verovio 已按谱表分页。保留整张纸及内部嵌套 SVG，过高的总谱由打印端等比缩放。
-  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
+  const url = pageUrl(svg);
   const img = new Image();
   try {
     img.src = url;
@@ -510,8 +611,8 @@ async function rasterizeSvg(svg) {
   } finally {
     URL.revokeObjectURL(url);
   }
-  const w = img.naturalWidth || displayW;
-  const h = img.naturalHeight || displayH;
+  const w = img.naturalWidth, h = img.naturalHeight;
+  if (!w || !h) throw new Error(t('生成失败'));
   const scale = Math.min(2, 16384 / Math.max(w, h), Math.sqrt(32000000 / (w * h)));
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(w * scale));
@@ -521,6 +622,7 @@ async function rasterizeSvg(svg) {
   g.fillRect(0, 0, cv.width, cv.height);
   g.drawImage(img, 0, 0, cv.width, cv.height);
   const data = cv.toDataURL('image/png');
+  cv.width = cv.height = 1;
   if (!data.startsWith('data:image/png;base64,')) throw new Error(t('生成失败'));
   return data;
 }
@@ -530,7 +632,7 @@ async function exportStaffPng() {
   if (!svgs.length) { toast(t('当前没有可导出的五线谱'), 'warn'); return; }
   exporting.value = true;
   const bridge2 = window.fuBridge;
-  const base = (song.value ? song.value.name : 'score').replace(/\.[^.]+$/, '');
+  const base = (song.value?.name || 'score').replace(/\.[^.]+$/, '') + handSuffix.value;
   try {
     const tiles = [];
     for (const svg of svgs) {
@@ -540,7 +642,7 @@ async function exportStaffPng() {
     if (!tiles.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
     if (tiles.length === 1) {
       if (bridge2 && bridge2.saveBinary) {
-        const r = await bridge2.saveBinary({ name: tiles[0].name, data: new Uint8Array(tiles[0].data) });
+        const r = await bridge2.saveBinary({ name: tiles[0].name, data: tiles[0].data });
         if (r && r.ok) { toast(t('已导出乐谱 PNG：') + r.path, 'ok'); rememberExport('PNG', tiles[0].name, r.path || ''); }
         else if (r && !r.canceled) toast(t('PNG 导出失败'), 'warn');
       } else {
@@ -592,7 +694,12 @@ async function exportMusicXML() {
   if (!s) { toast(t('请先载入 MIDI 文件'), 'warn'); return; }
   const b = window.fuBridge;
   try {
-    const xml = songToMusicXML(s);
+    // Full-score XML must never silently drop an unselected hand. A single
+    // piano part can still use the same grand staff as the live view.
+    const layout = handLayout.value;
+    const xml = fullScoreParts.value === 1 && layout?.staff
+      ? songToMusicXMLTrack(s, selTrackIdx.value, null, { ...layout, mode: 'both' }, notation.value)
+      : songToMusicXML(s, notation.value);
     const bytes = new TextEncoder().encode(xml);
     const name = (s.name || 'score').replace(/\.midi?$/i, '') + '.musicxml';
     if (b && b.saveBinary) {
@@ -619,11 +726,12 @@ async function exportPartMusicXML() {
   try {
     const ti = Math.max(0, Math.min(s.tracks.length - 1, Number(selTrackIdx.value) || 0));
     const tr = s.tracks[ti] || {};
-    const xml = songToMusicXMLTrack(s, ti);
+    if (soloEmpty.value) return;
+    const xml = songToMusicXMLTrack(s, ti, null, handLayout.value, notation.value);
     const bytes = new TextEncoder().encode(xml);
     const base = (s.name || 'score').replace(/\.[^.]+$/, '');
     const safe = String(tr.name || ('Part ' + (ti + 1))).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60);
-    const name = base + '-' + safe + '.musicxml';
+    const name = base + '-' + safe + handSuffix.value + '.musicxml';
     const b = window.fuBridge;
     if (b && b.saveBinary) {
       const r = await b.saveBinary({ name, data: Array.from(bytes) });
@@ -639,13 +747,13 @@ async function scorePages(svgs) {
   for (const svg of svgs) inkPages.push(await rasterizeSvg(svg));
   return inkPages;
 }
-async function exportPdf(print = false, fromPreview = false) {
+async function exportPdf(print = false) {
   if (exporting.value) return;
   const b = window.fuBridge;
   exporting.value = true;
   try {
-    const base = (song.value ? song.value.name : 'score').replace(/\.[^.]+$/, '');
-    const inkPages = fromPreview ? previewPages.value.slice() : await scorePages(scorePageSvgs());
+    const base = (song.value?.name || 'score').replace(/\.[^.]+$/, '') + handSuffix.value;
+    const inkPages = await scorePages(scorePageSvgs());
     if (!inkPages.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
     if (!b || !b.exportScorePdfPages) { toast(t('当前环境不支持 PDF 导出'), 'warn'); return; }
     const r = await b.exportScorePdfPages({ name: base, pages: inkPages, print });
@@ -662,16 +770,24 @@ async function exportPdf(print = false, fromPreview = false) {
 }
 
 /* ---------------- 乐谱分屏（点击音符定位） ---------------- */
-function openScoreSplit() {
+function openScoreSplit(index = page.value) {
   if (!song.value || !scoreEl.value || !tune) { toast(t('请先载入并渲染五线谱'), 'warn'); return; }
   if (mode.value !== 'staff') { toast(t('请先切换至五线谱模式'), 'warn'); return; }
   const source = tune;
+  splitPage.value = clamp(index,0,Math.max(0,pageCount.value - 2));
   splitOpen.value = true;
   nextTick(() => {
     const dst = splitContent.value;
     if (!dst || !scoreEl.value || source !== tune) { splitOpen.value = false; return; }
-    dst.innerHTML = scoreEl.value.innerHTML;
-    if (scoreEl.value.style.width) dst.style.width = scoreEl.value.style.width;
+    if (viewport) {
+      // At most two complete pages, independent of the main viewport's scroll position.
+      dst.innerHTML = viewport.pages.slice(splitPage.value,splitPage.value + 2)
+        .map(p => '<div class="split-sheet">' + p.svg + '</div>').join('');
+      for (const note of dst.querySelectorAll('.note')) {
+        const info = viewport.noteMap.get(note.id);
+        if (info) note.dataset.tick = String(info.sourceTick ?? info.tick);
+      }
+    } else dst.innerHTML = scoreEl.value.innerHTML;
     dst.querySelectorAll('.note').forEach(n => {
       n.style.cursor = 'pointer';
       n.addEventListener('click', () => {
@@ -691,21 +807,18 @@ async function previewScore() {
   if (!isStaffLike.value) { toast(t('请先切换到五线谱或总谱模式'), 'warn'); return; }
   const svgs = scoreEl.value ? scorePageSvgs() : [];
   if (!svgs.length) { toast(t('请先渲染五线谱'), 'warn'); return; }
-  const generation = ++previewGeneration;
-  previewOpen.value = true;
+  // Native SVG preview keeps glyphs crisp and avoids rasterizing an entire
+  // book before showing its first page. Rasterize only on print / PDF / PNG.
+  clearPreview();
   previewBusy.value = true;
-  previewPages.value = [];
-  previewIdx.value = 0;
   try {
-    const valid = await scorePages(svgs);
-    if (generation !== previewGeneration) return;
-    if (!valid.length) throw new Error('empty');
-    previewPages.value = valid;
-    previewIdx.value = 0;
+    for (const svg of svgs) previewPages.value.push(pageUrl(svg));
+    previewIdx.value = Math.min(page.value,svgs.length-1);
+    previewOpen.value = true;
   } catch (e) {
-    if (generation !== previewGeneration) return;
+    clearPreview();
     toast(t('预览失败：') + String(e.message || e), 'warn');
-  } finally { if (generation === previewGeneration) previewBusy.value = false; }
+  } finally { previewBusy.value = false; }
 }
 
 function previewStep(d) {
@@ -715,10 +828,32 @@ function previewStep(d) {
 
 /* ---------------- 点击定位播放头 ---------------- */
 function onScoreClick(e) {
-  const tick = Number(e.target.closest('[data-tick]')?.dataset.tick);
-  if (!song.value || (isStaffLike.value && !tune) || !Number.isFinite(tick)) return;
+  if (!song.value || (isStaffLike.value && !tune)) return;
+  const n = e.target.closest('[data-tick]');
+  const index = Number(e.target.closest('[data-measure]')?.dataset.measure);
+  const validBar = Number.isInteger(index) && index >= 0 && index < meters.value.count;
+  if (validBar && e.shiftKey) {
+    const start = measureAnchor ?? currentBar.value.index;
+    const from = meters.value.at(Math.min(start,index)).start;
+    const to = meters.value.at(Math.max(start,index)).end;
+    setWorkbenchRange(song.value,{from,to});
+    return;
+  }
+  const tick = n ? Number(n.dataset.tick) : validBar ? meters.value.at(index).start : NaN;
+  if (!Number.isFinite(tick)) return;
+  measureAnchor = validBar ? index : null;
   app.seekSec(midiToSec(song.value,tick));
   tickFollow();
+}
+function scoreWheel(e) {
+  if (!e.ctrlKey || !isStaffLike.value || !e.deltaY) return;
+  e.preventDefault();
+  setZoom(zoom.value + (e.deltaY < 0 ? 0.05 : -0.05));
+}
+function toggleReading() {
+  closePanels();
+  focusReading.value = !focusReading.value;
+  nextTick(() => scrollEl.value?.focus({preventScroll:true}));
 }
 function openEditorAtTick(e) {
   if (e.target.closest('[data-tick]')) setView('edit');
@@ -744,6 +879,7 @@ function takeScoreModeHandoff() {
   if (want !== mode.value) { mode.value = want; changeMode(); }
 }
 onActivated(() => {
+  studioRevision.value = song.value?.studioRev || 0;
   takeScoreModeHandoff();
   // KeepAlive 重新激活：补渲染停用期间搁置的请求。是否需要重刻由 renderKeyOf
   // （含容器宽度）判定——宽度在停用期间变化时 key 失配自动重刻，未变化则复用缓存。
@@ -757,9 +893,10 @@ onActivated(() => {
   });
 });
 // KeepAlive 保活期间停掉跟随循环，否则离开乐谱页后仍每帧 tickFollow
-onDeactivated(() => { if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; } });
+onDeactivated(() => { closePanels(); if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; } });
 onMounted(() => {
   window.addEventListener('fufu:appearance', refreshColors);
+  window.addEventListener('pointerdown', outsideScoreMenu, true);
   takeScoreModeHandoff();
   clearTimeout(activationTimer);
   activationTimer = setTimeout(scheduleRender, 320);
@@ -794,10 +931,13 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener('fufu:appearance', refreshColors);
+  window.removeEventListener('pointerdown', outsideScoreMenu, true);
   clearTimeout(activationTimer);
-  previewGeneration++;
-  scoreVerovio?.destroy?.();
-  scoreVerovio = null;
+  clearPreview();
+  layoutEpoch++;
+  engraver?.stop();
+  viewport = null;
+  if (scrollFrame) cancelAnimationFrame(scrollFrame);
   cancelAnimationFrame(followRaf);
   if (renderRaf) cancelAnimationFrame(renderRaf);
   if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} resizeObserver = null; }
@@ -806,78 +946,108 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="score-view">
+  <div class="score-view" :class="{reading:focusReading}" @keydown.esc="focusReading=false">
 
-    <div class="score-toolbar">
+    <div v-show="!focusReading" class="score-toolbar" :aria-label="t('乐谱工具')" @keydown.esc="closePanels">
       <div class="score-field score-track">
         <span class="score-label">{{ t('乐谱轨道') }}</span>
         <span class="trk-sel">
           <span class="trk-dot" :style="{ background: (selTrack ? scoreColors[selTrackIdx] : 'var(--stone)') }"></span>
-          <select class="select-input" :value="trackSel" @change="trackSel = $event.target.value" :disabled="!tracks.length || mode === 'score'" :title="mode === 'score' ? t('总谱模式显示全部声部') : ''">
+          <select class="select-input" :aria-label="t('乐谱轨道')" :value="trackSel" @change="trackSel = $event.target.value" :disabled="!tracks.length || mode === 'score'" :title="mode === 'score' ? t('总谱模式显示全部声部') : ''">
             <option v-for="(tr, i) in tracks" :key="i" :value="i">{{ tr.name || (t('音轨 ') + (i + 1)) }}</option>
           </select>
         </span>
       </div>
 
-      <div class="score-modes" role="tablist" :aria-label="t('乐谱')">
-        <button v-for="m in ['staff','score','jianpu','guitar','bass']" :key="m" class="score-mode" :class="{ on: mode === m }" @click="mode = m; changeMode()">
-          {{ { staff: t('五线谱'), score: t('总谱'), jianpu: t('简谱'), guitar: t('吉他六线谱'), bass: t('贝斯四线谱') }[m] }}
+      <div class="score-modes" role="group" :aria-label="t('乐谱')">
+        <button v-for="m in staffChoices" :key="m" class="score-mode" :class="{ on: mode === m }" :aria-pressed="mode === m" @click="mode = m; changeMode()">
+          {{ staffLabel(m) }}
         </button>
-        <select v-if="mode === 'jianpu'" class="select-input score-fontsize" :value="fontSz" @change="fontSz = parseInt($event.target.value, 10) || 22" :title="t('简谱字号')">
-          <option :value="18">{{ t('简谱小') }}</option>
-          <option :value="22">{{ t('简谱中') }}</option>
-          <option :value="28">{{ t('简谱大') }}</option>
-        </select>
       </div>
+      <select class="select-input score-mode-select" :aria-label="t('乐谱')" v-model="mode" @change="changeMode">
+        <option v-for="m in staffChoices" :key="m" :value="m">{{ staffLabel(m) }}</option>
+      </select>
+      <select v-if="mode === 'jianpu'" class="select-input score-fontsize" v-model.number="fontSz" :aria-label="t('简谱字号')">
+        <option :value="18">{{ t('简谱小') }}</option>
+        <option :value="22">{{ t('简谱中') }}</option>
+        <option :value="28">{{ t('简谱大') }}</option>
+      </select>
+      <select v-if="handLayout" class="select-input score-hands" :aria-label="t('左右手分谱')" :value="handMode"
+              :title="t('左右手按音区推断，可在显示选项里调整分界键。')" @change="selectHandMode($event.target.value)">
+        <option value="auto">{{ t('自动分谱') }}</option>
+        <option value="both">{{ t('双手大谱表') }}</option>
+        <option value="right">{{ t('只看右手') }}</option>
+        <option value="left">{{ t('只看左手') }}</option>
+        <option value="single">{{ t('单谱表') }}</option>
+      </select>
 
       <div class="score-actions">
-        <button class="btn sm primary" @click="previewScore" :disabled="!isStaffLike || previewBusy" :title="t('分页预览')">
-          <Icon name="eye" :size="14" />{{ previewBusy ? t('生成中…') : t('预览') }}
+        <button class="btn sm score-short" @click="importMusicXML" :disabled="midiBusy" :aria-label="t('导入 MusicXML 文件')" :title="t('导入 MusicXML 文件')">
+          <Icon name="import" :size="14" /><span>{{ t('导入') }}</span>
         </button>
-        <button class="btn sm" @click="exportPdf()" :disabled="!isStaffLike || exporting" :title="t('将全部谱页导出为 PDF')">
-          <Icon name="save" :size="14" />{{ t('导出') }} PDF
-        </button>
-        <span class="score-sep"></span>
-        <button class="btn sm" :class="{ active: follow }" @click="follow = !follow" :title="t('跟随播放')">
-          <Icon name="play2" :size="14" />{{ t('跟随播放') }}
+        <button class="btn sm score-short" :class="{ active: follow }" :aria-pressed="follow" @click="follow = !follow" :aria-label="t('跟随播放')" :title="t('跟随播放')">
+          <Icon name="play2" :size="14" /><span>{{ t('跟随播放') }}</span>
         </button>
         <div class="score-pop-wrap">
-          <button class="btn sm" @click="showOpts = !showOpts" :title="t('显示选项')">
-            <Icon name="eye" :size="14" />{{ t('显示') }}
+          <button class="btn sm score-short" :aria-expanded="showOpts" @click="showExport=false; showOpts=!showOpts" :title="t('显示选项')" :aria-label="t('显示选项')">
+            <Icon name="sliders" :size="14" /><span>{{ t('显示') }}</span>
           </button>
-          <Transition name="pop">
-            <div v-if="showOpts" class="score-pop" @mouseleave="showOpts = false">
-              <label><input type="checkbox" v-model="opts.simple" @change="changeMode()" />{{ t('简化记谱') }}</label>
-              <label><input type="checkbox" v-model="opts.grid" @change="changeMode()" />{{ t('四分音符网格') }}</label>
-              <label><input type="checkbox" v-model="opts.beam" @change="changeMode()" />{{ t('自动连线') }}</label>
-              <label><input type="checkbox" v-model="opts.multi" @change="changeMode()" />{{ t('多轨显示') }}</label>
+          <div v-if="showOpts" class="score-pop score-options">
+            <label v-if="isStaffLike">{{ t('谱面间距') }}
+              <select class="select-input" v-model="opts.density">
+                <option value="compact">{{ t('紧凑排版') }}</option>
+                <option value="normal">{{ t('标准排版') }}</option>
+                <option value="loose">{{ t('宽松排版') }}</option>
+              </select>
+            </label>
+            <template v-if="handLayout && handMode !== 'single'">
+              <label>{{ t('分界键') }}
+                <select class="select-input" :value="splitPitch ?? ''" @change="setHandSplit($event.target.value)">
+                  <option value="">{{ t('智能分配') }}</option>
+                  <option v-for="n in 61" :key="n" :value="n+29">{{ splitPitchLabel(n+29) }}</option>
+                </select>
+              </label>
+              <small>{{ t('分界键及以上归右手，较低音归左手。只影响记谱和分谱导出。') }}</small>
+            </template>
+            <div v-if="isStaffLike" class="score-switches">
+              <label><input type="checkbox" v-model="opts.beams" />{{ t('按拍连符') }}</label>
+              <label v-if="mode === 'staff' || handLayout?.staff"><input type="checkbox" v-model="opts.chords" />{{ t('推算和弦') }}</label>
+              <label><input type="checkbox" v-model="opts.grid" />{{ t('按拍网格') }}</label>
+              <label><input type="checkbox" v-model="opts.cursor" />{{ t('小节光标') }}</label>
+              <label><input type="checkbox" v-model="opts.paper" />{{ t('纸张底色') }}</label>
+              <label><input type="checkbox" v-model="opts.tidy" />{{ t('整理节奏') }}</label>
             </div>
-          </Transition>
+            <small v-if="isStaffLike && opts.tidy">{{ t('将轻微偏拍对齐到十六分音符。只影响记谱和导出。') }}</small>
+            <small v-if="isStaffLike">{{ t('按住 Shift 点小节可扩选。Ctrl 加滚轮缩放。') }}</small>
+            <button class="btn sm" @click="toggleReading" :disabled="!song"><Icon name="expand" :size="14" />{{ t('专注读谱') }}</button>
+            <label v-if="!isStaffLike"><input type="checkbox" v-model="opts.multi" />{{ t('多轨显示') }}</label>
+            <button v-if="mode === 'staff'" class="btn sm" @click="closePanels(); openScoreSplit()" :disabled="!song || soloEmpty" :title="t('分屏查看乐谱并点击定位')"><Icon name="viz" :size="14" />{{ t('分屏') }}</button>
+          </div>
         </div>
-        <span class="score-sep"></span>
-        <button class="btn sm" @click="importMusicXML" :disabled="midiBusy" :title="t('导入 MusicXML 文件')"><Icon name="import" :size="14" />{{ t('导入') }}</button>
-        <button class="btn sm" @click="exportMusicXML" :disabled="!song" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')"><Icon name="save" :size="14" />{{ t('XML') }}</button>
-        <button class="btn sm" @click="openXmlBatch([state.currentId])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')"><Icon name="save" :size="14" />{{ t('批量导出') }}</button>
-        <button class="btn sm" @click="exportPartMusicXML" :disabled="!song" :title="t('导出当前声部的 MusicXML 分谱')"><Icon name="save" :size="14" />{{ t('分谱') }}</button>
-        <button class="btn sm" @click="exportStaffPng" :disabled="!isStaffLike || exporting" :title="mode === 'score' ? t('导出总谱 PNG') : ''"><Icon name="save" :size="14" />{{ t('PNG') }}</button>
-        <button class="btn sm" @click="openScoreSplit" :disabled="!isStaffLike || !song" :title="t('分屏查看乐谱并点击定位')"><Icon name="viz" :size="14" />{{ t('分屏') }}</button>
+        <button class="btn sm score-short" @click="previewScore" :disabled="!isStaffLike || previewBusy || !pageCount" :aria-label="t('分页预览')" :title="t('分页预览')">
+          <Icon name="eye" :size="14" /><span>{{ previewBusy ? t('生成中…') : t('预览') }}</span>
+        </button>
+        <div class="score-pop-wrap">
+          <button class="btn sm primary score-menu-button" :aria-expanded="showExport" @click="showOpts=false; showExport=!showExport">
+            <Icon name="save" :size="14" />{{ t('导出') }}<Icon name="chevron" :size="12" />
+          </button>
+          <div v-if="showExport" class="score-pop score-export">
+            <div class="score-output">
+              <button class="btn sm" @click="closePanels(); exportPdf()" :disabled="!isStaffLike || exporting || !pageCount" :title="t('将全部谱页导出为 PDF')">PDF</button>
+              <button class="btn sm" @click="closePanels(); exportStaffPng()" :disabled="!isStaffLike || exporting || !pageCount">PNG</button>
+              <button class="btn sm" @click="closePanels(); exportMusicXML()" :disabled="!song" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')">{{ t('完整乐谱') }} · XML</button>
+              <button class="btn sm" @click="closePanels(); exportPartMusicXML()" :disabled="!selTrack || soloEmpty" :title="t('导出当前声部的 MusicXML 分谱')">{{ t('当前分谱') }} · XML</button>
+              <button class="btn sm" @click="closePanels(); openXmlBatch([state.currentId])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')">{{ t('批量导出') }}</button>
+            </div>
+            <ExportCompatibility v-if="song" :song="song" format="score" />
+            <ExportHistory />
+          </div>
+        </div>
       </div>
     </div>
 
-    <ExportCompatibility v-if="song" :song="song" format="score" />
-    <ExportHistory />
-    <div class="score-subbar">
-      <span class="score-live"><span class="pulse" :class="{ on: state.playing }"></span><span>{{ status || defStatus }}</span></span>
-      <span class="score-spacer"></span>
-      <span class="score-zoom-label">{{ t('缩放') }}</span>
-      <div class="zoom-fab">
-        <button class="icon-btn" @click="setZoom(zoom - 0.1)" :title="t('缩小')"><Icon name="minus" :size="14" /></button>
-        <span class="zf-pct">{{ Math.round(zoom * 100) }}%</span>
-        <button class="icon-btn" @click="setZoom(zoom + 0.1)" :title="t('放大')"><Icon name="plus" :size="14" /></button>
-      </div>
-    </div>
-
-    <div v-if="song" class="score-practice">
+    <div v-if="song && !focusReading" class="score-practice">
+      <div class="score-transport">
       <button class="btn sm" :disabled="!currentBar.index" @click="goToBar(currentBar.index)" :title="t('上一小节')">‹</button>
       <label>{{ t('小节') }}
         <input type="number" min="1" :max="meters.count" :value="currentBar.index+1"
@@ -894,16 +1064,25 @@ onBeforeUnmount(() => {
       </template>
       <button class="btn sm" @click="loopBar">{{ t('循环本小节') }}</button>
       <button v-if="app.practice" class="btn sm active" @click="app.clearPracticeLoop()">{{ t('结束练习循环') }}</button>
-      <template v-if="isStaffLike && pageCount">
-        <span class="score-spacer"></span>
+      </div>
+      <div v-if="isStaffLike && pageCount" class="score-pages">
         <button class="btn sm" :aria-pressed="paged" :class="{active:paged}" @click="paged=!paged">{{ paged ? t('分页阅读') : t('连续滚动') }}</button>
         <button v-if="paged" class="btn sm" :disabled="!page" @click="browsePage(-1)">{{ t('上一页') }}</button>
         <span>{{ page+1 }} / {{ pageCount }}</span>
         <button v-if="paged" class="btn sm" :disabled="page+1>=pageCount" @click="browsePage(1)">{{ t('下一页') }}</button>
-      </template>
+        <div class="zoom-fab" role="group" :aria-label="t('缩放')">
+          <button class="icon-btn" :disabled="zoom <= 0.3" @click="setZoom(zoom - 0.1)" :aria-label="t('缩小')" :title="t('缩小')"><Icon name="minus" :size="14" /></button>
+          <button class="zf-pct" @click="resetScoreZoom" :title="t('复位谱面缩放')">{{ Math.round(zoom * 100) }}%</button>
+          <button class="icon-btn" :disabled="zoom >= 1.8" @click="setZoom(zoom + 0.1)" :aria-label="t('放大')" :title="t('放大')"><Icon name="plus" :size="14" /></button>
+        </div>
+      </div>
     </div>
-    <div class="score-scroll" ref="scrollEl">
-      <div ref="scoreEl" id="abcScore" v-show="isStaffLike" @click="onScoreClick" @dblclick="openEditorAtTick"></div>
+    <button v-if="focusReading" class="btn sm score-exit" @click="toggleReading">
+      <Icon name="expand" :size="14" />{{ t('退出读谱') }} · Esc
+    </button>
+    <div class="score-scroll" :class="{paper:opts.paper && isStaffLike}" ref="scrollEl" tabindex="0"
+         @scroll.passive="onScoreScroll" @wheel="scoreWheel">
+      <div ref="scoreEl" id="abcScore" :class="{ 'fu-grid':opts.grid, 'fu-paper':opts.paper, 'fu-no-cursor':!opts.cursor, 'fu-paged':paged }" v-show="isStaffLike" @click="onScoreClick" @dblclick="openEditorAtTick"></div>
       <div v-if="mode === 'jianpu'" @click="onScoreClick" @dblclick="openEditorAtTick">
         <div v-for="b in jianpuBlocks" :key="b.ti" class="score-block">
           <div class="score-block-name"><span class="trk-dot" :style="{ background:scoreColors[b.ti] }"></span> {{ b.name }}</div>
@@ -935,9 +1114,16 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="score-legend">
+    <div v-show="!focusReading" class="score-legend">
+      <span class="score-live" role="status" :title="defStatus"><span class="pulse" :class="{ on: state.playing }"></span><span>{{ status || defStatus }}</span></span>
+      <template v-if="handLayout?.mode === 'both'">
+        <span class="lg-item" :title="t('左右手按音区推断，可在显示选项里调整分界键。')"><span class="dot hand-right"></span>{{ t('上谱表 · 右手') }}</span>
+        <span class="lg-item"><span class="dot hand-left"></span>{{ t('下谱表 · 左手') }}</span>
+      </template>
+      <span v-else-if="handMode === 'auto' && handLayout" class="lg-item">{{ t('单谱表') }}</span>
+      <span class="score-spacer"></span>
       <span class="lg-item"><span class="dot" style="background:var(--data-3)"></span>{{ t('正在播放音符') }}</span>
-      <span class="lg-item"><span class="dot" style="background:var(--accent)"></span>{{ t('升降号自动按调号判定') }}</span>
+      <span v-if="handLayout?.mode !== 'both'" class="lg-item lg-accidental"><span class="dot" style="background:var(--accent)"></span>{{ t('升降号自动按调号判定') }}</span>
     </div>
 
     <Transition name="ov">
@@ -946,8 +1132,8 @@ onBeforeUnmount(() => {
         <div class="pv-head">
           <div class="pv-title"><b>{{ t('乐谱分页预览') }}</b><small v-if="previewPages.length">{{ previewIdx + 1 }} / {{ previewPages.length }}</small></div>
           <div class="pv-head-actions">
-            <button class="btn sm" :disabled="exporting || !previewPages.length" @click="exportPdf(false, true)">PDF</button>
-            <button class="btn sm primary" :disabled="exporting || !previewPages.length" @click="exportPdf(true, true)">{{ t('打印乐谱') }}</button>
+            <button class="btn sm" :disabled="exporting || !previewPages.length" @click="exportPdf(false)">PDF</button>
+            <button class="btn sm primary" :disabled="exporting || !previewPages.length" @click="exportPdf(true)">{{ t('打印乐谱') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(-1)" :disabled="previewIdx === 0">{{ t('上一页') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(1)" :disabled="previewIdx >= previewPages.length - 1">{{ t('下一页') }}</button>
             <button class="icon-btn" @click="previewOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
@@ -964,7 +1150,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="previewPages.length > 1" class="pv-thumbs">
           <button v-for="(p, i) in previewPages" :key="i" class="pv-thumb" :class="{ on: i === previewIdx }" @click="previewIdx = i">
-            <img :src="p" alt="" /><span>{{ i + 1 }}</span>
+            <img :src="p" loading="lazy" alt="" /><span>{{ i + 1 }}</span>
           </button>
         </div>
       </div>
@@ -976,6 +1162,11 @@ onBeforeUnmount(() => {
       <div class="pv-card">
         <div class="pv-head">
           <b>{{ t('乐谱分屏') }}</b>
+          <div v-if="pageCount > 2" class="score-pages">
+            <button class="btn sm" :disabled="!splitPage" @click="openScoreSplit(splitPage-2)">{{ t('上一页') }}</button>
+            <span>{{ splitPage+1 }}–{{ Math.min(pageCount,splitPage+2) }} / {{ pageCount }}</span>
+            <button class="btn sm" :disabled="splitPage+2 >= pageCount" @click="openScoreSplit(splitPage+2)">{{ t('下一页') }}</button>
+          </div>
           <button class="icon-btn" @click="splitOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
         </div>
         <div ref="splitContent" class="split-body"></div>
@@ -986,41 +1177,123 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.score-view { display: flex; flex-direction: column; height: 100%; background: var(--canvas); }
+/* Keep reading controls in two narrow rows. Export reports and history live
+   inside the export panel so they never reduce the score's reading height. */
+.score-view {
+  container: score / inline-size;
+  display:flex; flex-direction:column; min-height:0; height:100%;
+  padding:6px 10px; gap:var(--sp-1); color:var(--text); background:transparent;
+}
+.score-toolbar, .score-practice, .score-legend {
+  display:flex; align-items:center; gap:calc(var(--sp-1) * 1.5); flex:none; min-width:0;
+}
 .score-toolbar {
-  position: relative;           /* .score-pop 的定位基准（否则会跑到窗口右上角） */
-  display: flex; align-items: center; gap: var(--sp-2);
-  padding: 8px 14px; border-bottom: 1px solid var(--hairline);
-  flex-wrap: nowrap; overflow-x: auto; flex: none;
+  position:relative; z-index:2; flex-wrap:wrap; overflow:visible;
+  padding:4px 6px; border:1px solid var(--hairline); border-radius:var(--r-md);
+  background:color-mix(in srgb,var(--surface) 84%,transparent);
 }
-.tb-label { font-size: var(--fs-sm); color: var(--stone); font-weight: 600; }
-.trk-sel { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.trk-dot { display:inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
-.sep { width: 1px; height: 20px; background: var(--hairline); margin: 0 2px; }
-.tb-status { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--steel); min-width: 0; }
-.tb-status .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--stone); flex: none; }
-.tb-status .pulse.on { background: var(--success-text); box-shadow: 0 0 0 0 rgba(27,166,115,.5); animation: pulse 1.4s var(--ease-in-out) infinite; }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(27,166,115,.5); } 70% { box-shadow: 0 0 0 6px rgba(27,166,115,0); } 100% { box-shadow: 0 0 0 0 rgba(27,166,115,0); } }
-.zoom-fab { display: inline-flex; align-items: center; gap: 2px; }
-.zf-pct { font-size: var(--fs-xs); color: var(--stone); min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
+.score-toolbar .select-input { min-width:0; height:28px; padding-block:0; font-size:var(--fs-sm); }
+.score-field, .trk-sel, .score-actions, .score-modes, .score-transport, .score-pages, .zoom-fab, .score-live, .lg-item {
+  display:inline-flex; align-items:center; gap:var(--sp-1); min-width:0;
+}
+.score-track { flex:1 1 100px; max-width:240px; }
+.trk-sel { flex:1; }
+.score-track select { width:100%; text-overflow:ellipsis; }
+.trk-dot, .score-live .pulse, .lg-item .dot { flex:none; width:7px; height:7px; border-radius:50%; }
+.score-label { color:var(--text3); font-size:var(--fs-xs); white-space:nowrap; }
+.score-modes {
+  gap:calc(var(--sp-1) / 4); padding:2px; border:1px solid var(--hairline); border-radius:var(--r-pill);
+  background:color-mix(in srgb,var(--canvas) 55%,transparent);
+}
+.score-mode { background:transparent; border:0; color:var(--text2); border-radius:var(--r-pill); padding:4px 8px; font-size:var(--fs-sm); cursor:pointer; white-space:nowrap; }
+.score-mode:hover { background:color-mix(in srgb,var(--accent-sky) 10%,transparent); }
+.score-mode.on { background:color-mix(in srgb,var(--accent-sapphire) 24%,var(--surface)); color:var(--text); font-weight:600; }
+.score-mode-select { display:none; }
+.score-hands, .score-mode-select, .score-fontsize { width:auto; max-width:13em; padding-right:24px; }
+.score-actions { flex:none; margin-left:auto; }
+.score-toolbar .btn.sm, .score-practice .btn.sm { min-height:26px; padding:4px 8px; white-space:nowrap; font-size:var(--fs-sm); }
+.score-pop-wrap { display:inline-flex; }
 .score-pop {
-  position: absolute; top: calc(100% + 6px); right: 10px; z-index: var(--z-ctx);
-  background: var(--canvas); border: 1px solid var(--hairline);
-  border-radius: var(--r-md); box-shadow: var(--shadow);
-  padding: 10px 12px; display: flex; flex-direction: column; gap: var(--sp-2);
-  font-size: var(--fs-md); color: var(--ink); min-width: 140px;
+  position:absolute; right:0; top:calc(100% + 5px); z-index:var(--z-ctx);
+  display:flex; flex-direction:column; gap:var(--sp-2); width:min(320px,100%);
+  max-height:min(56vh,440px); overflow:auto; padding:12px; border:1px solid var(--hairline);
+  border-radius:var(--r-md); background:var(--canvas); box-shadow:var(--shadow); color:var(--text); font-size:var(--fs-sm);
 }
-.score-pop label { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer; }
-.score-pop input { accent-color: var(--ink); }
-/* 显示选项下拉开合动画 */
-.pop-enter-active, .pop-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-base) var(--ease-spring); transform-origin: top right; }
-.pop-enter-from, .pop-leave-to { opacity: 0; transform: scale(.96) translateY(-5px); }
+.score-switches { display:grid; grid-template-columns:1fr 1fr; gap:calc(var(--sp-1) * 1.5); }
+.score-switches label { font-size:var(--fs-sm); min-height:24px; }
+.score-scroll.paper { background:#fffefa; } /* ui-tokens-allow dedicated paper */
+.score-view.reading { position:relative; padding-block:0; }
+.score-exit { position:absolute; z-index:3; top:6px; right:18px; opacity:.65; }
+.score-exit:hover, .score-exit:focus-visible { opacity:1; }
+.score-pop label { display:flex; gap:var(--sp-2); cursor:pointer; align-items:center; }
+.score-pop label select { margin-left:auto; }
+.score-pop input { accent-color:var(--accent-sky); }
+.score-pop small { color:var(--text2); font-size:var(--fs-xs); line-height:1.6; }
+.score-export { width:min(404px,100%); }
+.score-output { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:calc(var(--sp-1) * 1.5); }
+.score-output .btn.sm { white-space:normal; }
+.score-output .btn:last-child { grid-column:1 / -1; }
+.score-practice { color:var(--text2); padding-inline:3px; font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
+.score-transport, .score-pages { white-space:nowrap; }
+.score-transport { flex:1; overflow-x:auto; scrollbar-width:thin; }
+.score-transport > * { flex:none; }
+.score-transport input { width:56px; height:25px; padding:0 5px; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-sm); }
+.score-pages { margin-left:auto; flex:none; }
+.zoom-fab { border:1px solid var(--hairline); border-radius:var(--r-pill); background:var(--surface); gap:0; }
+.zoom-fab .icon-btn { min-width:0; min-height:0; width:26px; height:26px; }
+.zf-pct { min-width:35px; padding:0; color:var(--text2); height:24px; background:transparent; border:0; cursor:pointer; font:var(--fs-xs) var(--font-num); }
+.score-scroll {
+  flex:1; min-height:0; overflow:auto; padding:6px 10px 12px;
+  border:1px solid var(--hairline); border-radius:var(--r-md);
+  background:color-mix(in srgb,var(--canvas) 88%,transparent); scrollbar-gutter:stable;
+}
+.score-scroll #abcScore { max-width:100%; }
+.score-legend {
+  gap:var(--sp-3); padding:0 5px; color:var(--text2); font-size:var(--fs-xs); min-height:16px;
+  font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+.score-live { overflow:hidden; }
+.score-live > span:last-child { overflow:hidden; text-overflow:ellipsis; }
+.score-live .pulse { background:var(--text3); }
+.score-live .pulse.on { background:var(--success-text); }
+.lg-item { flex:none; }
+.score-spacer { flex:1; }
+.hand-right { background:var(--accent-sky); }
+.hand-left { background:var(--data-4); }
+:deep(#abcScore .note[data-hand=right]) { color:color-mix(in srgb,var(--ink) 65%,var(--accent-sky)); }
+:deep(#abcScore .note[data-hand=left]) { color:color-mix(in srgb,var(--ink) 65%,var(--data-4)); }
+.btn.sm.active { border-color:color-mix(in srgb,var(--accent-sky) 38%,var(--hairline)); color:var(--accent-sky); background:color-mix(in srgb,var(--accent-sky) 8%,transparent); }
+@container score (max-width:1130px) {
+  .score-label, .score-short > span { display:none; }
+  .score-toolbar .score-short { width:28px; padding:4px; }
+}
+@container score (max-width:840px) {
+  .score-modes { display:none; }
+  .score-mode-select { display:block; max-width:10em; }
+  .score-track { max-width:none; }
+  .score-legend { gap:var(--sp-2); }
+  .lg-accidental { display:none; }
+}
+@container score (max-width:620px) {
+  .score-toolbar, .score-practice { gap:var(--sp-1); }
+  .score-pages { max-width:100%; overflow-x:auto; scrollbar-width:thin; }
+  .score-practice { flex-wrap:wrap; }
+  .score-transport { flex-basis:100%; }
+  .score-pages { justify-content:space-between; width:100%; }
+  .score-actions { gap:var(--sp-1); }
+  .score-legend .score-live { display:none; }
+  .score-hands, .score-mode-select, .score-fontsize { max-width:9em; }
+}
+@container score (max-width:420px) {
+  .score-legend .lg-item:last-child, .score-legend .score-spacer { display:none; }
+  .score-legend { overflow-x:auto; }
+  .score-pages { overflow-x:auto; justify-content:flex-start; }
+}
 
-.score-scroll { flex: 1; overflow: auto; padding: 6px 10px 20px; scrollbar-gutter: stable; }
 .score-block { margin-bottom: 14px; border-bottom: 1px dashed var(--hairline); padding-bottom: 8px; }
 .score-block-name { font-size: var(--fs-sm); color: var(--stone); margin-bottom: 4px; }
 
-.score-empty { color: var(--stone); font-size: var(--fs-md); padding: 18px 12px; line-height: 1.8; text-align: center; }
+:deep(.score-empty) { color: var(--stone); font-size: var(--fs-md); padding: 18px 12px; line-height: 1.8; text-align: center; }
 .jianpu { display: block; padding: 14px 8px; line-height: 2; color: var(--ink); }
 .jp-cell { cursor: pointer; display: inline-block; margin: 2px 8px; white-space: nowrap; }
 .jp-note { font-weight: 700; color: var(--t-err); }
@@ -1032,19 +1305,12 @@ onBeforeUnmount(() => {
 .tab-sys { display: flex; flex-direction: column; gap: var(--sp-4); padding: 12px 8px; }
 .tab-line { font-family: var(--mono); font-size: var(--fs-md); line-height: 1.55; white-space: pre; overflow-x: auto; color: var(--steel); padding: 1px 0; }
 
-.score-legend {
-  display: flex; gap: var(--sp-4); flex-wrap: wrap; align-items: center;
-  padding: 8px 14px; border-top: 1px solid var(--hairline);
-  font-size: var(--fs-xs); color: var(--stone); flex: none;
-}
-.lg-item { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.lg-item .dot { width: 7px; height: 7px; border-radius: 50%; }
 
-/* Verovio 五线谱：强制使用主题文字色，避免深色主题下黑音符融入背景 */
-.score-practice { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); padding:var(--sp-1) 0; color:var(--text2); font-size:var(--fs-sm); }
-.score-practice input { width:72px; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-sm); }
 :deep(#abcScore .score-sheet > svg) { display:block; max-width:100%; height:auto; margin:0 auto; }
-:deep(#abcScore .sheet-hidden) { visibility:hidden; overflow:hidden; height:0; }
+:deep(#abcScore.fu-paged .score-sheet:not(.sheet-visible)) { display:none; }
+:deep(#abcScore .score-sheet) { width:100%; overflow-anchor:none; }
+:deep(#abcScore .score-sheet + .score-sheet) { margin-top:10px; }
+:deep(#abcScore.fu-paged .score-sheet) { margin-top:0; }
 :deep(#abcScore [data-tick]) { cursor:pointer; }
 :deep(#abcScore) { color: var(--ink) !important; background: transparent; }
 :deep(#abcScore svg) { color: var(--ink) !important; }
@@ -1060,7 +1326,16 @@ onBeforeUnmount(() => {
 .jp-note.fu-play { background: var(--data-3) !important; color: var(--t-stage) !important; border-radius: var(--r-sm); box-shadow: 0 0 0 2px rgba(255, 216, 102, 0.35); }
 :deep(#abcScore .abcjs-note) { cursor: pointer; }
 :deep(#abcScore svg .abcjs-ending) { display: none; }
-:deep(#abcScore.fu-grid) { background-image: repeating-linear-gradient(to right, var(--hairline) 0 1px, transparent 1px var(--fu-beatw, 56px)); }
+:deep(#abcScore svg .fu-bar-area) { fill:transparent !important; stroke:none !important; cursor:pointer; pointer-events:all; }
+:deep(#abcScore svg .fu-current .fu-bar-area) { fill:color-mix(in srgb,var(--accent-sky) 9%,transparent) !important; }
+:deep(#abcScore svg .fu-chosen .fu-bar-area) { fill:color-mix(in srgb,var(--accent) 13%,transparent) !important; stroke:var(--accent) !important; stroke-width:10; }
+:deep(#abcScore svg .fu-playhead), :deep(#abcScore svg .fu-guide) {
+  fill:none !important; pointer-events:none; stroke-width:22; stroke:var(--accent-sky) !important;
+}
+:deep(#abcScore svg .fu-guide) { stroke:currentColor !important; stroke-width:13; stroke-dasharray:32 24; opacity:.22; }
+:deep(#abcScore:not(.fu-grid) svg .fu-guide), :deep(#abcScore.fu-no-cursor svg .fu-playhead) { display:none; }
+:deep(#abcScore.fu-no-cursor svg .fu-current:not(.fu-chosen) .fu-bar-area) { fill:transparent !important; }
+:deep(#abcScore.fu-paper) { --ink:#16243b; background:#fffefa; border-radius:var(--r-sm); } /* ui-tokens-allow fixed paper */
 
 /* 分页预览弹窗 */
 .pv-overlay {
@@ -1085,56 +1360,10 @@ onBeforeUnmount(() => {
 .pv-page { border: 1px solid var(--hairline); border-radius: var(--r-md); overflow: hidden; }
 .pv-page-name { font-size: var(--fs-xs); color: var(--stone); padding: 5px 10px; border-bottom: 1px solid var(--hairline); }
 .pv-page img { width: 100%; display: block; background: var(--canvas); }
-.split-body { flex: 1; overflow: auto; padding: 14px 16px; }
-.split-body svg { max-width: 100%; display: block; margin: 0 auto; background: var(--canvas); }
-
-/* ===== 6.2.0 乐谱页重排：页头 / 模式 / 动作 / 谱面 ===== */
-.score-view { display: flex; flex-direction: column; height: 100%; gap: var(--sp-3); padding: 12px 16px 10px; background: transparent; min-height: 0; }
-.score-head { display: flex; align-items: center; gap: var(--sp-4); padding: 15px 18px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: linear-gradient(120deg, color-mix(in srgb, var(--accent-sapphire) 15%, var(--surface)), color-mix(in srgb, var(--accent-sky) 5%, var(--surface)) 58%, var(--surface)); box-shadow: var(--shadow-sm); flex: none; }
-.score-emblem { width: 46px; height: 46px; flex: none; border-radius: var(--r-lg); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent-sky) 24%, transparent); }
-.score-head-copy { min-width: 0; flex: 1; }
-.score-kicker { font-size: var(--fs-xs); letter-spacing: .16em; color: var(--accent-sky); margin-bottom: 1px; }
-.score-title-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
-.score-title-row h1 { margin: 0; font-size: var(--fs-xl); line-height: 1.2; color: var(--text); }
-.score-mode-badge { padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid color-mix(in srgb, var(--accent-sky) 30%, transparent); color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 8%, transparent); font-size: var(--fs-xs); }
-.score-badge-soft { padding: 1px 8px; border-radius: var(--r-pill); border: 1px solid var(--hairline); color: var(--text3); font-size: var(--fs-xs); }
-.score-head-copy p { margin: 3px 0 0; color: var(--text2); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.score-head-actions { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
-.score-toolbar { position: relative; display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 72%, transparent); flex: none; }
-.score-field { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
-.score-label { font-size: var(--fs-xs); color: var(--text3); white-space: nowrap; }
-.score-track .select-input { min-width: 150px; max-width: 220px; }
-.score-modes { display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: color-mix(in srgb, var(--canvas) 45%, transparent); }
-.score-mode { border: 0; background: transparent; color: var(--text2); padding: 5px 10px; border-radius: var(--r-pill); font-size: var(--fs-sm); cursor: pointer; white-space: nowrap; }
-.score-mode:hover { color: var(--text); background: color-mix(in srgb, var(--accent-sky) 8%, transparent); }
-.score-mode.on { color: var(--text); background: color-mix(in srgb, var(--accent-sapphire) 24%, var(--surface)); font-weight: 600; }
-.score-fontsize { height: 28px; margin-left: 4px; width: 88px; }
-.score-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-left: auto; }
-.score-pop-wrap { position: relative; }
-.score-sep { width: 1px; height: 20px; background: var(--hairline); margin: 0 2px; }
-.score-subbar { display: flex; align-items: center; gap: var(--sp-2); padding: 0 4px; flex: none; min-height: 28px; }
-.score-live { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; color: var(--text2); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.score-live .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--text3); flex: none; }
-.score-live .pulse.on { background: var(--success-text); animation: pulse 1.4s var(--ease-in-out) infinite; }
-.score-spacer { flex: 1; }
-.score-zoom-label { font-size: var(--fs-xs); color: var(--text3); }
-.zoom-fab { display: inline-flex; align-items: center; gap: 1px; padding: 2px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: color-mix(in srgb, var(--surface) 65%, transparent); }
-.zf-pct { min-width: 42px; text-align: center; color: var(--text2); font-family: var(--font-num); font-size: var(--fs-xs); }
-.score-scroll { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 14px 18px 24px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--canvas) 58%, transparent); scrollbar-gutter: stable; }
-.score-scroll #abcScore { max-width: 100%; }
-.score-legend { display: flex; gap: var(--sp-4); flex-wrap: wrap; align-items: center; padding: 8px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 52%, transparent); font-size: var(--fs-xs); color: var(--text3); flex: none; }
-.score-legend .lg-item { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.score-legend .dot { width: 7px; height: 7px; border-radius: 50%; }
-.score-pop { right: 0; top: calc(100% + 6px); min-width: 160px; }
-.score-pop-wrap .score-pop { position: absolute; }
-.btn.sm.active { border-color: color-mix(in srgb, var(--accent-sky) 38%, var(--hairline)); color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 8%, transparent); }
-@media (max-width: 1050px) {
-  .score-head { align-items: flex-start; }
-  .score-head-actions { flex-wrap: wrap; }
-  .score-actions { margin-left: 0; }
-  .score-track .select-input { max-width: 160px; }
-}
-
+.split-body { display:flex; align-items:flex-start; gap:var(--sp-2); flex:1; overflow:auto; padding:14px 16px; }
+:deep(.split-body .split-sheet) { flex:1; min-width:0; }
+:deep(.split-body svg) { max-width:100%; height:auto; display:block; margin:0 auto; background:var(--canvas); color:var(--ink); }
+:deep(.split-body .note:hover) { color:var(--accent); }
 
 /* 乐谱分页预览：单页查看 + 缩略图条 */
 .pv-viewer-card { width: min(1080px, 96vw); max-height: 92vh; }

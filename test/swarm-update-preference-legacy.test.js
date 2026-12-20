@@ -224,3 +224,28 @@ test('L34 legacy update:download rejects a manifest whose sha256 does not match 
     assert.equal(fs.existsSync(INSTALLER_DEST()), false);
   });
 });
+
+test('国内源覆盖旧版测速固定的海外线路，重新手选线路同时同步偏好', async () => {
+  const settings = { update_channel:'stable', download_source:'cnb', update_preferred_source:'github' };
+  const { handlers } = harness({settings, net:releaseNet('7.5.4')});
+  assert.equal((await handlers['update:sources'](null, 'stable'))[0].id,'cnb');
+  assert.equal((await handlers['update:check'](null, 'stable')).webSource, 'cnb');
+  await handlers['update:setPreferredSource'](null, 'github');
+  assert.equal(settings.download_source,'github');
+  assert.equal((await handlers['update:check'](null, 'stable')).webSource, 'github');
+  await handlers['update:setPreferredSource'](null, 'ghfast');
+  assert.equal(settings.download_source,'auto');
+  assert.equal((await handlers['update:sources'](null, 'stable'))[0].id,'ghfast');
+  await handlers['update:setPreferredSource'](null, 'cnb');
+  assert.equal(settings.download_source,'cnb');
+});
+
+test('仅 CNB 发布了新版本时，手动安装仍指向可用的发布页', async () => {
+  const settings = { update_channel:'stable', download_source:'github' };
+  const h = harness({ settings, net: { fetch: async url => String(url).includes('latest.yml')
+    ? { ok:true, text:async () => 'version: 7.5.4\nfiles:\n' }
+    : { ok:false, status:404 } } });
+  const r = await h.handlers['update:check'](null, 'stable');
+  assert.equal(r.ok,true);
+  assert.equal(r.webSource,'cnb');
+});

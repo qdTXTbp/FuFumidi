@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const semver = require('semver');
 const AdmZip = require('adm-zip');
 const asar = require('@electron/asar');
@@ -195,6 +196,29 @@ async function checkInstaller(folder, version, setup) {
   if (sha.digest('base64') !== info.sha512) throw Error('Installer does not match latest.yml');
 }
 
+// A pruned build can still contain pip-*.dist-info and the ensurepip wheel.
+// Test the actual packaged CLI, without allowing a user installation to mask it.
+function checkPackagedPip(root) {
+  const dir = path.resolve(root, 'resources', 'python');
+  const python = path.join(dir, 'python.exe');
+  for (const name of ['python.exe', 'Lib/site-packages/pip/__init__.py', 'Lib/site-packages/pip/__main__.py']) {
+    const file = path.join(dir, name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size || path.relative(file, fs.realpathSync.native(file))) {
+      throw Error('Missing or linked packaged pip runtime file: ' + name);
+    }
+  }
+  const args = ['-I', '-B', '-m', 'pip', '--isolated', '--disable-pip-version-check', '--no-cache-dir'];
+  const options = { cwd: dir, windowsHide: true, timeout: 60000, encoding: 'utf8',
+    env: { ...process.env, PIP_CONFIG_FILE: require('node:os').devNull } };
+  const version = execFileSync(python, [...args, '--version'], options).trim();
+  if (!/^pip \d/.test(version)) throw Error('Invalid packaged pip version');
+  // Exercise the installer and require working distribution metadata without
+  // contacting an index or modifying the packaged runtime.
+  execFileSync(python, [...args, 'install', '--dry-run', '--no-index', '--no-deps', '--no-input', 'pip'], options);
+  return version;
+}
+
 // A reusable portable ZIP may come from an earlier build with the same version.
 // Stream one entry at a time, including Python and resources outside the OTA set.
 async function checkPortable(root, file) {
@@ -260,4 +284,4 @@ async function checkPortable(root, file) {
   } finally { zip?.close(); await handle.close(); }
 }
 
-module.exports = { installerName, checkReleaseBases, checkGuideVoice, checkClips, checkOutput, checkPortable, transactions, signedPair, releaseBases, checkInstaller };
+module.exports = { checkPackagedPip, installerName, checkReleaseBases, checkGuideVoice, checkClips, checkOutput, checkPortable, transactions, signedPair, releaseBases, checkInstaller };

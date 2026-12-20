@@ -11,7 +11,7 @@ import { playbackPrefs, playbackSettingsPatch } from '../core/playback_prefs.js'
 import { useCloudStore } from '../stores/cloud';
 import CloudSyncChoiceDialog from './CloudSyncChoiceDialog.vue';
 import { updateBlocker } from '../core/updateGuard';
-import { updatePrompt, updateFailure, installerDownloadUrl } from '../core/updatePrompt.js';
+import { updatePrompt, updateFailure, installerDownloadUrl, transferDetails } from '../core/updatePrompt.js';
 import { t, setLang, getLang } from '../core/i18n.js';
 // P1-14 B4：设置可搜索（索引是纯逻辑，见 core/settings_index.js）
 import { SETTINGS_INDEX, searchSettings } from '../core/settings_index.js';
@@ -25,7 +25,7 @@ const toast = (m, t) => app.toast(m, t);
 const appVersion = ref('');
 // P0-7：构建时间由 vite define 注入（关于页显示版本 + 构建时间，便于用户报问题时定位）
 const buildTime = (typeof __BUILD_TIME__ !== 'undefined') ? String(__BUILD_TIME__).slice(0, 19).replace('T', ' ') : '';
-import { getAppVersion, cmpVersion, getUpdateChannel, setUpdateChannel, normalizeUpdateChannel, versionAllowedForChannel, getDownloadSource, setDownloadSource, normalizeDownloadSource } from '../core/version.js';
+import { getAppVersion, cmpVersion, getUpdateChannel, rememberUpdateChannel, normalizeUpdateChannel, versionAllowedForChannel, getDownloadSource, rememberDownloadSource, normalizeDownloadSource } from '../core/version.js';
 // 线路测速的呈现层纯函数（格式化 / 按 id 合并流式结果 / 标最快）
 import { pendingRow, markBest, mergeRow, formatLatency, formatSpeed } from '../core/speedtest.js';
 getAppVersion().then(v => { appVersion.value = v; });
@@ -246,11 +246,11 @@ async function load() {
   form.advanced_mode = !!s.advanced_mode;
   form.ai_enabled = s['ai.enabled'] === true;
   form.ai_provider_cmd = s['ai.provider_cmd'] || '';
-  // 更新通道：这里必须用**纯归一化**，不能调 setUpdateChannel ——
+  // 更新通道：这里必须用**纯归一化**，不能调 rememberUpdateChannel ——
   // 后者会把值写回 localStorage 与设置，而 s 可能来自 store 的内存缓存（未必最新），
   // 会把用户刚选的通道反向覆盖成旧值，表现为「选了测试版，重开设置又变回正式版」。
   updateChannel.value = normalizeUpdateChannel(s.update_channel || getUpdateChannel());
-  // 下载源：这里必须用**纯归一化**，不能调 setDownloadSource ——
+  // 下载源：这里必须用**纯归一化**，不能调 rememberDownloadSource ——
   // 后者会把值写回 localStorage 与设置，而 s 可能来自 store 的内存缓存（未必最新），
   // 会把用户刚选的源反向覆盖成旧值，表现为「选完国内，重开设置又变回自动」。
   downloadSource.value = normalizeDownloadSource(s.download_source ?? getDownloadSource());
@@ -354,6 +354,48 @@ function updateDiagnostics(result) {
   return Object.keys(fields).length ? JSON.stringify(fields, null, 2) : '';
 }
 const updateBusy = ref(false);
+const sourceSaving = ref(false);
+const portable = ref({ phase: 'idle' });
+const portableBusy = computed(() => ['checking', 'choosing', 'downloading', 'verifying', 'saving'].includes(portable.value.phase));
+const portableText = computed(() => {
+  const p = portable.value;
+  const errors = {
+    EXISTS: '目录中已有同名 ZIP，请换个目录。',
+    ACCESS: '无法写入这个目录，请选择其他位置。',
+    NO_SPACE: '没有足够空间保存便携版，请换个磁盘。',
+    BUSY: '已有更新或下载任务正在进行。',
+    CHECKSUM: '未找到官方校验值，已停止下载。',
+    MISMATCH: 'ZIP 校验失败，已丢弃临时文件。',
+  };
+  if (p.phase === 'error') return t(errors[p.code] || '便携版下载失败，请检查网络或切换下载源。');
+  if (p.phase === 'checking') return t('正在检查更新…');
+  if (p.phase === 'choosing') return t('请选择 ZIP 的保存目录。');
+  if (p.phase === 'verifying') return t('正在校验更新包…');
+  if (p.phase === 'saving') return t('正在保存便携版…');
+  if (p.phase === 'cancelled') return t('已取消');
+  if (p.phase === 'done') return t('已保存并校验') + ' · ' + p.file;
+  if (p.phase !== 'downloading') return '';
+  const amount = p.total ? ' · ' + updSize(p.bytes || 0) + (p.bytes ? ' / ' : '') + updSize(p.total) : '';
+  return t('下载便携版 ZIP') + amount + transferDetails(p);
+});
+let stopPortable;
+let portableRevision = 0;
+function receivePortable(p) {
+  portableRevision++;
+  portable.value = p;
+}
+async function downloadPortable() {
+  if (portableBusy.value || updateBusy.value || sourceSaving.value) return;
+  receivePortable({ phase: 'checking' });
+  try {
+    const res = await bridge.update.downloadPortable();
+    if (!res.ok && res.code !== 'CANCELLED') receivePortable({ phase: 'error', code: res.code });
+  } catch (_) { receivePortable({ phase: 'error' }); }
+}
+async function cancelPortable() {
+  try { await bridge.update.cancelPortable(); }
+  catch (_) { toast(t('便携版下载失败，请检查网络或切换下载源。'), 'bad'); }
+}
 const updateResults = { complete: '应用更新已完成', rolledBack: '应用更新失败，已恢复上一版', rollbackFailed: '应用更新回滚失败', verifying: '正在验证更新后的启动…' };
 let stopUpdateProgress;
 async function readUpdateStatus() {
@@ -371,21 +413,27 @@ async function copyUpdateDiagnostics() {
   catch (error) { toast(String(error), 'bad'); }
 }
 function openInstallerDownload() {
-  bridge?.update?.openExternal?.(installerDownloadUrl(updateChannel.value));
+  const channel = updateInfo.value?.channel || updateChannel.value;
+  bridge?.update?.openExternal?.(installerDownloadUrl(channel, updateInfo.value?.webSource || downloadSource.value));
 }
 onMounted(() => {
   void readUpdateStatus().catch(() => {});
-  stopUpdateProgress = bridge?.update?.onProtectionProgress?.(({ phase, bytes, total }) => {
+  stopPortable = bridge?.update?.onPortableProgress?.(receivePortable);
+  const revision = portableRevision;
+  bridge?.update?.portableStatus?.().then(state => {
+    if (state && revision === portableRevision) receivePortable(state);
+  }).catch(() => {});
+  stopUpdateProgress = bridge?.update?.onProtectionProgress?.(({ phase, bytes, total, host, speed }) => {
     const labels = { downloading: '正在下载应用更新…', validating: '正在校验更新包…', preparing: '正在准备替换程序文件…', fallback: '差分包不可用，正在尝试完整包…' };
     stagingMiB.value = phase === 'staged' ? (bytes / 1048576).toFixed(1) : '';
     const percent = phase === 'downloading' && total ? ' ' + Math.min(100, Math.round(bytes * 100 / total)) + '%' : '';
-    upd.status = t(labels[phase] || '正在准备替换程序文件…') + percent;
+    upd.status = t(labels[phase] || '正在准备替换程序文件…') + percent + transferDetails({ host, speed });
   });
 });
-onBeforeUnmount(() => stopUpdateProgress?.());
+onBeforeUnmount(() => { stopUpdateProgress?.(); stopPortable?.(); });
 async function updLaunch() {
   if (!bridge || !bridge.updateCheck) { upd.status = t('当前环境不支持检查更新'); upd.failed = true; return; }
-  if (updateBusy.value) return;
+  if (updateBusy.value || portableBusy.value || sourceSaving.value) return;
   updateBusy.value = true;
   updateInfo.value = null;
   updateDetail.value = '';
@@ -413,7 +461,7 @@ async function updLaunch() {
       return;
     }
     updateInfo.value = {
-      latest, channel: r.channel === 'beta' ? 'beta' : 'stable',
+      latest, channel: r.channel === 'beta' ? 'beta' : 'stable', webSource: r.webSource || r.source,
       kind: r.plan?.kind || 'installer',
       bytes: Number(r.plan?.bytes) || 0,
       fallbackBytes: Number(r.plan?.fallbackBytes) || 0,
@@ -432,7 +480,7 @@ async function updLaunch() {
     const ok = await app.confirmDialog({ msg: updatePrompt(r, protection) });
     if (!ok) { upd.status = t('已取消'); return; }
     if (r.plan?.kind === 'installer') {
-      bridge.update.openExternal(installerDownloadUrl(r.channel));
+      bridge.update.openExternal(installerDownloadUrl(r.channel, r.webSource || downloadSource.value));
       upd.status = t('请使用完整安装包覆盖安装');
       return;
     }
@@ -460,14 +508,19 @@ async function updLaunch() {
 // 测试版没有对应测试版时回退到正式版；退回正式版只是不再收测试版，不会回退版本 ——
 // 更新器只能向前，留在当前版本等正式版号追平。
 const updateChannel = ref('stable');
-function setChannel(ch) {
-  const next = ch === 'beta' ? 'beta' : 'stable';
-  updateChannel.value = setUpdateChannel(next);
-  // 必须再走一次 store.save：store 的 load() 有 loaded 缓存，第二次打开设置会直接返回
-  // 内存里的旧对象。不在这里同步内存，重开设置就会读回旧值（update_channel 看似没保存）。
-  try { settingsStore.save({ update_channel: next }); } catch (e) {}
-  upd.status = ''; upd.failed = false; upd.launched = false;
-  toast(next === 'beta' ? t('已切换到测试版通道') : t('已切换到正式版通道'));
+async function setChannel(ch) {
+  if (sourceSaving.value || speedBusy.value || updateBusy.value || portableBusy.value) return;
+  const next = normalizeUpdateChannel(ch);
+  sourceSaving.value = true;
+  try {
+    const r = await settingsStore.save({ update_channel: next });
+    if (!r?.ok) { toast(t('保存失败'), 'bad'); return; }
+    updateChannel.value = rememberUpdateChannel(next);
+    updateInfo.value = null;
+    upd.status = ''; upd.failed = false; upd.launched = false;
+    await loadSpeedSources();
+    toast(next === 'beta' ? t('已切换到测试版通道') : t('已切换到正式版通道'));
+  } finally { sourceSaving.value = false; }
 }
 
 /* ---------------- 下载源 ---------------- */
@@ -477,14 +530,20 @@ const downloadSource = ref('auto');
 function sourceLabel(s) {
   return s === 'cnb' ? t('国内 · CNB') : s === 'github' ? t('全球 · GitHub') : t('自动（优先国内）');
 }
-function setSource(src) {
-  const next = setDownloadSource(src);
-  downloadSource.value = next;
-  // 必须再走一次 store.save：store 的 load() 有 loaded 缓存，第二次打开设置会直接返回
-  // 内存里的旧对象。不在这里同步内存，重开设置就会读回旧值（download_source 看似没保存）。
-  try { settingsStore.save({ download_source: next }); } catch (e) {}
-  upd.status = ''; upd.failed = false; upd.launched = false;
-  toast(t('已切换下载源：') + sourceLabel(next));
+async function setSource(src) {
+  if (sourceSaving.value || updateBusy.value || portableBusy.value) return;
+  sourceSaving.value = true;
+  try {
+    const next = normalizeDownloadSource(src);
+    const r = await settingsStore.save({ download_source: next, update_preferred_source: '' });
+    if (!r?.ok) { toast(t('保存失败'), 'bad'); return; }
+    downloadSource.value = rememberDownloadSource(next);
+    preferredSource.value = '';
+    updateInfo.value = null;
+    upd.status = ''; upd.failed = false; upd.launched = false;
+    if (!speedBusy.value) await loadSpeedSources();
+    toast(t('已切换下载源：') + sourceLabel(next));
+  } finally { sourceSaving.value = false; }
 }
 
 /* ---------------- 单选段（.radio-pill）的键盘语义 ----------------
@@ -556,18 +615,27 @@ async function runSpeedtest() {
 }
 
 async function useLine(row) {
-  const bridge = window.fuBridge;
-  if (!bridge || !bridge.updateSetPreferredSource || !row) return;
-  preferredSource.value = row.id;
-  try { settingsStore.save({ update_preferred_source: row.id }); } catch (e) {}
-  try { await bridge.updateSetPreferredSource(row.id); } catch (e) {}
-  toast(t('已设为首选线路：') + row.label + t('（不可达时自动换下一条）'));
+  if (!bridge?.updateSetPreferredSource || !row?.ok || sourceSaving.value || portableBusy.value || updateBusy.value) return;
+  sourceSaving.value = true;
+  try {
+    const id = await bridge.updateSetPreferredSource(row.id);
+    if (id !== row.id) { toast(t('保存失败'), 'bad'); return; }
+    const source = rememberDownloadSource(row.kind);
+    settingsStore.setLocal({ download_source: source, update_preferred_source: id });
+    preferredSource.value = id;
+    downloadSource.value = source;
+    updateInfo.value = null;
+    toast(t('已设为首选线路：') + row.label + t('（不可达时自动换下一条）'));
+  } catch (_) { toast(t('保存失败'), 'bad'); }
+  finally { sourceSaving.value = false; }
 }
 
 onMounted(async () => {
   try {
     const st = (await settingsStore.load()) || {};
-    preferredSource.value = String(st.update_preferred_source || '');
+    const stored = String(st.update_preferred_source || '');
+    const source = normalizeDownloadSource(st.download_source);
+    preferredSource.value = source === 'auto' || stored.replace(/-beta$/, '') === source ? stored : '';
   } catch (e) {}
   await loadSpeedSources();
   // 主进程测一条回一条 —— 表格"一条条亮起来"，不是转圈等全部测完
@@ -1967,7 +2035,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
       </div>
             </div>
             <div class="fr-ctl">
-              <button class="btn sm primary" :disabled="updateBusy" @click="updLaunch">{{ t('检查更新') }}</button>
+              <button class="btn sm primary" :disabled="updateBusy || portableBusy || sourceSaving" @click="updLaunch">{{ t('检查更新') }}</button>
             </div>
           </div>
           <div v-if="updateInfo" class="small" style="margin-top:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:var(--r-sm);color:var(--stone);white-space:pre-wrap;overflow-wrap:anywhere">
@@ -1983,7 +2051,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
             <button v-if="updateDetail" class="btn sm" @click="copyUpdateDiagnostics">{{ t('复制更新诊断') }}</button>
             <!-- 走到「失败」或「已启动更新器」都显示重试：更新器窗口内的实际失败应用无法感知，
                  只要更新未让应用重启成功（成功会重启到新版本，此态自然消失），即可点重试重新发起 -->
-            <button v-if="upd.failed || upd.launched" class="btn sm primary" @click="updLaunch"><Icon name="redo" :size="13" /> {{ t('重试') }}</button>
+            <button v-if="upd.failed || upd.launched" class="btn sm primary" :disabled="updateBusy || portableBusy || sourceSaving" @click="updLaunch"><Icon name="redo" :size="13" /> {{ t('重试') }}</button>
           </div>
           <pre v-if="updateDetail" class="small" style="margin:8px 0 0;padding:8px 10px;border:1px solid var(--hairline);border-radius:var(--r-sm);color:var(--stone);white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--font-num)">{{ updateDetail }}</pre>
 
@@ -2026,7 +2094,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
           <div class="field-row" data-setting="download_source">
             <div>
               <div class="fr-label">{{ t('下载源') }}</div>
-              <div class="fr-hint">{{ t('国内源经 CNB 镜像，速度更快；全球源直连 GitHub，适合境外网络。自动会在国内源不可用时回退。') }}</div>
+              <div class="fr-hint">{{ t('国内优先使用 CNB，全球优先直连 GitHub。自动优先国内。重新选择下载源会清除测速首选线路，下载失败时会自动换源。') }}</div>
             </div>
             <div class="fr-ctl">
               <div class="radio-pill" role="radiogroup" :aria-label="t('下载源')">
@@ -2040,6 +2108,20 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
                       :class="{ on: downloadSource === 'github' }" @click="setSource('github')"
                       @keydown="radioKey($event, SEG_DOWNLOAD_SOURCE, 'github', setSource, curSource)">{{ t('全球') }}</span>
               </div>
+            </div>
+          </div>
+
+          <div v-if="bridge?.update?.downloadPortable" class="field-row" data-setting="portable_zip">
+            <div style="min-width:0">
+              <div class="fr-label">{{ t('便携版 ZIP') }}</div>
+              <div class="fr-hint">{{ t('选择保存目录后，按当前下载源分段下载并校验文件。不会安装或替换应用。') }}</div>
+              <div v-if="portableText" class="fr-hint" role="status" style="overflow-wrap:anywhere;font-variant-numeric:tabular-nums">{{ portableText }}</div>
+              <progress v-if="portable.phase === 'downloading' && portable.total" :max="portable.total" :value="portable.bytes || 0"
+                        :aria-label="t('下载便携版 ZIP')" style="width:100%;height:5px;accent-color:var(--accent)"></progress>
+            </div>
+            <div class="fr-ctl">
+              <button v-if="portableBusy" class="btn sm" :disabled="['choosing', 'saving'].includes(portable.phase)" @click="cancelPortable">{{ t('取消') }}</button>
+              <button v-else class="btn sm" :disabled="updateBusy || sourceSaving" @click="downloadPortable">{{ t('下载便携版 ZIP') }}</button>
             </div>
           </div>
 
@@ -2059,7 +2141,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
                   <span class="sp-num">{{ formatLatency(row) }}</span>
                   <span class="sp-num">{{ formatSpeed(row) }}</span>
                   <span class="sp-act">
-                    <button class="sp-use" :disabled="row.ok !== true" @click="useLine(row)">{{ preferredSource === row.id ? t('首选') : t('使用') }}</button>
+                    <button class="sp-use" :disabled="row.ok !== true || updateBusy || portableBusy || sourceSaving" @click="useLine(row)">{{ preferredSource === row.id ? t('首选') : t('使用') }}</button>
                   </span>
                 </div>
                 <div v-if="!speedRows.length" class="sp-empty">{{ t('点「全部测速」开始') }}</div>

@@ -21,24 +21,15 @@ const comps = { transcribe: ViewTranscribe, convert: ViewConvert, score: ViewSco
 const validTab = (id) => tabs.some(x => x.id === id);
 const tab = ref(validTab(String(route.query.tab || '')) ? String(route.query.tab) : tabs[0].id);
 const cur = computed(() => comps[tab.value]);
-const tabAnim = ref(false);
-let tabAnimTimer = 0;
-function playTabAnim() {
-  tabAnim.value = false;
-  clearTimeout(tabAnimTimer);
-  requestAnimationFrame(() => {
-    tabAnim.value = true;
-    tabAnimTimer = window.setTimeout(() => { tabAnim.value = false; }, 220);
-  });
-}
 function select(id) {
-  if (tab.value !== id) playTabAnim();
+  if (tab.value === id) return;
   tab.value = id;
   router.replace({ query: { ...route.query, tab: id } });
 }
-watch(() => route.query.tab, (v) => {
+watch([() => route.path, () => route.query.tab], ([path,v]) => {
+  if (path !== '/transcode') return;
   const id = String(v || '');
-  if (validTab(id) && tab.value !== id) { playTabAnim(); tab.value = id; }
+  if (validTab(id)) tab.value = id;
 });
 </script>
 <template>
@@ -48,8 +39,7 @@ watch(() => route.query.tab, (v) => {
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>
     </div>
-    <!-- 不对旧页面做 out-in 离场（会卡住）；只让新页面做一个短入场反馈。 -->
-    <div class="group-body" :class="{ 'tab-in': tabAnim, 'transcribe-host': tab === 'transcribe' }">
+    <div class="group-body" :class="{ 'transcribe-host': tab === 'transcribe', 'vocal-host': tab === 'cover' || tab === 'singer' }">
       <KeepAlive :max="5"><component :is="cur" /></KeepAlive>
     </div>
   </div>
@@ -57,10 +47,7 @@ watch(() => route.query.tab, (v) => {
 <style scoped>
 /* .group-page / .group-tabs / .gp-tab 由 styles.css 统一提供 */
 .transcribe-host { container: transcribe / inline-size; width: 100%; min-width: 0; }
-.group-body.tab-in { animation: gp-tab-in .2s var(--ease-out) both; }
-@keyframes gp-tab-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-@media (prefers-reduced-motion: reduce) { .group-body.tab-in { animation: none; } }
+.gp-tab { font-weight:600; }
+.vocal-host > :deep(.sing-page), .vocal-host > :deep(.cv-wrap) { height:100%; overflow-y:auto; }
+.vocal-host { flex:1; min-height:0; overflow-y:auto; overflow-anchor:none; scrollbar-gutter:stable; }
 </style>

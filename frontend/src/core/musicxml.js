@@ -68,6 +68,8 @@ function addNote(track, ties, el, pitch, start, end, transpose) {
   } else {
     const vel = clamp(Math.round(number(el, 'velocity', 80)), 1, 127);
     note = { start, end, midi, vel };
+    const staff = number(el, 'staff');
+    if (staff === 1 || staff === 2) note.staff = staff;
     track.notes.push(note);
     const lyric = text(child(el, 'lyric'), 'text');
     if (lyric) track.events.push({type: 'lyric', tick: start, text: lyric});
@@ -79,6 +81,7 @@ function addNote(track, ties, el, pitch, start, end, transpose) {
 export function encodeImportedScore(song) {
   // 传递原轨事件。只复制 notes / ccs 会让歌词、乐器变化和调号在入库时消失。
   return encodeMidi(song.tracks, {
+    preserveScoreStaff: true,
     division: song.tpb, tempoMap: song.tempoMap, sigMap: song.sigMap, keySig: song.keySig,
   });
 }

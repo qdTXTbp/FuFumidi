@@ -83,6 +83,11 @@ if ($env:FUFUMIDI_SKIP_PRUNE -eq '1') {
   Remove-Item Env:FUFUMIDI_PY -ErrorAction SilentlyContinue
 } else { Write-Host "[prune] 找不到内置 python，跳过" -ForegroundColor Yellow }
 
+# Verify the pruned interpreter before Kachina and NSIS, even when pruning was skipped.
+if ($ForRelease -or (Test-Path -LiteralPath (Join-Path $pyRoot 'python.exe'))) {
+  & node -e "console.log(require('./scripts/release-updates.cjs').checkPackagedPip('release/win-unpacked'))"
+  if ($LASTEXITCODE -ne 0) { throw 'Packaged Python pip check failed' }
+}
 & node (Join-Path $PSScriptRoot "check-rvc-bundle.cjs") (Join-Path $root "release\win-unpacked\resources\app.asar.unpacked\engine")
 if ($LASTEXITCODE -ne 0) { throw "RVC engine package mismatch" }
 Write-Host "[2/3] build-kachina.ps1" -ForegroundColor Cyan

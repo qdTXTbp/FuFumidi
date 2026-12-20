@@ -64,6 +64,14 @@ async function clickButton(app, scope, text) {
 }
 
 async function importSongs(app, songs) {
+  // Finish the actual first-run screen before importing into a fresh profile.
+  await app.waitFor('!!document.querySelector(".lang-welcome-mask .lw-item") || localStorage.getItem("fufumidi_first_run_done")==="1"',
+    { timeout: 20000, message: '等待首次启动语言选择' });
+  await app.eval('document.querySelector(".lang-welcome-mask .lw-item")?.click()');
+  await app.waitFor('!document.querySelector(".lang-welcome-mask") && !!document.querySelector(".app-main > *")');
+  await dismissOverlays(app);
+  await app.eval('[...document.querySelectorAll(".academy button")].find(b => b.innerText.trim() === "稍后再说")?.click()');
+  await app.waitFor('!document.querySelector(".academy")');
   for (const s of songs) {
     const before = await app.eval('window.__fufumidiE2E.songCount()');
     await app.eval('window.__fufumidiE2E.importMidi(' + JSON.stringify(s.name) + ', ' + JSON.stringify(midiBytes(s.note)) + ')');
@@ -71,7 +79,22 @@ async function importSongs(app, songs) {
   }
 }
 
+async function openScoreExport(app) {
+  await app.waitFor('!!document.querySelector(".score-menu-button")', { timeout: 15000, message: '乐谱导出菜单出现' });
+  await app.eval('(() => { const button = document.querySelector(".score-menu-button"); if (button.getAttribute("aria-expanded") !== "true") button.click(); return true; })()');
+  await app.waitFor('!!document.querySelector(".score-output")', { timeout: 5000, message: '乐谱导出菜单展开' });
+}
+
+async function closeBatchAndOpenHistory(app) {
+  await clickButton(app, '.xbe-card', '完成');
+  await app.waitFor('!document.querySelector(".xbe-card")', { timeout: 5000 });
+  await dismissOverlays(app);
+  await openScoreExport(app);
+  await app.waitFor('!!document.querySelector(".export-history summary")', { timeout: 10000 });
+}
+
 async function openBatch(app) {
+  await openScoreExport(app);
   await app.waitFor('!!document.querySelector("button[title*=批量导出]")', { timeout: 30000, message: '批量导出按钮出现' });
   await app.eval('document.querySelector("button[title*=批量导出]").click(); true');
   await app.waitFor('!!document.querySelector(".xbe-card")', { timeout: 10000, message: '批量导出弹窗出现' });
@@ -89,7 +112,7 @@ async function readHistory(app) {
 }
 
 async function shot(app, name) {
-  const r = await app.send('Page.captureScreenshot', { format: 'png' });
+  const r = await app.capturePng();
   const p = path.join(EVIDENCE, name + '.png');
   fs.writeFileSync(p, Buffer.from(r.data, 'base64'));
   return p;
@@ -220,6 +243,7 @@ test('batch MusicXML/MIDI UI: same-name numbering, existing conflict rename/skip
     for (const f of ['同曲.musicxml', '同曲 (2).musicxml']) {
       assert.equal(sha(fs.readFileSync(path.join(retryOut, f))), sha(fs.readFileSync(path.join(out1, f))), f + ' content after retry must equal first successful run');
     }
+    await closeBatchAndOpenHistory(app);
     const summary = await app.eval('document.querySelector(".export-history summary").innerText');
     assert.match(summary, /导出历史/);
     assert.ok(summary.includes('8'), 'score-page history count should be 8: ' + summary);
@@ -267,15 +291,12 @@ test('export history UI: visible on score/home, persists across reload, clear pe
     assert.ok(Array.isArray(history) && history.length === 1, 'history JSON must be repaired with the new entry');
     assert.equal(history[0].name, '历史测试.musicxml');
 
-    // History visible and expandable on the score page.
-    await app.waitFor('!!document.querySelector(".export-history summary")', { timeout: 10000 });
+    // History is visible and expandable after returning to the score export menu.
+    await closeBatchAndOpenHistory(app);
     await app.eval('document.querySelector(".export-history summary").click(); true');
     await app.waitFor('document.querySelector(".export-history").open && document.querySelectorAll(".export-history li").length === 1', { timeout: 5000 });
     assert.match(await app.eval('document.querySelector(".export-history li").innerText'), /历史测试\.musicxml/);
     assert.ok(await app.eval('document.querySelector(".export-history").getBoundingClientRect().height > 0'), 'score history visible');
-    await clickButton(app, '.xbe-card', '完成');
-    await app.waitFor('!document.querySelector(".xbe-card")', { timeout: 5000 });
-    await dismissOverlays(app);
     await shot(app, 'history-01-score-visible');
 
     // History visible on the home/project page.

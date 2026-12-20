@@ -246,7 +246,7 @@ onBeforeUnmount(() => { if (nativeJob) { stop(); unmeter?.(); } finish(); });
   </div>
 </template>
 <style scoped>
-.capture {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;font-variant-numeric:tabular-nums}
+.capture {display:flex;gap:var(--sp-2);align-items:center;flex-wrap:wrap;font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
 .capture select {max-width:220px}
 .capture b {max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

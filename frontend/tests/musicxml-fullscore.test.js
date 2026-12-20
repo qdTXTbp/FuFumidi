@@ -63,7 +63,10 @@ test('谱尾只剔除播放余量，保留乐曲明确设置的空小节', () =>
 
 test('和弦统计计入跨越小节的持续音，排除已结束的音和鼓轨', () => {
   const s = song6_8([
-    tr('Keys', [{start:0,end:1440,midi:60}, {start:0,end:2880,midi:67}]),
+    tr('Keys', [
+      {start:0,end:1440,midi:60}, {start:0,end:1440,midi:64}, {start:0,end:2880,midi:67},
+      {start:1440,end:2880,midi:71}, {start:1440,end:2880,midi:74},
+    ]),
     {...tr('Drum', Array.from({length:4}, () => ({start:0,end:2880,midi:62}))), isDrum:true},
   ]);
   const bars = measureBodies(songToMusicXMLTrack(s, 0));
@@ -358,4 +361,13 @@ test('★ F-07 song.bars 偏小时也把跨小节分片写全（不产生只有 
     assert.equal((xml.match(/<measure number="/g) || []).length, 2);
     assert.equal(notesInMeasure(xml, 2)[0].tieStop, true);
   }
+});
+
+test('独奏音与空五度不标注猜测的大小调和弦，可关闭推算和弦', () => {
+  const keys = midis => song6_8([tr('Keys',midis.map(midi => ({start:0,end:1440,midi})))]);
+  for (const pitches of [[60],[60,67],[60,67,72]]) {
+    assert.doesNotMatch(songToMusicXMLTrack(keys(pitches),0), /<harmony/);
+  }
+  assert.match(songToMusicXMLTrack(keys([60,63,67]),0), /<kind>minor<\/kind>/);
+  assert.doesNotMatch(songToMusicXMLTrack(keys([60,64,67]),0,null,null,{chords:false}), /<harmony/);
 });

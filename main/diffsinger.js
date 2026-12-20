@@ -18,6 +18,7 @@
 // ============================================================
 'use strict';
 const Paths = require('./paths');
+const { pipCommand } = require('./python-pip');
 const { modelFile, vocoders, resolveVocoder } = require('./singing-resources');
 const { randomUUID } = require('node:crypto');
 const { deliverVoice } = require('./singing-output');
@@ -483,7 +484,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
         const mirrorFirst = (readSettings && readSettings().download_source) === 'cnb';
         const pkgs = DS_PY_DEPS.filter(d => !(before.installed || []).includes(d));
         const runPip = (extraArgs) => new Promise((resolvePip) => {
-          const args = ['-m', 'pip', 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, ...(pkgs.length ? pkgs : DS_PY_DEPS)];
+          const args = [...pipCommand(py), 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, ...(pkgs.length ? pkgs : DS_PY_DEPS)];
           const child = spawn(py, args, {
             windowsHide: true,
             env: engineEnv({ PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),

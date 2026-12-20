@@ -219,7 +219,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 读取与指定音频/ midi 文件同目录的同名 .lrc 歌词（base64 传输，渲染端自解码）
   readSidecarLyrics: (filePath) => ipcRenderer.invoke('sys:readSidecarLyrics', filePath),
   updateNotes: (tag) => ipcRenderer.invoke('update:notes', tag),
-  updateDownload: (url) => ipcRenderer.invoke('update:download', url),
+  updateDownload: (url, channel) => ipcRenderer.invoke('update:download', url, channel),
   updateOpen: (p) => ipcRenderer.invoke('update:open', p),
   onUpdateProgress: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('update:progress', w); return () => ipcRenderer.removeListener('update:progress', w); },
   // 线路测速（列表 / 逐个结果流式回传 / 记下首选线路）
@@ -353,6 +353,14 @@ contextBridge.exposeInMainWorld('fuBridge', {
       return () => ipcRenderer.removeListener('update:restartCheck', listener);
     },
     protectionStatus: () => ipcRenderer.invoke('update:protectionStatus'),
+    downloadPortable: () => ipcRenderer.invoke('update:downloadPortable'),
+    cancelPortable: () => ipcRenderer.invoke('update:cancelPortable'),
+    portableStatus: () => ipcRenderer.invoke('update:portableStatus'),
+    onPortableProgress: cb => {
+      const listener = (_event, state) => cb(state);
+      ipcRenderer.on('update:portableProgress', listener);
+      return () => ipcRenderer.removeListener('update:portableProgress', listener);
+    },
     onProtectionProgress: (cb) => { const w = (_e, state) => cb(state); ipcRenderer.on('update:protectionProgress', w); return () => ipcRenderer.removeListener('update:protectionProgress', w); },
     sources: (channel) => ipcRenderer.invoke('update:sources', channel),
     speedtest: (channel) => ipcRenderer.invoke('update:speedtest', channel),

@@ -317,6 +317,48 @@ test('checkDiskSpace：空间不够时提前抛错', () => {
   assert.doesNotThrow(() => FastDL.checkDiskSpace(dest('x.bin'), 1024));
 });
 
+test('已选线路可用时只发一次单字节探测，不让历史测速和备用源影响首包', async () => {
+  const body = payload(9 * 1024 * 1024);
+  const preferred = await serve(rangeHandler(body)), other = await serve(rangeHandler(body));
+  try {
+    const out = dest('source-preference.zip');
+    await FastDL.downloadFast({ urls:[other.url, preferred.url], preferredUrl:preferred.url,
+      hostRank: ['127.0.0.1'], dest:out, expectSize:body.length });
+    assert.equal(preferred.log[0].range, 'bytes=0-0');
+    assert.equal(preferred.log.length > 1,true);
+    assert.equal(other.log.length,0);
+    assert.deepEqual(fs.readFileSync(out),body);
+  } finally { await Promise.all([preferred.close(),other.close()]); }
+});
+
+test('首选源返回其他版本的长度时回退，不能把错误包写到目标', async () => {
+  const body = payload(1024 * 1024);
+  const wrong = await serve(rangeHandler(payload(512 * 1024))), right = await serve(rangeHandler(body));
+  try {
+    const out = dest('source-fallback.zip');
+    await FastDL.downloadFast({urls:[wrong.url, right.url], preferredUrl:wrong.url, dest:out, expectSize:body.length});
+    assert.deepEqual(wrong.log.map(x => x.range), ['bytes=0-0']);
+    assert.equal(right.log[0].range,'bytes=0-0');
+    assert.deepEqual(fs.readFileSync(out),body);
+  } finally { await Promise.all([wrong.close(),right.close()]); }
+});
+
+test('探测首选线路已经收到响应头时取消，不能再请求备用源', { timeout: 8000 }, async () => {
+  const ctrl = new AbortController();
+  const srv = await serve((_req, res) => {
+    res.writeHead(206, { 'content-range':'bytes 0-0/1048576', 'content-length':1 });
+    res.flushHeaders();
+    setTimeout(() => ctrl.abort(), 60);
+  });
+  const other = await serve(rangeHandler(payload(1024 * 1024)));
+  try {
+    await assert.rejects(FastDL.downloadFast({urls:[srv.url,other.url], preferredUrl:srv.url,
+      ctrl, dest:dest('source-abort.zip')}), err => err.cancelled === true);
+    assert.equal(other.log.length,0);
+    assert.equal(srv.log.length,1);
+  } finally { await Promise.all([srv.close(),other.close()]); }
+});
+
 test.after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {} });
 
 test('bounded ZIP transfer rejects oversized declarations and chunked bodies and cancels the reader', async () => {
