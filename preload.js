@@ -4,6 +4,16 @@ const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 function filePathFor(f) { try { return webUtils.getPathForFile(f); } catch (e) { return null; } }
 
 contextBridge.exposeInMainWorld('fuBridge', {
+  rhythm: {
+    catalog: () => ipcRenderer.invoke('rhythm:catalog'),
+    object: (hash) => ipcRenderer.invoke('rhythm:object', hash),
+    cancel: (hash) => ipcRenderer.invoke('rhythm:cancel', hash),
+    onProgress: (cb) => {
+      const f = (_, p) => cb(p);
+      ipcRenderer.on('rhythm:progress', f);
+      return () => ipcRenderer.removeListener('rhythm:progress', f);
+    },
+  },
   /* 全局 UI 缩放（M9）：走 Chromium 自己的缩放因子，而不是 CSS transform ——
      transform 只改画面不改排版（会重叠），而缩放因子会真的重排，
      并且 devicePixelRatio 跟着变，画布的 devicePixel 尺寸自动跟着走（不会糊）。
@@ -487,7 +497,9 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // P2-6 AI 生成（可选、默认关）：产物带 AI 标注；没有本地命令时明确报 not-configured
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),
-    checkConfig: (cmd) => ipcRenderer.invoke('ai:check-config',cmd),
+    checkConfig: (cmd,draft) => ipcRenderer.invoke('ai:check-config',cmd,draft),
+    credentialInfo: () => ipcRenderer.invoke('ai:credential-info'),
+    saveSettings: (patch,change) => ipcRenderer.invoke('ai:save-settings',patch,change),
     pickAudio: (replaceToken) => ipcRenderer.invoke('ai:pick-audio',replaceToken),
     forgetAudio: () => ipcRenderer.invoke('ai:forget-audio'),
     cancel: () => ipcRenderer.invoke('ai:cancel'),

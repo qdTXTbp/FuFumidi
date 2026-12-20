@@ -1,0 +1,32 @@
+// The tabs, shortcut menu and history must share labels, icons and ordering.
+// Translate labels when rendering so switching languages also updates cached views.
+export const VOCAL_TABS = [
+  { id: 'singer', label: '调教', ic: 'utau',
+    hint: '调教 = 让声库把音符唱出来：选歌手、填词、画音高/参数曲线、渲染成音频（声部轨 = 一条人声轨；UTAU / DiffSinger 是两种合成引擎）' },
+  // 翻唱：把「分离 → 变声 → 混音」串成一条工作流。音色 = 导入的 RVC 模型。
+  { id: 'cover', label: '翻唱', ic: 'mic',
+    hint: '一首歌 → 分离人声 → 用导入的模型换音色 → 混音成成品' },
+];
+
+export const WORKSPACE_TABS = [
+  { id: 'edit', label: '编辑', ic: 'edit' },
+  { id: 'lyrics', label: '歌词', ic: 'lyrics' },
+  { id: 'analyze', label: '分析', ic: 'chart' },
+  { id: 'arrange', label: '编排', ic: 'arrange' },
+  ...VOCAL_TABS,
+];
+
+export const CREATE_TABS = [
+  { id: 'transcribe', label: '转录', ic: 'transcribe' },
+  { id: 'convert', label: '转换', ic: 'convert' },
+  { id: 'score', label: '变谱', ic: 'scan' },
+];
+
+// Apply this before filtering tabs. A saved link from an earlier layout must
+// open the same feature both in the router and when copied from history.
+export function tabParent(view, tab) {
+  if (view === 'transcode' && VOCAL_TABS.some(v => v.id === tab)) return 'views';
+  if (view === 'music' && ['edit', 'lyrics'].includes(tab)) return 'views';
+  if (view === 'views' && ['viz', 'score'].includes(tab)) return 'music';
+  return view;
+}

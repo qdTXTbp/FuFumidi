@@ -3,7 +3,7 @@
 import { isEditableTarget } from './transport_keys.js';
 
 const STORAGE = 'fufumidi.app-shortcuts.v1';
-const views = ['首页', '音乐', '工作台', '创作', '资源', '调教', '翻唱', '插件中心'];
+const views = ['首页', '音乐', '工作台', '创作', '资源', '调教', '翻唱', '插件中心', '音游'];
 const row = (id, label, defaultKey, group = '播放') => ({ id, label, defaultKey, group });
 export const SHORTCUTS = [
   row('toggle', '播放 / 暂停', 'Space'),
@@ -122,10 +122,17 @@ export function validateShortcuts(draft) {
 function canonical(draft) {
   return Object.fromEntries(SHORTCUTS.map(({ id }) => [id, normalizeShortcut(draft[id])]));
 }
+// The sixth rail button is the ninth command. Never reclaim a custom Ctrl+9
+// when upgrading a profile from versions which did not define view9.
+function withRhythmShortcut(snapshot) {
+  if (!snapshot || Object.hasOwn(snapshot, 'view9')) return snapshot;
+  const busy = Object.values(snapshot).some(k => normalizeShortcut(k) === 'Ctrl+9');
+  return { ...snapshot, view9: busy ? '' : 'Ctrl+9' };
+}
 function read() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE));
-    const draft = { ...defaultShortcuts(), ...saved };
+    const draft = { ...defaultShortcuts(), ...withRhythmShortcut(saved) };
     if (validateShortcuts(draft).ok) return canonical(draft);
   } catch (_) { /* no storage available, or invalid JSON */ }
   return defaultShortcuts();
@@ -158,6 +165,7 @@ export function saveShortcuts(draft, { persisted = false } = {}) {
 }
 
 export function restoreShortcuts(snapshot) {
+  snapshot = withRhythmShortcut(snapshot);
   // Never replace a valid legacy cache with an absent, damaged or empty snapshot.
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) ||
       !SHORTCUTS.every(({ id }) => Object.hasOwn(snapshot, id))) return false;

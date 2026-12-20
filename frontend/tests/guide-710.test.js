@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { lessons, morning, restoreCourse, stages, stageOf } from '../src/core/guide_lessons.js';
 import { startPractice, takePractice } from '../src/core/guide_practice.js';
+import { WORKSPACE_TABS, CREATE_TABS } from '../src/core/workspace_tabs.js';
 import { parseMidi } from '../src/core/midi.js';
 
 test('guide has unique routes to known pages and an offline clip for each lesson', () => {
@@ -17,7 +18,8 @@ test('guide has unique routes to known pages and an offline clip for each lesson
       const view = 'View' + page[0].toUpperCase() + page.slice(1);
       const source = readFileSync(new URL('../src/views/' + view + '.vue', import.meta.url), 'utf8');
       const tabs = source.match(/const (?:rcTabs|tabs) = \[([\s\S]*?)\];/)?.[1];
-      assert.ok(tab && tabs?.includes("'" + tab + "'"), l.route);
+      const shared=page==='views'?WORKSPACE_TABS:page==='transcode'?CREATE_TABS:null;
+      assert.ok(tab && (shared?shared.some(x=>x.id===tab):tabs?.includes("'" + tab + "'")), l.route);
     }
     assert.ok(l.steps.length === 3 && l.steps.every(Boolean));
     assert.ok(l.caption && l.why && l.check && l.help && l.answers[l.correct]);

@@ -117,7 +117,7 @@ function verifyArchive(file) {
   const entries=new Set(names);
   const invalid=names.find(n=>excluded(n) || /^(?:_artifacts|dist|release(?:-[^/]*)?|gpu-package[^/]*|resources|models|frontend\/node_modules|node_modules\/electron|engine\/tests)(?:\/|$)/i.test(n));
   if (invalid) throw Error('Unexpected ASAR entry: '+invalid);
-  const required=[...rootFiles,'main/ai-platform.js','main/ai-generate.js','main/windows-brand.js',
+  const required=[...rootFiles,'main/ai-platform.js','main/ai-generate.js','main/ai-credentials.js','main/rhythm.js','main/windows-brand.js',
     'main/update-transaction.ps1','main/voicebank-links.js','main/wav-save.js',
     'frontend/src/views/ViewResources.vue','renderer/dist/index.html','renderer/dist/splash.html',
     'main/update-portable.js','renderer/dist/score-engraver.js','renderer/dist/vendor/verovio-toolkit-wasm.js',

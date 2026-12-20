@@ -6,6 +6,7 @@
 const path = require('path');
 const fs = require('fs');
 const { DEFAULT_SETTINGS } = require('./settings');
+const { publicSettings } = require('./ai-credentials');
 
 /** Windows 文件关联 ProgID 的图标来自哪里：
  *  - 打包版：优先使用本次已提交更新的独立图标，失败时使用 exe,0；
@@ -26,15 +27,16 @@ function fileAssocIconSpec({ app, icon }) {
 // shared snapshots or let a stale copy override the actual desktop configuration.
 function snapshotSettings(value) {
   const copy = { ...value };
+  for (const key of Object.keys(copy)) if (key.startsWith('ai.')) delete copy[key];
   delete copy.global_hotkeys;
   delete copy.app_shortcuts_v1;
   return copy;
 }
 
-function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
+function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db, credentials }) {
   // 设置（深合并嵌套键 + 原子写入）
   ipcMain.handle('settings:load', async () => {
-    const fileSettings = readSettings();
+    const fileSettings = publicSettings(readSettings());
     if (db && typeof db.kvGet === 'function') {
       try {
         const sqliteSettings = await db.kvGet('settings');
@@ -57,10 +59,10 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
     }
     return fileSettings;
   });
-  ipcMain.handle('settings:save', async (_e, s) => {
+  async function save(_e, s, change) {
     const cur = readSettings();
     // hotkeys:apply is the only path that can register system-wide bindings.
-    const patch = { ...(s || {}) };
+    const patch = publicSettings(s || {});
     delete patch.global_hotkeys;
     if (Object.hasOwn(patch, 'download_source') && patch.download_source !== cur.download_source &&
         !Object.hasOwn(patch, 'update_preferred_source')) patch.update_preferred_source = '';
@@ -70,13 +72,27 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
         merged[k] = { ...(cur[k] || {}), ...s[k] };
       }
     }
-    writeSettings(merged);
+    let update;
+    try {
+      if (change) {
+        if (!credentials) return {ok:false,code:'key-storage'};
+        update=credentials.prepare(cur,merged,change);
+      }
+      writeSettings(merged);
+      update?.commit();
+    } catch (error) {
+      update?.rollback();
+      if(change)return {ok:false,code:error.publicCode||'save'};
+      throw error;
+    }
     if (db && typeof db.kvSet === 'function') {
       try { await db.kvSet('settings', snapshotSettings(merged)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     }
     // 返回 { ok } 让前端 store 能正确回写内存，而不是返回裸 settings 对象（r.ok 恒为 undefined）
-    return { ok: true, settings: readSettings() };
-  });
+    return { ok: true, settings: publicSettings(readSettings()) };
+  }
+  ipcMain.handle('settings:save', (event, patch)=>save(event,patch));
+  ipcMain.handle('ai:save-settings',(event,patch,change)=>save(event,patch,change||{action:'keep'}));
 
   // MIDI 文件关联开关（默认开）：通过 HKCU 注册表覆盖 .mid/.midi 的默认打开程序。
   // 开启 → 指向 FuFumidi（新建 FuFumidi.MIDI ProgID + 关联）；关闭 → 移除 HKCU 覆盖，
@@ -112,7 +128,8 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
     } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   }
 
-  ipcMain.handle('settings:fileAssoc', async (_e, enabled) => applyFileAssoc(enabled));
+  ipcMain.handle('settings:fileAssoc', async (_e, enabled) =>
+    process.env.FUFUMIDI_E2E === '1' ? { ok:true, simulated:true } : applyFileAssoc(enabled));
 
   // A fixed startup delay can expire before the transaction commits, leaving
   // registry paths from a rolled-back build. Wait for the same handoff that

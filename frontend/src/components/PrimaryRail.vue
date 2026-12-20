@@ -1,24 +1,19 @@
 <script setup>
-// 一级导航轨道：与视觉验证稿一致的五入口（首页 / 曲库 / 工作台 / 创作 / 资源）。
-// 只做导航；调教 / 翻唱 / 插件中心仍可从顶栏“更多”或创作入口进入。
+// Use the original VIEWS order for shortcuts even when inserting a new rail item.
+// 调教和翻唱只有工作台一个宿主，旧链接也高亮工作台。
 import { computed } from 'vue';
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { hint: shortcutHint } = useShortcutHints();
 import logoUrl from '../assets/logo.png';
-import { useAppStore, viewParentOf } from '../stores/app';
+import { useAppStore, viewParentOf, VIEWS } from '../stores/app';
 import { t } from '../core/i18n.js';
 
 const app = useAppStore();
 const state = app;
 const active = computed(() => viewParentOf(state.view));
-const items = [
-  { id: 'home', label: '首页', icon: 'home' },
-  { id: 'music', label: '音乐', icon: 'music' },
-  { id: 'views', label: '工作台', icon: 'workbench' },
-  { id: 'transcode', label: '创作', icon: 'create' },
-  { id: 'resources', label: '资源', icon: 'box' },
-];
+const items = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources']
+  .map(id => VIEWS.find(view => view.id === id));
 function go(id) { app.setView(id); }
 function openPalette() { state.ui.paletteOpen = true; }
 function openAppearance() { state.ui.appearanceOpen = true; }
@@ -34,9 +29,9 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
       <img :src="logoUrl" alt="FuFumidi" />
     </button>
     <div class="rail-items">
-      <button v-for="(it, idx) in items" :key="it.id" class="rail-item" :class="{ on: active === it.id }"
-              :title="shortcutHint(t(it.label), 'view' + (idx + 1))" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @click="go(it.id)">
-        <Icon :name="it.icon" :size="20" />
+      <button v-for="it in items" :key="it.id" class="rail-item" :class="{ on: active === it.id }"
+              :title="shortcutHint(t(it.label), 'view' + (VIEWS.findIndex(v=>v.id===it.id) + 1))" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @click="go(it.id)">
+        <Icon :name="it.ic" :size="20" />
         <span class="rail-label">{{ t(it.label) }}</span>
       </button>
     </div>
@@ -64,4 +59,5 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
 .rail-tool { width: 36px; height: 34px; border-radius: var(--r-sm); border: 1px solid transparent; background: transparent; color: var(--text3); display: grid; place-items: center; cursor: pointer; }
 .rail-tool:hover { color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sapphire) 10%, var(--surface)); }
 @media (max-width: 900px) { .rail-label { display: none; } }
+@media (max-height: 630px) { .primary-rail { overflow-y:auto; scrollbar-width:none } .rail-items, .rail-tool { flex-shrink:0 } }
 </style>

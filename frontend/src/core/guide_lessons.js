@@ -260,8 +260,8 @@ export const lessons = [
   {
     "id": "singer",
     "title": "让声库唱出第一句",
-    "where": "创作 → 调教 → 编辑器",
-    "route": "transcode?tab=singer",
+    "where": "工作台 → 调教 → 编辑器",
+    "route": "views?tab=singer",
     "min": 10,
     "caption": "现在轮到歌手登场啦！选好声库，填上歌词，先听一句。",
     "steps": [
@@ -283,8 +283,8 @@ export const lessons = [
   {
     "id": "pitch",
     "title": "乐句、滑音与颤音",
-    "where": "创作 → 调教 → 乐句助手",
-    "route": "transcode?tab=singer",
+    "where": "工作台 → 调教 → 乐句助手",
+    "route": "views?tab=singer",
     "min": 12,
     "caption": "别急着让每一个音都颤动。挑一个长音，试试只处理尾巴。",
     "steps": [
@@ -306,8 +306,8 @@ export const lessons = [
   {
     "id": "cover",
     "title": "做一段十五秒翻唱",
-    "where": "创作 → 翻唱",
-    "route": "transcode?tab=cover",
+    "where": "工作台 → 翻唱",
+    "route": "views?tab=cover",
     "min": 10,
     "caption": "先选十五秒的副歌。轮流听听原曲、单独的人声，还有最后的混音。",
     "steps": [
@@ -329,8 +329,8 @@ export const lessons = [
   {
     "id": "mix",
     "title": "分段配唱与混音",
-    "where": "创作 → 翻唱 → 分段",
-    "route": "transcode?tab=cover",
+    "where": "工作台 → 翻唱 → 分段",
+    "route": "views?tab=cover",
     "min": 12,
     "caption": "合唱太抢戏了吗？把它调轻一点，让主唱站到前面来。",
     "steps": [
@@ -357,7 +357,7 @@ export const lessons = [
     "min": 7,
     "caption": "想让助手写一段旋律？先说清速度、长度，还有你想听的乐器。",
     "steps": [
-      "在设置的功能页显示高级入口。先确认输入是否允许交给所选服务。只有愿意执行任务时才启用 AI，配置可信本地程序或平台。",
+      "在「设置 → AI 接入」选择可信本地程序或平台，先检查配置。确认能分享输入内容后，再开启「允许 AI 生成」并保存。",
       "试写提示词「100 BPM，4/4，八小节，钢琴单旋律，音域 C4 到 C5，末音回到 C4」。先留作模板，再按需提交。",
       "在助手里检查输出与来源，选择另存或入库。送到分析页核对音域与长度，再送到编辑或调教。"
     ],

@@ -3,6 +3,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { computed, reactive, ref } from 'vue';
+import * as aiSetup from '../src/core/ai_setup.js';
+import { rhythmEn, rhythmJa } from '../src/core/rhythm/locale.js';
 import * as shortcuts from '../src/core/app_shortcuts.js';
 import assert from 'node:assert/strict';
 import { SETTINGS_INDEX, searchSettings, tabsOfHits, validateSettingsIndex } from '../src/core/settings_index.js';
@@ -51,11 +53,13 @@ const panel = readFileSync(new URL('../src/components/SettingsPanel.vue', import
 const editor = readFileSync(new URL('../src/components/SettingsShortcuts.vue', import.meta.url), 'utf8');
 
 test('all indexed settings point to real sections and translated labels', () => {
-  const tabs = ['sound', 'gpu', 'feature', 'keys', 'cloud', 'update', 'feedback'];
+  const tabs = ['sound', 'gpu', 'feature', 'ai', 'keys', 'cloud', 'update', 'feedback'];
   assert.deepEqual([...new Set(SETTINGS_INDEX.map(a => a.tab))].sort(), tabs.sort());
-  const languages = ['i18n.js', 'i18n_ja.js'].map(f => readFileSync(new URL('../src/core/' + f, import.meta.url), 'utf8'));
+  const provider = readFileSync(new URL('../src/components/AiProviderSettings.vue', import.meta.url), 'utf8');
+  const languages = ['i18n.js', 'i18n_ja.js'].map((f,i) => readFileSync(new URL('../src/core/' + f, import.meta.url), 'utf8')
+    + JSON.stringify(i ? rhythmJa : rhythmEn));
   for (const entry of SETTINGS_INDEX) {
-    assert.ok((panel + editor).includes('data-setting="' + entry.id + '"'), entry.id);
+    assert.ok((panel + editor + provider).includes('data-setting="' + entry.id + '"'), entry.id);
     for (const table of languages) for (const key of [entry.label, entry.hint].filter(Boolean)) {
       assert.ok(table.includes("'" + key + "'") || table.includes('"' + key + '"'), key);
     }
@@ -63,6 +67,8 @@ test('all indexed settings point to real sections and translated labels', () => 
 });
 
 test('settings search accepts translated text, device families, actions and assigned chords', () => {
+  for (const q of ['API key', '密钥', '平台']) assert.equal(searchSettings(q)[0].tab, 'ai');
+  assert.equal(searchSettings('接入文档')[0].id, 'ai_guide');
   for (const phrase of ['ROCm', 'XPU', 'DirectML', 'NVIDIA']) assert.equal(searchSettings(phrase)[0].id, 'gpu_install');
   const tr = key => key === '应用内快捷键' ? 'In-app shortcuts' : key === '音效' ? 'サウンド' : key;
   assert.equal(searchSettings('In-app', 10, tr)[0].id, 'hotkeys');
@@ -80,6 +86,7 @@ function fixture() {
   const warnings = [];
   const state = { ui: { settingsOpen: true } };
   const context = {
+    ...aiSetup, provider: aiSetup.aiDraft(), originalProvider: JSON.stringify(aiSetup.aiFields(aiSetup.aiDraft())),
     ...shortcuts, computed, reactive, ref, state, form: {}, bridge: null,
     saveTheme() {}, applyDisplay() {}, setLang() {}, localStorage: { setItem() {} },
     settingsStore: { save: async () => ({ ok: true }) }, saving: ref(false),
@@ -98,7 +105,7 @@ function fixture() {
   const handlers = vm.runInNewContext([
     block('const appRecording =', 'const quickItems ='),
     block('const hkActions =', 'async function loadRust()'),
-    block('async function apply()', 'function openLicenses()'),
+    block('async function apply(', 'function openLicenses()'),
     '({ hkLoad, hkStartRecord, hkOnKeydown, hkMap, hkFailed, hkActive, recordShortcut, draft, keyIssues, resetKeys, setShortcut, cancel, apply, initializing, loadFailed })',
   ].join('\n'), context);
   function press(key, mods = {}) {

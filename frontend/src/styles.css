@@ -1448,13 +1448,19 @@ body[data-density="relaxed"] .card { border-radius: var(--r-lg); }
 }
 .view-enter-from { opacity: 0; transform: translateY(6px) scale(0.998); }
 .view-leave-to { opacity: 0; transform: translateY(-4px) scale(0.998); }
+/* 含常驻页签的页面只淡入淡出。快速切换子页时，页签和工程栏应始终留在同一高度。 */
+.group-page.view-enter-active, .group-page.view-leave-active {
+  transition-property: opacity;
+  will-change: opacity;
+}
+.group-page.view-enter-from, .group-page.view-leave-to { transform: none; }
 /* out-in 路由切换的 warm 延迟计入性能门禁（B5）：离场只保留短反馈，
    避免先等满 220ms 才挂载目标页；入场仍保留常规 --motion-base。 */
 .view-leave-active { transition-duration: var(--motion-fast); }
 
 /* ---------- 分组页内子页签切换（ViewMusic / ViewViews / ViewTranscode / ViewResources） ---------- */
 .group-tab-enter-active, .group-tab-leave-active {
-  /* 创作页五个重页面：页签本身要跟手，动效只保留最短反馈 */
+  /* 页签本身要跟手，动效只保留最短反馈 */
   transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
   will-change: opacity, transform;
 }

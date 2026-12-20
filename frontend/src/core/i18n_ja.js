@@ -8,7 +8,9 @@
 import { resourceJa } from './resourceI18n750.js';
 import { coverJa } from './coverI18n750.js';
 import { workbenchJa } from './workbenchI18n750.js';
+import { rhythmJa } from './rhythm/locale.js';
 export const I18N_JA = {
+  ...rhythmJa,
   ...workbenchJa,
   ...coverJa,
   ...resourceJa,

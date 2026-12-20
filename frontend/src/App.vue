@@ -588,6 +588,7 @@ const offShortcuts = onShortcutsChange(_endHold);
 watch(() => state.currentId, () => { if (_heldDir && _heldSong !== state.currentId) _endHold(); });
 
 function onPracticeReturn(e) {
+  if (document.querySelector('[data-rhythm-stage]')) return;
   if (state.ui.guideOpen || !hasPractice(state)) return;
   const panel = hasPractice(state, 'update') ? 'update' : hasPractice(state, 'appearance') ? 'appearance' : '';
   if (!matchesPracticeReturn(e, panel)) return;
@@ -597,6 +598,7 @@ function onPracticeReturn(e) {
 }
 
 function onKey(e) {
+  if (document.querySelector('[data-rhythm-stage]')) return;
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.__fromGlobalHotkey) return;
   if (e.key === 'Escape') {
     _endHold();
@@ -651,6 +653,7 @@ function setupGlobalHotkeys() {
   const b = window.fuBridge;
   if (!b || typeof b.onHotkeyAction !== 'function') return;
   _hotkeyOff = b.onHotkeyAction((act) => {
+    if (document.querySelector('[data-rhythm-stage]')) return;
     try {
       if (act === 'toggle') togglePlay();
       else if (act === 'next') void playNeighbor(1);

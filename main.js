@@ -68,6 +68,7 @@ const { registerUtauIpc } = require('./main/utau');
 const { registerDiffsingerIpc } = require('./main/diffsinger');
 const { registerCoverIpc } = require('./main/cover');
 const { registerAiIpc } = require('./main/ai-generate');
+const aiCredentials = require('./main/ai-credentials').createAiCredentials(app, require('electron').safeStorage);
 const { registerDawprojectIpc } = require('./main/dawproject');
 const { registerPluginIpc } = require('./main/plugin-host');
 const { registerRvcIpc } = require('./main/rvc');
@@ -196,6 +197,7 @@ if (!gotLock) {
     // 用户元数据（名字/作者/来源/标签/分类/排序/顶置）：资源中心四页 + 音色工坊共用一张表
     registerUserMetaIpc({ ipcMain });
     registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine });
+    require('./main/rhythm').registerRhythmIpc({ ipcMain, net });
     registerDiagnosticsIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawnEngine });
     // 问题反馈上传（收集 → 脱敏 → 打包 → 上传；写仓库的令牌只在服务端）
     registerFeedbackIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawnEngine, net, readSettings });
@@ -217,7 +219,7 @@ if (!gotLock) {
       ipcMain, path, fs, shell, db: DbService,
       rustInvoke: (args, timeoutMs) => RustService.invoke(args, timeoutMs),
     });
-    registerSettingsIpc({ ipcMain, readSettings, writeSettings, db: DbService });
+    registerSettingsIpc({ ipcMain, readSettings, writeSettings, db: DbService, credentials: aiCredentials });
     // 歌声工程文件（.fufumidi 自包含包）：保存/打开都在这里，音频字节不过 IPC
     registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine });
     require('./main/studio-io').registerStudioIO({ ipcMain, dialog, spawnEngine });
@@ -252,8 +254,8 @@ if (!gotLock) {
     // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）：引擎是 engine_cover.py，
     // 变声这一步走 engine_rvc.py（导入的 RVC 模型）。
     registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv: coverEngineEnv, readSettings, modelsService: ModelsService });
-  // P2-6 AI 生成（可选、默认关）：只调用用户自备的本地命令；产物强制 AI 标注
-  registerAiIpc({ ipcMain, app, readSettings, dialog });
+  // 可选 AI 接入，使用本地程序或用户明确选择的平台。
+  registerAiIpc({ ipcMain, app, readSettings, dialog, credentials: aiCredentials });
   // P2-5 DAW 互通：DAWproject 导出（渲染进程出 XML，主进程写 ZIP）
   registerDawprojectIpc({ ipcMain, dialog, BrowserWindow, app });
   // P2-1 VST3 离线渲染：宿主解释器由 plugin.host_python 指定（不在安装包内）

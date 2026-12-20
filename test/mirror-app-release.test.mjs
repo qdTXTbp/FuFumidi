@@ -7,8 +7,8 @@ import path from 'node:path';
 import { planMirror, publishVersion } from '../scripts/mirror-app-release.mjs';
 import { canonicalPayload, FORMAT } from '../main/update_sign.js';
 
-test('7.5 CNB mirror rejects a missing delta pair or either half before upload', () => {
-  for (const version of ['7.5.0', '7.5.1', '7.5.0-beta.1', '7.1.0']) {
+test('7.5 and 7.6 CNB mirror rejects a missing delta pair or either half before upload', () => {
+  for (const version of ['7.6.0', '7.6.0-beta.1', '7.5.0', '7.5.1', '7.5.0-beta.1', '7.1.0']) {
     const tag = 'v' + version;
     const setup = 'FuFumidi-Setup-' + version + '.exe';
     const files = [setup, setup + '.blockmap', 'latest.yml', 'FuFumidi.Install.exe', 'update-manifest.json',

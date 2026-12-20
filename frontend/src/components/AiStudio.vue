@@ -160,7 +160,9 @@ function describeError(code,retryAt) {
     'command':t('请检查自备程序路径和参数'),
     'spawn-error':t('请检查自备程序路径和参数'),
     'confirm':t('配置已变更，请重新打开助手'),
-    'disabled':t('请在功能设置的专家模式中允许 AI 生成'),
+    'disabled':t('请在设置 → AI 接入中允许 AI 生成'),
+    'key-address':t('请在 AI 接入页更新已绑定的密钥'),
+    'key-storage':t('无法读取本机密钥，请重新设置'),
     'not-configured':t('请设置自备程序或平台'),
     'platform-audio':t('对话模型仅接收不超过 12 MiB 的 WAV 或 MP3'),
     'batch-limit':t('每批最多选择 32 个文件'),
@@ -204,7 +206,7 @@ async function open() {
 }
 function settings() {
   panel.value.close();
-  app.ui.settingsTab = 'feature';
+  app.ui.settingsTab = 'ai';
   app.ui.settingsOpen = true;
 }
 async function choose(row=null) {

@@ -2,10 +2,20 @@
 
 export default async function (app) {
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000, message: 'E2E 测试钩子已注册' });
+  await app.completeFirstRun();
   await app.waitFor('!!document.querySelector("[data-guide=topbar-settings]")', { timeout: 20000 });
   await app.eval("document.querySelector('[data-guide=topbar-settings]').click()");
   await app.waitFor('!!document.querySelector("[data-guide=settings-search-input]")', { timeout: 20000, message: '设置搜索框出现' });
   const typeSearch = (q) => app.eval("(() => { const i = document.querySelector('[data-guide=settings-search-input]'); i.value = " + JSON.stringify(q) + "; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
+  await typeSearch('API');
+  await app.waitFor('!!document.querySelector("[data-hit=ai_mode]")');
+  await app.click('[data-hit=ai_mode]');
+  await app.waitFor('!!document.querySelector("[data-guide=set-tab-ai].active") && !!document.querySelector("[data-guide=ai-route]")');
+  await typeSearch('接入文档');
+  await app.waitFor('!!document.querySelector("[data-hit=ai_guide]")');
+  await app.click('[data-hit=ai_guide]');
+  await app.waitFor('!!document.querySelector("details[data-setting=ai_guide][open]")');
+  await app.screenshot('ai-guide-search');
   await typeSearch('显卡');
   await app.waitFor('!!document.querySelector("[data-guide=settings-search-results]")', { timeout: 10000, message: '搜索结果出现' });
   const hits = await app.eval("JSON.stringify([...document.querySelectorAll('[data-hit]')].map((b) => b.getAttribute('data-hit')))").then(JSON.parse);

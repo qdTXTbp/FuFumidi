@@ -32,15 +32,16 @@ test('NSIS original and published names are accepted, conflicting candidates nev
   assert.throws(find,/blockmap/);
 });
 
-test('7.5 requires the 7.0.0 differential baseline even without configured bases', () => {
+test('7.5 and 7.6 require the 7.0.0 differential baseline even without configured bases', () => {
   assert.deepEqual(release.releaseBases('7.5.1'), ['7.0.0','7.5.0']);
   assert.deepEqual(release.releaseBases('7.5.1-beta.1','7.5.0=fixture'), ['7.0.0','7.5.0']);
   assert.throws(() => release.checkReleaseBases('7.5.1', ''), /7\.5\.0/);
-  for (const version of ['7.5.0', '7.5.0-beta.1', '7.1.0']) {
+  for (const version of ['7.6.0', '7.6.0-beta.1', '7.5.0', '7.5.0-beta.1', '7.1.0']) {
     assert.throws(() => release.checkReleaseBases(version, ''), /7\.0\.0/);
     assert.deepEqual(release.releaseBases(version, '6.7.16=fixture'), ['7.0.0', '6.7.16']);
     assert.deepEqual(release.releaseBases(version, '7.0.0=fixture'), ['7.0.0']);
   }
+  assert.deepEqual(release.releaseBases('7.6.0', '7.5.0=old;7.5.4=stable;7.0.0=base'), ['7.0.0','7.5.0','7.5.4']);
   assert.deepEqual(release.releaseBases('7.0.0'), []);
 });
 
@@ -96,6 +97,7 @@ test('voice rights are explicit for public packaging; missing or empty clips can
 
 test('text-only source distribution retains workflows, courses and handbook generator',()=>{
   const files=new Set(sourceFiles(true));
-  for (const name of ['.github/workflows/ci.yml','.github/workflows/build.yml','frontend/src/components/LearningCenter.vue','scripts/build-guide-710.mjs']) assert.ok(files.has(name),name);
+  for (const name of ['.github/workflows/ci.yml','.github/workflows/build.yml','frontend/src/components/LearningCenter.vue','scripts/build-guide-710.mjs',
+    'frontend/src/core/workspace_tabs.js','docs/AI-ACCESS.md','docs/RHYTHM.md','community/rhythm/index.json','scripts/examples/ai-midi-demo.py']) assert.ok(files.has(name),name);
   assert.equal([...files].some(f=>f.includes('/guide-voice/')),false);
 });

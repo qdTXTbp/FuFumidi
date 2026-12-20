@@ -28,7 +28,7 @@ const CHAPTERS = computed(() => [
     id: 'start', icon: 'home', title: t('第一章 · 入门'), desc: t('五项左轨、顶栏标签、首页入口与外观抽屉。'),
     steps: [
       { title: t('欢迎使用 FuFumidi'), desc: t('一处完成播放、转录、编辑与导出。跟着走一遍，知道每块在哪里。'), selector: '', route: '#/home' },
-      { title: t('左侧轨道：五个入口'), desc: t('首页 / 音乐 / 工作台 / 创作 / 资源。底部是命令面板、外观、帮助、设置、侧栏与播放栏开关。'), selector: '.primary-rail', route: '#/home' },
+      { title: t('左侧导航的六个入口'), desc: t('首页 / 音乐 / 音游 / 工作台 / 创作 / 资源。底部是命令面板、外观、帮助、设置、侧栏与播放栏开关。'), selector: '.primary-rail', route: '#/home' },
       { title: t('顶栏与曲目标签'), desc: t('点加号选曲，连播共用一个临时标签。双击保留，右键固定或分组。按 Ctrl+Shift+T 恢复关闭的标签。'), selector: '.topbar', route: '#/home' },
       { title: t('首页：继续或开始'), desc: t('继续上次工程；右上角小立绘旁边是当前曲目卡片，右侧是系统状态与最近项目。'), selector: '.home-view', route: '#/home' },
       { title: t('外观与帮助'), desc: t('左侧底部的调色板打开外观抽屉；问号随时重开本引导，F1 也可以。'), selector: '[data-guide="topbar-wallpaper"]', route: '#/home' },
@@ -58,17 +58,17 @@ const CHAPTERS = computed(() => [
       { title: t('音 MAD 采样'), desc: t('选择已绑定素材的音频轨，拖选波形并切片。按字母键试听，点步进编排，另存 WAV 后自动加入新轨。'), selector: '[data-guide="arrange-sampler"]', fallback: '[data-guide="studio-bar"]', route: '#/views?tab=arrange' },
       { title: t('编排：时间线与片段'), desc: t('轨道 M / S、吸附、复制、右键菜单、标记与区间；片段内会画 MIDI 音符缩略。'), selector: '[data-guide=\'arrange-canvas\']', route: '#/views?tab=arrange' },
       { title: t('编排 ↔ 编辑联动'), desc: t('双击编排片段会跳到编辑器，按轨道 ID / 名称定位，并选中片段范围内的音符。'), selector: '[data-guide=\'arrange-canvas\']', route: '#/views?tab=arrange' },
+      { title: t('调教：选歌手与画音符'), desc: t('在工作台顶部打开工程，或从调教页左侧导入 MIDI。选好声库、画好音符后，点击「渲染本轨」。'), selector: '.sing-page', route: '#/views?tab=singer' },
+      { title: t('翻唱：分离到混音'), desc: t('选歌 → 人声分离（可选）→ RVC 变声 → 混音导出；先确认模型与音色。'), selector: '.cv-wrap', route: '#/views?tab=cover' },
     ],
   },
   {
-    id: 'create', icon: 'convert', title: t('第四章 · 创作'), desc: t('转录、转换、变谱、翻唱、调教都在创作区。'),
+    id: 'create', icon: 'create', title: t('第四章 · 创作'), desc: t('创作页可以转录音频、转换文件和变谱。'),
     steps: [
-      { title: t('创作页签'), desc: t('转录 / 转换 / 变谱 / 翻唱 / 调教。先想清楚是「音频转谱」还是「谱转音频」，再选页签。'), selector: '.gp-tab', route: '#/transcode?tab=transcribe' },
+      { title: t('创作页签'), desc: t('把音频转成 MIDI 选「转录」，导出音频或视频选「转换」，改编谱子选「变谱」。'), selector: '.gp-tab', route: '#/transcode?tab=transcribe' },
       { title: t('转录：两栏工作区'), desc: t('左侧队列、右侧引擎与参数；不再三栏硬塞。'), selector: '.tr-view', route: '#/transcode?tab=transcribe' },
       { title: t('转录：队列与运行'), desc: t('队列独立滚动；选模型、性能档和高级参数后，右侧「运行」开始。运行中切页不会打断队列。'), selector: '.tr-drop-card', route: '#/transcode?tab=transcribe' },
       { title: t('转换：音频与视频并排'), desc: t('左边音频导出（格式 / 响度 / 分轨），右边视频导出（比例 / 帧率 / 质量）。'), selector: '.conv-duo', route: '#/transcode?tab=convert' },
-      { title: t('翻唱：分离到混音'), desc: t('选歌 → 人声分离（可选）→ RVC 变声 → 混音导出；先确认模型与音色。'), selector: '.cv-wrap', route: '#/transcode?tab=cover' },
-      { title: t('调教：选歌手与画音符'), desc: t('创作 · 调教页头集中打开工程 / 导入 MIDI；编辑器、声库、声库制作三段工作流，画完音符再渲染。'), selector: '.sing-page', route: '#/transcode?tab=singer' },
     ],
   },
   {
