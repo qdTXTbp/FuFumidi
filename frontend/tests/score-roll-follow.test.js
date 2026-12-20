@@ -1,0 +1,168 @@
+// Run the actual view handlers with a synthetic player, no Electron or audio output.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { noteWindow } from '../src/core/note_window.js';
+import * as meter from '../src/core/measure_map.js';
+import * as roll from '../src/core/roll_preview.js';
+
+const text = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8');
+const noop = () => {};
+const core = text('core/score.js').replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+const jianpuData = compileFunction(core + '\nreturn jianpuData')();
+
+function setup(view, app, exposed) {
+  const watchers = [];
+  const scope = {
+    ...roll, ...meter, noteWindow, jianpuData, useAppStore: () => app,
+    ref: value => ({value}), computed: getter => ({get value() { return (getter.get || getter)(); }}),
+    watch: (source, fn) => watchers.push({source, fn}), defineProps: noop, useUpdateGuard: noop,
+    onActivated: noop, onDeactivated: noop, onMounted: noop, onBeforeUnmount: noop,
+    nextTick: fn => queueMicrotask(fn), cancelAnimationFrame: noop, requestAnimationFrame: () => 1,
+    reactive: x => x, t: x => x, clamp: (v, lo, hi) => Math.max(lo, Math.min(v, hi)),
+  };
+  const script = text(view).split('<script setup>')[1].split('</script>')[0]
+    .replace(/^import [^;]*;/gm, '');
+  const controls = compileFunction(script + '\nreturn {' + exposed + '}', Object.keys(scope))(...Object.values(scope));
+  controls.changed = ref => {
+    for (const {source,fn} of watchers) if ([].concat(source).includes(ref)) fn(ref.value);
+  };
+  return controls;
+}
+
+function song() {
+  return {
+    tpb:480, sigMap:[{tick:1920,num:6,den:8}], playbackTailStart:6240, totalTicks:6720, totalSec:7,
+    baseSec: tick => tick / 960, secToTick: sec => sec * 960,
+    tracks:[
+      {notes:[{start:0,end:960,midi:60},{start:0,end:480,midi:67}]},
+      {notes:[{start:480,end:1440,midi:72}]},
+    ],
+  };
+}
+function score() {
+  const app = {currentSong:{song:song()}, curSec:0, seekSec(sec) { this.curSec = sec; }};
+  const ui = setup('views/ViewScore.vue', app,
+    'app,song,mode,opts,follow,paged,page,pageCount,scrollEl,scoreEl,splitOpen,splitContent,openScoreSplit,previewOpen,goToBar,currentBar,tickFollow,scorePageSvgs,onScoreClick,' +
+    'bind(bars){measureFlow=bars;tune=noteWindow([]);},get highlights(){return [...playingSet].map(n=>n.id).sort();}');
+  ui.scrollEl.value = {isConnected:true,scrollTop:0,scrollTo:noop,
+    getBoundingClientRect: () => ({top:0,bottom:200,height:200})};
+  return ui;
+}
+
+test('rest-only pages follow bar jumps in both directions and respect manual paging', () => {
+  const ui = score();
+  const line = () => ({getBoundingClientRect: () => ({top:10,bottom:20,height:10})});
+  ui.bind([0,1,1,2].map(page => ({line:line(),page})));
+  ui.pageCount.value = 3;
+  ui.paged.value = true;
+  ui.goToBar(4);
+  assert.equal(ui.page.value, 2);
+  ui.goToBar(2);
+  assert.equal(ui.page.value, 1);
+  assert.equal(ui.currentBar.value.den, 8);
+  ui.app.curSec -= 1e-13;
+  assert.equal(ui.currentBar.value.index, 1);
+  ui.follow.value = false;
+  ui.app.curSec = 0;
+  ui.tickFollow();
+  assert.equal(ui.page.value, 1);
+  ui.goToBar(1);
+  assert.equal(ui.page.value, 0);
+});
+
+test('changing songs closes split and preview, invalidating previous pages before the next frame', () => {
+  const ui = score();
+  ui.bind([]);
+  ui.scoreEl.value = {querySelectorAll:assert.fail};
+  ui.scrollEl.value.isConnected = false;
+  ui.previewOpen.value = ui.splitOpen.value = true;
+  ui.pageCount.value = 3;
+  ui.app.currentSong = {song:song()};
+  ui.changed(ui.song);
+  assert.equal(ui.splitOpen.value, false);
+  assert.equal(ui.previewOpen.value, false);
+  assert.equal(ui.pageCount.value, 0);
+  assert.deepEqual(ui.scorePageSvgs(), []);
+});
+
+test('numbered notation keeps chords, overlapping voices and rests distinct across tracks', () => {
+  const ui = score();
+  ui.mode.value = 'jianpu';
+  ui.opts.multi = true;
+  ui.follow.value = false;
+  const cell = id => ({querySelector: () => ({id,classList:{add:noop,remove:noop}})});
+  ui.scrollEl.value.querySelector = selector => ({
+    children:selector.includes('"0"') ? [cell('a'),cell('b')] : [cell('c')],
+  });
+  ui.tickFollow();
+  assert.deepEqual(ui.highlights, ['a','b']);
+  ui.onScoreClick({target:{closest:() => ({dataset:{tick:'480'}})}});
+  assert.equal(ui.app.curSec,.5);
+  assert.deepEqual(ui.highlights,['a','c']);
+  ui.app.curSec = 1.5;
+  ui.tickFollow();
+  assert.deepEqual(ui.highlights,[]);
+});
+
+test('roll end snap excludes the extra release beat, including reverse drags', () => {
+  const s = song(), map = meter.scoreMeasureMap(s);
+  assert.deepEqual(roll.barSelection(s,map,6720,4700),{start:3360,end:6240});
+  assert.equal(roll.barSelection(s,map,6240,6720),null);
+  assert.deepEqual(meter.practiceRange(s,4700,6720),{start:4700,end:6720});
+});
+
+test('snap toggles recalculate a completed drag without rounding away the original endpoints', () => {
+  const app = {currentSong:{song:song()}, toast:assert.fail};
+  const ui = setup('components/viz/RollPreview.vue',app,
+    'songDoc,selection,refreshSelection,toggleSnap,select(a,b){rawSelection={a,b};refreshSelection();}');
+  ui.select(3300,1870);
+  assert.deepEqual(ui.selection.value,{start:1870,end:3300});
+  ui.toggleSnap();
+  assert.deepEqual(ui.selection.value,{start:0,end:3360});
+  ui.toggleSnap();
+  assert.deepEqual(ui.selection.value,{start:1870,end:3300});
+  app.currentSong = {song:song()};
+  ui.changed(ui.songDoc);
+  ui.toggleSnap();
+  assert.equal(ui.selection.value,null);
+});
+
+test('split note uses the app seek path and cannot move a replacement song', async () => {
+  const ui = score();
+  let click;
+  const note = {
+    style:{}, getAttribute:() => '1920', addEventListener(_,fn) { click = fn; },
+  };
+  ui.app.toast = noop;
+  ui.scoreEl.value = {style:{},innerHTML:'',children:[]};
+  ui.splitContent.value = {querySelectorAll: () => [note]};
+  ui.bind([]);
+  ui.openScoreSplit();
+  await Promise.resolve();
+  click();
+  assert.equal(ui.app.curSec,2);
+  assert.equal(ui.splitOpen.value,false);
+  ui.openScoreSplit();
+  await Promise.resolve();
+  ui.scrollEl.value.isConnected = false;
+  ui.app.currentSong = {song:song()};
+  ui.app.curSec = 0;
+  ui.changed(ui.song);
+  click();
+  assert.equal(ui.app.curSec,0);
+});
+
+test('disabling snap on a sub-minimum drag preserves a usable selection', () => {
+  let warnings = 0;
+  const app = {currentSong:{song:song()}, toast() { warnings++; }};
+  const ui = setup('components/viz/RollPreview.vue',app,
+    'snap,selection,toggleSnap,select(a,b){rawSelection={a,b};refreshSelection();}');
+  ui.toggleSnap();
+  ui.select(1900,1930);
+  ui.toggleSnap();
+  assert.equal(warnings,1);
+  assert.equal(ui.snap.value,true);
+  assert.deepEqual(ui.selection.value,{start:0,end:3360});
+});

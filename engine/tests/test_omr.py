@@ -106,3 +106,67 @@ def test_midi_output(recognized):
     n_on = sum(1 for tr in mid.tracks for m in tr if m.type == "note_on" and m.velocity > 0)
     assert n_on == len(recognized["notes"]), "写出的 MIDI 音符数应与识别结果一致"
     assert mid.ticks_per_beat == 480
+
+
+@pytest.mark.parametrize("meter,rest,accidentals", [(4, False, False), (3, True, False), (4, False, True)])
+def test_piano_systems_keep_order_across_pages(tmp_path, meter, rest, accidentals):
+    import json
+    import mido
+    first, second = tmp_path / "a.png", tmp_path / "b.png"
+    out, report = tmp_path / "render.mid", tmp_path / "report.json"
+    expected = omr_fixture.repeated_piano(first, meter=meter, rest=rest, accidentals=accidentals)
+    ending = omr_fixture.repeated_piano(second, systems=1, meter=meter, accidentals=accidentals)
+    # 第 1 页两组大谱表、每组两小节，最后一小节即使休止也占据时间。
+    expected.extend((beat + 4 * meter, pitch) for beat, pitch in ending)
+    assert E.main(["to-midi", "--in", str(first), "--in", str(second), "--out", str(out),
+                   "--report", str(report), "--mode", "piano", "--prep", "off"]) == 0
+    info = json.loads(report.read_text(encoding="utf8"))
+    assert (info["systems"], info["measures"], info["beats"]) == (3, 6, meter)
+    mid = mido.MidiFile(out)
+    attacks = []
+    for track in mid.tracks:
+        tick = 0
+        for msg in track:
+            tick += msg.time
+            if msg.type == "note_on" and msg.velocity:
+                attacks.append((tick / mid.ticks_per_beat, msg.note))
+    assert sorted(attacks) == sorted(expected)
+
+
+def test_staff_crops_keep_full_page_notehead_scores(tmp_path, monkeypatch):
+    import numpy as np
+    png, _ = omr_fixture.build(tmp_path / "score.png")
+    gray = E.load_frames(str(png))[0][1]
+    detected = []
+    full = E.detect_noteheads
+
+    def record(band, staff, **kwargs):
+        heads, score = full(band, staff, **kwargs)
+        detected.append((len(band), staff["top"], heads))
+        return heads, score
+
+    monkeypatch.setattr(E, "detect_noteheads", record)
+    page = E.analyze_page(gray, Opts(), 0)
+    ink = page["ink"]
+    spacing = np.median([st["spacing"] for st in page["staves"]])
+    mask = ink & ~E.horizontal_structures(ink, spacing)
+    assert len(detected) == len(page["staves"]) == 4
+    for st, (height, top, local) in zip(page["staves"], detected):
+        assert height < len(ink)
+        shift = st["top"] - top
+        expected, _ = full(ink, st, ink_det=mask)
+        assert [(y + shift, x, score) for y, x, score in local] == expected
+
+
+def test_accidental_scope_and_duration_in_later_measures():
+    staff = dict(clef="treble", spacing=12, bottom=90, measures=[(0, 300), (300, 600)])
+    # F4 升号后，F5 不继承，F4 继承，下一小节 F4 还原。
+    staff["glyphs"] = [dict(cx=8, cy=84, kind="sharp")]
+    staff["noteheads"] = [
+        (90 - 6 * step, x, 1, {"_duration_features": (kind, 40, 0)})
+        for x, step, kind in ((24, 1, "filled"), (99, 8, "filled"), (174, 1, "filled"),
+                              (324, 1, "open"), (399, 1, "filled"))]
+    notes, _ = E.assign_pitch_time({"systems": [[staff]], "staves": [staff]}, Opts())
+    assert [n["midi"] for n in notes] == [66, 77, 66, 65, 65]
+    assert [n["onset"] for n in notes] == [0, 1, 2, 4, 5]
+    assert notes[3]["dur"] == 1

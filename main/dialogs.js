@@ -4,7 +4,21 @@
 'use strict';
 const { saveDefaultPath } = require('./export-dir');
 
-function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine }) {
+// Create the copy exclusively. A native overwrite prompt alone cannot tell
+// the original from a library copy, a hard link or a concurrent export.
+async function writeNewBinary(io, file, bytes) {
+  const handle = await io.open(file, 'wx');
+  try {
+    try { await handle.writeFile(bytes); await handle.sync(); }
+    finally { await handle.close(); }
+  } catch (error) {
+    await io.unlink(file).catch(() => {});
+    throw error;
+  }
+}
+
+function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine, readSettings }) {
+  require('./wav-save').registerWavSave({ ipcMain, dialog, app });
   // 原生对话框
   ipcMain.handle('dialog:pickAudio', async () => {
     const r = await dialog.showOpenDialog({
@@ -117,12 +131,34 @@ function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine }) {
       return out;
     } catch (e) { return []; }
   });
+  // 长音轨走有界分块，普通文件和转录回载仍受原限额约束。
+  ipcMain.handle('file:readAudioBlock', async (_e, p, offset, stamp, probeOnly = false) => {
+    if (typeof p !== 'string' || !path.isAbsolute(p) || !/\.(wav|mp3|flac|m4a|aac|ogg|oga|opus|wma|mp4|mkv|avi|mov|webm|aiff?|caf)$/i.test(p)
+        || !Number.isSafeInteger(offset) || offset < 0 || (offset && !stamp)) return null;
+    let file;
+    try {
+      file = await fs.promises.open(p, 'r');
+      const st = await file.stat();
+      const identify = s => [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join('/');
+      const key = identify(st);
+      if (!st.isFile() || offset >= st.size || st.size > 256 * 1024 * 1024 || (stamp && stamp !== key)) return null;
+      if (probeOnly === true) return { total: st.size, stamp: key, bytes: new Uint8Array(0) };
+      const bytes = new Uint8Array(Math.min(4 * 1024 * 1024, st.size - offset));
+      const result = await file.read(bytes, 0, bytes.length, offset);
+      if (result.bytesRead !== bytes.length || identify(await file.stat()) !== key) return null;
+      return { total: st.size, stamp: key, bytes };
+    } catch { return null; }
+    finally { if (file) await file.close(); }
+  });
   // 读取本地文件（转录结果回载）——异步 + 大小上限，避免阻塞主进程
-  ipcMain.handle('file:readBinary', async (_e, p) => {
+  ipcMain.handle('file:readBinary', async (_e, p, maxBytes) => {
     try {
       const st = await fs.promises.stat(p);
-      if (!st.isFile() || st.size > 64 * 1024 * 1024) return null;
+      const cap = 64 * 1024 * 1024;
+      const limit = maxBytes === undefined ? cap : Math.min(cap, maxBytes);
+      if (!Number.isSafeInteger(limit) || limit <= 0 || !st.isFile() || st.size > limit) return null;
       const buf = await fs.promises.readFile(p);
+      if (buf.byteLength > limit) return null;
       return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     } catch { return null; }
   });
@@ -193,21 +229,12 @@ function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine }) {
       const { dir, name, ext } = path.parse(target);
       for (let index = 1; index <= 10000; index++) {
         const file = index === 1 ? target : path.join(dir, name + ' (' + index + ')' + ext);
-        let handle;
         try {
-          handle = await fs.promises.open(file, 'wx');
+          await writeNewBinary(fs.promises, file, bytes);
+          return { ok: true, path: file };
         } catch (e) {
           if (e.code !== 'EEXIST') throw e;
           if (conflict === 'skip') return { ok: true, skipped: true, path: file };
-          continue;
-        }
-        try {
-          try { await handle.writeFile(bytes); }
-          finally { await handle.close(); }
-          return { ok: true, path: file };
-        } catch (e) {
-          await fs.promises.unlink(file).catch(() => {});
-          throw e;
         }
       }
       throw new Error('同名文件过多');
@@ -227,12 +254,24 @@ function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine }) {
         title: '保存文件',
         // ★ 不再是写死的 downloads：走「设置 → 功能 → 导出默认目录」。
         //   MusicXML / MIDI / WAV 的保存框都经过这里，改一处全生效。
-        defaultPath: saveDefaultPath(app, path, name),
+        defaultPath: saveDefaultPath(app, path, name, readSettings),
         filters,
       });
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
       const buf = (opts && opts.data != null) ? Buffer.from(opts.data) : Buffer.alloc(0);
-      await fs.promises.writeFile(r.filePath, buf);
+      if (opts?.saveCopy === true || opts?.sourcePath) {
+        const conflict = { ok: false, canceled: false, code: 'FILE_EXISTS', error: '请使用新文件名，避免覆盖原曲或已有导出。' };
+        const key = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+        if (opts.sourcePath && key(opts.sourcePath) === key(r.filePath)) return conflict;
+        if (!buf.length) return { ok: false, error: '导出内容为空' };
+        try { await writeNewBinary(fs.promises, r.filePath, buf); }
+        catch (error) {
+          if (error.code === 'EEXIST') return conflict;
+          throw error;
+        }
+      } else {
+        await fs.promises.writeFile(r.filePath, buf);
+      }
       return { ok: true, path: r.filePath };
     } catch (e) { return { ok: false, canceled: false, error: String((e && e.message) || e) }; }
   });

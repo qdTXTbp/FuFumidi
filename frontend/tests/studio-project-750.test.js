@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createStudio, makeMidiTrack, readStudio, studioDocument } from '../src/core/studio_project.js';
+import { defaultArrangeState, syncMidiLanes, writeArrangeToSong } from '../src/core/arrange.js';
+
+const reopen = song => readStudio(JSON.parse(JSON.stringify(studioDocument(song)))).song;
+test('new project includes 8 bars and independent MIDI identities, no dummy events', () => {
+  const { song } = createStudio('Demo','Keys');
+  assert.equal(song.totalSec,16);
+  assert.equal(song.bars,8);
+  const first = song.tracks[0];
+  first.color='#edda11';
+  for(let i=1;i<15;i++) song.tracks.push(makeMidiTrack(song.tracks, 'Keys '+i));
+  assert.equal(new Set(song.tracks.map(t => t.ch)).size,15);
+  assert.ok(song.tracks.every(t=> t.ch!==9));
+  song.tracks.push(makeMidiTrack(song.tracks,'Kit',true));
+  const next = reopen(song);
+  assert.equal(next.tracks[0].color,first.color);
+  assert.deepEqual(next.tracks.map(t => t.uid),song.tracks.map(t => t.uid));
+  assert.ok(next.tracks.at(-1).isDrum);
+  assert.equal(defaultArrangeState(next).tracks.length,16);
+  assert.equal(defaultArrangeState(next).clips.length,0);
+});
+test('arranger follows a first note after reopening, user clip edits survive', () => {
+  let { song } = createStudio('Demo','A');
+  writeArrangeToSong(song,defaultArrangeState(song));
+  song = reopen(song);
+  song.tracks[0].notes.push({midi:60,start:0,end:480,vel:100});
+  syncMidiLanes(song);
+  assert.equal(song.arrange.clips.length,1);
+  song.arrange.clips[0].startTick=480;
+  song.tracks.push(makeMidiTrack(song.tracks,'B'));
+  syncMidiLanes(song);
+  assert.equal(song.arrange.tracks.length,2);
+  song.tracks.pop();
+  syncMidiLanes(song);
+  assert.equal(song.arrange.tracks.length,1);
+  assert.equal(song.arrange.clips[0].startTick,480);
+  song.arrange.clips=[];
+  syncMidiLanes(song);
+  assert.deepEqual(song.arrange.clips,[]);
+});
+test('portable save preserves overlapping muted notes and clock, excludes temporary source paths', () => {
+  const { song } = createStudio('Demo','A');
+  const notes = song.tracks[0].notes;
+  notes.push({start:0,end:480,midi:48,vel:96,muted:true},{start:240,end:960,midi:48,vel:102});
+  song.tempoMap.push({tick:480,us:1000000,sec:0.5});
+  song.sigMap.push({tick:480,num:3,den:4});
+  writeArrangeToSong(song,defaultArrangeState(song));
+  song.arrange.audio={ path:'secret.wav' };
+  assert.ok(!JSON.stringify(studioDocument(song)).includes('secret.wav'));
+  const round=reopen(song);
+  assert.deepEqual(round.tracks[0].notes,notes);
+  assert.equal(round.baseSec(960),1.5);
+  assert.deepEqual(round.sigMap,song.sigMap);
+});
+test('invalid clock, duplicate tracks and malformed clips rejected', () => {
+  const doc = studioDocument(createStudio('Demo','A').song);
+  assert.throws(()=>readStudio({...doc,tempoMap:[{tick:0,us:0}]}), /INVALID_STUDIO/);
+  assert.throws(()=>readStudio({...doc,tracks:[...doc.tracks,...doc.tracks]}), /INVALID_STUDIO/);
+  assert.throws(()=>readStudio({...doc,arrange:{tracks:[],clips:[{trackId:'missing'}]}}), /INVALID_STUDIO/);
+});

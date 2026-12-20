@@ -71,11 +71,13 @@
 
 ---
 
-## 3. 适用范围与唯一例外
+## 3. 适用范围与例外
 
 **必须走 FastDL**：模型权重（含 HuggingFace 整仓）、分卷仓库（MuScriptor / MSST 分离模型 / VR）、
 DiffSinger 声库与声码器、UTAU 声库归档、音色库 SF2/SF3、动态壁纸视频、GPU 增强组件、更新安装包、
-**识谱增强组件**（Audiveris MSI、homr 权重、超分辨率 zip）。
+**识谱增强组件**（Audiveris MSI、homr 权重、超分辨率 zip）及插件 ZIP。
+
+插件市场的下载接口会统计请求次数。小型 ZIP 由 `main/plugin-install.js` 调用 `FastDL.downloadBuffer`，通过受保护的读取器分块读取，不额外探测 Range。响应声明和累计读取都执行 20 MiB 上限，接收正文期间也可取消。主进程在 `main/plugins.js` 将下载、确认安装、版本回滚分开登记。下载完成只生成当前窗口的预览凭证，任务记录不含该凭证。
 
 识谱这一块的下载点（全部在 `main/omr.js`，都用 FastDL 的 `downloadAny` + 渠道回退）：
 

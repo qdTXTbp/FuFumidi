@@ -81,20 +81,42 @@ def resolve_providers(device: str = 'auto') -> List[str]:
     except ImportError:
         raise RenderError('缺少 onnxruntime，无法渲染')
     avail = set(ort.get_available_providers())
-    want = {'auto': 'CUDAExecutionProvider', 'cuda': 'CUDAExecutionProvider',
-            'dml': 'DmlExecutionProvider', 'cpu': 'CPUExecutionProvider'}.get(
-                str(device).lower(), 'CUDAExecutionProvider')
-    if want in avail:
-        provs = [want] + [p for p in ('CPUExecutionProvider',) if p in avail]
-    else:
-        provs = ['CPUExecutionProvider']
-    seen, out = set(), []
-    for p in provs:
-        if p not in seen:
-            seen.add(p)
-            out.append(p)
+    cpu = 'CPUExecutionProvider'
+    cuda, dml = 'CUDAExecutionProvider', 'DmlExecutionProvider'
+    choices = {'auto': (cuda, dml), 'cuda': (cuda,), 'dml': (dml,), 'cpu': ()}
+    gpu = next((ep for ep in choices.get(key, ()) if ep in avail), None)
+    out = [gpu, cpu] if gpu else [cpu]
     _PROVIDERS[key] = out
     return list(out)
+
+
+class RenderProviders(list):
+    '''一次渲染共享的会话偏好与实际后端记录，诊断状态不写入全局会话。'''
+
+    def __init__(self, device):
+        super().__init__(resolve_providers(device))
+        self.requested = str(device).lower()
+        self.stages = {}
+        self.cpu_only = set()
+        self.lock = threading.Lock()
+
+    def record(self, label, session):
+        active = session.get_providers()
+        if active:
+            with self.lock:
+                self.stages.setdefault(label, set()).add(active[0])
+
+    def report(self):
+        with self.lock:
+            stages = {k: sorted(v) for k, v in self.stages.items()}
+        active = sorted({ep for names in stages.values() for ep in names})
+        reason = None
+        if self.requested in ('cuda', 'dml') and self[0] == 'CPUExecutionProvider':
+            reason = 'unavailable'
+        elif self[0] != 'CPUExecutionProvider' and 'CPUExecutionProvider' in active:
+            reason = 'runtime' if self.cpu_only else 'initialization'
+        return {'requested': self.requested, 'provider': active[0] if len(active) == 1 else None,
+                'providers': active, 'stages': stages, 'fallbackReason': reason}
 
 
 # ---------------------------------------------------------------- 会话
@@ -193,7 +215,9 @@ def clear_session_cache() -> None:
     ★ 统计也要归零：跑整套测试时进程是共用的，别的用例建过的会话会留在计数里，
       只清缓存不清计数会让「建了一次就复用」这类断言看到 hit/miss 是上一轮的累计值。
     """
-    with _SESSION_LOCK:
+    from .phrase_preview import clear_preview_cache
+    clear_preview_cache()
+    with dml_scope(), _SESSION_LOCK:
         _SESSION_CACHE.clear()
         for k in _SESSION_STATS:
             _SESSION_STATS[k] = 0
@@ -214,15 +238,10 @@ def verify_input_names(session, feeds: Dict[str, object]) -> None:
     missing = sorted(want - have)
     unexpected = sorted(have - want)
     if missing or unexpected:
-        # ★ 缺 spk = 这是个**多说话人声库**，而渲染链路还没接说话人嵌入。
-        #   单独说清楚，别让用户去翻 dsconfig 的 use*Embed 开关（那与 spk 无关）。
-        # ★ 输入名是 `spk_embed`（浮点嵌入），**不是** `spk` —— 上游
-        #   `DiffSingerBasePhonemizer.cs:463` 用的是 CreateFromTensor("spk_embed", ...)。
-        #   两个都兜住：写 'spk' 只兜了个永远不会出现的名字。
         if 'spk_embed' in missing or 'spk' in missing:
             raise RenderError(
-                '这个声库是**多说话人**声库（模型需要 spk_embed 输入），当前版本还不支持选择说话人。'
-                '可以先换一个单说话人声库；相关支持正在做（需要音符级 speaker 字段 + 界面入口）。')
+                '多说话人模型缺少 spk_embed 输入，请检查声库配置中的 speakers、'
+                '嵌入维度和对应的 .emb 文件。')
         raise RenderError(
             '模型输入不匹配 —— 缺少 %s / 多余 %s。'
             '请检查声库 dsconfig.yaml 的 use*Embed 开关是否与 onnx 签名一致。'
@@ -234,13 +253,18 @@ def _make_session_uncached(model_path: str, providers: Sequence[str]):
     import onnxruntime as ort
     if not os.path.isfile(model_path):
         raise RenderError('找不到模型：%s' % model_path)
-    so = ort.SessionOptions()
+    from engine_gpu import onnx_options, onnx_devices
+    cpu = 'CPUExecutionProvider'
+    preferred = providers[0] if providers else cpu
+    # Keep multiple sessions resident without starting a large pool for each one.
+    threads = max(1, min(4, os.cpu_count() or 1))
     try:
-        return ort.InferenceSession(model_path, so, providers=list(providers))
-    except Exception:                                  # noqa: BLE001
-        if 'CPUExecutionProvider' in list(providers):
+        return ort.InferenceSession(model_path, onnx_options(ort, preferred, threads),
+                                    providers=onnx_devices(providers))
+    except Exception:
+        if preferred == cpu:
             raise
-        return ort.InferenceSession(model_path, so, providers=['CPUExecutionProvider'])
+        return ort.InferenceSession(model_path, onnx_options(ort, cpu, threads), providers=[cpu])
 
 
 def make_session(model_path: str, providers: Sequence[str]):
@@ -425,15 +449,16 @@ def run_session(model_path: str, feeds: Dict[str, object], providers: Sequence[s
     本来就是双向严格比对，少喂一个就抛）。放在这一处而不是四个调用点，是为了不可能漏掉
     其中任何一跳。工厂返回 None 表示"这个声库没有说话人信息"，就照旧不喂。
     """
-    if identifier is not None and cache_dir:
-        cache = TensorCache(identifier, feeds)
-        hit = cache.load(cache_dir)
-        if hit is not None:
-            return hit
-    session = make_session(model_path, providers)
+    plan = providers if isinstance(providers, RenderProviders) else None
+    cpu = ['CPUExecutionProvider']
+    selected = cpu if plan is not None and model_path in plan.cpu_only else providers
+    session = None
+    # Include speaker embeddings in the key. Without a factory, cache hits
+    # can still skip model loading entirely.
     # ★ 多说话人：模型声明了 spk_embed 才加（上游 DiffSingerBasePhonemizer.cs:463）。
     #   放在这里 = 四处调用点（linguistic/dur/variance/acoustic）自动都覆盖到。
     if spk_factory is not None and 'spk_embed' not in feeds:
+        session = make_session(model_path, selected)
         try:
             _want = {i.name for i in session.get_inputs()}
         except Exception:
@@ -443,11 +468,31 @@ def run_session(model_path: str, feeds: Dict[str, object], providers: Sequence[s
             if _t is not None:
                 feeds = dict(feeds)
                 feeds['spk_embed'] = _t
+    if identifier is not None and cache_dir:
+        cache = TensorCache(identifier, feeds)
+        hit = cache.load(cache_dir)
+        if hit is not None:
+            return hit
+    if session is None:
+        session = make_session(model_path, selected)
     verify_input_names(session, feeds)
     try:
-        # ★ DirectML 下**同一会话并发 Run 会原生杀进程** —— 必须串行（CPU 下是空操作）
-        with dml_scope(providers):
-            outs = session.run(None, feeds)
+        with dml_scope(selected):
+            try:
+                outs = session.run(None, feeds)
+            except Exception as exc:
+                # Retry a GPU failure once, never an invalid input.
+                message = str(exc).lower()
+                if (plan is None or selected == cpu or session.get_providers()[0] == cpu[0] or
+                        not any(k in message for k in ('cuda', 'cudnn', 'directml', 'dmlexecutionprovider',
+                                                       'ep_fail', 'out of memory'))):
+                    raise
+                with plan.lock:
+                    plan.cpu_only.add(model_path)
+                session = make_session(model_path, cpu)
+                outs = session.run(None, feeds)
+            if plan is not None:
+                plan.record(label, session)
     except Exception as e:                             # noqa: BLE001
         raise RenderError('%s 推理失败：%s' % (label, str(e)[:200]))
     if identifier is not None and cache_dir:

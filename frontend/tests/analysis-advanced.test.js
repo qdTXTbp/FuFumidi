@@ -2,10 +2,61 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  detectKeyWindows, detectModulations, detectSegments, parseChordName, romanNumeralOf, detectChordTrack,
+  analyzeSong, barChordScan, detectKeySpec, detectKeyWindows, detectModulations, detectSegments, parseChordName, romanNumeralOf, detectChordTrack,
 } from '../src/core/analysis.js';
 
 const TPB = 480;
+
+test('relative keys follow sustained pitches instead of root enumeration', () => {
+  for (const [chord, root, mode] of [[[57,60,64],9,'minor'],[[60,64,67],0,'major']]) {
+    const notes = scaleNotes(0,7,[0,2,4,5,7,9,11]).concat(chordBar(0,chord),chordBar(1,chord));
+    const result = detectKeySpec(notes);
+    assert.deepEqual([result.root,result.mode], [root,mode]);
+    assert.ok(result.margin > 0 && result.alternative.score < result.score);
+    const song = mkSong(2,notes);
+    song.tracks.push({isDrum:true,notes:scaleNotes(0,128,[1,3,6,8,10])});
+    assert.deepEqual(analyzeSong(song).keySpec,result);
+  }
+});
+
+test('no invented key or pitch warnings for drums, drones or equal chromatic durations', () => {
+  const notes = scaleNotes(0,48,[0]);
+  for (const song of [mkSong(12,notes), mkSong(3,scaleNotes(0,12,Array.from({length:12},(_,i)=>i))),
+      {...mkSong(1,[]),tracks:[{isDrum:true,notes}]}]) {
+    const a = analyzeSong(song);
+    assert.equal(a.keySpec,null);
+    assert.deepEqual(a.off,[]);
+  }
+  assert.deepEqual(detectKeyWindows(notes),[]);
+});
+
+test('window sweep matches explicit clipping for overlapping notes and exact edges', () => {
+  const notes = scaleNotes(0,96,[0,4,7,11,2,7,9,5]).map((n,i) => ({
+    ...n,end:n.end+(i%5)*TPB
+  })).reverse();
+  const first = notes[0];
+  const wins = detectKeyWindows(notes, {tpb:TPB,windowBeats:8,hopBeats:4,minNotes:4});
+  assert.ok(wins.length >= 20);
+  assert.equal(notes[0], first);
+  for (const w of wins) {
+    const clipped = notes.map(n => ({...n,start:Math.max(n.start,w.startTick),end:Math.min(n.end,w.endTick)}))
+      .filter(n => n.end > n.start);
+    const {root, mode, score, margin} = detectKeySpec(clipped);
+    assert.deepEqual(w,{startTick:w.startTick,endTick:w.endTick,root,mode,score,margin});
+  }
+});
+test('sustained inversion spans every meter change and releases at the exact bar edge', () => {
+  const song = mkSong(8, chordBar(0,[52,55,60]).map(n => ({...n,end:1920*2+1440*5})));
+  song.sigMap.push({tick:3840,num:3,den:4});
+  song.tracks.push({isDrum:true,notes:[{start:0,end:song.totalTicks,vel:50,midi:36}]});
+  const scan = barChordScan(song);
+  assert.equal(scan.perBar[5].bass,4);
+  assert.equal(scan.perBar[6].r,0);
+  assert.equal(scan.perBar[7],null);
+  assert.deepEqual([...scan.energy.slice(0,8)], [6720,6720,5040,5040,5040,5040,5040,720]);
+  assert.equal(analyzeSong(song,scan).chords[0].name,'C/E');
+});
+
 function mkSong(bars, notes) {
   return {
     tpb: TPB, sigMap: [{ tick: 0, num: 4, den: 4 }], totalTicks: bars * 1920,

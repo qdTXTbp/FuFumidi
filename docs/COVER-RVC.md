@@ -92,29 +92,21 @@ python engine_cover.py all 歌曲.flac --outdir 输出目录 --rvc-model <模型
 | `rmsMixRate` | 0.25 | 包络混入（1 = 完全用原唱包络） |
 | `protect` | 0.33 | 保护清辅音/气声（0.5 最保险，低了电音、高了哑） |
 | `chunkSec` | 60 | 分块秒数（长歌分块转换，防显存爆） |
-| `autoPredictF0` | false | 自动预测 f0 曲线（变调时更稳） |
 
 ★ **上游没有的参数就不给旋钮**：老版 RVC 的 `filterRadius`（中值滤波半径）在当前上游
 `infer/vc/pipeline.py` 里已经不存在，所以界面/CLI/清单里都**没有**这一项 ——
-留一个点了没反应的参数比不留更糟（`tests/test_rvc_rvc_vendor.py` 会盯着上游，
+留一个点了没反应的参数比不留更糟（`tests/test_rvc_vendor.py` 会盯着上游，
 哪天它回来了我们再补）。
 
-## 运行环境：新增 `kind=rvc` 包
+## 7.1 翻唱推理资源
 
-RVC 推理要 torch + transformers（HuBERT）+ faiss + librosa + scipy + soundfile（+ 选 pm 时的 parselmouth）。
-这些**不塞进本体**，做成第四种包类型（`main/gpu.js`：`GPU_KINDS` 加 `rvc`，`KIND_PY.rvc='3.11'`，
-`KIND_LABEL.rvc='RVC 推理'`），用户在「加速包」页按需安装：
+翻唱页的「高级 → 推理资源目录」可以指定可信的本地资源。选择父目录，其中应有 hubert_base 文件夹，包含 config.json、预处理配置和 HuBERT 权重。选择 RMVPE 时还需同级 rmvpe.pt。PM 使用 Praat 的音高分析，缺失 RMVPE 时可手动切换。此版本引擎只提供这两项，旧预设里的 Harvest 或 Crepe 在读取时改用 RMVPE 并提示，其他参数保留。
 
-- 包内 `site-packages/` 装上面那些 Python 依赖；另带 `assets/`（**公共编码器**）：
-  `assets/hubert_base/`（transformers 版 HuBERT/ContentVec）与 `assets/rmvpe.pt`；
-  角色权重是用户导入的，**公共编码器随包走**；
-- 装到别处时用 `FUFUMIDI_RVC_HUBERT` / `FUFUMIDI_RVC_RMVPE` 指过去
-  （上游把路径写死在 `<vendor>/assets/…`，我们**只改指向、不改上游代码**）；
-- 模型目录里若自带 `assets/hubert_base/` 或 `rmvpe.pt`，优先用自带的（有的模型绑特定编码器）。
+未指定目录时，分别查找编码器与音高模型。先检查音色目录中的 assets/hubert_base 和 assets/rmvpe.pt，也支持直接放在音色根目录的 rmvpe.pt。然后检查 FUFUMIDI_RVC_HUBERT 和 FUFUMIDI_RVC_RMVPE 指定的目录、RVC 推理包的 assets、模型根目录的 rvc/assets，最后检查引擎自带路径。手动选择的目录会优先于以上来源，恢复自动查找可取消覆盖。该设置不会写入可复用的音色预设。
 
-包没装时，翻唱会**明确报「RVC 推理环境未就绪」并指向加速包页**，不假装能跑。
+推理包使用 kind=rvc，默认匹配 CPython 3.12。压缩包根目录应包含 site-packages，可附带 assets/hubert_base 和 assets/rmvpe.pt。当前上游在加载推理管线时直接导入 faiss 和 parselmouth，两者都应打入依赖包。还需要可用的 torch、transformers 4.x、librosa、scipy、soundfile、soxr 和 numpy。RVC 专用依赖只供翻唱进程使用。角色权重由用户导入，本次验证未分发任何真实音色。
 
-## 引擎：`engine_rvc.py` + `engine/rvc/rvc.py` + vendor
+## 引擎：`engine_rvc.py` + `engine/rvc/adapter.py` + vendor
 
 ```
 probe   --model <dir>            读权重实际 version / f0 / 采样率
@@ -124,7 +116,7 @@ convert <in.wav> --model <dir> --out <wav> …   整轨变声
 进度/结果协议与全引擎一致：`###PROG {json}` / `###RESULT {json}`（失败 = `ok:false` + 退出码 0）。
 
 **推理照搬上游**：`engine/rvc/vendor/rvc/` 是 RVC 官方仓库 `main @ 81eed5e`（2026-08-04，MIT）
-的**原样副本**（10 个 .py，约 2.9k 行），`engine/rvc/rvc.py` 只做薄适配：
+的**原样副本**（10 个 .py，约 2.9k 行），`engine/rvc/adapter.py` 只做薄适配：
 
 1. 参数翻译成上游 `Pipeline.pipeline(...)` 的入参；
 2. 长音频按**低能量点**切段（思路照搬上游 `opt_ts` 的选点方式），避免整首一次性进出显存；
@@ -132,7 +124,7 @@ convert <in.wav> --model <dir> --out <wav> …   整轨变声
 
 模型加载逐行照搬上游 `get_vc`：`tgt_sr=config[-1]`、`config[-3]=emb_g.weight.shape[0]`、
 `(version, if_f0)` → 四类合成器、`del net_g.enc_q`、`load_state_dict(strict=False)`。
-`tests/test_rvc_rvc_vendor.py` 与上游源码**逐字节**比对 vendor 文件，并比对合成器映射表、
+`tests/test_rvc_vendor.py` 与上游源码**逐字节**比对 vendor 文件，并比对合成器映射表、
 `x_pad/x_query/x_center/x_max` 取值；上游源码不在时 SKIP（不假装通过）。
 
 DDSP 本轮只留接口（清单能存 `engine:"ddsp"`、界面能显示，选了会提示「尚未支持」）。
@@ -142,9 +134,16 @@ DDSP 本轮只留接口（清单能存 `engine:"ddsp"`、界面能显示，选�
 | 步骤 | 产物 | 复用条件 |
 |---|---|---|
 | 分离 | `sep/src_Vocals.wav`、`src_Instrumental.wav` | 文件在（`--vocals/--instrumental` 可外部指定） |
-| 变声 | `rvc/dry.wav` + `rvc/dry.meta.json` | 模型指纹 + 人声轨 + 全部参数都没变 |
+| 变声 | `rvc/dry.wav` + `rvc/dry.meta.json` | 音色、编码器、所用音高权重、人声、推理代码和参数一致，且成品摘要匹配 |
 
 `--no-resume` 强制重算；`state.json` 记录进度。
+
+### 分段、缓存与恢复
+
+- 人声输入按块读取，使用连续重采样与绝对采样位置拼接。相邻推理块保留上下文并交叉淡化，写入前检查时长和无效采样。完整暂存文件校验通过后才替换干声。
+- 同一任务连续使用同一音色时，复用已加载的网络和编码器。切换音色后只保留当前网络。相同输出的分段缓存可以跨任务复用。合唱会分别计算两个声部，命中数按声部计，音色加载次数只计本次读入的网络。
+- 开始分离前检查所需音色及合唱权重。重新导入后刷新列表，原有区间和参数仍可编辑。重试时可以只改一个区间，同名成品自动编号。
+- 发布检查使用 scripts/check-rvc-bundle.cjs，可传入 app.asar.unpacked/engine 路径。对照上游时把 RVC_TEST_UPSTREAM 设为固定版本的参考目录。参考文件和运行库均不进入源码快照。
 
 ## 已经删掉的（GPT-SoVITS 全套）
 
@@ -160,7 +159,7 @@ DDSP 本轮只留接口（清单能存 `engine:"ddsp"`、界面能显示，选�
 |---|---|
 | `engine/engine_cover.py` | 编排 + 进度/结果协议 + 断点续跑 |
 | `engine/engine_rvc.py` | RVC 推理（probe / convert，含依赖自检） |
-| `engine/rvc/rvc.py` | 薄适配层：参数翻译 + 低能量点切段 + soundfile IO |
+| `engine/rvc/adapter.py` | 薄适配层：参数翻译 + 低能量点切段 + soundfile IO |
 | `engine/rvc/vendor/rvc/` | 上游 RVC 推理代码（MIT，**一行未改**，见同目录 README） |
 | `main/rvc.js` | 模型注册表：导入 / 列出 / 删除 / probe / 目录 |
 | `main/rvc-catalog.json` | 目录快照（`scripts/build-rvc-catalog.js` 生成） |

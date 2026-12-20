@@ -39,6 +39,7 @@ export function updateFailure(result) {
   if (result?.code === 'DOWNLOAD_SPACE') return t('下载空间不足，所需空间') + size(result.required);
   if (result?.code === 'BUSY') return t('有任务正在处理，请稍后重试');
   if (result?.code === 'TASKS_RUNNING') return t('仍有任务运行，完成后请重新检查更新。');
+  if (result?.code === 'LIBRARY_SPACE') return t('曲库所在磁盘的备份空间不足，所需空间') + size(result.required);
   if (result?.code === 'NO_SPACE') return t('更新空间不足，所需空间') + size(result.required);
   if (result?.code === 'MANUAL_INSTALL') return t('请使用完整安装包覆盖安装');
   const message = result?.error || t('更新失败，当前安装未受影响');

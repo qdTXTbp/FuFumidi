@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createPinia, setActivePinia } from 'pinia';
+import { phraseClock, proposePhrases, applyPhrases, patchedTrack, phraseWindow } from '../src/core/phrase_assist.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FRONT = path.resolve(HERE, '..');
@@ -101,6 +102,134 @@ const makeNote = (id, startBeat, durBeat, pitch, lyric) => ({
   id, startBeat, durBeat, pitch, lyric: lyric || 'a', vibrato: false, vibDepth: 35, vibFreq: 5.5, vibFade: 0,
   velocity: 100, volume: 100, params: {},
 });
+const assist = { join: true, trim: true, vibrato: true, minMs: 650, depth: 30, hz: 5.2, gapMs: 65, overlapMs: 30 };
+test('phrase assistant respects tempo changes, preserves manual vibrato and is one undo', () => {
+  const s = freshStore();
+  const clock = phraseClock(120, [{ beat: 1, bpm: 60 }]);
+  assert.equal(clock(1.5), 1);
+  const tr = s.activeTrack;
+  tr.notes = [makeNote('a', 0, 0.9, 60), makeNote('b', 1, 1.02, 61),
+    { ...makeNote('c', 2, 1, 62), vibrato: true, vibDepth: 55 }, makeNote('d', 3.1, 0.5, 64)];
+  const before = JSON.stringify(tr.notes);
+  const changes = proposePhrases(s.tracks, () => true, clock, assist);
+  assert.equal(JSON.stringify(tr.notes), before);
+  assert.deepEqual(changes.map(c => c.note.id), ['a', 'b']);
+  assert.equal(applyPhrases(s, changes), 2);
+  assert.deepEqual(tr.notes.map(n => n.durBeat), [1, 1, 1, 0.5]);
+  assert.equal(tr.notes[1].vibFreq, 5.2);
+  assert.equal(tr.notes[2].vibDepth, 55);
+  s.undo();
+  assert.equal(JSON.stringify(s.activeTrack.notes), before);
+  assert.equal(applyPhrases(s, changes), 0, 'reject a stale preview');
+  s.redo();
+  assert.equal(s.activeTrack.notes[1].vibrato, true);
+});
+
+test('phrase assistant never bridges unselected notes or trims a chord', () => {
+  const s = freshStore();
+  s.activeTrack.notes = [makeNote('a', 0, 0.9, 60), makeNote('b', 1, 0.9, 61),
+    makeNote('c', 2, 1.01, 62), makeNote('d', 2, 1.01, 65), makeNote('e', 3, 1, 67)];
+  const changes = proposePhrases(s.tracks, n => n.id !== 'b', phraseClock(120), assist);
+  assert.deepEqual(changes, []);
+  assert.equal(applyPhrases(s, changes), 0);
+  assert.equal(s.canUndo, false);
+});
+
+test('slide suggestions preserve existing curves, excluded phrases and exact undo', () => {
+  const s = freshStore();
+  const tr = s.activeTrack;
+  tr.notes = [makeNote('a',0,1,60), makeNote('b',1,1,62), makeNote('c',4,1,63), makeNote('d',5,1,61)];
+  const opts = { ...assist, vibrato:false, slide:true, slideMs:100 };
+  const clock = phraseClock(120);
+  const changes = proposePhrases([tr], () => true, clock, opts);
+  assert.deepEqual(changes.map(c => c.phrase), [1,2]);
+  const update = patchedTrack(tr, changes.slice(1));
+  assert.ok(update.pitchCurve.every(p => p.beat > 4));
+  assert.equal(Math.min(...update.pitchCurve.map(p => p.cents)), -84);
+  assert.equal(tr.pitchCurve.length, 0);
+  assert.equal(applyPhrases(s, changes.slice(1)), 1);
+  assert.deepEqual(tr.pitchCurve, update.pitchCurve);
+  assert.deepEqual(tr.curves.find(c => c.abbr === 'PIT').points, tr.pitchCurve.map(p => ({beat:p.beat, value:p.cents})));
+  s.undo();
+  assert.deepEqual(s.activeTrack.pitchCurve, []);
+  assert.equal(s.canUndo, false);
+  const restored = s.activeTrack;
+  restored.pitchCurve = [{beat:.4,cents:20}, {beat:.86,cents:16}, {beat:2,cents:0}];
+  const next = proposePhrases([restored], () => true, clock, opts);
+  assert.deepEqual(next.map(c => c.phrase), [2]);
+  assert.deepEqual(patchedTrack(restored, next).pitchCurve.slice(0,3), restored.pitchCurve);
+  restored.notes[2].lyric = 'SP';
+  assert.deepEqual(proposePhrases([restored], () => true, clock, opts), []);
+});
+
+test('phrase audition isolates UTAU A/B, rebases tempo and crops pitch automation', async () => {
+  const s = freshStore();
+  const tr = s.activeTrack;
+  tr.singer = 'fake';
+  tr.engine = 'utau';
+  tr.notes = [makeNote('earlier',0,1,60),makeNote('a',128,.96,60),makeNote('b',129,1,62),makeNote('late',170,1,67)];
+  s.bpm = 120;
+  s.tempoMap = [{beat:6,bpm:60},{beat:129,bpm:90}];
+  const proposals = proposePhrases([tr], () => true, phraseClock(s.bpm,s.tempoMap),
+    { ...assist, vibrato:false, slide:true });
+  const copy = patchedTrack(tr,proposals);
+  const bytes = await s.auditionPhrase(copy, 128);
+  assert.ok(bytes.length > 44);
+  assert.equal(engineCalls.length, 1);
+  const cfg = engineCalls[0];
+  assert.equal(cfg.bpm, 60);
+  assert.deepEqual(cfg.tempoMap, [{beat:1,bpm:90}]);
+  assert.deepEqual(cfg.notes.map(n => [n.startBeat,n.durBeat]), [[0,1],[1,1]]);
+  assert.ok(cfg.curves.find(c => c.abbr === 'PIT').points.some(p => p.value === 84 && p.beat < 1));
+  assert.equal(tr.notes[1].durBeat, .96);
+  assert.equal(s.busy,false);
+  assert.equal(s.canUndo,false);
+  assert.equal(s.renderUrl,'');
+  assert.deepEqual(s.renderedTrackIds, []);
+  assert.deepEqual(s._phraseCache, {});
+  assert.equal(cfg.outPath, undefined);
+});
+
+test('DiffSinger audition preserves full render, clips held pitch and releases busy on failure', async () => {
+  const s = freshStore();
+  const tr = s.activeTrack;
+  tr.singer = 'fake';
+  tr.engine = 'diffsinger';
+  tr.notes = [makeNote('long',30,40,64)];
+  tr.pitchCurve = [{beat:10,cents:20},{beat:50,cents:60}];
+  s.bpm = 120;
+  const original = bridge.diffsingerRender;
+  try {
+    let cfg;
+    bridge.diffsingerRender = async r => { cfg = r; return {ok:true, bytes: Uint8Array.of(1,2)}; };
+    await s.auditionPhrase(tr,30);
+    assert.ok(Math.abs(cfg.notes[0].durBeat - 16) < 1e-6);
+    assert.equal(cfg.pitchCurve[0].cents, 40);
+    assert.ok(Math.abs(cfg.pitchCurve.at(-1).cents - 56) < 1e-6);
+    bridge.diffsingerRender = async () => ({ok:false,error:'unavailable'});
+    await assert.rejects(s.auditionPhrase(tr,30), /unavailable/);
+    assert.equal(s.busy,false);
+    assert.equal(s.renderUrl,'');
+    assert.deepEqual(s.renderedTrackIds, []);
+  } finally { bridge.diffsingerRender = original; }
+  assert.equal(phraseWindow({notes:[],bpm:120,outPath:'no.wav'}, 0).outPath, undefined);
+});
+
+test('phoneme edits and clear each undo on the active voice only', () => {
+  const {s} = setupUtauPhraseStore();
+  s.setPhonemeExpression('a1', 4, 'vol', 80);
+  s.setPhonemeExpression('a1', 4, 'vol', 80);
+  s.clearPhonemeExpressions('a1',4);
+  const read = () => s.activeTrack.notes[0].phExpressions?.[4]?.vol;
+  assert.equal(read(),undefined);
+  s.undo();
+  assert.equal(read(),80);
+  s.undo();
+  assert.equal(read(),undefined);
+  s.redo();
+  assert.equal(read(),80);
+});
+
 function setupUtauPhraseStore() {
   const s = freshStore();
   const tr = s.tracks[0];
@@ -268,6 +397,51 @@ function renderedStore() {
   return { s, tid: tr.id, tr };
 }
 const track = (s, tid) => s.tracks.find(t => t.id === tid);
+test('changed-only rendering skips current voices and rejects detached or modified tracks', async () => {
+  const {s,tr,tid}=renderedStore();
+  const guard=s._renderGuard(tr);
+  assert.ok(guard());
+  const calls=[];
+  s._renderOne=async voice=>{calls.push(voice.id);return '';};
+  assert.equal(await s.renderAll(true),'');
+  assert.deepEqual(calls,[]);
+  tr.notes[0].pitch++;
+  assert.equal(guard(),false);
+  assert.deepEqual(s.pendingRenderIds,[tid]);
+  assert.equal(await s.renderAll(true),'');
+  assert.deepEqual(calls,[tid]);
+  const next=s._renderGuard(tr);
+  s.tracks=[{...tr}];
+  assert.equal(next(),false);
+});
+test('import keeps source seconds in an existing variable-tempo project and supports undo', () => {
+  const s = freshStore(), id=s.tracks[0].id;
+  const midi={
+    tempo:[{tick:0,us:1000000},{tick:480,us:500000}],
+    meter:[{tick:0,num:3,den:4}],sourceSeconds:t=>t<=480?t/480:1+(t-480)/960,
+    notes:[{start:240,end:960,midi:65}]
+  };
+  s.applyMidiTrack(id,midi,480,60);
+  assert.equal(s.bpm,60);
+  assert.equal(s.sigMap[0].num,3);
+  assert.equal(s.tempoMap[1].bpm,120);
+  assert.equal(s.tracks[0].notes[0].durBeat,1.5);
+  s.undo();
+  assert.equal(s.bpm,120);
+  assert.equal(s.tempoMap.length,0);
+  s.redo();
+  s.bpm=120;
+  s.tempoMap=[{beat:1,bpm:60}];
+  const second=s.addTrack('diffsinger');
+  s.applyMidiTrack(second,midi,480,60,true,false);
+  const n=track(s,second).notes[0];
+  assert.equal(s.bpm,120);
+  assert.equal(n.startBeat,1);
+  assert.equal(n.durBeat,1);
+  s.undo();
+  assert.equal(s.tracks.length,1);
+  assert.equal(s.bpm,120);
+});
 const sigCases = [
   ['音符 startBeat', (s, tid) => { track(s, tid).notes[0].startBeat = 0.5; }],
   ['音符 durBeat', (s, tid) => { track(s, tid).notes[0].durBeat = 2; }],
@@ -565,4 +739,354 @@ test('swarm-tune L74: 连续 50 步撤销上限与内存规模（300 音符 × 6
   while (s.canRedo && redone < 100) { s.redo(); redone += 1; }
   assert.equal(redone, 50, 'redo 全部 50 步');
   assert.equal(track(s, id).notes.find(n => n.id === 'm59').lyric, 's59', 'redo 回到最新状态');
+});
+
+test('batch moves keep duplicate IDs isolated by track and preserve undo', () => {
+  const s = freshStore();
+  const first = s.activeTrack;
+  first.notes = [makeNote('same', 1, 1, 60)];
+  const id = s.addTrack('utau');
+  const other = s.tracks.find(t => t.id === id);
+  other.notes = [makeNote('same', 2, 2, 64), makeNote('next', 3, 1, 65)];
+  s.pushUndo();
+  assert.equal(s.applyNoteMoves([
+    { trackId: first.id, noteId: 'same', pitch: -5, durBeat: .001 },
+    { trackId: first.id, noteId: 'same', pitch: 60 },
+    { trackId: other.id, noteId: 'same', pitch: 135, startBeat: -1 },
+    { trackId: other.id, noteId: 'missing', pitch: 62 },
+  ]), 2);
+  assert.deepEqual([first.notes[0].pitch, first.notes[0].durBeat], [0, .0625]);
+  assert.deepEqual([other.notes[0].pitch, other.notes[0].startBeat], [127, 0]);
+  assert.equal(s.nudgeNotes(['same', 'next', 'missing', 'same'], .25, 1), 3);
+  assert.deepEqual(first.notes.map(n => [n.startBeat, n.pitch]), [[1.5, 2]]);
+  assert.deepEqual(other.notes.map(n => [n.startBeat, n.pitch]), [[0, 127], [3.25, 66]]);
+  s.undo();
+  assert.deepEqual(s.tracks.map(t => t.notes[0].pitch), [60, 64]);
+});
+
+test('large batch absolute and relative moves scan the track once per action', () => {
+  const s = freshStore();
+  const tr = s.activeTrack;
+  let reads = 0;
+  const n = 3000;
+  tr.notes = Array.from({length:n}, (_,i) => ({
+    ...makeNote(String(i), i, 1, 60),
+    get id() { reads++; return String(i); },
+  }));
+  const ids = Array.from({length:n}, (_,i) => String(n-i-1));
+  reads = 0;
+  assert.equal(s.applyNoteMoves(ids.map(noteId => ({trackId:tr.id, noteId, pitch:71}))), n);
+  assert.ok(reads <= 3*n);
+  reads = 0;
+  assert.equal(s.nudgeNotes(ids, .5, 1), n);
+  assert.ok(reads <= 3*n);
+  assert.equal(tr.notes[n-1].pitch, 72);
+});
+
+test('failed UTAU decode keeps the previous render and retries the changed phrase', async () => {
+  const { s, tid } = setupUtauPhraseStore();
+  assert.equal(await s.renderTrack(tid), '');
+  const previous = s.renderByTrack[tid];
+  s.tracks[0].notes[2].pitch++;
+  const real = bridge.utauRenderTrack;
+  try {
+    bridge.utauRenderTrack = async () => ({ ok:true, bytes:new Uint8Array(5) });
+    assert.match(await s.renderTrack(tid), /音频无效/);
+    assert.equal(s.renderByTrack[tid], previous);
+  } finally {
+    bridge.utauRenderTrack = real;
+  }
+  assert.equal(await s.renderTrack(tid), '');
+  assert.equal(s._phraseStats.rendered, 1);
+  assert.equal(s._phraseStats.reused, 2);
+});
+
+test('raw stems use a single project snapshot, preserve tempo and report missing voices', async () => {
+  const { s, tid } = setupUtauPhraseStore();
+  const other = s.addTrack('diffsinger');
+  const ds = s.tracks.find(t => t.id === other);
+  ds.engine = 'diffsinger';
+  ds.singer = 'ds';
+  ds.notes = [makeNote('d', 5, 1, 65)];
+  ds.name = s.tracks[0].name = 'A';
+  s.tempoMap = [{beat:0,bpm:120},{beat:4,bpm:81}];
+  const missing = s.addTrack('utau');
+  s.tracks.find(t => t.id === missing).notes = [makeNote('m', 3, 1, 55)];
+  s.tracks.find(t => t.id === missing).singer = '';
+  s.tracks.push({id:'music',kind:'audio',audio:{fileName:'Piano.flac',path:'in.flac'}});
+  const calls = [], original = {...bridge};
+  const job = cfg => {
+    calls.push(cfg);
+    ds.notes[0].pitch = 77;
+    s.tempoMap[1].bpm = 100;
+    return {ok:true, savedTo:cfg.outPath || cfg.dest};
+  };
+  try {
+    Object.assign(bridge,{pickDirectory:async () => 'out',utauRenderTrack:job,diffsingerRender:job,project:{copyAsset:job}});
+    const result = await s.exportStems();
+    assert.equal(result.total,4);
+    assert.equal(result.saved.length,3);
+    assert.equal(result.failed.length,1);
+    assert.equal(result.stopped,false);
+    assert.equal(s.busy,false);
+    assert.equal(s.renderByTrack[tid],undefined);
+    assert.deepEqual(calls.slice(0,2).map(c => c.tempoMap[1].bpm),[81,81]);
+    assert.equal(calls[1].notes[0].pitch,65);
+    assert.match(calls[1].outPath,/A \(2\)\.wav$/);
+    assert.match(calls[2].dest,/Piano\.wav$/);
+  } finally {
+    delete bridge.pickDirectory;
+    delete bridge.project;
+    Object.assign(bridge,original);
+  }
+});
+
+test('stop after the current stem and reject any unconfirmed write', async () => {
+  const {s} = setupUtauPhraseStore();
+  const original = bridge.utauRenderTrack;
+  s.tracks.push({id:'backing',kind:'audio',audio:{fileName:'A.wav',path:'a.wav'}});
+  try {
+    bridge.pickDirectory = async () => null;
+    assert.equal(await s.exportStems(),undefined);
+    assert.equal(s.busy,false);
+    bridge.pickDirectory = async () => 'out';
+    bridge.utauRenderTrack = async () => { s.cancelRender(); return {ok:true}; };
+    const result = await s.exportStems();
+    assert.equal(result.failed.length,1);
+    assert.equal(result.stopped,true);
+    assert.equal(result.saved.length,0);
+    assert.equal(s.busy,false);
+  } finally {
+    delete bridge.pickDirectory;
+    bridge.utauRenderTrack = original;
+  }
+});
+
+test('playback-only automation does not invalidate voice synthesis or erase A/B', async () => {
+  const { s, tid } = setupUtauPhraseStore();
+  assert.equal(await s.renderTrack(tid), '');
+  const previous = s.renderByTrack[tid];
+  s.setCurve(tid, 'VOL', [{beat:0,value:-6}]);
+  s.setCurve(tid, 'PAN', [{beat:2,value:-1}]);
+  s.automationClips=['track.gain','curve.VOL','curve.PAN'].map(parameterId => ({trackId:tid,parameterId}));
+  assert.deepEqual(s.staleRenderIds, []);
+  assert.equal(await s.renderAll(true), '');
+  assert.equal(engineCalls.length,1);
+  assert.equal(s.renderByTrack[tid], previous);
+  s.automationClips.push({trackId:tid,parameterId:'curve.PIT'});
+  assert.deepEqual(s.staleRenderIds,[tid]);
+});
+
+function stubBanks(t, props) {
+  const old = {...bridge};
+  Object.assign(bridge, props);
+  t.after(() => {
+    for (const k of Object.keys(props)) {
+      if (k in old) bridge[k] = old[k];
+      else delete bridge[k];
+    }
+  });
+}
+
+test('relink groups old Windows paths by engine and undo restores all voices together', async t => {
+  const {s, tid} = setupUtauPhraseStore();
+  const a = track(s, tid), b = track(s, s.addTrack('utau')), ds = track(s,s.addTrack('diffsinger'));
+  a.singer = ds.singer = 'C:\\OLD\\Singer';
+  b.singer = 'c:/old/singer/';
+  b.singerName = 'Singer';
+  ds.engine = 'diffsinger';
+  const notes = JSON.stringify(a.notes);
+  s.clearHistory();
+  stubBanks(t, {checkVoicebanks: async items => items.map(({dir}) =>
+    ({status: dir === 'C:/new' ? 'ready' : dir === 'C:/wrong' ? 'mismatch' : 'missing'}))});
+  assert.ok(s.bankInUse('c:/OLD/SINGER'));
+  await s.scanBankLinks();
+  assert.equal(s.missingBanks.length, 2);
+  const {key,tracks} = s.missingBanks[0];
+  assert.equal(tracks.length,2);
+  assert.equal(s.pendingRenderIds.length,0);
+  assert.equal(s.renderableTracks.length,0);
+  assert.ok(await s.relinkBank(key, 'C:/wrong', tracks));
+  assert.equal(s.canUndo, false);
+  assert.ok(await s.renderTrack(tid));
+  assert.equal(await s.relinkBank(key, 'C:/new', tracks), '');
+  assert.equal(a.singer, 'C:/new');
+  assert.equal(b.singer, a.singer);
+  assert.equal(ds.singer, 'C:\\OLD\\Singer');
+  assert.equal(JSON.stringify(a.notes), notes);
+  s.undo();
+  assert.equal(track(s,tid).singer, 'C:\\OLD\\Singer');
+  assert.equal(track(s,b.id).singer, 'c:/old/singer/');
+  assert.equal(s.canUndo, false);
+  s.redo();
+  assert.equal(track(s,b.id).singer, 'C:/new');
+});
+
+test('an old bank check cannot replace a new result or overwrite a track edited during folder selection', async t => {
+  const {s, tid} = setupUtauPhraseStore();
+  let done;
+  stubBanks(t, {checkVoicebanks: () => new Promise(resolve => { done = resolve; })});
+  const pending = s.scanBankLinks();
+  bridge.checkVoicebanks = async () => [{status:'missing'}];
+  await s.scanBankLinks();
+  done([{status:'ready'}]);
+  await pending;
+  assert.equal(s.missingBanks.length,1);
+  const group = s.missingBanks[0];
+  bridge.checkVoicebanks = () => new Promise(resolve => { done = resolve; });
+  const repair = s.relinkBank(group.key, 'C:/new', group.tracks);
+  track(s,tid).singer = 'C:/working';
+  done([{status:'ready'}]);
+  assert.ok(await repair);
+  assert.equal(track(s,tid).singer,'C:/working');
+});
+
+test('refresh deduplicates scans, retains the failed catalog and checks external paths independently', async t => {
+  const {s} = setupUtauPhraseStore();
+  let calls = 0;
+  s.banks = [{name:'keep',dir:'D:/ds',engine:'diffsinger'}];
+  stubBanks(t, {
+    utauListVoicebanks: async () => { calls++; return {ok:true,list:[{dir:'D:/a',name:'A'},{dir:'d:\\A',name:'A'}]}; },
+    diffsingerListVoicebanks: async () => ({ok:false,error:'offline'}),
+    checkVoicebanks: async () => [{status:'ready',stamp:'one'}],
+  });
+  await Promise.all([s.loadBanks(), s.loadBanks()]);
+  assert.equal(calls,1);
+  assert.equal(s.banks.length,2);
+  assert.equal(s.banks[1].name,'keep');
+  assert.equal(s.bankLoadError,'offline');
+  assert.equal(s.missingBanks.length,0);
+});
+
+test('replacement at the same path invalidates audio and phrase reuse', async t => {
+  const {s,tid} = setupUtauPhraseStore();
+  let stamp = 'one';
+  stubBanks(t, { checkVoicebanks: async () => [{status:'ready',stamp}] });
+  await s.scanBankLinks();
+  await s.renderTrack(tid);
+  assert.deepEqual(s.staleRenderIds,[]);
+  stamp = 'two';
+  await s.scanBankLinks();
+  assert.deepEqual(s.staleRenderIds,[tid]);
+  await s.renderTrack(tid);
+  assert.equal(s._phraseStats.reused,0);
+  assert.deepEqual(s.staleRenderIds,[]);
+});
+
+test('USTX resolves only an unambiguous name within the same engine and resets all old renders', async t => {
+  const {s,tid} = setupUtauPhraseStore();
+  await s.renderTrack(tid);
+  s.renderPrevByTrack[tid] = s.renderByTrack[tid];
+  const tracks = ['Alice','Bob','Carol',''].map((name,index) => ({
+    ...track(s,tid),id:'n'+index,singerName:name,singer:'',engine:'utau',
+  }));
+  stubBanks(t, {
+    project:{ importUstx: async () => ({ok:true,json:{format:'fufumidi-song',version:1,tracks}}) },
+    utauListVoicebanks: async () => ({ok:true,list:[
+      {dir:'D:/1',name:'Alice'},{dir:'D:/2',name:'ALICE'},{dir:'D:/Bob',name:'B'}]}),
+    diffsingerListVoicebanks: async () => ({ok:true,list:[{dir:'D:/3',name:'Carol'}]}),
+  });
+  const msg = await s.importUstx();
+  assert.deepEqual(s.tracks.map(tr => tr.singer),['','D:/Bob','',''],msg);
+  assert.equal(s.tracks[2].engine,'utau');
+  assert.deepEqual(s.missingBanks.map(g => g.choices.length),[2,0]);
+  for (const key of ['renderByTrack','renderPrevByTrack','_phraseCache']) assert.deepEqual(s[key],{});
+});
+
+test('A/B export, replacement URLs and adopted audio follow the same selected take', async () => {
+  const { s, tid } = setupUtauPhraseStore();
+  await s.renderTrack(tid);
+  const first = s.renderByTrack[tid];
+  s.updateNote('b1', {pitch:71});
+  await s.renderTrack(tid);
+  const second = s.renderByTrack[tid], secondURL = s.renderUrlB;
+  s.toggleAB('A');
+  assert.equal(s.exportBytes, first);
+  s.updateNote('b1', {pitch:72});
+  await s.renderTrack(tid);
+  assert.ok(revokedUrls.includes(secondURL), 'replace both URLs while comparing the previous take');
+  assert.equal(s._phraseStats.reused, 2);
+  s.toggleAB('A');
+  assert.equal(s.exportBytes, second);
+  s.adoptA();
+  assert.equal(s.exportBytes, second);
+  assert.equal(getLastWavBytes(), second);
+  assert.equal(s._phraseCache[tid], undefined);
+});
+
+// Exercise actual <script setup> handlers without mounting Electron or opening an audio device.
+function singerControls(scope, names) {
+  const { parse, compileScript } = requireFromFront('vue/compiler-sfc');
+  const filename = path.join(FRONT, 'src/views/ViewSing.vue');
+  const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
+  const { scriptSetupAst } = compileScript(descriptor, { id: 'sing-controls' });
+  const code = scriptSetupAst
+    .filter(node => names.includes(node.id?.name || node.declarations?.[0]?.id.name))
+    .map(node => descriptor.scriptSetup.content.slice(node.start, node.end)).join('\n');
+  const js = esbuild.transformSync(code, { loader: 'ts', target: 'es2022' }).code;
+  return new Function(...Object.keys(scope), js + '\nreturn {' + names.join(',') + '}')(...Object.values(scope));
+}
+
+test('LRC and playhead follow project tempo changes, with one undo for a full import', () => {
+  const store = freshStore();
+  store.bpm = 120;
+  store.tempoMap = [{ beat: 2, bpm: 60 }];
+  store.activeTrack.notes = [makeNote('a', 1, .5, 60, 'old'), makeNote('b', 3, .5, 62, 'old')];
+  const ui = singerControls({
+    store, phraseClock, computed: requireFromFront('vue').computed,
+    tr: { get value() { return store.activeTrack; } }, tpos: { value: 2000 },
+    say() {}, sayErr: assert.fail, t: k => k,
+  }, ['projectClock', 'beatAtMs', 'playheadBeat', 'CJK_RE', 'isWordChar', 'tokenizeLyrics', 'fillFromLrc']);
+  assert.equal(ui.playheadBeat.value, 3);
+  ui.fillFromLrc('[00:02.00]歌\n[00:00.50]唱');
+  assert.deepEqual(store.activeTrack.notes.map(n => n.lyric), ['唱', '歌']);
+  store.undo();
+  assert.deepEqual(store.activeTrack.notes.map(n => n.lyric), ['old', 'old']);
+  assert.equal(store.canUndo, false);
+});
+
+test('switching takes preserves position and play state, but stop during decode wins', async () => {
+  const store = { abWhich: 'B', toggleAB(which) { this.abWhich = which; } };
+  const transport = {
+    positionMs: 1750, playing: true, durationMs: 5000,
+    stop() { this.positionMs = 0; this.playing = false; },
+    play() { this.playing = true; },
+    seek(ms) { this.positionMs = ms; },
+  };
+  const ui = singerControls({
+    store, transport, tpending: { value: false }, mixBusy: { value: false }, tplaying: {}, tpos: {},
+    async reloadTransport() { transport.stop(); return ''; },
+  }, ['resumeTake', 'switchTake', 'reloadQueued', 'scheduleTransportReload', 'tstop']);
+  const toggle = async (take, stop = false) => {
+    ui.switchTake(take);
+    assert.equal(store.abWhich, take);
+    ui.scheduleTransportReload();
+    if (stop) queueMicrotask(ui.tstop);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await toggle('A');
+  assert.equal(transport.positionMs, 1750);
+  assert.equal(transport.playing, true);
+  transport.playing = false;
+  await toggle('B');
+  assert.equal(transport.positionMs, 1750);
+  assert.equal(transport.playing, false);
+  transport.playing = true;
+  await toggle('A', true);
+  assert.equal(transport.positionMs, 0);
+  assert.equal(transport.playing, false);
+});
+
+test('play on A never auto-renders a stale B or overwrites A for another pending voice', async () => {
+  const store = {
+    abWhich: 'A', renderPrevByTrack: { main: new Uint8Array([1]) },
+    pendingRenderIds: ['main', 'unrendered'], staleRenderIds: ['main'],
+    async renderAll() { assert.fail('renderAll would replace A'); },
+  };
+  const transport = { lanes: [{}], playing: false, play() { this.playing = true; } };
+  const ui = singerControls({
+    store, transport, tplaying: {}, refreshMix() {}, reloadTransport: assert.fail,
+  }, ['tplay']);
+  await ui.tplay();
+  assert.equal(transport.playing, true);
 });

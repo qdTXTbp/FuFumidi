@@ -2,6 +2,7 @@
 // 音色工坊：选择 / 下载 / 管理 SF2 音色库，并持久化「播放时使用」的选择
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import Icon from '../components/Icon.vue';
+import SynthVoiceLab from '../components/SynthVoiceLab.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { setActiveSoundfontRef, tryDefaultGm } from '../audio.js';
@@ -194,7 +195,8 @@ async function enable(item) {
 }
 
 async function enableInternal() {
-  setActiveSoundfontRef('internal').then(() => settings.save({ active_soundfont: 'internal', default_gm: false }));
+  await settings.save({ active_soundfont: 'internal', default_gm: false });
+  await setActiveSoundfontRef('internal');
   activePath.value = 'internal';
   defaultGm.value = false;
   toast(t('已使用默认合成器（并关闭内置 GM 自动加载）'), 'ok');
@@ -392,6 +394,7 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
         <input type="checkbox" :checked="defaultGm" :disabled="!bridge" @change="toggleDefaultGm" />
         <span>{{ t('启动时自动加载内置 GM 音色（推荐）') }}</span>
       </label>
+      <SynthVoiceLab :activate="enableInternal" :enabled="usingInternal && !defaultGm" />
       <div class="sf-hint" v-if="!bridge">{{ t('网页版暂不支持音色工坊内置下载，请使用桌面版体验完整功能。') }}</div>
     </div>
 

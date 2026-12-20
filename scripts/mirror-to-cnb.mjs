@@ -200,6 +200,9 @@ async function download(url, dest, expectedSize) {
 
 // ---------------- release 模式 ----------------
 async function ensureRelease(repo, tag, commitish) {
+  if (repo.toLowerCase() === DEFAULT_CNB_REPO.toLowerCase() && /^(?:v?\d+\.|beta$)/i.test(tag)) {
+    throw new Error('请使用主程序的版本标签和完整发布校验');
+  }
   const got = cnbJson('GET', `${CNB_API}/${repo}/-/releases/tags/${encodeURIComponent(tag)}`);
   if (got && got.id) {
     // 已存在：早期版本这里固定写 make_latest:false，正式版镜像完也不会挂上 latest 锚点。
@@ -260,6 +263,15 @@ async function runRelease({ repo, tag, dstRepo, dstTag, match, commitish }) {
     headers: { 'user-agent': 'FuFumidi-mirror', accept: 'application/vnd.github+json' },
   })).json();
   if (!rel || !rel.assets) throw new Error('拉取 GitHub release 失败：' + JSON.stringify(rel).slice(0, 200));
+  if (dstRepo.toLowerCase() === DEFAULT_CNB_REPO.toLowerCase() && /^v?\d+\./i.test(dstTag)) {
+    if (match || repo.toLowerCase() !== 'qdtxtbp/fufumidi' || dstTag !== tag) {
+      throw new Error('主程序发布须使用官方同版本完整资产');
+    }
+    const { publishVersion } = await import('./mirror-app-release.mjs');
+    await publishVersion({ release: rel, tag, repo: DEFAULT_CNB_REPO, commitish, tmp: TMP, download, token: TOKEN });
+    console.log('  完成：主程序发布资产已逐项回读 ' + tag);
+    return;
+  }
   const re = match ? new RegExp(match) : null;
   const want = rel.assets.filter((a) => !re || re.test(a.name));
   console.log(`[release] ${repo}@${tag} → CNB ${dstRepo}@${dstTag}`);

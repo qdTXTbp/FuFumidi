@@ -56,6 +56,7 @@ const props = defineProps({
   beatsPerBar: { type: Number, default: 4 },
   /* ---- P2-2：当前选中的音素 { noteId, index }，用于在条带上高亮 ---- */
   selPhoneme: { type: Object, default: null },
+  phonemeTiming: { type: Map, default: null },
   /* ---- 多轨叠置（ghost notes）----
      `tracks`: [{ id, name, color, notes, hidden }]，**含当前轨**；顺序即绘制顺序。
      `activeTrackId` 那条轨正常绘制（可编辑），其余画成半透明「幽灵音符」——
@@ -912,7 +913,7 @@ function drawPhoneme() {
   const selSet = new Set(props.selectedIds);
   const bandTop = 5, bandH = PH_H - 16;
   let lastTextEndX = -Infinity, raise = false;
-  for (const row of derivePhonemes(props.notes)) {
+  for (const row of derivePhonemes(props.notes, props.phonemeTiming)) {
     const selected = selSet.has(row.noteId);
     row.items.forEach((it, phIdx) => {
       const x0 = xOf(row.startBeat + it.t0);
@@ -961,10 +962,10 @@ function phDown(e) {
   const x = e.clientX - rect.left;
   if (x < LEFT) return;
   const beat = beatOf(x);
-  for (const row of derivePhonemes(props.notes)) {
+  for (const row of derivePhonemes(props.notes, props.phonemeTiming)) {
     for (let i = 0; i < row.items.length; i++) {
       const it = row.items[i];
-      if (beat >= row.startBeat + it.t0 && beat <= row.startBeat + it.t1) {
+      if (beat >= row.startBeat + it.t0 && beat < row.startBeat + it.t1) {
         props.api.setSelection([row.noteId], row.noteId);
         emit('edit-phoneme', { noteId: row.noteId, index: i, text: it.text });
         return;
@@ -1361,6 +1362,7 @@ watch(() => props.playheadBeat, () => draw());
 watch(() => (props.scale && props.scale.type) + ':' + (props.scale && props.scale.root), () => draw());
 watch(() => props.beatsPerBar, () => draw());
 // 选中的音素变了要重画（条带上的强调块）
+watch(() => props.phonemeTiming, () => draw());
 watch(() => props.selPhoneme && (props.selPhoneme.noteId + '#' + props.selPhoneme.index) || '', () => draw());
 /* 参数车道：曲线/目标/拍号变化都要重画（点数组是宿主传下来的新数组，直接比引用） */
 watch(() => props.automation, () => nextTick(drawAuto), { deep: true });

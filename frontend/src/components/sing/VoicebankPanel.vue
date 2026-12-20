@@ -9,6 +9,7 @@
     如果这里也用 glass/半透明，密集文字会压在壁纸上看不清 —— 这正是改版前的实测问题。
 -->
 <script setup lang="ts">
+import { bankPathKey } from '../../core/voicebank_links.js';
 import { themeColor } from '../../core/palette.js';
 import { computed, nextTick, onActivated, onMounted, ref } from 'vue';
 import Icon from '../Icon.vue';
@@ -22,11 +23,11 @@ import {
 const ds = useDiffsingerStore();
 const singerStore = useSingerStore();
 
+onActivated(() => { void singerStore.loadBanks(); });
 onMounted(() => {
   void singerStore.loadBanks();
   void ds.loadVocoders();      // 通用声码器候选（下拉用）
   void ds.loadSpeakers();      // 多说话人声库的说话人（下拉用）
-onActivated(() => { void singerStore.loadBanks(); });
   /* 验收桥（与其它页同一套开关）：别名表的读/改/存/试听在 CDP 里要能直接驱动 */
   if (localStorage.getItem('fufumidi_debug') === '1') {
     (window as any).__vbPanelDebug = {
@@ -54,7 +55,7 @@ const probe = ref<{ dir: string; name: string; busy: boolean; error: string; che
 function lyricsFor(dir: string): string[] {
   const out: string[] = [];
   for (const tk of singerStore.tracks || []) {
-    if (tk.kind !== 'voice' || tk.singer !== dir) continue;
+    if (tk.kind !== 'voice' || bankPathKey(tk.singer) !== bankPathKey(dir)) continue;
     for (const n of tk.notes || []) if (n.lyric) out.push(String(n.lyric));
   }
   return out;
@@ -68,7 +69,8 @@ async function runProbe(b: any) {
   }
   probe.value = { dir: b.dir, name: b.name, busy: true, error: '', checks: [], stats: null };
   try {
-    const r = await bridge.probeVoicebank({ voicebank: b.dir, engine: b.engine, lyrics: lyricsFor(b.dir) });
+    const r = await bridge.probeVoicebank({ voicebank: b.dir, engine: b.engine, vocoder: ds.vocoderPick,
+      lyrics: b.engine === 'utau' ? lyricsFor(b.dir) : [] });
     if (!r || !r.ok) {
       if (probe.value) { probe.value.busy = false; probe.value.error = (r && r.error) || t('体检失败'); }
       return;

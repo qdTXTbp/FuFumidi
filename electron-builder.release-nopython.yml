@@ -15,6 +15,7 @@ asarUnpack:
   - "renderer/dist/vendor/js-synth/**"
 files:
   - "**/*"
+  - "!_artifacts/**"
   - "!dist/**"
   - "!.git/**"
   # 打包输出目录必须整体排除：默认 output 为 release/，但本地测试常用

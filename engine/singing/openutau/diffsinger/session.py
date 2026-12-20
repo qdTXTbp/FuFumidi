@@ -308,7 +308,7 @@ def phonemize(part, singer, project, track=None, language: str = 'zh',
     axis = TimeAxis()
     axis.build_segments(project)
     g2p, _name = G.load_ds_g2p(singer.dur.root, language, [])
-    providers = resolve_providers('cpu')
+    providers = getattr(renderer, 'providers', None) or resolve_providers('cpu')
 
     # ---- ① 按音符建组（没有 Extends 链，故 1:1）
     groups = [[MLNote(position=n.position, duration=n.duration,
@@ -395,27 +395,22 @@ async def render_notes(notes: Sequence[Dict[str, Any]], voicebank: str,
     # ★ 声码器覆盖走 dependency_dir（load_vocoder 的第二个入口）：
     #   声库自带 dsvocoder/ 优先，没有时才用它 —— 与 pipeline.py:154 同一条语义。
     singer = VB.load_singer(voicebank, dependency_dir=vocoder)
-    # ★ 多说话人：轨级默认说话人（空 = 声库声明的第一个）
-    from diffsinger import phonemizer as _PH
-    _PH.set_default_speaker(speaker or '')
-    try:
-        singer.acoustic.speaker = speaker or ''
-    except Exception:
-        pass
     if singer is None:
         return {'ok': False, 'error': '声库加载失败'}
     # ★ 适配成上游 `USinger` 接口（补 `subbanks` / `has_found` / `try_get_oto` …）
-    singer = SingerAdapter(singer)
+    singer = SingerAdapter(VB.for_render(singer, speaker))
     track.singer_obj = singer
 
-    renderer = DiffsingerIRenderer(cache_dir=cache_dir, vocoder=vocoder)
+    from diffsinger.session import RenderProviders
+    providers = RenderProviders(device)
+    renderer = DiffsingerIRenderer(cache_dir=cache_dir, vocoder=vocoder, providers=providers)
     track.renderer_settings.renderer_obj = renderer
     renderer.depth = depth
     renderer.steps = steps
 
     # A 层
     try:
-        n_ph = phonemize(part, singer, proj, track=track, language=language)
+        n_ph = phonemize(part, singer, proj, track=track, language=language, renderer=renderer)
     except Exception as e:  # noqa: BLE001
         return {'ok': False, 'error': '音素化失败：%s' % e}
     if not n_ph:
@@ -445,7 +440,6 @@ async def render_notes(notes: Sequence[Dict[str, Any]], voicebank: str,
     )
 
     planner = MixPlanner()
-    cached = 0
     for o in results:
         planner.register_pcm(o['part'], o['hash'], o['offset_ms'],
                              o['estimated_length_ms'], 1.0, o['samples'])
@@ -459,7 +453,8 @@ async def render_notes(notes: Sequence[Dict[str, Any]], voicebank: str,
         'duration_ms': len(samples) / float(planner.sample_rate) * 1000.0,
         'phrases': len(phrases),
         'rendered': len(results),
-        'cached': cached,
+        'cached': renderer.cache_hits,
+        'device_info': providers.report(),
         'sample_rate': planner.sample_rate,
         'language': language,
         'device': device,

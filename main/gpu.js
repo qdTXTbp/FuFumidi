@@ -25,7 +25,7 @@ const path = require('path');
 const fs = require('fs');
 const Paths = require('./paths');
 
-const GPU_KINDS = ['cuda', 'rocm', 'xpu', 'rvc'];
+const GPU_KINDS = ['cuda', 'rocm', 'xpu', 'dml', 'rvc'];
 /** 每种增强包所要求的 CPython 次版本（决定用哪个解释器跑引擎） */
 /* 目标 CPython 次版本：只在**包还没装**时用来判断"该按哪个版本构建/下载"（见 fitsPython）。
    ★ 2026-10-17：运行时升到 3.12 之后，这里曾写死 cuda: '3.11' —— 于是装好的 CUDA 包被判定
@@ -34,8 +34,8 @@ const GPU_KINDS = ['cuda', 'rocm', 'xpu', 'rvc'];
    这里的常量只作为"未安装时的目标版本"。
    ★ rvc（RVC 翻唱推理）是**能力包**不是加速包：不切换解释器、不显示加速开关，
      目标版本跟运行时一致（3.12）。DirectML 已在 5.2.0 下线，不再登记。 */
-const KIND_PY = { cuda: '3.12', rocm: '3.12', xpu: '3.12', rvc: '3.12' };
-const KIND_LABEL = { cuda: 'CUDA', rocm: 'ROCm', xpu: 'Intel XPU', rvc: 'RVC 推理' };
+const KIND_PY = { cuda: '3.12', rocm: '3.12', xpu: '3.12', dml: '3.12', rvc: '3.12' };
+const KIND_LABEL = { cuda: 'CUDA', rocm: 'ROCm', xpu: 'Intel XPU', dml: 'ONNX DirectML', rvc: 'RVC 推理' };
 /** 是否是已知的增强包类型 */
 function isGpuKind(kind) {
   return GPU_KINDS.indexOf(String(kind || '').toLowerCase()) >= 0;
@@ -92,9 +92,16 @@ function gpuEnhanceSite(kind) {
  *   这些包与「用 GPU 跑 torch」毫无关系，只暴露 torch 栈即可。 */
 const VIEW_PACKAGES = ['torch', 'torchaudio', 'torchvision', 'torchgen', 'functorch', 'onnxruntime'];
 
-function isViewPackage(name) {
+const RVC_VIEW_PACKAGES = [...VIEW_PACKAGES, 'faiss', 'faiss_cpu', 'parselmouth', 'praat_parselmouth',
+  'transformers', 'tokenizers', 'huggingface_hub', 'safetensors', 'regex', 'einops'];
+
+function isViewPackage(name, kind) {
   const n = String(name).toLowerCase();
-  for (const p of VIEW_PACKAGES) {
+  if (kind === 'rocm' && /^_?rocm_sdk(?:_(?:core|devel|libraries)(?:_[a-z0-9_]+)?)?(?:[-.][\w.+-]+\.dist-info)?$/.test(n)) return true;
+  if (/^onnxruntime_(?:gpu|directml)-[\w.+-]+\.dist-info$/.test(n)) return true;
+  if (kind === 'dml') return n === 'onnxruntime' || n === 'onnxruntime.libs';
+  if (kind === 'rvc' && /^parselmouth(?:\.[\w-]+)*\.(?:pyd|so)$/.test(n)) return true;
+  for (const p of (kind === 'rvc' ? RVC_VIEW_PACKAGES : VIEW_PACKAGES)) {
     if (n === p || n === p + '.libs') return true;
     // dist-info：torch-2.9.1.dist-info / onnxruntime-1.28.0.dist-info …
     if (n === p + '.dist-info' || n.indexOf(p + '-') === 0 && n.slice(-10) === '.dist-info') return true;
@@ -109,16 +116,28 @@ function gpuEnhanceView(kind) {
   if (!fs.existsSync(site)) return site;
   const view = path.join(gpuEnhanceDir(kind), 'engine-view');
   const stamp = path.join(view, '.fufumidi-view');
-  const want = 'v1|' + site;
+  const want = (kind === 'rvc' ? 'rvc-v2|' : 'gpu-v3|') + site;
   try {
-    if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8').trim() === want) return view;
+    if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8').trim() === want) {
+      // A copied data directory can keep the stamp but lose its junctions
+      // or point at a different package. Never silently import CPU modules.
+      const runtime = kind === 'dml' ? ['onnxruntime'] : ['torch'];
+      if (kind !== 'dml' && fs.existsSync(path.join(site, 'onnxruntime'))) runtime.push('onnxruntime');
+      if (kind === 'rocm') {
+        for (const name of fs.readdirSync(site)) {
+          if (/^_?rocm_sdk/i.test(name) && !name.endsWith('.dist-info') && isViewPackage(name, kind)) runtime.push(name);
+        }
+      }
+      if (runtime.every(name => fs.realpathSync.native(path.join(view, name)) ===
+          fs.realpathSync.native(path.join(site, name)))) return view;
+    }
   } catch (e) { /* 标记读不到就重建 */ }
   try {
     fs.rmSync(view, { recursive: true, force: true });
     fs.mkdirSync(view, { recursive: true });
     let linked = 0;
     for (const name of fs.readdirSync(site)) {
-      if (!isViewPackage(name)) continue;
+      if (!isViewPackage(name, kind)) continue;
       const src = path.join(site, name);
       const dst = path.join(view, name);
       let st;
@@ -150,10 +169,11 @@ function installedGpuKinds() {
   });
 }
 function inferGpuKind(nameOrUrl) {
-  const t = String(nameOrUrl || '').toLowerCase();
+  const t = String(nameOrUrl || '').split(/[?#]/)[0].split(/[\\/]/).pop().toLowerCase();
   // 加速包文件名 / URL 里出现 rvc 或 svc（历史包名两种拼写都有）都认成 rvc  kind
   if (t.indexOf('rvc') >= 0 || t.indexOf('svc') >= 0) return 'rvc';
   if (t.indexOf('cuda') >= 0) return 'cuda';
+  if (/^fufumidi-gpu-dml(?:[.-]|$)/.test(t)) return 'dml';
   // rocm / hip：ROCm on Windows 的 torch 里 torch.version.hip 有值、version.cuda 为空
   if (t.indexOf('rocm') >= 0 || t.indexOf('rocmsdk') >= 0 || t.indexOf('-hip') >= 0) return 'rocm';
   // Intel XPU（torch+xpu）放在最后判：文件名里可能同时出现 xpu 与 dml，
@@ -172,7 +192,7 @@ function writeGpuManifest(kind, meta) {
 //   会把主进程整条卡住 1~3 分钟 —— 窗口白屏、进度条不动，用户只能以为死机
 //   （2026-11-29 反馈「进度停住不推进」就是这个阶段）。改成 await fs.promises.cp，
 //   事件循环不被占住，前端浮层的阶段文案能持续刷新。
-async function installGpuSite(kind, srcSite, meta) {
+async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = false } = {}) {
   if (!fs.existsSync(srcSite)) throw new Error('缺少 site-packages 目录');
   const finalDir = gpuEnhanceDir(kind);
   // ★ Windows MAX_PATH = 260：torch 包里的 include 路径本身就很深，临时目录再挂一个
@@ -186,11 +206,56 @@ async function installGpuSite(kind, srcSite, meta) {
     fs.rmSync(long(tmpDir), { recursive: true, force: true });
     fs.mkdirSync(long(tmpDir), { recursive: true });
     const tmpSite = path.join(tmpDir, 'site-packages');
-    fs.mkdirSync(long(tmpSite), { recursive: true });
-    await fs.promises.cp(long(srcSite), long(tmpSite), { recursive: true, force: true });
+    // App-owned extraction and pip staging folders can be promoted on the
+    // same volume. Local user archives and external callers are never moved.
+    let moved = false;
+    if (consumeStage && path.basename(srcSite) === 'site-packages') {
+      const rel = path.relative(fs.realpathSync(Paths.tempDir()), fs.realpathSync(srcSite));
+      if (rel && !path.isAbsolute(rel) && !rel.startsWith('..') && !fs.lstatSync(srcSite).isSymbolicLink()) {
+        try { await fs.promises.rename(long(srcSite), long(tmpSite)); moved = true; }
+        catch (e) { if (!['EXDEV', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; }
+      }
+    }
+    if (!moved) await fs.promises.cp(long(srcSite), long(tmpSite), { recursive: true, force: true });
+    if (kind === 'rvc') {
+      const assets = path.join(path.dirname(srcSite), 'assets');
+      if (fs.existsSync(assets)) {
+        await fs.promises.cp(long(assets), long(path.join(tmpDir, 'assets')), {
+          recursive: true,
+          filter(src) {
+            const stat = fs.lstatSync(src);
+            if (stat.isSymbolicLink()) throw new Error('RVC 资源目录不能包含链接');
+            const rel = path.relative(long(assets), src).split(path.sep).join('/');
+            return stat.isDirectory() ? (!rel || rel === 'hubert_base')
+              : stat.isFile() && /^(?:rmvpe\.pt|hubert_base\/[^/]+\.(?:bin|json|safetensors))$/i.test(rel);
+          },
+        });
+      }
+    }
     fs.writeFileSync(long(path.join(tmpDir, 'manifest.json')), JSON.stringify({ kind, installedAt: new Date().toISOString(), ...(meta || {}) }, null, 2), 'utf8');
-    fs.rmSync(long(finalDir), { recursive: true, force: true });
-    fs.renameSync(long(tmpDir), long(finalDir));
+    // Keep the prior package until the candidate has passed its native probe.
+    const backup = tmpDir + '.old';
+    const replacing = fs.existsSync(finalDir);
+    if (replacing) fs.renameSync(long(finalDir), long(backup));
+    let result;
+    try {
+      fs.renameSync(long(tmpDir), long(finalDir));
+      result = validate ? await validate() : undefined;
+      if (replacing && result?.ok === false) {
+        fs.renameSync(long(finalDir), long(tmpDir));
+        fs.renameSync(long(backup), long(finalDir));
+        await fs.promises.rm(long(tmpDir), { recursive: true, force: true });
+        return { ...result, restored: true };
+      }
+    } catch (err) {
+      if (replacing && fs.existsSync(backup)) {
+        if (fs.existsSync(finalDir)) fs.renameSync(long(finalDir), long(tmpDir));
+        fs.renameSync(long(backup), long(finalDir));
+      }
+      throw err;
+    }
+    if (replacing) await fs.promises.rm(long(backup), { recursive: true, force: true }).catch(() => {});
+    return result;
   } catch (e) {
     try { fs.rmSync(long(tmpDir), { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
     // EPERM/EACCES 在这种「复制几 GB、几万个文件」的场景里多半不是权限：
@@ -231,7 +296,59 @@ async function combineSplitParts(parts, outZip) {
   });
 }
 
+
+// Torch builds are mutually exclusive. A failed probe must not poison the
+// next worker or hide a working installation of a different backend.
+function gpuPlan(minor) {
+  const packs = installedGpuKinds().filter(k => k !== 'rvc').map(kind => {
+    const check = readGpuManifest(kind)?.compute;
+    return { kind, fits: fitsPython(kind, minor), abi: packAbi(kind) || requiredPython(kind),
+      checked: typeof check?.ok === 'boolean', passed: check?.ok === true,
+      adapters: check?.adapters || [], adapter: check?.adapter ?? 0,
+      time: Number(check?.time) || 0, error: check?.error || '', name: check?.name || '' };
+  });
+  const picked = packs.filter(p => p.fits && (!p.checked || p.passed))
+    .sort((a, b) => Number(b.passed) - Number(a.passed) || b.time - a.time)[0];
+  return { packs, selected: picked?.kind || null, active: picked?.passed ? picked.kind : null };
+}
+
+function recordGpuCheck(kind, result) {
+  const manifest = readGpuManifest(kind);
+  if (!manifest || !isGpuKind(kind) || kind === 'rvc') throw new Error('增强包清单不可用');
+  const target = path.join(gpuEnhanceDir(kind), 'manifest.json');
+  const temp = target + '.check';
+  const time = Math.max(Date.now(), ...installedGpuKinds().map(k => (Number(readGpuManifest(k)?.compute?.time) || 0) + 1));
+  manifest.compute = { ok: result.ok === true, time, adapter: result.adapter, adapters: result.adapters, name: String(result.name || '').slice(0, 128),
+    error: String(result.error || '').slice(-350) };
+  fs.writeFileSync(temp, JSON.stringify(manifest, null, 2), 'utf8');
+  fs.renameSync(temp, target);
+}
+
+function applyGpuEnv(env, minor, candidate) {
+  delete env.FUFUMIDI_GPU_KINDS;
+  delete env.FUFUMIDI_DML_DEVICE;
+  delete env.PYTHONPATH;
+  env.FUFUMIDI_DISABLE_GPU = '1';
+  const kind = candidate === undefined ? gpuPlan(minor).selected : candidate;
+  if (!kind || kind === 'rvc' || !installedGpuKinds().includes(kind) || !fitsPython(kind, minor)) return;
+  const view = gpuEnhanceView(kind);
+  env.PYTHONPATH = view;
+  env.FUFUMIDI_GPU_KINDS = kind;
+  delete env.FUFUMIDI_DISABLE_GPU;
+  const adapter = readGpuManifest(kind)?.compute?.adapter;
+  if (kind === 'dml' && Number.isInteger(adapter) && adapter >= 0 && adapter < 64) {
+    env.FUFUMIDI_DML_DEVICE = String(adapter);
+  }
+  if (kind === 'xpu' || kind === 'rocm') {
+    const site = gpuEnhanceSite(kind);
+    const bin = [path.join(site, 'Library', 'bin'), path.join(site, 'Library', 'lib'), path.join(site, 'bin'), path.join(site, 'torch', 'lib')];
+    const key = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+    env[key] = [...bin.filter(p => fs.existsSync(p)), env[key]].filter(Boolean).join(path.delimiter);
+  }
+}
+
 module.exports = {
+  applyGpuEnv, gpuPlan, recordGpuCheck,
   GPU_KINDS,
   KIND_PY,
   KIND_LABEL,

@@ -30,8 +30,16 @@ def vocoder_tag(vocoder):
     return '%08x' % (zlib.crc32(p.encode('utf-8', 'replace')) & 0xffffffff)
 
 
-def phrase_cache_name(phrase_hash, depth, steps, vocoder=None):
+def phrase_cache_name(phrase_hash, depth, steps, vocoder=None, singer=None):
     """乐句 wav 的文件名（含声码器标签，若有覆盖）。"""
     tag = vocoder_tag(vocoder)
     base = 'ds-%016x-depth%.2f-steps%d' % (phrase_hash, depth, steps)
+    revision = getattr(singer, 'cache_revision', '')
+    speaker = getattr(getattr(singer, 'acoustic', None), 'speaker', '')
+    if revision or speaker:
+        # Older builds ignored the chosen depth and step count during synthesis.
+        # Version the key for real banks and retain full precision for depth.
+        import hashlib
+        params = repr((revision, speaker, float(depth))).encode('utf8')
+        base += '-r2-' + hashlib.blake2b(params, digest_size=12).hexdigest()
     return base + ('-voc' + tag if tag else '') + '.wav'

@@ -9,7 +9,7 @@
   · 插件路径支持 .vst3 包目录或包内 DLL（pedalboard 在 Windows 上两种情况实测均需指向 DLL）
 
 宿主解释器不在安装包里（pip 依赖数 GB 级环境）：由 FUFUMIDI_PLUGIN_PYTHON 指定，
-开发机默认回退到 _attic/envs/plugin-uv；找不到时明确报 backend-missing。
+未配置时使用系统 Python；缺少依赖时明确提示用户。
 
 CLI（主进程 main/plugin-host.js 调用；输出单行 JSON）：
   python plugin_render.py list --dir <dir> [--dir ...]
@@ -22,12 +22,9 @@ import json
 import os
 import sys
 import time
+import tempfile
 
 SR_DEFAULT = 48000
-CANDIDATES = [
-    os.environ.get('FUFUMIDI_PLUGIN_PYTHON'),
-    r'E:\Midi\_attic\envs\plugin-uv\Scripts\python.exe',
-]
 
 
 def emit(obj):
@@ -91,36 +88,104 @@ def make_plugin(path):
 
 
 def apply_params(plugin, params):
-    if not params:
-        return []
-    applied = []
+    if not isinstance(params, dict) or len(params) > 64:
+        raise ValueError('VST3 参数格式无效')
     for name, value in params.items():
+        if not isinstance(name, str) or not name or len(name) > 96 or type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError('VST3 参数必须是 0 到 1 的归一化数值')
+        if name not in plugin.parameters:
+            raise ValueError('未知的 VST3 参数：' + name)
+        plugin.parameters[name].raw_value = float(value)
+    return list(params)
+
+
+def _sample_rate(requested, default):
+    if requested is None or requested == 0:
+        return default
+    if not isinstance(requested, int) or not 8000 <= requested <= 192000:
+        raise ValueError('插件采样率必须是 8000 到 192000 Hz 之间的整数')
+    return requested
+
+
+def _fx_audio(sf, path, requested):
+    """Decode to channel-first float32 at the actual rate passed to the plug-in."""
+    import numpy as np
+
+    info = sf.info(path)
+    if info.frames < 1 or info.samplerate <= 0:
+        raise ValueError('输入音频为空或采样率无效')
+    sr = _sample_rate(requested, info.samplerate)
+    frames = (info.frames * sr + info.samplerate // 2) // info.samplerate
+    if frames < 1:
+        raise ValueError('输入音频过短，重采样后不足一帧')
+    # Ordinary RIFF/WAV cannot represent a data chunk >= 4 GiB.
+    width = {'PCM_24': 3, 'PCM_32': 4, 'FLOAT': 4, 'DOUBLE': 8}.get(info.subtype, 2)
+    if frames * info.channels * width >= 2 ** 32:
+        raise ValueError('重采样后超过 WAV 文件大小上限，请缩短选区或降低采样率')
+    if sr == info.samplerate:
+        audio = sf.read(path, dtype='float32', always_2d=True)[0].T
+    else:
+        # The packaged engine includes soxr. A standalone plug-in interpreter
+        # may only have Pedalboard, whose file reader also offers sinc SRC.
         try:
-            plugin.set_parameter(name, float(value))
-            applied.append(name)
-        except Exception:  # noqa: BLE001
-            pass
-    return applied
+            import soxr
+        except ImportError:
+            from pedalboard.io import AudioFile
+            with AudioFile(path).resampled_to(sr) as stream:
+                audio = stream.read(frames)
+        else:
+            source = sf.read(path, dtype='float32', always_2d=True)[0]
+            audio = soxr.resample(source, info.samplerate, sr, quality='VHQ').T
+    if audio.ndim != 2 or audio.shape[0] != info.channels or not audio.shape[1]:
+        raise ValueError('重采样后的音频声道数或长度无效')
+    # Some readers round the last fractional sample down, others round up.
+    if abs(audio.shape[1] - frames) > 1:
+        raise ValueError('重采样后的音频时长不匹配')
+    if audio.shape[1] < frames:
+        audio = np.pad(audio, ((0, 0), (0, frames - audio.shape[1])))
+    audio = audio[:, :frames]
+    if not (np.isfinite(audio.min()) and np.isfinite(audio.max())):
+        raise ValueError('输入音频包含非有限采样值')
+    return audio, sr, info.subtype
+
+
+def _write_fx(sf, path, out, sr, subtype):
+    # A failed render or disk write must not truncate an earlier export.
+    if subtype not in ('PCM_16', 'PCM_24', 'PCM_32', 'FLOAT', 'DOUBLE'):
+        subtype = 'PCM_16'
+    fd, tmp = tempfile.mkstemp(suffix='.wav', dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    try:
+        sf.write(tmp, out.T, sr, subtype=subtype)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def render_fx(args):
     sf = need('soundfile')
-    import numpy as np  # noqa: F401
+    import numpy as np
     t0 = time.time()
+    if os.path.exists(args.out) and os.path.samefile(args.input, args.out):
+        raise ValueError('请另选输出文件，不能覆盖插件输入音频')
+    audio, sr, subtype = _fx_audio(sf, args.input, args.sample_rate)
     plugin = make_plugin(args.plugin)
-    audio, sr = sf.read(args.input, always_2d=True)
-    audio = audio.astype('float32')
-    if args.sample_rate:
-        sr = int(args.sample_rate)
     params = json.loads(args.params) if args.params else {}
     applied = apply_params(plugin, params)
-    out = plugin(audio.T, float(sr), buffer_size=int(args.buffer or 8192))
+    out = plugin(audio, float(sr), buffer_size=int(args.buffer or 8192))
     out = np.asarray(out, dtype='float32')
     if out.ndim == 1:
         out = out.reshape(1, -1)
-    sf.write(args.out, out.T, int(sr))
-    peak = float(np.abs(out).max()) if out.size else 0.0
-    rms = float(np.sqrt((out.astype('float64') ** 2).mean())) if out.size else 0.0
+    if out.shape != audio.shape:
+        raise ValueError('插件输出声道数或时长无效')
+    peak = float(max(abs(out.min()), abs(out.max())))
+    if not np.isfinite(peak):
+        raise ValueError('插件输出包含非有限采样值')
+    # Accumulate in double precision without converting and squaring two
+    # entire copies of a long, high-rate mix.
+    rms = float(np.sqrt(np.einsum('ij,ij->', out, out, dtype=np.float64) / out.size))
+    _write_fx(sf, args.out, out, sr, subtype)
     emit({'ok': True, 'mode': 'fx', 'plugin': plugin.name, 'params': applied,
           'sampleRate': int(sr), 'seconds': round(out.shape[1] / float(sr), 3),
           'peak': round(peak, 5), 'rms': round(rms, 5), 'out': os.path.abspath(args.out),
@@ -128,12 +193,42 @@ def render_fx(args):
     return 0
 
 
+def status(_args):
+    # No VST is loaded while listing local files or checking dependencies.
+    need('numpy')
+    need('soundfile')
+    load_pedalboard()
+    emit({'ok': True})
+
+
+def render_pcm(args):
+    """Process planar little-endian float32 blocks staged by the desktop host."""
+    import numpy as np
+    rate = _sample_rate(args.sample_rate, 0)
+    size = args.frames * args.channels * 4
+    if not rate or args.channels not in (1, 2) or not 0 < size <= 512 * 1024 ** 2 or os.path.getsize(args.input) != size:
+        raise ValueError('音频块大小或格式无效')
+    audio = np.fromfile(args.input, dtype='<f4').reshape(args.channels, args.frames)
+    if not (np.isfinite(audio.min()) and np.isfinite(audio.max())):
+        raise ValueError('输入音频包含非有限采样值')
+    plugin = make_plugin(args.plugin)
+    apply_params(plugin, json.loads(args.params))
+    out = np.asarray(plugin(audio, float(rate), buffer_size=8192), dtype='<f4')
+    if out.ndim == 1:
+        out = out.reshape(1, -1)
+    if out.shape != audio.shape or not (np.isfinite(out.min()) and np.isfinite(out.max())):
+        raise ValueError('VST3 输出声道、时长或采样值无效')
+    with open(args.out, 'xb') as stream:
+        out.tofile(stream)
+    emit({'ok': True, 'sampleRate': rate, 'frames': args.frames, 'channels': args.channels})
+
+
 def render_instrument(args):
     sf = need('soundfile')
     mido = need('mido')
     import numpy as np
     t0 = time.time()
-    sr = int(args.sample_rate or SR_DEFAULT)
+    sr = _sample_rate(args.sample_rate, SR_DEFAULT)
     plugin = make_plugin(args.plugin)
     params = json.loads(args.params) if args.params else {}
     applied = apply_params(plugin, params)
@@ -172,6 +267,16 @@ def render_instrument(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='FuFumidi VST3 离线渲染宿主')
     sub = ap.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('status').set_defaults(func=status)
+    pcm = sub.add_parser('pcm')
+    pcm.add_argument('--plugin', required=True)
+    pcm.add_argument('--in', dest='input', required=True)
+    pcm.add_argument('--out', required=True)
+    pcm.add_argument('--params', default='{}')
+    pcm.add_argument('--sample-rate', type=int, required=True)
+    pcm.add_argument('--frames', type=int, required=True)
+    pcm.add_argument('--channels', type=int, required=True)
+    pcm.set_defaults(func=render_pcm)
     lp = sub.add_parser('list')
     lp.add_argument('--dir', action='append', default=[])
     lp.set_defaults(func=lambda a: (emit({'ok': True, 'plugins': list_plugins(a.dir)}), 0)[1])

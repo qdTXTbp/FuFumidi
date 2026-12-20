@@ -3,11 +3,15 @@
 // - 卡片：用处 + 架构徽标 + 大小 + 状态
 // - 点击卡片 → 右侧详情抽屉（含下载/删除）
 // - 下载中关闭抽屉 → 全屏弹窗实时显示 速度 + 进度（可取消）
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import DiffSingerCatalog from './DiffSingerCatalog.vue';
 import ModelCatalog from '../components/models/ModelCatalog.vue';
+import AudioSources from '../components/models/AudioSources.vue';
+import AudioCompatibility from '../components/models/AudioCompatibility.vue';
+import { audioFormats } from '../core/audio_compatibility750.js';
+import { audioSources } from '../core/audio_sources750.js';
 import UtauVoicebankStore from '../components/utau/UtauVoicebankStore.vue';
 import RvcModelPanel from '../components/cover/RvcModelPanel.vue';
 import { useAppStore } from '../stores/app';
@@ -28,15 +32,17 @@ const bridge = window.fuBridge;
  */
 const TABS = computed(() => [
   { id: 'transcribe', label: t('转录模型'), ic: 'transcribe' },
-  { id: 'separate', label: t('人声分离'), ic: 'mic' },
+  { id: 'separate', label: t('人声分离'), ic: 'splitAudio' },
   { id: 'other', label: t('修复·VR'), ic: 'box' },
-  { id: 'tuning', label: t('调教'), ic: 'spark' },
+  { id: 'tuning', label: t('调教'), ic: 'utau' },
+  { id: 'sources', label: t('更多音源'), ic: 'performance' },
+  { id: 'compatibility', label: t('兼容性'), ic: 'info' },
 ]);
 /** 调教下面的二级分类。id **不是** kind —— 声库那两类各走自己的目录组件。 */
 const TUNING_SUBS = computed(() => [
-  { id: 'models', label: t('调教模型'), ic: 'box' },
+  { id: 'models', label: t('调教模型'), ic: 'model' },
   { id: 'ds', label: t('声库 · DiffSinger'), ic: 'spark' },
-  { id: 'utau', label: t('声库 · UTAU'), ic: 'mic' },
+  { id: 'utau', label: t('声库 · UTAU'), ic: 'utau' },
   { id: 'rvc', label: t('RVC 模型'), ic: 'mic' },
 ]);
 const TUNING_INFO = computed(() => ({
@@ -51,15 +57,22 @@ const SUB_KIND = { models: 'tuning' };
 const route = useRoute();
 const curTab = ref('transcribe');
 const curSub = ref('models');
-const deepLink = String(route.query.m || '');
-if (deepLink === 'rvc') { curTab.value = 'tuning'; curSub.value = 'rvc'; }
-else if (['ds', 'utau', 'models'].includes(deepLink)) { curTab.value = 'tuning'; curSub.value = deepLink; }
+function openCatalog(value) {
+  const link = String(value || '');
+  if (TUNING_SUBS.value.some(item => item.id === link)) {
+    curTab.value = 'tuning';
+    curSub.value = link;
+  } else if (TABS.value.some(item => item.id === link)) {
+    curTab.value = link;
+  }
+}
+watch(() => route.query.m, openCatalog, { immediate: true });
 /** 网格实际按哪个 kind 过滤：调教下看二级，其余看顶层 */
 const listKind = computed(() => (curTab.value === 'tuning' ? (SUB_KIND[curSub.value] || '') : curTab.value));
 const showDs = computed(() => curTab.value === 'tuning' && curSub.value === 'ds');
 const showUtau = computed(() => curTab.value === 'tuning' && curSub.value === 'utau');
 const showRvc = computed(() => curTab.value === 'tuning' && curSub.value === 'rvc');
-const showGrid = computed(() => (curTab.value === 'tuning' ? !!SUB_KIND[curSub.value] : true));
+const showGrid = computed(() => ['transcribe', 'separate', 'other'].includes(curTab.value));
 /** 「调教模型」页用共享目录壳（与两个声库页同形），走 ModelCatalog 而不是通用网格 */
 const isTuningGrid = computed(() => curTab.value === 'tuning' && !!SUB_KIND[curSub.value]);
 /** 二级页 → 用户元数据的 kind（白名单见 main/usermeta.js 的 KINDS）。
@@ -73,20 +86,45 @@ const prog = reactive({});            // id -> {active, percent, speed, received
 const loading = ref(false);
 const detail = ref(null);             // 当前选中模型（详情抽屉）
 
-const tabbedList = computed(() => list.value.filter(m => m.kind === listKind.value));
+const query = ref('');
+const stateFilter = ref('all');
+const archFilter = ref('');
+const category = computed(() => list.value.filter(m => m.kind === listKind.value));
+const architectures = computed(() => [...new Set(category.value.map(m => m.arch).filter(Boolean))]);
+function resetFilters() {
+  query.value = '';
+  stateFilter.value = 'all';
+  archFilter.value = '';
+}
+watch(listKind, resetFilters);
+const tabbedList = computed(() => {
+  if (curTab.value === 'tuning') return category.value;
+  const words = query.value.trim().toLowerCase().split(/\s+/);
+  return category.value.filter(m => {
+    if (archFilter.value && m.arch !== archFilter.value) return false;
+    if (stateFilter.value === 'installed' && !m.exists) return false;
+    if (stateFilter.value === 'available' && (m.external || m.exists || prog[m.id]?.active)) return false;
+    if (stateFilter.value === 'active' && !prog[m.id]?.active) return false;
+    if (stateFilter.value === 'external' && !m.external) return false;
+    const corpus = [m.name, m.id, m.arch, m.use, m.note, m.repo, m.runtime].join(' ').toLowerCase();
+    return words.every(word => corpus.includes(word));
+  });
+});
 // DiffSinger 声库不在 modelList 里，数量从共享 store 取（由 DiffSingerCatalog 拉目录后写入）；
 // 未加载完成前显示「…」而非 0，避免误报「可下载声库数量为 0」。
 function countFor(tb) {
   // 调教 = 声库 + 音色 + 模型，其中 UTAU 声库的数字来自它自己的注册表 ——
   // 硬凑一个合计数只会给出一个错的数字，不如显示「…」。
   if (tb === 'tuning') return null;
+  if (tb === 'sources') return audioSources.length;
+  if (tb === 'compatibility') return audioFormats.length;
   if (tb === 'ds') return vbStore.dsLoaded ? vbStore.dsAvailable : null;
   if (tb === 'utau') return null;
   return list.value.filter(m => m.kind === tb).length;
 }
 function cnt(n) { return n == null ? '…' : String(n); }
 
-function kindIcon(m) { return (m.kind === 'separate' || m.kind === 'tts' || m.kind === 'rvc') ? 'mic' : (m.kind === 'transcribe') ? 'music' : 'box'; }
+function kindIcon(m) { return m.kind === 'separate' ? 'splitAudio' : (m.kind === 'tts' || m.kind === 'rvc') ? 'mic' : m.kind === 'transcribe' ? 'transcribe' : 'model'; }
 /** kind → 给用户看的分类名（详情抽屉用）。
  *  ★ 新增 kind **必须**来这里加一行 —— 漏了会把它显示成「修复工具」，
  *    分类名写错比不显示更糟。 */
@@ -118,7 +156,10 @@ function speedTxt(bps) {
 
 async function refresh() {
   if (!bridge || !bridge.modelList) return;
-  try { list.value = (await bridge.modelList()) || []; } catch (e) { list.value = []; }
+  try {
+    list.value = (await bridge.modelList()) || [];
+    if (detail.value) detail.value = list.value.find(m => m.id === detail.value.id) || null;
+  } catch (e) { list.value = []; detail.value = null; toast(t('加载失败'), 'warn'); }
 }
 function setProg(p) {
   const cur = prog[p.id] || {};
@@ -129,6 +170,7 @@ function setProg(p) {
 function onProgress(p) {
   if (!p || !p.id) return;
   setProg(p);
+  if (p.done && list.value.some(m => m.id === p.id)) refresh();
 }
 
 /* ---------------- 下载 ---------------- */
@@ -137,20 +179,49 @@ function startDownload(m) {
   if (prog[m.id] && prog[m.id].active) return;
   prog[m.id] = { active: true, percent: 0, speed: 0, received: 0, total: 0 };
   bridge.modelDownload(m.id, 'huggingface').then(r => {
-    prog[m.id] = { active: false, percent: 100, done: true, speed: 0 };
-    if (!r || !r.ok) { prog[m.id].error = (r && r.error) || t('下载失败'); prog[m.id].done = false; }
+    prog[m.id] = { active: false, percent: r?.ok ? 100 : 0, done: !!r?.ok, speed: 0 };
+    if (!r?.canceled && !r?.ok) { prog[m.id].error = (r && r.error) || t('下载失败'); prog[m.id].done = false; }
     refresh();
   }).catch(e => {
     prog[m.id] = { active: false, done: false, error: String((e && e.message) || e) };
   });
 }
+const enablingWorldline = ref(false);
+async function enableWorldline() {
+  if (enablingWorldline.value) return;
+  enablingWorldline.value = true;
+  try {
+    await refresh();
+    if (!list.value.some(m => m.runtime === 'worldline-r11' && m.exists)) {
+      toast(t('配置或模型权重缺失，请修复后再使用。'), 'warn');
+      return;
+    }
+    const { useSingerStore } = await import('../stores/singer');
+    const singer = useSingerStore();
+    const updated = await bridge?.saveSettings?.({ utau_engine: 'openutau', utau_renderer: 'WORLDLINE-R1.1' });
+    if (!updated?.ok) throw new Error(updated?.error || t('设置保存失败'));
+    singer.setRenderEnv({ utauEngine: 'openutau', utauRenderer: 'WORLDLINE-R1.1' });
+    toast(t('已启用 OpenUtau 和 Worldline v11，请选择 UTAU 声库试听。'), 'ok');
+    app.setView(singer.activeTrack?.engine === 'utau' && singer.activeTrack?.singer ? 'utau' : 'banks');
+  } catch (e) {
+    toast(e?.message || t('设置保存失败'), 'err');
+  } finally {
+    enablingWorldline.value = false;
+  }
+}
+
 function cancelDownload(id) {
   if (bridge && bridge.modelCancel) bridge.modelCancel(id);
 }
 function deleteModel(m) {
   if (!bridge || !bridge.modelDelete) return;
   if (!window.confirm(t('删除模型「') + m.name + t('」？'))) return;
-  bridge.modelDelete(m.id).then(() => { refresh(); toast(t('已删除'), 'ok'); }).catch(() => toast(t('删除失败'), 'warn'));
+  bridge.modelDelete(m.id).then(r => {
+    if (!r?.ok) throw new Error(r?.error || t('删除失败'));
+    delete prog[m.id];
+    refresh();
+    toast(t('已删除'), 'ok');
+  }).catch(e => toast(e?.message || t('删除失败'), 'warn'));
 }
 
 /* ---------------- 运行时包（2026-10-21 统一下载/管理通道） ----------------
@@ -216,7 +287,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
         <div class="page-title">{{ t('模型管理') }}</div>
         <div class="page-sub">{{ TABS.map(tb => tb.label + ' ' + cnt(countFor(tb.id))).join(' · ') }}</div>
       </div>
-      <button v-if="!showDs" class="btn sm ghost" @click="refresh">{{ t('刷新') }}</button>
+      <button v-if="showGrid" class="btn sm ghost" @click="refresh">{{ t('刷新') }}</button>
     </div>
 
     <!-- 分类页签 -->
@@ -238,17 +309,19 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
          信息密度低、还各带一个图标，视觉上比内容更抢眼） -->
     <!-- 依赖提示只对转录 / 分离那类推理模型有意义；调教页收的是声库、音色与自包含 ONNX，
          对它们不适用（用户要求去掉），所以 tuning 页不显示。 -->
-    <div v-if="!showDs && curTab !== 'tuning'" class="vm-dep-tip">
+    <div v-if="showGrid" class="vm-dep-tip">
       <span class="vm-dep-ic"><Icon name="zap" :size="14" /></span>
       <span>{{ t('下载后请到「资源管理」补全依赖（否则模型可能无法使用）；下载慢可在设置页切换下载源') }}</span>
     </div>
 
-    <div v-if="curTab === 'tuning'" class="vm-tuning-shell">
+    <AudioCompatibility v-if="curTab === 'compatibility'" @catalog="openCatalog" />
+    <AudioSources v-else-if="curTab === 'sources'" />
+    <div v-else-if="curTab === 'tuning'" class="vm-tuning-shell">
       <div class="vm-tuning-head">
         <span class="vm-tuning-ic"><Icon :name="(TUNING_SUBS.find(x => x.id === curSub) || {}).ic || 'box'" :size="18" /></span>
         <div class="vm-tuning-copy"><b>{{ TUNING_INFO[curSub] ? TUNING_INFO[curSub].title : t('调教') }}</b><small>{{ TUNING_INFO[curSub] ? TUNING_INFO[curSub].desc : '' }}</small></div>
         <span class="vm-grow"></span>
-        <button class="btn sm ghost" @click="refresh">{{ t('刷新') }}</button>
+        <button v-if="isTuningGrid" class="btn sm ghost" @click="refresh">{{ t('刷新') }}</button>
       </div>
       <div class="vm-tuning-body">
     <!-- DiffSinger 声库目录（独立板块，非模型卡片的 kind 分组） -->
@@ -271,14 +344,37 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
                   :note="t('调教（歌声合成）用到的模型。Worldline v11 的谐波分离模型就在这里下载。')"
                   :empty-text="t('没有符合条件的调教模型')"
                   @download="startDownload" @remove="deleteModel"
-                  @cancel="(it) => cancelDownload(it.id)" @openExternal="openExternal" />
+                  @cancel="cancelDownload" @openExternal="openExternal">
+      <template #installed="{ item }">
+        <button v-if="item.runtime === 'worldline-r11'" type="button" class="btn sm primary"
+                :disabled="enablingWorldline" @click="enableWorldline">{{ t('启用 UTAU · Worldline v11') }}</button>
+      </template>
+    </ModelCatalog>
       </div>
     </div>
 
-    <!-- 卡片网格（转录 / 分离 / 修复·VR 沿用） -->
-    <Transition v-else-if="showGrid" name="vmfade" mode="out-in">
+    <div v-else class="vm-filter">
+      <label class="vm-search">
+        <Icon name="search" :size="15" />
+        <input v-model="query" type="search" :placeholder="t('搜索名称、用途、架构或来源')" :aria-label="t('搜索名称、用途、架构或来源')">
+      </label>
+      <select v-model="archFilter" :aria-label="t('全部架构')">
+        <option value="">{{ t('全部架构') }}</option>
+        <option v-for="arch in architectures" :key="arch" :value="arch">{{ arch }}</option>
+      </select>
+      <select v-model="stateFilter" :aria-label="t('全部状态')">
+        <option value="all">{{ t('全部状态') }}</option>
+        <option value="installed">{{ t('已安装') }}</option>
+        <option value="available">{{ t('可下载') }}</option>
+        <option value="active">{{ t('下载中') }}</option>
+        <option value="external">{{ t('外部来源') }}</option>
+      </select>
+      <button v-if="query || archFilter || stateFilter !== 'all'" type="button" class="btn sm ghost" @click="resetFilters">{{ t('清除筛选') }}</button>
+      <span aria-live="polite">{{ tabbedList.length }} / {{ category.length }}</span>
+    </div>
+    <Transition v-if="showGrid" name="vmfade" mode="out-in">
       <div class="vm-grid" :key="listKind">
-        <div v-for="(m, i) in tabbedList" :key="m.id" class="vm-card" :class="{ inst: m.exists, down: prog[m.id] && prog[m.id].active }" :style="{ animationDelay: (i * 40) + 'ms' }" @click="detail = m">
+        <div v-for="(m, i) in tabbedList" :key="m.id" class="vm-card" :class="{ inst: m.exists, down: prog[m.id] && prog[m.id].active }" :style="{ animationDelay: (i * 40) + 'ms' }" tabindex="0" @click="detail = m" @keydown.enter.self="detail = m" @keydown.space.prevent.self="detail = m">
           <div class="vm-top" :class="'k-' + (m.kind || 'other')"></div>
           <div class="vm-head">
             <span class="vm-ic"><Icon :name="kindIcon(m)" :size="15" /></span>
@@ -294,13 +390,16 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
             <template v-else>
               <span class="pill" :class="m.exists ? 'on' : (prog[m.id] && prog[m.id].active ? 'run' : 'off')">{{ m.exists ? t('已安装') : (prog[m.id] && prog[m.id].active ? (prog[m.id].percent || 0) + '%' : t('未安装')) }}</span>
               <span class="vm-size">{{ human(prog[m.id] && prog[m.id].received || m.size) }}</span>
+              <button v-if="prog[m.id]?.active" class="btn sm ghost" @click.stop="cancelDownload(m.id)">{{ t('取消') }}</button>
+              <button v-else-if="!m.exists" class="btn sm" @click.stop="startDownload(m)">{{ t('下载') }}</button>
             </template>
           </div>
+          <div v-if="prog[m.id]?.error" class="vm-error" role="alert">{{ prog[m.id].error }}</div>
           <div v-if="prog[m.id] && prog[m.id].active" class="mini-bar"><i :style="{ transform: 'scaleX(' + (((prog[m.id].percent || 0)) / 100) + ')' }"></i></div>
         </div>
         <div v-if="!tabbedList.length" class="vm-empty">
           <div class="vm-empty-ic"><Icon name="box" :size="30" /></div>
-          <b>{{ t('该分类暂无模型') }}</b>
+          <b>{{ category.length ? t('没有匹配的模型') : t('该分类暂无模型') }}</b>
         </div>
       </div>
     </Transition>
@@ -387,6 +486,13 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
 
 /* ===== 卡片网格 ===== */
 .vm-import { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 10px 12px; border: 1px dashed var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
+.vm-filter { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; margin-bottom: var(--sp-4); font-size: var(--fs-sm); color: var(--steel); }
+.vm-search, .vm-filter select { min-height: 34px; padding: 0 var(--sp-3); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); color: var(--ink); }
+.vm-search { display: flex; align-items: center; gap: var(--sp-2); flex: 1 1 240px; }
+.vm-search:focus-within { border-color: var(--brand-coral); }
+.vm-search input { min-width: 0; flex: 1; border: 0; background: transparent; color: inherit; font: inherit; outline: none; }
+.vm-filter select { max-width: 100%; font: inherit; }
+.vm-error { color: var(--t-err); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .vm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(238px, 1fr)); gap: var(--sp-4); }
 .vm-card { position: relative; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 14px 16px 12px; background: var(--surface); cursor: pointer; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 128px; transition: transform var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out), border-color var(--motion-base) var(--ease-out); }
 .vm-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-lg); border-color: color-mix(in srgb, var(--brand-coral) 40%, transparent); }
@@ -413,7 +519,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
 .vm-name-line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .vm-best { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--t-warn); background: linear-gradient(135deg, var(--data-2), var(--data-3)); padding: 1px 6px; border-radius: var(--r-lg); line-height: 15px; }
 .vm-use { font-size: var(--fs-sm); color: var(--slate); line-height: 1.6; flex: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.vm-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 2px; }
+.vm-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1); margin-top: 2px; }
 .pill { font-size: var(--fs-xs); font-weight: 700; padding: 2px 8px; border-radius: var(--r-lg); letter-spacing: .2px; }
 .pill.on { background: color-mix(in srgb, var(--ok,var(--t-ok)) 14%, transparent); color: var(--ok,var(--t-ok)); }
 .pill.run { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }

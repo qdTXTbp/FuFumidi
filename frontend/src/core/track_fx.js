@@ -45,10 +45,13 @@ function makeImpulse(ctx, seconds, decay) {
   const len = Math.max(1, Math.floor(clamp(num(seconds, 2), 0.1, 8) * sr));
   const buf = ctx.createBuffer(2, len, sr);
   const k = clamp(num(decay, 2.5), 0.5, 8);
+  // 同一配置使用同一份脉冲响应，重放和导出不会随机改变空间感。
+  let seed = 0x71509;
   for (let c = 0; c < 2; c++) {
     const d = buf.getChannelData(c);
     for (let i = 0; i < len; i++) {
-      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, k);
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      d[i] = (seed / 2147483648 - 1) * Math.pow(1 - i / len, k);
     }
   }
   return buf;

@@ -55,10 +55,18 @@ test('plugin center GUI: legacy hint, run command, iframe isolation and restart 
       '  ctx.commands.register("echo", () => ctx.settings.get("preset") || null);',
       '  ctx.commands.register("record", (p) => { ctx.settings.set("record", p); return true; });',
       '  ctx.commands.register("results", () => ctx.settings.get("record") || null);',
+      '  ctx.commands.register("pulse", () => { ctx.ui.broadcast("progress", { step: 42 }); return true; });',
+      '  ctx.commands.register("notice", () => { ctx.ui.notify("worker ready", "ok"); return true; });',
+      '  ctx.commands.register("heard", p => ctx.settings.set("heard", p));',
+      '  ctx.commands.register("events", () => ctx.settings.get("heard") || []);',
       '};',
     ].join('\n'),
     'ui.js': [
       '(function () {',
+      '  var heard = [];',
+      '  function receive(ev) { heard.push(ev.detail.step); window.fuBridge.plugins.invoke(null, "heard", heard); toast("panel " + ev.detail.step, "ok"); }',
+      '  window.addEventListener("fuplugin:swarmui:progress", receive);',
+      '  window.addEventListener("fuplugin:swarmother:progress", receive);',
       '  async function run() {',
       '    var out = { own: null, ownErr: "", ownExplicit: null, explicitErr: "", crossErr: "", crossValue: null };',
       '    try { out.own = await window.fuBridge.plugins.invoke(null, "hello", { name: "iframe" }); } catch (e) { out.ownErr = String((e && e.message) || e); }',
@@ -71,11 +79,12 @@ test('plugin center GUI: legacy hint, run command, iframe isolation and restart 
     ].join('\n'),
   });
   writePlugin(path.join(pluginsDir, 'swarmother'), {
-    id: 'swarmother', name: 'Swarm Other', version: '1.0.0', entry: 'index.js', apiVersion: 1, permissions: ['commands', 'settings'], commands: ['getcount'],
+    id: 'swarmother', name: 'Swarm Other', version: '1.0.0', entry: 'index.js', apiVersion: 1, permissions: ['commands', 'settings', 'ui'], commands: ['getcount'],
   }, {
     'index.js': [
       'module.exports = ctx => {',
       '  ctx.commands.register("getcount", () => ctx.settings.get("count") || 0);',
+      '  ctx.commands.register("pulse", () => { ctx.ui.broadcast("progress", { step: 77 }); return true; });',
       '  ctx.commands.register("secret", () => { ctx.settings.set("count", (ctx.settings.get("count") || 0) + 1); return "secret-called"; });',
       '};',
     ].join('\n'),
@@ -146,6 +155,13 @@ test('plugin center GUI: legacy hint, run command, iframe isolation and restart 
     // 应用宿主本身可以调用另一个插件，证明该插件存在且可用。
     const directOther = await app.eval("window.fuBridge.plugins.invoke('swarmother','getcount',{}).then(r => r.ok)");
     assert.equal(directOther, true);
+    const invoke = (id, command) => app.eval("window.fuBridge.plugins.invoke(" + JSON.stringify(id) + "," + JSON.stringify(command) + ",{})");
+    assert.equal((await invoke('swarmother', 'pulse')).ok, true);
+    assert.equal((await invoke('swarmui', 'pulse')).ok, true);
+    await waitValue(app, "document.querySelector('.toast-wrap')?.innerText.includes('[swarmui] panel 42')");
+    assert.deepEqual((await invoke('swarmui', 'events')).result, [42], '另一插件的同名消息不得送进当前窗口');
+    assert.equal((await invoke('swarmui', 'notice')).ok, true);
+    await waitValue(app, "document.querySelector('.toast-wrap')?.innerText.includes('[swarmui] worker ready')");
     await app.click('.plugin-host-head .icon-btn');
     await app.waitFor("!document.querySelector('.plugin-host-frame')");
 

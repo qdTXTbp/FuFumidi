@@ -8,6 +8,7 @@ asarUnpack:
   - "**/*.node"
 files:
   - "**/*"
+  - "!_artifacts/**"
   - "!dist/**"
   - "!release/**"
   - "!release-base/**"

@@ -10,27 +10,29 @@
  * @typedef {{id:string, tab:string, label:string, hint?:string, aliases?:string[]}} SettingEntry
  */
 export const SETTINGS_INDEX = [
-
-
-
-
-
-
-
+  { id: 'sound', tab: 'sound', label: '音效', aliases: ['音量', '提示音', 'sound', 'volume', '音量調整'] },
   { id: 'engine_mode', tab: 'feature', label: '默认引擎模式', hint: '转录新音频时默认使用的识别引擎', aliases: ['识别引擎', 'basic_pitch', 'piano', 'demucs', '模型'] },
   { id: 'perf_mode', tab: 'feature', label: '默认性能模式', hint: '最高质量 / 均衡 / 低配省资源', aliases: ['性能', 'CPU', '省资源', 'perf'] },
   { id: 'output_dir', tab: 'feature', label: '默认输出目录', hint: '转录 / 分离结果的保存位置', aliases: ['保存目录', '转录目录', 'output', '路径'] },
   { id: 'export_dir', tab: 'feature', label: '导出默认目录', hint: 'MusicXML / MIDI / 图片 / 音频 / 视频保存框默认打开的文件夹', aliases: ['导出目录', 'XML', 'MusicXML', '批量导出', '下载文件夹', '保存目录', 'export'] },
-  { id: 'expert_mode', tab: 'feature', label: '专家模式', hint: '显示 OMR / 翻唱 / GPU 等高级入口', aliases: ['高级', 'advanced', 'OMR', '翻唱', 'GPU'] },
-  { id: 'ai_mode', tab: 'feature', label: 'AI 生成（可选）', hint: '本地生成命令；产物带 AI 标注（默认关）', aliases: ['ai', '生成', '人工智能', 'ace-step', '本地模型'] },
-  { id: 'vst3_mode', tab: 'feature', label: 'VST3 离线渲染（可选）', hint: '自备 pedalboard 宿主与 .vst3 插件；不随包分发', aliases: ['vst', 'vst3', '插件', 'pedalboard', '插件宿主'] },
+  { id: 'expert_mode', tab: 'feature', label: '专家模式', hint: '显示 AI 等高级设置', aliases: ['高级', 'advanced', 'OMR', '翻唱'] },
+  { id: 'ai_mode', tab: 'feature', label: 'AI 生成（可选）', aliases: ['ai', '生成', '人工智能', '平台', '创作助手', 'provider', '助手'] },
+  { id: 'batch_concurrency', tab: 'feature', label: '批量并发转录', aliases: ['批处理', 'batch'] },
+  { id: 'name_rule', tab: 'feature', label: '导出命名规则', aliases: ['文件名', '命名', 'filename'] },
+  { id: 'guide', tab: 'feature', label: '新手引导', aliases: ['帮助', '课程', '音乐工坊', 'help', 'tutorial'] },
   { id: 'file_assoc', tab: 'feature', label: '文件关联', hint: '双击 .mid 时用本应用打开', aliases: ['关联', '默认打开', 'midi'] },
   { id: 'watch_dir', tab: 'feature', label: '监视文件夹', hint: '新文件自动导入曲库', aliases: ['自动导入', '监视', 'watch'] },
-  { id: 'hotkeys', tab: 'keys', label: '快捷键', hint: '全局快捷键绑定与录制', aliases: ['热键', 'shortcut', 'keybind', '按键'] },
+  { id: 'hotkeys', tab: 'keys', label: '应用内快捷键', aliases: ['快捷键', '热键', 'shortcut', 'keybind', '按键', '录制'] },
+  { id: 'global_hotkeys', tab: 'keys', label: '全局热键（系统级）', aliases: ['桌面', '后台', '热键', 'hotkey', 'global', '录制'] },
+  { id: 'playback', tab: 'keys', label: '播放：跳空白与方向键', aliases: ['快进', '长按', '开头静音', '步长', '倍速', 'seek'] },
   { id: 'update_channel', tab: 'update', label: '更新通道', hint: '稳定版 / 内测版', aliases: ['更新', '内测', 'beta', 'channel'] },
-  { id: 'update_check', tab: 'update', label: '检查更新', hint: '立即检查并下载新版本', aliases: ['升级', '新版本', 'update'] },
+  { id: 'update_check', tab: 'update', label: '检查更新', hint: '查看可用版本和更新说明', aliases: ['升级', '新版本', 'update'] },
   { id: 'download_source', tab: 'update', label: '下载源', hint: '自动 / 国内 / 全球', aliases: ['下载速度', '镜像', 'cnb', 'github'] },
-  { id: 'gpu_install', tab: 'gpu', label: 'GPU 加速', hint: '下载 CUDA 增强包并启用推理加速', aliases: ['显卡', 'cuda', '加速', 'gpu'] },
+  { id: 'speedtest', tab: 'update', label: '线路测速', aliases: ['下载速度', 'speedtest'] },
+  { id: 'autostart', tab: 'update', label: '开机自启', aliases: ['启动', 'autostart'] },
+  { id: 'tray', tab: 'update', label: '最小化 / 关闭到托盘', aliases: ['后台', 'tray'] },
+  { id: 'data_root', tab: 'update', label: '数据目录', aliases: ['存储', '清理', '缓存', 'cache'] },
+  { id: 'gpu_install', tab: 'gpu', label: 'GPU 加速', aliases: ['显卡', 'cuda', '加速', 'gpu', 'amd', 'intel', 'xpu', 'rocm', 'directml', 'nvidia', '增强包'] },
   { id: 'cloud_account', tab: 'cloud', label: '云同步', hint: '账号登录 / 同步歌曲与设置', aliases: ['同步', '云', '账号', 'cloud'] },
   { id: 'feedback', tab: 'feedback', label: '反馈', hint: '报告问题 / 提出建议', aliases: ['问题', '建议', 'bug', 'feedback'] },
 ];
@@ -41,28 +43,28 @@ function norm(s) {
 
 /**
  * 搜索设置项。
- * 排序：精确 > 前缀 > 包含；label 命中权重高于 hint/aliases；同分按索引顺序。
+ * 排序：精确 > 前缀 > 包含；别名精确匹配排在标题部分命中前；同分按索引顺序。
  * @param {string} query
  * @param {number} limit
  * @returns {SettingEntry[]}
  */
-export function searchSettings(query, limit = 12) {
+export function searchSettings(query, limit = 12, translate = s => s, extra = []) {
   const q = norm(query);
   if (!q) return [];
   const lim = Math.max(1, Math.min(50, Number(limit) || 12));
   const out = [];
-  SETTINGS_INDEX.forEach((e, i) => {
-    const label = norm(e.label);
-    const hint = norm(e.hint);
+  [...SETTINGS_INDEX, ...extra].forEach((e, i) => {
+    const labels = [norm(e.label), norm(translate(e.label))];
+    const hints = e.hint ? [norm(e.hint), norm(translate(e.hint))] : [];
     const aliases = (e.aliases || []).map(norm);
     let score = 0;
-    if (label === q) score = 100;
-    else if (label.startsWith(q)) score = 80;
-    else if (label.includes(q)) score = 60;
-    else if (aliases.some((a) => a === q)) score = 55;
+    if (labels.includes(q)) score = 100;
+    else if (labels.some(a => a.startsWith(q))) score = 80;
+    else if (aliases.some(a => a === q)) score = 65;
+    else if (labels.some(a => a.includes(q))) score = 60;
     else if (aliases.some((a) => a.startsWith(q))) score = 40;
     else if (aliases.some((a) => a.includes(q))) score = 30;
-    else if (hint.includes(q)) score = 20;
+    else if (hints.some(a => a.includes(q))) score = 20;
     if (score > 0) out.push({ entry: e, score, order: i });
   });
   out.sort((a, b) => b.score - a.score || a.order - b.order);
@@ -85,7 +87,7 @@ export function tabsOfHits(hits) {
 export function validateSettingsIndex(tabs) {
   const problems = [];
   const ids = new Set();
-  const allowed = new Set(Array.isArray(tabs) && tabs.length ? tabs : ['appearance', 'gpu', 'feature', 'keys', 'cloud', 'update', 'feedback']);
+  const allowed = new Set(Array.isArray(tabs) && tabs.length ? tabs : ['sound', 'gpu', 'feature', 'keys', 'cloud', 'update', 'feedback']);
   for (const e of SETTINGS_INDEX) {
     if (!e || !e.id) problems.push({ kind: 'invalid', detail: '设置项缺 id' });
     else if (ids.has(e.id)) problems.push({ kind: 'duplicate', detail: '设置项 id 重复：' + e.id });

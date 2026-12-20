@@ -1,21 +1,32 @@
 appId: com.fufumidi.app
-electronVersion: 33.4.11
+electronVersion: 38.8.6
 productName: FuFumidi
 directories:
   output: release-ci
 asarUnpack:
   - "engine/**"
   - "**/*.node"
+  - "renderer/vendor/soundfonts/**"
+  - "renderer/dist/vendor/js-synth/**"
+  - "renderer/dist/wallpapers/**"
 files:
-  - "**/*"
-  - "!dist/**"
-  - "!release/**"
-  - "!release-base/**"
-  - "!release-ci/**"
-  - "!.git/**"
-  - "!build.js"
-  - "!electron-builder*.yml"
-  - "!ci-resources/**"
+  - "main.js"
+  - "main/**"
+  - "preload*.js"
+  - "plugin-*.js"
+  - "plugins/**"
+  - "integrity.js"
+  - "runtime-requirements.json"
+  - "LICENSE"
+  - "build/icon.*"
+  - "renderer/**"
+  - "engine/**"
+  - "!engine/tests/**"
+  - "!engine/._pt_*/**"
+  - "!**/__pycache__/**"
+  - "!**/*.pyc"
+  - "!**/*.log"
+  - "!_artifacts/**"
 extraResources:
   - from: "ci-resources/python"
     to: python

@@ -28,11 +28,6 @@ from singing.openutau.classic import worldline_renderer as WR  # noqa: E402
 #: 随包 mel 模型的 sha256（来源与上游 commit 见 docs/VENDOR.md）
 MEL_SHA256 = "1493ffc868c6fb8b66104e2c6a2902cbf1a8c02bb09215db014f02e9d0e82f94"
 
-#: 机器上装好的通用声码器（与 test_diffsinger_multilang.py 同款约定）
-INSTALLED_VOCODER = (r"E:\Midi\FuFumidi\FuFumidiData\diffsinger\vocoder"
-                     r"\nsf_hifigan_44.1k_hop512_128bin_2024.02.onnx")
-
-
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """默认不看机器上的环境变量，否则测的就不是被测代码了。"""
@@ -110,16 +105,29 @@ def test_synth_r2_is_no_longer_a_stub():
     assert WR.WorldlineRenderer(version=20).hop_size == 512
 
 
-def _vocoder_or_skip():
-    """优先用环境变量/数据根；都没有就看本机装好的那份。"""
-    try:
-        return WR.resolve_r2_vocoder()
-    except RuntimeError:
-        pass
-    if os.path.isfile(INSTALLED_VOCODER):
-        os.environ["FUFUMIDI_R2_VOCODER"] = INSTALLED_VOCODER
-        return INSTALLED_VOCODER
-    pytest.skip("本机没有 128bin/512hop 声码器")
+def _test_vocoder(tmp_path):
+    """Exercise the actual bundled mel graph without an installed voicebank."""
+    import numpy as np
+    import onnx
+    from onnx import helper as h, TensorProto as t, numpy_helper
+
+    path = tmp_path / 'vocoder.onnx'
+    # The test projection uses the bundled 128-bin mel output. The 512 samples
+    # produced per frame make the exact padding and fade assertions meaningful.
+    graph = h.make_graph([
+        h.make_node('MatMul', ['mel', 'projection'], ['frames']),
+        h.make_node('Reshape', ['frames', 'shape'], ['samples']),
+    ], 'test-vocoder', [
+        h.make_tensor_value_info('mel', t.FLOAT, [1, 'n', 128]),
+        h.make_tensor_value_info('f0', t.FLOAT, [1, 'n']),
+    ], [h.make_tensor_value_info('samples', t.FLOAT, [1, 'samples_count'])], [
+        numpy_helper.from_array(np.full((128, 512), 1 / 128, dtype=np.float32), 'projection'),
+        numpy_helper.from_array(np.array([1, -1], dtype=np.int64), 'shape'),
+    ])
+    model = h.make_model(graph, ir_version=8, opset_imports=[h.make_opsetid('', 13)])
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+    return str(path)
 
 
 def _shape(T):
@@ -149,11 +157,18 @@ def test_r2_pad_matches_upstream():
         assert np.allclose(f0p[left:left + T], f0) and np.allclose(app[left:left + T], ap)
 
 
-def test_r2_synthesize_chain_and_frame_padding():
+@pytest.mark.parametrize('source', ['synthetic', 'external'])
+def test_r2_synthesize_chain_and_frame_padding(tmp_path, monkeypatch, source):
     """端到端：合成特征 → mel → 波形；输出**只留 T 帧**并做首尾淡入淡出。"""
     pytest.importorskip("onnxruntime")
     np = pytest.importorskip("numpy")
-    _vocoder_or_skip()
+    if source == 'external':
+        path = os.environ.get('DS_TEST_VOCODER')
+        if not path or not os.path.isfile(path):
+            pytest.skip('Set DS_TEST_VOCODER to a test 128bin/512hop vocoder')
+    else:
+        path = _test_vocoder(tmp_path)
+    monkeypatch.setenv('FUFUMIDI_R2_VOCODER', path)
 
     S = WR.FFT_SIZE // 2 + 1
     assert S == 1025, "WORLD 特征宽 = fftSize/2+1"

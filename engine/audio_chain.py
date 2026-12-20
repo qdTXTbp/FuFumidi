@@ -19,7 +19,6 @@
 """
 
 import os
-import shutil
 import tempfile
 import time
 
@@ -63,6 +62,40 @@ def _dbfs(x):
     return 20.0 * math.log10(max(float(x), 1e-9))
 
 
+# 按全曲帧号分批。频谱只留当前批次，安静帧仍按整曲分位数选取。
+_SPECTRUM_BATCH = 512
+
+
+def _spectra(x, sr, width, overlap, *, synthesis=False, selected=None):
+    import numpy as np
+    from scipy.signal import stft
+    hop = width - overlap
+    if not 0 < hop <= width:
+        raise ValueError("invalid STFT overlap")
+    half = width // 2
+    count = 1 + (len(x) + 2 * half - width + hop - 1) // hop
+    # 反变换时多取两端贡献重叠相加的邻帧，裁掉保护区后再拼接。
+    pad = (half + hop - 1) // hop if synthesis else 0
+    for start in range(0, count, _SPECTRUM_BATCH):
+        stop = min(count, start + _SPECTRUM_BATCH)
+        if selected is not None and not selected[start:stop].any():
+            continue
+        first, last = max(0, start - pad), min(count, stop + pad)
+        lo, hi = first * hop - half, (last - 1) * hop - half + width
+        part = x[max(0, lo):hi]
+        if lo < 0 or hi > len(x):
+            part = np.pad(part, (max(0, -lo), max(0, hi - len(x))))
+        # 估计噪声时只需安静帧。按原帧序拼成不重叠的窗口，跳过其余帧的 FFT。
+        if selected is not None:
+            windows = np.lib.stride_tricks.sliding_window_view(part, width)[::hop]
+            part = windows[selected[start:stop]].reshape(-1)
+        # 保留整曲 stft 的 padded=True 计算精度。即使块已对齐，
+        # 关闭该参数也会使部分 SciPy 版本切换到单精度 FFT。
+        _, _, z = stft(part, fs=sr, nperseg=width, noverlap=0 if selected is not None else overlap,
+                       boundary=None, padded=True)
+        yield first, start, stop, z
+
+
 def measure(wav, sr, nperseg=1024, noverlap=768, quiet_frac=0.2):
     """音频体检：噪声底 / 动态范围 / 峰值 / 削波 / 安静段高频占比（**只报数据，不自动判定**）。
 
@@ -89,27 +122,27 @@ def measure(wav, sr, nperseg=1024, noverlap=768, quiet_frac=0.2):
                  'clipped_pct': round(float((np.abs(x) >= 0.999).mean() * 100.0), 3),
                  'silent': level < SILENT_DBFS})
     try:
-        from scipy.signal import stft
-        _, _, Z = stft(x, fs=sr, nperseg=min(nperseg, max(64, len(x) // 2)), noverlap=noverlap)
-        mag = np.abs(Z)
-        if mag.size == 0:
-            return base
-        fe = (mag ** 2).sum(axis=0)
-        k = max(1, int(quiet_frac * fe.size))
-        idx = np.argsort(fe)[:k] if fe.size > 1 else np.arange(fe.size)
-        q = mag[:, idx]
-        freqs = np.linspace(0, sr / 2.0, mag.shape[0])
+        width = min(nperseg, max(64, len(x) // 2))
+        freqs = np.linspace(0, sr / 2.0, width // 2 + 1)
         band = (freqs >= 300.0) & (freqs <= min(6000.0, sr / 2.0))
-        qb = q[band] if band.any() else q
-        geo = np.exp(np.log(qb + 1e-12).mean(axis=0))
-        ari = qb.mean(axis=0) + 1e-12
-        quiet_lvl = _dbfs(float(np.sqrt((q ** 2).mean())))
-        tot = float((q ** 2).sum()) or 1e-20
         hint_band = (freqs > 3000.0) & (freqs < sr / 2.0)
-        hf = float(((q[hint_band] ** 2).sum()) / tot) if hint_band.any() else 0.0
+        energies, highs, flatness = [], [], []
+        for _, _, _, z in _spectra(x, sr, width, noverlap):
+            mag = np.abs(z)
+            power = mag ** 2
+            energies.append(power.sum(axis=0))
+            highs.append(power[hint_band].sum(axis=0))
+            qb = mag[band] if band.any() else mag
+            geo = np.exp(np.log(qb + 1e-12).mean(axis=0))
+            flatness.append(geo / (qb.mean(axis=0) + 1e-12))
+        fe = np.concatenate(energies)
+        idx = np.argsort(fe)[:max(1, int(quiet_frac * fe.size))]
+        quiet = fe[idx]
+        quiet_lvl = _dbfs(float(np.sqrt(quiet.mean() / len(freqs))))
+        hf = float(np.concatenate(highs)[idx].sum()) / (float(quiet.sum()) or 1e-20)
         base.update({
             'noise_dbfs': round(quiet_lvl, 1),
-            'quiet_flatness': round(float(np.mean(geo / ari)), 3),
+            'quiet_flatness': round(float(np.mean(np.concatenate(flatness)[idx])), 3),
             'hiss_ratio': round(hf, 4),
             'dynamic_range_db': round(level - quiet_lvl, 1),
         })
@@ -147,26 +180,33 @@ def _frame_energy(mag):
     return (mag ** 2).sum(axis=0)
 
 
+def _energy_profile(x, sr, width, overlap):
+    import numpy as np
+    return np.concatenate([_frame_energy(np.abs(z)) for _, _, _, z in
+                           _spectra(x, sr, width, overlap)])
+
+
+def _quiet_stats(fe):
+    import numpy as np
+    if fe.size < 8:
+        return 0.0, 0.0
+    e10, e50 = np.percentile(fe, [10, 50])
+    if e10 <= 0 or e50 <= 0:
+        return 0.0, 0.0
+    return (round(10.0 * float(np.log10(e50 / e10)), 1),
+            round(float((fe <= e10 * 2.0).mean()), 3))
+
+
 def quiet_frame_stats(wav, sr, nperseg=1024, noverlap=768):
     """安静帧统计：返回 (动态跨度 dB, 接近噪声底的帧占比)。失败返回 (0, 0)。"""
     try:
         import numpy as np
-        from scipy.signal import stft
         x = np.asarray(wav, dtype='float32')
-        if len(x) < nperseg * 2:
-            return 0.0, 0.0
-        _, _, Z = stft(x, fs=sr, nperseg=nperseg, noverlap=noverlap)
-        fe = _frame_energy(np.abs(Z))
-        if fe.size < 8:
-            return 0.0, 0.0
-        e10 = float(np.percentile(fe, 10))
-        e50 = float(np.percentile(fe, 50))
-        if e10 <= 0 or e50 <= 0:
-            return 0.0, 0.0
-        return (round(10.0 * float(np.log10(e50 / e10)), 1),
-                round(float((fe <= e10 * 2.0).mean()), 3))
+        if len(x) >= nperseg * 2:
+            return _quiet_stats(_energy_profile(x, sr, nperseg, noverlap))
     except Exception:
-        return 0.0, 0.0
+        pass
+    return 0.0, 0.0
 
 
 def can_denoise(wav, sr, min_spread_db=6.0, min_quiet_frac=0.05):
@@ -182,6 +222,33 @@ def can_denoise(wav, sr, min_spread_db=6.0, min_quiet_frac=0.05):
     return spread_db >= min_spread_db and quiet_frac >= min_quiet_frac
 
 
+def _synthesize_block(spectrum, sr, width, overlap):
+    """常用 75% 重叠按步长批量叠加，保留从旧帧到新帧的浮点加法顺序。"""
+    hop = width - overlap
+    if width != 4 * hop:
+        from scipy.signal import istft
+        return istft(spectrum, fs=sr, nperseg=width, noverlap=overlap)[1]
+
+    import numpy as np
+    from scipy.fft import irfft
+    from scipy.signal import get_window
+    frames = irfft(spectrum.T, n=width)
+    window = get_window('hann', width).astype(frames.dtype)
+    frames *= window.sum()
+    frames *= window
+    # 一帧占四个步长。同一输出行里，上一帧的尾部先于下一帧的头部累加。
+    count = len(frames)
+    audio = np.zeros((count + 3, hop), dtype=frames.dtype)
+    weights = np.zeros_like(audio)
+    for i in (3, 2, 1, 0):
+        block = slice(i * hop, (i + 1) * hop)
+        audio[i:i+count] += frames[:, block]
+        weights[i:i+count] += window[block] ** 2
+    # 去掉两端半窗，剩余区域至少有一个非零 Hann 权重。
+    audio[2:-2] /= weights[2:-2]
+    return audio[2:-2].reshape(-1)
+
+
 def denoise_spectral(wav, sr, alpha=1.5, floor=0.12, nperseg=1024, noverlap=768):
     """改进版谱减法：噪声谱取**安静帧**，用软增益（Wiener 式）并留增益下限 floor。
 
@@ -194,30 +261,36 @@ def denoise_spectral(wav, sr, alpha=1.5, floor=0.12, nperseg=1024, noverlap=768)
     """
     try:
         import numpy as np
-        from scipy.signal import stft, istft
-    except Exception:
-        return wav
-    x = np.asarray(wav, dtype='float32')
-    if len(x) < nperseg * 2 or not can_denoise(wav, sr):
-        return wav
-    try:
-        _, _, Z = stft(x, fs=sr, nperseg=nperseg, noverlap=noverlap)
-        mag = np.abs(Z)
-        phase = np.angle(Z)
-        fe = _frame_energy(mag)
-        if fe.size == 0:
+        x = np.asarray(wav, dtype='float32')
+        if len(x) < nperseg * 2:
             return wav
-        e10 = float(np.percentile(fe, 10))
-        idx = np.where(fe <= e10 * 2.0)[0]
-        if idx.size == 0:
+        fe = _energy_profile(x, sr, nperseg, noverlap)
+        spread, fraction = _quiet_stats(fe)
+        if spread < 6.0 or fraction < 0.05:
             return wav
-        noise = mag[:, idx].mean(axis=1, keepdims=True)
-        gain = np.maximum(1.0 - float(alpha) * noise / (mag + 1e-12), float(floor))
-        _, out = istft((gain * mag) * np.exp(1j * phase), fs=sr, nperseg=nperseg, noverlap=noverlap)
-        out = np.asarray(out[:len(x)], dtype='float32')
-        if not np.isfinite(out).all():
-            return wav                      # 数值异常就退回原音频，绝不输出坏数据
-        return out
+        selected = fe <= float(np.percentile(fe, 10)) * 2.0
+        # 沿时间轴以原来的 float32 顺序累加。分块求和再平均会改变
+        # 低电平样本的量化方向，进而改变模型在阈值附近的起音判断。
+        total = np.zeros(nperseg // 2 + 1, dtype=np.float32)
+        for _, _, _, z in _spectra(x, sr, nperseg, noverlap, selected=selected):
+            magnitudes = np.abs(z)
+            magnitudes[:, 0] += total
+            np.add.accumulate(magnitudes, axis=1, out=magnitudes)
+            total[:] = magnitudes[:, -1]
+        noise = total[:, None] / float(selected.sum())
+        hop = nperseg - noverlap
+        out = np.empty_like(x)
+        for first, start, stop, z in _spectra(x, sr, nperseg, noverlap, synthesis=True):
+            a, b = start * hop, min(len(x), stop * hop)
+            if a >= b:
+                break
+            mag = np.abs(z)
+            gain = np.maximum(1.0 - float(alpha) * noise / (mag + 1e-12), float(floor))
+            filtered = (gain * mag) * np.exp(1j * np.angle(z))
+            part = _synthesize_block(filtered, sr, nperseg, noverlap)
+            offset = (start - first) * hop
+            out[a:b] = part[offset:offset + b - a]
+        return out if np.isfinite(out).all() else wav
     except Exception:
         return wav
 
@@ -270,21 +343,12 @@ def make_strong_runner(log_cb=None):
     return run
 
 
-def _write_tmp(mono, sr):
-    import soundfile as sf
-    fd, p = tempfile.mkstemp(prefix='fufumidi-chain-', suffix='.wav')
-    os.close(fd)
-    sf.write(p, mono, sr, subtype='PCM_16')
-    return p
-
-
-def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None):
+def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None, *, measure_after=True):
     """链路本体：高通 → 降噪 → 归一。返回 (mono, sr, 记录)。任何一步失败都退回原音频。"""
     import numpy as np
     before = measure(mono, sr)
     mode = resolve_mode(params)
     applied = []
-    own_tmp = None
     # ★ 高通**不默认启用**：2026-10-15 用「已知旋律 + 6dB 噪声」的基准测出来它是**有害的** ——
     #   加上 45Hz 高通后假音符 16 → 239（同一段音频、同一电平、过滤后 RMS 一致），
     #   在真实现场录音上也一致（69 → 220 个音符）。它本来是"去隆隆声"的好意，
@@ -297,10 +361,15 @@ def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None):
     if mode == 'strong':
         done = False
         if strong_runner is not None and not before['silent']:
-            if tmp_path is None:
-                tmp_path = _write_tmp(mono, sr)
-                own_tmp = tmp_path
+            # Never infer ownership of a directory from a file path. The caller
+            # owns tmp_path. For arrays we allocate a private scratch directory.
+            scratch = None
             try:
+                if tmp_path is None:
+                    import soundfile as sf
+                    scratch = tempfile.TemporaryDirectory(prefix='fufumidi-chain-', ignore_cleanup_errors=True)
+                    tmp_path = os.path.join(scratch.name, 'input.wav')
+                    sf.write(tmp_path, mono, sr, subtype='PCM_16')
                 new_path = strong_runner(tmp_path)
                 if new_path and os.path.isfile(new_path):
                     import soundfile as sf
@@ -310,6 +379,9 @@ def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None):
                     done = True
             except Exception as e:
                 _log(log_cb, '[预处理] 强降噪模型失败：%s' % e)
+            finally:
+                if scratch is not None:
+                    scratch.cleanup()
         if done:
             applied.append('model')
         else:
@@ -317,8 +389,9 @@ def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None):
                         '到资源中心下载「降噪 · UVR-DeNoise」后重试')
             actual = 'light'
     if actual == 'light':
-        if can_denoise(mono, sr):
-            mono = denoise_spectral(mono, sr)
+        filtered = denoise_spectral(mono, sr)
+        if filtered is not mono:
+            mono = filtered
             applied.append('spectral')
         else:
             # 诚实说明：这段素材没有可识别的安静段，谱减法无从下手（持续音会被误当噪声）
@@ -327,12 +400,8 @@ def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None):
                          '（持续音在谱减法里会被误当噪声抹掉）—— 若噪声重，请用「强」（去噪模型）')
     mono, gain_db = normalize_level(mono, sr)
     applied.append('level%+0.1fdB' % gain_db)
-    if own_tmp:
-        try:
-            shutil.rmtree(os.path.dirname(own_tmp), ignore_errors=True)
-        except Exception:
-            pass
-    after = measure(mono, sr)
+    # Inference uses the audio and the original diagnostic log only.
+    after = measure(mono, sr) if measure_after else None
     res = {'mode': mode, 'actual': actual, 'applied': applied, 'gain_db': gain_db,
            'before': before, 'after': after}
     if mode == 'off':
@@ -353,13 +422,13 @@ def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None):
 def process_array_inplace(mono, sr, params=None, log_cb=None, strong_runner=None):
     """数组入口（钢琴链路：音频已经在内存里）。返回处理后的数组（采样率不变）。"""
     t0 = time.perf_counter()
-    out, _sr, res = _apply(mono, sr, params, log_cb, strong_runner)
+    out, _sr, res = _apply(mono, sr, params, log_cb, strong_runner, measure_after=False)
     out, _ = _resample_to(out, _sr, sr)          # 去噪模型可能改了采样率，必须换回来
     res['seconds'] = round(time.perf_counter() - t0, 2)
     return out
 
 
-def process_wav_inplace(path, sr, params=None, log_cb=None, strong_runner=None):
+def process_wav_inplace(path, sr, params=None, log_cb=None, strong_runner=None, *, measure_after=True):
     """文件入口：就地处理一个 WAV（引擎解码出来的临时 wav）。返回体检 + 处理记录。
 
     `sr` 是调用方要求的采样率（muscriptor 16k / basic 22.05k）：处理后一定回到这个采样率，
@@ -367,10 +436,21 @@ def process_wav_inplace(path, sr, params=None, log_cb=None, strong_runner=None):
     """
     import soundfile as sf
     t0 = time.perf_counter()
-    data, sr0 = sf.read(path, dtype='float32', always_2d=True)
-    mono = data.mean(axis=1).astype('float32') if data.ndim > 1 else data.astype('float32')
-    out, sr_out, res = _apply(mono, sr0, params, log_cb, strong_runner, tmp_path=path)
+    mono, sr0 = sf.read(path, dtype='float32')
+    if mono.ndim > 1:
+        mono = mono.mean(axis=1)
+    out, sr_out, res = _apply(mono, sr0, params, log_cb, strong_runner, tmp_path=path,
+                                measure_after=measure_after)
     out, _ = _resample_to(out, sr_out, sr)
-    sf.write(path, out, sr, subtype='PCM_16')
+    # 调用方在预处理异常时会继续读取原件，写满磁盘也不能留下半首歌。
+    fd, stage = tempfile.mkstemp(prefix='midi_tool_chain_', suffix='.wav',
+                                 dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    try:
+        sf.write(stage, out, sr, subtype='PCM_16')
+        os.replace(stage, path)
+    finally:
+        if os.path.exists(stage):
+            os.remove(stage)
     res['seconds'] = round(time.perf_counter() - t0, 2)
     return res

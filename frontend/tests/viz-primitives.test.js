@@ -270,3 +270,27 @@ test('★ 每个图元的 fill 必须是字符串或 {stops:[...]} —— 否则
   }
   assert.deepEqual(bad.slice(0, 8), [], '缺 stops / 色标不是颜色的 fill：' + bad.slice(0, 8).join(', '));
 });
+
+test('seeks clear prior key effects without replaying the skipped passage or rebuilding the index', () => {
+  const c = createCompiler();
+  const opts = { ...base, fx: { flash: 1, particles: true } };
+  c.compile(song, 99984, opts);
+  const index = c.state.byPitch;
+  assert.equal(c.compile(song, 100000, opts).hits.length, 1);
+  assert.ok(c.state.parts.length);
+  for (const tick of [103100, 100200]) {
+    const actual = c.compile(song, tick, opts);
+    assert.equal(actual.hits.length, 0);
+    assert.equal(c.state.parts.length, 0);
+    assert.equal(c.state.byPitch, index);
+    assert.deepEqual(actual.prims, createCompiler().compile(song, tick, opts).prims);
+  }
+});
+
+test('a short final note between adjacent frames triggers once', () => {
+  const c = createCompiler();
+  const short = { ...song, tracks: [{ ...song.tracks[0], notes: [{ midi: 60, start: 100000, end: 100012, vel: 90 }] }] };
+  c.compile(short, 99990, base);
+  assert.equal(c.compile(short, 100100, base).hits.length, 1);
+  assert.equal(c.compile(short, 100100, base).hits.length, 0);
+});

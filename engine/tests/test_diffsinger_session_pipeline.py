@@ -8,7 +8,7 @@ r"""把 notes 接进 M1–M6 管线的验收（**真实声库 + 真实对象**�
   1. `notes → UProject/UTrack/UVoicePart` 的桥能建出**能被 PhraseSource 吃下**的对象
   2. 音素化产出 **canonical** 形状（补 `error`/`parent`，A 层不产出这两个）
   3. 走的是**真实** `PhraseSource.from_part` → `build_phrases` → `render_requests`
-  4. **乐句 wav 缓存生效**（第二遍显著更快，且缓存文件名符合渲染器规则）
+  4. **乐句 wav 缓存生效**（第二遍全部命中，且缓存文件名符合渲染器规则）
 
 ★ 为什么不用替身 phrase：那只能验时序，验不出「管线真的接通了」。
   早先 `test_diffsinger_real_project.py` 就是替身版，本测试补上真实版。
@@ -23,9 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-BANK = os.environ.get(
-    'DS_TEST_BANK',
-    r'C:\Users\26276\Downloads\Compressed\liu2_ying2')
+BANK = os.environ.get('DS_TEST_BANK') or ''
 
 _P, _F = [], []
 
@@ -135,14 +133,16 @@ def main():
 
     files = glob.glob(os.path.join(cache, 'ds-*.wav'))
     check('★ 生成了乐句缓存文件', len(files) >= 1, files)
-    check('★ 缓存文件名符合渲染器规则（ds-<16hex>-depth1.00-steps20.wav）',
-          all(re.match(r'^ds-[0-9a-f]{16}-depth\d+\.\d{2}-steps\d+\.wav$',
-                       os.path.basename(f)) for f in files),
+    from diffsinger.config import resolve_depth
+    depth = resolve_depth(singer.acoustic, 1.0)
+    pattern = r'ds-[0-9a-f]{16}-depth' + re.escape('%.2f' % depth) + r'-steps20-r2-[0-9a-f]{24}\.wav'
+    check('★ 缓存文件名包含声库实际深度、步数和版本摘要',
+          all(re.fullmatch(pattern, os.path.basename(f)) for f in files),
           [os.path.basename(f) for f in files])
 
     t2, r2 = run()
     check('  第 2 遍成功', r2.get('ok'), r2.get('error'))
-    check('★ 第 2 遍命中缓存（更快）', t2 < t1,
+    check('★ 第 2 遍所有乐句命中缓存', r2.get('cached') == r1['phrases'],
           '第1遍 %.1fs → 第2遍 %.1fs' % (t1, t2))
     check('  两遍结果长度一致', len(r2['samples']) == len(r1['samples']),
           (len(r1['samples']), len(r2['samples'])))

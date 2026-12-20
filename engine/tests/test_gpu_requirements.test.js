@@ -42,5 +42,5 @@ test('requirements-gpu-cuda.txt：onnxruntime-gpu 保持在 CUDA 12 系列（≤
   const m = /^onnxruntime-gpu==1\.(\d+)\./m.exec(txt);
   assert.ok(m, '缺 onnxruntime-gpu==1.x.y 固定版本');
   assert.ok(Number(m[1]) <= 26, 'onnxruntime-gpu 1.27+ 的 PyPI wheel 需要 CUDA 13；torch cu128 应使用 ≤1.26');
-  assert.match(txt, /^torch==2\.9\.1\+cu128$/m);
+  assert.match(txt, /^torch==2\.11\.0\+cu128$/m);
 });

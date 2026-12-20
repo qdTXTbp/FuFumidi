@@ -32,6 +32,12 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install locked application dependencies
+        run: |
+          npm ci
+          npm --prefix frontend ci
+          npm run build:ui
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
@@ -43,11 +49,22 @@ jobs:
       - name: Engine probe
         run: python -c "import sys; sys.path.insert(0,'engine'); import engine_basic; print('probe ok')"
 
+      - name: Include native capture backend in Windows updates
+        if: runner.os == 'Windows'
+        run: python -I -B scripts/stage-capture-runtime.py
+
       - name: Pack asar
-        run: npx --yes @electron/asar pack . app.asar --unpack-dir=engine --unpack='*.node'
+        run: |
+          node build.js full --use-built-ui
+          node -e "const fs=require('node:fs');for(const part of ['', '.unpacked'])fs.renameSync('dist/fufumidi-full.asar'+part,'app.asar'+part)"
+
+      - name: Verify packaged renderer, engine and RVC sources
+        run: node scripts/package-asar.cjs app.asar
 
       - name: Upload asar artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fufumidi-${{ matrix.os }}-asar
-          path: app.asar
+          path: |
+            app.asar
+            app.asar.unpacked/

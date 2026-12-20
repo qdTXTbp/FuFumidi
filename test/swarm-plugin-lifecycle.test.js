@@ -30,6 +30,31 @@ function makeHost(settings, extra = {}) {
 }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
+test('only the worker owning an invocation can settle it', () => {
+  const host = makeHost({});
+  const a = { id: 'a' }, b = { id: 'b' };
+  host._plugins.set(a.id, a);
+  host._plugins.set(b.id, b);
+  const replies = [];
+  host._workerRequests.set(42, { pl: a, resolve: value => replies.push(value) });
+  const msg = { type: 'invoke:result', requestId: 42, ok: true, result: 'ok' };
+  host._handleWorkerMessage(b, msg);
+  assert.equal(replies.length, 0);
+  host._handleWorkerMessage(a, msg);
+  assert.equal(replies[0].result, 'ok');
+  assert.equal(host._workerRequests.size, 0);
+});
+
+test('late deactivation leaves the replacement instance registered', async () => {
+  const host = makeHost({});
+  const replacement = { id: 'reload' };
+  host._plugins.set('reload', { id: 'reload', ctx: {}, module: {
+    deactivate() { host._plugins.set('reload', replacement); },
+  } });
+  await host.quiesce('reload');
+  assert.equal(host._plugins.get('reload'), replacement);
+});
+
 test('activation timeout through setEnabled rolls back only that plugin and sibling stays usable', async (t) => {
   const root = makeRoot();
   const settings = { plugins_enabled: ['good-life'], plugins: {} };

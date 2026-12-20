@@ -52,6 +52,75 @@ function makeCoverHarness(t) {
   return { root, audio, outdir, spawned, center, progress, run, cancel, handlers };
 }
 
+test('preview at zero is explicit, optional mix parameters are bounded', async t => {
+  const h = makeCoverHarness(t);
+  for (const bad of [{ previewStart: -1 }, { reverbWet: Infinity }, { vocalPan: -2 }, { backingDb: 13 }, { compression: 1.2 }, { ceilingDb: 0 }]) {
+    assert.equal((await h.run(bad)).ok, false);
+  }
+  assert.equal(h.spawned.length, 0);
+  const run = await h.run({ previewStart: 0, reverbWet: 0, vocalPan: -0.5, backingDb: -6, doubling: true, ceilingDb: -3, compression: 0, autoLevel: false });
+  assert.equal(run.ok, true);
+  const { args, opts } = h.spawned[0];
+  for (const [key, expected] of [['--preview-start', '0'], ['--reverb-wet', '0'], ['--vocal-pan', '-0.5'], ['--backing-db', '-6']]) {
+    assert.equal(args[args.indexOf(key) + 1], expected);
+  }
+  assert.ok(args.includes('--doubling'));
+  assert.ok(args.includes('--no-auto-level'));
+  assert.equal(args[args.indexOf('--compression') + 1], '0');
+  assert.equal(args[args.indexOf('--ceiling-db') + 1], '-3');
+  opts.onDone(1, { err: 'test cleanup' });
+});
+
+test('cover sends ordered regions and rejects invalid or overlapping model requests', async t => {
+  const h = makeCoverHarness(t);
+  const first = { start: 0, end: 2, model: 'alpha', harmony: 'beta', harmonyDb: -7.5, transpose: -2 };
+  for (const bad of [[first, first], [{ ...first, model: '../other' }], [{ ...first, transpose: 1.2 }]]) {
+    assert.equal((await h.run({ segments: bad })).ok, false);
+  }
+  const last = { start: 2, end: 4, model: 'beta', harmony: '', transpose: 0 };
+  assert.equal((await h.run({ segments: [last, first] })).ok, true);
+  const { args, opts } = h.spawned[0];
+  assert.deepEqual(JSON.parse(args[args.indexOf('--segments') + 1]), [first, last]);
+  opts.onDone(1, { err: 'test cleanup' });
+});
+
+test('cover validates voice settings before starting a job and preserves zero values', async t => {
+  const h = makeCoverHarness(t);
+  for (const bad of [{ transpose: -25 }, { transpose: 0.1 }, { f0Method: 'invalid' }, { f0Method: 'harvest' },
+    { f0Method: 'crepe' }, { chunkSec: 0 },
+    { indexRate: NaN }, { protect: 0.51 }, { rmsMixRate: 1.01 }]) {
+    assert.equal((await h.run(bad)).ok, false);
+  }
+  assert.equal(h.spawned.length, 0);
+  assert.equal((await h.run({ transpose: 0, indexRate: 0, protect: 0, rmsMixRate: 0 })).ok, true);
+  const { args, opts } = h.spawned[0];
+  for (const key of ['--transpose', '--index-rate', '--protect', '--rms-mix-rate']) {
+    assert.equal(args[args.indexOf(key) + 1], '0');
+  }
+  opts.onDone(1, { err: 'test cleanup' });
+});
+
+test('cover ignores stale cancel, progress and duplicate completion during a later job', async t => {
+  const h = makeCoverHarness(t);
+  const first = await h.run({ previewStart: 0 });
+  const old = h.spawned[0].opts;
+  old.onDone(1, { err: 'model unavailable' });
+  const second = await h.run();
+  const cancel = id => h.handlers.get('cover:cancel')({}, id);
+  assert.equal((await cancel(first.id)).canceled, false);
+  const count = h.progress.length;
+  old.onProgress({ percent: 88 });
+  old.onLog('late');
+  old.onDone(0, {});
+  assert.equal(h.progress.length, count);
+  assert.equal((await cancel(second.id)).canceled, true);
+  assert.equal((await cancel(second.id)).canceled, false);
+  assert.equal(h.spawned[1].killTreeCalls, 1);
+  h.spawned[1].opts.onDone(1, {});
+  assert.equal(h.progress.at(-1).id, second.id);
+  assert.equal(h.progress.at(-1).aborted, true);
+});
+
 async function runToDone(h, info) {
   const r = await h.run();
   assert.equal(r.ok, true);
@@ -68,7 +137,7 @@ test('L70 cover queued cancel: no process spawn, task canceled, gate/queue relea
   const h = makeCoverHarness(t);
   const hold = h.center.requestInference('separate');
   assert.equal(await hold.ready, true);
-  const p = h.run();
+  const p = h.run({ requestId:'queued-duet-1' });
   await waitFor(() => h.progress.some((x) => x.text === '等待推理资源'), 1500, 'queued cover progress');
   assert.equal(h.spawned.length, 0);
   const task = h.center.list().find((x) => x.kind === 'cover');
@@ -81,6 +150,7 @@ test('L70 cover queued cancel: no process spawn, task canceled, gate/queue relea
   assert.equal(h.center.get(task.id).status, 'canceled');
   const done = h.progress.filter((x) => x.done).at(-1);
   assert.equal(done.done, true);
+  assert.ok(h.progress.every(item => item.requestId === 'queued-duet-1'));
   assert.equal(done.aborted, true);
   assert.equal(done.ok, false);
   assert.equal(done.error, '已取消');
@@ -194,5 +264,69 @@ test('L69 cover preconditions and GPU failure do not spawn or duplicate engines;
   const done = h.progress.filter((x) => x.done).at(-1);
   assert.equal(done.ok, false);
   assert.equal(done.issue, 'GPU_MEMORY');
+  assert.equal(done.percent, 0);
   assert.match(hint.engineHint(done.issue), /显存不足/);
+});
+
+test('cover accepts a local encoder only for the requested job', async t => {
+  const h = makeCoverHarness(t);
+  const dir = path.join(h.root, 'resources');
+  assert.equal((await h.run({ rvcAssets: dir })).ok, false);
+  assert.equal(h.spawned.length, 0);
+  fs.mkdirSync(path.join(dir, 'hubert_base'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'hubert_base', 'config.json'), '{}');
+  assert.equal((await h.run({ rvcAssets: dir, f0Method: 'pm' })).ok, true);
+  assert.equal(h.spawned[0].opts.env.FUFUMIDI_RVC_ASSETS, dir);
+  h.spawned[0].opts.onDone(1, { err: 'test cleanup' });
+  assert.equal((await h.run()).ok, true);
+  assert.equal(h.spawned[1].opts.env.FUFUMIDI_RVC_ASSETS, undefined);
+  h.spawned[1].opts.onDone(1, { err: 'test cleanup' });
+});
+
+test('RVC installation retains local weights and exposes only inference dependencies', async t => {
+  const h = makeCoverHarness(t);
+  const paths = require('../main/paths');
+  const old = paths.gpuEnhanceRoot;
+  paths.gpuEnhanceRoot = () => path.join(h.root, 'packs');
+  t.after(() => { paths.gpuEnhanceRoot = old; });
+  const gpu = require('../main/gpu');
+  const src = path.join(h.root, 'zip');
+  const site = path.join(src, 'site-packages');
+  const assets = path.join(src, 'assets');
+  for (const name of ['transformers', 'faiss', 'faiss_cpu.libs', 'huggingface_hub', 'numpy', 'scipy']) {
+    fs.mkdirSync(path.join(site, name), { recursive: true });
+  }
+  fs.writeFileSync(path.join(site, 'parselmouth.cp312-win_amd64.pyd'), '');
+  fs.mkdirSync(path.join(assets, 'hubert_base'), { recursive: true });
+  for (const file of ['config.json', 'model.safetensors', 'unrelated.py']) {
+    fs.writeFileSync(path.join(assets, 'hubert_base', file), file);
+  }
+  fs.writeFileSync(path.join(assets, 'rmvpe.pt'), 'pitch');
+  await gpu.installGpuSite('rvc', site, {});
+  const pack = gpu.gpuEnhanceDir('rvc');
+  assert.deepEqual(fs.readdirSync(path.join(pack, 'assets', 'hubert_base')).sort(),
+    ['config.json', 'model.safetensors']);
+  assert.equal(fs.readFileSync(path.join(pack, 'assets', 'rmvpe.pt'), 'utf8'), 'pitch');
+  const view = gpu.gpuEnhanceView('rvc');
+  assert.notEqual(view, gpu.gpuEnhanceSite('rvc'));
+  for (const file of ['transformers', 'faiss', 'faiss_cpu.libs', 'huggingface_hub', 'parselmouth.cp312-win_amd64.pyd']) {
+    assert.ok(fs.existsSync(path.join(view, file)), file);
+  }
+  assert.equal(fs.existsSync(path.join(view, 'numpy')), false);
+  assert.equal(fs.existsSync(path.join(view, 'scipy')), false);
+});
+
+test('cover uses the restored data root for local models and keeps external references', t => {
+  const h = makeCoverHarness(t);
+  const root = path.join(h.root, 'models', 'rvc');
+  const dir = path.join(root, 'moved');
+  fs.mkdirSync(dir, { recursive: true });
+  const m = { id: 'moved', name: 'voice', engine: 'rvc', files: { model: 'singer.pth' },
+    dir: path.join(h.root, 'old-root') };
+  fs.writeFileSync(path.join(dir, 'model.json'), JSON.stringify(m));
+  fs.writeFileSync(path.join(dir, 'singer.pth'), 'weights');
+  fs.writeFileSync(path.join(root, 'index.json'), JSON.stringify({ models: { ext: { ...m, id: 'ext' } } }));
+  const models = require('../main/rvc').list();
+  assert.equal(models.find(x => x.id === 'moved').ready, true);
+  assert.equal(models.find(x => x.id === 'ext').ready, false);
 });

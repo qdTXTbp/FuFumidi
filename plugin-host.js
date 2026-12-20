@@ -164,7 +164,7 @@ class PluginHost {
   /** 重播所有已加载插件的渲染脚本（供窗口 did-finish-load 后补发，避免启动时序丢失） */
   broadcastScripts(id) {
     for (const pl of this._plugins.values()) {
-      if ((id && id !== pl.id) || !pl.enabled || pl.status !== 'ready' || !pl.manifest.renderer) continue;
+      if ((id && id !== pl.id) || pl.stopping || !pl.enabled || pl.status !== 'ready' || !pl.manifest.renderer) continue;
       const rp = this._rendererFile(pl);
       if (!rp || !fs.existsSync(rp)) continue;
       try { this._broadcast('plugins:script', { id: pl.id, code: fs.readFileSync(rp, 'utf8') }); }
@@ -249,6 +249,7 @@ class PluginHost {
       return;
     }
     if (msg.type === 'invoke:result') {
+      if (this._workerRequests.get(msg.requestId)?.pl !== pl) return;
       this._settleWorkerRequest(msg.requestId, { ok: !!msg.ok, result: msg.result, error: msg.error });
       return;
     }
@@ -294,7 +295,10 @@ class PluginHost {
     }
     if (msg.type === 'ctx:ui') {
       if (!this._can(pl, 'ui')) return;
-      this._broadcast('plugins:ui', { id: pl.id, name: msg.name, payload: msg.payload });
+      this._broadcast('plugins:ui', {
+        id: pl.id, name: msg.name, payload: msg.payload,
+        ...(msg.name === 'broadcast' ? { eventName: msg.eventName } : {}),
+      });
       return;
     }
     if (msg.type === 'ctx:event:emit') {
@@ -506,9 +510,8 @@ class PluginHost {
   /** 应用级事件广播到所有已启用插件 */
   emit(name, payload) {
     for (const pl of this._plugins.values()) {
+      if (pl.stopping || !pl.enabled || pl.status === 'failed') continue;
       if (pl.worker) { try { pl.worker.postMessage({ type: 'event', name, payload }); } catch (e) {} continue; }
-
-      if (!pl.enabled) continue;
       for (const l of pl.listeners) {
         if (l.name !== name) continue;
         try { l.cb(payload); } catch (e) { this._log(`插件 ${pl.id} 处理事件 ${name} 出错：${e.message}`); }
@@ -547,25 +550,34 @@ class PluginHost {
     try {
       if (pl.worker) {
         const worker = pl.worker;
+        // An activation failure may have already terminated the worker.
+        if (worker.threadId === -1) return true;
         await new Promise((resolve) => {
           let done = false;
           const finish = () => {
             if (done) return; done = true;
             clearTimeout(timer);
-            try { worker.removeListener('message', onMessage); } catch (e) {}
+            worker.removeListener('message', onMessage);
+            worker.removeListener('exit', finish);
             resolve();
           };
           const onMessage = (msg) => { if (msg && msg.type === 'deactivated') finish(); };
           const timer = setTimeout(finish, 1500);
           worker.on('message', onMessage);
+          worker.once('exit', finish);
           try { worker.postMessage({ type: 'deactivate' }); } catch (e) { finish(); }
         });
-        try { await Promise.race([worker.terminate(), new Promise((r) => setTimeout(r, 1000))]); } catch (e) {}
+        if (worker.threadId !== -1) {
+          let timer;
+          try {
+            await Promise.race([worker.terminate(), new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
+          } catch (e) {} finally { clearTimeout(timer); }
+        }
       } else {
         try { await this._deactivate(pl); } catch (e) {}
       }
     } finally {
-      this._plugins.delete(id);
+      if (this._plugins.get(id) === pl) this._plugins.delete(id);
     }
     return true;
   }
@@ -603,6 +615,7 @@ class PluginHost {
   // ---- 命令调用（来自渲染层） ----
   async invoke(id, command, payload) {
     const pl = this._plugins.get(id);
+    if (pl?.stopping) return { ok: false, error: '插件已停用' };
     if (pl?.status === 'failed' || pl?.status === 'starting') return { ok: false, error: pl.error || '插件正在启动' };
     if (pl && pl.worker) {
       if (!pl.enabled) return { ok: false, error: '插件未启用：' + id };
@@ -659,7 +672,7 @@ class PluginHost {
   getUi(id) {
     const pl = this._plugins.get(id);
     if (!pl) return { ok: false, error: '插件不存在：' + id };
-    if (pl.status !== 'ready') return { ok: false, error: '插件未就绪' };
+    if (pl.stopping || !pl.enabled || pl.status !== 'ready') return { ok: false, error: '插件未就绪' };
     if (!pl.manifest || !pl.manifest.renderer) return { ok: false, error: '插件没有界面' };
     const file = path.resolve(pl.dir, String(pl.manifest.renderer));
     const root = path.resolve(pl.dir);
@@ -686,8 +699,8 @@ class PluginHost {
       permissionsDeclared: Array.isArray(pl.manifest.permissions),
       appVersionRange: typeof pl.manifest.appVersionRange === 'string' ? pl.manifest.appVersionRange : '',
       permissions: Array.isArray(pl.manifest.permissions) ? pl.manifest.permissions.slice(0, 30) : [],
-      enabled: pl.enabled,
-      status: pl.status,
+      enabled: !pl.stopping && pl.enabled,
+      status: pl.stopping ? 'disabled' : pl.status,
       error: pl.error || '',
       hasUi: !!(pl.manifest && pl.manifest.renderer),
       commands: Array.from(pl.commands.keys()),

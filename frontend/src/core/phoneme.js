@@ -66,10 +66,10 @@ export function notePhonemes(note) {
 }
 
 /** 整谱派生：返回 [{ noteId, startBeat, pitch, items:[{text,t0,t1,cons}] }] */
-export function derivePhonemes(notes) {
+export function derivePhonemes(notes, timing) {
   const out = [];
   for (const n of (notes || [])) {
-    const items = notePhonemes(n);
+    const items = timing?.get(n.id) ?? notePhonemes(n);
     if (items.length) out.push({ noteId: n.id, startBeat: n.startBeat, pitch: n.pitch, items });
   }
   return out;

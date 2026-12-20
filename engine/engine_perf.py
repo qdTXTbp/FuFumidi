@@ -30,11 +30,18 @@ def reset_execution():
     _execution.set(None)
 
 
-def report_execution(engine, device, fallback=None):
+def report_execution(engine, device, fallback=None, *, requested=None, cached=None):
     name = str(device or "").lower().split(":")[0]
     if name not in ("cpu", "cuda", "xpu", "mps", "directml", "dml", "rocm"):
         return
-    _execution.set({"engine": engine, "device": name, "fallback": fallback})
+    if name == "cuda" and os.environ.get("FUFUMIDI_GPU_KINDS") == "rocm":
+        name = "rocm"
+    result = {"engine": engine, "device": name, "fallback": fallback}
+    if requested:
+        result["requested"] = requested
+    if cached is not None:
+        result["cached"] = bool(cached)
+    _execution.set(result)
 
 
 def execution_result():
@@ -63,18 +70,38 @@ def resolve_threads(perf):
     return max(1, min(int(n), cores))
 
 
+_thread_defaults = None
+
+
 def apply_global(perf):
-    """在导入重量级引擎前调用：限制 OpenMP/torch 等后端线程数。"""
+    """Limit worker threads and undo the previous preset when returning to quality."""
+    global _thread_defaults
     n = resolve_threads(perf)
-    if n is None:
+    if n is None and _thread_defaults is None:
         return
-    for var in _THREAD_ENV:
-        os.environ[var] = str(n)
     try:
         import torch
-        torch.set_num_threads(n)
+    except Exception:
+        torch = None
+    if _thread_defaults is None:
+        try:
+            original = torch.get_num_threads() if torch else None
+        except Exception:
+            original = None
+        _thread_defaults = ({k: os.environ.get(k) for k in _THREAD_ENV}, original)
+    env, original = _thread_defaults
+    for var, value in env.items():
+        if n is None and value is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = str(n if n is not None else value)
+    try:
+        if torch and (n or original):
+            torch.set_num_threads(n or original)
     except Exception:
         pass
+    if n is None:
+        _thread_defaults = None
 
 
 def _ram_gb():
@@ -162,7 +189,7 @@ def detect_recommended():
         # 原乐器续上"的机制 —— 同一首歌实测（batch=1 vs 4）：相邻 5s 分块换乐器组 1 次 → 16 次、
         # 音符 2531 → 1962（少 22%）、非鼓轨 5 条 → 9 条，听感就是"同一段旋律每隔几秒换音色"。
         # 因此默认改为「最高质量」；批量推理变成转录页上的显式开关，由用户知情后取舍。
-        if gpu_backend in ("cuda", "mps"):
+        if gpu_backend in ("cuda", "rocm", "xpu", "mps"):
             res["recommended"] = "quality"
             res["reasons"].append(
                 "高配置 + GPU：默认「最高质量」（串行推理，跨段音色一致）；"
@@ -224,39 +251,83 @@ def _resolve_basic_pitch_model():
 
 _basic_model_cache = {}
 
-def make_basic_model(num_threads, force_cpu=False):
-    """Construct a basic-pitch model with automatic ONNX fallback."""
-    _key = (int(num_threads or 0), bool(force_cpu))
-    if _key in _basic_model_cache:
-        return _basic_model_cache[_key]
+def make_basic_model(num_threads, force_cpu=False, model_path=None):
+    """Select an ONNX session, retrying the same weights on CPU if needed."""
+    candidates = [model_path] if model_path else _basic_pitch_model_candidates()
     try:
         import onnxruntime as ort
         from basic_pitch import inference as inf
-        from engine_gpu import onnx_provider
-        if force_cpu:
-            providers = ["CPUExecutionProvider"]
-        else:
-            providers = [onnx_provider(), "CPUExecutionProvider"]
-        candidates = _basic_pitch_model_candidates()
-        for model_path in candidates:
-            try:
-                so = ort.SessionOptions()
-                if num_threads:
-                    so.intra_op_num_threads = int(num_threads)
-                    so.inter_op_num_threads = 1
-                sess = ort.InferenceSession(
-                    model_path, sess_options=so,
-                    providers=providers)
-                m = inf.Model.__new__(inf.Model)
-                m.model_type = inf.Model.MODEL_TYPES.ONNX
-                m.model = sess
-                _basic_model_cache[_key] = m
-                return m
-            except Exception:
-                continue
-        if candidates:
-            return candidates[0]
-        return _resolve_basic_pitch_model()
-    except Exception:
-        return _resolve_basic_pitch_model()
+        from engine_gpu import detect, onnx_options, onnx_devices
+    except ImportError:
+        # Older basic-pitch installations may only ship a TensorFlow model.
+        return candidates[0] if candidates else ""
 
+    cpu = "CPUExecutionProvider"
+    hardware = {} if force_cpu else detect()
+    primary = hardware.get("onnx_provider") or cpu
+    requested = hardware.get("onnx_requested") or primary
+
+    def fingerprint(file):
+        try:
+            st = os.stat(file)
+            return (file, st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return (file, None)
+
+    adapter = os.environ.get("FUFUMIDI_DML_DEVICE", "") if primary == "DmlExecutionProvider" else None
+    key = (int(num_threads or 0), primary, requested, adapter, tuple(map(fingerprint, candidates)))
+    if key in _basic_model_cache:
+        model = _basic_model_cache.pop(key)
+        _basic_model_cache[key] = model
+        model._fu_cached = True
+        return model
+
+    failure = None
+    tried_onnx = False
+    for path in candidates:
+        if not str(path).lower().endswith(".onnx"):
+            continue
+        tried_onnx = True
+        for ep in ([primary, cpu] if primary != cpu else [cpu]):
+            try:
+                so = onnx_options(ort, ep, num_threads)
+                # The Basic Pitch filter bank is sensitive to TF32 rounding.
+                # Keep FP32 for this model only, without changing global torch
+                # precision, other engines, or CPU fallback order.
+                target = (ep, {"use_tf32": "0"}) if ep == "CUDAExecutionProvider" else ep
+                providers = [cpu] if ep == cpu else [target, cpu]
+                session = ort.InferenceSession(path, sess_options=so, providers=onnx_devices(providers))
+                active = session.get_providers()
+                if not active or active[0] != ep:
+                    # ORT may report a successful construction after silently
+                    # switching to CPU. Reopen with the intended CPU options.
+                    del session
+                    continue
+                if hasattr(session, "disable_fallback"):
+                    session.disable_fallback()
+                model = inf.Model.__new__(inf.Model)
+                model.model_type = inf.Model.MODEL_TYPES.ONNX
+                model.model = session
+                model._fu_path = path
+                model._fu_cached = False
+                model._fu_requested = requested
+                model._fu_fallback = None
+                if ep != requested:
+                    model._fu_fallback = "UNSUPPORTED" if hardware.get("arch_supported") is False else "GPU_INIT"
+                    return model  # never cache a CPU session as a working GPU
+                while len(_basic_model_cache) >= 2:
+                    _basic_model_cache.pop(next(iter(_basic_model_cache)))
+                _basic_model_cache[key] = model
+                return model
+            except Exception as exc:
+                failure = str(exc)[:300]
+    if tried_onnx or model_path:
+        raise RuntimeError("Basic Pitch ONNX 初始化失败：" + (failure or "设备不可用"))
+    return candidates[0] if candidates else ""
+
+
+def discard_basic_model(model):
+    """Drop a failed session before asking the CPU for another copy."""
+    for key, value in list(_basic_model_cache.items()):
+        if value is model:
+            del _basic_model_cache[key]

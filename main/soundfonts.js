@@ -636,12 +636,42 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
     });
     if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true };
     const src = r.filePaths[0];
-    const base = path.basename(src);
-    fs.mkdirSync(sfDir(), { recursive: true });
-    const dst = path.join(sfDir(), base);
-    if (fs.existsSync(dst)) fs.rmSync(dst, { force: true });
-    fs.copyFileSync(src, dst);
-    return { ok: true, path: dst, name: base };
+    try {
+      const { name, ext, base } = path.parse(src);
+      if (!/^\.(sf2|sf3)$/i.test(ext)) throw new Error('请选择 SF2 或 SF3 音色文件');
+      const input = await fs.promises.open(src, 'r');
+      try {
+        const stat = await input.stat();
+        const header = Buffer.alloc(12);
+        if (!stat.isFile() || (await input.read(header, 0, 12, 0)).bytesRead !== 12 ||
+            header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'sfbk' ||
+            header.readUInt32LE(4) <= 4 || header.readUInt32LE(4) + 8 > stat.size) {
+          throw new Error('音色文件损坏或仍在压缩包内，请先完整解压');
+        }
+      } finally { await input.close(); }
+      const dir = sfDir();
+      await fs.promises.mkdir(dir, { recursive: true });
+      // Preserve an existing import, including when the user selected the copy
+      // in their own library. Download slots and conversion caches are reserved.
+      const original = path.join(dir, base);
+      if (!path.relative(original, src)) return { ok: true, path: src, name: base };
+      const reserved = new Set(REGISTRY.filter(it => !it.manual && !it.bundledPath)
+        .map(it => sfFileName(it).toLowerCase()));
+      for (let i = 1; i <= 1000; i++) {
+        const filename = i === 1 ? base : name + ' (' + i + ')' + ext;
+        if (reserved.has(filename.toLowerCase()) || /\.conv\.sf2$/i.test(filename)) continue;
+        const dst = path.join(dir, filename);
+        try {
+          await fs.promises.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
+          return { ok: true, path: dst, name: filename };
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+        }
+      }
+      throw new Error('同名音色过多，请换一个文件名');
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
   });
 
   // 删除（自定义音色或已下载的注册表库）

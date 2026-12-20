@@ -3,6 +3,8 @@
 // 只做导航；调教 / 翻唱 / 插件中心仍可从顶栏“更多”或创作入口进入。
 import { computed } from 'vue';
 import Icon from './Icon.vue';
+import { useShortcutHints } from '../core/shortcut_hints.js';
+const { hint: shortcutHint } = useShortcutHints();
 import logoUrl from '../assets/logo.png';
 import { useAppStore, viewParentOf } from '../stores/app';
 import { t } from '../core/i18n.js';
@@ -13,8 +15,8 @@ const active = computed(() => viewParentOf(state.view));
 const items = [
   { id: 'home', label: '首页', icon: 'home' },
   { id: 'music', label: '音乐', icon: 'music' },
-  { id: 'views', label: '工作台', icon: 'viz' },
-  { id: 'transcode', label: '创作', icon: 'convert' },
+  { id: 'views', label: '工作台', icon: 'workbench' },
+  { id: 'transcode', label: '创作', icon: 'create' },
   { id: 'resources', label: '资源', icon: 'box' },
 ];
 function go(id) { app.setView(id); }
@@ -32,16 +34,16 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
       <img :src="logoUrl" alt="FuFumidi" />
     </button>
     <div class="rail-items">
-      <button v-for="it in items" :key="it.id" class="rail-item" :class="{ on: active === it.id }"
-              :title="t(it.label)" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @click="go(it.id)">
+      <button v-for="(it, idx) in items" :key="it.id" class="rail-item" :class="{ on: active === it.id }"
+              :title="shortcutHint(t(it.label), 'view' + (idx + 1))" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @click="go(it.id)">
         <Icon :name="it.icon" :size="20" />
         <span class="rail-label">{{ t(it.label) }}</span>
       </button>
     </div>
     <div class="rail-spacer"></div>
-    <button class="rail-tool" :title="t('命令面板')" :aria-label="t('命令面板')" @click="openPalette"><Icon name="search" :size="18" /></button>
+    <button class="rail-tool" :title="shortcutHint(t('命令面板'), 'palette')" :aria-label="t('命令面板')" @click="openPalette"><Icon name="command" :size="18" /></button>
     <button class="rail-tool" data-guide="topbar-wallpaper" :title="t('外观')" :aria-label="t('外观')" @click="openAppearance"><Icon name="palette" :size="18" /></button>
-    <button class="rail-tool" data-guide="topbar-help" :title="t('帮助')" :aria-label="t('帮助')" @click="openGuide"><Icon name="info" :size="18" /></button>
+    <button class="rail-tool" data-guide="topbar-help" :title="shortcutHint(t('帮助'), 'guide')" :aria-label="t('帮助')" @click="openGuide"><Icon name="help" :size="18" /></button>
     <button class="rail-tool" data-guide="topbar-settings" :title="t('设置')" :aria-label="t('设置')" @click="openSettings"><Icon name="gear" :size="18" /></button>
     <button class="rail-tool" data-guide="rail-sidebar" :title="t('侧边栏')" :aria-label="t('侧边栏')" @click="toggleSidebar"><Icon name="panel" :size="18" /></button>
     <button class="rail-tool" data-guide="rail-player" :title="t('播放栏')" :aria-label="t('播放栏')" @click="togglePlayerbar"><Icon name="player" :size="18" /></button>

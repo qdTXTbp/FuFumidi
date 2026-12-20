@@ -26,16 +26,6 @@ export function parseMacroScript(script) {
     .filter(Boolean);
 }
 
-function allNotes(song) {
-  if (!song || !Array.isArray(song.tracks)) return [];
-  return song.tracks.reduce((a, tr) => a.concat(tr.notes || []), []);
-}
-
-function useSelectionOrAll(opts, fallback) {
-  if (Array.isArray(opts.selection)) return opts.selection;
-  return fallback;
-}
-
 export function applyMacroLine(song, line, opts = {}) {
   const tpb = opts.tpb ?? song?.tpb ?? 480;
   const command = String(line || '').trim();
@@ -44,21 +34,26 @@ export function applyMacroLine(song, line, opts = {}) {
   const parts = command.split(/\s+/);
   const op = parts[0] || '';
   const arg = parseFloat(parts[1]) || 0;
-  const notes = allNotes(song);
+  // Custom macros pass original note references. Recheck membership after
+  // each operation, since clean can remove selected notes mid-script.
+  const selected = Array.isArray(opts.selection) ? new Set(opts.selection) : null;
+  const notes = (song.tracks || []).flatMap(tr => selected
+    ? (tr.notes || []).filter(n => selected.has(n)) : (tr.notes || []));
   let changed = 0;
 
   if (op === 'clean') {
-    for (const tr of song.tracks) {
-      const trNotes = tr.notes || [];
-      const before = trNotes.length;
-      tr.notes = trNotes.filter(n => n.vel > 0);
-      changed += before - tr.notes.length;
-      for (const n of tr.notes) {
+    const removed = new Set();
+    for (const n of notes) {
+      if (n.vel === 0) removed.add(n);
+      else {
         const st = Math.round(n.start / tpb) * tpb;
-        n.end = n.end - n.start + st;
+        n.end += st - n.start;
         n.start = st;
-        changed++;
       }
+      changed++;
+    }
+    if (removed.size) for (const tr of song.tracks) {
+      if (tr.notes?.some(n => removed.has(n))) tr.notes = tr.notes.filter(n => !removed.has(n));
     }
   } else if (op === 'transpose') {
     for (const n of notes) {
@@ -74,12 +69,14 @@ export function applyMacroLine(song, line, opts = {}) {
       changed++;
     }
   } else if (op === 'normalize') {
-    const src = useSelectionOrAll(opts, notes);
-    if (src.length) {
-      const min = Math.min(...src.map(n => n.vel));
-      const max = Math.max(...src.map(n => n.vel));
+    if (notes.length) {
+      let min = Infinity, max = -Infinity;
+      for (const n of notes) {
+        min = Math.min(min, n.vel);
+        max = Math.max(max, n.vel);
+      }
       const range = Math.max(1, max - min);
-      for (const n of src) {
+      for (const n of notes) {
         n.vel = Math.round(80 + (n.vel - min) / range * 47);
         changed++;
       }

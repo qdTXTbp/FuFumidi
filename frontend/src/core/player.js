@@ -1,4 +1,5 @@
 // 播放器（lookahead 调度 + 变速 / 循环 / 跳转）——从 legacy FuFumidi.html 抽取
+import { measureMap, meterPulse } from './measure_map.js';
 import { clamp } from './util.js';
 import { articulationPlan } from './expression-map.js';
 
@@ -27,7 +28,7 @@ export class Player {
     this._ctlByCh = new Map(); this._bendByCh = new Map();
     this.playing = false; this.pausedTick = 0;
     this.scale = 1; this.loop = false; this.loopStart = 0; this.loopEnd = 0;
-    this.metro = false; this.metroBeat = 0;
+    this.metro = false; this.metroTick = 0;
     // 已排队但还没响完的节拍器振荡器。节拍器会在预排窗口内一次排完（SF2 音序器路径下
     // 窗口可达 30s），若只翻标志位不取消这些振荡器，关掉节拍器/暂停/跳转后它们仍会
     // 按原时间轴继续响，最多约 30 秒。
@@ -77,6 +78,7 @@ export class Player {
 
   /** 开头静音（默认跳）：把播放位置挪到第一个音符前一点点。返回是否挪了。*/
   skipLeadingSilence(minSec = 1.0, lead = 0.5) {
+    if (this.loop && (this.loopStart > 0 || this.loopEnd < this.song.totalTicks)) return false;
     const end = leadingSilenceEnd(this._eventsSec(), minSec);
     if (end == null) return false;
     const target = Math.max(0, end - lead);
@@ -85,6 +87,7 @@ export class Player {
     return true;
   }
   prepare() {
+    this.meters = measureMap(this.song);
     const arr = [];
     const st = this.song.chanStateAt;
     /* ★ 技法动作（§3.7）：`song.ksMap` + `song.exprMap` 存在时，
@@ -101,7 +104,7 @@ export class Player {
     const arrange = this.song && this.song.arrange;
     const clipList = arrange && Array.isArray(arrange.clips) ? arrange.clips : [];
     const arrangeTracks = arrange && Array.isArray(arrange.tracks) ? arrange.tracks : [];
-    if (clipList.length && arrangeTracks.length) {
+    if (Array.isArray(arrange?.clips) && arrangeTracks.length) {
       const flags = new Map(arrangeTracks.map((t) => [String(t.id), t]));
       const anySolo = arrangeTracks.some((t) => t.solo);
       const trackIndexById = (id) => {
@@ -114,7 +117,7 @@ export class Player {
         if (c.muted) continue;
         const flag = flags.get(String(c.trackId));
         if (flag && (flag.mute || (anySolo && !flag.solo))) continue;
-        const srcIdx = trackIndexById(c.trackId);
+        const srcIdx = trackIndexById(c.sourceTrackId || c.trackId);
         const tr = (this.song.tracks || [])[srcIdx];
         if (!tr || !Array.isArray(tr.notes)) continue;
         const clipFrom = Math.max(0, Number(c.offsetTick) || 0);
@@ -245,6 +248,9 @@ export class Player {
     }
     if (sustainPatched) ctl.sort((a, b) => a.start - b.start);
     this.ccursor = 0;
+    // Events are ordered by onset. A held bass can outlast many short notes.
+    let last = 0;
+    this._endPrefix = Float64Array.from(this.events, n => (last = Math.max(last, n.end)));
     this._rebuildGaps();
   }
   // 通道事件里第一个不早于 tick 的下标
@@ -274,6 +280,7 @@ export class Player {
   noteEndTime(n) { return this.startSec + (this.song.baseSec(n.end) - this.song.baseSec(this.startTick)) * this.scale; }
   play() {
     if (!this.song || this.playing) return;
+    if (this.loop && (this.pausedTick < this.loopStart || this.pausedTick >= this.loopEnd)) this.pausedTick = this.loopStart;
     if (this.pausedTick >= this.song.totalTicks) this.pausedTick = 0;
     this.playing = true;
     this.startTick = this.pausedTick;
@@ -282,14 +289,14 @@ export class Player {
     this._cbCursor = this.cursor;
     this.ccursor = this._firstCtlIndex(this.startTick);
     this._applyCtlBaseline(this.startTick);
-    this.metroBeat = Math.max(0, Math.ceil(this.startTick / this.song.tpb));
+    this.metroTick = this.startTick;
     this.syn.applyRouting();
     clearInterval(this._timer);
     this._timer = setInterval(() => this._sched(), 25);
   }
   _firstIndex(tick) {
     let lo = 0, hi = this.events.length;
-    while (lo < hi) { const m = (lo + hi) >> 1; if (this.events[m].end < tick) lo = m + 1; else hi = m; }
+    while (lo < hi) { const m = (lo + hi) >> 1; if ((this._endPrefix?.[m] ?? this.events[m].end) <= tick) lo = m + 1; else hi = m; }
     return lo;
   }
   pause() {
@@ -340,17 +347,17 @@ export class Player {
     // sec 是歌曲时间轴上的刻度（与 currentSec / totalSec 同量纲），不随倍速伸缩
     this.seekTick(this.song.secToTick(sec));
   }
-  _restartAt(tick) {
+  _restartAt(tick, startSec = this.ctx.currentTime + 0.05, schedule = true) {
     this._clearMetro();
     this.syn.allStop();
     this.startTick = tick;
-    this.startSec = this.ctx.currentTime + 0.05;
+    this.startSec = startSec;
     this.cursor = this._firstIndex(tick);
     this._cbCursor = this.cursor;
     this.ccursor = this._firstCtlIndex(tick);
     this._applyCtlBaseline(tick);
-    if (this.song) this.metroBeat = Math.max(0, Math.ceil(tick / this.song.tpb));
-    this._sched();
+    this.metroTick = tick;
+    if (schedule) this._sched();
   }
   // setScale(speed)：speed 是「播放速度倍率」——1 = 原速，2 = 快一倍，0.5 = 慢一半，
   // 与界面上的「速度倍率 / BPM」同向（调用方直接传 state.tempo）。
@@ -378,10 +385,13 @@ export class Player {
   setMetronome(on) {
     this.metro = !!on;
     this._clearMetro();   // 开关切换都可能重排时间轴，先把旧的取消掉，避免两套点击声叠加
-    if (this.song) this.metroBeat = Math.max(0, Math.ceil((this.playing ? this.currentTick() : this.pausedTick) / this.song.tpb));
+    if (this.song) this.metroTick = this.playing ? this.currentTick() : this.pausedTick;
   }
   currentTick() {
     if (!this.playing) return this.pausedTick;
+    // A seek has a short audio scheduling lead. Hold the requested position
+    // during that interval so a pause or tempo change cannot rewind the head.
+    if (this.ctx.currentTime <= this.startSec) return this.startTick;
     const rel = (this.ctx.currentTime - this.startSec) / this.scale;
     return this.song.secToTick(this.song.baseSec(this.startTick) + rel);
   }
@@ -398,7 +408,29 @@ export class Player {
     if (this.syn && this.syn.sweepStuckNotes) { try { this.syn.sweepStuckNotes(); } catch (e) {} }
     // ★ 跳过空白片段：位置落在"没有音符的空档"里就直接跳到空档末尾（留 lead 余量）。
     //   放在调度最前面 —— 跳完游标已经重排，本趟不能再按旧游标往后排。
-    if (this.skipSilence && this.gaps.length) {
+    if (this.loop) {
+      const now = this.ctx.currentTime;
+      const boundary = this.noteTime({start:this.loopEnd});
+      if (now >= boundary) {
+        // Carry scheduler lateness onto the original audio clock. Never add
+        // another startup delay per pass, even after a long UI stall.
+        const duration = (this.song.baseSec(this.loopEnd) - this.song.baseSec(this.loopStart)) * this.scale;
+        if (duration > 0) {
+          const cycle = boundary + Math.floor((now - boundary + 1e-9) / duration) * duration;
+          const late = now - cycle;
+          if (late <= .03) {
+            // A normal scheduler tick can arrive 25 ms late. Keep the
+            // downbeat in the queue at its nominal time.
+            this._restartAt(this.loopStart, cycle, false);
+          } else {
+            const tick = this.song.secToTick(this.song.baseSec(this.loopStart) + late/this.scale);
+            this._restartAt(tick, now, false);
+          }
+        }
+      }
+    }
+    const bounded = this.loop && (this.loopStart > 0 || this.loopEnd < this.song.totalTicks);
+    if (!bounded && this.skipSilence && this.gaps.length) {
       const from = this.currentSec();
       const to = nextSkipTarget({
         gaps: this.gaps, sec: from, lead: this.skipLead,
@@ -416,6 +448,7 @@ export class Player {
     const extra = this.syn && this.syn._sf2SeqMode ? 30 : 0;
     const ahead = this.ctx.currentTime + this.aheadSec + extra;
     const ev = this.events;
+    const cutoff = bounded ? this.noteTime({ start: this.loopEnd }) : Infinity;
     // 节点预算软上限（只对「预排即建节点」的内置合成器路径有效）。
     // 该路径的节点数 ≈ 预排窗口 ×（窗口内密度 + 尾音），而预排窗口越长越能容忍主线程卡顿，
     // 于是极密段落必然与 1024 的节点预算冲突：构造曲目 large-60k 平均 160 音符/秒、实测段落
@@ -430,9 +463,11 @@ export class Player {
     if (softCap && this.syn.expireLive) this.syn.expireLive();
     while (this.cursor < ev.length) {
       const n = ev[this.cursor];
-      const t = this.noteTime(n);
+      if (bounded && n.start >= this.loopEnd) break;
+      if (n.end <= this.startTick) { this.cursor++; continue; }
+      const t = Math.max(this.startSec, this.noteTime(n));
       if (t > ahead) break;
-      const e = this.noteEndTime(n);
+      const e = Math.min(cutoff, this.noteEndTime(n));
       if (e < this.ctx.currentTime - 0.03) { this.cursor++; continue; }
       this.syn.noteOn(t, n, e);
       this.cursor++;
@@ -444,7 +479,7 @@ export class Player {
     while (this.ccursor < cev.length) {
       const c = cev[this.ccursor];
       const tc = this.noteTime(c);
-      if (tc > ahead) break;
+      if (tc > ahead || tc >= cutoff) break;
       this.syn.midiEvent(tc, c);
       this.ccursor++;
     }
@@ -454,9 +489,10 @@ export class Player {
       if (this._cbCursor == null || this._cbCursor > this.cursor) this._cbCursor = this.cursor;
       while (this._cbCursor < this.cursor) {
         const n = this.events[this._cbCursor];
-        const t = this.noteTime(n);
+        if (n.end <= this.startTick) { this._cbCursor++; continue; }
+        const t = Math.max(this.startSec, this.noteTime(n));
         if (t > this.ctx.currentTime + 0.35) break;
-        const e = this.noteEndTime(n);
+        const e = Math.min(cutoff, this.noteEndTime(n));
         if (e >= this.ctx.currentTime - 0.03) this.onNote(n, t, e);
         this._cbCursor++;
       }
@@ -464,25 +500,22 @@ export class Player {
       this._cbCursor = this.cursor;
     }
     if (this.metro && this.song) {
-      const tpb = this.song.tpb;
       // 丢弃已经响完的登记项，让列表长度只与预排窗口内还剩几声成正比
       const nowT = this.ctx.currentTime;
       if (this._metroNodes.length) this._metroNodes = this._metroNodes.filter(x => x.end > nowT);
       while (true) {
-        const tick = this.metroBeat * tpb;
+        const {tick,accent} = meterPulse(this.meters, this.song.tpb, this.metroTick);
+        if (tick >= this.song.totalTicks) break;
         const t = this.startSec + (this.song.baseSec(tick) - this.song.baseSec(this.startTick)) * this.scale;
-        if (t > ahead) break;
+        if (t > ahead || t >= cutoff) break;
         if (t >= nowT - 0.03) {
-          const sig = this.song.sigMap[0] || { num: 4 };
-          this._metroNodes.push({ o: metroClick(this.ctx, t, this.metroBeat % sig.num === 0, this.syn.master), end: t + 0.07 });
+          this._metroNodes.push({ o: metroClick(this.ctx, t, accent, this.syn.master), end: t + 0.07 });
         }
-        this.metroBeat++;
+        this.metroTick = tick + 1;
       }
     }
-    if (this.loop) {
-      if (this.currentTick() >= this.loopEnd) this._restartAt(this.loopStart);
-    } else if (this.cursor >= ev.length && this.playing) {
-      const lastEnd = ev.length ? this.noteEndTime(ev[ev.length - 1]) : 0;
+    if (!this.loop && this.cursor >= ev.length && this.playing) {
+      const lastEnd = ev.length ? this.noteEndTime({ end: this._endPrefix?.[ev.length - 1] ?? ev[ev.length - 1].end }) : 0;
       if (this.ctx.currentTime >= lastEnd + 0.12) {
         this.pause(); this.pausedTick = 0; this.seekTick(0);
         if (this.onEnd) this.onEnd();

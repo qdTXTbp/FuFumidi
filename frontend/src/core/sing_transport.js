@@ -16,8 +16,11 @@
 // 这是 Web Audio 的标准用法，不是取巧。
 
 import { ensureAudio, getCtx } from '../audio.js';
+import { busTail, createMixGraph } from './studio_bus.js';
 import { buildFxChain } from './track_fx.js';
-import { automationEnvelope, hasClipFor } from './automation_clip.js';
+import { preparePoints } from './curve_engine.js';
+import { envelopeFrom } from './track_automation.js';
+import { automationEnvelope, automationValueAt, hasClipFor } from './automation_clip.js';
 
 // 进度驱动：浏览器用 rAF（与刷新同步）；Node（测试）退回定时器。
 // ★ 不硬依赖 rAF —— 同步逻辑本身与渲染无关，测试不该为了它引一个 DOM 垫片。
@@ -38,9 +41,11 @@ const caf = (h) => (typeof cancelAnimationFrame === 'function'
  *   否则中段会被两头各乘一次（200ms 淡入 + 200ms 淡出铺在 22ms 的短音频上，
  *   中段只剩 0.25 倍）。这里按比例收缩到恰好相接。
  */
-export function applyFades(buf, fadeInMs, fadeOutMs) {
+export function applyFades(buf, fadeInMs, fadeOutMs, skipMs = 0, trimMs = 0) {
   const sr = buf.sampleRate;
-  const n = buf.length;
+  const start = Math.max(0, Math.round(skipMs * sr / 1000));
+  const n = buf.length - start - Math.max(0, Math.round(trimMs * sr / 1000));
+  if (n <= 0) return buf;
   let inN = Math.min(n, Math.max(0, Math.round((fadeInMs || 0) / 1000 * sr)));
   let outN = Math.min(n, Math.max(0, Math.round((fadeOutMs || 0) / 1000 * sr)));
   if (inN + outN > n) {
@@ -51,10 +56,120 @@ export function applyFades(buf, fadeInMs, fadeOutMs) {
   if (!inN && !outN) return buf;
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const d = buf.getChannelData(c);
-    for (let i = 0; i < inN; i++) d[i] *= i / inN;
-    for (let i = 0; i < outN; i++) d[n - 1 - i] *= i / outN;
+    for (let i = 0; i < inN; i++) d[start + i] *= i / inN;
+    for (let i = 0; i < outN; i++) d[start + n - 1 - i] *= i / outN;
   }
   return buf;
+}
+
+// 分块结果仅归本次解码所有，交给 decodeAudioData 转移，避免再复制整首。
+export async function readTrackAudio(bridge, path, active = () => true, expectedStamp = undefined) {
+  if (!path) return null;
+  if (typeof bridge?.readAudioBlock !== 'function') return bridge?.readBinary?.(path) ?? null;
+  let data, stamp = expectedStamp, offset = 0;
+  while (active()) {
+    const part = await bridge.readAudioBlock(path, offset, stamp);
+    if (!part || !part.stamp || (stamp && part.stamp !== stamp) || !Number.isSafeInteger(part.total) || part.total <= 0
+        || part.total > 256 * 1024 * 1024 || !(part.bytes instanceof Uint8Array)
+        || !part.bytes.length || part.bytes.length > 4 * 1024 * 1024
+        || offset + part.bytes.length > part.total || !active()) return null;
+    if (!data) {
+      data = new Uint8Array(part.total);
+      stamp = part.stamp;
+    } else if (part.total !== data.length || stamp !== part.stamp) return null;
+    data.set(part.bytes, offset);
+    offset += part.bytes.length;
+    if (offset === data.length) return data;
+  }
+  return null;
+}
+
+const projectRates = new Set([44100, 48000, 96000, 192000]);
+
+function projectRate(options) {
+  const sr = typeof options === 'object' ? (options?.sampleRate ?? 0) : (options ?? 0);
+  if (sr !== 0 && !projectRates.has(sr)) throw new RangeError('不支持此工程采样率。');
+  return sr;
+}
+
+function offlineContext() {
+  return typeof window !== 'undefined' && (window.OfflineAudioContext || window.webkitOfflineAudioContext);
+}
+
+function laneLength(lane) {
+  return Math.max(0, lane.buf.duration - ((lane.skipMs || 0) + (lane.trimMs || 0)) / 1000);
+}
+
+function fxTail(lane) {
+  let tail = 0;
+  for (const fx of lane.fx || []) {
+    if (!fx || fx.enabled === false || fx.params?.mix === 0) continue;
+    if (fx.type === 'reverb') tail += Math.min(6, Math.max(.2, Number(fx.params?.seconds) || 2));
+    if (fx.type === 'delay') {
+      const time = Math.min(1, Math.max(0, Number(fx.params?.timeMs ?? 220) / 1000));
+      const feedback = Math.min(.9, Math.max(0, Number(fx.params?.feedback ?? .3)));
+      // 反馈尾音衰减到 -60 dB，串联的效果逐段累加。
+      tail += time * (feedback ? Math.ceil(Math.log(.001) / Math.log(feedback)) : 1);
+    }
+  }
+  return tail;
+}
+
+export function needsMix(lane) {
+  return !!(lane.gainDb || lane.fx?.some(f => f && f.enabled !== false) ||
+    lane.volPoints?.length || lane.panPoints?.length ||
+    lane.clips?.some(c => c.trackId === lane.trackId && ['curve.VOL', 'curve.PAN', 'track.gain'].includes(c.parameterId)));
+}
+
+// 播放和导出只在起点、倍率、目标上下文上有区别。曲线按工程秒采样，节点按墙钟秒调度。
+function scheduleLane(ctx, lane, when, from, rate, nodes, graph) {
+  const startSec = (lane.startMs || 0) / 1000;
+  if (from < startSec) { when += (startSec - from) / rate; from = startSec; }
+  const remaining = laneLength(lane) - (from - startSec);
+  if (remaining <= 0) return null;
+  const length = remaining / rate;
+  const src = ctx.createBufferSource();
+  src.buffer = lane.buf;
+  let head = src;
+  const chain = lane.fx?.length ? buildFxChain(ctx, lane.fx) : null;
+  if (chain?.input && chain.output) {
+    src.connect(chain.input);
+    head = chain.output;
+    if (nodes) nodes.push(...chain.nodes);
+  }
+  const gain = ctx.createGain();
+  const scale = SingTransport._gain(lane.gainDb);
+  gain.gain.value = lane.muted ? 0 : scale;
+  const clips = (lane.clips || []).filter(c => c?.trackId === lane.trackId);
+  const steps = Math.max(256, Math.min(65536, Math.ceil(remaining * 20) + 1));
+  const envelope = (points, abbr) => automationEnvelope(points, abbr, clips,
+    lane.trackId, lane.bpm, from, from + remaining, steps, lane.tempoMap);
+  const hasVol = lane.volPoints?.length || hasClipFor(clips, lane.trackId, 'VOL');
+  const gainClips = clips.filter(c => c.parameterId === 'track.gain')
+    .map(c => ({ ...c, points: preparePoints(c.points) }));
+  const hasGain = gainClips.length > 0;
+  if (!lane.muted && (hasVol || hasGain) && gain.gain.setValueCurveAtTime) {
+    const values = hasVol ? envelope(lane.volPoints, 'VOL') : new Float32Array(steps).fill(1);
+    const gains = hasGain ? envelopeFrom([], lane.bpm, from, from + remaining, steps,
+      'VOL', lane.tempoMap, beat => automationValueAt(gainClips,
+        { trackId: lane.trackId, parameterId: 'track.gain', beat }, lane.gainDb || 0) ?? (lane.gainDb || 0)) : null;
+    for (let i = 0; i < steps; i++) values[i] *= gains ? gains[i] : scale;
+    gain.gain.setValueCurveAtTime(values, when, length);
+  }
+  head.connect(gain);
+  nodes?.push(gain);
+  let tail = gain;
+  if (ctx.createStereoPanner && (lane.panPoints?.length || hasClipFor(clips, lane.trackId, 'PAN'))) {
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueCurveAtTime?.(envelope(lane.panPoints, 'PAN'), when, length);
+    gain.connect(panner);
+    tail = panner;
+    nodes?.push(panner);
+  }
+  tail.connect(graph ? graph.input(lane.bus) : ctx.destination);
+  if (src.playbackRate) src.playbackRate.value = rate;
+  src.start(when, from - startSec + (lane.skipMs || 0) / 1000, remaining);
+  return src;
 }
 
 export class SingTransport {
@@ -69,6 +184,9 @@ export class SingTransport {
     /** @type {{buf: AudioBuffer, gainDb: number, muted: boolean, skipMs: number, label: string,
      *          fx?: any[], bpm?: number, tempoMap?: any[], volPoints?: any[], panPoints?: any[]}[]} */
     this.lanes = [];
+    this.failedTracks = [];
+    this._loadRevision = 0;
+    this._decodeCtx = null;
     this._srcs = [];
     /** 每次起播新建的效果/增益节点 —— 停止时要一并断开，否则延迟的反馈环会留尾巴 */
     this._nodes = [];
@@ -94,7 +212,7 @@ export class SingTransport {
 
   /** 总时长（ms）= 各轨的最大值 */
   get durationMs() {
-    return this.lanes.reduce((a, l) => Math.max(a, l.buf.duration * 1000 - l.skipMs), 0);
+    return this.lanes.reduce((a, l) => Math.max(a, ((l.startMs || 0) / 1000 + laneLength(l) + (l.muted ? 0 : (fxTail(l) + busTail(this.busSettings)) * this._rate)) * 1000), 0);
   }
 
   get positionMs() {
@@ -149,37 +267,75 @@ export class SingTransport {
   /**
    * 装载一批轨道。**重复调用会整体替换**（清空旧 lane）。
    *
-   * @param {{label:string, bytes:Uint8Array|ArrayBuffer, gainDb?:number,
-   *          muted?:boolean, skipMs?:number, fadeIn?:number, fadeOut?:number}[]} items
+   * @param {{label:string, buffer?:AudioBuffer, bytes?:Uint8Array|ArrayBuffer, filePath?:string, probe?:()=>Promise<string|undefined>, read?:(active:()=>boolean,stamp?:string)=>Promise<Uint8Array|ArrayBuffer|null>, gainDb?:number,
+   *          muted?:boolean, startMs?:number, skipMs?:number, trimMs?:number, fadeIn?:number, fadeOut?:number}[]} items
+   * @param {number|{sampleRate?:number}} [options] 工程采样率。0 或未指定时沿用播放设备。
    */
-  async load(items) {
+  async load(items, options) {
+    const sr = projectRate(options);
     // 只在浏览器里、且还没拿到 ctx 时才去建单例（Node 下没有 window）
     if (!this._ctx && !getCtx() && typeof window !== 'undefined') ensureAudio();
     const ctx = this.ctx;
     if (!ctx) throw new Error('音频上下文不可用');
+    // decodeAudioData resamples to its context's rate. Decode directly at the
+    // project rate, even when the monitor runs at a lower hardware rate.
+    let decoder = ctx;
+    if (sr && sr !== ctx.sampleRate) {
+      const Off = offlineContext();
+      if (!Off) throw new Error('不支持此工程采样率。');
+      decoder = this._decodeCtx?.sampleRate === sr ? this._decodeCtx : new Off(1, 1, sr);
+    }
     this.stop();
-    const out = [];
+    const revision = ++this._loadRevision;
+    const active = () => revision === this._loadRevision;
+    const out = [], failed = [];
+    // 只复用上次和本次装载的解码结果。外部文件先核对文件标识，读取时逐块复验。
+    const decoded = new WeakMap(), external = new Map();
     for (const it of items) {
-      if (!it || !it.bytes) continue;
-      const raw = it.bytes instanceof Uint8Array
-        ? it.bytes
-        : new Uint8Array(it.bytes);
-      // decodeAudioData 会**转移** ArrayBuffer，所以每次都要切一份新的
-      const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+      if (!active()) return -1;
+      if (!it) continue;
       let buf;
       try {
-        buf = await ctx.decodeAudioData(ab);
+        const stamp = it.probe && it.filePath ? await it.probe() : undefined;
+        if (!active()) return -1;
+        if (it.probe && !stamp) throw new Error('audio source unavailable');
+        const key = stamp && JSON.stringify([it.filePath, stamp, it.fadeIn, it.fadeOut, it.skipMs, it.trimMs]);
+        const prior = it.read ? (key && (external.get(key) || this._external?.get(key)))
+          : (decoded.get(it.bytes) || this._decoded?.get(it.bytes));
+        if (it.buffer) {
+          buf = it.buffer;
+        } else if (prior && prior.ctx === decoder && prior.fadeIn === it.fadeIn && prior.fadeOut === it.fadeOut
+            && prior.skipMs === it.skipMs && prior.trimMs === it.trimMs) {
+          buf = prior.buf;
+        } else {
+          const bytes = it.read ? await it.read(active, stamp) : it.bytes;
+          if (!active()) return -1;
+          if (!bytes?.byteLength) throw new Error('empty audio');
+          const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+          // 渲染缓存仍需用于 A/B 和导出，不能转移它的底层内存。
+          const ab = it.read && !raw.byteOffset && raw.byteLength === raw.buffer.byteLength
+            ? raw.buffer : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+          buf = await decoder.decodeAudioData(ab);
+          if (!active()) return -1;
+          applyFades(buf, it.fadeIn, it.fadeOut, it.skipMs, it.trimMs);
+        }
+        const entry = {ctx:decoder, buf, fadeIn:it.fadeIn, fadeOut:it.fadeOut, skipMs:it.skipMs, trimMs:it.trimMs};
+        if (!it.read && !it.buffer) decoded.set(it.bytes, entry);
+        else if (key) external.set(key, entry);
       } catch (e) {
-        // 单个文件解不开不该拖垮整条链（比如浏览器不支持的编码）
+        if (!it.muted) failed.push(it.label || it.trackId || '?');
         continue;
       }
-      applyFades(buf, it.fadeIn, it.fadeOut);
+      if (!active()) return -1;
       out.push({
         buf,
         label: it.label || '',
+        bus:it.bus || 'audio',
         gainDb: it.gainDb || 0,
         muted: !!it.muted,
-        skipMs: it.skipMs || 0,
+        startMs: Math.max(0,Number(it.startMs) || 0),
+        skipMs: Math.max(0, it.skipMs || 0),
+        trimMs: Math.max(0, it.trimMs || 0),
         /* ---- P1：本轨独享效果链 + 自动化子轨 ---- */
         fx: Array.isArray(it.fx) ? it.fx.slice() : [],
         bpm: it.bpm || 120,
@@ -192,20 +348,31 @@ export class SingTransport {
         clips: Array.isArray(it.clips) ? it.clips : [],
       });
     }
+    if (!active()) return -1;
+    this.busSettings = options?.mix || null;
+    this.failedTracks = failed;
+    this._decodeCtx = decoder === ctx ? null : decoder;
+    this._decoded = decoded;
+    this._external = external;
     this.lanes = out;
     this._offsetMs = 0;
     return out.length;
   }
 
   clear() {
+    ++this._loadRevision;
+    this._decodeCtx = null;
+    this._decoded = null;
+    this._external = null;
+    this.failedTracks = [];
     this.stop();
     this.lanes = [];
     this._offsetMs = 0;
   }
 
-  /** 目标增益：dB → 线性（>1 允许，但因为是多轨相加，UI 侧限幅在 1） */
+  /** 遵循轨增益控件范围，最终 WAV 编码时统一限幅。 */
   static _gain(db) {
-    return Math.min(1, Math.pow(10, (db || 0) / 20));
+    return Math.pow(10, Math.max(-60, Math.min(6, db || 0)) / 20);
   }
 
   /** 从 `fromMs` 开始播放（不传则从**当前位置**继续） */
@@ -220,73 +387,17 @@ export class SingTransport {
     this._kill();                       // 只停源，不动 `_offsetMs`
     // 留一点点调度余量，避免"when 已经在过去"导致立刻起播的爆音
     const when = ctx.currentTime + 0.03;
-    this._originAt = when - at / 1000;
+    this._originAt = when - at / (1000 * this._rate);
     this._offsetMs = at;
 
+    this.graph = createMixGraph(ctx,this.busSettings,this._nodes,true);
+    this.graph?.setVolume(this.monitorVolume ?? 1);
     for (const lane of this.lanes) {
-      // 该 lane 在这条时间线上的有效区间
-      const startSec = lane.skipMs / 1000;
-      const endSec = lane.buf.duration;
-      if (endSec <= startSec) continue;
-      const atSec = at / 1000;
-      if (atSec >= endSec) continue;              // 已经播过头了
-      const offsetSec = Math.max(startSec, atSec < startSec ? startSec : atSec);
-      const durSec = endSec - offsetSec;
-      if (durSec <= 0.001) continue;
-
-      /* ---- 本轨独享的效果链（关掉的、环境不支持的都不进链）---- */
-      const src = ctx.createBufferSource();
-      src.buffer = lane.buf;
-      let head = src;
-      const chain = lane.fx && lane.fx.length ? buildFxChain(ctx, lane.fx) : null;
-      if (chain && chain.input && chain.output) {
-        src.connect(chain.input);
-        head = chain.output;
-        for (const n of chain.nodes) this._nodes.push(n);
-      }
-
-      const g = ctx.createGain();
-      g.gain.value = lane.muted ? 0 : SingTransport._gain(lane.gainDb);
-      // 自动化按**工程时间**走：buffer 时间 − skipMs = 工程时间
-      const t0 = Math.max(0, offsetSec - lane.skipMs / 1000);
-      // ★ 有没有基础曲线都要看 clip —— 只画了 clip、没画子轨时同样要建自动化。
-      const hasVol = (lane.volPoints && lane.volPoints.length) || hasClipFor(lane.clips, lane.trackId, 'VOL');
-      if (!lane.muted && hasVol) {
-        try {
-          g.gain.setValueCurveAtTime(
-            automationEnvelope(lane.volPoints, 'VOL', lane.clips, lane.trackId,
-              lane.bpm, t0, t0 + durSec, 256, lane.tempoMap),
-            when, durSec);
-        } catch (_) { /* 老浏览器不支持 setValueCurveAtTime：退回上面的固定增益 */ }
-      }
-      head.connect(g);
-      this._nodes.push(g);
-
-      let tail = g;
-      const hasPan = (lane.panPoints && lane.panPoints.length) || hasClipFor(lane.clips, lane.trackId, 'PAN');
-      if (ctx.createStereoPanner && hasPan) {
-        const p = ctx.createStereoPanner();
-        try {
-          p.pan.setValueCurveAtTime(
-            automationEnvelope(lane.panPoints, 'PAN', lane.clips, lane.trackId,
-              lane.bpm, t0, t0 + durSec, 256, lane.tempoMap),
-            when, durSec);
-        } catch (_) { /* 同上，退回 0（居中） */ }
-        g.connect(p);
-        tail = p;
-        this._nodes.push(p);
-      }
-      tail.connect(ctx.destination);
-
-      // 变速：buffer 播放速率 = rate，此时源时长要除以 rate，否则变速后会提前/延后收尾
-      try { src.playbackRate.value = this._rate; } catch (_) { /* 老实现只读，忽略 */ }
-      src.start(when, offsetSec, durSec / this._rate);
-      this._srcs.push(src);
+      const src = scheduleLane(ctx, lane, when, at / 1000, this._rate, this._nodes,this.graph);
+      if (src) this._srcs.push(src);
     }
     this.playing = this._srcs.length > 0;
     if (this.playing) this._pump();
-    // 重新装载后保持当前倍率（load 前可能已经设过 1.5×，不该被重置回 1×）
-    if (this._rate !== 1 && this.playing) this.setRate(this._rate);
     return this.playing;
   }
 
@@ -296,55 +407,26 @@ export class SingTransport {
    *
    * ★ 以前「导出 WAV」只给**当前这一条轨**，用户想听成品得自己去外面混 ——
    *   传声器里明明已经在把伴奏和人声混着放了，导出没有理由不给成品。
+   * @param {number|{sampleRate?:number}} [options] 工程采样率。0 或未指定时沿用首条可听轨道。
    */
-  async renderOffline() {
+  async renderOffline(options) {
+    const requested = projectRate(options);
+    if (this.failedTracks.length) return null;
     const lanes = (this.lanes || []).filter(
-      (l) => l && l.buf && !l.muted && l.buf.duration > (l.skipMs || 0) / 1000);
+      (l) => l && l.buf && !l.muted && laneLength(l) > 0);
     if (!lanes.length) return null;
-    const Off = typeof window !== 'undefined'
-      && (window.OfflineAudioContext || window.webkitOfflineAudioContext);
+    const Off = offlineContext();
     if (!Off) return null;
-    const sr = lanes[0].buf.sampleRate || 44100;
-    const rate = this._rate || 1;
-    const totalSec = Math.max(...lanes.map((l) => (l.buf.duration - (l.skipMs || 0) / 1000) / rate)) + 0.3;
-    const ctx = new Off(2, Math.max(1, Math.ceil(totalSec * sr)), sr);
-    for (const lane of lanes) {
-      const skip = Math.max(0, (lane.skipMs || 0) / 1000);
-      const bufDur = lane.buf.duration - skip;
-      if (bufDur <= 0.001) continue;
-      const outDur = bufDur / rate;              // 变速后这条 lane 在时间轴上占多长
-      const src = ctx.createBufferSource();
-      src.buffer = lane.buf;
-      let head = src;
-      const chain = lane.fx && lane.fx.length ? buildFxChain(ctx, lane.fx) : null;
-      if (chain && chain.input && chain.output) { src.connect(chain.input); head = chain.output; }
-      const g = ctx.createGain();
-      g.gain.value = SingTransport._gain(lane.gainDb);
-      const hasVol = (lane.volPoints && lane.volPoints.length) || hasClipFor(lane.clips, lane.trackId, 'VOL');
-      if (hasVol) {
-        try {
-          g.gain.setValueCurveAtTime(
-            automationEnvelope(lane.volPoints, 'VOL', lane.clips, lane.trackId,
-              lane.bpm, 0, outDur, 256), 0, outDur);
-        } catch (_) { /* 不支持就退回固定增益 */ }
-      }
-      head.connect(g);
-      let tail = g;
-      const hasPan = (lane.panPoints && lane.panPoints.length) || hasClipFor(lane.clips, lane.trackId, 'PAN');
-      if (ctx.createStereoPanner && hasPan) {
-        const p = ctx.createStereoPanner();
-        try {
-          p.pan.setValueCurveAtTime(
-            automationEnvelope(lane.panPoints, 'PAN', lane.clips, lane.trackId,
-              lane.bpm, 0, outDur, 256), 0, outDur);
-        } catch (_) { /* 同上，退回居中 */ }
-        g.connect(p);
-        tail = p;
-      }
-      tail.connect(ctx.destination);
-      try { src.playbackRate.value = rate; } catch (_) { /* 只读时忽略 */ }
-      src.start(0, skip, bufDur);                // 第 3 个参数是**缓冲区时间**
+    const sr = requested || lanes[0].buf.sampleRate || 44100;
+    // 倍率仅用于试听。成品始终按工程速度导出，混响和延迟保留尾声。
+    const totalSec = Math.max(...lanes.map(l => (l.startMs || 0) / 1000 + laneLength(l) + Math.max(options?.dryStem ? 0 : .3, fxTail(l) + busTail(this.busSettings))));
+    const frames = Math.max(1, Math.ceil(totalSec * sr));
+    if (!Number.isSafeInteger(frames) || frames > 0x7fffffff) {
+      throw new RangeError('离线混音时长超出当前采样率的上限。');
     }
+    const ctx = new Off(2, frames, sr);
+    const graph = createMixGraph(ctx,this.busSettings);
+    for (const lane of lanes) scheduleLane(ctx, lane, 0, 0, 1, undefined, graph);
     return await ctx.startRendering();
   }
 
@@ -352,11 +434,13 @@ export class SingTransport {
     if (!this.playing) return;
     this._offsetMs = this.positionMs;              // 先记位置再停
     this._kill();
+    this._notify();
   }
 
   stop() {
     this._kill();
     this._offsetMs = 0;
+    this._notify();
   }
 
   /**
@@ -382,7 +466,13 @@ export class SingTransport {
     else this._notify();
   }
 
+  updateBus(mix) {
+    this.busSettings = mix;
+    this.graph?.update(mix);
+  }
+
   _kill() {
+    this.graph = null;
     for (const s of this._srcs) {
       try { s.onended = null; s.stop(); } catch (_) { /* 已停止 */ }
       try { s.disconnect(); } catch (_) { /* 未连接 */ }

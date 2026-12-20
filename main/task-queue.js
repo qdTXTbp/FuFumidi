@@ -97,6 +97,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         beam_size: '--beam-size',
         precision: '--precision',
         memory_mode: '--memory-mode',
+        basic_device: '--basic-device',
         muscriptor_batch: '--batch-size',
         // 官方解码档位：worker 失败回退到命令行时也必须带上，否则用户选的采样档会静默失效
         muscriptor_decode: '--muscriptor-decode',
@@ -104,7 +105,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       for (const [k, flag] of Object.entries(map)) {
         if (cfg[k] !== undefined && cfg[k] !== null) args.push(flag, String(cfg[k]));
       }
-      for (const [k, flag] of Object.entries({ denoise: '--denoise', normalize: '--normalize', auto_bpm: '--auto-bpm', beat_grid: '--beat-grid', no_merge: '--no-merge', no_velnorm: '--no-velnorm', with_drums: '--with-drums', no_pedal: '--no-pedal', no_melodia: '--no-melodia', export_stems: '--export-stems', multiple_pitch_bends: '--multiple-pitch-bends' })) {
+      for (const [k, flag] of Object.entries({ denoise: '--denoise', normalize: '--normalize', auto_bpm: '--auto-bpm', beat_grid: '--beat-grid', no_merge: '--no-merge', no_velnorm: '--no-velnorm', with_drums: '--with-drums', no_pedal: '--no-pedal', no_melodia: '--no-melodia', export_stems: '--export-stems', suppress_octaves: '--suppress-octaves', multiple_pitch_bends: '--multiple-pitch-bends' })) {
         if (cfg[k]) args.push(flag);
       }
       if (cfg.model) args.push('--model', cfg.model);
@@ -313,12 +314,12 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
   // 音频时长探测（走 engine/audio_probe.py，用内置 ffmpeg 读头信息）。
   // ★ 不要在渲染进程里 readBinary + decodeAudioData 取时长：1.4 GB 的演唱会 flac
   //   会把整文件读进渲染进程内存再解码，界面直接卡死（长音频分离场景必踩）。
-  ipcMain.handle('audio:duration', async (_e, p) => {
+  ipcMain.handle('audio:duration', async (_e, p, waveform = false) => {
     const file = String(p || '');
     try { if (!file || !fs.existsSync(file)) return { ok: false, error: '文件不存在' }; } catch (e) { return { ok: false, error: String(e) }; }
     return new Promise((resolve) => {
       try {
-        spawnEngine([file], {
+        spawnEngine(waveform === true ? ['--waveform', file] : [file], {
           script: 'audio_probe.py',
           timeoutMs: 120000,
           onDone: (_code, r) => {

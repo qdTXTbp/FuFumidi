@@ -25,6 +25,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import Icon from './Icon.vue';
 import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
+import { showPluginNotice } from '../core/plugin_ui.js';
 
 const props = defineProps<{ plugin: any }>();
 const emit = defineEmits<{ close: [] }>();
@@ -77,13 +78,21 @@ const srcdoc = computed(() => {
         parent.postMessage({ type: 'fufumidi-plugin-rpc', id: rid, method: method, payload: payload }, '*');
       });
     }
+    window.toast = function(text, type) {
+      parent.postMessage({ type: 'fufumidi-plugin-notice', text: String(text || ''), kind: String(type || 'info') }, '*');
+    };
     window.fuBridge = {
       pickFile: function(o) { return rpc('pickFile', o || {}); },
       plugins: { invoke: function(id, cmd, payload) { return rpc('invoke', { id: id, cmd: cmd, payload: payload }); } }
     };
     window.addEventListener('message', function(ev) {
+      if (ev.source !== parent) return;
       var d = ev.data || {};
-      if (!d || d.type !== 'fufumidi-plugin-rpc-reply') return;
+      if (d.type === 'fufumidi-plugin-event') {
+        window.dispatchEvent(new CustomEvent(d.name, { detail: d.payload }));
+        return;
+      }
+      if (d.type !== 'fufumidi-plugin-rpc-reply') return;
       var p = pending.get(d.id); if (!p) return;
       pending.delete(d.id);
       if (d.ok) p.resolve(d.result); else p.reject(new Error(d.error || 'plugin rpc failed'));
@@ -106,7 +115,11 @@ function onMessage(ev: MessageEvent) {
   if (!frame || ev.source !== frame) return;
   const d = ev.data || {};
   if (d && d.type === 'fufumidi-plugin-escape') { emit('close'); return; }
-  if (!d || d.type !== 'fufumidi-plugin-rpc') return;
+  if (d.type === 'fufumidi-plugin-notice') {
+    showPluginNotice(app, props.plugin.id, { text: d.text, type: d.kind });
+    return;
+  }
+  if (d.type !== 'fufumidi-plugin-rpc') return;
   const reply = (ok: boolean, result?: any, err?: string) => {
     try { frame.postMessage({ type: 'fufumidi-plugin-rpc-reply', id: d.id, ok: ok, result: result, error: err }, '*'); } catch (e) {}
   };
@@ -165,7 +178,20 @@ onMounted(async () => {
   previouslyFocused = document.activeElement as HTMLElement | null;
   window.addEventListener('message', onMessage);
   window.addEventListener('keydown', onDialogKeydown, true);
-  removeListener = () => window.removeEventListener('message', onMessage);
+  const offUi = bridge.plugins.onUi?.((event: any) => {
+    const id = props.plugin.id;
+    if (!id || event?.id !== id || event.name === '__toast') return;
+    // Worker messages retain the original channel for older preload clients.
+    const name = event.eventName ?? event.name;
+    if (typeof name !== 'string' || !name || name === 'ready') return;
+    frameEl.value?.contentWindow?.postMessage({
+      type: 'fufumidi-plugin-event', name: 'fuplugin:' + id + ':' + name, payload: event.payload,
+    }, '*');
+  });
+  removeListener = () => {
+    window.removeEventListener('message', onMessage);
+    offUi?.();
+  };
   try {
     const r = await bridge.plugins.getUi(props.plugin.id);
     if (!r || !r.ok || !r.code) error.value = (r && r.error) || t('插件没有可用的界面');

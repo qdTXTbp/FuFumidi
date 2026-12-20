@@ -193,3 +193,17 @@ def test_sing_align_js_selfcheck():
 
 if __name__ == '__main__':
     sys.exit(pytest.main([__file__, '-q']))
+
+def test_vbcheck_accepts_long_lyrics_and_flag_like_aliases(tmp_path):
+    import json
+    from test_singing_adapters import make_voicebank
+    vb = make_voicebank(str(tmp_path / 'vb'))
+    words = tmp_path / '检查.json'
+    lyrics = ['a'] * 4200 + ['--engine', '--help']
+    words.write_text(json.dumps(lyrics), encoding='utf-8')
+    r = subprocess.run([PY, os.path.join(ENGINE, 'engine_vbcheck.py'), '--voicebank', vb,
+                        '--lyrics-json', str(words)], capture_output=True, text=True, encoding='utf-8')
+    assert r.returncode == 0, r.stdout + r.stderr
+    data = json.loads(next(l for l in r.stdout.splitlines() if l.startswith('###RESULT')).split(' ', 1)[1])
+    assert data['stats']['lyrics_checked'] == len(lyrics)
+    assert data['stats']['lyrics_missing'] == 2

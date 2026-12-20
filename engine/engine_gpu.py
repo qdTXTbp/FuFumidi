@@ -8,7 +8,7 @@ GPU 加速检测与设备选择
 后端选择策略（按厂商自动匹配）：
 - NVIDIA 显卡 → CUDA（torch.cuda；onnxruntime CUDAExecutionProvider）
 - AMD 显卡（较新 Radeon）→ ROCm 优先（torch.version.hip 非空；需 Python 3.12 运行时）
-- AMD / Intel 显卡 → DirectML（torch-directml 跑 torch 模型；onnxruntime DmlExecutionProvider 跑 basic-pitch）
+- Intel XPU → torch.xpu。DirectML 增强包用于 ONNX，旧环境可另有 torch-directml。
 - 无法识别 / 未安装对应运行时 → CPU（行为与之前完全一致）
 
 注意：ROCm 版 torch 会把 HIP 映射到 `cuda` 命名空间，`torch.cuda.is_available()` 同样为 True。
@@ -66,7 +66,7 @@ def _gpu_vendor():
     blob = " ".join(names).lower()
     if any(k in blob for k in ("nvidia", "geforce", "quadro", "rtx", "gtx", "tesla")):
         return "nvidia"
-    if any(k in blob for k in ("amd", "radeon", "ati")):
+    if "amd" in blob or "radeon" in blob or " ati " in " " + blob + " ":
         return "amd"
     if any(k in blob for k in ("intel", "arc", "iris", "uhd graphics", "hd graphics")):
         return "intel"
@@ -271,7 +271,7 @@ def _probe():
             gpu["recommended_backend"] = "cuda"
         elif vendor in ("amd", "intel"):
             gpu["name"] = gpu.get("name") or vendor.upper() + " GPU"
-            gpu["recommended_backend"] = "directml"
+            gpu["recommended_backend"] = "rocm" if vendor == "amd" else "xpu"
     if disabled:
         if vendor:
             gpu["note"] = "检测到 " + (gpu["name"] or vendor.upper()) + "，但未安装 GPU 增强包，可在「设置 → GPU」中一键安装"
@@ -286,6 +286,10 @@ def _probe():
             # 唯一可靠区分是 torch.version.hip 非空 —— 必须先判它，否则 AMD 会被当成 NVIDIA。
             hip = getattr(torch.version, "hip", None)
             if hip:
+                ok, detail = _probe_torch("cuda:0")
+                if not ok:
+                    gpu.update(available=False, device="cpu", note=detail, compute_error=detail)
+                    raise RuntimeError(detail)
                 gpu["backend"] = "rocm"
                 gpu["rocm"] = True
                 gpu["hip_version"] = str(hip)
@@ -342,6 +346,10 @@ def _probe():
             try:
                 if hasattr(torch, "xpu") and torch.xpu.is_available():
                     gpu["available"] = True
+                    ok, detail = _probe_torch("xpu:0")
+                    if not ok:
+                        gpu.update(available=False, device="cpu", note=detail, compute_error=detail)
+                        raise RuntimeError(detail)
                     gpu["backend"] = "xpu"
                     gpu["device"] = "xpu"
                     gpu["xpu"] = True
@@ -373,13 +381,11 @@ def _probe():
             gpu["vram_used_mb"] = int((_total - _free) // (1024 * 1024))
     except Exception:
         pass
-    if gpu.get("xpu"):
-        gpu["recommended_backend"] = "xpu"
     # ---- torch-directml：AMD / Intel 显卡用 DirectML 跑 torch 模型 ----
     try:
         import torch_directml  # noqa: F401
         gpu["torch_directml"] = True
-        if not gpu["available"]:
+        if not gpu["available"] and directml_usable():
             gpu["available"] = True
             gpu["backend"] = "directml"
             gpu["directml"] = True
@@ -395,13 +401,33 @@ def _probe():
         import onnxruntime as ort
         providers = ort.get_available_providers()
         if "DmlExecutionProvider" in providers:
-            gpu["directml"] = True
-            gpu["onnx_provider"] = "DmlExecutionProvider"
-            if not gpu["available"]:
-                gpu["available"] = True
-                gpu["backend"] = "directml"
-                gpu["device"] = "cpu"            # 非 torch 引擎，torch 仍走 CPU
+            gpu["onnx_requested"] = "DmlExecutionProvider"
+            ok, detail = _verify_onnx_provider("DmlExecutionProvider")
+            if ok:
+                gpu["directml"] = True
+                gpu["onnx_gpu"] = True
+                gpu["onnx_provider"] = "DmlExecutionProvider"
+                if not gpu["available"]:
+                    gpu["available"] = True
+                    gpu["backend"] = "directml"
+                    for adapter in dml_adapters(ort):
+                        if str(adapter['id']) == os.environ.get('FUFUMIDI_DML_DEVICE', '0'):
+                            gpu['name'] = adapter['name']
+                            gpu['adapter'] = adapter['id']
+                            name = adapter['name'].lower()
+                            gpu['vendor'] = next((brand for brand, tokens in (
+                                ('amd', ('amd', 'radeon')), ('intel', ('intel',)),
+                                ('nvidia', ('nvidia', 'geforce')), ('qualcomm', ('qualcomm', 'adreno')),
+                            ) if any(token in name for token in tokens)), 'other')
+                            gpu['vram_total_mb'] = int(adapter['memory'].split()[0]) if adapter['memory'].split(' ')[0].isdigit() else None
+                            for stale in ('vram_free_mb', 'vram_used_mb', 'driver_version'):
+                                gpu.pop(stale, None)
+                            break
+                    gpu["device"] = "cpu"        # Only ONNX is accelerated.
+            else:
+                gpu["onnx_note"] = "ONNX DirectML provider 未生效：" + detail
         elif "CUDAExecutionProvider" in providers:
+            gpu["onnx_requested"] = "CUDAExecutionProvider"
             # onnxruntime-gpu 与 torch 一样是「编译期定算力」：算力不匹配时同样会失败，
             # 所以 arch 不匹配就显式退回 CPUExecutionProvider（basic-pitch 走这条）。
             if gpu.get("arch_supported") is False:
@@ -412,6 +438,9 @@ def _probe():
                 if onnx_ok:
                     gpu["onnx_gpu"] = True
                     gpu["onnx_provider"] = "CUDAExecutionProvider"
+                    if not gpu["available"]:
+                        gpu["available"] = True
+                        gpu["backend"] = "onnx-cuda"
                 else:
                     # get_available_providers() can advertise CUDA while the DLLs are
                     # missing and every session silently runs on CPU. Report what runs.
@@ -424,24 +453,32 @@ def _probe():
     # ---- 厂商识别 → 推荐后端：ROCm > CUDA > DirectML ----
     if gpu.get("vendor") is None and not (gpu.get("cuda") or gpu.get("rocm")):
         gpu["vendor"] = _gpu_vendor()
-    if gpu.get("rocm"):
+    if gpu.get("xpu"):
+        gpu["recommended_backend"] = "xpu"
+    elif gpu.get("rocm"):
         gpu["recommended_backend"] = "rocm"
-    elif gpu["cuda"]:
+    elif gpu["cuda"] or gpu.get("backend") == "onnx-cuda":
         gpu["recommended_backend"] = "cuda"
     elif gpu.get("directml") or gpu.get("torch_directml"):
         gpu["recommended_backend"] = "directml"
     else:
         gpu["recommended_backend"] = "cpu"
-    if gpu.get("rocm"):
+    if gpu.get("compute_error"):
+        gpu["note"] = gpu["compute_error"]
+    elif gpu.get("xpu"):
+        gpu["note"] = "Intel XPU 计算验证通过"
+    elif gpu.get("rocm"):
         gpu["note"] = "已启用 AMD ROCm 加速（HIP " + str(gpu.get("hip_version") or "") + "）"
+    elif gpu.get("backend") == "directml":
+        gpu["note"] = "ONNX DirectML 计算验证通过"
+    elif gpu.get("backend") == "onnx-cuda":
+        gpu["note"] = "ONNX CUDA 可用，PyTorch 使用 CPU"
     elif gpu["vendor"] == "nvidia" and not gpu["cuda"]:
         gpu["note"] = "检测到 NVIDIA 显卡，但未安装 CUDA 版 torch；改用 CUDA 运行时可显著加速"
     elif gpu["vendor"] == "amd" and not (gpu.get("directml") or gpu.get("torch_directml")):
-        # ★ DirectML 增强包已下线（2026-10-19）：不能再引导用户去装它。
-        #   已装的 legacy 环境照旧可用（检测与串行锁保留），只是不再是"建议路径"。
-        gpu["note"] = "检测到 AMD 显卡。DirectML 增强包已下线；较新的 Radeon 可选 ROCm（需 Python 3.12 运行时）"
+        gpu["note"] = "AMD 可使用 ONNX DirectML，兼容的 Radeon 可选 ROCm"
     elif gpu["vendor"] == "intel" and not (gpu.get("directml") or gpu.get("torch_directml")):
-        gpu["note"] = "检测到 INTEL 显卡。DirectML 增强包已下线；Intel 走 XPU 增强包"
+        gpu["note"] = "Intel 可使用 XPU 或 ONNX DirectML"
     return gpu
 
 
@@ -495,17 +532,51 @@ def _probe_torch(dev, n=64):
 
 
 def _onnx_probe_bytes():
-    """造一个最小 ONNX 模型（Add）用于逐 provider 验证。缺 onnx 包时抛异常。"""
-    import onnx
-    from onnx import TensorProto, helper
-    x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 4])
-    y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4])
-    node = helper.make_node("Add", ["x", "x"], ["y"])
-    graph = helper.make_graph([node], "probe", [x], [y])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
-    return model.SerializeToString()
+    """ONNX IR 7, opset 13. Add(x, x) -> y, both float[1, 4].
+
+    Use a fixed serialized graph so the probe needs only the runtime. Building
+    one with an optional onnx package can emit an IR newer than the GPU pack.
+    """
+    return bytes.fromhex(
+        "08073a410a0e0a01780a01781201792203416464120570726f6265"
+        "5a130a0178120e0a0c080112080a0208010a020804"
+        "62130a0179120e0a0c080112080a0208010a0208044202100d"
+    )
 
 
+def onnx_options(ort, ep, threads=None):
+    so = ort.SessionOptions()
+    if threads:
+        so.intra_op_num_threads = int(threads)
+        so.inter_op_num_threads = 1
+    if ep == "DmlExecutionProvider":
+        so.enable_mem_pattern = False
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    return so
+
+
+def dml_adapters(ort):
+    """Expose DXGI indices reported by the active ORT package, never WMI order."""
+    result = {}
+    try:
+        for ep in ort.get_ep_devices():
+            if ep.ep_name != 'DmlExecutionProvider':
+                continue
+            meta = ep.device.metadata
+            index = int(meta.get('DxgiAdapterNumber', -1))
+            if 0 <= index < 64:
+                result[index] = {'id': index, 'name': str(meta.get('Description') or ep.device.vendor),
+                                 'memory': str(meta.get('DxgiVideoMemory', ''))}
+    except (AttributeError, RuntimeError, ValueError, TypeError):
+        pass
+    return list(result.values())
+
+
+def onnx_devices(providers):
+    index = os.environ.get('FUFUMIDI_DML_DEVICE', '')
+    if index.isdecimal() and len(index) <= 2 and 0 <= int(index) < 64:
+        return [(ep, {'device_id': int(index)}) if ep == 'DmlExecutionProvider' else ep for ep in providers]
+    return list(providers)
 
 
 def _verify_onnx_provider(ep):
@@ -518,9 +589,15 @@ def _verify_onnx_provider(ep):
         import numpy as np
         import onnxruntime as ort
         blob = _onnx_probe_bytes()
-        so = ort.SessionOptions()
+        so = onnx_options(ort, ep, 1)
         so.log_severity_level = 3
-        sess = ort.InferenceSession(blob, so, providers=[ep])
+        # The probe has one Add. Its execution on CPU proves nothing about an
+        # accelerator, even when both providers appear in get_providers().
+        if ep != "CPUExecutionProvider" and hasattr(so, "add_session_config_entry"):
+            so.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+        sess = ort.InferenceSession(blob, so, providers=onnx_devices([ep]))
+        if hasattr(sess, "disable_fallback"):
+            sess.disable_fallback()
         active = list(sess.get_providers()) if hasattr(sess, 'get_providers') else []
         if ep not in active:
             return False, "已回退到 CPU（实际运行：%s）" % (", ".join(active) or '?')
@@ -627,10 +704,10 @@ def verify_backends():
 #:   · ONNX 侧看 ExecutionProvider
 #: 由 health.gpu_info() 收进体检报告，用户在设置里就能看到"这个模型 GPU 加速到底生不生效"。
 _CONSUMERS = (
-    ("msst", "分离（MSST / BS-RoFormer 等）", ("cuda", "mps"), ""),
-    ("muscriptor", "扒谱（MuScriptor）", ("cuda", "mps"), ""),
-    ("aria", "扒谱（ARIA-AMT）", ("cuda", "mps"), ""),
-    ("cover", "翻唱渲染（DiffSinger / GSV）", ("cuda",), ""),
+    ("msst", "分离（MSST / BS-RoFormer 等）", ("cuda", "mps", "xpu", "directml"), ""),
+    ("muscriptor", "扒谱（MuScriptor）", ("cuda", "mps", "xpu"), ""),
+    ("aria", "扒谱（ARIA-AMT）", ("cuda",), ""),
+    ("cover", "翻唱变声（RVC）", ("cuda", "xpu"), ""),
     ("piano_pt", "钢琴专用转录", ("cuda",), "piano_transcription_inference 只支持 CUDA"),
     ("transkun", "转录（transkun）", ("cuda", "xpu"), "transkun CLI 不认 DirectML 设备名"),
 )
@@ -644,16 +721,10 @@ def consumer_devices():
     kinds = set()
     if dev == "cuda":
         kinds.add("cuda")
-    if dev == "mps":
-        kinds.add("mps")
+    if dev in ("mps", "xpu"):
+        kinds.add(dev)
     if str(dev).startswith("privateuseone"):
         kinds.add("directml")
-    try:
-        import torch.xpu as _xpu  # noqa: F401
-        if _xpu.is_available():
-            kinds.add("xpu")
-    except Exception:
-        pass
     dml_ok = directml_usable() if "directml" in kinds else False
     onnx = g.get("onnx_provider") or "CPUExecutionProvider"
     out = []
@@ -661,7 +732,7 @@ def consumer_devices():
         ok = bool(kinds & set(allow))
         if ok and "directml" in kinds and "cuda" not in kinds and "mps" not in kinds:
             ok = dml_ok                      # DirectML 必须真的能算（否则照样是 CPU 在跑）
-        dev_use = dev if ok else "cpu"
+        dev_use = ("rocm" if backend == "rocm" else dev) if ok else "cpu"
         reason = why
         if not ok and not why:
             reason = "当前后端 %s 不被该模型支持" % backend
@@ -670,8 +741,11 @@ def consumer_devices():
         elif ok:
             reason = "%s 可用" % backend
         out.append({"k": key, "name": name, "device": dev_use, "gpu": ok, "why": reason})
-    out.append({"k": "onnx", "name": "ONNX 侧（人声分离等）", "device": onnx,
-                "gpu": onnx != "CPUExecutionProvider", "why": "onnxruntime ExecutionProvider"})
+    out.append({"k": "diffsinger", "name": "DiffSinger", "device": onnx,
+                "gpu": onnx != "CPUExecutionProvider", "why": "ONNX Runtime"})
+    out.append({"k": "onnx", "name": "ONNX（Basic Pitch 等）", "device": onnx,
+                "gpu": onnx != "CPUExecutionProvider",
+                "why": g.get("onnx_note") or "onnxruntime ExecutionProvider"})
     return out
 
 

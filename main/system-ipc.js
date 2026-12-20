@@ -2,6 +2,7 @@
 // 主进程系统 IPC：环境探针、完整性、帮助窗口与打开输出位置
 // ============================================================
 'use strict';
+const { windowIcon } = require('./window-icon');
 const Paths = require('./paths');
 
 function registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app, fs, spawnEngine }) {
@@ -61,8 +62,12 @@ function registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app
   });
 
   ipcMain.handle('guide:openEdit', () => {
-    const win = new BrowserWindow({ width: 900, height: 700, title: 'FuFumidi 编辑功能说明', backgroundColor: '#0a0f18', autoHideMenuBar: true });
-    win.loadFile(path.join(__dirname, '..', 'renderer', 'edit-guide.html'));
+    const rootDir = path.join(__dirname, '..');
+    const win = new BrowserWindow({
+      width: 900, height: 700, title: 'FuFumidi 编辑功能说明', backgroundColor: '#0a0f18',
+      autoHideMenuBar: true, icon: windowIcon(rootDir),
+    });
+    win.loadFile(path.join(rootDir, 'renderer', 'edit-guide.html'));
     return { ok: true };
   });
 

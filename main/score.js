@@ -127,7 +127,7 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
       htmlPath = path.join(root, randomUUID() + '.html');
       const html = '<!doctype html><meta charset="utf-8"><style>' +
         '@page{size:A4;margin:0}body{margin:0}img{display:block;width:100%;height:296mm;' +
-        'object-fit:contain;break-inside:avoid}img+img{break-before:page}</style>' +
+        'box-sizing:border-box;padding:8mm;object-fit:contain;object-position:center top;break-inside:avoid}img+img{break-before:page}</style>' +
         pages.map(p => '<img src="' + p + '">').join('');
       await fs.promises.writeFile(htmlPath, html, { flag: 'wx' });
       win = new BrowserWindow({ show: false, webPreferences: {

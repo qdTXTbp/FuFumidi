@@ -65,9 +65,50 @@ export function createBRenderer(events = [], options = {}) {
   const neo = new NeoRenderer(canvas, settings);
   neo.resize(); // first layout/first frame (empty score); setMidiData then installs the score
   neo.setMidiData(data);
+  if (options.stableCamera) {
+    // The upstream initializer randomizes both fields for every new canvas.
+    // Keep the seed local. Seeking and recreating the export renderer must
+    // reproduce the same sky without touching the host's random generator.
+    let seed = 0x17a5b47;
+    function sample() {
+      seed = (Math.imul(seed,1664525)+1013904223) >>> 0;
+      return seed / 4294967296;
+    }
+    for (const star of neo._mode.stars) {
+      star.x=sample(); star.y=sample();
+      star.s=.6+1.1*sample(); star.p=2*Math.PI*sample();
+    }
+    for (const mote of neo._mode.dust) {
+      mote.x=3.2*sample()-1.6; mote.t0=11*sample(); mote.c=sample()<.5;
+    }
+  }
   const notes = data.channels.reduce((sum, c) => sum + c.notes.length, 0);
   const dur = Number(options.duration);
-  let previousTime;
+  let previousTime, paintedTime;
+  // Sample the local pitch centre from score time, independent of the last
+  // rendered frame. This also avoids sweeping across the screen on a seek.
+  function cameraAt(time) {
+    const {notes,lo,hi} = neo.score;
+    let a=0,b=notes.length;
+    while (a<b) {
+      const mid=(a+b)>>>1;
+      if (notes[mid].start<time-1) a=mid+1;
+      else b=mid;
+    }
+    let sum=0, weight=0;
+    for (let i=a;i<notes.length && notes[i].start<time+1.5 && i<a+512;i++) {
+      const n=notes[i];
+      if (n.ch===9) continue;
+      const x=(n.start-time+1)/2.5;
+      const w=Math.sin(Math.PI*x)**2*(.3+.7*n.vel/127);
+      sum += ((n.note-lo)/Math.max(1,hi-lo)*2-1)*w;
+      weight+=w;
+    }
+    const center=.63*sum/Math.max(.25,weight);
+    const mode=neo._mode;
+    const end=Number.isFinite(mode.endT) ? clamp((time-mode.endT+3)/6,0,1) : 0;
+    return end ? center+(mode.endX-center)*end : center;
+  }
 
   // Reset the native renderer's transient state on transport seeks. The ordinary
   // forward frame path calls the original renderer without modifying its scene state.
@@ -80,6 +121,7 @@ export function createBRenderer(events = [], options = {}) {
     neo._resync(time);
     neo.playing = false;
     previousTime = time;
+    paintedTime = undefined;
   }
 
   return Object.freeze({
@@ -96,12 +138,20 @@ export function createBRenderer(events = [], options = {}) {
       const rw = Math.max(1, Math.round(width * scale));
       const rh = Math.max(1, Math.round(height * scale));
       if (w !== rw || h !== rh || neo.dpr !== dpr) {
-        w = rw; h = rh;
+        w = rw; h = rh; paintedTime = undefined;
         neo.resize(); // upstream reads our getBoundingClientRect and rebuilds its buffers
       }
       if (previousTime != null && (t < previousTime - .001 || t - previousTime > .45)) seek(t);
-      neo.renderFrame(t);
-      previousTime = t;
+      if (paintedTime !== t) {
+        if (options.stableCamera) {
+          neo._mode.cam = cameraAt(t);
+          // The Trail mode integrates its own second camera move with delta.
+          // Its drawing uses absolute score time, so suppress only this drift.
+          neo.settings.fixedDeltaTime = 0;
+        }
+        neo.renderFrame(t);
+        previousTime = paintedTime = t;
+      }
       ctx.drawImage(canvas, 0, 0, width, height);
     },
     seek,

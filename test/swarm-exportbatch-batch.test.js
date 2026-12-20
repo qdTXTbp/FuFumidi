@@ -83,15 +83,25 @@ test('batch MusicXML: full score and parts match documented fields and omissions
   assert.ok(!full.xml.includes('<part-name>Drums</part-name>'), 'drums are omitted from the full score');
   assert.ok(full.xml.includes('<sound tempo="120"/>'));
   assert.ok(full.xml.includes('<beats>4</beats><beat-type>4</beat-type>'));
-  assert.ok(!full.xml.includes('<sound tempo="150"'), 'MusicXML only carries the initial tempo');
-  assert.ok(!full.xml.includes('<beats>3</beats>'), 'MusicXML only carries the initial time signature');
-  assert.ok(!full.xml.includes('<lyric'), 'full score omits lyrics (see docs/export-compatibility.md)');
+  assert.equal(full.xml.split('<sound tempo="150"/>').length - 1, 1, 'write one playback tempo for the entire score');
+  assert.equal(full.xml.split('<beats>3</beats><beat-type>4</beat-type>').length - 1, 2, 'both parts change meter');
+  const scoreParts = [...full.xml.matchAll(/<part id="P\d+">([\s\S]*?)<\/part>/g)].map(m => m[1]);
+  assert.equal(scoreParts.length, 2);
+  const lyrics = part => [...part.matchAll(/<lyric\b[^>]*>[\s\S]*?<text>(.*?)<\/text>/g)].map(m => m[1]);
+  assert.deepEqual(lyrics(scoreParts[0]), ['月光', '下']);
+  assert.deepEqual(lyrics(scoreParts[1]), [], 'vocal text does not leak to other parts');
+  assert.deepEqual([...full.xml.matchAll(/<midi-program>(\d+)<\/midi-program>/g)].map(m => Number(m[1])), [1, 49]);
+  for (const part of scoreParts) assert.match(part, /<fifths>-2<\/fifths><mode>major<\/mode>/);
   assert.ok(!/controlChange|midi-controller/i.test(full.xml), 'MusicXML does not write controllers');
   const parts = X.jobsForSong({ name: '夜曲.mid' }, richSong(), 'parts', new Set());
   assert.deepEqual(parts.map((j) => j.file), ['夜曲 - Piano.musicxml', '夜曲 - Strings.musicxml']);
   assert.ok(parts[0].xml.includes('<text>月光</text>'));
   assert.ok(parts[0].xml.includes('<text>下</text>'));
-  assert.ok(parts[0].xml.includes('<sound tempo="120"/>'));
+  for (const p of parts) {
+    assert.ok(p.xml.includes('<sound tempo="120"/>'));
+    assert.ok(p.xml.includes('<sound tempo="150"/>'));
+    assert.ok(p.xml.includes('<beats>3</beats>'));
+  }
   assert.ok(!parts.some((j) => j.file.includes('Drums')), 'drum-only tracks are skipped in parts mode');
 });
 
@@ -108,6 +118,52 @@ test('batch naming: same-name songs, duplicate track names and {n} templates nev
   dup.tracks[1].name = 'Piano';
   const parts = X.jobsForSong({ name: '重名轨' }, dup, 'parts', new Set());
   assert.deepEqual(parts.map((j) => j.file), ['重名轨 - Piano.musicxml', '重名轨 - Piano (2).musicxml']);
+});
+
+function saveHandler(filePath, io = fs.promises) {
+  const handlers = new Map();
+  registerDialogsIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn) },
+    dialog: { showSaveDialog: async () => ({ filePath, canceled: !filePath }) },
+    path, fs: { promises: io }, app: {}, readSettings: () => ({}),
+  });
+  return opts => handlers.get('file:saveBinary')({}, { name: '曲目.mid', saveCopy: true, ...opts });
+}
+
+test('MIDI save as protects the original, library copy and concurrent exports', async () => {
+  const dir = tmpDir();
+  const sourcePath = path.join(dir, '库.mid');
+  const target = path.join(dir, '作品.mid');
+  const data = new Uint8Array([0x4d, 0x54, 0x68, 0x64]);
+  assert.equal((await saveHandler('')({ sourcePath, data })).canceled, true);
+  assert.equal((await saveHandler(sourcePath)({ sourcePath, data })).code, 'FILE_EXISTS');
+  assert.equal(fs.existsSync(sourcePath), false);
+  fs.writeFileSync(sourcePath, 'keep');
+  fs.writeFileSync(target, 'existing export');
+  assert.equal((await saveHandler(target)({ sourcePath, data })).code, 'FILE_EXISTS');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'existing export');
+  const copy = path.join(dir, '另存.mid');
+  const save = saveHandler(copy);
+  const replies = await Promise.all([save({ sourcePath, data }), save({ sourcePath, data })]);
+  assert.equal(replies.filter(r => r.ok).length, 1);
+  assert.equal(replies.filter(r => r.code === 'FILE_EXISTS').length, 1);
+  assert.deepEqual(fs.readFileSync(copy), Buffer.from(data));
+  assert.equal(fs.readFileSync(sourcePath, 'utf8'), 'keep');
+});
+
+test('MIDI save as rejects empty exports and cleans up its own partial write', async () => {
+  const copy = path.join(tmpDir(), '另存.mid');
+  assert.equal((await saveHandler(copy)({ data: [] })).ok, false);
+  const io = { ...fs.promises, async open(...args) {
+    const handle = await fs.promises.open(...args);
+    handle.sync = async () => { throw new Error('disk full'); };
+    return handle;
+  } };
+  const result = await saveHandler(copy, io)({ data: [12, 23] });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /disk full/);
+  assert.equal(fs.existsSync(copy), false);
+  assert.equal((await saveHandler(copy)({ data: [12, 23] })).ok, true);
 });
 
 let writeBinary;

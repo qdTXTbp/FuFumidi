@@ -4,7 +4,7 @@
 // 此前导出恒用内置合成器（playVoice 预设），与播放时的 SF2 音色不符。
 //
 // 实现：js-synthesizer 的主线程 Synthesizer（非 worklet）+ libfluidsynth WASM，
-// 在主线程按 128 帧块渲染（离线导出无实时约束，主线程渲染即可），
+// 在音符和控制器事件处切块，单块最多 2048 帧，定时让出主线程。
 // 通道/音色映射与 synth.noteOn 的 SF2 路径一致（逐音符用文件真实通道与 program/bank）。
 // ============================================================
 import { SF2_SYNTH_SETTINGS, indexSf2Presets, resolveSf2Bank } from './synth.js';
@@ -94,7 +94,16 @@ export function activeSf2Source() {
 //   rate 采样率 | scale 速度倍率 | startSec/endSec 导出切片（秒，归一化到片段起点）
 //   onProgress(0..1) 进度回调
 // 返回 null 表示当前未使用 SF2（调用方回退内置合成器渲染路径）
-export async function renderSongWithSf2(song, opts = {}) {
+// The render synth has mutable channel state. Yield between blocks without
+// allowing another export to reset the synth in the middle of the first one.
+let renderQueue = Promise.resolve();
+export function renderSongWithSf2(song, opts = {}) {
+  const task = renderQueue.then(() => renderExclusive(song,opts));
+  renderQueue = task.then(()=>undefined,()=>undefined);
+  return task;
+}
+async function renderExclusive(song, opts) {
+  opts.checkCancelled?.();
   const source = activeSf2Source();
   if (!source || !song) return null;
   const sr = opts.rate || 44100;
@@ -106,6 +115,7 @@ export async function renderSongWithSf2(song, opts = {}) {
   const totalLen = Math.max(1, Math.ceil((segLen + TAIL) * sr));
 
   const syn = await ensureRenderSynth(source, sr);
+  opts.checkCancelled?.();
   try { syn.midiSystemReset ? syn.midiSystemReset() : syn.reset(); } catch (e) {}
 
   // 音符事件（与 synth.noteOn 的 SF2 路径相同的通道/音色映射）：
@@ -118,7 +128,7 @@ export async function renderSongWithSf2(song, opts = {}) {
       const s = chanState ? chanState(ch, n.start) : null;
       const t0 = song.baseSec(n.start) / scale - startSec;
       const e0 = song.baseSec(n.end) / scale - startSec;
-      if (e0 <= 0 || t0 >= segLen + TAIL) continue;
+      if (n.muted || e0 <= 0 || t0 >= segLen) continue;
       if (e0 <= t0) continue;
       evs.push({
         t: Math.max(0, t0), on: 1, key: n.midi, vel: n.vel, ch,
@@ -126,7 +136,7 @@ export async function renderSongWithSf2(song, opts = {}) {
         prog: s && s.program != null ? s.program : (tr.program || 0),
         bank: s ? (s.bank || 0) : 0,
       });
-      evs.push({ t: Math.max(0, e0), on: 0, key: n.midi, ch });
+      evs.push({ t: Math.max(0, Math.min(segLen,e0)), on: 0, key: n.midi, ch });
     }
   }
   // 通道事件（CC / 弯音）：与实时回放同一套处理（见 player.prepare）。它们是通道状态，
@@ -135,25 +145,32 @@ export async function renderSongWithSf2(song, opts = {}) {
   for (const tr of song.tracks) {
     for (const c of (tr.ccs || [])) {
       if (!c || c.cc == null || c.ch == null || c.cc === 0 || c.cc === 32) continue;
-      evs.push({ t: Math.max(0, song.baseSec(c.tick || 0) / scale - startSec), kind: 'cc', ch: c.ch, cc: c.cc, val: c.cv });
+      const time = song.baseSec(c.tick || 0) / scale - startSec;
+      if (time >= segLen) continue;
+      evs.push({ t: Math.max(0,time), kind: 'cc', ch: c.ch, cc: c.cc, val: c.cv });
     }
     for (const e of (tr.events || [])) {
       if (e.type !== 'bend' || e.ch == null) continue;
-      evs.push({ t: Math.max(0, song.baseSec(e.tick || 0) / scale - startSec), kind: 'bend', ch: e.ch, val: e.val });
+      const time = song.baseSec(e.tick || 0) / scale - startSec;
+      if (time >= segLen) continue;
+      evs.push({ t: Math.max(0,time), kind: 'bend', ch: e.ch, val: e.val });
     }
   }
-  evs.sort((a, b) => a.t - b.t);
+  for (let ch=0; ch<16; ch++) evs.push({t:segLen,kind:'cc',ch,cc:64,val:0});
+  for (const event of evs) event.frame = Math.round(event.t*sr);
+  const priority = e => e.kind ? 0 : e.on ? 2 : 1;
+  evs.sort((a,b) => a.frame-b.frame || a.t-b.t || priority(a)-priority(b));
 
-  // 分块渲染：块边界前触发到期事件（128 帧 ≈ 2.9ms 定位精度，与实时播放抖动同量级）
-  const BLOCK = 128;
-  const outL = new Float32Array(totalLen), outR = new Float32Array(totalLen);
+  const BLOCK = 2048;
+  const octx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 1, sr);
+  const out = octx.createBuffer(2, totalLen, sr);
+  const outL = out.getChannelData(0), outR = out.getChannelData(1);
+  let lastYield = performance.now();
   const drumCh = new Set();          // 已设为鼓组的通道
   const chProg = [], chBank = [];    // 各通道当前的 program / 音色库（仅在变化时下发）
   let pos = 0, ei = 0, lastP = 0;
   while (pos < totalLen) {
-    const next = Math.min(pos + BLOCK, totalLen);
-    const tNext = next / sr;
-    while (ei < evs.length && evs[ei].t <= tNext) {
+    while (ei < evs.length && evs[ei].frame <= pos) {
       const e = evs[ei++];
       try {
         if (e.kind === 'cc') { syn.midiControl(e.ch, e.cc, e.val); continue; }
@@ -175,7 +192,13 @@ export async function renderSongWithSf2(song, opts = {}) {
       } catch (err) {}
     }
     // render() 无返回值（失败经异常抛出），直接渲染到切片视图
+    const next = Math.min(pos + BLOCK,totalLen,evs[ei]?.frame ?? totalLen);
     syn.render([outL.subarray(pos, next), outR.subarray(pos, next)]);
+    if (performance.now()-lastYield >= 32) {
+      await new Promise(resolve=>setTimeout(resolve,0));
+      opts.checkCancelled?.();
+      lastYield = performance.now();
+    }
     pos = next;
     if (opts.onProgress) {
       const p = pos / totalLen;
@@ -183,9 +206,5 @@ export async function renderSongWithSf2(song, opts = {}) {
     }
   }
 
-  const octx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 1, sr);
-  const out = octx.createBuffer(2, totalLen, sr);
-  out.copyToChannel(outL, 0);
-  out.copyToChannel(outR, 1);
   return out;
 }

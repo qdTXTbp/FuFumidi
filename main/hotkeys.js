@@ -57,43 +57,69 @@ function createHotkeys({ readSettings, writeSettings, getWindow }) {
     } catch (e) { return {}; }
   }
 
-  /** 全部注销（退出前 / 重新应用前都要先清干净，否则旧键会变成幽灵热键） */
-  function unregisterAll() {
-    for (const a of HOTKEY_ACTIONS) {
-      const it = state.map[a.id];
-      if (it && it.accel) { try { globalShortcut.unregister(it.accel); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
-    }
-    state.active = {};
-    state.failed = {};
+  // 组合键绑定回调，不绑定旧的动作。互换两个动作时无需短暂释放系统按键。
+  const bindings = new Set();
+  function release(accel) {
+    try {
+      globalShortcut.unregister(accel);
+      bindings.delete(accel);
+    } catch (_) { /* 保留记录以便退出时重试。无主的回调不会触发动作。 */ }
+  }
+  function dispatch(accel) {
+    const action = HOTKEY_ACTIONS.find(a => state.active[a.id] === accel);
+    if (action) send('hotkey:action', action.id);
   }
 
-  /**
-   * 按当前设置（或传入的 map）重新注册全部热键。
-   * 返回 { ok, active, failed, map } —— failed 里带上系统给的失败原因，
-   * UI 直接把「被占用」写在那一条上，而不是让用户猜为什么没反应。
-   */
+  // 改键先注册新增组合，再持久化，最后释放不再需要的绑定。
+  // 启动时按项容错。保存时若新键被占用或落盘失败，整批维持上次状态。
   function apply(nextMap, { persist = false } = {}) {
     const map = normalizeMap(nextMap || readMap());
-    unregisterAll();
-    state.map = map;
-    for (const a of HOTKEY_ACTIONS) {
-      const it = map[a.id];
-      if (!it || !it.enabled || !it.accel) continue;
-      let ok = false;
-      let err = '';
-      try { ok = globalShortcut.register(it.accel, () => send('hotkey:action', a.id)); }
-      catch (e) { err = String((e && e.message) || e); }
-      if (ok) state.active[a.id] = it.accel;
-      else state.failed[a.id] = err || '注册失败（该组合键可能已被其他程序占用）';
+    const active = {}, failed = {};
+    const pending = new Set();
+    const owners = new Map();
+    let reject = false;
+    for (const { id } of HOTKEY_ACTIONS) {
+      const accel = map[id]?.enabled && map[id].accel;
+      if (!accel) continue;
+      const key = accel.toLowerCase().split('+').map(k => k === 'ctrl' ? 'control' : k).sort().join('+');
+      if (owners.has(key)) {
+        failed[id] = '组合键重复';
+      } else {
+        owners.set(key, id);
+        try {
+          if (!bindings.has(accel)) {
+            if (!globalShortcut.register(accel, () => dispatch(accel))) throw Error('系统未能注册该组合键');
+            pending.add(accel);
+            bindings.add(accel);
+          }
+          active[id] = accel;
+        } catch (e) { failed[id] = String(e?.message || e); }
+      }
+      // 启动时已不可用的键不妨碍用户逐项修复其他键。
+      if (failed[id] && (state.active[id] || state.map[id]?.accel !== accel || !state.map[id]?.enabled)) reject = true;
     }
-    if (persist) {
+    if (persist && !reject) {
       try {
-        const s = readSettings() || {};
-        s.global_hotkeys = map;
-        writeSettings(s);
-      } catch (e) { /* 写失败不影响本次生效 */ }
+        const result = writeSettings({ ...readSettings(), global_hotkeys: map });
+        if (result === false || result?.ok === false) throw Error('writeSettings');
+      } catch (_) {
+        reject = true;
+        failed.settings = '无法保存全局热键设置';
+      }
     }
-    const payload = { ok: Object.keys(state.failed).length === 0, ...state };
+    if (persist && reject) {
+      for (const accel of pending) release(accel);
+    } else {
+      state = { map, active, failed };
+      const used = new Set(Object.values(active));
+      for (const accel of bindings.keys()) if (!used.has(accel)) release(accel);
+    }
+    // A successfully saved edit may coexist with an unrelated unavailable
+    // startup key. Report both facts, preserving prior errors after rollback.
+    const payload = {
+      ...state, ok: !Object.keys(failed).length, committed: persist && !reject,
+      failed: reject ? { ...state.failed, ...failed } : failed,
+    };
     send('hotkeys:state', payload);
     return payload;
   }
@@ -103,7 +129,7 @@ function createHotkeys({ readSettings, writeSettings, getWindow }) {
 
   /** 退出前必须注销，否则会留下系统级幽灵热键（重装前后都可能踩到） */
   function dispose() {
-    try { globalShortcut.unregisterAll(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    for (const accel of bindings.keys()) release(accel);
     state.active = {};
     state.failed = {};
   }

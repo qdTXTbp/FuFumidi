@@ -4,7 +4,7 @@
   <img src="docs/assets/logo.png" alt="FuFumidi 项目 Logo" width="260" />
 </p>
 
-<p align="center"><a href="README.md">English</a> | <strong>中文</strong></p>
+<p align="center"><a href="README.md">English</a> | <strong>中文</strong> | <a href="README-JA.md">日本語</a></p>
 
 [项目简介](#项目简介) | [功能特性](#功能特性) | [转录引擎](#转录引擎) | [编辑器](#编辑器) | [播放与可视化](#播放与可视化) | [分析](#分析) | [乐谱](#乐谱) | [转换与视频导出](#转换与视频导出) | [影视配乐](#影视配乐) | [离线运行](#离线运行) | [架构](#架构) | [目录结构](#目录结构) | [快速开始](#快速开始) | [构建与打包](#构建与打包) | [测试](#测试) | [插件](#插件) | [持续集成](#持续集成) | [致谢](#致谢) | [许可](#许可) | [Star History](#star-history)
 
@@ -12,15 +12,38 @@
 
 ## 项目简介
 
-FuFumidi 是一款完全离线的 MIDI 桌面工作站，面向音乐人、编曲者、转录师和影视配乐师，目标是把「音频」到「干净、可编辑、可发布的 MIDI / 乐谱」这条链路完整落在本机，全程不联网。
+FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI 或识谱开始，在同一工程里编辑音符、调教歌声、编排声部，最后导出乐谱、音频或可视化视频。
 
-应用基于 Electron 桌面壳 + Vue 3 + TypeScript 渲染层 + 内置 Python 转录运行时，并提供可选的原生 Rust 核心以加速曲库的批量操作。所有音频、模型权重与推理都在本地执行，转录与编辑全程不上传任何数据；只有在你自己开启云同步（可选）时，才会把歌单与 MIDI 曲目上传到你自己的云端账号。
+**下载 Windows 版**　[GitHub 正式版](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB 镜像](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases) · [测试通道](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)
 
-正式版请查看 [最新发布](https://github.com/qdTXTbp/FuFumidi/releases/latest)，测试版请查看 [beta 通道](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)。
-便携版[在线安装器](https://github.com/monologue82/FuInstaller)
-**当前正式版：7.0.0**（[7.0.0 发布说明](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0)）。
+[便携版在线安装器（第三方项目）](https://github.com/monologue82/FuInstaller)
 
-7.0.0 要点：自动更新加入运行时兼容闸门、签名差分事务与失败回滚；插件中心支持 API 权限裁剪、隔离 UI、超时回收与键盘焦点；歌声调教加入增量渲染、A/B 对比、参数预设、撤销/重做 v2，并修复 UTAU 连续音高错位和直流偏置；新增镜头石阶与光尾可视化；批量 MIDI/MusicXML、DAWproject、分轨 ZIP 与视频导出强化回读、回滚、导出历史和 Windows 24fps 回退录制。详见 [7.0.0 发布说明](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0)。
+### 7.5.0 使用指南
+
+**从空白工程开始**　首页选择「新建工程」，直接添加 MIDI、鼓组、空白伴奏和录音轨。可先保存为 .fufumidi，之后再绑定素材。工作台的编辑、歌词、分析和编排共用工程入口。旧 .fufu 文件保留独立导入入口。
+
+**做一段带人声的编曲**　在编辑器写好旋律后选择「复制到新歌声轨」，绑定声库并手动渲染一次。开启空闲自动渲染后，本机会更新发生变化的声部。调教页勾选「混入工程 MIDI」可将歌声和编曲一起导出。用自己的录音做音 MAD 时，在编排页打开采样器，切片、按节拍重排并保存为新轨。AI 翻唱需要有使用授权的素材和音色，由你手动启动。
+
+以下介绍 7.5 的功能。安装前请核对发布页上的版本号。首次安装选择 `FuFumidi-Setup-<版本>.exe`，已有用户可在「设置 → 更新」检查升级。7.5 客户端支持从 CNB 查找签名差分包，差分不可用时可改用独立验签的全量包。旧版若只显示手动安装，请从正式发布页下载完整安装器。
+
+**先试一首曲子**　按 `F1` 打开音乐工坊，保存[《晨光》双轨练习曲](docs/Morning.mid)，再从曲库导入。双击播放，切换卷帘和乐谱，观察同一小节的旋律与低音。进入实操后再按 `F1` 可返回原课。也可以下载[离线说明书](docs/FuFumidi-7.5-manual.html)在浏览器中打开，或阅读[全部 21 节课程](docs/FuFumidi-7.5-course.md)。未附讲解录音时，文字提示、四拍试听和练习仍可使用。
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 连播时只保留喜欢的曲目 | 自动切歌共用一个临时标签，双击保留。点击「＋」选曲，在「全部标签」中搜索曲名或分组。右键可以固定、分组或批量关闭。关闭标签会保留曲库文件。 |
+| 比较两次调教的效果 | 在调教页选择乐句，试听参考音或声库，检查音素、长音与衔接。局部重算后用 A/B 对比，按句取舍。 |
+| 给不同段落换音色 | 在翻唱页选定起点，先试听最多 15 秒，再按波形选区设置主唱、合唱电平和移调。另存 `.fufucover` 草稿，移动音频后可重新关联。音频和模型另行保留。确认接缝后导出干声、伴奏和混音。 |
+| 制作演奏视频 | 试用石阶（创意 **音跃Animato**）、光尾（创意 **Maple-Kaede**）、瀑布流或仪表盘。先检查密集段与变速位置，再导出视频。 |
+| 批量转录或从文字生成 MIDI | 在「设置 → 功能」显示高级入口，再按[创作助手接入指南](docs/ai-workflows-710.md)配置。可暂停批次、单项重试。已收到的结果在本次会话中可重新校验。 |
+| 换一套快捷键 | 在设置里搜索动作或组合键。可录制、解绑、恢复默认，冲突时会提示。系统全局热键单独启用。 |
+
+默认按键为 `Ctrl+T` 选曲、`Ctrl+W` 关闭、`Ctrl+Shift+T` 恢复、`Ctrl+Tab` 向后切换、`Ctrl+Shift+Tab` 向前切换。`Ctrl+K` 打开命令面板。
+
+**转录与交谱**　通用转录出现成对的八度误音时，可在 Basic Pitch 中开启「减少八度误音」，先对比一段。刻意安排了八度齐奏时保持关闭。转换页可将旋律声部导出为 MusicXML 总谱，包含歌词、速度变化、调号与拍号。鼓轨和标记不写入总谱。
+
+**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。使用 Basic Pitch 等 ONNX 模型时，也可选择 DirectML。请看[安装与验证步骤](docs/gpu-710.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。覆盖安装 DirectML 时会按上次验证成功的显卡编号复验。增强包只增加运行组件，升级主程序仍需使用正式更新。
+
+**哪些内容会离开电脑？**　内置转录引擎和编辑器可在本地使用。可选模型下载、更新、在线插件目录和云同步需要网络。创作助手默认关闭。选用远程平台并确认提交后，提示词或所选音频会发给该平台，可能产生费用。自备程序的联网行为由该程序决定。
 
 ### 核心能力
 
@@ -34,22 +57,20 @@ FuFumidi 是一款完全离线的 MIDI 桌面工作站，面向音乐人、编�
 
 ### 亮点
 
-- 安装后 100% 离线。完整安装包内附带 Python 运行时、核心转录模型与 Demucs 人声分离权重；可选转录引擎（`YourMT3+`、`MIROS`、`hFT-Transformer`）在资源中心一键下载。
+- 完整安装包内含 Python 运行时与核心转录模型。可选引擎（`YourMT3+`、`MIROS`、`hFT-Transformer`）可在资源中心下载。
 - 从原始单文件渲染层重构为 Vue 3 + TypeScript + Vite 现代前端。
-- 五个一级区域（首页 / 音乐 / 工作台 / 创作 / 资源）、哈希路由子页签、四种界面语言、12 套内置主题、自定义强调色与图片主题、`Ctrl+K` 命令面板、6 章新手引导，以及统一静态 + 动态壁纸库。
+- 五个一级区域（首页 / 音乐 / 工作台 / 创作 / 资源）、哈希路由子页签、四种界面语言、12 套内置主题、自定义强调色与图片主题、`Ctrl+K` 命令面板、界面导览与音乐工坊，以及统一静态 + 动态壁纸库。
 - 插件沙箱，第三方代码在独立 worker 中运行。
 - 完整性检验与一键修复。
 - 可选原生 Rust 核心（`rust-core/`）加速批量、CPU 密集的曲库操作。
-- 支持 CUDA 与 DirectML GPU 加速，无 GPU 时优雅回退到 CPU。
 
 ### 多语言（i18n）开发守则
 
 项目面向多种人群，界面文案固定支持四种语言：**简体中文 / 繁体中文 / English / 日本語**。
 
-- **新增界面文案必须同时补齐英文**：在 `frontend/src/core/i18n.js` 的 `I18N_MAP` 里给出英文翻译，缺英文即视为该功能未完成。
+- 简体中文新增界面文案需同时补齐[英语](frontend/src/core/i18n.js)和[日语](frontend/src/core/i18n_ja.js)。
 - **繁体中文由自动转换覆盖**：简体源文案经 `frontend/src/core/zhHant.js` 自动转为繁体，无需逐条手写；仅当需要「用词而非造字」的差异时，在其 `PHRASE` 表补充。
-- **语言可在设置中随时切换**，并会持久化到 `localStorage(fufumidi_lang)` 与 `settings.lang`。首次安装启动按系统/浏览器语言自动设定；更新不重置用户选择。
-- 验收「覆盖所有语言」= 简体文案存在 + `I18N_MAP` 有英文 + 繁体可自动转换。
+- 首次启动可选择语言或采用浏览器语言。以后可随时在设置中修改。
 
 ---
 
@@ -61,8 +82,8 @@ FuFumidi 是一款完全离线的 MIDI 桌面工作站，面向音乐人、编�
 | --- | --- |
 | 首页 | 继续/新建工程、最近项目、系统状态、外观入口。 |
 | 音乐 | 曲库/歌单、播放、可视化、乐谱。 |
-| 工作台 | 钢琴卷帘编辑、歌词、分析、编排。 |
-| 创作 | 转录、转换、变谱、翻唱、调教。 |
+| 工作台 | 钢琴卷帘编辑、歌词、分析、编排。检查静音和独奏状态后，点「导出编排 MIDI」，用新文件名保存。 |
+| 创作 | 转录、转换、识谱、翻唱、调教、可选创作助手。 |
 | 资源 | 模型、音色库、存储、插件与诊断。 |
 | 外观（抽屉） | 主题、强调色、壁纸、字号、密度、缩放、语言、减弱动态。 |
 | 设置 | 音效、GPU、功能、快捷键、云同步、更新与反馈。 |
@@ -86,7 +107,7 @@ FuFumidi 是一款完全离线的 MIDI 桌面工作站，面向音乐人、编�
 - `engine/engine.py` - 引擎入口与分发。
 - `engine/engine_basic.py`、`engine/engine_muscriptor.py`、`engine/engine_aria.py`、`engine/engine_pt.py`、`engine/engine_transkun.py` - 各模型推理实现；`engine/engine_msst.py` - MSST 音源分离。
 - `engine/pause_gate.py` - 三类引擎共用的「暂停 / 继续」闸门（MuScriptor 的 token 流、basic-pitch 的取窗生成器、钢琴的分批前向循环）。
-- `engine/engine_gpu.py` - CUDA / DirectML 选择与回退。
+- `engine/engine_gpu.py` 负责检测推理设备和选择可用后端。
 - `engine/smart_midi.py` - 转录后修正与智能清理。
 - `engine/midi_post.py`、`engine/midi_edit.py` - 编辑器与插件共用的 MIDI 工具。
 - `engine/deps.py` - 依赖检测与自动补全。
@@ -128,6 +149,8 @@ DiffSinger 是**完全可选**的 AI 歌声合成模块：默认关闭、未启�
 ---
 
 ## 播放与可视化
+
+石阶创意提供者为 **音跃Animato**，光尾创意提供者为 **Maple-Kaede**。光尾渲染代码来自 [JMBox WebUI](https://github.com/haveyouwantto/JMBox-webui)，保留 [MIT 许可及版权信息](frontend/src/core/viz/replica/B/vendor/LICENSE-JMBox-WebUI.txt)。
 
 - 通过 js-synthesizer + FluidSynth + GeneralUser.sf2 实现 Web Audio 合成与桌面 MIDI 输出。
 - 通过 `navigator.requestMIDIAccess` 选择外接 MIDI 设备，播放时同步发送 NoteOn / NoteOff，停止时发送 All Notes Off 防止卡音。
@@ -195,7 +218,7 @@ DiffSinger 是**完全可选**的 AI 歌声合成模块：默认关闭、未启�
 
 ## 离线运行
 
-- 完整安装包附带 Python 运行时、全部转录模型与 Demucs 权重，安装后不再需要联网。
+- 安装好需要的模型后，内置引擎可离线处理曲目。
 - 基础安装包仅包含 basic-pitch 模型，其余模型首次使用时按需下载，体积更小。
 - `engine/deps.py` 在启动时执行依赖检测，可自动补全缺失依赖。
 - 启动时后台执行完整性检验，若有缺失会在设置视图显示警告条并提供一键修复。
@@ -218,7 +241,7 @@ FuFumidi 由三个进程组成。
 可选加速：
 
 - **Rust 核心**（`rust-core/`）：独立原生命令行工具 `fufumidi-core`，经子进程 JSON 协议调用，承担曲库里的批量重活——文件体检（`batch-stats`）、按 SHA-256 内容哈希去重（`hash-batch`）、批量量化 / 移调（`quantize-batch` / `transpose-batch`）。未内置该二进制时优雅降级到 JS / Python。（`src-tauri/` 是独立的 Tauri 迁移壳，当前 Electron 运行时未驱动。）通过 `npm run build:rust` 构建，`npm run test:rust` 验证。
-- **GPU 运行时**（`engine/engine_gpu.py`、`main/gpu.js`、`main/gpu-ipc.js`）：根据本地驱动选择 CUDA 或 DirectML，均不可用时回退到 CPU。
+- **GPU 运行时**负责检测显卡并验证所选后端。若不兼容，可使用 CPU。参阅[设备支持与验证](docs/gpu-710.md)。
 - **插件系统**（`plugins/`、`plugin-host.js`、`plugin-worker.js`）：每个插件运行在独立 worker 内，拥有受限的 API。
 
 ---
@@ -257,33 +280,28 @@ FuFumidi/
 ### 前置条件
 
 - Windows 10 / 11、macOS 12+ 或较新的 Linux 桌面。
-- Node.js 20+ 与 npm。
+- Node.js 24 和 npm，与 Windows CI 保持一致。
 - Python 3.11（推荐用于人声分离模式）或 Python 3.13（更精简）。缺失的依赖可用 `engine/deps.py` 检测并补全。
 - 可选：Rust 工具链（`rustc` / `cargo`），用于 `npm run build:rust`。
 - 可选：CUDA toolkit 或 WSL + MSVC 用于 GPU 构建；Rust 核心需要 MSVC。
 
 ### 安装
 
-从 [Releases 页](https://github.com/qdTXTbp/FuFumidi/releases/latest)下载安装包：
+从 [GitHub](https://github.com/qdTXTbp/FuFumidi/releases/latest) 或 [CNB](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases) 选择相同版本的 Windows 安装器。请勿手动解压更新包覆盖程序目录。
 
-- **`FuFumidi-Setup-X.Y.Z.exe`（完整安装包）** - 内置 Python 运行时、全部转录模型与 Demucs 权重，推荐新用户与离线环境使用。
-- **`FuFumidi.Install.exe`（固定名增量包）** - 仅应用代码，保留磁盘上已有的环境；用于应用内自动更新、一键修复与覆盖安装。
+自动更新根据当前版本和运行时选择可用的差分或全量更新。差分依赖匹配的旧版文件。签名或完整性检查失败时请停止使用该包，改从正式发布页获取完整安装器。升级前保存工程并备份重要素材。
 
 首次启动会执行完整性检验，缺失项会提示修复。
 
 ### 从源码运行
 
 ```bash
-cd frontend
-npm install
-npm run build
-
-cd ..
-npm install
-npm start
+npm ci
+npm --prefix frontend ci
+npm run electron:dev
 ```
 
-`npm start` 会以刚构建的渲染层启动 Electron。Python 引擎通过安装包相同的 `engine/deps.py` 逻辑解析，指向一个装好转录依赖的 Python 3.11 或 3.13 环境即可。
+`npm run electron:dev` 会先构建前端，再启动 Electron。运行转录还需要 Python 环境和相应的模型。GPU 增强包针对 Windows x64 的 Python 3.12 运行时。
 
 ---
 
@@ -291,17 +309,17 @@ npm start
 
 ```bash
 # 前端
-cd frontend && npm install && npm run build
-cd ..
+npm --prefix frontend ci
+npm run build:ui
 
 # 桌面端依赖
-npm install
+npm ci
 
-# 完整安装包（Python + 全部模型）
+# 完整安装包（Python + 核心模型）
 npm run dist:win
 
 # 基础安装包（仅 basic-pitch）
-electron-builder --config electron-builder.base.yml
+npx --no-install electron-builder --config electron-builder.base.yml
 
 # 源码归档（7z -mx9）
 npm run pack:source
@@ -353,18 +371,11 @@ cd engine && pytest
 
 ## 插件
 
-FuFumidi 支持以插件形式扩展第三方能力，无需改动主程序。一个插件 = 一个目录 + `plugin.json` 清单 + 入口脚本。完整开发文档见 `plugins/plugin-dev.html`，简明索引见 `plugins/README.md`。
+进入「资源 → 插件中心」。在「发现插件」里点「查看详情 → 下载并检查」。下载中可在插件页或底部任务中心取消。切换页面后，从任务中心点「待确认安装」返回。退出或重新加载应用会清除本次待确认的包。
 
-内置插件：
+安装前核对来源、作者、版本、权限、签名和 SHA-256。只安装可信来源的插件。安装完成后，在「已安装」启用插件。有界面的插件可点「启用并打开」，无界面的插件可在详情中运行已声明的命令。若有可恢复的旧版，详情里会列出版本号。
 
-- `plugins/auto-key-cmajor/`（**v1.0.0**）- 自动识别 MIDI 调性并转到 C 大调（自然音级映射，转调后音名拼写正确），原文件不改动，结果写入同目录新文件。
-
-> 约定：**只保留 `auto-key-cmajor` 这一个内置插件**。此前的示例插件
-> （`example-hello` / `beat-detect` / `midi-stats` / `batch-rename`）已删除，
-> 后续版本不得再加回来 —— 写插件看 `plugins/plugin-dev.html` 与本文档即可，
-> 不需要在应用里内置示例。
-
-每个插件在独立 worker 中运行，获得一个受限的 `ctx` 对象，暴露 `commands`、`events`、`engine.run`、`settings`、`ui`、`log` 与 `app.getSongMeta`。引擎调用与内置转录共用同一套 Python 运行时，因此插件可以复用 `engine/` 下的任意脚本。
+本地 ZIP 可从「已安装」导入。开发者可查阅[插件指南](plugins/plugin-dev.html)和[快速索引](plugins/README.md)。
 
 ---
 
@@ -372,15 +383,16 @@ FuFumidi 支持以插件形式扩展第三方能力，无需改动主程序。�
 
 - `.github/workflows/ci.yml` - 守在 `master` / `main` 上的门禁：`npm ci`、构建前端、
   跑 UI 测试与插件沙箱测试，最后打包并核对 asar 内容。
+  本地可用 `node build.js full --isolated` 在工作树的 `_artifacts/test-710/pack/` 隔离构建。
+  默认 `node build.js full` 输出到 `dist/`。仅在已构建最新前端时使用 `--use-built-ui`。
+  引擎、音色库和合成资源位于同名 `.asar.unpacked` 目录，必须和归档一起保留。
 - `.github/workflows/build.yml` - 手动触发：装 Python / Node 依赖、跑引擎探针，
   在 Windows / macOS / Linux 上把 asar 打出来。
 - `.github/workflows/build-installers.yml` - 手动触发：生成 Linux / macOS 安装包。
 - `.github/workflows/test-installers.yml` - 手动触发：下载某个 Release 的安装包，
   跑安装 / 启动 / 卸载冒烟。需要传入 `tag`，且该 Release 里确实要有对应平台的产物。
 
-当前发布通道**只上传 Windows 安装包**。`FuFumidi-Setup-<版本>.exe` 在持有 `resources/`
-（Python 运行时、模型）的机器上构建 —— 那份资源不在仓库里，所以发布这一步跑不了托管 runner。
-上面三个手动工作流是跨平台验证路径，不是发布任务。
+Windows 安装器由持有 `resources/` 运行时及模型的构建机生成。托管 CI 检查前端、插件、快捷键、更新事务与 ASAR。正式发布还需核验安装器、更新包及签名清单，并从两个下载渠道回读校验。
 
 编码规范见 `.github/CODING_GUIDELINES.md`，仓库卫生的审计结论与理由见 `docs/HYGIENE.md`。
 
@@ -476,4 +488,4 @@ MIT
 
 [![Star History 图表](https://api.star-history.com/svg?repos=qdTXTbp/FuFumidi&type=Date)](https://star-history.com/#qdTXTbp/FuFumidi&Date)
 
-图表由 [star-history.com](https://star-history.com/) 生成，仅在 GitHub 页面加载，应用本身仍然完全离线。
+图表由 [star-history.com](https://star-history.com/) 提供，仅在仓库页面加载。

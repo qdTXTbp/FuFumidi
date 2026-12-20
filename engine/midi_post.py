@@ -12,7 +12,7 @@ engine_basic 在写盘前调用 apply_post()。（原 engine_separate 已随 WP2
 """
 
 
-def merge_overlap(midi, gap_ms=30.0):
+def merge_overlap(midi, gap_ms=30.0, *, resolve_release=None, keep_attack=None):
     """把每个音轨内 间隔<=gap_ms 的同音高音符合并为连续音符。
 
     返回 True 表示发生了合并。
@@ -26,6 +26,17 @@ def merge_overlap(midi, gap_ms=30.0):
             if (merged and merged[-1].pitch == n.pitch
                     and n.start <= merged[-1].end + gap):
                 prev = merged[-1]
+                if resolve_release is not None:
+                    # An engine can correct an overlong release from the source
+                    # before applying the same user-selected merge threshold.
+                    release = resolve_release(prev, n)
+                    if prev.start < release < prev.end and n.start > release + gap:
+                        prev.end = release
+                        merged.append(n)
+                        continue
+                if keep_attack is not None and keep_attack(prev, n):
+                    merged.append(n)
+                    continue
                 prev.start = min(prev.start, n.start)
                 prev.end = max(prev.end, n.end)
                 prev.velocity = max(prev.velocity, n.velocity)
@@ -68,7 +79,7 @@ def normalize_velocity(midi, lo=28, hi=112, contrast=1.0):
     return True
 
 
-def apply_post(midi, params=None, log_cb=None):
+def apply_post(midi, params=None, log_cb=None, *, resolve_release=None, keep_attack=None):
     """按参数字典依次应用后处理，返回报告 dict。
 
     支持的参数（都可在界面里勾选/调节）：
@@ -89,7 +100,7 @@ def apply_post(midi, params=None, log_cb=None):
 
     if params.get("merge_overlap", True):
         gap = float(params.get("merge_gap_ms", 30) or 0)
-        if merge_overlap(midi, gap):
+        if merge_overlap(midi, gap, resolve_release=resolve_release, keep_attack=keep_attack):
             _log(f"后处理 · 合并同音高音符（间隔 ≤ {int(gap)}ms）")
         report["merged"] = True
 

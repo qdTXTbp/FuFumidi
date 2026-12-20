@@ -27,7 +27,7 @@ ogg(vorbis 或 opus) / flac / aiff / m4a 各自的解码器，`GetSamples` 再�
 """
 
 import array
-import struct
+from contextlib import contextmanager
 import wave
 from typing import List
 
@@ -54,6 +54,42 @@ class WaveHost:
 host = WaveHost()
 
 
+class SingingWaveHost(WaveHost):
+    """应用渲染器：以原通道精度载入音素，统一送到 Worldline 的 44.1 kHz 时钟。"""
+
+    def decode_mono(self, path: str) -> List[float]:
+        import numpy as np
+        import soundfile as sf
+
+        samples, rate = sf.read(path, dtype='float64', always_2d=True)
+        # 沿用 OpenUtau 的左声道优先规则，避免反相抵消。左声道整段为零时
+        # 取第一个有信号的声道，不能在音素内部随帧切换通道。
+        mono = samples[:, 0]
+        for channel in range(1, samples.shape[1]):
+            if mono.any():
+                break
+            mono = samples[:, channel]
+        if not np.isfinite(mono).all():
+            raise ValueError('声库样本含有无效采样：%s' % path)
+        if len(mono) and rate != self.sample_rate:
+            import soxr
+            mono = soxr.resample(mono, rate, self.sample_rate, quality='HQ')
+        return mono.tolist()
+
+
+@contextmanager
+def render_wave_host():
+    """仅应用渲染期间替换默认解码器，保留外部已注入的宿主。"""
+    global host
+    previous = host
+    if type(host) is WaveHost:
+        host = SingingWaveHost()
+    try:
+        yield
+    finally:
+        host = previous
+
+
 class Wave:
     """对应 C# 的静态类 `Wave`。"""
 
@@ -73,21 +109,8 @@ class Wave:
 
         换算逐位照搬 C#：先夹到 ±1，再 `(short)(v * short.MaxValue)`。
         """
-        pcm = bytearray(len(samples) * 2)
-        for i, sample in enumerate(samples):
-            v = sample
-            if v > 1.0:
-                v = 1.0
-            if v < -1.0:
-                v = -1.0
-            # C# 的 `(short)` 是**向零截断**（不是四舍五入）；Python 的 int() 同语义
-            s = int(v * 32767)
-            struct.pack_into('<h', pcm, i * 2, s)
-        with wave.open(path, 'wb') as writer:
-            writer.setnchannels(1)
-            writer.setsampwidth(2)
-            writer.setframerate(SAMPLE_RATE)
-            writer.writeframes(bytes(pcm))
+        from ..pcm import write_mono16
+        write_mono16(path, samples, SAMPLE_RATE)
 
     @staticmethod
     def correct_sample_scale(samples: List[float]) -> None:

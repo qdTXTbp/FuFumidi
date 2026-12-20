@@ -1,12 +1,12 @@
 <script setup>
 // DiffSinger 声库目录（资源中心 · 模型管理 → DiffSinger）
 // ------------------------------------------------------------
-// 数据源：ModelScope aihobbyist/ACG-DiffSinger-VoiceDB
+// 数据源：作者 GitHub 发布页 + ModelScope aihobbyist/ACG-DiffSinger-VoiceDB
 //   - 清单由 scripts/diffsinger-ms/sync.mjs 从官方 API 抽取，完整列出、不遗漏；
 //   - 分组：作品（原神 / 崩坏：星穹铁道）→ 目录（地区 / 部分）→ 角色；
 //   - 搜索：模型名称 / 分类 / 说明 全字段匹配；筛选：作品 + 目录 + 状态；
 //   - 下载：直连 ModelScope 官方地址（全球同源），完成后自动解压注册。
-import { ref, reactive, computed, watch, onMounted, onActivated, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useVoicebankStore } from '../stores/voicebank';
@@ -147,7 +147,11 @@ const filteredWorks = computed(() => {
         if (stateFilter.value === 'installed' && !m.installed) return false;
         if (stateFilter.value === 'placeholder' && !m.placeholder) return false;
         if (!q) return true;
-        return (m.name + ' ' + m.category + ' ' + m.desc + ' ' + m.work).toLowerCase().includes(q);
+        const keyed = { ...m, id: dsId(m) };
+        const words = [m.name, m.category, m.desc, m.work, m.lang, m.author, m.license,
+          m.registryId ? 'GitHub' : 'ModelScope', displayName('ds', keyed), authorOf('ds', keyed), ...tagsOf('ds', keyed)]
+          .join(' ').toLowerCase();
+        return q.split(/\s+/).every(term => words.includes(term));
       });
       if (models.length) cats.push({ ...c, models });
     }
@@ -189,7 +193,14 @@ async function refreshAll() {
   await singerStore.loadBanks();
 }
 
-function startDownload(m) {
+async function startDownload(m) {
+  if (m.registryId) {
+    if (isBusy(m.name)) return;
+    const msg = await ds.downloadVoicebank(m.registryId);
+    if (msg) toast(msg, 'warn');
+    await refreshAll();
+    return;
+  }
   if (!bridge || !bridge.diffsingerMsDownload) return;
   if (m.placeholder) { toast(t('该声库上游尚未上传权重，暂不可下载'), 'warn'); return; }
   if (isBusy(m.name)) return;
@@ -212,14 +223,19 @@ function startDownload(m) {
     ds.msSet(m.name, { active: false, percent: 0, done: false, received: 0, total: 0, error: String((e && e.message) || e), phase: 'error' });
   });
 }
-function cancelDownload(name) {
-  if (bridge && bridge.diffsingerMsCancelDownload) bridge.diffsingerMsCancelDownload(name);
+function cancelDownload(m) {
+  if (m.registryId) return ds.cancelVoicebankDownload(m.registryId);
+  if (bridge && bridge.diffsingerMsCancelDownload) bridge.diffsingerMsCancelDownload(m.name);
 }
 
 /** 把 store 里的进度镜像到本地（切页签回来立刻能看到真实进度） */
 function syncFromStore() {
   for (const k of Object.keys(ds.msProgress)) prog[k] = ds.msProgress[k];
   for (const k of Object.keys(prog)) if (!(k in ds.msProgress)) delete prog[k];
+  for (const work of works.value) for (const cat of work.categories) for (const m of cat.models) {
+    const state = m.registryId && ds.vbProgress[m.registryId];
+    if (state) prog[m.name] = { ...state, active: !state.done };
+  }
 }
 
 /** 阶段文案：下载 / 解压 / 安装（与全局通知条进度语义一致） */
@@ -236,13 +252,74 @@ function fmtSpeed(bps) {
   return bps >= 1e6 ? (bps / 1e6).toFixed(1) + ' MB/s' : (bps / 1e3).toFixed(0) + ' KB/s';
 }
 
+// A catalogue preview never replaces project tracks, takes or undo history.
+const preview = ref('');
+const playing = ref(false);
+let player = null;
+let previewUrl = '';
+let revision = 0;
+function stopPreview() {
+  revision++;
+  if (player) {
+    player.onended = player.onerror = null;
+    player.pause();
+    player = null;
+  }
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = preview.value = '';
+  playing.value = false;
+}
+onDeactivated(stopPreview);
+onBeforeUnmount(stopPreview);
+async function listen(m) {
+  if (playing.value && preview.value === m.path) return stopPreview();
+  if (preview.value || singerStore.busy) return;
+  const ticket = ++revision;
+  preview.value = m.path;
+  try {
+    const result = await bridge.diffsingerRender({
+      voicebank: m.dir, bpm: 100, device: singerStore.device || 'auto',
+      notes: [60, 64, 67].map((pitch, index) => ({
+        pitch, lyric: 'la', startBeat: index, durBeat: index === 2 ? 1.5 : 1,
+      })),
+      params: { language: 'zh', steps: 10, vocoder: ds.vocoderPick || '' },
+    });
+    if (ticket !== revision) return;
+    if (!result?.ok || !result.bytes?.length) throw new Error(result?.error || t('试听失败'));
+    previewUrl = URL.createObjectURL(new Blob([new Uint8Array(result.bytes)], { type: 'audio/wav' }));
+    player = new Audio(previewUrl);
+    player.onended = stopPreview;
+    player.onerror = () => { toast(t('试听失败'), 'warn'); stopPreview(); };
+    await player.play();
+    if (ticket === revision) playing.value = true;
+  } catch (error) {
+    if (ticket !== revision) return;
+    stopPreview();
+    toast(error.message || t('试听失败'), 'warn');
+  }
+}
+async function addVoice(m) {
+  stopPreview();
+  const name = displayName('ds', m);
+  const id = singerStore.addTrack('diffsinger');
+  singerStore.patchTrack(id, { singer: m.dir, singerName: name, name });
+  app.setView('utau');
+  await singerStore.loadBanks();
+}
+async function installRuntime() {
+  try {
+    const err = ds.enabled ? await ds.installRuntime() : await ds.setEnabled(true);
+    if (err) toast(err, 'warn');
+  } catch (e) { toast(String(e.message || e), 'warn'); }
+}
+
 let stopWatch = null;
 onMounted(async () => {
   // ★ 订阅在 store 里（幂等），组件只做镜像 —— 组件卸载不再让进度"消失"
   ds.initMsProgress();
   syncFromStore();
-  stopWatch = watch(() => ds.msProgress, () => syncFromStore(), { deep: true });
-  await refresh();
+  stopWatch = watch([() => ds.msProgress, () => ds.vbProgress, works], syncFromStore);
+  await Promise.all([refresh(), ds.loadStatus(), ds.loadVocoders()]);
 });
 onBeforeUnmount(() => { if (stopWatch) { try { stopWatch(); } catch (e) {} stopWatch = null; } });
 // KeepAlive 保活：视图被缓存，切回来不会重跑 onMounted。别处（导入 zip / 删除声库）
@@ -253,13 +330,26 @@ onActivated(() => { if (!loading.value) refresh(); });
 
 <template>
   <div class="ds-cat">
+    <div class="ds-src ds-engine">
+      <span class="ds-src-ic"><Icon name="model" :size="15" /></span>
+      <div class="ds-src-txt">
+        <b>DiffSinger · {{ ds.checking ? t('检查中…') : ds.ready ? t('已就绪') : t('组件管理') }}</b>
+        <small>{{ ds.runtimeInstalling ? ds.runtimeText : t('声库自带声码器时优先使用。其他声库可安装通用声码器，按音频参数自动匹配。') }}</small>
+        <small v-if="ds.runtimeError" role="alert">{{ ds.runtimeError }}</small>
+      </div>
+      <button v-if="ds.runtimeInstalling" class="btn sm" @click="ds.cancelRuntimeInstall()">{{ t('取消') }}</button>
+      <button v-else-if="!ds.ready" class="btn sm primary" :disabled="ds.checking" @click="installRuntime">
+        {{ ds.enabled ? t('安装缺失组件') : t('启用 DiffSinger') }}
+      </button>
+      <button class="btn sm ghost" @click="app.setView('banks')">{{ t('声库管理') }}</button>
+    </div>
     <!-- 顶部：来源说明 + 统计 -->
     <div class="ds-src">
       <span class="ds-src-ic"><Icon name="spark" :size="14" /></span>
       <div class="ds-src-txt">
         <b>{{ t('DiffSinger 声库目录') }}</b>
         <small>
-          {{ t('来源') }}：ModelScope ·
+          {{ t('来源') }}：GitHub · {{ t('授权见各声库') }} / ModelScope ·
           {{ data && data.author ? data.author : '@红血球AE3803' }} ·
           {{ data && data.license ? data.license : 'CC-BY-NC-4.0' }} ·
           {{ t('共') }} {{ stats.total }} {{ t('个声库，其中可用') }} {{ stats.available }} {{ t('个') }}
@@ -324,7 +414,7 @@ onActivated(() => { if (!loading.value) refresh(); });
             <span v-if="c.desc" class="ds-cat-desc">{{ c.desc }}</span>
             <span class="ds-cat-cnt">{{ c.models.length }}</span>
           </div>
-          <div class="ds-grid">
+          <div class="ds-grid" :class="{ 'ds-author': w.id === 'author' }">
             <div
               v-for="(m, mi) in dsOrdered(c.models)"
               :key="m.path"
@@ -345,7 +435,11 @@ onActivated(() => { if (!loading.value) refresh(); });
                 <span class="ds-tag">{{ m.work }}</span>
                 <span class="ds-tag">{{ m.category }}</span>
               </div>
-              <div class="ds-desc">{{ m.desc }}</div>
+              <div class="ds-desc">{{ m.registryId ? t(m.desc) : m.desc }}</div>
+              <div v-if="m.registryId" class="ds-license">
+                {{ t(m.license) }}
+                <button type="button" class="ds-btn re" @click="bridge.openExternal(m.url)">{{ t('打开来源') }}</button>
+              </div>
               <div class="ds-catline" v-if="authorOf('ds', m) || tagsOf('ds', m).length">
                 <span v-if="authorOf('ds', m)" class="ds-tag">{{ t('作者：') + authorOf('ds', m) }}</span>
                 <span v-for="tg in tagsOf('ds', m)" :key="tg" class="cat-tag meta">{{ tg }}</span>
@@ -357,14 +451,21 @@ onActivated(() => { if (!loading.value) refresh(); });
                   <button
                     v-if="isBusy(m.name)"
                     class="ds-btn cancel"
-                    @click="cancelDownload(m.name)"
+                    @click="cancelDownload(m)"
                   >{{ t('取消') }} {{ prog[m.name].percent || 0 }}%</button>
+                  <template v-else-if="m.installed && m.dir">
+                    <button type="button" class="ds-btn re"
+                      :disabled="singerStore.busy || (!!preview && (preview !== m.path || !playing))" @click="listen(m)">
+                      {{ preview === m.path ? (playing ? t('停止') : t('正在渲染')) : t('试听') }}
+                    </button>
+                    <button type="button" class="ds-btn" :disabled="singerStore.busy" @click="addVoice(m)">{{ t('新建歌声轨') }}</button>
+                  </template>
                   <button
                     v-else-if="!m.placeholder"
                     class="ds-btn"
-                    :class="{ re: m.installed }"
+                    :disabled="!ds.enabled"
                     @click="startDownload(m)"
-                  ><Icon name="download" :size="12" /> {{ m.installed ? t('重新下载') : t('下载') }}</button>
+                  ><Icon name="download" :size="12" /> {{ t('下载') }}</button>
                   <span v-else class="ds-btn dis">{{ t('暂不可用') }}</span>
                 </div>
               </div>
@@ -466,7 +567,13 @@ onActivated(() => { if (!loading.value) refresh(); });
 .ds-desc { font-size: var(--fs-sm); color: var(--steel); line-height: 1.45; min-height: 32px; }
 .ds-foot { display: flex; align-items: center; gap: var(--sp-2); margin-top: auto; }
 .ds-size { font-size: var(--fs-xs); color: var(--stone); font-variant-numeric: tabular-nums; }
-.ds-acts { margin-left: auto; }
+.ds-src.ds-engine, .ds-foot { flex-wrap: wrap; }
+.ds-engine .ds-src-txt { flex-basis: 190px; }
+.ds-acts { margin-left: auto; display: flex; gap: var(--sp-1); flex-wrap: wrap; }
+.ds-btn:disabled { cursor: default; opacity: 0.6; }
+.ds-grid.ds-author { grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
+.ds-license { font-size: var(--fs-sm); line-height: 1.55; color: var(--steel); }
+.ds-license .ds-btn { margin-inline-start: var(--sp-1); }
 .ds-btn { display: inline-flex; align-items: center; gap: var(--sp-1); padding: 3px 10px; border: 1px solid color-mix(in srgb, var(--brand-coral) 34%, transparent); border-radius: var(--r-sm); background: color-mix(in srgb, var(--brand-coral) 12%, transparent); color: var(--brand-coral); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; transition: background var(--motion-fast) var(--ease-out); }
 .ds-btn:hover { background: color-mix(in srgb, var(--brand-coral) 20%, transparent); }
 .ds-btn.re { border-color: var(--hairline); background: transparent; color: var(--steel); }

@@ -296,7 +296,7 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
     try:
         from engine_gpu import torch_device as _torch_device
         _d = _torch_device()
-        if _d in ("cuda", "mps"):
+        if _d in ("cuda", "mps", "xpu"):
             _sep_dev = _d
         elif _d and _d.startswith("privateuseone"):
             _sep_dev = _d if _directml_usable(_d) else "cpu"
@@ -313,24 +313,34 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
             _log(log_cb, "分离将使用 CPU（未检测到可用的 GPU 加速，速度较慢）")
         elif _sep_dev != "auto":
             _log(log_cb, f"分离将使用 GPU 加速：{_sep_dev}")
-        separator = MSSeparator(
-            model_type=model_type,
-            model_path=model_path,
-            config_path=config_path,
-            device=_sep_dev,
-            device_ids=[0],
-            output_format=output_format,
-            use_tta=use_tta,
-            store_dirs=out_dir,
-            inference_params={
-                "batch_size": batch_size,
-                "overlap_size": overlap_size,
-                "chunk_size": chunk_size,
-                "normalize": None if model_type == "vr" else normalize,
-            },
-        )
+        def load_separator(dev):
+            return MSSeparator(
+                model_type=model_type,
+                model_path=model_path,
+                config_path=config_path,
+                device=dev,
+                device_ids=[0],
+                output_format=output_format,
+                use_tta=use_tta,
+                store_dirs=out_dir,
+                inference_params={
+                    "batch_size": batch_size,
+                    "overlap_size": overlap_size,
+                    "chunk_size": chunk_size,
+                    "normalize": None if model_type == "vr" else normalize,
+                },
+            )
+        fallback = None
+        try:
+            separator = load_separator(_sep_dev)
+        except (RuntimeError, ValueError, NotImplementedError, AssertionError) as exc:
+            if _sep_dev != "xpu":
+                raise
+            _log(log_cb, "XPU 加载失败，改用 CPU：" + str(exc)[:160])
+            _sep_dev, fallback = "cpu", "GPU_INIT"
+            separator = load_separator(_sep_dev)
         from engine_perf import report_execution
-        report_execution("MSST", getattr(separator, "device", None) or _sep_dev)
+        report_execution("MSST", getattr(separator, "device", None) or _sep_dev, fallback)
         _log(log_cb, "模型加载完成，开始分离…")
 
         instruments = list(separator.config.training.instruments)
@@ -354,7 +364,16 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
 
         # 若前端传了 stems，仅分离并保留这些音轨
         try:
-            results = separator.separate(mix, pbar=True, stems=selected)
+            try:
+                results = separator.separate(mix, pbar=True, stems=selected)
+            except (RuntimeError, NotImplementedError, AssertionError) as exc:
+                if _sep_dev != "xpu":
+                    raise
+                _log(log_cb, "XPU 算子不可用，改用 CPU：" + str(exc)[:160])
+                del separator
+                separator = load_separator("cpu")
+                report_execution("MSST", "cpu", "GPU_RUNTIME")
+                results = separator.separate(mix, pbar=True, stems=selected)
         except Exception as _sep_err:
             # 运行期 CUDA 报错（算力/驱动/显存）→ 附一句可操作的话，别让用户只看到英文原始错误
             try:

@@ -220,6 +220,7 @@ if (!gotLock) {
     registerSettingsIpc({ ipcMain, readSettings, writeSettings, db: DbService });
     // 歌声工程文件（.fufumidi 自包含包）：保存/打开都在这里，音频字节不过 IPC
     registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine });
+    require('./main/studio-io').registerStudioIO({ ipcMain, dialog, spawnEngine });
   registerTaskIpc({ ipcMain, center: taskCenter, e2e: process.env.FUFUMIDI_E2E === '1' });
   // P1-9 存储治理：分类占用 + 安全清理（曲库永远 protected；资产需显式 includeAssets）
   registerStorageIpc({
@@ -247,21 +248,21 @@ if (!gotLock) {
     registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, net, spawn, spawnEngine, createEngineSession: EngineService.createEngineSession, resolvePython, engineEnv, readSettings, writeSettings });
     // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录 —— 必须在翻唱之前，
     // 因为翻唱的音色下拉要读它。
-    registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv });
+    registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv: coverEngineEnv });
     // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）：引擎是 engine_cover.py，
     // 变声这一步走 engine_rvc.py（导入的 RVC 模型）。
-    registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv, readSettings, modelsService: ModelsService });
+    registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv: coverEngineEnv, readSettings, modelsService: ModelsService });
   // P2-6 AI 生成（可选、默认关）：只调用用户自备的本地命令；产物强制 AI 标注
-  registerAiIpc({ ipcMain, app, readSettings });
+  registerAiIpc({ ipcMain, app, readSettings, dialog });
   // P2-5 DAW 互通：DAWproject 导出（渲染进程出 XML，主进程写 ZIP）
   registerDawprojectIpc({ ipcMain, dialog, BrowserWindow, app });
   // P2-1 VST3 离线渲染：宿主解释器由 plugin.host_python 指定（不在安装包内）
   registerPluginIpc({ ipcMain, app, dialog, BrowserWindow, readSettings, writeSettings, rootDir: __dirname });
     registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, net });
-    registerPluginsIpc();
+    registerPluginsIpc({ center: taskCenter, net });
     registerGpuIpc({
       ipcMain, dialog, BrowserWindow, app, path, fs, net, spawn,
-      stopEngineWorker, resetBaseToCpu,
+      stopEngineWorker: EngineService.prepareGpuChange, resetBaseToCpu,
       installedGpuKinds, gpuEnhanceDir, gpuEnhanceSite,
       inferGpuKind, writeGpuManifest, installGpuSite,
       isSplitPackagePath, combineSplitParts,
@@ -344,12 +345,19 @@ if (!gotLock) {
       if (splash) Splash.fadeOut(splash, 320);
     }
 
-    const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash });
+    const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
+    const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
+    if (hiddenTest) mainWin.webContents.setAudioMuted(true);
+    const refreshIcons = afterUpdate => require('./main/windows-brand').refreshBrand({
+      app, win: mainWin, shell, rootDir: __dirname, appId: APP_ID, afterUpdate,
+    }).catch(err => console.warn('[icons]', err.code || err.message));
+    if (!process.env.FUFUMIDI_UPDATE_TOKEN) mainWin.webContents.once('did-finish-load', () => void refreshIcons(false));
     if (process.env.FUFUMIDI_UPDATE_TOKEN) {
       const onUpdateReady = (event) => {
         if (event.sender !== mainWin.webContents) return;
         ipcMain.removeListener('app:ui-ready', onUpdateReady);
         Promise.resolve().then(() => acknowledgeUpdate({ ...startup, db: DbService }))
+          .then(() => refreshIcons(true))
           .catch((error) => { console.error('[update] startup verification failed:', error); app.exit(1); });
       };
       ipcMain.on('app:ui-ready', onUpdateReady);
@@ -410,11 +418,11 @@ ipcMain.handle('open-file:take', () => takePendingOpen());
 // ---------- 系统托盘：最小化/关闭到托盘后台播放（设置 close_to_tray，默认开） ----------
 let _tray = null;
 function setupTray({ win, app, readSettings, rootDir }) {
-  // Tray 只能用真实磁盘图标：打包后 __dirname 在 asar 内，build/ 图标经 extraResources
-  // 落到 resources/icon.png；开发模式回退源码树 build/。
+  // 更新包内置图标优先，旧构建和开发模式保留磁盘回退。
   let toTrayOn = () => { let v = true; try { const s = readSettings(); v = !(s && s.close_to_tray === false); } catch (_) { try { require('./main/log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } return v; };
   try {
     const iconCandidates = [
+      path.join(rootDir, 'renderer', 'dist', 'app-icon.png'),
       path.join(process.resourcesPath || '', 'icon.png'),
       path.join(rootDir, 'build', 'icon.png'),
       path.join(rootDir, 'build', 'icon.ico'),
@@ -717,7 +725,7 @@ function migrateUserModels() {
     console.warn('[models] 迁移失败（忽略，下次启动重试）:', e && e.message);
   }
 }
-function engineEnv(extra) {
+function engineEnv(extra, gpuCandidate) {
   const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', FUFUMIDI_MODELS_DIR: modelsDir(), FUFUMIDI_MODELS_BUNDLED_DIR: bundledModelsDir() };
   // 内置 Python 必须运行在「干净」环境：宿主机的 PYTHONPATH / PYTHONHOME / PYTHONSTARTUP 等
   // 会把系统上版本不匹配或半损坏的第三方包（numpy / torch）带进来，表现为
@@ -739,22 +747,17 @@ function engineEnv(extra) {
     const st = readSettings();
     if (st && st.hf_token) env.HF_TOKEN = String(st.hf_token).trim();
   } catch (_) { try { require('./main/log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-  // 只挂「与当前解释器 ABI 匹配」的增强包：四种包都按 CPython 次版本编译
-  // （2026-11-12 起运行时统一为 3.12，即 cp312）。把不匹配的塞进 PYTHONPATH 会拖进
-  // 一堆加载不了的 .pyd，比不挂更糟。装了但版本不匹配的，视为「已安装未启用」，
-  // 由设置页提示重新安装匹配当前运行时的版本。
-  const minor = currentPythonMinor();
-  const activeKinds = installedGpuKinds().filter((k) => fitsPython(k, minor));
-  const sites = activeKinds.map(gpuEnhanceView);
-  if (sites.length) {
-    // 只保留应用自己的 GPU 增强包路径，不再拼接宿主 PYTHONPATH
-    env.PYTHONPATH = sites.join(path.delimiter);
-    env.FUFUMIDI_GPU_KINDS = activeKinds.join(',');
-  } else {
-    // 没有安装隔离 GPU 增强包时，强制 CPU，避免基础环境中的旧 GPU 包继续生效
-    env.FUFUMIDI_DISABLE_GPU = '1';
-  }
+  GpuService.applyGpuEnv(env, currentPythonMinor(), gpuCandidate);
   if (extra) Object.assign(env, extra);
+  return env;
+}
+
+function coverEngineEnv(extra) {
+  const env = engineEnv(extra);
+  if (installedGpuKinds().includes('rvc') && fitsPython('rvc', currentPythonMinor())) {
+    env.FUFUMIDI_RVC_SITE = gpuEnhanceView('rvc');
+    env.FUFUMIDI_RVC_PACK = path.join(gpuEnhanceDir('rvc'), 'assets');
+  }
   return env;
 }
 

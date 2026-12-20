@@ -38,7 +38,7 @@ export function bloomPass(ctx, scene, pw, ph, amount, thr) {
     if (thr > 0.45) c2.drawImage(small, 0, 0);
   }
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // The caller already uses device pixels relative to the panel origin.
   ctx.globalCompositeOperation = 'lighter';
   ctx.globalAlpha = Math.min(1, amount * 0.42);
   ctx.drawImage(small, 0, 0, pw, ph);

@@ -13,6 +13,7 @@ const DS = require('./download-source');
 const ModelSources = require('./model-sources');
 const createFastDownload = require('./fast-download');
 const RVC = require('./rvc');
+const { modelFile } = require('./singing-resources');
 
 function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsDir, engineDir, sha256File, readSettings, resolvePython }) {
   const _folderWatchers = new Map();
@@ -269,6 +270,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       dest: path.join('hnsep', 'hnsep_240512'),
       unpack: true,
       unpackMarker: 'hnsep.yaml',
+      checkOnnx: true,
       url: 'https://cnb.cool/FuFuCloud-mirror/Models/-/releases/download/hnsep-v1/hnsep_240512.oudep',
       sha256: '8f8c1046d0cacd40363e6f71d48bc1663e06a01d4625af0569055648d771ff92',
       size: 54934878,
@@ -493,6 +495,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,        url: m.url || undefined, external: !!m.external,
         // 随包自带（如乐器组标签模型）：界面可显示「随包附带」，删除只删下载的副本
         bundled: fromBundle || undefined,
+        needsRepair: m.checkOnnx && !exists && fs.existsSync(dest) && !_activeDownloads.has(m.id) || undefined,
       });
     }
     // 翻唱模型（用户导入的 RVC 模型，见 main/rvc.js）：不下载、不更新，只列出与删除
@@ -1033,7 +1036,13 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     return '';
   }
 
-  /** 解包型条目「装没装好」的统一判据：marker 在 → 装好；否则看目录体积兜底。 */
+  function unpackReady(spec, dest) {
+    if (!spec.unpackMarker) return false;
+    if (spec.checkOnnx) return !!modelFile(dest, spec.unpackMarker, spec.minSize);
+    return fs.existsSync(path.join(dest, spec.unpackMarker));
+  }
+
+  /** 资源目录、免下载判断和解包验收共用同一套文件规则。 */
   function unpackEntryState(m, dest) {
     // 数据根里没有、但**随包带了一份**（spec.bundled = resources/models 下的相对目录）：
     // 功能本身可用，不该显示「未安装」。典型：乐器组标签模型 27MB，随包兜底 + 可下载更新。
@@ -1044,10 +1053,12 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         return { exists: true, size, bundled: true };
       }
     }
-    if (m.unpackMarker && fs.existsSync(path.join(dest, m.unpackMarker))) {
+    if (unpackReady(m, dest)) {
       const size = (() => { try { let s = 0; const walk = (q) => { const st = fs.statSync(q); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(q)) { if (f === '.parts') continue; walk(path.join(q, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
       return { exists: true, size };
     }
+    // A missing/truncated ONNX cannot be compensated by an unrelated file.
+    if (m.checkOnnx) return { exists: false, size: 0 };
     // 没有 marker 的老条目退回到体积判据（保持旧行为）
     const size = (() => { try { let s = 0; const walk = (q) => { const st = fs.statSync(q); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(q)) { if (f === '.parts') continue; walk(path.join(q, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
     return { exists: size >= (m.minSize || 0), size };
@@ -1065,7 +1076,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     const marker = spec.unpackMarker ? path.join(destDir, spec.unpackMarker) : '';
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('model:progress', Object.assign({ id: spec.id }, p)); };
     const label = spec.name || spec.id;
-    if (marker && fs.existsSync(marker)) {
+    if (unpackReady(spec, destDir)) {
       send({ percent: 100, done: true, text: label + ' 已就绪' });
       return { ok: true, path: destDir, existed: true };
     }
@@ -1193,6 +1204,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         throw new Error(zsafe.stage === 'extract' ? zsafe.error : '压缩包安全校验未通过：' + zsafe.error);
       }
       // ★ marker 验收（分片分支以前漏了这一步：包结构不对也报"安装成功"）
+      if (spec.checkOnnx && !unpackReady(spec, destDir)) {
+        throw new Error('配置或模型权重缺失，请修复后再使用。');
+      }
       if (marker && !fs.existsSync(marker)) {
         throw new Error('解包后没找到 ' + spec.unpackMarker + '（包结构不对，请重试或换源）');
       }

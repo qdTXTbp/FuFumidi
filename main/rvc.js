@@ -96,31 +96,68 @@ function fileState(m) {
   return { size, missing };
 }
 
+// A model is managed only if we created a direct child of the registry.
+// Folder imports always stay references, even inside the same models tree.
+function entry(file) {
+  return fs.lstatSync(file, { throwIfNoEntry: false });
+}
+function registryRoot(create = false) {
+  const root = rvcRoot();
+  if (entry(modelsDir())?.isSymbolicLink() || entry(root)?.isSymbolicLink()) throw new Error('模型目录不能是链接');
+  if (create) fs.mkdirSync(root, { recursive: true });
+  return root;
+}
+function managedDir(dir) {
+  const root = registryRoot();
+  return path.relative(root, path.dirname(dir)) === '' && entry(dir)?.isDirectory() &&
+    path.relative(fs.realpathSync(root), path.dirname(fs.realpathSync(dir))) === '';
+}
+function readIndex() {
+  const file = path.join(registryRoot(), 'index.json');
+  const stat = entry(file);
+  if (!stat) return { models: {} };
+  const data = stat.isFile() && readJson(file);
+  if (!data || typeof data.models !== 'object' || !data.models || Array.isArray(data.models)) {
+    throw new Error('无法读取翻唱模型索引，请检查文件后重试');
+  }
+  return data;
+}
+function writeRegistry(file, data) {
+  const stat = entry(file);
+  if (stat && !stat.isFile()) throw new Error('模型清单不能是链接');
+  const temp = file + '.' + require('node:crypto').randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temp, JSON.stringify(data, null, 1), { flag: 'wx' });
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+function row(m, dir, external) {
+  const st = fileState({ ...m, dir });
+  return { ...m, dir, external, size: st.size, missing: st.missing,
+    ready: !st.missing.length && !!m.engine && !m.invalidWeights };
+}
+
 /* ---------------- 列出 ---------------- */
 function list() {
-  const root = rvcRoot();
+  const root = registryRoot();
+  let idx;
+  try { idx = readIndex(); } catch { idx = { models: {} }; } // Keep managed models visible if the reference index is unreadable.
   const out = [];
   for (const name of readdir(root)) {
     const dir = path.join(root, name);
-    if (!hasDir(dir)) continue;
-    const m = readJson(path.join(dir, 'model.json'));
+    const manifest = path.join(dir, 'model.json');
+    if (!managedDir(dir) || !entry(manifest)?.isFile()) continue;
+    const m = readJson(manifest);
     if (!m || !m.id) continue;
-    const st = fileState(m);
-    out.push({
-      ...m,
-      dir,
-      size: st.size,
-      missing: st.missing,
-      ready: !st.missing.length && !!m.engine,
-      external: !String(dir).startsWith(root),   // 引用式：指向应用目录之外
-    });
+    // Older folder imports could leave a manifest inside a user's source.
+    // Unregister these in index.json without rewriting/deleting that folder.
+    const external = m.source !== 'files' && m.source !== 'zip';
+    if (external && (idx.hiddenFolders?.includes(name) || Object.hasOwn(idx.models, m.id))) continue;
+    out.push(row(m, dir, external));
   }
-  // 引用式导入的模型不落在 rvcRoot 下，单独登记在 index.json 里
-  const idx = readJson(path.join(root, 'index.json')) || {};
-  for (const [id, m] of Object.entries(idx.models || {})) {
-    if (out.some((x) => x.id === id)) continue;
-    const st = fileState(m);
-    out.push({ ...m, size: st.size, missing: st.missing, ready: !st.missing.length && !!m.engine, external: true });
+  for (const [id, m] of Object.entries(idx.models)) {
+    if (!m?.dir || id !== m.id || out.some(x => x.id === id)) continue;
+    out.push(row(m, m.dir, true));
   }
   out.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'zh'));
   return out;
@@ -132,28 +169,28 @@ function find(id) {
 
 /* ---------------- 导入 ---------------- */
 function slug(s) {
-  return String(s || '').trim().replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, '_').slice(0, 60) || 'model';
+  const base = String(s || '').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, '_').slice(0, 60).replace(/[. ]+$/, '');
+  return !base || /^(?:__proto__|index\.json|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(base) ? 'model' : base;
 }
 function uniqueId(base) {
-  const root = rvcRoot();
+  const root = registryRoot();
+  const known = new Set(list().map(m => m.id));
   let id = base, i = 2;
-  while (hasDir(path.join(root, id)) || find(id)) { id = base + '-' + (i++); }
+  while (entry(path.join(root, id)) || known.has(id)) id = base + '-' + (i++);
   return id;
 }
 
-/** 登记一份清单：落在应用目录里的写 model.json，引用式的写 index.json */
-function saveModel(m) {
-  const root = rvcRoot();
-  fs.mkdirSync(root, { recursive: true });
-  if (String(m.dir || '').startsWith(root)) {
-    writeJson(path.join(m.dir, 'model.json'), m);
-    return m;
+function saveModel(model) {
+  const root = registryRoot(true);
+  const { external, ready, size, missing, ...m } = model;
+  if (external || m.source === 'folder') {
+    const idx = readIndex();
+    idx.models[m.id] = m;
+    writeRegistry(path.join(root, 'index.json'), idx);
+  } else {
+    if (!managedDir(m.dir)) throw new Error('无效的模型目录');
+    writeRegistry(path.join(m.dir, 'model.json'), m);
   }
-  const idx = readJson(path.join(root, 'index.json')) || { models: {} };
-  idx.models = idx.models || {};
-  idx.models[m.id] = m;
-  writeJson(path.join(root, 'index.json'), idx);
-  return m;
 }
 
 /**
@@ -161,16 +198,29 @@ function saveModel(m) {
  * ★ 代价：删除时只注销条目，不动用户的原文件。
  */
 function importFolder(dir, opts) {
+  try { return registerFolder(dir, opts); }
+  catch (e) { return { ok: false, error: e.message }; }
+}
+
+function registerFolder(dir, opts, zipId) {
   const o = opts || {};
   if (!hasDir(dir)) return { ok: false, error: '目录不存在：' + dir };
-  const d = detect(dir);
+  let d = detect(dir);
+  if (!d.engine && zipId) {
+    const folders = readdir(dir).filter(name => entry(path.join(dir, name))?.isDirectory());
+    if (folders.length === 1) {
+      const folder = folders[0];
+      d = detect(path.join(dir, folder));
+      d.files = Object.fromEntries(Object.entries(d.files).map(([k, v]) => [k, v && path.join(folder, v)]));
+    }
+  }
   if (!d.engine) {
     return { ok: false, error: '没认出这是什么模型：目录下既没有 *.pth（RVC 权重），也没有 config.yaml + *.pt（DDSP-SVC）。' };
   }
   const manifest = readJson(path.join(dir, 'manifest.json')) || {};
   const name = o.name || manifest.name || path.basename(dir);
   const m = {
-    id: uniqueId(slug(o.id || manifest.id || name)),
+    id: zipId || uniqueId(slug(o.id || manifest.id || name)),
     name,
     engine: d.engine,
     version: manifest.version || d.version || '',
@@ -179,7 +229,7 @@ function importFolder(dir, opts) {
     dir,
     files: o.files || manifest.files || d.files || {},
     defaults: { ...DEFAULTS, ...(manifest.defaults || {}), ...(o.defaults || {}) },
-    source: 'folder',
+    source: zipId ? 'zip' : 'folder',
     lang: o.lang || manifest.lang || '',
     work: o.work || manifest.work || '',
     importedAt: new Date().toISOString(),
@@ -193,17 +243,19 @@ function importFiles(files, opts) {
   const o = opts || {};
   const picked = Object.entries(files || {}).filter(([, v]) => !!v);
   if (!picked.length) return { ok: false, error: '没有选中任何文件' };
-  const root = rvcRoot();
+  const root = registryRoot(true);
   const name = o.name || slug(path.basename(picked[0][1]).replace(/\.[^.]+$/, ''));
   const id = uniqueId(slug(o.id || name));
   const dest = path.join(root, id);
+  let created = false;
   try {
-    fs.mkdirSync(dest, { recursive: true });
+    fs.mkdirSync(dest);
+    created = true;
     const rel = {};
     for (const [k, src] of picked) {
-      if (!hasFile(src)) continue;
+      if (!hasFile(src)) throw new Error('缺文件：' + path.basename(src));
       const target = path.join(dest, path.basename(src));
-      fs.copyFileSync(src, target);
+      fs.copyFileSync(src, target, fs.constants.COPYFILE_EXCL);
       rel[k] = path.basename(src);
     }
     const m = {
@@ -222,6 +274,7 @@ function importFiles(files, opts) {
     saveModel(m);
     return { ok: true, model: m };
   } catch (e) {
+    if (created) discardOwned(dest);
     return { ok: false, error: String((e && e.message) || e) };
   }
 }
@@ -232,42 +285,56 @@ function importZip(zipPath, opts) {
   if (!hasFile(zipPath)) return { ok: false, error: '压缩包不存在：' + zipPath };
   let AdmZip;
   try { AdmZip = require('adm-zip'); } catch (e) { return { ok: false, error: '缺少 adm-zip' }; }
-  const root = rvcRoot();
+  const root = registryRoot(true);
   const base = slug(path.basename(zipPath).replace(/\.(zip|7z|rar)$/i, ''));
   const id = uniqueId(slug(o.id || base));
   const dest = path.join(root, id);
+  let created = false;
   try {
     const z = new AdmZip(zipPath);
-    z.extractAllTo(dest, true);
-    // 包里可能多一层目录：找到真正装着权重的那一层
-    let dir = dest;
-    const inner = readdir(dest).filter((f) => hasDir(path.join(dest, f)));
-    if (inner.length === 1 && !detect(dest).engine) dir = path.join(dest, inner[0]);
-    const r = importFolder(dir, { ...o, id, name: o.name || base });
-    if (!r.ok) { try { fs.rmSync(dest, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } return r; }
-    // 解压出来的目录就是它的家 → 物理删除时删的是应用目录里这份，不动用户原文件
-    const m = { ...r.model, source: 'zip' };
-    saveModel(m);
-    return { ok: true, model: m };
+    fs.mkdirSync(dest);
+    created = true;
+    z.extractAllTo(dest, false);
+    // Keep the directory and ID in sync with the Python model registry.
+    const r = registerFolder(dest, { ...o, name: o.name || base }, id);
+    if (!r.ok) throw new Error(r.error);
+    return { ok: true, model: r.model };
   } catch (e) {
-    try { fs.rmSync(dest, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    if (created) discardOwned(dest);
     return { ok: false, error: String((e && e.message) || e) };
   }
 }
 
-/** 删除：只删**应用目录里**的那份；引用式（源目录在别处）只注销条目 */
-function remove(id) {
-  const m = find(id);
-  if (!m) return { ok: false, error: 'not found' };
-  const root = rvcRoot();
-  try {
-    if (String(m.dir || '').startsWith(root)) fs.rmSync(m.dir, { recursive: true, force: true });
-    const idx = readJson(path.join(root, 'index.json'));
-    if (idx && idx.models && idx.models[id]) {
-      delete idx.models[id];
-      writeJson(path.join(root, 'index.json'), idx);
+function discardOwned(dir) {
+  if (!managedDir(dir)) throw new Error('无效的模型目录');
+  function check(folder) {
+    for (const name of fs.readdirSync(folder)) {
+      const file = path.join(folder, name);
+      const stat = fs.lstatSync(file);
+      if (stat.isSymbolicLink()) throw new Error('模型目录不能是链接');
+      if (stat.isDirectory()) check(file);
     }
-    return { ok: true, removedPhysical: String(m.dir || '').startsWith(root) };
+  }
+  check(dir);
+  fs.rmSync(dir, { recursive: true });
+}
+
+/** 只有应用复制或解压的目录可以物理删除。 */
+function remove(id) {
+  try {
+    const m = find(id);
+    if (!m) return { ok: false, error: 'not found' };
+    if (m.external) {
+      const idx = readIndex();
+      delete idx.models[id];
+      if (path.relative(registryRoot(), path.dirname(m.dir)) === '') {
+        idx.hiddenFolders = [...new Set([...(idx.hiddenFolders || []), path.basename(m.dir)])];
+      }
+      writeRegistry(path.join(registryRoot(), 'index.json'), idx);
+    } else {
+      discardOwned(m.dir);
+    }
+    return { ok: true, removedPhysical: !m.external };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
@@ -347,6 +414,7 @@ function useLabel(m) {
   return bits.join(' / ') || '翻唱音色（导入）';
 }
 function noteLabel(m) {
+  if (m.invalidWeights) return '权重校验失败，请更换模型文件后重新校正。';
   if (!m.ready) return m.missing && m.missing.length ? ('缺文件：' + m.missing.join('、')) : '引擎未识别';
   if (m.engine === 'ddsp') return 'DDSP-SVC 尚未支持（.sf_pkg 是 SVC-Fusion 专用封装）';
   return m.external ? '引用式导入（源目录在应用外，删除只注销条目）' : '已导入';
@@ -422,18 +490,26 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
         env: engineEnv({}),
         onLog: (line) => { out += line + '\n'; },
         onDone: (code, info) => {
-          const res = (info && info.result) || null;
-          if (res && res.ok) {
-            // ★ 以权重实际值为准：清单与实测不一致就回写，并在返回里说明改了什么
+          const res = info && info.result;
+          try {
+            // A delayed probe must not resurrect a removed or replaced model.
+            const current = find(id);
+            if (!current || current.dir !== m.dir || current.importedAt !== m.importedAt) {
+              return resolve({ ok: false, error: '模型不存在：' + id });
+            }
+            if (!res?.ok) {
+              if (res?.code === 'RVC_INVALID_WEIGHTS') saveModel({ ...current, invalidWeights: true });
+              return resolve({ ok: false, code: res?.code, error: res?.error || out.slice(-400) || ('退出码 ' + code) });
+            }
             const patch = {};
             for (const k of ['version', 'sr', 'f0', 'engine']) {
-              if (res[k] != null && String(res[k]) !== String(m[k])) patch[k] = res[k];
+              if (res[k] != null && String(res[k]) !== String(current[k])) patch[k] = res[k];
             }
-            if (Object.keys(patch).length) saveModel({ ...m, ...patch });
-            resolve({ ok: true, model: { ...m, ...patch }, patched: patch, raw: res });
-          } else {
-            resolve({ ok: false, error: (res && res.error) || out.slice(-400) || ('退出码 ' + code) });
-          }
+            if (Object.keys(patch).length || current.invalidWeights) {
+              saveModel({ ...current, ...patch, invalidWeights: false });
+            }
+            resolve({ ok: true, model: find(id), patched: patch, raw: res });
+          } catch (e) { resolve({ ok: false, error: e.message }); }
         },
         onError: (msg) => resolve({ ok: false, error: String(msg) }),
       });

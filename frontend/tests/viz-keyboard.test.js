@@ -232,3 +232,24 @@ test('★ state() 每个 pitch 每帧只调用一次（它推进按压弹簧与�
   assert.deepEqual(dup, [], '同一 pitch 被重复取 state：' + dup.slice(0, 5).join(','));
 });
 
+
+test('all five hit effects use finite performance data, not keyboard geometry', () => {
+  const compiler = createCompiler();
+  const song = {
+    initialBpm:120, baseSec:tick=>tick/1000,
+    tracks:[{index:0,notes:Array.from({length:5}, (_,i)=>({midi:60+i,start:0,end:2000,vel:90}))}],
+  };
+  for (const tick of [0,100,200,80]) {
+    const {prims,wN} = compiler.compile(song,tick,{w:960,h:540,fx:{hitLine:true,beams:false}});
+    const effects = prims.filter(p=>p.layer==='fx');
+    const beam = effects.find(p=>p.k==='beam');
+    assert.ok(beam);
+    assert.equal(beam.y,wN);
+    assert.ok(Math.abs(beam.h-(34+26*tick/320))<1e-7);
+    for (const p of effects) for (const v of Object.values(p)) {
+      if (typeof v==='number') assert.ok(Number.isFinite(v), p.k);
+    }
+  }
+  const late=compiler.compile(song,600,{w:960,h:540,fx:{hitLine:true,beams:false}});
+  assert.ok(!late.prims.some(p=>p.k==='beam'));
+});

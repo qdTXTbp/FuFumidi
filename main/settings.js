@@ -100,6 +100,9 @@ function readSettings() {
   try {
     return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsPath(), 'utf8')) };
   } catch (e) {
+    // A clean profile has no file yet. Only the recovery path should suppress
+    // onboarding for an existing, unreadable profile.
+    if (e.code === 'ENOENT') return { ...DEFAULT_SETTINGS };
     const p = settingsPath();
     try { if (fs.existsSync(p)) fs.renameSync(p, p + '.corrupt-' + Date.now()); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
     const repaired = { ...DEFAULT_SETTINGS, guide_done: true };

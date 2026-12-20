@@ -83,6 +83,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const m = String(text).match(/^version:\s*["']?([^\s"']+)/m);
     if (!m) throw new Error('CNB 版本信息缺失');
     const ver = m[1].replace(/^v/i, '');
+    if (require('semver').valid(ver) !== ver) throw new Error('CNB 版本号无效');
     const tag = 'v' + ver;
     // ★ 2026-11-07 通道串味修复：CNB 的 latest 锚点可能被测试版发布短暂顶替
     //   （发布侧误用 make_latest / 镜像缓存）。正式通道读到预发布版本时视为该源无效，
@@ -90,7 +91,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     if (ch === 'stable' && UC.isPrereleaseTag(tag)) {
       throw new Error('CNB latest 锚点指向预发布版本 ' + tag + '，正式通道忽略该源');
     }
-    const instUrl = ch === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe');
+    const instUrl = UC.isPrereleaseTag(tag) ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe');
     return {
       tag_name: tag,
       body: '',
@@ -189,7 +190,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     const attempts = [];
     // CNB：公开地址、免认证；beta 通道读 beta 锚点里的 latest.yml
     attempts.push(
-      fetchCnbRelease(ch).then(
+      (ch === 'beta' ? fetchCnbRelease(ch).catch(() => fetchCnbRelease('stable')) : fetchCnbRelease(ch)).then(
         (release) => ({ release, via: 'cnb' }),
         (e) => { try { require('./log').write('WARN', 'optional failure', 'CNB 版本查询失败：' + String((e && e.message) || e)); } catch (_) { /* log failure ignored */ } return null; }
       )
@@ -223,7 +224,61 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     }
     // ★ 命中通道以 release 自身为准：测试通道下若当时没有测试版而回退到正式版，
     //   必须返回 stable，让下载/验签/更新器都走正式锚点，否则必然装错包。
-    return { release: best.release, channel: UC.channelOfRelease(best.release) };
+    const channelHit = UC.channelOfRelease(best.release);
+    const cnb = hits.some(h => h.via === 'cnb' && h.release.tag_name === best.release.tag_name &&
+      UC.channelOfRelease(h.release) === channelHit);
+    return { release: best.release, channel: channelHit, cnb };
+  }
+
+  function matchesPackage(manifest, file, target) {
+    return manifest && manifest.file === file && manifest.version === target &&
+      Number.isSafeInteger(manifest.size) && manifest.size > 0 && manifest.size <= 1400 * 1024 * 1024;
+  }
+
+  async function packageManifest(urls, file, target) {
+    for (const url of urls) {
+      const manifest = await fetchManifest([url], net);
+      if (matchesPackage(manifest, file, target) && manifest.sig && manifest.sha256) return manifest;
+    }
+    return null;
+  }
+
+  // latest.yml lists the installer, not signed transaction bundles. Probe only
+  // the two canonical manifest names for this base and target. Never derive a
+  // download URL from a manifest field or mix stable and beta anchors.
+  async function transactionPackages({ release, channel, cnb }, current) {
+    const known = UpdateTransaction.packagesFor(release.assets, current);
+    const target = String(release.tag_name || '').replace(/^v/i, '');
+    if (!cnb || require('semver').valid(target) !== target || cmpSemver(target, current) <= 0) return known;
+    const tagUrl = name => DS.cnbTagUrl('v' + target, name);
+    const anchorUrl = name => channel === 'beta' ? DS.cnbTagUrl('beta', name) : DS.cnbLatestUrl(name);
+    const names = [
+      'FuFumidi.Update.from-' + current + '.zip', 'update-transaction-from-' + current + '.json',
+      UpdateTransaction.FILE, UpdateTransaction.MANIFEST,
+    ];
+    const candidates = UpdateTransaction.packagesFor(names.map(name => ({ name, browser_download_url: tagUrl(name) })), current);
+    const packages = await Promise.all(candidates.map(async pkg => {
+      const listed = known.find(item => item.file === pkg.file);
+      if (listed) {
+        // GitHub metadata may work even when its asset hosts are blocked.
+        const urls = asset => {
+          const gh = DS.githubMirrorCandidates(asset.browser_download_url);
+          const cn = [tagUrl(asset.name), anchorUrl(asset.name)];
+          return DS.preferCnb(pref()) ? [...cn, ...gh] : [...gh, ...cn];
+        };
+        return { ...listed, manifestUrls: urls(listed.signed), downloadUrls: urls(listed.asset) };
+      }
+      for (const link of [tagUrl, anchorUrl]) {
+        const manifest = await packageManifest([link(pkg.manifest)], pkg.file, target);
+        if (!manifest) continue;
+        // This is only discovery. Re-resolve on launch, and verify both the
+        // actual archive hash and signature before preparing any staged files.
+        return { ...pkg, asset: { ...pkg.asset, size: manifest.size }, manifestData: manifest,
+          downloadUrls: [link(pkg.file)] };
+      }
+      return null;
+    }));
+    return packages.filter(Boolean);
   }
 
   function assetForPlatform(release) {
@@ -441,7 +496,8 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         try { require('./log').write('WARN', 'update channel guard',
           '检查更新忽略前端通道 ' + requested + '（用户设置是 ' + ch + '）'); } catch (_) { /* log failure ignored */ }
       }
-      const { release: rel, channel: hit } = await resolveRelease(ch);
+      const resolved = await resolveRelease(ch);
+      const { release: rel, channel: hit } = resolved;
       const asset = assetForPlatform(rel);
       const ver = (rel.tag_name || '').replace(/^v/i, '');
       // ★ 正式通道用户绝不允许被塞测试版：即便上游锚点被污染，这里再兜一次。
@@ -457,7 +513,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const mirrorUrl = DS.preferCnb(pref())
         ? (hit === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe'))
         : directUrl;
-      const [pkg, fallback] = UpdateTransaction.packagesFor(rel.assets, app.getVersion());
+      const [pkg, fallback] = await transactionPackages(resolved, app.getVersion());
       const plan = {
         kind: pkg ? (pkg.baseVersion ? 'delta' : 'full') : 'installer',
         fallbackBytes: fallback ? Number(fallback.asset.size) || 0 : undefined,
@@ -575,17 +631,14 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       }
       const previousDbMode = status.mode;
       const database = status.mode === 'sqlite' ? status.dbPath : status.jsonPath;
-      const packages = UpdateTransaction.packagesFor(candidate.assets, current);
+      const packages = await transactionPackages(release, current);
       let state;
       for (const pkg of packages) {
         const { asset, signed } = pkg;
         try {
-          // unsigned-ish direct GitHub is unreachable in some regions; update:check
-          // already resolved this release through mirrors, so asset + manifest must
-          // use the same mirror fallback chain as the standalone installer path.
-          const manifest = await fetchManifest(DS.githubMirrorCandidates(signed.browser_download_url), net);
-          if (!manifest || manifest.file !== pkg.file || manifest.version !== target
-              || !Number.isSafeInteger(manifest.size) || manifest.size <= 0 || manifest.size > 1400 * 1024 * 1024) {
+          const manifest = pkg.manifestData || await packageManifest(
+            pkg.manifestUrls || DS.githubMirrorCandidates(signed.browser_download_url), pkg.file, target);
+          if (!manifest) {
             throw new Error('Invalid signed update manifest');
           }
           const dest = path.join(Paths.tempDir(), 'fufumidi-update', target, pkg.file);
@@ -597,7 +650,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           phase = 'downloading';
           progress(phase);
           await FastDL.downloadFast({
-            urls: DS.githubMirrorCandidates(asset.browser_download_url), dest, expectSize: manifest.size, label: pkg.file,
+            urls: pkg.downloadUrls || DS.githubMirrorCandidates(asset.browser_download_url), dest, expectSize: manifest.size, label: pkg.file,
             onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size),
           });
           phase = 'validating';
@@ -609,7 +662,9 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
           state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion });
           break;
         } catch (error) {
-          if (error.code === 'ENOSPC') return { ok: false, code: 'NO_SPACE', required: error.required };
+          if (error.code === 'ENOSPC') return {
+            ok: false, code: error.volume === 'library' ? 'LIBRARY_SPACE' : 'NO_SPACE', required: error.required,
+          };
           if (!pkg.baseVersion) throw error;
           require('./log').write('WARN', 'update differential fallback', error.message);
           progress('fallback');

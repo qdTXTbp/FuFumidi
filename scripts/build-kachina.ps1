@@ -20,6 +20,8 @@ param(
 #   `$LASTEXITCODE -ne 0 → throw` 把关。
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
+& node -e "require(process.argv[1]).checkOutput(process.argv[2], process.argv[3])" (Join-Path $PSScriptRoot 'release-updates.cjs') $root $Version
+if ($LASTEXITCODE -ne 0) { throw 'Unsafe release output or invalid version' }
 $builder = Join-Path $root 'tools\kachina-builder.exe'
 $config = Join-Path $root 'Build\kachina.config.json'
 $winUnpacked = Join-Path $root 'release\win-unpacked'

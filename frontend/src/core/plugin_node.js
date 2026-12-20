@@ -45,7 +45,7 @@ export const PLUGIN_TYPES = {
 export function normalizePluginNode(node) {
   if (!node || typeof node !== 'object') return null;
   const type = String(node.type || '');
-  const def = PLUGIN_TYPES[type];
+  const def = Object.hasOwn(PLUGIN_TYPES,type) ? PLUGIN_TYPES[type] : null;
   if (!def) return null;
   const params = {};
   for (const key of Object.keys(def.params)) {

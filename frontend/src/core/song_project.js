@@ -27,13 +27,16 @@
  * 宁可明确报错，也不要拿半懂的数据去覆盖用户的工程。
  */
 
+import { mixSettings } from './studio_bus.js';
+import { normalizeSamplePattern } from './sample_pattern.js';
 import { normalizeSampleNote } from './utau_tools.js';
 import { normalizeAutomationClips } from './automation_clip.js';
 
 /** 清单里的格式标识（拒绝别的格式误当工程打开） */
 export const FORMAT_ID = 'fufumidi-song';
-/** 当前写入的版本号 */
-export const FORMAT_VERSION = 1;
+/** Highest readable project format. Ordinary song projects still use v1. */
+export const FORMAT_VERSION = 2;
+const sampleRateOf = value => [44100, 48000, 96000, 192000].includes(value) ? value : 0;
 /** 扩展名（不含点） */
 export const PROJECT_EXT = 'fufumidi';
 
@@ -158,6 +161,36 @@ function copyVibExt(src, dst) {
   if (ov.length) dst.phonemeOverrides = ov;
 }
 
+// These optional UTAU values must survive both directions, including zero.
+const expressionBounds = new Map([
+  ['dyn', [-240, 120]], ['atk', [0, 100]], ['dec', [0, 100]], ['shft', [0, 100]],
+  ['clr', [0, 99]], ['vol', [0, 100]], ['vel', [0, 100]],
+]);
+
+export function noteExpression(abbr, value) {
+  const range = expressionBounds.get(abbr);
+  if (!range || !Number.isFinite(value)) return undefined;
+  return clamp(abbr === 'clr' ? Math.round(value) : value, range[0], range[1]);
+}
+
+function copyExpressions(note, out) {
+  for (const key of ['dyn', 'atk', 'dec', 'shft', 'clr']) {
+    const value = noteExpression(key, note[key]);
+    if (value !== undefined) out[key] = value;
+  }
+  if (!note.phExpressions || Array.isArray(note.phExpressions) || typeof note.phExpressions !== 'object') return;
+  for (const [key, raw] of Object.entries(note.phExpressions)) {
+    if (!/^(0|[1-9][0-9]*)$/.test(key) || !Number.isSafeInteger(Number(key)) ||
+        !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const fields = {};
+    for (const [abbr, x] of Object.entries(raw)) {
+      const value = noteExpression(abbr, x);
+      if (value !== undefined) fields[abbr] = value;
+    }
+    if (Object.keys(fields).length) (out.phExpressions ??= {})[key] = fields;
+  }
+}
+
 function serializeNote(n) {
   if (!n || typeof n !== 'object') return null;
   const o = {
@@ -192,6 +225,7 @@ function serializeNote(n) {
   }
   if (n.gender !== undefined) o.gender = clamp(num(n.gender, 0), -100, 100);
   if (n.breath !== undefined) o.breath = clamp(num(n.breath, 0), 0, 100);
+  copyExpressions(n, o);
   /* ---- DiffSinger 侧 ---- */
   if (n.pitchOffset !== undefined) o.pitchOffset = clamp(num(n.pitchOffset, 0), -100, 100);
   return o;
@@ -205,6 +239,8 @@ function serializeAudio(a) {
   return {
     asset: safeAssetId(a.asset),
     fileName: str(a.fileName, 'audio').slice(0, 255),
+    ...(a.startBeat > 0 ? { startBeat: clamp(num(a.startBeat,0),0,1000000) } : {}),
+    ...(a.samplePattern ? { samplePattern: normalizeSamplePattern(a.samplePattern, a.durationMs) } : {}),
     durationMs: Math.max(0, num(a.durationMs, 0)),
     skip: Math.max(0, num(a.skip, 0)),
     trim: Math.max(0, num(a.trim, 0)),
@@ -274,7 +310,19 @@ function serializeTrack(t) {
     curves: serializeCurves(t.curves),
   };
   if (o.kind === 'audio') {
+    if (t.audioRole === 'audio' || t.audioRole === 'backing') o.audioRole = t.audioRole;
+    if (t.color) o.color = safeColor(t.color);
+    if (t.freezeOf && t.audio && t.freezeOf !== t.id) o.freezeOf = str(t.freezeOf).slice(0,128);
+    if (t.noVoiceConversion) o.noVoiceConversion = true;
+    if (t.emptyAudio === true && t.audio == null && o.audioRole) {
+      o.emptyAudio = true;
+      o.audio = null;
+      o.gainDb = clamp(num(t.gainDb, 0), -60, 24);
+      o.muted = !!t.muted;
+      return o;
+    }
     o.audio = serializeAudio(t.audio);
+    if (o.audio && t.muted) o.audio.muted = true;
     return o;
   }
   o.engine = t.engine === 'diffsinger' ? 'diffsinger' : 'utau';
@@ -342,9 +390,11 @@ export function serializeProject(state) {
     });
   }
 
+  const sampleRate = sampleRateOf(s.sampleRate);
   const json = {
     format: FORMAT_ID,
-    version: FORMAT_VERSION,
+    version: sampleRate || s.meta?.mix || tracks.some(track => track.emptyAudio || track.freezeOf || track.audio?.startBeat || track.audio?.samplePattern) ? FORMAT_VERSION : 1,
+    ...(sampleRate ? { sampleRate } : {}),
     app: 'FuFumidi',
     createdAt: str(s.createdAt) || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -352,6 +402,7 @@ export function serializeProject(state) {
       title: str(s.meta && s.meta.title).slice(0, 255),
       comment: str(s.meta && s.meta.comment).slice(0, 4096),
       artist: str(s.meta && s.meta.artist).slice(0, 255),
+      ...(s.meta?.mix ? {mix:mixSettings(s.meta.mix)} : {}),
       // 和声组（M8a）：只存「组名 + 成员轨 id」，成员轨数据本身不在这里
       groups: (Array.isArray(s.meta && s.meta.groups) ? s.meta.groups : []).slice(0, 64).map((g) => ({
         id: str(g && g.id).slice(0, 32),
@@ -389,39 +440,8 @@ export function serializeProject(state) {
 
 function fail(error) { return { ok: false, error }; }
 
-function parseNote(n) {
-  if (!n || typeof n !== 'object') return null;
-  const o = {
-    id: str(n.id) || genId('n'),
-    startBeat: Math.max(0, num(n.startBeat, 0)),
-    durBeat: Math.max(0.125, num(n.durBeat, 1)),
-    pitch: clamp(Math.round(num(n.pitch, 60)), 0, 127),
-    lyric: str(n.lyric),
-    vibrato: !!n.vibrato,
-    vibDepth: clamp(num(n.vibDepth, 35), 0, 100),
-    vibFreq: clamp(num(n.vibFreq, 5.5), 0, 12),
-    vibFade: clamp(num(n.vibFade, 0), 0, 100),
-  };
-  if (n.vibIn !== undefined || n.vibOut !== undefined || n.vibShift !== undefined
-    || n.vibDrift !== undefined || n.vibVolLink !== undefined || n.phonemeOverrides !== undefined) {
-    copyVibExt(n, o);
-  }
-  if (n.velocity !== undefined) o.velocity = clamp(num(n.velocity, 100), 0, 100);
-  if (n.volume !== undefined) o.volume = clamp(num(n.volume, 0), 0, 100);
-  if (n.flags) o.flags = str(n.flags).slice(0, 256);
-  if (n.params && typeof n.params === 'object' && !Array.isArray(n.params)) {
-    const p = {};
-    for (const k of Object.keys(n.params)) {
-      const v = num(n.params[k], NaN);
-      if (Number.isFinite(v)) p[str(k).slice(0, 64)] = v;
-    }
-    if (Object.keys(p).length) o.params = p;
-  }
-  if (n.gender !== undefined) o.gender = clamp(num(n.gender, 0), -100, 100);
-  if (n.breath !== undefined) o.breath = clamp(num(n.breath, 0), 0, 100);
-  if (n.pitchOffset !== undefined) o.pitchOffset = clamp(num(n.pitchOffset, 0), -100, 100);
-  return o;
-}
+// Apply the same whitelist and bounds on import and export.
+const parseNote = serializeNote;
 
 function parseTrack(t) {
   if (!t || typeof t !== 'object') return null;
@@ -440,11 +460,23 @@ function parseTrack(t) {
     curves: serializeCurves(t.curves),
   };
   if (kind === 'audio') {
+    if (t.audioRole === 'audio' || t.audioRole === 'backing') o.audioRole = t.audioRole;
+    if (t.color) o.color = safeColor(t.color);
+    if (t.freezeOf && t.audio && t.freezeOf !== t.id) o.freezeOf = str(t.freezeOf).slice(0,128);
+    if (t.noVoiceConversion) o.noVoiceConversion = true;
+    if (t.emptyAudio === true) {
+      o.emptyAudio = true;
+      o.gainDb = clamp(num(t.gainDb, 0), -60, 24);
+      o.muted = !!t.muted;
+      return o;
+    }
     const a = t.audio && typeof t.audio === 'object' ? t.audio : {};
     o.audio = {
       asset: safeAssetId(a.asset),
       path: '',                 // ★ 由 resolveAssetPaths() 用解包出来的真实路径回填
       fileName: str(a.fileName, 'audio').slice(0, 255),
+      ...(a.startBeat > 0 ? { startBeat: clamp(num(a.startBeat,0),0,1000000) } : {}),
+      ...(a.samplePattern ? { samplePattern: normalizeSamplePattern(a.samplePattern, a.durationMs) } : {}),
       durationMs: Math.max(0, num(a.durationMs, 0)),
       skip: Math.max(0, num(a.skip, 0)),
       trim: Math.max(0, num(a.trim, 0)),
@@ -494,12 +526,15 @@ export function parseProject(json) {
     return fail('不是 FuFumidi 工程文件');
   }
   const v = num(json.version, NaN);
-  if (!Number.isFinite(v) || v < 1) return fail('工程文件缺少版本号');
+  if (!Number.isInteger(v) || v < 1) return fail('工程文件缺少版本号');
   if (v > FORMAT_VERSION) {
     return fail('该工程由更新版本的 FuFumidi 创建（格式 v' + v + '），请升级后再打开');
   }
   if (!Array.isArray(json.tracks)) return fail('工程文件没有轨道数据');
 
+  if (json.tracks.some(t => t && t.emptyAudio !== undefined &&
+      !(v === 2 && t.kind === 'audio' && t.emptyAudio === true && t.audio === null &&
+        (t.audioRole === 'audio' || t.audioRole === 'backing')))) return fail('音频轨状态无效');
   const tracks = json.tracks.map(parseTrack).filter(Boolean);
   if (!tracks.length) return fail('工程文件里没有可用的轨道');
 
@@ -516,11 +551,13 @@ export function parseProject(json) {
   const tempoMap = serializeTempoMap(json.tempoMap, json.bpm);
   const project = {
     version: v,
+    sampleRate: v === 2 ? sampleRateOf(json.sampleRate) : 0,
     createdAt: str(json.createdAt),
     meta: {
       title: str(meta.title).slice(0, 255),
       comment: str(meta.comment).slice(0, 4096),
       artist: str(meta.artist).slice(0, 255),
+      ...(meta.mix ? {mix:mixSettings(meta.mix)} : {}),
       groups: (Array.isArray(meta.groups) ? meta.groups : []).slice(0, 64).map((g) => ({
         id: str(g && g.id).slice(0, 32),
         name: str(g && g.name).slice(0, 60),
@@ -698,7 +735,7 @@ export function convertExternalProject(p) {
     ok: true,
     json: {
       format: FORMAT_ID,
-      version: FORMAT_VERSION,
+      version: 1,
       app: 'FuFumidi',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),

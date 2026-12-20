@@ -2,6 +2,8 @@
 // 命令面板（Ctrl+K）：搜索过滤命令列表，回车执行
 import { ref, computed, watch, nextTick, onMounted } from 'vue';
 import Icon from './Icon.vue';
+import { useShortcutHints } from '../core/shortcut_hints.js';
+const { keys: shortcutKeys } = useShortcutHints();
 import { useAppStore, VIEWS } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { visibleViews } from '../core/expert.js';
@@ -23,8 +25,6 @@ const idx = ref(0);
 const inputEl = ref(null);
 const fileInput = ref(null);
 
-const VIEW_ICONS = { home: 'home', music: 'music', views: 'viz', transcode: 'convert', resources: 'box', soundfonts: 'music', singer: 'utau', utau: 'utau', diffsinger: 'utau', play: 'play2', lyrics: 'music', edit: 'edit', viz: 'viz', analyze: 'chart', score: 'score', transcribe: 'transcribe', convert: 'convert' };
-
 function close() { state.ui.paletteOpen = false; }
 
 /* ---------------- 命令定义 ---------------- */
@@ -34,7 +34,7 @@ function buildCommands() {
     ...visibleViews(VIEWS, settingsStore.settings).map(v => ({
       group: t('视图'),
       label: t(v.label),
-      icon: VIEW_ICONS[v.id] || 'dot',
+      icon: v.ic,
       run: () => { setView(v.id); close(); },
     })),
     {
@@ -182,7 +182,7 @@ function onFileChange(e) {
       </div>
       <div class="cmd-foot">
         <span>↑↓ {{ t('选择') }} · Enter {{ t('执行') }} · Esc {{ t('关闭') }}</span>
-        <span style="margin-left:auto"><Icon name="kbd" :size="12" /> Ctrl+K</span>
+        <span v-if="shortcutKeys.palette" style="margin-left:auto"><Icon name="kbd" :size="12" /> {{ shortcutKeys.palette }}</span>
       </div>
       <input ref="fileInput" type="file" accept=".mid,.midi,.kar,.rmi" hidden multiple @change="onFileChange" />
     </div>

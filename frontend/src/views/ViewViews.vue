@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import ViewEdit from './ViewEdit.vue';
@@ -7,13 +7,23 @@ import ViewLyrics from './ViewLyrics.vue';
 import ViewAnalyze from './ViewAnalyze.vue';
 import ViewArrange from './ViewArrange.vue';
 import { t } from '../core/i18n.js';
+import { useAppStore } from '../stores/app';
+import StudioBar from '../components/editor/StudioBar.vue';
+const studio = ref(null);
+provide('studioBar',studio);
+const app = useAppStore();
+function addMidiTrack(drum) {
+  if (!app.currentId) return;
+  app.pendingMidiTrack = { id:app.currentId, drum };
+  if (tab.value !== 'edit') select('edit');
+}
 const route = useRoute();
 const router = useRouter();
 const tabs = [
   { id: 'edit', label: t('编辑'), ic: 'edit' },
-  { id: 'lyrics', label: t('歌词'), ic: 'music' },
+  { id: 'lyrics', label: t('歌词'), ic: 'lyrics' },
   { id: 'analyze', label: t('分析'), ic: 'chart' },
-  { id: 'arrange', label: t('编排'), ic: 'edit' },
+  { id: 'arrange', label: t('编排'), ic: 'arrange' },
 ];
 const comps = { edit: ViewEdit, lyrics: ViewLyrics, analyze: ViewAnalyze, arrange: ViewArrange };
 // 兼容旧深链：#/views?tab=viz|score → 音乐
@@ -36,10 +46,11 @@ watch(() => route.query.tab, (v) => {
       <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" @click="select(x.id)">
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>
+      <button class="gp-tab" @click="app.setView('singer')"><Icon name="music" :size="14" /> {{ t('调教') }}</button>
+      <button class="gp-tab" @click="app.setView('cover')"><Icon name="mic" :size="14" /> {{ t('翻唱') }}</button>
     </div>
-    <Transition name="group-tab" mode="out-in">
-      <KeepAlive :max="2"><component :is="cur" /></KeepAlive>
-    </Transition>
+    <StudioBar ref="studio" @add-midi="addMidiTrack" />
+    <KeepAlive :max="4"><component :is="cur" :key="tab" /></KeepAlive>
   </div>
 </template>
 <style scoped>

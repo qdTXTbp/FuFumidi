@@ -77,3 +77,31 @@ test('dialog:pickDirectory 支持 defaultPath（设置里二次选目录不用�
     assert.equal(openOpts.defaultPath, undefined);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('长伴奏分块 IPC 有独立上限，不放宽通用读文件限制', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-audio-'));
+  try {
+    const { handlers } = harness(dir);
+    const read = handlers.get('file:readAudioBlock');
+    const file = path.join(dir, 'long.wav');
+    const end = 65 * 1024 * 1024;
+    fs.writeFileSync(file, 'RIFF');
+    fs.truncateSync(file, end);
+    fs.appendFileSync(file, 'tail');
+    assert.equal(await handlers.get('file:readBinary')(null, file), null);
+    const block = await read(null, file, 0);
+    assert.equal(block.bytes.length, 4 * 1024 * 1024);
+    assert.equal(block.total, end + 4);
+    const tail = await read(null, file, end, block.stamp);
+    assert.equal(Buffer.from(tail.bytes).toString(), 'tail');
+    for (const offset of [-1, 3.5, end + 4]) assert.equal(await read(null, file, offset, block.stamp), null);
+    assert.equal(await read(null, file, end), null);
+    fs.appendFileSync(file, '!');
+    assert.equal(await read(null, file, end, block.stamp), null);
+    fs.truncateSync(file, 257 * 1024 * 1024);
+    assert.equal(await read(null, file, 0), null);
+    const other = path.join(dir, 'other.txt');
+    fs.writeFileSync(other, 'RIFF');
+    assert.equal(await read(null, other, 0), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -24,7 +24,7 @@ from . import RenderError
 from .config import compute_speedup, resolve_depth
 from .g2p import lang_id_of
 from .utils import (
-    HEAD_FRAMES, TAIL_FRAMES, durations_ms_to_frames, padded_phone_durations,
+    HEAD_FRAMES, TAIL_FRAMES, durations_ms_to_frames,
     padded_segments, sample_curve, tone_to_freq,
 )
 from .speaker_embed import frame_tensor_for
@@ -65,6 +65,20 @@ class Phrase:
     need_breathiness: bool = False
     need_voicing: bool = False
     need_tension: bool = False
+    # Milliseconds relative to the first sample including the leading SP.
+    rendered_intervals: List[Tuple[float, float]] = field(default_factory=list, init=False)
+
+
+def _acoustic_layout(phrase, frame_ms):
+    segments = padded_segments(phrase.phones, frame_ms, HEAD_FRAMES, TAIL_FRAMES)
+    durations = durations_ms_to_frames([d for _, d, _ in segments], frame_ms)
+    cursor = 0
+    phrase.rendered_intervals = []
+    for (_, _, phone_index), frames in zip(segments, durations):
+        if phone_index >= 0:
+            phrase.rendered_intervals.append((cursor * frame_ms, (cursor + frames) * frame_ms))
+        cursor += frames
+    return segments, durations
 
 
 def build_pitches(notes: Sequence, axis, part_position: int, phrase_position: int,
@@ -344,7 +358,7 @@ def run_vocoder(singer, mel, f0_tensor, providers, cache_dir=None):
     feeds = {'mel': m, 'f0': np.asarray(f0_tensor, dtype=np.float32)}
     # ★ identifier = vocoder.hash（`DiffSingerCache` 的构造参数，:463/:503 同理）
     outs = run_session(singer.model('vocoder'), feeds, providers, 'vocoder',
-                       identifier=(singer.hashes or {}).get('vocoder'),
+                       identifier=(singer.hashes or {}).get('vocoder') if cache_dir else None,
                        cache_dir=cache_dir)
     samples = np.asarray(outs[0], dtype=np.float32)
     if samples.ndim != 2 or samples.shape[0] != 1:
@@ -376,8 +390,8 @@ def resample_to_44100(samples, sample_rate: int):
 
 def render_phrase(singer, phrase: Phrase, providers, depth: float = DEFAULT_DEPTH,
                   steps: int = DEFAULT_STEPS, variance_cfg=None,
-                  on_progress=None, progress_range=None, cache_dir=None
-                  ) -> Tuple[List[float], int]:
+                  on_progress=None, progress_range=None, cache_dir=None, preview_layout=None
+                  ) -> Tuple[Sequence[float], int]:
     """对应 `InvokeDiffsinger`（:156-528）→ `(波形采样, 采样率)`。
 
     流程：padded segments → durations → f0 → variance → acoustic → mel base → vocoder。
@@ -401,9 +415,9 @@ def render_phrase(singer, phrase: Phrase, providers, depth: float = DEFAULT_DEPT
 
     frame_ms = singer.vocoder.frame_ms           # ★ B 层用 vocoder 的 frameMs（:241）
     progress(5, '计算音素时间轴…')
-    segments = padded_segments(phrase.phones, frame_ms, HEAD_FRAMES, TAIL_FRAMES)
-    durations = padded_phone_durations(phrase.phones, frame_ms,
-                                       HEAD_FRAMES, TAIL_FRAMES)
+    # 试听时沿用全轨量化过的帧长，避免分句后重新舍入造成的漂移。
+    segments, durations = (preview_layout if preview_layout is not None
+                           else _acoustic_layout(phrase, frame_ms))
     if not durations or sum(durations) <= 0:
         raise RenderError('音素时长合计为 0，无法渲染')
     total_frames = int(sum(durations))
@@ -423,7 +437,7 @@ def render_phrase(singer, phrase: Phrase, providers, depth: float = DEFAULT_DEPT
         var = V.predict(singer, vcfg, phrase, segments, durations, tokens,
                         lambda sym: True, providers,
                         steps, compute_speedup(steps),
-                        cache_dir=cache_dir, hashes=singer.hashes)
+                        cache_dir=cache_dir, hashes=singer.hashes if cache_dir else None)
         values = {}
         if phrase.need_energy:
             values['energy'] = V.compose(var, 'ene', phrase, phrase.energy, 0.0,
@@ -448,7 +462,7 @@ def render_phrase(singer, phrase: Phrase, providers, depth: float = DEFAULT_DEPT
     # ★ identifier = singer.acousticHash（照搬 :463 的 `new DiffSingerCache(
     #   singer.acousticHash, acousticInputs)`）
     outs = run_session(singer.model('acoustic'), feeds, providers, 'acoustic',
-                       identifier=(singer.hashes or {}).get('acoustic'),
+                       identifier=(singer.hashes or {}).get('acoustic') if cache_dir else None,
                        cache_dir=cache_dir,
                        # ★ 多说话人：acoustic 与 variance 同形（逐帧 spk_embed）
                        spk_factory=lambda: frame_tensor_for(singer, aux.get('total_frames')))
@@ -458,4 +472,4 @@ def render_phrase(singer, phrase: Phrase, providers, depth: float = DEFAULT_DEPT
     samples = run_vocoder(singer, mel, aux['f0'], providers, cache_dir)
     samples = resample_to_44100(samples, singer.vocoder.sample_rate)
     progress(95, '完成')
-    return [float(x) for x in samples], 44100
+    return np.asarray(samples, dtype=np.float32), 44100

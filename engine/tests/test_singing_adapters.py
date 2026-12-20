@@ -41,6 +41,16 @@ _SKIP = []
 def check(label, cond, detail=''):
     (_PASS if cond else _FAIL).append(label)
     print('  %s %s%s' % ('PASS' if cond else 'FAIL', label, ('  ' + detail) if (detail and not cond) else ''))
+    if not cond and __name__ != '__main__':
+        raise AssertionError(f'{label} {detail}'.strip())
+
+
+def skip_optional(reason):
+    if __name__ != '__main__':
+        from unittest import SkipTest
+        raise SkipTest(reason)
+    _SKIP.append(reason)
+    print('  SKIP ' + reason)
 
 
 def make_voicebank(root):
@@ -60,9 +70,7 @@ def make_voicebank(root):
 NOTES = [{'lyric': 'a', 'note': 'C4', 'length_ms': 500, 'velocity': 100, 'volume': 100}]
 
 
-def test_utau_renderer_bit_identical(tmp):
-    vb_dir = make_voicebank(os.path.join(tmp, 'utau-vb'))
-
+def test_utau_renderer_bit_identical(vb_dir):
     # 基线：直接调原函数（就是 cmd_render_track 走的那条路）
     vb = engine_utau.Voicebank(vb_dir)
     direct, direct_warns = engine_utau.render_track(vb, NOTES)
@@ -80,7 +88,6 @@ def test_utau_renderer_bit_identical(tmp):
           abs(res.estimated_length_ms - len(direct) / engine_utau.SAMPLE_RATE * 1000.0) < 1e-6)
     check('utau renderer: leading/position 为 0（与 CLI 输出同语义）',
           res.leading_ms == 0.0 and res.position_ms == 0.0)
-    return vb_dir
 
 
 def test_utau_phonemizer(vb_dir):
@@ -117,8 +124,6 @@ def _find_real_diffsinger_vb():
     """找一个真实 DiffSinger 声库做集成检查；找不到就跳过（不当成失败）。"""
     roots = [
         os.environ.get('FUFUMIDI_E2E_VB_ROOT') or '',
-        r'D:\FuFuMIDI\FuFumidi\release-unpacked\win-unpacked\FuFumidiData\diffsinger-voicebanks',
-        r'D:\FuFuMIDI\FuFumidi\FuFumidiData\diffsinger-voicebanks',
     ]
     for root in roots:
         if not root or not os.path.isdir(root):
@@ -133,9 +138,7 @@ def _find_real_diffsinger_vb():
 def test_diffsinger_phonemizer():
     vb = _find_real_diffsinger_vb()
     if not vb:
-        _SKIP.append('diffsinger phonemizer（本机没找到真实声库）')
-        print('  SKIP diffsinger phonemizer（本机没找到真实声库）')
-        return
+        return skip_optional('diffsinger phonemizer（本机没找到真实声库）')
     try:
         from singing.adapters.diffsinger import normalize_notes  # noqa: F401
         p = get_phonemizer('diffsinger', voicebank_dir=vb)
@@ -179,14 +182,10 @@ def test_diffsinger_renderer():
     行为等价性另由对数谱对照实验证明（见 M2 提交说明）。
     """
     if os.environ.get('FUFUMIDI_SINGING_FULL') != '1':
-        _SKIP.append('diffsinger renderer 真机渲染（设 FUFUMIDI_SINGING_FULL=1 打开）')
-        print('  SKIP diffsinger renderer 真机渲染（设 FUFUMIDI_SINGING_FULL=1 打开）')
-        return
+        return skip_optional('diffsinger renderer 真机渲染（设 FUFUMIDI_SINGING_FULL=1 打开）')
     vb = _find_real_diffsinger_vb()
     if not vb:
-        _SKIP.append('diffsinger renderer 真机渲染（没找到真实声库）')
-        print('  SKIP diffsinger renderer 真机渲染（没找到真实声库）')
-        return
+        return skip_optional('diffsinger renderer 真机渲染（没找到真实声库）')
     try:
         import numpy as np
         r = get_renderer('diffsinger', voicebank_dir=vb)
@@ -216,7 +215,8 @@ def test_diffsinger_renderer():
 def main():
     tmp = tempfile.mkdtemp(prefix='fufu-sing-test-')
     try:
-        vb_dir = test_utau_renderer_bit_identical(tmp)
+        vb_dir = make_voicebank(os.path.join(tmp, 'utau-vb'))
+        test_utau_renderer_bit_identical(vb_dir)
         test_utau_phonemizer(vb_dir)
         test_registry()
         test_normalize_matches_legacy()

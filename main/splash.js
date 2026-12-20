@@ -10,6 +10,7 @@
 //   · 弹簧动画放在渲染层，和设计稿完全同一套参数，60fps 稳定。
 // ============================================================
 'use strict';
+const { windowIcon } = require('./window-icon');
 
 const path = require('path');
 const fs = require('fs');
@@ -46,6 +47,7 @@ function create({ BrowserWindow, screen, rootDir }) {
     show: false,
     hasShadow: false,
     title: 'FuFumidi',
+    icon: windowIcon(rootDir),
     webPreferences: {
       preload: path.join(rootDir, 'preload-splash.js'),
       contextIsolation: true,

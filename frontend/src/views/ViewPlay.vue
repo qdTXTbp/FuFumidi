@@ -38,7 +38,7 @@ function panStyle(i) {
 <template>
   <div class="page">
     <div class="page-head">
-      <div class="page-ic"><Icon name="play2" :size="20" /></div>
+      <div class="page-ic"><Icon name="performance" :size="20" /></div>
       <div class="grow">
         <div class="page-title">{{ currentSong?.name || t('演奏工作区') }}</div>
         <div class="page-sub">{{ currentSong ? t('钢琴卷帘预览 · 轨道混音 · 实时播放') : t('导入 MIDI 文件即可开始演奏与混音') }}</div>

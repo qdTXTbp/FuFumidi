@@ -64,16 +64,40 @@ jobs:
           npm run test:ui
           npm run test:store
 
+      - name: Check cover drafts, cancellation and studio handoff
+        run: node --test test/swarm-cover-draft.test.js test/swarm-transcribe-cover.test.js test/swarm-transcribe-handoff.test.js test/basic-device.test.js
+
       - name: Run plugin sandbox tests
         run: npm run test:plugin
 
+      - name: Check plugin lifecycle and local shortcut persistence
+        run: node --test test/plugin-center-actions-710.test.js test/plugin-confirmation-710.test.js test/plugin-lifecycle-710.test.js test/hotkeys-710.test.js
+
       - name: Verify plugin install, update protection and version consistency
         run: |
-          node --test test/plugin-install.test.js test/update-transaction.test.js
+          node --test test/electron-runtime-710.test.js test/gpu-backend-710.test.js engine/tests/test_gpu_requirements.test.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/check-electron-runtime.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test test/plugin-install.test.js test/update-transaction.test.js test/update-transaction-recovery.test.js test/update-transaction-worker.test.js test/windows-brand.test.js test/window-art-710.test.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test test/installer-guard.test.js test/package-asar.test.js test/singing-output.test.js test/wav-save.test.js test/swarm-update-release.test.js test/swarm-exportbatch-batch.test.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/build-guide-710.mjs --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run test:update-sign
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run test:update-channel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run test:hotpatch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run check:version
+
+      - name: Check publication assets, update channels and course packaging
+        run: node --test test/release-710.test.js test/update-cnb-710.test.js test/mirror-app-release.test.mjs frontend/tests/guide-710.test.js
+
+      - name: Verify Windows shortcut repair in temporary folders
+        run: npx --no-install electron scripts/check-windows-shortcuts.cjs
 
       - name: Verify task lifecycle and download progress
         run: node --test scripts/test-taskcenter.mjs scripts/test-download-registry.mjs
@@ -82,10 +106,10 @@ jobs:
         run: npm run audit
 
       - name: Pack full asar
-        run: node build.js full
+        run: node build.js full --use-built-ui
 
       - name: Verify asar contents
-        run: npx --yes @electron/asar list dist/fufumidi-full.asar | findstr /C:"main.js" /C:"engine\music2midi.py" /C:"frontend\src\views\ViewResources.vue"
+        run: node scripts/package-asar.cjs dist/fufumidi-full.asar
 
   pytest:
     # 6.4：引擎测试已在本机全量跑通（含 ref 缺失时自动 skip），作为 required 门禁。
@@ -151,8 +175,14 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.installer_asset_id != ''
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: ['6.7.16', '7.0.0']
+    env:
+      FUFUMIDI_E2E_BASELINE: ${{ matrix.baseline }}
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -164,67 +194,96 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSET_ID: ${{ inputs.installer_asset_id }}
         run: |
+          if ($env:ASSET_ID -notmatch '^[0-9]+$') { throw 'Invalid asset ID' }
           $ProgressPreference = 'SilentlyContinue'
-          $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-7.0.0.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-candidate.exe'
           curl.exe --fail --location --silent --show-error --retry 3 `
             -H "Authorization: Bearer $env:GH_TOKEN" `
             -H "Accept: application/octet-stream" `
             -H "User-Agent: fufumidi-ci" `
             -o $out `
             "https://api.github.com/repos/qdTXTbp/FuFumidi/releases/assets/$env:ASSET_ID"
-          if (!(Test-Path $out)) { throw 'installer download missing' }
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $out)) { throw 'Installer download failed' }
+          $asset = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Uri "https://api.github.com/repos/qdTXTbp/FuFumidi/releases/assets/$env:ASSET_ID"
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          if ($asset.name -ne "FuFumidi-Setup-$version.exe" -or $asset.size -ne (Get-Item -LiteralPath $out).Length -or
+              $asset.digest -ne ('sha256:' + (Get-FileHash -LiteralPath $out).Hash)) { throw 'Candidate installer metadata mismatch' }
           Write-Host ('Downloaded installer: ' + (Get-Item $out).Length + ' bytes')
       - name: Install silently into isolated directory
         shell: pwsh
         run: |
-          $setup = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-7.0.0.exe'
+          $setup = Join-Path $env:RUNNER_TEMP 'FuFumidi-candidate.exe'
           $installDir = 'C:\FuFumidiInstalledTest'
-          $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$installDir" -PassThru -Wait
+          $p = Start-Process -WindowStyle Hidden -FilePath $setup -ArgumentList '/S', "/D=$installDir" -PassThru -Wait
           Write-Host ('Installer exit code: ' + $p.ExitCode)
           if ($p.ExitCode -ne 0) { throw ('Installer failed with exit code ' + $p.ExitCode) }
           if (!(Test-Path (Join-Path $installDir 'FuFumidi.exe'))) {
-            Write-Host 'C:\FuFumidiInstalledTest not found; listing per-user Programs instead'
-            Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -Directory -ErrorAction SilentlyContinue | Select-Object FullName
             throw 'Installed FuFumidi.exe not found at isolated path'
           }
           Get-ChildItem $installDir | Select-Object Name,Length | Format-Table -AutoSize
-          Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
       - name: Install E2E script dependencies
         run: npm ci
       - name: Install frontend test dependencies
         run: npm --prefix frontend ci
+      - name: Verify installed version and artwork
+        shell: pwsh
+        run: |
+          $dir = 'C:\FuFumidiInstalledTest'
+          node scripts/check-asar-version.js "$dir\resources\app.asar"
+          if ($LASTEXITCODE) { throw 'Unexpected ASAR version' }
+          node scripts/check-windows-artwork.cjs $dir "$dir\FuFumidi.update.exe"
+      - name: Check installed shortcut repair using temporary Shell links
+        env:
+          FUFUMIDI_TEST_BRAND_PACKAGE: C:/FuFumidiInstalledTest
+        run: npx --no-install electron scripts/check-windows-shortcuts.cjs
       - name: Run E2E against installed application
         env:
           FUFUMIDI_E2E_EXECUTABLE: C:/FuFumidiInstalledTest/FuFumidi.exe
         run: node scripts/e2e/run.mjs smoke about-ui export-ipc convert-ui
 
 
-      - name: Uninstall clean 7.0.0 test instance before upgrade scenario
+      - name: Uninstall clean candidate test instance before upgrade scenario
         shell: pwsh
         run: |
           $un = 'C:\FuFumidiInstalledTest\Uninstall FuFumidi.exe'
           if (!(Test-Path $un)) { throw 'clean-install uninstaller missing' }
-          $p = Start-Process -FilePath $un -ArgumentList '/S' -PassThru -Wait
+          $dir = 'C:\FuFumidiInstalledTest'
+          $samples = @("$dir\FuFumidiData\retain.txt", "$dir\retain.txt")
+          [void][IO.Directory]::CreateDirectory("$dir\FuFumidiData")
+          foreach ($file in $samples) { New-Item -ItemType File -Path $file -Value 'retain' -ErrorAction Stop }
+          $p = Start-Process -WindowStyle Hidden -FilePath $un -ArgumentList '/S' -PassThru -Wait
           Write-Host ('clean-install uninstaller exit code: ' + $p.ExitCode)
           if ($p.ExitCode -ne 0) { throw ('clean-install uninstaller failed: ' + $p.ExitCode) }
-          Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-      - name: Download 6.7.16 installer from public release
+          if ((Test-Path "$dir\FuFumidi.exe") -or (Test-Path "$dir\resources\app.asar")) { throw 'Program files remain' }
+          foreach ($file in $samples) {
+            if ([IO.File]::ReadAllText($file) -cne 'retain') { throw "Missing content at $file" }
+          }
+      - name: Download upgrade baseline from public release
         shell: pwsh
         run: |
-          $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-6.7.16.exe'
-          curl.exe --fail --location --silent --show-error --retry 3 -o $out 'https://github.com/qdTXTbp/FuFumidi/releases/download/v6.7.16/FuFumidi-Setup-6.7.16.exe'
-          Write-Host ('Downloaded 6.7.16 installer: ' + (Get-Item $out).Length + ' bytes')
-      - name: Install 6.7.16 silently into upgrade test directory
+          $baseline = $env:FUFUMIDI_E2E_BASELINE
+          $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-baseline.exe'
+          curl.exe --fail --location --silent --show-error --retry 3 -o $out "https://github.com/qdTXTbp/FuFumidi/releases/download/v$baseline/FuFumidi-Setup-$baseline.exe"
+          if ($LASTEXITCODE) { throw 'Baseline download failed' }
+          $pinned = @{
+            '6.7.16' = '9d91c3e404417bff9cdbb40e6527b87f3ab9fa0a1301fd254fb67946f734096d'
+            '7.0.0' = '0eb3e3f0f913be88e0837713da8d73386905245a50078b2f3deef6b472813462'
+          }
+          if (!$pinned.ContainsKey($baseline) -or (Get-FileHash -LiteralPath $out).Hash -ne $pinned[$baseline]) { throw "Unexpected $baseline installer digest" }
+      - name: Install baseline silently into upgrade test directory
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath (Join-Path $env:RUNNER_TEMP 'FuFumidi-Setup-6.7.16.exe') -ArgumentList '/S', '/D=C:\FuFumidiUpgradeTest' -PassThru -Wait
-          Write-Host ('6.7.16 installer exit code: ' + $p.ExitCode)
-          if ($p.ExitCode -ne 0) { throw ('6.7.16 installer failed with exit code ' + $p.ExitCode) }
-          if (!(Test-Path 'C:\FuFumidiUpgradeTest\FuFumidi.exe')) { throw '6.7.16 installed executable missing' }
-          Get-Process -Name FuFumidi -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-      - name: Upgrade 6.7.16 to 7.0.0 in place and verify data persistence
+          $p = Start-Process -WindowStyle Hidden -FilePath (Join-Path $env:RUNNER_TEMP 'FuFumidi-baseline.exe') -ArgumentList '/S', '/D=C:\FuFumidiUpgradeTest' -PassThru -Wait
+          Write-Host ('baseline installer exit code: ' + $p.ExitCode)
+          if ($p.ExitCode -ne 0) { throw ('baseline installer failed with exit code ' + $p.ExitCode) }
+          if (!(Test-Path 'C:\FuFumidiUpgradeTest\FuFumidi.exe')) { throw 'baseline installed executable missing' }
+      - name: Upgrade to the checked-out version and verify data persistence
         env:
           FUFUMIDI_E2E_INSTALL_DIR: C:/FuFumidiUpgradeTest
-          FUFUMIDI_E2E_NEW_INSTALLER: ${{ runner.temp }}\FuFumidi-Setup-7.0.0.exe
+          FUFUMIDI_E2E_NEW_INSTALLER: ${{ runner.temp }}\FuFumidi-candidate.exe
         run: node scripts/e2e/upgrade-616-700.mjs
+      - name: Check upgraded shortcut repair using temporary Shell links
+        env:
+          FUFUMIDI_TEST_BRAND_PACKAGE: C:/FuFumidiUpgradeTest
+        run: npx --no-install electron scripts/check-windows-shortcuts.cjs
 

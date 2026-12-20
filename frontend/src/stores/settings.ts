@@ -1,6 +1,7 @@
 // Pinia：应用设置
 import { defineStore } from 'pinia';
 import { fuApi } from '../api';
+import { restoreShortcuts } from '../core/app_shortcuts.js';
 import type { Settings } from '../types/ipc';
 
 export const useSettingsStore = defineStore('settings', {
@@ -13,9 +14,15 @@ export const useSettingsStore = defineStore('settings', {
     async load() {
       if (this.loaded) return this.settings;
       try {
-        this.settings = (await fuApi.getSettings()) || {};
+        const loaded = (await fuApi.getSettings()) || {};
+        // Another concurrent startup request may already have loaded or saved newer values.
+        if (this.loaded) return this.settings;
+        this.settings = loaded;
+        restoreShortcuts((loaded as Settings).app_shortcuts_v1);
       } catch (e) {
-        this.settings = {};
+        // Leave the store retryable. A transient IPC failure must not turn
+        // default controls into a settings snapshot that overwrites the file.
+        return this.settings;
       }
       this.loaded = true;
       this._syncSoundfontRef();

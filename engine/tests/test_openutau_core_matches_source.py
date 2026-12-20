@@ -5492,7 +5492,7 @@ def test_worldline_renderer():
                 pass
 
 
-def test_worldline_r2_end_to_end():
+def test_worldline_r2_end_to_end(monkeypatch):
     """v20 真机端到端：真 native WORLD 特征 → mel ONNX → 声码器 → 波形。
 
     ★ 判据是**主频**（过零率）。补帧/裁剪只要错一格（左补 4、补到 16 的倍数、再裁回 T 帧），
@@ -5504,26 +5504,16 @@ def test_worldline_r2_end_to_end():
     from singing.openutau import Progress, RenderPhrase
     from singing.openutau import worldline as W
     from singing.openutau.classic import WorldlineRenderer
-    from singing.openutau.classic.worldline_renderer import resolve_r2_vocoder
-
+    vocoder = os.environ.get('DS_TEST_VOCODER')
+    if not vocoder or not os.path.isfile(vocoder):
+        pytest.skip('Set DS_TEST_VOCODER to a test 128bin/512hop vocoder')
+    monkeypatch.setenv('FUFUMIDI_R2_VOCODER', vocoder)
     dll = os.path.join(REF_ROOT, 'runtimes', 'win-x64', 'native', 'worldline.dll')
     if not os.path.isfile(dll):
-        print('  SKIP 找不到预编译 worldline.dll')
-        return
+        pytest.skip('Missing reference worldline.dll')
     native = W.get_native(dll)
     if not native.available:
-        print('  SKIP worldline.dll 加载失败：%s' % native.error)
-        return
-    try:
-        resolve_r2_vocoder()
-    except RuntimeError:
-        # 与 test_worldline_r2.py 同款约定：本机装好的那份
-        cand = (r'E:\Midi\FuFumidi\FuFumidiData\diffsinger\vocoder'
-                r'\nsf_hifigan_44.1k_hop512_128bin_2024.02.onnx')
-        if not os.path.isfile(cand):
-            print('  SKIP 本机没有 128bin/512hop 声码器')
-            return
-        os.environ['FUFUMIDI_R2_VOCODER'] = cand
+        pytest.skip('worldline.dll 加载失败：%s' % native.error)
 
     tmp = tempfile.mkdtemp(prefix='fufumidi-r2-')
     old_host = None

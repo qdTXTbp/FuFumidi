@@ -116,9 +116,8 @@ export function autoOtoParams(data, sr) {
   };
 }
 
-/** Float32 单声道（-1..1）→ PCM16 WAV 的 Uint8Array。 */
-export function encodeWav16(mono, sr) {
-  const n = mono.length;
+/** 预留静音的单声道 PCM16 WAV，乐句缓存可直接写入第 44 字节起的数据区。 */
+export function allocateWav16(n, sr) {
   const bytesPerSample = 2;
   const dataSize = n * bytesPerSample;
   const buf = new ArrayBuffer(44 + dataSize);
@@ -130,11 +129,18 @@ export function encodeWav16(mono, sr) {
   dv.setUint32(24, sr, true); dv.setUint32(28, sr * bytesPerSample, true);
   dv.setUint16(32, bytesPerSample, true); dv.setUint16(34, 16, true);
   writeStr(36, 'data'); dv.setUint32(40, dataSize, true);
-  for (let i = 0; i < n; i++) {
+  return new Uint8Array(buf);
+}
+
+/** Float32 单声道（-1..1）→ PCM16 WAV 的 Uint8Array。 */
+export function encodeWav16(mono, sr) {
+  const bytes = allocateWav16(mono.length, sr);
+  const dv = new DataView(bytes.buffer);
+  for (let i = 0; i < mono.length; i++) {
     const v = Math.max(-1, Math.min(1, mono[i]));
     dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
   }
-  return new Uint8Array(buf);
+  return bytes;
 }
 
 /** 解码音频为单声道 float32。 */

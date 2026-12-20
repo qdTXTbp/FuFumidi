@@ -62,22 +62,21 @@ def prog(pct, text):
 # 1. 读图 / 二值化
 # ----------------------------------------------------------------------------
 
+def iter_frames(path):
+    """Decode a single frame at a time even for a multi-page TIFF."""
+    with Image.open(path) as im:
+        n = getattr(im, "n_frames", 1)
+        for i in range(n):
+            try:
+                im.seek(i)
+            except EOFError:
+                break
+            name = os.path.basename(path) + ("" if n == 1 else "#%d" % (i + 1))
+            yield name, np.asarray(im.convert("L"), dtype=np.float32)
+
+
 def load_frames(path):
-    """返回 [(name, gray ndarray), ...]。多帧 GIF / TIFF 的每一帧当作一页。"""
-    im = Image.open(path)
-    frames = []
-    n = getattr(im, "n_frames", 1)
-    for i in range(n):
-        try:
-            im.seek(i)
-        except EOFError:
-            break
-        fr = im.convert("L")
-        name = os.path.basename(path) + ("" if n == 1 else "#%d" % (i + 1))
-        frames.append((name, np.asarray(fr).astype(np.float32)))
-    if not frames:
-        frames = [(os.path.basename(path), np.asarray(im.convert("L")).astype(np.float32))]
-    return frames
+    return list(iter_frames(path))
 
 
 def binarize(gray):
@@ -517,6 +516,10 @@ def horizontal_structures(ink, sp):
     return _long_runs(ink, max(6, int(round(2.5 * sp))), axis=1)
 
 
+def _head_radius(spacing):
+    return max(1, int(round(0.28 * spacing)))
+
+
 def detect_noteheads(ink, staff, thr=0.45, skip_head=1.2, ink_det=None):
     """匹配滤波找符头中心。候选在「去掉谱线/符杠」的图上找（否则符杠上会打出一串假符头），
     但**判定用原图的局部形态**（core / vr / hr）—— 去掉谱线会把压在谱线上的符头削掉中间几行，
@@ -526,10 +529,11 @@ def detect_noteheads(ink, staff, thr=0.45, skip_head=1.2, ink_det=None):
     会把分数压到阈值以下（实测 5x9 的核把真符头压到 0.67）。"""
     sp = staff["spacing"]
     src = ink if ink_det is None else ink_det
-    rh = max(1, int(round(0.28 * sp)))
+    rh = _head_radius(sp)
     rw = max(2, int(round(0.44 * sp)))
     kh, kw = 2 * rh + 1, 2 * rw + 1
-    score = ndi.uniform_filter(src.astype(np.float32), size=(kh, kw))
+    pixels = src.astype(np.float32)
+    score = ndi.uniform_filter(pixels, size=(kh, kw))
     local_max = score == ndi.maximum_filter(score, size=(kh, kw))
     top, bottom = staff["top"], staff["bottom"]
     y0 = max(0, int(math.floor(staff.get("y_lo", top - 3.4 * sp))))
@@ -547,9 +551,8 @@ def detect_noteheads(ink, staff, thr=0.45, skip_head=1.2, ink_det=None):
     # 空心符头（二分 / 全音符）：外环有墨、内心是白的。
     # 实心核的匹配滤波对空心符头分数很低，实测会把整条低音声部的二分音符全丢掉。
     rsm = max(1, int(round(0.24 * sp)))
-    small = ndi.uniform_filter(src.astype(np.float32), size=(2 * rsm + 1, 2 * rsm + 1))
-    omax = score == ndi.maximum_filter(score, size=(kh, kw))
-    ocand = omax & mask & (score >= 0.46) & (small <= 0.42)
+    small = ndi.uniform_filter(pixels, size=(2 * rsm + 1, 2 * rsm + 1))
+    ocand = local_max & mask & (score >= 0.46) & (small <= 0.42)
     oys, oxs = np.nonzero(ocand)
     cand_extra = []
     for y, x in zip(oys.tolist(), oxs.tolist()):
@@ -731,9 +734,7 @@ def detect_accidental_glyphs(ink, staff, noteheads, ink_nolines=None):
     top, bottom = staff["top"], staff["bottom"]
     y0 = max(0, int(math.floor(top - 1.8 * sp)))
     y1 = min(ink.shape[0], int(math.ceil(bottom + 1.8 * sp)))
-    band = np.zeros_like(ink)
-    band[y0:y1, :] = True
-    work = (ink_nolines if ink_nolines is not None else ink) & band
+    work = (ink_nolines if ink_nolines is not None else ink)[y0:y1]
     lab, n = ndi.label(work)
     if n == 0:
         return []
@@ -750,7 +751,7 @@ def detect_accidental_glyphs(ink, staff, noteheads, ink_nolines=None):
         area = int((lab[sl] == i).sum())
         if area < 0.28 * hh * ww:
             continue
-        cx, cy = (xs.start + xs.stop) / 2.0, (ys.start + ys.stop) / 2.0
+        cx, cy = (xs.start + xs.stop) / 2.0, y0 + (ys.start + ys.stop) / 2.0
         # 必须紧贴某个符头左侧
         near = None
         for (ny, nx, nv) in noteheads:
@@ -795,7 +796,7 @@ def detect_accidental_glyphs(ink, staff, noteheads, ink_nolines=None):
             "vstrokes": vstrokes, "holes": holes, "vspans": vspans,
             "upper": upper, "lower": lower,
             "aspect": ww / max(1.0, hh), "fill": area / float(hh * ww),
-            "box": (int(xs.start), int(ys.start), int(xs.stop), int(ys.stop)),
+            "box": (int(xs.start), int(ys.start)+y0, int(xs.stop), int(ys.stop)+y0),
         })
     for gi, gl in enumerate(glyphs):
         gl["kind"] = classify_glyph(gl)
@@ -897,8 +898,15 @@ def analyze_page(gray, opts, page_index):
     sp_page = float(np.median([s["spacing"] for s in staves])) if staves else 10.0
     ink_det = ink & ~horizontal_structures(ink, sp_page)
     for st in staves:
-        st["ink_nolines"] = remove_staff_lines(ink, st)
-        st["ink_clean"] = repair_vertical(st["ink_nolines"], max(1, int(round(st["spacing"] * 0.30))))
+        # Keep just the staff band plus a halo for both passes of the closing filter.
+        radius = max(1, int(round(st["spacing"] * .30)))
+        margin = math.ceil(3.2 * st["spacing"]) + 2 * radius + 2
+        top = max(0, math.floor(st["top"])-margin)
+        bottom = min(h, math.ceil(st["bottom"])+margin)
+        region = dict(st, top=st["top"]-top, bottom=st["bottom"]-top)
+        clean = repair_vertical(remove_staff_lines(ink[top:bottom], region), radius)
+        st["clef"], st["clef_box"] = guess_clef_box(ink[top:bottom], region, clean)
+        st["_band"] = (top, bottom, clean)
         # 单行谱表的小节线候选：**保留一个宽松的越界过滤**，否则谱号竖笔、符干都会被算成小节线，
         # 小节被切碎成十几段，量化网格随之错位（实测合成谱里最后三个十六分音符被推到 4.0 拍）。
         y0s, y1s = int(round(st["top"])), int(round(st["bottom"])) + 1
@@ -913,8 +921,6 @@ def analyze_page(gray, opts, page_index):
         st["barlines"] = list(st["bars_raw"])
     # ★ 先认谱号再分组：分系统靠的就是「高音谱表下跟低音谱表」这条规则，
     #   顺序反了（先分组后认谱号）每组都会退化成单行谱表 —— 实测小节线因此全丢。
-    for st in staves:
-        st["clef"], st["clef_box"] = guess_clef_box(ink, st, st["ink_clean"])
     systems = group_systems(staves, ink)
     # 系统级小节线（钢琴谱上下两行共用一条竖线）；找不到就保留单行结果
     for sys_ in systems:
@@ -940,7 +946,14 @@ def analyze_page(gray, opts, page_index):
         if si + 1 < len(staves):
             y_hi = min(y_hi, (st["bottom"] + staves[si + 1]["top"]) / 2.0)
         st["y_lo"], st["y_hi"] = y_lo, y_hi
-        nh, score = detect_noteheads(ink, st, ink_det=ink_det)
+        # 匹配滤波只需当前谱表。上下各保留均值滤波和极大值滤波两次窗口的半径。
+        halo = 2 * _head_radius(sp_)
+        first = max(0, math.floor(y_lo) - halo)
+        last = min(h, math.ceil(y_hi) + halo)
+        band = dict(st, top=st["top"] - first, bottom=st["bottom"] - first,
+                    y_lo=y_lo - first, y_hi=y_hi - first)
+        local = detect_noteheads(ink[first:last], band, ink_det=ink_det[first:last])[0]
+        nh = [(y + first, x, v) for y, x, v in local]
         kept = []
         rejected = []
         for (y, x, v) in nh:
@@ -953,7 +966,14 @@ def analyze_page(gray, opts, page_index):
                 rejected.append((y, x, why))
         st["rejected"] = rejected
         nh = kept
-        gl = detect_accidental_glyphs(ink, st, [(a, b, c) for (a, b, c, _) in nh], st["ink_clean"])
+        top, bottom, clean = st.pop("_band")
+        region = dict(st, top=st["top"]-top, bottom=st["bottom"]-top)
+        gl = detect_accidental_glyphs(ink[top:bottom], region, [(a-top, b, c) for (a, b, c, _) in nh], clean)
+        for glyph in gl:
+            glyph["cy"] += top
+            x0, y0, x1, y1 = glyph["box"]
+            glyph["box"] = (x0, y0+top, x1, y1+top)
+        st["measures"] = staff_measures(ink, st)
         # 变化音记号本身（♯/♭/♮）也会被匹配滤波看成一个「实心块」，
         # 于是同一个位置既有一个记号又有一个假符头 —— 把这类符头去掉。
         if gl:
@@ -972,6 +992,9 @@ def analyze_page(gray, opts, page_index):
             up = stem_length(ink, y, x, st["spacing"], True)
             dn = stem_length(ink, y, x, st["spacing"], False)
             stem = max(up, dn)
+            beams = beam_count(ink, y, x, st["spacing"], up >= dn) if (
+                kind != "open" and stem >= 1.6 * st["spacing"]) else 0
+            feat["_duration_features"] = (kind, stem, beams)
             st.setdefault("_notes", []).append({
                 "y": y, "x": x, "score": v, "kind": kind, "fill": fill,
                 "stem": stem, "stem_up": up >= dn, "feat": feat,
@@ -997,9 +1020,7 @@ def guess_clef_box(ink, staff, ink_nl=None):
     y0 = int(max(0, staff["top"] - 3.2 * sp))
     y1 = int(min(ink.shape[0], staff["bottom"] + 3.2 * sp))
     src = ink_nl if ink_nl is not None else ink
-    win = np.zeros_like(src)
-    win[y0:y1, xs_:xe] = True
-    lab, n = ndi.label(src & win)
+    lab, n = ndi.label(src[y0:y1, xs_:xe])
     best = None
     for i, sl in enumerate(ndi.find_objects(lab), start=1):
         if sl is None:
@@ -1012,7 +1033,7 @@ def guess_clef_box(ink, staff, ink_nl=None):
         if ww < 0.5:          # 细长条是小节线 / 括线，不是谱号（实测低音谱号全被判成高音就是栽在这）
             continue
         if best is None or hh > best[0]:
-            best = (hh, xs.start, xs.stop)
+            best = (hh, xs_+xs.start, xs_+xs.stop)
     if best is None:
         return "treble", (xs_, min(xe, xs_ + int(1.0 * sp)))
     hh, gx0, gx1 = best
@@ -1089,7 +1110,7 @@ def pick_meter(pages, opts, candidates=(2, 4, 3)):
         fills, errs = [], []
         for pg in pages:
             try:
-                assign_pitch_time(pg, o)
+                assign_pitch_time(pg, o, _fit_only=True)
             except Exception:
                 continue
             for st in pg["staves"]:
@@ -1118,14 +1139,15 @@ def pick_meter(pages, opts, candidates=(2, 4, 3)):
 
 def assign_pitch_time(page, opts, _fit_only=False):
     """把版面几何变成音符事件：音高（含变化音）+ 起始拍 + 时值。"""
-    ink = page["ink"]
+    ink = page.get("ink")
+    beats = float(opts.beats) * 4.0 / float(opts.beat_type)
     notes = []
     warnings = []
     for st in page["staves"]:
         sp = st["spacing"]
         clef = st["clef"]
         base = CLEF_BASE_STEP[clef]
-        measures = staff_measures(ink, st)
+        measures = st.get("measures") or staff_measures(ink, st)
         st["measures"] = measures
         glyphs = sorted(st.get("glyphs", []), key=lambda g: g["cx"])
         heads = list(st["noteheads"])
@@ -1149,24 +1171,23 @@ def assign_pitch_time(page, opts, _fit_only=False):
             acc = ACC_OFFSET.get(acc_kind, 0)
             midi, letter = step_to_midi(base + step, acc, KEY_SIGS.get(0, {}))
             # 时值：空心 + 有符干 = 二分，空心无符干 = 全音符
-            kind, _fill = notehead_kind(ink, y, x, sp)
-            stem = feat.get("stem")
-            if stem is None:
+            features = feat.get("_duration_features")
+            if features is not None:
+                kind, stem, beams = features
+            else:
+                kind, _fill = notehead_kind(ink, y, x, sp)
                 up = stem_length(ink, y, x, sp, True)
                 dn = stem_length(ink, y, x, sp, False)
-                stem, up_first = max(up, dn), up >= dn
-            else:
-                up_first = True
+                stem = max(up, dn)
+                beams = beam_count(ink, y, x, sp, up >= dn) if (
+                    kind != "open" and stem >= 1.6 * sp) else 0
             if kind == "open":
                 dur = 2.0 if stem >= 1.6 * sp else 4.0
-                beams = 0
             else:
-                beams = beam_count(ink, y, x, sp, up_first) if stem >= 1.6 * sp else 0
                 dur = 1.0 / (2 ** beams) if beams > 0 else 1.0
             raw.append({"x": x, "y": y, "step": step, "midi": midi, "acc": acc_kind,
                         "dur": dur, "beams": beams, "kind": kind, "staff": st})
         raw.sort(key=lambda n: (n["x"], -n["y"]))
-        beats = float(opts.beats) * 4.0 / float(opts.beat_type)
         for n in raw:
             n["measure"] = None
             for i, (a, b) in enumerate(measures):
@@ -1185,12 +1206,13 @@ def assign_pitch_time(page, opts, _fit_only=False):
         #   量化会锁死在一个错的不动点上（实测整小节后移半拍）。
         #   所以多起点求解，用「像素残差」挑最自洽的那个解。
         best = None
+        # raw is ordered by x. The first note of each measure is invariant across all fits.
+        first_index = {}
+        for k, n in enumerate(raw):
+            first_index.setdefault(n["measure"], k)
+        first_x = [raw[first_index[i]]["x"] if i in first_index else m[0] for i, m in enumerate(measures)]
         for factor in (1.0, 0.92, 0.84, 0.76, 0.68, 0.60):
             s = base_s * factor
-            first_x = []
-            for i in range(len(measures)):
-                xs = [n["x"] for n in raw if n["measure"] == i]
-                first_x.append(float(min(xs)) if xs else measures[i][0])
             offs = list(first_x)
             q = [0.0] * len(raw)
             for _ in range(6):
@@ -1204,11 +1226,7 @@ def assign_pitch_time(page, opts, _fit_only=False):
                         den += qq * qq
                 if den > 0:
                     s = max(0.25, num / den)
-                for i in range(len(measures)):
-                    idx = [k for k, n in enumerate(raw) if n["measure"] == i]
-                    if not idx:
-                        continue
-                    k0 = min(idx, key=lambda k: raw[k]["x"])
+                for i, k0 in first_index.items():
                     if q[k0] <= 0.35:
                         offs[i] = raw[k0]["x"] - q[k0] * s
             err = 0.0
@@ -1231,13 +1249,20 @@ def assign_pitch_time(page, opts, _fit_only=False):
             st["fill"] = min(1.4, (last_q + last_dur) / max(0.25, beats))
         else:
             st["fill"] = None
+        if _fit_only:
+            continue
+        # 临时记号在同一谱表、同小节的同一八度音级上有效，遇还原号取消。
+        # 保留 acc 作为实读记号，继承的升降只作用于 MIDI 音高。
+        active = {}
+        groups = {}
         for n, qq in zip(raw, q):
             n["q"] = qq
-            if n["q"] >= beats:
-                n["q"] = beats - 0.25
-        # 和弦：同一小节同一格点 -> 同一时刻
-        groups = {}
-        for n in raw:
+            key = (n["measure"], n["step"])
+            if n["acc"] is not None:
+                active[key] = ACC_OFFSET.get(n["acc"], 0)
+            else:
+                n["midi"] += active.get(key, 0)
+            # 和弦：同一小节同一格点 -> 同一时刻
             groups.setdefault((n["measure"], round(n["q"], 3)), []).append(n)
         ordered = sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1]))
         prev_key = None
@@ -1247,16 +1272,27 @@ def assign_pitch_time(page, opts, _fit_only=False):
             for n in members:
                 n["onset"] = onset
             if prev_key is not None:
-                gap = onset - prev_key[1]
-                for n in prev_key[2]:
+                gap = onset - prev_key[0]
+                for n in prev_key[1]:
                     n["dur"] = min(n["dur"], max(0.25, gap))
-            prev_key = (mi, q, members)
+            prev_key = (onset, members)
         if prev_key is not None:
-            for n in prev_key[2]:
+            for n in prev_key[1]:
                 n["dur"] = min(n["dur"], beats * 0.5 if n["dur"] > beats else n["dur"])
         for n in raw:
             n["dur"] = max(0.125, min(n["dur"], 8.0))
             notes.append(n)
+    if not _fit_only:
+        # 同一系统内各声部同时起拍；换系统按完整小节推进，保留末尾休止。
+        # 不能先按局部时间去重，否则后续系统的重复乐句会被删除。
+        measures = 0
+        for system in page["systems"]:
+            for staff in system:
+                staff["measure_offset"] = measures
+            measures += max(len(st["measures"]) for st in system)
+        page["measure_count"] = measures
+        for n in notes:
+            n["onset"] += n["staff"]["measure_offset"] * beats
     return notes, warnings
 
 
@@ -1354,7 +1390,10 @@ def render_overlay(page, path):
     w, h = page["size"]
     base = np.zeros((h, w, 3), dtype=np.uint8)
     base[..., :] = 255
-    base[page["ink"]] = (200, 200, 200)
+    ink = page.get("ink")
+    if ink is None:
+        ink = np.unpackbits(page["packed_ink"], count=h*w).reshape(h,w).view(np.bool_)
+    base[ink] = (200, 200, 200)
     img = Image.fromarray(base).resize((w * 2, h * 2), Image.NEAREST)
     dr = ImageDraw.Draw(img)
 
@@ -1396,29 +1435,28 @@ def main(argv=None):
     if not args.inputs:
         emit("RESULT", {"ok": False, "error": "没有输入文件"})
         return 2
-    pages = []
-    prep_info = []
+    results, warnings, prep_info = [], [], []
     total = len(args.inputs)
     for k, p in enumerate(args.inputs):
         if not os.path.exists(p):
             emit("RESULT", {"ok": False, "error": "找不到文件：" + p})
             return 2
-        for name, gray in load_frames(p):
+        for name, gray in iter_frames(p):
             gray, pinfo = prep_gray(gray, getattr(args, "prep", "auto"))
-            pages.append((name, gray))
             prep_info.append(dict(pinfo, name=name))
-        prog(10 + 40 * (k + 1) / total, "读取 %s" % os.path.basename(p))
-
-    results = []
-    warnings = []
-    for i, (name, gray) in enumerate(pages):
-        prog(35 + 40 * (i + 1) / len(pages), "识别第 %d/%d 页" % (i + 1, len(pages)))
-        results.append(analyze_page(gray, args, i))
+            prog(10 + 65 * k / total, "识别第 %d 页" % (len(results) + 1))
+            page = analyze_page(gray, args, len(results))
+            del gray
+            mask = page.pop("ink")
+            if args.overlay:
+                page["packed_ink"] = np.packbits(mask)
+            del mask
+            results.append(page)
 
     # ---- 拍号：auto 时用「小节被填满的程度」反推（2/4 的谱子按 4/4 量化会整段错位）
     meter_info = []
     if str(args.beats).lower() in ("auto", "", "0"):
-        prog(28, "判定拍号")
+        prog(75, "判定拍号")
         beats_n, meter_info = pick_meter(results, args)
     else:
         try:
@@ -1430,7 +1468,7 @@ def main(argv=None):
     args.beats = beats_n
     beats = float(args.beats) * 4.0 / float(args.beat_type)
 
-    # ---- 每页起始时间：接着上一页**最后结束的拍**往上取整（小节对齐），保证单调、不留空洞
+    # ---- 每页起始时间：接续上一页全部系统，按小节对齐。
     all_notes = []
     per_page = []
     cursor = 0.0
@@ -1439,25 +1477,7 @@ def main(argv=None):
         warnings.extend(warn)
         for n in notes:
             n["onset"] += cursor
-        # ★ 下一页的起点要按**本页的小节数**推进，不能按「最后一个识别到的音」——
-        #   末页末尾漏几个音就会让整页提前结束，六页挤成 24 秒（实测踩过）。
-        # 本页该谱号链上的小节总数 = 该谱号所有系统的小节数之和（不是单个谱表的最大值）
-        by_clef = {"treble": 0.0, "bass": 0.0}
-        for st in pg["staves"]:
-            by_clef[st["clef"]] = by_clef.get(st["clef"], 0.0) + float(len(st.get("measures") or []))
-        page_span = max(by_clef.values()) if by_clef else 0.0
-        # ★ 下一页起点按「实测每小节多少拍」推进，而不是按设定的拍号 ——
-        #   拍号猜错时（4/4 套 2/4 的谱）按拍号推进会一次跳两倍，实测出现 90 拍的空洞。
-        # 直接按**本页实际内容跨度**推进：小节数一旦多算（小节线误检）按小节推进就会翻倍，
-        # 而内容跨度是实测值，最坏情况只是下一页早一点开始，不会出现几十拍的空洞。
-        content = 0.0
-        if notes:
-            content = max(n["onset"] + n["dur"] for n in notes) - min(n["onset"] for n in notes)
-        # 至少推进「一个小节」，避免整页只推 0.x 拍造成重叠
-        cursor = cursor + max(content, beats * 0.5)
-        if notes:
-            end = max(n["onset"] + n["dur"] for n in notes)
-            cursor = max(cursor, float(np.ceil(end / max(0.25, beats) - 1e-6)) * beats)
+        cursor += pg["measure_count"] * beats
         all_notes.extend(notes)
         per_page.append(len(notes))
     # ---- 去重：同一个起始拍上的同一个音高只留一个（同一个符头会被匹配滤波打出两个峰）
@@ -1524,7 +1544,7 @@ def main(argv=None):
         "beats": args.beats,
         "beatType": args.beat_type,
         "tempo": args.tempo,
-        "measures": sum(len(st.get("measures") or []) for pg in results for st in pg["staves"][::2]),
+        "measures": sum(pg["measure_count"] for pg in results),
         "durationMs": dur_ms,
         "tracks": sorted(set(("Right Hand" if n["staff"]["clef"] == "treble" else "Left Hand") for n in all_notes)),
         "pitchRange": [int(min(n["midi"] for n in all_notes)), int(max(n["midi"] for n in all_notes))],

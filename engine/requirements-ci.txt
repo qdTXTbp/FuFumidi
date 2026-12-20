@@ -34,7 +34,10 @@ mido
 
 # ---- basic-pitch 导入链（走 ONNX 后端）----
 onnxruntime>=1.16
+# Generate tiny, weight-free DiffSinger fixtures only during tests.
+onnx==1.17.0
 librosa>=0.10.0
+soxr>=0.3.7
 mir-eval>=0.6
 resampy<0.4.3
 scikit-learn

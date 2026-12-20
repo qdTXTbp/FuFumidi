@@ -1,22 +1,16 @@
 # FuFumidi 插件开发指南
 
-> 完整双语版见 **`plugin-dev.html`**（在应用内「设置 → 插件 → 开发者文档」可直接打开）。
+> 完整双语版见 **`plugin-dev.html`**（在应用内「资源 → 插件中心 → 发现插件 → 更多操作 → 开发者文档」可直接打开）。
 > 本文为快速索引。
 
 FuFumidi 提供插件入口，第三方可在不改动主程序的情况下扩展功能。
 插件 = 一个目录 + `plugin.json` 清单 + 入口脚本。插件由你主动安装，等同本地可信代码。
 
-> **内置插件只有一个**：`auto-key-cmajor`（自动转 C 大调，v1.0.0）。
-> 本仓库不再内置示例插件（历史上的 example-hello / beat-detect / midi-stats / batch-rename
-> 已删除），后续版本也不要再加回 —— 本文档 + `plugin-dev.html` 就是完整的开发说明。
-
 ## 1. 安装位置
 
-- **用户插件**（推荐）：`用户目录/fufumidi/plugins/<插件名>/`（Windows 一般位于
-  `C:\Users\<你>\AppData\Roaming\fufumidi\fufumidi\plugins`，也可在应用内查看）
-- **随应用内置**：`安装目录/resources/app/plugins/<插件名>/`
+进入「资源 → 插件中心 → 已安装」。可导入本地 ZIP，先检查清单再安装。开发时可从「更多操作 → 打开插件目录」进入本机用户插件目录，放入含有 `plugin.json` 的独立文件夹，再点「更多操作 → 重新扫描」并启用。
 
-放好后，在「设置 → 插件」点「重新扫描」，再打开启用开关。
+应用升级会替换程序文件。请把自己的插件保存在用户插件目录。
 
 ## 2. 最小结构
 
@@ -37,7 +31,7 @@ my-plugin/
   "description": "一句话说明",
   "entry": "index.js",            // 插件入口（默认在独立 worker 运行），必填
   "renderer": "ui.js",            // 可选：sandbox iframe 中的界面脚本
-  "commands": ["hello"]           // 可选：声明命令（设置页会列出按钮）
+  "commands": ["hello"]           // 可选：声明命令（无界面插件在详情中列出按钮）
 }
 ```
 
@@ -63,7 +57,7 @@ module.exports = {
 | `settings.get(key)` / `settings.set(key, val)` | 插件私有持久化设置（存于 settings.json） |
 | `ui.broadcast(name, payload)` | 通知渲染层脚本（其用 `fuplugin:<id>:<name>` 事件接收） |
 | `ui.notify(text, type)` | 界面顶部 toast 提示 |
-| `log(...)` | 输出到「设置 → 插件」日志区与宿主日志 |
+| `log(...)` | 输出到「资源 → 插件中心 → 已安装」日志区与宿主日志 |
 | `app.getSongMeta()` | 轻量歌曲信息 `{fileName, trackCount, totalTicks, totalSec, bpm}` |
 
 ## 4. 可订阅的应用事件

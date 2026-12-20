@@ -31,14 +31,10 @@ from diffsinger.phonemizer import build_linguistic_inputs           # noqa: E402
 
 _P, _F = [], []
 
-#: 多语声库（installed 数据目录；没有就跳过真实渲染那段）
-MULTI = os.environ.get('DS_TEST_MULTILANG_BANK') or \
-    r'E:\Midi\FuFumidi\FuFumidiData\diffsinger-voicebanks\Ria'
-#: 单语声库（用来证明**不会**多喂 languages）
-MONO = os.environ.get('DS_TEST_MONO_BANK') or \
-    r'E:\Midi\FuFumidi\FuFumidiData\diffsinger-voicebanks\花火'
-VOC = os.environ.get('DS_TEST_VOCODER') or \
-    r'E:\Midi\FuFumidi\FuFumidiData\diffsinger\vocoder\nsf_hifigan_44.1k_hop512_128bin_2024.02.onnx'
+# 真声库只从测试环境的显式路径读取。
+MULTI = os.environ.get('DS_TEST_MULTILANG_BANK') or ''
+MONO = os.environ.get('DS_TEST_MONO_BANK') or ''
+VOC = os.environ.get('DS_TEST_VOCODER') or ''
 
 
 def check(label, cond, detail=''):

@@ -118,17 +118,29 @@ def embeds_by_frame(speakers: Sequence[str], hidden_size: int, total_frames: int
     return out.reshape(1, out.shape[0], int(hidden_size)).astype(np.float32)
 
 
-#: 嵌入矩阵缓存：键 = (root, speakers, hiddenSize)。读盘有成本，而逐句渲染会反复问。
-_MATRIX_CACHE: Dict[tuple, np.ndarray] = {}
+def speaker_signature(root, speakers):
+    import os
+    stamps = []
+    for name in speakers:
+        try:
+            stat = os.stat(os.path.join(root, name + '.emb'))
+            stamps.append((name, stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            stamps.append((name, None, None))
+    return tuple(stamps)
+
+
+_MATRIX_CACHE: Dict[tuple, tuple] = {}
 
 
 def matrix_for(root: str, speakers: Sequence[str], hidden_size: int) -> np.ndarray:
     key = (str(root), tuple(speakers), int(hidden_size))
-    m = _MATRIX_CACHE.get(key)
-    if m is None:
-        m = speakers_matrix(root, speakers, hidden_size)
-        _MATRIX_CACHE[key] = m
-    return m
+    signature = speaker_signature(root, speakers)
+    entry = _MATRIX_CACHE.get(key)
+    if entry is None or entry[0] != signature:
+        entry = signature, speakers_matrix(root, speakers, hidden_size)
+        _MATRIX_CACHE[key] = entry
+    return entry[1]
 
 
 def _singer_speaker_info(singer):
@@ -175,5 +187,6 @@ def frame_tensor_for(singer, total_frames: int, speaker: str = ""):
     want = speaker or picked or spk[0]
     idx = speaker_index_by_suffix(spk, want)
     frames = max(0, int(total_frames))
-    return embeds_by_frame(spk, hidden, frames, [idx] * frames, {},
-                           matrix_for(root, spk, hidden))
+    # 同一个说话人贯穿整段，直接写入连续张量，避免逐帧建权重和矩阵乘法。
+    vector = matrix_for(root, spk, hidden)[:, idx]
+    return np.broadcast_to(vector, (1, frames, hidden)).copy()

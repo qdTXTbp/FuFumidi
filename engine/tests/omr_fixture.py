@@ -126,6 +126,7 @@ def build(path):
     for x in bar_x + [X1]:
         dr.rectangle([x, t_top, x + 1, b_top + 4 * SP], fill=0)
 
+    second_start = len(bar_x) * 4.0
     # ---- 系统 2：带变化音（升 / 降 / 还原）
     t2 = t_top + int(16.5 * SP)
     b2 = t2 + int(7.4 * SP)
@@ -145,15 +146,58 @@ def build(path):
         else:
             _natural(dr, x - int(1.7 * SP), y)
         _note(dr, x, y, filled=True, stem=True, stem_up=True)
-        expect.append((midi_of(stp, acc, "treble"), bt, 1.0, 2))
+        expect.append((midi_of(stp, acc, "treble"), second_start + bt, 1.0, 2))
     for bt, stp in ((0.0, 2), (2.0, 0)):
         _note(dr, nx(bt), step_y(b2, stp), filled=True, stem=True, stem_up=False)
-        expect.append((midi_of(stp, 0, "bass"), bt, 1.0, 3))
+        expect.append((midi_of(stp, 0, "bass"), second_start + bt, 1.0, 3))
 
     img.save(path)
     meta = {"spacing": SP, "x0": X0, "x1": X1, "systems": [[t_top, b_top], [t2, b2]],
             "barlines": bar_x, "expect": expect, "perBeat": PER_BEAT, "firstBar": FIRST_BAR}
     return path, meta
+
+
+def repeated_piano(path, systems=2, measures=2, meter=4, accidentals=False, rest=False):
+    # 重复钢琴谱，从整页起点计时，返回 (四分音符拍位, MIDI 音高)。
+    first, width = 154, 84 * meter + 28
+    end = first + width * measures
+    img = Image.new('L', (end + 50, 90 + 250 * systems), 255)
+    dr = ImageDraw.Draw(img)
+    expected = []
+    for system in range(systems):
+        top = 90 + system * 250
+        bottom = top + 90
+        for y in (top, bottom):
+            _staff(dr, 70, end, y)
+        _clef_treble(dr, 94, top)
+        _clef_bass(dr, 93, bottom)
+        for i in range(measures+1):
+            x = first + width * i
+            dr.rectangle((x, top, x+1, bottom+4*SP), fill=0)
+        for i in range(measures):
+            if rest and i == measures-1 and system == systems-1:
+                continue
+            for j in range(meter):
+                x = first + width * i + 28 + 84 * j
+                for hand, y0 in enumerate((top, bottom)):
+                    step = [0, 2, 4, 6][j]
+                    pitch = ([64, 67, 71, 74], [43, 47, 50, 53])[hand][j]
+                    if accidentals and not hand:
+                        step = 1
+                        pitch = 65
+                        y = y0 + 4 * SP - step * (SP // 2)
+                        if i == 0:
+                            if j == 0:
+                                _sharp(dr, x-20, y)
+                            if j == 2:
+                                _natural(dr, x-20, y)
+                            if j < 2:
+                                pitch += 1
+                    y = y0 + 4 * SP - step * (SP // 2)
+                    _note(dr, x, y, stem_up=not hand)
+                    expected.append(((system * measures + i) * meter + j, pitch))
+    img.save(path)
+    return expected
 
 
 if __name__ == "__main__":

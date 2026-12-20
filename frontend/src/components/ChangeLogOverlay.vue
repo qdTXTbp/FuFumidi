@@ -28,7 +28,7 @@ function close() { state.ui.changelogOpen = false; }
           <div v-for="g in state.changelog.logs" :key="g.ver" class="cl-group">
             <div class="cl-ver">v{{ g.ver }}</div>
             <ul class="cl-items">
-              <li v-for="(it, i) in g.items" :key="i">{{ it }}</li>
+              <li v-for="(it, i) in g.items" :key="i">{{ t(it) }}</li>
             </ul>
           </div>
         </template>

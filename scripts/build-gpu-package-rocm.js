@@ -1,263 +1,331 @@
 #!/usr/bin/env node
-// ============================================================
-// 打包 AMD ROCm GPU 加速包：node scripts/build-gpu-package-rocm.js
-//
-// 与 build-gpu-package.js（cuda / directml）的区别：
-//   - ROCm on Windows 只有 cp312 轮子（Python 3.12），所以这里固定用 3.12 语义安装，
-//     应用侧须在「启用 AMD ROCm 加速」时切到 3.12 运行时（见 manifest.json 的 python 字段）。
-//   - 组件一律取 AMD 官方 repo.radeon.com 的 wheel 直链（PyPI 上没有 rocm / rocm-sdk-* 这套 Windows 包）。
-//   - rocm-sdk-devel（约 1.37GB，仅编译期头文件/导入库）**不打进运行时包**：
-//     rocm 元包里 devel 是可选 extra，运行时只需 core + libraries-custom。
-//
-// ★ 为什么用「解压 wheel」而不是 pip install：
-//   pip --target 装到同一个目录时，二次安装（哪怕只是补几个通用依赖）会让 pip 重新解析
-//   target 里已有 torch 的依赖链，进而**卸载后重装** rocm-sdk-libraries-custom —— 中途被
-//   打断就会留下残缺的 site-packages（实测丢了 1655/1740 个文件，torch 直接 import 失败）。
-//   这些 wheel 都不含 .data 目录，直接解压即等价安装，且可逐条目校验，所以这里走解压 + 校验。
-//
-// 用法：
-//   node scripts/build-gpu-package-rocm.js                 # 下载 + 解压 + 校验 + 打包 + 分卷
-//   SKIP_DOWNLOAD=1 node scripts/build-gpu-package-rocm.js # 跳过下载（离线重打包）
-//   KEEP_STAGING=1 node scripts/build-gpu-package-rocm.js  # 复用现有 staging（不归档）
-//
-// 环境变量：
-//   PY312            Python 3.12 解释器路径（仅用于数据/校验）
-//   ROCM_WHEELS      已下载 wheel 的目录（默认 .workbuddy/tmp/rocm-wheels）
-//   GPU_PACKAGE_OUT  产物输出目录（默认 <repo>/gpu-package-out）
-//   SEVENZIP         7z 可执行文件（默认 'C:/Program Files/7-Zip/7z.exe'）
-//   PART_SIZE        分卷单片字节数（默认 1572864000 = 1.5GiB，与既有 CUDA 分卷一致）
-//   SKIP_PIP         跳过解压（KEEP_STAGING 下只补 rocm_sdk + 重新打包时用）
-//   SKIP_ZIP         跳过压缩分卷
-// ============================================================
+// Windows AMD ROCm 7.2, CPython 3.12. Source and file sizes:
+// https://repo.radeon.com/rocm/windows/rocm-rel-7.2/
+// Usage: node scripts/build-gpu-package-rocm.js
+// PY312, SEVENZIP, ROCM_WHEELS, GPU_PACKAGE_OUT and PART_SIZE override defaults.
+// ROCM_LEGACY optionally points to the two pinned gpu-v2 .part files.
+// DML_WHEEL points to the predownloaded ONNX DirectML wheel, if available.
+// SKIP_DOWNLOAD=1 uses a complete offline cache. SKIP_ZIP=1 checks inputs only.
+// No pip install or mutable staging tree. Generic dependencies come from the base runtime.
 'use strict';
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const { spawn } = require('child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
 
-const REPO = path.resolve(path.join(__dirname, '..'));
+const repo = path.resolve(__dirname, '..');
+const wheels = path.resolve(process.env.ROCM_WHEELS || path.join(repo, '_artifacts', 'rocm-wheels'));
+const output = path.resolve(process.env.GPU_PACKAGE_OUT || path.join(repo, '_artifacts', 'gpu-package-out'));
+const python = process.env.PY312 || 'python';
+const partSize = Number(process.env.PART_SIZE || 67108864);
+const base = 'https://repo.radeon.com/rocm/windows/rocm-rel-7.2/';
+const inputs = new Map([
+  ['rocm_sdk_core-7.2.0.dev0-py3-none-win_amd64.whl', 636833391],
+  ['rocm_sdk_libraries_custom-7.2.0.dev0-py3-none-win_amd64.whl', 492439790],
+  ['torch-2.9.1+rocmsdk20260116-cp312-cp312-win_amd64.whl', 821176252],
+  ['torchaudio-2.9.1+rocmsdk20260116-cp312-cp312-win_amd64.whl', 514784],
+  ['torchvision-0.24.1+rocmsdk20260116-cp312-cp312-win_amd64.whl', 1863238],
+  ['rocm-7.2.0.dev0.tar.gz', 15865],
+]);
 
-const PY312 = process.env.PY312 || 'C:/Users/26276/AppData/Local/Programs/Python/Python312/python.exe';
-const WHEELS = process.env.ROCM_WHEELS || path.join(REPO, '.workbuddy', 'tmp', 'rocm-wheels');
-const STAGING = path.join(REPO, 'gpu-package-rocm');
-const OUT_DIR = process.env.GPU_PACKAGE_OUT || path.join(REPO, 'gpu-package-out');
-const SEVENZIP = process.env.SEVENZIP || 'C:/Program Files/7-Zip/7z.exe';
-// 系统自带 bsdtar：git-bash 的 /usr/bin/tar 也能用，但显式走 System32 更稳
-const TAR = process.env.TAR || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-const PART_SIZE = parseInt(process.env.PART_SIZE || '1572864000', 10); // 1.5 GiB
-const NAME = 'fufumidi-gpu-rocm';
-
-const ROCM_REL = '7.2';
-const ROCM_BASE = `https://repo.radeon.com/rocm/windows/rocm-rel-${ROCM_REL}`;
-// 运行时组件（不含 devel）
-const SDK_WHEELS = [
-  'rocm_sdk_core-7.2.0.dev0-py3-none-win_amd64.whl',
-  'rocm_sdk_libraries_custom-7.2.0.dev0-py3-none-win_amd64.whl',
-];
-const TORCH_WHEELS = [
-  'torch-2.9.1%2Brocmsdk20260116-cp312-cp312-win_amd64.whl',
-  'torchaudio-2.9.1%2Brocmsdk20260116-cp312-cp312-win_amd64.whl',
-  'torchvision-0.24.1%2Brocmsdk20260116-cp312-cp312-win_amd64.whl',
-];
-// rocm 元包（sdist）：提供 `rocm_sdk` Python 模块 —— torch/_rocm_init.py 在运行时
-// 会 `import rocm_sdk` 并调 `initialize_process`，缺了它 torch 直接 import 失败。
-const ROCM_META = 'rocm-7.2.0.dev0.tar.gz';
-
-const t0 = Date.now();
-function log(...a) { console.log('[' + ((Date.now() - t0) / 1000).toFixed(1) + 's]', ...a); }
-
-function run(cmd, args, opts = {}) {
-  log('[run]', path.basename(cmd), args.map((x) => (String(x).length > 90 ? '…' : x)).join(' ').slice(0, 180));
+function run(command, args, stdin) {
   return new Promise((resolve, reject) => {
-    // 本机 spawnSync / execFileSync 一律 EBUSY，必须走异步 spawn
-    const c = spawn(cmd, args, { stdio: 'inherit', windowsHide: true, ...opts });
-    c.on('error', reject);
-    c.on('close', (code) => (code === 0 ? resolve() : reject(new Error(path.basename(cmd) + ' 退出码 ' + code))));
+    const child = spawn(command, args, { cwd: repo, windowsHide: true, stdio: ['pipe', 'inherit', 'inherit'] });
+    child.on('error', reject);
+    child.stdin.on('error', reject);
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(command + ' exit code ' + code)));
+    child.stdin.end(stdin);
   });
 }
-function capture(cmd, args) {
-  return new Promise((resolve, reject) => {
-    const c = spawn(cmd, args, { windowsHide: true });
-    let out = '', err = '';
-    c.stdout.on('data', (d) => (out += d));
-    c.stderr.on('data', (d) => (err += d));
-    c.on('error', reject);
-    c.on('close', (code) => resolve({ code, out, err }));
-  });
-}
-function fileSize(p) { try { return fs.statSync(p).size; } catch (e) { return -1; } }
-function sha256(p) {
-  return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha256');
-    const rs = fs.createReadStream(p);
-    rs.on('error', reject);
-    rs.on('data', (d) => h.update(d));
-    rs.on('end', () => resolve(h.digest('hex')));
-  });
-}
-function human(n) {
-  return n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GiB'
-    : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MiB' : (n / 1024).toFixed(0) + ' KiB';
-}
 
-/** 顺序分卷：把 src 按 partSize 切成 <outBase>.part1 / .part2 …（与既有 CUDA 分卷同规格） */
-async function splitFile(src, outBase, partSize) {
-  const total = fs.statSync(src).size;
-  const nParts = Math.max(1, Math.ceil(total / partSize));
-  const parts = [];
-  const fd = fs.openSync(src, 'r');
-  const CHUNK = 16 * 1024 * 1024;
-  const buf = Buffer.allocUnsafe(CHUNK);
-  try {
-    for (let i = 1; i <= nParts; i++) {
-      const p = outBase + '.part' + i;
-      parts.push(p);
-      const ws = fs.createWriteStream(p);
-      let remaining = Math.min(partSize, total - (i - 1) * partSize);
-      while (remaining > 0) {
-        const want = Math.min(CHUNK, remaining);
-        const got = fs.readSync(fd, buf, 0, want, null);
-        if (got <= 0) throw new Error('分卷时读到意外 EOF');
-        remaining -= got;
-        const chunk = Buffer.from(buf.subarray(0, got)); // 拷贝：buf 会被复用
-        await new Promise((res, rej) => ws.write(chunk, (e) => (e ? rej(e) : res())));
-      }
-      await new Promise((res, rej) => ws.end((e) => (e ? rej(e) : res())));
-      log('  分卷', path.basename(p), human(fs.statSync(p).size));
+const dmlName = 'onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl';
+const dmlUrl = 'https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/' + dmlName;
+const dmlWheel = path.resolve(process.env.DML_WHEEL || path.join(wheels, dmlName));
+
+async function prepare([name, size]) {
+  const file = path.join(wheels, name);
+  if (!fs.existsSync(file) && !process.env.SKIP_DOWNLOAD) {
+    const tmp = file + '.partial';
+    if (!fs.existsSync(tmp) || fs.statSync(tmp).size !== size) {
+      await run('curl.exe', ['--fail', '--silent', '--show-error', '--location', '--proto', '=https',
+        '--retry', '5', '--retry-all-errors', '--connect-timeout', '20', '--speed-limit', '4096',
+        '--speed-time', '90', '--continue-at', '-', '--output', tmp, name === dmlName ? dmlUrl : base + encodeURIComponent(name)]);
     }
-  } finally { fs.closeSync(fd); }
-  return parts;
-}
-
-async function download() {
-  fs.mkdirSync(WHEELS, { recursive: true });
-  const list = [...SDK_WHEELS, ...TORCH_WHEELS, ROCM_META];
-  // 并发下载（单连接只有 ~4MB/s，并行能把 2GB 拉到可接受时长）
-  await Promise.all(list.map((f) => {
-    const dest = path.join(WHEELS, decodeURIComponent(f));
-    return run('curl.exe', ['-sSL', '--retry', '6', '--retry-delay', '3', '--retry-all-errors',
-      '-C', '-', '-o', dest, `${ROCM_BASE}/${f}`]);
-  }));
-}
-
-/** 把 rocm 元包里的 `rocm_sdk` 模块装进 site-packages。
- *  不走 `pip install <sdist>`：该 sdist 的 setup.py 会在构建期动态探测目标 GPU family，
- *  在没有 AMD 卡的构建机上不可控；直接取其 src/rocm_sdk 与 wheel 实际安装的内容一致。 */
-async function installRocmSdkModule(site) {
-  const tarPath = path.join(WHEELS, ROCM_META);
-  const extractRoot = path.join(WHEELS, 'meta-extract');
-  if (!fs.existsSync(path.join(extractRoot, 'rocm-7.2.0.dev0', 'src', 'rocm_sdk'))) {
-    fs.mkdirSync(extractRoot, { recursive: true });
-    await run(TAR, ['-xzf', tarPath, '-C', extractRoot]);
+    if (fs.statSync(tmp).size !== size) throw new Error('Incomplete download: ' + name);
+    fs.renameSync(tmp, file);
   }
-  const src = path.join(extractRoot, 'rocm-7.2.0.dev0', 'src', 'rocm_sdk');
-  if (!fs.existsSync(path.join(src, '__init__.py'))) throw new Error('rocm 元包里找不到 rocm_sdk 模块：' + src);
-  fs.cpSync(src, path.join(site, 'rocm_sdk'), { recursive: true });
-  log('  已装入 rocm_sdk 模块（torch 运行时依赖）');
-}
-
-/** 逐条目校验：wheel 里每个文件在 site-packages 里都存在（解压式安装的完整性证明） */
-const VERIFY_PY = [
-  'import sys, zipfile, os',
-  'site = sys.argv[1]',
-  'bad = []',
-  'total = 0',
-  'for w in sys.argv[2:]:',
-  '    z = zipfile.ZipFile(w)',
-  '    for n in z.namelist():',
-  '        if n.endswith("/"): continue',
-  '        total += 1',
-  '        p = os.path.join(site, n.replace("/", os.sep))',
-  '        if not os.path.exists(p): bad.append(n)',
-  'print("###TOTAL", total)',
-  'for b in bad[:10]: print("MISSING", b)',
-  'print("###MISSING", len(bad))',
-].join('\n');
-
-async function verifySite(wheels, site) {
-  const r = await capture(PY312, ['-c', VERIFY_PY, site, ...wheels]);
-  const tm = (r.out || '').match(/###TOTAL (\d+)/);
-  const mm = (r.out || '').match(/###MISSING (\d+)/);
-  if (!tm || !mm) throw new Error('校验脚本无输出：\n' + (r.out || '') + (r.err || ''));
-  const total = parseInt(tm[1], 10), missing = parseInt(mm[1], 10);
-  if (missing) throw new Error(`site-packages 完整性校验失败：缺 ${missing}/${total} 个文件\n` + (r.out || '').split('\n').filter((l) => l.startsWith('MISSING')).join('\n'));
-  log(`  完整性校验通过：${total} 个文件全部就位`);
-  return total;
+  if (!fs.existsSync(file) || fs.statSync(file).size !== size) {
+    throw new Error('Missing or truncated input: ' + name);
+  }
 }
 
 async function main() {
-  if (!fs.existsSync(PY312)) throw new Error('找不到 Python 3.12：' + PY312);
-  const pv = await capture(PY312, ['--version']);
-  const pyVer = (pv.out + pv.err).trim();
-  log('Python:', PY312, '->', pyVer);
-  if (!/Python 3\.12\./.test(pyVer)) throw new Error('ROCm Windows 轮子是 cp312，必须用 Python 3.12（当前 ' + pyVer + '）');
-
-  if (!process.env.SKIP_DOWNLOAD) {
-    log('== 1/5 下载 ROCm 组件（core + libraries_custom + torch 三件套 + rocm 元包）==');
-    await download();
-  } else log('== 1/5 跳过下载 ==');
-
-  const local = [...SDK_WHEELS, ...TORCH_WHEELS].map((f) => path.join(WHEELS, decodeURIComponent(f)));
-  for (const f of local) {
-    if (!fs.existsSync(f)) throw new Error('缺少 wheel：' + f);
-    log('  就绪', path.basename(f), human(fileSize(f)));
+  if (!Number.isSafeInteger(partSize) || partSize < 4194304 || partSize > 2000000000) {
+    throw new Error('PART_SIZE must be between 4 MiB and 2,000,000,000 bytes');
   }
-  if (!fs.existsSync(path.join(WHEELS, ROCM_META))) throw new Error('缺少 rocm 元包：' + path.join(WHEELS, ROCM_META));
-
-  log('== 2/5 准备 staging ==');
-  if (fs.existsSync(STAGING) && !process.env.KEEP_STAGING) {
-    const bak = STAGING + '.old-' + Date.now();
-    fs.renameSync(STAGING, bak);      // 用改名而非删除：本机批量删除有守卫
-    log('  已把旧 staging 改名为', path.basename(bak));
+  await run(python, ['-I', '-B', '-c', 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else "Set PY312 to a Python 3.12 executable")']);
+  fs.mkdirSync(output, { recursive: true });
+  fs.mkdirSync(wheels, { recursive: true });
+  if (!process.env.SKIP_ZIP && fs.readdirSync(output).some(name => /^fufumidi-gpu-rocm-710\.zip(?:\.|$)/i.test(name))) {
+    throw new Error('Choose a separate GPU_PACKAGE_OUT to preserve existing volumes');
   }
-  const site = path.join(STAGING, 'site-packages');
-  fs.mkdirSync(site, { recursive: true });
-
-  if (!process.env.SKIP_PIP) {
-    log('== 3/5 解压 wheel 到 site-packages（等价安装，免 pip 依赖解析）==');
-    for (const w of local) await run(SEVENZIP, ['x', '-y', '-o' + site, w]);
-    await verifySite(local, site);
-  } else log('== 3/5 跳过解压 ==');
-  await installRocmSdkModule(site);
-
-  log('== 4/5 写 manifest.json ==');
-  const manifest = {
-    kind: 'rocm',
-    vendor: 'amd',
-    python: '3.12',                       // 关键：ROCm 轮子是 cp312，须配合 Python 3.12 运行时
-    rocm: ROCM_REL,
-    torch: '2.9.1+rocmsdk20260116',
-    torchvision: '0.24.1+rocmsdk20260116',
-    torchaudio: '2.9.1+rocmsdk20260116',
-    sdk: ['rocm-sdk-core 7.2.0.dev0', 'rocm-sdk-libraries-custom 7.2.0.dev0'],
-    sdk_excluded: ['rocm-sdk-devel（编译期，运行时不需要）'],
-    generic_deps_expected_from_base: ['filelock', 'typing-extensions', 'sympy', 'networkx', 'jinja2', 'fsspec', 'setuptools'],
-    onnx_provider: 'CPUExecutionProvider', // Windows 无 ROCm 版 ONNX EP，basic-pitch 仍走 CPU
-    note: 'AMD ROCm on Windows 需 Adrenalin 26.1.1+ 驱动，且仅支持较新 Radeon（RX 7000/9000、Radeon PRO W7000、Ryzen AI 等）',
-    builtAt: new Date().toISOString(),
-  };
-  fs.writeFileSync(path.join(STAGING, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
-
-  fs.mkdirSync(OUT_DIR, { recursive: true });
-  const zipPath = path.join(OUT_DIR, NAME + '.zip');
-
-  if (!process.env.SKIP_ZIP) {
-    log('== 5/5 压缩 + 分卷 ==');
-    if (fs.existsSync(zipPath)) fs.renameSync(zipPath, zipPath + '.old-' + Date.now());
-    await run(SEVENZIP, ['a', '-tzip', '-mx5', zipPath, path.join(STAGING, '*')]);
-    log('  zip:', human(fileSize(zipPath)));
-    const parts = await splitFile(zipPath, path.join(OUT_DIR, NAME), PART_SIZE);
-    log('  分卷完成，共', parts.length, '片');
-    let total = 0;
-    for (const p of parts) {
-      const sz = fs.statSync(p).size;
-      total += sz;
-      log('   ', path.basename(p), human(sz), 'sha256=' + (await sha256(p)).slice(0, 16));
-    }
-    log('  分卷合计', human(total));
-  } else log('== 5/5 跳过压缩 ==');
-
-  log('完成。产物目录：' + OUT_DIR);
+  if (process.env.ROCM_LEGACY) inputs.clear();
+  const jobs = [...inputs];
+  if (!process.env.DML_WHEEL) jobs.push([dmlName, 25111930]);
+  const statuses = await Promise.allSettled(jobs.map(prepare));
+  for (const result of statuses) if (result.status === 'rejected') throw result.reason;
+  await run(python, ['-I', '-B', '-', wheels, output, String(partSize), dmlWheel, ...inputs.keys()], pack);
 }
 
-main().catch((e) => { console.error('[失败]', (e && e.stack) || e); process.exit(1); });
+const pack = String.raw`"""Build one ZIP stream, splitting at byte boundaries used by gpu:importLocal."""
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import os
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+wheel_dir, output = map(Path, sys.argv[1:3])
+part_size = int(sys.argv[3])
+
+import bisect
+import contextlib
+import copy
+import struct
+
+dml = Path(sys.argv[4])
+names = sys.argv[5:]
+legacy = os.getenv('ROCM_LEGACY')
+legacy_digests = {
+    'fufumidi-gpu-rocm.part1': '49840326ccaa5b3279c925515f92afd0e4f4ef6318ad19924ff9fc831dc6f0c6',
+    'fufumidi-gpu-rocm.part2': '1f29040b5a1ccd02bc2afcd641585fa8f379205faad0cbe337b35282d89055d6',
+}
+
+
+class LegacyParts:
+    def __init__(self, streams):
+        self.streams = streams
+        self.pos = self.size = 0
+        self.offsets = []
+        for stream in streams:
+            self.offsets.append(self.size)
+            self.size += stream.seek(0, 2)
+
+    def tell(self):
+        return self.pos
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=0):
+        self.pos = [0, self.pos, self.size][whence] + offset
+        return self.pos
+
+    def read(self, n=-1):
+        if n == -1:
+            n = self.size - self.pos
+        chunks = []
+        while n > 0 and self.pos < self.size:
+            index = bisect.bisect_right(self.offsets, self.pos) - 1
+            stream = self.streams[index]
+            stream.seek(self.pos - self.offsets[index])
+            chunk = stream.read(n)
+            if not chunk:
+                raise EOFError('Truncated volume')
+            chunks.append(chunk)
+            self.pos += len(chunk)
+            n -= len(chunk)
+        return b''.join(chunks)
+
+
+def copy_compressed(reader, info, dst):
+    # Preserve compressed streams from the two SHA-256 pinned gpu-v2 volumes.
+    # Regenerate local headers and central directory; 7z checks all output CRCs.
+    reader.seek(info.header_offset)
+    signature, name_len, extra_len = struct.unpack('<4s22xHH', reader.read(30))
+    if signature != b'PK\x03\x04' or info.flag_bits & 1:
+        raise ValueError('Invalid ZIP header: ' + info.filename)
+    reader.seek(name_len + extra_len, 1)
+    entry = copy.copy(info)
+    entry.extra = b''
+    entry.flag_bits &= ~8
+    entry.header_offset = dst.fp.tell()
+    dst.fp.write(entry.FileHeader())
+    remaining = info.compress_size
+    while remaining:
+        data = reader.read(min(1024 * 1024, remaining))
+        if not data:
+            raise EOFError('Truncated ZIP payload')
+        dst.fp.write(data)
+        remaining -= len(data)
+    dst.start_dir = dst.fp.tell()
+    dst.filelist.append(entry)
+    dst.NameToInfo[entry.filename] = entry
+
+prefix = 'fufumidi-gpu-rocm-710.zip'
+manifest = dict(kind='rocm', vendor='amd', python='3.12', rocm='7.2',
+                torch='2.9.1+rocmsdk20260116', torchvision='0.24.1+rocmsdk20260116',
+                torchaudio='2.9.1+rocmsdk20260116', sdk=['rocm-sdk-core 7.2.0.dev0',
+                'rocm-sdk-libraries-custom 7.2.0.dev0'], onnx_provider='DmlExecutionProvider', onnxruntime_directml='1.24.4',
+                source_sha256={})
+
+
+def sha256(path):
+    with path.open('rb') as src:
+        return hashlib.file_digest(src, 'sha256').hexdigest()
+
+
+class PartWriter:
+    """Seekable so zipfile can patch local headers even across a volume split."""
+    def __init__(self, folder):
+        self.folder = folder
+        self.pos = 0
+        self.streams = []
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset):
+        self.pos = offset
+
+    def write(self, data):
+        buf = memoryview(data)
+        while buf:
+            index, offset = divmod(self.pos, part_size)
+            if index == len(self.streams):
+                path = self.folder / (prefix + '.%03d' % (index + 1))
+                self.streams.append(path.open('xb'))
+            stream = self.streams[index]
+            stream.seek(offset)
+            count = stream.write(buf[:part_size-offset])
+            self.pos += count
+            buf = buf[count:]
+        return len(data)
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
+
+    def close(self):
+        for stream in self.streams:
+            stream.close()
+
+
+def build(z):
+    seen = set()
+
+    def register(name):
+        normalized = PurePosixPath(name)
+        if (normalized.is_absolute() or '..' in normalized.parts or '\\' in name
+                or ':' in name or str(normalized) != name or name.casefold() in seen):
+            raise ValueError('Unsafe or duplicate runtime path: ' + name)
+        seen.add(name.casefold())
+
+    def copy_file(src, name, size):
+        if not include(name):
+            return
+        register(name)
+        if z is None:
+            while src.read(1024 * 1024):
+                pass
+        else:
+            with z.open('site-packages/' + name, 'w', force_zip64=size >= zipfile.ZIP64_LIMIT) as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+
+    def include(name):
+        low = name.casefold()
+        if 'license' in low or 'notice' in low:
+            return True
+        return not (low.startswith(('torch/include/', 'torch/test/')) or
+                    low.endswith(('.pdb', '.lib', '.exp', '.pyc')))
+
+    if legacy:
+        with contextlib.ExitStack() as stack:
+            streams = []
+            for name, expected in legacy_digests.items():
+                path = Path(legacy) / name
+                stream = stack.enter_context(path.open('rb'))
+                digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                if digest != expected:
+                    raise ValueError('Wrong gpu-v2 digest: ' + name)
+                streams.append(stream)
+                manifest['source_sha256'][name] = digest
+            reader = LegacyParts(streams)
+            with zipfile.ZipFile(reader) as archive:
+                for info in archive.infolist():
+                    if info.is_dir() or info.filename == 'manifest.json':
+                        continue
+                    if not info.filename.startswith('site-packages/'):
+                        raise ValueError('Unexpected gpu-v2 member: ' + info.filename)
+                    name = info.filename[len('site-packages/'):]
+                    if not include(name):
+                        continue
+                    register(name)
+                    if z is not None:
+                        copy_compressed(reader, info, z)
+            print('Verified gpu-v2', len(seen), flush=True)
+
+    if sha256(dml) != 'f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614':
+        raise ValueError('Wrong ONNX DirectML wheel digest')
+    for path in [*(wheel_dir / name for name in names), dml]:
+        name = path.name
+        manifest['source_sha256'][name] = sha256(path)
+        if name.endswith('.whl'):
+            with zipfile.ZipFile(path) as wheel:
+                for info in wheel.infolist():
+                    if info.is_dir():
+                        continue
+                    if stat.S_ISLNK(info.external_attr >> 16) or '.data/' in info.filename:
+                        raise ValueError('Unsupported wheel entry: ' + info.filename)
+                    with wheel.open(info) as src:
+                        copy_file(src, info.filename, info.file_size)
+        else:
+            # Only include rocm_sdk from the AMD sdist. Do not run setup.py.
+            base = 'rocm-7.2.0.dev0/src/'
+            with tarfile.open(path, 'r:gz') as tar:
+                for member in tar:
+                    if member.isfile() and member.name.startswith(base + 'rocm_sdk/'):
+                        with tar.extractfile(member) as src:
+                            copy_file(src, member.name[len(base):], member.size)
+        print('Verified', name, len(seen), flush=True)
+    for name in ('torch/__init__.py', 'torchaudio/__init__.py', 'torchvision/__init__.py',
+                 'rocm_sdk/__init__.py', 'onnxruntime/__init__.py', 'onnxruntime/capi/directml.dll'):
+        if name not in seen:
+            raise ValueError('Missing ' + name)
+    for root in ('rocm_sdk_core', 'rocm_sdk_libraries'):
+        if not any(n.lstrip('_').startswith(root) and n.endswith('.dll') for n in seen):
+            raise ValueError('Missing AMD runtime DLLs: ' + root)
+    if not any(n.startswith('torch/_c.') and n.endswith('.pyd') for n in seen):
+        raise ValueError('Missing native torch extension')
+    if z is not None:
+        z.writestr('manifest.json', json.dumps(manifest, indent=2))
+
+
+if os.getenv('SKIP_ZIP'):
+    build(None)
+else:
+    import subprocess
+    with tempfile.TemporaryDirectory(dir=output) as staging:
+        tmp = Path(staging)
+        writer = PartWriter(tmp)
+        try:
+            with zipfile.ZipFile(writer, 'w', zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+                build(z)
+        finally:
+            writer.close()
+        parts = sorted(tmp.glob(prefix + '.*'))
+        subprocess.run([os.getenv('SEVENZIP') or '7z', 't', '-bd', str(parts[0])], check=True)
+        hashes = ''.join(sha256(p) + '  ' + p.name + '\n' for p in parts)
+        sums = tmp / (prefix + '.sha256')
+        sums.write_text(hashes, encoding='ascii', newline='\n')
+        if any(output.glob(prefix + '.*')):
+            raise FileExistsError('Choose a separate GPU_PACKAGE_OUT to preserve existing volumes')
+        for p in [*parts, sums]:
+            p.rename(output / p.name)
+        print(hashes)
+`;
+
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -35,6 +35,12 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
   // ---- 导出流：渲染进程边编码边写，主进程只落盘 ----
   // id → { path, fd, bytes, container }。异常退出留下的孤儿流由下次 begin 清理。
   const STREAMS = new Map();
+  // IPC 已完成结构化克隆。按视图范围写入，避免再复制整段音轨或编码块。
+  function byteView(data) {
+    return ArrayBuffer.isView(data)
+      ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+      : Buffer.from(data);
+  }
   function tmpDirOf() {
     const d = path.join(Paths.tempDir(), 'fufumidi-video');
     fs.mkdirSync(d, { recursive: true });
@@ -69,8 +75,8 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       const ids = [...STREAMS.keys()];
       while (ids.length > 3) dropStream(ids.shift(), true);
       const id = 'v' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      const container = (opts && opts.container === 'webm') ? 'webm' : 'h264';
-      const p = path.join(tmpDirOf(), id + '.' + (container === 'webm' ? 'webm' : 'h264'));
+      const container = ['webm','mjpeg'].includes(opts?.container) ? opts.container : 'h264';
+      const p = path.join(tmpDirOf(), id + '.' + container);
       const fd = fs.openSync(p, 'w');
       STREAMS.set(id, { path: p, fd, bytes: 0, container });
       return { ok: true, id, container, path: p };
@@ -81,7 +87,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
     const st = STREAMS.get(opts && opts.id);
     if (!st) return { ok: false, error: 'stream-not-found' };
     try {
-      const buf = Buffer.from(opts.data);
+      const buf = byteView(opts.data);
       // 同步追加：调用方 await 本方法即形成背压，编码快于写盘时不会把内存顶爆
       let written = 0;
       while (written < buf.length) {
@@ -121,9 +127,10 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
         if (save.canceled || !save.filePath) { cleanup(); return { ok: false, canceled: true }; }
         out = save.filePath;
       }
-      if (opts.audio && Buffer.from(opts.audio).length) {
+      const audio = opts.audio && byteView(opts.audio);
+      if (audio?.byteLength) {
         wav = path.join(tmpDirOf(), randomUUID() + '.wav');
-        fs.writeFileSync(wav, Buffer.from(opts.audio));
+        await fs.promises.writeFile(wav, audio);
       }
       const fps = Math.max(1, Math.min(240, Number(opts.fps) || 24));
       const args = ['-y', '-hide_banner', '-loglevel', 'error'];
@@ -137,6 +144,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
         //   同一段裸流 duration 从 0.834 s 恢复成 5.000 s。
         args.push('-r', String(fps), '-f', 'h264', '-framerate', String(fps));
       }
+      if (st.container === 'mjpeg') args.push('-f', 'mjpeg', '-framerate', String(fps));
       args.push('-i', st.path);
       if (wav) {
         // 自定义导出范围时，音频从 startSec 偏移（-ss 置于 -i 前为输入 seek），
@@ -148,6 +156,9 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       // ★ -c:v copy：视频已是 H.264（硬件编码产物），这里只封装 + 编音频，不再重编码一遍。
       //   旧链路是「VP9 录屏 → 解码 → libx264 重编码」，4K 下这一段是纯 CPU 满载。
       args.push('-c:v', st.container === 'h264' ? 'copy' : 'libx264', '-pix_fmt', 'yuv420p');
+      // MediaRecorder 按实际捕获时刻给帧打时间戳。转码时按选定帧率取样，
+      // 保持音画时钟一致，不改变 WebCodecs 直封的逐帧时间戳。
+      if (st.container === 'webm') args.push('-vf', 'fps=fps=' + fps + ':start_time=0');
       if (wav) args.push('-c:a', 'aac');
       // ★ 用 -t 按精确时长收尾，**不要用 -shortest**：裸 H.264 输入的包没有时间戳，
       //   ffmpeg 判定视频长度是 0，-shortest 会把整条音轨当成「比视频长」而全部丢掉
@@ -168,8 +179,18 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       const d = parsePyJson(rr.out);
       if (!d?.ok) return { ok: false, error: d?.err || (rr.out || 'ffmpeg failed').slice(-300) };
       const timing = verifyVideoTiming(staged, { audio: !!wav, duration: dur, fps });
-      await fs.promises.rename(staged, out);
-      staged = null;
+      if (opts.saveCopy === true) {
+        // The input is a browser File. Never replace another file (including
+        // that source) even if the save picker confirmed overwriting it.
+        try { await fs.promises.copyFile(staged,out,fs.constants.COPYFILE_EXCL); }
+        catch (e) {
+          if (e.code === 'EEXIST') return {ok:false,error:'请使用新的视频文件名',code:'FILE_EXISTS'};
+          throw e;
+        }
+      } else {
+        await fs.promises.rename(staged, out);
+        staged = null;
+      }
       return { ok: true, path: out, ...timing, copy: st.container === 'h264' };
     } catch (e) {
       return { ok: false, error: String(e?.message || e) };
@@ -186,7 +207,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
     const id = randomUUID();
     const webm = path.join(tmpDirOf(), id + '.webm');
     try {
-      const bytes = Buffer.from(opts.data);
+      const bytes = byteView(opts.data);
       await fs.promises.writeFile(webm, bytes);
       STREAMS.set(id, { path: webm, fd: null, bytes: bytes.length, container: 'webm' });
       return await finishVideo(evt, { ...opts, id, targetPath: undefined });

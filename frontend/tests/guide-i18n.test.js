@@ -38,8 +38,10 @@ function hasKey(tableText, key) {
 }
 
 const guideCode = fs.readFileSync(GUIDE, 'utf8');
-const enText = fs.readFileSync(EN, 'utf8');
-const jaText = fs.readFileSync(JA, 'utf8');
+const [guideEn, guideJa] = fs.readFileSync(path.join(SRC, 'core', 'guideI18n750.js'), 'utf8')
+  .split('export const guideJa =');
+const enText = fs.readFileSync(EN, 'utf8') + guideEn;
+const jaText = fs.readFileSync(JA, 'utf8') + guideJa;
 const keys = [...extractKeys(guideCode)];
 
 test('引导里能静态提取到文案（守卫本身有效）', () => {

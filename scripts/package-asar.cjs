@@ -1,0 +1,117 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const {execFileSync} = require('node:child_process');
+const asar = require('@electron/asar');
+const {checkRvcBundle} = require('./check-rvc-bundle.cjs');
+const {verifyVersion} = require('./check-asar-version.js');
+const root = path.resolve(__dirname,'..');
+const rootFiles = [
+  'package.json','LICENSE','main.js','integrity.js','preload.js','preload-splash.js',
+  'plugin-contract.js','plugin-host.js','plugin-worker.js','plugin-sandbox-context.js',
+  'runtime-requirements.json','build/icon.ico','build/icon.png','renderer/edit-guide.html',
+];
+
+function excluded(name) {
+  return name.split('/').some(part =>
+    /^(?:\.|__pycache__$|FuFumidiData$|.*\.(?:log|py[co]|bak|key|pfx|p12|pem)$)/i.test(part));
+}
+
+// Only visit the roots needed by Electron. Never move the checkout's dependencies,
+// walk the repository root or follow a linked asset into a personal directory.
+function copyTree(src,dest,relative='',skip=()=>false) {
+  const stat=fs.lstatSync(src);
+  if (stat.isSymbolicLink()) throw Error('Unexpected package link: '+relative);
+  if (stat.isDirectory()) {
+    fs.mkdirSync(dest,{recursive:true});
+    for (const file of fs.readdirSync(src).sort()) {
+      const name=relative ? relative+'/'+file : file;
+      if (!excluded(name) && !skip(name)) copyTree(path.join(src,file),path.join(dest,file),name,skip);
+    }
+  } else if (stat.isFile()) {
+    fs.mkdirSync(path.dirname(dest),{recursive:true});
+    fs.copyFileSync(src,dest,fs.constants.COPYFILE_EXCL);
+  } else throw Error('Unsupported package entry: '+relative);
+}
+
+function assemble(stage,useBuiltUi) {
+  const copy=(name,skip)=>copyTree(path.join(root,name),path.join(stage,name),name,skip);
+  for (const name of rootFiles) copy(name);
+  for (const name of ['main','renderer/vendor','frontend/src','plugins']) copy(name);
+  copy('engine',name=>name==='engine/tests' || /^engine\/_(?!_)[^/]+\.(?:txt|py)$/.test(name));
+  const lock=require('../package-lock.json');
+  for (const [dir,pkg] of Object.entries(lock.packages)) {
+    if (!dir || pkg.dev) continue;
+    if (!/^node_modules\/(?:@[\w.-]+\/)?[\w.-]+$/.test(dir)) throw Error('Review production dependency: '+dir);
+    const installed=JSON.parse(fs.readFileSync(path.join(root,dir,'package.json'),'utf8'));
+    if (installed.version!==pkg.version) throw Error('Run npm ci before packaging: '+dir);
+    copy(dir,name=>name.endsWith('/node_modules'));
+  }
+  if (useBuiltUi) copy('renderer/dist');
+  else {
+    execFileSync(process.execPath, [path.join(root,'frontend/node_modules/vite/bin/vite.js'),
+      'build','--configLoader','runner','--outDir',path.join(stage,'renderer/dist')],
+      {cwd:path.join(root,'frontend'),stdio:'inherit'});
+  }
+}
+
+function verifyArchive(file) {
+  const names=asar.listPackage(file).map(n=>n.replace(/\\/g,'/').replace(/^\/+/,''));
+  const entries=new Set(names);
+  const invalid=names.find(n=>excluded(n) || /^(?:_artifacts|dist|release(?:-[^/]*)?|gpu-package[^/]*|resources|models|frontend\/node_modules|node_modules\/electron|engine\/tests)(?:\/|$)/i.test(n));
+  if (invalid) throw Error('Unexpected ASAR entry: '+invalid);
+  const required=[...rootFiles,'main/ai-platform.js','main/ai-generate.js','main/windows-brand.js',
+    'main/update-transaction.ps1','main/voicebank-links.js','main/wav-save.js',
+    'frontend/src/views/ViewResources.vue','renderer/dist/index.html','renderer/dist/splash.html',
+    'renderer/dist/splash-logo.png','renderer/dist/app-icon.ico','renderer/dist/app-icon.png',
+    'renderer/vendor/soundfonts/GeneralUser.sf2','node_modules/sql.js/dist/sql-wasm.wasm',
+    ...Object.keys(require('../package.json').dependencies).map(n=>'node_modules/'+n+'/package.json')];
+  for (const name of required) {
+    if (!entries.has(name) || !asar.statFile(file,path.normalize(name)).size) throw Error('Missing ASAR entry: '+name);
+  }
+  const read=name=>asar.extractFile(file,path.normalize(name));
+  for (const name of required.filter(n=>n.endsWith('.js') || n.endsWith('.ps1'))) {
+    if (!read(name).equals(fs.readFileSync(path.join(root,name)))) throw Error('ASAR differs from source: '+name);
+  }
+  require('./release-updates.cjs').checkGuideVoice(file);
+  verifyVersion(file);
+  for (const ext of ['png','ico']) {
+    if (!read('renderer/dist/app-icon.'+ext).equals(fs.readFileSync(path.join(root,'build/icon.'+ext)))) throw Error('Stale app icon: '+ext);
+  }
+  if (!names.some(n=>/^renderer\/dist\/assets\/ai_midi\.worker-.*\.js$/.test(n))) throw Error('Missing MIDI validator worker');
+  for (const [,url] of read('renderer/dist/index.html').toString().matchAll(/(?:src|href)="\.\/([^"]+)"/g)) {
+    if (!entries.has('renderer/dist/'+url)) throw Error('Missing renderer asset: '+url);
+  }
+  const unpacked=file+'.unpacked';
+  for (const name of ['engine/music2midi.py','engine/engine_vbcheck.py','engine/presets.json',
+    'engine/studio_capture.py','engine/diffsinger/phrase_preview.py',
+    'engine/engine_openutau.py','engine/engine_diffsinger.py','engine/engine_basic.py','engine/engine_gpu.py',
+    'engine/diffsinger/pipeline.py','engine/diffsinger/session.py','engine/diffsinger/voicebank.py',
+    'engine/diffsinger/renderer.py','engine/diffsinger/phonemizer.py','engine/diffsinger/speaker_embed.py',
+    'engine/singing/openutau/diffsinger/diffsinger_renderer.py','engine/singing/openutau/diffsinger/session.py',
+    'engine/singing/openutau/diffsinger/preview.py','engine/singing/openutau/diffsinger/cache_name.py',
+    'renderer/vendor/soundfonts/GeneralUser.sf2','renderer/dist/vendor/js-synth/js-synthesizer.min.js']) {
+    if (!entries.has(name) || !asar.statFile(file,path.normalize(name)).unpacked ||
+        !fs.statSync(path.join(unpacked,name)).size) throw Error('Missing unpacked file: '+name);
+    if (name.startsWith('engine/') && !fs.readFileSync(path.join(unpacked,name)).equals(fs.readFileSync(path.join(root,name)))) {
+      throw Error('Unpacked engine differs from source: '+name);
+    }
+  }
+  const count=checkRvcBundle(path.join(unpacked,'engine'));
+  console.log('[verified]',entries.size,'entries,',count,'RVC sources, version',require('../package.json').version);
+}
+
+async function packApp(stage,out,useBuiltUi=false) {
+  assemble(stage,useBuiltUi);
+  await asar.createPackageWithOptions(stage,out,{
+    dot:false, unpack:'*.node', unpackDir:'{engine,renderer/vendor/soundfonts,renderer/dist/vendor/js-synth,renderer/dist/wallpapers}',
+  });
+  try {
+    verifyArchive(out);
+    execFileSync(process.execPath,[path.join(__dirname,'check-asar-integrity.cjs'),out],{cwd:root,stdio:'inherit'});
+  }
+  finally { asar.uncache(out); }
+}
+
+if (require.main===module) verifyArchive(path.resolve(process.argv[2] || 'dist/fufumidi-full.asar'));
+module.exports={packApp,verifyArchive,excluded,copyTree};

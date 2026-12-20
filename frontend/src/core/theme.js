@@ -5,6 +5,7 @@
 // ============================================================
 
 import { t } from './i18n.js';
+import { shallowRef } from 'vue';
 
 const LS_THEME = 'fufumidi_theme';
 const LS_ACCENT = 'fufumidi_accent';
@@ -88,10 +89,10 @@ export function paletteFromAccent(accentHex, hue) {
 
 // 统一入口：主题 + 明暗模式 → 完整调色板（applyTheme 与主题库预览共用一份逻辑）
 // mode：'light' 浅色基底 / 'dark' 深色基底；默认浅色（明亮浅色，接近经典版观感）
-export function paletteFor(name, accent, mode) {
+export function paletteFor(name, accent, mode, customHue) {
   const t = themeById(name);
   const a = accent || t.accent;
-  const h = hueOf(name, t.hue);
+  const h = name==='custom' && Number.isFinite(customHue) ? customHue : hueOf(name, t.hue);
   if (name === 'hc') {
     return {
       accent: a, accent2: '#66ffdd', 'accent-dim': 'rgba(0,255,204,.2)',
@@ -150,6 +151,21 @@ export function resolveMode(mode) {
    画布代码里逐音符读 getComputedStyle 太贵，缓存住又怕切主题后读到旧值，靠这个计数解决。 */
 let _themeEpoch = 0;
 export function themeEpoch() { return _themeEpoch; }
+
+// 主题和声部预设共用一套颜色。切换明暗保留自选色，恢复自动时立即使用当前主题。
+const profileTracks = shallowRef([]);
+let themeTracks = [];
+export function activeTrackColors() { return profileTracks.value; }
+export function setActiveTrackColors(next) {
+  _themeEpoch++;
+  profileTracks.value = next.slice();
+  if (typeof document !== 'undefined') writeTrackColors(document.documentElement.style);
+}
+function writeTrackColors(style) {
+  const override = activeTrackColors();
+  const colors = override.length ? override : themeTracks;
+  colors.forEach((c, i) => style.setProperty('--track-' + (i + 1), c));
+}
 
 export function applyTheme(name, accent, mode) {
   _themeEpoch++;
@@ -248,7 +264,8 @@ export function applyTheme(name, accent, mode) {
   const tracks = dark
     ? ['#5b9cf8', '#2dd4bf', '#4ade80', '#fbbf24', '#f87171', '#c084fc', '#22d3ee', '#f472b6']
     : ['#3b82f6', '#14b8a6', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899'];
-  tracks.forEach((c, i) => R.setProperty('--track-' + (i + 1), c));
+  themeTracks = tracks;
+  writeTrackColors(R);
   R.setProperty('--vel-low', tracks[0]);
   R.setProperty('--vel-mid', tracks[2]);
   R.setProperty('--vel-high', tracks[3]);
@@ -317,12 +334,12 @@ try {
 
 // 读取当前主题（localStorage 优先，作为启动防闪烁的第一来源）
 export function loadTheme() {
-  let name = 'fufu', accent = '', mode = 'light';
-  try { name = localStorage.getItem(LS_THEME) || 'fufu'; accent = localStorage.getItem(LS_ACCENT) || ''; mode = localStorage.getItem(LS_MODE) || 'light'; } catch (e) {}
-  return { name, accent, mode };
+  let name = 'fufu', accent = '';
+  try { name = localStorage.getItem(LS_THEME) || 'fufu'; accent = localStorage.getItem(LS_ACCENT) || ''; } catch (e) {}
+  return { name, accent, mode: loadMode() };
 }
 
-/* 读取界面明暗模式（默认浅色）：'light' | 'dark' | 'auto'
+/* 读取界面明暗模式（默认深色，不抢先覆盖旧版设置）：'light' | 'dark' | 'auto'
    ★ 这里曾经只认 'dark'，别的值一律返回 'light' —— 于是「跟随系统」存进去以后：
      ① 下面的系统偏好监听器（onPref）拿到的永远是 'light'，系统切深色时直接 return，
         设置页里那个"系统变了会自动跟上"的承诺根本没生效；
@@ -332,8 +349,8 @@ export function loadTheme() {
 export function loadMode() {
   try {
     const m = localStorage.getItem(LS_MODE);
-    return (m === 'dark' || m === 'auto') ? m : 'light';
-  } catch (e) { return 'light'; }
+    return (m === 'light' || m === 'auto') ? m : 'dark';
+  } catch (e) { return 'dark'; }
 }
 // 切换明暗模式：应用 + 持久化
 export function setMode(mode) {

@@ -175,6 +175,29 @@ def test_process_wav_writes_back_at_requested_sr(tmp_path):
     assert any('降噪=light' in s for s in logs), logs
 
 
+def test_strong_cleanup_is_confined_to_owned_scratch(tmp_path, monkeypatch):
+    from pathlib import Path
+    root = tmp_path / 'scratch'
+    root.mkdir()
+    sentinel = root / 'keep'
+    sentinel.write_bytes(b'untouched')
+    monkeypatch.setattr(AC.tempfile, 'tempdir', str(root))
+    seen = []
+
+    def fail(path):
+        seen.append(Path(path))
+        raise ValueError('simulated')
+
+    for fn in (fail, lambda path: seen.append(Path(path)) or path):
+        AC.process_array_inplace(_tone(), SR, {'denoise_mode': 'strong'}, None, strong_runner=fn)
+        assert sentinel.read_bytes() == b'untouched'
+        assert list(root.iterdir()) == [sentinel]
+    assert len(seen) == 2
+    assert all(path.parent.parent == root and not path.exists() for path in seen)
+    AC._apply(_tone(), SR, {'denoise_mode': 'strong'}, None, fail, str(sentinel))
+    assert seen[-1] == sentinel and sentinel.read_bytes() == b'untouched'
+
+
 def test_strong_without_model_falls_back_to_light_and_says_so():
     """不允许出现「开关打开但什么都没发生」—— 没有模型必须明说并退回 light。"""
     logs = []
@@ -219,3 +242,25 @@ def test_make_strong_runner_returns_none_when_no_model(monkeypatch):
     monkeypatch.delenv('FUFUMIDI_MODELS_DIR', raising=False)
     run = AC.make_strong_runner(None)
     assert run('whatever.wav') is None
+
+
+def test_transcription_avoids_duplicate_analysis_without_changing_audio(tmp_path, monkeypatch):
+    import soundfile as sf
+    src = tmp_path / "sample.wav"
+    sf.write(src, _tone(), SR)
+    original = src.read_bytes()
+    measure = AC.measure
+    calls = []
+
+    def count(*args):
+        calls.append(1)
+        return measure(*args)
+
+    monkeypatch.setattr(AC, "measure", count)
+    first = AC.process_wav_inplace(str(src), SR)
+    assert first["after"] and len(calls) == 2
+    expected = src.read_bytes()
+    src.write_bytes(original)
+    second = AC.process_wav_inplace(str(src), SR, measure_after=False)
+    assert second["after"] is None and second["before"] == first["before"]
+    assert len(calls) == 3 and src.read_bytes() == expected

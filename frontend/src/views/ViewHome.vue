@@ -1,9 +1,12 @@
 <script setup>
+import { defineAsyncComponent } from 'vue';
+const StudioLauncher = defineAsyncComponent(() => import('../components/editor/StudioBar.vue'));
 import { useTasksStore } from '../stores/tasks';
 import { computed, onActivated, onMounted, ref } from 'vue';
 import Icon from '../components/Icon.vue';
 import ExportHistory from '../components/ExportHistory.vue';
 import { useAppStore } from '../stores/app';
+import { useSettingsStore } from '../stores/settings';
 import { ensureAudio } from '../audio.js';
 import { encodeMidi } from '../core/midi.js';
 import { t } from '../core/i18n.js';
@@ -17,6 +20,13 @@ import mascotUrl from '../assets/mascot.png';
 
 const app = useAppStore();
 const state = app;
+const settingsStore = useSettingsStore();
+function wallpaperChoice(open) {
+  state.ui.wallpaperSuggestion = false;
+  if (open) state.ui.wallpaperOpen = true;
+  try { localStorage.setItem('fufumidi_wallpaper_prompted', '1'); } catch { /* use the settings store */ }
+  void settingsStore.save({ wallpaper_prompt_done: true });
+}
 const setView = (v) => app.setView(v);
 const selectSong = (id) => app.selectSong(id);
 const currentSong = computed(() => app.currentSong);
@@ -34,8 +44,8 @@ const toggleTrackSolo = (i) => app.toggleTrackSolo(i);
 
 const QUICK = [
   { ic: 'music', title: t('音乐'), sub: t('演奏 · 歌词 · 编辑'), view: 'music', soon: false },
-  { ic: 'viz', title: t('视图'), sub: t('可视化 · 分析 · 乐谱'), view: 'views', soon: false },
-  { ic: 'convert', title: t('转译'), sub: t('转录 · 转换'), view: 'transcode', soon: false },
+  { ic: 'workbench', title: t('视图'), sub: t('可视化 · 分析 · 乐谱'), view: 'views', soon: false },
+  { ic: 'create', title: t('转译'), sub: t('转录 · 转换'), view: 'transcode', soon: false },
   { ic: 'box', title: t('资源中心'), sub: t('模型 · 音色 · 资源'), view: 'resources', soon: false },
   // ★ 下载进行中的进度弹窗会压在顶部导航上，从首页直接进这一页，
   //   就不必"先关弹窗再切页"。
@@ -87,7 +97,7 @@ async function openRecovery() {
   recoveryBusy.value = true;
   try {
     const list = await bridge.project.autosaveList();
-    drafts.value = list.filter(item => item.meta?.kind === 'edit');
+    drafts.value = list.filter(item => item.meta?.kind === 'edit' || item.meta?.kind === 'studio');
     selectedDraft.value = drafts.value[0]?.docId || '';
     if (!selectedDraft.value) app.toast(t('暂无编辑草稿'));
     else await loadVersions();
@@ -100,7 +110,20 @@ async function restoreCopy() {
   recoveryBusy.value = true;
   try {
     const draft = await bridge.project.autosaveRead(selectedDraft.value, selectedRevision.value);
-    if (!draft.ok || !draft.data?.midi?.length) throw Error(draft.error || t('草稿为空'));
+    if (!draft.ok) throw Error(draft.error || t('草稿为空'));
+    if (draft.meta?.kind === 'studio') {
+      if (draft.ts !== expected || !draft.data?.json?.studio) throw Error(t('草稿已变化，请重新打开草稿列表'));
+      const { useSingerStore } = await import('../stores/singer');
+      const singer = useSingerStore();
+      if (singer.busy || !await app.confirmDialog({msg:t('将切换工程。请先保存需要保留的修改。')})) return;
+      const resolved = Object.fromEntries((draft.data.assets || []).map(a => [a.id,a.srcPath]));
+      const error = singer.applyProjectData({json:draft.data.json,resolved,draft:true});
+      if (error) throw Error(error);
+      drafts.value = [];
+      setView('edit');
+      return;
+    }
+    if (!draft.data?.midi?.length) throw Error(t('草稿为空'));
     if (draft.ts !== expected) throw Error(t('草稿已变化，请重新打开草稿列表'));
     const name = (draft.meta.title || t('未命名')) + t('（恢复）') + '-' + draft.ts + '.mid';
     const ids = await app.importFiles([{ name, bytes: new Uint8Array(draft.data.midi) }]);
@@ -220,8 +243,10 @@ async function openProject() {
         <p class="home-sub">{{ currentSong ? t('继续编辑、转录或导出。') : t('导入 MIDI 或音频，本地完成其余工作。') }}</p>
       </div>
       <div class="home-head-actions">
+        <button class="btn ghost" @click="openGuide">{{ t('帮助') }}</button>
         <button v-if="bridge?.project?.autosaveList" class="btn ghost" :disabled="recoveryBusy" @click="openRecovery">{{ t('恢复草稿') }}</button>
-        <button class="btn ghost" @click="openProject"><Icon name="folder" :size="14" />{{ t('打开工程') }}</button>
+        <StudioLauncher launcher />
+        <button class="btn ghost" @click="openProject">{{ t('导入旧工程') }} (.fufu)</button>
         <button class="btn primary" @click="pickMidi"><Icon name="import" :size="14" />{{ t('导入 MIDI') }}</button>
       </div>
     </div>
@@ -236,7 +261,7 @@ async function openProject() {
         <option v-for="rev in versions" :key="rev.name" :value="rev.name">{{ new Date(rev.ts).toLocaleString() }}</option>
       </select>
       <span v-if="selectedItem">{{ selectedItem.meta.tracks }} {{ t('音轨') }} · {{ fmtTime(selectedItem.meta.totalSec || 0) }}</span>
-      <button class="btn sm primary" :disabled="recoveryBusy || !selectedItem" @click="restoreCopy">{{ t('恢复为新曲目') }}</button>
+      <button class="btn sm primary" :disabled="recoveryBusy || !selectedItem" @click="restoreCopy">{{ selectedItem?.meta?.kind === 'studio' ? t('恢复为新工程') : t('恢复为新曲目') }}</button>
       <button class="btn sm ghost" @click="drafts = []">{{ t('关闭') }}</button>
     </section>
     <ExportHistory />
@@ -298,17 +323,17 @@ async function openProject() {
       <button class="card home-action" @click="setView('transcode')">
         <span class="home-action-ic"><Icon name="transcribe" :size="18" /></span>
         <span><b>{{ t('音频转 MIDI') }}</b><small>{{ t('本地转录 · 队列') }}</small></span>
-        <Icon name="arrow" :size="14" />
+        <Icon name="forward" :size="14" />
       </button>
       <button class="card home-action" @click="setView('views')">
-        <span class="home-action-ic"><Icon name="viz" :size="18" /></span>
+        <span class="home-action-ic"><Icon name="workbench" :size="18" /></span>
         <span><b>{{ t('打开工作台') }}</b><small>{{ t('乐谱 · 分析 · 编排') }}</small></span>
-        <Icon name="arrow" :size="14" />
+        <Icon name="forward" :size="14" />
       </button>
       <button class="card home-action" @click="state.ui.appearanceOpen = true">
-        <span class="home-action-ic"><Icon name="wallpaper" :size="18" /></span>
+        <span class="home-action-ic"><Icon name="palette" :size="18" /></span>
         <span><b>{{ t('外观与壁纸') }}</b><small>{{ t('主题 · 壁纸') }}</small></span>
-        <Icon name="arrow" :size="14" />
+        <Icon name="forward" :size="14" />
       </button>
     </div>
 
@@ -339,14 +364,28 @@ async function openProject() {
           <span class="home-recent-thumb"><Icon name="music" :size="14" /></span>
           <span class="home-recent-name"><b>{{ s.name }}</b><small>{{ s.song ? s.song.tracks.length : (s.meta.tracks || 0) }} {{ t('轨') }}<template v-if="s.song?.totalSec"> · {{ fmtTime(s.song.totalSec) }}</template></small></span>
           <span class="tag" v-if="s.id === state.currentId">{{ t('当前') }}</span>
-          <Icon name="arrow" :size="13" />
+          <Icon name="forward" :size="13" />
         </button>
       </div>
+    </section>
+
+    <section v-if="state.ui.wallpaperSuggestion && !settingsStore.settings.wallpaper_prompt_done && !settingsStore.settings.custom_wallpaper"
+      class="card home-wallpaper" :aria-label="t('发现动态壁纸')">
+      <Icon name="wallpaper" :size="20" />
+      <div>
+        <b>{{ t('发现动态壁纸') }}</b>
+        <p>{{ t('从壁纸库选择背景，或导入本地文件。') }}</p>
+      </div>
+      <button class="btn sm" @click="wallpaperChoice(true)">{{ t('打开壁纸库') }}</button>
+      <button class="btn sm ghost" @click="wallpaperChoice(false)">{{ t('暂不') }}</button>
     </section>
   </div>
 </template>
 
 <style scoped>
+.home-wallpaper { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.home-wallpaper > div { flex: 1 1 200px; min-width: 0; }
+.home-wallpaper p { color: var(--text3); font-size: var(--fs-sm); margin: var(--sp-1) 0 0; }
 .home-fumivoice { display: flex; align-items: center; gap: var(--sp-3); padding: 14px 18px; margin-top: 14px; border-color: color-mix(in srgb, var(--accent-sky) 22%, var(--hairline)); background: linear-gradient(110deg, color-mix(in srgb, var(--accent-sapphire) 12%, var(--surface)), var(--surface)); }
 .home-fumivoice-ic { width: 42px; height: 42px; border-radius: var(--r-md); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sapphire) 16%, var(--surface-soft)); flex: none; }
 .home-fumivoice-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; flex: 1; }

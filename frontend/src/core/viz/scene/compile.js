@@ -67,6 +67,15 @@ export function createCompiler() {
     return prims;
   }
 
+  function resetMotion() {
+    state.parts.length = 0;
+    state.lastD = -1;
+    state.hitPulse = state.seed = 0;
+    state.press.clear();
+    state.keyGlow.clear();
+    state.keyFlash.clear();
+  }
+
   function compile(song, tick, opts = {}) {
     const w = opts.w || 960, h = opts.h || 540;
     const theme = resolveTheme(opts.theme || 'studio');
@@ -79,10 +88,20 @@ export function createCompiler() {
     const noteAlpha = Math.max(0, Math.min(1, fx.noteAlpha == null ? 1 : Number(fx.noteAlpha)));
     const parts = Object.assign({}, DEFAULT_BUDGET, opts.budget || {});
 
+    // ---------- 歌曲块（沿用旧引擎的构建与裁剪） ----------
+    const pedal = opts.layout?.pedal === true;
+    if (song && (state.songRef !== song || state.pedal !== pedal)) {
+      const built = buildVizBlocks(song, pedal);
+      state.pedal = pedal;
+      state.byPitch = built.byPitch; state.centerPitch = built.centerPitch; state.songRef = song;
+      resetMotion();
+    }
+
     // ---------- 几何 ----------
-    // ★ 用户决策三①：落点线（判定线）放在屏幕底部往上 **14%**（规范 10–15%），
-    //   给玩家留出视觉反应空间；键盘区就是这 14%。
-    const x = Math.min(110, Math.round(0.14 * h));
+    // 默认键盘区占画面 14%，预览和导出使用同一占比。
+    const ratio = opts.layout?.keyboard;
+    const x = Number.isInteger(ratio) && ratio >= 10 && ratio <= 25
+      ? Math.round(ratio * h / 100) : Math.min(110, Math.round(0.14 * h));
     const wN = h - x;                        // 键线 y
     let d = 0, tempo = (song && song.initialBpm) || 120, sig = { num: 4 };
     if (song) {
@@ -97,6 +116,9 @@ export function createCompiler() {
        这里的 ms 直接平移视觉时间轴：正 = 画面**提前**（音符更早到落点线），负 = 延后。
        只动可视化，不动音频时钟/播放进度。 */
     d += Math.max(-0.2, Math.min(0.2, Number(fx.latencyMs || 0) / 1000));
+    // A seek, loop wrap or a long gap between frames invalidates the old
+    // key envelopes. Keep the song index and render only what is sounding now.
+    if (!song || (state.lastD >= 0 && (d < state.lastD || d - state.lastD > 0.5))) resetMotion();
     /* ★ 时间 → 空间换算（2026-10-18e，按用户给的 PPB 规范实现）：
        速度(px/s) = PPB × (BPM/60)，PPB = 每个**四分音符**在坡道上的像素长度。
          · 这样不管 BPM 快慢，音符之间的"空间频率"恒定（大脑不用重新适应慢歌/快歌）；
@@ -112,7 +134,9 @@ export function createCompiler() {
     const zoom = opts.zoom || 1;
     const WHITE_TOTAL = WHITE_MIDI.length;
     const span = Math.max(12, Math.min(WHITE_TOTAL, Math.round(WHITE_TOTAL / zoom)));
-    const centerWk = whiteIndexOf(state.centerPitch);
+    const center = opts.layout?.lock && Number.isInteger(opts.layout.center)
+      ? Math.max(21, Math.min(108, opts.layout.center)) : state.centerPitch;
+    const centerWk = whiteIndexOf(center);
     const wk0 = Math.max(0, Math.min(WHITE_TOTAL - span, Math.round(centerWk - span / 2)));
     const wk1 = wk0 + span;
     const g = w / span;
@@ -154,13 +178,6 @@ export function createCompiler() {
     const look = ps;
     const light = rampLight(sTop, ps);
 
-    // ---------- 歌曲块（沿用旧引擎的构建与裁剪） ----------
-    if (song && state.songRef !== song) {
-      const built = buildVizBlocks(song);
-      state.byPitch = built.byPitch; state.centerPitch = built.centerPitch; state.songRef = song;
-      state.parts.length = 0; state.lastD = -1;
-    }
-
     // ============================================================
     // 1) background —— 舞台（底色梯度 + 地面反光 + 网格 + 小节线/编号）
     //    参考实现的背景一律是"深且平"的，元素往上面叠；旧实现直接吃壁纸，才会发灰。
@@ -197,7 +214,7 @@ export function createCompiler() {
     // ============================================================
     // 2) notes —— 音符（胶囊 + 四段渐变"内芯"）
     // ============================================================
-    const sounding = new Map();
+    const sounding = new Map(), soundingBlocks = new Map();
     const hits = [];
     const forward = state.lastD >= 0 && d >= state.lastD;
     if (song) {
@@ -208,10 +225,24 @@ export function createCompiler() {
         const outOfView = pitch < loMidi || pitch > hiMidi;
         const pitchSrc = outOfView ? Math.max(loMidi, Math.min(hiMidi, pitch)) : pitch;
         const outA = outOfView ? 0.55 : 1;
+        // Include short notes ending between two frames. Binary search avoids
+        // scanning the entire played prefix of each pitch on every frame.
+        if (forward && d > state.lastD) {
+          let lo = 0, hi = arr.length;
+          while (lo < hi) {
+            const m = (lo + hi) >> 1;
+            if (arr[m].start <= state.lastD) lo = m + 1;
+            else hi = m;
+          }
+          while (lo < arr.length && arr[lo].start <= d) hits.push(arr[lo++]);
+        }
         const rng = visibleRange(arr, d, visSec);
         if (rng.from >= arr.length) continue;
-        const head = arr[rng.from];
-        if (head.start <= d) sounding.set(pitchSrc, noteColorOf(fx, head));
+        const head = arr[rng.from + 1]?.start <= d ? arr[rng.from + 1] : arr[rng.from];
+        if (head.start <= d && (!soundingBlocks.has(pitchSrc) || soundingBlocks.get(pitchSrc).start <= head.start)) {
+          sounding.set(pitchSrc, noteColorOf(fx, head));
+          soundingBlocks.set(pitchSrc, head);
+        }
         for (let k = rng.from; k < rng.to; k++) {
           const b = arr[k];
           const { sx: sxB, cw: cwB } = pitchGeom(pitchSrc, ensurePm(), g, wk0);
@@ -277,10 +308,6 @@ export function createCompiler() {
             pr.push(P.line('notes', quad[6] + 2, bmy - 1, quad[4] - 2, bmy - 1,
               withAlpha('#ffffff', theme.note.edge * (1 - depth) * (0.5 + 0.5 * velN)), { lw: 1.4, z: Math.floor(bottom) + 0.4 }));
           }
-        }
-        if (forward) {
-          let k2 = 0; while (k2 < arr.length && arr[k2].start <= state.lastD) k2++;
-          while (k2 < arr.length && arr[k2].start <= d) { hits.push(arr[k2]); k2++; }
         }
       }
     }
@@ -369,13 +396,16 @@ export function createCompiler() {
     // 键缘闪光：5 种样式按下标（音高 + 力度档）确定性轮换 —— 见 effects.js 的 keyRipple
     if (fx.hitLine !== false && wN > 0) {
       for (const [pitch, color] of sounding) {
-        const pi = ensurePm()[pitch]; if (!pi) continue;
+        const note = soundingBlocks.get(pitch);
+        if (!note || !ensurePm()[pitch]) continue;
+        const life = Math.max(0, (d - note.start) / .32);
+        if (life >= 1) continue;
         const { sx: sxB, cw: cwB } = pitchGeom(pitch, ensurePm(), g, wk0);
-        const velN = Math.max(0, Math.min(1, (pi.vel == null ? 90 : pi.vel) / 127));
+        const velN = Math.max(0, Math.min(1, Number.isFinite(note.vel) ? note.vel / 127 : .7));
         // 样式下标：音高 + 力度档（不用随机数 —— 随机会让同一次按键在相邻帧换样式，看着像抖动）
         const idx = pitch + Math.round(velN * 7);
         for (const q of keyRipple(P, {
-          x: projectX(cam, ps, sxB + cwB / 2, wN), y: wN, w: cwB, color, life: pi.life, velN, index: idx, alpha: 0.34,
+          x: projectX(cam, ps, sxB + cwB / 2, wN), y: wN, w: cwB, color, life, velN, index: idx, alpha: 0.34 * (1 - life),
         })) pr.push(q);
       }
     }

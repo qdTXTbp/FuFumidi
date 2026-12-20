@@ -23,6 +23,59 @@ function makeHost(settings) {
   return new PluginHost({ getSettings: () => settings, saveSettings: (s) => Object.assign(settings, s), spawnEngine: () => null, broadcast: () => {}, getSongMeta: () => null });
 }
 
+test('disabling blocks late commands, events and UI while preserving cleanup writes', async (t) => {
+  const root = tempDir('fufumidi-swarm-plugin-wdisable-');
+  const id = 'closing';
+  const settings = { plugins_enabled: [id], plugins: {} };
+  const host = makeHost(settings);
+  createPlugin(root, id, `
+    let active;
+    module.exports = {
+      activate(ctx) {
+        active = ctx;
+        ctx.commands.register('touch', () => ctx.settings.set('lateCommand', true));
+        ctx.events.on('touch', () => ctx.settings.set('lateEvent', true));
+      },
+      async deactivate() {
+        await new Promise(resolve => setTimeout(resolve, 80));
+        active.settings.set('closed', true);
+      },
+    };
+  `, { permissions: ['commands', 'settings', 'events', 'ui'], renderer: 'ui.js' });
+  fs.writeFileSync(path.join(root, id, 'ui.js'), 'void 0;');
+  host.setRoots([root]);
+  host.loadAll();
+  t.after(() => host.quiesce(id));
+  await host.waitUntilReady(id);
+  assert.equal(host.getUi(id).ok, true);
+  const stop = host.setEnabled(id, false);
+  const invoke = host.invoke(id, 'touch', {});
+  const pending = host._workerRequests.size;
+  const ui = host.getUi(id);
+  const row = host.list().find(p => p.id === id);
+  host.emit('touch', {});
+  await stop;
+  assert.deepEqual(settings.plugins[id], { closed: true });
+  assert.equal(pending, 0);
+  assert.equal(ui.ok, false);
+  assert.equal(row.enabled, false);
+  assert.notEqual(row.status, 'ready');
+  assert.equal((await invoke).ok, false);
+});
+
+test('retry after failed worker activation does not wait for an already exited worker', async () => {
+  const host = makeHost({ plugins_enabled: [] });
+  const { EventEmitter } = require('node:events');
+  let posted = false;
+  const worker = Object.assign(new EventEmitter(), {
+    threadId: -1, terminate: async () => {}, postMessage() { posted = true; },
+  });
+  host._plugins.set('failed', { id: 'failed', status: 'failed', worker });
+  await host.quiesce('failed');
+  assert.equal(posted, false);
+  assert.equal(worker.listenerCount('message'), 0);
+});
+
 test('worker quiesce awaits deactivate on the activated module instance before terminating', async (t) => {
   const root = tempDir('fufumidi-swarm-plugin-wdeact-');
   const settings = { plugins_enabled: ['worker-closer'], plugins: {} };

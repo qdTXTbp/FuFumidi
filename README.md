@@ -4,7 +4,7 @@
   <img src="docs/assets/logo.png" alt="FuFumidi project logo" width="260" />
 </p>
 
-<p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a></p>
+<p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
 [About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
 
@@ -12,13 +12,38 @@
 
 ## About
 
-FuFumidi is a fully offline desktop workstation for MIDI. It targets musicians, arrangers, transcriptionists and film composers who need a single tool that can go from raw audio to a clean, editable, publishable MIDI/score asset without ever leaving the machine.
+FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a recording, a MIDI file or a scanned score. Edit notes, tune vocals and arrange parts, then export sheet music, audio or a performance video.
 
-The application is packaged as a classic Electron desktop app with a modern Vue 3 + TypeScript renderer, a bundled Python transcriber/runtime, and an optional Rust core. All audio, model weights and inference execute locally; transcription and editing never upload anything. Only when you opt in to cloud sync does your playlist and MIDI library get uploaded to your own cloud account.
+**Windows downloads**　[Stable releases](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB mirror](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases) · [Beta channel](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)
 
-Current release line: **7.0.0** ([release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0), stable channel; test builds are published under the [beta](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta) tag).Portable version ([online installer] (https://github.com/monologue82/FuInstaller))
+[Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
-What's new in 7.0.0: signed differential update transactions with a runtime-compatibility gate and rollback recovery; plugin API permission scoping, isolated UI, timeout cleanup and keyboard focus; incremental singing renders, A/B comparison, tuning presets, undo/redo v2, and fixes for UTAU continuous-pitch and DC-offset defects; Staircase Camera and JMBox Neo Trail visualizers; stronger read-back and rollback for batch MIDI/MusicXML, DAWproject, stem ZIP and video export, with export history and reliable 24fps Windows fallback recording. See the [7.0.0 release notes](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.0.0) for details.
+### Getting started with 7.5.0
+
+**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a .fufumidi project before importing any files. Edit, Lyrics, Analysis and Arrangement share the project. Use Import legacy project to open .fufu files.
+
+**Make a vocal arrangement.** Copy a melody to a new vocal track, choose a voicebank and render it once. Enable Render when idle to refresh changed vocals locally. Select Include project MIDI in mix to export the instrumental with the vocals. Open the sampler in Arrangement to slice a recording, sequence it to the beat and save a new track. Start voice conversion manually with recordings and voices you have permission to use.
+
+This guide covers 7.5. Check the version on the release page before downloading. For a new installation choose `FuFumidi-Setup-<version>.exe`. Existing users can check **Settings → Updates**. The 7.5 client can discover signed differential updates on CNB and verify a full package independently if the delta fails. If an older client offers only manual installation, use the full installer from the official release.
+
+**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.5-course.md) and [offline manual](docs/FuFumidi-7.5-manual.html) are in Chinese. Download the HTML file to read it locally. Builds without narration retain written hints, four-beat previews and exercises.
+
+| Task | How to start |
+| --- | --- |
+| Keep the songs you like | Autoplay reuses one temporary tab. Double-click to keep it. Use **+** to choose a song and search all tabs by song or group. Right-click to pin, group or close several tabs. Files remain in your library. |
+| Compare vocal edits | Select a phrase, preview the reference or voicebank and check phonemes and transitions. Render changed phrases and compare takes with A/B. |
+| Change voices by section | Choose a start point and preview up to 15 seconds. Set lead, harmony level and pitch for each section. Save a `.fufucover` draft and relink moved audio. Keep audio and models separately. Check transitions before exporting stems and the mix. |
+| Make a performance video | Try Stone Steps (concept by **音跃Animato**), Neo Trail (concept by **Maple-Kaede**), Waterfall or Dashboard. Preview dense passages and tempo changes before export. |
+| Generate MIDI or transcribe a batch | Enable advanced controls under Settings and follow the [assistant setup guide](docs/ai-workflows-710.md). Pause a batch, retry one file or recheck a retained reply in the current session. |
+| Change key bindings | Search settings by action or key combination. Record, clear or reset a shortcut and resolve conflicts. System-wide bindings are enabled separately. |
+
+Default shortcuts include `Ctrl+T` to choose a song, `Ctrl+W` to close, `Ctrl+Shift+T` to reopen, and `Ctrl+Tab` or `Ctrl+Shift+Tab` to cycle. `Ctrl+K` opens the command palette.
+
+**Transcription and scores.** If Basic Pitch adds weak octave echoes, try **Reduce false octaves** on a short passage. Leave it off for deliberate octave doubling. Export MusicXML from Convert to share melodic parts, lyrics, tempo changes, key and meter. The full score omits drums and markers.
+
+**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML works with compatible ONNX models such as Basic Pitch. Check the [device guide](docs/gpu-710.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Replacing a DirectML package reruns the compute check on the last verified adapter index. GPU packages install runtime components separately from application updates.
+
+**What leaves your computer?** Built-in transcription and editing run locally. Updates, optional downloads, online plugin listings and cloud sync use the network. The assistant is off by default. If you select a remote provider and confirm a job, prompts or selected audio are sent to that provider and charges may apply. A custom adapter controls its own network access.
 
 ### What it does
 
@@ -32,22 +57,21 @@ What's new in 7.0.0: signed differential update transactions with a runtime-comp
 
 ### Highlights
 
-- 100% offline after installation. The Python runtime, core transcription models and Demucs vocal-separation weights ship inside the full installer; optional transcription engines (`YourMT3+`, `MIROS`, `hFT-Transformer`) are one-click downloads from the resource centre.
+- Built-in models run offline. Optional engines (`YourMT3+`, `MIROS` and `hFT-Transformer`) are available through Resources.
 - Vue 3 + TypeScript + Vite renderer, rebuilt from the original monolithic renderer.
-- Five primary areas (Home / Music / Workspace / Create / Resources), hash-routed sub-tabs, four interface languages, 12 built-in themes, custom accent and image themes, `Ctrl+K` command palette, 6-chapter onboarding guide, and a unified static + motion wallpaper library.
+- Five primary areas (Home / Music / Workspace / Create / Resources), hash-routed sub-tabs, four interface languages, 12 built-in themes, custom accent and image themes, `Ctrl+K` command palette, guided tour and Music Workshop, and a unified static + motion wallpaper library.
 - Plugin sandbox that runs third-party code inside its own worker.
 - Integrity check and one-click repair for the bundled runtime.
 - Signed hot-patch channel (from 6.5.0): engine-only fixes ship as a small signed package that is verified and applied at startup - no new installer, no version bump. See [docs/HOTPATCH.md](docs/HOTPATCH.md).
 - Optional native Rust core (`rust-core/`) accelerates batch, CPU-heavy library operations.
-- GPU acceleration options for CUDA and DirectML, with a graceful fallback to CPU.
 
 ### i18n contribution rule
 
 The UI supports four interface languages: **Simplified Chinese / Traditional Chinese / English / Japanese**.
 
-- Every new UI string MUST include an English translation in `frontend/src/core/i18n.js` (`I18N_MAP`); missing English = incomplete.
+- Add both [English](frontend/src/core/i18n.js) and [Japanese](frontend/src/core/i18n_ja.js) translations for new interface strings.
 - Traditional Chinese is auto-derived from the Simplified source via `frontend/src/core/zhHant.js` (no manual per-string translation needed; add to its `PHRASE` map only when a term needs a Traditional-Chinese wording difference).
-- The language can be switched anytime in Settings (persisted to `localStorage(fufumidi_lang)` and `settings.lang`). On a fresh install the UI follows the system/browser language once; updates never reset the user's choice.
+- On first launch choose a language or follow the browser preference. You can change it later in Settings.
 
 ---
 
@@ -59,8 +83,8 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 | --- | --- |
 | Home | Continue or start a project, recent items, system status, appearance shortcut. |
 | Music | Library/playlists, playback, visualization, score. |
-| Workspace | Piano-roll editing, lyrics, analysis, arrangement. |
-| Create | Transcription, conversion, score conversion, cover, singing/tuning. |
+| Workspace | Piano-roll editing, lyrics, analysis and arrangement. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
+| Create | Transcription, conversion, score recognition, covers, vocal tuning and the optional assistant. |
 | Resources | Models, soundfonts, storage, plugins and diagnostics. |
 | Appearance (drawer) | Themes, accent colour, wallpapers, font size, density, UI scale, language, reduced motion. |
 | Settings | Sound, GPU, features, shortcuts, cloud sync, updates and feedback. |
@@ -84,7 +108,7 @@ The engine layer is spread across a small family of Python modules so a specific
 - `engine/engine.py` - front door and dispatch.
 - `engine/engine_basic.py`, `engine/engine_muscriptor.py`, `engine/engine_aria.py`, `engine/engine_pt.py`, `engine/engine_transkun.py` - per-model inference; `engine/engine_msst.py` - MSST source separation.
 - `engine/pause_gate.py` - the file-flag pause/resume gate shared by every streaming transcriber (MuScriptor token stream, basic-pitch window generator, the batched piano forward loop).
-- `engine/engine_gpu.py` - CUDA / DirectML selection and fallback.
+- `engine/engine_gpu.py` detects devices and selects available inference backends.
 - `engine/smart_midi.py` - post-transcription correction and smart cleanup.
 - `engine/midi_post.py`, `engine/midi_edit.py` - shared MIDI utilities used by the editor and by plugins.
 - `engine/deps.py` - dependency check and auto-repair.
@@ -126,6 +150,8 @@ The editor is the largest single surface of the application.
 ---
 
 ## Playback and Visualization
+
+Visual concepts by **音跃Animato** (Stone Steps) and **Maple-Kaede** (Neo Trail). The Neo Trail renderer uses [JMBox WebUI](https://github.com/haveyouwantto/JMBox-webui) under its [MIT license](frontend/src/core/viz/replica/B/vendor/LICENSE-JMBox-WebUI.txt).
 
 - Web Audio synthesis with js-synthesizer plus FluidSynth and GeneralUser.sf2 for MIDI output through the desktop.
 - `navigator.requestMIDIAccess` selection of an external MIDI device; note-on / note-off events are mirrored, and an all-notes-off is sent on stop to prevent stuck notes.
@@ -193,7 +219,7 @@ The visualization inside the video is one of the four styles above, so the same 
 
 ## Offline Runtime
 
-- The full installer bundles the Python runtime, transcriber models and the Demucs weights. After installation the app does not need to reach the network.
+- The full installer includes Python and core models. Installed models can run locally without a connection.
 - The base installer ships only the basic-pitch model and downloads additional models on first use, so it is much smaller.
 - `engine/deps.py` performs a dependency check on startup and can auto-repair a broken environment.
 - An integrity check runs in the background at startup and surfaces a warning banner plus a one-click repair action in the Settings view.
@@ -216,7 +242,7 @@ FuFumidi is a three-process application.
 Optional accelerations:
 
 - **Rust core** (`rust-core/`) - a standalone native CLI (`fufumidi-core`) driven over a JSON subprocess protocol. It handles the heavy, CPU-bound batch work in the library: track-health scanning (`batch-stats`), duplicate detection via SHA-256 content hashing (`hash-batch`), and batch quantization / transposition (`quantize-batch` / `transpose-batch`). It degrades gracefully to JS / Python when the binary is not bundled. (`src-tauri/` is a separate Tauri migration shell, not used by the current Electron runtime.) Built via `npm run build:rust` and validated by `npm run test:rust`.
-- **GPU runtime** (`engine/engine_gpu.py`, `main/gpu.js`, `main/gpu-ipc.js`) - selects CUDA or DirectML based on the local driver, and falls back to CPU when neither is available.
+- **GPU runtime** detects accelerators and checks backend availability. CPU execution remains available. See the [device guide](docs/gpu-710.md).
 - **Plugins** (`plugins/`, `plugin-host.js`, `plugin-worker.js`) - a sandboxed extension system that runs each plugin in a dedicated worker with a scoped API.
 
 ---
@@ -256,33 +282,28 @@ FuFumidi/
 ### Prerequisites
 
 - Windows 10 / 11, macOS 12+ or a recent Linux desktop.
-- Node.js 20+ and npm.
+- Node.js 24 and npm, matching Windows CI.
 - Python 3.11 (recommended for the separate mode) or Python 3.13 for a slimmer install. The `engine/deps.py` script can detect and repair what is missing.
 - Optional: Rust toolchain (`rustc` / `cargo`) for `npm run build:rust`.
 - Optional: CUDA toolkit or WSL + MSVC for GPU builds; MSVC is required for the Rust core.
 
 ### Installing
 
-Download the installer from the [releases page](https://github.com/qdTXTbp/FuFumidi/releases/latest):
+Select a Windows installer from [GitHub](https://github.com/qdTXTbp/FuFumidi/releases/latest) or [CNB](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases). Check that the release version matches before switching mirrors.
 
-- **`FuFumidi-Setup-X.Y.Z.exe` (full installer)** - Python runtime, all transcriber models, Demucs weights. Recommended for offline use and new installs.
-- **`FuFumidi.Install.exe` (fixed-name incremental package)** - app code only, keeps the existing environment on disk. For in-app auto-update, one-click repair and overwrite installs.
+The updater checks the installed version and runtime before selecting a differential or full update. Differential updates rely on matching files from the previous installation. If signature or integrity checks fail, discard the package and use the full installer from the release page. Save projects and back up important files before upgrading. Leave update archives to the updater.
 
 On first launch the app runs an integrity check and prompts you to repair if anything is missing.
 
 ### Running from source
 
 ```bash
-cd frontend
-npm install
-npm run build
-
-cd ..
-npm install
-npm start
+npm ci
+npm --prefix frontend ci
+npm run electron:dev
 ```
 
-`npm start` launches Electron against the freshly built renderer. The Python engine is resolved through the same `engine/deps.py` logic used in the installer, so point it at a Python 3.11 or 3.13 environment with the transcription dependencies installed.
+`npm run electron:dev` builds the frontend and starts Electron. Transcription also requires Python and the appropriate models. GPU packages target the Windows x64 Python 3.12 runtime.
 
 ---
 
@@ -290,17 +311,17 @@ npm start
 
 ```bash
 # Frontend
-cd frontend && npm install && npm run build
-cd ..
+npm --prefix frontend ci
+npm run build:ui
 
 # Desktop runtime
-npm install
+npm ci
 
-# Full installer (Python + all models)
+# Full installer (Python + core models)
 npm run dist:win
 
 # Base installer (basic-pitch only)
-electron-builder --config electron-builder.base.yml
+npx --no-install electron-builder --config electron-builder.base.yml
 
 # Source archive (7z -mx9)
 npm run pack:source
@@ -352,18 +373,11 @@ cd engine && pytest
 
 ## Plugins
 
-FuFumidi supports plugins as third-party extensions that run without modifying the main program. A plugin is a directory with a `plugin.json` manifest and an entry script. The full developer guide is at `plugins/plugin-dev.html` and the concise index at `plugins/README.md`.
+Open **Resources → Plugin Center → Discover plugins**. Select **View details → Download and inspect**. You can cancel an active transfer in the plugin view or the task center. After switching views, choose **Review installation** in the task center to return to the package details. Closing or reloading the app discards the pending package.
 
-Bundled plugins:
+Check the source, author, version, permissions, signature and SHA-256 before installing. Only install plugins from trusted sources. Under **Installed**, use **Enable and open** for a plugin with a panel, or open its details to run declared commands. If a previous version is available, its version number appears in the details.
 
-- `plugins/auto-key-cmajor/` (**v1.0.0**) - detects the key of a MIDI file and transposes it to C major using a natural-minor mapping, writing the result to a new file (the original is left untouched).
-
-> Policy: `auto-key-cmajor` is the **only** bundled plugin. The earlier demo plugins
-> (`example-hello` / `beat-detect` / `midi-stats` / `batch-rename`) have been removed and
-> must not be re-added in future releases — `plugins/plugin-dev.html` plus this README are
-> enough to write a plugin without shipping an example inside the app.
-
-Each plugin runs in its own worker with a scoped `ctx` object that exposes `commands`, `events`, `engine.run`, `settings`, `ui`, `log` and `app.getSongMeta`. The engine is invoked through the same Python runtime as the built-in transcriber, so a plugin can call any script under `engine/`.
+You can also import a local ZIP under **Installed**. For development, see the [plugin guide](plugins/plugin-dev.html) and [quick reference](plugins/README.md).
 
 ---
 
@@ -371,6 +385,9 @@ Each plugin runs in its own worker with a scoped `ctx` object that exposes `comm
 
 - `.github/workflows/ci.yml` - the gate that runs on `master` / `main`: `npm ci`, build the frontend,
   run the UI tests and the plugin-sandbox tests, then pack and verify the asar.
+  Use `node build.js full --isolated` for a local build under `_artifacts/test-710/pack/`.
+  The default output is `dist/`. Pass `--use-built-ui` only after a fresh renderer build.
+  Keep the adjacent `.asar.unpacked` directory with the archive for engine and synthesis resources.
 - `.github/workflows/build.yml` - manual (`workflow_dispatch`): installs the Python and Node
   dependencies, runs the engine probe and packs the asar on Windows, macOS and Linux.
 - `.github/workflows/build-installers.yml` - manual: produces Linux and macOS installers.
@@ -378,10 +395,7 @@ Each plugin runs in its own worker with a scoped `ctx` object that exposes `comm
   install / launch / uninstall. It takes a `tag` input and needs that release to actually carry
   Linux or macOS assets.
 
-Releases currently ship **Windows installers only**. `FuFumidi-Setup-<version>.exe` is built on the
-machine that holds the `resources/` tree (Python runtime, models) - it is not in this repository, so
-the release job cannot run on a hosted runner. The three `workflow_dispatch` workflows are
-cross-platform verification paths, not release jobs.
+Windows installers are built on a machine with the `resources/` runtime and models. Hosted CI checks the renderer, plugins, shortcuts, update transactions and ASAR. Release verification also covers the installer, update archives, signed manifests and downloads from both mirrors.
 
 Coding conventions are documented in `.github/CODING_GUIDELINES.md`; repository hygiene findings
 and their dispositions in `docs/HYGIENE.md`.
@@ -494,4 +508,4 @@ MIT
 
 [![Star History Chart](https://api.star-history.com/svg?repos=qdTXTbp/FuFumidi&type=Date)](https://star-history.com/#qdTXTbp/FuFumidi&Date)
 
-Chart generated by [star-history.com](https://star-history.com/) and loaded only on the GitHub page; the app itself stays fully offline.
+The repository chart uses [star-history.com](https://star-history.com/).

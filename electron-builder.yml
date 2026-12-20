@@ -118,8 +118,8 @@ extraResources:
   # ★ 2026-10-18：不再单独打包 python312。
   #   做法改成「**3.12 直接顶替 resources/python**」（原来的 3.11 已删），包里只留一份运行时：
   #   · 安装包因此少 1.57 GB（原先两份运行时并存）；
-  #   · 四条 GPU 路径在 3.12 上都有轮子（cu128 / XPU / ROCm / DirectML，逐条实测过），
-  #     （DirectML 增强包已于 2026-10-19 下线，不再提供）；
+  #   · 7.1 的 CUDA、XPU、ROCm 和 ONNX DirectML 增强包统一使用 CPython 3.12。
+  #     设备覆盖情况见 docs/gpu-710.md。
   #   · GPU 增强包需按 cp312 重装（旧的是 cp311 轮子，换版本后必须重下）。
   # VC++ 2015-2022 x64 运行库：干净 Windows 不自带，缺了 torch/onnxruntime 直接
   # 加载失败。这里另存一份（不在更新器 ignoreFolderPath 里，更新会带上），
@@ -177,7 +177,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   shortcutName: FuFumidi
-  # 安装前清理历史作用域（HKCU/HKLM/WOW6432Node）的残留卸载项，
-  # 根治「有之前没清理的目录/覆盖重装」反复提示；
+  # 覆盖安装跳过旧卸载器，保留原卸载注册信息直到新程序写入。
   # 卸载时询问是否保留 FuFumidiData（模型/声库/曲库），见 build/nsis-custom.nsh
   include: build/nsis-custom.nsh

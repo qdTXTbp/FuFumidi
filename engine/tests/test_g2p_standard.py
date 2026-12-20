@@ -67,7 +67,7 @@ def _cs_arrays(src, key):
 
 
 def _prep_text(mod_src):
-    """从生成的 Python 里取出 `self.load_pack(data, X, Y)` 的两个 prep 表达式。
+    r"""从生成的 Python 里取出 `self.load_pack(data, X, Y)` 的两个 prep 表达式。
 
     ★ 必须匹配到**行尾**：早先用非贪婪 `(.+?)\)`，会在 `remove_tail_digits(` 的
       那个左括号处截断，把 `...s.lower()` 截成 `...s.lower(`，导致分类误判。

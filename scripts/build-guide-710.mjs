@@ -1,0 +1,275 @@
+// Regenerate the offline manual, printable exercises and MIDI from the in-app curriculum.
+import { existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { lessons, morning, stages, stageOf } from '../frontend/src/core/guide_lessons.js';
+
+import { studioLabs } from '../frontend/src/core/guide_studio.js';
+
+const reference = [
+  [
+    '统一工程 · 从空白工作台到混音',
+    [
+      ['建立工程', '先保存进行中的项目。在首页或工作台点「新建工程」，填写标题。第一轨可以直接画音符，无需导入 MIDI。已有 MIDI 可用工作台的「另存为工程」。切回曲库后，点「返回工程」继续。'],
+      ['选择轨道', '普通 MIDI 轨记录音高、时值、力度和控制事件。鼓组轨按键位选择打击乐器。空白音频轨、空白伴奏轨先预留位置，绑定录音或文件后才会有声音。要唱出旋律，选择旋律轨并点「复制到新歌声轨」，再选歌手。'],
+      ['四个视图', '在「编辑」写旋律，用「歌词」对齐字和音，用「分析」检查音域与节奏密度，最后到「编排」组织片段和音频采样。保存前回到各页复核编辑范围。调教和翻唱可从工作台直接进入。'],
+      ['工程与交付', '要继续编辑，保存 .fufumidi 工程。旧版 .fufu 从首页「导入旧工程」进入。MIDI 用于交换演奏事件，录音和人声成品另导音频。需要迁移时保留原始素材、声库与模型的来源和版本，先独立重开工程再清理临时目录。'],
+    ],
+  ],
+  [
+    '录音、切片和歌声的排错顺序',
+    [
+      ['没有输入', '在空白轨点「录音」，核对设备和麦克风权限。做两秒试录，停止后再决定是否保存入轨。无意收录他人谈话时丢弃重录。设备未接入时可直接添加已有音频。'],
+      ['采样出现爆音或节奏错位', '在「音 MAD 采样」先缩短选区，留意波形起点。给切片加少量淡入淡出，降低增益。核对起始拍、步长、重复次数。启用「颗粒拉伸至步长」后比较瞬态，短打击声可先关闭。试听跳过前导静音，输出文件按工程起始拍对齐。'],
+      ['资源已装，歌手仍然无声', '在「资源 → 模型管理 → 调教」选择正确的声库类别。DiffSinger 先试听并核对组件与声码器。OpenUtau 的 Worldline v11 需要谐波分离权重，卡片显示「需要修复」时先修复再启用。RVC 翻唱需要已有干声及获准使用的音色。'],
+      ['三种结果不要混淆', '局部试听用于判断一句的衔接。整轨渲染用于确认完整发音。混音时再决定是否勾选「混入工程 MIDI」。若旋律被重复播放，核对工程 MIDI 与伴奏文件是否含同一声部。'],
+      ['许可与署名', 'Ria 支持粤语、日语、普通话。按作者规范，公开音频须注明声库名，禁止用于 RVC、SVC 等变声处理。其他声库和录音逐项核对训练、变声、发布和商用权限。'],
+    ],
+  ],
+  [
+    "从手头的素材出发",
+    [
+      [
+        "MIDI 或卡拉 OK 事件文件",
+        "想听效果先导入曲库，去「音乐」选音源。要改音高、节奏、力度或控制器，进「工作台 → 编辑」。要交给只会播放音频的设备，最后到「创作 → 转换」渲染。MIDI 保存演奏指令，换一套音源可能听起来完全不同。"
+      ],
+      [
+        "一段录音",
+        "想得到音符就用「转录」，想保留原唱的时值和气息、改变音色就用「翻唱」。已经拿到纯人声时先跳过分离。把人声加入调教工程作音频参考，仍需准备可编辑的旋律和歌词才能驱动歌手。"
+      ],
+      [
+        "翻唱草稿与素材迁移",
+        "在翻唱页选择「另存翻唱草稿」，每个版本使用新文件名。草稿以 .fufucover 保存试听起点、分段、音色标识、变调和混音参数。选择「打开翻唱草稿」继续编辑。它包含本机音频路径，分享前请核对隐私和授权。单独保存源曲、人声、伴奏及成品。换电脑后重新导入获授权的音色，逐个重新关联缺失的音频，核对片段时长和输出目录。重新关联保留分段，另选一首音频会重置分段。有改动时先另存草稿再更新应用。关闭草稿不会删除文件。"
+      ],
+      [
+        "主唱和合唱的配比",
+        "在一个区间内选择两种不同的音色，再调节合唱电平。0 dB 表示两路等量混合，−6 dB 时合唱的振幅权重约为主唱的一半。可降到 −24 dB。只要主唱时，关闭这一段的合唱。只改合唱电平，其他输入和推理参数不变时，可复用已缓存的声部。"
+      ],
+      [
+        "谱面图片、PDF 或 MusicXML",
+        "扫描件和图片从「创作 → 变谱」识别。已有结构化谱面优先直接导入。只想看已有 MIDI 的谱子，选「音乐 → 乐谱」。分清读谱、识谱和制谱可省掉重复转换。"
+      ],
+      [
+        "歌词或一个想法",
+        "写好歌词要配唱，从调教的声部轨开始。没有旋律，可以先用编辑器画四个音，或在启用助手后生成候选 MIDI。把候选保存在独立文件，保留自己修改前的版本。"
+      ]
+    ]
+  ],
+  [
+    "第一次打开与日常操作",
+    [
+      [
+        "桌面和导航",
+        "第一次进入先选界面语言。左侧入口依次是首页、音乐、工作台、创作和资源。顶栏切换曲目标签，底栏看进度、播放和速度。文件导入后看顶栏当前曲目，再执行编辑、转换或调教，避免对错曲目操作。"
+      ],
+      [
+        "学习方式",
+        "按 F1 打开帮助。中文界面可直接进入音乐工坊，其他语言由导览中的中文课程按钮进入。点击「界面导览」查看分区高亮，方向键浏览。课程按关键词检索，答题正确记录一次。点「前往实操」关闭工坊并进入对应区域，完成后按 F1 返回。"
+      ],
+      [
+        "音频提示",
+        "每课都有文字提示。包含录音的版本可按「听讲解」点播或暂停。未附录音时，直接阅读本课提示，在「试听四拍」旁调节音量。音量滑块只控制讲解与课内四拍试听。第 2、5 课可试听操作前后的差别。主播放器正在播放时先暂停音乐。切课、离开或恢复播放会停止讲解。语音基于本地参考录音合成，字幕和步骤可独立使用。"
+      ],
+      [
+        "资源准备",
+        "普通 MIDI 练习可使用已有音源。钢琴转录、分离、识谱、歌声渲染和变声所需资源各不相同。按当前任务查看模型管理、音色工坊、资源管理或调教的声库页。下载结束后再确认可用状态。只安装当前需要的组件。"
+      ],
+      [
+        "后台任务",
+        "从底部任务摘要进入任务中心。先确认输入、状态、阶段和输出位置。长时间没有变化时记录阶段与最后几行日志，检查可用磁盘和资源。能取消时先取消，等待任务结束后再重试，避免两个任务同时写同一个文件。"
+      ]
+    ]
+  ],
+  [
+    "编辑、制谱与创作参数",
+    [
+      [
+        "音高与节奏",
+        "MIDI 音高编号每加 1 提高半音，增加 12 提高八度。移调整段时先排除鼓轨，检查最低、最高音。拍内时间以 tick 记录，固定速度时，秒数等于 tick 数除以每拍 tick 数再乘以 60/BPM。变速曲需按速度段分别计算。"
+      ],
+      [
+        "量化和力度",
+        "量化把起点或时值往节拍网格移动。先用选区和预览看变化，连音、切分、倚音可能需要保留原始偏移。力度影响起音表现，未必等同于音量。CC7 常用于通道音量，CC11 控制表情，CC64 控制延音踏板。"
+      ],
+      [
+        "曲谱与分轨",
+        "钢琴卷帘可看实际起音和时长。记谱会用附点、休止、连音表达节奏。相同演奏在两种视图里可能外观不同。分谱优先检查旋律范围，总谱检查跨轨对齐、速度和拍号。想继续制谱时优先交换 MusicXML。"
+      ],
+      [
+        "调教工程",
+        "先固定工程速度、伴奏起点和声部，再改歌词与音素。歌手与引擎按轨设置。检查声库可唱语言和音域。制作声库前先备份有使用许可的原始录音，保留采样标注和发音对应表。少量音素验证后再扩大采样范围。"
+      ],
+      [
+        "人声诊断",
+        "爆破音太靠前先查辅音时长。长音发抖先关掉额外颤音。只有句尾被切断时听独奏，再查下一音的重叠和分段边界。整句都晚检查音频偏移，越唱越晚则检查工程速度与原伴奏是否一致。"
+      ],
+      [
+        "交付选择",
+        "MIDI 便于再编辑。工程和引用素材用于继续制作。WAV 适合保留音频母版，分轨用于后期，MP4 适合带画面播放。音频响度目标只在相应导出选项里生效。渲染后独立重开成品，检查左右声道、强拍、尾音和总时长。"
+      ]
+    ]
+  ],
+  [
+    "平台、维护与故障恢复",
+    [
+      [
+        "选择助手入口",
+        "设置 → 功能中打开高级入口并按需启用 AI。可信本地适配程序会以当前用户权限运行。平台方式会把提示词及选定的音频发送到所配服务。首次提交用无个人信息的短片段，先核对授权、计费和数据保留。"
+      ],
+      [
+        "平台参数",
+        "@platform 需要支持相应输入与结构化返回的模型，音频为 WAV 或 MP3，上限 12 MiB。@midi-api 使用专用接口，音频上限 64 MiB。外部平台地址使用 HTTPS。密钥保留在启动环境，避免写进提示词、截图、URL 或日志。接口细节见仓库 docs/ai-workflows-710.md。"
+      ],
+      [
+        "模型慢或任务中断",
+        "先把素材缩到可复现的最短片段，记录引擎、采样率、时长和设备。只跑一个重任务，关闭多余动态背景和高分辨率预览。显存紧张时优先缩短分段，使用引擎实际提供的设备选项。保存成功结果后再处理失败项。"
+      ],
+      [
+        "存储、备份与更新",
+        "把源文件、编辑副本、工程、外部素材、成品分目录存放。在另一位置保存可验证的备份。清理前区分可重建缓存和模型、声库等资产。差分包依赖相应旧版本，不能随意解压覆盖。更新异常时记录当前和目标版本、错误阶段及日志，保留备份与回滚材料。"
+      ],
+      [
+        "求助时提供什么",
+        "附应用版本、系统、使用的引擎与模型版本、最短复现步骤、预期和实际结果。优先用《晨光》或可公开的短样本复现。删去账户、令牌、个人目录、私有服务地址和未获许可的录音后再分享。"
+      ]
+    ]
+  ]
+];
+const shortcuts = [
+  ['F1 / Esc', '打开帮助 / 退出引导'],
+  ['空格 / ← →', '播放或暂停 / 向前后定位'],
+  ['L / M', '循环 / 节拍器。轨道上的 M 按钮表示静音。'],
+  ['N / P / O', '下一曲 / 上一曲 / 切换播放模式'],
+  ['= / -', '提高 / 降低播放速度'],
+  ['Ctrl + K', '打开应用命令面板。编辑器自己的命令面板用 Ctrl + Shift + P。'],
+  ['Ctrl + T / Ctrl + W', '新建曲目标签 / 关闭标签'],
+  ['Ctrl + Shift + T', '恢复最近关闭的曲目标签'],
+  ['Ctrl + Tab / Ctrl + Shift + Tab', '下一标签 / 上一标签'],
+  ['Ctrl + 1 至 5', '切换首页、音乐、工作台、创作、资源'],
+  ['Ctrl + S', '编辑器中保存工程。直接编辑曲库 MIDI 时可能写回原文件。'],
+  ['Ctrl + Shift + S', '在编辑器中导出 MIDI，建议选择新文件名'],
+];
+const esc = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const number = i => String(i + 1).padStart(2,'0');
+const time = lessons.reduce((sum, l) => sum + l.min, 0);
+const midi = Buffer.from(morning());
+const nav = reference.map(([title], i) => '<a href="#ref'+i+'">'+title+'</a>').join('');
+const chapters = reference.map(([title,rows],i) => `<section id="ref${i}"><h2>${title}</h2>${rows.map(([label,body]) =>
+  `<h3>${esc(label)}</h3><p>${esc(body)}</p>`).join('')}</section>`).join('\n');
+const index = lessons.map((l,i) => (i && stageOf(i-1) === stageOf(i) ? '' : '<strong>'+stages[stageOf(i)]+'</strong>') +
+  `<a href="#${l.id}">${number(i)}　${esc(l.title)}</a>`).join('\n');
+const labHtml = id => {
+  const lab = studioLabs[id];
+  if (!lab) return '';
+  return '<h3>进阶练习 · '+esc(lab.title)+'</h3><ol>'+lab.steps.map(s=>'<li>'+esc(s)+'</li>').join('')+
+    '</ol><details><summary>'+esc(lab.task)+'</summary><p>'+esc(lab.target.map(i=>lab.choices[i]).join('、'))+
+    '　'+esc(lab.feedback)+'</p></details>';
+};
+const labSheet = id => {
+  const lab = studioLabs[id];
+  if (!lab) return '';
+  return ['### 进阶练习 · '+lab.title, lab.steps.map(step=>'- [ ] '+step).join('\n'), lab.task,
+    lab.choices.map(item=>'- [ ] '+item).join('\n')].join('\n\n')+'\n\n';
+};
+const content = lessons.map((l,i) => `<section class="lesson" id="${l.id}">
+  <small>${stages[stageOf(i)]}　 /　 ${number(i)}　 ·　 ${l.min} 分钟</small>
+  <h2>${esc(l.title)}</h2><b>${esc(l.where)}</b>
+  <blockquote>${esc(l.caption)}</blockquote>
+  <ol>${l.steps.map(s=>'<li>'+esc(s)+'</li>').join('')}</ol>
+  ${labHtml(l.id)}
+  <h3>完成标准</h3><p>${esc(l.check)}</p>
+  <h3>遇到问题</h3><p>${esc(l.help)}</p>
+  <details><summary>${esc(l.question)}</summary><p><b>${esc(l.answers[l.correct])}</b>　${esc(l.why)}</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>`).join('\n');
+const chart = '<svg viewBox="0 0 640 100" aria-hidden="true">' +
+  [60,64,67,69,67,64,62,60,62,65,69,67,64,62,60,55].map((pitch,i) =>
+    `<rect x="${i * 40 + (i === 1 ? 5 : 0)}" y="${(69-pitch)*5+4}" width="30" height="10" rx="4" fill="${i === 1 ? '#eaa934' : '#31a99c'}"/>`).join('') +
+  [0,1,2,3].map(i=>`<rect x="${i*160}" y="88" width="150" height="6" rx="3" fill="#749cc8"/>`).join('') + '</svg>';
+const manual = `<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FuFumidi 7.5 使用说明书与实操课</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#142849;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
+body>div{display:grid;grid-template-columns:16rem minmax(0,1fr);max-width:1180px;margin:auto}
+nav{padding:2rem 1rem;max-height:100vh;position:sticky;top:0;overflow:auto;font-size:.88rem}
+a{text-decoration:none;color:#105986}a:hover{text-decoration:underline}nav a,nav strong{display:block;padding:.26rem .4rem}
+nav strong{color:#546584;margin-top:1rem}main{padding:2rem}header,section{padding:2.2rem 3rem;margin-bottom:1.5rem;background:white;border-radius:14px}
+header{color:white;background:#15345a}header a{color:#fff;background:#096355;padding:.6rem .9rem;display:inline-block;border-radius:7px}
+h1,h2,h3{line-height:1.35;margin:.5em 0}h1{font-size:2rem}h2{font-size:1.6rem}h3{font-size:1.08rem;color:#145985;margin-top:1.4rem}
+p{margin:.65em 0}small{font-weight:bold;letter-spacing:.08em;color:#18695c}header small{color:#aee5da}
+li{padding:.3rem 0 .3rem .4rem}li::marker{font-weight:bold;color:#126a60}blockquote,details{background:#eff6f8;margin:1rem 0;padding:.8rem 1rem;border-left:3px solid #187565}
+summary{cursor:pointer;font-weight:bold}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #d2dfed}th{width:34%}.back{font-size:.9rem}
+@media(max-width:800px){body>div{display:block}nav{position:static;max-height:36vh}main,header,section{padding:1rem}}
+header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
+@page{size:A4;margin:18mm 20mm 19mm;@bottom-left{content:"FUFUMIDI    /    7.5     +     音乐工坊";font:9pt "Microsoft YaHei";color:#46627a}@bottom-right{content:counter(page)"  /  "counter(pages);font:9pt Arial;color:#46627a}}
+@media print{.notes{display:block;color:#456273;margin-top:2.5rem;font-size:10pt}.toc{display:block;columns:2;column-gap:2rem;margin-top:2rem}.toc strong,.toc a{display:block;line-height:1.65;font-size:10.5pt}.toc strong{margin-top:.6rem;break-after:avoid}.lesson{font-size:12pt}.lesson h2{font-size:22pt}.lesson li{padding:.55rem 0}.lesson h3{margin-top:2rem}header{border-top:4pt solid #15345a!important;padding-top:6mm!important}header svg{max-width:130mm}body{background:white;font-size:11pt;color:#111}body>div{display:block}nav,.back,header a{display:none}main,header,section{margin:0;padding:0;background:none;color:#111}section{break-before:page}h2,h3{break-after:avoid}p,li,details{break-inside:avoid}header small{color:#111}details:not([open])>*:not(summary){display:block}details::details-content{content-visibility:visible}}
+</style>
+<div id="top"><nav aria-label="目录"><strong>使用说明书</strong>${nav}<a href="#keys">快捷键与课程路线</a>${index}</nav>
+<main><header><small>FUFUMIDI　/　7.5.0　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
+<p>使用说明书与 21 节实操课　·　另附 6 个进阶练习　·　基础课约 ${time} 分钟</p>
+<p>初次使用请从第 1 课开始。按目录或 Ctrl + F 查功能，按 Ctrl + P 打印。配套练习曲可从桌面版的「帮助 → 音乐工坊」或离线网页版保存。</p>
+<a download="Morning.mid" href="data:audio/midi;base64,${midi.toString('base64')}">保存配套练习曲《晨光》 ↓</a>
+${chart}<p>双轨 · 八小节 · 100 BPM　第二个音故意晚了 60 tick，留给你在第 5 课修正。</p></header><div class="toc"><strong>使用说明书</strong>${nav}<a href="#keys">快捷键与课程路线</a>${index}</div>
+${chapters}
+<section id="keys"><h2>常用快捷键</h2><p>下表为默认操作。自定义快捷键、文本框和编辑器焦点会改变部分按键的行为。</p>
+<table>${shortcuts.map(([k,v])=>'<tr><th scope="row">'+esc(k)+'</th><td>'+esc(v)+'</td></tr>').join('')}</table>
+<h3>按目标选择课程</h3><ul><li>第一次做短片，依次学 1、2、3、5、17、21。</li>
+<li>从空白工程开始，到第 1、5、8 课完成建轨、录音与切片，再到第 11、12、13 课练习配唱与翻唱。</li>
+<li>想学制谱，从 4 到 10，手头有录音先试 9，有纸谱先试 10。</li>
+<li>做歌声合成或翻唱，先练 5 和 6，再进入 11 到 14。</li>
+<li>接入助手，先读平台要求，再学 15、16。维护与更新看 18 到 20。</li></ul>
+<p>石阶创意由音跃Animato 提供，光尾创意由 Maple-Kaede 提供。使用第三方素材、声库或插件时请核对许可。</p></section>
+${content}</main></div></html>\n`;
+const workbook = `# FuFumidi 7.5 实操课程与练习册
+
+桌面版 · 21 课与 6 个进阶练习 · 约 ${time} 分钟。配套 [使用说明书](./FuFumidi-7.5-manual.html) 和 [原创练习曲《晨光》](./Morning.mid)。
+
+默认按 F1 或点击左侧问号打开帮助。选择音乐工坊，先做每课的三步练习，再答题。第 1、5、8、11、12、13 课附进阶操作，另计练习时间。软件只记录答题进度。请在此处勾选实操成果，并在自己的目录保留阶段文件。第 9 至 16 课中，有些步骤需要额外的引擎、获准使用的音频或可选平台。没有这些条件可先练习判断与排错，实际操作留到条件齐备后再验收。
+
+## 课程进度
+
+${lessons.map((l,i)=>`- [ ] ${number(i)}　[${l.title}](#lesson-${i+1}) · ${l.min} 分钟`).join('\n')}
+
+${lessons.map((l,i)=>`<a id="lesson-${i+1}"></a>
+
+## ${number(i)}　${l.title}
+
+${stages[stageOf(i)]} · ${l.where} · ${l.min} 分钟
+
+> ${l.caption}
+
+${l.steps.map((s,k)=> (k+1)+'. '+s).join('\n')}
+
+${labSheet(l.id)}**实操自查**　${l.check}
+
+**排错**　${l.help}
+
+**随堂题**　${l.question}
+
+${l.answers.map((a,n)=>'- '+ 'ABC'[n] +'. '+a).join('\n')}`).join('\n\n')}
+
+## 毕业作品检查表
+
+- [ ] 保存原始素材与工作稿，记录所用音源、模型和授权范围。
+- [ ] 重新打开 MIDI，第二个音从 480 tick 开始，两个声部完整。
+- [ ] 四个字与前四拍对应，第五小节八个音都能听清。
+- [ ] 视频可在独立播放器播放，开头、最密段、结尾均已核对。
+- [ ] 进阶配唱另交纯人声和混音对照，注明实际完成与未做项目。
+
+## 进阶练习核对
+
+${lessons.filter(l=>studioLabs[l.id]).map(({id})=> {
+  const lab = studioLabs[id];
+  return '- **'+lab.title+'**　'+lab.target.map(i=>lab.choices[i]).join('、')+'。'+lab.feedback;
+}).join('\n')}
+
+## 答案与解析
+
+${lessons.map((l,i)=>`${i+1}. **${'ABC'[l.correct]}　${l.answers[l.correct]}**　${l.why}`).join('\n')}
+`;
+for (const [name, data] of [['Morning.mid', midi], ['FuFumidi-7.5-manual.html', manual], ['FuFumidi-7.5-course.md', workbook]]) {
+  const file = new URL('../docs/' + name, import.meta.url);
+  if (process.argv.includes('--check')) {
+    if (!readFileSync(file).equals(Buffer.from(data))) throw new Error('Regenerate ' + name);
+  } else if (!existsSync(file) || !readFileSync(file).equals(Buffer.from(data))) writeFileSync(file, data);
+}

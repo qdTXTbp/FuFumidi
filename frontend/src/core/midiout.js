@@ -37,6 +37,8 @@ export function midiOutOff(ch, key, audioTime, audioNow) {
 //   同时复位踏板（CC64/65/66），否则音源内部的 sustain 会把后续音符继续挂住。
 export function midiAllOff() {
   if (!midiOut) return;
+  // Remove queued future note-ons before sending the emergency releases.
+  try { midiOut.clear?.(); } catch {}
   for (let ch = 0; ch < 16; ch++) {
     for (const cc of [64, 65, 66, 123, 120]) {
       try { midiOut.send([0xb0 | ch, cc, 0]); } catch (e) {}

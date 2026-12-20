@@ -137,6 +137,7 @@ def _resolve_params(args, mode):
         if args.maximum_frequency is not None: p["maximum_frequency"] = args.maximum_frequency or None
         if args.no_melodia: p["melodia_trick"] = False
         if getattr(args, "multiple_pitch_bends", False): p["multiple_pitch_bends"] = True
+        if getattr(args, "suppress_octaves", False): p["suppress_octaves"] = True
         if args.tempo is not None: p["midi_tempo"] = args.tempo
     elif mode == "piano":
         if args.onset_threshold is not None: p["onset_threshold"] = args.onset_threshold
@@ -183,6 +184,9 @@ def _resolve_params(args, mode):
     if getattr(args, "no_velnorm", False): p["normalize_vel"] = False
     # 子模型选择：universal → basic / muscriptor；piano → piano_pt / aria / transkun
     if getattr(args, "model", None): p["model"] = args.model
+    if mode == "universal" and p.get("model", "basic") == "basic":
+        if getattr(args, "basic_device", None) in ("auto", "cpu"):
+            p["device"] = args.basic_device
     if getattr(args, "model_size", None): p["model_size"] = args.model_size
     # muscriptor 批量推理（0=关闭边界质量优先；>=2 开启批量吞吐）
     _mb = getattr(args, "muscriptor_batch", None)
@@ -492,6 +496,8 @@ def build_parser():
     g = parser.add_argument_group("通用/分离（basic-pitch）参数")
     g.add_argument("--segment-sec", dest="segment_sec", type=float, default=None,
                    help="识别片段长度（秒，所有转录模型）：0/不传 = 各模型原生块长（默认，不开启）")
+    g.add_argument("--basic-device", choices=["auto", "cpu"], default=None,
+                   help="Basic Pitch device preference (auto or CPU only)")
     g.add_argument("--memory-mode", dest="memory_mode", choices=["auto", "low", "allow"], default=None,
                    help="显存策略：low=低显存自动降批（推荐）/ allow=允许驱动借用系统内存 / auto=默认")
     g.add_argument("--timbre-stabilize", action="store_true",
@@ -503,6 +509,7 @@ def build_parser():
     g.add_argument("--max-freq", "--maximum-frequency", dest="maximum_frequency",
                    type=float, default=None, help="最高音高(Hz)，0=不限")
     g.add_argument("--no-melodia", action="store_true", help="关闭旋律增强")
+    g.add_argument("--suppress-octaves", action="store_true", help="Basic Pitch：减少同时起音的弱高八度误音")
     g.add_argument("--multiple-pitch-bends", dest="multiple_pitch_bends", action="store_true",
                    help="[basic] 允许同一音符挂多条弯音曲线")
     g.add_argument("--beat-grid", action="store_true",
@@ -619,6 +626,7 @@ def cmd_worker():
                 # 多条弯音（basic-pitch 唯一没转发的用户可见参数）：漏了这一项时
                 # 界面勾了也到不了引擎，basic-pitch 会一直按默认 False 跑。
                 multiple_pitch_bends=bool(req.get('multiple_pitch_bends')),
+                suppress_octaves=bool(req.get('suppress_octaves')),
                 tempo=req.get('tempo'),
                 model=req.get('model'),
                 model_size=req.get('model_size'),
@@ -642,6 +650,7 @@ def cmd_worker():
                 # 识别片段长度：漏这一项时界面滑条调了也到不了引擎
                 segment_sec=req.get('segment_sec'),
                 memory_mode=req.get('memory_mode'),
+                basic_device=req.get('basic_device'),
                 timbre_stabilize=bool(req.get('timbre_stabilize')),
                 # ④ 批 B：MuScriptor 生成参数（漏一项界面调了也不生效 —— 同上面几条的坑）
                 temperature=req.get('temperature'),

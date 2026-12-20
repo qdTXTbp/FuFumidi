@@ -40,11 +40,27 @@ function packagesFor(assets, current, platform = process.platform, arch = proces
   });
 }
 
-function checkSpace(root, entries) {
+function checkSpace(root, entries, database) {
   let required = 32 * 1024 * 1024;
   for (const entry of entries) {
     required += entry.header.size;
     required += fs.statSync(path.join(root, entry.entryName), { throwIfNoEntry: false })?.size || 0;
+  }
+  // The worker keeps the original library plus a second copy while restoring.
+  // Its volume can be different from both the download and program volumes.
+  const library = database && fs.statSync(database, { throwIfNoEntry: false });
+  if (library) {
+    const reserve = 2 * library.size;
+    if (fs.statSync(root).dev === library.dev) required += reserve;
+    else {
+      const space = fs.statfsSync(path.dirname(database));
+      const needed = reserve + 32 * 1024 * 1024;
+      if (space.bavail * space.bsize < needed) {
+        throw Object.assign(new Error('Insufficient library rollback space'), {
+          code: 'ENOSPC', volume: 'library', required: needed,
+        });
+      }
+    }
   }
   const stats = fs.statfsSync(root);
   if (stats.bavail * stats.bsize < required) {
@@ -150,7 +166,7 @@ function prepareInner(opts) {
     assertPlainPath(root, file);
   }
   fs.accessSync(dataRoot, fs.constants.R_OK);
-  const stagingBytes = checkSpace(root, entries);
+  const stagingBytes = checkSpace(root, entries, database);
   const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
   try {
     const extracted = safeExtractAllTo(zip, path.join(work, 'stage'), {
@@ -158,7 +174,7 @@ function prepareInner(opts) {
     });
     if (!extracted.ok) throw new Error(extracted.error);
     for (const file of files) hashes[file] = hashFile(path.join(work, 'stage', file));
-    const state = { stagingBytes, work, root, dataRoot, version, previousDbMode, database, files, hashes, pid: process.pid, token: crypto.randomUUID() };
+    const state = { rollbackFormat: 2, stagingBytes, work, root, dataRoot, version, previousDbMode, database, files, hashes, pid: process.pid, token: crypto.randomUUID() };
     fs.writeFileSync(path.join(work, 'transaction.json'), JSON.stringify(state), { flag: 'wx' });
     return state;
   } catch (error) {
@@ -169,22 +185,65 @@ function prepareInner(opts) {
 
 function psSingle(value) { return "'" + String(value).replace(/'/g, "''") + "'"; }
 
-function launch(state, recover = false) {
-  const script = path.join(state.work, 'apply.ps1');
-  if (!recover) fs.copyFileSync(path.join(__dirname, 'update-transaction.ps1'), script);
-  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  // The WMI worker does not inherit Electron's environment. Persist the
-  // FUFUMIDI_* overrides (E2E data root, install root, plugin dirs, ...) in a
-  // wrapper so the restarted app resolves the same data/plugin paths.
-  const envKeys = Object.keys(process.env)
-    .filter((key) => /^FUFUMIDI_[A-Z0-9_]+$/.test(key) && key !== 'FUFUMIDI_UPDATE_WORK' && key !== 'FUFUMIDI_UPDATE_TOKEN')
-    .sort();
-  const entry = path.join(state.work, 'worker-entry.ps1');
+// WMI starts outside Electron's environment. Only preserve documented path
+// overrides and startup switches. Never enumerate credentials or AI settings.
+const RESTART_ENV = [
+  'CACHE_DIR', 'DATA_ROOT', 'DIFFSINGER_ROOT', 'DIFFSINGER_VB_DIR', 'DISABLE_GPU',
+  'E2E', 'E2E_DATA_ROOT', 'GPU_KINDS', 'INSTALL_ROOT', 'MIDI_DIR', 'MODELS_BUNDLED_DIR',
+  'MODELS_DIR', 'NO_HOTPATCH', 'PLUGIN_DIRS', 'PLUGIN_PYTHON', 'PYTHON', 'SAFE_GPU',
+  'SETTINGS_PATH', 'SOUNDFONTS_DIR', 'TEMP_DIR', 'WE_DIR',
+];
+
+function workerEntry(script, recover, env) {
   const lines = ['$ErrorActionPreference = "Stop"'];
-  for (const key of envKeys) lines.push('$env:' + key + ' = ' + psSingle(process.env[key]));
+  for (const name of RESTART_ENV) {
+    const key = 'FUFUMIDI_' + name;
+    const value = env[key];
+    if (typeof value === 'string') lines.push('$env:' + key + ' = ' + psSingle(value));
+  }
   lines.push('& ' + psSingle(script) + (recover ? ' -Recover -ParentPid ' + process.pid : ''));
   lines.push('exit $LASTEXITCODE');
-  fs.writeFileSync(entry, '\uFEFF' + lines.join('\r\n') + '\r\n', 'utf8');
+  return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+function launch(state, recover = false) {
+  const script = path.join(state.work, 'apply.ps1');
+  // An interrupted 7.0 upgrade left its original (journal-only) recovery
+  // script here. Never re-run that copy: use the current packaged worker.
+  if (recover) {
+    const root = path.dirname(state.work);
+    const equal = (a,b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+    assertPlainPath(root, path.basename(state.work));
+    for (const file of ['transaction.json', 'apply.ps1', 'worker-entry.ps1', 'stage', 'backup', 'recovered-additions'])
+      assertPlainPath(state.work, file);
+    const record = JSON.parse(fs.readFileSync(path.join(state.work, 'transaction.json'), 'utf8'));
+    if (!equal(record.root, root) || !equal(record.work, state.work)) throw new Error('Update recovery path mismatch');
+    validateFiles(record.files, false);
+    // Electron treats app.asar as a directory. Check the physical files.
+    const previous = process.noAsar;
+    process.noAsar = true;
+    try {
+      for (const file of record.files) {
+        const data = path.resolve(record.dataRoot).toLowerCase();
+        const target = path.resolve(root, file).toLowerCase();
+        if (target === data || target.startsWith(data + path.sep)) throw new Error('Recovery target overlaps data directory');
+        assertPlainPath(root, file);
+        for (const folder of ['stage', 'backup', 'recovered-additions'])
+          assertPlainPath(path.join(state.work, folder), file);
+      }
+    } finally {
+      if (previous === undefined) delete process.noAsar;
+      else process.noAsar = previous;
+    }
+  }
+  const incoming = path.join(state.work, 'worker-' + crypto.randomUUID() + '.tmp');
+  fs.copyFileSync(path.join(__dirname, 'update-transaction.ps1'), incoming, fs.constants.COPYFILE_EXCL);
+  // A retry may start from the restored 7.0 ASAR, which reuses apply.ps1.
+  // Publish the complete worker before any program files can be restored.
+  fs.renameSync(incoming, script);
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const entry = path.join(state.work, 'worker-entry.ps1');
+  fs.writeFileSync(entry, workerEntry(script, recover, process.env), 'utf8');
   // Electron/Windows puts spawned children in a job object that is killed as
   // soon as the main process exits. A directly spawned PowerShell worker would
   // write started/waiting, then die before it could replace files (observed).
@@ -265,8 +324,20 @@ async function acknowledge({ work, token, db }) {
   const result = path.join(path.dirname(work), '.fufumidi-update-result.json');
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const record = JSON.parse(fs.readFileSync(result, 'utf8').replace(/^\uFEFF/, ''));
-    if (record.work === work && record.phase === 'complete') {
+    // The Windows worker replaces this file while we poll. A missing or
+    // temporarily locked path is not proof of either commit or rollback.
+    let raw;
+    try { raw = fs.readFileSync(result, 'utf8'); }
+    catch (error) {
+      if (['ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code)) continue;
+      throw error;
+    }
+    const record = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (record.work !== work) continue;
+    if (record.phase === 'rolledBack' || record.phase === 'rollbackFailed') {
+      throw new Error('Update did not commit: ' + record.phase);
+    }
+    if (record.phase === 'complete') {
       db.commitUpdate();
       delete process.env.FUFUMIDI_UPDATE_WORK;
       delete process.env.FUFUMIDI_UPDATE_TOKEN;
@@ -299,4 +370,4 @@ function checkRuntimeRequirements(root, appPath) {
   return req;
 }
 
-module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, launch, verifyStartup, acknowledge, recoverInterrupted, checkRuntimeRequirements };
+module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, workerEntry, launch, verifyStartup, acknowledge, recoverInterrupted, checkRuntimeRequirements };

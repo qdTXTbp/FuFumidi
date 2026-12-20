@@ -7,7 +7,8 @@
 // ★ 2026-10-17（用户："音符瀑布背景允许设定动态壁纸"）：新增 `wallpaper` 档 —— 拿应用**壁纸库**
 //   里的动态壁纸（视频）当瀑布流背景。与应用整窗背景（App.vue 的 custom_wallpaper）**互相独立**：
 //   两处各挑各的，谁也不覆盖谁。
-import { reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
+import { visualLayout } from '../core/viz/dashboard.js';
 import { defineStore } from 'pinia';
 import { t } from '../core/i18n.js';
 import { useAppStore } from './app';
@@ -105,6 +106,14 @@ export const useVizBgStore = defineStore('vizbg', () => {
   const app = useAppStore();
   const settingsStore = useSettingsStore();
   const bg = reactive(read());
+  const layout = reactive(visualLayout());
+  const layoutKey = 'fufumidi_viz_layout_v1';
+  try { Object.assign(layout, visualLayout(JSON.parse(localStorage.getItem(layoutKey) || '{}'))); }
+  catch (e) { /* 损坏的偏好使用默认布局 */ }
+  watch(layout, () => {
+    try { localStorage.setItem(layoutKey, JSON.stringify(visualLayout(layout))); }
+    catch (e) { /* 隐私模式下本次会话仍有效 */ }
+  });
   // ★ 解码后的图片**不进响应式**：HTMLImageElement 被 Proxy 包住后 drawImage 会抛
   //   （Illegal invocation），所以它住在闭包里，只通过 imageEl()/drawOpts() 取。
   let image: HTMLImageElement | null = null;
@@ -535,7 +544,7 @@ export const useVizBgStore = defineStore('vizbg', () => {
     }
   }
 
-  return { bg, BG_MODES, FX_ITEMS, FX_PARAMS, FX_COLORBY, VIZ_THEMES,
+  return { bg, layout, BG_MODES, FX_ITEMS, FX_PARAMS, FX_COLORBY, VIZ_THEMES,
            userThemes, themeName, vizTheme, setVizTheme, themeList, applyTheme, saveTheme, deleteTheme,
            ssaa, setSsaa,
            save, drawOpts, fxOpts, setFx, setFxAny, resetFx, imageEl,

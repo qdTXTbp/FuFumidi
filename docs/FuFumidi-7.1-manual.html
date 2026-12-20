@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FuFumidi 7.1 使用说明书与实操课</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#142849;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
+body>div{display:grid;grid-template-columns:16rem minmax(0,1fr);max-width:1180px;margin:auto}
+nav{padding:2rem 1rem;max-height:100vh;position:sticky;top:0;overflow:auto;font-size:.88rem}
+a{text-decoration:none;color:#105986}a:hover{text-decoration:underline}nav a,nav strong{display:block;padding:.26rem .4rem}
+nav strong{color:#546584;margin-top:1rem}main{padding:2rem}header,section{padding:2.2rem 3rem;margin-bottom:1.5rem;background:white;border-radius:14px}
+header{color:white;background:#15345a}header a{color:#fff;background:#096355;padding:.6rem .9rem;display:inline-block;border-radius:7px}
+h1,h2,h3{line-height:1.35;margin:.5em 0}h1{font-size:2rem}h2{font-size:1.6rem}h3{font-size:1.08rem;color:#145985;margin-top:1.4rem}
+p{margin:.65em 0}small{font-weight:bold;letter-spacing:.08em;color:#18695c}header small{color:#aee5da}
+li{padding:.3rem 0 .3rem .4rem}li::marker{font-weight:bold;color:#126a60}blockquote,details{background:#eff6f8;margin:1rem 0;padding:.8rem 1rem;border-left:3px solid #187565}
+summary{cursor:pointer;font-weight:bold}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #d2dfed}th{width:34%}.back{font-size:.9rem}
+@media(max-width:800px){body>div{display:block}nav{position:static;max-height:36vh}main,header,section{padding:1rem}}
+header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
+@page{size:A4;margin:18mm 20mm 19mm;@bottom-left{content:"FUFUMIDI    /    7.1     +     音乐工坊";font:9pt "Microsoft YaHei";color:#46627a}@bottom-right{content:counter(page)"  /  "counter(pages);font:9pt Arial;color:#46627a}}
+@media print{.notes{display:block;color:#456273;margin-top:2.5rem;font-size:10pt}.toc{display:block;columns:2;column-gap:2rem;margin-top:2rem}.toc strong,.toc a{display:block;line-height:1.65;font-size:10.5pt}.toc strong{margin-top:.6rem;break-after:avoid}.lesson{font-size:12pt}.lesson h2{font-size:22pt}.lesson li{padding:.55rem 0}.lesson h3{margin-top:2rem}header{border-top:4pt solid #15345a!important;padding-top:6mm!important}header svg{max-width:130mm}body{background:white;font-size:11pt;color:#111}body>div{display:block}nav,.back,header a{display:none}main,header,section{margin:0;padding:0;background:none;color:#111}section{break-before:page}h2,h3{break-after:avoid}p,li,details{break-inside:avoid}header small{color:#111}details:not([open])>*:not(summary){display:block}details::details-content{content-visibility:visible}}
+</style>
+<div id="top"><nav aria-label="目录"><strong>使用说明书</strong><a href="#ref0">从手头的素材出发</a><a href="#ref1">第一次打开与日常操作</a><a href="#ref2">编辑、制谱与创作参数</a><a href="#ref3">平台、维护与故障恢复</a><a href="#keys">快捷键与课程路线</a><strong>入门与读谱</strong><a href="#library">01　第一次播放《晨光》</a>
+<a href="#play">02　听出旋律和伴奏</a>
+<a href="#viz">03　让画面跟上节拍</a>
+<a href="#score">04　跟谱练一小节</a>
+<strong>工作台</strong><a href="#edit">05　修正一个迟到的音</a>
+<a href="#lyrics">06　让四个字落在拍上</a>
+<a href="#analyze">07　定位难演奏的段落</a>
+<a href="#arrange">08　把两段旋律接起来</a>
+<strong>转录与识谱</strong><a href="#transcribe">09　把录音整理成 MIDI</a>
+<a href="#omr">10　从纸谱到可编辑音符</a>
+<strong>调教与翻唱</strong><a href="#singer">11　让声库唱出第一句</a>
+<a href="#pitch">12　乐句、滑音与颤音</a>
+<a href="#cover">13　做一段十五秒翻唱</a>
+<a href="#mix">14　分段配唱与混音</a>
+<strong>助手与交付</strong><a href="#ai">15　让助手写八小节</a>
+<a href="#batch">16　替代转录与批量验收</a>
+<a href="#convert">17　导出音频和可视化视频</a>
+<strong>维护与毕业</strong><a href="#plugins">18　装好资源并排查插件</a>
+<a href="#appearance">19　搭建专注的工作区</a>
+<a href="#update">20　更新前后保护工程</a>
+<a href="#finale">21　毕业作品 · 八小节短片</a></nav>
+<main><header><small>FUFUMIDI　/　7.1.0　·　预览版</small><h1>从第一颗音符到一支短片</h1>
+<p>使用说明书与 21 节实操课　·　约 152 分钟</p>
+<p>初次使用请从第 1 课开始。按目录或 Ctrl + F 查功能，按 Ctrl + P 打印。配套练习曲可从桌面版的 F1 音乐工坊或离线网页版保存。</p>
+<a download="Morning.mid" href="data:audio/midi;base64,TVRoZAAAAAYAAQACAeBNVHJrAAABSgD/AwZNZWxvZHkA/1EDCSfAAP9YBAQCGAgAwAAAkDxggmiAPECBNJBAS4JogEBAPJBDS4JogENAeJBFS4JogEVAeJBDYIJogENAeJBAS4JogEBAeJA+S4JogD5AeJA8S4JogDxAeJA+YIJogD5AeJBBS4JogEFAeJBFS4JogEVAeJBDS4JogENAeJBAYIJogEBAeJA+S4JogD5AeJA8S4JogDxAeJA3S4JogDdAeJA8YIE0gDxAPJA+S4E0gD5APJBAS4E0gEBAPJBBS4E0gEFAPJBDS4E0gENAPJBFS4E0gEVAPJBHS4E0gEdAPJBIS4E0gEhAPJBHYIJogEdAeJBDS4JogENAeJBAS4JogEBAeJA+S4JogD5AeJBBYIJogEFAeJBAS4JogEBAeJA+S4JogD5AeJA7S4JogDtAeJA8YI8AgDxAAP8vAE1UcmsAAABXAP8DBEJhc3MAwSAAkTBAjgiBMEB4kS1AjgiBLUB4kTJAjgiBMkB4kStAjgiBK0B4kTBAjgiBMEB4kS1AjgiBLUB4kStAjgiBK0B4kTBAjgiBMEAA/y8A">保存配套练习曲《晨光》 ↓</a>
+<svg viewBox="0 0 640 100" aria-hidden="true"><rect x="0" y="49" width="30" height="10" rx="4" fill="#31a99c"/><rect x="45" y="29" width="30" height="10" rx="4" fill="#eaa934"/><rect x="80" y="14" width="30" height="10" rx="4" fill="#31a99c"/><rect x="120" y="4" width="30" height="10" rx="4" fill="#31a99c"/><rect x="160" y="14" width="30" height="10" rx="4" fill="#31a99c"/><rect x="200" y="29" width="30" height="10" rx="4" fill="#31a99c"/><rect x="240" y="39" width="30" height="10" rx="4" fill="#31a99c"/><rect x="280" y="49" width="30" height="10" rx="4" fill="#31a99c"/><rect x="320" y="39" width="30" height="10" rx="4" fill="#31a99c"/><rect x="360" y="24" width="30" height="10" rx="4" fill="#31a99c"/><rect x="400" y="4" width="30" height="10" rx="4" fill="#31a99c"/><rect x="440" y="14" width="30" height="10" rx="4" fill="#31a99c"/><rect x="480" y="29" width="30" height="10" rx="4" fill="#31a99c"/><rect x="520" y="39" width="30" height="10" rx="4" fill="#31a99c"/><rect x="560" y="49" width="30" height="10" rx="4" fill="#31a99c"/><rect x="600" y="74" width="30" height="10" rx="4" fill="#31a99c"/><rect x="0" y="88" width="150" height="6" rx="3" fill="#749cc8"/><rect x="160" y="88" width="150" height="6" rx="3" fill="#749cc8"/><rect x="320" y="88" width="150" height="6" rx="3" fill="#749cc8"/><rect x="480" y="88" width="150" height="6" rx="3" fill="#749cc8"/></svg><p>双轨 · 八小节 · 100 BPM　第二个音故意晚了 60 tick，留给你在第 5 课修正。</p></header><div class="toc"><strong>使用说明书</strong><a href="#ref0">从手头的素材出发</a><a href="#ref1">第一次打开与日常操作</a><a href="#ref2">编辑、制谱与创作参数</a><a href="#ref3">平台、维护与故障恢复</a><a href="#keys">快捷键与课程路线</a><strong>入门与读谱</strong><a href="#library">01　第一次播放《晨光》</a>
+<a href="#play">02　听出旋律和伴奏</a>
+<a href="#viz">03　让画面跟上节拍</a>
+<a href="#score">04　跟谱练一小节</a>
+<strong>工作台</strong><a href="#edit">05　修正一个迟到的音</a>
+<a href="#lyrics">06　让四个字落在拍上</a>
+<a href="#analyze">07　定位难演奏的段落</a>
+<a href="#arrange">08　把两段旋律接起来</a>
+<strong>转录与识谱</strong><a href="#transcribe">09　把录音整理成 MIDI</a>
+<a href="#omr">10　从纸谱到可编辑音符</a>
+<strong>调教与翻唱</strong><a href="#singer">11　让声库唱出第一句</a>
+<a href="#pitch">12　乐句、滑音与颤音</a>
+<a href="#cover">13　做一段十五秒翻唱</a>
+<a href="#mix">14　分段配唱与混音</a>
+<strong>助手与交付</strong><a href="#ai">15　让助手写八小节</a>
+<a href="#batch">16　替代转录与批量验收</a>
+<a href="#convert">17　导出音频和可视化视频</a>
+<strong>维护与毕业</strong><a href="#plugins">18　装好资源并排查插件</a>
+<a href="#appearance">19　搭建专注的工作区</a>
+<a href="#update">20　更新前后保护工程</a>
+<a href="#finale">21　毕业作品 · 八小节短片</a></div>
+<section id="ref0"><h2>从手头的素材出发</h2><h3>MIDI 或卡拉 OK 事件文件</h3><p>想听效果先导入曲库，去「音乐」选音源。要改音高、节奏、力度或控制器，进「工作台 → 编辑」。要交给只会播放音频的设备，最后到「创作 → 转换」渲染。MIDI 保存演奏指令，换一套音源可能听起来完全不同。</p><h3>一段录音</h3><p>想得到音符就用「转录」，想保留原唱的时值和气息、改变音色就用「翻唱」。已经拿到纯人声时先跳过分离。把人声加入调教工程作音频参考，仍需准备可编辑的旋律和歌词才能驱动歌手。</p><h3>翻唱草稿与素材迁移</h3><p>在翻唱页选择「另存翻唱草稿」，每个版本使用新文件名。草稿以 .fufucover 保存试听起点、分段、音色标识、变调和混音参数。选择「打开翻唱草稿」继续编辑。它包含本机音频路径，分享前请核对隐私和授权。单独保存源曲、人声、伴奏及成品。换电脑后重新导入获授权的音色，逐个重新关联缺失的音频，核对片段时长和输出目录。重新关联保留分段，另选一首音频会重置分段。有改动时先另存草稿再更新应用。关闭草稿不会删除文件。</p><h3>主唱和合唱的配比</h3><p>在一个区间内选择两种不同的音色，再调节合唱电平。0 dB 表示两路等量混合，−6 dB 时合唱的振幅权重约为主唱的一半。可降到 −24 dB。只要主唱时，关闭这一段的合唱。只改合唱电平，其他输入和推理参数不变时，可复用已缓存的声部。</p><h3>谱面图片、PDF 或 MusicXML</h3><p>扫描件和图片从「创作 → 变谱」识别。已有结构化谱面优先直接导入。只想看已有 MIDI 的谱子，选「音乐 → 乐谱」。分清读谱、识谱和制谱可省掉重复转换。</p><h3>歌词或一个想法</h3><p>写好歌词要配唱，从调教的声部轨开始。没有旋律，可以先用编辑器画四个音，或在启用助手后生成候选 MIDI。把候选保存在独立文件，保留自己修改前的版本。</p></section>
+<section id="ref1"><h2>第一次打开与日常操作</h2><h3>桌面和导航</h3><p>第一次进入先选界面语言。左侧入口依次是首页、音乐、工作台、创作和资源。顶栏切换曲目标签，底栏看进度、播放和速度。文件导入后看顶栏当前曲目，再执行编辑、转换或调教，避免对错曲目操作。</p><h3>学习方式</h3><p>按 F1 打开帮助。中文界面可直接进入音乐工坊，其他语言由导览中的中文课程按钮进入。点击「界面导览」查看分区高亮，方向键浏览。课程按关键词检索，答题正确记录一次。点「前往实操」关闭工坊并进入对应区域，完成后按 F1 返回。</p><h3>音频提示</h3><p>每课都有文字提示。包含录音的版本可按「听讲解」点播或暂停。未附录音时，直接阅读本课提示，在「试听四拍」旁调节音量。音量滑块只控制讲解与课内四拍试听。第 2、5 课可试听操作前后的差别。主播放器正在播放时先暂停音乐。切课、离开或恢复播放会停止讲解。语音基于本地参考录音合成，字幕和步骤可独立使用。</p><h3>资源准备</h3><p>普通 MIDI 练习可使用已有音源。钢琴转录、分离、识谱、歌声渲染和变声所需资源各不相同。按当前任务查看模型管理、音色工坊、资源管理或调教的声库页。下载结束后再确认可用状态。只安装当前需要的组件。</p><h3>后台任务</h3><p>从底部任务摘要进入任务中心。先确认输入、状态、阶段和输出位置。长时间没有变化时记录阶段与最后几行日志，检查可用磁盘和资源。能取消时先取消，等待任务结束后再重试，避免两个任务同时写同一个文件。</p></section>
+<section id="ref2"><h2>编辑、制谱与创作参数</h2><h3>音高与节奏</h3><p>MIDI 音高编号每加 1 提高半音，增加 12 提高八度。移调整段时先排除鼓轨，检查最低、最高音。拍内时间以 tick 记录，固定速度时，秒数等于 tick 数除以每拍 tick 数再乘以 60/BPM。变速曲需按速度段分别计算。</p><h3>量化和力度</h3><p>量化把起点或时值往节拍网格移动。先用选区和预览看变化，连音、切分、倚音可能需要保留原始偏移。力度影响起音表现，未必等同于音量。CC7 常用于通道音量，CC11 控制表情，CC64 控制延音踏板。</p><h3>曲谱与分轨</h3><p>钢琴卷帘可看实际起音和时长。记谱会用附点、休止、连音表达节奏。相同演奏在两种视图里可能外观不同。分谱优先检查旋律范围，总谱检查跨轨对齐、速度和拍号。想继续制谱时优先交换 MusicXML。</p><h3>调教工程</h3><p>先固定工程速度、伴奏起点和声部，再改歌词与音素。歌手与引擎按轨设置。检查声库可唱语言和音域。制作声库前先备份有使用许可的原始录音，保留采样标注和发音对应表。少量音素验证后再扩大采样范围。</p><h3>人声诊断</h3><p>爆破音太靠前先查辅音时长。长音发抖先关掉额外颤音。只有句尾被切断时听独奏，再查下一音的重叠和分段边界。整句都晚检查音频偏移，越唱越晚则检查工程速度与原伴奏是否一致。</p><h3>交付选择</h3><p>MIDI 便于再编辑。工程和引用素材用于继续制作。WAV 适合保留音频母版，分轨用于后期，MP4 适合带画面播放。音频响度目标只在相应导出选项里生效。渲染后独立重开成品，检查左右声道、强拍、尾音和总时长。</p></section>
+<section id="ref3"><h2>平台、维护与故障恢复</h2><h3>选择助手入口</h3><p>设置 → 功能中打开高级入口并按需启用 AI。可信本地适配程序会以当前用户权限运行。平台方式会把提示词及选定的音频发送到所配服务。首次提交用无个人信息的短片段，先核对授权、计费和数据保留。</p><h3>平台参数</h3><p>@platform 需要支持相应输入与结构化返回的模型，音频为 WAV 或 MP3，上限 12 MiB。@midi-api 使用专用接口，音频上限 64 MiB。外部平台地址使用 HTTPS。密钥保留在启动环境，避免写进提示词、截图、URL 或日志。接口细节见仓库 docs/ai-workflows-710.md。</p><h3>模型慢或任务中断</h3><p>先把素材缩到可复现的最短片段，记录引擎、采样率、时长和设备。只跑一个重任务，关闭多余动态背景和高分辨率预览。显存紧张时优先缩短分段，使用引擎实际提供的设备选项。保存成功结果后再处理失败项。</p><h3>存储、备份与更新</h3><p>把源文件、编辑副本、工程、外部素材、成品分目录存放。在另一位置保存可验证的备份。清理前区分可重建缓存和模型、声库等资产。差分包依赖相应旧版本，不能随意解压覆盖。更新异常时记录当前和目标版本、错误阶段及日志，保留备份与回滚材料。</p><h3>求助时提供什么</h3><p>附应用版本、系统、使用的引擎与模型版本、最短复现步骤、预期和实际结果。优先用《晨光》或可公开的短样本复现。删去账户、令牌、个人目录、私有服务地址和未获许可的录音后再分享。</p></section>
+<section id="keys"><h2>常用快捷键</h2><p>下表为默认操作。自定义快捷键、文本框和编辑器焦点会改变部分按键的行为。</p>
+<table><tr><th scope="row">F1 / Esc</th><td>打开帮助 / 退出引导</td></tr><tr><th scope="row">空格 / ← →</th><td>播放或暂停 / 向前后定位</td></tr><tr><th scope="row">L / M</th><td>循环 / 节拍器。轨道上的 M 按钮表示静音。</td></tr><tr><th scope="row">N / P / O</th><td>下一曲 / 上一曲 / 切换播放模式</td></tr><tr><th scope="row">＋ / －</th><td>提高 / 降低播放速度</td></tr><tr><th scope="row">Ctrl + 1 至 5</th><td>切换首页、音乐、工作台、创作、资源</td></tr><tr><th scope="row">Ctrl + S</th><td>在编辑器中保存当前 MIDI，可能写回原文件</td></tr><tr><th scope="row">Ctrl + Shift + S</th><td>在编辑器中导出 MIDI，建议选择新文件名</td></tr></table>
+<h3>按目标选择课程</h3><ul><li>第一次做短片，依次学 1、2、3、5、17、21。</li>
+<li>想学制谱，从 4 到 10，手头有录音先试 9，有纸谱先试 10。</li>
+<li>做歌声合成或翻唱，先练 5 和 6，再进入 11 到 14。</li>
+<li>接入助手，先读平台要求，再学 15、16。维护与更新看 18 到 20。</li></ul>
+<p>石阶创意由音跃Animato 提供，光尾创意由 Maple-Kaede 提供。使用第三方素材、声库或插件时请核对许可。</p></section>
+<section class="lesson" id="library">
+  <small>入门与读谱　 /　 01　 ·　 3 分钟</small>
+  <h2>第一次播放《晨光》</h2><b>音乐 → 曲库</b>
+  <blockquote>今天我们从一小段旋律开始。先导入练习曲，再双击播放吧！</blockquote>
+  <ol><li>点击「保存练习曲」，选择一个能找到的文件夹，保存 Morning.mid。再复制一份作为工作稿，保留原件。</li><li>打开左侧曲库的导入按钮，选中工作稿。单击选曲，双击开始播放。将曲目拖进练习歌单，给它一个容易辨认的名字。</li><li>听完八小节，暂停并拖回开头。顶栏「＋」可选曲，连播只用一个临时标签，双击保留。右键可固定或分组。误关时在右侧标签列表选「最近关闭」，默认也可按 Ctrl+Shift+T。快捷键可在设置中录制，保存后生效。按 F1 回到这节课。</li></ol>
+  <h3>完成标准</h3><p>曲中有旋律和伴奏两个声部。速度 100 BPM，4/4 拍，共约 19 秒。</p>
+  <h3>遇到问题</h3><p>进度在走却没声音时，检查系统输出、应用音量、轨道静音和音色工坊的播放音源。进度不走时先确认选中了曲目。</p>
+  <details><summary>想保留原曲，第一次编辑前做什么？</summary><p><b>复制一份工作稿</b>　编辑器保存可能写回当前文件，保留原件才方便对照。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="play">
+  <small>入门与读谱　 /　 02　 ·　 4 分钟</small>
+  <h2>听出旋律和伴奏</h2><b>音乐 → 演奏</b>
+  <blockquote>听得出主旋律吗？让伴奏休息一下，只听钢琴的声音。</blockquote>
+  <ol><li>选中练习曲，在演奏页找到 Melody 和 Bass。先用较小音量听一次合奏。</li><li>点击 Melody 的 S 独奏。记住开头四个音，再解除独奏。点 Bass 的 M 静音，比较两种方法。</li><li>恢复所有 M 和 S。进入资源 → 音色工坊，试听并应用一种可用音色，再回演奏页复听。</li></ol>
+  <h3>完成标准</h3><p>独奏时只听到旋律，恢复后低音重新出现。改变音源不应改变音符出现的时间。</p>
+  <h3>遇到问题</h3><p>其他曲目也没声时，先取消独奏与静音，再确认所选音色库可读。音色库决定乐器听感，歌声模型用于另一类任务。</p>
+  <details><summary>怎样只听旋律，不逐个关闭其他声部？</summary><p><b>点 Melody 的 S</b>　S 让选定声部独奏，M 让选定声部静音。听完要解除。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="viz">
+  <small>入门与读谱　 /　 03　 ·　 6 分钟</small>
+  <h2>让画面跟上节拍</h2><b>音乐 → 可视化</b>
+  <blockquote>让音符沿着石阶跳起来吧！再看看光尾是怎么跟着踏板变化的。</blockquote>
+  <ol><li>播放练习曲。用瀑布流锁定可见音域，让最低音和最高音都在画面内。调节键盘占比，留足音符下落空间。</li><li>切到仪表盘，只保留需要观察的面板。比较第一和第五小节的波形与频谱，再用卷帘按力度着色并拖选一段循环。</li><li>打开镜头石阶，选择云上回廊，观察声部编队和重拍。切到光尾试密集段限光，用有踏板的曲目检查尾光和瀑布延音。</li></ol>
+  <h3>完成标准</h3><p>画面与听到的起音同步，低音没有跑出视野。创意鸣谢为石阶 · 音跃Animato，光尾 · Maple-Kaede。</p>
+  <h3>遇到问题</h3><p>没有踏板变化时先检查源文件是否含 CC64。画面卡顿时减少面板、光效和分辨率，核对导出片段再提高质量。</p>
+  <details><summary>看不到低音，第一步该改哪项？</summary><p><b>扩大显示音域</b>　音域决定画面可见范围，调整显示不会移调。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="score">
+  <small>入门与读谱　 /　 04　 ·　 5 分钟</small>
+  <h2>跟谱练一小节</h2><b>音乐 → 乐谱</b>
+  <blockquote>乐谱太挤了？试着只看旋律声部，跟着节拍读一遍。</blockquote>
+  <ol><li>打开练习曲的总谱，看上下声部。只选 Melody，切换五线谱和简谱，找出第五小节。</li><li>调节缩放或分页阅读，开启跟随播放。把第五小节设为单小节循环，从第一拍开始跟读。</li><li>关闭循环，确认能进入第六小节。按用途选择分谱或总谱，再预览 PDF 或导出 MusicXML。也可从转换页导出总谱，重新打开检查歌词、变速和调号。总谱不含鼓轨与标记。</li></ol>
+  <h3>完成标准</h3><p>第五小节有八个旋律音。导出的谱面首拍、拍号和结尾都与源曲一致。</p>
+  <h3>遇到问题</h3><p>跨小节看似多出的音可能是连音线。变拍曲用小节定位，不要用固定秒数推算。PDF 用来阅读，MusicXML 更适合继续制谱。</p>
+  <details><summary>要让制谱软件继续编辑，用什么？</summary><p><b>MusicXML</b>　结构化谱面能保留音高和时值，图像主要用于查看。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="edit">
+  <small>工作台　 /　 05　 ·　 6 分钟</small>
+  <h2>修正一个迟到的音</h2><b>工作台 → 编辑</b>
+  <blockquote>第二个音来晚了，试着把它移回拍点，别动其他音哦。</blockquote>
+  <ol><li>用副本打开 Melody，在钢琴卷帘放大第一小节。选中第二个音，检查起点和长度。每拍有 480 tick，它从 540 开始。</li><li>只向左移动 60 tick 到 480，保持音高和时值。也可以只选这个音试智能量化，先预览变化再应用。</li><li>比较前后，导出 MIDI 到新文件。重新导入并复核第二个音。其他声部保持原来的节奏。</li></ol>
+  <h3>完成标准</h3><p>第一个音从 0 开始，第二个音正好在第二拍。只改起点时，音长依然是 360 tick。</p>
+  <h3>遇到问题</h3><p>选错范围立即撤销。Ctrl+S 会保存当前 MIDI，开启自动保存后可能周期性写回。需要保留对照时用导出 MIDI。</p>
+  <details><summary>第二个音要落在第几 tick？</summary><p><b>480</b>　四分音符为一拍。第二拍距离开头恰好一拍。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="lyrics">
+  <small>工作台　 /　 06　 ·　 5 分钟</small>
+  <h2>让四个字落在拍上</h2><b>工作台 → 歌词</b>
+  <blockquote>歌声要开始了！把第一个字，对准第一个音。</blockquote>
+  <ol><li>使用修正后的曲目。输入或导入一句「晨光入窗」，把它拆成四个字，选择旋律声部作为对齐参考。</li><li>把「晨」拖到第一拍，后三个字依次对准后面的三个音。100 BPM 下每拍 0.6 秒。</li><li>从开头试听，检查首字、句尾和下一句的边界。导出字幕，或在副本中写回音符再复查。</li></ol>
+  <h3>完成标准</h3><p>四字起点依次为 0、0.6、1.2、1.8 秒。最后一个字不挤到下一小节。</p>
+  <h3>遇到问题</h3><p>整句偏移相同时整体平移。越往后越偏时检查速度变化和音频起始空白，再逐句调整。</p>
+  <details><summary>第二个字应该从何时开始？</summary><p><b>0.6 秒</b>　60 除以 100 得到每拍 0.6 秒。存在变速时要按当地速度换算。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="analyze">
+  <small>工作台　 /　 07　 ·　 4 分钟</small>
+  <h2>定位难演奏的段落</h2><b>工作台 → 分析</b>
+  <blockquote>最忙的是哪一小节呢？找到音符最密集的地方，单独练一遍。</blockquote>
+  <ol><li>选择练习曲，先观察调性与和弦建议。记下旋律的最高音和最低音，判断是否适合目标乐器。</li><li>在密度图中找出明显的峰值，定位到对应区间。切回卷帘看起音数量，再听一遍。</li><li>比较峰值前后各一小节。把练习范围缩到最难的一小节，再扩大到前后衔接。</li></ol>
+  <h3>完成标准</h3><p>第五小节旋律起音数是第一小节的两倍。调性、和弦建议需要结合听感判断。</p>
+  <h3>遇到问题</h3><p>长延音听起来很满，起音数却可能很少。先核对统计范围、声部和单位，避免把音量当成密度。</p>
+  <details><summary>只数 Melody 的起音，哪一小节最密？</summary><p><b>第 5 小节</b>　第五小节有八个八分音符，首小节只有四个音。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="arrange">
+  <small>工作台　 /　 08　 ·　 6 分钟</small>
+  <h2>把两段旋律接起来</h2><b>工作台 → 编排</b>
+  <blockquote>让两条旋律轮流出场吧。把第二个片段放在第一个片段之后。</blockquote>
+  <ol><li>在副本里建立四小节的练习片段，打开小节吸附。用 M 和 S 检查片段包含的声部。</li><li>把前四小节复制到空白位置，让后段首拍接在前段结尾。若使用已有八小节的练习曲，空白位置从第九小节开始。</li><li>双击新片段，确认编辑器选中了对应声部与范围。回到编排跨接缝试听，检查轨道的静音和独奏状态。点「导出编排 MIDI」，用新文件名保存，重新导入并核对接缝。</li></ol>
+  <h3>完成标准</h3><p>新段没有盖住原曲尾音，接缝处没有重复起音，也没有多余空拍。</p>
+  <h3>遇到问题</h3><p>定位偏差时先查吸附单位和原曲拍号。复制前后都核对片段边界，保留跨界延音。</p>
+  <details><summary>完整保留原有八小节，复制段从哪里开始？</summary><p><b>第 9 小节</b>　第九小节的第一拍紧接原曲末尾。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="transcribe">
+  <small>转录与识谱　 /　 09　 ·　 8 分钟</small>
+  <h2>把录音整理成 MIDI</h2><b>创作 → 转录</b>
+  <blockquote>听一段清晰的钢琴录音。先试一小段，再决定要不要转录整首。</blockquote>
+  <ol><li>准备一段有使用权的清晰钢琴录音，先截取 15 到 30 秒。也可以先在转换页把练习曲的旋律导成 WAV。</li><li>打开资源 → 模型管理，确认所选引擎就绪。独奏钢琴先试钢琴引擎，混合素材先试通用引擎，必要时先分离目标声部。</li><li>选择录音开始转录。在任务中心查看输出，将结果送入编辑。与原录音交替播放，标出多音、漏音、错八度和拖尾。再单独听末尾两小节，检查最后一次起音和延音。</li></ol>
+  <h3>完成标准</h3><p>首拍位置一致，逐句数音能对应原录音。只有短样本通过才处理整首，记录使用的引擎与参数。</p>
+  <h3>遇到问题</h3><p>爆出大量短音时先排查鼓声和混响，再小幅提高识别阈值。弱音消失时反向微调。若低音上方多出同时起音的弱高八度音，试用通用模型 Basic Pitch 的「减少八度误音」。保留八度齐奏时关闭。同一片段每次只改一个参数。</p>
+  <details><summary>混合录音中鼓点被认成钢琴，先试什么？</summary><p><b>分离目标声部</b>　减少干扰有利于判断目标旋律。把所有弱音删掉也可能误删旋律。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="omr">
+  <small>转录与识谱　 /　 10　 ·　 8 分钟</small>
+  <h2>从纸谱到可编辑音符</h2><b>创作 → 变谱</b>
+  <blockquote>先把歪斜的谱面摆正，再看看小节线和休止符有没有认错。</blockquote>
+  <ol><li>已有 MusicXML 时直接导入。只有图片或 PDF 时，先在资源 → 资源管理检查识谱引擎，准备一页清晰、正向、边缘完整的谱面。</li><li>用变谱打开图片或 PDF，先识别一页。放大核对谱号、调号、拍号、声部和跨行连线，再批量处理其余页。</li><li>与原谱逐小节比较。重点检查休止符、附点、升降号和跨页首拍。把结果导入编辑器修正，另存 MIDI。</li></ol>
+  <h3>完成标准</h3><p>在普通 4/4 的完整小节里，单声部音符和休止的时值合计四拍。弱起和复调分开判断。</p>
+  <h3>遇到问题</h3><p>连续几行都偏移时检查裁边、方向、对比度和分辨率。多页失败时记录页码，单独重试该页。</p>
+  <details><summary>已经有结构化的 MusicXML，怎样减少识别误差？</summary><p><b>直接导入文件</b>　已有音符数据可以直接使用，避免图像识别引入错误。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="singer">
+  <small>调教与翻唱　 /　 11　 ·　 10 分钟</small>
+  <h2>让声库唱出第一句</h2><b>创作 → 调教 → 编辑器</b>
+  <blockquote>现在轮到歌手登场啦！选好声库，填上歌词，先听一句。</blockquote>
+  <ol><li>准备有使用许可的声库。在调教的声库页确认语言、引擎和可用状态。新建工程或导入练习曲，先只保留旋律作为歌唱声部。</li><li>给声部轨指定匹配的 UTAU 或 DiffSinger 歌手。检查音域，填入声库能识别的字或音素。先试四个音，保留换气位置。</li><li>渲染选定声部，先听纯人声，再打开伴奏检查起音。保存工程并记录声库位置。要单独交付，点「导出原始分轨」。每个非空声部重新合成，伴奏从源文件起点导出，包括静音轨，不带轨道混音效果或剪辑。重名自动编号。</li></ol>
+  <h3>完成标准</h3><p>首句四个音都发声，字头清晰，伴奏没有提前进入。工程重开后仍能找到相关素材。</p>
+  <h3>遇到问题</h3><p>整轨无声先检查歌手绑定与依赖。只有个别字不响，查语言、别名、音素和音长。音色库 SF2 不能替代歌声声库。</p>
+  <details><summary>只有一个字不出声，优先检查什么？</summary><p><b>该字音素和音长</b>　同轨其他字能发声时，先检查单字发音和时间分配。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="pitch">
+  <small>调教与翻唱　 /　 12　 ·　 12 分钟</small>
+  <h2>乐句、滑音与颤音</h2><b>创作 → 调教 → 乐句助手</b>
+  <blockquote>别急着让每一个音都颤动。挑一个长音，试试只处理尾巴。</blockquote>
+  <ol><li>复制工程，选择长短音都有的一句。先渲染原版作对照。打开乐句助手，预览短重叠和短间隙的建议。</li><li>逐句保留有意的呼吸，只连接无意的断点。相邻连唱音试少量滑音，只在长音后半段加浅颤音。</li><li>使用绑定歌手试听。只渲染改过的声部，比较字头、滑音落点和句尾。过度时整批撤销，减小幅度再试。</li></ol>
+  <h3>完成标准</h3><p>字头和目标音高稳定，长音尾部才有自然起伏。变速处以实际听到的时间复核。</p>
+  <h3>遇到问题</h3><p>音高来回摇晃时先减小颤音深度，再缩短作用区间。若整句错拍，先查工程速度和伴奏起点，再处理曲线。</p>
+  <details><summary>刚开始练习颤音，选哪一处最容易听清？</summary><p><b>长音后半段</b>　长音提供足够的周期，保留稳定起音便于听清字头。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="cover">
+  <small>调教与翻唱　 /　 13　 ·　 10 分钟</small>
+  <h2>做一段十五秒翻唱</h2><b>创作 → 翻唱</b>
+  <blockquote>先选十五秒的副歌。轮流听听原曲、单独的人声，还有最后的混音。</blockquote>
+  <ol><li>选择有授权的录音和 RVC 音色，检查模型可用状态。已有干净人声时跳过分离，完整混音先分离出人声与伴奏。</li><li>在副歌开始处设置试听起点，先用原调生成 15 秒试听。依次听原曲、干声和混音，记录齿音、气声和高音问题。</li><li>按音色保存合适的参数。需要继续修整时把干声加入调教工程，或进入分段处理。保留原始干声以便对照。</li></ol>
+  <h3>完成标准</h3><p>人声节奏贴合原曲，没有明显伴奏串入。干声指单独的人声，混音包含伴奏。</p>
+  <h3>遇到问题</h3><p>干声已经失真时，先检查分离结果和模型匹配。仅混音失真时检查叠加电平。改移调前核对伴奏调性。</p>
+  <details><summary>怎样分辨杂音来自变声还是混音？</summary><p><b>对比干声和混音</b>　先听单独的人声，再加回伴奏，能定位问题出现的阶段。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="mix">
+  <small>调教与翻唱　 /　 14　 ·　 12 分钟</small>
+  <h2>分段配唱与混音</h2><b>创作 → 翻唱 → 分段</b>
+  <blockquote>合唱太抢戏了吗？把它调轻一点，让主唱站到前面来。</blockquote>
+  <ol><li>用停顿建议定位主歌与副歌，在波形上的自然换气处切分。给每段分配主唱，只在需要的段落加入合唱。</li><li>选中合唱音色，先将「合唱电平」从 0 dB 调到 −6 dB。固定同一起点试听，对比主唱是否清楚，再逐项调整伴奏、声像和混响。</li><li>点「另存翻唱草稿」，再打开 .fufucover 文件。核对分段、音色和合唱电平。若移动过素材，用「重新关联」找回文件。导出后听一遍接缝和尾音。</li></ol>
+  <h3>完成标准</h3><p>主唱清楚、左右平衡，合唱进入时没有突然变响。草稿记录设置，另存原始素材和成品。</p>
+  <h3>遇到问题</h3><p>接缝有爆音时回到波形的低能量区重选边界。伴奏找不到时先恢复路径，避免在不完整工程里导出。</p>
+  <details><summary>合唱一进来就盖住主唱，先做什么？</summary><p><b>调低合唱电平</b>　先建立音量平衡，再加空间效果。电平保护无法替你决定谁在前景。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="ai">
+  <small>助手与交付　 /　 15　 ·　 7 分钟</small>
+  <h2>让助手写八小节</h2><b>创作 → 转录 → 创作助手</b>
+  <blockquote>想让助手写一段旋律？先说清速度、长度，还有你想听的乐器。</blockquote>
+  <ol><li>在设置的功能页显示高级入口。先确认输入是否允许交给所选服务。只有愿意执行任务时才启用 AI，配置可信本地程序或平台。</li><li>试写提示词「100 BPM，4/4，八小节，钢琴单旋律，音域 C4 到 C5，末音回到 C4」。先留作模板，再按需提交。</li><li>在助手里检查输出与来源，选择另存或入库。送到分析页核对音域与长度，再送到编辑或调教。</li></ol>
+  <h3>完成标准</h3><p>结果能打开且含音符。逐项核对速度、拍数、乐器和结尾。格式检查通过仍需音乐判断。</p>
+  <h3>遇到问题</h3><p>程序接入失败先查固定参数与输出文件。平台失败检查服务地址、模型和响应格式。不要把密钥写进提示词或程序路径。</p>
+  <details><summary>未获准外传的录音能否直接交给远程服务？</summary><p><b>不能，应先确认授权</b>　远程转录会发送内容。只有确认许可后才能提交，可信本地程序也需要核对网络行为。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="batch">
+  <small>助手与交付　 /　 16　 ·　 8 分钟</small>
+  <h2>替代转录与批量验收</h2><b>创作 → 转录 → 创作助手</b>
+  <blockquote>先检查第一首的结果，确认节拍和音域，再继续处理下一首。</blockquote>
+  <ol><li>确认适配器支持音频输入和 MIDI 输出，核实大小限制与费用。先准备两段获准处理、内容明显不同的短录音。</li><li>使用助手的音频转 MIDI 工作流，先跑一个样本。核对旋律、长度、来源和错音，合格后按相同参数排队处理其余文件。</li><li>在任务中心核查成功和失败项，按需取消或只重试失败项。另存并重新打开后，再释放已保存的结果。</li></ol>
+  <h3>完成标准</h3><p>每个成功输入对应一份可播放的 MIDI，文件与录音对应。批量执行期间当前播放曲目不应意外切换。</p>
+  <h3>遇到问题</h3><p>返回文本却没有音符时检查适配器协议。中断后先核对已完成文件与可能发生的计费，避免整批重复提交。</p>
+  <details><summary>三项有一项失败，怎样避免重复处理？</summary><p><b>只重试失败项</b>　先核对输入与产物，再单独重试。取消任务不保证平台撤销已产生的费用。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="convert">
+  <small>助手与交付　 /　 17　 ·　 8 分钟</small>
+  <h2>导出音频和可视化视频</h2><b>创作 → 转换</b>
+  <blockquote>最后一遍检查！听听重音有没有失真，再看看画面是否合拍。</blockquote>
+  <ol><li>选中修正后的练习曲，确认演奏音色和静音状态。先导出 WAV 检查起音与尾音，后期混音需要单轨时再选择分轨。</li><li>在视频区域选择画面和比例。先试 1280 × 720、24 帧和较短时长。听强拍，观察音符接触键盘的时刻。</li><li>预览通过后改回完整时长，选择目标质量和新文件名。完成后在任务中心打开输出，独立播放开头、中段和末尾。</li></ol>
+  <h3>完成标准</h3><p>成品有声音和画面，长度符合选择，音画没有逐渐分离，开头无截断，尾音完整。</p>
+  <h3>遇到问题</h3><p>预览卡顿先降分辨率和帧率。只有成品异常时检查输出路径、磁盘空间和任务日志，保留失败参数与样本。</p>
+  <details><summary>短片预览通过，导出整首前容易漏改什么？</summary><p><b>恢复完整时长</b>　自定义预览时长会限制输出范围，核对范围后再开始长任务。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="plugins">
+  <small>维护与毕业　 /　 18　 ·　 6 分钟</small>
+  <h2>装好资源并排查插件</h2><b>资源 → 插件中心</b>
+  <blockquote>为工作室添个小帮手吧。安装之前，先看看来源和权限。</blockquote>
+  <ol><li>先判断需要什么。播放乐器看音色工坊，转录和分离看模型管理，额外功能再看插件中心。练习只查看详情，无需安装。</li><li>查看来源、版本、兼容提示和权限。确实需要且信任时才确认安装。在已安装列表核对状态，逐个启用。</li><li>遇到异常先停用最近新增的插件再复现。查看插件日志和任务记录，只分享删去路径与私人信息后的错误摘要。</li></ol>
+  <h3>完成标准</h3><p>能找到版本、来源、启用开关和日志。停用可疑扩展后，能复现或排除干扰。</p>
+  <h3>遇到问题</h3><p>下载失败先查网络和目标目录。兼容性不明时保留停用状态。存储治理中先看分类，只清理能重建的缓存。</p>
+  <details><summary>刚启用新插件后出现异常，怎么缩小范围？</summary><p><b>停用它再复现</b>　一次改变一个条件，记录异常是否消失。保留工程与日志。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="appearance">
+  <small>维护与毕业　 /　 19　 ·　 4 分钟</small>
+  <h2>搭建专注的工作区</h2><b>左侧调色板 → 外观</b>
+  <blockquote>把舞台调成你喜欢的样子。看谱的时候，试试减少动态效果。</blockquote>
+  <ol><li>打开调色板，选阅读、调教或高对比预设。先调字号、密度和界面缩放，再看检查器与底部播放栏是否完整。</li><li>用声部色板区分旋律与伴奏。调低背景存在感，开启减弱动态。检查选中、静音和警告状态是否容易辨认。</li><li>切回乐谱和调教页面各检查一次。需要动态壁纸时再逐项打开，比较滚动与播放的流畅度。</li></ol>
+  <h3>完成标准</h3><p>乐谱清楚，字与背景有明显差别。即使不依赖颜色，也能根据名称和状态认出声部。</p>
+  <h3>遇到问题</h3><p>按钮跑出窗口时先减小界面缩放或恢复默认密度。本地壁纸移动后需要重新选择文件夹。</p>
+  <details><summary>看谱时背景影响阅读，优先做什么？</summary><p><b>减弱动态并提高对比</b>　先让界面稳定，再按阅读距离调整字号和缩放。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="update">
+  <small>维护与毕业　 /　 20　 ·　 5 分钟</small>
+  <h2>更新前后保护工程</h2><b>设置 → 更新</b>
+  <blockquote>更新前，先把工程和素材备份好。等任务结束，再重新启动。</blockquote>
+  <ol><li>先保存工程并备份曲库源文件、外部伴奏、声库路径记录和插件配置。抽查副本能打开，等渲染和导出结束。</li><li>在设置中检查版本与更新说明。应用按已有版本选择适用包，差分不可用时按提示改用完整包。更新中不要移动目录或强行结束进程。</li><li>重启后核对版本，打开旧工程、播放曲目并检查插件和外观。核对桌面、任务栏和运行窗口的图标。</li></ol>
+  <h3>完成标准</h3><p>旧工程素材可读，插件状态符合预期。图标更新与工程数据分别核查。练习到此无需真正执行升级。</p>
+  <h3>遇到问题</h3><p>仍显示旧图标时检查快捷方式目标是否为当前安装，正常退出后重开。若仅旧固定项异常，可手动重新固定正确程序。更新失败时保存日志与备份，避免清空数据。</p>
+  <details><summary>更新后发现一条快捷方式图标没变，先查什么？</summary><p><b>目标程序路径</b>　多个安装目录可能保留不同版本。只修复指向同一程序的链接，避免误改其他安装。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section>
+<section class="lesson" id="finale">
+  <small>维护与毕业　 /　 21　 ·　 15 分钟</small>
+  <h2>毕业作品 · 八小节短片</h2><b>创作 → 转换</b>
+  <blockquote>轮到你独立完成作品啦！从一段旋律开始，做一支自己的音乐短片。</blockquote>
+  <ol><li>用《晨光》副本完成第一小节校正、四字歌词和第五小节循环复核。保留一份修正后的 MIDI，记录自己改过的地方。</li><li>为旋律与伴奏选择不同颜色，用石阶或光尾导出短预览。进阶练习可另做一句授权声库试唱，单独保存音频。</li><li>导出完整短片，重新打开 MIDI 和视频。核对开头、第五小节和结尾，把源文件、工程、音频、视频与制作记录放入作品目录。</li></ol>
+  <h3>完成标准</h3><p>旋律正拍、歌词时间正确、第五小节清楚、结尾完整。说明中写明所用创意来源和素材许可。课程答题记录与实操作品分开验收。</p>
+  <h3>遇到问题</h3><p>从最早出错的阶段重做。错音回编辑，错字回歌词，配唱不稳回调教，只有视频异常才回转换。</p>
+  <details><summary>作品交付前，怎样确认别人能使用它？</summary><p><b>独立重开源文件并播放成品</b>　成功提示不能代替复听。重新打开能发现缺失素材、错路径和时长选择错误。</p></details>
+  <div class="notes">操作记录　______________________________________________________</div>
+  <a class="back" href="#top">回到目录 ↑</a>
+</section></main></div></html>

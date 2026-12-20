@@ -84,7 +84,7 @@ function createCtx() {
       },
     } : null,
     ui: can('ui') ? {
-      broadcast(name, payload) { post({ type: 'ctx:ui', name: 'broadcast', payload }); },
+      broadcast(name, payload) { post({ type: 'ctx:ui', name: 'broadcast', eventName: String(name || ''), payload }); },
       notify(text, type) { post({ type: 'ctx:ui', name: '__toast', payload: { text: String(text || ''), type: type || 'info' } }); },
     } : null,
     log: (...args) => { post({ type: 'ctx:log', line: args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ') }); },

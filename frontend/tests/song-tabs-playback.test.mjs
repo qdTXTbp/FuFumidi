@@ -1,0 +1,210 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+
+// Execute the store actions in isolation. Only browser/Pinia bindings and
+// audio/DB boundaries are substituted, including an in-memory localStorage.
+const store = name => stripTypeScriptTypes(
+  fs.readFileSync(new URL('../src/stores/' + name + '.ts', import.meta.url), 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '')
+);
+const appSource = store('app'), tabsSource = store('tabs');
+const midi = (id) => ({ id, name: id.toUpperCase(), song: { tracks: [], totalSec: 90 }, meta: {} });
+const audio = (id) => ({ id, name: id.toUpperCase(), kind: 'audio', __bytes: [1], meta: {} });
+const idle = () => {};
+function fixture(songs, storage = new Map()) {
+  const bridge = {};
+  const media = { play: async () => {}, pause: idle };
+  const player = { stop: idle, play: idle, load: idle, setScale: idle, setMetronome: idle, setLoop: idle, bumpAhead: idle };
+  let serial = 0;
+  const env = {
+    localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
+    bridge, t: k => k, window: {}, Blob, Audio: class { constructor() { return media; } },
+    URL: { createObjectURL: () => 'blob:' + ++serial, revokeObjectURL: idle },
+    usePlaylistStore: () => ({ activePlaylistId: 'all', favorites: [], removeFromAllPlaylists: idle }),
+    ensureAudio: () => ({ player }), ensureEngineHealthy: async () => ({ rebuilt: true }),
+    ref: value => ({ value }), defineStore: (_, options) => options,
+    parseMidi: idle, buildSong: () => midi('parsed').song,
+  };
+  const raw = vm.runInNewContext(tabsSource + '\nuseTabsStore()', { ...env });
+  const tabs = new Proxy(raw, { get: (obj, key) => typeof obj[key] === 'function' ? obj[key] : obj[key].value });
+  env.useTabsStore = () => tabs;
+  const conf = vm.runInNewContext(appSource + '\nuseAppStore', env);
+  const app = { ...conf.state(), ...conf.actions, songs, toast: idle, ensureLibraryFiles: async () => {} };
+  for (const [key, getter] of Object.entries(conf.getters)) {
+    Object.defineProperty(app, key, { get: () => getter.call(app, app) });
+  }
+  env.window.__fufumidiAutoNext = () => app.handleTrackEnd();
+  const pages = () => Array.from(tabs.tabs, t => t.id + (t.preview ? '*' : ''));
+  return { app, tabs, pages, media, bridge, storage, env };
+}
+
+test('queue navigation replaces one preview, manual selection and explicit playback retain it', async () => {
+  const { app, tabs, pages } = fixture([midi('a'), midi('b'), audio('c')]);
+  await app.selectSong('a');
+  await app.skip(1);
+  assert.deepEqual(pages(), ['a', 'b*']);
+  await app.handleTrackEnd();
+  assert.deepEqual(pages(), ['a', 'c*']);
+  await app.skip(-1);
+  assert.deepEqual(pages(), ['a', 'b*']);
+  await app.selectSong('a', 'tab');
+  await app.selectSong('b', 'tab');
+  assert.equal(tabs.activeId, 'b');
+  assert.deepEqual(pages(), ['a', 'b*']);
+  await app.selectSong('b');
+  assert.deepEqual(pages(), ['a', 'b']);
+  tabs.close('b', true);
+  await app.playSongById('b');
+  assert.deepEqual(pages(), ['a', 'b']);
+});
+
+test('audio completion, repeat, shuffle, end of queue and stale audio callbacks preserve tab types', async () => {
+  const { app, pages, media } = fixture([audio('a'), midi('b')]);
+  await app.playSongById('a');
+  const ended = media.onended;
+  ended();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(pages(), ['a', 'b*']);
+  app.playMode = 'repeatOne';
+  await app.handleTrackEnd();
+  assert.deepEqual(pages(), ['a', 'b*']);
+  app.playMode = 'loopAll';
+  ended();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app.currentId, 'b');
+  await app.handleTrackEnd();
+  assert.deepEqual(pages(), ['a']);
+  app.playMode = 'shuffle';
+  await app.handleTrackEnd();
+  assert.deepEqual(pages(), ['a', 'b*']);
+  for (const mode of ['once', 'order']) {
+    app.playMode = mode;
+    await app.handleTrackEnd();
+    assert.equal(app.currentId, 'b');
+    assert.equal(app.playing, false);
+  }
+  app.songs = [];
+  app.playMode = 'shuffle';
+  await app.handleTrackEnd();
+});
+
+test('engine reload, view warmup and preload do not promote a preview or reopen closed tabs', async () => {
+  const { app, tabs, pages } = fixture([midi('a'), midi('b')]);
+  await app.playSongById('a', 'follow');
+  app.setView('viz');
+  app.preloadNext();
+  await app.healEngineDuringPlay();
+  assert.deepEqual(pages(), ['a*']);
+  tabs.close('a', true);
+  app.playing = false;
+  await app.togglePlay();
+  assert.deepEqual(pages(), []);
+  await app.selectSong('a');
+  assert.deepEqual(pages(), ['a']);
+});
+
+test('a late audio read, removed MIDI or closed tab cannot commit a stale selection', async () => {
+  const { app, tabs, pages, bridge } = fixture([midi('a'), { ...audio('b'), __bytes: null, __dbBytes: true }, { id: 'c', __dbBytes: true, meta: {} }]);
+  let finish;
+  bridge.dbSongGet = () => new Promise(resolve => { finish = () => resolve({ bytes: [1] }); });
+  const late = app.selectSong('b');
+  await app.selectSong('a');
+  finish();
+  assert.equal(await late, undefined);
+  assert.deepEqual(pages(), ['a']);
+  tabs.follow('b', 'B');
+  const closed = app.selectSong('b', 'tab');
+  tabs.close('b');
+  finish();
+  assert.equal(await closed, undefined);
+  const removed = app.selectSong('c');
+  app.dropSongsLocal(['c']);
+  finish();
+  assert.equal(await removed, undefined);
+  assert.equal(app.currentId, 'a');
+  assert.deepEqual(pages(), ['a']);
+});
+
+test('startup prunes stale tabs, restores previews and respects explicitly closed tracks', async () => {
+  const first = fixture([midi('a')]);
+  first.tabs.open('deleted', 'Gone');
+  await first.app.selectSong('a', 'follow');
+  const second = fixture([midi('a')], first.storage);
+  await second.app.restoreSongs();
+  assert.deepEqual(second.pages(), ['a*']);
+  second.tabs.close('a', true);
+  const third = fixture([midi('a')], first.storage);
+  await third.app.restoreSongs();
+  assert.equal(third.app.currentId, 'a');
+  assert.deepEqual(third.pages(), []);
+});
+
+test('late startup and deletion cannot replace a newer selection; sync removal also clears history', async () => {
+  const { app, tabs, bridge, pages, storage } = fixture([midi('a'), midi('b'), midi('c')]);
+  let finish;
+  bridge.dbSongsList = () => new Promise(resolve => { finish = () => resolve([]); });
+  const startup = app.restoreSongs();
+  await app.selectSong('a');
+  finish();
+  await startup;
+  assert.deepEqual(pages(), ['a']);
+  const removal = app.removeSong('a');
+  await app.selectSong('c');
+  await removal;
+  assert.deepEqual(pages(), ['c']);
+  assert.equal(storage.get('fufumidi_active'), 'c');
+  await app.removeSong('c');
+  assert.deepEqual(pages(), ['b*']);
+  tabs.close('b');
+  app.dropSongsLocal(['b']);
+  assert.equal(tabs.closed.length, 0);
+});
+
+test('import that finishes after a manual selection stays in the library without stealing focus', async () => {
+  const { app, pages } = fixture([midi('a')]);
+  let finish;
+  app.writeMidiFile = () => new Promise(resolve => { finish = resolve; });
+  const importing = app.importFiles([{ name: 'slow.mid', bytes: [1] }], 'all');
+  await app.selectSong('a');
+  finish('slow.mid');
+  await importing;
+  assert.equal(app.songs.length, 2);
+  assert.equal(app.currentId, 'a');
+  assert.deepEqual(pages(), ['a']);
+});
+
+test('foreground audio import creates a permanent tab; background import leaves it alone', async () => {
+  const { app, pages } = fixture([]);
+  await app.importFiles([{ name: 'first.wav', bytes: [1] }], 'all');
+  const id = app.currentId;
+  assert.ok(id);
+  await app.importFiles([{ name: 'other.wav', bytes: [2] }], 'all', { background: true });
+  assert.deepEqual(pages(), [id]);
+});
+
+test('failed audio decode does not count as playback, and an old rejection cannot stop the retry', async () => {
+  const {app, media} = fixture([audio('a')]);
+  await app.selectSong('a');
+  let played = 0, warnings = 0;
+  app.trackPlay = () => played++;
+  app.toast = () => warnings++;
+  media.play = async () => { throw new Error('decode'); };
+  await app.togglePlay();
+  assert.equal(app.playing, false);
+  assert.equal(played, 0);
+  assert.equal(warnings, 1);
+  let reject;
+  media.play = () => new Promise((_, fail) => { reject = fail; });
+  const pending = app.togglePlay();
+  await app.togglePlay();
+  media.play = async () => {};
+  await app.togglePlay();
+  reject(new Error('old'));
+  await pending;
+  assert.equal(app.playing, true);
+  assert.equal(played, 1);
+  assert.equal(warnings, 1);
+});

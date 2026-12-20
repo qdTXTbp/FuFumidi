@@ -18,6 +18,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
   const _workerIdle = new Map();   // slot -> 回收定时器
   const _workerSupervisors = new Map();  // slot -> 守护（readiness / 退避 / 熔断）
   let _engineWorkerSeq = 0;
+  let startingWorkers = 0;
   const _engineWorkerPending = new Map();  // 请求 id -> { resolve, reject, win, logId, child }
   const _sessions = new Set();             // 常驻引擎会话（cancelJob 需要逐个问）
   const WORKER_IDLE_MS = 120000;   // 并行 worker 空闲 2 分钟后退出，释放模型内存
@@ -142,6 +143,30 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     return child;
   }
 
+  // Verify all queues before retiring any process. Existing clients hold
+  // their session handles, so each handle must lazily reopen on next use.
+  async function prepareGpuChange() {
+    const busy = new Error('引擎正在处理任务，请等任务完成后再切换 GPU 增强包。');
+    if (startingWorkers || _engineWorkerPending.size) throw busy;
+    const idle = new Set(_workers.values());
+    const sessions = [..._sessions];
+    for (const session of sessions) {
+      if (session.busy()) throw busy;
+      idle.add(session.process());
+    }
+    for (const child of activeChildren) if (!idle.has(child)) throw busy;
+
+    // Wait for close (including stdio) even if kill() already set exitCode.
+    const draining = [...activeChildren].map(child => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('常驻引擎尚未退出，请稍后再试。')), 5000);
+      child.once('close', () => { clearTimeout(timer); resolve(); });
+    }));
+    for (const session of sessions) session.kill();
+    await Promise.all([stopEngineWorker(), ...draining]);
+    // A fresh task may have arrived during shutdown. Leave its process alone.
+    if (startingWorkers || _engineWorkerPending.size || activeChildren.size) throw busy;
+  }
+
   function stopEngineWorker() {
     const olds = [..._workers.values()];
     // ★ 主动停不算崩溃：先停守护（同时清掉崩溃/退避计数），再统一清池
@@ -252,6 +277,8 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
           env: engineEnv(),
         });
         activeChildren.add(child);
+        // A deliberate supervisor.stop() detaches its child before close.
+        child.once('close', () => activeChildren.delete(child));
         _workers.set(slot, child);
         return child;
       },
@@ -301,7 +328,10 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       const l = load.get(s) || 0;
       if (l < bestLoad) { bestLoad = l; best = s; }
     }
-    const child = await ensureEngineWorker(best);
+    let child;
+    startingWorkers++;
+    try { child = await ensureEngineWorker(best); }
+    finally { startingWorkers--; }
     if (cfg.__isCanceled?.()) return { ok: false, canceled: true };
     reapWorker(best);
     const id = 'w' + (++_engineWorkerSeq);
@@ -322,9 +352,9 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     const map = { denoise_mode:'denoise_mode', onset_threshold:'onset_threshold', frame_threshold:'frame_threshold', min_note_length:'min_note_length', min_note_ms:'min_note_ms', merge_gap_ms:'merge_gap_ms', tempo:'tempo', stem_format:'stem_format', model:'model', model_size:'model_size', min_freq:'min_freq', max_freq:'max_freq', muscriptor_instruments:'muscriptor_instruments', muscriptor_decode:'muscriptor_decode',
       // ★ 2026-10-21 审计抓到：静音分段的五个键在引擎侧全都有（argparse + Namespace + params），
       //   但**这张表里一个都没有** —— 界面上「跳过静音分段（长音频加速）」因此一直是死的。
-      segment_sec:'segment_sec', memory_mode:'memory_mode', max_note_hold:'max_note_hold' };
+      segment_sec:'segment_sec', basic_device:'basic_device', memory_mode:'memory_mode', max_note_hold:'max_note_hold' };
     for (const [k, rk] of Object.entries(map)) if (cfg[k] != null) req[rk] = cfg[k];
-    for (const k of ['denoise','normalize','auto_bpm','no_merge','no_velnorm','with_drums','export_stems','no_pedal','no_melodia','multiple_pitch_bends','timbre_stabilize']) if (cfg[k]) req[k] = true;
+    for (const k of ['denoise','normalize','auto_bpm','no_merge','no_velnorm','with_drums','export_stems','no_pedal','no_melodia','suppress_octaves','multiple_pitch_bends','timbre_stabilize']) if (cfg[k]) req[k] = true;
     const p = new Promise((resolve, reject) => { _engineWorkerPending.set(id, { resolve, reject, win: cfg.__win, logId: cfg.__logId || cfg.id, task: cfg.__task || null, child }); });
     try {
       child.stdin.write(JSON.stringify(req) + '\n');
@@ -336,15 +366,17 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     return p;
   }
 
-  function runEngineInline(code) {
+  function runEngineInline(code, gpuCandidate) {
     const py = resolvePython();
     const eng = engineDir();
     return new Promise((resolve) => {
       const child = spawn(py, ['-c', code], {
         cwd: eng,
         windowsHide: true,
-        env: engineEnv(),
+        env: engineEnv(undefined, gpuCandidate),
       });
+      const timer = gpuCandidate ? setTimeout(() => child.kill(), 90000) : null;
+      child.once('close', () => clearTimeout(timer));
       let out = '';
       const outDec = new StringDecoder('utf8');
       const errDec = new StringDecoder('utf8');
@@ -368,9 +400,6 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
    *   可用，只是慢）；下一次 request 会自动重启进程。
    */
   function createEngineSession(script, serveArgs) {
-    const py = resolvePython();
-    const eng = engineDir();
-    const scriptPath = path.isAbsolute(script) ? script : path.join(eng, script);
     let child = null;
     let seq = 0;
     let buf = '';
@@ -378,15 +407,21 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     const pending = new Map();   // 请求 id -> { resolve, reject, timer, onProgress }
 
     function start() {
+      const py = resolvePython();
+      const eng = engineDir();
+      const scriptPath = path.isAbsolute(script) ? script : path.join(eng, script);
       child = spawn(py, [scriptPath, ...serveArgs], {
         cwd: eng,
         windowsHide: true,
         env: engineEnv(),
       });
-      activeChildren.add(child);
+      const current = child;
+      _sessions.add(handle);
+      activeChildren.add(current);
       buf = '';
       decoder = new StringDecoder('utf8');
       child.stdout.on('data', (d) => {
+        if (child !== current) return;
         buf += decoder.write(d);
         const lines = buf.split(/\r?\n/);
         buf = lines.pop();
@@ -420,6 +455,9 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       });
       child.stderr.on('data', () => {});
       child.on('close', () => {
+        activeChildren.delete(current);
+        if (current !== child) return;
+        _sessions.delete(handle);
         child = null;
         // 进程死了：所有挂起请求按失败结算（调用方回退一次性路径）
         for (const [, p] of pending) {
@@ -463,7 +501,8 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       if (c) {
         // 先礼貌要退出（给引擎 flush 的机会），2s 后硬杀
         try { c.stdin.write('{"cmd": "exit"}\n'); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-        setTimeout(() => { try { c.kill(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }, 2000);
+        const forceKill = setTimeout(() => { try { c.kill(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }, 2000);
+        c.once('close', () => clearTimeout(forceKill));
       }
     }
 
@@ -479,8 +518,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       return true;
     }
 
-    const handle = { request, kill, cancel };
-    _sessions.add(handle);
+    const handle = { request, kill, cancel, busy: () => pending.size > 0, process: () => child };
     return handle;
   }
 
@@ -554,6 +592,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
   return {
     spawnEngine,
     stopEngineWorker,
+    prepareGpuChange,
     cancelJob,
     engineWorkerConvert,
     runEngineInline,

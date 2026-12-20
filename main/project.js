@@ -21,11 +21,25 @@ const Paths = require('./paths');
 const { inspectEntries } = require('./zip-safe');
 const autosave = require('./autosave');
 const Archive = require('./project-archive');
+const { publishStem, checkWav } = require('./singing-output');
 
 /** 与前端 `song_project.js` 的 ASSET_ID_RE 保持一致 */
 const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const FILES_ENTRY_RE = /^files\/([A-Za-z0-9_-]{1,64})(\.[A-Za-z0-9]{1,8})?$/;
 const EXT_RE = /\.[A-Za-z0-9]{1,8}$/;
+
+// An intentional v2 empty lane never references an asset. A missing/partial
+// clip, a v1 lane or a conflicting marker must still fail the normal checks.
+function validTrackFlags(json) {
+  return json.tracks.every(track => track && typeof track === 'object' &&
+    (track.emptyAudio === undefined || (json.version === 2 && track.kind === 'audio' &&
+      track.emptyAudio === true && track.audio === null &&
+      (track.audioRole === 'audio' || track.audioRole === 'backing'))));
+}
+
+function needsAsset(track) {
+  return track.kind === 'audio' && track.emptyAudio !== true;
+}
 
 function extOf(name) {
   const m = String(name || '').match(EXT_RE);
@@ -46,7 +60,8 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     const json = p.json;
     if (!json || typeof json !== 'object') return { ok: false, error: '没有可保存的工程数据' };
 
-    if (json.format !== 'fufumidi-song' || json.version !== 1 || !Array.isArray(json.tracks) || !json.tracks.length) {
+    if (json.format !== 'fufumidi-song' || ![1, 2].includes(json.version) || !Array.isArray(json.tracks) ||
+        !json.tracks.length || !validTrackFlags(json) || (json.version === 1 && json.studio != null)) {
       return { ok: false, code: 'VERIFY_FAILED' };
     }
     const original = String(p.originalPath || '');
@@ -97,7 +112,7 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       }
       if (missing.length) return { ok: false, code: 'MISSING_AUDIO', missing, missingIds };
       if (Object.keys(manifest).some(id => !assets[id]) ||
-          json.tracks.some(track => track.kind === 'audio' && !assets[track.audio?.asset])) {
+          json.tracks.some(track => needsAsset(track) && !assets[track.audio?.asset])) {
         return { ok: false, code: 'MISSING_AUDIO' };
       }
       const document = { ...json, assets, packageRevision: 1 };
@@ -182,8 +197,9 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       return { ok: false, error: 'project.json 解析失败：' + String(e && e.message || e) };
     }
 
-    if (json?.format !== 'fufumidi-song' || json.version !== 1 || !Array.isArray(json.tracks) ||
-        (json.packageRevision != null && json.packageRevision !== 1)) {
+    if (json?.format !== 'fufumidi-song' || ![1, 2].includes(json.version) || !Array.isArray(json.tracks) ||
+        !validTrackFlags(json) || (json.version === 1 && json.studio != null) ||
+        ((json.version === 2 || json.packageRevision != null) && json.packageRevision !== 1)) {
       return { ok: false, code: 'UNSUPPORTED_PROJECT' };
     }
     const legacy = json.packageRevision == null;
@@ -225,7 +241,7 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     }
 
     if (!legacy && (Object.keys(assets).some(id => !resolved[id]) ||
-        json.tracks.some(track => track?.kind === 'audio' && !resolved[track.audio?.asset]))) {
+        json.tracks.some(track => needsAsset(track) && !resolved[track.audio?.asset]))) {
       return { ok: false, code: 'INVALID_AUDIO' };
     }
     try {
@@ -244,9 +260,23 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     if (!src || !dest) return { ok: false, error: '缺少源/目标路径' };
     if (!fs.existsSync(src)) return { ok: false, error: '源文件不存在：' + src };
     try {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(src, dest);
-      return { ok: true, savedTo: dest };
+      const savedTo = await publishStem(dest, async staged => {
+        // 保留可直接使用的 PCM WAV。其它容器只解码首条音轨，不能把 MP3 或视频改名为 WAV。
+        let pcm = false;
+        if (path.extname(src).toLowerCase() === '.wav') {
+          try { await checkWav(src); pcm = true; } catch (_) { /* 交给解码器检查 */ }
+        }
+        if (pcm) return fs.promises.copyFile(src, staged, fs.constants.COPYFILE_EXCL);
+        await new Promise((resolve, reject) => {
+          spawnEngine(['--stem-wav', src, staged], {
+            script: 'audio_probe.py', timeoutMs: 20 * 60 * 1000,
+            onDone: (code, r) => code === 0 && r?.result?.ok
+              ? resolve() : reject(new Error(r?.result?.error || '伴奏解码失败')),
+            onError: reject,
+          });
+        });
+      });
+      return { ok: true, savedTo };
     } catch (e) {
       return { ok: false, error: '复制失败：' + String(e && e.message || e) };
     }

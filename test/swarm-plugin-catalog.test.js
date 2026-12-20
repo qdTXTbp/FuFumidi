@@ -66,15 +66,16 @@ function makeHarness(version = '7.0.0') {
     return {};
   };
   const service = createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, readSettings, writeSettings, spawnEngine });
-  service.registerPluginsIpc();
+  const center = require('../main/taskcenter').createTaskCenter();
+  service.registerPluginsIpc({ center });
   const call = (name, ...args) => {
     const fn = handlers.get(name);
     if (!fn) throw new Error('缺少 IPC handler: ' + name);
     return fn(...args);
   };
-  const sender = { once() {}, removeListener() {} };
+  const sender = new (require('node:events').EventEmitter)();
   const event = { sender };
-  const harness = { service, call, sender, event, userData, opened, readSettings, writeSettings, settingsFile, pluginsDir: path.join(userData, 'fufumidi', 'plugins') };
+  const harness = { service, center, call, sender, event, userData, opened, readSettings, writeSettings, settingsFile, pluginsDir: path.join(userData, 'fufumidi', 'plugins') };
   harnesses.push(harness);
   return harness;
 }
@@ -238,5 +239,57 @@ test('incompatible app/API versions are marked non-installable and blocked for i
     const localRange = await installLocalZip(h, { id: 'localrange', name: 'LocalRange', version: '1.0.0', entry: 'index.js', appVersionRange: '>=99.0.0' });
     assert.equal(localRange.ok, false);
     assert.equal(localRange.code, 'INCOMPATIBLE');
+  });
+});
+
+test('plugin transfer: abort the live body, release ownership, retry, confirm separately', async () => {
+  const pkg = zipFor({ id: 'sample', version: '1.0.0', name: 'Sample', entry: 'index.js', apiVersion: 1, permissions: ['commands'] });
+  let attempts = 0, closed = 0;
+  await withServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': pkg.length });
+    if (++attempts > 2) return res.end(pkg);
+    res.write(pkg.subarray(0, Math.floor(pkg.length / 2)));
+    res.on('close', () => { closed++; });
+    // Bound a failed assertion without allowing a hanging server in CI.
+    const timeout = setTimeout(() => res.destroy(), 5000);
+    res.on('close', () => clearTimeout(timeout));
+  }, async base => {
+    const h = makeHarness();
+    h.writeSettings({ ...h.readSettings(), plugin_platform_url: base });
+    const start = () => h.call('plugins:installFromPlatform', h.event, 'sample', '1.0.0', 'sample');
+    const wait = async predicate => {
+      for (let n = 0; n < 200; n++) {
+        if (predicate()) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.fail('missing progress or cancellation');
+    };
+    for (const reason of ['task', 'did-navigate']) {
+      const pending = start();
+      const active = () => h.center.list().find(item => item.status === 'running');
+      await wait(() => active()?.progress > 0.45);
+      const row = active();
+      assert.equal(row.kind, 'pluginDownload');
+      assert.equal(row.cancelable, true);
+      assert.ok(row.progress <= 0.5);
+      assert.equal((await start()).code, 'BUSY');
+      if (reason === 'task') assert.equal(h.center.cancel(row.id).ok, true);
+      else h.sender.emit(reason);
+      assert.equal((await pending).code, 'CANCELED');
+      assert.equal(h.center.get(row.id).status, 'canceled');
+      assert.equal(h.sender.listenerCount('did-navigate'), 0);
+      await wait(() => closed === (reason === 'task' ? 1 : 2));
+    }
+    const preview = await start();
+    assert.equal(preview.ok, true, preview.error);
+    assert.equal(preview.sourceHost, new URL(base).host);
+    assert.equal(h.center.get(preview.taskId).status, 'done');
+    assert.equal(JSON.stringify(h.center.list()).includes(preview.token), false);
+    assert.equal(h.service.pluginHost.list().some(it => it.id === 'sample'), false);
+    assert.equal((await h.call('plugins:confirmInstall', h.event, preview.token, false, false)).ok, true);
+    const install = h.center.list().find(it => it.kind === 'pluginInstall');
+    assert.equal(install.cancelable, false);
+    assert.equal(install.status, 'done');
+    assert.equal(attempts, 3);
   });
 });

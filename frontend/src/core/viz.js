@@ -17,6 +17,7 @@
 import { trackColorOf } from './palette.js';
 import { COLOR_DEFAULTS, COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from './viz/state/colors.js';
 import { t } from './i18n.js';
+import { paintSpectrum } from './viz/dashboard.js';
 
 function cssVar(name, fb) {
   try { const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim(); return v || fb; } catch (e) { return fb; }
@@ -100,6 +101,55 @@ export function pitchGeom(pitch, pm, g, wk0) {
   return { sx: Math.floor((pi.wkCount - wk0) * g + 0.05 * g), cw };
 }
 
+// Keep track slots and controller events intact (controllers are channel-wide).
+// Filter the performance once for live views, preview audio and video frames.
+export function visualSong(song, mixer = []) {
+  if (!song?.tracks) return song;
+  const solo = mixer.some(row => row?.solo);
+  let changed = false;
+  const tracks = song.tracks.map((tr,i) => {
+    const row = mixer[i];
+    const silent = tr.muted || row?.mute || (solo && !row?.solo);
+    if (!silent && !tr.notes?.some(n => n.muted)) return tr;
+    changed = true;
+    return { ...tr, notes: silent ? [] : tr.notes.filter(n => !n.muted) };
+  });
+  return changed ? { ...song, tracks } : song;
+}
+
+// CC64 is channel-wide. Pair complete down/up transitions once; an unterminated
+// pedal must not light up the keyboard for the rest of a malformed MIDI file.
+export function pedalRelease(song) {
+  const channels = new Map();
+  for (const track of song?.tracks || []) {
+    for (const cc of track.ccs || []) {
+      if (cc?.cc !== 64 || !Number.isFinite(cc.tick) || !Number.isFinite(cc.cv)) continue;
+      const ch = (cc.ch ?? track.ch ?? 0) & 15;
+      if (!channels.has(ch)) channels.set(ch, []);
+      channels.get(ch).push(cc);
+    }
+  }
+  const spans = new Map();
+  for (const [ch, events] of channels) {
+    const intervals = [];
+    let start = null;
+    for (const cc of events.sort((a,b) => a.tick - b.tick)) {
+      if (cc.cv >= 64) start ??= cc.tick;
+      else if (start != null) {
+        intervals.push({start, end: Math.min(cc.tick, song.totalTicks || cc.tick)});
+        start = null;
+      }
+    }
+    if (intervals.length) spans.set(ch, intervals);
+  }
+  return (note,track) => {
+    const list = spans.get((note.ch ?? track.ch ?? 0) & 15);
+    if (!list || track.isDrum || (note.ch ?? track.ch) === 9) return note.end;
+    const i = firstStartGT(list, note.end) - 1;
+    return i >= 0 ? Math.max(note.end, list[i].end) : note.end;
+  };
+}
+
 /**
  * 把全曲音符压成「按音高分组的合并块」，全曲只算一次，供每帧复用。
  *
@@ -109,15 +159,18 @@ export function pitchGeom(pitch, pm, g, wk0) {
  * - vel 取合并组内的最大值，供发光强度使用
  * - centerPitch：按音符数加权的平均音高，缩放时用它选可视音域中心
  */
-export function buildVizBlocks(song) {
+export function buildVizBlocks(song, pedal = false) {
   const byPitch = new Map();
   if (!song || !song.tracks) return { byPitch, centerPitch: 60, total: 0 };
+  const release = pedal ? pedalRelease(song) : null;
   const items = [];
   let pitchSum = 0, count = 0;
   song.tracks.forEach((tr, ti) => {
     const color = trackColorOf(tr, tr.index != null ? tr.index : ti, { total: song.tracks.length, seed: song.name || '' });
     (tr.notes || []).forEach(n => {
-      items.push({ trackIndex: ti, pitch: n.midi, start: song.baseSec(n.start), end: song.baseSec(n.end), color, vel: n.vel });
+      const item = { trackIndex: ti, pitch: n.midi, start: song.baseSec(n.start), end: song.baseSec(n.end), color, vel: n.vel };
+      if (release) item.sustained = song.baseSec(release(n, tr));
+      items.push(item);
       pitchSum += n.midi; count++;
     });
   });
@@ -125,21 +178,24 @@ export function buildVizBlocks(song) {
   for (const it of items) {
     let arr = byPitch.get(it.pitch);
     if (!arr) { arr = []; byPitch.set(it.pitch, arr); }
-    let merged = false;
-    for (let k = arr.length - 1; k >= 0; k--) {
-      const b = arr[k];
-      if (it.start <= b.end + 0.01 && it.end >= b.start - 0.01) {
-        if (it.start < b.start) b.start = it.start;
-        if (it.end > b.end) b.end = it.end;
-        if (it.vel > b.vel) b.vel = it.vel;
-        merged = true;
-        break;
-      }
-    }
-    if (!merged) arr.push(it);
+    // Items are sorted by onset. Earlier blocks are already disjoint, so only
+    // the last one can overlap. Avoid a quadratic scan on repeated drum notes.
+    const b = arr[arr.length - 1];
+    if (b && it.start <= b.end + 0.01 && it.end >= b.start - 0.01) {
+      if (it.end > b.end) b.end = it.end;
+      if (it.vel > b.vel) b.vel = it.vel;
+      if (release) b.sustained = Math.max(b.sustained, it.sustained);
+    } else arr.push(it);
   }
-  // 显式再排一次：下面的二分依赖「start 与 end 同时单调」这一不变量
-  for (const arr of byPitch.values()) arr.sort((a, b) => a.start - b.start);
+  // Extend after merging physical notes so a second attack within the same
+  // pedal gesture still produces its own block, color and hit effect.
+  if (release) for (const arr of byPitch.values()) {
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      item.end = Math.min(item.sustained, arr[i+1]?.start ?? Infinity);
+      delete item.sustained;
+    }
+  }
   return { byPitch, centerPitch: count ? Math.round(pitchSum / count) : 60, total: count };
 }
 
@@ -429,40 +485,27 @@ export function smoothEnergy(prev, target, attack = 0.5, release = 0.06) {
 }
 
 export function drawVizSpectrum(ctx, w, h, audioBuf, nowSec) {
-  if (!audioBuf) return;
-  const data = audioBuf.getChannelData(0), sr = audioBuf.sampleRate;
-  const bars = 72, rowH = Math.max(2, Math.round(h / 44));
-  const windowSec = 2, step = Math.max(1, Math.floor(sr * 0.02));
-  for (let r = 0; r < Math.floor(h / rowH); r++) {
-    const t = nowSec - (windowSec * (Math.floor(h / rowH) - 1 - r) / Math.floor(h / rowH));
-    if (t < 0) continue;
-    const si = Math.max(0, Math.floor(t * sr)), si2 = Math.min(data.length, si + step);
-    let sum = 0;
-    for (let j = si; j < si2; j++) sum += data[j] * data[j];
-    const rms = Math.min(1, Math.sqrt(sum / Math.max(1, si2 - si)) * 3);
-    const bw = w / bars;
-    for (let i = 0; i < bars; i++) {
-      const v = rms * (0.4 + 0.6 * (i / bars));
-      const hue = 210 + 40 * (i / bars);
-      ctx.fillStyle = 'hsla(' + hue + ',85%,50%,' + (0.2 + v * 0.8) + ')';
-      ctx.fillRect(i * bw, r * rowH, bw, rowH);
-    }
-  }
+  paintSpectrum(ctx, w, h, audioBuf, nowSec);
 }
 
 export function drawVizScope(ctx, w, h, audioBuf, nowSec) {
   if (!audioBuf) return;
-  const data = audioBuf.getChannelData(0), sr = audioBuf.sampleRate;
-  const win = Math.floor(sr * 0.05);
-  const i0 = Math.max(0, Math.floor(nowSec * sr));
-  ctx.strokeStyle = 'rgba(20,86,240,0.9)'; ctx.lineWidth = 1.6; ctx.beginPath();
-  const n = Math.min(win, data.length - i0);
-  for (let i = 0; i < n; i += 2) {
-    const x = i / Math.max(1, n) * w;
-    const y = h / 2 + data[i0 + i] * h * 0.45;
-    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  const channels = Math.min(2, audioBuf.numberOfChannels || 1);
+  const sr = audioBuf.sampleRate, start = Math.max(0, Math.floor(nowSec * sr));
+  for (let ch = 0; ch < channels; ch++) {
+    const data = audioBuf.getChannelData(ch);
+    const n = Math.min(Math.floor(sr * 0.05), data.length - start);
+    if (n < 2) continue;
+    const lane = h / channels;
+    ctx.strokeStyle = ch ? cssVar('--t-info', 'dodgerblue') : cssVar('--accent', 'coral');
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / (w * 3)))) {
+      const x = i / (n - 1) * w, y = lane * (ch + 0.5 - 0.44 * data[start + i]);
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    }
+    ctx.stroke();
   }
-  ctx.stroke();
 }
 
 export function drawVizChord(ctx, w, h, activeNotes) {
@@ -477,7 +520,14 @@ export function drawVizChord(ctx, w, h, activeNotes) {
     }
     if (best && best.sc >= 3) chord = { name: KEY_NAME[best.r] + (best.mi ? 'm' : ''), pcs };
   }
-  ctx.fillStyle = cssVar('--canvas', '#ffffff'); ctx.fillRect(0,0,w,h);
+  if (h < 74) {
+    ctx.fillStyle = cssVar('--ink', 'black');
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '600 14px "Segoe UI", sans-serif';
+    const names = pcs.map(p => KEY_NAME[p]).join(' · ');
+    ctx.fillText(chord ? chord.name + '   ' + names : names || '—', w / 2, h / 2, w - 6);
+    return;
+  }
   ctx.textAlign='center'; ctx.textBaseline='middle';
   if (chord) {
     ctx.fillStyle='#ff5530'; ctx.font='700 '+Math.max(18,Math.round(h*.3))+'px "Segoe UI", "Microsoft YaHei", sans-serif';   // ui-tokens-allow: 可视化内部绘制（该子系统自带主题，见 docs/DESIGN.md 第 8 节）
@@ -511,17 +561,35 @@ export function smoothEnergyDt(prev, target, dt, attack = 0.18, release = 0.22) 
  *  导出原来直接遍历谱面 `n.start <= tick && n.end >= tick`，于是**静音轨/独奏外的轨**也会被点亮，
  *  亮块数量与实时（syn.activeNow() 只报真正在响的）对不上。
  *  mute = 被静音的轨 index 数组；solo >= 0 时只算该轨（与混音台语义一致）。 */
+export function buildActiveIndex(song, pedal = false) {
+  const release = pedal ? pedalRelease(song) : null;
+  return (song?.tracks || []).map(track => {
+    const notes = (track.notes || []).map(n => ({ note: n, start: n.start, end: release ? release(n, track) : n.end }))
+      .sort((a,b) => a.start - b.start);
+    let last = -Infinity;
+    for (const n of notes) {
+      last = Math.max(last, n.end);
+      n.last = last;
+    }
+    return {track, notes};
+  });
+}
+
 export function activeNotesAt(song, tick, opts = {}) {
   const mute = opts.mute || [];
   const solo = (typeof opts.solo === 'number') ? opts.solo : -1;
   const minVel = opts.minVel || 1;
   const out = [];
-  for (const tr of (song && song.tracks) || []) {
+  const index = opts.index || buildActiveIndex(song, opts.pedal === true);
+  for (const {track: tr, notes} of index) {
     if (solo >= 0 ? tr.index !== solo : mute.indexOf(tr.index) >= 0) continue;
     if (tr.muted && solo < 0) continue;
-    for (const n of tr.notes || []) {
-      if (n.start <= tick && n.end >= tick && (n.vel == null ? 127 : n.vel) >= minVel) out.push(n);
+    const start = out.length;
+    for (let i = firstStartGT(notes, tick) - 1; i >= 0 && notes[i].last >= tick; i--) {
+      const {note, end} = notes[i];
+      if (end >= tick && (note.vel ?? 127) >= minVel) out.push(note);
     }
+    for (let a = start, b = out.length - 1; a < b; a++, b--) [out[a], out[b]] = [out[b], out[a]];
   }
   return out;
 }

@@ -29,7 +29,9 @@ torch
 
 # ---- 音频解码 (任意格式) ----
 librosa>=0.10.0
+soxr>=0.3.7
 soundfile>=0.12.0
+sounddevice>=0.5.1,<0.6; platform_system == "Windows"
 # 内置静态 ffmpeg, 用于解码 AAC/M4S/M4A/MP4/视频 等格式
 imageio-ffmpeg>=0.4.8
 

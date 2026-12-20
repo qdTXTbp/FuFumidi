@@ -15,7 +15,7 @@
 //
 // 全是本地解析：**不用 AudioContext**（它会按系统采样率重采样，切片偏移就全错了），
 // 只认引擎实际产出的 PCM16 / float32 WAV。
-import { encodeWav16 } from './utau_tools.js';
+import { allocateWav16, encodeWav16 } from './utau_tools.js';
 
 /** 相邻乐句间隔超过这个拍数就切开（1 拍 ≈ 中速下的一个字；静音间隔通常远大于它） */
 export const PHRASE_GAP_BEATS = 1;
@@ -75,32 +75,41 @@ export function phraseWindows(phrases, bpm, totalMs) {
 }
 
 /** 解析 WAV（PCM16 / float32；多声道取平均）→ { sr, frames, data: Float32Array } */
-export function parseWav(bytes) {
+export function parseWav(bytes, packed = false) {
+  const invalid = () => ({ sr: 44100, frames: 0, data: new Float32Array(0), bad: true });
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const str = (o, n) => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(u8[o + i]); return s; };
   if (u8.length < 12 || str(0, 4) !== 'RIFF' || str(8, 4) !== 'WAVE') {
-    return { sr: 44100, frames: 0, data: new Float32Array(0), bad: true };
+    return invalid();
   }
-  let fmt = 1, channels = 1, sr = 44100, bits = 16, dataOff = -1, dataLen = 0;
+  let fmt = 0, channels = 0, sr = 0, bits = 0, dataOff = -1, dataLen = 0;
   let o = 12;
   while (o + 8 <= u8.length) {
     const id = str(o, 4);
     const size = dv.getUint32(o + 4, true);
     const body = o + 8;
+    if (size > u8.length - body) return invalid();
     if (id === 'fmt ') {
+      if (size < 16) return invalid();
       fmt = dv.getUint16(body, true);
-      channels = Math.max(1, dv.getUint16(body + 2, true));
-      sr = dv.getUint32(body + 4, true) || 44100;
-      bits = dv.getUint16(body + 14, true) || 16;
+      channels = dv.getUint16(body + 2, true);
+      sr = dv.getUint32(body + 4, true);
+      bits = dv.getUint16(body + 14, true);
     } else if (id === 'data') {
       dataOff = body; dataLen = Math.min(size, u8.length - body);
     }
     o = body + size + (size % 2);
   }
-  if (dataOff < 0 || dataLen <= 0) return { sr, frames: 0, data: new Float32Array(0), bad: true };
-  const bytesPer = Math.max(1, bits >> 3);
-  const frames = Math.floor(dataLen / (bytesPer * channels));
+  const supported = fmt === 1 ? [8, 16, 24, 32].includes(bits) : fmt === 3 && bits === 32;
+  if (!supported || !sr || !channels || dataOff < 0 || dataLen <= 0) return invalid();
+  const bytesPer = bits >> 3;
+  const frames = dataLen / (bytesPer * channels);
+  if (!Number.isInteger(frames)) return invalid();
+  // 仅缓存链路需要原始 PCM。保留 byteOffset，兼容 IPC 返回的子视图。
+  if (packed && channels === 1 && bits === 16) {
+    return { sr, frames, pcm16: u8.subarray(dataOff, dataOff + dataLen) };
+  }
   const out = new Float32Array(frames);
   for (let f = 0; f < frames; f++) {
     let acc = 0;
@@ -110,8 +119,9 @@ export function parseWav(bytes) {
       else if (bits === 16) acc += dv.getInt16(at, true) / 32768;
       else if (bits === 8) acc += (dv.getUint8(at) - 128) / 128;
       else if (bits === 32) acc += dv.getInt32(at, true) / 2147483648;
-      else acc += dv.getInt16(at, true) / 32768;
+      else if (bits === 24) acc += (dv.getInt16(at + 1, true) * 256 + dv.getUint8(at)) / 8388608;
     }
+    if (!Number.isFinite(acc)) return invalid();
     out[f] = acc / channels;
   }
   return { sr, frames, data: out };
@@ -121,7 +131,13 @@ export function parseWav(bytes) {
 export function sliceSegment(wav, startMs, endMs) {
   const sr = wav.sr || 44100;
   const a = Math.max(0, Math.round((startMs / 1000) * sr));
-  const b = Math.min(wav.data.length, Math.round((endMs / 1000) * sr));
+  const b = Math.min(wav.pcm16 ? wav.frames : wav.data.length, Math.round((endMs / 1000) * sr));
+  if (wav.pcm16) {
+    const samples = Math.max(0, b - a);
+    const bytes = allocateWav16(samples, sr);
+    bytes.set(wav.pcm16.subarray(a * 2, b * 2), 44);
+    return { bytes, sr, samples, startMs, endMs };
+  }
   const data = b > a ? wav.data.subarray(a, b) : new Float32Array(0);
   return { bytes: encodeWav16(data, sr), sr, samples: data.length, startMs, endMs };
 }
@@ -135,16 +151,15 @@ export function sliceSegment(wav, startMs, endMs) {
 export function composeSegments(segments, totalMs, sr = 44100) {
   const rate = sr || 44100;
   const total = Math.max(1, Math.round((totalMs / 1000) * rate));
-  const out = new Float32Array(total);
+  const out = allocateWav16(total, rate);
   for (const seg of segments) {
-    if (!seg || !seg.bytes || !seg.bytes.length) continue;
-    const w = parseWav(seg.bytes);
-    const at = Math.max(0, Math.round((seg.startMs / 1000) * w.sr));
-    for (let i = 0; i < w.data.length; i++) {
-      const j = at + i;
-      if (j >= total) break;
-      out[j] = w.data[i];
-    }
+    if (!seg?.bytes?.length) continue;
+    const w = parseWav(seg.bytes, true);
+    if (w.bad) continue;
+    const at = Math.max(0, Math.round((seg.startMs / 1000) * rate));
+    if (at >= total) continue;
+    const pcm = w.pcm16 || encodeWav16(w.data, rate).subarray(44);
+    out.set(pcm.subarray(0, (total - at) * 2), 44 + at * 2);
   }
-  return encodeWav16(out, rate);
+  return out;
 }

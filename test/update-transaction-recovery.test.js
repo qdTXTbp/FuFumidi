@@ -357,6 +357,28 @@ test('exclusive lock at backup time aborts before changing the old program',
     userFilesUnchanged(ctx);
   });
 
+test('Windows waits for an exclusively held readiness file and the exact startup token',
+  { skip: !WIN, timeout: 30000 }, t => {
+    const ctx = fixture(t);
+    const state = prepareState(ctx, updateEntries());
+    const script = installScript(state, source => source
+      .replace(/[$]newProcess = Start-Process [^\r\n]+/, [
+        '$newProcess = [pscustomobject]@{ HasExited = $false }',
+        "        $held = [IO.File]::Create((Join-Path $PSScriptRoot 'ready'))",
+        '        $poll = 0',
+      ].join('\n'))
+      .replace('        Start-Sleep -Milliseconds 250', [
+        '        $poll++',
+        '        if ($poll -eq 1) { $held.Dispose(); [IO.File]::WriteAllText($ready, "wrong") }',
+        '        if ($poll -eq 2) { [IO.File]::WriteAllText($ready, $state.token) }',
+        '        if ($poll -gt 2) { throw "Expected commit after lock release" }',
+      ].join('\n')));
+    const result = runApply(state, script);
+    assert.equal(result.status, 0, result.stderr || JSON.stringify(record(ctx)));
+    assert.equal(record(ctx).phase, 'complete');
+    assert.equal(fs.readFileSync(path.join(state.work, 'ready'), 'utf8'), state.token);
+  });
+
 test('first startup timeout: a live process that never becomes ready is killed and old version restored',
   { skip: !WIN, get timeout() { return Math.max(60000, testStartupTimeout(2) * 1000 + 30000); } }, (t) => {
     const ctx = fixture(t);

@@ -14,7 +14,14 @@
    ============================================================ */
 
 /** 读主题变量（documentElement 上的内联样式，即 core/theme.js 的产物）。 */
-import { themeEpoch } from './theme.js';
+import { themeEpoch, activeTrackColors } from './theme.js';
+export { activeTrackColors, setActiveTrackColors } from './theme.js';
+export const PALETTES = {
+  auto:[],
+  vivid:['#3485ed','#f27242','#20ad91','#de55ad','#8755ef','#d2a31e','#159fc8','#df4857'],
+  muted:['#5184aa','#b1786f','#498d83','#a66e99','#8476ad','#b08e48','#43899b','#b36281'],
+  distinct:['#0072b2','#e69f00','#009e73','#cc79a7','#56b4e9','#d55e00','#c4ae00','#888888'],
+};
 
 /* ↑ 本文件是全仓库唯一允许出现画布/图表颜色字面值的地方（scripts/check-ui-tokens.mjs 守着这条线）。 */
 
@@ -66,6 +73,7 @@ export const CHART_RAMP = ['#5ac8fa', '#ff9f0a', '#bf5af2', '#30d158', '#ff453a'
 
 /** 轨道色（8 档，读 --track-1..8） */
 export function trackPalette() {
+  if (activeTrackColors().length) return activeTrackColors().slice();
   return TRACK_FALLBACK.map((c, i) => cssVar('--track-' + (i + 1), c));
 }
 
@@ -100,6 +108,8 @@ function canvasIsDark() {
  */
 export function trackColor(i, opts = {}) {
   const idx = Math.max(0, Math.trunc(Number(i) || 0));
+  const custom = activeTrackColors();
+  if (custom.length) return custom[idx % custom.length];
   const total = Math.max(1, Math.trunc(Number(opts.total) || 8));
   const base = hashSeed(opts.seed == null ? '' : opts.seed);
   const hue = (base + idx * 137.508 + Math.floor(idx / 24) * 11) % 360;
@@ -116,6 +126,16 @@ export function trackColorOf(track, index, opts = {}) {
   if (own && TRACK_COLOR_RE.test(own)) return own;
   return trackColor(index, opts);
 }
+// 混音台保留通道与音量状态，只刷新已打开曲目的显示色。单轨指定颜色仍优先。
+export function refreshTrackColors(item, mixer) {
+  const tracks = item?.song?.tracks;
+  if (!Array.isArray(tracks) || !Array.isArray(mixer)) return;
+  const opts = { total: tracks.length, seed: item.song.name || item.name || '' };
+  for (const row of mixer) {
+    if (tracks[row.index]) row.color = trackColorOf(tracks[row.index], row.index, opts);
+  }
+}
+
 /** 检查器色板的内联预设（深浅主题都能读）。 */
 export const TRACK_COLOR_PRESETS = [
   '#2f6fed', '#e25822', '#0f9d76', '#c026d3', '#e0b000', '#7c3aed',

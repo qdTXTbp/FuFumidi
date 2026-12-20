@@ -144,12 +144,55 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     return s.length > 140 ? s.slice(0, 140) + '…' : s;
   }
 
+  // 小型、需整体校验后才能落盘的文件。仅发出一次业务请求，不对计数接口做 Range 探测。
+  async function downloadBuffer({ url, headers, ctrl, maxBytes, onProgress, connectMs, stallMs }) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('Invalid byte limit');
+    if (ctrl?.signal.aborted) throw cancelledError();
+    const stream = await fetchGuarded(url, { headers, ctrl, connectMs, stallMs, readErrorBody: true });
+    const { res, reader, srcCtrl } = stream;
+    const abort = () => { srcCtrl.abort(); void reader.cancel().catch(() => {}); };
+    ctrl?.signal.addEventListener('abort', abort, { once: true });
+    let finished = false;
+    try {
+      if (ctrl?.signal.aborted) throw cancelledError();
+      const limit = res.ok ? maxBytes : Math.min(65536, maxBytes);
+      const declared = Number(res.headers.get('content-length')) || 0;
+      const tooLarge = () => Object.assign(new Error('Download exceeds byte limit'), { code: 'TOO_LARGE' });
+      if (declared > limit) throw tooLarge();
+      const total = res.headers.get('content-encoding') ? 0 : declared;
+      let data = Buffer.allocUnsafe(Math.min(limit, total || 65536));
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (ctrl?.signal.aborted) throw cancelledError();
+        if (done) break;
+        const next = size + value.byteLength;
+        if (next > limit) throw tooLarge();
+        if (next > data.length) {
+          const grown = Buffer.allocUnsafe(Math.min(limit, Math.max(next, data.length * 2)));
+          data.copy(grown, 0, 0, size);
+          data = grown;
+        }
+        data.set(value, size);
+        size = next;
+        if (res.ok) onProgress?.(size, total);
+      }
+      if (total && size !== total) throw new Error('Incomplete response');
+      finished = true;
+      return { ok: res.ok, status: res.status, headers: res.headers, bytes: data.subarray(0, size) };
+    } finally {
+      ctrl?.signal.removeEventListener('abort', abort);
+      stream.cleanup();
+      if (!finished && !srcCtrl.signal.aborted) abort();
+    }
+  }
+
   /**
    * 带防护的 fetch。
    *   · connectMs：只约束「响应头到达」，正文流不受总时长限制（大文件不会被砍断）
    *   · stallMs：停滞看门狗 —— 按**实际收到字节**判定，收到数据就刷新计时
    */
-  async function fetchOnce(transport, url, { headers, ctrl, connectMs }) {
+  async function fetchOnce(transport, url, { headers, ctrl, connectMs, readErrorBody }) {
     const srcCtrl = new AbortController();
     const onUser = () => { try { srcCtrl.abort(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } };
     if (ctrl) { if (ctrl.signal.aborted) onUser(); else ctrl.signal.addEventListener('abort', onUser); }
@@ -161,16 +204,16 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
       clearTimeout(timer);
       try { if (ctrl) ctrl.signal.removeEventListener('abort', onUser); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
     }
-    if (!r || !r.ok || !r.body) throw new Error('HTTP ' + (r && r.status));
+    if (!r || (!r.ok && !readErrorBody) || !r.body) throw new Error('HTTP ' + (r && r.status));
     return { res: r, srcCtrl };
   }
 
-  async function fetchGuarded(url, { headers, ctrl, connectMs = 30000, stallMs = 30000 } = {}) {
+  async function fetchGuarded(url, { headers, ctrl, connectMs = 30000, stallMs = 30000, readErrorBody = false } = {}) {
     const list = pickTransports();
     let lastErr = null;
     for (const t of list) {
       try {
-        const { res, srcCtrl } = await fetchOnce(t, url, { headers, ctrl, connectMs });
+        const { res, srcCtrl } = await fetchOnce(t, url, { headers, ctrl, connectMs, readErrorBody });
         recordOk(t.id);
         const raw = res.body.getReader();
         let lastData = Date.now();
@@ -705,7 +748,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
 
   return {
     fetchGuarded, rankMirrors, remoteSize, hostRankOf,
-    downloadFast, downloadMany,
+    downloadFast, downloadMany, downloadBuffer,
     cleanSegTmp, cleanSegments,
     hostOf, cancelledError, verifySize, checkDiskSpace, planSegments,
     expectedPartSize, partsLayoutOk,

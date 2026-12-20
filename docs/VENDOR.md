@@ -110,3 +110,7 @@ https://data.jsdelivr.com/v1/packages/npm/verovio@<版本>?structure=flat
 - vendored 文件：`engine/hft_model.py`（模型定义，原 `model/model_spec2midi.py`）、`engine/hft_amt.py`（推理/特征/写 MIDI，原 `model/amt.py`）。
 - 权重不随包：资源中心 `hft_transformer` 下载 `checkpoint.zip`（20,540,269 B，SHA-256 `BB3C88758E4802E6B3881CCB6DC7927417FB43F76980DF3739AB2BBC418D70C5`），解包后 `checkpoint/MAESTRO-V3/model_016_003.pkl`。
 - 推理：CPU，模型 5.5M 参数；无踏板检测。
+
+## RVC 推理模块
+
+`engine/rvc/vendor/rvc/tools/cuda_graph.py` 来自 [RVC-Project 固定提交](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/81eed5e8f68b6bed1789f682fe78cdd324495afc/tools/cuda_graph.py)，MIT，沿用同目录上级的 LICENSE.upstream。文件共 7,721 字节，SHA-256 为 `e3b4ce4fc8a33a3a921e70f78ce6965440c770d79d3ce71fb9f215db3a2db1a2`。请保留 .gitignore 中的例外，CPU 也需要导入此文件。用 `node scripts/check-rvc-bundle.cjs` 核对源码，可加参数指定解包后的 engine 目录逐文件比较。

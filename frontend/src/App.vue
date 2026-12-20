@@ -28,26 +28,31 @@ import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
 import { updateBlocker, useUpdateGuard } from './core/updateGuard';
+import { showPluginNotice } from './core/plugin_ui.js';
 import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
 import { applyMaterial } from './core/material.js';
+import { applyExtras } from './core/appearance_profiles.js';
 import { installSfxClicks } from './core/sfx.js';
 import { playbackPrefs, applyPlaybackSettings } from './core/playback_prefs.js';
-import { holdRate, isEditableTarget } from './core/transport_keys.js';
+import { eventShortcut, matchShortcut, matchesPracticeReturn, onShortcutsChange } from './core/app_shortcuts.js';
+import { hasPractice } from './core/guide_practice.js';
 import { getAppVersion, cmpVersion, getUpdateChannel, effectiveUpdateChannel, versionAllowedForChannel } from './core/version.js';
 import { getBuiltinChangeLogs, fetchRemoteChangeLog } from './core/changelog.js';
 import { applyTheme, loadTheme } from './core/theme.js';
+import { restoreStartupProfile } from './core/startup_profile.js';
 import { viewFromPath } from './router';
 
+import { useStudioLink } from './core/studio_link.js';
 const app = useAppStore();
+useStudioLink(app);
 useUpdateGuard(() => app.libraryBusy ? 'WORK_ACTIVE' : null);
 const state = app;
 const playlistStore = usePlaylistStore();
 const tabsStore = useTabsStore();
 const settingsStore = useSettingsStore();
 const vizBg = useVizBgStore();
-const wallpaperPromptOpen = ref(false);
 const firstRunLangOpen = ref(false);
 let guidePending = false;
 const route = useRoute();
@@ -215,12 +220,6 @@ watch(() => settingsStore.settings, () => {
 watch(() => route.path, (p) => {
   state.view = viewParentOf(viewFromPath(p));
 }, { immediate: true });
-/* P1-14 多标签页：当前曲目变化 → 打开/聚焦同名标签（标签栏只做切换入口，不复制数据） */
-watch(() => state.currentId, (id) => {
-  if (!id) return;
-  const item = (state.songs || []).find((s) => s.id === id);
-  if (item) tabsStore.open(id, item.name || id);
-}, { immediate: true });
 
 /* P1-14 B3：导航历史 + 会话持久化（只记视图 hash；曲目恢复仍走曲库原有逻辑） */
 let sessionTimer = 0;
@@ -273,7 +272,7 @@ async function finishLanguage(pick) {
   setLang(chosen);
   try { localStorage.setItem('fufumidi_lang', chosen); } catch (e) {}
   try { localStorage.setItem('fufumidi_first_run_done', '1'); } catch (e) {}
-  try { if (bridge && bridge.saveSettings) await bridge.saveSettings({ lang: chosen, first_run_done: true }); } catch (e) {}
+  try { if (bridge && bridge.saveSettings) await bridge.saveSettings({ lang: chosen, first_run_done: true, ui_mode: loadTheme().mode }); } catch (e) {}
   firstRunLangOpen.value = false;
   if (guidePending) { guidePending = false; state.ui.guideOpen = true; }
 }
@@ -291,9 +290,9 @@ async function initGlobal() {
   if (bridge && bridge.getSettings) {
     try { s = await bridge.getSettings() || {}; } catch (e) {}
   }
-  let hasLsTheme = false;
-  try { hasLsTheme = localStorage.getItem('fufumidi_theme') != null; } catch (e) {}
-  if (!hasLsTheme && s.theme) applyTheme(s.theme, s.accent || '', lt.mode);
+  const restored = restoreStartupProfile(s, loadTheme());
+  if (restored.name !== lt.name || restored.accent !== lt.accent || restored.mode !== lt.mode)
+    applyTheme(restored.name, restored.accent, restored.mode);
 
   // 2) 语言 / 字号 / 密度（localStorage 优先，settings 兜底）
   // 首次安装：先选语言，再开新手引导；自动更新保留设置，绝不重复弹。
@@ -328,6 +327,7 @@ async function initGlobal() {
     ui_scale: dp.ui_scale || s.ui_scale,
   });
 
+  applyExtras();
   // 减少动态效果（外观抽屉持久化）：启动即同步
   try { if (localStorage.getItem('fufumidi_reduce_motion') === '1') document.documentElement.classList.add('reduce-motion'); } catch (e) {}
 
@@ -346,11 +346,10 @@ async function initGlobal() {
     else if (!firstRunDone) markFirstRunDone();
   }
 
-  // 5) 首次启动壁纸询问（仅一次，未设置壁纸时）
-  if (!s.wallpaper_prompt_done && !s.custom_wallpaper) {
-    setTimeout(() => {
-      if (!settingsStore.settings.custom_wallpaper && !state.ui.wallpaperOpen && !state.ui.guideOpen) wallpaperPromptOpen.value = true;
-    }, 1200);
+  // 壁纸推荐只放在首页。恢复工程或操作中不再延时抢走焦点。
+  if (firstRunDone && !s.wallpaper_prompt_done && !s.custom_wallpaper) {
+    try { state.ui.wallpaperSuggestion = !localStorage.getItem('fufumidi_wallpaper_prompted'); }
+    catch { state.ui.wallpaperSuggestion = true; }
   }
 
   // 6) 更新完成后首次启动：展示更新日志（对比上次记录的版本号）
@@ -383,6 +382,8 @@ async function checkChangeLog() {
   if (seen && cmpVersion(cur, seen) <= 0) return; // 非升级（或已展示过）
   // 先记录版本，避免展示失败导致每次启动重复弹
   try { localStorage.setItem(SEEN_KEY, cur); } catch (e) {}
+  // 首次使用先完成选语言和引导。有上次版本记录时才自动展示版本差异。
+  if (!seen) return;
   // 内置 changelog 为主，远端 release 说明补充内置缺失的版本
   let logs = getBuiltinChangeLogs(seen, cur);
   if (!logs.length) {
@@ -397,14 +398,14 @@ async function checkChangeLog() {
   }
   if (!logs.length) return;
   state.changelog = { from: seen || null, to: cur, logs };
-  // 若新手引导开着则等它关闭后再展示，避免启动叠加
-  if (state.ui.guideOpen) {
-    const off = watch(() => state.ui.guideOpen, (v) => {
-      if (!v) { off(); state.ui.changelogOpen = true; }
+  setTimeout(() => {
+    const blocked = () => !!(firstRunLangOpen.value || state.ui.guideOpen || state.dialog ||
+      state.ui.wallpaperOpen || state.ui.appearanceOpen || state.ui.settingsOpen);
+    if (!blocked()) { state.ui.changelogOpen = true; return; }
+    const off = watch(blocked, busy => {
+      if (!busy) { off(); state.ui.changelogOpen = true; }
     });
-  } else {
-    setTimeout(() => { state.ui.changelogOpen = true; }, 800);
-  }
+  }, 800);
 }
 
 /* 启动自动检查更新：对比当前版本，有新版则弹窗询问（仅桌面端）。
@@ -434,7 +435,8 @@ async function startupUpdateCheck() {
   if (!latest || cmpVersion(latest, cur) <= 0) return;
   await new Promise(resolve => setTimeout(resolve, 2500));
   let protection = await bridge.update?.protectionStatus?.().catch(() => null);
-  while (protection?.hasTasks || state.dialog || updateBlocker()) {
+  while (protection?.hasTasks || state.dialog || updateBlocker() || firstRunLangOpen.value ||
+         state.ui.guideOpen || state.ui.changelogOpen || state.ui.wallpaperOpen) {
     await new Promise(resolve => setTimeout(resolve, 30000));
     if (effectiveUpdateChannel(settingsStore.settings) !== userChannel) return;
     protection = await bridge.update?.protectionStatus?.().catch(() => null);
@@ -480,16 +482,6 @@ async function startupUpdateCheck() {
     });
 }
 
-function goDownloadWallpaper() {
-  wallpaperPromptOpen.value = false;
-  state.ui.wallpaperOpen = true;
-  settingsStore.save({ wallpaper_prompt_done: true }).catch(() => {});
-}
-function dismissWallpaperPrompt() {
-  wallpaperPromptOpen.value = false;
-  settingsStore.save({ wallpaper_prompt_done: true }).catch(() => {});
-}
-
 // 全局 Web 弹窗（confirm/alert/prompt）提交/取消
 function submitDialog() {
   if (!state.dialog) return;
@@ -526,6 +518,9 @@ function cancelImportTargetModal() {
 let _holdTimer = null;
 let _rewindTimer = null;
 let _heldDir = 0;
+let _heldCode = '';
+let _heldChord = '';
+let _heldSong = null;
 let _wasPlaying = false;
 
 function _clearHoldTimers() {
@@ -537,21 +532,25 @@ function _endHold() {
   _clearHoldTimers();
   const dir = _heldDir;
   _heldDir = 0;
+  _heldChord = _heldCode = '';
+  const sameSong = _heldSong === state.currentId;
+  _heldSong = null;
   if (!dir) return;
   if (dir > 0) {
     app.setTemporaryRate(1);            // 恢复原速（state.tempo 从未被改过）
-  } else if (_wasPlaying) {
+  } else if (_wasPlaying && sameSong && !state.playing) {
     app.togglePlay();                   // 快退结束：恢复播放（从新位置继续）
   }
   _wasPlaying = false;
 }
 
-function onArrowHold(e, dir, isDown) {
-  if (!isDown) { _endHold(); return; }
-  e.preventDefault();
+function onSeekKey(e, dir) {
   if (e.repeat || _heldDir === dir) return;      // 长按的重复事件交给定时器
   _endHold();                                   // 换了方向：先收尾上一次
   _heldDir = dir;
+  _heldCode = e.code || e.key;
+  _heldChord = eventShortcut(e);
+  _heldSong = state.currentId;
   APP_SEEK_STEP(dir);                           // 短按立刻跳一步（手感：按下去就有反应）
   if (state.isAudio) return;                    // 音频曲目不做倍数播放（那是音频元素的语速）
   _holdTimer = setTimeout(() => {
@@ -562,79 +561,69 @@ function onArrowHold(e, dir, isDown) {
     } else {
       _wasPlaying = !!state.playing;
       if (_wasPlaying) app.togglePlay();        // 快退不出声
-      const perTick = Math.max(0.2, Number(playbackPrefs.seekStep) * Number(playbackPrefs.holdRate) * 0.1);
+      const multiplier = Math.max(1, Number(playbackPrefs.holdRate) || 1) * .1;
       _rewindTimer = setInterval(() => {
-        const cur = Number(state.curSec) || 0;
-        app.seekSec(Math.max(0, cur - perTick));
+        app.seekByStep(-1, multiplier);
       }, 100);
     }
   }, playbackPrefs.holdDelayMs);
 }
 
 function onKeyUp(e) {
-  if (e.key === "ArrowLeft" || e.key === "ArrowRight") _endHold();
+  if (!_heldDir) return;
+  const modifier = e.key === 'Control' ? 'Ctrl' : e.key;
+  if ((e.code || e.key) === _heldCode || _heldChord.split('+').slice(0, -1).includes(modifier)) _endHold();
+}
+
+const offShortcuts = onShortcutsChange(_endHold);
+watch(() => state.currentId, () => { if (_heldDir && _heldSong !== state.currentId) _endHold(); });
+
+function onPracticeReturn(e) {
+  if (state.ui.guideOpen || !hasPractice(state)) return;
+  const panel = hasPractice(state, 'update') ? 'update' : hasPractice(state, 'appearance') ? 'appearance' : '';
+  if (!matchesPracticeReturn(e, panel)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  state.ui.guideOpen = true;
 }
 
 function onKey(e) {
-  // 全局系统快捷键（优先于输入框拦截：Ctrl+K 命令面板、Esc 关闭浮层）
-  if (e.ctrlKey && (e.key === 'k' || e.key === 'K')) {
-    e.preventDefault();
-    state.ui.paletteOpen = !state.ui.paletteOpen;
-    return;
-  }
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.__fromGlobalHotkey) return;
   if (e.key === 'Escape') {
+    _endHold();
     if (state.ui.paletteOpen || state.ui.settingsOpen || state.ui.themesOpen || state.ui.guideOpen || state.ui.changelogOpen) {
       state.ui.paletteOpen = false;
       state.ui.settingsOpen = false;
       state.ui.themesOpen = false;
       state.ui.guideOpen = false;
       state.ui.changelogOpen = false;
-      return;
     }
-  }
-  // F1 帮助 / 新手引导（即使焦点在输入框也优先响应）
-  if (e.key === 'F1') { e.preventDefault(); state.ui.guideOpen = true; return; }
-  // Ctrl+1..9 快速切换视图
-  if (e.ctrlKey && /^[1-9]$/.test(e.key)) {
-    e.preventDefault();
-    const v = VIEWS[parseInt(e.key, 10) - 1];
-    if (v) app.setView(v.id);
     return;
   }
-  // 设置/对话框/右键菜单打开时，全局播放/快进/换歌不应被按键触发。
-  const modalOpen = !!(document.querySelector('.overlay, .ed-modal-mask, [role="dialog"][aria-modal="true"]'));
-  if (modalOpen && !e.ctrlKey && !e.metaKey && e.key !== 'Escape') return;
-  // 忽略输入框内的快捷键（方向键在输入框里要能移光标，见 isEditableTarget 的说明）
-  if (isEditableTarget(e.target)) return;
-  // 编辑器/调教画布内部：数字键 1..9 是时值/力度快捷键、N/P 是编辑动作，
-  // 不能再被全局「切歌单 / 上一首下一首」抢走。
-  const inEditorSurface = !!(e.target && e.target.closest && e.target.closest('.editor-canvas, .piano-roll, .ed-toolbar, .sing-editor, .pianoroll, .utau-editor'));
-  if (inEditorSurface && (/^[1-9]$/.test(e.key) || /^[nNpP]$/.test(e.key))) return;
-  // 系统级全局热键触发时，主进程会顺手发一个同名的合成按键事件；
-  // 这里放行，避免同一次按键被处理两遍（播放/暂停、上一首/下一首会跳两次）。
-  if (e.__fromGlobalHotkey) return;
-  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-    // 步长可配（设置 → 快捷键）；按住不放 → 倍数播放（→ 快进；← 快退且不出声）
-    onArrowHold(e, e.key === 'ArrowRight' ? 1 : -1, true);
+  const action = matchShortcut(e);
+  if (!action || action.startsWith('tab')) return; // 标签栏自行管理弹出面板和焦点。
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (action === 'seekBack' || action === 'seekForward') {
+    onSeekKey(e, action === 'seekForward' ? 1 : -1);
+    return;
   }
-  else if (e.key === 'l' || e.key === 'L') toggleLoop();
-  else if (e.key === 'm' || e.key === 'M') toggleMetro();
-  else if (e.key === '=' || e.key === '+') setTempo(state.tempo + 0.05);
-  else if (e.key === '-' || e.key === '_') setTempo(state.tempo - 0.05);
-  /* ---- 后台/前台通用的播放控制（不依赖底部播放栏，任何页面都能用）---- */
-  else if (e.key === 'N' || e.key === 'n') { e.preventDefault(); void playNeighbor(1); }
-  else if (e.key === 'P' || e.key === 'p') { e.preventDefault(); void playNeighbor(-1); }
-  else if (e.key === 'o' || e.key === 'O') { e.preventDefault(); app.cyclePlayMode(); }
-  /* ---- 歌单快捷键：数字 1..9 切到第 N 个歌单（侧栏里标了编号）---- */
-  else if (/^[1-9]$/.test(e.key)) {
-    const pl = playlistStore.playlists[parseInt(e.key, 10) - 1];
-    if (pl) {
-      e.preventDefault();
-      playlistStore.select(pl.id);
-      // 切歌单要看得见：顺手落到曲库页（虚拟视图除外，它本来就属于曲库）
-      app.setView('music');
-    }
+  if (action === 'toggle') togglePlay();
+  else if (action === 'loop') toggleLoop();
+  else if (action === 'metro') toggleMetro();
+  else if (action === 'tempoUp') setTempo(state.tempo + 0.05);
+  else if (action === 'tempoDown') setTempo(state.tempo - 0.05);
+  else if (action === 'next') void playNeighbor(1);
+  else if (action === 'prev') void playNeighbor(-1);
+  else if (action === 'cycleMode') app.cyclePlayMode();
+  else if (action === 'palette') state.ui.paletteOpen = !state.ui.paletteOpen;
+  else if (action === 'guide') state.ui.guideOpen = true;
+  else if (action.startsWith('view')) {
+    const view = VIEWS[Number(action.slice(4)) - 1];
+    if (view) app.setView(view.id);
+  } else if (action.startsWith('playlist')) {
+    const list = playlistStore.playlists[Number(action.slice(8)) - 1];
+    if (list) { playlistStore.select(list.id); app.setView('music'); }
   }
 }
 
@@ -642,22 +631,22 @@ function onKey(e) {
 async function playNeighbor(dir) {
   const id = app.pickNeighborId(dir);
   if (!id) return;
-  await app.playSongById(id);
+  await app.playSongById(id, 'follow');
 }
 
 /* ---------------- 操作系统级全局热键（用户自己录制，默认不注册） ----------------
-   主进程 globalShortcut 触发 → 这里执行动作；同时补发一个带标记的合成按键，
-   让所有页面的既有 onKey 监听（视觉反馈等）保持一致，但被上面的 __fromGlobalHotkey 拦一次。 */
+   主进程 globalShortcut 已确定动作。直接执行一次，不能再向录制器或调教编辑器
+   广播合成按键，否则同一次全局热键也会触发第二个播放器。 */
 let _hotkeyOff = null;
 function setupGlobalHotkeys() {
   const b = window.fuBridge;
   if (!b || typeof b.onHotkeyAction !== 'function') return;
   _hotkeyOff = b.onHotkeyAction((act) => {
     try {
-      if (act === 'toggle') { togglePlay(); synthesizeKey(' '); }
-      else if (act === 'next') { void playNeighbor(1); synthesizeKey('n'); }
-      else if (act === 'prev') { void playNeighbor(-1); synthesizeKey('p'); }
-      else if (act === 'cycleMode') { state.cyclePlayMode(); synthesizeKey('o'); }
+      if (act === 'toggle') togglePlay();
+      else if (act === 'next') void playNeighbor(1);
+      else if (act === 'prev') void playNeighbor(-1);
+      else if (act === 'cycleMode') state.cyclePlayMode();
       else if (act === 'plPrev') stepPlaylist(-1);
       else if (act === 'plNext') stepPlaylist(1);
     } catch (e) { /* 全局热键不该因为某个动作报错就死掉 */ }
@@ -675,14 +664,6 @@ function stepPlaylist(dir) {
   playlistStore.select(list[next].id);
   app.setView('music');
   app.toast(list[next].name, 'ok');
-}
-
-function synthesizeKey(k) {
-  try {
-    const ev = new KeyboardEvent('keydown', { key: k, code: k === ' ' ? 'Space' : 'Key' + k.toUpperCase(), bubbles: true });
-    ev.__fromGlobalHotkey = true;
-    window.dispatchEvent(ev);
-  } catch (e) {}
 }
 
 function onBeforeUnload() {
@@ -733,6 +714,7 @@ onMounted(() => {
 onBeforeUnmount(() => { if (_hotkeyOff) { try { _hotkeyOff(); } catch (e) {} _hotkeyOff = null; } });
 
 /* ---------------- GPU 安装常驻通知条 ---------------- */
+let offPluginUi = null;
 let offGpuProg = null;
 let gpuBarTimer = null;
 let offUpdateProg = null;
@@ -837,16 +819,15 @@ onMounted(() => {
   // 会读该引用选择音色库，曾因晚于音频初始化导致重启后回退内置音色（另有 localStorage 兜底）
   loadWallpaper();
   Promise.resolve(restoreSongs()).finally(() => {
-    try {
-      tabsStore.hydrate((state.songs || []).map((s) => s.id));
-      if (state.currentId) tabsStore.open(state.currentId, (state.songs.find((s) => s.id === state.currentId) || {}).name || state.currentId);
-    } catch (e) {}
     // 曲库列表已就位 = 首页不再是空的：现在才通知启动页收尾
     signalUiReadyAfterPaint();
   });
   setTimeout(restoreSessionView, 350);   // 等首屏路由/曲库恢复稳定后再套用会话
   playlistStore.hydrateFromDb();
   initGlobal();
+  offPluginUi = bridge?.plugins?.onUi?.(event => {
+    if (event?.name === '__toast') showPluginNotice(app, event.id, event.payload);
+  });
   if (bridge && bridge.onGpuProgress) offGpuProg = bridge.onGpuProgress(onGpuProgressGlobal);
   // 模型下载进度（顶部通知条）
   if (bridge && bridge.onModelProgress) offDlProg = bridge.onModelProgress(applyDl);
@@ -880,9 +861,10 @@ onMounted(() => {
       else if (pct != null && pct >= 0 && pct >= updLastPct + 5) { updLastPct = pct; app.toast(t('正在下载更新包 ') + pct + '%'); }
     });
   }
+  window.addEventListener('keydown', onPracticeReturn, true);
   window.addEventListener('keydown', onKey);
-window.addEventListener('keyup', onKeyUp);
-window.addEventListener('blur', _endHold);            // 切窗口时别把倍率/快退留在半路上
+  window.addEventListener('keyup', onKeyUp, true);
+  window.addEventListener('blur', _endHold);            // 切窗口时别把倍率/快退留在半路上
 app.setSkipNotice((from, to) => app.toast(t('已跳过 ') + Math.round(to - from) + t(' 秒空白')));
   // 关窗/刷新前保存播放断点
   window.addEventListener('beforeunload', () => { try { state.saveResumePos(); } catch (e) {} });
@@ -896,16 +878,20 @@ app.setSkipNotice((from, to) => app.toast(t('已跳过 ') + Math.round(to - from
 });
 onBeforeUnmount(() => {
   stopTickLoop();
+  offPluginUi?.();
+  offPluginUi = null;
   if (offGpuProg) { try { offGpuProg(); } catch (e) {} offGpuProg = null; }
   if (offUpdateProg) { try { offUpdateProg(); } catch (e) {} offUpdateProg = null; }
   if (offDlProg) { try { offDlProg(); } catch (e) {} offDlProg = null; }
   if (offOpenFile) { try { offOpenFile(); } catch (e) {} offOpenFile = null; }
   clearTimeout(gpuBarTimer);
   clearTimeout(dlHideTimer);
+  window.removeEventListener('keydown', onPracticeReturn, true);
   window.removeEventListener('keydown', onKey);
-window.removeEventListener('keyup', onKeyUp);
-window.removeEventListener('blur', _endHold);
-_endHold();
+  window.removeEventListener('keyup', onKeyUp, true);
+  window.removeEventListener('blur', _endHold);
+  offShortcuts();
+  _endHold();
   window.removeEventListener('beforeunload', onBeforeUnload);
 });
 </script>
@@ -1003,20 +989,6 @@ _endHold();
     </Transition>
 
     <!-- 全局系统功能浮层 -->
-    <Transition name="ov">
-      <div v-if="wallpaperPromptOpen" class="overlay" role="dialog" aria-modal="true" :aria-label="t('发现动态壁纸')" @click.self="dismissWallpaperPrompt">
-        <div class="overlay-card wp-prompt">
-          <div class="wp-prompt-ic"><Icon name="wallpaper" :size="30" /></div>
-          <b class="wp-prompt-title">{{ t('发现动态壁纸') }}</b>
-          <p class="wp-prompt-desc">{{ t('首次使用：是否从 GitHub 下载一张壁纸？下载后可在顶栏按钮切换，需要更多可再次从壁纸库选择或自行导入。') }}</p>
-          <div class="wp-prompt-actions">
-            <button class="btn primary" @click="goDownloadWallpaper">{{ t('去下载壁纸') }}</button>
-            <button class="btn ghost" @click="dismissWallpaperPrompt">{{ t('暂不') }}</button>
-          </div>
-        </div>
-      </div>
-    </Transition>
-
     <Transition name="ov">
       <SettingsPanel v-if="state.ui.settingsOpen" />
     </Transition>

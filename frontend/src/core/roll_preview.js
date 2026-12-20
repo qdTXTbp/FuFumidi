@@ -12,6 +12,9 @@
    是这块唯一会算错的东西，塞进 .vue 就只能靠肉眼。
    ============================================================ */
 
+import { pitchWindows } from './note_window.js';
+import { practiceRange } from './measure_map.js';
+
 /** 与 CodePen 默认值一致：20–300 px/s、2–20 px 行距、0.20s 最短高亮 */
 export const ROLL_LIMITS = {
   pxPerSec: { min: 20, max: 300, step: 5, def: 60 },
@@ -64,18 +67,20 @@ export function collectNotes(song, picked) {
   const out = [];
   const tracks = song && Array.isArray(song.tracks) ? song.tracks : [];
   const toSec = secMapper(song);
+  if (Array.isArray(picked)) picked = new Set(picked);
   tracks.forEach((tr, ti) => {
     // picked=null/undefined 表示"全选"；空集合表示"一轨都没选"，不能当成全选
     if (picked && !picked.has(ti)) return;
     const list = tr && Array.isArray(tr.notes) ? tr.notes : [];
     for (const n of list) {
-      if (!n) continue;
+      if (n?.start == null || n.end == null || n.midi == null) continue;
       const startTick = Number(n.start);
       const endTick = Number(n.end);
       const midi = Number(n.midi);
-      if (!Number.isFinite(startTick) || !Number.isFinite(endTick) || !Number.isFinite(midi)) continue;
+      if (!Number.isFinite(startTick) || !Number.isFinite(endTick) || !Number.isInteger(midi) || midi < 0 || midi > KEY_MAX) continue;
       const start = toSec(startTick);
       const end = Math.max(toSec(endTick), start);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
       out.push({
         start,
         end,
@@ -167,4 +172,74 @@ export function tempoFactorOf(originalBpm, customBpm) {
   const base = Number(originalBpm) > 0 ? Number(originalBpm) : 120;
   const want = Number(customBpm) > 0 ? Number(customBpm) : base;
   return want / base;
+}
+
+// Cache per-song data once. Zooming only changes the projection. Selecting a
+// track combines its summary with the other visible tracks without rebuilding
+// any note windows or converting ticks to seconds again.
+export function rollIndex(song, slots=384) {
+  const notes=collectNotes(song);
+  const duration=Math.max(Number(song?.totalSec)||0,durationOf(notes));
+  const tracks=new Map();
+  for (const n of notes) {
+    if (!tracks.has(n.track)) tracks.set(n.track,{
+      bins:new Float32Array(slots),low:127,high:0,count:0,
+    });
+    const tr=tracks.get(n.track);
+    tr.count++;
+    tr.low=Math.min(tr.low,n.midi);
+    tr.high=Math.max(tr.high,n.midi);
+    if (duration>0) {
+      const i=Math.max(0, Math.min(slots-1,Math.floor(n.start*slots/duration)));
+      tr.bins[i]+=Math.min(127,Math.max(1,n.vel));
+    }
+  }
+  const windows=pitchWindows(notes);
+  function select(picked) {
+    const density=new Float32Array(slots);
+    let count=0,low=127,high=0;
+    for (const index of picked) {
+      const tr=tracks.get(index);
+      if (!tr) continue;
+      count+=tr.count;
+      low=Math.min(low,tr.low);
+      high=Math.max(high,tr.high);
+      for (let i=0;i<slots;i++) density[i]+=tr.bins[i];
+    }
+    let max=1;
+    for (const value of density) max=Math.max(max,value);
+    for (let i=0;i<slots;i++) density[i]=Math.log1p(density[i])/Math.log1p(max);
+    return {density,count,bounds:count?[{midi:low},{midi:high}]:[]};
+  }
+  return {windows,duration,select};
+}
+
+// Preserve the time or pitch beneath an anchor on a zoom, even when the
+// browser has clamped scrollLeft/Top to the shorter post-zoom extent.
+export function zoomScroll(offset,anchor,before,after) {
+  return Math.max(0,(offset+anchor)*after/before-anchor);
+}
+
+export function barSelection(song, map, a, b) {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a===b) return null;
+  const start=map.at(map.indexAt(Math.min(a,b)+1e-7)).start;
+  // A release exactly on a barline excludes the next measure.
+  // The playback release can extend past the last notated measure. It
+  // should not create a phantom bar when dragging to the end of a song.
+  const last = map.count - 1;
+  if (start >= map.at(last).end) return null;
+  const end=map.at(Math.min(last,map.indexAt(Math.max(a,b)-1e-7))).end;
+  return practiceRange(song,start,end);
+}
+
+export function tempoAtSec(song,sec) {
+  const entries=song?.tempoMap;
+  let lo=0,hi=entries?.length||0;
+  while (lo<hi) {
+    const mid=(lo+hi)>>>1;
+    if (entries[mid].sec<=sec+1e-8) lo=mid+1;
+    else hi=mid;
+  }
+  const us=entries?.[lo-1]?.us;
+  return us>0?60e6/us:song?.initialBpm||120;
 }

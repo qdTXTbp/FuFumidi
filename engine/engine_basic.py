@@ -48,79 +48,195 @@ def available():
         return False
 
 
+def _rests(samples, sr):
+    """Yield sample ranges of rests with audible music on both sides."""
+    import numpy as np
+
+    # Detect 80 ms of near-silence by peak, not average energy, to avoid
+    # splitting quiet sustains or low notes at zero crossings.
+    block = max(1, round(sr * .01))
+    count = len(samples) // block
+    if count < 10:
+        return
+    peaks = np.abs(samples[:count * block].reshape(count, block)).max(axis=1)
+    active = np.flatnonzero(peaks > .0001)
+    for lo, hi in zip(active, active[1:]):
+        if hi - lo > 8 and peaks[:lo+1].max() >= .01 and peaks[hi:].max() >= .01:
+            yield int((lo + 1) * block), int(hi * block)
 
 
+def _quiet_split(samples, sr):
+    choices = ((start + end) // 2 for start, end in _rests(samples, sr))
+    return min(choices, key=lambda pos: abs(pos - len(samples) / 2), default=None)
 
-def _segment_predict_midi(wav_path, segment_sec, do_predict, log_cb=None):
-    """basic-pitch 的「识别片段长度」：按固定秒数切片逐段推理，再合并成一份 PrettyMIDI。
 
-    basic-pitch 的 ONNX 模型输入窗是固定的（约 2 秒，43844 样本），改窗会直接
-    InvalidArgument；所以这里在**音频层**切：每段独立 predict，把音符时间平移回全局时间轴。
-    段间留 0.5s（至少 100ms）重叠，只保留每段核心区起音，减少接缝处重复/截断。
-    """
+def _release_before_repeat(audio, prev, note):
+    """Check only likely merges, using at most 450 ms of the decoded mono WAV."""
+    if abs(prev.end - note.start) > .05 or note.start - prev.start < .1:
+        return prev.end
+    sr = audio.samplerate
+    start = round(max(prev.start, note.start - .36) * sr)
+    try:
+        audio.seek(start)
+        samples = audio.read(round((note.start + .09) * sr) - start, dtype="float32")
+    except (OSError, RuntimeError, ValueError):
+        return prev.end
+    for lo, hi in _rests(samples, sr):
+        if abs((start + hi) / sr - note.start) <= .05:
+            return min(prev.end, (start + lo) / sr)
+    return prev.end
+
+
+def _apply_basic_post(midi, wav, params, log_cb):
+    from contextlib import ExitStack
+    from functools import partial
+    import soundfile as sf
+    from midi_post import apply_post
+
+    with ExitStack() as stack:
+        resolve = None
+        if params.get("merge_overlap", True):
+            try:
+                audio = stack.enter_context(sf.SoundFile(wav))
+            except (OSError, RuntimeError, ValueError):
+                audio = None
+            if audio is not None and audio.channels == 1:
+                resolve = partial(_release_before_repeat, audio)
+        # A custom gap keeps its exact merge semantics. The default setting
+        # can separate confident re-articulations after checking real rests.
+        def separate(prev, note):
+            return (getattr(note, "_basic_attack", False) and prev.end <= note.start
+                    and note.start - prev.start >= .15)
+
+        guard = separate if float(params.get("merge_gap_ms", 30) or 0) == 30 else None
+        apply_post(midi, params, log_cb=log_cb, resolve_release=resolve, keep_attack=guard)
+
+
+def _segment_predict_midi(wav_path, segment_sec, do_predict, log_cb=None, midi_tempo=120.0,
+                          multiple_pitch_bends=False):
+    """Stream overlapping windows. A seam belongs to exactly one core interval."""
     import os
     import tempfile
-    import numpy as np
     import soundfile as sf
     import pretty_midi
 
-    audio, sr = sf.read(wav_path, always_2d=False)
-    if getattr(audio, "ndim", 1) > 1:
-        audio = audio.mean(axis=1)
-    n = len(audio)
-    total_sec = n / float(sr)
-    seg = int(round(float(segment_sec) * sr))
-    if seg <= 0 or n <= seg * 1.5:
-        return None
-    overlap = max(1, min(int(0.5 * sr), seg // 10))
-    step = max(1, seg - overlap)
-    starts = list(range(0, max(1, n - seg + 1), step))
-    if starts[-1] + seg < n:
-        starts.append(max(0, n - seg))
-    merged = pretty_midi.PrettyMIDI()
-    inst = pretty_midi.Instrument(program=0, name="Basic Pitch")
-    seen = set()
-    tmp_paths = []
-    try:
-        for i, st in enumerate(starts):
-            en = min(n, st + seg)
-            fd, tmp = tempfile.mkstemp(prefix="fufumidi-basic-seg-", suffix=".wav")
-            os.close(fd)
-            tmp_paths.append(tmp)
-            sf.write(tmp, audio[st:en], sr)
-            _mo, midi, _notes = do_predict(tmp)
-            off = st / float(sr)
-            guard = overlap / float(sr) / 2.0
-            for mi in midi.instruments:
-                for note in mi.notes:
-                    gs = off + float(note.start)
-                    ge = off + float(note.end)
-                    local_start = float(note.start)
-                    local_end = float(note.end)
-                    if i > 0 and local_start < guard:
+    with sf.SoundFile(wav_path) as audio:
+        sr, n = audio.samplerate, len(audio)
+        seg = int(round(float(segment_sec) * sr))
+        if seg <= 0 or n <= seg * 1.5:
+            return None
+        overlap = max(1, min(sr // 2, seg // 10))
+        step = max(1, seg - overlap)
+        starts = range(0, n-overlap, step)
+        merged = pretty_midi.PrettyMIDI(initial_tempo=float(midi_tempo))
+        tracks, latest = {}, {}
+        # Four Basic Pitch frames of onset jitter across different windows.
+        onset_slop = 4 * 256 / 22050
+        with tempfile.TemporaryDirectory(prefix="fufumidi-basic-") as folder:
+            tmp = os.path.join(folder, "window.wav")
+            cut = None
+            right = 0.0
+            for i, st in enumerate(starts):
+                audio.seek(st)
+                samples = audio.read(min(n-st, seg), dtype="float32")
+                if samples.ndim > 1:
+                    samples = samples.mean(axis=1)
+                # Keep the original time grid. Across a clear rest, avoid
+                # feeding both attacks to a predictor with partial context.
+                left = right
+                after_rest = cut is not None
+                if after_rest:
+                    samples[:cut] = 0
+                last = i + 1 == len(starts)
+                cut = None if last else _quiet_split(samples[-overlap:], sr)
+                if cut is not None:
+                    samples[step+cut:] = 0
+                boundary = cut if cut is not None else overlap / 2
+                right = n / sr if last else (st + step + boundary) / sr
+                sf.write(tmp, samples, sr, subtype="FLOAT")
+                del samples
+                # Keep only PrettyMIDI. The model activations can be larger than the audio.
+                midi = do_predict(tmp)[1]
+                off = st / sr
+                for j, mi in enumerate(midi.instruments):
+                    # Basic Pitch groups bends by pitch, with instrument order
+                    # determined by the first onset in each separate window.
+                    if multiple_pitch_bends and not mi.notes:
                         continue
-                    if i < len(starts) - 1 and local_start > (seg / float(sr) - guard):
-                        continue
-                    key = (round(gs, 2), int(note.pitch))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    inst.notes.append(pretty_midi.Note(
-                        velocity=int(note.velocity), pitch=int(note.pitch),
-                        start=gs, end=max(gs + 0.01, min(ge, total_sec))))
-            if log_cb:
-                try:
-                    log_cb("分段识别：%d/%d（%.1fs/段）" % (i + 1, len(starts), float(segment_sec)))
-                except Exception:
-                    pass
-        merged.instruments.append(inst)
+                    lane = int(mi.notes[0].pitch) if multiple_pitch_bends else j
+                    key = (lane, mi.program, mi.is_drum)
+                    if key not in tracks:
+                        tracks[key] = pretty_midi.Instrument(
+                            program=mi.program, is_drum=mi.is_drum, name=mi.name or "Basic Pitch")
+                    dest = tracks[key]
+                    # An earlier attack in the current window can resolve a
+                    # repeated pitch the preceding window took for a sustain.
+                    seen_pitches = set()
+                    for note in sorted(mi.notes, key=lambda item: item.start):
+                        start = max(left if after_rest else off, off + float(note.start))
+                        end = min(right if cut is not None else n / sr, off + float(note.end))
+                        pitch = int(note.pitch)
+                        if start >= right or end <= start:
+                            continue
+                        previous = latest.get((key, pitch))
+                        first_here = pitch not in seen_pitches
+                        seen_pitches.add(pitch)
+                        if end <= left:
+                            continue
+                        if start < left and previous and previous.end >= start:
+                            # Extend a sustain even when the previous window cut it
+                            # short. Two attacks here can resolve a single held note
+                            # there. Never move an already accepted onset backwards.
+                            if first_here or start - previous.start <= onset_slop:
+                                previous.end = max(previous.end, end)
+                                continue
+                        # A crossing note can start outside both core intervals
+                        # when the two detectors disagree. Keep the right window's
+                        # onset if there is no earlier note to extend.
+                        if previous and previous.end > start:
+                            tolerance = onset_slop if first_here else .01
+                            if start - previous.start < tolerance:
+                                previous.end = max(previous.end, end)
+                                continue
+                            previous.end = start
+                        new_note = pretty_midi.Note(velocity=int(note.velocity), pitch=pitch,
+                                                   start=start, end=end)
+                        if getattr(note, "_basic_attack", False) and start == off + float(note.start):
+                            new_note._basic_attack = True
+                        dest.notes.append(new_note)
+                        latest[(key, pitch)] = new_note
+                    for bend in mi.pitch_bends:
+                        at = off + bend.time
+                        if left <= at < right:
+                            dest.pitch_bends.append(pretty_midi.PitchBend(pitch=bend.pitch, time=at))
+                del midi
+                _log(log_cb, "分段识别：%d/%d（%.1fs/段）" % (i+1, len(starts), float(segment_sec)))
+        merged.instruments.extend(tr for tr in tracks.values() if tr.notes)
         return merged
-    finally:
-        for t in tmp_paths:
-            try:
-                os.remove(t)
-            except OSError:
-                pass
+
+
+def _session_device(model):
+    session = getattr(model, "model", None)
+    providers = session.get_providers() if hasattr(session, "get_providers") else []
+    return providers[0].replace("ExecutionProvider", "").lower() if providers else None
+
+
+def _gpu_failure(exc):
+    # Never repeat decoding, invalid arguments, cancellation or file errors.
+    if isinstance(exc, (OSError, ValueError, TypeError)):
+        return None
+    text = str(exc).lower()
+    if any(tag in text for tag in ("cancel", "invalid argument", "invalid_argument")):
+        return None
+    if any(tag in text for tag in ("out of memory", "failed to allocate memory", "cudnn_status_alloc_failed",
+                                    "cudaerrormemoryallocation", "cublas_status_alloc_failed")):
+        return "GPU_MEMORY"
+    if any(tag in text for tag in ("cuda", "cudnn", "cublas", "directml", "dmlexecutionprovider",
+                                    "device removed", "device hung", "no kernel image", "illegal memory access")):
+        return "GPU_RUNTIME"
+    if type(exc).__name__ == "EPFail":
+        return "GPU_RUNTIME"
+    return None
 
 
 def transcribe_basic(audio_path, output_midi,
@@ -178,7 +294,7 @@ def transcribe_basic(audio_path, output_midi,
         try:
             import audio_chain as _ac
             _ac.process_wav_inplace(wav, 22050, kwargs, log_cb,
-                                    strong_runner=_ac.make_strong_runner(log_cb))
+                                    strong_runner=_ac.make_strong_runner(log_cb), measure_after=False)
         except Exception as _e:
             _log(log_cb, "[预处理] 音频链失败，按原始音频继续：%s" % _e)
         if auto_bpm:
@@ -189,16 +305,21 @@ def transcribe_basic(audio_path, output_midi,
                 midi_tempo = float(detected)
         _log(log_cb, f"推理识别中（basic-pitch 通用模型）…")
         _stage(log_cb, 20, "推理中")
-        _model = make_basic_model(num_threads)
-        session = getattr(_model, 'model', None)
-        if hasattr(session, 'get_providers'):
-            from engine_perf import report_execution
-            providers = session.get_providers()
-            if providers:
-                report_execution('Basic Pitch', providers[0].replace('ExecutionProvider', ''))
+        _model = (make_basic_model(num_threads, force_cpu=True)
+                  if kwargs.get('device') == 'cpu' else make_basic_model(num_threads))
+        device = _session_device(_model)
+        requested = getattr(_model, "_fu_requested", "").replace("ExecutionProvider", "").lower()
+        fallback = getattr(_model, "_fu_fallback", None)
 
         def _do_predict(path):
-            return predict(
+            # Only use the streaming adapter for an actual ONNX session.
+            # Alternate Basic Pitch implementations still use their predictor.
+            run, options = predict, {}
+            if callable(getattr(getattr(_model, "model", None), "run", None)) and hasattr(_model, "_fu_path"):
+                from basic_stream import decode
+                run = decode
+                options["suppress_octaves"] = bool(kwargs.get("suppress_octaves", False))
+            return run(
                 path,
                 _model,
                 onset_threshold=float(onset_threshold),
@@ -209,6 +330,7 @@ def transcribe_basic(audio_path, output_midi,
                 melodia_trick=bool(melodia_trick),
                 multiple_pitch_bends=bool(multiple_pitch_bends),
                 midi_tempo=float(midi_tempo),
+                **options,
             )
 
         # ★ 识别片段长度：**默认不开启**（用户 2026-10-23「改成不强制开启分段识别，
@@ -222,18 +344,45 @@ def transcribe_basic(audio_path, output_midi,
             _seg_sec = _so.normalize_segment_sec(kwargs.get("segment_sec"))
         except Exception:
             _seg_sec = 0.0
-        _seg_midi = _segment_predict_midi(wav, _seg_sec, _do_predict, log_cb) if _seg_sec else None
-        if _seg_midi is not None:
-            _log(log_cb, "识别片段长度：%.1fs（basic-pitch 分段后合并）" % _seg_sec)
-            midi_data = _seg_midi
-            note_events = []
-            _model_output = None
-        else:
-            _model_output, midi_data, note_events = _do_predict(wav)
+        def infer():
+            merged = (_segment_predict_midi(wav, _seg_sec, _do_predict, log_cb, midi_tempo,
+                                             multiple_pitch_bends=multiple_pitch_bends) if _seg_sec else None)
+            if merged is not None:
+                _log(log_cb, "识别片段长度：%.1fs（basic-pitch 分段后合并）" % _seg_sec)
+                return merged, []
+            _, midi, events = _do_predict(wav)
+            return midi, events
+
+        retry = None
+        try:
+            midi_data, note_events = infer()
+        except Exception as exc:
+            if device not in ("cuda", "dml", "rocm"):
+                raise
+            retry = _gpu_failure(exc)
+            if not retry:
+                raise
+        if retry:
+            # Retry the complete preprocessed recording once, never stitch
+            # partial GPU output to a different pass or switch model weights.
+            from engine_perf import discard_basic_model
+            original_path = _model._fu_path
+            discard_basic_model(_model)
+            _model = None
+            _log(log_cb, "[Basic Pitch] %s，改用 CPU 重新识别" % retry)
+            _model = make_basic_model(num_threads, force_cpu=True, model_path=original_path)
+            fallback = retry
+            midi_data, note_events = infer()
+        actual = _session_device(_model)
+        if actual:
+            from engine_perf import report_execution
+            if device and device != actual and not fallback:
+                fallback = "GPU_RUNTIME"
+            report_execution("Basic Pitch", actual, fallback, requested=requested,
+                             cached=getattr(_model, "_fu_cached", False))
         # 后处理：合并同音高碎片 / 力度归一化（可开关）
         try:
-            from midi_post import apply_post
-            apply_post(midi_data, kwargs, log_cb=log_cb)
+            _apply_basic_post(midi_data, wav, kwargs, log_cb)
         except Exception:
             pass
 
@@ -245,6 +394,7 @@ def transcribe_basic(audio_path, output_midi,
         midi_data.write(output_midi)
         return _count_notes(midi_data) or len(note_events)
     finally:
+        _model = None  # release the local session before measuring cleanup
         remove_temp(wav)
         # 释放放在 finally：成功 / 失败都释放，也不干扰上面的 return 与临时文件清理
         try:

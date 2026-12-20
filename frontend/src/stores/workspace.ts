@@ -4,7 +4,7 @@
 //   localStorage 键里（fufumidi_edit_insp / _insp_w / fufumidi_roll_h / fufumidi_edit.view …），
 //   于是「一键切到调教布局 / 校对布局」根本无从下手，用户每次都要手动拖面板。
 //   现在收进一个对象 + 四套预设，并且**沿用原来的键名**（老用户的设置不会丢）。
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 
 export type PresetId = 'arrange' | 'sing' | 'proof' | 'mix';
@@ -38,40 +38,42 @@ const BASE: Layout = { inspOpen: true, inspW: 0, rollH: 380, viewMode: 'piano', 
 export const SCALES = [0.9, 1, 1.15, 1.3];
 
 function num(v: any, d: number): number {
+  if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return d;
   const n = Number(v);
-  return Number.isFinite(n) ? n : d;
+  return Number.isFinite(n) && n >= 0 ? n : d;
 }
 
 function readLayout(): Layout {
   const out: Layout = { ...BASE };
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const j = JSON.parse(raw);
-      Object.assign(out, {
-        inspOpen: j.inspOpen !== false,
-        inspW: num(j.inspW, out.inspW),
-        rollH: num(j.rollH, out.rollH),
-        viewMode: (['piano', 'drum', 'score'].includes(j.viewMode) ? j.viewMode : out.viewMode) as ViewMode,
-        density: (['compact', 'normal', 'roomy'].includes(j.density) ? j.density : out.density) as Density,
-        scale: Math.max(0.9, Math.min(1.3, num(j.scale, out.scale))),
-      });
-      return out;
-    }
-    // 迁移旧键（老用户第一次打开新版本时走这里）
-    out.inspOpen = localStorage.getItem('fufumidi_edit_insp') !== '0';
-    out.inspW = num(localStorage.getItem('fufumidi_edit_insp_w'), out.inspW);
-    out.rollH = num(localStorage.getItem('fufumidi_roll_h'), out.rollH);
-  } catch (e) { /* 读不到就用默认 */ }
+    // 兼容只迁移了部分字段的布局。空键不可由 Number(null) 误转为零。
+    let j: Partial<Layout> = {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) j = saved;
+    } catch { /* 无效布局仍可沿用旧键 */ }
+    out.inspOpen = typeof j.inspOpen === 'boolean' ? j.inspOpen : localStorage.getItem('fufumidi_edit_insp') !== '0';
+    out.inspW = num(j.inspW, num(localStorage.getItem('fufumidi_edit_insp_w'), out.inspW));
+    out.rollH = num(j.rollH, num(localStorage.getItem('fufumidi_roll_h'), out.rollH)) || BASE.rollH;
+    const view = j.viewMode ?? localStorage.getItem('fufumidi_edit.view');
+    if (view === 'score' || view === 'drum' || view === 'piano') out.viewMode = view;
+    if (j.density === 'compact' || j.density === 'roomy') out.density = j.density;
+    out.scale = Math.max(0.9, Math.min(1.3, num(j.scale, out.scale) || BASE.scale));
+  } catch { /* 读不到就用默认 */ }
   return out;
 }
 
 export const useWorkspace = defineStore('workspace', () => {
   const layout = reactive<Layout>(readLayout());
-  let preset = ref<PresetId>('arrange');
+  const selected = ref<PresetId | ''>('');
+  const preset = computed(() => {
+    const item = LAYOUT_PRESETS.find(p => p.id === selected.value);
+    return item && Object.entries(item.layout).every(([key, value]) => layout[key as keyof Layout] === value)
+      ? item.id : '';
+  });
   try {
     const p = localStorage.getItem(KEY_PRESET);
-    if (p && LAYOUT_PRESETS.some((x) => x.id === p)) preset.value = p as PresetId;
+    if (p && LAYOUT_PRESETS.some((x) => x.id === p)) selected.value = p as PresetId;
   } catch (e) {}
 
   function save() {
@@ -81,7 +83,7 @@ export const useWorkspace = defineStore('workspace', () => {
     const p = LAYOUT_PRESETS.find((x) => x.id === id);
     if (!p) return;
     Object.assign(layout, p.layout);
-    preset.value = id;
+    selected.value = id;
     try { localStorage.setItem(KEY_PRESET, id); } catch (e) {}
     save();
   }

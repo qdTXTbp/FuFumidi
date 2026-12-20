@@ -15,6 +15,10 @@ gpu-package.packbak/
 gpu-package-rocm*/
 gpu-package-out*/
 tools/
+# RVC imports this upstream module on CPU and GPU.
+!engine/rvc/vendor/rvc/tools/
+engine/rvc/vendor/rvc/tools/*
+!engine/rvc/vendor/rvc/tools/cuda_graph.py
 *.asar
 *.7z
 *.log
@@ -93,3 +97,4 @@ docs/quality-last-run.json
 release-[0-9]*/
 release-unpacked[0-9]*/
 release-pack/
+/engine/vendor_capture/

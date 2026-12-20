@@ -140,14 +140,24 @@ def parse_phonetic_hint(hint: str, g2p: G2pDictionary, tokens: Dict[str, int],
 
     ★ 上游用 `hint.Split()`（按**空白**切分，不只是空格），Python 用 `.split()` 等价。
     """
-    return [s for s in (validate_phoneme(g2p, tokens, p, lang_code)
-                        for p in hint.split()) if s]
+    return _hint_symbols(hint, g2p, tokens, lang_code)[0]
 
 
 # ---------------------------------------------------------------- 音素决策
 
 #: 汉字（含扩展 A/B 与兼容区）。假名/谚文不在此列：它们的词典本来就是假名/谚文。
 _CJK_RE = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+
+
+def _hint_symbols(hint, g2p, tokens, lang_code):
+    accepted, rejected = [], []
+    for part in hint.split():
+        symbol = validate_phoneme(g2p, tokens, part, lang_code)
+        if symbol:
+            accepted.append(symbol)
+        else:
+            rejected.append(part)
+    return accepted, rejected
 
 
 def get_symbols(g2p: G2pDictionary, tokens: Dict[str, int], lyric: str,
@@ -163,8 +173,7 @@ def get_symbols(g2p: G2pDictionary, tokens: Dict[str, int], lyric: str,
     """
     rejected: List[str] = []
     if phonetic_hint:
-        out = parse_phonetic_hint(phonetic_hint, g2p, tokens, lang_code)
-        return out, [p for p in phonetic_hint.split() if p not in out]
+        return _hint_symbols(phonetic_hint, g2p, tokens, lang_code)
 
     # ★ 汉字 → 拼音（**本仓库补上的一步**，2026-10-06）
     #
@@ -225,8 +234,26 @@ def get_symbols(g2p: G2pDictionary, tokens: Dict[str, int], lyric: str,
         if ok and syms2:
             return syms2, rejected
 
-    out = parse_phonetic_hint(lyric, g2p, tokens, lang_code)
-    return out, [p for p in lyric.split() if p not in out]
+    return _hint_symbols(lyric, g2p, tokens, lang_code)
+
+
+def resolve_symbols(g2p, tokens_map, lyric, hint, lang_code):
+    """Map dictionary symbols to the duration model's tokens for preview and synthesis."""
+    raw, rejected = get_symbols(g2p, tokens_map, lyric, hint, lang_code)
+    # ★ 逐符号落到声库 token 表：先试裸名，再试 `langCode + '/' + 音素`。
+    #   多语声库的 token 表是带前缀的（`ja/i`、`zh/a`……），裸 `i` 直查必被拒 ——
+    #   这一步与上游 ValidatePhoneme 的「裸名 → 带前缀」顺序一致；差异点是这里
+    #   以声库 token 表为唯一准绳（txt 罗马字词典里没有带前缀的符号，不能要求
+    #   g2p 同时认识 `ja/i`）。
+    symbols = []
+    for s in raw:
+        if s in tokens_map:
+            symbols.append(s)
+        elif lang_code and (lang_code + '/' + s) in tokens_map:
+            symbols.append(lang_code + '/' + s)
+        elif s not in rejected:
+            rejected.append(s)
+    return symbols, rejected
 
 
 def romanize(lyrics: Sequence[str]) -> List[str]:

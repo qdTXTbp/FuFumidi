@@ -393,10 +393,22 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
     if device in ("", "auto"):
         device = None
 
-    model = _load_model(size, device, log_cb)
+    if device is None and os.environ.get("FUFUMIDI_GPU_KINDS") in ("xpu", "rocm"):
+        from engine_gpu import torch_device
+        device = torch_device()
+    init_fallback = None
+    try:
+        model = _load_model(size, device, log_cb)
+    except (RuntimeError, ValueError, NotImplementedError, AssertionError) as exc:
+        if device != "xpu":
+            raise
+        _log(log_cb, "XPU 加载失败，改用 CPU：" + str(exc)[:160])
+        device = "cpu"
+        init_fallback = "GPU_INIT"
+        model = _load_model(size, device, log_cb)
     _dev = getattr(getattr(model, "_device", None), "type", "") or "?"
     from engine_perf import report_execution
-    report_execution("MuScriptor", _dev)
+    report_execution("MuScriptor", _dev, init_fallback)
     _log(log_cb, "设备：%s" % ("GPU（%s）" % _dev if _dev != "cpu" else "CPU（较慢）"))
 
     # 官方能直读的文件一律原样交给 libsndfile（保持原采样率/声道，由官方重采样）；
@@ -444,7 +456,7 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
             except Exception:  # noqa: BLE001
                 kind = ""
             # GPU 跑不动（显存不足 / 算力不在 CUDA 包支持范围）→ 换 CPU 重跑同一行调用
-            if (oom or kind) and not cpu_retry_done and _dev != "cpu":
+            if (oom or kind or _dev == "xpu") and not cpu_retry_done and _dev != "cpu":
                 cpu_retry_done = True
                 try:
                     import torch
@@ -453,7 +465,7 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
                 except Exception:  # noqa: BLE001
                     pass
                 _log(log_cb, "GPU 推理失败：%s（%s）—— 已改用 CPU 重跑本次转录"
-                     % (kind or "oom", str(e).strip().splitlines()[0][:200]))
+                     % (kind or ("oom" if oom else _dev), (str(e).strip() or type(e).__name__).splitlines()[0][:200]))
                 model = _load_model(size, "cpu", log_cb)
                 _dev = getattr(getattr(model, "_device", None), "type", "") or "cpu"
                 report_execution("MuScriptor", _dev, "GPU_MEMORY" if oom else "GPU_RUNTIME")

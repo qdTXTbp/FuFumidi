@@ -1,8 +1,13 @@
 import { t } from './i18n.js';
 
+function deviceName(value) {
+  const name = String(value).toUpperCase();
+  return name === 'DML' || name === 'DIRECTML' ? 'DirectML' : name;
+}
+
 export function executionLabel(info) {
   if (!info?.device) return '';
-  const device = String(info.device).toUpperCase();
+  const device = deviceName(info.device);
   const name = [info.engine, device].filter(Boolean).join(' · ');
   switch (info.fallback) {
     case 'UNSUPPORTED': return name + ' · ' + t('模型不支持当前加速设备');
@@ -16,8 +21,8 @@ export function executionLabel(info) {
 // 请求设备与实际执行设备分开显示：GPU 回退到 CPU 时，任务中心也必须同时看见两者。
 export function executionRequestedLabel(info) {
   if (!info?.requested) return '';
-  const requested = String(info.requested).toUpperCase();
-  if (info.device && requested === String(info.device).toUpperCase()) return '';
+  const requested = deviceName(info.requested);
+  if (info.device && requested === deviceName(info.device)) return '';
   return t('请求设备') + '：' + requested;
 }
 

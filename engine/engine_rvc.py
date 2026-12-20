@@ -23,6 +23,13 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+# Expose RVC-only modules to this process without contaminating separation or transcription.
+_rvc_site = os.environ.get('FUFUMIDI_RVC_SITE')
+if _rvc_site and os.path.isdir(_rvc_site) and _rvc_site not in sys.path:
+    _sites = set(os.environ.get('PYTHONPATH', '').split(os.pathsep))
+    _end = max((i for i, entry in enumerate(sys.path) if entry and entry in _sites), default=0)
+    sys.path.insert(_end + 1, _rvc_site)
+
 VENDOR_RVC = os.path.join(_HERE, 'rvc', 'vendor', 'rvc')
 
 
@@ -90,13 +97,14 @@ def find_weights(model_dir):
     ★ RVC 权是 `.pth`，DDSP-SVC 是 `.pt` —— 两种都得认（只认 .pth 会把 DDSP 判成「没有权重」）。
     """
     pth, pt, index, cfg = '', '', '', ''
-    for root, _dirs, files in os.walk(model_dir):
+    for root, dirs, files in os.walk(model_dir):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in ('hubert_base', 'assets'))
         for f in sorted(files):
             low = f.lower()
             fp = os.path.join(root, f)
             if low.endswith('.pth') and not pth:
                 pth = fp
-            elif low.endswith('.pt') and not pt:
+            elif low.endswith('.pt') and low != 'rmvpe.pt' and not pt:
                 pt = fp
             elif low.endswith('.index') and not index:
                 index = fp
@@ -115,23 +123,37 @@ def cmd_probe(a):
     if not d.get('torch'):
         emit_result({'ok': False, 'error': missing_hint(d), 'deps': d})
         return 0
-    import torch
+    from rvc.resources import InvalidVoiceWeights, load_voice_checkpoint
     pth, index, cfg = find_weights(a.model)
     if not pth:
         emit_result({'ok': False, 'error': '模型目录里没有 .pth 权重：%s' % a.model})
         return 0
     try:
-        cpt = torch.load(pth, map_location='cpu', weights_only=False)
-    except TypeError:           # 老 torch 不认 weights_only
-        cpt = torch.load(pth, map_location='cpu')
+        cpt = load_voice_checkpoint(pth)
+        cfg_list = cpt.get('config')
+        if cfg_list is None:
+            cfg_list = []
+        if not isinstance(cfg_list, (list, tuple)) or (not cfg_list and not cfg):
+            raise InvalidVoiceWeights('音色权重缺少有效的 config 配置')
+        try:
+            sr = int(cfg_list[-1]) if cfg_list else 0
+            version = str(cpt.get('version', 'v1') or '')
+            f0 = int(cpt.get('f0', 1))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise InvalidVoiceWeights('无法识别音色的采样率或音高配置') from exc
+        if cfg_list:
+            weights = cpt.get('weight')
+            if len(cfg_list) < 3 or sr <= 0 or version not in ('v1', 'v2') or f0 not in (0, 1):
+                raise InvalidVoiceWeights('音色配置不受支持，请使用标准 RVC v1 或 v2 音色包')
+            if not isinstance(weights, dict) or 'emb_g.weight' not in weights:
+                raise InvalidVoiceWeights('缺少 RVC 音色嵌入权重')
+    except InvalidVoiceWeights as e:
+        emit_result({'ok': False, 'code': 'RVC_INVALID_WEIGHTS',
+                     'error': '读不了权重（%s）：%s' % (os.path.basename(pth), str(e))})
+        return 0
     except Exception as e:      # noqa: BLE001
         emit_result({'ok': False, 'error': '读不了权重（%s）：%s' % (os.path.basename(pth), str(e)[:200])})
         return 0
-    cfg_list = cpt.get('config') or []
-    # ★ 采样率在 config 末位；老版权重可能没有 version 键 → 按 v1
-    sr = int(cfg_list[-1]) if cfg_list else 0
-    version = str(cpt.get('version') or ('v1' if 'version' not in cpt else ''))
-    f0 = int(cpt.get('f0', 1))
     engine = 'rvc'
     if not cfg_list and cfg:
         # 有 config.yaml 但权重不是 RVC 存档 → 多半是 DDSP-SVC（本轮不接）
@@ -159,7 +181,7 @@ def cmd_convert(a):
     info = sf.info(a.input)
     total = float(info.duration or 0)
     emit_prog(2, '准备', {'seconds': round(total, 1), 'sr': info.samplerate})
-    chunk = max(5.0, float(a.chunk_sec or 60))
+    chunk = min(600.0, max(5.0, float(a.chunk_sec or 60)))
     n = max(1, int(total / chunk) + (1 if total % chunk else 0))
     emit_prog(5, '分块', {'parts': n, 'chunk_sec': chunk})
     if not d.get('vendor_rvc'):
@@ -179,7 +201,7 @@ def cmd_convert(a):
         emit_result({'ok': False, 'error': '加载 RVC 推理适配层失败：%s' % str(e)[:200], 'deps': d})
         return 0
     try:
-        res = RVC.convert(a.input, a.out, pth, index_path=index,
+        res = RVC.convert(a.input, a.out, pth, index_path=index, model_dir=model_dir,
                           transpose=int(a.transpose or 0), f0_method=str(a.f0_method or 'rmvpe'),
                           index_rate=float(a.index_rate), rms_mix_rate=float(a.rms_mix_rate),
                           protect=float(a.protect), chunk_sec=chunk, device=str(a.device or 'auto'),
@@ -228,4 +250,7 @@ def main():
 
 
 if __name__ == '__main__':
+    # Keep upstream RMVPE's implicit torch.load restricted in this worker only.
+    os.environ.pop('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', None)
+    os.environ['TORCH_FORCE_WEIGHTS_ONLY_LOAD'] = '1'
     sys.exit(main())

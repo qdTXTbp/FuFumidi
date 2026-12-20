@@ -259,7 +259,12 @@ export async function launchApp(opts = {}) {
   if (!opts.userDataDir) { try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {} }
   fs.mkdirSync(userDataDir, { recursive: true });
   const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`];
-  if (!packed) args.unshift(ROOT);
+  // Allow the isolated full build to be exercised without replacing renderer/dist.
+  if (!packed) {
+    const archive = process.env.FUFUMIDI_E2E_ASAR;
+    if (archive && (!archive.endsWith('.asar') || !fs.statSync(archive).isFile())) throw new Error('Invalid E2E archive');
+    args.unshift(archive ? path.resolve(archive) : ROOT);
+  }
   if (Array.isArray(opts.args)) args.push(...opts.args);
   const child = spawn(executable, args, {
     cwd: ROOT,

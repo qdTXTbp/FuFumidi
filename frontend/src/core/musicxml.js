@@ -1,70 +1,153 @@
-// MusicXML 解析 → song 对象（从 legacy FuFumidi.html 抽取，行为保持一致）
-import { buildSong } from './midi.js';
+// MusicXML partwise → song。按每小节的游标读取声部，跨小节延音按声部独立保留。
+import { buildSong, encodeMidi } from './midi.js';
 import { clamp } from './util.js';
 import { t } from './i18n.js';
 
 const STEP = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
+// 只查直接子级，以免把谱表、方向记号等子树里的同名元素当成音符字段。
+function* children(node, tag) {
+  for (let el = node?.firstChild; el; el = el.nextSibling) {
+    if (el.nodeType === 1 && (!tag || el.localName === tag)) yield el;
+  }
+}
+const child = (node, tag) => children(node, tag).next().value;
+const text = (node, tag) => child(node, tag)?.textContent.trim() || '';
+const number = (node, tag, fallback = 0) => {
+  const value = parseFloat(text(node, tag));
+  return Number.isFinite(value) ? value : fallback;
+};
+
+// 不同声部、不同小节可以另设 divisions。尽量取公倍数，限制在 MIDI PPQ 范围内。
+function ticksPerBeat(doc) {
+  let tpb = 0;
+  for (const node of Array.from(doc.getElementsByTagNameNS('*', 'divisions'))) {
+    const div = Number(node.textContent);
+    if (!Number.isSafeInteger(div) || div < 1 || div > 32767 || div === tpb) continue;
+    let a = tpb, b = div;
+    while (b) [a, b] = [b, a % b];
+    const common = tpb ? tpb / a * div : div;
+    if (common <= 32767) tpb = common;
+  }
+  // encodeMidi 最小写入 24 PPQ。低分辨率外部谱也须同比放大音符和事件。
+  if (tpb && tpb < 24) return tpb * Math.ceil(24 / tpb);
+  return tpb || 480;
+}
+
+function partInfo(info, index) {
+  const instrument = child(info, 'midi-instrument');
+  const name = text(info, 'part-name') || (t('音轨 ') + (index + 1));
+  // MusicXML 的通道和音色从 1 开始。旋律声部的兜底分配跳过 MIDI 鼓通道。
+  const channel = number(instrument, 'midi-channel') - 1;
+  const fallback = index % 15;
+  const ch = Number.isInteger(channel) && channel >= 0 && channel < 16 && channel !== 9
+    ? channel : (fallback >= 9 ? fallback + 1 : fallback);
+  const program = clamp(Math.round(number(instrument, 'midi-program', 1)) - 1, 0, 127);
+  const events = instrument ? [{type: 'program', tick: 0, ch, program}] : [];
+  return { name, ch, program, events, notes: [], ccs: [] };
+}
+
+function addNote(track, ties, el, pitch, start, end, transpose) {
+  const step = STEP[text(pitch, 'step')] ?? 0;
+  const midi = clamp(Math.round(12 * (number(pitch, 'octave', 4) + 1) + step
+    + number(pitch, 'alter') + transpose), 0, 127);
+  // <tie> 控制播放；有的打谱软件只给出谱面上的 <tied>。
+  const marks = child(el, 'tie') ? children(el, 'tie') : children(child(el, 'notations'), 'tied');
+  let stop = false, begin = false;
+  for (const mark of marks) {
+    const type = mark.getAttribute('type');
+    stop ||= type === 'stop' || type === 'continue';
+    begin ||= type === 'start' || type === 'continue';
+  }
+  const key = [text(el, 'staff') || '1', text(el, 'voice') || '1', midi].join(':');
+  const previous = ties.get(key);
+  let note;
+  if (stop && previous?.end === start) {
+    note = previous;
+    note.end = end;
+  } else {
+    const vel = clamp(Math.round(number(el, 'velocity', 80)), 1, 127);
+    note = { start, end, midi, vel };
+    track.notes.push(note);
+    const lyric = text(child(el, 'lyric'), 'text');
+    if (lyric) track.events.push({type: 'lyric', tick: start, text: lyric});
+  }
+  if (begin) ties.set(key, note);
+  else ties.delete(key);
+}
+
+export function encodeImportedScore(song) {
+  // 传递原轨事件。只复制 notes / ccs 会让歌词、乐器变化和调号在入库时消失。
+  return encodeMidi(song.tracks, {
+    division: song.tpb, tempoMap: song.tempoMap, sigMap: song.sigMap, keySig: song.keySig,
+  });
+}
+
 export function parseMusicXMLToSong(xmlText, fileName) {
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  if (doc.querySelector('parsererror')) throw new Error(t('MusicXML 解析失败'));
-  const tpb = Math.max(1, parseInt(doc.querySelector('divisions') && doc.querySelector('divisions').textContent || '480', 10) || 480);
-  let bpm = 120;
-  const sound = doc.querySelector('sound');
-  if (sound && sound.getAttribute('tempo')) bpm = parseFloat(sound.getAttribute('tempo')) || 120;
-  let num = 4, den = 4;
-  const sigEl = doc.querySelector('time');
-  if (sigEl) {
-    num = parseInt(sigEl.querySelector('beats') && sigEl.querySelector('beats').textContent || '4', 10) || 4;
-    den = parseInt(sigEl.querySelector('beat-type') && sigEl.querySelector('beat-type').textContent || '4', 10) || 4;
-  }
-  const fifths = parseInt(doc.querySelector('fifths') && doc.querySelector('fifths').textContent || '0', 10) || 0;
+  if (!doc?.documentElement || doc.getElementsByTagName('parsererror').length) throw new Error(t('MusicXML 解析失败'));
+  const root = doc.documentElement;
+  const tpb = ticksPerBeat(doc);
+  const info = new Map();
+  for (const entry of children(child(root, 'part-list'), 'score-part')) info.set(entry.getAttribute('id'), entry);
   const tracks = [];
-  doc.querySelectorAll('part').forEach((part, pi) => {
-    const name = (part.querySelector('part-name') && part.querySelector('part-name').textContent || '').trim() || (t('音轨 ') + (pi + 1));
-    let cursor = 0;
-    const active = new Map();
-    const notes = [];
-    const closeDue = () => {
-      for (const [p, a] of Array.from(active)) if (cursor >= a.end) { notes.push({ start: a.start, end: a.end, midi: p, vel: a.vel }); active.delete(p); }
-    };
-    for (const m of part.querySelectorAll('measure')) {
-      for (const el of m.children) {
-        const tag = el.tagName;
-        const dEl = el.querySelector('duration');
-        const dur = dEl ? (parseInt(dEl.textContent, 10) || 0) : 0;
-        if (tag === 'backup') { cursor = Math.max(0, cursor - dur); closeDue(); continue; }
-        if (tag === 'forward') { cursor += dur; closeDue(); continue; }
-        if (tag !== 'note') continue;
-        const chord = !!el.querySelector('chord');
-        const pitch = el.querySelector('pitch');
-        if (!chord && !pitch) { cursor += dur; closeDue(); continue; }   // rest
-        if (pitch) {
-          const step = (pitch.querySelector('step') && pitch.querySelector('step').textContent || 'C').trim();
-          const oct = parseInt(pitch.querySelector('octave') && pitch.querySelector('octave').textContent || '4', 10) || 4;
-          const alter = parseInt(pitch.querySelector('alter') && pitch.querySelector('alter').textContent || '0', 10) || 0;
-          const midi = clamp(12 * (oct + 1) + (STEP[step] || 0) + alter, 0, 127);
-          const vel = clamp(parseInt(el.querySelector('velocity') && el.querySelector('velocity').textContent || '80', 10) || 80, 1, 127);
-          if (!chord && active.has(midi)) { const a = active.get(midi); notes.push({ start: a.start, end: cursor, midi, vel: a.vel }); active.delete(midi); }
-          if (!active.has(midi)) active.set(midi, { start: cursor, end: cursor + dur, vel });
-          if (!chord) { cursor += dur; closeDue(); }
+  const globalEvents = new Map();
+  // 总谱中拍号等常在多个声部重复，每个时刻保留第一份。
+  function record(event) {
+    const key = event.type + ':' + event.tick;
+    if (!globalEvents.has(key)) globalEvents.set(key, event);
+  }
+  for (const part of children(root, 'part')) {
+    const track = partInfo(info.get(part.getAttribute('id')), tracks.length);
+    tracks.push(track);
+    let cursor = 0, scale = 1, transpose = 0;
+    const ties = new Map();
+    for (const measure of children(part, 'measure')) {
+      const barStart = cursor;
+      let barEnd = cursor, lastStart = cursor;
+      for (const el of children(measure)) {
+        const tag = el.localName;
+        const tick = Math.round(cursor);
+        if (tag === 'attributes') {
+          const div = number(el, 'divisions');
+          if (div > 0) scale = tpb / div;
+          const shift = child(el, 'transpose');
+          if (shift) transpose = number(shift, 'chromatic') + 12 * number(shift, 'octave-change');
+          const time = child(el, 'time');
+          const num = number(time, 'beats'), den = number(time, 'beat-type');
+          if (num > 0 && den > 0) record({type: 'sig', tick, num, den});
+          const key = child(el, 'key');
+          if (key) record({type: 'key', tick, sf: number(key, 'fifths'), mi: text(key, 'mode') === 'minor' ? 1 : 0});
+          continue;
         }
+        if (tag === 'direction' || tag === 'sound') {
+          const sound = tag === 'sound' ? el : child(el, 'sound');
+          const bpm = Number(sound?.getAttribute('tempo'));
+          if (Number.isFinite(bpm) && bpm > 0) {
+            const offset = number(sound, 'offset', number(el, 'offset'));
+            record({type: 'tempo', tick: Math.max(0, Math.round(cursor + offset * scale)), us: Math.round(60e6 / bpm)});
+          }
+          continue;
+        }
+        const dur = number(el, 'duration') * scale;
+        if (!(dur > 0)) continue;
+        if (tag === 'backup') { cursor = Math.max(barStart, cursor - dur); continue; }
+        if (tag !== 'note' && tag !== 'forward') continue;
+        // 和弦附音从前一主音的起点计算，不能再次推进当前声部游标。
+        const chord = tag === 'note' && child(el, 'chord');
+        if (!chord) { lastStart = cursor; cursor += dur; }
+        const end = lastStart + dur;
+        barEnd = Math.max(barEnd, end);
+        const pitch = child(el, 'pitch');
+        if (pitch) addNote(track, ties, el, pitch, Math.round(lastStart), Math.max(Math.round(lastStart) + 1, Math.round(end)), transpose);
       }
-      for (const [p, a] of active) notes.push({ start: a.start, end: Math.max(a.start + 1, cursor), midi: p, vel: a.vel });
-      active.clear();
+      // 末尾的短声部可能未写足休止，下一小节从最远走到的位置开始。
+      cursor = barEnd;
     }
-    notes.sort((a, b) => a.start - b.start);
-    // ★ 不能写 pi % 15：第 10 个声部（pi=9）会正好拿到 ch 9 —— 那是 MIDI 保留的
-    //   鼓通道，播放侧按 `isDrum: ch === 9` 处理（而 `midiSetChannelType(ch, true)`
-    //   是单向的，通道一旦变鼓就不会自己恢复）。结果是第 10 个声部整轨用鼓组音色发声，
-    //   听感上就是「卡在一个音色上播放很久」。这里跳过 9，把 15 个旋律通道按序分给各声部。
-    const ch = (() => { const c = pi % 15; return c >= 9 ? c + 1 : c; })();
-    tracks.push({ name, ch, program: 0, notes, events: [], ccs: [] });
-  });
+  }
   if (!tracks.length) throw new Error(t('MusicXML 没有找到声部'));
-  tracks[0].events.push({ tick: 0, type: 'tempo', us: Math.round(60000000 / bpm) });
-  tracks[0].events.push({ tick: 0, type: 'sig', num, den });
-  if (fifths) tracks[0].events.push({ tick: 0, type: 'key', sf: fifths, mi: 0 });
+  for (const event of globalEvents.values()) tracks[0].events.push(event);
+  for (const track of tracks) track.events.sort((a, b) => a.tick - b.tick);
   const mid = { format: 1, ntrks: tracks.length, ticksPerBeat: tpb, tracks };
   return buildSong(mid, { name: fileName, fileName, fileSize: xmlText.length });
 }

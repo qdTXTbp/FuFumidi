@@ -4,6 +4,8 @@
 'use strict';
 const crypto = require('crypto');
 const Paths = require('./paths');
+const { resolveVocoder } = require('./singing-resources');
+const { deliverVoice } = require('./singing-output');
 const { safeExtractAllTo } = require('./zip-safe');
 const createFastDownload = require('./fast-download');
 const { exportDefaultDir } = require('./export-dir');
@@ -82,6 +84,8 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
   };
 
   // 已导入声库列表：<数据根目录>/voicebanks 下每个**声库根**目录（一层，对齐上游 SingersPath）
+  const { checkVoicebanks } = require('./voicebank-links');
+  ipcMain.handle('sing:checkVoicebanks', (_event, cfg) => checkVoicebanks(cfg?.items));
   ipcMain.handle('utau:listVoicebanks', () => {
     try {
       const root = vbRoot();
@@ -392,24 +396,41 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
     const dir = cfg && cfg.voicebank ? String(cfg.voicebank) : '';
     if (!dir) return resolve({ ok: false, error: '未指定声库目录' });
     const engine = (cfg && cfg.engine) === 'diffsinger' ? 'diffsinger' : 'utau';
-    const lyrics = (cfg && Array.isArray(cfg.lyrics)) ? cfg.lyrics.map((x) => String(x)).slice(0, 4000) : [];
+    const lyrics = (cfg && Array.isArray(cfg.lyrics)) ? cfg.lyrics.map((x) => String(x)) : [];
+    let lyricsFile;
+    function finish(result) {
+      if (lyricsFile) {
+        try { fs.unlinkSync(lyricsFile); } catch (e) { /* Best-effort cleanup after the engine exits. */ }
+      }
+      resolve(result);
+    }
     try {
       const args = ['--voicebank', dir, '--engine', engine];
-      if (lyrics.length) args.push('--lyrics', ...lyrics);
+      if (engine === 'utau' && lyrics.length) {
+        const temp = path.join(Paths.tempDir(), 'fufumidi');
+        fs.mkdirSync(temp, { recursive: true });
+        lyricsFile = path.join(temp, 'vbcheck_' + crypto.randomUUID() + '.json');
+        fs.writeFileSync(lyricsFile, JSON.stringify(lyrics), { encoding: 'utf8', flag: 'wx' });
+        args.push('--lyrics-json', lyricsFile);
+      }
+      if (engine === 'diffsinger') {
+        const vocoder = resolveVocoder(Paths.diffsingerRoot(), dir, cfg.vocoder);
+        if (vocoder) args.push('--vocoder', vocoder);
+      }
       spawnEngine(args, {
         script: 'engine_vbcheck.py',
         timeoutMs: 90 * 1000,
         onDone: (code, r) => {
-          if (r && r.result && r.result.ok) return resolve(r.result);
+          if (r && r.result && r.result.ok) return finish(r.result);
           const err = (r && r.result && r.result.error)
             || (r && (r.err || r.out || '').slice(-300))
             || `引擎退出码 ${code}`;
-          resolve({ ok: false, error: err });
+          finish({ ok: false, error: err });
         },
-        onError: (e) => resolve({ ok: false, error: String(e) }),
+        onError: (e) => finish({ ok: false, error: String(e) }),
       });
     } catch (err) {
-      resolve({ ok: false, error: String((err && err.message) || err) });
+      finish({ ok: false, error: String((err && err.message) || err) });
     }
   }));
 
@@ -453,12 +474,14 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
   //（逐轨导出用 —— 几十 MB 的 WAV 过 IPC 会把渲染进程拖卡）。
   ipcMain.handle('utau:renderTrack', (evt, cfg) => new Promise((resolve) => {
     const { voicebank, notes, sampleNote, bpm, tempoMap, curves, outPath } = cfg || {};
+    let out;
     let notesJson = null;   // notes 落盘文件，出口统一回收
     let tempoJson = null;   // 多点变速（同走 @文件：列表可能很长）
     let settled = false;
     const done = (r) => {
       if (settled) return undefined;
       settled = true;
+      if (out) try { fs.unlinkSync(out); } catch (_) { /* 无产物 */ }
       if (notesJson) { try { fs.unlinkSync(notesJson); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } notesJson = null; }
       if (tempoJson) { try { fs.unlinkSync(tempoJson); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } tempoJson = null; }
       resolve(r);
@@ -489,32 +512,11 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
       fs.mkdirSync(ouDir, { recursive: true });
       pruneOuCacheDirs(path.dirname(ouDir), ouDir);
       const requestId = crypto.randomUUID();
-      const out = path.join(ouDir, 'render_' + requestId + '.wav');
-      const deliver = (result, engine) => {
-        const meta = { engine, engineVersion: result.engine_version || '',
-          duration_ms: result.duration_ms, warnings: result.warnings || [] };
-        let staged;
-        try {
-          if (path.resolve(result.out) !== path.resolve(out) || fs.statSync(out).size <= 44) {
-            throw new Error('渲染文件无效');
-          }
-          if (!outPath) return done({ ok: true, ...meta, bytes: fs.readFileSync(out) });
-          // 跨盘时也先在目标目录写完，再替换上次成功的版本。
-          const dir = path.dirname(outPath);
-          fs.mkdirSync(dir, { recursive: true });
-          staged = path.join(dir, '.' + requestId + '.tmp');
-          fs.copyFileSync(out, staged, fs.constants.COPYFILE_EXCL);
-          fs.renameSync(staged, outPath);
-          staged = null;
-          return done({ ok: true, ...meta, savedTo: outPath });
-        } catch (e) {
-          return done({ ok: false, error: String(e) });
-        } finally {
-          for (const file of [out, staged]) {
-            if (file) try { fs.unlinkSync(file); } catch (_) { /* 临时文件由缓存清理兜底 */ }
-          }
-        }
-      };
+      out = path.join(ouDir, 'render_' + requestId + '.wav');
+      const deliver = (result, engine) => deliverVoice(result, out, outPath, {
+        engine, engineVersion: result.engine_version || '',
+        duration_ms: result.duration_ms, warnings: result.warnings || [],
+      }).then(done, e => done({ ok: false, error: String(e.message || e) }));
       // 音符序列走「@临时文件」：整轨数百音符的 JSON 会撞 Windows 32K 命令行上限
       // （spawn ENAMETOOLONG）。两个引擎都原生支持 @file 约定。
       notesJson = path.join(Paths.tempDir(), 'fufumidi', `utau_notes_${requestId}.json`);
@@ -549,49 +551,42 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
       const fallback = primary === UTAU_ENGINES.legacy
         ? UTAU_ENGINES.openutau : UTAU_ENGINES.legacy;
 
-      // ---- 常驻会话优先（仅 openutau；legacy 无 serve，也不值得常驻）----
-      // 会话层失败（崩溃/超时）→ 丢会话 + 走一次性路径（引擎回落链保留）；
-      // 引擎业务错误（ok=false）同样进回落链 —— openutau 失败可能 legacy 能救。
+      const spawnWith = (script, isRetry) => {
+        if (settled) return;
+        const failed = error => {
+          if (!isRetry && primary === UTAU_ENGINES.openutau) return spawnWith(fallback, true);
+          done({ ok: false, error: String(error), engine: script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy' });
+        };
+        try {
+          // 常驻失败或更换引擎时不能复用上次的半成品。
+          if (fs.existsSync(out)) fs.unlinkSync(out);
+          spawnEngine(argsFor(script), {
+            script,
+            onDone: (code, r) => {
+              if (code === 0 && r?.result?.ok) {
+                return deliver(r.result, script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
+              }
+              failed(r?.result?.error || (r?.err || r?.out || '').slice(-400) || ('引擎退出码 ' + code));
+            },
+            onError: failed,
+          });
+        } catch (e) { failed(e); }
+      };
+
+      // 必须先初始化回退函数，常驻分支会在异步回调触发前返回。
       if (primary === UTAU_ENGINES.openutau) {
         const sess = openUtauSession();
         if (sess) {
-          sess.request(argsFor(UTAU_ENGINES.openutau), { timeoutMs: 15 * 60 * 1000 }).then((r) => {
-            if (r && r.ok && r.out && fs.existsSync(r.out)) {
-              return deliver(r, 'openutau');
-            }
-            // 业务错误或异常形状 → 回一次性路径（保留 legacy 回落链）
-            dropOpenUtauSession();
+          const retry = () => {
+            if (_openUtauSession === sess) dropOpenUtauSession();
             spawnWith(primary, false);
-          }).catch(() => {
-            dropOpenUtauSession();
-            spawnWith(primary, false);
-          });
-          return;   // 会话路径接管（两条分支都会 done 或进回退）
+          };
+          Promise.resolve().then(() => sess.request(argsFor(primary), {
+            timeoutMs: 15 * 60 * 1000,
+          })).then(r => r?.ok ? deliver(r, 'openutau') : retry(), retry);
+          return;
         }
       }
-
-      const spawnWith = (script, isRetry) => spawnEngine(argsFor(script), {
-        script,
-        onDone: (code, r) => {
-          if (r && r.result && r.result.ok && r.result.out && fs.existsSync(r.result.out)) {
-            return deliver(r.result, script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
-          }
-          const err = (r && r.result && r.result.error)
-            || (r && (r.err || r.out || '').slice(-400))
-            || `引擎退出码 ${code}`;
-          // 首选引擎失败 → 用另一个再试一次（只在首选是 openutau 时回落到 legacy，
-          // 反向不回落：legacy 失败通常意味着声库本身有问题，换引擎也救不回来）
-          if (!isRetry && primary === UTAU_ENGINES.openutau) {
-            return spawnWith(fallback, true);
-          }
-          done({ ok: false, error: err, engine: script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy' });
-        },
-        onError: (e) => {
-          if (!isRetry && primary === UTAU_ENGINES.openutau) return spawnWith(fallback, true);
-          return done({ ok: false, error: String(e) });
-        },
-      });
-
       spawnWith(primary, false);
     } catch (err) {
       done({ ok: false, error: String((err && err.message) || err) });

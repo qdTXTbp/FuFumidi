@@ -8,18 +8,27 @@ const fs = require('fs');
 const { DEFAULT_SETTINGS } = require('./settings');
 
 /** Windows 文件关联 ProgID 的图标来自哪里：
- *  - 打包版：安装后的 FuFumidi.exe 自带 logo，用 exe,0；
+ *  - 打包版：优先使用本次已提交更新的独立图标，失败时使用 exe,0；
  *  - 开发版：electron.exe 的图标是 Electron logo（用户看到「图标丢失/不是本工具 logo」的根因），
  *    改用仓库 build/icon.ico；找不到才退回 exe。
  *  这个值只在注册表写入，不参与渲染。
  */
-function fileAssocIconSpec({ app }) {
+function fileAssocIconSpec({ app, icon }) {
   try {
-    if (app && app.isPackaged) return `"${process.execPath}",0`;
+    if (app && app.isPackaged) return `"${icon && fs.existsSync(icon) ? icon : process.execPath}",0`;
   } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
   const devIcon = path.join(__dirname, '..', 'build', 'icon.ico');
   if (fs.existsSync(devIcon)) return `"${devIcon}",0`;
   return `"${process.execPath}",0`;
+}
+
+// Keyboard bindings belong to the local desktop profile. Do not migrate them to
+// shared snapshots or let a stale copy override the actual desktop configuration.
+function snapshotSettings(value) {
+  const copy = { ...value };
+  delete copy.global_hotkeys;
+  delete copy.app_shortcuts_v1;
+  return copy;
 }
 
 function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
@@ -33,7 +42,7 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
           // SQLite 优先，但必须与 DEFAULT_SETTINGS / settings.json 合并，
           // 否则旧快照缺失的默认字段（如 wallpaper_prompt_done）会变成 undefined，
           // 导致「是否首次启动」等判断失效。
-          const merged = { ...DEFAULT_SETTINGS, ...fileSettings, ...sqliteSettings };
+          const merged = { ...DEFAULT_SETTINGS, ...fileSettings, ...snapshotSettings(sqliteSettings) };
           // Plugin changes can be made outside settings:save, including uninstall.
           for (const key of ['plugins', 'plugins_enabled', 'plugin_installs', 'plugin.dirs']) {
             if (Object.hasOwn(fileSettings, key)) merged[key] = fileSettings[key];
@@ -42,13 +51,16 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
         }
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       // 首次迁移：把 settings.json 写入 SQLite
-      try { await db.kvSet('settings', fileSettings); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+      try { await db.kvSet('settings', snapshotSettings(fileSettings)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     }
     return fileSettings;
   });
   ipcMain.handle('settings:save', async (_e, s) => {
     const cur = readSettings();
-    const merged = { ...cur, ...(s || {}) };
+    // hotkeys:apply is the only path that can register system-wide bindings.
+    const patch = { ...(s || {}) };
+    delete patch.global_hotkeys;
+    const merged = { ...cur, ...patch };
     for (const k of ['transcribe_params']) {   // 嵌套对象白名单：深合并，避免部分更新丢失兄弟键
       if (s && s[k] && typeof s[k] === 'object' && !Array.isArray(s[k])) {
         merged[k] = { ...(cur[k] || {}), ...s[k] };
@@ -56,7 +68,7 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
     }
     writeSettings(merged);
     if (db && typeof db.kvSet === 'function') {
-      try { await db.kvSet('settings', merged); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+      try { await db.kvSet('settings', snapshotSettings(merged)); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     }
     // 返回 { ok } 让前端 store 能正确回写内存，而不是返回裸 settings 对象（r.ok 恒为 undefined）
     return { ok: true, settings: readSettings() };
@@ -65,11 +77,13 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
   // MIDI 文件关联开关（默认开）：通过 HKCU 注册表覆盖 .mid/.midi 的默认打开程序。
   // 开启 → 指向 FuFumidi（新建 FuFumidi.MIDI ProgID + 关联）；关闭 → 移除 HKCU 覆盖，
   // 回落到系统默认程序。仅在 Windows 生效，其它平台返回 {ok:false, reason:'unsupported'}。
+  let publishedIcon = '';
   async function applyFileAssoc(enabled) {
-    if (process.platform !== 'win32') return { ok: false, reason: 'unsupported' };
+    if (process.platform !== 'win32' || process.env.FUFUMIDI_E2E) return { ok: false, reason: 'unsupported' };
+    if (process.env.FUFUMIDI_UPDATE_TOKEN) return { ok: false, reason: 'update-pending' };
     const { execFile } = require('child_process');
     const exe = process.execPath;
-    const iconSpec = fileAssocIconSpec({ app: require('electron').app });
+    const iconSpec = fileAssocIconSpec({ app: require('electron').app, icon: publishedIcon });
     const progID = 'FuFumidi.MIDI';
     const run = (args) => new Promise((res) => {
       execFile('reg.exe', args, { windowsHide: true }, (err) => res(!err));
@@ -96,22 +110,21 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db }) {
 
   ipcMain.handle('settings:fileAssoc', async (_e, enabled) => applyFileAssoc(enabled));
 
-  // 启动自愈：打包版每次启动按设置重写 HKCU 关联与图标。
-  // 必须做：用户升级/换安装路径后注册表里可能残留旧路径或 Electron 图标，
-  // 表现就是「MIDI 文件图标丢失，不是本工具 logo」（本条 bug 的根因）。
-  try {
+  // A fixed startup delay can expire before the transaction commits, leaving
+  // registry paths from a rolled-back build. Wait for the same handoff that
+  // refreshes the desktop and taskbar. The icon has been atomically stored.
+  if (process.platform === 'win32' && process.versions.electron && !process.env.FUFUMIDI_E2E) {
     const { app } = require('electron');
-    if (app && app.isPackaged) {
-      setTimeout(() => {
+    if (app?.isPackaged) {
+      app.once('fufumidi:windows-brand-ready', icon => {
+        publishedIcon = icon;
         try {
-          const s = readSettings();
-          if (s && s.file_assoc !== false) {
-            applyFileAssoc(true).catch(() => {});
-          }
-        } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      }, 3000).unref?.();
+          const settings = readSettings();
+          if (settings && settings.file_assoc !== false) applyFileAssoc(true).catch(() => {});
+        } catch (err) { console.warn('[file association]', err.code || err.message); }
+      });
     }
-  } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+  }
 }
 
 module.exports = { registerSettingsIpc };

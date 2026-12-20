@@ -40,7 +40,8 @@ function clamp(v, lo, hi) {
  * @property {string[]} engines  哪些引擎的轨道能用（`audio` 表示伴奏轨）
  */
 // P1-13 B3：曲线取值统一由 curve_engine.valueAt 实现（编辑/调教同一套语义）
-import { valueAt } from './curve_engine.js';
+import { preparePoints, valueAt } from './curve_engine.js';
+import { phraseClock } from './tempo_clock.js';
 
 export const CURVE_TARGETS = {
   PIT: {
@@ -204,29 +205,20 @@ export function laneViewOf(abbr) {
  * @returns {number}
  */
 export function secToBeat(sec, tempoMap, fallbackBpm) {
-  const pts = [];
-  for (const p of (Array.isArray(tempoMap) ? tempoMap : [])) {
-    const beat = num(p && p.beat, NaN);
-    const bpm = num(p && p.bpm, NaN);
-    if (!Number.isFinite(beat) || beat < 0 || !(bpm > 0)) continue;
-    if (pts.length && pts[pts.length - 1].beat === beat) pts[pts.length - 1] = { beat, bpm };
-    else pts.push({ beat, bpm });
+  return envelopeClock(tempoMap, fallbackBpm).beatAt(Math.max(0, num(sec, 0)));
+}
+
+function envelopeClock(tempoMap, fallbackBpm) {
+  const points = [];
+  let bpm = num(fallbackBpm, 120);
+  for (const p of Array.isArray(tempoMap) ? tempoMap : []) {
+    if (!p) continue;
+    const beat = num(p.beat, NaN), speed = num(p.bpm, NaN);
+    if (!Number.isFinite(beat) || beat < 0 || !(speed > 0)) continue;
+    if (beat === 0) bpm = speed;
+    else points.push({ beat, bpm: speed });
   }
-  if (!pts.length) return (num(sec, 0) / 60) * (num(fallbackBpm, 120) > 0 ? num(fallbackBpm, 120) : 120);
-  pts.sort((a, b) => a.beat - b.beat);
-  if (pts[0].beat > 0) pts.unshift({ beat: 0, bpm: pts[0].bpm });
-  const t = Math.max(0, num(sec, 0));
-  let secAcc = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const { beat, bpm } = pts[i];
-    const nextBeat = i + 1 < pts.length ? pts[i + 1].beat : Infinity;
-    const segSec = (nextBeat - beat) * 60 / bpm;
-    if (t <= secAcc + segSec) return beat + (t - secAcc) * bpm / 60;
-    secAcc += segSec;
-  }
-  // 超出最后一个点：按末段速率外推
-  const last = pts[pts.length - 1];
-  return last.beat + (t - secAcc) * last.bpm / 60;
+  return phraseClock(bpm, points);
 }
 
 /**
@@ -252,12 +244,14 @@ export function envelopeFrom(points, bpm, startSec, endSec, steps, abbr, tempoMa
   const b = Math.max(a + 0.01, num(endSec, 0));
   const def = defaultFor(abbr);
   const hasOverride = typeof override === 'function';
+  const clock = envelopeClock(tempoMap, bpm2);
+  const base = preparePoints(points);
   for (let i = 0; i < n; i++) {
     const sec = a + (i / (n - 1)) * (b - a);
-    const beat = secToBeat(sec, tempoMap, bpm2);
+    const beat = clock.beatAt(sec);
     let v = hasOverride ? override(beat) : null;
     if (v === null || v === undefined || !Number.isFinite(Number(v))) {
-      v = sampleAt(points, beat, def);
+      v = sampleAt(base, beat, def);
     }
     arr[i] = abbr === 'VOL' ? Math.pow(10, clamp(v, -60, 6) / 20) : v;
   }

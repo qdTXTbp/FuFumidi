@@ -153,6 +153,37 @@ test('schema loss cannot be hidden by automatically creating empty tables', asyn
   assert.equal(Transaction.hashFile(file), digest);
 });
 
+test('acknowledgement survives replacement races and ignores completion of another transaction', async t => {
+  const { root } = fixture(t);
+  const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
+  const result = path.join(root, '.fufumidi-update-result.json');
+  const read = fs.readFileSync;
+  let commits = 0;
+  const pending = ['ENOENT', 'EBUSY', 'EPERM', 'EACCES', 'other', 'verifying', 'complete'];
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    if (file !== result) return read.call(this, file, ...args);
+    const step = pending.shift();
+    if (step.startsWith('E')) throw Object.assign(new Error(step), { code: step });
+    if (step === 'other') return JSON.stringify({ work: work + '-old', phase: 'complete' });
+    return '\uFEFF' + JSON.stringify({ work, phase: step });
+  });
+  await Transaction.acknowledge({ work, token: 'sample', db: { commitUpdate() { commits++; } } });
+  assert.equal(commits, 1);
+  assert.deepEqual(pending, []);
+});
+
+test('acknowledgement never commits on rollback or an invalid result', async t => {
+  const { root } = fixture(t);
+  for (const phase of ['rolledBack', 'rollbackFailed', 'invalid']) {
+    const work = fs.mkdtempSync(path.join(root, '.fufumidi-update-'));
+    fs.writeFileSync(path.join(root, '.fufumidi-update-result.json'),
+      phase === 'invalid' ? '{' : JSON.stringify({ work, phase }));
+    await assert.rejects(Transaction.acknowledge({ work, token: 'sample', db: {
+      commitUpdate() { assert.fail('unexpected database commit'); },
+    } }), phase === 'invalid' ? SyntaxError : new RegExp(phase));
+  }
+});
+
 test('Windows differential commits only after a real Electron process opens the same SQLite library',
   { skip: process.platform !== 'win32', timeout: 60000 }, async (t) => {
     const { root, dataRoot, version } = fixture(t);
@@ -207,10 +238,16 @@ test('Windows differential commits only after a real Electron process opens the 
     const failure = path.join(dataRoot, 'error');
     assert.equal(result.status, 0, fs.existsSync(failure) ? fs.readFileSync(failure, 'utf8')
       : fs.readFileSync(path.join(root, '.fufumidi-update-result.json'), 'utf8'));
-    for (let n = 0; n < 50 && !fs.existsSync(path.join(dataRoot, 'verified')); n++) {
+    const verified = path.join(dataRoot, 'verified');
+    // A successful worker exit precedes the app's final read and SQLite close.
+    // Surface the actual child error even if it arrives after the worker exits.
+    const deadline = Date.now() + 20000;
+    while (!fs.existsSync(verified) && !fs.existsSync(failure) && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    assert.equal(fs.readFileSync(path.join(dataRoot, 'verified'), 'utf8'), 'ok');
+    if (fs.existsSync(failure)) assert.fail(fs.readFileSync(failure, 'utf8'));
+    assert.ok(fs.existsSync(verified), 'Electron did not finish the acknowledgement and library close');
+    assert.equal(fs.readFileSync(verified, 'utf8'), 'ok');
     assert.equal(fs.existsSync(database + '.' + state.token + '.backup'), false);
     assert.equal(Transaction.hashFile(path.join(root, 'resources/app.asar')), Transaction.hashFile(target));
   });
@@ -227,6 +264,57 @@ test('Windows package selection pairs manifests and uses only the actual baselin
   assert.deepEqual(select(assets.slice(0, 1)), []);
   assert.deepEqual(Transaction.packagesFor(assets, '6.7.16', 'win32', 'arm64'), []);
   assert.deepEqual(Transaction.packagesFor(assets, '6.7.16', 'linux', 'x64'), []);
+});
+
+test('restart scripts only read approved path and startup options, even on recovery', () => {
+  const env = {
+    FUFUMIDI_E2E_DATA_ROOT: "D:\\曲库's\\分组",
+    FUFUMIDI_PLUGIN_DIRS: 'plugins;external',
+    FUFUMIDI_AI_CMD: 'private-command',
+    FUFUMIDI_UPDATE_TOKEN: 'old-session',
+    FUFUMIDI_FUTURE_OPTION: 'unknown',
+    get FUFUMIDI_AI_API_KEY() { throw new Error('must never be accessed'); },
+  };
+  for (const recover of [true, false]) {
+    const entry = Transaction.workerEntry("D:\\work's\\apply.ps1", recover, env);
+    assert.ok(entry.startsWith('\uFEFF'));
+    assert.ok(entry.includes("$env:FUFUMIDI_E2E_DATA_ROOT = 'D:\\曲库''s\\分组'"));
+    assert.ok(entry.includes("$env:FUFUMIDI_PLUGIN_DIRS = 'plugins;external'"));
+    assert.equal(entry.includes('-Recover -ParentPid'), recover);
+    assert.doesNotMatch(entry, /private-command|old-session|unknown|FUFUMIDI_AI_|TOKEN/);
+    assert.ok(entry.includes("& 'D:\\work''s\\apply.ps1'"));
+  }
+});
+
+test('rollback budget includes database backup and restore copies on a shared drive', t => {
+  const opts = fixture(t);
+  const database = path.join(opts.dataRoot, 'library.sqlite');
+  fs.writeFileSync(database, Buffer.alloc(1024));
+  const zip = archive(opts.root, { 'FuFumidi.exe': 'new', 'resources/app.asar': 'new' });
+  const base = Transaction.prepare({ ...opts, archive: zip });
+  const expected = base.stagingBytes + 2048;
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: expected - 1, bsize: 1 }));
+  assert.throws(() => Transaction.prepare({ ...opts, database, archive: zip }),
+    { code: 'ENOSPC', required: expected });
+  assert.equal(fs.statSync(database).size, 1024);
+});
+
+test('a full library drive fails before staging even with room on the program drive', t => {
+  const opts = fixture(t);
+  const database = path.join(opts.dataRoot, 'fufumidi.sqlite');
+  fs.writeFileSync(database, Buffer.alloc(4096));
+  const zip = archive(opts.root, { 'FuFumidi.exe': 'new', 'resources/app.asar': 'new' });
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, ...args) => {
+    const value = stat(file, ...args);
+    if (file === database) value.dev += 1;
+    return value;
+  });
+  t.mock.method(fs, 'statfsSync', dir => ({ bavail: dir === opts.dataRoot ? 1 : 1e9, bsize: 4096 }));
+  assert.throws(() => Transaction.prepare({ ...opts, database, archive: zip }),
+    { code: 'ENOSPC', volume: 'library', required: 32 * 1024 * 1024 + 8192 });
+  assert.equal(fs.readdirSync(opts.root).some(name => name.startsWith('.fufumidi-update-')), false);
+  assert.equal(fs.statSync(database).size, 4096);
 });
 
 test('low disk space aborts before staging or modifying the old program', (t) => {
@@ -341,7 +429,8 @@ test('build-update-transaction emits a real diff bundle that prepare accepts aga
   await require('@electron/asar').createPackage(appDir, path.join(root, 'resources', 'app.asar'));
   fs.mkdirSync(path.join(baseRoot, 'resources'), { recursive: true });
   fs.writeFileSync(path.join(baseRoot, 'FuFumidi.exe'), 'same launcher');
-  fs.writeFileSync(path.join(baseRoot, 'resources', 'app.asar'), 'old archive');
+  fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({name:'bundle-test',version:'6.7.16'}));
+  await require('@electron/asar').createPackage(appDir, path.join(baseRoot, 'resources', 'app.asar'));
   const out = path.join(outer, 'bundle');
   const env = { ...process.env, FUFUMIDI_UPDATE_KEY: '' };
   const built = spawnSync(process.execPath, [path.join(__dirname, '../scripts/build-update-transaction.cjs'),
@@ -388,4 +477,40 @@ test('update packager refuses a root whose asar or Python runtime misses the run
   result = run();
   assert.notEqual(result.status, 0);
   assert.match(result.stderr || result.stdout, /Unpacked Python runtime does not match runtime-requirements\.json/);
+});
+
+test('bundle preflight rejects wrong source and base versions before replacing a previous archive',async t=>{
+  const {spawnSync}=require('node:child_process');
+  const outer=fs.mkdtempSync(path.join(os.tmpdir(),'fu-preflight-'));
+  t.after(()=>fs.promises.rm(outer,{recursive:true,force:true,maxRetries:5}));
+  const root=path.join(outer,'new'),base=path.join(outer,'base'),output=path.join(outer,'out');
+  fs.mkdirSync(output);
+  const previous=path.join(output,'FuFumidi.Update.zip');
+  fs.writeFileSync(previous,'prior');
+  const requirements=JSON.parse(fs.readFileSync(path.resolve(__dirname,'../runtime-requirements.json'),'utf8'));
+  async function make(dir,version,req) {
+    const src=path.join(dir,'content');
+    fs.mkdirSync(src,{recursive:true});
+    fs.mkdirSync(path.join(dir,'resources/python'),{recursive:true});
+    fs.writeFileSync(path.join(dir,'FuFumidi.exe'),'fixture');
+    for (const file of ['python.exe',requirements.python.dll]) fs.writeFileSync(path.join(dir,'resources/python',file),'fixture');
+    fs.writeFileSync(path.join(src,'package.json'),JSON.stringify({name:'fixture',version}));
+    fs.writeFileSync(path.join(src,'runtime-requirements.json'),JSON.stringify(req));
+    await require('@electron/asar').createPackage(src,path.join(dir,'resources/app.asar'));
+  }
+  const refuses=(version,bases,reason)=>{
+    const result=spawnSync(process.execPath,[path.resolve(__dirname,'../scripts/build-update-transaction.cjs'),
+      root,output,version,...bases.map(v=>v+'='+base)],{encoding:'utf8',env:{...process.env,FUFUMIDI_UPDATE_KEY:''}});
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,reason);
+    assert.equal(fs.readFileSync(previous,'utf8'),'prior');
+  };
+  await make(root,'7.1.0',requirements);
+  await make(base,'7.0.0',requirements);
+  refuses('7.1.1',[],/version does not match/);
+  refuses('7.1.0',['6.8.0'],/version does not match/);
+  refuses('7.1.0',['7.0.0','7.0.0'],/unique, older/);
+  refuses('7.1.0',['7.1.0'],/unique, older/);
+  await make(root,'7.1.0',{...requirements,runtimeApi:2});
+  refuses('7.1.0',[],/differs from the current build/);
 });

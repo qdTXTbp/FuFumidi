@@ -468,8 +468,35 @@ test('导入：没有歌声轨 → 拒绝；脏数据兜底不崩', () => {
 
 test('格式常量稳定（改了就是破坏性变更）', () => {
   assert.equal(FORMAT_ID, 'fufumidi-song');
-  assert.equal(FORMAT_VERSION, 1);
+  assert.equal(FORMAT_VERSION, 2);
+  assert.equal(serializeProject(state({ tracks: [voiceTrack(), audioTrack()] })).json.version, 1);
   assert.equal(PROJECT_EXT, 'fufumidi');
+});
+
+test('明确空轨可往返，缺失素材仍保留报错路径', () => {
+  const empty = { kind: 'audio', id: 'a', emptyAudio: true, audioRole: 'audio', muted: true, gainDb: -6 };
+  const { json, assets } = serializeProject({ tracks: [empty] });
+  assert.equal(json.version, 2);
+  assert.equal(json.tracks[0].audio, null);
+  assert.deepEqual(assets, []);
+  const { project } = parseProject(json);
+  assert.equal(project.tracks[0].audioRole, 'audio');
+  assert.equal(project.tracks[0].gainDb, -6);
+  assert.equal(project.tracks[0].muted, true);
+  assert.deepEqual(missingAssets(project.tracks), []);
+  assert.equal(parseProject({ ...json, version: 1 }).ok, false);
+  assert.equal(parseProject({ ...json, tracks: [{ ...empty, audio: { asset: 'broken' } }] }).ok, false);
+  const lost = parseProject({ ...json, tracks: [{ kind: 'audio', audio: { asset: 'lost' } }] });
+  assert.equal(missingAssets(lost.project.tracks)[0].asset, 'lost');
+});
+
+test('工程采样率仅保留支持的值，自动模式按 v1 保存', () => {
+  for (const rate of [44100, 48000, 96000, 192000, 0, 123]) {
+    const { json } = serializeProject({ sampleRate: rate, tracks: [voiceTrack()] });
+    const expected = rate >= 44100 ? rate : 0;
+    assert.equal(json.version, expected ? 2 : 1);
+    assert.equal(parseProject(json).project.sampleRate, expected);
+  }
 });
 
 test('空状态也能保存（不因缺字段抛异常）', () => {
@@ -574,6 +601,21 @@ test('颤音扩展参钳制与缺字段兜底（旧工程兼容）', () => {
   const on = parseProject(old).project.tracks[0].notes[0];
   assert.equal(on.vibIn, undefined);
   assert.equal(on.vibOut, undefined);
+});
+
+test('note and phoneme expressions survive project save, parse and resave', () => {
+  const track = voiceTrack();
+  const values = {dyn:-80, atk:0, dec:76, shft:2, clr:3, phExpressions:{1:{vol:80,vel:0},4:{dyn:-230}}};
+  Object.assign(track.notes[0],values);
+  const {json} = serializeProject(state({tracks:[track]}));
+  const raw = json.tracks[0].notes[0];
+  raw.phExpressions.bad = {vol:20};
+  raw.phExpressions[4].unknown = 4;
+  raw.phExpressions[1].atk = 'NaN';
+  const project = parseProject(json).project;
+  const next = serializeProject(project).json.tracks[0].notes[0];
+  for (const [key,value] of Object.entries(values)) assert.deepEqual(next[key],value);
+  assert.equal(track.notes[0].phExpressions.bad, undefined);
 });
 
 /* ---------------------------------------------------- 音素覆写 */

@@ -113,7 +113,7 @@
     <div>
       <h3><span class="zh">插件能做什么</span><span class="en">What a plugin can do</span></h3>
       <ul>
-        <li><span class="zh">注册命令，供界面「设置 → 插件」页调用</span><span class="en">Register commands callable from the Settings → Plugins page</span></li>
+        <li><span class="zh">注册命令，供界面「资源 → 插件中心 → 已安装」页调用</span><span class="en">Register commands callable from the Resources → Plugin Center → Installed page</span></li>
         <li><span class="zh">订阅应用事件（载入歌曲、切换视图、转录完成等）</span><span class="en">Subscribe to app events (song loaded, view changed, transcribe done, …)</span></li>
         <li><span class="zh">调用引擎 Python 脚本，复用自己的转录/后处理能力</span><span class="en">Run engine Python scripts, reusing transcribe / post-process capabilities</span></li>
         <li><span class="zh">读写插件私有设置</span><span class="en">Read and write plugin-private settings</span></li>
@@ -136,18 +136,14 @@
 
   <!-- ==================== 2. 安装 ==================== -->
   <h2><span class="num">02</span><span class="zh">安装插件</span><span class="en">Installing a plugin</span></h2>
-  <p><span class="zh">把插件文件夹放到下列任一目录，然后在「设置 → 插件」点「重新扫描」，打开启用开关即可。</span>
-  <span class="en">Place the plugin folder in one of the directories below, then click “重新扫描 / Rescan” in Settings → Plugins and enable it.</span></p>
+  <p><span class="zh">从「更多操作 → 打开插件目录」进入用户插件目录，放入插件文件夹，然后在「资源 → 插件中心 → 已安装」点「重新扫描」，打开启用开关即可。</span>
+  <span class="en">Open the user plugin directory from More actions and place the plugin folder there, then click “重新扫描 / Rescan” in Resources → Plugin Center → Installed and enable it.</span></p>
   <table>
     <tr><th><span class="zh">位置</span><span class="en">Location</span></th><th><span class="zh">说明</span><span class="en">Notes</span></th></tr>
     <tr>
       <td><code>用户目录/fufumidi/plugins/&lt;插件名&gt;/</code></td>
       <td><span class="zh">用户插件，推荐。Windows 通常在 <code>C:\Users\&lt;你&gt;\AppData\Roaming\fufumidi\fufumidi\plugins</code></span>
       <span class="en">User plugins, recommended. On Windows usually <code>C:\Users\&lt;you&gt;\AppData\Roaming\fufumidi\fufumidi\plugins</code></span></td>
-    </tr>
-    <tr>
-      <td><code>安装目录/resources/app/plugins/&lt;插件名&gt;/</code></td>
-      <td><span class="zh">随应用内置</span><span class="en">Bundled with the app</span></td>
     </tr>
   </table>
 
@@ -200,8 +196,8 @@
   <div class="api-item">
     <div class="sig">ctx.commands.register(name, fn)</div>
     <div class="desc">
-      <span class="zh">注册一个命令。<code>fn</code> 返回 Promise 或值；渲染层点击「设置 → 插件」页对应按钮时调用，返回值会以 toast 展示（对象会被 JSON 序列化）。同名命令再次 <code>register</code> 会覆盖旧处理器；无需先注销。</span>
-      <span class="en">Register a command. <code>fn</code> returns a Promise or value; it is invoked when the user clicks the matching button on the Settings → Plugins page, and the return value is shown as a toast (objects are JSON-serialized). Registering the same command name again replaces the previous handler.</span>
+      <span class="zh">注册一个命令。<code>fn</code> 返回 Promise 或值；渲染层点击「资源 → 插件中心 → 已安装」页对应按钮时调用，界面会提示运行结果。同名命令再次 <code>register</code> 会覆盖旧处理器；无需先注销。</span>
+      <span class="en">Register a command. <code>fn</code> returns a Promise or value; it is invoked when the user clicks the matching button on the Resources → Plugin Center → Installed page, and the application reports success or failure. Registering the same command name again replaces the previous handler.</span>
     </div>
     <div class="ret"><span class="zh">注意：同名命令再次 register 会覆盖旧处理器；没有 unregister。</span><span class="en">Note: registering the same command name again replaces the old handler; there is no unregister.</span></div>
   </div>
@@ -261,7 +257,7 @@
   <div class="api-item">
     <div class="sig">ctx.log(...args)</div>
     <div class="desc">
-      <span class="zh">输出到「设置 → 插件」日志区与宿主日志，自动带插件名前缀。</span>
+      <span class="zh">输出到「资源 → 插件中心 → 已安装」日志区与宿主日志，自动带插件名前缀。</span>
       <span class="en">Log to the plugin log panel and the main-process console, prefixed with the plugin id.</span>
     </div>
   </div>

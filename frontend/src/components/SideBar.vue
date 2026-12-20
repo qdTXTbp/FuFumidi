@@ -2,6 +2,8 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue';
 import SongWindow from './SongWindow.vue';
 import Icon from './Icon.vue';
+import { useShortcutHints } from '../core/shortcut_hints.js';
+const { keys: shortcutKeys } = useShortcutHints();
 import CloudUserDialog from './CloudUserDialog.vue';
 import { useAppStore, SIDEBAR_DEFAULT_W, SIDEBAR_MIN_W } from '../stores/app';
 import { usePlaylistStore } from '../stores/playlist';
@@ -927,7 +929,7 @@ const showAuth = ref(false);
       <!-- 数字 1..9 = 切到第 N 个歌单（与 App.vue 的数字键处理一一对应，编号直接画在这里） -->
       <div class="pl-playlist-scroll">
       <div class="pl-item pl-playlist" v-for="(pl, plIdx) in playlist.playlists" :key="pl.id"
-           :title="plIdx < 9 ? t('快捷键 ') + (plIdx + 1) : ''"
+           :title="shortcutKeys['playlist' + (plIdx + 1)] ? t('快捷键 ') + shortcutKeys['playlist' + (plIdx + 1)] : ''"
            role="button" tabindex="0" :aria-current="playlist.activePlaylistId === pl.id ? 'true' : undefined"
            :class="{ on: playlist.activePlaylistId === pl.id, dragging: plDragId === pl.id, dragTarget: plOverId === pl.id, dragable: canReorderPlaylists }"
            :draggable="canReorderPlaylists"
@@ -940,7 +942,7 @@ const showAuth = ref(false);
            @keydown="onPlaylistKey($event, pl)"
            @click="playlist.select(pl.id)">
         <span v-if="canReorderPlaylists" class="pl-drag"><Icon name="drag" :size="12" /></span>
-        <span v-if="plIdx < 9" class="pl-key">{{ plIdx + 1 }}</span>
+        <span v-if="shortcutKeys['playlist' + (plIdx + 1)]?.length === 1" class="pl-key">{{ shortcutKeys['playlist' + (plIdx + 1)] }}</span>
         <Icon name="folder" :size="13" /><span class="pl-name" :title="pl.name">{{ pl.name }}</span><em>{{ pl.songIds.length }}</em>
       </div>
       </div>

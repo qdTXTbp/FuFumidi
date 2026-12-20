@@ -122,7 +122,7 @@ test('API v1 full capability plugin can actually call settings/engine/events/ui/
   assert.equal(engineCalls[0].opts.timeoutMs, 1234);
   const ui = await host.invoke('full', 'ui', {});
   assert.equal(ui.result, true);
-  assert.ok(broadcasts.some((b) => b.channel === 'plugins:ui' && b.payload.id === 'full' && b.payload.name === 'broadcast' && b.payload.payload && b.payload.payload.a === 1));
+  assert.ok(broadcasts.some((b) => b.channel === 'plugins:ui' && b.payload.id === 'full' && b.payload.name === 'broadcast' && b.payload.eventName === 'hello-ui' && b.payload.payload && b.payload.payload.a === 1));
   assert.ok(broadcasts.some((b) => b.channel === 'plugins:ui' && b.payload.id === 'full' && b.payload.name === '__toast'));
   const appInfo = await host.invoke('full', 'app', {});
   assert.deepEqual(appInfo.result, { title: 'Song 42', key: 'C' });

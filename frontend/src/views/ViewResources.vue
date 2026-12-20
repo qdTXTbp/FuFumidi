@@ -598,10 +598,10 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="rc-tabs">
-      <button class="rc-tab" :class="{ on: rcTab === 'model' }" @click="selectRc('model')"><Icon name="box" :size="14" /> {{ t('模型管理') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'soundfonts' }" @click="selectRc('soundfonts')"><Icon name="music" :size="14" /> {{ t('音色工坊') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'resources' }" @click="selectRc('resources')"><Icon name="zap" :size="14" /> {{ t('资源管理') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'storage' }" @click="selectRc('storage')" data-guide="rc-storage-tab"><Icon name="layers" :size="14" /> {{ t('存储治理') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'model' }" @click="selectRc('model')"><Icon name="model" :size="14" /> {{ t('模型管理') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'soundfonts' }" @click="selectRc('soundfonts')"><Icon name="performance" :size="14" /> {{ t('音色工坊') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'resources' }" @click="selectRc('resources')"><Icon name="layers" :size="14" /> {{ t('资源管理') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'storage' }" @click="selectRc('storage')" data-guide="rc-storage-tab"><Icon name="storage" :size="14" /> {{ t('存储治理') }}</button>
       <button class="rc-tab" :class="{ on: rcTab === 'plugins' }" @click="selectRc('plugins')" data-guide="rc-plugins-tab"><Icon name="extension" :size="14" /> {{ t('插件中心') }}</button>
     </div>
 
@@ -807,7 +807,7 @@ onBeforeUnmount(() => {
 
     <!-- ============ 识谱引擎（变谱页的光学识谱增强包，Plan §6.2） ============ -->
     <div v-if="expertMode" class="card res-sec rc-wide" data-guide="res-omr">
-      <div class="res-sec-head"><Icon name="score" :size="15" /> {{ t('识谱引擎') }}</div>
+      <div class="res-sec-head"><Icon name="scan" :size="15" /> {{ t('识谱引擎') }}</div>
       <div class="field-row">
         <div>
           <div class="fr-label">Audiveris</div>

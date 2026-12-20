@@ -92,7 +92,7 @@ test('L68 static wiring: three producers queue expected payloads; ViewSing consu
   assert.ok(consume.includes('const job = takeProjectImport();'));
   assert.ok(consume.includes('await openMidiBytes(bytes, { forceNew: true });'));
   assert.ok(consume.includes('const r = await b.audioDuration(String(job.path));'));
-  assert.ok(consume.includes('if (r && r.ok && Number(r.seconds) > 0) ms = Math.round(Number(r.seconds) * 1000);'));
+  assert.ok(consume.includes('Number.isFinite(r.seconds)'));
   const probeAt = consume.indexOf('b.audioDuration(String(job.path))');
   const addAt = consume.indexOf('store.addAudioTrack(String(job.path), String(job.fileName || \'audio.wav\'), ms)');
   assert.ok(probeAt >= 0 && addAt > probeAt, 'audioDuration is requested before the track is added');
@@ -102,11 +102,48 @@ test('L68 static wiring: three producers queue expected payloads; ViewSing consu
   assert.ok(actAt >= 0, 'ViewSing must have an onActivated hook');
   const actBlock = sing.slice(actAt, sing.indexOf('\n});', actAt));
   assert.ok(actBlock.includes('void consumeProjectImport();'), 'onActivated must consume pending handoffs');
-  assert.match(sing, /watch\(busyImport, \(busy\) => \{ if \(!busy\) void consumeProjectImport\(\); \}\);/);
+  assert.match(sing, /watch\(busyImport, .*queueMicrotask\(consumeProjectImport\)/);
+  assert.match(sing, /watch\(midiPick, .*consumeProjectImport\(\)/);
   // Dirty indicator reads store.histRev, which addTrack / addAudioTrack increment via pushUndo.
-  assert.match(sing, /const dirty = computed\(\(\) => store\.histRev !== savedHistoryAt\.value \|\| metadata\.value !== savedMeta\.value\);/);
+  assert.match(sing, /const dirty = computed\(\(\) => store\.histRev !== savedHistoryAt\.value \|\| metadata\.value !== savedMeta\.value \|\|\s*store\.studio\?\.song\?\.studioRev !== store\.studio\?\.savedRev\);/);
+  assert.match(sing, /const metadata = computed\([^\n]+store\.sampleRate/);
+  assert.match(sing, /watch\(\(\) => store\.projectSaved,[^}]+savedHistoryAt\.value = saved\.rev;[^}]+savedMeta\.value = saved\.meta;/);
   assert.match(sing, /store\.addTrack\('diffsinger'\)/);
   assert.match(sing, /store\.addAudioTrack\(String\(job\.path\), String\(job\.fileName \|\| 'audio\.wav'\), ms\);/);
+});
+
+test('audio handoff waits for MIDI selection, drains FIFO and prefers finite probe durations', async () => {
+  const source = fs.readFileSync(path.join(frontend, 'src/views/ViewSing.vue'), 'utf8');
+  const start = source.indexOf('async function consumeProjectImport()');
+  const block = source.slice(start, source.indexOf('/* ---', start));
+  const code = esbuild.transformSync(block, { loader: 'ts', target: 'es2022' }).code;
+  const { ref, watch, nextTick } = require(path.join(frontend, 'node_modules/vue'));
+  const busyImport = ref(false);
+  const midiPick = ref({ tracks: [] });
+  const queue = ['stem', 'cover', 'fallback', 'invalid'].map(path => ({
+    path, kind: 'audio', fileName: path + '.wav', durationMs: 800,
+  }));
+  const added = [], errors = [];
+  const context = {
+    busyImport, midiPick, watch, queueMicrotask, takeProjectImport: () => queue.shift(),
+    store: { addAudioTrack: (...args) => added.push(args) },
+    window: { fuBridge: { audioDuration: async p => {
+      if (p === 'fallback') throw new Error('probe unavailable');
+      return { ok: true, seconds: { stem: 1.234, cover: 5, invalid: Infinity }[p] };
+    } } },
+    say: () => {}, sayErr: e => errors.push(e), t: s => s,
+  };
+  const consume = require('node:vm').runInNewContext(code + '\nconsumeProjectImport', context);
+  await consume();
+  assert.equal(queue.length, 4);
+  midiPick.value = null;
+  await nextTick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(added.map(([p, , ms]) => [p, ms]), [
+    ['stem', 1234], ['cover', 5000], ['fallback', 800], ['invalid', 800],
+  ]);
+  assert.equal(busyImport.value, false);
 });
 
 test('L68 audio:duration IPC runs audio_probe.py; success returns seconds, missing file/probe failure return ok:false', async (t) => {

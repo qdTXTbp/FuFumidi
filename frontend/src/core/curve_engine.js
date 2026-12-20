@@ -18,6 +18,15 @@ export const PB_RANGE_SEMITONES = 2;     // 通用 MIDI 默认弯音范围 ±2 �
 function num(v, d) { const n = Number(v); return Number.isFinite(n) ? n : d; }
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+// 生成包络时只排序一次。普通可编辑点列仍逐次归一化，不缓存可变数组。
+const prepared = new WeakSet();
+export function preparePoints(points) {
+  if (prepared.has(points)) return points;
+  const result = Object.freeze(normalizePoints(points).map(Object.freeze));
+  prepared.add(result);
+  return result;
+}
+
 /** 点列表排序 + 同 beat 去重（保留后者）+ 排序稳定 */
 export function normalizePoints(points) {
   const arr = (Array.isArray(points) ? points : [])
@@ -67,21 +76,19 @@ export function movePoint(points, index, beat, value) {
  * @param {number} fallback 没有点时的返回值
  */
 export function valueAt(points, beat, fallback = 0) {
-  const pts = normalizePoints(points);
-  const fb = Number.isFinite(Number(fallback)) ? Number(fallback) : 0;
-  if (!pts.length) return fb;
+  const pts = prepared.has(points) ? points : normalizePoints(points);
+  if (!pts.length) return Number.isFinite(Number(fallback)) ? Number(fallback) : 0;
   const b = num(beat, 0);
   if (b <= pts[0].beat) return pts[0].value;
   if (b >= pts[pts.length - 1].beat) return pts[pts.length - 1].value;
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], c = pts[i];
-    if (b <= c.beat) {
-      const span = c.beat - a.beat;
-      if (span <= 0) return c.value;
-      return a.value + (c.value - a.value) * ((b - a.beat) / span);
-    }
+  let lo = 0, hi = pts.length - 1;
+  while (hi - lo > 1) {
+    const mid = (hi + lo) >> 1;
+    if (pts[mid].beat < b) lo = mid;
+    else hi = mid;
   }
-  return pts[pts.length - 1].value;
+  const a = pts[lo], c = pts[hi];
+  return a.value + (c.value - a.value) * ((b - a.beat) / (c.beat - a.beat));
 }
 
 /**

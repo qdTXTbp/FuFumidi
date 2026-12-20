@@ -3,7 +3,7 @@
 // ============================================================
 // 设置里存的是字符串 id（export.audio.format / dither / loudness），导出面板把它规范成
 // 一份确定的对象，再映射成 main/export.js 需要的 IPC 字段。纯函数，便于单测。
-// P2-1：export.audio.plugins 是离线插件节点数组（gain/eq/compressor/saturator），
+// P2-1：export.audio.plugins 是离线插件节点数组（gain/eq/compressor/saturator/vst3），
 // 在渲染后、响度处理前应用（见 core/plugin_node.js）。
 //
 // V0.2（2026-11-15）：加入 FLAC / MP3 / OGG。压缩格式仍由 encodeWav 产 **24-bit WAV 母版**，
@@ -28,7 +28,7 @@ export const LOUDNESS_TARGETS = [
   { id: '-23', label: '−23 LUFS（广播 EBU R128）', targetLufs: -23 },
 ];
 
-import { normalizePluginChain } from './plugin_node.js';
+import { normalizeExportChain } from './export_chain.js';
 
 export function formatInfo(id) {
   return EXPORT_FORMATS.find((f) => f.id === id) || EXPORT_FORMATS[1];
@@ -55,7 +55,7 @@ export function normalizeExportOptions(raw = {}) {
     limiter: raw.limiter == null ? true : !!raw.limiter,
     stems: !!raw.stems,
     gainPct: Math.max(0, Math.min(150, Number(raw.gainPct == null ? 100 : raw.gainPct) || 0)),
-    plugins: normalizePluginChain(raw.plugins),
+    plugins: normalizeExportChain(raw.plugins),
   };
 }
 

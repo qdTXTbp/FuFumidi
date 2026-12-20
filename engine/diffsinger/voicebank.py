@@ -17,6 +17,8 @@ r"""声库探测 —— **照搬** `OpenUtau.Core/DiffSinger/DiffSingerSinger.cs
 import io
 import json
 import os
+from collections.abc import Mapping
+from functools import lru_cache
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
@@ -77,6 +79,7 @@ def load_ds_dur(singer_dir: str) -> DsDurConfig:
         phonemes=raw['phonemes'],
         languages=raw.get('languages'),
         speakers=list(speakers) if isinstance(speakers, (list, tuple)) else None,
+        hidden_size=int(raw.get('hidden_size', raw.get('hiddenSize', 256))),
         use_lang_id=bool(raw.get('use_lang_id', False)),
         hop_size=int(raw.get('hop_size', 512)),
         sample_rate=int(raw.get('sample_rate', 44100)),
@@ -179,6 +182,7 @@ def load_acoustic(singer_dir: str) -> DsAcousticConfig:
         _max_depth=float(raw.get('max_depth', 0.6)),
         languages=raw.get('languages'),
         speakers=list(speakers) if isinstance(speakers, (list, tuple)) else None,
+        hidden_size=int(raw.get('hidden_size', raw.get('hiddenSize', 256))),
         raw=raw,
     )
 
@@ -279,7 +283,7 @@ def model_hash(path: str) -> int:
     """模型字节的 XXH64 —— 对应上游 `singer.acousticHash` / `vocoder.hash`
     （`DiffSingerCache.cs` 的 `identifier`）。
 
-    ★ 照搬要点：**在声库加载时算一次**并缓存，而不是每次推理都读全量字节
+    ★ 照搬要点：**在张量缓存首次需要时算一次**并缓存，而不是每次推理都读全量字节
       （acoustic 有 244MB，每次读会拖垮性能）。
     ★ 上游的 acoustic/vocoder hash 用的是 `XXH64.DigestOf(bytes)`；
       dsdur/dsvariance 侧的 `linguisticHash`/`varianceHash` 同理。
@@ -306,6 +310,25 @@ def model_hash(path: str) -> int:
     return h
 
 
+class ModelHashes(Mapping):
+    '''没有启用张量缓存的渲染无需读一遍所有模型。按需复用文件版本哈希。'''
+
+    def __init__(self, paths):
+        self._paths = paths
+
+    def __len__(self):
+        return len(self._paths)
+
+    def __iter__(self):
+        return iter(self._paths)
+
+    def __getitem__(self, key):
+        try:
+            return model_hash(self._paths[key])
+        except OSError as exc:
+            raise KeyError(key) from exc
+
+
 @dataclass
 class DsSinger:
     """一个已解析的 DiffSinger 声库（A 层 + B 层各自的配置）。"""
@@ -320,7 +343,8 @@ class DsSinger:
     #: 根 dsconfig 的语言表（B 层 acoustic 的 `languages` 输入按它取值）
     acoustic_language_ids: Dict[str, int] = None
     #: 各阶段的模型字节 hash（tensorcache 的 `identifier`）
-    hashes: Dict[str, int] = None
+    hashes: Optional[Mapping] = None
+    cache_revision: str = ''
 
     @property
     def hop_size(self) -> int:
@@ -344,11 +368,26 @@ class DsSinger:
         raise KeyError(which)
 
 
+def for_render(singer, speaker):
+    '''每条轨道独立选择说话人，模型、词表和张量仍由缓存共享。'''
+    from copy import copy
+    selected = copy(singer)
+    selected.acoustic = copy(singer.acoustic)
+    selected.acoustic.speaker = str(speaker or '')
+    return selected
+
+
 #: 已加载声库的进程内缓存：键 = (真实路径, dependency_dir, 文件签名)。
 #  渲染器对**每个乐句**调一次 load_singer；不缓存的话每个乐句都要重新读
 #  全部 YAML/JSON 并重算 6 个模型 hash（实测 27 秒/次）。声库文件一改，签名就变，
 #  自动重新加载 —— 与「改了声库要重启」相比，这里是更省事且更安全的失效策略。
 _SINGER_CACHE: Dict[Tuple[str, str, Tuple], DsSinger] = {}
+
+
+@lru_cache(maxsize=32)
+def _external_model(config, size, mtime_ns):
+    """Only resolve the filename again when the external configuration changes."""
+    return str(_read_yaml(config).get('model') or 'model.onnx')
 
 
 def _singer_signature(singer_dir: str, dependency_dir: Optional[str]) -> Tuple:
@@ -357,7 +396,7 @@ def _singer_signature(singer_dir: str, dependency_dir: Optional[str]) -> Tuple:
     for root, dirs, files in os.walk(singer_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
         for name in sorted(files):
-            if not name.lower().endswith(('.onnx', '.yaml', '.yml', '.json', '.txt')):
+            if not name.lower().endswith(('.onnx', '.yaml', '.yml', '.json', '.txt', '.emb')):
                 continue
             fp = os.path.join(root, name)
             try:
@@ -365,6 +404,24 @@ def _singer_signature(singer_dir: str, dependency_dir: Optional[str]) -> Tuple:
             except OSError:
                 continue
             items.append((os.path.relpath(fp, singer_dir).replace('\\', '/'), st.st_size, st.st_mtime_ns))
+    # The dependency may be a single external model, its folder, or a
+    # Dependency directory. Do not walk unrelated external directories.
+    if dependency_dir and not os.path.isfile(os.path.join(singer_dir, 'dsvocoder', 'vocoder.yaml')):
+        base = dependency_dir if os.path.isdir(dependency_dir) else os.path.dirname(dependency_dir)
+        if os.path.isdir(base):
+            if not os.path.isfile(os.path.join(base, 'vocoder.yaml')):
+                base = os.path.join(base, load_acoustic(singer_dir).vocoder)
+            if os.path.isdir(base):
+                config = os.path.join(base, 'vocoder.yaml')
+                if os.path.isfile(config):
+                    st = os.stat(config)
+                    items.append((config, st.st_size, st.st_mtime_ns))
+                    model = os.path.join(base, _external_model(config, st.st_size, st.st_mtime_ns))
+                    st = os.stat(model)
+                    items.append((model, st.st_size, st.st_mtime_ns))
+            elif os.path.isfile(base):
+                st = os.stat(base)
+                items.append((base, st.st_size, st.st_mtime_ns))
     return (os.path.realpath(singer_dir), dependency_dir or '', tuple(items))
 
 
@@ -397,40 +454,22 @@ def load_singer(singer_dir: str, dependency_dir: Optional[str] = None) -> DsSing
         #   不是 dsdur 那份 —— 两者内容通常一样，但声库可以各写一份。
         acoustic_language_ids=stage_language_ids(acoustic, dur),
     )
-    # ★ tensorcache 的 `identifier`：各阶段模型字节的 XXH64（加载时算一次）
-    sg.hashes = {}
-    for which in ('linguistic', 'dur', 'acoustic', 'vocoder'):
-        p = sg.model(which)
-        if os.path.isfile(p):
-            try:
-                sg.hashes[which] = model_hash(p)
-            except OSError:
-                pass
-    var = os.path.join(singer_dir, 'dsvariance')
-    if os.path.isfile(os.path.join(var, 'dsconfig.yaml')):
-        import yaml
-        with open(os.path.join(var, 'dsconfig.yaml'), encoding='utf-8') as f:
-            vc = yaml.safe_load(f) or {}
-        for which, key in (('variance_linguistic', 'linguistic'),
-                           ('variance', 'variance')):
-            p = os.path.join(var, str(vc.get(key) or ''))
-            if vc.get(key) and os.path.isfile(p):
-                try:
-                    sg.hashes[which] = model_hash(p)
-                except OSError:
-                    pass
-    pit = os.path.join(singer_dir, 'dspitch')
-    if os.path.isfile(os.path.join(pit, 'dsconfig.yaml')):
-        import yaml
-        with open(os.path.join(pit, 'dsconfig.yaml'), encoding='utf-8') as f:
-            pc = yaml.safe_load(f) or {}
-        for which, key in (('pitch_linguistic', 'linguistic'), ('pitch', 'pitch')):
-            p = os.path.join(pit, str(pc.get(key) or ''))
-            if pc.get(key) and os.path.isfile(p):
-                try:
-                    sg.hashes[which] = model_hash(p)
-                except OSError:
-                    pass
+    paths = {stage: sg.model(stage) for stage in ('linguistic', 'dur', 'acoustic', 'vocoder')}
+    for stage in ('variance', 'pitch'):
+        root = os.path.join(singer_dir, 'ds' + stage)
+        config = os.path.join(root, 'dsconfig.yaml')
+        if os.path.isfile(config):
+            raw = _read_yaml(config)
+            for key in ('linguistic', stage):
+                if raw.get(key):
+                    label = stage + '_linguistic' if key == 'linguistic' else stage
+                    paths[label] = os.path.join(root, str(raw[key]))
+    sg.hashes = ModelHashes({k: v for k, v in paths.items() if os.path.isfile(v)})
     if sig is not None:
+        import hashlib
+        sg.cache_revision = hashlib.blake2b(repr(sig).encode('utf8'), digest_size=12).hexdigest()
+        for old in list(_SINGER_CACHE):
+            if old[:2] == sig[:2] and old != sig:
+                _SINGER_CACHE.pop(old, None)
         _SINGER_CACHE[sig] = sg
     return sg

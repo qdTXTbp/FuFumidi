@@ -212,6 +212,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
         const r = await (bridge as any).diffsingerInstallRuntime();
         if (r && r.ok) {
           await this.loadStatus();
+          await this.loadVocoders();
           return '';
         }
         return (r && r.error) || '安装失败';
@@ -250,17 +251,28 @@ export const useDiffsingerStore = defineStore('diffsinger', {
         this.registry = (r && r.list) || [];
       } catch (e) {}
     },
+    async refreshImport(result: { kind?: string; dir?: string }) {
+      await this.loadStatus();
+      if (result.kind === 'vocoder') {
+        await this.loadVocoders();
+        // Primary is the automatic selection, imported alternatives have a
+        // distinct configuration folder in Dependency.
+        this.setVocoder(this.vocoders.find(v => v.path === result.dir)?.path || '');
+      } else {
+        await this.refreshVoicebanks();
+      }
+    },
     async importZip(): Promise<string> {
       if (!this.hasBridge) return '桌面版不可用';
       const r = await (bridge as any).diffsingerImportVoicebankZip();
-      if (r && r.ok) { await this.loadStatus(); await this.refreshVoicebanks(); return ''; }
+      if (r && r.ok) { await this.refreshImport(r); return ''; }
       if (r && r.canceled) return '';
       return (r && r.error) || '导入失败';
     },
     async importZipFromPath(p: string): Promise<string> {
       if (!this.hasBridge) return '桌面版不可用';
       const r = await (bridge as any).diffsingerImportVoicebankZip(p);
-      if (r && r.ok) { await this.loadStatus(); await this.refreshVoicebanks(); return ''; }
+      if (r && r.ok) { await this.refreshImport(r); return ''; }
       return (r && r.error) || '导入失败';
     },
     async deleteVoicebank(dir: string): Promise<string> {
@@ -294,6 +306,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
       } catch (e) {
         return String((e as any) && (e as any).message || e);
       } finally {
+        this.vbProgress = { ...this.vbProgress, [id]: { ...this.vbProgress[id], percent: this.vbProgress[id]?.percent || 0, done: true } };
         off();
       }
     },
@@ -324,9 +337,9 @@ export const useDiffsingerStore = defineStore('diffsinger', {
         text: p.text || '',
         error: p.error || '',
       };
-      if (p.done || p.phase === 'done') { next.active = false; next.percent = 100; next.done = true; next.phase = 'done'; }
-      else if (p.phase === 'error') { next.active = false; next.error = p.error || '下载失败'; }
-      else if (p.phase === 'canceled') { next.active = false; next.percent = 0; }
+      if (p.phase === 'error') { next.active = false; next.done = false; next.error = p.error || '下载失败'; }
+      else if (p.phase === 'canceled') { next.active = false; next.done = false; next.percent = 0; }
+      else if (p.done || p.phase === 'done') { next.active = false; next.percent = 100; next.done = true; next.phase = 'done'; }
       else next.active = true;
       this.msProgress = { ...this.msProgress, [p.id]: next };
     },
@@ -343,7 +356,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
       if (!this.hasBridge || !dir) { this.voicebankInfo = null; return ''; }
       this.inspecting = true;
       try {
-        const r = await (bridge as any).diffsingerInspectVoicebank({ voicebank: dir });
+        const r = await (bridge as any).diffsingerInspectVoicebank({ voicebank: dir, vocoder: this.vocoderPick });
         this.voicebankInfo = r && r.ok ? r : null;
         return (r && r.ok) ? '' : ((r && r.error) || '声库解析失败');
       } catch (e) {

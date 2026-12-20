@@ -1,69 +1,34 @@
-; ============================================================
-; nsis-custom.nsh —— FuFumidi 安装 / 卸载自定义脚本
-;
-; 1) preInit            安装前清理历史作用域残留的卸载注册表项
-; 2) customUnInstall    卸载前询问是否保留用户数据
-; 3) customRemoveFiles  删程序文件时跳过 FuFumidiData
-;
-; 为什么需要 2)3)：
-;   数据目录就在安装目录里（<安装目录>\FuFumidiData，含模型 / 声库 /
-;   音色库 / 曲库，动辄几个 GB），而卸载器默认会 RMDir /r $INSTDIR 一锅端，
-;   用户卸载即等于把这些数据全删了。更新路径不受影响（走 isUpdated 分支）。
-; ============================================================
-
-; 保留 electron-builder 的 InstallLocation 和快捷方式信息。
-; 覆盖安装时跳过可能递归删除数据的旧版卸载器。
+; FuFumidi 覆盖升级和卸载。安装目录可由用户指定，目录内可能有其他文件。
 !include "LogicLib.nsh"
+
+; electron-builder 26 的 installUtil 在提取文件前查找并运行旧卸载器。
+; 旧卸载器可能清空整个目录。仅让本次查找落在临时子键，绝不删除现有
+; UninstallString，避免取消、断电或强制退出后丢失旧版的卸载入口。
+; initMultiUser 仍使用原键。installSection 在最后一次查找后写入正式键。
 !ifndef BUILD_UNINSTALLER
-Var FuOldUninstallerUser
-Var FuOldUninstallerMachine
-!ifdef UNINSTALL_REGISTRY_KEY_2
-Var FuOldUninstallerUserLegacy
-Var FuOldUninstallerMachineLegacy
-!endif
-
-!macro FuClearUninstallCommand ROOT KEY SAVED
-  ReadRegStr ${SAVED} ${ROOT} "${KEY}" "UninstallString"
-  ${If} ${SAVED} != ""
-    DeleteRegValue ${ROOT} "${KEY}" "UninstallString"
-  ${EndIf}
-!macroend
-
-!macro FuRestoreUninstallCommand ROOT KEY SAVED
-  ${If} ${SAVED} != ""
-    ReadRegStr $R8 ${ROOT} "${KEY}" "UninstallString"
-    ${If} $R8 == ""
-      WriteRegStr ${ROOT} "${KEY}" "UninstallString" ${SAVED}
-    ${EndIf}
-  ${EndIf}
-!macroend
-
+Var FuUninstallKey
 !macro customInit
-  !insertmacro FuClearUninstallCommand HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerUser
-  !insertmacro FuClearUninstallCommand HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerMachine
+  !define FU_REGISTRY_KEY "${UNINSTALL_REGISTRY_KEY}"
+  !define /redef UNINSTALL_REGISTRY_KEY "$FuUninstallKey"
   !ifdef UNINSTALL_REGISTRY_KEY_2
-    !insertmacro FuClearUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerUserLegacy
-    !insertmacro FuClearUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerMachineLegacy
+    !undef UNINSTALL_REGISTRY_KEY_2
   !endif
+  InitPluginsDir
+  StrCpy $FuUninstallKey "${FU_REGISTRY_KEY}\InPlace-$PLUGINSDIR"
 !macroend
 
-Function FuRestoreUninstallCommands
-  !insertmacro FuRestoreUninstallCommand HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerUser
-  !insertmacro FuRestoreUninstallCommand HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${UNINSTALL_APP_KEY}" $FuOldUninstallerMachine
-  !ifdef UNINSTALL_REGISTRY_KEY_2
-    !insertmacro FuRestoreUninstallCommand HKCU "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerUserLegacy
-    !insertmacro FuRestoreUninstallCommand HKLM "${UNINSTALL_REGISTRY_KEY_2}" $FuOldUninstallerMachineLegacy
-  !endif
-FunctionEnd
+!macro customUnInstallCheck
+  ${If} $installMode != "all"
+    StrCpy $FuUninstallKey "${FU_REGISTRY_KEY}"
+  ${EndIf}
+!macroend
 
-Function .onGUIEnd
-  Call FuRestoreUninstallCommands
-FunctionEnd
-
-Function .onInstFailed
-  Call FuRestoreUninstallCommands
-FunctionEnd
+; 所有用户安装会再查一次 HKCU。
+!macro customUnInstallCheckCurrentUser
+  StrCpy $FuUninstallKey "${FU_REGISTRY_KEY}"
+!macroend
 !endif
+
 ; ---------- 2) 卸载首页：把「是否保留数据」做成一个**页面** ----------
 ; 这一步替换 electron-builder 默认的卸载欢迎页（assistedInstaller.nsh:67-71：
 ; 定义了 customUnWelcomePage 就不再插 MUI_UNPAGE_WELCOME）。
@@ -153,42 +118,82 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; 删除受管理的子树，遇到联接、符号链接或不可读的属性就跳过。
+; 仅在卸载器编译这段函数。保留调用者的枚举句柄和当前路径。
+!ifdef BUILD_UNINSTALLER
+Function un.fuRemoveTree
+  Exch $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  System::Call 'kernel32::GetFileAttributesW(w R0) i.R3'
+  IntOp $R3 $R3 & 0x410
+  StrCmp $R3 16 0 fu_done
+  ClearErrors
+  FindFirst $R1 $R2 "$R0\*.*"
+  IfErrors fu_done
+fu_next:
+  StrCmp $R2 "" fu_close
+  StrCmp $R2 "." fu_advance
+  StrCmp $R2 ".." fu_advance
+  System::Call 'kernel32::GetFileAttributesW(w "$R0\$R2") i.R3'
+  IntOp $R3 $R3 & 0x410
+  ${If} $R3 == 0
+    Delete "$R0\$R2"
+  ${ElseIf} $R3 == 16
+    Push "$R0\$R2"
+    Call un.fuRemoveTree
+  ${EndIf}
+fu_advance:
+  FindNext $R1 $R2
+  Goto fu_next
+fu_close:
+  FindClose $R1
+  RMDir "$R0"
+fu_done:
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+!endif
+
 !macro customRemoveFiles
-  ${if} ${isUpdated}
-    ; 若由其他版本的安装器调用，保留目录，允许它直接覆盖程序文件。
+  ${If} ${isUpdated}
     DetailPrint "已保留现有安装目录及用户数据"
-  ${else}
-    ; Move out of $INSTDIR so it can be removed
+  ${Else}
     SetOutPath $TEMP
-    ${if} $FU_KEEP_DATA == "1"
-      ; 只删 FuFumidiData 之外的内容。
-      ; 分两遍是官方 DeleteDir 的做法：边删目录边枚举会漏项。
-      Push ""
-      FindFirst $0 $1 "$INSTDIR\*.*"
-    fu_scan:
-      StrCmp $1 "" fu_scan_done
-      StrCmp $1 "." fu_scan_next
-      StrCmp $1 ".." fu_scan_next
-      StrCmp $1 "FuFumidiData" fu_scan_next
-      IfFileExists "$INSTDIR\$1\*.*" 0 fu_scan_file
-        Push "$1"
-        Goto fu_scan_next
-    fu_scan_file:
-      Delete "$INSTDIR\$1"
-    fu_scan_next:
-      FindNext $0 $1
-      Goto fu_scan
-    fu_scan_done:
-      FindClose $0
-    fu_purge:
-      Pop $1
-      StrCmp $1 "" fu_purge_done
-      RMDir /r "$INSTDIR\$1"
-      Goto fu_purge
-    fu_purge_done:
-      DetailPrint "已保留用户数据：$INSTDIR\FuFumidiData"
-    ${else}
-      RMDir /r $INSTDIR
-    ${endif}
-  ${endif}
+    ; 按 Windows 解包产物列出程序文件，不能枚举并删除安装目录的所有内容。
+    Delete "$INSTDIR\FuFumidi.exe"
+    Delete "$INSTDIR\FuFumidi.update.exe"
+    Delete "$INSTDIR\LICENSE.electron.txt"
+    Delete "$INSTDIR\LICENSES.chromium.html"
+    Delete "$INSTDIR\Uninstall FuFumidi.exe"
+    Delete "$INSTDIR\chrome_100_percent.pak"
+    Delete "$INSTDIR\chrome_200_percent.pak"
+    Delete "$INSTDIR\d3dcompiler_47.dll"
+    Delete "$INSTDIR\dxcompiler.dll"
+    Delete "$INSTDIR\dxil.dll"
+    Delete "$INSTDIR\ffmpeg.dll"
+    Delete "$INSTDIR\icudtl.dat"
+    Delete "$INSTDIR\libEGL.dll"
+    Delete "$INSTDIR\libGLESv2.dll"
+    Delete "$INSTDIR\resources.pak"
+    Delete "$INSTDIR\snapshot_blob.bin"
+    Delete "$INSTDIR\uninstallerIcon.ico"
+    Delete "$INSTDIR\v8_context_snapshot.bin"
+    Delete "$INSTDIR\version"
+    Delete "$INSTDIR\vk_swiftshader.dll"
+    Delete "$INSTDIR\vk_swiftshader_icd.json"
+    Delete "$INSTDIR\vulkan-1.dll"
+    Push "$INSTDIR\locales"
+    Call un.fuRemoveTree
+    Push "$INSTDIR\resources"
+    Call un.fuRemoveTree
+    ${If} $FU_KEEP_DATA == "0"
+      Push "$INSTDIR\FuFumidiData"
+      Call un.fuRemoveTree
+    ${EndIf}
+    RMDir "$INSTDIR"
+  ${EndIf}
 !macroend

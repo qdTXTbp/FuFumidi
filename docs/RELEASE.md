@@ -2,7 +2,14 @@
 
 适用于需要产出安装包 / 更新包 / 新版本的发布。**只改引擎小文件优先走热补丁**，见 [`HOTPATCH.md`](HOTPATCH.md)。
 
-本文以 6.5.0 的实际发布流程为基准整理，所有路径与判据都来自实测。
+## 7.1 发布检查
+
+1. 在专用 Windows 构建目录确认 `release` 是本次构建的本地目录，不能指向历史制品。版本必须与 package.json、更新日志和发布说明一致。分别保留 6.7.16、7.0.0 的官方安装包用于干净系统验证。6.7.16 源码标签中的 package.json 为 6.7.15，不能替代官方二进制。
+2. 在签名机构建进程中配置 `FUFUMIDI_UPDATE_KEY` 指向受保护的 Ed25519 密钥文件。凭据留在签名机，不写入仓库、命令行参数或日志。设置 `FUFUMIDI_UPDATE_BASES`，例如 `7.0.0=D:\baselines\7.0.0\win-unpacked`，多项用分号隔开。基线必须来自已核验的原版文件，目录本身要包含 FuFumidi.exe 和 resources/app.asar。
+3. 在同一进程环境依次执行 `./scripts/build-release.ps1 -Version <版本>` 和 `node scripts/assemble-publish.mjs --version <版本>`。裁剪 Python、配置 Kachina 后将同一应用目录交给 NSIS 和事务打包。正式组装要求 7.0.0 差分、全量包与旧版安装器的签名均有效。检查 latest.yml、安装器分块、差分索引和逐文件摘要。使用 `--skip-zip` 仍会验证绿色版的全部文件，失败时移走过期制品并重新组装。Windows 程序签名与自动更新清单签名分开检查。
+4. 发布前核对 SHA256SUMS.txt 中的文件名、大小与摘要。先在隔离的发布草稿验证安装器，手动运行 CI 的 install-e2e 矩阵，输入候选安装器资产 ID。完成全量、差分、中断恢复、旧图标刷新及数据保留验收。正式发布时同步 GitHub、CNB 和三语 README。回读两端安装器、更新清单、压缩包及摘要。清理本地冗余前保留基线、回滚点与核验记录。
+
+以下为 6.5.0 历史流程。版本、组装和验收以本节及当前脚本为准。
 
 ---
 
@@ -11,6 +18,8 @@
 ```text
 [ ] 版本号三处一致（根 package.json / frontend/package.json / changelog 条目）
 [ ] 发布说明 scripts/release-notes-v<ver>.md 写好
+[ ] 同步 README.md、README-CN.md 和 README-JA.md 中的版本、主要变化、安装升级步骤、模型和设备限制
+[ ] 上传前核对三份 README 的相对链接和 GitHub、CNB、增强包入口，正式版说明与目标版本一致
 [ ] npm run check:version && npm test 通过
 [ ] npm run electron:dev 冒烟（窗口正常打开、控制台无未捕获异常）
 [ ] 提交版本改动并推送到远端（origin + cnb，当前分支同名）
@@ -21,6 +30,7 @@
 [ ] sign-update.mjs 签名 + 验签
 [ ] 发布 CNB + GitHub（各 8 项）
 [ ] 远端 latest / tag / 清单 sha256 核验
+[ ] 在 GitHub 和 CNB 回读已发布的 README 与版本，点开正式安装器、说明书、课程及 GPU 增强包链接
 ```
 
 ---

@@ -14,12 +14,15 @@
 import os
 import sys
 
-import numpy as np
+from rvc.resources import resources
+from rvc.audio_stream import split_points  # re-export the planning helper
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _VENDOR = os.path.join(_HERE, 'vendor', 'rvc')
-if _VENDOR not in sys.path:
-    sys.path.insert(0, _VENDOR)
+# RMVPE imports configs.config only when a CUDA device is passed.
+for _root in (os.path.join(_HERE, 'compat'), _VENDOR):
+    if _root not in sys.path:
+        sys.path.insert(0, _root)
 
 #: 上游 Config.device_config() 的取值（configs/config.py）：fp16 一套、fp32 一套、≤4G 显存一套
 _PAD_TABLE = {
@@ -43,33 +46,43 @@ class Config(object):
 
 
 def resolve_device(prefer='auto'):
-    """按请求选择设备，返回实际设备、fp16 决策及回退依据。
-
-    界面保存的是「请求设备」（auto/cuda/cpu），这里返回的 device 才是本次真正
-    执行的设备。用户明确要求 GPU 但 CUDA 不可用时，标记 GPU_INIT，避免把 CPU
-    结果误报成 GPU 实测。"""
+    """The existing UI sends 'cuda' for the generic GPU choice, including Intel."""
     import torch
     requested = str(prefer or 'auto').strip().lower()
-    if requested not in ('auto', 'cuda', 'cpu'):
+    if requested not in ('auto', 'cuda', 'xpu', 'rocm', 'cpu'):
         requested = 'auto'
-    if requested in ('cuda', 'auto'):
-        try:
-            if torch.cuda.is_available():
-                mem_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3) + 0.4
-                major, minor = torch.cuda.get_device_capability(0)
-                sm = major + minor / 10.0
-                # 上游规则：<4G 或 SM<5.3 不用；SM 6.1（Pascal）与 GTX16 系列强制 fp32
-                if mem_gb >= 4 and sm >= 5.3:
-                    is_half = not (sm == 6.1)
-                    return torch.device('cuda:0'), is_half, mem_gb, requested, None
-        except Exception:
-            pass
-    fallback = 'GPU_INIT' if requested == 'cuda' else None
-    return torch.device('cpu'), False, 0.0, requested, fallback
+    pack = os.environ.get('FUFUMIDI_GPU_KINDS', '').lower()
+    disabled = os.environ.get('FUFUMIDI_DISABLE_GPU') == '1'
+    cpu = torch.device('cpu'), False, 0.0, requested
+    if requested == 'cpu':
+        return (*cpu, None)
+    if not disabled and pack not in ('dml', 'cpu'):
+        if requested != 'xpu' and pack != 'xpu':
+            from configs.config import get_device_dtype_sm
+            device, dtype, _, memory = get_device_dtype_sm(0)
+            hip = getattr(getattr(torch, 'version', None), 'hip', None)
+            if device.type == 'cuda' and (hip or (requested != 'rocm' and pack != 'rocm')):
+                return device, dtype == torch.float16, memory, requested, None
+        if requested != 'rocm' and pack in ('', 'xpu'):
+            try:
+                if torch.xpu.is_available():
+                    from engine_gpu import _probe_torch
+                    if _probe_torch('xpu:0')[0]:
+                        try:
+                            memory = torch.xpu.get_device_properties(0).total_memory / (1024 ** 3)
+                        except (AttributeError, RuntimeError, NotImplementedError):
+                            memory = None
+                        return torch.device('xpu:0'), False, memory, requested, None
+            except (AttributeError, RuntimeError, OSError):
+                pass
+    fallback = None
+    if requested != 'auto' or (not disabled and pack in ('cuda', 'rocm', 'xpu')):
+        fallback = 'UNSUPPORTED' if pack == 'dml' else 'GPU_INIT'
+    return (*cpu, fallback)
 
 
 def pick_device(prefer='auto'):
-    """选设备：CUDA 可用就用（并按上游规则决定 fp16）；否则 CPU + fp32。"""
+    """Return the torch device, half-precision flag and memory in GiB."""
     return resolve_device(prefer)[:3]
 
 
@@ -83,20 +96,21 @@ def rmvpe_dir():
     return os.environ.get('FUFUMIDI_RVC_RMVPE') or os.environ.get('rmvpe_root') or os.path.join(_VENDOR, 'assets')
 
 
-def load_hubert(device, is_half=False, log=print):
+def load_hubert(device, is_half=False, log=print, directory=None):
     """加载 HuBERT：走上游 `infer/hubert.py` 的加载器（transformers 版，不依赖 fairseq）。
 
     ★ 上游把路径写死成 `<vendor>/assets/hubert_base`；包的权重装在别处时用环境变量指过去
       —— 只改**指向**，不改上游一行代码。
     """
     import infer.hubert as H
-    d = hubert_dir()
-    if os.path.isdir(d):
-        from pathlib import Path
-        H.HUBERT_MODEL_PATH = Path(d).resolve()      # 仅指向，不改写上游逻辑
+    from pathlib import Path
+    folder = Path(directory or hubert_dir()).resolve()
+    if H.HUBERT_MODEL_PATH != folder:
+        H.HUBERT_MODEL_PATH = folder
+    H.hubert_audio_requires_normalization.cache_clear()
     if not os.path.isfile(os.path.join(str(H.HUBERT_MODEL_PATH), 'config.json')):
         raise RuntimeError(
-            '缺少 HuBERT/ContentVec 权重：%s（请安装 RVC 推理包，或用 FUFUMIDI_RVC_HUBERT 指向它）'
+            '缺少 HuBERT 权重，请选择包含 hubert_base 的推理资源目录：%s'
             % H.HUBERT_MODEL_PATH)
     log('加载 HuBERT：%s' % H.HUBERT_MODEL_PATH)
     return H.load_hubert_model(device, is_half)
@@ -125,8 +139,11 @@ def load_net_g(model_path, device, is_half=False, log=print):
         (v1,1)→Ms256 (v1,0)→Ms256_nono (v2,1)→Ms768 (v2,0)→Ms768_nono
         del net_g.enc_q → load_state_dict(strict=False) → eval → half/float
     """
-    import torch
-    cpt = torch.load(model_path, map_location='cpu')
+    from rvc.resources import load_voice_checkpoint
+    cpt = load_voice_checkpoint(model_path)
+    if not isinstance(cpt.get('config'), (list, tuple)) or len(cpt['config']) < 3:
+        raise ValueError('音色权重缺少有效的 config 配置')
+    cpt['config'] = list(cpt['config'])
     tgt_sr = cpt['config'][-1]
     # ★ n_spk 以权重里 emb_g 的实际行数为准（上游就是这么回填 config[-3] 的）
     cpt['config'][-3] = cpt['weight']['emb_g.weight'].shape[0]
@@ -144,99 +161,142 @@ def load_net_g(model_path, device, is_half=False, log=print):
     return net_g, cpt, tgt_sr, version, if_f0
 
 
-def split_points(audio, sr, chunk_sec):
-    """长音频的切段点（样本下标）—— **思路照搬上游**：在目标点附近找**能量最低**的位置切，
-    接缝落在安静处，听不出来（上游 `Pipeline.pipeline` 里 opt_ts 就是这么选的）。
+class ConversionSession:
+    """One cover job. Keep HuBERT and the current voice, never a bank of GPU models."""
 
-    返回 [0, …, len(audio)]；不切时返回 [0, len(audio)]。
-    """
-    n = len(audio)
-    target = int(float(chunk_sec) * sr)
-    if target <= 0 or n <= target * 1.2:
-        return [0, n]
-    target = max(target, sr)
-    win = min(int(0.5 * sr), target // 3)                     # 在目标点前后半秒内找最安静的一帧
-    pts = [0]
-    t = target
-    while t < n - target * 0.5:
-        lo, hi = max(0, t - win), min(n, t + win)
-        seg = np.abs(audio[lo:hi])
-        if len(seg):
-            # 用短时能量而不是逐样本绝对值：躲开单个零交叉那种假平静
-            step = max(1, len(seg) // 512)
-            energy = np.convolve(seg, np.ones(step) / step, mode='same')
-            t = lo + int(np.argmin(energy))
-        pts.append(int(t))
-        t += target
-    pts.append(n)
-    return sorted(set(pts))
+    def __init__(self):
+        self.cpu_fallback = None
+        self.clear_models()
+
+    def clear_models(self):
+        self.device_key = self.voice_key = None
+        self.hubert = self.voice = self.pipeline = None
+        self.rate = None
+
+    def prepare(self, model_path, device, is_half, mem_gb, identity, log, encoder, pitch):
+        try:
+            from infer.vc.pipeline import Pipeline
+        except (ImportError, OSError) as exc:
+            raise RuntimeError('缺少依赖或运行时不兼容，请检查 RVC 推理包：%s' % exc) from exc
+
+        assets = identity[1:] if isinstance(identity, tuple) else ()
+        device_key = (str(device), is_half, os.path.realpath(encoder), os.path.realpath(pitch), assets)
+        if self.device_key != device_key:
+            self.clear_models()
+            self.device_key = device_key
+        key = (os.path.realpath(model_path), identity)
+        reused = self.voice_key == key and identity is not None
+        if not reused:
+            # Drop the previous net before allocation. Never retain the CPU checkpoint.
+            self.voice_key = self.voice = None
+            net, checkpoint, rate, version, if_f0 = load_net_g(model_path, device, is_half, log=log)
+            del checkpoint
+            self.voice = (net, rate, version, if_f0)
+            self.voice_key = key
+        if self.hubert is None:
+            self.hubert = load_hubert(device, is_half, log=log, directory=encoder)
+        rate = self.voice[1]
+        if self.pipeline is None or self.rate != rate:
+            self.pipeline = Pipeline(rate, Config(device, is_half, gpu_mem=mem_gb or None))
+            self.rate = rate
+        return reused
 
 
 def convert(in_wav, out_wav, model_path, index_path='', transpose=0, f0_method='rmvpe',
             index_rate=0.3, rms_mix_rate=0.25, protect=0.33, chunk_sec=60,
-            device='auto', log=print, on_progress=None):
-    """整轨变声：读音频 → 加载模型/HuBERT → 分段合成 → 写出。
+            device='auto', log=print, on_progress=None, *, session=None, identity=None, model_dir=None):
+    """Use the upstream models with a bounded stream and sample-aligned joins."""
+    session = session or ConversionSession()
+    prior_failure = getattr(session, 'cpu_fallback', None) if device != 'cpu' else None
+    if prior_failure:
+        dev, is_half, mem_gb, _, _ = resolve_device('cpu')
+        requested, fallback = device, prior_failure
+    else:
+        dev, is_half, mem_gb, requested, fallback = resolve_device(device)
 
-    参数与上游 `pipeline.pipeline(...)` 一一对应；`chunk_sec<=0` 表示不切段（交给上游自己切片）。
-    """
-    import soundfile as sf
-    import librosa
-    from infer.vc.pipeline import Pipeline
+    def run():
+        return _convert_once(in_wav, out_wav, model_path, index_path, transpose, f0_method,
+                             index_rate, rms_mix_rate, protect, chunk_sec, log, on_progress,
+                             session, identity, model_dir, dev, is_half, mem_gb, requested, fallback)
+
+    try:
+        return run()
+    except RuntimeError as exc:
+        if str(dev).split(':')[0] not in ('cuda', 'xpu'):
+            raise
+        message = str(exc).lower()
+        if any(tag in message for tag in ('out of memory', 'cuda_error_out_of_memory',
+                                          'alloc_failed', 'out_of_device_memory')):
+            fallback = 'GPU_MEMORY'
+        elif isinstance(exc, NotImplementedError) or any(tag in message for tag in (
+                'xpu', 'sycl', 'level_zero', 'onednn', 'cuda error', 'cublas', 'cudnn',
+                'miopen', 'hip error', 'rocblas', 'no kernel image', 'device-side assert')):
+            fallback = 'GPU_RUNTIME'
+        else:
+            raise
+    # Exit the exception handler first so the failed graph's frames are collectible.
+    # stream_convert only replaces the output after all windows have succeeded.
+    session.clear_models()
+    session.cpu_fallback = fallback
+    log('GPU 变声失败（%s），从头使用 CPU 重算' % fallback)
+    if on_progress:
+        on_progress(0, '变声（CPU 回退）')
+    dev, is_half, mem_gb, _, _ = resolve_device('cpu')
+    return run()
+
+
+def _convert_once(in_wav, out_wav, model_path, index_path, transpose, f0_method,
+                  index_rate, rms_mix_rate, protect, chunk_sec, log, on_progress,
+                  session, identity, model_dir, dev, is_half, mem_gb, requested, fallback):
+    from rvc.audio_stream import stream_convert
 
     def prog(pct, stage):
         if on_progress:
             on_progress(pct, stage)
 
-    dev, is_half, mem_gb, requested, fallback = resolve_device(device)
     log('设备：%s（fp16=%s%s）' % (dev, is_half, ('，显存 %.1fGB' % mem_gb) if mem_gb else ''))
     if fallback:
         log('请求设备 %s 不可用，已回退到 %s' % (requested, dev))
+    if f0_method not in ('pm', 'rmvpe'):
+        raise ValueError('此推理包不支持所选音高算法，请改用 RMVPE 或 PM')
     prog(5, '加载模型')
-    net_g, cpt, tgt_sr, version, if_f0 = load_net_g(model_path, dev, is_half, log=log)
-    hubert = load_hubert(dev, is_half, log=log)
-    cfg = Config(dev, is_half, gpu_mem=mem_gb or None)
-    pipeline = Pipeline(tgt_sr, cfg)
-    # ★ 上游 `Pipeline.get_f0` 用环境变量 rmvpe_root 找 rmvpe.pt —— 这是它的契约，照做
-    if f0_method == 'rmvpe':
-        os.environ['rmvpe_root'] = rmvpe_dir()
+    encoder, pitch = resources(model_dir or os.path.dirname(model_path))
+    reused = session.prepare(model_path, dev, is_half, mem_gb, identity, log, encoder, pitch)
+    net_g, tgt_sr, version, if_f0 = session.voice
+    if if_f0 and f0_method == 'rmvpe' and not (pitch / 'rmvpe.pt').is_file():
+        raise RuntimeError('缺少 RMVPE 权重，请检查推理资源目录中的 rmvpe.pt 或改用 PM')
 
-    prog(12, '读取音频')
-    y, sr = sf.read(in_wav, always_2d=True)
-    audio = y.mean(axis=1).astype('float32')
-    if sr != 16000:
-        audio = librosa.resample(audio, orig_sr=sr, target_sr=16000).astype('float32')
-
-    pts = split_points(audio, 16000, chunk_sec)
-    parts = []
-    sid = 0
-    for i in range(len(pts) - 1):
-        seg = audio[pts[i]:pts[i + 1]]
-        if len(seg) < 1600:                 # 短到不足 0.1 秒的尾巴，直接跳过
-            continue
-        times = [0, 0, 0]
-        out = pipeline.pipeline(
-            hubert, net_g, sid, seg, times, int(transpose), f0_method,
+    def infer(seg):
+        # HuBERT produces one feature per 320 input samples with a 400-sample
+        # receptive field. Give the last partial frame real reflected context
+        # so stream_convert can crop the result instead of padding with silence.
+        import numpy as np
+        pad = (-len(seg)) % 320 + 80
+        seg = np.pad(seg, (0, pad), mode='reflect')
+        return session.pipeline.pipeline(
+            session.hubert, net_g, 0, seg, [0, 0, 0], int(transpose), f0_method,
             index_path if index_path and os.path.exists(index_path) else '',
             float(index_rate), int(if_f0), int(tgt_sr), 0, float(rms_mix_rate),
             version, float(protect),
         )
-        # 上游返回 int16，先归一化再转浮点，否则写 WAV 时几乎所有非零采样都会削波。
-        samples = np.asarray(out)
-        if samples.dtype == np.int16:
-            samples = samples.astype('float32') / 32768.0
+
+    prog(12, '读取音频')
+    old_pitch = os.environ.get('rmvpe_root')
+    try:
+        if if_f0 and f0_method == 'rmvpe':
+            os.environ['rmvpe_root'] = str(pitch)
+        parts, frames = stream_convert(in_wav, out_wav, tgt_sr, float(chunk_sec), infer, prog,
+                                       max_window=session.pipeline.t_max)
+    finally:
+        if old_pitch is None:
+            os.environ.pop('rmvpe_root', None)
         else:
-            samples = samples.astype('float32', copy=False)
-        # 每段按绝对采样位置对齐，防止模型逐段取整造成长歌累积漂移。
-        expected = round(pts[i + 1] * tgt_sr / 16000) - round(pts[i] * tgt_sr / 16000)
-        if not len(samples) or not np.isfinite(samples).all() or abs(len(samples) - expected) > tgt_sr * 0.1:
-            raise RuntimeError('第 %d 段变声结果无效或时长偏差超过 100 ms' % (i + 1))
-        parts.append(np.pad(samples[:expected], (0, max(0, expected - len(samples)))))
-        prog(12 + 80.0 * (i + 1) / max(1, len(pts) - 1), '合成', )
-    if not parts:
-        raise RuntimeError('没有可合成的音频段')
-    prog(94, '写出')
-    merged = np.concatenate(parts)
-    sf.write(out_wav, merged, int(tgt_sr))
-    return {'ok': True, 'out': out_wav, 'sr': int(tgt_sr), 'seconds': round(len(merged) / float(tgt_sr), 2),
-            'version': version, 'if_f0': int(if_f0), 'parts': len(parts), 'device': str(dev), 'fp16': is_half,
-            'requested_device': requested, 'fallback': fallback}
+            os.environ['rmvpe_root'] = old_pitch
+    actual = str(dev)
+    if actual.startswith('cuda'):
+        import torch
+        if getattr(getattr(torch, 'version', None), 'hip', None):
+            actual = actual.replace('cuda', 'rocm', 1)
+    return {'ok': True, 'out': out_wav, 'sr': int(tgt_sr), 'seconds': round(frames / float(tgt_sr), 2),
+            'version': version, 'if_f0': int(if_f0), 'parts': parts, 'device': actual, 'fp16': is_half,
+            'requested_device': requested, 'fallback': fallback, 'voice_loaded': not reused}

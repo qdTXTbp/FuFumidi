@@ -28,12 +28,15 @@ contextBridge.exposeInMainWorld('fuBridge', {
   uiReady: () => { try { ipcRenderer.send('app:ui-ready'); } catch (e) { console.warn('[preload] app:ui-ready failed', e); } },
   // 沉浸模式用：窗口真全屏（原生标题栏只此一法可收；退出时传 false 还原）
   setFullScreen: (on) => ipcRenderer.invoke('win:setFullScreen', !!on),
-  // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）  coverEnv: () => ipcRenderer.invoke('cover:env'),
+  // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）
+  coverEnv: () => ipcRenderer.invoke('cover:env'),
   coverSingers: () => ipcRenderer.invoke('cover:singers'),
   coverPickAudio: () => ipcRenderer.invoke('cover:pickAudio'),
-  coverPickDir: () => ipcRenderer.invoke('cover:pickDir'),
+  coverPickDir: (purpose) => ipcRenderer.invoke('cover:pickDir', purpose),
+  coverDraftSave: (opts) => ipcRenderer.invoke('cover:draftSave', opts),
+  coverDraftOpen: () => ipcRenderer.invoke('cover:draftOpen'),
   coverRun: (opts) => ipcRenderer.invoke('cover:run', opts),
-  coverCancel: () => ipcRenderer.invoke('cover:cancel'),
+  coverCancel: (id) => ipcRenderer.invoke('cover:cancel', id),
   coverOpen: (p) => ipcRenderer.invoke('cover:open', p),
   onCoverProgress: (cb) => {
     const w = (_e, p) => cb(p);
@@ -73,7 +76,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 音频处理（MSST 分离）
   separateAudio: (cfg) => ipcRenderer.invoke('engine:separate', cfg),
   // 音频时长（主进程用内置 ffmpeg 读头信息，避免把大文件读进渲染进程）
-  audioDuration: (p) => ipcRenderer.invoke('audio:duration', p),
+  audioDuration: (p, waveform = false) => ipcRenderer.invoke('audio:duration', p, waveform),
   onSeparateLog: (cb) => {
     const w = (_e, p) => cb(p);
     ipcRenderer.on('engine:separate:log', w);
@@ -92,6 +95,14 @@ contextBridge.exposeInMainWorld('fuBridge', {
   repairIntegrity: (ids) => ipcRenderer.invoke('integrity:repair', ids),
   // 原生对话框
   pickAudio: () => ipcRenderer.invoke('dialog:pickAudio'),
+  studioInputs: () => ipcRenderer.invoke('studio:inputs'),
+  studioStartInput: options => ipcRenderer.invoke('studio:start-input',options),
+  studioStopInput: () => ipcRenderer.invoke('studio:stop-input'),
+  onStudioMeter: cb => {
+    const listener = (_,msg) => cb(msg);
+    ipcRenderer.on('studio:input-meter',listener);
+    return () => ipcRenderer.removeListener('studio:input-meter',listener);
+  },
   pickAudioFiles: () => ipcRenderer.invoke('dialog:pickAudioFiles'),
   listAudioFiles: (dir) => ipcRenderer.invoke('dir:listAudioFiles', dir),
   pickImage: () => ipcRenderer.invoke('dialog:pickImage'),
@@ -231,8 +242,10 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 歌单“导入文件夹”：返回目录下所有 .mid/.midi/.kar/.rmi 文件路径
   listMidiFiles: (dir) => ipcRenderer.invoke('dir:listMidiFiles', dir),
   // 读取本地文件（转录结果回载）
-  readBinary: (p) => ipcRenderer.invoke('file:readBinary', p),
+  readAudioBlock: (p, offset, stamp, probeOnly) => ipcRenderer.invoke('file:readAudioBlock', p, offset, stamp, probeOnly),
+  readBinary: (p, maxBytes) => ipcRenderer.invoke('file:readBinary', p, maxBytes),
   // 保存二进制（WAV / MIDI 导出）：原生保存对话框 → fs 写盘
+  saveWavBlock: (opts) => ipcRenderer.invoke('file:saveWavBlock', opts),
   saveBinary: (opts) => ipcRenderer.invoke('file:saveBinary', opts),
   writeBinary: (p, data, conflict) => ipcRenderer.invoke('file:writeBinary', p, data, conflict),
   // 打开输出位置（资源管理器/访达定位文件或目录）
@@ -255,6 +268,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 汉字 → 拼音（调教页 · 中文 UTAU 声库）：token 数组进、音节数组出
   singToPinyin: (cfg) => ipcRenderer.invoke('sing:toPinyin', cfg),
   // 声库体检（调教页 · 声库面板）：目录/编码/别名/缺采样/歌词覆盖一次算清
+  checkVoicebanks: (items) => ipcRenderer.invoke('sing:checkVoicebanks', { items }),
   probeVoicebank: (cfg) => ipcRenderer.invoke('sing:probeVoicebank', cfg),
   // 已导入声库列表 / 导入现成声库 zip
   utauListVoicebanks: () => ipcRenderer.invoke('utau:listVoicebanks'),
@@ -313,7 +327,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
     restore: () => ipcRenderer.invoke('presets:restore'),
   },
   // 插件系统
-  gpuInstallAuto: () => ipcRenderer.invoke('gpu:installAuto'),
+  gpuInstallAuto: (kind) => ipcRenderer.invoke('gpu:installAuto', kind),
+  gpuActivate: (kind, adapter) => ipcRenderer.invoke('gpu:activate', kind, adapter),
   gpuPackageUrl: (kind) => ipcRenderer.invoke('gpu:packageUrl', kind),
   gpuListPackages: () => ipcRenderer.invoke('gpu:listPackages'),
   gpuImportLocal: (p, kind) => ipcRenderer.invoke('gpu:importLocal', p, kind),
@@ -453,6 +468,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
     pickFile: () => ipcRenderer.invoke('plugin:pickFile'),
     pickAudio: () => ipcRenderer.invoke('plugin:pickAudio'),
     savePath: (suggested) => ipcRenderer.invoke('plugin:savePath', suggested),
+    pickPython: () => ipcRenderer.invoke('plugin:pickPython'),
+    renderBuffer: (payload) => ipcRenderer.invoke('plugin:renderBuffer', payload),
     renderFile: (payload) => ipcRenderer.invoke('plugin:renderFile', payload),
   },
   // P0-4c 分轨导出：一次写成一个 ZIP
@@ -462,6 +479,10 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // P2-6 AI 生成（可选、默认关）：产物带 AI 标注；没有本地命令时明确报 not-configured
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),
+    checkConfig: (cmd) => ipcRenderer.invoke('ai:check-config',cmd),
+    pickAudio: (replaceToken) => ipcRenderer.invoke('ai:pick-audio',replaceToken),
+    forgetAudio: () => ipcRenderer.invoke('ai:forget-audio'),
+    cancel: () => ipcRenderer.invoke('ai:cancel'),
     generate: (req) => ipcRenderer.invoke('ai:generate', req),
   },
   // P1-9 存储治理：分类占用报告 + 安全清理（曲库永不清，资产需显式 includeAssets）

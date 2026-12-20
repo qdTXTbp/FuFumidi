@@ -10,13 +10,31 @@ const { signManifest, verifyManifest } = require('../main/update_sign');
 
 // Fail at build time when the transaction startup gate would later roll back a
 // perfectly valid package because its requirements or bundled Python were omitted.
-function assertRuntimeRequirements(root) {
+function checkVersion(archive,version) {
+  const pkg = JSON.parse(asar.extractFile(archive,'package.json').toString('utf8'));
+  if (!require('semver').valid(version) || pkg.version !== version) {
+    throw Error('Update version does not match app.asar: '+version+' / '+pkg.version);
+  }
+  return pkg;
+}
+
+function assertRuntimeRequirements(root,version) {
   const req = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'runtime-requirements.json'), 'utf8'));
   if (!req || req.runtimeApi !== 1) throw new Error('Unsupported runtime-requirements.json');
   const archive = path.join(root, 'resources', 'app.asar');
   if (!fs.existsSync(archive)) throw new Error('Missing app.asar in update source');
   const entries = asar.listPackage(archive).map((name) => name.replace(/\\/g, '/').replace(/^\/+/, ''));
   if (!entries.includes('runtime-requirements.json')) throw new Error('app.asar is missing runtime-requirements.json');
+  const pkg = checkVersion(archive,version);
+  const bundled = JSON.parse(asar.extractFile(archive,'runtime-requirements.json').toString('utf8'));
+  if (!require('node:util').isDeepStrictEqual(bundled,req)) {
+    throw Error('Bundled runtime-requirements.json differs from the current build');
+  }
+  if (pkg.name === 'fufumidi') {
+    require('./check-asar-version.js').verifyVersion(archive,version);
+    require('./check-rvc-bundle.cjs').checkRvcBundle(archive+'.unpacked/engine');
+    require('./check-windows-artwork.cjs').verify(root,path.join(root,'FuFumidi.update.exe'),version);
+  }
   if (req.python?.dll) {
     const py = path.join(root, 'resources', 'python');
     if (!fs.existsSync(path.join(py, 'python.exe')) || !fs.existsSync(path.join(py, String(req.python.dll)))) {
@@ -28,9 +46,25 @@ function assertRuntimeRequirements(root) {
 async function main() {
   const [root, output, version, ...bases] = process.argv.slice(2);
   if (!root || !output || !version) throw new Error('Expected: unpacked-dir output-dir version [base-version=base-dir]');
-  assertRuntimeRequirements(root);
+  assertRuntimeRequirements(root,version);
   const files = Transaction.findFiles(root).sort();
   Transaction.validateFiles(files);
+  // Validate all bases before replacing a previous zip or signature.
+  const checkedBases = new Map();
+  for (const base of bases) {
+    const split = base.indexOf('=');
+    const baseVersion = base.slice(0, split);
+    const baseRoot = base.slice(split + 1);
+    if (split < 0 || !require('semver').valid(baseVersion) || !fs.statSync(baseRoot).isDirectory()) {
+      throw new Error('Invalid differential base: ' + base);
+    }
+    Transaction.validateFiles(Transaction.findFiles(baseRoot));
+    if (checkedBases.has(baseVersion) || !require('semver').lt(baseVersion,version)) {
+      throw Error('Expected a unique, older differential base: '+baseVersion);
+    }
+    checkVersion(path.join(baseRoot,'resources','app.asar'),baseVersion);
+    checkedBases.set(baseVersion,baseRoot);
+  }
   fs.mkdirSync(output, { recursive: true });
   const keyPath = process.env.FUFUMIDI_UPDATE_KEY;
   const privateKeyPem = keyPath && fs.readFileSync(keyPath, 'utf8');
@@ -52,14 +86,7 @@ async function main() {
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
   }
   await writePackage(Transaction.FILE, Transaction.MANIFEST, files);
-  for (const base of bases) {
-    const split = base.indexOf('=');
-    const baseVersion = base.slice(0, split);
-    const baseRoot = base.slice(split + 1);
-    if (split < 0 || !require('semver').valid(baseVersion) || !fs.statSync(baseRoot).isDirectory()) {
-      throw new Error('Invalid differential base: ' + base);
-    }
-    Transaction.validateFiles(Transaction.findFiles(baseRoot));
+  for (const [baseVersion,baseRoot] of checkedBases) {
     const changed = [];
     const unchanged = {};
     for (const file of files) {

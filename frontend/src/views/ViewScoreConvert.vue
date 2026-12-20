@@ -183,11 +183,11 @@ function modelArgs() {
 }
 /** 谱面类型一键预设：单乐器 / 总谱 / 扫描件的参数差别很大，直接给三套。 */
 const SCENES = [
-  { id: 'single', icon: 'music', name: '单乐器 · 钢琴谱', desc: '2 行大谱表、页宽通常够，别加粗',
+  { id: 'single', icon: 'performance', name: '单乐器 · 钢琴谱', desc: '2 行大谱表、页宽通常够，别加粗',
     set: { model: 'audiveris', upscale: 'auto', thicken: false, prep: 'off', quantize: 'off', dedupe: true } },
   { id: 'full', icon: 'score', name: '管弦乐总谱', desc: '一页几十行谱表，个别页可能识别失败（会列出来）',
     set: { model: 'audiveris', upscale: 'auto', thicken: false, prep: 'off', quantize: 'off', dedupe: true } },
-  { id: 'scan', icon: 'expand', name: '扫描件 · 手机拍照', desc: '歪的 / 有阴影 / 有灰点：先摆正再二值化',
+  { id: 'scan', icon: 'scan', name: '扫描件 · 手机拍照', desc: '歪的 / 有阴影 / 有灰点：先摆正再二值化',
     set: { model: 'audiveris', upscale: 4, thicken: false, prep: 'auto', sr: 'auto', quantize: '1/16', dedupe: true } },
 ];
 function applyScene(s: any) {
@@ -621,7 +621,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 <template>
   <div class="page sc-wrap">
     <div class="page-head">
-      <div class="page-ic"><Icon name="score" :size="20" /></div>
+      <div class="page-ic"><Icon name="scan" :size="20" /></div>
       <div class="grow">
         <div class="page-title">{{ t('变谱') }}</div>
         <div class="page-sub">{{ t('谱面 → MIDI · 光学识谱 + MusicXML 精确解析 · 离线完成') }}</div>
@@ -640,7 +640,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
          @dragenter.prevent="dropOn = true" @dragover.prevent="dropOn = true"
          @dragleave="dropOn = false" @drop="onDrop">
       <div class="sc-dropzone" :class="{ over: dropOn }" @click="pick">
-        <div class="sc-dz-ic"><Icon name="score" :size="26" /></div>
+        <div class="sc-dz-ic"><Icon name="scan" :size="26" /></div>
         <div class="sc-dz-tx">
           <b>{{ dropOn ? t('释放以上传') : t('拖入谱面 / 点击选择') }}</b>
           <span>{{ t('PNG · JPG · PDF · MusicXML / MXL · MIDI · 支持多选') }}</span>
@@ -856,7 +856,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       </div>
 
       <div class="sc-actions">
-        <button class="btn primary" @click="importToLibrary"><Icon name="music" :size="14" /> {{ t('导入曲库并打开') }}</button>
+        <button class="btn primary" @click="importToLibrary"><Icon name="import" :size="14" /> {{ t('导入曲库并打开') }}</button>
         <button class="btn" data-guide="sc-proofread" :title="t('把原谱页图半透明垫到工作台的钢琴卷帘下，对着谱面逐音校对')" @click="proofreadInWorkbench">
           <Icon name="wallpaper" :size="14" /> {{ t('在工作台校对') }}
         </button>

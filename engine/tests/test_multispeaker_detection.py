@@ -40,7 +40,7 @@ class _Sess:
 
 
 def test_missing_spk_says_multispeaker():
-    """缺 spk → 报错必须点明「多说话人声库、当前不支持」，而不是泛泛的输入不匹配。"""
+    """缺 spk → 报错必须点明多说话人声库所需的输入，而不是泛泛的输入不匹配。"""
     with pytest.raises(RenderError) as ei:
         verify_input_names(_Sess(['tokens', 'durations', 'spk_embed']), {'tokens': 1, 'durations': 2})
     msg = str(ei.value)
@@ -96,11 +96,12 @@ def test_vbcheck_reports_missing_emb(tmp_path):
 
 def test_vbcheck_accepts_present_emb(tmp_path):
     """`.emb` 齐了就不再报缺失。"""
-    vb = _mkvb(tmp_path, 'phonemes: []\nspeakers: [小明, 小红]\n')
+    vb = _mkvb(tmp_path, 'phonemes: []\nhidden_size: 4\nspeakers: [小明, 小红]\n')
     for n in ('小明', '小红'):
         open(os.path.join(vb, n + '.emb'), 'wb').write(b'\x00' * 16)
     checks, _ = check_diffsinger(vb, [])
     assert not [c for c in checks if c['id'] == 'speakers_emb'], checks
+    assert next(c for c in checks if c['id'] == 'speakers')['level'] == 'ok'
 
 
 def test_vbcheck_quiet_when_undeclared(tmp_path):
@@ -108,3 +109,14 @@ def test_vbcheck_quiet_when_undeclared(tmp_path):
     vb = _mkvb(tmp_path, 'phonemes: []\n')
     checks, _ = check_diffsinger(vb, [])
     assert not [c for c in checks if c['id'] == 'speakers']
+
+def test_voicebank_with_shared_vocoder_and_duration_config(tmp_path):
+    vb = _mkvb(tmp_path, 'phonemes: []\n')
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (shared / 'vocoder.yaml').write_text('model: x.onnx', encoding='utf-8')
+    checks, _ = check_diffsinger(vb, [], str(shared / 'x.onnx'))
+    assert next(c for c in checks if c['id'] == 'dsvocoder')['level'] == 'ok'
+    assert next(c for c in checks if c['id'] == 'dsdur/dsconfig.yaml')['level'] == 'error'
+    checks, _ = check_diffsinger(vb, [])
+    assert next(c for c in checks if c['id'] == 'dsvocoder')['level'] == 'warn'

@@ -69,7 +69,7 @@ function makeFakeCtx() {
 }
 
 // 注入替身：sing_transport 从 '../audio.js' 取 ctx，这里直接改模块的 getCtx
-import { SingTransport } from '../src/core/sing_transport.js';
+import { SingTransport, readTrackAudio } from '../src/core/sing_transport.js';
 
 function newTransport(ctx) { return new SingTransport(ctx); }
 
@@ -437,4 +437,100 @@ test('关掉循环后照旧播到结尾停止', async () => {
   await sleep(60);
   assert.equal(t.playing, false, '播到结尾要停');
   assert.ok(ended, 'onTick 要收到一次 playing=false');
+});
+
+test('分块只接受同一版本，截断、换源和取消都不返回残缺音轨', async () => {
+  const good = { readAudioBlock: async (_, offset) =>
+    ({ total: 4, stamp: 'A', bytes: Uint8Array.of(offset, offset + 1) }) };
+  assert.deepEqual(await readTrackAudio(good, 'a'), Uint8Array.of(0, 1, 2, 3));
+  for (const invalid of [null, {stamp: 'B'}, {total: 5}, {bytes: new Uint8Array()}]) {
+    const bridge = { readAudioBlock: async (p, offset) => {
+      const part = await good.readAudioBlock(p, offset);
+      return !offset ? part : invalid && { ...part, ...invalid };
+    }};
+    assert.equal(await readTrackAudio(bridge, 'a'), null);
+  }
+  assert.equal(await readTrackAudio(good, 'a', () => false), null);
+});
+
+test('音轨加载失败阻止缺轨混音，静音轨除外，重新装载清除失败记录', async () => {
+  const ctx = makeFakeCtx();
+  const t = new SingTransport(ctx);
+  ctx._queue.push('bad', 2);
+  assert.equal(await t.load([
+    { label: 'lost', read: async () => null },
+    { label: 'muted', muted: true, read: async () => null },
+    { label: 'codec', bytes: fakeBytes(2) },
+    { label: 'ok', bytes: fakeBytes(2) },
+  ]), 1);
+  assert.deepEqual(t.failedTracks, ['lost', 'codec']);
+  assert.equal(await t.renderOffline(), null);
+  assert.equal(await t.load([{ label: 'ready', read: async () => fakeBytes(2) }]), 1);
+  assert.deepEqual(t.failedTracks, []);
+});
+
+test('旧轨加载完成不得覆盖新工程或清空操作', async () => {
+  const t = new SingTransport(makeFakeCtx());
+  for (const clear of [false, true]) {
+    let done;
+    const old = t.load([{ label: 'old', read: () => new Promise(resolve => { done = resolve; }) }]);
+    if (clear) t.clear();
+    else await t.load([{ label: 'current', bytes: fakeBytes(2) }]);
+    done(fakeBytes(1));
+    assert.equal(await old, -1);
+    assert.deepEqual(t.lanes.map(x => x.label), clear ? [] : ['current']);
+  }
+});
+
+test('伴奏复用核对文件版本和裁剪参数，删除、换源或清空时不复用', async () => {
+  const ctx=makeFakeCtx();
+  queue(ctx,2,3,4,5,6);
+  const t=new SingTransport(ctx);
+  let stamp='v1',reads=0;
+  const item={label:'music',filePath:'a.wav',probe:async()=>stamp,
+    read:async(active,version)=>{
+      assert.equal(active(),true);
+      assert.equal(version,stamp);
+      reads++;
+      return fakeBytes(2);
+    }};
+  assert.equal(await t.load([item,{...item,gainDb:-6}]),2);
+  assert.equal(t.lanes[0].buf,t.lanes[1].buf);
+  await t.load([{...item,muted:true}]);
+  assert.equal(reads,1);
+  stamp='v2';
+  await t.load([item]);
+  assert.equal(t.lanes[0].buf.duration,3);
+  await t.load([{...item,trimMs:150}]);
+  assert.equal(t.durationMs,3850);
+  assert.equal(reads,3);
+  stamp=undefined;
+  assert.equal(await t.load([item]),0);
+  assert.deepEqual(t.failedTracks,['music']);
+  stamp='v1';
+  await t.load([item]);
+  t.clear();
+  await t.load([item]);
+  assert.equal(reads,5);
+});
+
+test('首次读取与预检的文件版本不符时拒绝组装音频',async()=>{
+  const {readTrackAudio}=await import('../src/core/sing_transport.js');
+  const b={readAudioBlock:async()=>({stamp:'v2',total:4,bytes:new Uint8Array(4)})};
+  assert.equal(await readTrackAudio(b,'voice.wav',()=>true,'v1'),null);
+});
+
+test('delayed project audio and pre-rendered MIDI use one clock across seeks and rate changes', async () => {
+  const ctx = makeFakeCtx();
+  const tr = newTransport(ctx);
+  await tr.load([{buffer:{duration:3},startMs:1000,skipMs:200},{buffer:{duration:2}}]);
+  assert.equal(tr.durationMs,3800);
+  tr.setRate(2);
+  tr.play(0);
+  try {
+    assert.ok(Math.abs(ctx._started[0].when-ctx._started[1].when-.5)<1e-5);
+    assert.ok(Math.abs(ctx._started[0].offset-.2)<1e-5);
+    tr.seek(1500);
+    assert.ok(Math.abs(ctx._started.at(-2).offset-.7)<1e-5);
+  } finally { tr.stop(); }
 });

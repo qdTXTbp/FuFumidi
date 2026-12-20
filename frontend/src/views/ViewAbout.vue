@@ -1,6 +1,7 @@
 <script setup>
 // P1-7 关于与许可：数据来自 scripts/gen-licenses.mjs 生成的 core/licenses.js
 // （音色库来自 main/soundfonts.js REGISTRY，第三方二进制来自 docs/VENDOR.md）。
+import { visualCredit } from '../core/viz/credits.js';
 import { ref } from 'vue';
 import Icon from '../components/Icon.vue';
 import LicenseDisclaimer from '../components/LicenseDisclaimer.vue';
@@ -21,6 +22,13 @@ function back() { try { app.setView('home'); } catch (e) { location.hash = '#/ho
     </div>
 
     <LicenseDisclaimer />
+
+    <div class="card about-card">
+      <h4>{{ t('可视化创意与技术来源') }}</h4>
+      <div class="about-row">{{ visualCredit('orchestra', t) }}</div>
+      <div class="about-row">{{ visualCredit('neotrail', t) }}</div>
+      <div class="about-row muted">JMBox WebUI · Neo Trail · MIT · © 2024 haveyouwantto</div>
+    </div>
 
     <div class="card about-card">
       <h4><Icon name="box" :size="14" /> {{ t('应用') }}</h4>

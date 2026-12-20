@@ -1,19 +1,43 @@
 // ============================================================
 // 主进程 GPU 增强包 IPC：状态、安装、卸载、下载与自动检测
 //
-// 支持三种 kind：cuda / rocm / xpu（见 main/gpu.js 的 KIND_PY）。
+// 支持四种 kind：cuda / rocm / xpu / dml（见 main/gpu.js 的 KIND_PY）。
 // ★ ROCm 的轮子只有 cp312，必须在 Python 3.12 运行时下才生效；
 //   3.11 下安装/启用都会被拒（并给出可操作的说明），避免下 1.9GB 却装而无用。
 // ============================================================
 'use strict';
 const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
+const Gpu = require('./gpu');
 const DS = require('./download-source');
 // ★ 统一走 fast-download：多源测速 + Range 分段（8 段 × 4 并发）+ 断点续传 + 慢源自动轮换。
 //   原先这里是内联的 `net.fetch` 单连接流，分卷之间还串行，实测合计只有 3.2 Mbps。
 const createFastDownload = require('./fast-download');
 // ROCm 架构覆盖表：安装后校验失败时给出「这颗卡的 gfx 在不在包里」的可操作原因
 const rocmArch = require('./gpu-arch');
+const crypto = require('node:crypto');
+const fsForHash = require('node:fs');
+
+// The checksum file is uploaded last. Never mix legacy and 7.1 volumes.
+function gpuAssetsFor(assets, kind) {
+  const stem = 'fufumidi-gpu-' + kind + '-710.zip';
+  const file = n => assets.find(a => a.name === n);
+  if (!file(stem + '.sha256')) return [];
+  const files = file(stem) ? [file(stem)] : assets.filter(a =>
+    a.name?.startsWith(stem + '.') && /^\d{3}$/.test(a.name.slice(stem.length + 1)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (!file(stem) && (files.length < 2 || files.some((a, i) => Number(a.name.slice(-3)) !== i + 1))) return [];
+  if (files.some(a => !/^sha256:[a-f0-9]{64}$/i.test(a.digest || '') || !a.size)) return [];
+  return files;
+}
+
+async function verifyDownloaded(file, expected, bytes) {
+  if (!expected) return;
+  if (!/^sha256:[a-f0-9]{64}$/i.test(expected) || fsForHash.statSync(file).size !== bytes) throw new Error('增强包文件大小或校验码无效');
+  const hash = crypto.createHash('sha256');
+  for await (const buf of fsForHash.createReadStream(file)) hash.update(buf);
+  if ('sha256:' + hash.digest('hex') !== expected.toLowerCase()) throw new Error('增强包 SHA-256 校验失败');
+}
 
 /** 从 GitHub Release 资产地址里取出 tag：.../releases/download/<tag>/<file> */
 function ghReleaseTagOf(url) {
@@ -59,6 +83,15 @@ function registerGpuIpc({
   let _gpuInstallProc = null;
   let _gpuDownloadCtl = null;
   let _gpuCanceled = false;
+  let changingPack = false;
+  function handleChange(channel, task) {
+    ipcMain.handle(channel, async (...args) => {
+      if (changingPack) return { ok: false, error: '正在处理其他 GPU 增强包，请稍后重试' };
+      changingPack = true;
+      try { return await task(...args); }
+      finally { changingPack = false; }
+    });
+  }
 
   /**
    * 展开增强包 ZIP，带停滞看门狗。
@@ -69,8 +102,8 @@ function registerGpuIpc({
    * 体积/文件数有增长就回调 onTick，连续 10 分钟零增长即判定停滞、杀掉进程并给出可操作的原因。
    */
   async function extractGpuZip(zipPath, destDir, onTick, extraHint) {
-    const cmd = 'Expand-Archive -Path "' + zipPath + '" -DestinationPath "' + destDir + '" -Force';
-    const ps = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true });
+    const ps = spawn(resolvePython(), ['-I', '-B', '-X', 'utf8', path.join(engineDir(), 'gpu_extract.py'), zipPath, destDir],
+      { windowsHide: true, cwd: engineDir() });
     let stderr = '';
     try { ps.stderr.on('data', (d) => { if (stderr.length < 600) stderr += String(d); }); } catch (e) { /* 收集失败不影响解压 */ }
     const stats = () => {
@@ -170,13 +203,53 @@ function registerGpuIpc({
     return { ok: true };
   });
 
+  // Each probe starts a new interpreter with just the candidate package.
+  // Only a successful device operation can change the preferred backend.
+  async function validatePack(kind, adapter) {
+    if (!isGpuKind(kind) || !installedGpuKinds().includes(kind)) return { ok: false, error: '未找到增强包' };
+    const minor = currentPythonMinor();
+    if (!fitsPython(kind, minor)) {
+      return { ok: false, kind, error: (KIND_LABEL[kind] || kind) + ' 需要 Python ' +
+        (Gpu.packAbi(kind) || requiredPython(kind)) + '，当前为 ' + minor };
+    }
+    if (kind === 'rvc') return { ok: true, kind, active: true };
+    if (adapter != null && (!Number.isInteger(adapter) || adapter < 0 || adapter > 63)) return { ok: false, error: '设备编号无效' };
+    const verified = await verifyTorchBackend(kind, adapter);
+    if (!verified.ok && (!verified.error || verified.error === 'backend unavailable')) {
+      verified.error = KIND_LABEL[kind] + ' 未检测到可用设备，请检查驱动和硬件支持';
+    }
+    const previous = readGpuManifest(kind)?.compute;
+    if (kind === 'dml' && !verified.ok && previous?.ok && adapter != null && adapter !== previous.adapter) {
+      return { ok: false, kind, verified, error: verified.error, restored: true };
+    }
+    await stopEngineWorker();
+    Gpu.recordGpuCheck(kind, verified);
+    return { ok: !!verified.ok, kind, verified, active: !!verified.ok, error: verified.error,
+      archUnsupported: !!verified.arch_unsupported, requiresPython: requiredPython(kind) };
+  }
+
+  // Capture the selected DXGI device before swapping the package directory.
+  // The new manifest must earn its own compute result on that same device.
+  function probeForInstall(kind) {
+    const prior = kind === 'dml' && readGpuManifest(kind)?.compute;
+    const adapter = prior?.ok === true && Number.isInteger(prior.adapter) &&
+      prior.adapter >= 0 && prior.adapter < 64 ? prior.adapter : undefined;
+    return () => validatePack(kind, adapter);
+  }
+
+  handleChange('gpu:activate', async (_e, kind, adapter) => {
+    try { return await validatePack(kind, adapter); }
+    catch (e) { return { ok: false, error: String(e.message || e) }; }
+  });
+
   ipcMain.handle('gpu:status', async () => {
     try {
       const dirs = installedGpuKinds();
       const out = { ok: true, isolated: true, paths: dirs, kinds: dirs, currentPython: currentPythonMinor() };
+      Object.assign(out, Gpu.gpuPlan(out.currentPython));
       for (const k of GPU_KINDS) {
         out[k] = dirs.indexOf(k) >= 0;
-        if (dirs.indexOf(k) >= 0) out[k + 'Active'] = !!fitsPython(k, currentPythonMinor());
+        if (dirs.indexOf(k) >= 0) out[k + 'Active'] = k === 'rvc' ? fitsPython(k, out.currentPython) : out.active === k;
       }
       // rocm 已安装但当前解释器不满足 → 需切到 3.12 才生效
       out.needsPython312 = dirs.indexOf('rocm') >= 0 && !fitsPython('rocm', currentPythonMinor());
@@ -185,16 +258,17 @@ function registerGpuIpc({
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
-  ipcMain.handle('gpu:uninstall', async (_e, kind) => {
+  handleChange('gpu:uninstall', async (_e, kind) => {
     const k = String(kind || '').toLowerCase();
     if (!isGpuKind(k)) return { ok: false, error: '未知的增强包类型' };
     const dir = gpuEnhanceDir(k);
     const existed = fs.existsSync(dir);
-    await stopEngineWorker();
+    try { await stopEngineWorker(); }
+    catch (e) { return { ok: false, error: String(e.message || e) }; }
     if (existed) {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
     }
-    const restored = await resetBaseToCpu();
+    const restored = Gpu.gpuPlan(currentPythonMinor()).selected || k === 'rvc' ? false : await resetBaseToCpu();
     return { ok: true, removed: existed, restored };
   });
 
@@ -216,10 +290,10 @@ function registerGpuIpc({
     return null;
   }
   async function githubGpuReleases() {
-    const r = await fetch('https://api.github.com/repos/qdTXTbp/FuFumidi/releases?per_page=100',
-      { headers: { 'User-Agent': 'FuFumidi-Update' }, signal: timeoutSignal(8000) });
+    const r = await fetch('https://api.github.com/repos/qdTXTbp/FuFumidi/releases/tags/gpu-v2',
+      { headers: { 'User-Agent': 'FuFumidi-Update' }, signal: timeoutSignal(12000) });
     const data = await r.json();
-    return Array.isArray(data) ? data : null;
+    return data?.tag_name === 'gpu-v2' ? [data] : null;
   }
   // 注意端点选择：api.cnb.cool 需要鉴权（匿名请求 401 "user is not logged in"），
   // 应用是公开分发的、不能内嵌令牌，所以这里必须走 **cnb.cool 的 Web 同名路径** ——
@@ -234,12 +308,12 @@ function registerGpuIpc({
     return Array.isArray(list) ? list : null;
   }
   async function findGpuRelease() {
-    // 必须显式把当前偏好传进去：preferCnb() 不传参时等价于 preferCnb(undefined)，
-    // 会被 normSource 归到 'auto' 而恒为 true，导致「全球优先」也去查 CNB。
-    const chain = DS.preferCnb(DS.currentSource()) ? [cnbGpuReleases, githubGpuReleases] : [githubGpuReleases, cnbGpuReleases];
+    // GitHub supplies digests. Actual downloads retain the user's preferred mirror.
+    const chain = [githubGpuReleases, cnbGpuReleases];
     for (const fetchList of chain) {
       try {
-        const rel = firstGpuRelease(await fetchList());
+        const list = await fetchList();
+        const rel = list?.find(r => r.tag_name === 'gpu-v2' && r.assets?.length) || firstGpuRelease(list);
         if (rel) return rel;
       } catch (e) { /* 换另一个源 */ }
     }
@@ -265,6 +339,14 @@ function registerGpuIpc({
       const assets = rel.assets || [];
       const out = [];
       for (const kind of GPU_KINDS) {
+        const current = gpuAssetsFor(assets, kind);
+        if (current.length) {
+          const files = current.map(a => ({ name: a.name, url: a.browser_download_url, size: a.size, digest: a.digest }));
+          out.push({ build: '7.1', tag: rel.tag_name, name: files[0].name, url: files[0].url, kind,
+            size: files.reduce((sum, a) => sum + a.size, 0), split: files.length > 1, files,
+            requiresPython: requiredPython(kind), warn: kindPrereq(kind).warn });
+          if (kind !== 'cuda') continue;
+        }
         const single = assets.find((a) => a.name && a.name.toLowerCase() === ('fufumidi-gpu-' + kind + '.zip'));
         if (single) {
           out.push({ tag: rel.tag_name, name: single.name, url: single.browser_download_url, size: single.size, kind, requiresPython: requiredPython(kind), warn: kindPrereq(kind).warn });
@@ -272,14 +354,14 @@ function registerGpuIpc({
         const parts = splitPartsFor(assets, kind);
         if (parts.length) {
           out.push({
-            tag: rel.tag_name,
+            tag: rel.tag_name, build: current.length ? '7.0' : '',
             name: 'fufumidi-gpu-' + kind + '-parts (split)',
             kind,
             split: true,
             requiresPython: requiredPython(kind),
             size: parts.reduce((sum, a) => sum + (a.size || 0), 0),
             url: parts[0].browser_download_url,
-            files: parts.map(a => ({ name: a.name, url: a.browser_download_url, size: a.size }))
+            files: parts.map(a => ({ name: a.name, url: a.browser_download_url, size: a.size, digest: a.digest }))
           });
         }
       }
@@ -288,39 +370,75 @@ function registerGpuIpc({
   });
   ipcMain.handle('dialog:pickZip', async (evt) => {
     const win = BrowserWindow.fromWebContents(evt.sender);
-    const r = await dialog.showOpenDialog(win, { title: '选择 GPU 增强包', filters: [{ name: 'GPU 增强包', extensions: ['zip', '001', '002', '003', 'part1', 'part2', 'part3', 'part4', 'part5'] }], properties: ['openFile', 'multiSelections'] });
+    const r = await dialog.showOpenDialog(win, { title: '选择 GPU 增强包', filters: [{ name: 'GPU 增强包', extensions: ['zip', ...Array.from({ length: 99 }, (_, i) => String(i + 1).padStart(3, '0')), 'part1', 'part2', 'part3', 'part4', 'part5'] }], properties: ['openFile', 'multiSelections'] });
     if (r.canceled || !r.filePaths || !r.filePaths.length) return null;
     return r.filePaths;
   });
 
-  ipcMain.handle('gpu:importLocal', async (evt, localPath, kind) => {
-    const localPaths = Array.isArray(localPath) ? localPath : [localPath];
+  handleChange('gpu:importLocal', async (evt, localPath, kind) => {
+    let localPaths = Array.isArray(localPath) ? localPath : [localPath];
     if (!localPaths.length || localPaths.some(p => !p || !fs.existsSync(p))) return { ok: false, error: '本地文件不存在' };
+    let staging;
     try {
       const first = localPaths[0];
       const detected = inferGpuKind(first);
+      const split = /^(fufumidi-gpu-(?:cuda|xpu|rocm|dml)-710\.zip)\.\d{3}$/i.exec(path.basename(first));
+      if (split) {
+        const folder = path.dirname(first);
+        const base = split[1];
+        if (localPaths.some(p => path.dirname(p) !== folder || !path.basename(p).startsWith(base + '.'))) {
+          throw new Error('请仅选择同一增强包的分卷');
+        }
+        const manifest = path.join(folder, base + '.sha256');
+        if (fs.existsSync(manifest)) {
+          const lines = fs.readFileSync(manifest, 'ascii').trim().split(/\r?\n/);
+          localPaths = [];
+          for (const [i, line] of lines.entries()) {
+            const [hash, name] = line.trim().split(/\s+/);
+            if (name !== base + '.' + String(i + 1).padStart(3, '0')) throw new Error('增强包校验清单不完整');
+            const part = path.join(folder, name);
+            if (!fs.existsSync(part)) throw new Error('缺少增强包分卷 ' + name);
+            await verifyDownloaded(part, 'sha256:' + hash, fs.statSync(part).size);
+            localPaths.push(part);
+          }
+        } else if (localPaths.length === 1) {
+          localPaths = fs.readdirSync(folder).filter(n => n.startsWith(base + '.') && /^\d{3}$/.test(n.slice(base.length + 1)))
+            .sort().map(n => path.join(folder, n));
+        }
+        localPaths.sort();
+        if (localPaths.length < 2 || localPaths.some((p, i) => Number(p.slice(-3)) !== i + 1)) {
+          throw new Error('缺少增强包分卷，请将全部分卷放在同一目录');
+        }
+      }
       const k = String(detected || kind || '').toLowerCase();
-      if (!isGpuKind(k)) return { ok: false, error: '无法识别增强包类型，请先选择 CUDA / ROCm / XPU 包或分卷' };
+      if (!isGpuKind(k)) return { ok: false, error: '无法识别增强包类型，请选择 CUDA、ROCm、XPU 或 ONNX DirectML 包或分卷' };
       const block = prereqError(k);
       if (block) return { ok: false, kind: k, error: block, requiresPython: requiredPython(k) };
-      const zipTmp = path.join(Paths.tempDir(), 'fufumidi-gpu-import.zip');
+      if (!split && /^fufumidi-gpu-\w+-710\.zip$/i.test(path.basename(first)) && fs.existsSync(first + '.sha256')) {
+        const [hash, name] = fs.readFileSync(first + '.sha256', 'ascii').trim().split(/\s+/);
+        if (name !== path.basename(first) || localPaths.length !== 1) throw new Error('增强包校验清单不匹配');
+        await verifyDownloaded(first, 'sha256:' + hash, fs.statSync(first).size);
+      }
+      staging = fs.mkdtempSync(path.join(Paths.tempDir(), 'gpu-import-'));
+      const zipTmp = path.join(staging, 'package.zip');
       if (localPaths.length > 1 || isSplitPackagePath(first)) {
         await combineSplitParts(localPaths, zipTmp);
       } else {
         fs.copyFileSync(first, zipTmp);
       }
-      const extractDir = path.join(Paths.tempDir(), 'fufumidi-gpu-import');
-      fs.rmSync(extractDir, { recursive: true, force: true });
+      const extractDir = path.join(staging, 'extract');
       fs.mkdirSync(extractDir, { recursive: true });
       await extractGpuZip(zipTmp, extractDir, null);
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) return { ok: false, error: '压缩包内缺少 site-packages 目录' };
       await stopEngineWorker();
-      await installGpuSite(k, spSrc, { name: path.basename(first), source: 'local', requiresPython: requiredPython(k) });
-      try { fs.unlinkSync(zipTmp); } catch {}
-      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
-      return { ok: true, kind: k, split: localPaths.length > 1 || isSplitPackagePath(first), requiresPython: requiredPython(k), active: !!fitsPython(k, currentPythonMinor()) };
+      const result = await installGpuSite(k, spSrc, { name: path.basename(first), source: 'local',
+        requiresPython: requiredPython(k) }, probeForInstall(k), { consumeStage: true });
+      return { ...result, split: localPaths.length > 1 || isSplitPackagePath(first) };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    finally {
+      if (staging) try { fs.rmSync(staging, { recursive: true, force: true }); } catch { /* temp cleanup */ }
+    }
   });
 
   ipcMain.handle('gpu:packageUrl', async (_e, kind) => {
@@ -334,23 +452,23 @@ function registerGpuIpc({
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
-  ipcMain.handle('gpu:downloadPackage', async (evt, opts) => {
+  handleChange('gpu:downloadPackage', async (evt, opts) => {
     if (!opts || (!opts.url && !(opts.files && opts.files.length))) return { ok: false, error: 'empty url' };
     const kind = String(opts.kind || inferGpuKind(opts.name || (opts.files && opts.files[0] && (opts.files[0].name || opts.files[0].url)) || opts.url) || '').toLowerCase();
     if (!isGpuKind(kind)) return { ok: false, error: '无法识别增强包类型' };
     // 前置条件（如 ROCm 需 Python 3.12）：先拦下来，别让用户白下 1.9GB
     const block = prereqError(kind);
     if (block) return { ok: false, kind, error: block, requiresPython: requiredPython(kind) };
-    // 空间预检：下载（约 3.5 GB）+ 解压（约 5 GB）+ 装进运行时（再复制一份），峰值要 12 GB 以上。
+    // 下载、合并、解压以及跨卷时复制的预留空间。
     // 不先查的话，用户会白下 3.5 GB、等完解压，最后在复制阶段拿到一个 EPERM ——
     // 2026-11-29 的反馈正是如此（数据目录在 C 盘、C 盘写满，报 EPERM，用户以为是中文路径的锅）。
-    const needBytes = 12 * 1024 ** 3;
+    const needBytes = ({ dml: .25, xpu: 5.5, rocm: 9.5 }[kind] || 12) * 1024 ** 3;
     let freeBytes = -1;
     try { const st = fs.statfsSync(Paths.tempDir()); freeBytes = st.bavail * st.bsize; } catch (e) { /* 拿不到剩余空间就不拦 */ }
     if (freeBytes >= 0 && freeBytes < needBytes) {
       return {
         ok: false, kind,
-        error: '磁盘空间不足：安装 GPU 加速包峰值需要约 12 GB，当前数据目录所在磁盘只剩 ' + (freeBytes / 1024 ** 3).toFixed(1) + ' GB。请在「设置 → 存储」把数据目录改到空间充足的磁盘（比如 D 盘），或清理空间后重试。',
+        error: '磁盘空间不足：安装 GPU 加速包峰值需要约 ' + (needBytes / 1024 ** 3) + ' GB，当前数据目录所在磁盘只剩 ' + (freeBytes / 1024 ** 3).toFixed(1) + ' GB。请在「设置 → 存储」把数据目录改到空间充足的磁盘（比如 D 盘），或清理空间后重试。',
         requiresPython: requiredPython(kind),
       };
     }
@@ -358,7 +476,6 @@ function registerGpuIpc({
     const dlDir = path.join(Paths.tempDir(), 'fufumidi-gpu-dl');
     const extractDir = path.join(Paths.tempDir(), 'fufumidi-gpu-extract');
     const zipTmp = path.join(Paths.tempDir(), 'fufumidi-gpu-dl.zip');
-    fs.rmSync(dlDir, { recursive: true, force: true });
     fs.mkdirSync(dlDir, { recursive: true });
     let lastErr = null;
     _gpuCanceled = false;
@@ -379,6 +496,7 @@ function registerGpuIpc({
       const jobs = files.map((f) => {
         if (!f || !f.url) throw new Error('missing file url');
         const name = f.name || decodeURIComponent((new URL(f.url).pathname.split('/').pop() || 'part'));
+        if (!/^[\w.-]+$/.test(name) || name.startsWith('.')) throw new Error('增强包文件名无效');
         // 候选源：自有 CNB 镜像（按下载源偏好排前/排后）+ GitHub 各加速镜像。
         // GPU 包体积远超 CNB 的两个体积上限（git 推送 256 MiB / git raw 读取 100 MiB），
         // 所以镜像只能落在 CNB Release 资产上（对象存储），地址形如
@@ -386,7 +504,7 @@ function registerGpuIpc({
         const cnbUrl = ghReleaseTagOf(f.url) ? DS.cnbRepoReleaseUrl(DS.CNB_MIRROR_REPOS.fufumidi, ghReleaseTagOf(f.url), name) : null;
         return {
           name,
-          outPath: path.join(dlDir, name),
+          outPath: path.join(dlDir, name), digest: f.digest, size: f.size,
           urls: DS.orderUrls(cnbUrl, DS.githubMirrorCandidates(f.url)),
           // 声明体积已知时用它当"过小"下限的一半，避免代理拦截的半截文件被当成成功
           minSize: (f.size || 0) > 0 ? Math.max(1024, Math.min(f.size, 200000)) : 200000,
@@ -419,11 +537,22 @@ function registerGpuIpc({
       };
       const worker = async () => {
         for (;;) {
-          if (_gpuCanceled) return;
+          if (_gpuCanceled || lastErr) return;
           const i = cursor++;
           if (i >= jobs.length) return;
           const j = jobs[i];
           try {
+            if (fs.existsSync(j.outPath)) {
+              if (j.digest) {
+                try {
+                  await verifyDownloaded(j.outPath, j.digest, j.size);
+                  j.done = j.size;
+                  emitProgress();
+                  continue;
+                } catch { /* discard an incomplete or stale volume */ }
+              }
+              fs.unlinkSync(j.outPath);
+            }
             await FastDL.downloadFast({
               urls: j.urls,
               dest: j.outPath,
@@ -438,15 +567,18 @@ function registerGpuIpc({
                 emitProgress();
               },
             });
+            await verifyDownloaded(j.outPath, j.digest, j.size);
           } catch (e) {
             // 取消不算错误：交给下面 `if (_gpuCanceled)` 分支统一收尾
-            if (e && e.cancelled) return;
+            if (lastErr || _gpuCanceled) return;
             lastErr = e;
-            throw e;
+            ctl.abort();
+            return;
           }
         }
       };
       await Promise.all(Array.from({ length: Math.max(1, Math.min(PART_CONCURRENCY, jobs.length)) }, () => worker()));
+      if (lastErr) throw lastErr;
       const paths = jobs.map((j) => j.outPath);
       if (_gpuCanceled) {
         try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -459,9 +591,11 @@ function registerGpuIpc({
         sendStage('下载完成，正在整理安装包…');
         fs.copyFileSync(paths[0], zipTmp);
       }
+      // 合并后立即释放分卷空间，避免同时保留两份完整压缩包。
+      fs.rmSync(dlDir, { recursive: true, force: true });
       fs.rmSync(extractDir, { recursive: true, force: true });
       fs.mkdirSync(extractDir, { recursive: true });
-      // 解压是整条链里最慢的一步（CUDA 包 3~4 GB，Expand-Archive 实测 3~8 分钟），
+      // 解压期间持续汇报进度。
       // 期间百分比起不来，必须靠文案让用户知道还在动。
       const zipMB = (() => { try { return (fs.statSync(zipTmp).size / 1048576).toFixed(0); } catch (e) { return ''; } })();
       sendStage('正在解压增强包' + (zipMB ? '（' + zipMB + ' MB）' : '') + '，这一步没有进度条，通常 3~8 分钟，请勿关闭应用…');
@@ -471,16 +605,19 @@ function registerGpuIpc({
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) throw new Error('压缩包内缺少 site-packages 目录');
       await stopEngineWorker();
-      sendStage('正在安装到运行时（复制 ' + (zipMB || '数') + ' MB 解压结果，请稍候）…');
-      await installGpuSite(kind, spSrc, { name: opts.name || 'fufumidi-gpu-' + kind + '.zip', url: opts.url, source: 'download', split: isSplit, requiresPython: requiredPython(kind) });
+      sendStage('正在安装到运行时（处理 ' + (zipMB || '数') + ' MB 解压结果，请稍候）…');
+      sendStage('正在验证增强包…');
+      const result = await installGpuSite(kind, spSrc, { name: opts.name || 'fufumidi-gpu-' + kind + '.zip',
+        url: opts.url, source: 'download', split: isSplit, requiresPython: requiredPython(kind) }, probeForInstall(kind), { consumeStage: true });
       try { fs.unlinkSync(zipTmp); } catch {}
       try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
       try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch {}
-      if (win && !win.isDestroyed()) win.webContents.send('gpu:progress', { received: receivedAll, total: totalAll, percent: 100, done: true });
-      return { ok: true, kind, requiresPython: requiredPython(kind), active: !!fitsPython(kind, currentPythonMinor()) };
+      if (result.ok && win && !win.isDestroyed()) win.webContents.send('gpu:progress', { received: receivedAll, total: totalAll, percent: 100, done: true });
+      return result;
     } catch (e) {
       try { fs.unlinkSync(zipTmp); } catch {}
-      try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch { /* temp cleanup */ }
+      if (_gpuCanceled) try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch { /* temp cleanup */ }
       if (_gpuCanceled) return { ok: false, canceled: true, error: '已取消下载' };
       return { ok: false, error: String((e && e.message) || e) };
     } finally {
@@ -543,7 +680,7 @@ function registerGpuIpc({
       "except Exception as e:",
       "    print('###BACKEND ' + json.dumps({'ok': False, 'error': str(e)}))",
     ].join(String.fromCharCode(10));
-    const r = await runEngineInline(code);
+    const r = await runEngineInline(code, 'xpu');
     const m = (r.out || '').match(/###BACKEND\s+(\{.*\})/);
     if (m) { try { return JSON.parse(m[1]); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
     return { ok: false, error: String((r.out || r.error || '验证输出解析失败')).slice(-300) };
@@ -564,7 +701,7 @@ function registerGpuIpc({
       "import json",
       "try:",
       "    import torch",
-      "    ok = bool(getattr(torch.version, 'hip', None))",
+      "    ok = bool(getattr(torch.version, 'hip', None) and torch.cuda.is_available())",
       "    if not ok:",
       "        print('###BACKEND ' + json.dumps({'ok': False, 'error': 'backend unavailable'})); raise SystemExit",
       "    info = {'ok': True, 'torch': torch.__version__, 'hip': str(getattr(torch.version, 'hip', '') or '')}",
@@ -603,7 +740,7 @@ function registerGpuIpc({
       "except Exception as e:",
       "    print('###BACKEND ' + json.dumps({'ok': False, 'error': str(e)}))",
     ].join(String.fromCharCode(10));
-    const r = await runEngineInline(code);
+    const r = await runEngineInline(code, 'rocm');
     const m = (r.out || '').match(/###BACKEND\s+(\{.*\})/);
     let d = null;
     if (m) { try { d = JSON.parse(m[1]); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
@@ -626,7 +763,21 @@ function registerGpuIpc({
   //   cuda → torch.cuda.is_available()（Blackwell 需 cu128）
   //   rocm → verifyRocmBackend（hip 非空 + 真实 matmul 对拍 + gfx 覆盖提示）
   //   xpu  → verifyXpuBackend（XPU 没有 sm 算力模型，同样按真算对拍）
-  async function verifyTorchBackend(kind) {
+  async function verifyTorchBackend(kind, adapter) {
+    if (kind === 'dml') {
+      const r = await runEngineInline([
+        'import json, os, onnxruntime as ort',
+        'from engine_gpu import _verify_onnx_provider, dml_adapters',
+        'adapters = dml_adapters(ort)',
+        'idx = ' + (adapter == null ? 'int(os.getenv("FUFUMIDI_DML_DEVICE", "0"))' : String(adapter)),
+        'os.environ["FUFUMIDI_DML_DEVICE"] = str(idx)',
+        'device = next((a for a in adapters if a["id"] == idx), None)',
+        'ok, detail = _verify_onnx_provider("DmlExecutionProvider") if device or not adapters else (False, "DXGI device unavailable")',
+        'print("###BACKEND " + json.dumps(dict(ok=ok, adapter=idx, adapters=adapters, name=device["name"] if device else "ONNX DirectML", error="" if ok else detail)))',
+      ].join('\n'), kind);
+      const m = (r.out || '').match(/###BACKEND\s+(\{.*\})/);
+      return m ? JSON.parse(m[1]) : { ok: false, error: String(r.error || r.out || 'DirectML 自检失败').slice(-300) };
+    }
     const isCuda = kind === 'cuda';
     if (kind === 'xpu') return verifyXpuBackend();
     if (kind === 'rocm') return verifyRocmBackend();
@@ -635,7 +786,7 @@ function registerGpuIpc({
       "try:",
       "    import torch",
       isCuda
-        ? "    ok = bool(torch.cuda.is_available())"
+        ? "    ok = bool(torch.cuda.is_available() and getattr(torch.version, 'cuda', None) and not getattr(torch.version, 'hip', None))"
         : "    ok = bool(getattr(torch.version, 'hip', None))",
       "    if not ok:",
       "        print('###BACKEND ' + json.dumps({'ok': False, 'error': 'backend unavailable'})); raise SystemExit",
@@ -662,24 +813,28 @@ function registerGpuIpc({
       isCuda ? "            print('###BACKEND ' + json.dumps(info)); raise SystemExit" : "",
       isCuda ? "    except SystemExit: raise" : "",
       isCuda ? "    except Exception: pass" : "",
+      "    a = torch.ones(64, 64, device='cuda')",
+      "    info['compute_ok'] = bool(((a @ a).cpu() == 64).all().item())",
+      "    if not info['compute_ok']: info.update(ok=False, error='CUDA 计算结果异常')",
       "    print('###BACKEND ' + json.dumps(info))",
       "except Exception as e:",
       "    print('###BACKEND ' + json.dumps({'ok': False, 'error': str(e)}))",
     ].filter(Boolean).join('\n');
-    const r = await runEngineInline(code);
+    const r = await runEngineInline(code, kind);
     const m = (r.out || '').match(/###BACKEND\s+(\{.*\})/);
     if (m) { try { return JSON.parse(m[1]); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
     return { ok: false, error: String((r.out || r.error || '验证输出解析失败')).slice(-300) };
   }
 
-  ipcMain.handle('gpu:installAuto', async (evt) => {
+  handleChange('gpu:installAuto', async (evt, requested) => {
+    let stage;
     const win = BrowserWindow.fromWebContents(evt.sender);
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('gpu:progress', p); };
     _gpuCanceled = false;   // 新一轮安装：清除上次的取消标记
     try {
       const py = resolvePython();
       const code = 'from engine_gpu import detect; import json; print(\'###RESULT \' + json.dumps(detect()))';
-      const rr = await runEngineInline(code);
+      const rr = await runEngineInline(code, null);
       const d = parsePyJson(rr.out) || {};
       const gpuDetect = {
         vendor: d.vendor || null,
@@ -689,42 +844,40 @@ function registerGpuIpc({
         available: !!d.available,
         backend: d.backend || '',
       };
-      // 已安装增强包 → 直接提示
-      const installed = installedGpuKinds();
-      if (installed.length) {
-        return { ok: true, already: true, kind: installed[0], kinds: installed, gpu: gpuDetect };
+      const kind = requested || ({ nvidia: 'cuda', intel: 'xpu', amd: 'dml' })[d.vendor];
+      if (!['cuda', 'xpu', 'dml'].includes(kind)) return { ok: false, error: '请选择增强包', gpu: gpuDetect };
+      if (installedGpuKinds().includes(kind) && fitsPython(kind, currentPythonMinor()) && !readGpuManifest(kind)?.compute?.error) {
+        const result = await validatePack(kind);
+        return { ...result, already: result.ok };
       }
-      if (!d.vendor) {
-        return { ok: false, error: '未检测到可用的独立显卡（NVIDIA / AMD / Intel），无法安装 GPU 加速；可在下方「本地导入 ZIP」手动安装增强包', gpu: gpuDetect };
-      }
-      // 一键安装只覆盖「开箱即用」这一条路：NVIDIA → CUDA。
-      // ★ DirectML 增强包已下线；AMD/Intel 没有可自动安装的包（ROCm 还要较新的 Radeon +
-      //   Adrenalin 26.1.1+ 驱动与 Python 3.12 运行时，属显式选择项）。
-      //   以前这里会把 AMD/Intel 引导去装 DirectML —— 包没了就必须**明说**，不能去装一个不存在的包。
-      if (d.vendor !== 'nvidia') {
-        return { ok: false, kind: null, error: '当前显卡（' + (d.name || d.vendor) + '）没有可一键安装的 GPU 增强包：DirectML 增强包已下线，ROCm 需要较新的 Radeon 显卡与 Python 3.12 运行时。可继续使用 CPU 转录 / 分离。', gpu: gpuDetect };
-      }
-      const kind = 'cuda';
-      const req = 'requirements-gpu-cuda.txt';
-      const reqPath = path.join(engineDir(), req);
-      if (!fs.existsSync(reqPath)) return { ok: false, error: 'GPU requirement file missing: ' + reqPath, kind, gpu: gpuDetect };
-      const targetSite = gpuEnhanceSite(kind);
-      await stopEngineWorker();
-      fs.mkdirSync(targetSite, { recursive: true });
-      const sourceSets = CUDA_PIP_SOURCES;
+      const reqPath = path.join(engineDir(), 'requirements-gpu-' + kind + '.txt');
+      if (kind !== 'dml' && !fs.existsSync(reqPath)) return { ok: false, error: 'GPU requirement file missing: ' + reqPath, kind, gpu: gpuDetect };
+      stage = fs.mkdtempSync(path.join(Paths.tempDir(), 'gpu-'));
+      const targetSite = path.join(stage, 'site-packages');
+      const sourceSets = kind === 'cuda' ? CUDA_PIP_SOURCES : [{
+        torch: kind === 'xpu' ? 'https://download.pytorch.org/whl/xpu' : '',
+        pypi: 'https://pypi.org/simple', label: '官方',
+      }];
       // 逐个源尝试：国内镜像优先，全部失败则报最后一源的错误
       let result = null;
       for (const src of sourceSets) {
         if (_gpuCanceled) break;
-        send({ percent: 1, text: '检测到 ' + (d.name || d.vendor) + '，开始安装 CUDA（cu128） 加速（源：' + src.label + '）…', installing: true });
+        send({ percent: 1, text: '正在安装 ' + KIND_LABEL[kind] + '（' + src.label + '）…', installing: true });
         // --retries/--timeout：网络抖动自动重试；--cache-dir：已下载 wheel 复用，失败后续传
         const pipCache = Paths.pipCacheDir();
-        const args = ['-m', 'pip', 'install', '--target', targetSite, '-r', reqPath, '--no-input', '--disable-pip-version-check',
+        // The embedded runtime already owns numpy, scipy and transformers. Only
+        // deploy pinned inference binaries and their package-specific runtimes.
+        const pins = kind === 'dml' ? ['onnxruntime-directml==1.24.4']
+          : fs.readFileSync(reqPath, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(s => /^[\w-]+==[\w.+-]+$/.test(s));
+        if (!pins.length) throw new Error('缺少增强包版本清单');
+        const args = ['-m', 'pip', 'install', '--target', targetSite,
+                      '--no-deps', '--no-compile', '--only-binary=:all:', ...pins,
+                      '--no-input', '--disable-pip-version-check',
                       '--retries', '5', '--timeout', '60', '--cache-dir', pipCache];
-        if (kind === 'cuda') { args.push('-i', src.torch, '--extra-index-url', src.pypi); }
+        if (src.torch) { args.push('-i', src.torch, '--extra-index-url', src.pypi); }
         else if (src.pypi) { args.push('-i', src.pypi); }
         result = await new Promise((res) => {
-          const c = spawn(py, args, { env: engineEnv() });
+          const c = spawn(py, args, { env: engineEnv(undefined, null), windowsHide: true });
           _gpuInstallProc = c;   // 供 gpu:cancelInstall 杀掉进程树
           let out = '', err = '';
           const outDec = new StringDecoder('utf8');
@@ -748,7 +901,7 @@ function registerGpuIpc({
               send({ percent: -1, text: t.slice(0, 110), installing: true });
               // 从 pytorch 官方源 / 国外 PyPI 拉几百 MB 的轮子：国内基本几十 KB/s，等于几小时。
               // 静默回退到这里是这次反馈的根因之一 —— 必须立刻说清并给出替代路径。
-              if (!warnedForeign && /Downloading https?:\/\/(download-r2\.pytorch\.org|download\.pytorch\.org|pypi\.org|files\.pythonhosted\.org)/i.test(t)) {
+              if (kind === 'cuda' && !warnedForeign && /Downloading https?:\/\/(download-r2\.pytorch\.org|download\.pytorch\.org|pypi\.org|files\.pythonhosted\.org)/i.test(t)) {
                 warnedForeign = true;
                 send({
                   percent: -1, installing: true,
@@ -778,47 +931,19 @@ function registerGpuIpc({
         return { ok: false, canceled: true, kind, error: '已取消安装' };
       }
       if (result.code === 0) {
-        writeGpuManifest(kind, { source: 'auto', requiresPython: requiredPython(kind) });
-        // CUDA：安装后自检，确保 torch.cuda 真正可用（覆盖 Blackwell / RTX 50 系 cu128）
-        if (kind === 'cuda') {
-          send({ percent: 90, text: 'CUDA 增强包安装完成，正在验证 GPU 可用性…', installing: true });
-          const verified = await verifyTorchBackend('cuda');
-          if (verified && verified.ok) {
-            send({ percent: 100, done: true });
-            return {
-              ok: true, kind, verified,
-              gpu: Object.assign({}, gpuDetect, {
-                available: true, backend: 'cuda', vendor: 'nvidia',
-                name: verified.name || gpuDetect.name,
-                blackwell: !!verified.blackwell,
-                need_cu128: !!verified.need_cu128,
-              }),
-              out: result.out, err: result.err,
-            };
-          }
-          // 自检失败：给出可操作的明确指引
-          // ★ issue #20：算力不匹配（GTX 10 系及更早）单独给一条 —— 这不是「装坏了」，
-          //   是这颗卡在当前 CUDA 推理包里没有 kernel，重装/换镜像都不会好。
-          if (verified && (verified.arch_unsupported || verified.arch_supported === false)) {
-            const archMsg = verified.error || '显卡算力不在当前 CUDA 推理包支持范围内';
-            return {
-              ok: false, kind, verified, gpu: gpuDetect, archUnsupported: true,
-              error: archMsg + '。增强包已装好，但本机显卡无法用它加速 —— 应用会自动改用 CPU 转录（功能不受影响，只是更慢）。'
-                + '若希望用 GPU：可等待面向旧算力的构建，或换一台算力较新的显卡。',
-              out: result.out, err: result.err,
-            };
-          }
-          const hint = (verified && verified.blackwell)
-            ? '检测到 Blackwell（RTX 50 系）显卡，但 CUDA 版本低于 12.8 无法驱动。请更新 NVIDIA 驱动（R570+ 支持 CUDA 12.8）后重新安装。'
-            : 'CUDA 增强包已安装但 torch.cuda 不可用。请检查：① NVIDIA 显卡驱动是否已安装且较新；② 网络是否完整下载了 torch cu128 包。仍不行可到 GitHub Release 下载 fufumidi-gpu-cuda 预打包增强包，在「本地导入 ZIP」中安装。';
-          return { ok: false, kind, verified, gpu: gpuDetect, error: hint, out: result.out, err: result.err };
-        }
-        send({ percent: 100, done: true });
-        return { ok: true, kind, gpu: gpuDetect, out: result.out, err: result.err };
+        send({ percent: 90, text: '正在验证 ' + KIND_LABEL[kind] + '…', installing: true });
+        await stopEngineWorker();
+        const checked = await installGpuSite(kind, targetSite, { source: 'auto', requiresPython: requiredPython(kind) },
+          probeForInstall(kind), { consumeStage: true });
+        if (checked.ok) send({ percent: 100, done: true });
+        return checked;
       }
-      return { ok: false, kind, error: '所有安装源（阿里云/交大/官方）均失败：' + (result.err || result.out || '安装失败').slice(-300) + '。可到 GitHub Release 下载 fufumidi-gpu-cuda / fufumidi-gpu-directml / fufumidi-gpu-rocm 预打包增强包，在「本地导入 ZIP」中安装。', out: result.out, err: result.err, gpu: gpuDetect };
+      return { ok: false, kind, error: KIND_LABEL[kind] + ' ' + (result.err || result.out || '安装失败').slice(-300), gpu: gpuDetect };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    finally {
+      if (stage) await fs.promises.rm(stage, { recursive: true, force: true }).catch(() => {});
+    }
   });
 }
 
-module.exports = { registerGpuIpc };
+module.exports = { registerGpuIpc, gpuAssetsFor, verifyDownloaded };

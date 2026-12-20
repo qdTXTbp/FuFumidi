@@ -67,3 +67,36 @@ def test_empty_working_set_is_safe():
 def test_vram_helper_without_cuda():
     v = TR.proc_vram_mb()
     assert v is None or v >= 0
+
+
+def test_onnx_cleanup_never_loads_torch(monkeypatch):
+    import builtins
+    called = []
+    original = builtins.__import__
+
+    def watch(name, *args, **kwargs):
+        if name == "torch":
+            called.append(name)
+            raise ImportError("An ONNX worker should not load a second runtime for cleanup")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.setattr(builtins, "__import__", watch)
+    TR.release_gpu()
+    assert TR.release_memory()[2:] == (None, None)
+    assert not called
+
+
+def test_release_initialized_cuda_only(monkeypatch):
+    calls = []
+    cuda = types.SimpleNamespace(is_initialized=lambda: False,
+                                 mem_get_info=lambda: (1024**2, 4 * 1024**2),
+                                 synchronize=lambda: calls.append("sync"),
+                                 empty_cache=lambda: calls.append("empty"),
+                                 ipc_collect=lambda: calls.append("ipc"))
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda))
+    TR.release_memory()
+    assert calls == []
+    cuda.is_initialized = lambda: True
+    assert TR.release_memory()[2:] == (3., 3.)
+    assert calls == ["sync", "empty", "ipc"]

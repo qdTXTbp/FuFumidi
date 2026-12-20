@@ -19,7 +19,7 @@ if ENGINE not in sys.path:
     sys.path.insert(0, ENGINE)
 
 VENDOR = os.path.join(ENGINE, 'rvc', 'vendor', 'rvc')
-UPSTREAM = os.path.join(os.path.dirname(os.path.dirname(ENGINE)), '_ref', 'RVC')
+UPSTREAM = os.environ.get('RVC_TEST_UPSTREAM') or os.path.join(os.path.dirname(os.path.dirname(ENGINE)), '_ref', 'RVC')
 
 import rvc.adapter as RVC                               # noqa: E402
 
@@ -43,14 +43,16 @@ def test_vendor_has_license_and_provenance():
 
 def test_vendor_files_are_the_upstream_ones():
     """推理链路需要的那几个文件都得在（少一个 → 变声直接起不来）。"""
-    import pytest as _pytest
+    import hashlib
     rels = ('infer/module/models.py', 'infer/module/modules.py', 'infer/module/commons.py',
             'infer/module/attentions.py', 'infer/module/transforms.py',
             'infer/vc/pipeline.py', 'infer/vc/utils.py',
             'infer/hubert.py', 'infer/rmvpe.py', 'tools/cuda_graph.py')
     missing = [rel for rel in rels if not os.path.isfile(os.path.join(VENDOR, rel))]
-    if missing:
-        _pytest.skip('RVC vendor 未随源码分发（缺 %d 个文件）' % len(missing))
+    assert not missing, '缺少 RVC 推理代码：%s' % ', '.join(missing)
+    with open(os.path.join(VENDOR, 'tools', 'cuda_graph.py'), 'rb') as stream:
+        assert hashlib.sha256(stream.read()).hexdigest() == (
+            'e3b4ce4fc8a33a3a921e70f78ce6965440c770d79d3ce71fb9f215db3a2db1a2')
 
 
 def test_vendor_sources_are_unmodified():

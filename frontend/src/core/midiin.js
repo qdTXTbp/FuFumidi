@@ -6,10 +6,16 @@
 
 let access = null;
 let activeInput = null;
-let _onNoteOn = null;
-let _onNoteOff = null;
-let _onControl = null;   // CC（P0-3 录音：延音踏板等）
-let _onRaw = null;       // 原始短消息（校准/诊断用）
+let generation = 0;
+const listeners = new Set();
+function changed() {
+  for (const notify of listeners) notify();
+}
+
+export function watchMidiInputs(notify) {
+  listeners.add(notify);
+  return () => listeners.delete(notify);
+}
 
 /** 统一时间源：录音用 performance.now()，保证与播放时钟同一单调时基 */
 function nowMs() {
@@ -19,7 +25,7 @@ function nowMs() {
 /** 当前选中的输入设备 id（持久化由调用方做，这里只管会话内的切换） */
 let chosenId = '';
 
-export function midiInSupported() { return !!(navigator.requestMIDIAccess); }
+export function midiInSupported() { return typeof navigator !== 'undefined' && !!navigator.requestMIDIAccess; }
 
 /**
  * 解析 MIDI 短消息 → 音符事件（可测纯函数）。
@@ -49,57 +55,84 @@ export function parseControlMessage(data) {
   return { cc: data[1] & 0x7f, val: data[2] & 0x7f, ch: data[0] & 0x0f };
 }
 
-/** 初始化（请求权限）并枚举输入设备。失败返回空数组（没键盘是常态，不算错）。 */
-export async function listMidiInputs() {
-  if (!navigator.requestMIDIAccess) return [];
-  try {
-    if (!access) access = await navigator.requestMIDIAccess();
-    return Array.from(access.inputs.values()).map(d => ({
-      id: d.id, name: d.name || d.id,
-    }));
-  } catch (e) { return []; }
+/** MIDI channel voice only. Reject truncated messages, SysEx and real-time
+ * clocks. Values remain in wire precision, including 14-bit pitch bend. */
+export function parseChannelMessage(data) {
+  if (!data?.length) return null;
+  const [status,a,b] = data;
+  if (!Number.isInteger(status) || status < 0x80 || status >= 0xf0) return null;
+  const type = status & 0xf0, ch = status & 15;
+  const bytes = type === 0xc0 || type === 0xd0 ? 2 : 3;
+  if (data.length !== bytes || !Number.isInteger(a) || a < 0 || a > 127 ||
+      (bytes === 3 && (!Number.isInteger(b) || b < 0 || b > 127))) return null;
+  switch (type) {
+    case 0x80: case 0x90: return { type:parseNoteMessage(data), ch, midi:a, vel:b };
+    case 0xa0: return { type:'polytouch', ch, note:a, val:b };
+    case 0xb0: return { type:'cc', ch, cc:a, cv:b };
+    case 0xc0: return { type:'program', ch, program:a };
+    case 0xd0: return { type:'chaintouch', ch, val:a };
+    case 0xe0: return { type:'bend', ch, val:(b << 7) | a };
+  }
 }
 
-/**
- * 选择输入设备并开始监听（重复调用 = 切换设备；传空 id = 停止监听）。
- * ★ P0-3：回调多带一个 atMs（performance.now() 时间戳），录音器用它换算 tick；
- *   旧调用方只取前两个参数，不受影响。
- * @param {string} id
- * @param {{onNoteOn?: (note: number, vel: number, atMs: number) => void,
- *          onNoteOff?: (note: number, atMs: number) => void,
- *          onControl?: (cc: number, val: number, atMs: number) => void,
- *          onRaw?: (data: number[], atMs: number) => void}} handlers
- */
-export async function selectMidiInput(id, handlers) {
+let requesting = null;
+async function midiAccess() {
+  if (!midiInSupported()) return null;
+  if (access) return access;
+  if (!requesting) requesting = navigator.requestMIDIAccess({sysex:false}).then(value => {
+    access = value;
+    access.addEventListener?.('statechange',changed);
+    return value;
+  }).finally(() => { requesting = null; });
+  return requesting;
+}
+
+export async function listMidiInputs() {
+  try {
+    const api = await midiAccess();
+    if (!api) return [];
+    return Array.from(api.inputs.values()).filter(d => d.state !== 'disconnected')
+      .map(d => ({ id:d.id, name:d.name || d.id }));
+  } catch { return []; }
+}
+
+/** Device swaps detach the previous listener immediately. Deselecting must
+ * never open a permissions prompt. Keep legacy callbacks for older clients. */
+export async function selectMidiInput(id, handlers = {}) {
+  const token = ++generation;
   chosenId = id || '';
-  _onNoteOn = (handlers && handlers.onNoteOn) || null;
-  _onNoteOff = (handlers && handlers.onNoteOff) || null;
-  _onControl = (handlers && handlers.onControl) || null;
-  _onRaw = (handlers && handlers.onRaw) || null;
-  if (!access) {
-    try { if (navigator.requestMIDIAccess) access = await navigator.requestMIDIAccess(); } catch (e) { return false; }
+  const previous = activeInput;
+  activeInput = null;
+  if (previous) {
+    previous.onmidimessage = null;
+    try { await previous.close?.(); } catch {}
   }
-  if (!access) return false;
-  if (activeInput) {
-    try { activeInput.onmidimessage = null; } catch (e) {}
-    activeInput = null;
-  }
-  if (!chosenId) return true;                                   // 显式停监听
-  const input = access.inputs.get(chosenId);
-  if (!input) return false;
-  activeInput = input;
-  input.onmidimessage = (msg) => {
-    const d = (msg && msg.data) || null;
-    if (!d) return;
-    const atMs = nowMs();
-    if (_onRaw) { try { _onRaw(Array.from(d), atMs); } catch (e) {} }
-    const ev = parseNoteMessage(d);
-    if (ev === 'on') { if (_onNoteOn) _onNoteOn(d[1] & 0x7f, d[2] & 0x7f, atMs); return; }
-    if (ev === 'off') { if (_onNoteOff) _onNoteOff(d[1] & 0x7f, atMs); return; }
-    const cc = parseControlMessage(d);
-    if (cc && _onControl) _onControl(cc.cc, cc.val, atMs);
-  };
-  return true;
+  if (!id) return true;
+  try {
+    const api = await midiAccess();
+    if (!api || token !== generation) return false;
+    const input = api.inputs.get(id);
+    if (!input || input.state === 'disconnected') return false;
+    await input.open?.();
+    if (token !== generation || input.state === 'disconnected') {
+      if (chosenId !== id) await input.close?.();
+      return false;
+    }
+    activeInput = input;
+    input.onmidimessage = msg => {
+      if (activeInput !== input || token !== generation) return;
+      const ev = parseChannelMessage(msg.data);
+      if (!ev || (handlers.channel >= 0 && ev.ch !== handlers.channel)) return;
+      const now = nowMs();
+      const atMs = msg.timeStamp > 0 && msg.timeStamp <= now + 100 ? msg.timeStamp : now;
+      handlers.onRaw?.(Array.from(msg.data),atMs);
+      handlers.onEvent?.(ev,atMs);
+      if (ev.type === 'on') handlers.onNoteOn?.(ev.midi,ev.vel,atMs,ev.ch);
+      if (ev.type === 'off') handlers.onNoteOff?.(ev.midi,atMs,ev.ch);
+      if (ev.type === 'cc') handlers.onControl?.(ev.cc,ev.cv,atMs,ev.ch);
+    };
+    return true;
+  } catch { return false; }
 }
 
 /** 状态诊断（UI 提示用） */

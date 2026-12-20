@@ -1,0 +1,110 @@
+import { createCourt } from './stone-court.js';
+import { measureMap } from '../measure_map.js';
+import { pedalRelease } from '../viz.js';
+import { mapFuFumidiSong, prepareOrchestraSong, drawOrchestra } from './replica/A/index.mjs';
+import { mapSongToB, createBRenderer } from './replica/B/index.js';
+
+// Both stage renderers use the same preferences in the live and video paths.
+export function stagePrefs(p={}) {
+  return {
+    aScene:p.aScene==='court' ? 'court' : 'classic',
+    aLabels:['auto','all','off'].includes(p.aLabels) ? p.aLabels : 'auto',
+    aFocus:p.aFocus !== false, aVoices:p.aVoices === true, aPulse:p.aPulse === true,
+    bTilt:[45,60,75].includes(p.bTilt) ? p.bTilt : 60,
+    bLinkMode:p.bLinkMode === 'lookahead' ? 'lookahead' : 'greedy',
+    bSingleArc:p.bSingleArc === true, bSustain:p.bSustain !== false, bBalance:p.bBalance !== false,
+  };
+}
+
+function assignLanes(notes) {
+  const parts = new Map();
+  for (const n of notes) {
+    if (n.isDrum) { n.lane = 9; continue; }
+    const key = n.track*16 + n.channel;
+    if (!parts.has(key)) parts.set(key,{key,total:0,count:0});
+    const group = parts.get(key);
+    group.total += n.pitch;
+    group.count++;
+  }
+  const ordered = [...parts.values()].sort((a,b) => a.total/a.count-b.total/b.count || a.key-b.key);
+  ordered.forEach((g,i) => { g.lane = Math.floor(i*Math.min(9,ordered.length)/ordered.length); });
+  for (const n of notes) if (!n.isDrum) n.lane = parts.get(n.track*16+n.channel).lane;
+}
+
+export function prepareStoneStage(song,opts) {
+  const mapped = mapFuFumidiSong(song);
+  if (opts.aScene !== 'court' && opts.aVoices) assignLanes(mapped.notes);
+  const meter = measureMap(song);
+  const weights = new Map();
+  if (opts.aPulse && song.secToTick) {
+    for (const n of mapped.notes) {
+      const tick = Math.round(song.secToTick(n.start));
+      const bar = meter.at(meter.indexAt(tick));
+      if (tick-bar.start > Math.min(song.tpb/8,bar.length/8)) continue;
+      // Strong ensembles affect framing only up to a fixed ceiling.
+      weights.set(bar.index,Math.min(1,(weights.get(bar.index)||0)+n.velocity*.6));
+    }
+  }
+  const court = opts.aScene === 'court' ? createCourt(mapped,song,meter,opts) : null;
+  const score = court ? null : prepareOrchestraSong(mapped,{terraces:opts.aVoices});
+  return {score,draw(ctx,sec,w,h) {
+    let zoom = 1;
+    const reduced = typeof document !== 'undefined' && document.documentElement.classList.contains('reduce-motion');
+    if (opts.aFocus && opts.aPulse && weights.size && !reduced && song.baseSec) {
+      const bar = meter.at(meter.indexAt(song.secToTick(sec)));
+      const elapsed = sec-song.baseSec(bar.start);
+      const duration = Math.min(.85,song.baseSec(bar.end)-song.baseSec(bar.start));
+      if (duration >= .32 && elapsed >= 0 && elapsed < duration)
+        zoom += .015 * (weights.get(bar.index)||0) * Math.sin(Math.PI*elapsed/duration)**2;
+    }
+    ctx.save();
+    try {
+      if (court) return court.draw(ctx,sec,w,h,zoom,reduced);
+      if (zoom !== 1) {
+        ctx.translate(w*(1-zoom)*.5,h*(1-zoom)*.5);
+        ctx.scale(zoom,zoom);
+      }
+      return drawOrchestra(ctx,sec,score,w,h,{
+        labels:opts.aLabels==='off'?false:opts.aLabels,focus:opts.aFocus,useCurrentTransform:true,
+      });
+    } finally { ctx.restore(); }
+  }};
+}
+
+// All changes are transient renderer inputs. Neither velocity nor note ends in
+// the MIDI document are altered. Equal onsets receive equal exposure scaling.
+export function trailEvents(song,opts) {
+  const mapped = mapSongToB(song,{
+    neoTrailTilt:opts.bTilt, neoTrailLinkMode:opts.bLinkMode, neoTrailSingleArc:opts.bSingleArc,
+    stableCamera:opts.bBalance,
+  });
+  const events = mapped.events;
+  const release = opts.bSustain && song.secToTick && song.baseSec ? pedalRelease(song) : null;
+  const retrigger = new Map();
+  let lo=events.length,hi=events.length;
+  for (let i=events.length-1;i>=0;i--) {
+    const e=events[i];
+    const key=e.channel*128+e.pitch;
+    if (release && !e.isDrum) {
+      const end = Math.round(song.secToTick(e.end));
+      const lifted = release({end,ch:e.channel},song.tracks[e.trackIndex]);
+      const cap = retrigger.get(key) ?? Infinity;
+      e.end = Math.max(e.end,Math.min(cap,song.baseSec(lifted)));
+      e.duration = e.end-e.start;
+      retrigger.set(key,e.start);
+    }
+    if (opts.bBalance) {
+      while (lo && events[lo-1].start >= e.start-.10) lo--;
+      while (hi && events[hi-1].start > e.start+.10) hi--;
+      const exposure = Math.min(1,Math.sqrt(8/Math.max(1,hi-lo)));
+      e.velocity = Math.max(.06, e.velocity*exposure);
+      e.midiVelocity = Math.round(127*e.velocity);
+    }
+  }
+  return mapped;
+}
+export function prepareLightStage(song,opts,fps) {
+  const {events,options} = trailEvents(song,opts);
+  if (fps>0) options.fixedDeltaTime = 1/fps;
+  return createBRenderer(events,options);
+}

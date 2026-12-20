@@ -12,11 +12,11 @@ const router = useRouter();
 // 兼容旧深链：#/music?tab=edit|lyrics → 工作台
 if (['edit', 'lyrics'].includes(String(route.query.tab || ''))) router.replace({ path: '/views', query: { ...route.query } });
 const tabs = [
-  { id: 'play', label: t('演奏'), ic: 'play2' },
+  { id: 'play', label: t('演奏'), ic: 'performance' },
   { id: 'viz', label: t('可视化'), ic: 'viz' },
   // 卷帘：独立板块（2026-11-21）。和「可视化」那种瀑布流是两种读法：
   // 这里是横轴时间 / 纵轴音高的静态卷帘 + 播放头，适合核对"哪一拍在哪个音"。
-  { id: 'roll', label: t('卷帘'), ic: 'cclane' },
+  { id: 'roll', label: t('卷帘'), ic: 'roll' },
   { id: 'score', label: t('乐谱'), ic: 'score' },
 ];
 const comps = { play: ViewPlay, viz: ViewViz, roll: ViewRoll, score: ViewScore };

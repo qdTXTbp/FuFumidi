@@ -72,3 +72,50 @@ test('swarm-tune L71: WAV 切片/拼接在绝对时间轴保真，不重叠相�
     assert.ok(Math.abs(got.data[i] - data[i]) < 2e-4, `sample ${i}: ${got.data[i]} vs ${data[i]}`);
   }
 });
+
+test('cached PCM16 segments preserve every signed value and respect input byte offsets', () => {
+  const bytes = encodeWav16(new Float32Array(65536), 8000);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < 65536; i++) view.setUint16(44 + i*2, i, true);
+  const ipc = new Uint8Array(bytes.length + 5);
+  ipc.set(bytes, 3);
+  const packed = parseWav(ipc.subarray(3, 3 + bytes.length), true);
+  assert.equal(packed.pcm16.buffer, ipc.buffer);
+  const segments = [sliceSegment(packed, 0, 3123.625), sliceSegment(packed, 3123.625, 8200)];
+  ipc.fill(0);
+  assert.deepEqual(composeSegments(segments, 8192, 8000), bytes);
+  const clipped = composeSegments([{ ...segments[0], startMs: 5 }], 10, 8000);
+  assert.ok(clipped.subarray(44, 124).every(x => x === 0));
+  assert.deepEqual(clipped.subarray(124), bytes.subarray(44, 124));
+});
+
+test('invalid headers and truncated engine payloads never become silent cache hits', () => {
+  const original = encodeWav16(new Float32Array(7), 44100);
+  assert.equal(parseWav(original.subarray(0, -1), true).bad, true);
+  for (const [offset, value] of [[16, 12], [20, 7], [22, 0], [34, 4]]) {
+    const broken = original.slice();
+    new DataView(broken.buffer).setUint16(offset, value, true);
+    assert.equal(parseWav(broken, true).bad, true);
+  }
+});
+
+test('24-bit samples retain their sign, stereo float audio uses the decoder fallback', () => {
+  const pcm = encodeWav16(new Float32Array(3), 8000);
+  const dv = new DataView(pcm.buffer);
+  dv.setUint16(32, 3, true);
+  dv.setUint16(34, 24, true);
+  pcm.set([0, 0, 128, 255, 255, 127], 44);
+  assert.deepEqual([...parseWav(pcm, true).data], [-1, 1 - 1/8388608]);
+  const stereo = encodeWav16(new Float32Array(4), 8000);
+  const view = new DataView(stereo.buffer);
+  view.setUint16(20, 3, true);
+  view.setUint16(22, 2, true);
+  view.setUint16(32, 8, true);
+  view.setUint16(34, 32, true);
+  view.setFloat32(44, .75, true);
+  view.setFloat32(48, -.25, true);
+  const mixed = composeSegments([{ bytes: stereo, startMs: 0 }], .125, 8000);
+  assert.deepEqual(mixed, encodeWav16([.25], 8000));
+  view.setFloat32(44, NaN, true);
+  assert.equal(parseWav(stereo, true).bad, true);
+});

@@ -1,5 +1,6 @@
 <script setup>
-// 设置面板（全局系统功能）：外观 / 引擎 / 功能 / 快捷键 / 插件 + 完整性检验警告条
+// 设置面板。页签和搜索入口共用 data-setting 锚点。
+import AiProviderSettings from './AiProviderSettings.vue';
 import LibraryRepair from './LibraryRepair.vue';
 import { previewCleanup } from '../core/previewCleanup.js';
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
@@ -13,7 +14,9 @@ import { updateBlocker } from '../core/updateGuard';
 import { updatePrompt, updateFailure, installerDownloadUrl } from '../core/updatePrompt.js';
 import { t, setLang, getLang } from '../core/i18n.js';
 // P1-14 B4：设置可搜索（索引是纯逻辑，见 core/settings_index.js）
-import { searchSettings } from '../core/settings_index.js';
+import { SETTINGS_INDEX, searchSettings } from '../core/settings_index.js';
+import { SHORTCUTS, defaultShortcuts, getShortcuts, eventShortcut, normalizeShortcut, validateShortcuts, saveShortcuts } from '../core/app_shortcuts.js';
+import SettingsShortcuts from './SettingsShortcuts.vue';
 
 const app = useAppStore();
 const state = app;
@@ -54,7 +57,7 @@ const cloud = useCloudStore();
 const syncChoiceOpen = ref(false);
 onMounted(() => cloud.init());
 // 全局热键：进设置页读一次已保存的绑定，并挂上录制用的键盘监听（capture 阶段，优先于其它监听）
-onMounted(() => { void hkLoad(); window.addEventListener('keydown', hkOnKeydown, true); });
+onMounted(() => { window.addEventListener('keydown', hkOnKeydown, true); });
 
 const TABS = computed(() => [
   { id: 'sound', label: t('音效'), icon: 'volume' },
@@ -67,73 +70,88 @@ const TABS = computed(() => [
 ]);
 const tab = ref('feature');
 
-/* P1-14 B4：设置搜索 —— 输入关键词 → 命中项；点结果切页签并滚到 data-setting 锚点 */
-const searchQuery = ref('');
-const searchHits = computed(() => (searchQuery.value.trim() ? searchSettings(searchQuery.value, 8) : []));
-let setFlashTimer = 0;
-async function gotoSetting(e) {
-  if (!e) return;
-  searchQuery.value = '';
-  tab.value = e.tab;
-  state.ui.settingsTab = e.tab;
-  await nextTick();
-  try {
-    const el = document.querySelector('[data-setting="' + e.id + '"]');
-    if (!el) return;
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    el.classList.add('set-flash');
-    clearTimeout(setFlashTimer);
-    setFlashTimer = setTimeout(() => el.classList.remove('set-flash'), 1500);
-  } catch (err) {}
-}
-
-// 标签页切换：对设置卡片高度做柔和非线性补间（从旧高度过渡到新内容自然高度）
 const cardRef = ref(null);
-let _hTimer = null;
-function switchTab(id) {
-  const card = cardRef.value;
-  let from = 0;
-  if (card) {
-    card.style.transition = 'none';
-    from = card.getBoundingClientRect().height;
-    card.style.height = from + 'px'; // 锁定旧高度，作为补间起点
-  }
-  tab.value = id;
-  const c = cardRef.value;
-  if (!c) return;
-  nextTick(() => {
-    clearTimeout(_hTimer);
-    // 临时释放锁定高度，读取新内容自然高度作为目标；
-    // 若直接量 scrollHeight-clientHeight，长→短时 flex:1 会把 body 拉伸到旧高度，
-    // delta≈0 → 高度不变 → 无动画（这正是「长切短没动画」的根因）
-    c.style.height = '';
-    const target = Math.min(c.getBoundingClientRect().height, window.innerHeight * 0.92);
-    // 锁回旧高度作为动画起点，再过渡到目标
-    c.style.height = Math.max(from, 1) + 'px';
-    c.style.transition = 'height 0.34s cubic-bezier(0.22, 0.9, 0.28, 1.12)'; // 非线性缓动
-    void c.offsetHeight; // 强制 reflow，确保从旧高度开始过渡
-    c.style.height = target + 'px';
-    _hTimer = setTimeout(() => {
-      const cc = cardRef.value;
-      if (cc) { cc.style.height = ''; cc.style.transition = ''; }
-    }, 400);
-  });
-}
-
-/* ---------------- 设置导航胶囊指示器 ---------------- */
 const tabsRef = ref(null);
-const ind = reactive({ x: 0, w: 0 });
-function moveInd() {
-  nextTick(() => {
-    const el = tabsRef.value;
-    if (!el) return;
-    const btn = el.querySelector('.ov-tab.active');
-    if (!btn) return;
-    ind.x = btn.offsetLeft;
-    ind.w = btn.offsetWidth;
-  });
+const saving = ref(false);
+const searchQuery = ref('');
+const searchIndex = ref(0);
+const appRecording = ref('');
+const initializing = ref(false);
+const loadFailed = ref(false);
+const shortcutGroup = ref(SHORTCUTS[0].group);
+const savedShortcuts = reactive(getShortcuts());
+const draft = reactive({ ...savedShortcuts });
+const keysDirty = computed(() => SHORTCUTS.some(a => draft[a.id] !== savedShortcuts[a.id]));
+const shortcutName = a => t(a.label) + (a.index ? ' ' + a.index : '');
+const quickItems = ['perf_mode', 'output_dir', 'hotkeys', 'gpu_install', 'update_check']
+  .map(id => SETTINGS_INDEX.find(e => e.id === id));
+const searchHits = computed(() => {
+  if (!searchQuery.value.trim()) return [];
+  const actions = SHORTCUTS.map(a => ({
+    id: 'shortcut_' + a.id, tab: 'keys', label: shortcutName(a),
+    aliases: [draft[a.id], a.label, t(a.group)],
+  }));
+  return searchSettings(searchQuery.value, 50, t, actions);
+});
+const sectionName = id => TABS.value.find(tb => tb.id === id)?.label;
+watch(searchQuery, () => { searchIndex.value = 0; });
+function onSearchKey(e) {
+  if (e.isComposing || !searchQuery.value.trim()) return;
+  if (e.key === 'Escape') {
+    e.preventDefault(); e.stopPropagation(); searchQuery.value = '';
+    return;
+  }
+  const n = searchHits.value.length;
+  if (!n || !['Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === 'Enter') { gotoSetting(searchHits.value[searchIndex.value]); return; }
+  searchIndex.value = (searchIndex.value + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+  nextTick(() => cardRef.value?.querySelector('.settings-search-item.current')?.scrollIntoView({ block: 'nearest' }));
 }
-watch(tab, moveInd);
+let setFlashTimer = 0;
+let flashed = null;
+async function gotoSetting(entry) {
+  if (!entry) return;
+  const a = SHORTCUTS.find(item => 'shortcut_' + item.id === entry.id);
+  if (a) shortcutGroup.value = a.group;
+  switchTab(entry.tab);
+  const needsExpert = entry.id === 'ai_mode' && !form.advanced_mode;
+  const id = needsExpert ? 'expert_mode' : entry.id;
+  await nextTick();
+  const el = cardRef.value?.querySelector('[data-setting="' + id + '"]');
+  if (!el) return;
+  if (needsExpert) toast(t('请先开启专家模式，再设置 AI。'));
+  flashed?.classList.remove('set-flash');
+  flashed = el;
+  clearTimeout(setFlashTimer);
+  el.tabIndex = -1;
+  el.focus({ preventScroll: true });
+  el.scrollIntoView({ block: el.offsetHeight > el.closest('.settings-body').clientHeight ? 'start' : 'center' });
+  el.classList.add('set-flash');
+  setFlashTimer = setTimeout(() => el.classList.remove('set-flash'), 1500);
+}
+function openSetting(id) { gotoSetting(SETTINGS_INDEX.find(e => e.id === id)); }
+function switchTab(id) {
+  stopRecording();
+  searchQuery.value = '';
+  tab.value = id;
+  state.ui.settingsTab = id;
+}
+function tabKey(e, i) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const n = TABS.value.length;
+  const to = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+  switchTab(TABS.value[to].id);
+  nextTick(() => tabsRef.value?.querySelector('.active')?.focus());
+}
+watch(tab, () => {
+  stopRecording();
+  const body = cardRef.value?.querySelector('.settings-body');
+  if (body) body.scrollTop = 0;
+  nextTick(() => tabsRef.value?.querySelector('.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }));
+});
 
 /* ---------------- 表单 ---------------- */
 const form = reactive({
@@ -143,7 +161,7 @@ const form = reactive({
   output_dir: '', export_dir: '', name_rule: '', watch_dir: '', watch_enabled: false, file_assoc: true,
   advanced_mode: false,   // P1-12 专家模式（默认关 = 普通模式，隐藏 OMR/翻唱/GPU 入口）
   ai_enabled: false,      // P2-6 AI 生成（可选、默认关；仅专家模式可见）
-  ai_provider_cmd: '',    // 用户自备的本地生成命令（不内置模型/不联网）
+  ai_provider_cmd: '',    // 自备程序或平台标识，凭据只从启动环境读取
 });
 
 /* ---------------- 更新 ---------------- */
@@ -167,21 +185,10 @@ const themeOpts = computed(() => {
 const rustInfo = ref({ available: false, version: '', binary: null });
 
 /* ---------------- 快捷键（只读展示，computed 以随语言切换刷新） ---------------- */
+const showKeyReference = ref(false);
 const KEYMAP = computed(() => [
-  { keys: ['Space'], label: t('播放 / 暂停') },
-  { keys: ['←', '→'], label: t('快退 / 快进') },
-  { keys: ['N'], label: t('下一首（任意页面都可用）') },
-  { keys: ['P'], label: t('上一首（任意页面都可用）') },
-  { keys: ['O'], label: t('切换播放模式（顺序/随机/单曲/列表）') },
-  { keys: ['1-9'], label: t('切换第 N 个歌单（侧栏歌单上有编号）') },
-  { keys: ['L'], label: t('切换循环') },
-  { keys: ['M'], label: t('切换节拍器') },
-  { keys: ['+', '−'], label: t('加速 / 减速') },
-  { keys: ['Ctrl', 'K'], label: t('打开命令面板') },
-  { keys: ['F1'], label: t('打开新手引导 / 帮助') },
   { keys: ['I'], label: t('沉浸模式（可视化）') },
   { keys: ['Esc'], label: t('退出沉浸模式（Esc）') },
-  { keys: ['Ctrl', '1-9'], label: t('切换首页/演奏/歌词/编辑等视图') },
   { keys: ['Ctrl', 'Z'], label: t('撤销（编辑器）') },
   { keys: ['Ctrl', 'Y'], label: t('重做（编辑器）') },
   { keys: ['Ctrl', 'A'], label: t('全选音符（编辑器）') },
@@ -211,8 +218,11 @@ const KEYMAP = computed(() => [
 
 /* ---------------- 初始化 ---------------- */
 async function load() {
-  let s = {};
-  try { s = await settingsStore.load() || {}; } catch (e) {}
+  const s = await settingsStore.load() || {};
+  if (bridge?.getSettings && !settingsStore.loaded) throw Error('settings:load');
+  const pendingKeys = keysDirty.value;
+  Object.assign(savedShortcuts, getShortcuts());
+  if (!pendingKeys) Object.assign(draft, savedShortcuts);
   let lsTheme = null, lsAccent = null;
   try { lsTheme = localStorage.getItem('fufumidi_theme'); lsAccent = localStorage.getItem('fufumidi_accent'); } catch (e) {}
   form.theme = lsTheme || s.theme || 'fufu';
@@ -709,12 +719,13 @@ async function clearUserData() {
 
 /* ---------------- GPU 加速 ---------------- */
 // 增强包：cuda（NVIDIA）/ rocm（AMD 较新 Radeon，需 Python 3.12）/ xpu（Intel）。DirectML 包已下线。
-const GPU_KIND_LABEL = { cuda: 'CUDA', rocm: 'ROCm', xpu: 'Intel XPU' };
+const GPU_KIND_LABEL = { cuda: 'CUDA', rocm: 'ROCm', xpu: 'Intel XPU', dml: 'ONNX DirectML' };
 function gpuKindLabel(k) { return GPU_KIND_LABEL[k] || String(k || '').toUpperCase(); }
 const gpu = reactive({
   detect: null,        // {vendor,name,blackwell,needCu128,available,backend}
   installed: t('检测中…'),
   installedKind: null,
+  packs: [], active: null,
   kinds: [],           // 已安装的 kind 列表
   rocmActive: false,   // ROCm 是否已在当前解释器下生效
   needsPython312: false, // 装了 rocm 但当前不是 3.12
@@ -736,14 +747,11 @@ const gpuCard = computed(() => {
 });
 const gpuRecommended = computed(() => {
   const d = gpu.detect;
+  if (d?.backend === 'directml') return 'ONNX DirectML';
   if (!d || !d.vendor) return t('不可用（CPU）');
   if (d.vendor === 'nvidia') return 'CUDA' + (d.needCu128 ? t('（cu128 · RTX 50 系）') : '');
-  if (d.vendor === 'amd') {
-    if (d.backend === 'rocm' || gpu.rocmActive) return 'ROCm';
-    // DirectML 包已下线：AMD 现在没有开箱即用的 GPU 路径，只有较新 Radeon + 3.12 运行时能上 ROCm
-    return t('不可用（CPU）') + (gpu.canPython312 ? t('（较新 Radeon 可选 ROCm）') : '');
-  }
-  if (d.vendor === 'intel') return t('不可用（CPU）');
+  if (d.vendor === 'amd') return d.backend === 'rocm' || gpu.rocmActive ? 'ROCm' : 'ONNX DirectML';
+  if (d.vendor === 'intel') return 'Intel XPU';
   return t('不可用');
 });
 /* ★ 2026-10-17 用户要求：不再按 Python 版本拦截下载安装。
@@ -761,7 +769,9 @@ async function gpuRefreshInstalled() {
   try {
     const r = await bridge.gpuStatus();
     if (r && r.ok) {
-      const kinds = Array.isArray(r.kinds) ? r.kinds : ['cuda', 'rocm', 'xpu'].filter((k) => !!r[k]);
+      const kinds = Array.isArray(r.kinds) ? r.kinds.filter(k => k !== 'rvc') : ['cuda', 'rocm', 'xpu'].filter((k) => !!r[k]);
+      gpu.packs = r.packs || [];
+      gpu.active = r.active || null;
       gpu.kinds = kinds;
       gpu.rocmActive = !!r.rocmActive;
       gpu.needsPython312 = !!r.needsPython312;
@@ -771,8 +781,8 @@ async function gpuRefreshInstalled() {
       else gpu.installed = kinds.map(gpuKindLabel).join(' + ') + ' ' + t('已安装');
       // 卸载针对「主」增强包：装了 ROCm 就以 ROCm 为主（它与 3.12 绑定）
       gpu.installedKind = kinds.length ? (kinds.indexOf('rocm') >= 0 ? 'rocm' : kinds[0]) : null;
-    } else { gpu.installed = t('未安装'); gpu.installedKind = null; gpu.kinds = []; }
-  } catch (e) { gpu.installed = t('未知'); gpu.installedKind = null; gpu.kinds = []; }
+    } else { gpu.installed = t('未安装'); gpu.installedKind = null; gpu.kinds = []; gpu.active = null; gpu.packs = []; }
+  } catch (e) { gpu.installed = t('未知'); gpu.installedKind = null; gpu.kinds = []; gpu.active = null; gpu.packs = []; }
 }
 async function gpuLoadDetect() {
   if (!bridge || !bridge.probe) { gpu.detect = null; return; }
@@ -782,7 +792,19 @@ async function gpuLoadDetect() {
     gpu.detect = { vendor: g.vendor || null, name: g.name || '', blackwell: !!g.blackwell, needCu128: !!g.need_cu128, available: !!g.available, backend: g.backend || '', archSupported: (g.arch_supported === undefined ? null : g.arch_supported), archReason: g.arch_reason || '' };
   } catch (e) { gpu.detect = null; }
 }
-async function gpuAutoInstall() {
+async function activatePack(kind, adapter) {
+  if (gpu.busy || app.gpuInstall.active) return;
+  gpu.busy = true;
+  gpu.status = t('设备计算验证中…');
+  try {
+    const r = await bridge.gpuActivate(kind, adapter);
+    gpu.status = r?.ok ? t('设备计算验证通过') : t('验证未通过') + ' · ' + (r?.error || '');
+    await gpuRefreshInstalled();
+    await gpuLoadDetect();
+  } catch (e) { gpu.status = String(e.message || e); }
+  finally { gpu.busy = false; }
+}
+async function gpuAutoInstall(kind) {
   if (!bridge || !bridge.gpuInstallAuto) { gpu.status = t('当前环境不支持安装 GPU 加速'); return; }
   if (app.gpuInstall.active) { toast(t('GPU 加速正在安装中，请稍候')); return; } // 防重复触发
   gpu.busy = true;
@@ -804,7 +826,7 @@ async function gpuAutoInstall() {
     else if (p.percent != null && p.percent >= 0) gpuSetProgress(p.percent, (p.percent) + '%');
   }) : null;
   try {
-    const r = await bridge.gpuInstallAuto();
+    const r = await bridge.gpuInstallAuto(kind);
     if (r && r.ok) {
       gpu.status = r.already ? t('GPU 加速已安装（无需重复安装）') : t('GPU 加速安装完成');
       if (r.gpu) gpu.detect = r.gpu;
@@ -1055,9 +1077,9 @@ async function fbWebFallback() {
   finally { fb.busy = ''; }
 }
 
-async function gpuUninstall() {
+async function gpuUninstall(which) {
   if (!bridge || !bridge.gpuUninstall) { gpu.status = t('当前环境不支持卸载'); return; }
-  const kind = gpu.installedKind || 'cuda';
+  const kind = which || gpu.installedKind || 'cuda';
   gpu.busy = true;
   gpu.status = t('正在卸载…');
   gpuSetProgress(10, t('正在卸载…'));
@@ -1066,6 +1088,7 @@ async function gpuUninstall() {
     gpu.status = (r && r.ok) ? t('已卸载（不影响内置功能）') : (t('卸载失败：') + ((r && r.error) || t('未知')));
     gpuSetProgress(null, '');
     await gpuRefreshInstalled();
+    await gpuLoadDetect();
   } catch (e) {
     gpu.status = t('卸载失败：') + String((e && e.message) || e);
     gpuSetProgress(null, '');
@@ -1115,7 +1138,7 @@ async function gpuDownloadRemote(pkg) {
     // 请求压根到不了主进程。而只有分卷 CUDA 包带 files，所以表现为
     // 「CUDA 分卷无法下载、DirectML 正常」。
     const plainFiles = Array.isArray(pkg.files)
-      ? pkg.files.map((f) => ({ name: f.name, url: f.url, size: f.size }))
+      ? pkg.files.map((f) => ({ name: f.name, url: f.url, size: f.size, digest: f.digest }))
       : null;
     const r = await bridge.gpuDownloadPackage({
       url: pkg.url, name: pkg.name, size: pkg.size, kind: pkg.kind, files: plainFiles,
@@ -1162,9 +1185,9 @@ function resetGuide() {
   state.ui.guideOpen = true;
 }
 /* ---------------- 快捷键 ---------------- */
-function resetKeys() { toast(t('恢复默认快捷键')); }
+
 /* ---------------- 操作系统级全局热键（用户自己录制） ----------------
-   与应用内快捷键（上面的 KEYMAP，窗口有焦点才生效）不同：这一组走主进程
+   与仅窗口内生效的应用快捷键不同，这一组走主进程
    globalShortcut 注册到操作系统，应用在后台/失焦时照样触发。
    ★ 默认一个都不注册 —— 系统级热键会和别的软件抢键，必须用户显式录制并开启。 */
 const hkActions = ref([]);                 // [{id,label,fallback}]
@@ -1173,6 +1196,40 @@ const hkActive = ref({});                 // 注册成功的：actionId -> accel
 const hkFailed = ref({});                 // 注册失败的：actionId -> 原因（通常是被占用）
 const hkRecording = ref('');              // 正在录制的 actionId
 const hkBusy = ref(false);
+const keyIssues = computed(() => {
+  const issues = {};
+  for (const { id, code, conflictId } of validateShortcuts(draft).errors) {
+    const other = SHORTCUTS.find(a => a.id === conflictId);
+    issues[id] = code === 'conflict' && other
+      ? t('组合键重复') + ' · ' + shortcutName(other)
+      : code === 'reserved' ? t('该组合键已保留') : t('不支持该组合键');
+  }
+  for (const a of SHORTCUTS) {
+    if (!draft[a.id] || issues[a.id]) continue;
+    // A temporarily occupied system binding can become active on the next launch.
+    const global = hkActions.value.find(g => {
+      const item = hkMap[g.id];
+      const chord = hkActive.value[g.id] || (item?.enabled && item.accel);
+      return normalizeShortcut(chord) === draft[a.id];
+    });
+    if (global) issues[a.id] = t('与全局热键冲突') + ' · ' + t(global.label);
+  }
+  return issues;
+});
+const firstIssue = computed(() => Object.keys(keyIssues.value)[0]);
+function showIssue() { gotoSetting({ tab: 'keys', id: 'shortcut_' + firstIssue.value }); }
+function stopRecording() { appRecording.value = ''; hkRecording.value = ''; }
+function leaveControl(e) {
+  if (!e.target.closest('.settings-search')) searchQuery.value = '';
+  if (!e.target.closest('[data-action="record"]')) stopRecording();
+}
+function setShortcut(id, value) { stopRecording(); draft[id] = value; }
+function resetKeys() { stopRecording(); Object.assign(draft, defaultShortcuts()); }
+function recordShortcut(id) {
+  hkRecording.value = '';
+  appRecording.value = appRecording.value === id ? '' : id;
+}
+function changeGroup(group) { stopRecording(); shortcutGroup.value = group; }
 
 /** 键盘事件 → Electron accelerator 字符串（globalShortcut 用的就是这套写法） */
 function accelFromEvent(e) {
@@ -1190,10 +1247,9 @@ function accelFromEvent(e) {
   else if (k === 'ArrowDown') key = 'Down';
   else if (k === 'ArrowLeft') key = 'Left';
   else if (k === 'ArrowRight') key = 'Right';
+  else if (k === '+' || k === '=') key = 'Plus';
   else if (k.length === 1) key = k.toUpperCase();
   else if (/^F\d{1,2}$/.test(k)) key = k;
-  else if (k === '+' || k === '=') key = 'Plus';
-  else if (k === '-') key = '-';
   else if (/^[a-zA-Z]+$/.test(k)) key = k[0].toUpperCase() + k.slice(1);
   else return '';                                    // 不认识的键直接忽略
   // 没有修饰键的普通字母/数字容易被别的软件抢，也容易误触，要求至少一个修饰键（F 系列除外）
@@ -1208,20 +1264,45 @@ function hkStartRecord(id) {
     toast(t('当前版本不支持系统级热键'));
     return;
   }
-  hkRecording.value = id;
+  appRecording.value = '';
+  hkRecording.value = hkRecording.value === id ? '' : id;
 }
 
 function hkOnKeydown(e) {
   const id = hkRecording.value;
-  if (!id) return;
+  if (!id && !appRecording.value) return;
   e.preventDefault();
-  e.stopPropagation();
-  if (e.key === 'Escape') { hkRecording.value = ''; return; }
+  e.stopImmediatePropagation();
+  if (e.key === 'Escape') { stopRecording(); return; }
+  if (e.repeat || e.isComposing || e.keyCode === 229) return;
+  if (appRecording.value) {
+    const chord = eventShortcut(e);
+    if (chord) setShortcut(appRecording.value, chord);
+    else if (!['Control', 'Shift', 'Alt', 'Meta', 'Dead'].includes(e.key)) toast(t('不支持该组合键'));
+    return;
+  }
   const accel = accelFromEvent(e);
-  if (!accel) return;                                // 只按了修饰键：继续等
-  hkMap[id] = { accel, enabled: true };
-  hkRecording.value = '';
-  void hkApply();
+  if (!accel) return;
+  stopRecording();
+  // Desktop registrations apply immediately. Protect saved bindings even if the draft is cancelled.
+  const chord = normalizeShortcut(accel);
+  const owner = chord && SHORTCUTS.find(a => draft[a.id] === chord || savedShortcuts[a.id] === chord);
+  if (owner) {
+    hkFailed.value = { ...hkFailed.value, [id]: t('与应用内快捷键冲突') + ' · ' + shortcutName(owner) };
+    return;
+  }
+  void hkApply(id, { accel, enabled: true });
+}
+function syncGlobalKeys(r) {
+  if (r?.map) {
+    settingsStore.setLocal?.({ global_hotkeys: r.map });
+    for (const a of hkActions.value) {
+      const item = r.map[a.id];
+      hkMap[a.id] = { accel: item?.accel || '', enabled: item?.enabled !== false };
+    }
+  }
+  hkActive.value = r?.active || {};
+  hkFailed.value = r?.failed || {};
 }
 
 async function hkLoad() {
@@ -1230,36 +1311,35 @@ async function hkLoad() {
   try {
     const r = await b.hotkeysGet();
     hkActions.value = (r && r.actions) || [];
-    const saved = (r && r.map) || {};
-    for (const a of hkActions.value) {
-      hkMap[a.id] = { accel: (saved[a.id] && saved[a.id].accel) || '', enabled: !(saved[a.id] && saved[a.id].enabled === false) };
-    }
-    hkActive.value = (r && r.active) || {};
-    hkFailed.value = (r && r.failed) || {};
+    syncGlobalKeys(r);
   } catch (e) { /* 浏览器环境没有这套 API */ }
 }
 
-async function hkApply() {
+async function hkApply(id, requested) {
   const b = window.fuBridge;
   if (!b || typeof b.hotkeysApply !== 'function') return;
   hkBusy.value = true;
   try {
     const payload = {};
     for (const a of hkActions.value) {
-      const it = hkMap[a.id] || {};
+      const it = a.id === id ? requested : hkMap[a.id] || {};
       if (it.accel) payload[a.id] = { accel: it.accel, enabled: it.enabled !== false };
     }
     const r = await b.hotkeysApply(payload);
-    hkActive.value = (r && r.active) || {};
-    hkFailed.value = (r && r.failed) || {};
-    const bad = Object.keys(hkFailed.value).length;
-    toast(bad ? t('有 ') + bad + t(' 个组合键被其他程序占用，未生效') : t('全局热键已更新'));
+    if (!r?.map) throw new Error('hotkeysApply');
+    syncGlobalKeys(r);
+    const failure = hkFailed.value.settings || hkFailed.value[id] || Object.values(hkFailed.value)[0];
+    if (r.committed !== true && (r.ok === false || failure)) toast(t(failure || '无法保存全局热键设置'), 'error');
+    else toast(t('全局热键已更新'));
+  } catch {
+    await hkLoad();
+    toast(t('无法保存全局热键设置'), 'error');
   } finally { hkBusy.value = false; }
 }
 
 function hkClear(id) {
-  hkMap[id] = { accel: '', enabled: false };
-  void hkApply();
+  stopRecording();
+  void hkApply(id, { accel: '', enabled: false });
 }
 
 
@@ -1303,10 +1383,15 @@ const integrityOk = computed(() => !!(state.integrity && state.integrity.ok));
 
 /* ---------------- 保存 / 取消 ---------------- */
 async function apply() {
-  saveTheme(form.theme, form.accent, form.mode);
-  applyDisplay(form.font_size, form.density, form.ui_scale);
-  setLang(form.lang);
-  try { localStorage.setItem('fufumidi_lang', form.lang); } catch (e) {}
+  if (initializing.value || loadFailed.value || saving.value || hkBusy.value) return;
+  stopRecording();
+  if (keysDirty.value && firstIssue.value) { showIssue(); return; }
+  saving.value = true;
+  try { await saveForm(); }
+  catch { toast(t('设置保存失败'), 'error'); }
+  finally { saving.value = false; }
+}
+async function saveForm() {
   const payload = {
     theme: form.theme, accent: form.accent, ui_mode: form.mode,
     font_size: form.font_size, density: form.density, ui_scale: form.ui_scale, lang: form.lang,
@@ -1318,9 +1403,21 @@ async function apply() {
     file_assoc: form.file_assoc, advanced_mode: form.advanced_mode,
     'ai.enabled': form.ai_enabled, 'ai.provider_cmd': form.ai_provider_cmd,
   };
-  let saved = false;
-  settingsStore.save(payload).then(() => { if (!saved) toast(t('设置已保存')); }).catch(() => toast(t('设置保存失败'), 'error'));
-  saved = true;
+  // Include legacy bindings on the first explicit Save. Failed IPC leaves the
+  // current session and the browser cache untouched, including explicit unbinds.
+  const keys = { ...draft };
+  payload.app_shortcuts_v1 = keys;
+  const result = await settingsStore.save(payload);
+  if (!result?.ok) { toast(t('设置保存失败'), 'error'); return; }
+  if (keysDirty.value && !saveShortcuts(keys, { persisted: true }).ok) {
+    toast(t('应用内快捷键保存失败，请检查本地存储。'), 'error');
+    openSetting('hotkeys');
+    return;
+  }
+  saveTheme(form.theme, form.accent, form.mode);
+  applyDisplay(form.font_size, form.density, form.ui_scale);
+  setLang(form.lang);
+  try { localStorage.setItem('fufumidi_lang', form.lang); } catch (e) {}
   // 监视文件夹（立即应用）
   if (bridge && bridge.setFolderWatch) {
     bridge.setFolderWatch(form.watch_dir, form.watch_enabled).catch(() => {});
@@ -1329,10 +1426,10 @@ async function apply() {
   if (bridge && bridge.fileAssoc) {
     bridge.fileAssoc(form.file_assoc).catch(() => {});
   }
-  if (!saved) toast(t('设置已保存（仅本次会话）'));
+  toast(t('设置已保存'));
   state.ui.settingsOpen = false;
 }
-function cancel() { state.ui.settingsOpen = false; }
+function cancel() { if (!saving.value) state.ui.settingsOpen = false; }
 /** P1-7：打开「关于与许可」页（关掉设置浮层再跳） */
 function openLicenses() {
   state.ui.settingsOpen = false;
@@ -1345,19 +1442,30 @@ function openLicenses() {
 watch(() => state.ui.settingsTab, v => {
   if (TABS.value.some(t => t.id === v)) tab.value = v;
 }, { immediate: true });
+async function initializeSettings() {
+  if (initializing.value) return;
+  initializing.value = true;
+  loadFailed.value = false;
+  try { await Promise.all([load(), hkLoad()]); }
+  catch { loadFailed.value = true; }
+  finally { initializing.value = false; }
+}
 let offWatch = null;
 onMounted(() => {
-  load();
-  moveInd();
+  void initializeSettings();
+  window.addEventListener('blur', stopRecording);
   if (bridge && bridge.onFolderWatch) offWatch = bridge.onFolderWatch(onFolderWatch);
 });
 onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {} 
-  window.removeEventListener('keydown', hkOnKeydown, true); });
+  clearTimeout(setFlashTimer);
+  window.removeEventListener('blur', stopRecording);
+  window.removeEventListener('keydown', hkOnKeydown, true);
+});
 </script>
 
 <template>
-  <div class="overlay" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('设置')" @click.self="cancel" @keydown.esc="cancel">
-    <div class="overlay-card settings-card" ref="cardRef">
+  <div class="overlay" :data-shortcut-recording="(hkRecording || appRecording) ? 'true' : null" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('设置')" @click.self="cancel" @keydown.esc="cancel">
+    <div class="overlay-card settings-card" ref="cardRef" @pointerdown.capture="leaveControl" @focusin="leaveControl">
       <div class="settings-head">
         <Icon name="gear" :size="17" />
         <span class="settings-title">{{ t('应用设置') }}</span>
@@ -1365,23 +1473,32 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
         <div class="settings-search">
           <Icon name="search" :size="13" />
           <input v-model="searchQuery" class="settings-search-input" data-guide="settings-search-input"
-                 :placeholder="t('搜索设置项…（如：字号 / 显卡 / 更新）')" :aria-label="t('搜索')" />
-          <div v-if="searchQuery.trim()" class="settings-search-results" data-guide="settings-search-results">
-            <button v-for="h in searchHits" :key="h.id" class="settings-search-item" :data-hit="h.id" @click="gotoSetting(h)">
-              <b>{{ t(h.label) }}</b>
-              <span>{{ t(h.hint) }}</span>
+                 role="combobox" aria-autocomplete="list" :aria-expanded="!!searchQuery.trim()" aria-controls="setting-hits"
+                 :aria-activedescendant="searchHits[searchIndex] ? 'setting-hit-' + searchIndex : undefined"
+                 :placeholder="t('搜索设置和快捷键')" :aria-label="t('搜索设置和快捷键')" @keydown="onSearchKey" />
+          <button v-if="searchQuery" class="icon-btn" :aria-label="t('清除')" @click="searchQuery = ''">×</button>
+          <div v-if="searchQuery.trim()" id="setting-hits" role="listbox" class="settings-search-results" data-guide="settings-search-results">
+            <button v-for="(h,i) in searchHits" :id="'setting-hit-' + i" :key="h.id" role="option" tabindex="-1"
+                    :aria-selected="i === searchIndex" class="settings-search-item" :class="{current: i === searchIndex}"
+                    :data-hit="h.id" @click="gotoSetting(h)">
+              <b><span>{{ sectionName(h.tab) }}　/　</span>{{ t(h.label) }}</b>
+              <span v-if="h.hint">{{ t(h.hint) }}</span>
             </button>
             <div v-if="!searchHits.length" class="settings-search-empty">{{ t('没有找到匹配的设置') }}</div>
           </div>
         </div>
       </div>
 
-      <div class="settings-tabs" ref="tabsRef">
-        <span class="settings-ind" :style="{ transform: `translateX(${ind.x}px)`, width: ind.w + 'px' }"></span>
-        <button class="ov-tab" v-for="tb in TABS" :key="tb.id" :data-guide="'set-tab-' + tb.id" :class="{ active: tab === tb.id }" @click="switchTab(tb.id)">
-          {{ t(tb.label) }}
+      <div class="settings-tabs" ref="tabsRef" role="tablist" :aria-label="t('设置分区')">
+        <button class="ov-tab" v-for="(tb,i) in TABS" :key="tb.id" :data-guide="'set-tab-' + tb.id"
+                role="tab" :aria-selected="tab === tb.id" :tabindex="tab === tb.id ? 0 : -1"
+                :class="{ active: tab === tb.id }" @click="switchTab(tb.id)" @keydown="tabKey($event, i)">
+          {{ tb.label }}
         </button>
       </div>
+      <select class="ov-input section-select" data-guide="settings-sections" :aria-label="t('设置分区')" :value="tab" @change="switchTab($event.target.value)">
+        <option v-for="tb in TABS" :key="tb.id" :value="tb.id">{{ tb.label }}</option>
+      </select>
 
       <!-- 完整性检验警告条 -->
       <div class="integrity-bar" v-if="state.integrity && !state.integrity.ok">
@@ -1401,12 +1518,16 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
         <span style="color:var(--success-text)">✓</span> {{ t('没有问题，一切正常') }}
       </div>
 
-      <div class="settings-body">
-        <div v-if="tab === 'sound'"><SoundSettings /></div>
+      <div v-if="loadFailed" class="setting-quick" role="alert">
+        {{ t('应用设置') }} · {{ t('加载失败') }}
+        <button class="btn sm" data-guide="settings-reload" @click="initializeSettings">{{ t('重试') }}</button>
+      </div>
+      <div class="settings-body" :inert="saving || initializing || loadFailed" :aria-busy="initializing" role="tabpanel" :aria-label="sectionName(tab)">
+        <div v-if="tab === 'sound'" data-setting="sound"><SoundSettings /></div>
 
         <!-- ============ GPU 加速 ============ -->
-        <div v-else-if="tab === 'gpu'">
-          <p class="ov-note">{{ t('一键自动检测显卡并安装对应的 GPU 加速（目前支持 NVIDIA → CUDA）。安装后转录与分离任务将明显提速。') }}</p>
+        <div v-else-if="tab === 'gpu'" data-setting="gpu_install">
+          <p class="ov-note">{{ t('每次启用一个增强包。验证通过后，新任务将使用所选后端。') }}</p>
           <div class="gpu-panel">
             <div class="gpu-detect">
               <div class="gpu-row"><span class="gpu-k">{{ t('显卡') }}</span><span class="gpu-v">{{ gpuCard }}</span></div>
@@ -1416,13 +1537,34 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <div v-if="gpu.detect && gpu.detect.needCu128" class="gpu-warn">{{ t('检测到 RTX 50 系（Blackwell）显卡，将自动安装 CUDA 12.8（cu128）加速包') }}</div>
               <div v-if="gpu.detect && gpu.detect.archSupported === false" class="gpu-warn">{{ gpu.detect.archReason || t('本机显卡算力不在当前 CUDA 推理包支持范围内') }}{{ t(' —— 转录/分离会自动改用 CPU（功能不受影响，只是更慢）。') }}</div>
               <div v-if="gpu.needsPython312" class="gpu-warn">{{ t('ROCm 增强包已安装，但当前引擎运行时是 Python 3.11 —— ROCm 只有 3.12（cp312）的轮子，需装好 Python 3.12 引擎运行时后才会生效（已安装但未启用）。') }}</div>
-              <div v-else-if="gpu.rocmActive" class="gpu-warn ok">{{ t('ROCm 加速已生效（AMD 较新 Radeon）。') }}</div>
+              <div v-for="pack in gpu.packs" :key="pack.kind" class="gpu-pack">
+                <div class="gpu-row">
+                  <strong>{{ gpuKindLabel(pack.kind) }}</strong>
+                  <span class="gpu-v">{{ !pack.fits ? t('包所需的 Python 版本') + ' ' + pack.abi
+                    : gpu.active === pack.kind ? t('上次验证通过，当前已选用')
+                    : pack.passed ? t('已验证，可切换') : pack.checked ? t('验证未通过') : t('尚未验证设备') }}</span>
+                </div>
+                <select v-if="pack.adapters?.length" v-model="pack.adapter" class="text-input" :aria-label="t('显卡')" :disabled="gpu.busy || app.gpuInstall.active">
+                  <option v-for="a in pack.adapters" :key="a.id" :value="a.id">{{ a.id }} · {{ a.name }} {{ a.memory }}</option>
+                </select>
+                <div v-if="pack.error && pack.fits" class="gpu-warn" role="alert">{{ pack.error }}</div>
+                <div v-else-if="pack.name" class="small muted">{{ pack.name }}</div>
+                <div class="gpu-extra">
+                  <button v-if="bridge?.gpuActivate" class="btn sm" :disabled="!pack.fits || gpu.busy || app.gpuInstall.active" @click="activatePack(pack.kind, pack.adapter)">{{ t('验证并启用') }}</button>
+                  <button class="btn sm danger" :disabled="gpu.busy || app.gpuInstall.active" @click="gpuUninstall(pack.kind)">{{ t('卸载') }}</button>
+                </div>
+              </div>
             </div>
-            <button class="btn primary gpu-install" @click="gpuAutoInstall" :disabled="gpu.busy || app.gpuInstall.active">
-              {{ (gpu.busy || app.gpuInstall.active) ? t('正在安装…') : (gpuInstalled ? t('GPU 加速已安装 · 点击重装/升级') : t('安装 GPU 加速')) }}
+            <button class="btn primary gpu-install" @click="gpuAutoInstall()" :disabled="gpu.busy || app.gpuInstall.active">
+              {{ (gpu.busy || app.gpuInstall.active) ? t('正在安装…') : t('自动选择并安装') }}
             </button>
+            <div v-if="bridge?.gpuActivate" class="gpu-extra">
+              <button class="btn sm" @click="gpuAutoInstall('xpu')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 Intel XPU') }}</button>
+              <button class="btn sm" @click="gpuAutoInstall('dml')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 ONNX DirectML') }}</button>
+            </div>
+            <p class="ov-note">{{ t('ONNX DirectML 仅加速兼容的 ONNX 模型，如 Basic Pitch。其他引擎可能使用 CPU。') }}</p>
             <button v-if="app.gpuInstall.active && bridge && bridge.gpuCancelInstall" class="btn sm danger" style="margin-top:8px;width:100%" @click="cancelGpuInstall">{{ t('取消安装') }}</button>
-            <div v-if="gpu.status" class="gpu-status">{{ gpu.status }}</div>
+            <div v-if="gpu.status" class="gpu-status" role="status">{{ gpu.status }}</div>
             <div v-if="gpu.progress != null" class="gpu-prog">
               <div style="height:8px;background:var(--surface-soft);border-radius:var(--r-pill);overflow:hidden;border:1px solid var(--hairline)">
                 <div style="height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2))" :style="{ transform: 'scaleX(' + ((Math.min(100, (gpu.progress || 0))) / 100) + ')' }"></div>
@@ -1433,7 +1575,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
             <div v-if="gpu.packages.length" style="margin-top:12px;border-top:1px solid var(--hairline);padding-top:12px">
               <div style="font-size:var(--fs-sm);color:var(--text-soft);margin-bottom:6px">{{ t('预打包增强包（自动安装失败时备用）') }}</div>
               <div v-for="p in gpu.packages" :key="p.kind + '|' + p.name" style="display:flex;align-items:center;gap:var(--sp-2);margin:6px 0">
-                <span style="flex:1;font-size:var(--fs-md)">{{ gpuKindLabel(p.kind) + (p.split ? t('（分卷）') : '') + (p.requiresPython === '3.12' ? t('（需 Python 3.12 运行时）') : '') + (p.kind === 'xpu' ? t('（未经实机验证）') : '') }}</span>
+                <span style="flex:1;font-size:var(--fs-md)">{{ gpuKindLabel(p.kind) + (p.build ? ' · ' + p.build : '') + (p.split ? t('（分卷）') : '') + (p.requiresPython === '3.12' ? t('（需 Python 3.12 运行时）') : '') + (p.kind === 'xpu' ? t('（未经实机验证）') : '') }}</span>
                 <span style="font-size:var(--fs-sm);color:var(--text-soft)">{{ p.sizeText }}</span>
                 <!-- ★ Python 版本不匹配不再拦截下载（2026-10-17 用户要求），改成这里的琥珀提示 -->
                 <span v-if="p.warn" style="font-size:var(--fs-xs);color:var(--t-warn);max-width:230px">{{ p.warn }}</span>
@@ -1445,7 +1587,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
             </div>
             <div class="gpu-extra">
               <button class="btn sm" @click="gpuImportLocal" :disabled="gpu.busy || app.gpuInstall.active">{{ t('本地导入 ZIP') }}</button>
-              <button v-if="gpuInstalled" class="btn sm danger" @click="gpuUninstall" :disabled="gpu.busy || app.gpuInstall.active">{{ t('卸载') }}</button>
+              <button v-if="gpuInstalled && !gpu.packs.length" class="btn sm danger" @click="gpuUninstall()" :disabled="gpu.busy || app.gpuInstall.active">{{ t('卸载') }}</button>
             </div>
           </div>
         </div>
@@ -1453,7 +1595,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
         <!-- ============ 功能 ============ -->
 
       <!-- 反馈页：体检 + 反馈 + 诊断包，三项放同一页（用户要求「体检和反馈功能一页」「反馈单独成页」） -->
-      <div v-else-if="tab === 'feedback'">
+      <div v-else-if="tab === 'feedback'" data-setting="feedback">
         <!-- ★ 反馈表单（方案 docs/plans/2026-10-16-feedback-upload.md）：填好点上传即进反馈仓库 -->
         <div class="ov-card">
           <div style="font-size:var(--fs-lg);font-weight:600">{{ t('反馈问题') }}</div>
@@ -1578,6 +1720,12 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
       </div>
 
         <div v-else-if="tab === 'feature'">
+          <nav class="setting-quick" :aria-label="t('常用设置')">
+            <b>{{ t('常用设置') }}</b>
+            <button v-for="item in quickItems" :key="item.id" class="btn sm" :data-quick="item.id" @click="gotoSetting(item)">
+              {{ t(item.label) }}
+            </button>
+          </nav>
           <div class="field-row" data-setting="engine_mode">
             <div>
               <div class="fr-label">{{ t('默认引擎模式') }}</div>
@@ -1613,14 +1761,14 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <label class="ov-check"><input type="checkbox" v-model="form.advanced_mode" data-guide="expert-mode-toggle" /> {{ t('显示高级入口') }}</label>
             </div>
           </div>
-          <div v-if="form.advanced_mode" class="field-row" data-setting="ai_mode" data-guide="ai-generate-row">
-            <div>
+          <div v-if="form.advanced_mode" class="field-row top" style="flex-wrap:wrap" data-setting="ai_mode" data-guide="ai-generate-row">
+            <div style="flex:1 1 200px">
               <div class="fr-label">{{ t('AI 生成（可选）') }}</div>
-              <div class="fr-hint">{{ t('默认关闭。打开后使用你自备的本地生成命令；所有产物会标记为 AI 生成') }}</div>
+              <div class="fr-hint">{{ t('平台地址和模型从启动环境读取。请勿填写密钥。检查配置不会发送请求。') }}</div>
             </div>
-            <div class="fr-ctl">
+            <div class="fr-ctl col" style="flex:1 1 260px;min-width:0">
               <label class="ov-check"><input type="checkbox" v-model="form.ai_enabled" data-guide="ai-generate-toggle" /> {{ t('允许 AI 生成') }}</label>
-              <input v-model="form.ai_provider_cmd" class="ov-input mono" style="width:240px" :placeholder="t('本地命令（可选）')" :aria-label="t('本地命令（可选）')" data-guide="ai-generate-cmd" />
+              <AiProviderSettings v-model="form.ai_provider_cmd" />
             </div>
           </div>
           <div class="field-row" data-setting="output_dir">
@@ -1646,7 +1794,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <button class="btn sm ghost" @click="form.export_dir = ''">{{ t('清空') }}</button>
             </div>
           </div>
-          <div class="field-row">
+          <div data-setting="name_rule" class="field-row">
             <div>
               <div class="fr-label">{{ t('导出命名规则') }}</div>
               <div class="fr-hint">{{ t('{name}_{engine}_{date} · 可自定义') }}</div>
@@ -1655,7 +1803,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <input v-model="form.name_rule" class="ov-input mono" style="width:240px" placeholder="{name}_{engine}_{date}" :aria-label="t('导出命名规则')" />
             </div>
           </div>
-          <div class="field-row">
+          <div data-setting="batch_concurrency" class="field-row">
             <div>
               <div class="fr-label">{{ t('批量并发转录') }}</div>
               <div class="fr-hint">{{ t('同时处理的任务数，低配建议 1') }}</div>
@@ -1683,7 +1831,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               </label>
             </div>
           </div>
-          <div class="field-row">
+          <div data-setting="guide" class="field-row">
             <div>
               <div class="fr-label">{{ t('新手引导') }}</div>
               <div class="fr-hint">{{ t('重新观看首次启动引导') }}</div>
@@ -1701,7 +1849,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <span :class="['plg-tag', rustInfo.available ? 'on' : 'off']">{{ rustInfo.available ? t('已启用') : t('未启用') }}</span>
             </div>
           </div>
-          <div class="field-row">
+          <div data-setting="file_assoc" class="field-row">
             <div>
               <div class="fr-label">{{ t('MIDI 文件关联') }}</div>
               <div class="fr-hint">{{ t('双击 .mid / .midi 文件时自动用 FuFumidi 打开') }}</div>
@@ -1718,19 +1866,25 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
 
         <!-- ============ 快捷键 ============ -->
         <div v-else-if="tab === 'keys'">
-          <p class="ov-note">{{ t('下面是应用内快捷键（窗口有焦点时生效）；系统级全局热键在页面下方单独设置。') }}</p>
-          <div class="kbd-row" v-for="k in KEYMAP" :key="k.keys.join('+')">
-            <b>{{ k.label }}</b>
-            <div class="kbd-keys">
-              <span class="kbd-key" v-for="key in k.keys" :key="key">{{ key }}</span>
-            </div>
-          </div>
-          <div style="display:flex;gap:var(--sp-2);margin-top:12px">
-            <button class="btn sm" @click="resetKeys">{{ t('恢复默认快捷键') }}</button>
-          </div>
+          <nav class="setting-quick" :aria-label="t('快捷键')">
+            <button class="btn sm" data-quick="global_hotkeys" @click="openSetting('global_hotkeys')">{{ t('全局热键（系统级）') }}</button>
+            <button class="btn sm" data-quick="playback" @click="openSetting('playback')">{{ t('播放：跳空白与方向键') }}</button>
+          </nav>
+          <SettingsShortcuts :draft="draft" :issues="keyIssues" :recording="appRecording" :group="shortcutGroup"
+            @record="recordShortcut" @group="changeGroup" @set="setShortcut" @reset="resetKeys" />
+          <details class="key-reference" :open="showKeyReference" @toggle="showKeyReference = $event.target.open">
+            <summary>{{ t('编辑器与特定页面的快捷键') }}</summary>
+            <template v-if="showKeyReference">
+              <div class="kbd-row" v-for="k in KEYMAP" :key="k.label">
+                <b>{{ k.label }}</b>
+                <div class="kbd-keys">
+                  <span class="kbd-key" v-for="key in k.keys" :key="key">{{ key }}</span>
+                </div>
+              </div>
+            </template>
+          </details>
 
-          <!-- ============ 播放：跳空白 + 方向键（用户 2026-10-14）============ -->
-          <div class="hk-sec">
+          <div class="hk-sec" data-setting="playback">
             <div class="hk-head">
               <Icon name="play" :size="15" />
               <b>{{ t('播放：跳空白与方向键') }}</b>
@@ -1776,7 +1930,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
           </div>
 
           <!-- ============ 操作系统级全局热键（用户自己录制） ============ -->
-          <div class="hk-sec">
+          <div class="hk-sec" data-setting="global_hotkeys">
             <div class="hk-head">
               <Icon name="kbd" :size="15" />
               <b>{{ t('全局热键（系统级）') }}</b>
@@ -1792,11 +1946,11 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
                 </template>
                 <template v-else-if="hkMap[a.id] && hkMap[a.id].accel">
                   <span class="kbd-key" :class="{ ok: hkActive[a.id], bad: hkFailed[a.id] }" v-for="key in hkMap[a.id].accel.split('+')" :key="key">{{ key }}</span>
-                  <span v-if="hkFailed[a.id]" class="hk-bad">{{ t('被占用，未生效') }}</span>
                 </template>
                 <span v-else class="muted small">{{ t('未设置') }}</span>
+                <span v-if="hkFailed[a.id]" class="hk-bad" role="alert">{{ t(hkFailed[a.id]) }}</span>
               </div>
-              <button class="btn sm" :disabled="hkBusy" @click="hkStartRecord(a.id)">{{ t('录制') }}</button>
+              <button class="btn sm" data-action="record" :disabled="hkBusy" @click="hkStartRecord(a.id)">{{ hkRecording === a.id ? t('取消') : t('录制') }}</button>
               <button class="btn sm ghost" :disabled="hkBusy || !(hkMap[a.id] && hkMap[a.id].accel)" :title="t('清除')" @click="hkClear(a.id)">×</button>
             </div>
           </div>
@@ -1805,7 +1959,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
         <!-- ============ 更新 ============ -->
         <div v-else-if="tab === 'update'">
           <p class="ov-note">{{ t('检查更新：发现新版本后弹窗询问，确认后增量下载并自动替换。') }}</p>
-          <div class="field-row">
+          <div data-setting="update_check" class="field-row">
             <div>
               <div class="fr-label">{{ t('当前版本') }}</div>
               <div class="fr-hint">{{ appVersion }}<template v-if="buildTime"> · {{ t('构建于') }} {{ buildTime }}</template>
@@ -1852,7 +2006,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
             <span style="font-size:var(--fs-sm);color:var(--stone)">{{ hp.status }}</span>
           </div>
 
-          <div class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
+          <div data-setting="update_channel" class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
             <div>
               <div class="fr-label">{{ t('更新通道') }}</div>
               <div class="fr-hint">{{ t('正式版稳定可靠；测试版可抢先体验新功能，但更新较频繁、可能包含较多未修复的 Bug。') }}</div>
@@ -1890,7 +2044,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
           </div>
 
           <!-- 线路测速：把「国内/全球」两档展开成**每条线路一张表**（延迟 + 速率） -->
-          <div class="field-row" style="margin-top:14px">
+          <div data-setting="speedtest" class="field-row" style="margin-top:14px">
             <div style="width:100%;min-width:0">
               <div class="fr-label">{{ t('线路测速') }}</div>
               <div class="fr-hint">{{ t('列出当前通道下的每条线路，测首字节延迟与下载速率。每条只取 256 KB 就断开，不会下载整个安装包。') }}</div>
@@ -1917,7 +2071,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
           </div>
 
           <!-- 维护区：开机自启 / 关闭到托盘 / 清除用户数据 / 卸载 -->
-          <div class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
+          <div data-setting="autostart" class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
             <div>
               <div class="fr-label">{{ t('开机自启') }}</div>
               <div class="fr-hint">{{ t('登录 Windows 后自动在后台启动 FuFumidi。') }}</div>
@@ -1926,7 +2080,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <button class="btn sm" :class="{ primary: autoStart }" @click="toggleAutostart">{{ autoStart ? t('已开启') : t('已关闭') }}</button>
             </div>
           </div>
-          <div class="field-row">
+          <div data-setting="tray" class="field-row">
             <div>
               <div class="fr-label">{{ t('最小化 / 关闭到托盘') }}</div>
               <div class="fr-hint">{{ t('点击关闭按钮时隐藏到系统托盘，音乐继续播放；从托盘菜单可恢复或退出。') }}</div>
@@ -1935,7 +2089,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
               <button class="btn sm" :class="{ primary: closeToTray }" @click="toggleCloseToTray">{{ closeToTray ? t('已开启') : t('已关闭') }}</button>
             </div>
           </div>
-          <div class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
+          <div data-setting="data_root" class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
             <div>
               <div class="fr-label">{{ t('数据目录') }}</div>
               <div class="fr-hint">{{ t('模型权重、GPU 增强包、音色库、声库、第三方缓存与中间产物都集中在这里，默认位于工具目录旁的 FuFumidiData，不占用 C 盘；应用内更新不会删除该目录。') }}</div>
@@ -1982,7 +2136,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
             </div>
           </div>
         </div>
-        <div v-else-if="tab === 'cloud'">
+        <div v-else-if="tab === 'cloud'" data-setting="cloud_account">
           <p class="ov-note">{{ t('把电脑端的歌单与 MIDI 歌曲上传到云端，并在手机端同步。') }}</p>
 
           <template v-if="cloud.account">
@@ -2032,8 +2186,9 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
       </div>
 
       <div class="settings-foot">
-        <button class="btn" @click="cancel">{{ t('取消') }}</button>
-        <button class="btn primary" data-guide="settings-save" @click="apply">{{ t('保存') }}</button>
+        <button v-if="keysDirty && firstIssue" class="btn sm issue-link" data-guide="shortcut-issue" @click="showIssue">{{ t('检查快捷键冲突') }}</button>
+        <button class="btn" :disabled="saving" @click="cancel">{{ t('取消') }}</button>
+        <button class="btn primary" data-guide="settings-save" :disabled="initializing || loadFailed || saving || hkBusy || !!(keysDirty && firstIssue)" @click="apply">{{ t('保存') }}</button>
       </div>
     </div>
 
@@ -2043,6 +2198,7 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
 </template>
 
 <style scoped>
+.gpu-pack { padding: var(--sp-2) 0; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
 </style>
 <style scoped>
 /* ---- 操作系统级全局热键（用户自己录制） ---- */
@@ -2088,8 +2244,49 @@ onBeforeUnmount(() => { try { offWatch && offWatch(); } catch (e) {}
   .settings-search-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
                           padding: var(--sp-1) var(--sp-2); border: none; background: transparent; color: var(--ink);
                           cursor: pointer; border-radius: var(--r-sm); text-align: left; }
-  .settings-search-item:hover { background: var(--surface-soft); }
+  .settings-search-item:hover, .settings-search-item.current { background: var(--surface-soft); }
+  .settings-search-item.current { box-shadow: inset 3px 0 var(--accent); }
   .settings-search-item span { color: var(--muted); font-size: var(--fs-sm); }
   .settings-search-empty { padding: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
-  :deep(.field-row.set-flash) { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: var(--r-sm); }
+  :deep(.set-flash) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+  .settings-card { container: settings / inline-size; width: min(820px, 94vw); }
+  .settings-head { position: relative; z-index: 8; flex: none; }
+  .settings-search { min-width: 0; max-width: 60%; flex: 1 1 320px; }
+  .settings-search:focus-within { border-color: var(--accent); }
+  .settings-search-input { width: 100%; min-width: 0; min-height: 28px; }
+  .settings-search-results { max-width: 80vw; max-height: min(320px, 55vh); }
+  .settings-tabs .ov-tab { flex: 1 0 auto; padding: var(--sp-2); }
+  .settings-tabs .ov-tab.active { background: var(--accent); color: var(--on-accent); }
+  .section-select { display: none; }
+  .settings-body { padding: 0 var(--sp-2); }
+  /* 避免 Chromium 把滚动区内行内键帽的模糊层绘制在左上角。 */
+  .settings-body :deep(.kbd-key) {
+    display: inline-block;
+    background: var(--surface-soft);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .integrity-bar { max-height: min(22vh, 10rem); overflow: auto; }
+  .kbd-keys { flex-wrap: wrap; }
+  .kbd-row { gap: var(--sp-2); flex-wrap: wrap; }
+  .setting-quick, .hk-head, .hk-row, .settings-foot { flex-wrap: wrap; }
+  .setting-quick { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--fs-sm); }
+  .key-reference { margin-top: var(--sp-3); font-size: var(--fs-sm); }
+  .key-reference summary { cursor: pointer; padding: var(--sp-2); }
+  .issue-link { margin-right: auto; color: var(--t-err); }
+  .hk-bad { flex-basis: 100%; overflow-wrap: anywhere; }
+  @container settings (max-width: 620px) {
+    .settings-tabs { display: none; }
+    .section-select { display: block; flex: none; width: 100%; margin-bottom: var(--sp-2); }
+    .settings-head { gap: var(--sp-2); margin-bottom: var(--sp-2); }
+    .settings-title { font-size: var(--fs-md); }
+    .settings-head .settings-search { position: static; }
+    .settings-head .settings-search-results { width: 100%; max-width: none; }
+    .settings-body .field-row { flex-direction: column; align-items: stretch; gap: var(--sp-2); margin: 0; padding: var(--sp-2) 0; }
+    .field-row .fr-ctl { flex-wrap: wrap; max-width: 100%; justify-content: flex-start; }
+    .fr-ctl > *, .settings-body .ov-input { max-width: 100%; min-width: 0; }
+    .hk-lb { width: 100%; }
+    .sp-table { overflow-x: auto; }
+    .settings-foot { padding-top: var(--sp-2); margin-top: var(--sp-2); }
+  }
 </style>

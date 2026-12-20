@@ -54,9 +54,11 @@ export function beamQuads(P, o) {
      bar   键缘亮条（贴着键面的一条横光）
    ============================================================ */
 export function keyRipple(P, o) {
-  const { x, y, w, color, life, velN } = o;
+  const { x, y, w, color } = o;
+  const life = Number.isFinite(o.life) ? Math.max(0, Math.min(1, o.life)) : 0;
+  const velN = Number.isFinite(o.velN) ? Math.max(0, Math.min(1, o.velN)) : .7;
   const idx = ((o.index | 0) % 5 + 5) % 5;
-  const a = Math.max(0.05, Math.min(1, o.alpha == null ? 0.34 : o.alpha)) * (0.5 + 0.5 * velN);
+  const a = Math.max(0, Math.min(1, o.alpha == null ? 0.34 : o.alpha)) * (0.5 + 0.5 * velN);
   const half = Math.max(2.5, w * 0.5);
   const pr = [];
   const z = o.z == null ? 0 : o.z;
@@ -69,7 +71,7 @@ export function keyRipple(P, o) {
     pr.push(P.ring('fx', x, y, 1 + 10 * life, 1.2, color, { alpha: a * 0.55, blend: 'lighter', z: z + 1 }));
     pr.push(P.glow('fx', x, y, 1, Math.max(3, half * 0.5), color, { alpha: a * 0.5, blend: 'lighter', z: z + 2 }));
   } else if (idx === 3) {
-    pr.push(P.beam('fx', x, y - 34 - 26 * life, Math.max(2, w * 0.5), 34 + 26 * life, color, { alpha: a * 0.8, blend: 'lighter', z }));
+    pr.push(P.beam('fx', x, y, Math.max(2, w * 0.5), 34 + 26 * life, color, { alpha: a * 0.8, blend: 'lighter', z }));
   } else {
     pr.push(P.capsule('fx', x - half, y - 2, half * 2, 4, color, { alpha: a * 0.95, blend: 'lighter', z }));
     pr.push(P.glow('fx', x, y, 1, Math.max(3, half * 0.6), color, { alpha: a * 0.4, blend: 'lighter', z: z + 1 }));

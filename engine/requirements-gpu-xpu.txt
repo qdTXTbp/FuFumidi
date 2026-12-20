@@ -1,17 +1,28 @@
-# Intel XPU 加速包（torch+xpu / oneAPI）—— Intel Arc 独显与部分核显
-#
-# ★ 与 cuda 包互斥：xpu 版 torch 是**独立构建**，不带 CUDA，两者不能同时挂。
-# ★ 版本选择：torchaudio 的 xpu 轮子只到 2.11.0，所以 torch 取同版配成对。
-#   两者都有 cp311 win_amd64 轮子（2026-10-13 实测确认）。
-# ★ ONNX 侧配 onnxruntime-directml：Intel 没有 onnxruntime-xpu，
-#   而 engine_gpu.py 认的是 DmlExecutionProvider / CUDAExecutionProvider。
-#
-# 构建时必须走镜像：download.pytorch.org 实测只有 313 KB/s，
-# SJTU 的 pytorch-wheels 镜像实测 14.5 MB/s（差 46 倍），否则光下载就要 1-2 小时。
+# Windows CPython 3.12 x64. XPU 与 CUDA / ROCm 的 torch 构建互斥。
+# 用 scripts/build-xpu-710.py 组装，按下面的固定清单 --no-deps 安装。
+# Windows 推理使用 eager 模式，省去 Triton 编译器和 Linux 专用 oneCCL、MPI。
 torch==2.11.0+xpu
 torchaudio==2.11.0+xpu
-# 部分识别模型（MuScriptor / beat_this 一类）依赖 transformers
+torchvision==0.26.0+xpu
+# torch 2.11.0+xpu 的 Windows oneAPI 运行时，包括 SYCL、MKL 和 OpenCL。
+intel-cmplr-lib-rt==2025.3.2
+intel-cmplr-lib-ur==2025.3.2
+intel-cmplr-lic-rt==2025.3.2
+intel-sycl-rt==2025.3.2
+onemkl-license==2025.3.1
+onemkl-sycl-blas==2025.3.1
+onemkl-sycl-dft==2025.3.1
+onemkl-sycl-lapack==2025.3.1
+onemkl-sycl-rng==2025.3.1
+onemkl-sycl-sparse==2025.3.1
+dpcpp-cpp-rt==2025.3.2
+intel-opencl-rt==2025.3.2
+mkl==2025.3.1
+intel-openmp==2025.3.2
+tbb==2022.3.1
+tcmlib==1.4.1
+umf==1.0.3
+intel-pti==0.16.0
+# 以下由主程序和 ONNX 安装阶段提供，不向 XPU 核心重复打包。
 transformers>=4.44,<5
-# onnxruntime-directml 是 **XPU 包的 ONNX 执行后端**，与已下线的
-# 「DirectML 增强包」（torch-directml 那一套）不是一回事，包删了它仍要留。
-onnxruntime-directml>=1.16
+onnxruntime-directml==1.24.4

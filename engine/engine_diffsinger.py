@@ -161,7 +161,14 @@ def cmd_deps(args):
         gpu["providers"] = list(ort.get_available_providers())
         providers = resolve_providers(getattr(args, "device", "auto"))
         gpu["active"] = providers[0] if providers else "CPUExecutionProvider"
-        gpu["device"] = "cuda" if "CUDA" in (gpu["active"] or "") else "cpu"
+        if gpu["active"] != 'CPUExecutionProvider':
+            from engine_gpu import _verify_onnx_provider
+            ok, note = _verify_onnx_provider(gpu["active"])
+            if not ok:
+                gpu["note"] = note
+                gpu["active"] = 'CPUExecutionProvider'
+        gpu["device"] = {'CUDAExecutionProvider': 'cuda',
+                         'DmlExecutionProvider': 'dml'}.get(gpu["active"], 'cpu')
     except Exception as e:  # noqa: BLE001
         gpu["note"] = "GPU 探测失败：" + str(e)[:160]
     out["gpu"] = gpu
@@ -180,7 +187,10 @@ def cmd_inspect(args):
       JS 侧只读 `ok` / `error`，其余字段是给人和 UI 看的。
     """
     try:
-        singer = load_singer(args.voicebank)
+        singer = load_singer(args.voicebank, getattr(args, 'vocoder', None))
+        model = singer.model('vocoder')
+        if not os.path.isfile(model) or not os.path.getsize(model):
+            raise RenderError('声码器权重缺失，请重新安装或选择其他声码器：%s' % model)
     except RenderError as e:
         emit_result({"ok": False, "error": str(e)})
         return 0
@@ -300,11 +310,12 @@ def cmd_render(args):
             "bpm": args.bpm,
             "tempos": _parse_tempo_map(getattr(args, "tempo_map", None)),
             "vocoder": getattr(args, "vocoder", None),
-        "speaker": getattr(args, "speaker", None),
+            "speaker": getattr(args, "speaker", None),
             "start_beat": getattr(args, "start_beat", None),
             "end_beat": getattr(args, "end_beat", None),
             "context_sec": getattr(args, "context_sec", 0.5),
             "full": getattr(args, "full", False),
+            "phrase_preview": getattr(args, "phrase_preview", False),
             "device": args.device,
             "out": args.out,
             "language": getattr(args, "language", None) or 'zh',
@@ -326,7 +337,7 @@ def cmd_render(args):
 def cmd_sing_render(args):
     """notes → **M1–M6 管线** → 混音。与 `render` 的区别：
 
-    * `render`     走 `diffsinger.pipeline`（旧 ENGINE 管线，**无**乐句缓存）
+    * `render`     走 `diffsinger.pipeline`（常驻试听可缓存长静音隔开的乐句）
     * `sing-render` 走 `PhraseSource → RenderPhrase → DiffsingerIRenderer`
       —— **乐句级 `ds-{hash}.wav` 缓存** + `render_priority` 排序 + MixPlanner 混音
 
@@ -384,13 +395,14 @@ def cmd_sing_render(args):
         wrote = None
         if args.out:
             from diffsinger.pipeline import write_wav
-            write_wav(args.out, [float(x) for x in samples], int(r['sample_rate']))
+            write_wav(args.out, samples, int(r['sample_rate']))
             wrote = args.out
         _warns = ([ort_note] if ort_note else [])
         emit_result({
             'ok': True, 'out': wrote, 'warnings': _warns,
             'duration_ms': r['duration_ms'], 'sample_rate': r['sample_rate'],
             'phrases': r['phrases'], 'rendered': r['rendered'],
+            'cached': r['cached'], 'device': r['device_info'],
             'samples_count': int(len(samples)),
             # 写出了文件就不回传字节（大数组过 IPC 很贵）
             'bytes': None if wrote else _b64(samples),
@@ -447,8 +459,9 @@ def cmd_suggest(args):
         from diffsinger.suggest import suggest_lyric
         tokens = {}
         if args.voicebank and os.path.isdir(args.voicebank):
-            from diffsinger.voicebank import load_singer
-            tokens = load_singer(args.voicebank).phoneme_tokens
+            # Suggestions only need duration tokens, even before a vocoder is installed.
+            from diffsinger.voicebank import load_ds_dur, load_phoneme_tokens
+            tokens = load_phoneme_tokens(load_ds_dur(args.voicebank))
         items = suggest_lyric(args.text or '', args.language or 'zh',
                               tokens, args.limit)
         emit_result({'ok': True, 'text': args.text or '',
@@ -496,6 +509,7 @@ def main(argv=None):
 
     i = sub.add_parser("inspect", help="查看声库信息")
     i.add_argument("--voicebank", required=True, help="声库目录（含 dsdur/）")
+    i.add_argument("--vocoder", default=None, help="通用声码器 ONNX 或目录")
     i.set_defaults(func=cmd_inspect)
 
     r = sub.add_parser("render", help="渲染音符序列为 WAV")
@@ -526,6 +540,7 @@ def main(argv=None):
     r.add_argument("--context-sec", type=float, default=0.5,
                    help="选区前后各多渲染多少秒作为上下文再裁掉（默认 0.5；设 0 关闭）")
     r.add_argument("--full", action="store_true", help="渲染全曲（忽略选区）")
+    r.add_argument("--phrase-preview", action="store_true", help="试听时在长静音处分段并在内存中复用")
     r.add_argument("--device", default="auto",
                    help="推理后端：auto / cpu / cuda / dml")
     r.set_defaults(func=cmd_render)

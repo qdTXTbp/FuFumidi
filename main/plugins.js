@@ -37,7 +37,21 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
     getSongMeta: () => currentSongMeta,
   });
 
-  function registerPluginsIpc() {
+  function registerPluginsIpc({ center, net } = {}) {
+    const downloader = require('./fast-download')({ fs, path, net });
+    // 下载、确认后的落盘、回滚是独立事务。历史任务中不保存预览凭证或文件路径。
+    async function mutation(kind, id, operation) {
+      const task = center?.register({ kind, title: String(id), cancelable: false });
+      try {
+        const result = await operation();
+        if (result.ok) task?.done();
+        else task?.fail(result.error || result.code || 'PLUGIN_FAILED');
+        return result;
+      } catch (error) {
+        task?.fail(error);
+        throw error;
+      }
+    }
     try { fs.mkdirSync(PLUGINS_USER_DIR(), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     try { Installer.cleanupTrash(PLUGINS_USER_DIR()); } catch (e) { /* Optional cleanup or cache access. */ }
     function restoreSettings(id, snapshot) {
@@ -47,13 +61,19 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       else plugins[id] = snapshot;
       writeSettings({ ...settings, plugins });
     }
+    // Recovering an active version also starts a new worker. Keep the operation
+    // locked until that worker has registered its commands and UI.
+    async function reloadPlugin(id, dir) {
+      pluginHost.loadAll();
+      if (dir) await pluginHost.waitUntilReady(id, dir);
+    }
     const activation = {
       appVersion: app.getVersion(), userPluginsDir: PLUGINS_USER_DIR(),
       snapshotSettings: (id) => structuredClone(readSettings()?.plugins?.[id] ?? null),
       restoreSettings,
       beforeReplace: (id) => pluginHost.quiesce(id),
-      reload: () => pluginHost.loadAll(),
-      verifyInstalled: async (id, dir) => { pluginHost.loadAll(); await pluginHost.waitUntilReady(id, dir); },
+      reload: reloadPlugin,
+      verifyInstalled: reloadPlugin,
     };
     Registry.recover(PLUGINS_USER_DIR(), restoreSettings);
     pluginHost.setRoots([PLUGINS_USER_DIR(), path.join(__dirname, '..', 'plugins')]);
@@ -80,7 +100,7 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
     ipcMain.handle('plugins:rollback', async (_event, id, expectedVersion) => {
       if (installJob || runtimeBusy.size) return busy;
       runtimeBusy.add(id);
-      try { return await Installer.rollback({ ...activation, id, expectedVersion }); }
+      try { return await mutation('pluginRollback', id, () => Installer.rollback({ ...activation, id, expectedVersion })); }
       catch (error) { return { ok: false, code: 'ROLLBACK_FAILED', error: error.message }; }
       finally { runtimeBusy.delete(id); }
     });
@@ -168,34 +188,68 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       userPluginsDir: PLUGINS_USER_DIR(),
       publicKey: String(readSettings?.()?.plugin_signing_pubkey || process.env.FUFUMIDI_PLUGIN_PUBKEY || ''),
     });
+    // A reload or renderer crash can destroy the owning document without
+    // destroying its WebContents. Same-page route changes keep the preview.
+    const ownerGone = ['destroyed', 'render-process-gone', 'did-navigate'];
     function clearJob(job) {
       if (job.token) Installer.discard(job.token);
-      job.sender.removeListener('destroyed', job.onDestroy);
+      for (const name of ownerGone) job.sender.removeListener(name, job.onOwnerGone);
       if (installJob === job) installJob = null;
     }
-    async function prepareInstall(event, prepare) {
+    async function prepareInstall(event, prepare, slug) {
       if (installJob || runtimeBusy.size) return busy;
       const job = installJob = { sender: event.sender, token: '', installing: false };
-      job.onDestroy = () => { if (!job.installing) clearJob(job); };
-      job.sender.once('destroyed', job.onDestroy);
+      const ctrl = new AbortController();
+      const abort = () => {
+        ctrl.abort();
+        clearJob(job);
+      };
+      const task = slug && center ? center.register({
+        kind: 'pluginDownload', title: String(slug), cancelable: true, onCancel: abort,
+      }) : null;
+      job.onOwnerGone = () => {
+        if (job.installing) return;
+        if (task && !job.token) task.cancel();
+        else abort();
+      };
+      for (const name of ownerGone) job.sender.once(name, job.onOwnerGone);
       try {
-        const result = await prepare();
+        const result = await prepare({
+          signal: ctrl.signal, downloader,
+          onProgress: (size, total) => {
+            if (total > 0) task?.progress(Math.min(0.99, size / total));
+          },
+        });
         job.token = result.token || '';
         if (!result.ok || installJob !== job) {
           clearJob(job);
-          return result.ok ? { ok: false, code: 'CANCELED' } : result;
+          if (ctrl.signal.aborted || result.code === 'CANCELED') {
+            if (task) center.markCanceled(task.id);
+            return { ok: false, code: 'CANCELED' };
+          }
+          task?.fail(result.error || result.code || 'PACKAGE_READ_FAILED');
+          return result;
         }
         const { existing, manifest } = result;
+        job.id = manifest.id;
         const downgrade = !!(semver.valid(existing?.version) && semver.valid(manifest.version)
           && semver.lt(manifest.version, existing.version));
-        return { ...result, downgrade };
+        task?.done();
+        return { ...result, downgrade, ...(task ? { taskId: task.id } : {}) };
       } catch (error) {
         clearJob(job);
+        if (ctrl.signal.aborted) return { ok: false, code: 'CANCELED' };
+        task?.fail(error);
         return { ok: false, code: 'PACKAGE_READ_FAILED', error: error.message };
       }
     }
-    ipcMain.handle('plugins:installFromPlatform', (event, slug, version, expectedId) => prepareInstall(event, () =>
-      Installer.download({ ...installOptions(), baseUrl: platformBase(), slug, version, expectedId })));
+    ipcMain.handle('plugins:installFromPlatform', (event, slug, version, expectedId) => {
+      const baseUrl = platformBase();
+      return prepareInstall(event, async (transfer) => {
+        const result = await Installer.download({ ...installOptions(), ...transfer, baseUrl, slug, version, expectedId });
+        return result.ok ? { ...result, sourceHost: new URL(baseUrl).host } : result;
+      }, slug);
+    });
     ipcMain.handle('plugins:importZip', (event) => prepareInstall(event, async () => {
       const { dialog } = require('electron');
       const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'ZIP', extensions: ['zip'] }] });
@@ -207,10 +261,10 @@ function createPluginService({ app, path, fs, shell, ipcMain, BrowserWindow, rea
       if (!job || job.sender !== event.sender || job.token !== token || !token || job.installing) return busy;
       job.installing = true;
       try {
-        const result = await Installer.install({
+        const result = await mutation('pluginInstall', job.id, () => Installer.install({
           token, overwrite: overwrite === true, allowDowngrade: allowDowngrade === true,
           ...activation,
-        });
+        }));
         return { ...result, plugin: pluginHost.list().find((p) => p.id === result.id) || null };
       } catch (error) {
         return { ok: false, code: 'INSTALL_FAILED', error: error.message };

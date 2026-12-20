@@ -617,14 +617,22 @@ def log_timing(log_cb, label, t0, extra=""):
         pass
 
 
+def _active_cuda():
+    # Cleaning up an ONNX-only worker must not import PyTorch or initialize
+    # a CUDA context just to report memory usage.
+    torch = sys.modules.get("torch")
+    cuda = getattr(torch, "cuda", None)
+    return cuda if cuda is not None and cuda.is_initialized() else None
+
+
 def release_gpu():
     """推理结束后归还显存（torch 缓存分配器不会自动还）。"""
     try:
         import gc
         gc.collect()
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        cuda = _active_cuda()
+        if cuda is not None:
+            cuda.empty_cache()
     except Exception:
         pass
 
@@ -699,10 +707,10 @@ def proc_mem_mb():
 def proc_vram_mb():
     """本进程（torch）已占用的显存 MB；没有 CUDA 返回 None。"""
     try:
-        import torch
-        if not torch.cuda.is_available():
+        cuda = _active_cuda()
+        if cuda is None:
             return None
-        free_b, total_b = torch.cuda.mem_get_info()
+        free_b, total_b = cuda.mem_get_info()
         return float(total_b - free_b) / (1024.0 * 1024.0)
     except Exception:
         return None
@@ -774,15 +782,15 @@ def release_memory(log_cb=None, label="", drop_caches=True):
         pass
 
     try:
-        import torch
-        if torch.cuda.is_available():
+        cuda = _active_cuda()
+        if cuda is not None:
             try:
-                torch.cuda.synchronize()
+                cuda.synchronize()
             except Exception:
                 pass
-            torch.cuda.empty_cache()
+            cuda.empty_cache()
             try:
-                torch.cuda.ipc_collect()     # 释放跨进程共享显存句柄
+                cuda.ipc_collect()     # 释放跨进程共享显存句柄
             except Exception:
                 pass
     except Exception:

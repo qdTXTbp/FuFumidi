@@ -14,4 +14,5 @@ test('update prompt discloses channel, size, data location and fallback', () => 
   assert.doesNotMatch(manual, /重启|MiB/);
   assert.match(updateFailure({ code: 'TASKS_RUNNING' }), /任务/);
   assert.match(updateFailure({ code: 'NO_SPACE', required: 1048576 }), /1.0 MiB/);
+  assert.match(updateFailure({ code: 'LIBRARY_SPACE', required: 2097152 }), /曲库.*2\.0 MiB/);
 });

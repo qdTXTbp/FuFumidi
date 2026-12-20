@@ -1,5 +1,6 @@
 // 音乐分析辅助（从 legacy FuFumidi.html 抽取，行为一致，图表适配主题）
 import { t } from './i18n.js';
+import { measureMap } from './measure_map.js';
 import { KEY_NAME, noteName, clamp } from './util.js';
 
 function cssVar(name, fb) {
@@ -10,22 +11,21 @@ function cssVar(name, fb) {
 }
 
 export function detectKey(notes) {
-  const k = detectKeySpec(notes);
-  return KEY_NAME[k.root] + ' ' + t(k.mode === 'major' ? '大调' : '小调');
+  const key = detectKeySpec(notes);
+  return key ? keySpecLabel(key) : '—';
 }
 
-/** 调性（结构化）：供编辑器「按分析结果设调」直接使用 */
+// Relative major/minor have the same pitch classes. Use sounding duration and
+// the same tonic profiles as the modulation windows, not scale membership.
 export function detectKeySpec(notes) {
-  const h = new Array(12).fill(0);
-  for (const n of notes) h[n.midi % 12]++;
-  const major = [0, 2, 4, 5, 7, 9, 11], minor = [0, 2, 3, 5, 7, 8, 10];
-  let best = null;
-  for (let r = 0; r < 12; r++) for (const [mode, set] of [['major', major], ['minor', minor]]) {
-    let sc = 0;
-    for (let pc = 0; pc < 12; pc++) sc += h[pc] * (set.includes((pc - r + 12) % 12) ? 1 : -0.3);
-    if (!best || sc > best.sc) best = { root: r, mode, sc };
+  const chroma = new Array(12).fill(0);
+  for (const n of notes) {
+    if (!Number.isInteger(n?.midi) || n.midi < 0 || n.midi > 127) continue;
+    const duration = n.end - n.start;
+    chroma[n.midi % 12] += Number.isFinite(duration) ? Math.max(0, duration) : 1;
   }
-  return { root: best.root, mode: best.mode };
+  if (chroma.filter(n => n > 0).length < 3 || Math.max(...chroma) === Math.min(...chroma)) return null;
+  return rankKeys(chroma);
 }
 
 export function maxPolyphony(notes) {
@@ -64,8 +64,8 @@ function scoreChord(pc, total, root, set) {
   return { sc: inSum / set.length + pc[root] * 0.35 - outSum * 0.45, cover: inSum / total };
 }
 
-export function detectChords(song) {
-  const { perBar } = barChordScan(song);
+export function detectChords(song, scan = barChordScan(song)) {
+  const { perBar } = scan;
   const map = new Map();
   for (const f of perBar) {
     if (!f) continue;
@@ -79,31 +79,59 @@ export function detectChords(song) {
 }
 
 /** 逐小节和弦扫描：返回每小节的最优和弦（无音符的小节为 null） */
-function barChordScan(song) {
-  const tpb = song.tpb;
-  const sig = song.sigMap[0] || { num: 4 };
-  const barTicks = tpb * (sig.num || 4);
-  const bars = Math.min(8192, Math.max(1, Math.ceil(song.totalTicks / barTicks)));
-  // 大文件保护：先按小节分批，仅对音符实际覆盖的小节累计（而非「每小节扫全量音符」），
-  // 长音（跨 >3 小节）近似归属起音小节，避免病态文件退化为 O(小节×音符)。
-  const buckets = new Array(bars).fill(0).map(() => new Array(12).fill(0));
-  const bassPc = new Array(bars).fill(-1);   // 每小节最低音的 pitch class（用于转位判定）
-  const bassMidi = new Array(bars).fill(127);
-  for (const tr of song.tracks) for (const n of tr.notes) {
-    const b0 = Math.floor(n.start / barTicks);
-    if (b0 >= bars) continue;
-    const pc = n.midi % 12;
-    if (n.midi < bassMidi[b0]) { bassMidi[b0] = n.midi; bassPc[b0] = pc; }
-    const b1 = Math.min(bars - 1, Math.floor((n.end - 1) / barTicks));
-    const hi = Math.min(b1, b0 + 3); // 长音跨度封顶，只累计起音附近小节
-    for (let b = b0; b <= hi; b++) {
-      const start = Math.max(n.start, b * barTicks), end = Math.min(n.end, (b + 1) * barTicks);
-      if (end > start) buckets[b][pc] += end - start;
+export function barChordScan(song) {
+  const map = measureMap(song);
+  const bars = Math.min(8192,map.count);
+  // Count partial bars exactly. For the fully covered interior, start/end deltas
+  // avoid rescanning every sustained note per measure, even across meter changes.
+  const measures = Array.from({length: bars}, (_, b) => map.at(b));
+  const buckets = Array.from({length: bars}, () => new Float64Array(12));
+  const bass = new Uint8Array(bars).fill(128);
+  const energy = new Float64Array(bars);
+  const velocityDelta = new Float64Array(bars);
+  let heldDelta;
+  function edge(b, n, vel, pitched) {
+    const measure = measures[b];
+    const ticks = Math.min(n.end, measure.end) - Math.max(n.start, measure.start);
+    if (!(ticks > 0)) return;
+    energy[b] += ticks * vel;
+    if (pitched) {
+      buckets[b][n.midi % 12] += ticks;
+      bass[b] = Math.min(bass[b], n.midi);
     }
   }
+  for (const tr of song.tracks) for (const n of tr.notes) {
+    if (!(n.end > n.start)) continue;
+    const first = map.indexAt(n.start);
+    if (first >= bars) continue;
+    const last = Math.min(bars - 1, map.indexAt(Math.max(n.start, n.end - 1)));
+    const vel = n.vel ?? 100;
+    const pitched = !tr.isDrum && Number.isInteger(n.midi) && n.midi >= 0 && n.midi < 128;
+    edge(first, n, vel, pitched);
+    if (first === last) continue;
+    edge(last, n, vel, pitched);
+    if (last <= first + 1) continue;
+    velocityDelta[first + 1] += vel;
+    velocityDelta[last] -= vel;
+    if (pitched) {
+      heldDelta ??= new Int32Array(bars * 128);
+      heldDelta[(first + 1) * 128 + n.midi]++;
+      heldDelta[last * 128 + n.midi]--;
+    }
+  }
+  const held = new Int32Array(128);
+  let velocity = 0;
   const perBar = new Array(bars).fill(null);
   for (let b = 0; b < bars; b++) {
     const pc = buckets[b];
+    velocity += velocityDelta[b];
+    energy[b] = (energy[b] + velocity * measures[b].length) / 100;
+    if (heldDelta) for (let midi = 0; midi < 128; midi++) {
+      held[midi] += heldDelta[b * 128 + midi];
+      if (!held[midi]) continue;
+      pc[midi % 12] += held[midi] * measures[b].length;
+      bass[b] = Math.min(bass[b], midi);
+    }
     let total = 0;
     for (let i = 0; i < 12; i++) total += pc[i];
     if (total <= 0) continue;
@@ -113,9 +141,9 @@ function barChordScan(song) {
       if (cover < 0.5) continue;             // 置信度门槛：和弦内音须占多数权重
       if (!best || sc > best.sc) best = { r, tp, sc, cover };
     }
-    if (best) perBar[b] = { bar: b + 1, r: best.r, suffix: best.tp.suffix, set: best.tp.s, sc: best.sc, bass: bassPc[b] };
+    if (best) perBar[b] = { bar: b + 1, r: best.r, suffix: best.tp.suffix, set: best.tp.s, sc: best.sc, bass: bass[b] < 128 ? bass[b] % 12 : -1 };
   }
-  return { bars, barTicks, perBar };
+  return { bars, map, perBar, energy };
 }
 
 /**
@@ -123,15 +151,15 @@ function barChordScan(song) {
  * 返回 [{ bar, tick, endTick, name, root, suffix, pcs }]，仅含有音符的小节。
  */
 export function detectChordTrack(song) {
-  const { barTicks, perBar } = barChordScan(song);
+  const { map, perBar } = barChordScan(song);
   const out = [];
   for (const f of perBar) {
     if (!f) continue;
     const pcs = [...new Set(f.set.map(d => (f.r + d) % 12))];
     out.push({
       bar: f.bar,
-      tick: (f.bar - 1) * barTicks,
-      endTick: f.bar * barTicks,
+      tick: map.at(f.bar-1).start,
+      endTick: map.at(f.bar-1).end,
       name: KEY_NAME[f.r] + f.suffix,
       root: f.r, suffix: f.suffix, pcs,
     });
@@ -225,19 +253,21 @@ export function durationBin(beats) {
 }
 
 // 与 legacy 相同的通用分析：返回完整统计对象
-export function analyzeSong(song) {
+export function analyzeSong(song, scan = barChordScan(song)) {
   const all = [];
   for (const tr of song.tracks) for (const n of tr.notes) all.push(n);
-  const sig = song.sigMap[0];
+  const map = measureMap(song);
+  const sig = song.sigMap?.[0] || {num:4,den:4};
   let lo = 127, hi = 0;
   for (const n of all) { if (n.midi < lo) lo = n.midi; if (n.midi > hi) hi = n.midi; }
   const avg = song.totalSec ? all.length / song.totalSec : 0;
-  const key = detectKey(all);
+  const pitched = song.tracks.filter(tr => !tr.isDrum).flatMap(tr => tr.notes);
+  const keySpec = detectKeySpec(pitched);
+  const key = keySpec ? keySpecLabel(keySpec) : '—';
   const maxP = maxPolyphony(all);
   const drums = song.tracks.filter(tr => tr.isDrum).length;
-  const chords = detectChords(song);
-  const keyRoot = (key || '').split(' ')[0];
-  const rootPc = KEY_NAME.indexOf(keyRoot);
+  const chords = detectChords(song, scan);
+  const rootPc = keySpec?.root ?? null;
 
   // 各分布
   const pitch = new Array(12).fill(0);
@@ -248,15 +278,15 @@ export function analyzeSong(song) {
   for (const n of all) dur[durationBin((n.end - n.start) / song.tpb)]++;
 
   // 小节密度
-  const sigN = sig.num || 4, barTicks = song.tpb * sigN;
-  const fullBars = Math.min(20000, Math.max(1, Math.ceil(song.totalTicks / barTicks)));
+  const barTicks = map.at(0).length;
+  const fullBars = Math.min(20000,map.count);
   const dens = new Array(fullBars).fill(0);
-  for (const n of all) { const bi = Math.floor(n.start / barTicks); if (bi < fullBars) dens[bi]++; }
+  for (const n of all) { const bi = map.indexAt(n.start); if (bi < fullBars) dens[bi]++; }
 
   // 离调/错音
-  const major = [0, 2, 4, 5, 7, 9, 11];
-  const off = all.filter(n => !major.includes(((n.midi % 12) - rootPc + 12) % 12));
-  const offBars = [...new Set(off.map(n => Math.floor(n.start / Math.max(1, barTicks)) + 1))].sort((a, b) => a - b).slice(0, 8);
+  const scale = !keySpec ? [] : keySpec.mode === 'minor' ? [0,2,3,5,7,8,10] : [0,2,4,5,7,9,11];
+  const off = !keySpec ? [] : pitched.filter(n => !scale.includes(((n.midi % 12) - rootPc + 12) % 12));
+  const offBars = [...new Set(off.map(n => map.indexAt(n.start) + 1))].sort((a, b) => a - b).slice(0, 8);
   const offNames = [...new Set(off.map(n => noteName(n.midi)))].slice(0, 8).join(t('、'));
 
   // 节奏稳定性
@@ -277,9 +307,9 @@ export function analyzeSong(song) {
   const velCurve = bins.map((b, i) => counts[i] ? b / counts[i] / 127 : 0.3);
 
   return {
-    all: all.length, sig, lo, hi, avg, key, maxP, drums,
+    all: all.length, sig, lo, hi, avg, key, keySpec, maxP, drums,
     pitch, vel, dur, dens, chords, off, offBars, offNames, humanPct, velCurve,
-    barTicks, rootPc,
+    barTicks, rootPc, scale, pitchedCount: pitched.length,
   };
 }
 
@@ -302,6 +332,45 @@ function _pearson(a, b) {
   return den > 0 ? num / den : 0;
 }
 
+const profiles = Array.from({ length: 12 }, (_, root) =>
+  [['major', KS_MAJOR], ['minor', KS_MINOR]].map(([mode, weights]) => ({
+    root, mode, values: weights.map((_, pc) => weights[(pc - root + 12) % 12]),
+  }))).flat();
+
+function rankKeys(chroma) {
+  let best = null, second = null;
+  for (const {root, mode, values} of profiles) {
+    const score = _pearson(chroma, values);
+    if (!best || score > best.score) {
+      second = best;
+      best = {root, mode, score};
+    } else if (!second || score > second.score) second = {root, mode, score};
+  }
+  const rounded = n => Math.round(n * 1000) / 1000;
+  return {...best, score: rounded(best.score), margin: rounded(best.score - second.score),
+    alternative: {...second, score: rounded(second.score)}};
+}
+
+// Integral of sounding notes up to tick, tracked independently at both edges.
+// Start events at the right edge and end events at the left edge do not count.
+function chromaCursor(starts, ends, right) {
+  const active = new Array(12).fill(0), sum = new Array(12).fill(0);
+  let a = 0, b = 0;
+  return tick => {
+    while (a < starts.length && starts[a].start < tick) {
+      const note = starts[a++], pc = note.midi % 12;
+      active[pc]++;
+      sum[pc] -= note.start;
+    }
+    while (b < ends.length && ends[b].end <= tick) {
+      const note = ends[b++], pc = note.midi % 12;
+      active[pc]--;
+      sum[pc] += note.end;
+    }
+    return { count: right ? a : b, total: sum.map((n, i) => n + active[i] * tick) };
+  };
+}
+
 /** 转调滑窗：按 windowBeats 长度 / hopBeats 步进，对每个窗口做 K-S 调性匹配。
  *  返回 [{ startTick, endTick, root, mode, score, margin }]（margin = 最佳与次佳相关系数差，低置信窗口自行过滤） */
 export function detectKeyWindows(notes, opts = {}) {
@@ -309,37 +378,23 @@ export function detectKeyWindows(notes, opts = {}) {
   const windowBeats = Math.max(2, Number(opts.windowBeats) || 16);
   const hopBeats = Math.max(1, Number(opts.hopBeats) || Math.max(1, Math.round(windowBeats / 2)));
   const minNotes = Math.max(1, Number(opts.minNotes) || 6);
-  const list = Array.isArray(notes) ? notes.filter((n) => n && Number.isFinite(n.start) && Number.isFinite(n.end)) : [];
+  const list = Array.isArray(notes) ? notes.filter(n => n && Number.isFinite(n.start) &&
+    Number.isFinite(n.end) && n.end > n.start && Number.isInteger(n.midi) && n.midi >= 0 && n.midi <= 127) : [];
   if (!list.length) return [];
   const winTicks = Math.round(windowBeats * tpb), hopTicks = Math.round(hopBeats * tpb);
-  const endAll = Math.max.apply(null, list.map((n) => n.end));
+  const starts = list.sort((a, b) => a.start - b.start);
+  const ends = [...starts].sort((a, b) => a.end - b.end);
+  const endAll = ends.at(-1).end;
+  const left = chromaCursor(starts, ends, false), right = chromaCursor(starts, ends, true);
   const out = [];
   for (let start = 0; start < endAll; start += hopTicks) {
     const end = start + winTicks;
-    const chroma = new Array(12).fill(0);
-    let count = 0, total = 0;
-    for (const n of list) {
-      const ov = Math.min(end, n.end) - Math.max(start, n.start);
-      if (ov <= 0) continue;
-      chroma[((n.midi % 12) + 12) % 12] += ov;
-      total += ov; count += 1;
-    }
-    if (count < minNotes || total <= 0) continue;
-    let best = null, second = null;
-    for (let r = 0; r < 12; r++) {
-      for (const [mode, prof] of [['major', KS_MAJOR], ['minor', KS_MINOR]]) {
-        const tmpl = new Array(12).fill(0);
-        for (let pc = 0; pc < 12; pc++) tmpl[pc] = prof[((pc - r) % 12 + 12) % 12];
-        const sc = _pearson(chroma, tmpl);
-        if (!best || sc > best.score) { second = best; best = { root: r, mode, score: sc }; }
-        else if (!second || sc > second.score) second = { root: r, mode, score: sc };
-      }
-    }
-    out.push({
-      startTick: start, endTick: end, root: best.root, mode: best.mode,
-      score: Math.round(best.score * 1000) / 1000,
-      margin: Math.round(((best.score - (second ? second.score : 0))) * 1000) / 1000,
-    });
+    const a = left(start), b = right(end);
+    if (b.count - a.count < minNotes) continue;
+    const chroma = b.total.map((value, i) => value - a.total[i]);
+    if (chroma.filter(n => n > 0).length < 3) continue;
+    const {root, mode, score, margin} = rankKeys(chroma);
+    out.push({startTick: start, endTick: end, root, mode, score, margin});
   }
   return out;
 }
@@ -351,34 +406,16 @@ export function detectModulations(notes, opts = {}) {
   const out = [];
   for (const w of wins) {
     const last = out[out.length - 1];
-    if (last && last.root === w.root && last.mode === w.mode) {
+    if (last && w.startTick <= last.endTick && last.root === w.root && last.mode === w.mode) {
       last.endTick = Math.max(last.endTick, w.endTick);
       last.windows += 1;
+      last.margin = Math.min(last.margin,w.margin);
       last.score = Math.round(((last.score * (last.windows - 1) + w.score) / last.windows) * 1000) / 1000;
     } else {
-      out.push({ startTick: w.startTick, endTick: w.endTick, root: w.root, mode: w.mode, score: w.score, windows: 1 });
+      out.push({ startTick: w.startTick, endTick: w.endTick, root: w.root, mode: w.mode, score: w.score, margin:w.margin, windows: 1 });
     }
   }
   return out;
-}
-
-/** 逐小节能量（时长 × 力度）与和弦标签，供段落聚类用 */
-function barEnergyScan(song) {
-  const tpb = song.tpb || 480;
-  const sig = (song.sigMap && song.sigMap[0]) || { num: 4 };
-  const barTicks = Math.max(1, Math.round(tpb * (sig.num || 4) * 4 / ((sig.den || 4))));
-  const bars = Math.min(8192, Math.max(1, Math.ceil((song.totalTicks || barTicks) / barTicks)));
-  const energy = new Array(bars).fill(0);
-  for (const tr of song.tracks || []) for (const n of tr.notes || []) {
-    const b0 = Math.floor(n.start / barTicks);
-    if (b0 >= bars) continue;
-    const b1 = Math.min(bars - 1, Math.floor(Math.max(n.start, n.end - 1) / barTicks));
-    for (let b = b0; b <= b1; b++) {
-      const ov = Math.min(n.end, (b + 1) * barTicks) - Math.max(n.start, b * barTicks);
-      if (ov > 0) energy[b] += ov * (n.vel == null ? 100 : n.vel) / 100;
-    }
-  }
-  return { bars, barTicks, energy };
 }
 
 /**
@@ -388,8 +425,7 @@ function barEnergyScan(song) {
 export function detectSegments(song, opts = {}) {
   if (!song) return [];
   const minBars = Math.max(1, Number(opts.minBars) || 2);
-  const { barTicks, perBar } = barChordScan(song);
-  const { energy } = barEnergyScan(song);
+  const { map, perBar, energy } = opts.scan || barChordScan(song);
   // 空曲目（没有音符也没有和弦）返回空数组，别造一个空段
   if (!energy.some((e) => e > 0) && !perBar.some(Boolean)) return [];
   const bars = energy.length;
@@ -426,7 +462,7 @@ export function detectSegments(song, opts = {}) {
     for (let b = s.barStart; b <= s.barEnd; b++) e += energy[b] || 0;
     return {
       startBar: s.barStart + 1, endBar: s.barEnd + 1,
-      startTick: s.barStart * barTicks, endTick: (s.barEnd + 1) * barTicks,
+      startTick: map.at(s.barStart).start, endTick: map.at(s.barEnd).end,
       label: first ? (first === lastC ? first : first + ' → ' + lastC) : '',
       energy: Math.round(e * 10) / 10,
       chords,

@@ -20,6 +20,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { safeExtractAllTo } = require('./zip-safe');
 const Paths = require('./paths');
+const createFastDownload = require('./fast-download');
 const Registry = require('./plugin-registry');
 const Signature = require('./plugin-signature');
 const { PLUGIN_API_VERSION, apiCompatible, apiSummary } = require('../plugin-contract');
@@ -135,7 +136,7 @@ function listInstalled(userPluginsDir) {
  * @returns {{ok:true, token:string, ...}} 待安装信息
  */
 async function download(opts) {
-  const { baseUrl, slug, version, timeoutMs = 120000, publicKey = '' } = opts || {};
+  const { baseUrl, slug, version, timeoutMs = 120000 } = opts || {};
   if (!baseUrl || !slug) return { ok: false, error: '缺少 baseUrl 或 slug' };
 
   const url = new URL(
@@ -146,48 +147,37 @@ async function download(opts) {
   if (version) url.searchParams.set('version', version);
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  const started = Date.now();
-  let res;
+  const cancel = () => ctrl.abort();
+  if (opts.signal?.aborted) return { ok: false, code: 'CANCELED' };
+  opts.signal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, timeoutMs);
   try {
-    res = await fetch(url.toString(), {
-      signal: ctrl.signal,
-      headers: { Accept: 'application/zip' },
+    const dl = opts.downloader || createFastDownload({ fs, path });
+    const res = await dl.downloadBuffer({
+      url: url.toString(), headers: { Accept: 'application/zip' }, ctrl,
+      maxBytes: MAX_DOWNLOAD_BYTES, onProgress: opts.onProgress,
     });
+    if (opts.signal?.aborted) return { ok: false, code: 'CANCELED' };
+    const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!res.ok || (ctype && !ctype.includes('zip') && !ctype.includes('octet-stream'))) {
+      let detail = '';
+      if (res.bytes.length <= 65536) {
+        try { detail = String(JSON.parse(res.bytes.toString('utf8')).error || '').slice(0, 300); }
+        catch (error) { /* 网关可能返回 HTML，保留 HTTP 状态。 */ }
+      }
+      return { ok: false, error: detail || (res.ok ? '平台返回的不是插件包' : '下载失败（HTTP ' + res.status + '）') };
+    }
+    if (!res.bytes.length) return { ok: false, error: '下载到的包是空的' };
+    return stagePackage(res.bytes, { ...opts, serverVersion: version || res.headers.get('x-plugin-version') });
   } catch (e) {
+    if (opts.signal?.aborted) return { ok: false, code: 'CANCELED' };
+    if (ctrl.signal.aborted) return { ok: false, code: 'TIMEOUT', error: '下载超时' };
+    if (e?.code === 'TOO_LARGE') return { ok: false, code: e.code, error: '插件包超过 ' + MAX_DOWNLOAD_BYTES / 1024 / 1024 + 'MB 上限' };
+    return { ok: false, error: '下载失败：' + (e?.message || e) };
+  } finally {
     clearTimeout(timer);
-    return { ok: false, error: e && e.name === 'AbortError' ? '下载超时' : ('下载失败：' + (e && e.message || e)) };
+    opts.signal?.removeEventListener('abort', cancel);
   }
-  clearTimeout(timer);
-
-  if (!res.ok) {
-    let detail = '';
-    try { detail = (await res.json()).error || ''; } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    return { ok: false, error: detail || ('下载失败（HTTP ' + res.status + '）') };
-  }
-
-  // 平台出错时可能仍返回 200 + JSON（网关改写等），先看内容类型，
-  // 否则会把一段 JSON 当 zip 存下来，报「压缩包无法读取」这种让人摸不着头脑的错
-  const ctype = String(res.headers.get('content-type') || '').toLowerCase();
-  if (ctype && !ctype.includes('zip') && !ctype.includes('octet-stream')) {
-    let detail = '';
-    try { detail = (await res.clone().json()).error || ''; } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    return { ok: false, error: detail || ('平台返回的不是插件包（Content-Type: ' + ctype + '）') };
-  }
-
-  // 先看 Content-Length，超限就直接拒绝，不浪费带宽
-  const declared = Number(res.headers.get('content-length') || 0);
-  if (declared && declared > MAX_DOWNLOAD_BYTES) {
-    return { ok: false, error: `插件包超过 ${MAX_DOWNLOAD_BYTES / 1024 / 1024}MB 上限` };
-  }
-
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length === 0) return { ok: false, error: '下载到的包是空的' };
-  if (buf.length > MAX_DOWNLOAD_BYTES) {
-    return { ok: false, error: `插件包超过 ${MAX_DOWNLOAD_BYTES / 1024 / 1024}MB 上限` };
-  }
-
-  return stagePackage(buf, { ...opts, serverVersion: version || res.headers.get("x-plugin-version") });
 }
 
 function importLocal(opts) {
@@ -499,7 +489,7 @@ async function install(opts) {
         if (settings !== undefined) opts.restoreSettings(id, settings);
         Registry.restore(userPluginsDir, id, previous);
       }
-      if (opts.reload) await opts.reload();
+      if (opts.reload) await opts.reload(id, info.existing?.dir);
       fs.rmSync(destDir, { recursive: true, force: true });
     } catch (rollbackError) {
       return { ok: false, code: 'ROLLBACK_FAILED', error: String(rollbackError.message || rollbackError) };
@@ -555,7 +545,7 @@ async function rollback(opts) {
     await opts.beforeReplace(id);
     opts.restoreSettings(id, settings);
     Registry.restore(root, id, current);
-    await opts.reload();
+    await opts.reload(id, path.resolve(root, current.dir));
     return { ok: false, code: 'ROLLBACK_FAILED', error: error.message };
   }
 }

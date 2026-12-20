@@ -69,7 +69,12 @@ def plan_preview(phrases: Sequence, cache_dir: Optional[str],
 
 def _cache_hit(phrase, cache_dir: str, depth: float, steps: int,
                vocoder: Optional[str] = None) -> bool:
-    name = phrase_cache_name(phrase.hash, depth, steps, vocoder)
+    from diffsinger.config import DsAcousticConfig, resolve_depth
+    singer = getattr(phrase, 'singer', None)
+    acoustic = getattr(singer, 'acoustic', None)
+    if isinstance(acoustic, DsAcousticConfig):
+        depth = resolve_depth(acoustic, depth)
+    name = phrase_cache_name(phrase.hash, depth, steps, vocoder, singer)
     return os.path.isfile(os.path.join(cache_dir, name))
 
 

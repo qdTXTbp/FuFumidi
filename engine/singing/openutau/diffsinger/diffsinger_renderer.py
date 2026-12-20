@@ -68,7 +68,7 @@ class DiffsingerIRenderer(IRenderer):
     def __init__(self, merge_nearby_phrases: bool = False,
                  depth: float = 1.0, steps: int = 20,
                  cache_dir: Optional[str] = None,
-                 vocoder: Optional[str] = None):
+                 vocoder: Optional[str] = None, providers=None):
         """
         * `merge_nearby_phrases` ← `Preferences.Default.DiffSingerMergeNearbyPhrases`
           （`DiffSingerRenderer.cs:98`）。关着时**按音素间隙切句**。
@@ -82,6 +82,8 @@ class DiffsingerIRenderer(IRenderer):
         self.steps = int(steps)
         self.cache_dir = cache_dir
         self.vocoder = vocoder or None
+        self.providers = providers
+        self.cache_hits = 0
 
     # ---------------------------------------------------------------- 基本属性
 
@@ -189,9 +191,13 @@ class DiffsingerIRenderer(IRenderer):
                 _log('failed to read cached render, re-rendering: %s' % wav_path)
 
         if samples is None:
-            samples = await _render_phrase_audio(phrase, progress, cancellation)
+            samples = await _render_phrase_audio(
+                phrase, progress, cancellation, providers=self.providers,
+                vocoder=self.vocoder, depth=self.depth, steps=steps)
             if samples is not None and wav_path:
                 _write_wav_mono(wav_path, samples)
+        else:
+            self.cache_hits += 1
 
         if samples is not None:
             # ★ 对应 :142-144 —— ApplyDynamics 在**缓存写盘之后**。
@@ -209,6 +215,10 @@ class DiffsingerIRenderer(IRenderer):
 
     def _resolve_depth(self, singer) -> float:
         """对应 `DiffSingerRenderer.cs:112-122`。"""
+        from diffsinger.config import DsAcousticConfig, resolve_depth
+        acoustic = getattr(singer, 'acoustic', None)
+        if isinstance(acoustic, DsAcousticConfig):
+            return resolve_depth(acoustic, self.depth)
         cfg = getattr(singer, 'ds_config', None)
         use_var = getattr(cfg, 'use_variable_depth', None) if cfg is not None else None
         if use_var is None:
@@ -219,10 +229,6 @@ class DiffsingerIRenderer(IRenderer):
         # ★ 复用 `diffsinger.config.resolve_depth`（已照搬 DiffSingerConfig.cs:70 的
         #   `maxDepth => useContinuousAcceleration ? _maxDepth : _maxDepth/1000.0`
         #   与 DiffSingerRenderer.cs:112-122 的 `min(preferred, maxDepth)`）
-        from diffsinger.config import resolve_depth
-        cfg = getattr(singer, 'ds_config', None)
-        if cfg is None:
-            return self.depth
         return resolve_depth(_as_acoustic_config(cfg), self.depth)
 
     def _cache_path(self, phrase, depth: float, steps: int) -> Optional[str]:
@@ -231,7 +237,7 @@ class DiffsingerIRenderer(IRenderer):
             return None
         return os.path.join(
             self.cache_dir,
-            phrase_cache_name(phrase.hash, depth, steps, self.vocoder))
+            phrase_cache_name(phrase.hash, depth, steps, self.vocoder, getattr(phrase, 'singer', None)))
 
     # ---------------------------------------------------------------- dynamics
 
@@ -293,11 +299,11 @@ class DiffsingerIRenderer(IRenderer):
             raise ValueError('该声库没有 dspitch/（无音高预测器）—— '
                              '这是编辑功能，渲染本身不需要它')
         warn_list: list = []
-        g2p, _ = load_ds_g2p(load_singer(vb_dir).dur.root, 'zh', warn_list)
-        singer = load_singer(vb_dir)
+        singer = load_singer(vb_dir, self.vocoder)
+        g2p, _ = load_ds_g2p(singer.dur.root, 'zh', warn_list)
         res = PE.load_rendered_pitch(
             singer, cfg, phrase, phrase.notes, singer.phoneme_tokens, g2p,
-            resolve_providers('cpu'), pitch_steps=pitch_steps,
+            self.providers or resolve_providers('cpu'), pitch_steps=pitch_steps,
             fast_realtime=fast_realtime)
         sel = set(selected_note_positions or ())
         pitd = PE.pitch_result_to_pitd(res, phrase, 0, list(phrase.pitches))
@@ -378,7 +384,8 @@ def _write_wav_mono(path: str, samples) -> None:
         w.writeframes(frames)
 
 
-async def _render_phrase_audio(phrase, progress=None, cancellation=None):
+async def _render_phrase_audio(phrase, progress=None, cancellation=None, *,
+                               providers=None, vocoder=None, depth=1.0, steps=20):
     """调 `diffsinger` 包渲染**单个** phrase 的 B 层 → float32 采样。
 
     ★ 这里只跑 B 层：A 层（dsdur 的 linguistic + dur + 对齐算法）在
@@ -397,8 +404,10 @@ async def _render_phrase_audio(phrase, progress=None, cancellation=None):
 
     def _work():
         vb_dir = _singer_dir(phrase.singer)
-        singer = load_singer(vb_dir)
-        frame_ms = 1000.0 * float(singer.vocoder.hop_size) / float(singer.vocoder.sample_rate)
+        # The adapter already holds the exact request-specific singer. Reusing
+        # it preserves speaker/vocoder choices and avoids a bank scan per phrase.
+        from .session import SingerAdapter
+        singer = phrase.singer if isinstance(phrase.singer, SingerAdapter) else load_singer(vb_dir, vocoder)
 
         ac = singer.acoustic
         dp = ds_renderer.Phrase(
@@ -423,7 +432,7 @@ async def _render_phrase_audio(phrase, progress=None, cancellation=None):
         )
         from diffsinger.session import resolve_providers
         samples, sr = ds_renderer.render_phrase(
-            singer, dp, resolve_providers('cpu'),
+            singer, dp, providers or resolve_providers('cpu'), depth=depth, steps=steps,
             variance_cfg=ds_variance.load_variance(vb_dir))
         return samples, sr
 

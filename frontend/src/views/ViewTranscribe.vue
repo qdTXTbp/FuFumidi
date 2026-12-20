@@ -1,11 +1,13 @@
 <script setup>
-import { engineHint, executionLabel } from '../core/engineHint.js';
+import { engineHint, executionLabel, executionRequestedLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
 import { themeColor } from '../core/palette.js';
 // 转录视图：音频 → MIDI（本地 Python 引擎，桌面端通过 fuBridge 桥接）
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import Icon from '../components/Icon.vue';
 import LogPanel from '../components/LogPanel.vue';
+import AiStudio from '../components/AiStudio.vue';
+import StudioMidiButton from '../components/StudioMidiButton.vue';
 import { useAppStore } from '../stores/app';
 import { usePlaylistStore } from '../stores/playlist';
 import { clamp, esc, fmtTime } from '../core/util.js';
@@ -115,7 +117,7 @@ void (async () => {
     const b = window.fuBridge;
     if (b && typeof b.gpuStatus === 'function') {
       const st = await b.gpuStatus();
-      cudaReady.value = !!(st && (st.cudaActive || st.cuda));
+      cudaReady.value = !!(st && (st.cudaActive ?? st.cuda));
     }
   } catch (e) { /* 取不到就当没有，提示会显示出来，不会误报可用 */ }
 })();
@@ -140,6 +142,7 @@ const bassBoost = ref(false);            // 低音增强（仅 basic 子模型�
 // 开了以后同一音符可以挂多条弯音（颤音/滑音），**会真的落进导出的 MIDI**。
 // 默认关 —— 对钢琴/鼓这类素材它只会让 MIDI 多出大量无用事件。
 const pitchBends = ref(false);
+const suppressOctaves = ref(false);
 // ④ 批 A：引擎早就有、界面一直没入口的模型选项。默认值一律保持「原来的行为」，
 // 所以不碰这些控件时输出与旧版一致（质量相关的开关默认关，见计划文档 §6）。
 const maxFreq = ref(0);                  // 最高音高 Hz（仅 basic，0 = 不限制）：滤掉高频噪声/镲片串音
@@ -163,6 +166,8 @@ const lastSource = ref('');
 const quality = ref(null);
 let srcAudio = null;
 const doneInfo = ref('');
+const basicDevice = ref('auto');
+const gpuState = ref(null);
 const gpuInfo = ref('');
 const gpuDetail = ref('');          // 驱动版本 / 共享显存回退支持（P2 驱动检测）
 const umBusy = ref(false);
@@ -382,23 +387,29 @@ async function pickSepFile() {
   if (bridge && bridge.pickAudio) { try { const p = await bridge.pickAudio(); if (p && !sepBusy.value) { sepOutputs.value = []; sepOutDir.value = ''; sepFile.value = p; sepDur.value = 0; decodeSepDur(p); } } catch (e) {} }
   else toast(t('请使用桌面版 FuFumidi 选择音频'), 'warn');
 }
+let sepProbeId = 0;
 async function decodeSepDur(p) {
+  const id = ++sepProbeId;
+  const current = () => id === sepProbeId && sepFile.value === p;
   // ★ 先问主进程（ffmpeg 读头信息，毫秒级、不占内存）。以前无条件 readBinary + decodeAudioData：
   //   1.4 GB 的演唱会 flac 会把整文件读进渲染进程再解码，界面直接假死（长音频分离必踩）。
   try {
     if (bridge && bridge.audioDuration) {
       const r = await bridge.audioDuration(p);
-      if (r && r.ok && r.seconds > 0) { sepDur.value = r.seconds; return; }
+      if (!current()) return;
+      if (r?.ok && Number.isFinite(r.seconds) && r.seconds > 0) { sepDur.value = r.seconds; return; }
     }
   } catch (e) {}
   // 兜底：只有拿不到时长的小文件才走解码（>48MB 直接放弃，别把内存撑爆）
   try {
-    const buf = await bridge.readBinary(p); if (!buf) return;
+    if (!current()) return;
+    const buf = await bridge.readBinary(p, 48 * 1024 * 1024);
+    if (!current() || !buf) return;
     // IPC 返回 ArrayBuffer（只有 byteLength）；用 .length 比较恒为 false，会绕过 48MB 保护。
     const bufBytes = buf.byteLength ?? buf.length ?? 0;
     if (bufBytes > 48 * 1024 * 1024) return;
     const AC = window.AudioContext || window.webkitAudioContext; const actx = new AC();
-    await new Promise(res => { try { actx.decodeAudioData(buf.slice(0), ab => { sepDur.value = ab.duration || 0; res(); }, () => res()); } catch (e) { res(); } });
+    await new Promise(res => { try { actx.decodeAudioData(buf.slice(0), ab => { if (current()) sepDur.value = ab.duration || 0; res(); }, () => res()); } catch (e) { res(); } });
     if (actx.close) actx.close();
   } catch (e) {}
 }
@@ -409,7 +420,8 @@ const sepLong = computed(() => { const s = sepEstSec(); return !!s && s > 30 * 6
 const sepIsDenoise = computed(() => /^denoise[_-]/i.test(String(sepModel.value || '')));
 function sepEstSec() {
   if (!sepDur.value) return null;
-  const isGpu = !!gpuInfo.value;
+  // Free VRAM alone does not mean the separation model can run on a GPU.
+  const isGpu = /^(cuda|xpu|mps|privateuseone)(:|$)/.test(gpuState.value?.device || '');
   let rtf = isGpu ? 1.5 : 10;   // GPU(如 5060)≈0.65x 实时；CPU 兜底较大
   if (currentSep.value && /scnet|htdemucs|mdx23c|apollo/i.test(currentSep.value.arch || '')) rtf = isGpu ? 1.2 : 6;
   if (msTta.value) rtf *= 3;
@@ -1220,14 +1232,18 @@ async function probeEngine() {
     }
     if (p && p.gpu) {
       const g = p.gpu;
+      gpuState.value = g;
       let _base = '';
       if (g.rocm) _base = 'GPU · AMD (ROCm) ✓';
-      else if (g.cuda) _base = 'GPU · ' + (g.vendor === 'nvidia' ? 'NVIDIA' : 'CUDA') + ' ✓';
+      else if (g.cuda && g.cuda_usable !== false && g.arch_supported !== false) _base = 'GPU · ' + (g.vendor === 'nvidia' ? 'NVIDIA' : 'CUDA') + ' ✓';
+      else if (g.onnx_provider === 'CUDAExecutionProvider') _base = 'ONNX · CUDA ✓';
       else if (g.mps) _base = 'GPU · Apple (MPS) ✓';
-      else if (g.torch_directml || g.directml) _base = 'GPU · ' + (g.vendor === 'amd' ? 'AMD' : g.vendor === 'intel' ? 'Intel' : 'DirectML') + ' (DirectML) ✓';
+      else if (g.xpu) _base = 'GPU · Intel (XPU) ✓';
+      else if (g.onnx_provider === 'DmlExecutionProvider' && g.device === 'cpu') _base = 'ONNX · DirectML ✓';
+      else if (g.directml) _base = 'GPU · ' + (g.vendor === 'amd' ? 'AMD' : g.vendor === 'intel' ? 'Intel' : 'DirectML') + ' (DirectML) ✓';
       if (g.vram_total_mb) {
         const _gb = (x) => (Math.round(x / 102.4) / 10).toFixed(1);
-        _base += ' · 显存 ' + _gb(g.vram_free_mb || 0) + '/' + _gb(g.vram_total_mb) + ' GB 空闲';
+        _base += (_base ? ' · ' : '') + t('空闲显存') + ' ' + _gb(g.vram_free_mb || 0) + '/' + _gb(g.vram_total_mb) + ' GB';
       }
       gpuInfo.value = _base;
       const _parts = [];
@@ -1354,7 +1370,11 @@ function collectPresetParams() {
       melodia: !bassBoost.value,
       min_freq: iv(minFreq.value), max_freq: iv(maxFreq.value),
     });
-    if (umodel.value === 'basic') p.multiple_pitch_bends = pitchBends.value;
+    if (umodel.value === 'basic') {
+      p.multiple_pitch_bends = pitchBends.value;
+      p.suppress_octaves = suppressOctaves.value;
+      p.basic_device = basicDevice.value;
+    }
     // ★ MuScriptor 只传模型规格 + 两个官方可选参数（乐器组硬约束 / 解码方式）；
     //   其余全走官方默认值。解码默认 'greedy' 与官方 Quickstart 完全一致。
     if (umodel.value === 'muscriptor') {
@@ -1426,6 +1446,8 @@ function applyPresetParams(p, opts) {
   if (has('stem_format') && ['wav', 'flac', 'mp3'].indexOf(pr.stem_format) >= 0) stemFormat.value = pr.stem_format;
   if (has('tempo')) exportTempo.value = Math.max(0, Math.round(numOr('tempo', 0)));
   if (has('multiple_pitch_bends')) pitchBends.value = !!pr.multiple_pitch_bends;
+  if (has('suppress_octaves')) suppressOctaves.value = !!pr.suppress_octaves;
+  if (has('basic_device') || !keep || pr.model === 'basic') basicDevice.value = pr.basic_device === 'cpu' ? 'cpu' : 'auto';
   // 主旋律强化：新键 melodia，历史预设写 no_melodia（界面上的「低音增强」= 关掉 melodia）
   if (has('melodia')) bassBoost.value = pr.melodia === false;
   else if (has('no_melodia')) bassBoost.value = !!pr.no_melodia;
@@ -1623,7 +1645,9 @@ function collectParams() {
   // 默认值都保持原行为：不勾不改时发出去的请求与旧版一致。
   if (mode.value === 'universal') {
     if (exportTempo.value > 0) cfg.tempo = exportTempo.value;
+    if (umodel.value === 'basic') cfg.basic_device = basicDevice.value;
     if (umodel.value === 'basic' && pitchBends.value) cfg.multiple_pitch_bends = true;
+    if (umodel.value === 'basic' && suppressOctaves.value) cfg.suppress_octaves = true;
     if (umodel.value === 'basic' && maxFreq.value > 0) cfg.max_freq = maxFreq.value;
     if (umodel.value === 'basic' && minFreq.value > 0) cfg.min_freq = minFreq.value;
   }
@@ -1659,8 +1683,8 @@ async function decodeDuration(it) {
   } catch (e) {}
   if (!bridge.readBinary) return;
   try {
-    const buf = await bridge.readBinary(it.path);
-    if (!buf) return;
+    const buf = await bridge.readBinary(it.path, 48 * 1024 * 1024);
+    if (!buf || buf.byteLength > 48 * 1024 * 1024) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     const actx = new AC();
     await new Promise(res => {
@@ -2152,10 +2176,13 @@ onBeforeUnmount(() => {
         <div class="page-title">{{ t('转录') }}</div>
         <div class="page-sub">{{ t('音频转 MIDI · 本地 Python 引擎 · 离线完成') }}</div>
       </div>
-      <span v-if="gpuInfo" class="tag accent">{{ gpuInfo }}</span>
-      <span v-if="gpuDetail" class="tag" data-guide="gpu-detail" :title="gpuDetail">{{ gpuDetail }}</span>
+      <AiStudio :blocked="running || sepBusy || rf.busy" />
       <button class="btn sm ghost" @click="state.ui.settingsTab = 'gpu'; state.ui.settingsOpen = true">{{ t('GPU 加速') }}</button>
-      <span class="tag" :class="isDesktop ? '' : 'warn-tag'">{{ isDesktop ? t('桌面引擎就绪') : t('请使用桌面版') }}</span>
+      <div class="tr-device">
+        <span class="tag" :class="isDesktop ? '' : 'warn-tag'">{{ isDesktop ? t('桌面引擎就绪') : t('请使用桌面版') }}</span>
+        <span v-if="gpuInfo" class="tag accent">{{ gpuInfo }}</span>
+        <span v-if="gpuDetail" class="tag" data-guide="gpu-detail" :title="gpuDetail">{{ gpuDetail }}</span>
+      </div>
     </div>
 
     <!-- 音频选择：三种模式**同一个位置、同一套虚线框**（音频处理以前是自己一套图标行） -->
@@ -2239,13 +2266,16 @@ onBeforeUnmount(() => {
              @dragleave="trDragLeave($event)" @drop.stop.prevent="trDrop($event, it)" @dragend="trDragEnd()">
           <span class="tb-grip" :title="sort === 'default' ? t('拖动排序') : t('拖动排序需切回「默认顺序」')" aria-hidden="true">⋮⋮</span>
           <span class="tb-name" :title="it.path">{{ it.name }}
-            <small v-if="it.status === 'done' && it.execution" class="muted">{{ executionLabel(it.execution) }}</small>
+            <small v-if="it.status === 'done' && it.execution" class="muted">{{ [executionLabel(it.execution), executionRequestedLabel(it.execution)].filter(Boolean).join(' · ') }}</small>
             <small v-if="it.status === 'error'" class="tb-issue" :title="it.error">{{ engineHint(it.issue) || it.error }}</small>
           </span>
           <span class="tb-bar"><i :style="{ transform: 'scaleX(' + ((Math.round(it.progress || 0)) / 100) + ')' }"></i></span>
           <span class="tb-badge" :class="it.status">{{ statusTxt(it.status) }}{{ it.status === 'done' && it.note_count ? ' · ' + it.note_count : '' }}</span>
           <button v-if="it.status === 'error'" class="btn sm ghost" @click="retryItem(it)">{{ t('重试') }}</button>
-          <button v-else-if="it.status === 'done' && it.out" class="btn sm ghost" @click="addResultToProject(it)">{{ t('加入工程') }}</button>
+          <template v-else-if="it.status === 'done' && it.out">
+            <StudioMidiButton :path="it.out" />
+            <button class="btn sm ghost" @click="addResultToProject(it)">{{ t('作为新轨送到调教') }}</button>
+          </template>
           <button v-else-if="it.status === 'pending' || it.status === 'done' || it.status === 'canceled'" class="btn sm ghost danger" @click="removeItem(it)">{{ t('移除') }}</button>
         </div>
       </div>
@@ -2257,13 +2287,13 @@ onBeforeUnmount(() => {
     <div class="card tr-card">
       <div class="fb-label">{{ t('引擎模式') }}</div>
       <div class="tr-modes">
-        <button class="tr-mode" :class="{ active: mode === 'universal' }" data-guide="mode-universal" @click="onModeChange('universal')">
+        <button class="tr-mode" :class="{ active: mode === 'universal' }" :aria-pressed="mode === 'universal'" data-guide="mode-universal" @click="onModeChange('universal')">
           <b>{{ t('通用识别') }}</b><span>{{ t('任意歌曲 · 人声 · 多乐器') }}</span>
         </button>
-        <button class="tr-mode" :class="{ active: mode === 'piano' }" data-guide="mode-piano" @click="onModeChange('piano')">
+        <button class="tr-mode" :class="{ active: mode === 'piano' }" :aria-pressed="mode === 'piano'" data-guide="mode-piano" @click="onModeChange('piano')">
           <b>{{ t('钢琴专用') }}</b><span>{{ t('纯钢琴高精度 · 含踏板') }}</span>
         </button>
-        <button class="tr-mode" :class="{ active: mode === 'separate' }" data-guide="mode-separate" @click="onModeChange('separate')">
+        <button class="tr-mode" :class="{ active: mode === 'separate' }" :aria-pressed="mode === 'separate'" data-guide="mode-separate" @click="onModeChange('separate')">
           <b>{{ t('音频处理') }}</b><span>{{ t('选择处理模型 · 分离 / 修复') }}</span>
         </button>
       </div>
@@ -2281,6 +2311,14 @@ onBeforeUnmount(() => {
           <button class="fu-ctl tr-pill" :class="{ active: umodel === 'muscriptor' }" @click="umodel = 'muscriptor'">MuScriptor<i v-if="currentModelInstalled() !== null" class="fu-badge ms-badge" :class="currentModelInstalled() ? 'ok' : 'miss'">{{ currentModelInstalled() ? t('已下载') : t('未下载') }}</i></button>
           <button class="fu-ctl tr-pill" :class="{ active: umodel === 'yourmt3' }" @click="umodel = 'yourmt3'">YourMT3+<i v-if="modelInstalled('yourmt3') !== null" class="fu-badge ms-badge" :class="modelInstalled('yourmt3') ? 'ok' : 'miss'">{{ modelInstalled('yourmt3') ? t('已下载') : t('未下载') }}</i></button>
           <button class="fu-ctl tr-pill" :class="{ active: umodel === 'miros' }" @click="umodel = 'miros'">MIROS<i v-if="modelInstalled('miros') !== null" class="fu-badge ms-badge" :class="modelInstalled('miros') ? 'ok' : 'miss'">{{ modelInstalled('miros') ? t('已下载') : t('未下载') }}</i></button>
+        </div>
+        <div v-if="umodel === 'basic'" class="tr-queues" data-guide="basic-device">
+          <span class="muted small">{{ t('推理设备') }}</span>
+          <button v-for="d in ['auto','cpu']" :key="d" class="fu-ctl tr-pill" :class="{active:basicDevice===d}"
+            :aria-pressed="basicDevice===d" @click="basicDevice=d">{{ d==='auto'?t('自动'):t('仅 CPU') }}</button>
+          <span v-if="basicDevice==='auto' && gpuState?.onnx_provider" class="muted small">
+            {{ t('预计使用') }} {{ executionLabel({device:gpuState.onnx_provider.replace('ExecutionProvider','')}) }}
+          </span>
         </div>
         <div v-if="umodel === 'muscriptor'" class="fu-ctl tr-pills">
           <button class="fu-ctl tr-pill" :class="{ active: msSize === 'small' }" @click="msSize = 'small'">Small · 100M<i v-if="modelInstalled('muscriptor_small') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_small') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_small') ? t('已下载') : t('未下载') }}</i></button>
@@ -2570,6 +2608,9 @@ onBeforeUnmount(() => {
             <label><span><b>{{ t('多条弯音曲线') }}</b></span><input type="checkbox" v-model="pitchBends"></label>
           </div>
           <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
+            <label><span><b>{{ t('减少八度误音') }}</b><small>{{ t('滤除与低音同时出现的弱高八度音。需要保留八度齐奏时请关闭。') }}</small></span><input type="checkbox" v-model="suppressOctaves"></label>
+          </div>
+          <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
             <label><span><b>{{ t('低音增强') }}</b></span><input type="checkbox" v-model="bassBoost"></label>
           </div>
           <!-- WP1-5：分组标题按用户要求改为「质量组 / 速度组」，旧的按作用域分组作废 -->
@@ -2718,6 +2759,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .tr-view { overflow-x: hidden; max-width: 900px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
+.tr-view > .page-head .grow { flex: 1 1 230px; }
+.tr-view .page-sub { white-space: normal; overflow-wrap: anywhere; }
+.tr-device { flex: 1 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); min-width:0; }
+.tr-device .tag { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .warn-tag { color: var(--amber); border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1); }
 .tr-drop-card { padding: 16px; display: flex; flex-direction: column; gap: var(--sp-3); }
 .tr-drop { display: flex; align-items: center; gap: var(--sp-4); padding: 22px; border: 1.5px dashed var(--border-strong); border-radius: var(--r-lg); background: var(--canvas); cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), transform var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out); }
@@ -2733,7 +2778,7 @@ onBeforeUnmount(() => {
 .fb-hint { font-size: var(--fs-xs); color: var(--stone); margin-top: 1px; }
 .tr-batch-ctls { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .tr-batch-list { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); overflow-y: auto; overflow-x: hidden; max-height: min(48vh, 420px); scrollbar-width: thin; scrollbar-gutter: stable; }
-.tr-batch-item { display: flex; cursor: grab; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
+.tr-batch-item { display: flex; flex-wrap: wrap; cursor: grab; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
 .tr-batch-item:last-child { border-bottom: none; }
 .tr-batch-item.dragging { opacity: .55; }
 .tr-batch-item.tr-drag-before { box-shadow: inset 0 2px 0 var(--brand-blue); }
@@ -2768,6 +2813,12 @@ onBeforeUnmount(() => {
 .trSwapBack-leave-to { opacity: 0; transform: translateX(10px); }
 .tr-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
 .tr-mode { border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; background: var(--surface); text-align: left; cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+.tr-mode { min-width: 0; overflow-wrap: anywhere; }
+@container transcribe (max-width: 545px) {
+  .tr-modes { grid-template-columns: 1fr; gap: var(--sp-2); }
+  .tr-mode { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:baseline; }
+  .tr-view .tag { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+}
 .tr-mode b { display: block; font-size: var(--fs-md); color: var(--ink); margin-bottom: 2px; }
 .tr-mode span { font-size: var(--fs-xs); color: var(--stone); line-height: 1.4; }
 .tr-mode:hover { border-color: var(--border-strong); }
@@ -2928,12 +2979,12 @@ onBeforeUnmount(() => {
 .tr-runbar-hint { font-size: var(--fs-xs); color: var(--text3); }
 @media (max-width: 760px) { .tr-runbar-hint { display: none; } .tr-runbar { position: static; } }
 
-@media (min-width: 1200px) {
+@container transcribe (min-width: 960px) {
   /* 宽屏也不强行三栏：左侧队列常驻，右侧主流程单列（引擎 → 高级参数 → 运行）。
      参数面板需要足够的横向空间，用户不必在窄栏里操作。 */
   .tr-view {
     display: grid;
-    grid-template-columns: minmax(360px, 400px) minmax(0, 1fr);
+    grid-template-columns: clamp(350px, 37%, 400px) minmax(0, 1fr);
     grid-template-rows: auto;
     gap: var(--sp-3);
     align-items: start;

@@ -1,7 +1,7 @@
 // ============================================================
 // P2-6 AI 生成（可选，默认关）——主进程 IPC
 // ============================================================
-// 不内置模型、不联网。生成能力来自用户自备的**本地命令**：
+// 默认关闭。选择本地程序或用户指定的平台接口。
 //   ai.provider_cmd（设置）或 FUFUMIDI_AI_CMD（环境变量）
 // 契约（与 frontend/src/core/ai_generate.js 一致）：
 //   <cmd> --job <job.json> --outdir <dir>
@@ -12,6 +12,9 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 
+const {randomUUID,createHash} = require('node:crypto');
+const {pipeline} = require('node:stream/promises');
+const {verifyInput,platformConfig,inputPicker,platformMidi,MAX_MIDI,fail} = require('./ai-platform');
 const JOB_FORMAT = 'fufumidi-ai-job/v1';
 const KINDS = new Set(['midi', 'audio', 'lyrics']);
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -53,82 +56,197 @@ function validateRequest(raw) {
   return { ok: true, request: { kind, prompt, title: String((raw && raw.title) || '').trim().slice(0, 80), seed } };
 }
 
-function runCommand(cmd, args, timeoutMs) {
-  return new Promise((resolve) => {
+function commandParts(cmd,syntaxOnly=false) {
+  // No shell expansion. Existing command lines such as node "path with spaces.js" still work.
+  if (cmd.startsWith('[')) {
+    let args;
+    try { args = JSON.parse(cmd); } catch { fail('command'); }
+    if (!Array.isArray(args) || typeof args[0] !== 'string' || !args[0].trim() || !args.every(x => typeof x === 'string' && !x.includes('\0'))) fail('command');
+    return args;
+  }
+  if (cmd.includes('\0')) fail('command');
+  if (syntaxOnly && path.isAbsolute(cmd) && !cmd.includes('"')) return [cmd];
+  if (!syntaxOnly && fs.existsSync(cmd)) return [cmd];
+  const args = [];
+  let quote = '', current = '', hasWord = false;
+  for (const c of cmd) {
+    if (c === '\0') fail('command');
+    if (quote) {
+      if (quote === c) quote = '';
+      else current += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      hasWord = true;
+    } else if (/\s/.test(c)) {
+      if (hasWord) args.push(current);
+      current = '';
+      hasWord = false;
+    } else {
+      current += c;
+      hasWord = true;
+    }
+  }
+  if (hasWord) args.push(current);
+  if (quote || !args[0]?.trim()) fail('command');
+  return args;
+}
+
+async function runCommand(cmd, args, signal) {
+  const [program,...prefix] = commandParts(cmd);
+  await new Promise((resolve,reject) => {
     let child;
-    let done = false;
-    let out = '', err = '';
-    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    const error = code => reject(Object.assign(new Error(code),{publicCode:code}));
     try {
-      child = spawn(cmd, args, { shell: true, windowsHide: true, env: { ...process.env } });
-    } catch (e) {
-      finish({ code: -1, out: '', err: String(e && e.message || e), spawnError: true });
-      return;
-    }
-    const timer = setTimeout(() => { try { child.kill(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } finish({ code: -1, out, err: err + '\nTimeout', timeout: true }); }, timeoutMs);
-    child.stdout.on('data', (d) => { out += String(d); if (out.length > 200000) out = out.slice(-200000); });
-    child.stderr.on('data', (d) => { err += String(d); if (err.length > 200000) err = err.slice(-200000); });
-    child.on('error', (e) => { clearTimeout(timer); finish({ code: -1, out, err: err + '\n' + String(e && e.message || e), spawnError: true }); });
-    child.on('close', (code) => { clearTimeout(timer); finish({ code: code == null ? -1 : code, out, err }); });
+      const env = {...process.env};
+      delete env.FUFUMIDI_AI_API_KEY;
+      child = spawn(program,[...prefix,...args],{shell:false,windowsHide:true,stdio:'ignore',env,signal,killSignal:'SIGKILL'});
+    } catch { error('spawn-error'); return; }
+    // On abort the error precedes close. Do not remove the input directory
+    // or release the single-flight slot while the provider still owns files.
+    child.once('error',()=>{ if (!signal.aborted) error('spawn-error'); });
+    child.once('close',code=>code===0 ? resolve() : error('provider-failed'));
   });
 }
+async function regularFile(dir,name,limit) {
+  const fp = path.join(dir,name);
+  const stat = await fs.promises.lstat(fp);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size <= 0 || stat.size > limit ||
+      path.dirname(await fs.promises.realpath(fp)) !== dir) fail('bad-result');
+  return {fp,size:stat.size};
+}
 
-function registerAiIpc({ ipcMain, app, readSettings }) {
-  ipcMain.handle('ai:status', () => statusOf(settingsOf(readSettings)));
+async function localJob(app,cmd,job,input,workflow,signal) {
+  const io = fs.promises;
+  const root = await io.realpath(app.getPath('temp'));
+  const base = await io.mkdtemp(path.join(root,'fufumidi-ai-'));
+  const outdir = path.join(base,'out');
+  const jobPath = path.join(base,'job.json');
+  let keep = false;
+  try {
+    await io.mkdir(outdir);
+    if (input) {
+      const file = path.join(base,'input.'+input.ext);
+      signal.throwIfAborted();
+      await pipeline(fs.createReadStream(input.file,{end:input.size-1}),
+        fs.createWriteStream(file,{flags:'wx',mode:0o600}),{signal});
+      await verifyInput(input);
+      if ((await io.stat(file)).size !== input.size) fail('reselect');
+      job.input = {type:'audio',path:file,bytes:input.size};
+    }
+    await io.writeFile(jobPath,JSON.stringify(job),{mode:0o600,flag:'wx'});
+    signal.throwIfAborted();
+    await runCommand(cmd,['--job',jobPath,'--outdir',outdir],signal);
+    signal.throwIfAborted();
+    let result;
+    try {
+      const manifest = await regularFile(outdir,'result.json',128*1024);
+      result = JSON.parse(await io.readFile(manifest.fp,'utf8'));
+    } catch { fail('bad-result'); }
+    if (!Array.isArray(result?.files) || !result.files.length) fail('no-files');
+    if (result.files.length > 20) fail('too-many-files');
+    const files = [], seen = new Set();
+    for (const f of result.files) {
+      const name = safeName(f?.name);
+      if (!name || name !== f.name || /[:*?"<>|]/.test(name) || seen.has(name.toLowerCase())) fail('bad-result');
+      seen.add(name.toLowerCase());
+      const kind = KINDS.has(f.kind) ? f.kind : job.kind;
+      const {fp,size} = await regularFile(outdir,name,workflow ? MAX_MIDI : 512*1024*1024);
+      files.push({name,path:fp,kind,bytes:size});
+    }
+    const meta = {provider:String(result.provider || 'local').slice(0,60),model:String(result.model || '').slice(0,80)};
+    if (workflow) {
+      const midis = files.filter(f=>f.kind === 'midi' && /\.midi?$/i.test(f.name));
+      if (midis.length !== 1) fail('one-midi');
+      return {midi:await io.readFile(midis[0].path,{signal}),meta};
+    }
+    keep = true;
+    return {outdir,files,meta};
+  } finally {
+    if (keep) await io.unlink(jobPath).catch(()=>undefined);
+    else await io.rm(base,{recursive:true,force:true,maxRetries:2}).catch(()=>undefined);
+  }
+}
 
-  ipcMain.handle('ai:generate', async (evt, raw) => {
-    const s = settingsOf(readSettings);
+function registerAiIpc({ipcMain,app,readSettings,dialog}) {
+  const picker = inputPicker(dialog);
+  let active;
+  const command = s => String(s['ai.provider_cmd'] || process.env.FUFUMIDI_AI_CMD || '').trim();
+  function status(s = settingsOf(readSettings)) {
     const st = statusOf(s);
-    if (st.code !== 'ready') return { ok: false, code: st.code, error: st.reason };
-    const v = validateRequest(raw);
-    if (!v.ok) return v;
-    const req = v.request;
-    const createdAt = new Date().toISOString();
-    const promptHash = fnv1a(req.kind + '\n' + req.prompt);
-    const job = { format: JOB_FORMAT, kind: req.kind, prompt: req.prompt, title: req.title, seed: req.seed, createdAt, promptHash };
-    const base = path.join(app.getPath('temp'), 'fufumidi-ai-' + Date.now() + '-' + Math.floor(Math.random() * 1e6));
-    const outdir = path.join(base, 'out');
-    let jobPath = '';
+    if (!st.ready) return st;
     try {
-      fs.mkdirSync(outdir, { recursive: true });
-      jobPath = path.join(base, 'job.json');
-      fs.writeFileSync(jobPath, JSON.stringify(job, null, 2), 'utf8');
+      const platform = platformConfig(command(s));
+      if (!platform) commandParts(command(s),true);
+      const revision = createHash('sha256').update(JSON.stringify([command(s),platform?.endpoint.href,platform?.model])).digest('hex');
+      return {...st,revision,route:platform?.kind || 'command',destination:platform?.endpoint.origin || '',
+        reason:platform ? '平台配置格式有效' : '程序命令格式有效', kinds:platform ? ['midi'] : st.kinds,
+        model:platform?.model || '',remote:platform ? !platform.local : false};
     } catch (e) {
-      return { ok: false, code: 'io-error', error: '准备生成任务失败：' + String(e && e.message || e) };
+      if (e.publicCode === 'command') return {...st,ready:false,code:'command',reason:'请检查自备程序路径和参数'};
+      return {...st,ready:false,code:'endpoint',reason:'未配置有效的 AI 平台地址或模型'};
     }
-    const cmd = String(s['ai.provider_cmd'] || process.env.FUFUMIDI_AI_CMD || '').trim();
-    const r = await runCommand(cmd, ['--job', jobPath, '--outdir', outdir], TIMEOUT_MS);
-    if (r.spawnError) return { ok: false, code: 'spawn-error', error: '无法启动生成命令：' + String(r.err || '').slice(-400) };
-    if (r.timeout) return { ok: false, code: 'timeout', error: '生成超时（10 分钟）' };
-    if (r.code !== 0) return { ok: false, code: 'command-failed', error: '生成命令退出码 ' + r.code + '：' + String(r.err || r.out || '').slice(-400) };
-    let result = null;
-    try { result = JSON.parse(fs.readFileSync(path.join(outdir, 'result.json'), 'utf8')); }
-    catch (e) { return { ok: false, code: 'bad-result', error: '缺少或无法解析 result.json' }; }
-    const filesIn = Array.isArray(result && result.files) ? result.files : [];
-    const files = [];
-    const seen = new Set();
-    for (const f of filesIn) {
-      const name = safeName(f && f.name);
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      const fp = path.join(outdir, name);
-      let size = 0;
-      try { size = fs.statSync(fp).size; } catch (e) { continue; }   // 结果文件必须真实存在
-      files.push({ name, path: fp, kind: KINDS.has(String(f.kind)) ? String(f.kind) : req.kind, bytes: size });
+  }
+  ipcMain.handle('ai:status',()=>status());
+  // Validate the unsaved settings form locally. No process launch, network
+  // request, credentials, arguments or endpoint path are part of this preview.
+  ipcMain.handle('ai:check-config',(_evt,cmd)=>{
+    if (typeof cmd !== 'string') return {ready:false,code:'command'};
+    const {ready,code,route,destination,model} = status({'ai.enabled':true,'ai.provider_cmd':cmd.trim()});
+    return {ready,code,route,destination,model};
+  });
+  ipcMain.handle('ai:pick-audio',async (evt,replaceToken)=>{
+    const st = status();
+    if (!st.ready || active) return {ok:false,code:active ? 'busy' : st.code};
+    try { return {ok:true,items:await picker.pick(evt.sender,st.route,replaceToken)}; }
+    catch(e) { return {ok:false,code:e.publicCode || 'bad-audio'}; }
+  });
+  ipcMain.handle('ai:forget-audio',evt=>picker.clear(evt.sender));
+  ipcMain.handle('ai:cancel',evt=>{
+    if (active?.sender !== evt.sender) return false;
+    active.control.abort();
+    return true;
+  });
+  ipcMain.handle('ai:generate',async (evt,raw)=>{
+    const settings = settingsOf(readSettings);
+    const st = status(settings);
+    if (!st.ready) return {ok:false,code:st.code,error:st.reason};
+    if (active) return {ok:false,code:'busy'};
+    const checked = validateRequest(raw);
+    if (!checked.ok) return checked;
+    const req = checked.request;
+    const workflow = raw?.workflow === 'midi';
+    if ((raw.audioToken || st.route !== 'command') && !workflow || workflow && req.kind !== 'midi')
+      return {ok:false,code:'bad-kind'};
+    const cmd = command(settings);
+    const jobId = randomUUID();
+    const control = new AbortController(), {signal} = control;
+    active = {sender:evt.sender,control};
+    const cancel = ()=>control.abort();
+    evt.sender?.once?.('destroyed',cancel);
+    const timeout = setTimeout(()=>control.abort('timeout'),TIMEOUT_MS);
+    try {
+      const config = platformConfig(cmd);
+      if (workflow && (raw.confirmed !== true || raw.revision !== st.revision)) fail('confirm');
+      const input = raw.audioToken ? await picker.resolve(evt.sender,raw.audioToken) : null;
+      const createdAt = new Date().toISOString(), promptHash = fnv1a(req.kind+'\n'+req.prompt);
+      const job = {format:JOB_FORMAT,...req,createdAt,promptHash,operation:input ? 'transcribe' : 'generate'};
+      const result = config ? {...await platformMidi(config,req,input,signal),meta:{provider:config.endpoint.hostname,model:config.model}}
+        : await localJob(app,cmd,job,input,workflow,signal);
+      // A complete workflow response can already be billable. Cancellation
+      // still aborts in-flight I/O; let the renderer validate a finished MIDI
+      // and suppress automatic import if cancellation arrived at completion.
+      if (!workflow) signal.throwIfAborted();
+      const meta = {...result.meta,aiGenerated:true,kind:req.kind,createdAt,promptHash};
+      return {ok:true,jobId,...result,meta};
+    } catch(e) {
+      const code = signal.aborted ? (signal.reason === 'timeout' ? 'timeout' : 'cancelled') : (e.publicCode || 'io-error');
+      return {ok:false,jobId,code,error:code,
+        ...(!signal.aborted && e.retryAt ? {retryAt:e.retryAt} : {})};
+    } finally {
+      clearTimeout(timeout);
+      evt.sender?.removeListener?.('destroyed',cancel);
+      active = null;
     }
-    if (!files.length) return { ok: false, code: 'no-files', error: '生成命令没有产出有效文件' };
-    if (files.length > 20) return { ok: false, code: 'too-many-files', error: '一次最多返回 20 个文件' };
-    return {
-      ok: true, jobId: path.basename(base), outdir, files,
-      meta: {
-        aiGenerated: true,
-        provider: String((result && result.provider) || 'local').slice(0, 60),
-        model: String((result && result.model) || '').slice(0, 80),
-        kind: req.kind, createdAt, promptHash,
-      },
-      log: String(r.out || '').slice(-2000),
-    };
   });
 }
-
-module.exports = { registerAiIpc };
+module.exports = {registerAiIpc};

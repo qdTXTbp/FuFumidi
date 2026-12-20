@@ -17,5 +17,5 @@ import RollPreview from '../components/viz/RollPreview.vue';
 </template>
 
 <style scoped>
-.roll-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.roll-page { width: 100%; min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 </style>

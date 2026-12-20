@@ -1,0 +1,60 @@
+name: GPU packages for Windows
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        type: choice
+        description: Inference runtime
+        options: [all, cuda, rocm, xpu, dml]
+        default: all
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [cuda, rocm, xpu, dml]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.backend == 'all' || inputs.backend == matrix.kind
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: inputs.backend == 'all' || inputs.backend == matrix.kind
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: inputs.backend == 'all' || inputs.backend == matrix.kind
+        with:
+          node-version: '22'
+      - name: Assemble inference runtime and verify ZIP members
+        if: inputs.backend == 'all' || inputs.backend == matrix.kind
+        shell: pwsh
+        run: |
+          $env:PY312 = (Get-Command python.exe).Source
+          $env:GPU_PACKAGE_OUT = Join-Path $env:RUNNER_TEMP 'gpu-output'
+          $env:GPU_WHEELS = Join-Path $env:RUNNER_TEMP 'gpu-wheels'
+          node --test engine/tests/test_gpu_requirements.test.js
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node build-gpu-package.js ${{ matrix.kind }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sums = Get-ChildItem -Path $env:GPU_PACKAGE_OUT -Filter '*.sha256' -File
+          if (!$sums) { throw 'No GPU checksums' }
+          foreach ($file in $sums) {
+            foreach ($line in Get-Content -LiteralPath $file.FullName) {
+              if ($line -notmatch '^([0-9a-f]{64})  (fufumidi-gpu-[a-z]+-710\.zip(?:\.\d{3})?)$') { throw 'Bad checksum entry' }
+              $hash, $name = $Matches[1], $Matches[2]
+              if ((Get-FileHash -LiteralPath (Join-Path $env:GPU_PACKAGE_OUT $name)).Hash -ne $hash) { throw $name }
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.backend == 'all' || inputs.backend == matrix.kind
+        with:
+          name: fufumidi-gpu-${{ matrix.kind }}-710
+          path: ${{ runner.temp }}/gpu-output/fufumidi-gpu-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

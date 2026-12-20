@@ -58,7 +58,7 @@ function fftTables(n) {
 }
 
 /** 原地复数 FFT（输入 re/im 长度 n，n 必须是 2 的幂） */
-function fft(re, im, n) {
+export function fft(re, im, n) {
   const { cos, sin, rev } = fftTables(n);
   for (let i = 0; i < n; i++) {
     const j = rev[i];

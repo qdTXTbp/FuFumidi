@@ -154,7 +154,9 @@ export function createVizRenderer() {
       }
       const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
       ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      // Remove only the device scale. Dashboard cards are translated and
+      // clipped by the caller, so resetting the whole matrix clips the edges.
+      ctx.scale(1 / sc, 1 / sc);
       // （2026-10-18i：用户要求去掉全屏微脉冲 Scaling —— 合成阶段不再做整体缩放）
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;

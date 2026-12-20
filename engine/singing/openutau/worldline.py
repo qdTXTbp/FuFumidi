@@ -964,6 +964,9 @@ def resample(item, native=None) -> List[float]:
     native = native if native is not None else get_native()
     config = native.init_analysis_config(RESAMPLER_FS, RESAMPLER_HOP_SIZE, RESAMPLER_FFT_SIZE)
     segment = SynthSegment(config, item, native=native)
+    # 全静音音素不应把 WORLD 的数值噪声自动提升到可听电平。
+    if segment.wav_max == 0:
+        return [0.0] * int(item.dur_required * config.fs / 1000)
     sp_size = config.fft_size // 2 + 1
     frame_ms = config.frame_ms
     fs = config.fs

@@ -118,23 +118,19 @@ def decode_to_wav(src, sr):
     _t0 = _time.perf_counter()
     ext = os.path.splitext(src)[1].lower()
     if ext in (".wav", ".wave", ".flac", ".ogg", ".oga", ".aiff", ".aif", ".opus"):
+        tmp = None
         try:
-            import numpy as np
             import soundfile as sf
-            data, sr0 = sf.read(src, dtype="float32", always_2d=True)
-            if data.shape[1] > 1:
-                data = data.mean(axis=1)
-            else:
-                data = data[:, 0]
-            if sr0 != sr:
-                data = _resample(data, sr0, sr)
-            fd, tmp = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix=".wav")
-            os.close(fd)
-            sf.write(tmp, data, sr, subtype="PCM_16")
+            with sf.SoundFile(src) as audio:
+                fd, tmp = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix=".wav")
+                os.close(fd)
+                with sf.SoundFile(tmp, "w", samplerate=sr, channels=1, subtype="PCM_16") as dest:
+                    _stream_mono(audio, dest)
             LAST_DECODE_SEC = _time.perf_counter() - _t0
             return tmp
         except Exception:
-            pass  # 走 ffmpeg 兜底
+            _try_remove(tmp)
+            # libsndfile 不支持的编码或重采样器不可用时，仍可走 ffmpeg。
     out = ffmpeg_to_wav(src, sr, mono=True)
     LAST_DECODE_SEC = _time.perf_counter() - _t0
     return out
@@ -280,17 +276,31 @@ def load_audio_float32(src, sr):
         _try_remove(wav)
 
 
-def _resample(data, sr0, sr):
-    """librosa 高质量重采样（丢失时退回线性插值）。"""
-    try:
-        import librosa
-        return librosa.resample(data, orig_sr=sr0, target_sr=sr)
-    except Exception:
-        import numpy as np
-        n = int(round(len(data) * sr / sr0))
-        x_old = np.linspace(0, 1, len(data), endpoint=False)
-        x_new = np.linspace(0, 1, n, endpoint=False)
-        return np.interp(x_new, x_old, data).astype(data.dtype)
+def _stream_mono(audio, dest):
+    """分块下混。全曲共用一个 HQ 滤波器，保留跨块相位和尾部采样。"""
+    import numpy as np
+    src_rate, dst_rate = audio.samplerate, dest.samplerate
+    stream = None
+    if src_rate != dst_rate:
+        import soxr
+        stream = soxr.ResampleStream(src_rate, dst_rate, 1, dtype="float32", quality="HQ")
+    frames = 0
+    while True:
+        block = audio.read(65536, dtype="float32", always_2d=True)
+        if not len(block):
+            break
+        frames += len(block)
+        mono = block.mean(axis=1) if audio.channels > 1 else block[:, 0]
+        dest.write(stream.resample_chunk(mono) if stream is not None else mono)
+    if stream is not None and frames:
+        dest.write(stream.resample_chunk(np.empty(0, dtype="float32"), last=True))
+        # 与 librosa.resample 的 fix=True 一致，非整帧向上补齐。
+        expected = (frames * dst_rate + src_rate - 1) // src_rate
+        missing = expected - dest.tell()
+        if missing == 1:
+            dest.write(np.zeros(1, dtype="float32"))
+        elif missing:
+            raise RuntimeError("重采样输出长度异常")
 
 
 def _try_remove(path):

@@ -112,7 +112,7 @@ def check_utau(vb, lyrics):
     return checks, stats
 
 
-def check_diffsinger(vb, lyrics):
+def check_diffsinger(vb, lyrics, vocoder=""):
     checks = []
     stats = {}
 
@@ -122,24 +122,44 @@ def check_diffsinger(vb, lyrics):
     if not os.path.isdir(vb):
         add("dir", "error", "声库目录不存在：%s" % vb, "重新安装这个声库")
         return checks, stats
-    need = ["dsconfig.yaml", "dsdur", "dsvocoder"]
+    need = ["dsconfig.yaml", "dsdur/dsconfig.yaml"]
     for name in need:
-        p = os.path.join(vb, name)
-        if not os.path.exists(p):
-            add(name, "error", "缺少 %s" % name, "DiffSinger 声库必须带 dsconfig.yaml + dsdur/ + dsvocoder/")
-    if all(os.path.exists(os.path.join(vb, n)) for n in need):
-        add("layout", "ok", "目录结构完整（dsconfig.yaml / dsdur / dsvocoder）")
-    # ★ 多说话人声库：speakers 多于一个 = 模型需要 spk 输入，而渲染链路还没接说话人嵌入
-    #   —— 真去渲染会报「模型输入不匹配 —— 缺少 ['spk']」。在**体检**里提前说清，
-    #   别让用户点了「渲染」才撞上一个看不出原因的失败。
+        if not os.path.isfile(os.path.join(vb, name)):
+            add(name, "error", "缺少 %s" % name, "请检查声学和时长模型的配置文件")
+    if all(os.path.isfile(os.path.join(vb, n)) for n in need):
+        add("layout", "ok", "已找到声学和时长模型配置")
+    shared = vocoder if os.path.isdir(vocoder) else os.path.dirname(vocoder)
+    selected = None
+    if os.path.isfile(os.path.join(vb, "dsvocoder", "vocoder.yaml")):
+        selected = os.path.join(vb, "dsvocoder")
+        add("dsvocoder", "ok", "已找到声库自带的声码器配置")
+    elif shared and os.path.isfile(os.path.join(shared, "vocoder.yaml")):
+        selected = shared
+        add("dsvocoder", "ok", "已找到所选通用声码器的配置")
+    else:
+        add("dsvocoder", "warn", "未找到自带或已选通用声码器的配置", "请检查通用声码器及依赖目录")
+    if selected:
+        try:
+            import yaml
+            with open(os.path.join(selected, 'vocoder.yaml'), encoding='utf-8-sig') as stream:
+                config = yaml.safe_load(stream)
+            weight = os.path.join(selected, config.get('model', 'model.onnx'))
+            if not os.path.isfile(weight) or not os.path.getsize(weight):
+                raise ValueError('缺少声码器权重：%s' % os.path.basename(weight))
+            add('vocoder_model', 'ok', '已找到声码器权重：%s' % os.path.basename(weight))
+        except Exception as exc:
+            add('vocoder_model', 'error', '声码器检查失败：%s' % exc, '重新安装声码器或修复声库自带组件')
     try:
         with open(os.path.join(vb, "dsconfig.yaml"), encoding="utf-8", errors="ignore") as f:
             dlines = f.read().splitlines()
         names, in_block = [], False
+        hidden_size = 256
         for ln in dlines:
             t = ln.split("#")[0].rstrip()
             if not t.strip():
                 continue
+            if t.startswith(('hidden_size:', 'hiddenSize:')):
+                hidden_size = int(t.split(':', 1)[1].strip())
             if t.lstrip().startswith("speakers:"):
                 rest = t.split("speakers:", 1)[1].strip()
                 if rest.startswith("["):
@@ -159,18 +179,23 @@ def check_diffsinger(vb, lyrics):
             # 所以这里提前把「缺哪个 .emb」列出来（重装/重新解压即可修）。
             missing_emb = [n for n in names
                            if not os.path.isfile(os.path.join(vb, n + '.emb'))]
+            truncated = [n for n in names if n not in missing_emb
+                         and os.path.getsize(os.path.join(vb, n + '.emb')) < hidden_size * 4]
+            if truncated:
+                add("speakers_size", "error",
+                    "说话人嵌入维度不足，预期每个文件至少 %d 字节（例：%s）"
+                    % (hidden_size * 4, ", ".join(truncated[:4])), "核对声库配置并重新导入完整嵌入文件")
             if missing_emb:
                 add("speakers_emb", "error",
                     "speakers 里声明了 %d 个说话人，但有 %d 个找不到对应的 .emb 嵌入文件（例：%s）"
                     % (len(names), len(missing_emb), ", ".join(missing_emb[:4])),
                     "这些 .emb 是声库的一部分，重装/重新解压这个声库")
         if len(names) > 1:
-            add("speakers", "warn",
-                "这是**多说话人**声库（%d 个：%s）—— 当前版本还不支持选择说话人，渲染会失败"
-                % (len(names), ", ".join(names[:6])),
-                "支持正在做（需照搬上游 DiffSingerSpeakerEmbedManager：读 .emb + 逐音素 spk_embed 张量）")
+            add("speakers", "warn" if missing_emb or truncated else "ok",
+                "多说话人声库（%d 个：%s）" % (len(names), ", ".join(names[:6])),
+                "补齐嵌入文件后再选择说话人" if missing_emb or truncated else "")
         elif names:
-            add("speakers", "ok", "单说话人声库（speakers: %s）" % names[0])
+            add("speakers", "warn" if truncated else "ok", "单说话人声库（speakers: %s）" % names[0])
     except Exception as e:  # noqa: BLE001
         add("speakers", "warn", "读 dsconfig.yaml 判断说话人失败：%s" % str(e)[:80])
     dicts = sorted(f for f in os.listdir(vb) if f.startswith("dictionary-") and f.endswith(".txt"))
@@ -196,10 +221,20 @@ def main():
     ap.add_argument("--voicebank", required=True)
     ap.add_argument("--engine", default="utau", choices=["utau", "diffsinger"])
     ap.add_argument("--lyrics", nargs="*", default=[], help="可选：拿当前歌词检查别名覆盖")
+    ap.add_argument("--lyrics-json", help="UTF-8 JSON 歌词数组")
+    ap.add_argument("--vocoder", default="")
     args = ap.parse_args()
     try:
-        fn = check_diffsinger if args.engine == "diffsinger" else check_utau
-        checks, stats = fn(args.voicebank, args.lyrics)
+        if args.engine == "diffsinger":
+            checks, stats = check_diffsinger(args.voicebank, [], args.vocoder)
+        else:
+            lyrics = args.lyrics
+            if args.lyrics_json:
+                with open(args.lyrics_json, encoding="utf-8") as f:
+                    lyrics = json.load(f)
+                if not isinstance(lyrics, list) or not all(isinstance(v, str) for v in lyrics):
+                    raise ValueError("歌词必须是字符串数组")
+            checks, stats = check_utau(args.voicebank, lyrics)
     except Exception as e:  # noqa: BLE001
         return _result({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 1)
     bad = [c for c in checks if c["level"] == "error"]

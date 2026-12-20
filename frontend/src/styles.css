@@ -804,6 +804,16 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.2); }
   font-weight: 600;
 }
 .chip-btn:disabled { opacity: .4; cursor: not-allowed; }
+/* Selection within a group uses the same treatment as the workspace tabs.
+   Keep the solid primary action for commands that create or apply changes. */
+.choice-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.choice-row .btn[aria-pressed=true], .chip-btn[aria-pressed=true] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: var(--accent); color: var(--ink); font-weight: 600;
+}
+.choice-row .btn:focus-visible, .chip-btn:focus-visible, .ph-time:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 .chip-btn:hover { color: var(--ink); border-color: var(--border-strong); }
 .chip-btn.on-solo { background: rgba(245, 158, 11, 0.12); color: var(--amber); border-color: rgba(245, 158, 11, 0.4); }
 .chip-btn.on-mute { background: rgba(212, 86, 86, 0.1); color: var(--error); border-color: rgba(212, 86, 86, 0.4); }
@@ -1751,17 +1761,6 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(0.8
 /* ---------- PR 前端效果：图表 canvas 铺满容器 ---------- */
 .chart-wrap canvas { display: block; width: 100%; height: 100%; }
 
-/* ---------- PR 前端效果：首次启动壁纸询问卡 ---------- */
-.wp-prompt { width: 440px; max-width: 92vw; text-align: center; display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: var(--sp-6) var(--sp-5) var(--sp-5); }
-.wp-prompt-ic {
-  width: 64px; height: 64px; border-radius: var(--r-lg);
-  background: linear-gradient(135deg, var(--brand-blue), var(--brand-blue-deep));
-  color: var(--on-accent); display: grid; place-items: center;
-  box-shadow: 0 12px 28px rgba(20, 86, 240, 0.3);
-}
-.wp-prompt-title { font-size: var(--fs-lg); font-weight: 700; color: var(--ink); }
-.wp-prompt-desc { font-size: var(--fs-md); color: var(--slate); line-height: 1.7; }
-.wp-prompt-actions { display: flex; gap: var(--sp-3); margin-top: var(--sp-2); }
 
 /* ============================================================
    全局响应式：窗口变窄时的统一降级

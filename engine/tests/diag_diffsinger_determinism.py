@@ -49,8 +49,6 @@ NOTES = json.dumps([{"startBeat": 0, "durBeat": 1, "pitch": 60, "lyric": "la"},
 
 _CANDIDATE_ROOTS = [
     os.environ.get('FUFUMIDI_E2E_VB_ROOT') or '',
-    r'D:\FuFuMIDI\FuFumidi\release-unpacked\win-unpacked\FuFumidiData\diffsinger-voicebanks',
-    r'D:\FuFuMIDI\FuFumidi\FuFumidiData\diffsinger-voicebanks',
 ]
 
 

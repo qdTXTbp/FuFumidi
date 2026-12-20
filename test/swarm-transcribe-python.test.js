@@ -128,15 +128,17 @@ test('L70 RVC resolve_device returns actual device, requested device and GPU->CP
     'spec = importlib.util.spec_from_file_location("rvc_adapter_swarm", os.path.join(ENGINE, "rvc", "adapter.py"))',
     'adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)',
     'class Dev:',
-    '    def __init__(self, s): self.s = s',
+    '    def __init__(self, s): self.s, self.type = s, s.split(":")[0]',
     '    def __str__(self): return self.s',
+    'os.environ.pop("FUFUMIDI_DISABLE_GPU", None)',
+    'os.environ.pop("FUFUMIDI_GPU_KINDS", None)',
     'def set_torch(avail, mem_gb=8.0, cap=(8, 6), raises=False):',
     '    props = types.SimpleNamespace(total_memory=int(mem_gb * (1024 ** 3)))',
     '    def avail_fn():',
     '        if raises: raise RuntimeError("CUDA init failed")',
     '        return avail',
-    '    cuda = types.SimpleNamespace(is_available=avail_fn, get_device_properties=lambda i: props, get_device_capability=lambda i: cap)',
-    '    sys.modules["torch"] = types.SimpleNamespace(device=lambda s: Dev(s), cuda=cuda)',
+    '    cuda = types.SimpleNamespace(is_available=avail_fn, device_count=lambda: 1, get_device_properties=lambda i: props, get_device_capability=lambda i: cap)',
+    '    sys.modules["torch"] = types.SimpleNamespace(device=Dev, float32="fp32", float16="fp16", cuda=cuda)',
     'cases = [',
     '    ("cuda_gpu", "cuda", True, 8.0, (8, 6), False),',
     '    ("auto_gpu", "auto", True, 8.0, (8, 6), False),',
@@ -194,15 +196,17 @@ test('L70 cover cache: replacing input with same size and same timestamp invalid
     '        calls.append({"device": device, "voc": voc_path})',
     '        write_wav(dry, 2000 + len(calls))',
     '        return {"ok": True, "out": dry, "sr": 16000, "seconds": 0.1, "version": "v2", "if_f0": 0, "parts": 1,',
-    '                "device": "cpu", "fp16": False, "requested_device": "cuda", "fallback": "GPU_INIT" if device == "cuda" else None}',
+    '                "device": "cpu" if len(calls) == 1 else "cuda", "fp16": False, "requested_device": "cuda", "fallback": "GPU_INIT" if len(calls) == 1 else None}',
     '    ec._run_rvc = fake_run_rvc',
     '    outdir = os.path.join(root, "out"); os.makedirs(outdir)',
     '    params = {"transpose": 0, "f0_method": "rmvpe"}',
     '    with contextlib.redirect_stdout(io.StringIO()):',
     '        dry1, res1 = ec.do_rvc(voc, outdir, "singer", device="cuda", log=lambda *a: None, resume=True, params=params)',
+    '        recovered, retry = ec.do_rvc(voc, outdir, "singer", device="cuda", log=lambda *a: None, resume=True, params=params)',
+    '        assert len(calls) == 2 and retry["device"] == "cuda" and not retry.get("reused"), "transient GPU fallback must be retried"',
     '        dry2, res2 = ec.do_rvc(voc, outdir, "singer", device="cuda", log=lambda *a: None, resume=True, params=params)',
-    '    assert len(calls) == 1 and res2.get("reused") is True, "second unchanged call must reuse cache"',
-    '    assert res2.get("device") == "cpu" and res2.get("requested_device") == "cuda" and res2.get("fallback") == "GPU_INIT"',
+    '    assert len(calls) == 2 and res2.get("reused") is True, "successful retry must be reusable"',
+    '    assert res2.get("device") == "cuda" and res2.get("requested_device") == "cuda" and res2.get("fallback") is None',
     '    write_wav(voc, 1200)',
     '    os.utime(voc, ns=(atime, mtime))',
     '    st2 = os.stat(voc)',
@@ -211,7 +215,7 @@ test('L70 cover cache: replacing input with same size and same timestamp invalid
     '    assert sig_after != sig_before, "same-size same-mtime replacement must change audio signature"',
     '    with contextlib.redirect_stdout(io.StringIO()):',
     '        dry3, res3 = ec.do_rvc(voc, outdir, "singer", device="cuda", log=lambda *a: None, resume=True, params=params)',
-    '    assert len(calls) == 2 and not res3.get("reused"), "replaced input must recompute RVC"',
+    '    assert len(calls) == 3 and not res3.get("reused"), "replaced input must recompute RVC"',
     '    print(json.dumps({"ok": True, "calls": len(calls), "size": size0, "mtime_preserved": True,',
     '                      "reused_unchanged": res2.get("reused"), "reused_after_replace": bool(res3.get("reused")),',
     '                      "res1": {"device": res1.get("device"), "requested_device": res1.get("requested_device"), "fallback": res1.get("fallback")},',
@@ -221,10 +225,10 @@ test('L70 cover cache: replacing input with same size and same timestamp invalid
   ].join('\n');
   const out = runPy(script);
   assert.equal(out.ok, true);
-  assert.equal(out.calls, 2);
+  assert.equal(out.calls, 3);
   assert.equal(out.mtime_preserved, true);
   assert.equal(out.reused_unchanged, true);
   assert.equal(out.reused_after_replace, false);
   assert.deepEqual(out.res1, { device: 'cpu', requested_device: 'cuda', fallback: 'GPU_INIT' });
-  assert.deepEqual(out.res2, { device: 'cpu', requested_device: 'cuda', fallback: 'GPU_INIT' });
+  assert.deepEqual(out.res2, { device: 'cuda', requested_device: 'cuda', fallback: null });
 });

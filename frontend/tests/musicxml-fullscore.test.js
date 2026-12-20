@@ -22,6 +22,56 @@ function song6_8(tracks) {
 }
 const tr = (name, notes) => ({ name, program: 0, notes });
 
+test('同时起奏的延音和短旋律独立计时，等时值的和弦仍共用符干', () => {
+  const s = song6_8([tr('Keys', [
+    { start: 0, end: 2880, midi: 48 },
+    { start: 0, end: 240, midi: 67 },
+    { start: 0, end: 240, midi: 72 },
+    { start: 240, end: 480, midi: 69 },
+  ])]);
+  for (const xml of [songToMusicXMLTrack(s, 0), buildFullScore(s).xml]) {
+    const [first, second] = measureBodies(xml);
+    assert.equal((first.match(/<chord\/>/g) || []).length, 1);
+    assert.match(first, /<backup><duration>1440<\/duration><\/backup>/);
+    assert.equal((first.match(/<voice>2<\/voice><type>eighth/g) || []).length, 3);
+    assert.match(second, /<tie type="stop"\/><voice>1<\/voice>/);
+  }
+});
+
+test('前一声部结束后另一声部的跨小节延音保持原编号', () => {
+  const s = song6_8([tr('Keys', [
+    { start: 0, end: 720, midi: 67 },
+    { start: 480, end: 1920, midi: 48 },
+  ])]);
+  for (const xml of [songToMusicXMLTrack(s, 0), buildFullScore(s).xml]) {
+    const [first, second] = measureBodies(xml);
+    assert.match(first, /<tie type="start"\/><voice>2<\/voice>/);
+    assert.match(second, /<tie type="stop"\/><voice>2<\/voice>/);
+  }
+});
+
+test('谱尾只剔除播放余量，保留乐曲明确设置的空小节', () => {
+  const s = buildSong({format:1, ticksPerBeat:480, tracks:[
+    {name:'Keys',ch:0,program:0,events:[],notes:[{start:0,end:3840,midi:48,vel:80}]},
+  ]});
+  assert.equal(s.totalTicks, 4320);
+  assert.equal(buildFullScore(s).bars, 2);
+  assert.equal(measureBodies(songToMusicXMLTrack(s, 0)).length, 2);
+  assert.equal(buildFullScore({...s, totalTicks:7680}).bars, 4);
+  assert.equal(buildFullScore(song6_8([tr('A', [{start:0,end:1440,midi:64}])])).bars, 2);
+});
+
+test('和弦统计计入跨越小节的持续音，排除已结束的音和鼓轨', () => {
+  const s = song6_8([
+    tr('Keys', [{start:0,end:1440,midi:60}, {start:0,end:2880,midi:67}]),
+    {...tr('Drum', Array.from({length:4}, () => ({start:0,end:2880,midi:62}))), isDrum:true},
+  ]);
+  const bars = measureBodies(songToMusicXMLTrack(s, 0));
+  assert.match(bars[0], /<root-step>C<\/root-step>/);
+  assert.match(bars[1], /<root-step>G<\/root-step>/);
+});
+
+
 test('总谱：小节长度按拍号分母算（6/8 一小节 = 1440 tick）', () => {
   const s = song6_8([tr('Flute', [{ start: 0, end: 480, midi: 72, velocity: 80 }])]);
   const r = buildFullScore(s);
@@ -261,15 +311,16 @@ test('★ F-07 跨小节长音的尾片不会和后面的同音高音符误连�
   }
 });
 
-test('★ F-07 不破坏原有逻辑：同音高、首尾相接的相邻音符仍然连', () => {
+test('★ F-07 首尾相接的独立同音保留再次起音，只在同一音符的分片之间写延音线', () => {
   const s = song44([
     { start: 0, end: 960, midi: 60, velocity: 80 },
     { start: 960, end: 1920, midi: 60, velocity: 80 },
   ], 1);
-  const notes = notesInMeasure(songToMusicXMLTrack(s, 0), 1);
-  assert.equal(notes.length, 2);
-  assert.deepEqual([notes[0].tieStart, notes[0].tieStop], [true, false]);
-  assert.deepEqual([notes[1].tieStart, notes[1].tieStop], [false, true]);
+  for (const xml of [songToMusicXMLTrack(s, 0), buildFullScore(s).xml]) {
+    const notes = notesInMeasure(xml, 1);
+    assert.equal(notes.length, 2);
+    for (const n of notes) assert.deepEqual([n.tieStart, n.tieStop], [false, false]);
+  }
 });
 
 test('splitNoteAtBarlines：正好落在小节线上不产生空片段；跨 3 小节按 3 片切', () => {

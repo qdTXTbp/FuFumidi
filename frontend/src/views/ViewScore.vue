@@ -16,10 +16,10 @@ const setView = (v) => app.setView(v);
 import { t } from '../core/i18n.js';
 import { esc, clamp } from '../core/util.js';
 import { trackColorOf } from '../core/palette.js';
-import { encodeMidi } from '../core/midi.js';
-import { parseMusicXMLToSong } from '../core/musicxml.js';
+import { encodeImportedScore, parseMusicXMLToSong } from '../core/musicxml.js';
 import { songToAbc, jianpuData, tabData, detectSf, ABC_KEY_NAMES } from '../core/score.js';
-import { splitNoteAtBarlines } from '../core/musicxml_out.js';
+import { scoreMeasureMap } from '../core/measure_map.js';
+import { noteWindow } from '../core/note_window.js';
 import { songToMusicXMLTrack, songToMusicXML, buildFullScore } from '../core/musicxml_out.js';
 import { openXmlBatch } from '../core/xml_batch_state.js';
 import { recordExport } from '../core/export_history.js';
@@ -34,7 +34,7 @@ const fullScoreParts = computed(() => tracks.value.filter((x) => !x.tr.isDrum).l
 const defStatus = computed(() => {
   const s = song.value;
   if (!s) return t('未加载');
-  const sig = (s.sigMap && s.sigMap[0]) ? s.sigMap[0].num + '/' + s.sigMap[0].den : '4/4';
+  const sig = currentBar.value.num + '/' + currentBar.value.den;
   if (mode.value === 'score') {
     return t('总谱') + ' · ' + fullScoreParts.value + t(' 个声部') + ' · ' + (s.bars || 0) + t(' 小节') + ' · ' + sig;
   }
@@ -66,10 +66,11 @@ const splitOpen = ref(false);
 const splitContent = ref(null);
 
 let scoreVerovio = null;
-let tune = null;        // 渲染完成标记（Verovio 用 timemap 定位，不产出 abcjs 的 TuneObject）
-let noteEvents = [];    // [{ ms, tick, elements: [...] }]
-let flow = [];          // 视觉流向（按行阅读顺序）
-let lineTops = [], lineBottoms = [];
+let tune = null;
+let flow = [], measureFlow = [];
+let lastLine = null, lastTick = -1;
+const paged = ref(false), page = ref(0), pageCount = ref(0);
+let previewGeneration = 0;
 let lastStaffKey = '';   // 最近一次五线谱刻版的条件指纹（自验证复用：指纹+谱面实况一致才跳过重刻）
 let activationTimer = 0;     // 激活后延迟重刻定时器（避开切页 enter 过渡，防卡顿）
 let engraving = false;       // Verovio 刻版进行中（异步全程，含 timemap 构建）
@@ -79,6 +80,39 @@ let resizeObserver = null;   // 滚动容器宽度监听（折叠侧栏等布局
 let _scoreRO = null;         // 关闭/复用辅助句柄
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
+const meters = computed(() => scoreMeasureMap(song.value));
+const currentBar = computed(() => {
+  const map = meters.value;
+  return map.at(Math.min(map.count-1, map.indexAt((song.value?.secToTick(state.curSec) || 0) + 1e-7)));
+});
+function goToBar(number) {
+  if (!song.value || !Number.isFinite(number)) return;
+  const bar = meters.value.at(clamp(Math.round(number)-1, 0, meters.value.count-1));
+  app.seekSec(midiToSec(song.value, bar.start));
+  lastTick = -1;
+  tickFollow(true);
+}
+function loopBar() {
+  const bar = currentBar.value;
+  if (!app.setPracticeLoop(bar.start, bar.end)) toast(t('练习区间至少需要 0.1 秒'), 'warn');
+}
+function displayPage(index) {
+  page.value = clamp(index, 0, Math.max(0, pageCount.value-1));
+  const sheets = scoreEl.value?.children;
+  if (!sheets) return;
+  for (let i=0; i<sheets.length; ++i) sheets[i].classList.toggle('sheet-hidden', paged.value && i !== page.value);
+}
+function browsePage(delta) {
+  follow.value = false;
+  displayPage(page.value + delta);
+  scrollEl.value.scrollTop = 0;
+}
+watch(paged, () => {
+  displayPage(page.value);
+  if (follow.value) tickFollow(true);
+  else if (scrollEl.value) scrollEl.value.scrollTop = scoreEl.value.children[page.value]?.offsetTop || 0;
+});
+watch(follow, on => { if (on) tickFollow(true); });
 const allTracks = computed(() => (song.value ? song.value.tracks : []));
 // 乐谱只显示有音符的轨道，空轨道（如轨道1）自动隐藏
 const tracks = computed(() => allTracks.value
@@ -153,12 +187,20 @@ async function renderStaff() {
   if (!el) return;
   el.innerHTML = '';
   el.style.cssText = '';
-  tune = null; noteEvents = []; flow = []; lineTops = []; lineBottoms = []; playingSet.clear();
+  splitOpen.value = false;
+  tune = null; flow = []; measureFlow = []; playingSet.clear();
+  pageCount.value = 0;
+  lastLine = null; lastTick = -1;
+  const key = renderKeyOf();
   if (sc) { sc.scrollTop = 0; sc.scrollLeft = 0; }
   if (!s || (!isFull && (!tr || !tr.notes.length))) { el.innerHTML = '<div class="score-empty">' + esc(t('该轨道没有音符')) + '</div>'; setStatus(t('暂无数据')); return; }
   if (isFull && !fullScoreParts.value) { el.innerHTML = '<div class="score-empty">' + esc(t('没有可刻入总谱的声部')) + '</div>'; setStatus(t('暂无数据')); return; }
   setStatus(t('正在生成…'));
   try { await loadVerovio(); } catch (e) { el.innerHTML = '<div class="score-empty">' + esc(String(e.message || e)) + '</div>'; setStatus(t('生成失败')); return; }
+  if (el !== scoreEl.value || !el.isConnected || !isStaffLike.value || s !== song.value || key !== renderKeyOf()) {
+    engraveDirty = !!scoreEl.value;
+    return;
+  }
   const vrv = window.verovio;
   if (!vrv || !vrv.toolkit) { el.innerHTML = '<div class="score-empty">' + esc(t('Verovio 组件未加载（离线资源缺失）')) + '</div>'; setStatus(t('生成失败')); return; }
 
@@ -173,19 +215,19 @@ async function renderStaff() {
        实测那个状态下 Verovio 会因为"纸太窄"把行数翻好几倍（76 行 → 10 页），
        「预览总谱」直接变成一屏看两小节。 */
     const layoutW = Math.round(pageW * 100 / scalePct);
-    const built = isFull ? buildFullScore(s) : null;
-    const xml = isFull ? built.xml : songToMusicXMLTrack(s, selTrackIdx.value);
+    const built = isFull ? buildFullScore(s) : {noteMap: new Map()};
+    const xml = isFull ? built.xml : songToMusicXMLTrack(s, selTrackIdx.value, built.noteMap);
 
     if (scoreVerovio && scoreVerovio.destroy) { try { scoreVerovio.destroy(); } catch (e) {} }
     scoreVerovio = new vrv.toolkit();
     scoreVerovio.setOptions({
       pageWidth: layoutW,
-      pageHeight: 60000,
+      pageHeight: Math.min(60000, Math.max(1100, Math.round(layoutW * Math.SQRT2), isFull ? fullScoreParts.value*230 : 0)),
       // ★ 下限从 100 放到 30：总谱一行有二十几行谱表，只能放大不能缩小的话
       //   一屏连三行谱表都看不全，「预览总谱」就无从谈起（实测就是这样）。
       scale: scalePct,
       adjustPageHeight: true,
-      pageMarginLeft: 30, pageMarginRight: 10, pageMarginTop: 0, pageMarginBottom: 0,
+      pageMarginLeft: 30, pageMarginRight: 20, pageMarginTop: 50, pageMarginBottom: 24,
       footer: 'none', header: 'none',
       spacingLinear: 0.45, spacingNonLinear: 0.8,
       // 总谱一行有十几到二十几行谱表：行距要留够，否则符头/连音线会黏在一起
@@ -196,80 +238,38 @@ async function renderStaff() {
     const loadRes = scoreVerovio.loadData(xml);
     if (loadRes === false || loadRes < 0) { el.innerHTML = '<div class="score-empty">' + esc(t('MusicXML 加载失败')) + '</div>'; setStatus(t('生成失败')); return; }
     const pages = scoreVerovio.getPageCount();
-    let html = '';
-    for (let p = 1; p <= pages; p++) { try { html += scoreVerovio.renderToSVG(p, {}) || ''; } catch (e) {} }
-    el.innerHTML = html;
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < pages; i++) {
+      const sheet = document.createElement('div');
+      sheet.className = 'score-sheet';
+      sheet.innerHTML = scoreVerovio.renderToSVG(i+1, {}) || '';
+      if (!sheet.querySelector('svg')) throw new Error(t('生成失败'));
+      fragment.appendChild(sheet);
+      // Every MusicXML part uses the same measure map. Verovio emits a
+      // shared measure per bar, even for pages containing only rests.
+      for (const bar of sheet.querySelectorAll('.measure')) {
+        measureFlow.push({ line: bar.closest('.system') || bar, page:i });
+      }
+      for (const node of sheet.querySelectorAll('.note')) {
+        const info = built.noteMap.get(node.id);
+        if (!info) continue;
+        const start = info.sourceTick ?? info.tick;
+        const end = info.sourceEnd ?? (info.tick + info.dur);
+        node.dataset.tick = String(start);
+        flow.push({ start, end, node, line: node.closest('.system') || node, page:i });
+      }
+    }
+    // Fall back to note positions if the renderer coalesces bars.
+    if (measureFlow.length !== meters.value.count) measureFlow = [];
+    el.appendChild(fragment);
     el.style.width = pageW + 'px';
     el.classList.toggle('fu-grid', !!opts.grid);
-
-    // 建立 timemap：优先用歌曲真实 tick 时间（支持变速 MIDI）
-    // 总谱里几十个声部同时在响，SVG 里 .note 的顺序与「某一条轨的音符顺序」不再对应，
-    // 所以总谱走 xml:id（buildFullScore 给每个音符写了 id）查表；单轨仍按顺序映射。
-    const systems = Array.from(el.querySelectorAll('.system'));
-    const events = [];
-    const seen = new Set();
-    if (isFull) {
-      for (const node of el.querySelectorAll('.note')) {
-        const id = node.id || '';
-        if (!id || seen.has(id)) continue;
-        const nfo = built.noteMap.get(id);
-        if (!nfo) continue;                       // 装饰音/休止等没有映射的节点
-        seen.add(id);
-        const tick = nfo.tick;
-        const ms = midiToSec(s, tick) * 1000;
-        const sys = node.closest ? node.closest('.system') : null;
-        const line = Math.max(0, systems.indexOf(sys));
-        node.setAttribute('data-tick', String(tick));
-        events.push({ ms, tick, ev: { el: node, left: null, line, elements: [[node]] } });
-      }
-    } else {
-      // F-07：单轨跨小节后一个音符会变成多个 .note；按切片顺序映射，
-      // 不能再用 tr.notes[ni++] 直接对，否则从第一个跨小节音之后整条高亮都错位。
-      const sig0 = (s.sigMap && s.sigMap[0]) || { num: 4, den: 4 };
-      const barLen0 = Math.max(1, Math.round(sig0.num * (s.tpb || 480) * 4 / sig0.den));
-      const songNotes = [];
-      for (const n of tr.notes) for (const seg of splitNoteAtBarlines(n, barLen0)) songNotes.push({ start: seg.start, end: seg.end, midi: n.midi });
-      songNotes.sort((a, b) => a.start - b.start || a.midi - b.midi);
-      let ni = 0;
-      for (const node of el.querySelectorAll('.note')) {
-        const id = node.id || '';
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        const n = songNotes[ni++];
-        let ms = 0, tick = null;
-        if (n) {
-          tick = n.start;
-          ms = midiToSec(s, n.start) * 1000;
-        } else {
-          try { const t2 = scoreVerovio.getTimeForElement(id); if (t2 != null && t2 >= 0) ms = t2; } catch (e) {}
-        }
-        const sys = node.closest ? node.closest('.system') : null;
-        const line = Math.max(0, systems.indexOf(sys));
-        if (tick != null) node.setAttribute('data-tick', String(tick));
-        events.push({ ms, tick, ev: { el: node, left: null, line, elements: [[node]] } });
-      }
-    }
-    events.sort((a, b) => a.ms - b.ms);
-    noteEvents = events;
-    flow = events.slice();
-    let fmax = -1;
-    for (const it of flow) { if (it.ms > fmax) fmax = it.ms; it.flowMs = fmax; }
-
-    // 谱线行范围（按 system 的 y 分组）
-    lineTops = []; lineBottoms = [];
-    const ar = el.getBoundingClientRect();
-    for (const node of systems) {
-      try {
-        const r = node.getBoundingClientRect();
-        const y0 = r.top - ar.top + (sc ? sc.scrollTop : 0);
-        const y1 = r.bottom - ar.top + (sc ? sc.scrollTop : 0);
-        lineTops.push(y0); lineBottoms.push(y1);
-      } catch (e) {}
-    }
-
-    const svg = el.querySelector('svg');
-    if (svg) { svg.style.maxWidth = '100%'; svg.style.margin = '0 auto'; }
-    tune = {}; // 标记已渲染（供跟随代码使用）
+    pageCount.value = pages;
+    displayPage(page.value);
+    flow.sort((a,b) => a.start-b.start);
+    tune = noteWindow(flow);
+    lastTick = -1;
+    tickFollow();
     setStatus(t('渲染完成'));
   } catch (e) {
     el.innerHTML = '<div class="score-empty">' + t('乐谱解析失败：') + esc(String(e.message || e)) + '</div>';
@@ -277,46 +277,21 @@ async function renderStaff() {
   }
 }
 
-// 网格节拍宽：用「相隔正好一拍的音符对」求一拍实际横向宽度
-function setBeatWidth(el, s) {
-  el.classList.toggle('fu-grid', !!opts.grid);
-  let bw = Math.round(56 * zoom.value);
-  if (noteEvents.length > 1) {
-    const beatMs = 60000 / (s.initialBpm || 120);
-    const byLine = new Map();
-    for (const it of noteEvents) {
-      if (it.ev.left == null) continue;
-      let a = byLine.get(it.ev.line); if (!a) { a = []; byLine.set(it.ev.line, a); }
-      a.push(it);
-    }
-    const deltas = [];
-    for (const a of byLine.values()) {
-      a.sort((x, y) => x.ms - y.ms);
-      for (let i = 0; i < a.length; i++) for (let j = i + 1; j < a.length; j++) {
-        const beats = (a[j].ms - a[i].ms) / beatMs;
-        if (Math.abs(beats - 1) < 0.15) {
-          const dl = a[j].ev.left - a[i].ev.left;
-          if (dl > 10 && dl < 500) { deltas.push(dl); }
-          break;
-        } else if (beats > 1.2) break;
-      }
-    }
-    if (deltas.length >= 3) { deltas.sort((a, b) => a - b); bw = Math.round(deltas[Math.floor(deltas.length / 2)] * zoom.value); }
-  }
-  el.style.setProperty('--fu-beatw', Math.max(12, bw) + 'px');
-}
-
 /* ---------------- 简谱 / TAB（HTML 渲染） ---------------- */
 function trackBlocks(multi, fn) {
   if (!song.value) return [];
   const idxs = multi ? song.value.tracks.map((_, i) => i).filter(i => song.value.tracks[i].notes.length) : [selTrackIdx.value];
-  return idxs.map(ti => {
+  return idxs.filter(ti => song.value.tracks[ti]).map(ti => {
     const r = fn(song.value, ti);
     return { ti, name: song.value.tracks[ti].name || (t('音轨 ') + (ti + 1)), ...r };
   });
 }
 
 const jianpuBlocks = computed(() => trackBlocks(opts.multi, jianpuData));
+const jianpuWindows = computed(() => jianpuBlocks.value.filter(b => b.cells).map(b => ({
+  ti: b.ti,
+  visit: noteWindow(b.cells.map((cell, i) => ({start:cell.start, end:cell.end, i}))),
+})));
 const tabBlocks = computed(() => trackBlocks(opts.multi, (s, ti) =>
   tabData(s, ti, mode.value === 'guitar' ? [64, 59, 55, 50, 45, 40] : [43, 38, 33, 28])
 ));
@@ -393,41 +368,63 @@ function fitZoomForScore() {
 }
 
 // 曲目/模式/缩放等变化是否需要重刻由 renderKeyOf 指纹判定，这里只负责触发调度
-watch(song, () => { nextTick(scheduleRender); });
+watch(song, () => { lastStaffKey = ''; nextTick(scheduleRender); });
+watch([song, mode, trackSel, zoom], () => {
+  previewGeneration++;
+  splitOpen.value = false;
+  tune = null;
+  flow = [];
+  measureFlow = [];
+  lastLine = null;
+  pageCount.value = 0;
+  previewPages.value = [];
+  previewOpen.value = previewBusy.value = false;
+  page.value = 0;
+  lastTick = -1;
+});
 watch([mode, trackSel, () => opts.simple, () => opts.grid, () => opts.beam, zoom], () => { scheduleRender(); });
 
+watch([song, mode, trackSel, () => opts.multi], () => {
+  lastTick = -1;
+  highlightNotes(new Set());
+});
+
+function highlightNotes(playing) {
+  for (const n of playingSet) if (!playing.has(n)) n.classList.remove('fu-play');
+  for (const n of playing) if (!playingSet.has(n)) n.classList.add('fu-play');
+  playingSet = playing;
+}
+
 // 跟随播放
-function tickFollow() {
-  if (!follow.value || !state.playing) return;
-  const s = song.value;
-  if (!s) return;
-  const p = getPlayer();
-  if (!p || !p.song) return;
-  const sc = scrollEl.value;
-  if (!sc) return;
-  const tick = p.currentTick();
+function tickFollow(force = false) {
+  const s = song.value, sc = scrollEl.value;
+  if (!s || !sc || !sc.isConnected) return;
+  const p = state.playing ? getPlayer() : null;
+  const tick = p?.song ? p.currentTick() : s.secToTick(state.curSec);
+  if (!force && tick === lastTick) return;
+  lastTick = tick;
   /* 简谱 / 吉他 / 贝斯（HTML 渲染）：无 Verovio tune，独立实现视角跟随 */
   if (!isStaffLike.value) {
-    const tr = selTrack.value;
-    if (!tr || !tr.notes.length) return;
-    // 二分找最后一个 start <= tick 的音符
-    const ns = tr.notes;
-    let a = 0, b = ns.length;
-    while (a < b) { const m = (a + b) >> 1; if (ns[m].start <= tick) a = m + 1; else b = m; }
-    const ni = a > 0 ? a - 1 : 0;
     if (mode.value === 'jianpu') {
-      // cells 与音符一一对应（jianpuData 按顺序映射），data-ni 标注音符索引
-      const cell = sc.querySelector('.jp-cell[data-ni="' + ni + '"]');
-      if (!cell) return;
-      const noteEl = cell.querySelector('.jp-note');
-      if (noteEl && !noteEl.classList.contains('fu-play')) {
-        for (const n of playingSet) n.classList.remove('fu-play');
-        noteEl.classList.add('fu-play');
-        playingSet = new Set([noteEl]);
+      const playing = new Set();
+      let target = null;
+      for (const {ti, visit} of jianpuWindows.value) {
+        let block;
+        visit(tick,tick,({i}) => {
+          block ??= sc.querySelector('.jianpu[data-ti="' + ti + '"]');
+          const cell = block?.children[i];
+          const note = cell?.querySelector('.jp-note');
+          if (!note) return;
+          playing.add(note);
+          if (!target || ti === selTrackIdx.value) target = cell;
+        });
       }
-      const r = cell.getBoundingClientRect(), sr = sc.getBoundingClientRect();
-      if (r.top < sr.top + 32 || r.bottom > sr.bottom - 32) cell.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      highlightNotes(playing);
+      if (!target || (!force && !follow.value)) return;
+      const r = target.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+      if (r.top < sr.top + 32 || r.bottom > sr.bottom - 32) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     } else {
+      if (!force && !follow.value) return;
       // TAB（吉他/贝斯）：文本行无法映射单个音符，按 tick 比例滚动视口（粗略跟随）
       const total = s.totalTicks || 1;
       const target = clamp((tick / total) * (sc.scrollHeight - sc.clientHeight), 0, Math.max(0, sc.scrollHeight - sc.clientHeight));
@@ -435,40 +432,31 @@ function tickFollow() {
     }
     return;
   }
-  // 五线谱（Verovio）
   if (!tune) return;
-  const curMs = midiToSec(s, tick) * 1000;
-  // 高亮当前音符
   const playing = new Set();
-  const curSet = new Set();
-  for (const it of noteEvents) {
-    if (it.ms <= curMs && curMs < it.ms + 500) {
-      if (it.ev.elements) for (const es of it.ev.elements) if (es) for (const node of es) {
-        if (node && node.classList) { playing.add(node); curSet.add(node); }
-      }
+  tune(tick, tick, it => playing.add(it.node));
+  highlightNotes(playing);
+  if (!force && !follow.value) return;
+  let it;
+  if (measureFlow.length) {
+    it = measureFlow[Math.min(measureFlow.length - 1, meters.value.indexAt(tick + 1e-7))];
+  } else {
+    let lo = 0, hi = flow.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (flow[mid].start <= tick) lo = mid + 1;
+      else hi = mid;
     }
+    it = flow[Math.max(0,lo-1)];
   }
-  for (const n of playingSet) if (!curSet.has(n)) n.classList.remove('fu-play');
-  for (const n of curSet) n.classList.add('fu-play');
-  playingSet = curSet;
-  // 自动滚动到当前行
-  const fi = findFlowIdx(curMs);
-  const it = flow[fi];
-  if (it && it.ev.line != null && scrollEl.value) {
-    const l = it.ev.line;
-    const top = lineTops[l];
-    if (top != null) {
-      const sc = scrollEl.value;
-      const c = sc.clientHeight / 2;
-      const target = Math.max(0, top - c + 20);
-      if (Math.abs(sc.scrollTop - target) > 40) sc.scrollTo({ top: target, behavior: 'smooth' });
-    }
+  if (!it || (!force && it.line === lastLine)) return;
+  lastLine = it.line;
+  if (it.page !== page.value) displayPage(it.page);
+  const box = it.line.getBoundingClientRect(), view = sc.getBoundingClientRect();
+  if (box.top < view.top || box.bottom > view.bottom || force) {
+    const target = sc.scrollTop + box.top - view.top - Math.max(10, (view.height-box.height)/2);
+    sc.scrollTo({top:Math.max(0,target), behavior:force || paged.value ? 'instant' : 'smooth'});
   }
-}
-function findFlowIdx(ms) {
-  let lo = 0, hi = flow.length - 1;
-  while (lo <= hi) { const mid = (lo + hi) >> 1; if (flow[mid].flowMs <= ms) lo = mid + 1; else hi = mid - 1; }
-  return hi;
 }
 
 /* ---------------- 导出 PNG（五线谱，多页自动打包 ZIP） ---------------- */
@@ -478,106 +466,57 @@ function dataUrlToBytes(dataUrl) {
 }
 /** 真正的谱面页 SVG：过滤 Verovio 里隐藏/装饰性的小 SVG（否则会生成 20×29 的空白页）。 */
 function scorePageSvgs() {
-  if (!scoreEl.value) return [];
-  return Array.from(scoreEl.value.querySelectorAll('svg')).filter((svg) => {
+  if (!scoreEl.value || !tune || !isStaffLike.value) return [];
+  return Array.from(scoreEl.value.querySelectorAll(':scope > .score-sheet > svg')).filter((svg) => {
     const w = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 0;
     const h = svg.clientHeight || svg.getBoundingClientRect().height || parseFloat(svg.getAttribute('height')) || 0;
-    return w > 100 && h > 100;
+    return w > 0 && h > 0 && !!svg.querySelector('g.system');
   });
 }
 
-async function rasterizeSvg(svg, scale, tileH) {
+async function rasterizeSvg(svg) {
   const displayW = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 986;
   const displayH = svg.clientHeight || svg.getBoundingClientRect().height || parseFloat(svg.getAttribute('height')) || 600;
-  if (!displayW || !displayH) return [];
+  if (!displayW || !displayH) throw new Error(t('生成失败'));
   // 导出必须是白底黑谱：应用主题是深色，直接把 SVG 画到 canvas 上会得到黑谱 + 深底。
   const clone = svg.cloneNode(true);
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   clone.setAttribute('style', 'color:#000;background:#fff'); /* ui-tokens-allow 导出克隆用纸白/墨黑，不随主题变 */
-  const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-  style.textContent = '*{fill:#000 !important;stroke:#000 !important;background:transparent !important;}'; /* ui-tokens-allow 导出 SVG 双色描边：墨黑谱线 + 透明底 */
-  clone.insertBefore(style, clone.firstChild);
+  // Verovio 已按谱表分页。保留整张纸及内部嵌套 SVG，过高的总谱由打印端等比缩放。
   const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
   const img = new Image();
-  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
-  URL.revokeObjectURL(url);
-  // 按图片自然像素裁切；不能按 SVG 的 CSS 宽度裁，否则只会截到左侧一条。
-  const natW = img.naturalWidth || Math.round(displayW * 2);
-  const natH = img.naturalHeight || Math.round(displayH * 2);
-  const ratioX = natW / Math.max(1, displayW);
-  const ratioY = natH / Math.max(1, displayH);
-  // 分页优先在「系统」边界断开，不把一行五线谱从中间切到两页。
-  const sr = svg.getBoundingClientRect();
-  const systems = Array.from(svg.querySelectorAll('g.system')).map((g) => {
-    const r = g.getBoundingClientRect();
-    return { top: r.top - sr.top, bottom: r.bottom - sr.top };
-  }).filter((x) => Number.isFinite(x.top) && Number.isFinite(x.bottom) && x.bottom > x.top);
-  const groups = [];
-  if (systems.length > 1 && tileH < displayH) {
-    const target = Math.max(240, tileH);
-    let i = 0;
-    while (i < systems.length) {
-      const start = Math.max(0, systems[i].top - 8);
-      let end = systems[i].bottom;
-      let j = i;
-      while (j + 1 < systems.length && systems[j + 1].bottom - start <= target) { j++; end = systems[j].bottom; }
-      if (end - start > target) end = start + target;
-      groups.push({ start, end: Math.min(displayH, end + 8) });
-      i = j + 1;
-    }
-  } else {
-    groups.push({ start: 0, end: displayH });
-  }
-  const out = [];
-  for (const group of groups) {
-    const sy = Math.max(0, group.start * ratioY);
-    const sh = Math.max(1, (group.end - group.start) * ratioY);
-    const cv = document.createElement('canvas');
-    cv.width = Math.max(1, Math.round(natW * scale));
-    cv.height = Math.max(1, Math.round(sh * scale));
-    const g = cv.getContext('2d');
-    g.setTransform(scale, 0, 0, scale, 0, 0);
-    g.fillStyle = '#ffffff'; g.fillRect(0, 0, natW, sh); /* ui-tokens-allow PNG 导出先铺纸白底 */
-    g.drawImage(img, 0, sy, natW, sh, 0, 0, natW, sh);
-    out.push(cv.toDataURL('image/png'));
-  }
-  return out;
-}
-
-/** 判断一页是否真的有墨迹：纯白页（SVG 末尾空白）不进入预览/PDF。 */
-async function pageHasInk(dataUrl) {
   try {
-    const img = new Image();
-    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = dataUrl; });
-    const cv = document.createElement('canvas');
-    cv.width = 96; cv.height = 136;
-    const g = cv.getContext('2d', { willReadFrequently: true });
-    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); /* ui-tokens-allow PNG 导出纸白底 */
-    g.drawImage(img, 0, 0, cv.width, cv.height);
-    const d = g.getImageData(0, 0, cv.width, cv.height).data;
-    for (let k = 0; k < d.length; k += 4) {
-      if (d[k] < 225 || d[k + 1] < 225 || d[k + 2] < 225) return true;
-    }
-  } catch (e) {}
-  return false;
+    img.src = url;
+    await img.decode();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const w = img.naturalWidth || displayW;
+  const h = img.naturalHeight || displayH;
+  const scale = Math.min(2, 16384 / Math.max(w, h), Math.sqrt(32000000 / (w * h)));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(w * scale));
+  cv.height = Math.max(1, Math.round(h * scale));
+  const g = cv.getContext('2d');
+  g.fillStyle = '#ffffff'; /* ui-tokens-allow 固定白色纸张 */
+  g.fillRect(0, 0, cv.width, cv.height);
+  g.drawImage(img, 0, 0, cv.width, cv.height);
+  const data = cv.toDataURL('image/png');
+  if (!data.startsWith('data:image/png;base64,')) throw new Error(t('生成失败'));
+  return data;
 }
 
 async function exportStaffPng() {
-  const el = scoreEl.value;
-  if (!el) return;
-  const svgs = el ? Array.from(el.querySelectorAll('svg')) : [];
+  const svgs = scorePageSvgs();
   if (!svgs.length) { toast(t('当前没有可导出的五线谱'), 'warn'); return; }
   exporting.value = true;
   const bridge2 = window.fuBridge;
   const base = (song.value ? song.value.name : 'score').replace(/\.[^.]+$/, '');
   try {
-    const scale = 2, tileH = 9000;
     const tiles = [];
-    for (let i = 0; i < svgs.length; i++) {
-      const pages = await rasterizeSvg(svgs[i], scale, tileH);
-      for (const dataUrl of pages) {
-        tiles.push({ name: base + '-p' + String(tiles.length + 1).padStart(3, '0') + '.png', data: dataUrlToBytes(dataUrl) });
-      }
+    for (const svg of svgs) {
+      const data = dataUrlToBytes(await rasterizeSvg(svg));
+      tiles.push({ name: base + '-p' + String(tiles.length + 1).padStart(3, '0') + '.png', data });
     }
     if (!tiles.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
     if (tiles.length === 1) {
@@ -619,8 +558,7 @@ async function importMusicXML() {
     const text = new TextDecoder('utf-8').decode(new Uint8Array(buf));
     const base = p.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
     const song = parseMusicXMLToSong(text, base + '.mid');
-    const bytes = encodeMidi(song.tracks.map(tr => ({ name: tr.name, program: tr.program, ch: tr.ch, notes: tr.notes, ccs: tr.ccs || [] })),
-      { division: song.tpb, tempoMap: song.tempoMap, sigMap: song.sigMap });
+    const bytes = encodeImportedScore(song);
     await importFiles([{ name: base + '.mid', bytes }]);
     setView('score');
     toast(t('已导入 MusicXML：') + base, 'ok');
@@ -679,13 +617,7 @@ async function exportPartMusicXML() {
 /* ---------------- PDF 导出（IPC printToPDF） ---------------- */
 async function scorePages(svgs) {
   const inkPages = [];
-  for (const svg of svgs) {
-    const w = svg.clientWidth || svg.getBoundingClientRect().width || parseFloat(svg.getAttribute('width')) || 986;
-    const tileH = Math.max(240, Math.round(w * 1.414));
-    for (const page of await rasterizeSvg(svg, 2, tileH)) {
-      if (page && await pageHasInk(page)) inkPages.push(page);
-    }
-  }
+  for (const svg of svgs) inkPages.push(await rasterizeSvg(svg));
   return inkPages;
 }
 async function exportPdf(print = false, fromPreview = false) {
@@ -712,21 +644,22 @@ async function exportPdf(print = false, fromPreview = false) {
 
 /* ---------------- 乐谱分屏（点击音符定位） ---------------- */
 function openScoreSplit() {
-  if (!song.value || !scoreEl.value) { toast(t('请先载入并渲染五线谱'), 'warn'); return; }
+  if (!song.value || !scoreEl.value || !tune) { toast(t('请先载入并渲染五线谱'), 'warn'); return; }
   if (mode.value !== 'staff') { toast(t('请先切换至五线谱模式'), 'warn'); return; }
+  const source = tune;
   splitOpen.value = true;
   nextTick(() => {
     const dst = splitContent.value;
-    if (!dst || !scoreEl.value) return;
+    if (!dst || !scoreEl.value || source !== tune) { splitOpen.value = false; return; }
     dst.innerHTML = scoreEl.value.innerHTML;
     if (scoreEl.value.style.width) dst.style.width = scoreEl.value.style.width;
     dst.querySelectorAll('.note').forEach(n => {
       n.style.cursor = 'pointer';
       n.addEventListener('click', () => {
         const tick = parseInt(n.getAttribute('data-tick'), 10);
-        if (!isFinite(tick)) return;
-        const p = getPlayer();
-        if (p) p.seekTick(tick);
+        if (!Number.isFinite(tick) || !splitOpen.value || source !== tune) return;
+        app.seekSec(midiToSec(song.value, tick));
+        tickFollow(true);
         toast(t('已定位到音符 @ ') + tick, 'ok');
         splitOpen.value = false;
       });
@@ -739,18 +672,21 @@ async function previewScore() {
   if (!isStaffLike.value) { toast(t('请先切换到五线谱或总谱模式'), 'warn'); return; }
   const svgs = scoreEl.value ? scorePageSvgs() : [];
   if (!svgs.length) { toast(t('请先渲染五线谱'), 'warn'); return; }
+  const generation = ++previewGeneration;
   previewOpen.value = true;
   previewBusy.value = true;
   previewPages.value = [];
   previewIdx.value = 0;
   try {
     const valid = await scorePages(svgs);
+    if (generation !== previewGeneration) return;
     if (!valid.length) throw new Error('empty');
     previewPages.value = valid;
     previewIdx.value = 0;
   } catch (e) {
+    if (generation !== previewGeneration) return;
     toast(t('预览失败：') + String(e.message || e), 'warn');
-  } finally { previewBusy.value = false; }
+  } finally { if (generation === previewGeneration) previewBusy.value = false; }
 }
 
 function previewStep(d) {
@@ -760,23 +696,13 @@ function previewStep(d) {
 
 /* ---------------- 点击定位播放头 ---------------- */
 function onScoreClick(e) {
-  const el = e.target && e.target.closest ? e.target.closest('[data-tick]') : null;
-  if (!el) return;
-  const tick = parseInt(el.getAttribute('data-tick'), 10);
-  if (!isFinite(tick)) return;
-  const p = getPlayer();
-  if (!p) return;
-  const s = song.value, tr = selTrack.value;
-  // 从量化 tick 反查最近的真实音符起点（避免量化误差）
-  let real = tick;
-  if (s && tr && tr.notes.length) {
-    const onsets = tr.notes;
-    let lo = 0, hi = onsets.length - 1, best = onsets[0].start;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (onsets[mid].start <= tick) { best = onsets[mid].start; lo = mid + 1; } else hi = mid - 1; }
-    real = best;
-  }
-  p.seekTick(real);
-  toast(t('已定位到音符 @ ') + real, 'ok');
+  const tick = Number(e.target.closest('[data-tick]')?.dataset.tick);
+  if (!song.value || (isStaffLike.value && !tune) || !Number.isFinite(tick)) return;
+  app.seekSec(midiToSec(song.value,tick));
+  tickFollow();
+}
+function openEditorAtTick(e) {
+  if (e.target.closest('[data-tick]')) setView('edit');
 }
 
 /* ---------------- 生命周期 ---------------- */
@@ -848,6 +774,9 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   clearTimeout(activationTimer);
+  previewGeneration++;
+  scoreVerovio?.destroy?.();
+  scoreVerovio = null;
   cancelAnimationFrame(followRaf);
   if (renderRaf) cancelAnimationFrame(renderRaf);
   if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} resizeObserver = null; }
@@ -884,7 +813,7 @@ onBeforeUnmount(() => {
         <button class="btn sm primary" @click="previewScore" :disabled="!isStaffLike || previewBusy" :title="t('分页预览')">
           <Icon name="eye" :size="14" />{{ previewBusy ? t('生成中…') : t('预览') }}
         </button>
-        <button class="btn sm" @click="exportPdf()" :disabled="!isStaffLike || exporting" :title="t('导出 PDF（打印当前页面）')">
+        <button class="btn sm" @click="exportPdf()" :disabled="!isStaffLike || exporting" :title="t('将全部谱页导出为 PDF')">
           <Icon name="save" :size="14" />{{ t('导出') }} PDF
         </button>
         <span class="score-sep"></span>
@@ -927,16 +856,35 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="song" class="score-practice">
+      <button class="btn sm" :disabled="!currentBar.index" @click="goToBar(currentBar.index)" :title="t('上一小节')">‹</button>
+      <label>{{ t('小节') }}
+        <input type="number" min="1" :max="meters.count" :value="currentBar.index+1"
+          @change="goToBar($event.target.valueAsNumber); $event.target.value=currentBar.index+1"
+          @keydown.enter="$event.target.blur()" />
+      </label>
+      <span>/ {{ meters.count }} · {{ currentBar.num }}/{{ currentBar.den }}</span>
+      <button class="btn sm" :disabled="currentBar.index+1 >= meters.count" @click="goToBar(currentBar.index+2)" :title="t('下一小节')">›</button>
+      <button class="btn sm" @click="loopBar">{{ t('循环本小节') }}</button>
+      <button v-if="app.practice" class="btn sm active" @click="app.clearPracticeLoop()">{{ t('结束练习循环') }}</button>
+      <template v-if="isStaffLike && pageCount">
+        <span class="score-spacer"></span>
+        <button class="btn sm" :aria-pressed="paged" :class="{active:paged}" @click="paged=!paged">{{ paged ? t('分页阅读') : t('连续滚动') }}</button>
+        <button v-if="paged" class="btn sm" :disabled="!page" @click="browsePage(-1)">{{ t('上一页') }}</button>
+        <span>{{ page+1 }} / {{ pageCount }}</span>
+        <button v-if="paged" class="btn sm" :disabled="page+1>=pageCount" @click="browsePage(1)">{{ t('下一页') }}</button>
+      </template>
+    </div>
     <div class="score-scroll" ref="scrollEl">
       <div ref="scoreEl" id="abcScore" v-show="isStaffLike" @click="onScoreClick" @dblclick="openEditorAtTick"></div>
-      <div v-if="mode === 'jianpu'">
+      <div v-if="mode === 'jianpu'" @click="onScoreClick" @dblclick="openEditorAtTick">
         <div v-for="b in jianpuBlocks" :key="b.ti" class="score-block">
           <div class="score-block-name">{{ b.name }}</div>
           <div v-if="b.error" class="score-empty">{{ b.error }}</div>
           <template v-else>
             <div v-if="b.truncated" class="score-empty" style="padding:8px">{{ t('该轨道音符过多') }}{{ t('（') }}{{ b.total }}{{ t('），') }}{{ t('简谱仅显示前') }} {{ b.max }} {{ t('个音符') }}</div>
-            <div class="jianpu" :style="{ fontSize: fontSz + 'px' }">
-              <span v-for="(c, i) in b.cells" :key="i" class="jp-cell" :data-ni="i">
+            <div class="jianpu" :data-ti="b.ti" :style="{ fontSize: fontSz + 'px' }">
+              <span v-for="(c, i) in b.cells" :key="i" class="jp-cell" :data-ni="i" :data-tick="c.start">
                 <span class="jp-note" :class="c.cls">{{ c.acc }}{{ c.num }}{{ c.dots }}</span>
                 <span v-if="c.dash" class="jp-dash">{{ c.dash }}</span>
               </span>
@@ -1047,7 +995,7 @@ onBeforeUnmount(() => {
 
 .score-empty { color: var(--stone); font-size: var(--fs-md); padding: 18px 12px; line-height: 1.8; text-align: center; }
 .jianpu { display: block; padding: 14px 8px; line-height: 2; color: var(--ink); }
-.jp-cell { display: inline-block; margin: 2px 8px; white-space: nowrap; }
+.jp-cell { cursor: pointer; display: inline-block; margin: 2px 8px; white-space: nowrap; }
 .jp-note { font-weight: 700; color: var(--t-err); }
 .jp-long::after { content: ' —'; color: var(--stone); }
 .jp-half::after { content: ' -'; color: var(--stone); }
@@ -1066,6 +1014,11 @@ onBeforeUnmount(() => {
 .lg-item .dot { width: 7px; height: 7px; border-radius: 50%; }
 
 /* Verovio 五线谱：强制使用主题文字色，避免深色主题下黑音符融入背景 */
+.score-practice { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); padding:var(--sp-1) 0; color:var(--text2); font-size:var(--fs-sm); }
+.score-practice input { width:72px; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-sm); }
+:deep(#abcScore .score-sheet > svg) { display:block; max-width:100%; height:auto; margin:0 auto; }
+:deep(#abcScore .sheet-hidden) { visibility:hidden; overflow:hidden; height:0; }
+:deep(#abcScore [data-tick]) { cursor:pointer; }
 :deep(#abcScore) { color: var(--ink) !important; background: transparent; }
 :deep(#abcScore svg) { color: var(--ink) !important; }
 :deep(#abcScore svg svg) { color: var(--ink) !important; }

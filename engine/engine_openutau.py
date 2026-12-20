@@ -484,6 +484,7 @@ def build_part(project, track, notes, tpb=480, curves=None):
         # 从这里取 per-note 的 velocity/volume/gender/breath 写成音素级表达式
         # （UNote 模型没有这些字段，且表达式要按音素 index 匹配，只能后挂）。
         unote._app_note = n
+        unote._app_index = note_i
         # ---- 表达式 → 该音符每个音素的 phoneme_expressions
         #      两级来源，**音素级优先**：
         #        1) 音符级 `expressions`（落到 `phoneme_indexes` 给的每个下标，缺省 [0]）
@@ -670,6 +671,9 @@ def _assemble(results, phrases):
         offset_ms = phrase.position_ms - (getattr(res, 'leading_ms', 0.0) or 0.0)
         start = int(round(offset_ms / 1000.0 * SR))
         if start < 0:
+            samples = samples[-start:]
+            if not len(samples):
+                continue
             start = 0
         spans.append((start, samples))
         total = max(total, start + len(samples))
@@ -698,10 +702,11 @@ def render_track(vb_dir, notes, out_path, sample_note='C4', phonemizer='auto',
     from singing.openutau import Progress
     from singing.openutau.classic import ClassicRenderer
     from singing.openutau.render_phrase import RenderPhrase
-    from singing.openutau.wave import Wave
+    from singing.openutau.wave import Wave, render_wave_host
 
     cache_dir = cache_dir or os.path.join(os.path.dirname(os.path.abspath(out_path)), '_ou_cache')
-    setup_host(cache_dir, _HERE)
+    # 旧版仅取左声道，可能已缓存静音或噪声。保留原文件，改用新缓存。
+    setup_host(os.path.join(cache_dir, 'pcm-v2'), _HERE)
 
     emit_progress(2, '加载声库…')
     singer = load_singer(vb_dir)
@@ -758,6 +763,7 @@ def render_track(vb_dir, notes, out_path, sample_note='C4', phonemizer='auto',
         raise ValueError('没有可渲染的乐句（音素化后为空）')
 
     results = []
+    rendered_phrases = []
     for i, phrase in enumerate(phrases):
         done = int((i / len(phrases)) * 84)
         emit_progress(12 + done, '渲染乐句 %d/%d' % (i + 1, len(phrases)))
@@ -766,17 +772,21 @@ def render_track(vb_dir, notes, out_path, sample_note='C4', phonemizer='auto',
         async def _go(p=phrase, pr=prog):
             return await renderer_obj.render(p, pr, track_no=0)
 
-        res = asyncio.new_event_loop().run_until_complete(_go())
+        with render_wave_host():
+            res = asyncio.run(_go())
         if res is None or not getattr(res, 'samples', None):
             warns.append('乐句 %d 没有产出样本（oto 未命中？）' % (i + 1))
             continue
+        rendered_phrases.append(phrase)
         results.append(res)
 
     if not results:
         raise ValueError('全部乐句都没有产出样本；请检查声库 oto.ini 与歌词是否匹配')
 
     emit_progress(97, '拼接…')
-    track_samples = _assemble(results, phrases)
+    track_samples = _assemble(results, rendered_phrases)
+    from singing.phoneme_timing import phoneme_timing
+    rendered = {(p.position_ms, p.end_ms) for phrase in rendered_phrases for p in phrase.phones}
 
     parent = os.path.dirname(os.path.abspath(out_path))
     if parent:
@@ -797,6 +807,7 @@ def render_track(vb_dir, notes, out_path, sample_note='C4', phonemizer='auto',
         'voicebank': os.path.abspath(vb_dir),
         'note_count': len(part.notes),
         'phrase_count': len(results),
+        'phoneme_timing': phoneme_timing(part.phonemes, len(track_samples) * 1000 / SR, rendered),
         'phonemizer': ph_tag,
         'renderer': renderer_id,
         'sample_rate': SR,

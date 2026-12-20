@@ -1,15 +1,24 @@
 <script setup>
 import { engineHint, executionLabel, executionRequestedLabel } from '../core/engineHint.js';
 // 全局任务中心：转录 / 下载 / 渲染 / 导出 / 更新 / OMR 等长任务的统一入口。
-// 数据仍来自主进程 tasks store；前端只展示与取消，不复制业务逻辑。
+// 主进程任务与当前窗口的创作助手任务由同一个 store 展示与取消。
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import Icon from './Icon.vue';
+import StudioMidiButton from './StudioMidiButton.vue';
 import { t } from '../core/i18n.js';
 import { useTasksStore } from '../stores/tasks';
+import { usePluginInstallStore } from '../stores/pluginInstall';
+import { useRouter } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import { playSfx } from '../core/sfx.js';
 
 const tasksStore = useTasksStore();
+const installer = usePluginInstallStore();
+const router = useRouter();
+function showPlugins() {
+  open.value = false;
+  void router.push({ path: '/resources', query: { tab: 'plugins' } });
+}
 const app = useAppStore();
 const open = ref(false);
 const filter = ref('all');
@@ -33,7 +42,7 @@ const shown = computed(() => {
     if (filter.value === 'error' && it.status !== 'error') return false;
     if (filter.value === 'canceled' && it.status !== 'canceled') return false;
     if (kindFilter.value !== 'all' && it.kind !== kindFilter.value) return false;
-    if (q && !(String(it.title || '') + ' ' + String(it.kind || '') + ' ' + String(it.error || '')).toLowerCase().includes(q)) return false;
+    if (q && !(String(it.title || '') + ' ' + String(it.kind || '') + ' ' + kindLabel(it.kind) + ' ' + String(it.error || '')).toLowerCase().includes(q)) return false;
     return true;
   });
   if (order.value === 'name') result.sort((a, b) => a.title.localeCompare(b.title));
@@ -46,8 +55,8 @@ const shown = computed(() => {
 const kindOptions = computed(() => [...new Set(list.value.map((x) => x.kind).filter(Boolean))]);
 const counts = computed(() => ({ running: list.value.filter((x) => x.status === 'running').length, done: list.value.filter((x) => x.status === 'done').length, error: list.value.filter((x) => x.status === 'error').length }));
 const STATUS_LABEL = { running: '进行中', done: '已完成', error: '失败', canceled: '已取消' };
-const KIND_LABEL = { cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '转换', task: '任务' };
-const KIND_ICON = { cover: 'music', transcribe: 'transcribe', convert: 'convert', render: 'play2', export: 'download', download: 'download', model: 'download', update: 'download', omr: 'score', separate: 'music', task: 'task' };
+const KIND_LABEL = { pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '转换', task: '任务' };
+const KIND_ICON = { pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
 
 let timer;
 const prev = new Map();
@@ -86,7 +95,9 @@ watch(() => list.value.map((x) => x.id + ':' + x.status).join('|'), () => {
   for (const it of list.value) {
     const old = prev.get(it.id);
     prev.set(it.id, it.status);
-    if (!old) continue;
+    // The owning views already report these results. A second toast can cover
+    // the package name and the pending confirmation dialog.
+    if (!old || ['assistant', 'pluginDownload', 'pluginInstall', 'pluginRollback'].includes(it.kind)) continue;
     if (old === 'running' && it.status === 'done') { app.toast(t('任务完成：') + it.title, 'ok'); if (it.kind !== 'transcribe') playSfx('success', 'task'); }
     else if (old === 'running' && it.status === 'error') { app.toast(t('任务失败：') + it.title + (it.error ? ' · ' + it.error : ''), 'warn'); if (it.kind !== 'transcribe') playSfx('error', 'task'); }
   }
@@ -130,6 +141,11 @@ function exportReport() {
 async function copyTask(it) {
   try { await navigator.clipboard.writeText(JSON.stringify(it, null, 2)); toastCopy(); }
   catch (error) { app.toast(String(error), 'warn'); }
+}
+function showAssistant() {
+  open.value=false;
+  tasksStore.openAssistant=true;
+  app.setView('transcribe');
 }
 async function doCancel(it) {
   const r = it.modelId
@@ -195,6 +211,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
         <span class="tc-meter"><i :style="{ width: fmtProgress(running[0].progress) }"></i></span>
         <span>{{ fmtProgress(running[0].progress) }}</span>
       </template>
+      <span v-else-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="tc-summary">{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}</span>
       <span v-else class="tc-summary">{{ counts.error ? counts.error + ' ' + t('失败') : t('当前没有进行中的任务') }}</span>
       <Icon name="chevron" :size="14" :style="{ transform: open ? 'rotate(90deg)' : 'rotate(-90deg)' }" />
     </button>
@@ -208,6 +225,9 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
           <span class="tc-grow"></span>
           <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="open = false"><Icon name="close" :size="14" /></button>
         </div>
+        <button v-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="btn sm tc-plugin-review" @click="showPlugins">
+          <Icon name="extension" :size="14" />{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}
+        </button>
         <div class="tc-controls">
           <button class="btn sm ghost" @click="tasksStore.refresh()">{{ t('刷新') }}</button>
           <button v-if="cancelable.length" class="btn sm ghost" @click="cancelAll">{{ t('取消全部') }}</button>
@@ -253,11 +273,16 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
               <span v-if="it.result?.execution && executionRequestedLabel(it.result.execution)" class="tc-sub">{{ executionRequestedLabel(it.result.execution) }}</span>
               <span v-if="it.error" class="tc-error">{{ engineHint(it.issue) || it.error }}</span>
               <span class="tc-grow"></span>
+              <button v-if="['pluginDownload', 'pluginInstall', 'pluginRollback'].includes(it.kind)" class="btn sm ghost tc-plugins" @click="showPlugins">{{ t('插件中心') }}</button>
+              <button v-if="it.kind==='assistant'" class="btn sm ghost" @click="showAssistant">{{ t('查看批次') }}</button>
+              <StudioMidiButton v-if="it.status === 'done' && it.kind === 'assistant'" :task-id="it.id" @sent="open = false" />
+              <StudioMidiButton v-else-if="it.status === 'done' && it.kind === 'transcribe' && /\.midi?$/i.test(resultPath(it))"
+                :path="resultPath(it)" @sent="open = false" />
               <button v-if="resultPath(it)" class="btn sm ghost" @click="openResult(it)">{{ t('打开输出文件') }}</button>
               <button v-if="it.modelId && (it.status === 'error' || it.status === 'canceled')" class="btn sm ghost"
                 :disabled="retrying.has(it.modelId) || running.some(task => task.modelId === it.modelId)"
                 @click="retryModel(it)">{{ t(it.paused ? '继续下载' : '重试') }}</button>
-              <button v-if="it.status === 'running' && (it.cancelable || it.modelId)" class="btn sm ghost" @click="doCancel(it)">{{ t('取消') }}</button>
+              <button v-if="it.status === 'running' && (it.cancelable || it.modelId)" class="btn sm ghost" @click="doCancel(it)">{{ it.kind==='assistant' ? t('取消批次') : t('取消') }}</button>
             </div>
             <div v-if="expandedId === it.id" class="tc-detail">
               <div v-if="resultPath(it)" class="tc-result">{{ t('输出：') }}{{ resultPath(it) }}</div>
@@ -330,7 +355,8 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 .tc-status.st-done { color: var(--t-ok); }
 .tc-bar { height: 3px; background: var(--surface-soft); border-radius: var(--r-sm); overflow: hidden; }
 .tc-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-sapphire), var(--accent-sky)); transform-origin: left center; transition: transform var(--dur-1) linear; }
-.tc-foot { display: flex; align-items: center; gap: var(--sp-2); color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); }
+.tc-plugin-review { white-space: normal; overflow-wrap: anywhere; max-height: 4em; overflow: hidden; }
+.tc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); }
 .tc-error { color: var(--t-err); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .tc-detail { border-top: 1px solid var(--hairline); padding-top: var(--sp-2); display: flex; flex-direction: column; gap: 3px; }
 .tc-log { color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); line-height: 1.5; word-break: break-all; }

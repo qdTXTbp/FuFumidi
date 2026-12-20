@@ -1,12 +1,15 @@
 <script setup>
 import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 import { themeColor } from '../core/palette.js';
-import { onDeactivated, ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { onActivated, onDeactivated, ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import ExportCompatibility from '../components/ExportCompatibility.vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
+import VizLayoutControls from '../components/VizLayoutControls.vue';
+import { dashboardLayout, visualLayout } from '../core/viz/dashboard.js';
+import { visualCredit, paintClosingCredit } from '../core/viz/credits.js';
 import { recordExport } from '../core/export_history.js';
 
 const app = useAppStore();
@@ -16,26 +19,32 @@ import { clamp } from '../core/util.js';
 import { squirclePath } from '../core/canvas_shape.js';
 // ★ paintVizBg：与「可视化」页**同一个**背景绘制函数（主题/纯色/图片/透明）
 import { drawVizWaterfallPost } from '../core/viz/index.js';
-import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
-import { playVoice, presetFromMode } from '../core/synth.js';
-import { renderSongWithSf2 } from '../core/sf2render.js';
+import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, buildActiveIndex, visualSong, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
+import { renderAudioBuffer, mixInto } from '../core/midi_offline.js';
 // P0-4b：导出的编码/DSP/选项映射（纯模块，有单测）
-import { encodeWav, decodeWavHeader, measureLufs, measurePeakDb, applyLimiter, normalizeLoudness } from '../core/export_audio.js';
+import { videoWav, encodeWav, decodeWavHeader, measureLufs, measurePeakDb, applyLimiter, normalizeLoudness } from '../core/export_audio.js';
 import { EXPORT_FORMATS, LOUDNESS_TARGETS, formatInfo, normalizeExportOptions, exportOptionsToSettings, buildExportMeta, estimateFileBytes } from '../core/export_options.js';
 // P1-1c：按编排片段导出
 import { clipsRenderJobs, readArrangeFromSong } from '../core/arrange.js';
 // P2-1：离线插件节点（在渲染后、响度处理前应用）
-import { applyPluginChain } from '../core/plugin_node.js';
+import { runExportChain } from '../core/export_chain.js';
+import { pickVideoCodec, waitEncoder } from '../core/video_codec.js';
+import ExportChain from '../components/ExportChain.vue';
+import { useSingerStore } from '../stores/singer';
 // P2-5：DAW 互通（DAWproject：模型 → project.xml/metadata.xml → 主进程写 ZIP）
 import { getAppVersion } from '../core/version.js';
 import { songToDawprojectModel, makeDawprojectFiles, verifyDawproject } from '../core/dawproject.js';
 import { timelineOfSong } from '../core/timeline.js';
+import { songToMusicXML } from '../core/musicxml_out.js';
 import NumSlider from '../components/NumSlider.vue';
-import { prepareFuFumidiSong, drawFuFumidiFrame } from '../core/viz/replica/A/index.mjs';
-import { createSongRenderer as createNeoTrailRenderer } from '../core/viz/replica/B/index.js';
+import StoneSceneSelect from '../components/StoneSceneSelect.vue';
+import { stoneScene } from '../stores/stoneScene.js';
+import { stagePrefs, prepareStoneStage, prepareLightStage } from '../core/viz/stage.js';
 
 const tempo = ref(1);
-const rate = ref(44100);
+const singer = useSingerStore();
+const rate = ref(singer.sampleRate || 44100);
+watch(() => singer.sampleRate, sr => { if (sr && !busy.value) rate.value = sr; });
 const gain = ref(100);
 const preset = ref('auto');
 const range = ref('full');
@@ -53,20 +62,29 @@ const hasArrange = computed(() => {
 });
 onMounted(async () => {
   try {
-    const s = (bridge && bridge.getSettings) ? await bridge.getSettings() : {};
+    const s = bridge?.getSettings ? await bridge.getSettings()
+      : {'export.audio.plugins':JSON.parse(localStorage.getItem('fufumidi_export_plugins') || '[]')};
     Object.assign(exp, normalizeExportOptions({
       format: s && s['export.audio.format'],
       dither: s && s['export.audio.dither'],
       loudness: s && s['export.audio.loudness'],
-    plugins: s && s['export.audio.plugins'],
+      plugins: s && s['export.audio.plugins'],
     }));
   } catch (e) { /* 读不到设置就用默认 wav24 */ }
 });
-watch(() => [exp.format, exp.dither, exp.loudness], () => {
-  try { if (bridge && bridge.saveSettings) bridge.saveSettings(exportOptionsToSettings(exp)).catch(() => {}); } catch (e) {}
+let saving = Promise.resolve();
+watch(() => [exp.format, exp.dither, exp.loudness, exp.plugins], () => {
+  const settings = exportOptionsToSettings(exp);
+  if (bridge?.saveSettings) {
+    saving = saving.then(() => protectWrite(() => bridge.saveSettings(settings)))
+      .catch(e => toast(t('保存失败：') + String(e.message || e),'warn'));
+  } else {
+    try { localStorage.setItem('fufumidi_export_plugins',JSON.stringify(settings['export.audio.plugins'])); } catch {}
+  }
 });
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
+const videoSong = computed(() => visualSong(song.value, app.tracks));
 const totalNotes = computed(() => song.value ? song.value.tracks.reduce((a, tr) => a + tr.notes.length, 0) : 0);
 
 const PRESETS = [
@@ -76,6 +94,7 @@ const PRESETS = [
   ['cello', '大提琴'], ['harp', '竖琴'], ['marimba', '马林巴'], ['musicbox', '八音盒'],
   ['vibraphone', '颤音琴'], ['choir', '人声合唱'], ['trumpet', '小号'], ['sax', '萨克斯'],
   ['clarinet', '单簧管'], ['oboe', '双簧管'], ['nylon', '尼龙吉他'], ['steel', '钢弦吉他'],
+  ['wavetable','波表合成'], ['pluck','物理拨弦'], ['fm','FM 合成'], ['subtractive','减法合成'],
   ['synthbass', '合成贝斯'], ['bell', '钟琴'], ['accordion', '手风琴'], ['banjo', '班卓琴'],
 ];
 
@@ -94,63 +113,6 @@ const estSize = computed(() => {
 // 核心：离线渲染整曲音频 → AudioBuffer（视频导出复用）
 // opts.startSec / opts.endSec：按导出范围切片渲染（时间轴归一化到片段起点），
 // 避免整曲渲染后被 -shortest 硬截断导致音乐「被切断/听感变快」
-async function renderAudioBuffer(s, opts) {
-  const sr = opts.rate || 44100;
-  const scale = opts.scale || 1;
-  const startSec = Math.max(0, opts.startSec || 0);
-  const endSec = opts.endSec != null ? opts.endSec : (s.totalSec / scale);
-  const segLen = Math.max(0, endSec - startSec);
-  const TAIL = 1.5;
-  const totalLen = Math.max(1, Math.ceil((segLen + TAIL) * sr));
-  // 当前播放使用 SF2 音色时，导出优先用同一音色离线渲染（与播放音色一致；
-  // 此前恒用内置合成器渲染，导致导出与试听不符）。返回 null（内置音色）或失败时回退下方内置路径。
-  try {
-    const r = await renderSongWithSf2(s, { rate: sr, scale, startSec, endSec, onProgress: opts.onProgress });
-    if (r) return r;
-  } catch (e) { console.warn('[convert] SF2 离线渲染失败，回退内置合成器：', e && e.message || e); }
-  const notes = [];
-  for (const tr of s.tracks) {
-    const presetName = presetFromMode(opts.mode || 'auto', tr.program, tr.isDrum);
-    for (const n of tr.notes) {
-      const t0 = s.baseSec(n.start) / scale - startSec;
-      const e0 = s.baseSec(n.end) / scale - startSec;
-      if (e0 <= 0 || t0 >= segLen + TAIL) continue; // 与片段无交集
-      if (e0 <= t0) continue;
-      notes.push({ t: Math.max(0, t0), e: e0, midi: n.midi, vel: n.vel, preset: presetName, trk: tr.index });
-    }
-  }
-  notes.sort((a, b) => a.t - b.t);
-  if (!notes.length) {
-    const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, totalLen, sr);
-    return await ctx.startRendering();
-  }
-  const BUCKET = 20, RELEASE = 0.6;
-  const buckets = new Map();
-  for (const n of notes) {
-    const bi = Math.floor(n.t / BUCKET);
-    let b = buckets.get(bi);
-    if (!b) { b = { notes: [], minT: n.t, maxE: n.e }; buckets.set(bi, b); }
-    b.notes.push(n);
-    if (n.t < b.minT) b.minT = n.t;
-    if (n.e > b.maxE) b.maxE = n.e;
-  }
-  const idxs = Array.from(buckets.keys()).sort((a, b) => a - b);
-  const rendered = [];
-  for (let k = 0; k < idxs.length; k++) {
-    const b = buckets.get(idxs[k]);
-    const offSec = b.minT;
-    const durSec = (b.maxE - b.minT) + RELEASE;
-    const ctx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, Math.max(1, Math.ceil(durSec * sr)), sr);
-    const master = ctx.createGain(); master.gain.value = 1; master.connect(ctx.destination);
-    const tgs = [];
-    for (let i = 0; i < s.tracks.length; i++) { const tg = ctx.createGain(); tg.gain.value = 1; tg.connect(master); tgs.push(tg); }
-    const live = [];
-    for (const n of b.notes) playVoice(ctx, n.t - offSec, n.midi, n.vel, n.preset, tgs[n.trk], n.e - offSec, live);
-    const buf = await ctx.startRendering();
-    rendered.push({ offSec, buf });
-  }
-  return mixRendered(rendered, sr, totalLen);
-}
 function audioBufferToWavBytes(buf) {
   const chs = buf.numberOfChannels, len = buf.length, sampleRate = buf.sampleRate;
   // WAV 要求帧交错排列（L0,R0,L1,R1,…）——旧实现按「整条 L + 整条 R」平面写入，
@@ -172,38 +134,6 @@ function audioBufferToWavBytes(buf) {
     const s = Math.max(-1, Math.min(1, out[i]));
     v.setInt16(p, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     p += 2;
-  }
-  return new Uint8Array(ab);
-}
-
-// 异步分块 WAV 编码：避免整段音频转换阻塞主线程导致界面卡死
-async function audioBufferToWavBytesAsync(buf, onProgress, gain = 1) {
-  const chs = buf.numberOfChannels, len = buf.length, sampleRate = buf.sampleRate;
-  // 交错排列（修复同 audioBufferToWavBytes 的平面写入 bug）
-  const chData = [];
-  for (let c = 0; c < chs; c++) chData.push(buf.getChannelData(c));
-  const out = new Float32Array(len * chs);
-  const CHUNK = 131072; // 每块处理的帧数
-  for (let start = 0; start < len; start += CHUNK) {
-    const end = Math.min(len, start + CHUNK);
-    for (let i = start; i < end; i++) {
-      const o = i * chs;
-      for (let c = 0; c < chs; c++) out[o + c] = chData[c][i] * gain;
-    }
-    if (onProgress) onProgress(end / len);
-    await new Promise(r => setTimeout(r, 0));
-  }
-  const ab = new ArrayBuffer(44 + out.length * 2);
-  const v = new DataView(ab);
-  const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-  ws(0, 'RIFF'); v.setUint32(4, 36 + out.length * 2, true); ws(8, 'WAVE');
-  ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, chs, true);
-  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * chs * 2, true);
-  v.setUint16(32, chs * 2, true); v.setUint16(34, 16, true);
-  ws(36, 'data'); v.setUint32(40, out.length * 2, true);
-  for (let p = 44, i = 0; i < out.length; i++, p += 2) {
-    const s = Math.max(-1, Math.min(1, out[i]));
-    v.setInt16(p, s < 0 ? s * 0x8000 : s * 0x7fff, true);
   }
   return new Uint8Array(ab);
 }
@@ -238,19 +168,6 @@ async function renderAudio() {
 
 /* overlap-add：把各桶缓冲按偏移量叠加为整曲缓冲（每桶只渲染其起始窗内的音符，
    但缓冲覆盖其最晚音符结束 + 尾音，跨桶重叠处直接相加即为正确混音） */
-function mixRendered(rendered, sr, totalLen) {
-  const tmp = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 1, sr);
-  const out = tmp.createBuffer(2, totalLen, sr);
-  const L = out.getChannelData(0), R = out.getChannelData(1);
-  for (const it of rendered) {
-    const off = Math.max(0, Math.round(it.offSec * sr));
-    const srcL = it.buf.getChannelData(0);
-    const srcR = it.buf.numberOfChannels > 1 ? it.buf.getChannelData(1) : srcL;
-    const n = Math.min(srcL.length, totalLen - off);
-    for (let i = 0; i < n; i++) { L[off + i] += srcL[i]; R[off + i] += srcR[i]; }
-  }
-  return out;
-}
 
 /**
  * P0-4b：把离线渲染好的 AudioBuffer 编码并落盘。
@@ -262,6 +179,7 @@ async function encodeRendered(buf, baseName, gainMul) {
   const chs = [];
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const src = buf.getChannelData(c);
+    if (gainMul === 1) { chs.push(src); continue; }
     const a = new Float32Array(src.length);
     for (let i = 0; i < src.length; i++) a[i] = src[i] * gainMul;
     chs.push(a);
@@ -270,14 +188,7 @@ async function encodeRendered(buf, baseName, gainMul) {
   let out = chs;
   let report = null;
   // P2-1：插件链在响度归一化**之前**跑（否则压缩器会破坏已校准的 LUFS）
-  let pluginReport = null;
-  if (Array.isArray(exp.plugins) && exp.plugins.length) {
-    try {
-      const pr = applyPluginChain(out, sr, exp.plugins);
-      out = pr.channels;
-      pluginReport = pr.report;
-    } catch (e) { console.warn('[export] 插件链失败，跳过：', (e && e.message) || e); }
-  }
+  if (exp.plugins.length) out = await runExportChain(out,sr,exp.plugins,bridge?.plugin);
   if (exp.loudness !== 'off') {
     const n = normalizeLoudness(out, sr, { targetLufs: Number(exp.loudness), ceilingDb: -1, limiter: exp.limiter !== false });
     out = n.channels;
@@ -302,7 +213,6 @@ async function encodeRendered(buf, baseName, gainMul) {
     originationTime: p2(now.getHours()) + ':' + p2(now.getMinutes()) + ':' + p2(now.getSeconds()),
     timeReference: 0,
   };
-  void pluginReport;
   const bytes = encodeWav(out, sr, { bitDepth: fi.bitDepth, dither: exp.dither && fi.bitDepth === 16, metadata: wavMeta });
   const wav = decodeWavHeader(bytes);
   if (!wav || wav.frames !== buf.length || wav.sampleRate !== sr ||
@@ -362,27 +272,23 @@ async function renderArrangeToBuffer(s, g) {
   if (!jobs.length) return null;
   const sr = rate.value;
   const totalLen = Math.max(1, Math.ceil((totalSec + 1.5) * sr));
-  const master = [new Float32Array(totalLen), new Float32Array(totalLen)];
+  const output = new AudioBuffer({length:totalLen,sampleRate:sr,numberOfChannels:2});
   for (let i = 0; i < jobs.length; i++) {
     const j = jobs[i];
     progress.value = Math.max(2, Math.round((i / jobs.length) * 80));
-    const buf = await renderAudioBuffer(s, {
+    // The destination lane may change while dragging. Use the original clip source.
+    const id = j.sourceTrackId;
+    const index = /^t\d+$/.test(id) ? Number(id.slice(1)) : st.tracks.findIndex(tr=>tr.id===id);
+    const original = s.tracks[index];
+    if (!original) throw new Error(t('片段对应的原始音轨不存在'));
+    const source = {...s,tracks:[{...original,index:0}]};
+    const buf = await renderAudioBuffer(source, {
       rate: sr, scale: tempo.value, mode: preset.value,
       startSec: j.sourceStartSec, endSec: j.sourceEndSec,
     });
-    const off = Math.max(0, Math.round(j.placeSec * sr));
-    const n = Math.min(buf.length, totalLen - off);
-    for (let ch = 0; ch < 2; ch++) {
-      const src = buf.getChannelData(Math.min(ch, buf.numberOfChannels - 1));
-      const dst = master[ch];
-      for (let k = 0; k < n; k++) dst[off + k] += src[k] * g;
-    }
+    mixInto(output,buf,j.placeSec,g);
   }
-  const oc = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, totalLen, sr);
-  const ab = oc.createBuffer(2, totalLen, sr);
-  ab.copyToChannel(master[0], 0);
-  ab.copyToChannel(master[1], 1);
-  return ab;
+  return output;
 }
 
 /** P0-4b/P0-4c 分轨导出：每轨单独离线渲染（其余轨静音）→ 各自一个文件或打包成一个 ZIP */
@@ -422,6 +328,40 @@ async function renderStems(s, gainMul) {
   return ok;
 }
 
+const xmlBusy = ref(false);
+async function exportMusicXML() {
+  const s = song.value;
+  if (!s || xmlBusy.value) return;
+  if (!s.tracks.some(tr => !tr.isDrum && tr.notes?.length)) {
+    toast(t('没有可导出的旋律声部'), 'warn');
+    return;
+  }
+  const sourcePath = currentSong.value?.meta?.path || '';
+  const name = (s.name || 'score').replace(/\.midi?$/i, '') + '.musicxml';
+  xmlBusy.value = true;
+  try {
+    const xml = songToMusicXML(s);
+    let path = '';
+    if (bridge?.saveBinary) {
+      const data = new TextEncoder().encode(xml);
+      const r = await protectWrite(() => bridge.saveBinary({ name, data, saveCopy:true, sourcePath }));
+      if (r?.canceled) return;
+      if (!r?.ok) return toast(t('MusicXML 导出失败：') + t(r?.error || '导出失败'), 'warn');
+      path = r.path || '';
+    } else {
+      const a = document.createElement('a');
+      a.download = name;
+      a.href = URL.createObjectURL(new Blob([xml], {type:'application/vnd.recordare.musicxml+xml'}));
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
+    recordExport({ kind:'MusicXML', name, path });
+    toast(t('已导出 MusicXML：') + (path || name), 'ok');
+  } catch (e) {
+    toast(t('MusicXML 导出失败：') + String(e?.message || e), 'warn');
+  } finally { xmlBusy.value = false; }
+}
+
 /** P2-5：导出 DAWproject（Studio One / Bitwig 等支持该交换格式） */
 async function exportDawproject() {
   return protectWrite(() => exportDawprojectImpl());
@@ -454,18 +394,24 @@ async function exportDawprojectImpl() {
 
 /** P2-1：VST3 离线渲染（实验）—— 依次选择插件/输入/输出，由主进程调 pedalboard 宿主渲染 */
 async function quickVst3Render() {
-  return protectWrite(() => quickVst3RenderImpl());
+  if (busy.value || vstBusy.value) return;
+  vstBusy.value = true;
+  try { await protectWrite(() => quickVst3RenderImpl()); }
+  finally {
+    vstBusy.value = false;
+    if (vstQueue.value.length) void processVstQueue();
+  }
 }
 async function quickVst3RenderImpl() {
   if (!bridge || !bridge.plugin) { toast(t('桌面版才支持 VST3 离线渲染'), 'warn'); return; }
   try {
     const pk = await bridge.plugin.pickFile();
-    if (!pk || !pk.ok) return;
+    if (!pk?.ok) { if (pk?.error) throw new Error(pk.error); return; }
     const inFile = await bridge.plugin.pickAudio();
-    if (!inFile || !inFile.ok) return;
+    if (!inFile?.ok) { if (inFile?.error) throw new Error(inFile.error); return; }
     const out = await bridge.plugin.savePath('vst3-render.wav');
-    if (!out || !out.ok) return;
-    const r = await bridge.plugin.renderFile({ plugin: pk.file, input: inFile.file, output: out.file });
+    if (!out?.ok) { if (out?.error) throw new Error(out.error); return; }
+    const r = await bridge.plugin.renderFile({ plugin: pk.file, input: inFile.file, output: out.file, sampleRate:rate.value });
     if (r && r.ok) toast(t('VST3 渲染完成：') + (r.out || '') + ' · ' + r.seconds + 's / ' + r.elapsed + 's', 'ok');
     else toast(t('VST3 渲染失败：') + ((r && r.error) || ''), 'warn');
   } catch (e) { toast(t('VST3 渲染失败：') + String((e && e.message) || e), 'warn'); }
@@ -478,10 +424,10 @@ useUpdateGuard(() => busy.value || vstBusy.value || VE.veBusy ? 'WORK_ACTIVE' : 
 async function enqueueVst3() {
   if (!bridge || !bridge.plugin) { toast(t('桌面版才支持 VST3 离线渲染'), 'warn'); return; }
   try {
-    const pk = await bridge.plugin.pickFile(); if (!pk || !pk.ok) return;
-    const inFile = await bridge.plugin.pickAudio(); if (!inFile || !inFile.ok) return;
-    const out = await bridge.plugin.savePath('vst3-render-' + (vstQueue.value.length + 1) + '.wav'); if (!out || !out.ok) return;
-    vstQueue.value.push({ plugin: pk.file, input: inFile.file, output: out.file, name: String(out.file).replace(/^.*[\\/]/, '') });
+    const pk = await bridge.plugin.pickFile(); if (!pk?.ok) { if (pk?.error) throw new Error(pk.error); return; }
+    const inFile = await bridge.plugin.pickAudio(); if (!inFile?.ok) { if (inFile?.error) throw new Error(inFile.error); return; }
+    const out = await bridge.plugin.savePath('vst3-render-' + (vstQueue.value.length + 1) + '.wav'); if (!out?.ok) { if (out?.error) throw new Error(out.error); return; }
+    vstQueue.value.push({ plugin: pk.file, sampleRate:rate.value, input: inFile.file, output: out.file, name: String(out.file).replace(/^.*[\\/]/, '') });
     toast(t('已加入 VST3 渲染队列'), 'ok');
     void processVstQueue();
   } catch (e) { toast(t('加入 VST3 队列失败：') + (e.message || e), 'warn'); }
@@ -493,7 +439,7 @@ async function processVstQueue() {
     while (vstQueue.value.length) {
       const job = vstQueue.value.shift();
       try {
-        const r = await bridge.plugin.renderFile({ plugin: job.plugin, input: job.input, output: job.output });
+        const r = await bridge.plugin.renderFile({ plugin: job.plugin, input: job.input, output: job.output, sampleRate:job.sampleRate });
         if (r && r.ok) toast(t('VST3 渲染完成：') + job.name, 'ok');
         else toast(t('VST3 渲染失败：') + ((r && r.error) || job.name), 'warn');
       } catch (e) { toast(t('VST3 渲染失败：') + (e.message || job.name), 'warn'); }
@@ -505,27 +451,28 @@ async function processVstQueue() {
 const VE = reactive({
   format: 'mp4', template: 'landscape', res: '1280x720', fps: 24, quality: 'medium',
   dur: 30, durMode: 'full', durCustom: 30, visual: 'waterfall', track: 'all',
-  bitrate: 8, showProgress: true, showChord: true, showTimecode: false,
+  bitrate: 8, showProgress: true, showTimecode: false,
   // ★ 背景不在 VE 里：它跟「可视化」页共用 stores/vizbg（同一份 + 同一绘制函数）。
   //   以前这里是 bgColor/bgImage 一套私有设置，导出画面跟用户看到的瀑布流对不上。
   showLyrics: true, showWatermark: false, watermarkOpacity: 50, watermark: null,
-  veBusy: false, veProgress: 0, veStage: '', veCancel: false,
+  veBusy: false, veFinalizing: false, veProgress: 0, veStage: '', veCancel: false,
 });
 // ★ 视频导出的背景 = 「可视化」页的背景（同一个 store / 同一个 localStorage 键）。
 //   任何一边改动，两边的预览与成片立刻一致。
 const vizBg = useVizBgStore();
 const bg = vizBg.bg;
-let vizReady = false;
+let vizReady = false, pageActive = false;
 async function initVizBg() {
   if (vizReady) return;
   vizReady = true;
   await vizBg.init(false);
-  vizBg.setWallActive(vizBg.bg.mode === 'wallpaper');
+  if (pageActive) vizBg.setWallActive(vizBg.bg.mode === 'wallpaper');
   nextTick(drawVideoPreview);
 }
 
 /** 动态壁纸：与「可视化」页**共用同一份设置** —— 这里挑的壁纸就是导出的背景（同一绘制函数） */
-const veResCustom = ref(false);
+import { videoFrameSize, videoSceneHeight } from '../core/viz/video-frame.js';
+const videoPixels = computed(() => videoFrameSize(VE.res,VE.template));
 const vePreviewEl = ref(null);
 const previewTime = ref(0);
 const previewPhase = ref('idle');
@@ -555,12 +502,16 @@ function stopVideoPreview() {
 function seekPreview(sec) {
   stopVideoPreview();
   previewTime.value = Math.min(videoDuration.value, Math.max(0, Number(sec) || 0));
-  if (!VE.veBusy) { drawVideoFrame._state = null; disposeVideoReplica(); }
+  if (!VE.veBusy) {
+    drawVideoFrame._state = null;
+    // A seek keeps the compiled stage. Song and option changes rebuild it.
+    if (VE.visual === 'neotrail') videoReplica.b?.seek(previewTime.value);
+  }
   drawVideoPreview();
 }
 async function toggleVideoPreview() {
   if (previewPhase.value !== 'idle') { stopVideoPreview(); return; }
-  const s = song.value;
+  const s = videoSong.value;
   if (!s || VE.veBusy || !videoDuration.value || previewRendering.value) return;
   const epoch = ++previewEpoch;
   if (previewTime.value >= videoDuration.value - 0.01) previewTime.value = 0;
@@ -573,9 +524,11 @@ async function toggleVideoPreview() {
     previewAudio = ctx;
     await ctx.resume();
     if (epoch !== previewEpoch) return;
-    const buffer = await renderAudioBuffer(s, { rate: 44100, scale: 1, mode: preset.value,
-      startSec: start, endSec: end });
-    if (epoch !== previewEpoch || VE.veBusy || song.value !== s) return;
+    const buffer = await renderAudioBuffer(s, { video: true, rate: 44100, scale: 1, mode: preset.value,
+      startSec: start, endSec: end, checkCancelled() {
+        if (epoch !== previewEpoch) throw new DOMException('Preview stopped', 'AbortError');
+      } });
+    if (epoch !== previewEpoch || VE.veBusy || videoSong.value !== s) return;
     const node = ctx.createBufferSource();
     node.buffer = buffer;
     node.connect(ctx.destination);
@@ -612,17 +565,17 @@ watch([videoDuration, preset], () => seekPreview(previewTime.value));
 onBeforeUnmount(stopVideoPreview);
 onDeactivated(stopVideoPreview);
 onBeforeUnmount(disposeVideoReplica);
-onDeactivated(disposeVideoReplica);
+onDeactivated(() => { if (!VE.veBusy) disposeVideoReplica(); });
 function previewWH() {
   if (VE.template === 'portrait') return { w: 360, h: 640 };
   if (VE.template === 'subtitle') return { w: 640, h: 400 };
   return { w: 640, h: 360 };
 }
 function drawVideoPreview() {
-  if (VE.veBusy) return;
+  if (VE.veBusy || !pageActive) return;
   const canvas = vePreviewEl.value;
   if (!canvas) return;
-  const s = song.value;
+  const s = videoSong.value;
   if (!s) { const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height); return; }
   const { w, h } = previewWH();
   if (canvas.width !== w) canvas.width = w;
@@ -631,7 +584,7 @@ function drawVideoPreview() {
   const time = previewTime.value;
   const tick = s.secToTick ? s.secToTick(time) : 0;
   const melodyTrack = s.tracks.findIndex(tr => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
-  const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: time / (videoDuration.value || 1) };
+  const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: time / (videoDuration.value || 1), remaining: videoDuration.value - time };
   // ★ 以前这里静默吞异常：绘制中途抛错（实测踩过 'bgMode is not defined'）时预览只剩背景，
   //   看着「像」正常，导出才报错。现在至少把原因打到控制台。
   // ★ 预览与成片必须用**同一套逻辑尺寸**（VIZ_REF_H），否则预览里合适的琴键条/音符密度，
@@ -647,29 +600,63 @@ function drawVideoPreview() {
   }
   catch (e) { console.warn('[video] 预览绘制失败：', e); }
 }
-watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, VE.visual, VE.showProgress, VE.showChord, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
+watch(videoSong, () => {
+  if (!VE.veBusy) {
+    stopVideoPreview();
+    drawVideoFrame._state = null;
+    disposeVideoReplica();
+    nextTick(drawVideoPreview);
+  }
+});
+watch(stoneScene, () => {
+  if (VE.veBusy) return;
+  drawVideoFrame._state = null;
+  disposeVideoReplica();
+  nextTick(drawVideoPreview);
+});
+watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, VE.visual, VE.showProgress, vizBg.layout, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.watermark, VE.watermarkOpacity, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
 // 曲目是异步切换的：挂载时可能还没选曲，选曲后必须重绘，否则画布永远停在默认 300×150。
 watch(song, () => {
   seekPreview(0);
   nextTick(drawVideoPreview);
-  if (song.value) void initVizBg();
+  if (pageActive && song.value) void initVizBg();
 });
 onMounted(() => {
+  pageActive = true;
   nextTick(drawVideoPreview);
   // 图片/壁纸解码是异步的：读完再重绘一次，否则首帧拿到的是 null（画成主题底）；
   // 动态壁纸还要**开播** —— 导出页也得出帧，成片里的背景才会动。
   if (song.value) void initVizBg();
 });
-// 离开导出页就暂停壁纸解码（回来时 onMounted 会再开）
-onBeforeUnmount(() => vizBg.setWallActive(false));
+// The router keeps this view mounted. A hidden view must not decode a live
+// wallpaper or steal it from the performance page when a song changes.
+onActivated(() => {
+  pageActive = true;
+  if (song.value) void initVizBg();
+  vizBg.setWallActive(bg.mode === 'wallpaper');
+  nextTick(drawVideoPreview);
+});
+onDeactivated(() => {
+  pageActive = false;
+  if (!VE.veBusy) vizBg.setWallActive(false);
+});
+onBeforeUnmount(() => {
+  if (pageActive) vizBg.setWallActive(false);
+  pageActive = false;
+});
 function vePickWatermark() { vePickImage((d) => { VE.watermark = d; }); }
 function vePickImage(cb) {
   const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
   inp.onchange = () => {
     const f = inp.files && inp.files[0]; if (!f) return;
     const img = new Image();
-    img.onload = () => cb(img);
-    img.src = URL.createObjectURL(f);
+    const url = URL.createObjectURL(f);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      if (!VE.veBusy) cb(img);
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
   };
   inp.click();
 }
@@ -700,47 +687,127 @@ function disposeVideoReplica() {
 function replicaVizPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; } catch (e) {}
-  return {
-    aLabels: ['auto', 'all', 'off'].includes(p.aLabels) ? p.aLabels : 'auto',
-    aFocus: p.aFocus !== false,
-    bTilt: [45, 60, 75].includes(p.bTilt) ? p.bTilt : 60,
-    bLinkMode: p.bLinkMode === 'lookahead' ? 'lookahead' : 'greedy',
-    bSingleArc: p.bSingleArc === true,
-  };
+  return stagePrefs({...p,aScene:stoneScene.value});
 }
 
 function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = nowSec) {
   const cvar = (n, fb) => { try { return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || fb; } catch (e) { return fb; } };
   const mode = VE.visual || 'mix';
-  const pad = 14, panelH = 178, rollH = Math.max(120, H - panelH - pad);
+  const pad = 14;
+  const frameLayout = (VE.veBusy && drawVideoFrame._layout) || vizBg.layout;
+  const frameH = H;
+  H = videoSceneHeight(W,frameH,VE.veBusy ? drawVideoFrame._template : VE.template);
+  const strip = frameH > H;
+  if (strip) {
+    ctx.fillStyle = '#101a29'; /* ui-tokens-allow 固定视频字幕底色 */
+    ctx.fillRect(0,H,W,frameH-H);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0,0,W,H); ctx.clip();
+  }
+  try {
+    if (mode === 'orchestra' || mode === 'neotrail') {
+      drawStageFrame(ctx,W,H,tick,s,nowSec,mode);
+    } else {
+      drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout,strip,cvar,pad);
+    }
+  } finally { if (strip) ctx.restore(); }
+  paintClosingCredit(ctx, mode, t, W, H, vf.remaining);
+  H = frameH;
+  if (VE.showLyrics && vf.lyricAt) {
+    ctx.fillStyle = 'rgba(0,0,0,.55)';
+    const tw = Math.min(W - (VE.showTimecode ? 140 : 48), (vf.lyricAt || '').length * 16 + 32);
+    ctx.fillRect((W - tw) / 2, H - 36, tw, 28);
+    ctx.fillStyle = '#fff'; /* ui-tokens-allow 视频字幕 */
+    ctx.font = '600 15px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(vf.lyricAt, W / 2, H - 22, Math.max(1,tw - 12));
+  }
+  if (VE.showWatermark && VE.watermark) {
+    ctx.globalAlpha = clamp(VE.watermarkOpacity / 100, 0, 1);
+    const wmW = Math.min(140, W * 0.2);
+    const wmH = wmW * (VE.watermark.height / VE.watermark.width);
+    ctx.drawImage(VE.watermark, W - wmW - 16, H - wmH - 16, wmW, wmH);
+    ctx.globalAlpha = 1;
+  }
+  if (VE.showProgress) {
+    ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fillRect(pad, H - 7, W - pad * 2, 3);
+    ctx.fillStyle = themeColor('--playhead', '#ff5530'); ctx.fillRect(pad, H - 7, (W - pad * 2) * vf.pct, 3);
+  }
+  if (VE.showTimecode) {
+    ctx.fillStyle = 'rgba(0,0,0,.58)'; ctx.fillRect(W-pad-54,H-34,54,24); /* ui-tokens-allow 导出时间码底色 */
+    ctx.fillStyle = '#fff'; ctx.font = '12px Consolas, monospace'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; /* ui-tokens-allow 视频字幕 */
+    const mm = Math.floor(nowSec / 60), ss = String(Math.floor(nowSec % 60)).padStart(2, '0');
+    ctx.fillText(mm + ':' + ss, W - pad - 4, H - 22, 46);
+  }
+}
+
+function drawStageFrame(ctx,W,H,tick,s,nowSec,mode) {
+  const rp = VE.veBusy ? drawVideoFrame._stage : replicaVizPrefs();
+  const sec = typeof s?.baseSec === 'function' ? Math.max(0,Number(s.baseSec(tick))||0) : Math.max(0,Number(nowSec)||0);
+  const key = mode + ':' + JSON.stringify(rp) + ':' + VE.fps;
+  if (mode === 'orchestra') {
+    if (!videoReplica.aPrepared || videoReplica.song !== s || videoReplica.aKey !== key) {
+      disposeVideoReplica();
+      videoReplica.aPrepared = prepareStoneStage(s,rp);
+      videoReplica.aKey = key;
+      videoReplica.song = s;
+    }
+    videoReplica.aPrepared.draw(ctx,sec,W,H);
+  } else {
+    if (!videoReplica.b || videoReplica.song !== s || videoReplica.bKey !== key) {
+      disposeVideoReplica();
+      videoReplica.b = prepareLightStage(s,rp,Math.max(1,Number(VE.fps)||30));
+      videoReplica.bKey = key;
+      videoReplica.song = s;
+    }
+    videoReplica.b.render(ctx,sec,W,H);
+  }
+}
+
+function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout,strip,cvar,pad) {
+  const layout = dashboardLayout(W, H, frameLayout, !strip && (VE.showLyrics || VE.showTimecode) ? 46 : 18);
+  const rollH = layout.rollH;
   // ★ 背景 = 「可视化」页选的那一份（主题渐变 / 纯色 / 图片 + 模糊暗化 / 真透明）。
   //   用同一个 paintVizBg 铺**整帧**：仪表盘模板下面还有卡片区，瀑布只盖上半块。
   //   ★ 模糊半径按「物理像素 / 实时 dpr」等比换算：模糊是设备像素量，实时画布是 934×534@2.5，
   //   照抄 13px 在 4K 帧上会清晰得多 —— 于是「导出比实时更清楚」也是不同一幅画。
-  const bgOpts = vizBg.drawOpts(true);
+  const snapshot = VE.veBusy ? drawVideoFrame._appearance : null;
+  const bgOpts = snapshot ? { ...snapshot.background } : vizBg.drawOpts(true);
+  // Both MP4 encoding paths are opaque. Show the actual matte in the preview
+  // as well, without changing the user's transparent live canvas.
+  if (bgOpts.mode === 'transparent') {
+    bgOpts.mode = 'solid';
+    bgOpts.color = '#101a29'; /* ui-tokens-allow 不透明视频底色 */
+  }
   const bgScale = drawVideoFrame._bgScale;
   if (bgScale > 0 && bgOpts && typeof bgOpts.blur === 'number' && bgOpts.blur > 0) bgOpts.blur = bgOpts.blur * bgScale;
   paintVizBg(ctx, W, H, bgOpts);
   // ★ ④ 与实时统一：只算**真正在发声**的轨（静音轨不点亮），而不是遍历整份谱面
+  if (!drawVideoFrame._state) drawVideoFrame._state = {};
+  const st = drawVideoFrame._state;
+  if (st.noteSong !== s || st.pedal !== frameLayout.pedal || !st.noteIndex) {
+    st.noteSong = s;
+    st.pedal = frameLayout.pedal;
+    st.noteIndex = buildActiveIndex(s, st.pedal);
+  }
   const activeNotes = activeNotesAt(s, tick, {
+    index: st.noteIndex,
     mute: (s.tracks || []).filter((tr) => tr.muted).map((tr) => tr.index),
     solo: VE.track === 'melody' ? (vf.melodyTrack != null ? vf.melodyTrack : -1) : -1,
   });
-  if (!drawVideoFrame._state) drawVideoFrame._state = {};
   // 能量包络与实时视图同算法（viz.rmsAt ↔ viz.rmsFromBytes），这里从已解码的音频缓冲取，
   // 因此导出画面与实时预览的「随音乐脉动」是同一套视觉语言且逐帧可复现。
-  const st = drawVideoFrame._state;
   // ★ ③ 按**秒**平滑：dt = 1/fps，与实时的 rAF 间隔同量纲（旧的逐帧系数在两条链路
   //   上时间常数不同 ⇒ 脉动快慢/幅度对不上）
   st.energy = smoothEnergyDt(st.energy, rmsAt(audioBuf, audioSec), 1 / (VE.fps || 30));
   // ★ 读用户同一份偏好（原来写死 zoom:1 / colorScheme:0，导出与实时看到的不是同一套密度与配色）
-  if (!drawVideoFrame._prefs) {
+  if (!drawVideoFrame._prefs || !VE.veBusy) {
     try { drawVideoFrame._prefs = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; }
     catch (e) { drawVideoFrame._prefs = {}; }
   }
   const prefs = drawVideoFrame._prefs;
   const opts = {
     state: st,
+    layout: frameLayout,
     // ★ ⑤ 与实时统一：读「可视化」页持久化的同一份偏好（原来写死 zoom:1 / colorScheme:0，
     //   用户在瀑布流里调的缩放与配色，导出的成片一概不认）
     zoom: (typeof prefs.zoom === 'number' && isFinite(prefs.zoom)) ? prefs.zoom : 1,
@@ -754,9 +821,9 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
     energy: st.energy,
     // ★ 视效开关也走同一份设置：以前只有背景同源，开关若只在实时视图生效，
     //   用户在预览里调的 3D 键盘/粒子，导出的成片又是一副样子（与背景那次是同一类缺陷）
-    fx: vizBg.fxOpts(),
-    theme: vizBg.vizTheme(),
-    ssaa: vizBg.ssaa,   // 导出超采样（对标 Pianola 的 supersampling）：离线渲染不抢实时预算
+    fx: snapshot?.fx ?? vizBg.fxOpts(),
+    theme: snapshot?.theme ?? vizBg.vizTheme(),
+    ssaa: snapshot?.ssaa ?? vizBg.ssaa,   // 导出超采样（对标 Pianola 的 supersampling）：离线渲染不抢实时预算
   };
   const drawPanelBg = (x, y, w2, h2, title, sub, dot) => {
     ctx.save();
@@ -766,33 +833,15 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
     ctx.restore();
     ctx.strokeStyle = cvar('--hairline', 'rgba(255,255,255,.08)'); ctx.lineWidth = 1; ctx.stroke();
     ctx.fillStyle = cvar('--ink', '#e8eef7'); ctx.font = '600 12px "Segoe UI", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(title, x + 14, y + 15);
+    const titleWidth = ctx.measureText(title).width;
+    ctx.fillText(title, x + 14, y + 15, w2 - 20);
     ctx.fillStyle = dot; ctx.beginPath(); ctx.arc(x + 8, y + 15, 3.5, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = cvar('--stone', '#5d6b82'); ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'right';
-    ctx.fillText(sub, x + w2 - 12, y + 15);
+    if (titleWidth + ctx.measureText(sub).width + 36 <= w2) ctx.fillText(sub, x + w2 - 12, y + 15);
     ctx.strokeStyle = cvar('--hairline', 'rgba(255,255,255,.08)');
     ctx.beginPath(); ctx.moveTo(x + 1, y + 27); ctx.lineTo(x + w2 - 1, y + 27); ctx.stroke();
   };
-  if (mode === 'orchestra' || mode === 'neotrail') {
-    const rp = replicaVizPrefs();
-    const sec = (s && typeof s.baseSec === 'function') ? Math.max(0, Number(s.baseSec(tick)) || 0) : Math.max(0, Number(nowSec) || 0);
-    if (mode === 'orchestra') {
-      const key = 'A:' + rp.aLabels + ':' + (rp.aFocus ? '1' : '0');
-      if (!videoReplica.aPrepared || videoReplica.song !== s || videoReplica.aKey !== key) {
-        videoReplica.aPrepared = prepareFuFumidiSong(s, { labels: rp.aLabels === 'off' ? false : rp.aLabels, focus: rp.aFocus });
-        videoReplica.aKey = key; videoReplica.song = s; videoReplica.b = null; videoReplica.bKey = '';
-      }
-      drawFuFumidiFrame(ctx, sec, videoReplica.aPrepared, W, H, { labels: rp.aLabels === 'off' ? false : rp.aLabels, focus: rp.aFocus, useCurrentTransform: true });
-    } else {
-      const key = 'B:' + rp.bTilt + ':' + rp.bLinkMode + ':' + (rp.bSingleArc ? '1' : '0');
-      if (!videoReplica.b || videoReplica.song !== s || videoReplica.bKey !== key) {
-        if (videoReplica.b) { try { videoReplica.b.dispose(); } catch (e) {} }
-        videoReplica.b = createNeoTrailRenderer(s, { neoTrailTilt: rp.bTilt, neoTrailLinkMode: rp.bLinkMode, neoTrailSingleArc: rp.bSingleArc, fixedDeltaTime: 1 / Math.max(1, Number(VE.fps) || 30) });
-        videoReplica.bKey = key; videoReplica.song = s; videoReplica.aPrepared = null; videoReplica.aKey = '';
-      }
-      videoReplica.b.render(ctx, sec, W, H);
-    }
-  } else if (mode === 'waterfall') {
+  if (mode === 'waterfall') {
     drawVizWaterfallPost(ctx, W, H, s, tick, opts);
   } else {
     // 仪表盘：顶部瀑布 + 底部三卡片
@@ -809,50 +858,31 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
     ctx.restore();
     ctx.strokeStyle = cvar('--hairline', 'rgba(255,255,255,.08)'); ctx.lineWidth = 1;
     ctx.beginPath(); roundRect(ctx, cx0, cy0, cw0, ch0, cardR); ctx.stroke();
-    ctx.beginPath(); roundRect(ctx, cx0, cy0, cw0, ch0, cardR); ctx.clip();
-    ctx.translate(cx0, cy0);
-    drawVizWaterfallPost(ctx, cw0, ch0, s, tick, opts);
-    ctx.restore();
-    const gy = rollH + pad;
-    const ch = panelH - 34;
-    const cardW = Math.max(60, Math.floor((W - pad * 4) / 3));
-    const cards = [
-      { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => drawVizSpectrum(ctx, cw, chh, audioBuf, audioSec) },
-      { title: t('波形示波器'), sub: t('时域'), dot: themeColor('--t-info', '#5ac8fa'), draw: (cx, cy, cw, chh) => drawVizScope(ctx, cw, chh, audioBuf, audioSec) },
-      { title: t('实时和弦'), sub: t('播放同步'), dot: themeColor('--data-6', '#b48ef0'), draw: (cx, cy, cw, chh) => drawVizChord(ctx, cw, chh, activeNotes) },
-    ];
-    cards.forEach((card, i) => {
-      const x = pad + i * (cardW + pad), y = gy;
-      drawPanelBg(x, y, cardW, panelH, card.title, card.sub, card.dot);
+    // Keep the outer export scale active for the lower panels and captions.
+    ctx.save();
+    try {
+      ctx.beginPath(); roundRect(ctx, cx0, cy0, cw0, ch0, cardR); ctx.clip();
+      ctx.translate(cx0, cy0);
+      drawVizWaterfallPost(ctx, cw0, ch0, s, tick, opts);
+    } finally { ctx.restore(); }
+    const cards = {
+      spectrum: { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => drawVizSpectrum(ctx, cw, chh, audioBuf, audioSec) },
+      scope: { title: t('波形示波器'), sub: t('时域'), dot: themeColor('--t-info', '#5ac8fa'), draw: (cx, cy, cw, chh) => drawVizScope(ctx, cw, chh, audioBuf, audioSec) },
+      chord: { title: t('实时和弦'), sub: t('播放同步'), dot: themeColor('--data-6', '#b48ef0'), draw: (cx, cy, cw, chh) => drawVizChord(ctx, cw, chh, activeNotes) },
+    };
+    layout.cards.forEach(({ id, x, y, w, h }) => {
+      const card = cards[id];
+      drawPanelBg(x, y, w, h, card.title, card.sub, card.dot);
       ctx.save();
-      ctx.beginPath(); ctx.rect(x + 8, y + 30, cardW - 16, ch - 8); ctx.clip();
+      ctx.beginPath(); ctx.rect(x + 8, y + 30, w - 16, h - 36); ctx.clip();
       ctx.translate(x + 8, y + 30);
-      card.draw(x + 8, y + 30, cardW - 16, ch - 8);
+      if (id !== 'chord' && !audioBuf) {
+        ctx.font = '12px "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(t('暂无音频数据'), (w - 16) / 2, (h - 36) / 2, w - 24);
+      } else card.draw(x + 8, y + 30, w - 16, h - 36);
       ctx.restore();
     });
-  }
-  if (VE.showLyrics && vf.lyricAt) {
-    ctx.fillStyle = 'rgba(0,0,0,.55)';
-    const tw = Math.min(W - 80, (vf.lyricAt || '').length * 16 + 32);
-    ctx.fillRect((W - tw) / 2, H - 36, tw, 28);
-    ctx.fillStyle = themeColor('--on-accent', '#ffffff'); ctx.font = '600 15px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(vf.lyricAt, W / 2, H - 22);
-  }
-  if (VE.showWatermark && VE.watermark) {
-    ctx.globalAlpha = clamp(VE.watermarkOpacity / 100, 0, 1);
-    const wmW = Math.min(140, W * 0.2);
-    const wmH = wmW * (VE.watermark.height / VE.watermark.width);
-    ctx.drawImage(VE.watermark, W - wmW - 16, H - wmH - 16, wmW, wmH);
-    ctx.globalAlpha = 1;
-  }
-  if (VE.showProgress) {
-    ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fillRect(pad, H - 7, W - pad * 2, 3);
-    ctx.fillStyle = themeColor('--playhead', '#ff5530'); ctx.fillRect(pad, H - 7, (W - pad * 2) * vf.pct, 3);
-  }
-  if (VE.showTimecode) {
-    ctx.fillStyle = cvar('--ink', '#fff'); ctx.font = '12px Consolas, monospace'; ctx.textAlign = 'right';
-    const mm = Math.floor(nowSec / 60), ss = String(Math.floor(nowSec % 60)).padStart(2, '0');
-    ctx.fillText(mm + ':' + ss, W - pad - 4, H - 18);
   }
 }
 
@@ -882,7 +912,7 @@ function lyricAtTick(s, tick) {
 if (typeof window !== 'undefined') {
   window.__fuVizRender = (o) => {
     o = o || {};
-    const s = song.value;
+    const s = videoSong.value;
     if (!s) return { error: 'no-song' };
     const W = Number(o.w) || 1920, H = Number(o.h) || 1080;
     const sec = Number(o.sec) || 0;
@@ -930,42 +960,8 @@ if (typeof window !== 'undefined') {
     return out;
   };
 }
-/* 导出用 H.264 编码配置选择（WebCodecs）。
- * 候选按 level 从高到低排：**codec 字符串里的 level 必须覆盖分辨率**，否则 isConfigSupported
- * 直接返回 false —— 实测 avc1.42002A（Level 4.2，上限约 1080p）在 2K/4K 上不支持，
- * 换成 Level 5.1（…33）之后 4K 也能交给硬件编码器。
- * 先试 prefer-hardware（GPU / NVENC），再退 no-preference；都不支持返回 null（走 MediaRecorder）。 */
-const AVC_CANDIDATES = ['avc1.640034', 'avc1.640033', 'avc1.4D4033', 'avc1.420033', 'avc1.64002A', 'avc1.42002A'];
-async function pickVideoCodec(W, H, fps, bitrate) {
-  if (typeof VideoEncoder === 'undefined') return null;
-  for (const hardwareAcceleration of ['prefer-hardware', 'no-preference']) {
-    for (const codec of AVC_CANDIDATES) {
-      try {
-        const cfg = { codec, width: W, height: H, bitrate, framerate: fps, hardwareAcceleration, latencyMode: 'quality', avc: { format: 'annexb' } };
-        const r = await VideoEncoder.isConfigSupported(cfg);
-        if (r && r.supported) {
-          // 回填 avc.format：某些实现会把自定义字段从返回的 config 里抹掉，抹掉后输出不是 Annex B
-          const conf = Object.assign({}, r.config, { avc: { format: 'annexb' } });
-          return { config: conf, codec, hardware: (r.config && r.config.hardwareAcceleration) || hardwareAcceleration };
-        }
-      } catch (e) { /* 换下一个候选 */ }
-    }
-  }
-  return null;
-}
-
-/** 等编码器把队列排空（背压）。dequeue 事件不保证送达，加超时兜底避免卡死。 */
-function waitEncoder(enc, timeoutMs) {
-  return new Promise((resolve) => {
-    let done = false;
-    const fin = () => { if (done) return; done = true; try { enc.removeEventListener('dequeue', fin); } catch (e) {} resolve(); };
-    try { enc.addEventListener('dequeue', fin); } catch (e) {}
-    setTimeout(fin, timeoutMs || 300);
-  });
-}
-
 async function renderVideo() {
-  const s = song.value;
+  const s = videoSong.value;
   const bridge = window.fuBridge;
   if (!s) { toast(t('请先载入 MIDI 文件'), 'warn'); return; }
   if (VE.veBusy) return;
@@ -973,12 +969,20 @@ async function renderVideo() {
   let streamId = null, activeEncoder = null, capture = null;
   let cv = null;   // 录制画布：finally 里要负责把它从 DOM 摘掉
     if (typeof MediaRecorder === 'undefined' && typeof VideoEncoder === 'undefined') { toast(t('视频导出不可用（当前内核不支持）'), 'err'); return; }
+  drawVideoFrame._layout = visualLayout(vizBg.layout);
+  drawVideoFrame._stage = replicaVizPrefs();
+  drawVideoFrame._template = VE.template;
+  drawVideoFrame._appearance = {
+    background: vizBg.drawOpts(true), fx: vizBg.fxOpts(), theme: vizBg.vizTheme(), ssaa: vizBg.ssaa,
+  };
+  try { drawVideoFrame._prefs = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; }
+  catch (_) { drawVideoFrame._prefs = {}; }
+  const checkCancelled = () => {
+    if (VE.veCancel) throw new DOMException('Video export cancelled', 'AbortError');
+  };
   VE.veBusy = true; VE.veProgress = 0; VE.veStage = t('准备音频（离线渲染）…'); VE.veCancel = false;
   try {
-    let [W, H] = VE.res === 'custom' ? [veResCustom.value ? 1920 : 1920, 1080] : VE.res.split('x').map(Number);
-    if (VE.template === 'portrait') { W = 720; H = 1280; }
-    else if (VE.template === 'subtitle') { W = 1280; H = 800; }
-    if (!W || !H) { W = 1280; H = 720; }
+    const { w:W, h:H } = videoPixels.value;
     // 视频时长与起始（需在音频切片渲染前确定）
     const fps = VE.fps || 30;
     const sec = videoDuration.value;
@@ -990,9 +994,14 @@ async function renderVideo() {
     const startSec = 0;
     // 1) 离线渲染音频：按导出范围切片（[startSec, startSec+sec] 归一化），
     //    与视频长度严格一致，避免整曲渲染后截断导致音乐「被切断/变快」
-    const buf = await renderAudioBuffer(s, { rate: 44100, scale: 1, mode: preset.value, startSec, endSec: startSec + sec, onProgress: (p) => { VE.veProgress = Math.min(10, Math.round(p * 10)); } });
+    const buf = await renderAudioBuffer(s, { video: true, rate: 44100, scale: 1, mode: preset.value, startSec, endSec: startSec + sec, checkCancelled, onProgress: (p) => { VE.veProgress = Math.min(10, Math.round(p * 10)); } });
+    checkCancelled();
     VE.veProgress = 10;
-    const wavBytes = await audioBufferToWavBytesAsync(buf, (p) => { VE.veProgress = Math.min(100, 10 + Math.round(p * 10)); });
+    const wavBytes = await videoWav(buf, (p) => {
+      checkCancelled();
+      VE.veProgress = 10 + Math.round(p * 10);
+    });
+    checkCancelled();
     VE.veStage = t('后台渲染中（可继续使用应用）…');
     const bitrate = VE.quality === 'low' ? 4e6 : VE.quality === 'high' ? 16e6 : (VE.quality === 'custom' ? (VE.bitrate * 1e6) : 8e6);
     // ---- 编码路线：优先 WebCodecs + 硬件编码器（GPU），不支持时回退 MediaRecorder ----
@@ -1002,6 +1011,7 @@ async function renderVideo() {
     //   注意 codec 字符串里的 level 必须覆盖分辨率，否则 isConfigSupported 直接 false ——
     //   实测 avc1.42002A（Level 4.2）在 4K 上不支持，换 Level 5.1（…33）就支持。
     const codec = await pickVideoCodec(W, H, fps, bitrate);
+    checkCancelled();
     // 画布：WebCodecs 路径**不必挂进 DOM**（VideoFrame 直接读画布缓冲）；
     // 只有 MediaRecorder 回退路径需要它参与合成，才放进右下角 2×2 的隐形位置。
     cv = document.createElement('canvas');
@@ -1016,7 +1026,7 @@ async function renderVideo() {
     drawVideoFrame._state = null; disposeVideoReplica();
     // 预热背景位图缓存：底图（模糊 + cover 裁切）在第一帧之前先烘一次。
     try {
-      const b0 = vizBg.drawOpts(true);
+      const b0 = { ...drawVideoFrame._appearance.background };
       if (b0 && typeof b0.blur === 'number' && b0.blur > 0) b0.blur = b0.blur * (ds / VIZ_REF_DPR);
       ctx.save(); ctx.scale(ds, ds);
       paintVizBg(ctx, W / ds, VIZ_REF_H, b0);
@@ -1032,7 +1042,7 @@ async function renderVideo() {
     const drawOne = (el) => {
       const tSec = Math.min(el, Math.max(0, sec - 1 / (fps * 2)));
       const tick = s.secToTick(Math.min(startSec + tSec, Math.max(0.001, s.totalSec - 0.001)));
-      const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: (el / sec) };
+      const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: (el / sec), remaining: sec - el };
       ctx.save();
       ctx.scale(ds, ds);
       drawVideoFrame(ctx, W / ds, VIZ_REF_H, tick, s, buf, vf, tSec);
@@ -1043,7 +1053,8 @@ async function renderVideo() {
       const begin = await bridge.videoExportBegin({ container: 'h264' });
       if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'export-begin-failed');
       streamId = begin.id;
-      VE.veStage = t('GPU 逐帧编码中…');
+      checkCancelled();
+      VE.veStage = t('逐帧编码中…');
       let pending = [], pendingBytes = 0, encErr = null;
       // 编码产物按 4 MB 一批写盘：既不让内存堆积，也不至于每帧一次 IPC
       const flushOut = async (force) => {
@@ -1067,25 +1078,33 @@ async function renderVideo() {
         if (VE.veCancel || encErr) break;
         drawOne(i / fps);
         const frame = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
-        enc.encode(frame, { keyFrame: i % KEY_EVERY === 0 });
-        frame.close();
+        try { enc.encode(frame, { keyFrame: i % KEY_EVERY === 0 }); }
+        finally { frame.close(); }
         // 背压：编码队列积压时等 dequeue，避免长片把编码器内部队列顶爆
-        if (enc.encodeQueueSize > 8) await waitEncoder(enc, 300);
+        const queuedAt = performance.now();
+        while (enc.encodeQueueSize > 8 && !encErr) {
+          checkCancelled();
+          if (performance.now() - queuedAt > 15000) throw new Error('video-encoder-timeout');
+          await waitEncoder(enc, 300);
+        }
         await flushOut(false);
         if ((i & 15) === 0) {
           const done = (i + 1) / totalFrames;
-          VE.veProgress = Math.min(97, 10 + done * 87);
+          VE.veProgress = Math.min(97, 20 + done * 77);
           const el = (performance.now() - t0) / 1000;
           const eta = done > 0.02 ? Math.round(el / done - el) : 0;
-          VE.veStage = t('GPU 逐帧编码中…') + ' ' + Math.round(done * 100) + '%' + (eta > 1 ? ' · ' + t('剩余约') + ' ' + eta + 's' : '');
+          VE.veStage = t('逐帧编码中…') + ' ' + Math.round(done * 100) + '%' + (eta > 1 ? ' · ' + t('剩余约') + ' ' + eta + 's' : '');
           await new Promise((r) => setTimeout(r, 0));   // 让进度条有机会刷新
         }
       }
+      checkCancelled();
       try { await enc.flush(); } catch (e) { encErr = encErr || e; }
       try { enc.close(); } catch (e) {}
+      checkCancelled();
       await flushOut(true);
-      if (VE.veCancel) { try { await bridge.videoExportAbort(streamId); } catch (e) {} streamId = null; VE.veStage = t('已取消'); toast(t('导出已取消'), 'warn'); return; }
+      checkCancelled();
       if (encErr) throw encErr;
+      VE.veFinalizing = true;
       VE.veProgress = 97;
       VE.veStage = t('封装为 MP4…');
       // ★ 编码产物是 Annex B 裸 H.264，主进程用 -c:v copy 直接封装 —— 不再跑 libx264 重编码
@@ -1106,7 +1125,12 @@ async function renderVideo() {
       let mstream = cv.captureStream(0);
       let vtrack = mstream.getVideoTracks()[0];
       const canManual = !!(vtrack && typeof vtrack.requestFrame === 'function');
-      if (!canManual) { mstream = cv.captureStream(fps); vtrack = null; }
+      if (!canManual) {
+        mstream.getTracks().forEach(track => track.stop());
+        mstream = cv.captureStream(fps);
+        vtrack = null;
+      }
+      capture = mstream;
       let rec = null, recOpts = null;
       for (const m of ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']) {
         if (!MediaRecorder.isTypeSupported(m)) continue;
@@ -1117,9 +1141,10 @@ async function renderVideo() {
       }
       if (!rec) throw new Error('no supported mime');
       const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm' }) : null;
-      streamId = (begin && begin.ok) ? begin.id : null;
+      if (bridge?.videoExportBegin && !begin?.ok) throw new Error(begin?.error || 'export-begin-failed');
+      streamId = begin?.id ?? null;
+      checkCancelled();
       const blobChunks = [];
-      capture = mstream;
       let writeChain = Promise.resolve(), streamError = null, stopped = null;
       const armRecorder = (r) => {
         r.ondataavailable = (e) => {
@@ -1150,6 +1175,7 @@ async function renderVideo() {
         setTimeout(fin, 800);
       });
       await new Promise((res) => { rec.onstop = res; try { rec.stop(); } catch (e) { res(); } });
+      checkCancelled();
       rec = new MediaRecorder(mstream, recOpts);
       armRecorder(rec);
       rec.start(500);
@@ -1165,21 +1191,23 @@ async function renderVideo() {
           const t1 = performance.now();
           const elRaw = (t1 - start) / 1000;
           const el = elRaw + drawDurEst / 1000;
-          if (VE.veCancel || el >= sec + TAIL_PAD) { if (VE.veTimer) { clearInterval(VE.veTimer); VE.veTimer = null; } stopRec(); resolve(); return; }
-          drawOne(Math.min(el, sec));
+          if (VE.veCancel || streamError || el >= sec + TAIL_PAD) { if (VE.veTimer) { clearInterval(VE.veTimer); VE.veTimer = null; } stopRec(); resolve(); return; }
+          try { drawOne(Math.min(el, sec)); }
+          catch (error) { streamError = error; return; }
           if (canManual) { try { vtrack.requestFrame(); } catch (e) {} }
           drawDurEst = Math.min(400, drawDurEst * 0.7 + (performance.now() - t1) * 0.3);
-          VE.veProgress = Math.min(97, 10 + (Math.min(elRaw, sec) / sec) * 87);
+          VE.veProgress = Math.min(97, 20 + (Math.min(elRaw, sec) / sec) * 77);
         };
         VE.veTimer = setInterval(step, ivMs);
         step();
       });
       await stopped;
       await writeChain;
+      checkCancelled();
       if (streamError) throw streamError;
+      VE.veFinalizing = true;
       VE.veStage = t('转码为 MP4…');
       if (streamId) {
-        if (VE.veCancel) { try { await bridge.videoExportAbort(streamId); } catch (e) {} streamId = null; VE.veStage = t('已取消'); toast(t('导出已取消'), 'warn'); return; }
         const r = await bridge.videoExportEnd({ id: streamId, fps, duration: sec, audio: wavBytes, name: s.name });
         streamId = null;
         if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
@@ -1205,14 +1233,20 @@ async function renderVideo() {
     VE.veProgress = 100;
     VE.veStage = t('完成');
   } catch (e) {
-    toast(t('视频导出失败：') + String(e.message || e), 'warn');
+    if (VE.veCancel && !VE.veFinalizing) {
+      VE.veStage = t('已取消');
+      toast(t('导出已取消'), 'warn');
+    } else toast(t('视频导出失败：') + String(e.message || e), 'warn');
   } finally {
     if (VE.veTimer) { clearInterval(VE.veTimer); VE.veTimer = null; }
     if (activeEncoder && activeEncoder.state !== 'closed') activeEncoder.close();
     capture?.getTracks().forEach(track => track.stop());
     if (streamId) await bridge.videoExportAbort(streamId).catch(() => {});
     try { if (cv && cv.remove) cv.remove(); } catch (e) {}
-    VE.veBusy = false;
+    drawVideoFrame._appearance = drawVideoFrame._state = null;
+    disposeVideoReplica();
+    if (!pageActive && !document.querySelector('.viz-page')) vizBg.setWallActive(false);
+    VE.veBusy = VE.veFinalizing = false;
     seekPreview(previewTime.value);
   }
 }
@@ -1253,8 +1287,9 @@ async function renderVideo() {
         </div>
         <div class="field-row">
           <label>{{ t('采样率') }}</label>
-          <select class="select-input" v-model.number="rate">
+          <select class="select-input" v-model.number="rate" :disabled="busy || vstBusy">
             <option :value="22050">22050 Hz</option><option :value="44100">44100 Hz</option><option :value="48000">48000 Hz</option>
+            <option :value="96000">96000 Hz</option><option :value="192000">192000 Hz</option>
           </select>
         </div>
         <div class="field-row">
@@ -1295,22 +1330,27 @@ async function renderVideo() {
         </div>
       </div>
 
+      <ExportChain v-model="exp.plugins" :disabled="busy || vstBusy" :sample-rate="rate" />
       <div class="conv-est">
         <span class="ce-lbl">{{ t('文件预估') }}</span>
         <span class="ce-val"><b>{{ estSize }}</b><em>· {{ totalNotes }} {{ t('音符') }}</em></span>
       </div>
 
       <ExportCompatibility v-if="song" :song="song" format="daw" />
-      <button class="btn primary big" @click="renderAudio" :disabled="busy || !song">
-        <Icon name="convert" :size="16" />{{ busy ? t('渲染中…') : t('渲染并导出音频') }}
+      <button class="btn primary big" @click="renderAudio" :disabled="busy || vstBusy || !song">
+        <Icon name="audioFile" :size="16" />{{ busy ? t('渲染中…') : t('渲染并导出音频') }}
+      </button>
+      <button class="btn big" style="margin-left:var(--sp-2)" data-guide="export-musicxml"
+              @click="exportMusicXML" :disabled="!song || xmlBusy" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')">
+        <Icon name="save" :size="16" />{{ t('导出 MusicXML') }}
       </button>
       <button class="btn big" style="margin-left:var(--sp-2)" data-guide="export-dawproject" @click="exportDawproject" :disabled="!song">
-        <Icon name="convert" :size="16" />{{ t('导出 DAWproject') }}
+        <Icon name="export" :size="16" />{{ t('导出 DAWproject') }}
       </button>
-      <button class="btn big" style="margin-left:var(--sp-2)" data-guide="vst3-render" @click="quickVst3Render" :title="t('可选能力：需自备 pedalboard 宿主与 .vst3 插件')">
-        <Icon name="convert" :size="16" />{{ t('VST3 离线渲染（实验）') }}
+      <button class="btn big" style="margin-left:var(--sp-2)" data-guide="vst3-render" @click="quickVst3Render" :disabled="busy || vstBusy" :title="t('可选能力：需自备 pedalboard 宿主与 .vst3 插件')">
+        <Icon name="render" :size="16" />{{ t('VST3 离线渲染（实验）') }}
       </button>
-      <button class="btn big ghost" style="margin-left:var(--sp-2)" @click="enqueueVst3" :disabled="vstBusy" :title="t('把插件/输入/输出加入队列，顺序渲染')">
+      <button class="btn big ghost" style="margin-left:var(--sp-2)" @click="enqueueVst3" :disabled="busy" :title="t('把插件/输入/输出加入队列，顺序渲染')">
         <Icon name="list" :size="16" />{{ t('加入 VST3 队列') }}{{ vstQueue.length ? ' (' + vstQueue.length + ')' : '' }}
       </button>
 
@@ -1346,7 +1386,7 @@ async function renderVideo() {
           {{ previewPhase === 'idle' ? t('试听当前位置 10 秒') : previewPhase === 'rendering' ? t('取消准备') : t('停止试听') }}
         </button>
       </div>
-      <div class="form-grid ve-form-grid">
+      <div class="form-grid ve-form-grid" :inert="VE.veBusy">
         <div class="field-row">
           <label>{{ t('音色风格') }}</label>
           <select class="select-input" v-model="preset" style="min-width:150px">
@@ -1357,9 +1397,12 @@ async function renderVideo() {
           <label>{{ t('可视化模板') }}</label>
           <select class="select-input" v-model="VE.visual">
             <option value="waterfall">{{ t('瀑布流') }}</option>
+            <option value="dash">{{ t('仪表盘') }}</option>
             <option value="orchestra">{{ t('镜头石阶') }}</option>
             <option value="neotrail">{{ t('JMBox 光尾') }}</option>
           </select>
+          <StoneSceneSelect v-if="VE.visual === 'orchestra'" :disabled="VE.veBusy" />
+          <small v-if="visualCredit(VE.visual, t)" class="muted">{{ visualCredit(VE.visual, t) }} · {{ t('片尾显示') }}</small>
         </div>
         <div class="field-row">
           <label>{{ t('画面比例') }}</label>
@@ -1372,7 +1415,8 @@ async function renderVideo() {
           <select class="select-input" v-model="VE.res">
             <option value="1280x720">720P</option><option value="1920x1080">1080P</option><option value="2560x1440">2K</option><option value="3840x2160">4K</option>
           </select>
-          <div v-if="VE.res === '3840x2160'" class="muted small" style="margin-top:2px">{{ t('4K：已启用 GPU 硬件编码，成片约 1.2 GB / 10 分钟，长片请留意磁盘空间') }}</div>
+          <small class="muted mono">{{ videoPixels.w }} × {{ videoPixels.h }}</small>
+          <div v-if="VE.res === '3840x2160'" class="muted small" style="margin-top:2px">{{ t('4K 导出优先尝试硬件编码，请预留足够的磁盘空间。') }}</div>
         </div>
         <div class="field-row">
           <label>{{ t('帧率') }}</label>
@@ -1407,15 +1451,17 @@ async function renderVideo() {
           </div>
         </div>
       </div>
-      <div class="ve-opts">
+      <div class="ve-opts" :inert="VE.veBusy">
+        <small v-if="bg.mode === 'transparent' && ['dash','waterfall'].includes(VE.visual)" class="muted">{{ t('MP4 不支持透明背景，预览和导出使用深蓝底色。') }}</small>
+        <small v-if="videoSong !== song" class="muted">{{ t('视频与音频将跳过静音音符和未参与播放的轨道。') }}</small>
         <label><input type="checkbox" v-model="VE.showProgress" /> {{ t('进度条') }}</label>
-        <label><input type="checkbox" v-model="VE.showChord" /> {{ t('实时和弦') }}</label>
+        <VizLayoutControls v-if="['dash','waterfall'].includes(VE.visual)" :dashboard="VE.visual === 'dash'" :disabled="VE.veBusy" />
         <label><input type="checkbox" v-model="VE.showTimecode" /> {{ t('时间码') }}</label>
         <label><input type="checkbox" v-model="VE.showLyrics" /> {{ t('歌词字幕') }}</label>
         <label><input type="checkbox" v-model="VE.showWatermark" /> {{ t('水印') }}</label>
       </div>
       <button class="btn primary big" @click="renderVideo" :disabled="VE.veBusy || !song">
-        <Icon name="play2" :size="16" />{{ VE.veBusy ? VE.veStage || t('导出中…') : t('导出视频 MP4') }}
+        <Icon name="video" :size="16" />{{ VE.veBusy ? VE.veStage || t('导出中…') : t('导出视频 MP4') }}
       </button>
       <Transition name="cv">
         <div v-if="VE.veBusy" class="conv-progress">
@@ -1424,7 +1470,7 @@ async function renderVideo() {
         </div>
       </Transition>
       <Transition name="cv">
-        <button v-if="VE.veBusy" class="btn sm danger" @click="VE.veCancel = true">{{ t('取消导出') }}</button>
+        <button v-if="VE.veBusy && !VE.veFinalizing" :disabled="VE.veCancel" class="btn sm danger" @click="VE.veCancel = true">{{ t('取消导出') }}</button>
       </Transition>
     </div>
     </div>

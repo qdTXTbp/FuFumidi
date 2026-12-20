@@ -44,7 +44,9 @@ einops>=0.8
 
 # ---- 音频解码（任意格式）----
 librosa>=0.10.0
+soxr>=0.3.7
 soundfile>=0.12.0
+sounddevice>=0.5.1,<0.6; platform_system == "Windows"
 imageio-ffmpeg>=0.4.8
 
 # ---- 转录模型运行时：模型权重之外的推理包 ----

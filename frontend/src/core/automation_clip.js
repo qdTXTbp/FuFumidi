@@ -29,6 +29,7 @@
  * 两条音量曲线相加会莫名其妙地翻倍。
  */
 
+import { preparePoints } from './curve_engine.js';
 import { defaultFor, envelopeFrom, sampleAt } from './track_automation.js';
 import { curveParamId, paramById, normalizeParamValue } from './param_registry.js';
 
@@ -281,11 +282,14 @@ export function effectiveValueAt(points, abbr, clips, trackId, beat, fallback) {
 export function automationEnvelope(points, abbr, clips, trackId, bpm, startSec, endSec, steps, tempoMap) {
   const parameterId = curveParamId(abbr);
   const def = defaultFor(abbr);
-  const override = parameterId
-    ? (beat) => automationValueAt(clips, { trackId, parameterId, beat },
-      sampleAt(points, beat, def))
+  const base = preparePoints(points);
+  const relevant = (clips || []).filter(c => c?.trackId === trackId && c.parameterId === parameterId)
+    .map(c => ({ ...c, points: preparePoints(c.points) }));
+  const override = relevant.length
+    ? (beat) => automationValueAt(relevant, { trackId, parameterId, beat },
+      sampleAt(base, beat, def))
     : null;
-  return envelopeFrom(points, bpm, startSec, endSec, steps, abbr, tempoMap, override);
+  return envelopeFrom(base, bpm, startSec, endSec, steps, abbr, tempoMap, override);
 }
 
 /**

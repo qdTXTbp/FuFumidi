@@ -1,4 +1,6 @@
 <script setup>
+import { rememberEdit, reflectEdit, forgetEdits } from '../core/studio_history.js';
+import { syncMidiLanes } from '../core/arrange.js';
 import { themeColor, trackColorOf, TRACK_FALLBACK } from '../core/palette.js';
 // 可编辑钢琴卷帘：选择 / 画笔 / 橡皮 · 拖拽移动 · 缩放平移 · 撤销重做
 import { buildChannelState } from '../core/midi.js';
@@ -296,11 +298,12 @@ function makeAllSnapshot(label) {
   const s = song();
   if (!s?.tracks) return null;
   const all = cloneMeasured(s.tracks);
+  const layout = s.studioId ? cloneMeasured(s.arrange || null) : null;
   const tempo = tempoSnap();
   const noteCount = all.value.reduce((count, tr) => count + tr.notes.length, 0);
   return {
-    ti: -1, tempo, all: all.value,
-    ...snapshotMeta(label, all.bytes + (tempo?.length || 0) * 24, noteCount),
+    ti: -1, tempo, all: all.value, layout,
+    ...snapshotMeta(label, all.bytes + (layout?.bytes || 0) + (tempo?.length || 0) * 24, noteCount),
   };
 }
 /** 栈裁剪：条数上限 → 超大单条 → 总内存预算（都从最老开始丢） */
@@ -319,11 +322,15 @@ function trimHistoryStack(stack) {
     total -= (stack.shift().bytes || 0);
   }
 }
-function pushSnapshot(stack, snap) {
+function pushSnapshot(stack, snap, record = true) {
   if (!snap) return false;
   stack.push(snap);
   historySeq++;
   trimHistoryStack(stack);
+  if (record && stack === undoStack) {
+    const owner = song();
+    rememberEdit(owner,'midi',() => { if (owner === song()) undo(); },() => { if (owner === song()) redo(); });
+  }
   return true;
 }
 /** 记录「修改前」的轨道快照；label 只用于历史面板展示，不影响撤销语义 */
@@ -343,7 +350,10 @@ function afterEdit() {
   let totalTicks = 0;
   for (const tr of s.tracks) for (const n of tr.notes) totalTicks = Math.max(totalTicks, n.end);
   s.chanStateAt = buildChannelState(s.tracks);
-  s.totalTicks = totalTicks + s.tpb;
+  s.playbackTailStart = totalTicks;
+  s.totalTicks = Math.max(totalTicks + s.tpb, s.studioId ? 32 * s.tpb : 0, s.studioEndTick || 0);
+  syncMidiLanes(s);
+  s.midiLaneRevision = (s.midiLaneRevision || 0) + 1;
   s.totalSec = s.baseSec(s.totalTicks);
   // 小节数按 TimelineModel 分段算：变拍号时每段小节长度不同，不能拿第一条拍号一刀切
   {
@@ -370,9 +380,11 @@ function afterEdit() {
   if (keepTick > 0 && keepTick <= s.totalTicks) player.seekTick(keepTick);
   if (wasPlaying) { try { player.play(); } catch (e) {} }
   state.totalSec = s.totalSec;
+  const byUid = new Map(state.tracks.filter(t => t.uid).map(t => [t.uid,t]));
   state.tracks = s.tracks.map((tr, i) => {
-    const prev = state.tracks[i] || {};
-    return { ...prev, index: i, name: tr.name, program: tr.program, isDrum: tr.isDrum, noteCount: tr.notes.length };
+    const prev = (tr.uid ? byUid.get(tr.uid) : state.tracks[i]) || { ch:tr.ch, origProgram:tr.program, vol:1, pan:0, mute:false, solo:false,
+      color:trackColorOf(tr, i, { total:s.tracks.length, seed:s.name || '' }) };
+    return { ...prev, uid:tr.uid, index: i, name: tr.name, program: tr.program, isDrum: tr.isDrum, noteCount: tr.notes.length };
   });
   clearGhostSelection();
   emit('modify');
@@ -395,10 +407,12 @@ function restoreHistory(from, to) {
   if (!s || !st || (st.ti >= 0 && !s.tracks[st.ti])) return;
   if (previewBase) cancelPreview();
   const current = st.ti < 0 ? makeAllSnapshot(st.label) : makeTrackSnapshot(st.ti, st.label);
-  if (!pushSnapshot(to, current)) return;
+  if (!pushSnapshot(to, current, false)) return;
+  reflectEdit(s,'midi',from === undoStack ? 'undo' : 'redo');
   from.pop();
   if (st.ti < 0) {
     s.tracks.splice(0, s.tracks.length, ...st.all);
+    if (st.layout) s.arrange = st.layout.value;
   } else {
     s.tracks[st.ti] = st.track;
   }
@@ -613,7 +627,7 @@ function drawScore(g, W, HK) {
   // 播放头：按 tick 找行，画一条竖线
   // ★ 这里原来写的是 playTick.value —— 那个名字在本文件里根本没定义，
   //   一进乐谱视图就抛 ReferenceError（实测）。播放头位置跟迷你条用同一个来源。
-  const pt = (() => { const sg = song(); return sg ? sg.secToTick(state.curSec / state.tempo) : null; })();
+  const pt = (() => { const sg = song(); return sg ? sg.secToTick(state.curSec) : null; })();
   if (pt != null && pt >= 0) {
     const bar = scoreBarIdx(lay, pt);
     const sys = Math.floor(bar / barsPerSystem);
@@ -715,7 +729,7 @@ function draw(reuseStatic = false) {
   const pal = themeColors();
   let curTick = 0;
   if (s) {
-    curTick = s.secToTick(state.curSec / state.tempo);
+    curTick = s.secToTick(state.curSec);
     if (props.followPlay && state.playing) {
       const nt = followViewTick({ viewTick: viewTick.value, pxPerTick: pxPerTick.value, width: W, curTick });
       if (nt != null) viewTick.value = nt;
@@ -1624,7 +1638,7 @@ let longPressCancelled = false;
 const longPress = makeLongPress((e) => {
   /* 长按只在「还没移动」时成立：把这次交互整个撤掉再弹菜单 ——
      否则松手时 onUp 会把零长度的拖拽当成一次点击提交（画笔工具就会插一个音符）。 */
-  if (pushMark >= 0 && historySeq > pushMark) { undoStack.pop(); pushMark = historySeq; }
+  if (pushMark >= 0 && historySeq > pushMark) { undoStack.pop(); reflectEdit(song(),'midi','drop'); pushMark = historySeq; }
   longPressCancelled = true;
   dragState.value = null;
   draw();
@@ -1992,7 +2006,7 @@ function delPedal() {
   tr.ccs = tr.ccs.filter(c => !(c.cc === 64 && c.tick >= span.a && c.tick <= span.b));
   const removed = before - tr.ccs.length;
   if (removed) afterEdit();
-  else { redoStack.length = 0; undoStack.pop(); }
+  else { redoStack.length = 0; undoStack.pop(); reflectEdit(song(),'midi','drop'); }
   return removed;
 }
 function canUndo() { return undoStack.length > 0; }
@@ -2128,7 +2142,8 @@ function loop(ts) {
 function startLoop() { if (!raf) raf = requestAnimationFrame(loop); }
 function stopLoop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
 
-watch(song, () => {
+watch(song, (_,previous) => {
+  forgetEdits(previous,'midi');
   if (previewBase) { restorePreviewBase(); previewBase = null; }
   clearHistory();
   if (ccDrawing.value) { releasePointer(); ccDrawing.value = false; ccLast.value = null; }

@@ -47,7 +47,10 @@
               <span class="vm-arch">{{ m[groupKey] || t('未知架构') }}</span>
             </div>
             <div class="vm-name-line"><div class="vm-name">{{ m.name }}</div><span v-if="m.best" class="vm-best" :title="t('该领域效果最佳')">👑 {{ m.best }}</span></div>
-            <div class="vm-use">{{ m.use || m.note || '' }}</div>
+            <div v-if="m.runtime === 'worldline-r11'" class="vm-use vm-full">{{ t('仅适用于 OpenUtau 的 Worldline v11，可分离谐波和噪声。DiffSinger 轨无需安装。') }}</div>
+            <div v-else class="vm-use">{{ m.use || m.note || '' }}</div>
+            <div v-if="prog[m.id]?.error" class="vm-issue" role="alert">{{ prog[m.id].error }}</div>
+            <div v-else-if="m.needsRepair && !prog[m.id]?.active" class="vm-issue">{{ t('配置或模型权重缺失，请修复后再使用。') }}</div>
             <div class="vm-foot">
               <template v-if="m.external">
                 <span class="pill">{{ t('外部来源') }}</span>
@@ -61,11 +64,16 @@
                 <span class="pill run">{{ prog[m.id].percent || 0 }}%</span>
                 <button class="btn sm" @click.stop="$emit('cancel', m.id)">{{ t('取消') }}</button>
               </template>
+              <template v-else-if="m.needsRepair">
+                <span class="pill off">{{ t('需要修复') }}</span>
+                <button class="btn sm" @click.stop="$emit('download', m)">{{ t('修复模型') }}</button>
+              </template>
               <template v-else>
                 <span class="pill off">{{ t('未安装') }}</span>
                 <button class="btn sm" @click.stop="$emit('download', m)">{{ t('下载') }}</button>
               </template>
             </div>
+            <slot v-if="m.exists" name="installed" :item="m" />
             <div v-if="prog[m.id] && prog[m.id].active" class="mini-bar"><i :style="{ transform: 'scaleX(' + ((prog[m.id].percent || 0) / 100) + ')' }"></i></div>
           </div>
         </div>
@@ -161,6 +169,8 @@ const groups = computed(() => {
 .vm-name-line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .vm-best { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--t-warn); background: linear-gradient(135deg, var(--data-2), var(--data-3)); padding: 1px 6px; border-radius: var(--r-lg); line-height: 15px; }
 .vm-use { font-size: var(--fs-sm); color: var(--slate); line-height: 1.6; flex: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.vm-use.vm-full { display: block; }
+.vm-issue { color: var(--danger, var(--brand-coral)); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .vm-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 2px; gap: var(--sp-2); }
 .pill { font-size: var(--fs-xs); font-weight: 700; padding: 2px 8px; border-radius: var(--r-lg); letter-spacing: .2px; white-space: nowrap; }
 .pill.on { background: color-mix(in srgb, var(--ok,var(--t-ok)) 14%, transparent); color: var(--ok,var(--t-ok)); }

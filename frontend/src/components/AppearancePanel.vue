@@ -10,6 +10,7 @@ import { t } from '../core/i18n.js';
 import { MATERIALS, applyMaterial, applyMaterialBlur, defaultMaterialBlur, loadMaterialBlur, saveMaterialBlur } from '../core/material.js';
 import { THEMES, themeById, saveTheme, loadTheme, loadMode, setMode } from '../core/theme.js';
 import WallpaperLibrary from './WallpaperLibrary.vue';
+import AppearanceProfiles from './AppearanceProfiles.vue';
 import WallpaperEnginePanel from './WallpaperEnginePanel.vue';
 import { applyDisplayPrefs, loadDisplayPrefs, saveFontSize, saveDensity, saveUiScale, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP, RADIUS_MIN, RADIUS_MAX, RADIUS_DEFAULT, applyRadius, saveRadius, applyMotionSpeed, saveMotionSpeed } from '../core/display.js';
 import { setLang, getLang } from '../core/i18n.js';
@@ -85,6 +86,17 @@ function fileUrl(p) {
   return 'file:///' + String(p).replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1:');
 }
 function close() { state.ui.appearanceOpen = false; }
+function syncProfile(x) {
+  theme.value = x.theme;
+  accent.value = x.accent;
+  mode.value = x.mode;
+  fontSize.value = x.size;
+  density.value = x.density;
+  uiScale.value = x.scale;
+  radius.value = x.radius;
+  motionSpeed.value = x.speed;
+  reduceMotion.value = x.reduce;
+}
 function chooseMode(m) { mode.value = m; setMode(m); }
 function chooseTheme(th) { theme.value = th.id; accent.value = ''; saveTheme(th.id, '', mode.value); }
 async function saveWp(patch) {
@@ -142,7 +154,9 @@ onMounted(async () => {
           <button :class="{ on: tab === 'theme' }" @click="tab = 'theme'">{{ t('主题') }}</button>
           <button :class="{ on: tab === 'wallpaper' }" @click="tab = 'wallpaper'">{{ t('壁纸') }}</button>
           <button :class="{ on: tab === 'display' }" @click="tab = 'display'">{{ t('显示') }}</button>
+          <button :class="{on:tab==='profiles'}" @click="tab='profiles'">{{ t('预设') }}</button>
         </nav>
+        <AppearanceProfiles v-if="tab==='profiles'" @apply="syncProfile" />
 
         <section v-show="tab === 'theme'" class="ap-sec ap-sec-first">
           <div class="ap-sec-head"><span>{{ t('主题') }}</span><button class="ap-link" @click="openThemes">{{ t('全部主题库') }} <Icon name="forward" :size="12" /></button></div>
@@ -256,7 +270,7 @@ onMounted(async () => {
 .ap-material.mat-frosted i { background: rgba(220,230,245,.48); filter: blur(1px); }
 .ap-material.mat-velvet i { background: radial-gradient(circle at 30% 20%, rgba(255,255,255,.22), rgba(30,35,55,.92)); }
 
-.ap-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; margin-bottom: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
+.ap-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; margin-bottom: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
 .ap-tabs button { border: 0; border-radius: var(--r-sm); padding: var(--sp-2); background: transparent; color: var(--text3); font-size: var(--fs-sm); cursor: pointer; }
 .ap-tabs button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-1); }
 .ap-sec-first { border-top: 0; padding-top: var(--sp-3); }

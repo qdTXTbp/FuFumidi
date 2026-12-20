@@ -13,7 +13,7 @@ const router = useRouter();
 const tabs = [
   { id: 'transcribe', label: t('转录'), ic: 'transcribe' },
   { id: 'convert', label: t('转换'), ic: 'convert' },
-  { id: 'score', label: t('变谱'), ic: 'score' },
+  { id: 'score', label: t('变谱'), ic: 'scan' },
   { id: 'cover', label: t('翻唱'), ic: 'mic' },
   { id: 'singer', label: t('调教'), ic: 'utau' },
 ];
@@ -49,13 +49,14 @@ watch(() => route.query.tab, (v) => {
       </button>
     </div>
     <!-- 不对旧页面做 out-in 离场（会卡住）；只让新页面做一个短入场反馈。 -->
-    <div class="group-body" :class="{ 'tab-in': tabAnim }">
+    <div class="group-body" :class="{ 'tab-in': tabAnim, 'transcribe-host': tab === 'transcribe' }">
       <KeepAlive :max="5"><component :is="cur" /></KeepAlive>
     </div>
   </div>
 </template>
 <style scoped>
 /* .group-page / .group-tabs / .gp-tab 由 styles.css 统一提供 */
+.transcribe-host { container: transcribe / inline-size; width: 100%; min-width: 0; }
 .group-body.tab-in { animation: gp-tab-in .2s var(--ease-out) both; }
 @keyframes gp-tab-in {
   from { opacity: 0; transform: translateY(4px); }

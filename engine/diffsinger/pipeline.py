@@ -22,18 +22,15 @@ r"""新管线的主流程入口 —— **保持与旧 `engine_diffsinger.render_
 import json
 import math
 import os
-import struct
-import wave
 from typing import Dict, List, Optional, Sequence
 
 from . import RenderError
 from .g2p import load_ds_g2p
 from .phonemizer import process_part
 from .renderer import DEFAULT_DEPTH, DEFAULT_STEPS, Phrase, build_pitches, render_phrase as _render
-from .session import resolve_providers
+from .session import RenderProviders
 from .variance import load_variance
-from .voicebank import load_singer
-from . import phonemizer
+from .voicebank import load_singer, for_render
 
 ENGINE_VERSION = '0.3.0'
 _P, _F = [], []
@@ -89,7 +86,7 @@ def parse_notes(raw) -> List[Dict]:
 
 
 def write_wav(path: str, samples: Sequence[float], sample_rate: int) -> None:
-    """零依赖 WAV 写出（mono int16）。
+    """分块 WAV 写出（mono int16）。
 
     ★ **不做响度归一化**（`DiffSingerRenderer.cs:139` 的 `WriteMono16Wav` 写的是
       vocoder 原始输出；`ApplyDynamics` 在**之后**才跑）。我们曾把它推到 −1 dBFS，
@@ -98,21 +95,8 @@ def write_wav(path: str, samples: Sequence[float], sample_rate: int) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    frames = bytearray()
-    for x in samples:
-        v = int(max(-1.0, min(1.0, x)) * 32767)
-        frames += struct.pack('<h', v)
-    n = len(samples)
-    header = b'RIFF' + (36 + len(frames)).to_bytes(4, 'little') + b'WAVE'
-    header += b'fmt ' + (16).to_bytes(4, 'little')
-    header += (1).to_bytes(2, 'little') + (1).to_bytes(2, 'little')
-    header += sample_rate.to_bytes(4, 'little')
-    header += (sample_rate * 2).to_bytes(4, 'little')
-    header += (2).to_bytes(2, 'little') + (16).to_bytes(2, 'little')
-    header += b'data' + len(frames).to_bytes(4, 'little')
-    with open(path, 'wb') as f:
-        f.write(header + bytes(frames))
-    return n
+    from singing.pcm import write_mono16
+    return write_mono16(path, samples, sample_rate)
 
 
 def _pad_leading_silence(samples, sr, position_ms, warnings=None):
@@ -126,6 +110,8 @@ def _pad_leading_silence(samples, sr, position_ms, warnings=None):
     try:
         import numpy as _np
         lead = int(round(float(position_ms) / 1000.0 * float(sr)))
+        if lead < 0:
+            return samples[-lead:]
         if lead > 0:
             return _np.concatenate([_np.zeros(lead, dtype=_np.asarray(samples).dtype),
                                     _np.asarray(samples)])
@@ -133,6 +119,26 @@ def _pad_leading_silence(samples, sr, position_ms, warnings=None):
         if warnings is not None:
             warnings.append('前置静音补齐失败（结果可能整体提前 %sms）：%s' % (position_ms, e))
     return samples
+
+
+def _place_render(samples, sr, phrase, warnings):
+    # The vocoder already synthesized the head SP. Place it *before* the first
+    # phone, keeping gaps on the same rounded frame grid as acoustic inference.
+    from dataclasses import replace
+    from singing.phoneme_timing import phoneme_timing
+
+    spans = phrase.rendered_intervals
+    lead = spans[0][0] if spans else 0.
+    offset_ms = phrase.position_ms - lead
+    expected = round(offset_ms / 1000 * sr)
+    original_length = len(samples)
+    samples = _pad_leading_silence(samples, sr, offset_ms, warnings)
+    if len(samples) != original_length + expected or len(spans) != len(phrase.phones):
+        return samples, []
+    shift = expected * 1000 / sr
+    aligned = (replace(phone, position_ms=start + shift, end_ms=end + shift)
+               for phone, (start, end) in zip(phrase.phones, spans))
+    return samples, phoneme_timing(aligned, len(samples) * 1000 / sr)
 
 
 def render_phrase(cfg: Dict, on_progress=None,
@@ -145,26 +151,19 @@ def render_phrase(cfg: Dict, on_progress=None,
     if not notes:
         raise RenderError('没有音符可渲染')
     device = cfg.get('device') or 'auto'
-    providers = resolve_providers(device)
-    dev_label = providers[0] if providers else 'CPUExecutionProvider'
+    providers = RenderProviders(device)
     warnings: List[str] = []
 
     _prog(on_progress, 5, '加载声库配置…')
     # ★ 以前这里写的是 `cfg.get('vocoder') and None or None`（恒为 None）：覆盖参数从来没生效，
     #   却每次都报一条「暂不支持」—— 实际上通用声码器是**能用**的，没有 dsvocoder 的声库正需要它。
     _voc = cfg.get('vocoder') or None
-    singer = load_singer(voicebank, _voc)
-    # ★ 多说话人：本次渲染的默认说话人。空 = 用声库声明的第一个（上游 :79-82 的回退）。
-    _spk = str(cfg.get('speaker') or '')
-    phonemizer.set_default_speaker(_spk)
-    try:
-        singer.acoustic.speaker = _spk          # 逐帧嵌入（variance/acoustic）从这里取
-    except Exception:
-        pass
+    singer = for_render(load_singer(voicebank, _voc), cfg.get('speaker'))
     if _voc:
         _name = os.path.basename(str(_voc).rstrip('\\/'))
         try:
-            _used = os.path.abspath(os.path.dirname(str(_voc))) == os.path.abspath(singer.vocoder.root)
+            _dir = _voc if os.path.isdir(_voc) else os.path.dirname(str(_voc))
+            _used = os.path.realpath(_dir) == os.path.realpath(singer.vocoder.root)
         except Exception:
             _used = False
         warnings.append(('声码器：使用外部通用声码器（%s）' % _name) if _used
@@ -221,15 +220,24 @@ def render_phrase(cfg: Dict, on_progress=None,
     _prog(on_progress, 55, '渲染…')
     variance_cfg = load_variance(voicebank)
     # ★ 本函数已把 0..55 用掉，渲染阶段映射到 55..100 —— 否则进度条会从 55 掉回 5
-    samples, sr = _render(singer, phrase, providers,
-                         depth=float(cfg.get('depth') or DEFAULT_DEPTH),
-                         steps=int(cfg.get('steps') or DEFAULT_STEPS),
-                         variance_cfg=variance_cfg, on_progress=on_progress,
-                         progress_range=(55, 100))
+    options = dict(depth=float(DEFAULT_DEPTH if cfg.get('depth') is None else cfg['depth']),
+                   steps=int(cfg.get('steps') or DEFAULT_STEPS),
+                   variance_cfg=variance_cfg, on_progress=on_progress)
+    preview = None
+    if (cfg.get('phrase_preview') and not cfg.get('full') and
+            cfg.get('start_beat') is None and cfg.get('end_beat') is None):
+        try:
+            from .phrase_preview import render_preview
+            preview = render_preview(singer, phrase, providers, lang, _render, options)
+        except Exception as error:
+            # 不接受局部失败的拼接音频。整轨路径也失败时沿用其原始报错。
+            warnings.append('乐句试听失败，已切换整轨渲染（%s）' % type(error).__name__)
+    if preview is None:
+        samples, sr = _render(singer, phrase, providers, **options, progress_range=(55, 100))
+    else:
+        samples, sr = preview[:2]
 
-    # ★★ 渲染出来的只是**这一句**的样点，它在整首歌里的位置由 phrase.position_ms 决定 ——
-    #   前面的留白必须自己补（见 _pad_leading_silence）。
-    samples = _pad_leading_silence(samples, sr, phrase.position_ms, warnings)
+    samples, timing = _place_render(samples, sr, phrase, warnings)
 
     out = cfg.get('out')
     if out:
@@ -243,9 +251,11 @@ def render_phrase(cfg: Dict, on_progress=None,
         'warnings': warnings[:40],
         'engine_version': ENGINE_VERSION,
         'phoneme_count': len(phones),
+        'phoneme_timing': timing,
         'sample_rate': sr,
-        'device': {'provider': dev_label, 'requested': device},
+        'device': providers.report(),
         'pipeline': 'upstream',
+        **({'phrase_stats': preview[2]} if preview else {}),
         'range': None,
         'wav': samples,
     }
@@ -337,7 +347,7 @@ def _make_axis(cfg: Dict, notes: Sequence[Dict]):
     #   （resolution 固定 480、beat_unit 4 → 每拍 480 tick）。
     #   ★ 我第一版写成 `480 * 60 / bpm`（把毫秒混进来了），在 120bpm 下差 2 倍。
     ticks_per_beat = float(p.resolution) * 4.0 / float(p.beat_unit or 4)
-    for n in notes:
+    for note_i, n in enumerate(notes):
         if n.get('startBeat') is not None or n.get('durBeat') is not None:
             pos = int(round(float(n.get('startBeat') or 0) * ticks_per_beat))
             dur = int(round(float(n.get('durBeat', 1.0)) * ticks_per_beat))
@@ -350,6 +360,7 @@ def _make_axis(cfg: Dict, notes: Sequence[Dict]):
                      else (n.get('pitch') or 60)),
             lyric=str(n.get('lyric') or ''),
         ))
+        part.notes[-1]._app_index = note_i
     part.notes.sort(key=lambda x: x.position)
     part.notes[-1].next = None
     part.duration = max(x.position + x.duration for x in part.notes)

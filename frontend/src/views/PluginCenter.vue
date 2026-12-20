@@ -10,12 +10,15 @@
 -->
 <script setup lang="ts">
 import { useUpdateGuard, protectWrite } from '../core/updateGuard';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import Icon from '../components/Icon.vue';
 import PluginIcon from '../components/PluginIcon.vue';
 import PluginHost from '../components/PluginHost.vue';
 import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
+import { storeToRefs } from 'pinia';
+import { useTasksStore } from '../stores/tasks';
+import { usePluginInstallStore } from '../stores/pluginInstall';
 
 const app = useAppStore();
 const toast = (m: string, kind?: string) => app.toast(m, kind as any);
@@ -29,9 +32,17 @@ const stale = ref(false);
 const fetchedAt = ref(0);
 const query = ref('');
 const category = ref('');
-const busySlug = ref('');
-const installError = ref('');
-const confirm = ref<any>(null);
+const tasks = useTasksStore();
+const installer = usePluginInstallStore();
+const { busySlug, downloadSlug, installError, confirm } = storeToRefs(installer);
+const transfer = computed(() => tasks.running.find(item =>
+  item.kind === 'pluginDownload' && item.title === downloadSlug.value));
+const percent = computed(() => Math.round((transfer.value?.progress || 0) * 100));
+async function cancelDownload() {
+  if (!transfer.value) return;
+  const result = await tasks.cancel(transfer.value.id);
+  if (!result?.ok) toast(t('取消失败：') + (result?.error || ''), 'warn');
+}
 const storeDetail = ref<any>(null);
 const detailFields = [['input', '输入'], ['output', '输出'], ['usage', '使用位置'], ['releaseNotes', '更新说明']];
 async function copyLog() {
@@ -117,8 +128,11 @@ function human(n: number) {
 
 let mounted = true;
 async function download(p?: any) {
-  if (busySlug.value || confirm.value) return;
-  busySlug.value = p?.slug || 'local';
+  if (operationBusy.value) return;
+  busySlug.value = p ? 'download' : 'local';
+  downloadSlug.value = p?.slug || '';
+  const source = p ? url.value : t('导入本地 ZIP');
+  storeDetail.value = null;
   installError.value = '';
   try {
     const r = p ? await bridge.plugins.installFromPlatform(p.slug, p.version, p.manifest?.id || p.slug) : await bridge.plugins.importZip();
@@ -126,64 +140,78 @@ async function download(p?: any) {
       if (r.code !== 'CANCELED') toast(failure(r, '下载失败'), 'bad');
       return;
     }
-    if (!mounted) { await bridge.plugins.cancelInstall(r.token); return; }
-    storeDetail.value = null;
-    confirm.value = { ...r, source: p ? url.value : t('导入本地 ZIP') };
+    confirm.value = { ...r, source: r.sourceHost || source };
   } catch (e) { toast(String(e), 'bad'); }
-  finally { busySlug.value = ''; }
+  finally { busySlug.value = ''; downloadSlug.value = ''; }
 }
 async function doInstall() {
   const c = confirm.value;
-  if (!c || busySlug.value) return;
+  if (!c || c.failed || busySlug.value) return;
   busySlug.value = 'install';
   installError.value = '';
   try {
     const r = await bridge.plugins.confirmInstall(c.token, !!c.existing, !!c.downgrade);
-    if (!r.ok) { installError.value = failure(r, '安装失败'); confirm.value = { ...c, failed: true }; return; }
+    if (!r.ok) {
+      installError.value = failure(r, '安装失败');
+      confirm.value = { ...c, failed: true };
+      await loadLocal();
+      return;
+    }
     confirm.value = null;
     toast(r.plugin?.status === 'ready' ? t('已安装') : t('已安装，可以启用插件'), 'ok');
-    localFilter.value = 'all';
-    localQuery.value = '';
-    tab.value = 'installed';
-    void load();
-    await loadLocal();
+    installer.installed++;
   } catch (e) { installError.value = String(e); }
   finally { busySlug.value = ''; }
 }
 function cancel() {
   if (busySlug.value === 'install') return;
-  if (confirm.value) void bridge.plugins.cancelInstall(confirm.value.token);
+  const target = confirm.value;
+  if (!target) return;
   confirm.value = null;
+  void bridge.plugins.cancelInstall(target.token).catch((e: unknown) => toast(String(e), 'bad'));
 }
 const switching = ref('');
-useUpdateGuard(() => switching.value || busySlug.value || confirm.value ? 'PLUGIN_ACTIVE' : null);
-async function loadLocal() {
-  try { localPlugins.value = await bridge.plugins.list(); }
-  catch (e) { toast(String(e), 'bad'); }
+const operationBusy = computed(() => !!(switching.value || busySlug.value || confirm.value));
+const runningCommands = ref(new Map<string, string>());
+useUpdateGuard(() => operationBusy.value || runningCommands.value.size ? 'PLUGIN_ACTIVE' : null);
+let localRequestId = 0;
+async function loadLocal(rescan = false) {
+  const request = ++localRequestId;
+  try {
+    const list = rescan ? await bridge.plugins.rescan() : await bridge.plugins.list();
+    if (request !== localRequestId || !mounted) return;
+    localPlugins.value = list;
+    if (detailTarget.value) detailTarget.value = list.find((p: any) => p.id === detailTarget.value.id) || null;
+    if (rescan) toast(t('已重新扫描插件目录'), 'ok');
+  } catch (e) { if (request === localRequestId && mounted) toast(String(e), 'bad'); }
 }
 async function togglePlugin(p: any, enabled: boolean, open = false) {
-  if (switching.value || busySlug.value || confirm.value) return;
+  if (operationBusy.value) return;
   switching.value = p.id;
+  let shouldOpen = false;
   try {
     const r = await bridge.plugins.setEnabled(p.id, enabled);
     if (!r?.ok) toast(failure(r, '加载失败'), 'bad');
-    else if (open) uiPlugin.value = p;
+    else shouldOpen = open;
   } catch (e) { toast(String(e), 'bad'); }
   finally { await loadLocal(); switching.value = ''; }
+  if (mounted && shouldOpen) openPlugin(localPlugins.value.find(item => item.id === p.id));
 }
 async function rescanPlugins() {
-  try { localPlugins.value = await bridge.plugins.rescan(); toast(t('已重新扫描插件目录'), 'ok'); }
-  catch (e) { toast(String(e), 'bad'); }
+  if (!operationBusy.value) await loadLocal(true);
 }
 function openPlugin(p: any) { if (p?.hasUi && p.status === 'ready') uiPlugin.value = p; }
 function statusLabel(p: any) {
   return p.status === 'starting' ? t('启动中') : p.status === 'failed' ? t('加载失败') : p.status === 'ready' ? t('可用') : t('已禁用');
 }
 async function runCommand(p: any, command: string) {
+  if (operationBusy.value || runningCommands.value.has(p.id)) return;
+  runningCommands.value.set(p.id, command);
   try {
-    const r = await bridge.plugins.invoke(p.id, command, {});
+    const r = await protectWrite<any>(() => bridge.plugins.invoke(p.id, command, {}));
     toast(r?.ok ? t('运行完成') : failure(r, '加载失败'), r?.ok ? 'ok' : 'bad');
   } catch (e) { toast(String(e), 'bad'); }
+  finally { runningCommands.value.delete(p.id); }
 }
 function openDetails(p: any) { detailTarget.value = p; }
 function closeDetails() { detailTarget.value = null; }
@@ -205,13 +233,13 @@ const permissionText: Record<string, string> = {
 };
 function permissionLabel(name: string) { return t(permissionText[name] || name); }
 async function rollback(p: any) {
-  if (switching.value || busySlug.value || !p.previousVersion) return;
+  if (operationBusy.value || !p.previousVersion) return;
   closeDetails();
   const accepted = await app.confirmDialog({
     title: t('恢复插件版本'), okText: t('确认恢复'),
     msg: p.name + ' · v' + p.version + ' → v' + p.previousVersion + '\n' + t('将同时恢复升级前的插件设置，是否继续？'),
   });
-  if (!accepted || !mounted) return;
+  if (!accepted || !mounted || operationBusy.value) return;
   switching.value = p.id;
   try {
     const result = await bridge.plugins.rollback(p.id, p.previousVersion);
@@ -226,17 +254,19 @@ function askUninstall(p: any) {
   uninstallTarget.value = p;
   uninstallKeepSettings.value = true;
 }
-function closeUninstall() { uninstallTarget.value = null; }
+function closeUninstall() { if (!switching.value) uninstallTarget.value = null; }
 async function doUninstall() {
   const p = uninstallTarget.value;
-  if (!p) return;
+  if (!p || operationBusy.value) return;
+  switching.value = p.id;
   try {
     const r = await protectWrite<any>(() => bridge.plugins.uninstall(p.id, { keepSettings: uninstallKeepSettings.value }));
-    if (!r || !r.ok) { toast((r && r.error) || t('无法删除插件'), 'bad'); return; }
+    if (!r || !r.ok) { toast(failure(r, '无法删除插件'), 'bad'); return; }
     toast(t('已卸载插件：') + p.name + (r.trashedTo ? t('（文件已移入回收目录）') : ''), 'ok');
     uninstallTarget.value = null;
-    await loadLocal();
+    void load();
   } catch (e: any) { toast(String((e && e.message) || e), 'bad'); }
+  finally { await loadLocal(); switching.value = ''; }
 }
 function localIcon(p: any) {
   if (p && p.icon) return p.icon;
@@ -262,14 +292,24 @@ async function loadPlatformInfo() {
 }
 
 const modal = ref<HTMLElement | null>(null);
+const active = ref(true);
+onActivated(() => { active.value = true; });
+onDeactivated(() => {
+  active.value = false;
+  uiPlugin.value = storeDetail.value = detailTarget.value = uninstallTarget.value = null;
+});
 let previousFocus: HTMLElement | null = null;
-const activeModal = computed(() => confirm.value || storeDetail.value || detailTarget.value || uninstallTarget.value);
+const activeModal = computed(() => active.value && (confirm.value || storeDetail.value || detailTarget.value || uninstallTarget.value));
 watch(activeModal, async (current, previous) => {
   if (current && !previous) previousFocus = document.activeElement as HTMLElement;
   await nextTick();
-  if (current) modal.value?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
-  else previousFocus?.focus();
-});
+  if (previous && !current && active.value && previousFocus?.isConnected) previousFocus.focus();
+}, { immediate: true });
+// A pending confirmation can already exist when this resource tab mounts.
+// Wait for the teleported element itself, including the initial mount.
+watch(modal, (dialog) => {
+  dialog?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+}, { flush: 'post' });
 function modalKeys(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.stopPropagation();
@@ -286,6 +326,13 @@ function modalKeys(e: KeyboardEvent) {
 let offLog: any;
 let offState: any;
 watch(tab, (v) => { if (v === 'installed') void loadLocal(); else void load(); });
+watch(() => installer.installed, () => {
+  localFilter.value = 'all';
+  localQuery.value = '';
+  if (tab.value === 'installed') void loadLocal();
+  else tab.value = 'installed';
+  void load();
+});
 onMounted(() => {
   void loadLocal();
   void load();
@@ -296,7 +343,7 @@ onMounted(() => {
     logs.value[id] = ((logs.value[id] || '') + '\n' + String(item?.line || '')).trim().slice(-8000);
   });
 });
-onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
+onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
 </script>
 
 <template>
@@ -308,7 +355,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           <span class="pc-tab-count">{{ loading ? '…' : plugins.length }}</span>
         </button>
         <button class="pc-tab" :class="{ on: tab === 'installed' }" @click="tab = 'installed'">
-          <Icon name="box" :size="14" /> {{ t('已安装') }}
+          <Icon name="installed" :size="14" /> {{ t('已安装') }}
           <span class="pc-tab-count">{{ localPlugins.length }}</span>
         </button>
       </div>
@@ -323,13 +370,23 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           </button>
         </template>
         <template v-else>
-          <button class="btn sm" :disabled="!!busySlug || !!confirm" @click="download()"><Icon name="import" :size="13" /> {{ t('导入本地 ZIP') }}</button>
+          <button class="btn sm" :disabled="operationBusy" @click="download()"><Icon name="import" :size="13" /> {{ t('导入本地 ZIP') }}</button>
           <details class="pc-more"><summary>{{ t('更多操作') }}</summary>
             <button class="btn sm" @click="openPluginDir">{{ t('打开插件目录') }}</button>
-            <button class="btn sm" @click="rescanPlugins">{{ t('重新扫描') }}</button>
+            <button class="btn sm" :disabled="operationBusy" @click="rescanPlugins">{{ t('重新扫描') }}</button>
           </details>
         </template>
       </div>
+    </div>
+
+    <div v-if="downloadSlug" class="pc-transfer">
+      <Icon name="download" :size="16" />
+      <b :title="downloadSlug">{{ downloadSlug }}</b>
+      <span role="status">{{ percent ? percent + '%' : t('下载中…') }}</span>
+      <progress v-if="percent" :value="percent" max="100" :aria-label="t('插件下载')" />
+      <progress v-else :aria-label="t('插件下载')" />
+      <button v-if="transfer" class="btn sm" @click="tasks.inspect(transfer.id)">{{ t('任务中心') }}</button>
+      <button v-if="transfer" class="btn sm" @click="cancelDownload">{{ t('取消') }}</button>
     </div>
 
     <template v-if="tab === 'installed'">
@@ -372,13 +429,13 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
             <small v-if="p.author">{{ p.author }}</small>
             <small>{{ p.error || p.description || p.id }}</small>
           </div>
-          <button v-if="p.upgrade" class="btn sm primary pc-upgrade" :disabled="!!busySlug || !!switching || loading"
+          <button v-if="p.upgrade" class="btn sm primary pc-upgrade" :disabled="operationBusy || loading"
             @click="download(p.upgrade)">{{ t('更新') }} · v{{ p.upgrade.version }}</button>
-          <button class="btn sm pc-local-details" @click.stop="openDetails(p)">{{ t('详情') }}</button>
-          <button v-if="p.hasUi && p.status === 'ready'" class="btn sm pc-inst-open" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
-          <button v-if="p.hasUi && p.status !== 'ready'" class="btn sm" :disabled="!!switching" @click="togglePlugin(p, true, true)">{{ t('启用并打开') }}</button>
+          <button class="btn sm pc-local-details" :disabled="operationBusy" @click.stop="openDetails(p)">{{ t('详情') }}</button>
+          <button v-if="p.hasUi && p.status === 'ready'" class="btn sm pc-inst-open" :disabled="operationBusy" @click.stop="openPlugin(p)">{{ t('打开') }}</button>
+          <button v-if="p.hasUi && p.status !== 'ready'" class="btn sm" :disabled="operationBusy" @click="togglePlugin(p, true, true)">{{ t('启用并打开') }}</button>
           <label class="pc-switch" :title="p.enabled ? t('点击禁用') : t('点击启用')">
-            <input type="checkbox" :checked="p.enabled" :disabled="!!switching" :aria-label="p.name" @change="togglePlugin(p, ($event.target as HTMLInputElement).checked)" />
+            <input type="checkbox" :checked="p.enabled" :disabled="operationBusy" :aria-label="p.name" @change="togglePlugin(p, ($event.target as HTMLInputElement).checked)" />
             <span></span>
           </label>
         </div>
@@ -447,12 +504,14 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           </div>
           <div class="pc-card-foot">
             <span class="pc-author">{{ p.manifest && p.manifest.author ? p.manifest.author : p.slug }}</span>
-            <button class="btn sm primary" @click="storeDetail = p">{{ t('查看详情') }}</button>
+            <button class="btn sm primary" :disabled="operationBusy" @click="storeDetail = p">{{ t('查看详情') }}</button>
           </div>
         </article>
       </div>
     </template>
 
+    <Teleport to="body">
+    <template v-if="active">
     <div v-if="storeDetail" class="pc-mask" @click.self="storeDetail = null">
       <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" aria-labelledby="pc-store-title" @keydown="modalKeys">
         <div class="pc-dlg-head"><b id="pc-store-title">{{ storeDetail.name || storeDetail.slug }}</b></div>
@@ -468,7 +527,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         </div>
         <div class="pc-dlg-foot">
           <button class="btn sm" @click="storeDetail = null">{{ t('关闭') }}</button>
-          <button class="btn sm primary" :disabled="!!busySlug || !!confirm || storeDetail.compatible === false" @click="download(storeDetail)">
+          <button class="btn sm primary" :disabled="operationBusy || storeDetail.compatible === false" @click="download(storeDetail)">
             {{ busySlug ? t('下载中…') : hasUpdate(storeDetail) ? t('更新') : storeDetail.downgrade ? t('安装较旧版本') : isInstalled(storeDetail) ? t('重新安装') : t('下载并检查') }}
           </button>
         </div>
@@ -479,7 +538,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="box" :size="17" /></span>
           <div><b id="pc-install-title">{{ t('确认安装插件') }}</b><small>{{ t('请确认包内清单与来源') }}</small></div>
-          <button class="pc-x" @click="cancel" :aria-label="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+          <button class="pc-x" :disabled="!!busySlug" @click="cancel" :aria-label="t('关闭')"><Icon name="close" :size="14" /></button>
         </div>
         <div class="pc-dlg-body">
           <div class="pc-kv"><span>{{ t('名称') }}</span><b>{{ confirm.manifest.name }}</b></div>
@@ -488,7 +547,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           <div class="pc-kv"><span>{{ t('作者') }}</span><b>{{ confirm.manifest.author || '—' }}</b></div>
           <div class="pc-kv"><span>{{ t('入口') }}</span><b>{{ confirm.manifest.entry || 'index.js' }}</b></div>
           <div v-if="confirm.existing" class="pc-kv"><span>{{ t('当前版本') }}</span><b>{{ confirm.existing.version }}</b></div>
-          <p class="pc-desc">{{ confirm.source }}</p>
+          <div class="pc-kv pc-source"><span>{{ t('来源') }}</span><b>{{ confirm.source }}</b></div>
           <div v-if="confirm.manifest.permissions && confirm.manifest.permissions.length" class="pc-kv"><span>{{ t('权限') }}</span><b>{{ confirm.manifest.permissions.map(permissionLabel).join(' · ') }}</b></div>
           <p v-if="!confirm.manifest.permissionsDeclared" class="pc-warn">{{ t('未声明权限，宿主按旧版兼容模式允许调用。') }}</p>
           <div class="pc-kv"><span>{{ t('清单签名') }}</span><b>{{ sigLabel(confirm.manifest.signature) }}</b></div>
@@ -496,7 +555,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
           <p class="pc-desc">{{ confirm.manifest.description || '' }}</p>
           <p v-if="confirm.files.length" class="pc-files">{{ t('包内文件（') }}{{ confirm.files.length }}{{ t(' 个）：') }}{{ confirm.files.slice(0, 12).map((file: any) => file.path).join('、') }}{{ confirm.files.length > 12 ? ' …' : '' }}</p>
           <p v-if="installError" class="pc-warn" role="alert">{{ installError }}</p>
-          <p class="pc-warn"><Icon name="info" :size="14" /> {{ t('插件等同本地可信代码，会在独立 worker 中运行；确认来源可信后再安装。') }}</p>
+          <p class="pc-warn"><Icon name="warn" :size="14" /> {{ t('插件等同本地可信代码，会在独立 worker 中运行；确认来源可信后再安装。') }}</p>
         </div>
         <div class="pc-dlg-foot">
           <button class="btn sm" :disabled="!!busySlug" @click="cancel">{{ t('取消') }}</button>
@@ -507,11 +566,11 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
     <PluginHost v-if="uiPlugin" :plugin="uiPlugin" @close="uiPlugin = null" />
 
     <div v-if="detailTarget" class="pc-mask" @click.self="closeDetails">
-      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" @keydown="modalKeys">
+      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" :aria-label="detailTarget.name || detailTarget.id" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="info" :size="17" /></span>
           <div><b>{{ detailTarget.name }}</b><small>{{ t('插件详情') }}</small></div>
-          <button class="pc-x" @click="closeDetails" :aria-label="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+          <button class="pc-x" @click="closeDetails" :aria-label="t('关闭')"><Icon name="close" :size="14" /></button>
         </div>
         <div class="pc-dlg-body">
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ detailTarget.version || '—' }}</b></div>
@@ -537,11 +596,14 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
         <div class="pc-dlg-foot">
           <button class="btn sm" @click="closeDetails">{{ t('关闭') }}</button>
           <button class="btn sm" @click="openPluginDir">{{ t('打开插件目录') }}</button>
-          <button v-if="detailTarget.previousVersion" class="btn sm pc-rollback" :disabled="!!switching || !!busySlug"
+          <button v-if="detailTarget.previousVersion" class="btn sm pc-rollback" :disabled="operationBusy"
             @click="rollback(detailTarget)">{{ t('恢复插件版本') }} · v{{ detailTarget.previousVersion }}</button>
-          <button v-if="!detailTarget.builtin" class="btn sm danger" @click="askUninstall(detailTarget); closeDetails()">{{ t('卸载') }}</button>
+          <button v-if="!detailTarget.builtin" class="btn sm danger" :disabled="operationBusy" @click="askUninstall(detailTarget); closeDetails()">{{ t('卸载') }}</button>
           <template v-if="detailTarget.status === 'ready' && !detailTarget.hasUi">
-            <button v-for="command in detailTarget.userCommands" :key="command" class="btn sm" @click="runCommand(detailTarget, command)">{{ t('运行') }} · {{ command }}</button>
+            <button v-for="command in detailTarget.userCommands" :key="command" class="btn sm"
+              :disabled="operationBusy || runningCommands.has(detailTarget.id)"
+              :aria-busy="runningCommands.get(detailTarget.id) === command"
+              @click="runCommand(detailTarget, command)">{{ t('运行') }} · {{ command }}{{ runningCommands.get(detailTarget.id) === command ? '…' : '' }}</button>
           </template>
           <button v-if="detailTarget.hasUi && detailTarget.status === 'ready'" class="btn sm primary" @click="openPlugin(detailTarget); closeDetails()">{{ t('打开') }}</button>
         </div>
@@ -550,24 +612,26 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 
 
     <div v-if="uninstallTarget" class="pc-mask" @click.self="closeUninstall">
-      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" @keydown="modalKeys">
+      <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" :aria-label="t('卸载插件')" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="trash" :size="17" /></span>
           <div><b>{{ t('卸载插件') }}</b><small>{{ t('插件目录会被移动到回收目录，之后可手动清理') }}</small></div>
-          <button class="pc-x" @click="closeUninstall" :aria-label="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+          <button class="pc-x" :disabled="!!switching" @click="closeUninstall" :aria-label="t('关闭')"><Icon name="close" :size="14" /></button>
         </div>
         <div class="pc-dlg-body">
           <div class="pc-kv"><span>{{ t('名称') }}</span><b>{{ uninstallTarget.name }}</b></div>
           <div class="pc-kv"><span>{{ t('版本') }}</span><b>{{ uninstallTarget.version || '—' }}</b></div>
-          <label class="pc-keep"><input type="checkbox" v-model="uninstallKeepSettings" /> {{ t('保留插件设置') }}</label>
-          <p class="pc-warn"><Icon name="info" :size="14" /> {{ t('卸载会先停止插件；如果文件被占用，会提示原因。') }}</p>
+          <label class="pc-keep"><input type="checkbox" :disabled="!!switching" v-model="uninstallKeepSettings" /> {{ t('保留插件设置') }}</label>
+          <p class="pc-warn"><Icon name="warn" :size="14" /> {{ t('卸载会先停止插件；如果文件被占用，会提示原因。') }}</p>
         </div>
         <div class="pc-dlg-foot">
-          <button class="btn sm" @click="closeUninstall">{{ t('取消') }}</button>
-          <button class="btn sm danger" @click="doUninstall">{{ t('卸载') }}</button>
+          <button class="btn sm" :disabled="!!switching" @click="closeUninstall">{{ t('取消') }}</button>
+          <button class="btn sm danger" :disabled="!!switching" @click="doUninstall">{{ t('卸载') }}</button>
         </div>
       </div>
     </div>
+    </template>
+    </Teleport>
   </div>
 </template>
 
@@ -594,6 +658,9 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-stat span { font-size: var(--fs-xs); color: var(--text3); }
 .pc-stat-ch b { color: var(--accent-sky); font-size: var(--fs-sm); letter-spacing: .06em; }
 
+.pc-transfer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); padding: 10px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); color: var(--text2); font-size: var(--fs-sm); }
+.pc-transfer b { max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.pc-transfer progress { flex: 1; min-width: 68px; height: 6px; accent-color: var(--accent-sapphire); }
 .pc-toolbar { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 6px; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 72%, transparent); }
 .pc-tabs { display: flex; gap: 2px; }
 .pc-tab { display: inline-flex; align-items: center; gap: var(--sp-2); height: 34px; padding: 0 14px; border: 0; border-radius: var(--r-md); background: transparent; color: var(--text2); font-size: var(--fs-md); cursor: pointer; transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out); }
@@ -684,7 +751,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 @keyframes pcShimmer { from { background-position: 180% 0; } to { background-position: -20% 0; } }
 
 .pc-mask { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; padding: 24px; background: rgba(4, 10, 18, .55); backdrop-filter: blur(8px); }
-.pc-dlg { width: 500px; max-width: 94vw; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 96%, var(--canvas)); box-shadow: var(--shadow-lg); max-height: 90vh; overflow: auto; }
+.pc-dlg { display: flex; flex-direction: column; width: min(500px, calc(100vw - 48px)); max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--hairline); border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 96%, var(--canvas)); box-shadow: var(--shadow-lg); max-height: 90vh; overflow: auto; }
 .pc-dlg-head { display: flex; align-items: center; gap: var(--sp-2); padding: 14px 16px; border-bottom: 1px solid var(--hairline); }
 .pc-dlg-ic { width: 34px; height: 34px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sky) 12%, transparent); flex: none; }
 .pc-dlg-head > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -692,7 +759,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-dlg-head small { color: var(--text3); font-size: var(--fs-xs); }
 .pc-x { margin-left: auto; width: 28px; height: 28px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text3); cursor: pointer; display: grid; place-items: center; }
 .pc-x:hover { background: var(--surface-soft); color: var(--text); }
-.pc-dlg-body { padding: 14px 16px; display: flex; flex-direction: column; gap: var(--sp-2); }
+.pc-dlg-body { min-height: 76px; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: var(--sp-2); }
 .pc-kv { display: flex; gap: var(--sp-3); font-size: var(--fs-sm); }
 .pc-hash { font-family: monospace; user-select: all; }
 .pc-kv span { width: 30%; overflow-wrap: anywhere; flex: none; color: var(--text3); }
@@ -700,7 +767,7 @@ onBeforeUnmount(() => { mounted = false; cancel(); offLog?.(); offState?.(); });
 .pc-desc { margin: 2px 0 0; color: var(--text2); font-size: var(--fs-sm); line-height: 1.7; }
 .pc-files { margin: 0; color: var(--text3); font-size: var(--fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .pc-warn { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 4px 0 0; padding: 9px 10px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--brand-coral) 8%, transparent); color: var(--brand-coral); font-size: var(--fs-xs); line-height: 1.6; }
-.pc-dlg-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); padding: 12px 16px; border-top: 1px solid var(--hairline); background: color-mix(in srgb, var(--canvas) 32%, transparent); }
+.pc-dlg-foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); padding: 12px 16px; border-top: 1px solid var(--hairline); background: color-mix(in srgb, var(--canvas) 32%, transparent); }
 
 @media (max-width: 900px) {
   .pc-hero { flex-wrap: wrap; }

@@ -122,6 +122,12 @@ export function shiftBoundsRange(bounds, from, to, delta) {
  */
 let _arrSeq = 0;
 function _uid(prefix) { _arrSeq += 1; return prefix + '-' + _arrSeq; }
+function freshClipId(state) {
+  const ids = new Set(state.clips.map(c => c.id));
+  let id;
+  do { id = _uid('clip'); } while (ids.has(id));
+  return id;
+}
 function _num(v, d) { const n = Math.round(Number(v)); return Number.isFinite(n) ? n : d; }
 function _clone(o) { return JSON.parse(JSON.stringify(o)); }
 function _normTrack(t, i) {
@@ -137,8 +143,10 @@ function _normClip(c) {
   const endTick = Math.max(startTick + 1, _num(c.endTick, startTick + 1));
   return {
     id: String(c.id || _uid('clip')), trackId: String(c.trackId || ''),
+    sourceTrackId: String(c.sourceTrackId || c.trackId || ''),
     startTick, endTick, offsetTick: Math.max(0, _num(c.offsetTick, 0)),
     name: String(c.name || ''), color: c.color || '', muted: !!c.muted,
+    ...(typeof c.groupId === 'string' && c.groupId ? { groupId:c.groupId } : {}),
   };
 }
 function _normMarker(m, i) { return { id: String(m.id || ('marker-' + (i + 1))), title: String(m.title || ''), tick: Math.max(0, _num(m.tick, 0)), color: m.color || '' }; }
@@ -184,7 +192,7 @@ export function addClip(state, clip) {
   const next = _clone(state);
   const trackId = next.tracks.some((t) => t.id === clip.trackId) ? clip.trackId : (next.tracks[0] && next.tracks[0].id);
   if (!trackId) return next;
-  next.clips.push(_normClip(Object.assign({}, clip, { trackId })));
+  next.clips.push(_normClip(Object.assign({}, clip, { trackId, id: clip.id || freshClipId(next) })));
   return _withClips(next, next.clips);
 }
 
@@ -229,7 +237,7 @@ export function splitClip(state, clipId, atTick) {
   const c = next.clips[idx];
   const at = _num(atTick, 0);
   if (at <= c.startTick || at >= c.endTick) return next;
-  const right = Object.assign({}, c, { id: _uid('clip'), startTick: at, offsetTick: c.offsetTick + (at - c.startTick) });
+  const right = Object.assign({}, c, { id: freshClipId(next), startTick: at, offsetTick: c.offsetTick + (at - c.startTick) });
   c.endTick = at;
   next.clips.push(right);
   return _withClips(next, next.clips);
@@ -240,10 +248,95 @@ export function duplicateClip(state, clipId, patch = {}) {
   if (!src) return _clone(state);
   const start = patch.startTick != null ? patch.startTick : src.endTick;
   return addClip(state, Object.assign({}, src, {
-    id: _uid('clip'),
+    id: freshClipId(state),
     trackId: patch.trackId != null ? patch.trackId : src.trackId,
     startTick: start, endTick: start + clipLen(src),
   }));
+}
+
+// Selection is transient. A group is persistent and is expanded before any
+// batch operation, even if only one of its members intersects the marquee.
+export function clipSelection(state, ids) {
+  const picked = new Set(ids), groups = new Set();
+  for (const c of state.clips) if (picked.has(c.id) && c.groupId) groups.add(c.groupId);
+  return state.clips.filter(c => picked.has(c.id) || (c.groupId && groups.has(c.groupId)));
+}
+
+export function patchClips(state, ids, patch) {
+  const chosen = new Set(ids);
+  return _withClips(state, state.clips.map(c => chosen.has(c.id) ? _normClip({...c,...patch}) : c));
+}
+
+export function moveClips(state, ids, ticks, rows = 0) {
+  const selected = clipSelection(state, ids);
+  if (!selected.length) return state;
+  const lanes = new Map(state.tracks.map((t,i) => [t.id,i]));
+  let left = Infinity, top = Infinity, bottom = -1;
+  for (const c of selected) {
+    const row = lanes.get(c.trackId);
+    if (row == null) return state;
+    left = Math.min(left,c.startTick);
+    top = Math.min(top,row);
+    bottom = Math.max(bottom,row);
+  }
+  // A single constrained delta preserves every relative offset at both bounds.
+  const dt = Math.max(-left,_num(ticks,0));
+  const dr = Math.max(-top,Math.min(state.tracks.length - 1 - bottom,_num(rows,0)));
+  if (!dt && !dr) return state;
+  const picked = new Set(selected.map(c => c.id));
+  return _withClips(state, state.clips.map(c => !picked.has(c.id) ? c : {
+    ...c, startTick:c.startTick+dt, endTick:c.endTick+dt, trackId:state.tracks[lanes.get(c.trackId)+dr].id,
+  }));
+}
+
+export function removeClips(state, ids) {
+  const picked = new Set(clipSelection(state, ids).map(c => c.id));
+  return { ...state, clips:state.clips.filter(c => !picked.has(c.id)) };
+}
+
+export function splitClips(state, ids, tick) {
+  const picked = new Set(clipSelection(state,ids).map(c => c.id));
+  const at = _num(tick,-1);
+  const clips = [];
+  const rightGroups = new Map();
+  let changed = false;
+  for (const c of state.clips) {
+    if (!picked.has(c.id) || at <= c.startTick || at >= c.endTick) { clips.push(c); continue; }
+    const right = { ...c, id:crypto.randomUUID(), startTick:at, offsetTick:c.offsetTick + at - c.startTick };
+    if (c.groupId) {
+      if (!rightGroups.has(c.groupId)) rightGroups.set(c.groupId,crypto.randomUUID());
+      right.groupId = rightGroups.get(c.groupId);
+    }
+    clips.push({ ...c, endTick:at },right);
+    changed = true;
+  }
+  return changed ? _withClips(state,clips) : state;
+}
+
+// Consecutive copies advance by the selection span. Duplicated groups get
+// fresh IDs, so dragging a copy will never move the originals.
+export function copyClips(state, ids, independent = null) {
+  const selected = clipSelection(state, ids);
+  if (!selected.length || (independent && independent.length !== selected.length)) return null;
+  let left = Infinity, right = 0;
+  for (const c of selected) { left = Math.min(left,c.startTick); right = Math.max(right,c.endTick); }
+  const shift = right - left;
+  const copies = [], groups = new Map(), tracks = state.tracks.slice();
+  for (const [i,c] of selected.entries()) {
+    const copy = { ...c, id:crypto.randomUUID(), startTick:c.startTick+shift, endTick:c.endTick+shift };
+    if (c.groupId) {
+      if (!groups.has(c.groupId)) groups.set(c.groupId,crypto.randomUUID());
+      copy.groupId = groups.get(c.groupId);
+    }
+    if (independent) {
+      const tr = independent[i];
+      const id = 't'+tr.index;
+      tracks.push(_normTrack({id,name:tr.name,color:tr.color},tr.index));
+      copy.trackId = copy.sourceTrackId = id;
+    }
+    copies.push(copy);
+  }
+  return { state:_withClips({...state,tracks}, [...state.clips,...copies]), ids:copies.map(c => c.id) };
 }
 
 export function setTrackFlags(state, trackId, flags = {}) {
@@ -295,7 +388,7 @@ export function renderPlan(state, timeline, opts = {}) {
 
 /** 双击聚焦：clip → 卷帘里应定位到的原曲 tick 区间 */
 export function focusRangeOfClip(clip) {
-  return { fromTick: clip.offsetTick, toTick: clip.offsetTick + clipLen(clip), trackId: clip.trackId };
+  return { fromTick: clip.offsetTick, toTick: clip.offsetTick + clipLen(clip), trackId: clip.sourceTrackId || clip.trackId };
 }
 
 /* ============================================================
@@ -304,17 +397,31 @@ export function focusRangeOfClip(clip) {
 function _plainArrState(state) {
   return {
     tracks: (state.tracks || []).map((t) => ({ id: t.id, name: t.name, color: t.color, mute: !!t.mute, solo: !!t.solo, height: t.height })),
-    clips: (state.clips || []).map((c) => ({ id: c.id, trackId: c.trackId, startTick: c.startTick, endTick: c.endTick, offsetTick: c.offsetTick, name: c.name, color: c.color })),
+    clips: (state.clips || []).map((c) => ({ id: c.id, trackId: c.trackId, sourceTrackId: c.sourceTrackId || c.trackId, muted: !!c.muted, startTick: c.startTick, endTick: c.endTick, offsetTick: c.offsetTick, name: c.name, color: c.color, ...(c.groupId ? {groupId:c.groupId} : {}) })),
     markers: (state.markers || []).map((m) => ({ id: m.id, title: m.title, tick: m.tick, color: m.color })),
     regions: (state.regions || []).map((r) => ({ id: r.id, name: r.name, startTick: r.startTick, endTick: r.endTick, color: r.color })),
   };
+}
+
+// Playback and seeking must reach copied parts beyond the raw MIDI ending.
+// Keep playbackTailStart as the source boundary so undo can shrink the ruler.
+export function refreshArrangeDuration(song) {
+  if (!song?.baseSec || !song.tpb || !Number.isFinite(song.playbackTailStart)) return;
+  let end = song.playbackTailStart + song.tpb;
+  if (song.studioId) end = Math.max(end, song.tpb * 32, song.studioEndTick || 0);
+  for (const c of song.arrange?.clips || []) end = Math.max(end,c.endTick);
+  if (song.totalTicks === end) return;
+  song.totalTicks = end;
+  song.totalSec = song.baseSec(end);
 }
 
 /** 把编排状态挂到 song 上（工程保存/会话恢复用；纯数据，可 JSON 序列化） */
 export function writeArrangeToSong(song, state) {
   if (!song) return null;
   const plain = _plainArrState(state || createArrangeState({}));
+  if (song.arrange?.audio) plain.audio = { ...song.arrange.audio };
   song.arrange = plain;
+  refreshArrangeDuration(song);
   return plain;
 }
 
@@ -327,18 +434,44 @@ export function readArrangeFromSong(song) {
   } catch (e) { return null; }
 }
 
-/** 按当前曲目生成默认编排：有音符的轨道各一个整曲 clip（最多 16 轨，避免超宽） */
+// Follow only MIDI-backed lanes. Never recreate a clip deliberately removed by the arranger.
+export function syncMidiLanes(song) {
+  const arr = song.arrange;
+  if (!arr) return;
+  const lost = new Set(arr.tracks.filter(t => /^t\d+$/.test(t.id) && +t.id.slice(1) >= song.tracks.length).map(t => t.id));
+  if (lost.size) {
+    arr.tracks = arr.tracks.filter(t => !lost.has(t.id));
+    arr.clips = arr.clips.filter(c => !lost.has(c.trackId) && !lost.has(c.sourceTrackId));
+  }
+  const lanes = new Map(arr.tracks.map(t => [t.id,t]));
+  song.tracks.forEach((tr,i) => {
+    const id = 't' + i;
+    if (!lanes.has(id) && !tr.uid && !song.studioId) return;
+    const lane = lanes.get(id) || _normTrack({id},i);
+    if (!lanes.has(id)) arr.tracks.push(lane);
+    lane.name = tr.name;
+    if (!tr.notes?.length) { tr.waitingForNotes = true; return; }
+    if ((!lanes.has(id) || tr.waitingForNotes) && !arr.clips.some(c => (c.sourceTrackId || c.trackId) === id)) {
+      arr.clips.push(_normClip({id:freshClipId(arr),trackId:id,startTick:0,endTick:Math.max(song.tpb * 4, song.totalTicks),name:tr.name}));
+    }
+    delete tr.waitingForNotes;
+  });
+  refreshArrangeDuration(song);
+}
+
+/** 按当前曲目生成默认编排：有音符的轨道各一个整曲 clip，不能按 MIDI 通道数截断轨道 */
 export function defaultArrangeState(song, opts = {}) {
   if (!song) return createArrangeState({});
-  const maxTracks = Math.max(1, Number(opts.maxTracks) || 16);
+  const maxTracks = Math.max(1, Number(opts.maxTracks) || Infinity);
   const tracks = [];
   const clips = [];
   const end = Math.max(1920, song.totalTicks || 0);
   (song.tracks || []).forEach((tr, i) => {
-    if (!tr.notes || !tr.notes.length) return;
+    if (!tr.notes?.length && !tr.uid && !song.studioId) return;
     if (tracks.length >= maxTracks) return;
     const id = 't' + i;
     tracks.push({ id, name: tr.name || ('轨道 ' + (i + 1)), mute: !!tr.mute, solo: !!tr.solo });
+    if (!tr.notes?.length) return;
     clips.push({ id: 'clip-' + (i + 1), trackId: id, startTick: 0, endTick: end, offsetTick: 0, name: tr.name || ('轨道 ' + (i + 1)) });
   });
   return createArrangeState({ tracks, clips });
@@ -352,13 +485,16 @@ export function defaultArrangeState(song, opts = {}) {
 export function clipsRenderJobs(state, timeline, opts = {}) {
   const scale = Math.max(0.05, Number(opts.scale) || 1);
   const sec = (tick) => secOfTick(timeline, Math.max(0, Math.round(tick || 0)));
-  const jobs = (state.clips || []).map((c) => {
+  const solo = state.tracks.some(tr => tr.solo);
+  const audible = new Set(state.tracks.filter(tr=>!tr.mute && (!solo || tr.solo)).map(tr=>tr.id));
+  const jobs = (state.clips || []).filter(c=>!c.muted && audible.has(c.trackId)).map((c) => {
     const srcStart = sec(c.offsetTick) / scale;
     const srcEnd = sec(c.offsetTick + clipLen(c)) / scale;
     const place = sec(c.startTick) / scale;
     return {
       clipId: c.id, trackId: c.trackId, name: c.name,
       placeSec: place, sourceStartSec: srcStart, sourceEndSec: srcEnd,
+      sourceTrackId: c.sourceTrackId || c.trackId,
       durationSec: Math.max(0, srcEnd - srcStart),
     };
   }).filter((j) => j.durationSec > 0).sort((a, b) => a.placeSec - b.placeSec);

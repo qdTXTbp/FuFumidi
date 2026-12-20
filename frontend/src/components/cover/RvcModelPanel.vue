@@ -19,6 +19,7 @@ const catalog = ref(null);
 const root = ref('');
 const loading = ref(false);
 const busy = ref(false);
+const checking = ref(new Set());
 
 /* ---- 在线目录：语言 / 作品筛选 + 搜索 ---- */
 const lang = ref('');
@@ -117,13 +118,18 @@ async function importZip() {
 
 /** 校正：让引擎读权重，把真实的 version / f0 / 采样率回写清单 */
 async function probe(id) {
-  if (!bridge || !bridge.rvcProbe) return;
-  const r = await bridge.rvcProbe(id).catch(() => null);
-  if (r && r.ok) {
-    if (r.patched && Object.keys(r.patched).length) toast(t('校正完成') + '：' + JSON.stringify(r.patched), 'ok');
+  if (!bridge || !bridge.rvcProbe || checking.value.has(id)) return;
+  checking.value.add(id);
+  try {
+    const r = await bridge.rvcProbe(id).catch(() => null);
     await refresh();
+    if (!models.value.some(m => m.id === id)) return;
+    if (r?.ok) toast(t('校正完成'), 'ok');
+    else if (r?.code === 'RVC_INVALID_WEIGHTS') toast(t('权重校验失败，请更换模型文件后重新校正。'), 'warn');
+    else toast(t('未能校验音色，请检查推理包后重试。'), 'warn');
+  } finally {
+    checking.value.delete(id);
   }
-  // 失败不弹错：环境没装 RVC 推理包时 probe 必然失败，这不该打扰用户
 }
 
 async function remove(m) {
@@ -180,9 +186,10 @@ onMounted(async () => { await refresh(); await loadCatalog(); });
             <span>{{ human(m.size) }}</span>
             <span v-if="m.external" class="sm-tag">引用</span>
           </div>
-          <div class="sm-note" :class="{ warn: !m.ready }">{{ m.ready ? (m.external ? t('引用式导入：删除只注销条目，不会删你的原文件') : t('已安装')) : (m.missing && m.missing.length ? t('缺文件') + '：' + m.missing.join('、') : t('引擎未识别')) }}</div>
+          <div v-if="m.invalidWeights && !m.missing?.length" class="sm-note warn">{{ t('权重校验失败，请更换模型文件后重新校正。') }}</div>
+          <div v-else class="sm-note" :class="{ warn: !m.ready }">{{ m.ready ? (m.external ? t('引用式导入：删除只注销条目，不会删你的原文件') : t('已安装')) : (m.missing && m.missing.length ? t('缺文件') + '：' + m.missing.join('、') : t('引擎未识别')) }}</div>
           <div class="sm-ops">
-            <button class="btn sm ghost" @click="probe(m.id)">{{ t('校正（读取权重真实参数）') }}</button>
+            <button class="btn sm ghost" :disabled="checking.has(m.id)" @click="probe(m.id)">{{ checking.has(m.id) ? t('正在校验音色…') : t('校正（读取权重真实参数）') }}</button>
             <button class="btn sm ghost danger" @click="remove(m)">{{ t('删除') }}</button>
           </div>
         </div>

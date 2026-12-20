@@ -344,8 +344,12 @@ export function buildKeyboard(P, ctx) {
        用户原话：「只有被按下的琴键才有影子，形状和位置像渲染错误的贴图和光照」——
        那些内凹渐变被读成瑕疵，不是阴影。按下的反馈改回：下沉几何 + 高亮色 + 前脸微亮。 */
     if (s.fv > 0.02) pr.push(face(P, 'keyboard', cam2.quad(u0, u1, 0, 1, 0), '#ffffff', { alpha: Math.min(0.72, s.fv * (fx.flash || 0)) * keysA, z: 31000 + i }));
-    if (pitch % 12 === 0) {
-      pr.push(P.text('keyboard', 'C' + (pitch / 12 - 1), cam.px((u0 + u1) / 2, 1) - 12, bottomY - 5, kp.ink, { size: 10, alpha: keysA, z: 4000 + i }));
+    const octave = Math.floor(pitch / 12) - 1;
+    const noteName = ['C','','D','','E','F','','G','','A','','B'][pitch % 12];
+    const label = fx.keyNames && g >= 15 ? noteName + octave : pitch % 12 === 0 ? 'C' + octave : '';
+    if (label && g >= 4) {
+      pr.push(P.text('keyboard', label, cam.px((u0 + u1) / 2, 1), bottomY - 5, kp.ink,
+        { size: g >= 15 ? 10 : 8, align: 'center', alpha: keysA, z: 4000 + i }));
     }
   }
 

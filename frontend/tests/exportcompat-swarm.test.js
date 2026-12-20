@@ -414,6 +414,21 @@ function makeRawFrames(count, w = 160, h = 90) {
   }
   return buf;
 }
+test('视频分片按视图边界追加，取消后拒绝迟到的分片且不留临时文件', async () => {
+  const call = registerVideoFake();
+  const { ok, id, path: temp } = await call('video:exportBegin', { container: 'h264' });
+  assert.equal(ok, true);
+  const bytes = Uint8Array.of(99, 4, 5, 6, 7, 98);
+  const first = await call('video:exportWrite', { id, data: bytes.subarray(1, 3) });
+  const next = await call('video:exportWrite', { id, data: new DataView(bytes.buffer, 3, 2) });
+  assert.equal(first.bytes, 2);
+  assert.equal(next.bytes, 4);
+  assert.deepEqual([...fs.readFileSync(temp)], [4, 5, 6, 7]);
+  assert.equal((await call('video:exportAbort', { id })).ok, true);
+  assert.equal((await call('video:exportWrite', { id, data: bytes })).error, 'stream-not-found');
+  assert.equal(fs.existsSync(temp), false);
+});
+
 function registerVideoFake() {
   return registerFakeIpc(registerVideoIpc, {
     dialog: { showSaveDialog: async () => ({ canceled: true }) },
@@ -457,7 +472,10 @@ test('SWARM 视频封装：裸 H.264 流 stream copy + WAV→AAC，真实 ffmpeg
   const h264 = path.join(VIDIR, 'v-raw.h264');
   ffmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '160x90', '-r', '30', '-i', rawPath, '-frames:v', '30',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', '-f', 'h264', h264]);
-  const wav = wavTone(44100, 1.0, 440, 0.2).wav;
+  const tone = wavTone(44100, 1.0, 440, 0.2).wav;
+  const padded = new Uint8Array(tone.length + 16);
+  padded.set(tone, 8);
+  const wav = padded.subarray(8, 8 + tone.length);
   const out = path.join(VIDIR, 'copy-out.mp4');
   const begin = await call('video:exportBegin', { container: 'h264' });
   assert.equal(begin.ok, true); assert.equal(begin.container, 'h264');
@@ -499,12 +517,14 @@ test('SWARM 视频封装回退：VP9+Opus WebM → libx264/AAC MP4（MediaRecord
   assert.equal(b.ok, true); assert.equal(b.container, 'webm');
   const w = await call('video:exportWrite', { id: b.id, data: fs.readFileSync(webm) });
   assert.equal(w.ok, true);
-  const e = await call('video:exportEnd', { id: b.id, fps: 30, duration: 1.0, audio: wavPath ? fs.readFileSync(wavPath) : null, targetPath: out, name: 'fallback' });
+  const e = await call('video:exportEnd', { id: b.id, fps: 24, duration: 1.0, audio: wavPath ? fs.readFileSync(wavPath) : null, targetPath: out, name: 'fallback' });
   assert.equal(e.ok, true, JSON.stringify(e)); assert.equal(e.copy, false);
   assert.ok(Math.abs(e.tracks.vide.end - 1.0) < 0.05 && Math.abs(e.tracks.soun.end - 1.0) < 0.05, JSON.stringify(e.tracks));
-  assert.equal(verifyVideoTiming(out, { audio: true, duration: 1.0, fps: 30 }).tracks.vide.end, 1);
-  const dec = spawnSync(TOOLS.ffmpeg, ['-v', 'error', '-i', out, '-f', 'null', '-'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
+  assert.equal(verifyVideoTiming(out, { audio: true, duration: 1.0, fps: 24 }).tracks.vide.end, 1);
+  // 输入 30 帧，用户要求 24 fps。按实际解码帧计数，不能只检查容器时长。
+  const dec = spawnSync(TOOLS.ffmpeg, ['-v', 'error', '-i', out, '-map', '0:v', '-fps_mode', 'passthrough', '-f', 'framemd5', '-'], { encoding: 'utf8', timeout: 60000, windowsHide: true });
   assert.equal(dec.status, 0, dec.stderr); assert.equal(String(dec.stderr || '').trim(), '');
+  assert.equal(dec.stdout.split('\n').filter(line => /^0,/.test(line)).length, 24);
   const vtmp = path.join(DATA_ROOT, 'temp', 'fufumidi-video');
   assert.deepEqual(fs.existsSync(vtmp) ? fs.readdirSync(vtmp) : [], []);
 });
@@ -559,6 +579,7 @@ test('SWARM 乐谱系统打印 IPC（模拟 BrowserWindow）：HTML 编码/页�
   assert.equal((state.html.match(/<img src="/g) || []).length, 2);
   assert.ok(state.html.includes(PNG_1X1), 'data URI 页图原样进入打印 HTML');
   assert.ok(state.html.includes('@page{size:A4;margin:0}'));
+  assert.match(state.html, /box-sizing:border-box;padding:8mm;object-fit:contain;object-position:center top/);
   assert.equal(state.existsDuringLoad, true);
   assert.equal(fs.existsSync(state.loaded[0]), false, '打印后临时 HTML 已清理');
   assert.equal(state.destroyed, 1);

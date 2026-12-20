@@ -299,23 +299,6 @@ html.reduce-motion video.app-wallpaper { display: none; }
 .topbar-tabs-slot .gp-tab { padding: var(--sp-1) var(--sp-3); font-size: var(--fs-xs); }
 .topbar-tabs-slot .gp-tab.on { background: color-mix(in srgb, var(--accent-sapphire) 24%, var(--surface)); }
 
-@media (max-width: 1000px) { .topbar-tabs-slot { display: none; } }
-
-/* 顶栏中间：多标签页（打开中的曲目），不是页面功能页签 */
-.topbar-tabs-slot .song-tabs {
-  width: 100%;
-  min-height: 0;
-  height: 30px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  gap: 2px;
-}
-.topbar-tabs-slot .st-scroll { gap: 2px; }
-.topbar-tabs-slot .song-tab { flex: 1 1 0; min-width: 90px; max-width: 300px; padding: 2px var(--sp-2); border-radius: var(--r-pill); }
-.topbar-tabs-slot .song-tab.on { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-sky) 30%, transparent); border-color: transparent; }
-.topbar-tabs-slot .st-tool { width: 22px; height: 22px; }
-
 /* 页头“贴片”彻底移除：不允许任何子页面再给 .page-head 加底/边框/阴影/玻璃 */
 .page-head, .page-head-sm {
   background: transparent !important;
@@ -341,61 +324,10 @@ html.reduce-motion video.app-wallpaper { display: none; }
   padding-left: 0 !important;
 }
 
-/* 顶栏曲目标签：均分整条可用宽度（子组件 scoped 规则用 !important 压过） */
-.topbar-tabs-slot .song-tabs { width: 100% !important; }
-.topbar-tabs-slot .song-tabs .st-scroll { justify-content: space-between; }
-.topbar-tabs-slot .song-tabs .song-tab { flex: 1 1 0 !important; min-width: 90px !important; max-width: none !important; }
-
 /* 页面标题：资源中心的子页/资源主页仍由页签承担；其余无页签的次级页面恢复紧凑标题，避免只剩空白。 */
 .rc-page > .page-head,
 .rc-tab-content .page-head,
 .rc-tab-content .page-head-sm { display: none !important; }
-
-.topbar-tabs-slot .song-tabs .song-tab:only-child { flex: 0 1 320px !important; }
-
-/* 单个曲目标签按内容宽度，不要拉满整条顶栏 */
-.topbar-tabs-slot .song-tabs .st-scroll:has(.song-tab:only-child) { flex: 0 1 auto; }
-.topbar-tabs-slot .song-tabs .song-tab:only-child {
-  flex: 0 0 auto !important;
-  width: auto !important;
-  min-width: 0 !important;
-  max-width: min(320px, 60vw) !important;
-}
-
-/* 顶栏曲目标签：Edge 式内容宽度，标签+新建按钮紧挨着，不再把整条顶栏平均拉开 */
-.topbar-tabs-slot .song-tabs {
-  width: auto !important;
-  max-width: 100%;
-  justify-content: flex-start;
-}
-.topbar-tabs-slot .song-tabs .st-scroll {
-  flex: 0 1 auto !important;
-  max-width: calc(100% - 56px);
-  justify-content: flex-start;
-}
-.topbar-tabs-slot .song-tabs .song-tab {
-  flex: 0 0 auto !important;
-  width: auto !important;
-  min-width: 0 !important;
-  max-width: 240px !important;
-}
-.topbar-tabs-slot .song-tabs .st-name { max-width: 190px; }
-
-.topbar-tabs-slot .song-tabs .st-scroll { justify-content: flex-start !important; width: auto !important; flex: 0 0 auto !important; max-width: calc(100% - 32px); }
-
-/* 顶栏标签占满剩余空间：最后一个标签的关闭按钮不能被裁掉 */
-.topbar-tabs-slot .song-tabs {
-  width: 100% !important;
-  max-width: 100% !important;
-}
-.topbar-tabs-slot .song-tabs .st-scroll {
-  flex: 1 1 auto !important;
-  width: auto !important;
-  max-width: none !important;
-  padding-right: 4px;
-  justify-content: flex-start;
-}
-
 
 /* ── 可读性 / 主题自适应（2026-11-30）──
    所有颜色走 theme.js 发布的语义 token；浅色、深色、高对比、工作室主题都自动适配。

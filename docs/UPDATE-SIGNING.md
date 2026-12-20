@@ -49,6 +49,15 @@ node scripts/archive-release.mjs 6.0.0
 
 事务更新只替换程序文件，不搬运 `resources/python`。新应用在启动确认阶段会读取自身 `runtime-requirements.json`（`runtimeApi: 1`、所需 Python ABI 与 `python3xx.dll`），并核对安装目录里已有的 `resources/python/python.exe` 与对应 DLL；缺失或不匹配即让更新回滚，并提示使用完整安装包升级运行时。该检查在 `main/update-transaction.js::verifyStartup` 中 fail-closed，完整安装包路径不受它拦截。`scripts/build-update-transaction.cjs` 构建更新包前也会断言 `app.asar` 含该清单且解包 Python 符合要求，避免发出启动必回滚的包。
 
+### 7.1 构建预检
+
+在指定 Windows 解包目录与更新输出目录前先核对它们的实际位置。完整安装包和事务更新包共用同一份解包产物。GitHub 的验证用 ASAR 不包含独立的 Python、Windows 启动程序与更新器，不能直接替代安装包。
+
+- `node scripts/check-asar-version.js <app.asar>` 检查包版本和入口页面实际加载的脚本，排除旧版本日志或未清理的历史文件误命中。
+- `node scripts/check-windows-artwork.cjs <解包目录> <更新器.exe>` 比对主程序的文件版本与产品版本的主、次、修订号，以及主程序、更新器、窗口、启动页、界面标识和快捷方式图标。预发布后缀由 ASAR 版本校验。
+- `node scripts/build-update-transaction.cjs <解包目录> <输出目录> <目标版本> <旧版本>=<旧解包目录>` 在写包前检查目标、各基线的真实版本、运行时清单、RVC 文件和 Windows 图标。基线版本必须低于目标且不重复，多个基线可依次追加。基线检查失败时保留输出目录原有的包和签名。
+- 差分按整个文件的哈希决定复用。主程序或 ASAR 发生改变时需传输整个相应文件。既有事务白名单不包含独立更新器和 Python 运行时，完整安装包需另测。未签名测试 ZIP 只用于隔离验收，禁止发布。
+
 ## 密钥管理
 
 - 私钥：`E:\ed25519-private.pem`（构建机本地；**绝不入库**，备份丢失则无法再签同一版本，但可以轮换）。

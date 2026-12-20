@@ -1,29 +1,40 @@
 // MIDI 歌曲 → MusicXML（单轨 / 多轨），供 Verovio 渲染与 MusicXML 导出使用。
 // 从 v2.1.0 renderer/FuFumidi.html 抽取，行为保持一致。
 
-function escXml(x) {
-  return String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+import { scoreMeasureMap } from './measure_map.js';
+
+function meterChange(bar) {
+  if (!bar.index || !bar.change) return '';
+  return '<attributes><time><beats>' + bar.num + '</beats><beat-type>' + bar.den + '</beat-type></time></attributes>\n';
 }
 
-export function midiToPitch(m) {
-  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+function escXml(x) {
+  return String(x).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+const sharpNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const flatNames = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+export function midiToPitch(m, fifths = 0) {
+  const names = fifths < 0 ? flatNames : sharpNames;
   const pc = ((m % 12) + 12) % 12;
   const oct = Math.floor(m / 12) - 1;
   const n = names[pc];
-  return { step: n[0], alter: n.length > 1 ? 1 : 0, octave: oct };
+  return { step: n[0], alter: n.length > 1 ? Math.sign(fifths || 1) : 0, octave: oct };
 }
 
 /** 导出 MusicXML 前把起止量化到 1/16 拍网格：演奏 MIDI 的微小时值不适合直接当记谱时值。
  * 只影响导出的 MusicXML，不改应用内的音符/播放。 */
 function quantizeForNotation(song) {
   const tpb = song.tpb || 480;
-  const grid = Math.max(1, Math.round(tpb / 16));
+  const grid = Math.max(1, tpb / 16);
+  const snap = tick => Math.round(Math.round(tick / grid) * grid);
   const tracks = (song.tracks || []).map((tr) => ({
     ...tr,
     notes: (tr.notes || []).map((n) => {
-      const start = Math.max(0, Math.round((n.start || 0) / grid) * grid);
-      const end = Math.max(start + grid, Math.round((n.end || start) / grid) * grid);
-      return { ...n, start, end };
+      const start = Math.max(0, snap(n.start || 0));
+      const end = Math.max(snap(start + grid), snap(n.end || start));
+      return { ...n, start, end, velocity: n.velocity ?? n.vel, sourceTick: n.start, sourceEnd: n.end };
     }),
   }));
   return { ...song, tracks };
@@ -31,6 +42,7 @@ function quantizeForNotation(song) {
 
 export function musicXmlType(duration, tpb) {
   const q = duration / Math.max(1, tpb);
+  if (q >= 5) return { type: 'whole', dot: true };
   if (q >= 3.5) return { type: 'whole', dot: false };
   if (q >= 2.8) return { type: 'half', dot: true };
   if (q >= 1.75) return { type: 'half', dot: false };
@@ -40,6 +52,7 @@ export function musicXmlType(duration, tpb) {
   if (q >= 0.4375) return { type: 'eighth', dot: false };
   if (q >= 0.35) return { type: '16th', dot: true };
   if (q >= 0.21875) return { type: '16th', dot: false };
+  if (q >= 0.15625) return { type: '32nd', dot: true };
   if (q >= 0.109375) return { type: '32nd', dot: false };
   return { type: '64th', dot: false };
 }
@@ -56,16 +69,18 @@ export function musicXmlType(duration, tpb) {
  *  恰好落在小节线上的音符只属于前一小节（end 用 end-1 判最后一小节）。
  */
 export function splitNoteAtBarlines(note, barLen) {
-  const len = Math.max(1, Math.round(Number(barLen) || 0));
+  const map = barLen?.indexAt ? barLen : null;
+  const len = map ? 1 : Math.max(1, Math.round(Number(barLen) || 0));
   const start = Math.max(0, Math.round(Number(note && note.start) || 0));
   const endRaw = Number(note && note.end);
   const end = Math.max(start + 1, Math.round(Number.isFinite(endRaw) ? endRaw : start + 1));
-  const firstBar = Math.floor(start / len);
-  const lastBar = Math.floor((end - 1) / len);
+  const firstBar = map ? map.indexAt(start) : Math.floor(start / len);
+  const lastBar = map ? map.indexAt(end - 1) : Math.floor((end - 1) / len);
   const pieces = [];
   for (let b = firstBar; b <= lastBar; b++) {
-    const s = Math.max(start, b * len);
-    const e = Math.min(end, (b + 1) * len);
+    const bar = map?.at(b);
+    const s = Math.max(start, bar?.start ?? b * len);
+    const e = Math.min(end, bar?.end ?? (b + 1) * len);
     if (e > s) pieces.push({ bar: b, start: s, end: e, tieStart: false, tieStop: false });
   }
   if (!pieces.length) pieces.push({ bar: firstBar, start, end, tieStart: false, tieStop: false });
@@ -76,6 +91,88 @@ export function splitNoteAtBarlines(note, barLen) {
     pieces[i].tieStart = i < pieces.length - 1;
   }
   return pieces;
+}
+
+// Verovio 用谱面时值而非 <duration> 还原节奏。相当于五个 64 分音符的
+// 持续音必须写成 16 分音符连到 64 分音符，休止同样需要拆分。
+const notationUnits = [96, 64, 48, 32, 24, 16, 12, 8, 6, 4, 3, 2, 1];
+function durationPieces(start, end, tpb) {
+  const parts = [];
+  let units = Math.max(1, Math.round((end - start) * 16 / tpb));
+  while (start < end) {
+    const size = notationUnits.find(value => value <= units);
+    units -= size;
+    const next = units ? Math.max(start + 1, end - Math.round(units * tpb / 16)) : end;
+    parts.push({ start, end: next });
+    start = next;
+  }
+  return parts;
+}
+
+// 只在同声部、同小节内识别完整一拍的八分三连音。依据 MIDI 原始边界，
+// 避免把普通的附点/切分节奏或三个相近的演奏时值猜成三连音。
+function restoreTriplets(groups, measures, tpb) {
+  const candidates = new Map();
+  for (const g of groups) {
+    if (g.start % tpb === 0) candidates.set(g.voice, []);
+    const run = candidates.get(g.voice);
+    if (!run) continue;
+    const beat = run[0]?.start ?? g.start;
+    const start = beat + Math.round(run.length * tpb / 3);
+    const end = beat + Math.round((run.length + 1) * tpb / 3);
+    if (!g.notes.every(n => n.sourceTick === start && n.sourceEnd === end)) {
+      candidates.delete(g.voice);
+      continue;
+    }
+    run.push(g);
+    if (run.length === 3) {
+      candidates.delete(g.voice);
+      if (measures.indexAt(beat) !== measures.indexAt(end - 1)) continue;
+      run.forEach((group, i) => {
+        group.triplet = i + 1;
+        for (const n of group.notes) {
+          n.start = n.sourceTick;
+          n.end = n.sourceEnd;
+        }
+      });
+    }
+  }
+}
+
+// 只给同一个 MIDI 事件的分片加延音线，首尾相接的独立同音必须重新起音。
+function notationSegments(notes, measures, tpb) {
+  const byBar = new Map();
+  const { groups } = voiceGroupsOf(notes);
+  restoreTriplets(groups, measures, tpb);
+  for (const group of groups) for (const note of group.notes) {
+    for (const bar of splitNoteAtBarlines(note, measures)) {
+      const parts = group.triplet ? [bar] : durationPieces(bar.start, bar.end, tpb);
+      for (const { start, end } of parts) {
+        if (!byBar.has(bar.bar)) byBar.set(bar.bar, []);
+        byBar.get(bar.bar).push({
+          start, end, note, voice: group.voice, triplet: group.triplet,
+          first: start === note.start, last: end === note.end,
+          tieStop: start > note.start, tieStart: end < note.end,
+        });
+      }
+    }
+  }
+  // 一个和弦的所有音先写第一片，再写第二片，否则会把和声写成琶音。
+  for (const row of byBar.values()) row.sort((a,b) => a.start - b.start || b.end - a.end || a.note.midi - b.note.midi);
+  return byBar;
+}
+
+function typeXml(duration, tpb, triplet, accidental = '') {
+  if (triplet) return '<type>eighth</type>' + accidental + '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+  const { type, dot } = musicXmlType(duration, tpb);
+  return '<type>' + type + '</type>' + (dot ? '<dot/>' : '') + accidental;
+}
+
+function tupletXml(seg, chord) {
+  if (chord) return '';
+  if (seg.triplet === 1) return '<tuplet type="start"/>';
+  if (seg.triplet === 3) return '<tuplet type="stop"/>';
+  return '';
 }
 
 export function inferKeyFifths(notes) {
@@ -93,7 +190,8 @@ export function inferKeyFifths(notes) {
     }
   }
   const F = [0,7,2,-3,4,-1,6,1,-4,3,-2,5];
-  return { fifths: best ? F[best.pc] : 0, mode: best ? best.mode : 'major' };
+  // 小调与上方小三度的关系大调共用调号。
+  return { fifths: F[(best.pc + (best.mode === 'minor' ? 3 : 0)) % 12], mode: best.mode };
 }
 
 export function velocityDynTag(v) {
@@ -106,6 +204,29 @@ export function velocityDynTag(v) {
   if (v >= 58) return 'p';
   if (v >= 40) return 'pp';
   return 'ppp';
+}
+
+// Put playback changes on one part only. Offsets here use the divisions
+// declared at the start of the score, so a ramp need not split held notes.
+function tempoChanges(song, measures) {
+  const rows = new Map();
+  for (const e of song.tempoMap || []) {
+    if (!Number.isSafeInteger(e.tick) || e.tick <= 0 || !Number.isFinite(e.us) || e.us <= 0) continue;
+    const bar = measures.indexAt(e.tick);
+    if (bar >= measures.count) continue;
+    const offset = e.tick - measures.at(bar).start;
+    const tempo = Number((60e6/e.us).toFixed(6));
+    // Bare <sound> changes disappear in Verovio. Use a direction with a
+    // playback offset; do not print a pile of numbers for a tempo ramp.
+    const sign = metronomeXml(measures.at(bar), tempo);
+    const display = offset || rows.has(bar) ? sign.replace('<metronome>', '<metronome print-object="no">') : sign;
+    const tag = '<direction placement="above"><direction-type>' + display + '</direction-type>'
+      + (offset ? '<offset sound="yes">' + offset + '</offset>' : '')
+      + '<sound tempo="' + tempo + '"/></direction>';
+    if (!rows.has(bar)) rows.set(bar,[]);
+    rows.get(bar).push(tag+'\n');
+  }
+  return bar => rows.get(bar)?.join('') || '';
 }
 
 export function bpmOfSong(song) {
@@ -129,23 +250,78 @@ export function metronomeXml(sig, bpmQuarter) {
     + '<per-minute>' + per + '</per-minute></metronome>';
 }
 
+function scoreKey(song, notes) {
+  const sig = song.keySig;
+  if (Number.isInteger(sig?.sf) && Math.abs(sig.sf) <= 7)
+    return { fifths:sig.sf, mode:sig.mi === 1 ? 'minor' : 'major' };
+  return inferKeyFifths(notes);
+}
+
+function initialTempo(song, fallback) {
+  const us = song.tempoMap?.[0]?.us;
+  return us > 0 && Math.round(60e6 / fallback) !== us ? Number((60e6 / us).toFixed(6)) : fallback;
+}
+
+function instrumentXml(tr, i) {
+  const id = 'P' + (i + 1) + '-I1';
+  const fallback = i % 15;
+  // Pitched parts must skip 1-based channel 10, reserved for drums.
+  const ch = Number.isInteger(tr.ch) && tr.ch >= 0 && tr.ch < 16 ? tr.ch : fallback >= 9 ? fallback + 1 : fallback;
+  return '<score-instrument id="' + id + '"><instrument-name>' + escXml(tr.name || ('Part ' + (i + 1))) + '</instrument-name></score-instrument>'
+    + '<midi-instrument id="' + id + '"><midi-channel>' + (ch === 9 ? 16 : ch + 1)
+    + '</midi-channel><midi-program>' + (clampInt(tr.program, 0, 127) + 1) + '</midi-program></midi-instrument>';
+}
+
+// Lyrics on a separate conductor / karaoke track belong to just one
+// melodic part. A lyric from a singing track must never leak into others.
+function lyricRows(song) {
+  const rows = new Map(), detached = [];
+  let first;
+  for (const tr of song.tracks) {
+    if (tr.isDrum) continue;
+    if (tr.notes?.length) first ??= tr;
+    for (const e of tr.events || []) {
+      if (e.type !== 'lyric' || !e.text?.trim() || !Number.isFinite(e.tick)) continue;
+      if (!tr.notes?.length) detached.push(e);
+      else {
+        if (!rows.has(tr)) rows.set(tr, []);
+        rows.get(tr).push(e);
+      }
+    }
+  }
+  if (first && detached.length && !rows.has(first)) rows.set(first, detached);
+  return rows;
+}
+
+// Match one syllable per onset before splitting notes into tied segments
+// or reordering by voice. An orphan syllable must not block later lyrics.
+function attachLyrics(notes, lyrics, tpb) {
+  if (!lyrics?.length || !notes.length) return;
+  const ordered = [...notes].sort((a,b) => a.sourceTick - b.sourceTick || b.end - a.end || a.midi - b.midi)
+    .filter((n,i,all) => !i || all[i-1].start !== n.start);
+  const tolerance = Math.max(10, tpb / 2);
+  let i = 0;
+  for (const event of lyrics.sort((a,b) => a.tick - b.tick)) {
+    while (i+1 < ordered.length && Math.abs(ordered[i+1].sourceTick - event.tick) < Math.abs(ordered[i].sourceTick - event.tick)) i++;
+    while (i < ordered.length && ordered[i].sourceTick <= event.tick - tolerance) i++;
+    const n = ordered[i];
+    if (!n || Math.abs(n.sourceTick - event.tick) >= tolerance) continue;
+    n.lyricXml = '<lyric number="1"><syllabic>single</syllabic><text>' + escXml(event.text.trim()) + '</text></lyric>';
+    i++;
+  }
+}
+
 // 单轨 MusicXML（供 Verovio 渲染当前乐谱轨道）
-export function songToMusicXMLTrack(song, ti) {
+export function songToMusicXMLTrack(song, ti, noteMap = null) {
   song = quantizeForNotation(song);
   const tr = song.tracks[ti];
   const tpb = song.tpb || 480;
-  const sig = song.sigMap[0] || { num: 4, den: 4 };
-  const barLen = Math.max(1, Math.round(sig.num * tpb * 4 / sig.den));
-  // 小节数至少要覆盖最后一个音的结尾，否则跨到末尾之外的分片不会被写出，
-  // 连音线会以「只有 start 没有 stop」悬空（数据里 song.bars 偏小时尤其明显）。
   const maxNoteEnd = (tr.notes || []).reduce((m, n) => Math.max(m, n.end || 0), 0);
-  const bars = Math.max(1, song.bars || 0, Math.ceil((song.totalTicks || 0) / barLen), Math.ceil(maxNoteEnd / barLen));
+  const measures = scoreMeasureMap(song, maxNoteEnd);
+  const changes = tempoChanges(song, measures);
+  const sig = measures.at(0), bars = measures.count;
 
-  // 歌词
-  const lyrics = [];
-  for (const e of (tr.events || [])) if (e.type === 'lyric' && e.text && e.text.trim()) lyrics.push({ tick: e.tick, text: e.text.trim() });
-  if (!lyrics.length) for (const t of song.tracks) for (const e of (t.events || [])) if (e.type === 'lyric' && e.text && e.text.trim()) lyrics.push({ tick: e.tick, text: e.text.trim() });
-  lyrics.sort((a, b) => a.tick - b.tick);
+  attachLyrics(tr.notes, lyricRows(song).get(tr), tpb);
 
   // 段落/文本记号
   const marks = [];
@@ -153,13 +329,24 @@ export function songToMusicXMLTrack(song, ti) {
   marks.sort((a, b) => a.tick - b.tick);
 
   const CHORD_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  function barChord(b) {
-    const t0 = b * barLen, t1 = t0 + barLen;
-    const hist = new Array(12).fill(0);
-    for (const trk of song.tracks) {
-      if (trk.isDrum) continue;
-      for (const n of trk.notes) if (n.end > t0 && n.start < t1) hist[((n.midi % 12) + 12) % 12]++;
+  // 每个音符只登记进入、离开的小节。长曲不再按每一小节重新扫描所有音轨。
+  const changesByBar = new Map();
+  function addPitch(bar, pc, delta) {
+    if (!changesByBar.has(bar)) changesByBar.set(bar, new Int32Array(12));
+    changesByBar.get(bar)[pc] += delta;
+  }
+  for (const trk of song.tracks) {
+    if (trk.isDrum) continue;
+    for (const n of trk.notes) {
+      const pc = ((n.midi % 12) + 12) % 12;
+      addPitch(measures.indexAt(n.start), pc, 1);
+      addPitch(measures.indexAt(n.end - 1) + 1, pc, -1);
     }
+  }
+  const hist = new Int32Array(12);
+  function barChord(b) {
+    const delta = changesByBar.get(b);
+    if (delta) for (let i = 0; i < 12; i++) hist[i] += delta[i];
     let root = 0, max = 0;
     for (let i = 0; i < 12; i++) if (hist[i] > max) { max = hist[i]; root = i; }
     if (!max) return null;
@@ -168,39 +355,17 @@ export function songToMusicXMLTrack(song, ti) {
   }
 
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1">\n';
-  xml += '<part-list><score-part id="P1"><part-name>' + escXml(tr.name || 'Track') + '</part-name></score-part></part-list>\n<part id="P1">\n';
-  let idx = 0, li = 0;
+  xml += '<part-list><score-part id="P1"><part-name>' + escXml(tr.name || 'Track') + '</part-name>' + instrumentXml(tr, 0) + '</score-part></part-list>\n<part id="P1">\n';
+  let idx = 0;
   const avgMidi = tr.notes.length ? tr.notes.reduce((s2, n) => s2 + n.midi, 0) / tr.notes.length : 60;
   let lastChordKey = '', lastDyn = '', curClef = avgMidi < 55 ? 'F' : 'G';
-  // 同音高、首尾相接的音符继续用连音线连起来（原有逻辑，F-07 不改）。
-  const tieStartSet = new Set(), tieStopSet = new Set();
-  {
-    const _all = tr.notes.slice().sort((a, b) => a.start - b.start || a.midi - b.midi);
-    for (let i = 1; i < _all.length; i++) {
-      const _a = _all[i - 1], _b = _all[i];
-      if (_a.midi === _b.midi && _a.end === _b.start) { tieStartSet.add(_a); tieStopSet.add(_b); }
-    }
-  }
-  // ★ F-07：跨小节的长音先按小节线切成片段，分片之间用 tieStart/tieStop 连接。
-  // 旧写法把整段时值塞进起始小节的 <duration>，超过小节长度，谱面上只剩起始小节。
-  const segments = [];
-  for (const n of tr.notes) {
-    const pieces = splitNoteAtBarlines(n, barLen);
-    for (let pi = 0; pi < pieces.length; pi++) {
-      const piece = pieces[pi];
-      piece.note = n;
-      piece.first = pi === 0;
-      piece.last = pi === pieces.length - 1;
-      if (piece.first) piece.tieStop = tieStopSet.has(n);    // 与前一个同音高音符相连
-      if (piece.last) piece.tieStart = tieStartSet.has(n);   // 与后一个同音高音符相连
-      segments.push(piece);
-    }
-  }
-  segments.sort((a, b) => a.start - b.start || a.note.midi - b.note.midi);
+  const kf = scoreKey(song, tr.notes);
+  const segments = notationSegments(tr.notes, measures, tpb);
   for (let b = 0; b < bars; b++) {
-    const mStart = b * barLen;
-    const notes = segments.filter(s => s.bar === b);
-    xml += '<measure number="' + (b + 1) + '">\n';
+    const measure = measures.at(b);
+    const {start: mStart, length: barLen} = measure;
+    const notes = segments.get(b) || [];
+    xml += '<measure number="' + (b + 1) + '"' + (measure.partial ? ' implicit="yes"' : '') + '>\n' + meterChange(measure);
     const mAvg = notes.length ? notes.reduce((s2, s) => s2 + s.note.midi, 0) / notes.length : (curClef === 'F' ? 40 : 70);
     const hasHighAny = notes.some(s => s.note.midi >= 77);
     const hasLowAny = notes.some(s => s.note.midi <= 40);
@@ -210,15 +375,15 @@ export function songToMusicXMLTrack(song, ti) {
     else if (hasLowAny && curClef === 'G' && mAvg < 55) newClef = 'F';
     if (b === 0) {
       const clefSign = curClef, clefLine = curClef === 'F' ? 4 : 2;
-      const kf = inferKeyFifths(tr.notes);
       xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + kf.fifths + '</fifths><mode>' + kf.mode + '</mode></key><time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time><clef><sign>' + clefSign + '</sign><line>' + clefLine + '</line></clef></attributes>\n';
       const _bpm0 = bpmOfSong(song);
-      xml += '<direction placement="above"><direction-type>' + metronomeXml(sig, _bpm0) + '</direction-type><sound tempo="' + _bpm0 + '"/></direction>\n';
+      xml += '<direction placement="above"><direction-type>' + metronomeXml(sig, _bpm0) + '</direction-type><sound tempo="' + initialTempo(song, _bpm0) + '"/></direction>\n';
     } else if (newClef !== curClef) {
       curClef = newClef;
       const clefLine = curClef === 'F' ? 4 : 2;
       xml += '<attributes><clef><sign>' + curClef + '</sign><line>' + clefLine + '</line></clef></attributes>\n';
     }
+    xml += changes(b);
     const mark = marks.find(m => m.tick >= mStart && m.tick < mStart + Math.min(barLen, Math.max(1, tpb)));
     if (mark) xml += '<direction placement="above"><direction-type><rehearsal>' + escXml(mark.text) + '</rehearsal></direction-type></direction>\n';
     const ch = barChord(b);
@@ -232,25 +397,12 @@ export function songToMusicXMLTrack(song, ti) {
       const dyn = velocityDynTag(avgVel);
       if (dyn !== lastDyn) {
         lastDyn = dyn;
-        xml += '<direction placement="below"><direction-type><dynamics><' + dyn + '/></dynamics></direction-type><sound dynamics="' + dyn + '"/></direction>\n';
+        xml += '<direction placement="below"><direction-type><dynamics><' + dyn + '/></dynamics></direction-type><sound dynamics="' + Math.round(avgVel * 100 / 90) + '"/></direction>\n';
       }
     }
-    let cursor = mStart;
-    for (let ni = 0; ni < notes.length; ni++) {
-      const seg = notes[ni];
+    xml += writeVoices(notes, measure, tpb, kf.fifths, (seg, voice, chord) => {
       const n = seg.note;
-      if (seg.start > cursor) xml += '<note><rest/><duration>' + (seg.start - cursor) + '</duration><voice>1</voice></note>\n';
-      let writeMidi = n.midi;
-      const lo = curClef === 'F' ? 43 : 64, hi = curClef === 'F' ? 57 : 76;
-      while (writeMidi < lo) writeMidi += 12;
-      while (writeMidi > hi) writeMidi -= 12;
-      const p = midiToPitch(writeMidi);
-      // 歌词、奏法只写在跨小节长音的**第一片**上；后面几片只是时值延续。
-      let lyricXml = '';
-      if (seg.first && li < lyrics.length && Math.abs(lyrics[li].tick - n.start) < Math.max(tpb / 2, 10)) {
-        lyricXml = '<lyric number="1"><syllabic>single</syllabic><text>' + escXml(lyrics[li].text) + '</text></lyric>';
-        li++;
-      }
+      const p = seg.pitch;
       const tieStart = !!seg.tieStart;
       const tieStop = !!seg.tieStop;
       // MusicXML 惯例：中间分片先收前一条连音线（stop），再起下一条（start）。
@@ -269,20 +421,25 @@ export function songToMusicXMLTrack(song, ti) {
         let inner = '';
         if (tieStop) inner += '<tied type="stop"/>';
         if (tieStart) inner += '<tied type="start"/>';
-        inner += arts.join('');
+        inner += tupletXml(seg, chord);
+        if (arts.length) inner += '<articulations>' + arts.join('') + '</articulations>';
         if (inner) notationXml = '<notations>' + inner + '</notations>';
       }
       const midLine = curClef === 'F' ? 50 : 71;
       const stemDir = n.midi < midLine ? 'up' : (n.midi > midLine ? 'down' : (avgMidi > 64 ? 'down' : 'up'));
       const segDur = Math.max(1, seg.end - seg.start);
-      const tInfo = musicXmlType(segDur, tpb);
-      xml += '<note xml:id="n' + (idx++) + '"><pitch><step>' + p.step + '</step>';
+      const id = 'n' + (idx++);
+      if (noteMap) noteMap.set(id, {
+        track: ti, tick: seg.start, dur: segDur, midi: n.midi,
+        sourceTick: seg.first ? n.sourceTick : seg.start, sourceEnd: seg.last ? n.sourceEnd : seg.end,
+      });
+      let xml = '<note xml:id="' + id + '" id="' + id + '">' + (chord ? '<chord/>' : '') + '<pitch><step>' + p.step + '</step>';
       if (p.alter !== 0) xml += '<alter>' + p.alter + '</alter>';
       xml += '<octave>' + p.octave + '</octave></pitch><duration>' + segDur + '</duration>' + tieXml
-        + '<voice>1</voice><type>' + tInfo.type + '</type>' + (tInfo.dot ? '<dot/>' : '')
-        + '<stem>' + stemDir + '</stem>' + notationXml + lyricXml + '</note>\n';
-      cursor = Math.max(cursor, seg.end);
-    }
+        + '<voice>' + voice + '</voice>' + typeXml(segDur, tpb, seg.triplet, seg.accidental)
+        + '<stem>' + stemDir + '</stem>' + notationXml + (seg.first && n.lyricXml || '') + '</note>\n';
+      return xml;
+    });
     if (b === bars - 1) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>\n';
     xml += '</measure>\n';
   }
@@ -310,16 +467,19 @@ export function buildFullScore(song, opts) {
   song = quantizeForNotation(song);
   const o = opts || {};
   const tpb = song.tpb || 480;
-  const sig = (song.sigMap && song.sigMap[0]) || { num: 4, den: 4 };
-  const barLen = Math.max(1, Math.round(sig.num * tpb * 4 / sig.den));
   const maxNoteEnd = (song.tracks || []).reduce((mx, tr) => (tr.notes || []).reduce((m, n) => Math.max(m, n.end || 0), mx), 0);
-  // 同单轨：小节数必须覆盖所有音的结尾，跨小节分片才有地方落，连音线不会悬空。
-  const bars = Math.max(1, song.bars || 0, Math.ceil((song.totalTicks || 0) / barLen), Math.ceil(maxNoteEnd / barLen));
+  const measures = scoreMeasureMap(song, maxNoteEnd);
+  const changes = tempoChanges(song, measures);
+  const sig = measures.at(0), bars = measures.count, barLen = sig.length;
   const parts = (song.tracks || [])
     .map((tr, i) => ({ tr, i }))
     .filter((x) => x.tr && x.tr.notes && x.tr.notes.length && !x.tr.isDrum);
-  const allNotes = parts.reduce((acc, p) => acc.concat(p.tr.notes), []);
-  const kf = o.keyFifths != null ? { fifths: o.keyFifths } : inferKeyFifths(allNotes);
+  // Stream the key histogram; repeated concat copies every preceding part.
+  function* allNotes() {
+    for (const p of parts) yield* p.tr.notes;
+  }
+  const kf = o.keyFifths != null ? { fifths:o.keyFifths } : scoreKey(song, allNotes());
+  const lyrics = lyricRows(song);
   const fifths = clampInt(kf.fifths != null ? kf.fifths : 0, -7, 7);
   const bpm = bpmOfSong(song);
   const noteMap = new Map();          // xml:id → { track, tick, midi, dur, noteStart, noteEnd, name }（跨小节时每片一条）
@@ -331,16 +491,7 @@ export function buildFullScore(song, opts) {
   }
   parts.forEach((p, i) => {
     xml += '<score-part id="P' + (i + 1) + '"><part-name>' + escXml(p.tr.name || ('Part ' + (i + 1))) + '</part-name>';
-    if (!o.noMidi) {
-      // ★ 通道号要与轨道真实的 ch 对齐，且绝不能落到 9（1-based 10）—— 那是 MIDI 的鼓通道。
-      //   旧写法 (i % 16) 让第 10 个声部正好被标成鼓：这份 MusicXML 再导入回来（或进别的
-      //   DAW）时，整轨会按鼓组音色播放，听感就是「卡在一个音色上」。
-      let ch0 = Number.isInteger(p.tr.ch) && p.tr.ch >= 0 && p.tr.ch <= 15 ? p.tr.ch : (() => {
-        const c = i % 15; return c >= 9 ? c + 1 : c;
-      })();
-      if (ch0 === 9) ch0 = 15;
-      xml += '<midi-instrument id="P' + (i + 1) + '-I1"><midi-channel>' + (ch0 + 1) + '</midi-channel><midi-program>' + (p.tr.program != null ? p.tr.program + 1 : 1) + '</midi-program></midi-instrument>';
-    }
+    if (!o.noMidi) xml += instrumentXml(p.tr, i);
     xml += '</score-part>\n';
   });
   if (parts.length > 1) xml += '<part-group type="stop" number="1"/>\n';
@@ -349,32 +500,15 @@ export function buildFullScore(song, opts) {
   let idSeq = 0;
   parts.forEach((p, pi) => {
     const tr = p.tr;
-    const notes = tr.notes.slice().sort((a, b) => a.start - b.start || a.midi - b.midi);
+    const notes = tr.notes;
+    attachLyrics(notes, lyrics.get(tr), tpb);
     let curClef = (notes.reduce((s2, n) => s2 + n.midi, 0) / notes.length) < 55 ? 'F' : 'G';
-    // ★ F-07：先给整条轨的音符分配声部，再按小节线切片。片段继承原音符的声部，
-    // 跨小节的长音在下一小节不会突然换声部，连音线也接得上。
-    const segmentsByBar = new Map();
-    for (const g of voiceGroupsOf(notes).groups) {
-      for (const n of g.notes) {
-        const pieces = splitNoteAtBarlines(n, barLen);
-        for (let k = 0; k < pieces.length; k++) {
-          const piece = pieces[k];
-          const seg = {
-            bar: piece.bar, start: piece.start, end: piece.end,
-            note: n, voice: g.voice,
-            first: k === 0, last: k === pieces.length - 1,
-            tieStart: piece.tieStart, tieStop: piece.tieStop,
-          };
-          if (!segmentsByBar.has(seg.bar)) segmentsByBar.set(seg.bar, []);
-          segmentsByBar.get(seg.bar).push(seg);
-        }
-      }
-    }
+    const segmentsByBar = notationSegments(notes, measures, tpb);
     xml += '<part id="P' + (pi + 1) + '">\n';
     for (let b = 0; b < bars; b++) {
-      const mStart = b * barLen;
+      const measure = measures.at(b);
       const inBar = segmentsByBar.get(b) || [];
-      xml += '<measure number="' + (b + 1) + '">\n';
+      xml += '<measure number="' + (b + 1) + '"' + (measure.partial ? ' implicit="yes"' : '') + '>\n' + meterChange(measure);
       const mAvg = inBar.length ? inBar.reduce((s2, s) => s2 + s.note.midi, 0) / inBar.length : (curClef === 'F' ? 40 : 70);
       const hasHigh = inBar.some((s) => s.note.midi >= 77);
       const hasLow = inBar.some((s) => s.note.midi <= 40);
@@ -384,73 +518,47 @@ export function buildFullScore(song, opts) {
       else if (hasLow && curClef === 'G' && mAvg < 55) newClef = 'F';
       if (b === 0) {
         const cl = curClef === 'F' ? 4 : 2;
-        xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + fifths + '</fifths></key>'
+        xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + fifths + '</fifths>'
+          + (kf.mode ? '<mode>' + kf.mode + '</mode>' : '') + '</key>'
           + '<time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time>'
           + '<clef><sign>' + curClef + '</sign><line>' + cl + '</line></clef></attributes>\n';
         if (pi === 0) {
           xml += '<direction placement="above"><direction-type>' + metronomeXml(sig, bpm)
-            + '</direction-type><sound tempo="' + bpm + '"/></direction>\n';
+            + '</direction-type><sound tempo="' + initialTempo(song, bpm) + '"/></direction>\n';
         }
       } else if (newClef !== curClef) {
         curClef = newClef;
         xml += '<attributes><clef><sign>' + curClef + '</sign><line>' + (curClef === 'F' ? 4 : 2) + '</line></clef></attributes>\n';
       }
-      if (!inBar.length) {
-        // 整小节休止：总谱里绝大多数小节都是这种
-        xml += '<note><rest measure="yes"/><duration>' + barLen + '</duration><voice>1</voice></note>\n';
-        xml += '</measure>\n';
-        continue;
-      }
-      const byVoice = new Map();
-      for (const seg of inBar) {
-        if (!byVoice.has(seg.voice)) byVoice.set(seg.voice, []);
-        byVoice.get(seg.voice).push(seg);
-      }
-      const voiceIds = Array.from(byVoice.keys()).sort((a, b) => a - b);
-      voiceIds.forEach((vid, vi) => {
-        if (vi > 0) xml += '<backup><duration>' + barLen + '</duration></backup>\n';
-        const list = byVoice.get(vid).sort((a, b) => a.start - b.start || a.note.midi - b.note.midi);
-        let cursor = 0;
-        let lastStart = -1;
-        for (const seg of list) {
-          const rel = Math.max(0, seg.start - mStart);
-          const dur = Math.max(1, Math.min(barLen - rel, seg.end - seg.start));
-          if (rel > cursor) {
-            xml += '<note><rest/><duration>' + (rel - cursor) + '</duration><voice>' + (vi + 1) + '</voice></note>\n';
-            cursor = rel;
-          }
-          const isChord = rel === lastStart;
-          const p2 = midiToPitch(seg.note.midi);
-          const tInfo = musicXmlType(dur, tpb);
-          const nid = 'n' + (idSeq++);
-          noteMap.set(nid, {
-            track: p.i, tick: seg.start, midi: seg.note.midi, dur: seg.end - seg.start,
-            noteStart: seg.note.start, noteEnd: seg.note.end, name: tr.name || '',
-          });
-          // 中间分片：先 stop 再 start（与单轨路径一致，否则 Verovio 会配错连音线）。
-          let tieXml = '';
-          if (seg.tieStop) tieXml += '<tie type="stop"/>';
-          if (seg.tieStart) tieXml += '<tie type="start"/>';
-          let notationXml = '';
-          {
-            let inner = '';
-            if (seg.tieStop) inner += '<tied type="stop"/>';
-            if (seg.tieStart) inner += '<tied type="start"/>';
-            if (inner) notationXml = '<notations>' + inner + '</notations>';
-          }
-          xml += '<note xml:id="' + nid + '">' + (isChord ? '<chord/>' : '') + '<pitch><step>' + p2.step + '</step>';
-          if (p2.alter !== 0) xml += '<alter>' + p2.alter + '</alter>';
-          xml += '<octave>' + p2.octave + '</octave></pitch><duration>' + dur + '</duration>' + tieXml
-            + '<voice>' + (vi + 1) + '</voice><type>' + tInfo.type + '</type>' + (tInfo.dot ? '<dot/>' : '')
-            + notationXml + '</note>\n';
-          // 和弦里的每个音都要参与游标推进：同组的音可能时值不同（尤其跨小节的长音），
-          // 只看第一个音会把后面的休止补到长音还没结束的位置，小节总长就超了。
-          cursor = Math.max(cursor, rel + dur);
-          lastStart = rel;
+      if (pi === 0) xml += changes(b);
+      xml += writeVoices(inBar, measure, tpb, fifths, (seg, voice, isChord) => {
+        const dur = seg.end - seg.start;
+        const p2 = seg.pitch;
+        const nid = 'n' + (idSeq++);
+        if (!o.skipNoteMap) noteMap.set(nid, {
+          track: p.i, tick: seg.start, midi: seg.note.midi, dur: seg.end - seg.start,
+          noteStart: seg.note.start, noteEnd: seg.note.end, name: tr.name || '',
+          sourceTick: seg.first ? seg.note.sourceTick : seg.start,
+          sourceEnd: seg.last ? seg.note.sourceEnd : seg.end,
+        });
+        // 中间分片：先 stop 再 start（与单轨路径一致，否则 Verovio 会配错连音线）。
+        let tieXml = '';
+        if (seg.tieStop) tieXml += '<tie type="stop"/>';
+        if (seg.tieStart) tieXml += '<tie type="start"/>';
+        let notationXml = '';
+        {
+          let inner = '';
+          if (seg.tieStop) inner += '<tied type="stop"/>';
+          if (seg.tieStart) inner += '<tied type="start"/>';
+          inner += tupletXml(seg, isChord);
+          if (inner) notationXml = '<notations>' + inner + '</notations>';
         }
-        if (cursor < barLen) {
-          xml += '<note><rest/><duration>' + (barLen - cursor) + '</duration><voice>' + (vi + 1) + '</voice></note>\n';
-        }
+        let xml = '<note xml:id="' + nid + '" id="' + nid + '">' + (isChord ? '<chord/>' : '') + '<pitch><step>' + p2.step + '</step>';
+        if (p2.alter !== 0) xml += '<alter>' + p2.alter + '</alter>';
+        xml += '<octave>' + p2.octave + '</octave></pitch><duration>' + dur + '</duration>' + tieXml
+          + '<voice>' + voice + '</voice>' + typeXml(dur, tpb, seg.triplet, seg.accidental)
+          + notationXml + (seg.first && seg.note.lyricXml || '') + '</note>\n';
+        return xml;
       });
       if (b === bars - 1) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>\n';
       xml += '</measure>\n';
@@ -461,22 +569,66 @@ export function buildFullScore(song, opts) {
   return { xml, bars, barLen, partCount: parts.length, noteMap, fifths, bpm };
 }
 
-/** 把音符按「同刻起音」分组，再贪心分到互不重叠的声部；返回组与声部。
- *  整条轨只分配一次：buildFullScore 要把跨小节的片段留在同一声部里，
- *  所以不能像旧版那样每小节各自分一次声部。 */
+// 每个声部单独走满一小节，换声部时回到小节头。跨小节的延音保留原声部编号。
+function writeVoices(segments, measure, tpb, fifths, render) {
+  if (!segments.length) return '<note><rest measure="yes"/><duration>' + measure.length + '</duration><voice>1</voice></note>\n';
+  // <alter> sets sounding pitch. Verovio needs an explicit <accidental>
+  // for the visible symbol. Read in time order before emitting separate
+  // voices, resetting the accidental state at each barline.
+  const key = (fifths < 0 ? 'BEADGCF' : 'FCGDAEB').slice(0, Math.abs(fifths));
+  const altered = new Map();
+  const rows = new Map();
+  for (const seg of segments) {
+    const pitch = seg.pitch = midiToPitch(seg.note.midi, fifths);
+    if (!seg.tieStop) {
+      const id = pitch.step + pitch.octave;
+      const previous = altered.get(id) ?? (key.includes(pitch.step) ? Math.sign(fifths) : 0);
+      if (pitch.alter !== previous) {
+        const mark = pitch.alter === 0 ? 'natural' : pitch.alter < 0 ? 'flat' : 'sharp';
+        seg.accidental = '<accidental>' + mark + '</accidental>';
+        altered.set(id, pitch.alter);
+      }
+    }
+    if (!rows.has(seg.voice)) rows.set(seg.voice, []);
+    rows.get(seg.voice).push(seg);
+  }
+  let out = '';
+  for (const id of [...rows.keys()].sort((a,b) => a-b)) {
+    const voice = id + 1;
+    const rest = ticks => durationPieces(0, ticks, tpb).map(({start, end}) =>
+      '<note><rest/><duration>' + (end-start) + '</duration><voice>' + voice + '</voice>'
+        + typeXml(end-start, tpb) + '</note>\n').join('');
+    const secondary = !!out;
+    if (secondary) out += '<backup><duration>' + measure.length + '</duration></backup>\n';
+    let cursor = measure.start, lastStart = -1;
+    for (const seg of rows.get(id)) {
+      if (seg.start > cursor) out += rest(seg.start - cursor);
+      out += render(seg, voice, seg.start === lastStart);
+      cursor = seg.end;
+      lastStart = seg.start;
+    }
+    if (cursor < measure.end) {
+      const gap = measure.end - cursor;
+      out += secondary ? '<forward><duration>' + gap + '</duration><voice>' + voice + '</voice></forward>\n' : rest(gap);
+    }
+  }
+  return out;
+}
+
+// 同起同止才共用符干。先在整轨分配声部，避免长音切片把同时起奏的短音吞掉。
 function voiceGroupsOf(notes) {
   const groups = [];
-  for (const n of notes) {
+  for (const n of notes.slice().sort((a,b) => a.start - b.start || b.end - a.end || a.midi - b.midi)) {
     const g = groups[groups.length - 1];
-    if (g && Math.abs(g.start - n.start) <= 2) g.notes.push(n);
-    else groups.push({ start: n.start, notes: [n] });
+    if (g && g.start === n.start && g.end === n.end) g.notes.push(n);
+    else groups.push({ start: n.start, end: n.end, notes: [n] });
   }
   const voices = [];
   for (const g of groups) {
     let target = null, voiceIndex = -1;
     for (let i = 0; i < voices.length; i++) {
       const v = voices[i];
-      if (g.start >= v.end - 2) { target = v; voiceIndex = i; break; }
+      if (g.start >= v.end) { target = v; voiceIndex = i; break; }
     }
     if (!target) { target = { notes: [], end: -1 }; voices.push(target); voiceIndex = voices.length - 1; }
     g.voice = voiceIndex;
@@ -499,5 +651,5 @@ function clampInt(v, lo, hi) {
 
 /** 歌曲 → MusicXML（part-wise，每轨一个 part）—— 总谱导出与总谱预览都用它。 */
 export function songToMusicXML(song, opts) {
-  return buildFullScore(song, opts).xml;
+  return buildFullScore(song, { ...opts, skipNoteMap:true }).xml;
 }

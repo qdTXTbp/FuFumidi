@@ -1,6 +1,7 @@
 // Web Audio 合成引擎 + 播放器调度（从 legacy FuFumidi.html 抽取，保持行为一致）
 import { clamp, midiFreq } from './util.js';
 import { t } from './i18n.js';
+import { activeVoice, modelVoice, SYNTH_MODELS, voiceSettings } from './synth_voice.js';
 
 // SF2 合成器设置：与手机端 FuMiVoice（BASSMIDI）对齐。
 // FluidSynth 的混响与合唱**默认开启**，而 BASSMIDI 两项默认关闭——同一个音色库
@@ -83,15 +84,22 @@ function voiceEnv(ctx, time, out, o) {
   //   包络停在 sustain 永不释放，听起来就是「音符结束了还在持续发声」。
   //   （调用方已尽量兜底，这里是最后一道：宁可当成没有终点，也不要抛错。）
   if (end != null && !Number.isFinite(end)) end = null;
+  // Note-off can fall inside attack or decay. Release from the instantaneous
+  // level instead of extending short notes until the end of the decay phase.
+  const floor = .0001;
   const aT = time + a, dT = aT + d;
-  g.gain.setValueAtTime(0.0001, time);
-  g.gain.linearRampToValueAtTime(peak, aT);
-  g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * s), dT);
-  if (end != null) {
-    const et = Math.max(end, dT + 0.001);
-    g.gain.setValueAtTime(Math.max(peak * s, 0.0001), et);
-    g.gain.exponentialRampToValueAtTime(0.0001, et + r);
+  const off = end == null ? Infinity : Math.max(time,end);
+  const sustain = Math.max(floor,peak * s);
+  g.gain.setValueAtTime(floor,time);
+  if (off <= aT) {
+    g.gain.linearRampToValueAtTime(floor + (peak - floor) * (off - time) / a,off);
+  } else {
+    g.gain.linearRampToValueAtTime(peak,aT);
+    const ratio = Math.min(1,(off - aT) / d);
+    g.gain.exponentialRampToValueAtTime(peak * (sustain / peak) ** ratio,Math.min(dT,off));
+    if (off > dT && end != null) g.gain.setValueAtTime(sustain,off);
   }
+  if (end != null) g.gain.exponentialRampToValueAtTime(floor,off + r);
   g.connect(out);
   return g;
 }
@@ -107,7 +115,7 @@ function vibrato(ctx, time, rate, depth, oscFreq, delay) {
 }
 
 /* 生成一个音符的声音 */
-export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend = 1) {
+export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend = 1, settings = null) {
   const liveArr = live || [];
   // 跳转/变速到曲中时，可能调度到「起始时刻已过去」的延音音符：
   // 统一把触发时刻钳制到当前，避免 AudioParam/Oscillator 负时间报错（尾部仍可听到）
@@ -121,12 +129,20 @@ export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend
   //   「音符结束了还在持续发声」。这里统一成「至少 20ms、最多 10 分钟」的有限时值。
   if (!Number.isFinite(endTime)) endTime = time + 0.6;
   endTime = Math.min(Math.max(endTime, time + 0.02), time + 600);
-  const tStop = Math.max(endTime, time + 0.06) + (preset === 'drum' ? 0.32 : 0.2);
+  const model = SYNTH_MODELS.includes(preset)
+    ? voiceSettings(settings?.mode === preset ? settings : { mode:preset }) : null;
+  const tStop = Math.max(endTime, time + .06) + (model ? model.r + .01 : preset === 'drum' ? .32 : .2);
   // tStart 记录该节点的预定发声时刻：pruneLive 要靠它区分「已开始发声」与「还排在窗口里」。
   // 本函数内所有节点都以同一个（已钳制的）time 启动，所以这里直接记 time 就是准的。
   const reg = (o) => { try { o.stop(tStop); } catch (e) {} liveArr.push({ o, tStop, tStart: time }); return o; };
   const mkOsc = (type, f) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; o.start(time); reg(o); return o; };
   const mkFilter = (type, f, q, to) => { const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q || 0.7; fl.connect(to); return fl; };
+
+  if (model) {
+    const env = voiceEnv(ctx,time,out,{ ...model,peak:peak * .73,end:endTime });
+    modelVoice(ctx,time,freq,env,model,reg);
+    return;
+  }
 
   /* ---- 鼓组 ---- */
   if (preset === 'drum') {
@@ -199,13 +215,13 @@ export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend
     const lp = mkFilter('lowpass', Math.min(2600, 800 + freq * .7), 0.7, g);
     const o1 = mkOsc('sawtooth', freq); o1.connect(lp);
     const o2 = mkOsc('sawtooth', freq * 1.004); const og = ctx.createGain(); og.gain.value = .5; o2.connect(og); og.connect(lp);
-    vibrato(ctx, time, 5.5, 4, o1.frequency, .4);
+    reg(vibrato(ctx, time, 5.5, 4, o1.frequency, .4));
   } else if (preset === 'flute') {
     const g = voiceEnv(ctx, time, out, { a: .06, d: .15, s: .7, r: .16, peak, end: endTime });
     const lp = mkFilter('lowpass', 2600, 0.6, g);
     const o = mkOsc('sine', freq); o.connect(lp);
     const o2 = mkOsc('triangle', freq * 2); const og = ctx.createGain(); og.gain.value = .1; o2.connect(og); og.connect(lp);
-    vibrato(ctx, time, 5, 2.5, o.frequency, .5);
+    reg(vibrato(ctx, time, 5, 2.5, o.frequency, .5));
   } else if (preset === 'lead') {
     const g = voiceEnv(ctx, time, out, { a: .01, d: .05, s: .72, r: .12, peak, end: endTime });
     const o1 = mkOsc('square', freq); o1.connect(g);
@@ -218,12 +234,12 @@ export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend
     const g = voiceEnv(ctx, time, out, { a: .12, d: .35, s: .78, r: .32, peak, end: endTime });
     const lp = mkFilter('lowpass', Math.min(3200, 900 + freq * .55), 0.65, g);
     for (const dt of [-.008, .008]) { const o = mkOsc('sawtooth', freq * (1 + dt)); o.connect(lp); }
-    vibrato(ctx, time, 5.2, 3, lp.frequency, .4);
+    reg(vibrato(ctx, time, 5.2, 3, lp.frequency, .4));
   } else if (preset === 'cello') {
     const g = voiceEnv(ctx, time, out, { a: .1, d: .4, s: .8, r: .35, peak: peak * .85, end: endTime });
     const lp = mkFilter('lowpass', Math.min(1800, 500 + freq * .45), 0.7, g);
     const o = mkOsc('sawtooth', freq); o.connect(lp);
-    vibrato(ctx, time, 4.6, 2.5, o.frequency, .5);
+    reg(vibrato(ctx, time, 4.6, 2.5, o.frequency, .5));
   } else if (preset === 'harp') {
     const g = voiceEnv(ctx, time, out, { a: .002, d: clamp(.4 + 200 / freq, .15, 1.4), s: .015, r: .3, peak: peak * .7, end: endTime });
     for (const [m, amp] of [[1, 1], [2, .5], [3, .28], [4, .14]]) { const o = mkOsc('triangle', freq * m); const og = ctx.createGain(); og.gain.value = amp; o.connect(og); og.connect(g); }
@@ -246,30 +262,30 @@ export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend
     const g = voiceEnv(ctx, time, out, { a: .28, d: .3, s: .8, r: .4, peak: peak * .62, end: endTime });
     const lp = mkFilter('lowpass', Math.min(2400, 700 + freq * .5), 0.5, g);
     for (const dt of [-.01, .01]) { const o = mkOsc('sawtooth', freq * (1 + dt)); o.connect(lp); }
-    vibrato(ctx, time, 3.8, 2, lp.frequency, .6);
+    reg(vibrato(ctx, time, 3.8, 2, lp.frequency, .6));
   } else if (preset === 'trumpet') {
     const g = voiceEnv(ctx, time, out, { a: .045, d: .28, s: .68, r: .2, peak, end: endTime });
     const lp = mkFilter('lowpass', Math.min(3600, 1100 + freq * .7), 0.7, g);
     const o = mkOsc('sawtooth', freq); o.connect(lp);
     const o2 = mkOsc('square', freq * 2); const og = ctx.createGain(); og.gain.value = .18; o2.connect(og); og.connect(lp);
-    vibrato(ctx, time, 5.6, 3.5, o.frequency, .35);
+    reg(vibrato(ctx, time, 5.6, 3.5, o.frequency, .35));
   } else if (preset === 'sax') {
     const g = voiceEnv(ctx, time, out, { a: .07, d: .3, s: .72, r: .22, peak: peak * .8, end: endTime });
     const lp = mkFilter('lowpass', Math.min(2200, 800 + freq * .55), 0.65, g);
     const o = mkOsc('sawtooth', freq); o.connect(lp);
     const o2 = mkOsc('sine', freq); const og = ctx.createGain(); og.gain.value = .45; o2.connect(og); og.connect(lp);
-    vibrato(ctx, time, 4.4, 3, o.frequency, .45);
+    reg(vibrato(ctx, time, 4.4, 3, o.frequency, .45));
   } else if (preset === 'clarinet') {
     const g = voiceEnv(ctx, time, out, { a: .05, d: .2, s: .75, r: .18, peak: peak * .75, end: endTime });
     const lp = mkFilter('lowpass', 2100, 0.7, g);
     for (const [m, amp] of [[1, 1], [3, .3], [5, .12]]) { const o = mkOsc('square', freq * m); const og = ctx.createGain(); og.gain.value = amp; o.connect(og); og.connect(lp); }
-    vibrato(ctx, time, 4.8, 2.2, lp.frequency, .5);
+    reg(vibrato(ctx, time, 4.8, 2.2, lp.frequency, .5));
   } else if (preset === 'oboe') {
     const g = voiceEnv(ctx, time, out, { a: .04, d: .22, s: .7, r: .16, peak: peak * .7, end: endTime });
     const lp = mkFilter('lowpass', 2600, 0.7, g);
     const o = mkOsc('square', freq); o.connect(lp);
     const o2 = mkOsc('sawtooth', freq * 1.006); const og = ctx.createGain(); og.gain.value = .4; o2.connect(og); og.connect(lp);
-    vibrato(ctx, time, 5.4, 3, o.frequency, .4);
+    reg(vibrato(ctx, time, 5.4, 3, o.frequency, .4));
   } else if (preset === 'nylon') {
     const g = voiceEnv(ctx, time, out, { a: .002, d: .3, s: .04, r: .22, peak: peak * .85, end: endTime });
     const lp = mkFilter('lowpass', 3000, 0.6, g);
@@ -432,6 +448,7 @@ export class Synth {
   async setSoundfont(source) {
     // 内置合成器：不加载 SF2，回退到 Web Audio playVoice 预设
     if (!source || source === 'internal') {
+      if (this.sf2Loading) { try { await this.sf2Loading; } catch {} }
       this.clearSf2();
       return { ok: true, using: 'internal' };
     }
@@ -1010,10 +1027,11 @@ export class Synth {
     }
     const ch = note.ch != null ? note.ch : Math.min(15, note.trk || 0);
     const ov = this._sf2ChProgOverride[ch];
-    const preset = presetFromMode('auto', ov != null ? ov : note.prog, note.isDrum);
+    const voice = activeVoice();
+    const preset = presetFromMode(voice.mode, ov != null ? ov : note.prog, note.isDrum);
     const out = this.trackGains[note.trk];
     const _nb = Math.pow(2, (Number(note.bend) || 0) / 12);
-    playVoice(this.ctx, time, note.midi, note.vel, preset, out, endTime, this.live, (this._internalBend[ch & 15] || 1) * _nb);
+    playVoice(this.ctx, time, note.midi, note.vel, preset, out, endTime, this.live, (this._internalBend[ch & 15] || 1) * _nb, voice);
     this.activeNotes.push({ midi: note.midi, trk: note.trk, vel: note.vel, start: time, endTime });
     if (this.live.length > this._liveLimit) this.pruneLive(this._liveLimit);
   }
@@ -1037,7 +1055,8 @@ export class Synth {
       } catch (e) {}
       return;
     }
-    playVoice(this.ctx, t, midi, vel, presetForProgram(prog), this.trackGains[0], t + dur, this.live);
+    const voice = activeVoice();
+    playVoice(this.ctx, t, midi, vel, presetFromMode(voice.mode,prog,false), this.trackGains[0], t + dur, this.live, 1, voice);
     this.activeNotes.push({ midi, trk: 0, start: t, endTime: t + dur });
   }
   // 回收已经自然结束的发声节点（tStop 已过），返回清理后的占用数。

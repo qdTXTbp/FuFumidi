@@ -14,6 +14,51 @@
 
 const MAX_CH = 8;
 
+// Reserve 1 dB for lossy video encoding. One gain for all channels and blocks.
+// Write interleaved PCM directly into the destination to avoid a song-sized float copy.
+export async function videoWav(buf, onProgress) {
+  const { numberOfChannels: chs, length: len, sampleRate } = buf;
+  const samples = len * chs;
+  if (samples * 2 + 36 > 0xffffffff) throw new RangeError('WAV exceeds RIFF size limit');
+  const channels = Array.from({ length: chs }, (_, c) => buf.getChannelData(c));
+  const block = 262144;
+  let peak = 0;
+  for (let start = 0; start < len; start += block) {
+    const end = Math.min(start + block, len);
+    for (const ch of channels) {
+      for (let i = start; i < end; i++) {
+        const abs = Math.abs(ch[i]);
+        if (Number.isFinite(abs) && abs > peak) peak = abs;
+      }
+    }
+    onProgress?.(.4 * end / len);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  const gain = peak > 0 ? Math.min(1, dbToGain(-1) / peak) : 1;
+  const ab = new ArrayBuffer(44 + samples * 2);
+  const v = new DataView(ab);
+  const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); v.setUint32(4, 36 + samples * 2, true); ws(8, 'WAVE');
+  ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, chs, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * chs * 2, true);
+  v.setUint16(32, chs * 2, true); v.setUint16(34, 16, true);
+  ws(36, 'data'); v.setUint32(40, samples * 2, true);
+  let p = 44;
+  for (let start = 0; start < len; start += block) {
+    const end = Math.min(start + block, len);
+    for (let i = start; i < end; i++) {
+      for (let c = 0; c < chs; c++) {
+        const sample = Number.isFinite(channels[c][i]) ? channels[c][i] * gain : 0;
+        v.setInt16(p, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+        p += 2;
+      }
+    }
+    onProgress?.(.4 + .6 * end / len);
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  return new Uint8Array(ab);
+}
+
 function asChannels(channels) {
   if (!channels) return [];
   if (channels instanceof Float32Array) return [channels];

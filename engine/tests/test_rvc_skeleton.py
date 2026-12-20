@@ -11,6 +11,7 @@
 依赖用替身（torch / soundfile）：测试不该依赖本机装没装 torch。
 """
 import os
+import pickle
 import sys
 import types
 
@@ -37,8 +38,10 @@ class _Rec:
 def _fake_torch(monkeypatch, cpt=None, raises=None):
     """装一个假 torch：只能 load，够 probe 用。"""
     mod = types.ModuleType('torch')
+    mod.__version__ = '2.11.0+cpu'
 
     def load(path, map_location=None, weights_only=None):
+        assert weights_only is True and map_location == 'cpu'
         if raises:
             raise raises
         return cpt if cpt is not None else {}
@@ -97,7 +100,7 @@ def test_probe_reads_real_values_from_weights(monkeypatch, tmp_path):
     (tmp_path / 'nene_e100.pth').write_bytes(b'x')
     (tmp_path / 'added_IVF7.index').write_bytes(b'x')
     _deps(monkeypatch, torch=True)
-    _fake_torch(monkeypatch, cpt={'config': [1, 2, 3, 40000], 'version': 'v2', 'f0': 1})
+    _fake_torch(monkeypatch, cpt={'config': [1, 2, 3, 40000], 'version': 'v2', 'f0': 1, 'weight': {'emb_g.weight': object()}})
     rec = _Rec(); rec.install(monkeypatch)
     ES.cmd_probe(_Args(model=str(tmp_path)))
     r = rec.results[-1]
@@ -112,7 +115,7 @@ def test_probe_reads_real_values_from_weights(monkeypatch, tmp_path):
 def test_probe_old_weights_without_version_key_are_v1(monkeypatch, tmp_path):
     (tmp_path / 'old.pth').write_bytes(b'x')
     _deps(monkeypatch, torch=True)
-    _fake_torch(monkeypatch, cpt={'config': [1, 2, 48000], 'f0': 0})
+    _fake_torch(monkeypatch, cpt={'config': [1, 2, 48000], 'f0': 0, 'weight': {'emb_g.weight': object()}})
     rec = _Rec(); rec.install(monkeypatch)
     ES.cmd_probe(_Args(model=str(tmp_path)))
     r = rec.results[-1]
@@ -148,6 +151,60 @@ def test_probe_unreadable_weights_reports_error(monkeypatch, tmp_path):
     ES.cmd_probe(_Args(model=str(tmp_path)))
     r = rec.results[-1]
     assert r['ok'] is False and '读不了权重' in r['error']
+
+
+@pytest.mark.parametrize('failure', [TypeError('old loader'), pickle.UnpicklingError('weights_only=False')])
+def test_rvc_restricted_reader_never_retries(monkeypatch, tmp_path, failure):
+    from rvc import adapter
+    path = tmp_path / 'voice.pth'
+    path.write_bytes(b'x')
+    _deps(monkeypatch, torch=True)
+    mod = _fake_torch(monkeypatch)
+    calls = []
+
+    def reject(path, **kw):
+        calls.append(kw)
+        raise failure
+
+    mod.load = reject
+    rec = _Rec(); rec.install(monkeypatch)
+    ES.cmd_probe(_Args(model=str(tmp_path)))
+    assert not rec.results[-1]['ok'] and '纯权重' in rec.results[-1]['error']
+    assert 'weights_only=False' not in rec.results[-1]['error']
+    assert (rec.results[-1].get('code') == 'RVC_INVALID_WEIGHTS') == isinstance(failure, pickle.UnpicklingError)
+    with pytest.raises((ValueError, RuntimeError), match='纯权重'):
+        adapter.load_net_g(path, 'cpu')
+    assert calls == [dict(map_location='cpu', weights_only=True)] * 2
+
+
+def test_rvc_unsupported_torch_does_not_open_model(monkeypatch):
+    from rvc.resources import load_voice_checkpoint
+    mod = _fake_torch(monkeypatch, raises=AssertionError('must not load'))
+    for version in ('2.5.1+cpu', '2.6.0rc1', ''):
+        mod.__version__ = version
+        with pytest.raises(RuntimeError, match='2.6.0'):
+            load_voice_checkpoint('voice.pth')
+
+
+@pytest.mark.parametrize('cpt', [[], {}, {'config': '24000'}, {'config': [None]}, {'config': [1, 2, 32000]}])
+def test_rvc_probe_rejects_invalid_metadata(monkeypatch, tmp_path, cpt):
+    (tmp_path / 'voice.pth').write_bytes(b'x')
+    _deps(monkeypatch, torch=True)
+    _fake_torch(monkeypatch, cpt)
+    rec = _Rec(); rec.install(monkeypatch)
+    ES.cmd_probe(_Args(model=str(tmp_path)))
+    assert len(rec.results) == 1 and not rec.results[0]['ok']
+    assert rec.results[0]['code'] == 'RVC_INVALID_WEIGHTS'
+
+
+@pytest.mark.parametrize('error', [PermissionError(), FileNotFoundError(), RuntimeError('missing dll')])
+def test_rvc_probe_environment_failure_not_corrupt(monkeypatch, tmp_path, error):
+    (tmp_path / 'voice.pth').write_bytes(b'x')
+    _deps(monkeypatch, torch=True)
+    _fake_torch(monkeypatch, raises=error)
+    rec = _Rec(); rec.install(monkeypatch)
+    ES.cmd_probe(_Args(model=str(tmp_path)))
+    assert not rec.results[0]['ok'] and 'code' not in rec.results[0]
 
 
 def test_probe_weights_without_config_list_is_not_rvc(monkeypatch, tmp_path):

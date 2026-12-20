@@ -197,7 +197,7 @@ export function jianpuData(song, trkIdx) {
     const b = (n.end - n.start) / beats;
     const cls = b >= 4 ? 'jp-long' : b >= 2 ? 'jp-half' : b <= 0.25 ? 'jp-16' : b <= 0.5 ? 'jp-8' : '';
     const dash = b >= 4 ? '— — —' : b >= 2 ? '—' : '';
-    return { acc: info.acc, num: info.num, dots: info.dots, cls, dash };
+    return { start: n.start, end: n.end, acc: info.acc, num: info.num, dots: info.dots, cls, dash };
   });
   return { cells, truncated: tr.notes.length > MAX, total: tr.notes.length, max: MAX };
 }

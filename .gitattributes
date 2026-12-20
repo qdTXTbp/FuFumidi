@@ -38,6 +38,10 @@
 *.npz binary
 *.mp3 binary
 *.wav binary
+*.ogg binary
+*.mid binary
+/docs/FuFumidi-7.1-course.md text eol=lf
+/docs/FuFumidi-7.1-manual.html text eol=lf
 *.flac binary
 
 # 上游原样搬运的 vendor 代码（RVC 推理）：测试会与上游源码**逐字节**比对

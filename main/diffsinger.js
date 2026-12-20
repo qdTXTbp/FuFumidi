@@ -18,6 +18,9 @@
 // ============================================================
 'use strict';
 const Paths = require('./paths');
+const { modelFile, vocoders, resolveVocoder } = require('./singing-resources');
+const { randomUUID } = require('node:crypto');
+const { deliverVoice } = require('./singing-output');
 const { StringDecoder } = require('node:string_decoder');
 const { safeExtractAllTo } = require('./zip-safe');
 const DS = require('./download-source');
@@ -72,11 +75,12 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     {
       id: 'ria_multi_dict',
       dirName: 'Ria',
+      size: 430660857,
       name: 'Ria（多字典版）',
       author: 'RibosomeK',
-      lang: '日本語 · 多字典（支持跨语种）',
-      desc: '开源 DiffSinger 日文声库（多字典分支）：平假名 + 外来语片假名覆盖完整。v0.4-multi-dict。',
-      license: '白名单条款 · 详见仓库 README（输出音频需注明声库名）',
+      lang: '粤语 · 日语 · 普通话',
+      desc: 'Ria / 狸安 v0.4-multi-dict，含粤语、日语和普通话词典。需另装兼容的通用声码器。',
+      license: '仅限作者列明的用途。公开音频须注明声库名，禁止用于 RVC、SVC 等变声处理。详见作者使用规范。',
       ghUrl: 'https://github.com/RibosomeK/RiaDiffSinger/releases/download/v0.4-multi-dict/Ria-v0.4-multi-dict.zip',
       officialUrl: 'https://github.com/RibosomeK/RiaDiffSinger',
     },
@@ -98,6 +102,50 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       fs.writeFileSync(runtimeFile(), JSON.stringify({ ...cur, ...patch, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
     } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
   }
+  // Validate both files before changing the live resource. A second imported
+  // vocoder remains selectable alongside the default; never flatten its files
+  // over a different model's YAML. Preserve licenses with their weights.
+  function installVocoder(stage, imported) {
+    const source = findInTree(stage, 'vocoder.yaml');
+    const model = source && modelFile(source, 'vocoder.yaml');
+    if (!model) throw new Error('配置或模型权重缺失，请修复后再使用。');
+    const file = path.relative(source, model);
+    if (file.startsWith('..' + path.sep)) throw new Error('声码器模型路径无效');
+    const primary = vocoderDir();
+    const extra = imported && fs.existsSync(primary);
+    const parent = extra ? path.join(dsRoot(), 'Dependency') : dsRoot();
+    fs.mkdirSync(parent, { recursive: true });
+    const dest = extra ? path.join(parent, path.basename(model, path.extname(model)) + '-' + randomUUID().slice(0, 8)) : primary;
+    const tmp = fs.mkdtempSync(path.join(parent, '.vocoder-'));
+    let prior;
+    try {
+      fs.copyFileSync(path.join(source, 'vocoder.yaml'), path.join(tmp, 'vocoder.yaml'));
+      const target = path.join(tmp, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(model, target);
+      for (const name of fs.readdirSync(source)) {
+        if (/^(?:NOTICE|LICENSE)(?:[.-].*)?$|^oudep\.yaml$/i.test(name) && fs.statSync(path.join(source, name)).isFile()) {
+          fs.copyFileSync(path.join(source, name), path.join(tmp, name));
+        }
+      }
+      if (!modelFile(tmp, 'vocoder.yaml')) throw new Error('配置或模型权重缺失，请修复后再使用。');
+      if (fs.existsSync(dest)) {
+        if (extra || fs.lstatSync(dest).isSymbolicLink()) throw new Error('声码器目录不可替换');
+        prior = path.join(parent, '.vocoder-previous-' + randomUUID());
+        fs.renameSync(dest, prior);
+      }
+      try { fs.renameSync(tmp, dest); }
+      catch (err) {
+        if (prior) fs.renameSync(prior, dest);
+        throw err;
+      }
+      if (!extra) writeRuntime({ vocoder: imported ? { file, imported } : { file, spec: VOCODER_SPEC.id } });
+      return dest;
+    } finally {
+      if (fs.existsSync(tmp)) fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
   function findInTree(root, fileName, depth = 4) {
     // 深度受限地查找文件（声库根可能是 zip 解压后的子目录）
     if (depth < 0 || !root || !fs.existsSync(root)) return null;
@@ -125,7 +173,41 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     return sum;
   }
-  const vbInstalled = (it) => !!findInTree(path.join(vbRoot(), it.dirName), 'dsconfig.yaml', 0);
+  // A previous manual import may own the unsuffixed directory. Detect the
+  // installed copy even if the downloader had to pick a unique suffix.
+  function catalogFolders(root) {
+    let dirs = [];
+    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); }
+    catch { /* no banks installed */ }
+    const result = new Map();
+    dirs.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    for (const name of dirs) {
+      const dir = path.join(root, name);
+      if (!fs.existsSync(path.join(dir, 'dsconfig.yaml'))) continue;
+      result.set(name, dir);
+      const base = name.replace(/_\d+$/, '');
+      if (!result.has(base)) result.set(base, dir);
+    }
+    return result;
+  }
+
+  function installCatalogBank(source, name) {
+    if (!source || !fs.existsSync(path.join(source, 'dsconfig.yaml'))) {
+      throw new Error('声库包里没有 dsconfig.yaml（包结构可能已变更）');
+    }
+    const root = vbRoot();
+    fs.mkdirSync(root, { recursive: true });
+    let dest = path.join(root, name);
+    for (let i = 2; fs.existsSync(dest); i++) dest = path.join(root, name + '_' + i);
+    const tmp = fs.mkdtempSync(path.join(root, '.install-'));
+    try {
+      fs.cpSync(source, tmp, { recursive: true });
+      fs.renameSync(tmp, dest);
+      return dest;
+    } finally {
+      if (fs.existsSync(tmp)) fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 
   /** 剥掉压缩包/文件夹外层多余的包裹目录：返回真正含内容的目录 */
   function stripWrapperDir(dir, maxDepth = 3) {
@@ -247,6 +329,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
 
   /** 资产候选地址：按 settings.download_source 偏好排序（国内源 CNB 打头 / 全球源 GitHub 打头），失败轮换 */
   function assetUrls(spec) {
+    if (VB_REGISTRY.includes(spec)) return [spec.ghUrl];
     const source = readSettings ? (readSettings().download_source || 'auto') : 'auto';
     const ghUrls = [
       ...DS.githubMirrorCandidates(spec.ghUrl),
@@ -327,13 +410,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       const force = !!(opts && opts.force);
       const deps = enabledNow ? await checkDeps(force) : { ok: false, missing: DS_PY_DEPS, installed: [], skipped: true };
       const rt = readRuntime();
-      const vocoderInstalled = (() => {
-        try {
-          const dir = vocoderDir();
-          if (!fs.existsSync(dir)) return false;
-          return fs.readdirSync(dir).some(n => /\.onnx$/i.test(n));
-        } catch (e) { return false; }
-      })();
+      const vocoderInstalled = vocoders(dsRoot()).length > 0;
       let voicebanks = [];
       try {
         voicebanks = fs.readdirSync(vbRoot())
@@ -440,9 +517,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
 
       // ---- 步骤 2：通用声码器 ----
       const vDir = vocoderDir();
-      const hasOnnx = (() => {
-        try { return fs.existsSync(vDir) && fs.readdirSync(vDir).some(n => /\.onnx$/i.test(n)); } catch (e) { return false; }
-      })();
+      const hasOnnx = modelFile(vDir, 'vocoder.yaml');
       if (!hasOnnx) {
         send({ phase: 'vocoder', percent: 0, text: '正在下载通用声码器（NSF-HiFiGAN，约 50 MB）…', done: false });
         const dlDir = path.join(Paths.tempDir(), 'diffsinger-dl');
@@ -473,24 +548,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
         const _zsafe = safeExtractAllTo(zip, stage);
 
         if (!_zsafe.ok) throw new Error('压缩包安全校验未通过：' + _zsafe.error);
-        // 找 onnx（可能在子目录），连同配置一起归一化到 vocoder/
-        const files = [];
-        const walk = (d) => {
-          for (const n of fs.readdirSync(d)) {
-            const p = path.join(d, n);
-            const st = fs.statSync(p);
-            if (st.isDirectory()) walk(p);
-            else if (/\.(onnx|json|ya?ml)$/i.test(n)) files.push(p);
-          }
-        };
-        walk(stage);
-        const onnxF = files.find(f => /\.onnx$/i.test(f));
-        if (!onnxF) throw new Error('声码器包里没有找到 ONNX 模型（包结构可能已变更）');
-        fs.rmSync(vDir, { recursive: true, force: true });
-        fs.mkdirSync(vDir, { recursive: true });
-        const keep = files.filter(f => /\.onnx$/i.test(f) || /config|\.yaml|\.json$/i.test(path.basename(f)));
-        for (const f of keep) fs.copyFileSync(f, path.join(vDir, path.basename(f)));
-        writeRuntime({ vocoder: { file: path.basename(onnxF), spec: VOCODER_SPEC.id } });
+        installVocoder(stage, false);
         try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
         try { fs.rmSync(zipPath, { force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
       } else {
@@ -603,24 +661,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       try {
         // ---- 依赖包（.oudep）：装到通用声码器位 ----
         if (isOudep) {
-          const src = stripWrapperDir(stage);
-          const files2 = [];
-          const walk = (d) => {
-            for (const n of fs.readdirSync(d)) {
-              const p = path.join(d, n);
-              const st = fs.statSync(p);
-              if (st.isDirectory()) walk(p);
-              else if (/\.(onnx|json|ya?ml)$/i.test(n)) files2.push(p);
-            }
-          };
-          walk(src);
-          const onnxF = files2.find(f => /\.onnx$/i.test(f));
-          if (!onnxF) throw new Error('该依赖包里没有 ONNX 模型');
-          const vDir = vocoderDir();
-          fs.rmSync(vDir, { recursive: true, force: true });
-          fs.mkdirSync(vDir, { recursive: true });
-          for (const f of files2) fs.copyFileSync(f, path.join(vDir, path.basename(f)));
-          writeRuntime({ vocoder: { file: path.basename(onnxF), imported: true } });
+          const vDir = installVocoder(stage, true);
           return { ok: true, kind: 'vocoder', name: path.basename(picked), dir: vDir };
         }
 
@@ -702,14 +743,15 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
   /* ---------------- 公开声库下载 ---------------- */
   ipcMain.handle('diffsinger:voicebankRegistry', () => {
     try {
+      const dirs = catalogFolders(vbRoot());
       return {
         ok: true, dir: vbRoot(),
         list: VB_REGISTRY.map((it) => {
-          const installed = vbInstalled(it);
+          const dir = dirs.get(it.dirName);
           return {
             id: it.id, name: it.name, author: it.author, lang: it.lang, desc: it.desc,
             license: it.license, officialUrl: it.officialUrl,
-            installed, dir: path.join(vbRoot(), it.dirName), size: installed ? dirBytes(path.join(vbRoot(), it.dirName)) : 0,
+            installed: !!dir, dir: dir || path.join(vbRoot(), it.dirName), size: dir ? dirBytes(dir) : it.size,
           };
         }),
       };
@@ -723,14 +765,16 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('diffsinger:voicebankProgress', p); };
     const it = VB_REGISTRY.find(x => x.id === id);
     if (!it) return { ok: false, error: '未知声库: ' + id };
-    if (vbInstalled(it)) {
+    const dir = catalogFolders(vbRoot()).get(it.dirName);
+    if (dir) {
       send({ id, percent: 100, done: true, phase: 'done' });
-      return { ok: true, existed: true, name: it.name, dir: path.join(vbRoot(), it.dirName) };
+      return { ok: true, existed: true, name: it.name, dir };
     }
     if (!enabled()) return { ok: false, error: '请先启用 DiffSinger 模块' };
     const dlDir = path.join(Paths.tempDir(), 'diffsinger-dl');
     fs.mkdirSync(dlDir, { recursive: true });
     const zipPath = path.join(dlDir, it.id + '.zip');
+    if (_dlAborts.has(zipPath)) return { ok: false, error: '声库下载中' };
     const entry = { isUserAbort: false, aborted: false, ctrl: new AbortController() };
     _dlAborts.set(zipPath, entry);
     try {
@@ -757,12 +801,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       const _zsafe = safeExtractAllTo(zip, stage);
 
       if (!_zsafe.ok) throw new Error('压缩包安全校验未通过：' + _zsafe.error);
-      const cfgDir = findInTree(stage, 'dsconfig.yaml', 4);
-      if (!cfgDir) throw new Error('声库包里没有 dsconfig.yaml（包结构可能已变更）');
-      const finalDir = path.join(vbRoot(), it.dirName);
-      try { fs.rmSync(finalDir, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
-      fs.mkdirSync(path.dirname(finalDir), { recursive: true });
-      fs.cpSync(cfgDir, finalDir, { recursive: true });
+      const finalDir = installCatalogBank(detectVoicebankRoot(stage)?.root, it.dirName);
       try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
       try { fs.rmSync(zipPath, { force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
       if (!findInTree(finalDir, 'dsconfig.yaml', 0)) throw new Error('安装后未找到 dsconfig.yaml');
@@ -799,14 +838,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     try {
       if (!MSCat) return { ok: false, error: '声库目录数据缺失（请重新构建应用）' };
       const root = vbRoot();
-      const installedNames = (() => {
-        try {
-          if (!fs.existsSync(root)) return new Set();
-          return new Set(fs.readdirSync(root).filter((n) => {
-            try { return fs.statSync(path.join(root, n)).isDirectory(); } catch (e) { return false; }
-          }));
-        } catch (e) { return new Set(); }
-      })();
+      const dirs = catalogFolders(root);
       const works = MSCat.WORKS.map((w) => ({
         id: w.id,
         label: w.label,
@@ -825,17 +857,31 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
             size: m.size,
             placeholder: !!m.placeholder,
             url: m.url,
-            installed: installedNames.has(m.name),
+            installed: dirs.has(m.name), dir: dirs.get(m.name) || '',
           })),
         })),
       }));
+      const authors = VB_REGISTRY.map(it => ({
+        name: it.name, work: 'GitHub', workId: 'author', category: it.author,
+        desc: it.desc, path: 'author/' + it.id, registryId: it.id, size: it.size,
+        url: it.officialUrl, author: it.author, lang: it.lang, license: it.license,
+        installed: dirs.has(it.dirName), dir: dirs.get(it.dirName) || '',
+      }));
+      const authorWork = { id: 'author', label: 'GitHub', source: 'GitHub', categories:
+        authors.map(m => ({ source: m.registryId, label: m.author, models: [m] })) };
+      works.unshift(authorWork);
+      const stats = MSCat.STATS;
       return {
         ok: true,
         repo: MSCat.MS_REPO,
         repoUrl: `https://www.modelscope.cn/models/${MSCat.MS_REPO.owner}/${MSCat.MS_REPO.name}`,
         author: '@红血球AE3803',
         license: 'CC-BY-NC-4.0（非商用）',
-        stats: MSCat.STATS,
+        stats: {
+          ...stats, total: stats.total + authors.length, available: stats.available + authors.length,
+          works: [{ id: 'author', label: 'GitHub', source: 'GitHub', models: authors.length, categories: authors.length },
+            ...stats.works],
+        },
         works,
         dir: root,
       };
@@ -883,13 +929,14 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     try {
       if (!MSCat) return { ok: false, error: '声库目录数据缺失（请重新构建应用）' };
       const rec = MSCat.BY_PATH.get(String((cfg && cfg.path) || ''));
-      if (!rec) return { ok: false, error: '目录中不存在该声库条目' };
+      if (!rec || !name || name !== rec.name || name === '.' || name === '..') return { ok: false, error: '目录中不存在该声库条目' };
       if (rec.placeholder) return { ok: false, error: '该声库在上游仓库中尚未上传权重（仅占位文件），暂不可下载' };
       if (!enabled()) return { ok: false, error: '请先启用 DiffSinger 模块' };
 
       const dlDir = path.join(Paths.tempDir(), 'diffsinger-dl');
       fs.mkdirSync(dlDir, { recursive: true });
       zipPath = path.join(dlDir, 'ms-' + id + '.zip');
+      if (_dlAborts.has(zipPath)) { zipPath = ''; return { ok: false, error: '声库下载中' }; }
       entry = { isUserAbort: false, aborted: false, ctrl: new AbortController() };
       _dlAborts.set(zipPath, entry);
       // 直连官方地址；不追加任何镜像候选，保证全球同源一致
@@ -929,12 +976,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       const cfgDir = findInTree(stage, 'dsconfig.yaml', 4);
       if (!cfgDir) throw new Error('声库包里没有 dsconfig.yaml（包结构可能已变更）');
       startCompressTicker('正在安装到声库目录…', 95, 99);
-      const root = vbRoot();
-      fs.mkdirSync(root, { recursive: true });
-      let finalDir = path.join(root, id);
-      let i = 2;
-      while (fs.existsSync(finalDir)) { finalDir = path.join(root, id + '_' + i++); }
-      fs.cpSync(cfgDir, finalDir, { recursive: true });
+      const finalDir = installCatalogBank(cfgDir, id);
       try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
       try { fs.rmSync(zipPath, { force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
       if (!findInTree(finalDir, 'dsconfig.yaml', 0)) throw new Error('安装后未找到 dsconfig.yaml');
@@ -1048,37 +1090,19 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     return { ok: true, items, speakers: [...all] };
   });
 
-  ipcMain.handle('diffsinger:vocoders', async () => {
-    const items = [];
-    const push = (p, name) => { if (!items.some((x) => x.path === p)) items.push({ id: p, name, path: p }); };
-    try {
-      const vd = vocoderDir();
-      if (fs.existsSync(vd)) {
-        for (const n of fs.readdirSync(vd)) {
-          const p = path.join(vd, n);
-          let st = null;
-          try { st = fs.statSync(p); } catch (e) { continue; }
-          if (st.isDirectory() && fs.existsSync(path.join(p, 'vocoder.yaml'))) push(p, n);
-          else if (st.isFile() && /\.onnx$/i.test(n)) push(p, n.replace(/\.onnx$/i, ''));
-        }
-      }
-      const dep = path.join(dsRoot(), 'Dependency');
-      if (fs.existsSync(dep)) {
-        for (const n of fs.readdirSync(dep)) {
-          const p = path.join(dep, n);
-          try { if (fs.statSync(p).isDirectory() && fs.existsSync(path.join(p, 'vocoder.yaml'))) push(p, n); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-        }
-      }
-    } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    return { ok: true, items, dir: vocoderDir() };
-  });
+  ipcMain.handle('diffsinger:vocoders', async () => ({
+    ok: true, items: vocoders(dsRoot()), dir: vocoderDir(),
+  }));
 
   ipcMain.handle('diffsinger:inspectVoicebank', (evt, cfg) => new Promise((resolve) => {
     const { voicebank } = cfg || {};
     const pre = precheck(voicebank);
     if (!pre.ok) return resolve(pre);
     try {
-      spawnEngine(['inspect', '--voicebank', String(voicebank)], {
+      const args = ['inspect', '--voicebank', String(voicebank)];
+      const vocoder = resolveVocoder(dsRoot(), voicebank, cfg.vocoder);
+      if (vocoder) args.push('--vocoder', vocoder);
+      spawnEngine(args, {
         script: 'engine_diffsinger.py',
         onDone: (code, r) => {
           if (r && r.result && r.result.ok) return resolve(r.result);
@@ -1109,23 +1133,32 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     if (!notes || !Array.isArray(notes) || !notes.length) return resolve({ ok: false, error: '没有音符可渲染' });
     const win = BrowserWindow.fromWebContents(evt.sender);
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('diffsinger:renderProgress', p); };
-    let notesJson = null;   // 长音符序列的临时落盘文件，渲染结束（成功或失败）都要回收
-    let tempoJson = null;   // 多点变速（同走 @文件）
-    // 统一出口：清理临时音符文件后再 resolve，避免长曲反复渲染堆积垃圾
+    let notesJson, tempoJson, out;
+    let settled = false;
     const done = (r) => {
-      if (notesJson) { try { fs.unlinkSync(notesJson); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } notesJson = null; }
-      if (tempoJson) { try { fs.unlinkSync(tempoJson); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } tempoJson = null; }
+      if (settled) return;
+      settled = true;
+      for (const file of [notesJson, tempoJson, out]) {
+        if (file) try { fs.unlinkSync(file); } catch (_) { /* 无产物 */ }
+      }
       resolve(r);
-      return undefined;
     };
+    const failed = e => done({ ok: false, error: String(e.message || e) });
+    const deliver = r => deliverVoice(r, out, outPath, {
+      duration_ms: r.duration_ms, warnings: r.warnings || [],
+      engineVersion: r.engine_version || '', pipeline: r.pipeline || '',
+      device: r.device || null, range: r.range || null,
+      ...(r.phrase_stats ? { phraseStats: r.phrase_stats } : {}),
+    }).then(done, failed);
     try {
-      const out = path.join(Paths.tempDir(), 'fufumidi', `diffsinger_render_${Date.now()}.wav`);
+      const requestId = randomUUID();
+      out = path.join(Paths.tempDir(), 'fufumidi', 'diffsinger_render_' + requestId + '.wav');
       fs.mkdirSync(path.dirname(out), { recursive: true });
       // 音符序列走「@临时文件」而不是命令行字面量：
       // Windows CreateProcess 的命令行上限约 32K 字符，而 DiffSinger 每个音符要带
       // 颤音/音分等 10 个字段（约 150 字节），整曲（数百音符）必然触发
       // spawn ENAMETOOLONG。engine_utau.py 早已采用同一约定（--notes @file）。
-      notesJson = path.join(Paths.tempDir(), 'fufumidi', `diffsinger_notes_${Date.now()}_${process.pid}.json`);
+      notesJson = path.join(Paths.tempDir(), 'fufumidi', `diffsinger_notes_${requestId}.json`);
       // 有音高曲线时载荷升级为 {notes, pitchCurve}（引擎兼容裸 list，见 engine_diffsinger.py）
       fs.writeFileSync(notesJson, JSON.stringify(
         (pitchCurve && pitchCurve.length) ? { notes, pitchCurve } : notes
@@ -1139,7 +1172,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
         '--out', out,
       ];
       if (Array.isArray(tempoMap) && tempoMap.length) {
-        tempoJson = path.join(Paths.tempDir(), 'fufumidi', `diffsinger_tempo_${Date.now()}_${process.pid}.json`);
+        tempoJson = path.join(Paths.tempDir(), 'fufumidi', `diffsinger_tempo_${requestId}.json`);
         fs.writeFileSync(tempoJson, JSON.stringify(tempoMap), 'utf8');
         args.push('--tempo-map', '@' + tempoJson);
       }
@@ -1159,98 +1192,45 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       }
       // 推理后端：auto 交给引擎按可用性自动选择（GPU 优先）
       if (device && device !== 'auto') args.push('--device', String(device));
-      // 声码器优先级：声库自带 > 通用组件位。
-      // ★ 前端给了 params.vocoder 就用它（用户在「通用声码器」里选的）；没给才回落到
-      // 多说话人声库：轨级默认说话人（空 = 引擎侧用声明的第一个）
       if (params.speaker) args.push('--speaker', String(params.speaker));
-      //   数据根里那一个默认的 —— 这一段以前是**写死**的，界面上换不了。
-      //   注意引擎侧语义：声库自带 dsvocoder/ 时这个覆盖会被忽略（见 diffsinger/voicebank.py）。
-      const vd = vocoderDir();
-      if (params.vocoder) {
-        args.push('--vocoder', String(params.vocoder));
-      } else {
-        try {
-          if (fs.existsSync(vd)) {
-            const onnx = fs.readdirSync(vd).find(n => /\.onnx$/i.test(n));
-            if (onnx) args.push('--vocoder', path.join(vd, onnx));
-          }
-        } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      }
+      const vocoder = resolveVocoder(dsRoot(), voicebank, params.vocoder || cfg.vocoder);
+      if (vocoder) args.push('--vocoder', vocoder);
       // ---- 常驻会话优先（省 Python 启动 + torch import + 声库加载固定开销）----
       // 会话失败（进程崩溃/超时）→ 丢掉会话、回退一次性 spawn：功能永远可用。
       // 引擎业务错误（缺声库/无音符等 ok=false）不回退 —— 回退也是同样错误。
+      const runFallback = () => {
+        if (settled) return;
+        try {
+          if (fs.existsSync(out)) fs.unlinkSync(out);
+          spawnEngine(args, {
+            script: 'engine_diffsinger.py',
+            timeoutMs: 20 * 60 * 1000,
+            onProgress: send,
+            onDone: (code, r) => {
+              if (code === 0 && r?.result?.ok) return deliver(r.result);
+              const error = r?.result?.error || (r?.err || r?.out || '').slice(-600) || ('引擎退出码 ' + code);
+              done({ ok: false, error });
+            },
+            onError: failed,
+          });
+        } catch (e) { failed(e); }
+      };
       const sess = dsSession();
-      if (sess) {
-        sess.request(args, { onProgress: send, timeoutMs: 20 * 60 * 1000 }).then((r) => {
-          if (r && r.ok && r.out && fs.existsSync(r.out)) {
-            try {
-              if (outPath) {
-                fs.mkdirSync(path.dirname(outPath), { recursive: true });
-                try { fs.renameSync(r.out, outPath); }
-                catch (e) { fs.copyFileSync(r.out, outPath); try { fs.unlinkSync(r.out); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } } }
-                return done({ ok: true, savedTo: outPath, duration_ms: r.duration_ms, warnings: r.warnings || [] });
-              }
-              const bytes = fs.readFileSync(r.out);
-              return done({
-                ok: true, out: r.out, duration_ms: r.duration_ms, bytes,
-                warnings: r.warnings || [],
-                engineVersion: r.engine_version || '',
-                pipeline: r.pipeline || '',
-                device: r.device || null,
-                range: r.range || null,
-              });
-            } catch (e) {
-              return done({ ok: true, out: r.out, error: String(e) });
-            }
-          }
-          if (r && r.ok === false) {
-            return done({ ok: false, error: r.error || '引擎返回失败', warnings: r.warnings || [] });
-          }
-          // 其它形状（异常结果）→ 落到一次性路径兜底
-          dropSession();
-          runFallback();
-        }).catch(() => {
-          dropSession();   // 会话层失败：杀掉重建，走一次性路径
-          runFallback();
-        });
-        return;   // 会话路径接管（两条分支最终都会 done 或进回退）
-      }
-      function runFallback() {
-      spawnEngine(args, {
-        script: 'engine_diffsinger.py',
-        timeoutMs: 20 * 60 * 1000,
-        onProgress: (p) => { try { send(p); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } },
-        onDone: (code, r) => {
-          if (r && r.result && r.result.ok && r.result.out && fs.existsSync(r.result.out)) {
-            try {
-              // 直写模式：产物挪到调用方指定的路径，字节不过 IPC（逐轨导出）
-              if (outPath) {
-                fs.mkdirSync(path.dirname(outPath), { recursive: true });
-                try { fs.renameSync(r.result.out, outPath); }
-                catch (e) { fs.copyFileSync(r.result.out, outPath); try { fs.unlinkSync(r.result.out); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } } }
-                return done({ ok: true, savedTo: outPath, duration_ms: r.result.duration_ms, warnings: r.result.warnings || [] });
-              }
-              const bytes = fs.readFileSync(r.result.out);
-              return done({
-                ok: true, out: r.result.out, duration_ms: r.result.duration_ms, bytes,
-                warnings: r.result.warnings || [],
-                engineVersion: r.result.engine_version || '',
-                pipeline: r.result.pipeline || '',
-                device: r.result.device || null,
-                range: r.result.range || null,
-              });
-            } catch (e) {
-              return done({ ok: true, out: r.result.out, error: String(e) });
-            }
-          }
-          const err = (r && r.result && r.result.error)
-            || (r && (r.err || r.out || '').slice(-600))
-            || ('引擎退出码 ' + code);
-          done({ ok: false, error: err });
-        },
-        onError: (e) => done({ ok: false, error: String(e) }),
-      });
-      }
+      if (!sess) return runFallback();
+      const retry = () => {
+        if (_dsSession === sess) dropSession();
+        runFallback();
+      };
+      // 仅常驻进程内复用试听片段。选区、直写导出和独立进程回退均使用原始参数。
+      const sessionArgs = cfg?.phrasePreview === true && !outPath && !range
+        ? [...args, '--phrase-preview'] : args;
+      Promise.resolve().then(() => sess.request(sessionArgs, {
+        onProgress: send, timeoutMs: 20 * 60 * 1000,
+      })).then(r => {
+        if (r?.ok) return deliver(r);
+        if (r?.ok === false) return done({ ok: false, error: r.error || '引擎返回失败', warnings: r.warnings || [] });
+        retry();
+      }, retry);
     } catch (err) {
       done({ ok: false, error: String((err && err.message) || err) });
     }

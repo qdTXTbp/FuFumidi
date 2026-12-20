@@ -1,14 +1,7 @@
 # -*- coding: utf-8 -*-
 """DiffSinger（神经歌声合成）适配器。
 
-委托目标（`engine_diffsinger.py` 里既有的核心函数）：
-  - `load_voicebank(vb_dir)`                 声库 → dict（含 phonemes / 各阶段模型）
-  - `load_dictionaries(vb, cache=None)`      声库内词典 → {word: [phonemes]}
-  - `lyrics_to_phonemes(notes, vb, dicts, phoneme_set)`  每音符歌词 → 音素序列
-  - `render_phrase(cfg, on_progress)`        **M2 抽取出的整条渲染流水线**（原 cmd_render 主体）
-
-M2 进展：`cmd_render()` 里原本内联成一整段的流水线（1817–2143 行）已**纯搬运**抽成
-`render_phrase()`，CLI 与这里的 `DiffSingerRenderer` 共用同一份实现。
+歌词预览和渲染共用时长模型的词典与音素表。预览无需声学模型和声码器。
 
 ⚠ 关于验证方式的重要事实：**这条流水线不是逐位可复现的**。
 实测同一份代码连跑 4 次，波形 `max|d| ≈ 0.11–0.16`、逐样本相关系数 ≈ 0（声码器激励相位每次不同），
@@ -53,6 +46,7 @@ def normalize_notes(notes, bpm):
             'durSec': max(0.05, db * spb),
             'pitch': max(0, min(127, pitch)),
             'lyric': str(n.get('lyric') or ''),
+            'phonetic_hint': n.get('phoneticHint') or n.get('phonetic_hint'),
             'vibrato': bool(n.get('vibrato')),
             'vibDepth': float(n.get('vibDepth', 25)),
             'vibFreq': float(n.get('vibFreq', 5.5)),
@@ -63,18 +57,26 @@ def normalize_notes(notes, bpm):
     return out
 
 
-def _load_vb(ctx, vb_dir):
-    vb = ctx.loaded.get('ds.vb')
-    if vb is None:
-        vb = engine_diffsinger.load_voicebank(vb_dir)
-        ctx.loaded['ds.vb'] = vb
-        ctx.loaded['ds.dicts'] = engine_diffsinger.load_dictionaries(vb)
-    return vb
+def _dictionary(ctx, vb_dir, language):
+    from diffsinger.g2p import load_ds_g2p
+    from diffsinger.voicebank import load_ds_dur, load_phoneme_tokens
+
+    key = (os.path.realpath(vb_dir), language)
+    entry = ctx.loaded.get('ds.dictionary')
+    if not entry or entry[0] != key:
+        dur = load_ds_dur(vb_dir)
+        warnings = []
+        dictionary, _ = load_ds_g2p(dur.root, language, warnings)
+        for warning in warnings:
+            ctx.warn(warning)
+        entry = (key, dictionary, load_phoneme_tokens(dur))
+        ctx.loaded['ds.dictionary'] = entry
+    return entry[1:]
 
 
 @register_phonemizer
 class DiffSingerPhonemizer(Phonemizer):
-    """歌词 → 音素：委托 `lyrics_to_phonemes`。"""
+    """使用当前轨道语言预览每个音符对应的声库音素。"""
 
     name = 'diffsinger'
     kinds = ('diffsinger',)
@@ -82,23 +84,19 @@ class DiffSingerPhonemizer(Phonemizer):
     def phonemize(self, notes, ctx=None):
         ctx = ctx or RenderContext(voicebank_dir=self.voicebank_dir)
         vb_dir = self.voicebank_dir or ctx.voicebank_dir
-        vb = _load_vb(ctx, vb_dir)
-        dicts = ctx.loaded.get('ds.dicts') or {}
-
-        bpm = float(self.opts.get('bpm') or (ctx.cache.get('bpm') if ctx.cache else 0) or 120.0)
+        from diffsinger.g2p import resolve_symbols
+        bpm = float(self.opts.get('bpm') or ctx.cache.get('bpm') or 120.0)
         norm = normalize_notes(notes, bpm)
         if not norm:
             return []
-        if not dicts:
-            ctx.warn('声库里没有词典（*.dsdict），只能使用音素级歌词')
-
-        phoneme_set = set(vb.get('phonemes') or []) or {'AP', 'SP'}
-        per_note, warns = engine_diffsinger.lyrics_to_phonemes(norm, vb, dicts, phoneme_set)
-        for w in (warns or [])[:30]:
-            ctx.warn(w)
-
+        language = str(self.opts.get('language') or ctx.cache.get('language') or 'zh')
+        dictionary, tokens = _dictionary(ctx, vb_dir, language)
         out = []
-        for i, (note, phs) in enumerate(zip(norm, per_note)):
+        for i, note in enumerate(norm):
+            phs, rejected = resolve_symbols(dictionary, tokens, note['lyric'],
+                                            note['phonetic_hint'], language)
+            if rejected and len(ctx.warnings) < 30:
+                ctx.warn('第 %d 个音符无法识别以下音素：%s' % (i + 1, ' '.join(rejected)))
             out.append(PhonemizedNote(
                 index=i,
                 lyric=note['lyric'],
@@ -127,6 +125,10 @@ class DiffSingerRenderer(Renderer):
             'notes': json.dumps(list(req.notes or []), ensure_ascii=False),
             'bpm': req.bpm,
             'vocoder': p.get('vocoder'),
+            'language': p.get('language') or self.opts.get('language') or 'zh',
+            'depth': p.get('depth'),
+            'steps': p.get('steps'),
+            'tempos': p.get('tempos') or p.get('tempo_map'),
             'start_beat': p.get('start_beat'),
             'end_beat': p.get('end_beat'),
             'context_sec': p.get('context_sec', 0.5),
@@ -140,6 +142,7 @@ class DiffSingerRenderer(Renderer):
         for w in (res.get('warnings') or []):
             ctx.warn(w)
         ctx.cache['bpm'] = req.bpm
+        ctx.cache['language'] = cfg['language']
         return RenderResult(
             samples=res.get('wav'),
             sample_rate=int(res.get('sample_rate') or req.sample_rate or 44100),

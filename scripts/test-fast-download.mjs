@@ -318,3 +318,27 @@ test('checkDiskSpace：空间不够时提前抛错', () => {
 });
 
 test.after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {} });
+
+test('bounded ZIP transfer rejects oversized declarations and chunked bodies and cancels the reader', async () => {
+  for (const declared of [true, false]) {
+    let closed = false, requests = 0;
+    const sizes = [];
+    const dl = createFastDownload({ fs, path, nodeFetch: async () => {
+      requests++;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(3));
+          controller.enqueue(new Uint8Array(2));
+        },
+        cancel() { closed = true; },
+      }), { headers: declared ? { 'content-length': '5' } : {} });
+    } });
+    await assert.rejects(dl.downloadBuffer({
+      url: 'https://test.invalid/plugin', maxBytes: 4,
+      onProgress: (bytes, total) => sizes.push([bytes, total]),
+    }), { code: 'TOO_LARGE' });
+    assert.equal(requests, 1);
+    assert.equal(closed, true);
+    assert.deepEqual(sizes, declared ? [] : [[3, 0]]);
+  }
+});
