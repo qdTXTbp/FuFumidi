@@ -81,6 +81,7 @@ files:
   - "!.github/**"
   - "!README.md"
   - "!README-CN.md"
+  - "!README-JA.md"
   - "!CHANGES.md"
   - "!UPDATING.md"
   - "!engine/tests/**"      # pytest 开发测试

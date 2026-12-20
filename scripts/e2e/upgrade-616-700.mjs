@@ -16,7 +16,7 @@ const installDir = path.resolve(process.env.FUFUMIDI_E2E_INSTALL_DIR || '');
 const newInstaller = path.resolve(process.env.FUFUMIDI_E2E_NEW_INSTALLER || '');
 assert.equal(process.platform, 'win32');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'only run on the Windows CI runner');
-assert.ok(['6.7.16', '7.0.0'].includes(baseline));
+assert.equal(baseline, require('../release-baselines.cjs').previousStable(target).version);
 assert.equal(installDir, path.resolve('C:/FuFumidiUpgradeTest'));
 assert.equal(newInstaller, path.resolve(process.env.RUNNER_TEMP, 'FuFumidi-candidate.exe'));
 assert.equal(fs.realpathSync.native(installDir), installDir);

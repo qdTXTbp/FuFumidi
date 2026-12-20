@@ -181,17 +181,11 @@ jobs:
 
 
   install-e2e:
-    # Manual-only: downloads a built installer from a release asset, installs it silently
+    # Manual-only: downloads the public release candidate by asset ID and installs it silently
     # into a clean runner directory, then runs E2E against the installed executable.
     if: github.event_name == 'workflow_dispatch' && inputs.installer_asset_id != ''
     runs-on: windows-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        baseline: ['6.7.16', '7.0.0']
-    env:
-      FUFUMIDI_E2E_BASELINE: ${{ matrix.baseline }}
     permissions:
       contents: read
     steps:
@@ -199,7 +193,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - name: Download installer from draft release asset
+      - name: Download installer from public candidate release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,15 +266,14 @@ jobs:
       - name: Download upgrade baseline from public release
         shell: pwsh
         run: |
-          $baseline = $env:FUFUMIDI_E2E_BASELINE
+          $pin = Get-Content -Raw -LiteralPath 'scripts/release-previous.json' | ConvertFrom-Json
+          $baseline = $pin.version
+          if ($baseline -notmatch '^\d+\.\d+\.\d+$' -or $pin.installerSHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid stable baseline' }
+          "FUFUMIDI_E2E_BASELINE=$baseline" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $out = Join-Path $env:RUNNER_TEMP 'FuFumidi-baseline.exe'
           curl.exe --fail --location --silent --show-error --retry 3 -o $out "https://github.com/qdTXTbp/FuFumidi/releases/download/v$baseline/FuFumidi-Setup-$baseline.exe"
           if ($LASTEXITCODE) { throw 'Baseline download failed' }
-          $pinned = @{
-            '6.7.16' = '9d91c3e404417bff9cdbb40e6527b87f3ab9fa0a1301fd254fb67946f734096d'
-            '7.0.0' = '0eb3e3f0f913be88e0837713da8d73386905245a50078b2f3deef6b472813462'
-          }
-          if (!$pinned.ContainsKey($baseline) -or (Get-FileHash -LiteralPath $out).Hash -ne $pinned[$baseline]) { throw "Unexpected $baseline installer digest" }
+          if ((Get-FileHash -LiteralPath $out).Hash -ne $pin.installerSHA256) { throw "Unexpected $baseline installer digest" }
       - name: Install baseline silently into upgrade test directory
         shell: pwsh
         run: |

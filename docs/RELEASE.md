@@ -4,12 +4,11 @@
 
 ## 7.6.0 发布检查
 
-1. 在专用 Windows 构建目录确认 `release` 是本次构建的本地目录，不能指向历史制品。版本必须与 package.json、更新日志和发布说明一致。分别保留 6.7.16、7.0.0 的官方安装包用于干净系统验证。6.7.16 源码标签中的 package.json 为 6.7.15，不能替代官方二进制。
-2. 在签名机构建进程中配置 `FUFUMIDI_UPDATE_KEY` 指向受保护的 Ed25519 密钥文件。凭据留在签名机，不写入仓库、命令行参数或日志。设置 `FUFUMIDI_UPDATE_BASES`，例如 `7.0.0=D:\baselines\7.0.0\win-unpacked`，多项用分号隔开。基线必须来自已核验的原版文件，目录本身要包含 FuFumidi.exe 和 resources/app.asar。
-   - 7.6.0 沿用 7.0.0 差分基线。建议同时准备 7.5.0 和 7.5.4 的正式安装目录，让两个版本的用户直接下载对应差分。填写多项时，使用 `7.0.0=<目录一>;7.5.0=<目录二>;7.5.4=<目录三>`，换成各自的绝对路径。不要使用日常运行的安装目录。
-   - 组装后对照配置逐项确认 `FuFumidi.Update.from-<旧版本>.zip` 和 `update-transaction-from-<旧版本>.json` 同时存在。在两端镜像抽查差分文件和全量回退，另行检查音游社区目录 `community/rhythm/index.json` 与关卡文件。
-3. 在同一进程环境依次执行 `./scripts/build-release.ps1 -Version <版本>` 和 `node scripts/assemble-publish.mjs --version <版本>`。裁剪 Python、配置 Kachina 后将同一应用目录交给 NSIS 和事务打包。正式组装要求 7.0.0 差分、全量包与旧版安装器的签名均有效。检查 latest.yml、安装器分块、差分索引和逐文件摘要。使用 `--skip-zip` 仍会验证绿色版的全部文件，失败时移走过期制品并重新组装。Windows 程序签名与自动更新清单签名分开检查。
-4. 发布前核对 SHA256SUMS.txt 中的文件名、大小与摘要。先在隔离的发布草稿验证安装器，手动运行 CI 的 install-e2e 矩阵，输入候选安装器资产 ID。完成全量、差分、中断恢复、旧图标刷新及数据保留验收。正式发布时同步 GitHub、CNB 和三语 README。回读两端安装器、更新清单、压缩包及摘要。清理本地冗余前保留基线、回滚点与核验记录。
+1. 将 package.json、更新日志和发布说明更新到目标版本。在仓库运行 `node scripts/release-baselines.cjs --refresh`，核对并提交 `scripts/release-previous.json`。它从 GitHub 最新正式版读取上一版版本号及 Windows 安装器 SHA-256，跳过草稿和预发布。已有正确记录时可以离线构建。
+2. 从 7.6.0 起，只为上一正式版制作一份差分。为 7.6.0 准备验证过的 7.5.4 原版应用目录，包含 FuFumidi.exe 和 resources/app.asar。不要使用日常安装目录。设置 `FUFUMIDI_UPDATE_BASES=7.5.4=D:\baselines\7.5.4\win-unpacked`，只填写一项。换版本时使用记录中的上一正式版。签名机上设置 `FUFUMIDI_UPDATE_KEY` 指向受保护的签名文件，凭据留在签名机。
+   - 核对 `FuFumidi.Update.from-7.5.4.zip` 与 `update-transaction-from-7.5.4.json`，两者缺一不可。保留独立验签的全量包供其他版本和差分失败时使用。检查音游社区目录与关卡文件。
+3. 在同一进程环境依次执行 `./scripts/build-release.ps1 -Version <版本>` 和 `node scripts/assemble-publish.mjs --version <版本>`。裁剪 Python、配置 Kachina 后将同一应用目录交给 NSIS 和事务打包。正式组装要求上一正式版差分、全量包与旧版安装器的签名均有效。检查 latest.yml、安装器分块、差分索引和逐文件摘要。使用 `--skip-zip` 仍会验证绿色版的全部文件，失败时移走过期制品并重新组装。Windows 程序签名与自动更新清单签名分开检查。
+4. 发布前核对 SHA256SUMS.txt 中的文件名、大小与摘要。核对草稿后，先将候选版本标记为预发布，不切换 latest。只读 CI 无权下载草稿附件。手动运行 CI 的 install-e2e，输入候选安装器资产 ID，验证清洁安装、卸载和从上一正式版升级。完成全量、差分、中断恢复、旧图标刷新及数据保留验收。正式发布时同步 GitHub、CNB 和三语 README。回读两端安装器、更新清单、压缩包及摘要。清理本地冗余前保留基线、回滚点与核验记录。
 
 以下为 6.5.0 历史流程。版本、组装和验收以本节及当前脚本为准。
 

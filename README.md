@@ -44,7 +44,7 @@ Projects retain up to 16 portable undo steps (2 MiB total) across MIDI, lyrics, 
 
 **Install or update.** Choose `FuFumidi-Setup-7.6.0.exe` for a new installation or `FuFumidi-7.6.0-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
 
-Save your projects and back up drafts and their source audio before opening **Settings → Updates**. Separate differential packages are available for 7.0.0 and 7.5.0 through 7.5.4. The updater checks your version and local files. If neither delta applies, it can verify a full update independently. If an older client offers only manual installation, download the installer from the official release.
+Save your projects and back up drafts and their source audio before opening **Settings → Updates**. The 7.6.0 update offers a delta only from 7.5.4, the previous stable release. A signed full update is available for other supported versions or when the local files differ. If an older client offers only manual installation, download the installer from the official release.
 
 **Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.6-course.md) and [offline manual](docs/FuFumidi-7.6-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
 
