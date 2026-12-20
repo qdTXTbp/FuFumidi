@@ -281,6 +281,57 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
     return packages.filter(Boolean);
   }
 
+  function regularArchive(file) {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 ? stat : null;
+  }
+
+  async function verifyArchive(dest, manifest) {
+    const before = regularArchive(dest);
+    if (before?.size !== manifest.size) return { ok: false, error: '更新包不是独立的完整文件' };
+    const result = await verifyManifest({ filePath: dest, manifest });
+    if (!result.ok) return result;
+    const after = regularArchive(dest);
+    if (!after || ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].some(k => before[k] !== after[k])) {
+      return { ok: false, error: '更新包在校验期间被替换' };
+    }
+    return result;
+  }
+
+  // Try cached delta and full archives before spending any download space. A
+  // verified delta rejected by prepare() must never be downloaded again here.
+  async function* transactionArchives(packages, target, validating) {
+    if (!packages.length) return;
+    const temp = Paths.tempDir();
+    const cache = path.join(temp, 'fufumidi-update');
+    const dir = path.join(cache, target);
+    for (const folder of [temp, cache, dir]) {
+      fs.mkdirSync(folder, { recursive: true });
+      if (!fs.lstatSync(folder).isDirectory()) throw new Error('更新缓存目录无效');
+    }
+    const resolveManifest = pkg => pkg.manifestData || packageManifest(
+      pkg.manifestUrls || DS.githubMirrorCandidates(pkg.signed.browser_download_url), pkg.file, target);
+    const downloads = [];
+    for (const pkg of packages) {
+      const dest = path.join(dir, pkg.file);
+      const stat = regularArchive(dest);
+      const manifest = stat ? await resolveManifest(pkg) : undefined;
+      if (manifest && manifest.size === stat.size) {
+        validating();
+        const verified = await verifyArchive(dest, manifest);
+        if (verified.ok) {
+          yield { pkg, dest, manifest, cached: true };
+          continue;
+        }
+      }
+      downloads.push({ pkg, dest, manifest });
+    }
+    for (const entry of downloads) {
+      if (entry.manifest === undefined) entry.manifest = await resolveManifest(entry.pkg);
+      yield entry;
+    }
+  }
+
   function assetForPlatform(release) {
     const p = process.platform, arch = process.arch;
     const assets = release.assets || [];
@@ -633,30 +684,31 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
       const database = status.mode === 'sqlite' ? status.dbPath : status.jsonPath;
       const packages = await transactionPackages(release, current);
       let state;
-      for (const pkg of packages) {
-        const { asset, signed } = pkg;
+      const validating = () => { phase = 'validating'; progress(phase); };
+      for await (const { pkg, dest, cached, manifest } of transactionArchives(packages, target, validating)) {
         try {
-          const manifest = pkg.manifestData || await packageManifest(
-            pkg.manifestUrls || DS.githubMirrorCandidates(signed.browser_download_url), pkg.file, target);
-          if (!manifest) {
-            throw new Error('Invalid signed update manifest');
+          if (!cached) {
+            if (!manifest) throw new Error('Invalid signed update manifest');
+            // Never resume through a link. Keep ordinary partial files for FastDL.
+            for (const file of [dest, dest + '.part']) {
+              const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+              if (stat && (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1))) fs.unlinkSync(file);
+              else if (stat && !stat.isFile()) throw new Error('更新文件路径已被占用');
+            }
+            const space = fs.statfsSync(path.dirname(dest));
+            if (space.bavail * space.bsize < manifest.size) {
+              return { ok: false, code: 'DOWNLOAD_SPACE', required: manifest.size };
+            }
+            phase = 'downloading';
+            progress(phase);
+            await FastDL.downloadFast({
+              urls: pkg.downloadUrls || DS.githubMirrorCandidates(pkg.asset.browser_download_url), dest, expectSize: manifest.size, label: pkg.file,
+              onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size),
+            });
+            validating();
+            const verified = await verifyArchive(dest, manifest);
+            if (!verified.ok) { fs.rmSync(dest, { force: true }); throw new Error(verified.error); }
           }
-          const dest = path.join(Paths.tempDir(), 'fufumidi-update', target, pkg.file);
-          fs.mkdirSync(path.dirname(dest), { recursive: true });
-          const space = fs.statfsSync(path.dirname(dest));
-          if (space.bavail * space.bsize < manifest.size) {
-            return { ok: false, code: 'DOWNLOAD_SPACE', required: manifest.size };
-          }
-          phase = 'downloading';
-          progress(phase);
-          await FastDL.downloadFast({
-            urls: pkg.downloadUrls || DS.githubMirrorCandidates(asset.browser_download_url), dest, expectSize: manifest.size, label: pkg.file,
-            onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size),
-          });
-          phase = 'validating';
-          progress(phase);
-          const verified = await verifyManifest({ filePath: dest, manifest });
-          if (!verified.ok) { fs.rmSync(dest, { force: true }); throw new Error(verified.error); }
           phase = 'preparing';
           progress(phase);
           state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion });
@@ -684,6 +736,7 @@ function registerUpdateIpc({ ipcMain, shell, BrowserWindow, app, path, fs, net, 
         fs.rmSync(work, { recursive: true, force: true });
         return { ok: false, code: blocker || (event.sender.isDestroyed() ? 'CHECK_FAILED' : 'TASKS_RUNNING') };
       }
+      phase = 'handoff';
       await UpdateTransaction.launch(state);
       // PowerShell cold-start can exceed 10s on a loaded/AV-scanning machine; wait longer
       // before declaring the worker dead (the worker itself still validates state/token).

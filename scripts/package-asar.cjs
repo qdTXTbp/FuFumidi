@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const {isBuiltin} = require('node:module');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const asar = require('@electron/asar');
@@ -55,7 +56,62 @@ function assemble(stage,useBuiltUi) {
   }
 }
 
+
+// Inspect the CJS graph inside the ASAR. Never use require.resolve() here:
+// an unrelated checkout node_modules could hide a missing packaged runtime.
+// Like assemble(), this supports the flat production layout in our lockfile.
+function verifyRuntimeDependencies(file) {
+  const entries=new Set(asar.listPackage(file).map(n=>n.replace(/\\/g,'/').replace(/^\/+/,'')));
+  const read=name=>asar.extractFile(file,path.normalize(name)).toString('utf8');
+  const present=name=>entries.has(name) && asar.statFile(file,path.normalize(name)).size>0;
+  const manifest=JSON.parse(read('package.json'));
+  const lock=require('../package-lock.json').packages;
+  const seen=new Set();
+  const queue=Array.from(entries).filter(n=>/^main\/.*\.[cm]?js$/.test(n));
+  queue.push(...rootFiles.filter(n=>n.endsWith('.js')));
+  const check=(name,from)=>{
+    if (!present(name)) throw Error('Missing ASAR runtime file: '+name+' (from '+from+')');
+    if (/\.[cm]?js$/.test(name) && !seen.has(name)) queue.push(name);
+  };
+  for (const [dir,info] of Object.entries(lock)) {
+    if (!dir || info.dev || dir.startsWith('node_modules/@types/')) continue;
+    const name=dir+'/package.json';
+    check(name,'package-lock.json');
+    const pkg=JSON.parse(read(name));
+    if (pkg.version!==info.version) throw Error('ASAR dependency version mismatch: '+dir);
+    // package exports may select a Node-specific CommonJS entry.
+    let entry=pkg.exports?.['.'] ?? pkg.main ?? 'index.js';
+    while (entry && typeof entry==='object') entry=entry.node ?? entry.require ?? entry.default;
+    if (typeof entry!=='string') throw Error('Review ASAR runtime entry: '+dir);
+    check(path.posix.join(dir,entry),name);
+  }
+  while (queue.length) {
+    const from=queue.pop();
+    if (seen.has(from)) continue;
+    seen.add(from);
+    if (!present(from)) throw Error('Missing ASAR runtime file: '+from);
+    for (const [,id] of read(from).matchAll(/\brequire(?:\.resolve)?\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (isBuiltin(id) || id==='electron' || id==='original-fs') continue;
+      if (id.startsWith('.')) {
+        const base=path.posix.join(path.posix.dirname(from),id);
+        const relative=[base,base+'.js',base+'.json',base+'.node',base+'/index.js'].find(present);
+        if (!relative) throw Error('Unresolved ASAR require: '+id+' from '+from);
+        check(relative,from);
+        continue;
+      }
+      const dep=id.split('/').slice(0,id.startsWith('@')?2:1).join('/');
+      if (!from.startsWith('node_modules/') && !Object.hasOwn(manifest.dependencies||{},dep)) {
+        throw Error('Undeclared ASAR runtime dependency: '+dep+' from '+from);
+      }
+      if (lock['node_modules/'+dep]?.dev) throw Error('Dev-only ASAR dependency: '+dep+' from '+from);
+      check('node_modules/'+dep+'/package.json',from);
+      if (id!==dep) check('node_modules/'+id,from);
+    }
+  }
+}
+
 function verifyArchive(file) {
+  verifyRuntimeDependencies(file);
   const names=asar.listPackage(file).map(n=>n.replace(/\\/g,'/').replace(/^\/+/,''));
   const entries=new Set(names);
   const invalid=names.find(n=>excluded(n) || /^(?:_artifacts|dist|release(?:-[^/]*)?|gpu-package[^/]*|resources|models|frontend\/node_modules|node_modules\/electron|engine\/tests)(?:\/|$)/i.test(n));
@@ -114,4 +170,4 @@ async function packApp(stage,out,useBuiltUi=false) {
 }
 
 if (require.main===module) verifyArchive(path.resolve(process.argv[2] || 'dist/fufumidi-full.asar'));
-module.exports={packApp,verifyArchive,excluded,copyTree};
+module.exports={packApp,verifyArchive,verifyRuntimeDependencies,excluded,copyTree};

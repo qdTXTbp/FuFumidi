@@ -60,6 +60,8 @@ for ($try = 1; $try -le 3 -and -not $dirOk; $try++) {
   }
 }
 if (-not $dirOk) { throw "dir build failed" }
+& node -e "require('./scripts/package-asar.cjs').verifyRuntimeDependencies('release/win-unpacked/resources/app.asar')"
+if ($LASTEXITCODE -ne 0) { throw 'Missing Windows ASAR runtime dependencies' }
 & node -e "require('./scripts/release-updates.cjs').checkGuideVoice('release/win-unpacked/resources/app.asar',{publishing:process.argv[1]==='1',withoutVoice:process.argv[2]==='1',confirmed:process.argv[3]==='1'})" ([int]$ForRelease.IsPresent) ([int]$WithoutGuideVoice.IsPresent) ([int]$ConfirmGuideVoiceRights.IsPresent)
 if ($LASTEXITCODE -ne 0) { throw 'Guide narration package check failed' }
 # 让杀软/索引器把刚落盘的句柄放掉，再做下一步的裁剪（裁剪本身也会重试 + 告警）

@@ -29,6 +29,7 @@ export function updatePrompt(release, protection) {
 }
 
 export function updateFailure(result) {
+  if (result?.code === 'UPDATE_FAILED' && result.phase === 'handoff') return t('自动更新器未能启动。请退出应用，用正式发布页的完整安装包覆盖安装。');
   if (result?.code === 'RECOVERY_REQUIRED') return t('上次回滚未完成，请先恢复应用和曲库。');
   if (result?.code === 'ROLLED_BACK_VERSION') return t('此版本曾启动失败并已回滚，请等待下一版本。');
   if (result?.code === 'PLUGIN_ACTIVE') return t('正在处理插件，请完成后重试。');

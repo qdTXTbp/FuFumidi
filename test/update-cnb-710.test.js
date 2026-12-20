@@ -85,7 +85,8 @@ function fixture(t, channel = 'stable') {
     }));
     return bytes.length;
   }
-  return { root, tag, anchor, files, calls, prepared, progress, publish, version,
+  const archive = file => path.join(temp, 'fufumidi-update', version, file);
+  return { root, tag, anchor, files, calls, prepared, progress, publish, version, archive,
     check: () => handlers['update:check'](evt, channel),
     launch: () => handlers['update:launchUpdater'](evt, channel, version) };
 }
@@ -187,4 +188,101 @@ testWin('CNB falls back to the full ZIP when the signed delta does not match loc
   assert.ok(f.progress.includes('fallback'));
   assert.deepEqual(f.prepared.map(x => x.base), [undefined]);
   assert.equal(fs.readFileSync(path.join(f.root, 'FuFumidi.exe'), 'utf8'), 'different local base');
+});
+
+testWin('restart retry revalidates the signed delta without another ZIP or download space', async t => {
+  const f = fixture(t);
+  f.publish(delta);
+  f.publish(full);
+  assert.equal((await f.launch()).code, 'CHECK_FAILED');
+  f.calls.length = f.progress.length = 0;
+  const stat = fs.statfsSync;
+  const cache = path.dirname(f.archive(delta));
+  t.mock.method(fs, 'statfsSync', (folder, ...opts) => folder === cache ? { bavail: 0, bsize: 1 } : stat(folder, ...opts));
+  assert.equal((await f.launch()).code, 'CHECK_FAILED');
+  assert.ok(f.calls.includes(f.tag(deltaManifest)));
+  assert.ok(!f.calls.some(url => url.endsWith('.zip')));
+  assert.deepEqual(f.progress, ['validating', 'preparing', 'staged']);
+  assert.deepEqual(f.prepared.map(item => item.base), [current, current]);
+
+  // Same name and size, different bytes. A rejected cache no longer bypasses space checks.
+  const bytes = fs.readFileSync(f.archive(delta));
+  bytes[50] ^= 1;
+  fs.writeFileSync(f.archive(delta), bytes);
+  assert.equal((await f.launch()).code, 'DOWNLOAD_SPACE');
+  assert.equal(f.prepared.length, 2);
+});
+
+testWin('retry after rejected delta uses the verified full archive even when the delta was discarded', async t => {
+  const f = fixture(t);
+  f.publish(delta);
+  f.files.get(f.tag(delta))[0] ^= 1;
+  f.publish(full);
+  assert.equal((await f.launch()).code, 'CHECK_FAILED');
+  assert.ok(!fs.existsSync(f.archive(delta)));
+  f.calls.length = f.progress.length = 0;
+  assert.equal((await f.launch()).code, 'CHECK_FAILED');
+  assert.ok(!f.calls.some(url => url.endsWith('.zip')));
+  assert.deepEqual(f.prepared.map(item => item.base), [undefined, undefined]);
+  assert.deepEqual(f.progress, ['validating', 'preparing', 'staged']);
+});
+
+testWin('cached delta rejected by staging falls through to the cached full ZIP without a download', async t => {
+  const f = fixture(t);
+  f.publish(delta);
+  f.publish(full);
+  fs.writeFileSync(path.join(f.root, 'FuFumidi.exe'), 'different local base');
+  assert.equal((await f.launch()).code, 'CHECK_FAILED');
+  f.calls.length = f.progress.length = 0;
+  assert.equal((await f.launch()).code, 'CHECK_FAILED');
+  assert.ok(!f.calls.some(url => url.endsWith('.zip')));
+  assert.ok(f.progress.includes('fallback'));
+  assert.deepEqual(f.prepared.map(item => item.base), [undefined, undefined]);
+});
+
+testWin('truncated, changed and hard-linked files trigger a fresh download, leaving link targets intact', async t => {
+  const f = fixture(t);
+  f.publish(full);
+  const file = f.archive(full);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const original = f.files.get(f.tag(full));
+  const changed = Buffer.from(original);
+  changed[8] ^= 1;
+  const other = path.join(f.root, 'external.zip');
+  fs.writeFileSync(other, original);
+  for (const bytes of [original.subarray(0, 8), changed, null]) {
+    f.calls.length = 0;
+    fs.rmSync(file, { force: true });
+    if (bytes) fs.writeFileSync(file, bytes);
+    else fs.linkSync(other, file);
+    assert.equal((await f.launch()).code, 'CHECK_FAILED');
+    assert.ok(f.calls.includes(f.tag(full)));
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.equal(fs.lstatSync(file).nlink, 1);
+    assert.deepEqual(fs.readFileSync(other), original);
+  }
+});
+
+testWin('a trusted cache cannot bypass a newly rejected signature or redirected version directory', async t => {
+  const f = fixture(t);
+  f.publish(full);
+  const file = f.archive(full);
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, f.files.get(f.tag(full)));
+  const original = f.files.get(f.tag(tx.MANIFEST));
+  f.files.set(f.tag(tx.MANIFEST), JSON.stringify({ ...JSON.parse(original), sig: Buffer.alloc(64).toString('base64') }));
+  assert.equal((await f.launch()).code, 'UPDATE_FAILED');
+  assert.ok(f.calls.includes(f.tag(full)));
+  assert.equal(f.prepared.length, 0);
+  f.files.set(f.tag(tx.MANIFEST), original);
+  f.calls.length = 0;
+  const external = path.join(f.root, 'external');
+  fs.renameSync(dir, external);
+  fs.writeFileSync(path.join(external, full), f.files.get(f.tag(full)));
+  fs.symlinkSync(external, dir, 'junction');
+  assert.equal((await f.launch()).code, 'UPDATE_FAILED');
+  assert.ok(!f.calls.some(url => url.endsWith('.zip')));
+  assert.equal(f.prepared.length, 0);
+  assert.deepEqual(fs.readFileSync(path.join(external, full)), f.files.get(f.tag(full)));
 });

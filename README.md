@@ -18,7 +18,9 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
-### Getting started with 7.5.1
+### Getting started with 7.5.2
+
+**7.5.2 startup fix**　If 7.5.0 or 7.5.1 fails with a missing js-yaml module or 7.0.0 keeps downloading, back up your projects and FuFumidiData, quit the app and run the full 7.5.2 installer. For portable builds, extract to a new folder and copy your data after exiting.
 
 **Fixes in 7.5.1.** You can now save a copy of a cover draft with take history. When a preview and a full render share an output path, A/B comparison drops the overwritten take. This release also fixes backward jumps in DiffSinger progress, pedal conflicts at loop boundaries and incorrect video frames when a sample loops.
 
@@ -26,7 +28,7 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 **Make a vocal arrangement.** Copy a melody to a new vocal track, choose a voicebank and render it once. Enable Render when idle to refresh changed vocals locally. Select Include project MIDI in mix to export the instrumental with the vocals. Open the sampler in Arrangement to slice a recording, sequence it to the beat and save a new track. Start voice conversion manually with recordings and voices you have permission to use.
 
-**Install or update.** Choose `FuFumidi-Setup-7.5.1.exe` for a new installation or `FuFumidi-7.5.1-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
+**Install or update.** Choose `FuFumidi-Setup-7.5.2.exe` for a new installation or `FuFumidi-7.5.2-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
 
 Save your projects and back up drafts and their source audio before opening **Settings → Updates**. Separate differential packages are available for 7.0.0 and 7.5.0. The updater checks your version and local files. If neither delta applies, it can verify a full update independently. If an older client offers only manual installation, download the installer from the official release.
 
