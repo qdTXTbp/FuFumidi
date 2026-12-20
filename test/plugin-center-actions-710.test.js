@@ -20,7 +20,7 @@ function center(plugins) {
     useAppStore: () => ({ toast: message => messages.push(message) }),
     ref: value => ({ value }), computed: getter => ({ get value() { return getter(); } }),
     useUpdateGuard: fn => { guard = fn; }, protectWrite: fn => fn(), t: key => key,
-    onMounted: noop, onBeforeUnmount: noop, watch: noop, window: { fuBridge: { plugins } },
+    onMounted: noop, onBeforeUnmount: noop, ...require('./plugin-center-fixture.cjs')(), watch: noop, window: { fuBridge: { plugins } },
   });
   return { ...ui, guard, messages };
 }

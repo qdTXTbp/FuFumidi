@@ -21,7 +21,13 @@ test('7.5 CNB mirror rejects a missing delta pair or either half before upload',
     for (const additions of [[], [delta[0]], [delta[1]]]) {
       assert.throws(() => plan(additions), /缺少发布文件 .*7\.0\.0/);
     }
-    assert.deepEqual(plan(delta).pairs.at(-1), delta);
+    if (version === '7.5.1') {
+      const current = ['FuFumidi.Update.from-7.5.0.zip', 'update-transaction-from-7.5.0.json'];
+      for (const part of [[], [current[0]], [current[1]]]) {
+        assert.throws(() => plan([...delta,...part]), /缺少发布文件 .*7\.5\.0/);
+      }
+      assert.deepEqual(plan([...delta,...current]).pairs.slice(-2), [delta,current]);
+    } else assert.deepEqual(plan(delta).pairs.at(-1), delta);
   }
 });
 

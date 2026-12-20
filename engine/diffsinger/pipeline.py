@@ -224,16 +224,25 @@ def render_phrase(cfg: Dict, on_progress=None,
                    steps=int(cfg.get('steps') or DEFAULT_STEPS),
                    variance_cfg=variance_cfg, on_progress=on_progress)
     preview = None
+    fallback_start = 55
     if (cfg.get('phrase_preview') and not cfg.get('full') and
             cfg.get('start_beat') is None and cfg.get('end_beat') is None):
         try:
             from .phrase_preview import render_preview
-            preview = render_preview(singer, phrase, providers, lang, _render, options)
+            # A failed later window may already have reported 60–95%. Resume
+            # the whole-track fallback there instead of jumping back to 55%.
+            def preview_progress(pct, message):
+                nonlocal fallback_start
+                fallback_start = max(fallback_start, pct)
+                _prog(on_progress, fallback_start, message)
+
+            preview = render_preview(singer, phrase, providers, lang, _render,
+                                     dict(options, on_progress=preview_progress))
         except Exception as error:
             # 不接受局部失败的拼接音频。整轨路径也失败时沿用其原始报错。
             warnings.append('乐句试听失败，已切换整轨渲染（%s）' % type(error).__name__)
     if preview is None:
-        samples, sr = _render(singer, phrase, providers, **options, progress_range=(55, 100))
+        samples, sr = _render(singer, phrase, providers, **options, progress_range=(fallback_start, 100))
     else:
         samples, sr = preview[:2]
 

@@ -78,11 +78,17 @@ function center(plugins) {
   const ui = vm.runInNewContext(setup + '\n({download,confirm,doInstall,cancel,loadLocal,localPlugins,openDetails,closeDetails,detailTarget,' +
     'togglePlugin,openPlugin,uiPlugin,runCommand,rollback,askUninstall,uninstallKeepSettings,doUninstall,installError,tab})', {
     ref, computed, window:{fuBridge:{plugins}}, useUpdateGuard:fn => { guard = fn; }, t:x=>x, protectWrite:fn=>fn(),
-    watch(){}, onMounted:fn=>{mount=fn;}, onBeforeUnmount:fn=>{unmount=fn;},
+    ...require('./plugin-center-fixture.cjs')(), onMounted:fn=>{mount=fn;}, onBeforeUnmount:fn=>{unmount=fn;},
     useAppStore:()=>({toast:(text, kind)=>messages.push({text,kind}), confirmDialog:async()=>true}),
   });
   mount();
-  return { ...ui, guard, unmount, messages, current:()=>ui.localPlugins.value.find(p=>p.id===id) };
+  return { ...ui, guard, unmount, messages,
+    // Installation triggers a store watcher which refreshes the tab asynchronously.
+    async doInstall() {
+      await ui.doInstall();
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    current:()=>ui.localPlugins.value.find(p=>p.id===id) };
 }
 
 function isolated(t) {

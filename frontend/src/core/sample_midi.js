@@ -24,15 +24,22 @@ export function midiVoiceRate(e,elapsed) {
   return e.initial * (e.speed / e.initial) ** (elapsed / e.glide);
 }
 
+// Frame timestamps are rational values. Rounding in a frame minus its onset
+// can put an exact boundary a few picoseconds before the next iteration.
+export function loopPosition(time,period) {
+  const phase = time % period;
+  return phase < 1e-9 || period - phase < 1e-9 ? 0 : phase;
+}
+
 // Integrate the same pitch ramp scheduled on AudioBufferSource.playbackRate.
 export function midiSourceTime(e,elapsed) {
-  if (e.granular) return e.loop ? elapsed % e.source : e.source * elapsed / e.length;
+  if (e.granular) return e.loop ? loopPosition(elapsed,e.source) : e.source * elapsed / e.length;
   let value = elapsed * e.speed;
   if (e.glide && e.initial !== e.speed) {
     const k = Math.log(e.speed / e.initial) / e.glide;
     value = e.initial * Math.expm1(k * Math.min(elapsed,e.glide)) / k + Math.max(0,elapsed-e.glide) * e.speed;
   }
-  return e.loop ? value % e.source : value;
+  return e.loop ? loopPosition(value,e.source) : value;
 }
 
 function naturalLength(e) {

@@ -4,9 +4,26 @@ export function updateTakes(takes, next) {
   const key = start == null ? 'full' : 'preview';
   // Keep at most twelve file references per mode. A reused output path can
   // never be an independent comparison, even if the take is older than A.
-  const old = takes[key]?.history || [takes[key]?.current];
-  const history = [next, ...old.filter(item => item && item.out !== next.out)].slice(0, 12);
-  return { ...takes, [key]: { current: next, previous: comparableTake(history, next), history }, selected: key };
+  // Draft v2 requires unique file references across both modes. If the
+  // output was overwritten, its former take no longer exists in either one.
+  const outputKey = file => /^[a-z]:[\\/]/i.test(file)
+    ? file.replaceAll('/', '\\').toLowerCase() : file;
+  const target = outputKey(next.out);
+  const result = { ...takes, selected: key };
+  for (const mode of ['full', 'preview']) {
+    const old = takes[mode]?.history || [takes[mode]?.current];
+    const history = old.filter(item => item && outputKey(item.out) !== target);
+    if (mode === key) history.unshift(next);
+    else if (history.length === old.length) continue;
+    if (!history.length) {
+      delete result[mode];
+      continue;
+    }
+    history.length = Math.min(12, history.length);
+    const current = history[0];
+    result[mode] = { current, previous: comparableTake(history, current), history };
+  }
+  return result;
 }
 
 export function comparableTake(history, selected) {

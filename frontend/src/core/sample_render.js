@@ -1,6 +1,6 @@
 import { sampleOutputFrames } from './sample_pattern.js';
 import { wavSource } from './wav_export.js';
-import { midiVoiceRate } from './sample_midi.js';
+import { midiVoiceRate, loopPosition } from './sample_midi.js';
 
 // Limit copies to the selected slice, never reverse the shared source in place.
 function reversedSlice(ctx, buffer, event) {
@@ -111,7 +111,7 @@ function midiVoice(ctx,data,out,when,offset,e,count) {
     const t = i*hop;
     const rate = midiVoiceRate(e,t+hop);
     const available = Math.max(0,e.source - 2*hop*rate);
-    const position = e.loop ? Math.min(available,t % e.source) : available*i/(count-1);
+    const position = e.loop ? Math.min(available,loopPosition(t,e.source)) : available*i/(count-1);
     const grain = envelope(ctx,out,when+t,2*hop,1,i ? hop : 0,i === count-1 ? 0 : hop);
     play(ctx,data,grain,when+t,offset+position,2*hop,rate);
   }

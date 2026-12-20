@@ -2,6 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
+import { getAppVersion } from '../core/version.js';
+const appVersion = ref('');
+onMounted(async () => { appVersion.value = await getAppVersion(); });
 import { lessons, morning, restoreCourse, stageOf, stages, welcome } from '../core/guide_lessons.js';
 import { COURSE_PROGRESS as KEY } from '../core/startup_profile.js';
 import { startPractice } from '../core/guide_practice.js';
@@ -208,7 +211,7 @@ onBeforeUnmount(() => {
   <section ref="panel" class="academy" role="dialog" aria-modal="true" aria-labelledby="academy-title" lang="zh-CN" @keydown.stop="trap">
     <header>
       <div>
-        <small>FUFUMIDI　/　7.1</small>
+        <small>FUFUMIDI<span v-if="appVersion">　/　{{ appVersion }}</span></small>
         <h2 id="academy-title">音乐工坊</h2>
       </div>
       <div class="progress">

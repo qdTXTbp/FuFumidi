@@ -18,15 +18,19 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
-### Getting started with 7.5.0
+### Getting started with 7.5.1
+
+**Fixes in 7.5.1.** You can now save a copy of a cover draft with take history. When a preview and a full render share an output path, A/B comparison drops the overwritten take. This release also fixes backward jumps in DiffSinger progress, pedal conflicts at loop boundaries and incorrect video frames when a sample loops.
 
 **Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a .fufumidi project before importing any files. Edit, Lyrics, Analysis and Arrangement share the project. Use Import legacy project to open .fufu files.
 
 **Make a vocal arrangement.** Copy a melody to a new vocal track, choose a voicebank and render it once. Enable Render when idle to refresh changed vocals locally. Select Include project MIDI in mix to export the instrumental with the vocals. Open the sampler in Arrangement to slice a recording, sequence it to the beat and save a new track. Start voice conversion manually with recordings and voices you have permission to use.
 
-This guide covers 7.5. Check the version on the release page before downloading. For a new installation choose `FuFumidi-Setup-<version>.exe`. Existing users can check **Settings → Updates**. The 7.5 client can discover signed differential updates on CNB and verify a full package independently if the delta fails. If an older client offers only manual installation, use the full installer from the official release.
+**Install or update.** Choose `FuFumidi-Setup-7.5.1.exe` for a new installation or `FuFumidi-7.5.1-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
 
-**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.5-course.md) and [offline manual](docs/FuFumidi-7.5-manual.html) are in Chinese. Download the HTML file to read it locally. Builds without narration retain written hints, four-beat previews and exercises.
+Save your projects and back up drafts and their source audio before opening **Settings → Updates**. Separate differential packages are available for 7.0.0 and 7.5.0. The updater checks your version and local files. If neither delta applies, it can verify a full update independently. If an older client offers only manual installation, download the installer from the official release.
+
+**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.5-course.md) and [offline manual](docs/FuFumidi-7.5-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
 
 | Task | How to start |
 | --- | --- |

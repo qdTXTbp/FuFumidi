@@ -205,7 +205,7 @@ header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
 @media print{.notes{display:block;color:#456273;margin-top:2.5rem;font-size:10pt}.toc{display:block;columns:2;column-gap:2rem;margin-top:2rem}.toc strong,.toc a{display:block;line-height:1.65;font-size:10.5pt}.toc strong{margin-top:.6rem;break-after:avoid}.lesson{font-size:12pt}.lesson h2{font-size:22pt}.lesson li{padding:.55rem 0}.lesson h3{margin-top:2rem}header{border-top:4pt solid #15345a!important;padding-top:6mm!important}header svg{max-width:130mm}body{background:white;font-size:11pt;color:#111}body>div{display:block}nav,.back,header a{display:none}main,header,section{margin:0;padding:0;background:none;color:#111}section{break-before:page}h2,h3{break-after:avoid}p,li,details{break-inside:avoid}header small{color:#111}details:not([open])>*:not(summary){display:block}details::details-content{content-visibility:visible}}
 </style>
 <div id="top"><nav aria-label="目录"><strong>使用说明书</strong>${nav}<a href="#keys">快捷键与课程路线</a>${index}</nav>
-<main><header><small>FUFUMIDI　/　7.5.0　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
+<main><header><small>FUFUMIDI　/　${JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version}　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
 <p>使用说明书与 21 节实操课　·　另附 6 个进阶练习　·　基础课约 ${time} 分钟</p>
 <p>初次使用请从第 1 课开始。按目录或 Ctrl + F 查功能，按 Ctrl + P 打印。配套练习曲可从桌面版的「帮助 → 音乐工坊」或离线网页版保存。</p>
 <a download="Morning.mid" href="data:audio/midi;base64,${midi.toString('base64')}">保存配套练习曲《晨光》 ↓</a>

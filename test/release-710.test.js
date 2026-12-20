@@ -33,7 +33,10 @@ test('NSIS original and published names are accepted, conflicting candidates nev
 });
 
 test('7.5 requires the 7.0.0 differential baseline even without configured bases', () => {
-  for (const version of ['7.5.0', '7.5.1', '7.5.0-beta.1', '7.1.0']) {
+  assert.deepEqual(release.releaseBases('7.5.1'), ['7.0.0','7.5.0']);
+  assert.deepEqual(release.releaseBases('7.5.1-beta.1','7.5.0=fixture'), ['7.0.0','7.5.0']);
+  assert.throws(() => release.checkReleaseBases('7.5.1', ''), /7\.5\.0/);
+  for (const version of ['7.5.0', '7.5.0-beta.1', '7.1.0']) {
     assert.throws(() => release.checkReleaseBases(version, ''), /7\.0\.0/);
     assert.deepEqual(release.releaseBases(version, '6.7.16=fixture'), ['7.0.0', '6.7.16']);
     assert.deepEqual(release.releaseBases(version, '7.0.0=fixture'), ['7.0.0']);

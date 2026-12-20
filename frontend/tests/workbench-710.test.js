@@ -8,6 +8,7 @@ import { renderToString } from 'vue/server-renderer';
 import { getLang, setLang } from '../src/core/i18n.js';
 import { gmDisplayName } from '../src/core/gmInstruments.js';
 import { applyMacroScript } from '../src/core/macro.js';
+import { rememberEdit, reflectEdit, runStudioEdit, studioHistory } from '../src/core/studio_history.js';
 import { previewNoteBatch, sameBatch } from '../src/core/note_batch.js';
 import { lyricOnsets, parseTimedLyrics, placePlainLyrics, planLyrics, rewriteLyrics } from '../src/core/lyric_timing.js';
 import { analyzeSong } from '../src/core/analysis.js';
@@ -47,14 +48,14 @@ test('custom macros apply every step to selected notes only, even after cleaning
 
 test('one real editor undo restores a multi-track selection and redo preserves the other notes', () => {
   const a=note(17,60), b=note(122,64), c=note(470,71);
-  const s={tpb:480,tracks:[{notes:[a,b]},{notes:[c]}]};
+  const s={studioId:'batch-history',tpb:480,tracks:[{notes:[a,b]},{notes:[c]}]};
   const before=structuredClone(s.tracks);
   const selection=new Set([a,c]);
   const canvas=handlers('components/EditorCanvas',[
     'undoStack','redoStack','HISTORY_LIMIT','HISTORY_BUDGET_BYTES','HISTORY_HUGE_BYTES','HISTORY_HUGE_KEEP',
     'HISTORY_MIN_KEEP','historySeq','tempoSnap','tempoRestore','cloneMeasured','snapshotMeta','makeAllSnapshot',
     'pushSnapshot','trimHistoryStack','restoreHistory','undo','redo','pushStateForTrack','selRef',
-  ],{song:()=>s,isMultiEdit:()=>true,selection,previewBase:null,afterEdit:noop,nextTick:noop,ccDrawLane:noop},
+  ],{rememberEdit,reflectEdit,song:()=>s,isMultiEdit:()=>true,selection,previewBase:null,afterEdit:noop,nextTick:noop,ccDrawLane:noop},
   'undo,redo,undoStack,pushStateForTrack,selRef');
   canvas.notifyExternalEdit = noop;
   const editor=handlers('views/ViewEdit',['buildBatch','batch','commitBatch'],{
@@ -72,6 +73,11 @@ test('one real editor undo restores a multi-track selection and redo preserves t
   canvas.undo();
   assert.deepEqual(s.tracks,before);
   canvas.redo();
+  assert.deepEqual(s.tracks,after);
+  assert.deepEqual(studioHistory(s).undo.map(entry=>entry.kind),['midi']);
+  assert.equal(runStudioEdit(s,'undo'),true);
+  assert.deepEqual(s.tracks,before);
+  assert.equal(runStudioEdit(s,'redo'),true);
   assert.deepEqual(s.tracks,after);
 });
 

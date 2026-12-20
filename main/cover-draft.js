@@ -86,9 +86,9 @@ function cleanVersions(raw) {
           take.stamps[field] = stamp;
         }
       }
-      const key = fileKey(take.out);
-      if (seen.has(key)) throw new Error(INVALID);
-      seen.add(key);
+      const outputKey = fileKey(take.out);
+      if (seen.has(outputKey)) throw new Error(INVALID);
+      seen.add(outputKey);
       return take;
     });
   }

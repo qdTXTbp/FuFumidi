@@ -138,7 +138,15 @@ export function applyMidiTake(track,take) {
     const affected = new Set(take[lane].map(key));
     const prior = (track[lane] || []).filter(e =>
       take.mode !== 'replace' || e.tick < start || e.tick >= end || !affected.has(key(e)));
-    patch[lane] = prior.concat(take[lane].map(e=>({...e,tick:start+e.tick}))).sort(byTick);
+    // The synthetic pedal-up at the exclusive loop end must not override a
+    // physical pedal event that already starts the next section on that tick.
+    const boundary = new Set();
+    if (lane === 'ccs') {
+      for (const c of prior) if (c.tick === end) boundary.add(key(c));
+    }
+    const recorded = take[lane].filter(e =>
+      !(start + e.tick === end && e.cv === 0 && [64,66,69].includes(e.cc) && boundary.has(key(e))));
+    patch[lane] = prior.concat(recorded.map(e=>({...e,tick:start+e.tick}))).sort(byTick);
     // An explicit program event later in the song suppresses the MIDI
     // encoder's implicit track preset. Keep the original sound before it.
     if (lane === 'events' && take.events.some(e=>e.type==='program') &&

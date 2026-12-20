@@ -15,6 +15,7 @@ function handlersFor(installer) {
     '../plugin-host': class { setRoots() {} loadAll() {} list() { return []; } },
     '../plugin-contract': {},
     './paths': {},
+    './fast-download': () => ({}),
     './plugin-registry': { recover() {} },
     './plugin-install': { cleanupTrash() {}, ...installer },
     semver: { valid: value => value },
