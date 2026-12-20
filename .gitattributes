@@ -13,6 +13,17 @@
 # POSIX 侧脚本与 CI 一律 LF
 *.sh text eol=lf
 
+# Match RVC sources to release bytes on Windows. Vendored files stay binary-safe.
+engine/engine_cover.py text eol=lf
+engine/engine_rvc.py text eol=lf
+engine/cover_segments.py text eol=lf
+engine/cover_mix.py text eol=lf
+engine/rvc/adapter.py text eol=lf
+engine/rvc/audio_stream.py text eol=lf
+engine/rvc/resources.py text eol=lf
+engine/rvc/compat/configs/__init__.py text eol=lf
+engine/rvc/compat/configs/config.py text eol=lf
+
 # 二进制：禁止任何行尾/编码转换（体积大，改一个字节就要重下整包）
 *.exe binary
 *.dll binary
