@@ -33,7 +33,8 @@ test('file and directory grants are isolated, bounded to a source and expire whe
   const dir=await temporary(t), file=path.join(dir,'input.png');
   await fs.writeFile(file,'1');
   const first=grants(), second=grants(), token=first.add(await identify(file));
-  assert.equal((await first.use(token.id)).path,file);
+  // Windows hosted runners can expose a short 8.3 alias in os.tmpdir().
+  assert.equal((await first.use(token.id)).path,await fs.realpath(file));
   await assert.rejects(second.use(token.id));
   await assert.rejects(first.use(token.id,true));
   await fs.appendFile(file,'2');

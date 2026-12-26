@@ -73,5 +73,13 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
 .rail-tool:hover { color: var(--ink); background: var(--surface); }
 .primary-rail .rail-dot { --dot-size:43px; height:46px; width:44px; flex-shrink:0; padding:0; margin-bottom:var(--sp-1); }
 @media (max-width: 900px) { .rail-label { display: none; } }
-@media (max-height: 700px) { .primary-rail { overflow-y:auto; scrollbar-width:none } .rail-items, .rail-tool { flex-shrink:0 } }
+/* The actual available height also depends on the player, UI scale and font. */
+.primary-rail { min-height:0; overflow-y:auto; scrollbar-width:none; }
+.rail-items, .rail-tool { flex-shrink:0; }
+@media (max-height: 780px) {
+  .primary-rail, .rail-items { gap:2px; }
+  .primary-rail { padding-block:4px; }
+  .rail-item { height:41px; }
+  .rail-logo, .primary-rail .rail-dot { margin-bottom:0; }
+}
 </style>
