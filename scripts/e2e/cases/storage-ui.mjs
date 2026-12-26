@@ -1,4 +1,4 @@
-// E2E：P1-9 存储治理页 —— 分类占用表、总计、曲库 protected、刷新。
+// E2E：存储治理页的分类占用、总计、重要数据保护标识和刷新。
 
 export default async function (app) {
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000, message: 'E2E 测试钩子已注册' });
@@ -18,7 +18,8 @@ export default async function (app) {
   app.assert(info.areas >= 8, '分类行数 >= 8，实际 ' + info.areas);
   app.assert(info.text.indexOf('总计') >= 0, '有总计');
   app.assert(info.text.indexOf('曲库') >= 0, '曲库类别出现');
-  app.assert(info.text.indexOf('不可清理') >= 0, '曲库标记为不可清理');
+  app.assert(await app.eval('document.querySelector("[data-area=midi] .st-kind.k-protected")?.innerText.trim()==="重要数据"'), '曲库标为重要数据');
+  app.assert(await app.eval('document.querySelector(".st-note")?.innerText.includes("保留模型、声库、草稿和曲库")'), '快速清理保留曲库');
   const before = info.text;
   await app.eval("(() => { const b = [...document.querySelectorAll('[data-guide=storage-panel] button')].find((x) => x.innerText.trim() === '刷新'); if (b) b.click(); return !!b; })()");
   await new Promise((r) => setTimeout(r, 500));

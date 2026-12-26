@@ -151,6 +151,24 @@ function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine, readS
     finally { if (file) await file.close(); }
   });
   // 读取本地文件（转录结果回载）——异步 + 大小上限，避免阻塞主进程
+  ipcMain.handle('score:readFile', async (_event, file) => {
+    if (typeof file !== 'string' || !/\.(xml|musicxml|mxl)$/i.test(file)) return {error:'MusicXML · file type'};
+    let h;
+    try {
+      h = await fs.promises.open(file, 'r');
+      const stat = await h.stat();
+      if (!stat.isFile() || !stat.size || stat.size > 96*1024*1024) return {error:'MusicXML · 1 B – 96 MiB'};
+      const bytes = Buffer.alloc(stat.size);
+      let pos = 0;
+      while (pos < bytes.length) {
+        const {bytesRead} = await h.read(bytes,pos,bytes.length-pos,pos);
+        if (!bytesRead) throw new Error('MusicXML · incomplete read');
+        pos += bytesRead;
+      }
+      return {bytes};
+    } catch (e) { return {error:'MusicXML · '+(e.code || e.message)}; }
+    finally { await h?.close(); }
+  });
   ipcMain.handle('file:readBinary', async (_e, p, maxBytes) => {
     try {
       const st = await fs.promises.stat(p);

@@ -22,6 +22,7 @@ function pruneOmrRuns(fs, path) {
 
 
 function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawnEngine }) {
+  require('./score-stream').registerPageJobs({ipcMain,dialog,app});
   ipcMain.handle('score:exportPngZip', async (evt, opts) => {
     try {
       if (!opts || !Array.isArray(opts.tiles) || !opts.tiles.length) return { ok: false, error: 'empty tiles' };
@@ -158,6 +159,7 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
     }
   });
 
+  ipcMain.handle('score:pdfRange', (_e, payload) => require('./score-pdf').pdfRange(payload));
   ipcMain.handle('score:cancel', () => {
     if (!activeRun) return { ok: false, error: '没有正在进行的识别' };
     activeRun.canceled = true;
@@ -217,6 +219,11 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
         return resolve({ ok: false, error: '不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。', errorCode: 'mixed', kind: kinds[0] });
       }
       const kind = kinds[0];
+      if(opts.previewRaster&&kind==='raster'&&items.every(item=>item.path&&!item.pages))
+        return resolve({ok:false,previewRaster:true,inputs:items,fileName:name,names,kind});
+      if (opts.sharedReader && (kind === 'score' || kind === 'midi')) {
+        return resolve({ok:true, direct:true, kind, inputs:items, names});
+      }
 
       // PDF：主进程没有栅格化能力（Electron 的 PDF 插件翻页拿不到），
       // 交回渲染进程用 pdf.js 渲染成 PNG 再调一次（多选时逐个 PDF 都要渲）。
@@ -238,12 +245,13 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
       // 栅格页（PDF 由渲染进程栅格化后送过来）：落成 PNG 文件，保持用户选择的先后顺序
       const inputs = [];
       let pageNo = 0;
-      let truncated = false;
+      // The page desk stages a single page per call. Reject oversized legacy
+      // payloads explicitly instead of silently returning a shortened score.
       const MAXP = 60;
       for (const it of items) {
         if (it.pages && it.pages.length) {
           for (const b64 of it.pages) {
-            if (pageNo >= MAXP) { truncated = true; break; }
+            if (pageNo >= MAXP) return resolve({ok:false,errorCode:'page-cap',error:'Too many images per request'});
             pageNo += 1;
             const p = path.join(work, 'page-' + String(pageNo).padStart(3, '0') + '.png');
             fs.writeFileSync(p, Buffer.from(b64, 'base64'));
@@ -252,7 +260,6 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
         } else {
           inputs.push(it.path);
         }
-        if (truncated) break;
       }
       // MusicXML 解析器一次只吃一个文件：多选时只转第一个并如实回报
       const multiOnlyFirst = kind === 'score' && items.length > 1;
@@ -353,7 +360,6 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       // 多选相关的如实回报（界面按 code 翻译）
       if (multiOnlyFirst) { res.warnings = (res.warnings || []).concat([{ code: 'only-first', n: items.length }]); }
-      if (truncated) { res.warnings = (res.warnings || []).concat([{ code: 'page-cap', n: MAXP }]); }
       /* pages = **未标注**的原谱页图（overlays 是同尺寸的「识别对照图」，带红圈/彩框）。
          §6.4 的「在工作台校对」要的是原谱页图当半透明底图 —— 标注图会把符头糊掉。
          两者按同一顺序一一对应（引擎按输入页顺序出 overlay-01/02…）。 */

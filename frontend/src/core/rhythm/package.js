@@ -1,6 +1,7 @@
+import { matchesLaneSpec, sixOptions } from './six.js';
 import { MODES, DEVICES, LEVELS, digest, decodeScore, MAX_NOTES } from './score.js';
 import { SCENES, chartIssues, sortEvents } from './chart.js';
-import { officialMidi, LIBRARY } from './repertoire.js';
+import { readSelection, builtInByKey } from './repertoire.js';
 
 export const LIMIT=64*1024*1024;
 export const PART=8*1024*1024;
@@ -96,19 +97,19 @@ function cleanPart(raw) {
 }
 // Whitelist fields, drop any privileged identifiers or injected metadata.
 export function cleanChart(c){
-  if(c?.schema!==1||!MODES.includes(c.mode)||typeof c.musicKey!=='string'||!/^[a-f0-9]{64}\.\d{1,5}$/.test(c.musicKey)||
+  if(c?.schema!==1||!matchesLaneSpec(c)||!MODES.includes(c.mode)||typeof c.musicKey!=='string'||!/^[a-f0-9]{64}\.\d{1,5}$/.test(c.musicKey)||
       !Array.isArray(c.variants)||c.variants.length>32||!Array.isArray(c.extras)||c.extras.length>MAX_NOTES||
       !Number.isInteger(c.version)||c.version<1||!Number.isInteger(c.goal)||c.goal<1||c.goal>100||
       (c.manualBpm!=null&&c.manualBpm!==0&&(!Number.isFinite(c.manualBpm)||c.manualBpm<20||c.manualBpm>400))||
       !label(c.title)||!SCENES.includes(c.scene))throw Error('invalidChart');
   const variants=c.variants.map(v=>{
     if(!v||!label(v.id,64)||v.device!=null&&v.device!==''&&!DEVICES.includes(v.device)||
-      v.level!=null&&v.level!==''&&(!LEVELS.includes(v.level)||v.level==='original')||(!v.device&&!v.level))
+      v.level!=null&&v.level!==''&&(!LEVELS.includes(v.level)&&!['easy','hard','adaptive'].includes(v.level))||(!v.device&&!v.level))
       throw Error('invalidChart');
     return {device:v.device||'',level:v.level||'',id:label(v.id,64),...cleanPart(v)};
   });
   if(new Set(variants.map(v=>v.id)).size!==variants.length||new Set(variants.map(v=>v.device+':'+v.level)).size!==variants.length)throw Error('invalidChart');
-  return {schema:1,mode:c.mode,source:'custom',title:label(c.title),author:label(c.author,96),
+  return {schema:1,...(c.lanes===6?sixOptions(c):{}),...(LEVELS.includes(c.level)?{level:c.level}:{}),mode:c.mode,source:'custom',title:label(c.title),author:label(c.author,96),
     description:label(c.description,240),scene:c.scene,version:c.version,musicKey:c.musicKey,
     manualBpm:Number(c.manualBpm)||0,sequence:Number(c.musicKey.split('.')[1]),goal:c.goal,
     variants,...cleanPart(c),
@@ -162,10 +163,8 @@ export async function openPack(data,readLocal,expected){
       JSON.stringify(expected.parts)!==JSON.stringify(assets.flatMap(a=>a.parts))))throw Error('badHash');
   let bytes=raw.midi?bytes64(raw.midi):await readLocal?.(chart.musicKey);
   if(!bytes && !raw.midi){
-    for(const entry of LIBRARY){
-      const candidate=officialMidi(entry.id);
-      if((await digest(candidate))+'.0'===chart.musicKey){bytes=candidate;break;}
-    }
+    const entry=builtInByKey(chart.musicKey);
+    if(entry)bytes=await readSelection(entry.id);
   }
   const record={id:raw.id,kind:raw.kind,version:raw.version,hash,chart,credit:label(raw.credit,200),assets,midiHash:'',
     duration:Number.isSafeInteger(raw.duration)&&raw.duration>0&&raw.duration<=86400000?raw.duration:0};
@@ -185,10 +184,8 @@ export async function openPack(data,readLocal,expected){
 export async function localMidiFor(record,readLocal){
   let bytes=await readLocal(record);
   if(!bytes && record.kind==='light'){
-    for(const e of LIBRARY){
-      const candidate=officialMidi(e.id);
-      if((await digest(candidate))+'.0'===record.chart.musicKey)return candidate;
-    }
+    const entry=builtInByKey(record.chart.musicKey);
+    if(entry)return readSelection(entry.id);
   }
   if(!bytes)throw Error('needMidi');
   return bytes;

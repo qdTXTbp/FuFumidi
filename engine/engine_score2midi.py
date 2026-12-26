@@ -32,6 +32,8 @@ import json
 import os
 import sys
 import zipfile
+import re
+import codecs
 import xml.etree.ElementTree as ET
 
 #: 与其它引擎一致的输出协议（主进程解析这两行前缀）
@@ -86,35 +88,72 @@ def _int(s, default=0):
             return default
 
 
+SCORE_MAX = 96 * 1024 * 1024
+
+
+def _safe_xml(text):
+    if '\x00' in text or '\ufffd' in text or re.search(r'<!ENTITY\b|<!DOCTYPE[^>]*\[', text, re.I):
+        raise ValueError("MusicXML: invalid XML characters or DTD subset")
+    return re.sub(r'<!DOCTYPE\s+[^>]*>', '', text, flags=re.I)
+
+
+def _decode_score(data):
+    guess = None
+    if data.startswith((b'\xff\xfe', b'<\0')):
+        guess = 'utf-16-le'
+    elif data.startswith((b'\xfe\xff', b'\0<')):
+        guess = 'utf-16-be'
+    elif data.startswith(b'\xef\xbb\xbf'):
+        guess = 'utf-8'
+    start = data[:1024].decode(guess or 'utf-8', 'ignore').lstrip('\ufeff')
+    match = re.match(r"""\s*<\?xml\s+[^?]*?encoding\s*=\s*['"]([^'"]+)""", start, re.I)
+    enc = codecs.lookup(match[1]).name if match else (guess or 'utf-8')
+    if enc == 'utf-16' and guess in ('utf-16-le', 'utf-16-be'):
+        enc = guess
+    if enc not in ('ascii', 'utf-8', 'utf-16-le', 'utf-16-be', 'shift_jis', 'gb18030', 'gb2312', 'gbk', 'iso8859-1', 'cp1252') or (guess and enc != guess):
+        raise ValueError("MusicXML: unsupported or conflicting encoding " + enc)
+    return _safe_xml(data.decode(enc).lstrip('\ufeff'))
+
+
 def read_score_bytes(path):
-    """读乐谱文件 → (xml 文本, 说明)。支持 .mxl（zip 包）与裸 .xml/.musicxml。"""
-    with open(path, "rb") as f:
-        raw = f.read()
-    if raw[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            names = z.namelist()
-            target = ""
-            root = ""
-            if 'META-INF/container.xml' in names:
-                try:
-                    c = ET.fromstring(z.read('META-INF/container.xml'))
-                    for rf in c.iter():
-                        if _localname(rf.tag) == 'rootfile':
-                            root = rf.get('full-path') or ''
-                            if root:
-                                break
-                except Exception:
-                    root = ''
-            if root and root in names:
-                target = root
-            else:
-                cand = [n for n in names if n.lower().endswith(('.xml', '.musicxml'))]
-                target = cand[0] if cand else ''
-            if not target:
-                raise ValueError("mxl 包里找不到 MusicXML（container.xml 与 .xml 都没有）")
-            data = z.read(target)
-            return data.decode("utf-8", "replace"), ("mxl:" + target)
-    return raw.decode("utf-8", "replace"), "xml"
+    if not 0 < os.path.getsize(path) <= SCORE_MAX:
+        raise ValueError("MusicXML: 1 B – 96 MiB")
+    with open(path, 'rb') as f:
+        raw = f.read(SCORE_MAX + 1)
+    if len(raw) > SCORE_MAX:
+        raise ValueError("MusicXML > 96 MiB")
+    if raw[:2] != b'PK':
+        return _decode_score(raw), 'xml'
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names = z.namelist()
+        if len(set(names)) != len(names) or len(names) > 2048:
+            raise ValueError('MXL: duplicate or too many entries')
+        total = 0
+        for item in z.infolist():
+            total += item.file_size
+            if (re.search(r'(^/|\\|:|\0|(?:^|/)\.\.?(?:/|$))', item.orig_filename)
+                    or item.flag_bits & 1 or item.compress_type not in (0, 8)
+                    or item.file_size > SCORE_MAX or total > SCORE_MAX * 2
+                    or item.file_size > max(2097152, item.compress_size * 500)):
+                raise ValueError('MXL: unsafe entry or size limit')
+        if 'META-INF/container.xml' in names:
+            if z.getinfo('META-INF/container.xml').file_size > 1048576:
+                raise ValueError('MXL container > 1 MiB')
+            c = ET.fromstring(_decode_score(z.read('META-INF/container.xml')))
+            group = _child(c, 'rootfiles')
+            if _localname(c.tag) != 'container' or group is None:
+                raise ValueError('MXL container')
+            target = next((el.get('full-path') for el in _children(group, 'rootfile')
+                           if el.get('full-path') in names and (not el.get('media-type')
+                           or re.search(r'musicxml|application/xml|text/xml', el.get('media-type'), re.I))), None)
+        else:
+            candidates = [n for n in names if not n.lower().startswith('meta-inf/') and n.lower().endswith(('.xml', '.musicxml'))]
+            target = candidates[0] if len(candidates) == 1 else None
+            if target:
+                _warn('MXL: missing META-INF/container.xml')
+        if not target:
+            raise ValueError('MXL: missing or ambiguous rootfile')
+        return _decode_score(z.read(target)), 'mxl:' + target
 
 
 def parse_musicxml(text):
@@ -122,9 +161,11 @@ def parse_musicxml(text):
 
     返回 `{parts: [{name, notes: [{start, end, midi, vel}], staves}], tempos, times, keys, tpb}`
     """
-    root = ET.fromstring(text)
+    root = ET.fromstring(_safe_xml(text))
     # 根可能是 score-partwise（主流）或 score-timewise；timewise 先按小节拆再拼
     tag = _localname(root.tag)
+    if tag not in ("score-timewise", "score-partwise"):
+        raise ValueError("MusicXML: unsupported root " + tag)
     if tag == "score-timewise":
         parts = _timewise_to_partwise(root)
     else:
@@ -167,13 +208,15 @@ def parse_musicxml(text):
                 or ('Part %d' % (pi + 1)))
         notes = []
         cursor = 0                       # 全局 tick 游标（跨小节连续）
-        divisions = divisions
+        bar_ticks = 4 * tpb
+        divisions = 1
         open_ties = {}                   # (voice, midi) -> 正在延长的音符 dict
         cur_vel = 0                      # 最近的力度记号（<sound dynamics> / <dynamics>）
         measure_start = 0
         measure_lens = []                # 每个小节被算成多长（Audiveris 不知道拍号时按内容定长）
         for mi, m in enumerate(_children(part, 'measure')):
             measure_start = cursor
+            furthest = 0
             cur = 0                      # 小节内游标（backup/forward 作用在它上面）
             voice_max = {}               # 每个声部在本小节里走到哪（用于结尾对齐，可不用）
             last_note = None             # 供 <chord/> 用
@@ -187,12 +230,14 @@ def parse_musicxml(text):
                     if tm is not None:
                         beats = _int(_text(tm, 'beats'), 4) or 4
                         bt = _int(_text(tm, 'beat-type'), 4) or 4
+                        bar_ticks = round(4 * beats * tpb / bt)
                         times.append({'tick': measure_start + cur, 'beats': beats, 'beatType': bt})
                     ky = _child(el, 'key')
                     if ky is not None:
                         keys.append({'tick': measure_start + cur, 'fifths': _int(_text(ky, 'fifths'), 0)})
                     continue
                 if t == 'backup':
+                    furthest = max(furthest, cur)
                     cur = max(0, cur - _dur_ticks(el, divisions, tpb))
                     continue
                 if t == 'forward':
@@ -261,8 +306,8 @@ def parse_musicxml(text):
                 vel = max(1, min(127, vel + art_vel))
                 tie_start = _has_tie(el, 'start')
                 tie_stop = _has_tie(el, 'stop')
-                key = (voice, midi)
-                if tie_stop and key in open_ties and not is_chord:
+                key = (_text(el, "staff","1"), voice, midi)
+                if tie_stop and key in open_ties and open_ties[key]['end'] == measure_start + start:
                     # 连音线的后半段：并进前一个音，不加新音
                     prev = open_ties[key]
                     prev['end'] = max(prev['end'], measure_start + start + snd_ticks)
@@ -289,9 +334,10 @@ def parse_musicxml(text):
                 if not is_chord and not is_grace:
                     cur += ticks
                 last_note = {'start': start, 'midi': midi}
-            # 未闭合的连音线（谱面没写 stop）：就地收尾
-            open_ties.clear()
-            cursor = measure_start + cur
+            span = max(cur, furthest)
+            if not span and m.get("implicit") != "yes":
+                span = bar_ticks
+            cursor = measure_start + span
             measure_lens.append(cursor - measure_start)
         notes.sort(key=lambda n: (n['start'], n['midi']))
         staves = 1
@@ -464,17 +510,18 @@ def _has_tie(el, kind):
 
 
 def _timewise_to_partwise(root):
-    """score-timewise → 按 part 归并（少见格式，做个兜底）。"""
-    by_id = {}
-    order = []
-    for m in _children(root, 'measure'):
-        for p in _children(m, 'part'):
-            pid = p.get('id') or ('P%d' % (len(order) + 1))
-            if pid not in by_id:
-                by_id[pid] = ET.Element('part', {'id': pid})
-                order.append(pid)
-            by_id[pid].append(p)
-    return [by_id[k] for k in order]
+    rows = _children(root, 'measure')
+    ids = dict.fromkeys(p.get('id') for m in rows for p in _children(m, 'part'))
+    if None in ids or len(rows) * len(ids) > 250000:
+        raise ValueError('MusicXML: invalid part id / too many measures')
+    parts = {pid: ET.Element('part', {'id': pid}) for pid in ids}
+    for row in rows:
+        group = {p.get('id'): p for p in _children(row, 'part')}
+        for pid, part in parts.items():
+            bar = ET.SubElement(part, 'measure', row.attrib)
+            if pid in group:
+                bar.extend(group[pid])
+    return list(parts.values())
 
 
 def write_midi(parsed, out_path):

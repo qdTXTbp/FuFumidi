@@ -35,7 +35,36 @@ export const RHYTHM_SCENES = {
   storm:['#0e163c','#37689b','#a2fafb','#0e4463','#0d1843'],
   tide:['#102665','#266ac1','#ffcf80','#264985','#0c2053']
 };
+// Artwork inks for the six editable stage presets. UI chrome uses the active app theme.
+export const RHYTHM_STAGE_COLORS = [
+  ['#061e43','#184a73','#78eaff','#c2b5ff','#eef9ff'],
+  ['#161133','#382865','#c0dbff','#ebaaff','#f4edff'],
+  ['#351d21','#77442d','#ffe5ba','#ffd16b','#fff4d4'],
+  ['#4d395b','#b8748f','#a7e4ff','#ffd4e9','#fffaff'],
+  ['#090c1a','#1b203e','#51ffba','#ff63ad','#edfff9'],
+  ['#19283e','#385876','#dbf6ff','#ffddad','#fff8de'],
+  ['#0a2430','#0e5f48','#9ffad1','#ffefa4','#faffee'],
+  ['#3b2116','#a46536','#f5bc68','#ffeec5','#fffbdf'],
+  ['#321e42','#963856','#ffbbca','#ffdf92','#fff0f0'],
+  ['#073b40','#4e7962','#a9edec','#e3ffd0','#f5fffb'],
+  ['#26112b','#632047','#ffa69f','#ffe6bc','#fff1d5'],
+  ['#042842','#126193','#8be6ff','#a3ffe4','#e7fcff'],
+  ['#132b50','#3a7592','#baecff','#d6e2ff','#f6fbff'],
+  ['#042147','#23557b','#ffe693','#9eefff','#fff9e2'],
+  ['#0b2523','#16795c','#76fadf','#e3ff96','#eefff0'],
+  ['#401927','#aa4939','#ff945b','#ffe998','#fff0db'],
+  ['#110e36','#622db6','#c3adff','#f3a5ff','#f4efff'],
+  ['#290a21','#a12830','#ff666e','#ffbe83','#fff6d5'],
+  ['#24223a','#604871','#b1edff','#f6ceff','#edf6ff'],
+  ['#080f30','#193c62','#90e8ff','#ff8ed3','#f0faff'],
+  ['#191a42','#3e4f8b','#e4cbff','#a8f3fe','#fffad9'],
+  ['#0b272c','#23613f','#a2eaa2','#fbe697','#fff4c8'],
+  ['#1a0c28','#542758','#ff9745','#db9dff','#fff5cc'],
+  ['#143446','#3a6571','#90f1ff','#b1f6d9','#f2fffa'],
+  ['#111838','#454680','#eff8ff','#eeccfb','#fff7ef']
+];
 export const RHYTHM_INK = {
+  missCore:'#d25755', missRing:'#ff967f', missText:'#ff6d60', noteWhite:'#fffefa',
   sailLight:'#fff3d4', sailShade:'#e9f7ff', stone:'#f4f3e9', tower:'#e6e6ff',
   frost:'#89cde966', snow:'#e5faff', star:'#fffbe7ab', cloud:'#fff4ee28',
   reflection:'#dbffff38', shell:'#f3d6bd', rain:'#c1faff61', cyan:'#70f1ff',
@@ -187,3 +216,54 @@ export function semPalette() {
     info: cssVar('--t-info', '#5ac8fa'),
   };
 }
+
+// Concert hall, painted in code and independent of the download catalogue.
+export const RECITAL_HALL = Object.freeze({
+  vault:'#080e27', sky:'#11254d', air:'#293f75', haze:'#8578a6', rose:'#f0ac9c', azure:'#5fa6cc',
+  gold:'#ffd890', dark:'#080f25', metal:'#85664c', stone:'#182848', drape:'#162a61', pearl:'#fff2cf',
+});
+// Vinyl sleeves and cover illustrations, kept legible under both shell themes.
+export const RHYTHM_LIBRARY = Object.freeze({
+  ink:'#171322', mid:'#34305e', violet:'#665699', iris:'#bca4e6', blush:'#f6cbd4',
+  grain:'#070812', plum:'#453050', record:'#181621', groove:'#59566a',
+  cream:'#fff6e8', parchment:'#f2e2bf', tobacco:'#653237', clay:'#9f4d50',
+  lemon:'#ffdf74', honey:'#ffbd52', coral:'#ff656f', ember:'#f79058', charcoal:'#33364c',
+  turquoise:'#49cbd4', surf:'#8ae8ee', mint:'#7be8cb', sage:'#438c86', spruce:'#194963',
+  steel:'#406599', ocean:'#326ab2', bay:'#279dc3', evening:'#788cda', teal:'#1b6a88',
+  sky:'#67b4f4', peach:'#ffb28e', purple:'#7048ad', petal:'#ffc4da', lilac:'#cba8fd',
+  midnight:'#101535', mauve:'#9f80b8', rose:'#d2628c', brass:'#ae7745', sand:'#ffe8ac',
+});
+
+// Canopy, skyline, ground, taps, holds, beams and highlights.
+export const RHYTHM_CONCERT_COLORS = [
+  ['#21161b','#452546','#ff91c7','#a75afa','#e53383','#ff4794','#fff6a8'],
+  ['#262d4c','#3c425e','#ffc674','#fe962d','#ed7296','#f52a7b','#fff26e'],
+  ['#1f2e4c','#23536c','#c8ff66','#c4ef32','#51e8ba','#45ffc4','#f4ffc1'],
+  ['#21354b','#4f473d','#ffc85a','#ffcb35','#ff9069','#ffb937','#fff491'],
+  ['#2a3443','#403e43','#ffba58','#ffb74a','#e34938','#f96035','#fff5ae'],
+  ['#30234a','#38306a','#66dfff','#05d9f3','#4376ff','#656bff','#9cffff'],
+  ['#30244e','#36316c','#84deff','#68f4e7','#7e96ff','#546cff','#b2ffff'],
+  ['#182b42','#323a61','#83cbff','#92cbd9','#7774fe','#3c97ff','#f599dc'],
+  ['#001431','#004855','#2cfff3','#20d8df','#ffde05','#f3ed58','#dcffdd'],
+  ['#25354e','#534953','#ffb740','#ffaa18','#e37a30','#ffb821','#fff394'],
+  ['#141844','#2b2468','#f2a3ff','#9383ed','#f883ca','#d770ff','#ffd8ff'],
+  ['#0d2244','#125362','#40ff98','#1bec8b','#95ed35','#25ffa2','#ffff9d'],
+  ['#091637','#11306b','#11abff','#1ac9ff','#4d8eff','#147bff','#72faff'],
+  ['#21314d','#373856','#ff753a','#f84b0b','#ffa217','#ffbb1b','#fff64a'],
+  ['#0c2040','#125069','#66fff8','#86fecc','#4bcefd','#11d6ed','#b1ffff'],
+  ['#17132e','#401d33','#ff6834','#fe8c13','#c22a2f','#ff5929','#ffc33e'],
+  ['#24174c','#441f7b','#f981ff','#e599ff','#8dacf8','#7777fe','#ffdcff'],
+  ['#2c0b0b','#56210f','#f87612','#e55331','#b51d22','#ff3929','#ffac25'],
+  ['#15203c','#25315a','#abeaff','#f9a8d4','#94d2e8','#55c0ff','#fff8fa'],
+  ['#202d43','#433446','#ffad25','#ffbd06','#c067da','#9835ed','#fdff77'],
+  ['#070e36','#16285a','#aac1ff','#8fa4fe','#ffd692','#ffe27c','#f5ffff'],
+  ['#170c32','#35265a','#b396ff','#e7acfd','#8dbafe','#5898ff','#f2dcff'],
+  ['#001023','#003846','#20eef1','#e9aa4e','#40cbcf','#16c9de','#aafff5'],
+  ['#342862','#393b95','#72aeff','#6ab5ff','#bca0ff','#f99afb','#cdffff'],
+  ['#070f40','#0a1a5a','#a4baff','#3578ff','#ff98b7','#fda9fe','#f2ffff'],
+  ['#031B2D','#004853','#7CFFDF','#97DDFF','#6FDFA7','#48EFC1','#BFFFF0']
+];
+export const RHYTHM_SETTINGS = Object.freeze({
+  night:'#232336',sky:'#7e8995',paper:'#eee6d8',gold:'#d9bf87',ink:'#435068',yellow:'#ffcc33',
+  slate:'#293443',mint:'#83c934',ivory:'#fffbee',snow:'#ffffff',black:'#232323',azure:'#bad4e1'
+});

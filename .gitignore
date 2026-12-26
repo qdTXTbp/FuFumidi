@@ -98,3 +98,8 @@ release-[0-9]*/
 release-unpacked[0-9]*/
 release-pack/
 /engine/vendor_capture/
+
+# Local-only MIDI supplied for the personal offline build
+/frontend/src/core/rhythm/selection.private.js
+/frontend/src/core/rhythm/selection-parts.private/
+/engine/vendor_format/

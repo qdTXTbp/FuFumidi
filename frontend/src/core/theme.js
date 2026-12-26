@@ -238,7 +238,7 @@ export function applyTheme(name, accent, mode) {
   R.setProperty('--glass-bg-strong', dark ? 'rgba(20,22,30,0.78)' : 'rgba(255,255,255,0.80)');
   R.setProperty('--glass-bg-soft', dark ? 'rgba(24,26,34,0.46)' : 'rgba(255,255,255,0.42)');
   R.setProperty('--glass-dark', dark ? 'rgba(0,0,0,0.55)' : 'rgba(14,16,22,0.68)');
-  R.setProperty('--glass-blur', 'blur(24px) saturate(1.45)');
+  // The material selector owns --glass-blur, including the zero-blur setting.
   const onAccent = onAccentColor(pal.accent);
   // 强调按钮实心色跟随主题强调色（替代纯黑/反白药丸；渐变由 --accent-grad 提供）
   R.setProperty('--btn-bg', pal.accent);

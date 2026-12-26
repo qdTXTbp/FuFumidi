@@ -28,7 +28,18 @@ def probe(path):
         if not m:
             return {"ok": False, "error": (r.stderr or "")[-200:]}
         sec = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-        return {"ok": True, "seconds": sec}
+        result = {"ok": True, "seconds": sec}
+        audio = re.search(r"Audio:[^\r\n]*?,\s*(\d+)\s*Hz,\s*([^,\r\n]+)", r.stderr or "")
+        if audio:
+            result["sampleRate"] = int(audio.group(1))
+            layout = audio.group(2).strip().lower()
+            channels = {"mono": 1, "stereo": 2, "quad": 4}.get(layout)
+            numeric = re.match(r"(\d+)(?:\.(\d+))?", layout)
+            if not channels and numeric:
+                channels = int(numeric[1]) + int(numeric[2] or 0)
+            if channels and 0 < channels <= 64:
+                result["channels"] = channels
+        return result
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}
 

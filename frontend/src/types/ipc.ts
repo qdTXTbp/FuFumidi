@@ -3,6 +3,35 @@
 // 前端 / preload / 主进程共享的请求响应类型
 // ============================================================
 
+export interface FormatFile { id:string; path:string; name:string; size:number; folder?:boolean; files?:number; sha256?:string }
+export interface FormatInfo {
+  kind: 'audio'|'video'|'archive'|'volume'|'image'|'pdf'|'office'|'subtitle'|'midi'
+  formats:string[]; preview?:string; duration?:number; codec?:string; hardware?:string[]
+  video?:Array<{width:number;height:number;fps:number;codec:string}>
+  audio?:Array<{rate:number;channels:string;codec:string}>; subs?:Array<{codec:string}>
+  width?:number; height?:number; page?:number; pages?:number; images?:number; sample?:string[]; warnings?:string[]
+  cover?:boolean; alpha?:boolean; animated?:boolean; metadata?:boolean; items?:number; uncompressed?:number
+}
+export interface FormatResult {
+  ok:boolean; canceled?:boolean; error?:string; detail?:string; files?:FormatFile[]; ignored?:{name:string;error:string}[]
+  skipped?:boolean; info?:FormatInfo; folder?:FormatFile; warnings?:string[]; pages?:number
+}
+export interface FormatRequest {
+  id:string; ids:string[]; format:string; folder:string; params?:Record<string,unknown>; policy?:'number'|'skip'
+}
+export interface FormatBridge {
+  choose():Promise<FormatResult>
+  drop(files: File[]):Promise<FormatResult>
+  release(ids:string[]):Promise<FormatResult>
+  inspect(id:string,page?:number):Promise<FormatResult>
+  folder():Promise<FormatResult>
+  run(request:FormatRequest):Promise<FormatResult>
+  cancel(id:string):Promise<FormatResult>
+  show(id:string):Promise<FormatResult>
+  media(id:string,offset:number):Promise<FormatResult & {bytes?:Uint8Array;size?:number}>
+  onProgress(cb:(data:{id:string;progress:number})=>void):()=>void
+}
+
 export type EngineMode = 'universal' | 'piano' | 'separate';
 export type PerfMode = 'quality' | 'balanced' | 'fast';
 export type GpuKind = 'cuda' | 'rocm' | 'xpu' | 'dml';
@@ -62,7 +91,13 @@ export interface EngineExecution {
   requested?: string;
   fallback?: 'UNSUPPORTED' | 'GPU_INIT' | 'GPU_MEMORY' | 'GPU_RUNTIME' | null;
 }
+export interface NoteEvidence {
+  source: 'basic-frame-mean';
+  values: [number, number, number][];
+}
+
 export interface ConvertResult {
+  note_evidence?: NoteEvidence;
   execution?: EngineExecution;
   issue?: EngineIssue;
   ok: boolean;
@@ -100,6 +135,10 @@ export interface RefineResult {
 }
 
 export interface GpuInfo {
+  capability?: string;
+  cuda_track?: 'cu126' | 'cu128' | 'cpu' | null;
+  memory_borrow?: GpuInfo['memory_plans'];
+  memory_plans?: Partial<Record<'fast' | 'balanced' | 'quality', { limit_mb: number; miros_batch: number }>>;
   available?: boolean;
   backend?: string;
   name?: string;
@@ -189,7 +228,7 @@ export interface GpuStatusResult {
   rocm?: boolean;
   selected?: GpuKind | null;
   active?: GpuKind | null;
-  packs?: { kind: GpuKind; adapter?: number; adapters?: { id:number; name:string; memory:string }[]; fits: boolean; abi: string; checked: boolean; passed: boolean; error: string; name: string }[];
+  packs?: { kind: GpuKind; track?: string; adapter?: number; adapters?: { id:number; name:string; memory:string }[]; fits: boolean; abi: string; checked: boolean; passed: boolean; error: string; name: string }[];
   xpuActive?: boolean;
   dmlActive?: boolean;
   /** 上次设备自检通过且已选中的后端 */
@@ -334,6 +373,10 @@ export interface Settings {
   ui_scale?: number;
   /** 全局界面材质：default / glass / acrylic / mica / frosted / velvet */
   ui_material?: string;
+  ui_material_blur?: number | null;
+  ui_material_opacity?: number | null;
+  wallpaper_blur?: number | null;
+  wallpaper_dim?: number;
   perf_mode?: PerfMode;
   engine_path?: string;
   engine_mode?: EngineMode;
@@ -1053,6 +1096,7 @@ export interface AudioExportResult {
 }
 
 export interface StorageArea {
+  skipped?: number;
   id: string;
   label: string;
   path: string;
@@ -1180,9 +1224,24 @@ export interface AiGenerateResult {
 export interface StudioInput {
   device: number; name: string; api: 'Windows WASAPI' | 'ASIO'; rate: number; channels: number;
 }
+export type RhythmAuthorHost = { platform: 'github'|'cnb'; repo: string };
+export interface RhythmEntry {
+  schema: 2; id: string; version: number; hash: string; kind: 'light'|'standard'|'deluxe'|'midi'|'theme'|'background'|'sfx';
+  title: string; credit: string; author: string; license: string; size: number; hosts: RhythmAuthorHost[];
+  allowMirror: boolean; minimum: string; mode?: string; musicKey?: string; sequence?: number; description?: string;
+  parts?: {hash:string;size:number}[]; media?: {hash:string;size:number;parts:string[]}[];
+  duration?: number; devices?: string[]; level?: string; lanes?: number; targets?: number; peak?: number;
+  mime?: string; parent?: string; colors?: string[]; mirror?: {state:'active'|'paused'|'withdrawn'};
+}
 export interface FuBridge {
   rhythm: {
-    catalog(): Promise<GeneralResult & { host?: string; levels?: Array<{
+    bundle(request:{entry:RhythmEntry;files:Uint8Array[]}):Promise<GeneralResult & {size?:number}>;
+    publish(request:{entry:RhythmEntry;files:Uint8Array[];confirmed:true;language:string;reviewOnly?:boolean}):
+      Promise<GeneralResult & {published?:boolean; issue?:number; state?:string}>;
+    receipt(issue:number): Promise<GeneralResult & {state?:string}>;
+    scenes():Promise<GeneralResult & {items?:Array<{id:string;title:string;region:string;by:string;size:number;width:number;height:number;installed:boolean;exists:boolean}>}>;
+    scene(op:'install'|'cancel'|'open'|'remove'|'source'|'license',id:string):Promise<GeneralResult & {data?:Uint8Array;cached?:boolean}>;
+    catalog(directory?:RhythmAuthorHost): Promise<GeneralResult & { host?: string; notice?:string; items?:RhythmEntry[]; levels?: Array<{
       id: string; title: string; version: number; mode: string; author: string;
       description: string; hash: string; size: number; kind: 'light'|'standard'|'deluxe';
       parts: {hash: string; size: number}[];
@@ -1223,6 +1282,8 @@ export interface FuBridge {
   /** P2-6 AI 生成（可选、默认关）：生成文件一律带 AI 标注 */
   ai?: {
     status(): Promise<AiStatus>;
+    help(request:{text:string;confirmed:true;revision:string}):Promise<{ok:boolean;text?:string;code?:string;truncated?:boolean;retryAt?:number}>;
+    cancelHelp(): Promise<boolean>;
     checkConfig(cmd: string, draft?: {source:string;endpoint:string;model:string;action?:string}): Promise<Pick<AiStatus, 'ready' | 'code' | 'route' | 'destination' | 'model'>>;
     credentialInfo(): Promise<{available:boolean; stored:boolean; bound:boolean}>;
     saveSettings(patch: Partial<Settings>, change: {action:'replace'|'forget'|'keep';value?:string}): Promise<GeneralResult & {code?:string}>;
@@ -1234,6 +1295,12 @@ export interface FuBridge {
   /** P1-9 存储治理：分类占用与安全清理 */
   storage?: {
     report(): Promise<StorageReport>;
+    review(request: {quick:true} | {quick:false;ids:string[]}): Promise<
+      {ok:false;code:string} | {ok:true;token:string;files:number;web:boolean;totalBytes:number;confirm:boolean;
+        rows:Array<{id:string;bytes:number;files:number;skipped:number;recycle:boolean;sample:string[]}>}>;
+    applySelection(request: {token:string;quick:boolean;confirmed?:boolean}): Promise<{
+      ok:boolean;code?:string;recovery?:string;freedBytes:number;trashedBytes:number;webBytes?:number;skipped:number;midiPaths?:string[];songIds?:string[];
+      removed:Array<{id:string;bytes:number;files:number;recycle:boolean}>}>;
     preview(scope: 'temp' | 'safe'): Promise<{ ok: false; code: 'BUSY' } | { ok: true; token: string; items: Array<{ label: string; bytes: number }>; totalBytes: number }>;
     cleanup(payload: { token: string }): Promise<{ ok: boolean; code?: 'BUSY' | 'STALE'; skipped: number; freedBytes: number; removed: Array<{ id: string; bytes: number; files: number }>; errors: string[] }>;
   };
@@ -1266,6 +1333,12 @@ export interface FuBridge {
 
   // engine
   convert(cfg: ConvertRequest): Promise<ConvertResult>;
+  publishWork(payload: {op:'begin'|'put'|'page'|'archive'|'progress'|'movie'|'frame'|'endMovie'|'finish'|'cancel'|'reveal';
+    id?:string; kind?:string; spec?:Record<string,unknown>; page?:Record<string,unknown>; data?:Uint8Array;
+    index?:number; at?:number; total?:number; value?:number; name?:string; path?:string; sha256?:string; documents?:Uint8Array[]
+  }):Promise<GeneralResult & {id?:string; free?:number; size?:number; bytes?:Uint8Array; frames?:number; path?:string;
+    detail?:string; receipt?:{size:number;sha256:string}; manifest?:Record<string,unknown>}>;
+  reviewClip(cfg: { id:string; model:string; wav:Uint8Array }): Promise<ConvertResult & {bytes?:Uint8Array}>;
   separateAudio(cfg: { id: string; audio: string; sep_model: string; [key: string]: unknown }): Promise<
     GeneralResult & { execution?: EngineExecution; outputs?: string[]; out_dir?: string; issue?: EngineIssue }
   >;
@@ -1288,7 +1361,7 @@ export interface FuBridge {
 
   // dialogs / files
   /** 音频时长（秒）。主进程用内置 ffmpeg 读头信息，不把整个文件读进渲染进程（长音频会卡死界面） */
-  audioDuration(p: string, waveform?: boolean): Promise<{ ok: boolean; seconds?: number; peaks?: number[]; pauses?: [number, number][]; fingerprint?: string; error?: string }>;
+  audioDuration(p: string, waveform?: boolean): Promise<{ ok: boolean; seconds?: number; channels?: number; sampleRate?: number; peaks?: number[]; pauses?: [number, number][]; fingerprint?: string; error?: string }>;
   pickAudio(): Promise<string | null>;
   pickAudioFiles(): Promise<string[] | null>;
   listAudioFiles(dir: string): Promise<string[]>;
@@ -1302,7 +1375,13 @@ export interface FuBridge {
   pickDirectory(opts?: { defaultPath?: string }): Promise<string | null>;
   readSoundFont(p: string): Promise<Uint8Array | null>;
   soundfonts: { list(): Promise<SoundFontItem[]> };
+  scorePdfRange(input:{path:string;start?:number;end?:number;stamp?:string}): Promise<{bytes?:Uint8Array;stamp?:string;size?:number;error?:string}>;
+  scoreToMidi(cfg:Record<string,unknown>): Promise<Record<string,unknown>>;
+  scoreCancel(): Promise<{ok:boolean;error?:string}>;
+  readScoreFile(path: string): Promise<{bytes?: Uint8Array; error?: string}>;
   pickMusicXML(): Promise<string | null>;
+  formats: FormatBridge;
+  scorePages(payload: {op: 'begin'|'append'|'seal'|'read'|'finish'|'cancel'; id?: string; mode?: 'pdf'|'png'|'zip'; name?: string; count?: number; signature?: string; index?: number; width?: number; height?: number; bytes?: Uint8Array; at?: number; length?: number; verified?: number}): Promise<GeneralResult & {id?: string; size?:number; bytes?:Uint8Array}>;
   exportScorePdf(): Promise<GeneralResult>;
   exportScorePdfPages(payload: { name: string; pages: string[]; print?: boolean }): Promise<GeneralResult>;
   /* 视频导出。opts.name = 曲名，主进程拿它当保存对话框的默认文件名（main/video.js 的 safeVideoBase
@@ -1332,6 +1411,7 @@ export interface FuBridge {
   exportScorePngZip(opts: any): Promise<GeneralResult>;
   listMidiFiles(dir: string): Promise<string[]>;
   readAudioBlock(p: string, offset: number, stamp?: string, probeOnly?: boolean): Promise<{total: number; stamp: string; bytes: Uint8Array} | null>;
+  pathForFile(file: File): string | null;
   readBinary(p: string, maxBytes?: number): Promise<ArrayBuffer | null>;
   saveWavBlock(opts: { op: 'begin'; name: string; size: number } |
     { op: 'write'; id: string; offset: number; bytes: Uint8Array } |
@@ -1444,7 +1524,7 @@ export interface FuBridge {
   pickZip(): Promise<string[] | null>;
 
   // gpu
-  gpuInstallAuto(kind?: GpuKind): Promise<GeneralResult>;
+  gpuInstallAuto(kind?: GpuKind | 'cuda-legacy'): Promise<GeneralResult>;
   gpuActivate?(kind: GpuKind, adapter?: number): Promise<GeneralResult>;
   gpuPackageUrl(kind: GpuKind): Promise<GeneralResult & { url?: string; name?: string; size?: number }>;
   gpuListPackages(): Promise<GeneralResult & { packages?: GpuPackage[] }>;

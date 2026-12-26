@@ -237,13 +237,13 @@ export const lessons = [
   {
     "id": "omr",
     "title": "从纸谱到可编辑音符",
-    "where": "创作 → 变谱",
+    "where": "创作 → 识谱",
     "route": "transcode?tab=score",
     "min": 8,
     "caption": "先把歪斜的谱面摆正，再看看小节线和休止符有没有认错。",
     "steps": [
       "已有 MusicXML 时直接导入。只有图片或 PDF 时，先在资源 → 资源管理检查识谱引擎，准备一页清晰、正向、边缘完整的谱面。",
-      "用变谱打开图片或 PDF，先识别一页。放大核对谱号、调号、拍号、声部和跨行连线，再批量处理其余页。",
+      "用识谱打开图片或 PDF，先识别一页。放大核对谱号、调号、拍号、声部和跨行连线，再批量处理其余页。",
       "与原谱逐小节比较。重点检查休止符、附点、升降号和跨页首拍。把结果导入编辑器修正，另存 MIDI。"
     ],
     "check": "在普通 4/4 的完整小节里，单声部音符和休止的时值合计四拍。弱起和复调分开判断。",
@@ -398,7 +398,7 @@ export const lessons = [
   {
     "id": "convert",
     "title": "导出音频和可视化视频",
-    "where": "创作 → 转换",
+    "where": "创作 → 渲染",
     "route": "transcode?tab=convert",
     "min": 8,
     "caption": "最后一遍检查！听听重音有没有失真，再看看画面是否合拍。",
@@ -490,7 +490,7 @@ export const lessons = [
   {
     "id": "finale",
     "title": "毕业作品 · 八小节短片",
-    "where": "创作 → 转换",
+    "where": "创作 → 渲染",
     "route": "transcode?tab=convert",
     "min": 15,
     "caption": "轮到你独立完成作品啦！从一段旋律开始，做一支自己的音乐短片。",

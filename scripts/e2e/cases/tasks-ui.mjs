@@ -28,12 +28,16 @@ export default async function (app) {
   for (const width of [1440, 1024]) {
     await app.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
     await app.waitFor('innerWidth === '+width+' && innerHeight === 720 && !!document.querySelector(".tc-panel:not(.fade-enter-active)")', { message: '抽屉和窗口完成布局' });
+    await app.waitFor('document.querySelector(".playerbar").getBoundingClientRect().bottom <= innerHeight+1', { timeout: 3000, message: '播放栏留在可视区' });
     await app.screenshot('task-drawer-' + width);
+    // The drawer overlays the main view. It must not resize that view or cover the dock.
     const fits = await app.eval(`(() => {
       const box = sel => document.querySelector(sel).getBoundingClientRect();
       const panel = box('.tc-panel'), dock = box('.tc-dock'), player = box('.playerbar'), main = box('.app-main');
       return panel.bottom <= dock.top + 1 && dock.bottom <= player.top + 1 && panel.right <= innerWidth + 1 &&
-        panel.left >= 0 && dock.width > 0 && panel.height > 0 && (innerWidth < 1251 || main.right <= panel.left + 1);
+        panel.left >= main.left && panel.top >= main.top && panel.right <= main.right + 1 &&
+        dock.width > 0 && panel.height > 0 && player.bottom <= innerHeight + 1 &&
+        Math.abs(main.width-dock.width)<=1 && getComputedStyle(document.querySelector('.tc-panel')).position==='absolute';
     })()`);
     if (!fits) console.log(await app.eval(`Object.fromEntries(['.tc-panel','.tc-dock','.playerbar','.app-main','.work-area'].map(selector=>[selector,document.querySelector(selector).getBoundingClientRect().toJSON()]))`));
     app.assert(fits, '任务栏与播放器不重叠 ' + width);

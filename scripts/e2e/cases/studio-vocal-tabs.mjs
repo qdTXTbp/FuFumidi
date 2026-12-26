@@ -40,7 +40,7 @@ export default async function (app) {
   }
   await app.navigate('#/transcode?tab=transcribe');
   await app.waitFor('!!document.querySelector(".group-body .tr-view")');
-  app.assert(await app.eval('Array.from(document.querySelectorAll(".group-tabs .gp-tab"),b=>b.dataset.view).join(",")') === 'transcribe,convert,score', 'Creation only shows its three own tabs');
+  app.assert(await app.eval('Array.from(document.querySelectorAll(".group-tabs .gp-tab"),b=>b.dataset.view).join(",")') === 'transcribe,convert,score,format', 'Creation contains the four conversion tabs and no vocal tools');
   await app.waitFor('!document.querySelector(".view-enter-active")');
   await app.screenshot('creation-desktop');
   await app.navigate('#/transcode?tab=cover');

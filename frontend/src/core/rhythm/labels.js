@@ -1,12 +1,12 @@
 import { t } from '../i18n.js';
 const labels={
   fall:'下落式',perform:'沉浸演奏',conduct:'动态指挥',story:'音乐冒险',
-  free:'自由演奏',ranked:'竞技挑战',voyage:'冒险成长',practice:'片段练习',preview:'试玩',assisted:'辅助演奏',external:'朋友的回放',
+  duet:'双人合奏',free:'自由演奏',ranked:'竞技挑战',voyage:'冒险成长',practice:'片段练习',preview:'试玩',assisted:'辅助演奏',external:'朋友的回放',
   keyboard:'电脑键盘',midi:'MIDI 键盘',pointer:'鼠标',pad:'手柄',touch:'触摸屏',
   easy:'入门',hard:'挑战',adaptive:'动态难度',original:'原谱挑战',
   follow:'完整跟奏',live:'真实演奏',wait:'等待演奏',assist:'智能辅助',
   dual:'双维度判定',strict:'严格演奏',rhythm:'娱乐跟拍',
-  library:'选曲',world:'音乐海图',studio:'谱面工坊',community:'社区关卡',history:'成绩与回放',
+  library:'选曲',themes:'谱面外观',studio:'谱面工坊',community:'社区关卡',history:'成绩与回放',
   off:'关闭',bass:'鼓组与贝斯',full:'鼓组、贝斯与和声',drums:'鼓组',
   tap:'短按',hold:'长按',cue:'起拍',cut:'收拍',step:'踏拍',echo:'回应',accent:'重音',pedal:'踏板',
   mode:'切换玩法',actor:'角色动作',effect:'舞台特效',scene:'舞台场景',camera:'镜头',caption:'字幕',
@@ -30,7 +30,8 @@ const labels={
   badCatalog:'社区目录格式不正确',downloadError:'暂时无法取得社区内容，已安装关卡可离线使用',busy:'下载进行中',
   unknownObject:'请刷新目录后重试',rights:'请确认分发授权并填写素材来源',tapMore:'请稳定跟拍至少三次',missingPart:'缺少所选演出素材的分卷',
 };
-export const label=key=>Object.hasOwn(labels,key)?t(labels[key]):String(key??'');
+export const label=key=>/^(?:[1-9]|1[0-5])$/.test(key)?'Lv.'+key:Object.hasOwn(labels,key)?t(labels[key]):String(key??'');
+export const difficultyLabel=o=>o?.rawNotes?label('original'):label(o?.level)+(o?.adaptive?' · '+label('adaptive'):'');
 export const errorText=e=>Object.hasOwn(labels,e?.message)?label(e.message):t('操作失败')+' · '+String(e?.message||e).slice(0,160);
 export const ART=['sky','sail','rain','night','citrus','glass','reed','pixel','radio','beam','storm','tide'];
 export const MODE_ICONS={fall:'roll',perform:'music',conduct:'midiOut',story:'spark'};

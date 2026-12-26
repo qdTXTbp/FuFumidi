@@ -10,13 +10,13 @@ import { useSettingsStore } from '../stores/settings';
 import { ensureAudio } from '../audio.js';
 import { encodeMidi } from '../core/midi.js';
 import { t } from '../core/i18n.js';
-import mascot from '../assets/mascot.png';
+import DotSprite from '../components/DotSprite.vue';
+const dotHover=ref(false);
 import { getAppVersion } from '../core/version.js';
 import { fmtTime } from '../core/util.js';
 // 立绘（全身，透明底）：用户要求「立绘放到工具里」—— 首页是工具内最大的静态位。
 // 小尺寸位（侧栏 38px、文档 nav 36px）用的是头像特写 build 出来的 assets/logo.png，
 // 立绘缩到那个尺寸只剩一条竖线，认不出人。
-import mascotUrl from '../assets/mascot.png';
 
 const app = useAppStore();
 const state = app;
@@ -253,7 +253,12 @@ async function openProject() {
     <ExportHistory />
     <div class="home-top">
       <section class="card home-hero brand-frame">
-        <img class="home-hero-mascot" :src="mascot" alt="" aria-hidden="true" />
+        <button class="home-hero-mascot" type="button" aria-haspopup="dialog" :aria-label="t('Dot 智能助手')"
+          :title="t('Dot 智能助手')" @click="state.ui.dotOpen=true"
+          @pointerenter="dotHover=true" @pointerleave="dotHover=false" @focus="dotHover=true" @blur="dotHover=false">
+          <DotSprite :action="dotHover?'wave':state.playing?'conduct':'idle'"/>
+          <span>Dot</span>
+        </button>
         <template v-if="currentSong">
           <div class="home-hero-top">
             <div class="home-cover"><Icon name="music" :size="26" /></div>
@@ -404,7 +409,8 @@ async function openProject() {
   box-shadow: var(--sh-2);
   min-height: 196px;
 }
-.home-hero-mascot { position: absolute; right: 10px; top: 6px; height: 176px; width: auto; max-width: 134px; object-fit: contain; pointer-events: none; user-select: none; filter: drop-shadow(0 18px 30px rgba(0, 0, 0, .35)); z-index: 0; opacity: .98; }
+.home-hero-mascot { --dot-size:136px; background:transparent; border:0; box-shadow:none; position:absolute; right:var(--sp-2); top:50%; transform:translateY(-50%); max-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:0; color:inherit; z-index:2; cursor:pointer; }
+.home-hero-mascot > span:last-child { border-radius:var(--r-sm); background:color-mix(in srgb,var(--stage-ink-1) 65%,transparent); padding:0 var(--sp-3); color:var(--on-stage); font-size:var(--fs-xs); font-weight:650; }
 .home-hero > :not(.home-hero-mascot) { position: relative; z-index: 1; }
 .home-recovery { margin: var(--sp-3) 0; padding: var(--sp-4); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .home-recovery select { min-width: 0; max-width: 100%; color: var(--text); background: var(--surface); padding: 6px; border: 1px solid var(--hairline); border-radius: var(--r-sm); }
@@ -484,5 +490,5 @@ async function openProject() {
   .home-status-actions { margin-top: 0; grid-column: 1 / -1; justify-content: flex-end; }
 }
 @media (max-width: 1100px) { .home-head { align-items: flex-start; flex-direction: column; } .home-head-actions { margin-left: 0; } }
-@media (max-width: 760px) { .home-actions { grid-template-columns: 1fr; } .home-hero { padding-right: 22px; } .home-hero-mascot { height: 150px; right: 6px; top: 4px; opacity: .55; } .home-hero-title { font-size: var(--fs-lg); } }
+@media (max-width: 760px) { .home-actions { grid-template-columns: 1fr; } .home-hero { padding-right: 22px; } .home-hero-mascot { display:none; } .home-hero-title { font-size: var(--fs-lg); } }
 </style>

@@ -824,7 +824,11 @@ const gpuRecommended = computed(() => {
   const d = gpu.detect;
   if (d?.backend === 'directml') return 'ONNX DirectML';
   if (!d || !d.vendor) return t('不可用（CPU）');
-  if (d.vendor === 'nvidia') return 'CUDA' + (d.needCu128 ? t('（cu128 · RTX 50 系）') : '');
+  if (d.vendor === 'nvidia') {
+    if (d.track === 'cpu') return 'CPU / ONNX DirectML';
+    if (d.track === 'cu126') return 'CUDA 12.6 · GTX 10 / Pascal';
+    return d.track === 'cu128' || d.needCu128 ? 'CUDA 12.8' : 'CUDA';
+  }
   if (d.vendor === 'amd') return d.backend === 'rocm' || gpu.rocmActive ? 'ROCm' : 'ONNX DirectML';
   if (d.vendor === 'intel') return 'Intel XPU';
   return t('不可用');
@@ -864,7 +868,8 @@ async function gpuLoadDetect() {
   try {
     const r = await bridge.probe();
     const g = (r && r.gpu) || {};
-    gpu.detect = { vendor: g.vendor || null, name: g.name || '', blackwell: !!g.blackwell, needCu128: !!g.need_cu128, available: !!g.available, backend: g.backend || '', archSupported: (g.arch_supported === undefined ? null : g.arch_supported), archReason: g.arch_reason || '' };
+    gpu.detect = { vendor: g.vendor || null, name: g.name || '', blackwell: !!g.blackwell, needCu128: !!g.need_cu128, available: !!g.available, backend: g.backend || '', archSupported: (g.arch_supported === undefined ? null : g.arch_supported), archReason: g.arch_reason || '',
+      track: g.cuda_track, capability: g.capability, free: g.vram_free_mb, total: g.vram_total_mb, plans: g.memory_plans };
   } catch (e) { gpu.detect = null; }
 }
 async function activatePack(kind, adapter) {
@@ -1048,7 +1053,7 @@ const FB_KINDS = [
   { id: 'quality', name: '识别或音质不对' }, { id: 'idea', name: '功能建议' }, { id: 'docs', name: '文档与文案' },
 ];
 const FB_AREAS = [
-  { id: 'transcribe', name: '转录' }, { id: 'score', name: '变谱' }, { id: 'convert', name: '转换' },
+  { id: 'transcribe', name: '转录' }, { id: 'score', name: '识谱' }, { id: 'convert', name: '渲染' }, { id: 'format', name: '格式转换' },
   { id: 'voice', name: '音色' }, { id: 'sing', name: '调教' }, { id: 'play', name: '播放' },
   { id: 'library', name: '曲库' }, { id: 'edit', name: '编辑' }, { id: 'update', name: '更新' },
   { id: 'resources', name: '资源中心' }, { id: 'other', name: '其它' },
@@ -1639,12 +1644,21 @@ onBeforeUnmount(() => {
               <div class="gpu-row"><span class="gpu-k">{{ t('推荐加速') }}</span><span class="gpu-v">{{ gpuRecommended }}</span></div>
               <div class="gpu-row"><span class="gpu-k">{{ t('安装状态') }}</span><span class="gpu-v">{{ gpu.installed }}</span></div>
               <div v-if="gpu.currentPython" class="gpu-row"><span class="gpu-k">{{ t('引擎运行时') }}</span><span class="gpu-v">Python {{ gpu.currentPython }}</span></div>
+              <div v-if="gpu.detect?.total" class="gpu-row">
+                <span class="gpu-k">{{ t('空闲显存') }}</span>
+                <span class="gpu-v">{{ gpu.detect.free }} / {{ gpu.detect.total }} MiB<span v-if="gpu.detect.capability"> · SM {{ gpu.detect.capability }}</span></span>
+              </div>
+              <div v-if="gpu.detect?.plans?.fast" class="gpu-row">
+                <span class="gpu-k">{{ t('预计分配上限') }}</span>
+                <span class="gpu-v">{{ t('低占用') }} {{ gpu.detect.plans.fast.limit_mb }} · {{ t('均衡') }} {{ gpu.detect.plans.balanced.limit_mb }} · {{ t('高性能') }} {{ gpu.detect.plans.quality.limit_mb }} MiB</span>
+              </div>
+              <div v-if="gpu.detect?.track==='cu126'" class="gpu-warn">{{ t('自动安装会选择 CUDA 12.6，实际计算通过后启用。') }}</div>
               <div v-if="gpu.detect && gpu.detect.needCu128" class="gpu-warn">{{ t('检测到 RTX 50 系（Blackwell）显卡，将自动安装 CUDA 12.8（cu128）加速包') }}</div>
               <div v-if="gpu.detect && gpu.detect.archSupported === false" class="gpu-warn">{{ gpu.detect.archReason || t('本机显卡算力不在当前 CUDA 推理包支持范围内') }}{{ t(' —— 转录/分离会自动改用 CPU（功能不受影响，只是更慢）。') }}</div>
               <div v-if="gpu.needsPython312" class="gpu-warn">{{ t('ROCm 增强包已安装，但当前引擎运行时是 Python 3.11 —— ROCm 只有 3.12（cp312）的轮子，需装好 Python 3.12 引擎运行时后才会生效（已安装但未启用）。') }}</div>
               <div v-for="pack in gpu.packs" :key="pack.kind" class="gpu-pack">
                 <div class="gpu-row">
-                  <strong>{{ gpuKindLabel(pack.kind) }}</strong>
+                  <strong>{{ gpuKindLabel(pack.kind) }}{{ pack.track ? ' · '+pack.track : '' }}</strong>
                   <span class="gpu-v">{{ !pack.fits ? t('包所需的 Python 版本') + ' ' + pack.abi
                     : gpu.active === pack.kind ? t('上次验证通过，当前已选用')
                     : pack.passed ? t('已验证，可切换') : pack.checked ? t('验证未通过') : t('尚未验证设备') }}</span>
@@ -1664,6 +1678,7 @@ onBeforeUnmount(() => {
               {{ (gpu.busy || app.gpuInstall.active) ? t('正在安装…') : t('自动选择并安装') }}
             </button>
             <div v-if="bridge?.gpuActivate" class="gpu-extra">
+              <button v-if="!gpu.detect?.blackwell && gpu.detect?.track !== 'cpu'" class="btn sm" @click="gpuAutoInstall('cuda-legacy')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 GTX 10 兼容包') }} · cu126</button>
               <button class="btn sm" @click="gpuAutoInstall('xpu')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 Intel XPU') }}</button>
               <button class="btn sm" @click="gpuAutoInstall('dml')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 ONNX DirectML') }}</button>
             </div>
@@ -1731,7 +1746,7 @@ onBeforeUnmount(() => {
           </div>
           <div style="font-size:var(--fs-sm);color:var(--text-soft);margin-bottom:4px">{{ t('标题') }}</div>
           <input v-model="fb.title" class="ov-input" maxlength="60" style="width:100%;margin-bottom:8px"
-                 :placeholder="t('一句话说清问题，例如：变谱第 2 页总是识别失败')" :aria-label="t('标题')" />
+                 :placeholder="t('一句话说清问题，例如：识谱第 2 页总是识别失败')" :aria-label="t('标题')" />
           <div style="font-size:var(--fs-sm);color:var(--text-soft);margin-bottom:4px">{{ t('症状（必填，至少 20 字）') }}</div>
           <textarea v-model="fb.symptom" class="ov-input" rows="3" style="width:100%;margin-bottom:8px"
                     :placeholder="t('发生了什么？界面上的原话、报错文本都可以贴进来')" :aria-label="t('症状（必填，至少 20 字）')"></textarea>

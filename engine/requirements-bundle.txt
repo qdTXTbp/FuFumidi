@@ -11,9 +11,7 @@
 # 由 scripts/bundle-python.js 安装到 app/python/ 内建的独立运行时中，
 # 使应用“开箱即用”，不依赖用户机器上的任何 Python / pip 包。
 #
-# 注意：torch 的安装来源由 bundle-python.js 控制——
-#   CPU 版（默认，体积小）：默认 PyPI 索引
-#   CUDA 版（--torch cuda）：走 PyTorch 官方 cu121 索引
+# Windows 发布包使用 CPU 版 PyTorch。额外加速库由设置页按显卡型号单独安装。
 
 # ---- 中文歌声合成（DiffSinger / 经典 UTAU 的汉字音素化）----
 # ★ singing/openutau/base_chinese.py 的 Romanize 用它把汉字转成无声调拼音。
@@ -48,6 +46,11 @@ soxr>=0.3.7
 soundfile>=0.12.0
 sounddevice>=0.5.1,<0.6; platform_system == "Windows"
 imageio-ffmpeg>=0.4.8
+# Local files, pages and archives. No system Office, FFmpeg or 7-Zip required.
+pypdf>=6.5,<8
+pypdfium2>=5,<6
+py7zr>=1.1.5,<2
+defusedxml==0.7.1
 
 # ---- 转录模型运行时：模型权重之外的推理包 ----
 # 漏掉这组会导致全新安装后「资源管理 → 模型运行时」自检直接报缺失：
@@ -95,8 +98,13 @@ scipy>=1.10
 tqdm>=4.60
 
 # ---- 引擎计算后端：CPU 版即可（自动调用全部 CPU 核 / GPU 可选）----
-# torch 由 bundle-python.js 按 --torch 参数选择 CPU 或 CUDA 版本安装，
-# 因此这里不写版本，避免与脚本的索引冲突。
+# 保留真实推理链路依赖。轻量版 torch 导入成功不代表 torch._dynamo / torchmetrics 能用。
+sympy>=1.13.3
+networkx>=3.2
+matplotlib>=3.8
+fonttools>=4.46
+Pygments>=2.17
+scikit-learn>=1.3
 
 # ---- 兼容性兜底 ----
 # resampy 等旧库 import pkg_resources；setuptools>=81 已移除该模块，须钉 <81

@@ -4,20 +4,48 @@ import { t } from '../core/i18n.js';
 import { label } from '../core/rhythm/labels.js';
 import { useRhythm } from '../components/rhythm/useRhythm.js';
 import Icon from '../components/Icon.vue';
+import RhythmBackdrop from '../components/rhythm/RhythmBackdrop.vue';
+import { libraryInk } from '../core/rhythm/library-art.js';
 import RhythmLibrary from '../components/rhythm/RhythmLibrary.vue';
 import RhythmSequence from '../components/rhythm/RhythmSequence.vue';
 import RhythmStage from '../components/rhythm/RhythmStage.vue';
 import RhythmResult from '../components/rhythm/RhythmResult.vue';
 const pages={
   library:RhythmLibrary,
-  world:defineAsyncComponent(()=>import('../components/rhythm/RhythmWorld.vue')),
+  themes:defineAsyncComponent(()=>import('../components/rhythm/RhythmThemes.vue')),
   studio:defineAsyncComponent(()=>import('../components/rhythm/RhythmStudio.vue')),
   community:defineAsyncComponent(()=>import('../components/rhythm/RhythmCommunity.vue')),
   history:defineAsyncComponent(()=>import('../components/rhythm/RhythmHistory.vue'))
 };
-const icons={library:'music',world:'spark',studio:'edit',community:'cloud',history:'chart'};
+const icons={library:'music',themes:'palette',studio:'edit',community:'cloud',history:'chart'};
 const keys=Object.keys(pages);
+const PublishDialog=defineAsyncComponent(()=>import('../components/rhythm/RhythmSubmit.vue'));
+const Settings=defineAsyncComponent(()=>import('../components/rhythm/RhythmSettings.vue'));
+const Guide=defineAsyncComponent(()=>import('../components/rhythm/RhythmGuide.vue'));
 const r=useRhythm();
+const guide=ref(false),wide=ref(false),panel=ref(null);
+r.showGuide=showGuide;
+function enlarge(){
+  wide.value=!wide.value;
+  nextTick(()=>{
+    const selected=view.value?.querySelector('[aria-selected="true"]');
+    selected?.scrollIntoView({block:'nearest',inline:'nearest'});
+    if(wide.value&&!view.value?.contains(document.activeElement))selected?.focus({preventScroll:true});
+  });
+}
+function escape(e){
+  if(e.code!=='Escape'||!wide.value||e.defaultPrevented||r.run||r.result||r.settingsPage||guide.value||
+    document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]'))return;
+  wide.value=false;
+}
+function showGuide(){
+  r.stopListening();guide.value=true;
+}
+function options(page){
+  guide.value=false;
+  r.stopListening();
+  if(page)r.settingsPage=page;
+}
 const visible=ref(false),view=ref(null);
 let timer;
 watch(()=>r.loading||r.preparing,busy=>{
@@ -27,8 +55,10 @@ watch(()=>r.loading||r.preparing,busy=>{
 watch(()=>r.tab,async()=>{
   await nextTick();const main=view.value?.closest('.app-main');
   if(main)main.scrollTop=0;
+  if(panel.value)panel.value.scrollTop=0;
+  view.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
 });
-onDeactivated(()=>clearTimeout(timer));
+onDeactivated(()=>{clearTimeout(timer);guide.value=false;r.settingsPage='';});
 function navigate(e,i){
   const n={ArrowLeft:(i+keys.length-1)%keys.length,ArrowRight:(i+1)%keys.length,Home:0,End:keys.length-1}[e.key];
   if(n==null)return;
@@ -36,13 +66,30 @@ function navigate(e,i){
 }
 </script>
 <template>
-  <div ref="view" class="group-page rh-scope rh-page">
+  <div ref="view" class="group-page rh-scope rh-page" :class="{'rh-expanded':wide}"
+    :data-section="r.tab" :style="libraryInk" @keydown="escape">
+    <RhythmBackdrop/>
+    <div class="rh-toolbar" :inert="r.run||r.result?true:undefined">
+      <svg class="rh-brand-disc" aria-hidden="true" viewBox="0 0 44 44" width="32" height="32">
+        <path fill="currentColor" fill-rule="evenodd" d="M21 1a20 20 0 1 0 0 40 20 20 0 0 0 0-40M21 11a10 10 0 1 0 0 20 10 10 0 1 0 0-20M21 15a6 6 0 1 0 0 12 6 6 0 1 0 0-12M21 19a2 2 0 1 0 0 4 2 2 0 1 0 0-4"/>
+        <path stroke="var(--lib-ink)" fill="none" stroke-width="1.6" d="M5 15Q7 9 14 5m-6 11q2-5 7-8m-4 9q2-4 6-6"/>
+        <path fill="var(--lib-lemon)" stroke="var(--lib-ink)" stroke-width="1.8" d="M33 19q2 11 11 13-9 1-11 12-2-11-12-12 10-2 12-13Z"/>
+      </svg>
     <div class="group-tabs rh-tabs" role="tablist" :aria-label="t('音游')" v-slide-tabs>
       <button v-for="(key,i) in keys" :key="key" :class="['gp-tab',{on:key===r.tab}]" role="tab"
         :tabindex="r.tab===key?0:-1" :aria-selected="key===r.tab" :id="'rh-tab-'+key" aria-controls="rh-panel"
         @keydown="navigate($event,i)" @click="r.setTab(key)"><Icon :name="icons[key]" :size="15"/>{{label(key)}}</button>
     </div>
-    <div class="rh-body" id="rh-panel" role="tabpanel" :aria-labelledby="'rh-tab-'+r.tab">
+    <div class="rh-tools">
+      <button type="button" class="rh-tool" @click="showGuide" :aria-label="t('演奏指南')" :title="t('演奏指南')" :disabled="!r.ready" data-rhythm-guide><Icon name="help" :size="18"/></button>
+      <button type="button" class="rh-tool" @click="options('basic')" :aria-label="t('演奏设置')" :title="t('演奏设置')" :disabled="!r.ready" data-rhythm-options><Icon name="gear" :size="18"/></button>
+      <div class="rh-split" aria-hidden="true"></div>
+      <button class="rh-tool rh-expand" :aria-label="wide?t('退出大屏'):t('大屏模式')" :title="wide?t('退出大屏'):t('大屏模式')" :aria-pressed="wide" @click="enlarge">
+        <Icon :name="wide?'back':'expand'" :size="18"/>
+      </button>
+    </div>
+    </div>
+      <div class="rh-body" ref="panel" :class="{'rh-vinyl':r.tab==='library'}" :inert="r.run||r.result?true:undefined" id="rh-panel" role="tabpanel" :aria-labelledby="'rh-tab-'+r.tab">
       <div v-if="r.error" class="rh-feedback" role="alert">
         <Icon name="warn" :size="17"/><span>{{r.error}} <template v-if="r.conflict">· {{t('小节')}} {{r.conflict}}</template></span>
         <button class="rh-btn text icon rh-push" :aria-label="t('关闭')" @click="r.error=''"><Icon name="close"/></button>
@@ -55,6 +102,9 @@ function navigate(e,i){
       <component :is="pages[r.tab]" v-if="r.ready"/>
       <div v-else class="rh-empty">{{t('正在准备曲库')}}</div>
     </div>
+    <Guide v-if="guide&&r.active&&!r.run&&!r.result" @close="options('')" @options="options"/>
+    <Settings v-if="r.active&&r.settingsPage&&!r.run&&!r.result" :r="r" @close="r.settingsPage=''"/>
+    <PublishDialog v-if="r.active&&r.publishForm" :source="r.publishForm" @close="r.publishForm=null"/>
     <RhythmSequence v-if="r.pending&&r.active" />
     <Teleport to="body">
       <Transition name="rh-fade" mode="out-in">
@@ -65,3 +115,4 @@ function navigate(e,i){
   </div>
 </template>
 <style src="../styles/rhythm.css"></style>
+<style src="../styles/rhythm-hall.css"></style>

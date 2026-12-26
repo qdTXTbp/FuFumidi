@@ -1,0 +1,734 @@
+<script setup>
+import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch, nextTick } from 'vue';
+import Icon from '../Icon.vue';
+import { rhythm } from './useRhythm.js';
+import StageBackground from './StageBackground.vue';
+import RhythmScenery from './RhythmScenery.vue';
+import RecitalGallery from './RecitalGallery.vue';
+import RecitalSwatch from './RecitalSwatch.vue';
+import RecitalExchange from './RecitalExchange.vue';
+import RecitalCoin from './RecitalCoin.vue';
+import { THEME_PRICE } from '../../core/rhythm/rewards.js';
+import { layout } from '../../core/rhythm/recital-paint.js';
+import { LAYOUTS, BURSTS, TAILS, recital } from '../../core/rhythm/recitals.js';
+import { get, save } from '../../core/rhythm/archive.js';
+import { uid } from '../../core/rhythm/score.js';
+import { readJSON, saveFile } from '../../core/rhythm/package.js';
+import { preset, THEMES, SHAPES, cleanTheme, publicBackground, themePackage, importTheme } from '../../core/rhythm/theme.js';
+import { drawSix, drawDesign, stageBackdrop, shadeMedia } from '../../core/rhythm/stage-art.js';
+import { keyName, SIX_KEYS } from '../../core/rhythm/input.js';
+import { t } from '../../core/i18n.js';
+
+const r=rhythm();
+const area=ref('cabinet'),still=ref(true),stageBox=ref(null);
+const keyLabels=computed(()=>(r.sixKeys||SIX_KEYS).map(keyName));
+const cabinet=computed(()=>area.value==='cabinet');
+const closeup=computed(()=>area.value==='rail');
+const editing=computed(()=>area.value==='edit');
+const appliedTheme=computed(()=>r.look?.theme||preset());
+const nowApplied=computed(()=>appliedTheme.value.id);
+const draft=ref(cleanTheme(r.look?.theme||preset())),bg=ref(publicBackground(r.look?.background));
+const local=shallowRef(r.look?.blob||null),background=ref(null),display=ref(null);
+const mediaInput=ref(null),themeInput=ref(null);
+const preview=computed(()=>({theme:draft.value,background:bg.value,blob:local.value}));
+const base=shallowRef(cleanTheme(draft.value)),comparison=ref(false),playing=ref(true);
+const active=ref('heads'),key=ref(3),link=ref('one'),phase=ref(670),scope=ref(r.music?'song':'global');
+const undo=ref([]),redo=ref([]),saved=ref(''),mine=ref(''),issue=ref(''),backup=shallowRef(null),busy=ref(false);
+const layer=computed(()=>draft.value.layers.find(v=>v.key===active.value));
+const originKey=v=>v.id+'/'+v.version;
+const external=ref([]);
+const pendingImport=ref('');
+const incoming=computed(()=>pendingImport.value===originKey(draft.value));
+const imported=computed(()=>incoming.value||external.value.includes(originKey(draft.value)));
+const offer=shallowRef(null),milestone=ref('');
+const redeemed=computed(()=>r.wallet.owned.length);
+const owned=computed(()=>r.hasTheme(draft.value.source));
+function explain(){
+  issue.value='';
+  offer.value={};
+}
+function protect(action,perform){
+  if(busy.value||offer.value)return;
+  milestone.value='';issue.value=saved.value='';
+  if(owned.value)return run(perform);
+  // A quote is an in-memory UI action. Never persist or reuse it across
+  // screens and never debit on preview, editing, import or cancellation.
+  offer.value={theme:snapshot(),action,perform};
+}
+async function redeem(){
+  const requested=offer.value;
+  if(!requested?.theme||busy.value||requested.theme.source!==draft.value.source||r.wallet.balance<THEME_PRICE)return;
+  const before=redeemed.value;
+  await run(async()=>{
+    if(!owned.value&&!await r.redeemTheme(requested.theme.source)){
+      issue.value=t('兑换未完成，请重试');return;
+    }
+    if(offer.value!==requested||!owned.value)return;
+    offer.value=null;
+    milestone.value=before<5&&redeemed.value>=5?t('已兑换满 5 套主题'):t('已兑换，可在本机重复使用');
+    await requested.perform();
+  });
+}
+function tryTheme(){
+  return run(()=>r.launch({preview:true,look:{
+    theme:snapshot(),background:publicBackground(bg.value),
+    blob:['image','video'].includes(bg.value.type)?local.value:null
+  }}));
+}
+const noCopy=computed(()=>imported.value&&draft.value.license==='CC BY-ND 4.0');
+const locked=computed(()=>layer.value.locked||imported.value);
+const frame=computed(()=>layer.value.frames.find(f=>f.at===phase.value));
+const labels=computed(()=>({back:t('舞台光效'),tracks:t('轨迹'),tails:t('长按条'),heads:t('音头'),caps:t('键帽'),ring:t('命中光环'),grade:t('判定文字')}));
+const shapes=computed(()=>({signature:t('主题原型'),capsule:t('圆角'),star:t('星芒'),diamond:t('菱形'),petal:t('花瓣'),pulse:t('切角'),disk:t('圆盘'),pearl:t('珍珠'),hex:t('六边形'),bud:t('花苞')}));
+const panes=computed(()=>({score:t('谱面'),layers:t('图层'),scene:t('背景'),share:t('分享')}));
+const pane=ref('score'),panel=ref(null);
+watch(pane,()=>{if(panel.value)panel.value.scrollTop=0;});
+const designs=computed(()=>({
+  line:t('平行'),arc:t('弧线'),fan:t('扇形'),
+  ripple:t('涟漪'),bloom:t('绽放'),prism:t('棱镜'),streak:t('流星'),
+  ribbon:t('丝带'),lace:t('蕾丝'),twin:t('双弦'),thread:t('丝线')
+}));
+const quiet=computed(()=>r.o.reduceMotion||r.feel?.flash===false);
+const own=computed(()=>r.themes.filter(s=>s.id===draft.value.id).sort((a,b)=>b.version-a.version));
+const media=computed(()=>bg.value.type!=='author');
+const dirty=ref(false);
+let handle=0,lastFrame=0,storageTimer,drag=null,observer;
+const snapshot=()=>cleanTheme(draft.value);
+function checkpoint(){
+  if(imported.value)return;
+  const current=snapshot();
+  if(JSON.stringify(undo.value.at(-1))!==JSON.stringify(current))undo.value=[...undo.value.slice(-49),current];
+  redo.value=[];dirty.value=true;saved.value='';
+}
+function travel(back){
+  const [from,to]=back?[undo,redo]:[redo,undo];
+  if(!from.value.length)return;
+  to.value.push(snapshot());draft.value=from.value.pop();dirty.value=true;
+}
+function setTheme(v){
+  if(dirty.value)writeDraft();
+  if(v.source!==draft.value.source)milestone.value='';
+  pendingImport.value='';
+  base.value=cleanTheme(v);draft.value=cleanTheme(v);comparison.value=false;
+  mine.value=r.themes.some(x=>originKey(x)===originKey(v))?originKey(v):'';
+  undo.value=[];redo.value=[];dirty.value=false;issue.value=saved.value='';
+  if(draft.value.license==='CC BY-ND 4.0')active.value='heads';
+}
+function copy(blank=false){
+  if(!blank&&noCopy.value)return;
+  const source=blank?preset():snapshot();
+  source.id=uid();source.version=1;
+  source.parent=blank?'':[source.author,source.name,source.parent].filter(Boolean).join(' · ').slice(0,192);
+  source.name=blank?t('新建主题'):t(source.name)+' · '+t('副本');
+  source.author='';source.license='personal';
+  if(blank){source.glow=source.particles=0;source.arc=0;for(const k of source.keys)k.shape='capsule';}
+  setTheme(source);dirty.value=true;
+}
+function setKeys(prop,val){
+  draft.value.keys.forEach((k,i)=>{
+    if(link.value==='all'||key.value===i||link.value==='hand'&&Math.floor(i/3)===Math.floor(key.value/3))k[prop]=val;
+  });
+}
+function setLayout(value){
+  draft.value.layout=value;
+  draft.value.arc=value==='line'?0:value==='arc'?4:3.45;
+}
+function editBackdrop(){
+  if(!owned.value)setTheme(appliedTheme.value);
+  openDesk('scene');
+}
+function openDesk(tab='score'){
+  area.value='edit';pane.value=tab;comparison.value=false;
+  still.value=false;playing.value=!quiet.value;
+  if(!r.music)scope.value='global';
+  nextTick(()=>{draw();panel.value?.scrollTo(0,0);});
+}
+function openCover(v){
+  const start=!closeup.value;
+  // While browsing a series, preserve the player's chosen lane geometry.
+  // Selecting a saved or imported design still restores the complete design.
+  if(v){
+    const {layout:kind,arc}=draft.value;
+    const keep=!start&&v.id?.startsWith('preset-')&&draft.value.id.startsWith('preset-');
+    setTheme(v);
+    if(keep){draft.value.layout=kind;draft.value.arc=arc;}
+  }
+  if(!r.music)scope.value='global';
+  area.value='rail';comparison.value=false;
+  if(start){still.value=true;playing.value=false;}
+  nextTick(draw);
+}
+function leavePreview(){
+  if(editing.value){openCover();return;}
+  area.value='cabinet';playing.value=false;still.value=true;comparison.value=false;
+}
+function goBack(e){
+  if(e.defaultPrevented||offer.value||cabinet.value||r.run||r.result||r.settingsPage||r.publishForm||e.target.matches('input,select,textarea'))return;
+  e.stopPropagation();e.preventDefault();leavePreview();
+}
+function changeFormat(){
+  if(imported.value)return;
+  checkpoint();
+  setLayout(draft.value.layout==='line'?'fan':'line');
+}
+function motionPreview(){
+  if(still.value){still.value=false;playing.value=true;}
+  else if(playing.value)playing.value=false;
+  else {still.value=true;playing.value=false;}
+  nextTick(draw);
+}
+function setScenery({blob}){
+  if(!(blob instanceof Blob))return;
+  local.value=blob;bg.value.type='image';issue.value='';
+  saved.value='';
+}
+function mirror(){
+  draft.value.keys=draft.value.keys.slice().reverse().map(k=>({...k,curve:-k.curve}));
+  key.value=5-key.value;
+}
+function begin(e){
+  if(!editing.value||locked.value||comparison.value||e.button!==0)return;
+  const rect=display.value.getBoundingClientRect();
+  const geo=layout(rect.width,rect.height,draft.value,r.feel,true);
+  const p=Math.max(0,Math.min(1,(e.clientY-rect.top-geo.top)/(geo.floor-geo.top)));
+  const distance=i=>Math.abs(geo.x(i,p)-(e.clientX-rect.left));
+  let lane=0;
+  for(let i=1;i<6;i++)if(distance(i)<distance(lane))lane=i;
+  if(distance(lane)>geo.slot/2)return;
+  key.value=lane;
+  checkpoint();
+  display.value.setPointerCapture?.(e.pointerId);
+  drag={x:e.clientX,curve:draft.value.keys[key.value].curve,slot:geo.slot};
+}
+function move(e){
+  if(!drag)return;
+  setKeys('curve',Math.round(100*Math.max(-.32,Math.min(.32,drag.curve+(e.clientX-drag.x)/drag.slot)))/100);
+}
+function shiftLayer(i,d){
+  const rows=draft.value.layers;
+  if(!rows[i+d]||rows[i].locked||rows[i+d].locked)return;
+  checkpoint();[rows[i],rows[i+d]]=[rows[i+d],rows[i]];
+}
+function toggleFrame(){
+  if(!frame.value&&layer.value.frames.length>=24)return;
+  checkpoint();playing.value=false;
+  if(frame.value)layer.value.frames=layer.value.frames.filter(x=>x.at!==phase.value);
+  else {
+    layer.value.frames.push({at:phase.value,scale:layer.value.scale,opacity:layer.value.opacity,ease:'out',color:draft.value.keys[key.value].color});
+    layer.value.frames.sort((a,b)=>a.at-b.at);
+  }
+}
+watch(()=>r.stageMedia, value=>{
+  if(!value)return;
+  r.stageMedia=null;
+  editBackdrop();
+  acceptMedia(value);
+},{immediate:true});
+function chooseFile(e){
+  const file=e.target.files?.[0];e.target.value='';if(file)acceptMedia(file);
+}
+function acceptMedia(file){
+  if(!['image/png','image/jpeg','image/webp','video/mp4','video/webm'].includes(file.type)||file.size>256*1024*1024){
+    issue.value=t('请选择 256 MB 以内的图片或视频');return;
+  }
+  issue.value=saved.value='';local.value=file.slice(0,file.size,file.type);
+  bg.value.type=file.type.includes('video')?'video':'image';
+}
+async function run(fn){
+  if(busy.value)return;
+  issue.value=saved.value='';busy.value=true;
+  try{await fn();}catch(e){if(e.message!=='canceled')issue.value=e.message==='invalid'?t('主题包无效'):e.message;}
+  finally{busy.value=false;}
+}
+async function receive(entry){
+  setTheme(entry);
+  if(owned.value)return persist(true);
+  // A restricted import remains a read-only preview until the user
+  // chooses to save it. A CC BY-ND import cannot be modified in this state.
+  pendingImport.value=originKey(entry);saved.value=t('免费预览和试玩，应用或保存前需要兑换。');
+}
+async function importFile(e){
+  const file=e.target.files?.[0];e.target.value='';if(!file)return;
+  await run(async()=>{
+    const entry=await importTheme(readJSON(await r.readFile(file,128*1024),128*1024));
+    if(entry.id.startsWith('preset-')||entry.license==='personal'||!entry.author)throw Error('invalid');
+    if(r.themes.some(v=>originKey(v)===originKey(entry))){issue.value=t('已保留本地同版本');return;}
+    await receive(entry);
+  });
+}
+async function apply(){
+  if(!r.music)scope.value='global';
+  const blob=['image','video'].includes(bg.value.type)?local.value:null;
+  await r.applyLook(snapshot(),bg.value,blob,scope.value);
+  saved.value=scope.value==='global'&&r.look?.theme.id!==draft.value.id?
+    t('全局外观已应用，本曲继续使用单曲设置'):t('外观已应用');
+}
+async function persist(importing=false){
+  if(!owned.value)throw Error('invalid');
+  const theme=snapshot();
+  if(!importing&&theme.id.startsWith('preset-')){
+    theme.id=uid();theme.parent='FuFumidi · '+t(THEMES[theme.source].name);
+    if(theme.author==='FuFumidi')theme.author='';
+  }
+  const older=own.value[0];
+  if(!importing&&imported.value)throw Error(t('请复制后再编辑'));
+  if(!importing&&older)theme.version=Math.max(older.version,theme.version)+1;
+  if(theme.version>1e6)throw Error('invalid');
+  if(importing&&r.themes.some(v=>v.id===theme.id&&v.version===theme.version)){
+    issue.value=t('已保留本地同版本');return;
+  }
+  const all=[theme,...r.themes.map(cleanTheme)];
+  if(importing){
+    external.value=[...new Set([...external.value,originKey(theme)])];
+    await save('profile','externalThemes',[...external.value]);
+  }
+  await save('profile','stageThemes',all);
+  dirty.value=false;r.themes=all;setTheme(theme);mine.value=theme.id+'/'+theme.version;saved.value=t('已保存');
+}
+function requestShare(){
+  const source=draft.value;
+  if(!source.author.trim()||source.license==='personal'||source.author==='FuFumidi'&&source.id.startsWith('preset-')){
+    issue.value=t('请填写作者并选择分享许可');return;
+  }
+  protect(t('导出主题'),share);
+}
+async function share(){
+  if(!draft.value.author.trim()||draft.value.author==='FuFumidi'&&draft.value.id.startsWith('preset-')||draft.value.license==='personal'){issue.value=t('请填写作者并选择分享许可');return;}
+  if(dirty.value||!own.value.length)await persist(incoming.value);
+  const pkg=await themePackage(snapshot());
+  await saveFile(pkg.theme.name+'.futheme',pkg);
+  saved.value=t('主题只含样式和署名，个人背景已排除');
+}
+async function thumbnail(){
+  const blob=await new Promise(resolve=>display.value.toBlob(resolve,'image/png'));
+  if(!blob)throw Error(t('生成失败'));
+  await saveFile(draft.value.name+'.png',new Uint8Array(await blob.arrayBuffer()));
+}
+async function reset(){
+  await r.resetLook(scope.value);setTheme(r.look.theme);bg.value=publicBackground(r.look.background);local.value=r.look.blob;
+}
+function jump(k){playing.value=false;phase.value=k;}
+// A silent demonstration of targets and gestures. It never starts a song or adds a score.
+const pattern=[[0,0],[1,160],[3,320],[5,320],[2,500,1050],[4,640],[5,790],[3,910]];
+const targets=[];
+for(let repeat=-1;repeat<=2;repeat++)for(const [lane,at,end] of pattern){
+  targets.push({lane,at:at+repeat*1000,end:(end||at)+repeat*1000,kind:end?'hold':'tap',refs:[]});
+}
+const sim={options:{speed:1,reduceMotion:false},mode:'fall',stats:{combo:0},music:{bars:[{at:0,end:3000,num:6,beat:500}]},
+  chart:{targets},begin:0,limit:targets.length,status:new Uint8Array(targets.length),holds:new Map(),hits:[],now:0,
+  visualAt:i=>targets[i].at>sim.now};
+function draw(){
+  const cv=display.value;
+  if(cabinet.value||!cv||!cv.clientWidth||!cv.clientHeight)return;
+  const w=cv.clientWidth,h=cv.clientHeight,dpr=Math.min(devicePixelRatio||1,1.7);
+  const width=Math.floor(w*dpr),height=Math.floor(h*dpr);
+  if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height;}
+  const c=cv.getContext('2d');
+  c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,w,h);
+  const theme=comparison.value?base.value:draft.value;
+  const now=phase.value;sim.now=now;sim.holds.clear();sim.hits=[];
+  const pressed=new Set();
+  for(const [i,v] of targets.entries()){
+    if(v.at<=now&&v.end>now)sim.holds.set(i,{i});
+    if(v.at<=now&&v.end+90>now)pressed.add(v.lane);
+    if(v.at<=now&&v.at+theme.decay>now)sim.hits.push({at:v.at,lane:v.lane,points:1,grade:'perfect',delta:0});
+  }
+  sim.options.reduceMotion=quiet.value;
+  sim.options.veil=!!r.o.veil;
+  sim.options.noteMode=r.o.noteMode;
+  const fieldWidth=closeup.value?Math.min(w*.931,w-(stageBox.value?.offsetWidth||0)+w*.115):w;
+  const keys=r.sixKeys||SIX_KEYS;
+  if(!media.value&&!still.value)stageBackdrop(c,w,h,theme,now,quiet.value||bg.value.frozen?0:bg.value.motion,phase.value);
+  else if(media.value){
+    background.value?.render(now,!playing.value);
+    shadeMedia(c,w,h);
+  }
+  if(still.value){
+    drawDesign(c,w,h,theme,{keys,media:media.value,fieldWidth,feel:r.feel});
+    return;
+  }
+  drawSix(c,w,h,sim,{theme,beat:500,grades:{perfect:t('完美')},phase:now,pressed,preview:true,feel:r.feel,
+    media:media.value,motion:bg.value.frozen?0:bg.value.motion,keys,fieldWidth},v=>keyName(keys[v.lane]));
+}
+function frameLoop(ms){
+  handle=0;
+  if(cabinet.value||still.value||!playing.value||!display.value||!r.active||r.run)return;
+  if(!lastFrame||ms-lastFrame>=(quiet.value?70:32)){
+    if(lastFrame)phase.value=Math.round((phase.value+Math.min(90,ms-lastFrame)*.55)%1000);
+    draw();lastFrame=ms;
+  }
+  handle=requestAnimationFrame(frameLoop);
+}
+// A paused preview must update on each edit, including when Chromium
+// throttles animation frames. It should have no idle rendering loop.
+function repaint(){
+  if(!display.value)return;
+  if(cabinet.value||still.value||!playing.value||!r.active||r.run){
+    cancelAnimationFrame(handle);handle=lastFrame=0;
+    if(r.active&&!r.run)draw();
+  }else if(!handle)handle=requestAnimationFrame(frameLoop);
+}
+watch([draft,bg],repaint,{deep:true,flush:'post'});
+watch([area,still,local,comparison,playing,quiet,()=>r.active,()=>r.run],repaint,{flush:'post'});
+watch(phase,()=>{if(!playing.value)repaint();},{flush:'post'});
+function writeDraft(){
+  clearTimeout(storageTimer);
+  if(!dirty.value||!owned.value)return;
+  const current=snapshot();
+  save('profile','stageDraft',current).then(()=>{backup.value=current;}).catch(e=>{issue.value=e.message;});
+}
+watch(draft,()=>{clearTimeout(storageTimer);if(dirty.value)storageTimer=setTimeout(writeDraft,450);},{deep:true});
+onMounted(async()=>{
+  observer=new ResizeObserver(repaint);
+  observer.observe(display.value);
+  if(quiet.value||cabinet.value)playing.value=false;
+  repaint();
+  external.value=await get('profile','externalThemes').catch(()=>[])||[];
+  backup.value=await get('profile','stageDraft').catch(()=>null);
+  if(r.themeIncoming){
+    const value=r.themeIncoming;r.themeIncoming=null;
+    const existing=r.themes.find(x=>originKey(x)===originKey(value));
+    if(existing)setTheme(existing);else await run(()=>receive(value));
+    openDesk();
+  }
+});
+onBeforeUnmount(()=>{observer?.disconnect();cancelAnimationFrame(handle);writeDraft();});
+</script>
+
+<template>
+  <section class="rh-flow rt-desk" :class="'rt-'+area" @keydown.esc="goBack">
+    <RecitalExchange v-if="offer" :wallet="r.wallet" :offer="offer" :busy="busy" :issue="issue" @dismiss="offer=null" @redeem="redeem"/>
+    <header v-if="cabinet" class="rt-collection">
+      <h3><Icon name="music" :size="20"/>{{t('千音藏品')}}</h3>
+      <button class="rt-achievement" :class="{reached:redeemed>=5}" type="button" @click="explain">
+        <Icon :name="redeemed>=5?'check':'heart-o'" :size="17"/>
+        {{redeemed>=5?t('成就达成'):t('已兑换')}} <b>{{Math.min(redeemed,5)}} / 5</b>
+      </button>
+      <button class="rt-balance" type="button" data-wallet @click="explain" :title="t('获取千音币')">
+        <RecitalCoin/><b>{{r.wallet.balance}}</b><span>{{t('千音币')}}</span><Icon name="help" :size="15"/>
+      </button>
+    </header>
+    <RecitalGallery v-show="!editing" :personal="r.themes" :applied-version="appliedTheme.version" :has-theme="r.hasTheme" :selected="draft" :applied="nowApplied" :mode="closeup?'rail':'cabinet'" @choose="openCover">
+      <template #footer v-if="cabinet">
+        <div class="rt-footer">
+          <button class="rt-current" data-theme-active @click="openCover(appliedTheme)" :title="t(appliedTheme.name)">
+            <RecitalSwatch :theme="appliedTheme"/>
+            <span><small>{{t('已应用')}}</small><b>{{t(appliedTheme.name)}}</b></span>
+            <Icon name="play" :size="14"/>
+          </button>
+          <button class="rt-command" data-theme-bg :data-editor-pane="cabinet?'scene':undefined" @click="editBackdrop"><Icon name="wallpaper" :size="17"/>{{t('舞台背景')}}</button>
+          <button class="rt-command" data-theme-new @click="copy(true);openDesk()"><Icon name="plus" :size="17"/>{{t('新建主题')}}</button>
+          <button class="rt-command rt-filled" data-theme-edit @click="openDesk()"><Icon name="sliders" :size="17"/>{{t('编辑外观')}}</button>
+        </div>
+      </template>
+    </RecitalGallery>
+    <div v-show="editing" class="rh-row rt-bar">
+      <button class="rh-btn soft" data-theme-back @click="leavePreview"><Icon name="back" :size="15"/>{{t('预览')}}</button>
+      <button class="rh-btn icon" @click="copy(true)" :aria-label="t('新建主题')"><Icon name="plus" :size="15"/></button>
+      <button class="rh-btn" :disabled="noCopy" @click="protect(t('复制并编辑'),()=>copy())">{{t('复制并编辑')}}</button>
+      <select v-model="mine" :aria-label="t('个人预设')" @change="setTheme(r.themes.find(x=>x.id+'/'+x.version===mine))">
+        <option value="" disabled>{{t('个人预设')}}</option>
+        <option v-for="v in r.themes" :key="v.id+'/'+v.version" :value="v.id+'/'+v.version">{{v.name}} · {{v.version}}</option>
+      </select>
+      <button class="rh-btn text" v-if="backup" @click="setTheme(backup)">{{t('恢复草稿')}}</button>
+      <button class="rh-btn icon text rh-push" :disabled="!undo.length" :aria-label="t('撤销')" @click="travel(true)"><Icon name="undo"/></button>
+      <button class="rh-btn icon text" :disabled="!redo.length" :aria-label="t('重做')" @click="travel(false)"><Icon name="redo"/></button>
+    <div class="rh-row rt-actions">
+      <span role="alert" v-if="issue">{{issue}}</span><span role="status" v-if="saved">{{saved}}</span>
+      <button class="rh-btn" @click="protect(t('保存预设'),()=>persist(incoming))" :disabled="busy||imported&&!incoming">{{t('保存预设')}}</button>
+      <select v-model="scope" :aria-label="t('应用范围')"><option value="song" :disabled="!r.music">{{t('本曲')}}</option><option value="global">{{t('全局')}}</option><option value="once" :disabled="!r.music">{{t('仅本局')}}</option></select>
+      <button class="rh-btn text" :disabled="busy" @click="run(reset)">{{t('清除该设置')}}</button>
+      <button class="rh-btn primary" :disabled="busy" @click="protect(t('应用外观'),apply)">
+        <template v-if="!owned"><RecitalCoin class="rt-coin"/>{{THEME_PRICE}}</template>{{t('应用外观')}}
+      </button>
+      <button class="rh-btn" :disabled="busy||!r.chart" data-theme-trial @click="tryTheme">{{t('试玩')}}</button>
+    </div>
+    </div>
+    <small v-if="editing&&milestone" class="rt-notice" role="status">{{milestone}}</small>
+    <small v-if="editing&&imported">{{noCopy?t('原作许可不允许改编'):t('请复制后再编辑')}}</small>
+    <div v-show="!cabinet" class="rt-grid">
+      <main class="rt-center">
+        <div class="rt-stage">
+          <StageBackground v-if="media" :slow="quiet" ref="background" :look="preview" :bytes="r.bytes" :music="r.music" @fallback="issue=t('背景不可用，已回退到纯色')"/>
+          <div v-if="closeup" class="rt-preview-tools">
+            <button class="rt-command" data-theme-return @click="leavePreview"><Icon name="back" :size="18"/>{{t('谱面主题')}}</button>
+            <div class="rt-preview-end">
+              <button class="rt-command" data-theme-try :disabled="busy||!r.chart" @click="tryTheme">{{t('免费试玩')}}</button>
+              <button class="rt-command" data-theme-motion @click="motionPreview"><Icon :name="still?'play':playing?'pause':'eye'" :size="16"/>{{still?t('动态预览'):playing?t('暂停'):t('静态预览')}}</button>
+              <button class="rt-command" @click="openDesk('scene')"><Icon name="wallpaper" :size="16"/>{{t('背景')}}</button>
+              <button class="rt-command rt-filled" data-theme-modify @click="openDesk()"><Icon name="sliders" :size="16"/>{{t('编辑外观')}}</button>
+            </div>
+          </div>
+          <div v-if="closeup" class="rt-layout">
+            <button class="rt-command" :disabled="imported" data-theme-layout @click="changeFormat">
+              <Icon name="modeOrder" :size="16"/>{{draft.layout==='line'?t('垂直模式'):draft.layout==='fan'?t('扇形模式'):t('弧形模式')}}
+            </button>
+          </div>
+          <div v-if="closeup" class="rt-confirm" ref="stageBox">
+            <small v-if="issue" role="alert">{{issue}}</small>
+            <small v-else-if="saved||milestone" role="status">{{[milestone,saved].filter(Boolean).join(' · ')}}</small>
+            <b aria-live="polite" :title="t(draft.name)">{{t(draft.name)}}</b>
+            <select v-model="scope" :aria-label="t('应用范围')">
+              <option value="song" :disabled="!r.music">{{t('本曲')}}</option><option value="global">{{t('全局')}}</option><option value="once" :disabled="!r.music">{{t('仅本局')}}</option>
+            </select>
+            <button class="rt-command rt-filled" data-theme-apply :disabled="busy" @click="protect(t('应用外观'),apply)">
+              <template v-if="!owned"><RecitalCoin class="rt-coin"/>{{THEME_PRICE}} {{t('兑换主题')}}</template>
+              <template v-else><Icon name="check" :size="16"/>{{t('应用外观')}}</template>
+            </button>
+          </div>
+          <div v-if="editing" class="rt-titling">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path :d="recital(draft.source).path"/></svg>
+            <strong>{{comparison?t(base.name):t(draft.name)}}</strong>
+            <span>{{comparison?t('原版对照'):t('实时预览')}}</span>
+          </div>
+          <canvas ref="display" :aria-label="t('实时预览')" @pointerdown="begin" @pointermove="move" @pointercancel="drag=null" @pointerup="drag=null" @lostpointercapture="drag=null"></canvas>
+        </div>
+        <div class="rh-row rt-timing" v-if="editing">
+          <button class="rh-btn icon" @click="playing=!playing" :aria-label="playing?t('暂停'):t('预览')"><Icon :name="playing?'pause':'play'"/></button>
+          <button class="rh-btn text" :aria-label="t('前一帧')" @click="jump(Math.max(0,phase-16))">−</button>
+          <input type="range" min="0" max="1000" :value="phase" @input="jump(+$event.target.value)" :aria-label="t('时间轴')">
+          <button class="rh-btn text" :aria-label="t('后一帧')" @click="jump(Math.min(1000,phase+16))">+</button>
+          <small>{{phase}} ms</small>
+          <button class="rh-btn text" :aria-pressed="comparison" @click="comparison=!comparison">{{t('原版对照')}}</button>
+        </div>
+        <div class="rh-row" v-if="editing&&pane==='layers'">
+          <button class="rh-btn" :disabled="locked" @click="toggleFrame">{{frame?t('删除关键帧'):t('添加关键帧')}}</button>
+          <button class="rh-btn text" v-for="f in layer.frames" :key="f.at" :aria-pressed="f===frame" @click="jump(f.at)">{{f.at}}</button>
+        </div>
+        <div class="rh-row" v-if="editing&&pane==='layers'&&!playing&&frame&&!locked" @pointerdown.capture="checkpoint">
+          <input type="color" v-model="frame.color" :aria-label="t('颜色')">
+          <label>{{t('缩放')}} <input type="range" min=".55" max="1.45" step=".01" v-model.number="frame.scale"></label>
+          <label>{{t('透明度')}} <input type="range" min=".25" max="1" step=".01" v-model.number="frame.opacity"></label>
+          <select v-model="frame.ease" :aria-label="t('缓动')"><option value="linear">{{t('线性')}}</option><option value="out">{{t('减速')}}</option><option value="soft">{{t('平滑')}}</option></select>
+        </div>
+        <small v-if="editing&&pane==='layers'">{{t('拖动预览轨迹可调节曲线。终点和判定时间保持不变。')}}</small>
+      </main>
+      <aside v-show="editing" class="rt-panel">
+        <div class="rh-seg rt-tabs">
+          <button v-for="(text,id) in panes" :key="id" :data-editor-pane="id" :aria-pressed="pane===id" @click="pane=id">{{text}}</button>
+        </div>
+        <div class="rt-content" ref="panel">
+      <div v-show="pane==='score'" class="rt-sliders">
+        <fieldset class="rt-design" :disabled="imported" @pointerdown.capture="checkpoint" @keydown.capture="!$event.repeat&&checkpoint()">
+          <label>{{t('轨道布局')}}<select :value="draft.layout" @change="setLayout($event.target.value)">
+            <option v-for="id in LAYOUTS" :key="id" :value="id">{{designs[id]}}</option></select></label>
+          <label>{{t('长按条')}}<select v-model="draft.tail"><option v-for="id in TAILS" :key="id" :value="id">{{designs[id]}}</option></select></label>
+          <label>{{t('命中光环')}}<select v-model="draft.burst"><option v-for="id in BURSTS" :key="id" :value="id">{{designs[id]}}</option></select></label>
+          <label class="rh-check"><input type="checkbox" v-model="draft.hints">{{t('音符显示键名')}}</label>
+        </fieldset>
+        <div class="rt-lane-title"><b>{{t('按键')}}</b><small>{{labels[active]}}{{locked?' · '+t('锁定'):''}}</small></div>
+        <div class="rh-row rt-keys"><button v-for="(k,i) in draft.keys" :key="i" class="rh-btn icon" :aria-pressed="key===i" @click="key=i"><i :style="{'--tone':k.color}">{{keyLabels[i]}}</i></button></div>
+        <fieldset :disabled="locked" @pointerdown.capture="checkpoint" @keydown.capture="!$event.repeat&&checkpoint()">
+          <div class="rh-row">
+            <select v-model="link" :aria-label="t('联动')"><option value="one">{{t('单键')}}</option><option value="hand">{{t('同手')}}</option><option value="all">{{t('六键联动')}}</option></select>
+            <input type="color" :value="draft.keys[key].color" @input="setKeys('color',$event.target.value)" :aria-label="t('颜色')">
+            <label v-if="draft.holdColor">{{t('长按颜色')}} <input type="color" v-model="draft.holdColor" :aria-label="t('长按颜色')"></label>
+            <button class="rh-btn text" @click="mirror">{{t('镜像')}}</button>
+          </div>
+          <label>{{t('音符形状')}}<select :value="draft.keys[key].shape" @change="setKeys('shape',$event.target.value)" :aria-label="t('音符形状')"><option v-for="shape in SHAPES" :key="shape" :value="shape">{{shapes[shape]}}</option></select></label>
+          <label>{{t('轨迹')}} <input type="range" min="-.32" max=".32" step=".01" :value="draft.keys[key].curve" @input="setKeys('curve',+$event.target.value)"></label>
+          <label>{{t('弧度')}} <input type="range" v-model.number="draft.arc" @input="draft.layout==='line'&&(draft.layout='arc')" min="0" max="5" step=".25"></label>
+          <label>{{t('图层不透明度')}} <input type="range" v-model.number="layer.opacity" min=".12" max="1" step=".01"></label>
+          <label>{{t('图层缩放')}} <input type="range" v-model.number="layer.scale" min=".55" max="1.45" step=".01"></label>
+          <label>{{t('音符大小')}} <input type="range" v-model.number="draft.size" min=".65" max="1.35" step=".05"></label>
+          <label>{{t('长按宽度')}} <input type="range" v-model.number="draft.hold" min=".1" max=".95" step=".05"></label>
+          <label>{{t('光效')}} <input type="range" v-model.number="draft.glow" min="0" max="1" step=".05"></label>
+          <label>{{t('粒子')}} <input type="range" v-model.number="draft.particles" min="0" max="8"></label>
+          <label>{{t('光环时长')}} <input type="range" v-model.number="draft.decay" min="100" max="850" step="10"></label>
+          <div class="rh-row"><label v-for="(v,k) in {base:t('底色'),fade:t('渐变'),ink:t('文字')}" :key="k">{{v}}<input type="color" v-model="draft[k]"></label></div>
+        </fieldset>
+      </div>
+      <div v-show="pane==='layers'" class="rt-layers">
+        <b>{{t('图层')}}</b>
+        <div v-for="(v,i) in draft.layers" :key="v.key" class="rh-row">
+          <button class="rh-btn text" :aria-pressed="active===v.key" @click="active=v.key">{{labels[v.key]}}</button>
+          <button class="rh-btn text icon" :aria-label="t('可见')" :aria-pressed="v.visible" :disabled="v.locked||imported" @click="checkpoint();v.visible=!v.visible"><Icon :name="v.visible?'eye':'eye-off'" :size="14"/></button>
+          <button class="rh-btn text icon" :aria-label="t('锁定')" :aria-pressed="v.locked" :disabled="imported" @click="checkpoint();v.locked=!v.locked"><Icon :name="v.locked?'lock':'unlock'" :size="14"/></button>
+          <button class="rh-btn text icon" :disabled="!i||v.locked||imported||draft.layers[i-1]?.locked" @click="shiftLayer(i,-1)" :aria-label="t('上移')">↑</button>
+          <button class="rh-btn text icon" :disabled="i===draft.layers.length-1||v.locked||imported||draft.layers[i+1]?.locked" @click="shiftLayer(i,1)" :aria-label="t('下移')">↓</button>
+        </div>
+        <label>{{t('主题名称')}}<input :disabled="imported" v-model="draft.name" maxlength="64" @focus="checkpoint"></label>
+        <button class="rh-btn text" @click="setTheme(preset(draft.source))">{{t('恢复默认')}}</button>
+      </div>
+          <div v-show="pane==='scene'" class="rt-scene">
+            <RhythmScenery @use="setScenery"/>
+      <small>{{t('个人媒体仅保存在当前设备')}}</small>
+      <div class="rh-row">
+        <select v-model="bg.type" :aria-label="t('背景')"><option v-for="(v,k) in {author:t('谱师背景'),color:t('纯色'),gradient:t('动态渐变'),stone:t('镜头石阶'),light:t('光尾')}" :key="k" :value="k">{{v}}</option>
+          <option v-if="local" :value="local.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option></select>
+        <button class="rh-btn" @click="mediaInput.click()"><Icon name="wallpaper" :size="15"/>{{t('自选背景')}}</button>
+        <input ref="mediaInput" hidden type="file" :aria-label="t('自选背景')" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" @change="chooseFile">
+        <input type="color" v-model="bg.color" :aria-label="t('底色')">
+        <select v-model="bg.fit" :aria-label="t('适应')"><option value="cover">{{t('裁切')}}</option><option value="contain">{{t('适应')}}</option></select>
+        <label>{{t('冻结')}}<input type="checkbox" v-model="bg.frozen"></label>
+      </div>
+      <div class="rh-row">
+        <label>{{t('遮罩')}}<input type="range" v-model.number="bg.mask" min="0" max=".9" step=".01"></label>
+        <label>{{t('亮度')}}<input type="range" v-model.number="bg.brightness" min=".2" max="1.4" step=".01"></label>
+        <label>{{t('模糊')}}<input type="range" v-model.number="bg.blur" min="0" max="22"></label>
+        <label>{{t('动效强度')}}<input type="range" v-model.number="bg.motion" min="0" max="1" step=".01"></label>
+      </div>
+      <small>{{t('镜头石阶')}} · 音跃Animato　 {{t('光尾')}} · Maple-Kaede</small>
+
+          </div>
+          <div v-show="pane==='share'" class="rt-share">
+      <b>{{t('导入与分享主题')}}</b>
+      <div class="rh-row">
+        <button class="rh-btn" @click="themeInput.click()"><Icon name="import" :size="15"/>{{t('导入主题')}}</button>
+        <input ref="themeInput" hidden type="file" :aria-label="t('导入主题')" accept=".futheme,.json" @change="importFile">
+        <input type="text" maxlength="64" :aria-label="t('作者')" :placeholder="t('作者')" :disabled="imported" v-model="draft.author" @focus="checkpoint">
+        <select :disabled="imported" v-model="draft.license" @focus="checkpoint" :aria-label="t('许可')">
+          <option value="personal">{{t('仅个人使用')}}</option><option>CC0</option><option>CC BY 4.0</option><option>CC BY-ND 4.0</option>
+        </select>
+        <button class="rh-btn" @click="requestShare">{{t('导出主题')}}</button>
+        <button class="rh-btn" :disabled="busy||dirty||imported||!own.length||draft.license==='personal'||!draft.author" @click="protect(t('上传作品'),()=>{r.publishForm={kind:'theme',theme:snapshot()}})">{{t('上传作品')}}</button>
+        <button class="rh-btn" @click="protect(t('保存预览图'),thumbnail)">{{t('保存预览图')}}</button>
+      </div>
+      <small v-if="draft.parent">{{t('改编来源')}} · {{draft.parent}}</small>
+
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+</template>
+<style scoped>
+.rt-desk{min-width:0;container-type:inline-size;gap:var(--sp-2);}
+.rt-bar{position:relative;gap:calc(var(--sp-1) * 1.5);}
+.rt-bar h3{margin-right:10px;letter-spacing:.04em;}
+.rt-bar>select{max-width:160px;}
+.rt-actions{gap:calc(var(--sp-1) * 1.5);padding-left:10px;border-left:1px solid var(--hairline);}
+.rt-actions [role]{color:var(--rh-main);font-size:var(--fs-sm);}
+.rt-actions [role=alert]{color:var(--danger);max-width:230px;}
+.rt-grid{--screen-h:clamp(246px,calc(100vh - 548px),520px);display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,29%,410px);gap:var(--sp-3);align-items:start;}
+.rt-center{display:grid;gap:var(--sp-2);min-width:0;}
+.rt-center input[type=range]{flex:1;min-width:76px;}
+.rt-stage{position:relative;height:var(--screen-h);overflow:hidden;border-radius:var(--r-lg);background:var(--rh-deep);}
+.rt-stage canvas{position:absolute;width:100%;height:100%;inset:0;touch-action:none;cursor:ew-resize;}
+.rt-titling{position:absolute;top:0;left:0;right:0;z-index:1;pointer-events:none;display:flex;align-items:center;gap:calc((var(--sp-2) + var(--sp-3)) / 2);color:var(--rh-white);background:linear-gradient(var(--rh-deep),transparent);padding:13px 18px 20px;text-shadow:0 1px 5px var(--rh-deep);}
+.rt-titling svg{stroke:currentColor;stroke-linejoin:round;stroke-linecap:round;fill:none;stroke-width:1.65;color:var(--rh-gold);flex-shrink:0;}
+.rt-titling strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.rt-titling span{margin-left:auto;font-size:var(--fs-sm);color:var(--rh-ice);flex-shrink:0;}
+.rt-panel{display:flex;flex-direction:column;gap:calc((var(--sp-2) + var(--sp-3)) / 2);background:var(--rh-bg);border:1px solid var(--hairline);border-radius:var(--r-lg);min-width:0;height:calc(var(--screen-h) + 43px);padding:10px;}
+.rt-tabs{flex:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));}
+.rt-tabs button{font-size:var(--fs-sm);padding:4px 2px;min-height:27px;}
+.rt-content{min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-gutter:stable;padding:0 6px 6px 0;}
+.rt-content :where(input[type=file],select,input[type=text]){max-width:100%;}
+.rt-layers,.rt-sliders,.rt-scene,.rt-share,fieldset{display:grid;gap:var(--sp-2);min-width:0;}
+.rt-layers .rh-row,.rt-sliders .rh-row{gap:var(--sp-1);}
+.rt-layers .rh-btn:first-child{padding-inline:4px;flex:1;justify-content:flex-start;}
+.rt-layers .icon,.rt-sliders .icon{min-height:28px;min-width:24px;padding:3px;}
+.rt-layers input{min-width:0;width:100%;}
+.rt-layers .rh-row{border-bottom:1px solid var(--hairline);padding-bottom:6px;}
+.rt-layers .rh-btn[aria-pressed=true] svg{color:var(--rh-main);}
+fieldset{border:none;padding:0;margin:0;}
+.rt-sliders label,.rt-scene .rh-row label,.rt-lane-title{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);font-size:var(--fs-sm);}
+.rt-sliders input[type=range]{width:55%;min-width:0;}
+.rt-sliders .rt-design{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-2) calc((var(--sp-2) + var(--sp-3)) / 2);padding-bottom:10px;border-bottom:1px solid var(--hairline);}
+.rt-sliders .rt-design label{gap:var(--sp-1);justify-content:flex-start;flex-wrap:wrap;}
+.rt-design select{padding:4px;flex:1;min-width:62px;min-height:28px;font-size:var(--fs-sm);}
+.rt-keys{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));}
+.rt-keys i{font-style:normal;line-height:1;color:var(--tone);background:var(--rh-deep);border-radius:var(--r-sm);width:100%;padding:5px 0;font-family:var(--mono);}
+.rt-keys .rh-btn[aria-pressed=true]{outline:1.5px solid var(--accent);outline-offset:-1px;}
+.rt-keys+.rt-sliders{gap:var(--sp-2);}
+.rt-sliders input[type=color],.rt-scene input[type=color]{padding:2px;width:35px;min-height:26px;}
+.rt-scene>.rh-row,.rt-share>.rh-row{gap:calc((var(--sp-2) + var(--sp-3)) / 2);}
+.rt-scene>.rh-row label:not(:last-child:first-child){min-width:100%;}
+.rt-scene input[type=range]{width:65%;}
+.rt-scene input[type=file],.rt-share input[type=file]{width:100%;}
+@container(max-width:1040px){
+  .rt-bar .rh-btn{font-size:var(--fs-sm);padding:5px 7px;}
+  .rt-bar>select{max-width:116px;}
+  .rt-bar h3{font-size:var(--fs-md);margin-right:0;}
+  .rt-grid{--screen-h:clamp(228px,calc(100vh - 480px),445px);}
+}
+@container(max-width:790px){
+  .rt-grid{grid-template-columns:minmax(0,1fr);--screen-h:clamp(220px,36vh,390px);}
+  .rt-panel{height:auto;}
+  .rt-content{overflow:visible;}
+  .rt-actions{border:none;padding-left:0;}
+}
+@container(max-width:460px){.rt-sliders .rt-design{grid-template-columns:minmax(0,1fr);}}
+.rt-desk{position:relative;isolation:isolate;min-height:0;height:100%;--rt-rim:var(--hall-edge);--rt-fg:var(--lib-cream);--rt-black:color-mix(in srgb,var(--lib-ink) 74%,transparent);--rt-rail:clamp(126px,16.6cqw,252px);}
+.rt-desk.rt-rail{display:block;min-height:310px;}
+.rt-desk.rt-cabinet{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:310px;}
+.rt-collection,.rt-collection h3,.rt-collection button{display:flex;gap:var(--sp-2);align-items:center;}
+.rt-collection{min-height:34px;padding:0 10px 2px 3px;justify-content:flex-end;}
+.rt-collection h3{font-size:var(--fs-lg);letter-spacing:.046em;margin:0 auto 0 0;color:var(--lib-parchment);}
+.rt-collection button{border-radius:var(--r-pill);border:1px solid var(--rt-rim);background:var(--rt-black);color:var(--lib-cream);font-size:var(--fs-sm);cursor:pointer;padding:4px 11px;line-height:1.2;min-height:32px;}
+.rt-collection button:hover,.rt-collection button:focus-visible{outline:1px solid var(--lib-cream);}
+.rt-collection .reached{color:var(--lib-mint,var(--rh-ice));}
+.rt-collection b{font-size:var(--fs-md);font-variant-numeric:tabular-nums;}
+.rt-balance svg:first-child{width:22px;height:22px;}
+.rt-coin{width:19px;height:19px;flex-shrink:0;}
+.rt-notice{color:var(--lib-cream);}
+@container(max-width:840px){.rt-collection button{gap:var(--sp-1);padding-inline:7px;}.rt-collection .rt-balance span{display:none;}}
+@container(max-width:620px){.rt-collection h3 svg,.rt-collection .rt-achievement svg{display:none;}.rt-preview-tools .rt-command svg{display:none;}}
+
+.rt-command{appearance:none;height:34px;flex-shrink:0;display:flex;align-items:center;justify-content:center;gap:var(--sp-2);padding:6px 14px;color:var(--rt-fg);background:var(--rt-black);border:1px solid var(--rt-rim);border-radius:var(--r-pill);font-size:var(--fs-md);font-weight:600;white-space:nowrap;cursor:pointer;letter-spacing:.018em;}
+.rt-command:hover,.rt-command:focus-visible{border-color:var(--rt-fg);box-shadow:0 0 13px color-mix(in srgb,var(--lib-cream) 27%,transparent);}
+.rt-command:disabled{opacity:.56;cursor:default;}
+.rt-command.rt-filled{background:var(--hall-ivory);color:var(--lib-charcoal);border-color:var(--lib-parchment);font-weight:650;}
+.rt-footer{margin-top:auto;padding-top:10px;display:grid;gap:var(--sp-2);border-top:1px solid var(--rt-rim);}
+.rt-footer .rt-command{padding-inline:7px;}
+.rt-current{display:grid;grid-template-columns:34% minmax(0,1fr) auto;gap:var(--sp-2);align-items:center;text-align:left;appearance:none;background:none;border:none;color:inherit;padding:2px 0 7px;cursor:pointer;}
+.rt-current .rc-swatch{border-radius:var(--r-sm);border:1px solid var(--rt-rim);}
+.rt-current small,.rt-current b{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;line-height:1.42;}
+.rt-current small{font-size:var(--fs-xs);color:var(--lib-parchment);}
+.rt-current:hover .rc-swatch,.rt-current:focus-visible .rc-swatch{outline:1px solid var(--lib-parchment);outline-offset:2px;}
+.rt-timing,.rt-edit .rt-panel{color:var(--lib-cream);background:color-mix(in srgb,var(--lib-ink) 79%,transparent);}
+.rt-timing{padding:5px 9px;border-radius:var(--r-md);}
+.rt-timing small{min-width:52px;}
+@media(max-height:815px){.rt-current{display:none;}}
+.rt-rail>.rc-gallery{position:absolute;top:54px;bottom:139px;right:10px;width:var(--rt-rail);z-index:4;}
+.rt-rail .rt-grid{height:100%;display:block;grid-template-columns:minmax(0,1fr);gap:0;}
+.rt-rail .rt-center,.rt-rail .rt-stage{display:block;position:relative;height:100%;}
+.rt-rail .rt-stage{border:1px solid var(--hall-edge);border-radius:var(--r-xl);}
+.rt-rail .rt-stage canvas{cursor:default;touch-action:auto;}
+.rt-preview-tools{position:absolute;inset:12px 18px auto 16px;display:flex;justify-content:space-between;align-items:center;gap:var(--sp-2);z-index:2;pointer-events:none;}
+.rt-preview-end{display:flex;align-items:center;gap:var(--sp-2);}
+.rt-preview-tools .rt-command{pointer-events:auto;background:color-mix(in srgb,var(--lib-ink) 50%,transparent);border-color:transparent;}
+.rt-preview-tools .rt-command:not(.rt-filled){color:var(--lib-parchment);}
+.rt-preview-tools .rt-command.rt-filled{background:var(--hall-ivory);}
+.rt-layout{position:absolute;bottom:14px;left:16px;z-index:2;}
+.rt-layout .rt-command{color:var(--lib-cream);border-color:var(--lib-parchment);}
+.rt-confirm{position:absolute;right:20px;bottom:12px;width:calc(var(--rt-rail) - 20px);display:grid;justify-content:stretch;gap:var(--sp-1);z-index:3;padding:9px 11px;border-radius:var(--r-md);background:var(--rt-black);border:1px solid var(--rt-rim);text-align:center;}
+.rt-confirm b{font-size:var(--fs-lg);color:var(--lib-cream);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;}
+.rt-confirm small{position:absolute;right:calc(100% + 12px);bottom:1px;padding:6px 14px;max-width:280px;width:max-content;font-size:var(--fs-sm);color:var(--lib-cream);background:var(--rt-black);border-radius:var(--r-md);}
+.rt-confirm select{font-size:var(--fs-sm);height:27px;min-height:27px;max-width:100%;background-color:transparent;}
+.rt-confirm select option{background:var(--lib-mid);color:var(--lib-cream);}
+ .rt-confirm .rt-command{width:100%;min-width:0;min-height:32px;height:auto;gap:var(--sp-1);padding:6px 3px;white-space:normal;}
+.rt-confirm{grid-template-columns:minmax(0,1fr);}
+.rt-preview-end{flex-wrap:wrap;justify-content:flex-end;}
+.rt-edit .rt-grid{--screen-h:clamp(280px,calc(100vh - 370px),750px);align-items:stretch;flex:1;min-height:0;}
+.rt-edit .rt-center{display:flex;flex-direction:column;min-height:0;}
+.rt-edit .rt-stage{min-height:234px;flex:1;height:auto;}
+.rt-edit .rt-panel{height:100%;min-height:294px;}
+.rt-edit .rt-panel .rh-btn,.rt-edit .rt-bar .rh-btn{white-space:nowrap;}
+.rt-edit .rt-sliders .rt-keys+fieldset .rh-row label{min-width:0;}
+.rt-edit .rt-content{overscroll-behavior:contain;}
+@container (max-width:1040px){
+  .rt-footer .rt-command,.rt-command{font-size:var(--fs-sm);height:30px;padding-inline:9px;}
+  .rt-confirm{right:15px;width:calc(var(--rt-rail) - 14px);padding:7px 8px;bottom:8px;}
+  .rt-confirm b{font-size:var(--fs-md);}
+  .rt-rail>.rc-gallery{top:48px;bottom:118px;right:7px;}
+  .rt-preview-tools{top:9px;right:14px;left:12px;}
+  .rt-footer{gap:var(--sp-1);padding-top:6px;}
+  .rt-layout{bottom:8px;left:10px;}
+}
+@container (max-width:790px){
+  .rt-rail>.rc-gallery{width:116px;}
+  .rt-edit .rt-panel{height:auto;}
+  .rt-edit .rt-stage{min-height:230px;}
+  .rt-edit .rt-grid{flex:none;}
+  .rt-command{font-size:var(--fs-sm);padding-inline:8px;gap:var(--sp-1);}
+  .rt-preview-end{gap:var(--sp-1);}
+}
+@container (max-width:515px){
+  .rt-preview-tools .rt-command svg{display:none;}
+  .rt-preview-tools{inset:8px 5px auto;gap:var(--sp-1);}
+  .rt-preview-tools .rt-command{padding-inline:6px;}
+  .rt-confirm{width:112px;right:6px;}
+  .rt-rail>.rc-gallery{right:3px;}
+}
+</style>

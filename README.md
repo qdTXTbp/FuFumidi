@@ -6,6 +6,8 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
+**[7.7.2 release and test notes](docs/UPDATE-7.7.2.md)** · Play 150 built-in MIDI tracks offline, open your MIDI playlists or try six lanes with A S D J K L. The first 19 selections are joined by 13 albums. Save a backup before upgrading older projects.
+
 [About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
 
 ---
@@ -20,7 +22,7 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 ### FuFumidi 7.6.0
 
-- **Rhythm** sits between Music and Workspace. Try First Light with D, F, J and K, or start with Demo. Play 12 built-in MIDI pieces across 48 stages, import your own, edit branching charts and share local replays. See the [Rhythm guide](docs/RHYTHM.md) in Chinese.
+- **Rhythm** opens with Ctrl+9. Try Demo, then use D, F, J and K for four lanes or A, S, D, J, K and L for six. Import MIDI, edit branching charts and share replays. See the [Rhythm guide](docs/RHYTHM.md) in Chinese.
 - **Workspace** is home to Tuning and Cover. Their pitch-curve and microphone icons, existing links and Ctrl+6 and Ctrl+7 shortcuts lead to the same tools.
 - **Settings → AI setup** lets you configure a local program, a chat-compatible service or a dedicated MIDI API. The assistant is off by default. Checking the configuration stays local. See the [setup guide](docs/AI-ACCESS.md) and [four-note example](scripts/examples/ai-midi-demo.py).
 
@@ -103,7 +105,7 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 | --- | --- |
 | Home | Continue or start a project, recent items, system status, appearance shortcut. |
 | Music | Library/playlists, playback, visualization, score. |
-| Rhythm | Free play, ranked challenges, adventure, chart creation, community stages, scores and replays. |
+| Rhythm | Free play, ranked challenges, themes, chart creation, community stages, scores and replays. |
 | Workspace | Piano-roll editing, lyrics, analysis, arrangement, tuning and covers. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
 | Create | Transcription, conversion, score conversion and the optional assistant. |
 | Resources | Models, soundfonts, storage, plugins and diagnostics. |

@@ -114,13 +114,16 @@ test('window-chrome.css：拖拽区 / 玻璃胶囊 / 关闭红 / 最大化变形
   assert.match(css, /html\[data-maximized="true"\] \.win-max \.ico-max\s*\{ opacity: 0/);
   assert.match(css, /html\[data-maximized="true"\] \.win-max \.ico-restore\s*\{ opacity: 1/);
   assert.match(css, /\.window-peekbar\.is-open\s*\{[^}]*transform: translate3d\(0, 0, 0\)/);
-  assert.match(css, /backdrop-filter: blur\(18px\) saturate\(1\.45\)/);
+  assert.match(css, /\.win-btns\s*\{[^}]*backdrop-filter: none;/);
+  assert.match(css, /\.window-peekbar\s*\{[^}]*backdrop-filter: var\(--mat-filter, none\)/);
 });
 
-test('Frost 毛玻璃与强调渐变：外壳不被材质默认 0px 模糊盖掉，不再用墨色填充做强调', () => {
+test('外壳、卡片由外观面板控制，壁纸不会再被内容区强制模糊', () => {
   const brand = read('../src/styles/brand.css');
-  assert.match(brand, /html\[data-material\] \.app-shell \.topbar[\s\S]*?backdrop-filter: var\(--glass-blur\) !important/);
-  assert.match(brand, /\.app-shell\.wallpaper-on[\s\S]*?color-mix\(in srgb, var\(--canvas\) 62%, transparent\)/);
+  assert.match(brand, /\.app-shell\.wallpaper-on \.app-main\s*\{[^}]*background: transparent;[^}]*backdrop-filter: none;/);
+  assert.match(brand, /\.app-shell :is\(\.primary-rail,\.sidebar,\.topbar,\.playerbar,\.tc-panel\)[^{]*\{[^}]*var\(--panel-fill\)[^}]*backdrop-filter: var\(--mat-filter, none\) !important/);
+  assert.match(brand, /\.app-shell\.wallpaper-on \.app-main :is\([^}]*backdrop-filter: var\(--mat-filter, none\) !important/);
+  assert.doesNotMatch(brand, /backdrop-filter:\s*blur\(22px\)|var\(--glass-blur\) !important/);
   const motion = read('../src/styles/motion.css');
   for (const f of ['brand.css', 'motion.css']) {
     const src = read('../src/styles/' + f);

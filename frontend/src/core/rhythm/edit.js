@@ -3,7 +3,7 @@ import { nearestNote, sortEvents, chartIssues, adapt, ACTIONS } from './chart.js
 
 export const STAGE=['scene','effect','actor','camera','caption','backdrop'];
 export const LOGIC=['mode','ensemble','branch','end'];
-export const laneFor=x=>x.type?(STAGE.includes(x.type)?4:5):x.lane;
+export const laneFor=(x,count=4)=>x.type?(STAGE.includes(x.type)?count:count+1):x.lane;
 export const inRange=(rows,start,end)=>rows.slice(lowerBound(rows,start),lowerBound(rows,end));
 export const partOf=(chart,id)=>chart.variants.find(v=>v.id===id)||chart;
 
@@ -33,15 +33,15 @@ export function newCue(type,at,options={}){
     actor:'wave',ensemble:'all',backdrop:options.backdrop||'',end:'encore'
   })[type]};
 }
-export function moveItems(items,music,delta,rows=0,track=-1){
+export function moveItems(items,music,delta,rows=0,track=-1,count=4){
   if(!items.length)return [];
-  let min=Infinity,max=-Infinity,lo=3,hi=0;
+  let min=Infinity,max=-Infinity,lo=count-1,hi=0;
   for(const x of items){
     min=Math.min(min,x.at);max=Math.max(max,x.type?x.at:Math.max(x.at+1,x.end));
     if(!x.type){lo=Math.min(lo,x.lane);hi=Math.max(hi,x.lane);}
   }
   const dt=clamp(Math.round(delta),-min,music.length-max);
-  const dy=clamp(rows,-lo,3-hi);
+  const dy=clamp(rows,-lo,count-1-hi);
   return items.map(x=>{
     if(x.type)return {...x,at:x.at+dt};
     const item={...x,at:x.at+dt,end:x.end+dt,lane:x.lane+dy};

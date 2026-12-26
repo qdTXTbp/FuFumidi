@@ -1,4 +1,9 @@
 <script setup>
+import { onActivated, onDeactivated } from 'vue';
+import { useCreationStore } from '../stores/creation.js';
+import { cacheFeedback, readSource } from '../core/creation/repository.js';
+import { ensureAudio } from '../audio.js';
+import { takeConversion } from '../core/format-handoff.js';
 import { engineHint, executionLabel, executionRequestedLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
 import { themeColor } from '../core/palette.js';
@@ -18,6 +23,7 @@ import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
 
 const app = useAppStore();
 const playlist = usePlaylistStore();
+const creation = useCreationStore();
 const toast = (m, t) => app.toast(m, t);
 // 转录结果属于后台产物：正在播放时只入库，不抢切当前曲目（避免打断播放）
 // target：队列指定的歌单 id | 'all'（只进全部曲目）| undefined（跟随当前歌单）
@@ -164,10 +170,37 @@ const lastOut = ref('');
 const lastSource = ref('');
 /** 最近一首转录结果的结构体检（analyzeQuality 填充；0.4.0 加时漏了声明导致批量完成 ReferenceError） */
 const quality = ref(null);
-let srcAudio = null;
+let srcAudio = null,previewEpoch=0;
+const previewing=ref('');
+const profile=ref('auto');
+const profiles=computed(()=>[
+  ['auto',t('按当前参数')],['voice',t('人声')],['solo',t('独奏')],['piano',t('钢琴')],['drums',t('鼓组')],['mix',t('混音')],
+]);
+function pickProfile(){
+  if(profile.value==='auto')return;
+  if(profile.value==='piano'){
+    mode.value='piano';pmodel.value='piano_pt';
+  }else{
+    const multi=['mix','drums'].includes(profile.value);
+    const supported=['muscriptor','miros','yourmt3'].find(id=>modelStatus[id]||id==='muscriptor'&&modelStatus.muscriptor_small);
+    if(multi&&!supported){
+      toast(t('未找到多乐器模型。可在资源页安装后再试，当前设置已保留。'),'warn');
+      profile.value='auto';return;
+    }
+    mode.value='universal';
+    if(multi&&supported==='muscriptor'&&modelStatus.muscriptor_small&&!modelStatus.muscriptor)msSize.value='small';
+    umodel.value=multi?supported:'basic';
+  }
+}
 const doneInfo = ref('');
 const basicDevice = ref('auto');
 const gpuState = ref(null);
+const vramPlan = computed(() => {
+  const g = gpuState.value;
+  if (!g?.memory_plans || !/^(cuda|xpu)(:|$)/.test(g.device || '')) return null;
+  const mode = memoryMode.value === 'low' ? 'fast' : perf.value;
+  return (memoryMode.value === 'allow' && g.memory_borrow?.[mode]) || g.memory_plans[mode];
+});
 const gpuInfo = ref('');
 const gpuDetail = ref('');          // 驱动版本 / 共享显存回退支持（P2 驱动检测）
 const umBusy = ref(false);
@@ -830,6 +863,7 @@ function queueCount(q) { return (q && q.id === activeQid.value) ? queue.length :
 /** 把当前界面的模型 + 参数 + 条目存回队列对象。所有 saveQueue() 都会先走这一步。 */
 function snapshotIntoQueue(q) {
   if (!q) return;
+  q.profile = profile.value;
   q.mode = mode.value; q.umodel = umodel.value; q.msSize = msSize.value; q.pmodel = pmodel.value;
   q.perf = perf.value; q.preset = presetSel.value;
   q.params = collectPresetParams();       // 与预设共用同一套序列化
@@ -842,6 +876,7 @@ function loadQueueSettings(q) {
   if (!q) return;
   presetApplying = true;
   try {
+    profile.value=q.profile||'auto';
     if (q.mode) mode.value = q.mode;
     if (q.umodel) umodel.value = q.umodel;
     if (q.msSize) msSize.value = q.msSize;
@@ -860,7 +895,7 @@ function loadQueueSettings(q) {
 function persistQueues() {
   try {
     const dump = queues.map((q) => ({
-      id: q.id, name: q.name, mode: q.mode, umodel: q.umodel, msSize: q.msSize, pmodel: q.pmodel,
+      id: q.id, name: q.name, profile:q.profile, mode: q.mode, umodel: q.umodel, msSize: q.msSize, pmodel: q.pmodel,
       perf: q.perf, preset: q.preset, modelKey: q.modelKey, params: q.params,
       playlistTarget: q.playlistTarget || '',
       // 上限 500 条/队列：localStorage 只有几 MB，别让一个超大队列把配额撑爆
@@ -869,6 +904,7 @@ function persistQueues() {
         status: ['done', 'error', 'canceled'].includes(it.status) ? it.status : 'pending',
         issue: it.status === 'error' ? it.issue : undefined,
         execution: it.status === 'done' ? it.execution : undefined,
+        review: it.review, channels:it.channels, sampleRate:it.sampleRate,
         out: it.out || '', note_count: it.note_count || 0, error: it.error || '',
         progress: it.status === 'done' ? 100 : 0, realPct: 0,
       })),
@@ -1662,6 +1698,14 @@ function collectParams() {
     cfg.stem_format = stemFormat.value || 'wav';
     cfg.sep_model = sepModel.value;
   }
+  if(['voice','solo'].includes(profile.value)&&cfg.model==='basic'){
+    cfg.multiple_pitch_bends=true;
+    if(profile.value==='voice'){cfg.min_freq=cfg.min_freq||65;cfg.max_freq=cfg.max_freq||1400;}
+  }
+  if(profile.value==='drums'){
+    cfg.with_drums=true;
+    if(cfg.model==='muscriptor')cfg.muscriptor_instruments='drums';
+  }
   return cfg;
 }
 
@@ -1680,7 +1724,9 @@ async function decodeDuration(it) {
   try {
     if (bridge.audioDuration) {
       const r = await bridge.audioDuration(it.path);
-      if (r && r.ok && Number(r.seconds) > 0) { it.duration = Number(r.seconds); return; }
+      if (r && r.ok && Number(r.seconds) > 0) {
+        it.duration = Number(r.seconds); it.channels = r.channels; it.sampleRate = r.sampleRate; return;
+      }
     }
   } catch (e) {}
   if (!bridge.readBinary) return;
@@ -1791,9 +1837,18 @@ async function runBatch() {
         it.status = 'done'; it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
         try { if (!it._etaMeasured) trRecordEta(_etaKey, it.duration || duration.value, (Date.now() - it.startedAt) / 1000, _etaParams); } catch (e) {}
         totals.done += 1;
+        it.review = {engine:cfg.mode,model:cfg.model||'',elapsed:Date.now()-it.startedAt,
+          settings:Object.fromEntries(Object.entries(cfg).filter(([k,v])=>!['id','audio','out'].includes(k)&&
+            !k.startsWith('_')&&['boolean','number','string'].includes(typeof v))),
+          measured:res.note_evidence?.values?.length||0};
         try {
           const bytes = await bridge.readBinary(res.out);
-          if (bytes) { await importFiles([{ name: String(res.out).replace(/^.*[\\/]/, ''), bytes }], target); }
+          if (bytes) {
+            try{
+              it.review.quality=inspectOutput(bytes);
+              if(res.note_evidence)await cacheFeedback(bytes,res.note_evidence);
+            }catch(err){logLine(it.name+' · '+String(err?.message||err),true);}
+            await importFiles([{ name: String(res.out).replace(/^.*[\\/]/, ''), bytes }], target); }
         } catch (e) {}
       } else {
         it.issue = res?.issue || '';
@@ -1881,6 +1936,10 @@ async function analyzeQuality(path) {
   try {
     const bytes = await bridge.readBinary(path);
     if (!bytes) return;
+    quality.value=inspectOutput(bytes);
+  } catch (e) { quality.value = { error: String(e && e.message || e) }; }
+}
+function inspectOutput(bytes) {
     const song = buildSong(parseMidi(bytes));
     const notes = song.tracks.reduce((a, tr) => a.concat(tr.notes || []), []);
     const longNotes = notes.filter((n) => song.baseSec(n.end) - song.baseSec(n.start) > 15).length;
@@ -1889,8 +1948,7 @@ async function analyzeQuality(path) {
     for (const n of notes) { ev.push([n.start, 1]); ev.push([n.end, -1]); }
     ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     for (const [, d] of ev) { active += d; if (active > maxPoly) maxPoly = active; }
-    quality.value = { notes: notes.length, tracks: song.tracks.filter((tr) => (tr.notes || []).length).length, sec: song.totalSec, longNotes, maxPoly };
-  } catch (e) { quality.value = { error: String(e && e.message || e) }; }
+    return { notes: notes.length, tracks: song.tracks.filter((tr) => (tr.notes || []).length).length, sec: song.totalSec, longNotes, maxPoly };
 }
 /** 6.3.2：长音修复 —— 把超过 15 秒的音符截到 15 秒，写回原 MIDI。 */
 async function repairLongNotes() {
@@ -1906,30 +1964,58 @@ async function repairLongNotes() {
       }
     }
     if (!n) { toast(t('没有需要修剪的长音'), 'ok'); return; }
-    const out = encodeMidi(song.tracks.map((tr) => ({ name: tr.name, program: tr.program, ch: tr.ch, notes: tr.notes, ccs: tr.ccs || [] })), { division: song.tpb, tempoMap: song.tempoMap, sigMap: song.sigMap });
-    const r = await bridge.writeBinary(lastOut.value, Array.from(out));
+    const out = encodeMidi(song.tracks,{division:song.tpb,smpte:song.smpte,tempoMap:song.tempoMap,sigMap:song.sigMap,preserveScoreStaff:true});
+    const r = await bridge.saveBinary({name:String(lastOut.value).replace(/^.*[\\/]/,'').replace(/\.midi?$/i,'-trim.mid'),data:out,saveCopy:true});
+    if(r?.canceled)return;
+    if(r?.ok&&r.path)lastOut.value=r.path;
     if (!r || !r.ok) throw new Error((r && r.error) || 'write failed');
     await analyzeQuality(lastOut.value);
     toast(t('已修剪 ') + n + t(' 个超长音'), 'ok');
   } catch (e) { toast(t('修剪失败：') + (e.message || e), 'warn'); }
 }
-/** 试听原音频：读原文件到 Blob URL，避免 file:// 被渲染进程限制。 */
-async function playSourceAudio() {
-  if (!lastSource.value) { toast(t('没有可试听的原音频'), 'warn'); return; }
-  try {
-    stopSourceAudio();
-    const bytes = await bridge.readBinary(lastSource.value);
-    if (!bytes) { toast(t('无法读取原音频'), 'warn'); return; }
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
-    srcAudio = new Audio(url);
-    srcAudio.onended = () => stopSourceAudio();
-    await srcAudio.play();
-    toast(t('试听原音频中'), 'ok');
-  } catch (e) { toast(t('原音频试听失败：') + (e.message || e), 'warn'); }
+async function reviewResult(it){
+  if(!it?.out||creation.busy)return;
+  stopSourceAudio();
+  try{
+    const bytes=await bridge.readBinary(it.out);
+    if(!bytes)throw Error(t('转录结果文件不存在或为空'));
+    const evidenceData=it.review?.measured?await cacheFeedback(bytes).catch(()=>null):null;
+    const report=it.review||{};
+    const source={kind:'audio',name:it.name,path:it.path};
+    const ok=await creation.create({bytes,name:String(it.out).replace(/^.*[\\/]/,''),path:it.out,source,
+      model:report.model||'',engine:report.engine||it.execution?.engine||'',evidenceData,report,operation:'transcribe'});
+    if(!ok)creation.open();
+  }catch(e){toast(String(e.message||e),'warn');}
 }
-function stopSourceAudio() {
-  if (srcAudio) { try { srcAudio.pause(); } catch (e) {} srcAudio = null; }
+function stopSourceAudio(){
+  previewEpoch++;
+  previewing.value='';
+  if(!srcAudio)return;
+  srcAudio.onended=null;
+  try{srcAudio.stop();srcAudio.disconnect();}catch{}
+  srcAudio=null;
 }
+async function previewItem(it){
+  if(previewing.value===it.path){stopSourceAudio();return;}
+  stopSourceAudio();
+  const epoch=previewEpoch;
+  previewing.value=it.path;
+  try{
+    if(app.playing)await app.togglePlay();
+    const {ctx}=ensureAudio();await ctx.resume();
+    const bytes=await readSource(it.path,'audio');
+    if(!bytes)throw Error(t('无法读取原音频'));
+    const audio=await ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
+    if(epoch!==previewEpoch)return;
+    srcAudio=ctx.createBufferSource();srcAudio.buffer=audio;srcAudio.connect(ctx.destination);
+    srcAudio.onended=()=>{if(epoch===previewEpoch)stopSourceAudio();};
+    srcAudio.start(0,0,Math.min(15,audio.duration));
+  }catch(e){
+    if(epoch===previewEpoch){stopSourceAudio();toast(t('原音频试听失败：')+e.message,'warn');}
+  }
+}
+onDeactivated(stopSourceAudio);
+watch(()=>creation.opened,value=>{if(value)stopSourceAudio();});
 /** 试听转录 MIDI：结果已自动入库，按输出路径找到对应曲目直接播放。 */
 function playMidiResult() {
   if (!lastOut.value) return;
@@ -2070,6 +2156,10 @@ async function openRefineResult() {
 }
 
 /* ---------------- 引擎日志 ---------------- */
+onActivated(() => {
+  const job = takeConversion('transcribe');
+  if (job) addPaths(job.map(file => file.path));
+});
 let offLog = null, offRefine = null, offModelProg = null, offSeparate = null, offSepProg = null;
 onMounted(() => {
   window.addEventListener('keydown', onDocKeydown);   // 模型选择抽屉：Esc 关闭
@@ -2209,6 +2299,12 @@ onBeforeUnmount(() => {
         </div>
         <input ref="fileInput" type="file" accept="audio/*,video/*" hidden multiple @change="onFileChange">
       </div>
+      <label class="tr-profile" v-if="queue.length">{{t('音源类型')}}
+        <select class="select-input" data-source-profile v-model="profile" @change="pickProfile" :disabled="running">
+          <option v-for="[key,name] in profiles" :key="key" :value="key">{{name}}</option>
+        </select>
+        <small class="muted">{{t('按本地已安装的模型推荐，可在下方调整。')}}</small>
+      </label>
       <div v-if="audioInfo" class="tr-audio-info"><Icon name="music" :size="13" /> {{ audioInfo }}</div>
       <div ref="waveBox" class="tr-wave hidden"><canvas ref="waveEl" width="700" height="64"></canvas></div>
       <div class="tr-batch-head">
@@ -2268,13 +2364,20 @@ onBeforeUnmount(() => {
              @dragleave="trDragLeave($event)" @drop.stop.prevent="trDrop($event, it)" @dragend="trDragEnd()">
           <span class="tb-grip" :title="sort === 'default' ? t('拖动排序') : t('拖动排序需切回「默认顺序」')" aria-hidden="true">⋮⋮</span>
           <span class="tb-name" :title="it.path">{{ it.name }}
+            <small class="tb-fileinfo" v-if="it.duration">{{fmtTime(it.duration)}} <template v-if="it.sampleRate"> · {{it.sampleRate}} Hz</template><template v-if="it.channels"> · {{it.channels}} ch</template>
+              <template v-if="it.review?.quality"> · {{t('复音峰值')}} {{it.review.quality.maxPoly}} · {{t('超长音')}} {{it.review.quality.longNotes}}</template>
+            </small>
             <small v-if="it.status === 'done' && it.execution" class="muted">{{ [executionLabel(it.execution), executionRequestedLabel(it.execution)].filter(Boolean).join(' · ') }}</small>
             <small v-if="it.status === 'error'" class="tb-issue" :title="it.error">{{ engineHint(it.issue) || it.error }}</small>
           </span>
+          <button class="btn sm ghost" data-transcribe-audition :aria-label="t('试听前 15 秒')" :title="t('试听前 15 秒')" @click="previewItem(it)">
+            <Icon :name="previewing===it.path?'stop':'play'" :size="13"/>15s
+          </button>
           <span class="tb-bar"><i :style="{ transform: 'scaleX(' + ((Math.round(it.progress || 0)) / 100) + ')' }"></i></span>
           <span class="tb-badge" :class="it.status">{{ statusTxt(it.status) }}{{ it.status === 'done' && it.note_count ? ' · ' + it.note_count : '' }}</span>
           <button v-if="it.status === 'error'" class="btn sm ghost" @click="retryItem(it)">{{ t('重试') }}</button>
           <template v-else-if="it.status === 'done' && it.out">
+            <button class="btn sm" data-review-result :disabled="creation.busy" @click="reviewResult(it)"><Icon name="roll" :size="13"/>{{t('音符复核')}}</button>
             <StudioMidiButton :path="it.out" />
             <button class="btn sm ghost" @click="addResultToProject(it)">{{ t('作为新轨送到调教') }}</button>
           </template>
@@ -2585,6 +2688,12 @@ onBeforeUnmount(() => {
             </label>
           </div>
 
+          <p v-if="mode !== 'separate' && vramPlan" class="small muted" data-vram-plan>
+            {{ t('预计分配上限') }} {{ vramPlan.limit_mb }} MiB
+            <span v-if="currModelKey().includes('miros')"> · MIROS {{ t('每批分段上限') }} {{ vramPlan.miros_batch }}</span>
+            <br>{{ t('启动任务时会按可用显存重新计算，驱动和其他程序另计。') }}
+          </p>
+
           <div class="tr-switch" v-if="mode !== 'separate'" data-guide="denoise-mode">
             <label>
               <span><b>{{ t('转录前降噪') }}</b></span>
@@ -2780,6 +2889,9 @@ onBeforeUnmount(() => {
 .fb-hint { font-size: var(--fs-xs); color: var(--stone); margin-top: 1px; }
 .tr-batch-ctls { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .tr-batch-list { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); overflow-y: auto; overflow-x: hidden; max-height: min(48vh, 420px); scrollbar-width: thin; scrollbar-gutter: stable; }
+.tr-profile { display:flex;gap:var(--sp-2);align-items:center;flex-wrap:wrap;font-weight:600;font-size:var(--fs-sm);margin:6px 0 12px; }
+.tr-profile select { width:auto;max-width:220px; }
+.tb-fileinfo { display:block;color:var(--steel);text-overflow:ellipsis;overflow:hidden; }
 .tr-batch-item { display: flex; flex-wrap: wrap; cursor: grab; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
 .tr-batch-item:last-child { border-bottom: none; }
 .tr-batch-item.dragging { opacity: .55; }
@@ -2930,7 +3042,7 @@ onBeforeUnmount(() => {
 .si-pill.on { background: color-mix(in srgb, var(--ok,var(--t-ok)) 16%, transparent); color: var(--ok,var(--t-ok)); }
 .si-pill.off { background: var(--surface-soft); color: var(--stone); }
 .si-name { font-size: var(--fs-md); font-weight: 700; color: var(--ink); margin-top: 5px; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
-.si-best { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--t-warn); background: linear-gradient(135deg, var(--data-2), var(--data-3)); padding: 0 6px; border-radius: var(--r-lg); line-height: 15px; }
+.si-best { display: inline-flex; align-items: center; gap:var(--sp-1); font-size: var(--fs-xs); font-weight: 700; color: var(--t-warn); background: linear-gradient(135deg, var(--data-2), var(--data-3)); padding: 0 6px; border-radius: var(--r-lg); line-height: 15px; }
 .si-use { font-size: var(--fs-xs); color: var(--slate); line-height: 1.55; margin-top: 2px; -webkit-box-orient: vertical; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; }
 .si-usage { font-size: var(--fs-xs); color: var(--accent); line-height: 1.5; margin-top: 3px; }
 .si-notfor { font-size: var(--fs-xs); color: var(--t-warn); line-height: 1.5; margin-top: 1px; }
@@ -2967,7 +3079,7 @@ onBeforeUnmount(() => {
 /* Aria-AMT 的「需 CUDA」徽标与不可用提示 */
 .tr-cuda { margin-left: var(--sp-2); padding: 0 var(--sp-1); border-radius: var(--r-sm);
   font-size: var(--fs-xs); font-weight: 600; color: var(--t-warn);
-  border: 1px solid color-mix(in srgb, var(--t-warn) 45%, var(--line)); background: color-mix(in srgb, var(--t-warn) 12%, transparent); }
+  border: 1px solid color-mix(in srgb, var(--t-warn) 45%, var(--border)); background: color-mix(in srgb, var(--t-warn) 12%, transparent); }
 .tr-perf-hint.tr-warn { color: var(--t-warn); }
 
 /* 品牌化布局：宽屏下把“素材/队列”和“引擎/参数”分成两栏，窄屏保持单列。

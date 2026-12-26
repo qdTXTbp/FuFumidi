@@ -26,14 +26,17 @@ test('pruning keeps pip usable alongside its metadata while removing unused pack
   const pruner = path.join(root, 'scripts', 'prune-python-unused.cjs');
   fs.mkdirSync(path.dirname(pruner));
   fs.copyFileSync(path.join(__dirname, '../scripts/prune-python-unused.cjs'), pruner);
-  for (const name of ['pip', 'matplotlib']) {
+  for (const name of ['pip', 'matplotlib', 'sympy', 'networkx', 'fontTools', 'seaborn']) {
     fs.mkdirSync(path.join(site, name));
     fs.writeFileSync(path.join(site, name, '__main__.py'), '# placeholder');
   }
   execFileSync(process.execPath, [pruner], { env: { ...process.env, FUFUMIDI_PY: python } });
   assert.ok(fs.existsSync(path.join(site, 'pip', '__main__.py')));
   assert.ok(fs.existsSync(path.join(site, 'pip-25.0.1.dist-info', 'METADATA')));
-  assert.ok(!fs.existsSync(path.join(site, 'matplotlib')));
+  for (const name of ['matplotlib', 'sympy', 'networkx', 'fontTools']) {
+    assert.ok(fs.existsSync(path.join(site, name, '__main__.py')), 'MIROS dependency ' + name);
+  }
+  assert.ok(!fs.existsSync(path.join(site, 'seaborn')));
 });
 
 test('release gate rejects metadata-only and incomplete copies before invoking the interpreter', t => {

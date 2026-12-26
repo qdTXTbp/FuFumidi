@@ -80,20 +80,20 @@ export const VIEWS = [
   { id: 'home', label: '首页', ic: 'home', hint: '继续上次的工作、最近项目与系统状态' },
   { id: 'music', label: '音乐', ic: 'music', hint: '曲库、歌单、播放、可视化与乐谱' },
   { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 歌词 / 分析 / 编排 / 调教 / 翻唱' },
-  { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 转换 / 变谱' },
+  { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 渲染 / 识谱 / 格式转换' },
   { id: 'resources', label: '资源', ic: 'box', hint: '模型、音色、声库、插件、识谱引擎与诊断' },
   // 保留 Ctrl+6、Ctrl+7 的顺序。两个歌声页都在工作台中打开。
   ...VOCAL_TABS,
   // 插件中心：官方插件平台的应用内入口（下载后由主进程解压安装并立即启用）
   { id: 'plugins', label: '插件中心', ic: 'extension', hint: '扩展功能：下载后由主进程安装并立即启用' },
-  { id: 'rhythm', label: '音游', ic: 'rhythm', hint: '用 MIDI 演奏、指挥、探索音乐海图或编写关卡' },
+  { id: 'rhythm', label: '音游', ic: 'rhythm', hint: '按歌单选曲，演奏 MIDI、编写谱面或回放成绩' },
 ];
 
 // 旧子视图 ID → 所属分组父视图，保留内部跳转（如“同步到乐谱”“打开播放”）
 export const OLD_VIEW_TO_PARENT: Record<string, string> = {
   play: 'music', viz: 'music', score: 'music',
   edit: 'views', lyrics: 'views', analyze: 'views', arrange: 'views',
-  transcribe: 'transcode', convert: 'transcode',
+  transcribe: 'transcode', convert: 'transcode', format: 'transcode',
   singer: 'views', cover: 'views', utau: 'views', diffsinger: 'views', banks: 'views',
 };
 
@@ -311,6 +311,7 @@ export const useAppStore = defineStore('app', {
   state: () => ({
     view: 'home' as string,
     sidebarOpen: true,
+    rhythmSidebarOpen: false,
     sidebarResizing: false,
     sidebarWidth: readSidebarWidth(),
     playerbarOpen: true,
@@ -347,6 +348,7 @@ export const useAppStore = defineStore('app', {
     importPick: null as { items: any[] } | null, // 导入目标歌单选择浮层（待导入的 item 列表）
     fileBusy: false,
     ui: {
+      dotOpen: false,
       settingsOpen: false,
       settingsTab: 'appearance',
       themesOpen: false,
@@ -746,6 +748,34 @@ export const useAppStore = defineStore('app', {
           __bytes: toBytes(r.bytes), __dbBytes: !!r.hasBytes,
         });
       }
+    },
+    async forgetRecycledSongs(paths: string[], managedIds: string[] = []) {
+      const key = (p: string) => String(p || '').replace(/\\/g, '/').toLowerCase();
+      const moved = new Set(paths.map(key)), managed = new Set(managedIds);
+      const ids = this.songs.filter((item: any) =>
+        !item.studioOnly && (!item.kind || item.kind === 'midi') && moved.has(key(item.meta?.path)) &&
+        (managed.has(item.id) || !item.__dbBytes)).map(item => item.id);
+      const rows = new Set([...ids, ...managed]);
+      if (!rows.size) return;
+      if (this.currentId && rows.has(this.currentId)) {
+        if (this.isAudio) audioEl?.pause();
+        ensureAudio().player.stop();
+        this.playing=false;this.currentId=null;this.tracks=[];
+        try { localStorage.removeItem('fufumidi_active'); } catch {}
+      }
+      this.dropSongsLocal([...rows]);
+      const playlist = usePlaylistStore();
+      playlist.removeFromAllPlaylists([...rows]);
+      playlist.favorites=playlist.favorites.filter(id => !rows.has(id));
+      playlist.persistFavs();
+      const db=await openDb();
+      if (!db) return;
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction(STORE_SONGS,'readwrite');
+        const store=tx.objectStore(STORE_SONGS);
+        for(const id of rows)store.delete(id);
+        tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(Error('INDEX'));
+      });
     },
     async removeSong(id: string, opts?: { deleteFile?: boolean }) {
       if (this.songs.some(item => item.id === id && item.studioOnly)) return;

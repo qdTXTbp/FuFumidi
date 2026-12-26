@@ -22,7 +22,19 @@ const cloud = useCloudStore();
 const appVersion = ref('v3.1.8');
 getAppVersion().then(v => { appVersion.value = v; });
 const importFiles = (items, target) => app.importFiles(items, target);
-const importWithPicker = (items) => app.importWithPicker(items);
+import { importScoreBytes, isScoreName, readScoreFile } from '../core/score-import.js';
+async function importWithPicker(items) {
+  const ready = [];
+  for (const it of items) {
+    try {
+      if (isScoreName(it.name)) ready.push(await importScoreBytes(it.bytes, it.name));
+      else ready.push(it);
+    } catch (e) {
+      if (e.name !== 'AbortError') toast(it.name + ' · ' + e.message, 'warn');
+    }
+  }
+  if (ready.length) app.importWithPicker(ready);
+}
 const selectSong = (id) => app.selectSong(id);
 // 双击播放：常规歌单软件的通用交互（单击选中 / 双击切歌并开始播放）
 const playSong = (id) => app.playSongById(id);
@@ -773,12 +785,12 @@ function fmtDur(s) {
 async function onPick() {
   if (bridge && bridge.pickFile) {
     try {
-      const p = await bridge.pickFile({ filters: [{ name: 'MIDI', extensions: ['mid', 'midi', 'kar', 'rmi'] }] });
+      const p = await bridge.pickFile({ filters: [{ name: 'MIDI / MusicXML', extensions: ['mid', 'midi', 'kar', 'rmi', 'xml','musicxml','mxl'] }] });
       if (!p) return;
-      const ab = await bridge.readBinary(p);
+      const ab = isScoreName(p) ? await readScoreFile(bridge,p) : await bridge.readBinary(p);
       if (!ab) { toast(t('读取文件失败'), 'error'); return; }
       await importWithPicker([{ name: baseName(p), bytes: new Uint8Array(ab) }]);
-    } catch (e) { /* ignore */ }
+    } catch (e) { toast(String(e.message || e), 'warn'); }
     return;
   }
   fileInput.value && fileInput.value.click();
@@ -816,7 +828,7 @@ function onFileChange(e) {
 
 function onDrop(e) {
   dragOver.value = false;
-  const files = Array.from(e.dataTransfer.files || []).filter(f => /\.(mid|midi|kar|rmi|mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(f.name));
+  const files = Array.from(e.dataTransfer.files || []).filter(f => /\.(mid|midi|kar|rmi|xml|musicxml|mxl|mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(f.name));
   if (!files.length) return;
   Promise.all(files.map(f => f.arrayBuffer())).then(bufs => {
     importWithPicker(files.map((f, i) => ({ name: f.name, bytes: new Uint8Array(bufs[i]) })));
@@ -849,7 +861,7 @@ const showAuth = ref(false);
         <button class="icon-btn side-act" data-guide="sidebar-import" :title="t('导入到曲库')" :aria-label="t('导入到曲库')" @click="onPick"><Icon name="import" :size="16" /><span class="pl-sr">{{ t('导入到曲库') }}</span></button>
         <button class="icon-btn side-act" :title="t('导入文件夹')" :aria-label="t('导入文件夹')" @click="onPickFolder"><Icon name="folder" :size="16" /></button>
       </div>
-      <input ref="fileInput" id="midi-file-input" name="midi-file" type="file" accept=".mid,.midi,.kar,.rmi,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus" hidden multiple @change="onFileChange">
+      <input ref="fileInput" id="midi-file-input" name="midi-file" type="file" accept=".mid,.midi,.kar,.rmi,.xml,.musicxml,.mxl,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus" hidden multiple @change="onFileChange">
 
       <!-- 搜索 -->
       <div class="pl-search">

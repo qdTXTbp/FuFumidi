@@ -1,5 +1,6 @@
-import { digest, uid, MODES } from './score.js';
-import { LIBRARY } from './repertoire.js';
+import { digest, uid } from './score.js';
+import { creditSong, REWARD_KEY, readWallet, buyTheme } from './rewards.js';
+import { recordEvaluation } from './evaluation.js';
 import { validateReplay } from './session.js';
 
 const STORES=['songs','drafts','replays','records','profile','assets','packs','metadata'];
@@ -36,12 +37,35 @@ export function editProfile(key,change) {
     t.get(key).onsuccess=e=>{const v=change(e.target.result);t.put(v,key);out(v);};
   });
 }
-export async function storeSong(music,bytes) {
+// Cache receipts and bytes atomically. Player songs, drafts, saved themes and
+// explicitly installed level packs occupy separate stores and are never evicted.
+export function updateDownloads(items,drop=[],file=null){
+  return run(['profile'],'readwrite',s=>{
+    const profile=s('profile');
+    for(const hash of drop)profile.delete('communityFile:'+hash);
+    if(file)profile.put(file.data,'communityFile:'+file.hash);
+    profile.put(items,'communityDownloads');
+  });
+}
+export async function storeSong(music,bytes,libraryId) {
   const key=music.key;
   const item={key,title:music.title,sequence:music.sequence,at:Date.now(),size:bytes.byteLength,
     count:music.notes.length,length:music.length,manualBpm:music.manualBpm};
   await run(['songs','metadata'],'readwrite',s=>{
-    s('songs').put(bytes,key);s('metadata').put(item,key);
+    s('songs').put(bytes,key);
+    const meta=s('metadata');
+    // Different library entries and playlists can point at identical MIDI.
+    // Preserve the precise relation when the score is analysed again.
+    meta.get(key).onsuccess=e=>{
+      const old=e.target.result;
+      const ids=new Set(old?.libraryIds||[]);
+      if(old?.libraryId)ids.add(old.libraryId);
+      if(typeof libraryId==='string'&&libraryId)ids.add(libraryId);
+      if(ids.size){
+        item.libraryIds=[...ids];item.libraryId=libraryId||old?.libraryId||item.libraryIds[0];
+      }
+      meta.put(item,key);
+    };
   });
   return item;
 }
@@ -49,37 +73,25 @@ export const forgetSong=key=>run(['songs','metadata'],'readwrite',s=>{
   s('songs').delete(key);s('metadata').delete(key);
 });
 
-export function voyage(profile={}) {
-  const pairs=new Set(profile.pairs||[]);
-  const ways=LIBRARY.map(s=>MODES.filter(m=>pairs.has(s.id+'/'+m)));
-  const main=ways.filter(w=>w.length).length;
-  const all=ways.reduce((n,w)=>n+w.length,0);
-  const regions=[0,1,2,3].map(i=>{
-    const works=ways.slice(3*i,3*i+3);
-    return {count:works.filter(v=>v.length).length,opened:works.some(v=>v.length===4),
-      complete:(profile.bonus||[]).includes(i)};
+// Resolve legacy custom looks once, before a first redemption. This cursor
+// reads only look entries, never cached downloads or all profile assets at once.
+export async function loadWallet(themes=[]){
+  return run(['profile'],'readwrite',(s,out)=>{
+    const profile=s('profile');
+    profile.get(REWARD_KEY).onsuccess=e=>{
+      if(e.target.result){out(readWallet(e.target.result));return;}
+      const retained=themes.map(v=>v.source);
+      profile.openCursor(IDBKeyRange.bound('look:','look;',false,true)).onsuccess=event=>{
+        const cursor=event.target.result;
+        if(cursor){retained.push(cursor.value?.theme?.source);cursor.continue();return;}
+        const wallet=readWallet({retained});
+        profile.put(wallet,REWARD_KEY);out(wallet);
+      };
+    };
   });
-  const endings=[];
-  if(main===12)endings.push('homecoming');
-  if(main===12&&profile.paths?.includes('mirror'))endings.push('moonlight');
-  if(all===48)endings.push('curtain');
-  return {main,all,ways,regions,endings,paths:profile.paths||[],bonus:profile.bonus||[]};
 }
-export function award(previous={},source,summary){
-  if(!source||!summary.cleared||summary.category!=='voyage')return previous;
-  const {mode,id}=source;
-  const entry=LIBRARY.find(song=>song.id===id);
-  if(!entry||!MODES.includes(mode))return previous;
-  const pairs=new Set(previous.pairs||[]),paths=new Set(previous.paths||[]),bonus=new Set(previous.bonus||[]);
-  if(source.hidden){
-    if(!voyage(previous).regions[entry.area].opened)return previous;
-    bonus.add(entry.area);
-  }else{
-    pairs.add(id+'/'+mode);
-    for(const edge of summary.choices||[])if(edge.pass)paths.add(edge.route);
-  }
-  return {pairs:[...pairs],paths:[...paths],bonus:[...bonus]};
-}
+export const redeemTheme=id=>editProfile(REWARD_KEY,raw=>buyTheme(raw,id));
+
 export function leaderboard(records,board){
   return records.filter(r=>r.category==='ranked'&&r.board===board)
     .sort((a,b)=>b.score-a.score||b.best-a.best||a.at-b.at);
@@ -88,17 +100,22 @@ export async function recordGame(replay,source,snapshot=null) {
   const {summary:s,board,musicKey,title,options:o}=replay;
   if(!s?.total||s.category==='preview')return;
   const id=uid();
-  const header={id,title,board,musicKey,mode:o.mode,at:Date.now(),level:o.level,
-    device:o.device,entry:o.entry,rule:o.rule,category:s.category,score:s.score,accuracy:s.accuracy,
-    best:s.best,version:replay.version,official:source?.id,ending:s.ending};
-  // A crash can never leave an awarded result without its corresponding replay.
-  return run(['replays','records','profile','assets'],'readwrite',(st,out)=>{
+  const header={id,title,board,musicKey,mode:o.mode,at:Date.now(),level:o.level,rawNotes:!!o.rawNotes,adaptive:!!o.adaptive,
+    lanes:o.lanes||4,strategy:o.strategy,device:o.device,entry:o.entry,rule:o.rule,category:s.category,score:s.score,accuracy:s.accuracy,
+    best:s.best,version:replay.version,official:source?.id,ending:s.ending,
+    noteMode:o.noteMode,noMiss:!!o.noMiss,veil:!!o.veil,...recordEvaluation(s)};
+  // Serialise first clears, saved score and its replay together. A quota
+  // error must not leave an earned coin receipt without the corresponding run.
+  return run(['replays','records','assets','profile'],'readwrite',(st,out)=>{
     if(snapshot)st('assets').put(snapshot,'chart:'+replay.hash);
-    st('replays').put(replay,id);st('records').put(header,id);
-    st('profile').get('voyage').onsuccess=e=>{
-      const next=award(e.target.result,source,s);
-      if(source)st('profile').put(next,'voyage');
-      out({header,progress:next});
+    st('replays').put(replay,id);
+    const profile=st('profile');
+    profile.get(REWARD_KEY).onsuccess=e=>{
+      const {wallet,bonus}=creditSong(e.target.result,replay);
+      if(bonus)profile.put(wallet,REWARD_KEY);
+      header.bonus=bonus;
+      st('records').put(header,id);
+      out({header,wallet,bonus});
     };
   });
 }
@@ -106,7 +123,7 @@ export async function importReplay(value) {
   const r=validateReplay(value);
   const id='shared-'+await digest(JSON.stringify(r));
   const header={id,title:r.title,board:r.board,musicKey:r.musicKey,at:Date.now(),mode:r.mode,
-    device:r.options.device,level:r.options.level,rule:r.options.rule,category:'external',version:r.version};
+    lanes:r.options.lanes||4,strategy:r.options.strategy,device:r.options.device,level:r.options.level,rawNotes:!!r.options.rawNotes,adaptive:!!r.options.adaptive,rule:r.options.rule,category:'external',version:r.version};
   await run(['replays','records'],'readwrite',s=>{
     s('replays').put(r,id);s('records').put(header,id);
   });

@@ -393,22 +393,29 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
     if device in ("", "auto"):
         device = None
 
-    if device is None and os.environ.get("FUFUMIDI_GPU_KINDS") in ("xpu", "rocm"):
-        from engine_gpu import torch_device
-        device = torch_device()
-    init_fallback = None
+    from engine_gpu import torch_device, cuda_error_kind
+    from engine_memory import safe_device
+    if device is None:
+        chosen = str(torch_device())
+        device = chosen if chosen in ("cuda", "xpu", "mps") else "cpu"
+    requested = device
+    device = safe_device(device)
+    init_fallback = "GPU_MEMORY" if requested != device else None
     try:
         model = _load_model(size, device, log_cb)
     except (RuntimeError, ValueError, NotImplementedError, AssertionError) as exc:
-        if device != "xpu":
+        failure = cuda_error_kind(exc)
+        if device != "xpu" and not (str(device).startswith("cuda") and failure):
             raise
-        _log(log_cb, "XPU 加载失败，改用 CPU：" + str(exc)[:160])
+        _log(log_cb, "GPU 加载失败，改用 CPU " + str(exc)[:160])
         device = "cpu"
-        init_fallback = "GPU_INIT"
+        init_fallback = "GPU_MEMORY" if failure == "oom" else "GPU_INIT"
+        model = None
+    if model is None:
         model = _load_model(size, device, log_cb)
     _dev = getattr(getattr(model, "_device", None), "type", "") or "?"
     from engine_perf import report_execution
-    report_execution("MuScriptor", _dev, init_fallback)
+    report_execution("MuScriptor", _dev, init_fallback, requested=requested if init_fallback else None)
     _log(log_cb, "设备：%s" % ("GPU（%s）" % _dev if _dev != "cpu" else "CPU（较慢）"))
 
     # 官方能直读的文件一律原样交给 libsndfile（保持原采样率/声道，由官方重采样）；
@@ -458,6 +465,7 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
             # GPU 跑不动（显存不足 / 算力不在 CUDA 包支持范围）→ 换 CPU 重跑同一行调用
             if (oom or kind or _dev == "xpu") and not cpu_retry_done and _dev != "cpu":
                 cpu_retry_done = True
+                model = raw_events = events = None
                 try:
                     import torch
                     if torch.cuda.is_available():

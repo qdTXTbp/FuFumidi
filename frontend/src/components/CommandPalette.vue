@@ -1,6 +1,7 @@
 <script setup>
 // 命令面板（Ctrl+K）：搜索过滤命令列表，回车执行
 import { ref, computed, watch, nextTick, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { keys: shortcutKeys } = useShortcutHints();
@@ -11,6 +12,7 @@ import { t } from '../core/i18n.js';
 
 const app = useAppStore();
 const state = app;
+const router = useRouter();
 const settingsStore = useSettingsStore();
 const setView = (v) => app.setView(v);
 const importFiles = (items) => app.importFiles(items);
@@ -31,6 +33,16 @@ function close() { state.ui.paletteOpen = false; }
 function buildCommands() {
   return [
     ...pluginCommands.value,
+    ...[
+      ['transcribe',t('转录 · 从音频生成 MIDI'),'transcribe','audio transcription 採譜'],
+      ['convert',t('渲染 · 从 MIDI 或工程导出作品'),'render','转换 convert render 変換'],
+      ['score',t('识谱 · 从乐谱生成 MIDI'),'scan','变谱 读谱 OMR score recognition 楽譜認識'],
+      ['format',t('格式转换 · 更改已有文件的格式'),'convert','转换 convert files 変換 ffmpeg PDF ZIP 7z'],
+    ].map(([tab,label,icon,aliases])=>({
+      group:t('创作'),label,icon,aliases,
+      run:()=>{close();router.push({path:'/transcode',query:{tab}});}
+    })),
+    {group:t('系统'),label:t('Dot 智能助手'),icon:'spark',run:()=>{close();state.ui.dotOpen=true;}},
     ...visibleViews(VIEWS, settingsStore.settings).map(v => ({
       group: t('视图'),
       label: t(v.label),
@@ -118,7 +130,7 @@ const commands = ref(buildCommands());
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
   if (!q) return commands.value;
-  return commands.value.filter(c => (c.label + ' ' + c.group).toLowerCase().includes(q));
+  return commands.value.filter(c => (c.label + ' ' + c.group + ' ' + (c.aliases||'')).toLowerCase().includes(q));
 });
 const groups = computed(() => {
   const map = {};

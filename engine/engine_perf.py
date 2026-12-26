@@ -24,10 +24,30 @@ from contextvars import ContextVar
 
 # 常驻进程连续处理多个请求，设备信息只属于本次推理。
 _execution = ContextVar("execution", default=None)
+_evidence = ContextVar("note_evidence", default=None)
 
 
 def reset_execution():
     _execution.set(None)
+    _evidence.set(None)
+
+
+def report_basic_frames(events):
+    """Return observed means of note activations, never velocity or a calibrated probability."""
+    import math
+    values = []
+    for event in events:
+        if len(values) >= 20000:
+            break
+        try:
+            seconds, _, midi, activation = event[:4]
+            t, pitch, score = float(seconds), int(midi), float(activation)
+            if not (math.isfinite(t) and t >= 0 and 0 <= pitch <= 127 and 0 <= score <= 1):
+                continue
+            values.append([round(t * 1000), pitch, round(score, 5)])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            continue
+    _evidence.set({"source": "basic-frame-mean", "values": values} if values else None)
 
 
 def report_execution(engine, device, fallback=None, *, requested=None, cached=None):
@@ -46,7 +66,11 @@ def report_execution(engine, device, fallback=None, *, requested=None, cached=No
 
 def execution_result():
     info = _execution.get()
-    return {"execution": dict(info)} if info else {}
+    result = {"execution": dict(info)} if info else {}
+    evidence = _evidence.get()
+    if evidence:
+        result["note_evidence"] = evidence
+    return result
 
 
 # 每档限制的线程数；0 表示不限（用全部核心）
@@ -275,7 +299,12 @@ def make_basic_model(num_threads, force_cpu=False, model_path=None):
             return (file, None)
 
     adapter = os.environ.get("FUFUMIDI_DML_DEVICE", "") if primary == "DmlExecutionProvider" else None
-    key = (int(num_threads or 0), primary, requested, adapter, tuple(map(fingerprint, candidates)))
+    from engine_memory import onnx_limit
+    limit = onnx_limit() if primary == "CUDAExecutionProvider" else 0
+    key = (int(num_threads or 0), primary, requested, adapter, tuple(map(fingerprint, candidates)), limit)
+    for old in list(_basic_model_cache):
+        if old[1] == "CUDAExecutionProvider" and old[-1] != limit:
+            del _basic_model_cache[old]
     if key in _basic_model_cache:
         model = _basic_model_cache.pop(key)
         _basic_model_cache[key] = model

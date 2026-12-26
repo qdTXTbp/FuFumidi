@@ -5,7 +5,7 @@ import { label } from '../../core/rhythm/labels.js';
 import { clamp, lowerBound, noteName, clock, beatTime } from '../../core/rhythm/score.js';
 import { laneFor, inRange, snapTime, moveItems } from '../../core/rhythm/edit.js';
 const p=defineProps({
-  music:Object,part:Object,first:Number,last:Number,selected:Array,cursor:Number,grid:Number,
+  count:{type:Number,default:4},music:Object,part:Object,first:Number,last:Number,selected:Array,cursor:Number,grid:Number,
   track:Number,recording:Boolean,zoom:Number,visibleRoute:String
 });
 const emit=defineEmits(['cursor','insert','select','move','span']);
@@ -28,7 +28,7 @@ const ticks=computed(()=>{
   }
   return lines;
 });
-const laneNames=computed(()=>['1','2','3','4',t('演出'),t('事件')]);
+const laneNames=computed(()=>[...Array.from({length:p.count},(_,i)=>String(i+1)),t('演出'),t('事件')]);
 const primary=computed(()=>new Set(p.selected));
 const notes=computed(()=>{
   const list=p.music.notes,lo=lowerBound(list,start.value),hi=lowerBound(list,stop.value),dots=[];
@@ -40,10 +40,10 @@ const notes=computed(()=>{
   return dots;
 });
 const lanes=computed(()=>{
-  const rows=[[],[],[],[],[],[]];
+  const rows=laneNames.value.map(()=>[]);
   for(const list of [p.part.targets,p.part.events]){
     const shown=inRange(list,start.value,stop.value+(p.last===p.music.bars.length-1?1:0));
-    for(const v of shown)if(!p.visibleRoute||!v.route||v.route===p.visibleRoute)rows[laneFor(v)]?.push(v);
+    for(const v of shown)if(!p.visibleRoute||!v.route||v.route===p.visibleRoute)rows[laneFor(v,p.count)]?.push(v);
   }
   return rows;
 });
@@ -52,7 +52,7 @@ function position(e){
   const left=clamp(e.clientX-rect.left,0,rect.width);
   const top=clamp(e.clientY-rect.top,0,rect.height-1);
   const at=snapTime(p.music,start.value+duration.value*left/rect.width,p.grid);
-  return {at,lane:Math.floor(top/rect.height*6),left,top};
+  return {at,lane:Math.floor(top/rect.height*(p.count+2)),left,top};
 }
 function begin(e,item=null){
   if(e.button!==0||p.recording)return;
@@ -80,7 +80,7 @@ function release(e){
   const pos=position(e);
   if(d.item){
     if(Math.abs(pos.left-d.s.left)>4||pos.lane!==d.s.lane){
-      const next=moveItems(p.selected,p.music,pos.at-d.s.at,pos.lane-d.s.lane,p.track);
+      const next=moveItems(p.selected,p.music,pos.at-d.s.at,pos.lane-d.s.lane,p.track,p.count);
       emit('move',next);
     }
   }else if(box.value){
@@ -112,7 +112,7 @@ function title(v){
         </div>
         <div class="re-surface" ref="surface" @pointerdown="begin($event)" @pointermove="motion" @pointerup="release" @pointercancel="abort" @lostpointercapture="abort">
           <div v-for="(line,i) in ticks" :key="i" :class="['re-bar',line.kind]" :style="{left:line.left}"></div>
-          <div v-for="(items,i) in lanes" :key="i" :class="['re-lane','row-'+i]">
+          <div v-for="(items,i) in lanes" :key="i" :class="['re-lane',i===p.count?'row-stage':i===p.count+1?'row-event':'row-key']">
             <button v-for="(v,j) in items" :key="j" class="re-mark"
               :class="{picked:primary.has(v),locked:v.lock,extra:v.extra,optional:v.optional,fork:v.type==='branch'}"
               :style="{left:x(v.at),width:v.type?'auto':Math.max(0,100*(v.end-v.at)/duration)+'%',transform:primary.has(v)?'translateX('+offset+'px)':''}"

@@ -58,7 +58,7 @@ export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pa
     e.preventDefault();
     const token='pnt:'+e.pointerId;
     e.currentTarget.setPointerCapture?.(e.pointerId);pointers.set(e.pointerId,token);
-    press({kind:'down',token,lane,pitch},e.timeStamp);
+    press({kind:'down',token,lane,pitch,...(e.pressure>0&&e.pressure!==.5?{velocity:Math.round(1+e.pressure*126)}:{})},e.timeStamp);
   }
   function mouseUp(e){
     if(device==='pointer')press({kind:'up',token:'mouse:'+e.button},e.timeStamp);
@@ -80,7 +80,7 @@ export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pa
       return;
     }
     if(!wasConnected){index=pad.index;wasConnected=true;connected(pad.id);}
-    const state=padEvents(pad.buttons,prev,targets(),pitched()&&enabled(),octave);
+    const state=padEvents(pad.buttons,prev,targets(),pitched()&&enabled(),octave,keys.length);
     if(state.octave!==octave){octave=state.octave;shift?.(octave);}
     prev=state.down;
     if(state.pause){pause?.();return;}
@@ -89,7 +89,7 @@ export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pa
   async function connect(){
     if(device==='midi'){
       const release=await listenForPerformance(midiId,(m,at)=>{
-        const e=midiEvent(m);
+        const e=midiEvent(m,keys.length);
         // A rapid retrigger is a new note-on even if a controller omits note-off.
         if(e?.kind==='down'&&pressed.has(e.token)&&m.type==='on')press({kind:'up',token:e.token},at);
         press(e,at);

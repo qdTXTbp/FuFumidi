@@ -475,14 +475,14 @@ def patch_torchaudio_soundfile():
 
 
 def select_device(precision=None):
-    """(device, precision) —— 有 CUDA 用 CUDA（默认 fp16），否则 CPU（fp32）。"""
+    """Respect the tested pack and the process budget, even in optional engines."""
     try:
-        import torch
-        if torch.cuda.is_available():
+        from engine_gpu import torch_device
+        if torch_device() == "cuda":
             return "cuda", (precision or "16")
-        return "cpu", (precision or "32")
     except Exception:
-        return "cpu", "32"
+        pass
+    return "cpu", "32"
 
 
 def limit_threads(num_threads=None):
@@ -710,8 +710,7 @@ def proc_vram_mb():
         cuda = _active_cuda()
         if cuda is None:
             return None
-        free_b, total_b = cuda.mem_get_info()
-        return float(total_b - free_b) / (1024.0 * 1024.0)
+        return float(cuda.memory_reserved()) / (1024.0 * 1024.0)
     except Exception:
         return None
 

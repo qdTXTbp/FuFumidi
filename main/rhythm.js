@@ -4,6 +4,7 @@
 // nor a catalogue can supply a filesystem path, protocol, or remote origin.
 const {createHash}=require('node:crypto');
 const fs=require('node:fs');
+const {readDirectory}=require('./rhythm-directory');
 const path=require('node:path');
 const sources=require('./download-source');
 const HASH=/^[0-9a-f]{64}$/;
@@ -64,7 +65,7 @@ function validateIndex(index){
 
 function createCommunity({fast,getCache,source,task,startUrls=urlsFor}){
   const running=new Map();
-  let known=new Map();
+  let known=new Map(),origins=new Map();
   async function run(id,fn){
     if(running.has(id))return {ok:false,error:'busy'};
     const ticket=task(id);
@@ -82,17 +83,38 @@ function createCommunity({fast,getCache,source,task,startUrls=urlsFor}){
       return {ok:false,error:['badCatalog','badHash','unknownObject'].includes(err?.message)?err.message:'downloadError'};
     }finally{running.delete(id);}
   }
-  const catalog=()=>run('index',async ticket=>{
+  const catalog=directory=>run('index',async ticket=>{
+    const fetchJSON=async(url,shard)=>{
+      if(ticket.ctrl.signal.aborted)throw Error('canceled');
+      const res=await fast.downloadBuffer({url,ctrl:ticket.ctrl,maxBytes:shard?.size||limits.index,
+        headers:{Accept:'application/json','User-Agent':'FuFumidi'},connectMs:7000,stallMs:8000});
+      if(!res?.ok)throw Error('downloadError');
+      if(shard&&(res.bytes.length!==shard.size||sha(res.bytes)!==shard.hash))throw Error('badHash');
+      try{return JSON.parse(res.bytes.toString('utf8'));}catch{throw Error('badCatalog');}
+    };
+    if(directory){
+      const files=new Map(),paths=new Map();
+      const items=await readDirectory(directory,fetchJSON,validateIndex,source(),files,paths);
+      known=files;origins=paths;
+      return {levels:[],items,host:directory.repo};
+    }
     let error;
     for(const url of startUrls('index.json',source())){
       if(ticket.ctrl.signal.aborted)break;
       try{
-        const {ok,bytes}=await fast.downloadBuffer({url,ctrl:ticket.ctrl,maxBytes:limits.index,
-          headers:{Accept:'application/json','User-Agent':'FuFumidi'},connectMs:7000,stallMs:8000});
-        if(!ok)continue;
-        const {files,levels}=validateIndex(JSON.parse(bytes.toString('utf8')));
-        known=files;
-        return {levels,host:new URL(url).hostname};
+        const index=await fetchJSON(url);
+        const {files,levels}=validateIndex(index);
+        let items=[],paths=new Map(),notice='';
+        if(index.directory){
+          // A failed newer shard must not poison the existing v1 catalogue.
+          try{
+            const joined=new Map(files);
+            items=await readDirectory(index.directory,fetchJSON,validateIndex,source(),joined,paths);
+            for(const [hash,size] of joined)files.set(hash,size);
+          }catch(e){paths=new Map();notice=e?.message==='badHash'?'badHash':'badCatalog';}
+        }
+        known=files;origins=paths;
+        return {levels,items,notice,host:new URL(url).hostname};
       }catch(e){error=e;}
     }
     throw error||Error('downloadError');
@@ -103,7 +125,7 @@ function createCommunity({fast,getCache,source,task,startUrls=urlsFor}){
     return run(hash,async ticket=>{
       const dest=path.join(getCache(),hash);
       let error;
-      for(const url of startUrls(hash,source())){
+      for(const url of origins.get(hash)||startUrls(hash,source())){
         if(ticket.ctrl.signal.aborted)break;
         try{
           await fast.downloadFast({urls:[url],dest,minSize:size,expectSize:size,maxSize:size,
@@ -140,10 +162,13 @@ function registerRhythmIpc({ipcMain,net}){
     source:sources.currentSource,
     task:key=>registry.start({domain:'rhythm',key,title:key==='index'?'Rhythm · Index':'Rhythm · '+key.slice(0,8)})
   });
-  ipcMain.handle('rhythm:catalog',()=>api.catalog());
+  ipcMain.handle('rhythm:catalog',(_,directory)=>api.catalog(directory));
   ipcMain.handle('rhythm:object',(event,hash)=>api.read(hash,p=>{
     if(!event.sender.isDestroyed())event.sender.send('rhythm:progress',p);
   }));
-  ipcMain.handle('rhythm:cancel',(_,hash)=>api.cancel(hash));
+  const {dialog,BrowserWindow,shell}=require('electron');
+  require('./rhythm-scenery').register({ipcMain,net,paths,registry,shell});
+  const stopPublishing=require('./rhythm-publish').register({ipcMain,dialog,BrowserWindow,cache:()=>paths.cacheDir('rhythm')});
+  ipcMain.handle('rhythm:cancel',(ev,hash)=>hash==='publish'?stopPublishing(ev.sender):api.cancel(hash));
 }
 module.exports={createCommunity,registerRhythmIpc,validateIndex,urlsFor};

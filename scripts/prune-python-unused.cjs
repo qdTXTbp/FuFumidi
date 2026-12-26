@@ -15,7 +15,10 @@ const SITE = path.join(ROOT, 'Lib', 'site-packages');
 let BACKUP;
 const DRY = process.argv.includes('--dry-run');
 // GPU and DiffSinger installers invoke python -m pip. Keep the package and its metadata together.
-const PACKAGES = ['matplotlib', 'pandas', 'sklearn', 'sympy', 'tensorboard', 'grpc', 'networkx', 'seaborn', 'narwhals', 'pygments', 'fontTools', 'hf_xet'];
+// MIROS imports torch._dynamo (sympy, networkx) and torchmetrics (matplotlib,
+// fontTools). Leaving dist-info without its import target breaks optional
+// dependency checks and makes pip think that the module is still installed.
+const PACKAGES = ['pandas', 'tensorboard', 'grpc', 'seaborn', 'narwhals', 'hf_xet'];
 if (!fs.existsSync(SITE)) { console.error('site-packages 不存在: ' + SITE); process.exit(1); }
 for (let dir = SITE; dir !== path.dirname(out); dir = path.dirname(dir)) {
   const stat = fs.lstatSync(dir);

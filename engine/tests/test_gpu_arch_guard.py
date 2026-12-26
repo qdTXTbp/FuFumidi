@@ -102,6 +102,8 @@ def _fake_muscriptor(monkeypatch, tmp_path, fail_first=True):
     """把 muscriptor 换成假实现：第一次按 GPU 加载并在推理时抛 CUDA 错误。"""
     muscriptor = pytest.importorskip("muscriptor")
     import engine_muscriptor as M
+    # Auto selection now respects the verified runtime, including on a CPU-only test host.
+    monkeypatch.setattr(engine_gpu, "torch_device", lambda: "cuda")
     load_calls = []
 
     class _Dev:

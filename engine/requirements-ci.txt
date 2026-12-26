@@ -52,3 +52,9 @@ pillow
 
 # ---- 与出厂运行时保持一致 ----
 muscriptor==0.3.0
+
+# Document and archive round trips in tests/test_format_772.py.
+pypdf>=6.5,<8
+pypdfium2>=5,<6
+py7zr>=1.1.5,<2
+defusedxml>=0.7.1

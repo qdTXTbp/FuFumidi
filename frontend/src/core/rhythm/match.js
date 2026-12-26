@@ -1,23 +1,12 @@
-import { digest, decodeScore } from './score.js';
+import { decodeScore } from './score.js';
 import { chartHash, adapt, autoChart, chartIssues } from './chart.js';
-import { officialMidi, LIBRARY } from './repertoire.js';
-import { officialChart } from './official.js';
+import { readSelection, builtInByKey } from './repertoire.js';
 import { get } from './archive.js';
 import { validateReplay, Playback } from './session.js';
 
-const catalog=new Map();
 export async function findLocalMidi(key) {
-  const original=await get('songs',key);
-  if(original)return original;
-  const embedded=await get('assets',key.split('.')[0]);
-  if(embedded)return embedded;
-  for(const song of LIBRARY) {
-    if(!catalog.has(song.id)){
-      const bytes=officialMidi(song.id);
-      catalog.set(song.id,await digest(bytes)+'.0');
-    }
-    if(catalog.get(song.id)===key)return officialMidi(song.id);
-  }
+  const song=builtInByKey(key);
+  return song?readSelection(song.id):await get('songs',key)||await get('assets',key.split('.')[0]);
 }
 export async function loadMedia(assets=[]) {
   const entries=[];
@@ -32,15 +21,18 @@ export async function loadMedia(assets=[]) {
 export async function matchReplay(value,library={}) {
   const replay=validateReplay(value);
   const {options,musicKey}=replay;
-  const official=LIBRARY.find(x=>x.id===replay.origin);
-  const bytes=official?officialMidi(official.id):await findLocalMidi(musicKey);
+  const official=replay.origin==='auto'?builtInByKey(musicKey):null;
+  const bytes=official?await readSelection(official.id):await findLocalMidi(musicKey);
   if(!bytes)throw Error('needMidi');
   const music=await decodeScore(bytes,{title:official?.title||replay.title,
     sequence:Number(musicKey.split('.')[1]),manualBpm:replay.manualBpm});
   if(music.key!==musicKey)throw Error('mismatch');
   const candidates=[];
-  if(official)candidates.push({chart:officialChart(music,official.id,options.mode,options)});
-  else if(replay.origin==='auto')candidates.push({chart:await autoChart(music,options)});
+  if(replay.origin==='auto'){
+    const chart=await autoChart(music,options);
+    if(official)chart.scene=official.scene;
+    candidates.push({chart});
+  }
   else{
     const preserved=await get('assets','chart:'+replay.hash);
     if(preserved)candidates.push(preserved);

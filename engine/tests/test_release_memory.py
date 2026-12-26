@@ -90,7 +90,9 @@ def test_onnx_cleanup_never_loads_torch(monkeypatch):
 def test_release_initialized_cuda_only(monkeypatch):
     calls = []
     cuda = types.SimpleNamespace(is_initialized=lambda: False,
-                                 mem_get_info=lambda: (1024**2, 4 * 1024**2),
+                                 # Only this process's pool is relevant, even with other apps using VRAM.
+                                 memory_reserved=lambda: 3 * 1024**2,
+                                 mem_get_info=lambda: (1024**2, 16 * 1024**2),
                                  synchronize=lambda: calls.append("sync"),
                                  empty_cache=lambda: calls.append("empty"),
                                  ipc_collect=lambda: calls.append("ipc"))

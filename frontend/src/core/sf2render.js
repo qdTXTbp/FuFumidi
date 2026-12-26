@@ -104,14 +104,14 @@ export function renderSongWithSf2(song, opts = {}) {
 }
 async function renderExclusive(song, opts) {
   opts.checkCancelled?.();
-  const source = activeSf2Source();
+  const source = opts.soundfont === undefined ? activeSf2Source() : opts.soundfont;
   if (!source || !song) return null;
   const sr = opts.rate || 44100;
   const scale = opts.scale || 1;
   const startSec = Math.max(0, opts.startSec || 0);
   const endSec = opts.endSec != null ? opts.endSec : (song.totalSec / scale);
   const segLen = Math.max(0, endSec - startSec);
-  const TAIL = 1.5;
+  const TAIL = opts.tail == null ? 1.5 : Math.min(15,Math.max(0,opts.tail));
   const totalLen = Math.max(1, Math.ceil((segLen + TAIL) * sr));
 
   const syn = await ensureRenderSynth(source, sr);

@@ -14,7 +14,7 @@ const { spawn } = require('child_process');
 
 const {randomUUID,createHash} = require('node:crypto');
 const {pipeline} = require('node:stream/promises');
-const {verifyInput,platformConfig,inputPicker,platformMidi,MAX_MIDI,fail} = require('./ai-platform');
+const {verifyInput,platformConfig,inputPicker,platformMidi,platformHelp,MAX_MIDI,fail} = require('./ai-platform');
 const JOB_FORMAT = 'fufumidi-ai-job/v1';
 const KINDS = new Set(['midi', 'audio', 'lyrics']);
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -188,6 +188,44 @@ function registerAiIpc({ipcMain,app,readSettings,dialog,credentials}) {
     }
   }
   ipcMain.handle('ai:status',()=>status());
+  // A help request has a separate lifetime from paid composition jobs.
+  // Closing Dot must never cancel a running MIDI generation, or vice versa.
+  const helpJobs=new Map();
+  ipcMain.handle('ai:help-cancel',evt=>{
+    if(evt.senderFrame && evt.senderFrame!==evt.sender?.mainFrame) return false;
+    const job=helpJobs.get(evt.sender);
+    if(!job)return false;
+    job.abort();return true;
+  });
+  ipcMain.handle('ai:help',async(evt,request)=>{
+    if(!evt.sender || (evt.senderFrame && evt.senderFrame!==evt.sender.mainFrame))return {ok:false,code:'confirm'};
+    const settings=settingsOf(readSettings);
+    const st=status(settings);
+    if(!st.ready)return {ok:false,code:st.code};
+    if(st.route!=='platform')return {ok:false,code:'bad-kind'};
+    if(request?.confirmed!==true || request.revision!==st.revision)return {ok:false,code:'confirm'};
+    const text=typeof request.text==='string'?request.text.trim():'';
+    if(!text || text.length>1600 || text.includes('\0'))return {ok:false,code:'bad-request'};
+    if(helpJobs.has(evt.sender))return {ok:false,code:'busy'};
+    const job=new AbortController();
+    const cancel=()=>job.abort();
+    helpJobs.set(evt.sender,job);
+    evt.sender.once?.('destroyed',cancel);
+    const timer=setTimeout(()=>job.abort('timeout'),60000);
+    try{
+      const config=platformConfig(command(settings),settings);
+      const key=credentials?credentials.read(settings,config):config.manual?'':process.env.FUFUMIDI_AI_API_KEY;
+      const answer=await platformHelp(config,text,job.signal,key);
+      return {ok:true,...answer};
+    }catch(error){
+      return {ok:false,code:job.signal.aborted?(job.signal.reason==='timeout'?'timeout':'cancelled'):(error.publicCode||'io-error'),
+        ...(!job.signal.aborted && error.retryAt?{retryAt:error.retryAt}:{})};
+    }finally{
+      clearTimeout(timer);
+      evt.sender.removeListener?.('destroyed',cancel);
+      helpJobs.delete(evt.sender);
+    }
+  });
   ipcMain.handle('ai:credential-info',()=>{
     const s=settingsOf(readSettings);
     let config;

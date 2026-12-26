@@ -81,7 +81,7 @@ test('同组功能的图形可区分，窄屏更多菜单与播放栏工具一�
       page === 'ViewTranscode' ? CREATE_TABS.map(t => t.ic) :
       [...read('views/'+page+'.vue').matchAll(/\bic: '([-\w]+)'/g)].map(m => m[1]);
     if (page === 'ViewViews') assert.deepEqual(tabs, ['edit', 'lyrics', 'chart', 'arrange', 'utau', 'mic']);
-    else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'convert', 'scan']);
+    else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'render', 'scan', 'convert']);
     else assert.ok(tabs.length >= 4, page);
     assert.equal(new Set(tabs).size, tabs.length, page);
   }
