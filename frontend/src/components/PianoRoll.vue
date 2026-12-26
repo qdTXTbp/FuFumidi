@@ -146,7 +146,7 @@ function draw() {
   ctx2d.fillRect(px - 4, 0, 8, 3);
 
   // 音名标签（最左）
-  ctx2d.font = '10px monospace';
+  ctx2d.font = '10px "FuFumidi Mochi", monospace';
   ctx2d.textAlign = 'left';
   const labelColor = pal.stone;
   for (let m = loNote; m <= hiNote; m += 12) {

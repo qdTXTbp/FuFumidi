@@ -117,10 +117,12 @@ function panStyle(i) {
 </template>
 
 <style scoped>
-/* 卷帘 + 混音/概览两栏：窄窗口自动堆叠，避免轨道行被挤压 */
-.play-grid { margin-top: 16px; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+/* 卷帘 + 混音/概览两栏：窄窗口自动堆叠，避免轨道行被挤压。
+   内容区 ≈ 视口 − 580px；1280 宽窗口只有 ~700px，若还保持两栏，轨道名会被挤成两行、
+   音量和声像滑块缩到几乎不可用。所以 ≤1400 直接单栏。 */
+.play-grid { margin-top: 16px; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; }
 .mix-track { min-width: 0; }
-@media (max-width: 980px) {
+@media (max-width: 1400px) {
   .play-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

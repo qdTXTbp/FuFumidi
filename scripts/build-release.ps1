@@ -27,7 +27,9 @@ if ($Version -ne $appVersion) { throw ('Release version differs from package.jso
 #   撞上 Defender 对刚落盘文件的瞬时独占（EPERM）。重试整个 dir 阶段无效，必须让
 #   这一次 writeFile 本身重试。见 scripts/retry-fs-write.cjs。
 $fsRetryHook = (Join-Path $PSScriptRoot 'retry-fs-write.cjs') -replace '\\', '/'
-$env:NODE_OPTIONS = "--require=$fsRetryHook"
+# ★ 让 Node 使用系统证书库：NSIS 阶段 electron-builder 要从 GitHub 下载 nsis 资源，
+#   不加 --use-system-ca 会报 unable to verify the first certificate → nsis build failed（7.7.0 实测）。
+$env:NODE_OPTIONS = "--require=$fsRetryHook --use-system-ca"
 # ★ node 类子进程（npm/npx）一律经 cmd /c 启动：PowerShell 5.1 会把它们的 stderr
 #   包装成 NativeCommandError 走自己的错误流，vite 渲染 chunks 时的警告输出在
 #   后台/CI 会话里没人消费该管道就会阻塞整条构建（2026-11-07 6.4.7 两次实测）。

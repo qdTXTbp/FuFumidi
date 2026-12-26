@@ -145,10 +145,16 @@ const lyrColor = ref('');
 const lyrOutline = ref(false);
 const lyrShadow = ref(false);
 const newText = ref('');
+const addInput = ref(null);
 const tlEl = ref(null);
 const replaceOpen = ref(false);
 const repFrom = ref('');
 const repTo = ref('');
+
+/** 空态里的「添加第一句歌词」：把焦点送到输入框，而不是再占一个弹窗。 */
+function focusAdd() {
+  try { addInput.value?.focus(); } catch (e) {}
+}
 
 function cssVar(name, fb) {
   try {
@@ -536,7 +542,7 @@ onBeforeUnmount(stopLoop);
       <small v-if="timingMode==='align'">{{ t('每个起音对应一字，和弦只计一次。音符不足时保留原句，拖腔可能无需补字。') }}</small>
     </div>
     <div class="lyr-add">
-      <input v-model="newText" class="text-input" :placeholder="t('输入歌词，回车在当前播放位置添加')" @keydown.enter="addLyric" :disabled="!song" />
+      <input ref="addInput" v-model="newText" class="text-input" :placeholder="t('输入歌词，回车在当前播放位置添加')" @keydown.enter="addLyric" :disabled="!song" />
       <button class="btn sm" @click="addLyric" :disabled="!song">{{ t('添加') }}</button>
     </div>
 
@@ -544,7 +550,15 @@ onBeforeUnmount(stopLoop);
 
     <div class="lyr-list">
       <div v-if="!song" class="lyr-empty">{{ t('请先载入 MIDI 文件') }}</div>
-      <div v-else-if="!lyrics.length" class="lyr-empty">{{ t('暂无歌词，点击上方按钮添加或导入') }}</div>
+      <div v-else-if="!lyrics.length" class="lyr-empty">
+        <span class="lyr-empty-ic"><Icon name="lyrics" :size="30" /></span>
+        <b class="lyr-empty-title">{{ t('还没有歌词') }}</b>
+        <p class="lyr-empty-hint">{{ t('在上方输入框写一句歌词回车即可添加；也可以把 LRC / TXT 文本文件导入进来。') }}</p>
+        <div class="lyr-empty-actions">
+          <button class="btn sm primary" @click="focusAdd"><Icon name="plus" :size="14" />{{ t('添加第一句歌词') }}</button>
+          <button class="btn sm ghost" @click="importText"><Icon name="import" :size="14" />{{ t('导入文本') }}</button>
+        </div>
+      </div>
       <div v-else v-for="(l, i) in lyrics" :key="i" class="lyr-row" :class="{ cur: karaoke && i === curIdx }" :data-idx="i">
         <button class="btn sm ghost" :title="t('定位')" @click="seekLyric(l.tick)">▶</button>
         <input class="ly-time"  :value="fmtTickTime(l.tick, song)" @keydown.enter="saveLyric(i)" />
@@ -592,7 +606,11 @@ onBeforeUnmount(stopLoop);
 .text-input:focus { border-color: var(--ink); }
 .lyr-timeline { width: 100%; background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md); margin-bottom: 10px; display: block; cursor: pointer; }
 .lyr-list { flex: 1; min-height: 94px; overflow-y: auto; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); }
-.lyr-empty { color: var(--stone); font-size: var(--fs-md); padding: 24px 16px; text-align: center; }
+.lyr-empty { height: 100%; min-height: 220px; padding: 28px 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); text-align: center; color: var(--text3); }
+.lyr-empty-ic { width: 54px; height: 54px; border-radius: var(--r-lg); display: grid; place-items: center; margin-bottom: 2px; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.lyr-empty-title { color: var(--text); font-size: var(--fs-lg); font-weight: 600; letter-spacing: -.01em; }
+.lyr-empty-hint { margin: 0; max-width: 520px; font-size: var(--fs-sm); line-height: 1.65; color: var(--text3); }
+.lyr-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-2); }
 .lyr-row { display: flex; gap: var(--sp-2); align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--hairline); transition: background var(--motion-fast) var(--ease-out); }
 .lyr-row.cur { background: var(--surface-soft); }
 .lyr-row.cur .ly-text { font-weight: 700; color: var(--brand-coral); }

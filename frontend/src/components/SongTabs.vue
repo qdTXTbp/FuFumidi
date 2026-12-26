@@ -354,7 +354,9 @@ watch(() => store.tabs.map(tab => [tab.id, tab.name, tab.pinned, tab.preview, gr
   nextTick(() => { updateArrows(); ensureActiveVisible(); });
 });
 // 仅在焦点原本位于标签栏时跟随切换或关闭，不抢走其他控件的焦点。
-watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
+// ★ 不要依赖 overflow.value：updateArrows() 会改它，而回调里又调用 ensureActiveVisible→updateArrows，
+//   会变成 watch→nextTick→改 overflow→watch 的无限自激（启动时把渲染进程卡死）。
+watch(() => [store.activeId, store.tabs.length], () => {
   const source = document.activeElement;
   const inside = scrollEl.value?.contains(source);
   nextTick(() => {
@@ -370,7 +372,7 @@ watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
 <template>
   <div class="song-tabs" data-guide="song-tabs">
     <button v-if="overflow" class="st-arrow" :disabled="!canLeft" :title="t('向左滚动标签')" :aria-label="t('向左滚动标签')" @click="scrollTabs(-1)"><Icon name="back" :size="16" /></button>
-    <div ref="scrollEl" class="st-scroll" role="tablist" :aria-label="t('已打开曲目')" @scroll="updateArrows" @wheel="onWheel"
+    <div ref="scrollEl" class="st-scroll" role="tablist" :aria-label="t('已打开曲目')" @scroll="updateArrows" @wheel="onWheel" v-slide-tabs="'tab'"
          @dragover="trackDrag" @dragleave="leaveStrip" @drop="onDragEnd">
       <div v-for="(tb, i) in store.tabs" :key="tb.id" class="song-tab" :class="{ on: store.activeId === tb.id, dragging: dragId === tb.id, over: dragOver === tb.id, after: dragOver === tb.id && dragAfter, pinned: tb.pinned, preview: tb.preview }"
            :style="{ '--tab-group': groupColor(tb.id) }"
@@ -395,7 +397,7 @@ watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
             aria-haspopup="dialog" :aria-expanded="pane === 'new'" @click="showPane('new', $event.currentTarget)">
       <Icon name="plus" :size="17" />
     </button>
-    <button ref="allBtnEl" class="st-tool st-all" :title="t('全部标签')" :aria-label="t('全部标签')" aria-haspopup="dialog"
+    <button v-if="store.tabs.length || store.closed.length" ref="allBtnEl" class="st-tool st-all" :title="t('全部标签')" :aria-label="t('全部标签')" aria-haspopup="dialog"
             :aria-expanded="pane === 'all'" @click="showPane('all')">
       <span v-if="store.tabs.length">{{ store.tabs.length }}</span><Icon name="chevron" :size="14" />
     </button>
@@ -403,6 +405,7 @@ watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
 
   <Teleport to="body">
     <div v-if="tabMenu" class="st-menu-mask" @click="closeTabMenu" @contextmenu.prevent="closeTabMenu"></div>
+    <Transition name="mnu">
     <div v-if="tabMenu" ref="tabMenuEl" class="st-menu" role="menu" :aria-label="t('操作')" :style="{ left: tabMenu.x + 'px', top: tabMenu.y + 'px' }"
          @keydown="onMenuKey($event, tabMenuEl, closeTabMenu)">
       <button v-if="tabMenu.tab.preview" class="st-menu-item" @click="menuAction('keep')"><Icon name="music" :size="14" />{{ t('保留此标签') }}</button>
@@ -417,7 +420,9 @@ watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
       <button class="st-menu-item" @click="menuAction('all')">{{ t('关闭全部标签（保留固定）') }}</button>
       <button class="st-menu-item" :disabled="!store.closed.length" @click="closeTabMenu(); openSong(store.closed[0].tab.id)">{{ t('恢复关闭的标签') }}<kbd>{{ shortcuts.tabReopen }}</kbd></button>
     </div>
+    </Transition>
     <div v-if="pane" class="st-menu-mask" @click="closeAllMenu" @contextmenu.prevent="closeAllMenu"></div>
+    <Transition name="mnu">
     <div v-if="pane" ref="allMenuEl" class="st-menu st-all-menu" role="dialog"
          :aria-label="pane === 'new' ? t('新建曲目标签') : t('全部标签')"
          :style="{ left: buttonPoint.x + 'px', top: buttonPoint.y + 'px' }"
@@ -446,6 +451,7 @@ watch(() => [store.activeId, store.tabs.length, overflow.value], () => {
         </button>
       </template>
     </div>
+    </Transition>
   </Teleport>
 </template>
 

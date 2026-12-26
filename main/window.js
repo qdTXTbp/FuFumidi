@@ -15,6 +15,9 @@ function createWindow({ BrowserWindow, shell, pluginHost, rootDir, show = true }
     minHeight: 640,
     backgroundColor: '#0a0f18',
     autoHideMenuBar: true,
+    // 自定义标题栏（Zilux2 Frost）：Windows / Linux 去掉系统标题栏，顶栏玻璃与窗口按钮由渲染进程画；
+    // macOS 保留原生红绿灯（右上角三键不渲染）。thickFrame 保持默认 true，保留系统阴影 / 贴边 / 缩放。
+    ...(process.platform === 'darwin' ? {} : { frame: false }),
     // 启动页存在时先隐藏，等 splash 扩展到位再显示（避免主窗口先闪一下）
     show: false,
     title: 'FuFumidi',
@@ -34,10 +37,28 @@ function createWindow({ BrowserWindow, shell, pluginHost, rootDir, show = true }
   });
 
   win.once('ready-to-show', () => { if (show) win.show(); });
+  // 自定义顶栏需要实时知道最大化 / 全屏状态：状态一变就推给渲染进程（html[data-maximized] 驱动按钮变形与图标切换）
+  const pushWindowState = () => {
+    try {
+      if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
+      if (!win.webContents || typeof win.webContents.send !== 'function') return;
+      win.webContents.send('win:state', {
+        maximized: typeof win.isMaximized === 'function' ? win.isMaximized() : false,
+        fullScreen: typeof win.isFullScreen === 'function' ? win.isFullScreen() : false,
+      });
+    } catch (e) { /* 窗口销毁竞态：忽略 */ }
+  };
+  if (typeof win.on === 'function') {
+    win.on('maximize', pushWindowState);
+    win.on('unmaximize', pushWindowState);
+    win.on('enter-full-screen', pushWindowState);
+    win.on('leave-full-screen', pushWindowState);
+  }
   // 渲染器就绪后补发插件渲染脚本（registerPluginsIpc 在窗口创建前已 loadAll，
   // 首次广播会落在渲染器监听之前而丢失，这里重播兜底）
   win.webContents.on('did-finish-load', () => {
     if (typeof pluginHost.broadcastScripts === 'function') pluginHost.broadcastScripts();
+    pushWindowState();
   });
   win.webContents.on('render-process-gone', (_e, details) => {
     console.error('[FuFumidi] renderer gone:', JSON.stringify(details));

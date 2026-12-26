@@ -26,7 +26,7 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 </script>
 <template>
   <div class="group-page">
-    <div class="group-tabs">
+    <div class="group-tabs" v-slide-tabs>
       <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>

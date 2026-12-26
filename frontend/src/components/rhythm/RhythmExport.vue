@@ -58,7 +58,7 @@ function submit(){
 </script>
 <template>
   <RhythmDialog :title="t('导出与投稿')" @close="!busy&&$emit('close')" wide>
-    <div class="rh-seg">
+    <div class="rh-seg" v-slide-tabs>
       <button v-for="v in ['light','standard','deluxe']" :key="v" :aria-pressed="kind===v" :disabled="busy||v==='deluxe'&&!assets.length" @click="kind=v">{{label(v)}}</button>
     </div>
     <b>{{chart.title}} · v{{chart.version}} · {{label(chart.mode)}}</b>

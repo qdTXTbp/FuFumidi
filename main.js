@@ -274,9 +274,9 @@ if (!gotLock) {
       runEngineInline, parsePyJson,
     });
     /* ---------- 启动页（splash）→ 主窗口 ----------
-       · 正常启动：先显示 520×286 启动页，主窗口隐藏加载；
-         渲染层**等曲库恢复落定**后发 app:ui-ready，启动页在 100% 停顿一下，
-         再从卡片弹簧扩展到 workArea，主窗口全程在背后完成首帧绘制，最后淡出交接。
+       · 正常启动：先显示一张 480×300 的居中启动卡（窗口就是卡片大小，不占满屏），
+         主窗口隐藏加载；渲染层**等曲库恢复落定**后发 app:ui-ready，启动卡在 100%
+         停顿一下、播退场动画 → 主窗口全程在背后完成首帧绘制，最后聚焦主窗口并淡出启动卡。
        · E2E：跳过启动页，避免测试脚本拿到错误的窗口目标。 */
     const noSplash = process.env.FUFUMIDI_E2E === '1';
     const splash = noSplash ? null : Splash.create({ BrowserWindow, screen, rootDir: __dirname });
@@ -312,16 +312,16 @@ if (!gotLock) {
       const wait = Math.max(0, SPLASH_MIN_MS - (Date.now() - splashCreatedAt)) + SPLASH_HOLD_MS;
       setTimeout(() => {
         if (!splash || splash.isDestroyed()) { revealMain(); return; }
-        // ★ 先在启动页背后把主窗口显示出来：Chromium 这段时间完成首帧绘制，
-        //   扩展 + 淡出结束时用户看到的就是成品首页，而不是刚 show 出来的空窗口。
+        // ★ 先把主窗口在启动卡背后显示出来并完成首帧绘制；再让启动卡播退场动画
+        //   （上浮淡出）。退场结束会回 splash:dismissed → revealMain 聚焦主窗口。
         primeMain();
-        Splash.sendExpand(splash);
-        // 正常情况下渲染层弹簧结束会回 splash:expanded；这里再加一道超时兜底
-        setTimeout(revealMain, 1800);
+        Splash.sendDismiss(splash);
+        // 正常情况下渲染层退场结束会回 splash:dismissed；这里再加一道超时兜底
+        setTimeout(revealMain, 1400);
       }, wait);
     }
 
-    /** 在启动页背后准备主窗口（启动页置顶且不透明，用户看不到这一下） */
+    /** 在启动卡背后准备主窗口（让 Chromium 先把首页首帧画完） */
     function primeMain() {
       if (splashRevealed) return;
       try {
@@ -332,7 +332,7 @@ if (!gotLock) {
       } catch (e) { /* 忽略：窗口可能已关闭 */ }
     }
 
-    /** 扩展结束：确保主窗口可见并最大化，再淡出启动页 */
+    /** 启动卡退场结束：确保主窗口可见并聚焦，再淡出启动窗口 */
     function revealMain() {
       if (splashRevealed) return;
       splashRevealed = true;
@@ -343,8 +343,7 @@ if (!gotLock) {
           mainWin.focus();
         }
       } catch (e) { /* 忽略：窗口可能已关闭 */ }
-      // 淡出比原来长一点：扩展结束时主窗口已经画好，慢一点更不容易看出接缝
-      if (splash) Splash.fadeOut(splash, 320);
+      if (splash) Splash.fadeOut(splash, 200);
     }
 
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
@@ -366,7 +365,7 @@ if (!gotLock) {
     }
     if (!noSplash) {
       ipcMain.on('app:ui-ready', () => finishSplash());
-      ipcMain.on('splash:expanded', () => revealMain());
+      ipcMain.on('splash:dismissed', () => revealMain());
       splashFallback = setTimeout(() => finishSplash(), 15000);
       mainWin.webContents.on('did-finish-load', () => pushSplash(1, 66, 'models'));
       // 启动页自身加载失败 / 主界面加载失败：都不要把用户卡在深色启动页上

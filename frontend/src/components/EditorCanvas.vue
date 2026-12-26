@@ -623,7 +623,7 @@ function drawScore(g, W, HK) {
     }
     // 行号（小节号）
     g.fillStyle = pal.stone || '#888';
-    g.font = '10px system-ui, sans-serif'; g.textAlign = 'left';
+    g.font = '10px "FuFumidi Mochi", monospace'; g.textAlign = 'left';
     g.fillText(String(firstBar + 1), leftPad + 2, y0 + 10);
   }
   // 播放头：按 tick 找行，画一条竖线
@@ -858,7 +858,7 @@ function draw(reuseStatic = false) {
     ctx2d.beginPath(); ctx2d.moveTo(0, y); ctx2d.lineTo(W, y); ctx2d.stroke();
   }
   // 音名标签
-  ctx2d.font = '10px monospace'; ctx2d.textAlign = 'left';
+  ctx2d.font = '10px "FuFumidi Mochi", monospace'; ctx2d.textAlign = 'left';
   for (let m = lo; m <= hi; m++) {
     if (((m % 12) + 12) % 12 !== 0) continue;
     const y = (hi - m) * rowH.value;
@@ -868,7 +868,7 @@ function draw(reuseStatic = false) {
   // Key Switch 高亮：C-2 ~ C0（MIDI 0-24）技法名区域
   const ksKeys = Object.keys(props.ksMap || {}).map(Number).filter(m => m >= 0 && m <= 24);
   if (ksKeys.length) {
-    ctx2d.font = '9px monospace'; ctx2d.textAlign = 'left';
+    ctx2d.font = '9px "FuFumidi Mochi", monospace'; ctx2d.textAlign = 'left';
     for (const m of ksKeys) {
       if (m < lo || m > hi) continue;
       const y = (hi - m) * rowH.value;
@@ -958,7 +958,7 @@ function draw(reuseStatic = false) {
     }
     ctx2d.strokeStyle = pal.waveBar;
     ctx2d.beginPath(); ctx2d.moveTo(0, yBase); ctx2d.lineTo(W, yBase); ctx2d.stroke();
-    ctx2d.fillStyle = pal.curve; ctx2d.font = '9px monospace'; ctx2d.textAlign = 'right';
+    ctx2d.fillStyle = pal.curve; ctx2d.font = '9px "FuFumidi Mochi", monospace'; ctx2d.textAlign = 'right';
     ctx2d.fillText(t('音频'), W - 4, yBase + 11);
   }
   // 画笔预览
@@ -1028,7 +1028,7 @@ function drawCC(g, W, H2, ccNum) {
   const hair = pal.hair;
   const stone = pal.stone;
   const slate = pal.steel;
-  g.fillStyle = slate; g.font = '9.5px monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillStyle = slate; g.font = '9.5px "FuFumidi Mochi", monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
   g.fillText(isPB ? '弯音 PB' : (name + ' ' + ccNum), 6, 10);
   if (isPB) {
     // 弯音：中间 = 0（精确 8192），上下 = ±2 半音；中心线画重一点

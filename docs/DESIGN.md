@@ -3,6 +3,12 @@
 > 这份文档是界面层的**规范**，不是说明书。凡是要改界面的人（包括 agent）先读这里，
 > 再动 `frontend/src/styles/tokens.css` 与 `frontend/src/core/theme.js`。
 > 配套守门脚本：`npm run audit:ui-tokens`。
+>
+> **2026-12 重新设计**：视觉语言对齐参考站 `smart-classroom-next`（MiniMax 设计系统）——
+> 纯白画布（#ffffff）+ 发丝线 #e5e7eb + 白色大圆角卡片（20px）+ 墨色药丸主按钮 +
+> 品牌彩色点缀（珊瑚 #ff5530 / 蓝 #1456f0 / 紫 #a855f7 / 洋红 #ea5ec1 / 青 #3daeff）+
+> DM Sans 紧字距标题；默认浅色（与参考站一致），深色档为近黑中性底（#0a0a0c / #16161a）。
+> 皮肤总入口是 `styles/brand.css`；动效在 `styles/motion.css` + `core/motion.js`。
 
 ## 0. 一句话
 
@@ -17,12 +23,12 @@
 | 行高 | `--lh-tight / --lh-base` | 1.25 / 1.55 |
 | 字重 | `--fw-body / medium / strong` | 400 / 500 / 600（**700 只许标题与大字**） |
 | 间距 | `--sp-1 … --sp-6` | 4 / 8 / 12 / 16 / 24 / 32 |
-| 圆角 | `--r-sm / md / lg / pill` | 6 / 10 / 14 / 999（圆形仍写 `50%`） |
-| 阴影 | `--sh-1 / 2 / 3` | 贴地 / 浮层 / 模态（**深浅两档取值不同**，见 `4） |
-| 动效 | `--dur-1/2/3`、`--ease` | 只服务因果，不做装饰性循环 |
-| 字体 | `--font-ui / num / display` | 内置子集化；正文 ui、数字 num、标题 display |
+| 圆角 | `--r-sm / md / lg / pill` | 10 / 14 / 20 / 999（运行时由 `display.js` 按默认 14 派生，参考站 small/medium/large） |
+| 阴影 | `--sh-1 / 2 / 3` | subtle / card+atmospheric / modal（**深浅两档取值不同**，见 `4） |
+| 动效 | `--dur-1/2/3`、`--ease` | 弹簧派生（`core/motion.js` → `--spring-ease-*`），不做装饰性循环 |
+| 字体 | `--font-ui / num / display` | 正文 DM Sans + 思源黑体子集；标题、数字与遥测、技术标签用 FuFumidi Mochi（Mochi Mono）；三档模式见 §5 |
 | 语义色 | `--t-ok / warn / err / info / stage / panel / raised / sunken / line / text* / on-accent` | 由 theme.js 按模式发布 |
-| 数据色 | `--data-1 … --data-7` | 可视化、图表、分类共用同一套 |
+| 数据色 | `--data-1 … --data-7` | 参考站品牌色板（珊瑚/琥珀/洋红/薄荷/青/紫/蓝） |
 
 ### 1.1 上一版 → 这一版的映射（自动化 codemod 实测）
 
@@ -45,14 +51,17 @@
 
   | token | 深色 | 浅色 |
   |---|---|---|
-  | `--t-err` | `#ff6b6b` | `#c0392b` |
-  | `--t-ok` | `#3ecf8e` | `#0f7a4a` |
-  | `--t-warn` | `#ffb340` | `#8a5a00` |
-  | `--t-info` | `#5ac8fa` | `#0b6f9c` |
-  | `--sh-2` | `0 12px 32px rgba(0,0,0,.42)` | `0 12px 32px rgba(16,24,40,.10)` |
-  | `--data-3` | `#ffe066` | `#8a6100` |
+  | `--t-err` | `#ff6b6b` | `#d45656` |
+  | `--t-ok` | `#3ecf8e` | `#1ba673` |
+  | `--t-warn` | `#ffb340` | `#b45309` |
+  | `--t-info` | `#5ac8fa` | `#1456f0` |
+  | `--sh-2` | `0 12px 28px -10px rgba(0,0,0,.55)` | `0 4px 6px rgba(0,0,0,.06), 0 0 22px rgba(0,0,0,.06)` |
+  | `--data-1` | `#ff7a52` | `#ff5530` |
 
   浅色档必须**压深**：白底上 `#ff6b6b` 只有 2.6:1，正文读不清（这是社区对"浅底浅字"的批评点）。
+  **2026-12 重新设计后**：`paletteFor()` 不再按主题 hue 给整块画布染色，所有主题共享同一套
+  参考站中性色板（`NEUTRAL_LIGHT` / `NEUTRAL_DARK`），主题只决定 `accent` / `accent2` 及其派生色
+  （`brand-blue-deep/200` 由 accent 混黑白算出）。`hc`（纯黑高对比）与 `studio`（深色工作站）保留特殊档。
 
 ## 3. 画布/图表的颜色：core/palette.js
 
@@ -93,26 +102,46 @@ HTML 里的颜色走 CSS 变量；**画布（Canvas2D/WebGL）里读不到 CSS �
 - `ViewSing`：本地控件很少，主体（`.chip-btn` 等）本来就在用共享类；
   这一轮只把它的紧凑控件抬到命中区下限（见 §6）。
 
-## 4. 深色为主，浅色可选
+## 4. 浅色为默认（对齐参考站），深色可选
 
-- 默认深色（首次启动、未设置时写入 `fufumidi_mode='dark'`）；用户已选的设置**不动**。
+- **默认浅色**（2026-12 重新设计；新安装 `loadMode()` 返回 `'light'`，不写 localStorage）；用户已选的设置**不动**。
 - 模式键是 `fufumidi_mode`（`light|dark|auto`），`fufumidi_theme` 存的是**主题 ID**，别混。
-- 实测（安装版，2026-10-17）：深浅两档下 `--canvas` `hsl(213,52%,8%)` / `#f4f7fb`，
-  `--ink` `hsl(213,30%,96%)` / `#0f172a`；375 个文本节点**对比度全部达标**（正文 ≥4.5:1，大字 ≥3:1）。
+- 浅色：`--canvas` `#ffffff` / `--surface` `#f7f8fa` / `--hairline` `#e5e7eb` / `--ink` `#0a0a0a`；
+  深色：`--canvas` `#0a0a0c` / `--surface` `#16161a` / `--hairline` `#2a2a30` / `--ink` `#f5f5f5`。
 
-## 5. 字体
+## 5. 字体（2026-12 排版 2.0 · 按场景分工）
 
-三款全部内置并子集化（合计 812 KB，离线可用）：
+全部内置（离线可用、全部 OFL-1.1，清单与 SHA-256 见 `frontend/src/assets/fonts/MANIFEST.json`）：
 
-| 用途 | 字体 | 体积 | 子集 |
-|---|---|---|---|
-| 界面正文（含中文） | FuFumidi Sans（Noto Sans SC 可变字体子集） | 759 KB | 2912 字 / 2705 CJK |
-| 数字与遥测 | FuFumidi Mono（JetBrains Mono） | 34 KB | — |
-| 标题与品牌（衬线） | FuFumidi Display（Cinzel） | 19 KB | 只用于标题 |
+| 角色 | token | 字体 | 体积 | 来源 |
+|---|---|---|---|---|
+| 展示标题 / 数字遥测 / 技术标签 | `--font-display` `--font-num` `--mono` | **FuFumidi Mochi**（Mochi Mono Regular 400 + Bold 700） | 607 KB + 664 KB（子集） | 本机已安装的 Mochi Mono（Noto Sans Mono CJK SC 的圆角改版，OFL-1.1） |
+| 界面拉丁（默认） | `--font-ui` | DM Sans（latin + latin-ext） | 62 KB + 31 KB | 参考站 `public/vendor/fonts`（OFL-1.1） |
+| 界面中文 | `--font-ui` | FuFumidi Sans（Noto Sans SC 可变字体子集） | 759 KB | 2,912 字 / 2,705 CJK |
+| 等宽兜底（无衬线模式数字） | `--font-num` | FuFumidi Mono（JetBrains Mono） | 34 KB | — |
+| 画布装饰（不再用于标题） | — | FuFumidi Display（Cinzel） | 19 KB | — |
 
-- 取字来源见 `scripts/fetch-fonts.mjs`（缓存目录在**仓库外** `E:\Midi\_attic\fonts-src`，
-  上游字体下载 + `fontTools.subset` 子集化；工具链用 `_attic\envs\gsv\python.exe`，它带 brotli）。
-- 正文**不许**用衬线字体或艺术字体；正文**不许**超过 `--fw-strong`(600)。
+### 5.1 为什么是混搭，而不是全站一种字
+
+- **Mochi Mono 只有 Regular / Bold 两档**，没有 500/600：全站用它当正文，按钮/小标题/说明的层级会塌成两档，长段落也会因为等宽全角标点显得松。
+- **展示/遥测用 Mochi** 的收益最大：标题、BPM、时间码、版本号、轨道/任务标签、画布刻度、音名、大小写 eyebrow 标签 —— 像一台工作站的面板字；圆角笔画比思源黑体更有个性，且与中文正文同一骨架（Noto Sans SC 系），混排不打架。
+- 因此默认 `mix`：`--font-display` / `--font-num` 指向 Mochi；`--font-ui` 保持 `"DM Sans", "FuFumidi Sans"` 负责正文、表单、按钮与长文本。
+- Mochi 的 `@font-face` 先写 `local("MochiMono-Regular")` / `local("MochiMono-Bold")`：用户装了完整版就用本机全字集（15k+ 字），没装则落到内置子集（约 2,900 字，覆盖全部 UI 文案）；两者字形一致。
+- 子集化与清单：`node scripts/fetch-fonts.mjs`（无下载源，取 `%LOCALAPPDATA%\Microsoft\Windows\Fonts\MochiMono-*.otf`，
+  或用 `FUFUMIDI_FONT_DIR` 指到字体目录 / 把 OTF 放进 `_attic/fonts-src`）。
+
+### 5.2 三档界面字体（外观 → 显示 → 界面字体，`html[data-font]`）
+
+| 档位 | 值 | `--font-display` | `--font-num` | `--font-ui` | 适合 |
+|---|---|---|---|---|---|
+| 混搭（默认） | `mix` | Mochi | Mochi | DM Sans → 思源黑体 | 日常；标题/数字有工作站个性，正文最好读 |
+| 等宽 | `mono` | Mochi | Mochi | Mochi → DM Sans → 思源黑体 | 喜欢终端/跟踪器风格；中文与西文全部等宽 |
+| 无衬线 | `sans` | DM Sans | JetBrains Mono | DM Sans → 思源黑体 | 参考站原味，不要 Mochi |
+
+- 持久化键 `fufumidi_font_face`（与 `fufumidi_motion_speed` 等显示偏好同在 localStorage，逻辑在 `core/display.js`）。
+- 画布刻度/音名/音素用 `ctx.font = '… "FuFumidi Mochi", monospace'`；`main.ts` 在挂载前预热 400/700 两个字重，避免首帧画布落到系统等宽。
+- 取字来源见 `scripts/fetch-fonts.mjs`（缓存目录在**仓库外** `_attic/fonts-src`，`fontTools.subset` 子集化）。
+- 正文**不许**用衬线字体或艺术字体；正文**不许**超过 `--fw-strong`(600)；等宽只用于遥测/代码/画布刻度。
 - `typography.css` 必须**在 styles.css 之后**导入（同优先级下后加载的赢）。
 
 ## 6. 无障碍与手感

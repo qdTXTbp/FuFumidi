@@ -52,7 +52,7 @@ watch(() => route.query.tab, (v) => {
 </script>
 <template>
   <div class="group-page">
-    <div class="group-tabs" role="tablist" :aria-label="t('视图')">
+    <div class="group-tabs" role="tablist" :aria-label="t('视图')" v-slide-tabs>
       <button v-for="(x, i) in tabs" :key="x.id" class="gp-tab" role="tab"
               :class="{ on: tab === x.id }" :aria-selected="tab === x.id ? 'true' : 'false'" :tabindex="tab === x.id ? 0 : -1"
               @click="select(x.id)" @keydown="onTabKey($event, i)">

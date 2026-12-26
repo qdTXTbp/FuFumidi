@@ -426,7 +426,7 @@ function drawRange() {
   const ink = (getComputedStyle(document.documentElement).getPropertyValue('--ink') || '#222').trim() || '#222';
 
   // 顶部音名标尺
-  bctx.font = '10px ui-monospace, monospace';
+  bctx.font = '10px "FuFumidi Mochi", monospace';
   bctx.textBaseline = 'top';
   cols.forEach((p, i) => {
     const x = GUTTER + i * CELL_W;
@@ -441,7 +441,7 @@ function drawRange() {
     const y = RULER + r * CELL_H;
     const label = String(item.alias || item.file || '?');
     bctx.fillStyle = item.error ? themeColor('--t-err', '#c0392b') : (item.note == null ? stone : ink);
-    bctx.font = '10px ui-monospace, monospace';
+    bctx.font = '10px "FuFumidi Mochi", monospace';
     bctx.fillText(label.length > 20 ? label.slice(0, 19) + '…' : label, 4, y + 3);
     if (item.note == null) {
       bctx.fillStyle = stone;

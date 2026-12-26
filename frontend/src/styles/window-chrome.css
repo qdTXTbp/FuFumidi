@@ -1,0 +1,205 @@
+/* ============================================================
+   Zilux2 Frost · 自定义标题栏（无边框窗口）
+   ============================================================
+   设计参考：Zilux2 的顶部通栏与窗口按钮（白色磨砂胶囊 + 圆形按钮 + 关闭红）。
+   我们的窗口是 Electron 无边框（main/window.js frame:false），顶栏就是系统标题栏：
+     · 整条 .topbar 可拖动（-webkit-app-region: drag），交互子元素 no-drag；
+     · 右侧 .win-btns 是磨砂胶囊装 3 个圆形按钮：hover 浅色叠加、关闭 hover #e5484d、
+       按压回弹、最大化/还原图标旋转淡入、最大化后胶囊与按钮由圆角变方；
+     · 沉浸模式（ViewViz）顶栏收起时，鼠标靠近窗口上沿会滑出 .window-peekbar（品牌 + 窗口按钮）。
+   玻璃透明度：默认 60% 画布色 + blur(26px) saturate(1.45)，开启自定义壁纸时降到 52%，
+   让壁纸透过顶栏形成 Zilux2 式白色磨砂；所有颜色走 token，不写色值字面量。 */
+
+/* ---------- 1. 顶栏布局：全宽标题栏（品牌 | 历史 + 曲目标签 | 窗口按钮） ---------- */
+.topbar {
+  -webkit-app-region: drag;
+  user-select: none;
+  overflow: visible;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-3) 0 var(--sp-4);
+}
+.topbar button,
+.topbar a,
+.topbar input,
+.topbar .topbar-tabs-slot,
+.topbar .st-scroll,
+.topbar .win-btns,
+.topbar .win-btn {
+  -webkit-app-region: no-drag;
+}
+.topbar-left {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 10px 0 2px;
+  margin-right: 2px;
+  pointer-events: none;
+}
+.topbar-brand-name {
+  font-family: var(--font-num);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: .24em;
+  text-transform: uppercase;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.topbar .nav-hist {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: var(--r-pill);
+}
+.topbar-tabs-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-2) 0 var(--sp-1);
+}
+.topbar-tabs-slot .song-tabs { flex: 1 1 auto; min-width: 0; }
+.topbar-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+@media (max-width: 1180px) {
+  .topbar-brand-name { display: none; }
+  .topbar-brand { padding-right: 4px; }
+}
+@media (max-width: 980px) {
+  .topbar-brand { display: none; }
+}
+
+/* ---------- 2. 窗口按钮胶囊（Zilux2 .win-btns / .win-btn） ---------- */
+.win-btns {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--ink) 7%, var(--hairline));
+  background: color-mix(in srgb, var(--canvas) 58%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.45);
+  backdrop-filter: blur(18px) saturate(1.45);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 6%, transparent);
+  transition: border-radius var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              border-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+  -webkit-app-region: no-drag;
+}
+.app-shell.wallpaper-on .win-btns {
+  background: color-mix(in srgb, var(--canvas) 52%, transparent);
+}
+.win-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text2);
+  cursor: pointer;
+  /* 全局 button 规则用 !important 锁了过渡属性；这里把 border-radius 补进去，最大化时胶囊变形才有动画 */
+  transition-property: color, background-color, border-color, box-shadow, transform, scale, opacity, filter, border-radius !important;
+  transition-duration: var(--spring-dur-fast, var(--dur-fast)) !important;
+  transition-timing-function: var(--spring-ease-fast, var(--ease-standard)) !important;
+}
+.win-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized));
+}
+.win-btn:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+.win-btn:hover svg { transform: scale(1.08); }
+.win-btn:active { scale: 0.88; }
+.win-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 关闭：Zilux2 的 #e5484d 红底白图标，图标微转 90° */
+.win-btn.win-close:hover {
+  background: var(--t-close);
+  color: var(--on-close);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--t-close) 38%, transparent);
+}
+.win-btn.win-close:hover svg { transform: rotate(90deg) scale(1.04); }
+
+/* 最大化 / 还原：两张图标叠放，按 html[data-maximized] 旋转淡入淡出 */
+.win-ico {
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+  transition: opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized));
+}
+.ico-restore { opacity: 0; transform: scale(0.55) rotate(-35deg); }
+html[data-maximized="true"] .win-max .ico-max { opacity: 0; transform: scale(0.55) rotate(35deg); }
+html[data-maximized="true"] .win-max .ico-restore { opacity: 1; transform: none; }
+
+/* 窗口最大化 / 全屏贴边后，胶囊与控制按钮改成与窗口一致的克制圆角（Zilux2 同款变形） */
+html[data-maximized="true"] .win-btns,
+html[data-fullscreen="true"] .win-btns { border-radius: var(--r-md); }
+html[data-maximized="true"] .win-btns .win-btn,
+html[data-fullscreen="true"] .win-btns .win-btn { border-radius: var(--r-sm); }
+
+/* ---------- 3. 沉浸模式：顶部悬停滑出的标题栏（Zilux2 topbar-peekbar） ---------- */
+.window-peekbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2300;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--canvas) 64%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(1.45);
+  backdrop-filter: blur(28px) saturate(1.45);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--ink) 12%, transparent);
+  transform: translate3d(0, -110%, 0);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--spring-dur-base, 320ms) cubic-bezier(.22, 1.32, .36, 1),
+              opacity var(--spring-dur-fast, 200ms) var(--spring-ease-fast, var(--ease-standard));
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.window-peekbar.is-open {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  pointer-events: auto;
+}
+.window-peekbar .win-btns { padding: 2px; }
+.window-peekbar .win-btn { width: 26px; height: 26px; }
+.window-peekbar .win-btn svg { width: 11px; height: 11px; }
+.window-peekbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  pointer-events: none;
+}
+.window-peekbar .win-btns { -webkit-app-region: no-drag; }

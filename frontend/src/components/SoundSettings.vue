@@ -1,5 +1,5 @@
 <script setup>
-// 音效设置：分类音量 + 方案 + 自定义提示音风格；全部使用合成音，无需外部音频文件。
+// 音效设置：分类音量 + 方案 + 自定义提示音风格；采样来自 HarmonyOS Sound Kit（见 assets/sfx）。
 import { computed } from 'vue';
 import Icon from './Icon.vue';
 import { t } from '../core/i18n.js';
@@ -30,7 +30,7 @@ function test(id) {
 <template>
   <div class="sound-settings">
     <div class="ss-head">
-      <div><b>{{ t('音效') }}</b><p>{{ t('本地合成，可随时关闭。') }}</p></div>
+      <div><b>{{ t('音效') }}</b><p>{{ t('HarmonyOS 官方音效，可随时关闭。') }}</p></div>
       <label class="ss-master"><input type="checkbox" :checked="sfxConfig.enabled" @change="setSfxEnabled($event.target.checked)" /><span>{{ t('启用音效') }}</span></label>
     </div>
 

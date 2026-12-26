@@ -61,6 +61,37 @@ function registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app
     } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   });
 
+  /* 自定义标题栏（Zilux2 Frost）：窗口控制由渲染进程的圆形玻璃按钮触发。
+     关闭仍走 win.close()，与系统关闭按钮同语义（受 close_to_tray 托盘拦截）。 */
+  const windowOf = (evt) => {
+    try { return (BrowserWindow && typeof BrowserWindow.fromWebContents === 'function') ? BrowserWindow.fromWebContents(evt.sender) : null; }
+    catch (e) { return null; }
+  };
+  const alive = (win) => !!win && !(typeof win.isDestroyed === 'function' && win.isDestroyed());
+  ipcMain.handle('win:getState', (evt) => {
+    const win = windowOf(evt);
+    return {
+      maximized: !!(alive(win) && typeof win.isMaximized === 'function' && win.isMaximized()),
+      fullScreen: !!(alive(win) && typeof win.isFullScreen === 'function' && win.isFullScreen()),
+    };
+  });
+  if (typeof ipcMain.on === 'function') {
+    ipcMain.on('win:minimize', (evt) => {
+      const win = windowOf(evt);
+      if (alive(win) && typeof win.minimize === 'function') win.minimize();
+    });
+    ipcMain.on('win:toggleMaximize', (evt) => {
+      const win = windowOf(evt);
+      if (!alive(win)) return;
+      if (typeof win.isMaximized === 'function' && win.isMaximized()) win.unmaximize();
+      else if (typeof win.maximize === 'function') win.maximize();
+    });
+    ipcMain.on('win:close', (evt) => {
+      const win = windowOf(evt);
+      if (alive(win) && typeof win.close === 'function') win.close();
+    });
+  }
+
   ipcMain.handle('guide:openEdit', () => {
     const rootDir = path.join(__dirname, '..');
     const win = new BrowserWindow({

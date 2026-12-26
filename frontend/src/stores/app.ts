@@ -104,6 +104,7 @@ export function viewParentOf(v: string): string {
 const DB_NAME = 'fufumidi-db', DB_VER = 1, STORE_SONGS = 'songs';
 let _dbP: Promise<any> | null = null;
 let _toastTimer: any = null;
+let _toastSeq = 0;
 let _raf: number | null = null;
 // 正在预解析的下一首曲目 id（无缝播放：切歌时省去 parseMidi 耗时）
 const _preloading = new Set<string>();
@@ -431,7 +432,7 @@ export const useAppStore = defineStore('app', {
     toast(msg: string, type = 'info', opts: any = {}) {
       const o = opts || {};
       const rich = !!(o.hint || o.detail || o.action);
-      this.toastMsg = { msg, type, hint: o.hint || '', detail: o.detail || '', action: o.action || null, expanded: false, rich };
+      this.toastMsg = { id: ++_toastSeq, msg, type, hint: o.hint || '', detail: o.detail || '', action: o.action || null, expanded: false, rich };
       clearTimeout(_toastTimer);
       const ms = o.ms != null ? o.ms : (rich ? 6000 : 2800);
       _toastTimer = setTimeout(() => { this.toastMsg = ''; }, ms);

@@ -1,19 +1,25 @@
 // ============================================================
 // 启动窗口（splash）
 //
-// 实现方式：启动页是一个覆盖 workArea 的**不透明**置顶窗口（深色底 + 居中卡片）；
-// 加载完成后卡片在渲染层用弹簧参数扩展满整个窗口，再通知主进程显示主窗口。
+// 2026-12-26 重做：窗口本身就是一张 480×300 的启动卡（居中 · 无边框 · 置顶），
+// 不再覆盖整个 workArea，也没有「卡片弹簧放大到满屏」的交接动画。
+// 进度 / 阶段由主进程推给渲染层；就绪后主进程发 splash:dismiss，卡片上浮淡出，
+// 渲染层回 splash:dismissed 后主进程聚焦主窗口并淡出本窗口。
 //
 // 为什么不用透明窗口 / 逐帧 setBounds：
-//   · 透明 + 全屏窗口在部分显卡与远程桌面上容易闪烁甚至崩溃；
+//   · 透明窗口在部分显卡与远程桌面上容易闪烁甚至崩溃；
 //   · 逐帧改 OS 窗口尺寸在 Windows 上会有明显重绘抖动；
-//   · 弹簧动画放在渲染层，和设计稿完全同一套参数，60fps 稳定。
+//   · 动画都在渲染层（纯 CSS transform/opacity），窗口创建后尺寸不再变化。
 // ============================================================
 'use strict';
 const { windowIcon } = require('./window-icon');
 
 const path = require('path');
 const fs = require('fs');
+
+/** 启动卡窗口尺寸（也是页面内容尺寸）：小窗口居中，不占满屏。 */
+const SPLASH_W = 480;
+const SPLASH_H = 300;
 
 /** 打包后读 renderer/dist/splash.html；源码环境回退到 frontend/public */
 function splashFile(rootDir) {
@@ -29,13 +35,15 @@ function splashFile(rootDir) {
 
 function create({ BrowserWindow, screen, rootDir }) {
   const area = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(SPLASH_W, area.width);
+  const height = Math.min(SPLASH_H, area.height);
   const win = new BrowserWindow({
-    x: area.x,
-    y: area.y,
-    width: area.width,
-    height: area.height,
+    x: Math.round(area.x + Math.max(0, (area.width - width) / 2)),
+    y: Math.round(area.y + Math.max(0, (area.height - height) / 2)),
+    width,
+    height,
     frame: false,
-    backgroundColor: '#070b12',
+    backgroundColor: '#0a101b',
     resizable: false,
     movable: false,
     minimizable: false,
@@ -45,7 +53,7 @@ function create({ BrowserWindow, screen, rootDir }) {
     skipTaskbar: true,
     focusable: false,
     show: false,
-    hasShadow: false,
+    hasShadow: true,
     title: 'FuFumidi',
     icon: windowIcon(rootDir),
     webPreferences: {
@@ -72,7 +80,7 @@ function send(win, channel, payload) {
 function sendStatus(win, stage, pct, key, text) {
   send(win, 'splash:status', { stage, pct, key, text });
 }
-function sendExpand(win) { send(win, 'splash:expand'); }
+function sendDismiss(win) { send(win, 'splash:dismiss'); }
 function destroy(win) {
   try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { /* 忽略 */ }
 }
@@ -95,4 +103,4 @@ function fadeOut(win, ms = 200) {
   });
 }
 
-module.exports = { create, sendStatus, sendExpand, fadeOut, destroy };
+module.exports = { create, sendStatus, sendDismiss, fadeOut, destroy, SPLASH_W, SPLASH_H };

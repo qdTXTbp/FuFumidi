@@ -42,9 +42,10 @@ test('7.0 settings restore the same theme, mode and display controls on the next
 
 test('the default settings of a new installation do not become an explicit light-theme preference', t => {
   const values = prefs(t);
-  assert.equal(loadMode(), 'dark');
+  // 2026-12 重新设计：新安装默认浅色（对齐参考站的白画布），但仍不写入 localStorage
+  assert.equal(loadMode(), 'light');
   const applied = restoreStartupProfile({ theme:'fufu', ui_mode:'light', lang:'', first_run_done:false, guide_done:false }, loadTheme());
-  assert.equal(applied.mode, 'dark');
+  assert.equal(applied.mode, 'light');
   assert.equal(values.size, 0);
 });
 
@@ -64,7 +65,7 @@ test('explicit local choices survive older backups, including reset accent and a
 test('bad or inaccessible settings never inject unknown colors or prevent startup', t => {
   const values = prefs(t);
   restoreStartupProfile({ ...backup, theme:'custom', accent:'bad', ui_scale:20, ui_mode:'unknown', font_size:'constructor' }, loadTheme());
-  assert.deepEqual(loadTheme(), { name:'fufu', mode:'dark', accent:'' });
+  assert.deepEqual(loadTheme(), { name:'fufu', mode:'light', accent:'' });
   assert.equal(loadDisplayPrefs().ui_scale, null);
   assert.equal(values.has('fufumidi_font'), false);
   localStorage.setItem = () => { throw Error('read-only'); };

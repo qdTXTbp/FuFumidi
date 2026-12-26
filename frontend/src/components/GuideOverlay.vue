@@ -213,7 +213,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); wind
         </div>
         <div class="guide-ch-line">{{ chapter.title }}<span>{{ stepIdx + 1 }} / {{ chapter.steps.length }}</span></div>
         <div class="guide-progress"><i v-for="(s, i) in chapter.steps" :key="i" :class="{ on: i === stepIdx, done: i < stepIdx }"></i></div>
-        <div class="guide-step">
+        <div class="guide-step" :key="stepIdx">
           <span class="guide-ico"><Icon :name="chapter.icon" :size="20" /></span>
           <div><h2>{{ step.title }}</h2><p>{{ guideKeys(step.desc) }}</p></div>
         </div>

@@ -38,6 +38,20 @@ contextBridge.exposeInMainWorld('fuBridge', {
   uiReady: () => { try { ipcRenderer.send('app:ui-ready'); } catch (e) { console.warn('[preload] app:ui-ready failed', e); } },
   // 沉浸模式用：窗口真全屏（原生标题栏只此一法可收；退出时传 false 还原）
   setFullScreen: (on) => ipcRenderer.invoke('win:setFullScreen', !!on),
+  // 自定义顶栏（Zilux2 Frost 无边框窗口）：最小化 / 最大化·还原 / 关闭 + 窗口状态推送
+  windowControls: {
+    // macOS 保留系统红绿灯（main/window.js 不加 frame:false），不渲染自定义三键
+    frameless: process.platform !== 'darwin',
+    minimize: () => ipcRenderer.send('win:minimize'),
+    toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
+    close: () => ipcRenderer.send('win:close'),
+    getState: () => ipcRenderer.invoke('win:getState'),
+    onState: (cb) => {
+      const f = (_e, s) => cb(s);
+      ipcRenderer.on('win:state', f);
+      return () => ipcRenderer.removeListener('win:state', f);
+    },
+  },
   // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）
   coverEnv: () => ipcRenderer.invoke('cover:env'),
   coverSingers: () => ipcRenderer.invoke('cover:singers'),

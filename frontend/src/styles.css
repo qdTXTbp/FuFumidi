@@ -132,8 +132,8 @@
   --card2: #e8edf4;
   --glass: rgba(10, 10, 10, 0.04);
   --glass-bg: rgba(255, 255, 255, 0.62);
-  --glass-bg-strong: rgba(255, 255, 255, 0.78);
-  --glass-bg-soft: rgba(255, 255, 255, 0.45);
+  --glass-bg-strong: rgba(255, 255, 255, 0.80);
+  --glass-bg-soft: rgba(255, 255, 255, 0.42);
   --glass-dark: rgba(14, 16, 22, 0.68);
   --glass-blur: blur(18px) saturate(1.6);
   --text: var(--ink);
@@ -225,7 +225,7 @@ body {
   grid-template-columns: 64px var(--sidebar-w) 1fr;
   grid-template-rows: var(--topbar-h) 1fr var(--playerbar-h);
   grid-template-areas:
-    "rail side top"
+    "top top top"
     "rail side main"
     "player player player";
   height: 100%;
@@ -318,7 +318,7 @@ body.resize-col, body.resize-col * { cursor: col-resize !important; user-select:
   flex: none;
 }
 .brand-logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.brand-name { font-weight: 700; font-size: var(--fs-lg); letter-spacing: -0.2px; line-height: 1.1; color: var(--ink); }
+.brand-name { font-family: var(--font-display); font-weight: 700; font-size: var(--fs-lg); letter-spacing: -0.2px; line-height: 1.1; color: var(--ink); }
 .brand-sub { font-size: var(--fs-xs); color: var(--stone); margin-top: 2px; }
 
 .sidebar-body { flex: 1; overflow-y: auto; padding: var(--sp-3) var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -361,7 +361,7 @@ body.resize-col, body.resize-col * { cursor: col-resize !important; user-select:
   text-transform: uppercase;
 }
 
-/* ---------- 顶栏（segmented-tab） ---------- */
+/* ---------- 顶栏（Zilux2 Frost 全宽自定义标题栏） ---------- */
 .topbar {
   grid-area: top;
   display: flex;
@@ -371,8 +371,7 @@ body.resize-col, body.resize-col * { cursor: col-resize !important; user-select:
   background: var(--canvas);
   border-bottom: 1px solid var(--hairline);
   z-index: 20;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: visible;
 }
 .tab {
   display: inline-flex;
@@ -1481,7 +1480,7 @@ body[data-density="relaxed"] .card { border-radius: var(--r-lg); }
 }
 
 /* ---------- 悬停提升（卡片 / 列表项） ---------- */
-.song-item:hover { transform: translateX(2px); }
+/* 曲目行不做横向位移：会撑出侧栏曲目列表的横向滚动条并导致悬停闪烁（见 motion.css 3.9） */
 .song-item { transition: background var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
 .mix-track:hover { transform: translateX(2px); }
 .plg-item:hover { border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
@@ -1560,7 +1559,7 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(0.8
   left: 0; top: 20%; bottom: 20%;
   width: 3px;
   border-radius: var(--r-sm);
-  background: var(--ink);
+  background: var(--accent-grad, var(--accent));
   animation: ind-in var(--motion-fast) var(--ease-out);
 }
 @keyframes ind-in { from { opacity: 0; transform: scaleY(0.4); } to { opacity: 1; transform: scaleY(1); } }
@@ -1582,7 +1581,7 @@ input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(0.8
   transition: transform var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), box-shadow var(--motion-base) var(--ease-out), color var(--motion-fast) var(--ease-out);
 }
 .tr-mode:hover, .tr-pill:hover { transform: translateY(-1px); border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
-.tr-mode:active, .tr-pill:active { transform: scale(0.97); }
+.tr-pill:active { transform: scale(0.97); }
 .tr-mode.active, .tr-pill.active { box-shadow: 0 6px 16px rgba(10, 10, 10, 0.14); }
 .tr-batch-item { animation: item-in var(--motion-base) var(--ease-out) both; }
 /* 队列拖动排序（用户 2026-10-14 要求）：抓手 + 拖动中虚化 + 落点 2px accent 线，

@@ -222,7 +222,6 @@ onMounted(load);
   transition: transform var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-base) var(--ease-out);
 }
 .wp-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow); }
-.wp-card:active { transform: scale(0.98); }
 .wp-card:disabled { cursor: wait; }
 .wp-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .wp-card-ph { width: 100%; height: 100%; display: grid; place-items: center; color: var(--stone); }

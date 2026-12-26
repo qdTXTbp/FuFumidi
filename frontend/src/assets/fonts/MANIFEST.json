@@ -1,6 +1,6 @@
 {
- "generatedAt": "2026-10-16T14:46:50.446Z",
- "chars": 2912,
+ "generatedAt": "2026-12-25T16:46:33.568Z",
+ "chars": 3097,
  "fonts": [
   {
    "id": "sans-sc",
@@ -34,6 +34,30 @@
    "sourceSha256": "f4d83d34d1f6c741193e4acf4b3dff9531e5a67b6aa65228d00a7db72a4e0f34",
    "outBytes": 19236,
    "outSha256": "a592bf7a83a62ee938a7f81d18b5a7f33edc91a39dde0535e5f072c956cfb2b5"
+  },
+  {
+   "id": "mochi-regular",
+   "family": "FuFumidi Mochi",
+   "file": "mochi-mono-regular.woff2",
+   "note": "展示标题 / 数字遥测 / 技术标签（Mochi Mono Regular 400）",
+   "license": "OFL-1.1",
+   "source": "local install: MochiMono-Regular.otf",
+   "sourceSha256": "c6d63a03f8b69516ee43544354e96cd364fb19223ff102c73c37225152351826",
+   "outBytes": 621844,
+   "outSha256": "6281c1219a34e3c5572e0345b2fd102979bbc911eaaa85f02c1b875dd9016441",
+   "copyright": "© 2014-2021 Adobe. Mochi Mono is a modified version of Noto Sans Mono CJK SC (rounded corners, reduced character set)."
+  },
+  {
+   "id": "mochi-bold",
+   "family": "FuFumidi Mochi",
+   "file": "mochi-mono-bold.woff2",
+   "note": "展示标题 / 强调数字 / 大写标签（Mochi Mono Bold 700）",
+   "license": "OFL-1.1",
+   "source": "local install: MochiMono-Bold.otf",
+   "sourceSha256": "c72dd181deda0be07f82659cdfb12e678b5664df92d8ec19e3fe96d3af056fa9",
+   "outBytes": 680300,
+   "outSha256": "a619a8bc106835386d540ce9b7e1ef363cb517b8c6a0e760bdce95a389079250",
+   "copyright": "© 2014-2021 Adobe. Mochi Mono is a modified version of Noto Sans Mono CJK SC (rounded corners, reduced character set)."
   }
  ]
 }

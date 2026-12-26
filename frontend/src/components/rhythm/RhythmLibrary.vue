@@ -79,7 +79,7 @@ function segment(key,val){
 <template>
   <section class="rh-library">
     <div class="rh-row rh-entry">
-      <div class="rh-seg">
+      <div class="rh-seg" v-slide-tabs>
         <button v-for="x in ['free','ranked','voyage']" :key="x" :aria-pressed="o.entry===x" @click="entry(x)">
           <Icon :name="x==='free'?'music':x==='ranked'?'target':'spark'" :size="15"/>{{label(x)}}
         </button>
@@ -94,7 +94,7 @@ function segment(key,val){
           <input type="file" hidden ref="file" accept=".mid,.midi,.kar,.rmi" @change="chooseFile">
           <button class="rh-btn soft rh-push" @click="file.click()"><Icon name="import" :size="15"/>{{t('导入 MIDI')}}</button>
         </div>
-        <div class="rh-seg compact">
+        <div class="rh-seg compact" v-slide-tabs>
           <button v-for="[id,name] in [['built','官方'],['local','已导入'],['player','资料库']]" :key="id"
             :aria-pressed="section===id" @click="section=id;query=''">{{t(name)}}</button>
         </div>

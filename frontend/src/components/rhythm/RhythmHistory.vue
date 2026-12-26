@@ -32,7 +32,7 @@ const save=r.safe(async row=>r.exportReplay(await get('replays',row.id)));
 <template>
   <section class="rh-flow">
     <div class="rh-row">
-      <div class="rh-seg">
+      <div class="rh-seg" v-slide-tabs>
         <button :aria-pressed="display==='records'" @click="display='records'">{{t('演奏记录')}}</button>
         <button :aria-pressed="display==='ranks'" @click="display='ranks'">{{t('本机排行榜')}}</button>
       </div>

@@ -6,122 +6,127 @@
 <title>FuFumidi</title>
 <style>
   /* ============================================================
-     启动加载页（Electron splash）
-     · 纯色：不使用任何渐变
-     · 连续曲率圆角：corner-shape: squircle
-     · 进度 / 阶段由主进程通过 preload-splash.js 推送
-     · 加载完成的节奏由主进程控制：100% 后停顿，再由这里做弹簧扩展、主进程淡出窗口
+     FuFumidi · 启动卡（2026-12-26 重做）
+     ------------------------------------------------------------
+     · 窗口本身只有 480×300，居中显示（主进程 main/splash.js 定尺寸）；
+       不再铺满 workArea，也不再有「卡片弹簧放大到满屏」。
+     · 入场：内容自下而上亮起 → 均衡器波动 / 光晕呼吸 → 进度滑行。
+     · 就绪：勾选图标弹出、波纹收平；主进程发 splash:dismiss 后上浮淡出。
      ============================================================ */
   :root {
-    --bg: #0a0f18;
-    --line: #1b2536;
-    --grid: #141c2a;
-    --ink: #e9ebef;
-    --muted: #7d8a9f;
-    --accent: #5b9cf8;
+    --bg: #0a101b;
+    --line: rgba(148, 180, 255, .14);
+    --ink: #eef3fb;
+    --muted: #8494ad;
+    --dim: #5a6980;
+    --accent: #4f8dff;
+    --accent2: #45c8ff;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
     margin: 0;
-    /* 不透明深色底：避免透明窗口在部分显卡/远程桌面上闪烁或崩溃 */
-    background-color: #070b12;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Cpath d='M64 0H0v64' fill='none' stroke='%23101927' stroke-width='1'/%3E%3C/svg%3E");
     overflow: hidden;
-    font: 14px/1.6 "Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.5 "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
   }
 
-  .card {
-    position: fixed; left: 50%; top: 50%;
-    width: 520px; height: 286px; margin: 0;
-    transform: translate(-50%, -50%);
-    background-color: var(--bg);
-    border: 1px solid var(--line);
-    border-radius: 30px;
-    corner-shape: squircle;
-    overflow: hidden;
-    will-change: width, height, border-radius, opacity;
-    transition: opacity .18s ease-out;
+  .splash {
+    position: relative;
+    width: 100%; height: 100%;
+    padding: 18px 26px 16px;
+    display: flex; flex-direction: column;
+    background:
+      radial-gradient(360px 220px at 18% 10%, rgba(79, 141, 255, .18), transparent 70%),
+      radial-gradient(300px 200px at 100% 100%, rgba(69, 200, 255, .10), transparent 70%),
+      var(--bg);
+    animation: splash-in .32s cubic-bezier(.2, .8, .2, 1) both;
+    transition: opacity .22s ease, transform .22s cubic-bezier(.4, 0, .2, 1), filter .22s ease;
   }
-  .card::before {
-    content: "";
-    position: absolute; inset: 0;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cpath d='M52 0H0v52' fill='none' stroke='%23141c2a' stroke-width='1'/%3E%3C/svg%3E");
-    opacity: 1;
-    transition: opacity .3s ease-out;
-  }
+  @keyframes splash-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-  .inner {
-    position: absolute; left: 50%; top: 50%;
-    width: 520px; height: 286px; margin: -143px 0 0 -260px;
-    padding: 40px 38px;
-    display: flex; align-items: center; gap: 26px;
-    transition: opacity .18s ease-out;
+  .top { display: flex; align-items: center; justify-content: space-between; flex: none; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 7px;
+    font: 600 9.5px/1 "JetBrains Mono", Consolas, monospace;
+    letter-spacing: .2em; color: var(--muted);
   }
+  .tag i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 10px var(--accent2); animation: breathe 1.4s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+  .steps { display: inline-flex; gap: 5px; }
+  .steps i { width: 14px; height: 3px; border-radius: 2px; background: rgba(148, 180, 255, .16); transition: background .3s ease, width .3s ease; }
+  .steps i.on { background: var(--accent); }
+  .steps i.active { width: 22px; background: linear-gradient(90deg, var(--accent), var(--accent2)); }
 
-  .logo-box {
-    flex: none; width: 112px; height: 112px;
-    display: grid; place-items: center;
-    border-radius: 28px; corner-shape: squircle;
-    background: #101725;
-    border: 1px solid #1f2b3e;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, .35);
+  .mid { display: flex; align-items: center; gap: 16px; margin-top: 20px; flex: none; }
+  .logo-wrap { position: relative; width: 68px; height: 68px; flex: none; }
+  .logo-wrap .halo {
+    position: absolute; inset: -1px; border-radius: 20px;
+    border: 1px solid rgba(79, 141, 255, .35);
+    animation: halo 2.4s ease-out infinite;
   }
-  .logo-box img {
-    width: 96px; height: 96px; display: block;
-    border-radius: 24px; corner-shape: squircle;
-    animation: logoFloat 3.6s ease-in-out infinite alternate;
+  .logo-wrap .halo.h2 { animation-delay: 1.2s; }
+  @keyframes halo { 0% { opacity: .7; transform: scale(1); } 100% { opacity: 0; transform: scale(1.22); } }
+  .logo {
+    position: relative; display: block; width: 68px; height: 68px;
+    border-radius: 18px; border: 1px solid var(--line);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .4);
+    animation: logo-pop .5s cubic-bezier(.2, 1.35, .35, 1) both;
   }
-  @keyframes logoFloat { from { transform: translateY(0); } to { transform: translateY(-4px); } }
+  @keyframes logo-pop { from { opacity: 0; transform: scale(.82) rotate(-3deg); } to { opacity: 1; transform: none; } }
 
-  .copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  h1 { margin: 0; font-size: 31px; font-weight: 760; letter-spacing: -.02em; line-height: 1.1; color: var(--ink); }
+  .titles { min-width: 0; }
+  .name {
+    margin: 0; font-size: 27px; font-weight: 760; letter-spacing: -.02em; line-height: 1.1;
+    color: var(--ink);
+    animation: rise .45s cubic-bezier(.2, .8, .2, 1) .06s both;
+  }
   .eyebrow {
-    margin-top: 7px;
-    font: 600 9.5px/1.6 "JetBrains Mono", Consolas, monospace;
-    letter-spacing: .24em;
-    color: var(--muted);
+    margin-top: 5px;
+    font: 600 8.5px/1.5 "JetBrains Mono", Consolas, monospace;
+    letter-spacing: .22em; color: var(--dim); white-space: nowrap;
+    animation: rise .45s cubic-bezier(.2, .8, .2, 1) .12s both;
   }
-  .status-line {
-    display: flex; align-items: center; gap: 9px;
-    margin-top: 26px; min-width: 0;
-    font-size: 12px; color: var(--ink);
-    white-space: nowrap; overflow: hidden;
-  }
-  #statusText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .dots { display: inline-flex; gap: 4px; flex: none; }
-  .dots i {
-    width: 5px; height: 5px; border-radius: 50%; background: #2a3648;
-    transition: background .28s ease-out, transform .28s cubic-bezier(.22, 1.16, .34, 1);
-  }
-  .dots i.on { background: var(--accent); }
-  .dots i.active { animation: dotPulse 1.1s ease-in-out infinite; }
-  @keyframes dotPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.72); opacity: .55; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-  .track {
-    position: relative; height: 2px; margin-top: 13px;
-    background: #1a2434; border-radius: 2px; overflow: hidden;
+  .wave { display: flex; align-items: flex-end; gap: 3px; height: 22px; margin-top: 16px; flex: none; }
+  .wave i {
+    flex: 1 1 0; height: 100%; min-width: 2px;
+    border-radius: 2px;
+    background: linear-gradient(to top, var(--accent), var(--accent2));
+    transform-origin: bottom center; transform: scaleY(.28);
+    opacity: .8;
+    animation: eq 1s ease-in-out infinite alternate;
   }
+  @keyframes eq { from { transform: scaleY(.16); opacity: .35; } to { transform: scaleY(1); opacity: .95; } }
+
+  .spacer { flex: 1 1 auto; }
+
+  .status { display: flex; align-items: center; gap: 8px; flex: none; }
+  #statusText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink); }
+  #pct { font: 600 11px/1 "JetBrains Mono", Consolas, monospace; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .check-wrap { display: inline-flex; align-items: center; justify-content: center; width: 0; opacity: 0; overflow: hidden; flex: none; transition: width .25s ease, opacity .25s ease; }
+  .check { width: 14px; height: 14px; fill: none; stroke: var(--accent2); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+  .is-ready .check-wrap { width: 16px; opacity: 1; }
+  /* 就绪后波纹收平：必须 animation:none（只 pause 的话动画值仍盖住 transform） */
+  .is-ready .wave i { animation: none; opacity: .3; transform: scaleY(.12); }
+
+  .track { position: relative; height: 3px; margin-top: 9px; border-radius: 3px; background: rgba(148, 180, 255, .12); overflow: hidden; flex: none; }
   .track i {
-    position: absolute; left: 0; top: 0; bottom: 0; width: 0%;
-    background: var(--accent); border-radius: 2px;
-    transition: width .55s cubic-bezier(.22, 1, .36, 1);
+    position: absolute; inset: 0; transform-origin: left center; transform: scaleX(0);
+    border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent2));
+    transition: transform .55s cubic-bezier(.22, 1, .36, 1);
+    box-shadow: 0 0 12px rgba(79, 141, 255, .5);
   }
-  .foot {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-top: 13px;
-    font: 500 9.5px/1.5 "JetBrains Mono", Consolas, monospace;
-    letter-spacing: .1em; color: #5b6a80;
-  }
-  .foot b { color: var(--muted); font-weight: 600; }
 
-  /* 展开：内容先淡出，卡片由 JS 弹簧拉到满屏；主进程收到完成信号后再发 fade */
-  .card.expanding { border-color: transparent; }
-  .card.expanding .inner { opacity: 0; }
-  .card.expanding::before { opacity: 0; }
-  .card.fading { opacity: 0; }
+  .foot { display: flex; justify-content: space-between; margin-top: 8px; font: 500 9px/1.4 "JetBrains Mono", Consolas, monospace; letter-spacing: .08em; color: var(--dim); flex: none; }
+
+  /* 退场：上浮淡出（主进程随后淡出窗口） */
+  .is-leaving { opacity: 0; transform: translateY(-8px) scale(.985); filter: blur(2px); }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
@@ -129,31 +134,51 @@
 </style>
 </head>
 <body>
-  <div class="card" id="card">
-    <div class="inner">
-      <div class="logo-box"><img src="splash-logo.png" alt="FuFumidi" /></div>
-      <div class="copy">
-        <h1>FuFumidi</h1>
+  <main class="splash" id="splash">
+    <div class="top">
+      <span class="tag"><i></i><span id="stageTag">STARTING</span></span>
+      <span class="steps" id="steps"><i class="on active"></i><i></i><i></i></span>
+    </div>
+    <div class="mid">
+      <div class="logo-wrap">
+        <span class="halo"></span><span class="halo h2"></span>
+        <img class="logo" src="splash-logo.png" alt="" draggable="false" />
+      </div>
+      <div class="titles">
+        <h1 class="name">FuFumidi</h1>
         <div class="eyebrow">OFFLINE MIDI WORKSTATION</div>
-        <div class="status-line">
-          <span class="dots" id="dots"><i class="on active"></i><i></i><i></i></span>
-          <span id="statusText"></span>
-        </div>
-        <div class="track"><i id="bar"></i></div>
-        <div class="foot"><span id="footText">LOCAL-FIRST</span><b id="pct">0%</b></div>
       </div>
     </div>
-  </div>
+    <div class="wave" id="wave" aria-hidden="true"></div>
+    <div class="spacer"></div>
+    <div class="status">
+      <span class="check-wrap" aria-hidden="true"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.3 4.3L19 6.8"/></svg></span>
+      <span id="statusText"></span>
+      <b id="pct">0%</b>
+    </div>
+    <div class="track"><i id="bar"></i></div>
+    <div class="foot"><span id="footText">LOCAL-FIRST · 数据不离开本机</span><span>OFFLINE · LOCAL</span></div>
+  </main>
 
 <script>
-  const card = document.getElementById('card');
+  const splash = document.getElementById('splash');
   const bar = document.getElementById('bar');
   const pct = document.getElementById('pct');
   const text = document.getElementById('statusText');
   const footText = document.getElementById('footText');
-  const dots = [...document.querySelectorAll('#dots i')];
+  const dots = [...document.querySelectorAll('#steps i')];
+  const wave = document.getElementById('wave');
+  const stageTag = document.getElementById('stageTag');
 
-  /* 启动页很短，按系统语言给三语文案（与主程序 i18n 规则一致） */
+  /* 均衡器：32 根小条，各自错开时长/相位（纯 CSS transform 动画） */
+  for (let i = 0; i < 32; i++) {
+    const b = document.createElement('i');
+    b.style.animationDuration = (0.72 + ((i * 7) % 11) * 0.055).toFixed(2) + 's';
+    b.style.animationDelay = (-((i * 0.13) % 1.1)).toFixed(2) + 's';
+    wave.appendChild(b);
+  }
+
+  /* 启动卡很短，按系统语言给三语文案（与主程序 i18n 规则一致） */
   const MESSAGES = {
     zh: {
       engine: '正在恢复曲库与本地引擎…',
@@ -191,72 +216,31 @@
     if (label) text.textContent = label;
     if (Number.isFinite(value)) {
       const v = Math.max(0, Math.min(100, Math.round(value)));
-      bar.style.width = v + '%';
+      bar.style.transform = 'scaleX(' + (v / 100) + ')';
       pct.textContent = v + '%';
     }
     dots.forEach((d, i) => {
       d.classList.toggle('on', i <= stage);
       d.classList.toggle('active', i === stage);
     });
+    splash.classList.toggle('is-ready', stage >= 2);
+    if (stageTag) stageTag.textContent = stage >= 2 ? 'READY' : 'STARTING';
   }
 
-  function fading() {
-    card.classList.add('fading');
-  }
-
-  /* 展开：与设计稿同一套弹簧积分 a = (-k·(x-target) - c·v) / m
-     ★ 阻尼偏软（ζ≈0.82）：扩张的尾段慢下来，正好让主窗口在背后把首帧画完，
-       比硬邦邦地"啪"一下铺满更不容易露馅。 */
-  const SPRING = { stiffness: 150, damping: 20, mass: 1 };
-  const BASE = { w: 520, h: 286, r: 30 };
-  function spring(x, target) { return { x, v: 0, target }; }
-  function stepSpring(s, dt) {
-    const a = (-SPRING.stiffness * (s.x - s.target) - SPRING.damping * s.v) / SPRING.mass;
-    s.v += a * dt;
-    s.x += s.v * dt;
-    if (Math.abs(s.x - s.target) < 0.5 && Math.abs(s.v) < 2) { s.x = s.target; s.v = 0; return true; }
-    return false;
-  }
-
-  let expandingStarted = false;
-  function expanding() {
-    if (expandingStarted) return;
-    expandingStarted = true;
-    card.classList.add('expanding');
-
-    const W = window.innerWidth;
-    const H = window.innerHeight;
-    const finish = () => {
-      card.style.width = W + 'px';
-      card.style.height = H + 'px';
-      card.style.borderRadius = '0px';
+  /* 退场：卡片上浮淡出 → 通知主进程（主进程再显示主窗口并淡出本窗口）。
+     不再有向全屏扩展的动画。 */
+  let leaving = false;
+  function leaving_() {
+    if (leaving) return;
+    leaving = true;
+    splash.classList.add('is-leaving');
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTimeout(() => {
       try {
         const b = window.splashBridge;
-        if (b && typeof b.expanded === 'function') b.expanded();
+        if (b && typeof b.dismissed === 'function') b.dismissed();
       } catch (e) {}
-    };
-
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
-
-    const w = spring(BASE.w, W);
-    const h = spring(BASE.h, H);
-    const r = spring(BASE.r, 0);
-    let last = performance.now();
-    const started = last;
-
-    const tick = (now) => {
-      const dt = Math.min(0.034, Math.max(0.001, (now - last) / 1000));
-      last = now;
-      const doneW = stepSpring(w, dt);
-      const doneH = stepSpring(h, dt);
-      const doneR = stepSpring(r, dt);
-      card.style.width = Math.max(2, w.x) + 'px';
-      card.style.height = Math.max(2, h.x) + 'px';
-      card.style.borderRadius = Math.max(0, r.x) + 'px';
-      if ((doneW && doneH && doneR) || now - started > 1600) finish();
-      else requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
+    }, reduced ? 0 : 230);
   }
 
   const bridge = window.splashBridge;
@@ -265,16 +249,15 @@
       const data = s || {};
       setStage(Number(data.stage) || 0, data.key ? msg(data.key) : data.text, Number(data.pct));
     });
-    bridge.onExpand(expanding);
-    bridge.onFade(fading);
+    bridge.onDismiss(leaving_);
+    bridge.onFade(() => splash.classList.add('is-leaving'));
     try { bridge.ready(); } catch (e) {}
   } else {
     /* 直接用浏览器打开时的兜底演示（不参与 Electron 流程） */
-    setStage(0, msg('engine'), 34);
-    setTimeout(() => setStage(1, msg('models'), 72), 950);
-    setTimeout(() => setStage(2, msg('workspace'), 100), 1900);
-    setTimeout(expanding, 2800);   // 与 Electron 一致：100% 后停顿再扩展
-    setTimeout(fading, 4600);
+    setStage(0, msg('engine'), 18);
+    setTimeout(() => setStage(1, msg('models'), 66), 650);
+    setTimeout(() => setStage(2, msg('ready'), 100), 1300);
+    setTimeout(leaving_, 2300);
   }
 </script>
 </body>

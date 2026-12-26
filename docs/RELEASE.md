@@ -2,11 +2,11 @@
 
 适用于需要产出安装包 / 更新包 / 新版本的发布。**只改引擎小文件优先走热补丁**，见 [`HOTPATCH.md`](HOTPATCH.md)。
 
-## 7.6.0 发布检查
+## 7.7.0 发布检查
 
-1. 将 package.json、更新日志和发布说明更新到目标版本。在仓库运行 `node scripts/release-baselines.cjs --refresh`，核对并提交 `scripts/release-previous.json`。它从 GitHub 最新正式版读取上一版版本号及 Windows 安装器 SHA-256，跳过草稿和预发布。已有正确记录时可以离线构建。
-2. 从 7.6.0 起，只为上一正式版制作一份差分。为 7.6.0 准备验证过的 7.5.4 原版应用目录，包含 FuFumidi.exe 和 resources/app.asar。不要使用日常安装目录。设置 `FUFUMIDI_UPDATE_BASES=7.5.4=D:\baselines\7.5.4\win-unpacked`，只填写一项。换版本时使用记录中的上一正式版。签名机上设置 `FUFUMIDI_UPDATE_KEY` 指向受保护的签名文件，凭据留在签名机。
-   - 核对 `FuFumidi.Update.from-7.5.4.zip` 与 `update-transaction-from-7.5.4.json`，两者缺一不可。保留独立验签的全量包供其他版本和差分失败时使用。检查音游社区目录与关卡文件。
+1. 将 package.json、更新日志和发布说明更新到目标版本。在仓库运行 `node --use-system-ca scripts/release-baselines.cjs --refresh`（本机 Node 需要系统证书库才能访问 GitHub API），核对并提交 `scripts/release-previous.json`。它从 GitHub 最新正式版读取上一版版本号及 Windows 安装器 SHA-256，跳过草稿和预发布。已有正确记录时可以离线构建。
+2. 从 7.6.0 起，只为上一正式版制作一份差分。为 7.7.0 准备验证过的 7.6.0 原版应用目录，包含 FuFumidi.exe 和 resources/app.asar。不要使用日常安装目录。设置 `FUFUMIDI_UPDATE_BASES=7.6.0=D:\baselines\7.6.0\win-unpacked`，只填写一项。换版本时使用记录中的上一正式版。签名机上设置 `FUFUMIDI_UPDATE_KEY` 指向受保护的签名文件，凭据留在签名机。
+   - 核对 `FuFumidi.Update.from-7.6.0.zip` 与 `update-transaction-from-7.6.0.json`，两者缺一不可。保留独立验签的全量包供其他版本和差分失败时使用。检查音游社区目录与关卡文件。
 3. 在同一进程环境依次执行 `./scripts/build-release.ps1 -Version <版本>` 和 `node scripts/assemble-publish.mjs --version <版本>`。裁剪 Python、配置 Kachina 后将同一应用目录交给 NSIS 和事务打包。正式组装要求上一正式版差分、全量包与旧版安装器的签名均有效。检查 latest.yml、安装器分块、差分索引和逐文件摘要。使用 `--skip-zip` 仍会验证绿色版的全部文件，失败时移走过期制品并重新组装。Windows 程序签名与自动更新清单签名分开检查。
 4. 发布前核对 SHA256SUMS.txt 中的文件名、大小与摘要。核对草稿后，先将候选版本标记为预发布，不切换 latest。只读 CI 无权下载草稿附件。手动运行 CI 的 install-e2e，输入候选安装器资产 ID，验证清洁安装、卸载和从上一正式版升级。完成全量、差分、中断恢复、旧图标刷新及数据保留验收。正式发布时同步 GitHub、CNB 和三语 README。回读两端安装器、更新清单、压缩包及摘要。清理本地冗余前保留基线、回滚点与核验记录。
 
@@ -300,6 +300,7 @@ grep -c "LEAD_IN_SEC" release/win-unpacked/resources/app.asar.unpacked/engine/en
 | 坑 | 现象 | 处理 |
 | --- | --- | --- |
 | 假失败 | 退出码 1，但产物齐全 | 看 `[ok]` 两行 + VersionInfo |
+| NSIS 报 `unable to verify the first certificate` | electron-builder 的 NSIS 阶段要从 GitHub 下载 nsis 资源，Node 默认不信任系统证书库 | 已在 build-release.ps1 的 NODE_OPTIONS 加 `--use-system-ca`；手动跑 electron-builder / release-baselines 时也带上 |
 | `win-unpacked` 删不掉 | `EPERM rmdir ... torch-2.13.0.dist-info\...` | `Rename-Item` 挪开，别硬删 |
 | 内置 Python 提示 `No module named pip` | 裁剪误删模块或混入旧包 | 检查 `prune-python-unused.cjs`，从干净运行时重新构建并复验 ZIP |
 | `latest.yml` 换行写成字面量 `\n` | 更新器解析失败 | 用数组 `join('\n')` 生成；优先让 electron-builder 生成 |

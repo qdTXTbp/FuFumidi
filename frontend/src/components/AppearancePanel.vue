@@ -1,7 +1,7 @@
 <script setup>
 // 统一外观抽屉（2026-10-22）：主题 / 明暗模式 / 壁纸 / 减弱动态，一处改完即时预览。
 // 保留原有主题库与壁纸库入口，不替换旧数据与键名。
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
@@ -12,7 +12,7 @@ import { THEMES, themeById, saveTheme, loadTheme, loadMode, setMode } from '../c
 import WallpaperLibrary from './WallpaperLibrary.vue';
 import AppearanceProfiles from './AppearanceProfiles.vue';
 import WallpaperEnginePanel from './WallpaperEnginePanel.vue';
-import { applyDisplayPrefs, loadDisplayPrefs, saveFontSize, saveDensity, saveUiScale, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP, RADIUS_MIN, RADIUS_MAX, RADIUS_DEFAULT, applyRadius, saveRadius, applyMotionSpeed, saveMotionSpeed } from '../core/display.js';
+import { applyDisplayPrefs, loadDisplayPrefs, saveFontSize, saveDensity, saveUiScale, UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_STEP, RADIUS_MIN, RADIUS_MAX, RADIUS_DEFAULT, applyRadius, saveRadius, applyMotionSpeed, saveMotionSpeed, loadFontFace, applyFontFace, saveFontFace } from '../core/display.js';
 import { setLang, getLang } from '../core/i18n.js';
 
 const app = useAppStore();
@@ -71,8 +71,10 @@ const density = ref(dp0.density || 'comfortable');
 const uiScale = ref(dp0.ui_scale || 1);
 const radius = ref(dp0.radius == null ? RADIUS_DEFAULT : dp0.radius);
 const motionSpeed = ref(dp0.motion_speed == null ? 1 : dp0.motion_speed);
+const fontFace = ref(loadFontFace());
 function setRadius(v) { radius.value = Number(v); applyRadius(radius.value); saveRadius(radius.value); }
 function setMotionSpeed(v) { motionSpeed.value = Number(v); applyMotionSpeed(motionSpeed.value); saveMotionSpeed(motionSpeed.value); }
+function setFontFace(v) { fontFace.value = applyFontFace(v); saveFontFace(fontFace.value); }
 function chooseAccent() { theme.value = loadTheme().name; saveTheme(theme.value, accent.value, mode.value); }
 function resetAccent() { accent.value = ''; theme.value = loadTheme().name; saveTheme(theme.value, '', mode.value); }
 function setFont(v) { fontSize.value = v; saveFontSize(v); applyDisplayPrefs({ font_size: v, density: density.value, ui_scale: uiScale.value }); }
@@ -133,12 +135,20 @@ function toggleMotion() {
   try { localStorage.setItem('fufumidi_reduce_motion', reduceMotion.value ? '1' : '0'); } catch (e) {}
   document.documentElement.classList.toggle('reduce-motion', reduceMotion.value);
 }
+function onEsc(e) {
+  if ((e.key === 'Escape' || e.key === 'Esc') && state.ui.appearanceOpen) {
+    e.preventDefault();
+    close();
+  }
+}
 onMounted(async () => {
+  window.addEventListener('keydown', onEsc);
   try { await settingsStore.load(); } catch (e) {}
   try { await vizBg.init(); vizBg.setWallActive(vbg.mode === 'wallpaper'); } catch (e) {}
   try { reduceMotion.value = localStorage.getItem('fufumidi_reduce_motion') === '1'; } catch (e) {}
   document.documentElement.classList.toggle('reduce-motion', reduceMotion.value);
 });
+onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
 </script>
 
 <template>
@@ -150,7 +160,7 @@ onMounted(async () => {
           <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="close"><Icon name="close" :size="16" /></button>
         </header>
 
-        <nav class="ap-tabs" role="tablist">
+        <nav class="ap-tabs" role="tablist" v-slide-tabs>
           <button :class="{ on: tab === 'theme' }" @click="tab = 'theme'">{{ t('主题') }}</button>
           <button :class="{ on: tab === 'wallpaper' }" @click="tab = 'wallpaper'">{{ t('壁纸') }}</button>
           <button :class="{ on: tab === 'display' }" @click="tab = 'display'">{{ t('显示') }}</button>
@@ -160,7 +170,7 @@ onMounted(async () => {
 
         <section v-show="tab === 'theme'" class="ap-sec ap-sec-first">
           <div class="ap-sec-head"><span>{{ t('主题') }}</span><button class="ap-link" @click="openThemes">{{ t('全部主题库') }} <Icon name="forward" :size="12" /></button></div>
-          <div class="ap-modes">
+          <div class="ap-modes" v-slide-tabs>
             <button :class="{ on: mode === 'dark' }" @click="chooseMode('dark')">{{ t('深色') }}</button>
             <button :class="{ on: mode === 'light' }" @click="chooseMode('light')">{{ t('浅色') }}</button>
             <button :class="{ on: mode === 'auto' }" @click="chooseMode('auto')">{{ t('跟随系统') }}</button>
@@ -184,7 +194,7 @@ onMounted(async () => {
             <span>{{ t('壁纸') }}</span>
             <span class="ap-state" :class="{ on: isVizTarget ? vizActive : hasWallpaper }">{{ (isVizTarget ? vizActive : hasWallpaper) ? t('已启用') : t('未启用') }}</span>
           </div>
-          <div class="ap-row ap-row-tight"><span>{{ t('应用目标') }}</span><div class="ap-seg"><button :class="{ on: wpApplyTarget === 'app' }" @click="wpApplyTarget = 'app'">{{ t('整窗壁纸') }}</button><button :class="{ on: wpApplyTarget === 'viz' }" @click="wpApplyTarget = 'viz'">{{ t('音符瀑布背景') }}</button></div></div>
+          <div class="ap-row ap-row-tight"><span>{{ t('应用目标') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: wpApplyTarget === 'app' }" @click="wpApplyTarget = 'app'">{{ t('整窗壁纸') }}</button><button :class="{ on: wpApplyTarget === 'viz' }" @click="wpApplyTarget = 'viz'">{{ t('音符瀑布背景') }}</button></div></div>
 
           <div class="ap-wp-sources">
             <button :class="{ on: wpSource === 'local' }" @click="wpSource = 'local'">{{ t('本地') }}</button>
@@ -205,12 +215,12 @@ onMounted(async () => {
                 <button v-if="hasWallpaper" class="btn sm ghost" @click="toggleWallpaper">{{ t('关闭壁纸') }}</button>
                 <button v-else class="btn sm ghost" @click="toggleWallpaper">{{ t('启用壁纸') }}</button>
               </div>
-              <div class="ap-row"><span>{{ t('适配方式') }}</span><div class="ap-seg"><button :class="{ on: fit === 'cover' }" @click="setFit('cover')">{{ t('填充') }}</button><button :class="{ on: fit === 'contain' }" @click="setFit('contain')">{{ t('完整显示') }}</button></div></div>
+              <div class="ap-row"><span>{{ t('适配方式') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fit === 'cover' }" @click="setFit('cover')">{{ t('填充') }}</button><button :class="{ on: fit === 'contain' }" @click="setFit('contain')">{{ t('完整显示') }}</button></div></div>
               <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ dim }}%</b></label><input type="range" min="0" max="80" step="5" :value="dim" @input="dim = Number($event.target.value)" /></div>
               <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ blur }} px</b></label><input type="range" min="0" max="24" step="1" :value="blur" @input="blur = Number($event.target.value)" /></div>
             </template>
             <template v-else>
-              <div class="ap-modes ap-viz-modes">
+              <div class="ap-modes ap-viz-modes" v-slide-tabs>
                 <button :class="{ on: vbg.mode === 'theme' }" @click="setVizMode('theme')">{{ t('主题') }}</button>
                 <button :class="{ on: vbg.mode === 'solid' }" @click="setVizMode('solid')">{{ t('纯色') }}</button>
                 <button :class="{ on: vbg.mode === 'image' }" @click="setVizMode('image')">{{ t('图片') }}</button>
@@ -239,10 +249,11 @@ onMounted(async () => {
 
         <section v-show="tab === 'display'" class="ap-sec ap-sec-first">
           <div class="ap-sec-head"><span>{{ t('显示与语言') }}</span></div>
-          <div class="ap-row"><span>{{ t('界面字号') }}</span><div class="ap-seg"><button :class="{ on: fontSize === 'standard' }" @click="setFont('standard')">{{ t('标准') }}</button><button :class="{ on: fontSize === 'large' }" @click="setFont('large')">{{ t('大') }}</button><button :class="{ on: fontSize === 'xlarge' }" @click="setFont('xlarge')">{{ t('超大') }}</button></div></div>
-          <div class="ap-row"><span>{{ t('界面密度') }}</span><div class="ap-seg"><button :class="{ on: density === 'compact' }" @click="setDensity('compact')">{{ t('紧凑') }}</button><button :class="{ on: density === 'comfortable' }" @click="setDensity('comfortable')">{{ t('舒适') }}</button><button :class="{ on: density === 'relaxed' }" @click="setDensity('relaxed')">{{ t('宽松') }}</button></div></div>
+          <div class="ap-row"><span>{{ t('界面字号') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fontSize === 'standard' }" @click="setFont('standard')">{{ t('标准') }}</button><button :class="{ on: fontSize === 'large' }" @click="setFont('large')">{{ t('大') }}</button><button :class="{ on: fontSize === 'xlarge' }" @click="setFont('xlarge')">{{ t('超大') }}</button></div></div>
+          <div class="ap-row"><span>{{ t('界面密度') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: density === 'compact' }" @click="setDensity('compact')">{{ t('紧凑') }}</button><button :class="{ on: density === 'comfortable' }" @click="setDensity('comfortable')">{{ t('舒适') }}</button><button :class="{ on: density === 'relaxed' }" @click="setDensity('relaxed')">{{ t('宽松') }}</button></div></div>
           <div class="ap-slider"><label>{{ t('界面圆角') }}<b>{{ radius }} px</b></label><input type="range" :min="RADIUS_MIN" :max="RADIUS_MAX" step="1" :value="radius" @input="setRadius($event.target.value)" /></div>
-          <div class="ap-row"><span>{{ t('动效速度') }}</span><div class="ap-seg"><button :class="{ on: motionSpeed === 0.6 }" @click="setMotionSpeed(0.6)">0.6×</button><button :class="{ on: motionSpeed === 1 }" @click="setMotionSpeed(1)">{{ t('标准') }}</button><button :class="{ on: motionSpeed === 1.4 }" @click="setMotionSpeed(1.4)">1.4×</button></div></div>
+          <div class="ap-row"><span>{{ t('界面字体') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fontFace === 'mix' }" @click="setFontFace('mix')">{{ t('混搭') }}</button><button :class="{ on: fontFace === 'mono' }" @click="setFontFace('mono')">{{ t('等宽') }}</button><button :class="{ on: fontFace === 'sans' }" @click="setFontFace('sans')">{{ t('无衬线') }}</button></div></div>
+          <div class="ap-row"><span>{{ t('动效速度') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: motionSpeed === 0.6 }" @click="setMotionSpeed(0.6)">0.6×</button><button :class="{ on: motionSpeed === 1 }" @click="setMotionSpeed(1)">{{ t('标准') }}</button><button :class="{ on: motionSpeed === 1.4 }" @click="setMotionSpeed(1.4)">1.4×</button></div></div>
           <div class="ap-slider"><label>{{ t('界面缩放') }}<b>{{ Math.round(uiScale * 100) }}%</b></label><input type="range" :min="UI_SCALE_MIN" :max="UI_SCALE_MAX" :step="UI_SCALE_STEP" :value="uiScale" @input="setUiScale($event.target.value)" /></div>
           <div class="ap-row"><span>{{ t('界面语言') }}</span><select class="ap-select" :value="lang" @change="setLanguage($event.target.value)"><option value="zh">简体中文</option><option value="zh-Hant">繁體中文</option><option value="en">English</option><option value="ja">日本語</option></select></div>
           <div class="ap-row"><span>{{ t('减少动态效果') }}</span><button class="ap-switch" :class="{ on: reduceMotion }" :aria-pressed="reduceMotion" @click="toggleMotion"><i></i></button></div>

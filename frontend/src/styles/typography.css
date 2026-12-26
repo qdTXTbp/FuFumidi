@@ -28,7 +28,8 @@ code, kbd, samp, pre {
   font-family: var(--font-num);
 }
 
-/* 标题与品牌的衬线字：**只在这里**允许使用；正文、表格、按钮一律 --font-ui */
+/* 展示标题（h1 / .fu-display）：走 --font-display —— 默认混搭是 Mochi Mono Bold，
+   「界面字体」切到无衬线时回到 DM Sans；正文、表格、按钮一律 --font-ui。 */
 h1, .fu-display {
   font-family: var(--font-display);
   font-weight: 600;

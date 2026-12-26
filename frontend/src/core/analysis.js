@@ -219,7 +219,7 @@ export function barChart(cv, values, opts = {}) {
     ctx.fillRect(pad + i * bw + bw * 0.15, h - pad - bh, bw * 0.7, bh);
   }
   if (opts.labels) {
-    ctx.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.45)'); ctx.font = '9px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.45)'); ctx.font = '9px "FuFumidi Mochi", monospace'; ctx.textAlign = 'center';
     const step = Math.ceil(n / opts.labels.length);
     opts.labels.forEach((lb, li) => {
       const i = Math.min(n - 1, li * step);

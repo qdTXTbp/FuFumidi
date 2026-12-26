@@ -1,26 +1,27 @@
 /* ============================================================
    FuFumidi · 设计 token（M1）
    ============================================================
-   为什么要有这一层：重构前 styles.css 里堆了 141 个变量、视图里另有
-   288 处硬编码色值（117 种不同颜色）、12 档字号、8 档圆角 —— 那是"手写集合"，
-   不是设计语言。本文件是**唯一允许出现字面色值的地方**，其余一律引用 token。
+   2026-12 重新设计：视觉语言对齐参考站 smart-classroom-next 的 MiniMax 设计系统 ——
+   纯白画布 + 发丝线边框 + 白色大圆角卡片 + 墨色药丸主按钮 + 品牌彩色点缀（珊瑚 / 蓝 / 紫 / 洋红 / 青）
+   + DM Sans 紧字距标题。默认浅色（跟随参考站），深色档使用近黑 #0a0a0c / #16161a 中性底。
 
-   深色主导：设计语言以深靛舞台为基底（参考米哈游系的深靛底 + 元素色语义化），
-   浅色作为可选档保留。切换只需在 <html> 上设 data-theme。
-
-   本文件只定义 ① 新的 token API（字号阶/间距/圆角/阴影/动效/字体）；旧变量 --canvas/--surface/--ink 等由 core/theme.js 运行时发布，深浅色只有一个来源。这里不再维护第二套深色映射层。
+   本文件只定义 ① 新的 token API（字号阶/间距/圆角/阴影/动效/字体/语义色兜底）；
+   旧变量 --canvas/--surface/--ink 等由 core/theme.js 运行时发布，深浅色只有一个来源。
+   这里不再维护第二套深色映射层。
    ============================================================ */
 
 @import './fonts.css';
 
 :root {
   /* ---------- 字体（离线内置，见 frontend/src/assets/fonts/）----------
-     --font-ui    中文与界面正文：内置思源黑体子集，回退系统
-     --font-num   数字/遥测：等宽，时间码、BPM、百分比一律用它（表格才不跳）
-     --font-display 仅标题与品牌：内置衬线拉丁，正文绝不使用（社区对"超粗正文"的批评） */
-  --font-ui: "FuFumidi Sans", "Microsoft YaHei UI", "Source Han Sans SC", "Noto Sans SC", system-ui, sans-serif;
-  --font-num: "FuFumidi Mono", "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
-  --font-display: "FuFumidi Display", "Cinzel", Georgia, serif;
+     2026-12 排版 2.0 · 按场景分工：
+     --font-ui      界面正文：拉丁 DM Sans + 中文思源黑体子集（长文可读性优先）
+     --font-num     数字/遥测/技术标签：Mochi Mono（时间码、BPM、百分比、版本号、状态数字），等宽不跳字
+     --font-display 展示与页面标题：Mochi Mono Bold（圆角等宽，工作站的“面板字”）
+     三档可在外观抽屉的「界面字体」切换：mix 混搭（默认）/ mono 全局等宽 / sans 纯无衬线 */
+  --font-ui: "DM Sans", "FuFumidi Sans", "Microsoft YaHei UI", "Source Han Sans SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-num: "FuFumidi Mochi", "FuFumidi Mono", "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
+  --font-display: "FuFumidi Mochi", "DM Sans", "FuFumidi Sans", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
   /* 既有代码里数字/时间码走的是 --mono（55 处）—— 把它指向内置等宽，避免两套并存 */
   --mono: var(--font-num);
 
@@ -45,16 +46,16 @@
   --sp-5: 24px;
   --sp-6: 32px;
 
-  /* ---------- 圆角：8 档 → 4 档 ---------- */
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
+  /* ---------- 圆角：对齐参考站 HeroUI 的 small 10 / medium 14 / large 20（运行时由 display.js 按此默认值派生） ---------- */
+  --r-sm: 10px;
+  --r-md: 14px;
+  --r-lg: 20px;
   --r-pill: 999px;
 
-  /* ---------- 阴影：贴地 / 浮层 / 模态 ---------- */
-  --sh-1: 0 1px 2px rgba(0, 0, 0, .28);
-  --sh-2: 0 12px 32px rgba(0, 0, 0, .42);
-  --sh-3: 0 24px 64px rgba(0, 0, 0, .55);
+  /* ---------- 阴影：参考站三档（subtle / card+atmospheric / modal），兜底为浅色值 ---------- */
+  --sh-1: 0 1px 2px rgba(0, 0, 0, .04);
+  --sh-2: 0 4px 6px rgba(0, 0, 0, .06), 0 0 22px rgba(0, 0, 0, .06);
+  --sh-3: 0 12px 16px -4px rgba(36, 36, 36, .10), 0 24px 48px -12px rgba(36, 36, 36, .14);
 
   /* ---------- 动效：只服务因果，不做装饰性循环 ----------
      全局时长/缓动由 core/motion.js 的阻尼弹簧参数（stiffness/damping/mass）
@@ -65,31 +66,44 @@
   --dur-3: var(--motion-slow, .28s);
   --ease: var(--ease-out, cubic-bezier(.22, .61, .36, 1));
 
-  /* ---------- 连续曲率：全局圆角用 squircle（Chromium 139+） ---------- */
+  /* ---------- 连续曲率：全局圆角用 squircle（Chromium 139+，与参考站一致） ---------- */
   --corner-shape: squircle;
 
-  /* ---------- 语义色（深色基准值；浅色档在文件的 light 段覆盖）---------- */
-  --t-stage: #0a0d16;        /* 舞台底 */
-  --t-panel: #111524;        /* 面板 */
-  --t-raised: #171c2e;       /* 抬起（卡片刻） */
-  --t-sunken: #070911;       /* 凹陷（画布/输入槽） */
-  --t-line: rgba(255, 255, 255, .10);
-  --t-line-strong: rgba(255, 255, 255, .18);
-  --t-text: #e8ecf4;         /* 柔白压深靛：纯白压纯黑会眩光 */
-  --t-text-soft: #a7b0c0;
-  --t-text-dim: #6f7889;
+  /* ---------- 语义色（浅色基准值，对齐参考站 index.css；深色档由 theme.js 运行时覆盖）---------- */
+  --t-stage: #ffffff;        /* 舞台底（画布白） */
+  --t-panel: #ffffff;        /* 面板 */
+  --t-raised: #ffffff;       /* 抬起（卡片） */
+  --t-sunken: #f7f8fa;       /* 凹陷（输入槽 / 次级底） */
+  --t-line: #e5e7eb;         /* 发丝线 */
+  --t-line-strong: #d1d5db;
+  --t-text: #0a0a0a;         /* 主文字 */
+  --t-text-soft: #5f5f5f;    /* 次要文字（steel） */
+  --t-text-dim: #8e8e93;     /* 辅助文字（stone） */
   --t-brand: var(--brand-coral);
-  --t-ok: #3ecf8e;
-  --t-warn: #ffb340;
-  --t-err: #ff6b6b;
-  --t-info: #69c8f0;
-  /* 品牌三色（theme.js 会在启动后以实际主题覆盖） */
-  --accent-sea: #2f7fa8;
-  --accent-sky: #69c8f0;
-  --accent-sapphire: #2f63d4;
-  --accent-sapphire-bright: #3d74e8;
+  --t-ok: #1ba673;
+  --t-warn: #d97706;
+  --t-err: #d45656;
+  --t-info: #1456f0;
+  /* 品牌强调色（theme.js 会在启动后以实际主题覆盖） */
+  --accent-sea: #1d4ed8;
+  --accent-sky: #3daeff;
+  --accent-sapphire: #1456f0;
+  --accent-sapphire-bright: #2563eb;
   --on-sapphire: #ffffff;
-  --ornament: #d2b679;
+  /* 强调渐变（Zilux2 Frost：主题色 → 辅色）与反色文字；theme.js 启动后按实际主题覆盖 */
+  --accent-grad: linear-gradient(135deg, var(--accent-sapphire) 0%, var(--accent-sky) 100%);
+  --on-accent: #ffffff;
+  /* 窗口关闭按钮 hover：Zilux2 的 #e5484d 红（固定色，不随主题变） */
+  --t-close: #e5484d;
+  --on-close: #ffffff;
+  --ornament: #cbd5e1;
+  /* 参考站深色舞台 gradient-stage-ink（首页 Hero / 品牌卡片，不随明暗切换） */
+  --stage-ink-1: #1a1410;
+  --stage-ink-2: #0f0f12;
+  --stage-ink-3: #14121a;
+  --on-stage: #f5f5f5;
+  --on-stage-soft: rgba(255, 255, 255, .70);
+  --on-brand: #ffffff;
   /* 音游画布上的文字与按键始终叠在深色插画上。其余控件沿用主题语义色。 */
   --rh-dark: #04142f;
   --rh-white: #f3fbff;
@@ -107,9 +121,20 @@
   --rh-pressed: #2976a9;
   --rh-shadow: #001030;
   --wallpaper-scrim: rgba(6,19,31,.26);
-  /* 七元素数据色：可视化、轨道、图表共用同一套（不做彩虹装饰，只做语义） */
-  --data-1: #ff5530; --data-2: #ffb340; --data-3: #ffe066; --data-4: #3ecf8e;
-  --data-5: #5ac8fa; --data-6: #7c6cff; --data-7: #ea5ec1;
+  /* 七元素数据色：参考站品牌调色板（珊瑚/琥珀/洋红/薄荷/青/紫/蓝），可视化、轨道、图表共用 */
+  --data-1: #ff5530; --data-2: #f59e0b; --data-3: #ea5ec1; --data-4: #1ba673;
+  --data-5: #3daeff; --data-6: #a855f7; --data-7: #1456f0;
+}
+
+/* 界面字体模式覆盖（display.js 把模式写到 html[data-font]；默认 mix 就是 :root 里的混搭）。
+   必须放在 :root 之外 —— 写在 :root 里会被当成后代选择器（:root html[…] 永远不匹配）。 */
+html[data-font="mono"] {
+  --font-ui: "FuFumidi Mochi", "DM Sans", "FuFumidi Sans", "Microsoft YaHei UI", "Noto Sans SC", system-ui, monospace;
+  --font-display: "FuFumidi Mochi", "DM Sans", "FuFumidi Sans", system-ui, sans-serif;
+}
+html[data-font="sans"] {
+  --font-display: "DM Sans", "FuFumidi Sans", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+  --font-num: "FuFumidi Mono", "JetBrains Mono", Consolas, "Cascadia Mono", monospace;
 }
 
 /* ============================================================

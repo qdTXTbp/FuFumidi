@@ -945,6 +945,7 @@ onBeforeUnmount(() => {
     </div>
     <StudioParts v-if="song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
     <div v-if="arrCtx" class="arr-ctx-mask" @click.self="closeCtx" @contextmenu.prevent="closeCtx">
+      <Transition name="mnu">
       <div class="arr-ctx" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
         <button @click="ctxFocus"><Icon name="edit" :size="13" />{{ t('聚焦编辑') }}</button>
         <button @click="ctxSplit"><Icon name="cut" :size="13" />{{ t('在播放头切分') }}</button>
@@ -952,6 +953,7 @@ onBeforeUnmount(() => {
         <button @click="ctxDup(true)"><Icon name="copy" :size="13" />{{ t('独立复制') }}</button>
         <button class="danger" @click="ctxDelete"><Icon name="trash" :size="13" />{{ t('删除片段') }}</button>
       </div>
+      </Transition>
     </div>
   </div>
 </template>

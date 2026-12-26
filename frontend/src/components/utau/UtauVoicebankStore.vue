@@ -390,7 +390,9 @@ function sizeMb(v) { return v ? (v / 1048576).toFixed(1) + ' MB' : ''; }
       </div>
     </template>
   </div>
-  <ItemMetaEditor v-if="editItem" kind="utau" :item="editItem" :raw-name="editItem.name" @close="onEditClose" />
+  <Transition name="ov">
+    <ItemMetaEditor v-if="editItem" kind="utau" :item="editItem" :raw-name="editItem.name" @close="onEditClose" />
+  </Transition>
 </template>
 
 <style scoped>

@@ -216,20 +216,24 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
       <Icon name="chevron" :size="14" :style="{ transform: open ? 'rotate(90deg)' : 'rotate(-90deg)' }" />
     </button>
 
-    <Transition name="fade">
+    <!-- 抽屉改为覆盖层（不再挤占 work-area 第二列造成主区瞬移）：背景遮罩淡入 + 面板弹簧滑入带轻微过冲 -->
+    <Transition name="tc-fade">
+      <div v-if="open" class="tc-scrim" aria-hidden="true" @click="open = false"></div>
+    </Transition>
+    <Transition name="tc-drawer">
       <aside v-if="open" id="task-drawer" class="tc-panel" :aria-label="t('任务中心')">
         <div class="tc-head">
           <span class="tc-head-ic"><Icon name="task" :size="15" /></span>
           <b>{{ t('任务中心') }}</b>
           <span class="tc-count">{{ counts.running }} {{ t('进行中') }} · {{ counts.done }} {{ t('已完成') }}<template v-if="counts.error"> · {{ counts.error }} {{ t('失败') }}</template></span>
           <span class="tc-grow"></span>
+          <button class="icon-btn tc-refresh" :title="t('刷新')" :aria-label="t('刷新')" @click="tasksStore.refresh()"><Icon name="refresh" :size="14" /></button>
           <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="open = false"><Icon name="close" :size="14" /></button>
         </div>
         <button v-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="btn sm tc-plugin-review" @click="showPlugins">
           <Icon name="extension" :size="14" />{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}
         </button>
-        <div class="tc-controls">
-          <button class="btn sm ghost" @click="tasksStore.refresh()">{{ t('刷新') }}</button>
+        <div v-if="cancelable.length || hidden.length || finished.length || tasksStore.tasks.length" class="tc-controls">
           <button v-if="cancelable.length" class="btn sm ghost" @click="cancelAll">{{ t('取消全部') }}</button>
           <button v-if="hidden.length" class="btn sm ghost" @click="hidden = []">{{ t('显示全部') }}</button>
           <button v-if="finished.length" class="btn sm ghost" @click="dismissFinished">{{ t('收起完成') }}</button>
@@ -248,15 +252,19 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             <option value="name">{{ t('名称') }}</option>
           </select>
         </div>
-        <div class="tc-tabs" role="tablist">
+        <div class="tc-tabs" role="tablist" v-slide-tabs="'soft'">
           <button :class="{ on: filter === 'active' }" @click="filter = 'active'">{{ t('进行中') }} <i v-if="counts.running">{{ counts.running }}</i></button>
           <button :class="{ on: filter === 'all' }" @click="filter = 'all'">{{ t('全部') }} <i v-if="list.length">{{ list.length }}</i></button>
           <button :class="{ on: filter === 'done' }" @click="filter = 'done'">{{ t('已完成') }} <i v-if="counts.done">{{ counts.done }}</i></button>
           <button :class="{ on: filter === 'error' }" @click="filter = 'error'">{{ t('失败') }} <i v-if="counts.error">{{ counts.error }}</i></button>
           <button :class="{ on: filter === 'canceled' }" @click="filter = 'canceled'">{{ t('已取消') }}</button>
         </div>
-        <div v-if="!shown.length" class="tc-empty"><Icon name="task" :size="20" /><span>{{ filter === 'active' ? t('当前没有进行中的任务') : t('暂无任务') }}</span></div>
-        <div v-else class="tc-list">
+        <div v-if="!shown.length" class="tc-empty">
+          <span class="tc-empty-ic"><Icon name="task" :size="22" /></span>
+          <b>{{ filter === 'active' ? t('当前没有进行中的任务') : t('暂无任务') }}</b>
+          <span class="tc-empty-hint">{{ t('转录、下载、导出等长任务会显示在这里') }}</span>
+        </div>
+        <TransitionGroup v-else name="fade" tag="div" class="tc-list">
           <div v-for="it in shown" :key="it.id" class="tc-item" :class="{ expanded: expandedId === it.id }">
             <button class="tc-main" @click="expandedId = expandedId === it.id ? '' : it.id">
               <span class="tc-kind"><Icon :name="iconOf(it.kind)" :size="13" /></span>
@@ -296,7 +304,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
               </div>
             </div>
           </div>
-        </div>
+        </TransitionGroup>
       </aside>
     </Transition>
   </div>
@@ -316,12 +324,34 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 .tc-meter { width: min(12vw, 140px); height: 4px; background: var(--hairline); border-radius: var(--r-sm); overflow: hidden; }
 .tc-meter i { display: block; height: 100%; background: var(--accent-sapphire); }
 .tc-panel {
-  grid-column: 2; grid-row: 1; width: clamp(340px, 27vw, 440px); min-height: 0; overflow: auto;
-  padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); background: var(--canvas);
-  color: var(--text); border-left: 1px solid var(--hairline);
+  /* 覆盖式抽屉：贴在内容区右侧（不占网格列，打开时主区不再被挤窄瞬移）。
+     背景/毛玻璃在 brand.css 里统一成 Zilux2 Frost 面板。 */
+  position: absolute;
+  grid-area: 1 / 1 / 2 / 2;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: min(420px, calc(100% - 16px));
+  z-index: 32;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  color: var(--text);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
 }
-@media (max-width: 1250px) {
-  .tc-panel { position: absolute; grid-area: 1 / 1 / 2 / 2; top: 0; bottom: 0; right: 0; width: min(380px, 100%); z-index: 30; box-shadow: var(--shadow-lg); }
+.tc-scrim {
+  position: absolute;
+  grid-area: 1 / 1 / 2 / 2;
+  inset: 0;
+  z-index: 31;
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
 }
 .tc-panel > * { flex-shrink: 0; }
 .tc-dock:focus-visible, .tc-panel :focus-visible { outline: 2px solid var(--accent-sapphire); outline-offset: -2px; }
@@ -340,7 +370,11 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 .tc-tabs button { border: 0; background: transparent; color: var(--text3); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); font-size: var(--fs-xs); }
 .tc-tabs button.on { color: var(--text); background: color-mix(in srgb, var(--accent-sapphire) 12%, var(--surface)); }
 .tc-tabs i { font-style: normal; color: var(--accent-sky); margin-left: 3px; }
-.tc-empty { color: var(--text3); display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-4); justify-content: center; }
+.tc-empty { color: var(--text3); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); padding: 44px var(--sp-4); text-align: center; }
+.tc-empty-ic { width: 48px; height: 48px; border-radius: var(--r-lg); display: grid; place-items: center; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); border: 1px solid var(--hairline); box-shadow: var(--sh-1); }
+.tc-empty b { color: var(--text2); font-size: var(--fs-sm); font-weight: 600; }
+.tc-empty-hint { font-size: var(--fs-xs); color: var(--text3); }
+.tc-refresh:hover svg { transform: rotate(120deg) scale(1.08); }
 .tc-list { display: flex; flex-direction: column; gap: var(--sp-2); }
 .tc-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
 .tc-item.expanded { border-color: color-mix(in srgb, var(--accent-sky) 26%, var(--hairline)); }

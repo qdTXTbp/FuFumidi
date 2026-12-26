@@ -435,19 +435,9 @@ async function importConfig() {
 
 /* ---------------- 模型文件 ---------------- */
 const models = ref([]);
-const modelChannel = ref('huggingface');
 const modelProg = reactive({});
-const hfToken = ref('');
-const hfTokenVisible = ref(false);
 const depGroups = ref(null);      // dep:check 缓存：模型运行时依赖组状态（muscriptor/aria/transkun…）
 const modelRtBusy = ref(false);
-async function loadHfToken() {
-  try { const s = await settingsStore.load() || {}; hfToken.value = s.hf_token || ''; } catch (e) {}
-}
-function saveHfToken() {
-  settingsStore.save({ hf_token: hfToken.value.trim() }).catch(() => {});
-  toast(t('HF Token 已保存'), 'ok');
-}
 let offModelProg = null;
 // 恢复进行中的下载状态：切回来时把仍在后台下载的模型标记为「下载中」
 function restoreDownloads(list) {
@@ -494,7 +484,7 @@ function downloadModel(m) {
   if (!bridge || !bridge.modelDownload) { toast(t('当前环境不支持下载模型'), 'warn'); return; }
   if ((modelProg[m.id] && modelProg[m.id].active) || (m && m.active)) return;
   modelProg[m.id] = { percent: 0, active: true, error: '' };
-  bridge.modelDownload(m.id, modelChannel.value).then((r) => {
+  bridge.modelDownload(m.id).then((r) => {
     if (r && r.ok) { modelProg[m.id] = { percent: 100, active: false }; toast(t('已下载：') + m.name, 'ok'); }
     else { modelProg[m.id] = { percent: 0, active: false, error: (r && r.error) || t('下载失败') }; toast(t('下载失败：') + ((r && r.error) || ''), 'error'); }
     refreshModels();
@@ -502,23 +492,6 @@ function downloadModel(m) {
     modelProg[m.id] = { percent: 0, active: false, error: String((e && e.message) || e) };
     toast(t('下载失败：') + String((e && e.message) || e), 'error');
   });
-}
-async function importLocalModel() {
-  if (!bridge || !bridge.pickModelArchive || !bridge.modelImportLocal) { toast(t('当前环境不支持导入本地模型'), 'warn'); return; }
-  try {
-    const p = await bridge.pickModelArchive();
-    if (!p) return;
-    toast(t('正在导入本地模型压缩包…'), 'info');
-    const r = await bridge.modelImportLocal(p);
-    if (r && r.ok) {
-      toast(t('已导入模型：') + r.model + t('（') + fmtSize(r.size) + t('）'), 'ok');
-      refreshModels();
-    } else {
-      toast(t('导入失败：') + ((r && r.error) || ''), 'error');
-    }
-  } catch (e) {
-    toast(t('导入失败：') + String((e && e.message) || e), 'error');
-  }
 }
 function fmtSize(b) {
   if (!b) return '—';
@@ -554,7 +527,6 @@ onMounted(() => {
   refreshModels();
   loadRust();
   loadGpu();
-  loadHfToken();
   loadLibStats();
   loadOmr();
   loadLang();
@@ -597,7 +569,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="rc-tabs">
+    <div class="rc-tabs" v-slide-tabs>
       <button class="rc-tab" :class="{ on: rcTab === 'model' }" @click="selectRc('model')"><Icon name="model" :size="14" /> {{ t('模型管理') }}</button>
       <button class="rc-tab" :class="{ on: rcTab === 'soundfonts' }" @click="selectRc('soundfonts')"><Icon name="performance" :size="14" /> {{ t('音色工坊') }}</button>
       <button class="rc-tab" :class="{ on: rcTab === 'resources' }" @click="selectRc('resources')"><Icon name="layers" :size="14" /> {{ t('资源管理') }}</button>
@@ -609,45 +581,6 @@ onBeforeUnmount(() => {
       <div :key="rcTab" class="rc-tab-content" :class="{ 'rc-grid': rcTab === 'resources' }">
       <template v-if="rcTab === 'model'">
       <ViewModels />
-
-      <div class="card res-sec" data-guide="vm-download-settings">
-        <div class="res-sec-head"><Icon name="gear" :size="15" /> {{ t('模型下载设置') }}</div>
-        <div class="field-row top">
-          <div>
-            <div class="fr-label">HuggingFace Token</div>
-            <div class="fr-hint">{{ t('下载需授权的模型（MuScriptor 等）时必填') }}</div>
-          </div>
-          <div class="fr-ctl col">
-            <div style="display:flex;gap:var(--sp-2);width:100%">
-              <input :type="hfTokenVisible ? 'text' : 'password'" v-model="hfToken" class="ov-input mono" style="flex:1;min-width:200px" :placeholder="t('hf_xxxx（huggingface.co/settings/tokens 创建）')" @change="saveHfToken" />
-              <button class="btn sm" @click="hfTokenVisible = !hfTokenVisible">{{ hfTokenVisible ? t('隐藏') : t('显示') }}</button>
-              <button class="btn sm" @click="saveHfToken">{{ t('保存') }}</button>
-            </div>
-            <div class="fr-hint" style="margin-top:4px">{{ t('使用前需先在 huggingface.co 对应模型页接受许可协议，否则返回 401') }}</div>
-          </div>
-        </div>
-        <div class="field-row">
-          <div>
-            <div class="fr-label">{{ t('下载渠道') }}</div>
-            <div class="fr-hint">{{ t('MuScriptor / Aria-AMT 权重：HuggingFace 官方或 hf-mirror 镜像') }}</div>
-          </div>
-          <div class="fr-ctl">
-            <div class="radio-pill">
-              <span :class="{ on: modelChannel === 'huggingface' }" @click="modelChannel = 'huggingface'">HuggingFace</span>
-              <span :class="{ on: modelChannel === 'hf-mirror' }" @click="modelChannel = 'hf-mirror'">hf-mirror</span>
-            </div>
-          </div>
-        </div>
-        <div class="field-row">
-          <div>
-            <div class="fr-label">{{ t('本地模型压缩包') }}</div>
-            <div class="fr-hint">{{ t('可导入本地 .zip / .7z / .tar 模型包') }}</div>
-          </div>
-          <div class="fr-ctl">
-            <button class="btn sm" @click="importLocalModel">{{ t('导入本地模型压缩包') }}</button>
-          </div>
-        </div>
-      </div>
     </template>
 
     <template v-else-if="rcTab === 'soundfonts'">

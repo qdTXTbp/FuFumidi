@@ -2730,7 +2730,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <!-- ==================== 页签：编辑器 / 声库 ====================
          两页合并后入口只有一个（顶栏「调教」），这里切工作台的两半。
          用 v-show 保留编辑器状态（卷帘滚动位置、选中音符）；声库面板按需挂载，进页即拉列表。 -->
-    <div class="sing-nav">
+    <div class="sing-nav" v-slide-tabs>
       <button class="sn-tab" :class="{ on: tab === 'editor' }" data-guide="sing-tab-editor"
               :title="t('编辑器：给音符选歌手、填词、画音高/参数曲线，然后“渲染”成人声')" @click="setTab('editor')">
         <Icon name="edit" :size="13" /> {{ t('编辑器') }}
@@ -2752,6 +2752,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 
     <!-- 轨列表右键菜单（复制 / 清空 / 删除） -->
     <div v-if="trackMenu" class="tk-menu-mask" @click="closeTrackMenu" @contextmenu.prevent="closeTrackMenu"></div>
+    <Transition name="mnu">
     <div v-if="trackMenu" ref="trackMenuEl" class="tk-menu" :style="trackMenuStyle()" @click.stop>
       <b>{{ trackMenu.track.name || t('未命名轨') }}</b>
       <button @click="renameTrack(trackMenu.track); closeTrackMenu()"><Icon name="edit" :size="13" /> {{ t('重命名') }}</button>
@@ -2759,6 +2760,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <button v-if="trackMenu.track.kind === 'voice'" @click="store.clearTrack(trackMenu.track.id); closeTrackMenu()"><Icon name="erase" :size="13" /> {{ t('清空音符') }}</button>
       <button class="danger" @click="store.removeTrack(trackMenu.track.id); closeTrackMenu()"><Icon name="trash" :size="13" /> {{ t('删除这条轨') }}</button>
     </div>
+    </Transition>
 
     <div v-if="tab === 'editor' && emptyKind" class="sing-empty" data-guide="sing-empty">
       <div class="se-main">
@@ -3827,11 +3829,13 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 
     <!-- 自动化 clip 右键菜单（FLAD-04 Playlist） -->
     <div v-if="clipMenu" class="clip-ctx-mask" @click.self="closeClipMenu" @contextmenu.prevent="closeClipMenu">
+      <Transition name="mnu">
       <div class="clip-ctx" :style="{ left: clipMenu.x + 'px', top: clipMenu.y + 'px' }">
         <button @click="duplicateClip"><Icon name="copy" :size="13" />{{ t('复制自动化') }}</button>
         <button @click="toggleClipLoop"><Icon name="loop" :size="13" />{{ t('循环') }}</button>
         <button class="danger" @click="deleteClip"><Icon name="trash" :size="13" />{{ t('删除自动化') }}</button>
       </div>
+      </Transition>
     </div>
   </div>
 </template>

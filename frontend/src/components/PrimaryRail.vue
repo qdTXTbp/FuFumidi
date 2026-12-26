@@ -28,7 +28,7 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
     <button class="rail-logo" :title="t('首页')" :aria-label="t('首页')" @click="go('home')">
       <img :src="logoUrl" alt="FuFumidi" />
     </button>
-    <div class="rail-items">
+    <div class="rail-items" v-slide-tabs>
       <button v-for="it in items" :key="it.id" class="rail-item" :class="{ on: active === it.id }"
               :title="shortcutHint(t(it.label), 'view' + (VIEWS.findIndex(v=>v.id===it.id) + 1))" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @click="go(it.id)">
         <Icon :name="it.ic" :size="20" />
@@ -46,18 +46,21 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
 </template>
 
 <style scoped>
-.primary-rail { grid-area: rail; width: 64px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); padding: var(--sp-2) 0; border-right: 1px solid var(--hairline); background-color: color-mix(in srgb, var(--canvas) 72%, transparent); backdrop-filter: var(--glass-blur); position: relative; z-index: 8; }
-.rail-logo { width: 38px; height: 38px; padding: 0; border-radius: var(--r-md); overflow: hidden; border: 1px solid color-mix(in srgb, var(--ornament) 55%, var(--hairline)); background: var(--surface); flex: none; margin-bottom: var(--sp-2); box-shadow: 0 6px 20px color-mix(in srgb, var(--canvas) 50%, transparent); }
+/* 2026-12 重新设计：白玻璃竖排导航 + 墨色药丸激活项（参考站 Navbar 的黑色药丸指示器） */
+.primary-rail { grid-area: rail; width: 64px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); padding: var(--sp-2) 0; border-right: 1px solid var(--hairline); background-color: color-mix(in srgb, var(--canvas) 86%, transparent); backdrop-filter: var(--glass-blur); position: relative; z-index: 8; }
+.rail-logo { width: 40px; height: 40px; padding: 0; border-radius: var(--r-md); overflow: hidden; border: 1px solid var(--hairline); background: var(--surface); flex: none; margin-bottom: var(--sp-2); box-shadow: var(--sh-1); }
 .rail-logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .rail-items { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); width: 100%; }
-.rail-item { position: relative; width: 44px; height: 42px; border-radius: var(--r-md); border: 1px solid transparent; background: transparent; color: var(--text3); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; cursor: pointer; transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1); }
-.rail-item:hover { background: color-mix(in srgb, var(--accent-sky) 8%, var(--surface)); color: var(--text2); }
-.rail-item.on { color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sapphire) 16%, transparent); border-color: color-mix(in srgb, var(--accent-sky) 24%, transparent); }
-.rail-item.on::before { content: ""; position: absolute; left: -10px; top: 11px; bottom: 11px; width: 2px; border-radius: var(--r-pill); background: var(--accent-sky); }
+.rail-item { position: relative; width: 44px; height: 44px; border-radius: var(--r-md); border: 1px solid transparent; background: transparent; color: var(--stone); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; cursor: pointer; transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1); }
+.rail-item:hover { background: var(--surface); color: var(--ink); }
+.rail-item.on { color: var(--on-accent); background: transparent; border-color: transparent; }
+.rail-item.on:hover { background: transparent; color: var(--on-accent); }
+.rail-item.on::before { display: none; }
 .rail-label { font-size: var(--fs-xs); line-height: 1; white-space: nowrap; }
+.rail-item.on .rail-label { font-weight: 600; }
 .rail-spacer { flex: 1; }
-.rail-tool { width: 36px; height: 34px; border-radius: var(--r-sm); border: 1px solid transparent; background: transparent; color: var(--text3); display: grid; place-items: center; cursor: pointer; }
-.rail-tool:hover { color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sapphire) 10%, var(--surface)); }
+.rail-tool { width: 38px; height: 36px; border-radius: var(--r-md); border: 1px solid transparent; background: transparent; color: var(--stone); display: grid; place-items: center; cursor: pointer; }
+.rail-tool:hover { color: var(--ink); background: var(--surface); }
 @media (max-width: 900px) { .rail-label { display: none; } }
 @media (max-height: 630px) { .primary-rail { overflow-y:auto; scrollbar-width:none } .rail-items, .rail-tool { flex-shrink:0 } }
 </style>

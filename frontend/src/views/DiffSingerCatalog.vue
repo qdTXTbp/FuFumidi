@@ -493,7 +493,9 @@ onActivated(() => { if (!loading.value) refresh(); });
       </div>
     </div>
   </div>
-  <ItemMetaEditor v-if="editItem" kind="ds" :item="editItem" :raw-name="editItem.name" @close="editItem = null" />
+  <Transition name="ov">
+    <ItemMetaEditor v-if="editItem" kind="ds" :item="editItem" :raw-name="editItem.name" @close="editItem = null" />
+  </Transition>
 </template>
 
 <style scoped>

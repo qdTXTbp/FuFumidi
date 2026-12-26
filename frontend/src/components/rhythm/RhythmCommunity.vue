@@ -177,7 +177,7 @@ onBeforeUnmount(()=>{leaving=true;abort();off?.();});
 <template>
   <section class="rh-flow">
     <div class="rh-row">
-      <div class="rh-seg">
+      <div class="rh-seg" v-slide-tabs>
         <button :aria-pressed="library==='installed'" @click="library='installed'">{{t('已安装')}} · {{r.packs.length}}</button>
         <button :aria-pressed="library==='browse'" @click="library='browse'">{{t('浏览关卡')}}</button>
       </div>

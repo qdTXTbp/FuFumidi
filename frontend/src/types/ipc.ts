@@ -1253,6 +1253,16 @@ export interface FuBridge {
   uiReady(): void;
   /** 沉浸模式：窗口真全屏（收掉原生标题栏）；返回实际状态 */
   setFullScreen(on: boolean): Promise<{ ok: boolean; fullScreen?: boolean; error?: string }>;
+  /** 自定义顶栏窗口控制（Electron 无边框窗口；浏览器 / Tauri 无此能力时缺省，按钮自动隐藏） */
+  windowControls?: {
+    /** false = 保留系统原生标题栏（macOS 红绿灯），渲染进程不画自定义三键 */
+    frameless?: boolean;
+    minimize(): void;
+    toggleMaximize(): void;
+    close(): void;
+    getState(): Promise<{ maximized: boolean; fullScreen?: boolean }>;
+    onState(cb: (s: { maximized: boolean; fullScreen?: boolean }) => void): () => void;
+  };
 
   // engine
   convert(cfg: ConvertRequest): Promise<ConvertResult>;

@@ -7,6 +7,8 @@
 // 以前两处各写一份（各带一套自己的取值校验），于是脏数据在一处被夹紧、在另一处原样
 // 透传给 CSS —— 界面看起来就是「改了没反应」。现在取值域只在这里定义一次。
 
+import { applyMotionSpeedVars } from './motion.js';
+
 /** 密度三档：紧凑 / 舒适（默认）/ 宽松。CSS 见 styles.css 的 body[data-density] 段。 */
 export const DENSITIES = ['compact', 'comfortable', 'relaxed'];
 /** 界面字号三档（空串 = 用样式表默认） */
@@ -16,10 +18,10 @@ export const UI_SCALE_MAX = 1.3;
 export const UI_SCALE_STEP = 0.05;
 
 
-/* 界面圆角：0–20px，默认 10；按 medium 半径派生 small / large，统一覆盖设计 token */
+/* 界面圆角：0–24px，默认 14（对齐参考站 small 10 / medium 14 / large 20）；按 medium 派生 small / large，统一覆盖设计 token */
 export const RADIUS_MIN = 0;
-export const RADIUS_MAX = 20;
-export const RADIUS_DEFAULT = 10;
+export const RADIUS_MAX = 24;
+export const RADIUS_DEFAULT = 14;
 export function clampRadius(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return RADIUS_DEFAULT;
@@ -28,9 +30,9 @@ export function clampRadius(v) {
 export function applyRadius(v) {
   if (typeof document === 'undefined') return clampRadius(v);
   const md = clampRadius(v);
-  const sm = Math.max(0, Math.round(md * 0.6));
-  const xs = Math.max(0, Math.round(md * 0.4));
-  const lg = Math.max(0, Math.round(md * 1.4));
+  const sm = Math.max(0, Math.round(md * 0.71));   // 14 → 10
+  const xs = Math.max(0, Math.round(md * 0.43));   // 14 → 6
+  const lg = Math.max(0, Math.round(md * 1.43));   // 14 → 20
   const R = document.documentElement.style;
   R.setProperty('--r-xs', xs + 'px');
   R.setProperty('--r-sm', sm + 'px');
@@ -39,7 +41,30 @@ export function applyRadius(v) {
   try { document.documentElement.dataset.uiRadius = String(md); } catch (e) {}
   return md;
 }
-/* 动效速度：0.6x / 1x / 1.4x；只改时长，不改曲线 */
+/** 界面字体三档（2026-12 排版 2.0）：
+ *  mix  混搭（默认）—— 标题/数字/技术标签 Mochi Mono + 西文 DM Sans + 中文思源黑体
+ *  mono 全局等宽 —— 整个界面都用 Mochi Mono（装上完整版时直接用本机字集）
+ *  sans 纯无衬线 —— 标题回到 DM Sans、数字回到 JetBrains Mono（参考站原味）
+ *  映射写在 styles/tokens.css 的 html[data-font=…] 段，这里只负责把模式写到 <html> 并持久化。 */
+export const FONT_FACES = ['mix', 'mono', 'sans'];
+export function normalizeFontFace(v) {
+  return FONT_FACES.indexOf(v) >= 0 ? v : 'mix';
+}
+export function applyFontFace(v) {
+  const face = normalizeFontFace(v);
+  if (typeof document !== 'undefined') {
+    try { document.documentElement.dataset.font = face; } catch (e) { /* 忽略 */ }
+  }
+  return face;
+}
+export function loadFontFace() {
+  try { return normalizeFontFace(localStorage.getItem('fufumidi_font_face') || 'mix'); } catch (e) { return 'mix'; }
+}
+export function saveFontFace(v) { try { localStorage.setItem('fufumidi_font_face', normalizeFontFace(v)); } catch (e) {} }
+
+/* 动效速度：0.6x / 1x / 1.4x；只改时长，不改曲线。
+   2026-12-26：旧实现写死 0.14s/0.22s/0.32s，会在启动时把 motion.js 的弹簧推导时长整组盖掉
+   （实测 --motion-fast 从 417ms 退回 140ms）。现在统一交给 motion.js 按倍率重算全部弹簧时长。 */
 export const MOTION_SPEEDS = [0.6, 1, 1.4];
 export function normalizeMotionSpeed(v) {
   const n = Number(v);
@@ -48,10 +73,7 @@ export function normalizeMotionSpeed(v) {
 export function applyMotionSpeed(v) {
   if (typeof document === 'undefined') return normalizeMotionSpeed(v);
   const speed = normalizeMotionSpeed(v);
-  const R = document.documentElement.style;
-  R.setProperty('--motion-fast', (0.14 * speed).toFixed(3) + 's');
-  R.setProperty('--motion-base', (0.22 * speed).toFixed(3) + 's');
-  R.setProperty('--motion-slow', (0.32 * speed).toFixed(3) + 's');
+  applyMotionSpeedVars(document.documentElement, speed);
   try { document.documentElement.dataset.motionSpeed = String(speed); } catch (e) {}
   return speed;
 }
@@ -99,6 +121,7 @@ export function applyDisplayPrefs(s) {
   applyUiScale(src.ui_scale == null ? 1 : src.ui_scale);
   applyRadius(src.radius == null ? loadRadius() : src.radius);
   applyMotionSpeed(src.motion_speed == null ? loadMotionSpeed() : src.motion_speed);
+  applyFontFace(src.font_face == null ? loadFontFace() : src.font_face);
 }
 
 /* ---------------- 持久化（localStorage 优先 + settings 兜底，与主题同一套约定） ---------------- */

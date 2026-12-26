@@ -18,7 +18,7 @@ const toast = (m, t) => app.toast(m, t);
 import { clamp } from '../core/util.js';
 import { squirclePath } from '../core/canvas_shape.js';
 // ★ paintVizBg：与「可视化」页**同一个**背景绘制函数（主题/纯色/图片/透明）
-import { drawVizWaterfallPost } from '../core/viz/index.js';
+import { drawWaterfall2 } from '../core/viz/waterfall2.js';
 import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, buildActiveIndex, visualSong, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
 import { renderAudioBuffer, mixInto } from '../core/midi_offline.js';
 // P0-4b：导出的编码/DSP/选项映射（纯模块，有单测）
@@ -842,7 +842,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
     ctx.beginPath(); ctx.moveTo(x + 1, y + 27); ctx.lineTo(x + w2 - 1, y + 27); ctx.stroke();
   };
   if (mode === 'waterfall') {
-    drawVizWaterfallPost(ctx, W, H, s, tick, opts);
+    drawWaterfall2(ctx, W, H, s, tick, opts);
   } else {
     // 仪表盘：顶部瀑布 + 底部三卡片
     // ★ ⑥ 与实时统一：实时那边瀑布是画在**卡片**里的（圆角 + 发丝描边 + --canvas 底），
@@ -863,7 +863,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
     try {
       ctx.beginPath(); roundRect(ctx, cx0, cy0, cw0, ch0, cardR); ctx.clip();
       ctx.translate(cx0, cy0);
-      drawVizWaterfallPost(ctx, cw0, ch0, s, tick, opts);
+      drawWaterfall2(ctx, cw0, ch0, s, tick, opts);
     } finally { ctx.restore(); }
     const cards = {
       spectrum: { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => drawVizSpectrum(ctx, cw, chh, audioBuf, audioSec) },

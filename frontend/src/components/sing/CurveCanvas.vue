@@ -92,7 +92,7 @@ function draw() {
   g.strokeStyle = stone; g.globalAlpha = 0.6; g.setLineDash([4, 4]);
   g.beginPath(); g.moveTo(0, Math.round(yOf(0)) + 0.5); g.lineTo(w, Math.round(yOf(0)) + 0.5); g.stroke();
   g.setLineDash([]); g.globalAlpha = 1;
-  g.fillStyle = stone; g.font = '10px monospace'; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillStyle = stone; g.font = '10px "FuFumidi Mochi", monospace'; g.textAlign = 'left'; g.textBaseline = 'top';
   g.fillText(String(props.max) + ' ' + props.unit, 4, 3);
   g.fillText(String(props.min), 4, h - 12);
   /* 参考轨（灰线）画在主曲线**之前**：它是背景对照，不该压住正在编辑的那条。
@@ -117,7 +117,7 @@ function draw() {
     }
     g.globalAlpha = 1;
     if (props.ghostLabel) {
-      g.fillStyle = stone; g.font = '10px monospace'; g.textAlign = 'right'; g.textBaseline = 'top';
+      g.fillStyle = stone; g.font = '10px "FuFumidi Mochi", monospace'; g.textAlign = 'right'; g.textBaseline = 'top';
       g.fillText(t('参考：') + props.ghostLabel, w - 4, 3);
       g.textAlign = 'left';
     }
@@ -153,7 +153,7 @@ function draw() {
     g.globalAlpha = 1;
     g.fillStyle = accent; g.beginPath(); g.arc(hx, hy, 3.2, 0, Math.PI * 2); g.fill();
     const label = hover.value.beat.toFixed(2) + ' ' + t('拍') + ' · ' + Math.round(hover.value.value) + ' ' + props.unit;
-    g.font = '10px monospace'; g.textAlign = 'right'; g.textBaseline = 'bottom';
+    g.font = '10px "FuFumidi Mochi", monospace'; g.textAlign = 'right'; g.textBaseline = 'bottom';
     const tw = g.measureText(label).width + 8;
     g.fillStyle = css('--canvas', '#fff'); g.globalAlpha = 0.9;
     g.fillRect(w - tw - 4, h - 16, tw, 14); g.globalAlpha = 1;

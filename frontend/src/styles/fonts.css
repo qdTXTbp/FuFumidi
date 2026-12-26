@@ -1,14 +1,67 @@
 /* ============================================================
-   FuFumidi · 内置字体（M1-b）
+   FuFumidi · 内置字体（M1-b → 2026-12 排版 2.0）
    ============================================================
-   三款都是 OFL-1.1（可随应用分发），源与 SHA-256 见 assets/fonts/MANIFEST.json。
-   ★ 全部经过**字符子集化**：思源黑体全量 16.95 MB → 759 KB（只留 UI 实际用到的
-     2,912 个字符，其中汉字 2,705），等宽 34 KB、衬线 19 KB，合计 812 KB。
-     生成脚本：node scripts/fetch-fonts.mjs（幂等，可重跑）。
+   全部 OFL-1.1（可随应用分发），源与 SHA-256 见 assets/fonts/MANIFEST.json。
+   ★ 全部经过**字符子集化**（只留 UI 实际用到的字符），生成脚本：node scripts/fetch-fonts.mjs
+     （幂等，可重跑；Mochi Mono 无公开下载源，从本机已安装字体取源后子集化）。
 
-   为什么必须内置：应用是离线的，系统字体在不同 Windows 版本/语言下差异很大
-   （微软雅黑 vs 思源黑体 vs 苹方），排版会飘；数字走等宽才不会在时间码上跳字。
+   2026-12 重新设计（对齐参考站 smart-classroom-next 的 MiniMax 设计系统）：
+   - DM Sans（OFL-1.1，与参考站同一套自托管 woff2：latin 62 KB + latin-ext 31 KB）。
+     只覆盖拉丁/数字符号；中文由内置思源黑体子集（FuFumidi Sans）兜底。
+   - FuFumidi Display（衬线）仅保留给画布/特殊装饰，不再用于页面标题。
+
+   2026-12 排版 2.0 · 按场景分工的三套字（不再一套字打天下）：
+   ┌─ 展示 / 标题 / 数字遥测 / 技术标签 ── FuFumidi Mochi（Mochi Mono，Regular 400 + Bold 700）
+   │    Mochi Mono 是 Noto Sans Mono CJK SC 的圆角改版：骨架与思源黑体同源，笔画末端收圆，
+   │    中英文同排(ASCII 半角 0.5em / 汉字全角 1em)。给页面标题、BPM / 时间码 / 版本号 /
+   │    大写 eyebrow 标签用，像一台工作站的面板字；只有两个字重，所以**不做正文**。
+   │    src 先试本机安装的完整版 local("MochiMono-Regular")（用户装了就用全字集），
+   │    没装则落到仓库里 2,900 多字的子集 woff2（约 600 KB/字重，离线机器排版一致）。
+   ├─ 界面拉丁 ── DM Sans（参考站同款，正文默认字面）
+   └─ 界面中文 ── FuFumidi Sans（思源黑体子集；正文、表单、说明文字，长文可读性优先）
+       正文 / 表单 / 长段落一律 DM Sans + FuFumidi Sans，不走等宽 —— 等宽中文排长句会显松、
+       且只有 400/700 两档，会丢掉 500/600 的层级。想全站等宽可在「外观 → 界面字体」切「等宽」。
+
+   外观抽屉的「界面字体」三档（html[data-font]，映射见 tokens.css）：
+     mix 混搭（默认）· mono 全局等宽 · sans 纯无衬线
    ============================================================ */
+
+/* 展示标题 / 数字遥测 / 技术标签：Mochi Mono（Regular 400）—— 先本机完整版，再仓库子集 */
+@font-face {
+  font-family: "FuFumidi Mochi";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: local("MochiMono-Regular"), local("Mochi Mono Regular"),
+       url("../assets/fonts/mochi-mono-regular.woff2") format("woff2");
+}
+/* 展示标题 / 强调数字 / 大写标签：Mochi Mono（Bold 700） */
+@font-face {
+  font-family: "FuFumidi Mochi";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: local("MochiMono-Bold"), local("Mochi Mono Bold"),
+       url("../assets/fonts/mochi-mono-bold.woff2") format("woff2");
+}
+
+/* 界面拉丁/数字：DM Sans（参考站同款） */
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../assets/fonts/dm-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../assets/fonts/dm-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 /* 界面正文与中文：可变字重，一个文件覆盖 400–600 */
 @font-face {

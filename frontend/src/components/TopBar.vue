@@ -3,6 +3,7 @@ import { ref, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from './Icon.vue';
 import SongTabs from './SongTabs.vue';
+import WindowControls from './WindowControls.vue';
 import { navHistory } from '../core/nav_history.js';
 import { t } from '../core/i18n.js';
 
@@ -32,14 +33,23 @@ navHistory.onChange(syncNavState);
 </script>
 
 <template>
-  <header class="topbar" role="navigation" :aria-label="t('主导航')">
-    <button class="icon-btn nav-hist" data-guide="nav-back" :disabled="!canBack" :title="t('后退')" :aria-label="t('后退')" @click="goBack">
-      <Icon name="back" :size="16" />
-    </button>
-    <button class="icon-btn nav-hist" data-guide="nav-forward" :disabled="!canForward" :title="t('前进')" :aria-label="t('前进')" @click="goForward">
-      <Icon name="forward" :size="16" />
-    </button>
+  <!-- Zilux2 Frost 自定义标题栏：整条可拖动（button/tabs/窗口按钮标了 no-drag），
+       左侧品牌字标 + 历史前进后退，中段曲目标签，右侧圆形玻璃窗口按钮胶囊 -->
+  <header class="topbar" role="navigation" :aria-label="t('主导航')" data-titlebar>
+    <div class="topbar-left">
+      <div class="topbar-brand" aria-hidden="true">
+        <span class="topbar-brand-name">FuFumidi</span>
+      </div>
+      <button class="icon-btn nav-hist" data-guide="nav-back" :disabled="!canBack" :title="t('后退')" :aria-label="t('后退')" @click="goBack">
+        <Icon name="back" :size="16" />
+      </button>
+      <button class="icon-btn nav-hist" data-guide="nav-forward" :disabled="!canForward" :title="t('前进')" :aria-label="t('前进')" @click="goForward">
+        <Icon name="forward" :size="16" />
+      </button>
+    </div>
     <div id="topbar-tabs-slot" class="topbar-tabs-slot"><SongTabs /></div>
-    <div class="topbar-spacer"></div>
+    <div class="topbar-right">
+      <WindowControls />
+    </div>
   </header>
 </template>

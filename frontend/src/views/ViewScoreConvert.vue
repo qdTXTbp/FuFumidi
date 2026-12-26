@@ -841,7 +841,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       <div v-if="overlays.length" class="sc-ov">
         <div class="sc-ov-head">
           <span>{{ t('识别对照图') }}</span>
-          <span class="sc-ov-tabs">
+          <span class="sc-ov-tabs" v-slide-tabs>
             <button v-for="(u, i) in overlays" :key="i" :class="{ on: i === ovIndex }" @click="ovIndex = i">{{ i + 1 }}</button>
           </span>
         </div>
@@ -972,7 +972,6 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
   padding: 8px 10px; margin-bottom: 5px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); cursor: pointer;
   transition: border-color var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
 .sc-model:hover { border-color: var(--border-strong); }
-.sc-model:active { transform: scale(0.99); }
 .sc-model.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: 0 6px 16px rgba(10, 10, 10, 0.14); }
 .sc-model-nm { grid-column: 1; font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
 .sc-model-sub { grid-column: 1; font-size: var(--fs-xs); color: var(--stone); line-height: 1.45; }
@@ -997,7 +996,6 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
     box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
 .sc-preset:hover { border-color: var(--accent); transform: translateY(-1px);
   box-shadow: 0 2px 4px rgba(10, 10, 10, 0.06), 0 8px 20px rgba(10, 10, 10, 0.10); }
-.sc-preset:active { transform: scale(0.995); }
 .sc-preset-ic { color: var(--accent); }
 .sc-preset-nm { font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
 .sc-preset-desc { font-size: var(--fs-xs); color: var(--stone); line-height: 1.5; }

@@ -352,9 +352,11 @@ async function onSwapLeft() {
   el.style.height = _flipH0 + 'px';
   if (Math.abs(h1 - _flipH0) < 2) { _clearFlip(); return; }
   void el.offsetHeight;                      // 强制回流：让下面的 transition 从 _flipH0 起跑
-  el.style.transition = 'height .34s cubic-bezier(.22,.7,.28,1)';
+  // 2026-12-26：高度过渡也走全局弹簧曲线（原为写死 .34s / cubic-bezier），清理时机按实际时长算
+  el.style.transition = 'height var(--spring-dur-base, .38s) var(--spring-ease-base, cubic-bezier(.22,.7,.28,1))';
   el.style.height = h1 + 'px';
-  window.setTimeout(() => { if (token === _flipToken) _clearFlip(); }, 400);
+  const durMs = Math.round((parseFloat(getComputedStyle(el).transitionDuration) || 0.4) * 1000);
+  window.setTimeout(() => { if (token === _flipToken) _clearFlip(); }, Math.max(400, durMs + 60));
 }
 // MSST 推理参数（无预设体系，逐项独立）
 const msChunk = ref(926100);          // 分块大小（样本数，建议 44100 整数倍）
@@ -2259,7 +2261,7 @@ onBeforeUnmount(() => {
         <span class="fb-hint" v-if="currentQueue()">{{ t('本队列：') }}{{ queueSummary(currentQueue()) }} · {{ targetName(queueTarget(currentQueue())) }}</span>
       </div>
       <div v-if="queue.length" class="fb-hint" style="margin:0 0 4px">{{ sort === 'default' ? t('按住左侧 ⋮⋮ 拖动即可调整转录顺序') : t('拖动排序需切回「默认顺序」') }}</div>
-      <div v-if="queue.length" class="tr-batch-list">
+      <TransitionGroup v-if="queue.length" name="fade" tag="div" class="tr-batch-list">
         <div class="tr-batch-item" v-for="it in sortedQueue" :key="it.id"
              :draggable="sort === 'default'" :class="{ dragging: dragItemId === it.id }"
              @dragstart="trDragStart(it, $event)" @dragenter.prevent="trDragOver($event, it)" @dragover.prevent="trDragOver($event, it)"
@@ -2278,7 +2280,7 @@ onBeforeUnmount(() => {
           </template>
           <button v-else-if="it.status === 'pending' || it.status === 'done' || it.status === 'canceled'" class="btn sm ghost danger" @click="removeItem(it)">{{ t('移除') }}</button>
         </div>
-      </div>
+      </TransitionGroup>
       <div class="tr-batch-stat muted small">{{ queueStat }}</div>
     </div>
     </Transition>
@@ -2874,7 +2876,7 @@ onBeforeUnmount(() => {
 .tr-sum { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; background: var(--surface-soft); border-radius: var(--r-md); padding: 10px 14px; font-size: var(--fs-sm); color: var(--slate); }
 .tr-sum b { color: var(--ink); font-weight: 600; }
 .tr-progress { position: relative; display: flex; align-items: center; justify-content: flex-end; height: 20px; background: var(--surface-soft); border-radius: var(--r-pill); overflow: hidden; margin-top: 8px; }
-.tr-progress .pfill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: var(--ink); border-radius: var(--r-pill); transition: transform var(--motion-base) var(--ease-out); }
+.tr-progress .pfill { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: var(--accent-grad, var(--accent)); border-radius: var(--r-pill); transition: transform var(--motion-base) var(--ease-out); }
 .tr-progress span { position: relative; z-index: 1; padding: 0 12px; font-size: var(--fs-xs); color: var(--steel); }
 .tr-stage { margin-top: 4px; text-align: center; }
 .tr-done { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-top: 8px; }

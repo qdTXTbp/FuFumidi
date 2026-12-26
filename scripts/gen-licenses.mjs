@@ -53,6 +53,7 @@ const LICENSE_HINTS = [
   { re: /GeneralUser/i, license: 'GeneralUser GS License v2.0（见包内 GeneralUser.LICENSE.txt）' },
   { re: /OpenUtau|mel\.onnx/i, license: 'MIT（上游 stakira/OpenUtau）' },
   { re: /fu-seq-clock/i, license: '本项目自有代码（MIT）' },
+  { re: /harmonyos-sound-kit|ui_click_0|notification_/i, license: 'HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）' },
 ];
 function parseVendors() {
   const text = read(path.join(ROOT, 'docs', 'VENDOR.md'));

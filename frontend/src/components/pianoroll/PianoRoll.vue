@@ -266,7 +266,7 @@ function draw() {
     g.fillStyle = isBlack ? bg : surfaceMuted;
     g.fillRect(0, y, LEFT - 1, rowH.value);
     if (semi === 0) {
-      g.fillStyle = ink; g.font = '9px system-ui, sans-serif'; g.textAlign = 'right';
+      g.fillStyle = ink; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'right';
       g.fillText(pitchName(p), LEFT - 5, y + rowH.value / 2 + 3);
     }
     g.strokeStyle = border; g.lineWidth = 1;
@@ -288,7 +288,7 @@ function draw() {
     g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, TOP); g.lineTo(x + 0.5, ch); g.stroke();
     if (isBar) {
-      g.fillStyle = muted; g.font = '9px system-ui, sans-serif'; g.textAlign = 'left';
+      g.fillStyle = muted; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'left';
       g.fillText(String(b / perBar + 1), x + 3, TOP - 5);
     }
   }
@@ -936,7 +936,7 @@ function drawPhoneme() {
 
       // 标签：窄处不画；碰撞则上下交错（复用 OpenUTAU 的 raiseText 思路）
       if (noteW.value > 20 && it.text) {
-        g.font = '10px system-ui, sans-serif';
+        g.font = '10px "FuFumidi Mochi", monospace';
         const tw = g.measureText(it.text).width + 7;
         if (x0 < lastTextEndX) raise = !raise; else raise = false;
         const ty = raise ? 12 : PH_H - 3;
@@ -1033,7 +1033,7 @@ function drawAuto() {
   g.clearRect(0, 0, cw, AUTO_H);
   g.fillStyle = surf; g.fillRect(0, 0, cw, AUTO_H);
   g.fillStyle = muted; g.fillRect(0, 0, LEFT, AUTO_H);
-  g.fillStyle = dim; g.font = '9px system-ui, sans-serif'; g.textAlign = 'right';
+  g.fillStyle = dim; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'right';
   g.fillText(String((props.automation && props.automation.label) || 'AUTO'), LEFT - 6, 14);
   g.fillText(String(spec.max), LEFT - 6, 24);
   g.fillText(String(spec.min), LEFT - 6, AUTO_H - 4);
@@ -1066,7 +1066,7 @@ function drawAuto() {
   if (autoDrag) {
     const cur = pts[autoDrag.index];
     if (cur) {
-      g.fillStyle = ink; g.font = '10px system-ui, sans-serif'; g.textAlign = 'left';
+      g.fillStyle = ink; g.font = '10px "FuFumidi Mochi", monospace'; g.textAlign = 'left';
       g.fillText(String(cur.value) + spec.unit + ' @ ' + cur.beat.toFixed(2), xOf(cur.beat) + 7, yOfVal(cur.value, spec) - 5);
     }
   }
@@ -1220,7 +1220,7 @@ function drawPitch() {
     const y = yOfCents(cval);
     g.strokeStyle = cval === 0 ? border : grid; g.lineWidth = cval === 0 ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(LEFT, y + 0.5); g.lineTo(cw, y + 0.5); g.stroke();
-    g.fillStyle = dim; g.textAlign = 'right'; g.font = '8px system-ui, sans-serif';
+    g.fillStyle = dim; g.textAlign = 'right'; g.font = '8px "FuFumidi Mochi", monospace';
     g.fillText(String(cval), LEFT - 3, y + 3);
   }
   for (let b = 0; b <= Math.ceil(totalBeats.value); b++) {

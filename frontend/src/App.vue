@@ -6,6 +6,7 @@ import Icon from './components/Icon.vue';
 import SideBar from './components/SideBar.vue';
 import PrimaryRail from './components/PrimaryRail.vue';
 import TopBar from './components/TopBar.vue';
+import WindowPeekBar from './components/WindowPeekBar.vue';
 import { useTabsStore } from './stores/tabs';
 import PlayerBar from './components/PlayerBar.vue';
 const SettingsPanel = defineAsyncComponent(() => import('./components/SettingsPanel.vue'));
@@ -233,6 +234,15 @@ watch(() => route.fullPath, (p) => {
   clearTimeout(sessionTimer);
   sessionTimer = setTimeout(saveSessionNow, 400);
 }, { immediate: true });
+
+/* 视图切换时把主滚动区归零：.app-main 才是滚动容器（window 本身不滚动），router 的
+   scrollBehavior 只滚 window —— 以前从滚到一半的长页面切到另一页，新页会停在旧的滚动位置。
+   挂在 <Transition mode="out-in"> 的 before-enter（旧页已离开、新页刚插入）上，瞬时归零不走 smooth。 */
+function resetMainScroll() {
+  const main = document.querySelector('.app-main');
+  if (!main || main.scrollTop === 0) return;
+  try { main.scrollTo({ top: 0, behavior: 'instant' }); } catch (e) { main.scrollTop = 0; }
+}
 // 启动后恢复上次视图：仅当本次是从首页启动（没有深链接/文件关联抢入口）且上次不是首页
 function restoreSessionView() {
   try {
@@ -923,7 +933,7 @@ onBeforeUnmount(() => {
     <div class="work-area">
     <main class="app-main">
       <router-view v-slot="{ Component }">
-        <Transition name="view" mode="out-in">
+        <Transition name="view" mode="out-in" @before-enter="resetMainScroll">
           <KeepAlive>
             <component :is="Component" />
           </KeepAlive>
@@ -936,8 +946,10 @@ onBeforeUnmount(() => {
       <PlayerBar v-if="state.playerbarOpen" />
     </Transition>
     <!-- 全应用唯一的提示出口（P1-4）：普通提示是胶囊，带「下一步/详情/动作」时是卡片 -->
-    <div class="toast-wrap" v-if="state.toastMsg && state.toastMsg.msg" role="status" aria-live="polite">
-      <div class="toast" :class="[state.toastMsg.type, { rich: state.toastMsg.rich }]">
+    <!-- 过渡挂在 .toast 上：外层容器常驻，提示消失时才有退场动画（见 motion.css 的 .toast-*） -->
+    <div class="toast-wrap" role="status" aria-live="polite">
+      <Transition name="toast">
+      <div v-if="state.toastMsg && state.toastMsg.msg" :key="state.toastMsg.id || state.toastMsg.msg" class="toast" :class="[state.toastMsg.type, { rich: state.toastMsg.rich }]">
         <div class="toast-body">
           <div class="toast-line">
             <span>{{ state.toastMsg.msg }}</span>
@@ -949,6 +961,7 @@ onBeforeUnmount(() => {
           <pre v-if="state.toastMsg.expanded && state.toastMsg.detail" class="toast-detail">{{ state.toastMsg.detail }}</pre>
         </div>
       </div>
+      </Transition>
     </div>
 
     <!-- GPU 安装常驻通知条：任意页面可见，点击跳转设置 → GPU -->
@@ -1028,6 +1041,9 @@ onBeforeUnmount(() => {
     <!-- 批量导出 MusicXML：乐谱工具栏与曲库批量栏共用同一个全局弹窗 -->
     <XmlBatchExport />
   </div>
+
+  <!-- Zilux2 式顶部通栏：沉浸模式（顶栏收起 / 真全屏）下鼠标靠近窗口上沿时滑下，保留拖动与窗口三键 -->
+  <WindowPeekBar :active="!!state.ui.immersive" />
 
   <!-- 全局 Web 弹窗：统一替代 window.confirm / alert / prompt -->
   <Teleport to="body">

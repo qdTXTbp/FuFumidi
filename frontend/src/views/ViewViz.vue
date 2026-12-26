@@ -13,11 +13,9 @@ const currentSong = computed(() => app.currentSong);
 const audioOnly = computed(() => currentSong.value?.kind === 'audio');
 const performanceSong = computed(() => visualSong(currentSong.value?.song, app.tracks));
 import Icon from '../components/Icon.vue';
-// ★ 必须用 drawVizWaterfallPost：它内部才是"场景 + 后处理泛光"的完整一帧。
-//   直接调 drawVizWaterfall 会得到"实时没有泛光、导出有"（或反过来）—— 预览与成片就不一致了。
-// ★ 重做后走新门面 core/viz/index.js（图元层 + 光栅器 + 后处理）。
-//   旧的 core/viz.js 仍提供 timeline/几何与单测用的纯函数。
-import { drawVizWaterfallPost } from '../core/viz/index.js';
+// ★ 音符瀑布重写版（2026-12）：core/viz/waterfall2.js —— 与视频导出用同一个函数，
+//   预览与成片是同一幅画。旧的重型管线（scene/compile + webgl2 + bloom）不再参与实时绘制。
+import { drawWaterfall2 } from '../core/viz/waterfall2.js';
 import { rmsFromBytes, smoothEnergyDt, FX_DEFAULTS, visualSong } from '../core/viz.js';
 // 配色：取色方式 / 预设 / 参数范围都来自 state/colors.js（与渲染层同一份，不在 UI 里另写一遍）
 import { COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from '../core/viz/state/colors.js';
@@ -277,8 +275,10 @@ function drawSpectrum(cv, syn) {
       ctx2d.fillRect(i * bw, y, bw, rowH);
     }
   }
-  ctx2d.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.4)'); ctx2d.font = '10px Consolas, monospace'; ctx2d.textAlign = 'right';
+  ctx2d.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.4)'); ctx2d.font = '10px "FuFumidi Mochi", monospace'; ctx2d.textAlign = 'right';
   ctx2d.fillText('20k', w - 6, h - 6); ctx2d.fillText('40', w - 6, h - 6 - Math.min(40, h / 3));
+  // 没播放时 analyser 仍有数据（静音），画出来只剩空白 —— 和和弦面板一样给一句占位提示。
+  if (!app.playing) drawPanelHint(ctx2d, w, h, t('播放时显示频谱'));
 }
 
 function drawScope(cv, td) {
@@ -291,6 +291,22 @@ function drawScope(cv, td) {
   ctx2d.stroke();
   ctx2d.strokeStyle = cssVar('--hairline', 'rgba(10,10,10,0.08)');
   ctx2d.beginPath(); ctx2d.moveTo(0, h / 2); ctx2d.lineTo(w, h / 2); ctx2d.stroke();
+  if (!app.playing) drawPanelHint(ctx2d, w, h, t('播放时显示波形'));
+}
+
+/** 仪表盘小面板的 idle 占位字（居中，不改变调用方的画笔状态）。 */
+function drawPanelHint(ctx, w, h, text) {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif';
+  // 给文字垫一块底色：示波器会横穿一条中线，直接写会压在线上。
+  const tw = Math.min(w - 24, ctx.measureText(text).width + 18);
+  ctx.fillStyle = cssVar('--canvas', '#ffffff');
+  ctx.fillRect(w / 2 - tw / 2, h / 2 - 11, tw, 22);
+  ctx.fillStyle = cssVar('--stone', 'rgba(10,10,10,.55)');
+  ctx.fillText(text, w / 2, h / 2, Math.max(1, w - 24));
+  ctx.restore();
 }
 
 /* 没有音频引擎（syn 还没建起来 / AudioContext 被挂起）时的占位画面。
@@ -394,7 +410,7 @@ function drawChord(cv, acts) {
 }
 
 function drawRoll(ctx2d, c, u, activeNotes, song, tick) {
-  drawVizWaterfallPost(ctx2d, c, u, song, tick, {
+  drawWaterfall2(ctx2d, c, u, song, tick, {
     state: rollState,
     zoom: wfZoom.value,
     layout: vizBg.layout,
@@ -456,11 +472,51 @@ function drawStage(cv, song, tick) {
 watch(() => bg.fx, disposeReplicas, {deep:true});
 watch([stoneScene, aFocus, aLabels, aVoices, aPulse], () => { if (vizA) disposeA(); });
 watch([bTilt, bLinkMode, bSingleArc, bSustain, bBalance], () => { if (vizB) disposeB(); });
+/* 切换可视化方式（仪表盘 / 瀑布流 / 镜头石阶 / 光尾）：
+   ① 切走时不再 dispose A/B 引擎 —— prepareStoneStage / prepareLightStage 一次要 50~100ms，
+      切走再切回原先每次都要重新准备，就是「切换卡顿」。实例缓存到曲目 / 选项 / 视效变化时
+      由对应 watcher 失效（disposeReplicas / disposeA / disposeB）。
+   ② 给画面挂一个短促的柔光揭幕 class（mode-swap）→ 切换不再是硬切。 */
+const modeAnim = ref(false);
+let modeAnimRaf = 0, modeAnimTimer = 0;
+function playModeSwitch() {
+  modeAnim.value = false;
+  cancelAnimationFrame(modeAnimRaf);
+  clearTimeout(modeAnimTimer);
+  modeAnimRaf = requestAnimationFrame(() => {
+    modeAnim.value = true;
+    modeAnimTimer = setTimeout(() => { modeAnim.value = false; }, 520);
+  });
+}
 watch(mode, (m) => {
-  if (m !== 'orchestra') disposeA();
-  if (m !== 'neotrail') disposeB();
   if (m === 'orchestra' || m === 'neotrail') fxPanel.value = false;
+  playModeSwitch();
 });
+
+/* 空闲预热：首次切到镜头石阶 / 光尾要同步 prepare（≈50 / 80ms），点击那一帧会卡一下。
+   进入页面后趁空闲先把两个引擎算好，首次切换也顺滑。曲目 / 选项 / 视效变化时上面的 watcher
+   会把缓存清掉（vizA / vizB 归 null），不影响正确性。 */
+let warmTimer = 0, warmIdle = 0;
+function warmReplicaStages() {
+  const song = performanceSong.value;
+  if (!song || !foreground) return;
+  if (!vizA) { vizA = prepareStoneStage(song, {...stageOptions(), fx:vizBg.fxOpts()}); vizASong = song; }
+  if (!vizB) { vizB = prepareLightStage(song, {...stageOptions(), fx:vizBg.fxOpts()}); vizBSong = song; }
+}
+function scheduleWarmStages() {
+  clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => {
+    warmTimer = 0;
+    if (!foreground || !performanceSong.value) return;
+    if (typeof window.requestIdleCallback === 'function') warmIdle = window.requestIdleCallback(() => { warmIdle = 0; warmReplicaStages(); }, { timeout: 1800 });
+    else warmReplicaStages();
+  }, 900);
+}
+function cancelWarmStages() {
+  clearTimeout(warmTimer);
+  warmTimer = 0;
+  if (warmIdle) { try { window.cancelIdleCallback(warmIdle); } catch (e) {} warmIdle = 0; }
+}
 
 // 音乐能量：取自 AnalyserNode 的字节波形，与视频导出侧（viz.rmsAt）是同一个度量，
 // 只是那边的信号源是解码后的 PCM。包络平滑把值存回 rollState，供绘制读取。
@@ -691,12 +747,14 @@ onActivated(() => {
   grabCanvases();
   if (!raf) raf = requestAnimationFrame(tick);
   syncWallpaper();
+  scheduleWarmStages();
 });
 onDeactivated(() => {
   foreground = false;
   if (fxDrag) onPanelUp();
   if (raf) cancelAnimationFrame(raf);
   raf = null;
+  cancelWarmStages();
   disposeReplicas();
   setImmersive(false);
   vizBg.setWallActive(false);
@@ -707,6 +765,9 @@ onBeforeUnmount(() => {
   if (raf) cancelAnimationFrame(raf);
   raf = null;
   if (hudTimer) { clearTimeout(hudTimer); hudTimer = null; }
+  cancelAnimationFrame(modeAnimRaf);
+  clearTimeout(modeAnimTimer);
+  cancelWarmStages();
   disposeReplicas();
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('mousemove', onPointerMove);
@@ -718,7 +779,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page viz-page" :class="{ 'waterfall': isWaterfall, immersive }">
+  <div class="page viz-page" :class="{ 'waterfall': isWaterfall, immersive, 'mode-swap': modeAnim }">
     <div class="viz-col">
       <div class="viz-hero card">
         <div class="vc-head" :class="{ 'hud-hidden': immersive && !hudOn }">
@@ -1086,5 +1147,18 @@ onBeforeUnmount(() => {
   .viz-page.immersive .viz-grid { grid-template-columns: repeat(min(2,var(--panels)), minmax(0, 1fr)); }
   .viz-page.immersive .viz-grid .viz-card:nth-child(3) { grid-column: 1 / -1; }
   .viz-page.immersive .viz-grid .vc-body { height: 10vh; }
+}
+
+/* ---- 切换可视化方式（仪表盘 / 瀑布流 / 镜头石阶 / 光尾）：画面揭幕 ----
+   旧画面 → 新画面不再硬切；只动 opacity/transform，不重挂 canvas。
+   ★ 不要在大画布上做 filter: blur() 动画 —— 实测一帧要把主线程拖住 100~300ms（比切换本身还慢）。
+   html.reduce-motion / prefers-reduced-motion 下由 motion.css 的全局规则压到 0.01ms。 */
+.viz-page.mode-swap .viz-hero > .vc-body,
+.viz-page.mode-swap .viz-grid {
+  animation: viz-mode-reveal var(--spring-dur-base, var(--dur-base)) var(--spring-ease-page-in, var(--ease-standard)) both;
+}
+@keyframes viz-mode-reveal {
+  from { opacity: .25; transform: translate3d(0, 8px, 0) scale(.994); }
+  to { opacity: 1; transform: none; }
 }
 </style>

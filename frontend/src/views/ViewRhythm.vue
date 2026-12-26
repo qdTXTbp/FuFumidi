@@ -37,7 +37,7 @@ function navigate(e,i){
 </script>
 <template>
   <div ref="view" class="group-page rh-scope rh-page">
-    <div class="group-tabs rh-tabs" role="tablist" :aria-label="t('音游')">
+    <div class="group-tabs rh-tabs" role="tablist" :aria-label="t('音游')" v-slide-tabs>
       <button v-for="(key,i) in keys" :key="key" :class="['gp-tab',{on:key===r.tab}]" role="tab"
         :tabindex="r.tab===key?0:-1" :aria-selected="key===r.tab" :id="'rh-tab-'+key" aria-controls="rh-panel"
         @keydown="navigate($event,i)" @click="r.setTab(key)"><Icon :name="icons[key]" :size="15"/>{{label(key)}}</button>
@@ -57,8 +57,10 @@ function navigate(e,i){
     </div>
     <RhythmSequence v-if="r.pending&&r.active" />
     <Teleport to="body">
-      <RhythmStage v-if="r.run" :key="r.run.key" :run="r.run" @leave="r.leave" @restart="r.retry" @finish="r.finish"/>
-      <RhythmResult v-else-if="r.result"/>
+      <Transition name="rh-fade" mode="out-in">
+        <RhythmStage v-if="r.run" :key="r.run.key" :run="r.run" @leave="r.leave" @restart="r.retry" @finish="r.finish"/>
+        <RhythmResult v-else-if="r.result"/>
+      </Transition>
     </Teleport>
   </div>
 </template>

@@ -13,6 +13,11 @@
 //
 // 只调这里（或 localStorage 的 fufumidi_motion），全站动效一起变；
 // 组件样式一律引用 --spring-ease-* / --spring-dur-*，不要再写死时长。
+//
+// 2026-12-26 重做：对齐参考站 smart-classroom-next 的动效语言（src/lib/motion.js），
+// 在原有三档（fast/base/slow）之外补齐四档语义预设（standard/snappy/soft/bouncy）
+// 与页面进出场曲线（page-in/page-out），供 motion.css 的页面过渡、弹层、滑动胶囊调用。
+// 三档的刚度缩放同步校准到与参考站同一收敛时间（≈406 / 461 / 531ms）。
 
 /** 默认参数：ζ≈0.72，轻微回弹但不晃。 */
 export const DEFAULT_SPRING = Object.freeze({
@@ -21,8 +26,32 @@ export const DEFAULT_SPRING = Object.freeze({
   mass: 1,          // 质量 m（越大越慢）
 });
 
-/** 三档速度：同一套参数，按刚度缩放（快 1.5× / 标准 1× / 慢 0.62×）。 */
-const TIER_SCALE = { fast: 1.5, base: 1, slow: 0.62 };
+/* ---------- 参考站同款语义预设（stiffness / damping / mass） ---------- */
+/** 标准弹簧：页面入场、卡片出现等大部分过渡（ζ≈0.93，几乎不回弹） */
+export const SPRING_STANDARD = Object.freeze({ stiffness: 260, damping: 30, mass: 1 });
+/** 柔和弹簧：大幅位移、整页揭示等需要稳重感的场景（ζ≈1.0 临界阻尼） */
+export const SPRING_SOFT = Object.freeze({ stiffness: 170, damping: 26, mass: 1 });
+/** 迅捷弹簧：悬停、按压、小范围微交互（ζ≈0.83） */
+export const SPRING_SNAPPY = Object.freeze({ stiffness: 420, damping: 34, mass: 1 });
+/** 回弹弹簧：强调式入场（图标、徽标、弹窗），保留明显过冲（ζ≈0.46） */
+export const SPRING_BOUNCY = Object.freeze({ stiffness: 380, damping: 18, mass: 1 });
+/** 页面入场：比 standard 更有「被接住」的柔和感 */
+export const PAGE_ENTER_SPRING = Object.freeze({ stiffness: 460, damping: 40, mass: 0.9 });
+/** 页面退场：刚度/阻尼都高，快速离场且没有回弹拖尾 */
+export const PAGE_EXIT_SPRING = Object.freeze({ stiffness: 780, damping: 52, mass: 0.8 });
+
+export const MOTION_PRESETS = Object.freeze({
+  standard: SPRING_STANDARD,
+  soft: SPRING_SOFT,
+  snappy: SPRING_SNAPPY,
+  bouncy: SPRING_BOUNCY,
+  'page-in': PAGE_ENTER_SPRING,
+  'page-out': PAGE_EXIT_SPRING,
+});
+
+/** 三档速度：同一套参数，按刚度缩放（快 2.05× / 标准 1.6× / 慢 1.2×）。
+ *  校准到与参考站一致的收敛时间：fast≈406ms / base≈461ms / slow≈531ms。 */
+const TIER_SCALE = { fast: 2.05, base: 1.6, slow: 1.2 };
 
 const SAMPLE_STEPS = 40;
 const LS_KEY = 'fufumidi_motion';
@@ -120,8 +149,29 @@ export function tierMotion(params, tier = 'base') {
   };
 }
 
-/** 计算全站 CSS 变量（不写 DOM，便于单测）。 */
-export function motionCssVars(params) {
+/** 单个语义预设 → CSS 变量三元组（缓动 / 时长 / 阻尼比）。 */
+function presetMotionVars(name, params) {
+  const p = normalizeSpring(params);
+  return {
+    ['--spring-ease-' + name]: springEasing(p),
+    ['--spring-dur-' + name]: Math.max(80, Math.round(springSettle(p) * 1000)) + 'ms',
+    ['--spring-zeta-' + name]: String(Math.round(dampingRatio(p) * 1000) / 1000),
+  };
+}
+
+/** 全局速度倍率（外观 → 动效速度 0.6× / 1× / 1.4×，只缩时长不改曲线）。 */
+let _motionSpeed = 1;
+const DUR_KEY = /^--(?:spring-dur-|motion-|dur-)/;
+
+function scaleDuration(value, speed) {
+  if (speed === 1) return value;
+  const ms = parseFloat(value);
+  if (!Number.isFinite(ms)) return value;
+  return Math.max(60, Math.round(ms * speed)) + 'ms';
+}
+
+/** 计算全站 CSS 变量（不写 DOM，便于单测）。speed 默认 1，仅缩放所有时长。 */
+export function motionCssVars(params, speed = 1) {
   const p = normalizeSpring(params);
   const vars = {
     '--spring-stiffness': String(p.stiffness),
@@ -135,6 +185,10 @@ export function motionCssVars(params) {
     vars['--spring-dur-' + tier] = m.durationMs + 'ms';
     vars['--spring-zeta-' + tier] = String(Math.round(m.zeta * 1000) / 1000);
   }
+  // 参考站四档语义预设 + 页面进出场曲线（与用户自定义的 k/c/m 无关，保证关键场景手感稳定）
+  for (const name of Object.keys(MOTION_PRESETS)) {
+    Object.assign(vars, presetMotionVars(name, MOTION_PRESETS[name]));
+  }
   // 旧 token 全部指向弹簧派生值：现有 200+ 处 var(--ease-*) 无需改写即生效。
   vars['--ease-out'] = vars['--spring-ease-base'];
   vars['--ease-in-out'] = vars['--spring-ease-base'];
@@ -143,6 +197,20 @@ export function motionCssVars(params) {
   vars['--motion-fast'] = vars['--spring-dur-fast'];
   vars['--motion-base'] = vars['--spring-dur-base'];
   vars['--motion-slow'] = vars['--spring-dur-slow'];
+  // 参考站命名的别名（motion.css 与后续样式统一引用这些名字）
+  vars['--dur-fast'] = vars['--spring-dur-fast'];
+  vars['--dur-base'] = vars['--spring-dur-base'];
+  vars['--dur-slow'] = vars['--spring-dur-slow'];
+  vars['--dur-page'] = vars['--spring-dur-page-in'];
+  vars['--ease-standard'] = vars['--spring-ease-base'];
+  vars['--ease-emphasized'] = vars['--spring-ease-bouncy'];
+  vars['--ease-decelerate'] = vars['--spring-ease-soft'];
+  const sp = clamp(num(speed, 1), 0.1, 5);
+  if (sp !== 1) {
+    for (const k of Object.keys(vars)) {
+      if (DUR_KEY.test(k)) vars[k] = scaleDuration(vars[k], sp);
+    }
+  }
   return vars;
 }
 
@@ -163,11 +231,23 @@ export function setMotionParams(patch) {
   return next;
 }
 
-/** 把参数写成 documentElement 的内联变量；theme.js 的调色板不会覆盖这些键。 */
-export function applyMotionVars(root, params) {
+/** 把参数写成 documentElement 的内联变量；theme.js 的调色板不会覆盖这些键。
+ *  speed 省略时沿用最近一次 applyMotionSpeedVars 设置的速度倍率（启动顺序：先 applyMotionVars，再 applyMotionSpeed）。 */
+export function applyMotionVars(root, params, speed) {
   const el = root || (typeof document !== 'undefined' ? document.documentElement : null);
   if (!el || !el.style) return null;
-  const vars = motionCssVars(params || getMotionParams());
+  if (speed !== undefined) _motionSpeed = clamp(num(speed, 1), 0.1, 5);
+  const vars = motionCssVars(params || getMotionParams(), _motionSpeed);
   for (const k of Object.keys(vars)) el.style.setProperty(k, vars[k]);
   return vars;
 }
+
+/** 应用「外观 → 动效速度」（0.6× / 1× / 1.4×）：按当前弹簧参数重算全部时长并乘倍率。
+ *  由 core/display.js 的 applyMotionSpeed 调用（旧的 0.14s/0.22s/0.32s 固定秒数会覆盖弹簧推导值）。 */
+export function applyMotionSpeedVars(root, speed) {
+  _motionSpeed = clamp(num(speed, 1), 0.1, 5);
+  return applyMotionVars(root, getMotionParams(), _motionSpeed);
+}
+
+/** 当前生效的速度倍率（调试 / 测试可读）。 */
+export function getMotionSpeed() { return _motionSpeed; }

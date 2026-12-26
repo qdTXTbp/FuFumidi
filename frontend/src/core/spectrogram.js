@@ -161,7 +161,7 @@ function drawFreqGrid(ctx, spec, x, y, w, h) {
   const nyq = spec.sr / 2;
   const marks = [500, 1000, 2000, 4000, 8000, 16000].filter(f => f < nyq);
   ctx.save();
-  ctx.font = '10px ui-monospace, monospace';
+  ctx.font = '10px "FuFumidi Mochi", monospace';
   ctx.textBaseline = 'middle';
   for (const f of marks) {
     const yy = y + h - (f / nyq) * h;

@@ -874,6 +874,7 @@ const showAuth = ref(false);
         </span>
       </div>
       <Teleport to="body">
+        <Transition name="mnu">
         <div v-if="filterOpen" class="lib-filter-pop" :style="filterPopStyle" @click.stop>
           <div class="lib-filter-kinds">
             <button v-for="k in FILTER_KINDS" :key="k.k" class="chip-btn" :class="{ on: filterKind === k.k }" @click="setFilterKind(k.k)">{{ t(k.label) }}</button>
@@ -885,6 +886,7 @@ const showAuth = ref(false);
             <span v-if="!filterOptions.length" class="muted small">{{ t('这首歌单里还没有这类信息') }}</span>
           </div>
         </div>
+        </Transition>
       </Teleport>
 
       <div class="nav-sep"></div>
@@ -907,7 +909,7 @@ const showAuth = ref(false);
       </div>
 
       <template v-if="!plCollapsed">
-      <div class="pl-grid" data-guide="sidebar-views">
+      <div class="pl-grid" data-guide="sidebar-views" v-slide-tabs="'soft'">
         <!-- 智能视图：div 保留（命中区/图标排版不动），补 button 语义 + 键盘 -->
         <div class="pl-item" role="button" tabindex="0" :title="t('全部曲目')" :class="{ on: isAllView }"
              :aria-current="isAllView ? 'true' : undefined" @click="playlist.select('all')" @keydown="onViewKey($event, 'all')">
@@ -927,7 +929,7 @@ const showAuth = ref(false);
         </div>
       </div>
       <!-- 数字 1..9 = 切到第 N 个歌单（与 App.vue 的数字键处理一一对应，编号直接画在这里） -->
-      <div class="pl-playlist-scroll">
+      <div class="pl-playlist-scroll" v-slide-tabs="'soft'">
       <div class="pl-item pl-playlist" v-for="(pl, plIdx) in playlist.playlists" :key="pl.id"
            :title="shortcutKeys['playlist' + (plIdx + 1)] ? t('快捷键 ') + shortcutKeys['playlist' + (plIdx + 1)] : ''"
            role="button" tabindex="0" :aria-current="playlist.activePlaylistId === pl.id ? 'true' : undefined"
@@ -1497,7 +1499,7 @@ body.resize-col .sidebar-resizer::after {
 .pl-playlist .pl-key { width: 13px; line-height: 13px; font-size: 0.62em; }
 .pl-playlist em { font-size: var(--fs-xs); }
 .sidebar-songs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.sidebar-songs .song-list { flex: 1; min-height: 0; overflow-y: auto; }
+.sidebar-songs .song-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .sidebar-songs .nav-sep { flex: none; }
 
 /* 紧凑侧栏：无品牌区（logo 在左侧轨道）、图标化按钮、短标签 */

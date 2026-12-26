@@ -832,7 +832,7 @@ function drawVelCurve() {
     const y = H - v / 127 * (H - 10) - 5;
     g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
   }
-  g.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.45)'); g.font = '9px monospace';
+  g.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.45)'); g.font = '9px "FuFumidi Mochi", monospace';
   g.fillText('127', 3, 10); g.fillText('1', 3, H - 5);
   // 曲线
   const n = vcVals.value.length;
@@ -1067,7 +1067,7 @@ function drawDrum() {
     const y = i * rowH;
     if (i % 2) { g.fillStyle = cssVar('--row-alt', 'rgba(10,10,10,0.03)'); g.fillRect(0, y, w, rowH); }
     g.strokeStyle = hair; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
-    g.fillStyle = slate; g.font = '9px monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
+    g.fillStyle = slate; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
     g.fillText(String(drumName(DRUM_PITCHES[i])).slice(0, 14), 4, y + rowH / 2);
   }
   for (let b = 0; b < beats; b++) {
@@ -2590,7 +2590,7 @@ onBeforeUnmount(() => {
           </template>
         </div>
         <span class="et-sep"></span>
-        <div class="et-group ed-view-switch">
+        <div class="et-group ed-view-switch" v-slide-tabs>
           <button class="et-btn" :class="{ active: viewMode === 'piano' }" :title="t('钢琴卷帘视图')" @click="setEditorView('piano')"><Icon name="music" :size="14" />{{ t('钢琴') }}</button>
           <button class="et-btn" :class="{ active: viewMode === 'drum' }" :title="t('鼓组网格视图')" @click="setEditorView('drum')"><Icon name="drum" :size="14" />{{ t('鼓组') }}</button>
           <button class="et-btn" :class="{ active: viewMode === 'score' }" :title="t('乐谱编辑（可改 MIDI）：在五线谱上点选/拖动/插音符')" @click="setEditorView('score')"><Icon name="score" :size="14" />{{ t('乐谱') }}</button>
@@ -2788,7 +2788,7 @@ onBeforeUnmount(() => {
       <div class="ed-main" :style="mainStyle" :class="{ 'insp-off': !inspOpen }">
         <aside class="ed-insp" v-show="inspOpen" :class="{ 'ed-insp-in': inspOpen }">
           <!-- 分页（M1）：三块面板原先竖着堆，窄屏要滚三屏才找到「网格与显示」 -->
-          <div class="insp-tabs">
+          <div class="insp-tabs" v-slide-tabs>
             <button v-for="tb in INSP_TABS" :key="tb[0]" class="insp-tab" :class="{ on: inspTab === tb[0] }"
                     :title="t(tb[1])" @click="inspTab = tb[0]"><Icon :name="tb[2]" :size="12" />{{ t(tb[1]) }}</button>
           </div>
@@ -3366,7 +3366,9 @@ onBeforeUnmount(() => {
     </div>
     </Transition>
 
+    <Transition name="ov">
     <MidiEvents750 v-if="ccListOpen && song && editor" :song="song" :track-index="trackIndex" :editor="editor" @close="ccListOpen=false" />
+    </Transition>
 
     <!-- 撤销历史弹窗 -->
     <Transition name="ov">

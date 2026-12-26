@@ -1593,7 +1593,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="settings-tabs" ref="tabsRef" role="tablist" :aria-label="t('设置分区')">
+      <div class="settings-tabs" ref="tabsRef" role="tablist" :aria-label="t('设置分区')" v-slide-tabs="'solid'">
         <button class="ov-tab" v-for="(tb,i) in TABS" :key="tb.id" :data-guide="'set-tab-' + tb.id"
                 role="tab" :aria-selected="tab === tb.id" :tabindex="tab === tb.id ? 0 : -1"
                 :class="{ active: tab === tb.id }" @click="switchTab(tb.id)" @keydown="tabKey($event, i)">

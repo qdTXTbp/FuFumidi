@@ -4,7 +4,7 @@ export const LICENSES = {
   "generatedBy": "scripts/gen-licenses.mjs",
   "app": {
     "name": "fufumidi",
-    "version": "7.6.0",
+    "version": "7.7.0",
     "license": "MIT"
   },
   "soundfonts": [
@@ -225,6 +225,70 @@ export const LICENSES = {
       "upstream": "[stakira/OpenUtau](https://github.com/stakira/OpenUtau)（MIT）",
       "version": "commit `04c4e61005`（2026-09-27，PR No.2468 Rebuild Worldline）—— 2026-10-13 用 blob 比对确定",
       "license": "MIT（上游 stakira/OpenUtau）"
+    },
+    {
+      "file": "ui_click_01.wav",
+      "size": "189,676",
+      "sha256_24": "`4031813e8ba4fd8b33ea7bf0`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "ui_click_08.wav",
+      "size": "140,750",
+      "sha256_24": "`ad1a4d906f25f3e190bb6afd`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "notification_operation_succeed_01.wav",
+      "size": "302,898",
+      "sha256_24": "`fe9ec92a29d7698356c71a3d`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "notification_operation_succeed_02.wav",
+      "size": "232,620",
+      "sha256_24": "`9c6fcd692b19dd27b8b26598`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "notification_operation_succeed_03.wav",
+      "size": "194,098",
+      "sha256_24": "`1cf5535f827074e9840a4957`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "notification_wrong_01.wav",
+      "size": "260,278",
+      "sha256_24": "`db606c870434163af31f51d3`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "notification_message_01.wav",
+      "size": "157,286",
+      "sha256_24": "`67f8e0c923fadfcf362f9d6c`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "notification_sent_successfully_01.wav",
+      "size": "129,848",
+      "sha256_24": "`3ead8107be20e43475044ce1`",
+      "upstream": "Site02/harmonyos-sound-kit",
+      "version": "7be3b76",
+      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
     }
   ],
   "notes": [

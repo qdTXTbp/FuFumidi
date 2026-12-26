@@ -49,7 +49,31 @@ const FONTS = [
       'https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf',
     ],
   },
+  // 2026-12 重新设计 · 排版 2.0：Mochi Mono（OFL-1.1，Noto Sans Mono CJK SC 的圆角改版）。
+  // 只有 Regular / Bold 两个静态字重（没有可变轴），角色是展示标题 / 数字遥测 / 技术标签；
+  // 正文仍由 DM Sans + FuFumidi Sans 负责（角色分工见 styles/fonts.css 顶部说明）。
+  // 源取自本机已安装字体（%LOCALAPPDATA%\Microsoft\Windows\Fonts），没有公开下载源：
+  // 换机器重新生成时，把 MochiMono-*.otf 放进 _attic/fonts-src 或设 FUFUMIDI_FONT_DIR 指到字体目录。
+  {
+    id: 'mochi-regular', file: 'mochi-mono-regular.woff2', family: 'FuFumidi Mochi',
+    note: '展示标题 / 数字遥测 / 技术标签（Mochi Mono Regular 400）', license: 'OFL-1.1',
+    copyright: '© 2014-2021 Adobe. Mochi Mono is a modified version of Noto Sans Mono CJK SC (rounded corners, reduced character set).',
+    localNames: ['MochiMono-Regular.otf'],
+  },
+  {
+    id: 'mochi-bold', file: 'mochi-mono-bold.woff2', family: 'FuFumidi Mochi',
+    note: '展示标题 / 强调数字 / 大写标签（Mochi Mono Bold 700）', license: 'OFL-1.1',
+    copyright: '© 2014-2021 Adobe. Mochi Mono is a modified version of Noto Sans Mono CJK SC (rounded corners, reduced character set).',
+    localNames: ['MochiMono-Bold.otf'],
+  },
 ];
+
+/** 本机字体目录：优先环境变量，其次 Windows 用户字体目录与系统字体目录 */
+const LOCAL_FONT_DIRS = [
+  process.env.FUFUMIDI_FONT_DIR,
+  process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts') : '',
+  'C:\\Windows\\Fonts',
+].filter(Boolean);
 
 /** UI 里实际会用到的字符：ASCII 可打印 + 中文标点 + 常用符号，其余从 src 里扫 */
 function collectChars() {
@@ -91,15 +115,32 @@ fs.writeFileSync(charsFile, chars);
 console.log('字符集：' + [...chars].length + ' 个字符（含 CJK ' + [...chars].filter((c) => c.charCodeAt(0) > 0x2e80).length + '）');
 fs.mkdirSync(OUT, { recursive: true });
 
+/** 从本机字体目录取源文件（找不到返回 null） */
+function findLocal(names) {
+  for (const n of names) for (const d of LOCAL_FONT_DIRS) {
+    const p = path.join(d, n);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
 const manifest = [];
 for (const f of FONTS) {
-  const raw = path.join(SRC, f.id + '.ttf');
+  const raw = path.join(SRC, f.id + (f.localNames ? '.otf' : '.ttf'));
   const dst = path.join(OUT, f.file);
   if (!FORCE && fs.existsSync(dst) && fs.existsSync(path.join(OUT, 'MANIFEST.json'))) { console.log('跳过 ' + f.id + '（已存在）'); continue; }
   console.log('▶ ' + f.id);
   if (!fs.existsSync(raw)) {
-    const meta = await download(f.urls, raw);
-    f._meta = meta;
+    if (f.localNames) {
+      const found = findLocal(f.localNames);
+      if (!found) throw new Error('找不到本机字体 ' + f.localNames.join(' / ') + '；请把它放进 ' + SRC + ' 或设置 FUFUMIDI_FONT_DIR');
+      fs.mkdirSync(SRC, { recursive: true });
+      fs.copyFileSync(found, raw);
+      console.log('   ✓ 本机字体 ' + (fs.statSync(found).size / 1048576).toFixed(2) + ' MB  ' + found);
+    } else {
+      const meta = await download(f.urls, raw);
+      f._meta = meta;
+    }
   }
   // pyftsubset：保留可变轴（一个文件覆盖 400–600），只裁字符，去掉 hinting 与无关表
   execFileSync(PY, ['-m', 'fontTools.subset', raw,
@@ -108,17 +149,22 @@ for (const f of FONTS) {
     '--drop-tables+=DSIG', '--name-IDs=*', '--recalc-bounds',
   ], { stdio: 'inherit' });
   const out = fs.statSync(dst);
-  manifest.push({
+  const rawSha = crypto.createHash('sha256').update(fs.readFileSync(raw)).digest('hex');
+  const entry = {
     id: f.id, family: f.family, file: f.file, note: f.note, license: f.license,
-    source: (f._meta && f._meta.url) || '(cached)',
-    sourceSha256: (f._meta && f._meta.sha) || null,
+    source: (f._meta && f._meta.url) || (f.localNames ? 'local install: ' + f.localNames[0] : '(cached)'),
+    sourceSha256: (f._meta && f._meta.sha) || rawSha,
     outBytes: out.size, outSha256: crypto.createHash('sha256').update(fs.readFileSync(dst)).digest('hex'),
-  });
+  };
+  if (f.copyright) entry.copyright = f.copyright;
+  manifest.push(entry);
   console.log('   → ' + f.file + '  ' + (out.size / 1024).toFixed(0) + ' KB');
 }
 if (manifest.length) {
-  const old = fs.existsSync(path.join(OUT, 'MANIFEST.json')) ? JSON.parse(fs.readFileSync(path.join(OUT, 'MANIFEST.json'), 'utf8')) : [];
+  const mf = path.join(OUT, 'MANIFEST.json');
+  const oldRaw = fs.existsSync(mf) ? JSON.parse(fs.readFileSync(mf, 'utf8')) : { fonts: [] };
+  const old = Array.isArray(oldRaw) ? oldRaw : (oldRaw.fonts || []);
   const merged = [...old.filter((o) => !manifest.some((m) => m.id === o.id)), ...manifest];
-  fs.writeFileSync(path.join(OUT, 'MANIFEST.json'), JSON.stringify({ generatedAt: new Date().toISOString(), chars: [...chars].length, fonts: merged }, null, 1));
+  fs.writeFileSync(mf, JSON.stringify({ generatedAt: new Date().toISOString(), chars: [...chars].length, fonts: merged }, null, 1));
   console.log('MANIFEST.json 已写');
 }

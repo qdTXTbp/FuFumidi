@@ -13,7 +13,7 @@ const LS_MODE = 'fufumidi_mode';
 const LS_CUSTOM_HUE = 'fufumidi_custom_hue';
 
 export const THEMES = [
-  { id: 'fufu',    name: '海蓝蓝宝石', desc: '芙宁娜 · 深海蓝宝石', accent: '#2f63d4', accent2: '#69c8f0', hue: 216 },
+  { id: 'fufu',    name: '海蓝蓝宝石', desc: '芙宁娜 · 深海蓝宝石', accent: '#1456f0', accent2: '#3daeff', hue: 216 },
   { id: 'deep',    name: '深空青', desc: 'FuFumidi 默认 · 青绿主色', accent: '#4f94e0', accent2: '#8fc0f0', hue: 174 },
   { id: 'night',   name: '极夜蓝', desc: '冷冽深海蓝',         accent: '#3b82f6', accent2: '#60a5fa', hue: 217 },
   { id: 'aurora',  name: '极光紫', desc: '紫色霓虹',           accent: '#a78bfa', accent2: '#c4b5fd', hue: 258 },
@@ -62,72 +62,86 @@ function hueOf(name, fallbackHue) {
 // 由 hue 生成同色系辅助色 + 深色画布（饱和度/明度参数化，保证深浅层次）
 function hsl(h, s, l, a) { return a != null ? `hsla(${h},${s}%,${l}%,${a})` : `hsl(${h},${s}%,${l}%)`; }
 
-export function paletteFromAccent(accentHex, hue) {
-  const h = hue;
+/* ---------- 2026-12 重新设计：对齐参考站 smart-classroom-next 的中性色板 ----------
+   参考站是"纯白画布 + 墨色文字 + 发丝线 + 彩色点缀"，主题只决定强调色，不再把整块画布
+   染成主题色（旧 paletteFromAccent 用 hue 生成整片深色面板，视觉上偏"游戏皮肤"）。 */
+function hexToRgb(hex) {
+  const m = String(hex || '').match(/^#([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function rgbaOf(hex, alpha, fallback) {
+  const c = hexToRgb(hex);
+  if (!c) return fallback || hex;
+  return `rgba(${c[0]},${c[1]},${c[2]},${alpha})`;
+}
+function mixHex(hex, target, t) {
+  const a = hexToRgb(hex);
+  const b = hexToRgb(target) || [0, 0, 0];
+  if (!a) return hex;
+  const c = a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+/** 参考站浅色 / 深色中性色板（smart-classroom-next/src/index.css） */
+export const NEUTRAL_LIGHT = Object.freeze({
+  bg0: '#ffffff', bg1: '#ffffff', bg2: '#f2f3f5',
+  panel: '#ffffff', panel2: '#f7f8fa',
+  card: '#f7f8fa', card2: '#ffffff',
+  border: '#e5e7eb', border2: '#d1d5db',
+  text: '#0a0a0a', text2: '#5f5f5f', text3: '#8e8e93',
+});
+export const NEUTRAL_DARK = Object.freeze({
+  bg0: '#0a0a0c', bg1: '#0e0e11', bg2: '#1a1a1e',
+  panel: '#121216', panel2: '#16161a',
+  card: '#16161a', card2: '#1f1f24',
+  border: '#2a2a30', border2: '#3a3a42',
+  text: '#f5f5f5', text2: '#a0a0a8', text3: '#787880',
+});
+
+function accentFamily(accentHex, accent2, fallbackHue) {
+  const a = accentHex || hsl(fallbackHue || 216, 85, 52);
+  const a2 = accent2 || mixHex(a, '#ffffff', 0.32);
   return {
-    accent: accentHex,
-    accent2: hsl(h, 85, 74),
-    'accent-dim': `hsla(${h}, 60%, 60%, 0.15)`,
-    bg0: hsl(h, 52, 8),
-    bg1: hsl(h, 50, 11),
-    bg2: hsl(h, 48, 14),
-    panel: hsl(h, 46, 18),
-    panel2: hsl(h, 50, 12),
-    card: hsl(h, 44, 21),
-    card2: hsl(h, 42, 26),
-    border: hsl(h, 40, 34),
-    border2: hsl(h, 38, 44),
-    text: hsl(h, 30, 96),
-    text2: hsl(h, 26, 84),
-    text3: hsl(h, 28, 76),
-    'brand-blue-mid': hsl(h, 78, 58),
-    'brand-blue-deep': hsl(h, 80, 42),
-    'brand-blue-700': hsl(h, 70, 34),
-    'brand-blue-200': hsl(h, 85, 84),
+    accent: a,
+    accent2: a2,
+    'accent-dim': rgbaOf(a, 0.14, hsl(fallbackHue || 216, 70, 60, 0.16)),
+    'brand-blue-mid': a2,
+    'brand-blue-deep': mixHex(a, '#0a0a0a', 0.22),
+    'brand-blue-700': mixHex(a, '#0a0a0a', 0.42),
+    'brand-blue-200': mixHex(a, '#ffffff', 0.78),
   };
 }
 
+// 兼容旧导出：由强调色生成一套深色中性调色板（自定义主题 / 图片取色仍走这里）
+export function paletteFromAccent(accentHex, hue) {
+  return Object.assign({}, NEUTRAL_DARK, accentFamily(accentHex, null, hue));
+}
+
 // 统一入口：主题 + 明暗模式 → 完整调色板（applyTheme 与主题库预览共用一份逻辑）
-// mode：'light' 浅色基底 / 'dark' 深色基底；默认浅色（明亮浅色，接近经典版观感）
+// mode：'light' 浅色基底 / 'dark' 深色基底；默认浅色（参考站默认白画布）
 export function paletteFor(name, accent, mode, customHue) {
   const t = themeById(name);
   const a = accent || t.accent;
-  const h = name==='custom' && Number.isFinite(customHue) ? customHue : hueOf(name, t.hue);
+  const a2 = t.accent2 || mixHex(a, '#ffffff', 0.32);
+  const h = name === 'custom' && Number.isFinite(customHue) ? customHue : hueOf(name, t.hue);
   if (name === 'hc') {
-    return {
-      accent: a, accent2: '#66ffdd', 'accent-dim': 'rgba(0,255,204,.2)',
-      bg0: '#000000', bg1: '#0a0a0a', bg2: '#111111', panel: '#151515', panel2: '#111111',
-      card: '#1c1c1c', card2: '#262626', border: '#4a4a4a', border2: '#6b6b6b',
-      text: '#ffffff', text2: '#f1f5f9', text3: '#cbd5e1',
-      'brand-blue-mid': '#3b82f6', 'brand-blue-deep': '#1d4ed8', 'brand-blue-700': '#17437d', 'brand-blue-200': '#bfdbfe',
-    };
+    // 高对比：纯黑底白字 + 高亮强调色（保留无障碍用途）
+    return Object.assign({
+      bg0: '#000000', bg1: '#0a0a0a', bg2: '#141414',
+      panel: '#0f0f0f', panel2: '#141414',
+      card: '#161616', card2: '#1f1f1f',
+      border: '#4a4a4a', border2: '#6b6b6b',
+      text: '#ffffff', text2: '#e5e5e5', text3: '#b8b8b8',
+    }, accentFamily(a, '#66ffdd', h));
   }
   if (name === 'studio') {
-    // 专业工作站：固定深底（不受明暗模式影响），面板比画布抬升一级
-    return {
-      accent: a, accent2: '#8ab4ff', 'accent-dim': 'rgba(79,142,247,.20)',
-      bg0: '#15171c', bg1: '#191c22', bg2: '#1e2229',
-      panel: '#191c22', panel2: '#1e2229',
-      card: '#22262f', card2: '#2a2f39',
-      border: '#333a45', border2: '#454e5c',
-      text: '#e9ebef', text2: '#b6bdc9', text3: '#8a929f',
-      'brand-blue-mid': '#5b9cf8', 'brand-blue-deep': '#2f6fd0',
-      'brand-blue-700': '#1f4f9e', 'brand-blue-200': '#bfd8ff',
-    };
+    // 专业工作站：固定深色中性底（与参考站深色档一致），不随明暗模式变化
+    return Object.assign({}, NEUTRAL_DARK, accentFamily(a, t.accent2, h));
   }
-  if ((mode || 'light') === 'light') {
-    // 浅色基底 + 任意主题强调色（明亮浅色，适合白天 / 经典浅色观感）
-    return {
-      accent: a, accent2: hsl(h, 85, 74), 'accent-dim': `hsla(${h}, 70%, 60%, 0.16)`,
-      bg0: '#f4f7fb', bg1: '#ffffff', bg2: '#eef2f7', panel: '#ffffff', panel2: '#eef2f7',
-      card: '#ffffff', card2: '#e8edf4', border: '#dbe3ee', border2: '#c9d4e2',
-      text: '#0f172a', text2: '#334155', text3: '#64748b',
-      'brand-blue-mid': '#3b82f6', 'brand-blue-deep': '#1d4ed8', 'brand-blue-700': '#17437d', 'brand-blue-200': '#bfdbfe',
-    };
-  }
-  const pal = paletteFromAccent(a, h);
-  if (accent) { pal.accent = accent; pal['accent-dim'] = accent + '24'; }
-  return pal;
+  const base = (mode || 'light') === 'light' ? NEUTRAL_LIGHT : NEUTRAL_DARK;
+  return Object.assign({}, base, accentFamily(a, a2, h));
 }
 
 // 主题库预览用调色板（与实际应用完全一致）
@@ -151,6 +165,11 @@ export function resolveMode(mode) {
    画布代码里逐音符读 getComputedStyle 太贵，缓存住又怕切主题后读到旧值，靠这个计数解决。 */
 let _themeEpoch = 0;
 export function themeEpoch() { return _themeEpoch; }
+/* 换肤过渡（对齐参考站 .theme-switching）：切主题瞬间临时挂 0.65s，让全界面颜色走弹簧过渡；
+   首次启动（800ms 内的多次 applyTheme）不挂，避免首屏出现颜色渐入。 */
+let _themeApplied = false;
+let _themeFirstAt = 0;
+let _themeSwitchTimer = 0;
 
 // 主题和声部预设共用一套颜色。切换明暗保留自选色，恢复自动时立即使用当前主题。
 const profileTracks = shallowRef([]);
@@ -170,6 +189,18 @@ function writeTrackColors(style) {
 export function applyTheme(name, accent, mode) {
   _themeEpoch++;
   if (typeof document === 'undefined') return;
+  {
+    const root = document.documentElement;
+    const now = Date.now();
+    if (_themeApplied && now - _themeFirstAt > 800) {
+      root.classList.add('theme-switching');
+      clearTimeout(_themeSwitchTimer);
+      _themeSwitchTimer = setTimeout(() => root.classList.remove('theme-switching'), 650);
+    } else if (!_themeApplied) {
+      _themeApplied = true;
+      _themeFirstAt = now;
+    }
+  }
   const R = document.documentElement.style;
   const eff = resolveMode(mode);                 // 'auto' 在这里落地
   const lightMode = eff === 'light';
@@ -202,18 +233,21 @@ export function applyTheme(name, accent, mode) {
   R.setProperty('--muted', pal.text3);
   R.setProperty('--footer-bg', pal.bg1);
 
-  // 毛玻璃令牌：跟随明暗主题（深色用暗色玻璃，浅色用白色玻璃）
-  R.setProperty('--glass-bg', dark ? 'rgba(20,22,28,0.55)' : 'rgba(255,255,255,0.62)');
-  R.setProperty('--glass-bg-strong', dark ? 'rgba(18,20,26,0.72)' : 'rgba(255,255,255,0.78)');
-  R.setProperty('--glass-bg-soft', dark ? 'rgba(30,32,38,0.42)' : 'rgba(255,255,255,0.45)');
+  // 毛玻璃令牌（Zilux2 Frost）：白色磨砂 —— 比参考站更通透的玻璃层，自定义壁纸能透出来
+  R.setProperty('--glass-bg', dark ? 'rgba(18,20,28,0.62)' : 'rgba(255,255,255,0.62)');
+  R.setProperty('--glass-bg-strong', dark ? 'rgba(20,22,30,0.78)' : 'rgba(255,255,255,0.80)');
+  R.setProperty('--glass-bg-soft', dark ? 'rgba(24,26,34,0.46)' : 'rgba(255,255,255,0.42)');
   R.setProperty('--glass-dark', dark ? 'rgba(0,0,0,0.55)' : 'rgba(14,16,22,0.68)');
-  R.setProperty('--glass-blur', 'blur(18px) saturate(1.6)');
-  R.setProperty('--btn-bg', dark ? '#ffffff' : '#0a0a0a');
-  R.setProperty('--btn-fg', dark ? '#0a0a0a' : '#ffffff');
+  R.setProperty('--glass-blur', 'blur(24px) saturate(1.45)');
+  const onAccent = onAccentColor(pal.accent);
+  // 强调按钮实心色跟随主题强调色（替代纯黑/反白药丸；渐变由 --accent-grad 提供）
+  R.setProperty('--btn-bg', pal.accent);
+  R.setProperty('--btn-fg', onAccent);
 
   // 强调色族
   R.setProperty('--accent', pal.accent);
   R.setProperty('--accent2', pal.accent2);
+  R.setProperty('--accent-grad', `linear-gradient(135deg, ${pal.accent} 0%, ${pal.accent2} 100%)`);
   R.setProperty('--accent-dim', pal['accent-dim']);
   R.setProperty('--brand-blue', pal.accent);
   R.setProperty('--brand-blue-mid', pal['brand-blue-mid']);
@@ -222,7 +256,6 @@ export function applyTheme(name, accent, mode) {
   R.setProperty('--brand-blue-200', pal['brand-blue-200']);
   // 品牌层（brand.css）原先只会用蓝宝石色；这里把它接到主题色上，
   // 否则切到晨曦橙/苔藓绿/玫瑰粉时，页签和主按钮仍然是蓝色。
-  const onAccent = onAccentColor(pal.accent);
   R.setProperty('--accent-sapphire', pal.accent);
   R.setProperty('--accent-sapphire-bright', pal.accent2);
   R.setProperty('--accent-sky', pal.accent2);
@@ -233,42 +266,43 @@ export function applyTheme(name, accent, mode) {
   // 播放条/底栏的文字必须跟 footer 底色走（浅色主题底栏是白底，不能再用白字）
   R.setProperty('--on-footer', onAccentColor(pal.bg1));
 
-  // 工作站语义令牌（网格 / 走带 / 车道 / 轨道色板）——随明暗基底切换
+  // 工作站语义令牌（网格 / 走带 / 车道 / 轨道色板）——随明暗基底切换（浅色用中性黑网格，参考站无蓝调）
   const ws = dark ? {
-    grid: 'rgba(255,255,255,0.06)', 'grid-strong': 'rgba(255,255,255,0.13)',
-    'grid-bar': 'rgba(255,255,255,0.26)', 'row-alt': 'rgba(255,255,255,0.035)',
-    'row-line': 'rgba(255,255,255,0.05)', 'playhead': '#ff7a52',
+    grid: 'rgba(255,255,255,0.07)', 'grid-strong': 'rgba(255,255,255,0.14)',
+    'grid-bar': 'rgba(255,255,255,0.26)', 'row-alt': 'rgba(255,255,255,0.03)',
+    'row-line': 'rgba(255,255,255,0.06)', 'playhead': '#ff7a52',
     'playhead-soft': 'rgba(255,122,82,0.18)', 'sel': '#ff7a52',
-    'sel-soft': 'rgba(255,122,82,0.16)', 'tint': 'rgba(120,170,255,0.10)',
-    'tint-strong': 'rgba(120,170,255,0.22)',
-    'lane-line': 'rgba(255,255,255,0.10)', curve: '#6ea8ff',
+    'sel-soft': 'rgba(255,122,82,0.16)', 'tint': 'rgba(61,174,255,0.10)',
+    'tint-strong': 'rgba(61,174,255,0.22)',
+    'lane-line': 'rgba(255,255,255,0.10)', curve: '#3daeff',
     'note-l': '64%', 'ks-bg': 'rgba(251,191,36,0.18)', 'ks-fg': '#fbbf24', cc: '#e3b341',
-    'wave-bg': 'rgba(110,168,255,0.07)', 'wave-bar': 'rgba(110,168,255,0.35)',
+    'wave-bg': 'rgba(61,174,255,0.08)', 'wave-bar': 'rgba(61,174,255,0.35)',
     'note-fill': '#8b83f0', 'note-edge': 'rgba(0,0,0,0.42)',
   } : {
-    grid: 'rgba(15,23,42,0.08)', 'grid-strong': 'rgba(15,23,42,0.16)',
-    'grid-bar': 'rgba(15,23,42,0.28)', 'row-alt': 'rgba(15,23,42,0.035)',
-    'row-line': 'rgba(15,23,42,0.06)', 'playhead': '#ff5530',
+    grid: 'rgba(10,10,10,0.07)', 'grid-strong': 'rgba(10,10,10,0.14)',
+    'grid-bar': 'rgba(10,10,10,0.26)', 'row-alt': 'rgba(10,10,10,0.03)',
+    'row-line': 'rgba(10,10,10,0.06)', 'playhead': '#ff5530',
     'playhead-soft': 'rgba(255,85,48,0.16)', 'sel': '#ff5530',
     'sel-soft': 'rgba(255,85,48,0.14)', 'tint': 'rgba(20,86,240,0.06)',
-    'tint-strong': 'rgba(20,86,240,0.20)',
-    'lane-line': 'rgba(15,23,42,0.10)', curve: '#4f8ef7',
+    'tint-strong': 'rgba(20,86,240,0.18)',
+    'lane-line': 'rgba(10,10,10,0.10)', curve: '#1456f0',
     'note-l': '52%', 'ks-bg': 'rgba(245,158,11,0.18)', 'ks-fg': '#b45309', cc: '#d4a017',
-    'wave-bg': 'rgba(20,86,240,0.05)', 'wave-bar': 'rgba(20,86,240,0.35)',
-    'note-fill': '#8b83f0', 'note-edge': 'rgba(23,23,23,0.25)',
+    'wave-bg': 'rgba(20,86,240,0.05)', 'wave-bar': 'rgba(20,86,240,0.32)',
+    'note-fill': '#8b83f0', 'note-edge': 'rgba(10,10,10,0.22)',
   };
-  R.setProperty('--loop-region', dark ? 'rgba(110,168,255,0.14)' : 'rgba(79,142,247,0.13)');
+  R.setProperty('--loop-region', dark ? 'rgba(61,174,255,0.14)' : 'rgba(20,86,240,0.08)');
   for (const k in ws) R.setProperty('--' + k, ws[k]);
 
-  // 轨道色板：深底提亮、浅底加深，保证与背景的对比度
+  // 轨道色板：参考站品牌色系（蓝 / 青 / 紫 / 洋红 / 珊瑚 / 薄荷 / 琥珀 / 靛）；深底提亮、浅底加深
   const tracks = dark
-    ? ['#5b9cf8', '#2dd4bf', '#4ade80', '#fbbf24', '#f87171', '#c084fc', '#22d3ee', '#f472b6']
-    : ['#3b82f6', '#14b8a6', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899'];
+    ? ['#5b9cf8', '#3daeff', '#b18cff', '#f07ad0', '#ff7a52', '#2ecf9a', '#fbbf24', '#818cf8']
+    : ['#1456f0', '#0ea5e9', '#a855f7', '#ea5ec1', '#ff5530', '#1ba673', '#f59e0b', '#6366f1'];
   themeTracks = tracks;
   writeTrackColors(R);
-  R.setProperty('--vel-low', tracks[0]);
-  R.setProperty('--vel-mid', tracks[2]);
-  R.setProperty('--vel-high', tracks[3]);
+  // 力度色带：弱(青蓝) → 中(薄荷) → 强(珊瑚)，对应参考站 cyan / mint / coral
+  R.setProperty('--vel-low', dark ? '#3daeff' : '#0ea5e9');
+  R.setProperty('--vel-mid', dark ? '#2ecf9a' : '#1ba673');
+  R.setProperty('--vel-high', dark ? '#ff7a52' : '#ff5530');
 
   /* ---------- 设计 token 层（M2）----------
      ★ 为什么由这里发布，而不是写在 styles/tokens.css 里：
@@ -277,26 +311,26 @@ export function applyTheme(name, accent, mode) {
      组件从此只写 var(--t-err) 这类语义名，深浅两档自动正确 ——
      这就是那 288 处硬编码色值的归宿。 */
   const tokens = {
-    // 底色/描边/文字：直接复用调色板，避免长出第二套取值
-    't-stage': pal.bg0, 't-panel': pal.panel, 't-raised': pal.card, 't-sunken': pal.bg2,
+    // 底色/描边/文字：直接复用参考站中性色板，避免长出第二套取值
+    't-stage': pal.bg0, 't-panel': pal.bg1, 't-raised': pal.card2, 't-sunken': pal.bg2,
     't-line': pal.border, 't-line-strong': pal.border2,
     't-text': pal.text, 't-text-soft': pal.text2, 't-text-dim': pal.text3,
     // 压在饱和强调色上的文字：按强调色亮度选黑/白，兼容金色、绿色等浅强调色
     'on-accent': onAccentColor(pal.accent),
-    // 语义色：浅色档必须压深 —— 白底上 #ff6b6b 只有 2.6:1，正文可读性不达标
-    't-ok': dark ? '#3ecf8e' : '#0f7a4a',
-    't-warn': dark ? '#ffb340' : '#8a5a00',
-    't-err': dark ? '#ff6b6b' : '#c0392b',
-    't-info': dark ? '#5ac8fa' : '#0b6f9c',
-    // 抬升：深底重阴影（贴地），浅底轻阴影（不压脏白卡片）
-    'sh-1': dark ? '0 1px 2px rgba(0,0,0,.28)' : '0 1px 2px rgba(16,24,40,.05)',
-    'sh-2': dark ? '0 12px 32px rgba(0,0,0,.42)' : '0 12px 32px rgba(16,24,40,.10)',
-    'sh-3': dark ? '0 24px 64px rgba(0,0,0,.55)' : '0 24px 48px rgba(16,24,40,.14)',
+    // 语义色：浅色档压深保对比，深色档提亮（参考站 success-text #1ba673 / danger #d45656）
+    't-ok': dark ? '#3ecf8e' : '#1ba673',
+    't-warn': dark ? '#ffb340' : '#b45309',
+    't-err': dark ? '#ff6b6b' : '#d45656',
+    't-info': dark ? '#5ac8fa' : '#1456f0',
+    // 抬升：参考站三档阴影（subtle / card+atmospheric / modal）
+    'sh-1': dark ? '0 1px 2px rgba(0,0,0,.35)' : '0 1px 2px rgba(0,0,0,.04)',
+    'sh-2': dark ? '0 12px 28px -10px rgba(0,0,0,.55), 0 4px 10px -6px rgba(0,0,0,.4)' : '0 4px 6px rgba(0,0,0,.06), 0 0 22px rgba(0,0,0,.06)',
+    'sh-3': dark ? '0 16px 40px -12px rgba(0,0,0,.65), 0 4px 12px -6px rgba(0,0,0,.4)' : '0 12px 16px -4px rgba(36,36,36,.10), 0 24px 48px -12px rgba(36,36,36,.14)',
   };
-  // 七元素数据色：与 --track-* 同一套语义（图表 / 分类 / 可视化共用）；浅底加深保对比
+  // 七元素数据色：参考站品牌色板（珊瑚/琥珀/洋红/薄荷/青/紫/蓝），深浅各一档
   const dataColors = dark
-    ? ['#ff5530', '#ffb340', '#ffe066', '#3ecf8e', '#5ac8fa', '#7c6cff', '#ea5ec1']
-    : ['#c53a12', '#a15c00', '#8a6100', '#0f7a4a', '#0b6f9c', '#5138d6', '#b02a86'];
+    ? ['#ff7a52', '#fbbf24', '#f07ad0', '#3ecf8e', '#3daeff', '#b18cff', '#6ea8ff']
+    : ['#ff5530', '#d97706', '#ea5ec1', '#1ba673', '#0ea5e9', '#a855f7', '#1456f0'];
   dataColors.forEach((c, i) => { tokens['data-' + (i + 1)] = c; });
   for (const k in tokens) R.setProperty('--' + k, tokens[k]);
 }
@@ -339,18 +373,15 @@ export function loadTheme() {
   return { name, accent, mode: loadMode() };
 }
 
-/* 读取界面明暗模式（默认深色，不抢先覆盖旧版设置）：'light' | 'dark' | 'auto'
-   ★ 这里曾经只认 'dark'，别的值一律返回 'light' —— 于是「跟随系统」存进去以后：
-     ① 下面的系统偏好监听器（onPref）拿到的永远是 'light'，系统切深色时直接 return，
-        设置页里那个"系统变了会自动跟上"的承诺根本没生效；
-     ② 设置面板打开时 form.mode 被写成 'light'，用户选的「跟随系统」看着就变成了「浅色」，
-        再保存一次就真的被覆盖掉。
-     现在原样返回 'auto'，由 resolveMode() 在应用主题时落地成实际明暗。 */
+/* 读取界面明暗模式：'light' | 'dark' | 'auto'
+   ★ 'auto' 必须原样返回：下面的系统偏好监听器与设置面板都靠它落地成实际明暗
+     （曾因只认 'dark'/'light' 导致「跟随系统」失效）。
+   2026-12 重新设计：新安装默认浅色（参考站白画布 + 墨色药丸）；用户显式存过的值照旧优先。 */
 export function loadMode() {
   try {
     const m = localStorage.getItem(LS_MODE);
-    return (m === 'light' || m === 'auto') ? m : 'dark';
-  } catch (e) { return 'dark'; }
+    return (m === 'light' || m === 'dark' || m === 'auto') ? m : 'light';
+  } catch (e) { return 'light'; }
 }
 // 切换明暗模式：应用 + 持久化
 export function setMode(mode) {

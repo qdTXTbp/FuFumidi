@@ -1,0 +1,803 @@
+/* ============================================================
+   FuFumidi · 全局动效层（motion.css）
+   ------------------------------------------------------------
+   2026-12-26 重做：动效语言对齐参考站 smart-classroom-next
+   （src/lib/motion.js + src/index.css），规则只有三条：
+
+     1. 所有过渡由阻尼弹簧推导：core/motion.js 把 stiffness/damping/mass
+        采样成 CSS linear() 曲线，写进 --spring-ease-* / --spring-dur-*；
+        本文件只引用变量，不写死时长与贝塞尔。
+     2. 每一次交互都有反馈：悬停（抬升/变色/图标微弹）、按压（scale）、
+        聚焦（光圈展开）、页签切换（滑动胶囊）、列表入场（错落揭示）、
+        弹窗/菜单/Toast 开合（弹簧进出）、主题切换（全界面颜色过渡）。
+     3. 只动 transform / opacity / filter / scale：不触发布局，不掉帧。
+
+   加载顺序：main.ts 在 styles.css / typography.css / controls.css / brand.css
+   之后引入本文件，因此同名选择器以本文件为准。
+   ============================================================ */
+
+/* ---------- 0. 兜底 token（JS 未执行时；运行期由 core/motion.js 内联覆盖） ---------- */
+:root {
+  --dur-fast: var(--motion-fast, 280ms);
+  --dur-base: var(--motion-base, 380ms);
+  --dur-slow: var(--motion-slow, 500ms);
+  --dur-page: var(--motion-base, 380ms);
+  --ease-standard: var(--ease-out, cubic-bezier(0.22, 0.8, 0.36, 1));
+  --ease-emphasized: var(--ease-spring, cubic-bezier(0.2, 0.9, 0.3, 1.18));
+  --ease-decelerate: var(--ease-out, cubic-bezier(0.22, 0.8, 0.36, 1));
+}
+
+/* ============================================================
+   1. 全局关键帧库
+   ============================================================ */
+@keyframes fu-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fu-reveal-up {
+  from { opacity: 0; transform: translate3d(0, 16px, 0); filter: blur(6px); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+@keyframes fu-reveal-down {
+  from { opacity: 0; transform: translate3d(0, -12px, 0); filter: blur(6px); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+@keyframes fu-reveal-scale {
+  from { opacity: 0; transform: scale(0.96); filter: blur(4px); }
+  to   { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+@keyframes fu-slide-in-right {
+  from { opacity: 0; transform: translate3d(20px, 0, 0); filter: blur(6px); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+@keyframes fu-slide-in-left {
+  from { opacity: 0; transform: translate3d(-16px, 0, 0); filter: blur(6px); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0); }
+}
+@keyframes fu-pop-in {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.96); filter: blur(6px); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0); }
+}
+@keyframes fu-pop-bouncy {
+  0%   { opacity: 0; transform: scale(0.84); }
+  100% { opacity: 1; transform: scale(1); }
+}
+/* 退场（音游原生 dialog 等需要自己补 leave 的浮层） */
+@keyframes fu-pop-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.96); }
+}
+@keyframes fu-toast-in {
+  from { opacity: 0; transform: translate3d(0, -14px, 0) scale(0.94); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes fu-row-in {
+  from { opacity: 0; transform: translate3d(-8px, 0, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes fu-num-flip {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes fu-shimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes fu-pulse-soft {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.55; transform: scale(0.86); }
+}
+@keyframes fu-overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fu-overlay-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes fu-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50%      { transform: translate3d(0, -4px, 0); }
+}
+@keyframes fu-spin { to { transform: rotate(360deg); } }
+@keyframes fu-ind-in {
+  from { opacity: 0; transform: scaleY(0.4); }
+  to   { opacity: 1; transform: scaleY(1); }
+}
+
+/* ============================================================
+   2. 工具类 & 错落揭示（对应参考站 REVEAL_UP / REVEAL_LIST / pressable）
+   ============================================================ */
+.fu-reveal { animation: fu-fade-in var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards; }
+.fu-reveal-up { animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards; }
+.fu-reveal-down { animation: fu-reveal-down var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards; }
+.fu-reveal-scale { animation: fu-reveal-scale var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards; }
+.fu-slide-in-right { animation: fu-slide-in-right var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards; }
+.fu-slide-in-left { animation: fu-slide-in-left var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards; }
+.fu-pop { animation: fu-pop-bouncy var(--spring-dur-bouncy, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)) backwards; }
+
+/* 列表容器：子项按 55ms 错落入场（对应参考站 staggerChildren: 0.055） */
+.fu-stagger > * {
+  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
+}
+.fu-stagger > :nth-child(1) { animation-delay: 0ms; }
+.fu-stagger > :nth-child(2) { animation-delay: 55ms; }
+.fu-stagger > :nth-child(3) { animation-delay: 110ms; }
+.fu-stagger > :nth-child(4) { animation-delay: 165ms; }
+.fu-stagger > :nth-child(5) { animation-delay: 220ms; }
+.fu-stagger > :nth-child(6) { animation-delay: 275ms; }
+.fu-stagger > :nth-child(7) { animation-delay: 330ms; }
+.fu-stagger > :nth-child(8) { animation-delay: 385ms; }
+.fu-stagger > :nth-child(9) { animation-delay: 440ms; }
+.fu-stagger > :nth-child(10) { animation-delay: 495ms; }
+.fu-stagger > :nth-child(n+11) { animation-delay: 550ms; }
+.fu-stagger > [style*="--fu-i"] { animation-delay: calc(var(--fu-i) * 55ms); }
+
+/* 按压 / 抬升 / 图标微弹 / 下划线链接 / 等宽数字（参考站同名工具类） */
+.fu-pressable { transition: transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)); }
+.fu-pressable:active { transform: scale(0.97); }
+.fu-lift {
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
+  will-change: transform;
+}
+.fu-lift:hover { transform: translate3d(0, -3px, 0); box-shadow: var(--sh-2); }
+.fu-lift:active { transform: translate3d(0, -1px, 0); }
+.fu-icon-pop { transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)); }
+.fu-icon-pop:hover { transform: scale(1.15) rotate(-4deg); }
+.fu-tnum { font-variant-numeric: tabular-nums; }
+.fu-link-underline { position: relative; }
+.fu-link-underline::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: -2px;
+  width: 100%;
+  height: 1.5px;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: right center;
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
+}
+.fu-link-underline:hover::after { transform: scaleX(1); transform-origin: left center; }
+.fu-pulse-soft { animation: fu-pulse-soft 1.8s var(--spring-ease-base, var(--ease-standard)) infinite; }
+.fu-float { animation: fu-float 3.2s var(--spring-ease-base, var(--ease-standard)) infinite; }
+.fu-shimmer {
+  background-size: 200% 100%;
+  animation: fu-shimmer 1.5s linear infinite;
+}
+
+/* ============================================================
+   3. 全局交互层 —— 每一次交互都有动画
+   ============================================================ */
+
+/* 3.1 所有可点元素统一走弹簧过渡（覆盖组件内零散的 duration/曲线写法）。
+   同时列出既有类名：styles.css 的旧规则用 `.btn { … !important }` 更高优先级压住了元素选择器，
+   这里以同等优先级 + 后加载覆盖，并把 scale 补进过渡属性（否则按压缩放是瞬跳的）。 */
+button,
+a,
+[role="button"],
+[role="tab"],
+[role="menuitem"],
+summary,
+select,
+.btn, .et-btn, .icon-btn, .chip-btn, .tp-btn, .tp-play, .tab, .ov-tab, .gp-tab, .rc-tab, .pc-tab,
+.rail-item, .rail-tool, .rail-logo, .side-act, .song-tab, .pl-item, .song-item, .tr-mode, .tr-pill,
+.guide-btn, .thm-card, .cmd-item, .plg-item, .tr-adv-head, .sep-item {
+  transition-property: color, background-color, border-color, box-shadow, transform, scale, opacity, filter !important;
+  transition-duration: var(--spring-dur-fast, var(--dur-fast)) !important;
+  transition-timing-function: var(--spring-ease-fast, var(--ease-standard)) !important;
+}
+
+/* 3.2 按压反馈：统一微缩（独立 scale 属性，与 hover 的 translate 叠加不冲突） */
+button:not(:disabled):active,
+[role="button"]:not([aria-disabled="true"]):active,
+a[href]:active,
+summary:active {
+  scale: 0.96;
+}
+/* 旧版用 transform: scale 的按压清单改为 transform:none，避免与 scale 相乘过度缩小 */
+.btn:active, .et-btn:active, .icon-btn:active, .chip-btn:active, .tp-btn:active,
+.tp-play:active, .dl-bar:active,
+.nav-item:active, .tab:active, .ov-tab:active, .thm-card:active, .guide-btn:active,
+.home-card:active, .song-item:active, .cmd-item:active, .mix-track:active,
+.pb-track:active, .plg-item:active, .macro-item:active, .ks-row:active,
+.tr-mode:active, .tr-pill:active, .tr-adv-head:active, .sep-item:active {
+  transform: none;
+}
+/* 非 button 元素的可点卡片 / 列表行 / 页签也补上同样的按压缩放 */
+.song-item:active, .pl-item:active, .home-card:active, .thm-card:active, .plg-item:active,
+.cmd-item:active, .guide-btn:active, .res-card:active, .sf-card:active, .vm-card:active,
+.pv-card:active, .tr-card:active, .tr-drop-card:active, .tr-mode:active, .tr-pill:active,
+.ve-card:active, .stat-card:active, .az-card:active, .viz-card:active, .about-card:active,
+.sc-card:active, .sf-tile:active, .mix-track:active, .mt-row:active, .lyr-row:active,
+.song-tab:active, .rail-item:active, .rail-tool:active, .rail-logo:active, .side-act:active,
+.st-menu-item:active, .pb-pop-jump:active, .pb-pop-del:active, .tc-dock:active,
+.pc-tab:active, .rc-tab:active, .gp-tab:active {
+  scale: 0.96;
+}
+/* 3.2b 大卡片不参与按压缩放：卡片是「面」不是按钮，整块缩 0.96 会让内容跟着抖、像误触。
+   按压反馈只留给按钮 / 页签 / 图标这类小目标；卡片靠边框、底色和阴影的 hover 变化反馈即可。
+   用 !important 压过上面 button:not(:disabled):active 的 0.96（那条选择器优先级更高）。 */
+:is(.card, [class*="-card"], .tr-mode, .sf-tile, .plg-item):active {
+  scale: 1 !important;
+}
+
+/* 3.3 图标微弹（悬停时图标放大并轻微旋转，对应参考站 .icon-pop） */
+.icon-btn svg, .btn svg, .tp-btn svg, .rail-tool svg, .rail-item svg,
+.chip-btn svg, .side-act svg, .st-tool svg, .st-arrow svg, .tc-dock svg {
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized));
+}
+.icon-btn:hover svg, .btn:hover svg, .rail-tool:hover svg, .rail-item:hover svg,
+.chip-btn:hover svg, .side-act:hover svg, .st-tool:hover svg, .tc-dock:hover svg {
+  transform: scale(1.12) rotate(-4deg);
+}
+
+/* 3.3b 拖放区图标：悬停微弹（转录 / 转换的上传入口） */
+.td-ic {
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)),
+              background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+.tr-drop-card:hover .td-ic { transform: scale(1.08) rotate(-3deg); }
+
+/* 3.4 输入控件：聚焦光圈以缓动曲线展开 */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+textarea,
+select {
+  transition: border-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+textarea:focus,
+select:focus {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--hairline));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+input[type="checkbox"], input[type="radio"] {
+  cursor: pointer;
+  transition: transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+input[type="checkbox"]:active, input[type="radio"]:active { transform: scale(0.86); }
+/* 勾选瞬间的回弹（自定义开关已有滑块回弹；原生 checkbox / radio 靠这一下补上） */
+@keyframes fu-check-pop { 0% { transform: scale(0.82); } 60% { transform: scale(1.14); } 100% { transform: scale(1); } }
+input[type="checkbox"]:checked, input[type="radio"]:checked {
+  animation: fu-check-pop var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-bouncy, var(--ease-emphasized));
+}
+
+/* 3.5 开关：滑块带回弹（对应参考站 [role=switch] 过渡） */
+.switch-row span {
+  transition: background-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              border-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
+}
+.switch-row span::after {
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)),
+              scale var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+.switch-row:hover span::after { scale: 1.06; }
+.switch-row:active span::after { scale: 1.16; }
+
+/* 3.6 滑块手柄反馈 */
+input[type="range"]::-webkit-slider-thumb { transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)); }
+input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.08); }
+input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
+
+/* 3.7 进度条 / 填充条：数值变化走弹簧补间 */
+.pfill, .conv-progress .pfill, .tr-batch-bar i, .tb-bar i, .b-bar i, .gpu-bar-fill,
+.dl-pbar i, .tc-bar i, .sc-prog-bar, .xbe-pbar i, .sf-tile-fill, .sc-cmp-progress i,
+.wp-import-progress i, .guide-progress i, .tr-progress i, .pb-progress i {
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              width var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              background-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
+}
+
+/* 3.8 卡片抬升（悬停 -3px + 浮起阴影；按压回落到 -1px，对应参考站 .card-hover） */
+.home-card, .thm-card, .plg-item, .res-card, .sf-card, .vm-card, .pv-card, .tr-card,
+.tr-drop-card, .tr-mode, .tr-pill, .ve-card, .stat-card, .az-card, .viz-card,
+.about-card, .sc-card, .sf-tile, .panel-card, .card {
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              border-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+.home-card:hover, .thm-card:hover, .plg-item:hover, .res-card:hover, .sf-card:hover,
+.vm-card:hover, .pv-card:hover, .tr-card:hover, .tr-drop-card:hover, .about-card:hover,
+.sc-card:hover, .sf-tile:hover, .ve-card:hover {
+  transform: translate3d(0, -3px, 0);
+  box-shadow: var(--sh-2);
+}
+.tr-mode:hover, .tr-pill:hover { transform: translate3d(0, -2px, 0); box-shadow: var(--sh-2); }
+.az-card:hover, .stat-card:hover, .viz-card:hover { transform: translate3d(0, -2px, 0); box-shadow: var(--sh-2); }
+.home-card:hover, .about-card:hover, .sc-card:hover { border-color: color-mix(in srgb, var(--accent-sky) 28%, var(--hairline)); }
+
+/* 3.9 列表行悬停微移（沿用旧版方向，过渡改用弹簧）
+   ★ .song-item 不参与横向微移：它在 overflow-y:auto 的侧栏曲目列表里，translateX(2px) 会把
+     scrollWidth 撑大出 2px → 底部冒出一条横向滚动条；鼠标移到滚动条上又离开行 → 行回弹、
+     滚动条消失 → :hover 再次命中，来回闪烁。曲目行的悬停反馈改用背景/描边（brand.css）。 */
+.pl-item:hover, .mt-row:hover, .lyr-row:hover, .mix-track:hover { transform: translate3d(2px, 0, 0); }
+
+/* 3.10 页签 / 胶囊：悬停轻微上浮，切换由滑动胶囊补间（见第 7 节） */
+.gp-tab:hover, .rc-tab:hover, .pc-tab:hover, .ov-tab:hover { transform: translate3d(0, -1px, 0); }
+
+/* 3.11 骨架屏 / 循环动效统一曲线 */
+.skeleton, .pc-skel i, .ds-card.down .ds-bar-mini i { animation-timing-function: linear; }
+
+/* 3.12 焦点环：出现时自身也有过渡 */
+:focus-visible {
+  outline: 2px solid var(--accent-sky, var(--accent));
+  outline-offset: 2px;
+  transition: outline-offset var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+
+/* ============================================================
+   4. 弹层 / 菜单 / Toast（进出场都用弹簧曲线）
+   ============================================================ */
+
+/* 4.1 遮罩与卡片直接入场（未包 Transition 的组件内弹窗也能获得入场动效） */
+.overlay, .ed-modal-mask, .mx-overlay, .ap-mask, .plugin-host-mask, .pc-mask, .event-mask, .ime-scrim {
+  animation: fu-overlay-in var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)) backwards;
+}
+.overlay-card, .ed-modal, .mx-card, .mx-panel, .guide-card, .cmd-palette, .rep-card, .pv-card-pop,
+.event-box, .pc-dlg, .plugin-host-card, .cl-card, .lang-welcome-card, .academy, .ime {
+  animation: fu-pop-in var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)) backwards;
+}
+
+/* 4.2 Vue <Transition name="ov">：带模糊对焦的退场 + 胶囊回弹入场 */
+.ov-enter-active, .ov-leave-active {
+  transition: opacity var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
+}
+.ov-leave-active { transition-duration: var(--spring-dur-fast, var(--dur-fast)); }
+.ov-enter-from, .ov-leave-to { opacity: 0; }
+.ov-enter-active .overlay-card, .ov-leave-active .overlay-card,
+.ov-enter-active .ed-modal, .ov-leave-active .ed-modal,
+.ov-enter-active .guide-card, .ov-leave-active .guide-card,
+.ov-enter-active .cmd-palette, .ov-leave-active .cmd-palette,
+.ov-enter-active .mx-card, .ov-leave-active .mx-card,
+.ov-enter-active .rep-card, .ov-leave-active .rep-card,
+.ov-enter-active .pv-card, .ov-leave-active .pv-card,
+.ov-enter-active .preset-mgr-card, .ov-leave-active .preset-mgr-card,
+.ov-enter-active .settings-card, .ov-leave-active .settings-card,
+.ov-enter-active .cl-card, .ov-leave-active .cl-card,
+.ov-enter-active .lang-welcome-card, .ov-leave-active .lang-welcome-card,
+.ov-enter-active .event-box, .ov-leave-active .event-box,
+.ov-enter-active .pc-dlg, .ov-leave-active .pc-dlg,
+.ov-enter-active .plugin-host-card, .ov-leave-active .plugin-host-card,
+.ov-enter-active .pl-ctx-menu, .ov-leave-active .pl-ctx-menu,
+.ov-enter-active .ctx-menu, .ov-leave-active .ctx-menu,
+.ov-enter-active .ime, .ov-leave-active .ime,
+.ov-enter-active .ap-drawer, .ov-leave-active .ap-drawer {
+  transition: opacity var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)),
+              transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)),
+              filter var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
+}
+.ov-leave-active .overlay-card, .ov-leave-active .ed-modal, .ov-leave-active .guide-card,
+.ov-leave-active .cmd-palette, .ov-leave-active .mx-card, .ov-leave-active .rep-card,
+.ov-leave-active .pv-card, .ov-leave-active .preset-mgr-card, .ov-leave-active .settings-card,
+.ov-leave-active .cl-card, .ov-leave-active .lang-welcome-card, .ov-leave-active .event-box,
+.ov-leave-active .pc-dlg, .ov-leave-active .plugin-host-card, .ov-leave-active .pl-ctx-menu,
+.ov-leave-active .ctx-menu, .ov-leave-active .ap-drawer, .ov-leave-active .ime {
+  transition-duration: var(--spring-dur-fast, var(--dur-fast));
+}
+.ov-enter-from .overlay-card, .ov-leave-to .overlay-card,
+.ov-enter-from .ed-modal, .ov-leave-to .ed-modal,
+.ov-enter-from .guide-card, .ov-leave-to .guide-card,
+.ov-enter-from .cmd-palette, .ov-leave-to .cmd-palette,
+.ov-enter-from .mx-card, .ov-leave-to .mx-card,
+.ov-enter-from .rep-card, .ov-leave-to .rep-card,
+.ov-enter-from .pv-card, .ov-leave-to .pv-card,
+.ov-enter-from .preset-mgr-card, .ov-leave-to .preset-mgr-card,
+.ov-enter-from .settings-card, .ov-leave-to .settings-card,
+.ov-enter-from .cl-card, .ov-leave-to .cl-card,
+.ov-enter-from .lang-welcome-card, .ov-leave-to .lang-welcome-card,
+.ov-enter-from .event-box, .ov-leave-to .event-box,
+.ov-enter-from .pc-dlg, .ov-leave-to .pc-dlg,
+.ov-enter-from .plugin-host-card, .ov-leave-to .plugin-host-card,
+.ov-enter-from .pl-ctx-menu, .ov-leave-to .pl-ctx-menu,
+.ov-enter-from .ctx-menu, .ov-leave-to .ctx-menu,
+.ov-enter-from .ime, .ov-leave-to .ime,
+.ov-enter-from .ap-drawer, .ov-leave-to .ap-drawer {
+  opacity: 0;
+  transform: translate3d(0, 12px, 0) scale(0.96);
+  filter: blur(6px);
+}
+/* 右侧抽屉退场向右滑回，而不是往下掉 */
+.ov-enter-from .ap-drawer, .ov-leave-to .ap-drawer {
+  transform: translate3d(28px, 0, 0);
+  filter: none;
+}
+
+/* 4.3 下拉菜单 / 浮层弹出（v-if 直接挂载或 <Transition name="mnu">） */
+.st-menu, .pb-pop, .lib-filter-pop, .menu-pop, .pl-ctx-menu, .ctx-menu, .ed-pop,
+.arr-ctx, .tk-menu, .clip-ctx, .ctx-menu.ctx-sub-fixed {
+  transform-origin: top center;
+  animation: fu-pop-in var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-bouncy, var(--ease-emphasized)) backwards;
+}
+.mnu-enter-active, .mnu-leave-active {
+  transition: opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-bouncy, var(--ease-emphasized)) !important;
+  transform-origin: top center;
+}
+.mnu-enter-from, .mnu-leave-to { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.96); }
+
+/* 4.4 通用 fade 过渡（TaskCenter 面板等）：稍带位移与模糊 */
+.fade-enter-active, .fade-leave-active {
+  transition: opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-base, var(--ease-standard)),
+              filter var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+.fade-enter-from, .fade-leave-to { opacity: 0; transform: translate3d(0, 6px, 0); filter: blur(4px); }
+.fade-move { transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)); }
+
+/* 4.5 Toast：由 App.vue 的 <Transition name="toast"> 负责进出场 */
+.toast { animation: none; }
+.toast-enter-active {
+  transition: opacity var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)),
+              transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized));
+}
+.toast-leave-active {
+  transition: opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+.toast-enter-from { opacity: 0; transform: translate3d(0, -14px, 0) scale(0.94); }
+.toast-leave-to { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.96); }
+
+/* 4.6 外观抽屉：从右侧滑入 */
+
+/* 4.6b 任务中心覆盖式抽屉：遮罩淡入淡出 + 面板弹簧右滑（轻微过冲），退场更快。
+   ★ 以前 .tc-panel 还挂了 fu-slide-in-right keyframes，和 Vue 的 fade 过渡同时改 transform/opacity/filter，
+     两种时序互相打架、再加上宽屏下它占 work-area 第二列会把主区瞬间挤窄 → 看起来就是「生硬地弹一下」。 */
+.tc-drawer-enter-active {
+  transition: transform 460ms cubic-bezier(.22, 1.16, .36, 1),
+              opacity 280ms var(--spring-ease-soft, ease),
+              filter 320ms var(--spring-ease-soft, ease);
+  will-change: transform, opacity;
+}
+.tc-drawer-leave-active {
+  transition: transform 280ms cubic-bezier(.4, 0, .2, 1),
+              opacity 200ms var(--spring-ease-soft, ease),
+              filter 220ms var(--spring-ease-soft, ease);
+  will-change: transform, opacity;
+}
+.tc-drawer-enter-from { opacity: 0; transform: translate3d(38px, 0, 0) scale(0.985); filter: blur(5px); }
+.tc-drawer-leave-to { opacity: 0; transform: translate3d(26px, 0, 0) scale(0.992); filter: blur(3px); }
+.tc-fade-enter-active { transition: opacity 260ms var(--spring-ease-soft, ease); }
+.tc-fade-leave-active { transition: opacity 200ms var(--spring-ease-soft, ease); }
+.tc-fade-enter-from, .tc-fade-leave-to { opacity: 0; }
+
+/* 4.7 音游原生 <dialog>（showModal 时播放入场；RhythmDialog 关前挂 .is-closing 播退场）
+   与整屏舞台 / 结算：挂载与退出都走 fade+scale，不再硬切 */
+.rh-dialog[open] { animation: fu-pop-in var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)) backwards; }
+.rh-dialog[open]::backdrop { animation: fu-overlay-in var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)) backwards; }
+.rh-dialog.is-closing { animation: fu-pop-out var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)) forwards; }
+.rh-dialog.is-closing::backdrop { animation: fu-overlay-out var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)) forwards; }
+.rh-fade-enter-active, .rh-fade-leave-active {
+  transition: opacity var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-page-in, var(--ease-standard));
+}
+.rh-fade-enter-from { opacity: 0; transform: scale(1.015); }
+.rh-fade-leave-to { opacity: 0; transform: scale(0.992); }
+.tc-item {
+  transition: transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              border-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+}
+.tc-item:hover { transform: translate3d(0, -1px, 0); box-shadow: var(--sh-1); }
+
+/* ============================================================
+   5. 视图与分组页签切换（App.vue / ViewMusic / ViewViews / ViewTranscode / ViewResources）
+   ============================================================ */
+.view-enter-active {
+  transition: opacity var(--spring-dur-page-in, var(--dur-page)) var(--spring-ease-page-in, var(--ease-standard)),
+              transform var(--spring-dur-page-in, var(--dur-page)) var(--spring-ease-page-in, var(--ease-standard)),
+              filter var(--spring-dur-page-in, var(--dur-page)) var(--spring-ease-page-in, var(--ease-standard));
+  will-change: opacity, transform, filter;
+  backface-visibility: hidden;
+}
+.view-enter-from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.996); filter: blur(6px); }
+.view-leave-active {
+  transition: opacity var(--spring-dur-page-out, var(--dur-fast)) var(--spring-ease-page-out, var(--ease-standard)),
+              transform var(--spring-dur-page-out, var(--dur-fast)) var(--spring-ease-page-out, var(--ease-standard)),
+              filter var(--spring-dur-page-out, var(--dur-fast)) var(--spring-ease-page-out, var(--ease-standard));
+  will-change: opacity, transform, filter;
+  backface-visibility: hidden;
+}
+.view-leave-to { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.996); filter: blur(4px); }
+/* 常驻页签的分组页只淡入淡出，避免页签栏随页面位移 */
+.group-page.view-enter-from, .group-page.view-leave-to { transform: none; filter: none; }
+
+.group-tab-enter-active, .group-tab-leave-active {
+  transition: opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
+              filter var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+  will-change: opacity, transform, filter;
+}
+.group-tab-enter-from { opacity: 0; transform: translate3d(0, 6px, 0); filter: blur(4px); }
+.group-tab-leave-to { opacity: 0; transform: translate3d(0, -4px, 0); filter: blur(4px); }
+
+/* ============================================================
+   6. 内容入场（首屏 / 切换时错落揭示；只覆盖旧 item-in，复用旧延迟变量）
+   ============================================================ */
+.home-card, .mix-track, .plg-item, .stat-card, .az-card, .viz-card, .score-block,
+.tr-batch-item, .tr-mode, .tr-pill, .thm-card, .gp-tab, .rc-tab, .song-tab,
+.pl-item, .sf-tile, .field-row, .ve-card, .tr-card, .tr-drop-card, .guide-card, .cmd-item {
+  animation-name: fu-reveal-up;
+  animation-duration: var(--spring-dur-base, var(--dur-base));
+  animation-timing-function: var(--spring-ease-base, var(--ease-standard));
+  animation-fill-mode: backwards;
+}
+/* 侧栏曲目可能有上百条：保持旧版只让前 12 条入场，避免首屏开长动画 */
+.song-item:nth-child(-n+12) {
+  animation-name: fu-reveal-up;
+  animation-duration: var(--spring-dur-base, var(--dur-base));
+  animation-timing-function: var(--spring-ease-base, var(--ease-standard));
+  animation-fill-mode: backwards;
+}
+.page-head, .home-head {
+  animation: fu-reveal-down var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
+}
+.gp-tab { animation-name: fu-reveal-scale; }
+.song-tab { animation-name: fu-reveal-scale; animation-duration: var(--spring-dur-fast, var(--dur-fast)); }
+
+/* 6.1 工作台六个子页（编辑/歌词/分析/编排/调教/翻唱）切换：KeepAlive 重新插入时触发入场 */
+.studio-host > .edit-view, .studio-host > .lyrics-view, .studio-host > .page,
+.studio-host > .arrange-page, .studio-host > .sing-page, .studio-host > .cv-wrap {
+  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
+}
+/* 6.2 资源中心 / 插件中心子页（按 :key 重挂载）切换入场 */
+.rc-tab-content, .rc-page, .pc-inst-list, .pc-inst-card {
+  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
+}
+/* 6.3 面板内的页签内容 / 展开详情：Vue 重新挂载或 v-show 重新显示时播一次揭示
+   （设置分区、外观分区、音游各页、轨道属性、声库双面板、任务详情、Toast 详情、演唱内嵌面板、引导步骤） */
+.ap-sec, .profiles, .settings-body > *, .rh-body > *, .tprops > div:not(.tabs), .vb-wave, .vb-oto-grid, .vb-table-wrap,
+.tc-detail, .toast-detail, .singdlg, .pl-new, .guide-step {
+  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
+}
+
+/* ============================================================
+   7. 滑动胶囊指示器（v-slide-tabs 指令，样式对齐参考站 layoutId="nav-active"）
+   ============================================================ */
+.fu-slide-tabs { position: relative; }
+/* .group-tabs 自身是 sticky，保持定位模型不变 */
+.group-tabs.fu-slide-tabs { position: sticky; }
+/* 2026-12 重新设计 → Zilux2 Frost：指示器改成「主题强调渐变药丸」（accent → accent2 渐变白字，
+   不再是墨色黑底）；小圆角/侧栏组用主题色淡染胶囊。 */
+.fu-tab-ind {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 0;
+  height: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  opacity: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  background: var(--accent-grad, var(--accent));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
+  transform: translate3d(0, 0, 0);
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              width var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              height var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
+  will-change: transform, width, height;
+}
+.fu-tab-ind.is-ready { opacity: 1; }
+.fu-slide-tabs > .gp-tab,
+.fu-slide-tabs > .rc-tab,
+.fu-slide-tabs > .pc-tab,
+.fu-slide-tabs > .rail-item,
+.fu-slide-tabs > .ov-tab {
+  position: relative;
+  z-index: 1;
+}
+/* 激活项自身不再画底/描边/下划线 —— 交给会滑动的强调胶囊，文字用反色 token */
+.fu-slide-tabs > .gp-tab.on,
+.fu-slide-tabs > .rc-tab.on {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--on-accent) !important;
+}
+.fu-slide-tabs > .gp-tab.on:hover,
+.fu-slide-tabs > .rc-tab.on:hover { background: transparent !important; color: var(--on-accent) !important; }
+.fu-slide-tabs > .pc-tab.on {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 7.1 实色胶囊（设置面板页签）：--ind=solid，主题强调渐变胶囊 */
+.fu-slide-tabs[data-ind="solid"] > .fu-tab-ind {
+  border-color: transparent;
+  background: var(--accent-grad, var(--accent));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.settings-tabs.fu-slide-tabs > .ov-tab.active { background: transparent !important; color: var(--on-accent) !important; }
+.settings-tabs.fu-slide-tabs > .ov-tab.active:hover { background: transparent !important; color: var(--on-accent) !important; }
+
+/* 7.2 柔和胶囊（插件中心双页签 / 任务中心筛选）：--ind=soft，主题强调色淡染无描边 */
+.fu-slide-tabs[data-ind="soft"] > .fu-tab-ind {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: none;
+}
+.pc-tabs.fu-slide-tabs > .pc-tab.on { color: var(--accent) !important; }
+
+/* 7.3 主导航竖排（PrimaryRail）：主题强调渐变圆角药丸 + 隐藏左侧指示条 */
+.rail-items.fu-slide-tabs > .fu-tab-ind {
+  border-radius: var(--r-md);
+  border-color: transparent;
+  background: var(--accent-grad, var(--accent));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.rail-items.fu-slide-tabs > .rail-item.on {
+  background: transparent;
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.rail-items.fu-slide-tabs > .rail-item.on:hover { background: transparent; color: var(--on-accent); }
+.rail-items.fu-slide-tabs > .rail-item.on::before { display: none; }
+.rail-items.fu-slide-tabs > .rail-item.on .rail-label { font-weight: 600; }
+
+/* 7.4 曲目标签（SongTabs）：主题强调渐变药丸在标签间滑动 */
+.st-scroll.fu-slide-tabs { position: relative; }
+.st-scroll.fu-slide-tabs > .song-tab { position: relative; z-index: 1; }
+.fu-slide-tabs[data-ind="tab"] > .fu-tab-ind {
+  border-radius: var(--r-pill);
+  border-color: transparent;
+  background: var(--accent-grad, var(--accent));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.st-scroll.fu-slide-tabs > .song-tab.on {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--on-accent) !important;
+}
+.st-scroll.fu-slide-tabs > .song-tab.on:hover { background: transparent !important; color: var(--on-accent) !important; }
+.st-scroll.fu-slide-tabs > .song-tab.on .st-close:hover { background: color-mix(in srgb, var(--on-accent) 18%, transparent); color: var(--on-accent); }
+.st-scroll.fu-slide-tabs > .fu-tab-ind { transition-duration: var(--spring-dur-fast, var(--dur-fast)); }
+
+/* 7.5 任务中心筛选页签：小圆角主题色淡染胶囊 */
+.tc-tabs.fu-slide-tabs > .fu-tab-ind {
+  border-color: transparent;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: none;
+}
+.tc-tabs.fu-slide-tabs > button { position: relative; z-index: 1; }
+.tc-tabs.fu-slide-tabs > button.on { background: transparent !important; color: var(--accent); }
+
+/* 7.5b 侧栏智能视图 / 歌单：主题色淡染胶囊在四项/多个歌单间滑动 */
+.pl-grid.fu-slide-tabs > .fu-tab-ind,
+.pl-playlist-scroll.fu-slide-tabs > .fu-tab-ind {
+  border-color: transparent;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: none;
+}
+.pl-grid.fu-slide-tabs > .pl-item,
+.pl-playlist-scroll.fu-slide-tabs > .pl-item { position: relative; z-index: 1; }
+.pl-grid.fu-slide-tabs > .pl-item.on,
+.pl-playlist-scroll.fu-slide-tabs > .pl-item.on { background: transparent; }
+
+/* 7.6 滚动容器里的胶囊：页签被切到视口外时仍按内容坐标滑动 */
+.group-tabs.fu-slide-tabs { overflow-x: auto; }
+
+/* 7.7 外观抽屉：顶部页签（强调渐变药丸）+ 分段控件（白色滑块） */
+.ap-tabs.fu-slide-tabs { border-radius: var(--r-pill); }
+.ap-tabs.fu-slide-tabs > button { position: relative; z-index: 1; border-radius: var(--r-pill); }
+.ap-tabs.fu-slide-tabs > button.on { background: transparent !important; color: var(--on-accent) !important; box-shadow: none !important; }
+
+.ap-modes.fu-slide-tabs > .fu-tab-ind,
+.ap-seg.fu-slide-tabs > .fu-tab-ind,
+.ap-wp-tabs.fu-slide-tabs > .fu-tab-ind,
+.insp-tabs.fu-slide-tabs > .fu-tab-ind,
+.rh-seg.fu-slide-tabs > .fu-tab-ind {
+  border-color: transparent;
+  background: var(--surface);
+  box-shadow: var(--sh-1);
+}
+.ap-modes.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-sm); }
+.ap-seg.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-xs); }
+.insp-tabs.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-sm); box-shadow: var(--sh-1); }
+.rh-seg.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-sm); box-shadow: 0 1px 3px color-mix(in srgb, var(--rh-shadow, var(--ink)) 7%, transparent); }
+
+.ap-modes.fu-slide-tabs > button,
+.ap-seg.fu-slide-tabs > button,
+.insp-tabs.fu-slide-tabs > button,
+.rh-seg.fu-slide-tabs > button { position: relative; z-index: 1; }
+.ap-modes.fu-slide-tabs > button.on,
+.ap-seg.fu-slide-tabs > button.on,
+.insp-tabs.fu-slide-tabs > .insp-tab.on { background: transparent !important; box-shadow: none !important; }
+.ap-seg.fu-slide-tabs > button.on { color: var(--text); }
+.rh-seg.fu-slide-tabs > button[aria-pressed="true"] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* 7.8 编辑器视图切换（钢琴 / 鼓组 / 乐谱）：强调渐变药丸滑动 */
+.ed-view-switch.fu-slide-tabs > .fu-tab-ind { background: var(--accent-grad, var(--accent)); border-color: transparent; border-radius: var(--r-md); }
+.ed-view-switch.fu-slide-tabs > .et-btn { position: relative; z-index: 1; }
+.ed-view-switch.fu-slide-tabs > .et-btn.active {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--on-accent) !important;
+}
+
+/* 7.9 演唱页顶部三段页签（编辑器 / 声库 / 声库制作）：强调渐变药丸 */
+.sing-nav.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-md); }
+.sing-nav.fu-slide-tabs > .sn-tab { position: relative; z-index: 1; }
+.sing-nav.fu-slide-tabs > .sn-tab.on {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--on-accent) !important;
+}
+.sing-nav.fu-slide-tabs > .sn-tab.on i { color: var(--on-accent); opacity: .78; }
+
+/* 7.10 乐谱识别对照图页签（1 / 2 / 3）：信息色药丸 */
+.sc-ov-tabs.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-sm); background: var(--t-info); border-color: var(--t-info); box-shadow: none; }
+.sc-ov-tabs.fu-slide-tabs > button { position: relative; z-index: 1; }
+.sc-ov-tabs.fu-slide-tabs > button.on {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--on-accent) !important;
+}
+
+/* ============================================================
+   8. 主题切换：由 core/theme.js 在切换瞬间临时挂 .theme-switching
+   （只在切换那 0.6s 启用全界面颜色过渡，常驻会有性能开销）
+   ============================================================ */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: background-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              border-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              fill var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
+              stroke var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) !important;
+}
+
+/* ============================================================
+   9. 可访问性：系统「减少动态效果」与外观抽屉开关（html.reduce-motion）
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .fu-reveal, .fu-reveal-up, .fu-reveal-down, .fu-reveal-scale,
+  .fu-slide-in-right, .fu-slide-in-left, .fu-pop, .fu-stagger > *,
+  .page-head, .home-head {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+    animation: none !important;
+  }
+}
+
+/* 外观抽屉的「减少动态效果」开关（AppearancePanel → html.reduce-motion）：
+   以前只有注释没有规则 —— JS 侧（viz / SongTabs 滚动）认这个 class，CSS 过渡与关键帧却没停。
+   与系统 prefers-reduced-motion 同等处理：过渡/关键帧压到一帧内，揭示类直接落到终态。 */
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+html.reduce-motion .fu-reveal, html.reduce-motion .fu-reveal-up, html.reduce-motion .fu-reveal-down,
+html.reduce-motion .fu-reveal-scale, html.reduce-motion .fu-slide-in-right, html.reduce-motion .fu-slide-in-left,
+html.reduce-motion .fu-pop, html.reduce-motion .fu-stagger > *,
+html.reduce-motion .page-head, html.reduce-motion .home-head {
+  opacity: 1 !important;
+  transform: none !important;
+  filter: none !important;
+  animation: none !important;
+}
