@@ -22,7 +22,7 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 ### FuFumidi 7.6.0
 
-- **Rhythm** sits between Music and Workspace. Try First Light with D, F, J and K, or start with Demo. Play 12 built-in MIDI pieces across 48 stages, import your own, edit branching charts and share local replays. See the [Rhythm guide](docs/RHYTHM.md) in Chinese.
+- **Rhythm** opens with Ctrl+9. Try Demo, then use D, F, J and K for four lanes or A, S, D, J, K and L for six. Import MIDI, edit branching charts and share replays. See the [Rhythm guide](docs/RHYTHM.md) in Chinese.
 - **Workspace** is home to Tuning and Cover. Their pitch-curve and microphone icons, existing links and Ctrl+6 and Ctrl+7 shortcuts lead to the same tools.
 - **Settings → AI setup** lets you configure a local program, a chat-compatible service or a dedicated MIDI API. The assistant is off by default. Checking the configuration stays local. See the [setup guide](docs/AI-ACCESS.md) and [four-note example](scripts/examples/ai-midi-demo.py).
 
@@ -105,7 +105,7 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 | --- | --- |
 | Home | Continue or start a project, recent items, system status, appearance shortcut. |
 | Music | Library/playlists, playback, visualization, score. |
-| Rhythm | Free play, ranked challenges, adventure, chart creation, community stages, scores and replays. |
+| Rhythm | Free play, ranked challenges, themes, chart creation, community stages, scores and replays. |
 | Workspace | Piano-roll editing, lyrics, analysis, arrangement, tuning and covers. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
 | Create | Transcription, conversion, score conversion and the optional assistant. |
 | Resources | Models, soundfonts, storage, plugins and diagnostics. |
