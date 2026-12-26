@@ -195,7 +195,16 @@ const RESTART_ENV = [
 ];
 
 function workerEntry(script, recover, env) {
-  const lines = ['$ErrorActionPreference = "Stop"'];
+  // The worker is started from WMI. Putting `-ExecutionPolicy Bypass` on that command
+  // line made PowerShell exit before its engine even started on Windows 11 (the WMI
+  // create still returned 0), so the app waited 90 s for `started` and reported
+  // "Update worker did not start". Start it under the default policy instead and
+  // widen this process's scope from inside the entry (the staged scripts are local
+  // files, so RemoteSigned already allows them; this also covers Restricted hosts).
+  const lines = [
+    '$ErrorActionPreference = "Stop"',
+    'try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force -ErrorAction Stop } catch { }',
+  ];
   for (const name of RESTART_ENV) {
     const key = 'FUFUMIDI_' + name;
     const value = env[key];
@@ -204,6 +213,14 @@ function workerEntry(script, recover, env) {
   lines.push('& ' + psSingle(script) + (recover ? ' -Recover -ParentPid ' + process.pid : ''));
   lines.push('exit $LASTEXITCODE');
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+// A WMI-created `powershell.exe -ExecutionPolicy Bypass -File ...` exited before its
+// engine started (Win32_Process.Create still returned 0) — the worker never wrote
+// `started` and the update failed as "Update worker did not start". `-Command` is not
+// affected; the entry widens its own process scope.
+function workerArgs(entry) {
+  return ['-NoProfile', '-NonInteractive', '-Command', "& '" + String(entry).replace(/'/g, "''") + "'"];
 }
 
 function launch(state, recover = false) {
@@ -252,8 +269,7 @@ function launch(state, recover = false) {
   // Do not use Node detached:true either: DETACHED_PROCESS makes Windows
   // PowerShell exit 0 without running the script.
   const quoteWin = (value) => '"' + String(value).replace(/"/g, '\\"') + '"';
-  const workerArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', entry];
-  const workerCmd = [psExe, ...workerArgs].map(quoteWin).join(' ');
+  const workerCmd = [psExe, ...workerArgs(entry)].map(quoteWin).join(' ');
   const helper = [
     "$ErrorActionPreference='Stop'",
     `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psSingle(workerCmd)}; CurrentDirectory = ${psSingle(state.work)} }`,
@@ -370,4 +386,4 @@ function checkRuntimeRequirements(root, appPath) {
   return req;
 }
 
-module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, workerEntry, launch, verifyStartup, acknowledge, recoverInterrupted, checkRuntimeRequirements };
+module.exports = { acquire, FILE, MANIFEST, DELTA_INDEX, packagesFor, hashFile, allowedFile, findFiles, validateFiles, prepare, workerEntry, workerArgs, launch, verifyStartup, acknowledge, recoverInterrupted, checkRuntimeRequirements };

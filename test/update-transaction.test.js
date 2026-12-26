@@ -286,6 +286,19 @@ test('restart scripts only read approved path and startup options, even on recov
   }
 });
 
+test('WMI worker uses -Command; -ExecutionPolicy on that line exits before the engine starts', () => {
+  const entryPath = "D:\\work's\\worker-entry.ps1";
+  const args = Transaction.workerArgs(entryPath);
+  assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+  assert.equal(args.includes('-ExecutionPolicy'), false);
+  assert.equal(args.includes('-File'), false);
+  assert.equal(args[3], "& 'D:\\work''s\\worker-entry.ps1'");
+
+  const entry = Transaction.workerEntry("D:\\work's\\apply.ps1", false, {});
+  assert.ok(entry.includes('Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass'));
+  assert.ok(entry.indexOf('Set-ExecutionPolicy') < entry.indexOf("& 'D:\\work''s\\apply.ps1'"));
+});
+
 test('rollback budget includes database backup and restore copies on a shared drive', t => {
   const opts = fixture(t);
   const database = path.join(opts.dataRoot, 'library.sqlite');
