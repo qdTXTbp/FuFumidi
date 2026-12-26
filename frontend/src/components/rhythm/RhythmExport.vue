@@ -9,7 +9,7 @@ import { get } from '../../core/rhythm/archive.js';
 import { errorText, label, SIZE } from '../../core/rhythm/labels.js';
 import { digest } from '../../core/rhythm/score.js';
 const p=defineProps({chart:Object,music:Object,assets:Array,id:String});
-defineEmits(['close']);
+const emit=defineEmits(['close']);
 const r=rhythm();
 const kind=ref('light'),rights=ref(false),credit=ref(''),busy=ref(false),message=ref(''),saved=ref(false);
 const pack=shallowRef(null),written=ref([]);
@@ -48,12 +48,8 @@ async function write(part){
   }catch(e){message.value=errorText(e);}finally{busy.value=false;}
 }
 function submit(){
-  const u=new URL('https://github.com/qdTXTbp/FuFumidi/issues/new');
-  u.searchParams.set('title','[Rhythm] '+p.chart.title+' v'+p.chart.version);
-  u.searchParams.set('body',[p.chart.author,label(p.chart.mode),label(kind.value),p.chart.description,
-    credit.value,pack.value.row.hash,t('请在提交前手动附上关卡和分卷，并确认公开范围。')].join('\n\n'));
-  if(window.fuBridge?.openExternal)window.fuBridge.openExternal(u.href);
-  else window.open(u.href,'_blank','noopener,noreferrer');
+  emit('close');
+  r.publishForm={id:p.id,kind:kind.value,chart:p.chart,assets:p.assets,credit:credit.value};
 }
 </script>
 <template>
@@ -77,8 +73,7 @@ function submit(){
         <span class="rh-mono">{{i+1}} · {{part.hash.slice(0,12)}}.fupart · {{SIZE(part.size)}}</span>
         <button class="rh-btn rh-push" :disabled="busy" @click="write(part)"><Icon :name="written.includes(part.hash)?'check':'download'"/>{{t('保存分卷')}}</button>
       </div>
-      <p>{{t('投稿页将预填标题、作者、说明和来源，需手动添加文件并提交。请勿填写私人信息。')}}</p>
-      <button class="rh-btn soft" :disabled="!saved||parts.some(x=>!written.includes(x.hash))" @click="submit">{{t('打开 GitHub 投稿页')}}</button>
+      <button class="rh-btn soft" @click="submit">{{t('上传作品')}}</button>
     </template>
     <div v-if="message" class="rh-feedback">{{message}}</div>
   </RhythmDialog>

@@ -13,7 +13,43 @@ import { visualCredit, paintClosingCredit } from '../core/viz/credits.js';
 import { recordExport } from '../core/export_history.js';
 
 const app = useAppStore();
-const currentSong = computed(() => app.currentSong);
+import {defineAsyncComponent} from 'vue';
+const PublicationPanel=defineAsyncComponent(()=>import('../components/creation/PublicationPanel.vue'));
+import {asBytes,useCreationStore} from '../stores/creation.js';
+import {fromMidi,measures,rangeOf} from '../core/creation/document.js';
+import {snapshot,renderSource,soloSong,withBars} from '../core/creation/render.js';
+const creation = useCreationStore();
+const selection = computed(()=>creation.renderSelection);
+const frozen = computed(()=>selection.value ? renderSource(selection.value) : null);
+const currentSong = computed(()=>frozen.value ? {song:frozen.value.song} : app.currentSong);
+const changingSource = computed(()=>busy.value || VE.veBusy || xmlBusy.value || creation.producing);
+function chooseTab(id){
+  if(changingSource.value)return;
+  stopVideoPreview();
+  if(id!=='single'&&!selection.value){
+    if(creation.doc)useProject();
+    else if(app.currentSong?.song)useEditor();
+  }
+  creation.renderTab=id;
+}
+const maxBar = computed(()=>selection.value?measures(selection.value.doc).count:1);
+function useProject(full=false) {
+  if(!creation.doc || changingSource.value)return;
+  creation.renderSelection=snapshot(creation.project,creation.doc,full?rangeOf(creation.doc):creation.region,creation.muted);
+}
+function useEditor() {
+  if(!app.currentSong?.song || changingSource.value)return;
+  try {
+    const s=visualSong(app.currentSong.song,app.tracks);
+    const doc=fromMidi(asBytes(s),{name:s.name});
+    creation.renderSelection={name:s.name,doc,region:rangeOf(doc),muted:[],inputs:[]};
+  } catch(e) {toast(t('无法读取选段')+' · '+e.message,'warn');}
+}
+function setRange(first,last) {
+  if(!selection.value || changingSource.value)return;
+  creation.renderSelection=withBars(selection.value,first,last);
+}
+
 const toast = (m, t) => app.toast(m, t);
 import { clamp } from '../core/util.js';
 import { squirclePath } from '../core/canvas_shape.js';
@@ -47,7 +83,6 @@ const rate = ref(singer.sampleRate || 44100);
 watch(() => singer.sampleRate, sr => { if (sr && !busy.value) rate.value = sr; });
 const gain = ref(100);
 const preset = ref('auto');
-const range = ref('full');
 const busy = ref(false);
 const progress = ref(0);
 const done = ref(false);
@@ -84,7 +119,7 @@ watch(() => [exp.format, exp.dither, exp.loudness, exp.plugins], () => {
 });
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
-const videoSong = computed(() => visualSong(song.value, app.tracks));
+const videoSong = computed(() => frozen.value ? song.value : visualSong(song.value, app.tracks));
 const totalNotes = computed(() => song.value ? song.value.tracks.reduce((a, tr) => a + tr.notes.length, 0) : 0);
 
 const PRESETS = [
@@ -299,8 +334,7 @@ async function renderStems(s, gainMul) {
   for (let k = 0; k < targets.length; k++) {
     const { tr, i } = targets[k];
     progress.value = Math.max(2, Math.round((k / targets.length) * 90));
-    // 单轨子歌曲：index 归 0（渲染内层按 s.tracks 下标分配增益节点）
-    const sub = Object.assign({}, s, { tracks: [Object.assign({}, tr, { index: 0 })] });
+    const sub = soloSong(s,i);
     const buf = await renderAudioBuffer(sub, { rate: rate.value, scale: tempo.value, mode: preset.value });
     const name = s.name + '_' + (tr.name || (t('轨道') + (i + 1))) + '_stem';
     encoded.push(await encodeRendered(buf, name, gainMul));
@@ -616,6 +650,8 @@ watch(stoneScene, () => {
 });
 watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, VE.visual, VE.showProgress, vizBg.layout, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.watermark, VE.watermarkOpacity, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
 // 曲目是异步切换的：挂载时可能还没选曲，选曲后必须重绘，否则画布永远停在默认 300×150。
+watch(selection,()=>{done.value=false;arrangeExport.value=false;VE.durMode='full';});
+watch(()=>creation.opened,open=>{if(open)stopVideoPreview();});
 watch(song, () => {
   seekPreview(0);
   nextTick(drawVideoPreview);
@@ -1257,17 +1293,38 @@ async function renderVideo() {
     <div class="page-head">
       <span class="page-ic"><Icon name="convert" :size="20" /></span>
       <div>
-        <div class="page-title">{{ t('转换') }}</div>
+        <div class="page-title">{{ t('渲染') }}</div>
         <div class="page-sub">{{ t('音频导出 · 本地离线渲染 · 浏览器直接下载 WAV') }}</div>
       </div>
     </div>
 
+    <div class="conv-switch">
+      <button v-for="[id,icon,label] in [['single','render',t('单项渲染')],['publish','export',t('作品发布')],['recipes','task',t('批处理配方')]]" :key="id"
+        :data-render-tab="id" :aria-pressed="creation.renderTab===id" :disabled="changingSource" @click="chooseTab(id)">
+        <Icon :name="icon" :size="15"/>{{label}}
+      </button>
+    </div>
     <div class="conv-info-bar">
-      <b>{{ t('音频导出') }}</b><span>· {{ t('本地离线渲染') }}</span>
-      <span class="conv-song">{{ song ? song.name : t('未加载曲目') }}</span>
+      <div class="conv-source">
+        <b>{{selection ? (selection.version?t('冻结版本')+' · v'+selection.sequence:t('小节选段')) : t('当前曲目')}}</b>
+        <span class="conv-song" :title="song?.name">{{selection?.name || song?.name || t('未加载曲目')}}</span>
+        <span v-if="song" class="conv-source-time">{{ videoClock(song.totalSec) }} · {{totalNotes}} {{t('音符')}}</span>
+      </div>
+      <div v-if="selection" class="conv-measures">
+        <label>{{t('起始小节')}}<input class="input" type="number" min="1" :max="maxBar" :disabled="changingSource" :value="selection.region.first" @change="setRange($event.target.valueAsNumber,selection.region.last);$event.target.value=selection.region.first"/></label>
+        <label>{{t('结束小节')}}<input class="input" type="number" :min="selection.region.first" :max="maxBar" :disabled="changingSource" :value="selection.region.last" @change="setRange(selection.region.first,$event.target.valueAsNumber);$event.target.value=selection.region.last"/></label>
+        <button class="btn" :disabled="changingSource" @click="setRange(1,maxBar)">{{t('整曲')}}</button>
+        <button class="btn" :disabled="changingSource" @click="creation.renderSelection=null;chooseTab('single')" >{{t('返回当前曲目')}}</button>
+      </div>
+      <button class="btn" v-if="(!selection||selection.version)&&app.currentSong?.song" :disabled="changingSource" @click="useEditor">{{t('选择小节')}}</button>
+      <button class="btn" v-if="creation.doc" :disabled="changingSource" @click="useProject()">{{t('使用工程选段')}}</button>
+      <span v-if="selection?.muted.length" class="conv-silent">{{t('静音轨道')}} · {{selection.muted.length}}</span>
+      <span v-if="frozen&&!totalNotes" class="conv-empty">{{t('选段内没有可演奏的音符')}}</span>
     </div>
 
-    <div class="conv-duo">
+    <PublicationPanel v-if="creation.renderTab!=='single'" :rendered="frozen" :mode="preset" :options="PRESETS" :rate="rate"
+      @source="useEditor" @open="creation.opened=true" @route="chooseTab"/>
+    <div v-show="creation.renderTab==='single'" class="conv-duo">
     <div class="conv-col">
     <div class="card conv-form">
       <div class="form-grid">
@@ -1480,8 +1537,18 @@ async function renderVideo() {
 
 <style scoped>
 .convert-view { max-width: 1280px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
+.conv-switch { display:flex; flex-wrap:wrap; gap:var(--sp-1); margin:0 0 12px; }
+.conv-switch button { display:inline-flex; align-items:center; gap:var(--sp-2); border:1px solid transparent; padding:7px 12px; background:none; color:var(--steel); border-radius:var(--r-md); font:inherit; font-weight:600; cursor:pointer; }
+.conv-switch button:hover,.conv-switch button[aria-pressed=true] { color:var(--ink); border-color:var(--hairline); background:var(--surface); }
+.conv-switch button[aria-pressed=true] { color:var(--accent-ink,var(--ink)); box-shadow:inset 0 -2px var(--accent); }
 .conv-info-bar { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; background: color-mix(in srgb, var(--surface) 42%, transparent); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 8px 14px; margin-bottom: 12px; font-size: var(--fs-md); color: var(--steel); }
-.conv-song { color: var(--stone); }
+.conv-source,.conv-measures,.conv-measures label { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; }
+.conv-source { min-width:0; flex:1 1 228px; }
+.conv-source b,.conv-source-time { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.conv-song { color:var(--ink); min-width:60px; max-width:350px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.conv-measures input { background:var(--surface); border:1px solid var(--hairline);border-radius:var(--r-sm); color:var(--ink); width:70px; padding:5px; }
+.conv-info-bar .btn { padding:5px 10px; font-size:var(--fs-sm); }
+.conv-empty,.conv-silent { color:var(--warning-text,var(--ink)); }
 .conv-form { display: flex; flex-direction: column; gap: var(--sp-4); }
 .form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--sp-4) var(--sp-5); }
 @media (max-width: 720px) { .form-grid { grid-template-columns: 1fr; } }

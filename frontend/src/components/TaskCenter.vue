@@ -55,7 +55,7 @@ const shown = computed(() => {
 const kindOptions = computed(() => [...new Set(list.value.map((x) => x.kind).filter(Boolean))]);
 const counts = computed(() => ({ running: list.value.filter((x) => x.status === 'running').length, done: list.value.filter((x) => x.status === 'done').length, error: list.value.filter((x) => x.status === 'error').length }));
 const STATUS_LABEL = { running: '进行中', done: '已完成', error: '失败', canceled: '已取消' };
-const KIND_LABEL = { pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '转换', task: '任务' };
+const KIND_LABEL = { pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '渲染', format: '格式转换', task: '任务' };
 const KIND_ICON = { pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
 
 let timer;

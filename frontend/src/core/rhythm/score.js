@@ -4,7 +4,7 @@ import { scoreMeasureMap } from '../measure_map.js';
 
 export const MODES = ['fall', 'perform', 'conduct', 'story'];
 export const DEVICES = ['keyboard', 'midi', 'pointer', 'pad', 'touch'];
-export const LEVELS = ['easy', 'hard', 'adaptive', 'original'];
+export const LEVELS = Object.freeze(Array.from({length:15},(_,i)=>String(i+1)));
 export const SOUNDS = ['follow', 'live', 'wait', 'assist'];
 export const RULES = ['rhythm', 'dual', 'strict'];
 export const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
@@ -155,15 +155,21 @@ export async function decodeScore(raw, options = {}, progress = async()=>{}) {
     }
     bars.push(bar);
   }
-  const notes=[], stems=[];
+  const notes=[], stems=[], controls=[];
   let processed=0;
   for (const tr of model.tracks) {
+    for(const c of tr.ccs||[]){
+      if([1,7,10,11,64,67,91,93].includes(c.cc))controls.push({at:ms(c.tick),kind:'cc',ch:c.ch??tr.ch,cc:c.cc,val:c.cv??c.val});
+    }
+    for(const e of tr.events||[])if(e.type==='bend')controls.push({at:ms(e.tick),kind:'bend',ch:e.ch??tr.ch,val:e.val});
+    if(controls.length>MAX_NOTES)throw Error('tooBig');
     let peak=0, high=0, drums=0, prior=-1, overlaps=0;
     for (const n of tr.notes) {
       const at=ms(n.start), end=Math.max(at+25,ms(n.end));
       const ch=n.ch??tr.ch, drum=ch===9;
-      const program=model.chanStateAt(ch,n.start).program ?? tr.program;
-      notes.push({at,end,track:tr.index,pitch:n.midi,vel:n.vel??90,program,drum});
+      const state=model.chanStateAt(ch,n.start);
+      const program=state.program ?? tr.program;
+      notes.push({at,end,track:tr.index,pitch:n.midi,vel:n.vel??90,program,drum,ch,bank:state.bank});
       if(drum) drums++;
       if(at < prior-20) overlaps++;
       prior=Math.max(prior,end);
@@ -193,9 +199,12 @@ export async function decodeScore(raw, options = {}, progress = async()=>{}) {
   // Match exact import bytes, including the wrapper in a .rmi file.
   const fingerprint=await digest(raw instanceof Uint8Array?raw:new Uint8Array(raw));
   await progress(100);
-  return {format,sequence,sequences:format===2?ranges.length:1,
+  const timing=!header.smpte?{division:model.tpb,
+    tempoMap:model.tempoMap.map(({tick,us,sec})=>({tick,us,sec})),
+    sigMap:model.sigMap.map(({tick,num,den})=>({tick,num,den}))}:null;
+  return {timing,format,sequence,sequences:format===2?ranges.length:1,
     title:String(options.title||'MIDI').slice(0,120), fingerprint, key:fingerprint+'.'+sequence,
-    length,bars,notes,stems,lead:stems.slice().sort((a,b)=>b.weight-a.weight)[0].track,
+    length,bars,notes,controls:sorted(controls),stems,lead:stems.slice().sort((a,b)=>b.weight-a.weight)[0].track,
     peak,chord,bpm:fixedBeat?Math.round(60000/fixedBeat):model.initialBpm,manualBpm:meter||0,
     tempoChanges:model.tempoMap.length-1,sigChanges:model.sigMap.length-1, timed:!!fixedBeat};
 }

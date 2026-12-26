@@ -2,18 +2,22 @@ import { digest, decodeScore } from './score.js';
 import { get, save, remove, installPack } from './archive.js';
 import { joinAsset, openPack, makePack } from './package.js';
 import { findLocalMidi } from './match.js';
-import { officialMidi } from './repertoire.js';
-import { officialChart } from './official.js';
+import { readSelection, LIBRARY } from './repertoire.js';
+import { autoChart } from './chart.js';
+import { inspect } from './submission.js';
 
-// This offline example uses the same export/installation path as repository levels.
+// A light chart contains actions and a MIDI fingerprint only. It never embeds
+// the source, and it is built locally instead of fetched from a directory.
 export async function introduction(){
-  const bytes=officialMidi('post');
-  const music=await decodeScore(bytes,{title:'邮船夜航'});
-  const src=officialChart(music,'post','story');
-  const chart={...src,title:music.title,author:'FuFumidi',source:'custom',scene:'night',
-    description:'跟随三连拍划桨，在码头回应船笛。',goal:72,
-    targets:src.targets.map(t=>({...t,lane:3-t.lane})),events:src.events.map(e=>e.type==='scene'?{...e,value:'night'}:e)};
-  return makePack({chart,bytes,music,id:'night-packet',kind:'light',rights:true,credit:'FuFumidi'});
+  const first=LIBRARY[0];
+  if(!first)return null;
+  const bytes=await readSelection(first.id);
+  const music=await decodeScore(bytes,{title:first.title});
+  const src=await autoChart(music,{mode:'story',lanes:6,level:'6'});
+  const chart={...src,title:music.title,author:'FuFumidi',source:'custom',scene:first.scene,goal:72};
+  const value=await makePack({chart,bytes,music,id:'local-selection',kind:'light'});
+  Object.assign(value.row,{musicKey:music.key,lanes:6,level:'6',duration:music.length,targets:chart.targets.length});
+  return value;
 }
 // Keep offsets instead of retaining video and audio buffers in the catalogue.
 // A completed asset may contain blocks shared with another level or version.
@@ -33,7 +37,7 @@ export function estimateTransfer(row,keys,installed=false,media=true,index=null)
   const sizes=new Map();
   const full=new Set();
   for(const a of row.media||[])if(keys.has(a.hash))for(const piece of a.parts)full.add(piece);
-  if(media)for(const part of row.parts)sizes.set(part.hash,part.size);
+  if(media)for(const part of row.parts||[])sizes.set(part.hash,part.size);
   let required=installed?0:row.size,reused=0;
   for(const [hash,n] of sizes){
     if(full.has(hash)||index?.has(hash)||keys.has(hash)||keys.has('part:'+hash))reused+=n;
@@ -42,7 +46,8 @@ export function estimateTransfer(row,keys,installed=false,media=true,index=null)
   return {required,reused};
 }
 export async function installLevel(bytes,expected) {
-  const {record,missing,bytes:midi}=await openPack(bytes,findLocalMidi,expected);
+  const {record,missing,bytes:midi}=expected?.schema===2?await inspect(expected,bytes,findLocalMidi):await openPack(bytes,findLocalMidi,expected);
+  if(expected?.schema===2)Object.assign(record,{level:expected.level,license:expected.license,minimum:expected.minimum,credit:expected.credit});
   const saved=await installPack(record,new Map(record.midiHash?[[record.midiHash,midi]]:[]));
   return {saved,missing};
 }

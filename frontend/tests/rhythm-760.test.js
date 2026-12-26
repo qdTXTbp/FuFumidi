@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as F from '../src/core/rhythm/score.js';
-import * as R from '../src/core/rhythm/repertoire.js';
-import { officialChart } from '../src/core/rhythm/official.js';
+import * as R from './fixtures/legacy-rhythm/repertoire.js';
+import { officialChart } from './fixtures/legacy-rhythm/official.js';
 import * as C from '../src/core/rhythm/chart.js';
 import * as S from '../src/core/rhythm/session.js';
-import { award, voyage, leaderboard } from '../src/core/rhythm/archive.js';
+import { award, voyage } from './fixtures/legacy-rhythm/progress.js';
+import { leaderboard } from '../src/core/rhythm/archive.js';
 import { estimateOffset, pianoKeys, padHint, padEvents, keyboardEvent, midiEvent } from '../src/core/rhythm/input.js';
 
 // Play only the selected route, with a distinct token per authored gesture.

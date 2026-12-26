@@ -10,19 +10,20 @@ export async function renderAudioBuffer(s, opts) {
   const endSec = opts.endSec != null ? opts.endSec : (s.totalSec / scale);
   const segLen = Math.max(0, endSec - startSec);
   // Capture once for all render buckets, even if the workshop changes mid-job.
-  const active = activeVoice();
+  const active = opts.voice || activeVoice();
   const mode = !opts.mode || opts.mode === 'auto' ? active.mode : opts.mode;
   const voice = mode === active.mode ? active : voiceSettings({mode});
-  const TAIL = Math.max(1.5,(voice.r || 0) + .01);
+  const TAIL = opts.tail == null ? Math.max(1.5,(voice.r || 0) + .01) : Math.min(15,Math.max(0,opts.tail));
   const totalLen = Math.max(1, Math.ceil((segLen + TAIL) * sr));
   // 当前播放使用 SF2 音色时，导出优先用同一音色离线渲染（与播放音色一致；
   // 此前恒用内置合成器渲染，导致导出与试听不符）。返回 null（内置音色）或失败时回退下方内置路径。
   if (!SYNTH_MODELS.includes(opts.mode)) try {
-    const r = await renderSongWithSf2(s, { rate: sr, scale, startSec, endSec, onProgress: opts.onProgress, checkCancelled: opts.checkCancelled });
+    const r = await renderSongWithSf2(s, { soundfont: opts.soundfont, tail: opts.tail, rate: sr, scale, startSec, endSec, onProgress: opts.onProgress, checkCancelled: opts.checkCancelled });
     opts.checkCancelled?.();
     if (r) return r;
   } catch (e) {
     opts.checkCancelled?.();
+    if (opts.strictSoundfont) throw e;
     console.warn('[convert] SF2 离线渲染失败，回退内置合成器：', e && e.message || e);
   }
   const notes = [];

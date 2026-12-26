@@ -1,7 +1,9 @@
 <script setup>
 // Use the original VIEWS order for shortcuts even when inserting a new rail item.
 // 调教和翻唱只有工作台一个宿主，旧链接也高亮工作台。
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import DotSprite from './DotSprite.vue';
+const greet=ref(false);
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { hint: shortcutHint } = useShortcutHints();
@@ -19,7 +21,10 @@ function openPalette() { state.ui.paletteOpen = true; }
 function openAppearance() { state.ui.appearanceOpen = true; }
 function openSettings() { state.ui.settingsOpen = true; }
 function openGuide() { state.ui.guideOpen = true; }
-function toggleSidebar() { state.sidebarOpen = !state.sidebarOpen; }
+function toggleSidebar() {
+  if (active.value === 'rhythm') state.rhythmSidebarOpen = !state.rhythmSidebarOpen;
+  else state.sidebarOpen = !state.sidebarOpen;
+}
 function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
 </script>
 
@@ -36,11 +41,16 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
       </button>
     </div>
     <div class="rail-spacer"></div>
+    <button class="rail-tool rail-dot" type="button" data-guide="dot" aria-haspopup="dialog"
+      :title="t('Dot 智能助手')" :aria-label="t('Dot 智能助手')" @click="state.ui.dotOpen=true"
+      @pointerenter="greet=true" @focus="greet=true" @pointerleave="greet=false" @blur="greet=false">
+      <DotSprite :action="greet?'wave':'idle'" />
+    </button>
     <button class="rail-tool" :title="shortcutHint(t('命令面板'), 'palette')" :aria-label="t('命令面板')" @click="openPalette"><Icon name="command" :size="18" /></button>
     <button class="rail-tool" data-guide="topbar-wallpaper" :title="t('外观')" :aria-label="t('外观')" @click="openAppearance"><Icon name="palette" :size="18" /></button>
     <button class="rail-tool" data-guide="topbar-help" :title="shortcutHint(t('帮助'), 'guide')" :aria-label="t('帮助')" @click="openGuide"><Icon name="help" :size="18" /></button>
     <button class="rail-tool" data-guide="topbar-settings" :title="t('设置')" :aria-label="t('设置')" @click="openSettings"><Icon name="gear" :size="18" /></button>
-    <button class="rail-tool" data-guide="rail-sidebar" :title="t('侧边栏')" :aria-label="t('侧边栏')" @click="toggleSidebar"><Icon name="panel" :size="18" /></button>
+    <button class="rail-tool" data-guide="rail-sidebar" :aria-expanded="active==='rhythm'?state.rhythmSidebarOpen:state.sidebarOpen"  :title="t('侧边栏')" :aria-label="t('侧边栏')" @click="toggleSidebar"><Icon name="panel" :size="18" /></button>
     <button class="rail-tool" data-guide="rail-player" :title="t('播放栏')" :aria-label="t('播放栏')" @click="togglePlayerbar"><Icon name="player" :size="18" /></button>
   </nav>
 </template>
@@ -61,6 +71,7 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
 .rail-spacer { flex: 1; }
 .rail-tool { width: 38px; height: 36px; border-radius: var(--r-md); border: 1px solid transparent; background: transparent; color: var(--stone); display: grid; place-items: center; cursor: pointer; }
 .rail-tool:hover { color: var(--ink); background: var(--surface); }
+.primary-rail .rail-dot { --dot-size:43px; height:46px; width:44px; flex-shrink:0; padding:0; margin-bottom:var(--sp-1); }
 @media (max-width: 900px) { .rail-label { display: none; } }
-@media (max-height: 630px) { .primary-rail { overflow-y:auto; scrollbar-width:none } .rail-items, .rail-tool { flex-shrink:0 } }
+@media (max-height: 700px) { .primary-rail { overflow-y:auto; scrollbar-width:none } .rail-items, .rail-tool { flex-shrink:0 } }
 </style>

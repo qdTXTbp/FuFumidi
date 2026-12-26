@@ -1,5 +1,6 @@
 // MusicXML partwise → song。按每小节的游标读取声部，跨小节延音按声部独立保留。
-import { buildSong, encodeMidi } from './midi.js';
+import { parseScoreDom } from './score-container.js';
+import { buildSong, encodeMidi, parseMidi } from './midi.js';
 import { clamp } from './util.js';
 import { t } from './i18n.js';
 
@@ -47,7 +48,7 @@ function partInfo(info, index) {
   return { name, ch, program, events, notes: [], ccs: [] };
 }
 
-function addNote(track, ties, el, pitch, start, end, transpose) {
+function addNote(track, ties, el, pitch, start, end, transpose, velocity = 80) {
   const step = STEP[text(pitch, 'step')] ?? 0;
   const midi = clamp(Math.round(12 * (number(pitch, 'octave', 4) + 1) + step
     + number(pitch, 'alter') + transpose), 0, 127);
@@ -66,7 +67,7 @@ function addNote(track, ties, el, pitch, start, end, transpose) {
     note = previous;
     note.end = end;
   } else {
-    const vel = clamp(Math.round(number(el, 'velocity', 80)), 1, 127);
+    const vel = clamp(Math.round(number(el, 'velocity', velocity)), 1, 127);
     note = { start, end, midi, vel };
     const staff = number(el, 'staff');
     if (staff === 1 || staff === 2) note.staff = staff;
@@ -86,15 +87,55 @@ export function encodeImportedScore(song) {
   });
 }
 
-export function parseMusicXMLToSong(xmlText, fileName) {
-  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  if (!doc?.documentElement || doc.getElementsByTagName('parsererror').length) throw new Error(t('MusicXML 解析失败'));
+// Reparent measure content without cloning a long score. A missing part is
+// represented by an empty measure, so following notes still line up.
+function normalizeParts(doc) {
   const root = doc.documentElement;
+  if (root.localName === 'score-partwise') return root;
+  if (root.localName === 'opus') throw new Error('MusicXML opus · export individual scores');
+  if (root.localName !== 'score-timewise') throw new Error('MusicXML · expected score-partwise / score-timewise');
+  const bars = Array.from(children(root, 'measure'));
+  const parts = new Map();
+  function add(id) {
+    if (!id) throw new Error('MusicXML · missing part id');
+    if (parts.has(id)) return;
+    const part = doc.createElement('part');
+    part.setAttribute('id', id);
+    parts.set(id,part);
+    root.appendChild(part);
+  }
+  for (const el of children(child(root,'part-list'),'score-part')) add(el.getAttribute('id'));
+  for (const bar of bars) for (const el of children(bar,'part')) add(el.getAttribute('id'));
+  if (parts.size * bars.length > 250000) throw new Error('MusicXML · measure budget exceeded');
+  for (const bar of bars) {
+    const members = new Map();
+    for (const el of children(bar,'part')) {
+      const id = el.getAttribute('id');
+      if (members.has(id)) throw new Error('MusicXML · duplicate part ' + id);
+      members.set(id,el);
+    }
+    for (const [id, part] of parts) {
+      const measure = doc.createElement('measure');
+      for (const attr of Array.from(bar.attributes)) measure.setAttribute(attr.name,attr.value);
+      const source = members.get(id);
+      while (source?.firstChild) measure.appendChild(source.firstChild);
+      part.appendChild(measure);
+    }
+    root.removeChild(bar);
+  }
+  return root;
+}
+
+export function parseMusicXMLToSong(xmlText, fileName) {
+  const doc = parseScoreDom(xmlText);
+  const root = normalizeParts(doc);
   const tpb = ticksPerBeat(doc);
   const info = new Map();
   for (const entry of children(child(root, 'part-list'), 'score-part')) info.set(entry.getAttribute('id'), entry);
   const tracks = [];
   const globalEvents = new Map();
+  const signatures = new Map();
+  const warnings = new Set();
   // 总谱中拍号等常在多个声部重复，每个时刻保留第一份。
   function record(event) {
     const key = event.type + ':' + event.tick;
@@ -103,10 +144,16 @@ export function parseMusicXMLToSong(xmlText, fileName) {
   for (const part of children(root, 'part')) {
     const track = partInfo(info.get(part.getAttribute('id')), tracks.length);
     tracks.push(track);
-    let cursor = 0, scale = 1, transpose = 0;
+    let cursor = 0, scale = tpb, transpose = 0, barIndex = 0, barTicks = tpb * 4, velocity = 80;
+    const inst = child(info.get(part.getAttribute('id')), 'midi-instrument');
+    if (number(inst,'midi-channel') === 10) {
+      track.ch = 9;
+      for (const ev of track.events) ev.ch = 9;
+    }
     const ties = new Map();
     for (const measure of children(part, 'measure')) {
       const barStart = cursor;
+      barTicks = signatures.get(barIndex) || barTicks;
       let barEnd = cursor, lastStart = cursor;
       for (const el of children(measure)) {
         const tag = el.localName;
@@ -118,7 +165,11 @@ export function parseMusicXMLToSong(xmlText, fileName) {
           if (shift) transpose = number(shift, 'chromatic') + 12 * number(shift, 'octave-change');
           const time = child(el, 'time');
           const num = number(time, 'beats'), den = number(time, 'beat-type');
-          if (num > 0 && den > 0) record({type: 'sig', tick, num, den});
+          if (num > 0 && den > 0) {
+            barTicks = tpb * num * 4 / den;
+            signatures.set(barIndex,barTicks);
+            record({type: 'sig', tick, num, den});
+          }
           const key = child(el, 'key');
           if (key) record({type: 'key', tick, sf: number(key, 'fifths'), mi: text(key, 'mode') === 'minor' ? 1 : 0});
           continue;
@@ -126,13 +177,17 @@ export function parseMusicXMLToSong(xmlText, fileName) {
         if (tag === 'direction' || tag === 'sound') {
           const sound = tag === 'sound' ? el : child(el, 'sound');
           const bpm = Number(sound?.getAttribute('tempo'));
+          if (sound?.hasAttribute('dynamics')) velocity = clamp(Math.round(Number(sound.getAttribute('dynamics')) * .9),1,127);
           if (Number.isFinite(bpm) && bpm > 0) {
             const offset = number(sound, 'offset', number(el, 'offset'));
             record({type: 'tempo', tick: Math.max(0, Math.round(cursor + offset * scale)), us: Math.round(60e6 / bpm)});
           }
           continue;
         }
+        if (tag === 'barline' && child(el,'repeat')) warnings.add('repeat');
+        if (tag === 'note' && child(el,'grace')) warnings.add('grace');
         const dur = number(el, 'duration') * scale;
+        if (dur > 0x0fffffff || cursor + dur > 0x7fffffff) throw new Error('MusicXML · event duration');
         if (!(dur > 0)) continue;
         if (tag === 'backup') { cursor = Math.max(barStart, cursor - dur); continue; }
         if (tag !== 'note' && tag !== 'forward') continue;
@@ -142,15 +197,34 @@ export function parseMusicXMLToSong(xmlText, fileName) {
         const end = lastStart + dur;
         barEnd = Math.max(barEnd, end);
         const pitch = child(el, 'pitch');
-        if (pitch) addNote(track, ties, el, pitch, Math.round(lastStart), Math.max(Math.round(lastStart) + 1, Math.round(end)), transpose);
+        if (child(el,'unpitched')) {
+          const midi = number(inst,'midi-unpitched',0) - 1;
+          if (midi >= 0 && midi < 128) track.notes.push({ start:Math.round(lastStart), end:Math.round(end), midi, vel:velocity });
+          else warnings.add('unpitched');
+        }
+        if (pitch && !Number.isInteger(number(pitch,'alter'))) warnings.add('microtone');
+        if (pitch) addNote(track, ties, el, pitch, Math.round(lastStart), Math.max(Math.round(lastStart) + 1, Math.round(end)), transpose, velocity);
       }
       // 末尾的短声部可能未写足休止，下一小节从最远走到的位置开始。
-      cursor = barEnd;
+      cursor = barEnd > barStart || measure.getAttribute('implicit') === 'yes' ? barEnd : barStart + barTicks;
+      barIndex++;
     }
   }
   if (!tracks.length) throw new Error(t('MusicXML 没有找到声部'));
   for (const event of globalEvents.values()) tracks[0].events.push(event);
   for (const track of tracks) track.events.sort((a, b) => a.tick - b.tick);
   const mid = { format: 1, ntrks: tracks.length, ticksPerBeat: tpb, tracks };
-  return buildSong(mid, { name: fileName, fileName, fileSize: xmlText.length });
+  const song = buildSong(mid, { name: fileName, fileName, fileSize: xmlText.length });
+  song.importWarnings = [...warnings];
+  return song;
+}
+
+export function validateScoreMidi(song) {
+  const bytes = encodeImportedScore(song);
+  const parsed = parseMidi(bytes);
+  const count = tracks => tracks.reduce((sum, tr) => sum + tr.notes.length, 0);
+  const notes = count(song.tracks);
+  if (!notes) throw new Error('MusicXML · no playable notes');
+  if (notes !== count(parsed.tracks)) throw new Error('MusicXML · MIDI note count mismatch');
+  return bytes;
 }

@@ -90,8 +90,8 @@
   border-radius: var(--r-pill);
   border: 1px solid color-mix(in srgb, var(--ink) 7%, var(--hairline));
   background: color-mix(in srgb, var(--canvas) 58%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(1.45);
-  backdrop-filter: blur(18px) saturate(1.45);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 6%, transparent);
   transition: border-radius var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)),
               background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
@@ -177,8 +177,8 @@ html[data-fullscreen="true"] .win-btns .win-btn { border-radius: var(--r-sm); }
   padding: 0 14px 0 16px;
   border-bottom: 1px solid var(--hairline);
   background: color-mix(in srgb, var(--canvas) 64%, transparent);
-  -webkit-backdrop-filter: blur(28px) saturate(1.45);
-  backdrop-filter: blur(28px) saturate(1.45);
+  -webkit-backdrop-filter: var(--mat-filter, none);
+  backdrop-filter: var(--mat-filter, none);
   box-shadow: 0 12px 30px color-mix(in srgb, var(--ink) 12%, transparent);
   transform: translate3d(0, -110%, 0);
   opacity: 0;

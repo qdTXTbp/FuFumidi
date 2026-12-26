@@ -17,7 +17,8 @@ import { t } from '../core/i18n.js';
 import { esc, clamp } from '../core/util.js';
 import { workbenchRange, setWorkbenchRange } from '../core/workbench_range.js';
 import { trackColorOf } from '../core/palette.js';
-import { encodeImportedScore, parseMusicXMLToSong } from '../core/musicxml.js';
+import { drawPage, publishPages } from '../core/score-publish.js';
+import { importScoreBytes, readScoreFile } from '../core/score-import.js';
 import { songToAbc, jianpuData, tabData, detectSf, ABC_KEY_NAMES } from '../core/score.js';
 import { pianoLayout, splitPitchLabel } from '../core/piano-staff.js';
 import { scoreMeasureMap } from '../core/measure_map.js';
@@ -104,6 +105,10 @@ function rememberExport(kind, name, path = '') {
   recordExport({ kind, name, path });
 }
 const midiBusy = ref(false);
+const xmlProgress = ref(0);
+let xmlImport;
+function cancelXml() { xmlImport?.abort(); }
+
 const previewOpen = ref(false);
 const previewBusy = ref(false);
 const previewPages = ref([]);
@@ -114,6 +119,7 @@ const splitPage = ref(0);
 function clearPreview() {
   for (const url of previewPages.value) URL.revokeObjectURL(url);
   previewPages.value = [];
+  previewSource = null;
 }
 watch(previewOpen, open => { if (!open) clearPreview(); });
 
@@ -242,41 +248,7 @@ function midiToSec(s, tick) {
 }
 
 /* ---------------- 五线谱（Verovio / v2.1 乐谱引擎） ---------------- */
-let verovioLoading = null;
-async function loadVerovio() {
-  if (window.verovio && window.verovio.toolkit) return true;
-  if (verovioLoading) return verovioLoading;
-  verovioLoading = new Promise((resolve, reject) => {
-    // Emscripten Module 全局污染会破坏 Verovio 的 Toolkit 初始化：加载期间临时摘除。
-    // 但 js-synth(libfluidsynth) 的运行时也挂在全局 Module 上，且其 ccall 在调用期读取
-    // 全局 Module——永久置 undefined 会让后续音色切换报「func is not a function」。
-    // 故仅在 SF2 合成器未加载时摘除，且无论成败都恢复快照（当前 verovio 构建的
-    // Module 是闭包内私有，本就互不影响，此操作只为兼容旧构建）。
-    const savedModule = window.Module;
-    if (!window.JSSynth) { try { window.Module = undefined; } catch (e) {} }
-    const restoreModule = () => { try { window.Module = savedModule; } catch (e) {} };
-    const sc = document.createElement('script');
-    sc.src = './vendor/verovio-toolkit-wasm.js';
-    sc.onload = () => {
-      const start = Date.now();
-      const wait = () => {
-        try {
-          const v = window.verovio;
-          if (v && v.toolkit && v.module && typeof v.module.cwrap === 'function') {
-            const ctor = v.module.cwrap('vrvToolkit_constructor', 'number', []);
-            if (typeof ctor === 'function') { restoreModule(); resolve(true); return; }
-          }
-        } catch (e) {}
-        if (Date.now() - start > 15000) { restoreModule(); reject(new Error(t('Verovio 组件初始化超时'))); return; }
-        setTimeout(wait, 80);
-      };
-      wait();
-    };
-    sc.onerror = () => { restoreModule(); reject(new Error(t('Verovio 组件加载失败'))); };
-    document.head.appendChild(sc);
-  });
-  return verovioLoading;
-}
+import {loadVerovio} from '../core/verovio-load.js';
 
 async function renderStaff() {
   const el = scoreEl.value, s = song.value;
@@ -589,11 +561,9 @@ function tickFollow(force = false) {
 }
 
 /* ---------------- 导出 PNG（五线谱，多页自动打包 ZIP） ---------------- */
-function dataUrlToBytes(dataUrl) {
-  const b64 = String(dataUrl).split(',')[1] || '';
-  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-}
-
+const exportStatus = ref('');
+let pageTask, previewSource = null;
+function cancelPageTask(){ pageTask?.abort(); }
 function scorePageSvgs() {
   if (!scoreEl.value || !tune || !isStaffLike.value || !viewport) return [];
   // Source pages contain no playhead, selection, UI colours or grid lines.
@@ -602,68 +572,52 @@ function scorePageSvgs() {
 function pageUrl(svg) {
   return URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
 }
-async function rasterizeSvg(svg) {
-  const url = pageUrl(svg);
-  const img = new Image();
-  try {
-    img.src = url;
-    await img.decode();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-  const w = img.naturalWidth, h = img.naturalHeight;
-  if (!w || !h) throw new Error(t('生成失败'));
-  const scale = Math.min(2, 16384 / Math.max(w, h), Math.sqrt(32000000 / (w * h)));
-  const cv = document.createElement('canvas');
-  cv.width = Math.max(1, Math.round(w * scale));
-  cv.height = Math.max(1, Math.round(h * scale));
-  const g = cv.getContext('2d');
-  g.fillStyle = '#ffffff'; /* ui-tokens-allow 固定白色纸张 */
-  g.fillRect(0, 0, cv.width, cv.height);
-  g.drawImage(img, 0, 0, cv.width, cv.height);
-  const data = cv.toDataURL('image/png');
-  cv.width = cv.height = 1;
-  if (!data.startsWith('data:image/png;base64,')) throw new Error(t('生成失败'));
-  return data;
-}
-
-async function exportStaffPng() {
-  const svgs = scorePageSvgs();
-  if (!svgs.length) { toast(t('当前没有可导出的五线谱'), 'warn'); return; }
+async function exportStaffPng() { return exportPages('png'); }
+async function exportPages(format) {
+  if (exporting.value) return;
+  const b = window.fuBridge;
+  const snapshot = previewOpen.value && previewSource ? previewSource : {
+    svgs:scorePageSvgs(), base:(song.value?.name || 'score').replace(/\.[^.]+$/, '') + handSuffix.value,
+    signature:renderKeyOf()
+  };
+  const {svgs,base,signature}=snapshot;
+  if (!svgs.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
+  const mode = format==='png' && svgs.length>1 ? 'zip' : format;
+  pageTask = new AbortController();
   exporting.value = true;
-  const bridge2 = window.fuBridge;
-  const base = (song.value?.name || 'score').replace(/\.[^.]+$/, '') + handSuffix.value;
+  exportStatus.value = mode.toUpperCase()+' · '+svgs.length+' '+t('页');
   try {
-    const tiles = [];
-    for (const svg of svgs) {
-      const data = dataUrlToBytes(await rasterizeSvg(svg));
-      tiles.push({ name: base + '-p' + String(tiles.length + 1).padStart(3, '0') + '.png', data });
-    }
-    if (!tiles.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
-    if (tiles.length === 1) {
-      if (bridge2 && bridge2.saveBinary) {
-        const r = await bridge2.saveBinary({ name: tiles[0].name, data: tiles[0].data });
-        if (r && r.ok) { toast(t('已导出乐谱 PNG：') + r.path, 'ok'); rememberExport('PNG', tiles[0].name, r.path || ''); }
-        else if (r && !r.canceled) toast(t('PNG 导出失败'), 'warn');
-      } else {
-        const blob = new Blob([new Uint8Array(tiles[0].data)], { type: 'image/png' });
-        const a = document.createElement('a'); a.download = tiles[0].name; a.href = URL.createObjectURL(blob); a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-        toast(t('已导出 PNG'));
-        rememberExport('PNG', tiles[0].name, '');
+    if (format === 'print') {
+      const pages=[];
+      for (const svg of svgs) {
+        pageTask.signal.throwIfAborted();
+        const cv=await drawPage(svg);
+        pages.push(cv.toDataURL('image/png'));
+        cv.width=cv.height=1;
+        exportStatus.value=t('打印乐谱')+' '+pages.length+'/'+svgs.length;
       }
-    } else if (bridge2 && bridge2.exportScorePngZip) {
-      const r = await bridge2.exportScorePngZip({ name: base, tiles });
-      if (r && r.ok) { toast(t('已导出乐谱 PNG 分页包：') + r.path, 'ok'); rememberExport('PNG ZIP', base, r.path || ''); }
-      else if (!(r && r.canceled)) toast(t('PNG 导出失败'), 'warn');
-    } else {
-      toast(t('乐谱过长，请使用 PDF 导出完整版'), 'warn');
+      const res = await b.exportScorePdfPages({name:base,pages,print:true});
+      if (!res.ok && !res.canceled) throw new Error(res.error || t('打印失败'));
+      return;
     }
-  } catch (e) {
-    toast(t('PNG 导出失败：') + String(e.message || e), 'warn');
-  } finally {
-    exporting.value = false;
-  }
+    if (!b?.scorePages) {
+      if (mode!=='png') throw new Error(t('当前环境不支持 PDF 导出'));
+      const cv=await drawPage(svgs[0]);
+      const a=document.createElement('a');a.download=base+'.png';a.href=cv.toDataURL('image/png');a.click();
+      cv.width=cv.height=1;
+      return;
+    }
+    const path=await publishPages(b,svgs,base,mode,pageTask.signal,(stage,index,total)=>{
+      exportStatus.value=stage+' '+index+'/'+total;
+    },signature);
+    const savedName = path.split(/[\\/]/).pop() || base;
+    if (mode === 'zip') rememberExport('PNG ZIP', savedName, path);
+    else if (mode === 'png') rememberExport('PNG', savedName, path);
+    else rememberExport('PDF', savedName, path);
+    toast(t(mode==='pdf'?'已导出乐谱 PDF：':'已导出乐谱 PNG：')+path,'ok');
+  } catch(e) {
+    if(e.name!=='AbortError') toast(exportStatus.value+' · '+String(e.message||e),'warn');
+  } finally {exporting.value=false;exportStatus.value='';pageTask=null;}
 }
 
 /* ---------------- MusicXML 导入 ---------------- */
@@ -674,18 +628,18 @@ async function importMusicXML() {
   try {
     const p = await b.pickMusicXML();
     if (!p) return;
-    const buf = await b.readBinary(p);
-    if (!buf) { toast(t('无法读取 MusicXML 文件'), 'warn'); return; }
-    const text = new TextDecoder('utf-8').decode(new Uint8Array(buf));
-    const base = p.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
-    const song = parseMusicXMLToSong(text, base + '.mid');
-    const bytes = encodeImportedScore(song);
-    await importFiles([{ name: base + '.mid', bytes }]);
+    xmlProgress.value = 5;
+    xmlImport = new AbortController();
+    const result = await importScoreBytes(await readScoreFile(b,p),p,xmlImport.signal,n=>{xmlProgress.value=n;});
+    const base = result.name.replace(/\.mid$/i,'');
+    const ids = await importFiles([result]);
+    if (!ids?.length) return;
     setView('score');
     toast(t('已导入 MusicXML：') + base, 'ok');
   } catch (e) {
+    if (e.name === 'AbortError') return;
     toast(t('MusicXML 导入失败：') + String(e.message || e), 'warn');
-  } finally { midiBusy.value = false; }
+  } finally { xmlImport = null; midiBusy.value = false; }
 }
 
 /* ---------------- MusicXML 导出 ---------------- */
@@ -741,33 +695,8 @@ async function exportPartMusicXML() {
   } catch (e) { toast(t('分谱导出失败：') + (e.message || e), 'warn'); }
 }
 
-/* ---------------- PDF 导出（IPC printToPDF） ---------------- */
-async function scorePages(svgs) {
-  const inkPages = [];
-  for (const svg of svgs) inkPages.push(await rasterizeSvg(svg));
-  return inkPages;
-}
-async function exportPdf(print = false) {
-  if (exporting.value) return;
-  const b = window.fuBridge;
-  exporting.value = true;
-  try {
-    const base = (song.value?.name || 'score').replace(/\.[^.]+$/, '') + handSuffix.value;
-    const inkPages = await scorePages(scorePageSvgs());
-    if (!inkPages.length) { toast(t('没有可导出的乐谱'), 'warn'); return; }
-    if (!b || !b.exportScorePdfPages) { toast(t('当前环境不支持 PDF 导出'), 'warn'); return; }
-    const r = await b.exportScorePdfPages({ name: base, pages: inkPages, print });
-    if (print) {
-      if (!r?.ok && !r?.canceled) toast(t('打印失败') + ' · ' + (r?.error || ''), 'warn');
-      return;
-    }
-    if (r && r.ok) toast(t('已导出乐谱 PDF：') + r.path, 'ok');
-    if (r && r.ok) rememberExport('PDF', base, r.path || '');
-    else if (r && !r.canceled) toast(t('PDF 导出失败：') + ((r && r.error) || ''), 'warn');
-  } catch (e) {
-    toast(t('PDF 导出失败：') + String(e.message || e), 'warn');
-  } finally { exporting.value = false; }
-}
+function exportPdf(print=false) { return exportPages(print?'print':'pdf'); }
+
 
 /* ---------------- 乐谱分屏（点击音符定位） ---------------- */
 function openScoreSplit(index = page.value) {
@@ -812,6 +741,7 @@ async function previewScore() {
   clearPreview();
   previewBusy.value = true;
   try {
+    previewSource = {svgs,base:(song.value?.name||'score').replace(/\.[^.]+$/, '')+handSuffix.value,signature:renderKeyOf()};
     for (const svg of svgs) previewPages.value.push(pageUrl(svg));
     previewIdx.value = Math.min(page.value,svgs.length-1);
     previewOpen.value = true;
@@ -933,6 +863,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('fufu:appearance', refreshColors);
   window.removeEventListener('pointerdown', outsideScoreMenu, true);
   clearTimeout(activationTimer);
+  cancelXml(); cancelPageTask();
   clearPreview();
   layoutEpoch++;
   engraver?.stop();
@@ -982,7 +913,9 @@ onBeforeUnmount(() => {
       </select>
 
       <div class="score-actions">
-        <button class="btn sm score-short" @click="importMusicXML" :disabled="midiBusy" :aria-label="t('导入 MusicXML 文件')" :title="t('导入 MusicXML 文件')">
+        <button v-if="exporting" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
+        <button v-if="midiBusy" class="btn sm" @click="cancelXml">{{ t('取消') }} · {{ xmlProgress }}%</button>
+        <button v-else class="btn sm score-short" @click="importMusicXML"  :disabled="midiBusy" :aria-label="t('导入 MusicXML 文件')" :title="t('导入 MusicXML 文件')">
           <Icon name="import" :size="14" /><span>{{ t('导入') }}</span>
         </button>
         <button class="btn sm score-short" :class="{ active: follow }" :aria-pressed="follow" @click="follow = !follow" :aria-label="t('跟随播放')" :title="t('跟随播放')">
@@ -1132,7 +1065,8 @@ onBeforeUnmount(() => {
         <div class="pv-head">
           <div class="pv-title"><b>{{ t('乐谱分页预览') }}</b><small v-if="previewPages.length">{{ previewIdx + 1 }} / {{ previewPages.length }}</small></div>
           <div class="pv-head-actions">
-            <button class="btn sm" :disabled="exporting || !previewPages.length" @click="exportPdf(false)">PDF</button>
+            <button v-if="exporting" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
+            <button class="btn sm" :disabled="exporting || !previewPages.length"  @click="exportPdf(false)">PDF</button>
             <button class="btn sm primary" :disabled="exporting || !previewPages.length" @click="exportPdf(true)">{{ t('打印乐谱') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(-1)" :disabled="previewIdx === 0">{{ t('上一页') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(1)" :disabled="previewIdx >= previewPages.length - 1">{{ t('下一页') }}</button>

@@ -12,7 +12,10 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
   const active = new Map();
   const reserved = new Set();
   // 转录
-  ipcMain.handle('engine:convert', async (evt, cfg) => {
+  ipcMain.handle('engine:convert', runConvert);
+  ipcMain.handle('engine:review-clip', (evt, input) =>
+    require('./review-clip').reviewClip(input, Paths.tempDir(), cfg => runConvert(evt, cfg, true)));
+  async function runConvert(evt, cfg, privateClip = false) {
     cfg.id ??= require('node:crypto').randomUUID();
     if (active.has(cfg.id) || convertChildren.has(cfg.id)) return { ok: false, error: 'Job already running', issue: 'BUSY' };
     let canceled = false;
@@ -198,15 +201,19 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       const response = result?.ok && result.out && fs.existsSync(result.out)
         ? result
         : { ...result, ok: false, error: result?.error || '转录失败', issue: engineIssue(result) };
-      if (response.ok) task?.done(response);
+      if (response.ok) {
+        const { note_evidence, ...summary } = response;
+        if (privateClip) delete summary.out;
+        task?.done(summary);
+      }
       else task?.fail(response.error, response.issue);
       try {
-        pluginHost?.emit('transcribe-done', { ok: response.ok, out: response.out,
+        if (!privateClip) pluginHost?.emit('transcribe-done', { ok: response.ok, out: response.out,
           note_count: response.note_count, mode: cfg.mode, perf: cfg.perf });
       } catch (error) { require('./log').write('WARN', 'transcribe event', error.message); }
       return response;
     }
-  });
+  }
 
   // 转录「暂停 / 继续」（用户 2026-10-14 要求：正在转录的那一首也要能暂停，继续后接着跑）。
   // 只写/删一个标记文件，引擎在 5 秒块与块之间轮询它（见 engine_muscriptor._pause_gate）：

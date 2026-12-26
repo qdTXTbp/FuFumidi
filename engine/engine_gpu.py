@@ -85,7 +85,7 @@ def _torch_is_cu128():
 
 # ---------------------------------------------------------------- 算力 vs 构建
 # issue #20：`CUDA error: no kernel image is available for execution on the device`；
-# torch 轮子里只有**编译时列进去的算力**（cu128 实测 arch_list = sm_70/75/80/86/90/100/120），
+# torch 轮子里只有**编译时列进去的算力**（cu126 覆盖 sm_50/60/61/70，cu128 负责新架构），
 # 显卡比它老（Kepler / Maxwell / Pascal，即 GTX 10 系及更早）时：
 #   * 驱动层能认出卡 → `torch.cuda.is_available()` 仍为 True（装完的自检照样通过）
 #   * 一到真正跑 kernel 就炸，而且是在推理中途异步报出来，用户只看到一句 CUDA 报错
@@ -190,12 +190,18 @@ def _nvidia_smi_info():
     if not exe:
         return {}
     try:
-        r = subprocess.run(
-            [exe, "--query-gpu=driver_version,name,memory.total,memory.free",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=4,
-        )
-        if r.returncode != 0 or not (r.stdout or "").strip():
+        # Capability is available before installing torch, including CPU-only
+        # bundles. Older drivers can reject the compute_cap field.
+        for query in ("driver_version,name,memory.total,memory.free,compute_cap",
+                      "driver_version,name,memory.total,memory.free"):
+            r = subprocess.run(
+                [exe, "--query-gpu=" + query, "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if r.returncode == 0 and (r.stdout or "").strip():
+                break
+        else:
             return {}
         line = (r.stdout or "").strip().splitlines()[0]
         parts = [x.strip() for x in line.split(",")]
@@ -214,9 +220,22 @@ def _nvidia_smi_info():
                 out["vram_free_mb"] = int(float(parts[3]))
             except ValueError:
                 pass
+        if len(parts) >= 5 and parts[4].replace(".", "", 1).isdecimal():
+            out["capability"] = parts[4]
         return out
     except Exception:
         return {}
+
+
+def cuda_track(capability):
+    """A candidate wheel family. Actual compute probes remain authoritative."""
+    try:
+        major, minor = map(int, str(capability).split("."))
+    except (ValueError, TypeError):
+        return None
+    if major < 5:
+        return "cpu"
+    return "cu126" if (major, minor) < (7, 5) else "cu128"
 
 
 def sysmem_fallback_status(driver_version):
@@ -251,7 +270,7 @@ def _probe():
     # 硬件/驱动信息：nvidia-smi 不依赖 CUDA torch（GPU 增强包没装也能显示）
     _nv = _nvidia_smi_info()
     if _nv:
-        gpu.update({k: v for k, v in _nv.items() if k in ("driver_version", "name", "vram_total_mb", "vram_free_mb")})
+        gpu.update({k: v for k, v in _nv.items() if k in ("driver_version", "name", "vram_total_mb", "vram_free_mb", "capability")})
         gpu["vram_used_mb"] = max(0, int(gpu.get("vram_total_mb") or 0) - int(gpu.get("vram_free_mb") or 0))
         _fb = sysmem_fallback_status(gpu.get("driver_version"))
         if _fb:
@@ -263,7 +282,7 @@ def _probe():
         gpu["disabled"] = True
         gpu["note"] = "GPU 增强包未安装，已禁用 GPU 加速"
     # 即使未装增强包也检测显卡厂商：用于界面展示与「安装 GPU 加速」推荐
-    vendor = _gpu_vendor()
+    vendor = "nvidia" if _nv.get("capability") else _gpu_vendor()
     if vendor:
         gpu["vendor"] = vendor
         if vendor == "nvidia":
@@ -315,7 +334,7 @@ def _probe():
                 try:
                     cap = tuple(torch.cuda.get_device_capability(0))
                     gpu["capability"] = "%d.%d" % cap
-                    gpu["blackwell"] = cap[0] >= 9
+                    gpu["blackwell"] = cap[0] >= 10
                     gpu["need_cu128"] = gpu["blackwell"] and not _torch_is_cu128()
                     # ★ 反向不匹配（issue #20）：卡比轮子老 → 有卡也跑不了 kernel。
                     #   必须显式把 device 降到 cpu，否则引擎照样把活派给 GPU。
@@ -328,6 +347,7 @@ def _probe():
                     gpu["arch_supported"] = _ok
                     if _ok is False:
                         gpu["cuda_usable"] = False
+                        gpu["available"] = False
                         _low = min_supported_arch(_archs)
                         gpu["arch_reason"] = (
                             "显卡算力 sm_%d%d 不在当前 CUDA 推理包支持范围内（该包最低支持 %s）"
@@ -494,12 +514,19 @@ def detect():
                       "cuda": False, "mps": False, "directml": False,
                       "onnx_gpu": False, "onnx_provider": "CPUExecutionProvider",
                       "rocm": False, "hip_version": None, "xpu": False}
+    if _cache.get("vendor") == "nvidia":
+        _cache["cuda_track"] = cuda_track(_cache.get("capability"))
+    if _cache.get("vram_total_mb"):
+        from engine_memory import describe
+        _cache["memory_plans"] = describe(_cache["vram_total_mb"], _cache.get("vram_free_mb"))
+        _cache["memory_borrow"] = describe(_cache["vram_total_mb"], _cache.get("vram_free_mb"), "allow")
     return _cache
 
 
 def torch_device():
     """返回适合 torch 的设备字符串：'cuda' / 'privateuseone:0'(DirectML) / 'mps' / 'cpu'。"""
-    return detect()["device"]
+    from engine_memory import safe_device
+    return safe_device(detect()["device"])
 
 
 def directml_usable():
@@ -573,10 +600,19 @@ def dml_adapters(ort):
 
 
 def onnx_devices(providers):
-    index = os.environ.get('FUFUMIDI_DML_DEVICE', '')
-    if index.isdecimal() and len(index) <= 2 and 0 <= int(index) < 64:
-        return [(ep, {'device_id': int(index)}) if ep == 'DmlExecutionProvider' else ep for ep in providers]
-    return list(providers)
+    from engine_memory import onnx_limit
+    index = os.environ.get("FUFUMIDI_DML_DEVICE", "")
+    limit = onnx_limit()
+    result = []
+    for entry in providers:
+        ep, opts = entry if isinstance(entry, tuple) else (entry, {})
+        if ep == "DmlExecutionProvider" and index.isdecimal() and len(index) <= 2 and int(index) < 64:
+            entry = (ep, {**opts, "device_id": int(index)})
+        if ep == "CUDAExecutionProvider" and limit:
+            entry = (ep, {**opts, "gpu_mem_limit": str(limit),
+                          "arena_extend_strategy": "kSameAsRequested", "cudnn_conv_use_max_workspace": "0"})
+        result.append(entry)
+    return result
 
 
 def _verify_onnx_provider(ep):

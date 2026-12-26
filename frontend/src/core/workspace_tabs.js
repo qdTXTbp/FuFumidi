@@ -18,8 +18,9 @@ export const WORKSPACE_TABS = [
 
 export const CREATE_TABS = [
   { id: 'transcribe', label: '转录', ic: 'transcribe' },
-  { id: 'convert', label: '转换', ic: 'convert' },
-  { id: 'score', label: '变谱', ic: 'scan' },
+  { id: 'convert', label: '渲染', ic: 'render' },
+  { id: 'score', label: '识谱', ic: 'scan' },
+  { id: 'format', label: '格式转换', ic: 'convert' },
 ];
 
 // Apply this before filtering tabs. A saved link from an earlier layout must

@@ -286,7 +286,8 @@ export async function launchApp(opts = {}) {
   if (!packed) {
     const archive = process.env.FUFUMIDI_E2E_ASAR;
     if (archive && (!archive.endsWith('.asar') || !fs.statSync(archive).isFile())) throw new Error('Invalid E2E archive');
-    args.unshift(archive ? path.resolve(archive) : ROOT);
+    const fixture = opts.formatFixture && path.join(ROOT,'scripts','qa772','format-entry.cjs');
+    args.unshift(archive ? path.resolve(archive) : fixture || ROOT);
   }
   if (Array.isArray(opts.args)) args.push(...opts.args);
   const child = spawn(executable, args, {

@@ -304,6 +304,41 @@ function createDbService({ app, path: p, fs: f }) {
     return Object.values(jsonData.songs);
   }
 
+  // Drop only rows whose exact managed mirror was moved and is still absent.
+  // No file operation here. Shared external sources, other types and newer
+  // imports survive. Query the paged summary rather than all MIDI byte arrays.
+  async function removeLibraryMirrors(paths) {
+    const normalize = file => process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file);
+    const moved = new Set(paths.map(normalize));
+    const deleted=[];
+    if(!moved.size)return deleted;
+    await enqueueWrite(async()=>{
+      await init();
+      if(holdPersistence||exitReceipt)throw Error('busy');
+      let offset=0,revision;
+      while(true){
+        const page=await songPage(offset,revision);
+        if(page.stale)throw Error('stale');
+        for(const row of page.rows){
+          if(!row.path||(row.kind&&row.kind!=='midi')||!moved.has(normalize(row.path)))continue;
+          if(!fs.existsSync(row.path))deleted.push(row.id);
+        }
+        if(!page.more)break;
+        revision=page.revision;offset=page.next;
+      }
+      if(!deleted.length)return;
+      if(mode==='sqlite'&&db){
+        db.run('BEGIN');
+        try{
+          for(const id of deleted)db.run('DELETE FROM songs WHERE id = ?', [id]);
+          db.run('COMMIT');
+        }catch(error){db.run('ROLLBACK');throw error;}
+      }else for(const id of deleted)delete jsonData.songs[id];
+      invalidateIndex();schedulePersist();
+    });
+    return deleted;
+  }
+
   async function songDelete(id) {
     await enqueueWrite(async () => {
       await init();
@@ -457,7 +492,7 @@ function createDbService({ app, path: p, fs: f }) {
     });
   }
 
-  return { expectUpdateExit, verifyUpdateDatabase, commitUpdate, ensurePersisted, init, status, kvGet, kvSet, songPut, repairSong, songsAll, songPage, songDelete, playlistPut, playlistsAll, registerDbIpc, close, cloudSongPut, cloudSongsDirPath };
+  return { expectUpdateExit, verifyUpdateDatabase, commitUpdate, ensurePersisted, init, status, kvGet, kvSet, songPut, repairSong, songsAll, songPage, songDelete, removeLibraryMirrors, playlistPut, playlistsAll, registerDbIpc, close, cloudSongPut, cloudSongsDirPath };
 }
 
 module.exports = { createDbService };

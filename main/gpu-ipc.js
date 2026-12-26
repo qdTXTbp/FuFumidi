@@ -11,6 +11,7 @@ const Paths = require('./paths');
 const { pipCommand } = require('./python-pip');
 const Gpu = require('./gpu');
 const DS = require('./download-source');
+const { chooseGpuInstall, reusable, pipSources } = require('./gpu-track');
 // ★ 统一走 fast-download：多源测速 + Range 分段（8 段 × 4 并发）+ 断点续传 + 慢源自动轮换。
 //   原先这里是内联的 `net.fetch` 单连接流，分卷之间还串行，实测合计只有 3.2 Mbps。
 const createFastDownload = require('./fast-download');
@@ -795,7 +796,7 @@ function registerGpuIpc({
       isCuda ? "    cap = tuple(torch.cuda.get_device_capability(0))" : "    cap = None",
       isCuda ? "    info['name'] = torch.cuda.get_device_name(0)" : "    info['name'] = 'ROCm GPU'",
       isCuda ? "    info['capability'] = '%d.%d' % cap" : "    info['capability'] = None",
-      isCuda ? "    info['blackwell'] = cap[0] >= 9" : "    info['blackwell'] = False",
+      isCuda ? "    info['blackwell'] = cap[0] >= 10" : "    info['blackwell'] = False",
       isCuda ? "    try: info['need_cu128'] = bool(info['blackwell'] and (not info['cuda_version'] or float(info['cuda_version']) < 12.8))" : "    info['need_cu128'] = False",
       isCuda ? "    except Exception: info['need_cu128'] = True" : "",
       // ★ issue #20：`is_available()` 只证明「驱动认卡」，不证明「轮子里有这颗卡的 kernel」。
@@ -845,25 +846,29 @@ function registerGpuIpc({
         available: !!d.available,
         backend: d.backend || '',
       };
-      const kind = requested || ({ nvidia: 'cuda', intel: 'xpu', amd: 'dml' })[d.vendor];
-      if (!['cuda', 'xpu', 'dml'].includes(kind)) return { ok: false, error: '请选择增强包', gpu: gpuDetect };
-      if (installedGpuKinds().includes(kind) && fitsPython(kind, currentPythonMinor()) && !readGpuManifest(kind)?.compute?.error) {
+      const selection = chooseGpuInstall(requested, d);
+      if (selection.error) return { ok: false, error: selection.error, gpu: gpuDetect };
+      const { kind, track } = selection;
+      gpuDetect.track = track;
+      if (installedGpuKinds().includes(kind) && fitsPython(kind, currentPythonMinor()) && reusable(selection, readGpuManifest(kind))) {
         const result = await validatePack(kind);
-        return { ...result, already: result.ok };
+        if (result.ok || kind !== 'cuda' || _gpuCanceled) return { ...result, already: result.ok };
       }
-      const reqPath = path.join(engineDir(), 'requirements-gpu-' + kind + '.txt');
+      const reqPath = path.join(engineDir(), 'requirements-gpu-' + selection.requirements + '.txt');
       if (kind !== 'dml' && !fs.existsSync(reqPath)) return { ok: false, error: 'GPU requirement file missing: ' + reqPath, kind, gpu: gpuDetect };
       stage = fs.mkdtempSync(path.join(Paths.tempDir(), 'gpu-'));
-      const targetSite = path.join(stage, 'site-packages');
-      const sourceSets = kind === 'cuda' ? CUDA_PIP_SOURCES : [{
+      let targetSite;
+      const sourceSets = kind === 'cuda' ? pipSources(CUDA_PIP_SOURCES, track, DS.currentSource()) : [{
         torch: kind === 'xpu' ? 'https://download.pytorch.org/whl/xpu' : '',
         pypi: 'https://pypi.org/simple', label: '官方',
       }];
       // 逐个源尝试：国内镜像优先，全部失败则报最后一源的错误
       let result = null;
-      for (const src of sourceSets) {
+      for (const [i, src] of sourceSets.entries()) {
         if (_gpuCanceled) break;
-        send({ percent: 1, text: '正在安装 ' + KIND_LABEL[kind] + '（' + src.label + '）…', installing: true });
+        // Never combine partial wheels left by different mirrors.
+        targetSite = path.join(stage, String(i), 'site-packages');
+        send({ percent: 1, text: '正在安装 ' + KIND_LABEL[kind] + '（' + (track ? track + ' · ' : '') + src.label + '）…', installing: true });
         // --retries/--timeout：网络抖动自动重试；--cache-dir：已下载 wheel 复用，失败后续传
         const pipCache = Paths.pipCacheDir();
         // The embedded runtime already owns numpy, scipy and transformers. Only
@@ -902,7 +907,7 @@ function registerGpuIpc({
               send({ percent: -1, text: t.slice(0, 110), installing: true });
               // 从 pytorch 官方源 / 国外 PyPI 拉几百 MB 的轮子：国内基本几十 KB/s，等于几小时。
               // 静默回退到这里是这次反馈的根因之一 —— 必须立刻说清并给出替代路径。
-              if (kind === 'cuda' && !warnedForeign && /Downloading https?:\/\/(download-r2\.pytorch\.org|download\.pytorch\.org|pypi\.org|files\.pythonhosted\.org)/i.test(t)) {
+              if (kind === 'cuda' && track === 'cu128' && !warnedForeign && /Downloading https?:\/\/(download-r2\.pytorch\.org|download\.pytorch\.org|pypi\.org|files\.pythonhosted\.org)/i.test(t)) {
                 warnedForeign = true;
                 send({
                   percent: -1, installing: true,
@@ -927,14 +932,13 @@ function registerGpuIpc({
       }
       // 用户取消：清理半装的 targetSite，避免残留损坏的 site-packages 被 PYTHONPATH 加载
       if (_gpuCanceled) {
-        try { fs.rmSync(targetSite, { recursive: true, force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
         send({ percent: 0, text: '已取消安装', done: true });
         return { ok: false, canceled: true, kind, error: '已取消安装' };
       }
       if (result.code === 0) {
         send({ percent: 90, text: '正在验证 ' + KIND_LABEL[kind] + '…', installing: true });
         await stopEngineWorker();
-        const checked = await installGpuSite(kind, targetSite, { source: 'auto', requiresPython: requiredPython(kind) },
+        const checked = await installGpuSite(kind, targetSite, { source: 'auto', track, requiresPython: requiredPython(kind) },
           probeForInstall(kind), { consumeStage: true });
         if (checked.ok) send({ percent: 100, done: true });
         return checked;

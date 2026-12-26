@@ -1,0 +1,138 @@
+<!doctype html><meta charset="utf-8"><title>Offline page regression</title>
+<script type="module">
+import { importScoreBytes } from '../../frontend/src/core/score-import.js';
+import { buildSong,parseMidi,encodeMidi } from '../../frontend/src/core/midi.js';
+import { songToMusicXMLTrack } from '../../frontend/src/core/musicxml_out.js';
+import { createEngraver } from '../../frontend/src/core/score-engraver.js';
+import { publishPages } from '../../frontend/src/core/score-publish.js';
+import { buildFullScore } from '../../frontend/src/core/musicxml_out.js';
+import { pianoLayout } from '../../frontend/src/core/piano-staff.js';
+import { ScoreAnalysis } from '../../frontend/src/core/rhythm/analysis.js';
+import { settings, adapt, chartHash, chartIssues } from '../../frontend/src/core/rhythm/chart.js';
+import { analyzeChart } from '../../frontend/src/core/rhythm/six.js';
+import { MusicClock } from '../../frontend/src/core/rhythm/audio.js';
+window.soundCheck=async()=>{
+  const options=settings({lanes:6,volume:.9}),data=[];
+  const note={at:0,end:780,ch:0,program:0,bank:0,drum:false,pitch:60,vel:110};
+  for(const source of ['gm','second','missing']){
+    const chart={extras:[],targets:[]},music={notes:[note],controls:[]};
+    window.__fufumidi_activeSoundfont=source;
+    const clock=new MusicClock(music,chart,options);
+    try{
+      await clock.prepare();
+      const analyser=clock.ctx.createAnalyser();clock.limiter.connect(analyser);
+      const samples=new Float32Array(analyser.fftSize);
+      const test=async manual=>{
+        clock.seek(0);
+        const path=manual?'k:KeyD':'';
+        clock.voice(note,0,1,null,path);
+        let max=0;
+        for(let i=0;i<18;i++){
+          await new Promise(resolve=>setTimeout(resolve,22));
+          analyser.getFloatTimeDomainData(samples);
+          max=Math.max(max,...samples.map(Math.abs));
+          if(i===5){clock.freeze();clock.resume();}
+        }
+        if(manual)clock.lift(path);
+        return max;
+      };
+      const result={source,reason:clock.bankMessage,sf:!!clock.bank,unavailable:clock.bankUnavailable,
+        auto:await test(false),manual:await test(true),mode:clock.bank?.engine._sf2SeqMode};
+      probe.log(JSON.stringify(result));data.push(result);
+      if(result.sf!==(source!=='missing')||result.unavailable!==!result.sf||result.auto<1e-6||result.manual<1e-6)throw Error('Audio '+source);
+    }finally{clock.close();}
+  }
+  return data;
+};
+window.localFile=async mode=>{
+  const bytes=new Uint8Array(await probe.midi());
+  const song=buildSong(parseMidi(bytes));
+  const idx=song.tracks.reduce((best,t,i)=>t.notes.length>song.tracks[best].notes.length?i:best,0);
+  const tracks=song.tracks.filter(t=>t.notes.length).length;
+  const notes=song.tracks.reduce((n,t)=>n+t.notes.length,0);
+  probe.log(JSON.stringify({seconds:song.totalSec,notes,tracks,idx}));
+  if(mode==='6k'){
+    const task=new ScoreAnalysis(),read={title:'QA'};
+    try {
+      const music=await task.request(bytes,read);
+      for(const strategy of ['smart','exact','simple']){
+        const t=performance.now(),o=settings({lanes:6,level:'hard',strategy});
+        const chart=adapt(await task.request(bytes,read,o),o);
+        const ms=performance.now()-t;
+        const qa=analyzeChart(chart,music);
+        const errors=chartIssues(chart,music);
+        const bad=qa.issues.filter(v=>v.code!=='crossing');
+        const h=await chartHash(chart);
+        const same=h===await chartHash(adapt(await task.request(bytes,read,o),o));
+        probe.log(JSON.stringify({strategy,ms,actions:chart.targets.length,load:qa.load,chord:qa.chord,peak:qa.peak,backing:qa.backing,violations:qa.violations,blocked:bad.length,same,errors}));
+        if(!same||bad.length||errors.length||qa.chord>6)throw Error('Invalid target');
+      }
+    }finally{task.dispose();}
+    return {notes,tracks};
+  }
+  const isFull=mode==='full';
+  const layout=pianoLayout(song.tracks[idx],'auto',null,song.tpb);
+  const opts={beams:true,chords:true,tidy:false};
+  const xml=isFull?buildFullScore(song,opts).xml:songToMusicXMLTrack(song,idx,new Map(),layout,opts);
+  probe.log(JSON.stringify({xml:xml.length,mode,measures:xml.match(/<measure /g).length}));
+  const options={pageWidth:1700,pageHeight:Math.max(2404,isFull?tracks*230:0),scale:55,adjustPageHeight:true,
+    pageMarginLeft:30,pageMarginRight:20,pageMarginTop:50,pageMarginBottom:24,footer:'none',header:'none',
+    spacingLinear:.29,spacingNonLinear:.6,spacingStaff:isFull?8:5,spacingSystem:isFull?6:4,
+    condense:isFull||layout?.mode==='both'?'none':'auto'};
+  const pages=[],engraver=createEngraver(()=>{throw Error('no worker');});
+  try{
+    await engraver.render(xml,options,(svg,n,total)=>{
+      if(n===1||n%100===0)probe.log('Verovio '+n+' / '+total);
+      pages.push(svg);
+    },()=>true);
+  }finally{engraver.stop();}
+  const count=pages.length;
+  if(!count)throw Error('No pages');
+  for(const format of ['pdf',count>1?'zip':'png']){
+    await publishPages(probe,pages,'QA local '+mode,format,new AbortController().signal,(stage,n)=>{
+      if(n===1||n%25===0||n===count)probe.log([format,stage,n].join(' '));
+    });
+  }
+  return {pages:count,notes,tracks};
+};
+window.run=async (count,barsPerPage=1)=>{
+  // Isolated timing exercises, with a different bar label and intervals per page.
+  const notes=[];
+  for(let bar=0;bar<count*barsPerPage;bar++)for(let i=0;i<4;i++){
+    const start=(bar*4+i)*480;
+    notes.push({start,end:start+480,midi:48+(bar+i)%12,vel:75});
+    if (barsPerPage>1) {
+      notes.push({start,end:start+480,midi:36+bar%10,vel:72});
+      if(i%2===0) notes.push({start,end:start+480,midi:67+bar%8,vel:85});
+    }
+    if(i===0)notes.push({start,end:start+480,midi:64+bar%7,vel:90});
+  }
+  const midi=encodeMidi([{name:'QA',ch:0,program:0,notes,ccs:[],events:[]}],{division:480,tempoMap:[{tick:0,us:500000}],sigMap:[{tick:0,num:4,den:4}]});
+  const song=buildSong(parseMidi(midi));
+  const tr=song.tracks.findIndex(x=>x.notes.length);
+  let index=0;
+  const layout=barsPerPage>1?{mode:'both',staff:song.tracks[tr].notes.map(n=>n.midi<48?2:1)}:null;
+  const xml=songToMusicXMLTrack(song,tr,null,layout).replace(/<measure\b[^>]*>/g,str=>{const bar=index++;return str+(bar>0&&bar%barsPerPage===0?'<print new-page="yes"/>':bar%2? '':bar?'<print new-system="yes"/>':'');});
+  if(index!==count*barsPerPage)throw Error('measure mismatch '+index);
+  if(count<=24) {
+    const check=await importScoreBytes(new TextEncoder().encode(xml),'兼容.musicxml');
+    if(check.info.notes!==notes.length)throw Error('readback mismatch '+check.info.notes);
+  }
+  const engraver=createEngraver(()=>{throw Error('no worker');});
+  const pages=[];
+  try{
+    await engraver.render(xml,{pageWidth:1700,pageHeight:2400,scale:55,adjustPageHeight:true,footer:'none',header:'none',breaks:'encoded'},(svg,n,total)=>{
+      if(n===1)probe.log('Verovio '+total+' pages');
+      pages.push(svg);
+    },()=>true);
+  }finally{engraver.stop();}
+  if(pages.length!==count) throw Error('Verovio page count '+pages.length+' expected '+count);
+  const outputs=[];
+  for(const mode of (count===1?['png','pdf']:['zip','pdf'])){
+    outputs.push(await publishPages(probe,pages,'回归 乐谱 '+count,mode,new AbortController().signal,(stage,n)=>{
+      if(n===1||n%50===0) probe.log([mode,stage,n].join(' '));
+    }));
+  }
+  return {pages:pages.length,notes:notes.length,outputs};
+};
+</script>

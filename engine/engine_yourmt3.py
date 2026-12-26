@@ -141,7 +141,7 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
         audio = torch.from_numpy(data.T).mean(0, keepdim=True)
         audio = _resample(audio, sr, model.audio_cfg["sample_rate"])
         segs = slice_padded_array(audio, model.audio_cfg["input_frames"], model.audio_cfg["input_frames"])
-        segs = torch.from_numpy(segs.astype("float32")).to(device).unsqueeze(1)
+        segs = torch.from_numpy(segs.astype("float32", copy=False)).unsqueeze(1)
         n_items = int(segs.shape[0])
         if log_cb:
             log_cb("YourMT3+：%d 个片段，开始推理" % n_items)
@@ -154,7 +154,8 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
         TR.emit_progress(log_cb, completed=0, total=n_items, label="推理中")
         import pause_gate as _pg
         for _i in range(n_items):
-            _chunk, _ = model.inference_file(bsz=1, audio_segments=segs[_i:_i + 1])
+            with torch.inference_mode():
+                _chunk, _ = model.inference_file(bsz=1, audio_segments=segs[_i:_i + 1].to(device))
             pred.extend(_chunk)
             _done = _i + 1
             TR.emit_progress(log_cb, completed=_done, total=n_items,

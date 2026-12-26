@@ -392,6 +392,11 @@ def transcribe_basic(audio_path, output_midi,
         _log(log_cb, f"保存 MIDI → {os.path.basename(output_midi)}")
         _stage(log_cb, 98, "写入 MIDI")
         midi_data.write(output_midi)
+        # The streaming adapter returns the mean frame activation of each raw
+        # event. Merged notes are matched by onset and pitch by the review desk.
+        if note_events and hasattr(_model, "_fu_path"):
+            from engine_perf import report_basic_frames
+            report_basic_frames(note_events)
         return _count_notes(midi_data) or len(note_events)
     finally:
         _model = None  # release the local session before measuring cleanup

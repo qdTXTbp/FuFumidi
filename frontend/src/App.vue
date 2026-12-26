@@ -12,6 +12,7 @@ import PlayerBar from './components/PlayerBar.vue';
 const SettingsPanel = defineAsyncComponent(() => import('./components/SettingsPanel.vue'));
 const ThemeLibrary = defineAsyncComponent(() => import('./components/ThemeLibrary.vue'));
 const WallpaperGallery = defineAsyncComponent(() => import('./components/WallpaperGallery.vue'));
+const DotAssistant = defineAsyncComponent(() => import('./components/DotAssistant.vue'));
 const CommandPalette = defineAsyncComponent(() => import('./components/CommandPalette.vue'));
 const GuideOverlay = defineAsyncComponent(() => import('./components/GuideOverlay.vue'));
 const AppearancePanel = defineAsyncComponent(() => import('./components/AppearancePanel.vue'));
@@ -33,7 +34,7 @@ import { showPluginNotice } from './core/plugin_ui.js';
 import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController, transferDetails } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
-import { applyMaterial } from './core/material.js';
+import { applyMaterial, wallpaperBlurFor, wallpaperFilter } from './core/material.js';
 import { applyExtras } from './core/appearance_profiles.js';
 import { installSfxClicks } from './core/sfx.js';
 import { playbackPrefs, applyPlaybackSettings } from './core/playback_prefs.js';
@@ -81,13 +82,12 @@ const bgVideo = ref(null);
 const wpKind = ref('video');
 const wpFit = ref('cover');
 const wpDim = ref(18);
-const wpBlur = ref(0);
+const wpBlur = computed(()=>wallpaperBlurFor(settingsStore.settings));
 const isVideoPath = (p) => /\.(mp4|webm|mov)(\?.*)?$/i.test(String(p || ''));
 const wallpaperStyle = computed(() => ({
   objectFit: wpFit.value === 'contain' ? 'contain' : 'cover',
-  filter: wpBlur.value > 0 ? 'blur(' + wpBlur.value + 'px)' : 'none',
+  filter: wallpaperFilter(wpBlur.value,wpDim.value),
 }));
-const wallpaperScrimStyle = computed(() => ({ opacity: String(Math.max(0, Math.min(60, Number(wpDim.value) || 0)) / 60) }));
 // 动态壁纸无缝循环：原生 loop 在循环切换时有黑屏/卡顿，改为临近结尾提前 seek 到开头偏后位置（跳过首帧解码延迟与黑帧）
 function onBgTime() {
   const v = bgVideo.value;
@@ -119,7 +119,7 @@ function wpFileUrl(p) {
   if (!p) return '';
   if (/^(https?:|file:|data:)/i.test(p)) return p;
   const norm = String(p).replace(/\\/g, '/');
-  return 'file:///' + norm.replace(/^([A-Za-z]):/, '$1:');
+  return 'file:///' + norm.split('/').map((part,i)=>!i&&/^[a-z]:$/i.test(part)?part:encodeURIComponent(part)).join('/');
 }
 async function refreshWeWallpaper(id) {
   const req = ++weReq;
@@ -132,11 +132,12 @@ async function refreshWeWallpaper(id) {
 }
 function applyWeSettings(s) {
   const we = !!(s && s.wallpaper_provider === 'wallpaper-engine' && s.wallpaper_we_id && s.wallpaper_enabled);
+  const changed=wpProvider.value!=='wallpaper-engine'||wpWeId.value!==String(s?.wallpaper_we_id||'');
   wpProvider.value = we ? 'wallpaper-engine' : 'native';
   wpWeId.value = we ? String(s.wallpaper_we_id) : '';
   wpEnabled.value = we ? true : !!(s && s.wallpaper_enabled && s.custom_wallpaper);
-  if (we) { wpUrl.value = ''; void refreshWeWallpaper(wpWeId.value); }
-  else { wpWeUrl.value = ''; wpUrl.value = wpFileUrl((s && s.custom_wallpaper) || ''); }
+  if (we) { wpUrl.value = ''; if(changed){wpWeUrl.value='';void refreshWeWallpaper(wpWeId.value);} }
+  else { ++weReq; wpWeUrl.value = ''; wpUrl.value = wpFileUrl((s && s.custom_wallpaper) || ''); }
 }
 function sendWe(action) {
   try { if (weFrame.value && weFrame.value.contentWindow) weFrame.value.contentWindow.postMessage({ type: 'fufumidi-wallpaper-ctl', action }, '*'); } catch (e) {}
@@ -189,31 +190,35 @@ function signalUiReadyAfterPaint() {
 }
 onMounted(() => { setTimeout(signalUiReady, 8000); });
 
+function syncWallpaper(s) {
+  wpKind.value = s.wallpaper_kind || (isVideoPath(s.custom_wallpaper) ? 'video' : 'image');
+  wpFit.value = s.wallpaper_fit || 'cover';
+  wpDim.value = s.wallpaper_dim ?? 18;
+  applyWeSettings(s);
+}
 async function loadWallpaper() {
   try {
     const s = await settingsStore.load();
-    wpUrl.value = wpFileUrl(s.custom_wallpaper || '');
-    wpEnabled.value = !!(s.wallpaper_enabled && s.custom_wallpaper);
-    wpKind.value = s.wallpaper_kind || (isVideoPath(s.custom_wallpaper) ? 'video' : 'image');
-    wpFit.value = s.wallpaper_fit || 'cover';
-    wpDim.value = Number.isFinite(Number(s.wallpaper_dim)) ? Number(s.wallpaper_dim) : 18;
-    wpBlur.value = Number.isFinite(Number(s.wallpaper_blur)) ? Number(s.wallpaper_blur) : 0;
-  applyMaterial(s.ui_material);
-  applyWeSettings(s);
-  void vizBg.syncFromAppWallpaper();
+    syncWallpaper(s);
+    applyMaterial(s.ui_material,s);
+    void vizBg.syncFromAppWallpaper();
   } catch (e) {}
 }
+watch(() => {
+  const s=settingsStore.settings;
+  return [s.ui_material, s.ui_material_blur, s.ui_material_opacity];
+}, ([id])=>applyMaterial(id,settingsStore.settings), {immediate:true});
+watch(() => {
+  const s=settingsStore.settings;
+  return [s.wallpaper_enabled,s.custom_wallpaper,s.wallpaper_kind,s.wallpaper_fit,
+    s.wallpaper_provider,s.wallpaper_we_id,s.wallpaper_blur,s.wallpaper_dim];
+}, (values,old=[]) => {
+  syncWallpaper(settingsStore.settings);
+  // Changing opacity and blur must not reload/seek the visualization video.
+  if(values.slice(0,6).some((v,i)=>v!==old[i]))void vizBg.syncFromAppWallpaper();
+});
 watch(() => settingsStore.settings, () => {
   const s = settingsStore.settings;
-  wpUrl.value = wpFileUrl(s.custom_wallpaper || '');
-  wpEnabled.value = !!(s.wallpaper_enabled && s.custom_wallpaper);
-    wpKind.value = s.wallpaper_kind || (isVideoPath(s.custom_wallpaper) ? 'video' : 'image');
-    wpFit.value = s.wallpaper_fit || 'cover';
-    wpDim.value = Number.isFinite(Number(s.wallpaper_dim)) ? Number(s.wallpaper_dim) : 18;
-    wpBlur.value = Number.isFinite(Number(s.wallpaper_blur)) ? Number(s.wallpaper_blur) : 0;
-  applyMaterial(s.ui_material);
-  applyWeSettings(s);
-  void vizBg.syncFromAppWallpaper();
   // 播放偏好（跳过空白 / 步长 / 长按倍数）：设置页一改就同步到播放器
   applyPlaybackSettings(s);
   app.applyPlaybackPrefs();
@@ -598,7 +603,7 @@ const offShortcuts = onShortcutsChange(_endHold);
 watch(() => state.currentId, () => { if (_heldDir && _heldSong !== state.currentId) _endHold(); });
 
 function onPracticeReturn(e) {
-  if (document.querySelector('[data-rhythm-stage]')) return;
+  if (state.ui.dotOpen || document.querySelector('[data-rhythm-stage]')) return;
   if (state.ui.guideOpen || !hasPractice(state)) return;
   const panel = hasPractice(state, 'update') ? 'update' : hasPractice(state, 'appearance') ? 'appearance' : '';
   if (!matchesPracticeReturn(e, panel)) return;
@@ -608,7 +613,7 @@ function onPracticeReturn(e) {
 }
 
 function onKey(e) {
-  if (document.querySelector('[data-rhythm-stage]')) return;
+  if (state.ui.dotOpen || document.querySelector('[data-rhythm-stage]')) return;
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.__fromGlobalHotkey) return;
   if (e.key === 'Escape') {
     _endHold();
@@ -920,13 +925,13 @@ onBeforeUnmount(() => {
 
 <template>
   <template v-if="wpEnabled && wpProvider === 'wallpaper-engine' && wpWeUrl">
-    <iframe ref="weFrame" class="app-wallpaper app-wallpaper-engine" :src="wpWeUrl" allow="autoplay" @load="syncWePause"></iframe>
+    <iframe ref="weFrame" class="app-wallpaper app-wallpaper-engine" :style="wallpaperStyle" :src="wpWeUrl" allow="autoplay" @load="syncWePause"></iframe>
   </template>
   <template v-else-if="wpEnabled && wpUrl">
     <img v-if="wpKind === 'image'" :key="wpUrl" class="app-wallpaper" :src="wpUrl" alt="" :style="wallpaperStyle" />
     <video v-else :key="wpUrl" ref="bgVideo" class="app-wallpaper" :src="wpUrl" autoplay muted playsinline preload="auto" :style="wallpaperStyle" @timeupdate="onBgTime"></video>
   </template>
-  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'side-collapsed': !state.sidebarOpen, 'no-player': !state.playerbarOpen, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
+  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
     <PrimaryRail />
     <SideBar />
     <TopBar />
@@ -1043,6 +1048,7 @@ onBeforeUnmount(() => {
   </div>
 
   <!-- Zilux2 式顶部通栏：沉浸模式（顶栏收起 / 真全屏）下鼠标靠近窗口上沿时滑下，保留拖动与窗口三键 -->
+  <DotAssistant v-if="state.ui.dotOpen" />
   <WindowPeekBar :active="!!state.ui.immersive" />
 
   <!-- 全局 Web 弹窗：统一替代 window.confirm / alert / prompt -->

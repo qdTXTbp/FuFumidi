@@ -42,6 +42,8 @@ if (-not $SkipUi) {
     if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
   } finally { $env:FUFUMIDI_WITHOUT_GUIDE_VOICE = $previousVoiceMode }
 }
+& node (Join-Path $root 'scripts/stage-format-runtime.cjs')
+if ($LASTEXITCODE -ne 0) { throw 'Format runtime staging failed' }
 & python -I -B (Join-Path $root 'scripts/stage-capture-runtime.py')
 if ($LASTEXITCODE -ne 0) { throw 'Windows capture backend staging failed' }
 Write-Host "[1/3] electron-builder --win dir" -ForegroundColor Cyan
@@ -87,6 +89,8 @@ if ($env:FUFUMIDI_SKIP_PRUNE -eq '1') {
 
 # Verify the pruned interpreter before Kachina and NSIS, even when pruning was skipped.
 if ($ForRelease -or (Test-Path -LiteralPath (Join-Path $pyRoot 'python.exe'))) {
+  & (Join-Path $pyRoot "python.exe") -I -B -c "import torch, torch._dynamo, torchaudio, sympy, networkx, sklearn, matplotlib, matplotlib.axes, fontTools, pygments; assert torch.__version__.split('+')[0].split('.')[:2] == torchaudio.__version__.split('+')[0].split('.')[:2], (torch.__version__, torchaudio.__version__)"
+  if ($LASTEXITCODE -ne 0) { throw 'Packaged Python inference dependencies failed' }
   & node -e "console.log(require('./scripts/release-updates.cjs').checkPackagedPip('release/win-unpacked'))"
   if ($LASTEXITCODE -ne 0) { throw 'Packaged Python pip check failed' }
 }

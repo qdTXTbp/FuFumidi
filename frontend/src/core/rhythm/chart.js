@@ -1,4 +1,10 @@
+import { gradedChart } from './graded-chart.js';
+import { LEGACY_LEVELS, levelOf } from './difficulty.js';
+import { modifiers, modifierFlags } from './performance-options.js';
+import { practiceOptions } from './ensemble.js';
 import { MODES, DEVICES, LEVELS, RULES, SOUNDS, MAX_NOTES, beatTime, beatNumber, clamp, sorted, lowerBound, digest } from './score.js';
+
+import { laneCount, sixOptions, matchesLaneSpec, widen, createSixWriter } from './six.js';
 
 export const ACTIONS=['tap','hold','accent','cue','cut','echo','step','pedal'];
 export const EVENTS=['scene','camera','effect','actor','mode','branch','end','caption','backdrop','ensemble'];
@@ -14,8 +20,12 @@ export function settings(raw={}) {
   const choose=(a,v,f)=>a.includes(v)?v:f;
   const mode=choose(MODES,raw.mode,'fall');
   return {
+    ...modifiers(raw),
+    ...(raw.lanes===6?{...sixOptions(raw),...practiceOptions(raw)}:{}),
     mode, device:choose(DEVICES,raw.device,'keyboard'),
-    level:choose(LEVELS,raw.level,'easy'),
+    // Preserve v1 tokens only on old replays and explicit author previews.
+    level:Object.hasOwn(LEGACY_LEVELS,raw.level)?raw.level:String(levelOf(raw.level)),
+    ...(raw.rawNotes===true?{rawNotes:true}:raw.adaptive===true&&raw.entry!=='ranked'?{adaptive:true}:{}),
     entry:choose(['free','ranked','voyage'],raw.entry,'free'),
     sound:choose(SOUNDS,raw.sound,mode==='perform'?'live':'follow'),
     rule:choose(RULES,raw.rule,mode==='perform'?'dual':'rhythm'),
@@ -115,8 +125,16 @@ function background(music,bar,indices,kind,out){
 export async function autoChart(music,options,progress=async()=>{}) {
   const o=settings(options), {notes,bars}=music;
   const chart=blankChart(music,o.mode,'auto');
+  if(LEVELS.includes(o.level)){
+    await gradedChart(music,o,chart,progress,bar=>background(music,bar,barNotes(music,bar),o.arrange,chart.extras));
+    if(o.mode==='story'&&bars.length>=2&&!o.rawNotes)
+      addFork(chart,bars[Math.floor(bars.length*.5)].at,music.length,'encore','harbour',true);
+    await progress(100);return chart;
+  }
+  // Previous-generation automatic charts are reproduced solely for v1 replays.
   const original=o.level==='original', easy=o.level==='easy', drum=music.stems.every(s=>s.drum);
   const lead=o.track>=0?o.track:o.mode==='perform'&&!drum&&!original?music.lead:-1;
+  const six=o.lanes===6&&(o.mode!=='conduct'||original)?createSixWriter(music,o,chart):null;
   const gap=(easy?245:96)*o.speed;
   let previous=-1,played=0,last=-Infinity, sustainUntil=0;
   let lane=0;
@@ -126,6 +144,7 @@ export async function autoChart(music,options,progress=async()=>{}) {
     if(bar.i%128===0)await progress(Math.floor(99*bar.i/bars.length));
     const indices=barNotes(music,bar,lead);
     if(!original&&o.arrange!=='off')background(music,bar,barNotes(music,bar),o.arrange,chart.extras);
+    if(six){six(bar,indices);continue;}
     if(!indices.length){
       // A sustained note is still music. Extend only while it sounds, never into a rest.
       if(carry&&o.expand&&!music.timed&&!original&&o.mode!=='perform'){
@@ -223,10 +242,10 @@ export async function autoChart(music,options,progress=async()=>{}) {
   }
   if(!original && o.mode==='conduct')chart.events.push({at:0,type:'actor',value:'conduct'});
   await progress(100);
-  return chart;
+  return o.lanes===6&&!six?widen(chart,o):chart;
 }
 
-export function addFork(chart,at,end,yes='encore',no='harbour'){
+export function addFork(chart,at,end,yes='encore',no='harbour',preserveLanes=false){
   chart.events.push({at,type:'branch',condition:'accuracy',threshold:72,yes,no},
     {at,type:'effect',value:'stars',route:yes},{at,type:'actor',value:'wave',route:yes},
     {at,type:'camera',value:'close',route:yes},{at,type:'actor',value:'idle',route:no},
@@ -235,7 +254,8 @@ export function addFork(chart,at,end,yes='encore',no='harbour'){
   if(options.length>=2) {
     for (const t of options.slice(0,4)) {
       t.route=no;
-      chart.targets.push({...t,kind:t.kind==='hold'?'hold':'accent',lane:3-t.lane,route:yes,lock:true});
+      // Keep six-lane holds on the same finger across alternative routes.
+      chart.targets.push({...t,kind:t.kind==='hold'?'hold':'accent',lane:preserveLanes||chart.lanes===6?t.lane:3-t.lane,route:yes,lock:true});
     }
   }
   sorted(chart.targets);
@@ -248,7 +268,7 @@ export function sortEvents(events) {
 export function chartIssues(chart, music){
   const issues=new Set();
   const cues={mode:MODES,scene:SCENES,effect:EFFECTS,camera:CAMERA,actor:ACTORS};
-  if(!chart||chart.schema!==1||!MODES.includes(chart.mode)||!Array.isArray(chart.events)||!Array.isArray(chart.targets)||
+  if(!chart||!matchesLaneSpec(chart)||chart.schema!==1||!MODES.includes(chart.mode)||!Array.isArray(chart.events)||!Array.isArray(chart.targets)||
      chart.targets.length>MAX_NOTES||chart.events.length>12000||!Array.isArray(chart.extras)||chart.extras.length>MAX_NOTES)
     return ['invalidChart'];
   if(chart.targets.some(x=>!x||typeof x!=='object')||chart.events.some(x=>!x||typeof x!=='object')||
@@ -274,7 +294,7 @@ export function chartIssues(chart, music){
       if(e.type==='branch'){
         if(e.at===lastFork||!CONDITIONS.includes(e.condition)||!Number.isFinite(e.threshold)||e.threshold<0||
            (['accuracy','last'].includes(e.condition)?e.threshold>100:!Number.isInteger(e.threshold))||
-           (e.condition==='lane'&&e.threshold>=LANES)||
+           (e.condition==='lane'&&e.threshold>=laneCount(chart))||
            ![e.yes,e.no].every(x=>typeof x==='string'&&x.trim()&&x.length<=48)||e.yes===e.no)issues.add('badFork');
         lastFork=e.at;
         if(e.route)reachable.delete(e.route);else reachable.clear();
@@ -286,7 +306,7 @@ export function chartIssues(chart, music){
     testRoutes(t.at);
     if(!routeOk(t.route))issues.add('unreachable');
     if(!valid(t.at)||t.at>=music.length||!valid(t.end)||t.end<t.at||(t.kind==='hold'&&t.end===t.at)||
-       !Number.isInteger(t.lane)||t.lane<0||t.lane>=4||!ACTIONS.includes(t.kind)||
+       !Number.isInteger(t.lane)||t.lane<0||t.lane>=laneCount(chart)||!ACTIONS.includes(t.kind)||
        !Number.isInteger(t.pitch)||t.pitch<0||t.pitch>127||!Array.isArray(t.refs)||
        (t.extra&&t.refs.length>0)||
        t.refs.some(j=>!Number.isInteger(j)||j<0||j>=(music.notes?.length??music.noteCount??0)))issues.add('invalidTarget');
@@ -302,27 +322,27 @@ export function chartIssues(chart, music){
   return [...issues];
 }
 export function variantFor(chart,o) {
-  return (chart.variants||[]).filter(v=>(!v.device||v.device===o.device)&&(!v.level||v.level===o.level))
-    .sort((a,b)=>(Number(!!b.device)+Number(!!b.level))-(Number(!!a.device)+Number(!!a.level)))[0];
+  return (chart.variants||[]).filter(v=>(!v.device||v.device===o.device)&&(!v.level||v.level===o.level||LEVELS.includes(o.level)&&v.level===(o.adaptive?'adaptive':levelOf(o.level)<=6?'easy':'hard')))
+    .sort((a,b)=>(Number(!!b.device)+Number(!!b.level))-(Number(!!a.device)+Number(!!a.level))||Number(b.level===o.level)-Number(a.level===o.level))[0];
 }
 
 // A physical action can trigger multiple backing notes. Never discard a protected goal.
 export function adapt(chart,o) {
-  const specific=o.level==='original'?null:variantFor(chart,o);
+  const specific=o.level==='original'||o.rawNotes?null:variantFor(chart,o);
   const input=specific||chart;
   const result={...chart,targets:[],events:sortEvents([...(input.events||chart.events)]),variant:specific?.id||'',adapted:false};
-  if(o.level==='original'&&!specific){
+  if((o.level==='original'||o.rawNotes)&&!specific){
     result.targets=sorted([...chart.targets]);return result;
   }
   const occupied=new Map(),removed=new Set();
   const blocked=at=>{throw Object.assign(Error('incompatible'),{at});};
   const pointer=o.device==='pointer';
   for(const t of sorted([...input.targets])){
-    if(!specific&&o.level==='easy'&&t.optional&&!t.lock&&input.targets.length>3){result.adapted=true;continue;}
+    if(!specific&&(o.level==='easy'||chart.source==='custom'&&levelOf(o.level)<=3)&&t.optional&&!t.lock&&input.targets.length>3){result.adapted=true;continue;}
     const copy={...t,refs:[...t.refs]};
     // A shared hold conflicts with every matching branch. Mutually exclusive
     // routes can safely reuse the same key at the same time.
-    const finger=pointer?'mouse':t.kind==='pedal'?4:t.lane;
+    const finger=pointer?'mouse':t.kind==='pedal'?laneCount(chart):t.lane;
     const active=(occupied.get(finger)||[]).filter(x=>!removed.has(x)&&(x.at===t.at||x.kind==='hold'&&x.end>t.at));
     const overlap=active.filter(x=>!t.route||!x.route||x.route===t.route);
     let keep=true;
@@ -358,11 +378,15 @@ export async function chartHash(chart){
   const branches=chart.events.filter(e=>['branch','mode'].includes(e.type)).map(e=>
     [e.at,e.type,e.route||'',e.value||'',e.condition||'',e.threshold??null,e.yes||'',e.no||'']);
   const extras=chart.extras.map(n=>[n.at,n.end,n.pitch,n.vel,n.program,!!n.drum]);
-  return digest(JSON.stringify([chart.musicKey,chart.mode,notes,branches,extras,chart.goal]));
+  const payload=[chart.musicKey,chart.mode,notes,branches,extras,chart.goal];
+  if(chart.lanes===6)payload.push(6,chart.algorithm,chart.strategy);
+  return digest(JSON.stringify(payload));
 }
 export function boardKey(hash,o){
   const rule=o.rule;
-  return [hash,o.level,rule,o.speed,o.sameOctave&&rule!=='rhythm'?'octave':'exact',o.hidden?'bonus':'main'].join('/');
+  return [hash,o.level,rule,o.speed,o.sameOctave&&rule!=='rhythm'?'octave':'exact',o.hidden?'bonus':'main',
+    ...(o.duet?['duet',o.duet]:[]),...(o.hand?[o.hand]:[]),...(o.challenge?[o.challenge,o.grade]:[]),...(o.dynamic?['dynamic']:[]),
+    ...(o.rawNotes?['raw']:o.adaptive?['adaptive']:[]),...modifierFlags(o)].join('/');
 }
 export function sliceChart(chart,from,to){
   const events=chart.events.filter(e=>e.at<=to);

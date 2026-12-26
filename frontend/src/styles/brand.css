@@ -41,55 +41,49 @@ body { font-family: var(--font-ui); letter-spacing: -.003em; }
 /* 去掉旧版的四角金线装饰 */
 .brand-frame::before, .brand-frame::after { display: none; }
 
-/* ---------- 2. 应用外壳：Zilux2 Frost 白色磨砂外壳（壁纸可透出的玻璃轨道） ---------- */
-.app-main { background: var(--canvas) !important; }
-/* 开启自定义壁纸：中间主内容区也铺一层磨砂玻璃 —— 22px 模糊 + 50% 画布色压底，
-   壁纸在内容后面化成柔和色块（不像外壳那样实，和 62% 的顶栏/侧栏/播放栏拉开层次）；
-   卡片、文字仍叠在上面，密集编辑器视图自己铺的不透明底不受影响。 */
+/* ---------- 2. 外观面板统一控制外壳与工作区材质 ---------- */
+.app-main { background: var(--canvas); }
 .app-shell.wallpaper-on .app-main {
-  background: color-mix(in srgb, var(--canvas) 50%, transparent) !important;
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
-  backdrop-filter: blur(22px) saturate(1.4);
+  /* 空白区域直接显示整窗壁纸，避免对动态壁纸再全屏采样一次。 */
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
-.primary-rail,
-.sidebar,
-.topbar,
-.playerbar {
-  background-color: color-mix(in srgb, var(--canvas) 64%, transparent) !important;
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border-color: var(--hairline) !important;
+html[data-material] .app-shell {
+  --shell-tint: color-mix(in srgb, var(--canvas) var(--mat-opacity,72%), transparent);
+  --panel-fill: var(--shell-tint);
 }
-/* 开启自定义壁纸：外壳四条玻璃再通透一点（54%），让壁纸的色块在磨砂后面若隐若现 */
-.app-shell.wallpaper-on .primary-rail,
-.app-shell.wallpaper-on .sidebar,
-.app-shell.wallpaper-on .topbar,
-.app-shell.wallpaper-on .playerbar {
-  background-color: color-mix(in srgb, var(--canvas) 62%, transparent) !important;
+html[data-material="glass"] .app-shell {
+  --panel-fill: linear-gradient(140deg, color-mix(in srgb, var(--shell-tint) 88%, var(--surface)), var(--shell-tint));
 }
-/* 顶栏（自定义标题栏）额外一层：Zilux2 的玻璃 + 底部发丝线 + 向下柔影 */
-.topbar {
-  border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--ink) 4%, transparent);
+html[data-material="acrylic"] .app-shell {
+  --panel-fill: linear-gradient(132deg, color-mix(in srgb, var(--shell-tint) 91%, var(--accent)), var(--shell-tint) 58%, color-mix(in srgb,var(--shell-tint) 95%,var(--ink)));
 }
-/* ★ 材质系统（styles.css 的 html[data-material] 段）原本会把顶栏/侧栏/播放栏换成 --mat-fill + --mat-blur，
-   默认材质下 --mat-blur 是 0px → 开壁纸时外壳直接透出锐利壁纸、没有磨砂。
-   这里用更高优先级把四条外壳固定在 Zilux2 Frost 磨砂层：卡片/浮层仍听材质设置，外壳始终有 backdrop blur。 */
-html[data-material] .app-shell .primary-rail,
-html[data-material] .app-shell .sidebar,
-html[data-material] .app-shell .topbar,
-html[data-material] .app-shell .playerbar {
-  background: color-mix(in srgb, var(--canvas) 64%, transparent) !important;
-  -webkit-backdrop-filter: var(--glass-blur) !important;
-  backdrop-filter: var(--glass-blur) !important;
-  border-color: var(--hairline) !important;
+html[data-material="mica"] .app-shell {
+  --panel-fill: linear-gradient(152deg, var(--shell-tint), color-mix(in srgb,var(--shell-tint) 90%,var(--accent)) 55%, var(--shell-tint));
+}
+html[data-material="frosted"] .app-shell {
+  --panel-fill: color-mix(in srgb, var(--shell-tint) 84%, var(--surface));
+}
+html[data-material="velvet"] .app-shell {
+  --panel-fill: radial-gradient(ellipse at 28% 0%, color-mix(in srgb,var(--shell-tint) 90%,var(--accent)),var(--shell-tint) 60%,color-mix(in srgb,var(--shell-tint) 94%,var(--ink)));
+}
+html[data-material] .app-shell :is(.primary-rail,.sidebar,.topbar,.playerbar,.tc-panel) {
+  background: var(--panel-fill) !important;
+  -webkit-backdrop-filter: var(--mat-filter, none) !important;
+  backdrop-filter: var(--mat-filter, none) !important;
+  border-color: var(--mat-border,var(--hairline)) !important;
   box-shadow: none;
 }
-html[data-material] .app-shell.wallpaper-on .primary-rail,
-html[data-material] .app-shell.wallpaper-on .sidebar,
-html[data-material] .app-shell.wallpaper-on .topbar,
-html[data-material] .app-shell.wallpaper-on .playerbar {
-  background: color-mix(in srgb, var(--canvas) 62%, transparent) !important;
+html[data-material] .app-shell.wallpaper-on .app-main :is(
+  .card, .home-card, .home-status, .home-recent, .home-fumivoice, .home-recovery,
+  .home-wallpaper,.home-quick,.res-card,.panel-card,.tr-runbar,.tr-drop-card,
+  .tr-card,.res-sec,.viz-card,.sf-card,.vm-card,.pv-card,.az-card,.stat-card,
+  .sc-card,.about-card,.sf-tile,.conv-info-bar,.tr-run-panel
+):not(.home-hero,.overlay-card,.settings-card,.ed-modal) {
+  background: var(--panel-fill) !important;
+  -webkit-backdrop-filter: var(--mat-filter, none) !important;
+  backdrop-filter: var(--mat-filter, none) !important;
 }
 html[data-material] .app-shell .topbar {
   border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent) !important;
@@ -438,22 +432,11 @@ html[data-material] .overlay .settings-card {
 .settings-tabs .ov-tab:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
 .settings-foot { border-top: 1px solid var(--hairline); }
 .field-row:hover { background: color-mix(in srgb, var(--ink) 3%, transparent); }
-/* 任务中心：Zilux2 Frost 浮层抽屉（圆角玻璃 + 大阴影；border-left 旧贴边写法去掉） */
-.tc-panel {
-  background-color: color-mix(in srgb, var(--canvas) 88%, transparent) !important;
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--hairline) !important;
+/* 浮层抽屉使用相同的材质，文字密集的菜单、对话框保持实底。 */
+html[data-material] .app-shell .work-area .tc-panel {
+  border: 1px solid var(--mat-border,var(--hairline)) !important;
   border-radius: var(--r-lg);
   box-shadow: var(--sh-3);
-}
-/* 材质系统默认 0px 模糊会把抽屉玻璃盖掉：这里锁回毛玻璃（与外壳一致） */
-html[data-material] .work-area .tc-panel {
-  background: color-mix(in srgb, var(--canvas) 88%, transparent) !important;
-  -webkit-backdrop-filter: var(--glass-blur) !important;
-  backdrop-filter: var(--glass-blur) !important;
-  border-color: var(--hairline) !important;
-  box-shadow: var(--sh-3) !important;
 }
 .tc-item { background: var(--canvas); border-radius: var(--r-md); }
 .ap-drawer {

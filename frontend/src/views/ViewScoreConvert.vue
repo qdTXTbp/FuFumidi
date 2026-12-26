@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { onActivated } from 'vue';
+import { takeConversion } from '../core/format-handoff.js';
 import { CHART_RAMP } from '../core/palette.js';
 // ============================================================
 // 变谱：谱面 → MIDI（全格式）
@@ -15,9 +17,13 @@ import { CHART_RAMP } from '../core/palette.js';
 // ★ 识别结果永远配一张「识别对照图」：红圈=认到的符头、绿/蓝/橙框=变化音、品红=小节线。
 //   识谱不可能 100% 准，用户得能一眼看出哪里错了，再导入编辑器手工修。
 import { ref, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
+import ScorePageDesk from '../components/creation/ScorePageDesk.vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
+import { readScoreFile, importScoreBytes } from '../core/score-import.js';
+const directResults = ref<any[]>([]);
+let directController: AbortController | undefined;
 import { parseMidi } from '../core/midi.js';
 import { retryablePages, pagesSummary } from '../core/score-pages.js';
 
@@ -26,7 +32,29 @@ const busy = ref(false);
 const err = ref('');
 const srcName = ref('');
 const info = ref<any>(null);
+const desk = ref<any>(null), sheetInputs = ref<any[]>([]);
+function resetSheets() {
+  info.value=null; midiBytes.value=null; tracks.value=[]; pages.value=[]; lastRun.value=null;
+}
+function sheetActivity(value:boolean) {
+  busy.value=value;canceling.value=false;err.value='';progress.value=0;progressText.value='';
+}
+function sheetProgress(n:number,label:string){progress.value=n;progressText.value=label;}
+async function sheetResult(r:any,index:number){
+  await applyResult(r);
+  ovIndex.value=index;
+}
+import {useCreationStore} from '../stores/creation.js';
+const creation=useCreationStore();
+const sourcePaths=ref<string[]>([]);
 const midiBytes = ref<Uint8Array | null>(null);
+async function reviewInProject(){
+  if(!midiBytes.value)return;
+  const sources=sourcePaths.value.map(path=>({kind:'score',path,name:path.split(/[\\/]/).pop()}));
+  const name=(srcName.value||'Score').replace(/\.[^.]+$/,'')+'.mid';
+  const ok=await creation.create({bytes:midiBytes.value,name,engine:kind.value||'OMR',operation:'score',sources});
+  if(!ok)creation.open();
+}
 const tracks = ref<any[]>([]);
 const previewEl = ref<HTMLCanvasElement | null>(null);
 const overlays = ref<string[]>([]);        // 对照图 objectURL（带红圈/彩框，用来验收识别质量）
@@ -214,39 +242,6 @@ function b64ToBytes(b64: string): Uint8Array {
 
 function bridge(): any { return (window as any).fuBridge; }
 
-/** PDF → 每页一张 PNG（base64）。
- *  ★ 目标宽度 3200px：PDF 多是矢量图，直接渲到高分辨率远比「先渲 1700px 再让引擎放大」清楚。
- *    总谱一行谱线间距在 1700px 下只有 6px（低于 Audiveris 的 11px 下限，整页会被判 invalid），
- *    3200px 下约 12px 才够它用。上限 6 倍是为了别把内存和 IPC 撑爆（A4 约 3200×4500 ≈ 1400 万像素）。 */
-async function rasterizePdf(path: string): Promise<string[]> {
-  const b = bridge();
-  const buf = await b.readBinary(path);
-  if (!buf) throw new Error(t('读取 PDF 失败'));
-  const pdfjs: any = await import('pdfjs-dist');
-  const worker: any = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default || worker;
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
-  const total = Math.min(doc.numPages, 40);
-  const pages: string[] = [];
-  for (let i = 1; i <= total; i++) {
-    progress.value = Math.round((i / total) * 55);
-    progressText.value = t('渲染 PDF 第 ') + i + '/' + total + t(' 页');
-    const page = await doc.getPage(i);
-    const vp0 = page.getViewport({ scale: 1 });
-    const scale = Math.min(6, Math.max(1, 3200 / Math.max(1, vp0.width)));
-    const vp = page.getViewport({ scale });
-    const cv = document.createElement('canvas');
-    cv.width = Math.max(1, Math.round(vp.width));
-    cv.height = Math.max(1, Math.round(vp.height));
-    const ctx = cv.getContext('2d') as CanvasRenderingContext2D;
-    ctx.fillStyle = '#ffffff';   // ui-tokens-allow: 取景画布的纸面白（PDF/图片栅格化），导出内容不该随界面主题变
-    ctx.fillRect(0, 0, cv.width, cv.height);
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
-    pages.push(cv.toDataURL('image/png').split(',')[1]);
-  }
-  return pages;
-}
-
 /** 图片兜底栅格化：Pillow 打不开的格式（如 AVIF）交给 Chromium 解码。 */
 async function rasterizeImage(path: string): Promise<string[]> {
   const b = bridge();
@@ -289,6 +284,7 @@ async function run(cfg: any) {
 
 /** 单选/多选/拖拽都汇到这里：inputs 是**有序**的 [{path} | {pages}]。 */
 async function convert(inputs: any[], label?: string) {
+  if(busy.value)return;
   const b = bridge();
   if (!b || typeof b.scoreToMidi !== 'function') { err.value = t('桌面版才能用「变谱」'); return; }
   busy.value = true; err.value = ''; info.value = null; midiBytes.value = null; tracks.value = [];
@@ -297,32 +293,50 @@ async function convert(inputs: any[], label?: string) {
   await loadOverlays([]);
   try {
     const base = baseOpts();
-    let r = await run({ ...base, inputs });
+    directResults.value = [];
+    canceling.value = false;
+    let r = await run({ ...base, inputs, sharedReader:true,previewRaster:true });
+    if(!r||r.canceled)return;
+    sheetInputs.value=[];lastRun.value=null;pages.value=[];
+    sourcePaths.value=(r?.inputs||inputs||[]).map((item:any)=>item?.path||'').filter(Boolean);
+    if (r?.direct) {
+      directController = new AbortController();
+      const failures: string[] = [];
+      for (const item of r.inputs) {
+        if (canceling.value) break;
+        const path = item.path, name = path.split(/[\\/]/).pop();
+        progressText.value = name;
+        try {
+          const bytes = r.kind === 'score' ? await readScoreFile(b,path) : await b.readBinary(path);
+          if (!bytes) throw new Error(t('读取文件失败'));
+          let result: any;
+          if (r.kind === 'score') result = await importScoreBytes(bytes,name,directController.signal,(v:number)=>{progress.value=v;});
+          else {
+            const mid = parseMidi(new Uint8Array(bytes));
+            result = {bytes:new Uint8Array(bytes),info:{notes:mid.tracks.reduce((n:number,tr:any)=>n+tr.notes.length,0)}};
+          }
+          directResults.value.push({...result,kind:r.kind,fileName:name,sourcePath:path});
+        } catch (e:any) {
+          if (e.name !== 'AbortError') failures.push(name+' · '+e.message);
+        }
+      }
+      if (directResults.value.length) await applyResult(directResults.value[0]);
+      err.value = failures.join('\n');
+      directController = undefined;
+      canceling.value = false;
+      return;
+    }
     if (!r || r.canceled) {
       if (r && r.canceled) { canceling.value = false; app.toast(t('已取消识别'), 'warn'); }
       return;
     }
-    // PDF：渲染进程逐页栅格化（多选时每个 PDF 都要渲），再把页图按原顺序送回去
-    if (!r.ok && r.needRaster && Array.isArray(r.inputs)) {
-      srcName.value = r.fileName || '';
-      files.value = (r.names && r.names.length) ? r.names.slice() : files.value;
-      const total = r.inputs.filter((it: any) => !it.pages && /\.pdf$/i.test(String(it.path || ''))).length;
-      let donePdf = 0;
-      const filled: any[] = [];
-      for (const it of r.inputs) {
-        if (!it.pages && /\.pdf$/i.test(String(it.path || ''))) {
-          donePdf += 1;
-          progressText.value = t('渲染 PDF ') + donePdf + '/' + total;
-          if (canceling.value) { canceling.value = false; return; }
-          filled.push({ ...it, pages: await rasterizePdf(it.path) });
-        } else {
-          filled.push(it);
-        }
-      }
-      progress.value = 62; progressText.value = t('识谱中…');
-      r = await run({ ...base, inputs: filled, name: r.fileName });
+    if ((r.previewRaster||r.needRaster) && Array.isArray(r.inputs)) {
+      srcName.value = r.fileName || label || '';
+      files.value = r.names?.slice()||[];
+      await nextTick();
+      sheetInputs.value=r.inputs;
+      return;
     }
-    // 图片：引擎读不了（例如 AVIF）就整批退回 Chromium 解码再送回来
     if (!r.ok && !r.canceled && r.kind === 'raster' && Array.isArray(r.inputs)) {
       const filled: any[] = [];
       for (const it of r.inputs) {
@@ -351,6 +365,8 @@ async function cancelRun() {
   const b = bridge();
   if (!b || typeof b.scoreCancel !== 'function') return;
   canceling.value = true;
+  if (directController) { directController.abort(); return; }
+  if(desk.value){desk.value.cancel();return;}
   try { await b.scoreCancel(); app.toast(t('正在取消…'), 'warn'); } catch (e) { /* 忽略 */ }
 }
 
@@ -369,8 +385,9 @@ function baseOpts() {
 
 /** 结果落地（首次转换与「重试该页」共用同一条收尾）。 */
 async function applyResult(r: any, label?: string, base?: any) {
+  if(r.sourcePath)sourcePaths.value=[r.sourcePath];
   kind.value = r.kind || '';
-  const bytes = b64ToBytes(r.bytes || '');
+  const bytes = r.bytes instanceof Uint8Array ? r.bytes : b64ToBytes(r.bytes || '');
   midiBytes.value = bytes;
   info.value = r.info || null;
   srcName.value = r.fileName || srcName.value;
@@ -600,6 +617,11 @@ async function saveAs() {
   } catch (e: any) { app.toast(t('保存失败') + '：' + String((e && e.message) || e), 'warn'); }
 }
 
+onActivated(() => {
+  if (busy.value) return;
+  const batch = takeConversion('score');
+  if (batch?.length) void convert(batch);
+});
 onMounted(() => {
   const b = bridge();
   refreshOmr();
@@ -609,7 +631,7 @@ onMounted(() => {
   }
   if (b && typeof b.onScoreProgress === 'function') {
     offProgress = b.onScoreProgress((p: any) => {
-      if (!p) return;
+      if (!p || sheetInputs.value.length) return;
       if (typeof p.percent === 'number') progress.value = 55 + Math.round(p.percent * 0.3);
       if (p.text) progressText.value = String(p.text);
     });
@@ -623,7 +645,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
     <div class="page-head">
       <div class="page-ic"><Icon name="scan" :size="20" /></div>
       <div class="grow">
-        <div class="page-title">{{ t('变谱') }}</div>
+        <div class="page-title">{{ t('识谱') }}</div>
         <div class="page-sub">{{ t('谱面 → MIDI · 光学识谱 + MusicXML 精确解析 · 离线完成') }}</div>
       </div>
       <span class="tag" :class="{ 'warn-tag': !!(omrEngine && !omrEngine.installed) }">
@@ -634,6 +656,12 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       </button>
     </div>
 
+    <div class="sc-row" v-if="directResults.length>1">
+      <select class="select" :aria-label="t('识谱')" @change="applyResult(directResults[Number(($event.target as HTMLSelectElement).value)])">
+        <option v-for="(row,i) in directResults" :key="i" :value="i">{{ row.fileName }} · {{ row.info.notes }}</option>
+      </select>
+      <button class="btn sm" @click="app.importFiles(directResults.map(o=>({name:o.name||o.fileName, bytes:o.bytes})))">{{ t('全部导入') }}</button>
+    </div>
     <div class="sc-grid">
     <div class="sc-col">
     <div class="card sc-card sc-in" :class="{ 'sc-drop-on': dropOn }"
@@ -654,7 +682,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
         <button v-if="busy" class="btn sc-cancel" :disabled="canceling" :title="t('取消这次识别')" @click="cancelRun">
           <Icon name="close" :size="13" /> {{ canceling ? t('正在取消…') : t('取消') }}
         </button>
-        <span class="tag">{{ t('多选 / 拖拽 / PDF 自动栅格化') }}</span>
+        <span class="tag">{{ t('多选 / 拖拽 / PDF 按页识别') }}</span>
       </div>
       <div class="sc-prog" v-if="busy">
         <div class="sc-prog-bar" :style="{ transform: 'scaleX(' + ((Math.max(4, progress)) / 100) + ')' }"></div>
@@ -664,6 +692,8 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
           <Icon name="score" :size="11" /> <span>{{ f }}</span>
         </li>
       </TransitionGroup>
+      <ScorePageDesk v-if="sheetInputs.length" ref="desk" :inputs="sheetInputs" :options="baseOpts" :name="srcName"
+        @busy="sheetActivity" @progress="sheetProgress" @result="sheetResult" @reset="resetSheets" @focus="ovIndex = Math.max(0,$event)"/>
       <div class="sc-hint">
         {{ t('图片与 PDF 走光学识谱：分辨率越高越准，建议每页宽度 1200 像素以上、五线谱占满页面。') }}
         {{ t('可以多选：一次选多张图片，或把多个文件直接拖进来。') }}
@@ -857,6 +887,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 
       <div class="sc-actions">
         <button class="btn primary" @click="importToLibrary"><Icon name="import" :size="14" /> {{ t('导入曲库并打开') }}</button>
+        <button class="btn" data-score-review :disabled="creation.busy" @click="reviewInProject"><Icon name="roll" :size="14"/>{{t('音符复核')}}</button>
         <button class="btn" data-guide="sc-proofread" :title="t('把原谱页图半透明垫到工作台的钢琴卷帘下，对着谱面逐音校对')" @click="proofreadInWorkbench">
           <Icon name="wallpaper" :size="14" /> {{ t('在工作台校对') }}
         </button>

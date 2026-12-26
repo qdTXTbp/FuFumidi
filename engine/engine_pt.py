@@ -35,7 +35,12 @@ def _batch_cap(perf_mode, device, memory_mode=None):
       auto / None = 保持原性能档行为
     """
     cap = _PERF_BATCH.get(perf_mode or "quality", 32)
-    if device != "cuda":
+    if device == "cuda":
+        from engine_memory import current
+        b = current()
+        if b.total:
+            cap = min(cap, max(1, b.cap // 420))
+    else:
         cap = max(1, cap // 2)   # CPU 更保守
     if memory_mode == "low":
         cap = max(1, cap // 2)

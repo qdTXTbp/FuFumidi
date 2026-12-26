@@ -18,8 +18,8 @@ function fakeTask(log) {
     done:()=>log.push([id,'done']),fail:()=>log.push([id,'failed']),canceled:()=>log.push([id,'canceled'])});
 }
 
-test('catalog object is identical to the offline stage and both repository URLs obey preferences',async()=>{
-  const {introduction}=await import('../frontend/src/core/rhythm/community.js');
+test('legacy catalog object stays byte-identical after removing the old stages and both repository URLs obey preferences',async()=>{
+  const {introduction}=await import('../frontend/tests/fixtures/legacy-rhythm/introduction.js');
   const {body,row}=await introduction();
   assert.equal(sha(raw),level.hash);
   assert.deepEqual(row,level);

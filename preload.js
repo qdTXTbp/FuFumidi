@@ -5,7 +5,12 @@ function filePathFor(f) { try { return webUtils.getPathForFile(f); } catch (e) {
 
 contextBridge.exposeInMainWorld('fuBridge', {
   rhythm: {
-    catalog: () => ipcRenderer.invoke('rhythm:catalog'),
+    scenes: () => ipcRenderer.invoke('rhythm:scenes'),
+    scene: (op,id) => ipcRenderer.invoke('rhythm:scene',op,id),
+    catalog: (directory) => ipcRenderer.invoke('rhythm:catalog', directory),
+    bundle: (request) => ipcRenderer.invoke('rhythm:bundle', request),
+    publish: (request) => ipcRenderer.invoke('rhythm:publish', request),
+    receipt: (issue) => ipcRenderer.invoke('rhythm:receipt', issue),
     object: (hash) => ipcRenderer.invoke('rhythm:object', hash),
     cancel: (hash) => ipcRenderer.invoke('rhythm:cancel', hash),
     onProgress: (cb) => {
@@ -82,6 +87,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
   rvcOpenCatalogPage: (url) => ipcRenderer.invoke('rvc:openCatalogPage', url),
   // 转录引擎
   convert: (cfg) => ipcRenderer.invoke('engine:convert', cfg),
+  publishWork: payload => ipcRenderer.invoke('creation:publish', payload),
+  reviewClip: cfg => ipcRenderer.invoke('engine:review-clip', cfg),
   cancel: (id) => ipcRenderer.invoke('engine:cancel', id),
   setTranscribePause: (on) => ipcRenderer.invoke('engine:set-pause', !!on),
   onEngineLog: (cb) => {
@@ -155,7 +162,26 @@ contextBridge.exposeInMainWorld('fuBridge', {
     reorder: (kind, ids) => ipcRenderer.invoke('usermeta:reorder', kind, ids),
     pin: (kind, id, pinned) => ipcRenderer.invoke('usermeta:pin', kind, id, pinned),
   },
+  scorePdfRange: payload => ipcRenderer.invoke('score:pdfRange', payload),
+  readScoreFile: path => ipcRenderer.invoke('score:readFile', path),
   pickMusicXML: () => ipcRenderer.invoke('dialog:pickMusicXML'),
+  formats: {
+    choose: () => ipcRenderer.invoke('format:choose'),
+    drop: files => ipcRenderer.invoke('format:drop',Array.from(files || []).map(filePathFor).filter(Boolean)),
+    release: ids => ipcRenderer.invoke('format:release',ids),
+    inspect: (id,page) => ipcRenderer.invoke('format:inspect',{id,page}),
+    folder: () => ipcRenderer.invoke('format:folder'),
+    run: request => ipcRenderer.invoke('format:run',request),
+    cancel: id => ipcRenderer.invoke('format:cancel',id),
+    show: id => ipcRenderer.invoke('format:show',id),
+    media: (id,offset) => ipcRenderer.invoke('format:media',{id,offset}),
+    onProgress: cb => {
+      const fn = (_event, message) => cb(message);
+      ipcRenderer.on('format:progress',fn);
+      return () => ipcRenderer.removeListener('format:progress',fn);
+    },
+  },
+  scorePages: payload => ipcRenderer.invoke('score:pages', payload),
   exportScorePdf: () => ipcRenderer.invoke('score:exportPdf'),
   exportScorePdfPages: (payload) => ipcRenderer.invoke('score:exportPdfPages', payload),
   transcodeVideo: (data, audio, opts) => ipcRenderer.invoke('video:transcode', { data, audio, ...(opts || {}) }),
@@ -511,6 +537,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // P2-6 AI 生成（可选、默认关）：产物带 AI 标注；没有本地命令时明确报 not-configured
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),
+    help: (request) => ipcRenderer.invoke('ai:help',request),
+    cancelHelp: () => ipcRenderer.invoke('ai:help-cancel'),
     checkConfig: (cmd,draft) => ipcRenderer.invoke('ai:check-config',cmd,draft),
     credentialInfo: () => ipcRenderer.invoke('ai:credential-info'),
     saveSettings: (patch,change) => ipcRenderer.invoke('ai:save-settings',patch,change),
@@ -519,9 +547,11 @@ contextBridge.exposeInMainWorld('fuBridge', {
     cancel: () => ipcRenderer.invoke('ai:cancel'),
     generate: (req) => ipcRenderer.invoke('ai:generate', req),
   },
-  // P1-9 存储治理：分类占用报告 + 安全清理（曲库永不清，资产需显式 includeAssets）
+  // 主进程按分类生成清单。重要文件只接受本次预览凭据和系统二次确认。
   storage: {
     report: () => ipcRenderer.invoke('storage:report'),
+    review: request => ipcRenderer.invoke('storage:review', request),
+    applySelection: request => ipcRenderer.invoke('storage:applySelection', request),
     preview: (scope) => ipcRenderer.invoke('storage:preview', scope),
     cleanup: (payload) => ipcRenderer.invoke('storage:cleanup', payload),
   },

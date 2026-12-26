@@ -79,8 +79,7 @@ export function detectChords(song, scan = barChordScan(song)) {
 }
 
 /** 逐小节和弦扫描：返回每小节的最优和弦（无音符的小节为 null） */
-export function barChordScan(song) {
-  const map = measureMap(song);
+export function barChordScan(song, map = measureMap(song)) {
   const bars = Math.min(8192,map.count);
   // Count partial bars exactly. For the fully covered interior, start/end deltas
   // avoid rescanning every sustained note per measure, even across meter changes.

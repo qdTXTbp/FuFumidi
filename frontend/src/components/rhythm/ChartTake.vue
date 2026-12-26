@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted,onBeforeUnmount,ref } from 'vue';
+import { onMounted,onBeforeUnmount,ref,watch } from 'vue';
 import { t } from '../../core/i18n.js';
 import Icon from '../Icon.vue';
 import { openControls } from '../../core/rhythm/controls.js';
@@ -31,7 +31,7 @@ async function begin(){
     const opts=settings({...r.o,auto:true,entry:'free',from:props.from,to:props.to,loop:false});
     const backing={...props.chart,targets:[],events:[]};
     const sim=new Session(r.music,backing,opts,{preview:true});
-    audio=new MusicClock(r.music,backing,opts,{output:r.output});
+    audio=new MusicClock(r.music,backing,opts,{output:r.output,feedback:r.feel,tapSfx:r.tapSfx?.bytes});
     ctrl=openControls({device:props.device,midiId:r.midiId,keys:r.keys,pause:()=>finish(),
       enabled:()=>ready,lost:()=>{r.error=label('noDevice');finish();},
       action:(e,stamp)=>{
@@ -48,8 +48,9 @@ async function begin(){
         if(time<props.from-110||time>=props.to)return;
         const at=Math.max(props.from,snapTime(r.music,time,props.grid));
         if(at>=props.to)return;
-        const item=newAction(r.music,at,e.lane%4,e.lane===4?'pedal':'tap',props.track);
+        const item=newAction(r.music,at,e.lane%r.keys.length,e.lane===r.keys.length?'pedal':'tap',props.track);
         if(e.pitch!=null)item.pitch=e.pitch;
+        if(r.performance.editorSound)audio.fx.trigger('key',item.lane);
         pending.set(e.token,item);items.push(item);count.value=items.length;
       }});
     await Promise.all([ctrl.connect(),audio.prepare()]);if(stopped)return;
@@ -63,6 +64,7 @@ async function begin(){
     };update();
   }catch(e){if(!stopped){r.fail(e);finish(false);}}
 }
+watch(()=>r.settingsPage,page=>{if(page)finish();});
 onMounted(begin);
 onBeforeUnmount(release);
 </script>

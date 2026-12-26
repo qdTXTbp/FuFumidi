@@ -13,6 +13,9 @@ import zipfile
 LIMIT = 64 * 1024 ** 2
 DML = 'onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl'
 HASH = {
+    'torch-2.11.0+cu126-cp312-cp312-win_amd64.whl': '1b7d728ddcf84b12f64ca10ec5f6ce91dd9edcc5e62ed5f0a7260ca00f029e8b',
+    'torchaudio-2.11.0+cu126-cp312-cp312-win_amd64.whl': 'ca5b7815c6952c79c65dce9a78eb96be8b73a8b291f82ca473812a910cdc9fbc',
+    'torchvision-0.26.0+cu126-cp312-cp312-win_amd64.whl': '10cc643e8c01634728e4f96b725a6096ea8cec423f2b8ba234ad139947b2ae17',
     DML: 'f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614',
     'torch-2.11.0+cu128-cp312-cp312-win_amd64.whl': '7c78215c3af4f62e63f2b2e360f1722fc719b0853c7ac22666483d9810613a4c',
     'torchaudio-2.11.0+cu128-cp312-cp312-win_amd64.whl': 'e0203d44b6dcf4c59f2ce38f997616e663b2a23a9e0b20ebb90ea0c787b5e86a',
@@ -29,7 +32,7 @@ def digest(file):
 def obtain(name, args):
     file = args.cache / name
     if not file.is_file() and not args.offline:
-        index = 'https://download.pytorch.org/whl/cu128' if '+cu128' in name else 'https://pypi.org/simple'
+        index = 'https://download.pytorch.org/whl/' + name.split('+')[1].split('-')[0] if '+cu' in name else 'https://pypi.org/simple'
         pkg, version = name.split('-')[:2]
         subprocess.run([sys.executable, '-I', '-B', '-m', 'pip', '--isolated', 'download', '--no-deps',
                         '--only-binary=:all:', '--disable-pip-version-check', '--no-cache-dir',
@@ -89,14 +92,14 @@ def assemble(file, sources, args):
             for lib in ('torch', 'torchaudio', 'torchvision'):
                 if lib + '/__init__.py' not in seen:
                     raise ValueError('Missing ' + lib)
-        if args.kind == 'cuda' and 'torch/lib/torch_cuda.dll' not in seen:
+        if args.kind.startswith('cuda') and 'torch/lib/torch_cuda.dll' not in seen:
             raise ValueError('Missing CUDA')
         if args.kind == 'xpu' and 'torch/lib/torch_xpu.dll' not in seen:
             raise ValueError('Missing XPU')
         if args.kind != 'cuda' and 'onnxruntime/capi/directml.dll' not in seen:
             raise ValueError('Missing DirectML')
         archive.writestr('gpu-package.json', json.dumps({
-            'kind': args.kind, 'format': 1, 'build': '710', 'python': '3.12', 'platform': 'win_amd64',
+            'kind': args.kind.split('-')[0], 'track': 'cu126' if args.kind == 'cuda-legacy' else 'cu128' if args.kind == 'cuda' else '', 'format': 1, 'build': '772', 'python': '3.12', 'platform': 'win_amd64',
             'wheels': {src.name: HASH[src.name] for src in sources},
         }, indent=2))
     with zipfile.ZipFile(file) as archive:
@@ -108,7 +111,7 @@ def assemble(file, sources, args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('kind', choices=['cuda', 'dml', 'xpu'])
+    parser.add_argument('kind', choices=['cuda', 'cuda-legacy', 'dml', 'xpu'])
     parser.add_argument('--cache', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--site', type=Path)
@@ -120,10 +123,16 @@ def main():
         parser.error('Only XPU requires a prepared --site')
     args.out.mkdir(parents=True, exist_ok=True)
     args.cache.mkdir(parents=True, exist_ok=True)
-    name = 'fufumidi-gpu-' + args.kind + '-710.zip'
+    name = 'fufumidi-gpu-' + args.kind + '-772.zip'
     if any(args.out.glob(name + '*')):
         parser.error('Use a fresh output directory')
-    sources = [obtain(k, args) for k in HASH if (k == DML) == (args.kind != 'cuda')]
+    if args.kind == 'cuda':
+        needed = [k for k in HASH if '+cu128' in k or k.startswith('onnxruntime_gpu-')]
+    elif args.kind == 'cuda-legacy':
+        needed = [k for k in HASH if '+cu126' in k or k == DML]
+    else:
+        needed = [DML]
+    sources = [obtain(k, args) for k in needed]
     with tempfile.TemporaryDirectory(dir=args.out) as stage:
         file = Path(stage) / name
         assemble(file, sources, args)

@@ -224,12 +224,25 @@ if (!gotLock) {
     registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine });
     require('./main/studio-io').registerStudioIO({ ipcMain, dialog, spawnEngine });
   registerTaskIpc({ ipcMain, center: taskCenter, e2e: process.env.FUFUMIDI_E2E === '1' });
-  // P1-9 存储治理：分类占用 + 安全清理（曲库永远 protected；资产需显式 includeAssets）
+  // 常规清理不含资产、曲库和草稿。高级清理只接受分类 ID，并使用独立的系统确认框。
   registerStorageIpc({
     ipcMain,
-    busy: () => taskCenter.list().some(task => task.status === 'running'),
+    busy: () => taskCenter.list().some(task => ['running','paused','canceling'].includes(task.status)),
+    root: Paths.dataRoot,
+    retire: () => EngineService.prepareGpuChange(),
+    confirm: require('./main/storage-selection').nativeConfirmation(dialog,BrowserWindow),
+    trash: item => shell.trashItem(item),
+    language: () => readSettings().lang,
+    forgetSongs: files => DbService.removeLibraryMirrors(files),
+    clearWeb: async () => {
+      const s=session.defaultSession;
+      const before=await s.getCacheSize();
+      await s.clearCache();
+      return Math.max(0,before-await s.getCacheSize());
+    },
     areas: () => [
       { id: 'models', dir: Paths.modelsDir() },
+      { id: 'hfModels', dir: Paths.hfCacheDir() },
       { id: 'soundfonts', dir: Paths.soundfontsDir() },
       { id: 'voicebanks', dir: Paths.voicebanksDir() },
       { id: 'diffsinger', dir: Paths.diffsingerRoot() },
@@ -349,6 +362,14 @@ if (!gotLock) {
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
     if (hiddenTest) mainWin.webContents.setAudioMuted(true);
+    formatService = require('./main/format').registerFormatIpc({
+      ipcMain, win: mainWin, BrowserWindow, shell, taskCenter, dialog, engineDir,
+      resolvePython: () => bundledPython() || resolvePython()
+    });
+    publicationService = require('./main/creation-publish').registerPublication({
+      ipcMain, win: mainWin, taskCenter, dialog, shell, version: app.getVersion(),
+      resolvePython: () => bundledPython() || resolvePython()
+    });
     const refreshIcons = afterUpdate => require('./main/windows-brand').refreshBrand({
       app, win: mainWin, shell, rootDir: __dirname, appId: APP_ID, afterUpdate,
     }).catch(err => console.warn('[icons]', err.code || err.message));
@@ -817,6 +838,8 @@ async function resetBaseToCpu() {
 // ---------- 模型/目录监听服务（在 whenReady 时注册 IPC） ----------
 let ModelsService = null;
 let DbService = null;
+let formatService = null;
+let publicationService = null;
 
 // ---------- 退出时清理引擎子进程 ----------
 let _quitting = false;
@@ -826,9 +849,11 @@ app.on('before-quit', (e) => {
   // 给渲染进程最后一刻的 SQLite 写入（歌单/收藏 fire-and-forget）留出落盘时间，再关闭数据库
   _quitting = true;
   e.preventDefault();
+  const formatClosed = Promise.allSettled([formatService?.close(), publicationService?.close()]);
   killAll();
   if (ModelsService) ModelsService.closeAll();
   setTimeout(async () => {
+    if (formatClosed) await Promise.race([formatClosed, new Promise(resolve => setTimeout(resolve, 3500))]);
     try { await DbService.close(); } catch (err) { try { require('./main/log').write('WARN', 'optional failure', String((err && err.stack) || err)); } catch (_) { /* log failure ignored */ } }
     app.quit();
   }, 400);

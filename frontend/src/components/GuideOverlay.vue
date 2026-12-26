@@ -63,9 +63,9 @@ const CHAPTERS = computed(() => [
     ],
   },
   {
-    id: 'create', icon: 'create', title: t('第四章 · 创作'), desc: t('创作页可以转录音频、转换文件和变谱。'),
+    id: 'create', icon: 'create', title: t('第四章 · 创作'), desc: t('创作页支持音频转录、作品渲染、识谱和格式转换。'),
     steps: [
-      { title: t('创作页签'), desc: t('把音频转成 MIDI 选「转录」，导出音频或视频选「转换」，改编谱子选「变谱」。'), selector: '.gp-tab', route: '#/transcode?tab=transcribe' },
+      { title: t('创作页签'), desc: t('音频转 MIDI 选「转录」，导出成品选「渲染」，读谱选「识谱」。日常文件处理可直接打开「格式转换」。'), selector: '.gp-tab', route: '#/transcode?tab=transcribe' },
       { title: t('转录：两栏工作区'), desc: t('左侧队列、右侧引擎与参数；不再三栏硬塞。'), selector: '.tr-view', route: '#/transcode?tab=transcribe' },
       { title: t('转录：队列与运行'), desc: t('队列独立滚动；选模型、性能档和高级参数后，右侧「运行」开始。运行中切页不会打断队列。'), selector: '.tr-drop-card', route: '#/transcode?tab=transcribe' },
       { title: t('转换：音频与视频并排'), desc: t('左边音频导出（格式 / 响度 / 分轨），右边视频导出（比例 / 帧率 / 质量）。'), selector: '.conv-duo', route: '#/transcode?tab=convert' },
@@ -79,7 +79,7 @@ const CHAPTERS = computed(() => [
       { title: t('插件中心'), desc: t('资源 → 插件中心：官方商店、已安装开关、插件日志与安装确认；插件目录可一键打开。'), selector: '.pc', route: '#/resources?tab=plugins' },
       { title: t('音色工坊'), desc: t('选择播放音色库（SF2 / 内置合成器），试听后一键应用；下载与导入也在这里。'), selector: '.sf-card', route: '#/resources?tab=soundfonts' },
       { title: t('音色包多语言'), desc: t('音色包会随界面语言切换名称、简介和分类；搜索也支持当前语言。'), selector: '.sf-card', route: '#/resources?tab=soundfonts' },
-      { title: t('存储治理'), desc: t('查看各分类占用与文件数；可重建缓存可清理，资产需显式勾选，曲库永远不动。'), selector: '.storage-panel', route: '#/resources?tab=storage' },
+      { title: t('存储治理'), desc: t('查看分类占用，一键清理可重建缓存。清理模型、曲库和草稿时，需要再次确认。'), selector: '.storage-panel', route: '#/resources?tab=storage' },
     ],
   },
   {

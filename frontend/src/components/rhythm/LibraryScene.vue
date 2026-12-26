@@ -1,0 +1,1223 @@
+<script setup>
+import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {t} from '../../core/i18n.js';
+import {label} from '../../core/rhythm/labels.js';
+import {clock,LEVELS} from '../../core/rhythm/score.js';
+import {LIBRARY} from '../../core/rhythm/repertoire.js';
+import {levelOf} from '../../core/rhythm/difficulty.js';
+import {preset} from '../../core/rhythm/theme.js';
+import {albumGroups,catalogueLinks,filterSongs,highlights,libraryCover,neighbours,personalBests,
+  playlistGroups,previewBands,recentSongs} from '../../core/rhythm/library.js';
+import {libraryInk,sleeveColors,sleeveScene as printFor} from '../../core/rhythm/library-art.js';
+import {usePlaylistStore} from '../../stores/playlist';
+import {rhythm} from './useRhythm.js';
+import Icon from '../Icon.vue';
+import DotSprite from '../DotSprite.vue';
+import RecitalSwatch from './RecitalSwatch.vue';
+import LibraryCover from './LibraryCover.vue';
+import LibraryStars from './LibraryStars.vue';
+import LibraryNote from './LibraryNote.vue';
+import LibraryPlaylistEditor from './LibraryPlaylistEditor.vue';
+import RhythmDifficulty from './RhythmDifficulty.vue';
+import RecitalCoin from './RecitalCoin.vue';
+
+const props=defineProps({advanced:Boolean,importing:String,failures:Number,uploadEpoch:Number});
+const emit=defineEmits(['advanced','import','gallery','play','remove','devices']);
+const r=rhythm(),o=r.o,lists=usePlaylistStore();
+const host=ref(null),search=ref(null),grid=ref(null),shelf=ref(null);
+const page=ref('home'),playlistId=ref('all'),previous=ref(null),expanded=ref(false);
+const lastGroup=ref(''),difficulty=ref(false);
+const query=ref(''),order=ref('order'),playedOnly=ref(false),starsOnly=ref(false),filterOpen=ref(false);
+const perPage=42,groupLimit=ref(6),pages=ref({}),editing=ref(null),pending=ref(''),busy=ref(false);
+const playlistFiles=ref(null),importTo=ref(''),fileProgress=ref(''),fromPlayer=ref(null);
+const now=new Date();
+const turn=ref(now.getFullYear()*12+now.getMonth());
+const pins=ref([]);
+const picks=computed(()=>LIBRARY.map((row,i)=>({
+  id:row.id,musicKey:row.key,origin:'selection',entry:row,title:row.title,artist:row.artist,album:row.album,style:[row.albumId==='album-0'?t(row.album):row.album,row.artist].filter(Boolean).join(' · ')||'MIDI',scene:printFor(row),
+  count:row.count,bpm:row.bpm,length:row.length,meter:row.meter,cover:libraryCover(row.cover),i
+})));
+const records=computed(()=>playlistGroups(r.app.songs,lists.playlists,r.local));
+const players=computed(()=>{
+  const out=new Map(),tags=r.app.tagsMap(),copies=records.value.copies;
+  for(const [id,row] of records.value.players) {
+    const details=tags[id]||{},copy=copies.get(id);
+    out.set(id,{id,title:row.name,entry:row,origin:'player',style:[details.artist,details.genre].filter(Boolean).join(' · ')||'MIDI',
+      album:details.album,scene:printFor(row),cover:libraryCover(details.cover),musicKey:copy?.key,count:copy?.count||row.song?.notes?.length,
+      length:copy?.length||Math.round((row.meta?.dur||0)*1000)});
+  }
+  return out;
+});
+const imported=computed(()=>records.value.local.map(row=>({
+  id:row.key,origin:'local',entry:row,title:row.title,style:'MIDI',length:row.length,count:row.count,scene:printFor(row)
+})));
+const playerGroups=computed(()=>records.value.groups.map(group=>({
+  ...group,name:group.playlist==='default'&&group.name==='默认歌单'?t('默认歌单'):group.name,
+  items:group.items.map(row=>songs.value.get(row.id))
+})));
+const links=computed(()=>catalogueLinks(picks.value,players.value,imported.value));
+const catalogue=computed(()=>picks.value.map(item=>{
+  const row=links.value.aliases.get(item.id);
+  return row?{...item,id:row.id,artId:item.id,cover:row.cover||item.cover,titleRaw:row.title}:item;
+}));
+const groups=computed(()=>{
+  const free=records.value.loose.map(row=>songs.value.get(row.id));
+  const result=playerGroups.value.filter(group=>group.items.length||group.playlist!=='default');
+  if(free.length)result.push({id:'loose',name:t('未归类'),items:free});
+  if(imported.value.length)result.push({id:'local',name:t('我的曲子'),items:imported.value.map(item=>songs.value.get(item.id))});
+  for(const album of albumGroups(catalogue.value)){
+    if(album.id==='selection')album.name=t('精选歌单');
+    result.push(album);
+  }
+  return result;
+});
+const songs=computed(()=>{
+  const out=new Map([...players.value,...imported.value.map(row=>[row.id,row])]);
+  for(const item of picks.value){
+    const linked=links.value.aliases.get(item.id);
+    if(linked)out.set(linked.id,{...linked,titleRaw:item.title,artist:item.artist,artId:item.id,scene:item.scene});
+    else out.set(item.id,item);
+  }
+  return out;
+});
+const marked=computed(()=>{
+  const ids=new Set([...lists.favorites,...r.favorites.map(id=>links.value.aliases.get(id)?.id||id)]);
+  for(const row of players.value.values())if(row.musicKey&&ids.has(row.musicKey))ids.add(row.id);
+  return ids;
+});
+const favorites=computed(()=>[...new Set([...lists.favorites,...marked.value])].map(id=>songs.value.get(id)).filter(Boolean));
+const shelfRows=computed(()=>[
+  {id:'all',name:t('全部歌曲'),count:songs.value.size},
+  {id:'favorites',name:t('我的收藏'),count:favorites.value.length,items:favorites.value},
+  ...groups.value
+]);
+const activeGroup=computed(()=>shelfRows.value.find(x=>x.id===playlistId.value)||shelfRows.value[0]);
+const track=computed(()=>{
+  if(!r.music)return null;
+  if(r.fixed)return {id:r.music.key,title:r.fixed.title||r.music.title,origin:'fixed',scene:printFor(r.fixed),style:r.fixed.author||t('作者谱面')};
+  const selected=catalogue.value.find(item=>item.entry.id===r.official?.id);
+  if(selected)return selected;
+  const copy=r.local.find(x=>x.key===r.music.key);
+  const match=fromPlayer.value?.key===r.music.key?fromPlayer.value.id:copy?.libraryId;
+  return songs.value.get(match)||songs.value.get(r.music.key)||
+    songs.value.get([...players.value.values()].find(x=>x.musicKey===r.music.key)?.id)||
+    {id:r.music.key,title:r.music.title,origin:'temporary',scene:printFor(r.music),style:'MIDI'};
+});
+const current=computed(()=>track.value?.id||'');
+const latest=computed(()=>{
+  const played=recentSongs(r.records);
+  for(const item of [...players.value.values(),...catalogue.value]){
+    const at=Math.max(played.get(item.id)||0,played.get(item.musicKey)||0,played.get(item.entry.id)||0);
+    if(at)played.set(item.id,at);
+  }
+  return played;
+});
+const gradeKey=computed(()=>o.rawNotes?'original':String(levelOf(o.level)));
+const recommendations=computed(()=>pins.value.map(id=>id===current.value?track.value:songs.value.get(id)).filter(Boolean));
+function shuffle(){
+  const choices=[...songs.value.values()];
+  pins.value=highlights(choices,track.value,turn.value++).map(row=>row.id);
+}
+watch([current,()=>songs.value.size],([id,n])=>{if((id&&!pins.value.includes(id))||(!pins.value.length&&n))shuffle();},{immediate:true});
+watch(()=>recommendations.value.length,n=>{if(n<3&&n<songs.value.size&&current.value)shuffle();});
+const grades=computed(()=>personalBests(r.records,{musicKey:r.music?.key,official:r.official?.id,mode:o.mode,lanes:r.keys.length,
+  fixed:!!r.fixed,noteMode:o.noteMode,noMiss:o.noMiss,veil:o.veil,normalize:levelOf}));
+
+const bandRows=computed(()=>previewBands(grades.value,levelOf(o.level),o.rawNotes,
+  r.fixed?Infinity:r.rewardFor(r.music?.key)));
+const album=computed(()=>activeGroup.value.items||[]);
+const position=computed(()=>album.value.findIndex(row=>row.id===current.value));
+const around=computed(()=>neighbours(album.value,track.value));
+const coatable=computed(()=>!r.fixed||r.customAuto);
+const canLaunch=computed(()=>!!r.chart&&!r.loading&&!r.preparing&&!busy.value&&!props.importing&&!pending.value);
+const currentDisplay=computed(()=>currentVisible.value?track.value:
+  page.value==='album'?album.value[0]:filtered.value.find(group=>group.items.length)?.items[0]);
+const currentVisible=computed(()=>page.value==='home'||(page.value==='album'?position.value>=0:filtered.value.some(g=>g.items.some(selected))));
+const realPlay=computed(()=>canLaunch.value&&currentVisible.value);
+const loadedTitle=computed(()=>track.value?.title||t('选择曲目'));
+const template=computed(()=>r.look?.theme||preset());
+const chosenColor=computed(()=>sleeveColors(track.value?.scene)[1]);
+const sourceItems=computed(()=>{
+  if(activeGroup.value.id!=='all')return [activeGroup.value];
+  // Preserve membership in every user playlist. Only collapse cross-source
+  // duplicates when viewing the full catalogue, not the individual sleeves.
+  return groups.value.map(group=>{
+    if(group.official)
+      return {...group,total:group.items.length,items:group.items.filter(item=>!links.value.originals.has(item.id))};
+    return group;
+  });
+});
+const filtered=computed(()=>{
+  const groups=[];
+  for(const group of sourceItems.value){
+    const q=query.value.trim().toLocaleLowerCase();
+    const term=q&&group.name.toLocaleLowerCase().includes(q)?'':q;
+    const items=filterSongs(group.items||[],{term,order:order.value,recent:playedOnly.value,starred:starsOnly.value,
+      playing:latest.value,favorites:marked.value});
+    if(items.length||(!term&&!playedOnly.value&&!starsOnly.value&&activeGroup.value.id==='all'&&group.playlist))
+      groups.push({...group,items});
+  }
+  return groups;
+});
+const hasRows=computed(()=>page.value==='album'?album.value.length>0:filtered.value.some(group=>group.items.length));
+const gridGroups=computed(()=>filtered.value.slice(0,groupLimit.value));
+const filtersOn=computed(()=>!!query.value.trim()||playedOnly.value||starsOnly.value||order.value!=='order');
+function pageStart(group){
+  const last=Math.max(0,Math.ceil(group.items.length/perPage)-1);
+  return Math.min(pages.value[group.id]||0,last)*perPage;
+}
+function pageRows(group){
+  const start=pageStart(group);
+  return group.items.slice(start,start+perPage);
+}
+function pageTo(group,step){
+  pages.value[group.id]=Math.max(0,pageStart(group)/perPage+step);
+  nextTick(()=>[...grid.value?.querySelectorAll('.lv-group')||[]].find(el=>el.dataset.group===group.id)?.scrollIntoView({block:'start'}));
+}
+function clearFilter(){
+  query.value='';order.value='order';playedOnly.value=false;starsOnly.value=false;filterOpen.value=false;
+}
+watch([query,order,playedOnly,starsOnly,playlistId],()=>{
+  groupLimit.value=6;pages.value={};
+  if(grid.value)grid.value.scrollTop=0;
+});
+function selected(row){return !!row&&row.id===current.value;}
+function albumFor(row){
+  const includes=group=>group.items.some(item=>item.id===row?.id);
+  return groups.value.find(group=>group.id===lastGroup.value&&includes(group))||groups.value.find(includes);
+}
+function toggleStar(){
+  const row=songs.value.get(current.value)||track.value;
+  if(!row)return;
+  const has=marked.value.has(row.id);
+  const original=links.value.originals.get(row.id)?.id;
+  if(has&&original)r.favorites=r.favorites.filter(id=>id!==original);
+  if(row.origin==='player'){
+    lists.setFavorites([row.id],!has);
+    if(has)r.favorites=r.favorites.filter(id=>id!==row.id&&id!==row.musicKey);
+  }else r.favorites=has?r.favorites.filter(id=>id!==row.id):[...r.favorites,row.id];
+}
+function setLanes(n){
+  if(!coatable.value||r.loading||r.preparing)return;
+  o.lanes=n;
+  if(n===6&&!o.strategy)o.strategy='smart';
+}
+let sequence=0;
+async function select(row,listen=false,source=''){
+  if(!row||props.importing||fileProgress.value)return;
+  if(source&&source!=='favorites')lastGroup.value=source;
+  const id=++sequence;
+  const announce=shouldListen=>shouldListen&&r.chart&&r.active&&!r.run&&r.tab==='library'&&r.audition();
+  if(selected(row)){
+    if(pending.value){r.cancel();pending.value='';}
+    return announce(listen);
+  }
+  pending.value=row.id;
+  try{
+    const music=await (row.origin==='selection'?r.song(row.entry):row.origin==='player'?r.fromPlayer(row.entry):
+      row.origin==='local'?r.localSong(row.entry):null);
+    if(id!==sequence||!music)return;
+    fromPlayer.value=row.origin==='player'?{id:row.id,key:music.key}:null;
+    await nextTick();
+    await announce(listen);
+  }finally{if(id===sequence)pending.value='';}
+}
+function home(){
+  page.value='home';playlistId.value='all';previous.value=null;expanded.value=false;clearFilter();
+}
+function openGrid(id='all',reset=true){
+  previous.value=null;
+  if(reset)clearFilter();
+  playlistId.value=id;page.value='grid';
+  nextTick(()=>{if(grid.value)grid.value.scrollTop=0;});
+}
+function openAlbum(group=albumFor(track.value),row=null) {
+  if(!group?.items?.length||group.id==='favorites'||group.id==='all'){
+    openGrid(group?.id||'all');
+    if(group?.items?.length&&!group.items.some(selected))select(group.items[0]);
+    return;
+  }
+  previous.value=page.value==='grid'?{id:playlistId.value,top:grid.value?.scrollTop||0}:null;
+  playlistId.value=group.id;page.value='album';filterOpen.value=false;
+  lastGroup.value=group.id;
+  const next=row||group.items.find(selected)||group.items[0];
+  if(!selected(next))select(next);
+}
+function back(){
+  if(previous.value&&page.value==='album'){
+    const {id,top}=previous.value;
+    openGrid(id,false);
+    nextTick(()=>{if(grid.value)grid.value.scrollTop=top;});
+  }else home();
+}
+function seek(step){
+  const rows=page.value==='home'?recommendations.value:page.value==='album'?album.value:[...new Map(filtered.value.flatMap(g=>g.items).map(x=>[x.id,x])).values()];
+  if(!rows.length)return;
+  const index=rows.findIndex(x=>x.id===(pending.value||current.value));
+  const at=index<0?(step>0?0:rows.length-1):(index+step+rows.length)%rows.length;
+  select(rows[at]);
+}
+function searchGrid(){
+  if(page.value!=='grid')openGrid('all',false);
+  nextTick(()=>search.value?.focus());
+}
+watch(()=>props.uploadEpoch,()=>{
+  fromPlayer.value=null;
+  if(props.advanced)return;
+  const group=albumFor(track.value);
+  if(group)openAlbum(group);else openGrid('local');
+});
+watch(()=>activeGroup.value.id,id=>{if(id!==playlistId.value)openGrid();});
+function saved(id){
+  editing.value=null;
+  const group=playerGroups.value.find(item=>item.playlist===id);
+  if(group)openAlbum(group);
+}
+function pickFiles(id){
+  importTo.value=id;playlistFiles.value.click();
+}
+async function addFiles(event){
+  const files=[...event.target.files];event.target.value='';
+  const target=importTo.value;
+  if(!files.length||fileProgress.value||!target)return;
+  let first='';
+  try{
+    for(const [i,file] of files.entries()){
+      if(!r.active||r.tab!=='library'||!lists.playlists.some(p=>p.id===target))break;
+      fileProgress.value=(i+1)+' / '+files.length;
+      const bytes=await r.readFile(file);
+      const added=await r.app.importFiles([{name:file.name,bytes}],target,{background:true});
+      if(added?.length&&!first)first=added[0];
+    }
+  }catch(e){r.fail(e);}
+  finally{fileProgress.value='';}
+  if(first&&r.active&&r.tab==='library'){
+    const group=playerGroups.value.find(item=>item.playlist===target);
+    if(group)openAlbum(group,players.value.get(first));
+  }
+}
+async function create(){
+  if(!realPlay.value)return;
+  busy.value=true;
+  try{await r.draft('copy');}finally{busy.value=false;}
+}
+let restoreFocus;
+function play(){
+  if(!realPlay.value)return;
+  restoreFocus=document.activeElement;
+  difficulty.value=true;
+}
+function returnToSongs(){
+  difficulty.value=false;
+  nextTick(()=>{
+    const target=restoreFocus!==document.body&&restoreFocus?.isConnected?restoreFocus:host.value?.querySelector('.lv-dock .play');
+    target?.focus({preventScroll:true});
+  });
+}
+watch(()=>r.libraryReset,()=>{if(difficulty.value)returnToSongs();});
+function shortcut(event){
+  if(difficulty.value||!r.active||r.tab!=='library'||r.run||r.result||r.pending||r.publishForm||r.settingsPage||props.advanced||editing.value!==null||
+    event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||event.isComposing||event.defaultPrevented)return;
+  if(document.querySelector('dialog[open],[aria-modal=true],.ed-modal-mask')||
+    event.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
+  if(event.target!==document.body&&!host.value?.contains(event.target)&&!event.target.closest?.('.rh-toolbar'))return;
+  let action;
+  if(event.code==='Escape'){
+    if(filterOpen.value)action=()=>filterOpen.value=false;
+    else if(page.value!=='home')action=back;
+    else if(expanded.value)action=()=>expanded.value=false;
+  }else if(event.code==='KeyF')action=play;
+  else if(event.code==='KeyR')action=create;
+  else if(event.code==='KeyW'||event.code==='ArrowUp')action=()=>seek(-1);
+  else if(event.code==='KeyS'||event.code==='ArrowDown')action=()=>seek(1);
+  if(!action)return;
+  event.preventDefault();event.stopImmediatePropagation();
+  if(!event.repeat||event.code.startsWith('Arrow'))action();
+}
+const albumArt={
+  '风与牧歌之城':'sky','皎月云间之梦':'harp','寂远无妄之国':'storm','佚落迁忘之岛':'sail',
+  '智妙明论之林':'garden','啁哳流变之砂':'citrus','白露澈明之泉':'chapel','万流始源之海':'tide',
+  '金律永谐':'feather','沉玉沐芳':'reed','炽炎交逐之原':'serpent','幽暮衬映之月':'orbit','悯宥慈怜之垠':'polar'
+};
+function coverFor(group){
+  const cover=group.items.find(row=>row.cover);
+  if(cover)return cover;
+  if(group.official&&Object.hasOwn(albumArt,group.name))return {id:group.id,scene:albumArt[group.name]};
+  return group.items[0];
+}
+function slide(e){
+  if(expanded.value||Math.abs(e.deltaY)<=Math.abs(e.deltaX)||e.ctrlKey)return;
+  const el=shelf.value;
+  if(!el||el.scrollWidth<=el.clientWidth)return;
+  el.scrollLeft+=e.deltaY;
+  e.preventDefault();
+}
+function arc(n){
+  const y=32+n*15;
+  return {'--left':(13.45+Math.pow((y-53)/18,2)*.94)+'%', '--top':y+'%', '--size':(1-Math.abs(n)*.07)};
+}
+watch([current,page,playlistId],async ([id])=>{
+  if(!id)difficulty.value=false;
+  if(page.value!=='grid'||!id)return;
+  const index=filtered.value.findIndex(group=>group.items.some(row=>row.id===id));
+  if(index<0)return;
+  const group=filtered.value[index];
+  const row=group.items.findIndex(x=>x.id===id);
+  if(index>=groupLimit.value)groupLimit.value=index+1;
+  pages.value[group.id]=Math.floor(row/perPage);
+  await nextTick();
+  grid.value?.querySelector('.lv-medallion.chosen')?.scrollIntoView({block:'nearest'});
+});
+onMounted(()=>window.addEventListener('keydown',shortcut,true));
+onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,true);});
+</script>
+<template>
+  <section ref="host" class="lv-host" :style="libraryInk" :aria-label="t('选曲')" :data-screen="difficulty?'difficulty':page">
+    <input type="file" ref="playlistFiles" accept=".mid,.midi,.rmi,.kar" hidden multiple @change="addFiles">
+    <div v-show="!difficulty" class="lv-floor" :class="[page,{quiet:o.reduceMotion}]" :style="{'--print':chosenColor}">
+      <svg class="lv-staff" viewBox="0 0 1440 204" preserveAspectRatio="none" aria-hidden="true">
+        <g stroke="currentColor" fill="none">
+          <path v-for="n in 5" :key="n" :opacity="n===3 ? .83 : .54" :stroke-width="n===3?1.6:.78"
+                :d="'M-40 '+(36+n*7)+' C332 '+(223-n*7)+' 619 '+(234-n*6)+' 945 '+(85+n*3)+' S1330 '+(43+n*4)+' 1490 '+(50+n*4)"/>
+        </g>
+        <g v-for="x in 46" :key="x" :transform="'translate('+(x*31)+' '+(100+Math.sin(x*.153-1)*55+Math.sin(x*8.768)*15)+')'">
+          <circle :r="x%5===0?2.4:.84" :opacity="x%5===0 ? .76 : .56"/>
+          <path v-if="x%9===2" d="M-8 0Q-1-1 0-11Q1-1 8 0Q1 1 0 11Q-1 1-8 0"/>
+        </g>
+      </svg>
+      <header class="lv-head">
+        <button v-if="page==='home'" class="lv-welcome" :title="t('成绩与回放')" @click="r.setTab('history')">
+          <span class="lv-portrait">
+            <DotSprite :action="r.listening?'conduct':'wave'" :quiet="o.reduceMotion||!!r.run||!!r.result"/>
+          </span>
+          <span>
+            <small>{{r.records.length}} {{t('次演奏')}}</small>
+            <strong>{{t('我的唱片')}}</strong>
+          </span>
+        </button>
+        <div v-else class="lv-path">
+          <button @click="home" :title="t('我的唱片')" :aria-label="t('我的唱片')">
+            <span class="lv-icon-disc" aria-hidden="true"></span>
+            <span>{{t('我的唱片')}}</span>
+          </button>
+          <i>/</i>
+          <strong :title="activeGroup.name">{{activeGroup.name}}</strong>
+          <button v-if="page==='album'" class="lv-circle lv-translucent" :title="t('列表')" :aria-label="t('列表')" @click="openGrid(playlistId)"><Icon name="list" :size="16"/></button>
+        </div>
+        <div class="lv-actions">
+          <button class="lv-wallet" :aria-label="t('千音币')+' · '+r.wallet.balance+' · '+t('前往兑换')" :title="t('千音币')+' · '+t('前往兑换')" @click="r.setTab('themes')">
+            <RecitalCoin/>{{r.wallet.balance.toLocaleString()}}
+          </button>
+          <button v-if="activeGroup.playlist&&page!=='home'" class="lv-plain" :title="t('编辑歌单')" :aria-label="t('编辑歌单')" @click="editing=activeGroup.playlist"><Icon name="edit" :size="17"/><span>{{t('编辑歌单')}}</span></button>
+          <button v-if="page==='home'" class="lv-plain" :title="t('新建歌单')" :aria-label="t('新建歌单')" data-library="new" @click="editing=''">
+            <Icon name="plus" :size="17"/><span>{{t('新建歌单')}}</span>
+          </button>
+          <button class="lv-plain" :disabled="!!importing||!!fileProgress" data-library="import" :title="activeGroup.playlist?t('导入到歌单'):t('添加我的曲子')"
+                  @click="activeGroup.playlist?pickFiles(activeGroup.playlist):emit('import')">
+            <Icon name="import" :size="17"/><b>{{importing||fileProgress||(activeGroup.playlist?t('导入到歌单'):t('导入 MIDI'))}}</b>
+          </button>
+          <button v-if="failures" class="lv-plain" @click="emit('advanced')"><Icon name="warn" :size="14"/>{{t('导入失败')}} · {{failures}}</button>
+          <label v-if="page==='grid'" class="lv-search">
+            <Icon name="search" :size="15"/><input ref="search" type="search" v-model="query" :placeholder="t('搜索曲名或作者')" :aria-label="t('搜索')">
+          </label>
+          <button v-else class="lv-circle" data-library="search" :aria-label="t('搜索')" :title="t('搜索')" @click="searchGrid"><Icon name="search" :size="18"/></button>
+          <button v-if="page!=='home'" class="lv-circle lv-back" data-library="back" :aria-label="t('返回')" :title="t('返回')+' · Esc'" @click="back"><Icon name="undo" :size="19"/></button>
+        </div>
+      </header>
+      <div v-if="page==='home'" class="lv-home" :class="{expanded}">
+        <div class="lv-top" v-if="!expanded">
+          <aside class="lv-feature">
+            <button class="lv-community" @click="r.communityMusic='';r.setTab('community')">
+              <span class="lv-tiny-vinyl" aria-hidden="true"></span>
+              <svg viewBox="0 0 500 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                <g fill="none" stroke="currentColor" stroke-width="1.55">
+                  <path v-for="i in 5" :key="i" :d="'M37 93C67 '+(-13+i*3)+' 128 64 184 '+(72+i*2)+'S309 '+(3+i*5)+' 391 '+(11+i*3)+'T473 '+(7+i*4)"/>
+                </g>
+                <path d="M188 83Q229 53 243 12L259 20L263 34L250 33L244 46L230 45L229 56L208 59Z" fill="currentColor"/>
+                <path d="M210 87Q249 26 293 26Q344 21 356-3Q321-6 269 0Q248 7 242 29Z" fill="currentColor" opacity=".86"/>
+                <path d="M247 28Q267 9 329 5Q295 13 247 28" fill="var(--lib-brass)" opacity=".55"/>
+                <path d="M182 56L181 37Q182 45 192 42M182 51C170 50 174 62 182 56" fill="none" stroke="var(--lib-cream)" stroke-width="2"/>
+              </svg>
+              <strong>{{t('前往曲谱交流')}}</strong>
+              <i><Icon name="forward" :size="18"/></i>
+            </button>
+            <div class="lv-section-title">
+              <h3>{{recommendations.length?t('月度精选'):t('我的唱片')}}</h3>
+              <button v-if="recommendations.length" :title="t('换一组')" :aria-label="t('换一组')" :disabled="songs.size<4" @click="shuffle"><Icon name="refresh" :size="17"/></button>
+            </div>
+            <div v-if="!recommendations.length" class="lv-waiting">
+              <DotSprite action="waiting" :quiet="o.reduceMotion"/>
+              <strong>{{t('这个歌单还没有可演奏的 MIDI')}}</strong>
+              <button class="lv-cream" @click="editing=''"><Icon name="plus" :size="16"/>{{t('新建歌单')}}</button>
+            </div>
+            <div v-else class="lv-picks">
+              <div v-for="item in recommendations" :key="item.id" class="lv-pick" :class="{chosen:selected(item)}">
+                <button class="lv-pick-main" :title="item.title" :aria-pressed="selected(item)" @click="select(item)">
+                  <span class="lv-seal">
+                    <LibraryCover :item="item" small/>
+                    <Icon class="lv-note" name="music" :size="15"/>
+                  </span>
+                  <span class="lv-pick-caption">
+                    <b>{{item.title}}</b>
+                    <span><em>{{selected(item)?r.keys.length:(o.lanes||4)}}K</em>
+                      <small>{{o.rawNotes?t('原样演奏'):label(String(levelOf(o.level)))}}</small>
+                      <LibraryStars v-if="!o.rawNotes" :count="levelOf(o.level)"/>
+                    </span>
+                  </span>
+                </button>
+                <button class="lv-circle lv-preview" :aria-label="(selected(item)&&r.listening?t('停止试听'):t('试听'))+' · '+item.title"
+                        :title="selected(item)&&r.listening?t('停止试听'):t('试听')" :disabled="!!pending||r.loading||r.preparing" @click="select(item,true)">
+                  <Icon :name="selected(item)&&r.listening?'stop':'play'" :size="15"/>
+                </button>
+              </div>
+            </div>
+          </aside>
+          <button class="lv-hero" v-if="track" :key="track.id" :title="loadedTitle" @click="openAlbum()">
+            <LibraryCover :item="track" wide/>
+            <span class="lv-record-edge"></span><span class="lv-halo"></span>
+            <span class="lv-caption">
+              <strong>{{loadedTitle}}</strong>
+              <span>{{track.style}} · {{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</span>
+            </span>
+            <i v-if="r.listening" class="lv-progress" :style="{width:(r.auditionAt/r.music.length*100)+'%'}"></i>
+          </button>
+          <button v-else-if="recommendations.length" class="lv-hero lv-reload" @click="select(recommendations[0])">
+            <LibraryCover :item="recommendations[0]" wide/>
+            <span class="lv-caption"><strong>{{recommendations[0].title}}</strong><span>{{t('选择曲目')}}</span></span>
+          </button>
+          <button v-else class="lv-hero lv-reload" @click="emit('import')">
+            <LibraryCover :item="{id:'first-song',scene:'harp'}" wide/>
+            <span class="lv-caption"><strong><Icon name="import" :size="20"/> {{t('导入一个 MIDI 开始演奏')}}</strong></span>
+          </button>
+        </div>
+        <div class="lv-section-title lv-shelf-label">
+          <h3>{{t('歌单列表')}}</h3>
+          <button data-library="expand" :aria-expanded="expanded" @click="expanded=!expanded">
+            {{expanded?t('收起'):t('展开')}} <Icon name="chevron" :size="15"/>
+          </button>
+        </div>
+        <div ref="shelf" class="lv-shelf" @wheel="slide">
+          <button v-for="group in shelfRows" :key="group.id" class="lv-sleeve" :data-group="group.id" :data-playlist="group.playlist"
+                  :title="group.name+' · '+(group.count??group.items.length)" @click="openAlbum(group)">
+            <span class="lv-jacket">
+              <span class="lv-sleeve-vinyl"></span>
+              <span class="lv-sleeve-face" :class="{special:group.id==='all'||group.id==='favorites',favorite:group.id==='favorites'}">
+                <svg v-if="group.id==='all'" viewBox="0 0 30 30" aria-hidden="true">
+                  <path d="M1 1H13V13H1ZM17 1H29V13H17ZM1 17H13V29H1ZM17 17H29V29H17Z" stroke="currentColor" stroke-width="2" fill="none"/>
+                  <path d="M1 1H13V13H1ZM17 17H29V29H17Z" fill="currentColor"/>
+                </svg>
+                <svg v-else-if="group.id==='favorites'" viewBox="0 0 30 30" aria-hidden="true">
+                  <path d="M15 1L19 10L29 11L22 18L23 28L15 23L6 28L8 18L1 11L11 10Z" fill="currentColor"/>
+                </svg>
+                <template v-else-if="group.items.length">
+                  <LibraryCover :item="coverFor(group)" small/>
+                </template>
+                <Icon v-else name="music" :size="29"/>
+              </span>
+              <b>{{group.count??group.items.length}}</b>
+            </span>
+            <strong>{{group.name}}</strong>
+          </button>
+          <button class="lv-sleeve lv-add" @click="editing=''">
+            <span class="lv-jacket"><span class="lv-sleeve-face"><Icon name="plus" :size="25"/></span></span><strong>{{t('新建歌单')}}</strong>
+          </button>
+        </div>
+      </div>
+      <main v-else class="lv-browse" :class="{empty:!hasRows}">
+        <div v-if="page==='grid'" ref="grid" class="lv-grid">
+          <article v-for="group in gridGroups" :key="group.id" class="lv-group" :data-group="group.id">
+            <div class="lv-group-head">
+              <button :title="group.name" @click="openAlbum(group)">
+                <strong>{{group.name}}</strong><span>{{filtersOn?group.items.length:group.total??group.items.length}}</span>
+                <Icon name="forward" v-if="group.id!=='favorites'" :size="15"/>
+              </button>
+              <button v-if="group.playlist" :aria-label="t('编辑歌单')+' · '+group.name" @click="editing=group.playlist"><Icon name="edit" :size="16"/></button>
+            </div>
+            <div class="lv-medallions" v-if="group.items.length">
+              <button v-for="row in pageRows(group)" :key="row.id" class="lv-medallion" :title="row.title" :aria-pressed="selected(row)"
+                      :class="{chosen:selected(row)}" :data-song="row.id" @click="select(row,false,group.id)" @dblclick="openAlbum(group,row)">
+                <span class="lv-seal">
+                  <LibraryCover :item="row" small/>
+                  <i v-if="latest.has(row.id)"><Icon name="check" :size="12"/></i>
+                </span>
+                <b>{{row.title}}</b>
+                <small v-if="row.artist">{{row.artist}}</small>
+              </button>
+            </div>
+            <button v-else class="lv-faint" @click="editing=group.playlist">{{t('歌单中还没有 MIDI，点击添加。')}}</button>
+            <div v-if="group.items.length>perPage" class="lv-pages">
+              <button class="lv-more" :disabled="!pageStart(group)" @click="pageTo(group,-1)">{{t('上一页')}}</button>
+              <span>{{1+pageStart(group)/perPage}} / {{Math.ceil(group.items.length/perPage)}}</span>
+              <button class="lv-more" :disabled="pageStart(group)+perPage>=group.items.length" @click="pageTo(group,1)">{{t('下一页')}}</button>
+            </div>
+          </article>
+          <button v-if="groupLimit<filtered.length" class="lv-more" @click="groupLimit+=6">{{t('显示更多')}} · {{filtered.length-groupLimit}}</button>
+          <div class="lv-no-songs" v-if="!gridGroups.length">
+            <DotSprite action="waiting" :quiet="o.reduceMotion"/>
+            <strong>{{filtersOn?t('没有匹配的曲目'):playlistId==='favorites'?t('点亮曲目旁的星标加入收藏'):t('这个歌单还没有可演奏的 MIDI')}}</strong>
+            <button v-if="filtersOn" class="lv-cream" @click="clearFilter">{{t('清除筛选')}}</button>
+            <button v-else-if="activeGroup.playlist" class="lv-cream" @click="editing=activeGroup.playlist">{{t('添加曲目')}}</button>
+            <button v-else-if="playlistId==='local'||!songs.size" class="lv-cream" @click="emit('import')">{{t('添加我的曲子')}}</button>
+            <button v-else class="lv-cream" @click="openGrid()">{{t('全部歌曲')}}</button>
+          </div>
+        </div>
+        <template v-else>
+          <div class="lv-wrap-disc"><div class="lv-disc">
+            <button v-if="track" :key="track.id" class="lv-label" :title="r.listening?t('停止试听'):t('试听')" :aria-label="r.listening?t('停止试听'):t('试听')" :disabled="!canLaunch" @click="r.audition()">
+              <LibraryCover :item="track"/>
+              <i class="lv-play-gloss" :class="{audible:r.listening}"><Icon :name="r.listening?'stop':'play'" :size="24"/></i>
+              <span class="lv-seek-ring" v-if="r.listening" :style="{'--track':(r.auditionAt/r.music.length*360)+'deg'}"></span>
+            </button>
+          </div></div>
+          <div class="lv-arc">
+            <button v-for="link in around" :key="link.item.id" class="lv-seal lv-orbit" :title="link.item.title" :aria-label="link.item.title" :style="arc(link.offset)" @click="select(link.item)">
+              <LibraryCover :item="link.item" small/>
+              <i v-if="latest.has(link.item.id)"><Icon name="check" :size="12"/></i>
+            </button>
+          </div>
+          <div class="lv-cursor" v-if="track">
+            <div class="lv-keys">
+              <button :disabled="album.length<2" :title="t('上一首')" :aria-label="t('上一首')" @click="seek(-1)"><kbd>W</kbd></button>
+              <button :disabled="album.length<2" :title="t('下一首')" :aria-label="t('下一首')" @click="seek(1)"><kbd>S</kbd></button>
+            </div>
+            <button class="lv-now" :title="loadedTitle" @click="openGrid(playlistId)">
+              <span class="lv-seal"><LibraryCover :item="track" small/><em v-if="position>=0">{{position+1}} / {{album.length}}</em></span>
+              <span class="lv-now-copy">
+                <strong>{{loadedTitle}}</strong>
+                <span>{{t('乐曲时长')}} {{clock(r.music.length)}}　 {{Math.round(r.music.bpm)}} BPM</span>
+              </span>
+              <Icon name="list" :size="20"/>
+            </button>
+          </div>
+        </template>
+        <aside v-if="currentDisplay&&hasRows" class="lv-detail">
+          <button v-if="page==='grid'" class="lv-print" :key="currentDisplay.id" :title="currentDisplay.title"
+                  @click="currentVisible?openAlbum(albumFor(track),track):select(currentDisplay)">
+            <LibraryCover :item="currentDisplay"/>
+            <strong>{{currentDisplay.title}}</strong>
+            <span v-if="currentVisible">{{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</span>
+            <span v-else>{{currentDisplay.style}}</span>
+          </button>
+          <div class="lv-grade-list" v-if="currentVisible">
+            <div class="lv-grade-h" v-if="o.rawNotes||o.adaptive">
+              <strong>{{o.rawNotes?t('原样演奏'):t('动态难度')}}</strong>
+              <button v-if="o.rawNotes" class="lv-unlock" @click="o.rawNotes=false">{{t('调整难度')}}</button>
+            </div>
+            <div class="lv-levels" :aria-label="t('难度')" role="group">
+              <div v-for="row in bandRows" :key="row.index" class="lv-band" :class="{active:row.active}" :data-band="row.index">
+                <button class="lv-badge" :aria-label="t(row.title)+' · '+t(row.caption)"
+                        :title="t(row.title)+' · '+t(row.caption)" :disabled="r.loading||o.rawNotes"
+                        @click="o.level=String(row.level)">
+                  <LibraryNote :index="row.index"/>
+                  <span>
+                    <b :data-rating="row.rating">{{t(row.rating>=0?row.caption:row.title)}}</b>
+                    <LibraryStars :count="row.level"/>
+                  </span>
+                </button>
+                <div class="lv-band-choice">
+                  <button v-for="level in LEVELS.slice(row.min-1,row.max)" :key="level" :aria-pressed="!o.rawNotes&&row.active&&row.level===+level"
+                          :class="{chosen:!o.rawNotes&&row.active&&row.level===+level,recorded:grades.has(level)}"
+                          :data-level="level" @click="o.level=level" :disabled="r.loading||o.rawNotes"
+                          :title="label(level)+(grades.has(level)?' · '+t('最佳准确率')+' '+grades.get(level).accuracy.toFixed(1)+'%':'')">
+                    {{level}}
+                  </button>
+                </div>
+                <span v-if="row.index<3&&!r.fixed" class="lv-bonus"
+                      :title="t('完成率达到 50% 可领取该档及未领的低档奖励，四键与六键共享。')">
+                  <RecitalCoin/><b v-if="row.reward">{{row.reward}}</b>
+                  <Icon v-else name="check" :size="13"/>
+                </span>
+              </div>
+            </div>
+            <div class="lv-grade-stats">
+              <span v-if="r.chart">{{r.stats.total.toLocaleString()}} {{t('个动作')}} · {{t('最密一秒')}} {{r.stats.peak}}</span>
+              <span v-else>{{r.preparing?t('生成谱面'):t('暂无评级')}}</span>
+              <span v-if="!o.adaptive" class="lv-best" :title="t('最佳准确率')">
+                {{grades.has(gradeKey)?t('最佳准确率')+' '+grades.get(gradeKey).accuracy.toFixed(1)+'%':t('暂无评级')}}
+              </span>
+            </div>
+          </div>
+          <button v-else class="lv-cream" @click="select(currentDisplay)">{{t('选择曲目')}}</button>
+        </aside>
+      </main>
+      <footer class="lv-dock" :class="{'rh-launch':!advanced&&!difficulty}">
+        <button v-if="page==='grid'" class="lv-circle lv-filter" :aria-pressed="filterOpen||filtersOn" :title="t('筛选歌曲')" :aria-label="t('筛选歌曲')" @click="filterOpen=!filterOpen">
+          <Icon name="filter" :size="17"/>
+        </button>
+        <button class="lv-dock-open" data-library="advanced" :title="t('演奏与练习')" :aria-label="t('演奏与练习')" @click="emit('advanced')">
+          <Icon name="sliders" :size="17"/><span>{{label(o.mode)}} · {{o.rawNotes?t('原样演奏'):label(String(levelOf(o.level)))}}</span>
+        </button>
+        <div class="lv-keyswitch" :aria-label="t('键数')" role="group">
+          <button v-for="n in [4,6]" :key="n" :data-lanes="n" :aria-pressed="r.keys.length===n"
+                  :disabled="!coatable||r.loading||r.preparing" @click="setLanes(n)">{{n}}K</button>
+        </div>
+        <button v-if="track&&r.keys.length===6" :class="{'rc-current':!advanced}" class="lv-current" :title="t('切换谱面主题')+' · '+t(template.name)"
+                :aria-label="t('切换谱面主题')+' · '+t(template.name)" @click="emit('gallery')">
+          <RecitalSwatch :theme="template"/><span>{{t(template.name)}}</span>
+        </button>
+        <div class="lv-rest"></div>
+        <button v-if="page==='grid'&&currentVisible" class="lv-circle lv-audition" :disabled="!canLaunch" :aria-label="r.listening?t('停止试听'):t('试听')" :title="r.listening?t('停止试听'):t('试听')" @click="r.audition()">
+          <Icon :name="r.listening?'stop':'play'" :size="17"/>
+        </button>
+        <button v-if="track?.origin==='local'&&page!=='home'" class="lv-circle lv-delete" :aria-label="t('移除曲目')" :title="t('移除曲目')" @click="emit('remove',track.entry)"><Icon name="trash" :size="16"/></button>
+        <button class="lv-dock-open lv-demo" :disabled="!realPlay" :title="t('演示')" :aria-label="t('演示')" @click="r.launch({preview:true,options:{auto:true,loop:false}})">
+          <Icon name="eye" :size="16"/><span>{{t('演示')}}</span>
+        </button>
+        <button class="lv-circle lv-star" v-if="track" :aria-pressed="marked.has(current)" :disabled="!currentVisible"
+                :title="marked.has(current)?t('取消收藏'):t('收藏')" :aria-label="marked.has(current)?t('取消收藏'):t('收藏')" @click="toggleStar">
+          <svg viewBox="0 0 30 30" aria-hidden="true">
+            <path d="M15 1L19 10L29 11L22 18L23 28L15 23L6 28L8 18L1 11L11 10Z" fill="currentColor"/>
+          </svg>
+        </button>
+        <button class="lv-cream lv-create" :disabled="!realPlay" :title="t('创作曲谱')+' · R'" @click="create">
+          <i><Icon name="score" :size="20"/><kbd>R</kbd></i>{{t('创作曲谱')}}
+        </button>
+        <button v-if="!r.chart&&!r.loading&&!r.preparing&&r.music" class="lv-cream" @click="r.build()">
+          <i><Icon name="refresh" :size="17"/></i>{{t('重新生成谱面')}}
+        </button>
+        <button v-else class="lv-cream play" :disabled="difficulty||!realPlay" :title="t('前往演奏')+' · F'" @click="play">
+          <i><Icon name="play" :size="17"/><kbd>F</kbd></i>{{t('前往演奏')}}
+        </button>
+        <div v-if="filterOpen&&page==='grid'" class="lv-filters">
+          <strong>{{t('筛选歌曲')}}</strong>
+          <button :aria-label="t('关闭')" @click="filterOpen=false"><Icon name="close" :size="15"/></button>
+          <select v-model="order" :aria-label="t('排序')">
+            <option value="order">{{t('歌单顺序')}}</option>
+            <option value="recent">{{t('最近演奏')}}</option>
+            <option value="name">{{t('曲名')}}</option>
+            <option value="length">{{t('乐曲时长')}}</option>
+            <option value="size">{{t('音符数')}}</option>
+          </select>
+          <label class="rh-check"><input v-model="playedOnly" type="checkbox">{{t('演奏过的曲目')}}</label>
+          <label class="rh-check"><input v-model="starsOnly" type="checkbox">{{t('仅收藏')}}</label>
+          <button @click="clearFilter">{{t('清除筛选')}}</button>
+        </div>
+      </footer>
+    </div>
+    <RhythmDifficulty v-if="difficulty&&track" :track="track" :grades="grades" :advanced="advanced"
+      @lanes="setLanes" @back="returnToSongs" @play="emit('play')" @advanced="emit('advanced')" @devices="emit('devices')"/>
+    <LibraryPlaylistEditor v-if="editing!==null&&r.active" :playlist="editing" :items="[...players.values()]" :current="track" @close="editing=null" @save="saved"/>
+  </section>
+</template>
+
+<style scoped>
+.lv-host{--corner-shape:round;position:relative;container:vinyl / size;height:100%;min-height:375px;isolation:isolate;color:var(--lib-cream);line-height:1.35;font-weight:540;}
+.lv-floor{
+  --ui:clamp(12px,min(1.16cqw,2.25cqh),21px);--small:clamp(11px,min(1cqw,2cqh),17px);
+  --title:clamp(15px,min(1.5cqw,3.1cqh),29px);
+  --space:clamp(16px,2.5cqw,80px);--disc:clamp(31px,min(3.35cqw,6.15cqh),66px);
+  --frost:color-mix(in srgb,var(--lib-cream) 25%,transparent);
+  --shade:color-mix(in srgb,var(--lib-grain) 26%,transparent);
+  --shadow:0 4px 16px color-mix(in srgb,var(--lib-ink) 34%,transparent);
+  --gold:radial-gradient(ellipse at 19% 76%,var(--lib-lemon),transparent 61%),
+    linear-gradient(105deg,var(--lib-honey),var(--lib-ember) 51%,var(--lib-coral));
+  width:100%;height:100%;position:relative;display:grid;isolation:isolate;
+  grid-template-rows:clamp(53px,10.5cqh,128px) minmax(0,1fr) clamp(56px,11.2cqh,132px);
+  padding:0 var(--space);font-size:var(--ui);overflow:hidden;
+  background:radial-gradient(ellipse 71% 58% at 75% 45%,color-mix(in srgb,var(--lib-iris) 11%,transparent),transparent 83%),
+    linear-gradient(178deg,var(--lib-ink),var(--lib-mid) 55%,var(--lib-violet) 81%,var(--lib-iris) 95%,var(--lib-blush));
+}
+.lv-staff{position:absolute;inset:auto 0 0;width:100%;height:24%;color:var(--lib-blush);fill:currentColor;opacity:.76;pointer-events:none;z-index:-2;}
+.album .lv-staff{z-index:-1;}
+.lv-floor.grid{background:linear-gradient(175deg,var(--lib-ink) 6%,var(--lib-plum) 68%,var(--lib-violet) 86%,var(--lib-iris) 97%,var(--lib-blush));}
+.lv-floor::before,.lv-floor::after{content:'';position:absolute;inset:0;z-index:-3;pointer-events:none;}
+.lv-floor::before{
+  background:radial-gradient(circle at 72% 69%,var(--lib-iris),transparent 25%),
+    radial-gradient(circle at 14% 17%,var(--lib-violet),transparent 16%),url('../../assets/recital/Paper001.jpg') center/cover;
+  mix-blend-mode:soft-light;opacity:.24;
+}
+.lv-floor::after{
+  inset:64% 0 0;
+  background:radial-gradient(circle,var(--lib-cream) .8px,transparent 1.4px) 0 0/5px 5px;
+  mask-image:linear-gradient(transparent,var(--lib-ink));opacity:.15;
+}
+.lv-floor :where(span,b,strong,em,i,h3,small){color:inherit;min-width:0;font-style:normal;}
+.lv-floor :where(b,strong,h3){font-weight:680;}
+.lv-floor button{
+  position:relative;margin:0;padding:0;min-width:0;min-height:0;border:0;background:none;border-radius:0;
+  text-align:inherit;color:inherit;font-size:inherit;line-height:inherit;display:inline-flex;align-items:center;justify-content:center;
+  transition:color var(--dur-1),filter var(--dur-1),background-color var(--dur-1),box-shadow var(--dur-1),transform var(--dur-1);
+}
+.lv-floor button:not(:disabled):hover{filter:brightness(1.12);}
+.lv-floor button:focus-visible{outline:3px solid var(--lib-cream);outline-offset:2px;}
+.lv-floor svg{flex:none;}
+.lv-floor button.lv-circle{
+  width:var(--disc);height:var(--disc);border-radius:50%;background:var(--lib-cream);color:var(--lib-charcoal);
+  border:2px solid var(--lib-parchment);box-shadow:0 2px 6px var(--shade);flex:none;
+}
+.lv-floor button.lv-circle:hover{box-shadow:0 0 0 3px var(--frost);}
+.lv-floor .lv-head{display:flex;min-width:0;align-items:center;gap:var(--sp-4);z-index:2;}
+.lv-head .lv-welcome{display:flex;gap:var(--sp-3);flex:none;line-height:1.12;}
+.lv-welcome>span:last-child{text-align:start;display:grid;gap:3px;}
+.lv-welcome small{font-size:var(--small);color:color-mix(in srgb,var(--lib-cream) 80%,transparent);line-height:1;}
+.lv-welcome strong{font-size:var(--title);letter-spacing:.055em;}
+.lv-portrait{
+  --dot-size:clamp(34px,6.9cqh,76px);
+  position:relative;width:var(--dot-size);height:var(--dot-size);display:grid;place-content:center;flex:none;
+  background:radial-gradient(circle at 50% 100%,var(--lib-surf),var(--lib-steel));border-radius:50%;
+  outline:2px solid var(--lib-parchment);box-shadow:0 0 0 4px var(--shade);
+}
+.lv-portrait::after{
+  content:'';position:absolute;left:77%;bottom:-4%;width:27%;aspect-ratio:1;transform:rotate(11deg);
+  background:var(--lib-lemon);clip-path:polygon(50% 0,65% 34%,100% 50%,65% 66%,50% 100%,35% 66%,0 50%,35% 34%);
+}
+.lv-portrait .dot-sprite{transform:scale(1.19) translateY(-2%);}
+.lv-actions{margin-inline-start:auto;display:flex;align-items:center;gap:var(--sp-3);flex:none;}
+.lv-actions button.lv-wallet{
+  gap:var(--sp-2);flex:none;min-width:3.8em;padding:.2em .83em .2em .38em;border-radius:var(--r-pill);
+  background:var(--shade);border:1px solid var(--frost);font-size:var(--title);font-variant-numeric:tabular-nums;font-weight:680;
+}
+.lv-actions .lv-wallet svg{width:1.18em;height:1.18em;}
+.lv-actions .lv-plain{gap:var(--sp-2);padding:6px 8px;white-space:nowrap;border-radius:var(--r-pill);}
+.lv-actions .lv-plain:not(:disabled):hover{background:var(--frost);}
+.lv-head .lv-path,.lv-head .lv-path button{display:flex;gap:var(--sp-3);align-items:center;}
+.lv-head .lv-path{min-width:0;font-size:var(--title);}
+.lv-path>button{flex:none;}
+.lv-path strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.lv-icon-disc{position:relative;display:block;width:var(--disc);height:var(--disc);flex:none;border-radius:50%;
+  background:radial-gradient(circle,var(--lib-ink) 9%,var(--lib-cream) 10% 24%,var(--lib-charcoal) 25% 28%,var(--lib-cream) 29% 32%,var(--lib-cream) 33%);
+}
+.lv-icon-disc::after{
+  content:'';position:absolute;inset:46% -4% -3% 47%;border:2px solid var(--lib-ink);border-radius:var(--r-sm);
+  background:linear-gradient(90deg,transparent 41%,var(--lib-ink) 42% 56%,transparent 57%),
+    linear-gradient(transparent 41%,var(--lib-ink) 42% 56%,transparent 57%),var(--lib-cream);
+}
+.lv-head button.lv-translucent{background:var(--shade);color:var(--lib-cream);border:1px solid var(--frost);}
+.lv-head .lv-back{outline:3px solid var(--frost);}
+.lv-actions label.lv-search{
+  display:flex;gap:var(--sp-1);align-items:center;width:clamp(130px,16cqw,288px);border-radius:var(--r-pill);
+  background:var(--frost);color:var(--lib-cream);padding-inline:10px 3px;
+}
+.lv-actions .lv-search input{min-width:0;background:transparent;border:0;font-size:var(--ui);color:var(--lib-cream);width:100%;min-height:var(--disc);}
+.lv-search input::placeholder{color:color-mix(in srgb,var(--lib-cream) 80%,transparent);}
+.lv-search:focus-within{outline:2px solid var(--lib-lemon);}
+.lv-search input:focus-visible{outline:0;}
+.lv-home{
+  min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) clamp(36px,7.65cqh,100px) clamp(106px,26.8cqh,334px);
+}
+.lv-home.expanded{grid-template-rows:clamp(36px,7.65cqh,100px) minmax(0,1fr);}
+.lv-top{min-height:0;display:grid;grid-template-columns:minmax(0,.77fr) minmax(0,1fr);gap:calc(var(--sp-2) + 2.12cqw);}
+.lv-feature{min-width:0;min-height:0;display:grid;grid-template-rows:25% 15% minmax(0,1fr);}
+.lv-feature .lv-community{
+  display:flex;justify-content:space-between;background:linear-gradient(118deg,var(--lib-tobacco),var(--lib-brass) 43%,var(--lib-parchment) 47%,var(--lib-cream));
+  overflow:hidden;isolation:isolate;padding:0 3%;border-radius:var(--r-sm);box-shadow:var(--shadow);
+}
+.lv-community .lv-tiny-vinyl,.lv-sleeve-vinyl,.lv-disc,.lv-record-edge{
+  position:absolute;aspect-ratio:1;border-radius:50%;
+  background:repeating-radial-gradient(transparent 0 1px,color-mix(in srgb,var(--lib-groove) 44%,transparent) 1.5px,transparent 2.7px),
+    conic-gradient(from 32deg,var(--lib-grain),var(--lib-record),var(--lib-groove),var(--lib-record),var(--lib-grain),var(--lib-groove),var(--lib-record),var(--lib-grain));
+}
+.lv-community .lv-tiny-vinyl{width:43%;top:-38%;left:14%;z-index:-1;box-shadow:var(--shadow);}
+.lv-tiny-vinyl::before{content:'';position:absolute;inset:28%;border-radius:50%;background:var(--lib-clay);border:2px solid var(--lib-tobacco);}
+.lv-community>svg{position:absolute;inset:0;width:100%;height:100%;color:var(--lib-honey);z-index:-1;}
+.lv-community>strong{align-self:flex-start;margin-top:.85cqh;letter-spacing:.04em;font-size:clamp(16px,1.62cqw,33px);text-shadow:0 2px 7px var(--lib-ink);}
+.lv-community>i{border:2px solid var(--lib-parchment);background:var(--shade);color:var(--lib-tobacco);width:var(--disc);height:var(--disc);border-radius:50%;display:grid;place-content:center;}
+.lv-section-title{display:flex;justify-content:space-between;align-items:center;}
+.lv-section-title h3{padding-inline-start:10px;border-inline-start:3px solid var(--frost);font-size:var(--ui);letter-spacing:.05em;line-height:1.04;}
+.lv-section-title button{padding:5px 10px;gap:var(--sp-2);font-weight:600;font-size:var(--small);border-radius:var(--r-pill);}
+.lv-section-title button:hover{background:var(--frost);}
+.lv-section-title button[aria-expanded=false] svg{transform:rotate(180deg);}
+.lv-picks{display:grid;grid-template-rows:repeat(3,1fr);gap:3px;min-height:0;}
+.lv-pick,.lv-now{
+  position:relative;display:flex;align-items:center;gap:var(--sp-2);border-radius:var(--r-pill);
+  isolation:isolate;min-height:0;min-width:0;
+}
+.lv-pick{padding-inline:1.2cqh 1.5cqh;color:color-mix(in srgb,var(--lib-cream) 83%,transparent);}
+.lv-pick:not(.chosen):hover{background:color-mix(in srgb,var(--lib-cream) 9%,transparent);}
+.lv-pick.chosen,.lv-floor .lv-now{background:var(--gold);color:var(--lib-tobacco);box-shadow:0 0 17px color-mix(in srgb,var(--lib-coral) 24%,transparent);}
+.lv-pick.chosen::before,.lv-now::before{
+  content:'';position:absolute;inset:0;background:radial-gradient(circle,var(--lib-cream) .7px,transparent 1px) 0 0/3px 3px;
+  mask-image:linear-gradient(165deg,transparent 54%,var(--lib-cream));border-radius:inherit;opacity:.5;
+}
+.lv-pick .lv-pick-main{flex:1;justify-content:flex-start;gap:var(--sp-4);height:100%;}
+.lv-seal{
+  position:relative;display:block;isolation:isolate;border-radius:50%;flex:none;
+  border:clamp(2px,.23cqw,5px) solid var(--lib-cream);
+  background:var(--lib-steel);box-shadow:var(--shadow);
+}
+.lv-seal :deep(canvas),.lv-seal :deep(img){border-radius:inherit;}
+.lv-pick-main .lv-seal{height:80%;aspect-ratio:1;border-width:2px;}
+.lv-pick-main .lv-note{position:absolute;left:-9%;top:1%;color:var(--lib-cream);filter:drop-shadow(0 1px 2px var(--lib-ink));}
+.chosen .lv-seal{outline:2px solid var(--lib-honey);}
+.lv-pick-caption small{font-size:var(--small);font-weight:630;white-space:nowrap;}
+.lv-pick-caption{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:1px;justify-items:start;line-height:1.28;}
+.lv-pick-caption b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-size:var(--ui);}
+.lv-pick-caption>span{display:flex;max-width:100%;align-items:center;gap:var(--sp-3);}
+.lv-pick-caption em{display:inline-flex;justify-content:center;align-items:center;border-radius:calc(var(--r-sm)/2);background:var(--lib-clay);color:var(--lib-cream);min-width:3.2em;font-size:var(--small);font-weight:680;}
+.lv-floor .lv-pick .lv-preview{color:var(--lib-cream);background:var(--shade);border:1.5px solid var(--frost);width:min(var(--disc),4.9cqh);height:min(var(--disc),4.9cqh);}
+.lv-hero,.lv-print{isolation:isolate;overflow:hidden;box-shadow:var(--shadow);}
+.lv-floor .lv-hero,.lv-floor .lv-print{border-radius:var(--r-sm);background:var(--lib-steel);}
+.lv-hero::before,.lv-print::before,.lv-sleeve-face::after,.lv-label::before{
+  content:'';position:absolute;z-index:1;inset:0;mix-blend-mode:soft-light;background:url('../../assets/recital/Paper001.jpg') center/cover;opacity:.36;pointer-events:none;
+}
+.lv-hero::after,.lv-print::after{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(transparent 51%,color-mix(in srgb,var(--lib-grain) 78%,transparent));
+  box-shadow:inset 0 0 0 1px var(--frost),inset 0 3px 16px var(--shade);border-radius:inherit;
+}
+.lv-hero .lv-record-edge{
+  pointer-events:none;width:148%;top:40%;right:-4%;transform:translateY(-50%);
+  mask:radial-gradient(circle closest-side,transparent 82%,var(--lib-ink) 82.3%);opacity:.84;
+}
+.lv-hero .lv-halo{
+  position:absolute;pointer-events:none;width:61%;aspect-ratio:1;right:5.5%;top:40%;transform:translateY(-50%);
+  border-radius:50%;border-right:2px solid var(--frost);
+}
+.lv-hero .lv-caption{
+  position:absolute;right:5.5%;bottom:9%;z-index:2;text-align:end;max-width:90%;display:grid;justify-items:end;gap:var(--sp-1);
+  text-shadow:0 1px 5px var(--lib-grain);
+}
+.lv-caption strong{max-width:100%;font-size:clamp(20px,min(2.7cqw,5.7cqh),49px);line-height:1.35;letter-spacing:.028em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
+.lv-caption span{font-size:var(--small);letter-spacing:.032em;padding:4px 7px 0 16px;border-top:1px solid var(--lib-honey);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%;}
+.lv-reload{gap:var(--sp-3);}
+.lv-waiting{
+  display:flex;align-items:center;justify-content:center;gap:var(--sp-3);
+  flex-wrap:wrap;align-content:center;color:var(--lib-cream);font-size:var(--ui);
+}
+.lv-waiting button.lv-cream{padding-inline:1em;min-width:0;font-size:var(--small);}
+.lv-waiting .dot-sprite{flex:none;}
+.lv-progress{position:absolute;bottom:0;left:0;height:3px;background:var(--lib-lemon);z-index:3;}
+.lv-shelf{
+  display:grid;grid-auto-flow:column;grid-auto-columns:calc((100% - 7*var(--shelf-gap))/8);
+  --shelf-gap:max(var(--sp-3),2.05cqw);gap:var(--shelf-gap);
+  overflow:auto hidden;overscroll-behavior:contain;align-items:center;min-height:0;
+  padding:2px;scrollbar-width:thin;scrollbar-color:var(--frost) transparent;
+}
+.lv-home.expanded .lv-shelf{
+  grid-auto-flow:row;grid-template-columns:repeat(8,minmax(0,1fr));grid-auto-columns:auto;
+  grid-auto-rows:min-content;overflow:hidden auto;align-content:start;row-gap:var(--sp-4);
+}
+.lv-shelf .lv-sleeve{height:100%;width:100%;min-width:0;flex-direction:column;gap:var(--sp-2);justify-self:center;text-align:center;}
+.lv-sleeve .lv-jacket{width:min(100%,22cqh);aspect-ratio:1.16;display:block;position:relative;isolation:isolate;min-height:0;}
+.lv-sleeve .lv-sleeve-face{
+  position:absolute;left:0;top:0;bottom:0;width:86.2%;isolation:isolate;
+  border-radius:calc(var(--r-sm)/2);overflow:hidden;display:grid;place-content:center;
+  color:var(--lib-parchment);background:linear-gradient(135deg,var(--lib-steel),var(--lib-ink));
+  box-shadow:0 2px 5px var(--shade);transition:transform var(--dur-2);
+  clip-path:polygon(0 0,100% 0,100% 45%,95% 50%,100% 55%,100% 100%,0 100%);
+}
+.lv-sleeve-face::before{content:'';inset:0;position:absolute;z-index:1;box-shadow:inset 0 0 0 1px var(--frost),inset 10px 0 22px var(--shade);pointer-events:none;}
+.lv-sleeve-face.special{background:linear-gradient(147deg,var(--lib-tobacco),var(--lib-plum));}
+.lv-sleeve-face.favorite{background:linear-gradient(147deg,var(--lib-steel),var(--lib-mid));color:var(--lib-lemon);}
+.lv-sleeve-face.special::before{inset:6%;border:1px solid var(--frost);border-radius:50%;opacity:.62;box-shadow:0 0 0 3px var(--shade),inset 0 0 0 .7cqw var(--shade);}
+.lv-sleeve-face svg{position:absolute;width:28%;height:28%;top:36%;left:36%;filter:drop-shadow(0 1px 2px var(--shade));}
+.lv-jacket b{
+  padding:2px 5px;position:absolute;bottom:5%;left:5%;color:var(--lib-parchment);
+  background:color-mix(in srgb,var(--lib-grain) 75%,transparent);border-radius:var(--r-pill);
+  font-size:var(--small);line-height:1.18;min-width:1.6em;z-index:1;
+}
+.lv-sleeve-vinyl{width:84%;right:0;top:2%;box-shadow:0 2px 5px var(--shade);transition:transform var(--dur-2);}
+.lv-sleeve>strong{max-width:100%;padding-inline:1px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--small);text-shadow:0 1px 3px var(--lib-midnight),0 2px 8px var(--lib-grain);}
+.lv-sleeve:hover .lv-sleeve-vinyl{transform:translateX(6%) rotate(21deg);}
+.lv-add .lv-sleeve-face{clip-path:none;background:var(--shade);border:1px dashed var(--frost);}
+.lv-browse{display:flex;min-width:0;min-height:0;}
+.lv-grid{
+  position:relative;width:68%;padding-inline-end:1.3cqw;overflow:auto;overscroll-behavior:contain;
+  scrollbar-color:var(--lib-parchment) var(--shade);scrollbar-width:thin;
+}
+.lv-group{
+  min-width:0;background:color-mix(in srgb,var(--lib-grain) 18%,transparent);
+  border-radius:var(--r-sm);overflow:hidden;margin-bottom:1.2cqh;
+}
+.lv-group-head{display:flex;gap:var(--sp-3);align-items:center;justify-content:space-between;
+  background:linear-gradient(105deg,color-mix(in srgb,var(--lib-mid) 86%,transparent),color-mix(in srgb,var(--lib-violet) 47%,transparent));
+  height:clamp(32px,5.4cqh,84px);font-size:var(--ui);padding-inline:1.1cqw;
+}
+.lv-group-head button:first-child{flex:1;display:flex;justify-content:flex-start;gap:var(--sp-2);}
+.lv-group-head strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.lv-group-head span{font-size:var(--small);color:var(--lib-parchment);}
+.lv-group-head button:last-child:not(:first-child){padding:5px;}
+.lv-medallions{
+  display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:start;justify-items:center;
+  gap:calc(var(--sp-1) + 1.9cqh) calc(var(--sp-1) + .6cqw);padding:3cqh 1cqw 2cqh;
+}
+.lv-medallions .lv-medallion{display:flex;flex-direction:column;gap:var(--sp-2);width:100%;min-width:0;}
+.lv-medallion .lv-seal{display:block;width:min(87%,12cqh);aspect-ratio:1;transition:transform var(--dur-2);}
+.lv-medallion.chosen .lv-seal{transform:scale(1.075);outline:0;}
+.lv-medallion.chosen .lv-seal::before{
+  content:'';position:absolute;inset:-8%;border-radius:50%;z-index:-1;
+  background:linear-gradient(var(--lib-lemon),var(--lib-coral));box-shadow:0 0 15px color-mix(in srgb,var(--lib-coral) 50%,transparent);
+  border:2px solid var(--lib-cream);
+}
+.lv-medallion.chosen .lv-seal::after{
+  content:'';position:absolute;top:-16%;left:50%;width:16%;aspect-ratio:2;transform:translateX(-50%);
+  background:var(--lib-cream);clip-path:polygon(0 0,50% 100%,100% 0);
+}
+.lv-medallion:not(.chosen):hover .lv-seal{transform:translateY(-3px);}
+.lv-seal i{
+  display:grid;place-items:center;position:absolute;right:-5%;bottom:0;
+  width:max(16px,25%);aspect-ratio:1;line-height:1;border-radius:50%;
+  color:var(--lib-lemon);background:var(--lib-tobacco);border:1px solid var(--lib-lemon);
+}
+.lv-medallion b,.lv-medallion small{font-size:var(--small);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-shadow:0 1px 2px var(--lib-grain);}
+.lv-medallion.chosen b{color:var(--lib-lemon);}
+.lv-medallion small{margin-top:-.33em;opacity:.75;font-size:var(--fs-xs);}
+.lv-pages{display:flex;justify-content:center;align-items:center;gap:var(--sp-4);font-size:var(--small);padding:0 0 1.6cqh;}
+.lv-pages .lv-more{padding:.45em 1.1em;border:1px solid var(--frost);}
+.lv-grid .lv-faint{padding:var(--sp-3);font-size:var(--small);opacity:.8;}
+.lv-grid .lv-more{padding:8px;font-size:var(--small);gap:var(--sp-1);border-radius:var(--r-pill);background:var(--shade);}
+.lv-no-songs{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;height:100%;gap:var(--sp-3);}
+.lv-no-songs .lv-cream{padding-inline:18px;}
+.lv-detail{
+  margin-inline-start:auto;display:flex;flex-direction:column;width:30%;min-height:0;gap:calc(var(--sp-1) + 1.2cqh);
+  padding-top:1cqh;
+}
+.lv-detail>.lv-cream{justify-content:center;padding-inline:1.2em;}
+.lv-browse.empty .lv-grid{width:100%;padding-inline-end:0;}
+.lv-detail .lv-print{
+  display:flex;align-items:flex-start;justify-content:flex-end;flex-direction:column;width:100%;height:min(44%,22cqw);
+  padding:2cqh 1.2cqw;flex:auto;text-shadow:0 1px 3px var(--lib-ink);gap:var(--sp-1);
+}
+.lv-detail .lv-print strong,.lv-detail .lv-print span{position:relative;z-index:1;overflow:hidden;max-width:100%;}
+.lv-print strong{font-size:var(--title);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
+.lv-print span{font-size:var(--small);letter-spacing:.04em;}
+.lv-grade-list{display:grid;gap:calc(var(--sp-1) + .56cqh);align-content:center;align-self:stretch;min-height:0;}
+.lv-grade-h,.lv-grade-stats{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-1);}
+.lv-grade-h strong{font-size:var(--ui);}
+.lv-grade-h em{font-variant-numeric:tabular-nums;color:var(--lib-lemon);font-weight:700;}
+.lv-grade-h .lv-unlock{font-size:var(--small);color:var(--lib-lemon);text-decoration:underline;}
+.lv-grade-stats{font-size:var(--small);color:var(--lib-cream);font-variant-numeric:tabular-nums;line-height:1.25;flex-wrap:wrap;}
+.lv-grade-stats,.lv-grade-h{text-shadow:0 1px 4px var(--lib-midnight);}
+.lv-grade-stats .lv-best{font-weight:690;}
+.lv-levels{display:grid;gap:calc(var(--sp-1) + .36cqh);--unit:clamp(26px,5.9cqh,84px);}
+.lv-band{
+  display:grid;grid-template-columns:minmax(0,1fr) 39% max(12%,2.95em);align-items:center;
+  gap:calc(var(--sp-1) + .31cqw);height:var(--unit);
+}
+.lv-band button.lv-badge{
+  justify-content:flex-start;gap:var(--sp-2);width:100%;height:var(--unit);color:var(--lib-parchment);
+}
+.lv-band .lv-note-art{
+  --note-outline:transparent;flex:none;width:var(--unit);height:100%;
+  color:var(--lib-cream);border:1px solid var(--frost);background:var(--shade);
+  border-radius:var(--r-sm);opacity:.76;
+}
+.lv-band.active .lv-note-art{opacity:1;color:var(--lib-lemon);border-color:var(--lib-honey);box-shadow:0 0 9px var(--frost);}
+.lv-badge>span{flex:1;display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:0;}
+.lv-badge>span b{
+  background:color-mix(in srgb,var(--lib-groove) 77%,var(--lib-cream));color:var(--lib-cream);
+  width:100%;text-align:center;border-radius:var(--r-pill);white-space:nowrap;font-size:var(--small);
+  overflow:hidden;text-overflow:ellipsis;font-weight:650;line-height:1.26;
+}
+.lv-band.active .lv-badge>span b{background:var(--gold);color:var(--lib-tobacco);}
+.lv-badge>span b[data-rating="0"]{background:var(--lib-sage);}
+.lv-badge>span b[data-rating="1"]{background:var(--lib-ocean);}
+.lv-badge>span b:is([data-rating="2"],[data-rating="3"]){background:var(--lib-brass);}
+.lv-badge>span .lv-stars{width:100%;height:auto;}
+.lv-band-choice{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-1);}
+.lv-band-choice button{
+  height:calc(var(--unit)*.83);border-radius:var(--r-sm);background:var(--shade);border:1px solid var(--frost);
+  font-variant-numeric:tabular-nums;font-size:var(--small);font-weight:720;
+}
+.lv-band-choice button.chosen{
+  background:var(--gold);color:var(--lib-tobacco);border-color:var(--lib-lemon);
+  box-shadow:0 0 0 1px var(--lib-cream),0 0 9px var(--frost);
+}
+.lv-band-choice button.recorded::after{
+  content:'';position:absolute;right:0;bottom:0;aspect-ratio:1;width:22%;border-radius:50%;background:var(--lib-mint);
+}
+.lv-band-choice button:not(:disabled):hover{border-color:var(--lib-cream);}
+.lv-band .lv-bonus{
+  display:flex;align-items:center;justify-content:center;gap:2px;color:var(--lib-parchment);white-space:nowrap;
+  text-shadow:0 1px 2px var(--lib-grain);font-variant-numeric:tabular-nums;font-size:var(--small);font-weight:690;
+}
+.lv-band .lv-bonus .recital-coin{width:min(1.46em,1.75cqw);height:auto;}
+.lv-bonus svg:last-child{color:var(--lib-mint);}
+.lv-floor.album{background:linear-gradient(174deg,var(--lib-grain) 5%,var(--lib-mid) 66%,var(--lib-violet) 87%,var(--lib-iris) 97%,var(--lib-blush));}
+.lv-wrap-disc{position:absolute;inset:0;overflow:clip;pointer-events:none;}
+.lv-floor .lv-disc{
+  pointer-events:none;position:absolute;width:max(106cqw,126cqh);top:50%;left:71%;transform:translate(-50%,-50%);
+  box-shadow:0 0 12px var(--frost),0 0 0 1px var(--frost);overflow:hidden;
+  background:repeating-radial-gradient(circle closest-side,transparent 0 3px,color-mix(in srgb,var(--lib-grain) 58%,transparent) 4px,transparent 6px),
+    linear-gradient(165deg,var(--shade),var(--lib-grain) 51%,transparent 74%),
+    conic-gradient(from 1deg,var(--lib-grain),var(--lib-groove) 13%,var(--lib-record) 19%,var(--lib-grain) 34%,var(--lib-record) 53%,var(--lib-groove) 66%,var(--lib-record) 74%,var(--lib-grain) 97%);
+}
+.lv-disc::before,.lv-disc::after{
+  content:'';position:absolute;inset:0;opacity:.28;mix-blend-mode:soft-light;background:url('../../assets/recital/Metal048A.jpg') center/cover;
+}
+.lv-disc::after{
+  inset:15%;border-radius:50%;background:none;border:1px solid var(--lib-cream);
+  outline:1px solid var(--lib-cream);outline-offset:3cqw;opacity:.34;
+}
+.lv-disc .lv-label{
+  pointer-events:auto;isolation:isolate;overflow:hidden;position:absolute;width:min(31cqw,58cqh);aspect-ratio:1;
+  top:50%;left:50%;transform:translate(-50%,-50%);border-radius:50%;
+  outline:clamp(7px,.8cqw,25px) solid color-mix(in srgb,var(--print) 73%,var(--lib-cream));
+  box-shadow:0 0 0 2.3cqw color-mix(in srgb,var(--print) 36%,transparent),0 0 0 4cqw var(--shade);
+  border:clamp(2px,.23cqw,8px) solid var(--lib-cream);background:var(--print);
+}
+.lv-label .lv-play-gloss{
+  opacity:0;position:absolute;inset:0;display:grid;place-content:center;
+  background:var(--shade);transition:opacity var(--dur-2);
+}
+.lv-label:hover .lv-play-gloss,.lv-label:focus-visible .lv-play-gloss,.lv-play-gloss.audible{opacity:1;}
+.lv-seek-ring{
+  position:absolute;inset:0;background:conic-gradient(var(--lib-lemon) 0 var(--track),transparent var(--track));
+  mask:radial-gradient(circle closest-side,transparent 96%,var(--lib-ink) 97%);
+}
+.lv-arc{pointer-events:none;position:absolute;inset:10% 0 10%;overflow:hidden;isolation:isolate;mask-image:linear-gradient(transparent,var(--lib-cream) 8% 89%,transparent);}
+.lv-arc::before{
+  content:'';position:absolute;top:53%;left:72%;transform:translate(-50%,-50%);width:117%;height:186%;
+  border:2px solid var(--frost);border-radius:50%;outline:1px solid var(--shade);outline-offset:8px;
+}
+.lv-arc .lv-orbit{
+  display:block;position:absolute;pointer-events:auto;top:var(--top);left:var(--left);aspect-ratio:1;
+  width:calc(min(5.9cqw,11.5cqh)*var(--size));transform:translate(-50%,-50%);
+  border:clamp(2px,.21cqw,6px) solid var(--lib-cream);border-radius:50%;box-shadow:var(--shadow);
+}
+.lv-arc .lv-orbit:hover,.lv-arc .lv-orbit:focus-visible{transform:translate(-50%,-50%) scale(1.12);}
+.lv-cursor{
+  position:absolute;top:35.56%;left:7.6%;width:46%;transform:translateY(-50%);
+  display:flex;align-items:center;gap:calc(var(--sp-2) + .63cqw);
+}
+.lv-keys{display:flex;flex-direction:column;align-items:center;gap:var(--sp-1);width:2.05cqw;}
+.lv-keys button{display:grid;}
+.lv-keys kbd,.lv-cream kbd{
+  display:grid;place-items:center;background:var(--lib-cream);color:var(--lib-ink);font:700 var(--small)/1 var(--font-ui);
+  border-radius:calc(var(--r-sm)/2);box-shadow:0 1px 3px var(--shade);padding:3px 6px;
+}
+.lv-keys button:first-child::before,.lv-keys button:last-child::after{
+  content:'';width:8px;height:5px;justify-self:center;background:var(--lib-cream);
+  clip-path:polygon(0 0,100% 0,50% 100%);margin-block:3px;
+}
+.lv-keys button:first-child::before{transform:rotate(180deg);}
+.lv-floor .lv-now{
+  border-radius:var(--r-pill);height:clamp(49px,min(6.7cqw,11cqh),120px);flex:1;justify-content:flex-start;gap:calc(var(--sp-2) + 1.2cqw);padding:0 2cqw 0 3px;
+}
+.lv-now .lv-seal{height:92%;aspect-ratio:1;}
+.lv-now .lv-seal em{
+  position:absolute;bottom:-16%;left:50%;transform:translateX(-50%);text-align:center;white-space:nowrap;
+  line-height:1.25;font-size:var(--small);font-weight:720;color:var(--lib-cream);border-radius:var(--r-pill);
+  padding:1px 6px;background:var(--lib-tobacco);
+}
+.lv-now-copy{display:grid;align-content:center;gap:2px;flex:1;min-width:0;}
+.lv-now-copy strong,.lv-now-copy span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.lv-now-copy strong{font-size:clamp(18px,min(2.2cqw,4.1cqh),42px);line-height:1.15;}
+.lv-now-copy span{font-size:var(--small);font-weight:620;}
+.album .lv-detail{position:absolute;left:20%;width:31%;top:44%;height:38%;justify-content:center;padding-top:0;}
+.album .lv-grade-list{gap:calc(var(--sp-2) + .63cqh);}
+.album .lv-levels{--unit:clamp(26px,6.4cqh,94px);}
+.lv-floor .lv-dock{position:relative;display:flex;flex-wrap:nowrap;align-items:center;gap:calc(var(--sp-1) + .6cqw);padding:0;z-index:3;white-space:nowrap;}
+.lv-dock .lv-dock-open,.lv-dock .lv-current,.lv-keyswitch{
+  display:inline-flex;align-items:center;padding:0 1.1cqw;min-height:var(--disc);gap:var(--sp-2);
+  background:color-mix(in srgb,var(--lib-ink) 78%,transparent);border:1px solid var(--frost);border-radius:var(--r-pill);
+  box-shadow:0 2px 8px var(--shade);font-weight:620;font-size:var(--small);flex:none;
+}
+.lv-dock .lv-current{min-width:0;flex:0 1 auto;max-width:19cqw;padding-inline-start:3px;}
+.lv-current .rc-swatch{flex:none;width:calc(var(--disc)*1.78);height:calc(var(--disc) - 7px);border-radius:var(--r-pill);object-fit:cover;}
+.lv-current span{min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.lv-keyswitch{gap:2px;padding:2px;}
+.lv-keyswitch button{height:calc(var(--disc) - 6px);min-width:calc(var(--disc)*1.1);padding-inline:5px;border-radius:var(--r-pill);}
+.lv-keyswitch [aria-pressed=true]{color:var(--lib-charcoal);background:var(--lib-cream);}
+.lv-dock .lv-filter[aria-pressed=true]{background:var(--lib-lemon);}
+.lv-star svg{width:63%;height:63%;color:var(--lib-groove);opacity:.76;}
+.lv-star[aria-pressed=true] svg{opacity:1;color:var(--lib-honey);stroke:var(--lib-brass);stroke-width:1.4;}
+.lv-rest{flex:1;}
+.lv-floor button.lv-cream{
+  flex:none;position:relative;display:flex;min-height:var(--disc);min-width:14.8cqw;gap:calc(var(--sp-1) + 1.1cqw);
+  padding:3px 1.7cqw 3px .36cqw;justify-content:flex-start;
+  color:var(--lib-charcoal);font-size:var(--ui);font-weight:690;
+  border:2px solid var(--lib-parchment);border-radius:var(--r-pill);background:var(--lib-cream);
+  box-shadow:var(--shadow);
+}
+.lv-floor button.lv-cream::after{
+  content:'';position:absolute;right:5%;top:30%;height:40%;aspect-ratio:1;background:var(--lib-parchment);
+  clip-path:polygon(50% 0,64% 34%,100% 50%,64% 66%,50% 100%,36% 66%,0 50%,36% 34%);opacity:.58;
+}
+.lv-dock .lv-cream i{display:grid;place-items:center;position:relative;color:var(--lib-lemon);background:var(--lib-grain);border-radius:50%;aspect-ratio:1;width:calc(var(--disc)*.72);}
+.lv-dock kbd{position:absolute;left:-14%;bottom:-13%;font-size:clamp(8px,.83cqw,13px);padding:1px 3px;}
+.lv-dock button.lv-cream:enabled:hover{transform:translateY(-2px);box-shadow:0 0 0 3px var(--frost),var(--shadow);}
+.lv-filters{
+  display:grid;grid-template-columns:1fr auto;align-items:center;gap:var(--sp-3);
+  position:absolute;bottom:92%;left:0;width:min(260px,85cqw);
+  background:var(--lib-ink);border:1px solid var(--frost);box-shadow:var(--shadow);padding:var(--sp-4);border-radius:var(--r-md);
+}
+.lv-filters>*:nth-child(n+3){grid-column:1/-1;}
+.lv-filters button:last-child{color:var(--lib-lemon);}
+@keyframes lv-lead{from{opacity:.08;transform:scale(1.03);}to{opacity:1;transform:none;}}
+@media(prefers-reduced-motion:no-preference){
+  .lv-floor:not(.quiet) :is(.lv-hero,.lv-print,.lv-label) :deep(canvas){animation:lv-lead .34s ease-out both;}
+}
+.lv-floor.quiet *{transition:none!important;animation:none!important;}
+@container vinyl (max-width:1050px){
+  .lv-dock .lv-current>span{display:none;}
+  .lv-dock .lv-current{padding:3px;}
+  .lv-actions{gap:var(--sp-2);}
+  .lv-levels{gap:var(--sp-1);}
+  .lv-band button.lv-badge{gap:var(--sp-1);}
+  .lv-band-choice{gap:2px;}
+  .lv-band{gap:var(--sp-1);}
+  .lv-band .lv-bonus{font-size:var(--fs-xs);}
+  .lv-band .lv-bonus .recital-coin{width:1.32em;}
+  .lv-badge>span b{font-size:var(--fs-xs);}
+  .lv-grade-list{gap:var(--sp-2);}
+  .lv-medallions{grid-template-columns:repeat(6,minmax(0,1fr));}
+  .lv-pick .lv-pick-main{gap:var(--sp-3);}
+  .lv-keys kbd{padding:2px 4px;}
+  .lv-head .lv-path,.lv-head .lv-path button{gap:var(--sp-2);}
+  .lv-floor button.lv-cream{min-width:13.7cqw;}
+}
+@container vinyl (max-width:865px){
+  .lv-dock>.lv-dock-open span,.lv-actions .lv-plain>span,.lv-path button>span:nth-child(2){display:none;}
+  .lv-dock .lv-dock-open{aspect-ratio:1;padding:0;width:var(--disc);}
+  .lv-dock .lv-cream{gap:var(--sp-2);}
+  .lv-shelf{grid-auto-columns:calc((100% - 5*var(--shelf-gap))/6);}
+  .lv-home.expanded .lv-shelf{grid-template-columns:repeat(6,minmax(0,1fr));}
+  .lv-grid{width:63%;}
+  .lv-detail{width:35%;}
+  .lv-medallions{grid-template-columns:repeat(4,minmax(0,1fr));}
+  .lv-actions .lv-plain{padding-inline:4px;}
+  .lv-pick .lv-pick-main{gap:var(--sp-2);}
+  .lv-pick-caption>span{gap:var(--sp-1);}
+  .lv-pick-caption em{min-width:2.4em;}
+  .lv-pick-caption .lv-stars{width:min(22cqw,108px);}
+  .lv-band{grid-template-columns:minmax(0,1fr) 45%;}
+  .lv-band .lv-bonus{display:none;}
+  .lv-now .lv-now-copy strong{font-size:var(--title);}
+}
+@container vinyl (max-width:660px){
+  .lv-floor{--space:12px;}
+  .lv-floor .lv-dock{gap:var(--sp-1);}
+  .lv-dock .lv-cream i{display:none;}
+  .lv-dock button.lv-cream{padding-inline:9px;}
+  .lv-floor .lv-dock button.lv-cream::after{display:none;}
+  .lv-dock .lv-current{display:none;}
+  .lv-shelf{grid-auto-columns:calc((100% - 3*var(--shelf-gap))/4);}
+  .lv-home.expanded .lv-shelf{grid-template-columns:repeat(4,minmax(0,1fr));}
+  .lv-top{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--sp-2);}
+  .lv-pick-caption .lv-stars{width:72px;}
+  .lv-pick-caption small{display:none;}
+  .lv-medallions{grid-template-columns:repeat(3,minmax(0,1fr));}
+  .lv-cursor{width:52%;left:3%;}
+  .album .lv-detail{width:38%;left:16%;}
+  .lv-now>svg{display:none;}
+  .lv-grade-stats{font-size:var(--fs-xs);}
+  .lv-band .lv-note-art{display:none;}
+  .lv-band{grid-template-columns:minmax(0,1fr) 50%;}
+  .lv-grade-h strong{font-size:var(--small);}
+}
+@container vinyl (max-height:540px){
+  .lv-home{grid-template-rows:minmax(0,1fr) 36px 25cqh;}
+  .lv-home.expanded{grid-template-rows:36px minmax(0,1fr);}
+  .lv-feature{grid-template-rows:24% 14% minmax(0,1fr);}
+  .lv-hero .lv-caption{bottom:7%;}
+  .lv-levels,.album .lv-levels{--unit:26px;}
+  .lv-pick-caption{line-height:1.15;}
+  .lv-pick .lv-preview.lv-circle{width:26px;height:26px;}
+  .lv-pick-caption>span{gap:var(--sp-2);}
+  .lv-head .lv-path{font-size:var(--ui);}
+  .lv-grade-list{gap:var(--sp-1);}
+  .lv-grade-stats{font-size:var(--fs-xs);}
+  .lv-arc .lv-orbit{width:calc(10.4cqh*var(--size));}
+  .lv-sleeve .lv-jacket{width:min(100%,20.6cqh);}
+}
+@container vinyl (max-height:435px){
+  .lv-floor{grid-template-rows:46px minmax(0,1fr) 49px;}
+  .lv-home{grid-template-rows:minmax(0,1fr) 31px 25.5cqh;}
+  .lv-home.expanded{grid-template-rows:31px minmax(0,1fr);}
+  .lv-community>strong{font-size:var(--title);}
+  .lv-section-title h3,.lv-pick-caption b,.lv-pick-caption em,.lv-pick-caption small{font-size:var(--small);}
+  .lv-sleeve .lv-jacket{width:min(100%,19.8cqh);}
+  .album .lv-grade-list{gap:var(--sp-1);}
+}
+</style>

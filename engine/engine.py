@@ -294,6 +294,10 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
     _t_all = _time.perf_counter()
     _t_engine = None
     _engine_label = mode
+    import engine_memory
+    cpu_only = (params.get("device") == "cpu" or
+                (params.get("basic_device") == "cpu" and params.get("model", "basic_pitch") in ("basic_pitch", "basic")))
+    budget = engine_memory.begin(perf_mode, params.get("memory_mode", "auto"), log_cb, cpu_only)
     try:
         _t_engine = _time.perf_counter()
         if mode == "piano":
@@ -384,7 +388,10 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
         return n
     finally:
         # 无论成功/异常，转录结束后释放模型对象与显存
-        _release_gpu_memory()
+        try:
+            _release_gpu_memory()
+        finally:
+            engine_memory.end(budget, log_cb)
 
 
 def merge_params(mode, values):

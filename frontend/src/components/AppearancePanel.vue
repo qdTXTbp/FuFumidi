@@ -7,7 +7,7 @@ import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
-import { MATERIALS, applyMaterial, applyMaterialBlur, defaultMaterialBlur, loadMaterialBlur, saveMaterialBlur } from '../core/material.js';
+import { MATERIALS, defaultMaterialOpacity, loadMaterialOpacity, setMaterialOpacity, wallpaperBlurFor, wallpaperFilter, applyMaterialBlur, defaultMaterialBlur, loadMaterialBlur, saveMaterialBlur } from '../core/material.js';
 import { THEMES, themeById, saveTheme, loadTheme, loadMode, setMode } from '../core/theme.js';
 import WallpaperLibrary from './WallpaperLibrary.vue';
 import AppearanceProfiles from './AppearanceProfiles.vue';
@@ -23,20 +23,50 @@ const vbg = vizBg.bg;
 const wpApplyTarget = ref('app'); // app | viz
 const tab = ref('theme');
 const material = computed(() => String((settingsStore.settings && settingsStore.settings.ui_material) || 'default'));
-const materialBlur = ref(loadMaterialBlur());
+let pendingPatch={}, flushTimer;
+function persistSliders(patch){
+  settingsStore.setLocal(patch);
+  Object.assign(pendingPatch,patch);
+  clearTimeout(flushTimer);
+  flushTimer=setTimeout(flushSliders,115);
+}
+function flushSliders(){
+  clearTimeout(flushTimer);
+  if(!Object.keys(pendingPatch).length)return;
+  const patch=pendingPatch;pendingPatch={};
+  void saveWp(patch);
+}
+onBeforeUnmount(flushSliders);
+const materialOpacity=ref(settingsStore.settings.ui_material_opacity===undefined?loadMaterialOpacity():settingsStore.settings.ui_material_opacity);
+const materialOpacityValue=computed(()=>materialOpacity.value??defaultMaterialOpacity(material.value));
+function setOpacity(value){
+  materialOpacity.value=value==null?null:Number(value);
+  setMaterialOpacity(materialOpacity.value);
+  persistSliders({ui_material_opacity:materialOpacity.value});
+}
+function sharpen(){
+  setMaterialBlur(0);
+  persistSliders({wallpaper_blur:0});
+}
+const materialBlur = ref(settingsStore.settings.ui_material_blur===undefined?loadMaterialBlur():settingsStore.settings.ui_material_blur);
 const materialBlurValue = computed(() => (materialBlur.value === null ? defaultMaterialBlur(material.value) : materialBlur.value));
 function setMaterialBlur(v) {
   const n = Math.max(0, Math.min(40, Math.round(Number(v) || 0)));
   materialBlur.value = n;
   applyMaterialBlur(n);
   saveMaterialBlur(n);
+  persistSliders({ui_material_blur:n});
 }
 function resetMaterialBlur() {
   materialBlur.value = null;
   applyMaterialBlur(null);
   saveMaterialBlur(null);
+  persistSliders({ui_material_blur:null});
+  setOpacity(null);
 }
-function setMaterial(id) { try { applyMaterial(id); } catch (e) {} settingsStore.setLocal({ ui_material: id }); settingsStore.save({ ui_material: id }).catch(() => {}); }             // theme | wallpaper | display
+function setMaterial(id) {
+  void saveWp({ui_material:id});
+}
 const wpSource = ref('local');         // local | library | we
 const bridge = window.fuBridge;
 
@@ -46,7 +76,8 @@ const FEATURED = ['fufu', 'night', 'gold', 'light'];
 const featured = computed(() => FEATURED.map((id) => themeById(id)));
 const currentName = computed(() => themeById(theme.value).name);
 const cfg = computed(() => settingsStore.settings || {});
-const hasWallpaper = computed(() => !!(cfg.value.wallpaper_enabled && cfg.value.custom_wallpaper));
+const weActive=computed(()=>cfg.value.wallpaper_provider==='wallpaper-engine'&&!!cfg.value.wallpaper_we_id);
+const hasWallpaper = computed(() => !!(cfg.value.wallpaper_enabled && (cfg.value.custom_wallpaper||weActive.value)));
 const isVizTarget = computed(() => wpApplyTarget.value === 'viz');
 const vizActive = computed(() => vbg.mode !== 'theme');
 
@@ -59,8 +90,8 @@ async function setDesktopWallpaper() {
   app.toast(r && r.ok ? t('已设为桌面壁纸') : t('设为桌面壁纸失败：') + ((r && r.error) || ''), r && r.ok ? 'ok' : 'warn');
 }
 const wpName = computed(() => (cfg.value.custom_wallpaper || '').replace(/^.*[\\/]/, '') || t('未选择壁纸'));
-const dim = computed({ get: () => Number(cfg.value.wallpaper_dim ?? 18), set: (v) => saveWp({ wallpaper_dim: Number(v) }) });
-const blur = computed({ get: () => Number(cfg.value.wallpaper_blur ?? 0), set: (v) => saveWp({ wallpaper_blur: Number(v) }) });
+const dim = computed({ get: () => Number(cfg.value.wallpaper_dim ?? 18), set: (v) => persistSliders({ wallpaper_dim: Number(v) }) });
+const blur = computed({ get: () => wallpaperBlurFor(cfg.value), set: (v) => persistSliders({ wallpaper_blur: Number(v) }) });
 const fit = computed(() => cfg.value.wallpaper_fit || 'cover');
 const reduceMotion = ref(false);
 const accent = ref(loadTheme().accent || '');
@@ -102,7 +133,11 @@ function syncProfile(x) {
 function chooseMode(m) { mode.value = m; setMode(m); }
 function chooseTheme(th) { theme.value = th.id; accent.value = ''; saveTheme(th.id, '', mode.value); }
 async function saveWp(patch) {
-  try { settingsStore.setLocal(patch); await settingsStore.save(patch); } catch (e) { app.toast(t('外观保存失败') + '：' + String((e && e.message) || e), 'error'); }
+  try {
+    settingsStore.setLocal(patch);
+    const result=await settingsStore.save(patch);
+    if(!result?.ok)throw Error(result?.error||t('外观保存失败'));
+  } catch (e) { app.toast(t('外观保存失败') + '：' + String((e && e.message) || e), 'error'); }
 }
 function toggleWallpaper() { saveWp({ wallpaper_enabled: !cfg.value.wallpaper_enabled }); }
 function setFit(v) { saveWp({ wallpaper_fit: v }); }
@@ -185,8 +220,9 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
           </div>
           <div class="ap-row"><span>{{ t('强调色') }}</span><div class="ap-color"><input type="color" :value="accent || themeById(theme).accent" @input="accent = $event.target.value; chooseAccent()" /><button class="ap-link" @click="resetAccent">{{ t('还原默认') }}</button></div></div>
           <div class="ap-row"><span>{{ t('界面材质') }}</span><div class="ap-material-grid"><button v-for="m in MATERIALS" :key="m.id" class="ap-material" :class="[ 'mat-' + m.id, { on: material === m.id } ]" :title="t(m.label)" @click="setMaterial(m.id)"><i></i><span>{{ t(m.label) }}</span></button></div></div>
-          <div class="ap-slider"><label>{{ t('材质模糊') }}<b>{{ materialBlurValue }} px</b></label><input type="range" min="0" max="40" step="1" :value="materialBlurValue" @input="setMaterialBlur($event.target.value)" /></div>
-          <div v-if="materialBlur !== null" class="ap-row ap-row-tight"><span></span><button class="ap-link" @click="resetMaterialBlur">{{ t('恢复材质默认') }}</button></div>
+          <div class="ap-slider"><label for="ap-material-blur">{{ t('材质模糊') }}<b>{{ materialBlurValue }} px</b></label><input id="ap-material-blur" :aria-label="t('材质模糊')" type="range" min="0" max="40" step="1" :value="materialBlurValue"  @input="setMaterialBlur($event.target.value)" /></div>
+          <div class="ap-slider"><label for="ap-material-opacity">{{ t('材质不透明度') }}<b>{{materialOpacityValue}}%</b></label><input id="ap-material-opacity" type="range" min="0" max="100" step="1" :value="materialOpacityValue" @input="setOpacity($event.target.value)"/></div>
+          <div class="ap-row ap-row-tight"><button class="ap-link" @click="sharpen">{{t('关闭界面与壁纸模糊')}}</button><button class="ap-link" v-if="materialBlur !== null || materialOpacity !== null" @click="resetMaterialBlur">{{ t('恢复材质默认') }}</button></div>
         </section>
 
         <section v-show="tab === 'wallpaper'" class="ap-sec ap-sec-first">
@@ -205,7 +241,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
           <template v-if="wpSource === 'local'">
             <template v-if="!isVizTarget">
               <div class="ap-preview" :class="{ empty: !hasWallpaper }">
-                <img v-if="hasWallpaper && isImage && previewUrl" :src="previewUrl" alt="" />
+                <img v-if="hasWallpaper && !weActive && isImage && previewUrl" :src="previewUrl" :style="{filter:wallpaperFilter(blur,dim)}" alt="" />
                 <div v-else class="ap-preview-ph"><Icon :name="hasWallpaper ? 'play' : 'wallpaper'" :size="30" /><span>{{ hasWallpaper ? wpName : t('选择一张壁纸或导入图片') }}</span></div>
                 <span v-if="hasWallpaper" class="ap-preview-tag">{{ isImage ? t('普通壁纸') : t('动态壁纸') }} · {{ wpName }}</span>
               </div>
@@ -216,8 +252,9 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
                 <button v-else class="btn sm ghost" @click="toggleWallpaper">{{ t('启用壁纸') }}</button>
               </div>
               <div class="ap-row"><span>{{ t('适配方式') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fit === 'cover' }" @click="setFit('cover')">{{ t('填充') }}</button><button :class="{ on: fit === 'contain' }" @click="setFit('contain')">{{ t('完整显示') }}</button></div></div>
-              <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ dim }}%</b></label><input type="range" min="0" max="80" step="5" :value="dim" @input="dim = Number($event.target.value)" /></div>
-              <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ blur }} px</b></label><input type="range" min="0" max="24" step="1" :value="blur" @input="blur = Number($event.target.value)" /></div>
+              <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ dim }}%</b></label><input type="range" min="0" max="80" step="1" id="ap-wallpaper-dim" :aria-label="t('暗化')" :value="dim" @input="dim = Number($event.target.value)" /></div>
+              <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ blur }} px</b></label><input type="range" min="0" max="24" step="1" id="ap-wallpaper-blur" :aria-label="t('模糊')" :value="blur" @input="blur = Number($event.target.value)" /></div>
+              <div class="ap-row ap-row-tight"><button class="ap-link" @click="sharpen">{{t('关闭界面与壁纸模糊')}}</button><button class="ap-link" @click="persistSliders({wallpaper_blur:null,wallpaper_dim:18})">{{t('恢复壁纸默认')}}</button></div>
             </template>
             <template v-else>
               <div class="ap-modes ap-viz-modes" v-slide-tabs>
@@ -290,7 +327,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
 .ap-wp-sources button.on { color: var(--text); border-color: color-mix(in srgb, var(--accent-sky) 45%, var(--hairline)); background: color-mix(in srgb, var(--accent-sapphire) 10%, var(--surface)); }
 .ap-row-tight { margin-top: var(--sp-3); }
 
-.ap-mask { position: fixed; inset: 0; z-index: var(--z-overlay); background: color-mix(in srgb, var(--canvas) 38%, transparent); }
+.ap-mask { position: fixed; inset: 0; z-index: var(--z-overlay); background: color-mix(in srgb, var(--canvas) 10%, transparent); }
 .ap-drawer { position: absolute; right: 0; top: 0; bottom: 0; overflow-y: auto; background-color: color-mix(in srgb, var(--canvas) 92%, transparent); backdrop-filter: var(--glass-blur); border-left: 1px solid color-mix(in srgb, var(--ornament) 34%, var(--hairline)); box-shadow: var(--sh-3); padding: var(--sp-5); color: var(--text); animation: ap-in var(--motion-base) var(--ease-out); }
 @keyframes ap-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 .ap-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-5); }

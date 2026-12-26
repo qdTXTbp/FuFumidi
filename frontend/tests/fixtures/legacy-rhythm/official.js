@@ -1,5 +1,6 @@
-import { MODES, sorted } from './score.js';
-import { ACTIONS, addFork, blankChart, barNotes, nearestNote, sortEvents } from './chart.js';
+import { widen } from '../../../src/core/rhythm/six.js';
+import { MODES, sorted } from '../../../src/core/rhythm/score.js';
+import { ACTIONS, addFork, blankChart, barNotes, nearestNote, sortEvents } from '../../../src/core/rhythm/chart.js';
 import { AREAS, LIBRARY } from './repertoire.js';
 import { BRIEFS } from './briefs.js';
 
@@ -312,7 +313,8 @@ const PARTS={
   ],
 };
 
-export function officialChart(music,id,mode,{hidden=false}={}) {
+export function officialChart(music,id,mode,options={}) {
+  const {hidden=false}=options;
   const e=LIBRARY.find(r=>r.id===id);
   const m=MODES.indexOf(mode);
   if(!e||m<0)throw Error('unknownSong');
@@ -340,5 +342,5 @@ export function officialChart(music,id,mode,{hidden=false}={}) {
   }
   chart.targets=sorted(chart.targets.filter(t=>ACTIONS.includes(t.kind)));
   sortEvents(chart.events);
-  return chart;
+  return options.lanes===6?widen(chart,options):chart;
 }
