@@ -42,6 +42,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
   }
   const modelPacks = require('./model-packs');
+  const separationPacks = require('./separation-packs');
   const MODEL_REGISTRY = {
     ...modelPacks.registry,
     piano_transcription: {
@@ -406,10 +407,11 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     //   界面里不许再另写一套。MSST 模型走下面第二个循环，两处都必须带上这个字段 ——
     //   漏一处就会出现「列表里显示已下载、一点就报缺少配置文件」（实测踩过）。
     const sepUsable = (m) => {
-      if (!m || m.type !== 'ghsplit') return null;
+      if (!m || (m.type !== 'ghsplit' && !(m.kind === 'separate' && m.type === 'pack'))) return null;
       try {
         const r = resolveSeparateModel(m.id);
         if (!r) return null;
+        if (m.type === 'pack' && !r.exists) return {ready:false, why:r.error};
         // 缺配置与"有没有下载"无关 —— 仓库里就没有它的 .yaml，下完也用不了，必须先说清楚
         if (SepCommon.archNeedsConfig(r.arch) && !r.configPath) {
           // roformer 两族的配置引擎能自己从权重推出来（生成后跑一次前向校验）→ 仍算可用
@@ -467,7 +469,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       // 音频处理（分离）「能不能真跑起来」：面板必须看得见「已下载但缺配置」这类模型 ——
       // 否则用户选中它、点了开始才在引擎里炸出「该模型缺少配置文件」（实测 UVR 家族就撞过）。
       // 判据与 main/separate-common.js 完全同一份，不在界面里另写一套。
-      const sepInfo = sepUsable(m);
+      const sepInfo = m.kind === 'separate' && m.type === 'pack' && !exists
+        ? { ready: false, why: size ? '模型文件不完整，请重新下载' : '未下载' } : sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
         downloadable: true, downloadBytes: m.size || m.minSize, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
@@ -496,7 +499,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       let size = 0, exists = false;
       if (fs.existsSync(finalFile)) { size = fs.statSync(finalFile).size; exists = size >= m.minSize; }
       else { size = m.size || 0; }  // 未下载时展示清单总大小
-      const sepInfo = sepUsable(m);
+      const sepInfo = m.kind === 'separate' && m.type === 'pack' && !exists
+        ? { ready: false, why: size ? '模型文件不完整，请重新下载' : '未下载' } : sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
         downloadable: true, downloadBytes: m.size || m.minSize, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
@@ -1570,6 +1574,12 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   }
   /** 让某个 MSST 模型有一份可用的配置；返回 { path, from } 或 null。 */
   async function ensureSepConfig(id, onText) {
+    if (Object.hasOwn(separationPacks.registry, id)) {
+      const spec = separationPacks.registry[id];
+      if (!(await packs.inspect(spec, path.join(modelsDir(), spec.dest))).exists) return null;
+      const result = resolveSeparateModel(id);
+      return result?.configPath ? {path:result.configPath, from:'model'} : null;
+    }
     const m = msstEntry(id);
     if (!m || !m.outName || !m.dest) return null;
     const entry = msstConfigIndex()[m.outName] || {};
@@ -1672,6 +1682,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     return _msstConfigIndex;
   }
   function resolveSeparateModel(id) {
+    if (Object.hasOwn(separationPacks.registry, id)) {
+      return separationPacks.resolve(id, path.join(modelsDir(), separationPacks.registry[id].dest));
+    }
     const m = msstEntry(id);
     if (!m || !m.outName || !m.dest) return null;
     const modelPath = path.join(modelsDir(), m.dest, m.outName);

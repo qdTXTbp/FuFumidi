@@ -219,7 +219,11 @@ def do_separate(audio, outdir, model='', config='', arch='', use_tta=False, batc
 
     args = [sys.executable, os.path.join(_HERE, 'music2midi.py'), 'separate', audio,
             '--output', sep_dir, '--model', model, '--arch', arch or '',
-            '--format', 'wav', '--normalize', '--batch-size', str(int(batch_size or 1))]
+            '--format', 'wav', '--batch-size', str(int(batch_size or 1))]
+    if str(arch).lower().startswith('scnet'):
+        args += ['--stems', 'vocals,instrumental']
+    else:
+        args.append('--normalize')
     if config:
         args += ['--config', config]
     if use_tta:
@@ -274,7 +278,15 @@ def do_separate(audio, outdir, model='', config='', arch='', use_tta=False, batc
     base = os.path.splitext(os.path.basename(audio))[0]
     voc = os.path.join(sep_dir, base + '_Vocals.wav')
     inst = os.path.join(sep_dir, base + '_Instrumental.wav')
-    if not (os.path.isfile(voc) and os.path.isfile(inst)):
+    if str(arch).lower().startswith('scnet'):
+        # Use the current job's two named stems even when the song filename
+        # contains "vocal", or the destination also contains a previous job.
+        stems = {os.path.basename(p).lower(): p for p in result.get('outputs', []) if os.path.isfile(p)}
+        voc = stems.get((base + '_vocals.wav').lower())
+        inst = stems.get((base + '_instrumental.wav').lower())
+        if not voc or not inst:
+            raise RuntimeError('SCNet 未返回完整人声和伴奏')
+    elif not (os.path.isfile(voc) and os.path.isfile(inst)):
         cand = [os.path.join(sep_dir, f) for f in os.listdir(sep_dir)]
         voc = next((c for c in cand if 'vocal' in os.path.basename(c).lower()), voc)
         inst = next((c for c in cand if 'vocal' not in os.path.basename(c).lower()), inst)

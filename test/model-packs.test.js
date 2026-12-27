@@ -19,7 +19,7 @@ test('模型文件固定版本，限制到官方来源和包内相对路径', ()
       assert.match(f.sha256, /^[0-9a-f]{64}$/);
       assert.ok(Number.isSafeInteger(f.size) && f.size > 0);
       assert.ok(!path.isAbsolute(f.path) && !f.path.includes('..'));
-      assert.match(f.url, /^https:\/\/(?:huggingface\.co\/[^/]+\/[^/]+\/resolve\/[a-f0-9]{40}\/|files\.pythonhosted\.org\/packages\/)/);
+      assert.match(f.url, /^https:\/\/(?:huggingface\.co\/[^/]+\/[^/]+\/resolve\/[a-f0-9]{40}\/|files\.pythonhosted\.org\/packages\/|github\.com\/ZFTurbo\/Music-Source-Separation-Training\/releases\/download\/v1\.0\.(?:14|16)\/)/);
     }
   }
 });

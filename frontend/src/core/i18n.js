@@ -20,6 +20,12 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "双轴注意力 · 人声、鼓、贝斯、其他": "Dual-axis attention · vocals, drums, bass and other",
+  "频谱掩码 · 人声、鼓、贝斯、其他": "Spectral mask · vocals, drums, bass and other",
+  "模型文件不完整，请重新下载": "Model files are incomplete. Download the model again.",
+  "SCNet 未返回完整人声和伴奏": "SCNet did not return both vocals and backing.",
+  "SCNet Small 缺少配套配置，请重新下载模型。": "SCNet Small is missing its configuration. Download the model again.",
+  "分离结果包含无效采样，请更换参数或切换到 CPU。": "Invalid samples in separated audio. Try different settings or switch to CPU.",
   "释放以导入": "Drop to import",
   "谱行留白": "Staff margin",
   "谱面预设": "Score presets",

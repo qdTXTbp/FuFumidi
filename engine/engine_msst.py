@@ -42,6 +42,8 @@ _ARCH_TABLE = {
     "htdemucsftdrums": "htdemucs",
     "drumsep": "htdemucs",
     "scnet": "scnet",
+    "scnettran": "scnet_tran",
+    "scnetmasked": "scnet_masked",
     "apollo": "apollo",
     "bandit": "bandit_v2",
     "melbandroformer": "mel_band_roformer",
@@ -82,15 +84,38 @@ def _emit(progress_cb, percent):
 _PASS_TOTAL = 1           # 由调用方在跑之前设置（use_tta ? 3 : 1）
 
 
-def _quiet_pymss_logger():
-    """压制 pymss 的 INFO 日志：其一避免跨盘符(不同 mount)时其 logger 内部
-    os.path.relpath 抛 ValueError；其二避免刷屏。真实进度走 progress_cb。"""
-    try:
-        import logging
-        from pymss.logger import get_separation_logger
-        get_separation_logger().setLevel(logging.WARNING)
-    except Exception:
-        pass
+def _pymss_logger():
+    """Use a per-job logger. pymss formats paths relative to cwd, which can
+    throw even for warnings when Windows installs python on another drive."""
+    import logging
+    logger = logging.Logger("fufumidi.msst", level=logging.WARNING)
+    logger.console_handler = logging.StreamHandler()
+    logger.addHandler(logger.console_handler)
+    return logger
+
+
+def _stem_plan(names, selected):
+    # A four-stem model has no direct "instrumental" output. Cover requests
+    # the *whole* backing, not whichever non-vocal filename happens to be first.
+    by_key = {str(name).lower(): name for name in names}
+    if not selected or "vocals" not in by_key or "instrumental" in by_key or len(names) <= 2:
+        return selected, None
+    requested = list(dict.fromkeys(str(name).strip().lower() for name in selected))
+    if "instrumental" not in requested:
+        return selected, None
+    backing = [name for name in names if str(name).lower() != "vocals"]
+    targets = [by_key.get(name, name) for name in requested if name == "instrumental" or name in by_key]
+    return [name for name in names if name in backing or name in targets], (backing, targets)
+
+
+def _render_stems(results, plan):
+    if not plan:
+        return results
+    backing, targets = plan
+    instrumental = results[backing[0]].copy()
+    for name in backing[1:]:
+        instrumental += results[name]
+    return {name: instrumental if name == "instrumental" else results[name] for name in targets}
 
 
 class _CaptureBar:
@@ -212,7 +237,6 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
         raise RuntimeError(
             "未检测到 pymss（MSST 分离引擎）。\n内置的音频分离引擎未加载，请重新安装 AudioMuse。"
         )
-    _quiet_pymss_logger()
 
     model_path = params.get("model_path") or ""
     config_path = params.get("config_path") or None
@@ -224,6 +248,12 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
             "已支持的架构：BS-Roformer / Mel-Band Roformer / HTDemucs / MDX23C / "
             "SCNet / Bandit / Apollo / UVR。请更换模型后重试。"
         )
+    scnet_small = model_type in ("scnet_tran", "scnet_masked")
+    if scnet_small:
+        from msst_scnet import SmallSCNetSeparator
+        MSSeparator = SmallSCNetSeparator
+        if not config_path or not os.path.isfile(config_path):
+            raise RuntimeError("SCNet Small 缺少配套配置，请重新下载模型。")
     if not model_path or not os.path.isfile(model_path):
         raise RuntimeError("未找到模型文件，请先在模型管理中下载所选模型。")
     # ★ 仓库里没带 .yaml 的模型不再直接判死：按权重自动生成配置并**跑一次 1 秒前向**校验，
@@ -254,13 +284,13 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
     sr = 44100
     chunk_size = int(params.get("chunk_size") or 0)
     if chunk_size <= 0:
-        chunk_size = 926100  # 21s，BS-Roformer 常见默认
-    num_overlap = int(params.get("num_overlap") or 4)
+        chunk_size = 485100 if scnet_small else 926100  # 21s，BS-Roformer 常见默认
+    num_overlap = int(params.get("num_overlap") or (2 if model_type == "scnet_tran" else 4))
     if num_overlap < 1:
         num_overlap = 1
     step = max(1, int(chunk_size // num_overlap))
     overlap_size = chunk_size - step          # pymss 用 overlap_size；等价于 MSST 的 step=C//N
-    batch_size = max(1, int(params.get("batch_size") or 2))
+    batch_size = max(1, int(params.get("batch_size") or (1 if scnet_small else 2)))
     normalize = bool(params.get("normalize"))
     use_tta = bool(params.get("use_tta"))
     selected = params.get("stems") or None
@@ -320,6 +350,7 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
                 config_path=config_path,
                 device=dev,
                 device_ids=[0],
+                logger=_pymss_logger(),
                 output_format=output_format,
                 use_tta=use_tta,
                 store_dirs=out_dir,
@@ -346,6 +377,7 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
         instruments = list(separator.config.training.instruments)
         _log(log_cb, "可输出音轨：" + " / ".join(instruments))
 
+        selected, stem_plan = _stem_plan(instruments, selected)
         # 校验/过滤前端勾选的音轨：只保留本模型实际存在的音轨，避免非法键报错
         if selected:
             valid_low = {str(i).lower(): i for i in instruments}
@@ -362,10 +394,25 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
         if mix.ndim == 2 and mix.shape[0] > 2:
             mix = np_mean_channels(mix)
 
+        # pymss normalizes by the standard deviation of the mono downmix.
+        # Silence and anti-phase stereo both make this divisor zero.
+        import numpy as np
+        if normalize and model_type != "vr":
+            mono = mix.mean(axis=0) if mix.ndim == 2 else mix
+            if float(np.std(mono)) < 1e-8:
+                normalize = False
+                separator.config.inference.normalize = False
+
         # 若前端传了 stems，仅分离并保留这些音轨
         try:
             try:
-                results = separator.separate(mix, pbar=True, stems=selected)
+                if scnet_small and not np.any(mix):
+                    # Attention biases can emit a transient on a silent file.
+                    silence = np.zeros((mix.shape[-1], 2), dtype=np.float32)
+                    results = {stem: silence for stem in (selected or instruments)}
+                    _emit(progress_cb, 100)
+                else:
+                    results = separator.separate(mix, pbar=True, stems=selected)
             except (RuntimeError, NotImplementedError, AssertionError) as exc:
                 if _sep_dev != "xpu":
                     raise
@@ -385,6 +432,14 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
                 pass
             raise
 
+        if normalize and model_type != "vr" and stem_plan:
+            # Each pymss stem is denormalized with the full input DC offset.
+            # Share it once across tracks rather than summing it four times.
+            correction = float(mono.mean()) * (1 - 1 / len(instruments))
+            results = {key: value - correction for key, value in results.items()}
+        results = _render_stems(results, stem_plan)
+        if any(not np.isfinite(wave).all() for wave in results.values()):
+            raise RuntimeError("分离结果包含无效采样，请更换参数或切换到 CPU。")
         base = os.path.splitext(os.path.basename(audio_path))[0]
         outputs = []
         audio_params = {
@@ -396,7 +451,13 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
         }
         for stem, audio in results.items():
             save_dir = os.path.join(out_dir, f"{base}_{stem}.{output_format}")
-            save_audio(save_dir, audio, sr, output_format, audio_params)
+            if output_format == "flac":
+                # pymss 2.0.1 feeds s32p to PyAV but leaves its encoder on
+                # the default PCM16. Force the requested 24-bit lossless file.
+                import soundfile as sf
+                sf.write(save_dir, audio, sr, format="FLAC", subtype="PCM_24")
+            else:
+                save_audio(save_dir, audio, sr, output_format, audio_params)
             outputs.append(save_dir)
             _log(log_cb, f"· 已输出音轨「{stem}」→ {os.path.basename(save_dir)}")
 
