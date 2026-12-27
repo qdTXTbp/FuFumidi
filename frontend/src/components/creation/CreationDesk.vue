@@ -27,7 +27,19 @@ const gaps=computed(()=>gapIssues(peaks.value,audio.value?.duration,notes.value)
 const duration=computed(()=>c.doc?clock(c.doc).sec(lastTick(c.doc)):0);
 const nVersion=computed(()=>c.project?c.project.versions.indexOf(c.version)+1:0);
 const running=computed(()=>preparing.value||playing.value);
-const viewWidth=ref(1200);
+const viewWidth=ref(1200),blend=ref(50),solo=ref(null);
+function soloTrack(id){
+  if(!id)return;
+  const original=solo.value?.muted||c.muted;
+  if(solo.value?.id===id){
+    c.muted=original;solo.value=null;
+  }else{
+    solo.value={id,muted:original};
+    c.muted=c.available.filter(t=>t.id!==id).map(t=>t.id);
+  }
+  if(running.value)play();
+}
+watch(()=>c.project?.id,()=>{solo.value=null;});
 let waveTicket=0,transport=0,observer,layoutTimer;
 const listen=new Listening(sec=>c.playhead=sec,(end,more)=>{
   c.playhead=end;playing.value=false;
@@ -44,7 +56,7 @@ async function play(at=c.playhead){
   try{
     const region=c.region;
     const from=at>=region.from&&at<region.to-.001?at:region.from;
-    await listen.play(c.preview?.doc||c.doc,{region,muted:c.muted,audio:audio.value,mode:mode.value,from,loop:loop.value});
+    await listen.play(c.preview?.doc||c.doc,{region,muted:c.muted,audio:audio.value,mode:mode.value,from,loop:loop.value,blend:blend.value/100});
     if(ticket===transport)playing.value=true;
   }catch(e){if(ticket===transport&&e.message!=='canceled')c.error=e.message;}
   finally{if(ticket===transport)preparing.value=false;}
@@ -82,6 +94,8 @@ function toggle(){
   if(running.value)stop();else play();
 }
 function mute(id){
+  if(solo.value)c.muted=solo.value.muted;
+  solo.value=null;
   c.muted=c.muted.includes(id)?c.muted.filter(k=>k!==id):[...c.muted,id];
   if(running.value)play();
 }
@@ -159,7 +173,7 @@ function shortcut(e){
 watch([()=>c.audio?.id,()=>c.audio?.sha256,()=>c.audio?.embedded],loadAudio,{immediate:true});
 watch([()=>c.doc,()=>c.preview],()=>{if(running.value)stop();},{flush:'sync'});
 watch([()=>c.project?.id,()=>c.doc],()=>{if(c.doc&&c.playhead>duration.value)c.playhead=c.region.from;});
-watch(mode,value=>listen.mix(value));
+watch([mode,blend],([value,amount])=>listen.mix(value,amount/100));
 watch(loop,()=>{if(running.value)play();});
 watch([()=>c.left,()=>c.right,()=>c.width,()=>c.sideWidth,()=>c.track,()=>c.startBar,()=>c.endBar,()=>c.density,()=>c.muted,()=>c.zoom],()=>{
   clearTimeout(layoutTimer);
@@ -235,6 +249,9 @@ onBeforeUnmount(()=>{
         <div v-if="c.left&&viewWidth>=940" class="cd-grip" @pointerdown="resize($event,'left')"/>
         <main class="cd-center">
           <div class="cd-row cd-tools">
+            <button data-step="review" :class="{active:c.panel!=='arrange'}" @click="switchPane('review')">{{t('校对')}}</button>
+            <button data-step="arrange" :class="{active:c.panel==='arrange'}" @click="switchPane('arrange')">{{t('编排')}}</button>
+            <button v-if="c.track" :class="{active:solo?.id===c.track}" :aria-label="t('独奏')" :title="t('独奏')" @click="soloTrack(c.track)">S</button>
             <select v-model="c.track" data-track :aria-label="t('筛选声部')"><option value="">{{t('全部声部')}}</option><option v-for="tr in c.available" :value="tr.id" :key="tr.id">{{tr.role?names[tr.role]:tr.name}}</option></select>
             <button v-if="c.track" :class="{active:c.muted.includes(c.track)}" @click="mute(c.track)" :aria-label="t('静音')" :title="t('静音')"><Icon name="volume" :size="14"/></button>
             <small>{{notes.length}} {{t('个音符')}}</small>
@@ -259,6 +276,7 @@ onBeforeUnmount(()=>{
         <button data-listen class="cd-primary" @click="toggle" :aria-label="running?t('停止'):t('播放')"><Icon :name="running?'stop':'play'" :size="16"/></button>
         <output>{{seconds(c.playhead)}} <small> / {{seconds(duration)}}</small></output>
         <button :class="{active:loop}" @click="loop=!loop" :title="t('循环选段')" :aria-label="t('循环选段')"><Icon name="loop" :size="15"/></button>
+        <input v-if="audio&&mode==='both'" v-model.number="blend" data-balance type="range" min="0" max="100" :aria-label="t('原声与 MIDI 平衡')" :title="t('原声')+' '+(100-blend)+'% · MIDI '+blend+'%'" style="width:80px">
         <select data-listen-mode v-model="mode" :aria-label="t('试听模式')">
           <option value="midi">MIDI</option>
           <option value="source" :disabled="!audio">{{t('原声')}}</option>

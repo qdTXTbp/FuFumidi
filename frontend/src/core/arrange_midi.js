@@ -1,3 +1,4 @@
+import { markerChord } from './chord_track.js';
 // Flatten an arrangement to standard MIDI without mutating the editable
 // source. As in Player, the onset selects a clip; the release may ring past
 // its edge. Global conductor events stay on the destination timeline.
@@ -32,7 +33,7 @@ function projectEvents(events, target, span, channel, cc) {
   const state = new Map();
   const {from,to,shift} = span;
   for (const event of events) {
-    if (event.tick >= to || (!cc && globalTypes.has(event.type))) continue;
+    if (event.tick >= to || (!cc && (globalTypes.has(event.type)||markerChord(event)))) continue;
     const ch = event.ch ?? channel;
     const key = cc ? ch + ':' + event.cc : ch + ':' + event.type;
     // A trim can remove the event setting the voice, pitch bend or pedal.
@@ -130,7 +131,7 @@ export function arrangedMidiTracks(song, state) {
   const tracks = song.tracks.map(tr => ({
     name:tr.name, nameEnc:tr.nameEnc, ch:tr.ch, notes:[],
     // Keep separate conductor / lyrics / channel setup tracks in place.
-    events:(tr.events || []).filter(e => !tr.notes?.length || globalTypes.has(e.type)),
+    events:(tr.events || []).filter(e => !tr.notes?.length || globalTypes.has(e.type) || markerChord(e)),
     ccs:tr.notes?.length ? [] : [...(tr.ccs || [])],
   }));
   for (const span of intervals(state)) {

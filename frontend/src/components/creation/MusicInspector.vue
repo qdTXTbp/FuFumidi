@@ -144,7 +144,7 @@ onBeforeUnmount(()=>{if(c.preview)reset();});
         <label>{{t('风格')}}<select v-model="style"><option v-for="s in ['chamber','acoustic','electric']" :value="s" :key="s">{{names[s]}}</option></select></label>
         <label>{{t('难度')}}<select v-model.number="difficulty"><option v-for="n in 3" :key="n" :value="n">{{n}}</option></select></label>
       </div>
-      <div v-for="role in PARTS" :key="role" class="cd-row">
+      <div v-for="role in PARTS" :key="role" class="cd-row cd-voice-choice">
         <label class="cd-row cd-flex"><input type="checkbox" :value="role" v-model="parts">{{names[role]}}</label>
         <input v-if="role!=='drums'" type="number" min="0" max="127" v-model.number="programs[role]" :placeholder="t('自动音色')" :aria-label="names[role]+' GM'">
         <small v-else>GM · 10</small>
@@ -179,5 +179,8 @@ onBeforeUnmount(()=>{if(c.preview)reset();});
   </section>
 </template>
 <style scoped>
+.cd-voice-choice label {flex:1 1 auto;white-space:normal;min-width:7ch}
+.cd-voice-choice input[type=number]{flex:0 1 46%;max-width:130px}
+
 .curve{width:100%;height:104px;flex:none;touch-action:none;cursor:crosshair;border:1px solid var(--hairline);border-radius:var(--r-md);background:var(--surface)}
 </style>

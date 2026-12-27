@@ -1,10 +1,10 @@
+import {detectHarmony,protectChords,validChord} from '../chord_track.js';
 import {barChordScan,detectKeySpec,detectSegments,chordPcsByName,parseChordName} from '../analysis.js';
 import {KEY_NAME} from '../util.js';
 import {clock,ensure,int,lastTick,measures} from './document.js';
 
 const byTick=(a,b)=>a.tick-b.tick||a.kind.localeCompare(b.kind);
 const byOnset=(a,b)=>a.start-b.start||a.midi-b.midi;
-const CHORD=/^[A-Ga-g][#b]?(?:m|maj7|7|m7|m7b5|dim|dim7|aug|sus4|sus2)?(?:\/[A-Ga-g][#b]?)?$/;
 const toneName=k=>KEY_NAME[k.root]+(k.mode==='minor'?'m':'');
 const touches=(a,b)=>a.tick<b.end&&a.end>b.tick;
 const code=i=>String.fromCharCode(65+i%26)+(i>=26?Math.floor(i/26)+1:'');
@@ -16,7 +16,7 @@ export function proposeForm(doc,{trackId='',phraseLength=4}={}){
   ensure(map.count<=8192,'tooManyBars');
   const song={tracks:input,tpb:doc.tpb,sigMap:doc.meters,totalTicks:end};
   const scan=barChordScan(song,map);
-  const marked=doc.markers.filter(m=>m.locked);
+  const marked=doc.markers.filter(m=>m.locked&&m.kind!=='chord');
   const result=[];
   const add=(kind,tick,boundary,name,extra={})=>{
     const marker={kind,id:kind+'-'+tick,tick,end:Math.min(end,boundary),name,source:'analysis',locked:false,...extra};
@@ -24,11 +24,8 @@ export function proposeForm(doc,{trackId='',phraseLength=4}={}){
   };
   const key=detectKeySpec(notes);
   if(key)add('key',0,end,toneName(key));
-  for(const chord of scan.perBar){
-    if(!chord)continue;
-    const bar=map.at(chord.bar-1);
-    add('chord',bar.start,bar.end,KEY_NAME[chord.r]+chord.suffix);
-  }
+  const harmony=detectHarmony(song,{bars:map,scan,implied:true,end});
+  for(const m of protectChords(harmony,doc.markers))result.push(m);
   const segments=detectSegments(song,{scan,minBars:Math.max(4,phraseLength*2)});
   segments.forEach((s,i)=>add('section',s.startTick,s.endTick,code(i),{energy:s.energy}));
   // Quantized attack positions and relative pitch make an exact repeated
@@ -60,7 +57,7 @@ export function editMarker(doc,id,patch){
   if(patch.remove)return {...doc,markers:doc.markers.filter(m=>m!==old)};
   const name=String(patch.name??old.name).trim().slice(0,80);
   ensure(name,'range');
-  if(old.kind==='chord')ensure(CHORD.test(name)&&chordPcsByName(name),'chord');
+  if(old.kind==='chord')ensure(validChord(name),'chord');
   if(old.kind==='key')ensure(/^[A-Ga-g][#b]?m?$/.test(name)&&parseChordName(name),'chord');
   const tick=int(patch.tick??old.tick,0,lastTick(doc)-1),end=int(patch.end??old.end,tick+1,lastTick(doc));
   const changed={...old,tick,end,name,source:'user',locked:true};

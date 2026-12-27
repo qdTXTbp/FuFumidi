@@ -79,8 +79,9 @@ export function detectChords(song, scan = barChordScan(song)) {
 }
 
 /** 逐小节和弦扫描：返回每小节的最优和弦（无音符的小节为 null） */
-export function barChordScan(song, map = measureMap(song)) {
-  const bars = Math.min(8192,map.count);
+export function barChordScan(song, map = measureMap(song), limit = 8192) {
+  const bars = Math.min(limit,map.count);
+  const tones = new Uint8Array(bars);
   // Count partial bars exactly. For the fully covered interior, start/end deltas
   // avoid rescanning every sustained note per measure, even across meter changes.
   const measures = Array.from({length: bars}, (_, b) => map.at(b));
@@ -105,7 +106,7 @@ export function barChordScan(song, map = measureMap(song)) {
     if (first >= bars) continue;
     const last = Math.min(bars - 1, map.indexAt(Math.max(n.start, n.end - 1)));
     const vel = n.vel ?? 100;
-    const pitched = !tr.isDrum && Number.isInteger(n.midi) && n.midi >= 0 && n.midi < 128;
+    const pitched = !tr.isDrum && (n.ch ?? tr.ch)!==9 && Number.isInteger(n.midi) && n.midi >= 0 && n.midi < 128;
     edge(first, n, vel, pitched);
     if (first === last) continue;
     edge(last, n, vel, pitched);
@@ -132,7 +133,10 @@ export function barChordScan(song, map = measureMap(song)) {
       bass[b] = Math.min(bass[b], midi);
     }
     let total = 0;
-    for (let i = 0; i < 12; i++) total += pc[i];
+    for (let i = 0; i < 12; i++) {
+      total += pc[i];
+      if (pc[i] > 0) tones[b]++;
+    }
     if (total <= 0) continue;
     let best = null;
     for (let r = 0; r < 12; r++) for (const tp of CHORD_TYPES) {
@@ -142,7 +146,7 @@ export function barChordScan(song, map = measureMap(song)) {
     }
     if (best) perBar[b] = { bar: b + 1, r: best.r, suffix: best.tp.suffix, set: best.tp.s, sc: best.sc, bass: bass[b] < 128 ? bass[b] % 12 : -1 };
   }
-  return { bars, map, perBar, energy };
+  return { bars, map, perBar, energy, tones };
 }
 
 /**

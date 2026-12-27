@@ -1,4 +1,6 @@
 <script setup>
+import ChordStrip from '../arrange/ChordStrip.vue';
+import {scoreHarmony} from '../../core/chord_track.js';
 // 卷帘回放的缩放和走带交互参考 Vencent-Bill / xbGayxZ。
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { scoreMeasureMap, practiceRange, meterPulse } from '../../core/measure_map.js';
@@ -78,6 +80,8 @@ let drag = null;
 // ★ currentSong 是**曲库条目**，音符在 item.song.tracks[].notes（tick 域）。
 //   2026-11-21 修复：之前直接读 currentSong.tracks，真实曲目一律空白。
 const songDoc = computed(() => (app.currentSong && app.currentSong.song) || null);
+const harmony=computed(()=>props.page?scoreHarmony(songDoc.value):[]);
+const chordTick=computed(()=>songDoc.value?.secToTick(scrub.value??app.curSec)||0);
 const allTracks = computed(() => collectTracks(songDoc.value));
 const playableTracks = computed(() => allTracks.value.filter(tr => tr.count > 0).length);
 /** 选中的轨号集合：空轨不默认选，避免整页空着还要用户自己猜 */
@@ -610,6 +614,7 @@ onBeforeUnmount(() => { suspend(); window.removeEventListener('fufu:appearance',
         @input="previewAt($event.target.valueAsNumber)" @change="jump($event.target.valueAsNumber)"
         @pointercancel="scrub=null; locate()" @blur="scrub=null; locate()" />
     </div>
+    <ChordStrip v-if="page&&harmony.length" :track="harmony" :tick="chordTick" @seek="tick=>app.seekSec(songDoc.baseSec(tick))"/>
     <div ref="wrapEl" class="roll-wrap" @scroll.passive="requestPaint" @wheel="wheel"
       @pointerdown.self="follow=false" :title="t('单击定位，拖动选择练习区间')+' · '+t('Ctrl + 滚轮围绕指针缩放')">
       <div v-show="summary.count" class="roll-inner" :style="{ width: totalWidth + 'px', height: contentH + 'px' }">

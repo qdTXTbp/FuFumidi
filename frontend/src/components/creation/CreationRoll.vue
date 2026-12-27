@@ -7,6 +7,8 @@ import {noteName} from '../../core/util.js';
 import {seconds} from '../../core/creation/labels.js';
 import {t} from '../../core/i18n.js';
 import Icon from '../Icon.vue';
+import ChordStrip from '../arrange/ChordStrip.vue';
+import {detectHarmony,protectChords} from '../../core/chord_track.js';
 const props=defineProps({peaks:Float32Array,duration:Number,threshold:Number,playing:Boolean});
 const emit=defineEmits(['seek','choose','insert','bars']);
 const c=useCreationStore();
@@ -18,12 +20,26 @@ const time=computed(()=>clock(score.value));
 const bars=computed(()=>measures(score.value));
 const length=computed(()=>Math.max(.1,time.value.sec(lastTick(score.value))));
 const span=computed(()=>Math.min(length.value,Math.max(1,16/c.zoom)));
+const overview=computed(()=>c.panel==='arrange');
+const visibleTracks=computed(()=>score.value.tracks.filter(t=>t.notes.length));
+const harmony=computed(()=>{
+  const manual=score.value.markers.filter(m=>m.kind==='chord');
+  return manual.length?manual:analyse(score.value);
+});
+function analyse(doc){
+  const song={tpb:doc.tpb,tracks:doc.tracks,sigMap:doc.meters,totalTicks:lastTick(doc)};
+  return protectChords(detectHarmony(song,{bars:measures(doc)}),doc.markers);
+}
+function writeHarmony(chords){
+  if(c.preview)return;
+  c.edit(doc=>({...doc,markers:[...doc.markers.filter(m=>m.kind!=='chord'),...chords].sort((a,b)=>a.tick-b.tick)}),t('和弦轨'),'arrange');
+}
 const max=computed(()=>Math.max(0,length.value-span.value));
 const items=computed(()=>{
   const events=[],muted=new Set(c.muted);
   let lo=127,hi=0;
   for(const [index,tr] of score.value.tracks.entries()){
-    if(muted.has(tr.id))continue;
+    if(!overview.value&&muted.has(tr.id))continue;
     for(const n of tr.notes){
       const active=!c.track||tr.id===c.track;
       if(active){lo=Math.min(lo,n.midi);hi=Math.max(hi,n.midi);}
@@ -63,7 +79,7 @@ function paint(){
   const row=(h-body)/(hi-lo+1);
   drawState.row=row;drawState.body=body;drawState.notes=[];drawState.anchors=[];
   rect(bg,0,0,w,h);rect(soft,0,0,w,top);
-  for(let note=lo;note<=hi;note++){
+  if(!overview.value)for(let note=lo;note<=hi;note++){
     const y=body+(hi-note)*row,black=[1,3,6,8,10].includes(note%12);
     if(black)rect(soft,0,y,w,row);
     if(note%12===0)rect(line,0,y+row-1,w,1);
@@ -118,19 +134,52 @@ function paint(){
     }
   }
   rect(soft,gutter,body-18,w,18);
-  for(const m of score.value.markers){
+  for(const m of harmony.value){
     if(m.kind!=='chord'||m.tick>t1||m.end<=t0)continue;
     const anchor=x(time.value.sec(m.tick)),limit=x(time.value.sec(m.end));
     if(limit-anchor>29)label(m.name,anchor+4,body-5,secondary,'600 10px system-ui');
   }
   if(a>gutter)rect(secondary,gutter,body,a-gutter,h-body,.06);
   if(b<w)rect(secondary,b,body,w-b,h-body,.06);
-  for(const item of events){
+  const colors=score.value.tracks.map((_,i)=>themeColor('--track-'+(i%8+1),TRACK_FALLBACK[i%8]));
+  if(overview.value){
+    const lanes=visibleTracks.value;
+    const height=(h-body)/Math.max(1,lanes.length);
+    const numbers=new Map(lanes.map((tr,i)=>[tr.id,i]));
+    const groups=new Map(),muted=new Set(c.muted);
+    for(const tr of lanes){
+      const y=body+height*numbers.get(tr.id);
+      if(tr.id===c.track)rect(accent,gutter,y,w-gutter,height,.09);
+      rect(line,gutter,y,w-gutter,1);
+      groups.set(tr.id,{lo:127,hi:0});
+    }
+    for(const {track,n} of events){
+      const range=groups.get(track);if(!range)continue;
+      range.lo=Math.min(range.lo,n.midi);range.hi=Math.max(range.hi,n.midi);
+    }
+    for(const item of events){
+      if(item.end<left.value||item.start>left.value+span.value)continue;
+      const {track,n,index}=item,range=groups.get(track);if(!range)continue;
+      const y=body+numbers.get(track)*height;
+      const start=x(item.start),width=Math.max(2,x(item.end)-start);
+      const opacity=muted.has(track) ? .16 : (!c.track||c.track===track) ? .98 : .57;
+      rect(colors[index],start,y+2,width,Math.max(1,height-4),opacity*.12);
+      const pitch=(range.hi-n.midi+1)/(range.hi-range.lo+2);
+      rect(colors[index],start,y+height*(.1+pitch*.75),width,Math.max(1,Math.min(4,height*.14)),opacity);
+    }
+    ctx.restore();
+    ctx.save();
+    for(const [i,tr] of lanes.entries()){
+      const index=score.value.tracks.indexOf(tr),y=body+i*height;
+      rect(colors[index],0,y+1,3,Math.max(1,height-2));
+      if(height>12)label(String(index+1).padStart(2,'0'),10,y+height/2+3,tr.id===c.track?accent:secondary);
+    }
+  }else for(const item of events){
     if(item.end<left.value||item.start>left.value+span.value||item.n.midi>hi||item.n.midi<lo)continue;
     const {n,index,active}=item;
     const l=x(item.start),y=body+(hi-n.midi)*row;
     const width=Math.max(3,x(item.end)-l-1),height=Math.max(2,row-.9);
-    const color=n.confidence!=null&&n.confidence<props.threshold?warn:themeColor('--track-'+(index%8+1),TRACK_FALLBACK[index%8]);
+    const color=n.confidence!=null&&n.confidence<props.threshold?warn:colors[index];
     rect(color,l,y,width,height,active?.84:.14);
     if(n.locked)rect(ink,l,y,Math.min(3,width),height,.85);
     if(item.id===c.focus){
@@ -155,7 +204,7 @@ function point(e){
 function down(e){
   if(e.button!==0)return;
   const {x,y,sec}=point(e);
-  if(x<gutter)return;
+  if(x<gutter&&(!overview.value||y<drawState.body))return;
   if(y<top&&c.panel==='tempo'&&!c.preview){
     const anchor=drawState.anchors.find(a=>Math.abs(x-a.x)<9);
     if(anchor){drag.value={...anchor,sec,x};cv.value.setPointerCapture(e.pointerId);return;}
@@ -163,6 +212,12 @@ function down(e){
   if(y<top&&e.shiftKey){
     const at=bars.value.indexAt(time.value.tick(sec))+1;
     emit('bars',Math.min(c.startBar,at),Math.max(c.startBar,at));
+    return;
+  }
+  if(overview.value&&y>=drawState.body){
+    const track=visibleTracks.value[Math.floor((y-drawState.body)*visibleTracks.value.length/(cv.value.clientHeight-drawState.body))];
+    if(track)c.track=track.id;
+    if(x>=gutter)emit('seek',sec);
     return;
   }
   const found=drawState.notes.findLast(p=>p.l-2<=x&&p.l+p.width+2>=x&&p.y-2<=y&&p.y+p.height+2>=y);
@@ -182,6 +237,7 @@ function release(e){
 }
 function insert(e){
   if(c.preview)return;
+  if(overview.value){c.panel='review';return;}
   const {x,y,sec}=point(e);
   if(y<drawState.body||x<gutter||drawState.notes.some(p=>p.l-2<=x&&p.l+p.width+2>=x&&p.y-2<=y&&p.y+p.height+2>=y))return;
   emit('insert',{start:origin.value.tick(sec),midi:items.value.hi-Math.floor((y-drawState.body)/drawState.row)});
@@ -206,13 +262,15 @@ onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAn
     <div class="cd-row ruler">
       <button @click="left=Math.max(0,c.playhead-span*.2)" :title="t('定位播放头')" :aria-label="t('定位播放头')"><Icon name="target" :size="15"/></button>
       <span>{{seconds(left)}} – {{seconds(Math.min(length,left+span))}}</span>
-      <span class="cd-ellipsis tip">{{c.panel==='tempo'?t('拖动蓝色拍点对齐原声'):t('双击空白处添加音符')}}</span>
+      <span class="cd-ellipsis tip"/>
       <button @click="zoom(.8)" :aria-label="t('缩小')"><Icon name="minus" :size="14"/></button>
       <button @click="c.zoom=1" :title="t('重置缩放')">{{Math.round(c.zoom*100)}}%</button>
       <button @click="zoom(1.25)" :aria-label="t('放大')"><Icon name="plus" :size="14"/></button>
     </div>
+    <ChordStrip v-if="harmony.length" :track="harmony" :tick="time.tick(c.playhead)" :editable="!c.preview&&!c.busy"
+      @analyse="writeHarmony(analyse(score))" @change="writeHarmony" @seek="tick=>emit('seek',time.sec(tick))"/>
     <div class="canvas-wrap" ref="wrap">
-      <canvas data-creation-roll ref="cv" tabindex="0" :aria-label="t('同步钢琴卷帘')" @pointerdown="down" @pointermove="move" @pointerup="release" @pointercancel="release" @dblclick="insert" @keydown.left.prevent="emit('seek',c.playhead-.1)" @keydown.right.prevent="emit('seek',c.playhead+.1)" />
+      <canvas :data-roll-mode="overview?'arrange':'review'" data-creation-roll ref="cv" tabindex="0" :aria-label="t('同步钢琴卷帘')" @pointerdown="down" @pointermove="move" @pointerup="release" @pointercancel="release" @dblclick="insert" @keydown.left.prevent="emit('seek',c.playhead-.1)" @keydown.right.prevent="emit('seek',c.playhead+.1)" />
       <i v-if="pos>=gutter&&pos<=px" :style="{left:pos+'px'}" class="cursor"/>
       <i v-if="drag" class="anchor" :style="{left:drag.x+'px'}"><span>{{seconds(drag.sec)}}</span></i>
     </div>
