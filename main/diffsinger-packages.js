@@ -135,7 +135,7 @@ function catalogue(folders, root) {
       desc: it.desc, path: it.path || 'author/' + it.id, registryId: it.id, size: it.size,
       url: it.officialUrl, author: it.author, lang: it.lang, license: it.license,
       terms: it.termsUrl || it.officialUrl, source: it.work ? 'ModelScope' :
-        it.ghUrl.includes('huggingface.co') ? 'Hugging Face' : 'GitHub',
+        it.ghUrl.includes('huggingface.co') ? 'Hugging Face' : it.ghUrl.includes('github.com/') ? 'GitHub' : '作者官网',
     });
   }
   const stats = { total: registry.length, available: registry.length, placeholder: 0, installed,

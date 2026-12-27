@@ -36,10 +36,6 @@ async function pin(m) { await togglePin('ds', dsId(m)); }
 
 const external = [
   [
-    "波音リツ Ritsu",
-    "https://www.canon-voice.com/voicebanks/"
-  ],
-  [
     "东方栀子",
     "https://dongfangzhizi.top/"
   ],
@@ -252,7 +248,7 @@ async function importBank(folder) {
 }
 async function startDownload(m) {
   if (!m.registryId || isBusy(m)) return;
-  const info = [t(m.license), '', m.source + ' · ' + human(m.transferSize || m.size)];
+  const info = [t(m.license), '', t(m.source) + ' · ' + human(m.transferSize || m.size)];
   if (m.dependency) info.push('OpenVPI · ' + t('声码器') + ' ' + m.dependency);
   if (!await app.confirmDialog({ title: m.name, msg: info.join('\n'), okText:t('同意并下载') })) return;
   const error = await ds.downloadVoicebank(m.registryId);
@@ -299,7 +295,7 @@ async function listen(m) {
   try {
     const result = await bridge.diffsingerRender(auditionWindow({
       voicebank: m.dir, bpm: 90, device: singerStore.device || 'auto',
-      notes: [{ pitch: 62, lyric: 'la', startBeat: 0, durBeat: 1.5 }],
+      notes: [{ pitch: 62, lyric: m.lang === '日本語' ? 'あ' : 'la', startBeat: 0, durBeat: 1.5 }],
       params: { language: m.lang === '日本語' ? 'ja' : 'zh', steps: 12, vocoder: '' },
     }));
     if (ticket !== revision) return;
@@ -321,7 +317,7 @@ async function addVoice(m) {
   stopPreview();
   const name = displayName('ds', m);
   const id = singerStore.addTrack('diffsinger');
-  singerStore.patchTrack(id, { singer: m.dir, singerName: name, name });
+  singerStore.patchTrack(id, { singer: m.dir, singerName: name, name, language: m.lang === '日本語' ? 'ja' : 'zh' });
   app.setView('singer');
   await singerStore.loadBanks();
 }
@@ -410,7 +406,7 @@ onActivated(() => { if (!loading.value) refresh(); });
               </div>
               <div v-if="m.dependency" class="muted">{{ t('含声码器') }} · OpenVPI {{m.dependency}}</div>
               <details>
-                <summary>{{m.source}} · {{ t('来源与许可') }}</summary>
+                <summary>{{t(m.source)}} · {{ t('来源与许可') }}</summary>
                 <p v-if="m.desc">{{t(m.desc)}}</p>
                 <p>{{ t(m.license) }}</p>
                 <div class="row">

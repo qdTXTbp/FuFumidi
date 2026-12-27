@@ -20,6 +20,9 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "日语歌手，需 2024.02 声码器": "Japanese voice, requires the 2024.02 vocoder",
+  "歌声输出遵循作者条款。以此模型为基础另行配布时请遵守包内署名要求。": "Follow the creator’s terms for rendered vocals. If distributing a derivative model, include the attribution specified in the archive.",
+  "作者官网": "Creator website",
   "上一组歌单": "Previous albums",
   "下一组歌单": "Next albums",
   "工作模式": "Work mode",

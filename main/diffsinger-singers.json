@@ -104,5 +104,20 @@
     "termsUrl": "https://renri-voice.xxxx.jp/guideline.html",
     "vocoder": "2024.02",
     "releaseUrl": "https://github.com/colstone/Yamine_Renri_DiffSinger/releases/tag/Beta_Version"
+  },
+  {
+    "id": "ritsu_101",
+    "dirName": "NamineRitsu-1.0.1",
+    "name": "波音リツ Ritsu 1.0.1",
+    "author": "カノン / ちかの",
+    "size": 421940274,
+    "sha256": "5c7b8c328180ea2971f71d89b3a675b2adfc91772664ae28cbb5915385f42530",
+    "lang": "日本語",
+    "desc": "日语歌手，需 2024.02 声码器",
+    "license": "歌声输出遵循作者条款。以此模型为基础另行配布时请遵守包内署名要求。",
+    "ghUrl": "https://www.canon-voice.com/voice/NamineRitsu_DiffSinger.zip",
+    "officialUrl": "https://www.canon-voice.com/voicebanks/",
+    "termsUrl": "https://www.canon-voice.com/terms/",
+    "vocoder": "2024.02"
   }
 ]
