@@ -37,6 +37,15 @@ test('所有图形名称和图案唯一，编译后的 Vue 组件能渲染每个
   for (const name of ['missing-icon', 'constructor', '__proto__']) assert.equal(await draw(name), await draw('help'));
 });
 
+test('创作页四个标题与对应页签使用同一图标', () => {
+  const views = { transcribe: 'Transcribe', convert: 'Convert', score: 'ScoreConvert', format: 'Format' };
+  for (const { id, ic, label } of CREATE_TABS) {
+    const template = parse(read('views/View' + views[id] + '.vue')).descriptor.template.content;
+    const titleIcon = template.match(/class="(?:page-ic|fc-symbol)"[^>]*>\s*<Icon\b[^>]*?\bname="([^"]+)"/);
+    assert.equal(titleIcon?.[1], ic, label);
+  }
+});
+
 function* sources(dir = src) {
   for (const entry of readdirSync(dir, {withFileTypes:true})) {
     const file = join(dir, entry.name);

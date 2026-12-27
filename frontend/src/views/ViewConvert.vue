@@ -1291,7 +1291,7 @@ async function renderVideo() {
 <template>
   <div class="page convert-view">
     <div class="page-head">
-      <span class="page-ic"><Icon name="convert" :size="20" /></span>
+      <span class="page-ic"><Icon name="render" :size="20" /></span>
       <div>
         <div class="page-title">{{ t('渲染') }}</div>
         <div class="page-sub">{{ t('音频导出 · 本地离线渲染 · 浏览器直接下载 WAV') }}</div>
