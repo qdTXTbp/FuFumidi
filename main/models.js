@@ -41,7 +41,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       }
     } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
   }
+  const modelPacks = require('./model-packs');
   const MODEL_REGISTRY = {
+    ...modelPacks.registry,
     piano_transcription: {
       id: 'piano_transcription',
       name: '钢琴转录模型',
@@ -389,6 +391,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   const _activeDownloads = new Set();
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
+  const packs = modelPacks.installTools({ fs, FastDL, sha256File });
   /** 取消 / 暂停的统一契约：FastDL 每读一块都会问一次，用户点了就立刻停 */
   const guardOf = (id) => ({ get aborted() { return _modelCancels.has(id) || _modelPause.has(id); } });
 
@@ -440,7 +443,11 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const dirSize = (() => { try { let s = 0; const walk = (p) => { const st = fs.statSync(p); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(p)) { if (f === '.parts') continue; walk(path.join(p, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
       let exists = false, size = 0;
       let fromBundle = false;      // true = 随包自带（不是用户下载的）
-      if (m.type === 'ghsplit') {
+      if (m.type === 'pack') {
+        const state = await packs.inspect(m, dest);
+        size = state.size;
+        exists = state.exists;
+      } else if (m.type === 'ghsplit') {
         // 分卷下载：以最终合并产物为准，避免下载中的 .parts 被误判为「已就绪」
         const finalFile = path.join(dest, m.splitCat ? (m.outName || '') : 'model.safetensors');
         if (fs.existsSync(finalFile)) { size = fs.statSync(finalFile).size; exists = size >= m.minSize; }
@@ -463,12 +470,12 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const sepInfo = sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
-        downloadable: true, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
+        downloadable: true, downloadBytes: m.size || m.minSize, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
         // sepReady/sepWhy 是转录页的加速状态徽章在读的（b749152），GSV 的 group 已随路线删除
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,        url: m.url || undefined, external: !!m.external,
         // 随包自带（如乐器组标签模型）：界面可显示「随包附带」，删除只删下载的副本
         bundled: fromBundle || undefined,
-        needsRepair: m.checkOnnx && !exists && fs.existsSync(dest) && !_activeDownloads.has(m.id) || undefined,
+        needsRepair: (m.checkOnnx || m.type === 'pack') && !exists && fs.existsSync(dest) && !_activeDownloads.has(m.id) || undefined,
       });
     }
     // 翻唱模型（用户导入的 RVC 模型，见 main/rvc.js）：不下载、不更新，只列出与删除
@@ -492,7 +499,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const sepInfo = sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
-        downloadable: true, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
+        downloadable: true, downloadBytes: m.size || m.minSize, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
         type: m.type, repo: m.repo, runtime: m.runtime, parts: m.parts, group: 'msst', best: m.best || null,
         useLabel: m.label || '', useNotFor: m.notFor || '',
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,
@@ -1208,6 +1215,27 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // 同一模型已在下载中：阻止重复开启（页面切换/刷新后再进入也不会开第二份）
     if (_activeDownloads.has(id)) return { ok: false, error: '模型下载已在进行中，请稍候', active: true };
     _activeDownloads.add(id);
+    if (spec.type === 'pack') {
+      _modelCancels.delete(id);
+      _modelPause.delete(id);
+      const ctrl = new AbortController();
+      _modelAborts.set(id, ctrl);
+      const report = p => {
+        if (win && !win.isDestroyed()) win.webContents.send('model:progress', p);
+      };
+      try {
+        return await packs.download(spec, path.join(modelsDir(), spec.dest), ctrl, guardOf(id), report);
+      } catch (e) {
+        const result = { ok: false, error: String(e.message || e), canceled: _modelCancels.has(id), paused: _modelPause.has(id) };
+        report({ id, ...result });
+        return result;
+      } finally {
+        _modelAborts.delete(id);
+        _modelCancels.delete(id);
+        _modelPause.delete(id);
+        _activeDownloads.delete(id);
+      }
+    }
     // HuggingFace 整仓下载（MuScriptor / Aria-AMT）
     if (spec.type === 'hf') {
       const destDir = path.join(modelsDir(), spec.dest);

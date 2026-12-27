@@ -2063,6 +2063,9 @@ def main(argv=None):
     ap.add_argument("--in", dest="inputs", action="append", default=[])
     ap.add_argument("--out", default="")
     ap.add_argument("--backend", default="auto")           # auto | classical | audiveris | homr | smt
+    ap.add_argument("--notelia-dir", default="")
+    ap.add_argument("--line-margin", type=float, default=1.6)
+    ap.add_argument("--line-transpose", type=int, default=0)
     ap.add_argument("--smt", default=None, help="SMT 推理命令（等价于环境变量 FUFUMIDI_SMT_CMD）")
     ap.add_argument("--beats", default="auto")
     ap.add_argument("--beat-type", type=int, default=4)
@@ -2115,6 +2118,27 @@ def main(argv=None):
              "--prep", prep_arg(args.prep)]
 
     wanted = str(args.backend).lower()
+    # NOTELIA is a separately downloaded, non-commercial single-staff model.
+    # It is only used on an explicit request; failures never switch engines.
+    if wanted == "notelia":
+        try:
+            from engine_notelia import recognize
+            info = recognize(args, out_mid, prog)
+            stats = postprocess_midi_file(out_mid, _quantize_ticks(args.quantize), args.min_note_ms,
+                                          _bool_arg(args.dedupe, True))
+            if not stats["kept"]:
+                raise ValueError("未保留任何音符，请调低最短音符时长")
+            info.update({"postprocess": stats, "notes": stats["kept"], "noteCount": stats["kept"]})
+            if args.report:
+                with open(args.report, "w", encoding="utf-8") as fh:
+                    json.dump(info, fh, ensure_ascii=False, indent=1)
+            prog(100, "完成")
+            emit("RESULT", info)
+            return 0
+        except Exception as exc:
+            emit("RESULT", {"ok": False, "backend": "notelia", "code": "notelia-failed",
+                            "error": str(exc)[:480]})
+            return 1
     have_av = find_audiveris(explicit=(args.audiveris or None)) if wanted in ("auto", "audiveris") else None
     have_homr = find_homr(explicit=(args.homr or None)) if wanted in ("auto", "homr") else None
     # auto：Audiveris 优先（印刷谱 / 矢量 PDF 更强），它没装才用 homr（扫描件 / 拍照更强）。

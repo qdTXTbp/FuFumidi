@@ -26,6 +26,7 @@ const bridge = window.fuBridge;
 const singing = ref(null);
 const TABS = computed(() => [
   { id: 'transcribe', label: t('转录模型'), ic: 'transcribe' },
+  { id: 'omr', label: t('识谱'), ic: 'scan' },
   { id: 'separate', label: t('人声分离'), ic: 'splitAudio' },
   { id: 'other', label: t('修复·VR'), ic: 'box' },
   { id: 'tuning', label: t('调教'), ic: 'utau' },
@@ -66,7 +67,7 @@ const listKind = computed(() => (curTab.value === 'tuning' ? (SUB_KIND[curSub.va
 const showDs = computed(() => curTab.value === 'tuning' && curSub.value === 'ds');
 const showUtau = computed(() => curTab.value === 'tuning' && curSub.value === 'utau');
 const showRvc = computed(() => curTab.value === 'tuning' && curSub.value === 'rvc');
-const showGrid = computed(() => ['transcribe', 'separate', 'other'].includes(curTab.value));
+const showGrid = computed(() => ['transcribe', 'omr', 'separate', 'other'].includes(curTab.value));
 const isTuningGrid = computed(() => curTab.value === 'tuning' && !!SUB_KIND[curSub.value]);
 /** 二级页 → 用户元数据的 kind（白名单见 main/usermeta.js 的 KINDS）。
     注意不是 SUB_KIND：SUB_KIND 是 model:list 的 kind，这里是「用户改动的归属」。 */
@@ -117,13 +118,14 @@ function countFor(tb) {
 }
 function cnt(n) { return n == null ? '…' : String(n); }
 
-function kindIcon(m) { return m.kind === 'separate' ? 'splitAudio' : (m.kind === 'tts' || m.kind === 'rvc') ? 'mic' : m.kind === 'transcribe' ? 'transcribe' : 'model'; }
+function kindIcon(m) { return m.kind === 'omr' ? 'scan' : m.kind === 'separate' ? 'splitAudio' : (m.kind === 'tts' || m.kind === 'rvc') ? 'mic' : m.kind === 'transcribe' ? 'transcribe' : 'model'; }
 /** kind → 给用户看的分类名（详情抽屉用）。
  *  ★ 新增 kind **必须**来这里加一行 —— 漏了会把它显示成「修复工具」，
  *    分类名写错比不显示更糟。 */
 function kindLabel(k) {
   if (k === 'separate') return t('人声分离');
   if (k === 'transcribe') return t('转录模型');
+  if (k === 'omr') return t('识谱');
   if (k === 'tts') return t('音色');
   if (k === 'rvc') return t('RVC 模型');
   if (k === 'tuning') return t('调教模型');

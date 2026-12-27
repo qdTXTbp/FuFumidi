@@ -20,6 +20,19 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "释放以导入": "Drop to import",
+  "谱行留白": "Staff margin",
+  "谱面预设": "Score presets",
+  "单声部 · 逐行识谱": "Monophonic · one staff at a time",
+  "仅限非商业用途": "Noncommercial use only",
+  "取消框选": "Cancel selection",
+  "框选谱行": "Select staves",
+  "清除裁剪": "Reset crop",
+  "保留谱号和上下留白": "Include the clef and vertical margins",
+  "待复核符号": "Symbols to review",
+  "谱行": "Staff",
+  "非完整小节": "Incomplete bars",
+  "已保留上次结果": "Previous result retained",
   "搜索音色": "Search voices",
   "名称、架构、标签": "Name, architecture or tag",
   "置顶音色": "Pin voice",
