@@ -931,7 +931,13 @@ function fitAll() {
   draw();
 }
 
-let observer,themeObserver;
+let observer,themeObserver,resizeFrame=0;
+// ensureCv writes canvas dimensions. Defer those writes until the next
+// frame so adding a studio lane cannot retrigger the same resize delivery.
+function queueResize(){
+  if(resizeFrame)return;
+  resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;draw();});
+}
 watch(scrollX,draw);
 watch(playTick,tick=>{
   if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||!root.value?.clientWidth)return;
@@ -953,7 +959,7 @@ onMounted(async () => {
   }
   await nextTick();
   fitAll();
-  observer = new ResizeObserver(draw);
+  observer = new ResizeObserver(queueResize);
   themeObserver = new MutationObserver(draw);
   themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
   if (wrap.value)observer.observe(wrap.value);
@@ -994,6 +1000,7 @@ onBeforeUnmount(() => {
   refProbeId++;
   if (window.__fufumidiArrange) { try { delete window.__fufumidiArrange; } catch (e) {} }
   observer?.disconnect();themeObserver?.disconnect();
+  if(resizeFrame)cancelAnimationFrame(resizeFrame);
   while (cmdOffs.length) { try { cmdOffs.pop()(); } catch (e) {} }
   window.removeEventListener('keydown', onArrangeKey);
 });

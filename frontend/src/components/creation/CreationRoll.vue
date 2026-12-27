@@ -8,6 +8,7 @@ import {seconds} from '../../core/creation/labels.js';
 import {t} from '../../core/i18n.js';
 import Icon from '../Icon.vue';
 import ChordStrip from '../arrange/ChordStrip.vue';
+import {recalculateHarmony} from '../../core/arrange_review.js';
 import {detectHarmony,protectChords} from '../../core/chord_track.js';
 const props=defineProps({peaks:Float32Array,duration:Number,threshold:Number,playing:Boolean});
 const emit=defineEmits(['seek','choose','insert','bars']);
@@ -26,12 +27,18 @@ const harmony=computed(()=>{
   const manual=score.value.markers.filter(m=>m.kind==='chord');
   return manual.length?manual:analyse(score.value);
 });
+function harmonySong(doc){
+  return {tpb:doc.tpb,tracks:doc.tracks,sigMap:doc.meters,totalTicks:lastTick(doc)};
+}
 function analyse(doc){
-  const song={tpb:doc.tpb,tracks:doc.tracks,sigMap:doc.meters,totalTicks:lastTick(doc)};
-  return protectChords(detectHarmony(song,{bars:measures(doc)}),doc.markers);
+  return protectChords(detectHarmony(harmonySong(doc),{bars:measures(doc)}),doc.markers);
+}
+function analyseSelection(){
+  if(c.preview||c.busy||!c.region)return;
+  writeHarmony(recalculateHarmony(harmonySong(c.doc),null,harmony.value,c.region,bars.value));
 }
 function writeHarmony(chords){
-  if(c.preview)return;
+  if(c.preview||c.busy)return;
   c.edit(doc=>({...doc,markers:[...doc.markers.filter(m=>m.kind!=='chord'),...chords].sort((a,b)=>a.tick-b.tick)}),t('和弦轨'),'arrange');
 }
 const max=computed(()=>Math.max(0,length.value-span.value));
@@ -268,7 +275,7 @@ onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAn
       <button @click="zoom(1.25)" :aria-label="t('放大')"><Icon name="plus" :size="14"/></button>
     </div>
     <ChordStrip v-if="harmony.length" :track="harmony" :tick="time.tick(c.playhead)" :editable="!c.preview&&!c.busy"
-      @analyse="writeHarmony(analyse(score))" @change="writeHarmony" @seek="tick=>emit('seek',time.sec(tick))"/>
+      :range="c.region" @local="analyseSelection" @analyse="writeHarmony(analyse(score))" @change="writeHarmony" @seek="tick=>emit('seek',time.sec(tick))"/>
     <div class="canvas-wrap" ref="wrap">
       <canvas :data-roll-mode="overview?'arrange':'review'" data-creation-roll ref="cv" tabindex="0" :aria-label="t('同步钢琴卷帘')" @pointerdown="down" @pointermove="move" @pointerup="release" @pointercancel="release" @dblclick="insert" @keydown.left.prevent="emit('seek',c.playhead-.1)" @keydown.right.prevent="emit('seek',c.playhead+.1)" />
       <i v-if="pos>=gutter&&pos<=px" :style="{left:pos+'px'}" class="cursor"/>

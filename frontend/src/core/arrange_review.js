@@ -25,16 +25,19 @@ function portion(row,tick,end) {
 
 // Analyze complete measures for context, but replace only the requested
 // interval. Never touch manual/locked chords, even if they straddle an edge.
-export function recalculateHarmony(song,layout,previous,range) {
+export function recalculateHarmony(song,layout,previous,range,measureGrid) {
   if (!song?.tpb || !range || !Number.isInteger(range.start) || !Number.isInteger(range.end)) return previous;
   const start = Math.max(0,range.start), end = Math.min(range.end,song.totalTicks);
   if (!(end > start)) return previous;
-  const map = scoreMeasureMap(song);
+  const map = measureGrid || scoreMeasureMap(song);
   const base = map.indexAt(start);
   const count = map.indexAt(end-1) - base + 1;
   const bars = { count, at:i => map.at(base+i), indexAt:tick=>Math.max(0,map.indexAt(tick)-base) };
   const from = bars.at(0).start, to = bars.at(count-1).end;
-  const tracks = arrangedMidiTracks(song,layout,{ from,to,notesOnly:true });
+  // Creation documents have no clip layout. Use their pickup-aware grid and
+  // include held notes which started before the selected measures.
+  const tracks = layout ? arrangedMidiTracks(song,layout,{ from,to,notesOnly:true }) :
+    song.tracks.map(tr=>({ch:tr.ch,isDrum:tr.isDrum,notes:tr.notes.filter(n=>n.start<to&&n.end>from)}));
   const scanned = detectHarmony({ tracks,tpb:song.tpb,totalTicks:song.totalTicks },{ bars,end });
   // A bounded scan may deliberately stop on an exceptionally long score.
   // In that case retain the unscanned tail rather than replacing it with rests.
