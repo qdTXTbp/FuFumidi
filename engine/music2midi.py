@@ -215,6 +215,7 @@ def _resolve_params(args, mode):
             if value is not None:
                 p[key] = min(high, max(low, int(value)))
         for key, choices in (("drum_review", ("off", "gaps", "full", "dettato")),
+                             ("dettato_parts", ("adaptive", "short", "official")),
                              ("miros_precision", ("auto", "fp32"))):
             value = getattr(args, key, None)
             if value in choices:
@@ -543,6 +544,7 @@ def build_parser():
                    help="[muscriptor] 乐器组硬约束：逗号分隔的组名（voice / acoustic_piano /"
                         " clean_electric_guitar / synth_lead / flutes / organ / drums …，"
                         "见 muscriptor list-instruments）。不传=不限定，模型自由判定")
+    g.add_argument("--dettato-parts", choices=("adaptive", "short", "official"), default=None)
     g.add_argument("--drum-review", type=str, default=None)
     g.add_argument("--onset-detail-ms", type=int, default=None)
     g.add_argument("--velocity-detail", type=int, default=None)
@@ -667,6 +669,7 @@ def cmd_worker():
                 # 模型仍会自由改判乐器（甩葱歌那类「同一旋律换音色」的根因）。
                 muscriptor_instruments=req.get('muscriptor_instruments'),
                 # 官方解码档位：serve 常驻会话路径同样要带，漏了界面选的采样档会静默失效
+                dettato_parts=req.get('dettato_parts'),
                 drum_review=req.get('drum_review'),
                 onset_detail_ms=req.get('onset_detail_ms'),
                 velocity_detail=req.get('velocity_detail'),

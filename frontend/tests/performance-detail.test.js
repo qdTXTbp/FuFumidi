@@ -15,3 +15,13 @@ test('only relevant transcription options are sent, including explicit zeroes',(
   assert.equal(normalizeFidelity({miros_batch:900}).miros_batch,8);
   assert.equal(normalizeFidelity({temperature:NaN}).temperature,.9);
 });
+
+test('Dettato part choices are isolated from other engines and reject stale presets',()=>{
+  for (const mode of ['adaptive','short','official']) {
+    for (const model of ['dettato','miros','muscriptor','basic']) {
+      const options=fidelityOptions(model,{dettato_parts:mode},'adaptive','greedy');
+      assert.equal(options.dettato_parts,model==='dettato'?mode:undefined);
+    }
+  }
+  assert.equal(fidelityOptions('dettato',{dettato_parts:'stale'}).dettato_parts,'adaptive');
+});

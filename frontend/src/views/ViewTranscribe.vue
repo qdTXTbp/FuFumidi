@@ -1,5 +1,6 @@
 <script setup>
 import TranscribeModelBar from '../components/TranscribeModelBar.vue';
+import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
 import { catalogId, pianoOptions, drumStrategy } from '../core/transcribe-models.js';
 import { onActivated, onDeactivated } from 'vue';
 import { useCreationStore } from '../stores/creation.js';
@@ -2273,7 +2274,10 @@ async function openRefineResult() {
 }
 
 /* ---------------- 引擎日志 ---------------- */
+let firstActivation = true;
 onActivated(() => {
+  if (!firstActivation) void refreshModelStatus();
+  firstActivation = false;
   const job = takeConversion('transcribe');
   if (job) addPaths(job.map(file => file.path));
 });
@@ -2543,7 +2547,7 @@ onBeforeUnmount(() => {
 
       <!-- 通用子模型：Basic Pitch（兜底）/ MuScriptor（可选，三档规格） -->
       <div v-if="mode === 'universal'" class="tr-submodels">
-        <div class="fb-label">{{ t('通用模型') }}</div>
+        <ModelCatalogLinks group="transcribe"><div class="fb-label">{{ t('通用模型') }}</div></ModelCatalogLinks>
           <TranscribeModelBar mode="universal" v-model="umodel" :size="msSize" :available="modelStatus"
             :progress="installs" :entries="modelEntries" @download="installModel" @cancel="cancelInstall" />
         <div v-if="umodel === 'basic'" class="tr-queues" data-guide="basic-device">
@@ -2602,7 +2606,7 @@ onBeforeUnmount(() => {
 
       <!-- 钢琴子模型：piano-transcription / Aria-AMT / Transkun -->
       <div v-if="mode === 'piano'" class="tr-submodels">
-        <div class="fb-label">{{ t('钢琴模型') }}</div>
+        <ModelCatalogLinks group="transcribe"><div class="fb-label">{{ t('钢琴模型') }}</div></ModelCatalogLinks>
           <TranscribeModelBar mode="piano" v-model="pmodel" :size="msSize" :available="modelStatus"
             :progress="installs" :entries="modelEntries" @download="installModel" @cancel="cancelInstall" />
 
@@ -2611,7 +2615,7 @@ onBeforeUnmount(() => {
 
       <!-- 音频处理：当前模型 + 选择模型（与「通用模型 / 钢琴模型」同一种 pill 行） -->
       <div v-if="mode === 'separate'" class="tr-submodels">
-        <div class="fb-label">{{ t('处理模型') }}</div>
+        <ModelCatalogLinks group="audio"><div class="fb-label">{{ t('处理模型') }}</div></ModelCatalogLinks>
         <div class="fu-ctl tr-pills">
           <button class="fu-ctl tr-pill active" @click="sepPickerOpen = true">
             {{ currentSep ? currentSep.name : t('内置 Demucs') }}
@@ -2759,6 +2763,14 @@ onBeforeUnmount(() => {
             </div>
             <div class="tr-switch"><label><span><b>{{ t('剔除静音区误音') }}</b></span>
               <input type="checkbox" v-model="detail.silence_guard" :true-value="1" :false-value="0">
+            </label></div>
+            <div v-if="umodel==='dettato'" class="tr-switch"><label>
+              <span><b>{{t('短声部分轨')}}</b></span>
+              <select v-model="detail.dettato_parts" class="select-input" data-dettato-parts>
+                <option value="adaptive">{{t('自适应')}}</option>
+                <option value="short">{{t('保留短奏')}}</option>
+                <option value="official">{{t('原始分轨')}}</option>
+              </select>
             </label></div>
             <div v-if="useDrumPack" class="tr-switch"><label>
               <span><b>{{ t('鼓点复核') }}</b></span>

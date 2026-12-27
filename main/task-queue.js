@@ -108,6 +108,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         pedal_release: '--pedal-release',
         piano_velocity: '--piano-velocity',
         min_pedal_ms: '--min-pedal-ms',
+        dettato_parts: '--dettato-parts',
         drum_review: '--drum-review',
         onset_detail_ms: '--onset-detail-ms',
         velocity_detail: '--velocity-detail',

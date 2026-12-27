@@ -1,5 +1,6 @@
 """Offline Dettato adapter. Load only the pinned, verified upstream wheel."""
 
+from copy import copy
 import hashlib
 import io
 import os
@@ -50,6 +51,57 @@ def _load(root, device, drums_only=False):
             os.environ.pop("DETTATO_WEIGHTS", None)
         else:
             os.environ["DETTATO_WEIGHTS"] = prior
+
+
+def _adaptive_parts(probabilities, defaults):
+    """Relax grouping only for multiple independently supported timbres."""
+    import numpy as np
+
+    p = np.asarray(probabilities)
+    if p.ndim != 2 or min(p.shape) < 2:
+        return {}
+    # Count strong votes, not the sum of many small probabilities. Isolated
+    # outliers must not change a solo recording or destabilise a long score.
+    confident = p.max(axis=1) >= .75
+    votes = np.bincount(p.argmax(axis=1)[confident])
+    support = max(2, min(12, (len(p) + 199) // 200))
+    supported = votes[votes >= support]
+    if len(supported) < 2:
+        return {}
+    rare = int(supported.min())
+    # Leave enough headroom for one voice split across two tracklets. A part
+    # with at least the supported minority's share escapes small-track folding.
+    return {
+        "min_notes": min(defaults["min_notes"], max(2, rare // 2)),
+        "absorb_frac": min(defaults["absorb_frac"], rare / len(p)),
+    }
+
+
+def _transcribe_parts(detector, mono, rate, mode):
+    """Use one inference pass and keep all per-job settings instance-local."""
+    if mode == "official":
+        return detector.transcribe(mono, rate=rate)
+
+    # Shallow copies share the read-only network weights. In pinned 2.0.1
+    # Grouper.group calls predict(song) before expanding **params in decode.
+    # Use the song's own predictions, without patching package globals or
+    # retaining the feature tensors after decoding.
+    job = copy(detector)
+    original = detector.grouper
+    job.grouper = copy(original)
+    options = job.grouper.params = dict(original.params)
+    if mode == "short":
+        # One isolated event is not a reliable instrument. Keep the normal
+        # similarity clustering and same-instrument merge for genuine solos.
+        options.update(min_notes=2, absorb_frac=0.)
+    else:
+        def predict(song):
+            result = original.predict(song)
+            options.update(_adaptive_parts(result["probs"], original.params))
+            return result
+
+        job.grouper.predict = predict
+    return job.transcribe(mono, rate=rate)
 
 
 def drum_pass(audio_path, log=None):
@@ -109,7 +161,7 @@ def transcribe_dettato(audio_path, output_midi, params=None, log_cb=None, num_th
         detector = _load(_root(), device)
         pause_gate.wait()
         runtime.emit_progress(log_cb, percent=20, label="识别乐器与鼓轨")
-        result = detector.transcribe(mono, rate=rate)
+        result = _transcribe_parts(detector, mono, rate, params.get("dettato_parts", "adaptive"))
         pause_gate.wait()
         runtime.emit_progress(log_cb, percent=92, label="复核原音")
         data = io.BytesIO()

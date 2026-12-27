@@ -161,7 +161,7 @@ def _builtin_presets():
            ("onset_threshold", "frame_threshold", "minimum_note_length", "midi_tempo")}
     return {
         "Basic Pitch · 最优": {"mode": "universal", "params": dict(basic)},
-        "Dettato": {"mode": "universal", "params": {**basic, "model": "dettato"}},
+        "Dettato": {"mode": "universal", "params": {**basic, "model": "dettato", "dettato_parts": "adaptive"}},
         "Piano CRNN · ONNX": {"mode": "piano", "params": {
             **piano, "model": "piano_onnx", "merge_gap_ms": 0, "min_pedal_ms": 120}},
         "YourMT3+ · 最优": {"mode": "universal", "params": {**basic, "model": "yourmt3"}},

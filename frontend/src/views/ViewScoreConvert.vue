@@ -19,6 +19,7 @@ import { CHART_RAMP } from '../core/palette.js';
 //   识谱不可能 100% 准，用户得能一眼看出哪里错了，再导入编辑器手工修。
 import { ref, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
 import ScorePageDesk from '../components/creation/ScorePageDesk.vue';
+import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
@@ -131,9 +132,6 @@ async function loadOcrLangs() {
     ocrLangs.value = ((r && r.installed) || []).map((x: any) => String(x.code));
   } catch (e) { ocrLangs.value = []; }
 }
-/** 跳到资源中心的**资源管理**页签 —— 识谱引擎 / OCR 语言包 / 超分辨率组件都在那里。
- *  ★ 不能只 setView('resources')：那样同步出来的 hash 是 #/resources（不带 tab），
- *    ViewResources 会默认落在「模型管理」，用户在那儿根本看不到识谱引擎（实测反馈）。 */
 /** 在变谱页直接下载组件，不再要求用户跳到资源中心。 */
 async function installOne(id: string) {
   const b = bridge();
@@ -927,7 +925,9 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 
     <aside class="sc-side">
       <div class="card sc-side-card">
-        <div class="sc-side-head"><Icon name="spark" :size="13" /> {{ t('识别模型') }}</div>
+        <ModelCatalogLinks group="omr">
+          <div class="sc-side-head"><Icon name="spark" :size="13" /> {{ t('识别模型') }}</div>
+        </ModelCatalogLinks>
         <button v-for="m in MODELS" :key="m.id" type="button" class="sc-model"
                 :class="{ on: model === m.id }" :disabled="busy" :title="t(m.sub)" :data-engine="m.id" :aria-pressed="model === m.id"
                 @click="model = m.id">
