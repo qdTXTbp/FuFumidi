@@ -76,9 +76,9 @@ export const useDiffsingerStore = defineStore('diffsinger', {
     /** 已装声库声明的说话人并集（多说话人声库的「默认说话人」下拉用） */
     speakerOptions: [] as string[],
     /** 用户选的默认说话人；空 = 引擎用声库声明的第一个 */
-    speakerPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_speaker')) || '',
+    speakerPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_speaker_v2')) || '',
     /** 用户选中的通用声码器路径；空串 = 自动（用数据根里那一个默认的） */
-    vocoderPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_vocoder')) || '',
+    vocoderPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_vocoder_v2')) || '',
     checking: false,
 
     /* 组件安装 */
@@ -158,8 +158,8 @@ export const useDiffsingerStore = defineStore('diffsinger', {
   setVocoder(p: string) {
     this.vocoderPick = p || '';
     try {
-      if (this.vocoderPick) localStorage.setItem('fufumidi_ds_vocoder', this.vocoderPick);
-      else localStorage.removeItem('fufumidi_ds_vocoder');
+      if (this.vocoderPick) localStorage.setItem('fufumidi_ds_vocoder_v2', this.vocoderPick);
+      else localStorage.removeItem('fufumidi_ds_vocoder_v2');
     } catch (e) {}
   },
 
@@ -177,8 +177,8 @@ export const useDiffsingerStore = defineStore('diffsinger', {
   setSpeaker(name: string) {
     this.speakerPick = name || '';
     try {
-      if (this.speakerPick) localStorage.setItem('fufumidi_ds_speaker', this.speakerPick);
-      else localStorage.removeItem('fufumidi_ds_speaker');
+      if (this.speakerPick) localStorage.setItem('fufumidi_ds_speaker_v2', this.speakerPick);
+      else localStorage.removeItem('fufumidi_ds_speaker_v2');
     } catch (e) {}
   },
 

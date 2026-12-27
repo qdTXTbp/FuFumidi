@@ -43,6 +43,7 @@ import type { PhonemeTiming } from '../types/ipc';
 import { rememberDevice } from '../core/sing_device.js';
 import { rememberTiming, splitTiming, joinTiming } from '../core/phoneme_timing.js';
 import { phraseClock, phraseWindow } from '../core/phrase_assist.js';
+import { importVocalScore, rendererFor } from '../core/vocal_edition.js';
 import { normalizeSampleNote } from '../core/utau_tools.js';
 import {
   splitPhrases, phraseSignature, phraseWindows, parseWav, sliceSegment, composeSegments,
@@ -61,7 +62,7 @@ import {
 
 /* ------------------------------------------------------------------ 类型 */
 
-export type Engine = 'utau' | 'diffsinger';
+export type Engine = 'utau' | 'diffsinger' | 'formant';
 
 /* ---- §4.6 乐句级增量渲染的缓存结构 ---- */
 
@@ -135,6 +136,7 @@ export interface AudioClip {
 
 /** 引擎在轨道上的可选项（决定渲染时走哪条管线） */
 export const ENGINES: { id: Engine; label: string; ic: string }[] = [
+  { id: 'formant', label: 'Formant', ic: 'mic' },
   { id: 'utau', label: 'UTAU', ic: 'mic' },
   { id: 'diffsinger', label: 'DiffSinger', ic: 'spark' },
 ];
@@ -451,7 +453,7 @@ export function makeNote(track: SingTrack, startBeat: number, pitch: number): Si
     startBeat: Math.max(0, startBeat),
     durBeat: 1,
     pitch,
-    lyric: track.engine === 'utau' ? 'あ' : '',
+    lyric: track.engine === 'utau' ? 'あ' : track.engine === 'formant' ? 'a' : '',
     vibrato: false,
     vibDepth: 35,
     vibFreq: 5.5,
@@ -486,9 +488,9 @@ export interface RenderEnv {
 function readRenderEnv(): RenderEnv {
   try {
     return {
-      dsVocoder: localStorage.getItem('fufumidi_ds_vocoder') || '',
-      dsSpeaker: localStorage.getItem('fufumidi_ds_speaker') || '',
-      utauRenderer: localStorage.getItem('fufumidi_utau_renderer') || 'CLASSIC',
+      dsVocoder: localStorage.getItem('fufumidi_ds_vocoder_v2') || '',
+      dsSpeaker: localStorage.getItem('fufumidi_ds_speaker_v2') || '',
+      utauRenderer: rendererFor(localStorage.getItem('fufumidi_utau_renderer')),
       utauEngine: localStorage.getItem('fufumidi_utau_engine') || '',
     };
   } catch (_) {
@@ -559,7 +561,7 @@ const bankScans = new WeakMap<object, Promise<string>>();
 
 export const useSingerStore = defineStore('singer', {
   state: () => ({
-    tracks: [makeTrack('diffsinger')] as SingTrack[],
+    tracks: [makeTrack('formant')] as SingTrack[],
     activeTrackId: '' as string,
     selectedId: null as string | null,
     selectedIds: [] as string[],
@@ -823,7 +825,7 @@ export const useSingerStore = defineStore('singer', {
         const source = this.tracks.find(t=>t.id===frozen);
         if (source) source.muted = false;
       }
-      if (!this.tracks.length) this.tracks.push(makeTrack('diffsinger'));
+      if (!this.tracks.length) this.tracks.push(makeTrack('formant'));
       if (this.activeTrackId === id) {
         // 删掉的可能就是当前轨 → 落到相邻的一条（越界时取最后一条）
         const next = this.tracks[Math.min(i, this.tracks.length - 1)];
@@ -1684,7 +1686,7 @@ export const useSingerStore = defineStore('singer', {
       this.activeTrackId = track.id;
     },
     clearAll() {
-      const t0 = makeTrack('diffsinger');
+      const t0 = makeTrack('formant');
       this.tracks = [t0];
       this.activeTrackId = t0.id;
       this.selectedId = null;
@@ -1850,6 +1852,9 @@ export const useSingerStore = defineStore('singer', {
         resolvedMap = c.resolved || {};
       }
 
+      const imported = importVocalScore(rawJson);
+      rawJson = imported.json;
+      if (imported.migrated) r = { ...r, legacy: true };
       let studio = null;
       try {
         if (rawJson?.studio != null) studio = readStudio(rawJson.studio);
@@ -1886,7 +1891,7 @@ export const useSingerStore = defineStore('singer', {
       this.automationClips = (proj.automationClips || []) as AutomationClip[];
       // ★ 导入的 OpenUTAU 工程：projectPath 置空 —— 用户的 .ustx 原文件不能被
       //   「保存」覆盖（保存会写 zip 包），首次保存时走另存为生成 .fufumidi。
-      this.originalProject = r.legacy ? r.filePath : '';
+      this.originalProject = r.legacy ? (r.filePath || '') : '';
       this.projectPath = r.external || r.legacy ? '' : (r.filePath || '');
       this.projectRevision = this.projectPath ? r.revision : '';
       this.migratedAt = !r.legacy && typeof rawJson.migration?.at === 'string' &&
@@ -1897,7 +1902,7 @@ export const useSingerStore = defineStore('singer', {
       this.missingAudio = missingAssets(tracks);
       this.clearHistory();
       this.studio = studio;
-      if (this.studio) loadCheckpoints(this.studio.song,rawJson.studio?.history,this);
+      if (this.studio && !imported.migrated) loadCheckpoints(this.studio.song,rawJson.studio?.history,this);
       if (studio && r.draft) studio.savedRev = -1;
       this.projectSaved = { rev: this.histRev, meta: JSON.stringify([this.meta, this.bpm, this.keySf, this.tempoMap, this.sigMap, this.sampleRate]) };
       return '';
@@ -2024,7 +2029,7 @@ export const useSingerStore = defineStore('singer', {
         if (!dir || this._cancelled) return;
         const settings = await b.getSettings?.();
         this.syncRenderEnv();
-        const renderer = String(settings?.utau_renderer || 'CLASSIC');
+        const renderer = rendererFor(settings?.utau_renderer);
         const base = stemSafeName(this.meta.title || 'song');
         const used = new Set<string>();
         const queue = this.tracks.filter(tr => tr.kind === 'audio' ? !tr.emptyAudio : tr.notes.length).map(tr => {
@@ -2106,8 +2111,8 @@ export const useSingerStore = defineStore('singer', {
     async scanBankLinks() {
       if (!bridge?.checkVoicebanks) return;
       const rev = ++this.bankScanRevision;
-      const entries = [...new Map(this.tracks.filter(t => t.kind === 'voice' && t.singer)
-        .map(t => [bankKey(t), { dir: t.singer, engine: t.engine }] as const))];
+      const entries = [...new Map(this.tracks.filter(t => t.kind === 'voice' && t.engine !== 'formant' && t.singer)
+        .map(t => [bankKey(t), { dir: t.singer, engine: t.engine as 'utau' | 'diffsinger' }] as const))];
       const next: Record<string, BankCheck> = {};
       try {
         for (let i = 0; i < entries.length; i += 64) {
@@ -2134,6 +2139,7 @@ export const useSingerStore = defineStore('singer', {
       };
       if (!dir || !original.length || !valid()) return translate('声部已变化，请重试');
       const engine = original[0]!.engine;
+      if (engine === 'formant') return translate('请选择内置音色');
       const [check] = await bridge!.checkVoicebanks([{ dir, engine }]);
       if (check?.status === 'mismatch') return translate('声库与声部的合成引擎不匹配');
       if (check?.status !== 'ready') return translate('请选择包含声库配置的目录');
@@ -2257,7 +2263,7 @@ export const useSingerStore = defineStore('singer', {
         for (const t of todo) {
           if (this._cancelled || !this.tracks.includes(t)) { stopped = true; break; }
           i += 1;
-          const who = t.name || t.singerName || (t.engine === 'utau' ? 'UTAU' : 'DiffSinger');
+          const who = t.name || t.singerName || (ENGINES.find(e => e.id === t.engine)?.label || '');
           this.msg = '正在渲染 ' + i + '/' + todo.length + '：' + who;
           this.progress = Math.round((i - 1) / todo.length * 100);
           const offProg = t.engine === 'diffsinger'
@@ -2375,8 +2381,8 @@ export const useSingerStore = defineStore('singer', {
       next.utauRenderer = next.utauRenderer || 'CLASSIC';
       next.utauEngine = next.utauEngine || '';
       try {
-        localStorage.setItem('fufumidi_ds_vocoder', next.dsVocoder);
-        localStorage.setItem('fufumidi_ds_speaker', next.dsSpeaker);
+        localStorage.setItem('fufumidi_ds_vocoder_v2', next.dsVocoder);
+        localStorage.setItem('fufumidi_ds_speaker_v2', next.dsSpeaker);
         localStorage.setItem('fufumidi_utau_renderer', next.utauRenderer);
         localStorage.setItem('fufumidi_utau_engine', next.utauEngine);
       } catch (_) { /* localStorage unavailable in tests */ }
@@ -2714,7 +2720,7 @@ export const useSingerStore = defineStore('singer', {
     },
 
     /** 试听独立片段，绝不写回整轨渲染、A/B 版本、乐句缓存或导出路径。 */
-    async auditionPhrase(track: SingTrack, origin: number): Promise<Uint8Array> {
+    async auditionPhrase(track: SingTrack, origin: number, seconds = 8): Promise<Uint8Array> {
       if (brokenBank(track, this.bankLinks)) throw new Error(translate('请先重新关联声库'));
       if (!isDesktop || !bridge || this.busy || !track?.singer || !Number.isFinite(origin) || origin < 0)
         throw new Error(translate('试听失败'));
@@ -2723,10 +2729,10 @@ export const useSingerStore = defineStore('singer', {
         const ds = track.engine === 'diffsinger';
         const settings = ds ? null : await (bridge as any).getSettings?.();
         const request = ds ? this._diffSingerRequest(track) : {
-          ...this._utauContext(track, String(settings?.utau_renderer || 'CLASSIC')),
+          ...this._utauContext(track, rendererFor(settings?.utau_renderer)),
           notes: this._utauPayload(track),
         };
-        const windowed = phraseWindow(request, origin);
+        const windowed = phraseWindow(request, origin, Math.max(.1, Math.min(60, seconds)));
         if (!windowed.notes.length) throw new Error(translate('试听失败'));
         const result = ds ? await (bridge as any).diffsingerRender(windowed)
           : await (bridge as any).utauRenderTrack(windowed);
@@ -2747,18 +2753,19 @@ export const useSingerStore = defineStore('singer', {
       if (!isDesktop || !bridge) return '网页端暂不支持 UTAU 渲染';
       const t0 = performance.now();
       const settings = await (bridge as any).getSettings?.();
-      const renderer = String(settings?.utau_renderer || 'CLASSIC');
+      const renderer = rendererFor(settings?.utau_renderer);
       const engine = String(settings?.utau_engine || '');
       this.setRenderEnv({ utauRenderer: renderer, utauEngine: engine });
       if (!outPath && (!this.tracks.includes(tr) || (accept && !accept()))) return '渲染期间轨道已变化，请重试';
       const current = this._renderGuard(tr, accept);
       const notes = this._utauPayload(tr);
       const context = this._utauContext(tr, renderer);
+      const pipeline = tr.engine === 'formant' ? 'Formant' : 'UTAU';
       // 直写必须实际生成文件。变速工程交给引擎整轨处理，避免用固定拍长切错窗口。
       if (outPath || context.tempoMap.some(p => p.bpm !== context.bpm)) {
         const r = await (bridge as any).utauRenderTrack({ ...context, notes, outPath });
         if (!outPath && !current()) return '渲染期间轨道已变化，请重试';
-        return this._acceptResult(r, 'UTAU', outPath ? undefined : tr.id);
+        return this._acceptResult(r, pipeline, outPath ? undefined : tr.id);
       }
       const phrases = splitPhrases(tr.notes, PHRASE_GAP_BEATS);
       if (!phrases.length) return '该轨道没有音符';
@@ -2826,9 +2833,9 @@ export const useSingerStore = defineStore('singer', {
         ms: Math.round(performance.now() - t0),
       };
       return this._acceptResult(
-        { ok: true, bytes: mixed, duration_ms: totalMs, pipeline: 'UTAU', warnings,
+        { ok: true, bytes: mixed, duration_ms: totalMs, pipeline, warnings,
           phonemeTiming: joinTiming(cache.phrases, phrases) },
-        'UTAU', tr.id,
+        pipeline, tr.id,
       );
     },
   },

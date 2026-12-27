@@ -7,7 +7,7 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import DiffSingerCatalog from './DiffSingerCatalog.vue';
-import ModelCatalog from '../components/models/ModelCatalog.vue';
+import SingerChoices from '../components/sing/SingerChoices.vue';
 import AudioSources from '../components/models/AudioSources.vue';
 import AudioCompatibility from '../components/models/AudioCompatibility.vue';
 import { audioFormats } from '../core/audio_compatibility750.js';
@@ -23,13 +23,7 @@ const vbStore = useVoicebankStore();
 const toast = (m, type) => app.toast(m, type);
 const bridge = window.fuBridge;
 
-/* ---------------- 分类 --------------- */
-/* ---------------- 分类 ----------------
- * ★ 2026-10-14 按用户要求改成**两级**：顶层 4 类，「调教」下面再分声库 / 音色 / 调教模型。
- *   理由：声库（DiffSinger/UTAU）、音色（GPT-SoVITS）、hnsep 这些东西的共同点是
- *   「让工具唱起来」，跟「转录 / 分离」不是一类。原来摊平成 6 个顶层页签时，
- *   用户得先知道 hnsep 是干什么的才能找到它。
- */
+const singing = ref(null);
 const TABS = computed(() => [
   { id: 'transcribe', label: t('转录模型'), ic: 'transcribe' },
   { id: 'separate', label: t('人声分离'), ic: 'splitAudio' },
@@ -46,9 +40,9 @@ const TUNING_SUBS = computed(() => [
   { id: 'rvc', label: t('RVC 模型'), ic: 'mic' },
 ]);
 const TUNING_INFO = computed(() => ({
-  models: { title: t('调教模型'), desc: t('歌声合成所需的基础模型与运行时。') },
+  models: { title: t('调教模型'), desc: t('试唱与安装') },
   ds: { title: t('DiffSinger 声库'), desc: t('下载声库后，在调教页直接选歌手。') },
-  utau: { title: t('UTAU 声库'), desc: t('开源声库，一键安装到本地。') },
+  utau: { title: t('UTAU 声库'), desc: t('本地声库与作者主页') },
   rvc: { title: t('RVC 模型'), desc: t('翻唱用的角色音色；应用不内置、不代下载。') },
 }));
 /** 二级分类里哪一个是卡片网格（其余是独立目录组件 / 独立面板，没有 kind） */
@@ -73,7 +67,6 @@ const showDs = computed(() => curTab.value === 'tuning' && curSub.value === 'ds'
 const showUtau = computed(() => curTab.value === 'tuning' && curSub.value === 'utau');
 const showRvc = computed(() => curTab.value === 'tuning' && curSub.value === 'rvc');
 const showGrid = computed(() => ['transcribe', 'separate', 'other'].includes(curTab.value));
-/** 「调教模型」页用共享目录壳（与两个声库页同形），走 ModelCatalog 而不是通用网格 */
 const isTuningGrid = computed(() => curTab.value === 'tuning' && !!SUB_KIND[curSub.value]);
 /** 二级页 → 用户元数据的 kind（白名单见 main/usermeta.js 的 KINDS）。
     注意不是 SUB_KIND：SUB_KIND 是 model:list 的 kind，这里是「用户改动的归属」。 */
@@ -186,30 +179,6 @@ function startDownload(m) {
     prog[m.id] = { active: false, done: false, error: String((e && e.message) || e) };
   });
 }
-const enablingWorldline = ref(false);
-async function enableWorldline() {
-  if (enablingWorldline.value) return;
-  enablingWorldline.value = true;
-  try {
-    await refresh();
-    if (!list.value.some(m => m.runtime === 'worldline-r11' && m.exists)) {
-      toast(t('配置或模型权重缺失，请修复后再使用。'), 'warn');
-      return;
-    }
-    const { useSingerStore } = await import('../stores/singer');
-    const singer = useSingerStore();
-    const updated = await bridge?.saveSettings?.({ utau_engine: 'openutau', utau_renderer: 'WORLDLINE-R1.1' });
-    if (!updated?.ok) throw new Error(updated?.error || t('设置保存失败'));
-    singer.setRenderEnv({ utauEngine: 'openutau', utauRenderer: 'WORLDLINE-R1.1' });
-    toast(t('已启用 OpenUtau 和 Worldline v11，请选择 UTAU 声库试听。'), 'ok');
-    app.setView(singer.activeTrack?.engine === 'utau' && singer.activeTrack?.singer ? 'utau' : 'banks');
-  } catch (e) {
-    toast(e?.message || t('设置保存失败'), 'err');
-  } finally {
-    enablingWorldline.value = false;
-  }
-}
-
 function cancelDownload(id) {
   if (bridge && bridge.modelCancel) bridge.modelCancel(id);
 }
@@ -321,7 +290,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
         <span class="vm-tuning-ic"><Icon :name="(TUNING_SUBS.find(x => x.id === curSub) || {}).ic || 'box'" :size="18" /></span>
         <div class="vm-tuning-copy"><b>{{ TUNING_INFO[curSub] ? TUNING_INFO[curSub].title : t('调教') }}</b><small>{{ TUNING_INFO[curSub] ? TUNING_INFO[curSub].desc : '' }}</small></div>
         <span class="vm-grow"></span>
-        <button v-if="isTuningGrid" class="btn sm ghost" @click="refresh">{{ t('刷新') }}</button>
+        <button v-if="isTuningGrid" class="btn sm ghost" @click="singing?.refresh()">{{ t('刷新') }}</button>
       </div>
       <div class="vm-tuning-body">
     <!-- DiffSinger 声库目录（独立板块，非模型卡片的 kind 分组） -->
@@ -337,19 +306,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
       <RvcModelPanel />
     </div>
 
-    <!-- 调教模型：与两个声库页**同一套**目录壳（来源条 → 搜索筛选 → 分组 → 卡片网格） -->
-    <ModelCatalog v-else-if="isTuningGrid" :items="tabbedList" :prog="prog" group-key="arch" :kind="metaKind"
-                  icon="box"
-                  :title="t('调教模型')"
-                  :note="t('调教（歌声合成）用到的模型。Worldline v11 的谐波分离模型就在这里下载。')"
-                  :empty-text="t('没有符合条件的调教模型')"
-                  @download="startDownload" @remove="deleteModel"
-                  @cancel="cancelDownload" @openExternal="openExternal">
-      <template #installed="{ item }">
-        <button v-if="item.runtime === 'worldline-r11'" type="button" class="btn sm primary"
-                :disabled="enablingWorldline" @click="enableWorldline">{{ t('启用 UTAU · Worldline v11') }}</button>
-      </template>
-    </ModelCatalog>
+    <SingerChoices v-else-if="isTuningGrid" ref="singing" @manage="curSub = $event" />
       </div>
     </div>
 

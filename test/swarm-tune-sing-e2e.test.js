@@ -83,14 +83,14 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     await app.waitFor("window.__singDebug.singer.staleRenderIds.length === 0", { timeout: 5000, message: '重新接受结果后签名匹配' });
     await app.eval("location.hash = '#/transcribe'; true");
     await sleep(600);
-    await app.eval("localStorage.setItem('fufumidi_ds_vocoder', 'voc-activate'); true");
+    await app.eval("localStorage.setItem('fufumidi_ds_vocoder_v2', 'voc-activate'); true");
     await app.eval("location.hash = '#/singer'; true");
     await app.waitFor("window.__singDebug.singer.renderEnv.dsVocoder === 'voc-activate'", { timeout: 10000, message: 'onActivated 同步 vocoder 设置' });
     assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true, '跨页改 vocoder 后旧渲染应过期');
     // 2c) 同页直接改 localStorage 后窗口重新聚焦（focus 事件）同步 ds_speaker
     await app.eval(`(() => { const S = window.__singDebug.singer; S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', ${JSON.stringify(first)}); return true; })()`);
     await app.waitFor("window.__singDebug.singer.staleRenderIds.length === 0", { timeout: 5000 });
-    await app.eval("localStorage.setItem('fufumidi_ds_speaker', 'spk-focus'); window.dispatchEvent(new Event('focus')); true");
+    await app.eval("localStorage.setItem('fufumidi_ds_speaker_v2', 'spk-focus'); window.dispatchEvent(new Event('focus')); true");
     await app.waitFor("window.__singDebug.singer.renderEnv.dsSpeaker === 'spk-focus'", { timeout: 5000, message: 'focus 同步 speaker 设置' });
     assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true, 'focus 同步后旧渲染应过期');
 

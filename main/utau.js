@@ -500,10 +500,11 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
             表现就是用户最恼火的那种"改了音高，渲染出来没变"。
             这里让缓存按内容隔离：payload 一样 → 复用同一份缓存（快）；payload 变了 → 换目录（准）。 */
       const rendererId = (() => {
-        try { return String((cfg && cfg.renderer) || readSettings().utau_renderer || 'CLASSIC'); }
+        try { return ((cfg && cfg.renderer) || readSettings().utau_renderer) === 'WORLDLINE-R' ? 'WORLDLINE-R' : 'CLASSIC'; }
         catch (e) { return 'CLASSIC'; }
       })();
-      const primary = utauEngineScript();
+      const sketch = /^fuform:(dew|reed|silk)$/.test(voicebank);
+      const primary = sketch ? 'engine_formant.py' : utauEngineScript();
       const payloadKey = crypto.createHash('sha256')
         .update(JSON.stringify({ voicebank, notes, sampleNote: sampleNote || 'C4', bpm: bpm || 120,
           tempoMap, curves, rendererId, primary, version: app.getVersion() }))
@@ -555,7 +556,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
         if (settled) return;
         const failed = error => {
           if (!isRetry && primary === UTAU_ENGINES.openutau) return spawnWith(fallback, true);
-          done({ ok: false, error: String(error), engine: script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy' });
+          done({ ok: false, error: String(error), engine: sketch ? 'formant' : script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy' });
         };
         try {
           // 常驻失败或更换引擎时不能复用上次的半成品。
@@ -564,7 +565,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
             script,
             onDone: (code, r) => {
               if (code === 0 && r?.result?.ok) {
-                return deliver(r.result, script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
+                return deliver(r.result, sketch ? 'formant' : script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
               }
               failed(r?.result?.error || (r?.err || r?.out || '').slice(-400) || ('引擎退出码 ' + code));
             },
@@ -600,60 +601,9 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
   // 不由本项目二次镜像），使用条款原样展示，由使用者自行遵守。
   // 安装流程：下载仓库归档 zip → 只解出 subdir 下的文件 → 归一化到含 oto.ini 的目录
   // → 落到 <数据根目录>/voicebanks/，随后即可在「曲谱与调声 / 合成渲染」直接选用。
-  const VB_REGISTRY = [
-    {
-      id: 'iona',
-      dirName: 'Iona_Beta',
-      name: 'Iona Beta',
-      author: 'titinko',
-      lang: '日本語 · 単独音（CV）',
-      desc: '开源 UTAU 编辑器 utsu 自带的测试声库：日文单音（CV）覆盖完整、发音干净，体积适中，适合快速试听与调声练习。',
-      license: 'MIT 许可 · 可自由使用/修改/再分发（保留版权声明）',
-      repo: 'titinko/utsu',
-      ref: 'master',
-      subdir: 'src/main/resources/assets/sounds/Iona_Beta',
-      officialUrl: 'https://github.com/titinko/utsu',
-    },
-    {
-      id: 'howhow',
-      dirName: 'HowHow_CV',
-      name: 'HowHow（中文扩张整音）',
-      author: 'Hugwalk / EarlySpringCommitee',
-      lang: '中文 · 擴張整音（獨立音 + 語尾）',
-      desc: '中文扩张整音声库：音头用独立音（如 kai、bei），语尾用「_韵母」或「韵母 R」，中文演唱自然度较高。',
-      license: '免费使用 · 禁止商用（HowFun 官方标准，使用须标注作者 Hugwalk）',
-      repo: 'EarlySpringCommitee/HowHow-UTAU',
-      ref: 'master',
-      subdir: 'CV',
-      officialUrl: 'https://github.com/EarlySpringCommitee/HowHow-UTAU',
-    },
-    {
-      id: 'chenzhe',
-      dirName: 'ChenZhe_Voice',
-      name: '陈者（中文单独音）',
-      author: 'ciwomuli',
-      lang: '中文 · 单独音（CV）',
-      desc: '中文单音声库，音节覆盖常见汉字读音、单文件体积小，适合中文曲目的快速试唱。',
-      license: '作者公开发布 · 仅供个人学习与非商用（版权归作者）',
-      repo: 'ciwomuli/chen_zhe_voice',
-      ref: 'master',
-      subdir: '',
-      officialUrl: 'https://github.com/ciwomuli/chen_zhe_voice',
-    },
-    {
-      id: 'milk',
-      dirName: 'Milk_JA',
-      name: 'Milk（日文 VCV · 6 音阶）',
-      author: 'Xepheris（本仓为 oxygen-dioxide 的未改动镜像）',
-      lang: '日本語 · VCV（連続音 · 6 音階）',
-      desc: '日文连续音（VCV）6 音阶：A3 / D4 / F3 / G4 / PowerC5 / Falsetto，另带换气音。仓根有 character.txt 与 oto.ini，多音阶按 prefix.map 自动分派，适合正经调声而不是试听。',
-      license: '免费使用 · 允许无需许可再分发（Milk Voicebank Terms of Use）；须标注声库名与作者。本仓为未改动镜像。',
-      repo: 'oxygen-dioxide/milk-ja',
-      ref: 'main',
-      subdir: '',
-      officialUrl: 'https://github.com/oxygen-dioxide/milk-ja',
-    },
-  ];
+  // Imported recordings stay local. The retired online banks must never be
+  // auto-installed when an old project is loaded.
+  const VB_REGISTRY = [];
 
   /**
    * 免费 UTAU 声库的**渠道索引**。

@@ -313,11 +313,12 @@ function gpuEnhanceRoot() { return areaDir('gpu-enhancements'); }
 /** 音色库目录 */
 function soundfontsDir() { return areaDir('soundfonts'); }
 /** UTAU 声库目录 */
-function voicebanksDir() { return areaDir('voicebanks'); }
+// Edition 2 never scans a previous installation's singers or runtime.
+function voicebanksDir() { return ensure(path.join(areaDir('voicebanks'), 'edition-2')); }
 /** DiffSinger 模块根目录（运行时组件与通用声码器；模块未启用时保持为空） */
-function diffsingerRoot() { return areaDir('diffsinger'); }
+function diffsingerRoot() { return ensure(path.join(areaDir('diffsinger'), 'edition-2')); }
 /** DiffSinger 声库目录 */
-function diffsingerVoicebanksDir() { return areaDir('diffsinger-voicebanks'); }
+function diffsingerVoicebanksDir() { return ensure(path.join(areaDir('diffsinger-voicebanks'), 'edition-2')); }
 /** 曲库 MIDI 真实文件目录（不迁移：本目录是本次新增的） */
 function midiDir() { return ensure(at('midi')); }
 /** 第三方缓存根目录 */

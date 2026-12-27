@@ -79,11 +79,11 @@ export const CURVE_ORDER = ['PIT', 'VOL', 'PAN', 'DYN', 'BRE', 'GEN'];
 /**
  * 这条轨道能用的目标。
  *
- * @param {'utau'|'diffsinger'} engine
+ * @param {'utau'|'diffsinger'|'formant'} engine
  * @param {'voice'|'audio'} [kind]
  */
 export function targetsFor(engine, kind) {
-  const key = kind === 'audio' ? 'audio' : engine;
+  const key = kind === 'audio' ? 'audio' : engine === 'formant' ? 'utau' : engine;
   return CURVE_ORDER.filter((a) => (CURVE_TARGETS[a].engines || []).indexOf(key) >= 0);
 }
 

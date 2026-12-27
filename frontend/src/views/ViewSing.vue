@@ -18,6 +18,10 @@ import { trackColorOf, newNoteId, colorblindMode, setColorblindMode } from '../s
 import VoicebankRecovery from '../components/sing/VoicebankRecovery.vue';
 import { bankOptions, bankPathKey, brokenBank } from '../core/voicebank_links.js';
 import VoicebankPanel from '../components/sing/VoicebankPanel.vue';
+import PhraseDeck from '../components/sing/PhraseDeck.vue';
+import SingerTraining from '../components/sing/SingerTraining.vue';
+import SingerChoices from '../components/sing/SingerChoices.vue';
+import { FORMANT_BANKS, rendererFor } from '../core/vocal_edition.js';
 import PhraseAssistant from '../components/sing/PhraseAssistant.vue';
 import ArrangeView from '../components/sing/ArrangeView.vue';
 import { shiftRange, shiftCurveRange, shiftBoundsRange, partClusters, PART_GAP_BEATS } from '../core/arrange.js';
@@ -77,8 +81,8 @@ function sayErr(m: string, hint = '', detail = '') {
  *   banks                → 声库页签（原 /banks 页）
  *   utau / diffsinger    → 编辑器页签，并选中/新建该引擎的轨（合并前的旧深链）
  *   其它 / 缺省 / editor → 编辑器页签 */
-type SingTab = 'editor' | 'banks' | 'maker';
-const asTab = (v: any): SingTab => (v === 'banks' ? 'banks' : (v === 'maker' ? 'maker' : 'editor'));
+type SingTab = 'editor' | 'banks' | 'maker' | 'training';
+const asTab = (v: any): SingTab => v === 'training' ? 'training' : (v === 'banks' ? 'banks' : (v === 'maker' ? 'maker' : 'editor'));
 // Vocal editing is hosted only by the workbench. Old links redirect there.
 // Keep their parent route, toolbars and other cached editors in place.
 const hostPath = route.path;
@@ -86,6 +90,14 @@ const embedded = hostPath === '/views';
 const visibleRoute = () => route.path === hostPath && (!embedded || route.query.tab === 'singer');
 const section = () => embedded ? route.query.singTab : route.query.tab;
 const tab = ref<SingTab>(asTab(section()));
+const trainingLoaded = ref(false);
+watch(tab, value => { if (value === 'training') trainingLoaded.value = true; }, { immediate:true });
+async function openVocalEditor(tryVoice = false) {
+  setTab('editor');
+  paletteOpen.value = false;
+  await nextTick();
+  if (tryVoice) await deck.value?.play();
+}
 watch(() => visibleRoute() ? asTab(section()) : null, (value) => {
   if (value) tab.value = value;
 });
@@ -104,19 +116,14 @@ const propsOpen = ref(false);
 // ---- 轨道渲染器（只有 UTAU 声库这条链用得上；DiffSinger 走自己的渲染器）----------------
 // ★ 与「引擎」（utau_engine）是**两件事**：引擎选哪个程序，渲染器选程序里的哪条合成路线。
 //   CLASSIC = 逐音素（ClassicRenderer + Worldline 变调器）；Worldline = 乐句级 WORLD 合成。
-//   实测同机同段（4.5s 素材）：CLASSIC 6.39× 实时、v10 —— 、v11 1.94× 实时（比 v10 慢 3.29×）。
-//   v11 需要先下载 hnsep 模型（资源中心），v20 需要通用声码器（mel 模型随包）；
-//   没装时引擎都会给出可操作的报错，不静默算错。
 const RENDERER_OPTIONS = [
   { id: 'CLASSIC', cn: '逐音素（默认，最快）' },
   { id: 'WORLDLINE-R', cn: 'Worldline v10（乐句级）' },
-  { id: 'WORLDLINE-R1.1', cn: 'Worldline v11（气声更真，慢 3.3×）' },
-  { id: 'WORLDLINE-R2', cn: 'Worldline v20（最新，需通用声码器）' },
 ];
 const rendererId = ref('CLASSIC');
 const RENDER_ENV_STORAGE_KEYS = [
   'fufumidi_utau_renderer', 'fufumidi_utau_engine',
-  'fufumidi_ds_vocoder', 'fufumidi_ds_speaker',
+  'fufumidi_ds_vocoder_v2', 'fufumidi_ds_speaker_v2',
 ];
 /** 从主进程设置 + localStorage 同步渲染环境（mounted / activated 时调用） */
 async function syncRenderEnvFromSettings() {
@@ -124,9 +131,9 @@ async function syncRenderEnvFromSettings() {
   let s: any = null;
   try { s = await (window as any).fuBridge?.getSettings?.(); } catch (e) {}
   if (s && typeof s.utau_renderer === 'string' && s.utau_renderer) {
-    rendererId.value = s.utau_renderer;
+    rendererId.value = rendererFor(s.utau_renderer);
     store.setRenderEnv({
-      utauRenderer: s.utau_renderer,
+      utauRenderer: rendererId.value,
       ...(s.utau_engine != null ? { utauEngine: String(s.utau_engine) } : {}),
     });
   } else {
@@ -155,6 +162,7 @@ const candFor = ref('');
 
 const tr = computed(() => store.activeTrack);
 const isUtau = computed(() => tr.value?.kind === 'voice' && tr.value?.engine === 'utau');
+const isFormant = computed(() => tr.value?.kind === 'voice' && tr.value?.engine === 'formant');
 const isDs = computed(() => tr.value?.kind === 'voice' && tr.value?.engine === 'diffsinger');
 const isAudio = computed(() => tr.value?.kind === 'audio');
 const sel = computed(() => store.activeNote);
@@ -170,7 +178,7 @@ const propsTab = ref<'params' | 'fx' | 'auto'>('params');
 const fxList = computed<any[]>(() => (tr.value?.fx || []).slice());
 
 /* ---- 调教参数预设：只保存整轨音色/渲染参数（不含音符内容） ---- */
-const SING_PRESET_KEY = 'fufumidi_sing_presets_v1';
+const SING_PRESET_KEY = 'fufumidi_sing_presets_v2';
 const singPresets = ref<any[]>([]);
 const singPresetSel = ref('');
 function loadSingPresets() {
@@ -200,10 +208,11 @@ function saveSingPreset() {
   singPresetSel.value = name;
   say(t('已保存预设'), 'ok');
 }
-function applySingPreset() {
+async function applySingPreset() {
   const t0 = tr.value;
   const p = singPresets.value.find(x => x.name === singPresetSel.value);
   if (!t0 || !p || t0.kind !== 'voice') return;
+  if (p.engine && !(await allowVoiceChange(t0, p.engine, p.singer))) return;
   store.pushUndo();
   if (p.engine && p.engine !== t0.engine) store.patchTrack(t0.id, { engine: p.engine });
   const patch: any = {
@@ -443,30 +452,78 @@ function menuDuplicate(x: any) {
 }
 /** 该引擎下已安装的声库（点选用）。空列表时给"去声库页签装"的提示。 */
 const bankMenus = computed(() => ({
+  formant: FORMANT_BANKS.map(v => ({ ...v, name: t(v.name), label: t(v.name) + ' · ' + t(v.tone) })),
   utau: bankOptions(store.banks, 'utau'),
   diffsinger: bankOptions(store.banks, 'diffsinger'),
 }));
 function banksFor(engine: string) {
+  if (engine === 'formant') return bankMenus.value.formant;
   return engine === 'utau' ? bankMenus.value.utau : bankMenus.value.diffsinger;
 }
 function selectedBank(track) {
   return banksFor(track.engine).find(b => bankPathKey(b.dir) === bankPathKey(track.singer));
 }
-function onSingerPick(id: string, e: Event) {
+async function onSingerPick(id: string, e: Event) {
   const dir = String((e.target as HTMLSelectElement).value || '');
   const track = store.tracks.find(tr => tr.id === id);
   if (!track) return;
   const hit = banksFor(track.engine).find(b => b.dir === dir);
+  (e.target as HTMLSelectElement).value = track.singer || '';
+  if (!(await allowVoiceChange(track, track.engine, dir))) return;
   store.pushUndo();
-  store.patchTrack(id, { singer: dir, singerName: hit ? hit.name : (dir ? String(dir).split(/[\\/]/).pop() || '' : '') });
+  const lang = FORMANT_BANKS.find(v => v.dir === dir)?.language;
+  store.patchTrack(id, { ...(lang ? { language: lang } : {}), singer: dir, singerName: hit ? hit.name : (dir ? String(dir).split(/[\\/]/).pop() || '' : '') });
 }
 
-function onSingerPath(id, e) {
-  const d = e.target.value.trim();
-  store.pushUndo();
-  store.patchTrack(id, { singer: d, singerName: d ? d.split(/[\\/]/).pop() : '' });
+const deck = ref<{ stop(): void; play(): Promise<void> } | null>(null);
+const paletteOpen = ref(false);
+const sidebar = ref<'voices' | 'details' | ''>('');
+const showProject = ref(false);
+const showExtras = ref(false);
+
+async function allowVoiceChange(track, engine, singer = '') {
+  if (store.busy || !track) return false;
+  if (track.engine === engine && (!track.singer || track.singer === singer)) return true;
+  const allowed = targetsFor(engine, 'voice');
+  const lost = (track.curves || []).filter(c => c.points?.length && !allowed.includes(c.abbr))
+    .map(c => c.abbr);
+  if (track.engine !== engine) {
+    const has = (keys) => track.notes.some(n => keys.some(k => n[k] != null));
+    if (engine === 'diffsinger' && has(['velocity', 'volume', 'gender', 'breath'])) lost.push(t('发声与音色'));
+    if (engine !== 'diffsinger' && has(['pitchOffset'])) lost.push(t('音分偏移'));
+    if (engine !== 'utau' && has(['atk', 'dec', 'clr', 'phExpressions', 'shft'])) lost.push(t('音素级编辑'));
+  }
+  if (track.singer && track.notes.some(n => n.phonemeOverrides?.length)) lost.push(t('音素时间'));
+  const target = FORMANT_BANKS.find(v => v.dir === singer);
+  if (target && track.notes.length && target.language !== track.language) lost.push(t('语言'));
+  if (!lost.length) return true;
+  const confirmed = await app.confirmDialog({
+    title: t('切换歌手'),
+    msg: t('以下参数可能失效或被清除') + ' · ' + [...new Set(lost)].join(' / '),
+  });
+  return confirmed && !store.busy && store.tracks.includes(track);
 }
-function onEngine(id, e) { store.pushUndo(); store.patchTrack(id, { engine: e.target.value }); }
+async function onEngine(id, e) {
+  const track = store.tracks.find(x => x.id === id);
+  if (!track) return;
+  const engine = e.target.value;
+  e.target.value = track.engine;
+  if (!(await allowVoiceChange(track, engine))) return;
+  store.pushUndo();
+  store.patchTrack(id, { engine });
+}
+function focusPhrase(beat: number, pitch: number, ms: number) {
+  if (transport.durationMs) transport.seek(ms);
+  const pr = prRef.value;
+  if (!pr?.scrollEl) return;
+  const el = pr.scrollEl;
+  el.scrollLeft = Math.max(0, pr.xOf(beat) - el.clientWidth * .2);
+  el.scrollTop = Math.max(0, pr.yOf(pitch) - el.clientHeight * .5);
+}
+function toggleSidebar(panel: 'voices' | 'details') {
+  if (panel === 'details') detailOpen.value = true;
+  sidebar.value = sidebar.value === panel ? '' : panel;
+}
 
 /* ------------------------------------------------------------ 音符 */
 /**
@@ -890,8 +947,8 @@ const rollBoxStyle = computed(() => (rollManualH.value >= 160 ? { flex: 'none', 
  * 只剩一条缝（实测固定高度时甚至压到 2px —— 卷帘直接看不见）。
  * 收起后音符区吃满编辑区；选中音符时下面给一条单行「已选音符」摘要，点「显示详情」再展开。
  */
-const detailOpen = ref(localStorage.getItem('fufumidi_sing_detail') === '1');
-watch(detailOpen, (v) => { try { localStorage.setItem('fufumidi_sing_detail', v ? '1' : '0'); } catch (e) {} });
+const detailOpen = ref(localStorage.getItem('fufumidi_sing_detail_v2') !== '0');
+watch(detailOpen, (v) => { try { localStorage.setItem('fufumidi_sing_detail_v2', v ? '1' : '0'); } catch (e) {} });
 /** 拖分隔条：往上拖 = 音符区更高。拖过就算手动档，双击恢复自动 */
 function startRollResize(e: PointerEvent) {
   const box = document.querySelector('.roll-box') as HTMLElement | null;
@@ -938,7 +995,7 @@ function colorOf(t: any) {
 
 /* ------------------------------------------------------------ 编排时间线（对齐 OpenUTAU） */
 
-const arrangeOpen = ref(true);
+const arrangeOpen = ref(false);
 
 /** 交给编排时间线的轨道表：声部轨 + 伴奏轨（音频块宽度由时长换拍） */
 const arrangeTracks = computed<any[]>(() => (store.tracks || []).map((t: any, i: number) => ({
@@ -1199,7 +1256,7 @@ function rampVelocity(dir: 1 | -1) {
   list.forEach((note: any, i: number) => {
     const k = n <= 1 ? 1 : i / (n - 1);
     const v = dir > 0 ? 20 + 80 * k : 100 - 80 * k;
-    if (isUtau.value) store.updateNote(note.id, { velocity: Math.round(v) });
+    if (isUtau.value || isFormant.value) store.updateNote(note.id, { velocity: Math.round(v) });
     else store.updateNote(note.id, { dyn: Math.round(-120 + (v / 100) * 240) });
   });
   say(dir > 0 ? t('已按音符顺序渐强（20 → 100）') : t('已按音符顺序渐弱（100 → 20）'), 'ok');
@@ -1447,9 +1504,9 @@ const renderReason = computed<string>(() => {
   const t0 = tr.value;
   if (!t0) return t('先在左侧新建或选中一条轨道');
   if (t0.kind === 'audio') return t('伴奏轨不需要渲染');
-  if (!t0.notes.length) return t('这条轨还没有音符：导入 MIDI 或用画笔在卷帘上画');
+  if (!t0.notes.length) return t('请先添加音符');
   if (brokenBank(t0, store.bankLinks)) return t('请先重新关联声库');
-  if (!t0.singer) return t('还没有选歌手：在顶栏的声库选择器里挑一个');
+  if (!t0.singer) return t('请先选择歌手');
   return '';
 });
 const renderBlocked = computed(() => !!renderReason.value);
@@ -1480,7 +1537,7 @@ const isEmptyProject = computed(() => !!emptyKind.value);
 /* 音高曲线面板：**默认收起**。
    ★ 以前它跟着「详情」一起展开，一屏里卷帘只剩两个八度，而 0 个点的曲线还占着一大块空白
      （本轮 UX 复核第 2 条）。现在折叠状态独立记忆，轨上已经有曲线点时默认展开（别把用户的数据藏起来）。 */
-const curveOpen = ref(false);
+const curveOpen = ref(true);
 watch([() => store.activeTrackId, () => ((tr.value && tr.value.pitchCurve) || []).length], () => {
   const pts = ((tr.value && tr.value.pitchCurve) || []).length;
   if (pts > 0) curveOpen.value = true;
@@ -2170,6 +2227,7 @@ async function reloadTransport(strict: unknown = false): Promise<string> {
 }
 
 async function tplay() {
+  deck.value?.stop();
   if (transport.playing) { transport.pause(); return; }
   // ★ OpenUTAU 语义：播放 = **全轨一起响**。没渲过 / 渲完又改过音符的声部轨
   //   先自动补渲染（store.renderAll 串行执行、带进度；失败不阻塞已渲染的轨），
@@ -2219,6 +2277,7 @@ async function setPlayRate(v: number) {
 }
 
 function tstop() {
+  deck.value?.stop();
   resumeTake = null;
   transport.stop();
   tpos.value = 0;
@@ -2656,7 +2715,7 @@ function openProject() {
           t('轨道数量') + ' · ' + store.tracks.length,
           t('已恢复的伴奏') + ' · ' + audio.filter(track => track.audio?.path).length,
           t('缺失的伴奏') + ' · ' + store.missingAudio.length,
-          t('旧版回退时请打开原工程。'),
+          t('旧声部仅导入词谱。请重新选择歌手。'),
         ].join('\n'),
       });
     }
@@ -2718,7 +2777,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 </script>
 
 <template>
-  <div class="sing-page" :class="{ 'sing-embedded':embedded }">
+  <div class="sing-page vocal-editor" :class="{ 'sing-embedded':embedded }">
     <header v-if="!embedded" class="sing-head">
       <div class="sing-head-emblem"><Icon name="utau" :size="22" /></div>
       <div class="sing-head-copy">
@@ -2735,6 +2794,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               :title="t('编辑器：给音符选歌手、填词、画音高/参数曲线，然后“渲染”成人声')" @click="setTab('editor')">
         <Icon name="edit" :size="13" /> {{ t('编辑器') }}
         <i>{{ t('选歌手 · 画音符 · 渲染') }}</i>
+      </button>
+      <button class="sn-tab" :class="{ on: tab === 'training' }" data-guide="sing-tab-training" @click="setTab('training')">
+        <Icon name="spark" :size="13" /> {{ t('歌手与训练') }}
       </button>
       <button class="sn-tab" :class="{ on: tab === 'banks' }" data-guide="sing-tab-banks"
               :title="t('声库 = 录好的音节样本集合（UTAU 用 oto.ini 标边界，DiffSinger 用模型）；一条轨选了声库才唱得出来')" @click="setTab('banks')">
@@ -2762,34 +2824,103 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     </div>
     </Transition>
 
-    <div v-if="tab === 'editor' && emptyKind" class="sing-empty" data-guide="sing-empty">
-      <div class="se-main">
-        <Icon :name="emptyKind === 'no-track' ? 'utau' : 'spark'" :size="18" />
-        <b>{{ emptyKind === 'no-track' ? t('还没有轨道') : t('这条声部轨还是空的') }}</b>
-        <span class="muted small">
-          {{ emptyKind === 'no-track'
-            ? t('先新建一条声部轨，或打开一个工程 / 导入 MIDI')
-            : t('导入 MIDI、从曲库选一首，或用画笔在卷帘上写音符；选好声库后点「渲染本轨」') }}
+    <SingerTraining v-if="trainingLoaded" v-show="tab === 'training'" :visible="tab === 'training'"
+      @banks="setTab('banks')" @editor="openVocalEditor" />
+    <div v-show="tab === 'editor'" class="vocal-dock">
+      <div class="xport voice-xport" data-guide="sing-transport">
+        <button class="btn sm voice-side" :class="{ on: sidebar === 'voices' }" @click="toggleSidebar('voices')"><Icon name="layers" :size="13"/> {{ t('声部') }}</button>
+        <button v-if="tr && !isAudio" class="btn sm voice-side" :class="{ on: sidebar === 'details' }" @click="toggleSidebar('details')">{{ t('音符属性') }}</button>
+        <button class="btn sm" :class="{ on: showProject }" @click="showProject = !showProject"><Icon name="sliders" :size="12"/> {{ t('工程') }}</button>
+        <!-- 撤销 / 重做：覆盖音符、轨道、效果链、自动化、轨名（页面级；栈在 store._hist，计数器 histRev） -->
+        <button class="ib" :disabled="!store.canUndo" :title="t('撤销 Ctrl+Z')" @click="store.undo()">
+          <Icon name="undo" :size="13" />
+        </button>
+        <button class="ib" :disabled="!store.canRedo" :title="t('重做 Ctrl+Shift+Z')" @click="store.redo()">
+          <Icon name="redo" :size="13" />
+        </button>
+
+        <button class="btn" :disabled="tpending" :title="t('播放 / 暂停')" @click="tplay">
+          <Icon :name="tplaying ? 'pause' : 'play'" :size="13" />
+        </button>
+        <button class="btn" :title="t('停止（回到 0）')" @click="tstop">
+          <Icon name="stop" :size="12" />
+        </button>
+        <!-- 进度条上叠一层循环区间色块：A/B 设在哪一眼可见 -->
+        <div class="xbar-wrap">
+          <i v-if="loopStyle" class="xbar-loop" :style="loopStyle" :class="{ on: loopOn }" />
+          <input
+            class="xbar" type="range" min="0" :max="Math.max(1, transport.durationMs)"
+            :value="tpos" @input="tseek" :disabled="tpending"
+          />
+        </div>
+        <!-- 时间码点一下就能跳（长曲里拖进度条很难对准） -->
+        <button class="xtime small" :title="t('点击输入时间跳转')" @click="jumpToTime">
+          {{ fmtMs(tpos) }} / {{ fmtMs(transport.durationMs) }}
+        </button>
+        <!-- 循环区间：A/B 都取当前播放位置；开着循环时到 B 自动回 A -->
+        <button class="btn sm" :class="{ on: loopOn }" :title="t('循环区间开关（A/B 之间反复听）')" @click="toggleLoop">
+          <Icon name="loop" :size="12" /> {{ t('循环') }}
+        </button>
+        <button class="btn sm" :title="t('把当前播放位置设为循环起点 A')" @click="markLoop('a')">A</button>
+        <button class="btn sm" :title="t('把当前播放位置设为循环终点 B')" @click="markLoop('b')">B</button>
+        <button v-if="loopB - loopA >= 20" class="btn sm ghost" :title="t('清除循环区间')" @click="clearLoopRegion">{{ t('清区间') }}</button>
+        <!-- 跟随播放：播放头跑出可视区就自动滚过去 -->
+        <!-- 图标按钮一律带文字：静态截图里 ◎ / ↻ 这种符号认不出来（本轮 UX 复核第 13 条） -->
+        <button class="btn sm" :class="{ on: follow }" :title="t('跟随播放滚动卷帘')" @click="toggleFollow">
+          <Icon name="target" :size="12" /> {{ t('跟随') }}
+        </button>
+        <button class="btn" :disabled="tpending" :title="t('重新装载伴奏与渲染结果')"
+                @click="reloadTransport">
+          <Icon name="refresh" :size="12" /> {{ t('重载') }}
+        </button>
+        <button class="ib" type="button" @click="showExtras = !showExtras" :class="{ on: showExtras }" :title="t('导出与变速')"><Icon name="save" :size="13" /> {{ t('导出与变速') }}</button>
+      </div>
+      <div v-if="showExtras" class="xport more-xport">
+        <!-- 变速试听：慢放核对咬字、快放通听全曲（与播放器里的变速互不影响） -->
+        <select class="dev select-input" :value="rate" :title="t('变速试听（不改工程 BPM）')"
+                @change="setPlayRate(nval($event, 1))">
+          <option :value="0.5">0.5×</option>
+          <option :value="0.75">0.75×</option>
+          <option :value="1">1.0×</option>
+          <option :value="1.25">1.25×</option>
+          <option :value="1.5">1.5×</option>
+          <option :value="2">2.0×</option>
+        </select>
+        <label v-if="hasMidi" class="small"><input type="checkbox" v-model="includeMidi" :disabled="tpending || mixBusy || tplaying" /> {{ t('混入工程 MIDI') }}</label>
+        <span v-if="transport.lanes.length" class="muted small">
+          {{ transport.lanes.length }} {{ t('条同时播放') }}
         </span>
+        <div v-if="includeMidi || store.renderUrl || store.tracks.some(x => x.kind === 'audio' ? !x.emptyAudio : x.notes.length)" class="xport-exports">
+          <button v-if="includeMidi || store.renderUrl || store.tracks.some(x => x.kind === 'audio' && !x.emptyAudio)" class="btn" data-guide="sing-mix" :disabled="tpending || store.busy || mixBusy || projectBusy" @click="doSave">
+            <Icon name="save" :size="12" /> {{ mixBusy ? (mixProgress ? mixProgress + '%' : t('正在准备 WAV…')) : t('导出 WAV') }}
+          </button>
+          <button v-if="store.tracks.some(x => x.kind === 'audio' ? !x.emptyAudio : x.notes.length)" class="btn"
+                  data-guide="sing-stems" :disabled="tpending || store.busy || mixBusy || projectBusy"
+                  :title="t('每个非空声部重新合成，伴奏从源文件起点导出。包括静音轨，不含混音效果和剪辑。重名自动编号。')"
+                  @click="doSaveStems">
+            <Icon name="save" :size="12" /> {{ t('导出原始分轨') }}
+          </button>
+        </div>
       </div>
     </div>
-
-    <div class="sing" v-show="tab === 'editor'">
+    <div class="sing" :class="{ voicesShown: sidebar === 'voices', detailsShown: sidebar === 'details' }" v-show="tab === 'editor'">
     <!-- ==================== 左：轨道列表 ==================== -->
-    <aside class="trk">
+    <aside class="trk" @keydown.esc="sidebar = ''">
       <div class="trk-head">
         <Icon name="layers" :size="14" />
         <b :title="t('声部轨 = 一条人声轨，用声库唱出来；伴奏轨是音频，只跟着播放不参与合成')">{{ t('轨道') }}</b>
         <span class="sp" />
+        <button class="ib" @click="addTrack('formant')"><Icon name="plus" :size="12" /> {{ t('内置') }}</button>
         <button class="ib" data-guide="sing-new-track" :title="t('新建 UTAU 轨')" @click="addTrack('utau')">
           <Icon name="plus" :size="12" /> UTAU
         </button>
         <button class="ib" :title="t('新建 DiffSinger 轨')" @click="addTrack('diffsinger')">
-          <Icon name="plus" :size="12" /> DiffSinger
+          <Icon name="plus" :size="12" /> DS
         </button>
       </div>
 
       <!-- 导入：音频（伴奏轨，对应上游 UWavePart）与 MIDI -->
+      <button type="button" class="btn sm bank-start" @click="setTab('training')"><Icon name="mic" :size="13" /> {{ t('试唱与安装') }}</button>
       <div class="trk-import">
         <div v-if="!embedded" class="trk-new-audio">
           <button class="ib wide" data-guide="sing-add-audio" :disabled="projectBusy || busyImport"
@@ -2829,7 +2960,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <span class="tk-drag" :title="t('拖动排序')"><Icon name="drag" :size="11" /></span>
             <span v-if="x.kind === 'audio'" class="eng audio-kind">{{ x.audioRole === 'audio' ? t('音频') : t('伴奏') }}</span>
             <select v-else class="eng" :value="x.engine" @click.stop @change="onEngine(x.id, $event)">
-              <option v-for="e in ENGINES" :key="e.id" :value="e.id">{{ e.id === 'utau' ? 'UTAU' : 'DS' }}</option>
+              <option v-for="e in ENGINES" :key="e.id" :value="e.id">{{ e.id === 'utau' ? 'UTAU' : e.id === 'formant' ? t('内置') : 'DS' }}</option>
             </select>
             <input class="nm" :value="x.name" :placeholder="t('未命名轨')" :title="t('双击改名')"
                    @click.stop @change="store.pushUndo(); store.patchTrack(x.id, { name: sval($event) })" />
@@ -2867,7 +2998,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <div class="trk-row2" @click.stop>
               <select class="lang" :value="x.language" @click.stop
                       @change="store.pushUndo(); store.patchTrack(x.id, { language: sval($event) })">
-                <option v-for="L in LANGUAGES" :key="L.code" :value="L.code">{{ L.label }}</option>
+                <option v-for="L in (x.engine === 'formant' ? LANGUAGES.slice(0,2) : LANGUAGES)" :key="L.code" :value="L.code">{{ L.label }}</option>
               </select>
               <!-- 渲染状态：已渲染 ● / 已过期 ⚠（音符改过，听到的还是上一版） -->
               <span v-if="store.renderByTrack[x.id] && store.staleRenderIds.includes(x.id)" class="rdy stale"
@@ -2910,7 +3041,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <!-- ==================== 右：共用编辑器 ==================== -->
     <section class="edt">
       <!-- 工程文件：新建 / 打开 / 保存 / 另存为 -->
-      <div class="proj" data-guide="sing-project">
+      <div v-show="showProject || !embedded" class="proj" data-guide="sing-project">
         <input class="ptitle text-input" :value="store.meta.title" :placeholder="t('工程标题')"
                @change="onTitle" />
         <button v-if="!embedded" class="btn" :title="t('新建一个空工程')" @click="newProject">
@@ -2965,7 +3096,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       </div>
       <!-- ★ 编排时间线（对齐 OpenUTAU 的「轨道行 → part 块」）：每轨一行铺 part 块，
            拖动块 = 平移整段音符，双击块 = 切到该轨并让卷帘聚焦到这段。可折叠。 -->
-      <div class="arr-head">
+      <div class="arr-head" v-if="showProject || arrangeOpen">
         <button class="btn" :title="t('多轨时间线：每条轨一行，part 块铺在时间轴上（对齐 OpenUTAU）')"
                 @click="arrangeOpen = !arrangeOpen">
           <Icon :name="arrangeOpen ? 'chevron' : 'chevron'" :size="12"
@@ -3006,9 +3137,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       </ul>
 
       <div class="edt-bar">
+        <button class="ib" @click="paletteOpen = !paletteOpen" :title="t('试唱与安装')"><Icon name="mic" :size="13" /> {{ t('换歌手') }}</button>
         <template v-if="tr">
           <span class="tag" :class="isAudio ? 'e-audio' : 'e-' + tr.engine">
-            {{ isAudio ? (tr.audioRole === 'audio' ? t('音频') : t('伴奏')) : (tr.engine === 'utau' ? 'UTAU' : 'DiffSinger') }}
+            {{ isAudio ? (tr.audioRole === 'audio' ? t('音频') : t('伴奏')) : (tr.engine === 'utau' ? 'UTAU' : isFormant ? t('内置') : 'DiffSinger') }}
           </span>
           <span class="who" :title="isAudio ? tr.audio?.path : tr.singer">{{ isAudio ? (tr.audio?.fileName || tr.name) : (tr.singerName || tr.singer?.split(/[\\/]/).filter(Boolean).pop() || t('未选歌手')) }}</span>
           <span v-if="!isAudio" class="muted small" :title="t('语言：决定歌词怎么转发音')">{{ langLabel(tr.language) }} · {{ tr.notes.length }} {{ t('音符') }}</span>
@@ -3016,13 +3148,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <span v-else class="muted small">{{ t('左侧选一条轨道') }}</span>
 
         <span class="sp" />
-        <!-- 撤销 / 重做：覆盖音符、轨道、效果链、自动化、轨名（页面级；栈在 store._hist，计数器 histRev） -->
-        <button class="ib" :disabled="!store.canUndo" :title="t('撤销 Ctrl+Z')" @click="store.undo()">
-          <Icon name="undo" :size="13" />
-        </button>
-        <button class="ib" :disabled="!store.canRedo" :title="t('重做 Ctrl+Shift+Z')" @click="store.redo()">
-          <Icon name="redo" :size="13" />
-        </button>
         <PhraseAssistant v-if="!isAudio" />
         <button class="btn" data-guide="sing-track-props" :disabled="!tr"
                 :title="t('这条轨怎么唱：引擎参数 / 效果链 / 自动化（后两块只作用于本轨）')" @click="propsOpen = !propsOpen">
@@ -3041,16 +3166,16 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
                 :title="renderReason || t('渲染 = 用声库把音符唱成音频（不是实时合成）。只重渲改动过的乐句；按住 Shift 点 = 整轨重渲')"
                 @click="doRender">
           <Icon :name="renderBlocked ? 'info' : 'play'" :size="13" />
-          {{ renderBlocked ? t('还不能渲染') : t('渲染本轨') }}
+          {{ t('渲染本轨') }}
         </button>
-        <button class="btn" data-guide="sing-render-changed" :disabled="store.busy || !store.pendingRenderIds.length"
+        <button v-if="showExtras" class="btn" data-guide="sing-render-changed" :disabled="store.busy || !store.pendingRenderIds.length"
                 @click="doRenderAll(true)">{{ t('只渲染改动') }} · {{ store.pendingRenderIds.length }}</button>
         <button class="btn" data-guide="sing-render-all" :disabled="store.busy || !store.renderableTracks.length" @click="doRenderAll()"
                 :title="t('渲染全部声部轨（同样用声库合成成音频），渲完一起播放')">
           <Icon name="zap" :size="13" /> {{ t('渲染全部轨') }}
         </button>
 
-        <span v-if="isDesktop" class="idle-render small" data-guide="sing-idle-render">
+        <span v-if="isDesktop && showExtras" class="idle-render small" data-guide="sing-idle-render">
           <label :title="t('首次手动渲染后，在本机自动更新改动过的声部。关闭后，正在处理的结果将丢弃。')">
             <input type="checkbox" v-model="idleEnabled"> {{ t('空闲自动渲染') }}
           </label>
@@ -3084,6 +3209,11 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="info" :size="12" /> {{ t('自动渲染失败') }} · {{ t(idleError) }}
         <button class="btn sm" @click="retryIdle">{{ t('重试') }}</button>
       </p>
+      <div v-if="tab === 'editor' && !isAudio && (paletteOpen || (emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
+        <SingerChoices compact @selected="paletteOpen = false" />
+        <button type="button" class="btn sm quick-start" @click="setTab('training')">{{ t('起步模板') }} · DiffSinger</button>
+      </div>
+      <PhraseDeck ref="deck" :visible="tab === 'editor'" :playing="tplaying" @jump="focusPhrase" @before-play="transport.pause()" />
       <!-- 渲染进行中：进度条 + 分条文案 + 取消入口（不然长曲只能干等） -->
       <div v-if="store.busy" class="edt-prog-wrap">
         <div class="edt-prog"><i :style="{ transform: 'scaleX(' + ((store.progress) / 100) + ')' }" /></div>
@@ -3104,67 +3234,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       </p>
 
       <!-- 传输栏：伴奏与渲染结果**同时播放**（Web Audio 单时钟，采样级同步） -->
-      <div class="xport" data-guide="sing-transport">
-        <button class="btn" :disabled="tpending" :title="t('播放 / 暂停')" @click="tplay">
-          <Icon :name="tplaying ? 'pause' : 'play'" :size="13" />
-        </button>
-        <button class="btn" :title="t('停止（回到 0）')" @click="tstop">
-          <Icon name="stop" :size="12" />
-        </button>
-        <!-- 进度条上叠一层循环区间色块：A/B 设在哪一眼可见 -->
-        <div class="xbar-wrap">
-          <i v-if="loopStyle" class="xbar-loop" :style="loopStyle" :class="{ on: loopOn }" />
-          <input
-            class="xbar" type="range" min="0" :max="Math.max(1, transport.durationMs)"
-            :value="tpos" @input="tseek" :disabled="tpending"
-          />
-        </div>
-        <!-- 时间码点一下就能跳（长曲里拖进度条很难对准） -->
-        <button class="xtime small" :title="t('点击输入时间跳转')" @click="jumpToTime">
-          {{ fmtMs(tpos) }} / {{ fmtMs(transport.durationMs) }}
-        </button>
-        <!-- 循环区间：A/B 都取当前播放位置；开着循环时到 B 自动回 A -->
-        <button class="btn sm" :class="{ on: loopOn }" :title="t('循环区间开关（A/B 之间反复听）')" @click="toggleLoop">
-          <Icon name="loop" :size="12" /> {{ t('循环') }}
-        </button>
-        <button class="btn sm" :title="t('把当前播放位置设为循环起点 A')" @click="markLoop('a')">A</button>
-        <button class="btn sm" :title="t('把当前播放位置设为循环终点 B')" @click="markLoop('b')">B</button>
-        <button v-if="loopB - loopA >= 20" class="btn sm ghost" :title="t('清除循环区间')" @click="clearLoopRegion">{{ t('清区间') }}</button>
-        <!-- 跟随播放：播放头跑出可视区就自动滚过去 -->
-        <!-- 图标按钮一律带文字：静态截图里 ◎ / ↻ 这种符号认不出来（本轮 UX 复核第 13 条） -->
-        <button class="btn sm" :class="{ on: follow }" :title="t('跟随播放滚动卷帘')" @click="toggleFollow">
-          <Icon name="target" :size="12" /> {{ t('跟随') }}
-        </button>
-        <button class="btn" :disabled="tpending" :title="t('重新装载伴奏与渲染结果')"
-                @click="reloadTransport">
-          <Icon name="refresh" :size="12" /> {{ t('重载') }}
-        </button>
-        <!-- 变速试听：慢放核对咬字、快放通听全曲（与播放器里的变速互不影响） -->
-        <select class="dev select-input" :value="rate" :title="t('变速试听（不改工程 BPM）')"
-                @change="setPlayRate(nval($event, 1))">
-          <option :value="0.5">0.5×</option>
-          <option :value="0.75">0.75×</option>
-          <option :value="1">1.0×</option>
-          <option :value="1.25">1.25×</option>
-          <option :value="1.5">1.5×</option>
-          <option :value="2">2.0×</option>
-        </select>
-        <label v-if="hasMidi" class="small"><input type="checkbox" v-model="includeMidi" :disabled="tpending || mixBusy || tplaying" /> {{ t('混入工程 MIDI') }}</label>
-        <span v-if="transport.lanes.length" class="muted small">
-          {{ transport.lanes.length }} {{ t('条同时播放') }}
-        </span>
-        <div v-if="includeMidi || store.renderUrl || store.tracks.some(x => x.kind === 'audio' ? !x.emptyAudio : x.notes.length)" class="xport-exports">
-          <button v-if="includeMidi || store.renderUrl || store.tracks.some(x => x.kind === 'audio' && !x.emptyAudio)" class="btn" data-guide="sing-mix" :disabled="tpending || store.busy || mixBusy || projectBusy" @click="doSave">
-            <Icon name="save" :size="12" /> {{ mixBusy ? (mixProgress ? mixProgress + '%' : t('正在准备 WAV…')) : t('导出 WAV') }}
-          </button>
-          <button v-if="store.tracks.some(x => x.kind === 'audio' ? !x.emptyAudio : x.notes.length)" class="btn"
-                  data-guide="sing-stems" :disabled="tpending || store.busy || mixBusy || projectBusy"
-                  :title="t('每个非空声部重新合成，伴奏从源文件起点导出。包括静音轨，不含混音效果和剪辑。重名自动编号。')"
-                  @click="doSaveStems">
-            <Icon name="save" :size="12" /> {{ t('导出原始分轨') }}
-          </button>
-        </div>
-      </div>
       <ul v-if="store.renderWarnings.length" class="warn small">
         <li v-for="(w, i) in store.renderWarnings" :key="i">{{ w }}</li>
       </ul>
@@ -3509,6 +3578,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <!-- ★ 以前没有这一条：卷帘只画当前轨，用户在第二条轨上工作时看不到第一条，
            和声/对词只能靠记。点色块＝切轨，点眼睛＝临时藏起来，点圆点＝换色。 -->
       <div v-if="tr && !isAudio && voiceTracks.length" class="roll-strip">
+        <select v-if="autoTargets.length" class="lane-choice" :value="propsTab === 'auto' ? curAbbr : ''" :aria-label="t('参数曲线')" @change="curAbbr = sval($event) || 'PIT'; propsTab = sval($event) ? 'auto' : 'params'">
+          <option value="">{{ t('参数曲线') }}</option>
+          <option v-for="a in autoTargets" :key="a" :value="a">{{ t(curTgt(a).label) }} · {{ a }}</option>
+        </select>
         <button class="chip-btn" :class="{ on: rollOverlay }" :title="t('把其它声部的音符画成半透明幽灵，方便对拍对词')"
                 @click="rollOverlay = !rollOverlay"><Icon name="layers" :size="12" />{{ t('多轨叠置') }}</button>
         <button v-if="rollOverlay" class="chip-btn" :class="{ on: rollGhostLabels }" :title="t('幽灵音符上也显示歌词，便于对齐字位')"
@@ -3627,93 +3700,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <button class="btn sm" @click="detailOpen = true"><Icon name="edit" :size="12" /> {{ t('显示详情') }}</button>
       </div>
 
-      <div v-if="detailOpen && sel && !isAudio" class="det">
-        <div class="det-hint small">
-          <Icon name="kbd" :size="12" />
-          <span>{{ t('键盘：↑↓ 半音 · Ctrl+↑↓ 八度 · Tab 切换音符 · 数字键 1~6 = 1/32~4 拍') }}</span>
-        </div>
-        <label class="ly">
-          <span>{{ t('歌词') }}</span>
-          <span class="ly-wrap">
-            <input :value="sel.lyric" @input="onLyric(sel, $event)" />
-            <span v-if="cands.length && candFor === sel.id" class="cands">
-              <button v-for="c in cands" :key="c.kind + c.text" class="cand"
-                      :class="'k-' + c.kind" :title="c.note" @click="pickCand(sel.id, c.text)">
-                {{ c.text }}
-              </button>
-            </span>
-          </span>
-        </label>
-        <!-- P2-5：这个词不在声库别名表里 —— 行内标红 + 相近别名一键替换 -->
-        <div v-if="selLyricMissing" class="ly-bad small">
-          <Icon name="info" :size="12" />
-          <span>{{ t('「') }}{{ sel.lyric }}{{ t('」不在当前声库的别名表里，渲染时会静音或被跳过') }}</span>
-          <button v-for="a in suggestAliases(sel.lyric)" :key="a" class="chip-btn" :title="t('替换成这个别名')"
-                  @click="store.updateNote(sel.id, { lyric: a })">{{ a }}</button>
-        </div>
-        <div class="det-sec">{{ t('音高与时值') }}</div>
-        <label><span>{{ t('起点') }}</span><input type="number" step="0.125" min="0" :value="sel.startBeat"
-          @change="store.updateNote(sel.id, { startBeat: nval($event, 0) })" /></label>
-        <label><span>{{ t('时长') }}</span><input type="number" step="0.125" min="0.125" :value="sel.durBeat"
-          @change="store.updateNote(sel.id, { durBeat: Math.max(0.125, nval($event, 1)) })" /></label>
-        <label><span>{{ t('音高') }}</span><input type="number" min="0" max="127" :value="sel.pitch"
-          @change="store.updateNote(sel.id, { pitch: Math.max(0, Math.min(127, nval($event, 60))) })" /></label>
-        <!-- 颤音（M6b，计划书 §4.2）：布尔开关 + 三条参数升级成「能看见包络」的一块 -->
-        <div class="vib-block">
-          <div class="vib-head">
-            <label class="ck" :title="t('颤音 = 音高按周期微微起伏（人声自然的波动）：深度 = 幅度，速率 = 每秒几次，淡入 = 从平直渐入')">
-              <input type="checkbox" :checked="sel.vibrato"
-              @change="store.updateNote(sel.id, { vibrato: $event.target.checked })" /><span>{{ t('颤音') }}</span></label>
-            <span class="muted small">{{ t('下面画的是这个音的颤音包络：起音渐入 → 保持 → 收尾渐出') }}</span>
-          </div>
-          <label class="vib-row"><span>{{ t('深度') }}</span>
-            <NumSlider :model-value="vibVal('vibDepth')" @update:model-value="v => { store.updateNote(sel.id, { vibDepth: v }) }" :min="0" :max="100" :step="1" :disabled="!sel.vibrato" :input-width="68" no-input />
-            <em>{{ vibVal('vibDepth') }}</em></label>
-          <label class="vib-row"><span>{{ t('速率') }}</span>
-            <NumSlider :model-value="vibVal('vibFreq')" @update:model-value="v => { store.updateNote(sel.id, { vibFreq: v }) }" :min="0" :max="12" :step="0.1" :disabled="!sel.vibrato" :input-width="68" no-input />
-            <em>{{ Number(vibVal('vibFreq')).toFixed(1) }} Hz</em></label>
-          <label class="vib-row"><span>{{ t('淡入') }}</span>
-            <NumSlider :model-value="vibVal('vibFade')" @update:model-value="v => { store.updateNote(sel.id, { vibFade: v }) }" :min="0" :max="0.9" :step="0.05" :disabled="!sel.vibrato" :input-width="68" no-input />
-            <em>{{ Math.round(Number(vibVal('vibFade')) * 100) }}%</em></label>
-          <canvas ref="vibCv" class="vib-cv" height="46"></canvas>
-        </div>
-        <label v-if="isDs"><span>{{ t('音分偏移') }}</span><input type="number" min="-100" max="100" :value="sel.pitchOffset || 0"
-          @change="store.updateNote(sel.id, { pitchOffset: nval($event, 0) })" /></label>
-        <div class="det-sec">{{ t('发声与音色') }}</div>
-        <!-- 留空 = 用引擎默认值。占位符直接显示那个默认值，免得用户以为"0 是默认" -->
-        <label v-if="isUtau" :title="t('力度（0 ~ 100，默认 100）：影响辅音速度与音量，越小越柔')"><span>{{ t('力度') }}</span>
-          <input type="number" min="0" max="100" placeholder="100" :value="sel.velocity ?? ''"
-            @change="store.updateNote(sel.id, { velocity: nval($event, 100) })" /></label>
-        <label v-if="isUtau" :title="t('GENC（-100 ~ 100，默认 0 = 不变）：正值更亮（偏女声），负值更暗')"><span>{{ t('GENC') }}</span>
-          <input type="number" min="-100" max="100" placeholder="0" :value="sel.gender ?? ''"
-            @change="store.updateNote(sel.id, { gender: nval($event, 0) })" /></label>
-        <label v-if="isUtau" :title="t('气声（0 ~ 100，默认 0）')"><span>{{ t('气声') }}</span>
-          <input type="number" min="0" max="100" placeholder="0" :value="sel.breath ?? ''"
-            @change="store.updateNote(sel.id, { breath: nval($event, 0) })" /></label>
-        <label v-if="isUtau" :title="t('音量（表情级 0 ~ 100，默认 100 = 原样；不是衰减量）')"><span>{{ t('音量') }}</span>
-          <input type="number" min="0" max="100" placeholder="100" :value="sel.volume ?? ''"
-            @change="store.updateNote(sel.id, { volume: nval($event, 100) })" /></label>
-
-        <!-- OpenUTAU 表达式（每音符，作用于该音符首个音素；不填 = 用轨道默认值） -->
-        <template v-if="isUtau">
-          <label :title="t('起音：音符开头的咬字力度，越小越柔和')"><span>{{ t('起音 ATK') }}</span>
-            <input type="number" min="0" max="100" placeholder="100" :value="sel.atk ?? ''"
-              @change="store.updateNote(sel.id, { atk: nval($event, 100) })" /></label>
-          <label :title="t('衰减：音符尾部的收束，越小收得越快')"><span>{{ t('衰减 DEC') }}</span>
-            <input type="number" min="0" max="100" placeholder="100" :value="sel.dec ?? ''"
-              @change="store.updateNote(sel.id, { dec: nval($event, 100) })" /></label>
-          <label :title="t('音量曲线偏移（-240 ~ 120），对应 OpenUTAU 的 dyn')"><span>{{ t('力度曲线 DYN') }}</span>
-            <input type="number" min="-240" max="120" placeholder="0" :value="sel.dyn ?? ''"
-              @change="store.updateNote(sel.id, { dyn: nval($event, 0) })" /></label>
-          <label :title="t('音高偏移量（0 ~ 100），对应 OpenUTAU 的 shft')"><span>{{ t('音高偏移 SHFT') }}</span>
-            <input type="number" min="0" max="100" placeholder="0" :value="sel.shft ?? ''"
-              @change="store.updateNote(sel.id, { shft: nval($event, 0) })" /></label>
-          <label :title="t('语音色选项下标（0 起），对应 OpenUTAU 的 clr；声库没有多语音色时保持 0')"><span>{{ t('语音色 CLR') }}</span>
-            <input type="number" min="0" step="1" placeholder="0" :value="sel.clr ?? ''"
-              @change="store.updateNote(sel.id, { clr: nval($event, 0) })" /></label>
-        </template>
-      </div>
-
       <!-- 音素级编辑（P2-2）：条带上点一个音素，或点下面的音素芯片 -->
       <div v-if="detailOpen && !isAudio && phNote && phItems.length" class="ph-panel">
         <div class="ph-head small">
@@ -3749,10 +3735,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <em>{{ phMs(it) }} ms</em>
             <span class="pt-tag" :class="it.cons ? 'c' : 'v'">{{ it.engineIndex != null ? t('引擎') : it.cons ? t('辅音') : t('元音') }}</span>
           </button>
-          <p class="muted small ph-note">{{ phCur?.engineIndex != null
-            ? t('起止拍相对音符起点，负值表示提前发音。')
-            : t('尚无引擎边界，按歌词估算的分段可能与实际发音不同。') }}</p>
-        </div>
+          </div>
         <div v-if="isUtau" class="ph-grid small">
           <label v-for="e in PH_EXPRS" :key="e.abbr" :title="t(e.hint) + t('；留空 = 用音符/轨道的值')">
             <span>{{ t(e.label) }}</span>
@@ -3814,6 +3797,105 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </template>
       </div>
     </section>
+    <aside v-if="tr && !isAudio && detailOpen" class="voice-inspector" @keydown.esc="sidebar = ''">
+      <div class="inspector-head">
+        <Icon name="edit" :size="14"/><b>{{ t('音符属性') }}</b>
+        <button class="ib voice-side" :title="t('关闭')" @click="sidebar = ''">×</button>
+      </div>
+      <div class="inspector-voice">
+        <b>{{ tr.singerName || t('未选歌手') }}</b>
+        <small>{{ ENGINES.find(e => e.id === tr.engine)?.label }} · {{ langLabel(tr.language) }}</small>
+        <button type="button" class="btn sm" @click="openLyricDialog()">{{ t('批量填词') }}</button>
+        <button type="button" class="btn sm" @click="importLyricsFile">{{ t('导入歌词') }}</button>
+      </div>
+      <div v-if="!sel" class="pick-note">
+        <button v-if="tr.notes.length" type="button" class="btn sm" @click="store.select(tr.notes[0].id);focusPhrase(tr.notes[0].startBeat,tr.notes[0].pitch,projectClock(tr.notes[0].startBeat)*1000)">{{ t('选中首音') }}</button>
+        <span v-else>{{ t('请先添加音符') }}</span>
+      </div>
+      <div v-if="detailOpen && sel && !isAudio" class="det">
+        <label class="ly">
+          <span>{{ t('歌词') }}</span>
+          <span class="ly-wrap">
+            <input :value="sel.lyric" @input="onLyric(sel, $event)" />
+            <span v-if="cands.length && candFor === sel.id" class="cands">
+              <button v-for="c in cands" :key="c.kind + c.text" class="cand"
+                      :class="'k-' + c.kind" :title="c.note" @click="pickCand(sel.id, c.text)">
+                {{ c.text }}
+              </button>
+            </span>
+          </span>
+        </label>
+        <!-- P2-5：这个词不在声库别名表里 —— 行内标红 + 相近别名一键替换 -->
+        <div v-if="selLyricMissing" class="ly-bad small">
+          <Icon name="info" :size="12" />
+          <span>{{ t('「') }}{{ sel.lyric }}{{ t('」不在当前声库的别名表里，渲染时会静音或被跳过') }}</span>
+          <button v-for="a in suggestAliases(sel.lyric)" :key="a" class="chip-btn" :title="t('替换成这个别名')"
+                  @click="store.updateNote(sel.id, { lyric: a })">{{ a }}</button>
+        </div>
+        <div class="det-sec">{{ t('音高与时值') }}</div>
+        <label><span>{{ t('起点') }}</span><input type="number" step="0.125" min="0" :value="sel.startBeat"
+          @change="store.updateNote(sel.id, { startBeat: nval($event, 0) })" /></label>
+        <label><span>{{ t('时长') }}</span><input type="number" step="0.125" min="0.125" :value="sel.durBeat"
+          @change="store.updateNote(sel.id, { durBeat: Math.max(0.125, nval($event, 1)) })" /></label>
+        <label><span>{{ t('音高') }}</span><input type="number" min="0" max="127" :value="sel.pitch"
+          @change="store.updateNote(sel.id, { pitch: Math.max(0, Math.min(127, nval($event, 60))) })" /></label>
+        <!-- 颤音（M6b，计划书 §4.2）：布尔开关 + 三条参数升级成「能看见包络」的一块 -->
+        <div class="vib-block">
+          <div class="vib-head">
+            <label class="ck" :title="t('颤音 = 音高按周期微微起伏（人声自然的波动）：深度 = 幅度，速率 = 每秒几次，淡入 = 从平直渐入')">
+              <input type="checkbox" :checked="sel.vibrato"
+              @change="store.updateNote(sel.id, { vibrato: $event.target.checked })" /><span>{{ t('颤音') }}</span></label>
+          </div>
+          <label class="vib-row"><span>{{ t('深度') }}</span>
+            <NumSlider :model-value="vibVal('vibDepth')" @update:model-value="v => { store.updateNote(sel.id, { vibDepth: v }) }" :min="0" :max="100" :step="1" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <em>{{ vibVal('vibDepth') }}</em></label>
+          <label class="vib-row"><span>{{ t('速率') }}</span>
+            <NumSlider :model-value="vibVal('vibFreq')" @update:model-value="v => { store.updateNote(sel.id, { vibFreq: v }) }" :min="0" :max="12" :step="0.1" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <em>{{ Number(vibVal('vibFreq')).toFixed(1) }} Hz</em></label>
+          <label class="vib-row"><span>{{ t('淡入') }}</span>
+            <NumSlider :model-value="vibVal('vibFade')" @update:model-value="v => { store.updateNote(sel.id, { vibFade: v }) }" :min="0" :max="0.9" :step="0.05" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <em>{{ Math.round(Number(vibVal('vibFade')) * 100) }}%</em></label>
+          <canvas ref="vibCv" class="vib-cv" height="46"></canvas>
+        </div>
+        <label v-if="isDs"><span>{{ t('音分偏移') }}</span><input type="number" min="-100" max="100" :value="sel.pitchOffset || 0"
+          @change="store.updateNote(sel.id, { pitchOffset: nval($event, 0) })" /></label>
+        <div v-if="!isDs" class="det-sec">{{ t('发声与音色') }}</div>
+        <!-- 留空 = 用引擎默认值。占位符直接显示那个默认值，免得用户以为"0 是默认" -->
+        <label v-if="isUtau || isFormant" :title="t('力度（0 ~ 100，默认 100）：影响辅音速度与音量，越小越柔')"><span>{{ t('力度') }}</span>
+          <input type="number" min="0" max="100" placeholder="100" :value="sel.velocity ?? ''"
+            @change="store.updateNote(sel.id, { velocity: nval($event, 100) })" /></label>
+        <label v-if="isUtau || isFormant" :title="t('GENC（-100 ~ 100，默认 0 = 不变）：正值更亮（偏女声），负值更暗')"><span>{{ t('GENC') }}</span>
+          <input type="number" min="-100" max="100" placeholder="0" :value="sel.gender ?? ''"
+            @change="store.updateNote(sel.id, { gender: nval($event, 0) })" /></label>
+        <label v-if="isUtau || isFormant" :title="t('气声（0 ~ 100，默认 0）')"><span>{{ t('气声') }}</span>
+          <input type="number" min="0" max="100" placeholder="0" :value="sel.breath ?? ''"
+            @change="store.updateNote(sel.id, { breath: nval($event, 0) })" /></label>
+        <label v-if="isUtau" :title="t('音量（表情级 0 ~ 100，默认 100 = 原样；不是衰减量）')"><span>{{ t('音量') }}</span>
+          <input type="number" min="0" max="100" placeholder="100" :value="sel.volume ?? ''"
+            @change="store.updateNote(sel.id, { volume: nval($event, 100) })" /></label>
+
+        <!-- OpenUTAU 表达式（每音符，作用于该音符首个音素；不填 = 用轨道默认值） -->
+        <template v-if="isUtau">
+          <label :title="t('起音：音符开头的咬字力度，越小越柔和')"><span>{{ t('起音 ATK') }}</span>
+            <input type="number" min="0" max="100" placeholder="100" :value="sel.atk ?? ''"
+              @change="store.updateNote(sel.id, { atk: nval($event, 100) })" /></label>
+          <label :title="t('衰减：音符尾部的收束，越小收得越快')"><span>{{ t('衰减 DEC') }}</span>
+            <input type="number" min="0" max="100" placeholder="100" :value="sel.dec ?? ''"
+              @change="store.updateNote(sel.id, { dec: nval($event, 100) })" /></label>
+          <label :title="t('音量曲线偏移（-240 ~ 120），对应 OpenUTAU 的 dyn')"><span>{{ t('力度曲线 DYN') }}</span>
+            <input type="number" min="-240" max="120" placeholder="0" :value="sel.dyn ?? ''"
+              @change="store.updateNote(sel.id, { dyn: nval($event, 0) })" /></label>
+          <label :title="t('音高偏移量（0 ~ 100），对应 OpenUTAU 的 shft')"><span>{{ t('音高偏移 SHFT') }}</span>
+            <input type="number" min="0" max="100" placeholder="0" :value="sel.shft ?? ''"
+              @change="store.updateNote(sel.id, { shft: nval($event, 0) })" /></label>
+          <label :title="t('语音色选项下标（0 起），对应 OpenUTAU 的 clr；声库没有多语音色时保持 0')"><span>{{ t('语音色 CLR') }}</span>
+            <input type="number" min="0" step="1" placeholder="0" :value="sel.clr ?? ''"
+              @change="store.updateNote(sel.id, { clr: nval($event, 0) })" /></label>
+        </template>
+      </div>
+
+
+    </aside>
     </div>
 
     <!-- ==================== 声库（原独立页并入同一入口） ====================
@@ -4300,4 +4382,72 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 }
 @media (max-width: 900px) { .sing-head { flex-wrap: wrap; } .sing-nav { flex-wrap: wrap; } }
 
+
+/* Keep transport above the scrollable editor and make the piano roll the
+   flexible pane. Side drawers use the workbench width, not the window. */
+.sing-page.vocal-editor { container:sing-tools / inline-size; gap:5px; padding:6px 8px; }
+.vocal-editor .sing-nav { flex-wrap:nowrap; gap:var(--sp-1);overflow:auto; }
+.vocal-editor .sn-tab { padding:6px 12px; min-height:31px; }
+.vocal-editor .sn-tab i { display:none; }
+.vocal-editor .sing { position:relative; --rail:clamp(220px,19cqw,284px); }
+.vocal-dock { background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-md);flex:none;overflow:hidden; }
+.vocal-dock .xport { padding:5px 8px; gap:5px; flex-wrap:nowrap; overflow:auto; scrollbar-width:thin; }
+.vocal-dock .xport > :not(.xbar-wrap) { flex:none;white-space:nowrap; }
+.vocal-dock .xbar-wrap { min-width:85px; }
+.vocal-dock .ib,.vocal-editor .edt-bar .ib { width:auto; min-width:24px; padding-inline:5px; gap:4px; }
+.vocal-editor .trk { width:var(--rail); overflow:auto; }
+.vocal-editor .trk-list { min-height:125px; }
+.vocal-editor .trk-head { gap:3px; padding:8px;flex-wrap:wrap; }
+.vocal-editor .trk-head .ib { width:auto; }
+.vocal-editor .trk .bank-start { flex:none; margin:6px 8px 0; }
+.vocal-editor .trk-import { gap:5px;padding:8px;flex-wrap:wrap; }
+.vocal-editor .trk-row1 .eng { min-width:54px; }
+.vocal-editor .edt-bar,.vocal-editor .roll-strip { min-height:35px; flex-shrink:0; flex-wrap:nowrap; gap:5px; overflow-x:auto;scrollbar-width:thin; padding:4px 8px; }
+.vocal-editor .roll-strip > *,.vocal-editor .edt-bar > :not(.sp):not(.who) { flex:none; white-space:nowrap; }
+.vocal-editor .edt-bar .e-formant { background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent); }
+.vocal-editor .lane-choice { padding:3px 5px; font-size:var(--fs-xs);color:var(--ink);background:var(--surface);border:1px solid var(--hairline); border-radius:var(--r-sm); }
+.vocal-editor .roll-box { min-height:clamp(230px,46%,480px); margin:5px 7px 0; }
+.vocal-editor .choose-voice { padding:8px; flex:none; }
+.quick-start { margin-top:6px; }
+@container sing-tools (min-width:896px) and (max-width:1230px) {
+  .vocal-editor .sing { --rail:206px; }
+  .vocal-editor .choose-voice :deep(.compact) { display:flex;gap:5px;overflow:auto; }
+  .vocal-editor .choose-voice :deep(.compact .singer) { flex:1;min-width:132px; }
+  .vocal-editor .choose-voice :deep(.sigil) { display:none; }
+  .vocal-editor .edt-bar > .tag,.vocal-editor .edt-bar > .muted { display:none; }
+  .vocal-editor .edt-bar .who { max-width:78px; }
+}
+.vocal-editor .ph-panel { margin:5px 7px; flex:none; }
+.vocal-editor .curves { margin:0 7px 6px;flex:none; }
+.vocal-editor .curves-head { padding:4px; }
+.voice-inspector { width:var(--rail); flex:none;overflow:auto; border-left:1px solid var(--hairline); background:color-mix(in srgb,var(--canvas) 46%,var(--surface)); }
+.inspector-head { display:flex; align-items:center;gap:8px;padding:11px 12px; font-size:var(--fs-sm);border-bottom:1px solid var(--hairline); }
+.inspector-head b { flex:1; }
+.inspector-voice { display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:12px; }
+.inspector-voice b,.inspector-voice small { grid-column:1/-1; overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.inspector-voice small,.pick-note { color:var(--text2);font-size:var(--fs-xs); }
+.pick-note { display:flex;justify-content:center; padding:14px; }
+.voice-inspector .det { flex-direction:column; flex-wrap:nowrap;align-items:stretch; padding:10px 12px; gap:9px; margin:0; border-inline:none;background:none; }
+.voice-inspector .det > * { flex:0 0 auto; min-width:0; }
+.voice-inspector .det label { justify-content:space-between; width:100%; }
+.voice-inspector .det .ck { justify-content:flex-start; }
+.voice-inspector .det .ly { align-items:stretch; flex-direction:column; }
+.voice-inspector .det .ly-wrap,.voice-inspector .det .ly input,.voice-inspector .vib-cv { width:100%;min-width:0; }
+.voice-inspector .det .vib-row > span { width:35px; }
+.voice-inspector .det .vib-row > em { width:48px; }
+.voice-inspector .det .vib-row > :nth-child(2) { flex:1;min-width:0;width:auto; }
+.voice-inspector .det .vib-block { padding:6px; border-radius:var(--r-md); }
+.voice-side { display:none; }
+@container sing-tools (max-width:895px) {
+  .vocal-editor .voice-side { display:inline-flex; }
+  .vocal-editor .voice-inspector,.vocal-editor .trk { display:none;position:absolute;top:0; bottom:0;z-index:18;width:min(288px,88%); background:var(--surface);box-shadow:var(--shadow-lg); }
+  .vocal-editor .detailsShown .voice-inspector { right:0;display:block; }
+  .vocal-editor .voicesShown .trk { left:0;display:flex; }
+  .vocal-editor .edt-bar > .tag,.vocal-editor .edt-bar > .muted { display:none; }
+}
+@container sing-tools (max-width:725px) {
+  .vocal-editor .choose-voice { max-height:192px;overflow:auto; }
+  .vocal-editor .voice-xport .xtime { display:none; }
+  .vocal-editor .edt-bar .who { max-width:90px; }
+}
 </style>

@@ -715,13 +715,8 @@ function onRangeClick() {
       <div class="vbp-title">
         <Icon name="gear" :size="13" /> {{ t('DiffSinger 推理组件') }}
         <span class="sp" />
-        <button class="btn" :class="{ primary: !ds.enabled }" :disabled="busy"
-                @click="run(() => ds.setEnabled(!ds.enabled))">
-          <Icon :name="ds.enabled ? 'minus' : 'zap'" :size="12" /> {{ ds.enabled ? t('停用模块') : t('启用模块') }}
-        </button>
+        <button class="btn" :disabled="busy || ds.checking" @click="ds.loadStatus(true)">{{ t('刷新') }}</button>
       </div>
-      <p class="muted small">{{ t('停用会保留已下载的组件；未启用时零占用。') }}</p>
-
       <div v-if="ds.enabled" class="vbp-grid">
         <div class="vbp-st" :class="{ ok: ds.depsOk }">
           <b>{{ t('Python 组件') }}</b>
@@ -744,7 +739,7 @@ function onRangeClick() {
         <div class="vbp-st" :class="{ ok: ds.vocoderInstalled }">
           <b>{{ t('声码器') }}</b>
           <p class="muted small">
-            {{ ds.vocoderInstalled ? t('已安装（NSF-HiFiGAN）') : t('未安装（约 55 MB，下载后本地推理）') }}
+            {{ ds.vocoderInstalled ? t('已就绪') : t('请导入声码器或自带声码器的歌手') }}
           </p>
           <!-- 通用声码器选择。★ 只在声库**没自带** dsvocoder 时生效（自带优先）—— 文案里说清，
                否则用户会以为能强行换掉某个声库自带的声码器。 -->

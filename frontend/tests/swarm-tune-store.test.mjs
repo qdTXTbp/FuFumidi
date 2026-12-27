@@ -492,7 +492,7 @@ test('swarm-tune L72: 其它轨的 automation clip 不应让本轨过期', () =>
 });
 
 test('swarm-tune L72: DS vocoder / speaker 与 UTAU renderer / engine 写入 localStorage 并同步后旧渲染应过期', () => {
-  for (const [key, val] of [['fufumidi_ds_vocoder', 'v2'], ['fufumidi_ds_speaker', 'spk2'], ['fufumidi_utau_renderer', 'WORLDLINE-R'], ['fufumidi_utau_engine', 'legacy']]) {
+  for (const [key, val] of [['fufumidi_ds_vocoder_v2', 'v2'], ['fufumidi_ds_speaker_v2', 'spk2'], ['fufumidi_utau_renderer', 'WORLDLINE-R'], ['fufumidi_utau_engine', 'legacy']]) {
     storageMap.clear();
     const { s, tid } = renderedStore();
     // 不先读取 staleRenderIds：改 key 后同步到 store 再首次读取，签名应包含该设置
@@ -509,7 +509,7 @@ test('swarm-tune L72: 改 vibFade 后旧渲染必须过期', () => {
   assert.equal(s.staleRenderIds.includes(tid), true, 'vibFade 未进入音符指纹');
 });
 test('swarm-tune L72: 先读过 staleRenderIds 后本地设置变化，syncRenderEnv 使缓存 getter 失效', () => {
-  for (const [key, val] of [['fufumidi_ds_vocoder', 'v2'], ['fufumidi_ds_speaker', 'spk2'], ['fufumidi_utau_renderer', 'WORLDLINE-R'], ['fufumidi_utau_engine', 'legacy']]) {
+  for (const [key, val] of [['fufumidi_ds_vocoder_v2', 'v2'], ['fufumidi_ds_speaker_v2', 'spk2'], ['fufumidi_utau_renderer', 'WORLDLINE-R'], ['fufumidi_utau_engine', 'legacy']]) {
     storageMap.clear();
     const { s, tid } = renderedStore();
     assert.equal(s.staleRenderIds.includes(tid), false, '初始签名匹配');
@@ -525,7 +525,7 @@ test('swarm-tune L72: setRenderEnv 写 localStorage 并使旧渲染过期，单�
   assert.equal(s.staleRenderIds.includes(tid), false);
   s.setRenderEnv({ utauRenderer: 'WORLDLINE-R' });
   assert.equal(storage.getItem('fufumidi_utau_renderer'), 'WORLDLINE-R');
-  assert.equal(storage.getItem('fufumidi_ds_vocoder'), 'voc-keep', '只改 renderer 不应覆盖 vocoder');
+  assert.equal(storage.getItem('fufumidi_ds_vocoder_v2'), 'voc-keep', '只改 renderer 不应覆盖 vocoder');
   assert.equal(s.renderEnv.utauRenderer, 'WORLDLINE-R');
   assert.equal(s.staleRenderIds.includes(tid), true, 'setRenderEnv 后旧渲染应立刻显示过期');
 });
@@ -1016,6 +1016,7 @@ test('A/B export, replacement URLs and adopted audio follow the same selected ta
 
 // Exercise actual <script setup> handlers without mounting Electron or opening an audio device.
 function singerControls(scope, names) {
+  scope = { deck: { value: null }, ...scope };
   const { parse, compileScript } = requireFromFront('vue/compiler-sfc');
   const filename = path.join(FRONT, 'src/views/ViewSing.vue');
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
@@ -1089,4 +1090,51 @@ test('play on A never auto-renders a stale B or overwrites A for another pending
   }, ['tplay']);
   await ui.tplay();
   assert.equal(transport.playing, true);
+});
+
+test('vocal edition isolates obsolete bindings, preserves the score and never writes to the old path', () => {
+  const s = freshStore();
+  const old = s.activeTrack;
+  old.engine = 'diffsinger';
+  old.singer = 'old/location';
+  old.singerName = 'old bank';
+  old.notes = [makeNote('first', 2, 1, 61, 'na')];
+  old.notes[0].vibrato = true;
+  old.pitchCurve = [{ beat: 2, cents: -25 }];
+  const json = s.projectSnapshot().json;
+  delete json.tracks[0].vocalEdition;
+  const before = JSON.stringify(json);
+  const filePath = 'test.old.fufumidi';
+  assert.equal(s.applyProjectData({ json, filePath }), '');
+  assert.equal(JSON.stringify(json), before);
+  assert.equal(s.originalProject, filePath);
+  assert.equal(s.projectPath, '');
+  assert.equal(s.activeTrack.engine, 'formant');
+  assert.equal(s.activeTrack.singer, '');
+  assert.equal(s.activeTrack.notes[0].lyric, 'na');
+  assert.equal(s.activeTrack.notes[0].pitch, 61);
+  assert.equal(s.activeTrack.notes[0].vibrato, false);
+  assert.deepEqual(s.activeTrack.pitchCurve, []);
+  s.patchTrack(s.activeTrackId, { singer: 'fuform:reed' });
+  const saved = s.projectSnapshot().json;
+  assert.equal(saved.tracks[0].vocalEdition, 2);
+  const target = freshStore();
+  assert.equal(target.applyProjectData({ json: saved, filePath: 'new.fufumidi' }), '');
+  assert.equal(target.originalProject, '');
+  assert.equal(target.projectPath, 'new.fufumidi');
+  assert.equal(target.activeTrack.singer, 'fuform:reed');
+});
+
+test('formant audition preserves long notes and sends only the selected phrase', async () => {
+  const s = freshStore();
+  s.patchTrack(s.activeTrackId, { engine: 'formant', singer: 'fuform:silk' });
+  const tr = s.activeTrack;
+  tr.notes = [makeNote('a', 1, 2, 60), makeNote('b', 4, 20, 61)];
+  await s.auditionPhrase({ ...tr, notes: [tr.notes[1]] }, 4, 10.1);
+  const request = engineCalls.at(-1);
+  assert.equal(request.voicebank, 'fuform:silk');
+  assert.equal(request.notes.length, 1);
+  assert.equal(request.notes[0].durBeat, 20);
+  assert.equal(request.notes[0].startBeat, 0);
+  assert.equal(s.busy, false);
 });

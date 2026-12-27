@@ -1,11 +1,7 @@
 <script setup>
 // DiffSinger 声库目录（资源中心 · 模型管理 → DiffSinger）
 // ------------------------------------------------------------
-// 数据源：作者 GitHub 发布页 + ModelScope aihobbyist/ACG-DiffSinger-VoiceDB
-//   - 清单由 scripts/diffsinger-ms/sync.mjs 从官方 API 抽取，完整列出、不遗漏；
-//   - 分组：作品（原神 / 崩坏：星穹铁道）→ 目录（地区 / 部分）→ 角色；
-//   - 搜索：模型名称 / 分类 / 说明 全字段匹配；筛选：作品 + 目录 + 状态；
-//   - 下载：直连 ModelScope 官方地址（全球同源），完成后自动解压注册。
+// 只从作者主页下载，清单和校验值由主进程提供。
 import { ref, reactive, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
@@ -149,7 +145,7 @@ const filteredWorks = computed(() => {
         if (!q) return true;
         const keyed = { ...m, id: dsId(m) };
         const words = [m.name, m.category, m.desc, m.work, m.lang, m.author, m.license,
-          m.registryId ? 'GitHub' : 'ModelScope', displayName('ds', keyed), authorOf('ds', keyed), ...tagsOf('ds', keyed)]
+          'Hugging Face', displayName('ds', keyed), authorOf('ds', keyed), ...tagsOf('ds', keyed)]
           .join(' ').toLowerCase();
         return q.split(/\s+/).every(term => words.includes(term));
       });
@@ -194,44 +190,18 @@ async function refreshAll() {
 }
 
 async function startDownload(m) {
-  if (m.registryId) {
-    if (isBusy(m.name)) return;
-    const msg = await ds.downloadVoicebank(m.registryId);
-    if (msg) toast(msg, 'warn');
-    await refreshAll();
-    return;
-  }
-  if (!bridge || !bridge.diffsingerMsDownload) return;
-  if (m.placeholder) { toast(t('该声库上游尚未上传权重，暂不可下载'), 'warn'); return; }
-  if (isBusy(m.name)) return;
-  ds.initMsProgress();
-  // ★ 写 store（本地 prog 由 watch 镜像）—— 组件卸载后进度仍在
-  ds.msSet(m.name, { active: true, percent: 0, received: 0, total: m.size || 0, error: '', done: false, phase: 'download' });
-  bridge.diffsingerMsDownload({ name: m.name, path: m.path }).then((r) => {
-    if (r && r.ok) {
-      ds.msSet(m.name, { active: false, percent: 100, done: true, received: 0, total: 0, error: '', phase: 'done' });
-      toast(t('已安装：') + m.name, 'ok');
-      refreshAll();
-    } else if (r && r.canceled) {
-      ds.msSet(m.name, { active: false, percent: 0, done: false, received: 0, total: 0, error: '', phase: 'canceled' });
-    } else {
-      const msg = (r && r.error) || t('下载失败');
-      ds.msSet(m.name, { active: false, percent: 0, done: false, received: 0, total: 0, error: msg, phase: 'error' });
-      toast(msg, 'warn');
-    }
-  }).catch((e) => {
-    ds.msSet(m.name, { active: false, percent: 0, done: false, received: 0, total: 0, error: String((e && e.message) || e), phase: 'error' });
-  });
+  if (!m.registryId || isBusy(m.name)) return;
+  if (!await app.confirmDialog({ title: m.name, msg: t(m.license) + '\n' + t('从作者主页下载') + ' · ' + human(m.size) })) return;
+  const msg = await ds.downloadVoicebank(m.registryId);
+  if (msg) toast(msg, 'warn');
+  await refreshAll();
 }
 function cancelDownload(m) {
-  if (m.registryId) return ds.cancelVoicebankDownload(m.registryId);
-  if (bridge && bridge.diffsingerMsCancelDownload) bridge.diffsingerMsCancelDownload(m.name);
+  return ds.cancelVoicebankDownload(m.registryId);
 }
 
 /** 把 store 里的进度镜像到本地（切页签回来立刻能看到真实进度） */
 function syncFromStore() {
-  for (const k of Object.keys(ds.msProgress)) prog[k] = ds.msProgress[k];
-  for (const k of Object.keys(prog)) if (!(k in ds.msProgress)) delete prog[k];
   for (const work of works.value) for (const cat of work.categories) for (const m of cat.models) {
     const state = m.registryId && ds.vbProgress[m.registryId];
     if (state) prog[m.name] = { ...state, active: !state.done };
@@ -303,7 +273,7 @@ async function addVoice(m) {
   const name = displayName('ds', m);
   const id = singerStore.addTrack('diffsinger');
   singerStore.patchTrack(id, { singer: m.dir, singerName: name, name });
-  app.setView('utau');
+  app.setView('singer');
   await singerStore.loadBanks();
 }
 async function installRuntime() {
@@ -316,9 +286,8 @@ async function installRuntime() {
 let stopWatch = null;
 onMounted(async () => {
   // ★ 订阅在 store 里（幂等），组件只做镜像 —— 组件卸载不再让进度"消失"
-  ds.initMsProgress();
   syncFromStore();
-  stopWatch = watch([() => ds.msProgress, () => ds.vbProgress, works], syncFromStore);
+  stopWatch = watch([() => ds.vbProgress, works], syncFromStore);
   await Promise.all([refresh(), ds.loadStatus(), ds.loadVocoders()]);
 });
 onBeforeUnmount(() => { if (stopWatch) { try { stopWatch(); } catch (e) {} stopWatch = null; } });
@@ -338,7 +307,7 @@ onActivated(() => { if (!loading.value) refresh(); });
         <small v-if="ds.runtimeError" role="alert">{{ ds.runtimeError }}</small>
       </div>
       <button v-if="ds.runtimeInstalling" class="btn sm" @click="ds.cancelRuntimeInstall()">{{ t('取消') }}</button>
-      <button v-else-if="!ds.ready" class="btn sm primary" :disabled="ds.checking" @click="installRuntime">
+      <button v-else-if="!ds.depsOk" class="btn sm primary" :disabled="ds.checking" @click="installRuntime">
         {{ ds.enabled ? t('安装缺失组件') : t('启用 DiffSinger') }}
       </button>
       <button class="btn sm ghost" @click="app.setView('banks')">{{ t('声库管理') }}</button>
@@ -349,9 +318,7 @@ onActivated(() => { if (!loading.value) refresh(); });
       <div class="ds-src-txt">
         <b>{{ t('DiffSinger 声库目录') }}</b>
         <small>
-          {{ t('来源') }}：GitHub · {{ t('授权见各声库') }} / ModelScope ·
-          {{ data && data.author ? data.author : '@红血球AE3803' }} ·
-          {{ data && data.license ? data.license : 'CC-BY-NC-4.0' }} ·
+          Hugging Face · {{ data?.author }} ·
           {{ t('共') }} {{ stats.total }} {{ t('个声库，其中可用') }} {{ stats.available }} {{ t('个') }}
           <template v-if="stats.placeholder"> · {{ stats.placeholder }} {{ t('个上游占位待发布') }}</template>
         </small>
@@ -438,6 +405,7 @@ onActivated(() => { if (!loading.value) refresh(); });
               <div class="ds-desc">{{ m.registryId ? t(m.desc) : m.desc }}</div>
               <div v-if="m.registryId" class="ds-license">
                 {{ t(m.license) }}
+                <button type="button" class="ds-btn re" @click="bridge.openExternal('https://chiaki.ch/en/character/chiaki')">{{ t('授权条款') }}</button>
                 <button type="button" class="ds-btn re" @click="bridge.openExternal(m.url)">{{ t('打开来源') }}</button>
               </div>
               <div class="ds-catline" v-if="authorOf('ds', m) || tagsOf('ds', m).length">

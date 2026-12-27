@@ -109,49 +109,33 @@ test('a broken dependency never replaces the old vocoder, valid alternatives coe
   assert.equal(fs.readFileSync(old, 'utf8'), 'test');
 });
 
-test('author downloads retain rights information, installed paths and the complete ModelScope list', async t => {
+test('new vocal edition only offers the author bank, retaining local data and explicit terms', async t => {
   const { run } = setup(t);
-  const src = require('../main/diffsinger-ms-catalog');
   const manual = put('Ria/readme.txt', 'keep');
-  put('Ria_2/dsconfig.yaml', 'acoustic: ria.onnx');
-  put('Ria_2/ria.onnx');
+  put('CHiAKi-1.8.3_2/dsconfig.yaml', 'acoustic: files/acoustic.onnx');
+  put('CHiAKi-1.8.3_2/files/acoustic.onnx');
   const catalog = await run('diffsinger:msCatalog');
   assert.equal(catalog.ok, true, catalog.error);
   const banks = catalog.works.flatMap(w => w.categories.flatMap(c => c.models));
-  const ria = banks.find(m => m.registryId === 'ria_multi_dict');
-  const original = banks.filter(m => !m.registryId);
-  assert.equal(original.length, src.STATS.total);
-  assert.equal(catalog.stats.total, banks.length);
-  assert.equal(catalog.stats.available, src.STATS.available + 1);
-  assert.equal(catalog.stats.placeholder, src.STATS.placeholder);
-  assert.equal(ria.url, 'https://github.com/RibosomeK/RiaDiffSinger');
-  assert.match(ria.license, /RVC/);
-  assert.match(ria.lang, /粤语/);
-  assert.equal(ria.dir, path.join(root, 'Ria_2'));
-  const result = await run('diffsinger:downloadVoicebank', ria.registryId);
+  assert.deepEqual(banks.map(b => b.registryId), ['chiaki_183']);
+  assert.equal(catalog.stats.total, 1);
+  assert.equal(catalog.stats.available, 1);
+  const [voice] = banks;
+  assert.equal(voice.url, 'https://huggingface.co/chiakic/chiaki-diffsinger');
+  assert.match(voice.license, /署名/);
+  assert.equal(voice.dir, path.join(root, 'CHiAKi-1.8.3_2'));
+  const result = await run('diffsinger:downloadVoicebank', voice.registryId);
   assert.equal(result.existed, true);
-  assert.equal(result.dir, ria.dir);
+  assert.equal(result.dir, voice.dir);
+  assert.equal((await run('diffsinger:downloadVoicebank', 'ria_multi_dict')).ok, false);
+  assert.equal((await run('diffsinger:msDownload', { path: 'old', name: '..' })).ok, false);
   assert.equal(fs.readFileSync(manual, 'utf8'), 'keep');
-  assert.equal((await run('diffsinger:msDownload', { path: original[0].path, name: '..' })).ok, false);
 });
 
-test('Worldline v11 readiness requires its configured ONNX, not a marker or unrelated bytes', async t => {
+test('retiring the Worldline v11 model leaves installed user files alone', async t => {
   const { run } = setup(t);
-  const item = async () => (await run('model:list')).find(m => m.runtime === 'worldline-r11');
-  const dir = 'hnsep/hnsep_240512/';
-  const initial = await item();
-  assert.equal(initial.exists, false);
-  assert.equal(initial.needsRepair, undefined);
-  put(dir + 'hnsep.yaml', 'model: "nested/quality.onnx"');
-  fs.truncateSync(put(dir + 'other.onnx'), 55000000);
-  assert.equal((await item()).needsRepair, true);
-  const weight = put(dir + 'nested/quality.onnx');
-  assert.equal((await item()).exists, false);
-  fs.truncateSync(weight, 55000000);
-  assert.equal((await item()).exists, true);
-  const res = await run('model:download', 'hnsep_240512');
-  assert.equal(res.existed, true);
-  put(dir + 'hnsep.yaml', 'model: ../outside.onnx');
-  fs.truncateSync(put('hnsep/outside.onnx'), 55000000);
-  assert.equal((await item()).exists, false);
+  const file = put('hnsep/hnsep_240512/hnsep.yaml', 'model: old.onnx');
+  assert.equal((await run('model:list')).some(m => m.runtime === 'worldline-r11'), false);
+  assert.equal((await run('model:download', 'hnsep_240512')).ok, false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'model: old.onnx');
 });
