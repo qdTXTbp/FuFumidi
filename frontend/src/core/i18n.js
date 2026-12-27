@@ -20,6 +20,11 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "上一组歌单": "Previous albums",
+  "下一组歌单": "Next albums",
+  "工作模式": "Work mode",
+  "退出工作模式": "Exit work mode",
+  "工程播放": "Project playback",
   "歌词轨高度": "Lyrics lane height",
   "拖动调整歌词轨高度，双击还原": "Drag to resize the lyrics lane. Double-click to reset.",
   "歌词已变化，请重新选择": "Lyrics changed. Please reselect the line.",
