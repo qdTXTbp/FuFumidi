@@ -230,6 +230,79 @@ def replace_drum_track(data, hits):
     return out.getvalue()
 
 
+def _decay_artifacts(notes, clock, ev):
+    """Identify implausible bursts or stuck chord retriggers in the last release.
+
+    Never raise the audibility threshold: quiet accompaniment and isolated notes
+    can be genuine. Only inspect the last 1.5 s of activity, and require both a
+    measured fade and at least 200 ms of silence after it.
+    """
+    import numpy as np
+
+    if len(notes) < 10:
+        return set()
+    active = ev.level > ev.floor
+    end = len(active) - int(np.argmax(active[::-1]))
+    if len(active) - end < ev.hz // 5:
+        return set()
+    final = end / ev.hz
+
+    def fading(sec):
+        # Compare each 50 ms band's peak to the previous bin. Offset the bins
+        # to include a slightly early attack in the first candidate bin.
+        step = ev.hz // 20
+        first = round(sec * ev.hz) - step - round(.015 * ev.hz)
+        if first < 0:
+            return False
+        block = ev.env[first:end+step]
+        peaks = block[:len(block)//step*step].reshape(-1, step, 4).max(axis=1)
+        if len(peaks) < 3 or min(peaks[0].max(), peaks[1].max()) < 32 * ev.floor:
+            return False
+        if np.any(peaks[1:] > 1.35 * np.maximum(peaks[:-1], ev.floor * .5)):
+            return False
+        # An abrupt cut to silence is not a natural release.
+        tail = ev.level[first+step:end]
+        return np.count_nonzero((tail > ev.floor) & (tail < .4 * peaks[0].max())) >= ev.hz * .06
+
+    groups = defaultdict(list)
+    for ti, on, off, program in reversed(notes):
+        sec = clock.seconds(on[0])
+        if sec < final - 1.5:
+            break
+        if sec <= final + .025:
+            msg = on[1]
+            groups[on[0]].append(((ti, msg.channel, program, msg.note), clock.seconds(off[0]) - sec, id(on)))
+
+    remove, runs = set(), defaultdict(list)
+    for tick, group in sorted(groups.items()):
+        sec = clock.seconds(tick)
+        # Many simultaneous pitches lasting only a few decoder frames.
+        flash = [(key[-1], ref) for key, dur, ref in group if 0 < dur <= .025]
+        if (len(flash) >= 16 and len({pitch for pitch, _ in flash}) >= 12
+                and final - sec <= .45 and fading(sec)):
+            remove.update(ref for _, ref in flash)
+        # Keep single voices, percussion rolls and sustained notes out of
+        # consideration even when they coincide with a suspicious chord.
+        chord = [(key, dur, ref) for key, dur, ref in group if key[1] != 9 and .04 <= dur <= .2]
+        if len({key[-1] for key, _, _ in chord}) >= 2:
+            runs[tuple(sorted(key for key, _, _ in chord))].append((sec, chord))
+
+    for run in runs.values():
+        if len(run) < 5 or final - run[-1][0] > .2:
+            continue
+        gaps = [b[0] - a[0] for a, b in zip(run, run[1:])]
+        if max(gaps) > 1.25 * min(gaps):
+            continue
+        # Require lockstep note-offs right at the next onset, including
+        # consistent duration for the last chord.
+        if any(abs(dur - gap) > .015 for (_, chord), gap in zip(run, gaps + gaps[-1:])
+               for _, dur, _ in chord):
+            continue
+        if fading(run[0][0]):
+            remove.update(ref for _, chord in run for _, _, ref in chord)
+    return remove
+
+
 def refine(data, source, params, log=None, infer=None):
     import mido
     import numpy as np
@@ -276,10 +349,12 @@ def refine(data, source, params, log=None, infer=None):
             if msg.type in ("control_change", "program_change", "pitchwheel"):
                 fences[ti, msg.channel].append(t)
     prior = {}
-    for ti, on, off, program in sorted(notes, key=lambda n: n[1][0]):
+    notes.sort(key=lambda n: n[1][0])
+    artifacts = _decay_artifacts(notes, clock, ev) if trim else set()
+    for ti, on, off, program in notes:
         t, msg = on
         start = clock.seconds(t)
-        if start >= ev.duration or (trim and not ev.audible(start)):
+        if start >= ev.duration or (trim and (id(on) in artifacts or not ev.audible(start))):
             discarded.update((id(on), id(off)))
             continue
         drum = msg.channel == 9
