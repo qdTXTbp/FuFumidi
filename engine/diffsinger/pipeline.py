@@ -141,6 +141,41 @@ def _place_render(samples, sr, phrase, warnings):
     return samples, phoneme_timing(aligned, len(samples) * 1000 / sr)
 
 
+def _protect_output(samples, sr):
+    """Suppress only edge steps and overrange PCM. Never raise a quiet take."""
+    import numpy as np
+    audio = np.asarray(samples)
+    if not audio.size:
+        return samples
+    if audio.ndim != 1:
+        raise RenderError('渲染音频无效')
+    # Avoid a temporary abs() array the size of a full song.
+    lo, hi = float(audio.min()), float(audio.max())
+    if not math.isfinite(lo) or not math.isfinite(hi):
+        raise RenderError('渲染音频中包含无效采样')
+    peak = max(abs(lo), abs(hi))
+    # At beat zero the timeline can cut into a leading consonant. Do not
+    # shift any time, touch the interior, or fade normal near-silent edges.
+    ramp = min(audio.size // 2, round(.002 * sr))
+    first = ramp >= 2 and abs(audio[0]) > .001
+    last = ramp >= 2 and abs(audio[-1]) > .001
+    if not first and not last and peak <= 1:
+        return samples
+    # The phrase-cache arrays can be read-only and reused by A/B playback.
+    audio = audio.astype(np.result_type(audio.dtype, np.float32), copy=True)
+    if first or last:
+        fade = .5 - .5 * np.cos(np.linspace(0., np.pi, ramp))
+        if first:
+            audio[:ramp] *= fade
+        if last:
+            audio[-ramp:] *= fade[::-1]
+        if peak > 1:
+            peak = max(abs(float(audio.min())), abs(float(audio.max())))
+    if peak > 1:
+        audio *= .98 / peak
+    return audio
+
+
 def render_phrase(cfg: Dict, on_progress=None,
                   axis=None, project=None) -> Dict:
     """渲染入口。`cfg` 的键与旧实现一致（见模块 docstring）。"""
@@ -247,6 +282,8 @@ def render_phrase(cfg: Dict, on_progress=None,
         samples, sr = preview[:2]
 
     samples, timing = _place_render(samples, sr, phrase, warnings)
+    if not cfg.get('raw_output'):
+        samples = _protect_output(samples, sr)
 
     out = cfg.get('out')
     if out:
@@ -299,6 +336,45 @@ def _track_pitd_curve(project, pitch_curve):
     pts.sort()
     return UCurve(xs=[x for x, _ in pts], ys=[y for _, y in pts],
                   abbr='pitd', descriptor=project.expressions.get('pitd'))
+
+
+def _parameter(value, default, low, high):
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return min(high, max(low, value))
+
+
+def _note_expression(note, data):
+    """Transfer editor controls to the actual acoustic-input path."""
+    note.tuning = round(_parameter(data.get('pitchOffset'), 0, -100, 100))
+    offsets = {}
+    for override in data.get('phonemeOverrides') or []:
+        if not isinstance(override, dict):
+            continue
+        i = override.get('index')
+        if isinstance(i, int) and not isinstance(i, bool) and i >= 0:
+            offsets[i] = _parameter(override.get('offset'), 0, -2000, 2000)
+    note._app_offsets_ms = offsets
+    if not data.get('vibrato'):
+        return
+    depth = _parameter(data.get('vibDepth'), 35, 0, 100)
+    hz = _parameter(data.get('vibFreq'), 5.5, 0, 12)
+    if not depth or not hz:
+        return
+    # The editor's fade is a fraction. Imported projects can store percent.
+    # Use a snapshot to retain sub-5-cent and sub-2-Hz settings that the
+    # interactive OpenUtau controls would clamp.
+    from singing.openutau.pipeline_source import VibratoSource
+    fade = _parameter(data.get('vibFade'), 0, 0, 100)
+    if fade <= 1:
+        fade *= 100
+    note.vibrato = VibratoSource(
+        length=100, period=1000 / hz, depth=depth,
+        vib_in=_parameter(data.get('vibIn'), fade, 0, 100),
+        vib_out=_parameter(data.get('vibOut'), fade, 0, 100),
+        shift=_parameter(data.get('vibShift'), 0, -100, 100),
+        drift=_parameter(data.get('vibDrift'), 0, -100, 100),
+    )
 
 
 def _make_axis(cfg: Dict, notes: Sequence[Dict]):
@@ -355,10 +431,11 @@ def _make_axis(cfg: Dict, notes: Sequence[Dict]):
         part.notes.append(UNote(
             position=max(0, pos), duration=max(1, dur),
             tone=int(n.get('tone') if n.get('tone') is not None
-                     else (n.get('pitch') or 60)),
+                     else (n.get('pitch') if n.get('pitch') is not None else 60)),
             lyric=str(n.get('lyric') or ''),
         ))
         part.notes[-1]._app_index = note_i
+        _note_expression(part.notes[-1], n)
     part.notes.sort(key=lambda x: x.position)
     part.notes[-1].next = None
     part.duration = max(x.position + x.duration for x in part.notes)

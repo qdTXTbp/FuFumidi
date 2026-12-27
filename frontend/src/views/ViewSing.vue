@@ -24,9 +24,10 @@ import { recordExport } from '../core/export_history.js';
 import { takeProjectImport } from '../core/project_import_queue.js';
 import { fitMenu } from '../core/menu.js';
 import { canExtendLyric, singingMark, splitSingingMarks } from '../core/openutau_lyrics.js';
-import { ENGINES, LANGUAGES, useSingerStore } from '../stores/singer';
+import { ENGINES, LANGUAGES, makeNote, useSingerStore } from '../stores/singer';
 import { useAppStore } from '../stores/app';
 import { saveWavBlocks, wavSource } from '../core/wav_export.js';
+import { protectMix, RENDER_STEPS, diagnosticLyric } from '../core/singer_quality.js';
 import { createStudio } from '../core/studio_project.js';
 import { syncVocalClock } from '../core/studio_link.js';
 import { studioMidiLane, clearStudioMix } from '../core/studio_mix.js';
@@ -1650,6 +1651,22 @@ function tokenizePlainLyrics(s: string, mode: LyricMode): string[] {
 }
 const lyricTokens = computed(() => tokenizeLyrics(lyricDlg.value?.text || '', lyricDlg.value?.mode || 'auto'));
 
+async function startNote() {
+  const track = tr.value;
+  if (!track?.singer || track.kind !== 'voice' || track.notes.length || store.busy) return;
+  const note = { ...makeNote(track, 0, 62), lyric: diagnosticLyric(track.language), durBeat: 1.5 };
+  store.pushUndo();
+  store.patchTrack(track.id, { notes: [note] });
+  store.select(note.id);
+  await openVocalEditor(true);
+}
+function fillPhrase(ids: string[]) {
+  if (!ids.length || store.busy) return;
+  deck.value?.stop();
+  transport.pause();
+  store.selectMany(ids);
+  openLyricDialog();
+}
 function openLyricDialog(prefill = '') {
   if (!selNotes.value.length) {
     sayErr(t('先选中音符再填词'), t('在卷帘里框选，或先按 Ctrl+A 全选。'));
@@ -2203,12 +2220,12 @@ function onAutoCurveCommit(pts: { beat: number; value: number }[]) {
 }
 /* ---------------- 颤音包络预览（M6b，计划书 §4.2） ----------------
    画的是这个音的颤音包络：振幅按 淡入(vibFade) 渐入、中间保持、末尾同样渐出，
-   频率 vibFreq 是「每拍几次」—— 图上按音的时值 durBeat 换算成实际波数，所见即所听。 */
+   vibFreq 单位为 Hz，时长按变速表换算为秒。 */
 const vibCv = ref<HTMLCanvasElement | null>(null);
 function vibVal(k: 'vibDepth' | 'vibFreq' | 'vibFade'): number {
   const n = sel.value ? Number((sel.value as any)[k]) : NaN;
-  if (Number.isFinite(n)) return n;
-  return k === 'vibDepth' ? 35 : (k === 'vibFreq' ? 5.5 : 0.25);
+  if (Number.isFinite(n)) return k === 'vibFade' && n > 1 ? n / 100 : n;
+  return k === 'vibDepth' ? 35 : (k === 'vibFreq' ? 5.5 : 0);
 }
 function drawVib() {
   const cv = vibCv.value; if (!cv) return;
@@ -2229,21 +2246,31 @@ function drawVib() {
   const depth = Math.max(0, Math.min(100, vibVal('vibDepth'))) / 100;
   const freq = Math.max(0, vibVal('vibFreq'));
   const fade = Math.max(0, Math.min(0.9, vibVal('vibFade')));
-  const dur = Math.max(0.125, Number(sel.value.durBeat) || 1);
-  const cycles = Math.max(0.5, freq * dur);
+  const note = sel.value;
+  const start = Number(note.startBeat) || 0;
+  const dur = Number(note.durBeat) || 1;
+  const clock = projectClock.value;
+  const seconds = clock(start + dur) - clock(start);
+  const fadeIn = note.vibIn == null ? fade : note.vibIn / 100;
+  const fadeOut = note.vibOut == null ? fade : note.vibOut / 100;
+  const shift = (note.vibShift || 0) / 100;
+  const drift = (note.vibDrift || 0) / 100;
   const amp = (h / 2 - 4) * depth;
   g.strokeStyle = css('--accent', '#ff5530'); g.lineWidth = 1.6; g.beginPath();
   for (let i = 0; i <= 200; i++) {
     const x = (i / 200) * w;
     // 淡入 / 淡出（两端各按 fade 比例）
-    const k = i / 200;
-    const env = Math.min(1, fade > 0 ? k / fade : 1, fade > 0 ? (1 - k) / fade : 1);
-    const y = h / 2 - Math.sin(k * cycles * Math.PI * 2) * amp * Math.max(0, env);
+    const elapsed = clock(start + i / 200 * dur) - clock(start);
+    const k = elapsed / Math.max(.0001, seconds);
+    const env = Math.min(1, fadeIn > 0 ? k / fadeIn : 1, fadeOut > 0 ? (1 - k) / fadeOut : 1);
+    const value = freq ? Math.sin((elapsed * freq + shift) * Math.PI * 2) + drift : 0;
+    const y = h / 2 - value * amp * Math.max(0, env);
     if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
   }
   g.stroke();
 }
-watch([() => (sel.value ? sel.value.id : ''), () => vibVal('vibDepth'), () => vibVal('vibFreq'), () => vibVal('vibFade'), () => (sel.value ? sel.value.vibrato : false) || false],
+watch([projectClock, () => sel.value?.startBeat, () => sel.value?.durBeat, () => sel.value?.vibIn, () => sel.value?.vibOut,
+  () => sel.value?.vibShift, () => sel.value?.vibDrift, () => sel.value?.id, () => vibVal('vibDepth'), () => vibVal('vibFreq'), () => vibVal('vibFade'), () => sel.value?.vibrato],
   () => { nextTick(drawVib); }, { immediate: true });
 function curveSet(i, e) {
   const t0 = tr.value;
@@ -2328,6 +2355,21 @@ async function doSaveStems() {
 const mixBusy = ref(false);
 const mixProgress = ref(0);
 
+async function exportMaster() {
+  if (tpending.value || mixBusy.value || store.busy || projectBusy.value) return;
+  const missing = store.tracks.filter(x => x.kind === 'voice' && !x.muted && x.notes.length &&
+    (!x.singer || brokenBank(x, store.bankLinks)));
+  if (missing.length) {
+    sayErr(t('请先选择歌手'), missing.map(x => x.name || x.id).join('、'));
+    return;
+  }
+  deck.value?.stop();
+  transport.pause();
+  const err = await store.renderAll(false, { full: true, audibleOnly: true });
+  if (err) { sayErr(err); return; }
+  await doSave();
+}
+
 async function doSave() {
   if (mixBusy.value || store.busy || projectBusy.value) return;
   const voices = store.tracks.filter(x => x.kind === 'voice' && !x.muted && x.notes.length);
@@ -2361,6 +2403,7 @@ async function doSave() {
       if (err) { sayErr(err); return; }
       const rendered = await transport.renderOffline({ sampleRate: store.sampleRate });
       if (!rendered) { sayErr(t('混音失败'), t('先渲染一次，或导入一个伴奏。')); return; }
+      if (store.protectOutput) protectMix(rendered);
       audio = rendered;
     }
     const source = wavSource(audio);
@@ -2940,7 +2983,14 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <SingerChoices compact @manage="setTab('training')" />
         <button type="button" class="btn sm quick-start" @click="setTab('training')">{{ t('起步模板') }} · DiffSinger</button>
       </div>
-      <PhraseDeck ref="deck" :visible="tab === 'editor'" :playing="tplaying" @jump="focusPhrase" @before-play="transport.pause()" />
+      <div v-else-if="tab === 'editor' && tr?.kind === 'voice' && tr.singer && !tr.notes.length" class="choose-voice">
+        <button type="button" class="btn sm primary" data-guide="sing-check-note"
+          :disabled="store.busy || projectBusy || busyImport" @click="startNote">{{ t('添加单音并试唱') }}</button>
+        <button type="button" class="btn sm" :disabled="store.busy || projectBusy || busyImport"
+          @click="importMidi">{{ t('导入 MIDI') }}</button>
+      </div>
+      <PhraseDeck ref="deck" :visible="tab === 'editor'" :playing="tplaying" :locked="tpending || mixBusy || projectBusy"
+        @jump="focusPhrase" @before-play="transport.pause()" @lyrics="fillPhrase" @export="exportMaster" />
       <!-- 渲染进行中：进度条 + 分条文案 + 取消入口（不然长曲只能干等） -->
       <div v-if="store.busy" class="edt-prog-wrap">
         <div class="edt-prog"><i :style="{ transform: 'scaleX(' + ((store.progress) / 100) + ')' }" /></div>
@@ -2995,8 +3045,12 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <template v-if="isDs">
             <label>{{ t('深度') }}<input type="number" step="0.05" min="0" max="1" :value="tr.depth ?? 1"
               @change="store.pushUndo(); store.patchTrack(tr.id, { depth: nval($event, 1) })" /></label>
-            <label>{{ t('采样步数') }}<input type="number" min="1" :value="tr.steps ?? 20"
-              @change="store.pushUndo(); store.patchTrack(tr.id, { steps: nval($event, 20) })" /></label>
+            <label>{{ t('采样步数') }}<input type="number" min="1" :value="tr.steps ?? RENDER_STEPS"
+              @change="store.pushUndo(); store.patchTrack(tr.id, { steps: Math.max(1, Math.round(nval($event, RENDER_STEPS))) })" /></label>
+            <label><input type="checkbox" v-model="store.levelAuditions" /> {{ t('试听均衡') }}</label>
+            <label :title="t('保护首尾与过载，原始分轨除外')">
+              <input type="checkbox" v-model="store.protectOutput" :disabled="store.busy || mixBusy" /> {{ t('防爆音') }}
+            </label>
           </template>
           <label>{{ t('BPM') }}<input type="number" min="1" :value="store.bpm"
             @change="store.bpm = nval($event, 120)" /></label>
@@ -3529,7 +3583,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <NumSlider :model-value="vibVal('vibFreq')" @update:model-value="v => { store.updateNote(sel.id, { vibFreq: v }) }" :min="0" :max="12" :step="0.1" :disabled="!sel.vibrato" :input-width="68" no-input />
             <em>{{ Number(vibVal('vibFreq')).toFixed(1) }} Hz</em></label>
           <label class="vib-row"><span>{{ t('淡入') }}</span>
-            <NumSlider :model-value="vibVal('vibFade')" @update:model-value="v => { store.updateNote(sel.id, { vibFade: v }) }" :min="0" :max="0.9" :step="0.05" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <NumSlider :model-value="vibVal('vibFade')" @update:model-value="v => { store.updateNote(sel.id, { vibFade: v, vibIn: undefined, vibOut: undefined }) }" :min="0" :max="0.9" :step="0.05" :disabled="!sel.vibrato" :input-width="68" no-input />
             <em>{{ Math.round(Number(vibVal('vibFade')) * 100) }}%</em></label>
           <canvas ref="vibCv" class="vib-cv" height="46"></canvas>
         </div>

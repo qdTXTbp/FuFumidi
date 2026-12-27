@@ -367,8 +367,32 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
                          index=ph - note_ph_index[wi])
             u._note_end_tick = word[-1].position + word[-1].duration
             result.append(u)
+    offsets = {n[0]._app_index: n[0]._app_offsets_ms for n in notes
+               if n and getattr(n[0], '_app_offsets_ms', None)}
+    if offsets:
+        _apply_offsets(result, offsets, axis)
     _finalize_durations(result, axis)
     return result
+
+
+def _apply_offsets(phones, offsets, axis):
+    """Apply explicit millisecond edits in score order, before cutting durations."""
+    for i, phone in enumerate(phones):
+        delta = offsets.get(phone._app_index, {}).get(phone.index, 0)
+        if not delta:
+            continue
+        target = axis.ms_pos_to_tick_pos(axis.tick_pos_to_ms_pos(phone.position) + delta)
+        # Keep at least one tick for each neighbour, including the next
+        # consonant which can start before the written note boundary.
+        last = phone._note_end_tick - 1
+        if i + 1 < len(phones):
+            last = min(last, phones[i + 1].position - 1)
+        if i:
+            first = phones[i - 1].position + 1
+            if first > last:
+                continue
+            target = max(first, target)
+        phone.position = min(last, target)
 
 
 def _i64_2d(values: Sequence[int]):

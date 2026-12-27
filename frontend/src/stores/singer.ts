@@ -22,6 +22,7 @@ import { rememberTiming } from '../core/phoneme_timing.js';
 import { phraseClock, phraseWindow } from '../core/phrase_assist.js';
 import { importVocalScore } from '../core/vocal_edition.js';
 import { parseWav } from '../core/phrase_render.js';
+import { auditionWindow } from '../core/singer_quality.js';
 import {
   curveOf, normalizeCurve, normalizeCurves, targetsFor,
 } from '../core/track_automation.js';
@@ -454,7 +455,7 @@ function noteSignature(notes: any[]): string {
  * synthesized audio (singer, depth/steps, curves, tempo ...).
  * Without this, changing the singer or depth left the old render looking current.
  */
-function renderSignature(track: any, ctx: { bpm?: number; tempoMap?: any[]; sampleNote?: string; automationClips?: any[]; device?: string; renderEnv?: RenderEnv; bankLinks?: Record<string, BankCheck> } = {}): string {
+function renderSignature(track: any, ctx: { bpm?: number; tempoMap?: any[]; sampleNote?: string; automationClips?: any[]; device?: string; renderEnv?: RenderEnv; bankLinks?: Record<string, BankCheck>; protectOutput?: boolean } = {}): string {
   const base = noteSignature(track.notes || []);
   const env = ctx.renderEnv || readRenderEnv();
   const dsEnv = [env.dsVocoder, env.dsSpeaker].join('|');
@@ -462,6 +463,7 @@ function renderSignature(track: any, ctx: { bpm?: number; tempoMap?: any[]; samp
     track.engine || '', track.singer || '', track.language || '',
     ctx.bankLinks?.[bankKey(track)]?.stamp,
     track.depth ?? null, track.steps ?? null,
+    ctx.protectOutput !== false,
     (track.curves || []).filter((c: any) => !['VOL', 'PAN'].includes(c.abbr)),
     track.pitchCurve || [], track.partStarts || [],
     ctx.device || '', ctx.bpm ?? null, ctx.tempoMap || [], dsEnv,
@@ -555,6 +557,9 @@ export const useSingerStore = defineStore('singer', {
     /** 渲染环境设置（localStorage 的非响应式镜像）；改设置必须同步到这份快照并递增 renderEnvRev */
     renderEnv: readRenderEnv() as RenderEnv,
     renderEnvRev: 0 as number,
+    protectOutput: true,
+    levelAuditions: true,
+    fastAuditions: true,
     /** undo/redo 真正恢复快照后递增：页面据此重装传输器，避免旧声音/旧 EQ 残留 */
     restoreRev: 0 as number,
     renderWarnings: [] as string[],
@@ -596,7 +601,7 @@ export const useSingerStore = defineStore('singer', {
       const frozen = new Set(state.tracks.map(tr=>tr.freezeOf).filter(Boolean));
       for (const t0 of state.tracks) {
         if (!state.renderByTrack[t0.id] || frozen.has(t0.id)) continue;
-        const sig = renderSignature(t0, { bpm: state.bpm, tempoMap: state.tempoMap, sampleNote: state.sampleNote, automationClips: state.automationClips, device: state.device, renderEnv: env, bankLinks: state.bankLinks });
+        const sig = renderSignature(t0, { bpm: state.bpm, tempoMap: state.tempoMap, sampleNote: state.sampleNote, automationClips: state.automationClips, device: state.device, renderEnv: env, bankLinks: state.bankLinks, protectOutput: state.protectOutput });
         if (t0.renderSig !== sig) out.push({ id: t0.id, signature: sig });
       }
       return out;
@@ -1950,6 +1955,7 @@ export const useSingerStore = defineStore('singer', {
           if (brokenBank(tr, this.bankLinks)) return { name, run: async () => { throw new Error(translate('请先重新关联声库')); } };
           if (!tr.singer) return { name, run: async () => { throw new Error(translate('该轨道还没有选歌手')); } };
           const cfg = this._diffSingerRequest(tr, outPath);
+          cfg.params.rawOutput = true;
           return { name, run: () => b.diffsingerRender(cfg) };
         });
         const saved: string[] = [], failed: string[] = [];
@@ -2127,11 +2133,11 @@ export const useSingerStore = defineStore('singer', {
       this.msg = '已停止：正在渲染的这一条跑完就结束';
     },
 
-    async renderAll(changedOnly = false): Promise<string> {
+    async renderAll(changedOnly = false, options?: { full?: boolean; audibleOnly?: boolean }): Promise<string> {
       if (this.busy) return '正在渲染';
       this.syncRenderEnv();
       const pending = changedOnly ? new Set(this.pendingRenderIds) : null;
-      const todo = this.renderableTracks.filter(t => !pending || pending.has(t.id));
+      const todo = this.renderableTracks.filter(t => (!options?.audibleOnly || !t.muted) && (!pending || pending.has(t.id)));
       if (changedOnly && !todo.length) return '';
       if (!todo.length) return '没有可渲染的声部轨（每条都要选了歌手且有音符）';
       this.busy = true;
@@ -2155,7 +2161,7 @@ export const useSingerStore = defineStore('singer', {
           const offProg = this._watchRenderProgress((i - 1) / todo.length * 100, 100 / todo.length);
           let err = '';
           try {
-            err = await this._renderOne(t);
+            err = await this._renderOne(t, undefined, !!options?.full);
           } catch (e: any) {
             err = String(e?.message || '渲染失败');
           } finally {
@@ -2369,7 +2375,7 @@ export const useSingerStore = defineStore('singer', {
           if (t0) rememberTiming(bytes, t0.notes, r.phonemeTiming, phraseClock(this.bpm, this.tempoMap));
           this.renderByTrack[trackId] = bytes;
           // 记下"这一版是拿什么音符渲出来的"，之后改音符就能提示"渲染已过期"
-          if (t0) t0.renderSig = renderSignature(t0, { bpm: this.bpm, tempoMap: this.tempoMap, sampleNote: this.sampleNote, automationClips: this.automationClips, device: this.device, renderEnv: this.renderEnv, bankLinks: this.bankLinks });
+          if (t0) t0.renderSig = renderSignature(t0, this);
           /* ★ A/B 对比（§4.6）：把**上一版**留成 A。新开一条 URL 给 A ——
              紧接着 revoke 掉的是旧的 renderUrl（它指向的正是这一版旧音频），不会误伤。 */
           if (prev && prev.length) {
@@ -2451,6 +2457,7 @@ export const useSingerStore = defineStore('singer', {
         pitchCurve,
         params: {
       language: tr.language, depth: tr.depth, steps: tr.steps,
+      rawOutput: !this.protectOutput,
       // ★ 通用声码器覆盖（用户在「声库」面板里选的）。空串 = 让主进程回落到数据根里
       //   那一个默认的。主进程曾经是**写死**的，界面上换不了（见 main/diffsinger.js）。
       //   引擎侧语义：声库自带 dsvocoder/ 时它会被忽略。
@@ -2471,7 +2478,7 @@ export const useSingerStore = defineStore('singer', {
     },
 
     /** 试听独立片段，绝不写回整轨渲染、A/B 版本、乐句缓存或导出路径。 */
-    async auditionPhrase(track: SingTrack, origin: number, seconds = 8): Promise<Uint8Array> {
+    async auditionPhrase(track: SingTrack, origin: number, seconds = 8, leadIn = false): Promise<Uint8Array> {
       if (brokenBank(track, this.bankLinks)) throw new Error(translate('请先重新关联声库'));
       if (!isDesktop || !bridge || this.busy || !track?.singer || !Number.isFinite(origin) || origin < 0)
         throw new Error(translate('试听失败'));
@@ -2481,8 +2488,10 @@ export const useSingerStore = defineStore('singer', {
         const request = this._diffSingerRequest(track);
         const windowed = phraseWindow(request, origin, Math.max(.1, Math.min(60, seconds)));
         if (!windowed.notes.length) throw new Error(translate('试听失败'));
-        const result = await (bridge as any).diffsingerRender(windowed);
+        const result = await (bridge as any).diffsingerRender(leadIn
+          ? auditionWindow(windowed, this.fastAuditions) : windowed);
         if (!result?.ok || !result.bytes) throw new Error(result?.error || translate('试听失败'));
+        if (!parseWav(result.bytes, true).frames) throw new Error(translate('渲染音频无效'));
         return new Uint8Array(result.bytes);
       } finally {
         this.busy = false;

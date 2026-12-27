@@ -39,13 +39,18 @@ export function vocalPhrases(notes, parts, seconds) {
   const ordered = [...notes].sort((a, b) => a.startBeat - b.startBeat);
   const boundaries = [...(parts || [])].sort((a, b) => a - b);
   const phrases = [];
+  const breath = n => /^(?:AP|SP)$/.test(String(n?.lyric || '').trim());
   let current, p = 0;
   for (const note of ordered) {
     const start = note.startBeat;
     const boundary = boundaries[p] <= start;
     while (boundaries[p] <= start) p++;
-    if (!current || boundary || seconds(start) - seconds(current.end) >= .35
-        || seconds(start) - seconds(current.start) >= 8) {
+    const prev = current?.notes.at(-1);
+    const close = prev && Math.abs(prev.startBeat + prev.durBeat - start) < 1e-6;
+    // Never strand a continuation or a trailing breath at the 8 s limit.
+    const joins = close && !breath(prev) && (String(note.lyric || '').startsWith('+') || breath(note));
+    if (!current || (!joins && (boundary || breath(prev) || seconds(start) - seconds(current.end) >= .35
+        || seconds(start) - seconds(current.start) >= 8))) {
       current = { start, end: start, notes: [] };
       phrases.push(current);
     }

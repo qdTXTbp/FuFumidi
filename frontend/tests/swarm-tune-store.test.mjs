@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createPinia, setActivePinia } from 'pinia';
 import { singingMark, splitSingingMarks } from '../src/core/openutau_lyrics.js';
+import { vocalPhrases } from '../src/core/vocal_edition.js';
+import { previewLevel, protectMix, diagnosticLyric } from '../src/core/singer_quality.js';
 import { phraseClock, proposePhrases, applyPhrases, patchedTrack, phraseWindow } from '../src/core/phrase_assist.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -197,11 +199,14 @@ test('DiffSinger audition preserves full render, clips held pitch and releases b
   const original = bridge.diffsingerRender;
   try {
     let cfg;
-    bridge.diffsingerRender = async r => { cfg = r; return {ok:true, bytes: Uint8Array.of(1,2)}; };
+    bridge.diffsingerRender = async r => { cfg = r; return {ok:true, bytes: encodeWav([0, .1, 0], 8000)}; };
     await s.auditionPhrase(tr,30);
     assert.ok(Math.abs(cfg.notes[0].durBeat - 16) < 1e-6);
     assert.equal(cfg.pitchCurve[0].cents, 40);
     assert.ok(Math.abs(cfg.pitchCurve.at(-1).cents - 56) < 1e-6);
+    bridge.diffsingerRender = async () => ({ok:true, bytes:Uint8Array.of(1,2)});
+    await assert.rejects(s.auditionPhrase(tr,30), /渲染音频无效/);
+    assert.equal(s.busy, false);
     bridge.diffsingerRender = async () => ({ok:false,error:'unavailable'});
     await assert.rejects(s.auditionPhrase(tr,30), /unavailable/);
     assert.equal(s.busy,false);
@@ -1104,6 +1109,73 @@ test('DiffSinger is the only selectable engine, new tracks start unbound and old
   s.addTrack();
   assert.equal(s.activeTrack.engine, 'diffsinger');
   assert.equal(s.activeTrack.singer, '');
+});
+
+test('phrase boundaries keep extensions and AP with the syllable and respect rests', () => {
+  const notes = ['la', '+', '+~', '+*', 'AP', 'la', 'SP', 'la']
+    .map((lyric, i) => makeNote(String(i), i ? i + 7 : 0, i ? 1 : 8, 60, lyric));
+  const groups = vocalPhrases(notes, [8, 9, 10], b => b);
+  assert.deepEqual(groups.map(p => p.notes.map(n => n.lyric)), [
+    ['la', '+', '+~', '+*', 'AP'], ['la', 'SP'], ['la'],
+  ]);
+  assert.equal(diagnosticLyric('zh'), 'la');
+  assert.equal(diagnosticLyric('ja'), 'あ');
+});
+
+test('preview level attenuates loud takes only, independent of digital silence', () => {
+  const loud = new Float32Array(1600).fill(.3);
+  const padded = new Float32Array(6400);
+  padded.set(loud, 1600);
+  const gain = previewLevel(encodeWav(loud, 8000));
+  assert.ok(Math.abs(gain - .25) < .001);
+  assert.equal(previewLevel(encodeWav(padded, 8000)), gain);
+  assert.equal(previewLevel(encodeWav(loud.fill(.04), 8000)), 1);
+  assert.equal(previewLevel([1]), .6);
+});
+
+test('mix protection uses one gain across both channels, preserves quiet samples and rejects NaN', () => {
+  const data = [new Float32Array([0, .5, .25]), new Float32Array([0, -2, 1])];
+  const buffer = { numberOfChannels: 2, getChannelData: i => data[i] };
+  assert.equal(protectMix(buffer), .49);
+  assert.ok(Math.abs(data[1][1] + .98) < 1e-5);
+  assert.equal(data[0][1] * 2, data[1][2]);
+  assert.equal(protectMix(buffer), 1);
+  data[1][0] = NaN;
+  assert.throws(() => protectMix(buffer));
+});
+
+test('audition front padding shifts notes, PIT and tempo together; master skips muted lanes and cache', async () => {
+  const {s,tr,tid} = renderedStore();
+  tr.steps = 32;
+  tr.pitchCurve = [{beat:0,cents:-20}, {beat:1,cents:25}];
+  s.tempoMap = [{beat:1,bpm:75}];
+  const snap = JSON.stringify(tr);
+  await s.auditionPhrase(tr, 0, 8, true);
+  const draft = engineCalls[0], lead = draft.notes[0].startBeat;
+  assert.ok(Math.abs(lead * 60 / s.bpm - .18) < .001);
+  assert.equal(draft.params.steps, 12);
+  assert.equal(draft.tempoMap[0].beat, lead + 1);
+  assert.equal(draft.pitchCurve[0].beat, lead);
+  assert.equal(draft.pitchCurve[1].beat, lead + 1);
+  s.fastAuditions = false;
+  await s.auditionPhrase(tr, 0, 8, true);
+  assert.equal(engineCalls[1].params.steps, 32);
+  assert.equal(JSON.stringify(tr), snap);
+  const muted = s.addTrack();
+  s.patchTrack(muted, {singer:'muted', muted:true, notes:[makeNote('x',0,1,60)]});
+  assert.equal(await s.renderAll(false, {full:true, audibleOnly:true}), '');
+  assert.equal(engineCalls.length, 3);
+  const output = engineCalls[2];
+  assert.equal(output.phrasePreview, false);
+  assert.equal(output.params.steps, 32);
+  assert.equal(output.params.rawOutput, false);
+  assert.equal(output.notes[0].startBeat, 0);
+  assert.equal(s.staleRenderIds.includes(tid), false);
+  s.levelAuditions = false;
+  assert.equal(s.staleRenderIds.includes(tid), false);
+  s.protectOutput = false;
+  assert.equal(s.staleRenderIds.includes(tid), true);
+  assert.equal(s._diffSingerRequest(tr).params.rawOutput, true);
 });
 
 test('DiffSinger audition preserves long notes and sends only the selected phrase', async () => {

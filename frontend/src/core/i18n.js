@@ -20,6 +20,15 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "本句填词": "Edit lyrics",
+  "快速": "Quick",
+  "成品参数": "Track settings",
+  "按各轨参数完整合成未静音声部并导出混音": "Render unmuted voices in full with their track settings, then export the mix.",
+  "成品 WAV": "Final WAV",
+  "试听均衡": "Match preview levels",
+  "保护首尾与过载，原始分轨除外": "Reduce edge clicks and clipping. Original stems stay untouched.",
+  "防爆音": "Click and clip protection",
+  "添加单音并试唱": "Add a note and listen",
   "仅调整本句试听音量，不影响导出": "Adjusts this phrase during playback only",
   "测量中": "Measuring",
   "匹配电平": "Match levels",

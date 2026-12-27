@@ -86,6 +86,30 @@ def test_late_pitch_and_tempo_changes(song):
     assert result['phoneme_timing'] == full['phoneme_timing']
 
 
+def test_editor_expressions_reach_acoustic_inputs_and_invalidate_cached_phrases(song):
+    cfg, _, _ = song
+    base = pipeline.render_phrase(cfg)
+    cfg['notes'][0].update(pitchOffset=-50, vibrato=True, vibDepth=31, vibFreq=4)
+    changed = pipeline.render_phrase(cfg)
+    assert changed['phrase_stats']['rendered'] == 1
+    assert not np.array_equal(base['wav'], changed['wav'])
+    full = pipeline.render_phrase(dict(cfg, full=True))
+    np.testing.assert_array_equal(changed['wav'], full['wav'])
+    assert full['phoneme_timing'] == base['phoneme_timing']
+    cfg['notes'][0]['vibDepth'] = 0
+    assert pipeline.render_phrase(cfg)['phrase_stats']['rendered'] == 1
+
+
+def test_raw_parameter_skips_only_output_protection(song, monkeypatch):
+    cfg, _, _ = song
+    monkeypatch.setattr(pipeline, '_protect_output', lambda signal, sr: signal * .5)
+    normal = pipeline.render_phrase(cfg)
+    raw = pipeline.render_phrase(dict(cfg, raw_output=True))
+    assert raw['phrase_stats']['reused'] == 3
+    assert normal['phoneme_timing'] == raw['phoneme_timing']
+    np.testing.assert_array_equal(normal['wav'] * 2, raw['wav'])
+
+
 def test_singer_and_session_invalidation(song):
     cfg, _, singer = song
     pipeline.render_phrase(cfg)

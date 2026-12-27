@@ -8,7 +8,7 @@ import { t } from '../../core/i18n.js';
 import { bridge } from '../../api';
 import Icon from '../Icon.vue';
 import OpenUtauSinger from './OpenUtauSinger.vue';
-import { starterVowel } from '../../core/openutau_lyrics.js';
+import { AUDITION_STEPS, previewLevel, auditionWindow, diagnosticLyric } from '../../core/singer_quality.js';
 
 const props = defineProps({ compact: Boolean, embedded: Boolean });
 const emit = defineEmits(['manage', 'selected', 'template']);
@@ -49,14 +49,17 @@ async function audition(voice) {
     if (!bridge) throw new Error(t('桌面版不可用'));
     const req = {
       voicebank: voice.dir, bpm: 90, language: language.value,
-      notes: [{ startBeat: 0, durBeat: 1.65, pitch: 62, lyric: starterVowel(language.value), vibrato: true }],
+      notes: [{ startBeat: 0, durBeat: 1.5, pitch: 62,
+        lyric: diagnosticLyric(language.value) }],
     };
-    const r = await bridge.diffsingerRender({ ...req, device: device.value,
-      params: { language: language.value, steps: 12, vocoder: ds.vocoderPick, speaker: ds.speakerPick } });
+    const r = await bridge.diffsingerRender(auditionWindow({ ...req, device: device.value,
+      params: { language: language.value, steps: AUDITION_STEPS, vocoder: ds.vocoderPick, speaker: ds.speakerPick,
+        rawOutput: !store.protectOutput } }));
     if (revision !== ticket) return;
     if (!r?.ok || !r.bytes) throw new Error(r?.error || t('试听失败'));
     url = URL.createObjectURL(new Blob([new Uint8Array(r.bytes)], { type: 'audio/wav' }));
     player = new Audio(url);
+    if (store.levelAuditions) player.volume = previewLevel(r.bytes);
     player.onended = stop;
     player.onerror = () => { stop(); app.toast(t('试听失败'), 'err'); };
     playing.value = voice.dir;
@@ -88,7 +91,7 @@ function selectVoice(voice, template = false) {
   if (template) {
     // A vowel drill exercises articulation without changing the song tempo.
     const note = { ...makeNote(store.activeTrack, 0, 62),
-      lyric: starterVowel(language.value), durBeat: 1.65 };
+      lyric: diagnosticLyric(language.value), durBeat: 1.5 };
     store.patchTrack(target, { notes: [note] });
     store.select(note.id);
   }

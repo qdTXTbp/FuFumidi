@@ -298,6 +298,7 @@ def cmd_render(args):
             "context_sec": getattr(args, "context_sec", 0.5),
             "full": getattr(args, "full", False),
             "phrase_preview": getattr(args, "phrase_preview", False),
+            "raw_output": getattr(args, "raw_output", False),
             "device": args.device,
             "out": args.out,
             "language": getattr(args, "language", None) or 'zh',
@@ -523,6 +524,7 @@ def main(argv=None):
                    help="选区前后各多渲染多少秒作为上下文再裁掉（默认 0.5；设 0 关闭）")
     r.add_argument("--full", action="store_true", help="渲染全曲（忽略选区）")
     r.add_argument("--phrase-preview", action="store_true", help="试听时在长静音处分段并在内存中复用")
+    r.add_argument("--raw-output", action="store_true", help="保留未处理波形，跳过边界与过载保护")
     r.add_argument("--device", default="auto",
                    help="推理后端：auto / cpu / cuda / dml")
     r.set_defaults(func=cmd_render)
