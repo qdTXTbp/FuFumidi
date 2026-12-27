@@ -214,7 +214,7 @@ def _resolve_params(args, mode):
             value = getattr(args, key, None)
             if value is not None:
                 p[key] = min(high, max(low, int(value)))
-        for key, choices in (("drum_review", ("off", "gaps", "full", "dettato")),
+        for key, choices in (("drum_review", ("off", "gaps", "full", "dettato", "dettato_all")),
                              ("dettato_parts", ("adaptive", "short", "official")),
                              ("miros_precision", ("auto", "fp32"))):
             value = getattr(args, key, None)

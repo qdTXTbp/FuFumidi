@@ -2,7 +2,7 @@
 
 All times are relative to the untouched recording. The tempo map, program and
 controller events are retained, as are track and channel identities. The model
-is the only source of additional notes in a percussion review.
+is the only source of additional notes in instrument or percussion review.
 """
 from bisect import bisect_right, bisect_left
 from collections import defaultdict, deque
@@ -228,6 +228,270 @@ def replace_drum_track(data, hits):
     out = BytesIO()
     m.save(file=out)
     return out.getvalue()
+
+
+def _part_notes(midi):
+    """Absolute times and unambiguous fixed-program destinations per channel."""
+    changes, pitched = [], []
+    owners, unsafe = {}, set()
+    destinations = defaultdict(set)
+    for index, track in enumerate(midi.tracks):
+        tick, programs, pending = 0, {}, defaultdict(deque)
+        for msg in track:
+            tick += msg.time
+            if msg.type == "set_tempo":
+                if not msg.tempo:
+                    return None
+                changes.append((tick, msg.tempo))
+            if not hasattr(msg, "channel") or msg.channel == 9:
+                continue
+            channel = msg.channel
+            if owners.setdefault(channel, index) != index:
+                unsafe.add(channel)
+            if msg.type == "program_change":
+                programs[channel] = msg.program
+                if tick:  # A second voice cannot rely on a moving patch.
+                    unsafe.add(channel)
+            if ((msg.type == "pitchwheel" and msg.pitch) or
+                    (msg.type == "control_change" and msg.control in (0, 32) and msg.value)):
+                unsafe.add(channel)
+            if msg.type not in ("note_on", "note_off"):
+                continue
+            lane = pending[channel, msg.note]
+            if msg.type == "note_on" and msg.velocity:
+                gm = programs.get(channel, 0)
+                destinations[channel].add((index, gm))
+                lane.append((tick, gm, msg.velocity))
+            elif lane:
+                start, gm, velocity = lane.popleft()
+                if tick > start:
+                    pitched.append((start, tick, msg.note, gm, velocity))
+        if any(pending.values()):
+            # Unknown release time: adding a note could turn the old one off.
+            return None
+    clock = TempoMap(changes, midi.ticks_per_beat)
+    routes = defaultdict(list)
+    programs = set()
+    for channel, parts in destinations.items():
+        programs.update(gm for _, gm in parts)
+        if channel not in unsafe and len(parts) == 1:
+            index, gm = next(iter(parts))
+            routes[gm].append((index, channel))
+    rows = [(clock.seconds(a), clock.seconds(b), k, gm, v)
+            for a, b, k, gm, v in sorted(pitched)]
+    return clock, rows, set(owners), programs, routes
+
+
+def _pitch_attack(wav, start, end, pitch, protect=False):
+    """Require pitched energy rising against a local pre-attack, not a loud beat."""
+    import numpy as np
+
+    sr = wav.samplerate
+    hz = 440 * 2 ** ((pitch - 69) / 12)
+    # 18 cycles where possible. Only retain two small windows, even on long files.
+    width = round(sr * min(.1, max(.05, 18 / hz), end - start))
+    if width < max(32, .045 * sr) or hz >= .48 * sr:
+        return False
+    point = round(start * sr)
+    left = point - round(.025 * sr) - width
+    wav.seek(max(0, left))
+    x = wav.read(point + width - max(0, left), dtype="float32", always_2d=True)
+    if left < 0:
+        x = np.pad(x, ((-left, 0), (0, 0)))
+    if len(x) != point + width - left:
+        return False
+    # Opposite-polarity channels can cancel in a mono mix.
+    mono = x.mean(axis=1)
+    if x.shape[1] > 1 and np.mean(mono**2) < .08 * np.mean(x**2):
+        mono = x[:, np.argmax(np.mean(x**2, axis=0))]
+    y = np.stack((mono[:width], mono[-width:]))
+    power = float(np.sqrt(np.mean(y[1]**2)))
+    if not power > 1e-5:
+        return False
+    window = np.hanning(width)
+    # Check adjacent semitones as well as the first three partials. A broad
+    # low-frequency lobe alone is weak evidence for a neighbouring note.
+    probes = np.array([2 ** (-1/12), 2 ** (1/12), 1, 2, 3]) * hz
+    probes = probes[probes < .5 * sr]
+    if len(probes) < 3:
+        return False
+    waves = np.exp((2j * np.pi / sr) * np.outer(probes, np.arange(width)))
+    bands = 2 * abs(((y * window)[:, None, :] * waves).sum(axis=2)) / window.sum()
+    pre, post = bands[:, 2:]
+    if protect:
+        # A quiet pitched peak in the earlier window vetoes retiming even
+        # under a much louder simultaneous bass note or percussion hit.
+        return post[0] >= 1e-5 and (post[0] > power * .18 or post[0] > 1.08 * max(bands[1, :2]))
+    if post[0] * 1.04 < max(bands[1, :2]):
+        return False
+    # Reject drum transients and harmonics with no audible fundamental. A
+    # sustained or decaying note must not vote for its own second attack.
+    if post[0] < max(7e-5, power * .19):
+        return False
+    return (post[0] > 1.8 * pre[0] or
+            (post[0] > .75 * pre[0] and np.linalg.norm(post) > 1.8 * np.linalg.norm(pre)))
+
+
+def _late_attacks(midi, clock, groups):
+    """Align only repeated short, unvoiced lead-ins whose releases agree.
+
+    Require several different pitches with the same time bias. Leave isolated
+    grace notes, simultaneous chords, arpeggio order and controller regions intact.
+    """
+    from statistics import median
+
+    changes = defaultdict(dict)
+    fences = {}
+    for (index, channel, _), proposals in groups.items():
+        batch = list(proposals.values())
+        if len(batch) < 4:
+            continue
+        if index not in fences:
+            stamps, tick = [], 0
+            for msg in midi.tracks[index]:
+                tick += msg.time
+                if msg.type == "note_off" or (msg.type == "note_on" and not msg.velocity):
+                    continue
+                stamps.append(tick)
+            fences[index] = stamps
+        stamps = fences[index]
+        centre = median(new - old for old, new, _ in batch)
+        approved = []
+        for old, new, pitch in batch:
+            if abs(new - old - centre) > .035:
+                continue
+            # The only attack or boundary in the proposed move must be itself.
+            first = bisect_left(stamps, clock.tick(max(0, old - .025)))
+            last = bisect_right(stamps, clock.tick(new + .025))
+            if last - first == 1:
+                approved.append((old, new, pitch))
+        if (len(approved) >= 4 and len({pitch for _, _, pitch in approved}) >= 3
+                and approved[-1][0] - approved[0][0] >= .75):
+            for old, new, pitch in approved:
+                changes[index][clock.tick(old), channel, pitch] = clock.tick(new)
+    return changes
+
+
+def review_instruments(data, review_data, source, log=None):
+    """Opt-in second opinion. Restore missing and consistently early pitched attacks.
+
+    Both inputs are MIDI bytes from the same recording. The second detector's
+    timebase is independent. Percussion is handled separately by drum review.
+    """
+    import mido
+    import soundfile as sf
+
+    if not data or not review_data or data == review_data:
+        return data
+    main, check = [mido.MidiFile(file=BytesIO(blob)) for blob in (data, review_data)]
+    if any(m.type == 2 or m.ticks_per_beat <= 0 for m in (main, check)):
+        return data
+    primary, secondary = _part_notes(main), _part_notes(check)
+    if not primary or not secondary:
+        return data
+    clock, notes, occupied, programs, routes = primary
+    if not secondary[1] or not any(msg.type == "note_on" and msg.velocity for t in main.tracks for msg in t):
+        return data
+
+    # Prefix maxima catch long notes held across a later same-pitch attack
+    # in another voice. Looking up a candidate is O(log n), not O(track size).
+    spans = defaultdict(lambda: ([], [], []))
+    for start, end, pitch, program, _ in notes:
+        times, limits, arcs = spans[pitch]
+        arcs.append((start, end, program))
+        times.append(start)
+        limits.append(max(limits[-1], end) if limits else end)
+    # A coincident upper partial of the same predicted instrument is
+    # ambiguous. Keep any such notes already played, never add them anew.
+    parts = defaultdict(list)
+    for start, _, pitch, gm, _ in secondary[1]:
+        parts[gm, pitch].append(start)
+
+    def overtone(sec, pitch, gm):
+        for semitones in (12, 19, 24):
+            lower = parts.get((gm, pitch - semitones), ())
+            pos = bisect_left(lower, sec - .045)
+            if pos < len(lower) and lower[pos] <= sec + .045:
+                return True
+        return False
+
+    additions, prior, offsets = defaultdict(list), {}, defaultdict(dict)
+    with sf.SoundFile(source) as wav:
+        duration = len(wav) / wav.samplerate
+        for a, b, pitch, gm, velocity in secondary[1]:
+            b = min(duration, b)
+            start, stop = clock.tick(a), clock.tick(b)
+            if start >= stop or gm >= 120:
+                continue
+            begin, finish = clock.seconds(start), clock.seconds(stop)
+            if begin <= prior.get(pitch, -1):
+                continue
+            if overtone(a, pitch, gm):
+                continue
+            times, limits, arcs = spans[pitch]
+            i = bisect_right(times, max(begin + .075, finish + .004))
+            if i and (times[i - 1] >= begin - .075 or limits[i - 1] >= begin - .004):
+                old, end, program = arcs[i - 1]
+                if (.08 < begin - old < min(.18, (end-old)/3) and end-old < .75
+                        and abs(end-finish) <= .05 and len(routes[program]) == 1
+                        and (i < 2 or limits[i - 2] < old)
+                        and not _pitch_attack(wav, old, begin-.015, pitch, protect=True)
+                        and _pitch_attack(wav, a, b, pitch)):
+                    route = routes[program][0] + (gm,)
+                    offsets[route].setdefault((old, pitch), (old, begin, pitch))
+                continue
+            if (gm in programs and len(routes[gm]) != 1) or not _pitch_attack(wav, a, b, pitch):
+                continue
+            additions[gm].append((begin, finish, pitch, velocity))
+            prior[pitch] = max(begin + .075, finish + .004)
+
+    moves = _late_attacks(main, clock, offsets)
+    extra = defaultdict(list)
+    free = [c for c in range(16) if c != 9 and c not in occupied]
+    count = created = 0
+    for gm, found in sorted(additions.items(), key=lambda item: -len(item[1])):
+        if gm in programs:
+            index, channel = routes[gm][0]
+        else:
+            # A single chord or repeatedly split tail cannot establish a new timbre.
+            if not free or found[-1][0] - found[0][0] < .15 or len({n[2] for n in found}) < 2:
+                continue
+            channel = free.pop(0)
+            main.type = 1
+            index = len(main.tracks)
+            track = main.add_track(f"GM {gm + 1} - Dettato")
+            track.append(mido.Message("program_change", channel=channel, program=gm))
+            created += 1
+        events = extra[index]
+        for a, b, pitch, velocity in found:
+            start = clock.tick(a)
+            stop = max(start + 1, clock.tick(b))
+            events.append((start, mido.Message("note_on", channel=channel, note=pitch, velocity=velocity)))
+            events.append((stop, mido.Message("note_off", channel=channel, note=pitch, velocity=0)))
+        count += len(found)
+    for index in moves.keys() | extra.keys():
+        track, changes = main.tracks[index], moves[index]
+        events, tick = [], 0
+        for msg in track:
+            tick += msg.time
+            pos = tick
+            if msg.type == "note_on" and msg.velocity:
+                pos = changes.get((tick, msg.channel, msg.note), tick)
+            events.append((pos, msg))
+        events.extend(extra[index])
+        track.clear()
+        tick = 0
+        for pos, msg in sorted(events, key=lambda row: row[0]):
+            track.append(msg.copy(time=pos - tick))
+            tick = pos
+    moved = sum(len(changes) for changes in moves.values())
+    if log:
+        log(f"[乐器复核] 起音修正 {moved} · 补入 {count} 个音符 · 新增 {created} 个声部")
+    if not (count or moved):
+        return data
+    result = BytesIO()
+    main.save(file=result)
+    return result.getvalue()
 
 
 def _decay_artifacts(notes, clock, ev):

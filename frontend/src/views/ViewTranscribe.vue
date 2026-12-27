@@ -93,7 +93,7 @@ async function installModel(id) {
 }
 function cancelInstall(id) { bridge?.modelCancel?.(id); }
 const drumMethod = computed({
-  get: () => drumStrategy(detail.drum_review,umodel.value),
+  get: () => drumStrategy(detail.drum_review,umodel.value,!msManual.value),
   set: value => { detail.drum_review = value; }
 });
 const activeModelId = computed(() => mode.value === 'separate' ? sepModel.value :
@@ -2773,19 +2773,22 @@ onBeforeUnmount(() => {
               </select>
             </label></div>
             <div v-if="useDrumPack" class="tr-switch"><label>
-              <span><b>{{ t('鼓点复核') }}</b></span>
+              <span><b>{{ t('辅助复核') }}</b></span>
               <select v-model="drumMethod" class="select-input" data-drum-review>
                 <option value="off">{{ t('关闭') }}</option>
                 <option v-if="umodel==='muscriptor'" value="gaps">{{ t('仅疑似断层') }}</option>
                 <option v-if="umodel==='muscriptor'" value="full">{{ t('整曲复核') }}</option>
                 <option :disabled="!modelStatus.dettato" value="dettato">
-                  Dettato · {{ modelStatus.dettato ? '≥ 40 kHz' : t('未下载') }}
+                  Dettato · {{ modelStatus.dettato ? t('鼓轨') : t('未下载') }}
+                </option>
+                <option v-if="umodel==='miros'||!msManual" :disabled="!modelStatus.dettato" value="dettato_all">
+                  Dettato · {{ t('鼓轨与乐器') }}
                 </option>
               </select>
             </label></div>
-            <div v-if="umodel==='dettato' || (useDrumPack && drumMethod==='dettato')" class="tr-source-check">
-              <span v-if="queue.some(item=>item.sampleRate && item.sampleRate<40000)" class="tr-warn">{{ t('低于 40 kHz 的原音无法使用 Dettato 鼓轨') }}</span>
-              <button v-if="!modelStatus.dettato && umodel!=='dettato'" class="btn sm" @click="installModel('dettato')">{{ t('下载') }} Dettato</button>
+            <div v-if="umodel==='dettato' || (useDrumPack && (!modelStatus.dettato || ['dettato','dettato_all'].includes(drumMethod)))" class="tr-source-check">
+              <span v-if="(umodel==='dettato' || ['dettato','dettato_all'].includes(drumMethod)) && queue.some(item=>item.sampleRate && item.sampleRate<40000)" class="tr-warn">{{ t('低于 40 kHz 的原音无法使用 Dettato 鼓轨') }}</span>
+              <button v-if="!modelStatus.dettato && umodel!=='dettato'" class="btn sm" :disabled="installs.dettato?.active" @click="installModel('dettato')">{{ installs.dettato?.active ? (installs.dettato?.percent || 0)+'%' : t('下载') }} Dettato</button>
             </div>
             <template v-if="umodel === 'muscriptor'">
               <div v-if="msInstruments === 'adaptive'" class="tr-slider">

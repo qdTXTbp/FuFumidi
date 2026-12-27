@@ -385,30 +385,15 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
                 pass
 
         if (mode == "universal" and params.get("model") in ("muscriptor", "miros")
-                and params.get("drum_review") == "dettato"):
-            from pathlib import Path
-            from engine_dettato import drum_pass
-            from audio_fidelity import replace_drum_track
-            import transcribe_runtime
-            import tempfile
-            target = Path(output_midi)
+                and params.get("drum_review") in ("dettato", "dettato_all")):
             try:
-                hits = drum_pass(audio_path, log_cb)
-                if hits:
-                    new_midi = replace_drum_track(target.read_bytes(), hits)
-                    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-                        temp = Path(tmp) / "drums.mid"
-                        temp.write_bytes(new_midi)
-                        if transcribe_runtime.count_notes(temp):
-                            os.replace(temp, target)
-                            n = transcribe_runtime.count_notes(target)
-                    if log_cb:
-                        log_cb(f"[Dettato] 独立鼓轨 {len(hits)} 个击打")
-                elif log_cb:
-                    log_cb("[Dettato] 未取得可用鼓轨，保留原结果")
-            except (OSError, ImportError, RuntimeError, ValueError) as exc:
+                import engine_dettato
+                if params["drum_review"] == "dettato_all":
+                    _release_gpu_memory()
+                n = engine_dettato.review_output(audio_path, output_midi, params, log_cb) or n
+            except (OSError, ImportError, RuntimeError, ValueError, EOFError, TypeError, KeyError, IndexError) as exc:
                 if log_cb:
-                    log_cb("[鼓轨复核] 保留原结果 · " + str(exc)[:160])
+                    log_cb("[转录复核] 保留原结果 · " + str(exc)[:160])
         if auto_bpm and not native_bpm and not params.get("performance_bpm"):
             _t_bpm = _time.perf_counter()
             try:

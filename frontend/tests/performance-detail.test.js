@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { drumStrategy } from '../src/core/transcribe-models.js';
 import assert from 'node:assert/strict';
 import { fidelityOptions, normalizeFidelity } from '../src/core/transcribe-fidelity.js';
 
@@ -24,4 +25,23 @@ test('Dettato part choices are isolated from other engines and reject stale pres
     }
   }
   assert.equal(fidelityOptions('dettato',{dettato_parts:'stale'}).dettato_parts,'adaptive');
+});
+
+test('full cross-check is opt-in and never introduces unselected instruments', () => {
+  const plus = {drum_review:'dettato_all'};
+  assert.equal(fidelityOptions('muscriptor',{},'adaptive').drum_review,'off');
+  for (const mode of ['adaptive','none','probe']) {
+    assert.equal(fidelityOptions('muscriptor',plus,mode).drum_review,'dettato_all');
+  }
+  for (const manual of ['flutes','acoustic_piano,flutes','drums']) {
+    assert.equal(fidelityOptions('muscriptor',plus,manual).drum_review,undefined);
+  }
+  assert.equal(fidelityOptions('muscriptor',plus,'drums,flutes').drum_review,'dettato');
+  assert.equal(fidelityOptions('miros',plus,'drums,flutes').drum_review,'dettato_all');
+  assert.equal(drumStrategy('dettato_all','muscriptor',false),'dettato');
+  assert.equal(drumStrategy('dettato_all','miros',false),'dettato_all');
+  for (const other of ['dettato','yourmt3','piano_pt','basic']) {
+    assert.equal(fidelityOptions(other,plus).drum_review,undefined);
+    assert.equal(drumStrategy('dettato_all',other),'off');
+  }
 });

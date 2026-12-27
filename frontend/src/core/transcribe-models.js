@@ -33,7 +33,10 @@ export function pianoOptions(value = {}) {
     min_pedal_ms: Math.round(number('min_pedal_ms', 0, 0, 1000)),
   };
 }
-export function drumStrategy(value, model) {
+export function drumStrategy(value, model, allowParts = true) {
+  if (value === 'dettato_all' && (model === 'miros' || model === 'muscriptor')) {
+    return model === 'miros' || allowParts ? value : 'dettato';
+  }
   if (model === 'miros') return value === 'dettato' ? value : 'off';
   if (model === 'muscriptor' && ['gaps', 'full', 'dettato'].includes(value)) return value;
   return 'off';

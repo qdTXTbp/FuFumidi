@@ -10,6 +10,9 @@ import { coverJa } from './coverI18n750.js';
 import { workbenchJa } from './workbenchI18n750.js';
 import { rhythmJa } from './rhythm/locale.js';
 export const I18N_JA = {
+  "辅助复核": "追加検証",
+  "鼓轨与乐器": "ドラムと楽器",
+  "鼓轨": "ドラムトラック",
   "选择歌手，核对许可，下载后试听并新建歌声轨。": "歌手を選び、利用条件を確認します。ダウンロード後に試聴して歌声トラックを作成できます。",
   "听音校准": "音で調整",
   "画面试打": "画面で試す",

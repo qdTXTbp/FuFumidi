@@ -20,6 +20,9 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "辅助复核": "Cross-check",
+  "鼓轨与乐器": "Drums and instruments",
+  "鼓轨": "Drums",
   "选择歌手，核对许可，下载后试听并新建歌声轨。": "Choose a singer, check the license, then download, preview and create a vocal track.",
   "听音校准": "Calibrate by ear",
   "画面试打": "Test visuals",
