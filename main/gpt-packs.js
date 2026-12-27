@@ -15,6 +15,7 @@ const source = [
   ["gsv-v2final-pretrained/s2G2333k.pth",106035259,"924fdccaa3c574bf139c25c9759aa1ed3b3f99e19a7c529ee996c2bc17663695"],
   ["gsv-v4-pretrained/s2Gv4.pth",769025545,"906fe22f48c3e037a389df291d4d32a9414e15dbb8f9628643e83aaced109ea4"],
   ["gsv-v4-pretrained/vocoder.pth",57781109,"4d611913df7b12d49e8976c944558d2d096816365edfc6c35a9e85b67dd14ed9"],
+  ["gsv-v5-pretrained/s2Gv5dev.pth",766385517,"16c11fc588a9229a479316a11fc0f518087e79773f5271666a90b39d50460407"],
   ["gsv-v5-pretrained/s2Gv5turbo.pth",766406144,"287b32a06b7d486f5303ec520468b0728fb01aac8b0f5d86fd5455c9a1d3e022"],
   ["gsv-v5-pretrained/vocoder.pth",57761163,"b7543c83222aa2105bb4efb56845086bc5f2eeba61243d723ffa062052b3221f"],
   ["s1v3.ckpt",155284856,"87133414860ea14ff6620c483a3db5ed07b44be42e2c3fcdad65523a729a745a"],
@@ -32,8 +33,8 @@ function entry(id, name, arch, use, pick) {
     components, size, minSize: size, downloadable: true, repo, note: 'lj1995 · MIT · GPT-SoVITS' }];
 }
 
-// These are TTS components for an external GPT-SoVITS installation. No binary
-// from a downloaded checkpoint is loaded in Electron or the bundled engine.
+// Electron never imports a checkpoint. A user-approved local Fabric worker
+// loads the selected profile or the files can be exported for external use.
 const registry = Object.fromEntries([
   entry('gsv_text', 'RoBERTa + Chinese HuBERT', 'GPT-SoVITS', '共享文本与语音编码器', /^chinese-/),
   entry('gsv_base', 'S1 · GPT', 'GPT-SoVITS', 'V2 Pro、V4、V5 共用', /^s1v3\./),
@@ -42,14 +43,17 @@ const registry = Object.fromEntries([
   entry('gsv_pro', 'SoVITS V2 Pro', 'V2 Pro', '语音合成 · V2 Pro', /\/s2Gv2Pro\.pth$/),
   entry('gsv_plus', 'SoVITS V2 Pro Plus', 'V2 Pro', '语音合成 · V2 Pro Plus', /\/s2Gv2ProPlus\.pth$/),
   entry('gsv_v4', 'SoVITS V4', 'V4', '语音模型与 V4 声码器', /^gsv-v4/),
-  entry('gsv_turbo', 'SoVITS V5 Turbo', 'V5 Turbo', '语音模型与 V5 声码器', /^gsv-v5/),
+  entry('gsv_vocoder5', 'V5 Vocoder', 'GPT-SoVITS', 'V5 共用声码器', /^gsv-v5-pretrained\/vocoder\.pth$/),
+  entry('gsv_turbo', 'SoVITS V5 Turbo', 'V5 Turbo', '语音合成 · V5 Turbo', /\/s2Gv5turbo\.pth$/),
+  entry('gsv_dev', 'SoVITS V5 Dev', 'V5 Dev', '语音合成 · V5 Dev', /\/s2Gv5dev\.pth$/),
 ]);
 const profiles = {
   v2: ['gsv_text','gsv_v2'],
   v2Pro: ['gsv_text','gsv_base','gsv_sv','gsv_pro'],
   v2ProPlus: ['gsv_text','gsv_base','gsv_sv','gsv_plus'],
   v4: ['gsv_text','gsv_base','gsv_v4'],
-  v5turbo: ['gsv_text','gsv_base','gsv_turbo'],
+  v5turbo: ['gsv_text','gsv_base','gsv_turbo','gsv_vocoder5'],
+  v5dev: ['gsv_text','gsv_base','gsv_dev','gsv_vocoder5'],
 };
 
 module.exports = { registry, profiles, repo, version };

@@ -1,0 +1,441 @@
+{
+  "gpt": [
+    {
+      "name": "原神",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-949-1-1.html",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创",
+      "keywords": "芙宁娜 原神 胡桃 雷电将军 纳西妲"
+    },
+    {
+      "name": "崩坏：星穹铁道",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-953-1-1.html",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创",
+      "keywords": "崩铁 星铁 三月七"
+    },
+    {
+      "name": "崩坏3",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-952-1-1.html",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创"
+    },
+    {
+      "name": "绝区零",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-955-1-1.html",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创"
+    },
+    {
+      "name": "鸣潮",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-938-1-1.html",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创"
+    },
+    {
+      "name": "蔚蓝档案",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-951-1-1.html",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创"
+    },
+    {
+      "name": "明日方舟",
+      "version": "V4",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/forum.php?mod=viewthread&tid=964",
+      "kind": "series",
+      "source": "AI Hobbyist",
+      "notice": "同人 · 仅限非商业二创"
+    },
+    {
+      "name": "碧蓝航线",
+      "version": "V5 Turbo",
+      "lang": "日本語 · 中文",
+      "url": "https://huggingface.co/Moear/AzurLane-GPT-SoVITS-V5turbo",
+      "kind": "series",
+      "license": "请核对角色包授权",
+      "packs": [
+        "gsv_voice_azure_turbo"
+      ],
+      "source": "Moear",
+      "notice": "共用权重 · 933 个音色 ID · 需自备参考音",
+      "keywords": "Azur Lane 碧蓝 日语 日配 LoRA 902"
+    },
+    {
+      "name": "碧蓝航线",
+      "version": "V5 Dev",
+      "lang": "日本語 · 中文",
+      "url": "https://huggingface.co/Moear/AzurLane-GPT-SoVITS-V5dev",
+      "kind": "series",
+      "license": "请核对角色包授权",
+      "packs": [
+        "gsv_voice_azure_dev"
+      ],
+      "source": "Moear",
+      "notice": "共用权重 · 933 个音色 ID · 需自备参考音",
+      "keywords": "Azur Lane 碧蓝 日语 日配 LoRA 902"
+    },
+    {
+      "name": "赛马娘",
+      "version": "V2",
+      "lang": "日本語",
+      "url": "https://huggingface.co/UmaDiffusion/uma-voice-gpt-sovits-v2",
+      "kind": "series",
+      "license": "CC BY-NC-SA-4.0",
+      "packs": [
+        "gsv_voice_uma"
+      ],
+      "source": "UmaDiffusion",
+      "notice": "多角色共享权重"
+    },
+    {
+      "name": "中野梓 · 轻音少女",
+      "version": "V5 Turbo",
+      "lang": "日本語",
+      "url": "https://huggingface.co/oumaerin/AnimeVoiceTutor-Azusa-v5turbo",
+      "kind": "voices",
+      "license": "请核对角色包授权",
+      "packs": [
+        "gsv_voice_azusa"
+      ],
+      "source": "oumaerin"
+    },
+    {
+      "name": "中野三玖 · 五等分的花嫁",
+      "version": "V5 Dev",
+      "lang": "日本語",
+      "url": "https://huggingface.co/Skttttt/GPT-SoVITS-Miku-Nakano-V3",
+      "kind": "voices",
+      "source": "Skttttt",
+      "notice": "需在作者页申请访问"
+    },
+    {
+      "name": "中野二乃 · 五等分的花嫁",
+      "version": "V2",
+      "lang": "日本語",
+      "url": "https://huggingface.co/Skttttt/GPT-SoVITS-Nino-Nakano",
+      "kind": "voices",
+      "license": "请核对角色包授权",
+      "packs": [
+        "gsv_voice_nino"
+      ],
+      "source": "Skttttt"
+    },
+    {
+      "name": "后藤一里、喜多郁代、伊地知虹夏 · 孤独摇滚",
+      "version": "V4 / V2 Pro Plus",
+      "lang": "日本語",
+      "url": "https://huggingface.co/lpkpaco/Bocchi-The-Rock-GPT-SoVITS-Models",
+      "kind": "voices",
+      "license": "CC BY-NC-SA-4.0",
+      "packs": [
+        "gsv_voice_gotoh",
+        "gsv_voice_kita",
+        "gsv_voice_nijika"
+      ],
+      "source": "lpkpaco",
+      "notice": "直装 V2 Pro Plus · V4 见作者页"
+    },
+    {
+      "name": "五条悟 · 咒术回战",
+      "version": "V2 Pro",
+      "lang": "日本語",
+      "url": "https://huggingface.co/abbuibuibui/gojosatoru",
+      "kind": "voices",
+      "license": "APACHE-2.0",
+      "packs": [
+        "gsv_voice_gojo"
+      ],
+      "source": "abbuibuibui"
+    },
+    {
+      "name": "小叽 · 人形电脑天使心",
+      "version": "V2 Pro",
+      "lang": "日本語",
+      "url": "https://huggingface.co/chenxin199305/Chobits-Chii-TTS-GPTSoVITS",
+      "kind": "voices",
+      "license": "CC BY-NC-SA-4.0",
+      "packs": [
+        "gsv_voice_chii"
+      ],
+      "source": "chenxin199305"
+    },
+    {
+      "name": "草薙宁宁 · 世界计划",
+      "version": "",
+      "lang": "日本語",
+      "url": "https://huggingface.co/MomoyamaSawa/GPT-SoVITS_KusanagiNene",
+      "kind": "voices",
+      "source": "MomoyamaSawa",
+      "notice": "版本需核对"
+    },
+    {
+      "name": "昔涟 · 崩坏：星穹铁道",
+      "version": "V2 Pro",
+      "lang": "中文",
+      "url": "https://huggingface.co/ildyrasm/HSR-Cyrene-GPT-SoVITS",
+      "kind": "voices",
+      "license": "CC BY-NC-4.0",
+      "packs": [
+        "gsv_voice_cyrene"
+      ],
+      "source": "ildyrasm"
+    },
+    {
+      "name": "流萤 · 崩坏：星穹铁道",
+      "version": "V2 Pro Plus",
+      "lang": "中文",
+      "url": "https://huggingface.co/Waterwzy/GPT-SoVITS-firefly-finetuning",
+      "kind": "voices",
+      "license": "AGPL-3.0",
+      "packs": [
+        "gsv_voice_firefly"
+      ],
+      "source": "Waterwzy"
+    },
+    {
+      "name": "守岸人 · 鸣潮",
+      "version": "V2 Pro Plus",
+      "lang": "中文",
+      "url": "https://www.modelscope.cn/models/Richopera/Shorekeeper-zh-gpt-sovits-v2proplus",
+      "kind": "voices",
+      "source": "ModelScope"
+    },
+    {
+      "name": "陈千语 · 终末地",
+      "version": "V4",
+      "lang": "中文",
+      "url": "https://www.ai-hobbyist.com/thread-159914-1-1.html",
+      "kind": "voices",
+      "source": "AI Hobbyist"
+    },
+    {
+      "name": "唐语歌 · 夏日花火",
+      "version": "V2 Pro",
+      "lang": "中文",
+      "url": "https://huggingface.co/shiqianyan/TangYuGe-GPT-SoVITS-v2Pro",
+      "kind": "voices",
+      "license": "APACHE-2.0",
+      "packs": [
+        "gsv_voice_tang"
+      ],
+      "source": "shiqianyan"
+    },
+    {
+      "name": "ACGNAI 资源中心",
+      "version": "",
+      "lang": "",
+      "url": "https://www.acgnai.top/resources",
+      "kind": "indexes",
+      "source": "ACGNAI",
+      "notice": "入口待核实"
+    },
+    {
+      "name": "AI Hobbyist · 魔搭",
+      "version": "V2",
+      "lang": "",
+      "url": "https://www.modelscope.cn/models/aihobbyist/Anime_GPT-Sovits_Models",
+      "kind": "indexes",
+      "source": "ModelScope",
+      "keywords": "AI Hobbyist 原神 星铁"
+    },
+    {
+      "name": "AI Hobbyist · Hugging Face",
+      "version": "V2",
+      "lang": "",
+      "url": "https://huggingface.co/AI-Hobbyist/GPT-SoVits-V2-models",
+      "kind": "indexes",
+      "source": "AI-Hobbyist",
+      "notice": "不含参考音",
+      "keywords": "AI Hobbyist 原神 星铁"
+    },
+    {
+      "name": "UnlimitedBurst",
+      "version": "V2",
+      "lang": "",
+      "url": "https://huggingface.co/UnlimitedBurst/GPT-SoVITS/tree/main",
+      "kind": "indexes",
+      "source": "UnlimitedBurst",
+      "notice": "另含参考音频目录"
+    }
+  ],
+  "rvc": [
+    {
+      "name": "原神",
+      "version": "V2",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-572-1-1.html",
+      "source": "AI Hobbyist",
+      "kind": "series",
+      "notice": "4.7 · 91 角色 · 非商业二创"
+    },
+    {
+      "name": "崩坏：星穹铁道",
+      "version": "V2",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/thread-472-1-1.html",
+      "source": "AI Hobbyist",
+      "kind": "series",
+      "notice": "2.1 · 54 角色 · 非商业二创",
+      "keywords": "崩铁 星铁 崩坏"
+    },
+    {
+      "name": "原神",
+      "version": "RVC",
+      "lang": "日语",
+      "url": "https://huggingface.co/ArkanDash/rvc-genshin-impact",
+      "source": "ArkanDash",
+      "kind": "series",
+      "notice": "按角色获取 ZIP"
+    },
+    {
+      "name": "原神",
+      "version": "V2",
+      "lang": "日语",
+      "url": "https://huggingface.co/mrmocciai/genshin-impact",
+      "source": "mrmocciai",
+      "kind": "series",
+      "notice": "日配 · 查看可用版本",
+      "keywords": "日语 芙宁娜 甘雨 Furina Ganyu"
+    },
+    {
+      "name": "原神 · 崩坏：星穹铁道",
+      "version": "RVC",
+      "lang": "",
+      "url": "https://github.com/Hanazar-Games/RVC-voice-models/releases",
+      "source": "Hanazar Games",
+      "kind": "series",
+      "notice": "角色分包",
+      "keywords": "芙宁娜 胡桃 纳西妲 雷电将军 雷神 流萤 三月七 崩铁 星铁"
+    },
+    {
+      "name": "碧蓝航线",
+      "version": "V2",
+      "lang": "日语",
+      "url": "https://huggingface.co/Moear/AzurLane-RVC-v2",
+      "source": "Moear",
+      "kind": "series",
+      "notice": "50 个角色 · 权重与索引"
+    },
+    {
+      "name": "蔚蓝档案 · 原神",
+      "version": "V2",
+      "lang": "",
+      "url": "https://huggingface.co/Cinnamomo/rvc_models",
+      "source": "Cinnamomo",
+      "kind": "series",
+      "notice": "9 套权重 · 含索引"
+    },
+    {
+      "name": "火影忍者",
+      "version": "RVC",
+      "lang": "",
+      "url": "https://github.com/writE857/RVC_Models",
+      "source": "writE857",
+      "kind": "series",
+      "notice": "按角色获取 ZIP"
+    },
+    {
+      "name": "宝可梦 · 魔卡少女樱 · 海贼王 · 妖精的尾巴",
+      "version": "RVC",
+      "lang": "",
+      "url": "https://huggingface.co/EthanRhys/models",
+      "source": "EthanRhys",
+      "kind": "series",
+      "notice": "多个动漫系列"
+    },
+    {
+      "name": "鸣潮 · 弗洛洛",
+      "version": "V2",
+      "lang": "英语",
+      "url": "https://huggingface.co/Richopera/phrolova-en-rvc-v2",
+      "source": "Richopera",
+      "kind": "voices",
+      "notice": "200e · 含索引"
+    },
+    {
+      "name": "鸣潮 · 秧秧",
+      "version": "V2",
+      "lang": "中文",
+      "url": "https://huggingface.co/Richopera/Yangyang-rvc-v2",
+      "source": "Richopera",
+      "kind": "voices",
+      "notice": "200e · 含索引"
+    },
+    {
+      "name": "鸣潮 · 达妮娅",
+      "version": "V2",
+      "lang": "中文",
+      "url": "https://huggingface.co/Richopera/Denia-rvc-v2",
+      "source": "Richopera",
+      "kind": "voices",
+      "notice": "200e · 含索引"
+    },
+    {
+      "name": "鸣潮 · 男漂泊者",
+      "version": "V2",
+      "lang": "中文",
+      "url": "https://huggingface.co/Richopera/nanpiao-rvc-v2",
+      "source": "Richopera",
+      "kind": "voices",
+      "notice": "200e · 含索引"
+    },
+    {
+      "name": "原神 · 芙宁娜",
+      "version": "V2",
+      "lang": "英语",
+      "url": "https://huggingface.co/biggyg/Furina-English-RVC-v2-48k",
+      "source": "biggyg",
+      "kind": "voices",
+      "notice": "48 kHz · RMVPE",
+      "keywords": "Furina"
+    },
+    {
+      "name": "原神 · 芙宁娜",
+      "version": "V2",
+      "lang": "",
+      "url": "https://www.ai-hobbyist.com/forum.php?mod=viewthread&tid=844",
+      "source": "AI Hobbyist",
+      "kind": "voices",
+      "notice": "同人 · 核对配布条款",
+      "keywords": "Furina"
+    },
+    {
+      "name": "原神 · 哥伦比娅",
+      "version": "V2",
+      "lang": "英语",
+      "url": "https://new.voice-models.com/model/9FW",
+      "source": "Voice Models",
+      "kind": "voices",
+      "notice": "权重链接待核实",
+      "keywords": "Columbina"
+    },
+    {
+      "name": "Applio",
+      "version": "RVC",
+      "lang": "",
+      "url": "https://github.com/IAHispano/Applio",
+      "source": "IAHispano",
+      "kind": "indexes",
+      "notice": "独立的 RVC 管理工具"
+    }
+  ]
+}

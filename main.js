@@ -265,7 +265,7 @@ if (!gotLock) {
     // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录 —— 必须在翻唱之前，
     // 因为翻唱的音色下拉要读它。
     registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv: coverEngineEnv, sha256File });
-    require('./main/gpt-voices').register({ ipcMain, app, shell, dialog, modelsDir, sha256File });
+    require('./main/gpt-voices').register({ ipcMain, app, shell, dialog, modelsDir, sha256File, engineDir, paths: Paths });
     // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）：引擎是 engine_cover.py，
     // 变声这一步走 engine_rvc.py（导入的 RVC 模型）。
     registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv: coverEngineEnv, readSettings, modelsService: ModelsService });

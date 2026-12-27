@@ -94,7 +94,7 @@ export const OLD_VIEW_TO_PARENT: Record<string, string> = {
   play: 'music', viz: 'music', score: 'music',
   edit: 'views', lyrics: 'views', analyze: 'views', arrange: 'views',
   transcribe: 'transcode', convert: 'transcode', format: 'transcode',
-  singer: 'views', cover: 'views', utau: 'views', diffsinger: 'views', banks: 'views',
+  singer: 'views', cover: 'views', dialogue: 'views', utau: 'views', diffsinger: 'views', banks: 'views',
 };
 
 export function viewParentOf(v: string): string {

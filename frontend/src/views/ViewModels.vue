@@ -158,12 +158,18 @@ function onProgress(p) {
 }
 
 /* ---------------- 下载 ---------------- */
-function startDownload(m) {
+async function startDownload(m) {
   if (!bridge || !bridge.modelDownload || m.downloadable===false || pending.has(m.id)) return;
+  const role=m.id.startsWith('gsv_voice_');
+  if (role && !await app.confirmDialog({
+    title:m.name, msg:[m.use,m.note,'',t('确认已阅读作者条款、具备所需授权并信任此来源的权重。')].join('\n'),
+    okText:t('同意并下载'),
+  })) return;
+  if (pending.has(m.id)) return;
   pending.add(m.id);
   if (prog[m.id]?.active) { pending.delete(m.id); return; }
   prog[m.id] = { active: true, percent: 0, speed: 0, received: 0, total: 0 };
-  bridge.modelDownload(m.id, m.kind === 'gpt' ? undefined : 'huggingface').then(r => {
+  bridge.modelDownload(m.id, m.kind === 'gpt' ? undefined : 'huggingface', role).then(r => {
     prog[m.id] = { active: false, percent: r?.ok ? 100 : 0, done: !!r?.ok, speed: 0 };
     if (!r?.canceled && !r?.ok) { prog[m.id].error = (r && r.error) || t('下载失败'); prog[m.id].done = false; }
     refresh();

@@ -9,6 +9,7 @@ import ViewAnalyze from './ViewAnalyze.vue';
 import ViewArrange from './ViewArrange.vue';
 import ViewSing from './ViewSing.vue';
 import ViewCover from './ViewCover.vue';
+import ViewDialogue from './ViewDialogue.vue';
 import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
 import StudioBar from '../components/editor/StudioBar.vue';
@@ -23,7 +24,7 @@ function addMidiTrack(drum) {
 }
 const route = useRoute();
 const router = useRouter();
-const comps = { edit: ViewEdit, lyrics: ViewLyrics, analyze: ViewAnalyze, arrange: ViewArrange, singer: ViewSing, cover: ViewCover };
+const comps = { edit: ViewEdit, lyrics: ViewLyrics, analyze: ViewAnalyze, arrange: ViewArrange, singer: ViewSing, cover: ViewCover, dialogue: ViewDialogue };
 // 兼容旧深链：#/views?tab=viz|score → 音乐
 if (['viz', 'score'].includes(String(route.query.tab || ''))) router.replace({ path: '/music', query: { ...route.query } });
 const validTab = (id) => tabs.some(x => x.id === id);
@@ -48,8 +49,8 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>
     </div>
-    <StudioBar ref="studio" :vocal-editor="tab === 'singer' ? page?.vocalEditor : null" :vocal-tab="tab === 'singer' || tab === 'cover'" @add-midi="addMidiTrack" />
-    <KeepAlive :max="6"><component ref="page" :is="cur" :key="tab" /></KeepAlive>
+    <StudioBar ref="studio" :vocal-editor="tab === 'singer' ? page?.vocalEditor : null" :vocal-tab="tab === 'singer' || tab === 'cover' || tab === 'dialogue'" @add-midi="addMidiTrack" />
+    <KeepAlive :max="tabs.length"><component ref="page" :is="cur" :key="tab" /></KeepAlive>
   </div>
 </template>
 <style scoped>

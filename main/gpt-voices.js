@@ -95,7 +95,8 @@ async function exportProfile(version, root, output, sha256File) {
   }
 }
 
-function register({ ipcMain, app, shell, dialog, modelsDir, sha256File }) {
+function register({ ipcMain, app, shell, dialog, modelsDir, sha256File, engineDir, paths }) {
+  const runtime=require('./dialogue-runtime');
   // The path selected in the native picker remains local to this session.
   let selected;
   let exporting = false;
@@ -112,6 +113,9 @@ function register({ ipcMain, app, shell, dialog, modelsDir, sha256File }) {
     } catch { /* Non-Windows hosts can use the folder picker. */ }
     return '';
   }
+  const getVoice=key=>handles.get(key);
+  if (engineDir && paths) require('./dialogue').register({ipcMain,app,dialog,modelsDir,engineDir,paths,
+    sha256File,detect,getVoice,config});
   ipcMain.handle('gpt:voices', async (_evt, choose) => {
     if (choose === true) {
       const picked = await dialog.showOpenDialog({ title: 'GPT-SoVITS Fabric', properties: ['openDirectory'] });
@@ -121,15 +125,25 @@ function register({ ipcMain, app, shell, dialog, modelsDir, sha256File }) {
     }
     const fabric = detect();
     const local = listLocal(fabricRoot(fabric));
+    local.push(...require('./gpt-character-packs').installed(modelsDir()));
     const old = path.join(modelsDir(), 'gpt-sovits');
     if (regular(old, true)) local.push(...listLocal(path.join(old, 'voices'), false));
+    const rt=runtime.detectRuntime(fabric, modelsDir());
+    const previous=new Map([...handles].map(([key,role])=>[role.resolved,key]));
     handles.clear();
-    const voices = local.map(({dir, ...row}) => {
-      const key = randomUUID();
-      handles.set(key, { dir, resolved: fs.realpathSync(dir) });
-      return { ...row, key };
-    });
-    return { voices, profiles, repo, detected: !!fabric };
+    const voices=[];
+    for (const {dir, checks, ...row} of local) {
+      try {
+        const resolved=fs.realpathSync(dir);
+        const key=previous.get(resolved) || randomUUID();
+        const role={ ...row, dir, resolved, checks };
+        const usable=!!rt && !row.missing.length && !!runtime.profileFiles(fabric,modelsDir(),row.version,role);
+        handles.set(key,role);
+        voices.push({ ...row, key, usable });
+      } catch { /* A role might be removed while its directory is being scanned. */ }
+    }
+    return { voices, profiles, repo, detected: !!fabric, runtime:{
+      available:!!rt, device:rt?.device || '', versions:rt?.versions || [] } };
   });
   ipcMain.handle('gpt:reveal', async (_evt, key) => {
     const file = handles.get(key);

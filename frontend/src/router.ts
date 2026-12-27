@@ -28,6 +28,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/singer', name: 'singer', redirect: to => ({
     path: '/views', query: { ...to.query, tab: 'singer', singTab: to.query.singTab || to.query.tab || undefined },
   }) },
+  { path: '/dialogue', name: 'dialogue', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'dialogue' } }) },
   { path: '/cover', name: 'cover', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'cover' } }) },
   // 插件中心：应用内浏览/安装官方平台上的插件（不唤起浏览器）
   { path: '/plugins', name: 'plugins', component: () => import('./views/PluginCenter.vue') },

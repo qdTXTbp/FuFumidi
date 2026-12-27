@@ -44,15 +44,18 @@ test('Fabric discovery reads metadata only, separates missing files and rejects 
   assert.deepEqual(revealed,[path.join(roles,'sample')]);
   assert.equal((await handlers['gpt:export']({},'constructor')).ok,false);
 });
-test('the five upstream profiles use shared assets and separate V4/V5 vocoders',()=>{
+test('the six upstream profiles use shared assets and separate V4/V5 vocoders',()=>{
   const files=version=>profiles[version].flatMap(id=>registry[id].components.map(s=>s.path));
-  assert.equal(Object.keys(profiles).length,5);
-  assert.equal(Object.keys(registry).length,8);
+  assert.equal(Object.keys(profiles).length,6);
+  assert.equal(Object.keys(registry).length,10);
   assert.ok(files('v2').some(s=>s.endsWith('s2G2333k.pth')));
   assert.ok(files('v2ProPlus').some(s=>s.includes('eres2net')));
   assert.ok(files('v5turbo').includes('gsv-v5-pretrained/vocoder.pth'));
   assert.ok(!files('v5turbo').includes('gsv-v4-pretrained/vocoder.pth'));
   assert.ok(files('v4').includes('s1v3.ckpt'));
+  assert.ok(files('v5dev').includes('gsv-v5-pretrained/s2Gv5dev.pth'));
+  assert.ok(!files('v5dev').includes('gsv-v5-pretrained/s2Gv5turbo.pth'));
+  assert.deepEqual(profiles.v5dev.filter(p=>profiles.v5turbo.includes(p)),['gsv_text','gsv_base','gsv_vocoder5']);
   for(const p of Object.keys(profiles)){
     assert.equal(files(p).length,new Set(files(p)).size);
     assert.ok(files(p).some(s=>s.endsWith('.ckpt')));

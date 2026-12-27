@@ -1279,6 +1279,9 @@ export interface RhythmEntry {
   duration?: number; devices?: string[]; level?: string; lanes?: number; targets?: number; peak?: number;
   mime?: string; parent?: string; colors?: string[]; mirror?: {state:'active'|'paused'|'withdrawn'};
 }
+export type DialogueAudio = { id:string; key:string; durationMs:number };
+export type DialogueRef = { key:string; name:string; language:string; text:string; durationMs:number };
+type DialogueResult<T = object> = { canceled?:boolean; error?:string } & Partial<T>;
 export interface FuBridge {
   rhythm: {
     bundle(request:{entry:RhythmEntry;files:Uint8Array[]}):Promise<GeneralResult & {size?:number}>;
@@ -1446,8 +1449,21 @@ export interface FuBridge {
     canceled?: boolean; error?: string; detected?: boolean; repo?: string;
     profiles?: Record<string, string[]>;
     voices?: Array<{ key:string; name:string; version:string; source:string; author:string; language:string;
-      license:string; lora:boolean; missing:string[]; bytes:number }>;
+      license:string; lora:boolean; missing:string[]; bytes:number; pack?:string; usable:boolean }>;
+    runtime?: {available:boolean; device:string; versions:string[]};
   }>;
+  dialogueRefs(voice:string): Promise<DialogueResult<{items:DialogueRef[]}>>;
+  dialoguePick(): Promise<DialogueResult<{item:DialogueRef}>>;
+  dialogueRun(options:{voice:string; version:string; reference:string; prompt:string; promptLanguage:string;
+    language:string; speed:number; steps:number; seed:number; consent:boolean; lines:Array<{id:string; text:string}>
+  }): Promise<DialogueResult<{items:DialogueAudio[]}>>;
+  dialogueCancel(): Promise<DialogueResult<{ok:boolean}>>;
+  dialogueListen(key:string): Promise<DialogueResult<{bytes:Uint8Array}>>;
+  dialogueSave(options:{keys:string[]; gapMs:number; insert:boolean}): Promise<DialogueResult<{
+    ok:boolean; path:string; fileName:string; durationMs:number
+  }>>;
+  dialogueDrop(keys:string[]): Promise<DialogueResult<{ok:boolean}>>;
+  onDialogueProgress(cb:(payload:{phase:'loading'|'running'|'ready'; index:number; total:number; item?:DialogueAudio})=>void):()=>void;
   gptReveal(key: string): Promise<boolean>;
   gptExport(version: string): Promise<{ ok:boolean; canceled?:boolean; error?:string }>;
   modelList(): Promise<any[]>;
@@ -1663,7 +1679,7 @@ export interface FuBridge {
 
   // models / deps / folders
   depInstall(group: string): Promise<GeneralResult>;
-  modelDownload(id: string, channel?: string): Promise<GeneralResult>;
+  modelDownload(id: string, channel?: string, termsAccepted?: boolean): Promise<GeneralResult>;
   modelCancel(id: string): Promise<GeneralResult>;
   modelPause(id: string): Promise<GeneralResult>;
   modelDelete(id: string): Promise<GeneralResult>;

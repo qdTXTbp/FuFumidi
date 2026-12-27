@@ -1223,9 +1223,10 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     }
   }
 
-  ipcMain.handle('model:download', async (evt, id, channel) => {
+  ipcMain.handle('model:download', async (evt, id, channel, accepted) => {
     const spec = MODEL_REGISTRY[id] || _msstRegistry[id];
     if (!spec || !spec.downloadable) return { ok: false, error: 'unknown model: ' + id };
+    if (spec.termsRequired && accepted !== true) return { ok:false, error:'请先确认上游使用条款' };
     healBrokenModelLinks(); // 清除断链（junction 目标被安装器替换后残留），否则 mkdir ENOENT
     const win = BrowserWindow.fromWebContents(evt.sender);
     // 同一模型已在下载中：阻止重复开启（页面切换/刷新后再进入也不会开第二份）

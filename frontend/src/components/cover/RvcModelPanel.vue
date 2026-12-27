@@ -1,6 +1,8 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import Icon from '../Icon.vue';
+import VoiceSources from '../models/VoiceSources.vue';
+import sources from '../../core/voice_sources.json';
 import { t } from '../../core/i18n.js';
 import { useAppStore } from '../../stores/app';
 
@@ -26,20 +28,21 @@ const perPage = 30;
 const entries = computed(() => [
   { id: 'online', text: t('在线下载'), count: packs.value.length },
   { id: 'local', text: t('本地音色'), count: models.value.length },
+  { id: 'publisher', text: t('角色来源'), count: sources.rvc.length },
   { id: 'community', text: t('社区索引'), count: catalog.value?.models.length || 0 },
 ]);
 const rows = computed(() => section.value === 'online' ? packs.value
   : section.value === 'local' ? models.value : catalog.value?.models || []);
 const unique = key => [...new Set(rows.value.map(m => m[key]).filter(Boolean))];
 const langs = computed(() => unique('lang'));
-const works = computed(() => unique('work'));
+const works = computed(() => section.value==='online' ? unique('family') : unique('work'));
 const filtered = computed(() => {
   const needle = q.value.toLowerCase().trim().split(/\s+/);
   return rows.value.filter(m => {
     if (lang.value && m.lang !== lang.value) return false;
-    if (work.value && m.work !== work.value) return false;
+    if (work.value && (section.value==='online'?m.family:m.work) !== work.value) return false;
     if (pitch.value && (m.kind === 'asset' || (m.f0 === false ? 'off' : 'on') !== pitch.value)) return false;
-    const fields = [m.name, m.lang, m.work, m.credit, m.license, m.family].join(' ').toLowerCase();
+    const fields = [m.name, m.lang, m.work, m.credit, m.license, m.family, m.author, m.character].join(' ').toLowerCase();
     return needle.every(word => fields.includes(word));
   });
 });
@@ -102,14 +105,25 @@ function onProgress(p) {
     refresh();
   } else progress.value[p.id] = p;
 }
+async function showPublisher(row) {
+  section.value='online';
+  await nextTick();
+  q.value=row.source;
+}
 async function start(item) {
   if (progress.value[item.id] || item.state !== 'missing') return;
   if (item.researchOnly && !window.confirm(item.name + '\n' + t('仅供研究使用。确认已阅读并同意上游条款后下载。'))) return;
+  if (item.termsRequired && !await app.confirmDialog({
+    title:item.name,
+    msg:[item.credit, t(item.license), item.terms, '', t('已阅读上游条款，确认拥有所需授权并信任此来源的权重和检索索引。')].join('\n'),
+    okText:t('同意并下载'),
+  })) return;
   const id = item.id;
+  if (progress.value[id]) return;
   progress.value[id] = { percent: 0 };
   delete failed.value[id];
   try {
-    const r = await bridge.rvcDownload(id, !!item.researchOnly);
+    const r = await bridge.rvcDownload(id, !!(item.researchOnly || item.termsRequired));
     if (!r?.ok && !r?.canceled && !r?.active) throw r;
     if (r?.ok) toast(item.name + ' · ' + t('已安装'), 'ok');
   } catch (e) { failed.value[id] = message(e); }
@@ -204,6 +218,12 @@ async function remove(m) {
         <button class="btn sm" :disabled="busy" @click="importZip"><Icon name="box" :size="13" /> ZIP</button>
       </div>
     </div>
+    <VoiceSources v-if="section==='publisher'" :rows="sources.rvc">
+      <template #default="{row}">
+        <button v-if="packs.some(m=>m.source===row.url)" class="btn sm" @click="showPublisher(row)">{{t('查看音色')}}</button>
+      </template>
+    </VoiceSources>
+    <template v-else>
     <div class="sm-bar">
       <input class="text-input sm-search" type="search" v-model="q" :placeholder="t('搜索音色、来源或授权')"
         :aria-label="t('搜索音色、来源或授权')" @keydown.esc.stop="q=''" />
@@ -211,11 +231,11 @@ async function remove(m) {
         <option value="">{{t('全部语言')}}</option>
         <option v-for="l in langs" :key="l" :value="l">{{language(l)}}</option>
       </select>
-      <select v-if="section==='community'" class="text-input sm-sel" v-model="work" :aria-label="t('作品')">
+      <select v-if="works.length" class="text-input sm-sel" v-model="work" :aria-label="t('作品')">
         <option value="">{{ t('全部作品') }}</option>
         <option v-for="w in works" :key="w" :value="w">{{ w }}</option>
       </select>
-      <select v-else class="text-input sm-sel" v-model="pitch" :aria-label="t('音高控制')">
+      <select v-if="section!=='community'" class="text-input sm-sel" v-model="pitch" :aria-label="t('音高控制')">
         <option value="">{{ t('全部音色') }}</option>
         <option value="on">{{ t('支持移调') }}</option>
         <option value="off">{{ t('无音高控制') }}</option>
@@ -233,6 +253,7 @@ async function remove(m) {
         <div class="sm-meta" v-if="item.kind==='voice'">
           <span>{{language(item.lang)}}</span>
           <span>{{srTxt(item.sr)}}</span>
+          <span v-if="item.hasIndex">.index</span>
           <b :class="{ 'sm-ok':item.f0 }">{{item.f0 ? t('支持移调') : t('无音高控制')}}</b>
         </div>
         <div class="sm-meta" v-else>
@@ -242,7 +263,7 @@ async function remove(m) {
         <span class="sm-meta" :title="item.credit">{{item.credit}}</span>
         <div class="sm-bar sm-foot">
           <button class="sm-link" @click="openPage(item.source)">{{t('来源')}}</button>
-          <button class="sm-link" @click="openPage(item.terms)">{{item.license}}{{item.researchOnly?' · '+t('使用条款'):''}}</button>
+          <button class="sm-link" @click="openPage(item.terms)">{{t(item.license)}}{{item.researchOnly?' · '+t('使用条款'):''}}</button>
           <span v-if="item.state==='ready'" class="sm-right sm-ok">{{t('已安装')}}</span>
           <span v-else-if="item.state==='occupied'" class="sm-warn">{{t('目标目录冲突')}}</span>
           <button v-else-if="progress[item.id]" class="btn sm sm-right" @click="cancel(item.id)">
@@ -294,6 +315,7 @@ async function remove(m) {
       <span role="status">{{page}} / {{pages}}</span>
       <button class="btn sm" :disabled="page===pages" @click="page++">{{t('下一页')}}</button>
     </div>
+    </template>
   </div>
 </template>
 <style scoped>

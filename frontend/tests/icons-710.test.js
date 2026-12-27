@@ -71,7 +71,7 @@ test('静态图标、菜单与页签配置、播放模式、任务类型和条�
 
 test('调教和翻唱只在工作台出现，快捷入口和历史复用同一份配置', () => {
   const all = [...WORKSPACE_TABS, ...CREATE_TABS];
-  assert.deepEqual(VOCAL_TABS.map(({id, label, ic}) => [id,label,ic]), [['singer','调教','utau'],['cover','翻唱','mic']]);
+  assert.deepEqual(VOCAL_TABS.map(({id, label, ic}) => [id,label,ic]), [['singer','调教','utau'],['cover','翻唱','mic'],['dialogue','台词合成','dialogue']]);
   for (const v of VOCAL_TABS) {
     assert.ok(WORKSPACE_TABS.includes(v));
     assert.equal(all.filter(tab => tab.id === v.id || tab.label === v.label).length, 1);
@@ -89,7 +89,7 @@ test('同组功能的图形可区分，窄屏更多菜单与播放栏工具一�
     const tabs = page === 'ViewViews' ? WORKSPACE_TABS.map(t => t.ic) :
       page === 'ViewTranscode' ? CREATE_TABS.map(t => t.ic) :
       [...read('views/'+page+'.vue').matchAll(/\bic: '([-\w]+)'/g)].map(m => m[1]);
-    if (page === 'ViewViews') assert.deepEqual(tabs, ['edit', 'lyrics', 'chart', 'arrange', 'utau', 'mic']);
+    if (page === 'ViewViews') assert.deepEqual(tabs, ['edit', 'lyrics', 'chart', 'arrange', 'utau', 'mic', 'dialogue']);
     else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'render', 'scan', 'convert']);
     else assert.ok(tabs.length >= 4, page);
     assert.equal(new Set(tabs).size, tabs.length, page);

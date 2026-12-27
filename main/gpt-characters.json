@@ -1,0 +1,288 @@
+[
+  {
+    "id": "gsv_voice_azure_turbo",
+    "name": "碧蓝航线 · Turbo",
+    "repo": "Moear/AzurLane-GPT-SoVITS-V5turbo",
+    "revision": "6a972a7f4d46280deaa7b9c2e73fd680d60d1ddf",
+    "version": "v5turbo",
+    "language": "日本語 · 中文",
+    "license": "请核对角色包授权",
+    "lora": true,
+    "files": [
+      {
+        "file": "weights/s1/azur-lane-all-v5turbo-20261121-e15.ckpt",
+        "size": 155313968,
+        "sha256": "4f9614a339f9bbbaef20ed49310809b57841e5654d8b9eb6de7c705c6105290f"
+      },
+      {
+        "file": "weights/s2/azur-lane-all-v5turbo-20261121_e2_s4238_l32.pth",
+        "size": 75550331,
+        "sha256": "df047f93c62d81f694bc9bda6a38784ffcdc3269df35d3f87ba40c8910247f55"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_azure_dev",
+    "name": "碧蓝航线 · Dev",
+    "repo": "Moear/AzurLane-GPT-SoVITS-V5dev",
+    "revision": "868974f20ae1b62983ef58a8635610680c9f404c",
+    "version": "v5dev",
+    "language": "日本語 · 中文",
+    "license": "请核对角色包授权",
+    "lora": true,
+    "files": [
+      {
+        "file": "weights/s1/azur-lane-all-v5dev-20261121-e15.ckpt",
+        "size": 155313366,
+        "sha256": "2499e2daabd3b714ea63bddac28df6aa22c100b00216c541cd66b1a37799d541"
+      },
+      {
+        "file": "weights/s2/azur-lane-all-v5dev-20261121_e2_s4238_l32.pth",
+        "size": 75550331,
+        "sha256": "ab2bd0513c56b66c8a305eccf1020848b18f7644c17d40ac6426b83ea7c3bbe5"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_uma",
+    "name": "赛马娘",
+    "repo": "UmaDiffusion/uma-voice-gpt-sovits-v2",
+    "revision": "ea9d570b9f69bfabceeacde92b9ae0f66ddcfa9b",
+    "version": "v2",
+    "language": "日本語",
+    "license": "CC BY-NC-SA-4.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "uma-AIO-GPT-v2-e100.ckpt",
+        "size": 155312957,
+        "sha256": "847f88e3d8bea9dc37fc686a02499e7402d9af6cceb6e6eda6bdbb3b16582716"
+      },
+      {
+        "file": "uma-AIO-SoViTS-v2_e20_s8300.pth",
+        "size": 85007266,
+        "sha256": "417d80e4fedb5bd4d9f45d985dc889d4fa738a8644177dea310f894e3c973a06"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_azusa",
+    "name": "中野梓",
+    "repo": "oumaerin/AnimeVoiceTutor-Azusa-v5turbo",
+    "revision": "47775be7eb2aae676eb65c2207c068c4a001145f",
+    "version": "v5turbo",
+    "language": "日本語",
+    "license": "请核对角色包授权",
+    "lora": true,
+    "files": [
+      {
+        "file": "azusa_gpt_v5turbo.ckpt",
+        "size": 155313376,
+        "sha256": "e24abee0782767a19c85f5fd3a84194b5846be219dece953296a4f45a3d667f7"
+      },
+      {
+        "file": "azusa_sovits_v5turbo.pth",
+        "size": 87085179,
+        "sha256": "86b926054d492909958f0dbe3361acca5c07bc6522322ee2d4846ce3d117c89b"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_nino",
+    "name": "中野二乃 · A",
+    "repo": "Skttttt/GPT-SoVITS-Nino-Nakano",
+    "revision": "a4181b61619ca8ef5367bdbc0e4df421a53c6fd6",
+    "version": "v2",
+    "language": "日本語",
+    "license": "请核对角色包授权",
+    "lora": false,
+    "files": [
+      {
+        "file": "GPT_weights_v2/ninoA-e15.ckpt",
+        "size": 155312205,
+        "sha256": "149bc361fd2d33e25ef3c8bf47f5c112c54b7de303aca371de673a8a59e26a20"
+      },
+      {
+        "file": "SoVITS_weights_v2/ninoA_e8_s1360.pth",
+        "size": 85007488,
+        "sha256": "9ef56558422e9b29e8c91fad04b794eebdc8a0c03b3e09433a63efd44997afc9"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_gotoh",
+    "name": "后藤一里",
+    "repo": "lpkpaco/Bocchi-The-Rock-GPT-SoVITS-Models",
+    "revision": "8f0c784237349e5ad7d468cffd359316a1a9ed5e",
+    "version": "v2ProPlus",
+    "language": "日本語",
+    "license": "CC BY-NC-SA-4.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "models/Hitori_Gotoh/v2ProPlus/gotoh-v1-3-1/GPT/gotoh-v1-3-1-e16.ckpt",
+        "size": 155313376,
+        "sha256": "a0903b5e96ec8754190635d765456b450ec7e4079777c1d2505676a7547a42f9"
+      },
+      {
+        "file": "models/Hitori_Gotoh/v2ProPlus/gotoh-v1-3-1/SoVITS/gotoh-v1-3-1_e8_s368.pth",
+        "size": 172765363,
+        "sha256": "a60c724a972635816a39d7f767e22b652578af3d96aaaeb2a9efde0622722198"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_kita",
+    "name": "喜多郁代",
+    "repo": "lpkpaco/Bocchi-The-Rock-GPT-SoVITS-Models",
+    "revision": "8f0c784237349e5ad7d468cffd359316a1a9ed5e",
+    "version": "v2ProPlus",
+    "language": "日本語",
+    "license": "CC BY-NC-SA-4.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "models/Ikuyo_Kita/v2ProPlus/kita-v1-0-1/GPT/kita-v1-0-1-e12.ckpt",
+        "size": 155313376,
+        "sha256": "6a2ef1271d2eb3cdb73f7a8ad1810d7b4f0d018404af95191d5e52257d2f8e7e"
+      },
+      {
+        "file": "models/Ikuyo_Kita/v2ProPlus/kita-v1-0-1/SoVITS/kita-v1-0-1_e8_s192.pth",
+        "size": 172765363,
+        "sha256": "3838ee3023fca9ec2b2b91d2a484b13e4b6d0df82666e66329efdf933495f190"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_nijika",
+    "name": "伊地知虹夏",
+    "repo": "lpkpaco/Bocchi-The-Rock-GPT-SoVITS-Models",
+    "revision": "8f0c784237349e5ad7d468cffd359316a1a9ed5e",
+    "version": "v2ProPlus",
+    "language": "日本語",
+    "license": "CC BY-NC-SA-4.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "models/Ichiji_Nijika/v2ProPlus/nijika-v1-1/GPT/nijika-v1-1-e15.ckpt",
+        "size": 155313376,
+        "sha256": "6937593c3dbf4802a63d2871da99cb98946c7ce2ffb12967bd5f21b1026ec2a8"
+      },
+      {
+        "file": "models/Ichiji_Nijika/v2ProPlus/nijika-v1-1/SoVITS/nijika-v1-1_e12_s744.pth",
+        "size": 172765363,
+        "sha256": "f37a1b43f4c914faa31fbab6e6c4c06a685df958d4ac8b24ea6ebb0323d3153f"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_gojo",
+    "name": "五条悟",
+    "repo": "abbuibuibui/gojosatoru",
+    "revision": "ec9a0372d3e28debb22df1efadb248d34b35f49b",
+    "version": "v2Pro",
+    "language": "日本語",
+    "license": "APACHE-2.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "models/gojo_ja-e15.ckpt",
+        "size": 155313376,
+        "sha256": "bdecf8e0deb03276769a825f28926a64c94b3ad68ac59c07fb936f40a53ba859"
+      },
+      {
+        "file": "models/gojo_ja_e8_s432.pth",
+        "size": 134946419,
+        "sha256": "68b6fb8eb369575ac1c8f395753ee43eb2e38b349d2b3b3cd13b9edfd34b7b3a"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_chii",
+    "name": "小叽",
+    "repo": "chenxin199305/Chobits-Chii-TTS-GPTSoVITS",
+    "revision": "e9204c73acd1e332ffe5f507e9daf73ef6d3e3e6",
+    "version": "v2Pro",
+    "language": "日本語",
+    "license": "CC BY-NC-SA-4.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "chii-e10.ckpt",
+        "size": 155313440,
+        "sha256": "712541daa3dd3c9be00cef17942f5d757ec6ae4d227bcf10a6a6c22d6a8b3cd6"
+      },
+      {
+        "file": "chii_e10_s1210.pth",
+        "size": 134946483,
+        "sha256": "c1fe8f15a0165a67d1950ee8171cb56923531b8721d90a571d9e14cd72c1d200"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_cyrene",
+    "name": "昔涟",
+    "repo": "ildyrasm/HSR-Cyrene-GPT-SoVITS",
+    "revision": "29671cc8c0ed38e435516cd10c6cb5d5fda9a1c1",
+    "version": "v2Pro",
+    "language": "中文",
+    "license": "CC BY-NC-4.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "Cyrene-e15.ckpt",
+        "size": 155313312,
+        "sha256": "8330820f44c5b8641c8af342ac4f19c168743e867f009119a7612b64e6188cea"
+      },
+      {
+        "file": "Cyrene_e8_s128.pth",
+        "size": 134946355,
+        "sha256": "bfce01d8e0161e16ca2b94100b51e499a6e808f02360b7805a67c213908f5902"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_firefly",
+    "name": "流萤",
+    "repo": "Waterwzy/GPT-SoVITS-firefly-finetuning",
+    "revision": "1ba1e50e2cea08e819111c7a59adadf5ec04cccb",
+    "version": "v2ProPlus",
+    "language": "中文",
+    "license": "AGPL-3.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "GPT_weights_v2ProPlus/firefly-e15.ckpt",
+        "size": 155313312,
+        "sha256": "4c031e23743e1ffce9066f7754c6884e4253444156507bc4f0bdc37b4cbbc62b"
+      },
+      {
+        "file": "SoVITS_weights_v2ProPlus/firefly_e8_s3680.pth",
+        "size": 172765299,
+        "sha256": "9e2b40ac7dffcf2164d4cd8159843b01adae336dd7a77ecba1031bbd987010cb"
+      }
+    ]
+  },
+  {
+    "id": "gsv_voice_tang",
+    "name": "唐语歌",
+    "repo": "shiqianyan/TangYuGe-GPT-SoVITS-v2Pro",
+    "revision": "843bb8ef6af235306f2d9833a3c20e765aab0b32",
+    "version": "v2Pro",
+    "language": "中文",
+    "license": "APACHE-2.0",
+    "lora": false,
+    "files": [
+      {
+        "file": "weights/tangyuge_v2pro-e2.ckpt",
+        "size": 155313405,
+        "sha256": "6cea151a2a7f9463ba39e89f35e329d9c37edb7116fa1604894f578f2f73ff8f"
+      },
+      {
+        "file": "weights/tangyuge_v2pro_e2_s562.pth",
+        "size": 134946534,
+        "sha256": "605b021869b16dd9a22f7f77b0d5c8edb3e28a7d20693bd40f1205b0f0cc5433"
+      }
+    ]
+  }
+]

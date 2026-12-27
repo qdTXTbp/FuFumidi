@@ -14,6 +14,7 @@ function pack(id, kind, name, arch, use, note) {
 const registry = {
   ...require('./separation-packs').registry,
   ...require('./gpt-packs').registry,
+  ...require('./gpt-character-packs').registry,
   dettato: pack('dettato', 'transcribe', 'Dettato 2.0.1', 'Dettato',
     '多乐器分轨 · 鼓轨需要至少 40 kHz 原音', 'KobiMusic · Apache-2.0 · 113 MB'),
   piano_onnx: pack('piano_onnx', 'transcribe', 'Piano CRNN · ONNX', 'Piano CRNN',

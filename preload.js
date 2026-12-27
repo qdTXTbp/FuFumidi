@@ -231,6 +231,18 @@ contextBridge.exposeInMainWorld('fuBridge', {
     onProgress: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('omr:progress', w); return () => ipcRenderer.removeListener('omr:progress', w); },
   },
   gptVoices: (choose = false) => ipcRenderer.invoke('gpt:voices', choose),
+  dialogueRefs: (voice) => ipcRenderer.invoke('dialogue:refs', voice),
+  dialoguePick: () => ipcRenderer.invoke('dialogue:pick'),
+  dialogueRun: (options) => ipcRenderer.invoke('dialogue:run', options),
+  dialogueCancel: () => ipcRenderer.invoke('dialogue:cancel'),
+  dialogueListen: (key) => ipcRenderer.invoke('dialogue:listen', key),
+  dialogueSave: (options) => ipcRenderer.invoke('dialogue:save', options),
+  dialogueDrop: (keys) => ipcRenderer.invoke('dialogue:drop', keys),
+  onDialogueProgress: (cb) => {
+    const w = (_evt, value) => cb(value);
+    ipcRenderer.on('dialogue:progress', w);
+    return () => ipcRenderer.removeListener('dialogue:progress', w);
+  },
   gptReveal: (key) => ipcRenderer.invoke('gpt:reveal', key),
   gptExport: (version) => ipcRenderer.invoke('gpt:export', version),
   modelList: () => ipcRenderer.invoke('model:list'),
@@ -292,7 +304,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
 
   depInstall: (group) => ipcRenderer.invoke('dep:install', group),
 
-  modelDownload: (id, channel) => ipcRenderer.invoke('model:download', id, channel),
+  modelDownload: (id, channel, termsAccepted) => ipcRenderer.invoke('model:download', id, channel, termsAccepted === true),
   modelCancel: (id) => ipcRenderer.invoke('model:cancel', id),
   modelPause: (id) => ipcRenderer.invoke('model:pause', id),
   modelDelete: (id) => ipcRenderer.invoke('model:delete', id),
