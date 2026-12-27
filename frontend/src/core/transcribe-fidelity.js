@@ -15,16 +15,17 @@ export function normalizeFidelity(values = {}) {
       out[key] = Math.max(min, Math.min(max, key === 'temperature' ? Math.round(n*100)/100 : Math.round(n)));
     }
   }
-  if (['off','gaps','full'].includes(values.drum_review)) out.drum_review = values.drum_review;
+  if (['off','gaps','full','dettato'].includes(values.drum_review)) out.drum_review = values.drum_review;
   if (values.miros_precision === 'fp32') out.miros_precision = 'fp32';
   return out;
 }
 export function fidelityOptions(model, values, instruments, decode, bpm) {
-  if (model !== 'muscriptor' && model !== 'miros') return {};
+  if (!['muscriptor', 'miros', 'dettato'].includes(model)) return {};
   const f = normalizeFidelity(values);
   const opts = { velocity_detail: f.velocity_detail, onset_detail_ms: f.onset_detail_ms, silence_guard: f.silence_guard };
   if (bpm != null) opts.performance_bpm = Math.max(20, Math.min(240, Math.round(Number(bpm)) || 120));
-  if (model === 'miros') return { ...opts, miros_precision: f.miros_precision, miros_batch: f.miros_batch };
+  if (model === 'dettato') return opts;
+  if (model === 'miros') return { ...opts, ...(f.drum_review === 'dettato' ? {drum_review: 'dettato'} : {}), miros_precision: f.miros_precision, miros_batch: f.miros_batch };
   if (decode === 'sample') opts.temperature = f.temperature;
   if (instruments === 'adaptive') opts.probe_segment_sec = f.probe_segment_sec;
   if (canReviewDrums(instruments)) opts.drum_review = f.drum_review;

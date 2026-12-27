@@ -131,8 +131,28 @@ def stem_wav(source, target):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def preview_clip(source, target, start):
+    """Bound the decode even for long video, multichannel and lossless sources."""
+    if not 0 <= start <= 86400 or os.path.lexists(target) or not os.path.isfile(source):
+        raise ValueError("无法生成试听")
+    subprocess.run([ffmpeg_exe(), '-nostdin', '-v', 'error', '-n',
+                    '-protocol_whitelist', 'file,pipe', '-ss', str(start), '-i', source,
+                    '-map', '0:a:0', '-t', '15', '-map_metadata', '-1', '-vn',
+                    '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', '-f', 'wav', target],
+                   check=True, timeout=22, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def main():
     files = sys.argv[1:]
+    if len(files) == 4 and files[0] == '--preview':
+        try:
+            preview_clip(files[1], files[2], float(files[3]))
+            result = {'ok': True}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            result = {'ok': False, 'error': '无法生成试听'}
+        print('###RESULT ' + json.dumps(result))
+        return
     if len(files) == 3 and files[0] == '--stem-wav':
         try:
             stem_wav(files[1], files[2])

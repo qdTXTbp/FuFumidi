@@ -138,6 +138,9 @@ def review_drums(rows, evidence, infer, mode):
     """One-to-one filtering with local acoustic support and an actual second pass."""
     regions = suspect_ranges(rows, evidence.duration, mode == "full")
     existing = defaultdict(list)
+    zones = {family: suspect_ranges([(s, p) for s, p in rows if _drum(p) == family], evidence.duration)
+             for family in (0, 1, 2)} if mode != "full" else {}
+    pitches = {p for _, p in rows}
     for sec, pitch in rows:
         existing[_drum(pitch)].append(sec)
     for seq in existing.values():
@@ -152,8 +155,9 @@ def review_drums(rows, evidence, infer, mode):
             if group not in (0, 1, 2) or not a <= sec < b:
                 continue
             seq = existing[group]
-            if mode != "full" and len(seq) < 4:
-                continue
+            if mode != "full":
+                if pitch not in pitches or not any(lo <= sec < hi for lo, hi in zones[group]):
+                    continue
             j = bisect_left(seq, sec)
             if any(abs(t-sec) <= .06 for t in seq[max(j-1, 0):j+1]):
                 continue
@@ -163,6 +167,67 @@ def review_drums(rows, evidence, infer, mode):
             seq.insert(j, sec)
             found.append((sec, pitch))
     return found
+
+
+def replace_drum_track(data, hits):
+    """Replace channel 10 notes only. Preserve conductor data, CCs and all pitched events."""
+    import mido
+    if not hits:
+        return data
+    m = mido.MidiFile(file=BytesIO(data))
+    if m.type == 2 or m.ticks_per_beat <= 0:
+        return data
+    changes = []
+    for track in m.tracks:
+        pos = skipped = 0
+        keep = []
+        for msg in track:
+            pos += msg.time
+            if msg.type == "set_tempo":
+                changes.append((pos, msg.tempo))
+            if msg.type in ("note_on", "note_off") and msg.channel == 9:
+                skipped += msg.time
+            else:
+                keep.append(msg.copy(time=msg.time + skipped))
+                skipped = 0
+        track[:] = keep
+    clock = TempoMap(sorted(changes), m.ticks_per_beat)
+    events = []
+    last_off = {}
+    # Repeated detectors can report the same attack twice. Combine identical
+    # MIDI ticks before emitting note_off, otherwise an attack can last 0 ticks.
+    valid = {}
+    for hit in hits:
+        try:
+            a, b = float(hit["onset"]), float(hit["offset"])
+            raw, v = float(hit["pitch"]), float(hit["velocity"])
+            if not (0 <= a < b and math.isfinite(b) and 0 <= raw <= 127
+                    and raw.is_integer() and 0 < v and math.isfinite(v)):
+                continue
+            key = (clock.tick(a), int(raw))
+            end, strongest = valid.get(key, (0, 0))
+            valid[key] = max(end, clock.tick(b)), max(strongest, min(v, 1))
+        except (TypeError, ValueError, KeyError, OverflowError):
+            continue
+    for (tick, pitch), (end_tick, v) in sorted(valid.items()):
+        if pitch in last_off:
+            last_off[pitch][0] = min(last_off[pitch][0], tick)
+        velocity = max(1, round(127*v))
+        end = [max(tick+1, end_tick), mido.Message("note_off", channel=9, note=pitch, velocity=0)]
+        events.extend([[tick, mido.Message("note_on", channel=9, note=pitch, velocity=velocity)], end])
+        last_off[pitch] = end
+    if not events:
+        return data
+    if m.type == 0:
+        m.type = 1
+    target = m.add_track("Drums - Dettato")
+    tick = 0
+    for pos, msg in sorted(events, key=lambda row: row[0]):
+        target.append(msg.copy(time=pos-tick))
+        tick = pos
+    out = BytesIO()
+    m.save(file=out)
+    return out.getvalue()
 
 
 def refine(data, source, params, log=None, infer=None):

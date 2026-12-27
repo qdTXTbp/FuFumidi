@@ -24,6 +24,7 @@ DEFAULT_MODE = "universal"
 UNIVERSAL_MODELS = {
     "basic":    ("Basic Pitch", "Release 内置兜底模型"),
     "muscriptor": ("MuScriptor", "Kyutai 多乐器转录 · 资源中心下载 · Small/Medium/Large"),
+    "dettato":  ("Dettato", "多乐器与独立鼓轨"),
     "yourmt3":  ("YourMT3+", "YPTF+Single · 资源中心下载（运行时+权重）"),
     "miros":    ("MIROS", "AMT Challenge 2025 冠军 · 资源中心下载（运行时+权重）"),
 }
@@ -32,6 +33,7 @@ MUSCRIPTOR_SIZES = ["small", "medium", "large"]
 # 钢琴引擎子模型（piano 模式下的候选模型）
 PIANO_MODELS = {
     "piano_pt": ("piano-transcription（ByteDance）", "内置模型"),
+    "piano_onnx": ("Piano CRNN ONNX", "CPU · 含踏板检测"),
     "aria":     ("Aria-AMT（EleutherAI）", "资源中心下载"),
     "transkun": ("Transkun（Neural Semi-CRF）", "pip 安装含权重"),
     "hft":      ("hFT-Transformer（Sony）", "资源中心下载 · 22 MB · CPU 可跑"),
@@ -91,12 +93,12 @@ def engine_available(mode):
     """该模式的引擎是否可用。"""
     if mode == "universal":
         # 任一子模型可用即可（basic 兜底 / muscriptor 可选）
-        return _basic_ok() or _muscriptor_ok() or _yourmt3_ok() or _miros_ok()
+        return _basic_ok() or _muscriptor_ok() or _yourmt3_ok() or _miros_ok() or _dettato_ok()
     if mode == "piano":
         from engine_pt import available as _pt_ok
         if _pt_ok():
             return True
-        for _m in ("aria", "transkun", "hft"):
+        for _m in ("aria", "transkun", "hft", "piano_onnx"):
             try:
                 if piano_model_available(_m):
                     return True
@@ -111,6 +113,11 @@ def engine_available(mode):
         except Exception:
             return False
     return False
+
+
+def _dettato_ok():
+    import engine_dettato
+    return engine_dettato.available()
 
 
 def _muscriptor_ok():
@@ -139,6 +146,9 @@ def _miros_ok():
 
 def piano_model_available(model):
     """钢琴子模型是否可用（piano_pt / aria / transkun）。"""
+    if model == "piano_onnx":
+        import engine_piano_onnx
+        return engine_piano_onnx.available()
     if model == "aria":
         try:
             import engine_aria
@@ -304,7 +314,10 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
             # 钢琴子模型：piano_pt（默认 / ByteDance）/ aria / transkun
             pmodel = (params or {}).get("model") or "piano_pt"
             _engine_label = f"piano/{pmodel}"
-            if pmodel == "aria":
+            if pmodel == "piano_onnx":
+                import engine_piano_onnx
+                n = engine_piano_onnx.transcribe_piano_onnx(audio_path, output_midi, params, log_cb, num_threads)
+            elif pmodel == "aria":
                 import engine_aria
                 n = engine_aria.transcribe_aria(audio_path, output_midi, params=params,
                                                 log_cb=log_cb, num_threads=num_threads)
@@ -346,6 +359,9 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
                                                             log_cb=log_cb, num_threads=num_threads)
                 if not (getattr(engine_muscriptor, "LAST_BEAT_GRID", {}) or {}).get("used"):
                     native_bpm = False
+            elif umodel == "dettato":
+                import engine_dettato
+                n = engine_dettato.transcribe_dettato(audio_path, output_midi, params, log_cb, num_threads)
             elif umodel == "yourmt3":
                 import engine_yourmt3
                 n = engine_yourmt3.transcribe_yourmt3(audio_path, output_midi, params=params,
@@ -368,7 +384,32 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
             except Exception:
                 pass
 
-        if auto_bpm and not native_bpm:
+        if (mode == "universal" and params.get("model") in ("muscriptor", "miros")
+                and params.get("drum_review") == "dettato"):
+            from pathlib import Path
+            from engine_dettato import drum_pass
+            from audio_fidelity import replace_drum_track
+            import transcribe_runtime
+            import tempfile
+            target = Path(output_midi)
+            try:
+                hits = drum_pass(audio_path, log_cb)
+                if hits:
+                    new_midi = replace_drum_track(target.read_bytes(), hits)
+                    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                        temp = Path(tmp) / "drums.mid"
+                        temp.write_bytes(new_midi)
+                        if transcribe_runtime.count_notes(temp):
+                            os.replace(temp, target)
+                            n = transcribe_runtime.count_notes(target)
+                    if log_cb:
+                        log_cb(f"[Dettato] 独立鼓轨 {len(hits)} 个击打")
+                elif log_cb:
+                    log_cb("[Dettato] 未取得可用鼓轨，保留原结果")
+            except (OSError, ImportError, RuntimeError, ValueError) as exc:
+                if log_cb:
+                    log_cb("[鼓轨复核] 保留原结果 · " + str(exc)[:160])
+        if auto_bpm and not native_bpm and not params.get("performance_bpm"):
             _t_bpm = _time.perf_counter()
             try:
                 _apply_auto_bpm(output_midi, audio_path, log_cb)

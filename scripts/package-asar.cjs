@@ -144,6 +144,7 @@ function verifyArchive(file) {
   for (const name of ['engine/music2midi.py','engine/engine_vbcheck.py','engine/presets.json',
     'engine/studio_capture.py','engine/diffsinger/phrase_preview.py','engine/engine_formant.py',
     'engine/engine_omr.py','engine/engine_omr_backends.py','engine/engine_notelia.py','engine/msst_scnet.py',
+    'engine/engine_dettato.py','engine/engine_piano_onnx.py','engine/audio_probe.py','engine/audio_fidelity.py',
     'engine/engine_openutau.py','engine/engine_diffsinger.py','engine/engine_basic.py','engine/engine_gpu.py',
     'engine/diffsinger/pipeline.py','engine/diffsinger/session.py','engine/diffsinger/voicebank.py',
     'engine/diffsinger/renderer.py','engine/diffsinger/phonemizer.py','engine/diffsinger/speaker_embed.py',

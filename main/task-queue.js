@@ -104,6 +104,10 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         muscriptor_batch: '--batch-size',
         // 官方解码档位：worker 失败回退到命令行时也必须带上，否则用户选的采样档会静默失效
         muscriptor_decode: '--muscriptor-decode',
+        release_threshold: '--release-threshold',
+        pedal_release: '--pedal-release',
+        piano_velocity: '--piano-velocity',
+        min_pedal_ms: '--min-pedal-ms',
         drum_review: '--drum-review',
         onset_detail_ms: '--onset-detail-ms',
         velocity_detail: '--velocity-detail',
@@ -324,6 +328,9 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       convertChildren.delete(cfg.id);
     }
   });
+
+  ipcMain.handle('audio:preview-clip', (_e, file, start = 0) =>
+    require('./review-clip').previewAudio(file, start, Paths.tempDir(), spawnEngine));
 
   // 音频时长探测（走 engine/audio_probe.py，用内置 ffmpeg 读头信息）。
   // ★ 不要在渲染进程里 readBinary + decodeAudioData 取时长：1.4 GB 的演唱会 flac

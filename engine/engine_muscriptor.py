@@ -161,6 +161,27 @@ def _load_model(size, device, log_cb):
         _log(log_cb, "加载 MuScriptor-%s（HuggingFace，需授权）…" % size)
         load_arg = size
 
+    if local and size == "large" and str(device).startswith("cuda"):
+        # The upstream loader allocates the network and a full copy of its
+        # state dict on the target device simultaneously. On a 12 GiB GPU
+        # that alone can exceed the session budget. Keep the checkpoint on
+        # the host until the state dict is released, then move the network
+        # once. No changes to weights, inference precision or sampling.
+        import torch
+        loaded = TranscriptionModel.load_model(load_arg, device="cpu")
+        network = getattr(loaded, "_model", None)
+        if network is not None and hasattr(network, "to") and hasattr(network, "modules"):
+            target = torch.device(device)
+            network.to(target)
+            # Plain device fields on the conditioners are not registered
+            # buffers. They must follow their projections and embeddings.
+            for layer in network.modules():
+                if isinstance(vars(layer).get("device"), torch.device):
+                    layer.device = target
+            loaded._device = target
+            _log(log_cb, "[显存] Large 分步加载，保持原始精度")
+            return loaded
+        del loaded
     if device:
         try:
             return TranscriptionModel.load_model(load_arg, device=device)
@@ -582,6 +603,9 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
         _log(log_cb, "[自检] 音符 %d，时长中位数 %.2fs，>2s 占 %.1f%%，最长 %.1f s"
              % (st["count"], st["median"], st["over2"], st["max"]))
     try:
+        # A nested review callback closes over the network. Release the
+        # callback before collecting between queue items.
+        review = None
         del model
     except Exception:  # noqa: BLE001
         pass
