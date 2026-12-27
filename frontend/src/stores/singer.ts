@@ -1031,7 +1031,7 @@ export const useSingerStore = defineStore('singer', {
     patchTrack(id: string, patch: Partial<SingTrack>) {
       const t = this.tracks.find(x => x.id === id);
       if (!t) return;
-      if ((patch.engine && patch.engine !== 'diffsinger') || /^fuform:/i.test(patch.singer || '')) return;
+      if (('engine' in patch && patch.engine !== 'diffsinger') || /^\s*fuform:/i.test(patch.singer || '')) return;
       Object.assign(t, patch);
       // 轨增益 = 可自动化参数（注册表 track.gain）
       if (patch.gainDb !== undefined) this.touchParam('track.gain', Number(patch.gainDb), { trackId: id });

@@ -90,13 +90,38 @@ test('undo/redo：轨道结构、FX 与调参随快照恢复', () => {
   assert.equal(s2.tracks.some(t => t.id === audioId), false, 'undo 删除新增音频轨');
 });
 
-test('patchTrack：切换引擎清理另一侧歌手与不适用曲线', () => {
+test('patchTrack：拒绝旧引擎和旧声库，不改动当前 DiffSinger 轨', () => {
   const s = freshStore();
   const tr = s.tracks[0];
-  s.patchTrack(tr.id, { singer: 'voice-old', singerName: '旧声库' });
-  s.patchTrack(tr.id, { engine: tr.engine === 'utau' ? 'diffsinger' : 'utau' });
-  assert.equal(s.tracks[0].singer, '', '换引擎必须清空另一侧歌手路径');
-  assert.equal(s.tracks[0].singerName, '');
+  s.patchTrack(tr.id, { singer: 'ds-bank', singerName: '歌手', language: 'ja' });
+  s.addNote(0, 62);
+  const snapshot = JSON.stringify(tr);
+  for (const patch of [
+    { engine: 'utau', singer: 'voice-old' }, { engine: 'formant' }, { engine: '' },
+    { engine: null }, { singer: 'fuform:voice', language: 'zh' }, { singer: ' FuForm:old' },
+  ]) {
+    s.patchTrack(tr.id, patch);
+    assert.equal(JSON.stringify(s.tracks[0]), snapshot);
+  }
+  s.patchTrack(tr.id, {engine: 'diffsinger', singer: 'ds-next'});
+  assert.equal(s.tracks[0].singer, 'ds-next');
+});
+
+test('loadTrack：旧声部保留音符歌词，不带入旧歌手、模型和调教曲线', () => {
+  const s = freshStore();
+  const tr = s.tracks[0];
+  s.addNote(0, 62);
+  tr.notes[0].lyric = '啊';
+  s.loadTrack({ ...tr, engine: 'utau', singer: 'voice-old', singerName: '旧声库',
+    pitchCurve: [{beat:0, cents:30}] });
+  const track = s.tracks.find(t => t.id === s.activeTrackId);
+  assert.equal(track.engine, 'diffsinger');
+  assert.equal(track.singer, '');
+  assert.ok(!track.singerName);
+  assert.equal(track.notes.length, 1);
+  assert.equal(track.notes[0].lyric, '啊');
+  assert.equal(track.notes[0].pitch, 62);
+  assert.deepEqual(track.pitchCurve, []);
 });
 
 test('staleRenderIds：更换歌手的渲染标记为过期', () => {
