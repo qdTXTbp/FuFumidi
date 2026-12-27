@@ -34,7 +34,7 @@ v20 的编码链已接通（mel 模型随包，见 `resolve_mel_model`），只�
 
 ## v11 / v20 缺什么（都在入口报错）
 - **v11**：代码侧**已全部搬完**（`hnsep.py` + `worldline.`{`hn_analysis_f0_in`,`synth_continuous_noise`}`）。
-  现在缺的只是**运行时依赖**：模型包 `hnsep_240512` 还没安装（约 52 MB，走资源中心下载）。
+  运行时依赖为本地模型包 `hnsep_240512`，桌面端不再提供该包的下载项。
   宿主用 `worldline.set_hnsep()` 注入已加载的实例；没注入就在这里给出可操作的报错。
 - **v20**：需要两个 ONNX 会话 —— mel 模型是仓库里的**独立文件**
   `OpenUtau.Core/Classic/Data/mel.onnx`（83.4 KB；`.resx` 只是 .NET 把它编进程序集的方式，
@@ -377,19 +377,15 @@ class WorldlineRenderer(IRenderer):
         if self.version == 11:
             from ..worldline import _default_hnsep
             if _default_hnsep() is None:
-                # ★ WP4-4：宿主没注入时，**按资源中心的安装位置自己找一次**（懒加载）。
+                # 宿主没注入时仍能发现本地已有的依赖。
                 #   放在这里而不是进程启动时 —— v10 用户不该为它付任何启动成本。
                 from ..hnsep import PACKAGE_ID as HNSEP_PACKAGE_ID
                 from ..hnsep import autoload as _autoload_hnsep, autoload_error
                 _autoload_hnsep()
             if _default_hnsep() is None:
                 raise RuntimeError(
-                    'Worldline-R1.1（v11）需要谐波/噪声分离模型 %s，当前没有装。\n'
-                    '  · 代码侧已就绪：hnsep 网络 + HnAnalysisF0In + SynthContinuousNoise 都已搬完\n'
-                    '  · 缺的是模型包本体（约 52 MB）—— 装到「资源中心」即可，'
-                    '引擎会在渲染 v11 时自动加载\n'
-                    '  · 本次查找结果：%s\n'
-                    '临时替代：用 version=10（WORLDLINE-R，默认渲染器）'
+                    'Worldline-R1.1（v11）未能加载谐波分离模型 %s。可改用 WORLDLINE-R（v10）。\n'
+                    '宿主可通过 worldline.set_hnsep() 注入已加载的实例。\n%s'
                     % (HNSEP_PACKAGE_ID, autoload_error() or '未找到'))
         return PhraseSynthV2(SAMPLE_RATE, self.hop_size, FFT_SIZE,
                              use_hnsep=(self.version == 11),
