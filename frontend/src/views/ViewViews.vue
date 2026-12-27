@@ -39,6 +39,7 @@ function select(id) {
   if (query.panel === 'lyrics') delete query.panel;
   router.replace({ query });
 }
+provide('switchWorkspace', select);
 // Cached workbench tabs must not switch when another page uses ?tab=singer.
 watch([() => route.path, () => route.query.tab], ([path,v]) => {
   if (path !== '/views') return;

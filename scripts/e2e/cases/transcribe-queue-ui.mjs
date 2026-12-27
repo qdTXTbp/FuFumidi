@@ -1,5 +1,6 @@
 // E2E：转录队列「产物歌单」+「识别片段长度」UI 与持久化（2026-10-18 用户需求）
 export default async function (app) {
+  await app.completeFirstRun();
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000 });
   for (let i = 0; i < 12; i++) {
     const ok = await app.eval('location.hash.indexOf("transcribe") >= 0');
@@ -19,8 +20,8 @@ export default async function (app) {
   await new Promise((r) => setTimeout(r, 300));
   const persisted = await app.eval('(() => { try { const d = JSON.parse(localStorage.getItem("fufumidi_queues_v1") || "{}"); const active = d.active; const q = (d.queues || []).find(x => x.id === active) || (d.queues || [])[0]; return q ? q.playlistTarget : null; } catch (e) { return "ERR:" + e.message; } })()');
   app.assert(persisted === 'default', '产物歌单已持久化到队列：' + persisted);
-  const hint = await app.eval('(() => { const e = document.querySelector(".tr-queues"); return e ? e.innerText : ""; })()');
-  app.assert(hint.indexOf('本队列') >= 0, '队列摘要显示产物歌单');
+  const selected = await app.eval('document.querySelector("[data-guide=queue-playlist] select").selectedOptions[0]?.textContent.trim()');
+  app.assert(selected === target.options.find(o => o.v === 'default').t, '产物歌单栏显示选中歌单');
 
   // 降噪选项（默认「关闭」）与显存策略（默认「自动」）
   const denoise = await app.eval('(() => { const w=document.querySelector("[data-guide=denoise-mode]"); const s=w&&w.querySelector("select"); return { has: !!w, value: s?s.value:"", opts: s?[...s.options].map(o=>o.value):[] }; })()');
@@ -28,7 +29,12 @@ export default async function (app) {
   app.assert(denoise.opts.includes('off') && denoise.opts.includes('light') && denoise.opts.includes('strong'), '降噪三个档位齐全');
   const mem = await app.eval('(() => { const w=document.querySelector("[data-guide=memory-mode]"); const s=w&&w.querySelector("select"); return { has: !!w, value: s?s.value:"", opts: s?[...s.options].map(o=>o.value):[] }; })()');
   app.assert(mem.has && mem.opts.includes('auto') && mem.opts.includes('low') && mem.opts.includes('allow'), '显存策略选项齐全：' + JSON.stringify(mem));
-  const chain = await app.eval('(() => { const c=document.querySelector("[data-guide=chain-queues] input"); return c ? c.checked : null; })()');
+  app.assert(await app.eval('!document.querySelector("[data-guide=chain-queues]") && window.__fufumidiTranscribe.state().queues.length===1'), '单队列不占用顺序转录开关空间');
+  await app.eval("[...document.querySelectorAll('.tr-queues button')].find(b => b.innerText.includes('新建队列')).click()");
+  await app.waitFor('!!document.querySelector("#global-prompt-input")');
+  await app.click('.ed-modal-foot button.primary');
+  await app.waitFor('!!document.querySelector("[data-guide=chain-queues] input") && window.__fufumidiTranscribe.state().queues.length===2');
+  const chain = await app.eval('document.querySelector("[data-guide=chain-queues] input").checked');
   app.assert(chain === false, '顺序转录默认关');
 
   // ★ 2026-10-23：内置预设一律**不写**识别片段长度与其它分块键 —— 这就是
@@ -55,17 +61,31 @@ export default async function (app) {
 
 
   // P2：驱动/共享显存检测 + 音色稳定开关 + 统一内存实验按钮
-  await app.waitFor('!!document.querySelector("[data-guide=gpu-detail]")', { timeout: 30000, message: 'GPU 驱动检测信息出现' });
-  const gpuDetail = await app.eval('(() => { const e=document.querySelector("[data-guide=gpu-detail]"); return e?e.innerText:""; })()');
-  app.assert(gpuDetail.indexOf('驱动') >= 0 || gpuDetail.indexOf('Driver') >= 0, '驱动检测显示：' + gpuDetail.slice(0, 120));
-  app.assert(gpuDetail.indexOf('共享显存回退') >= 0 || gpuDetail.indexOf('Shared-memory') >= 0, '共享显存回退状态显示：' + gpuDetail.slice(0, 160));
-  const umBtn = await app.eval('(() => { const e=document.querySelector("[data-guide=unified-memory] button"); return e?e.innerText:""; })()');
-  app.assert(!!umBtn && (umBtn.indexOf('统一内存') >= 0 || umBtn.indexOf('unified') >= 0), '统一内存实验按钮存在：' + umBtn);
-  // 真的跑一次实验（E2E 数据根没有 GPU 增强包时预期 backend-missing；只要求 IPC 有明确结果）
-  await app.eval('document.querySelector("[data-guide=unified-memory] button").click(); true');
-  await app.waitFor('(() => { const e=document.querySelector("[data-guide=unified-memory] small"); return !!e && (e.innerText||"").length > 0; })()', { timeout: 60000, message: '统一内存实验结果返回' });
-  const umRes = await app.eval('(() => { const e=document.querySelector("[data-guide=unified-memory] small"); return e?e.innerText:""; })()');
-  app.assert(umRes.indexOf('统一内存') >= 0 || umRes.indexOf('Unified memory') >= 0, '统一内存实验有结果：' + umRes.slice(0, 160));
+  const gpu = await app.eval('window.fuBridge.probe().then(p=>p.gpu)', { timeoutMs: 60000 });
+  app.assert(!!gpu, '引擎探测返回设备信息');
+  if (gpu.driver_version || typeof gpu.sysmem_fallback_supported === 'boolean') {
+    await app.waitFor('!!document.querySelector("[data-guide=gpu-detail]")', { timeout: 30000, message: 'GPU 驱动检测信息出现' });
+    const gpuDetail = await app.eval('document.querySelector("[data-guide=gpu-detail]").title');
+    if (gpu.driver_version) app.assert(gpuDetail.includes(gpu.driver_version), '驱动版本与探测结果一致：' + gpuDetail.slice(0, 120));
+    if (typeof gpu.sysmem_fallback_supported === 'boolean') app.assert(gpuDetail.includes(gpu.sysmem_fallback_supported ? '共享显存回退：支持' : '共享显存回退：不支持'), '共享显存回退状态与探测结果一致：' + gpuDetail.slice(0, 160));
+  } else {
+    app.assert(await app.eval('!document.querySelector("[data-guide=gpu-detail]")'), '未探测到驱动时不显示虚构的版本');
+  }
+  const cudaReady = await app.eval('window.fuBridge.gpuStatus().then(g=>!!(g.cudaActive ?? g.cuda))');
+  if (cudaReady) {
+    await app.waitFor('!!document.querySelector("[data-guide=unified-memory] button")', { timeout: 15000 });
+    const umBtn = await app.eval('(() => { const e=document.querySelector("[data-guide=unified-memory] button"); return e?e.innerText:""; })()');
+    app.assert(!!umBtn && (umBtn.indexOf('统一内存') >= 0 || umBtn.indexOf('unified') >= 0), '统一内存实验按钮存在：' + umBtn);
+    // 真的跑一次实验（E2E 数据根没有 GPU 增强包时预期 backend-missing；只要求 IPC 有明确结果）
+    await app.eval('document.querySelector("[data-guide=unified-memory] button").click(); true');
+    await app.waitFor('(() => { const e=document.querySelector("[data-guide=unified-memory] small"); return !!e && (e.innerText||"").length > 0; })()', { timeout: 60000, message: '统一内存实验结果返回' });
+    const umRes = await app.eval('(() => { const e=document.querySelector("[data-guide=unified-memory] small"); return e?e.innerText:""; })()');
+    app.assert(umRes.indexOf('统一内存') >= 0 || umRes.indexOf('Unified memory') >= 0, '统一内存实验有结果：' + umRes.slice(0, 160));
+  } else {
+    app.assert(await app.eval('!document.querySelector("[data-guide=unified-memory]")'), 'CUDA 不可用时隐藏统一内存实验');
+    const unavailable = await app.eval('window.fuBridge.gpuUnifiedMemoryExperiment()', { timeoutMs: 60000 });
+    app.assert(unavailable?.ok === false && !!(unavailable.error || unavailable.code), '未启用 CUDA 时实验必须返回明确的不可用原因');
+  }
 
   const addBtn = await app.eval('(() => [...document.querySelectorAll(".tr-queues button")].some(b => (b.innerText || "").indexOf("新建队列") >= 0))()');
   app.assert(addBtn, '有「新建队列」按钮（运行中也允许新建，见代码注释）');

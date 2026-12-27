@@ -304,7 +304,7 @@ onBeforeUnmount(()=>{
             <span class="number">{{voices.length}}</span>
             <div class="push"></div>
             <button class="btn sm ghost" :disabled="pending||!bridge?.gptVoices" data-dlg-directory @click="scan(true)">
-              <Icon name="folder" :size="14"/>{{t('选择 Fabric 目录')}}
+              <Icon name="folder" :size="14"/><span>{{t('选择 Fabric 目录')}}</span>
             </button>
             <button class="icon-btn" :disabled="pending||!bridge?.gptVoices" :aria-label="t('刷新')" :title="t('刷新')" @click="scan()">
               <Icon name="refresh" :size="14"/>
@@ -497,7 +497,7 @@ h2 {margin:0;font-family:var(--font-display);font-size:var(--fs-xl);font-weight:
 .runtime.online::before,.rendered i {background:var(--t-ok)}
 .push {flex:1}
 .dlg-body {display:grid;grid-template-columns:clamp(298px,29%,368px) minmax(0,1fr);gap:var(--sp-3);min-height:0;flex:1}
-aside {min-width:0;overflow:auto;scrollbar-width:thin}
+aside {min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}
 .panel {min-width:0;background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-lg)}
 .setup {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}
 b {font-size:var(--fs-lg);font-weight:var(--fw-strong)}
@@ -570,11 +570,33 @@ footer {border-top:1px solid var(--hairline);display:grid;gap:var(--sp-2);backgr
   .rows {padding-inline:var(--sp-2)}
   .action .hint {max-width:48%}
 }
-@container dialogue (max-width:755px) {
+@container dialogue (max-width:830px) {
+  .dlg-body {grid-template-columns:clamp(222px,35%,280px) minmax(0,1fr);gap:var(--sp-2)}
+  .setup {gap:var(--sp-1);padding:var(--sp-2)}
+  .fields output,select {height:30px;padding-block:var(--sp-1)}
+  .line,.line-tools,footer,.ref-select,.voice-picker {gap:var(--sp-1)}
+  .toolbar,.line-tools,footer {padding-block:var(--sp-1)}
+  .btn {padding-inline:var(--sp-2);font-size:var(--fs-sm)}
+  .export input {width:62px}
+  .authorization {padding-block:var(--sp-1)}
+  .setup b {font-size:var(--fs-md)}
+  .setup .number {font-size:var(--fs-xs)}
+  .setup .btn {padding-inline:var(--sp-1)}
+  [data-dlg-directory] span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
+@container lines (min-width:380px) and (max-width:580px) {
+  .dlg-row {grid-template-columns:auto minmax(0,1fr) auto}
+  .row-actions {grid-column:auto}
+}
+@container dialogue (max-width:606px) {
   .dlg-body {display:flex;flex-direction:column;flex:none;min-height:auto}
-  aside {overflow:visible}
+  aside {max-height:min(35vh,250px)}
   .script {min-height:400px;max-height:88vh}
-  .setup {padding:var(--sp-3)}
+}
+@media (max-height:740px) {
+  .dialogue-page {gap:var(--sp-2);padding:var(--sp-2)}
+  .toolbar,.line-tools,footer {padding-block:var(--sp-1)}
+  .alert span {max-height:3em}
 }
 @container dialogue (max-width:430px) {
   .dlg-header .runtime {order:3}

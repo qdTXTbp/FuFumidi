@@ -80,6 +80,10 @@ const previewStart = ref(0);
 const previewSeconds = ref(15);
 const voiceMix = ref(1);
 const step = ref(0);
+// Small workspaces share one side panel. Keep the timeline mounted during switches.
+const assetsOpen = ref(true);
+watch(audio, value => { assetsOpen.value = !value; });
+watch(step, value => { assetsOpen.value = !audio.value && value === 0; });
 const lastAction = ref('');
 const deactivatedForRun = ref(false);
 let submittedSetup = null;
@@ -969,26 +973,30 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
     <template v-else>
       <header class="cv-head">
         <nav class="cv-nav" :aria-label="t('翻唱')">
-          <button v-for="(label,i) in steps" :key="i" :aria-current="step===i?'step':undefined"
-            :data-cover-step="i" @click="step=i">
+          <button v-for="(label,i) in steps" :key="i" :aria-current="step===i?'step':undefined" :title="label"
+            :data-cover-step="i" @click="step=i; assetsOpen=!audio && i===0">
             <b>{{i+1}}</b><span>{{label}}</span>
           </button>
         </nav>
+        <button type="button" class="btn sm cv-panel-switch" data-guide="cover-assets-toggle"
+          aria-controls="cover-assets" :aria-expanded="assetsOpen" @click="assetsOpen=!assetsOpen">
+          <Icon :name="assetsOpen?'sliders':'audioFile'" :size="13"/>{{assetsOpen?t('参数'):t('音频素材')}}
+        </button>
         <div v-if="draftEnabled" class="cv-row cv-draft" :inert="busy">
           <span class="cv-ellipsis small" :title="draftPath || name">{{draftDirty?'● ':''}}{{baseName(draftPath) || name}}</span>
-            <button class="btn sm" data-guide="cover-draft-open" :disabled="importBusy" @click="draftAction(true)">
-              <Icon name="folder" :size="13" /> {{ t('打开草稿') }}
+            <button class="btn sm" data-guide="cover-draft-open" :aria-label="t('打开草稿')" :title="t('打开草稿')" :disabled="importBusy" @click="draftAction(true)">
+              <Icon name="folder" :size="13" /><span>{{ t('打开草稿') }}</span>
             </button>
-            <button class="btn sm" data-guide="cover-draft-save" :disabled="!audio || importBusy" @click="draftAction(false)">
-              <Icon name="save" :size="13" /> {{ t('另存草稿') }}
+            <button class="btn sm" data-guide="cover-draft-save" :aria-label="t('另存草稿')" :title="t('另存草稿')" :disabled="!audio || importBusy" @click="draftAction(false)">
+              <Icon name="save" :size="13" /><span>{{ t('另存草稿') }}</span>
             </button>
           <button v-if="audio" class="btn sm ghost" data-guide="cover-draft-close"
             :title="t('关闭草稿')" :aria-label="t('关闭草稿')" @click="closeDraft"><Icon name="close" :size="14"/></button>
         </div>
       </header>
 
-      <div class="cv-grid">
-        <aside class="cv-rail cv-assets" :inert="busy">
+      <div class="cv-grid" :class="{ 'assets-open': assetsOpen }">
+        <aside id="cover-assets" class="cv-rail cv-assets" :inert="busy">
           <section>
             <div class="cv-title"><Icon name="audioFile" :size="15"/>{{t('音频素材')}}</div>
             <div class="cv-pair">
@@ -1400,6 +1408,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 }
 .cv-head,.cv-nav,.cv-row,.cv-title,.cv-versions,.cv-check,.file-row,.cv-nav button { display:flex; align-items:center; gap:var(--sp-2); min-width:0; }
 .cv-head { justify-content:space-between; }
+.cv-head .cv-panel-switch { display:none; }
 .cv-nav { flex:none; gap:2px; padding:3px; background:var(--surface-soft); border-radius:var(--r-lg); }
 .cv-nav button {
   padding:6px 11px; font-weight:600; font-size:var(--fs-sm); color:var(--text2);
@@ -1455,7 +1464,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 .cv-versions>.btn { margin-left:auto; }
 .cv-ellipsis { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .cv-err,.file-row.missing { color:var(--danger); font-size:var(--fs-sm); overflow-wrap:anywhere; }
-.cv-footer { padding:var(--sp-2) var(--sp-3); max-height:30vh; overflow:auto; }
+.cv-footer { flex:none; padding:var(--sp-2) var(--sp-3); max-height:30vh; overflow:auto; }
 .cv-footer .cv-actions,.cv-footer .cv-progress { flex-wrap:nowrap; }
 .cv-status { color:var(--text2); flex:1; min-width:0; overflow-wrap:anywhere; }
 .cv-progress span { max-width:50%; }
@@ -1468,24 +1477,48 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 @container cover (max-width:970px) {
   .cv-grid { grid-template-columns:184px minmax(0,1fr) 218px; }
   .cv-nav button { padding:5px 7px; gap:var(--sp-1); }
-  .cv-draft .cv-ellipsis,.cv-draft .btn :deep(svg):not(:only-child) { display:none; }
+  .cv-draft .cv-ellipsis { display:none; }
   .cv-rail,.cv-center { padding:var(--sp-2); }
   .cv-footer .cv-actions { flex-wrap:wrap; }
   .cv-versions .cv-label { display:none; }
 }
 @container cover (max-width:795px) {
-  .cv-head { flex-wrap:wrap; }
-  .cv-grid { flex-basis:auto; grid-template-columns:minmax(0,1fr) minmax(204px,34%); grid-template-rows:auto auto; }
-  .cv-assets { grid-column:1/-1; display:grid; gap:var(--sp-2); grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); }
-  .cv-assets>:not(:first-child) { border:none; padding:0; margin:0; }
-  .cv-center,.cv-inspector { max-height:490px; min-height:390px; }
-  .cv-footer { flex:none; }
-  .cv-status { order:3; flex-basis:100%; }
+  .cv-nav { flex:0 1 auto; }
+  .cv-nav span { overflow:hidden; text-overflow:ellipsis; }
+  .cv-nav b,.cv-head .cv-panel-switch,.cv-draft { flex:none; }
+  .cv-head .cv-panel-switch { display:inline-flex; margin-left:auto; }
+  .cv-draft .btn span { display:none; }
+  .cv-grid { grid-template-columns:minmax(0,1fr) minmax(200px,33%); }
+  .cv-center { grid-area:1/1; }
+  .cv-rail { grid-area:1/2; }
+  .assets-open .cv-inspector,.cv-grid:not(.assets-open) .cv-assets { display:none; }
+  .cv-actions .btn { padding-inline:var(--sp-2); font-size:var(--fs-sm); }
+  .cv-footer .cv-actions { flex-wrap:nowrap; }
+  .cv-actions .cv-check { flex:0 1 auto; min-width:96px; }
+  .cv-actions .cv-check input { flex:none; }
+  .cv-versions .cv-ellipsis { flex:1; }
+  .cv-status { flex:1 0 76px; }
+  .cv-status:empty { flex-basis:0; }
+}
+@container cover (max-width:710px) {
+  .cv-nav b { display:none; }
 }
 @container cover (max-width:575px) {
+  .cv-head,.cv-footer .cv-actions { flex-wrap:wrap; }
   .cv-nav { display:grid; grid-template-columns:1fr 1fr; width:100%; }
-  .cv-grid { display:flex; flex-direction:column; }
-  .cv-inspector { min-height:auto; max-height:none; }
-  .cv-center { flex:1 0 410px; }
+  .cv-grid { display:flex; flex-direction:column; flex-basis:auto; }
+  .cv-rail { min-height:auto; max-height:none; order:1; }
+  .cv-center { flex:1 0 360px; }
+  .cv-status { order:3; flex-basis:100%; }
+}
+@media (max-height:760px) {
+  .cv-wrap.page { padding-block:var(--sp-1); gap:var(--sp-1); }
+  .cv-grid { flex-basis:280px; }
+  .cv-center { padding:var(--sp-1); gap:var(--sp-1); }
+  .cv-footer { padding:var(--sp-1) var(--sp-2); }
+  .cv-versions .btn { padding-block:var(--sp-1); }
+  @container cover (max-width:575px) {
+    .cv-grid { flex-basis:auto; }
+  }
 }
 </style>

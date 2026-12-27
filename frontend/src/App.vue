@@ -26,7 +26,7 @@ import { ref, computed, reactive } from 'vue';
 /* 全局 UI 缩放只走 core/display.js 的单一入口（Electron setZoomFactor / CSS zoom）。
    过去这里还监听 workspace.layout.scale 再写一次 documentElement.style.zoom，两套缩放会相乘；
    现在 App 不再直接施缩放，ViewEdit 的“界面缩放”菜单改为调用同一函数。 */
-import { useAppStore, VIEWS, viewParentOf } from './stores/app';
+import { useAppStore, viewParentOf } from './stores/app';
 import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
@@ -39,7 +39,7 @@ import { applyMaterial, wallpaperBlurFor, wallpaperFilter } from './core/materia
 import { applyExtras } from './core/appearance_profiles.js';
 import { installSfxClicks } from './core/sfx.js';
 import { playbackPrefs, applyPlaybackSettings } from './core/playback_prefs.js';
-import { eventShortcut, matchShortcut, matchesPracticeReturn, onShortcutsChange } from './core/app_shortcuts.js';
+import { eventShortcut, matchShortcut, matchesPracticeReturn, onShortcutsChange, shortcutView } from './core/app_shortcuts.js';
 import { hasPractice } from './core/guide_practice.js';
 import { getAppVersion, cmpVersion, getUpdateChannel, effectiveUpdateChannel, versionAllowedForChannel } from './core/version.js';
 import { getBuiltinChangeLogs, fetchRemoteChangeLog } from './core/changelog.js';
@@ -654,8 +654,8 @@ function onKey(e) {
   else if (action === 'palette') state.ui.paletteOpen = !state.ui.paletteOpen;
   else if (action === 'guide') state.ui.guideOpen = true;
   else if (action.startsWith('view')) {
-    const view = VIEWS[Number(action.slice(4)) - 1];
-    if (view) app.setView(view.id);
+    const id = shortcutView(action);
+    if (id) app.setView(id);
   } else if (action.startsWith('playlist')) {
     const list = playlistStore.playlists[Number(action.slice(8)) - 1];
     if (list) { playlistStore.select(list.id); app.setView('music'); }

@@ -968,4 +968,11 @@ onBeforeUnmount(() => {
 @container resources (max-width:1000px) {
   .rc-grid { grid-template-columns:minmax(0,1fr); }
 }
+
+@media(max-height:780px),(max-width:1180px) {
+  .page.rc-page { padding:var(--sp-2) var(--sp-3); }
+  .rc-header { margin-bottom:var(--sp-2); gap:var(--sp-1); }
+  .rc-tabs .rc-tab { padding:6px; }
+  .rc-header h1 { font-size:var(--fs-md); }
+}
 </style>

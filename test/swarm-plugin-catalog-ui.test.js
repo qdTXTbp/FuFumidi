@@ -104,8 +104,9 @@ test('plugin center GUI cancels in the drawer, restores review, confirms install
   try {
     app2 = await launchApp({ userDataDir, env, args: ['--lang=zh-CN'] });
     await app2.waitFor('!!window.__fufumidiE2E', { timeout: 60000, message: '第二次启动应用挂载完成' });
-    await app2.waitFor("location.hash.startsWith('#/')");
-    await app2.navigate('#/plugins');
+    await app2.waitFor("document.readyState === 'complete' && !!document.querySelector('.app-main > *') && location.hash.length > 2");
+    await app2.navigate('#/resources?tab=plugins');
+    await app2.waitFor("!!document.querySelector('.pc .pc-tabs')");
     await waitValue(app2, "document.querySelector('.pc-card')?.innerText.includes('Cached Offline Fixture')", 40000);
     const note = await waitValue(app2, "document.querySelector('.pc-note[role=status]')?.innerText || false", 10000);
     assert.match(note, /已离线，显示上次成功刷新的目录/);

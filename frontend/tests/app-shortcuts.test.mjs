@@ -10,6 +10,12 @@ const load = () => import(source + '?fixture=' + (++counter));
 const key = (key, rest = {}) => ({ key, ...rest });
 const ctrl = (k, rest) => key(k, { ctrlKey: true, ...rest });
 
+test('workspace expansion keeps the historical view shortcuts', async () => {
+  const { shortcutView } = await load();
+  assert.deepEqual(Array.from({ length:9 }, (_, i) => shortcutView('view' + (i + 1))),
+    ['home','music','views','transcode','resources','singer','cover','plugins','rhythm']);
+});
+
 function memory() {
   const records = new Map();
   globalThis.localStorage = {

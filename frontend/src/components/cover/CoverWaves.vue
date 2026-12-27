@@ -165,4 +165,14 @@ function zoom(factor) {
 .playhead:before { content:""; position:absolute; inset:0 auto auto -4px; border:5px solid transparent; border-top-color:var(--ink); }
 .choose { position:absolute; inset:50% auto auto 55%; transform:translate(-50%,-50%); }
 @media(max-width:1030px){ .lane-label { gap:2px; font-size:var(--fs-xs); } .track-body{grid-template-columns:62px minmax(0,1fr)} }
+@container cover (max-width:795px) {
+  .wave-tools:has(> .small) > b { display:none; }
+}
+@media(max-height:760px) {
+  .tracks { min-height:158px; gap:var(--sp-1); }
+  .wave-tools { min-height:26px; gap:var(--sp-1); }
+  .labels,.ruler { grid-template-rows:22px repeat(3,minmax(34px,1fr)); }
+  .lane-label { gap:var(--sp-1); }
+  .lane-label :deep(svg) { display:none; }
+}
 </style>

@@ -38,7 +38,7 @@ header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
 <a href="#appearance">19　搭建专注的工作区</a>
 <a href="#update">20　更新前后保护工程</a>
 <a href="#finale">21　毕业作品 · 八小节短片</a></nav>
-<main><header><small>FUFUMIDI　/　7.7.2　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
+<main><header><small>FUFUMIDI　/　7.8.0　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
 <p>使用说明书与 21 节实操课　·　另附 6 个进阶练习　·　基础课约 152 分钟</p>
 <p>初次使用请从第 1 课开始。按目录或 Ctrl + F 查功能，按 Ctrl + P 打印。配套练习曲可从桌面版的「帮助 → 音乐工坊」或离线网页版保存。</p>
 <a download="Morning.mid" href="data:audio/midi;base64,TVRoZAAAAAYAAQACAeBNVHJrAAABSgD/AwZNZWxvZHkA/1EDCSfAAP9YBAQCGAgAwAAAkDxggmiAPECBNJBAS4JogEBAPJBDS4JogENAeJBFS4JogEVAeJBDYIJogENAeJBAS4JogEBAeJA+S4JogD5AeJA8S4JogDxAeJA+YIJogD5AeJBBS4JogEFAeJBFS4JogEVAeJBDS4JogENAeJBAYIJogEBAeJA+S4JogD5AeJA8S4JogDxAeJA3S4JogDdAeJA8YIE0gDxAPJA+S4E0gD5APJBAS4E0gEBAPJBBS4E0gEFAPJBDS4E0gENAPJBFS4E0gEVAPJBHS4E0gEdAPJBIS4E0gEhAPJBHYIJogEdAeJBDS4JogENAeJBAS4JogEBAeJA+S4JogD5AeJBBYIJogEFAeJBAS4JogEBAeJA+S4JogD5AeJA7S4JogDtAeJA8YI8AgDxAAP8vAE1UcmsAAABXAP8DBEJhc3MAwSAAkTBAjgiBMEB4kS1AjgiBLUB4kTJAjgiBMkB4kStAjgiBK0B4kTBAjgiBMEB4kS1AjgiBLUB4kStAjgiBK0B4kTBAjgiBMEAA/y8A">保存配套练习曲《晨光》 ↓</a>
@@ -144,7 +144,7 @@ header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
 </section>
 <section class="lesson" id="lyrics">
   <small>工作台　 /　 06　 ·　 5 分钟</small>
-  <h2>让四个字落在拍上</h2><b>工作台 → 歌词</b>
+  <h2>让四个字落在拍上</h2><b>工作台 → 编辑 → 歌词</b>
   <blockquote>歌声要开始了！把第一个字，对准第一个音。</blockquote>
   <ol><li>使用修正后的曲目。输入或导入一句「晨光入窗」，把它拆成四个字，选择旋律声部作为对齐参考。</li><li>把「晨」拖到第一拍，后三个字依次对准后面的三个音。100 BPM 下每拍 0.6 秒。</li><li>从开头试听，检查首字、句尾和下一句的边界。导出字幕，或在副本中写回音符再复查。</li></ol>
 
@@ -207,7 +207,7 @@ header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
   <h2>让声库唱出第一句</h2><b>工作台 → 调教 → 编辑器</b>
   <blockquote>现在轮到歌手登场啦！选好声库，填上歌词，先听一句。</blockquote>
   <ol><li>准备有使用许可的声库。在调教的声库页确认语言、引擎和可用状态。新建工程或导入练习曲，先只保留旋律作为歌唱声部。</li><li>给声部轨指定匹配的 UTAU 或 DiffSinger 歌手。检查音域，填入声库能识别的字或音素。先试四个音，保留换气位置。</li><li>渲染选定声部，先听纯人声，再打开伴奏检查起音。保存工程并记录声库位置。要单独交付，点「导出原始分轨」。每个非空声部重新合成，伴奏从源文件起点导出，包括静音轨，不带轨道混音效果或剪辑。重名自动编号。</li></ol>
-<h3>进阶练习 · 旋律送入歌声轨 · 检查声库</h3><ol><li>在「资源 → 模型管理 → 调教」按来源和状态查找 DiffSinger 声库，核对许可，安装所需组件并点「试听」。通用声码器会尝试匹配音频参数，自带声码器优先。</li><li>回到工作台选择单声部旋律，点「复制到新歌声轨」。已有这条旋律时无须在资源页重复新建歌声轨。选择刚试听的歌手，逐字填入歌词。</li><li>先渲染一句。需要伴奏时可勾选「混入工程 MIDI」，对照歌声起点，留意旋律是否被重复播放。修改原旋律后复核歌声轨，复制出的音符独立编辑。</li></ol><details><summary>没有人声录音，想让授权的 DiffSinger 歌手唱出一句新旋律。选出所需输入。</summary><p>旋律与歌词、DiffSinger 声库与匹配的声码器　Worldline v11 用于 OpenUtau。它的模型缺失时可在调教模型卡片点「修复模型」，修复后再启用。</p></details>
+<h3>进阶练习 · 旋律送入歌声轨 · 检查声库</h3><ol><li>在「资源 → 模型管理 → 声库 · DiffSinger」选择歌手，核对许可，下载后点「试听」。</li><li>回到工作台选择单声部旋律，点「复制到新歌声轨」。已有这条旋律时无须在资源页重复新建歌声轨。选择刚试听的歌手，逐字填入歌词。</li><li>先渲染一句。需要伴奏时可勾选「混入工程 MIDI」，对照歌声起点，留意旋律是否被重复播放。修改原旋律后复核歌声轨，复制出的音符独立编辑。</li></ol><details><summary>没有人声录音，想让授权的 DiffSinger 歌手唱出一句新旋律。选出所需输入。</summary><p>旋律与歌词、DiffSinger 声库与匹配的声码器　歌声轨需要 DiffSinger 歌手和声码器。翻唱与语音资源单独管理。</p></details>
   <h3>完成标准</h3><p>首句四个音都发声，字头清晰，伴奏没有提前进入。工程重开后仍能找到相关素材。</p>
   <h3>遇到问题</h3><p>整轨无声先检查歌手绑定与依赖。只有个别字不响，查语言、别名、音素和音长。音色库 SF2 不能替代歌声声库。</p>
   <details><summary>只有一个字不出声，优先检查什么？</summary><p><b>该字音素和音长</b>　同轨其他字能发声时，先检查单字发音和时间分配。</p></details>

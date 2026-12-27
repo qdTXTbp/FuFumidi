@@ -686,6 +686,9 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       <div class="grow">
         <div class="page-title">{{ t('识谱') }}</div>
         <div class="page-sub">{{ t(curModel.name) }} · MIDI / MusicXML</div>
+        <select class="select-input sc-quick-model" :aria-label="t('识别模型')" v-model="model" :disabled="busy">
+          <option v-for="m in MODELS" :key="m.id" :value="m.id">{{ t(m.name) }}</option>
+        </select>
       </div>
       <span v-if="omrBusy" class="tag">{{ omrText }}</span>
       <span v-else class="tag">{{ t('多选 / 拖拽 / PDF 按页识别') }}</span>
@@ -1052,7 +1055,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 .sc-pg.dim { border-style: dashed; opacity: .85; }
 /* 体检有问题的页：琥珀色边框 + 悬停看原因（M2-4） */
 .sc-pg.warn { border-color: color-mix(in srgb, var(--t-warn) 55%, var(--line)); color: var(--t-warn); }
-@container score-page (max-width: 900px) {
+@container score-page (max-width: 639px) {
   .sc-grid { grid-template-columns: minmax(0, 1fr); }
   .sc-side { position: static; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(260px,100%),1fr)); }
   .sc-params .sc-param-grid { grid-template-columns: repeat(auto-fit,minmax(min(218px,100%),1fr)); }
@@ -1146,4 +1149,29 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 .sc-cmp .btn { margin-left: auto; flex: none; padding: 2px 8px; min-height: 22px; }
 .sc-cmp-progress { margin: 6px 0 2px; color: var(--t-info); font-size: var(--fs-xs); }
 .sc-cmp-actions { display: flex; gap: var(--sp-2); margin-top: 8px; }
+
+.sc-quick-model { display:none; }
+@container score-page (min-width:640px) and (max-width:900px) {
+  .sc-grid { grid-template-columns:minmax(0,1fr) 230px; gap:var(--sp-2); }
+  .sc-side { position:static; }
+  .sc-side-card { padding:var(--sp-2); }
+  .sc-param-grid { grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr)); }
+  .sc-model { flex-wrap:wrap; row-gap:2px; padding-block:5px; }
+  .sc-presets { grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); }
+}
+@container score-page (max-width:639px) {
+  .page-head .grow { display:flex;align-items:center;gap:var(--sp-2);min-width:0; }
+  .sc-quick-model { display:block;max-width:66%; }
+  .page-head .page-sub { display:none; }
+}
+@media(max-width:1180px),(max-height:780px) {
+  .page.sc-wrap { padding:var(--sp-2) var(--sp-3); }
+  .sc-wrap > .page-head,.sc-wrap .sc-card { margin-bottom:var(--sp-2); }
+  .sc-wrap .sc-card { padding:var(--sp-2); gap:var(--sp-2); }
+  .sc-wrap .sc-dropzone { padding:var(--sp-2); gap:var(--sp-2); }
+  .sc-wrap .sc-side-head { margin-bottom:var(--sp-1); }
+  .sc-wrap .sc-field { min-width:0; }
+  .sc-wrap .sc-row { flex-wrap:wrap; }
+  .sc-wrap .sc-model { padding-block:6px; }
+}
 </style>

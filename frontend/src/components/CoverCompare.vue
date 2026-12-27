@@ -360,4 +360,14 @@ defineExpose({ mark, pause: stop, change });
 .btn.active { background:var(--accent-dim); color:var(--accent); border-color:transparent; }
 .switches [role=alert] { color:var(--danger); }
 .loop { margin-left:auto; }
+@container cover (max-width:795px) {
+  .ab-row span { display:none; }
+  .transport { gap:var(--sp-1); }
+  .loop .btn,.ab-row .btn,.switches .btn { padding-inline:var(--sp-1); }
+}
+@media (max-height:760px) {
+  .comparison { gap:var(--sp-1); min-height:238px; }
+  .transport { padding-top:var(--sp-1); }
+  .transport .play { width:30px; height:30px; }
+}
 </style>

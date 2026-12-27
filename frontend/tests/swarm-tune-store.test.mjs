@@ -1020,7 +1020,7 @@ test('switching takes preserves position and play state, but stop during decode 
   const ui = singerControls({
     store, transport, tpending: { value: false }, mixBusy: { value: false }, tplaying: {}, tpos: {},
     async reloadTransport() { transport.stop(); return ''; },
-  }, ['resumeTake', 'switchTake', 'reloadQueued', 'scheduleTransportReload', 'tstop']);
+  }, ['playRequest', 'resumeTake', 'switchTake', 'reloadQueued', 'scheduleTransportReload', 'tstop']);
   const toggle = async (take, stop = false) => {
     ui.switchTake(take);
     assert.equal(store.abWhich, take);
@@ -1041,6 +1041,22 @@ test('switching takes preserves position and play state, but stop during decode 
   assert.equal(transport.playing, false);
 });
 
+test('leaving the vocal editor during async render or decode prevents late playback', async () => {
+  for (const render of [false, true]) {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const ui = singerControls({
+      store: { pendingRenderIds: render ? ['v'] : [], renderAll: () => pending },
+      transport: { lanes: [], playing: false, play: assert.fail },
+      reloadTransport: () => pending, refreshMix: assert.fail, sayErr: assert.fail, tplaying: {},
+    }, ['playRequest','resumeTake','pauseVoiceEditor','tplay']);
+    const result = ui.tplay();
+    ui.pauseVoiceEditor();
+    finish('late response');
+    await result;
+  }
+});
+
 test('play on A never auto-renders a stale B or overwrites A for another pending voice', async () => {
   const store = {
     abWhich: 'A', renderPrevByTrack: { main: new Uint8Array([1]) },
@@ -1050,7 +1066,7 @@ test('play on A never auto-renders a stale B or overwrites A for another pending
   const transport = { lanes: [{}], playing: false, play() { this.playing = true; } };
   const ui = singerControls({
     store, transport, tplaying: {}, refreshMix() {}, reloadTransport: assert.fail,
-  }, ['tplay']);
+  }, ['playRequest', 'tplay']);
   await ui.tplay();
   assert.equal(transport.playing, true);
 });

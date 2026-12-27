@@ -4040,6 +4040,7 @@ onBeforeUnmount(() => {
 .work-edit .ed-nav { margin-bottom:var(--sp-1); }
 @media (max-width:1320px) {
   /* Retain the text as the accessible name when the button is icon-only. */
+  .work-edit .ed-toolbar { position:relative; }
   .work-edit .ed-toolbar .et-caption {
     position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
   }
@@ -4050,4 +4051,27 @@ onBeforeUnmount(() => {
   .work-edit .ed-menubar-card :is(.ed-presets,.ed-title) { display:none; }
 }
 
+/* Keep room for notes when the player and project bar are both present. */
+@media (max-width:1180px), (max-height:740px) {
+  .edit-view .ed-menubar-card { padding-block:2px; margin-bottom:var(--sp-1); }
+  .ed-menubar-card :deep(.ed-menubar) { padding-block:0; }
+  .ed-menubar-card :deep(.mb-btn) { padding-block:2px; min-height:24px; }
+  .edit-view .ed-status { gap:var(--sp-2); margin-top:2px; min-height:26px; }
+  .edit-view .st-tip { display:none; }
+  .edit-view .ed-toolbar, .edit-view .ed-status, .edit-view .ed-taskbar {
+    scrollbar-color:var(--border-strong) transparent;
+  }
+  .edit-view .ed-toolbar { position:relative; flex-wrap:nowrap; overflow:auto hidden; padding-block:2px; margin-bottom:var(--sp-1); }
+  .edit-view .ed-toolbar > * { flex-shrink:0; }
+  .edit-view .ed-toolbar .et-btn { padding-inline:var(--sp-1); }
+  .edit-view .ed-toolbar .et-sep { margin-inline:2px; }
+  .edit-view .ed-toolbar .et-caption {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+  .edit-view .ed-toolbar > .et-btn { min-width:28px; }
+  .edit-view .ed-taskbar { order:1; margin:var(--sp-1) 0 0; padding-block:2px; }
+  .edit-view .ed-taskbar-empty { display:none; }
+  .edit-view .ed-status { order:2; }
+  .edit-view .ed-menubar-card :is(.ed-presets,.ed-title) { display:none; }
+}
 </style>

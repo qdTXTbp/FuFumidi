@@ -5,6 +5,7 @@ import { isDesktop } from '../api';
 import { useIdleRender } from '../core/useIdleRender';
 /** DiffSinger voice editor and score import. */
 import { computed, inject, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { WORKSPACE_TABS } from '../core/workspace_tabs.js';
 import { workModeKey } from '../components/editor/work_mode.js';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
@@ -20,7 +21,7 @@ import PhraseAssistant from '../components/sing/PhraseAssistant.vue';
 import ArrangeView from '../components/sing/ArrangeView.vue';
 import { shiftRange, shiftCurveRange, shiftBoundsRange, partClusters, PART_GAP_BEATS } from '../core/arrange.js';
 import CurveCanvas from '../components/sing/CurveCanvas.vue';
-import { t } from '../core/i18n.js';
+import { t, getLang } from '../core/i18n.js';
 import { recordExport } from '../core/export_history.js';
 import { takeProjectImport } from '../core/project_import_queue.js';
 import { takeLyricFocus } from '../core/lyrics_to_singer.js';
@@ -252,8 +253,8 @@ function autoSetPoint(pts: { beat: number; value: number }[], i: number, field: 
   store.setCurve(tr.value.id, curAbbr.value, next);
 }
 /** 卷帘里双击音符：选中它，并把详情面板打开 —— 颤音/音素/曲线都在那里面（M6c） */
-function onEditNoteFromRoll(id: string) {
-  store.select(id);
+function onEditNoteFromRoll(note: { id:string } | string) {
+  store.select(typeof note === 'string' ? note : note.id);
   sidebar.value = 'details';
 }
 /* ---------------- 曲线的复制与锁定（M6c，计划书 §4.1 曲线工具条的剩余项） ---------------- */
@@ -413,6 +414,16 @@ const deck = ref<{ stop(): void; play(): Promise<void> } | null>(null);
 const paletteOpen = ref(false);
 const sidebar = ref<'voices' | 'details' | ''>('');
 const workMode = inject(workModeKey, null) as { active: {value:boolean}; leave():void } | null;
+const switchWorkspace = inject<(id:string) => void>('switchWorkspace', id => app.setView(id));
+function goWorkspace(e: Event) {
+  const select = e.target as HTMLSelectElement;
+  const target = select.value;
+  // Navigation may be scheduled before the browser dispatches the pending scroll event.
+  prRef.value?.rememberViewport?.();
+  select.value = 'singer';
+  if (target === 'leave') workMode?.leave();
+  else switchWorkspace(target);
+}
 const extraTools = ref(false);
 const rollSession = computed(() => !!(workMode?.active.value && tab.value === 'editor' && tr.value && !isAudio.value));
 const focusRoll = computed(() => rollSession.value && !extraTools.value && !!tr.value?.notes.length);
@@ -1258,7 +1269,7 @@ function groupSolo(g: any) {
 
 /** 页面级快捷键：卷帘有焦点时它自己处理，这里负责"没点进卷帘也能用"的那部分 */
 function onSingKey(e: KeyboardEvent) {
-  if (!visibleRoute() || e.defaultPrevented || e.isComposing) return;
+  if (!visibleRoute() || tab.value !== 'editor' || e.defaultPrevented || e.isComposing) return;
   const el = e.target as HTMLElement | null;
   const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   const mod = e.ctrlKey || e.metaKey;
@@ -2038,7 +2049,9 @@ async function reloadTransport(strict: unknown = false): Promise<string> {
   }
 }
 
+let playRequest = 0;
 async function tplay() {
+  const request = ++playRequest;
   deck.value?.stop();
   if (transport.playing) { transport.pause(); return; }
   // ★ OpenUTAU 语义：播放 = **全轨一起响**。没渲过 / 渲完又改过音符的声部轨
@@ -2052,6 +2065,7 @@ async function tplay() {
     store.staleRenderIds.some(id => !(previous && store.renderPrevByTrack[id]?.length));
   if (stale.length) {
     const err = await store.renderAll(true);
+    if (request !== playRequest) return;
     if (err) {
       sayErr(t('部分轨未能渲染，这次先播已渲染的轨。'), err, store.renderWarnings.join('\n'));
     }
@@ -2063,15 +2077,19 @@ async function tplay() {
   }
   if (needReload) {
     const err2 = await reloadTransport();   // 重装 = 拿到最新渲染结果
+    if (request !== playRequest) return;
     if (err2) { sayErr(err2, t('先渲染一次，或导入一个伴奏；也可以点传输栏的「重新装载」。')); return; }
   }
+  if (request !== playRequest) return;
   refreshMix();
   transport.play();
   tplaying.value = transport.playing;
 }
 /** 重装后从头播（音频轨上的 ▶ 用） */
 async function reloadThenPlay() {
+  const request = ++playRequest;
   const err = await reloadTransport();
+  if (request !== playRequest) return;
   if (err) { sayErr(err, t('先渲染一次，或导入一个伴奏；也可以点传输栏的「重新装载」。')); return; }
   transport.seek(0);
   transport.play();
@@ -2089,6 +2107,7 @@ async function setPlayRate(v: number) {
 }
 
 function tstop() {
+  playRequest++;
   deck.value?.stop();
   resumeTake = null;
   transport.stop();
@@ -2126,7 +2145,15 @@ function switchTake(which: 'A' | 'B') {
   store.toggleAB(which);
   if (store.abWhich !== which) resumeTake = null;
 }
-onDeactivated(() => { resumeTake = null; });
+function pauseVoiceEditor() {
+  playRequest++;
+  resumeTake = null;
+  if (transport.playing) transport.pause();
+  tplaying.value = false;
+  deck.value?.stop();
+}
+onDeactivated(pauseVoiceEditor);
+watch(tab, value => { if (value !== 'editor') pauseVoiceEditor(); });
 let reloadQueued = false;
 function scheduleTransportReload() {
   if (reloadQueued) return;
@@ -2195,7 +2222,7 @@ onActivated(() => {
   syncRenderEnvFromLocal();
 });
 onBeforeUnmount(() => {
-  resumeTake = null;
+  pauseVoiceEditor();
   stopAudition();
   pendingWave = null;
   window.removeEventListener('keydown', onSingKey);
@@ -3410,7 +3437,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <!-- 共用钢琴卷帘 -->
       <!-- ★ 卷帘放在吃满剩余高度的盒子里（fill）：原来固定 320px，大屏上只占一小块。
            拖动下面的分隔条可手动定高，双击恢复「自动铺满」。 -->
-      <div v-if="tr && !isAudio" class="roll-box" data-guide="sing-roll" :style="rollBoxStyle">
+      <div v-if="tr && !isAudio" class="roll-box" :lang="getLang()" data-guide="sing-roll" :style="rollBoxStyle">
       <PianoRoll
         ref="prRef"
         class="edt-roll"
@@ -3441,6 +3468,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       >
         <template v-if="focusRoll" #leading>
           <div class="v-tools">
+            <select class="jump-workspace" data-guide="voice-switch" :aria-label="t('工作台')" value="singer" @change="goWorkspace">
+              <option v-for="item in WORKSPACE_TABS" :key="item.id" :value="item.id" :selected="item.id === 'singer'">{{ t(item.label) }}</option>
+              <option value="leave">{{ t('退出工作模式') }}</option>
+            </select>
             <button data-guide="sing-tools" :title="t('工具')" @click="switchRollTools"><Icon name="sliders" :size="14"/>{{ t('工具') }}</button>
             <button :class="{ on:sidebar === 'voices' }" :aria-pressed="sidebar === 'voices'" @click="toggleSidebar('voices')" :title="tr.singerName || t('声部')">
               <Icon name="mic" :size="13"/><span class="voice-title">{{ tr.singerName || t('声部') }}</span>
@@ -3452,6 +3483,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <button :disabled="store.busy || projectBusy" @click="openLyricDialog()">{{ t('批量填词') }}</button>
             <button :class="{ on:sidebar === 'details' }" :aria-pressed="sidebar === 'details'" @click="toggleSidebar('details')">{{ t('音符属性') }}</button>
             <button :class="{ on:detailOpen }" :aria-pressed="detailOpen" @click="detailOpen = !detailOpen">{{ t('参数曲线') }}</button>
+            <button :disabled="store.busy || projectBusy || tpending || !tr.singer" data-guide="focus-audition" @click="deck?.play()">{{ t('试听本句') }}</button>
           </div>
         </template>
       </PianoRoll>
@@ -4192,7 +4224,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .sing-page.vocal-editor.roll-session { padding:0; gap:0; }
 .roll-session .sing,.roll-session .roll-box :deep(.pr) { border-radius:0; border:0; }
 .roll-session .sing { --rail:clamp(240px,19cqw,300px); }
-.vocal-editor.roll-session .roll-box { margin:0;min-height:min(100%,clamp(228px,55%,540px)); }
+.vocal-editor.roll-session .roll-box { container:voice-roll / inline-size; margin:0;min-height:min(100%,clamp(228px,55%,540px)); }
 .vocal-editor .roll-box :deep(.pr-bar) {
   flex:none;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin;
   padding:4px 6px; gap:var(--sp-2); background:var(--surface);
@@ -4201,23 +4233,30 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .vocal-editor .roll-box :deep(.pr-tool), .vocal-editor .roll-box :deep(.pr-mini) { border-color:transparent; padding-inline:6px; }
 .vocal-editor .roll-box :deep(.pr-zoom) { padding-inline-start:6px; border-inline-start:1px solid var(--border); }
 .v-tools { display:inline-flex; align-items:center; gap:2px; padding-inline-end:7px; border-inline-end:1px solid var(--border); }
+.v-tools .jump-workspace {
+  background:var(--surface-muted); border:1px solid var(--hairline);border-radius:var(--r-sm);
+  color:var(--ink); font-size:var(--fs-sm); font-weight:600; min-height:28px;
+  width:6.2em; flex:none; padding-inline:6px;cursor:pointer;
+}
 .v-tools button {
-  display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  display:inline-flex; align-items:center; justify-content:center; gap:var(--sp-1);
   background:transparent; border:0; border-radius:var(--r-sm); padding:0 7px;
   height:28px; min-width:28px; color:var(--text2);font-size:var(--fs-sm); cursor:pointer;
 }
 .v-tools .voice-title { max-width:102px;overflow:hidden;text-overflow:ellipsis; }
 .v-tools button:disabled { opacity:.4; cursor:default; }
 .v-tools button:hover:not(:disabled), .v-tools button.on, .v-tools button.listen { background:var(--brand-soft);color:var(--brand-text); }
-@container sing-tools (max-width:1230px) {
+@container voice-roll (min-width:1260px) and (max-width:1579px) {
+  .roll-box:is(:lang(en),:lang(ja)) :deep(.pr-bar:not(.pr-bar-pitch)) { flex-wrap:wrap;row-gap:3px; }
+  .roll-box:is(:lang(en),:lang(ja)) .v-tools { width:100%; border:none; border-bottom:1px solid var(--border); padding-bottom:3px; }
+}
+@container voice-roll (max-width:1259px) {
   .vocal-editor.roll-session .roll-box :deep(.pr-bar:not(.pr-bar-pitch)) { flex-wrap:wrap;row-gap:3px; }
   .v-tools { width:100%;border:none;border-bottom:1px solid var(--border);overflow:auto;padding-bottom:3px;scrollbar-width:thin; }
-  .vocal-editor .roll-box :deep(.pr-bar) { gap:4px; }
+  .vocal-editor .roll-box :deep(.pr-bar) { gap:var(--sp-1); }
   .vocal-editor .roll-box :deep(.pr-ad) { font-size:var(--fs-xs); }
 }
 @container sing-tools (max-width:895px) {
   .vocal-editor .voice-inspector,.vocal-editor .trk { box-shadow:var(--shadow-lg); }
-  .vocal-editor.roll-session .roll-box :deep(.pr-bar:not(.pr-bar-pitch)) { flex-wrap:nowrap; }
-  .v-tools { width:auto; border:none; padding-bottom:0; }
 }
 </style>

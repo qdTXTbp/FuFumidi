@@ -1140,7 +1140,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.arrange-page { display: flex; flex-direction: column; gap: var(--sp-2); flex:1; min-height:0; min-width:0; overflow:auto; }
+.arrange-page { container: arrange / inline-size; display: flex; flex-direction: column; gap: var(--sp-2); flex:1; min-height:0; min-width:0; overflow:auto; }
 .arr-toolbar { display: flex; flex:none; max-height:clamp(110px,23vh,182px); overflow:auto; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); flex-wrap: wrap; }
 .arr-stat { color:var(--muted); font-size:var(--fs-xs); white-space:nowrap; }
 .arr-steps { display:flex; align-items:center; border-radius:var(--r-sm); padding:3px; background:var(--canvas); gap:2px; }
@@ -1180,4 +1180,22 @@ onBeforeUnmount(() => {
 .arr-ctx button { display: flex; align-items: center; gap: var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); text-align: left; cursor: pointer; }
 .arr-ctx button:hover { background: color-mix(in srgb, var(--accent-sapphire) 14%, var(--surface)); }
 .arr-ctx button.danger { color: var(--t-err); }
+/* Fit transport and clip tools to the space left by the sidebar and player. */
+@container arrange (max-width:1190px) {
+  .arr-toolbar, .arr-properties { gap:var(--sp-1); padding:var(--sp-1) var(--sp-2); scrollbar-width:thin; }
+  .arr-toolbar .btn, .arr-properties .btn, .arr-copy select, .arr-grid {
+    padding:2px var(--sp-2); font-size:var(--fs-sm); min-height:26px; height:26px;
+  }
+  .arr-steps { padding:2px; }
+  .arr-steps button { padding:3px var(--sp-2); font-size:var(--fs-sm); }
+  .arr-stat { display:none; }
+  .arr-copy, .arr-properties label { gap:var(--sp-1); }
+  .arr-properties { flex-wrap:nowrap; overflow:auto hidden; }
+  .arr-properties > * { flex:none; white-space:nowrap; }
+}
+@container arrange (max-width:850px) {
+  .arr-toolbar .btn, .arr-properties .btn, .arr-copy select, .arr-grid { padding-inline:var(--sp-1); }
+  .arr-toolbar { padding-inline:var(--sp-1); }
+  .arr-copy select { max-width:18ch; }
+}
 </style>

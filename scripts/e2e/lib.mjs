@@ -282,11 +282,15 @@ export async function launchApp(opts = {}) {
   if (!opts.userDataDir) { try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {} }
   fs.mkdirSync(userDataDir, { recursive: true });
   const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`];
+  if (opts.videoFixture && (packed || process.env.FUFUMIDI_E2E_ASAR || opts.formatFixture)) {
+    throw new Error('Use the video save dialog fixture only in isolated development E2E runs');
+  }
   // Allow the isolated full build to be exercised without replacing renderer/dist.
   if (!packed) {
     const archive = process.env.FUFUMIDI_E2E_ASAR;
     if (archive && (!archive.endsWith('.asar') || !fs.statSync(archive).isFile())) throw new Error('Invalid E2E archive');
-    const fixture = opts.formatFixture && path.join(ROOT,'scripts','qa772','format-entry.cjs');
+    const fixture = opts.videoFixture ? path.join(ROOT, 'scripts', 'e2e', 'video-entry.cjs')
+      : opts.formatFixture && path.join(ROOT,'scripts','qa772','format-entry.cjs');
     args.unshift(archive ? path.resolve(archive) : fixture || ROOT);
   }
   if (Array.isArray(opts.args)) args.push(...opts.args);

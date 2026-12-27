@@ -14,7 +14,7 @@
 //   addNote(startBeat, pitch) -> id
 //   updateNote(id, patch) / moveNotes(ids, dBeat, dPitch) / setNotesDuration(ids, durBeat)
 //   removeNotes(ids) / setSelection(ids, primary) / pushUndo() / undo() / redo()
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount, nextTick } from 'vue';
 import { fitMenu } from '../../core/menu.js';
 import Icon from '../Icon.vue';
 import { t } from '../../core/i18n.js';
@@ -97,6 +97,20 @@ const noteW = ref(props.beatWidth);  // 每拍像素（缩放）
 const MIN_NOTE_W = 1.2;
 const MAX_NOTE_W = 160;
 const scrollX = ref(0);
+// CSS owns the virtual track length. Backing stores only cover the viewport, even on a long project.
+function surfaceWidth() { return Math.max(1, wrap.value?.clientWidth || 1); }
+function firstBeat() { return Math.max(0, Math.floor(beatOf(scrollX.value)) - 1); }
+function lastBeat() { return Math.ceil(beatOf(scrollX.value + surfaceWidth())) + 1; }
+// KeepAlive detaches the DOM. A detached scroll container can report zero offsets.
+let scrollY = 0, suspended = false;
+function scrollRoll() {
+  const el = wrap.value;
+  if (suspended || !el?.clientWidth) return;
+  scrollY = el.scrollTop;
+  const x = el.scrollLeft;
+  if (scrollX.value !== x) { scrollX.value = x; draw(); }
+}
+function scrollOrigin() { return wrap.value?.scrollLeft || 0; }
 const canvas = ref(null);
 const wrap = ref(null);
 const rootEl = ref(null);
@@ -244,11 +258,11 @@ function roundRect(g, x, y, w, h, r) {
 function setupCanvas() {
   const c = canvas.value; if (!c) return;
   const dpr = window.devicePixelRatio || 1;
-  cw = viewW.value; ch = viewH.value;
-  c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr);
-  c.style.width = cw + 'px'; c.style.height = ch + 'px';
+  cw = Math.max(surfaceWidth(),viewW.value); ch = viewH.value;
+  c.width = Math.round(surfaceWidth() * dpr); c.height = Math.round(ch * dpr);
+  c.style.width = surfaceWidth() + 'px'; c.style.height = ch + 'px';
   const g = c.getContext('2d');
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   ctx = g;
 }
 
@@ -280,10 +294,12 @@ function drawNotePitch(g, n, x, y, w, h, points, colour) {
 }
 
 function draw() {
-  const c = canvas.value; if (!c) return;
+  const c = canvas.value; if (!c || suspended || !wrap.value?.clientWidth) return;
   const dpr = window.devicePixelRatio || 1;
   // 宽或高任一变化都要重建（行高/音域变化只影响高度，漏判会导致底部残影）
-  if (c.width !== Math.round(viewW.value * dpr) || c.height !== Math.round(viewH.value * dpr)) setupCanvas();
+  scrollX.value = scrollOrigin();
+  cw = Math.max(surfaceWidth(), viewW.value);
+  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(viewH.value * dpr)) setupCanvas();
   if (!ctx) return;
   const g = ctx;
   const bg = V('--surface'), surfaceMuted = V('--surface-muted'), border = V('--border');
@@ -294,7 +310,7 @@ function draw() {
   const accent = vocal ? V('--brand-text') : '';
   const pitchTint = vocal ? V('--brand-coral') : '';
   const noteEdge = V('--note-edge');
-  g.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+  g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   g.clearRect(0, 0, cw, ch);
   g.fillStyle = bg; g.fillRect(0, 0, cw, ch);
 
@@ -329,9 +345,9 @@ function draw() {
   }
 
   // 拍线
-  const beats = Math.ceil(totalBeats.value);
+  const beats = lastBeat();
   const perBar = perBarFor(props.beatsPerBar);
-  for (let b = 0; b <= beats; b++) {
+  for (let b = firstBeat(); b <= beats; b++) {
     const x = xOf(b);
     const isBar = b % perBar === 0;
     g.strokeStyle = isBar ? (vocal ? muted : border) : grid;
@@ -424,6 +440,22 @@ function draw() {
     }
   }
 
+  if (scrollX.value > 0) {
+    // Pin the pitch labels at the left edge after horizontal panning.
+    g.save(); g.translate(scrollX.value, 0);
+    g.fillStyle = surfaceMuted; g.fillRect(0, 0, LEFT, ch);
+    for (let p = pitchSpan.value.lo; p <= pitchSpan.value.hi; p++) {
+      const y = yOf(p), semi = p % 12, black = [1,3,6,8,10].includes(semi);
+      g.fillStyle = black ? bg : (vocal ? keyTint : surfaceMuted);
+      g.fillRect(0,y,LEFT-1,rowH.value-1);
+      if (!semi || (vocal && rowH.value >= 12)) {
+        g.fillStyle = vocal && !black ? accent : ink; g.textAlign = 'right';
+        g.font = !semi ? 'bold 11px monospace' : '10px monospace';
+        g.fillText(pitchName(p),LEFT-5,y+rowH.value/2+3);
+      }
+    }
+    g.restore();
+  }
   // 音素条带 / 参数车道 / 音高车道都与音符层同源重绘，保证始终对齐
   drawPhoneme();
   drawAuto();
@@ -434,7 +466,7 @@ function draw() {
 let drag = null;
 function toXY(e) {
   const r = canvas.value.getBoundingClientRect();
-  return { x: e.clientX - r.left, y: e.clientY - r.top };
+  return { x: e.clientX - r.left + scrollOrigin(), y: e.clientY - r.top };
 }
 function hit(x, y) {
   for (let i = props.notes.length - 1; i >= 0; i--) {
@@ -565,6 +597,7 @@ function decideDown(x, y) {
 }
 
 function onDown(e) {
+  if (e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return;
   /* 手写笔/触控第一道闸：笔在附近挡掉手指（掌侧误触），已在拖拽挡掉第二根手指。
      必须放在最前 —— 后面的分支会重接 drag，接上了就是"两指一碰音符跳走"。 */
   if (!claimPointer(e)) return;
@@ -704,6 +737,7 @@ function onUp(e) {
 }
 
 function onDbl(e) {
+  if (e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return;
   const g0 = toXY(e);
   const gh = g0.x >= LEFT && g0.y >= TOP ? hit(g0.x, g0.y) : null;
   if (gh && gh.ghost) { emit('pick-note', { trackId: gh.trackId, noteId: gh.n.id }); return; }
@@ -743,8 +777,11 @@ const longPress = makeLongPress((e) => {
 function onWheel(e) {
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault();
+    const el = wrap.value;
+    const anchor = Math.max(LEFT, e.clientX - el.getBoundingClientRect().left);
+    const at = beatOf(anchor + el.scrollLeft);
     noteW.value = Math.max(MIN_NOTE_W, Math.min(MAX_NOTE_W, noteW.value * (e.deltaY < 0 ? 1.12 : 0.89)));
-    nextTick(draw);
+    nextTick(() => { el.scrollLeft = xOf(at) - anchor; draw(); });
   } else if (e.shiftKey) {
     e.preventDefault();
     wrap.value.scrollLeft += e.deltaY;
@@ -864,6 +901,8 @@ function mergeSelection() {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
+  if (e.defaultPrevented || e.isComposing || e.target?.isContentEditable ||
+      e.target?.tagName === 'SELECT' || !rootEl.value?.getClientRects().length) return;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   const api = props.api;
@@ -934,8 +973,8 @@ let phCtx = null;
 function setupPhonemeCanvas() {
   const c = phonemeCanvas.value; if (!c) return;
   const dpr = window.devicePixelRatio || 1;
-  c.width = Math.round(cw * dpr); c.height = Math.round(PH_H * dpr);
-  c.style.width = cw + 'px'; c.style.height = PH_H + 'px';
+  c.width = Math.round(surfaceWidth() * dpr); c.height = Math.round(PH_H * dpr);
+  c.style.width = surfaceWidth() + 'px'; c.style.height = PH_H + 'px';
   phCtx = c.getContext('2d');
   phCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
@@ -944,9 +983,9 @@ function drawPhoneme() {
   const c = phonemeCanvas.value;
   if (!c || !showPhoneme.value) return;
   const dpr = window.devicePixelRatio || 1;
-  if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(PH_H * dpr)) setupPhonemeCanvas();
+  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(PH_H * dpr)) setupPhonemeCanvas();
   const g = phCtx; if (!g) return;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   const surf = V('--surface'), muted = V('--surface-muted'), border = V('--border');
   const ink = V('--text'), dim = V('--text-muted'), brand = V('--brand'), grid = V('--grid');
   g.clearRect(0, 0, cw, PH_H);
@@ -957,7 +996,7 @@ function drawPhoneme() {
 
   // 拍线（与音符区一致，便于对齐阅读）
   const perBarPh = perBarFor(props.beatsPerBar);
-  for (let b = 0; b <= Math.ceil(totalBeats.value); b++) {
+  for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
     const x = xOf(b); const isBar = b % perBarPh === 0;
     g.strokeStyle = isBar ? border : grid; g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, PH_H); g.stroke();
@@ -1012,7 +1051,7 @@ function phDown(e) {
   if (palmRejected(e)) return;             // 音素条带是"点一下就完事"，不占主指针，只挡掌侧
   if (!props.canEdit || !phonemeCanvas.value) return;
   const rect = phonemeCanvas.value.getBoundingClientRect();
-  const x = e.clientX - rect.left;
+  const x = e.clientX - rect.left + scrollOrigin();
   if (x < LEFT) return;
   const beat = beatOf(x);
   for (const row of derivePhonemes(props.notes, props.phonemeTiming)) {
@@ -1052,8 +1091,8 @@ function autoSpec() {
 function setupAutoCanvas() {
   const c = autoCanvas.value; if (!c) return;
   const dpr = window.devicePixelRatio || 1;
-  c.width = Math.round(cw * dpr); c.height = Math.round(AUTO_H * dpr);
-  c.style.width = cw + 'px'; c.style.height = AUTO_H + 'px';
+  c.width = Math.round(surfaceWidth() * dpr); c.height = Math.round(AUTO_H * dpr);
+  c.style.width = surfaceWidth() + 'px'; c.style.height = AUTO_H + 'px';
   autoCtx = c.getContext('2d');
   autoCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
@@ -1078,9 +1117,9 @@ function drawAuto() {
   const spec = autoSpec();
   if (!c || !spec) return;
   const dpr = window.devicePixelRatio || 1;
-  if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(AUTO_H * dpr)) setupAutoCanvas();
+  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(AUTO_H * dpr)) setupAutoCanvas();
   const g = autoCtx; if (!g) return;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   const surf = V('--surface'), muted = V('--surface-muted'), border = V('--border');
   const ink = V('--text'), dim = V('--text-muted'), brand = V('--brand'), grid = V('--grid');
   g.clearRect(0, 0, cw, AUTO_H);
@@ -1092,7 +1131,7 @@ function drawAuto() {
   g.fillText(String(spec.min), LEFT - 6, AUTO_H - 4);
 
   const perBarA = perBarFor(props.beatsPerBar);
-  for (let b = 0; b <= Math.ceil(totalBeats.value); b++) {
+  for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
     const x = xOf(b); const isBar = b % perBarA === 0;
     g.strokeStyle = isBar ? border : grid; g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, AUTO_H); g.stroke();
@@ -1127,7 +1166,7 @@ function drawAuto() {
 
 function autoXY(e) {
   const r = autoCanvas.value.getBoundingClientRect();
-  return { x: e.clientX - r.left, y: e.clientY - r.top };
+  return { x: e.clientX - r.left + scrollOrigin(), y: e.clientY - r.top };
 }
 function autoHit(x, y, spec) {
   const pts = autoPoints();
@@ -1200,8 +1239,8 @@ let pitchBusy = false;
 function setupPitchCanvas() {
   const c = pitchCanvas.value; if (!c) return;
   const dpr = window.devicePixelRatio || 1;
-  c.width = Math.round(cw * dpr); c.height = Math.round(PI_H * dpr);
-  c.style.width = cw + 'px'; c.style.height = PI_H + 'px';
+  c.width = Math.round(surfaceWidth() * dpr); c.height = Math.round(PI_H * dpr);
+  c.style.width = surfaceWidth() + 'px'; c.style.height = PI_H + 'px';
   piCtx = c.getContext('2d');
   piCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
@@ -1257,9 +1296,9 @@ function drawPitch() {
   const c = pitchCanvas.value;
   if (!c || !pitchOn.value) return;
   const dpr = window.devicePixelRatio || 1;
-  if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(PI_H * dpr)) setupPitchCanvas();
+  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(PI_H * dpr)) setupPitchCanvas();
   const g = piCtx; if (!g) return;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   const surf = V('--surface'), muted = V('--surface-muted'), border = V('--border');
   const ink = V('--text'), dim = V('--text-muted'), brand = V('--brand'), grid = V('--grid');
   g.clearRect(0, 0, cw, PI_H);
@@ -1276,7 +1315,7 @@ function drawPitch() {
     g.fillStyle = dim; g.textAlign = 'right'; g.font = '8px "FuFumidi Mochi", monospace';
     g.fillText(String(cval), LEFT - 3, y + 3);
   }
-  for (let b = 0; b <= Math.ceil(totalBeats.value); b++) {
+  for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
     const x = xOf(b); const isBar = b % perBarFor(props.beatsPerBar) === 0;
     g.strokeStyle = isBar ? border : grid; g.lineWidth = isBar ? 1 : 0.5;
     g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, PI_H); g.stroke();
@@ -1320,7 +1359,7 @@ function pDown(e) {
   if (!claimPointer(e)) return;            // 音高车道：同上
   if (!pitchOn.value || !props.canEdit) return;
   const r = pitchCanvas.value.getBoundingClientRect();
-  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const x = e.clientX - r.left + scrollOrigin(), y = e.clientY - r.top;
   if (x < LEFT) return;
   if (props.api && props.api.pushUndo) props.api.pushUndo();
   pitchBusy = true;
@@ -1337,19 +1376,19 @@ function pDown(e) {
     else if (pitchTool.value === 'smooth') smoothPitchAt(b);
   }
   try { pitchCanvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-  drawPitch();
+  if (props.vocal) draw(); else drawPitch();
 }
 function pMove(e) {
   if (!isPrimaryPointer(e)) return;
   if (!pDrag) return;
   const r = pitchCanvas.value.getBoundingClientRect();
-  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const x = e.clientX - r.left + scrollOrigin(), y = e.clientY - r.top;
   const b = snapBeat(beatOf(x)), c = centsOfY(y);
   if (pDrag.tool === 'draw') upsertPitchPoint(b, c);
   else if (pDrag.tool === 'smooth') smoothPitchAt(b);
   else if (pDrag.tool === 'move') { const p = pCurve.value[pDrag.idx]; if (p) { p.beat = b; p.cents = c; pCurve.value.sort((a, z) => a.beat - z.beat); } }
   else { pDrag.b1 = b; pDrag.c1 = c; }
-  drawPitch();
+  if (props.vocal) draw(); else drawPitch();
 }
 function pUp(e) {
   if (!releasePointer(e)) return;
@@ -1358,13 +1397,13 @@ function pUp(e) {
   pDrag = null;
   pitchBusy = false;
   if (props.api && props.api.setPitchPoints) props.api.setPitchPoints(pCurve.value.slice());
-  drawPitch();
+  if (props.vocal) draw(); else drawPitch();
 }
 function clearPitch() {
   if (props.api && props.api.pushUndo) props.api.pushUndo();
   pCurve.value = [];
   if (props.api && props.api.setPitchPoints) props.api.setPitchPoints([]);
-  drawPitch();
+  if (props.vocal) draw(); else drawPitch();
 }
 
 /* ---------------- 重绘触发 ---------------- */
@@ -1430,10 +1469,25 @@ onMounted(() => {
   window.addEventListener('keydown', onKey);
   // fill 模式：容器尺寸一变就重新分配行高（窗口缩放、面板折叠、详情展开都走这里）
   if (typeof ResizeObserver !== 'undefined') {
-    ro = new ResizeObserver(() => applyFluidHeight());
+    ro = new ResizeObserver(() => { applyFluidHeight(); draw(); });
     if (wrap.value) ro.observe(wrap.value);
   }
   nextTick(applyFluidHeight);
+});
+onDeactivated(() => {
+  suspended = true;
+  closeCtx();
+});
+onActivated(() => {
+  if (!suspended) return;
+  const el = wrap.value;
+  if (el) {
+    el.scrollLeft = scrollX.value;
+    el.scrollTop = scrollY;
+  }
+  suspended = false;
+  applyFluidHeight();
+  draw();
 });
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
@@ -1537,7 +1591,7 @@ function moveSelectionBy(dBeat, dPitch) {
 }
 
 defineExpose({
-  draw, setupCanvas,
+  draw, setupCanvas, rememberViewport: scrollRoll,
   hitAt, selectBox, probeDown, moveSelectionBy, findNoteAny, crossOrig, decideDown,
   noteW, rowH, pitchSpan, totalBeats,
   xOf, beatOf, yOf, pitchOf,
@@ -1607,7 +1661,8 @@ defineExpose({
     </div>
 
     <!-- 画布 -->
-    <div ref="wrap" class="pr-scroll" :style="fluid ? null : { height: height + 'px' }" @pointerdown="closeCtx" @wheel="onWheel">
+    <div ref="wrap" class="pr-scroll" @scroll.passive="scrollRoll" tabindex="-1" :style="fluid ? null : { height: height + 'px' }" @pointerdown="closeCtx" @wheel="onWheel">
+      <div class="pr-surface" :style="{width:viewW + 'px'}">
       <canvas ref="canvas" class="pr-canvas" :style="{ cursor }"
         @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="onUp"
         @dblclick="onDbl" @contextmenu="onCtx"></canvas>
@@ -1622,6 +1677,7 @@ defineExpose({
       <!-- 音高车道：曲线与控制点 -->
       <canvas v-if="pitchOn" ref="pitchCanvas" class="pr-canvas pr-ph-canvas"
         @pointerdown="pDown" @pointermove="pMove" @pointerup="pUp" @pointercancel="pUp"></canvas>
+      </div>
     </div>
 
     <!-- 右键菜单 -->
@@ -1670,7 +1726,8 @@ defineExpose({
 /* 手写笔/触控（M9 收尾）：这两块画布是要拖的 —— 不写 touch-action:none 的话，
    手指/笔一拖，浏览器先把它当成滚动手势，拖到一半还会发 pointercancel 把编辑打断。
    自动化的 .pr-auto-canvas 早就写了，主卷帘与音高车道以前漏了。 */
-.pr-canvas { display: block; touch-action: none; }
+.pr-surface { min-width:100%; }
+.pr-canvas { position:sticky;left:0;display:block;touch-action:none;box-sizing:content-box; }
 /* 音素条带：贴住音符区底部，横向随同一滚动容器对齐 */
 .pr-ph-canvas { border-top: 1px solid var(--border); touch-action: none; }
 .pr-auto-canvas { touch-action: none; }

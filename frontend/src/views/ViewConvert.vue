@@ -1607,4 +1607,22 @@ async function renderVideo() {
 .conv-col { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); height: 100%; }
 .conv-col > .conv-form { flex: 1; }
 @media (max-width: 980px) { .conv-duo { grid-template-columns: 1fr; } }
+
+.convert-view { container:render-pane / inline-size; }
+.conv-form .field-row { min-width:0; }
+.conv-form .field-row :is(input,select) { max-width:100%; }
+@container render-pane (max-width:840px) {
+  .conv-duo { grid-template-columns:minmax(0,1fr); }
+  .conv-form .form-grid { grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); }
+}
+@media (max-height:780px), (max-width:1180px) {
+  .page.convert-view { padding:var(--sp-2) var(--sp-3); }
+  .convert-view > .page-head,.conv-switch,.conv-info-bar { margin-bottom:var(--sp-2); }
+  .convert-view .page-sub { display:none; }
+  .conv-switch button { padding:5px 8px; }
+  .conv-form { padding:var(--sp-3); gap:var(--sp-2); }
+  .conv-form .form-grid { gap:var(--sp-2); }
+  .conv-form .field-row { padding:var(--sp-1); gap:var(--sp-1); }
+  .conv-est { flex-wrap:wrap; }
+}
 </style>

@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 const AdmZip = require('adm-zip');
 
 export default async function (app) {
+  await app.completeFirstRun();
   const manifest = { id: 'catalog-fixture', name: 'Catalog Fixture', version: '1.0.0', author: 'Fixture Author', entry: 'index.js', commands: ['hello'] };
   const zip = new AdmZip();
   zip.addFile('plugin.json', Buffer.from(JSON.stringify(manifest)));
@@ -28,7 +29,8 @@ export default async function (app) {
   try {
     const url = 'http://127.0.0.1:' + server.address().port;
     await app.eval('window.fuBridge.saveSettings({ plugin_platform_url: ' + JSON.stringify(url) + ' })');
-    await app.navigate('#/plugins');
+    await app.navigate('#/resources?tab=plugins');
+    await app.waitFor("!!document.querySelector('.pc .pc-tabs')");
     await app.waitFor("document.querySelector('.pc-card')?.innerText.includes('Catalog Fixture')");
     await app.eval(`(() => { const input = document.querySelector('.pc-filter input'); input.value = 'missing'; input.dispatchEvent(new Event('input')); })()`);
     await app.waitFor("!document.querySelector('.pc-card')");
@@ -42,9 +44,10 @@ export default async function (app) {
     await app.key('Escape');
     await app.waitFor("!document.querySelector('#pc-store-title')");
     await app.click('.pc-card-foot button');
-    await app.click('.pc-dlg-foot .primary');
-    await app.waitFor("!!document.querySelector('#pc-install-title')");
-    await app.click('.pc-dlg-foot .primary');
+    await app.click('[aria-labelledby="pc-store-title"] .pc-dlg-foot .primary');
+    // The store dialog is still leaving while the installation review opens.
+    await app.waitFor('!!document.querySelector("[aria-labelledby=pc-install-title] .pc-dlg-foot .primary:enabled")');
+    await app.click('[aria-labelledby="pc-install-title"] .pc-dlg-foot .primary');
     await app.waitFor("document.querySelector('.pc-inst-list')?.innerText.includes('Catalog Fixture')");
     assert.equal(await app.eval("window.fuBridge.plugins.list().then(list => list.find(p => p.id === 'catalog-fixture').status)"), 'disabled');
     await app.eval("Array.from(document.querySelectorAll('.pc-inst')).find(el => el.innerText.includes('Catalog Fixture')).querySelector('input').click()");
@@ -62,8 +65,8 @@ export default async function (app) {
     await app.waitFor("document.querySelector('.pc-upgrade')?.innerText.includes('2.0.0')");
     await app.screenshot('plugin-center-updates');
     await app.click('.pc-upgrade');
-    await app.waitFor("!!document.querySelector('#pc-install-title')");
-    await app.click('.pc-dlg-foot .primary');
+    await app.waitFor('!!document.querySelector("[aria-labelledby=pc-install-title] .pc-dlg-foot .primary:enabled")');
+    await app.click('[aria-labelledby="pc-install-title"] .pc-dlg-foot .primary');
     await app.waitFor("document.querySelector('[data-plugin=catalog-fixture] .pc-ver')?.innerText.includes('2.0.0') && !document.querySelector('#pc-install-title')");
     const invoke = () => app.eval("window.fuBridge.plugins.invoke('catalog-fixture', 'hello', {})");
     assert.equal((await invoke()).result, 'new');

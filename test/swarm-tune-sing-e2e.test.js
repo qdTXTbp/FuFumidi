@@ -156,6 +156,34 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     const afterRedoDel = JSON.parse(await app.eval(LANES));
     assert.equal(afterRedoDel.length, 1, 'redo 删轨后传输器不应残留已删轨 lane');
     assert.equal(afterRedoDel[0].trackId, first);
+
+    // Long songs use a viewport canvas. Check navigation also retains the scroll position and selection.
+    await app.eval(`(() => {
+      const s = window.__singDebug.singer;
+      s.selectTrack(s.tracks[0].id);
+      s.activeTrack.notes.push({id:'ending',pitch:64,startBeat:1250,durBeat:3,lyric:'末'});
+      s.selectMany(['ending']);
+      document.querySelector('[data-work-mode]').click();
+      return true;
+    })()`);
+    const ready = "!!document.querySelector('[data-guide=voice-switch]') && window.__singDebug.roll().scrollEl.scrollWidth > 65536";
+    await app.waitFor(ready);
+    await app.eval("window.__singDebug.roll().scrollEl.scrollLeft = 430; true");
+    await app.waitFor("window.__singDebug.roll().scrollEl.scrollLeft === 430 && document.querySelector('.pr-canvas').width < innerWidth * devicePixelRatio + 2");
+    for (const target of ['analyze','cover','dialogue','arrange','edit']) {
+      await app.eval(`(() => {
+        const picker = document.querySelector('[data-guide=voice-switch]');
+        picker.value = '${target}';
+        picker.dispatchEvent(new Event('change',{bubbles:true}));
+        return true;
+      })()`);
+      await app.waitFor(`location.hash.includes('tab=${target}') && !document.querySelector('.sing-page')`);
+      await app.eval(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+        document.querySelector('.studio-host [data-view=singer]').click(); true`);
+      await app.waitFor(ready);
+      assert.equal(await app.eval("window.__singDebug.singer.selectedId"), 'ending', target);
+      assert.equal(await app.eval("window.__singDebug.roll().scrollEl.scrollLeft"), 430, target);
+    }
     await app.eval('URL.revokeObjectURL = window.__origRevoke; true');
   } finally {
     if (app) await app.close();
