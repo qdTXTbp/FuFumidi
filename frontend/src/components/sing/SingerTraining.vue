@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, reactive, watch, onBeforeUnmount, onDeactivated, nextTick } from 'vue';
 import { t } from '../../core/i18n.js';
-import { prepareDataset, trainingPlan, readTrainingPlan, datasetZip, trainerUrl } from '../../core/singer_training.js';
+import { prepareDataset, trainingPlan, readTrainingPlan, datasetZip, trainerUrl, pickTrainingBank, readyTrainingBank } from '../../core/singer_training.js';
 import { bridge } from '../../api';
 import { useAppStore } from '../../stores/app';
 import { useSingerStore } from '../../stores/singer';
@@ -97,28 +97,38 @@ function exportData(zip) {
     message.value = t('已导出');
   });
 }
-async function open(url) {
-  if (!url) return;
-  const result = await bridge?.openExternal?.(url);
-  if (!result?.ok) issue.value = result?.error || t('无法打开链接');
-}
-function acceptBank() {
+function open(url) {
   return run(async () => {
-    const result = await bridge?.diffsingerImportVoicebankZip();
-    if (result?.canceled) return;
-    if (!result?.ok) throw Error(result?.error || t('导入失败'));
+    if (!url) return;
+    const result = await bridge?.openExternal?.(url);
+    if (!result?.ok) throw Error(result?.error || t('无法打开链接'));
+  });
+}
+async function checkBank() {
+  const bank = imported.value;
+  if (!bank?.dir) return;
+  imported.value = { dir:bank.dir, name:bank.name, ok:false };
+  progress.value = t('检测中');
+  const info = await bridge.diffsingerInspectVoicebank({voicebank:bank.dir, vocoder:ds.vocoderPick});
+  if (!info?.ok) throw Error(info?.error || t('声库检查失败，请刷新重试'));
+  imported.value = { ...info, dir:bank.dir, name:info.name || bank.name };
+}
+function acceptBank(folder) {
+  return run(async () => {
+    const result = await pickTrainingBank(bridge, folder);
+    if (!result) return;
+    // Keep the installed directory for a retry if the matching vocoder
+    // arrives later. A new import must never leave the previous singer active.
+    if (result.kind === 'voicebank') imported.value = { name:result.name, dir:result.dir, ok:false };
     await ds.refreshImport(result);
     await singer.loadBanks();
-    if (result.kind === 'vocoder') { message.value = t('已导入声码器'); return; }
-    imported.value = null;
-    const info = await bridge.diffsingerInspectVoicebank({voicebank:result.dir, vocoder:ds.vocoderPick});
-    if (!info?.ok) throw Error(info?.error || t('声库检查失败，请刷新重试'));
-    imported.value = { ...info, dir:result.dir };
+    if (result.kind === 'vocoder') message.value = t('已导入声码器');
+    await checkBank();
   });
 }
 function add() {
   const voice = imported.value;
-  if (!voice || !voice.hasAcoustic || singer.busy) return;
+  if (!readyTrainingBank(voice) || singer.busy || busy.value) return;
   const id = singer.addTrack('diffsinger');
   singer.patchTrack(id, {singer:voice.dir, singerName:voice.name, name:params.name || voice.name,
     language:voice.languages?.includes('zh') ? 'zh' : voice.languages?.[0] || 'zh'});
@@ -130,7 +140,7 @@ function add() {
 <template>
   <section class="training" data-guide="singer-training">
     <nav class="steps">
-      <button v-for="(label,i) in steps" :key="label" type="button" :aria-pressed="page === i" :class="{ active:page === i }" @click="page=i"><span>{{ i+1 }}</span>{{ t(label) }}</button>
+      <button v-for="(label,i) in steps" :key="label" type="button" :disabled="busy" :aria-pressed="page === i" :class="{ active:page === i }" @click="page=i"><span>{{ i+1 }}</span>{{ t(label) }}</button>
     </nav>
     <div class="pane" v-if="page === 0">
       <div class="row"><b>{{ t('本机合成') }}</b>
@@ -167,7 +177,7 @@ function add() {
         <div v-for="c in filtered" :key="c.stem" class="row">
           <button type="button" class="btn sm" :aria-label="t('试听')" @click="preview(c)"><Icon :name="listening === c.stem ? 'stop' : 'play'" :size="12"/></button>
           <span class="filename" :title="c.source">{{ c.source }}</span><small>{{ (c.frames/44100).toFixed(2) }} s</small>
-          <input :value="c.label" @change="c.label=$event.target.value.trim()" :placeholder="t('标注文本')" maxlength="8192">
+          <textarea rows="1" :value="c.label" @change="c.label=$event.target.value.trim()" :placeholder="t('标注文本')" maxlength="65536" :disabled="busy" />
           <button type="button" class="btn sm ghost" :aria-label="t('移除')" @click="silence();clips=clips.filter(item=>item.stem!==c.stem)"><Icon name="trash" :size="12"/></button>
         </div>
       </div>
@@ -184,29 +194,33 @@ function add() {
         <label>{{ t('作者') }}<input v-model.trim="params.author" maxlength="80"></label>
       </div>
       <div class="row">
-        <button type="button" class="btn primary" :disabled="busy || !clips.length" @click="exportData(true)">{{ t('导出数据集') }} · WAV + LAB</button>
-        <button type="button" class="btn" :disabled="busy" @click="exportData(false)">{{ t('导出参数单') }} · JSON</button>
+        <button type="button" class="btn primary" data-guide="training-zip" :disabled="busy || !clips.length" @click="exportData(true)">{{ t('导出数据集') }} · WAV + LAB</button>
+        <button type="button" class="btn" data-guide="training-json" :disabled="busy" @click="exportData(false)">{{ t('导出参数单') }} · JSON</button>
         <input ref="sheet" type="file" hidden accept=".json" @change="importSheet">
         <button type="button" class="btn" :disabled="busy" @click="sheet.click()">{{ t('导入') }} · JSON</button>
         <b>{{ clips.length }} {{ t('段') }} · {{ t('缺少标注') }} {{ missing }}</b>
       </div>
       <div class="row">
         <label>127.0.0.1 <input type="number" v-model.number="port" min="1024" max="65535"></label>
-        <button type="button" class="btn" :disabled="!trainerUrl(port)" @click="open(trainerUrl(port))">{{ t('打开已启动的训练器') }}</button>
+        <button type="button" class="btn" data-guide="training-local" :disabled="busy || !trainerUrl(port)" @click="open(trainerUrl(port))">{{ t('打开已启动的训练器') }}</button>
       </div>
       <small>{{ t('解压后导入干声，核对标注并做 MFA 对齐。按参数单在外部训练器训练。') }}</small>
     </div>
     <div class="pane" v-else>
       <div class="row">
-        <button type="button" class="btn primary" :disabled="busy" @click="acceptBank">{{ t('导入 OpenUtau 声库') }}</button>
-        <span>ZIP · OUDEP · dsconfig.yaml</span>
+        <b>DiffSinger</b>
+        <button type="button" class="btn primary" data-guide="training-import" :disabled="busy" @click="acceptBank(false)">{{ t('导入') }} ZIP / OUDEP</button>
+        <button type="button" class="btn" data-guide="training-folder" :disabled="busy" @click="acceptBank(true)">{{ t('文件夹') }}</button>
         <button type="button" class="btn" @click="emit('banks')">{{ t('声库管理') }}</button>
       </div>
       <small>{{ t('先在训练器导出声学与时长 ONNX，再打包声库。') }}</small>
       <div class="row" v-if="imported">
         <b>{{ imported.name }}</b>
-        <span v-for="item in [['声学','hasAcoustic'],['时长','hasDur'],['声码器','vocoder']]" :key="item[1]">{{ t(item[0]) }} · {{ imported[item[1]] ? t('已就绪') : t('缺失') }}</span>
-        <button type="button" class="btn primary" :disabled="!imported.hasAcoustic || !imported.hasDur || !imported.vocoder || singer.busy" @click="add">{{ t('添加到声部') }}</button>
+        <template v-if="imported.ok">
+          <span v-for="item in [['声学','hasAcoustic'],['时长','hasDur'],['声码器','vocoder']]" :key="item[1]">{{ t(item[0]) }} · {{ imported[item[1]] ? t('已就绪') : t('缺失') }}</span>
+        </template>
+        <button type="button" class="btn" :disabled="busy" data-guide="training-recheck" @click="run(checkBank)">{{ t('重新检查') }}</button>
+        <button type="button" class="btn primary" data-guide="training-add" :disabled="busy || !readyTrainingBank(imported) || singer.busy" @click="add">{{ t('添加到声部') }}</button>
       </div>
     </div>
     <div v-if="message || issue || progress" class="row status" role="status" :class="{ error:issue }">{{ issue || progress || message }}</div>
@@ -224,12 +238,12 @@ function add() {
 .drop { justify-content:center;background:var(--canvas);border:1px dashed var(--accent);border-radius:var(--r-lg);padding:28px;color:var(--accent);cursor:pointer; }
 .fields { display:grid;gap:var(--sp-3);grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); }
 .fields label { display:grid;gap:var(--sp-2); }
-input:not([type=checkbox],[type=range]),select { color:var(--ink);border:1px solid var(--hairline);background:var(--canvas);border-radius:var(--r-sm);padding:7px;min-width:0; }
+input:not([type=checkbox],[type=range]),select,textarea { color:var(--ink);border:1px solid var(--hairline);background:var(--canvas);border-radius:var(--r-sm);padding:7px;min-width:0; }
 .row label { display:flex;align-items:center;gap:var(--sp-2); }
 .listing { max-height:46vh;overflow:auto; }
 .listing .row { padding:6px;border-bottom:1px solid var(--hairline); }
 .filename { max-width:135px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-.listing .row input { flex:1; }
+.listing .row textarea { flex:1;resize:vertical;font:inherit; }
 .status { padding:12px;margin-inline:var(--sp-4);background:var(--canvas);border-radius:var(--r-md); }
 .status.error { color:var(--brand-coral); }
 </style>

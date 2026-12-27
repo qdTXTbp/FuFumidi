@@ -20,6 +20,7 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "LAB 请使用 UTF-8": "Use UTF-8 for LAB files",
   "翻唱 · RVC": "RVC covers",
   "语音 · GPT-SoVITS": "GPT-SoVITS",
   "更多音源": "More sounds",

@@ -10,6 +10,7 @@ import { coverJa } from './coverI18n750.js';
 import { workbenchJa } from './workbenchI18n750.js';
 import { rhythmJa } from './rhythm/locale.js';
 export const I18N_JA = {
+  "LAB 请使用 UTF-8": "LAB ファイルには UTF-8 を使用してください",
   "翻唱 · RVC": "カバー · RVC",
   "语音 · GPT-SoVITS": "GPT-SoVITS",
   "更多音源": "その他の音源",

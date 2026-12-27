@@ -333,7 +333,8 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
     #   由 run_session 按模型签名决定加不加 —— 单说话人声库这里什么都不会发生。
     _spk_names = [p.speaker for n in pp for p in n.phonemes]
     outs = run_session(singer.model('dur'), dur_feeds, providers, 'dsdur dur',
-                       spk_factory=lambda: phone_tensor_for(singer, _spk_names))
+                       spk_factory=lambda: phone_tensor_for(singer, _spk_names),
+                       word_timing=feeds)
     duration_frames = [float(x) for x in outs[0].reshape(-1)]
 
     # ---- 对齐: :476-496

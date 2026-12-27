@@ -437,7 +437,8 @@ class TensorCache:
 
 def run_session(model_path: str, feeds: Dict[str, object], providers: Sequence[str],
                 label: str, identifier: Optional[int] = None,
-                cache_dir: Optional[str] = None, spk_factory=None):
+                cache_dir: Optional[str] = None, spk_factory=None, *,
+                word_timing: Optional[Dict[str, object]] = None):
     """跑一次推理 → 输出列表；`identifier` 与 `cache_dir` 都给时走张量缓存。
 
     ★ 对应上游那几处调用点（`DiffSingerRenderer.cs:463/503`、
@@ -457,13 +458,22 @@ def run_session(model_path: str, feeds: Dict[str, object], providers: Sequence[s
     # can still skip model loading entirely.
     # ★ 多说话人：模型声明了 spk_embed 才加（上游 DiffSingerBasePhonemizer.cs:463）。
     #   放在这里 = 四处调用点（linguistic/dur/variance/acoustic）自动都覆盖到。
-    if spk_factory is not None and 'spk_embed' not in feeds:
+    needs_speaker = spk_factory is not None and 'spk_embed' not in feeds
+    if needs_speaker or word_timing is not None:
         session = make_session(model_path, selected)
         try:
             _want = {i.name for i in session.get_inputs()}
         except Exception:
             _want = set()
-        if 'spk_embed' in _want:
+        # Relative duration predictors reuse word boundaries from the linguistic
+        # network. Standard predictors reject these inputs. Check the ONNX
+        # signature before caching, without weakening strict input validation.
+        if word_timing is not None:
+            feeds = dict(feeds)
+            for key in ('word_div', 'word_dur'):
+                if key in _want and key in word_timing:
+                    feeds.setdefault(key, word_timing[key])
+        if needs_speaker and 'spk_embed' in _want:
             _t = spk_factory()
             if _t is not None:
                 feeds = dict(feeds)

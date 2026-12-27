@@ -37,6 +37,15 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
   app = await launchApp({ args: ['--lang=zh-CN'] });
   try {
     await openSinger(app);
+    // A fresh project starts unbound and opens the actual DiffSinger catalog.
+    assert.equal(await app.eval("window.__singDebug.singer.activeTrack.engine"), 'diffsinger');
+    assert.equal(await app.eval("window.__singDebug.singer.activeTrack.singer"), '');
+    await app.waitFor("!!document.querySelector('[data-guide=sing-ds-download]')", { timeout: 10000 });
+    await app.eval("document.querySelector('[data-guide=sing-ds-download]').click(); true");
+    await app.waitFor("location.hash.includes('/resources?') && location.hash.includes('m=ds') && !!document.querySelector('.ds-cat')",
+      { timeout: 15000, message: '从空白调教页打开 DiffSinger 声库资源' });
+    await app.navigate('#/singer');
+    await app.waitFor("!!document.querySelector('.sing-page [data-guide=sing-ds-download]') && !!window.__singDebug?.transport");
     await app.eval(WAV_FN);
     const ids = await app.eval(`(() => {
       const S = window.__singDebug.singer;

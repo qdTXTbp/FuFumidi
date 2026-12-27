@@ -112,7 +112,7 @@ onMounted(() => scan());
 .spacer { flex:1; }
 .gsv-search, select { border:1px solid var(--hairline); border-radius:var(--r-md); padding:6px 10px; background:var(--surface); color:var(--text); font-size:var(--fs-sm); max-width:100%; }
 .gsv-search { width:160px; }
-.gsv-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:8px; max-height:260px; overflow:auto; align-items:start; }
+.gsv-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:var(--sp-2); max-height:260px; overflow:auto; align-items:start; }
 .gsv-roles details, .gsv-download { background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-lg); }
 summary { cursor:pointer; padding:11px; }
 summary::marker { content:''; }
