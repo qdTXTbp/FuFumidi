@@ -473,7 +473,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         ? { ready: false, why: size ? '模型文件不完整，请重新下载' : '未下载' } : sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
-        downloadable: true, downloadBytes: m.size || m.minSize, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
+        downloadable: true, downloadBytes: m.size, splitCat: m.splitCat, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
         // sepReady/sepWhy 是转录页的加速状态徽章在读的（b749152），GSV 的 group 已随路线删除
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,        url: m.url || undefined, external: !!m.external,
         // 随包自带（如乐器组标签模型）：界面可显示「随包附带」，删除只删下载的副本
@@ -503,7 +503,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         ? { ready: false, why: size ? '模型文件不完整，请重新下载' : '未下载' } : sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
-        downloadable: true, downloadBytes: m.size || m.minSize, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
+        downloadable: true, downloadBytes: m.size, splitCat: m.splitCat, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
         type: m.type, repo: m.repo, runtime: m.runtime, parts: m.parts, group: 'msst', best: m.best || null,
         useLabel: m.label || '', useNotFor: m.notFor || '',
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,

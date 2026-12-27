@@ -66,7 +66,22 @@ function installTools({ fs, FastDL, sha256File }) {
       let ready = size;
       for (let i = 0; i < jobs.length; i++) {
         if (await valid(jobs[i].dest, missing[i])) ready += missing[i].size;
-        else pending.push(jobs[i]);
+        else {
+          // Keep a partial response for Range retries. A complete but invalid
+          // .part cannot be extended, so retry it from byte zero this time.
+          const last = jobs[i].dest + '.part';
+          const stat = await fs.promises.lstat(last).catch(err => {
+            if (err.code !== 'ENOENT') throw err;
+            return null;
+          });
+          if (stat && (!stat.isFile() || stat.size > missing[i].size ||
+                (stat.size === missing[i].size && !await valid(last, missing[i])))) {
+            check();
+            await fs.promises.unlink(last);
+            verified.delete(last);
+          }
+          pending.push(jobs[i]);
+        }
       }
       check();
       if (pending.length) await FastDL.downloadMany(pending, {
