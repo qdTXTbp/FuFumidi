@@ -148,6 +148,12 @@ function cleanDraft(raw) {
     draft.preInst = audioPath(raw.preInst);
     if (fileKey(draft.preVocals) === fileKey(draft.preInst)) throw new Error(INVALID);
   }
+  // Omit extensions missing from a previous version when reopening that draft.
+  for (const [field, low, high] of [['previewSeconds', .1, 15], ['voiceMix', 0, 1]]) {
+    if (raw[field] === undefined) continue;
+    if (!Number.isFinite(raw[field]) || raw[field] < low || raw[field] > high) throw new Error(INVALID);
+    draft[field] = raw[field];
+  }
   for (const [field, [low, high]] of Object.entries(LIMITS)) {
     const value = raw[field];
     if (!Number.isFinite(value) || value < low || value > high) throw new Error(INVALID);

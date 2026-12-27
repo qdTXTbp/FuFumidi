@@ -98,7 +98,13 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
     if (current) return { ok: false, error: '已有一个翻唱任务在跑，先取消它' };
     if (!hasFile(o.audio)) return { ok: false, error: '请先选择源音频' };
     const singer = o.singer || {};
-    if (!validModel(singer.id)) return { ok: false, error: '请选择一个导入的翻唱模型' };
+    const separate = o.separateOnly === true;
+    if (separate && (!o.sepModel?.id || o.sepMode === 'off' || o.vocals || o.instrumental ||
+        o.previewStart !== undefined || o.segments !== undefined)) {
+      return { ok: false, error: '请选择分离模型' };
+    }
+    if (o.previewSeconds !== undefined && o.previewStart === undefined) return { ok: false, error: '请设置试听起点' };
+    if (!separate && !validModel(singer.id)) return { ok: false, error: '请选择一个导入的翻唱模型' };
     if (o.rvcAssets && (typeof o.rvcAssets !== 'string' || !path.isAbsolute(o.rvcAssets) ||
         !hasFile(path.join(o.rvcAssets, 'hubert_base', 'config.json')))) {
       return { ok: false, error: '未找到 HuBERT 配置，请重新选择包含 hubert_base 的推理资源目录' };
@@ -114,10 +120,14 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
     const progress = data => send(win, { id, ...(requestId ? { requestId } : {}), ...data });
     // ★ 子命令必须在前：engine_cover.py 是 `{analyze,convert,mix,all}` 子命令式 CLI，
     //   少了这个 all，argparse 会把音频路径当成子命令名直接报错
-    const args = ['all', o.audio, '--outdir', o.outdir, '--rvc-model', String(singer.id)];
+    const args = separate
+      ? ['analyze', o.audio, '--outdir', o.outdir, '--save-stems']
+      : ['all', o.audio, '--outdir', o.outdir, '--rvc-model', String(singer.id)];
     if (o.name) args.push('--name', String(o.name));
     for (const [value, flag, min, max] of [
       [o.previewStart, '--preview-start', 0, 86400],
+      [o.previewSeconds, '--preview-seconds', 0.1, 15],
+      [o.voiceMix, '--voice-mix', 0, 1],
       [o.reverbWet, '--reverb-wet', 0, 0.6],
       [o.backingDb, '--backing-db', -24, 12],
       [o.vocalPan, '--vocal-pan', -1, 1],
@@ -196,7 +206,7 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
       if (job.child?.killTree) job.child.killTree();
       else job.child?.kill();
     };
-    const task = center?.register({ kind: 'cover', title: (o.previewStart === undefined ? '翻唱：' : '翻唱试听：') + path.basename(o.audio),
+    const task = center?.register({ kind: 'cover', title: (separate ? '分离：' : o.previewStart === undefined ? '翻唱：' : '翻唱试听：') + path.basename(o.audio),
       cancelable: true, onCancel: abort });
     job.cancel = () => { if (!task || !task.cancel()?.ok) abort(); };
     current = job;
@@ -244,7 +254,9 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
           current = null;
           ticket?.release();
           const result = (info && info.result) || null;
-          const ok = !aborted && code === 0 && result?.ok && hasFile(result.out);
+          const ok = !aborted && code === 0 && result?.ok && (separate
+            ? result.stage === 'analyze' && hasFile(result.vocals) && hasFile(result.instrumental)
+            : hasFile(result.out));
           const error = ok ? '' : (result?.error || info?.err?.slice(-600) || ('退出码 ' + code));
           const issue = ok || aborted ? undefined : engineIssue(error);
           if (ok) {
@@ -254,7 +266,7 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
               requested: meta.requested_device || undefined,
               fallback: meta.rvc_fallback || null,
             } : undefined;
-            task?.done({ path: result.out, execution });
+            task?.done({ path: separate ? result.vocals : result.out, execution });
           } else if (!aborted) task?.fail(error, issue);
           progress({ percent: ok ? 100 : 0, done: true, ok, code, aborted,
             result, error, issue,

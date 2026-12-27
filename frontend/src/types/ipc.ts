@@ -911,13 +911,19 @@ export interface CoverRunOptions {
   audio: string;
   outdir: string;
   name?: string;
-  singer: { kind: 'rvc'; id: string; path?: string };
+  singer?: { kind: 'rvc'; id: string; path?: string };
+  requestId?: string;
+  separateOnly?: boolean;
+  sepMode?: 'off';
+  sepModel?: { id: string };
   /** auto / cuda / cpu */
   device?: string;
   /** 吐字清晰度补偿（dB），0 = 关 */
   clarityDb?: number;
-  /** Optional offset in seconds. Zero requests the first 15 seconds. */
+  /** Absolute time in source seconds. The default audition lasts up to 15 seconds. */
   previewStart?: number;
+  previewSeconds?: number;
+  voiceMix?: number;
   segments?: { start: number; end: number; model: string; harmony?: string; harmonyDb?: number; transpose: number }[];
   reverbWet?: number;
   backingDb?: number;
@@ -970,6 +976,8 @@ export type CoverDraft = Required<Pick<CoverRunOptions,
   preInst: string;
   singerId: string;
   selectedSepId: string | null;
+  previewSeconds?: number;
+  voiceMix?: number;
   versions?: { selected:'full'|'preview'; index:number; source:string[]; full:CoverSavedTake[]; preview:CoverSavedTake[] };
 };
 export type CoverDraftResult = { ok: false; canceled?: boolean; error?: string } |

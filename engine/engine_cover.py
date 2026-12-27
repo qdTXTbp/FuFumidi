@@ -483,7 +483,7 @@ def _run_rvc(voc, model_dir, dry, p, device, log):
 
 
 def _guard_inputs(a, *targets):
-    for src in (a.audio, a.vocals, a.instrumental):
+    for src in (a.audio, a.vocals, a.instrumental, *getattr(a, 'input_paths', ())):
         if not src:
             continue
         for target in targets:
@@ -547,6 +547,7 @@ def write_readme(outdir, name, info, *, mixed):
         ('引擎', info.get('engine', '')),
         ('变调', '见下方分段明细' if info.get('segments') else '%s 半音' % info.get('transpose', 0)),
         ('f0 算法', info.get('f0_method', '')),
+        ('变声比例', '%g%%' % (100 * info.get('voice_mix', 1))),
         ('index 检索', info.get('index_rate', '')),
         ('原曲 人声/伴奏 能量比', info.get('orig_vocal_over_inst', '')),
         ('成品配平', '%s dB（其中清晰度 %s dB）' % (info.get('level_match_db', ''), info.get('clarity_boost_db', ''))),
@@ -563,6 +564,8 @@ def write_readme(outdir, name, info, *, mixed):
     txt = ['# %s · 翻唱工作流产出' % name, '', '| 项 | 值 |', '| --- | --- |']
     txt += ['| %s | %s |' % r for r in rows]
     txt += ['', '## 文件', '']
+    if info.get('stem_files'):
+        txt += ['- %s_原唱.wav' % name, '- %s_伴奏.wav' % name]
     if mixed:
         txt += ['- %s.wav —— 成品（变声人声 + 分离伴奏）' % name,
                 '- %s_干声.wav —— 变声后的人声（未混伴奏）' % name]
@@ -582,17 +585,48 @@ def write_readme(outdir, name, info, *, mixed):
     return p
 
 
-def _clip_preview(source, folder, role, start):
+def _deliver_stems(folder, name, vocals, backing):
+    """Freeze the separated pair before a second song can replace the cache."""
+    target = tempfile.mkdtemp(prefix=name[:60] + '_', dir=folder)
+    paths = [os.path.join(target, part) for part in ('原唱.wav', '伴奏.wav')]
+    try:
+        for src, dst in zip((vocals, backing), paths):
+            shutil.copyfile(src, dst)
+    except Exception:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    return paths
+
+
+def _clip_preview(source, folder, role, start, seconds=15):
     from audio_probe import ffmpeg_exe
     import soundfile as sf
     target = os.path.join(folder, role + '.wav')
     cmd = [ffmpeg_exe(), '-nostdin', '-v', 'error', '-ss', str(start), '-i', source,
-           '-map', '0:a:0', '-t', '15', '-ar', '44100', '-c:a', 'pcm_s24le', target]
+           '-map', '0:a:0', '-t', str(seconds), '-ar', '44100', '-c:a', 'pcm_s24le', target]
     process = subprocess.run(cmd, capture_output=True, timeout=120)
     if process.returncode or not os.path.isfile(target):
         raise ValueError('试听片段解码失败 ' + process.stderr.decode('utf8', errors='replace')[-220:])
     if sf.info(target).frames < 4410:
         raise ValueError('试听起点太靠近结尾，请提前选择')
+    return target
+
+
+def _input_wav(source, folder, role):
+    """Keep valid WAVs as-is. Decode compressed files once for RVC, DSP and export."""
+    import soundfile as sf
+    from audio_probe import ffmpeg_exe
+    try:
+        if sf.info(source).format in ('WAV', 'WAVEX', 'RF64'):
+            return source
+    except (OSError, RuntimeError):
+        pass
+    target = os.path.join(folder, role + '.wav')
+    process = subprocess.run([ffmpeg_exe(), '-nostdin', '-v', 'error', '-i', source,
+                              '-map', '0:a:0', '-c:a', 'pcm_s24le', target],
+                             capture_output=True, timeout=1200)
+    if process.returncode or not os.path.isfile(target) or sf.info(target).frames <= 0:
+        raise ValueError('读取文件失败')
     return target
 
 
@@ -612,6 +646,9 @@ def main():
         s.add_argument('--tta', action='store_true')
         s.add_argument('--clarity-db', type=float, default=2.0)
         s.add_argument('--preview-start', type=float)
+        s.add_argument('--preview-seconds', type=float, default=15.0)
+        s.add_argument('--voice-mix', type=float, default=1.0)
+        s.add_argument('--save-stems', action='store_true')
         s.add_argument('--segments', default='')
         s.add_argument('--reverb-wet', type=float, default=0.09)
         s.add_argument('--backing-db', type=float, default=0)
@@ -638,6 +675,8 @@ def main():
         s.set_defaults(auto_predict_f0=False)
     a = ap.parse_args()
     try:
+        if not .1 <= a.preview_seconds <= 15 or not 0 <= a.voice_mix <= 1:
+            raise ValueError('试听时长或变声比例超出范围')
         if not 5 <= a.chunk_sec <= 600:
             raise ValueError('变声分块须在 5 至 600 秒之间')
         if a.f0_method not in ('pm', 'rmvpe'):
@@ -650,7 +689,7 @@ def main():
             if a.cmd != 'all':
                 raise ValueError('分段翻唱仅支持完整工作流')
             if a.preview_start is not None:
-                rows = [r for r in rows if r['end'] > a.preview_start and r['start'] < a.preview_start + 15]
+                rows = [r for r in rows if r['end'] > a.preview_start and r['start'] < a.preview_start + a.preview_seconds]
                 if not rows:
                     raise ValueError('试听范围与翻唱分段没有交集')
             for voice in dict.fromkeys(m for r in rows for m in (r['model'], r.get('harmony')) if m):
@@ -669,12 +708,26 @@ def main():
             with tempfile.TemporaryDirectory(dir=preview) as temp:
                 source = a.audio
                 if a.vocals and a.instrumental:
-                    a.vocals = _clip_preview(a.vocals, temp, 'voice', a.preview_start)
-                    a.instrumental = _clip_preview(a.instrumental, temp, 'backing', a.preview_start)
+                    a.vocals = _clip_preview(a.vocals, temp, 'voice', a.preview_start, a.preview_seconds)
+                    a.instrumental = _clip_preview(a.instrumental, temp, 'backing', a.preview_start, a.preview_seconds)
                 else:
-                    a.audio = _clip_preview(source, temp, 'source', a.preview_start)
+                    a.audio = _clip_preview(source, temp, 'source', a.preview_start, a.preview_seconds)
                 return _execute(a, temp, preview, source)
-        return _execute(a, os.path.abspath(a.outdir), os.path.abspath(a.outdir), a.audio)
+        folder = os.path.abspath(a.outdir)
+        if a.cmd == 'all' and (a.no_separate or (a.vocals and a.instrumental)):
+            source = a.audio
+            a.input_paths = (a.audio, a.vocals, a.instrumental)
+            os.makedirs(folder, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                if a.no_separate:
+                    a.audio = _input_wav(a.audio, temp, 'lead')
+                else:
+                    a.vocals = _input_wav(a.vocals, temp, 'lead')
+                    a.instrumental = _input_wav(a.instrumental, temp, 'backing')
+                    # Always publish independent WAV stems, never temp paths.
+                    a.save_stems = True
+                return _execute(a, folder, folder, source)
+        return _execute(a, folder, folder, a.audio)
     except Exception as e:
         emit_result({'ok': False, 'error': str(e)})
         return 1
@@ -724,6 +777,8 @@ def _execute(a, outdir, delivery, source):
         elif os.path.isfile(voc) and os.path.isfile(inst):
             info['separate'] = '复用本次输出目录里已有的分离结果'
         if a.cmd == 'analyze':
+            if getattr(a, 'save_stems', False):
+                voc, inst = _deliver_stems(delivery, name, voc, inst)
             emit_result({'ok': True, 'stage': 'analyze', 'vocals': voc, 'instrumental': inst, 'info': info})
             return 0
 
@@ -788,6 +843,12 @@ def _execute(a, outdir, delivery, source):
         with tempfile.TemporaryDirectory(dir=outdir) as folder:
             tmp = os.path.join(folder, 'mix.wav')
             voice = None
+            info['voice_mix'] = getattr(a, 'voice_mix', 1.)
+            if info['voice_mix'] < 1:
+                from cover_mix import blend_lead
+                blended = os.path.join(folder, 'blend.wav')
+                blend_lead(voc, dry, blended, a.voice_mix)
+                dry = blended
             if not inst:
                 shutil.copyfile(dry, tmp)
                 info['separate'] = '未分离（变声整曲，无伴奏混音）'
@@ -816,9 +877,10 @@ def _execute(a, outdir, delivery, source):
                                                     'level_match_db', 'clarity_boost_db', 'peak_dbfs',
                                                     'rms_dbfs', 'master_gain_db', 'match_limited',
                                                     'ceiling_db', 'compression', 'auto_level')})
-            keep_stems = inst and (a.preview_start is not None or
+            keep_stems = inst and (getattr(a, 'save_stems', False) or a.preview_start is not None or
                                    any(os.path.dirname(os.path.realpath(p)) == os.path.realpath(sep_dir)
                                        for p in (voc, inst)))
+            info['stem_files'] = bool(keep_stems)
             out_wav, dry_path, readme, tracks = _publish_cover(
                 folder, delivery, name, info, tmp, voice, (voc, inst) if keep_stems else None)
             if tracks:

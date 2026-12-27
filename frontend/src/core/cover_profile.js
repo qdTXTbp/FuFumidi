@@ -51,7 +51,9 @@ export function coverDraft(raw) {
       (preVocals && preVocals === preInst) || !text(name, 255) || !text(singerId, 100) ||
       (selectedSepId !== null && !text(selectedSepId, 100))) return null;
   const range = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
-  if (!range(previewStart, 0, 86400) || ![0,1.5,2,2.5,3].includes(clarityDb) ||
+  if ((raw.voiceMix !== undefined && !range(raw.voiceMix, 0, 1)) ||
+      (raw.previewSeconds !== undefined && !range(raw.previewSeconds, .1, 15)) ||
+      !range(previewStart, 0, 86400) || ![0,1.5,2,2.5,3].includes(clarityDb) ||
       !range(raw.reverbWet, 0, .6) || !range(raw.backingDb, -24, 12) ||
       !range(raw.vocalPan, -1, 1) || !range(raw.ceilingDb, -12, -.5) ||
       !range(raw.compression, 0, 1) || typeof raw.doubling !== 'boolean' ||
@@ -59,6 +61,8 @@ export function coverDraft(raw) {
   const segments = regionSnapshot(raw.segments, 86400);
   if (!segments) return null;
   return { audio, preVocals, preInst, name, singerId, selectedSepId, previewStart,
+    ...(raw.voiceMix !== undefined ? { voiceMix: raw.voiceMix } : {}),
+    ...(raw.previewSeconds !== undefined ? { previewSeconds: raw.previewSeconds } : {}),
     clarityDb, segments, ...profile, ...Object.fromEntries(DRAFT_MIX_KEYS.map(k => [k,raw[k]])) };
 }
 

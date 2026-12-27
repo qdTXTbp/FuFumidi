@@ -87,14 +87,31 @@ def _mono_blocks(source, length, sr=SR):
         yield block
 
 
-def _stereo_blocks(source, length):
+def blend_lead(original, converted, output, amount):
+    """Blend on the exact converted clock, leaving the reusable conversion untouched."""
+    if not 0 <= amount <= 1:
+        raise ValueError('变声比例超出范围')
+    with sf.SoundFile(original) as ref, sf.SoundFile(converted) as take:
+        if abs(ref.frames / ref.samplerate - take.frames / take.samplerate) > 0.05:
+            raise ValueError('原唱与变声时长不一致，请检查来源')
+        sr, length = take.samplerate, len(take)
+        stereo = max(ref.channels, take.channels) == 2
+        stream = _stereo_blocks if stereo else _mono_blocks
+        with sf.SoundFile(output, 'w', sr, 2 if stereo else 1, subtype='PCM_24') as out:
+            for dry, wet in zip(stream(ref, length, sr), stream(take, length, sr)):
+                if not np.isfinite(dry).all() or not np.isfinite(wet).all():
+                    raise ValueError('人声音轨不完整或包含无效采样')
+                out.write(dry + (wet - dry) * amount)
+
+
+def _stereo_blocks(source, length, sr=SR):
     """保持原来的多相 FIR。起点对齐到整数相位，前后多读滤波器半宽。"""
-    factor = math.gcd(SR, source.samplerate)
-    up, down = SR // factor, source.samplerate // factor
+    factor = math.gcd(sr, source.samplerate)
+    up, down = sr // factor, source.samplerate // factor
     margin = math.ceil(10 * max(up, down) / (up * down)) + 1
     for start in range(0, length, _BLOCK):
         block = np.zeros((min(_BLOCK, length - start), 2))
-        if start < _frames(source):
+        if start < _frames(source, sr):
             if up == down:
                 samples = source.read(len(block), always_2d=True)
             else:
@@ -104,7 +121,7 @@ def _stereo_blocks(source, length):
                 samples = source.read((stop - first) * down, always_2d=True)
                 samples = resample_poly(samples, up, down, axis=0)[start - first * up:]
             count = min(len(samples), len(block))
-            if count != min(len(block), _frames(source) - start):
+            if count != min(len(block), _frames(source, sr) - start):
                 raise ValueError('伴奏音轨读取不完整')
             block[:count] = samples[:count]
         yield block

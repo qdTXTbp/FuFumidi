@@ -39,7 +39,7 @@ function makeCoverHarness(t) {
     BrowserWindow: { fromWebContents: () => win },
     path, fs, dialog: {}, shell: {},
     spawnEngine,
-    modelsService: {},
+    modelsService: { resolveSeparateModel: key => key === 'sep' ? {exists:true,modelPath:audio} : null },
     engineEnv: () => ({}),
     readSettings: () => ({}),
     center,
@@ -52,16 +52,34 @@ function makeCoverHarness(t) {
   return { root, audio, outdir, spawned, center, progress, run, cancel, handlers };
 }
 
+test('separation only needs an installed separator and never runs a voice model', async t => {
+  const h = makeCoverHarness(t);
+  const opts = {separateOnly:true,singer:undefined,sepModel:{id:'sep'}};
+  for (const invalid of [{sepModel:undefined},{previewStart:0},{sepMode:'off'},{segments:[]}])
+    assert.equal((await h.run({...opts,...invalid})).ok,false);
+  assert.equal((await h.run(opts)).ok,true);
+  const {args,opts:engine} = h.spawned[0];
+  assert.equal(args[0],'analyze');
+  assert.ok(args.includes('--save-stems') && !args.includes('--rvc-model'));
+  const vocals = path.join(h.outdir,'voice.wav');
+  const instrumental = path.join(h.outdir,'inst.wav');
+  fs.writeFileSync(vocals,'v');
+  fs.writeFileSync(instrumental,'i');
+  engine.onDone(0,{result:{ok:true,stage:'analyze',vocals,instrumental}});
+  assert.equal(h.progress.at(-1).ok,true);
+});
+
 test('preview at zero is explicit, optional mix parameters are bounded', async t => {
   const h = makeCoverHarness(t);
-  for (const bad of [{ previewStart: -1 }, { reverbWet: Infinity }, { vocalPan: -2 }, { backingDb: 13 }, { compression: 1.2 }, { ceilingDb: 0 }]) {
+  for (const bad of [{previewSeconds:1},{previewStart:0,previewSeconds:0},{previewStart:0,previewSeconds:16},
+    {voiceMix:-.01},{voiceMix:1.01},{ previewStart: -1 }, { reverbWet: Infinity }, { vocalPan: -2 }, { backingDb: 13 }, { compression: 1.2 }, { ceilingDb: 0 }]) {
     assert.equal((await h.run(bad)).ok, false);
   }
   assert.equal(h.spawned.length, 0);
-  const run = await h.run({ previewStart: 0, reverbWet: 0, vocalPan: -0.5, backingDb: -6, doubling: true, ceilingDb: -3, compression: 0, autoLevel: false });
+  const run = await h.run({ previewStart: 0, previewSeconds: 1.25, voiceMix: 0, reverbWet: 0, vocalPan: -0.5, backingDb: -6, doubling: true, ceilingDb: -3, compression: 0, autoLevel: false });
   assert.equal(run.ok, true);
   const { args, opts } = h.spawned[0];
-  for (const [key, expected] of [['--preview-start', '0'], ['--reverb-wet', '0'], ['--vocal-pan', '-0.5'], ['--backing-db', '-6']]) {
+  for (const [key, expected] of [['--preview-start', '0'], ['--preview-seconds','1.25'], ['--voice-mix','0'], ['--reverb-wet', '0'], ['--vocal-pan', '-0.5'], ['--backing-db', '-6']]) {
     assert.equal(args[args.indexOf(key) + 1], expected);
   }
   assert.ok(args.includes('--doubling'));

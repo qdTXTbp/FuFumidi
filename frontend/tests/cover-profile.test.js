@@ -73,3 +73,10 @@ test('relinking a shared vocal source updates both aliases and leaves other miss
   assert.equal(relinkCoverSource(source,'unknown',path,missing),null);
   assert.equal(missing.length,3);
 });
+
+test('cover draft keeps bounded blend ratio and custom phrase duration', () => {
+  const draft = {...songDraft,voiceMix:0,previewSeconds:2.25};
+  assert.deepEqual(coverDraft(draft),draft);
+  for (const invalid of [{voiceMix:-1},{voiceMix:2},{voiceMix:null},{previewSeconds:0},{previewSeconds:16}])
+    assert.equal(coverDraft({...draft,...invalid}),null);
+});
