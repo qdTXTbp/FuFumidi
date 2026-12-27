@@ -109,18 +109,35 @@ test('a broken dependency never replaces the old vocoder, valid alternatives coe
   assert.equal(fs.readFileSync(old, 'utf8'), 'test');
 });
 
-test('new vocal edition only offers the author bank, retaining local data and explicit terms', async t => {
+test('new vocal edition offers verified packages, retaining local data and explicit terms', async t => {
   const { run } = setup(t);
   const manual = put('Ria/readme.txt', 'keep');
-  put('CHiAKi-1.8.3_2/dsconfig.yaml', 'acoustic: files/acoustic.onnx');
+  put('CHiAKi-1.8.3_2/dsconfig.yaml', 'acoustic: files/acoustic.onnx\nphonemes: files/ph.txt\nvocoder: dsvocoder');
+  put('CHiAKi-1.8.3_2/files/ph.txt', 'a\nSP\nAP\n');
+  put('CHiAKi-1.8.3_2/dsdur/dsdict.yaml', 'symbols: []\nentries: []');
   put('CHiAKi-1.8.3_2/files/acoustic.onnx');
+  put('CHiAKi-1.8.3_2/dsdur/dsconfig.yaml', 'linguistic: ../files/linguistic.onnx\ndur: ../files/dur.onnx\nphonemes: ../files/ph.txt');
+  put('CHiAKi-1.8.3_2/files/linguistic.onnx');
+  put('CHiAKi-1.8.3_2/files/dur.onnx');
+  put('CHiAKi-1.8.3_2/dsvocoder/vocoder.yaml', 'model: vocoder.onnx');
+  put('CHiAKi-1.8.3_2/dsvocoder/vocoder.onnx');
+  // A manual installation whose acoustic and duration models survived a
+  // missing bundled vocoder must not shadow the repaired suffixed copy.
+  fs.cpSync(path.join(root, 'CHiAKi-1.8.3_2'), path.join(root, 'CHiAKi-1.8.3'), { recursive:true });
+  put('CHiAKi-1.8.3/dsvocoder/vocoder.onnx', '');
   const catalog = await run('diffsinger:msCatalog');
   assert.equal(catalog.ok, true, catalog.error);
   const banks = catalog.works.flatMap(w => w.categories.flatMap(c => c.models));
-  assert.deepEqual(banks.map(b => b.registryId), ['chiaki_183']);
-  assert.equal(catalog.stats.total, 1);
-  assert.equal(catalog.stats.available, 1);
-  const [voice] = banks;
+  assert.equal(new Set(banks.map(b=>b.registryId)).size, banks.length);
+  assert.equal(catalog.stats.total, banks.length);
+  assert.equal(catalog.stats.available, banks.length);
+  assert.equal(catalog.stats.installed, 1);
+  assert.ok(banks.every(b=>b.license && b.terms && b.url && b.size > 4096));
+  assert.equal(banks.filter(b=>b.workId === 'genshin').length, 89);
+  assert.equal(banks.filter(b=>b.workId === 'starrail').length, 71);
+  assert.ok(banks.some(b=>b.name === '芙宁娜' && b.category === '枫丹廷'));
+  assert.ok(!banks.some(b=>['昔涟','帕姆','可可利亚'].includes(b.name)));
+  const voice = banks.find(b=>b.registryId === 'chiaki_183');
   assert.equal(voice.url, 'https://huggingface.co/chiakic/chiaki-diffsinger');
   assert.match(voice.license, /署名/);
   assert.equal(voice.dir, path.join(root, 'CHiAKi-1.8.3_2'));

@@ -1,0 +1,16 @@
+{
+  "2025.02": {
+    "name": "pc_nsf_hifigan_44.1k_hop512_128bin_2025.02",
+    "size": 52760610,
+    "sha": "ba7d43142d41f6900c8264b5662ca7125a50feb8760bb8b9615c61a8f5e6902e",
+    "url": "https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep",
+    "id": "2025.02"
+  },
+  "2024.02": {
+    "name": "nsf_hifigan_44.1k_hop512_128bin_2024.02",
+    "size": 52893206,
+    "url": "https://github.com/openvpi/vocoders/releases/download/nsf-hifigan-44.1k-hop512-128bin-2024.02/nsf_hifigan_44.1k_hop512_128bin_2024.02.oudep",
+    "sha": "ab949b2a6a85dd638888d03d8e9566fab5bffe18cc5377ec32a8d264d92feee2",
+    "id": "2024.02"
+  }
+}

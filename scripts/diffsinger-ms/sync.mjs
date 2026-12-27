@@ -102,7 +102,7 @@ async function listRepo() {
     for (const f of json.Data.Files) {
       if (seen.has(f.Path)) continue;
       seen.add(f.Path);
-      out.push({ path: f.Path, type: f.Type === 'tree' ? 'tree' : 'blob', size: f.Size || 0, name: f.Name });
+      out.push({ path: f.Path, type: f.Type === 'tree' ? 'tree' : 'blob', size: f.Size || 0, name: f.Name, sha256: f.Sha256 || '' });
       if (f.Type === 'tree') await walk(f.Path, depth + 1);
     }
   }
@@ -137,6 +137,7 @@ function buildCatalog(files) {
       w.categories.push(cat);
     }
     const placeholder = f.size <= PLACEHOLDER_MAX_BYTES;
+    if (!placeholder && !/^[a-f0-9]{64}$/.test(f.sha256)) throw Error('缺少上游校验值 ' + f.path);
     cat.models.push({
       name: roleName,
       work: work.label,
@@ -145,6 +146,7 @@ function buildCatalog(files) {
       desc: ROLE_NOTES[roleName] || (catKey ? `${catKey}声库` : `${work.label}声库`),
       path: f.path,
       size: f.size,
+      sha256: f.sha256,
       placeholder,
       url: msFileUrl(f.path),
     });
@@ -198,7 +200,7 @@ module.exports = { MS_REPO, WORKS, STATS, BY_PATH, msFileUrl };
 
 async function main() {
   const argv = process.argv.slice(2);
-  const offline = argv.includes('--offline');
+  const offline = argv.includes('--offline') || argv.includes('--check');
   const checkOnly = argv.includes('--check');
 
   let files;
