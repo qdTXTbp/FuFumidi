@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { isEn, t } from '../../core/i18n.js';
-import { bandOf, BANDS, completionText, goodHits, ratingIndex, ratingOf } from '../../core/rhythm/evaluation.js';
+import { bandOf, BANDS, completionText, completionUnits, goodHits, ratingIndex, ratingOf } from '../../core/rhythm/evaluation.js';
 import { levelOf } from '../../core/rhythm/difficulty.js';
 import { libraryInk } from '../../core/rhythm/library-art.js';
 import { useTrackShelf } from './useTrackShelf.js';
@@ -23,10 +23,13 @@ const title=game.official?t(game.chart.title):game.chart.title;
 const seconds=Math.round(music.length/1000);
 const duration=computed(()=>isEn()?Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):
   Math.floor(seconds/60)+t('分')+seconds%60+t('秒'));
+const completion=completionUnits(s)/10;
+const judged=Math.max(1,s.perfect+goodHits(s)+s.miss);
 const rows=computed(()=>[
-  [t('完美'),s.perfect],[t('良好'),goodHits(s)],[t('错失'),s.miss],
-  [t('最高连击'),s.best],[t('评分'),s.score],[t('演奏完成率'),completionText(s)]
+  [t('完美'),s.perfect,'perfect'],[t('良好'),goodHits(s),'good'],[t('错失'),s.miss,'miss']
 ]);
+// Never flash a placeholder number, even when the first paint is throttled.
+const digits=String(s.score).split('');
 const modifiers=computed(()=>[
   o.noteMode==='hard'&&['hard',t('困难音符')],o.noteMode==='easy'&&['easy',t('简易音符')],
   o.noMiss&&['noMiss',t('不容差错')],o.veil&&['veil',t('谱面干扰')]
@@ -52,7 +55,13 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
         :key="i" :transform="'translate('+v[0]+' '+v[1]+') scale('+(.38+i%4*.22)+')'"
         d="M0-8Q1-1 8 0Q1 1 0 8Q-1 1-8 0Q-1-1 0-8Z" fill="currentColor"/>
     </svg>
+    <div class="fn-layout">
     <div class="fn-press" aria-hidden="true">
+      <svg class="fn-ring" viewBox="0 0 200 200" fill="none">
+        <circle cx="100" cy="100" r="98" pathLength="100" stroke="var(--hairline)" stroke-width=".85"/>
+        <circle v-if="completion" class="fn-progress" cx="100" cy="100" r="98" pathLength="100"
+                transform="rotate(-90 100 100)" stroke-dasharray="100" :stroke-dashoffset="100-completion" stroke-linecap="round"/>
+      </svg>
       <div class="fn-vinyl"><div class="fn-label"><LibraryCover :item="jacket"/></div></div>
       <svg viewBox="-22 -8 128 120" class="fn-arm">
         <g stroke="var(--lib-brass)" stroke-width=".79" fill="none">
@@ -68,15 +77,28 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
     </div>
     <div class="fn-panel">
       <h2 :title="title">{{title}}</h2>
-      <div class="fn-duration">{{t('乐曲时长')}}　{{duration}}</div>
-      <div class="fn-level"><span>{{t(band.title)}} · {{level}}</span><LibraryStars :count="level"/></div>
+      <div class="fn-level">
+        <span>{{t(band.title)}} · {{level}}</span><LibraryStars :count="level"/>
+        <span class="fn-duration">{{t('乐曲时长')}} {{duration}}</span>
+      </div>
       <dl class="fn-rows">
-        <div v-for="[name,value] in rows" :key="name"><dt>{{name}}</dt><dd>{{value}}</dd></div>
+        <div v-for="([name,value,kind],index) in rows" :key="kind" class="fn-hit" :class="kind" :style="{'--row':index}">
+          <dt>{{name}}<span aria-hidden="true" class="fn-track"><i :style="{width:(value/judged*100)+'%'}"></i></span></dt>
+          <dd>{{value}}</dd>
+        </div>
+        <div class="fn-combo"><dt>{{t('最高连击')}}</dt><dd>{{s.best}}</dd></div>
+        <div class="fn-score">
+          <dt>{{t('评分')}}</dt>
+          <dd :aria-label="String(s.score)"><span v-for="(digit,index) in digits" :key="index" aria-hidden="true"
+              class="fn-digit" :style="{'--order':index}"><span>{{digit}}</span></span></dd>
+        </div>
+        <div class="fn-rate"><dt>{{t('演奏完成率')}}</dt><dd>{{completionText(s)}}</dd></div>
       </dl>
-      <div class="fn-outcome">
+      <div v-if="secondary || r.result.bonus" class="fn-outcome">
         <span v-if="secondary">{{secondary}}</span>
         <strong v-if="r.result.bonus"><RecitalCoin/> +{{r.result.bonus}} {{t('千音币')}}</strong>
       </div>
+      <div class="fn-award">
       <div class="fn-mark" :data-grade="ratingIndex(s)">
         <span v-if="ratingIndex(s)>=0" aria-hidden="true">
           <svg viewBox="0 0 48 48"><path d="M17 32Q4 31 5 38C7 47 22 44 22 34V11L38 7V25C25 23 19 38 32 37Q43 36 43 26V1L17 8Z"/>
@@ -85,12 +107,14 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
         </span>
         <b>{{t(ratingOf(s))}}</b>
       </div>
+      <button class="fn-more" data-review @click="$emit('more')">{{t('详细复盘')}} <span aria-hidden="true">›</span></button>
+      </div>
       <div class="fn-mods" v-if="modifiers.length">
         <span>{{t('本局使用特化')}}</span>
         <span v-for="[kind,name] of modifiers" :key="kind" :title="name" :aria-label="name" role="img"><RhythmMedal :kind="kind"/></span>
       </div>
       <p v-if="r.result.error||r.error" class="fn-error" role="alert">{{r.result.error||r.error}}</p>
-      <button class="fn-more" data-review @click="$emit('more')">{{t('详细复盘')}} <span aria-hidden="true">›</span></button>
+    </div>
     </div>
     <footer class="fn-buttons">
       <button @click="$emit('stop')" data-stop><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5V3h10v18H8v-2M13 12H3l3-3m-3 3 3 3"/></svg></span>{{t('停止演奏')}}</button>
@@ -101,121 +125,160 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
 </template>
 
 <style scoped>
-.finale{
-  --u:min(1vh,.625vw);
+.finale {
   --corner-shape:round;
-  position:absolute;inset:0;isolation:isolate;overflow:hidden;z-index:1;
-  color:var(--ink);background:var(--surface);
-  font:640 clamp(14px,1.85vh,48px)/1.3 var(--font-ui);
+  --ease-record:cubic-bezier(.19,.79,.19,1);
+  position:absolute;inset:0;overflow:hidden;z-index:1;isolation:isolate;
+  display:grid;grid-template-rows:minmax(0,1fr) auto;gap:clamp(8px,2vh,40px);
+  padding:clamp(12px,4vh,64px) 0;
+  color:var(--ink);background:var(--canvas);
+  font:600 clamp(13px,min(1.4vw,2.06vh),38px)/1.3 var(--font-ui);
+  font-variant-numeric:tabular-nums;
 }
 .fn-back,.fn-haze,.fn-music{position:absolute;inset:0;z-index:-1;pointer-events:none;}
-.fn-back{inset:-6%;filter:blur(6vh) saturate(.79);opacity:.78;transform:translateZ(0);}
-.fn-haze{background:var(--hall-background);}
-.fn-haze:before{content:none;}
-.fn-haze:after{content:none;}
-.fn-music{width:100%;height:100%;opacity:.22;color:var(--accent);}
-.fn-press{position:absolute;top:47.6%;left:calc(50% - var(--u)*33);width:calc(var(--u)*45.7);aspect-ratio:1;transform:translate(-50%,-50%);}
-.fn-press:before{content:"";position:absolute;inset:-1.9%;border-radius:50%;
-  background:radial-gradient(circle,var(--lib-honey) 22%,transparent 53%) 0 0/.45vh .45vh;
-  mask-image:linear-gradient(120deg,transparent 31%,currentColor 100%);opacity:.85;
+.fn-back{inset:-8%;filter:blur(6vh) saturate(.75);opacity:.28;}
+.fn-haze{background:
+  radial-gradient(ellipse at 27% 47%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 47%),
+  linear-gradient(104deg,color-mix(in srgb,var(--canvas) 56%,transparent),var(--canvas) 74%);}
+.fn-music{width:100%;height:100%;opacity:.22;color:var(--hall-link);}
+.fn-layout {
+  width:min(88vw,138vh);justify-self:center;min-height:0;
+  display:grid;align-items:center;grid-template-columns:minmax(0,.96fr) minmax(0,1fr);
+  gap:min(7vw,11vh);
 }
-.fn-vinyl{
-  position:absolute;inset:0;border-radius:50%;
+.fn-press {position:relative;width:97%;aspect-ratio:1;justify-self:center;isolation:isolate;}
+.fn-press:before {
+  content:"";position:absolute;inset:1%;border-radius:50%;opacity:.6;
+  background:repeating-conic-gradient(var(--hall-link) 0 .35deg,transparent .35deg 3deg);
+  mask-image:radial-gradient(closest-side,transparent 96%,currentColor 96.1%,currentColor 98.1%,transparent 98.3%);
+}
+.fn-ring{position:absolute;inset:0;width:100%;height:100%;}
+.fn-progress{stroke:var(--hall-link);stroke-width:.94;}
+.fn-vinyl {
+  position:absolute;inset:4%;border-radius:50%;isolation:isolate;
   background:
-    repeating-radial-gradient(circle closest-side,transparent 0 1.1%,color-mix(in srgb,var(--lib-cream) 8%,transparent) 1.22%,transparent 1.45%),
-    conic-gradient(from 3deg,var(--lib-grain),var(--lib-groove) 48deg,var(--lib-grain) 81deg,var(--lib-record) 127deg,var(--lib-grain) 173deg,var(--lib-charcoal) 228deg,var(--lib-grain) 280deg,var(--lib-record) 320deg,var(--lib-grain));
-  box-shadow:inset 0 0 0 .16vh var(--lib-record),0 1.2vh 2.4vh color-mix(in srgb,var(--lib-grain) 28%,transparent);
+    repeating-radial-gradient(circle closest-side,transparent 0 1.1px,color-mix(in srgb,var(--lib-cream) 10%,transparent) 2px,transparent 3px),
+    conic-gradient(from 5deg,var(--lib-grain),var(--lib-groove) 39deg,var(--lib-grain) 66deg,var(--lib-record) 131deg,var(--lib-grain) 175deg,var(--lib-charcoal) 221deg,var(--lib-grain) 250deg,var(--lib-record) 324deg,var(--lib-grain));
+  box-shadow:inset 0 0 0 .18vh var(--lib-record),inset 0 0 0 .34vh var(--lib-groove),
+    0 1.7vh 4vh color-mix(in srgb,var(--lib-grain) 32%,transparent);
 }
-.fn-vinyl:before,.fn-vinyl:after{content:"";position:absolute;border-radius:50%;pointer-events:none;}
-.fn-vinyl:before{inset:-1.55%;background:conic-gradient(from 55deg,transparent 15%,var(--lib-lemon) 21%,transparent 34%,transparent 55%,var(--lib-honey) 74%,transparent 93%);
-  mask-image:radial-gradient(circle closest-side,transparent 99.2%,currentColor 99.7%);}
-.fn-vinyl:after{inset:0;background:url('../../assets/recital/Metal048A.jpg') center / cover;mix-blend-mode:soft-light;opacity:.43;mask-image:radial-gradient(circle closest-side,transparent 78%,currentColor 79%);}
-.fn-label{
-  position:absolute;inset:11%;border-radius:50%;overflow:hidden;isolation:isolate;
-  box-shadow:0 0 0 .12vh var(--lib-grain),0 0 0 .72vh color-mix(in srgb,var(--lib-grain) 59%,transparent),0 0 0 .83vh var(--lib-brass),0 0 0 1.2vh var(--lib-record),0 0 0 1.27vh var(--lib-brass);
+.fn-vinyl:before,.fn-vinyl:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;}
+.fn-vinyl:before{background:
+    repeating-conic-gradient(from -52deg,transparent 0deg 60deg,color-mix(in srgb,var(--lib-cream) 20%,transparent) 82deg,transparent 108deg 180deg);
+  mask-image:radial-gradient(closest-side,transparent 72%,currentColor 72.3%);}
+.fn-vinyl:after{background:url('../../assets/recital/Metal048A.jpg') center / cover;mix-blend-mode:soft-light;
+  opacity:.22;mask-image:radial-gradient(circle closest-side,transparent 72%,currentColor 73%);}
+.fn-label{position:absolute;inset:14%;border-radius:50%;overflow:hidden;isolation:isolate;
+  box-shadow:0 0 0 .18vh var(--lib-grain),0 0 0 .33vh var(--lib-brass),0 0 0 .9vh var(--lib-record),0 0 0 .97vh var(--lib-groove);}
+.fn-label:after{content:"";position:absolute;inset:1.4%;border-radius:50%;border:.12vh solid color-mix(in srgb,var(--lib-sand) 45%,transparent);
+  box-shadow:0 0 0 1vh color-mix(in srgb,var(--lib-grain) 34%,transparent);}
+.fn-arm{position:absolute;width:117.76%;height:110.4%;left:-16.24%;top:-3.36%;
+  pointer-events:none;transform-origin:7% 11%;filter:drop-shadow(0 .35vh .4vh var(--lib-grain));}
+.fn-panel {min-width:0;max-height:100%;overflow:auto;scrollbar-width:thin;padding:.25em .45em;}
+.fn-panel h2 {font:730 2.12em/1.24 var(--font-ui);letter-spacing:-.024em;margin:0 0 .32em;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.fn-level{display:flex;align-items:center;gap:.75em;font-size:.87em;white-space:nowrap;}
+.fn-level>span:first-child{border-radius:var(--r-sm);padding:.24em .75em;color:var(--hall-link);background:var(--hall-wash);font-weight:700;}
+.fn-level .lv-stars{flex:0 1 15em;width:auto;min-width:0;}
+.fn-level :deep(.lv-dim){fill:var(--ink);opacity:.33;}
+.fn-duration{margin-left:auto;color:var(--hall-muted);}
+.fn-rows {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:1.2em 0 0;
+  border-top:1px solid var(--hairline);padding-top:.56em;}
+.fn-rows>div {min-width:0;}
+.fn-rows dt {color:var(--hall-muted);}
+.fn-rows dd {font-weight:700;margin:0;}
+.fn-hit,.fn-combo {display:flex;align-items:center;gap:1.2em;grid-column:1/-1;line-height:2.05;}
+.fn-hit.perfect{--tint:var(--accent);}
+.fn-hit.good{--tint:var(--t-ok);}
+.fn-hit.miss{--tint:var(--t-warn);}
+.fn-hit dt{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;flex:1;min-width:0;}
+.fn-hit dd,.fn-combo dd{min-width:3ch;text-align:right;font-size:1.06em;}
+.fn-track {height:.28em;border-radius:var(--r-pill);overflow:hidden;background:var(--hairline);}
+.fn-track i {display:block;height:100%;border-radius:inherit;transform-origin:left center;background:var(--tint);}
+.fn-combo {justify-content:space-between;}
+.fn-score,.fn-rate {padding:.9em 0;margin-top:.6em;border-top:1px solid var(--hairline);}
+.fn-score dt,.fn-rate dt{font-size:.88em;}
+.fn-score dd,.fn-rate dd{font-size:2.2em;line-height:1.15;letter-spacing:-.025em;font-weight:750;margin-top:.12em;}
+.fn-rate{text-align:right;}
+.fn-rate dd{color:var(--hall-link);}
+.fn-score dd {display:flex;align-items:center;}
+.fn-digit {overflow:hidden;height:1.15em;}
+.fn-digit>span{display:block;position:relative;}
+.fn-digit:nth-last-child(3n):not(:first-child){margin-left:.075em;}
+.fn-outcome{display:flex;gap:.8em;justify-content:space-between;align-items:center;font-size:.9em;margin:0 0 .8em;color:var(--hall-link);}
+.fn-outcome strong{display:flex;align-items:center;gap:.32em;margin-left:auto;}
+.fn-award {display:flex;align-items:stretch;gap:.7em;}
+.fn-mark {
+  --rank:var(--hall-muted);
+  position:relative;flex:1;display:flex;align-items:center;justify-content:center;min-height:2.72em;gap:.6em;
+  border:1px solid color-mix(in srgb,var(--rank) 33%,var(--hairline));border-radius:var(--r-md);
+  background:linear-gradient(104deg,color-mix(in srgb,var(--rank) 20%,var(--surface)),color-mix(in srgb,var(--rank) 8%,var(--surface)));
+  color:color-mix(in srgb,var(--rank) 42%,var(--ink));overflow:hidden;
 }
-.fn-label:after{content:"";position:absolute;inset:1.9%;border-radius:50%;border:.12vh solid var(--lib-sand);box-shadow:0 0 0 1vh color-mix(in srgb,var(--lib-brass) 78%,transparent),inset 0 0 0 .4vh color-mix(in srgb,var(--lib-brass) 51%,transparent);}
-.fn-arm{position:absolute;width:128%;height:120%;left:-22%;top:-8%;pointer-events:none;filter:drop-shadow(0 .1vh .27vh var(--lib-brass));}
-.fn-panel{
-  position:absolute;left:calc(50% + var(--u)*5.6);top:24.85%;width:calc(var(--u)*42.8);min-width:min(40vw,340px);
-  font-size:clamp(13px,calc(var(--u)*1.87),60px);color:var(--ink);
-}
-.fn-panel h2{font:700 1.92em/1.26 var(--font-ui);margin:0 0 1.4vh .55vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink);}
-.fn-duration{margin:0 0 .68vh .5vw;font-size:.96em;color:var(--hall-muted);}
-.fn-level{display:flex;align-items:center;gap:.7em;margin:0 .46vw 1.34vh;}
-.fn-level>span:first-child{border-radius:var(--r-pill);padding:0 1.22em;line-height:1.34;background:var(--hall-wash);font-weight:720;white-space:nowrap;}
-.fn-level .lv-stars{flex:1;width:auto;min-width:0;margin-right:1.2em;}
-.fn-level :deep(.lv-dim){fill:var(--ink);opacity:.43;}
-.fn-rows{display:grid;gap:.43vh;margin:0;line-height:1.12;}
-.fn-rows>div{display:flex;align-items:center;justify-content:space-between;padding:.25vh .39em;min-height:2.73vh;
-  border-radius:calc(var(--r-sm) / 3);background:var(--hall-glass);box-shadow:inset 0 0 0 1px var(--hairline);}
-.fn-rows dt{font-weight:640;}
-.fn-rows dd{font:720 1.11em/1 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;color:var(--hall-link);margin:0;}
-.fn-outcome{display:flex;gap:var(--sp-2);height:4.67vh;align-items:center;padding-inline:.55em;font-size:.96em;}
-.fn-outcome strong{display:flex;align-items:center;gap:.32em;margin-left:auto;color:var(--hall-link);}
-.fn-mark{color:var(--rh-white);position:relative;margin:0 1%;height:max(3.5vh,1.7em);border-radius:var(--r-pill);text-align:center;
-  display:flex;gap:.56em;align-items:center;justify-content:center;background:var(--lib-groove);}
-.fn-mark b{font-size:1.42em;letter-spacing:.04em;}
-.fn-mark span{height:132%;aspect-ratio:1;transform:rotate(-15deg);}
-.fn-mark svg{width:100%;height:100%;fill:var(--lib-sand);stroke:var(--lib-cream);stroke-width:1.5;overflow:visible;filter:drop-shadow(0 1px 2px var(--lib-brass));}
-.fn-mark[data-grade="0"]{background:linear-gradient(100deg,var(--lib-steel),var(--lib-sage));}
-.fn-mark[data-grade="1"]{background:linear-gradient(100deg,var(--lib-purple),var(--lib-evening));}
-.fn-mark[data-grade="2"]{background:linear-gradient(100deg,var(--lib-brass),color-mix(in srgb,var(--lib-honey) 76%,var(--lib-brass)));}
-.fn-mark[data-grade="3"]{background:linear-gradient(110deg,var(--lib-rose),var(--lib-ember),var(--lib-purple));box-shadow:0 0 1vh var(--lib-sand),inset 0 0 0 .1vh var(--lib-lemon);}
-.fn-mods{position:relative;display:flex;align-items:center;justify-content:center;gap:.4em;margin-top:2.1vh;
-  min-height:2.4em;border-inline:.25em double color-mix(in srgb,var(--hall-muted) 51%,transparent);}
-.fn-mods:before{content:"";position:absolute;inset:0;z-index:-1;
-  background:repeating-linear-gradient(to bottom,currentColor 0 4%,transparent 4% 24%);opacity:.34;
-  mask-image:linear-gradient(90deg,currentColor,transparent 41% 59%,currentColor);}
-.fn-mods span{display:flex;align-items:center;justify-content:center;}
-.fn-error{color:var(--lib-cream);font-weight:700;text-align:center;background:var(--lib-tobacco);margin-top:.8vh;}
-.fn-panel .fn-more{display:flex;align-items:center;justify-content:center;gap:.46em;min-height:30px;margin:1.36vh auto 0;padding:.2em 1.1em;
-  background:var(--surface);color:var(--ink);font-size:.86em;line-height:1.3;
-  font-weight:640;border:1px solid color-mix(in srgb,currentColor 44%,transparent);border-radius:var(--r-pill);}
-.fn-more span{font:700 1.45em/1 Georgia,serif;margin-top:-.15em;}
-.fn-buttons{display:flex;position:absolute;bottom:2.61vh;left:50%;transform:translateX(-50%);justify-content:space-between;
-  width:min(max(72vw,670px),94vw,96.7vh);gap:clamp(8px,1.4vw,70px);align-items:center;}
-.fn-buttons button{--mark:var(--t-warn);display:flex;align-items:center;justify-content:center;position:relative;flex:1 1 0;max-width:26vh;
-  padding:.25em .6em .25em 1.8em;min-height:max(4.74vh,36px);border:1px solid var(--hall-edge);
-  font:700 clamp(14px,min(2vw,2.28vh),56px)/1.24 var(--font-ui);color:var(--ink);border-radius:var(--r-md);
-  background:var(--surface);
-  box-shadow:0 .26vh 1.2vh color-mix(in srgb,var(--surface) 24%,transparent);}
-.fn-buttons button:nth-child(2){--mark:var(--on-accent);background:var(--hall-action);color:var(--on-accent);border-color:var(--accent);}
-.fn-buttons button:last-child{--mark:var(--hall-link);}
-.fn-buttons button:after{content:none;}
-.fn-buttons button span{position:absolute;left:.32em;width:1.55em;aspect-ratio:1;display:grid;place-items:center;
+.fn-mark[data-grade="0"]{--rank:var(--t-ok);}
+.fn-mark[data-grade="1"]{--rank:var(--accent);}
+.fn-mark[data-grade="2"]{--rank:var(--lib-brass);}
+.fn-mark[data-grade="3"]{--rank:var(--lib-rose);}
+.fn-mark b{font-size:1.18em;font-weight:750;}
+.fn-mark span{width:1.52em;aspect-ratio:1;transform:rotate(-12deg);}
+.fn-mark svg{width:100%;height:100%;fill:currentColor;stroke:currentColor;stroke-width:1.25;overflow:visible;}
+.fn-mods{display:flex;align-items:center;gap:.6em;margin-top:1em;font-size:.82em;color:var(--hall-muted);}
+.fn-mods span{display:flex;align-items:center;}
+.fn-error{color:var(--error);font-weight:600;font-size:.9em;margin:.7em 0;overflow-wrap:anywhere;}
+.fn-more{display:flex;align-items:center;justify-content:center;gap:.52em;padding:.42em 1.2em;
+  color:var(--ink);font-size:.94em;font-weight:650;
+  background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-md);}
+.fn-more span{font:700 1.36em/1 Georgia,serif;margin-top:-.12em;}
+.fn-buttons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));justify-self:center;
+  width:min(88vw,110vh);gap:clamp(8px,1.3vw,46px);}
+.fn-buttons button{--mark:var(--t-warn);display:flex;align-items:center;justify-content:center;gap:.72em;
+  min-width:0;padding:.52em .5em;min-height:38px;border:1px solid var(--hall-edge);border-radius:var(--r-md);
+  font:670 1.06em/1.2 var(--font-ui);color:var(--ink);
+  background:var(--surface);box-shadow:var(--hall-depth);}
+.fn-buttons [data-retry]{--mark:var(--on-accent);background:var(--hall-action);color:var(--on-accent);border-color:var(--accent);}
+.fn-buttons [data-select]{--mark:var(--hall-link);}
+.fn-buttons button span{width:1.5em;aspect-ratio:1;display:grid;place-items:center;
   border-radius:50%;background:var(--hall-wash);color:var(--mark);}
-.fn-buttons button svg{width:82%;height:82%;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;}
-.finale button:is(:hover,:focus-visible){outline:.18em solid var(--accent);outline-offset:.12em;filter:brightness(1.085);}
-.finale button:active{filter:brightness(.95);}
-@media(min-aspect-ratio:2/1){.fn-press{left:29%;}.fn-panel{left:54%;width:29%;}}
-@media(max-width:850px),(max-aspect-ratio:6/5){
-  .fn-panel{left:47%;width:49%;top:17%;font-size:clamp(13px,1.83vw,22px);}
-  .fn-press{left:24%;width:min(42vw,43vh);}
+.fn-buttons [data-retry] span{background:color-mix(in srgb,var(--on-accent) 14%,transparent);}
+.fn-buttons button svg{width:78%;height:78%;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;}
+.finale button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.finale button:enabled:hover{border-color:var(--accent);filter:brightness(1.065);}
+@media(max-width:880px),(max-aspect-ratio:6/5){
+  .fn-layout{width:94vw;grid-template-columns:minmax(0,.81fr) minmax(0,1fr);gap:3vw;}
   .fn-buttons{width:94vw;}
-  .fn-buttons button{max-width:none;}
 }
-@media(max-height:635px){
-  .fn-panel{top:12%;width:max(38vw,302px);left:54%;}
-  .fn-panel h2{font-size:1.6em;margin-bottom:.8vh;}
-  .fn-level{margin-bottom:1vh;}
-  .fn-rows>div{padding:.15em .5em;}
-  .fn-mods{margin-top:1vh;}
-  .fn-outcome{height:4vh;}
+@media(max-height:610px){
+  .finale{padding:12px 0;font-size:clamp(12px,2.36vh,14px);}
+  .fn-layout{width:min(95vw,155vh);}
+  .fn-panel h2{font-size:1.75em;}
+  .fn-rows{margin-top:.8em;padding-top:.4em;}
+  .fn-score,.fn-rate{padding:.6em 0;margin-top:.3em;}
+  .fn-hit,.fn-combo{line-height:1.8;}
+  .fn-mods{margin-top:.55em;}
 }
-@media(max-width:660px){
-  .fn-panel{left:7%;width:86%;top:17%;font-size:clamp(13px,2.16vh,20px);}
-  .fn-press{left:50%;top:24%;width:73vw;opacity:.34;}
-  .fn-buttons{gap:calc(var(--sp-3) / 2);}
-  .fn-buttons button{font-size:clamp(11px,2.7vw,14px);padding:.2em .5em;}
-  .fn-buttons button span,.fn-buttons button:after{display:none;}
+@media(max-width:650px),(max-height:420px){
+  .fn-layout{display:grid;grid-template-columns:1fr;position:relative;width:min(92vw,460px);gap:0;}
+  .fn-press{position:absolute;inset:0;margin:auto;max-width:72vw;max-height:100%;opacity:.075;z-index:-1;}
+  .fn-buttons button{font-size:clamp(11px,2.7vw,14px);padding:.5em .25em;}
+  .fn-buttons button span{display:none;}
 }
 @media(prefers-reduced-motion:no-preference){
-  .finale:not(.quiet) .fn-vinyl{animation:fn-arrive .72s cubic-bezier(.16,.8,.25,1) both;}
-  .finale:not(.quiet) .fn-mark{animation:fn-badge .4s .26s ease-out both;}
+  .finale:not(.quiet) .fn-vinyl{animation:fn-arrive .78s var(--ease-record) both;}
+  .finale:not(.quiet) .fn-vinyl:before{animation:fn-sheen 1.16s var(--ease-record) both;}
+  .finale:not(.quiet) .fn-arm{animation:fn-drop .72s .14s var(--ease-record) both;}
+  .finale:not(.quiet) .fn-progress{animation:fn-trace .98s .08s var(--ease-record) both;}
+  .finale:not(.quiet) .fn-track i{animation:fn-strike .54s calc(.08s + var(--row)*.055s) var(--ease-record) both;}
+  .finale:not(.quiet) .fn-digit>span{animation:fn-count .4s calc(.06s + var(--order)*.031s) var(--ease-record) both;}
+  .finale:not(.quiet) .fn-mark{animation:fn-badge .45s .4s var(--ease-record) both;}
+  .finale:not(.quiet) button{transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease;}
+  .finale:not(.quiet) button:enabled:hover{transform:translateY(-2px);box-shadow:var(--hall-depth);}
+  .finale:not(.quiet) button:enabled:active{transform:scale(.978);}
 }
-@keyframes fn-arrive{from{transform:rotate(-16deg) scale(.94);opacity:0;}}
-@keyframes fn-badge{from{transform:scale(1.065);opacity:0;}}
-.fn-buttons button:nth-child(2) span{background:color-mix(in srgb,var(--on-accent) 14%,transparent);}
-.fn-mark[data-grade="2"]{color:var(--lib-grain);}
+@keyframes fn-arrive{from{transform:rotate(-14deg) scale(.94);opacity:.28;}}
+@keyframes fn-sheen{from{transform:rotate(-80deg);opacity:.4;}}
+@keyframes fn-drop{from{transform:rotate(-14deg);opacity:0;}}
+@keyframes fn-trace{from{stroke-dashoffset:100;}}
+@keyframes fn-strike{from{transform:scaleX(0);}}
+@keyframes fn-count{from{transform:translateY(.4em);opacity:.48;}to{transform:none;opacity:1;}}
+@keyframes fn-badge{from{transform:translateY(.4em);opacity:.18;}}
 </style>

@@ -20,6 +20,12 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "选择歌手，核对许可，下载后试听并新建歌声轨。": "Choose a singer, check the license, then download, preview and create a vocal track.",
+  "听音校准": "Calibrate by ear",
+  "画面试打": "Test visuals",
+  "重音到线时按下": "Tap as the note hits the line",
+  "按得偏晚时增加延迟补偿": "Increase the offset for late taps",
+  "点击改键 · Z 起下排，Q 起上排 · [ ] 移动八度": "Click to rebind · Z lower row, Q upper row · [ ] octave",
   "日语歌手，需 2024.02 声码器": "Japanese voice, requires the 2024.02 vocoder",
   "歌声输出遵循作者条款。以此模型为基础另行配布时请遵守包内署名要求。": "Follow the creator’s terms for rendered vocals. If distributing a derivative model, include the attribution specified in the archive.",
   "作者官网": "Creator website",

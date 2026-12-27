@@ -55,7 +55,12 @@ watch(()=>r.loading||r.preparing,busy=>{
 watch(()=>r.tab,async()=>{
   await nextTick();const main=view.value?.closest('.app-main');
   if(main)main.scrollTop=0;
-  if(panel.value)panel.value.scrollTop=0;
+  if(panel.value){
+    panel.value.scrollTop=0;
+    if(!r.o.reduceMotion&&!r.run&&!r.result&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      panel.value.animate([{opacity:.55,translate:'0 5px'},{opacity:1,translate:'none'}],{duration:185,easing:'cubic-bezier(.16,.72,.3,1)'});
+    }
+  }
   view.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
 });
 onDeactivated(()=>{clearTimeout(timer);guide.value=false;r.settingsPage='';});
@@ -66,7 +71,7 @@ function navigate(e,i){
 }
 </script>
 <template>
-  <div ref="view" class="group-page rh-scope rh-page" :class="{'rh-expanded':wide}"
+  <div ref="view" class="group-page rh-scope rh-page" :class="{'rh-expanded':wide,'rh-still':r.o.reduceMotion||r.run||r.result}"
     :data-section="r.tab" :style="libraryInk" @keydown="escape">
     <RhythmBackdrop/>
     <div class="rh-toolbar" :inert="r.run||r.result?true:undefined">

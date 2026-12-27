@@ -1,3 +1,4 @@
+import { responseScale } from './key-feedback.js';
 import { concert, scoreSkin } from './concert.js';
 import { keyName, SIX_KEYS } from './input.js';
 import { concertNote } from './concert-notes.js';
@@ -221,6 +222,8 @@ function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   const size=clamp(h*.041,13,39)*style.scale;
   const cx=w/2,cy=Math.min(h*.63,geo.floor-h*.12)-(quiet?0:size*.22*p);
   c.save();c.translate(cx,cy);
+  const scale=responseScale(p,quiet);
+  if(scale!==1)c.scale(scale,scale);
   c.font='bold '+Math.round(size)+'px "Microsoft YaHei UI",system-ui';
   c.textAlign='center';c.textBaseline='middle';
   // Keep the judgement in the gap between the two centre lanes. Long

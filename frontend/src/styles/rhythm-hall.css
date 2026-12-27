@@ -136,3 +136,15 @@ dialog.co-sheet[data-rhythm-stage] :is(button,select,input):focus-visible {outli
 dialog.co-sheet[data-rhythm-stage] .co-row kbd {background:var(--surface-soft);color:var(--ink);}
 dialog.co-sheet[data-rhythm-stage] .co-row:is(.lit,.active) kbd {background:var(--accent);color:var(--on-accent);box-shadow:none;}
 dialog.rh-dialog.rh-scope {background:var(--surface);color:var(--ink);border:1px solid var(--hairline);}
+/* Keep the top strip anchored. Animate only the entering content; an
+   active play session must not run anything behind the canvas. */
+@media (prefers-reduced-motion:no-preference){
+  .rh-page:not(.rh-still) .rh-tools button svg{transition:transform .21s cubic-bezier(.16,.8,.28,1);}
+  .rh-page:not(.rh-still) [data-rhythm-options]:is(:focus-visible,:hover) svg{transform:rotate(34deg);}
+  .rh-page:not(.rh-still) .rh-expand:is(:focus-visible,:hover) svg{transform:scale(1.12);}
+  .rh-page:not(.rh-still) .rh-tabs .gp-tab:active svg{transform:scale(.94);}
+  .rh-page:not(.rh-still) .rh-tabs .gp-tab.on svg{animation:rh-current-tab .24s ease-out;}
+  @keyframes rh-current-tab{from{transform:translateY(2px) scale(.9);}60%{transform:translateY(-1px) scale(1.05);}}
+}
+.rh-page.rh-still .rh-toolbar :is(.fu-tab-ind,.gp-tab,.rh-tool){transition:none!important;}
+.rh-stage.rs-quiet:is(.rh-fade-enter-active,.rh-fade-leave-active){transition:none!important;transform:none!important;opacity:1!important;}
