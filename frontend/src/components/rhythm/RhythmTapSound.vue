@@ -5,6 +5,7 @@ import Icon from '../Icon.vue';
 import { t } from '../../core/i18n.js';
 import { save, remove } from '../../core/rhythm/archive.js';
 import { MusicClock } from '../../core/rhythm/audio.js';
+import { feedbackLevel } from '../../core/rhythm/feedback.js';
 import { readTapFile, TAP_EXTENSIONS } from '../../core/rhythm/tap-sfx.js';
 import { errorText } from '../../core/rhythm/labels.js';
 
@@ -12,7 +13,7 @@ const {r}=defineProps({r:{type:Object,required:true}});
 defineEmits(['close']);
 const input=ref(null),draft=shallowRef(null),playing=ref(''),busy=ref(false),saving=ref(false);
 const message=ref(''),warning=ref(''),current=computed(()=>draft.value||r.tapSfx);
-const cues=computed(()=>({hit:t('命中音'),hold:t('长按与松开'),combo:t('连击提示'),wrong:t('失误提示')}));
+const cues=computed(()=>({hit:t('命中音'),good:t('良好'),hold:t('长按与松开'),combo:t('连击提示'),wrong:t('失误提示'),break:t('断连提示')}));
 const levels=computed(()=>({key:t('按键音'),hit:t('命中音'),wrong:t('失误提示')}));
 let clock,timer,dead=false;
 function stop(){
@@ -35,7 +36,8 @@ async function audition(kind,clip=current.value,select=false){
     if(dead||clock!==sound)return;
     if(sound.tapError)throw sound.tapError;
     if(select)draft.value=clip;
-    if(!r.o.volume||!r.feel[kind==='wrong'?'wrong':kind==='key'?'key':'hit']){
+    const audible=feedbackLevel(r.feel,kind)||(kind==='hold'&&feedbackLevel(r.feel,'tail'));
+    if(!r.o.volume||!audible){
       message.value=t('已静音，调整音量后可试听。');stop();return;
     }
     playing.value=kind;

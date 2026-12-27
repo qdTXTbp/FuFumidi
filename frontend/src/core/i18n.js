@@ -20,6 +20,19 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "长按音": "Hold start",
+  "松键音": "Release",
+  "断连提示": "Combo break",
+  "判定混音": "Judgement mix",
+  "模型分类": "Model categories",
+  "本类已安装文件": "Installed in this category",
+  "卡片视图": "Card view",
+  "列表视图": "List view",
+  "需要修复": "Needs repair",
+  "容量从大到小": "Largest first",
+  "默认排序": "Default order",
+  "搜索音色库": "Search soundfonts",
+  "全部模型": "All models",
   "选择已解包的 OpenUtau 目录": "Choose an extracted OpenUtau folder",
   "目录已变化，请重新选择": "Folder changed. Select it again.",
   "文件数量超出限制": "Too many files",

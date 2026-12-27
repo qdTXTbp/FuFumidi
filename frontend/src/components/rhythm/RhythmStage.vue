@@ -180,7 +180,7 @@ function paint(){
   const wall=performance.now();
   lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
   if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
-  draw(sim,{grades:grades.value,theme:look.value.theme,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:game.feedback,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
+  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:game.feedback,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
   const ms=performance.now();
   if(ms-updated<42&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
     &&hud.value.activeNotes?.length===activeNotes.length&&hud.value.activeNotes.every(k=>activeNotes.includes(k)))return;
@@ -211,7 +211,7 @@ function frame(){
   if(ended||destroyed)return;
   controller?.poll();
   if(ready.value&&!halted.value){
-    const at=audio.position-o.offset*o.speed;
+    const at=audio.audibleAt()-o.offset*o.speed;
     advancePartner(at);
     if(playback)playback.advance(at);else sim.advance(at);
     other?.advance(sim.now);

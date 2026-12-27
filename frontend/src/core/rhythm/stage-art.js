@@ -266,9 +266,13 @@ function rememberHolds(sim,now){
   }
   return saved.items;
 }
+// sim.now is judgement time. Undo input compensation exactly once for both boards.
+export function visualTime(sim, opts) {
+  return sim.now+((opts.inputOffset||0)+(opts.feel?.visual||0))*sim.options.speed;
+}
 export function drawSix(c,w,h,sim,opts,label) {
   const s=opts.theme,feel=opts.feel||{},rate=sim.options.speed;
-  const now=sim.now+(feel.visual||0)*rate,approach=1780*rate/(feel.speed||1);
+  const now=visualTime(sim,opts),approach=1780*rate/(feel.speed||1);
   const field=opts.fieldWidth||w;
   const geo=layout(field,h,s,feel,opts.preview,opts.compact);
   const skin=scoreSkin(s),symbolScale=noteScale(sim.options.noteMode);

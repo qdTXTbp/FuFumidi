@@ -11,6 +11,7 @@ import { t } from '../../core/i18n.js';
 import { errorText } from '../../core/rhythm/labels.js';
 import { keyName, canBind, remapKeys, KEY_PRESETS } from '../../core/rhythm/input.js';
 import { keyPreview } from '../../core/rhythm/key-preview.js';
+import { feedbackLevel } from '../../core/rhythm/feedback.js';
 import { modifiers, modifierFlags, applyModifiers, NOTE_WINDOWS } from '../../core/rhythm/performance-options.js';
 
 const props=defineProps({r:{type:Object,required:true}});
@@ -25,6 +26,17 @@ const page=computed(()=>Object.hasOwn(tabs.value,r.settingsPage)?r.settingsPage:
 const devices=ref(false),help=ref(false),sfx=ref(false),pendingExit=ref(''),warning=ref('');
 const auxiliary=computed(()=>!!(devices.value||help.value||sfx.value||pendingExit.value));
 const sounds=keyPreview(r,e=>{warning.value=errorText(e);});
+const effectNames=computed(()=>({
+  hit:t('命中音'),hold:t('长按音'),tail:t('松键音'),combo:t('连击提示'),wrong:t('失误提示'),break:t('断连提示')
+}));
+const quiet=ref(false);
+function previewCue(kind){
+  quiet.value=!r.o.volume||!feedbackLevel(r.feel,kind);
+  if(quiet.value){sounds.stop();return;}
+  sounds.play(0,kind);
+}
+watch(()=>[r.feel.fxEnabled,r.o.volume,r.feel.key,...Object.keys(effectNames.value).map(k=>r.feel[k])],
+  ()=>{quiet.value=false;sounds.stop();},{flush:'sync'});
 const pending=ref(modifiers(r.o)),saved=ref(false);
 const changed=computed(()=>modifierFlags(r.o).join('/')!==modifierFlags(pending.value).join('/'));
 const lanes=ref(r.keys.length);
@@ -203,8 +215,18 @@ onBeforeUnmount(()=>{
               <h2>{{t('乐器设置')}}</h2>
               <RhythmOption :title="t('使用乐器')" type="choice" data-setting="instrument"
                 v-model="r.feel.instrument" :choices="instruments" @preview="sounds.play()"/>
-              <RhythmOption :title="t('按键音量')" type="range" data-setting="key" v-model="r.feel.key" @preview="sounds.play()"/>
-              <p>{{t('乐器会改变演奏音色与按键音效，打击乐保留原音。')}}</p>
+              <RhythmOption :title="t('演奏乐器')" type="range" data-setting="player" v-model="r.feel.player"/>
+              <RhythmOption :title="t('按键与判定音效')" type="toggle" data-setting="fxEnabled" v-model="r.feel.fxEnabled"/>
+              <RhythmOption :title="t('按键音量')" type="range" data-setting="key" v-model="r.feel.key" @preview="previewCue('key')"/>
+              <details class="co-feedback" data-fx-mixer @toggle="quiet=false">
+                <summary>{{t('判定混音')}}</summary>
+                <div v-for="(name,kind) in effectNames" :key="kind" class="co-bus" :class="{trim: !['hit','wrong'].includes(kind)}">
+                  <RhythmOption :title="name" type="range" :data-setting="kind" v-model="r.feel[kind]" @preview="previewCue(kind)"/>
+                  <button class="co-sfx" :data-preview-cue="kind" :aria-label="t('试听')+' · '+name"
+                    :title="t('试听')+' · '+name" @click="previewCue(kind)"><Icon name="play" :size="16"/></button>
+                </div>
+              </details>
+              <p role="status" v-if="quiet">{{t('已静音，调整音量后可试听。')}}</p>
               <h2>{{t('曲谱校准')}}</h2>
               <RhythmOption :title="t('校准值')" type="step" data-setting="offset" :modelValue="r.o.offset" :min="-500" :max="500" unit="ms" @update:model-value="r.calibrate"/>
               <RhythmOption :title="t('延迟校准')" :text="t('前往校准')" data-setting="calibration" @action="devices=true"/>
@@ -392,6 +414,11 @@ onBeforeUnmount(()=>{
   font:inherit;font-size:.75em;line-height:1.28;cursor:pointer;}
 .co-sfx svg{width:1em;height:1em;}
 .co-sfx:hover{color:var(--co-ink);background:var(--co-paper);}
+.co-feedback{margin-block:.55em;color:var(--ink);}
+.co-feedback summary{cursor:pointer;color:var(--hall-link);font-weight:650;padding:.44em .7em;}
+.co-bus{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--sp-2);margin-block:.42em;}
+.co-bus.trim{border-inline-start:2px solid var(--hall-rim);padding-inline-start:.72em;margin-inline-start:.7em;}
+.co-bus button.co-sfx{display:grid;place-items:center;padding:0;aspect-ratio:1;width:2.5em;}
 .co-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4em;}
 .co-sheet footer {
   display:flex;align-items:center;justify-content:flex-end;margin:0 1vw 0 0;

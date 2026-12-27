@@ -1,6 +1,6 @@
 import { callout, noteScale, visibility, veilPaint, hitOffset } from './note-assists.js';
 import { missedPulse } from './concert-field.js';
-import { drawSix, stageBackdrop, shadeMedia } from './stage-art.js';
+import { drawSix, stageBackdrop, shadeMedia, visualTime } from './stage-art.js';
 import { layout as recitalLayout } from './recital-paint.js';
 import { makeDotActor } from './dot-actor.js';
 import { roleOf } from './ensemble.js';
@@ -70,7 +70,7 @@ export function renderer(canvas){
     const c=canvas.getContext('2d');
     c.setTransform(scale,0,0,scale,0,0);
     const feel=opts.feel||{};
-    const show=sim.show,now=sim.now+(feel.visual||0)*sim.options.speed,reduce=sim.options.reduceMotion||feel.flash===false;
+    const show=sim.show,now=visualTime(sim,opts),reduce=sim.options.reduceMotion||feel.flash===false;
     const custom=opts.theme&&sim.lanes===6&&!opts.piano;
     const key=[show.scene,canvas.width,canvas.height].join('/');
     if(!custom&&!opts.media&&cache!==key){
