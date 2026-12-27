@@ -70,6 +70,19 @@ test('a rapid bass hand enters after the melody tiers and a muted backing cannot
   const positions=c=>c.targets.map(t=>[t.at,t.lane,t.pitch,t.kind]);
   assert.deepEqual(positions(await play(muted,6)),positions(await play(score(solo,['','Solo']),6)));
 });
+test('a low sustained solo keeps its role under brief high accents in one track',async()=>{
+  const solo=Array.from({length:10},(_,i)=>pulse(0,i*600,48+i%2,565,94));
+  const ornaments=solo.map(n=>pulse(0,n.at,83,45,48));
+  const m=score([...ornaments,...solo],['Solo']);
+  assert.deepEqual(line(m),solo);
+  assert.deepEqual(line(score([...ornaments],['Solo'])),ornaments);
+  for(const lanes of [4,6])for(const mode of ['fall','perform']){
+    const chart=await autoChart(m,{level:6,lanes,mode});
+    const main=chart.targets.filter(t=>!t.optional);
+    assert.ok(main.length>=6);
+    assert.ok(main.every(t=>solo.includes(m.notes[t.refs[0]])));
+  }
+});
 test('monophonic legato keeps genuine lower attacks under a short overlap',()=>{
   const m=score(Array.from({length:12},(_,i)=>pulse(0,i*250,i%2?55:72,i%2?180:340,73)),['Solo']);
   assert.deepEqual(line(m),m.notes);

@@ -85,6 +85,14 @@ function collect(music,o,melody){
           Math.min(13,13*(head.end-at)/Math.max(1,bar.beat))+
           (head.drum&&[35,36,38,40].includes(head.pitch)?12:0);
       }
+      // For a single-track arrangement, let a sustained voice stand out
+      // over concurrent bass attacks. Only rank the already chosen line,
+      // never switch to a higher ornament to collect this bonus.
+      if(line&&music.stems.length===1&&ids.length>1&&!head.drum){
+        let bass=head.pitch;
+        for(const j of ids)if(!notes[j].drum)bass=Math.min(bass,notes[j].pitch);
+        group.weight+=6*Math.min(1,(head.pitch-bass)/12)*Math.min(1,(head.end-at)/Math.max(1,bar.beat));
+      }
       groups.push(group);
       prior=head.pitch;last=at;
     }

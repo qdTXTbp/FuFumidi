@@ -104,12 +104,22 @@ function traceVoice(ids,notes,beat,result){
     const at=notes[ids[i]].at;
     if(rows.length&&at-notes[rows[0].id].at>beat*2&&at>ceiling.end)finish();
     const chord=[];
-    let top=-1;
+    let top=-1,longest=0;
     while(i<ids.length&&notes[ids[i]].at===at){
       const id=ids[i++],n=notes[id];
       top=Math.max(top,n.pitch);
+      longest=Math.max(longest,duration(n));
       const base=salience(n,beat);
       chord.push({id,base,value:base,prior:null});
+    }
+    // A simultaneous grace note must not take the lead purely because
+    // of register. With no sustained alternative, keep staccato intact.
+    if(chord.length>1&&longest>=beat*.65){
+      const grace=Math.min(100,beat*.2);
+      for(const node of chord)if(duration(notes[node.id])<grace){
+        node.base-=3;
+        node.value=node.base;
+      }
     }
     if(chord.length>8)chord.sort((a,b)=>b.base-a.base||a.id-b.id).length=8;
     const peak=notes[chord.reduce((a,b)=>a.base>=b.base?a:b).id];
