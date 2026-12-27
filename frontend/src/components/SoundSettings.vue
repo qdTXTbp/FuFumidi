@@ -1,109 +1,99 @@
 <script setup>
-// 音效设置：分类音量 + 方案 + 自定义提示音风格；采样来自 HarmonyOS Sound Kit（见 assets/sfx）。
 import { computed } from 'vue';
 import Icon from './Icon.vue';
 import { t } from '../core/i18n.js';
-import {
-  sfxConfig, SFX_CATEGORIES, SFX_SCHEMES,
-  applySfxScheme, playSfx, playDoneChime, resetSfx, setSfxCategory, setSfxEnabled, setSfxMaster, saveSfxConfig,
-} from '../core/sfx.js';
+import { sfxConfig, applySfxScheme, previewSfx, resetSfx, setSfxCategory,
+  setSfxEnabled, setSfxEvent, setSfxMaster, saveSfxConfig } from '../core/sfx.js';
 
-const CAT = {
-  ui: { label: '界面交互', desc: '按钮与导航点击', test: 'click', icon: 'music' },
-  task: { label: '任务通知', desc: '长任务完成/失败', test: 'success', icon: 'task' },
-  chime: { label: '转录完成', desc: '转录批次结束提示', test: 'complete', icon: 'transcribe' },
-};
-const schemeLabel = { light: '轻量', standard: '标准', immersive: '沉浸', custom: '自定义' };
-const styleLabel = { bright: '清亮', soft: '柔和', short: '短促' };
-const schemeKeys = ['light', 'standard', 'immersive'];
-const masterPct = computed({ get: () => Math.round(sfxConfig.master * 100), set: (v) => setSfxMaster(Number(v) / 100) });
-function pct(id) { return Math.round((sfxConfig.categories[id]?.volume || 0) * 100); }
-function onVol(id, ev) { setSfxCategory(id, { volume: Number(ev.target.value) / 100, enabled: true }); saveSfxConfig({ scheme: 'custom' }); }
-function onToggle(id, ev) { setSfxCategory(id, { enabled: !!ev.target.checked }); saveSfxConfig({ scheme: 'custom' }); }
-function preset(id) { applySfxScheme(id); }
-function test(id) {
-  if (id === 'chime') playDoneChime(false);
-  else playSfx(CAT[id].test, id);
+const categories = computed(() => [
+  {id:'ui', label:t('界面交互'), icon:'music', sounds:[
+    ['click',t('点击')],['navigate',t('导航')],['toggle',t('开启')],['toggle_off',t('关闭')],['adjust',t('调节')],
+  ], switches:[['adjust',t('调节反馈')]]},
+  {id:'task',label:t('任务通知'),icon:'task', sounds:[
+    ['notify',t('任务开始')],['success',t('成功')],['error',t('失败')],
+  ]},
+  {id:'chime',label:t('转录完成'),icon:'transcribe',sounds:[
+    ['complete_bright',t('清亮')],['complete_soft',t('柔和')],['complete_short',t('短促')],
+  ], switches:[]},
+]);
+const schemes = computed(() => [['light',t('轻量')],['standard',t('标准')],['immersive',t('沉浸')]]);
+const masterPct = computed({
+  get:()=>Math.round(sfxConfig.master*100),
+  set:v=>setSfxMaster(v/100),
+});
+function pct(id) { return Math.round(sfxConfig.categories[id].volume * 100); }
+function adjust(id,event) { setSfxCategory(id,{volume:event.target.valueAsNumber / 100}); }
+function audible(id,key) {
+  return sfxConfig.enabled && sfxConfig.master>0 && sfxConfig.categories[id].enabled &&
+    sfxConfig.categories[id].volume>0 && sfxConfig.events[key]!==false;
+}
+function audition(id,key) {
+  if (id === 'chime') saveSfxConfig({chimeStyle:key.slice(9),scheme:'custom'});
+  previewSfx(key,id);
 }
 </script>
 
 <template>
-  <div class="sound-settings">
-    <div class="ss-head">
-      <div><b>{{ t('音效') }}</b><p>{{ t('HarmonyOS 官方音效，可随时关闭。') }}</p></div>
-      <label class="ss-master"><input type="checkbox" :checked="sfxConfig.enabled" @change="setSfxEnabled($event.target.checked)" /><span>{{ t('启用音效') }}</span></label>
-    </div>
-
+  <section class="sound-settings" data-no-sfx>
+    <header>
+      <b>{{t('音效')}}</b>
+      <label><input type="checkbox" :checked="sfxConfig.enabled" @change="setSfxEnabled($event.target.checked)"/>{{t('启用音效')}}</label>
+    </header>
     <div class="ss-block">
-      <div class="ss-row"><span>{{ t('总音量') }}</span><b>{{ masterPct }}%</b></div>
-      <input class="ss-range" type="range" min="0" max="100" step="1" v-model.number="masterPct" :aria-label="t('总音量')" />
-      <div class="ss-presets">
-        <span>{{ t('方案') }}</span>
-        <button v-for="id in schemeKeys" :key="id" :class="{ on: sfxConfig.scheme === id }" @click="preset(id)">{{ t(schemeLabel[id]) }}</button>
-        <button :class="{ on: sfxConfig.scheme === 'custom' }" @click="saveSfxConfig({ scheme: 'custom' })">{{ t('自定义') }}</button>
+      <div class="ss-row">
+        <b>{{t('总音量')}}</b>
+        <input type="range" min="0" max="100" v-model.number="masterPct" :aria-label="t('总音量')" />
+        <output>{{masterPct}}%</output>
+      </div>
+      <div class="ss-controls" role="group" :aria-label="t('方案')">
+        <button v-for="[id,label] in schemes" :key="id" class="btn sm"
+          :aria-pressed="sfxConfig.scheme===id" @click="applySfxScheme(id)">{{label}}</button>
+        <small v-if="sfxConfig.scheme==='custom'" class="muted">{{t('自定义')}}</small>
+        <button class="btn sm ghost restore" @click="resetSfx">{{t('恢复默认')}}</button>
       </div>
     </div>
 
-    <div class="ss-sec">{{ t('分类音量') }}</div>
-    <div class="ss-list">
-      <div v-for="id in ['ui','task','chime']" :key="id" class="ss-item">
-        <span class="ss-ic"><Icon :name="CAT[id].icon" :size="15" /></span>
-        <span class="ss-copy"><b>{{ t(CAT[id].label) }}</b><small>{{ t(CAT[id].desc) }}</small></span>
-        <span class="ss-test">
-          <button class="btn sm ghost" :disabled="!sfxConfig.enabled || !sfxConfig.categories[id].enabled" @click="test(id)">{{ t('试听') }}</button>
-          <label class="ss-switch"><input type="checkbox" :checked="sfxConfig.categories[id].enabled" @change="onToggle(id, $event)" /><i></i></label>
-          <span class="ss-pct">{{ pct(id) }}%</span>
-        </span>
-        <input class="ss-range" type="range" min="0" max="100" step="1" :value="pct(id)" :aria-label="t(CAT[id].label)" @input="onVol(id, $event)" />
+    <div v-for="cat in categories" :key="cat.id" class="ss-block">
+      <div class="ss-row">
+        <label><input type="checkbox" :checked="sfxConfig.categories[cat.id].enabled"
+          @change="setSfxCategory(cat.id,{enabled:$event.target.checked})"/><Icon :name="cat.icon" :size="14"/>
+          <b>{{cat.label}}</b>
+        </label>
+        <input type="range" min="0" max="100" :value="pct(cat.id)" :aria-label="cat.label" @input="adjust(cat.id,$event)"/>
+        <output>{{pct(cat.id)}}%</output>
+      </div>
+      <div class="ss-controls" role="group" :aria-label="cat.id==='chime'?t('转录完成提示音风格'):cat.label">
+        <span class="muted">{{cat.id==='chime'?t('选择并试听'):t('试听')}}</span>
+        <button v-for="[name,label] in cat.sounds" :key="name" class="btn sm" :data-sfx-preview="name"
+          :aria-pressed="cat.id==='chime'?name==='complete_'+sfxConfig.chimeStyle:undefined"
+          :disabled="cat.id!=='chime'&&!audible(cat.id,name)" @click="audition(cat.id,name)">
+          <Icon v-if="audible(cat.id,name)" name="play" :size="11"/>{{label}}
+        </button>
+      </div>
+      <div v-if="cat.id!=='chime'" class="ss-controls">
+        <label v-for="[name,label] in cat.switches || cat.sounds" :key="name">
+          <input type="checkbox" :checked="sfxConfig.events[name]" @change="setSfxEvent(name,$event.target.checked)"/>{{label}}
+        </label>
       </div>
     </div>
-
-    <div class="ss-sec">{{ t('提示音自定义') }}</div>
-    <div class="ss-block">
-      <div class="ss-row"><span>{{ t('转录完成提示音风格') }}</span>
-        <select class="ss-select" :value="sfxConfig.chimeStyle" @change="saveSfxConfig({ chimeStyle: $event.target.value }); setSfxCategory('chime', { enabled: true })">
-          <option v-for="(label, id) in styleLabel" :key="id" :value="id">{{ t(label) }}</option>
-        </select>
-      </div>
-      <p class="ss-note">{{ t('跟随分类音量；可选清亮 / 柔和 / 短促。') }}</p>
-    </div>
-
-    <div class="ss-foot">
-      <button class="btn sm ghost" @click="resetSfx">{{ t('恢复默认') }}</button>
-      <span class="ss-note">{{ sfxConfig.enabled ? t('当前音效已启用') : t('当前音效已关闭') }}</span>
-    </div>
-  </div>
+  </section>
 </template>
 
 <style scoped>
-.sound-settings { display: flex; flex-direction: column; gap: var(--sp-3); }
-.ss-head { display: flex; align-items: flex-start; gap: var(--sp-4); }
-.ss-head b { font-size: var(--fs-lg); }
-.ss-head p { margin: var(--sp-1) 0 0; color: var(--text3); font-size: var(--fs-sm); line-height: 1.6; }
-.ss-master { display: flex; align-items: center; gap: var(--sp-2); color: var(--text2); font-size: var(--fs-sm); white-space: nowrap; margin-left: auto; }
-.ss-block { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: var(--sp-3); background: var(--surface); display: flex; flex-direction: column; gap: var(--sp-2); }
-.ss-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); color: var(--text2); font-size: var(--fs-sm); }
-.ss-row b { color: var(--accent-sky); font: var(--fs-sm) var(--font-num); }
-.ss-range { width: 100%; accent-color: var(--accent-sapphire); }
-.ss-presets { display: flex; align-items: center; gap: var(--sp-1); flex-wrap: wrap; color: var(--text3); font-size: var(--fs-sm); }
-.ss-presets button, .ss-select { border: 1px solid var(--hairline); background: var(--surface-soft); color: var(--text2); border-radius: var(--r-sm); padding: var(--sp-1) var(--sp-2); font-size: var(--fs-sm); }
-.ss-presets button.on { border-color: var(--accent-sky); color: var(--text); background: color-mix(in srgb, var(--accent-sapphire) 12%, var(--surface)); }
-.ss-sec { font-size: var(--fs-xs); color: var(--text3); letter-spacing: .1em; text-transform: uppercase; margin-top: var(--sp-2); }
-.ss-list { display: flex; flex-direction: column; gap: var(--sp-2); }
-.ss-item { display: grid; grid-template-columns: 24px minmax(0,1fr) auto; align-items: center; gap: var(--sp-2); padding: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
-.ss-ic { color: var(--accent-sky); display: grid; place-items: center; }
-.ss-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ss-copy b { font-size: var(--fs-sm); color: var(--text); }
-.ss-copy small { font-size: var(--fs-xs); color: var(--text3); }
-.ss-test { display: flex; align-items: center; gap: var(--sp-1); }
-.ss-switch { position: relative; width: 28px; height: 16px; display: inline-block; flex: none; }
-.ss-switch input { opacity: 0; width: 0; height: 0; }
-.ss-switch i { position: absolute; inset: 0; border-radius: var(--r-pill); background: var(--surface-soft); border: 1px solid var(--hairline); transition: background var(--dur-1); }
-.ss-switch i::after { content: ""; position: absolute; width: 10px; height: 10px; left: 2px; top: 2px; border-radius: 50%; background: var(--text3); transition: transform var(--dur-1), background var(--dur-1); }
-.ss-switch input:checked + i { background: color-mix(in srgb, var(--accent-sapphire) 45%, var(--surface-soft)); border-color: color-mix(in srgb, var(--accent-sky) 40%, var(--hairline)); }
-.ss-switch input:checked + i::after { transform: translateX(12px); background: var(--accent-sky); }
-.ss-pct { width: 34px; text-align: right; color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); }
-.ss-item .ss-range { grid-column: 1 / -1; margin-top: var(--sp-1); }
-.ss-note { margin: 0; color: var(--text3); font-size: var(--fs-xs); line-height: 1.6; }
-.ss-foot { display: flex; align-items: center; gap: var(--sp-3); }
+.sound-settings,.ss-block { display:flex; flex-direction:column; gap:var(--sp-3); min-width:0; }
+.sound-settings { font-size:var(--fs-sm); }
+header,.ss-row,.ss-controls,label { display:flex; align-items:center; gap:var(--sp-2); }
+header { justify-content:space-between; }
+header b { font-size:var(--fs-lg); }
+.ss-block { padding:var(--sp-3); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-lg); }
+input { accent-color:var(--accent); margin:0; }
+input[type=range] { min-width:40px; flex:1; }
+label { gap:var(--sp-1); cursor:pointer; }
+label :deep(svg) { color:var(--accent); }
+.ss-row>label,.ss-row>b { min-width:8em; }
+.ss-row output { text-align:right; width:4em; font-family:var(--font-num); color:var(--accent); }
+.ss-controls { flex-wrap:wrap; }
+.ss-controls .btn.sm { font-size:var(--fs-sm); padding:4px 9px; }
+.ss-controls .btn[aria-pressed=true] { color:var(--accent); border-color:transparent; background:var(--accent-dim); }
+.ss-controls .restore { margin-left:auto; }
 </style>

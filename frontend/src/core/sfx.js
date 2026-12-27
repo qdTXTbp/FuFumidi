@@ -1,222 +1,307 @@
-// ============================================================
-// 全局音效：HarmonyOS Sound Kit 采样（Site02/harmonyos-sound-kit）
-// —— 2026-12 起替代原来的 WebAudio 合成音；分类音量 / 方案 / chime 风格保持不变。
-// 音频文件在 src/assets/sfx/（来源与许可见该目录 NOTICE.md）。
-// 存储：localStorage('fufumidi_sfx_v1')，不影响主题/壁纸/引擎设置。
-// ============================================================
+// Original interface samples, generated offline with scripts/generate-ui-sfx.mjs.
+// Inline WAVs also work from the installed file:// UI without a fetch or a network request.
 import { reactive } from 'vue';
-
-import clickUrl from '../assets/sfx/ui_click_01.wav';
-import toggleUrl from '../assets/sfx/ui_click_08.wav';
-import successUrl from '../assets/sfx/notification_operation_succeed_01.wav';
-import errorUrl from '../assets/sfx/notification_wrong_01.wav';
-import notifyUrl from '../assets/sfx/notification_message_01.wav';
-import chimeBrightUrl from '../assets/sfx/notification_operation_succeed_03.wav';
-import chimeSoftUrl from '../assets/sfx/notification_operation_succeed_02.wav';
-import chimeShortUrl from '../assets/sfx/notification_sent_successfully_01.wav';
+import clickUrl from '../assets/sfx/fu-click.wav?inline';
+import navigateUrl from '../assets/sfx/fu-navigate.wav?inline';
+import toggleUrl from '../assets/sfx/fu-toggle.wav?inline';
+import toggle_offUrl from '../assets/sfx/fu-toggle-off.wav?inline';
+import adjustUrl from '../assets/sfx/fu-adjust.wav?inline';
+import notifyUrl from '../assets/sfx/fu-notify.wav?inline';
+import successUrl from '../assets/sfx/fu-success.wav?inline';
+import errorUrl from '../assets/sfx/fu-error.wav?inline';
+import complete_brightUrl from '../assets/sfx/fu-complete-bright.wav?inline';
+import complete_softUrl from '../assets/sfx/fu-complete-soft.wav?inline';
+import complete_shortUrl from '../assets/sfx/fu-complete-short.wav?inline';
 
 export const SFX_KEY = 'fufumidi_sfx_v1';
-export const SFX_SOURCE = 'Site02/harmonyos-sound-kit';
+export const SFX_SOURCE = 'FuFumidi';
 
 export const SFX_CATEGORIES = [
-  { id: 'ui', defaultVolume: 1, defaultEnabled: true },
-  { id: 'task', defaultVolume: 1, defaultEnabled: true },
-  { id: 'chime', defaultVolume: 1, defaultEnabled: true },
+  { id:'ui', defaultVolume:.46, defaultEnabled:true },
+  { id:'task', defaultVolume:.78, defaultEnabled:true },
+  { id:'chime', defaultVolume:.85, defaultEnabled:true },
 ];
 
 export const SFX_SCHEMES = {
-  light:  { master: 0.35, ui: 0.08, task: 0.35, chime: 0.45, style: 'soft' },
-  standard:{ master: 1, ui: 1, task: 1, chime: 1, style: 'bright' },
-  immersive:{ master: 0.75, ui: 0.18, task: 0.70, chime: 0.80, style: 'bright' },
+  light:     { master:.55, ui:.25, task:.55, chime:.65, style:'soft' },
+  standard:  { master:.8, ui:.46, task:.78, chime:.85, style:'bright' },
+  immersive: { master:1, ui:.68, task:.86, chime:.95, style:'bright' },
 };
 
-/* cue → 采样 URL + 音量裁剪 + 最小重播间隔（ms）。
-   · gain：把各文件响度拉到同一档。原合成音峰值 ≈ 0.2·v；这些 WAV 峰值 0.26~0.55、RMS 0.035~0.09，
-     用 0.40~0.60 的 trim 对齐。
-   · gap：防连点叠成噪音（套件 README 的 minGap 建议）。
-   · complete_* = 转录完成提示音的三档风格（清亮 / 柔和 / 短促），由 chimeStyle 选择。 */
+// Normalized peaks, deliberately gentler UI transients than completion notices.
 export const SFX_CUES = {
-  click:           { url: clickUrl,       gain: 0.60, gap: 45 },
-  toggle:          { url: toggleUrl,      gain: 0.50, gap: 45 },
-  success:         { url: successUrl,     gain: 0.50, gap: 120 },
-  error:           { url: errorUrl,       gain: 0.55, gap: 120 },
-  notify:          { url: notifyUrl,      gain: 0.55, gap: 120 },
-  complete_bright: { url: chimeBrightUrl, gain: 0.50, gap: 200 },
-  complete_soft:   { url: chimeSoftUrl,   gain: 0.50, gap: 200 },
-  complete_short:  { url: chimeShortUrl,  gain: 0.40, gap: 200 },
+  click:           { url:clickUrl, gain:.55, gap:37 },
+  navigate:        { url:navigateUrl, gain:.6, gap:55 },
+  toggle:          { url:toggleUrl, gain:.55, gap:42 },
+  toggle_off:      { url:toggle_offUrl, gain:.55, gap:42 },
+  adjust:          { url:adjustUrl, gain:.43, gap:58 },
+  notify:          { url:notifyUrl, gain:.48, gap:550 },
+  success:         { url:successUrl, gain:.64, gap:240 },
+  error:           { url:errorUrl, gain:.69, gap:220 },
+  complete_bright: { url:complete_brightUrl, gain:.59, gap:320 },
+  complete_soft:   { url:complete_softUrl, gain:.67, gap:300 },
+  complete_short:  { url:complete_shortUrl, gain:.64, gap:180 },
 };
 
 function defaults() {
   return {
-    v: 2,
-    enabled: true,
-    master: 1,
-    scheme: 'standard',
-    chimeStyle: 'bright',
-    categories: {
-      ui: { enabled: true, volume: 1 },
-      task: { enabled: true, volume: 1 },
-      chime: { enabled: true, volume: 1 },
-    },
+    v:3, enabled:true, master:SFX_SCHEMES.standard.master, scheme:'standard', chimeStyle:'bright',
+    categories:Object.fromEntries(SFX_CATEGORIES.map(c=>[c.id,{enabled:c.defaultEnabled,volume:c.defaultVolume}])),
+    events:{adjust:true, notify:true, success:true, error:true},
   };
 }
 
-function clamp(n, min, max) { return Math.max(min, Math.min(max, Number(n) || 0)); }
-
-function isLegacyDefault(src) {
-  const cats = src.categories || {};
-  const vol = (id) => (cats[id] && cats[id].volume != null ? Number(cats[id].volume) : NaN);
-  return !src.v && src.scheme === 'standard' &&
-    Math.abs(Number(src.master) - 0.55) < 0.001 &&
-    Math.abs(vol('ui') - 0.12) < 0.001 &&
-    Math.abs(vol('task') - 0.55) < 0.001 &&
-    Math.abs(vol('chime') - 0.65) < 0.001;
-}
-
+function clamp(n,min,max) { return Math.max(min,Math.min(max,Number(n)||0)); }
+const has = (obj,key) => Object.prototype.hasOwnProperty.call(obj,key);
 function normalize(raw) {
   const d = defaults();
   const src = raw && typeof raw === 'object' ? raw : {};
-  if (isLegacyDefault(src)) return d;
-  const out = d;
-  out.v = 2;
-  out.enabled = src.enabled !== false;
-  out.master = clamp(src.master != null ? src.master : d.master, 0, 1);
-  out.scheme = ['light', 'standard', 'immersive', 'custom'].includes(src.scheme) ? src.scheme : d.scheme;
-  out.chimeStyle = ['bright', 'soft', 'short'].includes(src.chimeStyle) ? src.chimeStyle : d.chimeStyle;
+  d.enabled = src.enabled !== false;
+  d.master = clamp(src.master ?? d.master,0,1);
+  if (src.scheme === 'custom' || has(SFX_SCHEMES,src.scheme)) d.scheme = src.scheme;
+  if (['bright','soft','short'].includes(src.chimeStyle)) d.chimeStyle = src.chimeStyle;
   for (const c of SFX_CATEGORIES) {
-    const item = src.categories && src.categories[c.id] ? src.categories[c.id] : {};
-    out.categories[c.id] = {
-      enabled: item.enabled !== false,
-      volume: clamp(item.volume != null ? item.volume : c.defaultVolume, 0, 1),
-    };
+    const item = src.categories?.[c.id];
+    d.categories[c.id] = { enabled:item?.enabled !== false, volume:clamp(item?.volume ?? c.defaultVolume,0,1) };
   }
-  return out;
+  for (const key of Object.keys(d.events)) d.events[key] = src.events?.[key] !== false;
+  // Preserve old category levels and disabled switches. If a former preset's
+  // values don't match the new mix, label those preserved values as custom.
+  const preset = SFX_SCHEMES[d.scheme];
+  if (preset && (d.master !== preset.master || d.chimeStyle !== preset.style ||
+      SFX_CATEGORIES.some(c => d.categories[c.id].volume !== preset[c.id] || !d.categories[c.id].enabled)))
+    d.scheme = 'custom';
+  return d;
 }
-
 function read() {
-  try { return normalize(JSON.parse(localStorage.getItem(SFX_KEY) || 'null')); } catch (e) { return defaults(); }
+  try { return normalize(JSON.parse(localStorage.getItem(SFX_KEY) || 'null')); }
+  catch { return defaults(); }
 }
-
 export const sfxConfig = reactive(read());
-
 export function saveSfxConfig(patch = null) {
-  if (patch && typeof patch === 'object') {
-    Object.assign(sfxConfig, patch);
-  }
-  try { localStorage.setItem(SFX_KEY, JSON.stringify(sfxConfig)); } catch (e) {}
+  if (patch && typeof patch === 'object') Object.assign(sfxConfig,normalize({...sfxConfig,...patch}));
+  adjustVoices();
+  try { localStorage.setItem(SFX_KEY,JSON.stringify(sfxConfig)); } catch { /* Session only. */ }
 }
-
-export function setSfxEnabled(v) { sfxConfig.enabled = !!v; saveSfxConfig(); }
-export function setSfxMaster(v) { sfxConfig.master = clamp(v, 0, 1); saveSfxConfig(); }
+export function setSfxEnabled(value) { sfxConfig.enabled = !!value; saveSfxConfig(); }
+export function setSfxMaster(value) { sfxConfig.master = clamp(value,0,1); sfxConfig.scheme='custom'; saveSfxConfig(); }
 export function setSfxCategory(id, patch) {
+  if (!has(sfxConfig.categories,id)) return;
   const c = sfxConfig.categories[id];
-  if (!c) return;
-  if (patch && patch.enabled != null) c.enabled = !!patch.enabled;
-  if (patch && patch.volume != null) c.volume = clamp(patch.volume, 0, 1);
+  if (patch?.enabled != null) c.enabled = !!patch.enabled;
+  if (patch?.volume != null) c.volume = clamp(patch.volume,0,1);
+  sfxConfig.scheme = 'custom';
+  saveSfxConfig();
+}
+export function setSfxEvent(key,on) {
+  if (!has(sfxConfig.events,key)) return;
+  sfxConfig.events[key] = !!on;
   saveSfxConfig();
 }
 export function applySfxScheme(id) {
-  if (!SFX_SCHEMES[id]) return;
+  if (!has(SFX_SCHEMES,id)) return;
+  const preset = SFX_SCHEMES[id];
   sfxConfig.scheme = id;
-  sfxConfig.master = SFX_SCHEMES[id].master;
-  sfxConfig.chimeStyle = SFX_SCHEMES[id].style;
-  for (const c of SFX_CATEGORIES) {
-    sfxConfig.categories[c.id].volume = SFX_SCHEMES[id][c.id];
-    sfxConfig.categories[c.id].enabled = true;
-  }
+  sfxConfig.master = preset.master;
+  sfxConfig.chimeStyle = preset.style;
+  for (const c of SFX_CATEGORIES) sfxConfig.categories[c.id].volume = preset[c.id];
+  if (SFX_CATEGORIES.some(c => !sfxConfig.categories[c.id].enabled)) sfxConfig.scheme = 'custom';
   saveSfxConfig();
 }
-export function resetSfx() {
-  const d = defaults();
-  Object.assign(sfxConfig, d);
-  saveSfxConfig();
-}
+export function resetSfx() { Object.assign(sfxConfig,defaults()); saveSfxConfig(); }
 
-function volumeFor(category) {
-  if (!sfxConfig.enabled) return 0;
+function volumeFor(category,key) {
   const c = sfxConfig.categories[category];
-  if (!c || !c.enabled) return 0;
-  return clamp(sfxConfig.master * c.volume, 0, 1);
+  if (!sfxConfig.enabled || !c?.enabled || (category !== 'chime' && sfxConfig.events[key] === false)) return 0;
+  return clamp(sfxConfig.master*c.volume*SFX_CUES[key].gain,0,1);
 }
-
-/* ---------------- 采样播放（HTMLAudioElement） ---------------- */
-const players = new Map();
-const lastAt = Object.create(null);
-
 function cueFor(name) {
-  if (name === 'complete') {
-    const s = sfxConfig.chimeStyle;
-    return 'complete_' + (s === 'soft' || s === 'short' ? s : 'bright');
+  if (name === 'complete') return 'complete_'+sfxConfig.chimeStyle;
+  return has(SFX_CUES,name) ? name : '';
+}
+
+// Decode the fixed-format generated files once, in memory. A new buffer source
+// per trigger keeps a fast second click from cutting off the preceding release.
+const levels = new Map();
+const samples = new Map();
+const fallbacks = new Map();
+const lastAt = new Map();
+let context;
+let request = 0;
+let previewing;
+const now = () => globalThis.performance?.now?.() ?? Date.now();
+const performanceArea = '.rh-stage[data-rhythm-stage],.rh-take[data-rhythm-stage],.beat-cal,.rec-cal,[data-sfx-dialog]';
+function isPerforming() { return !!globalThis.document?.querySelector?.(performanceArea); }
+function bufferFor(key) {
+  if (samples.has(key)) return samples.get(key);
+  // The generator and tests enforce a 44-byte PCM header, mono 48k/16.
+  const raw = atob(SFX_CUES[key].url.split(',')[1]);
+  const buffer = context.createBuffer(1,(raw.length-44)/2,48000);
+  const channel = buffer.getChannelData(0);
+  for (let n=0,p=44; n<channel.length; n++,p+=2) {
+    const word = raw.charCodeAt(p) | raw.charCodeAt(p+1)<<8;
+    channel[n] = (word<<16>>16) / 32768;
   }
-  return Object.prototype.hasOwnProperty.call(SFX_CUES, name) ? name : '';
+  samples.set(key,buffer);
+  return buffer;
 }
-
-function playerFor(key) {
-  if (players.has(key)) return players.get(key);
-  if (typeof Audio === 'undefined') return null;
-  const cue = SFX_CUES[key];
-  try {
-    const a = new Audio();
-    a.preload = 'auto';
-    a.src = cue.url;
-    players.set(key, a);
-    try { a.load(); } catch (e) {}
-    return a;
-  } catch (e) { return null; }
+function fallbackFor(key) {
+  if (!fallbacks.has(key) && typeof Audio !== 'undefined') {
+    const node = new Audio();
+    node.preload = 'auto';
+    node.src = SFX_CUES[key].url;
+    fallbacks.set(key,node);
+  }
+  return fallbacks.get(key);
 }
-
-/** 预热全部采样：installSfxClicks() 在 App 启动时调用（重复调用无副作用）。 */
 export function preloadSfx() {
-  for (const key of Object.keys(SFX_CUES)) {
-    try { playerFor(key); } catch (e) {}
+  if (!sfxConfig.enabled || context && context.state !== 'closed') return;
+  try {
+    if (typeof AudioContext !== 'undefined') {
+      context = new AudioContext({latencyHint:'interactive'});
+      for (const key of Object.keys(SFX_CUES)) bufferFor(key);
+    } else {
+      for (const key of Object.keys(SFX_CUES)) fallbackFor(key);
+    }
+  } catch { /* An unavailable Web Audio device falls back on demand. */ }
+}
+function unlock() {
+  if (!sfxConfig.enabled) return;
+  preloadSfx();
+  if (context?.state === 'suspended') context.resume().catch(()=>{});
+}
+function end(node) {
+  if (!levels.delete(node)) return;
+  if (node === previewing) previewing = null;
+  try { if (node.pause) node.pause(); else node.stop(); } catch { /* Already finished. */ }
+}
+function adjustVoices() {
+  if (!sfxConfig.enabled) ++request;
+  for (const [node,{gain,key,category}] of levels) {
+    const value = volumeFor(category,key);
+    if (!value) end(node);
+    else if (gain) gain.gain.value = value;
+    else node.volume = value;
   }
 }
-
-function nowMs() {
-  return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-}
-
-/** 播放一个命名音效；未知名称静默。返回是否真的发起了播放。 */
-export function playSfx(name, category = 'ui') {
-  const v = volumeFor(category);
-  if (v <= 0.0001) return false;
-  const key = cueFor(name);
-  if (!key) return false;
-  const cue = SFX_CUES[key];
-  const now = nowMs();
-  if (now - (lastAt[key] || 0) < cue.gap) return false;   // 防连点叠音
-  lastAt[key] = now;
-  const a = playerFor(key);
-  if (!a) return false;
+function trigger(key,category,preview) {
+  const value = volumeFor(category,key);
+  if (!value || isPerforming()) return false;
+  if (previewing) end(previewing);
   try {
-    try { a.pause(); } catch (e) {}
-    try { a.currentTime = 0; } catch (e) {}                // 重播从头开始
-    a.volume = clamp(v * cue.gain, 0, 1);
-    const p = a.play();
-    if (p && typeof p.catch === 'function') p.catch(() => {});   // 自动播放策略拦截时静默
+    if (context?.state === 'running') {
+      const buffer = bufferFor(key);
+      const node = context.createBufferSource();
+      const gain = context.createGain();
+      node.buffer = buffer;
+      gain.gain.value = value;
+      node.connect(gain);
+      gain.connect(context.destination);
+      node.onended = () => {
+        levels.delete(node);
+        if (previewing === node) previewing = null;
+        node.disconnect();
+        gain.disconnect();
+      };
+      node.start();
+      levels.set(node,{gain,key,category});
+      if (preview) previewing = node;
+      return true;
+    }
+  } catch { /* Use the same local file in the media element. */ }
+  try {
+    const node = fallbackFor(key);
+    if (!node) return false;
+    node.pause();
+    node.currentTime = 0;
+    node.volume = value;
+    const item = {key,category};
+    levels.set(node,item);
+    node.onended = () => {
+      if (levels.get(node) === item) levels.delete(node);
+      if (previewing === node) previewing = null;
+    };
+    if (preview) previewing = node;
+    node.play()?.catch?.(()=>{ if (levels.get(node) === item) end(node); });
     return true;
-  } catch (e) { return false; }
+  } catch { return false; }
 }
 
-/** 转录完成提示音：成功上行，失败下行；音量归入“转录完成”分类。 */
-export function playDoneChime(failed = false) {
-  return playSfx(failed ? 'error' : 'complete', 'chime');
-}
-
-/**
- * 全局交互点击音：只在语义按钮/标签/导航项上播放，输入框与拖动不播。
- * 低音量，默认仅 12%，用户可在“音效”设置里关闭或调低。
- */
-export function installSfxClicks() {
-  if (typeof document === 'undefined') return;
+export function playSfx(name, category = 'ui', preview = false) {
+  const key = cueFor(name);
+  if (!key || !has(SFX_CUES,key) || !volumeFor(category,key) || isPerforming()) return false;
+  const time = now();
+  const id = category+'/'+key;
+  if (!preview && time-(lastAt.get(id) ?? -Infinity) < SFX_CUES[key].gap) return false;
   preloadSfx();
-  if (document.__fuSfxClickInstalled) return;
+  const token = ++request;
+  if (!preview) lastAt.set(id,time);
+  if (context?.state === 'suspended') {
+    // Never play an old backlog after autoplay is unlocked or a device changes.
+    context.resume().then(()=>{
+      if (request === token && now()-time < 160) trigger(key,category,preview);
+    }).catch(()=>{});
+    return true;
+  }
+  return trigger(key,category,preview);
+}
+export function previewSfx(name,category) { return playSfx(name,category,true); }
+export function playDoneChime(failed = false) {
+  return playSfx(failed ? 'error' : 'complete','chime');
+}
+
+// Only a committed gesture should make a sound. Block the whole composed path
+// so nested icons and labels cannot leak clicks into calibration or playback.
+const quiet = '[data-no-sfx],[data-rhythm-key],[data-sfx-preview],[data-sfx-dialog],[data-rhythm-stage],'+
+  '.beat-cal,.rh-stage,.rec-cal,.role-refs,.comparison,[inert],[aria-disabled="true"],:disabled,'+
+  '[contenteditable="true"],textarea,[role="slider"],[draggable="true"]';
+const actionable = 'button,a[href],summary,[role="button"],[role="switch"],[role="tab"],.tab,.nav-item,.side-item,.song-tab,.gp-tab';
+export function uiCue(target, type = 'click') {
+  if (!target?.closest || target.closest(quiet)) return '';
+  if (type === 'change') {
+    if (target.matches('input[type="checkbox"],input[type="radio"]')) {
+      if (target.parentElement?.closest('[role="switch"]')) return '';
+      return target.checked ? 'toggle' : 'toggle_off';
+    }
+    return target.matches('select,input[type="range"]') ? 'adjust' : '';
+  }
+  if (target.closest('input,select,option')) return '';
+  const button = target.closest(actionable);
+  if (!button || button.disabled) return '';
+  if (button.matches('[role="tab"],.tab,.nav-item,.side-item,.song-tab,.gp-tab,[data-cover-step]')) return 'navigate';
+  const state = button.getAttribute('aria-checked') ?? button.getAttribute('aria-pressed');
+  if (state != null) return state === 'true' ? 'toggle_off' : 'toggle';
+  if (button.matches('summary')) return button.parentElement?.open ? 'toggle_off' : 'toggle';
+  return 'click';
+}
+
+export function installSfxClicks() {
+  if (typeof document === 'undefined' || document.__fuSfxClickInstalled) return;
   document.__fuSfxClickInstalled = true;
-  document.addEventListener('pointerdown', (e) => {
-    if (!sfxConfig.enabled) return;
-    const target = e.target && e.target.closest ? e.target.closest('button, a, [role="button"], .tab, .nav-item, .side-item, .song-tab') : null;
-    if (!target || target.disabled || target.getAttribute('aria-disabled') === 'true') return;
-    if (target.closest('input, textarea, select, [contenteditable="true"]')) return;
-    playSfx('click', 'ui');
-  }, { passive: true, capture: true });
+  let gesture;
+  const listen = (name,fn) => document.addEventListener(name,fn,{passive:true,capture:true});
+  listen('pointerdown', e => {
+    gesture = null;
+    if (e.isTrusted === false || e.isPrimary === false || e.button !== 0 || !sfxConfig.enabled) return;
+    gesture = {id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
+    if (e.target?.closest?.(actionable) && !e.target.closest(quiet)) unlock();
+  });
+  listen('pointermove',e => {
+    if (gesture && gesture.id === e.pointerId && !gesture.moved &&
+        Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>5) gesture.moved=true;
+  });
+  listen('pointercancel',()=>{ gesture=null; });
+  listen('dragstart',()=>{ if (gesture) gesture.moved=true; });
+  listen('keydown',e=>{
+    gesture=null;
+    if ((e.key==='Enter' || e.key===' ') && e.target?.closest?.(actionable) && !e.target.closest(quiet)) unlock();
+  });
+  const activate = e => {
+    if (e.isTrusted === false || !sfxConfig.enabled || e.defaultPrevented || gesture?.moved) return;
+    if (e.type === 'click' && (e.button !== 0 || (e.detail>0 && !gesture))) return;
+    const cue = uiCue(e.target,e.type);
+    if (cue) playSfx(cue,'ui');
+  };
+  listen('click',activate);
+  listen('change',activate);
 }

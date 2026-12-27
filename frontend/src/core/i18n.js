@@ -20,6 +20,12 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "点击": "Click",
+  "开启": "On",
+  "调节": "Adjust",
+  "调节反馈": "Adjustment sounds",
+  "任务开始": "Task started",
+  "选择并试听": "Select and preview",
   "参考音频 · 仅试听": "Reference · listen only",
   "添加参考音频": "Add reference",
   "参考音频标注": "Reference label",

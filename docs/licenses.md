@@ -49,14 +49,17 @@
 | resources/models/audio-tagger/class_labels_indices.csv | 同上（AudioSet 标签表） | 同上 | 见上游仓库 LICENSE |
 | engine/singing/openutau/classic/data/mel.onnx | [stakira/OpenUtau](https://github.com/stakira/OpenUtau)（源路径 `OpenUtau.Core/Classic/Data/mel.onnx`） | 上游 commit `4d26fa51a62effe586e5be036eb46fbe8d550a1b`（2025-11-28「update worldline-r2 model」） | MIT（上游 stakira/OpenUtau） |
 | engine/singing/openutau/native/** | [stakira/OpenUtau](https://github.com/stakira/OpenUtau)（MIT） | commit `04c4e61005`（2026-09-27，PR No.2468 Rebuild Worldline）—— 2026-10-13 用 blob 比对确定 | MIT（上游 stakira/OpenUtau） |
-| ui_click_01.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| ui_click_08.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| notification_operation_succeed_01.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| notification_operation_succeed_02.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| notification_operation_succeed_03.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| notification_wrong_01.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| notification_message_01.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
-| notification_sent_successfully_01.wav | Site02/harmonyos-sound-kit | 7be3b76 | HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md） |
+| fu-click.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-navigate.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-toggle.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-toggle-off.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-adjust.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-notify.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-success.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-error.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-complete-bright.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-complete-soft.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
+| fu-complete-short.wav | FuFumidi UI SFX | 1 | MIT（项目原创音效，见 assets/sfx/NOTICE.md） |
 
 ## 说明
 

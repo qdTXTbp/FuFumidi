@@ -10,6 +10,12 @@ import { coverJa } from './coverI18n750.js';
 import { workbenchJa } from './workbenchI18n750.js';
 import { rhythmJa } from './rhythm/locale.js';
 export const I18N_JA = {
+  "点击": "クリック",
+  "开启": "オン",
+  "调节": "調整",
+  "调节反馈": "調整音",
+  "任务开始": "タスク開始",
+  "选择并试听": "選んで試聴",
   "参考音频 · 仅试听": "参考音声・試聴のみ",
   "添加参考音频": "参考音声を追加",
   "参考音频标注": "参考音声メモ",
