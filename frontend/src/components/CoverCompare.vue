@@ -5,6 +5,7 @@ import Icon from './Icon.vue';
 import CoverWaves from './cover/CoverWaves.vue';
 import { timelineSources, playableRegion, localAudioURL, phraseSource } from '../core/cover_timeline.js';
 import { takeClock as clock, compareRegion } from '../core/cover_takes.js';
+import { monitorGains } from '../core/cover_monitor.js';
 
 const emit = defineEmits(['compare-previous','range','assign','pick','duration','playing']);
 const props = defineProps({
@@ -55,6 +56,12 @@ function setEnd() {
   else position.value = region.value.start;
 }
 const players = new Map();
+const monitor = ref(null);
+function level(id) {
+  const matched = monitor.value;
+  return matched && markA.value === matched.start && markB.value === matched.end
+    ? (matched.gains[id] ?? 1) : 1;
+}
 let frame = 0;
 let revision = 0;
 function stop() {
@@ -108,6 +115,7 @@ async function play() {
     };
     const { start, end } = region.value;
     if (position.value < start || (end && position.value >= end)) position.value = start;
+    player.volume = level(id);
     player.currentTime = position.value + offset;
     playing.value = true;
     await player.play();
@@ -158,6 +166,61 @@ onDeactivated(release);
 
 const original = computed(() => phraseSource(sources.value,props.phrase,false));
 const converted = computed(() => phraseSource(sources.value,props.phrase,true));
+const extras = computed(() => !props.phrase ? [] : ['instrumental','out']
+  .map(id => sources.value.find(s => s.id === id && s.id !== converted.value?.id &&
+    s.start <= props.phrase.start + .01 && s.end >= props.phrase.end - .01)).filter(Boolean));
+// On a generated excerpt or a marked phrase, keep a single set of controls
+// for its stems. Clearing the marks restores full-song source selection.
+const phraseMode = computed(() => !!original.value && !!converted.value && !props.busy &&
+  (props.result.info?.preview_start != null ||
+   markA.value === props.phrase?.start && markB.value === props.phrase?.end));
+const switches = computed(() => {
+  if (!phraseMode.value) return sources.value;
+  const visible = new Set([original.value.id, converted.value.id, ...extras.value.map(s => s.id)]);
+  return sources.value.filter(s => !visible.has(s.id));
+});
+const canMatch = typeof window.fuBridge?.previewAudioClip === 'function';
+const measuring = ref(false);
+const matchError = ref(false);
+let probe = 0;
+function clearMatch() {
+  probe++;
+  monitor.value = null;
+  measuring.value = matchError.value = false;
+}
+function updateVolumes() {
+  for (const [id, player] of players) player.volume = level(id);
+}
+watch([monitor,markA,markB], () => {
+  if (monitor.value && (markA.value !== monitor.value.start || markB.value !== monitor.value.end)) clearMatch();
+  updateVolumes();
+});
+watch(() => JSON.stringify([props.phrase, sources.value.map(s => [s.id,s.path,s.offset])]), clearMatch);
+onDeactivated(clearMatch);
+onBeforeUnmount(clearMatch);
+async function match() {
+  if (monitor.value || measuring.value) return clearMatch();
+  const range = props.phrase;
+  const a = original.value, b = converted.value;
+  if (!range || !a || !b || !canMatch) return;
+  const token = ++probe;
+  measuring.value = true;
+  matchError.value = false;
+  const gains = await monitorGains([a,b,...extras.value], range, (path, at) =>
+    window.fuBridge.previewAudioClip(path, at), () => token === probe);
+  if (token !== probe) return;
+  measuring.value = false;
+  if (!gains?.[a.id] || !gains?.[b.id]) { matchError.value = true; return; }
+  // Only monitor the measured interval. Keep the transport at its current
+  // song time when the user switches on matching in the middle of a phrase.
+  monitor.value = { ...range, gains };
+  markA.value = range.start;
+  markB.value = range.end;
+  if (position.value < range.start || position.value >= range.end) {
+    position.value = range.start;
+    if (playing.value) play();
+  }
+}
 function audition(track) {
   const range = props.phrase;
   if (!track || !range || props.busy) return;
@@ -165,7 +228,7 @@ function audition(track) {
     stop();
     return;
   }
-  const continuing = playing.value && markA.value === range.start && markB.value === range.end;
+  const continuing = playing.value && position.value >= range.start && position.value < range.end;
   if (!continuing) {
     stop();
     position.value = range.start;
@@ -242,8 +305,9 @@ defineExpose({ mark, pause: stop, change });
       :segments="segments" :proposals="proposals" :changed="changed" :busy="busy"
       :selected-region="markB != null ? marked : null" @range="mark" @choose="change"
       @assign="emit('assign',$event)" @pick="emit('pick')" @duration="emit('duration',$event)" />
-    <div class="switches" role="group" :aria-label="t('对比试听')">
-      <button v-for="row in sources" :key="row.id" class="btn sm" :class="{active:row.id===selected}"
+    <div class="compare-bar">
+    <div v-if="switches.length || problem" class="switches" role="group" :aria-label="t('对比试听')">
+      <button v-for="row in switches" :key="row.id" class="btn sm" :class="{active:row.id===selected}"
         :aria-pressed="row.id===selected" :title="row.path" @click="change(row.id)">{{row.label}}</button>
       <span v-if="problem" role="alert" class="small">{{ t('无法播放，请检查文件') }}</span>
     </div>
@@ -252,8 +316,15 @@ defineExpose({ mark, pause: stop, change });
         @click="audition(original)"><b>A</b> {{t('原句')}}</button>
       <button class="btn sm" :disabled="busy || !converted" :aria-pressed="playing && selected===converted?.id"
         @click="audition(converted)"><b>B</b> {{t('转换后')}}</button>
+      <button v-for="track in phraseMode ? extras : []" :key="track.id" class="btn sm" :disabled="busy"
+        :aria-pressed="playing && selected===track.id" @click="audition(track)">{{track.label}}</button>
+      <button v-if="canMatch && original && converted" data-cover-match class="btn sm"
+        :disabled="busy" :aria-pressed="!!monitor" :aria-busy="measuring" :title="t('仅调整本句试听音量，不影响导出')"
+        @click="match">{{measuring?t('测量中'):t('匹配电平')}}</button>
+      <small v-if="matchError" role="status">{{t('无法匹配，请换一段有声选区')}}</small>
       <slot name="reference" />
       <span class="muted">{{clock(phrase.start)}} – {{clock(phrase.end)}}</span>
+    </div>
     </div>
     <div class="transport">
       <button class="btn primary play" :aria-label="playing?t('暂停'):t('播放')" :disabled="!sources.length" @click="toggle">
@@ -278,11 +349,11 @@ defineExpose({ mark, pause: stop, change });
 
 <style scoped>
 .comparison { display:flex; flex-direction:column; gap:var(--sp-2); flex:1; min-width:0; min-height:315px; }
-.switches,.transport,.loop,.ab-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1); }
+.compare-bar,.switches,.transport,.loop,.ab-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1); }
 .transport { font-size:var(--fs-sm); font-variant-numeric:tabular-nums; gap:var(--sp-2); border-top:1px solid var(--hairline); padding-top:var(--sp-2); }
 .transport input { flex:1; min-width:48px; accent-color:var(--accent); }
 .transport .play { width:34px; height:34px; padding:0; border-radius:50%; }
-.ab-row { font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
+.ab-row { flex:1 1 auto; font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
 .ab-row span { margin-left:auto; }
 .ab-row .btn[aria-pressed=true] { background:var(--accent-dim); color:var(--accent); }
 .switches .btn,.loop .btn,.ab-row .btn { padding:4px 8px; font-size:var(--fs-sm); }

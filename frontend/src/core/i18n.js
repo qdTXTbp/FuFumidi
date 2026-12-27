@@ -20,6 +20,20 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "仅调整本句试听音量，不影响导出": "Adjusts this phrase during playback only",
+  "测量中": "Measuring",
+  "匹配电平": "Match levels",
+  "无法匹配，请换一段有声选区": "Choose a phrase with audible sound on both tracks",
+  "仅看可移调音色": "Pitch control only",
+  "人声方案": "Vocal presets",
+  "自然动态": "Natural",
+  "清晰靠前": "Upfront",
+  "撤销方案": "Undo preset",
+  "同步抑制过强齿音，0% 保留模型动态": "Also tames excessive sibilance. Set to 0% for the model’s dynamics.",
+  "跟随原声动态": "Follow source dynamics",
+  "数值越小，清辅音保护越强": "Lower values protect unvoiced consonants more",
+  "翻唱并导出混音与干声": "Export cover & vocal",
+  "翻唱并导出干声": "Export cover vocal",
   "短声部分轨": "Short parts",
   "保留短奏": "Keep short parts",
   "LAB 请使用 UTF-8": "Use UTF-8 for LAB files",

@@ -23,7 +23,8 @@ import CoverSegments from '../components/CoverSegments.vue';
 import { t } from '../core/i18n.js';
 import { engineHint, executionLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
-import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS, relinkCoverSource } from '../core/cover_profile.js';
+import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS,
+  relinkCoverSource, vocalStyle, protectsConsonants } from '../core/cover_profile.js';
 import { useAppStore } from '../stores/app';
 
 const app = useAppStore();
@@ -161,6 +162,31 @@ const sourceFields = computed(() => [
 ].filter(x => x.file));
 
 const withBacking = computed(() => !!(preVocals.value && preInst.value) || !!selectedSepId.value);
+const retrievalProtection = computed(() => protectsConsonants(renderVoices.value,indexRate.value));
+const dynamics = computed({
+  get:() => Math.round((1-rmsMixRate.value)*100),
+  set:percent => { rmsMixRate.value = (100-percent)/100; },
+});
+const styleUndo = ref(null);
+const styleValues = computed(() => ({...mix.value, clarityDb:clarityDb.value,
+  rmsMixRate:rmsMixRate.value,protect:protect.value}));
+const styleChoice = computed(() => ['natural','clear'].find(style => Object.entries(
+  vocalStyle(style,withBacking.value,retrievalProtection.value)
+).every(([key,value]) => styleValues.value[key] === value)));
+watch([sourceVersion,singerId,withBacking,retrievalProtection], () => { styleUndo.value = null; });
+function setStyle(style) {
+  const values = style ? vocalStyle(style,withBacking.value,retrievalProtection.value) : styleUndo.value;
+  if (!values) return;
+  if (style && !styleUndo.value) styleUndo.value = Object.fromEntries(
+    Object.keys(values).map(key => [key,styleValues.value[key]]));
+  if (!style) styleUndo.value = null;
+  const {rmsMixRate:rms, protect:guard, clarityDb:clarity, ...patch} = values;
+  rmsMixRate.value = rms;
+  if (guard != null) protect.value = guard;
+  if (clarity != null) clarityDb.value = clarity;
+  mix.value = {...mix.value,...patch};
+  saveOpts();
+}
 const projectRows = computed(() => projectSources(singerStore));
 const leadId = ref('');
 const backingId = ref('');
@@ -820,6 +846,11 @@ async function selectImported(model) {
   step.value = 1;
 }
 function baseName(file) { return String(file || '').replaceAll('\\','/').split('/').pop(); }
+function voicePicked() {
+  resetFailure();
+  if (audio.value && !segments.value.length) step.value = 1;
+  saveOpts();
+}
 function reveal(file) {
   if (file) openPath(String(file).slice(0,-baseName(file).length));
 }
@@ -983,7 +1014,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <div class="cv-title"><Icon name="mic" :size="15"/>{{t('角色音色')}} <small>RVC</small>
               <button class="btn sm ghost" :aria-label="t('刷新模型列表')" @click="load()"><Icon name="refresh" :size="13"/></button>
             </div>
-            <VoicePicker :singers="singers" v-model="singerId" @picked="saveOpts"/>
+            <VoicePicker :singers="singers" v-model="singerId" @picked="voicePicked"/>
             <div class="cv-row">
               <button class="btn sm" @click="gotoModels"><Icon name="download" :size="13" />{{t('下载 RVC 音色')}}</button>
               <button class="btn sm ghost" @click="router.push({ path: '/resources', query: { tab: 'model', m: 'gpt' } })">{{t('GPT-SoVITS 语音')}}</button>
@@ -1065,13 +1096,15 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           </select>
         </label>
             <span class="cv-ellipsis muted small" v-if="history.length===1" :title="latest.out">{{baseName(latest.out)}}</span>
-            <button class="btn sm ghost" :title="t('打开文件夹')" :aria-label="t('打开文件夹')"
-              :disabled="latest.missing?.includes('out')" @click="reveal(latest.out)"><Icon name="folder" :size="14"/></button>
+            <button class="btn sm" data-cover-output :title="result.out"
+              :disabled="result.missing?.includes('out')" @click="reveal(result.out)">
+              <Icon name="folder" :size="14"/>{{t('打开文件夹')}}
+            </button>
           </div>
           <CoverCompare ref="timeline" follow-position :key="sourceVersion" :result="comparison" :previous="previous"
             :recording="missingFiles.includes('audio') ? '' : audio" :lead="missingSource ? '' : preVocals"
             :backing="missingFiles.includes('preInst') ? '' : preInst" :duration="sourceDuration"
-            :initial="previewStart" :phrase="step===1 || step===2 ? phrase : null" :busy="busy" :obsolete="obsolete" :segments="segments"
+            :initial="previewStart" :phrase="step===1 || step===2 || step===3 && result?.out ? phrase : null" :busy="busy" :obsolete="obsolete" :segments="segments"
             :proposals="step===2?suggestions:[]" :changed="changes.changed"
             @pick="pickAudio()" @range="rangeSelected" @assign="assign" @duration="sourceDuration=$event"
             @playing="v=>{if(v)refs?.stop()}" @compare-previous="comparingPrevious=$event">
@@ -1086,6 +1119,22 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
         </main>
 
         <aside class="cv-rail cv-inspector">
+          <section v-if="step===1 || step===3" :inert="busy">
+            <div class="cv-title"><Icon name="fx" :size="15"/>{{t('人声方案')}}</div>
+            <div class="cv-row choice-row">
+              <button class="btn sm" data-vocal-style="natural" :aria-pressed="styleChoice==='natural'"
+                @click="setStyle('natural')">{{t('自然动态')}}</button>
+              <button class="btn sm" data-vocal-style="clear" :aria-pressed="styleChoice==='clear'"
+                @click="setStyle('clear')">{{t('清晰靠前')}}</button>
+              <button v-if="styleUndo" data-vocal-style="undo" class="btn sm ghost"
+                @click="setStyle(null)">{{t('撤销方案')}}</button>
+            </div>
+            <div class="cv-faders">
+              <label :title="t('同步抑制过强齿音，0% 保留模型动态')">{{t('跟随原声动态')}} <b>{{dynamics}}%</b>
+                <input type="range" v-model.number="dynamics" min="0" max="100" step="1" @change="saveOpts"/>
+              </label>
+            </div>
+          </section>
           <div v-if="step===0" class="cv-group" :inert="busy">
             <div class="cv-title"><Icon name="splitAudio" :size="15"/>{{t('人声分离')}}</div>
             <template v-if="!preVocals || !preInst">
@@ -1137,8 +1186,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
         <div class="cv-adv">
           <button class="btn sm ghost" @click="advOpen = !advOpen">{{ t('高级') }} {{ advOpen ? '▲' : '▼' }}</button>
           <div v-if="advOpen" class="cv-adv-grid" @change="saveOpts">
-            <label class="cv-field"><span>{{ t('包络混入') }}</span><input class="text-input cv-num" type="number" v-model.number="rmsMixRate" step="0.05" min="0" max="1" /></label>
-            <label v-if="usesPitch" class="cv-field"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
+            <label v-if="retrievalProtection" class="cv-field" :title="t('数值越小，清辅音保护越强')"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
             <label class="cv-field"><span>{{ t('分块秒数') }}</span><input class="text-input cv-num" type="number" v-model.number="chunkSec" step="1" min="5" max="600" /></label>
           </div>
         </div>
@@ -1335,7 +1383,8 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button v-if="lastAction && (error || stage===t('已取消'))" class="btn sm" :disabled="!canRetry" @click="retry">{{t('重试')}}</button>
           <button class="btn" :disabled="busy || !canRun || !canPreview" @click="startCover(true)">{{t('试听一句')}}</button>
           <button class="btn primary" data-guide="cover-run" :disabled="busy || !canRun" @click="startCover()">
-            <Icon name="export" :size="14" /> {{segments.length && takes.full && !noResume ? t('更新并导出') : t('翻唱并导出')}}
+            <Icon name="export" :size="14" /> {{segments.length && takes.full && !noResume ? t('更新并导出') :
+              withBacking ? t('翻唱并导出混音与干声') : t('翻唱并导出干声')}}
           </button>
         </div>
         <LogPanel v-if="logs.length" :title="t('运行日志')" :lines="logs" @clear="logs = []" />

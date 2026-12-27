@@ -61,6 +61,15 @@ def _frames(source, sr=SR):
     return (len(source) * sr + source.samplerate - 1) // source.samplerate
 
 
+def _voice_frames(voice, reference):
+    # RVC rounds UP to its native sample rate. Converting that frame count
+    # a second time can lengthen the mix by 1–2 samples. Only undo that exact
+    # rounding case. A genuinely longer track or backing must still be heard.
+    if len(voice) == _frames(reference, voice.samplerate):
+        return _frames(reference)
+    return _frames(voice)
+
+
 def _mono_blocks(source, length, sr=SR):
     """连续重采样，按目标时间轴返回等长块，末尾不足补零。"""
     stream = None
@@ -332,7 +341,7 @@ def mix_song(dry_paths, inst_path, orig_vocal_path, out_wav, sung_regions,
             raise ValueError('伴奏必须是单声道或双声道')
         orig = stack.enter_context(sf.SoundFile(orig_vocal_path))
         voices = [stack.enter_context(sf.SoundFile(path)) for path in dry_paths]
-        n = max(_frames(src) for src in [inst, *voices])
+        n = max(_frames(inst), *(_voice_frames(src, orig) for src in voices))
         if not n:
             raise ValueError('混音音轨为空')
         last = -1

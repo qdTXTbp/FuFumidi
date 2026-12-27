@@ -109,6 +109,21 @@ def test_disk_space_failure_preserves_output(tmp_path, monkeypatch):
     assert out.read_bytes() == b'keep'
 
 
+@pytest.mark.parametrize('rate', [32000, 40000, 48000])
+@pytest.mark.parametrize('extra', ['none', 'take', 'backing'])
+def test_native_rvc_round_trip_uses_original_clock_without_losing_longer_tails(tmp_path, rate, extra):
+    n = 133275  # non-integral at native RVC sample rates
+    frames = (n * rate + mix.SR - 1) // mix.SR + (67 if extra == 'take' else 0)
+    src = tone(tmp_path / 'source.wav', mix.SR, n)
+    lead = tone(tmp_path / 'lead.wav', rate, frames)
+    inst = tone(tmp_path / 'back.wav', mix.SR, n + (70 if extra == 'backing' else 0), True)
+    out = tmp_path / 'out.wav'
+    expected = {'none': n, 'take': (frames * mix.SR + rate - 1) // rate, 'backing': n + 70}[extra]
+    stats = mix.mix_song([lead], inst, src, out, [(0, frames / rate)], ceiling_db=-3, backing_db=10)
+    assert sf.info(out).frames == sf.info(stats['dry']).frames == expected
+    assert np.abs(sf.read(out)[0]).max() <= 10 ** (-3 / 20) + 2e-7
+
+
 def test_short_audio_and_invalid_samples(tmp_path):
     path = tone(tmp_path / 'input.wav', mix.SR, 3)
     out = tmp_path / 'out.wav'

@@ -286,7 +286,8 @@ def _convert_once(in_wav, out_wav, model_path, index_path, transpose, f0_method,
         if if_f0 and f0_method == 'rmvpe':
             os.environ['rmvpe_root'] = str(pitch)
         parts, frames = stream_convert(in_wav, out_wav, tgt_sr, float(chunk_sec), infer, prog,
-                                       max_window=session.pipeline.t_max)
+                                       max_window=session.pipeline.t_max,
+                                       envelope_fidelity=1. - float(rms_mix_rate))
     finally:
         if old_pitch is None:
             os.environ.pop('rmvpe_root', None)

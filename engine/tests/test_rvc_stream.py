@@ -170,6 +170,27 @@ def test_cancel_after_first_take_preserves_previous_file(tmp_path):
     assert set(tmp_path.iterdir()) == {source, target}
 
 
+@pytest.mark.parametrize('rate', [22050, 32000, 40000, 48000])
+def test_short_unvoiced_bursts_follow_envelope_without_gating_or_copying_pitch(rate):
+    t = np.arange(16000, dtype='float32') / 16000
+    x = .02 * np.sin(2*np.pi*220*t)
+    x[5600:8800] = .02 * np.sin(2*np.pi*6100*t[5600:8800])
+    x[11200:] = 1e-7  # never turn quiet breaths into a hard gate
+    y = np.full(rate, .12, dtype='float32')
+    bypass = audio_stream._tame_sibilants(x, y, rate, 0.)
+    guarded = audio_stream._tame_sibilants(x, y, rate, .75)
+    assert np.array_equal(bypass, y) and (y == .12).all()
+    assert (guarded[:rate//3] == y[:rate//3]).all()  # pitched source, no change
+    gain = guarded / y
+    np.testing.assert_allclose(gain[rate*4//10:rate//2], 10**(-6.75/20), atol=1e-6)
+    assert np.max(abs(np.diff(gain))) < .003
+    assert (gain[rate*6//10:] == 1).all()
+    # The original is an envelope reference only. No boost or leaked samples.
+    quiet = np.full(rate, .005, dtype='float32')
+    np.testing.assert_array_equal(audio_stream._tame_sibilants(x, quiet, rate, 1.), quiet)
+    assert not audio_stream._tame_sibilants(x, quiet*0, rate, 1.).any()
+
+
 def test_truncated_prediction_does_not_replace_previous_take_with_silent_tail(tmp_path):
     src = _tone(tmp_path, seconds=2)
     dst = tmp_path / 'previous.wav'

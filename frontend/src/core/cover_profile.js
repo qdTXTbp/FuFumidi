@@ -5,6 +5,25 @@ export const DEFAULT_PROFILE = Object.freeze({
   transpose: 0, f0Method: 'rmvpe', indexRate: 0.3, rmsMixRate: 0.25, protect: 0.33, chunkSec: 60,
 });
 
+// Keep the selected key, model, retrieval strength, harmony, dry/wet ratio,
+// backing gain and peak ceiling. Those are deliberate production choices.
+export function vocalStyle(style, backing, retrieval) {
+  const natural = style === 'natural';
+  if (!natural && style !== 'clear') return null;
+  return {
+    rmsMixRate: natural ? .15 : .3,
+    ...(retrieval ? {protect:natural ? .17 : .22} : {}),
+    ...(backing ? {clarityDb:natural ? 1.5 : 2.5,
+      reverbWet:natural ? .07 : .04, compression:natural ? .65 : .8, doubling:false} : {}),
+  };
+}
+
+// In upstream RVC "protect" crossfades retrieved features with the
+// pre-index features using the pitch mask. Without both, it has no effect.
+export function protectsConsonants(voices, indexRate) {
+  return indexRate > 0 && voices.some(v => v.f0 !== false && v.hasIndex !== false);
+}
+
 export function voiceProfile(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const { transpose, f0Method, indexRate, rmsMixRate, protect, chunkSec } = raw;
@@ -32,8 +51,9 @@ export function restoreCoverModels(saved, singers, separators) {
   const sep = saved?.selectedSepId;
   const missingVoice = !!voice && !singers.some(s => s.id === voice && s.ready);
   const missingSep = !!sep && !separators.some(s => s.id === sep);
+  const first = singers.find(s => s.ready && s.f0 === true) || singers.find(s => s.ready);
   return {
-    singerId: missingVoice ? '' : voice || singers.find(s => s.ready)?.id || '',
+    singerId: missingVoice ? '' : voice || first?.id || '',
     selectedSepId: missingSep ? null : sep || '',
   };
 }
