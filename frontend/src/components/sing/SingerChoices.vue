@@ -179,8 +179,8 @@ async function repair() {
 .actions { flex-wrap:wrap;margin-top:auto; }
 .identity strong,.identity small { display:block;line-height:1.55; }
 .identity small,.facts,.link { font-size:var(--fs-xs);color:var(--text2); }
-.sigil { width:48px;height:48px;flex:none;border-radius:var(--r-md);justify-content:center;gap:2px;color:var(--tone);background:color-mix(in srgb,var(--tone) 13%,transparent); }
-.sigil i { width:2px;border-radius:2px;background:currentColor; }
+.sigil { width:48px;height:48px;flex:none;border-radius:var(--r-md);justify-content:center;gap:var(--sp-1);color:var(--tone);background:color-mix(in srgb,var(--tone) 13%,transparent); }
+.sigil i { width:2px;border-radius:var(--r-sm);background:currentColor; }
 .link { color:var(--accent);cursor:pointer;border:0;background:none;padding:0; }
 .compact { grid-template-columns:repeat(auto-fit,minmax(min(188px,100%),1fr));gap:var(--sp-2); }
 .compact .singer { padding:var(--sp-2);gap:var(--sp-2); }

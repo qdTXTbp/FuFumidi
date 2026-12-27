@@ -124,7 +124,7 @@ function jump(i) {
 .phrases > * { flex:none;white-space:nowrap; }
 .phrase-choice { color:var(--ink);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-md);max-width:150px;padding:4px;font-size:inherit; }
 .phrases .words { min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;padding-inline:var(--sp-2);color:var(--ink); }
-.ib { font-size:20px;line-height:1; }
+.ib { font-size:var(--fs-xl);line-height:1; }
 .state { color:var(--text2);font-size:var(--fs-xs);padding-right:var(--sp-2); }
 .state.ready { color:var(--accent); }
 .state.bad { color:var(--brand-coral); }

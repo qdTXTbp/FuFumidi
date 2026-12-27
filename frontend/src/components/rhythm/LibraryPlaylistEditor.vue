@@ -114,21 +114,21 @@ async function submit(){
 .lv-pl,.lv-members{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-3);}
 .lv-pl{--corner-shape:round;}
 .lv-pl .rh-btn{border-radius:var(--r-pill);}
-.lv-pl .rh-btn.primary{background:linear-gradient(110deg,var(--lib-lemon),var(--lib-ember) 65%,var(--lib-coral));color:var(--lib-tobacco);min-width:8em;font-weight:700;}
+.lv-pl .rh-btn.primary{background:var(--hall-action);color:var(--on-accent);min-width:8em;font-weight:700;}
 .lv-pl input[type=text]{font-size:var(--fs-lg);font-weight:660;padding:var(--sp-3);}
 .lv-pl input[type=search]{flex:1;min-width:100px;}
 .lv-members{max-height:40vh;overflow:auto;scrollbar-width:thin;gap:var(--sp-1);
-  background:linear-gradient(155deg,var(--lib-ink),var(--lib-mid) 65%,var(--lib-plum));border-radius:var(--r-md);padding:var(--sp-2);}
-.lv-members p{color:var(--lib-parchment);padding:var(--sp-4);text-align:center;}
+  background:var(--surface-soft);border-radius:var(--r-md);padding:var(--sp-2);}
+.lv-members p{color:var(--hall-muted);padding:var(--sp-4);text-align:center;}
 .lv-member,.lv-member .rh-check{display:flex;align-items:center;min-width:0;gap:var(--sp-2);}
-.lv-member{padding-inline:8px;border-radius:var(--r-pill);color:var(--lib-cream);}
+.lv-member{padding-inline:8px;border-radius:var(--r-pill);color:var(--ink);}
 .lv-member .rh-check{flex:1;padding-block:4px;}
 .lv-member b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .lv-member input{accent-color:var(--lib-honey);}
-.lv-member em{flex:none;color:var(--lib-lemon);font-style:normal;font-size:var(--fs-xs);}
-.lv-member button{display:grid;place-items:center;background:transparent;border:0;border-radius:50%;padding:7px;color:var(--lib-cream);}
-.lv-member button:not(:disabled):hover{background:var(--lib-violet);}
+.lv-member em{flex:none;color:var(--hall-link);font-style:normal;font-size:var(--fs-xs);}
+.lv-member button{display:grid;place-items:center;background:transparent;border:0;border-radius:50%;padding:7px;color:var(--ink);}
+.lv-member button:not(:disabled):hover{background:var(--hall-wash);}
 .lv-member button:first-of-type svg{transform:rotate(180deg);}
 .lv-member:hover,.lv-member:has(input:checked){background:color-mix(in srgb,var(--lib-lilac) 14%,transparent);}
-.lv-member span{flex:none;position:relative;width:34px;height:34px;border:1px solid var(--lib-parchment);border-radius:50%;overflow:hidden;}
+.lv-member span{flex:none;position:relative;width:34px;height:34px;border:1px solid var(--hall-muted);border-radius:50%;overflow:hidden;}
 </style>

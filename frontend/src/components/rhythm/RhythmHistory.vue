@@ -181,16 +181,16 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
 .rr-list{display:grid;gap:var(--sp-1);}
 .rr-row,.rr-select{display:flex;align-items:center;min-width:0;gap:var(--sp-3);}
 .rr-row{padding:0 var(--sp-3) 0 0;border:1px solid transparent;border-radius:var(--r-lg);background:var(--hall-glass);}
-.rr-row.current{border-color:var(--lib-honey);background:linear-gradient(97deg,var(--lib-plum),var(--lib-mid));}
-.rr-row:hover{border-color:var(--lib-parchment);}
-.rr-select{padding:10px 0 10px var(--sp-3);flex:1;border:none;text-align:left;background:none;color:var(--lib-cream);}
+.rr-row.current{border-color:var(--accent);background:linear-gradient(97deg,var(--hall-wash),var(--surface-soft));}
+.rr-row:hover{border-color:var(--hall-muted);}
+.rr-select{padding:10px 0 10px var(--sp-3);flex:1;border:none;text-align:left;background:none;color:var(--ink);}
 .rr-select .rh-trunc{flex:1;}
 .rr-select .rh-trunc strong{font-size:var(--hall-font);}
 .rr-rating{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);}
-.rr-rating b{color:var(--lib-ink);background:var(--lib-parchment);border-radius:var(--r-pill);padding:2px 10px;font-size:var(--fs-sm);}
-.rr-rating strong{color:var(--lib-lemon);}
+.rr-rating b{color:var(--hall-link);background:var(--hall-wash);border-radius:var(--r-pill);padding:2px 10px;font-size:var(--fs-sm);}
+.rr-rating strong{color:var(--hall-link);}
 .rr-score{text-align:right;display:grid;line-height:1.35;font-variant-numeric:tabular-nums;}
-.rr-score strong{font-size:clamp(17px,1.42cqw,24px);letter-spacing:.03em;color:var(--lib-parchment);}
+.rr-score strong{font-size:clamp(17px,1.42cqw,24px);letter-spacing:.03em;color:var(--hall-muted);}
 .rh-slate.rr-detail{position:sticky;top:0;overflow:hidden;padding:0;}
 .rr-jacket{position:relative;isolation:isolate;min-height:clamp(118px,11cqw,218px);display:flex;align-items:end;}
 .rr-jacket div{padding:var(--sp-4);display:grid;gap:var(--sp-1);position:relative;min-width:0;color:var(--lib-cream);width:100%;
@@ -198,7 +198,7 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
 .rr-jacket strong{font-size:clamp(20px,1.85cqw,38px);text-overflow:ellipsis;overflow:hidden;white-space:nowrap;line-height:1.25;}
 .rr-data{padding:clamp(12px,1.3cqw,22px);display:grid;gap:var(--sp-2);}
 .rr-numbers{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2);font-variant-numeric:tabular-nums;}
-.rr-numbers b{font-size:clamp(22px,2.2cqw,43px);color:var(--lib-lemon);}
+.rr-numbers b{font-size:clamp(22px,2.2cqw,43px);color:var(--hall-link);}
 .rr-numbers span{font-weight:600;}
 .rr-numbers small{display:block;}
 .rr-trend svg{width:100%;display:block;height:clamp(36px,4.4cqw,86px);}
@@ -208,7 +208,7 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
  min-height:clamp(245px,25cqw,450px);border:1px solid var(--hall-edge);border-radius:var(--r-lg);}
 .rr-sunset{position:absolute;inset:0 0 0 18%;z-index:-2;}
 .rr-nothing::before{position:absolute;inset:0;background:linear-gradient(96deg,var(--lib-ink) 15%,var(--lib-mid) 36%,transparent 80%);content:'';z-index:-1;}
-.rr-nothing>div:last-child{display:grid;gap:var(--sp-3);width:min(78%,540px);padding:clamp(22px,3cqw,58px);text-shadow:0 1px 4px var(--lib-ink);}
+.rr-nothing>div:last-child{display:grid;gap:var(--sp-3);width:min(78%,540px);padding:clamp(22px,3cqw,58px);color:var(--rh-white);text-shadow:0 1px 4px var(--lib-ink);}
 .rr-nothing h3{font-size:clamp(18px,1.65cqw,30px);}
 .rr-nothing svg{color:var(--lib-lemon);}
 .rr-nothing p{color:var(--lib-cream);}

@@ -68,45 +68,45 @@ onBeforeUnmount(()=>dialog.value?.close());
 <style scoped>
 .rx-screen{
   width:min(515px,94vw);max-height:92vh;overflow:auto;margin:auto;
-  padding:0;background:var(--lib-ink);color:var(--lib-cream);border:1px solid var(--lib-parchment);
-  box-shadow:0 15px 96px color-mix(in srgb,var(--lib-ink) 57%,transparent);border-radius:var(--r-xl);
+  padding:0;background:var(--surface);color:var(--ink);border:1px solid var(--hall-muted);
+  box-shadow:var(--shadow-lg);border-radius:var(--r-xl);
   scrollbar-width:thin;overscroll-behavior:contain;
 }
-.rx-screen::backdrop{background:color-mix(in srgb,var(--lib-ink) 68%,transparent);}
+.rx-screen::backdrop{background:var(--glass-dark);}
 .rx-box{
-  --rx-rim:color-mix(in srgb,var(--lib-iris) 26%,transparent);
-  --rx-soft:color-mix(in srgb,var(--lib-cream) 79%,var(--lib-iris));
+  --rx-rim:var(--hall-edge);
+  --rx-soft:var(--hall-muted);
   display:grid;gap:var(--sp-3);padding:clamp(15px,2.15vw,27px);
-  background:radial-gradient(ellipse at 85% 0,color-mix(in srgb,var(--lib-iris) 31%,transparent),transparent 74%);
+  background:var(--hall-background);
 }
 .rx-box header,.rx-box footer,.rx-sum,.rx-milestone,.rx-purse,.rx-cover strong,.rx-bands b,.rx-box button,.rx-stamps{display:flex;align-items:center;gap:var(--sp-2);}
 .rx-box header,.rx-sum,.rx-milestone{justify-content:space-between;}
 .rx-box h3,.rx-box h4,.rx-box p{margin:0;}
 .rx-box h3{font-size:var(--fs-lg);line-height:1.25;overflow-wrap:anywhere;letter-spacing:.035em;}
-.rx-box h4{font-size:var(--fs-md);color:var(--lib-parchment);}
+.rx-box h4{font-size:var(--fs-md);color:var(--hall-muted);}
 .rx-box p,.rx-milestone{font-size:var(--fs-sm);line-height:1.56;color:var(--rx-soft);}
-.rx-box [role=alert]{color:var(--lib-coral);}
+.rx-box [role=alert]{color:var(--t-warn);}
 .rx-purse{font-size:var(--fs-sm);flex-shrink:0;}
 .rx-purse b,.rx-cover strong{font-size:var(--fs-lg);font-variant-numeric:tabular-nums;}
 .rx-purse svg,.rx-cover strong svg{width:24px;height:24px;}
 .rx-cover{display:grid;grid-template-columns:44% minmax(0,1fr);gap:var(--sp-4);align-items:center;padding-top:12px;border-top:1px solid var(--rx-rim);}
 .rx-cover div{display:grid;gap:var(--sp-1);}
 .rx-cover .rc-swatch{border-radius:var(--r-md);border:1px solid var(--rx-rim);}
-.rx-cover strong,.rx-sum{color:var(--lib-parchment);}
+.rx-cover strong,.rx-sum{color:var(--hall-muted);}
 .rx-sum{padding:10px 0;border-block:1px solid var(--rx-rim);}
-.rx-sum.rx-short b:last-child{color:var(--lib-coral);}
+.rx-sum.rx-short b:last-child{color:var(--t-warn);}
 .rx-bands{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--sp-2);}
-.rx-bands span{display:grid;text-align:center;gap:var(--sp-1);padding:8px 3px;font-size:var(--fs-sm);border-radius:var(--r-md);background:color-mix(in srgb,var(--lib-iris) 16%,transparent);}
+.rx-bands span{display:grid;text-align:center;gap:var(--sp-1);padding:8px 3px;font-size:var(--fs-sm);border-radius:var(--r-md);background:color-mix(in srgb,var(--accent) 16%,transparent);}
 .rx-bands b{justify-content:center;font-size:var(--fs-md);}
 .rx-bands svg{width:17px;height:17px;}
 .rx-milestone{padding:8px 0;border-top:1px solid var(--rx-rim);}
 .rx-stamps{gap:var(--sp-1);}
 .rx-stamps svg{opacity:.38;}
-.rx-stamps svg.full{opacity:1;color:var(--lib-parchment);}
+.rx-stamps svg.full{opacity:1;color:var(--hall-muted);}
 .rx-box footer{justify-content:center;}
-.rx-box button{appearance:none;cursor:pointer;justify-content:center;min-height:39px;flex:1;border-radius:var(--r-pill);font-size:var(--fs-md);font-weight:650;color:var(--lib-cream);background:transparent;border:1px solid var(--rx-rim);}
-.rx-box button[data-confirm-offer]{background:var(--lib-cream);color:var(--lib-charcoal);}
+.rx-box button{appearance:none;cursor:pointer;justify-content:center;min-height:39px;flex:1;border-radius:var(--r-pill);font-size:var(--fs-md);font-weight:650;color:var(--ink);background:transparent;border:1px solid var(--rx-rim);}
+.rx-box button[data-confirm-offer]{background:var(--hall-action);color:var(--on-accent);}
 .rx-box button:disabled{cursor:not-allowed;opacity:.52;}
-.rx-box button:focus-visible,.rx-box button:hover:not(:disabled){outline:2px solid var(--lib-parchment);outline-offset:1px;}
+.rx-box button:focus-visible,.rx-box button:hover:not(:disabled){outline:2px solid var(--hall-muted);outline-offset:1px;}
 @media(max-height:740px){.rx-box{padding:14px 20px;gap:var(--sp-2);}.rx-cover{grid-template-columns:35% 1fr;padding-top:8px;}.rx-cover .rc-swatch{max-height:75px;}}
 </style>

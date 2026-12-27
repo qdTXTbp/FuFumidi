@@ -147,16 +147,16 @@ function close(){
 .rws-density i{flex:1;min-width:0;background:var(--lib-lilac);border-radius:var(--r-sm);}
 .rws-density i.on,.rws-density:hover i.on{background:var(--lib-lemon);}
 .rws-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--rh-gap);}
-.rws-create{color:var(--lib-cream);background:var(--hall-glass);border:1px solid var(--hall-edge);border-radius:var(--r-lg);display:flex;align-items:center;
+.rws-create{color:var(--ink);background:var(--hall-glass);border:1px solid var(--hall-edge);border-radius:var(--r-lg);display:flex;align-items:center;
   padding:clamp(14px,1.45cqw,28px);gap:var(--sp-3);text-align:left;white-space:normal;transition:background .15s,border-color .15s;}
-.rws-create:hover,.rws-create:focus-visible{background:var(--lib-plum);border-color:var(--lib-honey);}
+.rws-create:hover,.rws-create:focus-visible{background:var(--hall-wash);border-color:var(--accent);}
 .rws-create b{font-size:clamp(16px,1.32cqw,22px);}
 .rws-create small{display:block;margin-top:5px;}
-.rws-medal{width:clamp(37px,3.72cqw,58px);aspect-ratio:1;display:grid;place-items:center;flex:none;border-radius:50%;background:var(--hall-ivory);color:var(--lib-tobacco);}
-.rws-create:nth-child(2) .rws-medal{background:var(--hall-ember);}
+.rws-medal{width:clamp(37px,3.72cqw,58px);aspect-ratio:1;display:grid;place-items:center;flex:none;border-radius:50%;background:var(--hall-wash);color:var(--hall-link);}
+.rws-create:nth-child(2) .rws-medal{background:var(--hall-action);color:var(--on-accent);}
 .rws-templates{margin-bottom:var(--sp-2);}
 .rws-empty{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-3);color:var(--hall-muted);padding:var(--sp-3) 0;border-top:1px solid var(--hall-edge);}
-.rws-empty button{color:var(--lib-lemon)!important;}
+.rws-empty button{color:var(--hall-link)!important;}
 @container rhythm (max-width:900px){
  .rws-about{width:82%;}
  .rws-create{display:grid;gap:var(--sp-2);align-content:start;}
@@ -170,4 +170,6 @@ function close(){
  .rws-create{display:flex;}
  .rws-about{width:100%;}
 }
+.rws-score .rws-about {color:var(--rh-white);}
+.rws-score .rh-eyebrow{color:var(--lib-cream);}
 </style>

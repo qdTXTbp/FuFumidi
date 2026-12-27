@@ -66,9 +66,9 @@ function pick(row) {
   </div>
 </template>
 <style scoped>
-.voices,.voice-panel,.voice-list { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
-.voice-bar,.voice-row,.voice-name { display:flex; align-items:center; gap:4px; min-width:0; }
-.voice-list { max-height:142px; overflow:auto; scrollbar-width:thin; gap:2px; }
+.voices,.voice-panel,.voice-list { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--sp-1); }
+.voice-bar,.voice-row,.voice-name { display:flex; align-items:center; gap:var(--sp-1); min-width:0; }
+.voice-list { max-height:142px; overflow:auto; scrollbar-width:thin; gap:var(--sp-1); }
 .voice-name { background:transparent; color:var(--ink); cursor:pointer; text-align:left; padding:6px; border-radius:var(--r-md); font-size:var(--fs-sm); flex:1; }
 .voice-name:hover { background:var(--surface-soft); }
 .voice-name:disabled { opacity:.65; cursor:default; }
