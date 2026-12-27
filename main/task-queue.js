@@ -104,6 +104,13 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         muscriptor_batch: '--batch-size',
         // 官方解码档位：worker 失败回退到命令行时也必须带上，否则用户选的采样档会静默失效
         muscriptor_decode: '--muscriptor-decode',
+        drum_review: '--drum-review',
+        onset_detail_ms: '--onset-detail-ms',
+        velocity_detail: '--velocity-detail',
+        silence_guard: '--silence-guard',
+        miros_precision: '--miros-precision',
+        miros_batch: '--miros-batch',
+        performance_bpm: '--performance-bpm',
       };
       for (const [k, flag] of Object.entries(map)) {
         if (cfg[k] !== undefined && cfg[k] !== null) args.push(flag, String(cfg[k]));

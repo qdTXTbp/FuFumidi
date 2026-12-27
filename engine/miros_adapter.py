@@ -119,12 +119,34 @@ def _fault(error):
         k in str(error).lower() for k in ("cublas", "cudnn", "bfloat16", "sm capability")) else "")
 
 
-def batches(torch, model, segments, requested, log=None):
+def _predict(torch, model, chunk, use_bf16):
+    # MusicFM uses is_flash to select the encoder at construction, then uses
+    # that flag again to cast its STFT input even without AMP. The latter
+    # breaks FP32 on CPU and CUDA. Only change the instance during inference.
+    encoder = getattr(model, "encoder", None)
+    restore = not use_bf16 and getattr(encoder, "is_flash", False)
+    if restore:
+        encoder.is_flash = False
+    try:
+        amp = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
+        with torch.inference_mode(), amp:
+            pred = model.inference(chunk, None).detach().cpu().numpy()
+        if len(pred) != len(chunk):
+            raise ValueError("MIROS 返回的分段数量与输入不一致")
+        return pred
+    finally:
+        if restore:
+            encoder.is_flash = True
+
+
+def batches(torch, model, segments, requested, log=None, *, precision="auto", batch_cap=0):
     """Yield (completed, predictions). A failed batch never advances the cursor."""
     budget = engine_memory.current()
     device = engine_memory.safe_device(requested)
     fallback = "memory_budget" if device != requested else None
     batch = max(1, min(8, int(budget.batch)))
+    if batch_cap:
+        batch = min(batch, max(1, int(batch_cap)))
     if device == "cuda":
         if budget.total:
             weights = sum(p.numel() * p.element_size() for p in model.parameters()) // engine_memory.MIB
@@ -143,7 +165,7 @@ def batches(torch, model, segments, requested, log=None):
                 _clear(torch)
     if fallback:
         batch = 1
-    use_bf16 = device == "cuda" and _native_bf16(torch)
+    use_bf16 = device == "cuda" and precision != "fp32" and _native_bf16(torch)
     if log:
         if fallback:
             log("[MIROS] 显存预算或设备限制，使用 CPU 逐段转录")
@@ -154,9 +176,7 @@ def batches(torch, model, segments, requested, log=None):
         stop = min(total, offset + batch)
         error = ""
         try:
-            amp = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else nullcontext()
-            with torch.inference_mode(), amp:
-                pred = model.inference(segments[offset:stop].to(device), None).detach().cpu().numpy()
+            pred = _predict(torch, model, segments[offset:stop].to(device), use_bf16)
         except RuntimeError as exc:
             error = _fault(exc)
             if device != "cuda" or not error:

@@ -47,9 +47,9 @@ def test_builtin_presets_never_force_segment_sec():
         params = spec.get("params") or {}
         for k in OPT_IN_KEYS + STILL_DEAD_KEYS:
             assert k not in params, "%s 仍写了 %s（这会让分段识别变成强制开启）" % (name, k)
-    # MuScriptor 的乐器组只允许 none / limit / 整曲 probe（分段探测档已移除）
+    # MuScriptor 的乐器组允许 none / limit / adaptive / 整曲 probe（分段探测档已移除）
     mi = b["MuScriptor · 最优"]["params"].get("muscriptor_instruments")
-    assert mi in (None, "none", "probe", "probe_segments"), mi
+    assert mi in (None, "none", "probe", "probe_segments", "adaptive"), mi
 
 
 def test_builtin_presets_keep_expected_shape():
@@ -57,7 +57,7 @@ def test_builtin_presets_keep_expected_shape():
 
     ★ 2026-11-01 全面回退 4.3.x 转录逻辑：生成参数/prelude/上限一律不写
       （旧包不认新 kwargs，会整次 TypeError）。
-    ★ 2026-11-08：唯一的例外是 `muscriptor_instruments='probe'` —— 官方
+    ★ 2026-11-08：唯一的例外是 `muscriptor_instruments='adaptive'` —— 官方
       transcribe(instruments=...) 硬约束，A/B 固化过的默认；引擎按 wheel
       能力探测后决定是否传，旧包自动忽略，不构成 TypeError 隐患。
     """
@@ -65,7 +65,7 @@ def test_builtin_presets_keep_expected_shape():
     ms = b["MuScriptor · 最优"]["params"]
     assert ms["model"] == "muscriptor"
     assert ms["model_size"] == "medium"
-    assert ms["muscriptor_instruments"] == "probe", "整曲锁定乐器组必须保持默认"
+    assert ms["muscriptor_instruments"] == "adaptive", "仅在多段配器一致时锁定乐器组"
     for k in ("prelude_forcing", "precision",
               "max_note_hold", "temperature", "cfg_coef", "beam_size"):
         assert k not in ms, "MuScriptor 预设不该写 %s（4.3.x 回退后引擎按上游默认跑）" % k

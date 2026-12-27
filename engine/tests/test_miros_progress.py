@@ -71,6 +71,9 @@ def _fake_upstream(frames, n_seg, out_midi):
     calls = {"pause_checked": 0}
 
     class _Ns:
+        def __init__(self, count):
+            self.count = count
+
         def detach(self):
             return self
 
@@ -80,7 +83,7 @@ def _fake_upstream(frames, n_seg, out_midi):
         def numpy(self):
             import numpy as np
             # (B, C, L)：C 必须 >= 模型的解码通道数（桩里是 2）
-            return np.zeros((1, 2, 4), dtype="float32")
+            return np.zeros((self.count, 2, 4), dtype="float32")
 
     class _Model:
         audio_cfg = {"input_frames": frames, "sample_rate": 16000}
@@ -95,7 +98,7 @@ def _fake_upstream(frames, n_seg, out_midi):
         def inference(self, x, task_tokens=None):
             calls["inference"] = calls.get("inference", 0) + 1
             assert task_tokens is None
-            return _Ns()
+            return _Ns(len(x))
 
     mt = types.ModuleType("fake_transcribe")
     mt.load_model_checkpoint = lambda args: _Model()

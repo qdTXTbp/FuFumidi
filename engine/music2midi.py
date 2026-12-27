@@ -202,6 +202,18 @@ def _resolve_params(args, mode):
     # 官方解码档位（2026-11-10）：greedy = 官方 Quickstart 默认，不加任何 kwargs；
     # sample = 官方 use_sampling=True + temperature=0.9，实测能补上逐块漏掉的鼓点。
     # 只认这两个白名单值，别的值一律当默认处理，避免旧配置把怪值带进上游。
+    if mode == "universal" and p.get("model") in ("muscriptor", "miros"):
+        for key, low, high in (("velocity_detail", 0, 100), ("onset_detail_ms", 0, 40),
+                               ("silence_guard", 0, 1), ("miros_batch", 0, 8),
+                               ("performance_bpm", 0, 240)):
+            value = getattr(args, key, None)
+            if value is not None:
+                p[key] = min(high, max(low, int(value)))
+        for key, choices in (("drum_review", ("off", "gaps", "full")),
+                             ("miros_precision", ("auto", "fp32"))):
+            value = getattr(args, key, None)
+            if value in choices:
+                p[key] = value
     _md = getattr(args, "muscriptor_decode", None)
     if _md in ("greedy", "sample"): p["muscriptor_decode"] = str(_md)
     # 音频标签模型 / 自动探测（分段）：CLI 与 worker 两条路径都必须进 params，
@@ -526,6 +538,13 @@ def build_parser():
                    help="[muscriptor] 乐器组硬约束：逗号分隔的组名（voice / acoustic_piano /"
                         " clean_electric_guitar / synth_lead / flutes / organ / drums …，"
                         "见 muscriptor list-instruments）。不传=不限定，模型自由判定")
+    g.add_argument("--drum-review", type=str, default=None)
+    g.add_argument("--onset-detail-ms", type=int, default=None)
+    g.add_argument("--velocity-detail", type=int, default=None)
+    g.add_argument("--silence-guard", type=int, default=None)
+    g.add_argument("--miros-precision", type=str, default=None)
+    g.add_argument("--miros-batch", type=int, default=None)
+    g.add_argument("--performance-bpm", type=int, default=None)
     g.add_argument("--muscriptor-decode", dest="muscriptor_decode", default=None,
                    choices=("greedy", "sample"),
                    help="[muscriptor] 官方解码档位：greedy=官方默认贪心（可复现）；"
@@ -635,6 +654,13 @@ def cmd_worker():
                 # 模型仍会自由改判乐器（甩葱歌那类「同一旋律换音色」的根因）。
                 muscriptor_instruments=req.get('muscriptor_instruments'),
                 # 官方解码档位：serve 常驻会话路径同样要带，漏了界面选的采样档会静默失效
+                drum_review=req.get('drum_review'),
+                onset_detail_ms=req.get('onset_detail_ms'),
+                velocity_detail=req.get('velocity_detail'),
+                silence_guard=req.get('silence_guard'),
+                miros_precision=req.get('miros_precision'),
+                miros_batch=req.get('miros_batch'),
+                performance_bpm=req.get('performance_bpm'),
                 muscriptor_decode=req.get('muscriptor_decode'),
                 probe_segment_sec=req.get('probe_segment_sec'),
                 audio_tagger=req.get('audio_tagger'),

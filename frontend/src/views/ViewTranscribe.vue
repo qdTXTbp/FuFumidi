@@ -19,6 +19,7 @@ import { clamp, esc, fmtTime } from '../core/util.js';
 import { t } from '../core/i18n.js';
 import { playDoneChime } from '../core/sfx.js';
 import NumSlider from '../components/NumSlider.vue';
+import { fidelityDefaults, normalizeFidelity, fidelityOptions, canReviewDrums } from '../core/transcribe-fidelity.js';
 import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
 
 const app = useAppStore();
@@ -57,7 +58,12 @@ const msSize = ref('medium');            // MuScriptor 规格：small | medium |
 // 'none' = 官方自动识别；逗号分隔组名 = 手动硬约束。
 // 6.4.8 回退时把这一项连同其它补丁一起删了，于是模型逐 5 秒块自由改判乐器，
 // 用户报「同一段旋律突然换音色、鼓点断断续续」——这里按 A/B 固化过的默认恢复。
-const msInstruments = ref('probe');
+const msInstruments = ref('adaptive');
+const detail = reactive(fidelityDefaults());
+function detailPayload() {
+  return fidelityOptions(umodel.value, detail, msInstruments.value, msDecode.value,
+    autoBpm.value ? null : exportTempo.value);
+}
 /* ★ 2026-11-13 用户反馈「6.6.0 的限定乐器用不懂了」：旧界面要手打
    drums,acoustic_piano 这类英文 ID，普通用户根本不知道有哪些合法组名；
    而「清空（自动识别）」把值设成 'none' 会直接跳档、整个输入区收起来，
@@ -94,7 +100,7 @@ const MS_GROUPS_ALL = [
   'bassoon', 'clarinet', 'flutes', 'synth_lead', 'synth_pad', 'drums',
 ];
 const msMoreGroups = ref(false);
-const msManual = computed(() => msInstruments.value !== 'probe' && msInstruments.value !== 'none');
+const msManual = computed(() => !['adaptive', 'probe', 'none'].includes(msInstruments.value));
 const msSelected = computed(() => msManual.value
   ? String(msInstruments.value || '').split(',').map(s => s.trim()).filter(Boolean)
   : []);
@@ -704,10 +710,8 @@ const WEB_BUILTIN_PRESETS = () => {
       model: 'miros' } },
     { name: 'MuScriptor · 最优', mode: 'universal', params: { ...basic,
       model: 'muscriptor', model_size: 'medium',
-      // ★ 2026-11-07 回退成官方裸调用；2026-11-08 恢复唯一有效的官方杠杆：
-      //   整曲锁定乐器组（2026-10-18 A/B：音色切换 5→0、F1 0.49→0.77）。
-      //   注意它不是「模型外的补丁层」——只是官方 transcribe(instruments=...) 参数。
-      muscriptor_instruments: 'probe',
+
+      muscriptor_instruments: 'adaptive',
       } },
     { name: '钢琴 · 最优', mode: 'piano', params: { ...piano, model: 'piano_pt' } },
     { name: 'Aria-AMT · 最优', mode: 'piano', params: { ...piano, model: 'aria' } },
@@ -1413,8 +1417,8 @@ function collectPresetParams() {
       p.suppress_octaves = suppressOctaves.value;
       p.basic_device = basicDevice.value;
     }
-    // ★ MuScriptor 只传模型规格 + 两个官方可选参数（乐器组硬约束 / 解码方式）；
-    //   其余全走官方默认值。解码默认 'greedy' 与官方 Quickstart 完全一致。
+    Object.assign(p, detailPayload());
+
     if (umodel.value === 'muscriptor') {
       p.model_size = msSize.value;
       p.muscriptor_decode = msDecode.value;
@@ -1457,8 +1461,9 @@ function applyPresetParams(p, opts) {
   }
   if (!keep && has('model_size') && ['small', 'medium', 'large'].indexOf(pr.model_size) >= 0) msSize.value = pr.model_size;
   // 官方乐器组硬约束：老预设/旧队列没有这个键时回到 A/B 固化的默认 probe
-  if (has('muscriptor_instruments')) msInstruments.value = String(pr.muscriptor_instruments || 'probe');
-  else if (!keep && umodel.value === 'muscriptor') msInstruments.value = 'probe';
+  if (mode.value === 'universal') Object.assign(detail, normalizeFidelity(pr));
+  if (has('muscriptor_instruments')) msInstruments.value = String(pr.muscriptor_instruments || 'adaptive');
+  else if (!keep && umodel.value === 'muscriptor') msInstruments.value = 'adaptive';
   // 解码档：老预设/旧队列没有这个键时回到官方默认贪心（不擅自改用户已有任务的行为）
   if (has('muscriptor_decode') && ['greedy', 'sample'].indexOf(pr.muscriptor_decode) >= 0) msDecode.value = pr.muscriptor_decode;
   else if (!keep && umodel.value === 'muscriptor') msDecode.value = 'greedy';
@@ -1660,6 +1665,7 @@ function collectParams() {
   }
   if (mode.value === 'universal') {
     cfg.model = umodel.value;
+    Object.assign(cfg, detailPayload());
     // 低音增强（basic 子模型）：melodia trick 会额外强化主旋律、相对压制伴奏声部，
     // 旋律密集时低音容易被吞；关闭后低音声部保留更完整。下限 40Hz 过滤次声噪声。
     // ★ 2026-10-14：只设 no_melodia。原先这里顺带 `cfg.min_freq = 40`，
@@ -1668,9 +1674,7 @@ function collectParams() {
       cfg.no_melodia = true;
     }
     if (umodel.value === 'muscriptor') {
-      // ★ 2026-11-07 整体回退：MuScriptor 只传模型规格，其余一律用上游默认值。
-      // ★ 2026-11-08：恢复官方 instruments= 硬约束（默认留空 = 官方自动识别）。
-      // ★ 2026-11-10：加官方解码档位（默认 greedy，不改现有行为）。
+
       cfg.model_size = msSize.value;
       cfg.muscriptor_decode = msDecode.value;
       // ★ 2026-11-13：始终显式传值。留空时若不传这个键，引擎会把 None 解释成
@@ -2412,10 +2416,10 @@ onBeforeUnmount(() => {
       <div v-if="mode === 'universal'" class="tr-submodels">
         <div class="fb-label">{{ t('通用模型') }}</div>
         <div class="fu-ctl tr-pills">
-          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'basic' }" @click="umodel = 'basic'">{{ t('Basic Pitch · 内置兜底') }}<i v-if="modelInstalled('basic') !== null" class="fu-badge ms-badge" :class="modelInstalled('basic') ? 'ok' : 'miss'">{{ modelInstalled('basic') ? t('已下载') : t('未下载') }}</i></button>
-          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'muscriptor' }" @click="umodel = 'muscriptor'">MuScriptor<i v-if="currentModelInstalled() !== null" class="fu-badge ms-badge" :class="currentModelInstalled() ? 'ok' : 'miss'">{{ currentModelInstalled() ? t('已下载') : t('未下载') }}</i></button>
-          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'yourmt3' }" @click="umodel = 'yourmt3'">YourMT3+<i v-if="modelInstalled('yourmt3') !== null" class="fu-badge ms-badge" :class="modelInstalled('yourmt3') ? 'ok' : 'miss'">{{ modelInstalled('yourmt3') ? t('已下载') : t('未下载') }}</i></button>
-          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'miros' }" @click="umodel = 'miros'">MIROS<i v-if="modelInstalled('miros') !== null" class="fu-badge ms-badge" :class="modelInstalled('miros') ? 'ok' : 'miss'">{{ modelInstalled('miros') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'basic' }" @click="umodel = 'basic'">Basic Pitch<i v-if="modelInstalled('basic') === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'muscriptor' }" @click="umodel = 'muscriptor'">MuScriptor<i v-if="currentModelInstalled() === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'yourmt3' }" @click="umodel = 'yourmt3'">YourMT3+<i v-if="modelInstalled('yourmt3') === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: umodel === 'miros' }" @click="umodel = 'miros'">MIROS<i v-if="modelInstalled('miros') === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
         </div>
         <div v-if="umodel === 'basic'" class="tr-queues" data-guide="basic-device">
           <span class="muted small">{{ t('推理设备') }}</span>
@@ -2426,15 +2430,16 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <div v-if="umodel === 'muscriptor'" class="fu-ctl tr-pills">
-          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'small' }" @click="msSize = 'small'">Small · 100M<i v-if="modelInstalled('muscriptor_small') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_small') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_small') ? t('已下载') : t('未下载') }}</i></button>
-          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'medium' }" @click="msSize = 'medium'">{{ t('Medium · 300M（推荐）') }}<i v-if="modelInstalled('muscriptor_medium') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_medium') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_medium') ? t('已下载') : t('未下载') }}</i></button>
-          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'large' }" @click="msSize = 'large'">Large · 1.3B<i v-if="modelInstalled('muscriptor_large') !== null" class="fu-badge ms-badge" :class="modelInstalled('muscriptor_large') ? 'ok' : 'miss'">{{ modelInstalled('muscriptor_large') ? t('已下载') : t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'small' }" @click="msSize = 'small'">Small · 100M<i v-if="modelInstalled('muscriptor_small') === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'medium' }" @click="msSize = 'medium'">Medium · 300M<i v-if="modelInstalled('muscriptor_medium') === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
+          <button class="fu-ctl tr-pill" :class="{ active: msSize === 'large' }" @click="msSize = 'large'">Large · 1.3B<i v-if="modelInstalled('muscriptor_large') === false" class="fu-badge ms-badge miss">{{ t('未下载') }}</i></button>
         </div>
         <div v-if="umodel === 'muscriptor'" class="tr-ms-instruments">
           <div class="fu-ctl tr-pills">
-            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'probe' }" @click="msInstruments = 'probe'">{{ t('自动锁定（音色稳定 · 默认）') }}</button>
-            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'none' }" @click="msInstruments = 'none'">{{ t('不限定（官方自动识别）') }}</button>
-            <button class="fu-ctl tr-pill" :class="{ active: msManual }" @click="msInstruments = ''; msMoreGroups = false">{{ t('手动限定（点选乐器）') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'adaptive' }" @click="msInstruments = 'adaptive'">{{ t('自适应') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'probe' }" @click="msInstruments = 'probe'">{{ t('锁定配器') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msInstruments === 'none' }" @click="msInstruments = 'none'">{{ t('自由识别') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msManual }" @click="msInstruments = ''; msMoreGroups = false">{{ t('手选乐器') }}</button>
           </div>
           <template v-if="msManual">
             <div class="fu-ctl tr-pills">
@@ -2450,29 +2455,24 @@ onBeforeUnmount(() => {
             </div>
             <input class="text-input" v-model="msInstruments"
                    :placeholder="t('限定乐器组（留空 = 官方自动识别），例：drums,acoustic_piano,electric_bass')">
-            <div v-if="msSelected.length" class="tr-perf-hint">{{ t('已选：') }}{{ msSelected.map(msGroupLabel).join('、') }}</div>
-            <div v-else class="tr-perf-hint tr-warn">{{ t('还没选乐器组：现在等同「不限定（官方自动识别）」。点上面的中文标签即可添加，带人声的歌请务必勾「人声」。') }}</div>
+
             <div class="fu-ctl tr-pills">
               <button class="fu-ctl tr-pill" @click="msInstruments = 'voice,drums,acoustic_piano,acoustic_guitar,clean_electric_guitar,electric_bass'">{{ t('人声 + 伴奏（带唱的歌）') }}</button>
               <button class="fu-ctl tr-pill" @click="msInstruments = 'drums,acoustic_piano,acoustic_guitar,clean_electric_guitar,electric_bass,voice'">{{ t('常用编制 + 鼓') }}</button>
               <button class="fu-ctl tr-pill" @click="msInstruments = 'drums,acoustic_piano'">{{ t('钢琴 + 鼓') }}</button>
             </div>
-            <div class="tr-perf-hint">{{ t('官方硬约束：填了之后整首只允许这些乐器组，可压住跨块换音色、鼓组时有时无；名字用官方 ID（drums / acoustic_piano / voice / electric_bass …）。留空仍是官方自动识别，条件生成可能降质，请只选曲中确实有的乐器。') }}</div>
+
           </template>
-          <div v-else-if="msInstruments === 'probe'" class="tr-perf-hint">{{ t('官方硬约束：整曲锁定乐器组后不再逐 5 秒块改判，可压住跨块换音色、鼓点断续；A/B 实测音色切换 5→0、F1 0.49→0.77。代价是多跑约 1 分钟预分析（CPU 更久），且探测没听到的长尾乐器会被挡住，这类曲子可切「不限定」。') }} {{ t('带人声的歌如果人声断断续续，多半是人声没被探测到：请切「不限定」，或用「手动限定」勾上「人声」。') }}</div>
-          <div v-else class="tr-perf-hint">{{ t('官方自动识别：模型逐 5 秒块自由判定乐器，人声与长尾乐器不会被挡住，但同一段旋律可能突然换音色。') }}</div>
+
         </div>
         <div v-if="umodel === 'muscriptor'" class="tr-ms-instruments">
           <div class="fu-ctl tr-pills">
-            <button class="fu-ctl tr-pill" :class="{ active: msDecode === 'greedy' }" @click="msDecode = 'greedy'">{{ t('稳定优先（官方默认贪心）') }}</button>
-            <button class="fu-ctl tr-pill" :class="{ active: msDecode === 'sample' }" @click="msDecode = 'sample'">{{ t('补足鼓点（采样 0.9）') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msDecode === 'greedy' }" @click="msDecode = 'greedy'">{{ t('稳定解码') }}</button>
+            <button class="fu-ctl tr-pill" :class="{ active: msDecode === 'sample' }" @click="msDecode = 'sample'">{{ t('采样解码') }}</button>
           </div>
-          <div class="tr-perf-hint">{{ t('官方解码参数：采样档实测可补上逐块漏掉的鼓点、并让镲片偏多的程度略降（空鼓块 2→0、镲 75%→70%），耗时基本不变。代价是每次转录结果略有不同、不可复现；默认贪心与官方 Quickstart 完全一致。') }}</div>
+
         </div>
-        <div class="tr-perf-hint" v-if="umodel === 'muscriptor'">{{ t('未下载时请到资源中心 → 模型文件 按规格下载') }}</div>
-        <div class="tr-perf-hint tr-warn" v-if="umodel === 'muscriptor' && msSize === 'large'">{{ t('Large 1.3B 是离线转录里最慢的一档：5 秒一段串行生成，3 分钟音频可能等十几到几十分钟；追求速度建议 Medium 300M，质量优先再选 Large。') }}</div>
-        <div class="tr-perf-hint" v-if="umodel === 'yourmt3'">{{ t('YourMT3+ 需先到资源中心下载运行时+权重（约 400 MB）') }}</div>
-        <div class="tr-perf-hint" v-if="umodel === 'miros'">{{ t('MIROS 需先到资源中心下载运行时+权重（约 6 GB）') }}</div>
+
       </div>
 
       <!-- 钢琴子模型：piano-transcription / Aria-AMT / Transkun -->
@@ -2484,7 +2484,7 @@ onBeforeUnmount(() => {
           <button class="fu-ctl tr-pill" :class="{ active: pmodel === 'transkun' }" @click="pmodel = 'transkun'">Transkun<i v-if="modelInstalled('transkun') !== null" class="fu-badge ms-badge" :class="modelInstalled('transkun') ? 'ok' : 'miss'">{{ modelInstalled('transkun') ? t('已下载') : t('未下载') }}</i></button>
           <button class="fu-ctl tr-pill" :class="{ active: pmodel === 'hft' }" @click="pmodel = 'hft'">hFT-Transformer<i v-if="modelInstalled('hft_transformer') !== null" class="fu-badge ms-badge" :class="modelInstalled('hft_transformer') ? 'ok' : 'miss'">{{ modelInstalled('hft_transformer') ? t('已下载') : t('未下载') }}</i></button>
         </div>
-        <div class="tr-perf-hint" v-if="pmodel !== 'piano_pt'">{{ t('Aria-AMT / Transkun / hFT 需先到资源中心安装对应模型') }}</div>
+
         <div class="tr-perf-hint tr-warn" v-if="pmodel === 'aria' && !cudaReady">{{ t('当前没有可用的 CUDA（需 NVIDIA 显卡 + 已安装的 CUDA 加速包）。Aria-AMT 会报「CUDA device not found」——改用 piano-transcription 或 Transkun 可以正常转录。') }}</div>
       </div>
 
@@ -2650,17 +2650,61 @@ onBeforeUnmount(() => {
           <button class="fu-ctl tr-pill" :class="{ active: perf === 'balanced' }" @click="selectPerf('balanced')">{{ t('均衡') }}</button>
           <button class="fu-ctl tr-pill" :class="{ active: perf === 'fast' }" @click="selectPerf('fast')">{{ t('低配省资源') }}</button>
         </div>
-        <div class="tr-perf-desc">{{ PERF_DESC() }}</div>
-        <div v-if="perfHint" class="tr-perf-hint">{{ perfHint }}</div>
+
       </div>
 
       <div v-if="mode !== 'separate'" class="tr-adv" :class="{ open: advOpen }" data-guide="adv-panel">
-        <button type="button" class="tr-adv-head" :aria-expanded="advOpen ? 'true' : 'false'" @click="advOpen = !advOpen">{{ t('高级参数') }}<span class="adv-cnt">{{ t('阈值 · 踏板 · 模型选项') }}</span><span class="adv-arr" :class="{ open: advOpen }">▾</span></button>
+        <button type="button" class="tr-adv-head" :aria-expanded="advOpen ? 'true' : 'false'" @click="advOpen = !advOpen">{{ t('高级参数') }}<span class="adv-arr" :class="{ open: advOpen }">▾</span></button>
         <div class="tr-adv-body">
         <div class="tr-adv-inner">
         <div class="tr-params">
           <!-- WP1-5：原来这里只是两段注释，用户看不到分组。折叠区结构不变，只加可见的分组标题。 -->
-          <div class="tr-group">{{ t('质量组（影响识别与导出结果）') }}</div>
+          <template v-if="mode === 'universal' && ['muscriptor', 'miros'].includes(umodel)">
+            <div class="tr-group">{{ t('原音还原') }}</div>
+            <div class="tr-slider">
+              <label>{{ t('力度跟随') }}<b>{{ detail.velocity_detail }}%</b></label>
+              <NumSlider v-model="detail.velocity_detail" :min="0" :max="100" :step="1"/>
+            </div>
+            <div class="tr-slider">
+              <label>{{ t('起音微调上限') }}<b>{{ detail.onset_detail_ms ? detail.onset_detail_ms+' ms' : t('关闭') }}</b></label>
+              <NumSlider v-model="detail.onset_detail_ms" :min="0" :max="40" :step="5"/>
+            </div>
+            <div class="tr-switch"><label><span><b>{{ t('剔除静音区误音') }}</b></span>
+              <input type="checkbox" v-model="detail.silence_guard" :true-value="1" :false-value="0">
+            </label></div>
+            <template v-if="umodel === 'muscriptor'">
+              <div v-if="canReviewDrums(msInstruments)" class="tr-switch"><label>
+                <span><b>{{ t('鼓点复核') }}</b></span>
+                <select v-model="detail.drum_review" class="select-input">
+                  <option value="off">{{ t('关闭') }}</option>
+                  <option value="gaps">{{ t('仅疑似断层') }}</option>
+                  <option value="full">{{ t('整曲复核') }}</option>
+                </select>
+              </label></div>
+              <div v-if="msInstruments === 'adaptive'" class="tr-slider">
+                <label>{{ t('配器分析窗口') }}<b>{{ detail.probe_segment_sec }} s</b></label>
+                <NumSlider v-model="detail.probe_segment_sec" :min="5" :max="20" :step="1"/>
+              </div>
+              <div v-if="msDecode === 'sample'" class="tr-slider">
+                <label>{{ t('采样温度') }}<b>{{ detail.temperature.toFixed(2) }}</b></label>
+                <NumSlider v-model="detail.temperature" :min=".1" :max="1.2" :step=".05"/>
+              </div>
+            </template>
+            <template v-else>
+              <div class="tr-switch"><label>
+                <span><b>{{ t('计算精度') }}</b></span>
+                <select class="select-input" v-model="detail.miros_precision">
+                  <option value="auto">{{ t('自动') }}</option><option value="fp32">FP32</option>
+                </select>
+              </label></div>
+              <div class="tr-slider">
+                <label>{{ t('每批分段上限') }}<b>{{ detail.miros_batch || t('自动') }}</b></label>
+                <NumSlider v-model="detail.miros_batch" :min="0" :max="8" :step="1"/>
+              </div>
+            </template>
+          </template>
+          <template v-if="mode === 'piano' || (mode === 'universal' && umodel === 'basic')">
+          <div class="tr-group">{{ t('音符识别') }}</div>
           <div class="tr-slider">
             <label>{{ t('起音阈值') }}<b>{{ onset.toFixed(2) }}</b></label>
             <NumSlider v-model="onset" :min="0" :max="1" :step="0.01" />
@@ -2676,7 +2720,7 @@ onBeforeUnmount(() => {
                  实测 30 秒样例 71 → 8037 个音符、3 分钟样例 47967 个 / 517 秒。 -->
 
           </div>
-
+          </template>
           <div class="tr-switch" v-if="mode !== 'separate'" data-guide="memory-mode">
             <label>
               <span><b>{{ t('显存策略') }}</b></span>
@@ -2691,7 +2735,7 @@ onBeforeUnmount(() => {
           <p v-if="mode !== 'separate' && vramPlan" class="small muted" data-vram-plan>
             {{ t('预计分配上限') }} {{ vramPlan.limit_mb }} MiB
             <span v-if="currModelKey().includes('miros')"> · MIROS {{ t('每批分段上限') }} {{ vramPlan.miros_batch }}</span>
-            <br>{{ t('启动任务时会按可用显存重新计算，驱动和其他程序另计。') }}
+
           </p>
 
           <div class="tr-switch" v-if="mode !== 'separate'" data-guide="denoise-mode">
@@ -2719,7 +2763,7 @@ onBeforeUnmount(() => {
             <label><span><b>{{ t('多条弯音曲线') }}</b></span><input type="checkbox" v-model="pitchBends"></label>
           </div>
           <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
-            <label><span><b>{{ t('减少八度误音') }}</b><small>{{ t('滤除与低音同时出现的弱高八度音。需要保留八度齐奏时请关闭。') }}</small></span><input type="checkbox" v-model="suppressOctaves"></label>
+            <label><span><b>{{ t('减少八度误音') }}</b></span><input type="checkbox" v-model="suppressOctaves"></label>
           </div>
           <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
             <label><span><b>{{ t('低音增强') }}</b></span><input type="checkbox" v-model="bassBoost"></label>
@@ -2765,7 +2809,6 @@ onBeforeUnmount(() => {
                结论是负面的（12 dB 素材假音符 1 → 14（谱减法）/ 39（去噪模型）；6 dB 素材 16 → 16 / 50），
                所以不在这里摆一个"看起来能救、实测反而更糟"的开关 —— 这是用户明确要防的那类选项。
                要降噪请走「音频处理」：那里能先听效果再决定要不要拿去转录。 -->
-
 
           <!-- 电平统一：恒定开启，所以不再做成开关（做成开关就等于又造一个"可能没作用"的选项）。 -->
 
