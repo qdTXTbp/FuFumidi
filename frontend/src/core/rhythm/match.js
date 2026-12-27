@@ -29,7 +29,9 @@ export async function matchReplay(value,library={}) {
   if(music.key!==musicKey)throw Error('mismatch');
   const candidates=[];
   if(replay.origin==='auto'){
-    const chart=await autoChart(music,options);
+    if(replay.version!==1&&replay.version!==2)throw Error('badReplay');
+    const chart=await autoChart(music,options,undefined,replay.version);
+    if(chart.version!==replay.version)throw Error('badReplay');
     if(official)chart.scene=official.scene;
     candidates.push({chart});
   }
