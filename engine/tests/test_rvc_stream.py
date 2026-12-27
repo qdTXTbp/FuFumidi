@@ -126,6 +126,50 @@ def test_model_rounding_does_not_insert_internal_silence(tmp_path):
         audio_stream.stream_convert(src, src, 16000, 5, None, None)
 
 
+def test_empty_windows_skip_pitch_inference_and_keep_source_clock(tmp_path):
+    source, target = tmp_path / '静音 输入.wav', tmp_path / '静音 输出.wav'
+    frames = 44100 * 4 + 975
+    sf.write(source, np.zeros((frames, 2)), 44100)
+    progress = []
+    parts, length = audio_stream.stream_convert(
+        source, target, 32000, 1, lambda audio: pytest.fail('F0 on silence'),
+        lambda pct, _: progress.append(pct))
+    data, rate = sf.read(target)
+    assert parts > 1 and rate == 32000
+    assert len(data) == length == (frames * rate + 44099) // 44100
+    assert not data.any() and progress[-1] == 94
+
+
+def test_silent_padding_and_gap_remove_synth_bias_but_keep_quiet_audio(tmp_path):
+    source, target = tmp_path / 'source.wav', tmp_path / 'target.wav'
+    audio = np.full(16000 * 3, 1e-7, dtype='float32')
+    audio[:3200] = audio[12000:26000] = audio[44800:] = 0
+    audio[34000:34800] = 0  # 50 ms dropout, shorter than the rest threshold
+    sf.write(source, audio, 16000, subtype='FLOAT')
+    audio_stream.stream_convert(source, target, 32000, 1,
+                                lambda x: np.full(len(x)*2, .25), lambda *_: None)
+    converted = sf.read(target)[0]
+    assert not converted[:6000].any() and not converted[90000:].any()
+    assert not converted[24400:51600].any()
+    assert np.all(converted[6600:24000] == .25)
+    assert np.all(converted[52000:89200] == .25)
+    assert np.max(np.abs(np.diff(converted))) < .002
+
+
+def test_cancel_after_first_take_preserves_previous_file(tmp_path):
+    source, target = _tone(tmp_path), tmp_path / 'prior.wav'
+    target.write_bytes(b'prior')
+
+    def cancel(percent, stage):
+        if stage == '合成':
+            raise InterruptedError('cancelled')
+
+    with pytest.raises(InterruptedError, match='cancelled'):
+        audio_stream.stream_convert(source, target, 16000, 5, lambda audio: audio, cancel)
+    assert target.read_bytes() == b'prior'
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
 def test_truncated_prediction_does_not_replace_previous_take_with_silent_tail(tmp_path):
     src = _tone(tmp_path, seconds=2)
     dst = tmp_path / 'previous.wav'
