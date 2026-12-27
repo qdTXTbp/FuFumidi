@@ -7,6 +7,8 @@ import { FORMANT_BANKS } from '../../core/vocal_edition.js';
 import { t } from '../../core/i18n.js';
 import { bridge } from '../../api';
 import Icon from '../Icon.vue';
+import OpenUtauSinger from './OpenUtauSinger.vue';
+import { starterVowel } from '../../core/openutau_lyrics.js';
 
 const props = defineProps({ compact: Boolean, embedded: Boolean });
 const emit = defineEmits(['manage', 'selected', 'template']);
@@ -50,9 +52,9 @@ async function audition(voice, neural = false) {
     if (!bridge) throw new Error(t('桌面版不可用'));
     const req = {
       voicebank: voice.dir, bpm: 90, language: neural ? language.value : voice.language,
-      notes: [{ startBeat: 0, durBeat: 1.65, pitch: voice.dir === 'fuform:reed' ? 53 : 62, lyric: neural ? 'a' : 'la', vibrato: true }],
+      notes: [{ startBeat: 0, durBeat: 1.65, pitch: voice.dir === 'fuform:reed' ? 53 : 62, lyric: neural ? starterVowel(language.value) : 'la', vibrato: true }],
     };
-    const r = neural ? await bridge.diffsingerRender({ ...req, device: device.value, params: { language: language.value } })
+    const r = neural ? await bridge.diffsingerRender({ ...req, device: device.value, params: { language: language.value, steps: 12 } })
       : await bridge.utauRenderTrack(req);
     if (revision !== ticket) return;
     if (!r?.ok || !r.bytes) throw new Error(r?.error || t('试听失败'));
@@ -90,15 +92,24 @@ function selectVoice(voice, engine, template = false) {
   if (engine === 'diffsinger') store.device = device.value;
   if (template) {
     // A vowel drill exercises articulation without changing the song tempo.
-    const notes = ['a', 'i', 'u', 'e', 'o'].map((v, index) => ({
+    const syllables = engine==='diffsinger' ? [starterVowel(language.value)] : ['a', 'i', 'u', 'e', 'o'];
+    const notes = syllables.map((v, index) => ({
       ...makeNote(store.activeTrack, index, voice.dir === 'fuform:reed' ? 53 : 62),
-      lyric: v, durBeat: .9,
+      lyric: v, durBeat: engine==='diffsinger' ? 1.65 : .9,
     }));
     store.patchTrack(target, { notes });
     store.select(notes[0].id);
   }
   emit(template ? 'template' : 'selected');
   if (!props.compact && !props.embedded) app.setView('singer');
+}
+function useLocal(voice,lang,backend,template) {
+  language.value=lang;device.value=backend;
+  selectVoice(voice,'diffsinger',template);
+}
+function tryLocal(voice,lang,backend) {
+  language.value=lang;device.value=backend;
+  return audition(voice,true);
 }
 async function download() {
   const ok = await app.confirmDialog({ title: 'CHiAKi 1.8.3', msg: t(bank.value.license) + '\n' + t('从作者主页下载') + ' · 430 MiB' });
@@ -157,14 +168,8 @@ async function repair() {
         <button type="button" class="btn sm ghost" @click="emit('manage','ds')">{{ t('详情') }}</button>
       </div>
     </article>
-    <article v-if="!compact" class="singer import">
-      <div class="identity">
-        <div class="sigil"><Icon name="folder" :size="20" /></div>
-        <div><strong>{{ t('自己的声库') }}</strong><small>OpenUtau · DiffSinger</small></div>
-      </div>
-      <span class="facts">{{ t('已导入') }} · {{ store.banks.length }}</span>
-      <div class="actions"><button class="btn sm" @click="embedded ? emit('manage','banks') : app.setView('banks')">{{ t('导入声库') }}</button></div>
-    </article>
+    <OpenUtauSinger v-if="!compact" :busy="!!busy" :playing="playing" @use="useLocal" @try="tryLocal"
+      @manage="embedded ? emit('manage','banks') : app.setView('banks')" />
   </div>
 </template>
 

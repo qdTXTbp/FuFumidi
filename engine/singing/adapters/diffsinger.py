@@ -11,6 +11,7 @@
 """
 
 import json
+import math
 import os
 import sys
 
@@ -26,12 +27,8 @@ from ..types import Phoneme, PhonemizedNote, RenderContext, RenderPitchResult, R
 
 
 def normalize_notes(notes, bpm):
-    """音符归一化 —— 与 `engine_diffsinger.cmd_render` 里 1891–1913 行**逐字对应**。
-
-    这段逻辑原本内联在 cmd_render 里。为避免两处实现漂移，
-    适配器直接引用同一份规则，并由对照测试断言与原实现等价。
-    （M2 抽取 render_phrase() 时，这个函数应当被移回 engine_diffsinger 供双方共用。）
-    """
+    """保留谱面 tick 检查连排；试听的最短 50 ms 不应改变相邻音符的边界。"""
+    from singing.openutau.diffsinger.session import DEFAULT_RESOLUTION
     spb = 60.0 / max(20.0, min(400.0, float(bpm or 120)))
     out = []
     for n in notes or []:
@@ -39,9 +36,15 @@ def normalize_notes(notes, bpm):
             sb = float(n.get('startBeat', 0.0))
             db = float(n.get('durBeat', 1.0))
             pitch = int(n.get('pitch', 60))
-        except (TypeError, ValueError):
+            if not math.isfinite(sb) or not math.isfinite(db):
+                continue
+            pos = max(0, round(sb * DEFAULT_RESOLUTION))
+            dur = max(1, round(db * DEFAULT_RESOLUTION))
+        except (TypeError, ValueError, OverflowError):
             continue
         out.append({
+            'position': pos,
+            'duration': dur,
             'startSec': max(0.0, sb * spb),
             'durSec': max(0.05, db * spb),
             'pitch': max(0, min(127, pitch)),
@@ -61,17 +64,14 @@ def _dictionary(ctx, vb_dir, language):
     from diffsinger.g2p import load_ds_g2p
     from diffsinger.voicebank import load_ds_dur, load_phoneme_tokens
 
-    key = (os.path.realpath(vb_dir), language)
-    entry = ctx.loaded.get('ds.dictionary')
-    if not entry or entry[0] != key:
-        dur = load_ds_dur(vb_dir)
-        warnings = []
-        dictionary, _ = load_ds_g2p(dur.root, language, warnings)
-        for warning in warnings:
-            ctx.warn(warning)
-        entry = (key, dictionary, load_phoneme_tokens(dur))
-        ctx.loaded['ds.dictionary'] = entry
-    return entry[1:]
+    # load_ds_g2p handles file revisions. A path-only cache here could keep a
+    # replaced voice's dictionary and phoneme tokens alive after re-import.
+    dur = load_ds_dur(vb_dir)
+    warnings = []
+    dictionary, _ = load_ds_g2p(dur.root, language, warnings)
+    for warning in warnings:
+        ctx.warn(warning)
+    return dictionary, load_phoneme_tokens(dur)
 
 
 @register_phonemizer
@@ -85,6 +85,8 @@ class DiffSingerPhonemizer(Phonemizer):
         ctx = ctx or RenderContext(voicebank_dir=self.voicebank_dir)
         vb_dir = self.voicebank_dir or ctx.voicebank_dir
         from diffsinger.g2p import resolve_symbols
+        from diffsinger.phonemizer import group_extensions
+        from singing.openutau.diffsinger.ml_phonemizer import MLNote
         bpm = float(self.opts.get('bpm') or ctx.cache.get('bpm') or 120.0)
         norm = normalize_notes(notes, bpm)
         if not norm:
@@ -92,16 +94,20 @@ class DiffSingerPhonemizer(Phonemizer):
         language = str(self.opts.get('language') or ctx.cache.get('language') or 'zh')
         dictionary, tokens = _dictionary(ctx, vb_dir, language)
         out = []
-        for i, note in enumerate(norm):
-            phs, rejected = resolve_symbols(dictionary, tokens, note['lyric'],
-                                            note['phonetic_hint'], language)
+        notes_by_tick = [MLNote(n['position'], n['duration'], n['pitch'], n['lyric'],
+                                n['phonetic_hint']) for n in norm]
+        for word in group_extensions(notes_by_tick):
+            note = word[0]
+            phs, rejected = resolve_symbols(dictionary, tokens, note.lyric,
+                                            note.phonetic_hint, language)
             if rejected and len(ctx.warnings) < 30:
-                ctx.warn('第 %d 个音符无法识别以下音素：%s' % (i + 1, ' '.join(rejected)))
-            out.append(PhonemizedNote(
-                index=i,
-                lyric=note['lyric'],
-                phonemes=[Phoneme(phoneme=str(p)) for p in (phs or [])],
-            ))
+                ctx.warn('第 %d 个音符无法识别以下音素：%s' % (len(out) + 1, ' '.join(rejected)))
+            # 延音保留自己的格子，不触发新发音，也不把 + 作为歌词查词典。
+            for i, n in enumerate(word):
+                out.append(PhonemizedNote(
+                    index=len(out), lyric=n.lyric,
+                    phonemes=[Phoneme(phoneme=str(p)) for p in phs] if i == 0 else [],
+                ))
         return out
 
 

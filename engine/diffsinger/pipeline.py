@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Sequence
 
 from . import RenderError
 from .g2p import load_ds_g2p
-from .phonemizer import process_part
+from .phonemizer import group_extensions, process_part
 from .renderer import DEFAULT_DEPTH, DEFAULT_STEPS, Phrase, build_pitches, render_phrase as _render
 from .session import RenderProviders
 from .variance import load_variance
@@ -183,7 +183,7 @@ def render_phrase(cfg: Dict, on_progress=None,
     _prog(on_progress, 25, '音素化…')
     # ★ 传**真正的 UNote 对象**（`process_part` 要读 `.position` / `.duration` / `.tone` / `.lyric`），
     #   不是 CLI 给的 dict。
-    grouped = _group_notes(part.notes)
+    grouped = group_extensions(part.notes)
     phones = process_part(singer, grouped, axis, g2p, lang, providers, warnings)
     if not phones:
         raise RenderError('音素化没有产出任何音素（歌词是否为空？）')
@@ -268,17 +268,6 @@ def render_phrase(cfg: Dict, on_progress=None,
         'range': None,
         'wav': samples,
     }
-
-
-def _group_notes(unotes: Sequence) -> List[List]:
-    """按「是否连排」把音符切成句、每个字一组（`process_part` 要的是 `Note[][]`）。
-
-    ★ 上游 `MachineLearningPhonemizer.Romanize` 之后按"是否连排"切句，
-      一个字对应 `Note[]`（可能是多个音符的连排）。本 CLI 逐音给出音符，
-      所以**一个字 = 一个音符**；连排的分组逻辑 `process_word` 里的
-      `nonExtensionNotes` 已经处理（它按 `+~` / `+*` 前缀过滤延音）。
-    """
-    return [[n] for n in unotes]
 
 
 def _track_pitd_curve(project, pitch_curve):
@@ -410,7 +399,7 @@ def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
 
     axis, project = _make_axis({'bpm': bpm, 'tempos': tempo_map}, raw_notes)
     part = project.parts[0]
-    phones = process_part(singer, _group_notes(part.notes), axis, g2p, 'zh',
+    phones = process_part(singer, group_extensions(part.notes), axis, g2p, 'zh',
                           providers, warnings)
     phrase = Phrase(
         axis=axis, part_position=part.position, position=phones[0].position, leading=0,

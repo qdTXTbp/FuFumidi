@@ -107,6 +107,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 音频处理（MSST 分离）
   separateAudio: (cfg) => ipcRenderer.invoke('engine:separate', cfg),
   // 音频时长（主进程用内置 ffmpeg 读头信息，避免把大文件读进渲染进程）
+  previewAudioClip: (p, start = 0) => ipcRenderer.invoke('audio:preview-clip', p, start),
   audioDuration: (p, waveform = false) => ipcRenderer.invoke('audio:duration', p, waveform),
   onSeparateLog: (cb) => {
     const w = (_e, p) => cb(p);
@@ -335,6 +336,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
   diffsingerCancelRuntimeInstall: () => ipcRenderer.invoke('diffsinger:cancelRuntimeInstall'),
   diffsingerUninstallRuntime: (opts) => ipcRenderer.invoke('diffsinger:uninstallRuntime', opts),
   diffsingerListVoicebanks: () => ipcRenderer.invoke('diffsinger:listVoicebanks'),
+  diffsingerChooseOpenUtau: () => ipcRenderer.invoke('diffsinger:chooseOpenUtau'),
+  diffsingerImportOpenUtau: (opts) => ipcRenderer.invoke('diffsinger:importOpenUtau', opts),
   diffsingerImportVoicebankZip: (directPath) => ipcRenderer.invoke('diffsinger:importVoicebankZip', directPath),
   diffsingerDeleteVoicebank: (dir) => ipcRenderer.invoke('diffsinger:deleteVoicebank', dir),
   // 文件关联开关（主进程有 settings:fileAssoc，但这里一直漏了暴露 ——

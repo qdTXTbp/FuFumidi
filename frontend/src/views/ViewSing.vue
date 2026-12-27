@@ -31,6 +31,7 @@ import { t } from '../core/i18n.js';
 import { recordExport } from '../core/export_history.js';
 import { takeProjectImport } from '../core/project_import_queue.js';
 import { fitMenu } from '../core/menu.js';
+import { canExtendLyric, singingMark, splitSingingMarks } from '../core/openutau_lyrics.js';
 import { ENGINES, LANGUAGES, useSingerStore } from '../stores/singer';
 import { useAppStore } from '../stores/app';
 import { saveWavBlocks, wavSource } from '../core/wav_export.js';
@@ -1464,6 +1465,12 @@ function onSingKey(e: KeyboardEvent) {
   if (e.key.toLowerCase() === 'f') { e.preventDefault(); toggleFollow(); return; }
 }
 
+const canContinue=computed(()=>isDs.value&&canExtendLyric(tr.value?.notes,sel.value));
+function setSingingMark(lyric) {
+  if(!isDs.value||!sel.value||(lyric==='+'&&!canContinue.value))return;
+  cands.value=[];candFor.value='';
+  store.updateNote(sel.value.id,{lyric,phonemeOverrides:[]});
+}
 function onLyric(note, e) {
   const text = e.target.value;
   store.updateNote(note.id, { lyric: text });
@@ -1472,7 +1479,8 @@ function onLyric(note, e) {
 
 async function askCands(noteId, text) {
   cands.value = [];
-  if (!text || !tr.value) return;
+  candFor.value = '';
+  if (!text || !tr.value || (isDs.value && singingMark(text))) return;
   candFor.value = noteId;
   try {
     const b = window.fuBridge;
@@ -1814,6 +1822,10 @@ function tokenizeLyrics(text: string, mode: LyricMode): string[] {
   const s = String(text || '');
   if (mode === 'space') return s.trim().split(/\s+/).filter(Boolean);
   if (mode === 'line') return s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (isDs.value) return splitSingingMarks(s).flatMap(c => singingMark(c) ? [c.trim()] : tokenizePlainLyrics(c,mode));
+  return tokenizePlainLyrics(s,mode);
+}
+function tokenizePlainLyrics(s: string, mode: LyricMode): string[] {
   if (mode === 'char') return [...s].filter((c) => !/\s/.test(c) && isWordChar(c));
   // auto：中日韩逐字、拉丁按词、标点与空白当分隔符
   const out: string[] = [];
@@ -2873,6 +2885,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
                 @click="reloadTransport">
           <Icon name="refresh" :size="12" /> {{ t('重载') }}
         </button>
+        <button v-if="store.tracks.some(x => x.kind === 'audio' ? !x.emptyAudio : x.notes.length)" class="ib" type="button"
+                data-guide="sing-quick-stems" :disabled="tpending || store.busy || mixBusy || projectBusy"
+                :title="t('导出原始分轨')" @click="doSaveStems">{{t('导出分轨')}}</button>
         <button class="ib" type="button" @click="showExtras = !showExtras" :class="{ on: showExtras }" :title="t('导出与变速')"><Icon name="save" :size="13" /> {{ t('导出与变速') }}</button>
       </div>
       <div v-if="showExtras" class="xport more-xport">
@@ -2996,9 +3011,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               <Icon name="music" :size="11" />
             </button>
             <div class="trk-row2" @click.stop>
-              <select class="lang" :value="x.language" @click.stop
+              <select class="lang" :value="x.language" :aria-label="x.engine==='diffsinger'?t('音素器'):t('语言')" @click.stop
                       @change="store.pushUndo(); store.patchTrack(x.id, { language: sval($event) })">
-                <option v-for="L in (x.engine === 'formant' ? LANGUAGES.slice(0,2) : LANGUAGES)" :key="L.code" :value="L.code">{{ L.label }}</option>
+                <option v-for="L in (x.engine === 'formant' ? LANGUAGES.slice(0,2) : LANGUAGES)" :key="L.code" :value="L.code">{{ x.engine==='diffsinger' && L.code==='zh' ? 'DIFFS ZH · ' : '' }}{{ L.label }}</option>
               </select>
               <!-- 渲染状态：已渲染 ● / 已过期 ⚠（音符改过，听到的还是上一版） -->
               <span v-if="store.renderByTrack[x.id] && store.staleRenderIds.includes(x.id)" class="rdy stale"
@@ -3156,7 +3171,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <!-- 轨道渲染器：放在渲染按钮旁边 —— 它是「点下去会发生什么」的一部分。 -->
         <select v-if="!isAudio && tr?.engine === 'utau'" v-model="rendererId" @change="saveRenderer" class="select-input"
                 style="width:auto;min-width:152px;padding:4px 8px;font-size:var(--fs-sm)"
-                :title="t('合成路线：逐音素最快；Worldline 是乐句级 WORLD 合成。v11 气声/噪声更真但慢约 3.3 倍，需先下载 hnsep 模型；v20 是上游最新的 mel + 声码器路线，需先在资源中心装通用声码器')">
+                :title="t('合成方式')">
           <option v-for="r in RENDERER_OPTIONS" :key="r.id" :value="r.id">{{ t(r.cn) }}</option>
         </select>
         <!-- 主动作：渲染本轨。前置条件不满足时**按钮本身就变样并说明为什么**（不只是变淡），
@@ -3825,6 +3840,11 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             </span>
           </span>
         </label>
+        <div class="singing-marks" v-if="isDs">
+          <button class="btn sm" data-guide="ou-extend" :disabled="!canContinue" @click="setSingingMark('+')">+ · {{ t('同字延音') }}</button>
+          <button class="btn sm" data-guide="ou-breath" @click="setSingingMark('AP')">AP · {{ t('换气') }}</button>
+          <button class="btn sm" data-guide="ou-silence" @click="setSingingMark('SP')">SP · {{ t('休止') }}</button>
+        </div>
         <!-- P2-5：这个词不在声库别名表里 —— 行内标红 + 相近别名一键替换 -->
         <div v-if="selLyricMissing" class="ly-bad small">
           <Icon name="info" :size="12" />
@@ -4431,6 +4451,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .voice-inspector .det > * { flex:0 0 auto; min-width:0; }
 .voice-inspector .det label { justify-content:space-between; width:100%; }
 .voice-inspector .det .ck { justify-content:flex-start; }
+.singing-marks { display:flex;gap:var(--sp-1);flex-wrap:wrap; }
+.singing-marks .btn { flex:1;white-space:nowrap; }
 .voice-inspector .det .ly { align-items:stretch; flex-direction:column; }
 .voice-inspector .det .ly-wrap,.voice-inspector .det .ly input,.voice-inspector .vib-cv { width:100%;min-width:0; }
 .voice-inspector .det .vib-row > span { width:35px; }

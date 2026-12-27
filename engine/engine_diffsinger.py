@@ -198,7 +198,7 @@ def cmd_inspect(args):
         emit_result({"ok": False, "error": "声库解析失败：" + str(e)})
         return 0
 
-    from diffsinger.g2p import load_ds_g2p
+    from diffsinger.g2p import load_ds_g2p_info
     from diffsinger.pitch_edit import load_pitch
     from diffsinger.variance import load_variance
 
@@ -211,8 +211,7 @@ def cmd_inspect(args):
     version = character.get('version', '')
 
     warn_list: list = []
-    g2p, dict_name = load_ds_g2p(singer.dur.root, 'zh', warn_list)
-    dictionary_words = _count_g2p_entries(os.path.join(singer.dur.root, dict_name))
+    _, dict_name, dictionary_words = load_ds_g2p_info(singer.dur.root, 'zh', warn_list)
 
     phonemes = sorted(singer.phoneme_tokens)
     prefixes = sorted({p.split('/')[0] for p in phonemes if '/' in p})
@@ -272,23 +271,6 @@ def _read_character_txt(bank_dir: str) -> dict:
     except OSError:
         pass
     return out
-
-
-def _count_g2p_entries(path: str) -> int:
-    """统计 `dsdict-*.yaml` 的 `entries` 条数（= 真正被加载的词条数）。
-
-    ★ 上游的 `G2pDictionary.Builder.Load` 读的就是这个 `entries` 列表，
-      所以条数要按**实际加载的那份**算，不能拿 `dictionary-en.txt`（14MB）的行数充数。
-    """
-    if not path or not os.path.isfile(path):
-        return 0
-    try:
-        import yaml
-        with open(path, encoding='utf-8') as f:
-            data = yaml.safe_load(f) or {}
-        return len(data.get('entries') or [])
-    except Exception:  # noqa: BLE001
-        return 0
 
 
 # ================================================================

@@ -1369,6 +1369,7 @@ export interface FuBridge {
 
   // dialogs / files
   /** 音频时长（秒）。主进程用内置 ffmpeg 读头信息，不把整个文件读进渲染进程（长音频会卡死界面） */
+  previewAudioClip(p: string, start?: number): Promise<Uint8Array | null>;
   audioDuration(p: string, waveform?: boolean): Promise<{ ok: boolean; seconds?: number; channels?: number; sampleRate?: number; peaks?: number[]; pauses?: [number, number][]; fingerprint?: string; error?: string }>;
   pickAudio(): Promise<string | null>;
   pickAudioFiles(): Promise<string[] | null>;
@@ -1486,6 +1487,11 @@ export interface FuBridge {
   diffsingerCancelRuntimeInstall(): Promise<GeneralResult>;
   diffsingerUninstallRuntime(opts?: { alsoVoicebanks?: boolean }): Promise<GeneralResult>;
   diffsingerListVoicebanks(): Promise<{ ok: boolean; list?: { name: string; dir: string; size?: number }[]; error?: string }>;
+  diffsingerChooseOpenUtau(): Promise<GeneralResult & {canceled?: boolean; token?: string; items?: {
+    name: string; acoustic: boolean; duration: boolean; required: string; license: string;
+    vocoders: {name: string; rate: number; matched: boolean; internal: boolean}[];
+  }[]}>;
+  diffsingerImportOpenUtau(opts: {token: string; singer: number; vocoder: number}): Promise<GeneralResult & {kind?: 'voicebank'; name?: string; dir?: string; size?: number}>;
   diffsingerImportVoicebankZip(directPath?: string): Promise<GeneralResult & { canceled?: boolean; kind?: 'voicebank' | 'vocoder'; name?: string; dir?: string; size?: number }>;
   diffsingerDeleteVoicebank(dir: string): Promise<GeneralResult>;
   diffsingerVoicebankRegistry(): Promise<{ ok: boolean; dir?: string; list?: DiffsingerVoicebankEntry[]; error?: string }>;

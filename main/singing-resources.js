@@ -84,4 +84,4 @@ function resolveVocoder(root, bank, selected) {
   return (match || choices[0])?.path || '';
 }
 
-module.exports = { modelFile, vocoders, resolveVocoder };
+module.exports = { modelFile, vocoders, resolveVocoder, readConfig, compatible };

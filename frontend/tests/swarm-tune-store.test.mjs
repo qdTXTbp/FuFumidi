@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createPinia, setActivePinia } from 'pinia';
+import { singingMark, splitSingingMarks } from '../src/core/openutau_lyrics.js';
 import { phraseClock, proposePhrases, applyPhrases, patchedTrack, phraseWindow } from '../src/core/phrase_assist.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1016,7 +1017,7 @@ test('A/B export, replacement URLs and adopted audio follow the same selected ta
 
 // Exercise actual <script setup> handlers without mounting Electron or opening an audio device.
 function singerControls(scope, names) {
-  scope = { deck: { value: null }, ...scope };
+  scope = { deck: { value: null }, isDs: {value: false}, singingMark, splitSingingMarks, ...scope };
   const { parse, compileScript } = requireFromFront('vue/compiler-sfc');
   const filename = path.join(FRONT, 'src/views/ViewSing.vue');
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
@@ -1028,6 +1029,15 @@ function singerControls(scope, names) {
   return new Function(...Object.keys(scope), js + '\nreturn {' + names.join(',') + '}')(...Object.values(scope));
 }
 
+test('DiffSinger lyric entry preserves ties, breaths and rests in auto and single-character modes', () => {
+  const { tokenizeLyrics } = singerControls({ isDs: { value:true } }, ['CJK_RE','isWordChar','tokenizePlainLyrics','tokenizeLyrics']);
+  for(const mode of ['auto','char']){
+    assert.deepEqual(tokenizeLyrics('啊++~+* AP SP嗯',mode), ['啊','+','+~','+*','AP','SP','嗯']);
+  }
+  assert.deepEqual(tokenizeLyrics('HAPPY SPRING', 'auto'), ['HAPPY','SPRING']);
+  assert.deepEqual(tokenizeLyrics('HAPPY', 'char'), ['H','A','P','P','Y']);
+});
+
 test('LRC and playhead follow project tempo changes, with one undo for a full import', () => {
   const store = freshStore();
   store.bpm = 120;
@@ -1037,7 +1047,7 @@ test('LRC and playhead follow project tempo changes, with one undo for a full im
     store, phraseClock, computed: requireFromFront('vue').computed,
     tr: { get value() { return store.activeTrack; } }, tpos: { value: 2000 },
     say() {}, sayErr: assert.fail, t: k => k,
-  }, ['projectClock', 'beatAtMs', 'playheadBeat', 'CJK_RE', 'isWordChar', 'tokenizeLyrics', 'fillFromLrc']);
+  }, ['projectClock', 'beatAtMs', 'playheadBeat', 'CJK_RE', 'isWordChar', 'tokenizePlainLyrics', 'tokenizeLyrics', 'fillFromLrc']);
   assert.equal(ui.playheadBeat.value, 3);
   ui.fillFromLrc('[00:02.00]歌\n[00:00.50]唱');
   assert.deepEqual(store.activeTrack.notes.map(n => n.lyric), ['唱', '歌']);

@@ -155,7 +155,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
   // installed copy even if the downloader had to pick a unique suffix.
   function catalogFolders(root) {
     let dirs = [];
-    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); }
+    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.openutau-')).map(d => d.name); }
     catch { /* no banks installed */ }
     const result = new Map();
     dirs.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
@@ -547,6 +547,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       if (!fs.existsSync(root)) return { ok: true, list: [] };
       const list = [];
       for (const name of fs.readdirSync(root)) {
+        if (name.startsWith('.openutau-')) continue;
         const dir = path.join(root, name);
         let isDir = false;
         try { isDir = fs.statSync(dir).isDirectory(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -562,6 +563,8 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
 
   // 导入本地声库：zip / .oudep（依赖包）/ 已解压的文件夹
   // directPath：拖拽导入时由渲染端传入，跳过文件对话框
+  require('./openutau-package').registerOpenUtauPackage({ipcMain,dialog,vbRoot,summary:collectModelSummary});
+
   ipcMain.handle('diffsinger:importVoicebankZip', async (_e, directPath) => {
     try {
       let picked = null;
