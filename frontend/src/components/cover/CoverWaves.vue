@@ -46,7 +46,8 @@ function pct(seconds) { return Math.max(0,Math.min(100,seconds / (props.duration
 function bounds(r) { return { left:pct(r.start), width:pct(r.end - r.start) }; }
 function extent(track) {
   const start = track.row?.start || 0;
-  return { left:pct(start), width:pct(Math.min(props.duration - start, track.wave.seconds)) };
+  const end = Math.min(props.duration, track.row?.end || props.duration);
+  return { left:pct(start), width:pct(Math.min(end - start, track.wave.seconds)) };
 }
 let first = null;
 function sample(e) {

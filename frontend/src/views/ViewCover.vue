@@ -16,6 +16,7 @@ import { useSingerStore } from '../stores/singer';
 import { saveVersions, restoreVersions, playableVersion, relinkVersion } from '../core/cover_versions.js';
 import { acceptsCoverProgress, comparableTake, updateTakes, previewWindow } from '../core/cover_takes.js';
 import CoverCompare from '../components/CoverCompare.vue';
+import VoicePicker from '../components/cover/VoicePicker.vue';
 import RoleReferences from '../components/cover/RoleReferences.vue';
 import { changedRegions } from '../core/cover_timeline.js';
 import CoverSegments from '../components/CoverSegments.vue';
@@ -745,6 +746,31 @@ const canPreview = computed(() => !!preview.value && (!segments.value.length ||
   segments.value.some(r => r.end > previewStart.value && r.start < preview.value.end)));
 const canRetry = computed(() => lastAction.value === 'stems' ? canSeparate.value :
   canRun.value && (lastAction.value !== 'preview' || canPreview.value));
+const phrase = computed(() => preview.value?.known && !missingSource.value ?
+  {start:previewStart.value,end:preview.value.end} : null);
+const referenceClip = computed(() => {
+  const path = preVocals.value || (!selectedSepId.value && audio.value);
+  return path && phrase.value ? {path,...phrase.value} : null;
+});
+async function tryPhrase(range) {
+  if (!canRun.value || busy.value) return;
+  timeline.value?.mark(range);
+  if (canPreview.value) await startCover(true);
+}
+const elapsed = ref('');
+const taskType = computed(() => lastAction.value === 'stems' ? t('人声分离') :
+  lastAction.value === 'preview' ? t('试唱') : t('翻唱并导出'));
+watch(running, (active, _, onCleanup) => {
+  if (!active) return;
+  const started = performance.now();
+  function refresh() {
+    const seconds = Math.floor((performance.now()-started)/1000);
+    elapsed.value = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+  }
+  refresh();
+  const timer = setInterval(refresh,1000);
+  onCleanup(() => clearInterval(timer));
+}, {flush:'sync'});
 const currentVoice = computed(() => JSON.stringify([singerId.value,profile.value,selectedSepId.value,rvcAssets.value]));
 const currentMix = computed(() => JSON.stringify([mix.value,voiceMix.value,clarityDb.value]));
 const changes = computed(() => changedRegions(currentVoice.value,segments.value,currentMix.value,
@@ -952,11 +978,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <div class="cv-title"><Icon name="mic" :size="15"/>{{t('角色音色')}} <small>RVC</small>
               <button class="btn sm ghost" :aria-label="t('刷新模型列表')" @click="load()"><Icon name="refresh" :size="13"/></button>
             </div>
-          <select class="text-input" data-guide="cover-singer" v-model="singerId"  :aria-label="t('角色音色')" @change="saveOpts">
-            <option v-if="!singerId" value="" disabled>{{ t('请选择可用音色') }}</option>
-            <option v-if="singerId && !currentSinger" disabled :value="singerId">{{ t('不可用') }} · {{ singerId }}</option>
-            <option v-for="s in singers" :key="s.id" :value="s.id" :disabled="!s.ready">{{ s.name }}<template v-if="s.arch"> · {{ s.arch }}</template><template v-if="s.note"> · {{ s.note }}</template></option>
-          </select>
+            <VoicePicker :singers="singers" v-model="singerId" @picked="saveOpts"/>
             <details :open="!singers.length">
               <summary>{{t('导入模型')}}</summary>
               <div class="cv-row">
@@ -966,7 +988,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
                 <button class="btn sm ghost" @click="gotoModels">{{t('去模型管理')}}</button>
               </div>
             </details>
-            <RoleReferences v-if="currentSinger?.ready" ref="refs" :singer-id="singerId" :busy="busy"
+            <RoleReferences v-if="currentSinger?.ready" ref="refs" :singer-id="singerId" :busy="busy" :clip="referenceClip"
               @listen="timeline?.pause()" />
           </section>
           <details v-if="singerStore.studio || projectRows.length || linkedKeys.length || singerStore.tracks.some(restrictedVoiceSource)">
@@ -1041,10 +1063,18 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <CoverCompare ref="timeline" follow-position :key="sourceVersion" :result="comparison" :previous="previous"
             :recording="missingFiles.includes('audio') ? '' : audio" :lead="missingSource ? '' : preVocals"
             :backing="missingFiles.includes('preInst') ? '' : preInst" :duration="sourceDuration"
-            :initial="previewStart" :busy="busy" :obsolete="obsolete" :segments="segments"
+            :initial="previewStart" :phrase="step===1 || step===2 ? phrase : null" :busy="busy" :obsolete="obsolete" :segments="segments"
             :proposals="step===2?suggestions:[]" :changed="changes.changed"
             @pick="pickAudio()" @range="rangeSelected" @assign="assign" @duration="sourceDuration=$event"
-            @playing="v=>{if(v)refs?.stop()}" @compare-previous="comparingPrevious=$event" />
+            @playing="v=>{if(v)refs?.stop()}" @compare-previous="comparingPrevious=$event">
+            <template #reference>
+              <button v-if="refs?.selected" class="btn sm cv-ref" :disabled="busy" :aria-pressed="refs.playingActive"
+                :title="refs.selected.path" @click="refs.listen()">
+                <Icon :name="refs.playingActive?'pause':'play'" :size="12"/>
+                <span class="cv-ellipsis">{{t('参考')}} · {{refs.selected.label}}</span>
+              </button>
+            </template>
+          </CoverCompare>
         </main>
 
         <aside class="cv-rail cv-inspector">
@@ -1126,7 +1156,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <CoverSegments v-if="audio" ref="parts" :key="sourceVersion" v-model="segments" :file-draft="!!draftPath || inProject"
               :audio="missingSource ? '' : (preVocals || audio)" :singers="singers" :model="singerId"
               :transpose="Number(transpose)" :disabled="busy" :changed="changes.changed"
-              @duration="sourceDuration=$event" @preview="timeline?.mark($event)" @suggestions="suggestions=$event" />
+              @duration="sourceDuration=$event" @preview="timeline?.mark($event)" :can-render="canRun" @render="tryPhrase" @suggestions="suggestions=$event" />
             <span v-else class="muted small">{{t('请选择音频')}}</span>
             <small v-if="segments.length" class="muted">{{t('分段之外保留原唱')}}</small>
             <small v-else-if="audio" class="muted">{{t('在波形上拖选乐句')}}</small>
@@ -1266,6 +1296,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 
       <footer class="cv-footer">
         <div v-if="running" class="cv-row cv-progress">
+          <b class="cv-task">{{taskType}} · {{elapsed}}</b>
           <span class="cv-ellipsis small" role="status">{{stage || t('准备推理')}}</span>
         <div class="cv-bar" role="progressbar" :aria-label="stage || t('翻唱')" :aria-valuenow="Math.round(percent)"><i :style="{ transform: 'scaleX(' + ((Math.max(0, Math.min(100, percent))) / 100) + ')' }"></i></div>
           <b>{{Math.round(percent)}}%</b>
@@ -1370,6 +1401,9 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 .cv-footer .cv-actions,.cv-footer .cv-progress { flex-wrap:nowrap; }
 .cv-status { color:var(--text2); flex:1; min-width:0; overflow-wrap:anywhere; }
 .cv-progress span { max-width:50%; }
+.cv-task { flex:none; color:var(--accent); font-variant-numeric:tabular-nums; }
+.cv-ref { max-width:150px; font-size:var(--fs-sm); padding:4px 8px; }
+.cv-ref[aria-pressed=true] { background:var(--accent-dim); color:var(--accent); }
 .cv-progress b { font-size:var(--fs-sm); }
 .cv-bar { flex:1; border-radius:8px; height:6px; overflow:hidden; background:var(--surface-soft); }
 .cv-bar i { display:block; width:100%; height:100%; background:var(--accent); transform-origin:left; transition:transform var(--motion-base); }

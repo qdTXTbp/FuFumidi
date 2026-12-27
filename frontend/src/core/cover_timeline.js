@@ -21,6 +21,17 @@ export function timelineSources({ recording, lead, backing, duration, result, pr
   return tracks.filter(track => track.path && (track.id !== 'vocals' || track.path !== master));
 }
 
+// Comparing a different excerpt with the original would sound plausible
+// but use a different part of the song. Allow one frame of codec rounding.
+export function phraseSource(sources, range, converted = false) {
+  if (!range || !(range.end > range.start)) return null;
+  for (const id of converted ? ['dry','out'] : ['vocals','source']) {
+    const track = sources.find(s => s.id === id && s.start <= range.start+.01 && s.end >= range.end-.01);
+    if (track) return track;
+  }
+  return null;
+}
+
 export function playableRegion(source, range) {
   const lo = source?.start || 0;
   const hi = source?.end || range.end;
@@ -39,6 +50,7 @@ export function phraseRange(first, last, duration) {
 export function localAudioURL(path) {
   // Never play a network URL supplied by a project file or a stored bookmark.
   if (typeof path !== 'string' || !/^(?:[a-z]:[\\/]|\/(?![\\/]))/i.test(path) || /[\x00-\x1f]/.test(path)) return '';
+  if (typeof path.isWellFormed === 'function' && !path.isWellFormed()) return '';
   const url = new URL('file:///');
   url.pathname = path.replaceAll('\\', '/').split('/').map((p, i) =>
     i === 0 && /^[A-Za-z]:$/.test(p) ? p : encodeURIComponent(p)).join('/');

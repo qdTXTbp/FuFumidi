@@ -3,14 +3,14 @@ import { ref, computed, onBeforeUnmount, onDeactivated, watch, onMounted, onActi
 import { t } from '../core/i18n.js';
 import Icon from './Icon.vue';
 import CoverWaves from './cover/CoverWaves.vue';
-import { timelineSources, playableRegion, localAudioURL } from '../core/cover_timeline.js';
+import { timelineSources, playableRegion, localAudioURL, phraseSource } from '../core/cover_timeline.js';
 import { takeClock as clock, compareRegion } from '../core/cover_takes.js';
 
 const emit = defineEmits(['compare-previous','range','assign','pick','duration','playing']);
 const props = defineProps({
   result: { type: Object, required: true }, previous: Object, recording:String, lead:String, backing:String,
   duration:Number, segments:Array, proposals:Array, changed:Array, busy:Boolean, obsolete:Boolean, followPosition:Boolean,
-  initial:Number,
+  initial:Number, phrase:Object,
 });
 const waveformSources = computed(() => timelineSources(props).map(s => ({
   ...s, label: ({out:t('混音'), source:t('原曲'), vocals:t('原始人声'), dry:t('翻唱人声'),
@@ -156,6 +156,25 @@ function release() {
 onBeforeUnmount(release);
 onDeactivated(release);
 
+const original = computed(() => phraseSource(sources.value,props.phrase,false));
+const converted = computed(() => phraseSource(sources.value,props.phrase,true));
+function audition(track) {
+  const range = props.phrase;
+  if (!track || !range || props.busy) return;
+  if (playing.value && selected.value === track.id && markA.value === range.start && markB.value === range.end) {
+    stop();
+    return;
+  }
+  const continuing = playing.value && markA.value === range.start && markB.value === range.end;
+  if (!continuing) {
+    stop();
+    position.value = range.start;
+  }
+  markA.value = range.start;
+  markB.value = range.end;
+  change(track.id);
+  if (!continuing) play();
+}
 function mark(range) {
   const { start, end } = range;
   clearRange();
@@ -228,6 +247,14 @@ defineExpose({ mark, pause: stop, change });
         :aria-pressed="row.id===selected" :title="row.path" @click="change(row.id)">{{row.label}}</button>
       <span v-if="problem" role="alert" class="small">{{ t('无法播放，请检查文件') }}</span>
     </div>
+    <div class="ab-row" role="group" v-if="phrase" :aria-label="t('单句对比')" data-no-sfx>
+      <button class="btn sm" :disabled="busy || !original" :aria-pressed="playing && selected===original?.id"
+        @click="audition(original)"><b>A</b> {{t('原句')}}</button>
+      <button class="btn sm" :disabled="busy || !converted" :aria-pressed="playing && selected===converted?.id"
+        @click="audition(converted)"><b>B</b> {{t('转换后')}}</button>
+      <slot name="reference" />
+      <span class="muted">{{clock(phrase.start)}} – {{clock(phrase.end)}}</span>
+    </div>
     <div class="transport">
       <button class="btn primary play" :aria-label="playing?t('暂停'):t('播放')" :disabled="!sources.length" @click="toggle">
         <Icon :name="playing?'pause':'play'" :size="16"/>
@@ -251,11 +278,14 @@ defineExpose({ mark, pause: stop, change });
 
 <style scoped>
 .comparison { display:flex; flex-direction:column; gap:var(--sp-2); flex:1; min-width:0; min-height:315px; }
-.switches,.transport,.loop { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1); }
+.switches,.transport,.loop,.ab-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-1); }
 .transport { font-size:var(--fs-sm); font-variant-numeric:tabular-nums; gap:var(--sp-2); border-top:1px solid var(--hairline); padding-top:var(--sp-2); }
 .transport input { flex:1; min-width:48px; accent-color:var(--accent); }
 .transport .play { width:34px; height:34px; padding:0; border-radius:50%; }
-.switches .btn,.loop .btn { padding:4px 8px; font-size:var(--fs-sm); }
+.ab-row { font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
+.ab-row span { margin-left:auto; }
+.ab-row .btn[aria-pressed=true] { background:var(--accent-dim); color:var(--accent); }
+.switches .btn,.loop .btn,.ab-row .btn { padding:4px 8px; font-size:var(--fs-sm); }
 .btn.active { background:var(--accent-dim); color:var(--accent); border-color:transparent; }
 .switches [role=alert] { color:var(--danger); }
 .loop { margin-left:auto; }

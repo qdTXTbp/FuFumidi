@@ -20,6 +20,15 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "搜索音色": "Search voices",
+  "名称、架构、标签": "Name, architecture or tag",
+  "置顶音色": "Pin voice",
+  "绑定当前句": "Link phrase",
+  "设为对照人声": "Use as reference",
+  "单句对比": "Compare phrase",
+  "原句": "Original",
+  "转换后": "Converted",
+  "参考": "Reference",
   "清透细腻": "Clear and delicate",
   "请选择内置音色": "Select a built-in voice",
   "切换歌手": "Switch singer",

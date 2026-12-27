@@ -6,9 +6,9 @@ import { REGION_LIMIT as limit, draftKey, readDraft, regionSnapshot, proposeRegi
 import { probeWave } from '../core/cover_timeline.js';
 
 const props = defineProps({
-  audio: String, singers: Array, model: String, transpose: Number, disabled: Boolean, changed:Array, fileDraft: Boolean,
+  audio: String, singers: Array, model: String, transpose: Number, disabled: Boolean, changed:Array, fileDraft: Boolean, canRender:Boolean,
 });
-const emit = defineEmits(['preview', 'duration', 'suggestions']);
+const emit = defineEmits(['preview', 'duration', 'suggestions', 'render']);
 const rows = defineModel({ type: Array, required: true });
 const duration = ref(0);
 const message = ref('');
@@ -192,7 +192,10 @@ function remove(i) {
         </label>
         <label>{{ t('变调（半音）') }}<input class="text-input" type="number" min="-24" max="24" v-model.number="r.transpose" /></label>
         <button class="btn sm" @click="emit('preview',{start:r.start,end:r.end})">{{ t('定位试听') }}</button>
-        <button class="btn sm" @click="remove(i)">{{ t('删除') }}</button>
+        <div class="phrase-actions">
+          <button class="btn sm" :disabled="!canRender" @click="emit('render',{start:r.start,end:r.end})">{{t('试唱')}}</button>
+          <button class="btn sm" :title="t('删除')" :aria-label="t('删除')" @click="remove(i)">×</button>
+        </div>
       </div>
     </div>
   </fieldset>
@@ -205,6 +208,9 @@ legend { font-weight:600; padding:0; }
 .tools label,.region .harmony-gain { display:flex; gap:var(--sp-2); align-items:center; }
 .tools input { min-width:50px; flex:1; width:40%; }
 .region { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; gap:var(--sp-2); margin-top:var(--sp-3); padding-top:var(--sp-2); border-top:1px solid var(--hairline); font-size:var(--fs-sm); }
+.phrase-actions { display:flex; gap:var(--sp-1); }
+.phrase-actions .btn { padding:5px; }
+.phrase-actions .btn:first-child { flex:1; }
 .region.current { border-color:var(--accent); }
 .region b,.region .harmony-gain,.region label:has(input[min="-24"][type="number"]) { grid-column:1/-1; }
 .region b,.region label:has(input[min="-24"][type="number"]) { display:flex; justify-content:space-between; align-items:center; }
