@@ -1,6 +1,7 @@
 // Vue Router：视图哈希路由（Electron file:// 下使用 hash 历史）
 import { createRouter, createWebHashHistory, RouteRecordRaw } from 'vue-router';
 import { tabParent, opensLyrics } from './core/workspace_tabs.js';
+import { singerSection } from './core/nav_history.js';
 
 const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/home' },
@@ -26,7 +27,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/soundfonts', redirect: { path: '/resources', query: { tab: 'soundfonts' } } },
   // 工作台是唯一的歌声页面宿主。旧书签保留内层页签和其他查询参数。
   { path: '/singer', name: 'singer', redirect: to => ({
-    path: '/views', query: { ...to.query, tab: 'singer', singTab: to.query.singTab || to.query.tab || undefined },
+    path: '/views', query: { ...to.query, tab: 'singer', singTab: singerSection(to.query.singTab || to.query.tab) },
   }) },
   { path: '/dialogue', name: 'dialogue', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'dialogue' } }) },
   { path: '/cover', name: 'cover', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'cover' } }) },
@@ -35,7 +36,6 @@ const routes: RouteRecordRaw[] = [
   // 声库原为独立页，已并入「调教」；旧地址保留为重定向，老书签 / 外部链接继续可用。
   { path: '/banks', redirect: { path: '/singer', query: { tab: 'banks' } } },
   // 旧声库入口统一进入 DiffSinger。
-  { path: '/voicebank', redirect: { path: '/singer', query: { tab: 'training' } } },
   { path: '/utau', redirect: { path: '/singer', query: { tab: 'banks' } } },
   { path: '/diffsinger', redirect: { path: '/singer', query: { tab: 'diffsinger' } } },
   { path: '/:pathMatch(.*)*', redirect: '/home' },
@@ -51,6 +51,9 @@ export const router = createRouter({
 router.beforeEach((to) => {
   const raw = to.path.slice(1);
   const tab = String(to.query.tab || '');
+  if (tab === 'singer' && (raw === 'views' || raw === 'transcode') && to.query.singTab !== undefined && !singerSection(to.query.singTab)) {
+    return { path: '/views', query: { ...to.query, singTab: undefined }, hash: to.hash };
+  }
   if (opensLyrics(raw, tab)) return { path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash };
   const parent = tabParent(raw, tab);
   const path = '/' + parent;

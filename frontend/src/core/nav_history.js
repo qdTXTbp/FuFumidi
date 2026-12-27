@@ -21,9 +21,21 @@ export const VIEW_TABS = {
   music: ['play', 'viz', 'score'],
   views: WORKSPACE_TABS.map(tab=>tab.id),
   resources: ['model', 'soundfonts', 'resources', 'storage'],
-  singer: ['editor', 'banks', 'maker', 'utau', 'diffsinger'],
+  singer: ['editor', 'banks', 'training', 'utau', 'diffsinger'],
   transcode: CREATE_TABS.map(tab=>tab.id),
 };
+
+/** 播放历史与外部书签只保留仍可打开的调教分区。 */
+export function singerSection(value) {
+  return typeof value === 'string' && VIEW_TABS.singer.includes(value) ? value : undefined;
+}
+
+function cleanSingerQuery(view, query, tab = query.tab) {
+  if (view === 'singer' && !singerSection(query.tab)) delete query.tab;
+  if ((view === 'singer' || (view === 'views' && tab === 'singer')) && !singerSection(query.singTab)) {
+    delete query.singTab;
+  }
+}
 
 /** 导航历史栈（普通对象，不依赖 Vue；调用方可自行用 callback 触发刷新） */
 export function createNavHistory(opts = {}) {
@@ -93,8 +105,9 @@ export function parseDeepLink(hash) {
   const params = new URLSearchParams(split < 0 ? '' : path.slice(split + 1));
   const query = Object.fromEntries([...params].filter(([key]) => key));
   const view = tabParent(raw, query.tab);
+  cleanSingerQuery(view, query);
   if (opensLyrics(raw, query.tab)) Object.assign(query, { tab: 'edit', panel: 'lyrics' });
-  const known = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources', 'singer', 'cover', 'dialogue', 'plugins', 'about', 'edit', 'play', 'lyrics', 'viz', 'analyze', 'score', 'transcribe', 'convert', 'voicebank'];
+  const known = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources', 'singer', 'cover', 'dialogue', 'plugins', 'about', 'edit', 'play', 'lyrics', 'viz', 'analyze', 'score', 'transcribe', 'convert'];
   if (!known.includes(view)) return { view: '', tab: '', query, path: p, valid: false };
   let tab = String(query.tab || '');
   const allowed = VIEW_TABS[view];
@@ -107,6 +120,7 @@ export function buildDeepLink(view, opts = {}) {
   let tab = String(opts.tab ?? opts.query?.tab ?? '');
   const v = tabParent(String(view || 'home'), tab);
   const query = { ...opts.query };
+  cleanSingerQuery(v, query, tab);
   if (opensLyrics(view, tab)) {
     tab = 'edit';
     query.panel = 'lyrics';

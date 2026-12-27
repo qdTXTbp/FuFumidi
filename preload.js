@@ -324,21 +324,12 @@ contextBridge.exposeInMainWorld('fuBridge', {
   writeBinary: (p, data, conflict) => ipcRenderer.invoke('file:writeBinary', p, data, conflict),
   // 打开输出位置（资源管理器/访达定位文件或目录）
   openOutput: (p) => ipcRenderer.invoke('shell:openOutput', p),
-  // 声库导出：把 {name, base64} 文件列表写入用户选择的目录
-  utauExportVoicebank: (opts) => ipcRenderer.invoke('utau:exportVoicebank', opts),
-  // 声库导出压缩包：把 {name, base64} 文件列表由主进程打包为 zip 并保存
-  utauExportVoicebankZip: (opts) => ipcRenderer.invoke('utau:exportVoicebankZip', opts),
   // UTAU 工程渲染：渲染人声 WAV，返回字节供预览
   utauRenderTrack: (cfg) => ipcRenderer.invoke('utau:renderTrack', cfg),
   // UTAU 引擎支持的 flags 一览（默认值/范围/说明，供 UI 展示）
   utauFlags: () => ipcRenderer.invoke('utau:flags'),
   // 声库可用别名（P1-4 发音/别名替换）
   utauAliases: (cfg) => ipcRenderer.invoke('utau:aliases', cfg),
-  // M8f：别名表可编辑 —— 读原始字节 / 写回（写回前主进程自动备份 oto.ini.bak）
-  utauReadOto: (cfg) => ipcRenderer.invoke('utau:readOto', cfg),
-  /** M8 音域热力图：每个别名的录制音高 */
-  utauAliasRange: (cfg) => ipcRenderer.invoke('utau:aliasRange', cfg),
-  utauSaveOto: (cfg) => ipcRenderer.invoke('utau:saveOto', cfg),
   // 汉字 → 拼音（调教页 · 中文 UTAU 声库）：token 数组进、音节数组出
   singToPinyin: (cfg) => ipcRenderer.invoke('sing:toPinyin', cfg),
   // 声库体检（调教页 · 声库面板）：目录/编码/别名/缺采样/歌词覆盖一次算清

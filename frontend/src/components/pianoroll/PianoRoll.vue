@@ -39,6 +39,7 @@ const props = defineProps({
   height: { type: Number, default: 320 },
   /** 占满父容器（父容器必须有确定高度，例如 flex:1 的盒子）；行高按可用高度自适应 */
   fill: { type: Boolean, default: false },
+  vocal: Boolean,
   canEdit: { type: Boolean, default: true },
   /* ---- 几何（供宿主对齐自带车道用，默认即通用编辑器的自适应布局） ---- */
   left: { type: Number, default: 46 },       // 左侧键盘列宽
@@ -139,7 +140,15 @@ const pitchSpan = computed(() => {
   for (const n of list) { lo = Math.min(lo, n.pitch); hi = Math.max(hi, n.pitch); }
   for (const t of ghosts) for (const n of t.notes) { lo = Math.min(lo, n.pitch); hi = Math.max(hi, n.pitch); }
   lo = Math.max(0, lo - 6); hi = Math.min(127, hi + 6);
-  while (hi - lo < 36) { if (lo > 0) lo--; else if (hi < 127) hi++; else break; }
+  // A sung phrase stays centered when its range is narrower than the editor.
+  if (props.vocal) {
+    const extra = Math.max(0, 34 - hi + lo);
+    lo = Math.max(0, lo - Math.floor(extra / 2));
+    hi = Math.min(127, Math.max(hi, lo + 34));
+    lo = Math.max(0, Math.min(lo, hi - 34));
+  } else {
+    while (hi - lo < 36) { if (lo > 0) lo--; else if (hi < 127) hi++; else break; }
+  }
   return { lo, hi };
 });
 const rows = computed(() => pitchSpan.value.hi - pitchSpan.value.lo + 1);
@@ -163,8 +172,10 @@ function applyFluidHeight() {
   if (!fluid.value) return;
   const el = wrap.value;
   if (!el) return;
-  const avail = Math.max(80, el.clientHeight - TOP - 8);
-  const next = Math.max(ROW_MIN, Math.min(ROW_MAX, avail / Math.max(1, rows.value)));
+  if (!el.clientHeight) return;
+  const laneH = props.vocal ? (showPhoneme.value ? PH_H + 1 : 0) + (props.automation?.abbr ? AUTO_H + 1 : 0) + (pitchOn.value ? PI_H + 1 : 0) : 0;
+  const avail = Math.max(80, el.clientHeight - TOP - 8 - laneH);
+  const next = Math.max(props.vocal ? 13 : ROW_MIN, Math.min(ROW_MAX, avail / Math.max(1, rows.value)));
   if (Math.abs(next - rowH.value) < 0.01) return;
   rowH.value = next;
   nextTick(() => { setupCanvas(); draw(); });
@@ -241,6 +252,33 @@ function setupCanvas() {
   ctx = g;
 }
 
+// Only show authored cent offsets, never infer slides across a gap or invent expression.
+function drawNotePitch(g, n, x, y, w, h, points, colour) {
+  if (!points.length || !Number.isFinite(n.startBeat) || w < 5) return;
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (points[m].beat < n.startBeat) lo = m + 1;
+    else hi = m;
+  }
+  const end = n.startBeat + n.durBeat;
+  if (lo >= points.length || points[lo].beat >= end) return;
+  g.beginPath();
+  for (let i = lo; i < points.length && points[i].beat <= end; i++) {
+    const p = points[i];
+    const py = y + h / 2 - p.cents * rowH.value / 100;
+    if (i === lo) g.moveTo(xOf(p.beat), py);
+    else g.lineTo(xOf(p.beat), py);
+  }
+  g.strokeStyle = colour; g.lineWidth = 1.5; g.stroke();
+  g.fillStyle = colour;
+  for (let i = lo; i < points.length && points[i].beat <= end; i++) {
+    const p = points[i];
+    const py = y + h / 2 - p.cents * rowH.value / 100;
+    g.fillRect(xOf(p.beat) - 1.5, py - 1.5, 3, 3);
+  }
+}
+
 function draw() {
   const c = canvas.value; if (!c) return;
   const dpr = window.devicePixelRatio || 1;
@@ -251,6 +289,11 @@ function draw() {
   const bg = V('--surface'), surfaceMuted = V('--surface-muted'), border = V('--border');
   const ink = V('--text'), muted = V('--text-muted'), brand = V('--brand'), grid = V('--grid');
   const onNote = V('--on-note'), noteFill = V('--note-fill');
+  const vocal = props.vocal;
+  const keyTint = vocal ? V('--brand-soft') : '';
+  const accent = vocal ? V('--brand-text') : '';
+  const pitchTint = vocal ? V('--brand-coral') : '';
+  const noteEdge = V('--note-edge');
   g.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
   g.clearRect(0, 0, cw, ch);
   g.fillStyle = bg; g.fillRect(0, 0, cw, ch);
@@ -263,14 +306,21 @@ function draw() {
     const y = yOf(p);
     const semi = ((p % 12) + 12) % 12;
     const isBlack = [1, 3, 6, 8, 10].includes(semi);
-    g.fillStyle = isBlack ? bg : surfaceMuted;
+    if (vocal && isBlack) {
+      g.fillStyle = ink; g.globalAlpha = .038;
+      g.fillRect(LEFT, y, cw - LEFT, rowH.value); g.globalAlpha = 1;
+    }
+    g.fillStyle = vocal && !isBlack ? keyTint : isBlack ? bg : surfaceMuted;
     g.fillRect(0, y, LEFT - 1, rowH.value);
-    if (semi === 0) {
-      g.fillStyle = ink; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'right';
+    if (semi === 0 || (vocal && rowH.value >= 12)) {
+      g.fillStyle = vocal && !isBlack ? accent : ink;
+      g.font = vocal ? (semi === 0 ? 'bold 11px monospace' : '10px monospace') : '9px "FuFumidi Mochi", monospace'; g.textAlign = 'right';
       g.fillText(pitchName(p), LEFT - 5, y + rowH.value / 2 + 3);
     }
+    if (vocal && semi !== 0) g.globalAlpha = .38;
     g.strokeStyle = border; g.lineWidth = 1;
     g.beginPath(); g.moveTo(0, y + rowH.value + 0.5); g.lineTo(cw, y + rowH.value + 0.5); g.stroke();
+    g.globalAlpha = 1;
     // 调外音行压暗（音阶高亮，P2-1）：只影响音符区，键盘列不动
     if (scaleSet.value && !inScale(p)) {
       g.fillStyle = 'rgba(20,20,28,0.10)';
@@ -284,9 +334,11 @@ function draw() {
   for (let b = 0; b <= beats; b++) {
     const x = xOf(b);
     const isBar = b % perBar === 0;
-    g.strokeStyle = isBar ? border : grid;
+    g.strokeStyle = isBar ? (vocal ? muted : border) : grid;
+    if (vocal && isBar) g.globalAlpha = .47;
     g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, TOP); g.lineTo(x + 0.5, ch); g.stroke();
+    if (vocal) g.globalAlpha = 1;
     if (isBar) {
       g.fillStyle = muted; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'left';
       g.fillText(String(b / perBar + 1), x + 3, TOP - 5);
@@ -329,16 +381,17 @@ function draw() {
     const sel = selSet.has(n.id);
     const primary = props.selectedId === n.id;
     g.fillStyle = sel ? brand : noteFill;
-    g.strokeStyle = primary ? ink : (sel ? brand : V('--note-edge'));
+    g.strokeStyle = primary ? ink : (sel ? brand : noteEdge);
     g.lineWidth = sel ? 1.6 : 0.8;
     roundRect(g, x, y, w, h, 3); g.fill(); g.stroke();
 
     const label = props.noteLabel ? props.noteLabel(n) : '';
     if (label && w > 8) {
       g.save(); g.beginPath(); g.rect(x + 1, y, w - 2, h); g.clip();
-      g.fillStyle = onNote; g.font = '10px system-ui, sans-serif'; g.textAlign = 'left';
+      g.fillStyle = onNote; g.font = vocal && h >= 15 ? '500 12px system-ui, sans-serif' : '10px system-ui, sans-serif'; g.textAlign = 'left';
       g.fillText(String(label), x + 3, y + h / 2 + 3.5); g.restore();
     }
+    if (vocal && pCurve.value.length) drawNotePitch(g, n, x, y, w, h, pCurve.value, pitchTint);
     // 右缘把手
     if (sel && w > 6) {
       g.fillStyle = onNote; g.globalAlpha = 0.7;
@@ -1367,12 +1420,13 @@ watch(() => props.selPhoneme && (props.selPhoneme.noteId + '#' + props.selPhonem
 /* 参数车道：曲线/目标/拍号变化都要重画（点数组是宿主传下来的新数组，直接比引用） */
 watch(() => props.automation, () => nextTick(drawAuto), { deep: true });
 watch(() => props.beatsPerBar, () => nextTick(drawAuto));
-watch(pitchRev, () => { loadPitch(); nextTick(drawPitch); });
+watch(pitchRev, () => { loadPitch(); nextTick(props.vocal ? draw : drawPitch); });
+if (props.vocal) watch([rows, showPhoneme, pitchOn, () => props.automation?.abbr], () => nextTick(applyFluidHeight));
 watch(showPhoneme, v => { try { localStorage.setItem('fufumidi_roll_phoneme', v ? '1' : '0'); } catch (e) {} });
 
 onMounted(() => {
-  setupCanvas(); draw();
   loadPitch();
+  setupCanvas(); draw();
   window.addEventListener('keydown', onKey);
   // fill 模式：容器尺寸一变就重新分配行高（窗口缩放、面板折叠、详情展开都走这里）
   if (typeof ResizeObserver !== 'undefined') {
@@ -1496,6 +1550,7 @@ defineExpose({
   <div ref="rootEl" class="pr" :class="{ 'pr-fill': fluid }">
     <!-- 工具栏（宿主自带工具条时可关掉） -->
     <div v-if="showToolbar" class="pr-bar">
+      <slot name="leading" />
       <div class="pr-tools">
         <button class="pr-tool" :class="{ on: tool === 'select' }" :title="t('选择 / 框选 / 拖动')" @click="tool = 'select'"><Icon name="edit" :size="13" /> {{ t('选择') }}</button>
         <button class="pr-tool" :class="{ on: tool === 'pen' }" :title="t('在空白处拖出音符')" @click="tool = 'pen'"><Icon name="plus" :size="13" /> {{ t('画笔') }}</button>

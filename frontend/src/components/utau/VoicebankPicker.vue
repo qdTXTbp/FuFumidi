@@ -1,10 +1,6 @@
 <script setup>
 // 统一声库选择器（UTAU 声库 ↔ DiffSinger AI 声库融合）
 // ------------------------------------------------------------
-// 设计目标：
-//   1. 制作声库时只允许常规 UTAU 声库（见 ViewVoicebank / UtauLibrary），本组件不涉及制作；
-//   2. 制作音频时可自由切换 UTAU 声库与 DiffSinger AI 声库 —— 这就是融合点。
-//
 // 用法：
 //   <VoicebankPicker v-model="selectedDir" v-model:kind="engineKind" />
 // engineKind: 'utau' | 'diffsinger'

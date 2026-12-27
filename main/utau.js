@@ -1,5 +1,5 @@
 // ============================================================
-// UTAU 声库制作 IPC：声库导出 + 人声渲染 + 现成声库导入
+// 现有声库管理、工程渲染与共用歌声工具。
 // ============================================================
 'use strict';
 const crypto = require('crypto');
@@ -8,7 +8,6 @@ const { resolveVocoder } = require('./singing-resources');
 const { deliverVoice } = require('./singing-output');
 const { safeExtractAllTo } = require('./zip-safe');
 const createFastDownload = require('./fast-download');
-const { exportDefaultDir } = require('./export-dir');
 // 直接 require 而不是走 `registerUtauIpc` 的入参：本模块的注册参数里没有 readSettings，
 // 而引擎选择要读设置。Node 模块缓存保证拿到的是同一个 settings 单例。
 const { readSettings } = require('./settings');
@@ -36,7 +35,7 @@ function pruneOuCacheDirs(root, current, keep = 8) {
   } catch (err) { /* 目录不存在等：不影响渲染 */ }
 }
 
-function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, net, spawnEngine, createEngineSession }) {
+function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, spawnEngine, createEngineSession }) {
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
   // 声库是体积较大的模型类资产：统一放在数据根目录（默认工具目录旁），不挤占 C 盘
@@ -207,52 +206,6 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
     }
   });
 
-  ipcMain.handle('utau:exportVoicebank', async (_e, opts) => {
-    try {
-      const { dir, files } = opts || {};
-      if (!dir || typeof dir !== 'string' || !Array.isArray(files)) {
-        return { ok: false, error: '参数错误' };
-      }
-      if (!fs.existsSync(dir)) return { ok: false, error: '保存目录不存在' };
-      for (const f of files) {
-        const name = String((f && f.name) || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
-        if (!name) continue;
-        const buf = Buffer.from(String((f && f.data) || ''), 'base64');
-        fs.writeFileSync(path.join(dir, name), buf);
-      }
-      return { ok: true, dir, count: files.length };
-    } catch (err) {
-      return { ok: false, error: String((err && err.message) || err) };
-    }
-  });
-
-  // 导出声库为 zip 压缩包：选择保存路径后打包 oto.ini + wav 文件
-  ipcMain.handle('utau:exportVoicebankZip', async (_e, opts) => {
-    try {
-      const { files } = opts || {};
-      if (!Array.isArray(files) || !files.length) return { ok: false, error: '参数错误' };
-      const defaultDir = exportDefaultDir(app) || os.homedir();
-      const r = await dialog.showSaveDialog({
-        title: '导出声库压缩包',
-        defaultPath: path.join(defaultDir, 'voicebank.zip'),
-        filters: [{ name: 'UTAU 声库', extensions: ['zip'] }],
-      });
-      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-      const AdmZip = require('adm-zip');
-      const zip = new AdmZip();
-      for (const f of files) {
-        const name = String((f && f.name) || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
-        if (!name) continue;
-        const buf = Buffer.from(String((f && f.data) || ''), 'base64');
-        zip.addFile(name, buf);
-      }
-      zip.writeZip(r.filePath);
-      return { ok: true, path: r.filePath, count: files.length };
-    } catch (err) {
-      return { ok: false, error: String((err && err.message) || err) };
-    }
-  });
-
   // 查询声库可用别名（P1-4 发音/别名替换）：调 engine_utau.py aliases，可按关键字过滤
   ipcMain.handle('utau:aliases', (evt, cfg) => new Promise((resolve) => {
     const { voicebank, query, limit } = cfg || {};
@@ -275,91 +228,6 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
       resolve({ ok: false, error: String((err && err.message) || err) });
     }
   }));
-
-  /**
-   * 每个别名的录制音高（M8 音域热力图）。
-   *
-   * 441 个别名的库要逐个读采样 + 逐帧自相关，实测秒级到十几秒，所以超时给足 10 分钟；
-   * 引擎那边每分析 20 条会 emit_progress，界面拿它显示进度。
-   */
-  ipcMain.handle('utau:aliasRange', (evt, cfg) => new Promise((resolve) => {
-    const { voicebank, query, limit } = cfg || {};
-    if (!voicebank) return resolve({ ok: false, error: '未选择声库' });
-    try {
-      const args = ['alias-range', '--voicebank', String(voicebank),
-        '--limit', String(Math.max(0, Math.min(5000, Number(limit) || 0)))];
-      if (query) args.push('--query', String(query));
-      spawnEngine(args, {
-        script: 'engine_utau.py',
-        timeoutMs: 10 * 60 * 1000,
-        onDone: (code, r) => {
-          if (r && r.result && r.result.ok) return resolve(r.result);
-          const err = (r && r.result && r.result.error)
-            || (r && (r.err || r.out || '').slice(-400))
-            || `引擎退出码 ${code}`;
-          resolve({ ok: false, error: err });
-        },
-        onError: (e) => resolve({ ok: false, error: String(e) }),
-      });
-    } catch (err) {
-      resolve({ ok: false, error: String((err && err.message) || err) });
-    }
-  }));
-
-  /**
-   * 读 oto.ini 的**原始字节**（M8f 声库管理 2.0：别名表可编辑）。
-   *
-   * ★ 不在这里解析、也不在这里判编码：渲染进程有完整的 CP932 编解码器
-   *   （core/shift_jis.js，上一轮实测过字节级正确），解析/判码/写回都在那边做，
-   *   主进程只负责"把字节读出来 / 把字节写回去 + 备份"这一件事。
-   */
-  ipcMain.handle('utau:readOto', (_e, cfg) => {
-    try {
-      const dir = cfg && cfg.voicebank ? String(cfg.voicebank) : '';
-      if (!dir) return { ok: false, error: '未指定声库目录' };
-      const root = path.resolve(dir);
-      if (!fs.existsSync(root)) return { ok: false, error: '声库目录不存在' };
-      const target = path.join(root, 'oto.ini');
-      if (!fs.existsSync(target)) return { ok: false, error: '该声库没有 oto.ini' };
-      const buf = fs.readFileSync(target);
-      return {
-        ok: true, path: target, base64: buf.toString('base64'),
-        size: buf.length, mtimeMs: fs.statSync(target).mtimeMs,
-      };
-    } catch (err) {
-      return { ok: false, error: String((err && err.message) || err) };
-    }
-  });
-
-  /**
-   * 写回 oto.ini。字节**由渲染进程按原编码编好**（Shift-JIS / UTF-8 原样保留），
-   * 这里只落盘，并先备份一份 `oto.ini.bak`（改坏了能退回去 —— 用户的原音设定比什么都贵）。
-   */
-  ipcMain.handle('utau:saveOto', (_e, cfg) => {
-    try {
-      const dir = cfg && cfg.voicebank ? String(cfg.voicebank) : '';
-      const base64 = cfg && typeof cfg.base64 === 'string' ? cfg.base64 : '';
-      if (!dir) return { ok: false, error: '未指定声库目录' };
-      if (!base64) return { ok: false, error: '内容为空' };
-      const root = path.resolve(dir);
-      if (!fs.existsSync(root)) return { ok: false, error: '声库目录不存在' };
-      const target = path.join(root, 'oto.ini');
-      // 只允许写声库根目录下的 oto.ini（防目录穿越）
-      if (path.dirname(target) !== root) return { ok: false, error: '路径不合法' };
-      const buf = Buffer.from(base64, 'base64');
-      if (!buf.length) return { ok: false, error: '内容为空' };
-      if (buf.length > 8 * 1024 * 1024) return { ok: false, error: 'oto.ini 过大（>8MB）' };
-      let backup = '';
-      if (fs.existsSync(target)) {
-        backup = target + '.bak';
-        fs.copyFileSync(target, backup);
-      }
-      fs.writeFileSync(target, buf);
-      return { ok: true, path: target, backup, bytes: buf.length };
-    } catch (err) {
-      return { ok: false, error: String((err && err.message) || err) };
-    }
-  });
 
   // 汉字 → 拼音（P1-15）：UTAU 中文声库的别名就是拼音，工具里必须有这一步，
   // 否则用户得自己把「不爱的」转成「bu ai de」再填 —— 实测就是这么过来的。

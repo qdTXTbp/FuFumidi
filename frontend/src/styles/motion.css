@@ -545,7 +545,7 @@ input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
 }
 /* 6.3 面板内的页签内容 / 展开详情：Vue 重新挂载或 v-show 重新显示时播一次揭示
    （设置分区、外观分区、音游各页、轨道属性、声库双面板、任务详情、Toast 详情、演唱内嵌面板、引导步骤） */
-.ap-sec, .profiles, .settings-body > *, .rh-body > *, .tprops > div:not(.tabs), .vb-wave, .vb-oto-grid, .vb-table-wrap,
+.ap-sec, .profiles, .settings-body > *, .rh-body > *, .tprops > div:not(.tabs),
 .tc-detail, .toast-detail, .singdlg, .pl-new, .guide-step {
   animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
 }
@@ -724,7 +724,7 @@ input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
   color: var(--on-accent) !important;
 }
 
-/* 7.9 演唱页顶部三段页签（编辑器 / 声库 / 声库制作）：强调渐变药丸 */
+/* 调教页的顶部页签 */
 .sing-nav.fu-slide-tabs > .fu-tab-ind { border-radius: var(--r-md); }
 .sing-nav.fu-slide-tabs > .sn-tab { position: relative; z-index: 1; }
 .sing-nav.fu-slide-tabs > .sn-tab.on {

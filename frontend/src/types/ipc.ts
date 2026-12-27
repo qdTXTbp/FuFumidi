@@ -1492,20 +1492,12 @@ export interface FuBridge {
   /** 直接写入指定绝对路径，不弹保存框（批量导出用） */
   writeBinary(p: string, data: any, conflict?: 'rename' | 'skip'): Promise<GeneralResult & { path?: string; skipped?: boolean }>;
   openOutput(p: string): Promise<GeneralResult>;
-  utauExportVoicebank(opts: { dir: string; files: { name: string; data: string }[] }): Promise<GeneralResult>;
-  utauExportVoicebankZip(opts: { files: { name: string; data: string }[] }): Promise<GeneralResult & { canceled?: boolean; path?: string; count?: number }>;
   utauRenderTrack(cfg: {
     voicebank: string; notes: any[]; sampleNote: string; bpm?: number; renderer?: string; outPath?: string;
     tempoMap?: { beat: number; bpm: number }[];
     curves?: { abbr: string; points: { beat: number; value: number }[] }[];
   }): Promise<GeneralResult & { phonemeTiming?: PhonemeTiming[]; engine?: string; savedTo?: string; out?: string; bytes?: Uint8Array | number[]; duration_ms?: number; warnings?: string[]; engineVersion?: string }>;
   utauAliases(cfg: { voicebank: string; query?: string; limit?: number }): Promise<{ ok: boolean; aliases?: string[]; count?: number; total?: number; error?: string }>;
-  /** M8 音域热力图：每个别名的录制音高（引擎分析采样得出） */
-  utauAliasRange(cfg: { voicebank: string; query?: string; limit?: number }): Promise<{ ok: boolean; count?: number; items?: { alias: string; file: string; f0_hz?: number; note?: number | null; voiced?: number; ms?: number; offset?: number; error?: string }[]; error?: string }>;
-  /** M8f：oto.ini 原始字节（解析/判编码在渲染进程，见 core/oto.js） */
-  utauReadOto(cfg: { voicebank: string }): Promise<{ ok: boolean; path?: string; base64?: string; size?: number; mtimeMs?: number; error?: string }>;
-  /** M8f：写回 oto.ini（字节由渲染进程按原编码编好；主进程先备份 oto.ini.bak） */
-  utauSaveOto(cfg: { voicebank: string; base64: string }): Promise<{ ok: boolean; path?: string; backup?: string; bytes?: number; error?: string }>;
   utauFlags(): Promise<{ ok: boolean; engine_version?: string; supported?: { flag: string; default: number | null; min: number | null; max: number | null; desc: string }[]; unsupported?: { flag: string; desc: string }[]; example?: string; error?: string }>;
   checkVoicebanks(items: { dir: string; engine: string }[]): Promise<{ status: string; stamp?: string }[]>;
   utauListVoicebanks(): Promise<{ ok: boolean; list?: { name: string; dir: string }[]; error?: string }>;

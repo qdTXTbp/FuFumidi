@@ -47,7 +47,7 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 });
 </script>
 <template>
-  <div class="group-page studio-host" :class="{ 'work-edit': workModeActive && tab === 'edit' }">
+  <div class="group-page studio-host" :class="{ 'work-edit': workModeActive && tab === 'edit', 'work-roll': tab === 'singer' && page?.focusRoll }">
     <header class="studio-heading">
       <div class="group-tabs" v-slide-tabs>
         <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
@@ -71,6 +71,9 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 }
 .studio-heading .group-tabs { min-width:0; flex:1 1 max-content; overflow-x:auto; }
 .studio-host .gp-tab { font-weight:600; }
+.studio-host.work-roll > .studio-heading, .studio-host.work-roll > :deep(.studio-bar) { display:none; }
+.studio-host.work-roll { gap:0; padding:0; }
+.studio-host.work-roll > :deep(.sing-page) { scrollbar-gutter:auto; }
 @container studio-heading (max-width: 980px) {
   .studio-heading .gp-tab { padding-inline:var(--sp-2); }
 }
