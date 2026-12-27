@@ -145,6 +145,11 @@ def _resolve_params(args, mode):
         if args.min_note_ms is not None: p["min_note_ms"] = args.min_note_ms
         if args.merge_gap_ms is not None: p["merge_gap_ms"] = args.merge_gap_ms
         if args.no_pedal: p["include_pedal"] = False
+        for key, low, high in (("release_threshold", .01, .99), ("pedal_release", .01, .99),
+                               ("piano_velocity", .5, 2.), ("min_pedal_ms", 0, 1000)):
+            value = getattr(args, key, None)
+            if value is not None:
+                p[key] = max(low, min(high, float(value)))
     elif mode == "separate":
         if args.onset_threshold is not None: p["onset_threshold"] = args.onset_threshold
         if args.frame_threshold is not None: p["frame_threshold"] = args.frame_threshold
@@ -202,6 +207,19 @@ def _resolve_params(args, mode):
     # 官方解码档位（2026-11-10）：greedy = 官方 Quickstart 默认，不加任何 kwargs；
     # sample = 官方 use_sampling=True + temperature=0.9，实测能补上逐块漏掉的鼓点。
     # 只认这两个白名单值，别的值一律当默认处理，避免旧配置把怪值带进上游。
+    if mode == "universal" and p.get("model") in ("muscriptor", "miros", "dettato"):
+        for key, low, high in (("velocity_detail", 0, 100), ("onset_detail_ms", 0, 40),
+                               ("silence_guard", 0, 1), ("miros_batch", 0, 8),
+                               ("performance_bpm", 0, 240)):
+            value = getattr(args, key, None)
+            if value is not None:
+                p[key] = min(high, max(low, int(value)))
+        for key, choices in (("drum_review", ("off", "gaps", "full", "dettato", "dettato_all")),
+                             ("dettato_parts", ("adaptive", "short", "official")),
+                             ("miros_precision", ("auto", "fp32"))):
+            value = getattr(args, key, None)
+            if value in choices:
+                p[key] = value
     _md = getattr(args, "muscriptor_decode", None)
     if _md in ("greedy", "sample"): p["muscriptor_decode"] = str(_md)
     # 音频标签模型 / 自动探测（分段）：CLI 与 worker 两条路径都必须进 params，
@@ -526,6 +544,14 @@ def build_parser():
                    help="[muscriptor] 乐器组硬约束：逗号分隔的组名（voice / acoustic_piano /"
                         " clean_electric_guitar / synth_lead / flutes / organ / drums …，"
                         "见 muscriptor list-instruments）。不传=不限定，模型自由判定")
+    g.add_argument("--dettato-parts", choices=("adaptive", "short", "official"), default=None)
+    g.add_argument("--drum-review", type=str, default=None)
+    g.add_argument("--onset-detail-ms", type=int, default=None)
+    g.add_argument("--velocity-detail", type=int, default=None)
+    g.add_argument("--silence-guard", type=int, default=None)
+    g.add_argument("--miros-precision", type=str, default=None)
+    g.add_argument("--miros-batch", type=int, default=None)
+    g.add_argument("--performance-bpm", type=int, default=None)
     g.add_argument("--muscriptor-decode", dest="muscriptor_decode", default=None,
                    choices=("greedy", "sample"),
                    help="[muscriptor] 官方解码档位：greedy=官方默认贪心（可复现）；"
@@ -559,6 +585,10 @@ def build_parser():
 
     g = parser.add_argument_group("钢琴（piano-transcription）参数")
     g.add_argument("--min-note-ms", type=int, default=None, help="最小音符时长(ms)")
+    g.add_argument("--release-threshold", type=float)
+    g.add_argument("--pedal-release", type=float)
+    g.add_argument("--piano-velocity", type=float)
+    g.add_argument("--min-pedal-ms", type=int)
     g.add_argument("--merge-gap-ms", type=int, default=None, help="同音高音符合并间隔(ms)")
     g.add_argument("--no-pedal", action="store_true", help="不输出踏板事件")
 
@@ -610,6 +640,10 @@ def cmd_worker():
                 min_note_length=req.get('min_note_length'),
                 min_note_ms=req.get('min_note_ms'),
                 merge_gap_ms=req.get('merge_gap_ms'),
+                release_threshold=req.get('release_threshold'),
+                pedal_release=req.get('pedal_release'),
+                piano_velocity=req.get('piano_velocity'),
+                min_pedal_ms=req.get('min_pedal_ms'),
                 denoise=bool(req.get('denoise')),
         denoise_mode=req.get('denoise_mode'),
                 normalize=bool(req.get('normalize')),
@@ -635,6 +669,14 @@ def cmd_worker():
                 # 模型仍会自由改判乐器（甩葱歌那类「同一旋律换音色」的根因）。
                 muscriptor_instruments=req.get('muscriptor_instruments'),
                 # 官方解码档位：serve 常驻会话路径同样要带，漏了界面选的采样档会静默失效
+                dettato_parts=req.get('dettato_parts'),
+                drum_review=req.get('drum_review'),
+                onset_detail_ms=req.get('onset_detail_ms'),
+                velocity_detail=req.get('velocity_detail'),
+                silence_guard=req.get('silence_guard'),
+                miros_precision=req.get('miros_precision'),
+                miros_batch=req.get('miros_batch'),
+                performance_bpm=req.get('performance_bpm'),
                 muscriptor_decode=req.get('muscriptor_decode'),
                 probe_segment_sec=req.get('probe_segment_sec'),
                 audio_tagger=req.get('audio_tagger'),

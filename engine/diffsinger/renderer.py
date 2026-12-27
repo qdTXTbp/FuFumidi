@@ -96,7 +96,6 @@ def build_pitches(notes: Sequence, axis, part_position: int, phrase_position: in
     interval = 5
     if not notes:
         return []
-    first = notes[0]
     last = notes[-1]
     end_tick = last.position + last.duration
     pitch_start = phrase_position - part_position - leading
@@ -106,7 +105,7 @@ def build_pitches(notes: Sequence, axis, part_position: int, phrase_position: in
     # ---- ① 平铺
     index = 0
     for note in notes:
-        tone100 = float(getattr(note, 'adjusted_tone', None) or note.tone) * 100.0
+        tone100 = float(getattr(note, 'adjusted_tone', note.tone)) * 100.0
         note_end = note.position + note.duration
         while pitch_start + index * interval < note_end and index < length:
             pitches[index] = tone100
@@ -117,23 +116,21 @@ def build_pitches(notes: Sequence, axis, part_position: int, phrase_position: in
         index += 1
 
     # ---- ② 颤音（覆盖）
-    for i, note in enumerate(notes):
+    for note in notes:
         vib = getattr(note, 'vibrato', None)
         if vib is None or not getattr(vib, 'length', 0):
             continue
         note_ms = axis.ms_between_tick_pos(note.position, note.position + note.duration)
         if note_ms <= 0:
             continue
-        n_period = max(1e-6, float(vib.period) / note_ms)
-        tone100 = float(getattr(note, 'adjusted_tone', None) or note.tone) * 100.0
-        for j in range(length):
+        n_period = float(vib.period) / note_ms
+        tone100 = float(getattr(note, 'adjusted_tone', note.tone)) * 100.0
+        begin = max(0, (note.position - pitch_start + interval - 1) // interval)
+        end = min(length, (note.position + note.duration - pitch_start + interval - 1) // interval)
+        for j in range(begin, end):
             pos = pitch_start + j * interval
-            if not (note.position <= pos < note.position + note.duration):
-                continue
-            n_pos = (pos - note.position) / max(1, note.duration)
             n_pos = axis.ms_between_tick_pos(note.position, pos) / note_ms
-            n_pos = n_pos / n_period
-            pitches[j] = _vibrato_value(vib, n_pos, n_period) * 100.0 + tone100
+            pitches[j] = _vibrato_value(vib, n_pos, n_period) + tone100
 
     # ---- ③ 音高点（加上）
     if pitch_points:
@@ -149,19 +146,16 @@ def build_pitches(notes: Sequence, axis, part_position: int, phrase_position: in
 
 
 def _vibrato_value(vib, n_pos: float, n_period: float) -> float:
-    """颤音取值（照搬 `UNote.VibratoSample`：正弦 + in/out 渐变 + shift/drift）。"""
-    if n_period <= 0:
-        return 0.0
-    value = vib.depth / 100.0 * _sine(n_pos)
-    length = float(getattr(vib, 'length', 0) or 0)
-    if length > 0:
-        if n_pos < float(getattr(vib, 'in_', 0) or 0):
-            value *= max(0.0, n_pos / max(1e-6, float(vib.in_)))
-        if n_pos > length - float(getattr(vib, 'out', 0) or 0):
-            value *= max(0.0, (length - n_pos) / max(1e-6, float(getattr(vib, 'out', 0) or 0)))
-    value *= (1.0 + (float(getattr(vib, 'shift', 0) or 0) / 200.0) * n_pos)
-    value += float(getattr(vib, 'drift', 0) or 0) / 200.0 * n_pos
-    return value * 100.0
+    """Return cents. Both position and period are fractions of note duration."""
+    length = vib.length / 100
+    start = 1 - length
+    if n_period <= 0 or length <= 0 or n_pos < start:
+        return 0.
+    phase = (n_pos - start) / n_period + vib.shift / 100
+    fade_in, fade_out = length * vib.vib_in / 100, length * vib.vib_out / 100
+    envelope = min(1., (n_pos - start) / fade_in if fade_in else 1.,
+                   (1 - n_pos) / fade_out if fade_out else 1.)
+    return vib.depth * (_sine(phase) + vib.drift / 100) * max(0., envelope)
 
 
 def _sine(x: float) -> float:

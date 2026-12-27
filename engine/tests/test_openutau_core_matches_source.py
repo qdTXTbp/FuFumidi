@@ -2925,15 +2925,16 @@ def test_sharp_wavtool():
         check('SharpWavtool: 输出文件不存在时跳过该音素',
               SharpWavtool(False).concatenate([missing], tmp) == [])
 
-        # ---- direct：直接读原音 wav，按 oto 的 offset/cutoff 切片
-        direct = _StubItem(phrase, _StubPhone(direct=True, oto=_StubOto(offset=10.0, cutoff=10.0)),
-                           input_file=wav1, output_file=wav1)
+        # ---- OpenUtau b30d3347 / 4ef547c6: SharpWavtool.cs reads the effective
+        # ResamplerItem offset/cutoff. An earlier preutter can change both.
+        direct = _StubItem(phrase, _StubPhone(direct=True, oto=_StubOto(offset=20.0, cutoff=10.0)),
+                           input_file=wav1, output_file=wav1, offset=10.0, cutoff=10.0)
         out_direct = SharpWavtool(False).concatenate([direct], tmp)
         # offset = int(10/1000*44100) = 441；cutoff = 441；length = 100 - 441 - 441 < 0 → 空
-        check('SharpWavtool.direct: 切片长度按 oto 的 offset/cutoff（不足时取空）',
+        check('SharpWavtool.direct: 切片长度按 item 的 offset/cutoff（不足时取空）',
               out_direct == [], 'got %r' % (len(out_direct),))
-        direct2 = _StubItem(phrase, _StubPhone(direct=True, oto=_StubOto(offset=0.0, cutoff=-10.0)),
-                            input_file=wav1, output_file=wav1)
+        direct2 = _StubItem(phrase, _StubPhone(direct=True, oto=_StubOto(offset=8.0, cutoff=-2.0)),
+                            input_file=wav1, output_file=wav1, offset=0.0, cutoff=-10.0)
         out_direct2 = SharpWavtool(False).concatenate([direct2], tmp)
         # Take(441) 在只有 100 个样本时给 100 个（不是补零）
         check('SharpWavtool.direct: 负 cutoff 表示"取到末尾"（length = -cutoff，素材不足就取完）',
@@ -9176,7 +9177,10 @@ def test_exe_wavtool():
           '@del "%output%" 2>nul\n' in setup and '@mkdir "%cachedir%" 2>nul\n' in setup)
 
     buf = _W()
-    w.write_item(buf, _FakeItem(), 0, 2, tmp)
+    # OpenUtau 4ef547c6: ResamplerItem.outputFile and VoicebankFiles.GetSourceTempPath
+    # both include CachePath. ExeWavtool.WriteItem derives the relative names from it.
+    item_paths = dict(input_temp=os.path.join(tmp, 'in.wav'), output_file=os.path.join(tmp, 'out.wav'))
+    w.write_item(buf, _FakeItem(**item_paths), 0, 2, tmp)
     item_txt = buf.getvalue()
     check('WriteItem: params 用 "!tempo base64pitches" 形态',
           '@set params=100 0 !120 AA#2#\n' in item_txt, item_txt)
@@ -9189,7 +9193,7 @@ def test_exe_wavtool():
           '480@120+0' in item_txt, item_txt)
 
     buf = _W()
-    w.write_item(buf, _FakeItem(phone=_FakePhone(direct=True)), 0, 1, tmp)
+    w.write_item(buf, _FakeItem(phone=_FakePhone(direct=True), **item_paths), 0, 1, tmp)
     direct_txt = buf.getvalue()
     check('WriteItem: direct 走 @"%tool%" 且用 durationMs（F1）',
           '@"%tool%" "%output%" "%oto%\\in.wav" 0 250.0 %env%' in direct_txt, direct_txt)
@@ -9226,7 +9230,7 @@ def test_exe_wavtool():
     class _Host:
         cache_path = tmp
 
-    item = _FakeItem(resampler=_FakeResampler('/cache/r.exe'))
+    item = _FakeItem(resampler=_FakeResampler('/cache/r.exe'), **item_paths)
     old_host, old_run = _ri.host, _ew.run_process
     _ri.host, _ew.run_process = _Host(), _fake_run
     try:

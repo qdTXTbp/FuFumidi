@@ -16,8 +16,6 @@ interface Window {
   /** 验收钩子：仅当 localStorage.fufumidi_debug === '1' 时由各页面挂载 */
   __fufumidiDebug?: any;
   __singDebug?: any;
-  __vbDebug?: any;
-  __vbPanelDebug?: any;
   /** 变谱页 → 工作台的一次性底图交接（M0 收尾） */
   __fufumidiUnderlay?: string;
 }

@@ -306,6 +306,15 @@ function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawn
       const script = kind === 'raster' ? 'engine_omr_backends.py' : 'engine_score2midi.py';
       if (kind === 'raster') {
         args.push('--backend', String(opts.backend || 'auto'));
+        if (opts.backend === 'notelia') {
+          // Resolve the data root in the main process, just like Audiveris.
+          const modelDir = path.join(Paths.modelsDir(), 'notelia');
+          const margin = Number(opts.lineMargin);
+          const transpose = Number(opts.lineTranspose);
+          args.push('--notelia-dir',modelDir,
+            '--line-margin', String(Number.isFinite(margin) ? Math.max(.8,Math.min(2.5,margin)) : 1.6),
+            '--line-transpose', String(Number.isInteger(transpose) ? Math.max(-24,Math.min(24,transpose)) : 0));
+        }
         args.push('--mode', String(opts.mode || 'auto'));
         const avExe = path.join(Paths.dataRoot(), 'omr', 'audiveris', 'Audiveris', 'Audiveris.exe');
         if (fs.existsSync(avExe)) args.push('--audiveris', avExe);

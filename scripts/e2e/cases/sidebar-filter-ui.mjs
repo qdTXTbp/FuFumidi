@@ -1,6 +1,7 @@
 // E2E：侧栏「搜索框 + 整理方式 + 筛选」布局回归（2026-10-18 问题截图）
 // 断言：搜索框独占一行；筛选浮层 fixed 定位且完全在视口内（不被侧栏裁切）；Esc 关闭。
 export default async function (app) {
+  await app.completeFirstRun();
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000, message: 'E2E 测试钩子已注册' });
   await app.waitFor('!!document.querySelector(".pl-search .text-input")', { timeout: 20000, message: '搜索框出现' });
   await app.waitFor('!!document.querySelector(".pl-controls .lib-filter")', { timeout: 20000, message: '整理/筛选行出现' });
@@ -17,8 +18,8 @@ export default async function (app) {
   app.assert(pop.width >= 200, '浮层宽度可用：' + pop.width);
   app.assert(pop.kinds === 4, '四种筛选类别：' + pop.kinds);
 
-  await app.eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
-  await new Promise((r) => setTimeout(r, 200));
+  await app.key('Escape');
+  await app.waitFor('!document.querySelector(".lib-filter-pop")', { timeout: 5000, message: '筛选浮层退出动画完成' });
   app.assert(await app.eval('!document.querySelector(".lib-filter-pop")'), 'Esc 关闭浮层');
   await app.screenshot('sidebar-filter-ui');
   app.assert(true, '侧栏搜索/筛选布局通过');

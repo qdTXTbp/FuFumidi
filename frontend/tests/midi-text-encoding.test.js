@@ -88,7 +88,7 @@ test('encodeMidi：日文歌词按原编码写回（round-trip 字节级一致�
 test('encodeMidi：新加的无 enc 歌词跟随轨道编码（原曲 SJIS → 仍是 SJIS）', () => {
   const raw = rawMidi([evName(SJIS_AI), evLyric(Uint8Array.from(SJIS_AI)), evNote, evOff, evEot]);
   const song = buildSong(parseMidi(raw), {});
-  // 模拟用户在歌词页新增一句（ViewLyrics 只写 text，没有 enc）
+  // 模拟用户在歌词轨中新增一句（模拟旧工程只写 text，没有 enc）
   song.tracks[0].events.push({ tick: 480, type: 'lyric', text: 'うえ' });
   const out = encodeMidi(song.tracks, { division: 480 });
   const back = parseMidi(out);

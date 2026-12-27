@@ -29,15 +29,7 @@ const notes=[[91,635,-18],[490,549,-9],[862,574,10],[1258,427,12]];
 </template>
 <style scoped>
 .rhall{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:hidden;
-  background:
-    radial-gradient(ellipse at 51% 106%,color-mix(in srgb,var(--lib-lilac) 42%,transparent),transparent 44%),
-    radial-gradient(ellipse at 91% 40%,color-mix(in srgb,var(--lib-mauve) 20%,transparent),transparent 47%),
-    linear-gradient(174deg,var(--lib-ink) 0%,color-mix(in srgb,var(--lib-ink) 78%,var(--lib-mid)) 24%,var(--lib-mid) 71%,var(--lib-violet) 92%,var(--lib-iris) 104%);}
-.rhall::before,.rhall::after{content:"";position:absolute;inset:0;}
-.rhall::before{
-  background:radial-gradient(ellipse at 4% 101%,var(--lib-blush),transparent 28%),radial-gradient(ellipse at 97% 110%,var(--lib-blush),transparent 30%),
-    linear-gradient(transparent 86%,color-mix(in srgb,var(--lib-lilac) 60%,transparent));opacity:.86;}
-.rhall::after{background:radial-gradient(circle,var(--lib-cream) 0 .9px,transparent 1.5px) 0 0 / 6px 6px;
-  mask-image:linear-gradient(transparent 71%,currentColor);opacity:.16;}
-.rhall svg{height:100%;width:100%;display:block;color:var(--lib-petal);opacity:.68;position:relative;}
+  background:var(--hall-background);
+  --lib-cream:var(--accent);--lib-lilac:var(--accent2);--lib-blush:var(--accent);}
+.rhall svg{height:100%;width:100%;display:block;color:var(--accent);opacity:.12;position:relative;}
 </style>

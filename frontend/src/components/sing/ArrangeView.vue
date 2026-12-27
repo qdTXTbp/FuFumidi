@@ -143,7 +143,7 @@ function draw() {
     ctx.fillText(String(label).slice(0, 14), 22, y + ROW_H / 2 - 8);
     ctx.fillStyle = dim;
     ctx.font = '9px system-ui, sans-serif';
-    const kindTag = t.kind === 'audio' ? 'AUDIO' : (t.engine === 'diffsinger' ? 'DIFFSINGER' : 'UTAU');
+    const kindTag = t.kind === 'audio' ? 'AUDIO' : 'DIFFSINGER';
     ctx.fillText(kindTag, 22, y + ROW_H / 2 + 7);
     ctx.restore();
     // 行底色横线（轨头右侧起）

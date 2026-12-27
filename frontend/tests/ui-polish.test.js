@@ -31,7 +31,7 @@ test('首页装饰均衡器：有缓慢呼吸动画且由 --i 错开相位', () 
 });
 
 test('歌词空态：图标 + 标题 + 提示 + 两个操作（聚焦输入框 / 导入文本）', () => {
-  const lyr = read('../src/views/ViewLyrics.vue');
+  const lyr = read('../src/components/editor/LyricsLane.vue');
   assert.match(lyr, /class="lyr-empty"/);
   assert.match(lyr, /class="lyr-empty-ic"/);
   assert.match(lyr, /@click="focusAdd"/);

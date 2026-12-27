@@ -6,9 +6,9 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>中文</strong> | <a href="README-JA.md">日本語</a></p>
 
-**[7.7.2 更新与实测](docs/UPDATE-7.7.2.md)** · 离线内置 150 首 MIDI，保留 19 首精选，新增 13 张专辑。可直接沿用 MIDI 歌单，六键默认 A S D J K L。升级前请备份旧工程。
+**[7.8.0 更新说明](scripts/release-notes-v7.8.0.md)** · 从原音分段校对到和弦编排、乐句调教和分轨导出。旧调教工程请先备份，导入基础音符和歌词后重新选歌手并另存。
 
-[项目简介](#项目简介) | [功能特性](#功能特性) | [转录引擎](#转录引擎) | [编辑器](#编辑器) | [播放与可视化](#播放与可视化) | [分析](#分析) | [乐谱](#乐谱) | [转换与视频导出](#转换与视频导出) | [影视配乐](#影视配乐) | [离线运行](#离线运行) | [架构](#架构) | [目录结构](#目录结构) | [快速开始](#快速开始) | [构建与打包](#构建与打包) | [测试](#测试) | [插件](#插件) | [持续集成](#持续集成) | [致谢](#致谢) | [许可](#许可) | [Star History](#star-history)
+[项目简介](#项目简介) | [功能特性](#功能特性) | [转录引擎](#转录引擎) | [歌声与台词](#调教翻唱和台词合成) | [编辑器](#编辑器) | [播放与可视化](#播放与可视化) | [分析](#分析) | [乐谱](#乐谱) | [转换与视频导出](#转换与视频导出) | [影视配乐](#影视配乐) | [离线运行](#离线运行) | [架构](#架构) | [目录结构](#目录结构) | [快速开始](#快速开始) | [构建与打包](#构建与打包) | [测试](#测试) | [插件](#插件) | [持续集成](#持续集成) | [致谢](#致谢) | [许可](#许可) | [Star History](#star-history)
 
 ---
 
@@ -16,37 +16,30 @@
 
 FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI 或识谱开始，在同一工程里编辑音符、调教歌声、编排声部，最后导出乐谱、音频或可视化视频。
 
-**下载 Windows 版**　[GitHub 正式版](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB 镜像](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases) · [测试通道](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)
+**下载 Windows 版**　[GitHub 正式版](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB 镜像](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases)
 
 [便携版在线安装器（第三方项目）](https://github.com/monologue82/FuInstaller)
 
-### FuFumidi 7.6.0
+### FuFumidi 7.8.0
 
-- **音游** 可按 Ctrl+9 打开。先从内置专辑中选曲看演示，再用四键 D、F、J、K 或六键 A、S、D、J、K、L 跟拍。支持导入自己的曲目、编写分支谱面和交换回放。见[音游与谱面工坊指南](docs/RHYTHM.md)。
-- **调教、翻唱** 集中在工作台。认准带笔的音高曲线和麦克风。旧链接及 Ctrl+6、Ctrl+7 仍可使用。
-- **设置 → AI 接入** 可配置本地程序、兼容对话接口或专用 MIDI 服务。默认关闭，检查配置无需联网。见[接入指南与四音示例](docs/AI-ACCESS.md)。
+- **转录和识谱**　按素材选择通用识别、钢琴专用或音频处理，分段对照原音，按需复核鼓点。图片和 PDF 可选页、逐行识别和校对。
+- **编辑和编排**　歌词轨并入编辑页，可按选区校时并送到调教。「编排」和「校对」分步切换，共用光标、选区、缩放和撤销记录。可跨轨移动片段、编辑小节内的和弦、跟随原音试听和局部重算。
+- **调教、翻唱和台词合成**　调教只保留 DiffSinger。用词谱合成歌声、用 RVC 转换录好的人声，或在「台词合成」用本机 GPT-SoVITS 分句配音。[声库清单](docs/diffsinger-resources-7.8.md)和[语音与翻唱资源](docs/voice-sources-7.8.md)列明获取方式及使用限制。
+- **音游**　按 `Ctrl+9` 打开[音游](docs/RHYTHM.md)，从 150 首内置 MIDI 或已有歌单选曲。四键 `D F J K`、六键 `A S D J K L` 自动谱面优先保留主旋律起音。选曲、难度、击键和结算反馈跟随工作台主题，可开启「减弱动效」。
 
-[下载 Windows x64 正式版](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.6.0) · [查看 7.6.0 更新说明](scripts/release-notes-v7.6.0.md)
+### 安装与升级
 
-### 7.6.0 使用指南
+Windows x64 首次安装请选择 `FuFumidi-Setup-7.8.0.exe`。便携版 `FuFumidi-7.8.0-win-x64-unpacked.zip` 请完整解压到新目录。以发布页显示的版本为准，可用同版 `SHA256SUMS.txt` 核对文件。
 
-**7.5.4 乐谱与下载**　单轨钢琴曲可以分成上下两行，单独查看和导出左右手。在「显示」调整分界键。设置 → 更新可按所选线路下载便携版 ZIP，保存前自动核对 SHA-256。完整安装包和便携版恢复内置 pip。
+在「设置 → 更新」中检查升级。仅文件匹配的 **7.7.2 正式版** 可用差分更新。更早版本或本地文件有改动时，请使用完整安装器。请勿手动解压更新 ZIP 覆盖程序目录。升级前备份工程、草稿、个人声库和原始音频。
 
-**7.5.3 工作台更新**　卷帘、乐谱和工作台共享选区。曲库支持按艺术家、专辑、流派和标签搜索。切换音色后重新混音，导出会采用当前声音。
+### 使用指南
 
-保存工程时可保留最近 16 步可移植的 MIDI、歌词、编排和歌声编辑记录（合计 2 MiB 以内）。翻唱对比支持选定区间循环。
+**从空白工程开始**　首页选择「新建工程」，添加 MIDI、鼓组、伴奏和录音轨。可先保存为 `.fufumidi`，再绑定素材。旧 `.fufu` 文件仍有独立导入入口。工作台六个页签均可开启「工作模式」，收起侧栏和底部播放栏，保留顶部的播放、停止和进度控制。点「退出工作模式」或在输入框和弹窗外按 `Esc` 返回。
 
-**7.5.2 启动修复**　如果 7.5.0 或 7.5.1 提示缺少 js-yaml，或 7.0.0 反复下载，请先备份工程和 FuFumidiData，退出程序后用 7.6.0 完整安装包覆盖安装。便携版解压到新目录，确认能够启动后退出，再迁移数据。
+**给旋律填词**　在「工作台 → 编辑」展开歌词轨。拖动边缘调整高度，或全屏校时。勾选带时间的歌词行或选择音符，指定旋律后点「送到调教」。新歌声轨可撤销，原歌词和已有轨道保留。选好歌手再试听。要把伴奏一起导出，勾选「混入工程 MIDI」。
 
-**7.5.1 修复**　带历史记录的翻唱草稿现在可以正常另存。整曲与试听共用输出路径时，A/B 对比会移除已被覆盖的旧版本。另修正了 DiffSinger 渲染进度回退、循环录音的踏板事件冲突和采样器循环处的画面错帧。
-
-**从空白工程开始**　首页选择「新建工程」，直接添加 MIDI、鼓组、空白伴奏和录音轨。可先保存为 .fufumidi，之后再绑定素材。工作台的编辑、歌词、分析和编排共用工程入口。旧 .fufu 文件保留独立导入入口。
-
-**做一段带人声的编曲**　在编辑器写好旋律后选择「复制到新歌声轨」，绑定声库并手动渲染一次。开启空闲自动渲染后，本机会更新发生变化的声部。调教页勾选「混入工程 MIDI」可将歌声和编曲一起导出。用自己的录音做音 MAD 时，在编排页打开采样器，切片、按节拍重排并保存为新轨。AI 翻唱需要有使用授权的素材和音色，由你手动启动。
-
-**安装与升级**　首次安装选 `FuFumidi-Setup-7.6.0.exe`，便携版选 `FuFumidi-7.6.0-win-x64-unpacked.zip`。Windows 安装器没有 Authenticode 签名。
-
-升级前请保存工程，备份草稿及其引用的原始音频。在「设置 → 更新」检查升级。7.6.0 仅为上一正式版 7.5.4 提供差分更新。其他支持自动更新的旧版或本地文件有变化时，可使用独立验签的全量包。旧版若只支持手动安装，请从正式发布页下载完整安装器。
+**校准音游**　在音游设置里打开「延迟校准」。先点「听音校准」，听重音按键，完成粗测和慢、快两轮复测。再点「画面试打」，微调画面偏移，使音符在重音时到线。输入补偿和画面偏移分开调整，点「完成并保存」为当前设备保存。
 
 **先试一首曲子**　按 `F1` 打开音乐工坊，保存[《晨光》双轨练习曲](docs/Morning.mid)，再从曲库导入。双击播放，切换卷帘和乐谱，观察同一小节的旋律与低音。进入实操后再按 `F1` 可返回原课。也可以下载[离线说明书](docs/FuFumidi-7.6-manual.html)在浏览器中打开，或阅读[全部 21 节课程](docs/FuFumidi-7.6-course.md)。公开版采用文字教学，保留四拍试听和练习，不附讲解录音。
 
@@ -56,20 +49,20 @@ FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI
 | 比较两次调教的效果 | 在调教页选择乐句，试听参考音或声库，检查音素、长音与衔接。局部重算后用 A/B 对比，按句取舍。 |
 | 给不同段落换音色 | 在翻唱页选定起点，先试听最多 15 秒，再按波形选区设置主唱、合唱电平和移调。另存 `.fufucover` 草稿，移动音频后可重新关联。音频和模型另行保留。确认接缝后导出干声、伴奏和混音。 |
 | 制作演奏视频 | 试用石阶（创意 **音跃Animato**）、光尾（创意 **Maple-Kaede**）、瀑布流或仪表盘。先检查密集段与变速位置，再导出视频。 |
-| 批量转录或从文字生成 MIDI | 7.6.0 在「设置 → AI 接入」按[接入指南](docs/AI-ACCESS.md)配置。7.5.x 请看[旧版接入方法](docs/ai-workflows-710.md)。可暂停批次、单项重试。已收到的结果在本次会话中可重新校验。 |
+| 批量转录或从文字生成 MIDI | 在「设置 → AI 接入」按[接入指南](docs/AI-ACCESS.md)配置。可暂停批次、单项重试。已收到的结果在本次会话中可重新校验。 |
 | 换一套快捷键 | 在设置里搜索动作或组合键。可录制、解绑、恢复默认，冲突时会提示。系统全局热键单独启用。 |
 
 默认按键为 `Ctrl+T` 选曲、`Ctrl+W` 关闭、`Ctrl+Shift+T` 恢复、`Ctrl+Tab` 向后切换、`Ctrl+Shift+Tab` 向前切换。`Ctrl+K` 打开命令面板。
 
 **转录与交谱**　通用转录出现成对的八度误音时，可在 Basic Pitch 中开启「减少八度误音」，先对比一段。刻意安排了八度齐奏时保持关闭。转换页可将旋律声部导出为 MusicXML 总谱，包含歌词、速度变化、调号与拍号。鼓轨和标记不写入总谱。
 
-**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。使用 Basic Pitch 等 ONNX 模型时，也可选择 DirectML。请看[安装与验证步骤](docs/gpu-710.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。覆盖安装 DirectML 时会按上次验证成功的显卡编号复验。增强包只增加运行组件，升级主程序仍需使用正式更新。
+**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。使用 Basic Pitch 等 ONNX 模型时，也可选择 DirectML。请看[安装与验证步骤](docs/gpu-710.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。Piano CRNN ONNX 使用 CPU。增强包只增加运行组件，主程序请通过「设置 → 更新」升级。
 
 **哪些内容会离开电脑？**　内置转录引擎和编辑器可在本地使用。可选模型下载、更新、在线插件目录和云同步需要网络。创作助手默认关闭。选用远程平台并确认提交后，提示词或所选音频会发给该平台，可能产生费用。自备程序的联网行为由该程序决定。
 
 ### 核心能力
 
-- **音频转 MIDI**：三套可切换的本地引擎（通用、钢琴专用、人声分离）。
+- **音频转 MIDI**　通用识别和钢琴专用模式可直接转录，也可先做音频分离或修复。
 - **MIDI 编辑器**：完整钢琴卷帘、CC 自动化泳道、鼓组编辑器、宏系统、逻辑编辑器、列表编辑器。
 - **播放与可视化**：Synthesia 风格瀑布、频谱、波形、实时和弦识别，支持外接 MIDI 硬件输出。
 - **分析**：生成调性、和弦、密度与统计报告。
@@ -81,7 +74,7 @@ FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI
 
 - 完整安装包内含 Python 运行时与核心转录模型。可选引擎（`YourMT3+`、`MIROS`、`hFT-Transformer`）可在资源中心下载。
 - 从原始单文件渲染层重构为 Vue 3 + TypeScript + Vite 现代前端。
-- 五个一级区域（首页 / 音乐 / 工作台 / 创作 / 资源）、哈希路由子页签、四种界面语言、12 套内置主题、自定义强调色与图片主题、`Ctrl+K` 命令面板、界面导览与音乐工坊，以及统一静态 + 动态壁纸库。
+- 六个一级区域（首页 / 音乐 / 音游 / 工作台 / 创作 / 资源）、哈希路由子页签、四种界面语言、12 套内置主题、自定义强调色与图片主题、`Ctrl+K` 命令面板、界面导览与音乐工坊，以及统一静态 + 动态壁纸库。
 - 插件沙箱，第三方代码在独立 worker 中运行。
 - 完整性检验与一键修复。
 - 可选原生 Rust 核心（`rust-core/`）加速批量、CPU 密集的曲库操作。
@@ -105,8 +98,8 @@ FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI
 | 首页 | 继续/新建工程、最近项目、系统状态、外观入口。 |
 | 音乐 | 曲库/歌单、播放、可视化、乐谱。 |
 | 音游 | 自由演奏、竞技挑战、谱面外观、谱面工坊、社区关卡、成绩与回放。 |
-| 工作台 | 钢琴卷帘编辑、歌词、分析、编排、调教、翻唱。检查静音和独奏状态后，点「导出编排 MIDI」，用新文件名保存。 |
-| 创作 | 转录、转换、变谱。转录页提供可选创作助手。 |
+| 工作台 | 编辑（含歌词轨）、分析、编排、调教、翻唱和台词合成。检查静音和独奏状态后，点「导出编排 MIDI」，用新文件名保存。 |
+| 创作 | 转录、渲染、识谱、格式转换。转录页提供可选创作助手。 |
 | 资源 | 模型、音色库、存储、插件与诊断。 |
 | 外观（抽屉） | 主题、强调色、壁纸、字号、密度、缩放、语言、减弱动态。 |
 | 设置 | 音效、GPU、功能、AI 接入、快捷键、云同步、更新与反馈。 |
@@ -115,15 +108,17 @@ FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI
 
 ## 转录引擎
 
-转录支持三种模式与多个子模型，全部跑在内置 Python 运行时上；核心模型随安装包附带，可选的 `YourMT3+`、`MIROS`、`hFT-Transformer` 从资源中心下载一次后完全离线运行。
+在「资源 → 模型管理」下载所需的可选模型。安装模型及依赖后可在本机离线处理。
 
-| 模式 | 子模型 | 适用场景 |
+| 模式 | 模型示例 | 用途 |
 | --- | --- | --- |
-| 通用 | `basic-pitch`（ONNX int8）、`MuScriptor`（small / medium / large）、`YourMT3+`（YPTF+Single）、`MIROS`（2025 AMT Challenge 冠军） | 多种乐器的复调素材。 |
-| 钢琴 | `piano_pt`、`aria`、`transkun`、`hFT-Transformer` | 钢琴录音，含踏板检测。 |
-| 人声分离 | `demucs`（htdemucs） | 先做人声或分轨再转录。 |
+| 通用识别 | Basic Pitch、MuScriptor、Dettato、YourMT3+、MIROS | 多乐器转录，按模型调整起音、力度、静音过滤和鼓点复核。 |
+| 钢琴专用 | Piano CRNN、CRNN ONNX（CPU）、Aria-AMT、Transkun、hFT-Transformer | 校对弱音、重复键和连奏。支持踏板的模型可调节踏板参数。 |
+| 音频处理 | Demucs、SCNet Tran Small、SCNet Masked Small 等 | 分离或修复音频。两款 SCNet 输出人声、鼓、贝斯和其他声部。 |
 
-视图内的高级参数包括 onset/frame 阈值、最小音符时值、合并间隔、踏板检测、鼓点抽取、降噪、归一化、自动速度检测、分轨导出（WAV），以及可暂停、可取消、可重排的转录队列。
+MuScriptor 可只复核疑似漏鼓的片段。MuScriptor 和 MIROS 都可调用 Dettato 单独复核鼓轨，原音采样率须达到 **40 kHz**。相近的乐器和密集鼓点容易混淆，建议逐段对照原音。MIDI 回放音色取决于所选音源。
+
+识谱可选择图片或 PDF 页码，预处理后试听校对。[Notelia](https://huggingface.co/HMSOFT/notelia-omr-line) 适合单旋律五线谱，限非商业用途。多声部、跨行连音和模糊扫描件需人工复核。
 
 引擎层被拆分为一组独立 Python 模块，方便单独替换某个 transcriber 而不改动 UI：
 
@@ -136,15 +131,26 @@ FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI
 - `engine/deps.py` - 依赖检测与自动补全。
 - `engine/diag.py` - 诊断导出，用于支持反馈。
 
-转录流程由 `engine/tests/` 端到端验证，使用 `data/_test_melody.wav` 与 `data/_test_out.mid` 作为测试素材。
+起音、鼓点复核和钢琴参数的检查见[转录测试](engine/tests/test_workstation_fidelity.py)。
 
 ---
 
-## DiffSinger 歌声合成（可选模块）
+## 调教、翻唱和台词合成
 
-DiffSinger 是**完全可选**的 AI 歌声合成模块：默认关闭、未启用时零下载零占用；启用后才按需安装两类组件——Python 推理依赖（`onnxruntime` / `pyyaml`）与通用 NSF-HiFiGAN 声码器（openvpi 社区声码器）。**不克隆官方训练仓库**：声库发布时自带 ONNX 模型，推理直接由 `engine/engine_diffsinger.py` 加载（音素化 → 时长分配 → 帧级音高曲线 → acoustic → vocoder → WAV），与 OpenUTAU 的加载方式一致。
+**调教仅支持 DiffSinger。** 旧模型和绑定不再兼容。旧调教工程只导入基础音符与歌词，原工程和声库文件保留。请重新选择歌手，渲染后另存。
 
-调教工作台支持**直接从已有音乐库选择 MIDI 曲目**：解析全部非鼓轨、选旋律轨一键导入为基底音符序列，逐音符编辑歌词/音高/时长/颤音后渲染试听或导出 WAV。声库支持本地导入 zip / .oudep，也提供公开声库一键下载。
+1. 打开「资源 → 模型管理 → DiffSinger」，查看「来源与许可」。目录支持按需安装 **8 个原创歌手声库和 160 个角色包**（原神 89、星穹铁道 71）。另有作者页和索引。也可从已解包的 OpenUtau 目录选择 DiffSinger 歌手和配套声码器。
+2. 点「试听」检查本机发声。中文声库可用 `DIFFS ZH` 和「起手工程」试一个音节。按乐句编辑歌词、音素、音高和表现曲线。相邻音符用 `+` 延音、`AP` 换气、`SP` 休止。
+3. 用「快速」试听本句，切到「成品参数」复听。可开关「试听均衡」与「防爆音」，导出「成品 WAV」或保留原始分轨。制作自己的歌手时，可为已授权的 WAV 和 LAB 文件生成任务单，训练由外部工具完成。
+
+**翻唱**　按导入、选声、分句、混音四步转换录好的人声。可比较原唱与 RVC 结果，局部重做并对齐伴奏。
+
+**台词合成**　选择本机 GPT-SoVITS 角色，提供获授权的参考 WAV 和对应原话。逐句试听与重做，合并导出 WAV 或插入编排。
+
+**下载前**　阅读[歌手与声码器说明](docs/diffsinger-resources-7.8.md)和[语音与翻唱资源说明](docs/voice-sources-7.8.md)。GPT-SoVITS 有 13 套权重，RVC 有 111 套角色权重与索引可按需获取。这些角色资源仅核对了来源与文件信息，部分仍需单独确认授权。
+
+160 个 DiffSinger 角色包中只对芙宁娜和花火做了本机单音实测。这 160 个同人声库限非商业二创，禁止再分发，发布视频需注明模型训练者。其他声库分别遵循作者条款。软件不附带这些模型、参考录音或用户的私人音频。
+
 
 ---
 
@@ -304,7 +310,7 @@ FuFumidi/
 
 - Windows 10 / 11、macOS 12+ 或较新的 Linux 桌面。
 - Node.js 24 和 npm，与 Windows CI 保持一致。
-- Python 3.11（推荐用于人声分离模式）或 Python 3.13（更精简）。缺失的依赖可用 `engine/deps.py` 检测并补全。
+- Windows x64 使用 Python 3.12 与 GPU 增强包的运行环境保持一致。缺失的依赖可用 `engine/deps.py` 检测并补全。
 - 可选：Rust 工具链（`rustc` / `cargo`），用于 `npm run build:rust`。
 - 可选：CUDA toolkit 或 WSL + MSVC 用于 GPU 构建；Rust 核心需要 MSVC。
 
@@ -454,6 +460,7 @@ FuFumidi 站在很多人的肩膀上。下面是本工具**随包分发**或**�
 - [basic-pitch](https://github.com/spotify/basic-pitch)（Spotify）—— 通用音频转 MIDI，ONNX 模型随包内置
 - [piano-transcription-inference](https://github.com/qiuqiangkong/piano_transcription_inference) 与发布在
   [Zenodo](https://zenodo.org/record/4034264) 的 CRNN 模型 —— 钢琴专用转录
+- [Dettato](https://github.com/kobimusic/dettato) 和 [Piano CRNN ONNX](https://huggingface.co/stelee/piano-transcription-onnx) 分别用于多乐器和钢琴转录。
 - [MuScriptor](https://github.com/muscriptor/muscriptor) —— MuScriptor 系列模型
 - [Aria-AMT](https://github.com/EleutherAI/aria-amt)（EleutherAI）与 `aria-utils` —— Aria 链路
 - [Transkun](https://github.com/Yujia-Yan/TransKun) —— transkun 转录引擎
@@ -464,14 +471,11 @@ FuFumidi 站在很多人的肩膀上。下面是本工具**随包分发**或**�
 
 ### 歌声合成
 
-- [OpenUtau](https://github.com/stakira/OpenUtau)（MIT）—— 本项目移植的 UTAU 兼容引擎，以及它附带的
-  WORLD / `worldline` 本地库
+- [OpenUtau](https://github.com/stakira/OpenUtau)（MIT）—— DiffSinger 声库格式与音素处理。
 - [DiffSinger](https://github.com/openvpi/DiffSinger) 生态（openvpi）与
   [NSF-HiFiGAN 声码器](https://github.com/openvpi/vocoders) —— AI 歌声合成
 - [pypinyin](https://github.com/mozillazg/python-pinyin) —— 中文歌词转音素
-- 应用内目录里链接的社区声库与模型（例如 [Ria](https://github.com/RibosomeK/RiaDiffSinger)、
-  [utsu](https://github.com/titinko/utsu)、[HowHow-UTAU](https://github.com/EarlySpringCommitee/HowHow-UTAU)）——
-  由用户自行下载，不随包分发
+- [CHiAKi](https://huggingface.co/chiakic/chiaki-diffsinger) 是可选的 DiffSinger 声库，需单独下载。使用前请阅读作者的署名和分发条款。
 
 ### Python 运行时与科学计算
 

@@ -198,7 +198,7 @@ def cmd_inspect(args):
         emit_result({"ok": False, "error": "声库解析失败：" + str(e)})
         return 0
 
-    from diffsinger.g2p import load_ds_g2p
+    from diffsinger.g2p import load_ds_g2p_info
     from diffsinger.pitch_edit import load_pitch
     from diffsinger.variance import load_variance
 
@@ -211,8 +211,7 @@ def cmd_inspect(args):
     version = character.get('version', '')
 
     warn_list: list = []
-    g2p, dict_name = load_ds_g2p(singer.dur.root, 'zh', warn_list)
-    dictionary_words = _count_g2p_entries(os.path.join(singer.dur.root, dict_name))
+    _, dict_name, dictionary_words = load_ds_g2p_info(singer.dur.root, 'zh', warn_list)
 
     phonemes = sorted(singer.phoneme_tokens)
     prefixes = sorted({p.split('/')[0] for p in phonemes if '/' in p})
@@ -274,23 +273,6 @@ def _read_character_txt(bank_dir: str) -> dict:
     return out
 
 
-def _count_g2p_entries(path: str) -> int:
-    """统计 `dsdict-*.yaml` 的 `entries` 条数（= 真正被加载的词条数）。
-
-    ★ 上游的 `G2pDictionary.Builder.Load` 读的就是这个 `entries` 列表，
-      所以条数要按**实际加载的那份**算，不能拿 `dictionary-en.txt`（14MB）的行数充数。
-    """
-    if not path or not os.path.isfile(path):
-        return 0
-    try:
-        import yaml
-        with open(path, encoding='utf-8') as f:
-            data = yaml.safe_load(f) or {}
-        return len(data.get('entries') or [])
-    except Exception:  # noqa: BLE001
-        return 0
-
-
 # ================================================================
 # render：渲染音符序列为 WAV
 # ================================================================
@@ -316,6 +298,7 @@ def cmd_render(args):
             "context_sec": getattr(args, "context_sec", 0.5),
             "full": getattr(args, "full", False),
             "phrase_preview": getattr(args, "phrase_preview", False),
+            "raw_output": getattr(args, "raw_output", False),
             "device": args.device,
             "out": args.out,
             "language": getattr(args, "language", None) or 'zh',
@@ -541,6 +524,7 @@ def main(argv=None):
                    help="选区前后各多渲染多少秒作为上下文再裁掉（默认 0.5；设 0 关闭）")
     r.add_argument("--full", action="store_true", help="渲染全曲（忽略选区）")
     r.add_argument("--phrase-preview", action="store_true", help="试听时在长静音处分段并在内存中复用")
+    r.add_argument("--raw-output", action="store_true", help="保留未处理波形，跳过边界与过载保护")
     r.add_argument("--device", default="auto",
                    help="推理后端：auto / cpu / cuda / dml")
     r.set_defaults(func=cmd_render)

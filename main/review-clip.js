@@ -2,8 +2,8 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const models=new Map([
-  ['basic','universal'],['miros','universal'],['muscriptor','universal'],['yourmt3','universal'],
-  ['piano_pt','piano'],['aria','piano'],['transkun','piano'],['hft','piano'],
+  ['basic','universal'],['miros','universal'],['muscriptor','universal'],['yourmt3','universal'],['dettato','universal'],
+  ['piano_pt','piano'],['aria','piano'],['transkun','piano'],['hft','piano'],['piano_onnx','piano'],
 ]);
 function validWav(data){
   if(!(data instanceof Uint8Array)||data.byteLength<=44||data.byteLength>96*1024**2)return false;
@@ -44,4 +44,55 @@ async function reviewClip(input,root,run){
       await fs.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(err=>require('./log').write('WARN','review temp',err.code));
   }
 }
-module.exports={validWav,reviewClip};
+
+// Only the main process chooses the destination. At most 15 s of 48 kHz stereo
+// PCM are returned; the original recording is never sent over the bridge.
+function validPreview(data) {
+  if (data.length < 48 || data.toString('ascii',0,4) !== 'RIFF' ||
+      data.readUInt32LE(4) !== data.length-8 || data.toString('ascii',8,12) !== 'WAVE') return false;
+  let fmt = false;
+  // FFmpeg can add a LIST chunk. Skip ancillary chunks with RIFF padding.
+  for (let pos=12; pos+8<=data.length;) {
+    const id=data.toString('ascii',pos,pos+4), n=data.readUInt32LE(pos+4);
+    pos+=8;
+    if (pos+n > data.length) return false;
+    if (id==='fmt ') {
+      if (n!==16 || data.readUInt16LE(pos)!==1 || data.readUInt16LE(pos+2)!==2 ||
+          data.readUInt32LE(pos+4)!==48000 || data.readUInt32LE(pos+8)!==192000 ||
+          data.readUInt16LE(pos+12)!==4 || data.readUInt16LE(pos+14)!==16) return false;
+      fmt=true;
+    }
+    if (id==='data') return fmt && n>0 && n%4===0 && n<=48000*4*15 && pos+n===data.length;
+    pos+=n+(n%2);
+  }
+  return false;
+}
+async function previewAudio(source, start, root, spawnEngine) {
+  if (typeof source !== 'string' || !path.isAbsolute(source) ||
+      !/\.(wav|mp3|flac|m4a|aac|ogg|oga|opus|wma|mp4|mkv|avi|mov|webm|aiff?|caf)$/i.test(source) ||
+      !Number.isFinite(start) || start < 0 || start > 86400) return null;
+  let dir, target;
+  try {
+    if (!(await fs.stat(source)).isFile()) return null;
+    await fs.mkdir(root, {recursive:true});
+    dir=await fs.mkdtemp(path.join(path.resolve(root),'audition-'));
+    target=path.join(dir,'sample.wav');
+    const ok=await new Promise((resolve,reject) => {
+      spawnEngine(['--preview',source,target,String(start)],{
+        script:'audio_probe.py',timeoutMs:25000,
+        onDone:(code,res)=>resolve(code===0 && res?.result?.ok),
+        onError:reject
+      });
+    });
+    if (!ok) return null;
+    const st=await fs.lstat(target);
+    if (!st.isFile() || st.size<45 || st.size>48000*4*15+4096) return null;
+    const data=await fs.readFile(target);
+    return validPreview(data) ? data : null;
+  } catch { return null; }
+  finally {
+    if (target) await fs.unlink(target).catch(err=>{ if(err.code!=='ENOENT') require('./log').write('WARN','preview clip',err.code); });
+    if (dir) await fs.rmdir(dir).catch(err=>require('./log').write('WARN','preview cleanup',err.code));
+  }
+}
+module.exports={validWav,reviewClip,previewAudio};

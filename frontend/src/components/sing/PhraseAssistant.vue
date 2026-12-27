@@ -2,6 +2,7 @@
 import { ref, computed, reactive, onBeforeUnmount, onDeactivated, watch } from 'vue';
 import { useSingerStore } from '../../stores/singer';
 import { t } from '../../core/i18n.js';
+import { previewLevel } from '../../core/singer_quality.js';
 import { phraseClock, proposePhrases, applyPhrases, patchedTrack, previewNotes } from '../../core/phrase_assist.js';
 
 const store = useSingerStore();
@@ -79,15 +80,19 @@ async function listen(after) {
     const notes = previewNotes(focus.track.notes, focus.note.startBeat, clock);
     if (voice.value) {
       const tr = patchedTrack(focus.track, after ? chosen.value : [], notes);
-      const bytes = await store.auditionPhrase(tr, focus.note.startBeat);
+      const bytes = await store.auditionPhrase(tr, focus.note.startBeat, 8, true);
       if (ctx !== context) return;
+      const level = store.levelAuditions ? previewLevel(bytes) : 1;
       const buffer = await ctx.decodeAudioData(bytes.buffer);
       if (ctx !== context) return;
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(ctx.destination);
+      const gain = ctx.createGain();
+      gain.gain.value = level;
+      source.connect(gain);
+      gain.connect(ctx.destination);
       source.onended = () => { if (context === ctx) stop(); };
-      source.start(0, 0, Math.min(8, buffer.duration));
+      source.start();
       return;
     }
     const lookup = new Map(chosen.value.map(c => [c.note, c]));

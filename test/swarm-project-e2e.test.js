@@ -52,7 +52,7 @@ test('E2E P11：工程标题修改 → dirty；「新建」确认取消保留当
     const dirtyText = await app.eval("document.querySelector('[data-guide=sing-project-state]').innerText");
     assert.ok(dirtyText.includes('有未保存改动'), 'dirty 徽标文案应含未保存改动：' + dirtyText);
 
-    const clickNew = "(() => { const b = [...document.querySelectorAll('[data-guide=sing-project] button')].find(x => (x.innerText || '').trim().startsWith('新建')); if (!b) return false; b.click(); return true; })()";
+    const clickNew = "(() => { const b = [...document.querySelectorAll('.studio-host .studio-controls button')].find(x => (x.innerText || '').trim() === '新建工程'); if (!b || b.disabled) return false; b.click(); return true; })()";
     assert.equal(await app.eval(clickNew), true, '找到新建按钮');
     await app.waitFor("!!document.querySelector('.ed-modal')", { timeout: 10000, message: '新建确认弹窗出现' });
     const dlgText = await app.eval("document.querySelector('.ed-modal').innerText");

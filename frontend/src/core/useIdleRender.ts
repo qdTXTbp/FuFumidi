@@ -18,9 +18,8 @@ export function useIdleRender(paused: () => boolean) {
 
   const jobs = computed(() => {
     const tracks = new Map(store.renderableTracks.filter(track => !track.muted &&
-      (track.engine === 'utau' || track.engine === 'diffsinger')).map(track => [track.id, track]));
-    // Never start a first render. Only the local singing engines can refresh
-    // an existing preview, through the same cache and A/B path as manual render.
+      track.engine === 'diffsinger').map(track => [track.id, track]));
+    // Only refresh existing DiffSinger previews through the manual render path.
     return store.staleRenderJobs.filter(job => tracks.has(job.id)).map(job => ({
       ...job, track: tracks.get(job.id), project: store.renderByTrack, take: store.renderByTrack[job.id],
     }));

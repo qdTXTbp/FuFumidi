@@ -7,6 +7,7 @@ const MIDI = Array.from(encodeMidi([
 ], { division: 480 }));
 
 export default async function (app) {
+  await app.completeFirstRun();
   await app.waitFor('!!(window.__fufumidiE2E)', { timeout: 20000, message: 'E2E 测试钩子已注册' });
   if (!(await app.eval('!!window.__fufumidiE2E.hasSong()'))) {
     await app.eval("window.__fufumidiE2E.importMidi('e2e-arrange.mid', " + JSON.stringify(MIDI) + ")");
@@ -15,7 +16,7 @@ export default async function (app) {
   await app.navigate('#/views?tab=arrange');
   await app.waitFor('location.hash.indexOf("arrange") >= 0', { timeout: 15000, message: '路由到编排页签' });
   await app.waitFor('!!document.querySelector("[data-guide=arrange-canvas] canvas")', { timeout: 30000, message: '编排画布挂载' });
-  await app.waitFor('document.body.innerText.indexOf("编排时间线") >= 0', { timeout: 15000, message: '工具栏标题出现' });
+  await app.waitFor('!!document.querySelector(".arr-toolbar nav[aria-label=编排时间线] [data-guide=arrange-step][aria-pressed=true]") && !!document.querySelector("[data-guide=review-step]:enabled")', { timeout: 15000, message: '编排时间线默认显示编排步骤且可切换校对' });
   const stat0 = await app.eval('(document.querySelector(".arr-stat") || {}).innerText || ""');
   app.assert(/\d+/.test(stat0) && stat0.indexOf('片段') >= 0, '片段统计可见：' + stat0);
   const clickBtn = (label) => app.eval('(() => { const b = [...document.querySelectorAll(".arr-toolbar button")].find((x) => x.innerText.indexOf(' + JSON.stringify(label) + ') >= 0); if (!b) return false; b.click(); return true; })()');

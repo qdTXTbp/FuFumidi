@@ -1,0 +1,30 @@
+{
+  "scnet_tran": [
+    {
+      "path": "model_scnet_tran_sdr_8.9272.ckpt",
+      "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.14/model_scnet_tran_sdr_8.9272.ckpt",
+      "size": 41696502,
+      "sha256": "253882ba7222fd07bad164044b9b0d980a39bbb3e243be64d748244aff8fd4ef"
+    },
+    {
+      "path": "config_musdb18_scnet_tran.yaml",
+      "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.14/config_musdb18_scnet_tran.yaml",
+      "size": 4256,
+      "sha256": "d5f74af205d8b0f8d9daf9ac7f62bdba0d7b3c40ee108d7a54830090c7218fe5"
+    }
+  ],
+  "scnet_masked": [
+    {
+      "path": "model_scnet_masked_ep_156_sdr_8.8149.ckpt",
+      "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.16/model_scnet_masked_ep_156_sdr_8.8149.ckpt",
+      "size": 42517058,
+      "sha256": "dcd70804f21d97a63e32e246ef6a8fe32644cbae6399be857df3215b3288ece9"
+    },
+    {
+      "path": "config_musdb18_scnet_small.yaml",
+      "url": "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v1.0.16/config_musdb18_scnet_small.yaml",
+      "size": 5332,
+      "sha256": "edcfd24366a775d11950d19f17deef284bd6d466daecd4afbcd634dfc8065b09"
+    }
+  ]
+}

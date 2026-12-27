@@ -63,6 +63,10 @@ def pick_windows(y, sr, count=PROBE_COUNT, win=PROBE_WINDOW):
     dur = len(y) / float(sr)
     if dur <= win * 1.2:
         return [(0.0, dur)]
+    # Do not silently analyse only the intro when each third is shorter
+    # than the nominal window. Include the outro and any late solo.
+    if dur <= count * win + 1.0:
+        return [(i * dur / count, (i + 1) * dur / count) for i in range(count)]
     rms, hop = _frame_rms(y, sr)
     win_frames = max(1, int(round(win / hop)))
     if len(rms) <= win_frames:
@@ -122,6 +126,8 @@ def parse_mode(raw):
     #   分块，A/B 见 docs/plans/2026-10-20-segment-probe-ab.md；旧值按整曲探测兼容。
     if len(groups) == 1 and groups[0].lower() in ("probe", "probe_segments", "segments"):
         return ("probe_segments", [])
+    if len(groups) == 1 and groups[0].lower() == "adaptive":
+        return ("adaptive", [])
     return ("limit", groups)
 
 
@@ -149,7 +155,7 @@ def aggregate(events):
     return notes, {k: round(v, 2) for k, v in seconds.items()}
 
 
-def select_groups(per_window, min_notes=4, min_share=0.03, max_groups=MAX_GROUPS):
+def select_groups(per_window, min_notes=4, min_share=0.03, max_groups=MAX_GROUPS, durations=None):
     """从"每段的组→音符数"里挑出该锁定的组。
 
     规则（偏保守：宁可多留一组，也不要把这首歌真的有的乐器挡在门外）：
@@ -165,7 +171,24 @@ def select_groups(per_window, min_notes=4, min_share=0.03, max_groups=MAX_GROUPS
     if not all_notes:
         return [], {}
     thr = max(min_notes, min_share * all_notes)
-    keep = [k for k in sorted(total, key=lambda x: -total[x]) if total[k] >= thr]
+    # A short solo may never reach 3% of the whole song. Count its share
+    # locally, excluding drum density, and preserve sustained notes.
+    def heard(k):
+        if total[k] >= thr:
+            return True
+        if k in ALWAYS_KEEP:
+            return False
+        for i, win in enumerate(per_window):
+            n = (win or {}).get(k, 0)
+            pitched = sum(v for name, v in (win or {}).items() if name != "drums")
+            secs = durations[i].get(k, 0) if durations and i < len(durations) else 0
+            if n >= max(3, min_notes - 1) and n >= pitched * .075:
+                return True
+            if n >= 2 and secs >= 1.6 or n >= 1 and secs >= 3.2:
+                return True
+        return False
+
+    keep = [k for k in sorted(total, key=lambda x: -total[x]) if heard(k)]
     # ★ 必留组往往音符数最少，若和普通组一起按音符数排序再 [:max_groups]，
     #   它们反而最先被挤掉（老实现就是如此）。这里先补齐、再在截断时给它们留位，
     #   同时保持"按音符数从多到少"的输出顺序（下游日志/测试依赖这个顺序）。
@@ -196,34 +219,36 @@ def probe(model, wav_path, log=None, count=PROBE_COUNT, win=PROBE_WINDOW,
     try:
         import soundfile as sf
 
-        y, sr = sf.read(wav_path, always_2d=True)
+        y, sr = sf.read(wav_path, always_2d=True, dtype="float32")
         mono = y.mean(axis=1).astype("float32")
         if mono.size == 0:
             return {"groups": [], "reason": "empty-audio"}
         wins = pick_windows(mono, sr, count=count, win=win)
         tmpdir = tempfile.mkdtemp(prefix="fuprobe_")
-        per_window, used = [], []
+        per_window, used, durations = [], [], []
         for i, (a, b) in enumerate(wins):
             seg = mono[int(a * sr): int(b * sr)]
             if seg.size < sr // 2:
                 continue
             seg_path = os.path.join(tmpdir, "probe%02d.wav" % i)
             sf.write(seg_path, seg, sr)
-            notes, _seconds = aggregate(list(model.transcribe(seg_path)))
+            notes, seconds = aggregate(model.transcribe(seg_path))
+            durations.append(seconds)
             per_window.append(notes)
             used.append([round(a, 1), round(b, 1)])
             say("[预分析] 第 %d 段 %.0f-%.0fs：%s" % (
                 i + 1, a, b,
                 " / ".join("%s %d音" % (k, v) for k, v in sorted(notes.items(), key=lambda x: -x[1])[:6]) or "（无）"))
-        keep, total = select_groups(per_window, min_notes=min_notes, min_share=min_share, max_groups=max_groups)
+        keep, total = select_groups(per_window, min_notes=min_notes, min_share=min_share, max_groups=max_groups, durations=durations)
         if not keep:
             return {"groups": [], "reason": "nothing-detected", "windows": used}
         all_notes = sum(total.values()) or 1
         out = {"groups": keep,
                "share_by_notes": {k: round(total[k] / all_notes, 4) for k in keep},
                "notes": total,
+               "seconds": durations, "per_window": per_window,
                "windows": used}
-        say("[预分析] 3 段合计 %d 音：" % all_notes
+        say("[预分析] %d 段合计 %d 音：" % (len(used), all_notes)
             + " / ".join("%s %d音(%.0f%%)" % (k, total[k], total[k] / all_notes * 100) for k in keep))
         say("[预分析] 锁定乐器组：" + " / ".join(keep))
         dropped = [k for k in sorted(total, key=lambda x: -total[x]) if k not in keep]

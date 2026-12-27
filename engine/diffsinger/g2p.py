@@ -21,6 +21,7 @@ r"""DiffSinger 的 g2p（词典 + 音素符号决策）—— **照搬**
 import io
 import os
 import re
+from functools import lru_cache
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import yaml
@@ -42,9 +43,105 @@ def dictionary_name(lang_code: str) -> str:
     return 'dsdict-%s.yaml' % lang_code if lang_code else 'dsdict.yaml'
 
 
+class _OtherYamlShape(Exception):
+    """词典使用了别名、标签或不同的字段顺序，需要走通用解析。"""
+
+
+def _stream_dictionary(stream):
+    """逐行构建 DiffSinger 标准词典，避免为十万条发音额外建立整份 YAML 对象树。"""
+    from yaml import events as ev
+
+    loader = yaml.CSafeLoader(stream)
+    builder = G2pDictionary.new_builder()
+    count = 0
+
+    def take(kind):
+        event = loader.get_event()
+        if not isinstance(event, kind) or getattr(event, 'tag', None) or getattr(event, 'anchor', None):
+            raise _OtherYamlShape
+        return event
+
+    def scalar(key=None):
+        event = take(ev.ScalarEvent)
+        if key is not None:
+            if event.value != key:
+                raise _OtherYamlShape
+        elif loader.resolve(yaml.ScalarNode, event.value, event.implicit) != 'tag:yaml.org,2002:str':
+            raise _OtherYamlShape
+        return event.value
+
+    try:
+        take(ev.StreamStartEvent)
+        take(ev.DocumentStartEvent)
+        take(ev.MappingStartEvent)
+        scalar('symbols')
+        take(ev.SequenceStartEvent)
+        # 同一个音素在词典里可能重复数十万次，直接复用音素表的字符串。
+        known = {}
+        while not loader.check_event(ev.SequenceEndEvent):
+            take(ev.MappingStartEvent)
+            scalar('symbol')
+            symbol = scalar()
+            known[symbol] = symbol
+            scalar('type')
+            builder.add_symbol(symbol, scalar())
+            take(ev.MappingEndEvent)
+        take(ev.SequenceEndEvent)
+        scalar('entries')
+        take(ev.SequenceStartEvent)
+        while not loader.check_event(ev.SequenceEndEvent):
+            take(ev.MappingStartEvent)
+            scalar('grapheme')
+            word = scalar()
+            scalar('phonemes')
+            take(ev.SequenceStartEvent)
+            phones = []
+            while not loader.check_event(ev.SequenceEndEvent):
+                value = scalar()
+                phones.append(known.get(value, value))
+            take(ev.SequenceEndEvent)
+            take(ev.MappingEndEvent)
+            builder.add_entry(word, phones)
+            count += 1
+        take(ev.SequenceEndEvent)
+        take(ev.MappingEndEvent)
+        take(ev.DocumentEndEvent)
+        take(ev.StreamEndEvent)
+        return builder, count
+    finally:
+        loader.dispose()
+
+
+def _read_yaml_dictionary(stream, size):
+    if size >= 1024 * 1024 and hasattr(yaml, 'CSafeLoader'):
+        try:
+            return _stream_dictionary(stream)
+        except _OtherYamlShape:
+            stream.seek(0)
+    loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    data = yaml.load(stream, Loader=loader) or {}
+    return G2pDictionary.new_builder().load(data), len(data.get('entries') or [])
+
+
+@lru_cache(maxsize=1)
+def _load_yaml_dictionary(path: str, size: int, mtime_ns: int) -> Tuple[G2pDictionary, int]:
+    """常驻引擎只留最近一本词典。文件大小或时间改变时重新加载。"""
+    with io.open(path, encoding='utf-8') as f:
+        builder, count = _read_yaml_dictionary(f, size)
+    builder.add_symbol('SP', True)
+    builder.add_symbol('AP', True)
+    return builder.build(), count
+
+
 def load_ds_g2p(root: str, lang_code: str,
                 warn: Optional[List[str]] = None) -> Tuple[G2pDictionary, str]:
-    """对应 `LoadG2p`（:138-170）→ `(词典, 实际用的词典名)`。
+    dictionary, name, _ = load_ds_g2p_info(root, lang_code, warn)
+    return dictionary, name
+
+
+def load_ds_g2p_info(root: str, lang_code: str,
+                     warn: Optional[List[str]] = None) -> Tuple[G2pDictionary, str, int]:
+    """对应 `LoadG2p`（:138-170）→ `(词典, 实际用的词典名, 词条数)`。
 
     顺序（照搬 :143-152）：
       1. `dsdict-<lang>.yaml`
@@ -60,13 +157,10 @@ def load_ds_g2p(root: str, lang_code: str,
         path = os.path.join(root, name)
         if not os.path.isfile(path):
             continue
-        with io.open(path, encoding='utf-8') as f:
-            data = yaml.safe_load(f) or {}
-        builder = G2pDictionary.new_builder().load(data)
-        # ★ :164-165 SP / AP 强制标为 vowel
-        builder.add_symbol('SP', True)
-        builder.add_symbol('AP', True)
-        return builder.build(), name
+        stat = os.stat(path)
+        dictionary, count = _load_yaml_dictionary(os.path.realpath(path), stat.st_size,
+                                                  stat.st_mtime_ns)
+        return dictionary, name, count
 
     # ---- 降级：dictionary-<lang>.txt
     txt_name = 'dictionary-%s.txt' % lang_code if lang_code else 'dictionary.txt'
@@ -96,7 +190,7 @@ def load_ds_g2p(root: str, lang_code: str,
             builder.add_entry(word, syms)
         builder.add_symbol('SP', True)
         builder.add_symbol('AP', True)
-        return builder.build(), txt_name
+        return builder.build(), txt_name, len(entries)
 
     raise RenderError('在 %s 下找不到词典（试过 %s 与 %s）'
                       % (root, ' / '.join(candidates), txt_name))

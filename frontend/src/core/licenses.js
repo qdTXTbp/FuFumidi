@@ -4,7 +4,7 @@ export const LICENSES = {
   "generatedBy": "scripts/gen-licenses.mjs",
   "app": {
     "name": "fufumidi",
-    "version": "7.7.2",
+    "version": "7.8.0",
     "license": "MIT"
   },
   "soundfonts": [
@@ -227,68 +227,92 @@ export const LICENSES = {
       "license": "MIT（上游 stakira/OpenUtau）"
     },
     {
-      "file": "ui_click_01.wav",
-      "size": "189,676",
-      "sha256_24": "`4031813e8ba4fd8b33ea7bf0`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-click.wav",
+      "size": "4,268",
+      "sha256_24": "`b0d863b0e9ae53101202bece`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "ui_click_08.wav",
-      "size": "140,750",
-      "sha256_24": "`ad1a4d906f25f3e190bb6afd`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-navigate.wav",
+      "size": "8,012",
+      "sha256_24": "`1657eb193f760136afedd9cb`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "notification_operation_succeed_01.wav",
-      "size": "302,898",
-      "sha256_24": "`fe9ec92a29d7698356c71a3d`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-toggle.wav",
+      "size": "6,476",
+      "sha256_24": "`07876f2d4306c79d145fa54b`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "notification_operation_succeed_02.wav",
-      "size": "232,620",
-      "sha256_24": "`9c6fcd692b19dd27b8b26598`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-toggle-off.wav",
+      "size": "6,092",
+      "sha256_24": "`7fb5d24ccdfc83ac63bbe6be`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "notification_operation_succeed_03.wav",
-      "size": "194,098",
-      "sha256_24": "`1cf5535f827074e9840a4957`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-adjust.wav",
+      "size": "3,116",
+      "sha256_24": "`9ae083d9584bcea9ded3a987`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "notification_wrong_01.wav",
-      "size": "260,278",
-      "sha256_24": "`db606c870434163af31f51d3`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-notify.wav",
+      "size": "13,196",
+      "sha256_24": "`626d78aed9101c4fdbf3b4c2`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "notification_message_01.wav",
-      "size": "157,286",
-      "sha256_24": "`67f8e0c923fadfcf362f9d6c`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-success.wav",
+      "size": "21,548",
+      "sha256_24": "`efae4de26061f3489d324d1e`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     },
     {
-      "file": "notification_sent_successfully_01.wav",
-      "size": "129,848",
-      "sha256_24": "`3ead8107be20e43475044ce1`",
-      "upstream": "Site02/harmonyos-sound-kit",
-      "version": "7be3b76",
-      "license": "HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）"
+      "file": "fu-error.wav",
+      "size": "19,436",
+      "sha256_24": "`e64da6ba64057ac0729b1c8f`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "fu-complete-bright.wav",
+      "size": "31,436",
+      "sha256_24": "`b8cc68604195460c32475487`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "fu-complete-soft.wav",
+      "size": "28,172",
+      "sha256_24": "`9360960ada11c6942df6aea5`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
+    },
+    {
+      "file": "fu-complete-short.wav",
+      "size": "10,412",
+      "sha256_24": "`a8038a20bcb96585677d67db`",
+      "upstream": "FuFumidi UI SFX",
+      "version": "1",
+      "license": "MIT（项目原创音效，见 assets/sfx/NOTICE.md）"
     }
   ],
   "notes": [

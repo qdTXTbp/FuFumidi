@@ -11,6 +11,7 @@ import Icon from '../Icon.vue';
 import StudioRecorder from './StudioRecorder.vue';
 import StudioTransport from './StudioTransport.vue';
 const recordingTarget = ref(null);
+const toolsExpanded = ref(false);
 
 const props = defineProps({ launcher:Boolean, vocalTab:Boolean, vocalEditor:Object });
 const app = useAppStore(), singer = useSingerStore();
@@ -177,6 +178,7 @@ defineExpose({newProject, saveProject, openProject});
     <button class="btn ghost" :disabled="lock" @click="openProject"><Icon name="folder" :size="14" />{{ t('打开工程') }}</button>
   </template>
   <div v-else class="studio-bar card" data-guide="studio-bar">
+    <div class="studio-tools" :class="{ expanded:toolsExpanded }">
     <div class="studio-controls">
       <button class="btn sm" :class="{ primary: !song && !props.vocalEditor }" :disabled="lock" @click="newProject"><Icon name="plus" :size="14" />{{ t('新建工程') }}</button>
       <button class="btn sm" :disabled="lock" @click="openProject"><Icon name="folder" :size="14" />{{ t('打开工程') }}</button>
@@ -207,16 +209,39 @@ defineExpose({newProject, saveProject, openProject});
         <button v-if="tr.emptyAudio" class="btn sm" :disabled="lock" @click="recordingTarget=tr"><Icon name="mic" :size="13" />{{ t('录音') }}</button>
       </div>
     </div>
+    </div>
+    <button v-if="song || props.vocalEditor" class="btn sm studio-expand" :aria-expanded="toolsExpanded"
+      :aria-label="toolsExpanded ? t('收起') : t('展开')" :title="toolsExpanded ? t('收起') : t('展开')"
+      @click="toolsExpanded=!toolsExpanded"><Icon name="chevron" :size="14" /></button>
     <StudioRecorder v-if="recordingTarget" :target="recordingTarget" @close="recordingTarget=null" />
   </div>
 </template>
 
 <style scoped>
-.studio-bar { display:flex; flex-direction:column; flex:none; min-width:0; gap:var(--sp-1); padding:7px 10px; }
-.studio-controls,.studio-audio,.studio-lane { display:flex; align-items:center; gap:var(--sp-1); min-width:0; }
-.studio-controls { flex-wrap:wrap; }
+.studio-bar {
+  display:flex; flex-flow:row wrap; align-items:flex-start; flex:none; min-width:0;
+  gap:var(--sp-1); padding:var(--sp-1) var(--sp-2);
+}
+.studio-tools, .studio-controls, .studio-audio, .studio-lane {
+  display:flex; align-items:center; gap:var(--sp-1); min-width:0;
+}
+.studio-tools {
+  flex:1 1 0; overflow:auto hidden; scrollbar-width:thin;
+  scrollbar-color:var(--border-strong) transparent;
+}
+.studio-controls, .studio-audio { flex:none; white-space:nowrap; }
+.studio-tools :deep(.btn.sm) { padding-inline:var(--sp-2); flex:none; }
+.studio-tools :deep(.mix-transport) { flex:none; }
 .studio-rule { height:18px; border-left:1px solid var(--line); margin-inline:3px; }
-.studio-audio { overflow:auto; padding-block:2px; }
+.studio-expand { padding-inline:var(--sp-2); flex:none; }
+.studio-tools:has([data-guide=studio-console]) + .studio-expand { display:none; }
+.studio-expand[aria-expanded=true] :deep(svg) { transform:rotate(180deg); }
+.studio-tools:is(.expanded,:has([data-guide=studio-console])) {
+  flex-direction:column; align-items:stretch; overflow:auto; max-height:36vh;
+}
+.studio-tools:is(.expanded,:has([data-guide=studio-console])) .studio-controls { flex-wrap:wrap; }
+.studio-tools:is(.expanded,:has([data-guide=studio-console])) .studio-audio { overflow:auto; scrollbar-width:thin; }
+.studio-bar > :deep(.capture) { flex-basis:100%; }
 .studio-lane { border-left:3px solid var(--accent); padding-inline:5px; flex:none; }
 .studio-lane select,.studio-lane span,.studio-lane button { max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:var(--fs-sm); }
 .studio-lane span { color:var(--muted); }

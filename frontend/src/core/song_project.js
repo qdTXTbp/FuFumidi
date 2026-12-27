@@ -27,6 +27,7 @@
  * 宁可明确报错，也不要拿半懂的数据去覆盖用户的工程。
  */
 
+import { vocalEngine } from './vocal_edition.js';
 import { mixSettings } from './studio_bus.js';
 import { normalizeSamplePattern } from './sample_pattern.js';
 import { normalizeSampleNote } from './utau_tools.js';
@@ -325,7 +326,8 @@ function serializeTrack(t) {
     if (o.audio && t.muted) o.audio.muted = true;
     return o;
   }
-  o.engine = t.engine === 'diffsinger' ? 'diffsinger' : 'utau';
+  o.vocalEdition = 2;
+  o.engine = vocalEngine(t.engine);
   // 轨道配色（多轨叠置时认轨的唯一线索）；没设过就不写，读的时候按索引补
   if (t.color) o.color = safeColor(t.color);
   o.singer = str(t.singer);
@@ -451,7 +453,7 @@ function parseTrack(t) {
     name: str(t.name).slice(0, 255),
     kind,
     // 音频轨的 engine 无意义（不参与渲染），但要给个合法值，别让 UI 拿到 undefined
-    engine: t.engine === 'diffsinger' ? 'diffsinger' : 'utau',
+    engine: vocalEngine(t.engine),
     singer: '',
     language: 'zh',
     notes: [],
@@ -673,7 +675,7 @@ export function convertExternalProject(p) {
       id: genId('tr'),
       name: str(t.name).slice(0, 255) || 'Track',
       kind: 'voice',
-      engine: t.engine === 'diffsinger' ? 'diffsinger' : 'utau',
+      engine: vocalEngine(t.engine),
       // ★ 声库不绑定：ustx 里的 singer 是 OpenUTAU 的歌手 id，本机多半没有
       //   同名目录；singerName 保留原名，用户在界面上重选本机声库。
       singer: '',

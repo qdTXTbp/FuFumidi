@@ -11,6 +11,7 @@ import { t } from '../../core/i18n.js';
 import { errorText } from '../../core/rhythm/labels.js';
 import { keyName, canBind, remapKeys, KEY_PRESETS } from '../../core/rhythm/input.js';
 import { keyPreview } from '../../core/rhythm/key-preview.js';
+import { feedbackLevel } from '../../core/rhythm/feedback.js';
 import { modifiers, modifierFlags, applyModifiers, NOTE_WINDOWS } from '../../core/rhythm/performance-options.js';
 
 const props=defineProps({r:{type:Object,required:true}});
@@ -21,10 +22,25 @@ const tabs=computed(()=>({basic:t('基础'),mods:t('特化'),keys:t('按键'),ed
 const positions=computed(()=>[t('一号键位'),t('二号键位'),t('三号键位'),t('四号键位'),t('五号键位'),t('六号键位')]);
 const instruments=computed(()=>({song:t('基于乐曲'),piano:t('钢琴'),musicbox:t('八音盒'),guitar:t('吉他'),strings:t('弦乐'),flute:t('长笛')}));
 const sheet=ref(null),content=ref(null);
+const tabIcons={basic:'sliders',mods:'spark',keys:'kbd',editor:'edit'};
+const compactNavigation=window.matchMedia('(max-width:735px)');
+const horizontal=ref(compactNavigation.matches);
+function orientTabs(event){horizontal.value=event.matches;}
 const page=computed(()=>Object.hasOwn(tabs.value,r.settingsPage)?r.settingsPage:'basic');
 const devices=ref(false),help=ref(false),sfx=ref(false),pendingExit=ref(''),warning=ref('');
 const auxiliary=computed(()=>!!(devices.value||help.value||sfx.value||pendingExit.value));
 const sounds=keyPreview(r,e=>{warning.value=errorText(e);});
+const effectNames=computed(()=>({
+  hit:t('命中音'),hold:t('长按音'),tail:t('松键音'),combo:t('连击提示'),wrong:t('失误提示'),break:t('断连提示')
+}));
+const quiet=ref(false);
+function previewCue(kind){
+  quiet.value=!r.o.volume||!feedbackLevel(r.feel,kind);
+  if(quiet.value){sounds.stop();return;}
+  sounds.play(0,kind);
+}
+watch(()=>[r.feel.fxEnabled,r.o.volume,r.feel.key,...Object.keys(effectNames.value).map(k=>r.feel[k])],
+  ()=>{quiet.value=false;sounds.stop();},{flush:'sync'});
 const pending=ref(modifiers(r.o)),saved=ref(false);
 const changed=computed(()=>modifierFlags(r.o).join('/')!==modifierFlags(pending.value).join('/'));
 const lanes=ref(r.keys.length);
@@ -132,11 +148,13 @@ onMounted(()=>{
   r.stopListening();
   sheet.value.showModal();
   focusPage();
+  compactNavigation.addEventListener('change',orientTabs);
   document.addEventListener('keydown',escape);
   window.addEventListener('blur',cancelBinding);
   for(const kind of ['keydown','keyup'])window.addEventListener(kind,keyHandler,true);
 });
 onBeforeUnmount(()=>{
+  compactNavigation.removeEventListener('change',orientTabs);
   document.removeEventListener('keydown',escape);
   window.removeEventListener('blur',cancelBinding);
   for(const kind of ['keydown','keyup'])window.removeEventListener(kind,keyHandler,true);
@@ -147,72 +165,59 @@ onBeforeUnmount(()=>{
   <Teleport to="body">
     <dialog ref="sheet" data-rhythm-stage :aria-label="t('演奏设置')" :style="ink"
       class="co-sheet" :class="{quiet:r.o.reduceMotion}" @cancel.prevent="cancel">
-      <svg class="co-crest" viewBox="-310 -310 620 620" aria-hidden="true">
-        <g stroke="currentColor" fill="none">
-          <circle r="162" stroke-width="3"/>
-          <circle r="246" stroke-width="3"/>
-          <g v-for="i in 8" :key="i" :transform="'rotate('+i*45+')'">
-            <path d="M0 -80C-76 -144-26 -200 0 -222 26 -200 76 -144 0 -80Z" stroke-width="12"/>
-            <path d="M-79 -162Q-35 -226 0 -248 35 -226 79 -162M-45 -235 0 -278 45 -235" stroke-width="6"/>
-            <path d="M0 -249 -14 -264 0 -290 14 -264Z" fill="currentColor"/>
-          </g>
-          <path d="M0 102 25 25 100 0 25 -25 0 -102 -25 -25 -100 0 -25 25Z" fill="currentColor"/>
-        </g>
-      </svg>
       <header>
-        <h1><span class="co-gears"><Icon name="gear"/><Icon name="gear"/></span>{{t('设置')}}</h1>
+        <h1><Icon name="gear" :size="24"/>{{t('设置')}}</h1>
         <button v-if="page==='mods'" class="co-help" @click="help=true" :aria-label="t('特化说明')">?</button>
         <button class="co-close" @click="exit()" :aria-label="t('关闭')" data-settings-close>
-          <svg viewBox="0 0 32 32" aria-hidden="true">
-            <path v-for="i in 4" :key="i" fill="currentColor" :transform="'rotate('+90*i+' 16 16)'" d="M16 12 8 4l4-2H2v10l2-4 8 8 4 4 4-4Z"/>
-          </svg>
+          <Icon name="close" :size="20"/>
         </button>
       </header>
       <div class="co-body">
-        <nav role="tablist" :aria-label="t('设置')" aria-orientation="vertical" @keydown="navigate">
+        <nav role="tablist" :aria-label="t('设置')" :aria-orientation="horizontal?'horizontal':'vertical'" @keydown="navigate">
           <button v-for="(name,id) in tabs" :key="id" role="tab"
             :aria-selected="page===id" :id="'co-tab-'+id" :tabindex="page===id?0:-1"
             aria-controls="co-page" @click="r.settingsPage=id">
-            <span class="co-diamond"></span><span class="co-title">{{name}}</span>
+            <Icon class="co-tab-icon" :name="tabIcons[id]"/><span class="co-title">{{name}}</span>
             <i v-if="id==='mods'&&changed"></i>
-            <svg v-if="page===id" class="co-comet" viewBox="0 0 320 40" aria-hidden="true">
-              <defs><linearGradient id="co-light"><stop stop-color="currentColor" stop-opacity=".9"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
-              <path d="M0 20 C42 15 55 12 106 16 S214 27 320 17 C212 21 142 31 75 24 Q36 21 0 20" fill="url(#co-light)" opacity=".4"/>
-              <g fill="none" stroke="url(#co-light)">
-                <path d="M0 20C37 20 50 10 98 15S226 25 320 14"/>
-                <path d="M0 20C74 18 78 26 118 21S220 18 297 24"/>
-              </g>
-              <g fill="currentColor">
-                <path v-for="[x,y,k] in [[39,15,.56],[66,22,1],[92,18,.32],[119,16,.6],[146,22,.38],[190,15,.3],[254,23,.22]]" :key="x"
-                  :transform="'translate('+x+' '+y+')scale('+k+')'" d="M0 -8Q1 -1 8 0 1 1 0 8 -1 1 -8 0 -1 -1 0 -8"/>
-              </g>
+            <svg v-if="page===id" aria-hidden="true" class="co-meter" viewBox="0 0 32 24" stroke="currentColor" stroke-width="2.8" stroke-linecap="round">
+              <path v-for="(v,n) in [3,7,4,10,6,2]" :key="n" :d="'M'+(3+5*n)+' '+(12-v)+'v'+(v*2)" :style="{'--co-delay':n*30+'ms'}"/>
             </svg>
           </button>
         </nav>
         <div id="co-page" class="co-page" :data-page="page" role="tabpanel" :aria-labelledby="'co-tab-'+page">
           <div class="co-scroll" ref="content">
             <section v-if="page==='basic'" class="co-basic">
-              <h2>{{t('演奏界面')}}</h2>
+              <h2><Icon name="palette"/>{{t('演奏界面')}}</h2>
               <RhythmOption :title="t('界面样式')" :text="t('前往设置')" data-setting="themes" @action="exit('themes')"/>
               <RhythmOption :title="t('基于乐曲自动推荐谱面主题')" type="toggle" data-setting="recommend" v-model="r.performance.recommend"/>
               <p>{{t('单曲主题优先。开启后，未指定主题的乐曲将使用推荐样式。')}}</p>
-              <h2 class="co-sound-title">{{t('音乐设置')}}
+              <h2 class="co-sound-title"><Icon name="volume"/>{{t('音乐设置')}}
                 <button class="co-sfx" data-setting="tapSfx" @click="sfx=true"><Icon name="music"/>{{t('本地音效')}} <Icon name="forward"/></button>
               </h2>
               <RhythmOption :title="t('音乐音量')" type="range" data-setting="backing" v-model="r.feel.backing"/>
-              <h2>{{t('乐器设置')}}</h2>
+              <h2><Icon name="music"/>{{t('乐器设置')}}</h2>
               <RhythmOption :title="t('使用乐器')" type="choice" data-setting="instrument"
                 v-model="r.feel.instrument" :choices="instruments" @preview="sounds.play()"/>
-              <RhythmOption :title="t('按键音量')" type="range" data-setting="key" v-model="r.feel.key" @preview="sounds.play()"/>
-              <p>{{t('乐器会改变演奏音色与按键音效，打击乐保留原音。')}}</p>
-              <h2>{{t('曲谱校准')}}</h2>
+              <RhythmOption :title="t('演奏乐器')" type="range" data-setting="player" v-model="r.feel.player"/>
+              <RhythmOption :title="t('按键与判定音效')" type="toggle" data-setting="fxEnabled" v-model="r.feel.fxEnabled"/>
+              <RhythmOption :title="t('按键音量')" type="range" data-setting="key" v-model="r.feel.key" @preview="previewCue('key')"/>
+              <details class="co-feedback" data-fx-mixer @toggle="quiet=false">
+                <summary>{{t('判定混音')}}</summary>
+                <div v-for="(name,kind) in effectNames" :key="kind" class="co-bus" :class="{trim: !['hit','wrong'].includes(kind)}">
+                  <RhythmOption :title="name" type="range" :data-setting="kind" v-model="r.feel[kind]" @preview="previewCue(kind)"/>
+                  <button class="co-sfx" :data-preview-cue="kind" :aria-label="t('试听')+' · '+name"
+                    :title="t('试听')+' · '+name" @click="previewCue(kind)"><Icon name="play" :size="16"/></button>
+                </div>
+              </details>
+              <p role="status" v-if="quiet">{{t('已静音，调整音量后可试听。')}}</p>
+              <h2><Icon name="metro"/>{{t('曲谱校准')}}</h2>
               <RhythmOption :title="t('校准值')" type="step" data-setting="offset" :modelValue="r.o.offset" :min="-500" :max="500" unit="ms" @update:model-value="r.calibrate"/>
               <RhythmOption :title="t('延迟校准')" :text="t('前往校准')" data-setting="calibration" @action="devices=true"/>
               <RhythmOption :title="t('低延迟模式')" type="toggle" data-setting="lowLatency" v-model="r.feel.lowLatency"/>
               <p>{{t('声音断续时可关闭低延迟模式。每种模式分别保存校准值。')}}</p>
-              <h2>{{t('音符下落速度')}}</h2>
+              <h2><Icon name="viz"/>{{t('音符下落速度')}}</h2>
               <RhythmOption :title="t('速度设置')" type="step" data-setting="speed" v-model="r.feel.speed" :min=".5" :max="2.6" :step=".05" unit="×"/>
-              <h2>{{t('更多设置')}}</h2>
+              <h2><Icon name="sliders"/>{{t('更多设置')}}</h2>
               <RhythmOption :title="t('输入设备与混音')" :text="t('前往设置')" data-setting="devices" @action="devices=true"/>
             </section>
             <section v-else-if="page==='mods'" class="co-modifiers">
@@ -309,14 +314,14 @@ onBeforeUnmount(()=>{
 </template>
 <style scoped>
 .co-sheet {
-  --co-header:max(10.45dvh,4.5em);
+  --co-header:clamp(64px,8.2dvh,88px);
   --co-muted:color-mix(in srgb,var(--co-paper) 76%,transparent);
   --co-dim:color-mix(in srgb,var(--co-snow) 12%,transparent);
   --co-shadow:color-mix(in srgb,var(--co-black) 34%,transparent);
   --co-halo:color-mix(in srgb,var(--co-snow) 48%,transparent);
   position:fixed;inset:0;isolation:isolate;margin:0;width:100vw;height:100dvh;max-width:none;max-height:none;
   padding:0;border:none;overflow:hidden;user-select:none;color-scheme:light;
-  font:650 clamp(var(--fs-md),min(1.25vw,2dvh),3.9rem)/1.35 var(--font-ui);
+  font:540 clamp(var(--fs-md),min(1.1vw,1.95dvh),var(--fs-xl))/1.35 var(--font-ui);
   color:var(--co-snow);background:
     radial-gradient(ellipse at 3% 10%,color-mix(in srgb,var(--co-night) 32%,transparent),transparent 40%),
     radial-gradient(ellipse at 60% 77%,color-mix(in srgb,var(--co-ink) 16%,transparent),transparent 46%),
@@ -332,66 +337,56 @@ onBeforeUnmount(()=>{
   font:inherit;color:inherit;padding:0;cursor:pointer;background:none;border:0;
 }
 .co-sheet button:focus-visible{outline:.12em solid var(--co-paper);outline-offset:.1em;}
-.co-crest {position:absolute;top:-14.2vw;left:-13vw;width:34vw;height:auto;
-  pointer-events:none;z-index:-1;color:var(--co-snow);opacity:.036;filter:blur(.06em);}
-.co-sheet header,.co-sheet h1{display:flex;align-items:center;}
-.co-sheet header {padding:0 2.92vw 2.45dvh 2.5vw;-webkit-app-region:drag;}
-.co-sheet h1 {font-size:1em;color:var(--co-gold);margin-right:auto;gap:1.52em;}
-.co-gears {position:relative;display:flex;width:2.52em;justify-content:flex-start;}
-.co-gears svg{width:2em;height:2em;stroke-width:3;fill:color-mix(in srgb,var(--co-gold) 33%,transparent);}
-.co-gears svg+svg {position:absolute;width:1.07em;height:1.07em;right:0;top:.08em;opacity:.5;}
+.co-sheet header,.co-sheet h1,.co-basic h2 {display:flex;align-items:center;}
+.co-sheet header {padding-inline:clamp(18px,3.5vw,82px);background:var(--hall-glass);border-bottom:1px solid var(--hairline);-webkit-app-region:drag;}
+.co-sheet h1 {font-size:1.25em;color:var(--ink);margin-inline-end:auto;gap:var(--sp-3);}
+.co-sheet h1 svg,.co-basic h2>svg {color:var(--hall-link);}
 .co-sheet header .co-close,.co-sheet header .co-help {
-  width:2em;height:2em;display:grid;place-items:center;border-radius:50%;
-  color:var(--co-ink);background:var(--co-paper);box-shadow:0 .07em .35em var(--co-shadow);
+  width:2.35em;height:2.35em;min-width:34px;min-height:34px;display:grid;place-items:center;
   transition:background-color .15s,transform .15s;
 }
-.co-sheet header .co-help {width:1.45em;height:1.45em;font-size:1.22em;margin-inline-end:1.36em;}
-.co-sheet header .co-close {box-shadow:0 0 0 .22em var(--co-halo),0 .03em .6em var(--co-shadow);}
-.co-sheet header button:is(.co-close,.co-help):hover {color:var(--co-night);background:var(--co-ivory);transform:scale(1.047);}
-.co-close svg {width:1.33em;height:1.33em;}
-.co-body {display:grid;grid-template-columns:27.28vw minmax(0,1fr);padding:0 4.86vw 2.4dvh 0;min-width:0;}
-.co-sheet nav {margin-top:-.22em;padding-left:4.96vw;align-self:start;min-width:0;}
+.co-sheet header .co-help {margin-inline-end:var(--sp-3);}
+.co-sheet header button:is(.co-close,.co-help):active {transform:scale(.95);}
+.co-body {
+  display:grid;grid-template-columns:clamp(195px,21vw,360px) minmax(0,1fr);
+  padding:clamp(18px,3.4vh,46px) clamp(24px,4vw,120px) var(--sp-4) clamp(18px,3.5vw,82px);
+  column-gap:clamp(20px,3.2vw,80px);min-width:0;min-height:0;
+}
+.co-sheet nav {min-width:0;overflow:auto;scrollbar-width:thin;padding:var(--sp-1) var(--sp-4) var(--sp-1) var(--sp-1);border-inline-end:1px solid var(--hairline);}
 .co-sheet nav button {
-  display:flex;position:relative;align-items:center;isolation:isolate;text-align:left;width:100%;min-height:2.9em;
-  color:var(--co-muted);padding-right:.72em;gap:.59em;overflow-wrap:anywhere;
+  display:flex;position:relative;align-items:center;text-align:left;width:100%;min-height:3.3em;
+  color:var(--hall-muted);padding:var(--sp-2) var(--sp-4);gap:var(--sp-3);overflow-wrap:anywhere;
+  border-radius:var(--r-md);transition:background-color .18s,box-shadow .18s;
 }
-.co-sheet nav button:hover,.co-sheet nav button[aria-selected=true]{color:var(--co-snow);}
-.co-sheet nav button[aria-selected=true]:focus-visible{outline:0;}
-.co-sheet nav button[aria-selected=true]:focus-visible .co-diamond{filter:drop-shadow(0 0 .2em var(--co-snow));}
-.co-title {font-size:1.29em;line-height:1.24;transition:font-size .2s,color .18s,padding-inline-start .2s;}
-.co-sheet nav button[aria-selected=true] .co-title {font-size:1.54em;padding-inline-start:.3em;}
-.co-diamond {position:relative;display:grid;place-items:center;flex:none;width:1.26em;height:1.26em;margin-left:.2em;}
-.co-diamond::after {content:'';display:block;width:.48em;height:.48em;transform:rotate(45deg);
-  background-color:currentColor;opacity:.65;transition:opacity .2s;}
-.co-sheet nav button[aria-selected=true] .co-diamond::before {
-  content:'';position:absolute;inset:.19em;border:.09em solid var(--co-halo);transform:rotate(45deg);
-}
-.co-sheet nav button[aria-selected=true] .co-diamond::after {
-  width:0;height:0;background:none;border:.33em solid transparent;border-left-color:var(--co-paper);
-  opacity:1;transform:translateX(.31em);filter:drop-shadow(0 0 .13em var(--co-snow));
-}
-.co-sheet nav i{position:absolute;top:.46em;right:2.5em;width:.36em;height:.36em;
-  border-radius:50%;background:var(--co-yellow);box-shadow:0 0 .42em var(--co-yellow);}
-.co-comet {position:absolute;width:65%;left:27%;z-index:-1;pointer-events:none;
-  filter:drop-shadow(0 0 .14em var(--co-halo)) drop-shadow(0 0 .46em var(--co-halo));}
-.co-comet g:last-child{filter:drop-shadow(0 0 .13em var(--co-snow));}
+.co-sheet nav button+button {margin-top:var(--sp-2);}
+.co-sheet nav button:hover {background:var(--surface-soft);}
+.co-sheet nav button[aria-selected=true] {box-shadow:inset 0 0 0 1px var(--hall-rim);background:var(--hall-wash);}
+.co-sheet nav button[aria-selected=true]::before {content:'';position:absolute;left:0;top:25%;height:50%;width:3px;background:var(--accent);border-radius:var(--r-pill);}
+.co-title {font-size:1.1em;line-height:1.3;font-weight:630;}
+.co-tab-icon {flex:none;width:1.38em;height:1.38em;}
+.co-sheet nav i {position:absolute;top:.52em;right:.5em;width:.34em;height:.34em;border-radius:50%;background:var(--accent);}
+.co-meter {flex:none;width:1.85em;margin-inline-start:auto;color:var(--hall-link);}
+.co-meter path {transform-origin:center;}
 .co-page {display:flex;flex-direction:column;min-height:0;min-width:0;}
-.co-scroll{flex:1;padding:.22em 1.2vw .46em .22vw;overflow:auto;overscroll-behavior:contain;min-width:0;}
-.co-scroll::-webkit-scrollbar {width:max(.29vw,5px);background:color-mix(in srgb,var(--co-night) 14%,transparent);}
-.co-scroll::-webkit-scrollbar-thumb {border:0;background-clip:padding-box;background-color:var(--co-muted);border-radius:var(--r-pill);}
-.co-sheet h2 {font-size:1.17em;line-height:1.3;margin:0 0 .45em;letter-spacing:.015em;}
-.co-sheet h2:not(:first-child) {margin-top:.59em;}
-.co-sheet .co-basic h2:last-of-type {margin-top:1.3em;}
-.co-sheet p {font-size:.93em;line-height:1.43;text-shadow:0 .04em .15em var(--co-shadow);overflow-wrap:anywhere;}
-.co-sheet p:not(:first-child) {margin-top:.76em;}
+.co-scroll {flex:1;padding:var(--sp-1) var(--sp-4) var(--sp-3) var(--sp-1);overflow:auto;overscroll-behavior:contain;min-width:0;scrollbar-color:var(--border-strong) transparent;scrollbar-width:thin;}
+.co-sheet h2 {font-size:1.12em;line-height:1.35;margin:0 0 .6em;letter-spacing:.012em;gap:var(--sp-2);}
+.co-basic h2>svg {width:1.1em;height:1.1em;}
+.co-sheet h2:not(:first-child) {margin-top:1.28em;}
+.co-sheet p {font-size:.91em;line-height:1.52;color:var(--hall-muted);overflow-wrap:anywhere;}
+.co-sheet p:not(:first-child) {margin-top:.56em;}
 .co-sheet section>.co-row:not(:first-child)+.co-row,.co-creation>.co-row+.co-row,.co-creation p+.co-row {margin-top:.46em;}
 .co-sheet .co-warning {color:var(--co-yellow);}
-.co-sound-title{display:flex;align-items:center;justify-content:space-between;}
+.co-sound-title .co-sfx {margin-inline-start:auto;min-height:32px;}
 .co-sfx {display:flex;align-items:center;gap:.35em;background:var(--co-dim);color:var(--co-snow);
   border:1px solid var(--co-halo);border-radius:var(--r-pill);padding:.14em .66em;
   font:inherit;font-size:.75em;line-height:1.28;cursor:pointer;}
 .co-sfx svg{width:1em;height:1em;}
 .co-sfx:hover{color:var(--co-ink);background:var(--co-paper);}
+.co-feedback{margin-block:.55em;color:var(--ink);}
+.co-feedback summary{cursor:pointer;color:var(--hall-link);font-weight:650;padding:.44em .7em;}
+.co-bus{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--sp-2);margin-block:.42em;}
+.co-bus.trim{border-inline-start:2px solid var(--hall-rim);padding-inline-start:.72em;margin-inline-start:.7em;}
+.co-bus button.co-sfx{display:grid;place-items:center;padding:0;aspect-ratio:1;width:2.5em;}
 .co-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4em;}
 .co-sheet footer {
   display:flex;align-items:center;justify-content:flex-end;margin:0 1vw 0 0;
@@ -402,94 +397,93 @@ onBeforeUnmount(()=>{
   font-size:1.1em;line-height:1.3;background:var(--co-paper);color:var(--co-slate);box-shadow:0 .06em .24em var(--co-shadow);
   transition:transform .16s,background-color .16s;}
 .co-sheet footer button:not(:disabled):hover{background:var(--co-snow);transform:translateY(-.06em);}
-.co-sheet footer button:disabled{color:var(--co-paper);cursor:default;opacity:.52;box-shadow:inset 0 0 0 .12em var(--co-halo);background:none;}
+.co-sheet footer button:disabled{color:var(--hall-muted);cursor:default;opacity:.7;box-shadow:none;background:var(--surface-soft);}
 .co-sheet footer i {position:absolute;left:.4em;display:grid;place-items:center;border-radius:50%;
-  background-color:var(--co-black);color:var(--co-mint);width:1.56em;height:1.56em;}
+  background-color:var(--hall-wash);color:var(--hall-link);width:1.56em;height:1.56em;}
+.co-sheet[data-rhythm-stage] footer button[data-mod-save]:enabled {background:var(--accent);color:var(--on-accent);}
 .co-sheet footer svg {width:.9em;height:.9em;stroke-width:2.5;}
 .co-sheet footer i span {display:block;width:.75em;height:.75em;border:.1em solid var(--co-yellow);border-radius:50%;}
 .co-sheet .co-monitor {
   position:relative;display:flex;align-items:center;justify-content:center;
   width:100%;height:max(8.72em,17.4dvh);margin:.2em 0 1.15em;
-  background:var(--co-black);border-radius:var(--r-sm);border:.17em solid var(--co-snow);
-  box-shadow:0 .05em .29em var(--co-shadow);
+  background:linear-gradient(100deg,var(--surface),var(--hall-wash),var(--surface));
+  border-radius:var(--r-md);border:1px solid var(--hall-rim);overflow:hidden;
 }
-.co-string {position:absolute;top:41%;height:max(.085em,1px);width:93%;
-  background:linear-gradient(90deg,transparent,var(--co-halo) 35%,var(--co-halo) 65%,transparent);}
+.co-string {position:absolute;top:41%;height:2px;width:100%;
+  background:linear-gradient(90deg,transparent,var(--hall-link) 28% 72%,transparent);}
 .co-keybed {position:absolute;inset:0 24%;display:flex;}
 .co-sheet .co-tone {position:relative;display:flex;align-items:center;flex-direction:column;justify-content:center;flex:1;}
 .co-tone kbd,.co-tone .co-pearl {position:absolute;top:41%;display:grid;place-items:center;}
 .co-tone kbd {
-  top:64%;transform:translateY(-50%);font:700 1.12em/1.25 Georgia,serif;
-  min-width:1.55em;padding:0 .17em;background-color:var(--co-snow);color:var(--co-black);
-  border-radius:calc(var(--r-sm) / 3);transition:transform .15s,background-color .12s;
+  top:67%;transform:translateY(-50%);font:700 1.12em/1.35 var(--mono);
+  min-width:1.85em;padding:.12em .25em;background-color:var(--surface);color:var(--ink);
+  box-shadow:inset 0 -2px 0 var(--hairline);border:1px solid var(--hall-rim);
+  border-radius:var(--r-sm);transition:transform .12s,background-color .12s;
 }
 .co-tone .co-pearl {
-  transform:translateY(-50%);width:.93em;height:.93em;border:.1em solid var(--co-snow);
-  border-radius:50%;background:color-mix(in srgb,var(--co-snow) 90%,transparent);
-  box-shadow:0 0 .18em var(--co-gold),0 0 .33em var(--co-gold),0 0 0 .27em var(--co-shadow),0 0 0 .34em var(--co-dim);
+  transform:translateY(-50%);width:1.04em;height:1.04em;border:2px solid var(--accent);
+  border-radius:50%;background:var(--surface);
+  box-shadow:0 0 0 .28em var(--hall-wash),0 0 0 .34em var(--hall-rim);
   transition:transform .15s,background-color .12s;
 }
 .co-tone:is(:hover,.lit,.picking) .co-pearl {
   transform:translateY(-50%) scale(1.28);
-  background:var(--co-yellow);box-shadow:0 0 .55em var(--co-gold),0 0 0 .27em var(--co-halo);
+  background:var(--accent);box-shadow:0 0 .65em var(--hall-rim),0 0 0 .26em var(--hall-rim);
 }
-.co-tone:is(.lit,.picking) kbd {background-color:var(--co-yellow);transform:translateY(-42%);}
-.co-prompt {position:absolute;top:8%;left:1em;right:1em;line-height:1.2;color:var(--co-muted);font-size:.83em;
+.co-tone:is(.lit,.picking) kbd {background-color:var(--accent);color:var(--on-accent);transform:translateY(-42%);}
+.co-sheet .co-tone:focus-visible {outline-offset:-3px;}
+.co-tone.lit :is(kbd,.co-pearl) {transition:none;}
+.co-prompt {position:absolute;top:8%;left:1em;right:1em;line-height:1.2;color:var(--ink);font-size:.86em;
   font-weight:550;pointer-events:none;text-align:center;}
 .co-sheet .co-access,.co-presets,.co-keytools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.44em;}
 .co-sheet .co-access {margin-bottom:.45em;}
 .co-sheet .co-access h2 {margin:0;}
 .co-sheet .co-presets button{
-  min-height:2.05em;min-width:3.4em;border-radius:var(--r-pill);font-size:.83em;background:var(--co-dim);
+  min-height:34px;min-width:3.4em;border-radius:var(--r-md);font-size:.88em;background:var(--co-dim);
   padding:.28em .82em;line-height:1.25;
 }
 .co-presets i{width:1px;height:1em;background:var(--co-dim);}
 .co-sheet .co-presets button:hover {box-shadow:0 0 0 .1em var(--co-gold);}
-.co-sheet .co-presets button[aria-pressed=true]{background:var(--co-paper);color:var(--co-ink);}
+.co-sheet .co-presets button[aria-pressed=true]{background:var(--hall-wash);color:var(--hall-link);box-shadow:inset 0 0 0 1px var(--hall-rim);}
 .co-keytools{margin-top:.79em;}
 .co-sheet .co-keytools button {
-  display:flex;align-items:center;gap:.17em;color:var(--co-ivory);text-shadow:0 .07em .23em var(--co-shadow);
+  display:flex;align-items:center;gap:.17em;color:var(--hall-link);min-height:36px;
   font-size:.89em;padding:.28em .36em;line-height:1.25;border-radius:var(--r-sm);
 }
 .co-sheet .co-keytools button:hover {background-color:var(--co-dim);}
 .co-keytools svg{width:1.12em;height:1.12em;}
 .co-table {font-variant-numeric:tabular-nums;text-align:center;border-collapse:collapse;}
 .co-table :is(th,td){padding:.4em .2em;border-bottom:1px solid var(--hairline);}
-@media(max-aspect-ratio:13/10){
-  .co-body {grid-template-columns:23vw minmax(0,1fr);padding-right:2vw;}
-  .co-sheet nav {padding-left:2.6vw;}
-  .co-sheet nav button {gap:.46em;}
-  .co-sheet nav button[aria-selected=true] .co-title {padding-inline-start:.1em;}
-  .co-title {font-size:1.12em;}
-  .co-sheet nav button[aria-selected=true] .co-title {font-size:1.26em;}
+@media(max-width:980px){
+  .co-body {grid-template-columns:172px minmax(0,1fr);padding-inline:var(--sp-4);column-gap:var(--sp-4);}
+  .co-sheet nav button {gap:var(--sp-2);padding-inline:var(--sp-3);}
+  .co-title {font-size:1.04em;}
   .co-keybed{inset:0 19%;}
 }
 @media(max-width:860px){.co-grid {grid-template-columns:1fr;}.co-sheet footer {gap:.62em;}}
 @media(max-width:735px){
   .co-sheet {--co-header:4em;}
-  .co-sheet header{padding-inline:4vw;padding-block:0;}
-  .co-body {display:flex;flex-direction:column;min-height:0;padding-inline:3vw;}
+  .co-sheet header{padding-inline:4vw;}
+  .co-body {display:flex;flex-direction:column;min-height:0;padding:var(--sp-3) 3vw;}
   .co-page {flex:auto;}
-  .co-sheet nav {display:flex;align-self:stretch;margin-top:0;padding:0 .44em .84em;}
-  .co-sheet nav button{padding:0 .26em;flex:1;justify-content:center;min-height:2.48em;gap:.24em;}
-  .co-sheet nav button[aria-selected=true] .co-title,.co-title{font-size:1.06em;padding:0;}
-  .co-sheet nav i{top:0;right:.42em;}
-  .co-comet {width:74%;left:17%;bottom:0;}
-  .co-diamond {display:none;}
-  .co-sheet nav button[aria-selected=true]{border-bottom:1px solid var(--co-paper);color:var(--co-gold);}
-  .co-scroll {padding-inline:.26em .6em;}
+  .co-sheet nav {display:flex;flex:none;padding:var(--sp-1) var(--sp-1) var(--sp-3);border-inline:0;}
+  .co-sheet nav button {padding:var(--sp-1);flex:1;justify-content:center;min-height:2.8em;gap:var(--sp-1);}
+  .co-sheet nav button+button {margin:0;}
+  .co-sheet nav button[aria-selected=true]::before,.co-meter {display:none;}
+  .co-tab-icon {width:1.1em;height:1.1em;}
+  .co-scroll {padding-inline:var(--sp-1) var(--sp-2);}
   .co-sheet footer button {width:46%;min-height:2.65em;font-size:1em;}
   .co-keybed{inset:0 9%;}
   .co-sheet .co-presets button{padding-inline:.48em;min-width:2.6em;}
 }
 @media (prefers-reduced-motion:no-preference){
   .co-sheet:not(.quiet)[open]{animation:co-in .2s ease-out;}
-  .co-sheet:not(.quiet) .co-comet{animation:co-glow 3.6s ease-in-out infinite alternate;}
+  .co-sheet:not(.quiet) .co-meter path {animation:co-eq .42s ease-out var(--co-delay) both;}
   .co-sheet:not(.quiet) section{animation:co-enter .19s ease-out;}
 }
-@media (prefers-reduced-motion:reduce){.co-sheet :deep(*){transition:none;}}
-.co-sheet.quiet :deep(*) {transition:none;}
+@media (prefers-reduced-motion:reduce){.co-sheet :deep(*){transition:none !important;animation:none !important;}}
+.co-sheet.quiet :deep(*) {transition:none !important;animation:none !important;}
 @keyframes co-in {from{opacity:0;}to{opacity:1;}}
 @keyframes co-enter {from{opacity:.24;transform:translateX(.4em);}to{opacity:1;transform:none;}}
-@keyframes co-glow {from{opacity:.52;transform:translateX(-.25em);}to{opacity:1;transform:translateX(.12em);}}
+@keyframes co-eq {from{transform:scaleY(.15);}55%{transform:scaleY(1.12);}to{transform:scaleY(1);}}
 </style>

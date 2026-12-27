@@ -74,6 +74,14 @@ contextBridge.exposeInMainWorld('fuBridge', {
   },
   // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录
   rvcList: () => ipcRenderer.invoke('rvc:list'),
+  rvcDownload: (id, accepted) => ipcRenderer.invoke('rvc:download', id, accepted),
+  rvcCancelDownload: (id) => ipcRenderer.invoke('rvc:cancelDownload', id),
+  rvcDownloadStatus: () => ipcRenderer.invoke('rvc:downloadStatus'),
+  onRvcDownloadProgress: (cb) => {
+    const w = (_e, p) => cb(p);
+    ipcRenderer.on('rvc:downloadProgress', w);
+    return () => ipcRenderer.removeListener('rvc:downloadProgress', w);
+  },
   rvcCatalog: () => ipcRenderer.invoke('rvc:catalog'),
   rvcRefreshCatalog: () => ipcRenderer.invoke('rvc:refreshCatalog'),
   rvcPickFolder: () => ipcRenderer.invoke('rvc:pickFolder'),
@@ -107,6 +115,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 音频处理（MSST 分离）
   separateAudio: (cfg) => ipcRenderer.invoke('engine:separate', cfg),
   // 音频时长（主进程用内置 ffmpeg 读头信息，避免把大文件读进渲染进程）
+  previewAudioClip: (p, start = 0) => ipcRenderer.invoke('audio:preview-clip', p, start),
   audioDuration: (p, waveform = false) => ipcRenderer.invoke('audio:duration', p, waveform),
   onSeparateLog: (cb) => {
     const w = (_e, p) => cb(p);
@@ -221,6 +230,21 @@ contextBridge.exposeInMainWorld('fuBridge', {
     modelEnsureConfig: (id) => ipcRenderer.invoke('model:ensureConfig', id),
     onProgress: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('omr:progress', w); return () => ipcRenderer.removeListener('omr:progress', w); },
   },
+  gptVoices: (choose = false) => ipcRenderer.invoke('gpt:voices', choose),
+  dialogueRefs: (voice) => ipcRenderer.invoke('dialogue:refs', voice),
+  dialoguePick: () => ipcRenderer.invoke('dialogue:pick'),
+  dialogueRun: (options) => ipcRenderer.invoke('dialogue:run', options),
+  dialogueCancel: () => ipcRenderer.invoke('dialogue:cancel'),
+  dialogueListen: (key) => ipcRenderer.invoke('dialogue:listen', key),
+  dialogueSave: (options) => ipcRenderer.invoke('dialogue:save', options),
+  dialogueDrop: (keys) => ipcRenderer.invoke('dialogue:drop', keys),
+  onDialogueProgress: (cb) => {
+    const w = (_evt, value) => cb(value);
+    ipcRenderer.on('dialogue:progress', w);
+    return () => ipcRenderer.removeListener('dialogue:progress', w);
+  },
+  gptReveal: (key) => ipcRenderer.invoke('gpt:reveal', key),
+  gptExport: (version) => ipcRenderer.invoke('gpt:export', version),
   modelList: () => ipcRenderer.invoke('model:list'),
   depCheck: () => ipcRenderer.invoke('dep:check'),
   diagExport: () => ipcRenderer.invoke('diag:export'),
@@ -280,7 +304,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
 
   depInstall: (group) => ipcRenderer.invoke('dep:install', group),
 
-  modelDownload: (id, channel) => ipcRenderer.invoke('model:download', id, channel),
+  modelDownload: (id, channel, termsAccepted) => ipcRenderer.invoke('model:download', id, channel, termsAccepted === true),
   modelCancel: (id) => ipcRenderer.invoke('model:cancel', id),
   modelPause: (id) => ipcRenderer.invoke('model:pause', id),
   modelDelete: (id) => ipcRenderer.invoke('model:delete', id),
@@ -300,21 +324,12 @@ contextBridge.exposeInMainWorld('fuBridge', {
   writeBinary: (p, data, conflict) => ipcRenderer.invoke('file:writeBinary', p, data, conflict),
   // 打开输出位置（资源管理器/访达定位文件或目录）
   openOutput: (p) => ipcRenderer.invoke('shell:openOutput', p),
-  // 声库导出：把 {name, base64} 文件列表写入用户选择的目录
-  utauExportVoicebank: (opts) => ipcRenderer.invoke('utau:exportVoicebank', opts),
-  // 声库导出压缩包：把 {name, base64} 文件列表由主进程打包为 zip 并保存
-  utauExportVoicebankZip: (opts) => ipcRenderer.invoke('utau:exportVoicebankZip', opts),
   // UTAU 工程渲染：渲染人声 WAV，返回字节供预览
   utauRenderTrack: (cfg) => ipcRenderer.invoke('utau:renderTrack', cfg),
   // UTAU 引擎支持的 flags 一览（默认值/范围/说明，供 UI 展示）
   utauFlags: () => ipcRenderer.invoke('utau:flags'),
   // 声库可用别名（P1-4 发音/别名替换）
   utauAliases: (cfg) => ipcRenderer.invoke('utau:aliases', cfg),
-  // M8f：别名表可编辑 —— 读原始字节 / 写回（写回前主进程自动备份 oto.ini.bak）
-  utauReadOto: (cfg) => ipcRenderer.invoke('utau:readOto', cfg),
-  /** M8 音域热力图：每个别名的录制音高 */
-  utauAliasRange: (cfg) => ipcRenderer.invoke('utau:aliasRange', cfg),
-  utauSaveOto: (cfg) => ipcRenderer.invoke('utau:saveOto', cfg),
   // 汉字 → 拼音（调教页 · 中文 UTAU 声库）：token 数组进、音节数组出
   singToPinyin: (cfg) => ipcRenderer.invoke('sing:toPinyin', cfg),
   // 声库体检（调教页 · 声库面板）：目录/编码/别名/缺采样/歌词覆盖一次算清
@@ -335,6 +350,8 @@ contextBridge.exposeInMainWorld('fuBridge', {
   diffsingerCancelRuntimeInstall: () => ipcRenderer.invoke('diffsinger:cancelRuntimeInstall'),
   diffsingerUninstallRuntime: (opts) => ipcRenderer.invoke('diffsinger:uninstallRuntime', opts),
   diffsingerListVoicebanks: () => ipcRenderer.invoke('diffsinger:listVoicebanks'),
+  diffsingerChooseOpenUtau: () => ipcRenderer.invoke('diffsinger:chooseOpenUtau'),
+  diffsingerImportOpenUtau: (opts) => ipcRenderer.invoke('diffsinger:importOpenUtau', opts),
   diffsingerImportVoicebankZip: (directPath) => ipcRenderer.invoke('diffsinger:importVoicebankZip', directPath),
   diffsingerDeleteVoicebank: (dir) => ipcRenderer.invoke('diffsinger:deleteVoicebank', dir),
   // 文件关联开关（主进程有 settings:fileAssoc，但这里一直漏了暴露 ——

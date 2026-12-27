@@ -5,6 +5,25 @@ export const DEFAULT_PROFILE = Object.freeze({
   transpose: 0, f0Method: 'rmvpe', indexRate: 0.3, rmsMixRate: 0.25, protect: 0.33, chunkSec: 60,
 });
 
+// Keep the selected key, model, retrieval strength, harmony, dry/wet ratio,
+// backing gain and peak ceiling. Those are deliberate production choices.
+export function vocalStyle(style, backing, retrieval) {
+  const natural = style === 'natural';
+  if (!natural && style !== 'clear') return null;
+  return {
+    rmsMixRate: natural ? .15 : .3,
+    ...(retrieval ? {protect:natural ? .17 : .22} : {}),
+    ...(backing ? {clarityDb:natural ? 1.5 : 2.5,
+      reverbWet:natural ? .07 : .04, compression:natural ? .65 : .8, doubling:false} : {}),
+  };
+}
+
+// In upstream RVC "protect" crossfades retrieved features with the
+// pre-index features using the pitch mask. Without both, it has no effect.
+export function protectsConsonants(voices, indexRate) {
+  return indexRate > 0 && voices.some(v => v.f0 !== false && v.hasIndex !== false);
+}
+
 export function voiceProfile(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const { transpose, f0Method, indexRate, rmsMixRate, protect, chunkSec } = raw;
@@ -32,8 +51,9 @@ export function restoreCoverModels(saved, singers, separators) {
   const sep = saved?.selectedSepId;
   const missingVoice = !!voice && !singers.some(s => s.id === voice && s.ready);
   const missingSep = !!sep && !separators.some(s => s.id === sep);
+  const first = singers.find(s => s.ready && s.f0 === true) || singers.find(s => s.ready);
   return {
-    singerId: missingVoice ? '' : voice || singers.find(s => s.ready)?.id || '',
+    singerId: missingVoice ? '' : voice || first?.id || '',
     selectedSepId: missingSep ? null : sep || '',
   };
 }
@@ -51,7 +71,9 @@ export function coverDraft(raw) {
       (preVocals && preVocals === preInst) || !text(name, 255) || !text(singerId, 100) ||
       (selectedSepId !== null && !text(selectedSepId, 100))) return null;
   const range = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
-  if (!range(previewStart, 0, 86400) || ![0,1.5,2,2.5,3].includes(clarityDb) ||
+  if ((raw.voiceMix !== undefined && !range(raw.voiceMix, 0, 1)) ||
+      (raw.previewSeconds !== undefined && !range(raw.previewSeconds, .1, 15)) ||
+      !range(previewStart, 0, 86400) || ![0,1.5,2,2.5,3].includes(clarityDb) ||
       !range(raw.reverbWet, 0, .6) || !range(raw.backingDb, -24, 12) ||
       !range(raw.vocalPan, -1, 1) || !range(raw.ceilingDb, -12, -.5) ||
       !range(raw.compression, 0, 1) || typeof raw.doubling !== 'boolean' ||
@@ -59,6 +81,8 @@ export function coverDraft(raw) {
   const segments = regionSnapshot(raw.segments, 86400);
   if (!segments) return null;
   return { audio, preVocals, preInst, name, singerId, selectedSepId, previewStart,
+    ...(raw.voiceMix !== undefined ? { voiceMix: raw.voiceMix } : {}),
+    ...(raw.previewSeconds !== undefined ? { previewSeconds: raw.previewSeconds } : {}),
     clarityDb, segments, ...profile, ...Object.fromEntries(DRAFT_MIX_KEYS.map(k => [k,raw[k]])) };
 }
 

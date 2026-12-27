@@ -8,6 +8,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createPinia, setActivePinia } from 'pinia';
+import { singingMark, splitSingingMarks } from '../src/core/openutau_lyrics.js';
+import { vocalPhrases } from '../src/core/vocal_edition.js';
+import { previewLevel, protectMix, diagnosticLyric } from '../src/core/singer_quality.js';
 import { phraseClock, proposePhrases, applyPhrases, patchedTrack, phraseWindow } from '../src/core/phrase_assist.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -26,7 +29,6 @@ const storage = {
   removeItem: (k) => { storageMap.delete(String(k)); },
   clear: () => storageMap.clear(),
 };
-let bridgeSettings = { utau_renderer: 'CLASSIC', utau_engine: 'openutau' };
 const engineCalls = [];
 let engineSamples = 0;
 function makeMockWav(cfg) {
@@ -61,14 +63,12 @@ function encodeWav(data, sr) {
 }
 const bridge = {
   convert: async () => ({ ok: true }),
-  getSettings: async () => ({ ...bridgeSettings }),
-  utauRenderTrack: async (cfg) => {
+  diffsingerRender: async (cfg) => {
     engineCalls.push(JSON.parse(JSON.stringify(cfg)));
     const w = makeMockWav(cfg);
     return { ok: true, bytes: encodeWav(w.data, w.sr), duration_ms: w.durationMs,
-      engine: 'openutau', engineVersion: 'test-0.2.0', warnings: [] };
+      engine: 'diffsinger', engineVersion: 'test-0.2.0', warnings: [] };
   },
-  diffsingerRender: async (cfg) => ({ ok: false, error: 'not used in unit test' }),
 };
 globalThis.localStorage = storage;
 globalThis.window = { fuBridge: bridge, localStorage: storage };
@@ -90,7 +90,6 @@ before(async () => {
 after(() => { try { fs.unlinkSync(OUT); } catch (_) {} });
 beforeEach(() => {
   storageMap.clear(); urlSeq = 0; revokedUrls.length = 0; engineCalls.length = 0; engineSamples = 0;
-  bridgeSettings = { utau_renderer: 'CLASSIC', utau_engine: 'openutau' };
 });
 function freshStore() {
   setActivePinia(createPinia());
@@ -162,11 +161,11 @@ test('slide suggestions preserve existing curves, excluded phrases and exact und
   assert.deepEqual(proposePhrases([restored], () => true, clock, opts), []);
 });
 
-test('phrase audition isolates UTAU A/B, rebases tempo and crops pitch automation', async () => {
+test('phrase audition isolates DiffSinger A/B, rebases tempo and crops pitch automation', async () => {
   const s = freshStore();
   const tr = s.activeTrack;
   tr.singer = 'fake';
-  tr.engine = 'utau';
+  tr.engine = 'diffsinger';
   tr.notes = [makeNote('earlier',0,1,60),makeNote('a',128,.96,60),makeNote('b',129,1,62),makeNote('late',170,1,67)];
   s.bpm = 120;
   s.tempoMap = [{beat:6,bpm:60},{beat:129,bpm:90}];
@@ -180,13 +179,12 @@ test('phrase audition isolates UTAU A/B, rebases tempo and crops pitch automatio
   assert.equal(cfg.bpm, 60);
   assert.deepEqual(cfg.tempoMap, [{beat:1,bpm:90}]);
   assert.deepEqual(cfg.notes.map(n => [n.startBeat,n.durBeat]), [[0,1],[1,1]]);
-  assert.ok(cfg.curves.find(c => c.abbr === 'PIT').points.some(p => p.value === 84 && p.beat < 1));
+  assert.ok(cfg.pitchCurve.some(p => p.cents === 84 && p.beat < 1));
   assert.equal(tr.notes[1].durBeat, .96);
   assert.equal(s.busy,false);
   assert.equal(s.canUndo,false);
   assert.equal(s.renderUrl,'');
   assert.deepEqual(s.renderedTrackIds, []);
-  assert.deepEqual(s._phraseCache, {});
   assert.equal(cfg.outPath, undefined);
 });
 
@@ -201,11 +199,14 @@ test('DiffSinger audition preserves full render, clips held pitch and releases b
   const original = bridge.diffsingerRender;
   try {
     let cfg;
-    bridge.diffsingerRender = async r => { cfg = r; return {ok:true, bytes: Uint8Array.of(1,2)}; };
+    bridge.diffsingerRender = async r => { cfg = r; return {ok:true, bytes: encodeWav([0, .1, 0], 8000)}; };
     await s.auditionPhrase(tr,30);
     assert.ok(Math.abs(cfg.notes[0].durBeat - 16) < 1e-6);
     assert.equal(cfg.pitchCurve[0].cents, 40);
     assert.ok(Math.abs(cfg.pitchCurve.at(-1).cents - 56) < 1e-6);
+    bridge.diffsingerRender = async () => ({ok:true, bytes:Uint8Array.of(1,2)});
+    await assert.rejects(s.auditionPhrase(tr,30), /渲染音频无效/);
+    assert.equal(s.busy, false);
     bridge.diffsingerRender = async () => ({ok:false,error:'unavailable'});
     await assert.rejects(s.auditionPhrase(tr,30), /unavailable/);
     assert.equal(s.busy,false);
@@ -216,7 +217,7 @@ test('DiffSinger audition preserves full render, clips held pitch and releases b
 });
 
 test('phoneme edits and clear each undo on the active voice only', () => {
-  const {s} = setupUtauPhraseStore();
+  const {s} = setupDiffSingerStore();
   s.setPhonemeExpression('a1', 4, 'vol', 80);
   s.setPhonemeExpression('a1', 4, 'vol', 80);
   s.clearPhonemeExpressions('a1',4);
@@ -230,10 +231,10 @@ test('phoneme edits and clear each undo on the active voice only', () => {
   assert.equal(read(),80);
 });
 
-function setupUtauPhraseStore() {
+function setupDiffSingerStore() {
   const s = freshStore();
   const tr = s.tracks[0];
-  tr.engine = 'utau'; tr.singer = 'test-voicebank'; tr.language = 'ja';
+  tr.engine = 'diffsinger'; tr.singer = 'test-voicebank'; tr.language = 'ja';
   tr.resampler = ''; tr.wavtool = ''; tr.curves = []; tr.pitchCurve = []; tr.fx = [];
   tr.notes = [
     makeNote('a1', 0, 1, 60, 'a'), makeNote('a2', 1, 1, 62, 'i'),
@@ -245,85 +246,50 @@ function setupUtauPhraseStore() {
 }
 
 /* ============================ L71 增量渲染 ============================ */
-test('swarm-tune L71: 3 句轨全量渲染 1 次调用，未改动时全部复用且 0 次引擎调用', async () => {
-  const { s, tid } = setupUtauPhraseStore();
-  assert.equal(await s.renderTrack(tid), '');
-  assert.equal(engineCalls.length, 1, '全量一次调用');
-  assert.equal(engineCalls[0].notes.length, 6);
-  assert.deepEqual({ phrases: s._phraseStats.phrases, reused: s._phraseStats.reused, rendered: s._phraseStats.rendered, calls: s._phraseStats.calls },
-    { phrases: 3, reused: 0, rendered: 3, calls: 1 });
-  assert.ok(s.renderByTrack[tid] && s.renderByTrack[tid].length > 44);
-  const bytes = s.renderByTrack[tid].slice();
-  assert.equal(await s.renderTrack(tid), '');
-  assert.equal(engineCalls.length, 1, '未改动时不调用引擎');
-  assert.deepEqual({ reused: s._phraseStats.reused, rendered: s._phraseStats.rendered, calls: s._phraseStats.calls },
-    { reused: 3, rendered: 0, calls: 0 });
-  assert.ok(Buffer.from(s.renderByTrack[tid]).equals(Buffer.from(bytes)), '复用后长度/内容一致');
+test('DiffSinger asks the engine for phrase reuse, forwards all edits and reports actual cache usage', async () => {
+  const { s, tid } = setupDiffSingerStore();
+  const original = bridge.diffsingerRender;
+  const stats = [{phrases:3, reused:0, rendered:3}, {phrases:3, reused:3, rendered:0},
+    {phrases:3, reused:2, rendered:1}, {phrases:3, reused:2, rendered:1}];
+  let call = 0;
+  bridge.diffsingerRender = async cfg => ({ ...await original(cfg), phraseStats:stats[call++] });
+  try {
+    for (const [i, stat] of stats.entries()) {
+      if (i === 2) s.updateNote('b1', { pitch:71 });
+      if (i === 3) s.updateNote('c2', { lyric:'i' });
+      assert.equal(await s.renderTrack(tid), '');
+      assert.equal(engineCalls[i].phrasePreview, true);
+      assert.equal(engineCalls[i].notes.length, 6);
+      assert.equal(s._phraseStats.calls, stat.rendered);
+      assert.equal(s._phraseStats.reused, stat.reused);
+    }
+    assert.equal(engineCalls[2].notes[2].pitch, 71);
+    assert.equal(engineCalls[3].notes[5].lyric, 'i');
+    assert.equal(await s.renderTrack(tid,{full:true}), '');
+    assert.equal(engineCalls[4].phrasePreview, false);
+    assert.equal(s._phraseStats, null);
+  } finally { bridge.diffsingerRender = original; }
 });
 
-test('swarm-tune L71: 只改中间一句只重渲那一句（局部重算）', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+test('DiffSinger receives tempo, updated phrase edges and continuous pitch for cache invalidation', async () => {
+  const { s, tid } = setupDiffSingerStore();
   await s.renderTrack(tid);
-  assert.equal(engineCalls.length, 1);
-  s.updateNote('b1', { pitch: 70 });
-  assert.equal(await s.renderTrack(tid), '');
-  assert.equal(engineCalls.length, 2, '只多一次引擎调用');
-  assert.equal(engineCalls[1].notes.length, 2, '仅下发第二句 2 个音符');
-  assert.deepEqual(engineCalls[1].notes.map(n => n.pitch), [70, 65]);
-  assert.deepEqual({ phrases: s._phraseStats.phrases, reused: s._phraseStats.reused, rendered: s._phraseStats.rendered, calls: s._phraseStats.calls },
-    { phrases: 3, reused: 2, rendered: 1, calls: 1 });
-});
-
-test('swarm-tune L71: 只改最后一句会重渲末句并保留前两句缓存', async () => {
-  const { s, tid } = setupUtauPhraseStore();
-  await s.renderTrack(tid);
-  const cache = s._phraseCache[tid];
-  const firstHash = cache.phrases[0].hash, secondHash = cache.phrases[1].hash, lastHash = cache.phrases[2].hash;
-  s.updateNote('c2', { lyric: 'u' });
-  assert.equal(await s.renderTrack(tid), '');
-  assert.equal(engineCalls.length, 2);
-  assert.equal(engineCalls[1].notes.length, 2, '仅末句两个音符');
-  assert.deepEqual({ reused: s._phraseStats.reused, rendered: s._phraseStats.rendered, calls: s._phraseStats.calls },
-    { reused: 2, rendered: 1, calls: 1 });
-  assert.equal(s._phraseCache[tid].phrases[0].hash, firstHash, '第一句指纹保持');
-  assert.equal(s._phraseCache[tid].phrases[1].hash, secondHash, '第二句指纹保持');
-  assert.notEqual(s._phraseCache[tid].phrases[2].hash, lastHash, '末句指纹改变');
-});
-
-test('swarm-tune L71: 改速度 / 改首句边界 / 改 PIT 曲线会整份上下文失效并全句重渲', async () => {
-  const { s, tid } = setupUtauPhraseStore();
-  await s.renderTrack(tid);
-  let n = 1;
   s.bpm = 90;
-  await s.renderTrack(tid);
-  assert.equal(engineCalls.length, ++n); assert.equal(engineCalls[n - 1].notes.length, 6);
-  assert.deepEqual({ reused: s._phraseStats.reused, rendered: s._phraseStats.rendered }, { reused: 0, rendered: 3 });
-  assert.equal(engineCalls[n - 1].bpm, 90);
-  s.bpm = 120;
-  await s.renderTrack(tid);
-  assert.equal(engineCalls.length, ++n); assert.equal(engineCalls[n - 1].notes.length, 6);
-  s.updateNote('a1', { startBeat: 0.5 }); // 首句边界变化，整轨上下文键改变
-  await s.renderTrack(tid);
-  assert.equal(engineCalls.length, ++n); assert.equal(engineCalls[n - 1].notes.length, 6);
-  assert.deepEqual({ reused: s._phraseStats.reused, rendered: s._phraseStats.rendered }, { reused: 0, rendered: 3 });
-  s.setCurve(tid, 'PIT', [{ beat: 0, value: 0 }, { beat: 8, value: 100 }]);
-  await s.renderTrack(tid);
-  assert.equal(engineCalls.length, ++n, 'PIT 改变需重渲');
-  assert.ok(engineCalls[n - 1].curves.some(c => c.abbr === 'PIT'));
-});
-
-test('swarm-tune L71: 末句时值改变触发边界上下文失效（整轨重渲而非错用旧窗口）', async () => {
-  const { s, tid } = setupUtauPhraseStore();
-  await s.renderTrack(tid);
+  s.tempoMap = [{ beat: 2, bpm: 150 }];
+  s.updateNote('a1', { startBeat: .5 });
   s.updateNote('c2', { durBeat: 2 });
+  s.setPitchCurve([{beat:1,cents:20}]);
   await s.renderTrack(tid);
-  assert.equal(engineCalls.length, 2);
-  assert.equal(engineCalls[1].notes.length, 6, '末句变长改变了末句 endBeat，上下文键包含 phrase endBeat');
-  assert.deepEqual({ reused: s._phraseStats.reused, rendered: s._phraseStats.rendered }, { reused: 0, rendered: 3 });
+  const cfg = engineCalls[1];
+  assert.equal(cfg.bpm, 90);
+  assert.deepEqual(cfg.tempoMap, s.tempoMap);
+  assert.equal(cfg.notes[0].startBeat, .5);
+  assert.equal(cfg.notes.at(-1).durBeat, 2);
+  assert.deepEqual(cfg.pitchCurve, [{beat:1,cents:20}]);
 });
 
 test('swarm-tune L71: A/B 渲染结果保留上一版，切换与采用 A 的 store 状态', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   await s.renderTrack(tid);
   const b1 = s.renderByTrack[tid].slice();
   assert.equal(s.renderUrlA, '', '首版没有 A');
@@ -337,17 +303,15 @@ test('swarm-tune L71: A/B 渲染结果保留上一版，切换与采用 A 的 st
   assert.equal(s.abWhich, 'B'); assert.equal(s.renderUrl, s.renderUrlB);
   s.toggleAB('A');
   assert.equal(s.abWhich, 'A'); assert.equal(s.renderUrl, s.renderUrlA);
-  assert.ok(s._phraseCache[tid], '仅切换 A/B 不清乐句缓存');
   s.adoptA(tid);
   assert.equal(Buffer.compare(Buffer.from(s.renderByTrack[tid]), Buffer.from(b1)), 0, 'adoptA 后当前字节=上一版');
   assert.equal(Buffer.compare(Buffer.from(s.renderPrevByTrack[tid]), Buffer.from(b2)), 0, 'adoptA 后上一版=刚换下的 B');
-  assert.equal(s._phraseCache[tid], undefined, 'adoptA 作废乐句缓存');
   assert.equal(s.abWhich, 'B', 'adoptA 后回到当前版(B)，不能停在 A 继续听被换下的旧版');
   assert.equal(s.renderUrl, s.renderUrlB, 'adoptA 后 renderUrl 指向当前版 B 的 URL');
 });
 
 test('swarm-tune L71: 选择 A 时传输器拿到上一版字节，切回 B 恢复当前版', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   await s.renderTrack(tid);
   const b1 = s.renderByTrack[tid].slice();
   s.updateNote('b1', { pitch: 71 }); await s.renderTrack(tid);
@@ -361,10 +325,10 @@ test('swarm-tune L71: 选择 A 时传输器拿到上一版字节，切回 B 恢�
 });
 
 test('swarm-tune L71: 多轨下 A/B 按轨取上一版，未重渲的轨保持当前版', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   await s.renderTrack(tid);
   const t1old = s.renderByTrack[tid].slice();
-  const other = s.addTrack('utau');
+  const other = s.addTrack();
   const tr2 = track(s, other);
   tr2.singer = 'test-voicebank'; tr2.language = 'ja'; tr2.curves = []; tr2.pitchCurve = []; tr2.fx = [];
   tr2.notes = [makeNote('o1', 0, 1, 60, 'a'), makeNote('o2', 1, 1, 62, 'i')];
@@ -389,7 +353,7 @@ test('swarm-tune L71: 多轨下 A/B 按轨取上一版，未重渲的轨保持�
 function renderedStore() {
   const s = freshStore();
   const tr = s.tracks[0];
-  tr.engine = 'utau'; tr.singer = 'voice-a'; tr.language = 'ja'; tr.curves = []; tr.pitchCurve = [];
+  tr.engine = 'diffsinger'; tr.singer = 'voice-a'; tr.language = 'ja'; tr.curves = []; tr.pitchCurve = [];
   tr.notes = [makeNote('n1', 0, 1, 60, 'a'), makeNote('n2', 1, 1, 62, 'i')];
   tr.notes[0].phonemeOverrides = []; tr.notes[0].phExpressions = {};
   s.bpm = 120; s.tempoMap = []; s.sampleNote = 'C4'; s.device = 'auto'; s.automationClips = [];
@@ -456,23 +420,16 @@ const sigCases = [
   ['vibDrift', (s, tid) => { track(s, tid).notes[0].vibDrift = 10; }],
   ['vibVolLink', (s, tid) => { track(s, tid).notes[0].vibVolLink = true; }],
   ['phonemeOverrides', (s, tid) => { track(s, tid).notes[0].phonemeOverrides = [{ index: 0, phoneme: 'a', ms: 12 }]; }],
-  ['phExpressions', (s, tid) => { track(s, tid).notes[0].phExpressions = { 0: { vol: 80 } }; }],
   ['pitchOffset', (s, tid) => { track(s, tid).notes[0].pitchOffset = 10; }],
-  ['velocity', (s, tid) => { track(s, tid).notes[0].velocity = 80; }],
-  ['gender', (s, tid) => { track(s, tid).notes[0].gender = 10; }],
   ['singer', (s, tid) => { track(s, tid).singer = 'voice-b'; }],
-  ['engine', (s, tid) => { s.patchTrack(tid, { engine: 'diffsinger' }); }],
   ['language', (s, tid) => { track(s, tid).language = 'zh'; }],
-  ['resampler', (s, tid) => { track(s, tid).resampler = 'resampler.exe'; }],
-  ['wavtool', (s, tid) => { track(s, tid).wavtool = 'wavtool.exe'; }],
   ['depth', (s, tid) => { track(s, tid).depth = 0.45; }],
   ['steps', (s, tid) => { track(s, tid).steps = 28; }],
-  ['curves DYN', (s, tid) => { s.setCurve(tid, 'DYN', [{ beat: 0, value: 80 }]); }],
+  ['curves PIT', (s, tid) => { s.setCurve(tid, 'PIT', [{ beat: 0, value: 80 }]); }],
   ['pitchCurve', (s, tid) => { s.setPitchCurve([{ beat: 0, cents: 80 }]); }],
   ['partStarts', (s, tid) => { track(s, tid).partStarts = [0, 4]; }],
   ['BPM', (s) => { s.bpm = 132; }],
   ['tempoMap', (s) => { s.tempoMap = [{ beat: 0, bpm: 120 }, { beat: 4, bpm: 132 }]; }],
-  ['sampleNote', (s) => { s.sampleNote = 'D4'; }],
   ['device', (s) => { s.device = 'cpu'; }],
   ['automationClips（本轨）', (s, tid) => { s.automationClips = [{ id: 'clip1', trackId: tid }]; }],
 ];
@@ -491,8 +448,8 @@ test('swarm-tune L72: 其它轨的 automation clip 不应让本轨过期', () =>
   assert.equal(s.staleRenderIds.includes(tid), false, 'JSON 数组过滤后其他轨 clip 不改变本轨签名');
 });
 
-test('swarm-tune L72: DS vocoder / speaker 与 UTAU renderer / engine 写入 localStorage 并同步后旧渲染应过期', () => {
-  for (const [key, val] of [['fufumidi_ds_vocoder', 'v2'], ['fufumidi_ds_speaker', 'spk2'], ['fufumidi_utau_renderer', 'WORLDLINE-R'], ['fufumidi_utau_engine', 'legacy']]) {
+test('DiffSinger speaker and vocoder invalidate previous renders', () => {
+  for (const [key, val] of [['fufumidi_ds_vocoder_v2', 'v2'], ['fufumidi_ds_speaker_v2', 'spk2']]) {
     storageMap.clear();
     const { s, tid } = renderedStore();
     // 不先读取 staleRenderIds：改 key 后同步到 store 再首次读取，签名应包含该设置
@@ -509,7 +466,7 @@ test('swarm-tune L72: 改 vibFade 后旧渲染必须过期', () => {
   assert.equal(s.staleRenderIds.includes(tid), true, 'vibFade 未进入音符指纹');
 });
 test('swarm-tune L72: 先读过 staleRenderIds 后本地设置变化，syncRenderEnv 使缓存 getter 失效', () => {
-  for (const [key, val] of [['fufumidi_ds_vocoder', 'v2'], ['fufumidi_ds_speaker', 'spk2'], ['fufumidi_utau_renderer', 'WORLDLINE-R'], ['fufumidi_utau_engine', 'legacy']]) {
+  for (const [key, val] of [['fufumidi_ds_vocoder_v2', 'v2'], ['fufumidi_ds_speaker_v2', 'spk2']]) {
     storageMap.clear();
     const { s, tid } = renderedStore();
     assert.equal(s.staleRenderIds.includes(tid), false, '初始签名匹配');
@@ -523,10 +480,10 @@ test('swarm-tune L72: setRenderEnv 写 localStorage 并使旧渲染过期，单�
   s.setRenderEnv({ dsVocoder: 'voc-keep' });
   s._acceptResult({ ok: true, bytes: new Uint8Array([5, 6, 7]) }, 'test', tid);
   assert.equal(s.staleRenderIds.includes(tid), false);
-  s.setRenderEnv({ utauRenderer: 'WORLDLINE-R' });
-  assert.equal(storage.getItem('fufumidi_utau_renderer'), 'WORLDLINE-R');
-  assert.equal(storage.getItem('fufumidi_ds_vocoder'), 'voc-keep', '只改 renderer 不应覆盖 vocoder');
-  assert.equal(s.renderEnv.utauRenderer, 'WORLDLINE-R');
+  s.setRenderEnv({ dsSpeaker: 'singer-a' });
+  assert.equal(storage.getItem('fufumidi_ds_speaker_v2'), 'singer-a');
+  assert.equal(storage.getItem('fufumidi_ds_vocoder_v2'), 'voc-keep');
+  assert.equal(s.renderEnv.dsSpeaker, 'singer-a');
   assert.equal(s.staleRenderIds.includes(tid), true, 'setRenderEnv 后旧渲染应立刻显示过期');
 });
 
@@ -554,7 +511,7 @@ test('swarm-tune L72: undo 回到渲染时状态后保留的 renderSig 重新匹
 test('swarm-tune L74: 新增/删除轨道 undo/redo 完整恢复轨道字段', () => {
   const s = freshStore();
   const base = s.tracks.length;
-  const id = s.addTrack('utau');
+  const id = s.addTrack();
   const tr = track(s, id);
   tr.name = '新轨'; tr.singer = 'vb'; tr.language = 'ja'; tr.resampler = 'r'; tr.wavtool = 'w';
   assert.equal(s.tracks.length, base + 1);
@@ -562,7 +519,7 @@ test('swarm-tune L74: 新增/删除轨道 undo/redo 完整恢复轨道字段', (
   assert.equal(s.tracks.some(t => t.id === id), false, 'undo 新增轨');
   s.redo();
   assert.equal(s.tracks.some(t => t.id === id), true, 'redo 恢复轨');
-  const gone = s.addTrack('utau');
+  const gone = s.addTrack();
   track(s, gone).name = '将被删'; track(s, gone).gainDb = -4;
   const before = JSON.parse(JSON.stringify(track(s, gone)));
   s.removeTrack(gone);
@@ -600,19 +557,17 @@ test('swarm-tune L74: 加/删 FX、改 FX 参数 undo/redo 完整恢复', () => 
   assert.deepEqual(track(s, id).fx.map(f => f.id), ids, 'undo 删除 FX');
 });
 
-test('swarm-tune L74: 改歌手/引擎/语言/depth/steps/增益 undo/redo 完整恢复，换引擎同时回退曲线', () => {
+test('DiffSinger singer, language, depth, steps and gain changes undo without losing pitch points', () => {
   const s = freshStore(); const id = s.tracks[0].id; const tr = track(s, id);
-  tr.engine = 'utau'; tr.singer = 'old-v'; tr.singerName = '旧'; tr.language = 'ja';
+  tr.engine = 'diffsinger'; tr.singer = 'old-v'; tr.singerName = '旧'; tr.language = 'ja';
   tr.resampler = 'old-r'; tr.wavtool = 'old-w'; tr.depth = 0.9; tr.steps = 12; tr.gainDb = -2;
-  tr.curves = [{ abbr: 'DYN', points: [{ beat: 0, value: 80 }] }, { abbr: 'PIT', points: [{ beat: 0, value: 20 }] }];
+  tr.curves = [{ abbr: 'PIT', points: [{ beat: 0, value: 20 }] }];
   tr.pitchCurve = [{ beat: 0, cents: 20 }];
   const before = JSON.parse(JSON.stringify(tr));
   s.pushUndo();
-  s.patchTrack(id, { engine: 'diffsinger' }); // 真实 UI/预设也是先切引擎，再写歌手
   s.patchTrack(id, { singer: 'new-ds', singerName: '新', language: 'zh', depth: 0.4, steps: 32, gainDb: 3, resampler: 'new-r', wavtool: 'new-w' });
   assert.equal(track(s, id).engine, 'diffsinger');
-  assert.equal(track(s, id).curves.some(c => c.abbr === 'DYN'), false, '切 DS 后清掉不适用 DYN');
-  assert.equal(track(s, id).curves.some(c => c.abbr === 'PIT'), true, 'PIT 两引擎通用保留');
+  assert.deepEqual(track(s, id).curves, before.curves);
   s.undo();
   const back = JSON.parse(JSON.stringify(track(s, id)));
   delete back.renderSig; // renderSig 是渲染态元数据，故意不随模型快照回退
@@ -645,22 +600,22 @@ test('swarm-tune L74: 撤销后选中状态不留失效 id；activeTrackId 与 a
   assert.equal(s.automationClips.length, 1, 'redo 恢复 clip');
   // activeTrackId 在快照里：新增轨后 undo 回原活动轨
   s.selectTrack(id);
-  const t2 = s.addTrack('utau');
+  const t2 = s.addTrack();
   assert.equal(s.activeTrackId, t2);
   s.undo(); assert.equal(s.activeTrackId, id, 'undo addTrack 恢复活动轨');
   s.redo(); assert.equal(s.activeTrackId, t2, 'redo 恢复新活动轨');
 });
 
 test('swarm-tune L74: 删除轨再 undo 后该轨的渲染/乐句缓存不误留', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   await s.renderTrack(tid);
-  const other = s.addTrack('utau');
+  const other = s.addTrack();
   track(s, other).singer = 'vb2'; track(s, other).notes = [makeNote('x1', 0, 1, 60, 'a')];
   await s.renderTrack(other);
-  assert.ok(s._phraseCache[other] && s.renderByTrack[other]);
+  assert.ok(s.renderByTrack[other]);
   const otherUrl = s.renderUrl;
   s.removeTrack(other);
-  assert.equal(s._phraseCache[other], undefined); assert.equal(s.renderByTrack[other], undefined);
+  assert.equal(s.renderByTrack[other], undefined);
   assert.ok(revokedUrls.includes(otherUrl), '已删轨的 Blob URL 应被 revoke');
   assert.notEqual(s.renderUrl, otherUrl, '重建后的 URL 不应仍是已删轨的旧 URL');
   assert.ok(s.renderUrl, '仍存在的 tid 渲染结果仍可导出/播放');
@@ -668,7 +623,6 @@ test('swarm-tune L74: 删除轨再 undo 后该轨的渲染/乐句缓存不误留
   s.undo();
   assert.equal(s.tracks.some(t => t.id === other), true, '轨本体已恢复');
   assert.equal(s.renderByTrack[other], undefined, '恢复的轨不应错误继承已删缓存');
-  assert.equal(s._phraseCache[other], undefined);
   // 还剩 tid 的渲染结果：全局引用重建到仍存在的轨，旧轨 URL 被 revoke，不能继续指向已删轨
   assert.ok(s.renderUrl, 'undo 恢复无渲染轨后，仍存在的 tid 渲染结果仍可导出/播放');
 });
@@ -676,7 +630,7 @@ test('swarm-tune L74: 删除轨再 undo 后该轨的渲染/乐句缓存不误留
 test('swarm-tune L74: 撤销删轨后清理并 revoke _lastBytes/renderUrl/renderUrlA/renderUrlB', () => {
   const s = freshStore();
   const firstId = s.tracks[0].id;
-  const other = s.addTrack('utau'); // pushUndo：历史栈顶只有这一条新增轨操作
+  const other = s.addTrack(); // pushUndo：历史栈顶只有这一条新增轨操作
   s._acceptResult({ ok: true, bytes: new Uint8Array([9, 9, 9, 9]) }, 'test', other);
   const otherBytes = s.renderByTrack[other].slice();
   const otherUrl = s.renderUrl;
@@ -745,7 +699,7 @@ test('batch moves keep duplicate IDs isolated by track and preserve undo', () =>
   const s = freshStore();
   const first = s.activeTrack;
   first.notes = [makeNote('same', 1, 1, 60)];
-  const id = s.addTrack('utau');
+  const id = s.addTrack();
   const other = s.tracks.find(t => t.id === id);
   other.notes = [makeNote('same', 2, 2, 64), makeNote('next', 3, 1, 65)];
   s.pushUndo();
@@ -783,26 +737,26 @@ test('large batch absolute and relative moves scan the track once per action', (
   assert.equal(tr.notes[n-1].pitch, 72);
 });
 
-test('failed UTAU decode keeps the previous render and retries the changed phrase', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+test('failed DiffSinger decode keeps the previous render and retries the changed phrase', async () => {
+  const { s, tid } = setupDiffSingerStore();
   assert.equal(await s.renderTrack(tid), '');
   const previous = s.renderByTrack[tid];
   s.tracks[0].notes[2].pitch++;
-  const real = bridge.utauRenderTrack;
+  const real = bridge.diffsingerRender;
   try {
-    bridge.utauRenderTrack = async () => ({ ok:true, bytes:new Uint8Array(5) });
+    bridge.diffsingerRender = async () => ({ ok:true, bytes:new Uint8Array(5) });
     assert.match(await s.renderTrack(tid), /音频无效/);
     assert.equal(s.renderByTrack[tid], previous);
   } finally {
-    bridge.utauRenderTrack = real;
+    bridge.diffsingerRender = real;
   }
   assert.equal(await s.renderTrack(tid), '');
-  assert.equal(s._phraseStats.rendered, 1);
-  assert.equal(s._phraseStats.reused, 2);
+  assert.equal(engineCalls.at(-1).notes[2].pitch, s.tracks[0].notes[2].pitch);
+  assert.notEqual(s.renderByTrack[tid], previous);
 });
 
 test('raw stems use a single project snapshot, preserve tempo and report missing voices', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   const other = s.addTrack('diffsinger');
   const ds = s.tracks.find(t => t.id === other);
   ds.engine = 'diffsinger';
@@ -810,7 +764,7 @@ test('raw stems use a single project snapshot, preserve tempo and report missing
   ds.notes = [makeNote('d', 5, 1, 65)];
   ds.name = s.tracks[0].name = 'A';
   s.tempoMap = [{beat:0,bpm:120},{beat:4,bpm:81}];
-  const missing = s.addTrack('utau');
+  const missing = s.addTrack();
   s.tracks.find(t => t.id === missing).notes = [makeNote('m', 3, 1, 55)];
   s.tracks.find(t => t.id === missing).singer = '';
   s.tracks.push({id:'music',kind:'audio',audio:{fileName:'Piano.flac',path:'in.flac'}});
@@ -822,7 +776,7 @@ test('raw stems use a single project snapshot, preserve tempo and report missing
     return {ok:true, savedTo:cfg.outPath || cfg.dest};
   };
   try {
-    Object.assign(bridge,{pickDirectory:async () => 'out',utauRenderTrack:job,diffsingerRender:job,project:{copyAsset:job}});
+    Object.assign(bridge,{pickDirectory:async () => 'out',diffsingerRender:job,project:{copyAsset:job}});
     const result = await s.exportStems();
     assert.equal(result.total,4);
     assert.equal(result.saved.length,3);
@@ -842,15 +796,15 @@ test('raw stems use a single project snapshot, preserve tempo and report missing
 });
 
 test('stop after the current stem and reject any unconfirmed write', async () => {
-  const {s} = setupUtauPhraseStore();
-  const original = bridge.utauRenderTrack;
+  const {s} = setupDiffSingerStore();
+  const original = bridge.diffsingerRender;
   s.tracks.push({id:'backing',kind:'audio',audio:{fileName:'A.wav',path:'a.wav'}});
   try {
     bridge.pickDirectory = async () => null;
     assert.equal(await s.exportStems(),undefined);
     assert.equal(s.busy,false);
     bridge.pickDirectory = async () => 'out';
-    bridge.utauRenderTrack = async () => { s.cancelRender(); return {ok:true}; };
+    bridge.diffsingerRender = async () => { s.cancelRender(); return {ok:true}; };
     const result = await s.exportStems();
     assert.equal(result.failed.length,1);
     assert.equal(result.stopped,true);
@@ -858,12 +812,12 @@ test('stop after the current stem and reject any unconfirmed write', async () =>
     assert.equal(s.busy,false);
   } finally {
     delete bridge.pickDirectory;
-    bridge.utauRenderTrack = original;
+    bridge.diffsingerRender = original;
   }
 });
 
 test('playback-only automation does not invalidate voice synthesis or erase A/B', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   assert.equal(await s.renderTrack(tid), '');
   const previous = s.renderByTrack[tid];
   s.setCurve(tid, 'VOL', [{beat:0,value:-6}]);
@@ -888,10 +842,11 @@ function stubBanks(t, props) {
   });
 }
 
-test('relink groups old Windows paths by engine and undo restores all voices together', async t => {
-  const {s, tid} = setupUtauPhraseStore();
-  const a = track(s, tid), b = track(s, s.addTrack('utau')), ds = track(s,s.addTrack('diffsinger'));
-  a.singer = ds.singer = 'C:\\OLD\\Singer';
+test('relink groups old Windows paths and undo restores just the related tracks', async t => {
+  const {s, tid} = setupDiffSingerStore();
+  const a = track(s, tid), b = track(s, s.addTrack()), ds = track(s,s.addTrack('diffsinger'));
+  a.singer = 'C:\\OLD\\Singer';
+  ds.singer = 'D:/other';
   b.singer = 'c:/old/singer/';
   b.singerName = 'Singer';
   ds.engine = 'diffsinger';
@@ -912,7 +867,7 @@ test('relink groups old Windows paths by engine and undo restores all voices tog
   assert.equal(await s.relinkBank(key, 'C:/new', tracks), '');
   assert.equal(a.singer, 'C:/new');
   assert.equal(b.singer, a.singer);
-  assert.equal(ds.singer, 'C:\\OLD\\Singer');
+  assert.equal(ds.singer, 'D:/other');
   assert.equal(JSON.stringify(a.notes), notes);
   s.undo();
   assert.equal(track(s,tid).singer, 'C:\\OLD\\Singer');
@@ -923,7 +878,7 @@ test('relink groups old Windows paths by engine and undo restores all voices tog
 });
 
 test('an old bank check cannot replace a new result or overwrite a track edited during folder selection', async t => {
-  const {s, tid} = setupUtauPhraseStore();
+  const {s, tid} = setupDiffSingerStore();
   let done;
   stubBanks(t, {checkVoicebanks: () => new Promise(resolve => { done = resolve; })});
   const pending = s.scanBankLinks();
@@ -942,24 +897,24 @@ test('an old bank check cannot replace a new result or overwrite a track edited 
 });
 
 test('refresh deduplicates scans, retains the failed catalog and checks external paths independently', async t => {
-  const {s} = setupUtauPhraseStore();
+  const {s} = setupDiffSingerStore();
   let calls = 0;
   s.banks = [{name:'keep',dir:'D:/ds',engine:'diffsinger'}];
   stubBanks(t, {
-    utauListVoicebanks: async () => { calls++; return {ok:true,list:[{dir:'D:/a',name:'A'},{dir:'d:\\A',name:'A'}]}; },
-    diffsingerListVoicebanks: async () => ({ok:false,error:'offline'}),
+    utauListVoicebanks: async () => assert.fail('obsolete bank catalog requested'),
+    diffsingerListVoicebanks: async () => { calls++; return {ok:false,error:'offline'}; },
     checkVoicebanks: async () => [{status:'ready',stamp:'one'}],
   });
   await Promise.all([s.loadBanks(), s.loadBanks()]);
   assert.equal(calls,1);
-  assert.equal(s.banks.length,2);
-  assert.equal(s.banks[1].name,'keep');
+  assert.equal(s.banks.length,1);
+  assert.equal(s.banks[0].name,'keep');
   assert.equal(s.bankLoadError,'offline');
   assert.equal(s.missingBanks.length,0);
 });
 
 test('replacement at the same path invalidates audio and phrase reuse', async t => {
-  const {s,tid} = setupUtauPhraseStore();
+  const {s,tid} = setupDiffSingerStore();
   let stamp = 'one';
   stubBanks(t, { checkVoicebanks: async () => [{status:'ready',stamp}] });
   await s.scanBankLinks();
@@ -969,12 +924,12 @@ test('replacement at the same path invalidates audio and phrase reuse', async t 
   await s.scanBankLinks();
   assert.deepEqual(s.staleRenderIds,[tid]);
   await s.renderTrack(tid);
-  assert.equal(s._phraseStats.reused,0);
+  assert.equal(engineCalls.length,2);
   assert.deepEqual(s.staleRenderIds,[]);
 });
 
-test('USTX resolves only an unambiguous name within the same engine and resets all old renders', async t => {
-  const {s,tid} = setupUtauPhraseStore();
+test('USTX retains the basic score, strips old bindings and clears old renders', async t => {
+  const {s,tid} = setupDiffSingerStore();
   await s.renderTrack(tid);
   s.renderPrevByTrack[tid] = s.renderByTrack[tid];
   const tracks = ['Alice','Bob','Carol',''].map((name,index) => ({
@@ -982,19 +937,19 @@ test('USTX resolves only an unambiguous name within the same engine and resets a
   }));
   stubBanks(t, {
     project:{ importUstx: async () => ({ok:true,json:{format:'fufumidi-song',version:1,tracks}}) },
-    utauListVoicebanks: async () => ({ok:true,list:[
-      {dir:'D:/1',name:'Alice'},{dir:'D:/2',name:'ALICE'},{dir:'D:/Bob',name:'B'}]}),
+    utauListVoicebanks: async () => assert.fail('obsolete bank catalog requested'),
     diffsingerListVoicebanks: async () => ({ok:true,list:[{dir:'D:/3',name:'Carol'}]}),
   });
   const msg = await s.importUstx();
-  assert.deepEqual(s.tracks.map(tr => tr.singer),['','D:/Bob','',''],msg);
-  assert.equal(s.tracks[2].engine,'utau');
-  assert.deepEqual(s.missingBanks.map(g => g.choices.length),[2,0]);
-  for (const key of ['renderByTrack','renderPrevByTrack','_phraseCache']) assert.deepEqual(s[key],{});
+  assert.deepEqual(s.tracks.map(tr => tr.singer),['','','',''],msg);
+  assert.ok(s.tracks.every(tr => tr.engine === 'diffsinger'));
+  assert.ok(s.tracks.every(tr => tr.notes.length === 6));
+  assert.equal(s.projectPath, '');
+  for (const key of ['renderByTrack','renderPrevByTrack']) assert.deepEqual(s[key],{});
 });
 
 test('A/B export, replacement URLs and adopted audio follow the same selected take', async () => {
-  const { s, tid } = setupUtauPhraseStore();
+  const { s, tid } = setupDiffSingerStore();
   await s.renderTrack(tid);
   const first = s.renderByTrack[tid];
   s.updateNote('b1', {pitch:71});
@@ -1005,17 +960,17 @@ test('A/B export, replacement URLs and adopted audio follow the same selected ta
   s.updateNote('b1', {pitch:72});
   await s.renderTrack(tid);
   assert.ok(revokedUrls.includes(secondURL), 'replace both URLs while comparing the previous take');
-  assert.equal(s._phraseStats.reused, 2);
+  assert.equal(engineCalls.at(-1).notes[2].pitch, 72);
   s.toggleAB('A');
   assert.equal(s.exportBytes, second);
   s.adoptA();
   assert.equal(s.exportBytes, second);
   assert.equal(getLastWavBytes(), second);
-  assert.equal(s._phraseCache[tid], undefined);
 });
 
 // Exercise actual <script setup> handlers without mounting Electron or opening an audio device.
 function singerControls(scope, names) {
+  scope = { deck: { value: null }, isDs: {value: false}, singingMark, splitSingingMarks, ...scope };
   const { parse, compileScript } = requireFromFront('vue/compiler-sfc');
   const filename = path.join(FRONT, 'src/views/ViewSing.vue');
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename });
@@ -1027,6 +982,15 @@ function singerControls(scope, names) {
   return new Function(...Object.keys(scope), js + '\nreturn {' + names.join(',') + '}')(...Object.values(scope));
 }
 
+test('DiffSinger lyric entry preserves ties, breaths and rests in auto and single-character modes', () => {
+  const { tokenizeLyrics } = singerControls({ isDs: { value:true } }, ['CJK_RE','isWordChar','tokenizePlainLyrics','tokenizeLyrics']);
+  for(const mode of ['auto','char']){
+    assert.deepEqual(tokenizeLyrics('啊++~+* AP SP嗯',mode), ['啊','+','+~','+*','AP','SP','嗯']);
+  }
+  assert.deepEqual(tokenizeLyrics('HAPPY SPRING', 'auto'), ['HAPPY','SPRING']);
+  assert.deepEqual(tokenizeLyrics('HAPPY', 'char'), ['H','A','P','P','Y']);
+});
+
 test('LRC and playhead follow project tempo changes, with one undo for a full import', () => {
   const store = freshStore();
   store.bpm = 120;
@@ -1036,7 +1000,7 @@ test('LRC and playhead follow project tempo changes, with one undo for a full im
     store, phraseClock, computed: requireFromFront('vue').computed,
     tr: { get value() { return store.activeTrack; } }, tpos: { value: 2000 },
     say() {}, sayErr: assert.fail, t: k => k,
-  }, ['projectClock', 'beatAtMs', 'playheadBeat', 'CJK_RE', 'isWordChar', 'tokenizeLyrics', 'fillFromLrc']);
+  }, ['projectClock', 'beatAtMs', 'playheadBeat', 'CJK_RE', 'isWordChar', 'tokenizePlainLyrics', 'tokenizeLyrics', 'fillFromLrc']);
   assert.equal(ui.playheadBeat.value, 3);
   ui.fillFromLrc('[00:02.00]歌\n[00:00.50]唱');
   assert.deepEqual(store.activeTrack.notes.map(n => n.lyric), ['唱', '歌']);
@@ -1056,7 +1020,7 @@ test('switching takes preserves position and play state, but stop during decode 
   const ui = singerControls({
     store, transport, tpending: { value: false }, mixBusy: { value: false }, tplaying: {}, tpos: {},
     async reloadTransport() { transport.stop(); return ''; },
-  }, ['resumeTake', 'switchTake', 'reloadQueued', 'scheduleTransportReload', 'tstop']);
+  }, ['playRequest', 'resumeTake', 'switchTake', 'reloadQueued', 'scheduleTransportReload', 'tstop']);
   const toggle = async (take, stop = false) => {
     ui.switchTake(take);
     assert.equal(store.abWhich, take);
@@ -1077,6 +1041,22 @@ test('switching takes preserves position and play state, but stop during decode 
   assert.equal(transport.playing, false);
 });
 
+test('leaving the vocal editor during async render or decode prevents late playback', async () => {
+  for (const render of [false, true]) {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const ui = singerControls({
+      store: { pendingRenderIds: render ? ['v'] : [], renderAll: () => pending },
+      transport: { lanes: [], playing: false, play: assert.fail },
+      reloadTransport: () => pending, refreshMix: assert.fail, sayErr: assert.fail, tplaying: {},
+    }, ['playRequest','resumeTake','pauseVoiceEditor','tplay']);
+    const result = ui.tplay();
+    ui.pauseVoiceEditor();
+    finish('late response');
+    await result;
+  }
+});
+
 test('play on A never auto-renders a stale B or overwrites A for another pending voice', async () => {
   const store = {
     abWhich: 'A', renderPrevByTrack: { main: new Uint8Array([1]) },
@@ -1086,7 +1066,144 @@ test('play on A never auto-renders a stale B or overwrites A for another pending
   const transport = { lanes: [{}], playing: false, play() { this.playing = true; } };
   const ui = singerControls({
     store, transport, tplaying: {}, refreshMix() {}, reloadTransport: assert.fail,
-  }, ['tplay']);
+  }, ['playRequest', 'tplay']);
   await ui.tplay();
   assert.equal(transport.playing, true);
+});
+
+test('vocal edition isolates obsolete bindings, preserves the score and never writes to the old path', () => {
+  const s = freshStore();
+  const old = s.activeTrack;
+  old.engine = 'diffsinger';
+  old.singer = 'old/location';
+  old.singerName = 'old bank';
+  old.notes = [makeNote('first', 2, 1, 61, 'na')];
+  old.notes[0].vibrato = true;
+  old.pitchCurve = [{ beat: 2, cents: -25 }];
+  const json = s.projectSnapshot().json;
+  delete json.tracks[0].vocalEdition;
+  const before = JSON.stringify(json);
+  const filePath = 'test.old.fufumidi';
+  assert.equal(s.applyProjectData({ json, filePath }), '');
+  assert.equal(JSON.stringify(json), before);
+  assert.equal(s.originalProject, filePath);
+  assert.equal(s.projectPath, '');
+  assert.equal(s.activeTrack.engine, 'diffsinger');
+  assert.equal(s.activeTrack.singer, '');
+  assert.equal(s.activeTrack.notes[0].lyric, 'na');
+  assert.equal(s.activeTrack.notes[0].pitch, 61);
+  assert.equal(s.activeTrack.notes[0].vibrato, false);
+  assert.deepEqual(s.activeTrack.pitchCurve, []);
+  s.patchTrack(s.activeTrackId, { singer: 'ds/new' });
+  const saved = s.projectSnapshot().json;
+  assert.equal(saved.tracks[0].vocalEdition, 2);
+  const target = freshStore();
+  assert.equal(target.applyProjectData({ json: saved, filePath: 'new.fufumidi' }), '');
+  assert.equal(target.originalProject, '');
+  assert.equal(target.projectPath, 'new.fufumidi');
+  assert.equal(target.activeTrack.singer, 'ds/new');
+});
+
+test('DiffSinger is the only selectable engine, new tracks start unbound and old IDs cannot render', async () => {
+  const s = freshStore();
+  for (const engine of ['utau','formant']) {
+    const old = { ...s.projectSnapshot().json.tracks[0], vocalEdition:2, engine,
+      singer: engine === 'formant' ? 'fuform:silk' : 'old/utau', notes:[makeNote('a',1,2,60)] };
+    const json = {...s.projectSnapshot().json, tracks:[old]};
+    assert.equal(s.applyProjectData({json, filePath:'old.fufumidi'}), '');
+    assert.equal(s.activeTrack.engine, 'diffsinger');
+    assert.equal(s.activeTrack.singer, '');
+    assert.equal(s.projectPath, '');
+    assert.equal(s.originalProject, 'old.fufumidi');
+    assert.equal(s.activeTrack.notes.length, 1);
+    s.patchTrack(s.activeTrackId, {engine, singer:old.singer});
+    assert.ok(await s.renderTrack());
+    assert.equal(s.activeTrack.singer, '');
+    await assert.rejects(s.auditionPhrase(old, 0));
+  }
+  assert.equal(engineCalls.length, 0);
+  s.addTrack();
+  assert.equal(s.activeTrack.engine, 'diffsinger');
+  assert.equal(s.activeTrack.singer, '');
+});
+
+test('phrase boundaries keep extensions and AP with the syllable and respect rests', () => {
+  const notes = ['la', '+', '+~', '+*', 'AP', 'la', 'SP', 'la']
+    .map((lyric, i) => makeNote(String(i), i ? i + 7 : 0, i ? 1 : 8, 60, lyric));
+  const groups = vocalPhrases(notes, [8, 9, 10], b => b);
+  assert.deepEqual(groups.map(p => p.notes.map(n => n.lyric)), [
+    ['la', '+', '+~', '+*', 'AP'], ['la', 'SP'], ['la'],
+  ]);
+  assert.equal(diagnosticLyric('zh'), 'la');
+  assert.equal(diagnosticLyric('ja'), 'あ');
+});
+
+test('preview level attenuates loud takes only, independent of digital silence', () => {
+  const loud = new Float32Array(1600).fill(.3);
+  const padded = new Float32Array(6400);
+  padded.set(loud, 1600);
+  const gain = previewLevel(encodeWav(loud, 8000));
+  assert.ok(Math.abs(gain - .25) < .001);
+  assert.equal(previewLevel(encodeWav(padded, 8000)), gain);
+  assert.equal(previewLevel(encodeWav(loud.fill(.04), 8000)), 1);
+  assert.equal(previewLevel([1]), .6);
+});
+
+test('mix protection uses one gain across both channels, preserves quiet samples and rejects NaN', () => {
+  const data = [new Float32Array([0, .5, .25]), new Float32Array([0, -2, 1])];
+  const buffer = { numberOfChannels: 2, getChannelData: i => data[i] };
+  assert.equal(protectMix(buffer), .49);
+  assert.ok(Math.abs(data[1][1] + .98) < 1e-5);
+  assert.equal(data[0][1] * 2, data[1][2]);
+  assert.equal(protectMix(buffer), 1);
+  data[1][0] = NaN;
+  assert.throws(() => protectMix(buffer));
+});
+
+test('audition front padding shifts notes, PIT and tempo together; master skips muted lanes and cache', async () => {
+  const {s,tr,tid} = renderedStore();
+  tr.steps = 32;
+  tr.pitchCurve = [{beat:0,cents:-20}, {beat:1,cents:25}];
+  s.tempoMap = [{beat:1,bpm:75}];
+  const snap = JSON.stringify(tr);
+  await s.auditionPhrase(tr, 0, 8, true);
+  const draft = engineCalls[0], lead = draft.notes[0].startBeat;
+  assert.ok(Math.abs(lead * 60 / s.bpm - .18) < .001);
+  assert.equal(draft.params.steps, 12);
+  assert.equal(draft.tempoMap[0].beat, lead + 1);
+  assert.equal(draft.pitchCurve[0].beat, lead);
+  assert.equal(draft.pitchCurve[1].beat, lead + 1);
+  s.fastAuditions = false;
+  await s.auditionPhrase(tr, 0, 8, true);
+  assert.equal(engineCalls[1].params.steps, 32);
+  assert.equal(JSON.stringify(tr), snap);
+  const muted = s.addTrack();
+  s.patchTrack(muted, {singer:'muted', muted:true, notes:[makeNote('x',0,1,60)]});
+  assert.equal(await s.renderAll(false, {full:true, audibleOnly:true}), '');
+  assert.equal(engineCalls.length, 3);
+  const output = engineCalls[2];
+  assert.equal(output.phrasePreview, false);
+  assert.equal(output.params.steps, 32);
+  assert.equal(output.params.rawOutput, false);
+  assert.equal(output.notes[0].startBeat, 0);
+  assert.equal(s.staleRenderIds.includes(tid), false);
+  s.levelAuditions = false;
+  assert.equal(s.staleRenderIds.includes(tid), false);
+  s.protectOutput = false;
+  assert.equal(s.staleRenderIds.includes(tid), true);
+  assert.equal(s._diffSingerRequest(tr).params.rawOutput, true);
+});
+
+test('DiffSinger audition preserves long notes and sends only the selected phrase', async () => {
+  const s = freshStore();
+  s.patchTrack(s.activeTrackId, { singer: 'ds/test' });
+  const tr = s.activeTrack;
+  tr.notes = [makeNote('a', 1, 2, 60), makeNote('b', 4, 20, 61)];
+  await s.auditionPhrase({ ...tr, notes: [tr.notes[1]] }, 4, 10.1);
+  const request = engineCalls.at(-1);
+  assert.equal(request.voicebank, 'ds/test');
+  assert.equal(request.notes.length, 1);
+  assert.equal(request.notes[0].durBeat, 20);
+  assert.equal(request.notes[0].startBeat, 0);
+  assert.equal(s.busy, false);
 });

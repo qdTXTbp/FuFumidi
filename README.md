@@ -6,9 +6,9 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
-**[7.7.2 release and test notes](docs/UPDATE-7.7.2.md)** · Play 150 built-in MIDI tracks offline, open your MIDI playlists or try six lanes with A S D J K L. The first 19 selections are joined by 13 albums. Save a backup before upgrading older projects.
+**[7.8.0 notes (Chinese)](scripts/release-notes-v7.8.0.md)** · Compare a passage with its recording, edit chords and tune a vocal phrase, then export stems. Back up older vocal projects before importing. Only basic notes and lyrics carry over. Choose a singer and save a new copy.
 
-[About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
+[About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Voices](#singing-voice-conversion-and-dialogue) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
 
 ---
 
@@ -16,37 +16,30 @@
 
 FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a recording, a MIDI file or a scanned score. Edit notes, tune vocals and arrange parts, then export sheet music, audio or a performance video.
 
-**Windows downloads**　[Stable releases](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB mirror](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases) · [Beta channel](https://github.com/qdTXTbp/FuFumidi/releases/tag/beta)
+**Windows downloads**　[Stable releases](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB mirror](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases)
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
-### FuFumidi 7.6.0
+### FuFumidi 7.8.0
 
-- **Rhythm** opens with Ctrl+9. Try Demo, then use D, F, J and K for four lanes or A, S, D, J, K and L for six. Import MIDI, edit branching charts and share replays. See the [Rhythm guide](docs/RHYTHM.md) in Chinese.
-- **Workspace** is home to Tuning and Cover. Their pitch-curve and microphone icons, existing links and Ctrl+6 and Ctrl+7 shortcuts lead to the same tools.
-- **Settings → AI setup** lets you configure a local program, a chat-compatible service or a dedicated MIDI API. The assistant is off by default. Checking the configuration stays local. See the [setup guide](docs/AI-ACCESS.md) and [four-note example](scripts/examples/ai-midi-demo.py).
+- **Transcription and scores**　Choose Universal, Piano or Audio processing. Compare a passage with the original recording and recheck drum hits. Choose PDF pages or import an image, then review recognized staves one line at a time.
+- **Editing and arrangement**　Edit now contains the lyrics lane. Send timed lines to Tuning or switch between Arrange and Proof to edit clips and notes. Both steps share the cursor, selection, zoom and undo history. Move clips across tracks, change chords within a bar and recalculate a selection.
+- **Vocals and dialogue**　Tuning now uses DiffSinger exclusively. Use RVC in Cover to change a recorded voice, or use a local GPT-SoVITS model in Dialogue for spoken lines. See the [singer catalog](docs/diffsinger-resources-7.8.md) and [voice sources](docs/voice-sources-7.8.md) for availability and terms (Chinese).
+- **Rhythm**　Press `Ctrl+9` to [play](docs/RHYTHM.md) one of 150 built-in MIDI tracks or open your playlist. Four-lane (`D F J K`) and six-lane (`A S D J K L`) charts prioritize melody onsets. Song selection, difficulty, hit feedback and results follow the workstation theme. Enable **Reduce motion** to limit animation.
 
-[Download 7.6.0 for Windows x64](https://github.com/qdTXTbp/FuFumidi/releases/tag/v7.6.0) · [Release notes](scripts/release-notes-v7.6.0.md)
+### Install or update
 
-### Getting started with 7.6.0
+For Windows x64, choose `FuFumidi-Setup-7.8.0.exe` or extract the complete portable archive `FuFumidi-7.8.0-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
 
-**7.5.4 score and downloads**　Read a single piano track on a grand staff or export one hand as MusicXML. Adjust the dividing key under Display. Settings → Updates now downloads a portable ZIP over your preferred route and checks its SHA-256 before saving. Full Windows builds include pip.
+Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Only an unmodified **7.7.2 stable** installation qualifies for a delta. Use the full installer for older or modified installations. Let the updater apply update ZIPs automatically.
 
-**7.5.3 studio update**　Share selections between piano roll, score and studio. Search by artist, album, genre or tag. A new instrument selection refreshes the MIDI mix on export.
+### Quick guide
 
-Projects retain up to 16 portable undo steps (2 MiB total) across MIDI, lyrics, arrangement and vocal edits. Loop a selected range for A/B cover comparisons.
+**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a `.fufumidi` project before importing files. Use Import legacy project to open `.fufu` files. All six Workspace tabs support **Work mode**. It hides the sidebar and bottom player and keeps play, stop and seek controls at the top. Exit with the same button or press `Esc` outside text fields and dialogs.
 
-**7.5.2 startup fix**　If 7.5.0 or 7.5.1 fails with a missing js-yaml module or 7.0.0 keeps downloading, back up your projects and FuFumidiData, quit the app and run the full 7.6.0 installer. For portable builds, extract to a new folder and copy your data after exiting.
+**Set lyrics to a melody.** Open the lyrics lane in Workspace → Edit. Drag its edge to resize it or adjust timing in full screen. Check timed lines or select notes, choose a melody and click **Send to Vocal Editor**. This adds an editable track in Tuning. You can undo it without changing the original lyrics or other tracks. Choose a singer before previewing. Select Include project MIDI in mix to export the backing with the vocal.
 
-**Fixes in 7.5.1.** You can now save a copy of a cover draft with take history. When a preview and a full render share an output path, A/B comparison drops the overwritten take. This release also fixes backward jumps in DiffSinger progress, pedal conflicts at loop boundaries and incorrect video frames when a sample loops.
-
-**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a .fufumidi project before importing any files. Edit, Lyrics, Analysis and Arrangement share the project. Use Import legacy project to open .fufu files.
-
-**Make a vocal arrangement.** Copy a melody to a new vocal track, choose a voicebank and render it once. Enable Render when idle to refresh changed vocals locally. Select Include project MIDI in mix to export the instrumental with the vocals. Open the sampler in Arrangement to slice a recording, sequence it to the beat and save a new track. Start voice conversion manually with recordings and voices you have permission to use.
-
-**Install or update.** Choose `FuFumidi-Setup-7.6.0.exe` for a new installation or `FuFumidi-7.6.0-win-x64-unpacked.zip` for the portable edition. The Windows installer has no Authenticode signature.
-
-Save your projects and back up drafts and their source audio before opening **Settings → Updates**. The 7.6.0 update offers a delta only from 7.5.4, the previous stable release. A signed full update is available for other supported versions or when the local files differ. If an older client offers only manual installation, download the installer from the official release.
+**Calibrate rhythm input.** Open latency calibration in the rhythm settings. Choose **Calibrate by ear** and tap each accent through the first pass and the slower and faster checks. Choose **Test visuals** and adjust the visual offset until each note reaches the line on the accent. Choose **Save calibration** to store both offsets for the current device.
 
 **Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.6-course.md) and [offline manual](docs/FuFumidi-7.6-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
 
@@ -56,20 +49,20 @@ Save your projects and back up drafts and their source audio before opening **Se
 | Compare vocal edits | Select a phrase, preview the reference or voicebank and check phonemes and transitions. Render changed phrases and compare takes with A/B. |
 | Change voices by section | Choose a start point and preview up to 15 seconds. Set lead, harmony level and pitch for each section. Save a `.fufucover` draft and relink moved audio. Keep audio and models separately. Check transitions before exporting stems and the mix. |
 | Make a performance video | Try Stone Steps (concept by **音跃Animato**), Neo Trail (concept by **Maple-Kaede**), Waterfall or Dashboard. Preview dense passages and tempo changes before export. |
-| Generate MIDI or transcribe a batch | In 7.6.0, open [Settings → AI setup](docs/AI-ACCESS.md). For 7.5.x, use the [earlier guide](docs/ai-workflows-710.md). Pause a batch, retry one file or recheck a retained reply in the current session. |
+| Generate MIDI or transcribe a batch | Open [Settings → AI setup](docs/AI-ACCESS.md). Pause a batch, retry one file or recheck a retained reply in the current session. |
 | Change key bindings | Search settings by action or key combination. Record, clear or reset a shortcut and resolve conflicts. System-wide bindings are enabled separately. |
 
 Default shortcuts include `Ctrl+T` to choose a song, `Ctrl+W` to close, `Ctrl+Shift+T` to reopen, and `Ctrl+Tab` or `Ctrl+Shift+Tab` to cycle. `Ctrl+K` opens the command palette.
 
 **Transcription and scores.** If Basic Pitch adds weak octave echoes, try **Reduce false octaves** on a short passage. Leave it off for deliberate octave doubling. Export MusicXML from Convert to share melodic parts, lyrics, tempo changes, key and meter. The full score omits drums and markers.
 
-**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML works with compatible ONNX models such as Basic Pitch. Check the [device guide](docs/gpu-710.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Replacing a DirectML package reruns the compute check on the last verified adapter index. GPU packages install runtime components separately from application updates.
+**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML accelerates compatible ONNX models such as Basic Pitch. The Piano CRNN ONNX option runs on CPU. Check the [device guide](docs/gpu-710.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Install GPU packages separately. Use Settings → Updates to update the app.
 
 **What leaves your computer?** Built-in transcription and editing run locally. Updates, optional downloads, online plugin listings and cloud sync use the network. The assistant is off by default. If you select a remote provider and confirm a job, prompts or selected audio are sent to that provider and charges may apply. A custom adapter controls its own network access.
 
 ### What it does
 
-- **Audio to MIDI** using three interchangeable local engines (universal, piano-specialized, voice-separated).
+- **Audio to MIDI** with general and piano transcription. Separate or repair a recording before transcription if needed.
 - **MIDI editor** with a full piano-roll, CC automation lanes, drums, macros, a logic editor and a list editor.
 - **Playback and visualization** with a Synthesia-style waterfall, spectrum, waveform, real-time chord reading and MIDI hardware output.
 - **Analysis** that produces key, chord, density and statistical summaries of a song.
@@ -81,10 +74,10 @@ Default shortcuts include `Ctrl+T` to choose a song, `Ctrl+W` to close, `Ctrl+Sh
 
 - Built-in models run offline. Optional engines (`YourMT3+`, `MIROS` and `hFT-Transformer`) are available through Resources.
 - Vue 3 + TypeScript + Vite renderer, rebuilt from the original monolithic renderer.
-- Five primary areas (Home / Music / Workspace / Create / Resources), hash-routed sub-tabs, four interface languages, 12 built-in themes, custom accent and image themes, `Ctrl+K` command palette, guided tour and Music Workshop, and a unified static + motion wallpaper library.
+- Six primary areas (Home / Music / Rhythm / Workspace / Create / Resources), hash-routed sub-tabs, four interface languages, 12 built-in themes, custom accent and image themes, `Ctrl+K` command palette, guided tour and Music Workshop, and a unified static + motion wallpaper library.
 - Plugin sandbox that runs third-party code inside its own worker.
 - Integrity check and one-click repair for the bundled runtime.
-- Signed hot-patch channel (from 6.5.0): engine-only fixes ship as a small signed package that is verified and applied at startup - no new installer, no version bump. See [docs/HOTPATCH.md](docs/HOTPATCH.md).
+- [Signed hot patches](docs/HOTPATCH.md) for small engine fixes.
 - Optional native Rust core (`rust-core/`) accelerates batch, CPU-heavy library operations.
 
 ### i18n contribution rule
@@ -106,8 +99,8 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 | Home | Continue or start a project, recent items, system status, appearance shortcut. |
 | Music | Library/playlists, playback, visualization, score. |
 | Rhythm | Free play, ranked challenges, themes, chart creation, community stages, scores and replays. |
-| Workspace | Piano-roll editing, lyrics, analysis, arrangement, tuning and covers. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
-| Create | Transcription, conversion, score conversion and the optional assistant. |
+| Workspace | Edit (including lyrics), Analyze, Arrange, Tuning, Cover and Dialogue. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
+| Create | Transcribe, Render, Score recognition and Convert. Transcribe also offers an optional assistant. |
 | Resources | Models, soundfonts, storage, plugins and diagnostics. |
 | Appearance (drawer) | Themes, accent colour, wallpapers, font size, density, UI scale, language, reduced motion. |
 | Settings | Sound, GPU, features, AI setup, shortcuts, cloud sync, updates and feedback. |
@@ -116,15 +109,17 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 
 ## Transcriber
 
-The transcriber supports three modes and multiple sub-models. Every mode runs against the bundled Python runtime; the core models ship with the installer, while the optional engines (`YourMT3+`, `MIROS`, `hFT-Transformer`) are downloaded once from the resource centre and then run fully offline.
+Install optional models under **Resources → Model Manager**. Once the models and dependencies are installed, you can process files offline.
 
-| Mode | Sub-models | What it is good for |
+| Mode | Models | Use |
 | --- | --- | --- |
-| Universal | `basic-pitch` (ONNX int8), `MuScriptor` (small / medium / large), `YourMT3+` (YPTF+Single), `MIROS` (2025 AMT Challenge champion) | Broad polyphonic material, mixing instruments. |
-| Piano | `piano_pt`, `aria`, `transkun`, `hFT-Transformer` | Piano recordings, including pedal detection. |
-| Separate | `demucs` (htdemucs) | Vocal-first or stem-separated transcription. |
+| Universal | Basic Pitch, MuScriptor, Dettato, YourMT3+, MIROS | Transcribe multiple instruments. Depending on the model, adjust onsets, velocity, silence filtering and drum review. |
+| Piano | Piano CRNN, CRNN ONNX (CPU), Aria-AMT, Transkun, hFT-Transformer | Check quiet passages, repeated notes and legato. Pedal controls depend on the model. |
+| Audio processing | Demucs, SCNet Tran Small, SCNet Masked Small and others | Separate or restore audio. Both SCNet models produce vocals, drums, bass and a fourth stem for the remaining instruments. |
 
-Advanced options exposed by the view include onset/frame thresholds, minimum note length, merge gap, pedal detection, drum extraction, denoising, normalization, automatic tempo detection, stem export (WAV) and a transcription queue with pause, cancel and reordering.
+MuScriptor can recheck suspected gaps in the drum part. MuScriptor and MIROS can also run a separate Dettato drum pass on sources sampled at **40 kHz or higher**. Check dense percussion and similar instruments against the recording. The selected soundfont or instrument determines the timbre of MIDI playback.
+
+For images and PDFs, select pages and preview the recognized score. [Notelia](https://huggingface.co/HMSOFT/notelia-omr-line) handles single-line, monophonic staves and is limited to noncommercial use. Review polyphony, ties across systems and faint scans manually.
 
 The engine layer is spread across a small family of Python modules so a specific transcriber can be swapped without touching the UI:
 
@@ -137,15 +132,26 @@ The engine layer is spread across a small family of Python modules so a specific
 - `engine/deps.py` - dependency check and auto-repair.
 - `engine/diag.py` - diagnostic export for support reports.
 
-Transcription results are validated by `engine/tests/`, which exercises the pipeline end-to-end with the fixture files `data/_test_melody.wav` and `data/_test_out.mid`.
+See the [transcription tests](engine/tests/test_workstation_fidelity.py) for checks on timing, drum review and piano controls.
 
 ---
 
-## DiffSinger Singing Synthesis (Optional Module)
+## Singing, voice conversion and dialogue
 
-DiffSinger is a **fully optional** AI singing-synthesis module: disabled by default with zero downloads and zero disk footprint; only after enabling does it fetch the two component groups on demand — the Python inference dependencies (`onnxruntime` / `pyyaml`) and the universal NSF-HiFiGAN vocoder (DiffSinger Community Vocoder release by openvpi). **The official training repository is never cloned**: voicebanks ship with ONNX models, and `engine/engine_diffsinger.py` runs inference directly (phonemization → duration allocation → frame-level pitch curve → acoustic → vocoder → WAV), the same way OpenUTAU loads them.
+**Tuning supports DiffSinger only.** Older tuning models and bindings are incompatible. Only basic notes and lyrics transfer from older tuning projects. The original project and voicebank files remain on disk. Choose a singer again, render and save a new copy.
 
-The tuning workbench lets you **pick a MIDI directly from your existing music library**: it parses all non-drum tracks, imports the chosen melody track as the base note sequence, and renders singing after per-note lyric / pitch / duration / vibrato editing — with playback and WAV export. Voicebanks can be imported locally (zip / .oudep) or downloaded from the curated public registry.
+1. Open **Resources → Model Manager → DiffSinger** and read the source and terms. The catalog lists **8 original singers and 160 character packs** (89 Genshin Impact, 71 Honkai: Star Rail) for on-demand installation. Other entries lead to authors or indexes. You can also select a DiffSinger singer and matching vocoder from an extracted OpenUtau folder.
+2. Preview a single syllable to check the local setup. For Chinese voicebanks, try `DIFFS ZH` in the **Starter project**. Edit lyrics, phonemes, pitch and expression by phrase. Use `+` on an adjacent note to extend a syllable, `AP` for a breath and `SP` for a rest.
+3. Preview with **Quick**, then listen with **Track settings**. Preview level matching and click and clip protection are optional. Export **Final WAV** or keep raw stems. To prepare a singer you have the rights to train, pair WAV recordings with LAB labels and export a job sheet for an external trainer.
+
+**Cover**　Import a recording, choose an RVC voice, review phrases and mix. Compare the converted vocal with the original, redo a passage and align the vocal with the backing track.
+
+**Dialogue**　Choose a local GPT-SoVITS voice, supply an authorized reference WAV and transcribe the words in it. Preview and redo individual lines, then export one WAV or insert it into the arrangement.
+
+**Before downloading**　See the [singers and vocoders](docs/diffsinger-resources-7.8.md) and [speech and cover resources](docs/voice-sources-7.8.md) (Chinese). The latter lists 13 GPT-SoVITS weight pairs and 111 RVC voice and index pairs. The character voices in this catalog have been checked against source metadata only. Some require additional permission.
+
+Of the 160 fan-made DiffSinger character packs, we tested two locally with single syllables (Furina and Sparkle). All 160 are restricted to noncommercial fan works. Do not redistribute them, and credit the model trainer when publishing videos. Other packs have their own terms. These weights, reference recordings and private user audio are excluded from the app.
+
 
 ---
 
@@ -306,7 +312,7 @@ FuFumidi/
 
 - Windows 10 / 11, macOS 12+ or a recent Linux desktop.
 - Node.js 24 and npm, matching Windows CI.
-- Python 3.11 (recommended for the separate mode) or Python 3.13 for a slimmer install. The `engine/deps.py` script can detect and repair what is missing.
+- Python 3.12 on Windows x64 to match the GPU packages. The `engine/deps.py` script can detect and repair what is missing.
 - Optional: Rust toolchain (`rustc` / `cargo`) for `npm run build:rust`.
 - Optional: CUDA toolkit or WSL + MSVC for GPU builds; MSVC is required for the Rust core.
 
@@ -473,6 +479,7 @@ texts for the bundled components are next to the files they cover and are listed
 - [basic-pitch](https://github.com/spotify/basic-pitch) (Spotify) — general audio-to-MIDI, bundled ONNX model
 - [piano-transcription-inference](https://github.com/qiuqiangkong/piano_transcription_inference) / the CRNN model
   published on [Zenodo](https://zenodo.org/record/4034264) — the piano-specific transcriber
+- [Dettato](https://github.com/kobimusic/dettato) for multi-instrument transcription and [Piano CRNN ONNX](https://huggingface.co/stelee/piano-transcription-onnx) for piano
 - [MuScriptor](https://github.com/muscriptor/muscriptor) — the MuScriptor model family
 - [Aria-AMT](https://github.com/EleutherAI/aria-amt) (EleutherAI) and `aria-utils` — the Aria chain
 - [Transkun](https://github.com/Yujia-Yan/TransKun) — the transkun transcriber
@@ -483,14 +490,11 @@ texts for the bundled components are next to the files they cover and are listed
 
 ### Singing synthesis
 
-- [OpenUtau](https://github.com/stakira/OpenUtau) (MIT) — the UTAU-compatible engine this project ports,
-  together with the WORLD / `worldline` native runtimes it ships
+- [OpenUtau](https://github.com/stakira/OpenUtau) (MIT) — DiffSinger voicebank format and phoneme handling.
 - [DiffSinger](https://github.com/openvpi/DiffSinger) ecosystem (openvpi) and the
   [NSF-HiFiGAN vocoder](https://github.com/openvpi/vocoders) — AI singing synthesis
 - [pypinyin](https://github.com/mozillazg/python-pinyin) — Chinese lyrics to phonemes
-- Community voicebank and model releases linked from the in-app catalogue (for example
-  [Ria](https://github.com/RibosomeK/RiaDiffSinger), [utsu](https://github.com/titinko/utsu),
-  [HowHow-UTAU](https://github.com/EarlySpringCommitee/HowHow-UTAU)) — downloaded by the user, not bundled
+- [CHiAKi](https://huggingface.co/chiakic/chiaki-diffsinger) is an optional DiffSinger voicebank downloaded separately. Review the author's terms for attribution and distribution.
 
 ### Python runtime and scientific stack
 

@@ -118,7 +118,11 @@ function verifyArchive(file) {
   const invalid=names.find(n=>excluded(n) || /^(?:_artifacts|dist|release(?:-[^/]*)?|gpu-package[^/]*|resources|models|frontend\/node_modules|node_modules\/electron|engine\/tests)(?:\/|$)/i.test(n));
   if (invalid) throw Error('Unexpected ASAR entry: '+invalid);
   const required=[...rootFiles,'main/ai-platform.js','main/ai-generate.js','main/ai-credentials.js','main/rhythm.js','main/windows-brand.js',
-    'main/update-transaction.ps1','main/voicebank-links.js','main/wav-save.js',
+    'main/update-transaction.ps1','main/model-packs.js','main/model-pack-files.json','main/gpt-packs.js','main/gpt-voices.js',
+    'main/gpt-character-packs.js','main/gpt-characters.json','main/rvc-voices.json',
+    'main/dialogue.js','main/dialogue-runtime.js','main/dialogue-audio.js','engine/engine_dialogue.py',
+    'main/diffsinger-packages.js','main/diffsinger-singers.json','main/diffsinger-deps.json','main/diffsinger-install.js',
+    'main/rvc-packs.js','main/separation-packs.js','main/separation-packs.json','main/voicebank-links.js','main/wav-save.js',
     'frontend/src/views/ViewResources.vue','renderer/dist/index.html','renderer/dist/splash.html',
     'main/update-portable.js','renderer/dist/score-engraver.js','renderer/dist/vendor/verovio-toolkit-wasm.js',
     'renderer/dist/splash-logo.png','renderer/dist/app-icon.ico','renderer/dist/app-icon.png',
@@ -143,6 +147,8 @@ function verifyArchive(file) {
   const unpacked=file+'.unpacked';
   for (const name of ['engine/music2midi.py','engine/engine_vbcheck.py','engine/presets.json',
     'engine/studio_capture.py','engine/diffsinger/phrase_preview.py',
+    'engine/engine_omr.py','engine/engine_omr_backends.py','engine/engine_notelia.py','engine/msst_scnet.py',
+    'engine/engine_dettato.py','engine/engine_piano_onnx.py','engine/audio_probe.py','engine/audio_fidelity.py',
     'engine/engine_openutau.py','engine/engine_diffsinger.py','engine/engine_basic.py','engine/engine_gpu.py',
     'engine/diffsinger/pipeline.py','engine/diffsinger/session.py','engine/diffsinger/voicebank.py',
     'engine/diffsinger/renderer.py','engine/diffsinger/phonemizer.py','engine/diffsinger/speaker_embed.py',

@@ -4,7 +4,7 @@
 //
 // ★ 扒谱与歌词环节已删除：RVC 是「把原唱的人声换成另一个音色」，旋律/节奏/咬字
 //   本来就来自原唱，不需要歌词也不需要音符表。
-// ★ 音色 = 导入的 RVC 模型（模型管理 → 翻唱模型）。应用不内置、不代下载。
+// 音色来自本地 RVC 注册表。GPT-SoVITS 仅提供独立语音入口。
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { useRouter } from 'vue-router';
 import { useUpdateGuard } from '../core/updateGuard';
@@ -16,11 +16,15 @@ import { useSingerStore } from '../stores/singer';
 import { saveVersions, restoreVersions, playableVersion, relinkVersion } from '../core/cover_versions.js';
 import { acceptsCoverProgress, comparableTake, updateTakes, previewWindow } from '../core/cover_takes.js';
 import CoverCompare from '../components/CoverCompare.vue';
+import VoicePicker from '../components/cover/VoicePicker.vue';
+import RoleReferences from '../components/cover/RoleReferences.vue';
+import { changedRegions } from '../core/cover_timeline.js';
 import CoverSegments from '../components/CoverSegments.vue';
 import { t } from '../core/i18n.js';
 import { engineHint, executionLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
-import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS, relinkCoverSource } from '../core/cover_profile.js';
+import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS,
+  relinkCoverSource, vocalStyle, protectsConsonants } from '../core/cover_profile.js';
 import { useAppStore } from '../stores/app';
 
 const app = useAppStore();
@@ -73,15 +77,36 @@ const comparingPrevious = ref(false);
 watch(latest, () => { comparingPrevious.value = false; }, { flush: 'sync' });
 const result = computed(() => comparingPrevious.value && previous.value ? previous.value : latest.value);
 const previewStart = ref(0);
+const previewSeconds = ref(15);
+const voiceMix = ref(1);
+const step = ref(0);
+// Small workspaces share one side panel. Keep the timeline mounted during switches.
+const assetsOpen = ref(true);
+watch(audio, value => { assetsOpen.value = !value; });
+watch(step, value => { assetsOpen.value = !audio.value && value === 0; });
+const lastAction = ref('');
+const deactivatedForRun = ref(false);
+let submittedSetup = null;
 const segments = ref([]);
 const sourceDuration = ref(0);
-const preview = computed(() => previewWindow(previewStart.value, sourceDuration.value));
+const currentSinger = computed(() => singers.value.find(s => s.id === singerId.value) || null);
+const pitchEnabled = computed(() => currentSinger.value?.f0 !== false);
+const renderVoices = computed(() => {
+  if (!segments.value.length) return currentSinger.value ? [currentSinger.value] : [];
+  const used = new Set(segments.value.flatMap(s => [s.model, s.harmony]));
+  return singers.value.filter(s => used.has(s.id));
+});
+const usesPitch = computed(() => !renderVoices.value.length || renderVoices.value.some(s => s.f0 !== false));
+const usesIndex = computed(() => !renderVoices.value.length || renderVoices.value.some(s => s.hasIndex !== false));
+const preview = computed(() => previewWindow(previewStart.value, sourceDuration.value, previewSeconds.value));
 const segmentError = computed(() => {
   const sorted = [...segments.value].sort((a, b) => a.start - b.start);
   const available = new Set(singers.value.filter(s => s.ready).map(s => s.id));
   for (const [i, r] of sorted.entries()) {
     if (!available.has(r.model) || (r.harmony && (!available.has(r.harmony) || r.harmony === r.model)))
       return t('请检查主唱和合唱音色是否可用且不同');
+    if (r.transpose && singers.value.some(s => s.f0 === false && (s.id === r.model || s.id === r.harmony)))
+      return t('分段含无音高控制的音色，请恢复原调');
     if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.start < 0 || r.end > 86400 ||
         r.end - r.start < 0.25 - 1e-8 || !Number.isInteger(r.transpose) || Math.abs(r.transpose) > 24)
       return t('每段至少 0.25 秒，变调范围为正负 24 个半音');
@@ -92,7 +117,7 @@ const segmentError = computed(() => {
 });
 const mix = ref({ reverbWet: 0.09, backingDb: 0, vocalPan: 0, doubling: false, ceilingDb: -1, compression: 1, autoLevel: true });
 const profile = computed(() => voiceProfile({
-  transpose: transpose.value, f0Method: f0Method.value, indexRate: indexRate.value,
+  transpose: pitchEnabled.value ? transpose.value : 0, f0Method: f0Method.value, indexRate: usesIndex.value ? indexRate.value : 0,
   rmsMixRate: rmsMixRate.value, protect: protect.value, chunkSec: chunkSec.value,
 }));
 const storedProfile = ref(null);
@@ -141,6 +166,31 @@ const sourceFields = computed(() => [
 ].filter(x => x.file));
 
 const withBacking = computed(() => !!(preVocals.value && preInst.value) || !!selectedSepId.value);
+const retrievalProtection = computed(() => protectsConsonants(renderVoices.value,indexRate.value));
+const dynamics = computed({
+  get:() => Math.round((1-rmsMixRate.value)*100),
+  set:percent => { rmsMixRate.value = (100-percent)/100; },
+});
+const styleUndo = ref(null);
+const styleValues = computed(() => ({...mix.value, clarityDb:clarityDb.value,
+  rmsMixRate:rmsMixRate.value,protect:protect.value}));
+const styleChoice = computed(() => ['natural','clear'].find(style => Object.entries(
+  vocalStyle(style,withBacking.value,retrievalProtection.value)
+).every(([key,value]) => styleValues.value[key] === value)));
+watch([sourceVersion,singerId,withBacking,retrievalProtection], () => { styleUndo.value = null; });
+function setStyle(style) {
+  const values = style ? vocalStyle(style,withBacking.value,retrievalProtection.value) : styleUndo.value;
+  if (!values) return;
+  if (style && !styleUndo.value) styleUndo.value = Object.fromEntries(
+    Object.keys(values).map(key => [key,styleValues.value[key]]));
+  if (!style) styleUndo.value = null;
+  const {rmsMixRate:rms, protect:guard, clarityDb:clarity, ...patch} = values;
+  rmsMixRate.value = rms;
+  if (guard != null) protect.value = guard;
+  if (clarity != null) clarityDb.value = clarity;
+  mix.value = {...mix.value,...patch};
+  saveOpts();
+}
 const projectRows = computed(() => projectSources(singerStore));
 const leadId = ref('');
 const backingId = ref('');
@@ -156,7 +206,7 @@ const obsolete = computed(() => projectChanged.value ||
 // Old generated files remain playable. A replaced source at the same path
 // is no longer the original reference for synchronized A/B playback.
 watch(obsolete, () => { comparingPrevious.value = false; }, { flush: 'sync' });
-const comparison = computed(() => playableVersion(latest.value, obsolete.value));
+const comparison = computed(() => latest.value ? playableVersion(latest.value, obsolete.value) : {});
 const relinkLabels = computed(() => ({
   out: t('重新关联成品或试听'), dry: t('重新关联干声'), vocals: t('重新关联人声'), instrumental: t('重新关联伴奏'),
 }));
@@ -203,6 +253,9 @@ function resetSource() {
   percent.value = 0;
   logs.value = [];
   previewStart.value = 0;
+  previewSeconds.value = 15;
+  step.value = 0;
+  lastAction.value = '';
   segments.value = [];
   sourceDuration.value = 0;
   sourceVersion.value++;
@@ -214,7 +267,6 @@ function mixPreset(wet, doubling) {
 }
 let off = null;
 
-const currentSinger = computed(() => singers.value.find((s) => s.id === singerId.value) || null);
 const canRun = computed(() => authorized.value && !projectChanged.value && !draftBusy.value && !missingFiles.value.length && !!audio.value && !!currentSinger.value && !!currentSinger.value.ready && !!outdir.value && !!profile.value && !missingSeparator.value && !segmentError.value && !running.value);
 const errorText = computed(() => {
   if (/缺少 RMVPE 权重/.test(error.value)) return t('找不到 rmvpe.pt。请选择推理资源目录，或改用 PM 后重新生成。');
@@ -285,6 +337,7 @@ async function load() {
         if (typeof saved.mix[key] === typeof mix.value[key]) mix.value[key] = saved.mix[key];
       }
     }
+    if (Number.isFinite(saved.voiceMix) && saved.voiceMix >= 0 && saved.voiceMix <= 1) voiceMix.value = saved.voiceMix;
     if (saved.clarityDb != null) clarityDb.value = saved.clarityDb;
     useProfile(restoreVoiceProfile({ ...DEFAULT_PROFILE, ...saved }) || DEFAULT_PROFILE);
   } catch (e) {}
@@ -316,11 +369,12 @@ async function applyPrefill() {
     draftPath.value = '';
     replaceSources({audio:pre.audio || pre.vocals,preVocals:pre.vocals,preInst:pre.instrumental},[],0,[]);
     name.value = coverName(audio.value);
+    step.value = 1;
     if (pre.outdir) outdir.value = pre.outdir;
     toast(t('已带入音频处理面板的分离结果，可直接开始翻唱'), 'ok');
   } finally { draftBusy.value = false; }
 }
-onDeactivated(() => { deactivated = true; });
+onDeactivated(() => { deactivated = true; deactivatedForRun.value = true; });
 onActivated(() => {
   deactivated = false;
   focusSources();
@@ -332,7 +386,7 @@ function saveOpts() {
   if (missingSeparator.value || selectedSepId.value === null || !currentSinger.value?.ready || !profile.value) return;
   try {
     localStorage.setItem('fufumidi_cover_opts', JSON.stringify({
-      outdir: outdir.value, device: device.value, clarityDb: clarityDb.value, mix: mix.value,
+      outdir: outdir.value, device: device.value, clarityDb: clarityDb.value, mix: mix.value, voiceMix: voiceMix.value,
       singerId: singerId.value, rvcAssets: rvcAssets.value, ...profile.value,
       selectedSepId: selectedSepId.value,
     }));
@@ -343,13 +397,14 @@ function snapshotDraft() {
   const draft = coverDraft({
     audio: audio.value, preVocals: preVocals.value, preInst: preInst.value, name: name.value,
     singerId: singerId.value, selectedSepId: selectedSepId.value, previewStart: previewStart.value,
+    previewSeconds: previewSeconds.value, voiceMix: voiceMix.value,
     segments: segments.value, clarityDb: clarityDb.value, ...profile.value, ...mix.value,
   });
   if (draft && takes.value.selected) draft.versions = saveVersions(takes.value, selectedOutput.value,
     sourceStamp.value, diskStamp.value, projectChanged.value || !!missingFiles.value.length);
   return draft;
 }
-function replaceSources(next, rows, start, missing) {
+function replaceSources(next, rows, start, missing, seconds = 15) {
   // Reset the waveform and permissions before restoring editable data.
   // Restore editable data only after replacing all three source fields.
   resetSource();
@@ -358,6 +413,7 @@ function replaceSources(next, rows, start, missing) {
   preInst.value = next.preInst;
   segments.value = rows;
   previewStart.value = start;
+  previewSeconds.value = seconds;
   missingFiles.value = missing;
 }
 async function confirmDiscard() {
@@ -377,11 +433,13 @@ async function closeDraft() {
 }
 function clearStems() {
   replaceSources({audio:audio.value,preVocals:'',preInst:''},segments.value,previewStart.value,
-    missingFiles.value.filter(k => k === 'audio'));
+    missingFiles.value.filter(k => k === 'audio'), previewSeconds.value);
 }
 function applyDraft(next,versions,missing,stamp) {
   initialized = true;
-  replaceSources(next,next.segments,next.previewStart,missing);
+  replaceSources(next,next.segments,next.previewStart,missing,next.previewSeconds);
+  voiceMix.value = next.voiceMix ?? 1;
+  step.value = missing.length ? 0 : versions ? 3 : next.segments.length ? 2 : 1;
   diskStamp.value = stamp;
   const restored = restoreVersions(versions, next.audio, sourceStamp.value, stamp, !!missing.length);
   takes.value = restored.takes;
@@ -492,8 +550,8 @@ async function linkMissingResult(field) {
   finally { draftBusy.value = false; }
 }
 
-async function pickAudio(field = '') {
-  if (!bridge.coverPickAudio) return toast(t('请使用桌面版 FuFumidi'), 'warn');
+async function pickAudio(field = '', dry = false) {
+  if (!bridge?.coverPickAudio) return toast(t('请使用桌面版 FuFumidi'), 'warn');
   if (draftBusy.value || running.value) return;
   draftBusy.value = true;
   try {
@@ -503,7 +561,7 @@ async function pickAudio(field = '') {
       const linked = relinkCoverSource({audio:audio.value,preVocals:preVocals.value,preInst:preInst.value},
         field, r.path, missingFiles.value);
       if (!linked) return toast(t('翻唱草稿无效'), 'warn');
-      replaceSources(linked,segments.value,previewStart.value,linked.missing);
+      replaceSources(linked,segments.value,previewStart.value,linked.missing,previewSeconds.value);
       toast(t('重新关联将保留原分段，请核对时长和音色。'), 'info');
       return;
     }
@@ -511,6 +569,12 @@ async function pickAudio(field = '') {
     if (!name.value || name.value === coverName(audio.value)) name.value = coverName(r.path);
     draftPath.value = '';
     replaceSources({audio:r.path,preVocals:'',preInst:''},[],0,[]);
+    if (dry) {
+      selectedSepId.value = '';
+      step.value = 1;
+    } else if (!selectedSepId.value || missingSeparator.value) {
+      selectedSepId.value = (sepOptions.value.find(m => m.ready) || sepOptions.value[0])?.id || '';
+    }
     if (!outdir.value) {
       const dir = String(r.path).replace(/[\\/][^\\/]*$/, '');
       outdir.value = dir + '\\' + (name.value || 'cover');
@@ -532,7 +596,7 @@ async function useProjectSource() {
     replaceSources(linked, [], 0, []);
     linkedKeys.value = picked.keys;
     name.value = coverName(linked.audio);
-    if (picked.lead.take || picked.backing) selectedSepId.value = '';
+    if (picked.lead.take || picked.backing) { selectedSepId.value = ''; step.value = 1; }
   } catch (e) { toast(t(e?.message || '保存失败'), 'error'); }
   finally { draftBusy.value = false; }
 }
@@ -579,8 +643,10 @@ async function chooseRvcAssets() {
   saveOpts();
 }
 
-async function run(isPreview = false) {
-  if (!canRun.value || (isPreview && !preview.value)) return;
+async function run(isPreview = false, separateOnly = false) {
+  if (separateOnly ? !canSeparate.value : !canRun.value || (isPreview && !preview.value)) return;
+  deactivatedForRun.value = false;
+  lastAction.value = separateOnly ? 'stems' : isPreview ? 'preview' : 'full';
   const attempt = submission = crypto.randomUUID();
   jobId.value = '';
   canceling.value = false;
@@ -590,18 +656,20 @@ async function run(isPreview = false) {
   const payload = {
     requestId: attempt,
     audio: audio.value, outdir: outdir.value, name: name.value || undefined,
-    singer: { kind: 'rvc', id: singer.id, path: singer.dir },
+    separateOnly,
+    singer: separateOnly ? undefined : { kind: 'rvc', id: singer.id, path: singer.dir },
     device: device.value, clarityDb: Number(clarityDb.value) || 0,
-    noResume: noResume.value, rvcAssets: rvcAssets.value || undefined,
+    noResume: noResume.value, rvcAssets: !separateOnly && rvcAssets.value || undefined,
+    voiceMix: voiceMix.value,
     ...(withBacking.value ? mix.value : {}),
-    ...(segments.value.length ? { segments: segments.value.map(row => ({ ...row })) } : {}),
-    ...(isPreview ? { previewStart: Number(previewStart.value) } : {}),
+    ...(!separateOnly && segments.value.length ? { segments: segments.value.map(row => ({ ...row })) } : {}),
+    ...(isPreview ? { previewStart: Number(previewStart.value), previewSeconds: previewSeconds.value } : {}),
     vocals: preVocals.value || undefined, instrumental: preInst.value || undefined,
     sepMode: selectedSepId.value ? undefined : 'off',
     sepModel: selectedSepId.value ? { id: selectedSepId.value } : undefined,
-    transpose: Number(transpose.value) || 0,
+    transpose: pitchEnabled.value ? Number(transpose.value) || 0 : 0,
     f0Method: f0Method.value,
-    indexRate: Number(indexRate.value),
+    indexRate: usesIndex.value ? Number(indexRate.value) : 0,
     rmsMixRate: Number(rmsMixRate.value),
     protect: Number(protect.value),
     chunkSec: Number(chunkSec.value) || 60,
@@ -665,7 +733,7 @@ async function importRvcFolder() {
   importBusy.value = true;
   try {
     const r = await bridge.rvcImportFolder(picked.dir, {}).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
-    if (r && r.ok) { toast(t('已导入') + '：' + (r.model && r.model.name), 'ok'); await load(); }
+    if (r && r.ok) { await selectImported(r.model); }
     else toast((r && r.error) || t('失败'), 'warn');
   } finally { importBusy.value = false; }
 }
@@ -675,20 +743,15 @@ async function importRvcFiles() {
   if (!bridge || !bridge.rvcPickFiles) return toast(t('请使用桌面版 FuFumidi'), 'warn');
   const picked = await bridge.rvcPickFiles();
   if (!picked || picked.canceled || !picked.files) return;
-  // 按扩展名归类（与面板同一套规则：认得出的先认，认不出的去卡片上「校正」）
-  const files = {};
-  for (const pth of picked.files) {
-    const low = String(pth).toLowerCase();
-    if (low.endsWith('.pth') || low.endsWith('.pt')) files.model = files.model || pth;
-    else if (low.endsWith('.index')) files.index = pth;
-    else if (low.endsWith('.yaml') || low.endsWith('.yml')) files.config = pth;
-  }
-  if (!files.model) return toast(t('没认出权重文件（.pth / .pt）'), 'warn');
+  const weights = picked.files.filter(p => /\.pth?$/i.test(p));
+  const indexes = picked.files.filter(p => /\.index$/i.test(p));
+  if (weights.length !== 1 || indexes.length > 1) return toast(t('请选择一份 .pth 或 .pt 权重，最多搭配一份 .index 索引。'), 'warn');
+  const files = { model: weights[0], index: indexes[0] };
   importBusy.value = true;
   try {
     const r = await bridge.rvcImportFiles(files, { name: String(files.model).replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '') })
       .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
-    if (r && r.ok) { toast(t('已导入') + '：' + (r.model && r.model.name), 'ok'); await load(); }
+    if (r && r.ok) { await selectImported(r.model); }
     else toast((r && r.error) || t('失败'), 'warn');
   } finally { importBusy.value = false; }
 }
@@ -701,9 +764,169 @@ async function importRvcZip() {
   importBusy.value = true;
   try {
     const r = await bridge.rvcImportZip(picked.path, {}).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
-    if (r && r.ok) { toast(t('已导入') + '：' + (r.model && r.model.name), 'ok'); await load(); }
+    if (r && r.ok) { await selectImported(r.model); }
     else toast((r && r.error) || t('失败'), 'warn');
   } finally { importBusy.value = false; }
+}
+
+const timeline = ref(null);
+const parts = ref(null);
+const refs = ref(null);
+const suggestions = ref([]);
+const steps = computed(() => [t('导入与分离'),t('选声试唱'),t('分句修整'),t('混音导出')]);
+const busy = computed(() => running.value || importBusy.value || draftBusy.value);
+const canSeparate = computed(() => !busy.value && !!audio.value && !!outdir.value && !preVocals.value &&
+  !projectChanged.value && !missingFiles.value.length && !!selectedSepId.value && !missingSeparator.value);
+const canPreview = computed(() => !!preview.value && (!segments.value.length ||
+  segments.value.some(r => r.end > previewStart.value && r.start < preview.value.end)));
+const canRetry = computed(() => lastAction.value === 'stems' ? canSeparate.value :
+  canRun.value && (lastAction.value !== 'preview' || canPreview.value));
+const phrase = computed(() => preview.value?.known && !missingSource.value ?
+  {start:previewStart.value,end:preview.value.end} : null);
+const referenceClip = computed(() => {
+  const path = preVocals.value || (!selectedSepId.value && audio.value);
+  return path && phrase.value ? {path,...phrase.value} : null;
+});
+async function tryPhrase(range) {
+  if (!canRun.value || busy.value) return;
+  timeline.value?.mark(range);
+  if (canPreview.value) await startCover(true);
+}
+const elapsed = ref('');
+const taskType = computed(() => lastAction.value === 'stems' ? t('人声分离') :
+  lastAction.value === 'preview' ? t('试唱') : t('翻唱并导出'));
+watch(running, (active, _, onCleanup) => {
+  if (!active) return;
+  const started = performance.now();
+  function refresh() {
+    const seconds = Math.floor((performance.now()-started)/1000);
+    elapsed.value = Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+  }
+  refresh();
+  const timer = setInterval(refresh,1000);
+  onCleanup(() => clearInterval(timer));
+}, {flush:'sync'});
+const currentVoice = computed(() => JSON.stringify([singerId.value,profile.value,selectedSepId.value,rvcAssets.value]));
+const currentMix = computed(() => JSON.stringify([mix.value,voiceMix.value,clarityDb.value]));
+const changes = computed(() => changedRegions(currentVoice.value,segments.value,currentMix.value,
+  obsolete.value ? null : result.value?.setup));
+const outputFiles = computed(() => {
+  const item = result.value;
+  if (!item) return [];
+  return [
+    {id:'out',name:item.instrumental ? t('混音') : t('干声')},
+    {id:'dry',name:t('干声')}, {id:'instrumental',name:t('伴奏')},
+    {id:'vocals',name:t('原始人声')}, {id:'readme',name:t('说明')},
+  ].filter(f => item[f.id] && (f.id !== 'dry' || item.out !== item.dry));
+});
+const pending = computed(() => {
+  if (!audio.value) return t('请选择音频');
+  if (missingFiles.value.length) return t('源文件缺失，请重新关联后再生成。');
+  if (projectChanged.value) return t('工程音轨已变化，请重新带入。');
+  if (!outdir.value) return t('请选择输出目录');
+  if (missingSeparator.value) return t('请选择分离模型');
+  if (!currentSinger.value?.ready) return t('请选择可用音色');
+  if (segmentError.value) return segmentError.value;
+  if (!profile.value) return t('请检查音色参数');
+  if (changes.value.base) return t('音色或分段已修改');
+  if (changes.value.mix) return t('混音已修改');
+  return '';
+});
+watch(running, started => {
+  if (!started) return;
+  submittedSetup = {
+    voice:currentVoice.value, mix:currentMix.value,
+    rows:segments.value.map(r => JSON.stringify(r)),
+  };
+  refs.value?.stop();
+  timeline.value?.pause();
+}, {flush:'sync'});
+watch(sourceVersion, () => { suggestions.value = []; });
+async function selectImported(model) {
+  toast(t('已导入') + ' · ' + model?.name, 'ok');
+  await load();
+  if (!singers.value.some(s => s.ready && s.id === model?.id)) return;
+  singerId.value = model.id;
+  step.value = 1;
+}
+function baseName(file) { return String(file || '').replaceAll('\\','/').split('/').pop(); }
+function voicePicked() {
+  resetFailure();
+  if (audio.value && !segments.value.length) step.value = 1;
+  saveOpts();
+}
+function reveal(file) {
+  if (file) openPath(String(file).slice(0,-baseName(file).length));
+}
+function rangeSelected({start,end}) {
+  if (busy.value) return;
+  previewStart.value = start;
+  previewSeconds.value = end > start ? Math.min(15, Math.round((end-start)*100)/100) : 15;
+}
+function setRange() {
+  if (preview.value && sourceDuration.value) timeline.value?.mark({start:previewStart.value,end:preview.value.end});
+}
+function assign(range) {
+  if (busy.value || !parts.value) return;
+  if (!currentSinger.value?.ready) {
+    toast(t('请先选择音色'),'warn');
+    step.value = 1;
+    return;
+  }
+  step.value = 2;
+  parts.value.assign(range);
+}
+function pair(vocals,backing) {
+  const keys = linkedKeys.value;
+  replaceSources({audio:audio.value, preVocals:vocals, preInst:backing},
+    segments.value, previewStart.value, [], previewSeconds.value);
+  linkedKeys.value = keys;
+  selectedSepId.value = '';
+  step.value = 1;
+}
+async function pickBacking() {
+  if (!audio.value || busy.value) return;
+  draftBusy.value = true;
+  try {
+    const r = await bridge.coverPickAudio();
+    if (!r?.ok || !r.path) return;
+    if (r.path.toLowerCase() === audio.value.toLowerCase()) return toast(t('请为伴奏选择另一份音频'),'warn');
+    const info = await bridge.audioDuration(r.path);
+    if (!info?.ok || !(info.seconds > 0)) return toast(t('读取文件失败'),'error');
+    if (sourceDuration.value && Math.abs(sourceDuration.value - info.seconds) > .25 &&
+        !await app.confirmDialog({msg:t('伴奏和人声长度不同，仍要从头对齐吗？')})) return;
+    pair(audio.value,r.path);
+  } catch { toast(t('读取文件失败'),'error'); }
+  finally { draftBusy.value = false; }
+}
+async function startSeparate() {
+  if (!canSeparate.value || deactivated) return;
+  draftBusy.value = true;
+  let checked;
+  try { checked = await inspectSources(); }
+  finally { draftBusy.value = false; }
+  if (!checked || !canSeparate.value || deactivated) return;
+  submittedStamp = sourceStamp.value;
+  await run(false,true);
+}
+function attachStems(res) {
+  if (sourceStamp.value !== submittedStamp || projectChanged.value || !res.vocals || !res.instrumental) {
+    error.value = t('来源已变化，此版本已过期。');
+    return;
+  }
+  const log = logs.value;
+  pair(res.vocals,res.instrumental);
+  logs.value = log;
+  percent.value = 100;
+  stage.value = t('分离完成');
+  toast(stage.value,'ok');
+}
+function retry() {
+  return lastAction.value === 'stems' ? startSeparate() : startCover(lastAction.value === 'preview');
+}
+function selectKey(value) {
+  transpose.value = value;
+  saveOpts();
 }
 
 watch([running,draftBusy,importBusy], () => { void applyPrefill(); });
@@ -719,8 +942,11 @@ onMounted(() => {
       if (p.text) stage.value = p.text;
       if (p.done) {
         running.value = canceling.value = false;
-        if (!p.aborted && p.ok && p.result?.out) {
-          const next = { ...p.result, sourceStamp: submittedStamp };
+        if (!p.aborted && p.ok && p.result?.stage === 'analyze') {
+          attachStems(p.result);
+        } else if (!p.aborted && p.ok && p.result?.out) {
+          const next = { ...p.result, sourceStamp: submittedStamp, setup: submittedSetup };
+          if (!deactivatedForRun.value) step.value = next.info?.preview_start != null ? 2 : 3;
           selectedOutput.value = '';
           takes.value = updateTakes(takes.value, next);
           percent.value = 100;
@@ -742,50 +968,78 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 </script>
 
 <template>
-  <div class="page cv-wrap" :inert="draftBusy" :aria-busy="draftBusy">
-    <div class="page-head">
-      <div class="page-ic"><Icon name="mic" :size="20" /></div>
-      <div>
-        <div class="page-title">{{ t('翻唱') }}</div>
-        <div class="page-sub">{{ t('一首歌 → 分离 → 变声 → 混音 → 成品。音色来自你导入的 RVC 模型（应用不内置、不代下载）。') }}</div>
-      </div>
-    </div>
-
-    <div v-if="!isDesktop" class="card"><div class="card-title">{{ t('请使用桌面版 FuFumidi') }}</div></div>
-
+  <div class="page cv-wrap" :inert="draftBusy" :aria-busy="busy">
+    <div v-if="!isDesktop" class="card">{{t('请使用桌面版 FuFumidi')}}</div>
     <template v-else>
-      <div class="card" :inert="running">
-        <div class="card-title"><span class="dot"></span>{{ t('① 选歌') }}</div>
-        <template v-if="draftEnabled">
-          <div class="cv-row cv-draft">
-            <button class="btn sm" data-guide="cover-draft-open" :disabled="importBusy" @click="draftAction(true)">
-              <Icon name="folder" :size="13" /> {{ t('打开翻唱草稿') }}
+      <header class="cv-head">
+        <nav class="cv-nav" :aria-label="t('翻唱')">
+          <button v-for="(label,i) in steps" :key="i" :aria-current="step===i?'step':undefined" :title="label"
+            :data-cover-step="i" @click="step=i; assetsOpen=!audio && i===0">
+            <b>{{i+1}}</b><span>{{label}}</span>
+          </button>
+        </nav>
+        <button type="button" class="btn sm cv-panel-switch" data-guide="cover-assets-toggle"
+          aria-controls="cover-assets" :aria-expanded="assetsOpen" @click="assetsOpen=!assetsOpen">
+          <Icon :name="assetsOpen?'sliders':'audioFile'" :size="13"/>{{assetsOpen?t('参数'):t('音频素材')}}
+        </button>
+        <div v-if="draftEnabled" class="cv-row cv-draft" :inert="busy">
+          <span class="cv-ellipsis small" :title="draftPath || name">{{draftDirty?'● ':''}}{{baseName(draftPath) || name}}</span>
+            <button class="btn sm" data-guide="cover-draft-open" :aria-label="t('打开草稿')" :title="t('打开草稿')" :disabled="importBusy" @click="draftAction(true)">
+              <Icon name="folder" :size="13" /><span>{{ t('打开草稿') }}</span>
             </button>
-            <button class="btn sm" data-guide="cover-draft-save" :disabled="!audio || importBusy" @click="draftAction(false)">
-              <Icon name="save" :size="13" /> {{ t('另存翻唱草稿') }}
+            <button class="btn sm" data-guide="cover-draft-save" :aria-label="t('另存草稿')" :title="t('另存草稿')" :disabled="!audio || importBusy" @click="draftAction(false)">
+              <Icon name="save" :size="13" /><span>{{ t('另存草稿') }}</span>
             </button>
-            <template v-if="singerStore.studio">
-              <button class="btn sm" data-guide="cover-embed" :disabled="!audio || importBusy || draftBusy || singerStore.busy" @click="projectDraft('put')">
-                <Icon name="save" :size="13" /> {{ t('写入当前工程') }}
-              </button>
-              <button v-if="singerStore.studio.cover" class="btn sm" data-guide="cover-restore" :disabled="importBusy || draftBusy || singerStore.busy" @click="projectDraft('load')">
-                <Icon name="folder" :size="13" /> {{ t('读取工程翻唱') }}
-              </button>
-              <button v-if="singerStore.studio.cover" class="btn sm ghost" :disabled="importBusy || draftBusy || singerStore.busy" @click="projectDraft('remove')">{{ t('移出工程') }}</button>
-            </template>
-            <button v-if="audio" class="btn sm ghost" data-guide="cover-draft-close"
-              :disabled="importBusy || running" @click="closeDraft">{{ t('关闭草稿') }}</button>
-            <span v-if="draftDirty" class="cv-dirty small" role="status">{{ t('改动尚未另存') }}</span>
-            <span class="muted small cv-ellipsis" v-if="draftPath" :title="draftPath">{{ draftPath.split(/[\\/]/).pop() }}</span>
-          </div>
-          <small class="muted">{{ t('草稿仅引用本机音频和音色，不包含音频或模型文件。') }} {{ t('整曲和试听各保留最近 12 个版本，重开后需要重新授权。') }}</small>
-          <div v-if="missingFiles.length" class="cv-err" role="alert">{{ t('源文件缺失，请重新关联后再生成。') }}</div>
-          <div v-if="draftPath && !outdir" class="muted small">{{ t('请重新选择输出目录。') }}</div>
-        </template>
-        <div class="cv-row">
-          <button class="btn" data-guide="cover-pick-audio" :disabled="running" @click="pickAudio()"><Icon name="import" :size="14" /> {{ t('选择音频') }}</button>
-          <span class="muted small cv-ellipsis">{{ audio || t('支持 flac / wav / mp3 / m4a / ogg') }}</span>
+          <button v-if="audio" class="btn sm ghost" data-guide="cover-draft-close"
+            :title="t('关闭草稿')" :aria-label="t('关闭草稿')" @click="closeDraft"><Icon name="close" :size="14"/></button>
         </div>
+      </header>
+
+      <div class="cv-grid" :class="{ 'assets-open': assetsOpen }">
+        <aside id="cover-assets" class="cv-rail cv-assets" :inert="busy">
+          <section>
+            <div class="cv-title"><Icon name="audioFile" :size="15"/>{{t('音频素材')}}</div>
+            <div class="cv-pair">
+              <button class="btn" data-guide="cover-pick-audio" @click="pickAudio()">{{t('导入整曲')}}</button>
+              <button class="btn" data-guide="cover-pick-lead" @click="pickAudio('',true)">{{t('已有干声')}}</button>
+            </div>
+            <div v-if="audio" class="file-list">
+              <button v-for="item in sourceFields" :key="item.id" class="file-row" :class="{missing:missingFiles.includes(item.id)}"
+                :data-relink="item.id" :title="item.label+' · '+item.file" @click="pickAudio(item.id)">
+                <Icon :name="item.id==='preInst'?'music':item.id==='preVocals'?'mic':'audioFile'" :size="14"/>
+                <span class="cv-ellipsis">{{baseName(item.file)}}</span>
+                <Icon name="refresh" :size="12"/>
+              </button>
+            </div>
+            <small v-else class="muted">WAV · FLAC · MP3 · M4A · OGG</small>
+          <div v-if="missingFiles.length" class="cv-err" role="alert">{{ t('源文件缺失，请重新关联后再生成。') }}</div>
+            <button v-if="audio && !preInst && !missingFiles.length" class="btn sm" @click="pickBacking">
+              <Icon name="plus" :size="13"/>{{t('配对伴奏')}}
+            </button>
+            <button v-if="preInst" class="btn sm ghost" @click="clearStems">{{t('取消配对')}}</button>
+          </section>
+          <section>
+            <div class="cv-title"><Icon name="mic" :size="15"/>{{t('角色音色')}} <small>RVC</small>
+              <button class="btn sm ghost" :aria-label="t('刷新模型列表')" @click="load()"><Icon name="refresh" :size="13"/></button>
+            </div>
+            <VoicePicker :singers="singers" v-model="singerId" @picked="voicePicked"/>
+            <div class="cv-row">
+              <button class="btn sm" @click="gotoModels"><Icon name="download" :size="13" />{{t('下载 RVC 音色')}}</button>
+              <button class="btn sm ghost" @click="router.push({ path: '/resources', query: { tab: 'model', m: 'gpt' } })">{{t('GPT-SoVITS 语音')}}</button>
+            </div>
+            <details :open="!singers.length">
+              <summary>{{t('导入模型')}}</summary>
+              <div class="cv-row">
+          <button class="btn sm" :disabled="importBusy" @click="importRvcFolder"><Icon name="folder" :size="13" /> {{ t('文件夹') }}</button>
+          <button class="btn sm" :disabled="importBusy" @click="importRvcFiles"><Icon name="import" :size="13" /> {{ t('文件') }}</button>
+          <button class="btn sm" :disabled="importBusy" @click="importRvcZip"><Icon name="box" :size="13" /> {{ t('ZIP') }}</button>
+              </div>
+            </details>
+            <RoleReferences v-if="currentSinger?.ready" ref="refs" :singer-id="singerId" :busy="busy" :clip="referenceClip"
+              @listen="timeline?.pause()" />
+          </section>
+          <details v-if="singerStore.studio || projectRows.length || linkedKeys.length || singerStore.tracks.some(restrictedVoiceSource)">
+            <summary>{{t('工程来源')}}</summary>
         <p class="muted small" v-if="singerStore.tracks.some(restrictedVoiceSource)">{{ t('Ria 声库不允许将合成结果用于变声，已从工程来源排除。') }}</p>
         <div v-if="projectRows.length || linkedKeys.length" class="cv-project">
           <div class="cv-row">
@@ -807,62 +1061,132 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
               {{ selection?.lead.clip || selection?.backing?.clip ? t('另存对齐的音轨并带入') : selection?.lead.take ? t('另存声部 WAV 并带入') : t('带入工程音轨') }}
             </button>
           </div>
-          <small class="muted">{{ t('已移位或裁剪的音轨将按工程起点另存 WAV，保留淡入淡出，不含轨道混音。') }}</small>
           <div v-if="projectChanged" class="cv-err" role="alert">{{ t('工程音轨已变化，请重新带入。') }}</div>
         </div>
-        <div class="cv-row" v-if="audio && draftEnabled">
-          <button v-for="item in sourceFields" :key="item.id" class="btn sm" :class="{ primary:missingFiles.includes(item.id) }"
-            :data-relink="item.id" :title="item.file" @click="pickAudio(item.id)">{{ item.label }}</button>
+            <div class="cv-row" v-if="draftEnabled">
+            <template v-if="singerStore.studio">
+              <button class="btn sm" data-guide="cover-embed" :disabled="!audio || importBusy || draftBusy || singerStore.busy" @click="projectDraft('put')">
+                <Icon name="save" :size="13" /> {{ t('写入当前工程') }}
+              </button>
+              <button v-if="singerStore.studio.cover" class="btn sm" data-guide="cover-restore" :disabled="importBusy || draftBusy || singerStore.busy" @click="projectDraft('load')">
+                <Icon name="folder" :size="13" /> {{ t('读取工程翻唱') }}
+              </button>
+              <button v-if="singerStore.studio.cover" class="btn sm ghost" :disabled="importBusy || draftBusy || singerStore.busy" @click="projectDraft('remove')">{{ t('移出工程') }}</button>
+            </template>
+            </div>
+          </details>
+          <section>
+            <div class="cv-title"><Icon name="folder" :size="15"/>{{t('输出目录')}}</div>
+            <button class="btn sm cv-path" :title="outdir" @click="pickDir">
+              <span class="cv-ellipsis">{{outdir || t('请选择输出目录')}}</span>
+            </button>
+            <input class="text-input" v-model="name" :placeholder="t('成品文件名')" :aria-label="t('成品文件名')" />
+          </section>
+        </aside>
+
+        <main class="cv-center">
+          <div class="cv-versions" v-if="latest">
+            <span v-if="!takes.full || !takes.preview" class="small">{{takes.selected==='full'?t('整曲'):t('试听片段')}}</span>
+        <div v-if="takes.full && takes.preview" class="cv-row choice-row" role="group" :aria-label="t('切换结果')">
+          <span class="cv-label">{{ t('生成版本') }}</span>
+          <button v-for="key in ['full', 'preview']" :key="key" class="btn sm"
+            :aria-pressed="takes.selected === key"
+            @click="selectedOutput = ''; takes.selected = key">
+            {{ key === 'full' ? t('整曲') : t('试听片段') }}
+          </button>
         </div>
-        <div class="cv-row" v-if="preVocals || preInst">
-          <span class="cv-label">{{ t('复用分离结果') }}</span>
-          <span class="muted small cv-ellipsis">{{ preVocals || '—' }} / {{ preInst || '—' }}</span>
-          <button class="btn sm ghost" :disabled="running" @click="clearStems">{{ t('清除') }}</button>
-        </div>
-        <!-- 人声分离：可选。不选 = 整曲直接变声；选了 = 先分离再只变声人声（需要已下载分离模型） -->
-        <div v-if="!preVocals || !preInst" class="cv-row">
-          <span class="cv-label">{{ t('人声分离') }}</span>
-          <select class="text-input" v-model="selectedSepId" style="max-width:420px" @change="saveOpts">
+        <label v-if="history.length > 1" class="cv-row">
+          <span class="cv-label">{{ t('历史版本') }}</span>
+          <select class="text-input" v-model="selectedOutput">
+            <option v-for="(item, i) in history" :key="item.out" :value="i ? item.out : ''">
+              {{ item.missing?.length ? t('需重新关联') : '' }} #{{ history.length - i }} · {{ item.out.split(/[\\/]/).pop() }}
+            </option>
+          </select>
+        </label>
+            <span class="cv-ellipsis muted small" v-if="history.length===1" :title="latest.out">{{baseName(latest.out)}}</span>
+            <button class="btn sm" data-cover-output :title="result.out"
+              :disabled="result.missing?.includes('out')" @click="reveal(result.out)">
+              <Icon name="folder" :size="14"/>{{t('打开文件夹')}}
+            </button>
+          </div>
+          <CoverCompare ref="timeline" follow-position :key="sourceVersion" :result="comparison" :previous="previous"
+            :recording="missingFiles.includes('audio') ? '' : audio" :lead="missingSource ? '' : preVocals"
+            :backing="missingFiles.includes('preInst') ? '' : preInst" :duration="sourceDuration"
+            :initial="previewStart" :phrase="step===1 || step===2 || step===3 && result?.out ? phrase : null" :busy="busy" :obsolete="obsolete" :segments="segments"
+            :proposals="step===2?suggestions:[]" :changed="changes.changed"
+            @pick="pickAudio()" @range="rangeSelected" @assign="assign" @duration="sourceDuration=$event"
+            @playing="v=>{if(v)refs?.stop()}" @compare-previous="comparingPrevious=$event">
+            <template #reference>
+              <button v-if="refs?.selected" class="btn sm cv-ref" :disabled="busy" :aria-pressed="refs.playingActive"
+                :title="refs.selected.path" @click="refs.listen()">
+                <Icon :name="refs.playingActive?'pause':'play'" :size="12"/>
+                <span class="cv-ellipsis">{{t('参考')}} · {{refs.selected.label}}</span>
+              </button>
+            </template>
+          </CoverCompare>
+        </main>
+
+        <aside class="cv-rail cv-inspector">
+          <section v-if="step===1 || step===3" :inert="busy">
+            <div class="cv-title"><Icon name="fx" :size="15"/>{{t('人声方案')}}</div>
+            <div class="cv-row choice-row">
+              <button class="btn sm" data-vocal-style="natural" :aria-pressed="styleChoice==='natural'"
+                @click="setStyle('natural')">{{t('自然动态')}}</button>
+              <button class="btn sm" data-vocal-style="clear" :aria-pressed="styleChoice==='clear'"
+                @click="setStyle('clear')">{{t('清晰靠前')}}</button>
+              <button v-if="styleUndo" data-vocal-style="undo" class="btn sm ghost"
+                @click="setStyle(null)">{{t('撤销方案')}}</button>
+            </div>
+            <div class="cv-faders">
+              <label :title="t('同步抑制过强齿音，0% 保留模型动态')">{{t('跟随原声动态')}} <b>{{dynamics}}%</b>
+                <input type="range" v-model.number="dynamics" min="0" max="100" step="1" @change="saveOpts"/>
+              </label>
+            </div>
+          </section>
+          <div v-if="step===0" class="cv-group" :inert="busy">
+            <div class="cv-title"><Icon name="splitAudio" :size="15"/>{{t('人声分离')}}</div>
+            <template v-if="!preVocals || !preInst">
+          <select class="text-input" v-model="selectedSepId" :aria-label="t('人声分离')" @change="saveOpts">
             <option v-if="missingSeparator" disabled :value="selectedSepId">{{ t('原分离模型不可用，请重新选择') }}</option>
-            <option value="">{{ t('不分离 —— 变声整曲') }}</option>
+            <option value="">{{ t('不分离') }}</option>
             <option v-for="m in sepOptions" :key="m.id" :value="m.id">{{ m.name }}<template v-if="m.ready === false">（{{ t('加速未就绪，将用 CPU') }}）</template></option>
           </select>
-          <span class="muted small">{{ t('分离模型需要先在「模型管理」里下载；不选就整曲直接变声') }}</span>
-        </div>
-      </div>
+              <button class="btn sm" v-if="!sepOptions.length || missingSeparator"
+                @click="router.push({path:'/resources',query:{tab:'model',m:'separate'}})">{{t('管理分离模型')}}</button>
+              <button v-if="selectedSepId" class="btn primary" :disabled="!canSeparate" @click="startSeparate">
+                <Icon name="splitAudio" :size="15"/>{{t('分离人声与伴奏')}}
+              </button>
+            </template>
+            <div v-else class="file-list">
+              <span class="muted small">{{t('复用分离结果')}}</span>
+              <button v-for="file in [preVocals,preInst]" :key="file" class="file-row"
+                :title="file" @click="reveal(file)"><Icon name="folder" :size="14"/><span class="cv-ellipsis">{{baseName(file)}}</span></button>
+            </div>
+            <button class="btn" :disabled="!audio || missingSeparator || !!missingFiles.length" @click="step=1">{{steps[1]}} →</button>
+          </div>
 
-      <div class="card" :inert="running">
-        <div class="card-title"><span class="dot"></span>{{ t('② 选音色') }}</div>
-        <div class="cv-row">
-          <select class="text-input" data-guide="cover-singer" v-model="singerId" style="max-width:420px" @change="saveOpts">
-            <option v-if="!singerId" value="" disabled>{{ t('请选择可用音色') }}</option>
-            <option v-if="singerId && !currentSinger" disabled :value="singerId">{{ t('不可用') }} · {{ singerId }}</option>
-            <option v-for="s in singers" :key="s.id" :value="s.id" :disabled="!s.ready">{{ s.name }}<template v-if="s.arch"> —— {{ s.arch }}</template><template v-if="s.note"> · {{ s.note }}</template></option>
-          </select>
-          <span v-if="!singers.length" class="muted small">{{ t('还没有导入 RVC 模型：可直接在这里导入，也可以去「模型管理 → RVC 模型」里管理') }}</span>
-        </div>
-        <!-- 导入行：常驻，不跟空列表联动 —— 想加第二个模型时不必先删一个 -->
-        <div class="cv-row">
-          <span class="cv-label">{{ t('导入模型') }}</span>
-          <button class="btn sm" :disabled="importBusy" @click="importRvcFolder"><Icon name="folder" :size="13" /> {{ t('选文件夹（登记引用，不复制）') }}</button>
-          <button class="btn sm" :disabled="importBusy" @click="importRvcFiles"><Icon name="import" :size="13" /> {{ t('逐个选文件（手填元数据）') }}</button>
-          <button class="btn sm" :disabled="importBusy" @click="importRvcZip"><Icon name="box" :size="13" /> {{ t('导入 zip') }}</button>
-          <button class="btn sm ghost" :disabled="importBusy || running" @click="load()">{{ t('刷新模型列表') }}</button>
-          <button class="btn sm ghost" @click="gotoModels">{{ t('去模型管理') }}</button>
-        </div>
-        <div class="cv-row">
-          <label class="cv-field">
-            <span class="cv-label">{{ t('变调（半音）') }}</span>
-            <input class="text-input cv-num" type="number" v-model.number="transpose" min="-24" max="24" step="1" @change="saveOpts" />
-          </label>
-          <label class="cv-field">
+          <div v-if="step===1" class="cv-group" :inert="busy">
+            <div class="cv-title"><Icon name="mic" :size="15"/>{{t('音域与移调')}}</div>
+            <span v-if="!pitchEnabled" class="muted small">{{t('此音色无音高控制')}}</span>
+            <div v-else class="cv-row choice-row">
+              <button v-for="n in [-12,0,12]" :key="n" class="btn sm" :aria-pressed="transpose===n" @click="selectKey(n)">
+                {{n===0?t('原调'):n===-12?t('低八度'):t('高八度')}}
+              </button>
+            </div>
+            <div v-if="pitchEnabled" class="cv-faders">
+              <label>{{t('变调（半音）')}} <b>{{transpose>0?'+':''}}{{transpose}}</b>
+                <input v-model.number="transpose" type="range" min="-24" max="24" step="1" @change="saveOpts" />
+              </label>
+            </div>
+            <div class="cv-pair">
+          <label v-if="usesPitch" class="cv-field">
             <span class="cv-label">{{ t('f0 算法') }}</span>
             <select class="text-input" v-model="f0Method" style="max-width:120px" @change="saveOpts">
               <option value="rmvpe">RMVPE</option>
               <option value="pm">PM</option>
             </select>
           </label>
-          <label class="cv-field">
+          <label v-if="usesIndex" class="cv-field">
             <span class="cv-label">{{ t('index 检索') }}</span>
             <input class="text-input cv-num" type="number" v-model.number="indexRate" step="0.05" min="0" max="1" @change="saveOpts" />
           </label>
@@ -870,8 +1194,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
         <div class="cv-adv">
           <button class="btn sm ghost" @click="advOpen = !advOpen">{{ t('高级') }} {{ advOpen ? '▲' : '▼' }}</button>
           <div v-if="advOpen" class="cv-adv-grid" @change="saveOpts">
-            <label class="cv-field"><span>{{ t('包络混入') }}</span><input class="text-input cv-num" type="number" v-model.number="rmsMixRate" step="0.05" min="0" max="1" /></label>
-            <label class="cv-field"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
+            <label v-if="retrievalProtection" class="cv-field" :title="t('数值越小，清辅音保护越强')"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
             <label class="cv-field"><span>{{ t('分块秒数') }}</span><input class="text-input cv-num" type="number" v-model.number="chunkSec" step="1" min="5" max="600" /></label>
           </div>
         </div>
@@ -883,10 +1206,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button v-if="rvcAssets" class="btn sm ghost" :disabled="running"
             @click="rvcAssets = ''; resetFailure(); saveOpts()">{{ t('恢复自动查找') }}</button>
           <span v-else class="muted small">{{ t('自动查找音色和推理包中的资源') }}</span>
-        </div>
-        <div v-if="advOpen" class="muted small">
-          {{ t('只选择可信的本地资源。目录内需有 hubert_base 文件夹，使用 RMVPE 时还需 rmvpe.pt。') }}
-        </div>
+            </div>
         <div class="cv-row" v-if="singerId">
           <span class="cv-label">{{ t('当前音色预设') }}</span>
           <button class="btn sm" :disabled="!profile || running" @click="storeProfile()">{{ storedProfile ? t('更新预设') : t('保存预设') }}</button>
@@ -895,56 +1215,22 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button class="btn sm ghost" :disabled="running" @click="useProfile(DEFAULT_PROFILE); saveOpts()">{{ t('恢复默认参数') }}</button>
         </div>
         <div v-if="!profile" role="alert" class="cv-err">{{ t('请检查音色参数，变调为正负 24 以内的整数，分块为 5 至 600 秒。') }}</div>
-        <CoverSegments v-if="audio" :key="sourceVersion" v-model="segments" :file-draft="!!draftPath || inProject" :audio="missingSource ? '' : (preVocals || audio)" @duration="sourceDuration = $event" :singers="singers"
-          :model="singerId" :transpose="Number(transpose)" :disabled="running" @preview="previewStart = $event" />
-        <div class="cv-err" role="alert" v-if="segmentError">{{ segmentError }}</div>
-      </div>
+          </div>
 
-      <div class="card" :inert="running">
-        <div class="card-title"><span class="dot"></span>{{ t('③ 输出与选项') }}</div>
-        <div class="cv-row">
-          <button class="btn sm" @click="pickDir"><Icon name="folder" :size="13" /> {{ t('输出目录') }}</button>
-          <span class="muted small cv-ellipsis">{{ outdir || t('未选择') }}</span>
-        </div>
-        <div class="cv-row">
-          <label class="cv-field">
-            <span class="cv-label">{{ t('名称') }}</span>
-            <input class="text-input" v-model="name" style="max-width:260px" :placeholder="t('成品文件名')" />
-          </label>
-          <small>{{ t('同名成品会自动编号，保留已有文件') }}</small>
-        </div>
-        <div class="cv-row">
-          <label class="cv-field">
-            <span class="cv-label">{{ t('设备') }}</span>
-            <select class="text-input" v-model="device" style="max-width:120px" @change="saveOpts">
-              <option value="auto">{{ t('自动') }}</option>
-              <option value="cuda">GPU</option>
-              <option value="cpu">CPU</option>
-            </select>
-          </label>
-          <label class="cv-field">
-            <span class="cv-label">{{ t('清晰度') }}</span>
-            <select class="text-input" v-model.number="clarityDb" style="max-width:100px" @change="saveOpts">
-              <option :value="0">{{ t('关') }}</option>
-              <option :value="1.5">+1.5 dB</option>
-              <option :value="2">+2 dB</option>
-              <option :value="2.5">+2.5 dB</option>
-              <option :value="3">+3 dB</option>
-            </select>
-          </label>
-        </div>
-        <label class="cv-check"><input type="checkbox" v-model="noResume" /> {{ t('不复用上次的中间结果（分离 / 变声全部重算）') }}</label>
-      </div>
+          <div v-show="step===2" class="cv-group">
+            <CoverSegments v-if="audio" ref="parts" :key="sourceVersion" v-model="segments" :file-draft="!!draftPath || inProject"
+              :audio="missingSource ? '' : (preVocals || audio)" :singers="singers" :model="singerId"
+              :transpose="pitchEnabled ? Number(transpose) : 0" :disabled="busy" :changed="changes.changed"
+              @duration="sourceDuration=$event" @preview="timeline?.mark($event)" :can-render="canRun" @render="tryPhrase" @suggestions="suggestions=$event" />
+            <span v-else class="muted small">{{t('请选择音频')}}</span>
+            <small v-if="segments.length" class="muted">{{t('分段之外保留原唱')}}</small>
+            <small v-else-if="audio" class="muted">{{t('在波形上拖选乐句')}}</small>
+          </div>
 
-      <div class="card">
-        <div class="card-title"><span class="dot"></span>{{ t('④ 试听与生成') }}</div>
-        <label class="cv-check"><input data-guide="cover-authorized" type="checkbox" v-model="authorized"
-          :disabled="!audio || running || !currentSinger?.ready || projectChanged" />
-          {{ t('我已获得所选音频和全部音色模型的使用授权。') }}
-        </label>
+          <div v-if="step===3" class="cv-group" :inert="busy">
+            <div class="cv-title"><Icon name="fx" :size="15"/>{{t('人声混音')}}</div>
         <div v-if="withBacking" class="cv-mixer" :inert="running" @change="saveOpts">
           <div class="cv-row">
-            <span class="cv-label">{{ t('人声混音') }}</span>
             <button class="btn sm" @click="mixPreset(0, false)">{{ t('无混响') }}</button>
             <button class="btn sm" @click="mixPreset(0.09, false)">{{ t('自然人声') }}</button>
             <button class="btn sm" @click="mixPreset(0.22, true)">{{ t('舞台空间') }}</button>
@@ -964,61 +1250,55 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <label class="cv-check"><input v-model="mix.doubling" type="checkbox" /> {{ t('人声加厚') }}</label>
           </div>
         </div>
-        <div class="cv-row">
-          <label class="cv-label">{{ t('试听起点（秒）') }}
-            <input v-model.number="previewStart" :disabled="running" type="number" min="0" max="86400" step="0.1" class="text-input cv-num" />
+            <div v-else-if="audio" class="cv-row">
+              <button class="btn sm" @click="pickBacking">{{t('配对伴奏')}}</button>
+              <span class="muted small">{{t('仅导出干声')}}</span>
+            </div>
+            <div v-if="withBacking" class="cv-row">
+          <label class="cv-field">
+            <span class="cv-label">{{ t('清晰度') }}</span>
+            <select class="text-input" v-model.number="clarityDb" style="max-width:100px" @change="saveOpts">
+              <option :value="0">{{ t('关') }}</option>
+              <option :value="1.5">+1.5 dB</option>
+              <option :value="2">+2 dB</option>
+              <option :value="2.5">+2.5 dB</option>
+              <option :value="3">+3 dB</option>
+            </select>
           </label>
-          <button class="btn" :disabled="!canRun || !preview" @click="startCover(true)">{{ t('生成试听') }}</button>
-          <small v-if="preview" class="muted">
-            {{ preview.known ? previewStart.toFixed(2) + ' – ' + preview.end.toFixed(2) + ' s' : t('最长 15 秒') }}
-            · {{ t('片段单独保存，不覆盖整曲缓存') }}
-          </small>
-          <small v-else role="alert">{{ t('请填写有效起点，结尾至少保留 0.1 秒') }}</small>
         </div>
-        <div class="cv-row">
-          <button class="btn primary" data-guide="cover-run" :disabled="!canRun" @click="startCover()">
-            <Icon name="play2" :size="14" /> {{ t('开始翻唱') }}
-          </button>
-          <button class="btn danger" v-if="running" :disabled="canceling || !jobId" @click="cancel">{{ canceling ? t('正在取消') : t('取消') }}</button>
-          <span class="muted small">{{ stage }}</span>
-        </div>
-        <div class="cv-bar" role="progressbar" :aria-label="stage || t('翻唱')" :aria-valuenow="Math.round(percent)"><i :style="{ transform: 'scaleX(' + ((Math.max(0, Math.min(100, percent))) / 100) + ')' }"></i></div>
-        <div v-if="errorText" class="cv-err" role="alert">
-          {{ errorText }}
-          <div class="cv-row" v-if="!running">
-            <button v-if="/hubert|rmvpe|contentvec/i.test(error)" class="btn sm"
-              @click="chooseRvcAssets">{{ t('推理资源目录') }}</button>
-            <template v-else-if="issue === 'MODEL_MISSING'">
-              <button class="btn sm" @click="load()">{{ t('刷新模型列表') }}</button>
-              <button class="btn sm ghost" @click="gotoModels">{{ t('去模型管理') }}</button>
-            </template>
-            <button v-if="f0Method === 'rmvpe' && /rmvpe/i.test(error)" class="btn sm"
-              @click="f0Method = 'pm'; resetFailure()">{{ t('改用 PM') }}</button>
-            <button v-if="issue === 'GPU_MEMORY' && device !== 'cpu'" class="btn sm"
-              @click="device = 'cpu'; resetFailure()">{{ t('改用 CPU') }}</button>
           </div>
-        </div>
-        <LogPanel v-if="logs.length" :title="t('运行日志')" :lines="logs" @clear="logs = []" />
-      </div>
 
-      <div v-if="result && result.out" class="card">
-        <div class="card-title"><span class="dot"></span>{{ t('⑤ 结果对比') }}</div>
-        <div v-if="takes.full && takes.preview" class="cv-row choice-row" role="group" :aria-label="t('切换结果')">
-          <span class="cv-label">{{ t('生成版本') }}</span>
-          <button v-for="key in ['full', 'preview']" :key="key" class="btn sm"
-            :aria-pressed="takes.selected === key"
-            @click="selectedOutput = ''; takes.selected = key">
-            {{ key === 'full' ? t('整曲') : t('试听片段') }}
-          </button>
-        </div>
-        <label v-if="history.length > 1" class="cv-row">
-          <span class="cv-label">{{ t('历史版本') }}</span>
-          <select class="text-input" v-model="selectedOutput">
-            <option v-for="(item, i) in history" :key="item.out" :value="i ? item.out : ''">
-              {{ item.missing?.length ? t('需重新关联') : '' }} #{{ history.length - i }} · {{ item.out.split(/[\\/]/).pop() }}
-            </option>
-          </select>
-        </label>
+          <section v-if="step===1 || step===3" class="cv-faders" :inert="busy">
+            <label>{{t('变声比例')}} <b>{{Math.round(voiceMix*100)}}%</b>
+              <input v-model.number="voiceMix" type="range" min="0" max="1" step=".01" @change="saveOpts"/>
+            </label>
+          </section>
+          <section v-if="step===1 || step===2" :inert="busy">
+            <div class="cv-pair">
+              <label class="cv-field">{{t('试听起点（秒）')}}
+                <input v-model.number="previewStart" @change="setRange" type="number" min="0" max="86400" step=".01" class="text-input"/>
+              </label>
+              <label class="cv-field">{{t('试听时长（秒）')}}
+                <input v-model.number="previewSeconds" @change="setRange" type="number" min=".1" max="15" step=".01" class="text-input"/>
+              </label>
+            </div>
+            <small v-if="!canPreview" role="alert">{{preview?t('试听范围与翻唱分段没有交集'):t('请检查试听起点和时长')}}</small>
+          </section>
+          <section :inert="busy">
+            <div class="cv-row">
+          <label class="cv-field">
+            <span class="cv-label">{{ t('设备') }}</span>
+            <select class="text-input" v-model="device" style="max-width:120px" @change="saveOpts">
+              <option value="auto">{{ t('自动') }}</option>
+              <option value="cuda">GPU</option>
+              <option value="cpu">CPU</option>
+            </select>
+          </label>
+              <label class="cv-check"><input type="checkbox" v-model="noResume"/>{{t('全部重算')}}</label>
+            </div>
+          </section>
+          <section v-if="result?.out">
+            <div class="cv-title"><Icon name="export" :size="15"/>{{takes.selected==='preview'?t('试听片段'):t('成品')}}</div>
         <p v-if="obsolete" role="alert" class="cv-err">{{ t('来源已变化，此版本已过期。') }}</p>
         <div v-if="latest.missing?.length" role="alert" class="cv-err">
           {{ t('此版本的音频缺失或已被替换。') }}
@@ -1027,8 +1307,12 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <span class="cv-ellipsis" :title="latest[slot]">{{ latest[slot] }}</span>
           </div>
         </div>
-        <CoverCompare v-if="comparison.out" :key="latest.out + obsolete + (latest.missing || []).join(',')"
-          :result="comparison" :previous="previous" @compare-previous="comparingPrevious = $event" />
+            <div class="file-list">
+              <button v-for="file in outputFiles" :key="file.id" class="file-row" :title="result[file.id]"
+                :disabled="result.missing?.includes(file.id)" @click="reveal(result[file.id])">
+                <b>{{file.name}}</b><span class="cv-ellipsis">{{baseName(result[file.id])}}</span><Icon name="folder" :size="13"/>
+              </button>
+            </div>
         <div v-if="result.info?.segments" class="cv-row muted small">
           <span>{{ t('分段缓存命中') }} {{ result.info.cached }} / {{ result.info.renders }}</span>
           <span v-if="result.info.voice_loads != null">{{ t('音色加载次数') }} {{ result.info.voice_loads }}</span>
@@ -1039,10 +1323,8 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button v-if="result.dry && result.dry !== result.out" class="btn sm" :disabled="obsolete || running || result.missing?.includes('dry')" @click="returnToProject('dry')">{{ t('干声加入调教工程') }}</button>
           <button class="btn sm" v-if="result.instrumental" :disabled="obsolete || running || result.missing?.includes('instrumental')" @click="returnToProject('instrumental')">{{ t('伴奏加入调教工程') }}</button>
         </div>
-        <div class="cv-row"><span class="cv-label">{{ takes.selected === 'preview' ? t('试听片段') : t('成品') }}</span><span class="cv-ellipsis">{{ result.out }}</span>
-          <button class="btn sm" :disabled="result.missing?.includes('out')" @click="openPath(String(result.out).replace(/[^\\/]*$/, ''))">{{ t('打开文件夹') }}</button></div>
-        <div class="cv-row" v-if="result.dry && result.dry !== result.out"><span class="cv-label">{{ t('干声') }}</span><span class="cv-ellipsis">{{ result.dry }}</span></div>
-        <div class="cv-row" v-if="result.readme"><span class="cv-label">{{ t('说明') }}</span><span class="cv-ellipsis">{{ result.readme }}</span></div>
+            <details class="small">
+              <summary>{{t('生成详情')}}</summary>
         <div class="cv-row" v-if="result.info?.ceiling_db != null">
           <span class="cv-label">{{ t('成品电平') }}</span>
           <span>{{ t('采样峰值') }} {{ result.info.peak_dbfs ?? '−∞' }} dBFS · RMS {{ result.info.rms_dbfs ?? '−∞' }} dBFS</span>
@@ -1072,35 +1354,171 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             </span>
           </span>
         </div>
+            </details>
+          </section>
+        </aside>
       </div>
+
+      <footer class="cv-footer">
+        <div v-if="running" class="cv-row cv-progress">
+          <b class="cv-task">{{taskType}} · {{elapsed}}</b>
+          <span class="cv-ellipsis small" role="status">{{stage || t('准备推理')}}</span>
+        <div class="cv-bar" role="progressbar" :aria-label="stage || t('翻唱')" :aria-valuenow="Math.round(percent)"><i :style="{ transform: 'scaleX(' + ((Math.max(0, Math.min(100, percent))) / 100) + ')' }"></i></div>
+          <b>{{Math.round(percent)}}%</b>
+          <button class="btn danger" v-if="running" :disabled="canceling || !jobId" @click="cancel">{{ canceling ? t('正在取消') : t('取消') }}</button>
+        </div>
+        <div v-if="errorText" class="cv-err" role="alert">
+          {{ errorText }}
+          <div class="cv-row" v-if="!running">
+            <button v-if="/hubert|rmvpe|contentvec/i.test(error)" class="btn sm"
+              @click="chooseRvcAssets">{{ t('推理资源目录') }}</button>
+            <template v-else-if="issue === 'MODEL_MISSING'">
+              <button class="btn sm" @click="load()">{{ t('刷新模型列表') }}</button>
+              <button class="btn sm ghost" @click="gotoModels">{{ t('去模型管理') }}</button>
+            </template>
+            <button v-if="f0Method === 'rmvpe' && /rmvpe/i.test(error)" class="btn sm"
+              @click="f0Method = 'pm'; resetFailure()">{{ t('改用 PM') }}</button>
+            <button v-if="issue === 'GPU_MEMORY' && device !== 'cpu'" class="btn sm"
+              @click="device = 'cpu'; resetFailure()">{{ t('改用 CPU') }}</button>
+          </div>
+        </div>
+        <div v-if="!running" class="cv-row cv-actions">
+        <label class="cv-check"><input data-guide="cover-authorized" type="checkbox" v-model="authorized"
+          :disabled="!audio || busy || !currentSinger?.ready || projectChanged" />
+          {{ t('我已获得所选音频和全部音色模型的使用授权。') }}
+        </label>
+          <span class="small cv-status" role="status">{{pending || stage}}</span>
+          <button v-if="lastAction && (error || stage===t('已取消'))" class="btn sm" :disabled="!canRetry" @click="retry">{{t('重试')}}</button>
+          <button class="btn" :disabled="busy || !canRun || !canPreview" @click="startCover(true)">{{t('试听一句')}}</button>
+          <button class="btn primary" data-guide="cover-run" :disabled="busy || !canRun" @click="startCover()">
+            <Icon name="export" :size="14" /> {{segments.length && takes.full && !noResume ? t('更新并导出') :
+              withBacking ? t('翻唱并导出混音与干声') : t('翻唱并导出干声')}}
+          </button>
+        </div>
+        <LogPanel v-if="logs.length" :title="t('运行日志')" :lines="logs" @clear="logs = []" />
+      </footer>
     </template>
   </div>
 </template>
 
 <style scoped>
-.cv-wrap { display: flex; flex-direction: column; gap: var(--sp-4); }
-.cv-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-top: 8px; }
-.cv-label { font-size: var(--fs-sm); color: var(--stone); flex: none; }
-.cv-project { margin-top: var(--sp-2); padding: 0 var(--sp-3) var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); }
-.cv-project select { max-width: min(100%, 36ch); }
-.cv-draft { margin-bottom: var(--sp-1); }
-.cv-dirty { color: var(--accent); font-weight: 600; }
-.cv-draft .btn { max-width: 100%; white-space: normal; }
-.cv-row > select.text-input { width: min(100%, 420px); }
-.cv-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: min(60ch, 100%); }
-.cv-num { max-width: 92px; }
-.cv-mixer { margin-bottom: 12px; padding: 8px 12px 14px; border: 1px solid var(--hairline); border-radius: var(--r-md); }
-.cv-faders { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); align-items: center; gap: var(--sp-4); }
-.cv-faders label { font-size: var(--fs-sm); }
-.cv-faders b { float: right; font-variant-numeric: tabular-nums; }
-.cv-faders input[type=range] { display: block; width: 100%; margin: 8px 0 0; }
-.cv-adv { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--hairline); }
-.cv-adv-grid { display: flex; gap: var(--sp-3); flex-wrap: wrap; margin-top: var(--sp-2); }
-.cv-field { display: flex; max-width: 100%; align-items: center; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--steel); }
-.cv-field > .text-input { min-width: 0; }
-.cv-check { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--steel); margin-top: 10px; }
-.cv-bar { height: 8px; border-radius: var(--r-sm); background: var(--surface-soft); overflow: hidden; margin-top: 10px; }
-.cv-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--brand-blue, var(--t-info)), var(--t-info)); transform-origin: left; transition: transform var(--motion-base) var(--ease-out); }
-.cv-err { margin-top: 10px; font-size: var(--fs-sm); color: var(--error); white-space: pre-wrap; }
-/* 运行日志改用通用 LogPanel 组件（自动滚底 / 完整弹窗 / 一键复制），不再本地渲染 */
+.cv-wrap.page {
+  display:flex; flex-direction:column; min-width:0; min-height:0; max-width:none; width:100%; flex:1 1 0;
+  padding:var(--sp-3); gap:var(--sp-2); container:cover / inline-size; font-size:var(--fs-md);
+}
+.cv-head,.cv-nav,.cv-row,.cv-title,.cv-versions,.cv-check,.file-row,.cv-nav button { display:flex; align-items:center; gap:var(--sp-2); min-width:0; }
+.cv-head { justify-content:space-between; }
+.cv-head .cv-panel-switch { display:none; }
+.cv-nav { flex:none; gap:2px; padding:3px; background:var(--surface-soft); border-radius:var(--r-lg); }
+.cv-nav button {
+  padding:6px 11px; font-weight:600; font-size:var(--fs-sm); color:var(--text2);
+  background:none; cursor:pointer; border-radius:var(--r-md); white-space:nowrap;
+}
+.cv-nav b { display:grid; place-items:center; width:18px; height:18px; font-size:var(--fs-xs); border-radius:50%; background:var(--canvas); color:var(--text2); }
+.cv-nav button:hover { background:var(--canvas); }
+.cv-nav [aria-current="step"] { background:var(--canvas); color:var(--accent); box-shadow:0 1px 4px var(--hairline); }
+.cv-nav [aria-current="step"] b { background:var(--accent); color:var(--canvas); }
+.cv-row { flex-wrap:wrap; }
+.cv-draft { flex-wrap:nowrap; justify-content:flex-end; }
+.cv-draft .cv-ellipsis { color:var(--text2); }
+.cv-grid { flex:1 0 382px; min-height:0; display:grid; gap:var(--sp-2); grid-template-columns:clamp(189px,19%,275px) minmax(305px,1fr) clamp(230px,23%,325px); grid-template-rows:minmax(0,1fr); }
+.cv-rail,.cv-center,.cv-footer { border:1px solid var(--hairline); border-radius:var(--r-lg); background:var(--canvas); min-width:0; padding:var(--sp-3); }
+.cv-rail,.cv-center { overflow:auto; min-height:0; scrollbar-width:thin; }
+.cv-rail { overflow-anchor:none; }
+.cv-center { display:flex; flex-direction:column; gap:var(--sp-2); }
+.cv-rail section,.cv-group,.cv-mixer,.cv-field,.cv-faders,.cv-footer { display:flex; flex-direction:column; gap:var(--sp-2); min-width:0; }
+.cv-rail>:not(:first-child) { border-top:1px solid var(--hairline); padding-top:var(--sp-3); margin-top:var(--sp-3); }
+.cv-title { font-size:var(--fs-md); font-weight:600; }
+.cv-title :deep(svg) { color:var(--accent); }
+.cv-title small { color:var(--text2); font-weight:500; }
+.cv-title .btn { margin-left:auto; padding:4px; }
+.cv-rail,.cv-versions,.cv-field,.cv-check { font-size:var(--fs-sm); }
+.cv-rail .text-input,.cv-versions .text-input { padding:5px 7px; min-height:30px; min-width:0; width:100%; font-size:var(--fs-sm); }
+.cv-rail .btn,.cv-versions .btn,.cv-head .btn { font-size:var(--fs-sm); padding:5px 8px; max-width:100%; }
+.cv-rail .btn { white-space:normal; }
+.cv-rail details>summary { cursor:pointer; color:var(--text2); }
+.cv-rail details[open]>summary { margin-bottom:var(--sp-2); }
+.cv-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2); }
+.cv-pair .btn { padding:8px 4px; }
+.cv-path { justify-content:start; }
+.cv-field { gap:var(--sp-1); }
+.cv-row>.cv-field { flex:1 1 90px; }
+.cv-adv-grid { display:grid; gap:var(--sp-2); margin-top:var(--sp-2); }
+.cv-adv-grid .cv-field { flex-direction:row; align-items:center; justify-content:space-between; }
+.cv-adv-grid .text-input { width:40%; }
+.cv-faders label:not(.cv-check) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px; }
+.cv-faders b { font-variant-numeric:tabular-nums; font-weight:500; }
+.cv-faders input[type=range] { grid-column:1/-1; width:100%; margin:0; }
+.cv-wrap input { accent-color:var(--accent); }
+.cv-check { gap:var(--sp-1); }
+.cv-check input { margin:0; }
+.file-list { display:grid; gap:var(--sp-1); }
+.file-row { color:var(--ink); padding:6px; border-radius:var(--r-md); background:var(--surface-soft); cursor:pointer; font-size:var(--fs-sm); }
+.file-row:hover,.choice-row [aria-pressed=true] { background:var(--accent-dim); color:var(--accent); border-color:transparent; }
+.file-row :deep(svg) { flex:none; color:var(--text2); }
+.file-row b { flex:none; font-weight:500; }
+.file-row span { flex:1; text-align:left; }
+.cv-versions { flex-wrap:wrap; gap:var(--sp-1); }
+.cv-versions label { flex:1 1 155px; flex-wrap:nowrap; }
+.cv-versions .text-input { flex:1; }
+.cv-versions>.btn { margin-left:auto; }
+.cv-ellipsis { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.cv-err,.file-row.missing { color:var(--danger); font-size:var(--fs-sm); overflow-wrap:anywhere; }
+.cv-footer { flex:none; padding:var(--sp-2) var(--sp-3); max-height:30vh; overflow:auto; }
+.cv-footer .cv-actions,.cv-footer .cv-progress { flex-wrap:nowrap; }
+.cv-status { color:var(--text2); flex:1; min-width:0; overflow-wrap:anywhere; }
+.cv-progress span { max-width:50%; }
+.cv-task { flex:none; color:var(--accent); font-variant-numeric:tabular-nums; }
+.cv-ref { max-width:150px; font-size:var(--fs-sm); padding:4px 8px; }
+.cv-ref[aria-pressed=true] { background:var(--accent-dim); color:var(--accent); }
+.cv-progress b { font-size:var(--fs-sm); }
+.cv-bar { flex:1; border-radius:var(--r-sm); height:6px; overflow:hidden; background:var(--surface-soft); }
+.cv-bar i { display:block; width:100%; height:100%; background:var(--accent); transform-origin:left; transition:transform var(--motion-base); }
+@container cover (max-width:970px) {
+  .cv-grid { grid-template-columns:184px minmax(0,1fr) 218px; }
+  .cv-nav button { padding:5px 7px; gap:var(--sp-1); }
+  .cv-draft .cv-ellipsis { display:none; }
+  .cv-rail,.cv-center { padding:var(--sp-2); }
+  .cv-footer .cv-actions { flex-wrap:wrap; }
+  .cv-versions .cv-label { display:none; }
+}
+@container cover (max-width:795px) {
+  .cv-nav { flex:0 1 auto; }
+  .cv-nav span { overflow:hidden; text-overflow:ellipsis; }
+  .cv-nav b,.cv-head .cv-panel-switch,.cv-draft { flex:none; }
+  .cv-head .cv-panel-switch { display:inline-flex; margin-left:auto; }
+  .cv-draft .btn span { display:none; }
+  .cv-grid { grid-template-columns:minmax(0,1fr) minmax(200px,33%); }
+  .cv-center { grid-area:1/1; }
+  .cv-rail { grid-area:1/2; }
+  .assets-open .cv-inspector,.cv-grid:not(.assets-open) .cv-assets { display:none; }
+  .cv-actions .btn { padding-inline:var(--sp-2); font-size:var(--fs-sm); }
+  .cv-footer .cv-actions { flex-wrap:nowrap; }
+  .cv-actions .cv-check { flex:0 1 auto; min-width:96px; }
+  .cv-actions .cv-check input { flex:none; }
+  .cv-versions .cv-ellipsis { flex:1; }
+  .cv-status { flex:1 0 76px; }
+  .cv-status:empty { flex-basis:0; }
+}
+@container cover (max-width:710px) {
+  .cv-nav b { display:none; }
+}
+@container cover (max-width:575px) {
+  .cv-head,.cv-footer .cv-actions { flex-wrap:wrap; }
+  .cv-nav { display:grid; grid-template-columns:1fr 1fr; width:100%; }
+  .cv-grid { display:flex; flex-direction:column; flex-basis:auto; }
+  .cv-rail { min-height:auto; max-height:none; order:1; }
+  .cv-center { flex:1 0 360px; }
+  .cv-status { order:3; flex-basis:100%; }
+}
+@media (max-height:760px) {
+  .cv-wrap.page { padding-block:var(--sp-1); gap:var(--sp-1); }
+  .cv-grid { flex-basis:280px; }
+  .cv-center { padding:var(--sp-1); gap:var(--sp-1); }
+  .cv-footer { padding:var(--sp-1) var(--sp-2); }
+  .cv-versions .btn { padding-block:var(--sp-1); }
+  @container cover (max-width:575px) {
+    .cv-grid { flex-basis:auto; }
+  }
+}
 </style>

@@ -84,6 +84,19 @@ class UPhoneme:
 
 # ---------------------------------------------------------------- ProcessWord
 
+def group_extensions(notes: Sequence) -> List[List]:
+    """一个发音可跨多个音符。只接续紧邻的 +，保留各音符的音高、时间及顺序。"""
+    groups = []
+    for note in notes:
+        if groups and str(note.lyric or '').startswith('+'):
+            prev = groups[-1][-1]
+            if prev.position + prev.duration == note.position:
+                groups[-1].append(note)
+                continue
+        groups.append([note])
+    return groups
+
+
 def process_word(notes: Sequence, symbols: Sequence[str],
                  g2p, speaker_at) -> List[PhonemesPerNote]:
     """对应 `ProcessWord`（:262-304）—— 把一个字的音素分配到它的各个音符上。
@@ -110,6 +123,10 @@ def process_word(notes: Sequence, symbols: Sequence[str],
     non_ext = [n for n in notes
                if not (str(getattr(n, 'lyric', '')).startswith('+~')
                        or str(getattr(n, 'lyric', '')).startswith('+*'))]
+    if not non_ext:
+        # A dangling extension still needs a timing anchor for its placeholder
+        # pause. It cannot inherit a vowel across a gap or drop the next word.
+        non_ext = [notes[0]]
 
     is_start = [False] * len(ds_ph)
     if not any(is_vowel):
@@ -251,7 +268,7 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
     last_note = notes[-1][-1]
     end_tick = last_note.position + last_note.duration   # :358
 
-    # ---- phrasePhonemes（n+2 组）: :359-393
+    # ---- phrasePhonemes（各字的发音组及首尾边界）: :359-393
     pp: List[PhonemesPerNote] = [
         PhonemesPerNote(-1, notes[0][0].tone, [DsPhoneme('SP')])]
     note_ph_index: List[int] = [1]                       # :362 ★ 初值是 1（0 是 SP）
@@ -281,6 +298,10 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
             word_found.append(True)
         # 空值由 phone_tensor_for 按本次渲染的说话人补齐。避免跨轨道共享选择。
         wps = process_word(word, symbols, g2p, lambda n, i: getattr(n, 'speaker', ''))
+        # 普通 + 可承接复合词的下一个元音；+~ 和 +* 只延长时值。
+        if not 1 <= len(wps) - 1 <= len(word):
+            raise RenderError('phrasePhonemes 结构异常：%d 个音符对应 %d 组'
+                              % (len(word), len(wps) - 1))
         pp[-1].phonemes.extend(wps[0].phonemes)           # :385 首辅音并入上一组
         pp.extend(wps[1:])                                # :386
         note_ph_index.append(note_ph_index[-1]
@@ -289,10 +310,6 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
     # ★ :391-393 padding 只在这里减一次（作用在 pp[0]）
     pp[0].position = axis.ms_pos_to_tick_pos(
         axis.tick_pos_to_ms_pos(pp[1].position) - PADDING_MS)
-    if len(pp) != len(notes) + 2:                        # 自检：:359 的结构约定
-        raise RenderError('phrasePhonemes 结构异常：期望 %d 组，实际 %d'
-                          % (len(notes) + 2, len(pp)))
-
     # ---- linguistic: :394-443
     tokens = [tokens_map[p.symbol] for n in pp for p in n.phonemes]  # :396-398
     # ★ 多语声库的语言 id（与 tokens **同序等长**）：取符号的语言前缀，查 dsdur 的语言表
@@ -316,7 +333,8 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
     #   由 run_session 按模型签名决定加不加 —— 单说话人声库这里什么都不会发生。
     _spk_names = [p.speaker for n in pp for p in n.phonemes]
     outs = run_session(singer.model('dur'), dur_feeds, providers, 'dsdur dur',
-                       spk_factory=lambda: phone_tensor_for(singer, _spk_names))
+                       spk_factory=lambda: phone_tensor_for(singer, _spk_names),
+                       word_timing=feeds)
     duration_frames = [float(x) for x in outs[0].reshape(-1)]
 
     # ---- 对齐: :476-496
@@ -349,8 +367,32 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
                          index=ph - note_ph_index[wi])
             u._note_end_tick = word[-1].position + word[-1].duration
             result.append(u)
+    offsets = {n[0]._app_index: n[0]._app_offsets_ms for n in notes
+               if n and getattr(n[0], '_app_offsets_ms', None)}
+    if offsets:
+        _apply_offsets(result, offsets, axis)
     _finalize_durations(result, axis)
     return result
+
+
+def _apply_offsets(phones, offsets, axis):
+    """Apply explicit millisecond edits in score order, before cutting durations."""
+    for i, phone in enumerate(phones):
+        delta = offsets.get(phone._app_index, {}).get(phone.index, 0)
+        if not delta:
+            continue
+        target = axis.ms_pos_to_tick_pos(axis.tick_pos_to_ms_pos(phone.position) + delta)
+        # Keep at least one tick for each neighbour, including the next
+        # consonant which can start before the written note boundary.
+        last = phone._note_end_tick - 1
+        if i + 1 < len(phones):
+            last = min(last, phones[i + 1].position - 1)
+        if i:
+            first = phones[i - 1].position + 1
+            if first > last:
+                continue
+            target = max(first, target)
+        phone.position = min(last, target)
 
 
 def _i64_2d(values: Sequence[int]):

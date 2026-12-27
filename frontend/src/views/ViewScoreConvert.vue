@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onActivated } from 'vue';
+import { onActivated, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { takeConversion } from '../core/format-handoff.js';
 import { CHART_RAMP } from '../core/palette.js';
 // ============================================================
@@ -18,6 +19,7 @@ import { CHART_RAMP } from '../core/palette.js';
 //   识谱不可能 100% 准，用户得能一眼看出哪里错了，再导入编辑器手工修。
 import { ref, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
 import ScorePageDesk from '../components/creation/ScorePageDesk.vue';
+import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
@@ -91,16 +93,6 @@ const omrComponents = computed(() => {
   ];
 });
 const omrMissing = computed(() => omrComponents.value.filter((x: any) => !x.on).length);
-async function installOmr() {
-  if (omrBusy.value) return;
-  omrBusy.value = true; omrText.value = t('准备下载…');
-  try {
-    const r = await bridge().omrEngine.install();
-    if (r && r.ok && r.installed) { app.toast(t('识谱引擎已安装'), 'ok'); omrEngine.value = r; }
-    else { app.toast(t('安装失败：') + String((r && r.error) || ''), 'warn'); }
-  } catch (e: any) { app.toast(t('安装失败：') + String((e && e.message) || e), 'warn'); }
-  finally { omrBusy.value = false; omrText.value = ''; }
-}
 const dropOn = ref(false);                  // 拖拽悬停高亮
 const ovIndex = ref(0);
 const progress = ref(0);
@@ -111,8 +103,8 @@ const kind = ref('');
 // ★ 拍号/速度默认「自动」：谱面自己写的优先，用户填了才覆盖。
 //   以前这两个控件在 Audiveris 路径上根本传不到引擎（只用于经典后端），
 //   也就是「做了但没作用」—— 现在 --beats auto / --tempo auto 是真读的。
-const beats = ref('auto');            // auto | 2 | 3 | 4 | 6
-const beatType = ref(4);              // 4 | 8
+const beats = ref('auto');
+const beatType = ref(4);
 const autoTempo = ref(true);
 const tempo = ref(120);
 // 预处理与后处理参数（真接到引擎：--upscale / --thicken / --quantize / --min-note-ms / --dedupe）
@@ -140,9 +132,6 @@ async function loadOcrLangs() {
     ocrLangs.value = ((r && r.installed) || []).map((x: any) => String(x.code));
   } catch (e) { ocrLangs.value = []; }
 }
-/** 跳到资源中心的**资源管理**页签 —— 识谱引擎 / OCR 语言包 / 超分辨率组件都在那里。
- *  ★ 不能只 setView('resources')：那样同步出来的 hash 是 #/resources（不带 tab），
- *    ViewResources 会默认落在「模型管理」，用户在那儿根本看不到识谱引擎（实测反馈）。 */
 /** 在变谱页直接下载组件，不再要求用户跳到资源中心。 */
 async function installOne(id: string) {
   const b = bridge();
@@ -191,10 +180,47 @@ async function refreshOmrComponents() {
 /** 识别模型 = 后端（Audiveris / 内置）+ 内置后端的模式。
  *  图片与 PDF 才有模型可选；MusicXML / MIDI 是直通或精确解析，不经过识谱。 */
 const model = ref('auto');
+// Consume the resource card selection once. A cached editor can receive the
+// same link again, but a normal return must preserve the user's last edit.
+const route = useRoute(), router = useRouter();
+watch(() => route?.path === '/transcode' && route.query.tab === 'score' ? route.query.engine : null, engine => {
+  if (typeof engine !== 'string' || !['classical','audiveris','homr','notelia'].includes(engine)) return;
+  if (!busy.value) model.value = engine;
+  const query = { ...route.query };
+  delete query.engine;
+  void router.replace({ path:route.path, query, hash:route.hash });
+}, { immediate:true });
+const noteliaReady = ref(false);
+const noteliaBusy = ref(false);
+const lineMargin = ref(1.6);
+const lineTranspose = ref(0);
+async function refreshNotelia() {
+  try {
+    const rows = await bridge()?.modelList?.();
+    noteliaReady.value = !!rows?.find((m: any) => m.id === 'notelia')?.exists;
+  } catch { noteliaReady.value = false; }
+}
+async function installNotelia() {
+  if (noteliaBusy.value || noteliaReady.value) return;
+  noteliaBusy.value = true;
+  try {
+    const result = await bridge().modelDownload('notelia', 'huggingface');
+    await refreshNotelia();
+    if (noteliaReady.value) app.toast(t('组件已安装'), 'ok');
+    else if (!result?.canceled) app.toast(t('组件下载失败：') + (result?.error || 'NOTELIA'), 'warn');
+  } catch (e: any) { app.toast(t('组件下载失败：') + String(e.message || e), 'warn'); }
+  finally { noteliaBusy.value = false; }
+}
+function setMeter(meter: string) {
+  const [num, den] = meter.split('/');
+  beats.value = num;
+  beatType.value = Number(den) || 4;
+}
 const MODELS = [
   { id: 'auto', name: '自动', sub: '有增强引擎就用它，没有就内置识谱', need: false },
   { id: 'audiveris', name: 'Audiveris 增强', sub: '印刷谱首选：小节结构与变化音更准', need: true },
   { id: 'homr', name: 'homr（AI 识谱）', sub: '扫描件 / 拍照首选：神经网络整页识谱', needHomr: true },
+  { id: 'notelia', name: 'NOTELIA', sub: '单声部 · 逐行识谱', need: false },
   { id: 'classical', name: '内置识谱 · 通用', sub: '离线可用，不装任何东西也能跑', need: false },
   { id: 'piano', name: '内置识谱 · 钢琴谱', sub: '按大谱表分组，适合单乐器钢琴谱', need: false },
   { id: 'melody', name: '内置识谱 · 单旋律', sub: '只抽主旋律，适合单声部曲谱', need: false },
@@ -204,6 +230,9 @@ function modelArgs() {
   const id = model.value;
   if (id === 'audiveris') return { backend: 'audiveris', mode: 'auto' };
   if (id === 'homr') return { backend: 'homr', mode: 'auto' };
+  if (id === 'notelia') return { backend: id, mode: 'melody',
+    lineMargin: Math.max(.8, Math.min(2.5, Number(lineMargin.value) || 1.6)),
+    lineTranspose: Math.max(-24, Math.min(24, Math.round(Number(lineTranspose.value) || 0))) };
   if (id === 'classical') return { backend: 'classical', mode: 'auto' };
   if (id === 'piano') return { backend: 'classical', mode: 'piano' };
   if (id === 'melody') return { backend: 'classical', mode: 'melody' };
@@ -220,11 +249,13 @@ const SCENES = [
 ];
 function applyScene(s: any) {
   const v = s.set || {};
-  if (v.model) model.value = v.model;
+  if (s.id === 'scan' && homrEngine.value?.ready) model.value = 'homr';
+  else if (omrEngine.value?.installed) model.value = v.model;
+  else model.value = s.id === 'single' ? 'piano' : 'auto';
   if (v.upscale !== undefined) upscale.value = v.upscale;
   if (v.thicken !== undefined) thicken.value = !!v.thicken;
   if (v.prep) prep.value = v.prep;
-  if (v.sr) sr.value = v.sr;
+  sr.value = v.sr || 'off';
   if (v.quantize) quantize.value = v.quantize;
   if (v.dedupe !== undefined) dedupe.value = !!v.dedupe;
   app.toast(t('已套用：') + t(s.name), 'ok');
@@ -488,6 +519,7 @@ const isRaster = computed(() => kind.value === 'raster' || kind.value === 'pdf')
 const engineName = computed(() => {
   const b = String((info.value && (info.value.backend || info.value.engine)) || '');
   if (b === 'audiveris') return 'Audiveris';
+  if (b === 'notelia') return 'NOTELIA';
   if (b === 'homr') return 'homr (AI)';
   if (b === 'classical') return t('内置识谱');
   return b || '—';
@@ -617,7 +649,13 @@ async function saveAs() {
   } catch (e: any) { app.toast(t('保存失败') + '：' + String((e && e.message) || e), 'warn'); }
 }
 
+let firstActivation = true;
 onActivated(() => {
+  if (!firstActivation) {
+    void refreshOmrComponents();
+    void refreshNotelia();
+  }
+  firstActivation = false;
   if (busy.value) return;
   const batch = takeConversion('score');
   if (batch?.length) void convert(batch);
@@ -625,6 +663,7 @@ onActivated(() => {
 onMounted(() => {
   const b = bridge();
   refreshOmr();
+  void refreshNotelia();
   loadOcrLangs();
   if (b && b.omrEngine && typeof b.omrEngine.onProgress === 'function') {
     offOmr = b.omrEngine.onProgress((p: any) => { if (p && p.text) omrText.value = String(p.text) + (p.percent ? ' ' + p.percent + '%' : ''); });
@@ -646,14 +685,13 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       <div class="page-ic"><Icon name="scan" :size="20" /></div>
       <div class="grow">
         <div class="page-title">{{ t('识谱') }}</div>
-        <div class="page-sub">{{ t('谱面 → MIDI · 光学识谱 + MusicXML 精确解析 · 离线完成') }}</div>
+        <div class="page-sub">{{ t(curModel.name) }} · MIDI / MusicXML</div>
+        <select class="select-input sc-quick-model" :aria-label="t('识别模型')" v-model="model" :disabled="busy">
+          <option v-for="m in MODELS" :key="m.id" :value="m.id">{{ t(m.name) }}</option>
+        </select>
       </div>
-      <span class="tag" :class="{ 'warn-tag': !!(omrEngine && !omrEngine.installed) }">
-        {{ omrEngine && omrEngine.installed ? t('识谱增强引擎已就绪') : t('内置识谱（离线）') }}
-      </span>
-      <button v-if="omrEngine && !omrEngine.installed" class="btn sm" :disabled="omrBusy" @click="installOmr">
-        <Icon name="download" :size="13" /> {{ omrBusy ? t('安装中…') : t('安装识谱引擎') }}
-      </button>
+      <span v-if="omrBusy" class="tag">{{ omrText }}</span>
+      <span v-else class="tag">{{ t('多选 / 拖拽 / PDF 按页识别') }}</span>
     </div>
 
     <div class="sc-row" v-if="directResults.length>1">
@@ -667,10 +705,10 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
     <div class="card sc-card sc-in" :class="{ 'sc-drop-on': dropOn }"
          @dragenter.prevent="dropOn = true" @dragover.prevent="dropOn = true"
          @dragleave="dropOn = false" @drop="onDrop">
-      <div class="sc-dropzone" :class="{ over: dropOn }" @click="pick">
+      <div v-if="!files.length" class="sc-dropzone" :class="{ over: dropOn }" @click="pick">
         <div class="sc-dz-ic"><Icon name="scan" :size="26" /></div>
         <div class="sc-dz-tx">
-          <b>{{ dropOn ? t('释放以上传') : t('拖入谱面 / 点击选择') }}</b>
+          <b>{{ dropOn ? t('释放以导入') : t('拖入谱面 / 点击选择') }}</b>
           <span>{{ t('PNG · JPG · PDF · MusicXML / MXL · MIDI · 支持多选') }}</span>
         </div>
       </div>
@@ -682,7 +720,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
         <button v-if="busy" class="btn sc-cancel" :disabled="canceling" :title="t('取消这次识别')" @click="cancelRun">
           <Icon name="close" :size="13" /> {{ canceling ? t('正在取消…') : t('取消') }}
         </button>
-        <span class="tag">{{ t('多选 / 拖拽 / PDF 按页识别') }}</span>
+        <span v-if="model === 'notelia' && !noteliaReady" class="tag warn-tag">NOTELIA · {{ t('未安装') }}</span>
       </div>
       <div class="sc-prog" v-if="busy">
         <div class="sc-prog-bar" :style="{ transform: 'scaleX(' + ((Math.max(4, progress)) / 100) + ')' }"></div>
@@ -692,36 +730,8 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
           <Icon name="score" :size="11" /> <span>{{ f }}</span>
         </li>
       </TransitionGroup>
-      <ScorePageDesk v-if="sheetInputs.length" ref="desk" :inputs="sheetInputs" :options="baseOpts" :name="srcName"
+      <ScorePageDesk v-if="sheetInputs.length" ref="desk" :blocked="model === 'notelia' && !noteliaReady" :inputs="sheetInputs" :options="baseOpts" :name="srcName"
         @busy="sheetActivity" @progress="sheetProgress" @result="sheetResult" @reset="resetSheets" @focus="ovIndex = Math.max(0,$event)"/>
-      <div class="sc-hint">
-        {{ t('图片与 PDF 走光学识谱：分辨率越高越准，建议每页宽度 1200 像素以上、五线谱占满页面。') }}
-        {{ t('可以多选：一次选多张图片，或把多个文件直接拖进来。') }}
-      </div>
-      <div v-if="omrEngine && !omrEngine.installed" class="sc-engine">
-        <Icon name="spark" :size="14" />
-        <div class="sc-engine-tx">
-          <b>{{ t('装上「识谱增强引擎」会好一个量级') }}</b>
-          <span>{{ t('图片与 PDF 的识谱默认用内置引擎（离线可用）；装上 Audiveris（约 81 MB）后，变化音、节拍与小节结构都会明显更准。') }}</span>
-          <span v-if="omrBusy" class="sc-engine-prog">{{ omrText }}</span>
-        </div>
-        <button class="btn sm primary" :disabled="omrBusy" @click="installOmr">
-          <Icon name="download" :size="12" /> {{ omrBusy ? t('安装中…') : t('安装识谱引擎') }}
-        </button>
-      </div>
-      <div v-else-if="omrEngine && omrEngine.installed" class="sc-engine on">
-        <Icon name="spark" :size="13" />
-        <span>{{ t('识谱增强引擎已就绪：Audiveris') }} {{ omrEngine.version }}</span>
-      </div>
-
-      <div class="sc-opts-line">
-        <span>{{ t('识别模型') }}<b>{{ t(curModel.name) }}</b></span>
-        <span>{{ t('放大') }}<b>{{ upscale === 'auto' ? t('自动') : upscale + '×' }}</b></span>
-        <span>{{ t('量化') }}<b>{{ quantize === 'off' ? t('不对齐') : quantize }}</b></span>
-        <span v-if="thicken">{{ t('加粗谱线') }}</span>
-        <span v-if="prep !== 'off'">{{ t('影像预处理') }}<b>{{ prep === 'scan' ? t('强制') : t('自动') }}</b></span>
-        <span v-if="sr !== 'off'">{{ t('超分辨率') }}<b>{{ sr === 'on' ? t('强制') : t('自动') }}</b></span>
-      </div>
     </div>
 
     <div v-if="err" class="sc-err sc-in"><Icon name="warn" :size="14" /> {{ err }}</div>
@@ -730,20 +740,27 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
          原先在右栏，调参时看不到结果；现在夹在「导入」卡与「结果」卡之间，
          并摊成多列 —— 主栏比右栏宽得多，一列排十行会把结果卡挤出屏幕。 -->
       <div class="card sc-card sc-params">
+      <div class="sc-side-head"><Icon name="sliders" :size="14" />{{ t('识别参数') }}
+        <span class="tag">{{ t(curModel.name) }}</span>
+      </div>
       <div class="sc-param-grid">
       <label class="sc-field">
         <span class="sc-field-nm">{{ t('拍号') }}</span>
-        <select v-model="beats" :disabled="busy">
+        <select :value="beats === 'auto' ? 'auto' : beats + '/' + beatType" :disabled="busy"
+          @change="setMeter(($event.target as HTMLSelectElement).value)">
           <option value="auto">{{ t('自动') }}</option>
-          <option value="2">2/4</option>
-          <option value="3">3/4</option>
-          <option value="4">4/4</option>
-          <option value="6">6/8</option>
+          <option v-for="meter in ['2/2','2/4','3/4','4/4','5/4','3/8','6/8','9/8','12/8']" :key="meter" :value="meter">{{ meter }}</option>
         </select>
-        <select v-model.number="beatType" :disabled="busy || beats === 'auto'">
-          <option :value="4">/4</option>
-          <option :value="8">/8</option>
-        </select>
+      </label>
+      <label v-if="model === 'notelia'" class="sc-field">
+        <span class="sc-field-nm">{{ t('谱行留白') }}</span>
+        <input type="number" min="0.8" max="2.5" step="0.1" v-model.number="lineMargin" :disabled="busy" />
+        <span class="sc-unit">×</span>
+      </label>
+      <label v-if="model === 'notelia'" class="sc-field">
+        <span class="sc-field-nm">{{ t('移调') }}</span>
+        <input type="number" min="-24" max="24" step="1" v-model.number="lineTranspose" :disabled="busy" />
+        <span class="sc-unit">{{ t('半音') }}</span>
       </label>
       <label class="sc-field">
         <span class="sc-field-nm">{{ t('速度') }}</span>
@@ -751,10 +768,10 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
           <option :value="true">{{ t('自动') }}</option>
           <option :value="false">{{ t('指定') }}</option>
         </select>
-        <input type="number" min="20" max="300" step="1" v-model.number="tempo" :disabled="busy || autoTempo" />
-        <span class="sc-unit">BPM</span>
+        <input v-if="!autoTempo" type="number" min="20" max="300" step="1" v-model.number="tempo" :disabled="busy || autoTempo" />
+        <span v-if="!autoTempo" class="sc-unit">BPM</span>
       </label>
-      <label class="sc-field">
+      <label v-if="model !== 'notelia'" class="sc-field">
         <span class="sc-field-nm">{{ t('放大倍数') }}</span>
         <select v-model="upscale" :disabled="busy">
           <option value="auto">{{ t('自动') }}</option>
@@ -764,14 +781,14 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
           <option value="4">4×</option>
         </select>
       </label>
-      <label class="sc-field">
+      <label v-if="model !== 'notelia'" class="sc-field">
         <span class="sc-field-nm">{{ t('加粗谱线') }}</span>
         <select v-model="thicken" :disabled="busy">
           <option :value="false">{{ t('关') }}</option>
           <option :value="true">{{ t('开') }}</option>
         </select>
       </label>
-      <label class="sc-field">
+      <label v-if="model !== 'notelia'" class="sc-field">
         <span class="sc-field-nm">{{ t('超分辨率') }}</span>
         <select v-model="sr" :disabled="busy">
           <option value="off">{{ t('关') }}</option>
@@ -813,20 +830,19 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
           <option :value="false">{{ t('关') }}</option>
         </select>
       </label>
-      <div class="sc-field">
+      <div v-if="model !== 'notelia'" class="sc-field">
         <span class="sc-field-nm">{{ t('移调乐器') }}</span>
         <select v-model="sounding" :disabled="busy">
           <option :value="true">{{ t('实际音高') }}</option>
           <option :value="false">{{ t('记谱音高') }}</option>
         </select>
       </div>
-      <div class="sc-side-hint sc-param-note">{{ t('速度/拍号默认「自动」：谱面自己写的优先，填了才覆盖。') }}</div>
       </div>
     </div>
 
     <div v-if="info" class="card sc-card sc-in">
       <div class="sc-stats">
-        <span v-if="info.tracks"><b>{{ info.tracks.length }}</b>{{ t(' 个声部') }}</span>
+        <span v-if="tracks.length"><b>{{ tracks.length }}</b>{{ t(' 个声部') }}</span>
         <span><b>{{ noteTotal }}</b>{{ t(' 个音符') }}</span>
         <span>{{ t('时长') }} <b>{{ durSec }}</b></span>
         <span v-if="info.backend || info.engine">{{ t('识别引擎') }} <b>{{ engineName }}</b></span>
@@ -898,48 +914,50 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       </div>
     </div>
 
-    <!-- 还没转换时的空态：把「怎么用」和三种谱面的差别写在正中间，不留一大片白 -->
     <div v-else class="card sc-card sc-empty sc-in">
-      <div class="sc-empty-head">
-        <Icon name="score" :size="20" />
-        <div class="sc-empty-tx">
-          <b>{{ t('还没转换任何谱面') }}</b>
-          <span>{{ t('右边选识别模型与参数，然后把图片 / PDF / MusicXML / MIDI 拖进来，或点上面的按钮。') }}</span>
-        </div>
-      </div>
-      <!-- 谱面类型直接给三张可点的预设卡：既填满版面，也让「参数该怎么配」变成一次点击 -->
+      <div class="sc-side-head"><Icon name="score" :size="14" /> {{ t('谱面预设') }}</div>
       <div class="sc-presets">
-        <button v-for="s in SCENES" :key="s.id" type="button" class="sc-preset" :disabled="busy" @click="applyScene(s)">
+        <button v-for="s in SCENES" :key="s.id" type="button" class="sc-preset"
+          :title="t(s.desc)" :disabled="busy" @click="applyScene(s)">
           <span class="sc-preset-ic"><Icon :name="s.icon" :size="15" /></span>
           <span class="sc-preset-nm">{{ t(s.name) }}</span>
-          <span class="sc-preset-desc">{{ t(s.desc) }}</span>
         </button>
-      </div>
-      <div class="sc-steps">
-        <span><b>1</b>{{ t('拖入谱面') }}</span>
-        <span><b>2</b>{{ t('选模型与参数') }}</span>
-        <span><b>3</b>{{ t('转出 MIDI 或总谱') }}</span>
       </div>
     </div>
     </div>
 
     <aside class="sc-side">
       <div class="card sc-side-card">
-        <div class="sc-side-head"><Icon name="spark" :size="13" /> {{ t('识别模型') }}</div>
+        <ModelCatalogLinks group="omr">
+          <div class="sc-side-head"><Icon name="spark" :size="13" /> {{ t('识别模型') }}</div>
+        </ModelCatalogLinks>
         <button v-for="m in MODELS" :key="m.id" type="button" class="sc-model"
-                :class="{ on: model === m.id }" :disabled="busy"
+                :class="{ on: model === m.id }" :disabled="busy" :title="t(m.sub)" :data-engine="m.id" :aria-pressed="model === m.id"
                 @click="model = m.id">
           <span class="sc-model-nm">{{ t(m.name) }}</span>
-          <span class="sc-model-sub">{{ t(m.sub) }}</span>
           <span v-if="m.need" class="sc-model-tag" :class="{ warn: !!(omrEngine && !omrEngine.installed) }">
             {{ omrEngine && omrEngine.installed ? t('已安装') : t('未安装') }}
           </span>
           <span v-else-if="m.needHomr" class="sc-model-tag" :class="{ warn: !(homrEngine && homrEngine.ready) }">
             {{ (homrEngine && homrEngine.ready) ? t('已安装') : t('未安装') }}
           </span>
+          <span v-else-if="m.id === 'notelia'" class="sc-model-tag" :class="{ warn: !noteliaReady }">
+            {{ noteliaReady ? t('已安装') : t('未安装') }}
+          </span>
           <span v-else-if="m.id === 'auto'" class="sc-model-tag">{{ t('推荐') }}</span>
         </button>
-        <div class="sc-side-hint">{{ t('只有图片 / PDF 走识谱；MusicXML 与 MIDI 是精确解析或直通。') }}</div>
+        <div v-if="model === 'notelia'" class="sc-notelia">
+          <strong>{{ t('单声部 · 逐行识谱') }}</strong>
+          <small>HM Soft · CC BY-NC 4.0 · {{ t('仅限非商业用途') }}</small>
+          <button v-if="!noteliaReady&&!noteliaBusy" class="btn primary sm" @click="installNotelia">
+            <Icon name="download" :size="13" /> {{ t('下载') }} NOTELIA
+          </button>
+          <button v-else-if="noteliaBusy" class="btn sm" @click="bridge().modelCancel('notelia')">{{ t('取消') }} · NOTELIA</button>
+        </div>
+        <button v-else-if="(model==='homr'&&!homrEngine?.ready)||(model==='audiveris'&&!omrEngine?.installed)"
+          class="btn sm primary" :disabled="omrBusy" @click="installComponent(model)">
+          <Icon name="download" :size="12" /> {{ t('下载') }} {{ t(curModel.name) }}
+        </button>
       </div>
 
       <!-- ★ 组件状态提示（用户：「在变谱页添加提示，而不是资源中心」）：
@@ -965,8 +983,6 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
       </div>
 
 
-      <!-- ★ 谱面类型预设只留空态里那三张卡（用户：「这两处功能重复了，保留这个」）——
-           右栏再放一份完全一样的，既重复又占掉参数区的高度。 -->
     </aside>
     </div>
   </div>
@@ -974,18 +990,18 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 
 <style scoped>
 /* 与「转录」「转换」同一条规矩：外边距由全局 .page 给，这里只限宽 */
-.sc-wrap { max-width: 1040px; }
+.sc-wrap { width: 100%; min-width: 0; box-sizing: border-box; max-width: 1480px; container: score-page / inline-size; }
 /* 两栏：左边导入 + 结果，右边模型 / 参数。
    原来这些控件全塞在一张卡里，页面下半截是一大片空白（用户：「太空旷」）。 */
-.sc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 326px; gap: var(--sp-4); align-items: start; }
+.sc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 282px; gap: var(--sp-4); align-items: start; }
 .sc-col { min-width: 0; }
-.sc-side { display: flex; flex-direction: column; gap: var(--sp-2); position: sticky; top: 10px; }
+.sc-side { display: flex; flex-direction: column; gap: var(--sp-2); position: sticky; top: 10px; min-width: 0; }
 .sc-side-card { padding: 12px 14px; margin-bottom: 0; gap: var(--sp-2); }
 .sc-side-head { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-md); font-weight: 700; color: var(--ink); margin-bottom: 2px; }
 .sc-side-hint { margin-top: 6px; font-size: var(--fs-sm); color: var(--stone); line-height: 1.55; }
 /* 识别参数卡（主栏内）：摊成多列，字段之间只留 2px 行距 */
 .sc-params { padding: 12px 14px; }
-.sc-param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr)); gap: 2px var(--sp-4); margin-top: 6px; }
+.sc-param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px,100%), 1fr)); gap: 2px var(--sp-4); margin-top: 6px; }
 .sc-param-grid .sc-field { margin-bottom: 0; }
 .sc-param-note { grid-column: 1 / -1; }
 /* 识谱组件状态行：左边一个对勾/加号，中间组件名，右边「已安装」或体积 */
@@ -1005,20 +1021,10 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 .sc-model:hover { border-color: var(--border-strong); }
 .sc-model.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: 0 6px 16px rgba(10, 10, 10, 0.14); }
 .sc-model-nm { grid-column: 1; font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
-.sc-model-sub { grid-column: 1; font-size: var(--fs-xs); color: var(--stone); line-height: 1.45; }
 .sc-model-tag { grid-column: 2; grid-row: 1; align-self: start; font-size: var(--fs-xs); color: var(--steel);
   background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-pill); padding: 1px 9px; }
 .sc-model-tag.warn { color: var(--t-warn); border-color: color-mix(in srgb, var(--t-warn) 45%, var(--line)); }
 .sc-empty { display: flex; flex-direction: column; gap: var(--sp-3); }
-.sc-empty-head { display: flex; gap: var(--sp-3); align-items: flex-start; color: var(--accent); }
-.sc-empty-tx { display: flex; flex-direction: column; gap: 3px; }
-.sc-empty-tx b { font-size: var(--fs-md); color: var(--ink); }
-.sc-empty-tx span { font-size: var(--fs-sm); color: var(--stone); line-height: 1.55; }
-.sc-empty-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--stone); line-height: 1.65; }
-/* 空态里的三张预设卡（点一下就把模型与参数设好）。
-   ★ 必须有**看得见的方框**：之前用 --line 的 1px 发丝线压在这页 92% 白玻璃上等于没有框，
-   用户看不出这里有三个可选项（原话：「要有方框框起来方便用户看到有这三个选项」）。
-   现在用 --border-strong 实边 + 纯白底 + 一层浅投影，三张卡自己立起来。 */
 .sc-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
 .sc-preset { display: flex; flex-direction: column; gap: var(--sp-1); text-align: left; padding: 12px 13px 14px;
   border: 1.5px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); cursor: pointer;
@@ -1029,11 +1035,10 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
   box-shadow: 0 2px 4px rgba(10, 10, 10, 0.06), 0 8px 20px rgba(10, 10, 10, 0.10); }
 .sc-preset-ic { color: var(--accent); }
 .sc-preset-nm { font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
-.sc-preset-desc { font-size: var(--fs-xs); color: var(--stone); line-height: 1.5; }
-.sc-steps { display: flex; flex-wrap: wrap; gap: var(--sp-4); font-size: var(--fs-sm); color: var(--stone); }
-.sc-steps b { display: inline-flex; width: 15px; height: 15px; align-items: center; justify-content: center; margin-right: 5px;
-  border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: var(--fs-xs); font-weight: 600; }
-@media (max-width: 900px) { .sc-presets { grid-template-columns: 1fr; } }
+.sc-notelia { display: grid; gap: var(--sp-2); padding: var(--sp-2); background: var(--canvas); border-radius: var(--r-md); color: var(--ink); font-size: var(--fs-sm); }
+.sc-notelia small { line-height: 1.5; color: var(--steel); }
+.sc-model.on .sc-model-nm { color: var(--ink); font-weight: 700; }
+.sc-preset { flex-direction: row; align-items: center; gap: var(--sp-2); padding: 10px; }
 /* 壁纸打开时全局 .card 是 78% 白玻璃：这一页信息密度高，文字压到壁纸亮部会发花 ——
    单独提到 92%（玻璃感保留，可读性回来）。 */
 .sc-wrap .card { background: color-mix(in srgb, var(--canvas) 92%, transparent); }
@@ -1050,7 +1055,15 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 .sc-pg.dim { border-style: dashed; opacity: .85; }
 /* 体检有问题的页：琥珀色边框 + 悬停看原因（M2-4） */
 .sc-pg.warn { border-color: color-mix(in srgb, var(--t-warn) 55%, var(--line)); color: var(--t-warn); }
-@media (max-width: 1080px) { .sc-grid { grid-template-columns: minmax(0, 1fr); } .sc-side { position: static; } }
+@container score-page (max-width: 639px) {
+  .sc-grid { grid-template-columns: minmax(0, 1fr); }
+  .sc-side { position: static; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(260px,100%),1fr)); }
+  .sc-params .sc-param-grid { grid-template-columns: repeat(auto-fit,minmax(min(218px,100%),1fr)); }
+}
+@container score-page (max-width: 555px) {
+  .sc-presets { grid-template-columns: 1fr; }
+  .page-head .tag { display: none; }
+}
 /* 页头用全局 .page-head / .page-ic / .page-title / .page-sub（与转录、转换一致） */
 .sc-wrap > .page-head { margin-bottom: 16px; }
 /* 外观（白底 / hairline / 圆角 / 阴影）由全局 .card 提供，这里只补排布 */
@@ -1101,7 +1114,9 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 .sc-field { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 4px; font-size: var(--fs-sm); color: var(--stone); }
 .sc-field-nm { flex: 1; min-width: 0; }
 .sc-field select, .sc-field input { background: var(--canvas); color: var(--ink); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 4px 8px; font-size: var(--fs-sm); }
-.sc-field input { width: 62px; }
+.sc-field input { width: 72px; }
+.sc-field { flex-wrap: wrap; }
+.sc-field-nm { min-width: max-content; }
 .sc-unit { opacity: 0.7; }
 /* OCR 语言包状态：装了显示语言代码，没装标红提示去资源中心 */
 .sc-ocr { font-size: var(--fs-sm); color: var(--success-text); font-variant-numeric: tabular-nums; }
@@ -1134,4 +1149,29 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 .sc-cmp .btn { margin-left: auto; flex: none; padding: 2px 8px; min-height: 22px; }
 .sc-cmp-progress { margin: 6px 0 2px; color: var(--t-info); font-size: var(--fs-xs); }
 .sc-cmp-actions { display: flex; gap: var(--sp-2); margin-top: 8px; }
+
+.sc-quick-model { display:none; }
+@container score-page (min-width:640px) and (max-width:900px) {
+  .sc-grid { grid-template-columns:minmax(0,1fr) 230px; gap:var(--sp-2); }
+  .sc-side { position:static; }
+  .sc-side-card { padding:var(--sp-2); }
+  .sc-param-grid { grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr)); }
+  .sc-model { flex-wrap:wrap; row-gap:2px; padding-block:5px; }
+  .sc-presets { grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); }
+}
+@container score-page (max-width:639px) {
+  .page-head .grow { display:flex;align-items:center;gap:var(--sp-2);min-width:0; }
+  .sc-quick-model { display:block;max-width:66%; }
+  .page-head .page-sub { display:none; }
+}
+@media(max-width:1180px),(max-height:780px) {
+  .page.sc-wrap { padding:var(--sp-2) var(--sp-3); }
+  .sc-wrap > .page-head,.sc-wrap .sc-card { margin-bottom:var(--sp-2); }
+  .sc-wrap .sc-card { padding:var(--sp-2); gap:var(--sp-2); }
+  .sc-wrap .sc-dropzone { padding:var(--sp-2); gap:var(--sp-2); }
+  .sc-wrap .sc-side-head { margin-bottom:var(--sp-1); }
+  .sc-wrap .sc-field { min-width:0; }
+  .sc-wrap .sc-row { flex-wrap:wrap; }
+  .sc-wrap .sc-model { padding-block:6px; }
+}
 </style>

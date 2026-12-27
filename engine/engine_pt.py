@@ -353,6 +353,9 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
                           segment_sec=kwargs.get("segment_sec"),
                           memory_mode=kwargs.get("memory_mode"),
                           log_cb=log_cb)
+    # The upstream API spells this field "threshod". Always reset per job.
+    engine.offset_threshod = float(kwargs.get("release_threshold", .3))
+    engine.pedal_offset_threshold = float(kwargs.get("pedal_release", .2))
     _dev = _DEVICE
     from engine_perf import report_execution
     report_execution("Piano Transcription", _dev, _DEVICE_FALLBACK)
@@ -368,8 +371,8 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
     _emit(log_cb, 92, "整理音符")
 
     # 4. 后处理: 合并同音高近邻短音符 + 过滤过短音符
-    notes = clean_notes(result['est_note_events'], min_note_ms, merge_gap_ms)
-    pedals = result['est_pedal_events'] if include_pedal else []
+    notes, pedals = polish_piano(result['est_note_events'], result['est_pedal_events'],
+                                  min_note_ms, merge_gap_ms, include_pedal, kwargs)
 
     # 5. 写 MIDI
     from piano_transcription_inference.utilities import write_events_to_midi
@@ -407,6 +410,25 @@ def _release_pt_engine():
             pass
     except Exception:
         pass
+
+
+def polish_piano(notes, pedals, min_note_ms, merge_gap_ms, include_pedal, options):
+    """Independent controls for chattering pedals, quiet attacks and repeated keys."""
+    import math
+    def bounded(key, default, lo, hi):
+        try:
+            n = float(options.get(key, default))
+            return min(hi, max(lo, n)) if math.isfinite(n) else default
+        except (ValueError, TypeError):
+            return default
+    power = bounded("piano_velocity", 1., .5, 2.)
+    min_pedal = bounded("min_pedal_ms", 0, 0, 1000) / 1000
+    cleaned = clean_notes(notes, min_note_ms, merge_gap_ms)
+    for n in cleaned:
+        v = min(127, max(1, int(n["velocity"])))
+        n["velocity"] = max(1, round(127 * (v / 127) ** power))
+    keep = [p for p in (pedals or []) if p["offset_time"] - p["onset_time"] >= min_pedal] if include_pedal else []
+    return cleaned, keep
 
 
 def clean_notes(notes, min_note_ms=60, merge_gap_ms=30):

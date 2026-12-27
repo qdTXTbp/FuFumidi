@@ -93,7 +93,74 @@ def _windows(source, total, chunk_sec, max_window=None):
         base, start = next_base, stop
 
 
-def stream_convert(in_wav, out_wav, target_rate, chunk_sec, infer, progress, *, max_window=None):
+def _restore_silence(audio, take, first, tick):
+    """Preserve digital rests. Never gate quiet but nonzero consonants or breaths."""
+    # A generator can hallucinate low noise over silent padding, especially
+    # with the loudness slider at 100%. Require ten completely empty 10 ms hops.
+    hops = len(audio) // 160
+    quiet = ~audio[:hops*160].reshape(hops, 160).any(axis=1)
+    if not quiet.any():
+        return
+    edges = np.flatnonzero(np.diff(quiet, prepend=False, append=False))
+    fade = tick(80)  # 5 ms, inside the rest only.
+    for left, right in edges.reshape(-1, 2):
+        if right - left < 10:
+            continue
+        tail = right == hops and not audio[hops*160:].any()
+        begin = tick(left*160) - first
+        end = tick(len(audio) if tail else right*160) - first
+        lo = max(0, begin)
+        hi = min(len(take), end)
+        if hi <= lo:
+            continue
+        # Clip the ramps on the same clock when a window ends mid-fade.
+        if left and lo < begin + fade:
+            stop = min(hi, begin + fade)
+            take[lo:stop] *= np.linspace(1, 0, fade, dtype='float32')[lo-begin:stop-begin]
+            lo = stop
+        if not tail and hi > end - fade:
+            start = max(lo, end - fade)
+            take[start:hi] *= np.linspace(0, 1, fade, dtype='float32')[start-end+fade:hi-end+fade]
+            hi = start
+        take[lo:hi] = 0
+
+
+def _tame_sibilants(audio, raw, rate, fidelity):
+    """Conservatively follow the input envelope for over-loud unvoiced bursts.
+
+    The upstream RMS control follows a one-second envelope. Short fricatives
+    can still jump in level between quiet and loud vowels. Measure the source
+    brightness at 16 kHz, then attenuate only excessive output on that clock.
+    Never mix the original voice into a fully converted take or boost a rest.
+    """
+    if not fidelity or len(audio) < 480 or len(raw) < rate * .03:
+        return raw
+    count = min(len(audio) // 160, len(raw) * 100 // rate)
+    x = audio[:count*160].reshape(count, 160)
+    power = np.mean(x*x, axis=1)
+    slope = np.mean(np.diff(x, axis=1)**2, axis=1)
+    # The normalized first-difference energy of a steady 2 kHz tone is
+    # ~0.59. Noise concentrated above 4 kHz reaches 2 or more. Skip digital
+    # silence and use a soft transition so pitched material is left intact.
+    bright = np.clip((slope / np.maximum(power, 1e-10) - 1.) / 1.1, 0., 1.)
+    bright[power < 1e-8] = 0.
+    if not bright.any():
+        return raw
+    edges = np.arange(count+1) * rate // 100
+    squared = np.square(raw[:edges[-1]], dtype='float64')
+    converted = np.add.reduceat(squared, edges[:-1]) / np.diff(edges)
+    excess_db = 10 * np.log10((converted + 1e-12) / (power + 1e-12)) - 3.
+    reduction = np.clip(excess_db, 0., 9.) * bright * fidelity
+    if not reduction.any():
+        return raw
+    # A 30 ms triangular smoother and linear interpolation avoid step noise.
+    curve = np.convolve(np.pad(reduction, 1, mode='edge'), [.25, .5, .25], mode='valid')
+    gain = np.interp(np.arange(len(raw)), (edges[1:] + edges[:-1]) * .5, 10 ** (-curve / 20))
+    return raw * gain.astype('float32')
+
+
+def stream_convert(in_wav, out_wav, target_rate, chunk_sec, infer, progress, *,
+                   max_window=None, envelope_fidelity=0.):
     """Keep the previous output untouched until every prediction has passed."""
     target_rate = int(target_rate)
     parent = os.path.dirname(os.path.abspath(out_wav))
@@ -101,6 +168,8 @@ def stream_convert(in_wav, out_wav, target_rate, chunk_sec, infer, progress, *, 
         raise ValueError('输出文件不能覆盖输入人声轨')
     if not math.isfinite(chunk_sec):
         raise ValueError('分块长度无效')
+    if not 0 <= envelope_fidelity <= 1:
+        raise ValueError('包络比例无效')
 
     def tick(n):
         return round(n * target_rate / RATE)
@@ -117,13 +186,15 @@ def stream_convert(in_wav, out_wav, target_rate, chunk_sec, infer, progress, *, 
                 raise ValueError('人声轨不足 0.1 秒')
             carry = None
             for count, (audio, base, start, stop) in enumerate(_windows(src, total, chunk_sec, max_window), 1):
-                raw = np.asarray(infer(audio))
+                length = tick(base + len(audio)) - tick(base)
+                # Pitch estimation has no anchors in all-zero windows.
+                raw = np.asarray(infer(audio)) if audio.any() else np.zeros(length, dtype='float32')
                 if raw.dtype == np.int16:
                     raw = raw.astype('float32') / 32768.0
-                length = tick(base + len(audio)) - tick(base)
                 if (raw.ndim != 1 or not len(raw) or not np.isfinite(raw).all()
                         or abs(len(raw) - length) > target_rate * .1):
                     raise RuntimeError('第 %d 段变声结果无效或时长偏差超过 100 ms' % count)
+                raw = _tame_sibilants(audio, raw, target_rate, envelope_fidelity)
                 first = tick(start) - tick(base)
                 size = (frames if stop == total else tick(stop)) - tick(start)
                 tail = tick(stop + BLEND) - tick(stop) if stop < total else 0
@@ -139,6 +210,7 @@ def stream_convert(in_wav, out_wav, target_rate, chunk_sec, infer, progress, *, 
                     n = len(carry)
                     fade = np.linspace(0, 1, n, dtype='float32')
                     take[:n] = carry + (take[:n] - carry) * fade
+                _restore_silence(audio, take[:size], first, tick)
                 dst.write(take[:size])
                 carry = take[size:].copy() if tail else None
                 del raw, take

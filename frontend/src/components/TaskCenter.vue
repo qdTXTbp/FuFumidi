@@ -80,7 +80,9 @@ watch(open, (show) => {
     nextTick(() => search.value?.focus());
   } else nextTick(() => trigger.value?.focus());
 });
-onBeforeUnmount(() => clearInterval(timer));
+let noticeTimer;
+const mountedAt = Date.now();
+onBeforeUnmount(() => { clearInterval(timer); clearTimeout(noticeTimer); });
 watch(() => app.ui.immersive, (immersive) => { if (immersive) open.value = false; });
 
 // 外部取消/结束后自动切到“全部”，否则已完成任务在“进行中”页签里看不到。
@@ -91,15 +93,29 @@ watch(activeCount, (n, old) => {
 // 页面不在前台时也能知道结果：只有 running → done/error 的迁移才提示。
 watch(() => list.value.map((x) => x.id + ':' + x.status).join('|'), () => {
   const ids = new Set(list.value.map(it => it.id));
+  const started = [];
+  let cue = '';
   for (const id of prev.keys()) if (!ids.has(id)) prev.delete(id);
   for (const it of list.value) {
     const old = prev.get(it.id);
     prev.set(it.id, it.status);
     // The owning views already report these results. A second toast can cover
     // the package name and the pending confirmation dialog.
-    if (!old || ['assistant', 'pluginDownload', 'pluginInstall', 'pluginRollback'].includes(it.kind)) continue;
-    if (old === 'running' && it.status === 'done') { app.toast(t('任务完成：') + it.title, 'ok'); if (it.kind !== 'transcribe') playSfx('success', 'task'); }
-    else if (old === 'running' && it.status === 'error') { app.toast(t('任务失败：') + it.title + (it.error ? ' · ' + it.error : ''), 'warn'); if (it.kind !== 'transcribe') playSfx('error', 'task'); }
+    if (['assistant', 'pluginDownload', 'pluginInstall', 'pluginRollback'].includes(it.kind)) continue;
+    if (!old) {
+      if (it.status === 'running' && it.startedAt >= mountedAt && it.kind !== 'transcribe') started.push(it.id);
+      continue;
+    }
+    if (old === 'running' && it.status === 'done') { app.toast(t('任务完成：') + it.title, 'ok'); if (it.kind !== 'transcribe' && !cue) cue = 'success'; }
+    else if (old === 'running' && it.status === 'error') { app.toast(t('任务失败：') + it.title + (it.error ? ' · ' + it.error : ''), 'warn'); if (it.kind !== 'transcribe') cue = 'error'; }
+  }
+  // Coalesce each batch. Short jobs play only the outcome, failed tasks take priority.
+  if (cue) { clearTimeout(noticeTimer); playSfx(cue,'task'); }
+  else if (started.length) {
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      if (started.some(id => prev.get(id) === 'running')) playSfx('notify','task');
+    }, 450);
   }
 });
 

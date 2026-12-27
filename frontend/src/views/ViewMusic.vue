@@ -10,7 +10,7 @@ import { t } from '../core/i18n.js';
 const route = useRoute();
 const router = useRouter();
 // 兼容旧深链：#/music?tab=edit|lyrics → 工作台
-if (['edit', 'lyrics'].includes(String(route.query.tab || ''))) router.replace({ path: '/views', query: { ...route.query } });
+if (route.query.tab === 'edit') router.replace({ path: '/views', query: { ...route.query } });
 const tabs = [
   { id: 'play', label: t('演奏'), ic: 'performance' },
   { id: 'viz', label: t('可视化'), ic: 'viz' },

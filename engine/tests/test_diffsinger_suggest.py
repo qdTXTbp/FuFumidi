@@ -53,10 +53,12 @@ def main():
 
     print()
     print('--- 其它术语 ---')
-    for term, want in (('耳语', 'AP'), ('换气', 'SP'), ('休止', 'SP'),
+    for term, want in (('耳语', 'AP'), ('换气', 'AP'), ('休止', 'SP'),
                        ('轻声', 'AP'), ('呼吸', 'AP')):
         got = texts(SG.suggest_lyric(term, 'zh', tokens))
         check('  %-4s → %s（排第一）' % (term, want), got and got[0] == want, got)
+    no_breath = texts(SG.suggest_lyric('换气', 'zh', {'SP': 1}))
+    check('  声库缺失 AP 时换气回落 SP', no_breath == ['SP'], no_breath)
 
     print()
     print('--- ★ 语言由轨道决定，不从歌词自动判断 ---')

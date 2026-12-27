@@ -5,6 +5,7 @@ import { RhythmBank, rhythmSoundfont } from './soundfont.js';
 import { feel, feedback } from './feel.js';
 import { decodeTap } from './tap-sfx.js';
 import { clamp, lowerBound } from './score.js';
+import { outputTime } from './calibration.js';
 
 // Final safety curve is exactly linear at ordinary levels, with no limiter
 // lookahead on the low-latency feedback path.
@@ -101,10 +102,15 @@ export class MusicClock {
   get position(){
     return this.frozen??(this.masterTime+(this.ctx.currentTime-this.zero)*1000*this.o.speed);
   }
-  // DOM event timestamps share performance.now's origin. Compensate callback delivery lag.
+  // Schedule ahead on the render clock; judge and draw on the output clock.
+  audibleAt(timeStamp){
+    if(this.frozen!=null)return this.frozen;
+    const {seconds,synced}=outputTime(this.ctx,performance.now(),timeStamp);
+    this.synced=synced;
+    return this.masterTime+(seconds-this.zero)*1000*this.o.speed;
+  }
   stamp(timeStamp) {
-    const latency=clamp(performance.now()-(timeStamp||performance.now()),0,110);
-    return Math.round(this.position-(latency+this.o.offset)*this.o.speed);
+    return Math.round(this.audibleAt(timeStamp)-(this.o.offset||0)*this.o.speed);
   }
   seek(ms,first=ms){
     this.flush();this.pedals.clear();
@@ -164,7 +170,7 @@ export class MusicClock {
     if(this.own && this.ctx.state!=='closed')this.ctx.close().catch(()=>{});
   }
   voice(n,at,factor=1,playedPitch=null,token='',sustain=''){
-    if(!this.enabled || this.live.length>220)return;
+    if(!this.enabled || this.live.length>(token||n.cue?244:220))return;
     const time=this.ctx.currentTime+Math.max(0,at-this.position)/1000/this.o.speed;
     const until=time+Math.max(.04,(n.end-Math.max(n.at,at))/1000/this.o.speed);
     if(token)n=playerInstrument(n,this.feel.instrument);
@@ -273,10 +279,10 @@ export class MusicClock {
         const n=rows[j],index=j++;
         if(n.end<at)continue;
         if(n.at-this.budgetStart>=32){this.spawned=0;this.budgetStart=n.at;}
-        if(this.spawned>=16){
-          j=Math.max(j,lowerBound(rows,this.budgetStart+32));
-          continue;
-        }
+        // Keep a reserve for audible targets in dense orchestral attacks.
+        // Skipping directly to the next window used to lose the lead.
+        const important=!k&&this.owners.has(index);
+        if(this.spawned>=(important?24:16))continue;
         if(!k && !sim.options.auto && sim.sound!=='follow' && this.owners.has(index)){
           // Already played, missed or still expected notes are all owned. A simplified
           // or inactive branch is always played by the accompaniment.

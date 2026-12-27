@@ -1,12 +1,7 @@
 // ============================================================
 // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / 目录
 // ------------------------------------------------------------
-// 音色 = **用户导入的模型**，应用不内置、不代下载：
-//
-//   · 两个社区仓库（ModelScope aihobbyist/RVC_Model_Collection、ACG-DDSP-Model）
-//     都是 **CC-BY-NC-4.0（禁商用、必须署名训练者）**，分发不在我们这边。
-//     目录只做索引（main/rvc-catalog.json，脚本 scripts/build-rvc-catalog.js 生成），
-//     界面把用户送到 ModelScope 页面，下载由用户自己完成，再用「导入」放进应用。
+//   · rvc-packs.js 为用户主动下载的固定校验清单。ModelScope 社区目录仅作索引。
 //
 //   · 导入三种形态：选文件夹（登记引用，不复制）/ 逐个选文件（复制到应用目录）/ 导入 zip（解压到应用目录）。
 //     ★ 引用式导入**删除时只注销条目，不删用户的原文件** —— 那可能是他的下载目录。
@@ -19,6 +14,7 @@ const path = require('path');
 const fs = require('fs');
 const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
+const RvcPacks = require('./rvc-packs');
 
 /* ---------------- 目录与清单 ---------------- */
 function rvcRoot() {
@@ -52,7 +48,7 @@ const DEFAULTS = {
 /**
  * 文件级识别（**不加载权重**，所以只给候选值）。
  *   RVC  ：*.pth（+ 可选同目录 *.index）
- *   DDSP ：config.yaml + *.pt（本轮登记但不接入）
+ *   DDSP ：config.yaml + *.pt，仅作识别，避免误登记为 RVC。
  * ★ 采样率/版本这类只有加载才知道的东西，交给引擎 probe 回写；这里猜错了不致命。
  */
 function detect(dir) {
@@ -65,11 +61,14 @@ function detect(dir) {
   }
   const pth = all.filter((f) => /\.pth$/i.test(f));
   const index = all.filter((f) => /\.index$/i.test(f));
-  const pt = all.filter((f) => /\.pt$/i.test(f));
+  const pt = all.filter((f) => /\.pt$/i.test(f) && !/(^|\/)rmvpe\.pt$/i.test(f));
   const cfg = all.filter((f) => /(^|\/)(config|diffusion)\.ya?ml$/i.test(f));
   const manifest = readJson(path.join(dir, 'manifest.json'));
   if (manifest && manifest.engine) {
     return { engine: manifest.engine, files: manifest.files || {}, sr: manifest.sr || 0, version: manifest.version || '', from: 'manifest.json', all };
+  }
+  if (pth.length && all.some(f => /\.ckpt$/i.test(f)) && pth.every(f => /(^|\/)sovits[^/]*\.pth$/i.test(f))) {
+    return { engine: 'gpt-sovits', files: {}, from: 'detect', all };
   }
   if (pth.length) {
     // 权重名里常带 sr（40k/48k/32k）—— 只当提示，probe 会校正
@@ -78,6 +77,9 @@ function detect(dir) {
   }
   if (cfg.length && pt.length) {
     return { engine: 'ddsp', files: { config: cfg[0], model: pt[0] }, sr: 0, version: '', from: 'detect', all };
+  }
+  if (pt.length) {
+    return { engine: 'rvc', files: { model: pt[0], index: index[0] || '' }, sr: 0, version: '', from: 'detect', all };
   }
   return { engine: '', files: {}, sr: 0, version: '', from: 'detect', all };
 }
@@ -131,10 +133,34 @@ function writeRegistry(file, data) {
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }
+// The Python loader discovers files by extension. A second .index or .pth
+// could shadow a pinned pair even if the two expected files still hash OK.
+// Keep listing cheap: verify metadata here, bytes at probe and conversion.
+const INVALID_DOWNLOAD = '音色权重或索引缺失、已更改，请移除该音色后重新下载';
+function matchesDownload(m, dir, spec) {
+  const [model, index] = spec.components;
+  if (m.source !== 'files' || m.id !== spec.id || m.catalogId !== spec.id ||
+      path.basename(dir) !== spec.id || m.engine !== 'rvc' ||
+      m.files?.model !== model.path || m.sha256 !== model.sha256 ||
+      (m.files.index || '') !== (index?.path || '') || m.indexSha256 !== index?.sha256 ||
+      (spec.termsRequired && (m.revision !== spec.revision || !Date.parse(m.termsAcceptedAt)))) return false;
+  try {
+    const expected = new Set(spec.components.map(p => p.path));
+    if (fs.readdirSync(dir, { withFileTypes:true }).some(file =>
+      !file.isFile() || (/\.(?:pth|pt|index)$/i.test(file.name) && !expected.has(file.name)))) return false;
+    return spec.components.every(p => {
+      const st = entry(path.join(dir, p.path));
+      return st?.isFile() && st.size === p.size;
+    });
+  } catch { return false; }
+}
 function row(m, dir, external) {
-  const st = fileState({ ...m, dir });
-  return { ...m, dir, external, size: st.size, missing: st.missing,
-    ready: !st.missing.length && !!m.engine && !m.invalidWeights };
+  const spec = !external && m.catalogId && RvcPacks.packs.find(s => s.kind === 'voice' && s.id === m.catalogId);
+  const invalidDownload = !!spec && !matchesDownload(m, dir, spec);
+  const files = spec ? { model:spec.components[0].path, index:spec.components[1]?.path || '' } : m.files;
+  const st = fileState({ files, dir });
+  return { ...m, dir, external, size: st.size, missing: st.missing, invalidDownload,
+    ready: !st.missing.length && !!m.engine && !m.invalidWeights && !invalidDownload };
 }
 
 /* ---------------- 列出 ---------------- */
@@ -167,6 +193,24 @@ function find(id) {
   return list().find((m) => m.id === id) || null;
 }
 
+// Hand the worker the application's pinned hashes, never values supplied by
+// the renderer or mutable local metadata. No model bytes on the UI thread.
+function downloadPins(ids) {
+  const selected = new Set(ids);
+  const pins = {};
+  for (const spec of RvcPacks.packs) {
+    if (spec.kind !== 'voice' || !selected.has(spec.id)) continue;
+    const dir = path.join(registryRoot(), spec.id);
+    const file = path.join(dir, 'model.json');
+    if (!managedDir(dir) || !entry(file)?.isFile()) continue;
+    const m = readJson(file);
+    if (!m?.catalogId) continue; // Independently imported voice with the same name.
+    if (!matchesDownload(m, dir, spec)) throw new Error(spec.name + ' · ' + INVALID_DOWNLOAD);
+    pins[spec.id] = Object.fromEntries(spec.components.map(p => [p.path, p.sha256]));
+  }
+  return pins;
+}
+
 /* ---------------- 导入 ---------------- */
 function slug(s) {
   const base = String(s || '').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, '_').slice(0, 60).replace(/[. ]+$/, '');
@@ -174,6 +218,8 @@ function slug(s) {
 }
 function uniqueId(base) {
   const root = registryRoot();
+  // The encoder directory must never be owned by an individual voice.
+  if (/^assets$/i.test(base)) base = 'assets-voice';
   const known = new Set(list().map(m => m.id));
   let id = base, i = 2;
   while (entry(path.join(root, id)) || known.has(id)) id = base + '-' + (i++);
@@ -182,7 +228,7 @@ function uniqueId(base) {
 
 function saveModel(model) {
   const root = registryRoot(true);
-  const { external, ready, size, missing, ...m } = model;
+  const { external, ready, size, missing, invalidDownload, ...m } = model;
   if (external || m.source === 'folder') {
     const idx = readIndex();
     idx.models[m.id] = m;
@@ -214,9 +260,8 @@ function registerFolder(dir, opts, zipId) {
       d.files = Object.fromEntries(Object.entries(d.files).map(([k, v]) => [k, v && path.join(folder, v)]));
     }
   }
-  if (!d.engine) {
-    return { ok: false, error: '没认出这是什么模型：目录下既没有 *.pth（RVC 权重），也没有 config.yaml + *.pt（DDSP-SVC）。' };
-  }
+  if (d.engine === 'gpt-sovits') return { ok: false, error: '请在 GPT-SoVITS 语音中导入此角色' };
+  if (d.engine !== 'rvc' || !d.files.model) return { ok: false, error: '请选择 RVC 音色目录（.pth 或 .pt）' };
   const manifest = readJson(path.join(dir, 'manifest.json')) || {};
   const name = o.name || manifest.name || path.basename(dir);
   const m = {
@@ -243,6 +288,10 @@ function importFiles(files, opts) {
   const o = opts || {};
   const picked = Object.entries(files || {}).filter(([, v]) => !!v);
   if (!picked.length) return { ok: false, error: '没有选中任何文件' };
+  if (!/\.pth?$/i.test(files.model || '') || /^rmvpe\.pt$/i.test(path.basename(files.model)) ||
+      (o.engine && o.engine !== 'rvc') || (files.config && /\.pt$/i.test(files.model))) {
+    return { ok: false, error: '请选择 RVC 音色权重（.pth 或 .pt）' };
+  }
   const root = registryRoot(true);
   const name = o.name || slug(path.basename(picked[0][1]).replace(/\.[^.]+$/, ''));
   const id = uniqueId(slug(o.id || name));
@@ -260,7 +309,7 @@ function importFiles(files, opts) {
     }
     const m = {
       id, name,
-      engine: o.engine || (/config\.ya?ml$/i.test(rel.config || '') ? 'ddsp' : 'rvc'),
+      engine: 'rvc',
       version: o.version || '',
       sr: Number(o.sr || 0) || 0,
       f0: o.f0 !== false,
@@ -349,8 +398,12 @@ function builtinCatalog() {
 function catalog() {
   const base = builtinCatalog();
   const cache = readJson(catalogCacheFile());
-  if (cache && cache.generated && cache.generated > (base.generated || '')) return cache;
-  return base;
+  const source = Array.isArray(cache?.models) && cache.generated > (base.generated || '') ? cache : base;
+  const models = (source.models || []).filter(m => m?.engine === 'rvc' && m.supported !== false);
+  return { generated: source.generated, refreshed: !!source.refreshed, models,
+    langs: [...new Set(models.map(m => m.lang).filter(Boolean))],
+    works: [...new Set(models.map(m => m.work).filter(Boolean))],
+    repos: (base.repos || []).filter(r => r.engine === 'rvc').map(r => ({ ...r, count: models.length })) };
 }
 /** 在线刷新：重新拉文件树，写一份缓存到数据目录（失败不影响内置快照） */
 async function refreshCatalog(net) {
@@ -394,9 +447,9 @@ async function refreshCatalog(net) {
       index: e.index ? e.index.Path : '', indexSize: e.index ? e.index.Size || 0 : 0,
     });
   }
-  const prev = catalog();
-  const next = { ...prev, generated: new Date().toISOString(), refreshed: true, models: models.concat(prev.models.filter((m) => m.engine !== 'rvc')) };
-  writeJson(catalogCacheFile(), next);
+  if (!models.length) throw new Error('未获取到有效的 RVC 模型目录');
+  const next = { generated: new Date().toISOString(), refreshed: true, models };
+  if (!writeJson(catalogCacheFile(), next)) throw new Error('无法保存模型目录');
   return { ok: true, count: models.length, generated: next.generated };
 }
 
@@ -414,6 +467,7 @@ function useLabel(m) {
   return bits.join(' / ') || '翻唱音色（导入）';
 }
 function noteLabel(m) {
+  if (m.invalidDownload) return INVALID_DOWNLOAD;
   if (m.invalidWeights) return '权重校验失败，请更换模型文件后重新校正。';
   if (!m.ready) return m.missing && m.missing.length ? ('缺文件：' + m.missing.join('、')) : '引擎未识别';
   if (m.engine === 'ddsp') return 'DDSP-SVC 尚未支持（.sf_pkg 是 SVC-Fusion 专用封装）';
@@ -421,7 +475,39 @@ function noteLabel(m) {
 }
 
 /* ---------------- IPC ---------------- */
-function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, shell, spawnEngine, engineEnv, net }) {
+function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, shell, spawnEngine, engineEnv, net, sha256File }) {
+  const downloads = RvcPacks.createDownloads({
+    net, sha256File, registryRoot, managedDir, discardOwned, find, list,
+    activate(spec, stage, dest) {
+      const [part, index] = spec.components;
+      const now = new Date().toISOString();
+      // Activation is strictly a manifest write and a same-volume rename.
+      // A model probe or FAISS lookup needs a subsequent explicit user action.
+      const manifest = { id: spec.id, catalogId: spec.id, name: spec.name, source: 'files', dir: dest,
+        lang: spec.lang, work: spec.family, engine: 'rvc', version: spec.version, sr: spec.sr, f0: spec.f0,
+        files: { model: part.path, index: index?.path || '' }, defaults: { ...DEFAULTS, indexRate: index ? DEFAULTS.indexRate : 0 },
+        license: spec.license, credit: spec.credit, sourceUrl: spec.source, sha256: part.sha256,
+        termsUrl: spec.terms, importedAt: now,
+        ...(index ? {indexSha256:index.sha256} : {}),
+        ...(spec.termsRequired ? {termsAcceptedAt:now, author:spec.author,
+          character:spec.character, revision:spec.revision} : {}) };
+      writeRegistry(path.join(stage, 'model.json'), manifest);
+      fs.renameSync(stage, dest);
+    },
+    broadcast(progress) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        try {
+          if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('rvc:downloadProgress', progress);
+        } catch { /* A closed renderer must not cancel or invalidate the download. */ }
+      }
+    },
+  });
+  ipcMain.handle('rvc:download', async (_evt, id, accepted) => downloads.install(id, accepted));
+  ipcMain.handle('rvc:cancelDownload', async (_evt, id) => downloads.cancel(id));
+  ipcMain.handle('rvc:downloadStatus', async () => {
+    try { return await downloads.status(); }
+    catch (e) { return { ok: false, error: String(e.message || e) }; }
+  });
   ipcMain.handle('rvc:list', async () => {
     try { return { ok: true, models: list(), root: rvcRoot() }; }
     catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
@@ -449,9 +535,9 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
   ipcMain.handle('rvc:pickFiles', async (evt) => {
     const win = BrowserWindow.fromWebContents(evt.sender);
     const r = await dialog.showOpenDialog(win, {
-      title: '选择模型文件（.pth 权重 / .index / config.yaml）',
+      title: '选择 RVC 音色权重与可选的 .index 索引',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '模型文件', extensions: ['pth', 'pt', 'index', 'yaml', 'yml', 'json'] }, { name: '全部文件', extensions: ['*'] }],
+      filters: [{ name: 'RVC', extensions: ['pth', 'pt', 'index'] }, { name: '全部文件', extensions: ['*'] }],
     });
     if (r.canceled || !r.filePaths.length) return { canceled: true };
     return { ok: true, files: r.filePaths };
@@ -482,6 +568,9 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
   ipcMain.handle('rvc:probe', async (_e, id) => {
     const m = find(id);
     if (!m) return { ok: false, error: '模型不存在：' + id };
+    if (m.invalidDownload || (!m.external && m.catalogId && !(await downloads.verifyVoice(m)))) {
+      return { ok:false, error:INVALID_DOWNLOAD };
+    }
     return new Promise((resolve) => {
       let out = '';
       spawnEngine(['probe', '--model', String(m.dir)], {
@@ -517,7 +606,8 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
   });
 
   ipcMain.handle('rvc:openCatalogPage', async (_e, url) => {
-    try { if (url) await shell.openExternal(String(url)); return { ok: true }; }
+    if (!RvcPacks.allowedPage(url)) return { ok: false, error: '未知的翻唱资源来源' };
+    try { await shell.openExternal(url); return { ok: true }; }
     catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
@@ -526,7 +616,7 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
 
 module.exports = {
   rvcRoot, catalogCacheFile, modelsDir,
-  list, find, detect, fileState,
+  list, find, detect, fileState, downloadPins,
   importFolder, importFiles, importZip, remove,
   catalog, refreshCatalog, builtinCatalog,
   archLabel, useLabel, noteLabel,

@@ -35,6 +35,7 @@ export function assembleSheets(rows,selected,name){
     if(row.image)seen.add(row.image);
     const scale=480/doc.tpb,at=tick=>cursor+Math.round(tick*scale);
     const edge=lastTick(doc),barEnd=bars.at(bars.count-1).end;
+    const tail=Number(row.info?.lines?.at(-1)?.end)||0;
     const expected=Math.max(0,...(row.info?.pageChecks||[]).map(c=>Number(c.bars)||0));
     const issues=[];
     if(expected&&expected!==bars.count)issues.push('bars');
@@ -65,7 +66,7 @@ export function assembleSheets(rows,selected,name){
     checks.push({page:number,bars:bars.count,issues:row.info?.pageChecks?.flatMap(c=>c.issues||[])||[],
       start:cursor,review:issues});
     counts.push(count);
-    cursor=at(row.exact?edge:Math.max(edge,barEnd));
+    cursor=at(row.exact?edge:Math.max(edge,barEnd,tail));
     ensure(cursor<0x7fffffff&&noteCount<=1000000,'tooLarge');
     previous=row;
   }
@@ -99,7 +100,9 @@ export async function checkpoint(key,row){
     if(row){
       const {bytes,original,info}=row;
       if(bytes.length<=1024*1024&&original.length<=1024*1024){
-        pages.put({at:Date.now(),bytes,original,info:{backend:info.backend,pageChecks:info.pageChecks,scales:info.scales}},key);
+        pages.put({at:Date.now(),bytes,original,info:{backend:info.backend,pageChecks:info.pageChecks,scales:info.scales,
+          lines:info.lines,irregularBars:info.irregularBars,lineCount:info.lineCount,timeSig:info.timeSig,bpm:info.bpm,
+          bpmSource:info.bpmSource,postprocess:info.postprocess}},key);
         pages.count().onsuccess=e=>{
           let excess=e.target.result-1024;
           if(excess>0)pages.index('at').openKeyCursor().onsuccess=ev=>{

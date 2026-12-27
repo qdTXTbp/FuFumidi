@@ -40,10 +40,11 @@ export function takeClock(seconds) {
   return Math.floor(ticks / 6000) + ':' + part(Math.floor(ticks / 100) % 60) + '.' + part(ticks % 100);
 }
 
-export function previewWindow(start, duration) {
+export function previewWindow(start, duration, requested = 15) {
+  if (!Number.isFinite(requested) || requested < .1 || requested > 15) return null;
   if (!Number.isFinite(start) || start < 0 || start > 86400) return null;
   const known = Number.isFinite(duration) && duration > 0;
-  const seconds = known ? Math.min(15, duration - start) : 15;
+  const seconds = known ? Math.min(requested, duration - start) : requested;
   if (seconds < .1 - 1e-8) return null;
   return { seconds, end: start + seconds, known };
 }

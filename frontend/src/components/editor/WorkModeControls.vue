@@ -1,0 +1,76 @@
+<script setup>
+import { computed, inject, watch } from 'vue';
+import Icon from '../Icon.vue';
+import { useAppStore } from '../../stores/app';
+import { fmtTime } from '../../core/util.js';
+import { t } from '../../core/i18n.js';
+import { createProjectSeek, workModeKey } from './work_mode.js';
+
+const app = useAppStore();
+const { active, toggle } = inject(workModeKey);
+const seek = createProjectSeek(app);
+const { ratio } = seek;
+const playing = computed(() => app.playing || app.studioPlaying);
+const elapsed = computed(() => fmtTime(seek.seconds.value));
+const modeLabel = computed(() => active.value ? t('退出工作模式') : t('工作模式'));
+const title = computed(() => app.currentSong?.name || t('未选择曲目'));
+watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
+</script>
+
+<template>
+  <div class="work-tools" :class="{ expanded:active }" @keydown.space.stop>
+    <div v-if="active" class="project-player" data-work-player role="group" :aria-label="t('工程播放')" :title="title">
+      <span class="player-name">{{ app.currentSong ? t('工程播放') : t('未选择曲目') }}</span>
+      <button type="button" class="icon-btn main-play" data-work-play :disabled="!app.currentSong"
+        :title="playing ? t('暂停') : t('播放')" :aria-label="playing ? t('暂停') : t('播放')" @click="app.togglePlay()">
+        <Icon :name="playing ? 'pause' : 'play'" :size="14"/>
+      </button>
+      <button type="button" class="icon-btn" data-work-stop :disabled="!app.currentSong"
+        :title="t('停止')" :aria-label="t('停止')" @click="app.stopPlay()"><Icon name="stop" :size="14"/></button>
+      <span class="work-time">{{ elapsed }}</span>
+      <input type="range" data-work-seek :aria-label="t('播放进度')" :aria-valuetext="elapsed + ' / ' + app.totalStr"
+        min="0" max="1" step="0.0001" :value="ratio" :disabled="!app.currentSong || !(app.totalSec > 0)"
+        :style="{ '--fill': (100 * ratio) + '%' }" @pointerdown="seek.begin"
+        @input="seek.input($event.target.valueAsNumber)" @change="seek.finish" @pointerup="seek.finish"
+        @blur="seek.cancel" @pointercancel="seek.cancel" @keydown.esc.stop="seek.cancel" />
+      <span class="work-time">{{ app.totalStr }}</span>
+    </div>
+    <button type="button" class="btn sm work-switch" :class="{ primary:active }"
+      data-work-mode :aria-pressed="active" :title="modeLabel + (active ? ' · Esc' : '')" @click="toggle">
+      <Icon :name="active ? 'panel' : 'expand'" :size="14"/>{{ modeLabel }}
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.work-tools,.project-player { display:flex; align-items:center; min-width:0; }
+.work-tools { gap:var(--sp-2); justify-content:flex-end; margin-inline-start:auto; }
+.work-tools.expanded { flex:1 1 410px; }
+.work-switch { flex:none; white-space:nowrap; }
+.project-player {
+  flex:1 1 auto; max-width:520px; gap:var(--sp-1); padding:3px var(--sp-3);
+  background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-pill);
+}
+.player-name,.work-time { color:var(--text2); font-size:var(--fs-sm); white-space:nowrap; }
+.player-name { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.work-time { flex:none; font-family:var(--font-num); font-variant-numeric:tabular-nums; }
+.project-player .icon-btn { flex:none; width:28px; height:28px; border-radius:var(--r-pill); }
+.project-player .main-play { background:var(--accent); color:var(--on-accent); }
+.project-player input[type="range"] {
+  flex:1 0 56px; min-width:0; width:auto; height:26px; margin:0 var(--sp-1);
+  background:linear-gradient(to right,var(--accent) 0 var(--fill),var(--hairline) var(--fill) 100%) center/100% 4px no-repeat;
+  touch-action:pan-y;
+}
+.project-player input::-webkit-slider-thumb { border-color:var(--accent); }
+.project-player input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.project-player :disabled { opacity:.5; cursor:default; }
+@container studio-heading (max-width: 610px) {
+  .work-tools { width:100%; }
+  .work-tools.expanded { flex-basis:100%; }
+  .project-player { padding-inline:var(--sp-2); }
+}
+@container studio-heading (max-width: 440px) {
+  .player-name { display:none; }
+  .work-tools.expanded { flex-wrap:wrap; }
+}
+</style>

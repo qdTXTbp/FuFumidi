@@ -51,11 +51,14 @@ test('queued dual-voice cancellation and retry ignore the previous start, succes
       coverCancel: async id => { cancels.push(id); return { canceled: true }; },
     },
     canRun: ref(true), currentSinger: ref({id:'lead', dir:'voice'}), audio: ref('song.wav'),
+    pitchEnabled: ref(false), usesIndex: ref(false),
     outdir: ref('output'), withBacking: ref(true), preview: ref(true),
     segments: ref([{start:0, end:2, model:'lead', harmony:'duet', transpose:0}]),
   };
   for (const field of ['name','device','clarityDb','noResume','rvcAssets','mix','preVocals','preInst','selectedSepId',
     'transpose','f0Method','indexRate','rmsMixRate','protect','chunkSec','error','issue','errorText']) ctx[field] = ref('');
+  ctx.transpose.value = 12;
+  ctx.indexRate.value = .3;
   const view = runInNewContext([
     block('const running =', 'const segments ='), block('async function run(', 'function gotoModels()'),
     block('onMounted(() =>', 'onBeforeUnmount('),
@@ -66,12 +69,17 @@ test('queued dual-voice cancellation and retry ignore the previous start, succes
     done:true, ok:true, result:{...take(out,0), dry:out + '-dry'}, ...extra});
   const first = view.run(true);
   start(0);
+  assert.equal(calls[0].payload.transpose,0);
+  assert.equal(calls[0].payload.indexRate,0);
   await view.cancel();
   assert.deepEqual(cancels,['job-0']);
   complete(0,'discarded',{aborted:true});
   assert.equal(view.result.value, undefined);
   ctx.segments.value = [{start:0,end:2,model:'duet',harmony:'lead',transpose:-2}];
+  ctx.pitchEnabled.value = ctx.usesIndex.value = true;
   const retry = view.run(true);
+  assert.equal(calls[1].payload.transpose,12);
+  assert.equal(calls[1].payload.indexRate,.3);
   assert.equal(calls[0].payload.segments[0].model, 'lead');
   assert.equal(calls[1].payload.segments[0].model, 'duet');
   start(0); complete(0,'discarded');

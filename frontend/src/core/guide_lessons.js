@@ -145,8 +145,8 @@ export const lessons = [
   {
     "id": "lyrics",
     "title": "让四个字落在拍上",
-    "where": "工作台 → 歌词",
-    "route": "views?tab=lyrics",
+    "where": "工作台 → 编辑 → 歌词",
+    "route": "views?tab=edit&panel=lyrics",
     "min": 5,
     "caption": "歌声要开始了！把第一个字，对准第一个音。",
     "steps": [

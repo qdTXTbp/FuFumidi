@@ -6,6 +6,7 @@
 // 生成：frontend/src/core/licenses.js（关于页 import）与 docs/licenses.md
 // 用法：node scripts/gen-licenses.mjs [--write]
 import fs from 'node:fs';
+import { verifyUIEffects } from './generate-ui-sfx.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -53,7 +54,7 @@ const LICENSE_HINTS = [
   { re: /GeneralUser/i, license: 'GeneralUser GS License v2.0（见包内 GeneralUser.LICENSE.txt）' },
   { re: /OpenUtau|mel\.onnx/i, license: 'MIT（上游 stakira/OpenUtau）' },
   { re: /fu-seq-clock/i, license: '本项目自有代码（MIT）' },
-  { re: /harmonyos-sound-kit|ui_click_0|notification_/i, license: 'HarmonyOS Sound Kit（音频版权归华为所有；本地化整理，见 assets/sfx/NOTICE.md）' },
+  { re: /FuFumidi UI SFX/i, license: 'MIT（项目原创音效，见 assets/sfx/NOTICE.md）' },
 ];
 function parseVendors() {
   const text = read(path.join(ROOT, 'docs', 'VENDOR.md'));
@@ -131,6 +132,14 @@ function renderMd(data) {
 }
 
 const data = buildData();
+// Compare the shipped bytes and their documentation against the offline generator.
+const effects = verifyUIEffects();
+const listed = data.vendors.filter(v => v.upstream === 'FuFumidi UI SFX');
+if (listed.length !== effects.length || effects.some(({file,bytes,hash}) => {
+  const row = listed.find(x => x.file === file);
+  return !row || Number(row.size.replaceAll(',','')) !== bytes.length ||
+    row.sha256_24.replaceAll(String.fromCharCode(96),'') !== hash;
+})) throw new Error('FuFumidi UI SFX manifest in docs/VENDOR.md is out of date.');
 const jsText = renderJs(data);
 const mdText = renderMd(data);
 

@@ -58,7 +58,7 @@ def _pause_wait():
         pass
 
 
-def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None):
+def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None, options=None):
     """按上游 transcribe() 的同一顺序自己驱动，在阶段边界与每个推理批次打进度。
 
     为什么不再直接调 `mt.transcribe(audio_path, output_midi)`：
@@ -105,6 +105,7 @@ def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None
     audio = torchaudio.functional.resample(audio, sr, model.audio_cfg["sample_rate"])
     frames = int(model.audio_cfg["input_frames"])
     model_sr = int(model.audio_cfg["sample_rate"])
+    duration = audio.shape[-1] / float(model_sr)
     audio_segments = mt.slice_padded_array(audio, frames, frames)
     device = device or TR.select_device()[0]
     audio_segments = torch.from_numpy(audio_segments.astype("float32", copy=False)).unsqueeze(1)
@@ -121,7 +122,13 @@ def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None
     t_infer = time.perf_counter()
     prior = 0
     _pause_wait()
-    for done, preds in miros_adapter.batches(torch, model, audio_segments, device, log_cb):
+    options = options or {}
+    chunks = miros_adapter.batches(torch, model, audio_segments, device, log_cb,
+                                   precision=options.get("miros_precision", "auto"),
+                                   batch_cap=options.get("miros_batch", 0))
+    for done, preds in chunks:
+        if preds.ndim != 3 or preds.shape[1] != model.task_manager.num_decoding_channels:
+            raise ValueError("MIROS 返回的声部数不匹配")
         pred_token_arr.append(preds)
         _emit_prog(log_cb, completed=done, total=n_items,
                    percent=20 + 70.0 * done / max(1, n_items), label="推理中")
@@ -149,7 +156,12 @@ def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None
         n_err_cnt += n_err_cnt_ch
         _pause_wait()
         _emit_prog(log_cb, percent=90 + 8.0 * (ch + 1) / max(1, num_channels), label="整理音符")
-    pred_notes = mt.mix_notes(pred_notes_in_file)
+    pred_notes = [n for n in mt.mix_notes(pred_notes_in_file)
+                  if 0 <= n.onset < duration and n.onset < n.offset]
+    for note in pred_notes:
+        note.offset = min(note.offset, duration)
+    if n_err_cnt and log_cb:
+        log_cb("[MIROS] 分段衔接 " + str(dict(n_err_cnt)))
 
     # —— ⑤ 写 MIDI ——
     _emit_prog(log_cb, percent=99, label="写入 MIDI")
@@ -256,7 +268,7 @@ def _transcribe_miros_inner(audio_path, output_midi, params=None, log_cb=None, n
     try:
         import transcribe as miros_transcribe
         try:
-            _run_upstream_with_progress(miros_transcribe, audio_path, output_midi, log_cb, device)
+            _run_upstream_with_progress(miros_transcribe, audio_path, output_midi, log_cb, device, args)
         except _UpstreamShapeError as exc:
             raise RuntimeError("MIROS 运行时版本不匹配，请到资源中心更新 MIROS") from exc
         except RuntimeError as e:
@@ -274,6 +286,14 @@ def _transcribe_miros_inner(audio_path, output_midi, params=None, log_cb=None, n
         TR.log_timing(log_cb, "MIROS 总计", t_all)
         TR.release_memory(log_cb, "MIROS ")
 
+    if any(args.get(k) for k in ("onset_detail_ms", "velocity_detail", "silence_guard", "performance_bpm")):
+        import audio_fidelity
+        from pathlib import Path
+        midi = Path(output_midi)
+        raw = midi.read_bytes()
+        refined = audio_fidelity.checked(raw, audio_path, args, log_cb)
+        if refined != raw:
+            midi.write_bytes(refined)
     n = TR.count_notes(output_midi)
     if n == 0:
         raise RuntimeError(

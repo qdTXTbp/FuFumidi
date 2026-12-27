@@ -1,12 +1,13 @@
 // Vue Router：视图哈希路由（Electron file:// 下使用 hash 历史）
 import { createRouter, createWebHashHistory, RouteRecordRaw } from 'vue-router';
-import { tabParent } from './core/workspace_tabs.js';
+import { tabParent, opensLyrics } from './core/workspace_tabs.js';
+import { singerSection } from './core/nav_history.js';
 
 const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/home' },
   { path: '/home', name: 'home', component: () => import('./views/ViewHome.vue') },
   { path: '/play', name: 'play', component: () => import('./views/ViewPlay.vue') },
-  { path: '/lyrics', name: 'lyrics', component: () => import('./views/ViewLyrics.vue') },
+  { path: '/lyrics', name: 'lyrics', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash }) },
   { path: '/edit', name: 'edit', component: () => import('./views/ViewEdit.vue') },
   { path: '/viz', name: 'viz', component: () => import('./views/ViewViz.vue') },
   { path: '/analyze', name: 'analyze', component: () => import('./views/ViewAnalyze.vue') },
@@ -26,19 +27,16 @@ const routes: RouteRecordRaw[] = [
   { path: '/soundfonts', redirect: { path: '/resources', query: { tab: 'soundfonts' } } },
   // 工作台是唯一的歌声页面宿主。旧书签保留内层页签和其他查询参数。
   { path: '/singer', name: 'singer', redirect: to => ({
-    path: '/views', query: { ...to.query, tab: 'singer', singTab: to.query.singTab || to.query.tab || undefined },
+    path: '/views', query: { ...to.query, tab: 'singer', singTab: singerSection(to.query.singTab || to.query.tab) },
   }) },
+  { path: '/dialogue', name: 'dialogue', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'dialogue' } }) },
   { path: '/cover', name: 'cover', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'cover' } }) },
   // 插件中心：应用内浏览/安装官方平台上的插件（不唤起浏览器）
   { path: '/plugins', name: 'plugins', component: () => import('./views/PluginCenter.vue') },
   // 声库原为独立页，已并入「调教」；旧地址保留为重定向，老书签 / 外部链接继续可用。
   { path: '/banks', redirect: { path: '/singer', query: { tab: 'banks' } } },
-  // 声库制作（上传音频切分 / 录音 / oto 标注 / 导出声库）：
-  // ★ 组件 ViewVoicebank.vue 一直都在，但合并板块后**没有任何路由指向它** ——
-  //   调教页「UTAU 声库制作」的按钮又错接到了「下载声库」的列表上，于是功能看起来"缺失"。
-  { path: '/voicebank', name: 'voicebank', component: () => import('./views/ViewVoicebank.vue') },
-  // UTAU 与 DiffSinger 早已合并为同一板块：旧地址重定向过去并带上对应引擎
-  { path: '/utau', redirect: { path: '/singer', query: { tab: 'utau' } } },
+  // 旧声库入口统一进入 DiffSinger。
+  { path: '/utau', redirect: { path: '/singer', query: { tab: 'banks' } } },
   { path: '/diffsinger', redirect: { path: '/singer', query: { tab: 'diffsinger' } } },
   { path: '/:pathMatch(.*)*', redirect: '/home' },
 ];
@@ -51,7 +49,13 @@ export const router = createRouter({
 
 // 已迁移的页签仍保留曲目、声库分区等查询参数。
 router.beforeEach((to) => {
-  const parent = tabParent(to.path.slice(1), String(to.query.tab || ''));
+  const raw = to.path.slice(1);
+  const tab = String(to.query.tab || '');
+  if (tab === 'singer' && (raw === 'views' || raw === 'transcode') && to.query.singTab !== undefined && !singerSection(to.query.singTab)) {
+    return { path: '/views', query: { ...to.query, singTab: undefined }, hash: to.hash };
+  }
+  if (opensLyrics(raw, tab)) return { path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash };
+  const parent = tabParent(raw, tab);
   const path = '/' + parent;
   if (path !== to.path) return { path, query: { ...to.query }, hash: to.hash };
   return true;

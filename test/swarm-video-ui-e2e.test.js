@@ -3,7 +3,7 @@
 // 运行：node --test test/swarm-video-ui-e2e.test.js
 // 说明：
 //  · 只通过现有 scripts/e2e/lib.mjs launchApp（隔离 userData + FUFUMIDI_E2E_DATA_ROOT）驱动真实应用窗口；
-//  · 唯一测试缝是 NODE_OPTIONS 注入的保存对话框拦截（原生保存框无法无头驱动），其它全部走产品原链路：
+//  · 唯一测试缝是 隔离开发实例中的保存对话框拦截（原生保存框无法无头驱动），其它全部走产品原链路：
 //    页面点击 → renderVideo → WebCodecs VideoEncoder（prefer-hardware H.264 Annex-B）→ IPC 流式落盘 → 主进程 ffmpeg 封装/轨道校验；
 //  · 试听用真实 AudioContext 播放（非 mock）：只包装 AudioContext 构造与 AudioBufferSourceNode.start 观察状态/时长；
 //  · 输出证据写到 _artifacts/transfer-700/swarm-exportcompat/ui-e2e-*.{mp4,json,png}。不修改任何产品源码。
@@ -16,8 +16,7 @@ const { spawnSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
 const ROOT = path.resolve(__dirname, '..');
-const EVID = path.join(ROOT, '_artifacts', 'transfer-700', 'swarm-exportcompat');
-const HOOK = path.join(EVID, 'swarm-video-save-dialog-hook.cjs');
+const EVID = path.join(ROOT, 'scripts', 'e2e', 'artifacts', 'swarm-video');
 // launchApp 用 node_modules/electron/dist/electron.exe 启动应用；若外层把 Electron 当 Node 运行（ELECTRON_RUN_AS_NODE=1），必须去掉。
 delete process.env.ELECTRON_RUN_AS_NODE;
 
@@ -31,7 +30,6 @@ function missingReason() {
     : path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron');
   if (!fs.existsSync(electron)) return '找不到 Electron dev 可执行文件（node_modules/electron/dist）';
   if (!fs.existsSync(path.join(ROOT, 'renderer', 'dist', 'index.html'))) return 'renderer/dist 未构建（先 npm run build:ui）';
-  if (!fs.existsSync(HOOK)) return '缺少保存对话框测试缝：' + HOOK;
   return false;
 }
 const SKIP = missingReason();
@@ -55,9 +53,9 @@ async function buildFixtureMidi() {
   return Array.from(encodeMidi([{ name: 'SWARM GUI 视频', ch: 0, program: 0, notes, ccs: [], events: [] }], { division: 480 }));
 }
 
-async function launchVideoApp(extraEnv) {
+async function launchVideoApp(videoFixture = false) {
   const lib = await import(pathToFileURL(path.join(ROOT, 'scripts', 'e2e', 'lib.mjs')).href);
-  return lib.launchApp({ args: ['--lang=zh-CN'], env: extraEnv || {} });
+  return lib.launchApp({ args: ['--lang=zh-CN'], videoFixture });
 }
 
 async function importFixtureAndOpenConvert(app, midi) {
@@ -90,18 +88,13 @@ function copyScreenshot(shot, name) {
 test('E2E SWARM 视频导出：ViewConvert 点击导出 → WebCodecs H.264 硬编 → MP4 轨道 0→1.0s/24 帧/音画非空', { skip: SKIP, timeout: 240000 }, async () => {
   fs.mkdirSync(EVID, { recursive: true });
   const midi = await buildFixtureMidi();
-  const out = path.join(EVID, 'ui-e2e-export.mp4');
-  const hookLog = path.join(EVID, 'ui-e2e-save-dialog-hook.log');
-  for (const f of [out, hookLog]) { try { fs.rmSync(f, { force: true }); } catch (_) {} }
   const result = { name: 'video-ui-export', ok: false, at: new Date().toISOString(), evidenceDir: EVID };
   let app = null; let shot = '';
   const t0 = Date.now();
   try {
-    app = await launchVideoApp({
-      NODE_OPTIONS: '--require ' + HOOK,
-      FUFUMIDI_SWARM_VIDEO_SAVE: out,
-      FUFUMIDI_SWARM_HOOK_LOG: hookLog,
-    });
+    app = await launchVideoApp(true);
+    const out = path.join(app.dataRoot, 'export.mp4');
+    const hookLog = path.join(app.dataRoot, 'save-dialog.log');
     await importFixtureAndOpenConvert(app, midi);
     result.userAgent = await app.eval(USER_AGENT_PROBE);
     result.isolated = { dataRoot: app.dataRoot, logFile: app.logFile };
@@ -238,7 +231,7 @@ test('E2E SWARM 视频试听：真实 AudioContext 播放 10 秒（buffer/start.
   let app = null; let shot = '';
   const t0 = Date.now();
   try {
-    app = await launchVideoApp({});
+    app = await launchVideoApp();
     await importFixtureAndOpenConvert(app, midi);
     result.userAgent = await app.eval(USER_AGENT_PROBE);
     result.isolated = { dataRoot: app.dataRoot, logFile: app.logFile };
@@ -343,18 +336,13 @@ test('E2E SWARM 视频试听：真实 AudioContext 播放 10 秒（buffer/start.
 test('E2E SWARM 视频导出回退：隐藏 WebCodecs → 真实 MediaRecorder VP9/Opus 两段式实时录制 → MP4 轨道 0→1.0s/≥20 帧', { skip: SKIP, timeout: 240000 }, async () => {
   fs.mkdirSync(EVID, { recursive: true });
   const midi = await buildFixtureMidi();
-  const out = path.join(EVID, 'ui-e2e-export-fallback.mp4');
-  const hookLog = path.join(EVID, 'ui-e2e-save-dialog-hook-fallback.log');
-  for (const f of [out, hookLog]) { try { fs.rmSync(f, { force: true }); } catch (_) {} }
   const result = { name: 'video-ui-export-fallback', ok: false, at: new Date().toISOString(), evidenceDir: EVID };
   let app = null; let shot = '';
   const t0 = Date.now();
   try {
-    app = await launchVideoApp({
-      NODE_OPTIONS: '--require ' + HOOK,
-      FUFUMIDI_SWARM_VIDEO_SAVE: out,
-      FUFUMIDI_SWARM_HOOK_LOG: hookLog,
-    });
+    app = await launchVideoApp(true);
+    const out = path.join(app.dataRoot, 'export.mp4');
+    const hookLog = path.join(app.dataRoot, 'save-dialog.log');
     await importFixtureAndOpenConvert(app, midi);
     result.userAgent = await app.eval(USER_AGENT_PROBE);
     result.isolated = { dataRoot: app.dataRoot, logFile: app.logFile };

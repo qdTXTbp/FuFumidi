@@ -67,6 +67,18 @@ test('P1-14 深链接生成：合法 tab 保留、非法 tab 丢弃、query 编�
   assert.equal(buildDeepLink('home'), '#/home');
 });
 
+test('调教链接只保留现有工作区，旧入口不会误打开训练器', () => {
+  assert.equal(parseDeepLink('#/voicebank').valid, false);
+  assert.equal(parseDeepLink('#/singer?tab=maker').tab, '');
+  const restored = parseDeepLink('#/transcode?tab=singer&singTab=maker&song=1');
+  assert.deepEqual(restored.query, { tab:'singer', song:'1' });
+  assert.equal(buildDeepLink('views', {tab:'singer', query:{singTab:'maker'}}), '#/views?tab=singer');
+  for (const tab of ['banks', 'training', 'editor']) {
+    assert.equal(parseDeepLink('#/singer?tab=' + tab).tab, tab);
+    assert.equal(buildDeepLink('views', {tab:'singer', query:{singTab:tab}}), '#/views?tab=singer&singTab=' + tab);
+  }
+});
+
 test('P1-14 会话快照清洗：过期/未来/损坏都返回 null', () => {
   const now = Date.now();
   const ok = normalizeSession({ hash: '#/views?tab=arrange', songId: 's1', at: now - 1000 }, now);
@@ -80,7 +92,7 @@ test('P1-14 会话快照清洗：过期/未来/损坏都返回 null', () => {
 
 test('7.6.0 旧创作链接在恢复和复制时保留调教分区、曲目与翻唱目标', () => {
   for (const tab of ['singer','cover']) {
-    const old = '#/transcode?tab=' + tab + '&song=two%20notes' + (tab==='singer'?'&singTab=maker':'');
+    const old = '#/transcode?tab=' + tab + '&song=two%20notes' + (tab==='singer'?'&singTab=training':'');
     const parsed = parseDeepLink(old);
     assert.equal(parsed.view,'views');
     assert.equal(parsed.path,'/views');

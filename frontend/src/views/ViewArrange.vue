@@ -3,6 +3,12 @@
 // 模型在 core/arrange.js（纯函数，13 测例）；时间轴换算走 C4 TimelineModel。
 // 本轮交互：选中/拖拽移动（含跨轨）/拖边缩放/按播放头切分/删除/静音/加标记/加区间/双击聚焦编辑页。
 import { ref, computed, onActivated, onDeactivated, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import ChordStrip from '../components/arrange/ChordStrip.vue';
+import ReferenceCompare from '../components/arrange/ReferenceCompare.vue';
+import { selectionWindow, recalculateHarmony, exportArrangementTracks, laneDestinations, previewIndex } from '../core/arrange_review.js';
+import ClipRoll from '../components/arrange/ClipRoll.vue';
+import { clipLocked, joinClips } from '../core/arrange_detail.js';
+import { detectHarmony, protectChords, readChords, writeChords, markerChord } from '../core/chord_track.js';
 import Icon from '../components/Icon.vue';
 import ArrangeVoices from '../components/ArrangeVoices.vue';
 const showVoices = ref(false);
@@ -14,7 +20,7 @@ import { protectWrite } from '../core/updateGuard';
 import { recordExport } from '../core/export_history.js';
 import { themeColor, trackColorOf } from '../core/palette.js';
 import { ensureAudio } from '../audio.js';
-import { timelineOfSong, iterBars, secOfTick, tickOfSec } from '../core/timeline.js';
+import { timelineOfSong, iterBars, barBeatOf, tickOfBarBeat, secOfTick, tickOfSec } from '../core/timeline.js';
 import { squirclePath } from '../core/canvas_shape.js';
 // P1-13 B1：手势状态机（拖动/拖边/框选/平移/点击的判定与阈值统一走 core/gesture.js）
 import { createGestureState, beginGesture, updateGesture, endGesture, INTENTS } from '../core/gesture.js';
@@ -43,9 +49,10 @@ const primary = computed(() => findClip(state.value, selected.value));
 const selectedClips = computed(() => clipSelection(state.value, selection.value));
 const independent = ref(false);
 const selectedGroup = computed(() => selectedClips.value.some(c => !!c.groupId));
-const gridTicks = computed(() => snap.value ? Math.max(1,Math.round((song.value?.tpb || 480)/2)) : 1);
+const gridTicks = computed(() => snap.value ? Math.max(1,Math.round((song.value?.tpb || 480)*4/division.value)) : 1);
 function select(ids = []) {
-  selection.value = new Set(clipSelection(state.value, ids).map(c => c.id));
+  const valid=new Set(clipSelection(state.value, ids).map(c => c.id));
+  selection.value = new Set([...ids].filter(id=>valid.has(id)).concat([...valid]));
 }
 function setSelection(ids = []) {
   select(ids);
@@ -54,7 +61,8 @@ function setSelection(ids = []) {
 function selectAll() { setSelection(state.value.clips.map(c => c.id)); }
 function clearSelection() { closeCtx(); setSelection(); }
 function commit(next) {
-  if (!next || state.value === next || !song.value) return;
+  if (!next || state.value === next || !song.value || frozen.value) return;
+  if (next.clips.some(c=>selection.value.has(c.id)&&clipLocked(next,c))) return;
   pushHistory();
   state.value = next;
 }
@@ -89,11 +97,10 @@ function changeProperty(key, event) {
 const zoom = ref(0.12);      // 每 tick 像素
 const snap = ref(true);
 const arrCtx = ref(null);
-const refAudio = computed(() => (song.value && song.value.arrange && song.value.arrange.audio) || null);
-let refEl = null;
-let refUrl = '';
-let refPlaybackId = 0;
-const refPlaying = ref(false);
+const refRevision=ref(0);
+const refAudio = computed(() => {void refRevision.value;return song.value?.arrange?.audio||null;});
+const referencePosition = ref(null);
+let previews = new WeakMap();
 const HEADER_W = 160;
 const scrollX = ref(0);      // tick
 const rowH = 56;
@@ -114,10 +121,129 @@ const cmdOffs = [];
 // Timeline state is immutable here. Keep references to the owned MIDI sources
 // instead of copying every note into each of the sixty history entries.
 const created = new WeakMap();
-function snapshotArrange() {
+
+const step = ref('arrange');
+const division = ref(8);
+const root = ref(null);
+const sourceIndex = computed(() => Number((primary.value?.sourceTrackId || primary.value?.trackId || 't-1').slice(1)));
+const sourceTrack = computed(() => song.value?.tracks[sourceIndex.value]);
+const activeMix = computed(() => app.tracks[sourceIndex.value]);
+const frozen = computed(() => selectedClips.value.some(c=>clipLocked(state.value,c)));
+const noteSelection = ref([]);
+const revision = ref(0);
+const destinations=computed(()=>laneDestinations(state.value,selectedClips.value,primary.value?.trackId));
+function changeLane(event) {
+  const row=destinations.value.find(tr=>tr.id===event.target.value);
+  if (row && !row.disabled) nudge(0,row.delta);
+  event.target.value=primary.value?.trackId;
+}
+const recalculation=computed(()=>{
+  void revision.value;
+  return selectionWindow(primary.value,sourceTrack.value,step.value==='review'?noteSelection.value:[]);
+});
+function analyseSelection(){
+  const next=recalculateHarmony(song.value,state.value,harmony.value,recalculation.value);
+  if(next!==harmony.value)writeHarmony(next);
+}
+watch(selected,()=>{noteSelection.value=[];},{flush:'sync'});
+function chooseStep(mode,clip) {
+  cancelDrag();
+  closeCtx();
+  if (mode==='review') {
+    const current=clip||primary.value||state.value.clips.find(c=>c.startTick<=playTick.value&&c.endTick>playTick.value)||state.value.clips[0];
+    if (!current) return;
+    if (selected.value!==current.id) select([current.id]);
+    if (xOfTick(current.endTick)<HEADER_W||xOfTick(current.startTick)>(root.value?.clientWidth||800))
+      scrollX.value=Math.max(0,current.startTick-12/zoom.value);
+  }
+  step.value=mode;
+  nextTick(draw);
+}
+function seek(tick){
+  if (!song.value) return;
+  const position=Math.max(0,Math.min(tick,song.value.totalTicks));
+  app.seekSec(song.value.baseSec(position));
+  if (xOfTick(position)<HEADER_W||xOfTick(position)>(root.value?.clientWidth||800)-16)
+    scrollX.value=Math.max(0,position-48/zoom.value);
+}
+function pan(ticks) {
+  scrollX.value=Math.min(totalTicks.value,Math.max(0,scrollX.value+ticks));
+}
+function jumpBar(event) {
+  if (timeline.value) seek(tickOfBarBeat(timeline.value,Math.max(0,event.target.valueAsNumber-1)));
+}
+const bar = computed(()=>timeline.value?barBeatOf(timeline.value,playTick.value):null);
+function auditionRange([a,b]) {
+  if (app.practice?.start===a&&app.practice?.end===b) app.clearPracticeLoop();
+  else if (app.setPracticeLoop(a,b)&&!app.playing) app.togglePlay();
+}
+function joinSelected(){
+  const next=joinClips(state.value,selection.value);
+  if(!next)return;
+  const id=selectedClips.value.slice().sort((a,b)=>a.startTick-b.startTick)[0].id;
+  commit(next);
+  select([id]);
+}
+// Only the MIDI arrays touched by a gesture participate in its history entry.
+// Source edits remain linked for linked copies and isolated for detached ones.
+function restoreMidi(owner,edits) {
+  if (!edits?.length) return;
+  for (const {index,uid,...fields} of edits) {
+    Object.assign(owner.tracks[index],fields);
+    if (fields.notes) {
+      owner.tracks[index].waitingForNotes=!fields.notes.length;
+      if (app.tracks[index]) app.tracks[index].noteCount=fields.notes.length;
+    }
+  }
+  owner.chanStateAt=buildChannelState(owner.tracks);
+  let tail=0;
+  for (const tr of owner.tracks) for(const n of tr.notes||[]) tail=Math.max(tail,n.end);
+  owner.playbackTailStart=tail;
+  revision.value++;
+}
+function midiEdit(edits,picked) {
+  if (!edits.length||!song.value) return;
+  pushHistory(edits);
+  restoreMidi(song.value,edits);
+  if(picked)noteSelection.value=picked;
+  state.value={...state.value};
+}
+function patchSource(fields,picked) {
+  if (frozen.value||!sourceTrack.value)return;
+  midiEdit([{index:sourceIndex.value,...fields}],picked);
+}
+function analysedChords() {
+  const owner=song.value;
+  if(!owner?.tracks?.length)return [];
+  const tracks=arrangedMidiTracks(owner,state.value,{notesOnly:true});
+  return detectHarmony({tracks,tpb:owner.tpb,totalTicks:owner.totalTicks,sigMap:owner.sigMap});
+}
+const harmony = computed(()=>{
+  if (!song.value) return [];
+  void revision.value;
+  const saved=readChords(song.value.tracks);
+  return saved.length?saved:analysedChords();
+});
+function writeHarmony(markers){
+  const edits=[];
+  for (const [index,tr] of song.value.tracks.entries()) {
+    if (!index||tr.events?.some(markerChord)) edits.push({index,events:writeChords(tr.events,index===0?markers:[])});
+  }
+  midiEdit(edits);
+}
+function analyseHarmony(){writeHarmony(protectChords(analysedChords(),harmony.value));}
+
+function snapshotArrange(edits=[]) {
   const owner = song.value;
   return {
     layout: JSON.parse(JSON.stringify(state.value)),
+    edits: edits.map(({index,...patch})=>{
+      const tr=owner.tracks[index];
+      const fields={index,uid:tr.uid};
+      for(const field of ['notes','events','ccs']) if(field in patch)fields[field]=tr[field]||[];
+      return fields;
+    }),
+    picked:[...noteSelection.value],
     selection: [...selection.value],
     sources: (owner?.tracks || []).filter(tr => created.get(owner)?.has(tr.uid)),
   };
@@ -155,8 +281,8 @@ function restoreSources(owner, snap, layout) {
 }
 function syncHist() { histDepth.value = hist.depth(); }
 /** 在修改**之前**调用：记下当前状态，供撤销恢复 */
-function pushHistory() {
-  hist.push(snapshotArrange()); syncHist();
+function pushHistory(edits=[]) {
+  hist.push(snapshotArrange(edits)); syncHist();
   const owner = song.value;
   rememberEdit(owner,'arrange',() => owner === song.value && undoArrange(),() => owner === song.value && redoArrange(),
     (doc,offset) => owner === song.value && previousArrange(doc,hist.peekUndo(offset),created.get(owner)));
@@ -165,21 +291,24 @@ function applyArrange(snap) {
   if (!snap) return false;
   const layout = createArrangeState(snap.layout);
   restoreSources(song.value,snap,layout);
+  restoreMidi(song.value,snap.edits);
   state.value = layout;
   select(snap.selection);
+  noteSelection.value=snap.picked||[];
+  if (!primary.value) step.value='arrange';
   draw();
   return true;
 }
 function undoArrange() {
   if (!hist.canUndo()) return false;
-  applyArrange(hist.undo(snapshotArrange()));
+  applyArrange(hist.undo(snapshotArrange(hist.peekUndo(0)?.edits)));
   reflectEdit(song.value,'arrange','undo');
   syncHist();
   return true;
 }
 function redoArrange() {
   if (!hist.canRedo()) return false;
-  applyArrange(hist.redo(snapshotArrange()));
+  applyArrange(hist.redo(snapshotArrange(hist.peekRedo(0)?.edits)));
   reflectEdit(song.value,'arrange','redo');
   syncHist();
   return true;
@@ -211,13 +340,13 @@ const timeline = computed(() => {
 const totalTicks = computed(() => {
   const s = song.value;
   if (!s) return 0;
-  const end = Math.max(s.totalTicks || 0, ...state.value.clips.map((c) => c.endTick), 1920 * 4);
+  const end = state.value.clips.reduce((last,c)=>Math.max(last,c.endTick),Math.max(s.totalTicks||0,1920*4));
   return end + 1920 * 2;
 });
 const playTick = computed(() => {
   const s = song.value, tl = timeline.value;
   if (!s || !tl) return 0;
-  try { return Math.round(s.secToTick(app.curSec || 0)); } catch (e) { return 0; }
+  try { return Math.round(s.secToTick(referencePosition.value ?? app.curSec ?? 0)); } catch (e) { return 0; }
 });
 const clipCount = computed(() => state.value.clips.length);
 const markerCount = computed(() => state.value.markers.length);
@@ -225,6 +354,8 @@ const regionCount = computed(() => state.value.regions.length);
 
 let resetting = false;
 function resetState() {
+  previews=new WeakMap();
+  referencePosition.value=null;
   // 切标签：先把**上一个**标签的滚动位置存起来，再换到该曲目的历史栈（**不清空**，切回可撤销）
   scrollByTab.set(lastTabKey, scrollX.value);
   const key = tabKey();
@@ -237,6 +368,8 @@ function resetState() {
   try { state.value = readArrangeFromSong(s) || defaultArrangeState(s); }
   finally { resetting = false; }
   scrollX.value = Number(scrollByTab.get(key) || 0);
+  step.value='arrange';
+  noteSelection.value=[];
   dragCtx = null;
   gs = createGestureState();
   arrCtx.value = null;
@@ -244,7 +377,6 @@ function resetState() {
   draw();
 }
 watch([song, () => song.value?.midiLaneRevision], () => { resetState(); });
-watch(refAudio, () => { clearReference(); }, { flush: 'sync' });
 // 同步保留编排快照，只延迟播放器的重排，避免快速切换曲目时把旧编排写到新曲。
 let persistTimer = 0;
 watch(state, () => {
@@ -265,7 +397,11 @@ watch(state, () => {
       if (s) {
         const wasPlaying = !!player.playing;
         const tick = player.song ? (wasPlaying ? player.currentTick() : player.pausedTick) : 0;
+        const {loop,loopStart,loopEnd}=player;
         player.load(s);
+        player.setScale(app.tempo);
+        if(loop&&loopEnd>loopStart)player.setLoop(true,loopStart,loopEnd);
+        else if(app.loop)player.setLoop(true,0,s.totalTicks);
         if (tick > 0) player.seekTick(Math.min(tick, s.totalTicks || tick));
         if (wasPlaying) player.play();
       }
@@ -295,6 +431,7 @@ function snapTick(tick) {
 }
 
 function draw() {
+  if(!arranging||step.value!=='arrange')return;
   const c = ensureCv();
   const s = song.value;
   if (!c) return;
@@ -346,11 +483,19 @@ function draw() {
     g.fillStyle = themeColor('--accent-sky', '#69c8f0');
     g.font = '10px system-ui'; g.textAlign = 'left';
     g.fillText(t('参考音频') + ' · ' + refAudio.value.name, HEADER_W + 6, y + 14);
-    const end = tl ? tickOfSec(tl, refAudio.value.duration || 0) : 0;
+    const delay=(refAudio.value.offsetMs||0)/1000;
+    const begin=tl?xOfTick(tickOfSec(tl,Math.max(0,delay))):HEADER_W;
+    const end = tl ? tickOfSec(tl,Math.max(0,(refAudio.value.duration||0)+delay)) : 0;
     const x2 = Math.min(W, xOfTick(end));
-    if (x2 > HEADER_W) g.fillRect(HEADER_W, y, x2 - HEADER_W, 2);
+    if (x2>Math.max(HEADER_W,begin))g.fillRect(Math.max(HEADER_W,begin),y,x2-Math.max(HEADER_W,begin),2);
   }
   // 轨道行 + clip
+  const byLane=new Map();
+  for(const clip of rows.clips){
+    if(xOfTick(clip.startTick)>W||xOfTick(clip.endTick)<HEADER_W)continue;
+    if(!byLane.has(clip.trackId))byLane.set(clip.trackId,[]);
+    byLane.get(clip.trackId).push(clip);
+  }
   rows.tracks.forEach((tr, i) => {
     const y = RULER_H + i * rowH;
     g.fillStyle = i % 2 ? themeColor('--surface-soft', '#1b1e26') : bg;
@@ -363,7 +508,7 @@ function draw() {
     g.fillStyle = tr.mute ? muted : ink;
     g.font = '11px system-ui';
     g.fillText('', 8, y + 16);
-    for (const clip of rows.clips.filter((c) => c.trackId === tr.id)) {
+    for (const clip of byLane.get(tr.id)||[]) {
       const x0 = xOfTick(clip.startTick), x1 = xOfTick(clip.endTick);
       if (x1 < 0 || x0 > W) continue;
       const left = Math.max(HEADER_W, x0), right = Math.min(W, x1);
@@ -371,29 +516,31 @@ function draw() {
       const sel = selection.value.has(clip.id);
       if (clip.muted) g.globalAlpha = 0.35;
       const r = 7;
-      const trackColor = /^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : themeColor('--accent-sky', '#69c8f0');
+      const trackColor = /^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : tr.color || app.tracks[Number(tr.id.slice(1))]?.color || themeColor('--accent-sky', '#69c8f0');
       squirclePath(g, left, y + 7, right - left, rowH - 14, r);
-      const grad = g.createLinearGradient(0, y + 7, 0, y + rowH - 7);
-      grad.addColorStop(0, sel ? 'rgba(105,200,240,.34)' : 'rgba(47,99,212,.24)');
-      grad.addColorStop(1, sel ? 'rgba(47,99,212,.28)' : 'rgba(47,99,212,.13)');
-      g.fillStyle = grad; g.fill();
-      g.strokeStyle = sel ? trackColor : 'rgba(105,200,240,.48)';
+      g.save();
+      g.globalAlpha *= sel ? .34 : .18;
+      g.fillStyle=trackColor;
+      g.fill();
+      g.restore();
+      g.strokeStyle = trackColor;
       g.lineWidth = sel ? 2 : 1; g.stroke(); g.lineWidth = 1;
       // 迷你 MIDI 音符预览：trackId tN 对应原曲第 N 条轨，按 clip 源区间裁剪
       const srcTrack = s && s.tracks ? s.tracks[Number(String(clip.sourceTrackId || clip.trackId).replace(/^t/, ''))] : null;
       if (srcTrack && Array.isArray(srcTrack.notes) && srcTrack.notes.length) {
-        const srcStart = clip.offsetTick, srcEnd = clip.offsetTick + clipLen(clip);
+        const srcStart = clip.offsetTick;
+        if(!previews.has(srcTrack.notes))previews.set(srcTrack.notes,previewIndex(srcTrack.notes));
         const innerTop = y + 24, innerBot = y + rowH - 9;
         g.save();
         g.beginPath(); g.rect(left + 1, innerTop, Math.max(1, right - left - 2), innerBot - innerTop); g.clip();
-        for (const n of srcTrack.notes) {
-          if (n.end <= srcStart || n.start >= srcEnd) continue;
+        g.globalAlpha *= sel ? .84 : .63;
+        g.fillStyle = ink;
+        for (const n of previews.get(srcTrack.notes)(clip,tickOfX(left),tickOfX(right))) {
           const nx = xOfTick(clip.startTick + (n.start - srcStart));
           const nw = Math.max(1.5, (n.end - n.start) * zoom.value);
           if (nx + nw < left || nx > right) continue;
           const pitch = Math.max(0, Math.min(127, n.midi));
-          const ny = innerBot - ((pitch - 24) / 84) * Math.max(6, innerBot - innerTop);
-          g.fillStyle = sel ? 'rgba(190,232,255,.78)' : 'rgba(190,232,255,.40)';
+          const ny = innerBot - 2 - (pitch / 127) * Math.max(6, innerBot - innerTop - 2);
           g.fillRect(nx, ny, nw, Math.max(1.5, Math.min(4, (innerBot - innerTop) / 22)));
         }
         g.restore();
@@ -448,19 +595,15 @@ function draw() {
     g.fillRect(x,y,gs.dx,gs.dy);
     g.strokeRect(x,y,gs.dx,gs.dy);
   }
-  // 播放头
-  const px = xOfTick(playTick.value);
-  if (px >= 0 && px <= W) {
-    g.strokeStyle = accent; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(px, 0); g.lineTo(px, H); g.stroke(); g.lineWidth = 1;
-    g.fillStyle = accent;
-    g.beginPath(); g.moveTo(px - 5, 0); g.lineTo(px + 5, 0); g.lineTo(px, 8); g.closePath(); g.fill();
-  }
 }
 
 function setZoom(mult) {
   const old = zoom.value;
-  zoom.value = Math.max(0.02, Math.min(1.2, old * mult));
+  const w=(root.value?.clientWidth||800)-HEADER_W;
+  const head=(playTick.value-scrollX.value)*old;
+  const anchor=head>=0&&head<=w?head:w/2;
+  zoom.value = Math.max(0.001, Math.min(2.4, old * mult));
+  pan(anchor/old-anchor/zoom.value);
   draw();
 }
 function tickAt(x, y) {
@@ -493,6 +636,7 @@ function onDown(e) {
   if (gs.active || e.button === 2) return;
   const rect = e.currentTarget.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if(x<HEADER_W)return;
   const inRuler = y < RULER_H && e.button !== 1;
   const hit = inRuler || e.button === 1 ? null : hitClip(x,y);
   const additive = e.ctrlKey || e.metaKey || e.shiftKey;
@@ -508,6 +652,7 @@ function onDown(e) {
       setSelection(next);
       if (removing) return;
     } else if (!selection.value.has(hit.clip.id)) select([hit.clip.id]);
+    if (frozen.value) {draw();return;}
     const { trackIndex } = tickAt(x, y);
     dragCtx = { clipId:hit.clip.id, edge:selection.value.size > 1 ? '' : hit.edge,
       origStart:hit.clip.startTick, origEnd:hit.clip.endTick, trackIndex, base:state.value };
@@ -603,12 +748,12 @@ function onWheel(e) {
 function onDblClick(e) {
   const rect = e.currentTarget.getBoundingClientRect();
   const hit = hitClip(e.clientX - rect.left, e.clientY - rect.top);
-  if (hit) return focusClip(hit.clip);
+  if (hit) return chooseStep('review',hit.clip);
   const x = e.clientX - rect.left;
   if (!song.value || x < HEADER_W) return;
   const {tick,trackIndex} = tickAt(x,e.clientY-rect.top);
   const lane = state.value.tracks[trackIndex];
-  if (!lane) return;
+  if (!lane||lane.locked) return;
   const startTick = Math.max(0,snapTick(tick));
   const id = 'part-' + crypto.randomUUID();
   const clip = { id, trackId:lane.id, offsetTick:startTick, startTick,
@@ -616,7 +761,7 @@ function onDblClick(e) {
   pushHistory();
   state.value = addClip(state.value,clip);
   setSelection([id]);
-  focusClip(clip);
+  chooseStep('review',clip);
 }
 function focusClip(clip) {
   const fr = focusRangeOfClip(clip);
@@ -635,7 +780,7 @@ function toggleTrackFlag(tr, key) {
 function duplicateSelected(detach = independent.value) {
   const clips = selectedClips.value;
   const owner = song.value;
-  if (!owner || !clips.length) return;
+  if (!owner || !clips.length || frozen.value) return;
   const sources = detach ? independentClipTracks(owner, clips, t(' 副本')) : null;
   if (detach && !sources) return app.toast(t('无法独立复制，请检查来源和剩余轨数。'),'warn');
   const batch = copyClips(state.value,selection.value,sources);
@@ -684,7 +829,7 @@ async function exportArrangement() {
   const name = String(s.name || 'song').replace(/\.midi?$/i, '') + '_arrange.mid';
   exportingMidi.value = true;
   try {
-    const tracks = arrangedMidiTracks(s,state.value);
+    const tracks = exportArrangementTracks(s,state.value,harmony.value);
     if (!tracks.some(tr => tr.notes.length)) return app.toast(t('没有可导出的编排片段'), 'warn');
     const data = encodeMidi(tracks,midiSongOptions(s));
     const save = window.fuBridge?.saveBinary;
@@ -712,7 +857,7 @@ function splitAtPlayhead() {
   commit(splitClips(state.value,selection.value,playTick.value));
 }
 function deleteSelected() {
-  if (!selection.value.size) return;
+  if (!selection.value.size || frozen.value) return;
   commit(removeClips(state.value,selection.value));
   clearSelection();
 }
@@ -746,42 +891,21 @@ async function pickReferenceAudio() {
     if (target !== song.value || id !== refProbeId) return;
     if (!song.value.arrange) song.value.arrange = {};
     song.value.arrange.audio = { path, name: String(path).replace(/^.*[\\/]/, ''), duration: Number(sec) || 0 };
-    stopRefAudio();
+    if(target.studioId)target.studioRev++;
+    refRevision.value++;
+    referencePosition.value=null;
     app.toast(t('参考音频已加入编排'), 'ok');
     draw();
   } catch (e) { app.toast(t('参考音频载入失败：') + (e.message || e), 'warn'); }
 }
-/** 试听参考音频：从当前播放头对应的秒数开始；仅参考，不进 MIDI 混音。 */
-async function playRefAudio() {
-  const a = refAudio.value;
-  if (!a || !a.path) return;
-  stopRefAudio();
-  const id = refPlaybackId;
-  try {
-    if (!refUrl) {
-      const bytes = await window.fuBridge.readBinary(a.path);
-      if (id !== refPlaybackId) return;
-      if (!bytes?.byteLength) throw new Error(t('无法读取音频文件'));
-      refUrl = URL.createObjectURL(new Blob([bytes]));
-    }
-    refEl = new Audio(refUrl);
-    refEl.onended = () => { refPlaying.value = false; };
-    const tl = timelineOfSong(song.value);
-    const tick = Math.round(song.value.secToTick(app.curSec || 0));
-    refEl.currentTime = tl ? Math.max(0, secOfTick(tl, tick)) : 0;
-    await refEl.play();
-    if (id === refPlaybackId) refPlaying.value = true;
-  } catch (e) { if (id === refPlaybackId) app.toast(t('参考音频试听失败：') + (e.message || e), 'warn'); }
-}
-function clearReference() {
-  stopRefAudio();
-  if (refUrl) URL.revokeObjectURL(refUrl);
-  refUrl = '';
-}
-function stopRefAudio() {
-  refPlaybackId++;
-  if (refEl) { refEl.onended = null; try { refEl.pause(); } catch (e) {} refEl = null; }
-  refPlaying.value = false;
+function changeReference(offsetMs) {
+  const owner=song.value;
+  if(!owner?.arrange?.audio)return;
+  if(offsetMs==null)delete owner.arrange.audio;
+  else owner.arrange.audio={...owner.arrange.audio,offsetMs};
+  if(owner.studioId)owner.studioRev++;
+  refRevision.value++;
+  draw();
 }
 function addMarkerHere() {
   const tl = timeline.value;
@@ -801,13 +925,25 @@ function addRegionHere() {
   draw();
 }
 function fitAll() {
-  const w = wrap.value ? wrap.value.clientWidth : 800;
-  zoom.value = Math.max(0.01, (w - 120) / Math.max(1, totalTicks.value));
+  const w = wrap.value?.clientWidth || root.value?.clientWidth || 800;
+  zoom.value = Math.max(0.001, (w - HEADER_W-12) / Math.max(1, totalTicks.value));
   scrollX.value = 0;
   draw();
 }
 
-let tickTimer = 0;
+let observer,themeObserver,resizeFrame=0;
+// ensureCv writes canvas dimensions. Defer those writes until the next
+// frame so adding a studio lane cannot retrigger the same resize delivery.
+function queueResize(){
+  if(resizeFrame)return;
+  resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;draw();});
+}
+watch(scrollX,draw);
+watch(playTick,tick=>{
+  if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||!root.value?.clientWidth)return;
+  if (xOfTick(tick)>root.value.clientWidth-16||xOfTick(tick)<HEADER_W)
+    scrollX.value=Math.max(0,tick-24/zoom.value);
+});
 onMounted(async () => {
   resetState();
   // E2E 钩子：分标签撤销栈隔离的断言入口（仅测试实例）
@@ -823,7 +959,10 @@ onMounted(async () => {
   }
   await nextTick();
   fitAll();
-  tickTimer = setInterval(() => { if (app.playing) draw(); }, 100);
+  observer = new ResizeObserver(queueResize);
+  themeObserver = new MutationObserver(draw);
+  themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
+  if (wrap.value)observer.observe(wrap.value);
   // C1：编排页自己的撤销/重做命令（命令面板/快捷键/Menu 都查同一张表）
   cmdOffs.push(commands.register({
     id: 'arrange.undo', title: '撤销', area: 'arrange', keys: 'Mod+Z', undoable: true,
@@ -851,7 +990,7 @@ onMounted(async () => {
   for (const [id,title,keys,run,available] of actions) {
     cmdOffs.push(commands.register({
       id:'arrange.'+id, title, area:'arrange', keys, undoable:!['selectAll','deselect'].includes(id),
-      when:() => arranging && !!song.value && (available ? available() : !!selected.value), run,
+      when:() => arranging && step.value==='arrange' && !!song.value && (available ? available() : !!selected.value), run,
     }));
   }
   window.addEventListener('keydown', onArrangeKey);
@@ -859,9 +998,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearTimeout(persistTimer);
   refProbeId++;
-  clearReference();
   if (window.__fufumidiArrange) { try { delete window.__fufumidiArrange; } catch (e) {} }
-  if (tickTimer) clearInterval(tickTimer);
+  observer?.disconnect();themeObserver?.disconnect();
+  if(resizeFrame)cancelAnimationFrame(resizeFrame);
   while (cmdOffs.length) { try { cmdOffs.pop()(); } catch (e) {} }
   window.removeEventListener('keydown', onArrangeKey);
 });
@@ -869,11 +1008,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="arrange-page">
+  <div ref="root" class="arrange-page">
     <SampleWorkbench v-if="showSampler" />
     <div class="arr-toolbar card">
-      <Icon name="edit" :size="14" />
-      <b>{{ t('编排时间线') }}</b>
+      <nav class="arr-steps" :aria-label="t('编排时间线')">
+        <button data-guide="arrange-step" :aria-pressed="step==='arrange'" @click="chooseStep('arrange')">{{t('编排')}}</button>
+        <button data-guide="review-step" :aria-pressed="step==='review'" :disabled="!clipCount" @click="chooseStep('review')">{{t('校对')}}</button>
+      </nav>
+      <button class="btn sm" :disabled="!song" @click="app.togglePlay()" :aria-label="app.playing?t('暂停'):t('播放')"><Icon :name="app.playing?'pause':'play'" :size="14"/></button>
+      <button class="btn sm" :disabled="!song" :class="{on:app.loop}" @click="app.toggleLoop()">{{t('循环')}}</button>
+      <label class="arr-position" v-if="bar">
+        <input type="number" min="1" :aria-label="t('小节')" :value="bar.bar+1" @change="jumpBar"> · {{bar.beat+1}}
+        <span>{{bar.num}}/{{bar.den}}</span>
+      </label>
+      <label class="arr-position"><input type="number" :aria-label="t('播放速度')" min="25" max="400" step="5" :value="Math.round(app.tempo*100)" @change="app.setTempo(($event.target.valueAsNumber||100)/100)">%</label>
       <span class="arr-stat">{{ clipCount }} {{ t('片段') }} · {{ markerCount }} {{ t('标记') }} · {{ regionCount }} {{ t('区间') }}</span>
       <span class="arr-grow"></span>
       <button class="btn sm" :class="{ on:showSampler }" :aria-pressed="showSampler" data-guide="arrange-sampler" @click="showSampler=!showSampler">{{ t('音 MAD 采样') }}</button>
@@ -883,28 +1031,54 @@ onBeforeUnmount(() => {
       <button class="btn sm" @click="setZoom(1 / 1.2)">{{ t('缩小') }}</button>
       <button class="btn sm" @click="fitAll">{{ t('全览') }}</button>
       <button class="btn sm" :class="{ on: snap }" @click="snap = !snap">{{ t('吸附') }}</button>
+      <select v-model.number="division" class="arr-grid" :disabled="!snap" :aria-label="t('吸附网格')">
+        <option v-for="d in [4,8,12,16,24,32,48,64]" :key="d" :value="d">1/{{d}}</option>
+      </select>
+      <button class="btn sm" data-guide="arrange-undo" :disabled="!histDepth.undo" @click="undoArrange">{{ t('撤销') }}</button>
+      <button class="btn sm" data-guide="arrange-redo" :disabled="!histDepth.redo" @click="redoArrange">{{ t('重做') }}</button>
+      <button class="btn sm" @click="pickReferenceAudio">{{ t('参考音频') }}</button>
+      <template v-if="step==='arrange'">
       <button class="btn sm" :disabled="!clipCount" @click="selectAll">{{ t('全选片段') }}</button>
       <label class="arr-copy">
         <select class="select-input" v-model="independent" :aria-label="t('复制方式')">
           <option :value="false">{{ t('联动复制') }} · Ctrl+D</option>
           <option :value="true">{{ t('独立复制') }} · Ctrl+Shift+D</option>
         </select>
-        <button class="btn sm" :disabled="!selected" @click="duplicateSelected()"
+        <button class="btn sm" :disabled="!selected||frozen" @click="duplicateSelected()"
           :title="independent ? t('新建独立 MIDI 源轨，双击可单独编辑。') : t('共用原 MIDI 源轨，编辑音符会同步到所有引用。')">{{ t('复制片段') }}</button>
       </label>
-      <button class="btn sm" :disabled="!selected" @click="splitAtPlayhead">{{ t('在播放头切分') }}</button>
+      <button class="btn sm" :disabled="!selected||frozen" @click="splitAtPlayhead">{{ t('在播放头切分') }}</button>
       <button class="btn sm" :disabled="!selected" @click="toggleMute">{{ t('静音轨道') }}</button>
-      <button class="btn sm" :disabled="!selected" @click="toggleClipMute">{{ t('静音片段') }}</button>
-      <button class="btn sm" :disabled="!selected" @click="deleteSelected">{{ t('删除片段') }}</button>
-      <button class="btn sm" data-guide="arrange-undo" :disabled="!histDepth.undo" @click="undoArrange">{{ t('撤销') }}</button>
-      <button class="btn sm" data-guide="arrange-redo" :disabled="!histDepth.redo" @click="redoArrange">{{ t('重做') }}</button>
-      <button class="btn sm" @click="pickReferenceAudio">{{ t('参考音频') }}</button>
-      <button v-if="refAudio" class="btn sm" @click="refPlaying ? stopRefAudio() : playRefAudio()">{{ refPlaying ? t('停止参考') : t('试听参考') }}</button>
+      <button class="btn sm" :disabled="!selected||frozen" @click="toggleClipMute">{{ t('静音片段') }}</button>
+      <button class="btn sm" :disabled="!selected||frozen" @click="deleteSelected">{{ t('删除片段') }}</button>
       <button class="btn sm" @click="addMarkerHere">{{ t('加标记') }}</button>
       <button class="btn sm" @click="addRegionHere">{{ t('加区间') }}</button>
+      <button class="btn sm" :disabled="selection.size<2 || !joinClips(state,selection)" @click="joinSelected">{{t('合并片段')}}</button>
+      </template>
+      <template v-else-if="primary">
+        <select class="arr-grid arr-choice" :aria-label="t('片段')" :value="primary.id" @change="chooseStep('review',findClip(state,$event.target.value))">
+          <option v-for="c in state.clips" :key="c.id" :value="c.id">{{c.name||c.trackId}} · {{c.startTick}}</option>
+        </select>
+        <button class="btn sm" @click="auditionRange([primary.startTick,primary.endTick])">{{t('循环片段')}}</button>
+      </template>
     </div>
-    <section v-if="primary" class="arr-properties card" data-guide="arrange-properties">
+    <ReferenceCompare v-if="song&&refAudio" :audio="refAudio" :song="song"
+      @position="referencePosition=$event" @offset="changeReference" @remove="changeReference(null)" />
+    <ChordStrip v-if="song" :track="harmony" :tick="playTick" editable :range="recalculation"
+      @seek="seek" @analyse="analyseHarmony" @local="analyseSelection" @change="writeHarmony" />
+    <section v-if="primary && step==='arrange'" class="arr-properties card" data-guide="arrange-properties">
       <b>{{ t('片段属性') }} · {{ selection.size }}</b>
+      <button class="btn sm" @click="chooseStep('review')">{{t('校对')}}</button>
+      <template v-if="activeMix">
+        <label>{{t('音量')}}<input type="range" min="0" max="1" step=".01" :value="activeMix.vol" @input="app.setTrackVol(sourceIndex,$event.target.valueAsNumber)"></label>
+        <label>{{t('声像')}}<input type="range" min="-1" max="1" step=".01" :value="activeMix.pan" @input="app.setTrackPan(sourceIndex,$event.target.valueAsNumber)"></label>
+      </template>
+      <template v-if="!frozen">
+      <label>{{t('移至轨道')}}
+        <select class="arr-grid arr-choice" :value="primary.trackId" @change="changeLane" data-guide="arrange-destination">
+          <option v-for="(tr,i) in destinations" :key="tr.id" :value="tr.id" :disabled="tr.disabled">{{i+1}} · {{tr.name||tr.id}}</option>
+        </select>
+      </label>
       <label v-if="selection.size === 1">{{ t('名称') }}
         <input class="text-input" :value="primary.name" maxlength="120" @change="changeProperty('name',$event)">
       </label>
@@ -925,25 +1099,32 @@ onBeforeUnmount(() => {
       </label>
       <button class="btn sm" :disabled="selection.size < 2" title="Ctrl+G" @click="setGroup(true)">{{ t('组合片段') }}</button>
       <button v-if="selectedGroup" class="btn sm" title="Ctrl+Shift+G" @click="setGroup(false)">{{ t('取消组合') }}</button>
+      </template>
+      <span v-else>{{t('轨道已锁定')}}</span>
       <button class="btn sm ghost" @click="clearSelection">{{ t('清除选区') }}</button>
     </section>
     <ArrangeVoices v-if="showVoices && song" />
-    <div ref="wrap" class="arr-canvas-wrap card" data-guide="arrange-canvas">
+    <ClipRoll v-if="primary&&sourceTrack&&step==='review'" :track="sourceTrack" :tracks="song.tracks" :clips="state.clips"
+      :clip="primary" :revision="revision" :picked="noteSelection" :timeline="timeline" :grid="gridTicks" :tpb="song.tpb"
+      :head="HEADER_W" :play-tick="playTick" :zoom="zoom" :left="scrollX" :locked="frozen"
+      @patch="patchSource" @select="noteSelection=$event" @seek="seek" @pan="pan" @zoom="setZoom" @loop="auditionRange" />
+    <div v-show="step==='arrange'" ref="wrap" class="arr-canvas-wrap card" data-guide="arrange-canvas">
       <canvas ref="cv" class="arr-canvas"
               @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="cancelDrag" @lostpointercapture="gs.active && cancelDrag()"
               @dblclick="onDblClick" @wheel="onWheel" @contextmenu.prevent="onCtx" />
+      <i v-if="song&&playTick>=scrollX&&xOfTick(playTick)<(root?.clientWidth||800)" class="arr-headline" :style="{left:xOfTick(playTick)+'px',height:Math.max((wrap?.clientHeight||0),RULER_H+state.tracks.length*rowH)+'px'}"></i>
       <div class="arr-heads">
         <div v-for="(tr, ti) in state.tracks" :key="tr.id" class="arr-head" :style="{ top: (RULER_H + ti * rowH) + 'px', height: rowH + 'px' }">
-          <span class="arr-head-dot" :style="{ background: tr.color || 'var(--accent-sky)' }"></span>
+          <span class="arr-head-dot" :style="{ background: tr.color || app.tracks[Number(tr.id.slice(1))]?.color || 'var(--accent-sky)' }"></span>
           <b :title="tr.name">{{ tr.name || ('轨道 ' + (ti + 1)) }}</b>
           <button class="arr-ms" :class="{ on: tr.mute }" :title="t('静音')" @click.stop="toggleTrackFlag(tr, 'mute')">M</button>
           <button class="arr-ms" :class="{ on: tr.solo }" :title="t('独奏')" @click.stop="toggleTrackFlag(tr, 'solo')">S</button>
+          <button class="arr-ms" :class="{on:tr.locked}" :aria-pressed="!!tr.locked" :title="t('锁定轨道')" :aria-label="t('锁定轨道')" @click.stop="toggleTrackFlag(tr,'locked')"><Icon :name="tr.locked?'lock':'unlock'" :size="11" /></button>
         </div>
       </div>
       <div v-if="!song" class="arr-empty">{{ t('还没有载入曲目') }}</div>
-      <div class="arr-hints">{{ t('框选或 Shift 加选 · 方向键移动 · 拖边裁剪 · 双击编辑 · 右键更多') }}</div>
     </div>
-    <StudioParts v-if="song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
+    <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
     <div v-if="arrCtx" class="arr-ctx-mask" @click.self="closeCtx" @contextmenu.prevent="closeCtx">
       <Transition name="mnu">
       <div class="arr-ctx" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
@@ -959,9 +1140,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.arrange-page { display: flex; flex-direction: column; gap: var(--sp-2); flex:1; min-height:0; min-width:0; overflow:auto; }
+.arrange-page { container: arrange / inline-size; display: flex; flex-direction: column; gap: var(--sp-2); flex:1; min-height:0; min-width:0; overflow:auto; }
 .arr-toolbar { display: flex; flex:none; max-height:clamp(110px,23vh,182px); overflow:auto; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); flex-wrap: wrap; }
-.arr-stat { color: var(--muted); }
+.arr-stat { color:var(--muted); font-size:var(--fs-xs); white-space:nowrap; }
+.arr-steps { display:flex; align-items:center; border-radius:var(--r-sm); padding:3px; background:var(--canvas); gap:2px; }
+.arr-steps button { border:0; background:none; color:var(--text2); padding:5px 15px; font-weight:600; border-radius:var(--r-sm); cursor:pointer; }
+.arr-steps [aria-pressed=true] { background:var(--accent-sapphire,var(--accent)); color:var(--on-accent,white); }
+.arr-steps button:disabled { opacity:.38; cursor:default; }
+.arr-position { display:flex; align-items:center; gap:var(--sp-1); color:var(--text2); font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
+.arr-position span { color:var(--muted); padding-inline:4px; }
+.arr-position input,.arr-grid { width:7ch; background:var(--canvas); color:var(--text); border:1px solid var(--hairline); border-radius:var(--r-sm); padding:4px; }
+.arr-grid { width:auto; max-width:24ch; }
+.arr-headline { position:absolute; width:1.5px; background:var(--accent-gold,#ffcb73); pointer-events:none; top:0; }
+.arr-headline::before { content:''; position:absolute; left:-4px; border:5px solid transparent; border-top:8px solid var(--accent-gold,#ffcb73); }
+.arr-properties input[type=range]{ width:88px; }
+@media (max-width:1240px){.arr-stat{display:none}}
 .arr-copy, .arr-properties, .arr-properties label { display:flex; align-items:center; gap:var(--sp-2); }
 .arr-copy select { max-width: 24ch; width:auto; }
 .arr-properties { flex:none; flex-wrap:wrap; font-size:var(--fs-sm); padding:var(--sp-2) var(--sp-3); }
@@ -978,7 +1171,7 @@ onBeforeUnmount(() => {
 .arr-head { position: absolute; left: 0; width: 160px; display: flex; align-items: center; gap: var(--sp-1); padding: 0 var(--sp-2); box-sizing: border-box; background: color-mix(in srgb, var(--surface) 72%, transparent); border-right: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); color: var(--text2); font-size: var(--fs-xs); pointer-events: none; }
 .arr-head-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .arr-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
-.arr-ms { width: 21px; height: 18px; border: 1px solid var(--hairline); border-radius: var(--r-xs); background: transparent; color: var(--text3); font: 600 var(--fs-xs) var(--font-num); cursor: pointer; pointer-events: auto; }
+.arr-ms { display:grid; place-items:center; padding:0; width: 19px; height: 18px; border: 1px solid var(--hairline); border-radius: var(--r-xs); background: transparent; color: var(--text3); font: 600 var(--fs-xs) var(--font-num); cursor: pointer; pointer-events: auto; }
 .arr-ms:hover { color: var(--text); border-color: var(--accent-sky); }
 .arr-ms.on { color: var(--canvas); background: var(--accent-sky); border-color: var(--accent-sky); }
 .arr-hints { position: absolute; left: 168px; right: 8px; bottom: 5px; z-index: 4; pointer-events: none; color: var(--text3); font-size: var(--fs-xs); opacity: .8; }
@@ -987,4 +1180,22 @@ onBeforeUnmount(() => {
 .arr-ctx button { display: flex; align-items: center; gap: var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); text-align: left; cursor: pointer; }
 .arr-ctx button:hover { background: color-mix(in srgb, var(--accent-sapphire) 14%, var(--surface)); }
 .arr-ctx button.danger { color: var(--t-err); }
+/* Fit transport and clip tools to the space left by the sidebar and player. */
+@container arrange (max-width:1190px) {
+  .arr-toolbar, .arr-properties { gap:var(--sp-1); padding:var(--sp-1) var(--sp-2); scrollbar-width:thin; }
+  .arr-toolbar .btn, .arr-properties .btn, .arr-copy select, .arr-grid {
+    padding:2px var(--sp-2); font-size:var(--fs-sm); min-height:26px; height:26px;
+  }
+  .arr-steps { padding:2px; }
+  .arr-steps button { padding:3px var(--sp-2); font-size:var(--fs-sm); }
+  .arr-stat { display:none; }
+  .arr-copy, .arr-properties label { gap:var(--sp-1); }
+  .arr-properties { flex-wrap:nowrap; overflow:auto hidden; }
+  .arr-properties > * { flex:none; white-space:nowrap; }
+}
+@container arrange (max-width:850px) {
+  .arr-toolbar .btn, .arr-properties .btn, .arr-copy select, .arr-grid { padding-inline:var(--sp-1); }
+  .arr-toolbar { padding-inline:var(--sp-1); }
+  .arr-copy select { max-width:18ch; }
+}
 </style>

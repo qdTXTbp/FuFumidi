@@ -41,7 +41,10 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       }
     } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
   }
+  const modelPacks = require('./model-packs');
+  const separationPacks = require('./separation-packs');
   const MODEL_REGISTRY = {
+    ...modelPacks.registry,
     piano_transcription: {
       id: 'piano_transcription',
       name: '钢琴转录模型',
@@ -127,6 +130,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // 25MB part 并行下载 → 合并 → SHA256 校验），无需 HuggingFace 授权。
     muscriptor_small: {
       id: 'muscriptor_small',
+      size: 411888600,
       name: 'MuScriptor Small',
       note: '多乐器转录 · 103M 参数 · 约 400 MB · GitHub 镜像分卷下载',
       kind: 'transcribe',
@@ -142,6 +146,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     },
     muscriptor_medium: {
       id: 'muscriptor_medium',
+      size: 1228144472,
       name: 'MuScriptor Medium',
       note: '多乐器转录 · 307M 参数（推荐）· 约 1.2 GB · GitHub 镜像分卷下载',
       kind: 'transcribe',
@@ -157,6 +162,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     },
     muscriptor_large: {
       id: 'muscriptor_large',
+      size: 5465642136,
       name: 'MuScriptor Large',
       note: '多乐器转录 · 1.4B 参数 · 约 5.2 GB · GitHub 镜像分卷下载',
       kind: 'transcribe',
@@ -250,33 +256,6 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       minSize: 1e8,
       downloadable: true,
       runtime: 'aria',
-    },
-    // Worldline v11（R1.1）的谐波/噪声分离模型。
-    // ★ 它是 `.oudep` —— **内容就是 zip**（实测前 4 字节 50 4B 03 04：hnsep.yaml + model.onnx
-    //   + oudep.yaml + LICENSE）。所以走 `unpack`：下到 <dest>.oudep → 校验 sha256 →
-    //   解包进 dest → 删掉压缩包。落点**必须**与引擎侧一致
-    //   （engine/singing/openutau/hnsep.py 的 PACKAGE_DIR_REL = hnsep/hnsep_240512），
-    //   否则会出现「下载完了 v11 还说没装」—— 这种不一致**不报错**，最难查。
-    //   kind 用 'tuning'：★ 2026-10-14 按用户要求，资源中心改成两级分类 ——
-    //   顶层「调教」下面再分 声库 / 音色 / 调教模型。hnsep 只在调教渲染时用得到，
-    //   放「人声分离」会让用户去错地方找（那也是它一开始的归属，已按用户意见修正）。
-    hnsep_240512: {
-      id: 'hnsep_240512',
-      name: 'hnsep 谐波分离（Worldline v11）',
-      note: '约 52 MB · MIT（tsurumeso/vocal-remover）',
-      kind: 'tuning',
-      arch: 'Hnsep ONNX（STFT 复数掩码）',
-      use: '把原音拆成「谐波 + 噪声」两路，气声与辅音更真。只有「轨道渲染器」选 Worldline v11 时才用得到；没装时 v11 会给出明确报错。',
-      dest: path.join('hnsep', 'hnsep_240512'),
-      unpack: true,
-      unpackMarker: 'hnsep.yaml',
-      checkOnnx: true,
-      url: 'https://cnb.cool/FuFuCloud-mirror/Models/-/releases/download/hnsep-v1/hnsep_240512.oudep',
-      sha256: '8f8c1046d0cacd40363e6f71d48bc1663e06a01d4625af0569055648d771ff92',
-      size: 54934878,
-      minSize: 5e7,
-      downloadable: true,
-      runtime: 'worldline-r11',
     },
   };
   // ===================== MSST 分离模型清单（动态） =====================
@@ -416,6 +395,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   const _activeDownloads = new Set();
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
+  const packs = modelPacks.installTools({ fs, FastDL, sha256File });
   /** 取消 / 暂停的统一契约：FastDL 每读一块都会问一次，用户点了就立刻停 */
   const guardOf = (id) => ({ get aborted() { return _modelCancels.has(id) || _modelPause.has(id); } });
 
@@ -430,10 +410,11 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     //   界面里不许再另写一套。MSST 模型走下面第二个循环，两处都必须带上这个字段 ——
     //   漏一处就会出现「列表里显示已下载、一点就报缺少配置文件」（实测踩过）。
     const sepUsable = (m) => {
-      if (!m || m.type !== 'ghsplit') return null;
+      if (!m || (m.type !== 'ghsplit' && !(m.kind === 'separate' && m.type === 'pack'))) return null;
       try {
         const r = resolveSeparateModel(m.id);
         if (!r) return null;
+        if (m.type === 'pack' && !r.exists) return {ready:false, why:r.error};
         // 缺配置与"有没有下载"无关 —— 仓库里就没有它的 .yaml，下完也用不了，必须先说清楚
         if (SepCommon.archNeedsConfig(r.arch) && !r.configPath) {
           // roformer 两族的配置引擎能自己从权重推出来（生成后跑一次前向校验）→ 仍算可用
@@ -450,9 +431,17 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         items.push(Object.assign({ name, path: p, size: st.size, exists: true, note: note || '' }, extra || {}));
       } catch (e) { items.push(Object.assign({ name, path: p, size: 0, exists: false, note: note || '' }, extra || {})); }
     };
-    push('通用转录（int8 量化）', path.join(dir, 'basic_pitch_quant.onnx'), 'basic-pitch ONNX int8 量化模型（CPU 加速）', { id: 'basic_pitch', kind: 'transcribe', arch: 'Basic-Pitch ONNX (int8)', use: '通用多乐器转录：音频转旋律落音，int8 量化 CPU 极速', downloadable: false });
+    // Keep the desktop inventory in sync with engine_perf._basic_pitch_model_candidates.
+    const localPitch = path.join(dir, 'basic_pitch_quant.onnx');
+    const pitchRoots = [process.resourcesPath, path.join(__dirname,'..','resources')].filter(Boolean);
+    const pitchFile = [localPitch, ...pitchRoots.flatMap(root=>['nmp.quant.onnx','nmp.onnx'].map(name=>
+      path.join(root,'python','Lib','site-packages','basic_pitch','saved_models','icassp_2022',name)))]
+      .find(file=>fs.statSync(file, {throwIfNoEntry:false})?.isFile()) || localPitch;
+    const quantized = pitchFile.endsWith('quant.onnx');
+    push('Basic Pitch', pitchFile, 'Basic Pitch ONNX', {id:'basic_pitch', kind:'transcribe',
+      arch:quantized?'Basic Pitch · int8':'Basic Pitch · ONNX', use:'旋律与独奏转录', downloadable:false, bundled:pitchFile!==localPitch});
     const pt = MODEL_REGISTRY.piano_transcription;
-    push(pt.name, path.join(dir, pt.dest), pt.note, { id: pt.id, kind: pt.kind, arch: pt.arch, use: pt.use, downloadable: true, active: _activeDownloads.has(pt.id), runtime: pt.runtime });
+    push(pt.name, path.join(dir, pt.dest), pt.note, { id: pt.id, kind: pt.kind, arch: pt.arch, use: pt.use, downloadable: true, downloadBytes:171966578, active: _activeDownloads.has(pt.id), runtime: pt.runtime });
     // 扩展模型（MuScriptor / Aria-AMT 等）：整目录检查
     for (const k of Object.keys(MODEL_REGISTRY)) {
       if (k === 'piano_transcription') continue;
@@ -467,7 +456,11 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const dirSize = (() => { try { let s = 0; const walk = (p) => { const st = fs.statSync(p); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(p)) { if (f === '.parts') continue; walk(path.join(p, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
       let exists = false, size = 0;
       let fromBundle = false;      // true = 随包自带（不是用户下载的）
-      if (m.type === 'ghsplit') {
+      if (m.type === 'pack') {
+        const state = await packs.inspect(m, dest);
+        size = state.size;
+        exists = state.exists;
+      } else if (m.type === 'ghsplit') {
         // 分卷下载：以最终合并产物为准，避免下载中的 .parts 被误判为「已就绪」
         const finalFile = path.join(dest, m.splitCat ? (m.outName || '') : 'model.safetensors');
         if (fs.existsSync(finalFile)) { size = fs.statSync(finalFile).size; exists = size >= m.minSize; }
@@ -487,15 +480,16 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       // 音频处理（分离）「能不能真跑起来」：面板必须看得见「已下载但缺配置」这类模型 ——
       // 否则用户选中它、点了开始才在引擎里炸出「该模型缺少配置文件」（实测 UVR 家族就撞过）。
       // 判据与 main/separate-common.js 完全同一份，不在界面里另写一套。
-      const sepInfo = sepUsable(m);
+      const sepInfo = m.kind === 'separate' && m.type === 'pack' && !exists
+        ? { ready: false, why: size ? '模型文件不完整，请重新下载' : '未下载' } : sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
-        downloadable: true, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
+        downloadable: true, downloadBytes: m.size, splitCat: m.splitCat, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
         // sepReady/sepWhy 是转录页的加速状态徽章在读的（b749152），GSV 的 group 已随路线删除
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,        url: m.url || undefined, external: !!m.external,
         // 随包自带（如乐器组标签模型）：界面可显示「随包附带」，删除只删下载的副本
         bundled: fromBundle || undefined,
-        needsRepair: m.checkOnnx && !exists && fs.existsSync(dest) && !_activeDownloads.has(m.id) || undefined,
+        needsRepair: (m.checkOnnx || m.type === 'pack') && !exists && fs.existsSync(dest) && !_activeDownloads.has(m.id) || undefined,
       });
     }
     // 翻唱模型（用户导入的 RVC 模型，见 main/rvc.js）：不下载、不更新，只列出与删除
@@ -516,10 +510,11 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       let size = 0, exists = false;
       if (fs.existsSync(finalFile)) { size = fs.statSync(finalFile).size; exists = size >= m.minSize; }
       else { size = m.size || 0; }  // 未下载时展示清单总大小
-      const sepInfo = sepUsable(m);
+      const sepInfo = m.kind === 'separate' && m.type === 'pack' && !exists
+        ? { ready: false, why: size ? '模型文件不完整，请重新下载' : '未下载' } : sepUsable(m);
       items.push({
         id: m.id, name: m.name, path: dest, size, exists, active: _activeDownloads.has(m.id),
-        downloadable: true, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
+        downloadable: true, downloadBytes: m.size, splitCat: m.splitCat, note: m.note, kind: m.kind, arch: m.arch, use: m.use,
         type: m.type, repo: m.repo, runtime: m.runtime, parts: m.parts, group: 'msst', best: m.best || null,
         useLabel: m.label || '', useNotFor: m.notFor || '',
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,
@@ -534,6 +529,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   });
   ipcMain.handle('model:delete', async (_e, id) => {
     try {
+      if (_activeDownloads.has(id)) return { ok: false, error: '请先停止下载' };
       // 翻唱模型（用户导入的 RVC 模型）：只删它自己那个目录，不动别的
       if (String(id || '').startsWith('rvc:')) return RVC.remove(String(id).slice(4));
       let p = null;
@@ -1227,14 +1223,36 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     }
   }
 
-  ipcMain.handle('model:download', async (evt, id, channel) => {
+  ipcMain.handle('model:download', async (evt, id, channel, accepted) => {
     const spec = MODEL_REGISTRY[id] || _msstRegistry[id];
     if (!spec || !spec.downloadable) return { ok: false, error: 'unknown model: ' + id };
+    if (spec.termsRequired && accepted !== true) return { ok:false, error:'请先确认上游使用条款' };
     healBrokenModelLinks(); // 清除断链（junction 目标被安装器替换后残留），否则 mkdir ENOENT
     const win = BrowserWindow.fromWebContents(evt.sender);
     // 同一模型已在下载中：阻止重复开启（页面切换/刷新后再进入也不会开第二份）
     if (_activeDownloads.has(id)) return { ok: false, error: '模型下载已在进行中，请稍候', active: true };
     _activeDownloads.add(id);
+    if (spec.type === 'pack') {
+      _modelCancels.delete(id);
+      _modelPause.delete(id);
+      const ctrl = new AbortController();
+      _modelAborts.set(id, ctrl);
+      const report = p => {
+        if (win && !win.isDestroyed()) win.webContents.send('model:progress', p);
+      };
+      try {
+        return await packs.download(spec, path.join(modelsDir(), spec.dest), ctrl, guardOf(id), report, channel);
+      } catch (e) {
+        const result = { ok: false, error: String(e.message || e), canceled: _modelCancels.has(id), paused: _modelPause.has(id) };
+        report({ id, ...result });
+        return result;
+      } finally {
+        _modelAborts.delete(id);
+        _modelCancels.delete(id);
+        _modelPause.delete(id);
+        _activeDownloads.delete(id);
+      }
+    }
     // HuggingFace 整仓下载（MuScriptor / Aria-AMT）
     if (spec.type === 'hf') {
       const destDir = path.join(modelsDir(), spec.dest);
@@ -1569,6 +1587,12 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   }
   /** 让某个 MSST 模型有一份可用的配置；返回 { path, from } 或 null。 */
   async function ensureSepConfig(id, onText) {
+    if (Object.hasOwn(separationPacks.registry, id)) {
+      const spec = separationPacks.registry[id];
+      if (!(await packs.inspect(spec, path.join(modelsDir(), spec.dest))).exists) return null;
+      const result = resolveSeparateModel(id);
+      return result?.configPath ? {path:result.configPath, from:'model'} : null;
+    }
     const m = msstEntry(id);
     if (!m || !m.outName || !m.dest) return null;
     const entry = msstConfigIndex()[m.outName] || {};
@@ -1671,6 +1695,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     return _msstConfigIndex;
   }
   function resolveSeparateModel(id) {
+    if (Object.hasOwn(separationPacks.registry, id)) {
+      return separationPacks.resolve(id, path.join(modelsDir(), separationPacks.registry[id].dest));
+    }
     const m = msstEntry(id);
     if (!m || !m.outName || !m.dest) return null;
     const modelPath = path.join(modelsDir(), m.dest, m.outName);

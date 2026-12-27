@@ -37,12 +37,21 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
   app = await launchApp({ args: ['--lang=zh-CN'] });
   try {
     await openSinger(app);
+    // A fresh project starts unbound and opens the actual DiffSinger catalog.
+    assert.equal(await app.eval("window.__singDebug.singer.activeTrack.engine"), 'diffsinger');
+    assert.equal(await app.eval("window.__singDebug.singer.activeTrack.singer"), '');
+    await app.waitFor("!!document.querySelector('[data-guide=sing-ds-download]')", { timeout: 10000 });
+    await app.eval("document.querySelector('[data-guide=sing-ds-download]').click(); true");
+    await app.waitFor("location.hash.includes('/resources?') && location.hash.includes('m=ds') && !!document.querySelector('.ds-cat')",
+      { timeout: 15000, message: '从空白调教页打开 DiffSinger 声库资源' });
+    await app.navigate('#/singer');
+    await app.waitFor("!!document.querySelector('.sing-page [data-guide=sing-ds-download]') && !!window.__singDebug?.transport");
     await app.eval(WAV_FN);
     const ids = await app.eval(`(() => {
       const S = window.__singDebug.singer;
       const first = S.activeTrackId || S.tracks[0].id;
       S.selectTrack(first);
-      S.patchTrack(first, { engine: 'utau', singer: 'fake-vb', singerName: '第一轨', notes: [{id:'n1',startBeat:0,durBeat:0.2,pitch:60,lyric:'a'}] });
+      S.patchTrack(first, { singer: 'fake-vb', singerName: '第一轨', notes: [{id:'n1',startBeat:0,durBeat:0.2,pitch:60,lyric:'a'}] });
       return JSON.stringify({ first });
     })()`);
     const first = JSON.parse(ids).first;
@@ -50,7 +59,7 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     // ---- 1) 撤销删掉唯一已渲染轨 → 传输器清空旧 lane，不能继续播放已删轨音频 ----
     const other = await app.eval(`(() => {
       const S = window.__singDebug.singer;
-      const oid = S.addTrack('utau');
+      const oid = S.addTrack();
       S.patchTrack(oid, { singer: 'fake-vb', singerName: '将被撤销', name: '将被撤销的轨', notes: [{id:'n2',startBeat:0,durBeat:0.2,pitch:62,lyric:'a'}] });
       S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', oid);
       return oid;
@@ -73,24 +82,24 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     // ---- 2) 先读过 staleRenderIds 缓存后：声库页签/外部 localStorage 改动经 onActivated/focus 同步并失效 ----
     await app.eval(`(() => { window.__singDebug.singer._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', ${JSON.stringify(first)}); return true; })()`);
     assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.length"), 0, '初始签名匹配');
-    // 2a) 渲染器下拉：saveRenderer → store.setRenderEnv + localStorage + staleRenderIds
-    const selResult = await app.eval(`(() => { const s = Array.from(document.querySelectorAll('select')).find(x => (x.title || '').includes('合成路线')); if (!s) return 'no-select'; s.value = 'WORLDLINE-R'; s.dispatchEvent(new Event('change', { bubbles: true })); return 'ok'; })()`);
-    assert.equal(selResult, 'ok', '找到渲染器下拉');
-    await app.waitFor("localStorage.getItem('fufumidi_utau_renderer') === 'WORLDLINE-R' && window.__singDebug.singer.renderEnv.utauRenderer === 'WORLDLINE-R'", { timeout: 5000, message: '渲染器保存到 localStorage/store' });
-    assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true, '改渲染器后旧渲染应过期');
+    // The only vocal engine is DiffSinger. A speaker change must invalidate the old take.
+    assert.equal(await app.eval("window.__singDebug.singer.activeTrack.engine"), 'diffsinger');
+    assert.equal(await app.eval("!!document.querySelector('select.eng,[data-guide=sing-tab-maker]')"), false);
+    await app.eval("window.__singDebug.singer.setRenderEnv({dsSpeaker:'preview-change'}); true");
+    assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true);
     // 2b) 跨页（激活）同步 ds_vocoder：在本页渲染签名已缓存的情况下，切到转录页改 localStorage，再回调教页
     await app.eval(`(() => { const S = window.__singDebug.singer; S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', ${JSON.stringify(first)}); return true; })()`);
     await app.waitFor("window.__singDebug.singer.staleRenderIds.length === 0", { timeout: 5000, message: '重新接受结果后签名匹配' });
     await app.eval("location.hash = '#/transcribe'; true");
     await sleep(600);
-    await app.eval("localStorage.setItem('fufumidi_ds_vocoder', 'voc-activate'); true");
+    await app.eval("localStorage.setItem('fufumidi_ds_vocoder_v2', 'voc-activate'); true");
     await app.eval("location.hash = '#/singer'; true");
     await app.waitFor("window.__singDebug.singer.renderEnv.dsVocoder === 'voc-activate'", { timeout: 10000, message: 'onActivated 同步 vocoder 设置' });
     assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true, '跨页改 vocoder 后旧渲染应过期');
     // 2c) 同页直接改 localStorage 后窗口重新聚焦（focus 事件）同步 ds_speaker
     await app.eval(`(() => { const S = window.__singDebug.singer; S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', ${JSON.stringify(first)}); return true; })()`);
     await app.waitFor("window.__singDebug.singer.staleRenderIds.length === 0", { timeout: 5000 });
-    await app.eval("localStorage.setItem('fufumidi_ds_speaker', 'spk-focus'); window.dispatchEvent(new Event('focus')); true");
+    await app.eval("localStorage.setItem('fufumidi_ds_speaker_v2', 'spk-focus'); window.dispatchEvent(new Event('focus')); true");
     await app.waitFor("window.__singDebug.singer.renderEnv.dsSpeaker === 'spk-focus'", { timeout: 5000, message: 'focus 同步 speaker 设置' });
     assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true, 'focus 同步后旧渲染应过期');
 
@@ -147,6 +156,34 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     const afterRedoDel = JSON.parse(await app.eval(LANES));
     assert.equal(afterRedoDel.length, 1, 'redo 删轨后传输器不应残留已删轨 lane');
     assert.equal(afterRedoDel[0].trackId, first);
+
+    // Long songs use a viewport canvas. Check navigation also retains the scroll position and selection.
+    await app.eval(`(() => {
+      const s = window.__singDebug.singer;
+      s.selectTrack(s.tracks[0].id);
+      s.activeTrack.notes.push({id:'ending',pitch:64,startBeat:1250,durBeat:3,lyric:'末'});
+      s.selectMany(['ending']);
+      document.querySelector('[data-work-mode]').click();
+      return true;
+    })()`);
+    const ready = "!!document.querySelector('[data-guide=voice-switch]') && window.__singDebug.roll().scrollEl.scrollWidth > 65536";
+    await app.waitFor(ready);
+    await app.eval("window.__singDebug.roll().scrollEl.scrollLeft = 430; true");
+    await app.waitFor("window.__singDebug.roll().scrollEl.scrollLeft === 430 && document.querySelector('.pr-canvas').width < innerWidth * devicePixelRatio + 2");
+    for (const target of ['analyze','cover','dialogue','arrange','edit']) {
+      await app.eval(`(() => {
+        const picker = document.querySelector('[data-guide=voice-switch]');
+        picker.value = '${target}';
+        picker.dispatchEvent(new Event('change',{bubbles:true}));
+        return true;
+      })()`);
+      await app.waitFor(`location.hash.includes('tab=${target}') && !document.querySelector('.sing-page')`);
+      await app.eval(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));
+        document.querySelector('.studio-host [data-view=singer]').click(); true`);
+      await app.waitFor(ready);
+      assert.equal(await app.eval("window.__singDebug.singer.selectedId"), 'ending', target);
+      assert.equal(await app.eval("window.__singDebug.roll().scrollEl.scrollLeft"), 430, target);
+    }
     await app.eval('URL.revokeObjectURL = window.__origRevoke; true');
   } finally {
     if (app) await app.close();

@@ -9,7 +9,6 @@ import { t } from './core/i18n.js';
 export const VIEWS = [
   { id: 'home', label: '首页', ic: 'home' },
   { id: 'play', label: '演奏', ic: 'play2' },
-  { id: 'lyrics', label: '歌词', ic: 'music' },
   { id: 'edit', label: '编辑', ic: 'edit' },
   { id: 'viz', label: '可视化', ic: 'viz' },
   { id: 'analyze', label: '分析', ic: 'chart' },
@@ -19,7 +18,7 @@ export const VIEWS = [
 ];
 
 // 已迁移到 Vue 的视图（其余走占位页）
-export const MIGRATED_VIEWS = ['home', 'play', 'analyze', 'viz', 'score', 'lyrics', 'convert', 'transcribe', 'edit'];
+export const MIGRATED_VIEWS = ['home', 'play', 'analyze', 'viz', 'score', 'convert', 'transcribe', 'edit'];
 
 export const state = reactive({
   view: 'play',

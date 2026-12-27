@@ -18,54 +18,44 @@ function loadIpc(t, deps) {
   return require('../main/diffsinger');
 }
 
-// Replay the download events at the real IPC boundary. The captured app used
-// "auto" (CNB first) but fast-download selected gh-proxy.com after probing.
-test('vocoder progress follows the selected host and mirror changes, not candidate order', async t => {
+test('downloads only the pinned author URL, transfers progress and rejects a mismatched digest', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-progress-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const rows = [];
   const routes = new Map();
-  let first;
-  const progress = [
-    { phase: 'probe', host: '', text: '测速中' },
-    { phase: 'ranked', host: 'gh-proxy.com' },
-    { received: 1024, total: 52893206, host: 'gh-proxy.com' },
-    { phase: 'retry', host: 'gh-proxy.com', error: '尝试其他源' },
-    { received: 4096, total: 52893206, host: 'github.com' },
-    { received: 8192, total: 52893206, host: 'cnb.cool' },
-    { received: 16384, total: 52893206, host: '' },
-  ];
+  let spec;
   const { registerDiffsingerIpc } = loadIpc(t, {
-    paths: { tempDir: () => root, diffsingerRoot: () => root },
+    paths: { tempDir: () => root, diffsingerRoot: () => root, diffsingerVoicebanksDir: () => root },
     'fast-download': () => ({
-      async downloadFast({ urls, onProgress }) {
-        first = new URL(urls[0]).hostname;
-        progress.forEach(onProgress);
-        throw Object.assign(new Error('end of recorded events'), { cancelled: true });
+      async downloadFast(opts) {
+        spec = opts;
+        opts.onProgress({ received: 1024, total: opts.expectSize, host: 'huggingface.co' });
+        fs.writeFileSync(opts.dest, 'corrupt');
       },
     }),
   });
   const win = {
     isDestroyed: () => false,
     webContents: { send: (channel, payload) => {
-      if (channel === 'diffsinger:runtimeProgress' && payload.phase === 'vocoder' &&
-          Object.hasOwn(payload, 'host')) rows.push(payload);
+      if (channel === 'diffsinger:voicebankProgress') rows.push(payload);
     } },
   };
   registerDiffsingerIpc({
     ipcMain: { handle: (key, fn) => routes.set(key, fn) }, fs, path, os,
     BrowserWindow: { fromWebContents: () => win },
     spawnEngine: (_args, opts) => opts.onDone(0, { result: { ok: true } }),
-    readSettings: () => ({ download_source: 'auto' }),
+    readSettings: () => ({ download_source: 'cnb' }),
   });
-  const result = await routes.get('diffsinger:installRuntime')({ sender: {} });
-  assert.equal(result.canceled, true);
-  assert.equal(first, 'cnb.cool');
-  assert.deepEqual(rows.map(p => p.host), progress.map(p => p.host));
-  assert.deepEqual(rows.map(p => p.text), [
-    '测速中', '当前源：gh-proxy.com', '当前源：gh-proxy.com', '尝试其他源',
-    '当前源：github.com', '当前源：cnb.cool', '',
-  ]);
+  const result = await routes.get('diffsinger:downloadVoicebank')({ sender: {} }, 'chiaki_183');
+  assert.equal(result.ok, false);
+  assert.match(result.error, /校验失败/);
+  assert.deepEqual(spec.urls, ['https://huggingface.co/chiakic/chiaki-diffsinger/resolve/v1.8.3/Chiaki.zip']);
+  assert.equal(spec.expectSize, 451352979);
+  assert.equal(rows[0].host, 'huggingface.co');
+  assert.equal(rows[0].received, 1024);
+  assert.equal(rows.at(-1).done, true);
+  assert.equal(fs.existsSync(spec.dest), false);
+  assert.equal(fs.existsSync(path.join(root, 'CHiAKi-1.8.3')), false);
 });
 
 test('Ria-style import reports configured acoustic and variance weights, not a linguistic sibling', async t => {

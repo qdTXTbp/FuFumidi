@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onBeforeUnmount, watch, defineAsyncComponent } from 'vue';
+import { onMounted, onBeforeUnmount, watch, defineAsyncComponent, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { navHistory, readSession, writeSession, parseDeepLink } from './core/nav_history.js';
 import Icon from './components/Icon.vue';
@@ -9,6 +9,7 @@ import TopBar from './components/TopBar.vue';
 import WindowPeekBar from './components/WindowPeekBar.vue';
 import { useTabsStore } from './stores/tabs';
 import PlayerBar from './components/PlayerBar.vue';
+import { createWorkMode, workModeKey, canExitWorkMode } from './components/editor/work_mode.js';
 const SettingsPanel = defineAsyncComponent(() => import('./components/SettingsPanel.vue'));
 const ThemeLibrary = defineAsyncComponent(() => import('./components/ThemeLibrary.vue'));
 const WallpaperGallery = defineAsyncComponent(() => import('./components/WallpaperGallery.vue'));
@@ -25,7 +26,7 @@ import { ref, computed, reactive } from 'vue';
 /* 全局 UI 缩放只走 core/display.js 的单一入口（Electron setZoomFactor / CSS zoom）。
    过去这里还监听 workspace.layout.scale 再写一次 documentElement.style.zoom，两套缩放会相乘；
    现在 App 不再直接施缩放，ViewEdit 的“界面缩放”菜单改为调用同一函数。 */
-import { useAppStore, VIEWS, viewParentOf } from './stores/app';
+import { useAppStore, viewParentOf } from './stores/app';
 import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
@@ -38,7 +39,7 @@ import { applyMaterial, wallpaperBlurFor, wallpaperFilter } from './core/materia
 import { applyExtras } from './core/appearance_profiles.js';
 import { installSfxClicks } from './core/sfx.js';
 import { playbackPrefs, applyPlaybackSettings } from './core/playback_prefs.js';
-import { eventShortcut, matchShortcut, matchesPracticeReturn, onShortcutsChange } from './core/app_shortcuts.js';
+import { eventShortcut, matchShortcut, matchesPracticeReturn, onShortcutsChange, shortcutView } from './core/app_shortcuts.js';
 import { hasPractice } from './core/guide_practice.js';
 import { getAppVersion, cmpVersion, getUpdateChannel, effectiveUpdateChannel, versionAllowedForChannel } from './core/version.js';
 import { getBuiltinChangeLogs, fetchRemoteChangeLog } from './core/changelog.js';
@@ -59,6 +60,9 @@ const firstRunLangOpen = ref(false);
 let guidePending = false;
 const route = useRoute();
 const router = useRouter();
+const workMode = createWorkMode(route, state.ui);
+provide(workModeKey, workMode);
+const workModeActive = workMode.active;
 // P1-14 B3：启动时先同步抓一次会话（避免首帧路由 watcher 写入把上次会话覆盖掉）
 const bootSession = readSession();
 // E2E 调试钩子：曲目标签（正常安装版不存在）
@@ -623,6 +627,11 @@ function onKey(e) {
       state.ui.themesOpen = false;
       state.ui.guideOpen = false;
       state.ui.changelogOpen = false;
+    } else if (workModeActive.value && !firstRunLangOpen.value && canExitWorkMode(e, state, document)) {
+      // An active editor may consume Escape to end a drag or clear a selection.
+      requestAnimationFrame(() => {
+        if (!e.defaultPrevented && workModeActive.value) workMode.leave();
+      });
     }
     return;
   }
@@ -645,8 +654,8 @@ function onKey(e) {
   else if (action === 'palette') state.ui.paletteOpen = !state.ui.paletteOpen;
   else if (action === 'guide') state.ui.guideOpen = true;
   else if (action.startsWith('view')) {
-    const view = VIEWS[Number(action.slice(4)) - 1];
-    if (view) app.setView(view.id);
+    const id = shortcutView(action);
+    if (id) app.setView(id);
   } else if (action.startsWith('playlist')) {
     const list = playlistStore.playlists[Number(action.slice(8)) - 1];
     if (list) { playlistStore.select(list.id); app.setView('music'); }
@@ -931,7 +940,7 @@ onBeforeUnmount(() => {
     <img v-if="wpKind === 'image'" :key="wpUrl" class="app-wallpaper" :src="wpUrl" alt="" :style="wallpaperStyle" />
     <video v-else :key="wpUrl" ref="bgVideo" class="app-wallpaper" :src="wpUrl" autoplay muted playsinline preload="auto" :style="wallpaperStyle" @timeupdate="onBgTime"></video>
   </template>
-  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
+  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen || workModeActive, 'work-mode': workModeActive, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
     <PrimaryRail />
     <SideBar />
     <TopBar />
@@ -1108,6 +1117,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Preserve dock settings, task notifications, player state and native titlebar. */
+.app-shell.work-mode {
+  grid-template-columns: 0 0 minmax(0,1fr);
+  grid-template-rows: var(--topbar-h) minmax(0,1fr) 0;
+}
+.app-shell.work-mode > :is(.primary-rail,.sidebar,.playerbar),
+.app-shell.work-mode > .work-area :deep(.task-center) { display:none; }
 /* 全局 Web 弹窗（与 SideBar/ViewEdit 的 ed-modal 一致） */
 .ed-modal-mask { position: fixed; inset: 0; background: rgba(10,10,10,0.35); display: flex; align-items: center; justify-content: center; z-index: var(--z-modal); }
 .ed-modal { width: min(380px, 92vw); background: var(--canvas); border-radius: var(--r-lg); box-shadow: 0 24px 64px rgba(16,24,40,0.2); padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }

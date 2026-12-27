@@ -68,15 +68,32 @@ export async function openSheets(items,bridge){
     return {entries,close:()=>Promise.all(files.map(f=>f.close()))};
   }catch(e){await Promise.all(files.map(f=>f.close()));throw e;}
 }
+// Normalized coordinates refer to the rotated, margin-trimmed preview. Use
+// the same transform at recognition resolution, including on portrait PDFs.
+export function cropBounds(area,width,height){
+  const x=Math.min(1,Math.max(0,Math.min(area.x,area.x2)));
+  const y=Math.min(1,Math.max(0,Math.min(area.y,area.y2)));
+  const right=Math.min(1,Math.max(0,Math.max(area.x,area.x2)));
+  const bottom=Math.min(1,Math.max(0,Math.max(area.y,area.y2)));
+  const sx=Math.round(x*width),sy=Math.round(y*height);
+  const w=Math.round(right*width)-sx,h=Math.round(bottom*height)-sy;
+  ensure(w>=2&&h>=2,'range');
+  return {sx,sy,w,h};
+}
 export async function raster(entry,options,width=3200){
   const cv=await entry.src.draw(entry.page,width);
   const inset=Math.min(.2,Math.max(0,options.crop/100)),rot=options.turn%360;
-  if(!inset&&!rot)return cv;
+  if(!inset&&!rot&&!options.area)return cv;
   const sx=Math.round(cv.width*inset),sy=Math.round(cv.height*inset);
   const w=cv.width-sx*2,h=cv.height-sy*2,swap=rot%180!==0;
   const dest=makeCanvas(swap?h:w,swap?w:h),ctx=dest.getContext('2d');
   ctx.translate(dest.width/2,dest.height/2);ctx.rotate(rot*Math.PI/180);
   ctx.drawImage(cv,sx,sy,w,h,-w/2,-h/2,w,h);
   cv.width=cv.height=1;
-  return dest;
+  if(!options.area)return dest;
+  const rect=cropBounds(options.area,dest.width,dest.height);
+  const region=makeCanvas(rect.w,rect.h);
+  region.getContext('2d').drawImage(dest,rect.sx,rect.sy,rect.w,rect.h,0,0,rect.w,rect.h);
+  dest.width=dest.height=1;
+  return region;
 }

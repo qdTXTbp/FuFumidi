@@ -285,8 +285,7 @@ def phonemize(part, singer, project, track=None, language: str = 'zh',
       ★ 注意 `set_up` 会 flush **最后一句**，漏掉会丢尾句。
     * **时长不重算** —— A 层已经由 dsdur 算好 `position`/`duration`，
       只补 `error` 与 `parent`。走经典路径重算时长对 DS 是错的。
-    * `parent` 的找回：A 层把所属音符的结束 tick 记在 `_note_end_tick`
-      （`diffsinger/phonemizer.py:307`），据此反查。
+    * `_note_end_tick` 记录整个字的结束位置，`parent` 仍指向起音的音符。
     """
     from diffsinger import g2p as G, phonemizer as P
     from diffsinger.session import resolve_providers
@@ -300,9 +299,6 @@ def phonemize(part, singer, project, track=None, language: str = 'zh',
     #   （`part_validate.py:152-172`）。漏掉的话 `RenderPhrase.__init__` 里
     #   `at(u_notes[-1]).next` 会拿到 -1 → `IndexError: note index out of range: -1`。
     #   这里复用 canonical 的同样三步，不另写一套。
-    from singing.openutau import ValidateOptions
-    from singing.openutau.part_validate import note_validate
-
     _link_notes(part, project, track)
 
     axis = TimeAxis()
@@ -310,9 +306,13 @@ def phonemize(part, singer, project, track=None, language: str = 'zh',
     g2p, _name = G.load_ds_g2p(singer.dur.root, language, [])
     providers = getattr(renderer, 'providers', None) or resolve_providers('cpu')
 
-    # ---- ① 按音符建组（没有 Extends 链，故 1:1）
-    groups = [[MLNote(position=n.position, duration=n.duration,
-                      tone=n.tone, lyric=n.lyric or '')] for n in part.notes]
+    # ---- ① 连排共享发音，按组尾定位到组首，保留起音的表达式与音高曲线。
+    groups = []
+    by_end: Dict[int, Any] = {}
+    for word in P.group_extensions(part.notes):
+        by_end.setdefault(word[-1].position + word[-1].duration, word[0])
+        groups.append([MLNote(position=n.position, duration=n.duration,
+                              tone=n.tone, lyric=n.lyric or '') for n in word])
     if not groups:
         part.phonemes = []
         return 0
@@ -322,16 +322,7 @@ def phonemize(part, singer, project, track=None, language: str = 'zh',
 
     def _process_part(phrase):
         """逐句跑 A 层，按句收集（异常不中断整首，交给 MlPhonemizer 记）。"""
-        unotes = []
-        for g in phrase:
-            u = type('U', (), {})()
-            u.position = g[0].position
-            u.duration = g[0].duration
-            u.tone = g[0].tone
-            u.lyric = g[0].lyric
-            unotes.append(u)
-        got = P.process_part(singer, [[u] for u in unotes], axis, g2p,
-                             language, providers, failures)
+        got = P.process_part(singer, phrase, axis, g2p, language, providers, failures)
         collected.extend(got)
 
     ml = MlPhonemizer(romanize_impl=None)
@@ -339,11 +330,6 @@ def phonemize(part, singer, project, track=None, language: str = 'zh',
     ml.set_up(groups)
 
     # ---- ② 适配成 canonical UPhoneme（补 error / parent）
-    #   `_note_end_tick` 是所属音符的结束 tick —— 用它反查 parent。
-    by_end: Dict[int, Any] = {}
-    for n in part.notes:
-        by_end.setdefault(n.position + n.duration, n)
-
     out: List[Any] = []
     for src in collected:
         ph = UPhoneme()

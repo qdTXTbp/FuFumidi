@@ -1,3 +1,4 @@
+import { responseScale } from './key-feedback.js';
 import { concert, scoreSkin } from './concert.js';
 import { keyName, SIX_KEYS } from './input.js';
 import { concertNote } from './concert-notes.js';
@@ -221,6 +222,8 @@ function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   const size=clamp(h*.041,13,39)*style.scale;
   const cx=w/2,cy=Math.min(h*.63,geo.floor-h*.12)-(quiet?0:size*.22*p);
   c.save();c.translate(cx,cy);
+  const scale=responseScale(p,quiet);
+  if(scale!==1)c.scale(scale,scale);
   c.font='bold '+Math.round(size)+'px "Microsoft YaHei UI",system-ui';
   c.textAlign='center';c.textBaseline='middle';
   // Keep the judgement in the gap between the two centre lanes. Long
@@ -266,9 +269,13 @@ function rememberHolds(sim,now){
   }
   return saved.items;
 }
+// sim.now is judgement time. Undo input compensation exactly once for both boards.
+export function visualTime(sim, opts) {
+  return sim.now+((opts.inputOffset||0)+(opts.feel?.visual||0))*sim.options.speed;
+}
 export function drawSix(c,w,h,sim,opts,label) {
   const s=opts.theme,feel=opts.feel||{},rate=sim.options.speed;
-  const now=sim.now+(feel.visual||0)*rate,approach=1780*rate/(feel.speed||1);
+  const now=visualTime(sim,opts),approach=1780*rate/(feel.speed||1);
   const field=opts.fieldWidth||w;
   const geo=layout(field,h,s,feel,opts.preview,opts.compact);
   const skin=scoreSkin(s),symbolScale=noteScale(sim.options.noteMode);

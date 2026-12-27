@@ -48,10 +48,10 @@ export function markLyricsChanged(song) {
   if (song?.studioId) song.studioRev++;
 }
 
-export function addSelectedLyrics(track, notes, text) {
+export function addSelectedLyrics(track, notes, text, repeat = false) {
   const ticks = lyricOnsets({ notes });
   if (!track || !ticks.length || !text.trim()) return { error: '请先选择音符并输入歌词' };
-  const units = lyricUnits(text.trim());
+  const units = repeat ? ticks.map(() => text.trim()) : lyricUnits(text.trim());
   if (units.length > ticks.length) return { error: '旋律起音不足，未导入文本' };
   const targets = new Set(ticks.slice(0, units.length));
   if (track.events?.some(e => e.type === 'lyric' && targets.has(e.tick)))

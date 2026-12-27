@@ -9,6 +9,17 @@ const app=useAppStore(),prefs=useSettingsStore(),storage=window.fuBridge?.storag
 const pending=ref(false),loading=ref(false),report=ref(null),selected=ref([]),result=ref(null),status=ref('');
 const busy=computed(()=>pending.value||loading.value);
 const rows=computed(()=>report.value?.areas||[]);
+const bySize=ref(false);
+const displayRows=computed(()=>bySize.value ? [...rows.value].sort((a,b)=>b.bytes-a.bytes) : rows.value);
+const breakdown=computed(()=>{
+  const groups=[
+    {id:'protected', label:t('重要数据')},
+    {id:'asset', label:t('资源文件')},
+    {id:'cache', label:t('可重建')},
+  ].map(g=>({...g,bytes:0}));
+  for(const a of rows.value)groups[a.protected?0:a.kind==='asset'?1:2].bytes+=a.bytes;
+  return groups;
+});
 const selectedBytes=computed(()=>rows.value.filter(x=>selected.value.includes(x.id)).reduce((n,v)=>n+v.bytes,0));
 const label=id=>t(rows.value.find(x=>x.id===id)?.label||id);
 function size(bytes) {
@@ -99,10 +110,17 @@ onMounted(refresh);
       <button class="btn sm" :disabled="busy" @click="refresh">{{ t('刷新') }}</button>
       <button class="btn sm primary" data-quick-cache :disabled="busy||!report" @click="run(null)">{{t('一键清理缓存')}}</button>
     </div>
+    <div v-if="report" class="st-summary">
+      <div class="st-graph" aria-hidden="true"><i v-for="g of breakdown" :key="g.id" :class="g.id" :style="{flexGrow:g.bytes}"></i></div>
+      <span v-for="g of breakdown" :key="g.id"><i :class="g.id"></i>{{g.label}} <b>{{size(g.bytes)}}</b></span>
+      <button class="btn sm ghost" :aria-pressed="bySize" @click="bySize=!bySize">
+        <Icon name="list" :size="14"/>{{bySize?t('默认排序'):t('容量从大到小')}}
+      </button>
+    </div>
     <p class="st-note">{{t('一键清理仅移除可重建的应用缓存、过期临时文件和旧日志，保留模型、声库、草稿和曲库。')}}</p>
     <div class="st-list">
       <div class="st-row st-th"><span>{{t('分类')}}</span><span>{{t('占用')}}</span><span>{{t('文件数')}}</span><span>{{t('说明')}}</span><span>{{t('操作')}}</span></div>
-      <div class="st-row" v-for="a in rows" :key="a.id" :data-area="a.id" :class="{picked:selected.includes(a.id)}">
+      <div class="st-row" v-for="a in displayRows" :key="a.id" :data-area="a.id" :class="{picked:selected.includes(a.id)}">
         <label :title="a.path"><input type="checkbox" v-model="selected" :value="a.id" :disabled="busy||!a.files">{{t(a.label)}}</label>
         <span class="st-num">{{size(a.bytes)}}<i :style="{width:(100*a.bytes/Math.max(1,report.totalBytes))+'%'}"></i></span>
         <span class="st-num">{{a.files}}<small v-if="a.skipped"> · {{t('跳过')}} {{a.skipped}}</small></span>
@@ -146,4 +164,13 @@ onMounted(refresh);
 .st-result {border:1px solid var(--hairline);border-radius:var(--r-md);padding:var(--sp-3);overflow-wrap:anywhere;}
 .st-recovery {user-select:text;overflow-wrap:anywhere;}
 @container (width<550px) {.st-row {grid-template-columns:minmax(0,1fr) 80px 54px;gap:var(--sp-1);}.st-row>:nth-child(3),.st-row>:nth-child(4){display:none;}}
+.st-summary { display:flex; align-items:center; gap:var(--sp-3); flex-wrap:wrap; padding:var(--sp-3); border-radius:var(--r-md); background:var(--surface-soft); font-size:var(--fs-sm); }
+.st-summary span { display:inline-flex; align-items:center; gap:var(--sp-1); color:var(--text2); }
+.st-summary b { color:var(--text); font-weight:550; font-variant-numeric:tabular-nums; }
+.st-summary button { margin-left:auto; }
+.st-graph { flex:0 0 100%; display:flex; background:var(--hairline); height:10px; overflow:hidden; border-radius:var(--r-sm); }
+.st-summary i { background:var(--accent); }
+.st-summary .asset { background:var(--data-4); }
+.st-summary .cache { background:var(--t-ok); }
+.st-summary span i { height:8px; width:8px; border-radius:50%; }
 </style>

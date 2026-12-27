@@ -79,18 +79,19 @@ export class Listening {
     for(const gain of this.gains)gain?.disconnect();
     this.sources=[];this.gains=[];
   }
-  mix(mode){
+  mix(mode,blend=.5){
+    this.blend=Math.max(0,Math.min(1,blend));
     this.mode=mode;
     if(!this.ctx)return;
     for(const [i,gain] of this.gains.entries()){
-      const level=mode==='both'?(i===0?.54:.72):i===0?Number(mode==='source'):Number(mode==='midi');
+      const level=mode==='both'?Math.sin((i===0?1-this.blend:this.blend)*Math.PI/2):i===0?Number(mode==='source'):Number(mode==='midi');
       if(gain)gain.gain.setTargetAtTime(level,this.ctx.currentTime,.009);
     }
   }
-  async play(doc,{region,muted=[],audio=null,mode='midi',from=region.from,loop=false,voice='auto'}){
+  async play(doc,{region,muted=[],audio=null,mode='midi',from=region.from,loop=false,voice='auto',blend=.5}){
     this.stop();
     const epoch=this.ticket,ctx=ensureAudio().ctx;
-    this.ctx=ctx;this.mode=mode;
+    this.ctx=ctx;this.mode=mode;this.blend=blend;
     await ctx.resume();
     const time=clock(doc),full=time.sec(lastTick(doc));
     const stop=Math.min(full,region.to,loop?region.from+180:from+180);
@@ -117,7 +118,7 @@ export class Listening {
       }else src.start(when,offset+from-begin,stop-from);
     };
     startAt(audio,0,begin);startAt(midi,1,0);
-    this.mix(this.mode);
+    this.mix(this.mode,this.blend);
     const update=()=>{
       if(epoch!==this.ticket)return;
       const elapsed=Math.max(0,ctx.currentTime-when)+from-begin;

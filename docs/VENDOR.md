@@ -115,21 +115,20 @@ https://data.jsdelivr.com/v1/packages/npm/verovio@<版本>?structure=flat
 
 `engine/rvc/vendor/rvc/tools/cuda_graph.py` 来自 [RVC-Project 固定提交](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/81eed5e8f68b6bed1789f682fe78cdd324495afc/tools/cuda_graph.py)，MIT，沿用同目录上级的 LICENSE.upstream。文件共 7,721 字节，SHA-256 为 `e3b4ce4fc8a33a3a921e70f78ce6965440c770d79d3ce71fb9f215db3a2db1a2`。请保留 .gitignore 中的例外，CPU 也需要导入此文件。用 `node scripts/check-rvc-bundle.cjs` 核对源码，可加参数指定解包后的 engine 目录逐文件比较。
 
-## HarmonyOS Sound Kit 音效采样（界面音效）
+## FuFumidi 界面音效
 
-`frontend/src/assets/sfx/*.wav`（8 个，共 1,607,454 B）来自 [Site02/harmonyos-sound-kit](https://github.com/Site02/harmonyos-sound-kit)
-commit `7be3b764d1242bb285645d1c1ec048fe6bdd0861` —— 华为 HarmonyOS 官方音效库
-（<https://developer.huawei.com/consumer/cn/design/harmonyos-sound/>）的本地化整理。
-仓库没有 SPDX 许可文件，README「许可」写明：音频版权归华为所有，本地化整理便于开发使用。
-用途 / cue 映射见 `frontend/src/assets/sfx/NOTICE.md`，cue 定义在 `frontend/src/core/sfx.js` 的 `SFX_CUES`。
+`frontend/src/assets/sfx/` 包含 11 个项目原创短音效，共 152,164 字节。每个 WAV 都由 `scripts/generate-ui-sfx.mjs` 的衰减共振和固定种子噪声离线合成，随项目采用 MIT 许可。运行 `node scripts/generate-ui-sfx.mjs` 可核对文件内容。运行 `node scripts/gen-licenses.mjs` 会同时核对下表的文件名、大小和摘要。
 
 | 文件 | 字节 | SHA-256（前 24 位） | 上游 | 版本 |
 | --- | ---: | --- | --- | --- |
-| `ui_click_01.wav` | 189,676 | `4031813e8ba4fd8b33ea7bf0` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `ui_click_08.wav` | 140,750 | `ad1a4d906f25f3e190bb6afd` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `notification_operation_succeed_01.wav` | 302,898 | `fe9ec92a29d7698356c71a3d` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `notification_operation_succeed_02.wav` | 232,620 | `9c6fcd692b19dd27b8b26598` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `notification_operation_succeed_03.wav` | 194,098 | `1cf5535f827074e9840a4957` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `notification_wrong_01.wav` | 260,278 | `db606c870434163af31f51d3` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `notification_message_01.wav` | 157,286 | `67f8e0c923fadfcf362f9d6c` | Site02/harmonyos-sound-kit | 7be3b76 |
-| `notification_sent_successfully_01.wav` | 129,848 | `3ead8107be20e43475044ce1` | Site02/harmonyos-sound-kit | 7be3b76 |
+| `fu-click.wav` | 4,268 | `b0d863b0e9ae53101202bece` | FuFumidi UI SFX | 1 |
+| `fu-navigate.wav` | 8,012 | `1657eb193f760136afedd9cb` | FuFumidi UI SFX | 1 |
+| `fu-toggle.wav` | 6,476 | `07876f2d4306c79d145fa54b` | FuFumidi UI SFX | 1 |
+| `fu-toggle-off.wav` | 6,092 | `7fb5d24ccdfc83ac63bbe6be` | FuFumidi UI SFX | 1 |
+| `fu-adjust.wav` | 3,116 | `9ae083d9584bcea9ded3a987` | FuFumidi UI SFX | 1 |
+| `fu-notify.wav` | 13,196 | `626d78aed9101c4fdbf3b4c2` | FuFumidi UI SFX | 1 |
+| `fu-success.wav` | 21,548 | `efae4de26061f3489d324d1e` | FuFumidi UI SFX | 1 |
+| `fu-error.wav` | 19,436 | `e64da6ba64057ac0729b1c8f` | FuFumidi UI SFX | 1 |
+| `fu-complete-bright.wav` | 31,436 | `b8cc68604195460c32475487` | FuFumidi UI SFX | 1 |
+| `fu-complete-soft.wav` | 28,172 | `9360960ada11c6942df6aea5` | FuFumidi UI SFX | 1 |
+| `fu-complete-short.wav` | 10,412 | `a8038a20bcb96585677d67db` | FuFumidi UI SFX | 1 |

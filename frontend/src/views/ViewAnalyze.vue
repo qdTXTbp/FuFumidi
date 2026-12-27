@@ -403,7 +403,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* Keep the selected range pinned inside the same scroll area as the charts. */
-.page { width:100%; overflow:auto; }
+.page { container: analysis / inline-size; width:100%; overflow:auto; }
 .page:has(.az-range) { scroll-padding-top:88px; }
 .az-range { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); padding:var(--sp-2); background:var(--surface); }
 #azDensity { cursor:crosshair; }
@@ -413,8 +413,6 @@ onBeforeUnmount(() => {
 .mod-row b, .seg-row b { min-width: 88px; }
 .mod-row .muted, .seg-row .muted { margin-left: auto; }
 .stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-3); margin-bottom: 14px; }
-@media (max-width: 1100px) { .stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 620px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .stat-card { border: 1px solid var(--border); border-radius: var(--r-lg); padding: 12px 14px; background: var(--surface); }
 .stat-card .sc-label { font-size: var(--fs-xs); color: var(--stone); margin-bottom: 4px; }
 .stat-card .sc-value { font-size: var(--fs-lg); font-weight: 700; color: var(--ink); letter-spacing: -0.3px; }
@@ -425,7 +423,7 @@ onBeforeUnmount(() => {
 .stat-card .sc-sub { font-size: var(--fs-xs); color: var(--stone); margin-top: 3px; }
 .az-summary { font-size: var(--fs-md); color: var(--slate); line-height: 1.7; margin-bottom: 14px; }
 .az-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); margin-bottom: 14px; }
-@media (max-width: 900px) { .az-row { grid-template-columns: 1fr; } }
+@container analysis (max-width: 600px) { .az-row { grid-template-columns: 1fr; } }
 .az-card.az-wide { grid-column: 1 / -1; }
 .az-card h4 { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 10px; font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
 .az-card h4 .az-zoom { margin-left: auto; display: flex; align-items: center; gap: var(--sp-2); font-weight: 500; }
@@ -442,4 +440,27 @@ onBeforeUnmount(() => {
 .chord-chips .chip:hover { border-color: var(--brand-coral); color: var(--brand-coral); }
 .chord-chips .chip b { color: var(--brand-coral); font-weight: 600; }
 .chord-chips .chip span { color: var(--stone); font-size: var(--fs-xs); }
+@media (max-height:740px) {
+  .page { padding:var(--sp-2); }
+}
+@container analysis (max-width:1050px) {
+  .page-head:has(~ .az-summary), .az-summary > .small:first-child { display:none; }
+  .az-card, .az-summary { padding:var(--sp-2); }
+  .az-summary { margin-bottom:var(--sp-2); font-size:var(--fs-sm); line-height:var(--lh-base); }
+  .az-card + .az-card { margin-top:var(--sp-2); }
+  .az-card h4 { margin-bottom:var(--sp-1); }
+  .az-row, .stat-grid { gap:var(--sp-2); margin-bottom:var(--sp-2); }
+  .stat-card { padding:var(--sp-1) var(--sp-2); }
+  .stat-card .sc-value { font-size:var(--fs-md); }
+  .stat-card .sc-label, .stat-card .sc-sub { margin:0; }
+  .wb-range { padding:var(--sp-1); gap:var(--sp-1); }
+  .wb-range :deep(.btn) { padding-inline:var(--sp-2); }
+  .wb-range :deep(select) { max-width:13ch; }
+}
+@container analysis (max-width:600px) {
+  .stat-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@container analysis (max-width:400px) {
+  .stat-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 </style>

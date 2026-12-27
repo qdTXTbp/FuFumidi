@@ -161,6 +161,27 @@ def _load_model(size, device, log_cb):
         _log(log_cb, "加载 MuScriptor-%s（HuggingFace，需授权）…" % size)
         load_arg = size
 
+    if local and size == "large" and str(device).startswith("cuda"):
+        # The upstream loader allocates the network and a full copy of its
+        # state dict on the target device simultaneously. On a 12 GiB GPU
+        # that alone can exceed the session budget. Keep the checkpoint on
+        # the host until the state dict is released, then move the network
+        # once. No changes to weights, inference precision or sampling.
+        import torch
+        loaded = TranscriptionModel.load_model(load_arg, device="cpu")
+        network = getattr(loaded, "_model", None)
+        if network is not None and hasattr(network, "to") and hasattr(network, "modules"):
+            target = torch.device(device)
+            network.to(target)
+            # Plain device fields on the conditioners are not registered
+            # buffers. They must follow their projections and embeddings.
+            for layer in network.modules():
+                if isinstance(vars(layer).get("device"), torch.device):
+                    layer.device = target
+            loaded._device = target
+            _log(log_cb, "[显存] Large 分步加载，保持原始精度")
+            return loaded
+        del loaded
     if device:
         try:
             return TranscriptionModel.load_model(load_arg, device=device)
@@ -214,6 +235,25 @@ def _detect_grid(model, wav, log_cb):
         _log(log_cb, "节拍网格检测跳过（%s）—— 按上游占位速度写 MIDI"
              % LAST_BEAT_GRID["reason"])
         return None
+
+
+def _performance_grid(grid, log_cb=None):
+    """Keep the detected tempo/meter, but preserve the recording's time zero.
+
+    MuScriptor normally moves every attack to make the first downbeat a bar
+    line. In this workstation the MIDI is auditioned against the *original*
+    audio, including pickups. Only the inference padding may be removed.
+    """
+    from dataclasses import is_dataclass, replace
+    if grid is None or not is_dataclass(grid) or not hasattr(grid, "first_downbeat"):
+        return grid
+    fields = {"first_downbeat": 0.0}
+    if hasattr(grid, "onset_delay"):
+        fields["onset_delay"] = 0.0
+    if log_cb:
+        _log(log_cb, "[对齐] 保留原音起点，首个强拍 %.3f 秒，保留速度和拍号" %
+             float(grid.first_downbeat))
+    return replace(grid, **fields)
 
 
 def _progress_stream(events, log_cb):
@@ -271,6 +311,71 @@ def _valid_instruments(groups):
         return groups      # 词表拿不到就交给上游自己校验
 
 
+def _instrument_mode(params):
+    raw = (params or {}).get("muscriptor_instruments")
+    try:
+        import instrument_probe
+        return instrument_probe.parse_mode(raw if raw is not None else "probe")
+    except ImportError:
+        # Manual exclusions must still apply if the optional probe is absent.
+        parts = raw if isinstance(raw, (tuple, list)) else str(raw or "").split(",")
+        groups = [str(x).strip() for x in parts if str(x).strip()]
+        if len(groups) == 1 and groups[0].lower() in (
+                "none", "off", "free", "-", "auto", "smart", "adaptive", "probe",
+                "probe_segments", "segments"):
+            groups = []
+        return ("limit" if groups else "none"), groups
+
+
+def _stable_parts(report, groups):
+    """A filtered-out solo is evidence *against* a song-wide token mask."""
+    windows = report.get("per_window") or []
+    allowed = set(groups)
+    melodic = allowed.difference(("drums", "voice"))
+    if len(windows) < 2 or not melodic or len(allowed) > 6:
+        return False
+    observed = {k for w in windows for k, n in w.items() if n}
+    observed.update(k for k, n in (report.get("notes") or {}).items() if n)
+    return observed <= allowed and all(
+        sum(w.get(k, 0) >= 2 for w in windows) >= 2 for k in melodic)
+
+
+def _outro_matches(model, wav, report, groups, log_cb):
+    """Check the last audible phrase if RMS sampling chose a louder earlier section."""
+    import tempfile
+    import soundfile as sf
+    import instrument_probe
+
+    covered = max((b for _, b in report.get("windows", ())), default=None)
+    if covered is None:
+        return False
+    with sf.SoundFile(wav) as f:
+        sr = f.samplerate
+        end = len(f)
+        # Inspect bounded blocks, skipping trailing silence without loading the song.
+        while end > round(covered*sr):
+            start = max(round(covered*sr), end - sr)
+            f.seek(start)
+            block = f.read(end-start, dtype="float32")
+            if not len(block):
+                return False
+            if abs(block).max() > 1e-5:
+                break
+            end = start
+        else:
+            return True
+        start = max(0, end - 5*sr)
+        f.seek(start)
+        phrase = f.read(end-start, dtype="float32")
+    _log(log_cb, "[预分析] 核对尾奏 %.1f–%.1fs" % (start/sr, end/sr))
+    with tempfile.TemporaryDirectory(prefix="fu-outro-") as tmp:
+        path = os.path.join(tmp, "outro.wav")
+        sf.write(path, phrase, sr, subtype="FLOAT")
+        notes, _ = instrument_probe.aggregate(
+            _pause_gate_mod.gate_stream(model.transcribe(path)))
+    return bool(notes) and set(notes).issubset(groups)
+
+
 def _transcribe_kwargs(model, wav, params, log_cb):
     """只在「本机 muscriptor 支持」时显式传官方参数；旧 wheel 一律零 kwargs。
 
@@ -311,30 +416,35 @@ def _transcribe_kwargs(model, wav, params, log_cb):
     if str((params or {}).get("muscriptor_decode") or "greedy").lower() == "sample":
         if "use_sampling" in names and "temperature" in names:
             kw["use_sampling"] = True
-            kw["temperature"] = 0.9
-            _log(log_cb, "[模型] 官方采样解码（temperature=0.9）：补足逐块漏鼓，"
-                 "结果略有随机性")
+            kw["temperature"] = max(.1, min(1.2, float((params or {}).get("temperature") or .9)))
+            _log(log_cb, "[模型] 采样解码 · temperature=%.2f" % kw["temperature"])
         else:
             _log(log_cb, "[模型] 当前 muscriptor 不支持采样解码，忽略「补足鼓点」档")
 
-    raw = (params or {}).get("muscriptor_instruments")
-    mode, groups = "probe", []
-    try:
-        import instrument_probe as _ip
-        mode, groups = _ip.parse_mode(raw if raw is not None else "probe")
-    except Exception:  # noqa: BLE001
-        # 探测模块不可用时仍支持手动组名
-        if isinstance(raw, str) and raw.strip() and raw.strip().lower() not in ("none", "off", "free", "-", "probe"):
-            mode, groups = "limit", [x.strip() for x in raw.split(",") if x.strip()]
-
-    if mode in ("probe", "probe_segments", "segments"):
+    mode, groups = _instrument_mode(params)
+    options = {}
+    if mode == "adaptive":
+        try:
+            import soundfile as sf
+            duration = sf.info(wav).duration
+            # Two independent model windows plus a possible outro check.
+            # Never spend another full pass just to classify a short phrase.
+            if duration < 20:
+                _log(log_cb, "[预分析] 短片段，保留各段的现场配器")
+                return kw
+            requested = max(5, min(20, int((params or {}).get("probe_segment_sec") or 10)))
+            options = {"count": 2 if duration <= 45 else 3,
+                       "win": min(requested, int(duration // 4))}
+        except (ImportError, OSError, RuntimeError, ValueError, OverflowError, TypeError):
+            return kw
+    if mode in ("adaptive", "probe", "probe_segments", "segments"):
         if "instruments" not in names:
             _log(log_cb, "[模型] 当前 muscriptor 不支持 instruments，无法自动锁定乐器组")
         else:
             try:
                 import instrument_probe as _ip
                 _log(log_cb, "[预分析] 扫描整曲代表片段，锁定乐器组（音色稳定）…")
-                r = _ip.probe(model, wav, log=lambda s: _log(log_cb, s))
+                r = _ip.probe(model, wav, log=lambda s: _log(log_cb, s), **options)
                 groups = list(r.get("groups") or [])
                 # 双保险：只要预分析在任一段听到过人声/鼓，就必须进允许组。
                 # 老版 select_groups 会因音符数少或 max_groups 截断把它们筛掉，
@@ -345,6 +455,17 @@ def _transcribe_kwargs(model, wav, params, log_cb):
                         groups.append(must)
                         _log(log_cb, "[预分析] 补回必留乐器组：%s（探测听到过，"
                              "避免整曲被掩掉）" % must)
+                if (groups and "drums" not in groups and
+                        (params or {}).get("drum_review") in ("gaps", "full")):
+                    # Gaps need actual neighbouring predictions in the first pass.
+                    # Never prevent the model from reporting them in automatic mode.
+                    _log(log_cb, "[预分析] 未探到鼓，保留自动识别和鼓点复核")
+                    return kw
+                if mode == "adaptive" and groups and (
+                        not _stable_parts(r, groups) or
+                        not _outro_matches(model, wav, r, groups, log_cb)):
+                    _log(log_cb, "[预分析] 配器变化或证据不足，保留分段识别")
+                    return kw
                 if groups:
                     _log(log_cb, "[预分析] 整曲锁定：%s" % ", ".join(groups))
                 else:
@@ -367,6 +488,42 @@ def _transcribe_kwargs(model, wav, params, log_cb):
     elif groups:
         _log(log_cb, "[模型] 当前 muscriptor 不支持 instruments，忽略限定乐器组")
     return kw
+
+
+def _drum_review(model, wav, kw, log_cb, params=None):
+    """Re-decode a suspect passage with a percussion-only vocabulary."""
+    if "instruments" not in inspect.signature(model.transcribe).parameters:
+        _log(log_cb, "[鼓点复核] 当前运行时不支持单独识别鼓轨")
+        return None
+    mode, requested = _instrument_mode(params)
+    if mode == "limit" and "drums" not in requested:
+        _log(log_cb, "[鼓点复核] 手动选择已排除鼓轨")
+        return None
+    if set(kw.get("instruments") or []) == {"drums"}:
+        _log(log_cb, "[鼓点复核] 主识别已单独使用鼓轨")
+        return None
+
+    def infer(a, b):
+        import tempfile
+        import soundfile as sf
+        import pause_gate
+        start = max(0., a - 1.75)
+        _log(log_cb, "[鼓点复核] %.2f–%.2f s" % (a, b))
+        opts = {"instruments": ["drums"]}
+        if "prelude_forcing" in kw:
+            opts["prelude_forcing"] = True
+        with tempfile.TemporaryDirectory(prefix="fu-percussion-") as tmp:
+            seg = wav
+            with sf.SoundFile(wav) as f:
+                if start or b < len(f) / f.samplerate:
+                    seg = os.path.join(tmp, "excerpt.wav")
+                    f.seek(round(start*f.samplerate))
+                    sf.write(seg, f.read(round((b+1.75-start)*f.samplerate), dtype="float32"),
+                             f.samplerate, subtype="FLOAT")
+            for event in pause_gate.gate_stream(model.transcribe(seg, **opts)):
+                if getattr(event, "instrument", None) == "drums" and hasattr(event, "start_time"):
+                    yield float(event.start_time)+start, int(event.pitch)
+    return infer
 
 
 def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
@@ -445,12 +602,22 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
             #   detect_tempo="best-effort" → 节拍网格（把音符起点贴到网格上）
             #   transcribe() 只带「官方默认/官方选项」，不带任何自定义生成参数
             # 网格与预分析用原音频（时间基准不变），只有主转录用带静音的输入。
-            beat_grid = _detect_grid(model, wav, log_cb)
+            if params.get("performance_bpm"):
+                beat_grid = None
+                LAST_BEAT_GRID.update(used=False, reason="手动速度")
+            else:
+                beat_grid = _performance_grid(_detect_grid(model, wav, log_cb), log_cb)
             kw = _transcribe_kwargs(model, wav, params, log_cb)
             raw_events = _pause_gate_mod.gate_stream(
                 model.transcribe(transcribe_audio, **kw))
             events = _shift_events(_progress_stream(raw_events, log_cb), lead_sec)
             data = model.events_to_midi_bytes(events, beat_grid=beat_grid)
+            if params.get("drum_review") in ("gaps", "full") or any(
+                    params.get(k) for k in ("onset_detail_ms", "velocity_detail", "silence_guard", "performance_bpm")):
+                import audio_fidelity
+                review = (_drum_review(model, wav, kw, log_cb, params)
+                          if params.get("drum_review") in ("gaps", "full") else None)
+                data = audio_fidelity.checked(data, wav, params, log_cb, review)
             if _midi_note_count_bytes(data) == 0:
                 raise RuntimeError(
                     "识别结果为 0 音符（模型未输出事件；音频可能近乎静音）。未写入空 MIDI。")
@@ -505,6 +672,9 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
         _log(log_cb, "[自检] 音符 %d，时长中位数 %.2fs，>2s 占 %.1f%%，最长 %.1f s"
              % (st["count"], st["median"], st["over2"], st["max"]))
     try:
+        # A nested review callback closes over the network. Release the
+        # callback before collecting between queue items.
+        review = None
         del model
     except Exception:  # noqa: BLE001
         pass

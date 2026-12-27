@@ -14,6 +14,7 @@ test('real Vue idle preview respects playback, A/B, visibility and local render 
         "export { useSingerStore } from './src/stores/singer.ts';",
         "export { useIdleRender } from './src/core/useIdleRender.ts';",
         "export { useTasksStore } from './src/stores/tasks.ts';",
+        "export { composeSegments } from './src/core/phrase_render.js';",
       ].join('\n'),
     },
     bundle: true, platform: 'node', format: 'cjs', write: false, logLevel: 'silent',
@@ -101,7 +102,7 @@ test('real Vue idle preview respects playback, A/B, visibility and local render 
   assert.equal(s.renderByTrack[tr.id], take);
   assert.equal(s.renderPrevByTrack[tr.id], undefined);
   const retry = run();
-  const updated = new Uint8Array([4]);
+  const updated = mod.exports.composeSegments([], 20, 8000);
   resolve({ ok: true, bytes: updated });
   await retry;
   await nextTick();

@@ -141,7 +141,9 @@ class ExeWavtool(IWavtool):
         logger = logging.getLogger('openutau')
 
         from . import resampler_item as _ri
-        cache_path = getattr(_ri.host, 'cache_path', '') or ''
+        # The batch process executes inside CachePath. Resolve a relative CLI
+        # cache directory once so %oto% and %cachedir% don't prepend it twice.
+        cache_path = os.path.abspath(getattr(_ri.host, 'cache_path', '') or '.')
 
         # 自带（不依赖外层脚本）的 resampler 只能在这里直接调 —— 见 docstring 第 1 条
         for item in resampler_items:

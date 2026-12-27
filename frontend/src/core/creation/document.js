@@ -1,3 +1,4 @@
+import {chordText,markerChord,readChords} from '../chord_track.js';
 // Performance time, score ticks and model evidence have different semantics.
 // A snapshot has no functions or playback state. Clocks are rebuilt on demand.
 import {buildSong,encodeMidi,parseMidi} from '../midi.js';
@@ -141,11 +142,11 @@ export function fromMidi(input,{name='',engine='',model='',region=null,observati
     }
   }
   const doc={schema:1,name:String(name).slice(0,180),tpb:song.tpb,smpte:song.smpte||null,
-    source:{engine,model,region,sourceId},markers:[],pickup:0,copyright:song.copyright||'',
+    source:{engine,model,region,sourceId},markers:readChords(song.tracks),pickup:0,copyright:song.copyright||'',
     tempos:tempoMap(song.tempoMap),meters:song.sigMap.map(({tick,num,den})=>({tick,num,den})),
     tracks:song.tracks.map((tr,i)=>({
       id:'t'+i,ch:tr.ch,program:tr.program,implicitProgram:tr.implicitProgram,name:tr.name,nameEnc:tr.nameEnc,
-      isDrum:tr.isDrum,locked:false,events:tr.events.filter(e=>e.type!=='tempo'&&e.type!=='sig').map(e=>({...e})),
+      isDrum:tr.isDrum,locked:false,events:tr.events.filter(e=>e.type!=='tempo'&&e.type!=='sig'&&!markerChord(e)).map(e=>({...e})),
       ccs:tr.ccs.map(e=>({...e})),notes:tr.notes.map((n,j)=>{
         const end=Math.max(n.start+1,n.end);
         const observed=scores.get([i,n.start,n.midi,n.ch??tr.ch].join(':'))?.shift();
@@ -159,7 +160,7 @@ export function fromMidi(input,{name='',engine='',model='',region=null,observati
 }
 
 function markerEvents(doc){
-  return doc.markers.filter(m=>m.name).map(m=>({type:'marker',tick:m.tick,text:m.kind+' · '+m.name}));
+  return doc.markers.filter(m=>m.name).map(m=>({type:'marker',tick:m.tick,text:m.kind==='chord'?chordText(m):m.kind+' · '+m.name}));
 }
 export function asSong(doc) {
   const tracks=doc.tracks.map((track,i)=>({...track,
@@ -207,7 +208,7 @@ export function retime(doc,points,preserveTime=true) {
     }),
     events:tr.events.map(move),ccs:tr.ccs.map(move)}));
   return {...target,tracks,meters:uniqueAt(doc.meters.map(move)),pickup:remap(doc.pickup||0),
-    markers:doc.markers.map(m=>({...move(m),end:remap(m.end)})),
+    markers:doc.markers.map(m=>({...move(m),end:Math.max(remap(m.tick)+1,remap(m.end))})),
     ...(doc.length?{length:remap(doc.length)}:{})};
 }
 export function setTempo(doc,tick,bpm,preserve=true) {

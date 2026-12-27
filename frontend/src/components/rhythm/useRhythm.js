@@ -120,7 +120,8 @@ export function useRhythm(){
   }
   function offset(){
     const input=o.device==='midi'?r.midiId:o.device==='pad'?Array.from(navigator.getGamepads?.()||[]).find(Boolean)?.id:'';
-    r.offsetKey=deviceOffsetKey(o.device,input,r.output,r.feel.lowLatency);
+    // Pre-output-clock offsets included speaker latency; don't apply it twice.
+    r.offsetKey='output2|'+deviceOffsetKey(o.device,input,r.output,r.feel.lowLatency);
     o.offset=r.offsets[r.offsetKey]||0;
     r.feel.visual=r.visualOffsets[r.offsetKey]||0;
   }

@@ -119,7 +119,8 @@ onBeforeUnmount(reset);
       <div class="cd-row">
         <select :disabled="!!task" v-model="engine" :aria-label="t('复核模型')">
           <option value="basic">Basic Pitch</option><option value="piano_pt">Piano PT</option>
-          <option value="miros">Miros</option><option value="muscriptor">MuScriptor S</option>
+          <option value="miros">MIROS</option><option value="dettato">Dettato</option>
+          <option value="piano_onnx">Piano CRNN · ONNX</option><option value="muscriptor">MuScriptor S</option>
           <option value="yourmt3">YourMT3+</option><option value="aria">Aria</option>
           <option value="hft">hFT</option><option value="transkun">TransKun</option>
         </select>

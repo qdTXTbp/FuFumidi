@@ -93,6 +93,35 @@ test('audio completion, repeat, shuffle, end of queue and stale audio callbacks 
   await app.handleTrackEnd();
 });
 
+test('library audio updates the common clock while paused, never overwriting a different source or studio playback', async () => {
+  const { app, media } = fixture([audio('a'), audio('b'), midi('c')]);
+  const read = () => [app.totalSec, app.curSec, app.progress];
+  await app.selectSong('a');
+  Object.assign(media, { currentSrc: media.src, duration: Infinity, currentTime: 0 });
+  media.ondurationchange();
+  assert.deepEqual(read(), [0,0,0]);
+  media.duration = 8;
+  media.onloadedmetadata();
+  assert.deepEqual(read(), [8,0,0]);
+  media.currentTime = 2;
+  media.onpause();
+  assert.deepEqual(read(), [8,2,.25]);
+  await app.selectSong('b');
+  media.ontimeupdate(); // the previous source is still being discarded
+  assert.deepEqual(read(), [0,0,0]);
+  Object.assign(media, { currentSrc: media.src, duration: 20, currentTime: 10 });
+  media.onseeked();
+  assert.deepEqual(read(), [20,10,.5]);
+  app.studioPlaying = true;
+  media.currentTime = 17;
+  media.ontimeupdate();
+  assert.deepEqual(read(), [20,10,.5]);
+  app.studioPlaying = false;
+  await app.selectSong('c');
+  media.ontimeupdate();
+  assert.deepEqual(read(), [90,0,0]);
+});
+
 test('engine reload, view warmup and preload do not promote a preview or reopen closed tabs', async () => {
   const { app, tabs, pages } = fixture([midi('a'), midi('b')]);
   await app.playSongById('a', 'follow');

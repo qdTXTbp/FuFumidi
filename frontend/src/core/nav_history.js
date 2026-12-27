@@ -10,7 +10,7 @@
 // 会话恢复：只存「最近一次视图 hash + 曲目 id + 时间」，7 天内且当前还在首页时才恢复，
 //           避免用户主动打开某个文件时被旧会话抢走。
 
-import { WORKSPACE_TABS, CREATE_TABS, tabParent } from './workspace_tabs.js';
+import { WORKSPACE_TABS, CREATE_TABS, tabParent, opensLyrics } from './workspace_tabs.js';
 
 export const NAV_LIMIT = 50;
 export const SESSION_KEY = 'fufumidi.session.v1';
@@ -21,9 +21,21 @@ export const VIEW_TABS = {
   music: ['play', 'viz', 'score'],
   views: WORKSPACE_TABS.map(tab=>tab.id),
   resources: ['model', 'soundfonts', 'resources', 'storage'],
-  singer: ['editor', 'banks', 'maker', 'utau', 'diffsinger'],
+  singer: ['editor', 'banks', 'training', 'utau', 'diffsinger'],
   transcode: CREATE_TABS.map(tab=>tab.id),
 };
+
+/** 播放历史与外部书签只保留仍可打开的调教分区。 */
+export function singerSection(value) {
+  return typeof value === 'string' && VIEW_TABS.singer.includes(value) ? value : undefined;
+}
+
+function cleanSingerQuery(view, query, tab = query.tab) {
+  if (view === 'singer' && !singerSection(query.tab)) delete query.tab;
+  if ((view === 'singer' || (view === 'views' && tab === 'singer')) && !singerSection(query.singTab)) {
+    delete query.singTab;
+  }
+}
 
 /** 导航历史栈（普通对象，不依赖 Vue；调用方可自行用 callback 触发刷新） */
 export function createNavHistory(opts = {}) {
@@ -93,7 +105,9 @@ export function parseDeepLink(hash) {
   const params = new URLSearchParams(split < 0 ? '' : path.slice(split + 1));
   const query = Object.fromEntries([...params].filter(([key]) => key));
   const view = tabParent(raw, query.tab);
-  const known = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources', 'singer', 'cover', 'plugins', 'about', 'edit', 'play', 'lyrics', 'viz', 'analyze', 'score', 'transcribe', 'convert', 'voicebank'];
+  cleanSingerQuery(view, query);
+  if (opensLyrics(raw, query.tab)) Object.assign(query, { tab: 'edit', panel: 'lyrics' });
+  const known = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources', 'singer', 'cover', 'dialogue', 'plugins', 'about', 'edit', 'play', 'lyrics', 'viz', 'analyze', 'score', 'transcribe', 'convert'];
   if (!known.includes(view)) return { view: '', tab: '', query, path: p, valid: false };
   let tab = String(query.tab || '');
   const allowed = VIEW_TABS[view];
@@ -105,13 +119,19 @@ export function parseDeepLink(hash) {
 export function buildDeepLink(view, opts = {}) {
   let tab = String(opts.tab ?? opts.query?.tab ?? '');
   const v = tabParent(String(view || 'home'), tab);
+  const query = { ...opts.query };
+  cleanSingerQuery(v, query, tab);
+  if (opensLyrics(view, tab)) {
+    tab = 'edit';
+    query.panel = 'lyrics';
+  }
   const parts = [];
   const allowed = VIEW_TABS[v];
   if (allowed && tab && !allowed.includes(tab)) tab = '';
   if (tab) parts.push('tab=' + encodeURIComponent(tab));
-  for (const k of Object.keys(opts.query || {})) {
+  for (const k of Object.keys(query)) {
     if (k === 'tab') continue;
-    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(opts.query[k])));
+    parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(query[k])));
   }
   return '#/' + v + (parts.length ? '?' + parts.join('&') : '');
 }

@@ -1,17 +1,18 @@
 import { beatNumber, beatTime, lowerBound, MAX_NOTES, clamp } from './score.js';
 import { levelProfile } from './difficulty.js';
 import { sixOptions } from './six.js';
+import { melodyPlan, audibleSource } from './melody.js';
 
 // Times and refs always belong to this performance. A chord is a set of
 // simultaneous attacks. Arpeggios keep their timing even at the highest tier.
-function voiceOrder(ids,notes,lead,prior){
+function voiceOrder(ids,notes,lead,prior,preferred){
   const rank=i=>{
     const n=notes[i];
     const tune=n.drum?([35,36,38,40].includes(n.pitch)?26:0):
       n.pitch*.54+Math.min(12,(n.end-n.at)/55)+(prior==null?0:Math.max(0,10-Math.abs(prior-n.pitch)));
     return n.vel*.31+tune+(n.track===lead?17:0);
   };
-  const first=ids.reduce((a,b)=>rank(a)>=rank(b)?a:b);
+  const first=preferred??ids.reduce((a,b)=>rank(a)>=rank(b)?a:b);
   const root=ids.reduce((a,b)=>notes[a].pitch<=notes[b].pitch?a:b);
   const distinct=new Set(),result=[];
   const add=id=>{
@@ -21,7 +22,7 @@ function voiceOrder(ids,notes,lead,prior){
     }
   };
   add(first);add(root);
-  if(ids.length>2)for(const i of ids.slice().sort((a,b)=>rank(b)-rank(a)||a-b)){
+  if(ids.length>2||preferred!=null&&result.length<ids.length)for(const i of ids.slice().sort((a,b)=>rank(b)-rank(a)||a-b)){
     add(i);if(result.length===6)break;
   }
   return result;
@@ -37,9 +38,9 @@ function metric(bar,at){
   if(Math.abs(b*3-Math.round(b*3))<.105)return 2;
   return Math.abs(b*4-Math.round(b*4))<.125?1:0;
 }
-function collect(music,o){
+function collect(music,o,melody){
   const {notes}=music,conduct=o.mode==='conduct';
-  let prior=null,carried=null,last=-Infinity;
+  let prior=null,carried=null,last=-Infinity,solo=null;
   return (bar,indices)=>{
     const groups=[];
     let sum=0;
@@ -48,20 +49,56 @@ function collect(music,o){
     for(let i=0;i<indices.length;){
       const start=i,at=notes[indices[i]].at;
       while(i<indices.length&&notes[indices[i]].at===at)i++;
-      const ids=indices.slice(start,i);
-      const voices=voiceOrder(ids,notes,music.lead,prior);
+      let ids=indices.slice(start,i);
+      const line=melody?.get(at);
+      if(line&&o.mode==='perform'){
+        // Only own the selected part. The backing (including a drum with
+        // the same MIDI number) stays on its own original playback clock.
+        const main=notes[line.id];
+        ids=ids.filter(id=>{
+          const n=notes[id];
+          return n.track===main.track&&n.ch===main.ch&&n.drum===main.drum;
+        });
+      }
+      const voices=voiceOrder(ids,notes,music.lead,prior,line?.id);
       const head=notes[voices[0]],pulse=metric(bar,at);
       const pause=at-last>=Math.min(480,bar.beat*.95);
-      const phrase=start===0||pause;
+      const phrase=line?.phrase||start===0||pause;
       const weight=pulse*(conduct?28:10)+(phrase?17:0)+(pause?24:0)+
         (head.track===music.lead?11:0)+clamp((head.vel-average)*.55,-12,18)+
         Math.min(14,14*(head.end-at)/Math.max(1,bar.beat))+Math.min(9,ids.length*2);
-      groups.push({at,ids,voices,pulse,phrase,weight,tiers:[]});
+      const group={at,ids,voices,pulse,phrase,weight,tiers:[]};
+      if(melody){
+        const unit=bar.den===8&&bar.num>=6&&bar.num%3===0?3:1;
+        group.beat=bar.i+'/'+Math.floor(beatNumber(bar,at)/unit+.045);
+        group.lead=!!line;
+        group.primary=!!line?.foreground;
+        // Give a held or recently attacked melody room before asking for
+        // a jump into the accompaniment. Later levels unlock that hand.
+        if(line)solo=head;
+        else if(solo&&!solo.drum&&at<Math.max(solo.end,solo.at+bar.beat))
+          group.under=head.drum||solo.pitch-head.pitch>=15;
+        // A strong off-beat in the melody outranks an accented backing beat.
+        // Non-melodic onsets enter later tiers without moving the original.
+        group.weight=(line?90+line.weight*6+(line.phrase?38:0):0)+
+          (group.primary?28:0)+pulse*4+(pause?10:0)+clamp((head.vel-average)*.22,-8,9)+
+          Math.min(13,13*(head.end-at)/Math.max(1,bar.beat))+
+          (head.drum&&[35,36,38,40].includes(head.pitch)?12:0);
+      }
+      // For a single-track arrangement, let a sustained voice stand out
+      // over concurrent bass attacks. Only rank the already chosen line,
+      // never switch to a higher ornament to collect this bonus.
+      if(line&&music.stems.length===1&&ids.length>1&&!head.drum){
+        let bass=head.pitch;
+        for(const j of ids)if(!notes[j].drum)bass=Math.min(bass,notes[j].pitch);
+        group.weight+=6*Math.min(1,(head.pitch-bass)/12)*Math.min(1,(head.end-at)/Math.max(1,bar.beat));
+      }
+      groups.push(group);
       prior=head.pitch;last=at;
     }
     // Beat gestures are silent, restricted to an actual sustained source note,
     // never placed in a rest or used to replace a real attack at that beat.
-    if(!o.rawNotes&&o.expand&&!music.timed&&o.mode!=='perform'&&(conduct||groups.length<2)){
+    if((!melody||o.arrange!=='off')&&!o.rawNotes&&o.expand&&!music.timed&&o.mode!=='perform'&&(conduct||groups.length<2)){
       let next=0;
       const step=bar.den===8&&bar.num>=6&&bar.num%3===0?3:1;
       for(let k=0;k<bar.num;k+=step){
@@ -113,10 +150,11 @@ function select(blocks,options,limit){
     const cells=new Set();
     block.ranked=block.groups.slice().sort((a,b)=>b.weight-a.weight||a.at-b.at);
     for(const g of block.ranked){
-      const cell=Math.floor(g.at/(480*limit.speed));
+      const cell=g.beat??Math.floor(g.at/(480*limit.speed));
       g.anchor=!cells.has(cell);cells.add(cell);
     }
-    block.ranked.sort((a,b)=>Number(b.anchor)-Number(a.anchor)||b.weight-a.weight||a.at-b.at);
+    block.ranked.sort((a,b)=>Number(!!b.lead)-Number(!!a.lead)||Number(b.anchor)-Number(a.anchor)||b.weight-a.weight||a.at-b.at);
+    block.melodic=block.ranked.filter(g=>g.lead).length;
     block.chords=block.ranked.filter(g=>g.voices.length>1);
   }
   for(let tier=1;tier<=limit.level;tier++){
@@ -132,9 +170,16 @@ function select(blocks,options,limit){
         }
       }
       const share=options.mode==='conduct'&&tier<15?p.share*.85:p.share;
-      let want=Math.ceil(block.ranked.length*share)-block.groups.reduce((n,g)=>n+Number(!!g.tiers.length),0);
+      let quota=Math.ceil(block.ranked.length*share);
+      if(block.melodic){
+        const lead=Math.ceil(block.melodic*Math.min(1,share*1.8));
+        const backing=Math.ceil((block.ranked.length-block.melodic)*Math.max(0,(tier-4)/11));
+        quota=lead+backing;
+      }
+      let want=quota-block.groups.reduce((n,g)=>n+Number(!!g.tiers.length),0);
       for(const g of block.ranked){
         if(want<=0)break;
+        if(tier<=4&&g.lead===false||tier<=6&&g.under)continue;
         if(g.tiers.length||g.gesture&&tier<(options.mode==='conduct'?2:6))continue;
         if(claim(times,g,p))want--;
       }
@@ -167,13 +212,13 @@ function layouts(available,size){
   return plans.get(id);
 }
 const DRUMS={35:0,36:0,37:.2,38:.32,40:.32,42:.57,44:.57,46:.75,49:1,51:1};
-function lanePlanner(music,p){
+function lanePlanner(music,p,silent){
   const {lanes}=p,half=lanes/2;
   const last=Array(lanes).fill(null),load=Array(lanes).fill(0),hand=[null,null];
   const pitchBins=new Uint32Array(128);
-  for(const n of music.notes)pitchBins[n.pitch]++;
+  for(let i=0;i<music.notes.length;i++)if(!silent?.has(i))pitchBins[music.notes[i].pitch]++;
   function quantile(q){
-    let count=music.notes.length*q;
+    let count=(music.notes.length-(silent?.size??0))*q;
     for(let k=0;k<128;k++)if((count-=pitchBins[k])<=0)return k;
     return 127;
   }
@@ -228,7 +273,8 @@ function lanePlanner(music,p){
   };
 }
 function materialize(blocks,music,o,p,chart){
-  const choose=lanePlanner(music,p),targets=chart.targets;
+  const primary=chart.version===2?new Set():null;
+  const choose=lanePlanner(music,p,primary?audibleSource(music).silent:null),targets=chart.targets;
   for(const {groups} of blocks)for(const g of groups){
     const count=g.tiers.length;
     if(!count)continue;
@@ -237,11 +283,11 @@ function materialize(blocks,music,o,p,chart){
     tones.sort((a,b)=>a.n.pitch-b.n.pitch);
     for(const id of g.ids){
       const n=music.notes[id];
-      let tone=tones.find(t=>t.n.pitch===n.pitch);
+      let tone=tones.find(t=>t.n.pitch===n.pitch&&(!primary||!!t.n.drum===!!n.drum));
       if(!tone&&(p.raw||o.strategy==='simple'||o.device==='pointer')){
         tone=tones.reduce((a,b)=>Math.abs(a.n.pitch-n.pitch)<=Math.abs(b.n.pitch-n.pitch)?a:b);
       }
-      if(tone&&tone.refs.length<MAX_NOTES)tone.refs.push(id);
+      if(tone&&tone.refs.length<MAX_NOTES&&(!primary||!!tone.n.drum===!!n.drum))tone.refs.push(id);
     }
     const lanes=choose(g,tones);
     for(let i=0;i<count;i++){
@@ -251,7 +297,8 @@ function materialize(blocks,music,o,p,chart){
       const t={at,end:at,lane:lanes[i],pitch:n.pitch,kind,refs};
       if(!n.drum&&!g.gesture&&o.mode!=='conduct'&&n.end-at>=p.hold)t.end=Math.min(n.end,music.length);
       if(g.gesture)t.extra=true;
-      if(voice>0||g.gesture||(!g.phrase&&g.pulse<4&&g.tiers[voice]>Math.max(2,p.level-4)))t.optional=true;
+      if(voice>0||g.gesture||(!g.lead&&!g.phrase&&g.pulse<4&&g.tiers[voice]>Math.max(2,p.level-4)))t.optional=true;
+      if(g.lead&&voice===0&&t.end>t.at)primary?.add(t);
       targets.push(t);
       if(targets.length>MAX_NOTES)throw Error('tooBig');
     }
@@ -269,13 +316,13 @@ function materialize(blocks,music,o,p,chart){
     }else t.end=t.at;
     next[t.lane]=t.at;
   }
-  if(!p.raw)shapeHolds(targets,p);
+  if(!p.raw)shapeHolds(targets,p,primary);
 }
 
 // Recorded piano files frequently contain long, overlapping pedal tails. Do
 // not interpret all of those as a demand for a sustained finger. Reserve room
 // for melody attacks, prefer the longest voice, and let quiet phrases breathe.
-function shapeHolds(targets,p){
+function shapeHolds(targets,p,primary){
   const allowance=p.level<5 ? .12:p.level<9 ? .17:p.level<13 ? .22:.27;
   const spacing=p.speed*Math.max(470,1670-80*p.level);
   const limit=p.level<9?1:p.lanes===6&&p.level>=13?3:2;
@@ -286,7 +333,8 @@ function shapeHolds(targets,p){
     let best;
     while(i<targets.length&&targets[i].at===at){
       const t=targets[i++];
-      if(t.kind==='hold'&&(!best||t.end>best.end))best=t;
+      if(t.kind!=='hold')continue;
+      if(!best||primary?.has(t)||!primary?.has(best)&&t.end>best.end)best=t;
     }
     credit=Math.min(1,credit+(i-start)*allowance);
     let keep=best&&credit>=1&&at-last>=spacing&&active.length<limit;
@@ -307,17 +355,22 @@ function shapeHolds(targets,p){
 export async function gradedChart(music,o,chart,progress,arrange){
   const p=levelProfile(o.level,o),blocks=[];
   if(p.lanes===6)Object.assign(chart,sixOptions(o));
-  const track=o.track>=0?o.track:o.mode==='perform'&&!p.raw&&!music.stems.every(s=>s.drum)?music.lead:-1;
-  const consume=collect(music,o);
+  const modern=chart.version===2&&!p.raw&&o.mode!=='conduct';
+  const track=o.track>=0?o.track:!modern&&o.mode==='perform'&&!p.raw&&!music.stems.every(s=>s.drum)?music.lead:-1;
+  const path=modern?melodyPlan(music,track):null;
+  const source=modern?audibleSource(music):null;
+  const pitched=track===-1?source?.pitched.size:source?.pitched.has(track);
+  const consume=collect(music,o,path);
   const span=Math.round(6000*p.speed);
   let block=null;
   for(const bar of music.bars){
     if(bar.i%128===0)await progress(Math.floor(50*bar.i/music.bars.length));
     const ids=[];
     for(let j=lowerBound(music.notes,bar.at);j<music.notes.length&&music.notes[j].at<bar.end;j++)
-      if(track===-1||music.notes[j].track===track)ids.push(j);
-    if(!p.raw&&o.arrange!=='off')arrange(bar);
+      if((track===-1||music.notes[j].track===track)&&!source?.silent.has(j))ids.push(j);
+    if(!p.raw&&o.arrange!=='off')arrange(bar,source?.silent);
     for(const g of consume(bar,ids)){
+      if(modern&&o.mode==='perform'&&(!g.lead||pitched&&music.notes[g.voices[0]].drum))continue;
       if(!block||g.at>=block.end){
         const start=Math.floor(g.at/span)*span;
         block={groups:[],start,end:start+span};blocks.push(block);

@@ -18,8 +18,24 @@ import { seekTarget } from '../core/transport_keys';
      既没必要也容易出怪问题（`instanceof`、方法接收者）。全仓库只有本文件用它们（grep 过）。 */
 let audioEl: HTMLAudioElement | null = null;
 let audioUrl = '';
+let audioSongId: string | null = null;
 let audioPlayRequest = 0;
 let selectionEpoch = 0;
+
+// Metadata can arrive after another song has been selected. Only the current
+// library audio element may update the shared transport, never editor previews.
+function syncAudioClock(state: {
+  isAudio: boolean; currentId: string | null; studioPlaying: boolean;
+  totalSec: number; curSec: number; progress: number;
+}) {
+  if (!audioEl || !audioUrl || audioEl.currentSrc !== audioUrl || !state.isAudio ||
+      state.currentId !== audioSongId || state.studioPlaying) return;
+  const duration = audioEl.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  state.totalSec = duration;
+  state.curSec = Math.max(0, Math.min(duration, audioEl.currentTime || 0));
+  state.progress = state.curSec / duration;
+}
 
 // Transport methods stay outside Pinia's serializable state.
 type ProjectPlayback = { owns: (id:string|null) => boolean; toggle: () => Promise<void>; stop: () => void };
@@ -79,10 +95,10 @@ import { VOCAL_TABS } from '../core/workspace_tabs.js';
 export const VIEWS = [
   { id: 'home', label: '首页', ic: 'home', hint: '继续上次的工作、最近项目与系统状态' },
   { id: 'music', label: '音乐', ic: 'music', hint: '曲库、歌单、播放、可视化与乐谱' },
-  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 歌词 / 分析 / 编排 / 调教 / 翻唱' },
+  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 分析 / 编排 / 调教 / 翻唱 / 台词合成' },
   { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 渲染 / 识谱 / 格式转换' },
   { id: 'resources', label: '资源', ic: 'box', hint: '模型、音色、声库、插件、识谱引擎与诊断' },
-  // 保留 Ctrl+6、Ctrl+7 的顺序。两个歌声页都在工作台中打开。
+  // 保留 Ctrl+6、Ctrl+7 的顺序。歌声与台词页都在工作台中打开。
   ...VOCAL_TABS,
   // 插件中心：官方插件平台的应用内入口（下载后由主进程解压安装并立即启用）
   { id: 'plugins', label: '插件中心', ic: 'extension', hint: '扩展功能：下载后由主进程安装并立即启用' },
@@ -94,7 +110,7 @@ export const OLD_VIEW_TO_PARENT: Record<string, string> = {
   play: 'music', viz: 'music', score: 'music',
   edit: 'views', lyrics: 'views', analyze: 'views', arrange: 'views',
   transcribe: 'transcode', convert: 'transcode', format: 'transcode',
-  singer: 'views', cover: 'views', utau: 'views', diffsinger: 'views', banks: 'views',
+  singer: 'views', cover: 'views', dialogue: 'views', utau: 'views', diffsinger: 'views', banks: 'views',
 };
 
 export function viewParentOf(v: string): string {
@@ -987,6 +1003,10 @@ export const useAppStore = defineStore('app', {
       if (audioEl) return audioEl;
       const el = new Audio();
       el.preload = 'auto';
+      // Also update while paused, before playback, or when RAF is suspended.
+      const update = () => syncAudioClock(this);
+      el.onloadedmetadata = el.ondurationchange = update;
+      el.onseeked = el.onpause = el.ontimeupdate = update;
       try {
         const { ctx, synth } = ensureAudio();
         const src = ctx.createMediaElementSource(el);
@@ -1027,6 +1047,7 @@ export const useAppStore = defineStore('app', {
         el.pause();
         if (audioUrl) URL.revokeObjectURL(audioUrl);
         audioUrl = URL.createObjectURL(new Blob([bytes.slice().buffer]));
+        audioSongId = id;
         el.src = audioUrl;
         const sourceUrl = audioUrl;
         el.onended = () => {
@@ -1691,7 +1712,7 @@ export const useAppStore = defineStore('app', {
     },
     syncHash(tab = '', singTab = '') {
       if (typeof location === 'undefined') return;
-      const target = '#/' + this.view + (tab ? '?tab=' + encodeURIComponent(tab) : '')
+      const target = '#/' + this.view + (tab === 'lyrics' ? '?tab=edit&panel=lyrics' : tab ? '?tab=' + encodeURIComponent(tab) : '')
         + (singTab ? '&singTab=' + encodeURIComponent(singTab) : '');
       if (location.hash !== target) {
         try { location.hash = target; } catch (e) {}
@@ -1708,11 +1729,15 @@ export const useAppStore = defineStore('app', {
         const now = performance.now();
         if (this.playing && !document.hidden && now - last >= 33) {
           last = now;
-          const { player } = ensureAudio();
-          const s = this.currentSong && this.currentSong.song;
-          if (player && s) {
-            this.curSec = player.currentSec();
-            this.progress = s.totalTicks ? player.currentTick() / s.totalTicks : 0;
+          if (this.isAudio) {
+            syncAudioClock(this);
+          } else {
+            const { player } = ensureAudio();
+            const s = this.currentSong?.song;
+            if (player && s) {
+              this.curSec = player.currentSec();
+              this.progress = s.totalTicks ? player.currentTick() / s.totalTicks : 0;
+            }
           }
         }
         _raf = requestAnimationFrame(tick);

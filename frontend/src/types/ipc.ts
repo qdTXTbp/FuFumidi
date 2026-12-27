@@ -880,6 +880,8 @@ export interface UstxExportResult {
 /** 翻唱工作流：可选音色 = 导入的 RVC 模型 */
 export interface CoverSinger {
   kind: 'rvc';
+  f0?: boolean;
+  hasIndex?: boolean;
   id: string;
   name: string;
   /** 模型目录（直接传给引擎） */
@@ -911,13 +913,19 @@ export interface CoverRunOptions {
   audio: string;
   outdir: string;
   name?: string;
-  singer: { kind: 'rvc'; id: string; path?: string };
+  singer?: { kind: 'rvc'; id: string; path?: string };
+  requestId?: string;
+  separateOnly?: boolean;
+  sepMode?: 'off';
+  sepModel?: { id: string };
   /** auto / cuda / cpu */
   device?: string;
   /** 吐字清晰度补偿（dB），0 = 关 */
   clarityDb?: number;
-  /** Optional offset in seconds. Zero requests the first 15 seconds. */
+  /** Absolute time in source seconds. The default audition lasts up to 15 seconds. */
   previewStart?: number;
+  previewSeconds?: number;
+  voiceMix?: number;
   segments?: { start: number; end: number; model: string; harmony?: string; harmonyDb?: number; transpose: number }[];
   reverbWet?: number;
   backingDb?: number;
@@ -970,6 +978,8 @@ export type CoverDraft = Required<Pick<CoverRunOptions,
   preInst: string;
   singerId: string;
   selectedSepId: string | null;
+  previewSeconds?: number;
+  voiceMix?: number;
   versions?: { selected:'full'|'preview'; index:number; source:string[]; full:CoverSavedTake[]; preview:CoverSavedTake[] };
 };
 export type CoverDraftResult = { ok: false; canceled?: boolean; error?: string } |
@@ -977,6 +987,11 @@ export type CoverDraftResult = { ok: false; canceled?: boolean; error?: string }
 
 /* ---------------- 翻唱模型（RVC）注册表 ---------------- */
 export interface RvcModel {
+  f0?: boolean;
+  catalogId?: string;
+  credit?: string;
+  license?: string;
+  sourceUrl?: string;
   id: string;
   name: string;
   engine: 'rvc' | 'ddsp' | string;
@@ -1025,6 +1040,37 @@ export interface RvcCatalog {
   langs: string[];
   works: string[];
   models: RvcCatalogModel[];
+}
+
+export interface RvcDownloadProgress {
+  id: string;
+  percent: number;
+  total: number;
+  received?: number;
+  speed?: number;
+  done?: boolean;
+  ok?: boolean;
+  canceled?: boolean;
+  error?: string;
+}
+
+export interface RvcDownloadItem {
+  id: string;
+  name: string;
+  kind: 'voice' | 'asset';
+  state: 'ready' | 'missing' | 'occupied';
+  size: number;
+  source: string;
+  terms: string;
+  credit: string;
+  license: string;
+  researchOnly?: boolean;
+  f0?: boolean;
+  sr?: number;
+  lang?: string;
+  family?: string;
+  version?: string;
+  progress?: RvcDownloadProgress;
 }
 
 /** 翻唱进度（cover:progress 推送；`-1` 表示只带日志/文本） */
@@ -1233,6 +1279,9 @@ export interface RhythmEntry {
   duration?: number; devices?: string[]; level?: string; lanes?: number; targets?: number; peak?: number;
   mime?: string; parent?: string; colors?: string[]; mirror?: {state:'active'|'paused'|'withdrawn'};
 }
+export type DialogueAudio = { id:string; key:string; durationMs:number };
+export type DialogueRef = { key:string; name:string; language:string; text:string; durationMs:number };
+type DialogueResult<T = object> = { canceled?:boolean; error?:string } & Partial<T>;
 export interface FuBridge {
   rhythm: {
     bundle(request:{entry:RhythmEntry;files:Uint8Array[]}):Promise<GeneralResult & {size?:number}>;
@@ -1361,6 +1410,7 @@ export interface FuBridge {
 
   // dialogs / files
   /** 音频时长（秒）。主进程用内置 ffmpeg 读头信息，不把整个文件读进渲染进程（长音频会卡死界面） */
+  previewAudioClip(p: string, start?: number): Promise<Uint8Array | null>;
   audioDuration(p: string, waveform?: boolean): Promise<{ ok: boolean; seconds?: number; channels?: number; sampleRate?: number; peaks?: number[]; pauses?: [number, number][]; fingerprint?: string; error?: string }>;
   pickAudio(): Promise<string | null>;
   pickAudioFiles(): Promise<string[] | null>;
@@ -1395,6 +1445,27 @@ export interface FuBridge {
   videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
   videoExportEnd(opts: { id: string; saveCopy?: boolean; fps?: number; duration?: number; audio?: any; audioOffset?: number; name?: string; targetPath?: string }): Promise<GeneralResult & { bytes?: number; copy?: boolean }>;
+  gptVoices(choose?: boolean): Promise<{
+    canceled?: boolean; error?: string; detected?: boolean; repo?: string;
+    profiles?: Record<string, string[]>;
+    voices?: Array<{ key:string; name:string; version:string; source:string; author:string; language:string;
+      license:string; lora:boolean; missing:string[]; bytes:number; pack?:string; usable:boolean }>;
+    runtime?: {available:boolean; device:string; versions:string[]};
+  }>;
+  dialogueRefs(voice:string): Promise<DialogueResult<{items:DialogueRef[]}>>;
+  dialoguePick(): Promise<DialogueResult<{item:DialogueRef}>>;
+  dialogueRun(options:{voice:string; version:string; reference:string; prompt:string; promptLanguage:string;
+    language:string; speed:number; steps:number; seed:number; consent:boolean; lines:Array<{id:string; text:string}>
+  }): Promise<DialogueResult<{items:DialogueAudio[]}>>;
+  dialogueCancel(): Promise<DialogueResult<{ok:boolean}>>;
+  dialogueListen(key:string): Promise<DialogueResult<{bytes:Uint8Array}>>;
+  dialogueSave(options:{keys:string[]; gapMs:number; insert:boolean}): Promise<DialogueResult<{
+    ok:boolean; path:string; fileName:string; durationMs:number
+  }>>;
+  dialogueDrop(keys:string[]): Promise<DialogueResult<{ok:boolean}>>;
+  onDialogueProgress(cb:(payload:{phase:'loading'|'running'|'ready'; index:number; total:number; item?:DialogueAudio})=>void):()=>void;
+  gptReveal(key: string): Promise<boolean>;
+  gptExport(version: string): Promise<{ ok:boolean; canceled?:boolean; error?:string }>;
   modelList(): Promise<any[]>;
   depCheck(): Promise<GeneralResult>;
   diagExport(): Promise<GeneralResult>;
@@ -1421,20 +1492,12 @@ export interface FuBridge {
   /** 直接写入指定绝对路径，不弹保存框（批量导出用） */
   writeBinary(p: string, data: any, conflict?: 'rename' | 'skip'): Promise<GeneralResult & { path?: string; skipped?: boolean }>;
   openOutput(p: string): Promise<GeneralResult>;
-  utauExportVoicebank(opts: { dir: string; files: { name: string; data: string }[] }): Promise<GeneralResult>;
-  utauExportVoicebankZip(opts: { files: { name: string; data: string }[] }): Promise<GeneralResult & { canceled?: boolean; path?: string; count?: number }>;
   utauRenderTrack(cfg: {
     voicebank: string; notes: any[]; sampleNote: string; bpm?: number; renderer?: string; outPath?: string;
     tempoMap?: { beat: number; bpm: number }[];
     curves?: { abbr: string; points: { beat: number; value: number }[] }[];
   }): Promise<GeneralResult & { phonemeTiming?: PhonemeTiming[]; engine?: string; savedTo?: string; out?: string; bytes?: Uint8Array | number[]; duration_ms?: number; warnings?: string[]; engineVersion?: string }>;
   utauAliases(cfg: { voicebank: string; query?: string; limit?: number }): Promise<{ ok: boolean; aliases?: string[]; count?: number; total?: number; error?: string }>;
-  /** M8 音域热力图：每个别名的录制音高（引擎分析采样得出） */
-  utauAliasRange(cfg: { voicebank: string; query?: string; limit?: number }): Promise<{ ok: boolean; count?: number; items?: { alias: string; file: string; f0_hz?: number; note?: number | null; voiced?: number; ms?: number; offset?: number; error?: string }[]; error?: string }>;
-  /** M8f：oto.ini 原始字节（解析/判编码在渲染进程，见 core/oto.js） */
-  utauReadOto(cfg: { voicebank: string }): Promise<{ ok: boolean; path?: string; base64?: string; size?: number; mtimeMs?: number; error?: string }>;
-  /** M8f：写回 oto.ini（字节由渲染进程按原编码编好；主进程先备份 oto.ini.bak） */
-  utauSaveOto(cfg: { voicebank: string; base64: string }): Promise<{ ok: boolean; path?: string; backup?: string; bytes?: number; error?: string }>;
   utauFlags(): Promise<{ ok: boolean; engine_version?: string; supported?: { flag: string; default: number | null; min: number | null; max: number | null; desc: string }[]; unsupported?: { flag: string; desc: string }[]; example?: string; error?: string }>;
   checkVoicebanks(items: { dir: string; engine: string }[]): Promise<{ status: string; stamp?: string }[]>;
   utauListVoicebanks(): Promise<{ ok: boolean; list?: { name: string; dir: string }[]; error?: string }>;
@@ -1458,6 +1521,10 @@ export interface FuBridge {
   // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录
   rvcList(): Promise<{ ok: boolean; models?: RvcModel[]; root?: string; error?: string }>;
   rvcCatalog(): Promise<{ ok: boolean; catalog?: RvcCatalog; error?: string }>;
+  rvcDownload(id: string, accepted?: boolean): Promise<GeneralResult & { canceled?: boolean; active?: boolean }>;
+  rvcCancelDownload(id: string): Promise<GeneralResult>;
+  rvcDownloadStatus(): Promise<{ ok: boolean; items?: RvcDownloadItem[]; error?: string }>;
+  onRvcDownloadProgress(cb: (progress: RvcDownloadProgress) => void): () => void;
   rvcRefreshCatalog(): Promise<{ ok: boolean; count?: number; generated?: string; error?: string }>;
   rvcPickFolder(): Promise<{ ok?: boolean; canceled?: boolean; dir?: string; detected?: any }>;
   rvcPickFiles(): Promise<{ ok?: boolean; canceled?: boolean; files?: string[] }>;
@@ -1478,6 +1545,11 @@ export interface FuBridge {
   diffsingerCancelRuntimeInstall(): Promise<GeneralResult>;
   diffsingerUninstallRuntime(opts?: { alsoVoicebanks?: boolean }): Promise<GeneralResult>;
   diffsingerListVoicebanks(): Promise<{ ok: boolean; list?: { name: string; dir: string; size?: number }[]; error?: string }>;
+  diffsingerChooseOpenUtau(): Promise<GeneralResult & {canceled?: boolean; token?: string; items?: {
+    name: string; acoustic: boolean; duration: boolean; required: string; license: string;
+    vocoders: {name: string; rate: number; matched: boolean; internal: boolean}[];
+  }[]}>;
+  diffsingerImportOpenUtau(opts: {token: string; singer: number; vocoder: number}): Promise<GeneralResult & {kind?: 'voicebank'; name?: string; dir?: string; size?: number}>;
   diffsingerImportVoicebankZip(directPath?: string): Promise<GeneralResult & { canceled?: boolean; kind?: 'voicebank' | 'vocoder'; name?: string; dir?: string; size?: number }>;
   diffsingerDeleteVoicebank(dir: string): Promise<GeneralResult>;
   diffsingerVoicebankRegistry(): Promise<{ ok: boolean; dir?: string; list?: DiffsingerVoicebankEntry[]; error?: string }>;
@@ -1599,7 +1671,7 @@ export interface FuBridge {
 
   // models / deps / folders
   depInstall(group: string): Promise<GeneralResult>;
-  modelDownload(id: string, channel?: string): Promise<GeneralResult>;
+  modelDownload(id: string, channel?: string, termsAccepted?: boolean): Promise<GeneralResult>;
   modelCancel(id: string): Promise<GeneralResult>;
   modelPause(id: string): Promise<GeneralResult>;
   modelDelete(id: string): Promise<GeneralResult>;

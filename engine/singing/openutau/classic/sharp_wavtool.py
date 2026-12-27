@@ -97,8 +97,10 @@ class SharpWavtool(IWavtool):
                 offset = int(item.offset / 1000 * SAMPLE_RATE)
                 cutoff = int(item.cutoff / 1000 * SAMPLE_RATE)
                 length = (len(samples) - offset - cutoff) if cutoff >= 0 else -cutoff
-                # C# 是 `Skip(offset).Take(length)`：length ≤ 0 时取空，不是负索引切片
-                segment.samples = samples[offset:offset + max(0, length)]
+                # LINQ Skip ignores negative offsets. Take still uses the length
+                # computed above, before clamping the start of the slice.
+                start = max(0, offset)
+                segment.samples = samples[start:start + max(0, length)]
             else:
                 # 与 ClassicRenderer 里 resampler 的**写**共用同一把按路径的锁：
                 # 两条乐句共享同一份 resample 缓存时并发渲染，否则会撞上

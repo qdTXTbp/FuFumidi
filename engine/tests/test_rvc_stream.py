@@ -126,6 +126,71 @@ def test_model_rounding_does_not_insert_internal_silence(tmp_path):
         audio_stream.stream_convert(src, src, 16000, 5, None, None)
 
 
+def test_empty_windows_skip_pitch_inference_and_keep_source_clock(tmp_path):
+    source, target = tmp_path / '静音 输入.wav', tmp_path / '静音 输出.wav'
+    frames = 44100 * 4 + 975
+    sf.write(source, np.zeros((frames, 2)), 44100)
+    progress = []
+    parts, length = audio_stream.stream_convert(
+        source, target, 32000, 1, lambda audio: pytest.fail('F0 on silence'),
+        lambda pct, _: progress.append(pct))
+    data, rate = sf.read(target)
+    assert parts > 1 and rate == 32000
+    assert len(data) == length == (frames * rate + 44099) // 44100
+    assert not data.any() and progress[-1] == 94
+
+
+def test_silent_padding_and_gap_remove_synth_bias_but_keep_quiet_audio(tmp_path):
+    source, target = tmp_path / 'source.wav', tmp_path / 'target.wav'
+    audio = np.full(16000 * 3, 1e-7, dtype='float32')
+    audio[:3200] = audio[12000:26000] = audio[44800:] = 0
+    audio[34000:34800] = 0  # 50 ms dropout, shorter than the rest threshold
+    sf.write(source, audio, 16000, subtype='FLOAT')
+    audio_stream.stream_convert(source, target, 32000, 1,
+                                lambda x: np.full(len(x)*2, .25), lambda *_: None)
+    converted = sf.read(target)[0]
+    assert not converted[:6000].any() and not converted[90000:].any()
+    assert not converted[24400:51600].any()
+    assert np.all(converted[6600:24000] == .25)
+    assert np.all(converted[52000:89200] == .25)
+    assert np.max(np.abs(np.diff(converted))) < .002
+
+
+def test_cancel_after_first_take_preserves_previous_file(tmp_path):
+    source, target = _tone(tmp_path), tmp_path / 'prior.wav'
+    target.write_bytes(b'prior')
+
+    def cancel(percent, stage):
+        if stage == '合成':
+            raise InterruptedError('cancelled')
+
+    with pytest.raises(InterruptedError, match='cancelled'):
+        audio_stream.stream_convert(source, target, 16000, 5, lambda audio: audio, cancel)
+    assert target.read_bytes() == b'prior'
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
+@pytest.mark.parametrize('rate', [22050, 32000, 40000, 48000])
+def test_short_unvoiced_bursts_follow_envelope_without_gating_or_copying_pitch(rate):
+    t = np.arange(16000, dtype='float32') / 16000
+    x = .02 * np.sin(2*np.pi*220*t)
+    x[5600:8800] = .02 * np.sin(2*np.pi*6100*t[5600:8800])
+    x[11200:] = 1e-7  # never turn quiet breaths into a hard gate
+    y = np.full(rate, .12, dtype='float32')
+    bypass = audio_stream._tame_sibilants(x, y, rate, 0.)
+    guarded = audio_stream._tame_sibilants(x, y, rate, .75)
+    assert np.array_equal(bypass, y) and (y == .12).all()
+    assert (guarded[:rate//3] == y[:rate//3]).all()  # pitched source, no change
+    gain = guarded / y
+    np.testing.assert_allclose(gain[rate*4//10:rate//2], 10**(-6.75/20), atol=1e-6)
+    assert np.max(abs(np.diff(gain))) < .003
+    assert (gain[rate*6//10:] == 1).all()
+    # The original is an envelope reference only. No boost or leaked samples.
+    quiet = np.full(rate, .005, dtype='float32')
+    np.testing.assert_array_equal(audio_stream._tame_sibilants(x, quiet, rate, 1.), quiet)
+    assert not audio_stream._tame_sibilants(x, quiet*0, rate, 1.).any()
+
+
 def test_truncated_prediction_does_not_replace_previous_take_with_silent_tail(tmp_path):
     src = _tone(tmp_path, seconds=2)
     dst = tmp_path / 'previous.wav'
@@ -206,6 +271,52 @@ def test_missing_harmony_stops_before_separation(monkeypatch, tmp_path, capsys):
     assert cover.main() == 1
     assert 'harmony' in capsys.readouterr().out
     assert not (tmp_path / 'state.json').exists()
+
+
+def test_download_pins_prevent_swapped_or_shadowed_files_before_inference(monkeypatch, tmp_path):
+    monkeypatch.setenv('FUFUMIDI_MODELS_DIR', str(tmp_path))
+    folder = tmp_path / 'rvc' / 'selected'
+    folder.mkdir(parents=True)
+    model, index = folder / 'voice.pth', folder / 'voice.index'
+    model.write_bytes(b'fixture')
+    index.write_bytes(b'indexes')
+    pins = {p.name: cover._file_sig(p) for p in (model, index)}
+    manifest = {'catalogId': 'selected', 'id': 'selected', 'source': 'files',
+                'sha256': pins[model.name], 'indexSha256': pins[index.name],
+                'files': {'model': model.name, 'index': index.name}}
+    (folder / 'model.json').write_text(json.dumps(manifest))
+    monkeypatch.setenv('FUFUMIDI_RVC_PINS', json.dumps({'selected': pins}))
+    digests = {}
+    cover._verify_download('selected', folder, manifest, digests)
+    assert len(digests) == 2
+    cover._model_sig(folder, digests)
+    assert len(digests) == 3  # reuse both digests, add model.json once
+    monkeypatch.setattr(cover, '_run_rvc', lambda *a: pytest.fail('blocked pair reached inference'))
+    monkeypatch.setattr(cover, '_run_segment', lambda *a: pytest.fail('blocked pair reached FAISS'))
+
+    def blocked():
+        for cache in (None, {}):
+            with pytest.raises(RuntimeError, match='权重或索引.*重新下载'):
+                cover.do_rvc('unused', tmp_path / 'out', 'selected', job_cache=cache)
+        assert not (tmp_path / 'out').exists()
+
+    shadow = folder / '000.index'
+    shadow.write_bytes(index.read_bytes())
+    blocked()
+    shadow.unlink()
+    model.write_bytes(b'changed')
+    blocked()
+    model.write_bytes(b'fixture')
+    index.unlink()
+    blocked()
+    index.write_bytes(b'changed')
+    blocked()
+    # Mutable installation metadata alone must not override a selected release.
+    manifest['indexSha256'] = cover._file_sig(index)
+    (folder / 'model.json').write_text(json.dumps(manifest))
+    blocked()
+    # A local import is not governed by a different voice's download pins.
+    cover._verify_download('local', folder, {'source': 'folder'}, {})
 
 
 def test_encoder_and_pitch_change_invalidate_dry_cache(monkeypatch, tmp_path):

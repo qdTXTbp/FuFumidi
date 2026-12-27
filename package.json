@@ -1,7 +1,7 @@
 {
   "name": "fufumidi",
   "productName": "FuFumidi",
-  "version": "7.7.2",
+  "version": "7.8.0",
   "description": "离线 MIDI 播放 / 编辑 / 可视化 / 分析 / 乐谱 / 转录（音频转 MIDI）一体工具",
   "main": "main.js",
   "author": {
@@ -37,9 +37,9 @@
     "test": "npm run test:rust && npm run test:ui && npm run test:swarm && npm run test:store && npm run test:plugin && npm run test:separate && npm run test:download && npm run test:hotpatch && npm run test:engine && npm run test:autosave && npm run test:export && npm run test:taskcenter && npm run test:quality && npm run test:storage && npm run test:update-sign && npm run test:update-util && npm run test:update-channel && npm run test:update-transaction && npm run test:platform && npm run test:dataroot && npm run test:zip && npm run test:plugin-host && npm run test:dawproject && npm run check:version && npm run test:usermeta && npm run test:speedtest && npm run test:feedback && npm run test:netlify && npm run test:worker && npm run check:secrets",
     "test:worker": "npm --prefix cloud-sync/worker run test:worker",
     "test:plugin": "node --test scripts/test-plugin-sandbox.mjs",
-    "test:download": "node --test scripts/test-fast-download.mjs scripts/test-model-sources.mjs scripts/test-download-registry.mjs test/update-portable-754.test.js test/rhythm-download.test.js test/rhythm-directory.test.js frontend/tests/rhythm-scenery-772.test.js",
+    "test:download": "node --test scripts/test-fast-download.mjs scripts/test-model-sources.mjs scripts/test-download-registry.mjs test/diffsinger-progress-752.test.js test/gpt-voices.test.js test/rvc-downloads.test.js test/singer-training.test.js test/sing-openutau.test.js test/model-packs.test.js test/separation-packs.test.js test/model-pack-lifecycle.test.js test/update-portable-754.test.js test/rhythm-download.test.js test/rhythm-directory.test.js frontend/tests/rhythm-scenery-772.test.js",
     "test:hotpatch": "node --test scripts/test-hotpatch.mjs",
-    "test:engine": "node --test scripts/test-engine-supervisor.mjs",
+    "test:engine": "node --test scripts/test-engine-supervisor.mjs test/stdio-pipes.test.js test/preview-audio.test.js",
     "test:autosave": "node --test scripts/test-autosave.mjs",
     "test:export": "node --test scripts/test-export.mjs",
     "test:taskcenter": "node --test scripts/test-taskcenter.mjs",

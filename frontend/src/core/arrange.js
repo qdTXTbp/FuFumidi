@@ -134,7 +134,7 @@ function _normTrack(t, i) {
   return {
     id: String(t.id || ('track-' + (i + 1))),
     name: String(t.name || ('')), color: t.color || '',
-    mute: !!t.mute, solo: !!t.solo,
+    mute: !!t.mute, solo: !!t.solo, ...(t.locked ? {locked:true} : {}),
     height: Math.max(28, _num(t.height, 56)),
   };
 }
@@ -188,16 +188,22 @@ function _withClips(state, clips) {
   return Object.assign({}, state, { clips: clips.slice().sort((a, b) => a.startTick - b.startTick || a.trackId.localeCompare(b.trackId)) });
 }
 
+export function clipLocked(state,clip) {
+  return !!clip && state.tracks.some(t=>t.locked && (t.id===clip.trackId || t.id===clip.sourceTrackId));
+}
+function anyLocked(state,list) { return list.some(c=>clipLocked(state,c)); }
+
 export function addClip(state, clip) {
   const next = _clone(state);
   const trackId = next.tracks.some((t) => t.id === clip.trackId) ? clip.trackId : (next.tracks[0] && next.tracks[0].id);
-  if (!trackId) return next;
+  if (!trackId || clipLocked(state,{...clip,trackId})) return state;
   next.clips.push(_normClip(Object.assign({}, clip, { trackId, id: clip.id || freshClipId(next) })));
   return _withClips(next, next.clips);
 }
 
 export function removeClip(state, clipId) {
   const next = _clone(state);
+  if (clipLocked(state,findClip(state,clipId))) return state;
   next.clips = next.clips.filter((c) => c.id !== clipId);
   return next;
 }
@@ -207,7 +213,9 @@ export function moveClip(state, clipId, patch = {}) {
   const c = next.clips.find((x) => x.id === clipId);
   if (!c) return next;
   const len = clipLen(c);
+  if (clipLocked(state,c)) return state;
   if (patch.trackId != null && next.tracks.some((t) => t.id === patch.trackId)) c.trackId = String(patch.trackId);
+  if (clipLocked(state,c)) return state;
   const startTick = Math.max(0, _num(patch.startTick, c.startTick));
   c.startTick = startTick;
   c.endTick = startTick + len;
@@ -219,6 +227,7 @@ export function resizeClip(state, clipId, edge, tick) {
   const next = _clone(state);
   const c = next.clips.find((x) => x.id === clipId);
   if (!c) return next;
+  if (clipLocked(state,c)) return state;
   const t = Math.max(0, _num(tick, edge === 'start' ? c.startTick : c.endTick));
   if (edge === 'start') {
     const newStart = Math.min(t, c.endTick - 1);
@@ -235,6 +244,7 @@ export function splitClip(state, clipId, atTick) {
   const idx = next.clips.findIndex((x) => x.id === clipId);
   if (idx < 0) return next;
   const c = next.clips[idx];
+  if (clipLocked(state,c)) return state;
   const at = _num(atTick, 0);
   if (at <= c.startTick || at >= c.endTick) return next;
   const right = Object.assign({}, c, { id: freshClipId(next), startTick: at, offsetTick: c.offsetTick + (at - c.startTick) });
@@ -264,6 +274,7 @@ export function clipSelection(state, ids) {
 
 export function patchClips(state, ids, patch) {
   const chosen = new Set(ids);
+  if (anyLocked(state,state.clips.filter(c=>chosen.has(c.id)))) return state;
   return _withClips(state, state.clips.map(c => chosen.has(c.id) ? _normClip({...c,...patch}) : c));
 }
 
@@ -283,6 +294,7 @@ export function moveClips(state, ids, ticks, rows = 0) {
   const dt = Math.max(-left,_num(ticks,0));
   const dr = Math.max(-top,Math.min(state.tracks.length - 1 - bottom,_num(rows,0)));
   if (!dt && !dr) return state;
+  if (anyLocked(state,selected) || selected.some(c=>state.tracks[lanes.get(c.trackId)+dr].locked)) return state;
   const picked = new Set(selected.map(c => c.id));
   return _withClips(state, state.clips.map(c => !picked.has(c.id) ? c : {
     ...c, startTick:c.startTick+dt, endTick:c.endTick+dt, trackId:state.tracks[lanes.get(c.trackId)+dr].id,
@@ -290,11 +302,13 @@ export function moveClips(state, ids, ticks, rows = 0) {
 }
 
 export function removeClips(state, ids) {
+  if (anyLocked(state,clipSelection(state,ids))) return state;
   const picked = new Set(clipSelection(state, ids).map(c => c.id));
   return { ...state, clips:state.clips.filter(c => !picked.has(c.id)) };
 }
 
 export function splitClips(state, ids, tick) {
+  if (anyLocked(state,clipSelection(state,ids))) return state;
   const picked = new Set(clipSelection(state,ids).map(c => c.id));
   const at = _num(tick,-1);
   const clips = [];
@@ -317,7 +331,7 @@ export function splitClips(state, ids, tick) {
 // fresh IDs, so dragging a copy will never move the originals.
 export function copyClips(state, ids, independent = null) {
   const selected = clipSelection(state, ids);
-  if (!selected.length || (independent && independent.length !== selected.length)) return null;
+  if (!selected.length || anyLocked(state,selected) || (independent && independent.length !== selected.length)) return null;
   let left = Infinity, right = 0;
   for (const c of selected) { left = Math.min(left,c.startTick); right = Math.max(right,c.endTick); }
   const shift = right - left;
@@ -345,6 +359,10 @@ export function setTrackFlags(state, trackId, flags = {}) {
   if (!t) return next;
   if (flags.mute != null) t.mute = !!flags.mute;
   if (flags.solo != null) t.solo = !!flags.solo;
+  if (flags.locked != null) {
+    if (flags.locked) t.locked = true;
+    else delete t.locked;
+  }
   if (flags.name != null) t.name = String(flags.name);
   if (flags.height != null) t.height = Math.max(28, _num(flags.height, t.height));
   return next;
@@ -396,7 +414,7 @@ export function focusRangeOfClip(clip) {
  * ============================================================ */
 function _plainArrState(state) {
   return {
-    tracks: (state.tracks || []).map((t) => ({ id: t.id, name: t.name, color: t.color, mute: !!t.mute, solo: !!t.solo, height: t.height })),
+    tracks: (state.tracks || []).map((t) => ({ id: t.id, name: t.name, color: t.color, mute: !!t.mute, solo: !!t.solo, ...(t.locked ? {locked:true} : {}), height: t.height })),
     clips: (state.clips || []).map((c) => ({ id: c.id, trackId: c.trackId, sourceTrackId: c.sourceTrackId || c.trackId, muted: !!c.muted, startTick: c.startTick, endTick: c.endTick, offsetTick: c.offsetTick, name: c.name, color: c.color, ...(c.groupId ? {groupId:c.groupId} : {}) })),
     markers: (state.markers || []).map((m) => ({ id: m.id, title: m.title, tick: m.tick, color: m.color })),
     regions: (state.regions || []).map((r) => ({ id: r.id, name: r.name, startTick: r.startTick, endTick: r.endTick, color: r.color })),

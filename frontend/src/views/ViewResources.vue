@@ -26,7 +26,7 @@ function selectRc(id) {
 }
 watch(() => route.query.tab, (v) => {
   const id = String(v || '');
-  if (rcTabs.includes(id)) rcTab.value = id;
+  rcTab.value = rcTabs.includes(id) ? id : 'model';
 });
 
 const app = useAppStore();
@@ -561,20 +561,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page rc-page">
-    <div class="page-head">
-      <div class="page-ic"><Icon name="box" :size="20" /></div>
-      <div class="grow">
-        <div class="page-title">{{ t('资源中心') }}</div>
-        <div class="page-sub">{{ t('模型管理 · 音色工坊 · 资源管理 · 插件中心') }}</div>
-      </div>
-    </div>
-
-    <div class="rc-tabs" v-slide-tabs>
-      <button class="rc-tab" :class="{ on: rcTab === 'model' }" @click="selectRc('model')"><Icon name="model" :size="14" /> {{ t('模型管理') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'soundfonts' }" @click="selectRc('soundfonts')"><Icon name="performance" :size="14" /> {{ t('音色工坊') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'resources' }" @click="selectRc('resources')"><Icon name="layers" :size="14" /> {{ t('资源管理') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'storage' }" @click="selectRc('storage')" data-guide="rc-storage-tab"><Icon name="storage" :size="14" /> {{ t('存储治理') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'plugins' }" @click="selectRc('plugins')" data-guide="rc-plugins-tab"><Icon name="extension" :size="14" /> {{ t('插件中心') }}</button>
+    <div class="rc-header">
+      <h1><Icon name="box" :size="19"/> {{t('资源中心')}}</h1>
+      <nav class="rc-tabs" :aria-label="t('资源中心')">
+      <button class="rc-tab" :class="{ on: rcTab === 'model' }" :aria-current="rcTab==='model'?'page':undefined" @click="selectRc('model')"><Icon name="model" :size="14" /> {{ t('模型管理') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'soundfonts' }" :aria-current="rcTab==='soundfonts'?'page':undefined" @click="selectRc('soundfonts')"><Icon name="performance" :size="14" /> {{ t('音色工坊') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'resources' }" :aria-current="rcTab==='resources'?'page':undefined" @click="selectRc('resources')"><Icon name="layers" :size="14" /> {{ t('资源管理') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'storage' }" :aria-current="rcTab==='storage'?'page':undefined" @click="selectRc('storage')" data-guide="rc-storage-tab"><Icon name="storage" :size="14" /> {{ t('存储治理') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'plugins' }" :aria-current="rcTab==='plugins'?'page':undefined" @click="selectRc('plugins')" data-guide="rc-plugins-tab"><Icon name="extension" :size="14" /> {{ t('插件中心') }}</button>
+      </nav>
     </div>
 
     <Transition name="group-tab" mode="out-in">
@@ -602,7 +597,6 @@ onBeforeUnmount(() => {
       <div class="field-row top">
         <div>
           <div class="fr-label">{{ t('Python 解释器路径') }}</div>
-          <div class="fr-hint">{{ t('依赖本地 Python（librosa / torch / demucs）') }}</div>
         </div>
         <div class="fr-ctl col">
           <input v-model="enginePath" class="ov-input mono" style="width:100%;max-width:340px" :placeholder="t('留空 = 自动检测')" @change="savePath" />
@@ -615,7 +609,6 @@ onBeforeUnmount(() => {
       <div class="field-row">
         <div>
           <div class="fr-label">{{ t('程序运行依赖') }}</div>
-          <div class="fr-hint">{{ t('程序运行所需包（numpy / librosa / onnxruntime 等）') }}</div>
         </div>
         <div class="fr-ctl">
           <button class="btn sm" @click="checkRuntime" :disabled="rtBusy">{{ rtBusy ? t('正在检查…') : t('检查依赖') }}</button>
@@ -630,7 +623,6 @@ onBeforeUnmount(() => {
       <div class="field-row">
         <div>
           <div class="fr-label">{{ t('模型运行依赖') }}</div>
-          <div class="fr-hint">{{ t('模型推理所需包：钢琴(piano_transcription)、分离(demucs)、MuScriptor(muscriptor)、Aria-AMT(ariautils)、Transkun(transkun)') }}</div>
         </div>
         <div class="fr-ctl">
           <button class="btn sm" @click="checkModels" :disabled="modelBusy">{{ modelBusy ? t('正在检查…') : t('检查依赖') }}</button>
@@ -881,10 +873,33 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.rc-tabs { display: flex; gap: var(--sp-2); margin-bottom: 14px; flex-wrap: wrap; }
-.rc-tab { display: inline-flex; align-items: center; gap: var(--sp-1); border: 1px solid var(--hairline); background: var(--canvas); color: var(--steel); padding: 7px 14px; border-radius: var(--r-pill); font-size: var(--fs-md); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); white-space: nowrap; }
-.rc-tab:hover { background: var(--surface-soft); color: var(--ink); }
-.rc-tab.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--ink); font-weight: 600; }
+.rc-page { container: resources / inline-size; }
+.rc-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--sp-2); margin-bottom:var(--sp-4); padding-bottom:var(--sp-3); border-bottom:1px solid var(--hairline); }
+.rc-header h1 { margin:0; color:var(--text); font-size:var(--fs-xl); display:inline-flex; align-items:center; gap:var(--sp-2); }
+.rc-header h1 svg { color:var(--accent); }
+.rc-tabs { min-width:0; display:flex; gap:var(--sp-1); padding:3px; border:1px solid var(--hairline); background:var(--surface); border-radius:var(--r-lg); }
+.rc-tab { display:inline-flex; gap:var(--sp-2); align-items:center; justify-content:center; padding:8px 12px; background:none; border:none; border-radius:var(--r-md); font-size:var(--fs-sm); white-space:nowrap; color:var(--text2); cursor:pointer; }
+.rc-tab:hover { color:var(--text); background:var(--surface-soft); }
+.rc-tab.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
+.rc-tab-content { min-width:0; }
+.rc-tab-content > :deep(.page-flat) { padding:0; }
+.rc-page .res-sec { border:1px solid var(--hairline); box-shadow:none; border-radius:var(--r-lg); background:var(--surface); padding:var(--sp-4); }
+.rc-page .res-sec .res-sec-head { font-size:var(--fs-md); color:var(--text); border-bottom:1px solid var(--hairline); padding-bottom:var(--sp-3); }
+.rc-page .res-sec .res-sec-head svg { color:var(--accent); }
+.rc-page .field-row { gap:var(--sp-2); flex-wrap:wrap; }
+.rc-page .field-row > div { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.rc-page .fr-ctl { flex-wrap:wrap; }
+@container resources (max-width:850px) {
+  .rc-header { padding-bottom:0; border:none; gap:var(--sp-2); }
+  .rc-header h1 { font-size:var(--fs-lg); }
+  .rc-tabs { flex:1 1 auto; overflow:auto; }
+  .rc-tab { flex:1; padding:7px 9px; }
+}
+@container resources (max-width:650px) {
+  .rc-tabs { width:100%; flex-wrap:wrap; }
+  .rc-tabs .rc-tab { font-size:var(--fs-xs); padding:7px 5px; }
+  .rc-tab svg { display:none; }
+}
 /* 标签页内容容器：统一去掉末个子卡片的悬挂外边距，避免底部出现多余空白 */
 .rc-tab-content > :last-child { margin-bottom: 0; }
 .res-sec { margin-bottom: 14px; }
@@ -950,11 +965,14 @@ onBeforeUnmount(() => {
   .rc-grid .res-sec.rc-wide { grid-column: auto; }
 }
 
-.rc-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: color-mix(in srgb, var(--surface) 60%, transparent); margin-bottom: 14px; flex-wrap: wrap; }
-.rc-tabs .rc-tab { display: inline-flex; align-items: center; gap: var(--sp-1); border: 1px solid transparent; border-radius: var(--r-pill); background: transparent; color: var(--text2); padding: 7px 13px; font-size: var(--fs-sm); line-height: 1.4; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
-.rc-tabs .rc-tab:hover { background: color-mix(in srgb, var(--accent-sky) 8%, transparent); color: var(--text); }
-.rc-tabs .rc-tab.on { background: color-mix(in srgb, var(--accent-sapphire) 24%, var(--surface)); border-color: color-mix(in srgb, var(--accent-sky) 30%, transparent); color: var(--text); font-weight: 600; }
-.rc-tabs .rc-tab svg { opacity: .85; }
-@media (max-width: 900px) { .rc-tabs { display: flex; width: max-content; max-width: 100%; overflow-x: auto; } }
+@container resources (max-width:1000px) {
+  .rc-grid { grid-template-columns:minmax(0,1fr); }
+}
 
+@media(max-height:780px),(max-width:1180px) {
+  .page.rc-page { padding:var(--sp-2) var(--sp-3); }
+  .rc-header { margin-bottom:var(--sp-2); gap:var(--sp-1); }
+  .rc-tabs .rc-tab { padding:6px; }
+  .rc-header h1 { font-size:var(--fs-md); }
+}
 </style>

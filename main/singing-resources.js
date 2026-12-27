@@ -81,7 +81,13 @@ function resolveVocoder(root, bank, selected) {
   const choices = usable.length ? usable : options;
   const match = typeof acoustic.vocoder === 'string' &&
     choices.find(item => item.aliases.includes(acoustic.vocoder));
-  return (match || choices[0])?.path || '';
+  // Some Japanese banks declare the vocoder family without its version.
+  // Prefer the installed member of that family over a different acoustic
+  // profile with the same mel dimensions, regardless of directory order.
+  const family = ['nsf_hifigan', 'pc_nsf_hifigan'].includes(acoustic.vocoder) &&
+    choices.find(item => item.aliases.some(name => typeof name === 'string' &&
+      name.startsWith(acoustic.vocoder + '_')));
+  return (match || family || choices[0])?.path || '';
 }
 
-module.exports = { modelFile, vocoders, resolveVocoder };
+module.exports = { modelFile, vocoders, resolveVocoder, readConfig, compatible };

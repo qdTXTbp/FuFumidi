@@ -1,6 +1,6 @@
 import { callout, noteScale, visibility, veilPaint, hitOffset } from './note-assists.js';
 import { missedPulse } from './concert-field.js';
-import { drawSix, stageBackdrop, shadeMedia } from './stage-art.js';
+import { drawSix, stageBackdrop, shadeMedia, visualTime } from './stage-art.js';
 import { layout as recitalLayout } from './recital-paint.js';
 import { makeDotActor } from './dot-actor.js';
 import { roleOf } from './ensemble.js';
@@ -18,8 +18,8 @@ function round(c,x,y,w,h,r,color){
 function dot(c,x,y,r,col) {
   c.fillStyle=col;c.beginPath();c.arc(x,y,r,0,2*Math.PI);c.fill();
 }
-function text(c,x,y,value,size,col=ICE){
-  c.fillStyle=col;c.font='600 '+size+'px "Microsoft YaHei UI",system-ui,sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(value,x,y);
+function text(c,x,y,value,size,col=ICE,maxWidth=4096){
+  c.fillStyle=col;c.font='600 '+size+'px "Microsoft YaHei UI",system-ui,sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(value,x,y,maxWidth);
 }
 function line(c,xa,ya,xb,yb,w,color) {
   c.strokeStyle=color;c.lineWidth=w;c.beginPath();c.moveTo(xa,ya);c.lineTo(xb,yb);c.stroke();
@@ -70,7 +70,7 @@ export function renderer(canvas){
     const c=canvas.getContext('2d');
     c.setTransform(scale,0,0,scale,0,0);
     const feel=opts.feel||{};
-    const show=sim.show,now=sim.now+(feel.visual||0)*sim.options.speed,reduce=sim.options.reduceMotion||feel.flash===false;
+    const show=sim.show,now=visualTime(sim,opts),reduce=sim.options.reduceMotion||feel.flash===false;
     const custom=opts.theme&&sim.lanes===6&&!opts.piano;
     const key=[show.scene,canvas.width,canvas.height].join('/');
     if(!custom&&!opts.media&&cache!==key){
@@ -155,7 +155,23 @@ export function renderer(canvas){
         line(c,x(-.5,f),y(f),x(lanes-.5,f),y(f),j?1:1.6,j?paint.bar:paint.minorBar);
       }
     }
-    for(let lane=0;lane<lanes;lane++)line(c,x(lane-.5,1),y(1,lane-.5),x(lane+.5,1),y(1,lane+.5),3,CYAN);
+    for(let lane=0;lane<lanes;lane++){
+      const x1=x(lane-.5,1),x2=x(lane+.5,1);
+      const y1=y(1,lane-.5),y2=y(1,lane+.5);
+      const hue=feel.contrast?ICE:hues[lane];
+      // Contact glow stays below the descending label. A strong centre
+      // pixel remains visible even when all animated feedback is disabled.
+      if(!keyboard&&lanes===4){
+        const down=opts.pressed?.has(lane);
+        const contact=c.createLinearGradient(0,floor-34,0,floor+6);
+        contact.addColorStop(0,hue+'00');
+        contact.addColorStop(.85,hue+(down?'85':'28'));
+        contact.addColorStop(1,hue+'00');
+        c.fillStyle=contact;c.fillRect(x1,floor-34,x2-x1,40);
+        line(c,x1,y1,x2,y2,2,hue);
+        line(c,x1+slot*.35,y1,x2-slot*.35,y2,down?5:3,ICE);
+      }else line(c,x1,y1,x2,y2,3,CYAN);
+    }
     const list=sim.chart.targets;
     const start=Math.max(sim.begin,lowerBound(list,now-sim.window));
     const stop=Math.min(lowerBound(list,now+approach),sim.limit,start+360);
@@ -184,7 +200,16 @@ export function renderer(canvas){
       if(!reduce&&u>.7){c.shadowColor=color;c.shadowBlur=8;}
       if(story){point(c,xx,yy,tall*.68,color);}
       else if(conduct){dot(c,xx,yy,tall*.66,color);}
-      else{round(c,xx-d/2,yy-tall/2,d,tall,play?5:10,color);}
+      else{
+        const r=play?5:tall*.5;
+        round(c,xx-d/2,yy-tall/2,d,tall,r,color);
+        if(!reduce&&tall>=12){
+          c.shadowBlur=0;
+          const edge=Math.max(5,d*.33);
+          line(c,xx-edge,yy-tall*.35,xx+edge,yy-tall*.35,1.25,ICE+'9a');
+          line(c,xx-edge,yy+tall*.37,xx+edge,yy+tall*.37,1.5,paint.ink+'46');
+        }
+      }
       c.shadowBlur=0;
       const partner=sim.options.duet&&roleOf(t,sim.music,sim.options.duet)===2;
       const mapped=partner&&opts.partnerKeys?opts.partnerKeys:opts.keys;
@@ -198,18 +223,21 @@ export function renderer(canvas){
     for(let i=stop-1;i>=start;i--)if(sim.status[i]===0&&sim.visualAt(i))note(list[i],i);
     for(const hold of sim.holds.values())note(list[hold.i],hold.i,true);
     for(const hit of sim.hits){
-      const f=(now-hit.at)/(sim.options.speed*385);
+      const f=(sim.now-hit.at)/(sim.options.speed*385);
       if(f<0||f>1)continue;
       const hx=x(hit.lane,1),hy=y(1,hit.lane),col=hit.points===0?paint.missText:hit.points===1?GOLD:CYAN;
       c.save();c.globalAlpha=1-f;
       if(!hit.points)missedPulse(c,hx,hy,Math.min(slot*.425,h*.054),f,reduce);
       else if(!reduce){
-        c.strokeStyle=col;c.lineWidth=2;c.beginPath();c.arc(hx,hy,12+35*f,0,2*Math.PI);c.stroke();
+        c.strokeStyle=col;c.lineWidth=2;c.beginPath();c.arc(hx,hy,12+35*(1-(1-f)**3),0,2*Math.PI);c.stroke();
         for(let j=0;j<5;j++)point(c,hx+Math.sin(j*2.3)*44*f,hy-55*f+Math.cos(j*3)*25*f,2.5,col);
       }
       const offset=hitOffset(hit,sim.options.noteMode);
       const showOffset=feel.delta&&Number.isFinite(offset)&&(hit.points!==0||Number.isFinite(hit.release));
-      text(c,hx,hy-38-25*f,callout(hit,opts.grades)+(showOffset?(offset>0?' +':' ')+offset+' ms':''),clamp(slot/8,10,15),col);c.restore();
+      const yy=hy-38-(reduce?0:18*f), limit=Math.max(24,slot*.88);
+      text(c,hx,yy,callout(hit,opts.grades),clamp(slot/7.8,11,17),col,limit);
+      if(showOffset)text(c,hx,yy+16,(offset>0?'+':'')+offset+' ms',clamp(slot/10,10,13),ICE,limit);
+      c.restore();
     }
     if(opts.ghost){
       for(const hit of opts.ghost.hits){
@@ -217,7 +245,7 @@ export function renderer(canvas){
         line(c,x(hit.lane,1)-17,floor+9,x(hit.lane,1)+17,floor+9,3,paint.ghost);
       }
     }
-    if(sim.stats.combo>=3) {
+    if(!opts.domCaption&&sim.stats.combo>=3) {
       const left=w>820&&center-size/2>96?center+size/2+56:center;
       const yy=left===center?Math.max(90,top-32):h*.52;
       if(left!==center||(!conduct&&!story)){

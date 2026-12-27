@@ -39,6 +39,10 @@ export function previousLyrics(doc, changes) {
 export function previousArrange(doc, snap, created) {
   if (!snap) return null;
   const tracks = doc.tracks.slice();
+  for (const {index,uid,...fields} of snap.edits || []) {
+    if (!uid || tracks[index]?.uid !== uid) return null;
+    tracks[index] = {...tracks[index],...fields};
+  }
   const keep = new Set(snap.sources.map(tr=>tr.uid));
   while (tracks.length > 1 && created?.has(tracks.at(-1).uid) && !keep.has(tracks.at(-1).uid)) {
     const tr = tracks.at(-1);

@@ -7,6 +7,10 @@ const bounded=(v,f,min,max)=>Number.isFinite(v)?clamp(v,min,max):f;
 export const FEEL={
   clear:[.15,.36,.06],beat:[.31,.42,.11],minimal:[0,.13,0]
 };
+export function feedbackPreset(preset){
+  const [key,hit,wrong]=FEEL[preset];
+  return {preset,key,hit,wrong,hold:1,tail:1,combo:1,break:1};
+}
 export function feel(raw={}){
   const preset=Object.hasOwn(FEEL,raw.preset)?raw.preset:'clear';
   const levels=FEEL[preset];
@@ -15,6 +19,8 @@ export function feel(raw={}){
     lowLatency:raw.lowLatency!==false,
     instrument:Object.hasOwn(INSTRUMENT_PROGRAMS,raw.instrument)?raw.instrument:'song',
     preset,key:vol('key',levels[0]),hit:vol('hit',levels[1]),wrong:vol('wrong',levels[2]),
+    fxEnabled:raw.fxEnabled!==false,
+    hold:vol('hold',1),tail:vol('tail',1),combo:vol('combo',1),break:vol('break',1),
     backing:vol('backing',1),player:vol('player',1),sample:vol('sample',.75),click:vol('click',.65),
     speed:bounded(raw.speed,1.5,.5,2.6),width:bounded(raw.width,1,.62,1),
     line:bounded(raw.line,0,0,100),opacity:vol('opacity',1),

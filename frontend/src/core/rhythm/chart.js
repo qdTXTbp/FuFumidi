@@ -122,11 +122,15 @@ function background(music,bar,indices,kind,out){
 
 // Rank accents and melodic continuity per local phrase. Every selected attack owns
 // its actual source note(s); pure gestures never take an instrument out of the mix.
-export async function autoChart(music,options,progress=async()=>{}) {
+export async function autoChart(music,options,progress=async()=>{},generation=2) {
   const o=settings(options), {notes,bars}=music;
   const chart=blankChart(music,o.mode,'auto');
   if(LEVELS.includes(o.level)){
-    await gradedChart(music,o,chart,progress,bar=>background(music,bar,barNotes(music,bar),o.arrange,chart.extras));
+    if(generation===2&&!o.rawNotes&&o.mode!=='conduct')chart.version=2;
+    await gradedChart(music,o,chart,progress,(bar,silent)=>{
+      const ids=barNotes(music,bar);
+      background(music,bar,silent?.size?ids.filter(id=>!silent.has(id)):ids,o.arrange,chart.extras);
+    });
     if(o.mode==='story'&&bars.length>=2&&!o.rawNotes)
       addFork(chart,bars[Math.floor(bars.length*.5)].at,music.length,'encore','harbour',true);
     await progress(100);return chart;
@@ -380,6 +384,7 @@ export async function chartHash(chart){
   const extras=chart.extras.map(n=>[n.at,n.end,n.pitch,n.vel,n.program,!!n.drum]);
   const payload=[chart.musicKey,chart.mode,notes,branches,extras,chart.goal];
   if(chart.lanes===6)payload.push(6,chart.algorithm,chart.strategy);
+  if(chart.source==='auto'&&chart.version===2)payload.push('melody2');
   return digest(JSON.stringify(payload));
 }
 export function boardKey(hash,o){

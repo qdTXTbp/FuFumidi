@@ -76,9 +76,9 @@ export const useDiffsingerStore = defineStore('diffsinger', {
     /** 已装声库声明的说话人并集（多说话人声库的「默认说话人」下拉用） */
     speakerOptions: [] as string[],
     /** 用户选的默认说话人；空 = 引擎用声库声明的第一个 */
-    speakerPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_speaker')) || '',
+    speakerPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_speaker_v2')) || '',
     /** 用户选中的通用声码器路径；空串 = 自动（用数据根里那一个默认的） */
-    vocoderPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_vocoder')) || '',
+    vocoderPick: (typeof localStorage !== 'undefined' && localStorage.getItem('fufumidi_ds_vocoder_v2')) || '',
     checking: false,
 
     /* 组件安装 */
@@ -90,7 +90,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
     /* 声库 */
     voicebanks: [] as { name: string; dir: string; size?: number }[],
     registry: [] as any[],
-    vbProgress: {} as Record<string, { percent: number; phase?: string; done?: boolean; error?: string; speed?: number; received?: number; total?: number; host?: string; text?: string; canceled?: boolean }>,
+    vbProgress: {} as Record<string, { percent: number; phase?: string; done?: boolean; error?: string; speed?: number; received?: number; total?: number; host?: string; text?: string; canceled?: boolean; canceling?: boolean }>,
     voicebankInfo: null as any,
     inspecting: false,
     /** ModelScope 声库下载进度（跨页签存活；见 initMsProgress 的说明） */
@@ -158,8 +158,8 @@ export const useDiffsingerStore = defineStore('diffsinger', {
   setVocoder(p: string) {
     this.vocoderPick = p || '';
     try {
-      if (this.vocoderPick) localStorage.setItem('fufumidi_ds_vocoder', this.vocoderPick);
-      else localStorage.removeItem('fufumidi_ds_vocoder');
+      if (this.vocoderPick) localStorage.setItem('fufumidi_ds_vocoder_v2', this.vocoderPick);
+      else localStorage.removeItem('fufumidi_ds_vocoder_v2');
     } catch (e) {}
   },
 
@@ -177,8 +177,8 @@ export const useDiffsingerStore = defineStore('diffsinger', {
   setSpeaker(name: string) {
     this.speakerPick = name || '';
     try {
-      if (this.speakerPick) localStorage.setItem('fufumidi_ds_speaker', this.speakerPick);
-      else localStorage.removeItem('fufumidi_ds_speaker');
+      if (this.speakerPick) localStorage.setItem('fufumidi_ds_speaker_v2', this.speakerPick);
+      else localStorage.removeItem('fufumidi_ds_speaker_v2');
     } catch (e) {}
   },
 
@@ -284,6 +284,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
     async downloadVoicebank(id: string): Promise<string> {
       if (!this.hasBridge) return '桌面版不可用';
       let off = () => {};
+      if (this.vbProgress[id] && !this.vbProgress[id].done) return '';
       this.vbProgress = { ...this.vbProgress, [id]: { percent: 0, phase: 'download' } };
       try {
         off = (bridge as any).onDiffsingerVoicebankProgress((p: any) => {
@@ -293,7 +294,8 @@ export const useDiffsingerStore = defineStore('diffsinger', {
           this.vbProgress = {
             ...this.vbProgress,
             [id]: {
-              percent: p.done ? 100 : Math.max(prevPct, Number(p.percent) || 0), phase: p.phase, done: p.done, error: p.error || '',
+              percent: p.done ? (p.canceled || p.error ? 0 : 100) : Math.max(prevPct, Number(p.percent) || 0),
+              phase: p.phase, done: p.done, error: p.error || '', canceling: !p.done && this.vbProgress[id]?.canceling,
               speed: Number(p.speed) || 0, received: Number(p.received) || 0,
               total: Number(p.total) || 0, host: p.host || '', text: p.text || '', canceled: !!p.canceled,
             },
@@ -348,8 +350,14 @@ export const useDiffsingerStore = defineStore('diffsinger', {
     },
 
     async cancelVoicebankDownload(id: string) {
-      if (this.hasBridge) { try { await (bridge as any).diffsingerCancelVoicebankDownload(id); } catch (e) {} }
-      this.vbProgress = { ...this.vbProgress, [id]: { percent: 0, phase: 'done', done: true } };
+      const current = this.vbProgress[id];
+      if (!this.hasBridge || !current || current.done || current.canceling) return;
+      this.vbProgress = { ...this.vbProgress, [id]: { ...current, canceling: true } };
+      try { await (bridge as any).diffsingerCancelVoicebankDownload(id); }
+      catch {
+        const pending = this.vbProgress[id];
+        if (pending && !pending.done) this.vbProgress = { ...this.vbProgress, [id]: { ...pending, canceling:false } };
+      }
     },
     /** 解析一个声库（目录由调用方给 —— 原来读 `this.voicebankDir`）。 */
     async inspect(dir: string): Promise<string> {

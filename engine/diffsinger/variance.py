@@ -186,29 +186,27 @@ def predict(singer, cfg: DsVarianceConfig, phrase, segments, durations: Sequence
     num_var = cfg.num_variances
     if num_var <= 0:
         raise RenderError('dsvariance 没有启用任何 predict_* 通道')
-    ones = np.zeros((1, total_frames), dtype=np.float32)
     feeds: Dict[str, object] = {
         'encoder_out': encoder_out,
         'ph_dur': np.asarray([list(durations)], dtype=np.int64),
         'pitch': np.asarray([pitch_tone], dtype=np.float32),
-        # ★ 各 predict_* 通道**从全 0 起步**（:225-233），不是默认 1
-        'breathiness': ones.copy(),
-        'voicing': ones.copy(),
-        'tension': ones.copy(),
         # ★ retake 是 **bool** [1, totalFrames, numVariances]，全 true（:240）
         'retake': np.ones((1, total_frames, num_var), dtype=bool),
         'steps' if cfg.use_continuous_acceleration else 'speedup':
             np.asarray([steps if cfg.use_continuous_acceleration else speedup],
                        dtype=np.int64),
     }
-    if cfg.predict_energy:
-        feeds['energy'] = ones.copy()
+    # Each voice can declare a different subset. An extra zero-valued input
+    # can break the ONNX signature just as easily as a missing one.
+    for key in ('energy', 'breathiness', 'voicing', 'tension'):
+        if getattr(cfg, 'predict_' + key):
+            feeds[key] = np.zeros((1, total_frames), dtype=np.float32)
 
     # ★ 多说话人：variance 要**逐帧**的 spk_embed（上游 :103 「used by variance, pitch and acoustic」）
     v_outs = run_session(cfg.model('variance'), feeds, providers,
                          'dsvariance', identifier=(hashes or {}).get('variance'),
                          cache_dir=cache_dir,
-                         spk_factory=lambda: frame_tensor_for(cfg, total_frames))
+                         spk_factory=lambda: frame_tensor_for(singer, total_frames))
     outs = dict(zip(_output_names(cfg.model('variance'), providers), v_outs))
     result = VarianceResult(head_frames=HEAD_FRAMES, tail_frames=TAIL_FRAMES,
                             frame_ms=frame_ms)

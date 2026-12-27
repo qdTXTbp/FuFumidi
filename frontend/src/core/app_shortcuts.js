@@ -3,7 +3,21 @@
 import { isEditableTarget } from './transport_keys.js';
 
 const STORAGE = 'fufumidi.app-shortcuts.v1';
-const views = ['首页', '音乐', '工作台', '创作', '资源', '调教', '翻唱', '插件中心', '音游'];
+// Persisted action IDs must keep their targets when new pages are added.
+const views = [
+  ['home', '首页'],
+  ['music', '音乐'],
+  ['views', '工作台'],
+  ['transcode', '创作'],
+  ['resources', '资源'],
+  ['singer', '调教'],
+  ['cover', '翻唱'],
+  ['plugins', '插件中心'],
+  ['rhythm', '音游'],
+];
+export function shortcutView(action) {
+  return views[Number(action.slice(4)) - 1]?.[0];
+}
 const row = (id, label, defaultKey, group = '播放') => ({ id, label, defaultKey, group });
 export const SHORTCUTS = [
   row('toggle', '播放 / 暂停', 'Space'),
@@ -18,7 +32,7 @@ export const SHORTCUTS = [
   row('tempoDown', '减速', '-'),
   row('palette', '打开命令面板', 'Ctrl+K', '导航'),
   row('guide', '打开新手引导 / 帮助', 'F1', '导航'),
-  ...views.map((label, i) => row('view' + (i + 1), label, 'Ctrl+' + (i + 1), '导航')),
+  ...views.map(([, label], i) => row('view' + (i + 1), label, 'Ctrl+' + (i + 1), '导航')),
   row('tabNew', '新建曲目标签', 'Ctrl+T', '曲目标签'),
   row('tabClose', '关闭标签', 'Ctrl+W', '曲目标签'),
   row('tabReopen', '恢复关闭的标签', 'Ctrl+Shift+T', '曲目标签'),

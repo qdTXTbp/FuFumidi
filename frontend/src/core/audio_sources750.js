@@ -22,11 +22,6 @@ export const audioSources = [
   sf('Percussive organ emulation', 'Organ/electric-organ', '12 MiB', '电风琴'),
   sf('Rock organ emulation', 'Organ/electric-organ', '12 MiB', '电风琴'),
   {
-    kind: 'utau', name: 'つくよみちゃん UTAU', author: 'Rei Yumesaki', format: 'UTAU · ZIP', family: '日语声库',
-    note: '选择官方 UTAU 音源压缩包。请按用途核对署名和发布要求。',
-    url: 'https://tyc.rei-yumesaki.net/material/utau/',
-  },
-  {
     kind: 'ds', name: '琅 · DiffSinger_lang.zip', author: 'Bai_Shuo', format: 'DiffSinger · ZIP', family: '普通话与日语',
     note: '选择 DiffSinger_lang.zip。请阅读包内 LICENCES-zh-250112-NC-NS.txt，安装后检查兼容性。',
     url: 'https://github.com/BaiShuoQwQ/DiffSinger_VoiceBanks_release/releases/tag/lang_V1.0',
