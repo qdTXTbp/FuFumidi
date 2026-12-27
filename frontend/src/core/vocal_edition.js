@@ -1,16 +1,6 @@
-// Voice paths are edition-specific. Formant IDs never identify a file on disk.
-export const FORMANT_BANKS = Object.freeze([
-  { dir: 'fuform:dew', name: '晨露', language: 'zh', tone: '轻柔气声', range: 'C4–G5' },
-  { dir: 'fuform:reed', name: '青苇', language: 'zh', tone: '明亮厚实', range: 'G2–E4' },
-  { dir: 'fuform:silk', name: '绫音', language: 'ja', tone: '清透细腻', range: 'A3–E5' },
-]);
-
+// The file format retains the original engine identifier for score interchange.
 export function vocalEngine(engine) {
-  return engine === 'diffsinger' || engine === 'formant' ? engine : 'utau';
-}
-
-export function rendererFor(id) {
-  return id === 'WORLDLINE-R' ? id : 'CLASSIC';
+  return engine === 'diffsinger' ? 'diffsinger' : 'utau';
 }
 
 // Keep source JSON and referenced media untouched. A pre-edition project may
@@ -20,14 +10,16 @@ export function importVocalScore(input) {
   if (!Array.isArray(input?.tracks)) return { json: input, migrated: false };
   const imported = new Set();
   const tracks = input.tracks.map(track => {
-    if (!track || track.kind === 'audio' || track.vocalEdition === 2) return track;
+    if (!track || track.kind === 'audio') return track;
+    if (track.vocalEdition === 2 && track.engine === 'diffsinger'
+        && !/^fuform:/i.test(track.singer || '')) return track;
     imported.add(track.id);
     const { id, name, color, language, partStarts } = track;
     const notes = Array.isArray(track.notes) ? track.notes.filter(Boolean).map(note => {
       const { id, startBeat, durBeat, pitch, lyric } = note;
       return { id, startBeat, durBeat, pitch, lyric };
     }) : [];
-    return { id, name, color, language, partStarts, notes, kind: 'voice', engine: 'formant', vocalEdition: 2 };
+    return { id, name, color, language, partStarts, notes, kind: 'voice', engine: 'diffsinger', vocalEdition: 2 };
   });
   if (!imported.size) return { json: input, migrated: false };
   const json = { ...input, tracks, sampleNote: '' };

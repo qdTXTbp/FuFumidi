@@ -46,8 +46,9 @@ export default async function (app) {
   await app.navigate('#/transcode?tab=cover');
   await app.waitFor('location.hash.includes("views?tab=cover") && !!document.querySelector(".studio-host .cv-wrap")');
   await app.navigate('#/transcode?tab=singer');
-  await click('.studio-host [data-guide=sing-tab-maker]');
-  await app.waitFor('location.hash.includes("views?tab=singer") && location.hash.includes("singTab=maker")');
+  await click('.studio-host [data-guide=sing-tab-training]');
+  await app.waitFor('location.hash.includes("views?tab=singer") && location.hash.includes("singTab=training")');
+  app.assert(await app.eval('!!document.querySelector("[data-guide=sing-ds-download]") && !document.querySelector("[data-guide=sing-tab-maker]")'), 'The vocal editor offers DiffSinger setup only');
   await app.navigate('#/singer?tab=banks');
   await app.waitFor('!!document.querySelector(".studio-host .sing-page .sn-tab.on[data-guide=sing-tab-banks]")');
 

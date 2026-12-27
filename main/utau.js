@@ -503,8 +503,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
         try { return ((cfg && cfg.renderer) || readSettings().utau_renderer) === 'WORLDLINE-R' ? 'WORLDLINE-R' : 'CLASSIC'; }
         catch (e) { return 'CLASSIC'; }
       })();
-      const sketch = /^fuform:(dew|reed|silk)$/.test(voicebank);
-      const primary = sketch ? 'engine_formant.py' : utauEngineScript();
+      const primary = utauEngineScript();
       const payloadKey = crypto.createHash('sha256')
         .update(JSON.stringify({ voicebank, notes, sampleNote: sampleNote || 'C4', bpm: bpm || 120,
           tempoMap, curves, rendererId, primary, version: app.getVersion() }))
@@ -556,7 +555,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
         if (settled) return;
         const failed = error => {
           if (!isRetry && primary === UTAU_ENGINES.openutau) return spawnWith(fallback, true);
-          done({ ok: false, error: String(error), engine: sketch ? 'formant' : script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy' });
+          done({ ok: false, error: String(error), engine: script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy' });
         };
         try {
           // 常驻失败或更换引擎时不能复用上次的半成品。
@@ -565,7 +564,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, ne
             script,
             onDone: (code, r) => {
               if (code === 0 && r?.result?.ok) {
-                return deliver(r.result, sketch ? 'formant' : script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
+                return deliver(r.result, script === UTAU_ENGINES.openutau ? 'openutau' : 'legacy');
               }
               failed(r?.result?.error || (r?.err || r?.out || '').slice(-400) || ('引擎退出码 ' + code));
             },

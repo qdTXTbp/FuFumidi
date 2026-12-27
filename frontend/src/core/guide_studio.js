@@ -44,14 +44,14 @@ export const studioLabs = {
     title: '旋律送入歌声轨 · 检查声库',
     route: 'resources?tab=model&m=ds',
     steps: [
-      '在「资源 → 模型管理 → 调教」按来源和状态查找 DiffSinger 声库，核对许可，安装所需组件并点「试听」。通用声码器会尝试匹配音频参数，自带声码器优先。',
+      '在「资源 → 模型管理 → 声库 · DiffSinger」选择歌手，核对许可，下载后点「试听」。',
       '回到工作台选择单声部旋律，点「复制到新歌声轨」。已有这条旋律时无须在资源页重复新建歌声轨。选择刚试听的歌手，逐字填入歌词。',
       '先渲染一句。需要伴奏时可勾选「混入工程 MIDI」，对照歌声起点，留意旋律是否被重复播放。修改原旋律后复核歌声轨，复制出的音符独立编辑。',
     ],
     task: '没有人声录音，想让授权的 DiffSinger 歌手唱出一句新旋律。选出所需输入。',
-    choices: ['旋律与歌词', 'RVC 模型', 'DiffSinger 声库与匹配的声码器', 'Worldline v11 谐波分离模型'],
+    choices: ['旋律与歌词', 'RVC 模型', 'DiffSinger 声库与匹配的声码器', 'GPT-SoVITS 语音包'],
     target: [0, 2],
-    feedback: 'Worldline v11 用于 OpenUtau。它的模型缺失时可在调教模型卡片点「修复模型」，修复后再启用。',
+    feedback: '歌声轨需要 DiffSinger 歌手和声码器。翻唱与语音资源单独管理。',
   },
   pitch: {
     title: '乐句试听和整轨交付',

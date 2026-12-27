@@ -75,7 +75,7 @@ const CHAPTERS = computed(() => [
     id: 'resources', icon: 'box', title: t('第五章 · 资源与扩展'), desc: t('模型、插件、音色与存储，四件事都在资源中心。'),
     steps: [
       { title: t('模型管理'), desc: t('模型管理分转录 / 人声分离 / 修复·VR / 调教；调教下再分调教模型 / DiffSinger / UTAU / RVC。'), selector: '.vm-page', route: '#/resources?tab=model' },
-      { title: 'DiffSinger · OpenUtau', desc: t('下载前核对来源和使用许可。DiffSinger 声库可试听并新建歌声轨。Worldline v11 模型适用于 OpenUtau，缺失权重时可修复。'), selector: '.vm-tuning-shell', route: '#/resources?tab=model&m=ds' },
+      { title: 'DiffSinger', desc: t('选择歌手，核对许可，下载后试听并新建歌声轨。'), selector: '.ds-catalog', route: '#/resources?tab=model&m=ds' },
       { title: t('插件中心'), desc: t('资源 → 插件中心：官方商店、已安装开关、插件日志与安装确认；插件目录可一键打开。'), selector: '.pc', route: '#/resources?tab=plugins' },
       { title: t('音色工坊'), desc: t('选择播放音色库（SF2 / 内置合成器），试听后一键应用；下载与导入也在这里。'), selector: '.sf-card', route: '#/resources?tab=soundfonts' },
       { title: t('音色包多语言'), desc: t('音色包会随界面语言切换名称、简介和分类；搜索也支持当前语言。'), selector: '.sf-card', route: '#/resources?tab=soundfonts' },

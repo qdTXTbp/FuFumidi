@@ -42,7 +42,7 @@ async function repair(key: string, dir?: string) {
     <p v-if="error" role="alert" class="warn">{{ error }}</p>
     <article v-for="group in store.missingBanks" :key="group.key">
       <div class="info">
-        <b>{{ group.name }} · {{ group.engine === 'utau' ? 'UTAU' : 'DiffSinger' }}</b>
+        <b>{{ group.name }} · DiffSinger</b>
         <span>{{ group.tracks.map(track => track.name).join(' / ') }}</span>
         <span v-if="group.status === 'mismatch'" class="warn">{{ t('声库与声部的合成引擎不匹配') }}</span>
         <span v-if="group.dir" class="hint">{{ group.dir }}</span>

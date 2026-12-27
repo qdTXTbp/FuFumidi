@@ -42,7 +42,7 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
       const S = window.__singDebug.singer;
       const first = S.activeTrackId || S.tracks[0].id;
       S.selectTrack(first);
-      S.patchTrack(first, { engine: 'utau', singer: 'fake-vb', singerName: '第一轨', notes: [{id:'n1',startBeat:0,durBeat:0.2,pitch:60,lyric:'a'}] });
+      S.patchTrack(first, { singer: 'fake-vb', singerName: '第一轨', notes: [{id:'n1',startBeat:0,durBeat:0.2,pitch:60,lyric:'a'}] });
       return JSON.stringify({ first });
     })()`);
     const first = JSON.parse(ids).first;
@@ -50,7 +50,7 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     // ---- 1) 撤销删掉唯一已渲染轨 → 传输器清空旧 lane，不能继续播放已删轨音频 ----
     const other = await app.eval(`(() => {
       const S = window.__singDebug.singer;
-      const oid = S.addTrack('utau');
+      const oid = S.addTrack();
       S.patchTrack(oid, { singer: 'fake-vb', singerName: '将被撤销', name: '将被撤销的轨', notes: [{id:'n2',startBeat:0,durBeat:0.2,pitch:62,lyric:'a'}] });
       S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', oid);
       return oid;
@@ -73,11 +73,11 @@ test('swarm-tune E2E: 渲染环境同步、A/B 真正换声源、undo/redo 重�
     // ---- 2) 先读过 staleRenderIds 缓存后：声库页签/外部 localStorage 改动经 onActivated/focus 同步并失效 ----
     await app.eval(`(() => { window.__singDebug.singer._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', ${JSON.stringify(first)}); return true; })()`);
     assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.length"), 0, '初始签名匹配');
-    // 2a) 渲染器下拉：saveRenderer → store.setRenderEnv + localStorage + staleRenderIds
-    const selResult = await app.eval(`(() => { const s = Array.from(document.querySelectorAll('select')).find(x => (x.title || '').includes('合成路线')); if (!s) return 'no-select'; s.value = 'WORLDLINE-R'; s.dispatchEvent(new Event('change', { bubbles: true })); return 'ok'; })()`);
-    assert.equal(selResult, 'ok', '找到渲染器下拉');
-    await app.waitFor("localStorage.getItem('fufumidi_utau_renderer') === 'WORLDLINE-R' && window.__singDebug.singer.renderEnv.utauRenderer === 'WORLDLINE-R'", { timeout: 5000, message: '渲染器保存到 localStorage/store' });
-    assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true, '改渲染器后旧渲染应过期');
+    // The only vocal engine is DiffSinger. A speaker change must invalidate the old take.
+    assert.equal(await app.eval("window.__singDebug.singer.activeTrack.engine"), 'diffsinger');
+    assert.equal(await app.eval("!!document.querySelector('select.eng,[data-guide=sing-tab-maker]')"), false);
+    await app.eval("window.__singDebug.singer.setRenderEnv({dsSpeaker:'preview-change'}); true");
+    assert.equal(await app.eval("window.__singDebug.singer.staleRenderIds.includes(" + JSON.stringify(first) + ")"), true);
     // 2b) 跨页（激活）同步 ds_vocoder：在本页渲染签名已缓存的情况下，切到转录页改 localStorage，再回调教页
     await app.eval(`(() => { const S = window.__singDebug.singer; S._acceptResult({ ok: true, bytes: new Uint8Array(window.__swarmWav(0.10, 220)) }, 'test', ${JSON.stringify(first)}); return true; })()`);
     await app.waitFor("window.__singDebug.singer.staleRenderIds.length === 0", { timeout: 5000, message: '重新接受结果后签名匹配' });

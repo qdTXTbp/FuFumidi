@@ -20,6 +20,15 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "下载歌手": "Download singers",
+  "渲染音频无效": "Invalid rendered audio",
+  "检测失败": "Check failed",
+  "进入识谱": "Open OMR",
+  "通用 · 钢琴 · 单旋律": "General · Piano · Melody",
+  "独立环境": "Isolated runtime",
+  "印刷谱": "Printed scores",
+  "需外部安装": "External installation required",
+  "单独安装": "Install separately",
   "长按音": "Hold start",
   "松键音": "Release",
   "断连提示": "Combo break",

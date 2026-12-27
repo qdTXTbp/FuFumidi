@@ -17,7 +17,7 @@ const busy = ref('');
 const imported = ref(null);
 const error = ref('');
 const groups = computed(() => [
-  ['', t('全部')], ['sf', 'SoundFont'], ['utau', 'UTAU'], ['ds', 'DiffSinger'],
+  ['', t('全部')], ['sf', 'SoundFont'], ['ds', 'DiffSinger'],
   ['vocoder', t('声码器')], ['rvc', 'RVC'],
 ]);
 const visible = computed(() => {
@@ -58,14 +58,13 @@ async function importLocal(item) {
     let result;
     if (item.kind === 'sf') result = await bridge.sfWorkshop.import();
     else if (item.kind === 'rvc') result = await importRvc();
-    else if (item.kind === 'utau') result = await bridge.utauImportVoicebankZip();
     else result = await bridge.diffsingerImportVoicebankZip();
     if (result?.canceled) return;
     if (!result?.ok) throw new Error(result?.error || t('导入失败'));
     const kind = result.kind === 'vocoder' ? 'vocoder' : result.kind === 'voicebank' ? 'ds' : item.kind;
     imported.value = { kind, name: result.model?.name || result.name || item.format };
     if (kind === 'ds' || kind === 'vocoder') await useDiffsingerStore().refreshImport(result);
-    if (kind === 'ds' || kind === 'utau') await useSingerStore().loadBanks();
+    if (kind === 'ds') await useSingerStore().loadBanks();
     app.toast(t('已导入') + ' · ' + imported.value.name, 'ok');
   } catch (err) {
     error.value = err.message || t('导入失败');
