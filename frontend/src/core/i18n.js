@@ -20,6 +20,19 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  "拨奏": "Pizzicato",
+  "强奏": "Marcato",
+  "还原奏法": "Reset articulation",
+  "上滑音": "Slide up",
+  "下滑音": "Slide down",
+  "原音": "Original",
+  "叠听": "Listen together",
+  "原音延迟": "Original delay",
+  "原音音量": "Original volume",
+  "移除参考音频": "Remove reference",
+  "移至轨道": "Move to track",
+  "重算选区和弦": "Recalculate selected chords",
+  "局部重算": "Reanalyze range",
   "双轴注意力 · 人声、鼓、贝斯、其他": "Dual-axis attention · vocals, drums, bass and other",
   "频谱掩码 · 人声、鼓、贝斯、其他": "Spectral mask · vocals, drums, bass and other",
   "模型文件不完整，请重新下载": "Model files are incomplete. Download the model again.",

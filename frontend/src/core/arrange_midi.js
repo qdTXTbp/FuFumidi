@@ -127,30 +127,55 @@ export function independentClipTracks(song, clips, suffix) {
   return result;
 }
 
-export function arrangedMidiTracks(song, state) {
+// The MIDI reader normally returns ordered note arrays, but pasted material
+// and old projects can be unordered. Verify once per source per projection,
+// then seek each clip by onset instead of rescanning a long movement.
+function lowerBound(notes,start) {
+  let lo=0, hi=notes.length;
+  while(lo<hi) {
+    const mid=(lo+hi)>>>1;
+    if (notes[mid].start < start) lo=mid+1;
+    else hi=mid;
+  }
+  return lo;
+}
+
+export function arrangedMidiTracks(song, state, { from:windowStart=0, to:windowEnd=Infinity, notesOnly=false } = {}) {
+  const indexed = new Map();
   const tracks = song.tracks.map(tr => ({
     name:tr.name, nameEnc:tr.nameEnc, ch:tr.ch, notes:[],
     // Keep separate conductor / lyrics / channel setup tracks in place.
-    events:(tr.events || []).filter(e => !tr.notes?.length || globalTypes.has(e.type) || markerChord(e)),
-    ccs:tr.notes?.length ? [] : [...(tr.ccs || [])],
+    events:notesOnly ? [] : (tr.events || []).filter(e => !tr.notes?.length || globalTypes.has(e.type) || markerChord(e)),
+    ccs:notesOnly || tr.notes?.length ? [] : [...(tr.ccs || [])],
   }));
   for (const span of intervals(state)) {
     const src = song.tracks[indexOf(song.tracks,span.source)];
     const dst = tracks[indexOf(song.tracks,span.dest)];
     if (!src || !dst) continue;
     const {from,to,shift} = span;
+    if (from+shift >= windowEnd) continue;
     const channel = src.ch ?? 0;
-    for (const n of src.notes) {
-      if (n.muted || n.start < from || n.start >= to) continue;
+    if (!indexed.has(src)) {
+      const list = src.notes || [];
+      indexed.set(src,list.some((n,i)=>i && n.start < list[i-1].start)
+        ? list.slice().sort((a,b)=>a.start-b.start) : list);
+    }
+    const notes = indexed.get(src);
+    const last = Math.min(windowEnd-shift,to);
+    for (let i=lowerBound(notes,from);i<notes.length && notes[i].start<last;i++) {
+      const n=notes[i];
+      if (n.muted || n.end+shift<=windowStart) continue;
       const start = n.start + shift;
       dst.notes.push({...n, ch:n.ch ?? channel, start, end:start + Math.max(1,n.end-n.start)});
     }
+    if (notesOnly) continue;
     projectEvents(src.events || [],dst.events,span,channel,false);
     projectEvents(src.ccs || [],dst.ccs,span,channel,true);
     if (!src.implicitProgram && src.program >= 0 && !(src.events || []).some(e => e.type === 'program'))
       dst.events.push({tick:from+shift, type:'program', program:src.program, ch:channel});
   }
   for (const track of tracks) track.notes = resolveReattacks(track.notes);
+  if (notesOnly) return tracks;
   for (const marker of state.markers || []) {
     if (marker.title && tracks[0]) tracks[0].events.push({type:'marker',text:marker.title,tick:marker.tick});
   }

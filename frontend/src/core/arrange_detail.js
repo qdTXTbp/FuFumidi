@@ -51,14 +51,18 @@ export function editClipNotes(track,clip,indices,edit){
     if(edit.string!=null){
       if(edit.string>0)n.guitarString=clamp(edit.string,1,6);else delete n.guitarString;
     }
-    if(edit.articulation){
+    if(edit.articulation==='reset') {
+      if (n.artLength) n.end = start + n.artLength;
+      if (n.artVelocity) n.vel = n.artVelocity;
+      delete n.artLength;delete n.artVelocity;delete n.articulation;
+    }else if(edit.articulation){
       // A portable playback approximation, no private keyswitch is assumed.
-      const ratio={staccato:.38,tenuto:.96,legato:1.04,accent:1}[edit.articulation];
+      const ratio={staccato:.38,tenuto:.96,legato:1.04,accent:1,pizzicato:.22,marcato:.68}[edit.articulation];
       if(!ratio)return null;
       const base=note.artLength||n.end-n.start,velocity=note.artVelocity||n.vel||80;
       n.articulation=edit.articulation;n.artLength=base;n.artVelocity=velocity;
       n.end=start+Math.max(1,Math.round(base*ratio));
-      n.vel=clamp(velocity+(edit.articulation==='accent'?18:0),1,127);
+      n.vel=clamp(velocity+(edit.articulation==='accent'?18:edit.articulation==='marcato'?24:0),1,127);
     }else if(edit.extend||edit.length!=null||edit.velocity!=null){
       delete n.artLength;delete n.artVelocity;delete n.articulation;
     }
@@ -107,8 +111,9 @@ export function guitarTab(notes,tuning){
 
 export function shapeBend(track,note,kind,depth=1,cycles=3){
   const ch=note.ch??track.ch;
-  if(!['bend','vibrato','reset'].includes(kind)||track.isDrum||ch===9||note.locked)return null;
+  if(!['bend','vibrato','slideUp','slideDown','reset'].includes(kind)||track.isDrum||ch===9||note.locked)return null;
   const from=note.start,to=note.end;
+  if (!(to>from)) return null;
   // MIDI pitch bend affects the entire channel. A selected note overlapping
   // another note on the same channel is not safe to treat as an isolated solo.
   if(track.notes.some(n=>n!==note&&(n.ch??track.ch)===ch&&n.start<to&&n.end>from))return null;
@@ -117,7 +122,8 @@ export function shapeBend(track,note,kind,depth=1,cycles=3){
     const steps=Math.min(to-from,Math.max(16,Math.min(128,Math.round(cycles*12))));
     for(let i=0;i<=steps;i++){
       const u=i/steps;
-      const shape=kind==='vibrato'?Math.sin(2*Math.PI*cycles*u)*Math.sin(Math.PI*u):Math.sin(Math.PI*u)**2;
+      const shape=kind==='vibrato'?Math.sin(2*Math.PI*cycles*u)*Math.sin(Math.PI*u):
+        kind==='slideUp'?-((1-u)**2):kind==='slideDown'?(1-u)**2:Math.sin(Math.PI*u)**2;
       const val=clamp(8192+4096*depth*shape,0,16383);
       events.push({type:'bend',tick:from+Math.round((to-from)*u),ch,val});
     }

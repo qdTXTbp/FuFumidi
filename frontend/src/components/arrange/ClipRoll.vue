@@ -86,14 +86,16 @@ function paint(){
   const soft=themeColor('--surface-soft','#222938'),line=themeColor('--hairline','#383e51');
   g.fillStyle=themeColor('--surface','#191e29');g.fillRect(0,0,W,H);
   g.textBaseline='middle';g.font='11px system-ui';
+  const dim=themeColor('--piano-dim','#06091560'),noteText=themeColor('--piano-note-label','#111827'),handle=themeColor('--piano-note-grip','#15191f88');
+  const blackKey=themeColor('--piano-key-black','#293042'),whiteKey=themeColor('--piano-key-white','#e4e8f0');
   for(let n=base.value;n<=top.value;n++){
     const y=atPitch(n);
     const black=[1,3,6,8,10].includes(n%12);
     if(black){g.fillStyle=soft;g.fillRect(0,y,W,row.value);}
     g.fillStyle=line;g.fillRect(0,y+row.value-1,W,1);
-    g.fillStyle=black?'#293042':'#e4e8f0';
+    g.fillStyle=black?blackKey:whiteKey;
     g.fillRect(0,y,black?p.head*.68:p.head,row.value-1);
-    g.fillStyle=black?'#dae5ef':'#30374a';
+    g.fillStyle=black?whiteKey:blackKey;
     if(n%12===0||row.value>=14)g.fillText(noteName(n),10,y+row.value/2);
     if(n%12===0){g.save();g.globalAlpha=.17;g.fillStyle=color;g.fillRect(p.head,y+row.value-1,W,1);g.restore();}
   }
@@ -109,7 +111,7 @@ function paint(){
       g.fillStyle=line;g.fillRect(Math.round(at(bar.tick+j*bar.ticks/bar.num)),ruler,1,H);
     }
   }
-  g.fillStyle='#06091560';
+  g.fillStyle=dim;
   const a=clamp(at(p.clip.startTick),p.head,W),b=clamp(at(p.clip.endTick),p.head,W);
   g.fillRect(p.head,ruler,a-p.head,H);g.fillRect(b,ruler,W-b,H);
   g.fillStyle=line;g.fillRect(p.head,Y,W,1);
@@ -128,8 +130,8 @@ function paint(){
     if(y<ruler||y>=Y)continue;
     g.globalAlpha=selected?1:.54+.46*clamp(n.vel,1,127)/127;
     g.fillRect(x,y+1,w,row.value-2);g.globalAlpha=1;
-    if(w>32&&row.value>=13){g.fillStyle='#111827';g.fillText(noteName(n.midi),x+3,y+row.value/2,w-4);}
-    if(selected&&w>12){g.fillStyle='#15191f88';g.fillRect(x+w-4,y+3,2,row.value-6);}
+    if(w>32&&row.value>=13){g.fillStyle=noteText;g.fillText(noteName(n.midi),x+3,y+row.value/2,w-4);}
+    if(selected&&w>12){g.fillStyle=handle;g.fillRect(x+w-4,y+3,2,row.value-6);}
   }
   if(lane.value){
     let last;
@@ -321,12 +323,14 @@ onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAn
     </div>
     <div v-if="!locked&&!track.isDrum" class="tools expression">
       <span>{{t('奏法')}}</span>
-      <button v-for="(label,key) in {legato:t('连奏'),staccato:t('断奏'),tenuto:t('保持音'),accent:t('重音')}" :key="key"
+      <button v-for="(label,key) in {legato:t('连奏'),staccato:t('断奏'),tenuto:t('保持音'),accent:t('重音'),pizzicato:t('拨奏'),marcato:t('强奏'),reset:t('还原奏法')}" :key="key"
         :disabled="!first" :aria-pressed="first?.articulation===key" @click="edit({articulation:key})">{{label}}</button>
       <label>{{t('幅度')}}<input type="number" v-model.number="depth" min=".05" max="2" step=".05" @change="depth=clamp(depth,.05,2)"></label>
       <label>{{t('周期数')}}<input type="number" v-model.number="cycles" min="1" max="10" step="1" @change="cycles=clamp(Math.round(cycles),1,10)"></label>
       <button :disabled="selected.length!==1" @click="bend('bend')">{{t('推弦')}}</button>
       <button :disabled="selected.length!==1" @click="bend('vibrato')">{{t('揉弦')}}</button>
+      <button :disabled="selected.length!==1" @click="bend('slideUp')">{{t('上滑音')}}</button>
+      <button :disabled="selected.length!==1" @click="bend('slideDown')">{{t('下滑音')}}</button>
       <button :disabled="selected.length!==1" @click="bend('reset')">{{t('清除弯音')}}</button>
     </div>
     <GuitarPanel v-if="guitar" :clips="clips" :tracks="tracks" :clip="clip" :note="first" :tick="playTick"
@@ -341,7 +345,7 @@ onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAn
 .piano canvas:focus-visible{outline:1px solid var(--accent-sky);outline-offset:-1px}
 .piano i{position:absolute;top:0;bottom:0;width:2px;pointer-events:none;background:var(--accent-gold,#f5bf59)}
 .piano span{position:absolute;right:10px;top:30px;padding:6px 10px;background:var(--surface);color:var(--accent-gold,#f5bf59);border-radius:var(--r-sm);pointer-events:none}
-.tools,.tools label{display:flex;align-items:center;gap:6px}
+.tools,.tools label{display:flex;align-items:center;gap:var(--sp-2)}
 .tools{font-size:var(--fs-sm);flex:none;flex-wrap:wrap;padding:6px 10px;color:var(--text2);font-variant-numeric:tabular-nums}
 .tools strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:18ch;color:var(--text)}
 .tools b{color:var(--accent-sky)}

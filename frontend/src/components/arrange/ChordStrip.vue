@@ -3,8 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { NO_CHORD, changeChord, chordIndex, chordPair, validChord } from '../../core/chord_track.js';
 import { t } from '../../core/i18n.js';
 import Icon from '../Icon.vue';
-const props=defineProps({ track:{type:Array,required:true},tick:{type:Number,required:true},editable:Boolean });
-const emit=defineEmits(['seek','change','analyse']);
+const props=defineProps({ track:{type:Array,required:true},tick:{type:Number,required:true},editable:Boolean,range:Object });
+const emit=defineEmits(['seek','change','analyse','local']);
 const pair=computed(()=>chordPair(props.track,props.tick));
 const sequence=computed(()=>{
   const i=Math.max(0,chordIndex(props.track,props.tick));
@@ -48,6 +48,8 @@ const split=computed(()=>{
       <template v-if="editable">
         <button :aria-pressed="editing" :disabled="!track.length" :title="t('编辑和弦')" :aria-label="t('编辑和弦')"
           @click="editing?editing=false:begin(pair.now||pair.next||track.at(-1))"><Icon name="edit" :size="14"/></button>
+        <button v-if="range" data-guide="arrange-local-chords" :title="t('重算选区和弦')+' · '+range.start+' – '+range.end"
+          @click="emit('local')">{{t('局部重算')}}</button>
         <button :title="t('重新分析和弦')" :aria-label="t('重新分析和弦')" @click="emit('analyse')"><Icon name="refresh" :size="14"/></button>
       </template>
     </div>
@@ -68,7 +70,7 @@ const split=computed(()=>{
 .ch-line,.ch-list{display:flex;align-items:center;gap:var(--sp-1);min-width:0;white-space:nowrap}
 .ch-now{min-width:5ch;color:var(--accent);font-size:var(--fs-md)}
 .ch-next{min-width:7ch;color:var(--text2);margin-right:var(--sp-2)}
-.ch-list{flex:1;overflow:hidden;mask-image:linear-gradient(to left,transparent,#000 22px)}
+.ch-list{flex:1;overflow:hidden;mask-image:linear-gradient(to left,transparent,currentColor 22px)}
 .ch-strip .ch-line button,.ch-strip input{display:inline-flex;align-items:center;justify-content:center;gap:3px;border:1px solid transparent;background:transparent;color:inherit;border-radius:var(--r-sm);font:inherit;min-height:26px;cursor:pointer;padding:3px 8px}
 .ch-strip .ch-list button{flex:1 0 auto;max-width:94px;background:var(--canvas);font-weight:600}
 .ch-strip .ch-list .rest{color:var(--text2)}

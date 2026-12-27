@@ -4,6 +4,8 @@
 // 本轮交互：选中/拖拽移动（含跨轨）/拖边缩放/按播放头切分/删除/静音/加标记/加区间/双击聚焦编辑页。
 import { ref, computed, onActivated, onDeactivated, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import ChordStrip from '../components/arrange/ChordStrip.vue';
+import ReferenceCompare from '../components/arrange/ReferenceCompare.vue';
+import { selectionWindow, recalculateHarmony, exportArrangementTracks, laneDestinations, previewIndex } from '../core/arrange_review.js';
 import ClipRoll from '../components/arrange/ClipRoll.vue';
 import { clipLocked, joinClips } from '../core/arrange_detail.js';
 import { detectHarmony, protectChords, readChords, writeChords, markerChord } from '../core/chord_track.js';
@@ -97,10 +99,8 @@ const snap = ref(true);
 const arrCtx = ref(null);
 const refRevision=ref(0);
 const refAudio = computed(() => {void refRevision.value;return song.value?.arrange?.audio||null;});
-let refEl = null;
-let refUrl = '';
-let refPlaybackId = 0;
-const refPlaying = ref(false);
+const referencePosition = ref(null);
+let previews = new WeakMap();
 const HEADER_W = 160;
 const scrollX = ref(0);      // tick
 const rowH = 56;
@@ -131,6 +131,20 @@ const activeMix = computed(() => app.tracks[sourceIndex.value]);
 const frozen = computed(() => selectedClips.value.some(c=>clipLocked(state.value,c)));
 const noteSelection = ref([]);
 const revision = ref(0);
+const destinations=computed(()=>laneDestinations(state.value,selectedClips.value,primary.value?.trackId));
+function changeLane(event) {
+  const row=destinations.value.find(tr=>tr.id===event.target.value);
+  if (row && !row.disabled) nudge(0,row.delta);
+  event.target.value=primary.value?.trackId;
+}
+const recalculation=computed(()=>{
+  void revision.value;
+  return selectionWindow(primary.value,sourceTrack.value,step.value==='review'?noteSelection.value:[]);
+});
+function analyseSelection(){
+  const next=recalculateHarmony(song.value,state.value,harmony.value,recalculation.value);
+  if(next!==harmony.value)writeHarmony(next);
+}
 watch(selected,()=>{noteSelection.value=[];},{flush:'sync'});
 function chooseStep(mode,clip) {
   cancelDrag();
@@ -201,7 +215,7 @@ function patchSource(fields,picked) {
 function analysedChords() {
   const owner=song.value;
   if(!owner?.tracks?.length)return [];
-  const tracks=arrangedMidiTracks(owner,state.value);
+  const tracks=arrangedMidiTracks(owner,state.value,{notesOnly:true});
   return detectHarmony({tracks,tpb:owner.tpb,totalTicks:owner.totalTicks,sigMap:owner.sigMap});
 }
 const harmony = computed(()=>{
@@ -326,13 +340,13 @@ const timeline = computed(() => {
 const totalTicks = computed(() => {
   const s = song.value;
   if (!s) return 0;
-  const end = Math.max(s.totalTicks || 0, ...state.value.clips.map((c) => c.endTick), 1920 * 4);
+  const end = state.value.clips.reduce((last,c)=>Math.max(last,c.endTick),Math.max(s.totalTicks||0,1920*4));
   return end + 1920 * 2;
 });
 const playTick = computed(() => {
   const s = song.value, tl = timeline.value;
   if (!s || !tl) return 0;
-  try { return Math.round(s.secToTick(app.curSec || 0)); } catch (e) { return 0; }
+  try { return Math.round(s.secToTick(referencePosition.value ?? app.curSec ?? 0)); } catch (e) { return 0; }
 });
 const clipCount = computed(() => state.value.clips.length);
 const markerCount = computed(() => state.value.markers.length);
@@ -340,6 +354,8 @@ const regionCount = computed(() => state.value.regions.length);
 
 let resetting = false;
 function resetState() {
+  previews=new WeakMap();
+  referencePosition.value=null;
   // 切标签：先把**上一个**标签的滚动位置存起来，再换到该曲目的历史栈（**不清空**，切回可撤销）
   scrollByTab.set(lastTabKey, scrollX.value);
   const key = tabKey();
@@ -361,8 +377,6 @@ function resetState() {
   draw();
 }
 watch([song, () => song.value?.midiLaneRevision], () => { resetState(); });
-watch(refAudio, () => { clearReference(); }, { flush: 'sync' });
-watch(()=>app.tempo,v=>{if(refEl)refEl.playbackRate=v||1;});
 // 同步保留编排快照，只延迟播放器的重排，避免快速切换曲目时把旧编排写到新曲。
 let persistTimer = 0;
 watch(state, () => {
@@ -469,11 +483,19 @@ function draw() {
     g.fillStyle = themeColor('--accent-sky', '#69c8f0');
     g.font = '10px system-ui'; g.textAlign = 'left';
     g.fillText(t('参考音频') + ' · ' + refAudio.value.name, HEADER_W + 6, y + 14);
-    const end = tl ? tickOfSec(tl, refAudio.value.duration || 0) : 0;
+    const delay=(refAudio.value.offsetMs||0)/1000;
+    const begin=tl?xOfTick(tickOfSec(tl,Math.max(0,delay))):HEADER_W;
+    const end = tl ? tickOfSec(tl,Math.max(0,(refAudio.value.duration||0)+delay)) : 0;
     const x2 = Math.min(W, xOfTick(end));
-    if (x2 > HEADER_W) g.fillRect(HEADER_W, y, x2 - HEADER_W, 2);
+    if (x2>Math.max(HEADER_W,begin))g.fillRect(Math.max(HEADER_W,begin),y,x2-Math.max(HEADER_W,begin),2);
   }
   // 轨道行 + clip
+  const byLane=new Map();
+  for(const clip of rows.clips){
+    if(xOfTick(clip.startTick)>W||xOfTick(clip.endTick)<HEADER_W)continue;
+    if(!byLane.has(clip.trackId))byLane.set(clip.trackId,[]);
+    byLane.get(clip.trackId).push(clip);
+  }
   rows.tracks.forEach((tr, i) => {
     const y = RULER_H + i * rowH;
     g.fillStyle = i % 2 ? themeColor('--surface-soft', '#1b1e26') : bg;
@@ -486,7 +508,7 @@ function draw() {
     g.fillStyle = tr.mute ? muted : ink;
     g.font = '11px system-ui';
     g.fillText('', 8, y + 16);
-    for (const clip of rows.clips.filter((c) => c.trackId === tr.id)) {
+    for (const clip of byLane.get(tr.id)||[]) {
       const x0 = xOfTick(clip.startTick), x1 = xOfTick(clip.endTick);
       if (x1 < 0 || x0 > W) continue;
       const left = Math.max(HEADER_W, x0), right = Math.min(W, x1);
@@ -506,14 +528,14 @@ function draw() {
       // 迷你 MIDI 音符预览：trackId tN 对应原曲第 N 条轨，按 clip 源区间裁剪
       const srcTrack = s && s.tracks ? s.tracks[Number(String(clip.sourceTrackId || clip.trackId).replace(/^t/, ''))] : null;
       if (srcTrack && Array.isArray(srcTrack.notes) && srcTrack.notes.length) {
-        const srcStart = clip.offsetTick, srcEnd = clip.offsetTick + clipLen(clip);
+        const srcStart = clip.offsetTick;
+        if(!previews.has(srcTrack.notes))previews.set(srcTrack.notes,previewIndex(srcTrack.notes));
         const innerTop = y + 24, innerBot = y + rowH - 9;
         g.save();
         g.beginPath(); g.rect(left + 1, innerTop, Math.max(1, right - left - 2), innerBot - innerTop); g.clip();
         g.globalAlpha *= sel ? .84 : .63;
         g.fillStyle = ink;
-        for (const n of srcTrack.notes) {
-          if (n.end <= srcStart || n.start >= srcEnd) continue;
+        for (const n of previews.get(srcTrack.notes)(clip,tickOfX(left),tickOfX(right))) {
           const nx = xOfTick(clip.startTick + (n.start - srcStart));
           const nw = Math.max(1.5, (n.end - n.start) * zoom.value);
           if (nx + nw < left || nx > right) continue;
@@ -807,7 +829,7 @@ async function exportArrangement() {
   const name = String(s.name || 'song').replace(/\.midi?$/i, '') + '_arrange.mid';
   exportingMidi.value = true;
   try {
-    const tracks = arrangedMidiTracks(s,state.value);
+    const tracks = exportArrangementTracks(s,state.value,harmony.value);
     if (!tracks.some(tr => tr.notes.length)) return app.toast(t('没有可导出的编排片段'), 'warn');
     const data = encodeMidi(tracks,midiSongOptions(s));
     const save = window.fuBridge?.saveBinary;
@@ -869,44 +891,21 @@ async function pickReferenceAudio() {
     if (target !== song.value || id !== refProbeId) return;
     if (!song.value.arrange) song.value.arrange = {};
     song.value.arrange.audio = { path, name: String(path).replace(/^.*[\\/]/, ''), duration: Number(sec) || 0 };
+    if(target.studioId)target.studioRev++;
     refRevision.value++;
-    stopRefAudio();
+    referencePosition.value=null;
     app.toast(t('参考音频已加入编排'), 'ok');
     draw();
   } catch (e) { app.toast(t('参考音频载入失败：') + (e.message || e), 'warn'); }
 }
-/** 试听参考音频：从当前播放头对应的秒数开始；仅参考，不进 MIDI 混音。 */
-async function playRefAudio() {
-  const a = refAudio.value;
-  if (!a || !a.path) return;
-  stopRefAudio();
-  const id = refPlaybackId;
-  try {
-    if (!refUrl) {
-      const bytes = await window.fuBridge.readBinary(a.path);
-      if (id !== refPlaybackId) return;
-      if (!bytes?.byteLength) throw new Error(t('无法读取音频文件'));
-      refUrl = URL.createObjectURL(new Blob([bytes]));
-    }
-    refEl = new Audio(refUrl);
-    refEl.playbackRate=app.tempo||1;
-    refEl.onended = () => { refPlaying.value = false; };
-    const tl = timelineOfSong(song.value);
-    const tick = Math.round(song.value.secToTick(app.curSec || 0));
-    refEl.currentTime = tl ? Math.max(0, secOfTick(tl, tick)) : 0;
-    await refEl.play();
-    if (id === refPlaybackId) refPlaying.value = true;
-  } catch (e) { if (id === refPlaybackId) app.toast(t('参考音频试听失败：') + (e.message || e), 'warn'); }
-}
-function clearReference() {
-  stopRefAudio();
-  if (refUrl) URL.revokeObjectURL(refUrl);
-  refUrl = '';
-}
-function stopRefAudio() {
-  refPlaybackId++;
-  if (refEl) { refEl.onended = null; try { refEl.pause(); } catch (e) {} refEl = null; }
-  refPlaying.value = false;
+function changeReference(offsetMs) {
+  const owner=song.value;
+  if(!owner?.arrange?.audio)return;
+  if(offsetMs==null)delete owner.arrange.audio;
+  else owner.arrange.audio={...owner.arrange.audio,offsetMs};
+  if(owner.studioId)owner.studioRev++;
+  refRevision.value++;
+  draw();
 }
 function addMarkerHere() {
   const tl = timeline.value;
@@ -935,7 +934,7 @@ function fitAll() {
 let observer,themeObserver;
 watch(scrollX,draw);
 watch(playTick,tick=>{
-  if (!arranging||!app.playing||gs.active||!root.value?.clientWidth)return;
+  if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||!root.value?.clientWidth)return;
   if (xOfTick(tick)>root.value.clientWidth-16||xOfTick(tick)<HEADER_W)
     scrollX.value=Math.max(0,tick-24/zoom.value);
 });
@@ -993,7 +992,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearTimeout(persistTimer);
   refProbeId++;
-  clearReference();
   if (window.__fufumidiArrange) { try { delete window.__fufumidiArrange; } catch (e) {} }
   observer?.disconnect();themeObserver?.disconnect();
   while (cmdOffs.length) { try { cmdOffs.pop()(); } catch (e) {} }
@@ -1032,7 +1030,6 @@ onBeforeUnmount(() => {
       <button class="btn sm" data-guide="arrange-undo" :disabled="!histDepth.undo" @click="undoArrange">{{ t('撤销') }}</button>
       <button class="btn sm" data-guide="arrange-redo" :disabled="!histDepth.redo" @click="redoArrange">{{ t('重做') }}</button>
       <button class="btn sm" @click="pickReferenceAudio">{{ t('参考音频') }}</button>
-      <button v-if="refAudio" class="btn sm" :class="{on:refPlaying}" @click="refPlaying ? stopRefAudio() : playRefAudio()">{{ refPlaying ? t('停止参考') : t('试听参考') }}</button>
       <template v-if="step==='arrange'">
       <button class="btn sm" :disabled="!clipCount" @click="selectAll">{{ t('全选片段') }}</button>
       <label class="arr-copy">
@@ -1058,7 +1055,10 @@ onBeforeUnmount(() => {
         <button class="btn sm" @click="auditionRange([primary.startTick,primary.endTick])">{{t('循环片段')}}</button>
       </template>
     </div>
-    <ChordStrip v-if="song" :track="harmony" :tick="playTick" editable @seek="seek" @analyse="analyseHarmony" @change="writeHarmony" />
+    <ReferenceCompare v-if="song&&refAudio" :audio="refAudio" :song="song"
+      @position="referencePosition=$event" @offset="changeReference" @remove="changeReference(null)" />
+    <ChordStrip v-if="song" :track="harmony" :tick="playTick" editable :range="recalculation"
+      @seek="seek" @analyse="analyseHarmony" @local="analyseSelection" @change="writeHarmony" />
     <section v-if="primary && step==='arrange'" class="arr-properties card" data-guide="arrange-properties">
       <b>{{ t('片段属性') }} · {{ selection.size }}</b>
       <button class="btn sm" @click="chooseStep('review')">{{t('校对')}}</button>
@@ -1067,6 +1067,11 @@ onBeforeUnmount(() => {
         <label>{{t('声像')}}<input type="range" min="-1" max="1" step=".01" :value="activeMix.pan" @input="app.setTrackPan(sourceIndex,$event.target.valueAsNumber)"></label>
       </template>
       <template v-if="!frozen">
+      <label>{{t('移至轨道')}}
+        <select class="arr-grid arr-choice" :value="primary.trackId" @change="changeLane" data-guide="arrange-destination">
+          <option v-for="(tr,i) in destinations" :key="tr.id" :value="tr.id" :disabled="tr.disabled">{{i+1}} · {{tr.name||tr.id}}</option>
+        </select>
+      </label>
       <label v-if="selection.size === 1">{{ t('名称') }}
         <input class="text-input" :value="primary.name" maxlength="120" @change="changeProperty('name',$event)">
       </label>
@@ -1133,9 +1138,9 @@ onBeforeUnmount(() => {
 .arr-stat { color:var(--muted); font-size:var(--fs-xs); white-space:nowrap; }
 .arr-steps { display:flex; align-items:center; border-radius:var(--r-sm); padding:3px; background:var(--canvas); gap:2px; }
 .arr-steps button { border:0; background:none; color:var(--text2); padding:5px 15px; font-weight:600; border-radius:var(--r-sm); cursor:pointer; }
-.arr-steps [aria-pressed=true] { background:var(--accent-sapphire,#2860e9); color:#fff; }
+.arr-steps [aria-pressed=true] { background:var(--accent-sapphire,var(--accent)); color:var(--on-accent,white); }
 .arr-steps button:disabled { opacity:.38; cursor:default; }
-.arr-position { display:flex; align-items:center; gap:4px; color:var(--text2); font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
+.arr-position { display:flex; align-items:center; gap:var(--sp-1); color:var(--text2); font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
 .arr-position span { color:var(--muted); padding-inline:4px; }
 .arr-position input,.arr-grid { width:7ch; background:var(--canvas); color:var(--text); border:1px solid var(--hairline); border-radius:var(--r-sm); padding:4px; }
 .arr-grid { width:auto; max-width:24ch; }

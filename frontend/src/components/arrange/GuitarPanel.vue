@@ -69,10 +69,10 @@ function active(r){return r.start<=p.tick&&r.end>p.tick;}
 </template>
 
 <style scoped>
-.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:none;padding:7px 10px;border-top:1px solid var(--hairline);background:var(--canvas)}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-2);flex:none;padding:7px 10px;border-top:1px solid var(--hairline);background:var(--canvas)}
 section{--tone:var(--accent-sky);min-width:0}
 section.rhythm{--tone:var(--accent-gold,#ffbc64)}
-.choices{display:flex;align-items:center;gap:5px;color:var(--tone);font-size:var(--fs-sm)}
+.choices{display:flex;align-items:center;gap:var(--sp-1);color:var(--tone);font-size:var(--fs-sm)}
 .choices b{white-space:nowrap}
 select{min-width:0;max-width:38%;color:var(--text);font:inherit;background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-sm);padding:3px 4px}
 svg{display:block;width:100%;max-height:128px}
@@ -80,7 +80,7 @@ svg path{stroke:var(--muted);opacity:.5;stroke-width:.9}
 svg text{text-anchor:middle;font:11px monospace;fill:var(--muted)}
 svg path.head{stroke:var(--tone);opacity:1;stroke-width:1.6}
 .tab{cursor:pointer}
-.tab text{font-size:14px;font-weight:700;fill:var(--text);stroke:var(--canvas);stroke-width:4px;paint-order:stroke}
+.tab text{font-size:var(--fs-md);font-weight:700;fill:var(--text);stroke:var(--canvas);stroke-width:4px;paint-order:stroke}
 .active text,.active circle,.chosen circle,.tab:hover text{fill:var(--tone)}
 .chosen circle{stroke:var(--text);stroke-width:1.5}
 @media(max-width:1000px){.pair{grid-template-columns:1fr}}
