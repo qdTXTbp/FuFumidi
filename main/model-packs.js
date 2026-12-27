@@ -13,6 +13,7 @@ function pack(id, kind, name, arch, use, note) {
 
 const registry = {
   ...require('./separation-packs').registry,
+  ...require('./gpt-packs').registry,
   dettato: pack('dettato', 'transcribe', 'Dettato 2.0.1', 'Dettato',
     '多乐器分轨 · 鼓轨需要至少 40 kHz 原音', 'KobiMusic · Apache-2.0 · 113 MB'),
   piano_onnx: pack('piano_onnx', 'transcribe', 'Piano CRNN · ONNX', 'Piano CRNN',
@@ -45,7 +46,7 @@ function installTools({ fs, FastDL, sha256File }) {
     }
     return { size, exists: !missing.length, missing };
   }
-  async function download(spec, dir, ctrl, guard, report) {
+  async function download(spec, dir, ctrl, guard, report, channel) {
     const { size, missing } = await inspect(spec, dir);
     const notify = (received, info) => report({ id: spec.id, total: spec.size, received,
       percent: Math.min(99, Math.floor(received * 100 / spec.size)), ...info });
@@ -59,7 +60,13 @@ function installTools({ fs, FastDL, sha256File }) {
       const jobs = missing.map(f => {
         const dest = path.join(dir, f.path);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        return { urls: [f.url], dest: dest + '.pending', expectSize: f.size, minSize: f.size, maxSize: f.size,
+        const urls = [f.url];
+        if (spec.kind === 'gpt' && f.url.startsWith('https://huggingface.co/lj1995/GPT-SoVITS/resolve/')) {
+          const mirror = f.url.replace('https://huggingface.co/', 'https://hf-mirror.com/');
+          if (channel === 'huggingface') urls.push(mirror);
+          else urls.unshift(mirror);
+        }
+        return { urls, dest: dest + '.pending', expectSize: f.size, minSize: f.size, maxSize: f.size,
           label: f.path, noProbe: true, singleStream: true };
       });
       const pending = [];
@@ -86,6 +93,7 @@ function installTools({ fs, FastDL, sha256File }) {
       check();
       if (pending.length) await FastDL.downloadMany(pending, {
         ctrl, isUserAbort: guard, concurrency: 3, headers: { 'user-agent': 'FuFumidi' },
+        hostRank: spec.kind === 'gpt' ? pending[0].urls.map(url => new URL(url).hostname) : undefined,
         onProgress: p => notify(ready + p.bytesDone, { speed: p.speed || 0, text: p.label }),
       });
       for (let i = 0; i < jobs.length; i++) {

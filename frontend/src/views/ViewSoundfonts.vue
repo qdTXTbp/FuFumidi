@@ -15,6 +15,18 @@ const toast = (m, type) => app.toast(m, type);
 const bridge = window.fuBridge;
 
 const registry = ref([]);
+const librarySearch=ref('');
+const libraryStatus=ref('all');
+const visibleRegistry=computed(()=>{
+  const words=librarySearch.value.trim().toLowerCase().split(/\s+/);
+  return registry.value.filter(item=>{
+    const local=item.source==='builtin'||item.downloaded;
+    if (libraryStatus.value==='local'&&!local) return false;
+    if (libraryStatus.value==='remote'&&local) return false;
+    const corpus=[sfName(item),sfCategory(item),item.id,item.license,sfDesc(item)].join(' ').toLowerCase();
+    return words.every(word=>corpus.includes(word));
+  });
+});
 const customs = ref([]);
 const sfDir = ref('');
 const loading = ref(false);
@@ -403,12 +415,23 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
       <div class="sf-head">
         <Icon name="box" :size="15" />
         <span>{{ t('内置精选音色库') }}</span>
-        <em class="sf-sub">{{ registry.length + t(' 款') }}</em>
+        <em class="sf-sub">{{ visibleRegistry.length }} / {{registry.length}}</em>
+        <div class="sf-reg-filter">
+          <input class="text-input" type="search" v-model="librarySearch" :placeholder="t('搜索音色库')" :aria-label="t('搜索音色库')"/>
+          <select v-model="libraryStatus" :aria-label="t('全部状态')">
+            <option value="all">{{ t('全部状态') }}</option>
+            <option value="local">{{ t('本地') }}</option>
+            <option value="remote">{{ t('可下载') }}</option>
+          </select>
+        </div>
       </div>
       <div v-if="loading" class="sf-empty">{{ t('加载中…') }}</div>
       <div v-else-if="!registry.length" class="sf-empty">{{ bridge ? t('暂无音色库信息') : t('请使用桌面版') }}</div>
+      <div v-else-if="!visibleRegistry.length" class="sf-empty">
+        <button class="btn sm" @click="librarySearch='';libraryStatus='all'">{{t('清除筛选')}}</button>
+      </div>
       <div v-else class="sf-grid">
-        <div v-for="item in registry" :key="item.id" class="sf-tile" :class="{ active: isActive(item) }">
+        <div v-for="item in visibleRegistry" :key="item.id" class="sf-tile" :class="{ active: isActive(item) }">
           <div class="sf-tile-top">
             <div class="sf-tile-name">{{ sfName(item) }}<span v-if="item.version" class="sf-ver"> v{{ item.version }}</span></div>
             <span v-if="item.source === 'builtin' || item.source === 'downloaded'" :class="['plg-tag', 'on']">{{ sfSourceLabel(item) }}</span>
@@ -423,7 +446,6 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
             <div class="sf-tile-fill" :style="{ transform: 'scaleX(' + (((prog[item.id].percent || 0)) / 100) + ')' }"></div>
           </div>
           <div class="sf-tile-err" v-else-if="prog[item.id] && prog[item.id].error">{{ prog[item.id].error }}</div>
-          <div class="sf-tile-note" v-else-if="prog[item.id] && prog[item.id].notice">{{ prog[item.id].notice }}</div>
           <div class="sf-tile-note" v-else-if="prog[item.id] && prog[item.id].notice">{{ prog[item.id].notice }}</div>
           <div class="sf-tile-actions">
             <template v-if="prog[item.id] && prog[item.id].active">
@@ -557,4 +579,17 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
 .sf-overlimit { font-size: var(--fs-sm); color: var(--stone); align-self: center; }
 .sf-tile-note { font-size: var(--fs-sm); color: var(--stone); }
 .sf-tile-note { font-size: var(--fs-sm); color: var(--stone); }
+.sf-reg-filter { display:flex; align-items:center; gap:var(--sp-2); min-width:0; margin-inline-start:auto; font-weight:400; }
+.sf-reg-filter input,.sf-reg-filter select { color:var(--text); background:var(--surface); padding:6px 9px; border:1px solid var(--hairline); border-radius:var(--r-md); min-width:0; font-size:var(--fs-sm); }
+.sf-card .sf-head,.sf-card .sf-actions { flex-wrap:wrap; }
+.card.sf-card { border-radius:var(--r-lg); padding:var(--sp-4); background:var(--surface); box-shadow:none; }
+.sf-card .sf-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,255px),1fr)); }
+.sf-grid .sf-tile { min-width:0; padding:var(--sp-3); border-radius:var(--r-md); background:var(--surface-soft); }
+.sf-grid .sf-tile.active { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 6%,var(--surface)); }
+.sf-tile .sf-tile-top { flex-wrap:wrap; overflow-wrap:anywhere; }
+.sf-tile .sf-tile-actions { border-top:1px solid var(--hairline); padding-top:var(--sp-2); margin-top:auto; }
+@container resources (max-width:650px) {
+  .sf-reg-filter { width:100%; }
+  .sf-reg-filter input { flex:1; }
+}
 </style>

@@ -880,6 +880,8 @@ export interface UstxExportResult {
 /** 翻唱工作流：可选音色 = 导入的 RVC 模型 */
 export interface CoverSinger {
   kind: 'rvc';
+  f0?: boolean;
+  hasIndex?: boolean;
   id: string;
   name: string;
   /** 模型目录（直接传给引擎） */
@@ -985,6 +987,11 @@ export type CoverDraftResult = { ok: false; canceled?: boolean; error?: string }
 
 /* ---------------- 翻唱模型（RVC）注册表 ---------------- */
 export interface RvcModel {
+  f0?: boolean;
+  catalogId?: string;
+  credit?: string;
+  license?: string;
+  sourceUrl?: string;
   id: string;
   name: string;
   engine: 'rvc' | 'ddsp' | string;
@@ -1033,6 +1040,37 @@ export interface RvcCatalog {
   langs: string[];
   works: string[];
   models: RvcCatalogModel[];
+}
+
+export interface RvcDownloadProgress {
+  id: string;
+  percent: number;
+  total: number;
+  received?: number;
+  speed?: number;
+  done?: boolean;
+  ok?: boolean;
+  canceled?: boolean;
+  error?: string;
+}
+
+export interface RvcDownloadItem {
+  id: string;
+  name: string;
+  kind: 'voice' | 'asset';
+  state: 'ready' | 'missing' | 'occupied';
+  size: number;
+  source: string;
+  terms: string;
+  credit: string;
+  license: string;
+  researchOnly?: boolean;
+  f0?: boolean;
+  sr?: number;
+  lang?: string;
+  family?: string;
+  version?: string;
+  progress?: RvcDownloadProgress;
 }
 
 /** 翻唱进度（cover:progress 推送；`-1` 表示只带日志/文本） */
@@ -1404,6 +1442,14 @@ export interface FuBridge {
   videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
   videoExportEnd(opts: { id: string; saveCopy?: boolean; fps?: number; duration?: number; audio?: any; audioOffset?: number; name?: string; targetPath?: string }): Promise<GeneralResult & { bytes?: number; copy?: boolean }>;
+  gptVoices(choose?: boolean): Promise<{
+    canceled?: boolean; error?: string; detected?: boolean; repo?: string;
+    profiles?: Record<string, string[]>;
+    voices?: Array<{ key:string; name:string; version:string; source:string; author:string; language:string;
+      license:string; lora:boolean; missing:string[]; bytes:number }>;
+  }>;
+  gptReveal(key: string): Promise<boolean>;
+  gptExport(version: string): Promise<{ ok:boolean; canceled?:boolean; error?:string }>;
   modelList(): Promise<any[]>;
   depCheck(): Promise<GeneralResult>;
   diagExport(): Promise<GeneralResult>;
@@ -1467,6 +1513,10 @@ export interface FuBridge {
   // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录
   rvcList(): Promise<{ ok: boolean; models?: RvcModel[]; root?: string; error?: string }>;
   rvcCatalog(): Promise<{ ok: boolean; catalog?: RvcCatalog; error?: string }>;
+  rvcDownload(id: string, accepted?: boolean): Promise<GeneralResult & { canceled?: boolean; active?: boolean }>;
+  rvcCancelDownload(id: string): Promise<GeneralResult>;
+  rvcDownloadStatus(): Promise<{ ok: boolean; items?: RvcDownloadItem[]; error?: string }>;
+  onRvcDownloadProgress(cb: (progress: RvcDownloadProgress) => void): () => void;
   rvcRefreshCatalog(): Promise<{ ok: boolean; count?: number; generated?: string; error?: string }>;
   rvcPickFolder(): Promise<{ ok?: boolean; canceled?: boolean; dir?: string; detected?: any }>;
   rvcPickFiles(): Promise<{ ok?: boolean; canceled?: boolean; files?: string[] }>;

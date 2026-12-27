@@ -74,6 +74,14 @@ contextBridge.exposeInMainWorld('fuBridge', {
   },
   // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录
   rvcList: () => ipcRenderer.invoke('rvc:list'),
+  rvcDownload: (id, accepted) => ipcRenderer.invoke('rvc:download', id, accepted),
+  rvcCancelDownload: (id) => ipcRenderer.invoke('rvc:cancelDownload', id),
+  rvcDownloadStatus: () => ipcRenderer.invoke('rvc:downloadStatus'),
+  onRvcDownloadProgress: (cb) => {
+    const w = (_e, p) => cb(p);
+    ipcRenderer.on('rvc:downloadProgress', w);
+    return () => ipcRenderer.removeListener('rvc:downloadProgress', w);
+  },
   rvcCatalog: () => ipcRenderer.invoke('rvc:catalog'),
   rvcRefreshCatalog: () => ipcRenderer.invoke('rvc:refreshCatalog'),
   rvcPickFolder: () => ipcRenderer.invoke('rvc:pickFolder'),
@@ -222,6 +230,9 @@ contextBridge.exposeInMainWorld('fuBridge', {
     modelEnsureConfig: (id) => ipcRenderer.invoke('model:ensureConfig', id),
     onProgress: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('omr:progress', w); return () => ipcRenderer.removeListener('omr:progress', w); },
   },
+  gptVoices: (choose = false) => ipcRenderer.invoke('gpt:voices', choose),
+  gptReveal: (key) => ipcRenderer.invoke('gpt:reveal', key),
+  gptExport: (version) => ipcRenderer.invoke('gpt:export', version),
   modelList: () => ipcRenderer.invoke('model:list'),
   depCheck: () => ipcRenderer.invoke('dep:check'),
   diagExport: () => ipcRenderer.invoke('diag:export'),

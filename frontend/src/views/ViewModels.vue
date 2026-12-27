@@ -2,77 +2,60 @@
 // 模型管理：独立页面，卡片式管理全部模型（转录 / 人声分离 / 其它）
 // - 卡片：用处 + 架构徽标 + 大小 + 状态
 // - 点击卡片 → 右侧详情抽屉（含下载/删除）
-// - 下载中关闭抽屉 → 全屏弹窗实时显示 速度 + 进度（可取消）
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
-import { useRoute } from 'vue-router';
+import { modelBytes, modelStatus, progressAfter, visibleModels } from '../core/resource-models.js';
+import { nextTick, ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import DiffSingerCatalog from './DiffSingerCatalog.vue';
-import SingerChoices from '../components/sing/SingerChoices.vue';
+import ScoreEngines from '../components/models/ScoreEngines.vue';
+import GptVoices from '../components/models/GptVoices.vue';
 import AudioSources from '../components/models/AudioSources.vue';
 import AudioCompatibility from '../components/models/AudioCompatibility.vue';
 import { audioFormats } from '../core/audio_compatibility750.js';
 import { audioSources } from '../core/audio_sources750.js';
-import UtauVoicebankStore from '../components/utau/UtauVoicebankStore.vue';
 import RvcModelPanel from '../components/cover/RvcModelPanel.vue';
 import { useAppStore } from '../stores/app';
-import { useVoicebankStore } from '../stores/voicebank';
 import { t } from '../core/i18n.js';
 
 const app = useAppStore();
-const vbStore = useVoicebankStore();
 const toast = (m, type) => app.toast(m, type);
 const bridge = window.fuBridge;
 
-const singing = ref(null);
+const scoreEngines = ref(null);
+const kinds = ['transcribe', 'omr', 'separate', 'other', 'gpt'];
 const TABS = computed(() => [
+  { id: 'all', label: t('全部模型'), ic: 'layers' },
   { id: 'transcribe', label: t('转录模型'), ic: 'transcribe' },
   { id: 'omr', label: t('识谱'), ic: 'scan' },
   { id: 'separate', label: t('人声分离'), ic: 'splitAudio' },
   { id: 'other', label: t('修复·VR'), ic: 'box' },
-  { id: 'tuning', label: t('调教'), ic: 'utau' },
+  { id: 'ds', label: t('声库 · DiffSinger'), ic: 'spark' },
+  { id: 'rvc', label: t('翻唱 · RVC'), ic: 'mic' },
+  { id: 'gpt', label: t('语音 · GPT-SoVITS'), ic: 'render' },
   { id: 'sources', label: t('更多音源'), ic: 'performance' },
   { id: 'compatibility', label: t('兼容性'), ic: 'info' },
 ]);
-/** 调教下面的二级分类。id **不是** kind —— 声库那两类各走自己的目录组件。 */
-const TUNING_SUBS = computed(() => [
-  { id: 'models', label: t('调教模型'), ic: 'model' },
-  { id: 'ds', label: t('声库 · DiffSinger'), ic: 'spark' },
-  { id: 'utau', label: t('声库 · UTAU'), ic: 'utau' },
-  { id: 'rvc', label: t('RVC 模型'), ic: 'mic' },
-]);
-const TUNING_INFO = computed(() => ({
-  models: { title: t('调教模型'), desc: t('试唱与安装') },
-  ds: { title: t('DiffSinger 声库'), desc: t('下载声库后，在调教页直接选歌手。') },
-  utau: { title: t('UTAU 声库'), desc: t('本地声库与作者主页') },
-  rvc: { title: t('RVC 模型'), desc: t('翻唱用的角色音色；应用不内置、不代下载。') },
-}));
-/** 二级分类里哪一个是卡片网格（其余是独立目录组件 / 独立面板，没有 kind） */
-const SUB_KIND = { models: 'tuning' };
-// 深链：?m=<页签或二级 id> 直接落到某个分类（翻唱页「去导入模型」带 ?m=rvc 过来）
-const route = useRoute();
-const curTab = ref('transcribe');
-const curSub = ref('models');
+const route=useRoute();
+const router=useRouter();
+const curTab=ref('transcribe');
 function openCatalog(value) {
-  const link = String(value || '');
-  if (TUNING_SUBS.value.some(item => item.id === link)) {
-    curTab.value = 'tuning';
-    curSub.value = link;
-  } else if (TABS.value.some(item => item.id === link)) {
-    curTab.value = link;
-  }
+  const id=String(value||'');
+  if (['utau','tuning','models','diffsinger'].includes(id)) curTab.value='ds';
+  else curTab.value=TABS.value.some(s=>s.id===id) ? id : 'transcribe';
 }
-watch(() => route.query.m, openCatalog, { immediate: true });
-/** 网格实际按哪个 kind 过滤：调教下看二级，其余看顶层 */
-const listKind = computed(() => (curTab.value === 'tuning' ? (SUB_KIND[curSub.value] || '') : curTab.value));
-const showDs = computed(() => curTab.value === 'tuning' && curSub.value === 'ds');
-const showUtau = computed(() => curTab.value === 'tuning' && curSub.value === 'utau');
-const showRvc = computed(() => curTab.value === 'tuning' && curSub.value === 'rvc');
-const showGrid = computed(() => ['transcribe', 'omr', 'separate', 'other'].includes(curTab.value));
-const isTuningGrid = computed(() => curTab.value === 'tuning' && !!SUB_KIND[curSub.value]);
-/** 二级页 → 用户元数据的 kind（白名单见 main/usermeta.js 的 KINDS）。
-    注意不是 SUB_KIND：SUB_KIND 是 model:list 的 kind，这里是「用户改动的归属」。 */
-const META_KIND = { rvc: 'rvc', models: 'model' };
-const metaKind = computed(() => META_KIND[curSub.value] || 'model');
+watch(()=>route.query.m,openCatalog,{immediate:true});
+function selectCategory(id) {
+  openCatalog(id);
+  router.replace({query:{...route.query,tab:'model',m:id}});
+}
+async function showTransfers(){
+  selectCategory('all');
+  await nextTick();
+  resetFilters();
+  stateFilter.value='active';
+}
+const listKind=computed(()=>curTab.value);
+const showGrid=computed(()=>curTab.value==='all'||kinds.includes(curTab.value));
 
 /* ---------------- 模型列表与进度 ---------------- */
 const list = ref([]);
@@ -83,7 +66,19 @@ const detail = ref(null);             // 当前选中模型（详情抽屉）
 const query = ref('');
 const stateFilter = ref('all');
 const archFilter = ref('');
-const category = computed(() => list.value.filter(m => m.kind === listKind.value));
+const compact = ref(false);
+const order = ref('default');
+const catalog = computed(() => list.value.filter(m=>kinds.includes(m.kind)));
+const category = computed(() => listKind.value === 'all' ? catalog.value : list.value.filter(m => m.kind === listKind.value));
+const installed = computed(()=>category.value.filter(m=>m.exists));
+const footprint = computed(()=>installed.value.reduce((n,m)=>n+modelBytes(m),0));
+const activeCount = computed(()=>catalog.value.filter(m=>prog[m.id]?.active).length);
+const filtered = computed(()=>!!(query.value || archFilter.value || stateFilter.value!=='all'));
+const stateLabels=computed(()=>({
+  installed:t('已安装'), available:t('可下载'), repair:t('需要修复'), external:t('外部来源'),
+  missing:t('缺失'), active:t('下载中')
+}));
+const stateOf=m=>modelStatus(m,prog[m.id]);
 const architectures = computed(() => [...new Set(category.value.map(m => m.arch).filter(Boolean))]);
 function resetFilters() {
   query.value = '';
@@ -91,32 +86,17 @@ function resetFilters() {
   archFilter.value = '';
 }
 watch(listKind, resetFilters);
-const tabbedList = computed(() => {
-  if (curTab.value === 'tuning') return category.value;
-  const words = query.value.trim().toLowerCase().split(/\s+/);
-  return category.value.filter(m => {
-    if (archFilter.value && m.arch !== archFilter.value) return false;
-    if (stateFilter.value === 'installed' && !m.exists) return false;
-    if (stateFilter.value === 'available' && (m.external || m.exists || prog[m.id]?.active)) return false;
-    if (stateFilter.value === 'active' && !prog[m.id]?.active) return false;
-    if (stateFilter.value === 'external' && !m.external) return false;
-    const corpus = [m.name, m.id, m.arch, m.use, m.note, m.repo, m.runtime].join(' ').toLowerCase();
-    return words.every(word => corpus.includes(word));
-  });
-});
-// DiffSinger 声库不在 modelList 里，数量从共享 store 取（由 DiffSingerCatalog 拉目录后写入）；
-// 未加载完成前显示「…」而非 0，避免误报「可下载声库数量为 0」。
+const tabbedList = computed(()=>visibleModels(category.value,prog,{
+  arch:archFilter.value, state:stateFilter.value, query:query.value, sort:order.value
+}));
 function countFor(tb) {
-  // 调教 = 声库 + 音色 + 模型，其中 UTAU 声库的数字来自它自己的注册表 ——
-  // 硬凑一个合计数只会给出一个错的数字，不如显示「…」。
-  if (tb === 'tuning') return null;
+
+  if (tb === 'all') return catalog.value.length;
+  if (tb === 'ds' || tb === 'rvc') return null;
   if (tb === 'sources') return audioSources.length;
   if (tb === 'compatibility') return audioFormats.length;
-  if (tb === 'ds') return vbStore.dsLoaded ? vbStore.dsAvailable : null;
-  if (tb === 'utau') return null;
   return list.value.filter(m => m.kind === tb).length;
 }
-function cnt(n) { return n == null ? '…' : String(n); }
 
 function kindIcon(m) { return m.kind === 'omr' ? 'scan' : m.kind === 'separate' ? 'splitAudio' : (m.kind === 'tts' || m.kind === 'rvc') ? 'mic' : m.kind === 'transcribe' ? 'transcribe' : 'model'; }
 /** kind → 给用户看的分类名（详情抽屉用）。
@@ -128,7 +108,7 @@ function kindLabel(k) {
   if (k === 'omr') return t('识谱');
   if (k === 'tts') return t('音色');
   if (k === 'rvc') return t('RVC 模型');
-  if (k === 'tuning') return t('调教模型');
+  if (k === 'gpt') return 'GPT-SoVITS';
   return t('修复工具');
 }
 /** 外部门户（论坛 / 网盘 / Spaces）：不能一键下载，只把用户送去该去的地方 */
@@ -149,37 +129,47 @@ function speedTxt(bps) {
   return bps >= 1e6 ? (bps / 1e6).toFixed(1) + ' MB/s' : (bps / 1e3).toFixed(0) + ' KB/s';
 }
 
+let request=0;
 async function refresh() {
   if (!bridge || !bridge.modelList) return;
+  const seq=++request;
+  scoreEngines.value?.refresh();
   try {
-    list.value = (await bridge.modelList()) || [];
+    loading.value=true;
+    const rows=(await bridge.modelList())||[];
+    if(seq!==request)return;
+    list.value=rows;
+    for (const m of rows) {
+      if (m.active && !prog[m.id]?.active) prog[m.id]={active:true,percent:0};
+      else if (!m.active && prog[m.id]?.active && !pending.has(m.id)) delete prog[m.id];
+    }
     if (detail.value) detail.value = list.value.find(m => m.id === detail.value.id) || null;
-  } catch (e) { list.value = []; detail.value = null; toast(t('加载失败'), 'warn'); }
+  } catch { if (seq === request) toast(t('加载失败'), 'warn'); }
+  finally { if (seq === request) loading.value=false; }
 }
+const pending = new Set();
 function setProg(p) {
-  const cur = prog[p.id] || {};
-  prog[p.id] = { ...cur, ...p, active: !!(p.done ? false : (p.active !== false ? cur.active !== false : true)) };
-  if (p.done) prog[p.id].active = false;
-  if (p.error) prog[p.id].active = false;
+  prog[p.id] = progressAfter(prog[p.id],p);
 }
 function onProgress(p) {
   if (!p || !p.id) return;
   setProg(p);
-  if (p.done && list.value.some(m => m.id === p.id)) refresh();
+  if ((p.done || p.canceled) && list.value.some(m => m.id === p.id)) refresh();
 }
 
 /* ---------------- 下载 ---------------- */
 function startDownload(m) {
-  if (!bridge || !bridge.modelDownload) return;
-  if (prog[m.id] && prog[m.id].active) return;
+  if (!bridge || !bridge.modelDownload || m.downloadable===false || pending.has(m.id)) return;
+  pending.add(m.id);
+  if (prog[m.id]?.active) { pending.delete(m.id); return; }
   prog[m.id] = { active: true, percent: 0, speed: 0, received: 0, total: 0 };
-  bridge.modelDownload(m.id, 'huggingface').then(r => {
+  bridge.modelDownload(m.id, m.kind === 'gpt' ? undefined : 'huggingface').then(r => {
     prog[m.id] = { active: false, percent: r?.ok ? 100 : 0, done: !!r?.ok, speed: 0 };
     if (!r?.canceled && !r?.ok) { prog[m.id].error = (r && r.error) || t('下载失败'); prog[m.id].done = false; }
     refresh();
   }).catch(e => {
     prog[m.id] = { active: false, done: false, error: String((e && e.message) || e) };
-  });
+  }).finally(()=>pending.delete(m.id));
 }
 function cancelDownload(id) {
   if (bridge && bridge.modelCancel) bridge.modelCancel(id);
@@ -220,98 +210,64 @@ function partsText(m) {
 }
 
 /* ---------------- 下载详情抽屉（下载进度通知已移到全局顶部） ---------------- */
+const dismiss=ref(null);
+let trigger;
+function showDetail(m,event){
+  trigger=event.currentTarget;
+  detail.value=m;
+  nextTick(()=>dismiss.value?.focus());
+}
 function closeDetail() {
-  detail.value = null;
+  detail.value=null;
+  nextTick(()=>trigger?.focus());
+}
+function wrapFocus(event){
+  const nodes=event.currentTarget.querySelectorAll('button:not(:disabled)');
+  const first=nodes[0], last=nodes[nodes.length-1];
+  if (event.shiftKey && event.target===first) {event.preventDefault();last?.focus();}
+  if (!event.shiftKey && event.target===last) {event.preventDefault();first?.focus();}
 }
 
 /* ---------------- 生命周期 ---------------- */
 let off = null;
-// 预取 DiffSinger 声库目录统计：即使不进 DiffSinger 页签，页签徽标也能显示真实
-// 可下载数量（此前恒为 0）。失败静默 —— 点进页签时 DiffSingerCatalog 会再拉一次。
-async function prefetchDiffSingerStats() {
-  if (!bridge || !bridge.diffsingerMsCatalog) return;
-  try {
-    const r = await bridge.diffsingerMsCatalog();
-    if (r && r.ok && r.stats) {
-      vbStore.setDiffsingerStats(r.stats);
-      let installed = 0;
-      for (const w of (r.works || [])) for (const c of (w.categories || [])) for (const m of (c.models || [])) if (m.installed) installed++;
-      vbStore.setDiffsingerInstalled(installed);
-    }
-  } catch (e) {}
-}
 onMounted(async () => {
-  await refresh();
-  loading.value = false;
-  for (const m of list.value) { if (m.active) prog[m.id] = { ...(prog[m.id] || {}), active: true, percent: prog[m.id] ? prog[m.id].percent : 0 }; }
   if (bridge && bridge.onModelProgress) off = bridge.onModelProgress(onProgress);
-  prefetchDiffSingerStats();
+  await refresh();
+
 });
 onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
 </script>
 
 <template>
   <div class="page page-flat vm-page">
-    <div class="page-head page-head-sm">
-      <div class="page-ic"><Icon name="box" :size="20" /></div>
-      <div class="grow">
-        <div class="page-title">{{ t('模型管理') }}</div>
-        <div class="page-sub">{{ TABS.map(tb => tb.label + ' ' + cnt(countFor(tb.id))).join(' · ') }}</div>
+    <nav class="vm-rail" :aria-label="t('模型分类')">
+      <div class="vm-tabs">
+        <button v-for="tb in TABS" :key="tb.id" class="vm-tab" :data-guide="'vm-tab-' + tb.id"
+                :aria-current="curTab === tb.id ? 'page' : undefined" :class="{ active: curTab === tb.id }" @click="selectCategory(tb.id)">
+          <Icon :name="tb.ic" :size="16" /><span>{{ tb.label }}</span><span v-if="countFor(tb.id) != null" class="tb-cnt">{{ countFor(tb.id) }}</span>
+        </button>
       </div>
-      <button v-if="showGrid" class="btn sm ghost" @click="refresh">{{ t('刷新') }}</button>
-    </div>
-
-    <!-- 分类页签 -->
-    <div class="vm-tabs">
-      <button v-for="tb in TABS" :key="tb.id" class="vm-tab" :data-guide="'vm-tab-' + tb.id" :class="{ active: curTab === tb.id }" @click="curTab = tb.id">
-        <span class="tb-ic"><Icon :name="tb.ic" :size="14" /></span>{{ tb.label }}<span class="tb-cnt">{{ cnt(countFor(tb.id)) }}</span>
+      <button v-if="activeCount" class="vm-activity" @click="showTransfers">
+        <Icon name="download" :size="15" />{{ t('下载中') }}<b>{{activeCount}}</b>
       </button>
-    </div>
-
-    <!-- 调教的二级分类：声库 / 音色 / 调教模型 -->
-    <div v-if="curTab === 'tuning'" class="vm-subtabs">
-      <button v-for="sb in TUNING_SUBS" :key="sb.id" class="vm-subtab" :data-guide="'vm-sub-' + sb.id"
-              :class="{ active: curSub === sb.id }" @click="curSub = sb.id">
-        <span class="tb-ic"><Icon :name="sb.ic" :size="13" /></span>{{ sb.label }}
-      </button>
-    </div>
-
-    <!-- 醒目提示：下载依赖补全 + 下载慢换源，合并成**一条**（两条提示占了两行，
-         信息密度低、还各带一个图标，视觉上比内容更抢眼） -->
-    <!-- 依赖提示只对转录 / 分离那类推理模型有意义；调教页收的是声库、音色与自包含 ONNX，
-         对它们不适用（用户要求去掉），所以 tuning 页不显示。 -->
-    <div v-if="showGrid" class="vm-dep-tip">
-      <span class="vm-dep-ic"><Icon name="zap" :size="14" /></span>
-      <span>{{ t('下载后请到「资源管理」补全依赖（否则模型可能无法使用）；下载慢可在设置页切换下载源') }}</span>
-    </div>
-
-    <AudioCompatibility v-if="curTab === 'compatibility'" @catalog="openCatalog" />
+    </nav>
+    <section class="vm-main">
+      <div class="vm-heading">
+        <strong>{{ TABS.find(tb=>tb.id===curTab)?.label }}</strong>
+        <template v-if="showGrid">
+          <span class="vm-metric">{{ t('已安装') }} {{installed.length}} / {{category.length}}</span>
+          <span v-if="footprint" class="vm-metric vm-size" :title="t('本类已安装文件')">{{human(footprint)}}</span>
+          <span class="vm-grow"></span>
+          <button class="icon-btn" @click="refresh" :disabled="loading" :title="t('刷新')" :aria-label="t('刷新')"><Icon name="refresh" :size="15" /></button>
+          <button class="icon-btn" :title="compact?t('卡片视图'):t('列表视图')" :aria-label="compact?t('卡片视图'):t('列表视图')" @click="compact=!compact">
+            <Icon :name="compact?'panel':'list'" :size="16" />
+          </button>
+        </template>
+      </div>
+    <AudioCompatibility v-if="curTab === 'compatibility'" @catalog="selectCategory" />
     <AudioSources v-else-if="curTab === 'sources'" />
-    <div v-else-if="curTab === 'tuning'" class="vm-tuning-shell">
-      <div class="vm-tuning-head">
-        <span class="vm-tuning-ic"><Icon :name="(TUNING_SUBS.find(x => x.id === curSub) || {}).ic || 'box'" :size="18" /></span>
-        <div class="vm-tuning-copy"><b>{{ TUNING_INFO[curSub] ? TUNING_INFO[curSub].title : t('调教') }}</b><small>{{ TUNING_INFO[curSub] ? TUNING_INFO[curSub].desc : '' }}</small></div>
-        <span class="vm-grow"></span>
-        <button v-if="isTuningGrid" class="btn sm ghost" @click="singing?.refresh()">{{ t('刷新') }}</button>
-      </div>
-      <div class="vm-tuning-body">
-    <!-- DiffSinger 声库目录（独立板块，非模型卡片的 kind 分组） -->
-    <DiffSingerCatalog v-if="showDs" />
-
-    <!-- UTAU 声库（开源 / 免费）：一键下载安装，装完可在「调教」里直接选来唱 -->
-    <div v-else-if="showUtau" class="vm-utau">
-      <UtauVoicebankStore />
-    </div>
-
-    <!-- 翻唱模型（RVC）：导入 / 已导入 / 在线目录，自带面板 -->
-    <div v-else-if="showRvc" class="vm-rvc">
-      <RvcModelPanel />
-    </div>
-
-    <SingerChoices v-else-if="isTuningGrid" ref="singing" @manage="curSub = $event" />
-      </div>
-    </div>
-
+    <DiffSingerCatalog v-else-if="curTab === 'ds'" />
+    <RvcModelPanel v-else-if="curTab === 'rvc'" />
     <div v-else class="vm-filter">
       <label class="vm-search">
         <Icon name="search" :size="15" />
@@ -326,54 +282,61 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
         <option value="installed">{{ t('已安装') }}</option>
         <option value="available">{{ t('可下载') }}</option>
         <option value="active">{{ t('下载中') }}</option>
+        <option value="repair">{{ t('需要修复') }}</option>
         <option value="external">{{ t('外部来源') }}</option>
       </select>
-      <button v-if="query || archFilter || stateFilter !== 'all'" type="button" class="btn sm ghost" @click="resetFilters">{{ t('清除筛选') }}</button>
-      <span aria-live="polite">{{ tabbedList.length }} / {{ category.length }}</span>
+      <select v-model="order" :aria-label="t('排序')">
+        <option value="default">{{t('默认排序')}}</option>
+        <option value="size">{{t('容量从大到小')}}</option>
+        <option value="name">{{t('名称')}}</option>
+      </select>
+      <button v-if="filtered" type="button" class="btn sm ghost" @click="resetFilters">{{ t('清除筛选') }}</button>
+      <span class="vm-count" aria-live="polite">{{ tabbedList.length }} / {{ category.length }}</span>
     </div>
-    <Transition v-if="showGrid" name="vmfade" mode="out-in">
-      <div class="vm-grid" :key="listKind">
-        <div v-for="(m, i) in tabbedList" :key="m.id" class="vm-card" :class="{ inst: m.exists, down: prog[m.id] && prog[m.id].active }" :style="{ animationDelay: (i * 40) + 'ms' }" tabindex="0" @click="detail = m" @keydown.enter.self="detail = m" @keydown.space.prevent.self="detail = m">
-          <div class="vm-top" :class="'k-' + (m.kind || 'other')"></div>
-          <div class="vm-head">
-            <span class="vm-ic"><Icon :name="kindIcon(m)" :size="15" /></span>
-            <span class="vm-arch">{{ m.arch || t('未知架构') }}</span>
-          </div>
-          <div class="vm-name-line"><div class="vm-name">{{ m.name }}</div><span v-if="m.best" class="vm-best" :title="t('该领域效果最佳')">👑 {{ m.best }}</span></div>
-          <div class="vm-use">{{ m.use || m.note || '' }}</div>
+      <ScoreEngines v-if="listKind==='omr' && !filtered" ref="scoreEngines" />
+      <GptVoices v-if="listKind==='gpt' && !filtered" :models="category" :progress="prog" @download="startDownload" @cancel="cancelDownload" />
+      <div v-if="showGrid" class="vm-grid" :key="listKind" :class="{ compact }" :aria-busy="loading">
+        <article v-for="m in tabbedList" :key="m.id" class="vm-card" :class="{down:prog[m.id]?.active}">
+          <button type="button" class="vm-open" @click="showDetail(m, $event)" :title="m.use || m.note || m.name" aria-haspopup="dialog">
+            <span class="vm-ic"><Icon :name="kindIcon(m)" :size="17"/></span>
+            <span class="vm-identity"><strong :title="m.name">{{m.name}}</strong><small>{{m.arch || kindLabel(m.kind)}}</small></span>
+            <Icon class="vm-next" name="chevron" :size="13"/>
+          </button>
+          <span class="vm-use" :title="m.use || m.note">{{m.use || m.note}}</span>
           <div class="vm-foot">
-            <template v-if="m.external">
-              <span class="pill">{{ t('外部来源') }}</span>
-              <button class="btn sm" @click.stop="openExternal(m)">{{ t('打开来源') }}</button>
-            </template>
-            <template v-else>
-              <span class="pill" :class="m.exists ? 'on' : (prog[m.id] && prog[m.id].active ? 'run' : 'off')">{{ m.exists ? t('已安装') : (prog[m.id] && prog[m.id].active ? (prog[m.id].percent || 0) + '%' : t('未安装')) }}</span>
-              <span class="vm-size">{{ human(prog[m.id] && prog[m.id].received || m.size) }}</span>
-              <button v-if="prog[m.id]?.active" class="btn sm ghost" @click.stop="cancelDownload(m.id)">{{ t('取消') }}</button>
-              <button v-else-if="!m.exists" class="btn sm" @click.stop="startDownload(m)">{{ t('下载') }}</button>
-            </template>
+            <span class="vm-state" :data-state="stateOf(m)">
+              <i></i>{{stateOf(m)==='active' ? (prog[m.id].percent || 0)+'%' : stateLabels[stateOf(m)]}}
+            </span>
+            <span v-if="!m.external" class="vm-size">{{ human(prog[m.id]?.active ? prog[m.id].total || modelBytes(m) : modelBytes(m)) }}</span>
+            <button v-if="m.external" class="btn sm" @click="openExternal(m)">{{t('打开来源')}}</button>
+            <button v-else-if="prog[m.id]?.active" class="btn sm" @click="cancelDownload(m.id)">{{ t('取消') }}</button>
+            <button v-else-if="(m.needsRepair || !m.exists) && m.downloadable !== false" class="btn sm vm-get" @click="startDownload(m)">
+              <Icon name="download" :size="13"/>{{m.needsRepair?t('修复'):prog[m.id]?.error?t('重试'):t('下载')}}
+            </button>
+            <button v-else class="btn sm ghost" @click="showDetail(m,$event)">{{t('详情')}}</button>
           </div>
-          <div v-if="prog[m.id]?.error" class="vm-error" role="alert">{{ prog[m.id].error }}</div>
-          <div v-if="prog[m.id] && prog[m.id].active" class="mini-bar"><i :style="{ transform: 'scaleX(' + (((prog[m.id].percent || 0)) / 100) + ')' }"></i></div>
-        </div>
-        <div v-if="!tabbedList.length" class="vm-empty">
-          <div class="vm-empty-ic"><Icon name="box" :size="30" /></div>
-          <b>{{ category.length ? t('没有匹配的模型') : t('该分类暂无模型') }}</b>
+          <div v-if="prog[m.id]?.error" class="vm-error" role="alert" :title="prog[m.id].error">{{prog[m.id].error}}</div>
+          <progress v-if="prog[m.id]?.active" class="vm-progress" max="100" :value="prog[m.id].percent || 0" :aria-label="m.name"></progress>
+        </article>
+        <div v-if="!tabbedList.length" class="vm-empty" role="status">
+          <Icon :name="loading?'refresh':'search'" :size="24"/>
+          <b>{{loading ? t('正在加载…') : category.length ? t('没有匹配的模型') : t('该分类暂无模型')}}</b>
+          <button v-if="!loading && filtered" class="btn sm" @click="resetFilters">{{t('清除筛选')}}</button>
         </div>
       </div>
-    </Transition>
+    </section>
 
-    <!-- 详情抽屉 -->
-    <Transition name="dr">
+    <Teleport to="body">
+    <!-- Remove immediately on Escape, including for hidden windows with paused animation frames. -->
       <div v-if="detail" class="vm-scrim" @click.self="closeDetail">
-        <div class="vm-drawer">
+        <div class="vm-drawer" role="dialog" aria-modal="true" :aria-label="detail.name" @keydown.esc.stop="closeDetail" @keydown.tab="wrapFocus">
           <div class="vm-drawer-head">
             <span class="dm-ic"><Icon :name="kindIcon(detail)" :size="16" /></span>
             <div class="dm-title">
               <b>{{ detail.name }}</b>
               <small>{{ detail.arch }} · {{ kindLabel(detail.kind) }}</small>
             </div>
-            <button class="icon-btn" style="margin-left:auto" @click="closeDetail"><Icon name="close" :size="15" /></button>
+            <button ref="dismiss" class="icon-btn" :aria-label="t('关闭')" style="margin-left:auto" @click="closeDetail"><Icon name="close" :size="15" /></button>
           </div>
 
           <div class="vm-drawer-body">
@@ -383,7 +346,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
             <div class="vm-meta">
               <div class="meta-row"><span class="meta-k">{{ t('架构') }}</span><span>{{ detail.arch || '—' }}</span></div>
               <div class="meta-row"><span class="meta-k">{{ t('分类') }}</span><span>{{ kindLabel(detail.kind) }}</span></div>
-              <div class="meta-row"><span class="meta-k">{{ t('大小') }}</span><span>{{ human(detail.size) }}</span></div>
+              <div class="meta-row"><span class="meta-k">{{ t('大小') }}</span><span>{{ human(modelBytes(detail)) }}</span></div>
               <div v-if="detail.repo" class="meta-row"><span class="meta-k">{{ t('来源') }}</span><span class="mono">{{ detail.repo }}</span></div>
               <!-- ★ 2026-10-21：分卷大小不再硬编码 25MB —— MIROS 的分片是 ~900MB/片，
                    写死会让用户以为下 6×25MB。有 partSizes 就按实际算，没有再只报片数。 -->
@@ -391,7 +354,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
               <!-- 运行时包（hFT / YourMT3+ / MIROS）：解包型条目，下的是「运行时 + 权重」一整套 -->
               <div v-if="isRuntimeBundle(detail)" class="meta-row"><span class="meta-k">{{ t('类型') }}</span><span>{{ t('运行时包（含依赖 + 权重，解包后即用）') }}</span></div>
             </div>
-            <p class="vm-note">{{ detail.note }}</p>
+            <p v-if="detail.use && detail.note && detail.use!==detail.note" class="vm-note">{{ detail.note }}</p>
 
             <div v-if="prog[detail.id] && prog[detail.id].active" class="vm-prog-box">
               <div class="vm-prog-bar"><i :style="{ transform: 'scaleX(' + (((prog[detail.id].percent || 0)) / 100) + ')' }"></i></div>
@@ -408,87 +371,89 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
             <div v-if="detail.external" class="df-group">
               <button class="btn sm primary" @click="openExternal(detail)">{{ t('打开来源') }}</button>
             </div>
+            <div v-else-if="detail.downloadable===false" class="df-group">{{stateLabels[stateOf(detail)]}}</div>
             <div v-else-if="!(prog[detail.id] && prog[detail.id].active)" class="df-group">
-              <button v-if="detail.exists" class="btn sm ghost danger" @click="deleteModel(detail)">{{ t('删除') }}</button>
+              <button v-if="detail.exists && !detail.bundled" class="btn sm ghost danger" @click="deleteModel(detail)">{{ t('删除') }}</button>
               <button class="btn sm primary" @click="startDownload(detail)">{{ detail.exists ? t('重新下载') : t('下载') }}</button>
             </div>
             <button v-else class="btn sm ghost danger" @click="cancelDownload(detail.id)">{{ t('取消下载') }}</button>
           </div>
         </div>
       </div>
-    </Transition>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.vm-page { }
-/* UTAU 声库页签：声库卡片网格自带样式，这里只给一层容器间距 */
-.vm-utau { margin-top: 4px; }
-/* 翻唱模型页签：面板自带间距 */
-.vm-rvc { margin-top: 4px; }
 
-/* ===== 页签 ===== */
-/*** 页签：与全局 .btn/.tab 一致的轻量 pill 风格，去掉厚重渐变与强投影 ***/
-.vm-tabs { display: flex; gap: var(--sp-2); margin-bottom: 16px; flex-wrap: wrap; }
-
-/* ===== 依赖补全醒目提示 ===== */
-.vm-dep-tip { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 14px; padding: 9px 14px; border-radius: var(--r-lg); border: 1px solid color-mix(in srgb, var(--brand-coral) 38%, transparent); background: color-mix(in srgb, var(--brand-coral) 11%, var(--surface)); color: var(--ink); font-size: var(--fs-md); font-weight: 700; line-height: 1.5; }
-.vm-dep-ic { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 50%; background: color-mix(in srgb, var(--brand-coral) 18%, transparent); color: var(--brand-coral); flex: none; }
-
-.vm-tab { display: inline-flex; align-items: center; gap: var(--sp-2); padding: 6px 14px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: transparent; color: var(--steel); font-size: var(--fs-md); font-weight: 600; cursor: pointer; transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out); }
-.vm-tab:hover { background: var(--surface-soft); color: var(--ink); }
-.vm-tab .tb-ic { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 50%; background: var(--surface-soft); color: var(--steel); transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
-.vm-tab.active { background: color-mix(in srgb, var(--brand-coral) 15%, var(--surface)); border-color: color-mix(in srgb, var(--brand-coral) 32%, transparent); color: var(--ink); }
-.vm-tab.active .tb-ic { background: color-mix(in srgb, var(--brand-coral) 18%, transparent); color: var(--brand-coral); }
-.vm-tab .tb-cnt { font-size: var(--fs-xs); font-style: normal; background: var(--surface-soft); color: var(--stone); border-radius: var(--r-lg); padding: 0 7px; line-height: 16px; }
-.vm-tab.active .tb-cnt { background: color-mix(in srgb, var(--brand-coral) 14%, transparent); color: var(--brand-coral); }
-
-/* ===== 卡片网格 ===== */
-.vm-import { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; padding: 10px 12px; border: 1px dashed var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
-.vm-filter { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; margin-bottom: var(--sp-4); font-size: var(--fs-sm); color: var(--steel); }
-.vm-search, .vm-filter select { min-height: 34px; padding: 0 var(--sp-3); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); color: var(--ink); }
-.vm-search { display: flex; align-items: center; gap: var(--sp-2); flex: 1 1 240px; }
-.vm-search:focus-within { border-color: var(--brand-coral); }
-.vm-search input { min-width: 0; flex: 1; border: 0; background: transparent; color: inherit; font: inherit; outline: none; }
-.vm-filter select { max-width: 100%; font: inherit; }
-.vm-error { color: var(--t-err); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.vm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(238px, 1fr)); gap: var(--sp-4); }
-.vm-card { position: relative; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 14px 16px 12px; background: var(--surface); cursor: pointer; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 128px; transition: transform var(--motion-base) var(--ease-out), box-shadow var(--motion-base) var(--ease-out), border-color var(--motion-base) var(--ease-out); }
-.vm-card:hover { transform: translateY(-3px); box-shadow: var(--shadow-lg); border-color: color-mix(in srgb, var(--brand-coral) 40%, transparent); }
-.vm-card.inst { border-color: color-mix(in srgb, var(--ok, var(--t-ok)) 45%, transparent); }
-.vm-card.down { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
-.vm-top { position: absolute; left: 0; right: 0; top: 0; height: 4px; }
-.vm-top.k-transcribe { background: linear-gradient(90deg, var(--data-7), var(--data-1)); }
-.vm-top.k-separate { background: linear-gradient(90deg, var(--t-info), var(--t-info)); }
-.vm-top.k-other { background: linear-gradient(90deg, var(--data-4), var(--data-5)); }
-.vm-top.k-tts { background: linear-gradient(90deg, var(--data-6), var(--data-7)); }
-.vm-top.k-tuning { background: linear-gradient(90deg, var(--data-2), var(--data-1)); }
-/* 调教的二级页签：比顶层轻一档（胶囊、小一号），避免和顶层抢层级 */
-.vm-subtabs { display: flex; gap: var(--sp-2); margin: -6px 0 14px; flex-wrap: wrap; }
-.vm-subtab { display: inline-flex; align-items: center; gap: var(--sp-1); padding: 4px 11px; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: var(--surface); color: var(--slate); font-size: var(--fs-sm); cursor: pointer; }
-.vm-subtab .tb-ic { display: inline-flex; width: 17px; height: 17px; align-items: center; justify-content: center; }
-.vm-subtab:hover { background: var(--surface-soft); color: var(--ink); }
-.vm-subtab.active { background: color-mix(in srgb, var(--brand-coral) 12%, var(--surface)); border-color: color-mix(in srgb, var(--brand-coral) 42%, var(--hairline)); color: var(--ink); }
-
-.vm-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
-.vm-ic { display: inline-flex; width: 26px; height: 26px; align-items: center; justify-content: center; border-radius: var(--r-md); background: var(--surface-soft); color: var(--brand-coral); font-size: var(--fs-lg); }
-.vm-arch { font-size: var(--fs-xs); font-weight: 600; color: var(--stone); text-transform: uppercase; letter-spacing: .2px; font-family: var(--mono); transition: color var(--motion-fast) var(--ease-out); }
-.vm-card:hover .vm-arch { color: var(--brand-coral); }
-.vm-name { font-size: var(--fs-md); font-weight: 700; color: var(--ink); }
-.vm-name-line { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
-.vm-best { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--t-warn); background: linear-gradient(135deg, var(--data-2), var(--data-3)); padding: 1px 6px; border-radius: var(--r-lg); line-height: 15px; }
-.vm-use { font-size: var(--fs-sm); color: var(--slate); line-height: 1.6; flex: 1; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.vm-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1); margin-top: 2px; }
-.pill { font-size: var(--fs-xs); font-weight: 700; padding: 2px 8px; border-radius: var(--r-lg); letter-spacing: .2px; }
-.pill.on { background: color-mix(in srgb, var(--ok,var(--t-ok)) 14%, transparent); color: var(--ok,var(--t-ok)); }
-.pill.run { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
-.pill.off { background: var(--surface-soft); color: var(--stone); }
-.vm-size { font-size: var(--fs-xs); color: var(--stone); font-family: var(--mono); }
-.mini-bar { height: 4px; border-radius: var(--r-pill); background: var(--surface-soft); overflow: hidden; margin-top: 4px; }
-.mini-bar i { display: block; height: 100%; border-radius: var(--r-pill); background: linear-gradient(90deg, var(--accent), var(--brand-coral)); transition: transform var(--motion-base) var(--ease-out); }
-.vm-empty { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: 56px 0; color: var(--stone); }
-.vm-empty-ic { opacity: .35; }
-
+.vm-page { display:grid; grid-template-columns: 184px minmax(0,1fr); align-items:start; gap:var(--sp-4); padding:0; }
+.vm-rail { display:grid; gap:var(--sp-2); position:sticky; top:var(--sp-2); min-width:0; padding:var(--sp-2); border:1px solid var(--hairline); background:var(--surface); border-radius:var(--r-lg); }
+.vm-tabs { display:grid; gap:var(--sp-1); }
+.vm-tab,.vm-activity { display:flex; align-items:center; gap:var(--sp-2); border:0; background:transparent; color:var(--text2); font-size:var(--fs-sm); cursor:pointer; padding:10px; border-radius:var(--r-md); text-align:start; line-height:1.35; }
+.vm-tab svg,.vm-activity svg,.vm-open svg { flex:none; }
+.vm-tab:hover,.vm-activity:hover { background:var(--surface-soft); color:var(--text); }
+.vm-tab.active,.vm-get.btn { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--surface)); font-weight:600; }
+.vm-activity { border-top:1px solid var(--hairline); color:var(--accent); }
+.vm-tab span:not(.tb-cnt) { overflow-wrap:anywhere; }
+.tb-cnt,.vm-activity b { margin-inline-start:auto; font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
+.vm-main { min-width:0; container: catalog / inline-size; }
+.vm-heading { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); min-height:36px; margin-bottom:var(--sp-3); }
+.vm-heading strong { font-size:var(--fs-lg); margin-inline-end:var(--sp-1); }
+.vm-metric { color:var(--text2); font-size:var(--fs-xs); white-space:nowrap; }
+.vm-filter { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center; margin-bottom:var(--sp-3); }
+.vm-filter select,.vm-search { min-width:0; min-height:34px; border:1px solid var(--hairline); padding:0 9px; background:var(--surface); color:var(--text2); border-radius:var(--r-md); font-size:var(--fs-sm); }
+.vm-search { flex:1 1 210px; display:flex; align-items:center; gap:var(--sp-2); }
+.vm-search:focus-within { border-color:var(--accent); }
+.vm-search input { color:var(--text); min-width:0; flex:1; padding:0; border:none; outline:none; box-shadow:none; background:transparent; }
+.vm-filter select { max-width:145px; flex:0 1 auto; text-overflow:ellipsis; }
+.vm-count { font-size:var(--fs-xs); font-variant-numeric:tabular-nums; color:var(--text2); white-space:nowrap; }
+.vm-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,258px),1fr)); gap:var(--sp-3); }
+.vm-card { position:relative; overflow:hidden; min-width:0; padding:var(--sp-3); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-lg); display:flex; flex-direction:column; gap:var(--sp-2); }
+.vm-card:hover,.vm-card:focus-within,.vm-card.down { border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline)); }
+.vm-open { display:flex; align-items:center; gap:var(--sp-2); min-width:0; cursor:pointer; text-align:left; color:var(--text); background:transparent; padding:1px; border:0; border-radius:var(--r-sm); }
+.vm-ic { height:32px; width:32px; border-radius:var(--r-md); flex:none; display:grid; place-items:center; background:color-mix(in srgb,var(--accent) 10%,var(--surface)); color:var(--accent); }
+.vm-identity { display:grid; gap:2px; min-width:0; flex:1; }
+.vm-identity strong,.vm-identity small,.vm-error { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.vm-identity strong { font-size:var(--fs-md); font-weight:600; line-height:1.4; }
+.vm-identity small,.vm-next,.vm-size { color:var(--text2); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
+.vm-use { font-size:var(--fs-sm); line-height:1.5; color:var(--text2); overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.vm-foot { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); margin-top:auto; padding-top:var(--sp-2); border-top:1px solid var(--hairline); }
+.vm-foot .btn { margin-left:auto; gap:var(--sp-1); }
+.vm-state { font-size:var(--fs-xs); display:inline-flex; align-items:center; gap:var(--sp-1); color:var(--text2); }
+.vm-state i { width:6px; height:6px; border-radius:50%; background:currentColor; }
+.vm-state[data-state=installed] { color:var(--t-ok); }
+.vm-state[data-state=active] { color:var(--accent); }
+.vm-state[data-state=repair],.vm-state[data-state=missing],.vm-error { color:var(--t-err); }
+.vm-error { font-size:var(--fs-xs); grid-column:1/-1; }
+.vm-progress { position:absolute; inset:auto 0 0; height:3px; width:100%; border:0; appearance:none; }
+.vm-progress::-webkit-progress-bar { background:var(--surface-soft); }
+.vm-progress::-webkit-progress-value { background:var(--accent); }
+.vm-grid.compact { grid-template-columns:minmax(0,1fr); gap:var(--sp-1); }
+.compact .vm-card { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) minmax(0,1fr) 215px; gap:var(--sp-3); padding:9px var(--sp-3); border-radius:var(--r-md); }
+.compact .vm-foot { border:0; margin:0; padding:0; }
+.compact .vm-next { display:none; }
+.vm-empty { grid-column:1/-1; padding:46px 6px; display:grid; justify-items:center; gap:var(--sp-3); color:var(--text2); }
+@container catalog (max-width:675px) {
+  .vm-search { flex-basis:100%; }
+  .vm-filter select { flex:1; max-width:none; }
+  .compact .vm-card { grid-template-columns:minmax(0,1fr) 205px; }
+  .compact .vm-use { display:none; }
+}
+@container catalog (max-width:440px) {
+  .vm-heading { gap:var(--sp-1); }
+  .vm-heading .vm-size { display:none; }
+  .compact .vm-card { grid-template-columns:minmax(0,1fr); gap:var(--sp-1); }
+  .vm-count { display:none; }
+}
+@container resources (max-width:870px) {
+  .vm-page { grid-template-columns:minmax(0,1fr); gap:var(--sp-3); }
+  .vm-rail { position:static; padding:0; border:none; background:none; display:flex; flex-wrap:wrap; gap:var(--sp-1); }
+  .vm-tabs { display:contents; }
+  .vm-tab,.vm-activity { padding:6px 8px; gap:var(--sp-1); border:0; }
+}
+@container resources (max-width:620px) {
+  .vm-tab svg,.vm-activity svg,.vm-tab .tb-cnt { display:none; }
+}
 /* ===== 抽屉 ===== */
 .vm-scrim { position: fixed; inset: 0; background: rgba(8,10,16,.45); -webkit-backdrop-filter: blur(8px) saturate(1.4); backdrop-filter: blur(8px) saturate(1.4); z-index: 130; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .scrim-bg { background: linear-gradient(160deg, rgba(16,18,28,.6), rgba(8,10,16,.5)); }
@@ -519,143 +484,6 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
 .vm-prog-name { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); margin-bottom: 5px; }
 .vm-err { color: var(--error); font-size: var(--fs-sm); margin-top: 8px; }
 
-/* ===== 弹窗 ===== */
-.vm-pop { width: 480px; max-width: 92vw; max-height: 70vh; background: var(--glass-bg-strong); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
-.vm-pop-body { padding: 10px 16px 14px; overflow-y: auto; }
-.dd-item { padding: 10px 0; border-bottom: 1px dashed var(--hairline); }
-.dd-item:last-child { border-bottom: 0; }
-
-/* ===== 动画（整套应用风格：每次交互皆有流畅过渡） ===== */
-@keyframes vmUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-.vm-card { animation: vmUp var(--motion-slow) var(--ease-out) both; }
-.vmcard-empty { animation: none; }
-.vmfade-enter-active, .vmfade-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
-.vmfade-enter-from, .vmfade-leave-to { opacity: 0; transform: translateY(6px); }
-/* 抽屉：右侧滑入滑出 */
-.dr-enter-active, .dr-leave-active { transition: opacity var(--motion-base) var(--ease-out); }
-.dr-enter-from, .dr-leave-to { opacity: 0; }
-.dr-enter-active .vm-drawer, .dr-leave-active .vm-drawer { transition: transform var(--motion-slow) var(--ease-out); }
-.dr-enter-from .vm-drawer, .dr-leave-to .vm-drawer { transform: translateX(100%); }
-
-/* 调教页统一壳：四个子页面共用同一顶部信息条与内容起点 */
-.vm-tuning-shell { display: flex; flex-direction: column; gap: var(--sp-3); }
-.vm-tuning-head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border: 1px solid color-mix(in srgb, var(--ornament) 22%, var(--hairline)); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 42%, transparent); backdrop-filter: var(--glass-blur); }
-.vm-tuning-ic { width: 34px; height: 34px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sapphire) 14%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent-sky) 22%, var(--hairline)); flex: none; }
-.vm-tuning-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.vm-tuning-copy b { font-size: var(--fs-md); color: var(--text); }
-.vm-tuning-copy small { font-size: var(--fs-xs); color: var(--text3); }
-.vm-grow { flex: 1; }
-.vm-tuning-body { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
-.vm-tuning-body :deep(.ds-bar), .vm-tuning-body :deep(.vb-bar), .vm-tuning-body :deep(.sm-bar), .vm-tuning-body :deep(.mc-bar) {
-  border-radius: var(--r-md);
-  border: 1px solid var(--hairline);
-  background: color-mix(in srgb, var(--surface) 52%, transparent);
-  padding: var(--sp-2) var(--sp-3);
-}
-.vm-tuning-body :deep(.ds-work-head), .vm-tuning-body :deep(.vb-work-head) {
-  margin-top: 0;
-}
-
-/* 调教四个子页统一：顶部来源说明由 vm-tuning-head 负责，内部来源标题不再重复 */
-.vm-tuning-body :deep(.ds-src), .vm-tuning-body :deep(.vb-src) {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  min-height: 0;
-  justify-content: flex-end;
-}
-.vm-tuning-body :deep(.ds-src-txt), .vm-tuning-body :deep(.vb-src-txt), .vm-tuning-body :deep(.mc-src),
-.vm-tuning-body :deep(.ds-src-ic), .vm-tuning-body :deep(.vb-src-ic), .vm-tuning-body :deep(.mc-src-ic) {
-  display: none;
-}
-.vm-tuning-body :deep(.ds-bar), .vm-tuning-body :deep(.vb-bar), .vm-tuning-body :deep(.mc-bar) {
-  border-radius: var(--r-md);
-  border: 1px solid var(--hairline);
-  background: color-mix(in srgb, var(--surface) 52%, transparent);
-  padding: var(--sp-2) var(--sp-3);
-  margin-top: var(--sp-1);
-}
-/* 调教页视觉收敛（2026-10-23）：去掉“贴片”式标题条，页签改成两段紧凑分段控件 */
-.vm-tuning-head {
-  border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  padding: 0 !important;
-  gap: var(--sp-2);
-  margin-bottom: var(--sp-1);
-}
-.vm-tuning-ic {
-  width: auto;
-  height: auto;
-  border: 0;
-  background: transparent;
-  color: var(--accent-sky);
-}
-.vm-tuning-copy b { font-size: var(--fs-lg); }
-.vm-tuning-copy small { font-size: var(--fs-xs); }
-
-.vm-tabs {
-  display: flex;
-  gap: 2px;
-  width: max-content;
-  max-width: 100%;
-  padding: 2px;
-  margin-bottom: var(--sp-2);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--surface) 54%, transparent);
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.vm-tabs::-webkit-scrollbar { display: none; }
-.vm-tab {
-  border: 0;
-  background: transparent;
-  border-radius: var(--r-pill);
-  padding: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  flex: none;
-}
-.vm-tab:hover { background: color-mix(in srgb, var(--accent-sky) 8%, transparent); }
-.vm-tab.active {
-  border: 0;
-  background: color-mix(in srgb, var(--accent-sapphire) 22%, var(--surface));
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-sky) 28%, transparent);
-}
-.vm-tab.active .tb-ic { background: transparent; color: var(--accent-sky); }
-.vm-tab .tb-ic { background: transparent; width: auto; height: auto; }
-.vm-tab .tb-cnt { background: color-mix(in srgb, var(--surface) 60%, transparent); }
-
-.vm-subtabs {
-  display: flex;
-  gap: 2px;
-  width: max-content;
-  max-width: 100%;
-  padding: 2px;
-  margin: 0 0 var(--sp-3);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--surface) 42%, transparent);
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.vm-subtabs::-webkit-scrollbar { display: none; }
-.vm-subtab {
-  border: 0;
-  background: transparent;
-  border-radius: var(--r-pill);
-  padding: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-sm);
-  flex: none;
-}
-.vm-subtab.active {
-  background: color-mix(in srgb, var(--accent-sky) 14%, var(--surface));
-  border: 0;
-  color: var(--text);
-}
+.vm-grow { flex:1; }
+.vm-next { transform:rotate(-90deg); }
 </style>

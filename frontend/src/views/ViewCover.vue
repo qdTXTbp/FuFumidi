@@ -4,7 +4,7 @@
 //
 // ★ 扒谱与歌词环节已删除：RVC 是「把原唱的人声换成另一个音色」，旋律/节奏/咬字
 //   本来就来自原唱，不需要歌词也不需要音符表。
-// ★ 音色 = 导入的 RVC 模型（模型管理 → 翻唱模型）。应用不内置、不代下载。
+// 音色来自本地 RVC 注册表。GPT-SoVITS 仅提供独立语音入口。
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { useRouter } from 'vue-router';
 import { useUpdateGuard } from '../core/updateGuard';
@@ -84,6 +84,15 @@ const deactivatedForRun = ref(false);
 let submittedSetup = null;
 const segments = ref([]);
 const sourceDuration = ref(0);
+const currentSinger = computed(() => singers.value.find(s => s.id === singerId.value) || null);
+const pitchEnabled = computed(() => currentSinger.value?.f0 !== false);
+const renderVoices = computed(() => {
+  if (!segments.value.length) return currentSinger.value ? [currentSinger.value] : [];
+  const used = new Set(segments.value.flatMap(s => [s.model, s.harmony]));
+  return singers.value.filter(s => used.has(s.id));
+});
+const usesPitch = computed(() => !renderVoices.value.length || renderVoices.value.some(s => s.f0 !== false));
+const usesIndex = computed(() => !renderVoices.value.length || renderVoices.value.some(s => s.hasIndex !== false));
 const preview = computed(() => previewWindow(previewStart.value, sourceDuration.value, previewSeconds.value));
 const segmentError = computed(() => {
   const sorted = [...segments.value].sort((a, b) => a.start - b.start);
@@ -91,6 +100,8 @@ const segmentError = computed(() => {
   for (const [i, r] of sorted.entries()) {
     if (!available.has(r.model) || (r.harmony && (!available.has(r.harmony) || r.harmony === r.model)))
       return t('请检查主唱和合唱音色是否可用且不同');
+    if (r.transpose && singers.value.some(s => s.f0 === false && (s.id === r.model || s.id === r.harmony)))
+      return t('分段含无音高控制的音色，请恢复原调');
     if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.start < 0 || r.end > 86400 ||
         r.end - r.start < 0.25 - 1e-8 || !Number.isInteger(r.transpose) || Math.abs(r.transpose) > 24)
       return t('每段至少 0.25 秒，变调范围为正负 24 个半音');
@@ -101,7 +112,7 @@ const segmentError = computed(() => {
 });
 const mix = ref({ reverbWet: 0.09, backingDb: 0, vocalPan: 0, doubling: false, ceilingDb: -1, compression: 1, autoLevel: true });
 const profile = computed(() => voiceProfile({
-  transpose: transpose.value, f0Method: f0Method.value, indexRate: indexRate.value,
+  transpose: pitchEnabled.value ? transpose.value : 0, f0Method: f0Method.value, indexRate: usesIndex.value ? indexRate.value : 0,
   rmsMixRate: rmsMixRate.value, protect: protect.value, chunkSec: chunkSec.value,
 }));
 const storedProfile = ref(null);
@@ -226,7 +237,6 @@ function mixPreset(wet, doubling) {
 }
 let off = null;
 
-const currentSinger = computed(() => singers.value.find((s) => s.id === singerId.value) || null);
 const canRun = computed(() => authorized.value && !projectChanged.value && !draftBusy.value && !missingFiles.value.length && !!audio.value && !!currentSinger.value && !!currentSinger.value.ready && !!outdir.value && !!profile.value && !missingSeparator.value && !segmentError.value && !running.value);
 const errorText = computed(() => {
   if (/缺少 RMVPE 权重/.test(error.value)) return t('找不到 rmvpe.pt。请选择推理资源目录，或改用 PM 后重新生成。');
@@ -627,9 +637,9 @@ async function run(isPreview = false, separateOnly = false) {
     vocals: preVocals.value || undefined, instrumental: preInst.value || undefined,
     sepMode: selectedSepId.value ? undefined : 'off',
     sepModel: selectedSepId.value ? { id: selectedSepId.value } : undefined,
-    transpose: Number(transpose.value) || 0,
+    transpose: pitchEnabled.value ? Number(transpose.value) || 0 : 0,
     f0Method: f0Method.value,
-    indexRate: Number(indexRate.value),
+    indexRate: usesIndex.value ? Number(indexRate.value) : 0,
     rmsMixRate: Number(rmsMixRate.value),
     protect: Number(protect.value),
     chunkSec: Number(chunkSec.value) || 60,
@@ -703,15 +713,10 @@ async function importRvcFiles() {
   if (!bridge || !bridge.rvcPickFiles) return toast(t('请使用桌面版 FuFumidi'), 'warn');
   const picked = await bridge.rvcPickFiles();
   if (!picked || picked.canceled || !picked.files) return;
-  // 按扩展名归类（与面板同一套规则：认得出的先认，认不出的去卡片上「校正」）
-  const files = {};
-  for (const pth of picked.files) {
-    const low = String(pth).toLowerCase();
-    if (low.endsWith('.pth') || low.endsWith('.pt')) files.model = files.model || pth;
-    else if (low.endsWith('.index')) files.index = pth;
-    else if (low.endsWith('.yaml') || low.endsWith('.yml')) files.config = pth;
-  }
-  if (!files.model) return toast(t('没认出权重文件（.pth / .pt）'), 'warn');
+  const weights = picked.files.filter(p => /\.pth?$/i.test(p));
+  const indexes = picked.files.filter(p => /\.index$/i.test(p));
+  if (weights.length !== 1 || indexes.length > 1) return toast(t('请选择一份 .pth 或 .pt 权重，最多搭配一份 .index 索引。'), 'warn');
+  const files = { model: weights[0], index: indexes[0] };
   importBusy.value = true;
   try {
     const r = await bridge.rvcImportFiles(files, { name: String(files.model).replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '') })
@@ -979,13 +984,16 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
               <button class="btn sm ghost" :aria-label="t('刷新模型列表')" @click="load()"><Icon name="refresh" :size="13"/></button>
             </div>
             <VoicePicker :singers="singers" v-model="singerId" @picked="saveOpts"/>
+            <div class="cv-row">
+              <button class="btn sm" @click="gotoModels"><Icon name="download" :size="13" />{{t('下载 RVC 音色')}}</button>
+              <button class="btn sm ghost" @click="router.push({ path: '/resources', query: { tab: 'model', m: 'gpt' } })">{{t('GPT-SoVITS 语音')}}</button>
+            </div>
             <details :open="!singers.length">
               <summary>{{t('导入模型')}}</summary>
               <div class="cv-row">
           <button class="btn sm" :disabled="importBusy" @click="importRvcFolder"><Icon name="folder" :size="13" /> {{ t('文件夹') }}</button>
           <button class="btn sm" :disabled="importBusy" @click="importRvcFiles"><Icon name="import" :size="13" /> {{ t('文件') }}</button>
           <button class="btn sm" :disabled="importBusy" @click="importRvcZip"><Icon name="box" :size="13" /> {{ t('ZIP') }}</button>
-                <button class="btn sm ghost" @click="gotoModels">{{t('去模型管理')}}</button>
               </div>
             </details>
             <RoleReferences v-if="currentSinger?.ready" ref="refs" :singer-id="singerId" :busy="busy" :clip="referenceClip"
@@ -1102,25 +1110,26 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 
           <div v-if="step===1" class="cv-group" :inert="busy">
             <div class="cv-title"><Icon name="mic" :size="15"/>{{t('音域与移调')}}</div>
-            <div class="cv-row choice-row">
+            <span v-if="!pitchEnabled" class="muted small">{{t('此音色无音高控制')}}</span>
+            <div v-else class="cv-row choice-row">
               <button v-for="n in [-12,0,12]" :key="n" class="btn sm" :aria-pressed="transpose===n" @click="selectKey(n)">
                 {{n===0?t('原调'):n===-12?t('低八度'):t('高八度')}}
               </button>
             </div>
-            <div class="cv-faders">
+            <div v-if="pitchEnabled" class="cv-faders">
               <label>{{t('变调（半音）')}} <b>{{transpose>0?'+':''}}{{transpose}}</b>
                 <input v-model.number="transpose" type="range" min="-24" max="24" step="1" @change="saveOpts" />
               </label>
             </div>
             <div class="cv-pair">
-          <label class="cv-field">
+          <label v-if="usesPitch" class="cv-field">
             <span class="cv-label">{{ t('f0 算法') }}</span>
             <select class="text-input" v-model="f0Method" style="max-width:120px" @change="saveOpts">
               <option value="rmvpe">RMVPE</option>
               <option value="pm">PM</option>
             </select>
           </label>
-          <label class="cv-field">
+          <label v-if="usesIndex" class="cv-field">
             <span class="cv-label">{{ t('index 检索') }}</span>
             <input class="text-input cv-num" type="number" v-model.number="indexRate" step="0.05" min="0" max="1" @change="saveOpts" />
           </label>
@@ -1129,7 +1138,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <button class="btn sm ghost" @click="advOpen = !advOpen">{{ t('高级') }} {{ advOpen ? '▲' : '▼' }}</button>
           <div v-if="advOpen" class="cv-adv-grid" @change="saveOpts">
             <label class="cv-field"><span>{{ t('包络混入') }}</span><input class="text-input cv-num" type="number" v-model.number="rmsMixRate" step="0.05" min="0" max="1" /></label>
-            <label class="cv-field"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
+            <label v-if="usesPitch" class="cv-field"><span>{{ t('清辅音保护') }}</span><input class="text-input cv-num" type="number" v-model.number="protect" step="0.01" min="0" max="0.5" /></label>
             <label class="cv-field"><span>{{ t('分块秒数') }}</span><input class="text-input cv-num" type="number" v-model.number="chunkSec" step="1" min="5" max="600" /></label>
           </div>
         </div>
@@ -1155,7 +1164,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <div v-show="step===2" class="cv-group">
             <CoverSegments v-if="audio" ref="parts" :key="sourceVersion" v-model="segments" :file-draft="!!draftPath || inProject"
               :audio="missingSource ? '' : (preVocals || audio)" :singers="singers" :model="singerId"
-              :transpose="Number(transpose)" :disabled="busy" :changed="changes.changed"
+              :transpose="pitchEnabled ? Number(transpose) : 0" :disabled="busy" :changed="changes.changed"
               @duration="sourceDuration=$event" @preview="timeline?.mark($event)" :can-render="canRun" @render="tryPhrase" @suggestions="suggestions=$event" />
             <span v-else class="muted small">{{t('请选择音频')}}</span>
             <small v-if="segments.length" class="muted">{{t('分段之外保留原唱')}}</small>

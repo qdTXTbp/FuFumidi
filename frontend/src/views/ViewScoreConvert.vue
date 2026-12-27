@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onActivated } from 'vue';
+import { onActivated, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { takeConversion } from '../core/format-handoff.js';
 import { CHART_RAMP } from '../core/palette.js';
 // ============================================================
@@ -181,6 +182,16 @@ async function refreshOmrComponents() {
 /** 识别模型 = 后端（Audiveris / 内置）+ 内置后端的模式。
  *  图片与 PDF 才有模型可选；MusicXML / MIDI 是直通或精确解析，不经过识谱。 */
 const model = ref('auto');
+// Consume the resource card selection once. A cached editor can receive the
+// same link again, but a normal return must preserve the user's last edit.
+const route = useRoute(), router = useRouter();
+watch(() => route?.path === '/transcode' && route.query.tab === 'score' ? route.query.engine : null, engine => {
+  if (typeof engine !== 'string' || !['classical','audiveris','homr','notelia'].includes(engine)) return;
+  if (!busy.value) model.value = engine;
+  const query = { ...route.query };
+  delete query.engine;
+  void router.replace({ path:route.path, query, hash:route.hash });
+}, { immediate:true });
 const noteliaReady = ref(false);
 const noteliaBusy = ref(false);
 const lineMargin = ref(1.6);
@@ -640,8 +651,13 @@ async function saveAs() {
   } catch (e: any) { app.toast(t('保存失败') + '：' + String((e && e.message) || e), 'warn'); }
 }
 
+let firstActivation = true;
 onActivated(() => {
-  void refreshNotelia();
+  if (!firstActivation) {
+    void refreshOmrComponents();
+    void refreshNotelia();
+  }
+  firstActivation = false;
   if (busy.value) return;
   const batch = takeConversion('score');
   if (batch?.length) void convert(batch);

@@ -130,6 +130,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // 25MB part 并行下载 → 合并 → SHA256 校验），无需 HuggingFace 授权。
     muscriptor_small: {
       id: 'muscriptor_small',
+      size: 411888600,
       name: 'MuScriptor Small',
       note: '多乐器转录 · 103M 参数 · 约 400 MB · GitHub 镜像分卷下载',
       kind: 'transcribe',
@@ -145,6 +146,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     },
     muscriptor_medium: {
       id: 'muscriptor_medium',
+      size: 1228144472,
       name: 'MuScriptor Medium',
       note: '多乐器转录 · 307M 参数（推荐）· 约 1.2 GB · GitHub 镜像分卷下载',
       kind: 'transcribe',
@@ -160,6 +162,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     },
     muscriptor_large: {
       id: 'muscriptor_large',
+      size: 5465642136,
       name: 'MuScriptor Large',
       note: '多乐器转录 · 1.4B 参数 · 约 5.2 GB · GitHub 镜像分卷下载',
       kind: 'transcribe',
@@ -428,9 +431,17 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         items.push(Object.assign({ name, path: p, size: st.size, exists: true, note: note || '' }, extra || {}));
       } catch (e) { items.push(Object.assign({ name, path: p, size: 0, exists: false, note: note || '' }, extra || {})); }
     };
-    push('通用转录（int8 量化）', path.join(dir, 'basic_pitch_quant.onnx'), 'basic-pitch ONNX int8 量化模型（CPU 加速）', { id: 'basic_pitch', kind: 'transcribe', arch: 'Basic-Pitch ONNX (int8)', use: '通用多乐器转录：音频转旋律落音，int8 量化 CPU 极速', downloadable: false });
+    // Keep the desktop inventory in sync with engine_perf._basic_pitch_model_candidates.
+    const localPitch = path.join(dir, 'basic_pitch_quant.onnx');
+    const pitchRoots = [process.resourcesPath, path.join(__dirname,'..','resources')].filter(Boolean);
+    const pitchFile = [localPitch, ...pitchRoots.flatMap(root=>['nmp.quant.onnx','nmp.onnx'].map(name=>
+      path.join(root,'python','Lib','site-packages','basic_pitch','saved_models','icassp_2022',name)))]
+      .find(file=>fs.statSync(file, {throwIfNoEntry:false})?.isFile()) || localPitch;
+    const quantized = pitchFile.endsWith('quant.onnx');
+    push('Basic Pitch', pitchFile, 'Basic Pitch ONNX', {id:'basic_pitch', kind:'transcribe',
+      arch:quantized?'Basic Pitch · int8':'Basic Pitch · ONNX', use:'旋律与独奏转录', downloadable:false, bundled:pitchFile!==localPitch});
     const pt = MODEL_REGISTRY.piano_transcription;
-    push(pt.name, path.join(dir, pt.dest), pt.note, { id: pt.id, kind: pt.kind, arch: pt.arch, use: pt.use, downloadable: true, active: _activeDownloads.has(pt.id), runtime: pt.runtime });
+    push(pt.name, path.join(dir, pt.dest), pt.note, { id: pt.id, kind: pt.kind, arch: pt.arch, use: pt.use, downloadable: true, downloadBytes:171966578, active: _activeDownloads.has(pt.id), runtime: pt.runtime });
     // 扩展模型（MuScriptor / Aria-AMT 等）：整目录检查
     for (const k of Object.keys(MODEL_REGISTRY)) {
       if (k === 'piano_transcription') continue;
@@ -518,6 +529,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   });
   ipcMain.handle('model:delete', async (_e, id) => {
     try {
+      if (_activeDownloads.has(id)) return { ok: false, error: '请先停止下载' };
       // 翻唱模型（用户导入的 RVC 模型）：只删它自己那个目录，不动别的
       if (String(id || '').startsWith('rvc:')) return RVC.remove(String(id).slice(4));
       let p = null;
@@ -1228,7 +1240,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         if (win && !win.isDestroyed()) win.webContents.send('model:progress', p);
       };
       try {
-        return await packs.download(spec, path.join(modelsDir(), spec.dest), ctrl, guardOf(id), report);
+        return await packs.download(spec, path.join(modelsDir(), spec.dest), ctrl, guardOf(id), report, channel);
       } catch (e) {
         const result = { ok: false, error: String(e.message || e), canceled: _modelCancels.has(id), paused: _modelPause.has(id) };
         report({ id, ...result });

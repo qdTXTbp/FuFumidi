@@ -788,4 +788,16 @@ onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
   .pc-inst { flex-wrap: wrap; }
   .pc-dlg-foot { flex-wrap: wrap; }
 }
+.pc .pc-toolbar { padding:var(--sp-2); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-lg); gap:var(--sp-2); flex-wrap:wrap; }
+.pc .pc-filter { gap:var(--sp-2); flex-wrap:wrap; min-width:0; }
+.pc .pc-filter input { flex:1 1 200px; max-width:100%; min-width:0; }
+.pc .pc-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,268px),1fr)); gap:var(--sp-3); }
+.pc-grid .pc-card,.pc .pc-inst { min-width:0; border:1px solid var(--hairline); background:var(--surface); border-radius:var(--r-lg); box-shadow:none; padding:var(--sp-3); }
+.pc-grid .pc-card:hover { border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline)); }
+.pc .pc-card-foot { padding-top:var(--sp-2); border-top:1px solid var(--hairline); }
+@container resources (max-width:670px) {
+  .pc .pc-ch { max-width:100%; }
+  .pc .pc-actions,.pc .pc-inst,.pc .pc-pills { flex-wrap:wrap; max-width:100%; min-width:0; }
+  .pc .pc-actions { margin-inline-start:0; }
+}
 </style>

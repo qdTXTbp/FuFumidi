@@ -9,7 +9,7 @@
 // RVC 直接把原唱人声换成目标音色，旋律/节奏/咬字本来就来自原唱，
 // 不需要歌词也不需要音符表（扒谱环节整段去掉）。
 //
-// 模型不内置、不代下载（CC-BY-NC-4.0），由用户导入：见 main/rvc.js。
+// 可使用用户导入或从固定清单单独下载的 RVC 模型。社区角色目录只供检索。
 // ============================================================
 'use strict';
 
@@ -36,6 +36,7 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
     return RVC.list().filter((m) => m.engine === 'rvc').map((m) => ({
       kind: 'rvc', id: m.id, name: m.name, dir: m.dir,
       ready: m.ready, note: RVC.noteLabel(m), arch: RVC.archLabel(m),
+      f0: m.f0 !== false, hasIndex: !!m.files?.index,
       sr: m.sr || 0, lang: m.lang || '', work: m.work || '',
     }));
   }

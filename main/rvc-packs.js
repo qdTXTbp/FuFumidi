@@ -1,0 +1,177 @@
+'use strict';
+
+// Only these build-time entries may download weights. The refreshable
+// ModelScope index is for browsing and can never supply a URL or digest.
+const path = require('node:path');
+const fs = require('node:fs');
+
+const RELEASE = 'https://huggingface.co/';
+const RVC = RELEASE + 'lj1995/VoiceConversionWebUI';
+const TERMS = RVC + '/blob/main/' + encodeURIComponent('使用需遵守的协议-LICENSE.txt');
+const RVC_ROOT = RVC + '/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/';
+const VCTK = RELEASE + 'Nekochu/RVC-VCTK_Voice-sample';
+const VCTK_ROOT = VCTK + '/resolve/005c2f948ee9dafd7e3aa7f261b4c3a24beebeef/F/All_F/';
+const AISO = 'https://booth.pm/ja/items/4701666';
+const AISO_ROOT = RELEASE + 'wok000/vcclient_model/resolve/c46962577db8cf3fba2b3fc3526af98eb6611840/rvc_v2_chihaya_jinja/';
+const COMMUNITY = 'https://www.modelscope.cn/models/aihobbyist/RVC_Model_Collection';
+
+function resource(id, name, components) {
+  return { id, name, kind: 'asset', credit: 'lj1995 · RVC-Project', source: RVC,
+    license: 'MIT', terms: TERMS, researchOnly: true,
+    components: components.map(([file, size, sha256]) => ({ path: file, size, sha256, url: RVC_ROOT + file })) };
+}
+function voice(id, name, url, size, sha256, meta) {
+  return { id, name, kind: 'voice', version: 'v2', sr: 40000, ...meta,
+    components: [{ path: path.posix.basename(url), size, sha256, url }] };
+}
+function vctk(variant, file, size, digest) {
+  return voice('vctk-all-f-' + variant.toLowerCase(), 'VCTK All F · ' + variant,
+    VCTK_ROOT + file, size, digest, { family: 'VCTK', f0: true, lang: '英语',
+      credit: 'Nekochu · CSTR VCTK 0.92 · J. Yamagishi, C. Veaux, K. MacDonald (2019)',
+      source: VCTK, license: 'Apache-2.0 · CC BY 4.0', terms: 'https://doi.org/10.7488/ds/2645' });
+}
+function aiso(style, size, digest) {
+  return voice('aiso-' + style.toLowerCase(), 'AISO · ' + style, AISO_ROOT + 'V2-AISO-' + style + '.pth',
+    size, digest, { family: 'AISO', f0: false, lang: '日语', credit: '鶴乃 · ちはや神社 · wok000',
+      source: AISO, license: 'MIT', terms: 'https://note.com/aisoiikei_turuno/n/n262c358700a5' });
+}
+
+const packs = [
+  resource('rvc-hubert', 'HuBERT · RVC', [
+    ['hubert_base/pytorch_model.bin', 189206711, 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5'],
+    ['hubert_base/preprocessor_config.json', 225, '7c1976a680fb7acc757cd36fb08eef878fa36c70b4c9d2d595df9c608bbbbf0e'],
+    ['hubert_base/config.json', 1492, '0346950779dfb7f9316fa74ed846e2b8a22a08eedfdc5387b73f327cb1a4a7cf'],
+  ]),
+  resource('rvc-rmvpe', 'RMVPE · RVC', [
+    ['rmvpe.pt', 181184272, '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193'],
+  ]),
+  vctk('RMVPE', 'rmvpe/All_Frmvpe.pth', 55224656, '5e5ea6e998cf5ea3dddef479166ddfe13c04eccff40288a6fd0149a6f2d5478b'),
+  vctk('Harvest', 'F.pth', 55191277, 'eb178239c59dea86a0f78168baa386fa696bdd410a08c9f90ce0f559c6d25d25'),
+  aiso('HOWATTO', 55074309, '8fc32652b8ec472615af3f6661a50a195dd54990e0f517bd0dbd66db59813146'),
+  aiso('KAKKOII', 55074309, 'ae33b60655a59ecb37135892ed4a95ba326b412d6589dea251fced95e18aef31'),
+  aiso('SARASARA', 55074757, 'ff8c3058dc6ef17f46bd178190cd38fdf46fc06f1d47c12fae55a0cc54398a4e'),
+  aiso('SITTORI', 55074309, '7696d020ced92d9d5502ca40943ee7d35120988a92b70909fa099fc4e24a8477'),
+  aiso('SYAKITTO', 55074757, '569257d45848dada4ba604dfb9a60496d3043eb112e82c81d71eb37be942be50'),
+].map(spec => ({ ...spec, size: spec.components.reduce((n, part) => n + part.size, 0) }));
+
+function allowedPage(url) {
+  return typeof url === 'string' && (url === COMMUNITY || packs.some(s => s.source === url || s.terms === url));
+}
+
+// Same immutable revision, size and SHA-256 on both transports.
+function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwned, activate,
+  find, broadcast, FastDL = require('./fast-download')({ net, fs, path }),
+  manager = require('./download-registry') }) {
+  const { inspect, download } = require('./model-packs').installTools({ fs, sha256File, FastDL: {
+    checkDiskSpace: FastDL.checkDiskSpace,
+    downloadMany: (jobs, options) => FastDL.downloadMany(jobs.map(job => ({
+      ...job, urls: [job.urls[0].replace(RELEASE, 'https://hf-mirror.com/'), ...job.urls],
+    })), { ...options, hostRank: ['hf-mirror.com', 'huggingface.co'] }),
+  } });
+  const running = new Map();
+  const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
+  function location(spec, root) {
+    if (spec.kind === 'voice') return path.join(root, spec.id);
+    return path.join(root, 'assets');
+  }
+  function target(spec, root) {
+    const dir = location(spec, root);
+    return spec.kind === 'voice' ? dir : path.join(dir, spec.id === 'rvc-hubert' ? 'hubert_base' : 'rmvpe.pt');
+  }
+  async function state(spec, root) {
+    const dir = location(spec, root);
+    const dest = target(spec, root);
+    const exists = stat(dir);
+    if (exists && (!exists.isDirectory() || !managedDir(dir))) return 'occupied';
+    if (spec.kind === 'asset' && stat(path.join(dir, 'model.json'))) return 'occupied';
+    if (spec.kind === 'voice') {
+      const model = find(spec.id);
+      if (model && (model.external || model.catalogId !== spec.id || model.dir !== dir)) return 'occupied';
+      if (exists && (!model || !model.ready)) return 'occupied';
+    }
+    const info = stat(dest);
+    if (!info) return 'missing';
+    if (info.isSymbolicLink()) return 'occupied';
+    return (await inspect(spec, dir)).exists ? 'ready' : 'occupied';
+  }
+  async function status() {
+    const root = registryRoot();
+    const items = [];
+    for (const spec of packs) {
+      const { components, ...details } = spec;
+      const installed = await state(spec, root);
+      items.push({ ...details, state: installed, progress: running.get(spec.id)?.progress });
+    }
+    return { ok: true, items };
+  }
+  function cancel(id) {
+    const job = running.get(id);
+    if (!job) return { ok: false, error: '没有进行中的下载' };
+    job.task.isUserAbort.aborted = true;
+    job.task.ctrl.abort();
+    return { ok: true };
+  }
+  async function install(id, termsAccepted) {
+    const spec = packs.find(p => p.id === id);
+    if (!spec) return { ok: false, error: '未知的翻唱资源' };
+    if (spec.researchOnly && termsAccepted !== true) return { ok: false, error: '请先确认上游研究用途条款' };
+    if (running.has(id)) return { ok: false, active: true, error: '正在下载' };
+    const task = manager.start({ domain: 'model', key: id, title: spec.name });
+    const job = { task };
+    running.set(id, job);
+    const send = progress => {
+      job.progress = { id, total: spec.size, ...progress };
+      task.progress(job.progress);
+      broadcast(job.progress);
+    };
+    const check = () => {
+      if (task.ctrl.signal.aborted || task.isUserAbort.aborted) throw new Error('下载已停止');
+    };
+    let result, stage;
+    try {
+      send({ percent: 0, received: 0 });
+      const root = registryRoot(true);
+      const pre = await state(spec, root);
+      check();
+      if (pre === 'occupied') throw new Error('目标已有其他文件，请先检查模型目录');
+      if (pre === 'ready') return (result = { ok: true, existed: true });
+      // The registry never sees a half-installed model or encoder. Staging
+      // stays on the same volume, and no user-selected paths are writable.
+      stage = fs.mkdtempSync(path.join(root, '.rvc-stage-'));
+      await download(spec, stage, task.ctrl, task.isUserAbort, p => {
+        if (!p.done) send(p);
+      });
+      check();
+      if (registryRoot() !== root || !managedDir(stage)) throw new Error('模型目录已更改，请重试');
+      const dest = target(spec, root);
+      if (spec.kind === 'asset') {
+        const dir = location(spec, root);
+        if (!stat(dir)) fs.mkdirSync(dir);
+        if (!managedDir(dir)) throw new Error('模型目录不能是链接');
+        if (stat(path.join(dir, 'model.json'))) throw new Error('目标已有其他文件，请先检查模型目录');
+      }
+      if (stat(dest) || (spec.kind === 'voice' && find(id))) throw new Error('目标已有其他文件，请先检查模型目录');
+      if (spec.kind === 'voice') {
+        activate(spec, stage, dest);
+        stage = null;
+      } else {
+        fs.renameSync(path.join(stage, path.basename(dest)), dest);
+      }
+      return (result = { ok: true });
+    } catch (e) {
+      const canceled = task.ctrl.signal.aborted || task.isUserAbort.aborted || !!e.cancelled;
+      return (result = { ok: false, canceled, error: canceled ? '下载已停止' : String(e.message || e) });
+    } finally {
+      running.delete(id);
+      if (stage) {
+        try { discardOwned(stage); } catch (e) { task.log('清理下载临时文件失败 ' + String(e.message || e)); }
+      }
+      const done = !!result?.ok;
+      task.finish(result);
+      broadcast({ id, total: spec.size, percent: done ? 100 : 0, done: true, ...result });
+    }
+  }
+  return { status, install, cancel };
+}
+
+module.exports = { createDownloads, allowedPage, packs, COMMUNITY };

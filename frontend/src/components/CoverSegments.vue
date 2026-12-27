@@ -79,6 +79,12 @@ function accept() {
   current.value = -1;
 }
 const ready = computed(() => (props.singers || []).filter(s => s.ready));
+function canShift(row) {
+  return !ready.value.some(s => s.f0 === false && (s.id === row.model || s.id === row.harmony));
+}
+function resetUnsupportedShift(row) {
+  if (!canShift(row)) row.transpose = 0;
+}
 watch(proposals, value => emit('suggestions', value), { immediate:true });
 watch(() => props.audio, async (file, _, onCleanup) => {
   duration.value = 0; pauses.value = []; current.value = -1; suggesting.value = false;
@@ -176,11 +182,11 @@ function remove(i) {
         <b># {{i + 1}} <span v-if="changed?.includes(i)" class="edited">{{t('已修改')}}</span></b>
         <label>{{ t('开始（秒）') }}<input class="text-input" type="number" min="0" step="0.01" v-model.number="r.start" /></label>
         <label>{{ t('结束（秒）') }}<input class="text-input" type="number" min="0" step="0.01" v-model.number="r.end" /></label>
-        <label>{{ t('主唱音色') }}<select class="select-input" v-model="r.model">
+        <label>{{ t('主唱音色') }}<select class="select-input" v-model="r.model" @change="resetUnsupportedShift(r)">
           <option v-if="!ready.some(s => s.id === r.model)" disabled :value="r.model">{{ t('不可用') }} · {{ r.model }}</option>
           <option v-for="s in ready" :key="s.id" :value="s.id">{{ s.name }}</option>
         </select></label>
-        <label>{{ t('合唱音色') }}<select class="select-input" v-model="r.harmony">
+        <label>{{ t('合唱音色') }}<select class="select-input" v-model="r.harmony" @change="resetUnsupportedShift(r)">
           <option value="">{{ t('关闭') }}</option>
           <option v-if="r.harmony && !ready.some(s => s.id === r.harmony)" disabled :value="r.harmony">{{ t('不可用') }} · {{ r.harmony }}</option>
           <option v-for="s in ready" :key="s.id" :value="s.id" :disabled="s.id === r.model">{{ s.name }}</option>
@@ -190,7 +196,9 @@ function remove(i) {
           <input type="range" min="-24" max="0" step="0.5" :value="r.harmonyDb ?? 0"
             :title="t('相对主唱的电平，0 dB 表示等量混合')" @input="r.harmonyDb = $event.target.valueAsNumber" />
         </label>
-        <label>{{ t('变调（半音）') }}<input class="text-input" type="number" min="-24" max="24" v-model.number="r.transpose" /></label>
+        <label v-if="canShift(r)">{{ t('变调（半音）') }}<input class="text-input" type="number" min="-24" max="24" v-model.number="r.transpose" /></label>
+        <button v-else-if="r.transpose" class="btn sm" @click="r.transpose=0">{{t('恢复原调')}}</button>
+        <span v-else class="muted small">{{ t('无音高控制') }}</span>
         <button class="btn sm" @click="emit('preview',{start:r.start,end:r.end})">{{ t('定位试听') }}</button>
         <div class="phrase-actions">
           <button class="btn sm" :disabled="!canRender" @click="emit('render',{start:r.start,end:r.end})">{{t('试唱')}}</button>
