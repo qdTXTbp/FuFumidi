@@ -650,8 +650,8 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
 <template>
   <div class="lyrics-view" :class="{compact:!expanded, minimal:slim, more:showTools || timingOpen || showStyle}" @keydown.esc.stop="escapeLane">
     <div v-if="slim" class="ly-strip" data-lyrics-compact>
-      <button class="btn sm ghost ly-more" :title="t('展开歌词列表')" @click="emit('enlarge')">
-        <Icon name="lyrics" :size="15"/>{{ t('歌词') }}<small v-if="lyrics.length">{{ lyrics.length }}</small>
+      <button class="btn sm ghost ly-more" :title="t('展开歌词列表')" :aria-label="t('展开歌词列表')" @click="emit('enlarge')">
+        <Icon name="lyrics" :size="15"/><span>{{ t('歌词') }}</span><small v-if="lyrics.length">{{ lyrics.length }}</small>
       </button>
       <template v-if="!quickWriting">
         <button class="btn sm ghost ly-prev" :disabled="quickIndex===0" :title="t('上一句')" @click="quickStep(-1)"><Icon name="prev" :size="13"/></button>
@@ -660,7 +660,7 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
           {{ quickRow.text }}
         </button>
         <button class="btn sm ghost ly-next" :disabled="quickIndex>=lyrics.length-1" :title="t('下一句')" @click="quickStep(1)"><Icon name="next" :size="13"/></button>
-        <button class="btn sm" @click="writeQuick(null)"><Icon name="plus" :size="14"/>{{ t('填词') }}</button>
+        <button class="btn sm ly-new" :title="t('填词')" :aria-label="t('填词')" @click="writeQuick(null)"><Icon name="plus" :size="14"/><span>{{ t('填词') }}</span></button>
       </template>
       <template v-else>
         <input v-if="quickEditing" ref="quickInput" v-model="quickDraft" class="text-input"
@@ -679,7 +679,7 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
         <button v-if="quickRow" class="btn sm ghost" @click="resetQuick">{{ t('取消') }}</button>
       </template>
       <button v-if="!lyrics.length" class="btn sm ghost ly-import" :disabled="!song" @click="importText"><Icon name="import" :size="14"/>{{ t('导入文本') }}</button>
-      <button class="btn sm ghost" :title="t('展开歌词列表')" :aria-label="t('展开歌词列表')" @click="emit('enlarge')"><Icon name="chevron" :size="14" style="transform:rotate(180deg)"/></button>
+      <button class="btn sm ghost ly-chevron" :title="t('展开歌词列表')" :aria-label="t('展开歌词列表')" @click="emit('enlarge')"><Icon name="chevron" :size="14" style="transform:rotate(180deg)"/></button>
       <button class="btn sm ghost lane-size" @click="emit('expand')" :title="t('全屏校时')" :aria-label="t('全屏校时')"><Icon name="expand" :size="14"/></button>
       <button class="btn sm ghost ly-close" @click="emit('close')" :title="t('收起歌词轨')" :aria-label="t('收起歌词轨')"><Icon name="close" :size="15"/></button>
     </div>
@@ -792,7 +792,7 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
 
 <style scoped>
 .lyrics-view { height:100%; min-width:0; display:flex; flex-direction:column; gap:var(--sp-2); overflow:auto; padding:var(--sp-3) var(--sp-2); color:var(--ink); container-type:inline-size; }
-.lyrics-view.compact { container-type:size; padding:6px 2px 2px; gap:5px; }
+.lyrics-view.compact { container-type:size; padding:6px 2px 2px; gap:var(--sp-1); }
 .lyr-toolbar, .lyr-toolbar strong, .lyr-actions, .lyr-add { display:flex; align-items:center; flex:none; gap:var(--sp-2); white-space:nowrap; }
 .lyr-toolbar strong { padding-inline:4px; font-size:var(--fs-md); }
 .lyr-toolbar strong small { color:var(--steel); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
@@ -843,14 +843,23 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
 .ly-line { font-weight:600; font-size:var(--fs-md); text-overflow:ellipsis; overflow:hidden; }
 .ly-stamp:hover, .ly-line:hover { background:var(--canvas); }
 @container (max-width:680px) {
-  .ly-strip { padding-inline:2px; gap:2px; }
+  .ly-strip { padding-inline:2px; }
   .ly-strip .btn { padding-inline:5px; }
   .ly-strip .ly-import, .ly-strip .ly-stamp, .ly-strip small { display:none; }
   .ly-strip .select-input { max-width:12ch; }
 }
+@container (max-width:480px) {
+  .ly-strip :is(.ly-chevron,.ly-more span,.ly-new span) { display:none; }
+  .ly-strip .select-input { min-width:0; max-width:clamp(68px,22cqi,12ch); padding-inline:4px; }
+  .ly-strip .text-input, .ly-strip .ly-line { min-width:0; padding-inline:4px; }
+}
+@container (max-width:345px) {
+  .ly-strip { padding-inline:0; gap:0; }
+  .ly-strip .btn { padding-inline:4px; min-width:24px; }
+}
 .show-tools { display:none; }
 @container (max-height:210px) {
-  .compact .lyr-toolbar { flex-wrap:wrap; gap:4px; }
+  .compact .lyr-toolbar { flex-wrap:wrap; gap:var(--sp-1); }
   .compact .lyr-toolbar strong { margin-right:auto; }
   .compact .show-tools { display:inline-flex; }
   .compact .lyr-toolbar .lyr-actions { order:1; flex-basis:100%; }
@@ -860,10 +869,10 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
   .compact .lyr-row .ly-text { padding-block:1px; }
 }
 @container (max-width:700px) {
-  .lyr-toolbar { flex-wrap:wrap; gap:4px; }
+  .lyr-toolbar { flex-wrap:wrap; gap:var(--sp-1); }
   .lyr-toolbar strong { margin-right:auto; }
   .lyr-toolbar .lyr-actions { order:1; flex-basis:100%; }
-  .lyr-add, .lyr-row { gap:3px; padding-inline:4px; }
+  .lyr-add, .lyr-row { gap:var(--sp-1); padding-inline:4px; }
   .lyr-row .btn { padding-inline:5px; }
 }
 

@@ -17,7 +17,8 @@ export function createWorkMode(route, ui) {
 export function canExitWorkMode(event, state, doc) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing ||
       event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
-      doc.fullscreenElement || state.dialog || state.importPick || state.ui.immersive ||
+      doc.fullscreenElement || doc.documentElement?.dataset?.fullscreen === 'true' ||
+      state.dialog || state.importPick || state.ui.immersive ||
       Object.entries(state.ui).some(([k,v]) => k.endsWith('Open') && v)) return false;
   if (isEditableTarget(event.target) ||
       event.target?.closest?.('[role="textbox"],[role="combobox"],[role="spinbutton"],[role="menu"]')) return false;
@@ -30,21 +31,21 @@ export function canExitWorkMode(event, state, doc) {
 export function createProjectSeek(app) {
   const draft = ref(null);
   const clamp = value => Math.max(0, Math.min(1, Number(value) || 0));
-  const value = computed(() => draft.value ?? clamp(app.totalSec > 0 ? app.curSec / app.totalSec : app.progress));
+  const ratio = computed(() => draft.value ?? clamp(app.totalSec > 0 ? app.curSec / app.totalSec : app.progress));
   const seconds = computed(() => draft.value === null ? app.curSec : draft.value * app.totalSec);
   function cancel() { draft.value = null; }
   return {
-    value, seconds, cancel,
-    begin() { draft.value = value.value; },
-    input(ratio) {
-      if (draft.value === null) app.seekRatio(clamp(ratio));
-      else draft.value = clamp(ratio);
+    ratio, seconds, cancel,
+    begin() { draft.value = ratio.value; },
+    input(value) {
+      if (draft.value === null) app.seekRatio(clamp(value));
+      else draft.value = clamp(value);
     },
     finish() {
       if (draft.value === null) return;
-      const ratio = draft.value;
+      const destination = draft.value;
       cancel();
-      app.seekRatio(ratio);
+      app.seekRatio(destination);
     },
   };
 }

@@ -220,4 +220,10 @@ defineExpose({newProject, saveProject, openProject});
 .studio-lane { border-left:3px solid var(--accent); padding-inline:5px; flex:none; }
 .studio-lane select,.studio-lane span,.studio-lane button { max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:var(--fs-sm); }
 .studio-lane span { color:var(--muted); }
+/* Keep project actions and the melody picker on one row when they fit.
+   Mixer and recorder still take a full row when the user opens either. */
+.work-edit .studio-bar { flex-flow:row wrap; align-items:center; padding:var(--sp-1) var(--sp-2); }
+.work-edit .studio-controls { display:contents; }
+.work-edit .studio-audio { flex:1 1 230px; padding-block:0; scrollbar-width:thin; }
+.work-edit .studio-bar > :deep(.capture) { flex-basis:100%; }
 </style>

@@ -53,7 +53,7 @@ const CHAPTERS = computed(() => [
       { title: t('检查器与高级工具'), desc: t('检查器改音高 / 力度 / 起点 / 长度；「更多」展开可拖动的高级工具浮层，里面有量化、移调、逻辑、宏与 CC 泳道。'), selector: '.ed-insp', route: '#/views?tab=edit' },
       { title: t('轨道颜色与名称'), desc: t('在检查器「轨道」页用色块区分轨道；点颜色按钮换色，点「自动」恢复。轨道名可直接编辑，保存后写入 MIDI。'), selector: '.insp-tab:nth-child(2)', route: '#/views?tab=edit' },
       { title: t('保存与自动保存'), desc: t('编辑器里 Ctrl+S 保存工程。直接编辑 MIDI 时可能写回原文件，可用 Ctrl+Shift+S 另行导出 MIDI。'), selector: '[data-guide="studio-bar"]', route: '#/views?tab=edit' },
-      { title: t('歌词：对齐与批量处理'), desc: t('导入 LRC、逐字拆分、拖时间轴对齐、批量替换，然后导出字幕或写回音符。'), selector: '.lyr-toolbar', route: '#/views?tab=edit&panel=lyrics' },
+      { title: t('歌词：对齐与批量处理'), desc: t('导入 LRC、逐字拆分、拖时间轴对齐、批量替换，然后导出字幕或写回音符。'), selector: '.ly-strip', fallback: '.lyr-toolbar', route: '#/views?tab=edit&panel=lyrics' },
       { title: t('分析：调性、和弦与密度'), desc: t('一首歌的调性、和弦、音高 / 力度 / 密度报告；用统计结果判断改写方向。'), selector: '.page', route: '#/views?tab=analyze' },
       { title: t('音 MAD 采样'), desc: t('选择已绑定素材的音频轨，拖选波形并切片。按字母键试听，点步进编排，另存 WAV 后自动加入新轨。'), selector: '[data-guide="arrange-sampler"]', fallback: '[data-guide="studio-bar"]', route: '#/views?tab=arrange' },
       { title: t('编排：时间线与片段'), desc: t('轨道 M / S、吸附、复制、右键菜单、标记与区间；片段内会画 MIDI 音符缩略。'), selector: '[data-guide=\'arrange-canvas\']', route: '#/views?tab=arrange' },

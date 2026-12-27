@@ -1122,7 +1122,8 @@ onBeforeUnmount(() => {
   grid-template-columns: 0 0 minmax(0,1fr);
   grid-template-rows: var(--topbar-h) minmax(0,1fr) 0;
 }
-.app-shell.work-mode :deep(:is(.primary-rail,.sidebar,.playerbar,.task-center)) { display:none; }
+.app-shell.work-mode > :is(.primary-rail,.sidebar,.playerbar),
+.app-shell.work-mode > .work-area :deep(.task-center) { display:none; }
 /* 全局 Web 弹窗（与 SideBar/ViewEdit 的 ed-modal 一致） */
 .ed-modal-mask { position: fixed; inset: 0; background: rgba(10,10,10,0.35); display: flex; align-items: center; justify-content: center; z-index: var(--z-modal); }
 .ed-modal { width: min(380px, 92vw); background: var(--canvas); border-radius: var(--r-lg); box-shadow: 0 24px 64px rgba(16,24,40,0.2); padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }

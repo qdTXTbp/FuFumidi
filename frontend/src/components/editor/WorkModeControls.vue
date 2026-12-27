@@ -9,6 +9,7 @@ import { createProjectSeek, workModeKey } from './work_mode.js';
 const app = useAppStore();
 const { active, toggle } = inject(workModeKey);
 const seek = createProjectSeek(app);
+const { ratio } = seek;
 const playing = computed(() => app.playing || app.studioPlaying);
 const elapsed = computed(() => fmtTime(seek.seconds.value));
 const modeLabel = computed(() => active.value ? t('退出工作模式') : t('工作模式'));
@@ -28,8 +29,8 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
         :title="t('停止')" :aria-label="t('停止')" @click="app.stopPlay()"><Icon name="stop" :size="14"/></button>
       <span class="work-time">{{ elapsed }}</span>
       <input type="range" data-work-seek :aria-label="t('播放进度')" :aria-valuetext="elapsed + ' / ' + app.totalStr"
-        min="0" max="1" step="0.0001" :value="seek.value.value" :disabled="!app.currentSong || !(app.totalSec > 0)"
-        :style="{ '--fill': (100 * seek.value.value) + '%' }" @pointerdown="seek.begin"
+        min="0" max="1" step="0.0001" :value="ratio" :disabled="!app.currentSong || !(app.totalSec > 0)"
+        :style="{ '--fill': (100 * ratio) + '%' }" @pointerdown="seek.begin"
         @input="seek.input($event.target.valueAsNumber)" @change="seek.finish" @pointerup="seek.finish"
         @blur="seek.cancel" @pointercancel="seek.cancel" @keydown.esc.stop="seek.cancel" />
       <span class="work-time">{{ app.totalStr }}</span>

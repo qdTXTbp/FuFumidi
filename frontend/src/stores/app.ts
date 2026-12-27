@@ -18,8 +18,24 @@ import { seekTarget } from '../core/transport_keys';
      既没必要也容易出怪问题（`instanceof`、方法接收者）。全仓库只有本文件用它们（grep 过）。 */
 let audioEl: HTMLAudioElement | null = null;
 let audioUrl = '';
+let audioSongId: string | null = null;
 let audioPlayRequest = 0;
 let selectionEpoch = 0;
+
+// Metadata can arrive after another song has been selected. Only the current
+// library audio element may update the shared transport, never editor previews.
+function syncAudioClock(state: {
+  isAudio: boolean; currentId: string | null; studioPlaying: boolean;
+  totalSec: number; curSec: number; progress: number;
+}) {
+  if (!audioEl || !audioUrl || audioEl.currentSrc !== audioUrl || !state.isAudio ||
+      state.currentId !== audioSongId || state.studioPlaying) return;
+  const duration = audioEl.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  state.totalSec = duration;
+  state.curSec = Math.max(0, Math.min(duration, audioEl.currentTime || 0));
+  state.progress = state.curSec / duration;
+}
 
 // Transport methods stay outside Pinia's serializable state.
 type ProjectPlayback = { owns: (id:string|null) => boolean; toggle: () => Promise<void>; stop: () => void };
@@ -987,6 +1003,10 @@ export const useAppStore = defineStore('app', {
       if (audioEl) return audioEl;
       const el = new Audio();
       el.preload = 'auto';
+      // Also update while paused, before playback, or when RAF is suspended.
+      const update = () => syncAudioClock(this);
+      el.onloadedmetadata = el.ondurationchange = update;
+      el.onseeked = el.onpause = el.ontimeupdate = update;
       try {
         const { ctx, synth } = ensureAudio();
         const src = ctx.createMediaElementSource(el);
@@ -1027,6 +1047,7 @@ export const useAppStore = defineStore('app', {
         el.pause();
         if (audioUrl) URL.revokeObjectURL(audioUrl);
         audioUrl = URL.createObjectURL(new Blob([bytes.slice().buffer]));
+        audioSongId = id;
         el.src = audioUrl;
         const sourceUrl = audioUrl;
         el.onended = () => {
@@ -1708,11 +1729,15 @@ export const useAppStore = defineStore('app', {
         const now = performance.now();
         if (this.playing && !document.hidden && now - last >= 33) {
           last = now;
-          const { player } = ensureAudio();
-          const s = this.currentSong && this.currentSong.song;
-          if (player && s) {
-            this.curSec = player.currentSec();
-            this.progress = s.totalTicks ? player.currentTick() / s.totalTicks : 0;
+          if (this.isAudio) {
+            syncAudioClock(this);
+          } else {
+            const { player } = ensureAudio();
+            const s = this.currentSong?.song;
+            if (player && s) {
+              this.curSec = player.currentSec();
+              this.progress = s.totalTicks ? player.currentTick() / s.totalTicks : 0;
+            }
           }
         }
         _raf = requestAnimationFrame(tick);

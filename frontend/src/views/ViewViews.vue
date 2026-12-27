@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, provide } from 'vue';
+import { ref, computed, watch, provide, inject } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { WORKSPACE_TABS as tabs } from '../core/workspace_tabs.js';
 import Icon from '../components/Icon.vue';
@@ -13,6 +13,8 @@ import { t } from '../core/i18n.js';
 import { useAppStore } from '../stores/app';
 import StudioBar from '../components/editor/StudioBar.vue';
 import WorkModeControls from '../components/editor/WorkModeControls.vue';
+import { workModeKey } from '../components/editor/work_mode.js';
+const { active:workModeActive } = inject(workModeKey);
 const studio = ref(null);
 const page = ref(null);
 provide('studioBar',studio);
@@ -45,7 +47,7 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 });
 </script>
 <template>
-  <div class="group-page studio-host">
+  <div class="group-page studio-host" :class="{ 'work-edit': workModeActive && tab === 'edit' }">
     <header class="studio-heading">
       <div class="group-tabs" v-slide-tabs>
         <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">

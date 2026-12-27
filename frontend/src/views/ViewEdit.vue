@@ -2703,24 +2703,24 @@ onBeforeUnmount(() => {
           <button class="et-btn" :class="{ active: viewMode === 'score' }" :title="t('乐谱编辑（可改 MIDI）：在五线谱上点选/拖动/插音符')" @click="setEditorView('score')"><Icon name="score" :size="14" />{{ t('乐谱') }}</button>
         </div>
         <span class="et-sep"></span>
-        <button class="et-btn" :title="t('撤销 Ctrl+Z')" @click="undo"><Icon name="undo" :size="14" />{{ t('撤销') }}</button>
-        <button class="et-btn" :title="t('重做 Ctrl+Y')" @click="redo"><Icon name="redo" :size="14" />{{ t('重做') }}</button>
-        <button class="et-btn danger" :title="t('删除 Del')" @click="del"><Icon name="trash" :size="14" />{{ t('删除') }}</button>
+        <button class="et-btn" :title="t('撤销 Ctrl+Z')" @click="undo"><Icon name="undo" :size="14" /><span class="et-caption">{{ t('撤销') }}</span></button>
+        <button class="et-btn" :title="t('重做 Ctrl+Y')" @click="redo"><Icon name="redo" :size="14" /><span class="et-caption">{{ t('重做') }}</span></button>
+        <button class="et-btn danger" :title="t('删除 Del')" @click="del"><Icon name="trash" :size="14" /><span class="et-caption">{{ t('删除') }}</span></button>
         <span class="et-sep"></span>
-        <button class="et-btn" :title="t('量化到吸附网格')" @click="quantize"><Icon name="quantize" :size="14" />{{ t('量化') }}</button>
+        <button class="et-btn" :title="t('量化到吸附网格')" @click="quantize"><Icon name="quantize" :size="14" /><span class="et-caption">{{ t('量化') }}</span></button>
         <!-- M2：参数化工具（拖动即预览）——放在量化旁边，因为它就是「量化」的泛化 -->
         <button class="et-btn" data-guide="edit-miditools" :title="t('参数化工具：移调/力度/时值/节奏/生成，拖动即预览，回车应用')"
-                @click="openMidiTools"><Icon name="sliders" :size="14" />{{ t('参数工具') }}</button>
+                @click="openMidiTools"><Icon name="sliders" :size="14" /><span class="et-caption">{{ t('参数工具') }}</span></button>
         <span class="et-sep"></span>
         <!-- 视图开关放主工具条：以前「全屏」藏在「更多」里，谁也没发现；
              这两个是「把音符区变大」的直接开关，必须一眼可见 -->
         <button class="et-btn" :class="{ active: !inspOpen }" :title="t('收起右侧检查器，把宽度让给音符视图')"
-                @click="inspOpen = !inspOpen"><Icon name="panel" :size="14" />{{ inspOpen ? t('收起检查器') : t('检查器') }}</button>
-        <button class="et-btn" :class="{ active: fullscreenOn }" :title="t('全屏编辑，最大化钢琴卷帘')" @click="toggleFullscreen"><Icon name="expand" :size="14" />{{ t('全屏') }}</button>
+                @click="inspOpen = !inspOpen"><Icon name="panel" :size="14" /><span class="et-caption">{{ inspOpen ? t('收起检查器') : t('检查器') }}</span></button>
+        <button class="et-btn" :class="{ active: fullscreenOn }" :title="t('全屏编辑，最大化钢琴卷帘')" @click="toggleFullscreen"><Icon name="expand" :size="14" /><span class="et-caption">{{ t('全屏') }}</span></button>
         <!-- M0 收尾（§6.4）：识谱校对底图 —— 原谱页图半透明垫在网格下，用新版工作台直接改音 -->
         <button class="et-btn" data-guide="edit-underlay-btn" :class="{ active: ulOpen }"
                 :title="t('把原谱页图半透明垫在网格下，对着谱面改音符')" @click="ulOpen = !ulOpen">
-          <Icon name="wallpaper" :size="14" />{{ t('谱面底图') }}
+          <Icon name="wallpaper" :size="14" /><span class="et-caption">{{ t('谱面底图') }}</span>
         </button>
         <span class="et-sep"></span>
         <button class="et-btn et-more" data-guide="edit-more" :class="{ active: advOpen }" @click="advOpen = !advOpen">
@@ -2860,7 +2860,7 @@ onBeforeUnmount(() => {
 
       <!-- 上下文任务条（M1）：选中音符后就地出现高频操作。
            以前这些散在「更多」面板的两屏高度里，选中后还要去展开面板才能改力度。 -->
-      <div class="card ed-taskbar">
+      <div class="card ed-taskbar" :class="{ 'ed-taskbar-empty': !sel.count && !recording }">
         <template v-if="sel.count">
           <span class="tb-badge" data-guide="sel-badge">{{ t('已选 ') }}{{ sel.count }}</span>
           <span class="et-label">{{ t('移调') }}</span>
@@ -4020,5 +4020,34 @@ onBeforeUnmount(() => {
 .track-color-chip:hover { transform:scale(1.12); }
 .track-color-reset { grid-column:span 8; height:22px; border:1px solid var(--hairline); border-radius:var(--r-sm); background:var(--canvas); color:var(--slate); font-size:var(--fs-xs); cursor:pointer; }
 .et-swatch { width:9px; height:9px; border-radius:var(--r-sm); flex:none; }
+
+/* Only the work-mode editor gets compact chrome. Keep the menu popovers
+   unclipped, and the selection actions below the roll so its origin does
+   not move under the pointer on the first note of a drag. */
+.work-edit .edit-view { padding:var(--sp-1) var(--sp-2) 0; }
+.work-edit .ed-menubar-card { padding-block:2px; margin-bottom:var(--sp-1); }
+.work-edit .ed-toolbar {
+  flex-wrap:nowrap; overflow:auto hidden; scrollbar-width:thin; scroll-padding-inline-end:72px;
+  padding:2px var(--sp-1); margin-bottom:var(--sp-1);
+}
+.work-edit .ed-toolbar > * { flex-shrink:0; }
+.work-edit .ed-toolbar .et-btn { padding-inline:clamp(4px, .45vw, 8px); }
+.work-edit .ed-toolbar .et-sep { margin-inline:2px; }
+.work-edit .ed-toolbar .et-more { order:0; z-index:1; margin-inline-start:auto; }
+.work-edit .ed-taskbar { display:flex; order:1; margin:var(--sp-1) 0 0; padding-block:2px; }
+.work-edit .ed-taskbar.ed-taskbar-empty { display:none; }
+.work-edit .ed-status { order:2; margin-top:var(--sp-1); }
+.work-edit .ed-nav { margin-bottom:var(--sp-1); }
+@media (max-width:1320px) {
+  /* Retain the text as the accessible name when the button is icon-only. */
+  .work-edit .ed-toolbar .et-caption {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+  .work-edit .ed-toolbar > .et-btn { min-width:28px; }
+  .work-edit .ed-status .st-tip { display:none; }
+}
+@media (max-width:1180px) {
+  .work-edit .ed-menubar-card :is(.ed-presets,.ed-title) { display:none; }
+}
 
 </style>
