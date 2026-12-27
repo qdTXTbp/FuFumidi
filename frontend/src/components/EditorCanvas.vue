@@ -103,7 +103,31 @@ function availH() {
   const el = wrap.value;
   const lanes = (props.ccEnabled ? CC_LANE_H : 0) + (props.ccEnabled && props.cc2Enabled ? CC_LANE_H : 0);
   const avail = (el ? el.clientHeight : 0) - lanes;
-  return avail > 180 ? Math.round(avail) : 420;
+  // A compact visible roll may be shorter than 180 px. Retain the last
+  // measured height only while the editor is hidden.
+  return avail > 0 ? Math.round(avail) : H.value;
+}
+
+function resizeRoll(height) {
+  if (height === H.value) return;
+  if (height < H.value && props.view !== 'score' && selection.size) {
+    // Reveal only the rows about to be clipped. Preserve horizontal position,
+    // zoom and unrelated selections the user already scrolled away from.
+    const width = wrap.value.clientWidth;
+    let low = 128, high = -1;
+    for (const n of selection) {
+      const y = midiToY(n.midi);
+      if (y < 0 || y >= H.value || tickToX(n.end) <= 0 || tickToX(n.start) >= width) continue;
+      low = Math.min(low, n.midi);
+      high = Math.max(high, n.midi);
+    }
+    if (high >= 0) {
+      const rows = Math.max(1, Math.floor(height / rowH.value));
+      viewTop.value = Math.min(viewTop.value, Math.max(high, low + rows - 1));
+    }
+  }
+  H.value = height;
+  markDirty();
 }
 
 function song() { return (currentSong.value && currentSong.value.song) || null; }
@@ -2198,8 +2222,7 @@ onMounted(async () => {
     };
     syncVisible();
     ro = new ResizeObserver(() => {
-      const n = availH();
-      if (n !== H.value) { H.value = n; markDirty(); }
+      resizeRoll(availH());
       syncVisible();
     });
     ro.observe(wrap.value);

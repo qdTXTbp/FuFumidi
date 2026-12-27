@@ -82,7 +82,7 @@ test('one real editor undo restores a multi-track selection and redo preserves t
 });
 
 test('two lines align four syllables once each, with no drift after tempo change and LRC/MIDI round trips', () => {
-  const {fmtTickTime}=handlers('views/ViewLyrics',['fmtTickTime'],{},'fmtTickTime');
+  const {fmtTickTime}=handlers('components/editor/LyricsLane',['fmtTickTime'],{},'fmtTickTime');
   const ticks=[7,487,973,1455];
   const track={notes:[...ticks.map(at=>note(at,60)),note(7,67)],events:[{tick:960,type:'tempo',us:333333}]};
   const song=buildSong({ticksPerBeat:1920,tracks:[track]});

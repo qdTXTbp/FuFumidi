@@ -86,7 +86,7 @@ async function save() {
 </script>
 
 <template>
-  <div v-if="song" class="wb-range" data-guide="workbench-range">
+  <div v-if="song" class="wb-range" :class="{inline:lyrics}" data-guide="workbench-range">
     <label>{{ t('旋律轨') }}
       <select class="select-input" :value="melody" @change="emit('update:melody', Number($event.target.value))">
         <option v-for="(tr, i) in tracks" :key="tr.uid || i" :value="i">{{ i + 1 }} · {{ tr.name || t('音轨') }}</option>
@@ -104,8 +104,8 @@ async function save() {
       <button class="btn sm ghost" @click="clear">{{ t('清除选区') }}</button>
     </template>
     <button class="btn sm" @click="app.setView(lyrics ? 'analyze' : 'lyrics')">{{ lyrics ? t('分析') : t('歌词') }}</button>
-    <button class="btn sm" @click="edit">{{ t('发送到编辑页') }}</button>
-    <button class="btn sm" @click="transfer" :disabled="singer.busy || target?.isDrum || !selected.length || (!!singer.studio && !linked)"
+    <button v-if="!lyrics" class="btn sm" @click="edit">{{ t('发送到编辑页') }}</button>
+    <button v-if="!lyrics" class="btn sm" @click="transfer" :disabled="singer.busy || target?.isDrum || !selected.length || (!!singer.studio && !linked)"
       :title="singer.studio && !linked ? t('请先在编辑页将当前曲目关联到工程。') : t('按原时间复制到新声部，和弦取最高音，重叠处缩短前音。')">
       {{ range ? t('选区送调教') : t('整轨送调教') }}
     </button>
@@ -117,6 +117,11 @@ async function save() {
 
 <style scoped>
 .wb-range { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; padding: var(--sp-2); margin-bottom: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); font-size: var(--fs-sm); flex: none; }
+.wb-range.inline { margin:0; background:none; border:0; padding:0; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin; }
+.wb-range.inline > * { flex:none; white-space:nowrap; }
+.wb-range.inline label { font-size:var(--fs-xs); }
+.wb-range.inline select { max-width:15ch; padding-block:3px; }
+.wb-range.inline > :last-child { margin-left:auto; }
 .wb-range label { display: inline-flex; gap: var(--sp-1); align-items: center; color: var(--steel); }
 .wb-range select { width: auto; max-width: 18ch; }
 </style>

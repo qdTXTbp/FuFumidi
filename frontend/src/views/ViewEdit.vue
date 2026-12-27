@@ -4,9 +4,11 @@ import { themeColor, trackColorOf, TRACK_COLOR_PRESETS } from '../core/palette.j
 import { GM_INSTRUMENTS, gmDisplayName } from '../core/gmInstruments.js';
 // 编辑视图：钢琴卷帘工作台（走带工具栏 + 左侧检查器 + 多车道舞台 + 状态栏）
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import EditorCanvas from '../components/EditorCanvas.vue';
 import RecordPanel from '../components/editor/RecordPanel.vue';
+import LyricsLane from '../components/editor/LyricsLane.vue';
 import { useAppStore } from '../stores/app';
 import { applyUiScale, saveUiScale, loadDisplayPrefs } from '../core/display.js';
 import { useWorkspace, SCALES } from '../stores/workspace';
@@ -21,7 +23,7 @@ import { ensureAudio } from '../audio.js';
 import { changeTrackOrder } from '../core/studio_tracks.js';
 import { useStudioMidiImport } from '../core/studio_midi_import.js';
 import { publishEditorSelection } from '../core/workbench_range.js';
-import { inject } from 'vue';
+import { inject, toRaw } from 'vue';
 import { makeMidiTrack } from '../core/studio_project.js';
 import { syncVocalClock } from '../core/studio_link.js';
 import { useSingerStore } from '../stores/singer';
@@ -219,6 +221,108 @@ const SNAPS = [
 ];
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
+
+// The lane mounts on demand. Hiding it preserves local text and timing edits.
+const route = useRoute();
+const router = useRouter();
+const editActive = ref(true);
+const lyricsButton = ref(null);
+const lyricsLane = ref(null);
+const lyricsMode = ref('idle');
+const lyricsExpanded = computed(() => lyricsMode.value === 'expanded');
+const lyricsOpen = computed(() => lyricsMode.value === 'lane' || lyricsExpanded.value);
+const lyricsActive = computed(() => editActive.value && lyricsOpen.value);
+const editRoot = ref(null);
+const LYRICS_MIN = 52, LYRICS_GRIP = 8;
+const LYRICS_PREF = 'fufumidi_lyrics_lane_height';
+function readLyricsHeight() {
+  try {
+    const value = Number(localStorage.getItem(LYRICS_PREF));
+    if (Number.isSafeInteger(value) && value >= LYRICS_MIN) return value;
+  } catch {}
+  return LYRICS_MIN;
+}
+const preferredLyricsHeight = ref(readLyricsHeight());
+const lyricsHeight = ref(preferredLyricsHeight.value);
+const paneHeight = ref(0);
+const maxLyricsHeight = computed(() => Math.max(LYRICS_MIN, Math.floor(paneHeight.value * .45) - LYRICS_GRIP));
+const laneHeight = computed(() => Math.min(lyricsHeight.value, maxLyricsHeight.value));
+const lyricsSlim = computed(() => !lyricsExpanded.value && laneHeight.value < 130);
+const resizingLyrics = ref(false);
+let lyricsResize, lyricsDrag;
+onMounted(() => {
+  if (typeof ResizeObserver === 'undefined') return;
+  lyricsResize = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.height > 0) paneHeight.value = entry.contentRect.height;
+  });
+  lyricsResize.observe(editRoot.value);
+});
+onBeforeUnmount(() => lyricsResize?.disconnect());
+function saveLyricsHeight(height) {
+  const px = clamp(Math.round(height), LYRICS_MIN, maxLyricsHeight.value);
+  preferredLyricsHeight.value = lyricsHeight.value = px;
+  try {
+    if (px === LYRICS_MIN) localStorage.removeItem(LYRICS_PREF);
+    else localStorage.setItem(LYRICS_PREF, String(px));
+  } catch {}
+}
+function enlargeLyrics() {
+  if (maxLyricsHeight.value < 176) lyricsMode.value = 'expanded';
+  else lyricsHeight.value = Math.min(maxLyricsHeight.value, Math.max(220, laneHeight.value));
+}
+function beginLyricsResize(e) {
+  if (e.button !== 0 || !e.isPrimary || lyricsDrag) return;
+  e.currentTarget.setPointerCapture(e.pointerId);
+  const el = editRoot.value;
+  lyricsDrag = { id: e.pointerId, y: e.clientY, height: laneHeight.value, previous: lyricsHeight.value,
+    scale: el.getBoundingClientRect().height / el.offsetHeight || 1 };
+  resizingLyrics.value = true;
+}
+function moveLyricsResize(e) {
+  const drag = lyricsDrag;
+  if (drag?.id !== e.pointerId) return;
+  const value = drag.height + Math.round((drag.y - e.clientY) / drag.scale);
+  lyricsHeight.value = clamp(value, LYRICS_MIN, maxLyricsHeight.value);
+}
+function finishLyricsResize(e) {
+  const drag = lyricsDrag;
+  if (drag?.id !== e.pointerId) return;
+  if (e.type === 'pointerup' && laneHeight.value !== drag.height) saveLyricsHeight(laneHeight.value);
+  else lyricsHeight.value = drag.previous;
+  resizingLyrics.value = false;
+  lyricsDrag = null;
+}
+function lyricsResizeKey(e) {
+  const step = e.shiftKey ? 32 : 8;
+  const positions = { Home: LYRICS_MIN, End: maxLyricsHeight.value,
+    ArrowUp: laneHeight.value + step, ArrowDown: laneHeight.value - step };
+  if (!Object.hasOwn(positions, e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  saveLyricsHeight(positions[e.key]);
+}
+const lyricsRequested = computed(() => route?.query.panel === 'lyrics' &&
+  (route.path === '/edit' || (route.path === '/views' && (route.query.tab || 'edit') === 'edit')));
+watch([lyricsRequested, editActive], ([requested, active]) => {
+  if (requested && active && !lyricsOpen.value) lyricsMode.value = 'lane';
+}, { immediate: true });
+onActivated(() => { editActive.value = true; });
+onDeactivated(() => { editActive.value = false; });
+function closeLyrics() {
+  lyricsMode.value = 'closed';
+  lyricsHeight.value = preferredLyricsHeight.value;
+  if (lyricsRequested.value) {
+    const query = { ...route.query };
+    delete query.panel;
+    void router.replace({ query, hash: route.hash });
+  }
+  nextTick(() => lyricsButton.value?.focus({ preventScroll: true }));
+}
+function toggleLyrics() {
+  advOpen.value = false;
+  if (lyricsOpen.value) closeLyrics();
+  else lyricsMode.value = 'lane';
+}
 
 // 速度取自曲目本身（state.tempo 是播放倍速，不是 BPM）
 const bpmText = computed(() => {
@@ -1279,11 +1383,9 @@ const macroCmd = ref('');
 const recording = ref(false);
 const recordLines = ref([]);
 
-// CC 事件列表 / 撤销历史 / 歌词编辑 / 帮助
+// CC 事件列表 / 撤销历史 / 帮助
 const ccListOpen = ref(false);
 const historyOpen = ref(false);
-const lyricOpen = ref(false);
-const lyricText = ref('');
 const helpOpen = ref(false);
 
 // 撤销历史快照
@@ -1659,30 +1761,13 @@ watch(trackIndex, () => {
 import MidiEvents750 from '../components/editor/MidiEvents750.vue';
 function openCCList() { ccListOpen.value = true; }
 
-/* ---- 歌词编辑（添加到选中音符） ---- */
-function openLyricEditor() {
-  const n = editor.value?.selCount();
-  if (!n) { toast(t('请先在钢琴卷帘中选择音符'), 'warn'); return; }
-  lyricText.value = '';
-  lyricOpen.value = true;
-}
-function addLyricToSel() {
-  const s = song.value, text = lyricText.value.trim();
-  if (!s || !text) { toast(t('请输入歌词'), 'warn'); return; }
-  const notes = editor.value?.selRef();
-  if (!notes?.length) return;
-  const selected = new Set(notes);
-  editor.value.pushStateForTrack(trackIndex.value, '歌词');
-  for (const tr of s.tracks) {
-    const matches = tr.notes.filter(n => selected.has(n));
-    if (!matches.length) continue;
-    tr.events ||= [];
-    for (const n of matches) tr.events.push({ tick: n.start, type: 'lyric', text });
-    tr.events.sort((a, b) => a.tick - b.tick);
-  }
-  editor.value.notifyExternalEdit();
-  lyricOpen.value = false;
-  toast(t('已为 ') + notes.length + t(' 个音符添加歌词'), 'ok');
+// The More menu shares the same selection, input and undo path as the lane.
+async function openLyricEditor() {
+  advOpen.value = false;
+  if (lyricsOpen.value) shareSelection();
+  else lyricsMode.value = 'lane';
+  await nextTick();
+  lyricsLane.value?.focusSelection();
 }
 
 /* ---- 音频对齐 ---- */
@@ -1834,8 +1919,6 @@ function startInspResize(e) {
 /* ---- 全屏编辑 ---- */
 function toggleFullscreen() {
   fullscreenOn.value = !fullscreenOn.value;
-  const el = document.querySelector('.edit-view');
-  if (el) el.classList.toggle('ed-fullscreen', fullscreenOn.value);
 }
 
 /* ---- 识谱校对底图（M0 收尾，§6.4）：原谱页图半透明垫在网格下面 ---- */
@@ -2274,8 +2357,21 @@ onMounted(async () => {
   window.addEventListener('beforeunload', onEditBeforeUnload);
 });
 function shareSelection() {
-  if (song.value && editor.value) publishEditorSelection(song.value,trackIndex.value,editor.value.selRef?.() || []);
+  if (!song.value || !editor.value) return;
+  const notes = editor.value.selRef?.() || [];
+  let index = trackIndex.value;
+  if (notes.length && multiEditOn.value) {
+    // A selection may contain only notes from an additional visible track.
+    const selected = new Set(notes.map(toRaw));
+    index = [index, ...editTracks.value].find(i =>
+      song.value.tracks[i]?.notes.some(n => selected.has(toRaw(n))));
+  }
+  publishEditorSelection(song.value, index, index == null ? [] : notes);
 }
+// Wait for the canvas to clear the old selection on track or song changes.
+watch([lyricsActive, patternVersion], ([active]) => {
+  if (active) shareSelection();
+}, { flush: 'post' });
 onDeactivated(() => { shareSelection(); void flushAutosave('deactivate'); });
 onBeforeUnmount(() => {
   shareSelection();
@@ -2335,6 +2431,7 @@ function miniClick(e) {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
+  if (!editActive.value || lyricsExpanded.value || e.defaultPrevented || e.target?.closest?.('.ed-lyrics')) return;
   if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key === 'z') { e.preventDefault(); undo(); return; }
@@ -2517,7 +2614,9 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- 密度三档（M9）：工作区里早就存着 density，但一直没有消费它 —— 现在真的改变控件高度与留白 -->
-  <div class="page edit-view" :class="'ed-density-' + (ws.layout.density || 'normal')">
+  <div ref="editRoot" class="page edit-view"
+       :class="['ed-density-' + (ws.layout.density || 'normal'), { 'ed-fullscreen': fullscreenOn, 'ed-with-lyrics': lyricsOpen }]">
+    <div v-show="!lyricsExpanded" class="ed-roll-pane">
     <div v-if="recoverInfo" class="card ed-recover-bar" data-guide="edit-recover">
       <Icon name="info" :size="14" />
       <span class="grow">
@@ -2532,6 +2631,10 @@ onBeforeUnmount(() => {
       <div class="empty-ic"><Icon name="edit" :size="34" /></div>
       <b>{{ t('还没有载入曲目') }}</b>
       <p>{{ t('从空白工程开始，或打开已有工程。') }}</p>
+      <button ref="lyricsButton" type="button" class="btn sm" :class="{ primary: lyricsOpen }"
+              :aria-expanded="lyricsOpen" data-guide="edit-lyrics" @click="toggleLyrics">
+        <Icon name="lyrics" :size="14" />{{ t('歌词') }}
+      </button>
     </div>
 
     <template v-else>
@@ -2570,6 +2673,10 @@ onBeforeUnmount(() => {
           <button class="et-btn" :class="{ active: recOpen }" data-guide="edit-record-btn" :disabled="recOpen && recordLocked"
                   :title="t('MIDI 键盘录音：设备输入 / 预备拍 / 量化 / 循环 take / 延迟校准')" @click="recOpen = !recOpen">
             <Icon name="record" :size="14" />{{ t('录音') }}
+          </button>
+          <button ref="lyricsButton" type="button" class="et-btn" :class="{ active: lyricsOpen }"
+                  :aria-expanded="lyricsOpen" data-guide="edit-lyrics" @click="toggleLyrics">
+            <Icon name="lyrics" :size="14" />{{ t('歌词') }}
           </button>
         </div>
         <span class="et-sep"></span>
@@ -3086,6 +3193,20 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
+    </div>
+    <section v-if="lyricsMode !== 'idle'" v-show="lyricsOpen" class="ed-lyrics" :class="{ expanded: lyricsExpanded }"
+             :style="{ height: lyricsExpanded ? 'auto' : laneHeight + LYRICS_GRIP + 'px' }" :aria-label="t('歌词')">
+      <div v-show="!lyricsExpanded" class="ed-lyrics-grip" :class="{ dragging: resizingLyrics }" role="separator"
+           tabindex="0" aria-orientation="horizontal" :aria-label="t('歌词轨高度')" :title="t('拖动调整歌词轨高度，双击还原')"
+           :aria-valuemin="LYRICS_MIN" :aria-valuemax="maxLyricsHeight" :aria-valuenow="laneHeight"
+           :style="{ height: LYRICS_GRIP + 'px' }"
+           @pointerdown="beginLyricsResize" @pointermove="moveLyricsResize" @pointerup="finishLyricsResize"
+           @pointercancel="finishLyricsResize" @lostpointercapture="finishLyricsResize"
+           @dblclick="saveLyricsHeight(LYRICS_MIN)" @keydown="lyricsResizeKey"></div>
+      <LyricsLane ref="lyricsLane" :slim="lyricsSlim" :expanded="lyricsExpanded" :active="lyricsActive"
+                  @enlarge="enlargeLyrics" @expand="lyricsMode = lyricsExpanded ? 'lane' : 'expanded'" @close="closeLyrics" />
+    </section>
+
     <!-- 参数化 MIDI 工具（M2）：拖动即预览 / Esc 还原 / 回车应用 -->
     <MidiToolPanel :open="midiToolOpen" :editor="editor" :ctx="toolCtx" :sel-count="sel.count"
                    :initial-tool="midiToolPreset" @close="onToolPanelClose" />
@@ -3388,21 +3509,6 @@ onBeforeUnmount(() => {
     </div>
     </Transition>
 
-    <!-- 歌词编辑弹窗 -->
-    <Transition name="ov">
-    <div v-if="lyricOpen" class="ed-modal-mask" v-focus-trap role="dialog" aria-modal="true"
-         :aria-label="t('添加歌词')" @click.self="lyricOpen = false" @keydown.esc="lyricOpen = false">
-      <div class="ed-modal">
-        <div class="ed-modal-head"><b>{{ t('添加歌词') }}</b><span class="muted small">{{ t('为选中的 ') }}{{ editor?.selCount() || 0 }}{{ t(' 个音符添加歌词') }}</span><button class="icon-btn" style="margin-left:auto" @click="lyricOpen = false"><Icon name="minus" :size="14" /></button></div>
-        <input v-model="lyricText" class="num-input" :placeholder="t('输入歌词（如：爱）')" :aria-label="t('输入歌词（如：爱）')" @keyup.enter="addLyricToSel" style="width:100%;padding:8px" />
-        <div class="ed-modal-foot">
-          <button class="btn sm" @click="lyricOpen = false">{{ t('取消') }}</button>
-          <button class="btn sm primary" @click="addLyricToSel">{{ t('添加') }}</button>
-        </div>
-      </div>
-    </div>
-    </Transition>
-
     <!-- 编辑说明弹窗 -->
     <Transition name="ov">
     <div v-if="helpOpen" class="ed-modal-mask" v-focus-trap role="dialog" aria-modal="true"
@@ -3507,6 +3613,48 @@ onBeforeUnmount(() => {
    而**交叉轴上的 auto 外边距会让 stretch 失效**，于是本页按 max-content 撑到 1233px、
    被外层裁掉；width:100% + margin:0 才是工作台页该有的行为（要铺满，不居中）。 */
 .edit-view { display: flex; flex-direction: column; height: 100%; overflow: auto; min-width: 0; width: 100%; max-width: none; margin: 0; padding: 12px var(--page-pad-x) 0; }
+.ed-roll-pane { display: contents; }
+.edit-view.ed-with-lyrics { overflow: hidden; }
+.ed-with-lyrics > .ed-roll-pane {
+  display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; min-width: 0;
+  overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  container: lyric-roll / size;
+}
+.ed-with-lyrics .empty { flex: 1; padding-block: var(--sp-3); gap: var(--sp-2); }
+.ed-lyrics { display: flex; flex-direction: column; flex: none; max-height: 45%; min-width: 0; overflow: hidden; }
+.ed-lyrics.expanded { flex: 1 1 0; max-height: none; }
+.ed-lyrics > :deep(.lyrics-view) { flex: 1 1 0; min-height: 0; min-width: 0; }
+.ed-lyrics-grip {
+  flex: none; display: grid; place-items: center; cursor: ns-resize; touch-action: none; user-select: none;
+  background: linear-gradient(var(--hairline), var(--hairline)) center / 100% 1px no-repeat;
+}
+.ed-lyrics-grip::after { content: ''; width: 48px; height: 3px; border-radius: var(--r-sm); background: var(--border-strong); }
+.ed-lyrics-grip:is(:hover, :focus-visible, .dragging)::after { background: var(--accent); }
+.ed-mini { min-width: 0; }
+/* Measure the roll itself: the sidebar, player and studio bar may all resize. */
+@container lyric-roll (max-width: 1180px) or (max-height: 440px) {
+  .ed-with-lyrics .ed-toolbar { flex-wrap: nowrap; overflow: auto hidden; scrollbar-width: thin; padding-block: 2px; }
+  .ed-with-lyrics .ed-toolbar > * { flex-shrink: 0; }
+  .ed-with-lyrics .ed-toolbar .et-more { order: -1; }
+  .ed-with-lyrics .ed-taskbar { padding-block: 2px; }
+  .ed-with-lyrics .tb-hint { overflow: hidden; text-overflow: ellipsis; }
+  .ed-with-lyrics .ed-main { min-height: 156px; }
+  .ed-with-lyrics .ed-menubar-card :deep(.mb-pop) { max-height: min(48vh, calc(100cqh - 60px)); }
+}
+@container lyric-roll (max-width: 1000px) {
+  .ed-with-lyrics .ed-presets, .ed-with-lyrics .ed-menubar-card > .st-btn { display: none; }
+}
+@container lyric-roll (max-width: 760px) {
+  .ed-with-lyrics .ed-title, .ed-with-lyrics .ed-menubar-card > .btn:not(.primary) { display: none; }
+  .ed-with-lyrics .ed-toolbar .et-group:has([data-guide="edit-lyrics"]) { order: -1; }
+}
+@container lyric-roll (max-height: 370px) {
+  .ed-with-lyrics .ed-taskbar, .ed-with-lyrics .ed-nav { display: none; }
+}
+@container lyric-roll (max-height: 270px) {
+  .ed-with-lyrics .ed-status { display: none; }
+  .ed-with-lyrics .ed-main { min-height: 116px; }
+}
 .ed-toolbar-wrap { position: relative; flex: none; }
 .ed-toolbar { padding: 5px 10px; display: flex; align-items: center; gap: 3px; flex-wrap: wrap; overflow-x: visible; row-gap: 3px; flex: none; margin-bottom: 8px; border-radius: var(--r-md); }
 .ed-view-switch { background: var(--surface-soft); border-radius: var(--r-md); padding: 2px; gap: 2px; }

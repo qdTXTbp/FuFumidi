@@ -1,12 +1,12 @@
 // Vue Router：视图哈希路由（Electron file:// 下使用 hash 历史）
 import { createRouter, createWebHashHistory, RouteRecordRaw } from 'vue-router';
-import { tabParent } from './core/workspace_tabs.js';
+import { tabParent, opensLyrics } from './core/workspace_tabs.js';
 
 const routes: RouteRecordRaw[] = [
   { path: '/', redirect: '/home' },
   { path: '/home', name: 'home', component: () => import('./views/ViewHome.vue') },
   { path: '/play', name: 'play', component: () => import('./views/ViewPlay.vue') },
-  { path: '/lyrics', name: 'lyrics', component: () => import('./views/ViewLyrics.vue') },
+  { path: '/lyrics', name: 'lyrics', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash }) },
   { path: '/edit', name: 'edit', component: () => import('./views/ViewEdit.vue') },
   { path: '/viz', name: 'viz', component: () => import('./views/ViewViz.vue') },
   { path: '/analyze', name: 'analyze', component: () => import('./views/ViewAnalyze.vue') },
@@ -49,7 +49,10 @@ export const router = createRouter({
 
 // 已迁移的页签仍保留曲目、声库分区等查询参数。
 router.beforeEach((to) => {
-  const parent = tabParent(to.path.slice(1), String(to.query.tab || ''));
+  const raw = to.path.slice(1);
+  const tab = String(to.query.tab || '');
+  if (opensLyrics(raw, tab)) return { path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash };
+  const parent = tabParent(raw, tab);
   const path = '/' + parent;
   if (path !== to.path) return { path, query: { ...to.query }, hash: to.hash };
   return true;

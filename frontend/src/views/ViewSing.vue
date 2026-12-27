@@ -22,6 +22,7 @@ import CurveCanvas from '../components/sing/CurveCanvas.vue';
 import { t } from '../core/i18n.js';
 import { recordExport } from '../core/export_history.js';
 import { takeProjectImport } from '../core/project_import_queue.js';
+import { takeLyricFocus } from '../core/lyrics_to_singer.js';
 import { fitMenu } from '../core/menu.js';
 import { canExtendLyric, singingMark, splitSingingMarks } from '../core/openutau_lyrics.js';
 import { ENGINES, LANGUAGES, makeNote, useSingerStore } from '../stores/singer';
@@ -431,6 +432,12 @@ function focusPhrase(beat: number, pitch: number, ms: number) {
   const el = pr.scrollEl;
   el.scrollLeft = Math.max(0, pr.xOf(beat) - el.clientWidth * .2);
   el.scrollTop = Math.max(0, pr.yOf(pitch) - el.clientHeight * .5);
+}
+function focusImportedLyrics() {
+  const note = takeLyricFocus(store.activeTrack);
+  if (note) void nextTick(() => {
+    if (store.selectedId === note.id) focusPhrase(note.startBeat,note.pitch,projectClock.value(note.startBeat)*1000);
+  });
 }
 function toggleSidebar(panel: 'voices' | 'details') {
   if (panel === 'details') detailOpen.value = true;
@@ -2130,6 +2137,7 @@ onMounted(() => {
      于是整页自相矛盾（左边有轨卡片、空态说"这条声部轨还是空的"、渲染按钮却说"先新建或选中一条轨道"）。
      选中它之后，"还不能渲染"的原因才会落到真正缺的那件事上（没音符 / 没选歌手）。 */
   if (!store.activeTrackId && store.tracks.length) store.selectTrack(store.tracks[0].id);
+  focusImportedLyrics();
   /* 验收桥（M8d 前置）：生产包里拿不到组件实例，所以像音乐编辑器那样留一个显式开关
      （localStorage.fufumidi_debug = '1'），把卷帘实例与 store 挂到 window 供 CDP 验收使用。
      正常用户不会命中这条分支。 */
@@ -2159,6 +2167,7 @@ onMounted(() => {
   void consumeProjectImport();
 });
 onActivated(() => {
+  focusImportedLyrics();
   void store.loadBanks();
   void consumeProjectImport();
   syncRenderEnvFromLocal();

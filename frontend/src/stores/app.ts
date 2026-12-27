@@ -79,10 +79,10 @@ import { VOCAL_TABS } from '../core/workspace_tabs.js';
 export const VIEWS = [
   { id: 'home', label: '首页', ic: 'home', hint: '继续上次的工作、最近项目与系统状态' },
   { id: 'music', label: '音乐', ic: 'music', hint: '曲库、歌单、播放、可视化与乐谱' },
-  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 歌词 / 分析 / 编排 / 调教 / 翻唱' },
+  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 分析 / 编排 / 调教 / 翻唱 / 台词合成' },
   { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 渲染 / 识谱 / 格式转换' },
   { id: 'resources', label: '资源', ic: 'box', hint: '模型、音色、声库、插件、识谱引擎与诊断' },
-  // 保留 Ctrl+6、Ctrl+7 的顺序。两个歌声页都在工作台中打开。
+  // 保留 Ctrl+6、Ctrl+7 的顺序。歌声与台词页都在工作台中打开。
   ...VOCAL_TABS,
   // 插件中心：官方插件平台的应用内入口（下载后由主进程解压安装并立即启用）
   { id: 'plugins', label: '插件中心', ic: 'extension', hint: '扩展功能：下载后由主进程安装并立即启用' },
@@ -1691,7 +1691,7 @@ export const useAppStore = defineStore('app', {
     },
     syncHash(tab = '', singTab = '') {
       if (typeof location === 'undefined') return;
-      const target = '#/' + this.view + (tab ? '?tab=' + encodeURIComponent(tab) : '')
+      const target = '#/' + this.view + (tab === 'lyrics' ? '?tab=edit&panel=lyrics' : tab ? '?tab=' + encodeURIComponent(tab) : '')
         + (singTab ? '&singTab=' + encodeURIComponent(singTab) : '');
       if (location.hash !== target) {
         try { location.hash = target; } catch (e) {}
