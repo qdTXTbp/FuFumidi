@@ -36,7 +36,33 @@ function aiso(style, size, digest) {
       source: AISO, license: 'MIT', terms: 'https://note.com/aisoiikei_turuno/n/n262c358700a5' });
 }
 
-const packs = [
+// No model bytes, demo recordings or training data ship with the app. Only
+// paired files at reviewed upstream revisions are eligible for this channel.
+function roleVoices(group) {
+  const source = RELEASE + group.repo;
+  const author = group.repo.split('/')[0];
+  const page = source + '/blob/' + group.revision + '/';
+  const policy = {
+    Moear: { license:'作者说明 · 未声明许可', terms:page+'README.md', credit:author },
+    mrmocciai: { license:'MIT', terms:page+'LICENSE', credit:'Mocci24 · HirumiM' },
+    Cinnamomo: { license:'CC BY-NC-SA 4.0', terms:'https://creativecommons.org/licenses/by-nc-sa/4.0/', credit:author },
+    Richopera: { license:'Richopera v2.0 · 个人非商用 · 署名', terms:page+'LICENSE.md',
+      credit:'Character voice actor: '+group.actor+' · Voice model trained by: Richopera' },
+  }[author];
+  if (!policy) throw new Error('未知的翻唱音色来源');
+  function component(path, part) {
+    const url = source + '/resolve/' + group.revision + '/' + part.file.split('/').map(encodeURIComponent).join('/');
+    return { path, url, size:part.size, sha256:part.sha256 };
+  }
+  return group.voices.map(({id,character,family,lang,model,index}) => ({
+    id, name:character + ' · ' + family, character, family, lang, author, source, ...policy,
+    termsRequired:true, revision:group.revision, kind:'voice', version:'v2', f0:true, hasIndex:true,
+    sr:author === 'Cinnamomo' ? 48000 : 40000,
+    components:[component('voice.pth',model),component('voice.index',index)],
+  }));
+}
+
+const standard = [
   resource('rvc-hubert', 'HuBERT · RVC', [
     ['hubert_base/pytorch_model.bin', 189206711, 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5'],
     ['hubert_base/preprocessor_config.json', 225, '7c1976a680fb7acc757cd36fb08eef878fa36c70b4c9d2d595df9c608bbbbf0e'],
@@ -52,7 +78,10 @@ const packs = [
   aiso('SARASARA', 55074757, 'ff8c3058dc6ef17f46bd178190cd38fdf46fc06f1d47c12fae55a0cc54398a4e'),
   aiso('SITTORI', 55074309, '7696d020ced92d9d5502ca40943ee7d35120988a92b70909fa099fc4e24a8477'),
   aiso('SYAKITTO', 55074757, '569257d45848dada4ba604dfb9a60496d3043eb112e82c81d71eb37be942be50'),
-].map(spec => ({ ...spec, size: spec.components.reduce((n, part) => n + part.size, 0) }));
+];
+const mirrored = new Set(standard.flatMap(spec => spec.components.map(part => part.url)));
+const packs = [...standard, ...require('./rvc-voices.json').flatMap(roleVoices)]
+  .map(spec => ({ ...spec, size: spec.components.reduce((n, part) => n + part.size, 0) }));
 
 function allowedPage(url) {
   return typeof url === 'string' && (url === COMMUNITY || packs.some(s => s.source === url || s.terms === url));
@@ -60,13 +89,19 @@ function allowedPage(url) {
 
 // Same immutable revision, size and SHA-256 on both transports.
 function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwned, activate,
-  find, broadcast, FastDL = require('./fast-download')({ net, fs, path }),
+  find, list, broadcast, FastDL = require('./fast-download')({ net, fs, path }),
   manager = require('./download-registry') }) {
   const { inspect, download } = require('./model-packs').installTools({ fs, sha256File, FastDL: {
     checkDiskSpace: FastDL.checkDiskSpace,
-    downloadMany: (jobs, options) => FastDL.downloadMany(jobs.map(job => ({
-      ...job, urls: [job.urls[0].replace(RELEASE, 'https://hf-mirror.com/'), ...job.urls],
-    })), { ...options, hostRank: ['hf-mirror.com', 'huggingface.co'] }),
+    downloadMany: (jobs, options) => {
+      // Community voices must be fetched by the user directly from the
+      // publisher. No mirror fallback, including on cancellation or retry.
+      if (!jobs.every(job => mirrored.has(job.urls[0])))
+        return FastDL.downloadMany(jobs, { ...options, hostRank:['huggingface.co'] });
+      return FastDL.downloadMany(jobs.map(job => ({
+        ...job, urls: [job.urls[0].replace(RELEASE, 'https://hf-mirror.com/'), ...job.urls],
+      })), { ...options, hostRank: ['hf-mirror.com', 'huggingface.co'] });
+    },
   } });
   const running = new Map();
   const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
@@ -78,14 +113,14 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
     const dir = location(spec, root);
     return spec.kind === 'voice' ? dir : path.join(dir, spec.id === 'rvc-hubert' ? 'hubert_base' : 'rmvpe.pt');
   }
-  async function state(spec, root) {
+  async function state(spec, root, installed) {
     const dir = location(spec, root);
     const dest = target(spec, root);
     const exists = stat(dir);
     if (exists && (!exists.isDirectory() || !managedDir(dir))) return 'occupied';
     if (spec.kind === 'asset' && stat(path.join(dir, 'model.json'))) return 'occupied';
     if (spec.kind === 'voice') {
-      const model = find(spec.id);
+      const model = installed ? installed.get(spec.id) : find(spec.id);
       if (model && (model.external || model.catalogId !== spec.id || model.dir !== dir)) return 'occupied';
       if (exists && (!model || !model.ready)) return 'occupied';
     }
@@ -96,10 +131,13 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
   }
   async function status() {
     const root = registryRoot();
+    // A status refresh must enumerate the local registry once, not once
+    // for each available voice and every external file reference.
+    const voices = list && new Map(list().map(row => [row.id,row]));
     const items = [];
     for (const spec of packs) {
       const { components, ...details } = spec;
-      const installed = await state(spec, root);
+      const installed = await state(spec, root, voices);
       items.push({ ...details, state: installed, progress: running.get(spec.id)?.progress });
     }
     return { ok: true, items };
@@ -115,6 +153,7 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
     const spec = packs.find(p => p.id === id);
     if (!spec) return { ok: false, error: '未知的翻唱资源' };
     if (spec.researchOnly && termsAccepted !== true) return { ok: false, error: '请先确认上游研究用途条款' };
+    if (spec.termsRequired && termsAccepted !== true) return { ok:false, error:'请先确认使用条款并信任该来源的权重和索引' };
     if (running.has(id)) return { ok: false, active: true, error: '正在下载' };
     const task = manager.start({ domain: 'model', key: id, title: spec.name });
     const job = { task };
@@ -171,7 +210,15 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
       broadcast({ id, total: spec.size, percent: done ? 100 : 0, done: true, ...result });
     }
   }
-  return { status, install, cancel };
+  async function verifyVoice(model) {
+    const spec = packs.find(p => p.kind === 'voice' && p.id === model.catalogId);
+    if (!spec) return true;
+    if (model.dir !== location(spec, registryRoot()) || !(await inspect(spec, model.dir)).exists) return false;
+    const current = find(model.id);
+    return !!current && !current.invalidDownload && current.dir === model.dir &&
+      current.catalogId === model.catalogId && current.importedAt === model.importedAt;
+  }
+  return { status, install, cancel, verifyVoice };
 }
 
 module.exports = { createDownloads, allowedPage, packs, COMMUNITY };

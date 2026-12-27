@@ -333,6 +333,43 @@ def _separate_cached(a, outdir, voc, inst, log):
         return ('已分离（%s）' % device if device else '已分离'), device
 
 
+def _verify_download(model_id, folder, manifest, digests):
+    """Check the actual loader inputs before either a cache hit or inference.
+
+    The app supplies the selected release's pins. Local imports have none.
+    The CLI can also re-check managed downloads against their install record.
+    """
+    raw = os.environ.get('FUFUMIDI_RVC_PINS')
+    expected = json.loads(raw).get(model_id) if raw else None
+    if expected is None and (raw or not manifest.get('catalogId') or manifest.get('source') != 'files'):
+        return
+    error = '音色「%s」权重或索引缺失、已更改，请移除该音色后重新下载' % model_id
+    files = manifest.get('files') or {}
+    model, index = files.get('model'), files.get('index') or ''
+    if (manifest.get('id') != model_id or manifest.get('catalogId') != model_id
+            or manifest.get('source') != 'files' or os.path.islink(folder)
+            or not model or os.path.basename(model) != model or os.path.basename(index) != index):
+        raise RuntimeError(error)
+    recorded = {model: manifest.get('sha256')}
+    if index:
+        recorded[index] = manifest.get('indexSha256')
+    if expected is not None and expected != recorded:
+        raise RuntimeError(error)
+    try:
+        # The RVC loader searches by extension. Refuse shadow files as well as
+        # replacement symlinks, even when the expected pair is still present.
+        with os.scandir(folder) as entries:
+            for item in entries:
+                if (not item.is_file(follow_symlinks=False) or
+                        (item.name.lower().endswith(('.pth', '.pt', '.index')) and item.name not in recorded)):
+                    raise RuntimeError(error)
+        for name, digest in recorded.items():
+            if _job_digest(os.path.join(folder, name), digests) != digest:
+                raise RuntimeError(error)
+    except OSError as exc:
+        raise RuntimeError(error) from exc
+
+
 def resolve_rvc_model(model_id):
     """模型 id → (模型目录, 清单)。
 
@@ -375,13 +412,14 @@ def do_rvc(voc, outdir, model_id, device='auto', log=print, resume=True, params=
     """
     p = params or {}
     model_dir, manifest = resolve_rvc_model(model_id)
+    digests = {} if job_cache is None else job_cache
+    _verify_download(model_id, model_dir, manifest, digests)
     sdir = os.path.join(outdir, 'rvc')
     os.makedirs(sdir, exist_ok=True)
     dry = os.path.join(sdir, 'dry.wav')
     meta = os.path.join(sdir, 'dry.meta.json')
     from rvc.resources import resources
     encoder, pitch = resources(model_dir)
-    digests = {} if job_cache is None else job_cache
     voice_sig = _model_sig(model_dir, digests)
     encoder_sig = _model_sig(encoder, digests)
     pitch_file = pitch / 'rmvpe.pt'

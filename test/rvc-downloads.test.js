@@ -128,6 +128,183 @@ test('RVC dependencies go to the engine paths, voices activate atomically and ca
   assert.equal((await item('rvc-hubert')).state, 'ready');
 });
 
+test('community voices only reference the reviewed, matching model/index pair', () => {
+  const {repos} = require('../scripts/build-rvc-voices.cjs');
+  const roles = packs.filter(p => p.termsRequired);
+  assert.equal(roles.length,111);
+  assert.deepEqual(roles.reduce((n,p) => {n[p.author] = (n[p.author] || 0)+1;return n;},{}),
+    { Moear:50, Cinnamomo:9, Richopera:4, mrmocciai:48 });
+  const urls = new Set();
+  for (const spec of roles) {
+    const repo = new URL(spec.source).pathname.slice(1);
+    assert.equal(repos[repo],spec.revision);
+    assert.ok(spec.character && spec.family && spec.lang && spec.credit && spec.terms);
+    assert.ok(spec.hasIndex && spec.f0 && spec.version === 'v2');
+    assert.match(spec.id,/^[a-z0-9-]{1,100}$/);
+    assert.deepEqual(spec.components.map(p=>p.path),['voice.pth','voice.index']);
+    const [model,index] = spec.components.map(part => {
+      const url = new URL(part.url);
+      assert.equal(url.origin,'https://huggingface.co');
+      assert.ok(part.url.startsWith(spec.source+'/resolve/'+spec.revision+'/'));
+      assert.ok(Number.isSafeInteger(part.size) && part.size > 0);
+      assert.ok(!urls.has(part.url));
+      urls.add(part.url);
+      return decodeURIComponent(url.pathname.split('/').pop());
+    });
+    if (spec.author === 'Moear') {
+      assert.equal(model,spec.character+'.pth');
+      assert.equal(index,spec.character+'.index');
+      assert.match(spec.license,/未声明许可/);
+    } else if (spec.author === 'Cinnamomo') {
+      assert.match(model,/_e\d+_s\d+\.pth$/);
+      assert.equal(index,model.split('_')[0]+'_pitch.index');
+      assert.equal(spec.license,'CC BY-NC-SA 4.0');
+    } else if (spec.author === 'mrmocciai') {
+      const stem = model.replace(/\.pth$/,'');
+      assert.match(index,/^added_IVF\d+_Flat_nprobe_1_.+_v2\.index$/);
+      assert.equal(new URL(spec.components[1].url).pathname.split('/').at(-2),
+        stem==='candez' ? 'candez-v2' : stem);
+      assert.equal(spec.license,'MIT');
+      assert.ok(!['kaveh_v2','raiden-v2','mualani-jp','xianyun-jp'].includes(stem));
+    } else {
+      assert.match(model,/_200e_\d+s\.pth$/);
+      assert.equal(index,model.split('_')[0]+'.index');
+      assert.match(spec.terms,/\/LICENSE\.md$/);
+      assert.match(spec.credit,/Character voice actor:.+Voice model trained by: Richopera/);
+    }
+  }
+});
+
+test('role installs require explicit consent, go straight to the publisher and do not run models', async t => {
+  const {run,root,item,transfers,pages} = fixture(t);
+  for (const role of ['大凤','Lisa','弗洛洛','芙宁娜']) {
+    const spec = packs.find(s => s.character === role);
+    const {id} = spec;
+    for (const answer of [false,undefined,1,'true',{}]) assert.equal((await run('download',id,answer)).ok,false);
+    assert.deepEqual(transfers,[]);
+    assert.ok((await run('openCatalogPage',spec.terms)).ok);
+    assert.equal(pages.at(-1),spec.terms);
+    assert.equal((await run('openCatalogPage',spec.components[0].url)).ok,false);
+    const row = await item(id);
+    assert.ok(row.termsRequired && row.hasIndex && !row.components);
+    assert.ok((await run('download',id,true)).ok);
+    assert.deepEqual(transfers.sort(),spec.components.map(p=>p.url).sort());
+    transfers.length = 0;
+    const model = (await run('list')).models.find(m=>m.id===id);
+    assert.ok(model.ready && !model.external && model.defaults.indexRate > 0);
+    assert.equal(model.license,spec.license);
+    assert.equal(model.termsUrl,spec.terms);
+    assert.equal(model.credit,spec.credit);
+    assert.equal(model.revision,spec.revision);
+    assert.ok(Date.parse(model.termsAcceptedAt));
+    assert.deepEqual(fs.readdirSync(path.join(root,id)).sort(),['model.json','voice.index','voice.pth']);
+    assert.equal(digest(fs.readFileSync(path.join(model.dir, model.files.model))), model.sha256);
+    assert.equal(digest(fs.readFileSync(path.join(model.dir, model.files.index))), model.indexSha256);
+    assert.equal((await item(id)).state,'ready');
+    assert.equal((await run('remove',id)).removedPhysical,true);
+  }
+});
+
+test('a bad paired index never activates a partial role; retry keeps only validated files', async t => {
+  const {run,root,item,payloads,transfers} = fixture(t);
+  const spec = packs.find(s=>s.id==='richopera-denia');
+  const index = spec.components[1];
+  const expected = payloads.get(index.url);
+  payloads.set(index.url,Buffer.alloc(index.size));
+  const failed = await run('download',spec.id,true);
+  assert.equal(failed.ok,false);
+  assert.match(failed.error,/校验失败.*voice\.index/);
+  assert.deepEqual(fs.readdirSync(root),[]);
+  assert.deepEqual((await run('list')).models,[]);
+  payloads.set(index.url,expected);
+  assert.ok((await run('download',spec.id,true)).ok);
+  assert.equal((await item(spec.id)).state,'ready');
+  assert.ok(transfers.every(url=>url.startsWith(spec.source+'/resolve/')));
+});
+
+test('only selected application downloads pass pinned pairs to cover; probe refuses damaged files', async t => {
+  const { downloadPins, noteLabel } = require('../main/rvc');
+  const {run,root,item,folder,payloads} = fixture(t);
+  const spec = packs.find(s => s.character === '芙宁娜');
+  const {id} = spec;
+  assert.ok((await run('download', id, true)).ok);
+  const dir = path.join(root, id);
+  const file = path.join(dir, 'model.json');
+  const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const [weights, index] = spec.components;
+  const local = path.join(dir, index.path);
+  assert.deepEqual(downloadPins(['other']), {});
+  assert.deepEqual(downloadPins([id,id]), { [id]:{ 'voice.pth':weights.sha256, 'voice.index':index.sha256 } });
+  async function blocked() {
+    const row = (await run('list')).models.find(s => s.id === id);
+    assert.ok(row.invalidDownload && !row.ready);
+    assert.match(noteLabel(row), /重新下载/);
+    assert.throws(() => downloadPins([id]), /索引.*重新下载/);
+    assert.equal((await item(id)).state, 'occupied');
+    assert.match((await run('probe', id)).error, /重新下载/);
+  }
+  for (const patch of [{indexSha256:m.sha256}, {sha256:m.indexSha256}, {revision:'other'},
+      {files:{model:'voice.pth',index:'../voice.index'}}, {termsAcceptedAt:''}]) {
+    fs.writeFileSync(file, JSON.stringify({...m,...patch}));
+    await blocked();
+  }
+  fs.writeFileSync(file, JSON.stringify(m));
+  const shadow = path.join(dir, '0000.index');
+  fs.renameSync(local, shadow);
+  await blocked();
+  fs.copyFileSync(shadow, local);
+  await blocked();
+  fs.rmSync(shadow);
+  fs.writeFileSync(local, Buffer.alloc(index.size));
+  assert.match((await run('probe', id)).error, /重新下载/);
+  assert.equal((await item(id)).state, 'occupied');
+  fs.writeFileSync(local,payloads.get(index.url));
+  assert.equal((await item(id)).state, 'ready');
+  assert.ok((await run('remove', id)).ok);
+  assert.deepEqual(downloadPins([id]), {});
+  assert.match((await run('probe', id)).error, /不存在/);
+  const mine = path.join(folder,'local');
+  fs.mkdirSync(mine);
+  fs.writeFileSync(path.join(mine,'own.pth'),'own');
+  fs.writeFileSync(path.join(mine,'own.index'),'local');
+  const imported = await run('importFolder', mine, { id });
+  assert.ok(imported.ok && imported.model.id === id);
+  assert.deepEqual(downloadPins([id]), {});
+  assert.ok((await run('list')).models[0].ready);
+});
+
+test('cover IPC pins only in-range leads and harmonies; damaged downloads never start a worker', async t => {
+  const { registerCoverIpc } = require('../main/cover');
+  const {run,root,folder} = fixture(t);
+  const roles = packs.filter(p=>p.termsRequired).slice(0,3);
+  for (const {id} of roles) assert.ok((await run('download', id, true)).ok);
+  const [a,b,c] = roles.map(p=>p.id);
+  const routes = new Map();
+  const spawned = [];
+  registerCoverIpc({
+    ipcMain:{handle:(route,fn)=>routes.set(route,fn)}, path, fs,
+    BrowserWindow:{fromWebContents:()=>null}, engineEnv:()=>({}),
+    spawnEngine(args,opts) { spawned.push(opts); return {}; },
+  });
+  const audio = path.join(folder,'fixture.wav');
+  fs.writeFileSync(audio, 'fixture');
+  const start = extra => routes.get('cover:run')({}, {
+    audio, outdir:folder, singer:{id:c}, previewStart:0, previewSeconds:5, ...extra,
+  });
+  fs.rmSync(path.join(root,c,'voice.index'));
+  const segments = [{start:0,end:5,model:a,harmony:b,transpose:0},
+    {start:5,end:10,model:c,transpose:0}];
+  assert.ok((await start({segments})).ok);
+  const expected = Object.fromEntries(roles.slice(0,2).map(p => [
+    p.id,Object.fromEntries(p.components.map(part=>[part.path,part.sha256])),
+  ]));
+  assert.deepEqual(JSON.parse(spawned[0].env.FUFUMIDI_RVC_PINS),expected);
+  spawned[0].onDone(1,{err:'end of stub'});
+  assert.match((await start({segments,previewStart:5})).error,/重新下载/);
+  assert.match((await start({})).error,/重新下载/);
+  assert.equal(spawned.length,1);
+});
+
 test('RVC cancellation and invalid hashes leave no active or partial model, retry succeeds', async t => {
   const { run, item, root, webContents, payloads, events } = fixture(t);
   const id = 'vctk-all-f-harvest';

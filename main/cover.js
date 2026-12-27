@@ -230,6 +230,13 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
         return { ok: true, id };
       }
       task?.progress(0, '准备推理');
+      if (!separate) {
+        const ids = o.segments ? o.segments
+          .filter(r => o.previewStart === undefined ||
+            (r.end > o.previewStart && r.start < o.previewStart + (o.previewSeconds ?? 15)))
+          .flatMap(r => [r.model, r.harmony]) : [singer.id];
+        env.FUFUMIDI_RVC_PINS = JSON.stringify(RVC.downloadPins(ids));
+      }
       job.child = spawnEngine(args, {
         script: 'engine_cover.py',
         timeoutMs: 6 * 60 * 60 * 1000,

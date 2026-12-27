@@ -133,10 +133,34 @@ function writeRegistry(file, data) {
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }
+// The Python loader discovers files by extension. A second .index or .pth
+// could shadow a pinned pair even if the two expected files still hash OK.
+// Keep listing cheap: verify metadata here, bytes at probe and conversion.
+const INVALID_DOWNLOAD = '音色权重或索引缺失、已更改，请移除该音色后重新下载';
+function matchesDownload(m, dir, spec) {
+  const [model, index] = spec.components;
+  if (m.source !== 'files' || m.id !== spec.id || m.catalogId !== spec.id ||
+      path.basename(dir) !== spec.id || m.engine !== 'rvc' ||
+      m.files?.model !== model.path || m.sha256 !== model.sha256 ||
+      (m.files.index || '') !== (index?.path || '') || m.indexSha256 !== index?.sha256 ||
+      (spec.termsRequired && (m.revision !== spec.revision || !Date.parse(m.termsAcceptedAt)))) return false;
+  try {
+    const expected = new Set(spec.components.map(p => p.path));
+    if (fs.readdirSync(dir, { withFileTypes:true }).some(file =>
+      !file.isFile() || (/\.(?:pth|pt|index)$/i.test(file.name) && !expected.has(file.name)))) return false;
+    return spec.components.every(p => {
+      const st = entry(path.join(dir, p.path));
+      return st?.isFile() && st.size === p.size;
+    });
+  } catch { return false; }
+}
 function row(m, dir, external) {
-  const st = fileState({ ...m, dir });
-  return { ...m, dir, external, size: st.size, missing: st.missing,
-    ready: !st.missing.length && !!m.engine && !m.invalidWeights };
+  const spec = !external && m.catalogId && RvcPacks.packs.find(s => s.kind === 'voice' && s.id === m.catalogId);
+  const invalidDownload = !!spec && !matchesDownload(m, dir, spec);
+  const files = spec ? { model:spec.components[0].path, index:spec.components[1]?.path || '' } : m.files;
+  const st = fileState({ files, dir });
+  return { ...m, dir, external, size: st.size, missing: st.missing, invalidDownload,
+    ready: !st.missing.length && !!m.engine && !m.invalidWeights && !invalidDownload };
 }
 
 /* ---------------- 列出 ---------------- */
@@ -169,6 +193,24 @@ function find(id) {
   return list().find((m) => m.id === id) || null;
 }
 
+// Hand the worker the application's pinned hashes, never values supplied by
+// the renderer or mutable local metadata. No model bytes on the UI thread.
+function downloadPins(ids) {
+  const selected = new Set(ids);
+  const pins = {};
+  for (const spec of RvcPacks.packs) {
+    if (spec.kind !== 'voice' || !selected.has(spec.id)) continue;
+    const dir = path.join(registryRoot(), spec.id);
+    const file = path.join(dir, 'model.json');
+    if (!managedDir(dir) || !entry(file)?.isFile()) continue;
+    const m = readJson(file);
+    if (!m?.catalogId) continue; // Independently imported voice with the same name.
+    if (!matchesDownload(m, dir, spec)) throw new Error(spec.name + ' · ' + INVALID_DOWNLOAD);
+    pins[spec.id] = Object.fromEntries(spec.components.map(p => [p.path, p.sha256]));
+  }
+  return pins;
+}
+
 /* ---------------- 导入 ---------------- */
 function slug(s) {
   const base = String(s || '').trim().replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, '_').slice(0, 60).replace(/[. ]+$/, '');
@@ -186,7 +228,7 @@ function uniqueId(base) {
 
 function saveModel(model) {
   const root = registryRoot(true);
-  const { external, ready, size, missing, ...m } = model;
+  const { external, ready, size, missing, invalidDownload, ...m } = model;
   if (external || m.source === 'folder') {
     const idx = readIndex();
     idx.models[m.id] = m;
@@ -425,6 +467,7 @@ function useLabel(m) {
   return bits.join(' / ') || '翻唱音色（导入）';
 }
 function noteLabel(m) {
+  if (m.invalidDownload) return INVALID_DOWNLOAD;
   if (m.invalidWeights) return '权重校验失败，请更换模型文件后重新校正。';
   if (!m.ready) return m.missing && m.missing.length ? ('缺文件：' + m.missing.join('、')) : '引擎未识别';
   if (m.engine === 'ddsp') return 'DDSP-SVC 尚未支持（.sf_pkg 是 SVC-Fusion 专用封装）';
@@ -434,14 +477,20 @@ function noteLabel(m) {
 /* ---------------- IPC ---------------- */
 function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, shell, spawnEngine, engineEnv, net, sha256File }) {
   const downloads = RvcPacks.createDownloads({
-    net, sha256File, registryRoot, managedDir, discardOwned, find,
+    net, sha256File, registryRoot, managedDir, discardOwned, find, list,
     activate(spec, stage, dest) {
-      const [part] = spec.components;
+      const [part, index] = spec.components;
+      const now = new Date().toISOString();
+      // Activation is strictly a manifest write and a same-volume rename.
+      // A model probe or FAISS lookup needs a subsequent explicit user action.
       const manifest = { id: spec.id, catalogId: spec.id, name: spec.name, source: 'files', dir: dest,
         lang: spec.lang, work: spec.family, engine: 'rvc', version: spec.version, sr: spec.sr, f0: spec.f0,
-        files: { model: part.path, index: '' }, defaults: { ...DEFAULTS, indexRate: 0 },
+        files: { model: part.path, index: index?.path || '' }, defaults: { ...DEFAULTS, indexRate: index ? DEFAULTS.indexRate : 0 },
         license: spec.license, credit: spec.credit, sourceUrl: spec.source, sha256: part.sha256,
-        importedAt: new Date().toISOString() };
+        termsUrl: spec.terms, importedAt: now,
+        ...(index ? {indexSha256:index.sha256} : {}),
+        ...(spec.termsRequired ? {termsAcceptedAt:now, author:spec.author,
+          character:spec.character, revision:spec.revision} : {}) };
       writeRegistry(path.join(stage, 'model.json'), manifest);
       fs.renameSync(stage, dest);
     },
@@ -519,6 +568,9 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
   ipcMain.handle('rvc:probe', async (_e, id) => {
     const m = find(id);
     if (!m) return { ok: false, error: '模型不存在：' + id };
+    if (m.invalidDownload || (!m.external && m.catalogId && !(await downloads.verifyVoice(m)))) {
+      return { ok:false, error:INVALID_DOWNLOAD };
+    }
     return new Promise((resolve) => {
       let out = '';
       spawnEngine(['probe', '--model', String(m.dir)], {
@@ -564,7 +616,7 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
 
 module.exports = {
   rvcRoot, catalogCacheFile, modelsDir,
-  list, find, detect, fileState,
+  list, find, detect, fileState, downloadPins,
   importFolder, importFiles, importZip, remove,
   catalog, refreshCatalog, builtinCatalog,
   archLabel, useLabel, noteLabel,

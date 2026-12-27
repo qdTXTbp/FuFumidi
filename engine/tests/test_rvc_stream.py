@@ -273,6 +273,52 @@ def test_missing_harmony_stops_before_separation(monkeypatch, tmp_path, capsys):
     assert not (tmp_path / 'state.json').exists()
 
 
+def test_download_pins_prevent_swapped_or_shadowed_files_before_inference(monkeypatch, tmp_path):
+    monkeypatch.setenv('FUFUMIDI_MODELS_DIR', str(tmp_path))
+    folder = tmp_path / 'rvc' / 'selected'
+    folder.mkdir(parents=True)
+    model, index = folder / 'voice.pth', folder / 'voice.index'
+    model.write_bytes(b'fixture')
+    index.write_bytes(b'indexes')
+    pins = {p.name: cover._file_sig(p) for p in (model, index)}
+    manifest = {'catalogId': 'selected', 'id': 'selected', 'source': 'files',
+                'sha256': pins[model.name], 'indexSha256': pins[index.name],
+                'files': {'model': model.name, 'index': index.name}}
+    (folder / 'model.json').write_text(json.dumps(manifest))
+    monkeypatch.setenv('FUFUMIDI_RVC_PINS', json.dumps({'selected': pins}))
+    digests = {}
+    cover._verify_download('selected', folder, manifest, digests)
+    assert len(digests) == 2
+    cover._model_sig(folder, digests)
+    assert len(digests) == 3  # reuse both digests, add model.json once
+    monkeypatch.setattr(cover, '_run_rvc', lambda *a: pytest.fail('blocked pair reached inference'))
+    monkeypatch.setattr(cover, '_run_segment', lambda *a: pytest.fail('blocked pair reached FAISS'))
+
+    def blocked():
+        for cache in (None, {}):
+            with pytest.raises(RuntimeError, match='权重或索引.*重新下载'):
+                cover.do_rvc('unused', tmp_path / 'out', 'selected', job_cache=cache)
+        assert not (tmp_path / 'out').exists()
+
+    shadow = folder / '000.index'
+    shadow.write_bytes(index.read_bytes())
+    blocked()
+    shadow.unlink()
+    model.write_bytes(b'changed')
+    blocked()
+    model.write_bytes(b'fixture')
+    index.unlink()
+    blocked()
+    index.write_bytes(b'changed')
+    blocked()
+    # Mutable installation metadata alone must not override a selected release.
+    manifest['indexSha256'] = cover._file_sig(index)
+    (folder / 'model.json').write_text(json.dumps(manifest))
+    blocked()
+    # A local import is not governed by a different voice's download pins.
+    cover._verify_download('local', folder, {'source': 'folder'}, {})
+
+
 def test_encoder_and_pitch_change_invalidate_dry_cache(monkeypatch, tmp_path):
     import shutil
 

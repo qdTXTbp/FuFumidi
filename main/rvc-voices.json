@@ -1,0 +1,1824 @@
+[
+  {
+    "repo": "Moear/AzurLane-RVC-v2",
+    "revision": "4d90fbd6f5d976bf2dd7a72ebea10d8e927e29c1",
+    "voices": [
+      {
+        "id": "moear-al-5a3233",
+        "character": "Z23",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "Z23/Z23.pth",
+          "size": 55176285,
+          "sha256": "ea6ec0297201ac105d6c1862443e07da9c8793a648b73e25f4db41177291730f"
+        },
+        "index": {
+          "file": "Z23/Z23.index",
+          "size": 36864045,
+          "sha256": "2cc06362b0070dd3dd3e01f65e1ee439c1bbb34831597e7f7f550c0d1f26e931"
+        }
+      },
+      {
+        "id": "moear-al-e4bc81e4b89a",
+        "character": "企业",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "企业/企业.pth",
+          "size": 55175822,
+          "sha256": "174700eaa1e612447bbfc9a4780e047de306dcdd84bc601b412c1357095d6078"
+        },
+        "index": {
+          "file": "企业/企业.index",
+          "size": 36864045,
+          "sha256": "e69dc623da352b956146c4ab62093d228d5f459d16113f8085dc56633daeb4ad"
+        }
+      },
+      {
+        "id": "moear-al-e4bfa1e6b593",
+        "character": "信浓",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "信浓/信浓.pth",
+          "size": 55176285,
+          "sha256": "f64878a67e503931a4713667ab471b8d8cc3bb8eaca3255d12c5d4396ed54af7"
+        },
+        "index": {
+          "file": "信浓/信浓.index",
+          "size": 36864045,
+          "sha256": "0ac42da5c2d5ad0d054742a50d5d873fa2be7d2e34215b33933ad093c9ba3e36"
+        }
+      },
+      {
+        "id": "moear-al-e4bfbee696afe9baa6",
+        "character": "俾斯麦",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "俾斯麦/俾斯麦.pth",
+          "size": 55175822,
+          "sha256": "51737cd30e6855ecd1c04c6c683c13a786fecffb242aa5824ea26e630720b31b"
+        },
+        "index": {
+          "file": "俾斯麦/俾斯麦.index",
+          "size": 36864045,
+          "sha256": "75db20c90ff8becef4def034db85b59d74b26c7bfbfab9f0c59fad8a698a7f02"
+        }
+      },
+      {
+        "id": "moear-al-e58589e8be89",
+        "character": "光辉",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "光辉/光辉.pth",
+          "size": 55175822,
+          "sha256": "768786f53cbe3699e5ef7cbac71072a9cb0704c2d15fd474427ece986f1ff91b"
+        },
+        "index": {
+          "file": "光辉/光辉.index",
+          "size": 36864045,
+          "sha256": "f3f3109ccfe78ff0dba43bdde79c2e3268b5088f243898c74134d83b261a5332"
+        }
+      },
+      {
+        "id": "moear-al-e5858be588a9e5a4abe585b0",
+        "character": "克利夫兰",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "克利夫兰/克利夫兰.pth",
+          "size": 55175822,
+          "sha256": "576b02d538ffde9b69be76cd3473dce2df5652eed2c08102fef165bba2b6786e"
+        },
+        "index": {
+          "file": "克利夫兰/克利夫兰.index",
+          "size": 36864045,
+          "sha256": "e72b3b2439354eca3eb310c86cb0b2ece04bbf571c471b1d86ead6b70825a14f"
+        }
+      },
+      {
+        "id": "moear-al-e58897e5858be6989fe695a6",
+        "character": "列克星敦",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "列克星敦/列克星敦.pth",
+          "size": 55175822,
+          "sha256": "261b093fe7cc10bb2d5de850923196ab851a3e447aa62ba29057937d3aacfaa4"
+        },
+        "index": {
+          "file": "列克星敦/列克星敦.index",
+          "size": 36864045,
+          "sha256": "65fb8763c3b70cd9bb42156778aebfdc00208d907281bee1639a1b4afa46d191"
+        }
+      },
+      {
+        "id": "moear-al-e58d9ae4bc8ae8a5bf",
+        "character": "博伊西",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "博伊西/博伊西.pth",
+          "size": 55176285,
+          "sha256": "13da803e1e926875e4d25f30bede86f36c8c512eb4ac4a32136e74cf5dc3fa98"
+        },
+        "index": {
+          "file": "博伊西/博伊西.index",
+          "size": 36864045,
+          "sha256": "21a58a002a85e2775046dfe2de468a21e2f8a5adb34af0dd30088f42b3485c44"
+        }
+      },
+      {
+        "id": "moear-al-e58fafe7958f",
+        "character": "可畏",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "可畏/可畏.pth",
+          "size": 55176285,
+          "sha256": "12ba7de511eb8131e9fb35ae0c5e6cc0a1135f2bc4010df36d10766fd04ad49d"
+        },
+        "index": {
+          "file": "可畏/可畏.index",
+          "size": 36864045,
+          "sha256": "4305314e45e7dfe75d57b2aad847fbc0121f0de0ea88d33582fbb8a7699c6ee5"
+        }
+      },
+      {
+        "id": "moear-al-e59388e69bbc",
+        "character": "哈曼",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "哈曼/哈曼.pth",
+          "size": 55176285,
+          "sha256": "1f258fe5276870264582befa8130f5a8bd527e549bb6070a27a43c38c56771e5"
+        },
+        "index": {
+          "file": "哈曼/哈曼.index",
+          "size": 36864045,
+          "sha256": "d230defe9884708fda8a121cb025407f55c51e478aaec9bfaa1f6892d48a428b"
+        }
+      },
+      {
+        "id": "moear-al-e59f83e59089e5b094",
+        "character": "埃吉尔",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "埃吉尔/埃吉尔.pth",
+          "size": 55175822,
+          "sha256": "02e103af80ed83db24ea86cb710d6ac199be5cae10f9e8506ba2b629ff37b751"
+        },
+        "index": {
+          "file": "埃吉尔/埃吉尔.index",
+          "size": 36864045,
+          "sha256": "421ef71214af89a9a4159b4d14e252a67ae9736483c47bdb8d672fce0bdf26bc"
+        }
+      },
+      {
+        "id": "moear-al-e59f83e5a19ee5858be696af",
+        "character": "埃塞克斯",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "埃塞克斯/埃塞克斯.pth",
+          "size": 55175822,
+          "sha256": "9cf365dccdea406dd29baf2141668d1dafc47581f3de7b8a54409d3e3392343d"
+        },
+        "index": {
+          "file": "埃塞克斯/埃塞克斯.index",
+          "size": 36864045,
+          "sha256": "eedf6fc132350638dee436119c4ce95c5e8d75ab53a59df51e3bc7e3c8209b8c"
+        }
+      },
+      {
+        "id": "moear-al-e59f83e5a786e799bb",
+        "character": "埃姆登",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "埃姆登/埃姆登.pth",
+          "size": 55176285,
+          "sha256": "cd5bfbdb8f64c05ac27d4607f76b77066904296ad3e62bf0809b3e65119528fc"
+        },
+        "index": {
+          "file": "埃姆登/埃姆登.index",
+          "size": 36864045,
+          "sha256": "78e149fb5239e6ea3485b92dcaef23de9ee40ae35a67ba140de49a5ac952f28c"
+        }
+      },
+      {
+        "id": "moear-al-e5a194e4bb80e5b9b2",
+        "character": "塔什干",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "塔什干/塔什干.pth",
+          "size": 55175822,
+          "sha256": "98a3d668518a7997780d406059e5365e78a49ba24f57045227ed33b7713f1efd"
+        },
+        "index": {
+          "file": "塔什干/塔什干.index",
+          "size": 36864045,
+          "sha256": "1a27e5dced91459e4ddda5ac79dd0a3fa9631dbbd3e5c954a507bf551e6df52d"
+        }
+      },
+      {
+        "id": "moear-al-e5a4a7e587a4",
+        "character": "大凤",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "大凤/大凤.pth",
+          "size": 55176285,
+          "sha256": "a34074e8918906db870b0b7cc11f00462eb5970a9d75a3815a906b40c19ff019"
+        },
+        "index": {
+          "file": "大凤/大凤.index",
+          "size": 36864045,
+          "sha256": "f9bf14a7906c9de5fb090da062f5a6a61dd0c5dbee09d492ab96653ec2b503ee"
+        }
+      },
+      {
+        "id": "moear-al-e5a4a7e9bb84e89c82",
+        "character": "大黄蜂",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "大黄蜂/大黄蜂.pth",
+          "size": 55175822,
+          "sha256": "4a99f8d5f87ed8964cd74a732fa16d6aa3279390a7c76f8411f9f7e7bcb6330c"
+        },
+        "index": {
+          "file": "大黄蜂/大黄蜂.index",
+          "size": 36864045,
+          "sha256": "decd5c7cac0e4bcde4a4cde1747b16d79403da0fd4a575700ec4679ef58c1160"
+        }
+      },
+      {
+        "id": "moear-al-e5a4a9e59f8e",
+        "character": "天城",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "天城/天城.pth",
+          "size": 55176285,
+          "sha256": "0f022077cfd11ceee41b138a178f4d5a813ae2b8deecd2f96c173f61168cb71a"
+        },
+        "index": {
+          "file": "天城/天城.index",
+          "size": 36864045,
+          "sha256": "5a093ba4f16b5ffb9b6d8f3a2599e0638d30fa2194ec76048caffbeefcd99c3d"
+        }
+      },
+      {
+        "id": "moear-al-e5a4a9e78bbce6989f",
+        "character": "天狼星",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "天狼星/天狼星.pth",
+          "size": 55175822,
+          "sha256": "def21b62c287b7095a3fd899c592008936b3f2bba1e2796619c5bcd36d510a8d"
+        },
+        "index": {
+          "file": "天狼星/天狼星.index",
+          "size": 36864045,
+          "sha256": "7c3b322495da42f3382f5a7097d40242af710bde1e8d4b5ab0bbd8b5b1c24d33"
+        }
+      },
+      {
+        "id": "moear-al-e5ae89e5858be99bb7e5a587",
+        "character": "安克雷奇",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "安克雷奇/安克雷奇.pth",
+          "size": 55176285,
+          "sha256": "46bcd38987b9e97223ca3ebaf4e0a2a366462a9e57c3c15e83695092fa316de9"
+        },
+        "index": {
+          "file": "安克雷奇/安克雷奇.index",
+          "size": 36864045,
+          "sha256": "86835e5d2aa97257754456ef993fd22f2e863ffd480a90250f9a98cc6db215c0"
+        }
+      },
+      {
+        "id": "moear-al-e5b7b4e5b094e79a84e691a9",
+        "character": "巴尔的摩",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "巴尔的摩/巴尔的摩.pth",
+          "size": 55176285,
+          "sha256": "f328f161522de33aad51dc8874e902de57de35290fb4ea7327ef9162cbc774a0"
+        },
+        "index": {
+          "file": "巴尔的摩/巴尔的摩.index",
+          "size": 36864045,
+          "sha256": "43e2bff579cfda7706be6ddc1278d4e8f7b480a9cf231c687149fcde5676c625"
+        }
+      },
+      {
+        "id": "moear-al-e680a8e4bb87",
+        "character": "怨仇",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "怨仇/怨仇.pth",
+          "size": 55176285,
+          "sha256": "610b29909f0923139176f9ec2b969d78e19ce8d22967877b8fb50eee0e68f5e6"
+        },
+        "index": {
+          "file": "怨仇/怨仇.index",
+          "size": 36864045,
+          "sha256": "414ff46a1183b2014fdb2f865dcc5a1b182f9b684feaa2ae7f81031c05c923b6"
+        }
+      },
+      {
+        "id": "moear-al-e681b6e6af92",
+        "character": "恶毒",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "恶毒/恶毒.pth",
+          "size": 55175822,
+          "sha256": "a474e8ce4b3145c781169873b9819ce38f6a3667d498355701875ebee7ababe2"
+        },
+        "index": {
+          "file": "恶毒/恶毒.index",
+          "size": 36864045,
+          "sha256": "7c6f93f99014fd6d1392f4c18f6367007a68f334b0d2b8124cb319733e140116"
+        }
+      },
+      {
+        "id": "moear-al-e68b89e88fb2",
+        "character": "拉菲",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "拉菲/拉菲.pth",
+          "size": 55175822,
+          "sha256": "dab2d37af08022c8551258d0d4a565fb987d1f9da3720214fb9fd96a3a6fe6cc"
+        },
+        "index": {
+          "file": "拉菲/拉菲.index",
+          "size": 36864045,
+          "sha256": "d9a9424a2c38a844b16bb36ccdd85f88e338894500c9d17acbc3b5b103c16ba7"
+        }
+      },
+      {
+        "id": "moear-al-e696afe5ba93e68b89",
+        "character": "斯库拉",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "斯库拉/斯库拉.pth",
+          "size": 55175822,
+          "sha256": "add0e483d0710254592ba0dae8814e6512e4bb822fc9a3996c95cbd600164ca6"
+        },
+        "index": {
+          "file": "斯库拉/斯库拉.index",
+          "size": 36864045,
+          "sha256": "3618759e1181906619ad6bcdf9f621cfa55e33307969a6377971179f1eb3adaa"
+        }
+      },
+      {
+        "id": "moear-al-e696b0e6b3bde8a5bf",
+        "character": "新泽西",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "新泽西/新泽西.pth",
+          "size": 55175822,
+          "sha256": "a5d29d30fbcb9510da183485ed7fdc786c94480ab6c60ee8f6c65cbb68c942b9"
+        },
+        "index": {
+          "file": "新泽西/新泽西.index",
+          "size": 36864045,
+          "sha256": "c9bacaad92d6d7709414e7be3b2ec72bb5f9145bb0e146998b81c0792ac4fdf0"
+        }
+      },
+      {
+        "id": "moear-al-e69fb4e983a1",
+        "character": "柴郡",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "柴郡/柴郡.pth",
+          "size": 55175822,
+          "sha256": "b834e89a0a15a819b4092115a6a6c302a980ff8ef64e96a6eadf0e76d15758ba"
+        },
+        "index": {
+          "file": "柴郡/柴郡.index",
+          "size": 36864045,
+          "sha256": "37398de75adff5c6ccfe2b6732eebb0a8d3cdbd60c2d1901a6db27d9ea9e6713"
+        }
+      },
+      {
+        "id": "moear-al-e6a087e69eaa",
+        "character": "标枪",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "标枪/标枪.pth",
+          "size": 55175822,
+          "sha256": "02d1d9572ab902d0a0809e7367eb162cac2fb0e96418ce3e3a613e80654cfe9f"
+        },
+        "index": {
+          "file": "标枪/标枪.index",
+          "size": 36864045,
+          "sha256": "85a0a0dddd14c0ab6744e0f25059f89faadae44a785c8318075648e39d62bffc"
+        }
+      },
+      {
+        "id": "moear-al-e6a8abe9878e",
+        "character": "樫野",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "樫野/樫野.pth",
+          "size": 55175822,
+          "sha256": "59898848199e309d47fedba33886899e456d0e71ed070dda998a61bbc50324f2"
+        },
+        "index": {
+          "file": "樫野/樫野.index",
+          "size": 36864045,
+          "sha256": "ba3667fd411b838c9cf7ac95349be5c56846230a2dceef900811c6a2992274e6"
+        }
+      },
+      {
+        "id": "moear-al-e6aca7e6a0b9e4bab2e78e8b",
+        "character": "欧根亲王",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "欧根亲王/欧根亲王.pth",
+          "size": 55176285,
+          "sha256": "1822c56129e7136bcbc19010d09f181bf69ab19e980a56e62feba207d41c5e22"
+        },
+        "index": {
+          "file": "欧根亲王/欧根亲王.index",
+          "size": 36864045,
+          "sha256": "741c285131a9371c58f07b3d0d9828d0cb8ea8732e420dac37691a6dba54247a"
+        }
+      },
+      {
+        "id": "moear-al-e6ada6e8978f",
+        "character": "武藏",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "武藏/武藏.pth",
+          "size": 55175822,
+          "sha256": "d36604e9acc42a434a81758aecacafd52f9e8f473bb32451da9a3a2dd954ca9b"
+        },
+        "index": {
+          "file": "武藏/武藏.index",
+          "size": 36864045,
+          "sha256": "7002df5d9d9e9cc1451dc2ccadd0f553ad367d720b6c2a23fed232e68f18ed9c"
+        }
+      },
+      {
+        "id": "moear-al-e6b5b7e5a4a9",
+        "character": "海天",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "海天/海天.pth",
+          "size": 55175822,
+          "sha256": "c508bbc1d5d962518bd2e8fd625bbf541177b02d63c148ed20c79baf4ff9427b"
+        },
+        "index": {
+          "file": "海天/海天.index",
+          "size": 36864045,
+          "sha256": "a1546bb87990a40032bd08cff64f8079a631d7dc586bddb953c5892fe9d6d86c"
+        }
+      },
+      {
+        "id": "moear-al-e6b7b1e99baa",
+        "character": "深雪",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "深雪/深雪.pth",
+          "size": 55175822,
+          "sha256": "64254d7330d9e250934697976c1eee3f2f0fa9efe1e7b43f06f7c5e4aaa33180"
+        },
+        "index": {
+          "file": "深雪/深雪.index",
+          "size": 36864045,
+          "sha256": "9485217e279574abb600460a52b4e7c40f1f3fdeab60c821b570f589ab23ec8e"
+        }
+      },
+      {
+        "id": "moear-al-e78bace8a792e585bd",
+        "character": "独角兽",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "独角兽/独角兽.pth",
+          "size": 55176285,
+          "sha256": "1cff508dadd289ca90d8d9496b218f3e0ddab17cf46835615337e674e59b968d"
+        },
+        "index": {
+          "file": "独角兽/独角兽.index",
+          "size": 36864045,
+          "sha256": "c1deada8b33fbcd8c19df70126486fd293e1a7d5bfae72e10a728efd53985a11"
+        }
+      },
+      {
+        "id": "moear-al-e7baa6e5858be59f8e",
+        "character": "约克城",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "约克城/约克城.pth",
+          "size": 55175822,
+          "sha256": "cad3f806b776d191e90ba2e21e61422ee721596b5c8131cbf5b81ba650d4b21a"
+        },
+        "index": {
+          "file": "约克城/约克城.index",
+          "size": 36864045,
+          "sha256": "555e7f793c08b8d6c5a47ac2cc0fbe2af99fccec94ba1a7d0c396164a8a3b8e0"
+        }
+      },
+      {
+        "id": "moear-al-e7bab3e5b88ce88eabe5a4abe6b5b7e5869be4b88ae5b086",
+        "character": "纳希莫夫海军上将",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "纳希莫夫海军上将/纳希莫夫海军上将.pth",
+          "size": 55176285,
+          "sha256": "b116aff07edb334048337fc0df931b68eb9fa81471c2580e47adb614f644947b"
+        },
+        "index": {
+          "file": "纳希莫夫海军上将/纳希莫夫海军上将.index",
+          "size": 36864045,
+          "sha256": "d53a921dfc323fa8107cc98399fd52548af8d49b6b1169ecbf6a336ae8715d61"
+        }
+      },
+      {
+        "id": "moear-al-e7bbabe6b3a2",
+        "character": "绫波",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "绫波/绫波.pth",
+          "size": 55176285,
+          "sha256": "7af703941a5aebf8761d56d3ec86ffa185621c548cbc15e645d2dea5bd92bc33"
+        },
+        "index": {
+          "file": "绫波/绫波.index",
+          "size": 36864045,
+          "sha256": "bef125829b52bbad4d4ce19c7557d265b0ecd5667b2791f6aedd3d89d7d95264"
+        }
+      },
+      {
+        "id": "moear-al-e7bd97e681a9",
+        "character": "罗恩",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "罗恩/罗恩.pth",
+          "size": 55175822,
+          "sha256": "69bdd8aa9ea44b9cc31244c109d0730e81cf5d98bd3a8b91712c5792221a7cc0"
+        },
+        "index": {
+          "file": "罗恩/罗恩.index",
+          "size": 36864045,
+          "sha256": "9a0c0c20c96b862481ff5d47c8688588c93f3b32304f310a08917b6fb88f9f5f"
+        }
+      },
+      {
+        "id": "moear-al-e883bde4bba3",
+        "character": "能代",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "能代/能代.pth",
+          "size": 55175822,
+          "sha256": "5d4dedfadb468676297f4b7c254329161f04e136004e82e974d2a130a1b406fd"
+        },
+        "index": {
+          "file": "能代/能代.index",
+          "size": 36864045,
+          "sha256": "b7086e305784686f8a47f320d8e90f356f0062d4960447af337d1054d1e1a5c3"
+        }
+      },
+      {
+        "id": "moear-al-e88593e789b9e78388e5a4a7e5b89d",
+        "character": "腓特烈大帝",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "腓特烈大帝/腓特烈大帝.pth",
+          "size": 55175822,
+          "sha256": "ceeceeaf43ab5e136e46b5a294131a6ab3a8a85baedf16f9b570a78c96be36bd"
+        },
+        "index": {
+          "file": "腓特烈大帝/腓特烈大帝.index",
+          "size": 36864045,
+          "sha256": "b1a3e1393f44169c0c934b77014acb646836d5eab565f2aaf4e6f92b3b599aab"
+        }
+      },
+      {
+        "id": "moear-al-e88eabe58aa0e5a49ae5b094",
+        "character": "莫加多尔",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "莫加多尔/莫加多尔.pth",
+          "size": 55175822,
+          "sha256": "d21eac64bffd88bd96fd62bb0314e1aad973a981c2b16c9d77626c852864f84d"
+        },
+        "index": {
+          "file": "莫加多尔/莫加多尔.index",
+          "size": 36864045,
+          "sha256": "ea25b76e217eb1d3070decbdd255bc602ffc5439e6b3aab1c82f201a800837c4"
+        }
+      },
+      {
+        "id": "moear-al-e890a8e68b89e68998e58aa0",
+        "character": "萨拉托加",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "萨拉托加/萨拉托加.pth",
+          "size": 55175822,
+          "sha256": "e8970b916e0c38a23f585b81d4f779c7cf06ae952ed705972bd5f1d8498e6979"
+        },
+        "index": {
+          "file": "萨拉托加/萨拉托加.index",
+          "size": 36864045,
+          "sha256": "b9d9b437b18c326484149d6c3e428444d64a40b6f74a422d35b68f216c754a11"
+        }
+      },
+      {
+        "id": "moear-al-e8b0a2e88fb2e5b094e5beb7",
+        "character": "谢菲尔德",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "谢菲尔德/谢菲尔德.pth",
+          "size": 55176285,
+          "sha256": "51f71cbfbb2a0c24fa05db7ad09f07fd64c26cdd18757b6774570664305b94fa"
+        },
+        "index": {
+          "file": "谢菲尔德/谢菲尔德.index",
+          "size": 36864045,
+          "sha256": "4afb15a89b92fbb0f02ef6de0f2c36e5f644c299061d4ed68da9de21c91b22c9"
+        }
+      },
+      {
+        "id": "moear-al-e8b49de5b094e6b395e696afe789b9",
+        "character": "贝尔法斯特",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "贝尔法斯特/贝尔法斯特.pth",
+          "size": 55176285,
+          "sha256": "eabcf6e833cd8d0ebc8a4ff876a99035b20c9232f999e1950148a53562f796b7"
+        },
+        "index": {
+          "file": "贝尔法斯特/贝尔法斯特.index",
+          "size": 36864045,
+          "sha256": "e1539b7d8072a23fbe63e7f7100284816596a6721c082f49336ae6ba67cbe8ea"
+        }
+      },
+      {
+        "id": "moear-al-e8b5a4e59f8e",
+        "character": "赤城",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "赤城/赤城.pth",
+          "size": 55176285,
+          "sha256": "9068afa72d94de8fbf8a8fa9ae4d2732638f72cad163c5411357b30e5144e862"
+        },
+        "index": {
+          "file": "赤城/赤城.index",
+          "size": 36864045,
+          "sha256": "074c80a95dc320e40e1c21850d8e65aae2e701580e8497b998476bdfc4e1da8f"
+        }
+      },
+      {
+        "id": "moear-al-e98791e5889a",
+        "character": "金刚",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "金刚/金刚.pth",
+          "size": 55175822,
+          "sha256": "7eefedb2ba39defdcdcda64c808f7ed6f86787003465c1821a56b6f7a69743d8"
+        },
+        "index": {
+          "file": "金刚/金刚.index",
+          "size": 36864045,
+          "sha256": "b47c97d3945ad3fdccac8a21576333bfdfd3aa4e88ac033550fb6a20d2fbe85f"
+        }
+      },
+      {
+        "id": "moear-al-e99587e6b5b7",
+        "character": "镇海",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "镇海/镇海.pth",
+          "size": 55175822,
+          "sha256": "c493b05cc9364200b43a09a090eadb29b99da2da97d2f1a7508a947c3afae51b"
+        },
+        "index": {
+          "file": "镇海/镇海.index",
+          "size": 36864045,
+          "sha256": "8412e71b6aafe60f10fae2d4dd43769869bf2c335678585699f1839299b8893f"
+        }
+      },
+      {
+        "id": "moear-al-e995bfe997a8",
+        "character": "长门",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "长门/长门.pth",
+          "size": 55175822,
+          "sha256": "a9960c1b3ceacd17ec5e039b7fac0ddfcfcd26c2f5ed0a69b761169871484ced"
+        },
+        "index": {
+          "file": "长门/长门.index",
+          "size": 36864045,
+          "sha256": "fcc859e45c977afcd2c7cfadc88d84eaffcd0d62687ef04908f25b7fa02c9843"
+        }
+      },
+      {
+        "id": "moear-al-e998bfe5b094e6af94e681a9",
+        "character": "阿尔比恩",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "阿尔比恩/阿尔比恩.pth",
+          "size": 55175822,
+          "sha256": "7b880bbcd098ae5d2afb4d1ab9be4905a76a5e5a6e554cc650945906187e2271"
+        },
+        "index": {
+          "file": "阿尔比恩/阿尔比恩.index",
+          "size": 36864045,
+          "sha256": "e8575d441bafabb3e1e94bf150fffd8f27f4291ac1af832cd77c61440209cae2"
+        }
+      },
+      {
+        "id": "moear-al-e998bfe5b094e890a8e696af",
+        "character": "阿尔萨斯",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "阿尔萨斯/阿尔萨斯.pth",
+          "size": 55175822,
+          "sha256": "80150dd2f9a7d6a47a35ff3b4ffa293d371e84d821d8c709cb7d0197f260b15b"
+        },
+        "index": {
+          "file": "阿尔萨斯/阿尔萨斯.index",
+          "size": 36864045,
+          "sha256": "299f4035b48d643ccee2ffeb5f896308474e4aae7f38c3347e4b4524ea8c60fa"
+        }
+      },
+      {
+        "id": "moear-al-e99b85e58aaae696af",
+        "character": "雅努斯",
+        "family": "碧蓝航线",
+        "lang": "日语",
+        "model": {
+          "file": "雅努斯/雅努斯.pth",
+          "size": 55175822,
+          "sha256": "09c064750d1f7843424e7a7c022b0be62d67317b96cdfaf8420dfe627949ccd7"
+        },
+        "index": {
+          "file": "雅努斯/雅努斯.index",
+          "size": 36864045,
+          "sha256": "71522b1bd3a2b88107a46fbf5f1aa31518270635670a50b6fde9757d59a448d0"
+        }
+      }
+    ]
+  },
+  {
+    "repo": "Cinnamomo/rvc_models",
+    "revision": "751fa73d636b7026a94702470f7722d57d0bee8b",
+    "voices": [
+      {
+        "id": "cinnamomo-akari",
+        "character": "Akari",
+        "family": "蔚蓝档案",
+        "lang": "未标语言",
+        "model": {
+          "file": "blue_archive/akari_e500_s10000.pth",
+          "size": 57587165,
+          "sha256": "0ed11b0764edd084e56b70496a27ecd31562e87e8ef903a596e92b8a0d06b820"
+        },
+        "index": {
+          "file": "blue_archive/akari_pitch.index",
+          "size": 55483259,
+          "sha256": "7a0caf687fe1faaf423597761c8fcba3a7e932a8bfc3272514974f91b106dbba"
+        }
+      },
+      {
+        "id": "cinnamomo-mimori",
+        "character": "Mimori",
+        "family": "蔚蓝档案",
+        "lang": "未标语言",
+        "model": {
+          "file": "blue_archive/mimori_e550_s12100.pth",
+          "size": 57587624,
+          "sha256": "34bcc4f2b3a2218f8597cf1308e8a4efdca1b7893d40f671301e881c6ccddcc5"
+        },
+        "index": {
+          "file": "blue_archive/mimori_pitch.index",
+          "size": 60651499,
+          "sha256": "c8c937457177b76f65301cc7ef9574b766d50c80772231e341f7f7cfd01bfcb6"
+        }
+      },
+      {
+        "id": "cinnamomo-nonomi",
+        "character": "Nonomi",
+        "family": "蔚蓝档案",
+        "lang": "未标语言",
+        "model": {
+          "file": "blue_archive/nonomi_e600_s10800.pth",
+          "size": 57587624,
+          "sha256": "41ad3886030378f7c124a77a12a459e26c337fb47304b81fa1346258fd7127da"
+        },
+        "index": {
+          "file": "blue_archive/nonomi_pitch.index",
+          "size": 49788339,
+          "sha256": "0cbf48c783895a31aedce89012d1cd5f734334dac5fafe731ab24a006cabf788"
+        }
+      },
+      {
+        "id": "cinnamomo-rumi",
+        "character": "Rumi",
+        "family": "蔚蓝档案",
+        "lang": "未标语言",
+        "model": {
+          "file": "blue_archive/rumi_e400_s12000.pth",
+          "size": 57586706,
+          "sha256": "befc89c34da206f663a17d95baf2266729a5701229009b69a1698bfa52fd9a23"
+        },
+        "index": {
+          "file": "blue_archive/rumi_pitch.index",
+          "size": 83683739,
+          "sha256": "ce946fd3369a633ad0468c2fefbd5ccfcbaca3642f2222201d475d42b81a09c6"
+        }
+      },
+      {
+        "id": "cinnamomo-suzumi",
+        "character": "Suzumi",
+        "family": "蔚蓝档案",
+        "lang": "未标语言",
+        "model": {
+          "file": "blue_archive/suzumi_e650_s11050.pth",
+          "size": 57587624,
+          "sha256": "2e4353785cfad18692627e733b567b3c99f720f6ae7dda75337b91bd42664b59"
+        },
+        "index": {
+          "file": "blue_archive/suzumi_pitch.index",
+          "size": 37006339,
+          "sha256": "a8bbdad89ec21475c47376b82ba67dabfff20f9482b5efe7e359031387ace0e7"
+        }
+      },
+      {
+        "id": "cinnamomo-toki",
+        "character": "Toki",
+        "family": "蔚蓝档案",
+        "lang": "未标语言",
+        "model": {
+          "file": "blue_archive/toki_e450_s9900.pth",
+          "size": 57586247,
+          "sha256": "962f4b3115aba653cb69ac040abfc34e800602ac9140d17c17299fe806efe923"
+        },
+        "index": {
+          "file": "blue_archive/toki_pitch.index",
+          "size": 48833539,
+          "sha256": "8b479c6220cbc2f88ccedbe6b6ee3cc468c80cc7041944687ef874859c00f584"
+        }
+      },
+      {
+        "id": "cinnamomo-lisa",
+        "character": "Lisa",
+        "family": "原神",
+        "lang": "未标语言",
+        "model": {
+          "file": "genshin_impact/lisa_e900_s11700.pth",
+          "size": 57587624,
+          "sha256": "fafad1362dd7bd010fbbab22c842978c06da5268ce41fc52c479b892ee497d9c"
+        },
+        "index": {
+          "file": "genshin_impact/lisa_pitch.index",
+          "size": 89803699,
+          "sha256": "ecf24946baf0a0d5940108fd2efbba342ae28b0bb2c9ac8d6f5f48093ac04c45"
+        }
+      },
+      {
+        "id": "cinnamomo-nilou",
+        "character": "Nilou",
+        "family": "原神",
+        "lang": "未标语言",
+        "model": {
+          "file": "genshin_impact/nilou_e350_s15050.pth",
+          "size": 57589001,
+          "sha256": "ce4726d3a81fce911bbb95b890cf2a02cc6f4c3ef04c90bfa488b5be130c81e6"
+        },
+        "index": {
+          "file": "genshin_impact/nilou_pitch.index",
+          "size": 123665219,
+          "sha256": "1eccbf0db9829e082964440dd72e91fe1f7057c6fa6cab0fba69309c2626f423"
+        }
+      },
+      {
+        "id": "cinnamomo-shenhe",
+        "character": "Shenhe",
+        "family": "原神",
+        "lang": "未标语言",
+        "model": {
+          "file": "genshin_impact/shenhe_e250_s11250.pth",
+          "size": 57587624,
+          "sha256": "0bbb1d7edd354c99bd9797e36e0bdcfc467b6f4fca4aacd47b74fc655e6f7fc1"
+        },
+        "index": {
+          "file": "genshin_impact/shenhe_pitch.index",
+          "size": 122648819,
+          "sha256": "a7fa4926a5bd30f9aff243c20ca250f421350532da1930beaba1fd97dcd92027"
+        }
+      }
+    ]
+  },
+  {
+    "repo": "Richopera/Denia-rvc-v2",
+    "revision": "198fa430daf909dad07836f54d5a447cb59daf44",
+    "voices": [
+      {
+        "id": "richopera-denia",
+        "character": "达妮娅",
+        "family": "鸣潮",
+        "lang": "中文",
+        "model": {
+          "file": "Denia_200e_42200s.pth",
+          "size": 55173827,
+          "sha256": "0fe9d9e00af8859ea0b1d5f8df8946ba2566bb81b192934132c483e91f14f4b3"
+        },
+        "index": {
+          "file": "Denia.index",
+          "size": 487447099,
+          "sha256": "d3a416671183ffd3338ea222205229fd8d17a6e548b5c725e3496740b456bff6"
+        }
+      }
+    ],
+    "actor": "戈昕宇"
+  },
+  {
+    "repo": "Richopera/nanpiao-rvc-v2",
+    "revision": "570b8dbf427ea84f4f33a3c58f103a234a4cf537",
+    "voices": [
+      {
+        "id": "richopera-nanzhu",
+        "character": "男漂泊者",
+        "family": "鸣潮",
+        "lang": "中文",
+        "model": {
+          "file": "nanzhu_200e_77800s.pth",
+          "size": 55174290,
+          "sha256": "e992a7c6f79b9db46b0a3ad6596c622235bf5943803ee03bbee006894e17d9a7"
+        },
+        "index": {
+          "file": "nanzhu.index",
+          "size": 855596419,
+          "sha256": "8b6d88561deebdf6a1a3c336b29fa09cd01cbacf303f14b058499d7cc32e5db2"
+        }
+      }
+    ],
+    "actor": "马洋"
+  },
+  {
+    "repo": "Richopera/phrolova-en-rvc-v2",
+    "revision": "3e510a7c912d1421be0044ea1ddd576b55973db7",
+    "voices": [
+      {
+        "id": "richopera-phrolovaen",
+        "character": "弗洛洛",
+        "family": "鸣潮",
+        "lang": "英语",
+        "model": {
+          "file": "PhrolovaEN_200e_34600s.pth",
+          "size": 55176206,
+          "sha256": "6b4614c195ee3758855d0df81576bfdbd4491701198624878dd750b22ac7d406"
+        },
+        "index": {
+          "file": "PhrolovaEN.index",
+          "size": 446446139,
+          "sha256": "21c51a26b29828bf25bf6a167e69eb5f3420c957e468cad162347a91e229eedf"
+        }
+      }
+    ],
+    "actor": "Rae Lim"
+  },
+  {
+    "repo": "Richopera/Yangyang-rvc-v2",
+    "revision": "1ace90ca4bb85dd30c9b3a80b9e60da24c2e5b38",
+    "voices": [
+      {
+        "id": "richopera-yangyang",
+        "character": "秧秧",
+        "family": "鸣潮",
+        "lang": "中文",
+        "model": {
+          "file": "Yangyang_200e_82400s.pth",
+          "size": 55175216,
+          "sha256": "6f25a29c5aff123938b3527fd7a9be401c70a4427334898a728aaff10b0480f4"
+        },
+        "index": {
+          "file": "Yangyang.index",
+          "size": 991433659,
+          "sha256": "fa90babdfeeb86dc6dcea9f53ee6f9b73328db87b2749b6060057c40d1b11d48"
+        }
+      }
+    ],
+    "actor": "虫虫"
+  },
+  {
+    "repo": "mrmocciai/genshin-impact",
+    "revision": "c6637041394573ac90044237d35047888feb6ba9",
+    "voices": [
+      {
+        "id": "mocci-aether-v2",
+        "character": "空",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/aether-v2.pth",
+          "size": 55224197,
+          "sha256": "4b35d3a032c3fdb993d34eb2e0745c5cd67de280ba84811006358b8d93198610"
+        },
+        "index": {
+          "file": "model/aether-v2/added_IVF596_Flat_nprobe_1_aether-v2_v2.index",
+          "size": 73516659,
+          "sha256": "0b3feac7e3a2f4ef7968d2d9c059f9c43cf019f76902410ce298edc7eb622ad1"
+        }
+      },
+      {
+        "id": "mocci-amber-v2",
+        "character": "安柏",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/amber-v2.pth",
+          "size": 55223738,
+          "sha256": "2404264ca151a4a506d506363c5b552b2a6ac92009d88789a509971f422459c7"
+        },
+        "index": {
+          "file": "model/amber-v2/added_IVF837_Flat_nprobe_1_amber-v2_v2.index",
+          "size": 103118539,
+          "sha256": "f3c71b5a9843dfb300aed5813549e412df5ad6222e39e09fa37cf5057cf2e717"
+        }
+      },
+      {
+        "id": "mocci-arle-rmvpe",
+        "character": "阿蕾奇诺",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/arle_rmvpe.pth",
+          "size": 55225095,
+          "sha256": "597902378a4242fcaf397cd101e7cf510ba902cd5f753e7a19abf0d10b5e500e"
+        },
+        "index": {
+          "file": "model/arle_rmvpe/added_IVF656_Flat_nprobe_1_arle_rmvpe_v2.index",
+          "size": 80825499,
+          "sha256": "55455c52cce21d17e43609fd861c090d8806d99ef36f353dff700e8bf1e8041f"
+        }
+      },
+      {
+        "id": "mocci-ayaka-400",
+        "character": "神里绫华",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/ayaka_400.pth",
+          "size": 55226951,
+          "sha256": "5a6b35576da495306ae438ed7e9e66e90854ab1a550b150803122661e78d8ee1"
+        },
+        "index": {
+          "file": "model/ayaka_400/added_IVF1228_Flat_nprobe_1_ayaka_rmvpe_v2.index",
+          "size": 151302059,
+          "sha256": "4c3da9e03474e9db14d69826e1ac2ca40406cbe37bd49b2bc96fb9866a169c71"
+        }
+      },
+      {
+        "id": "mocci-beidou-rmvpe",
+        "character": "北斗",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/beidou_rmvpe.pth",
+          "size": 55225574,
+          "sha256": "08a7e8c919707063671465501e71fec460eba33c8a31a6df44a4b84c49b5955f"
+        },
+        "index": {
+          "file": "model/beidou_rmvpe/added_IVF857_Flat_nprobe_1_beidou_rmvpe_v2.index",
+          "size": 105585619,
+          "sha256": "a8a687d5b9867932db596132089fa0d68732f64d15a3daa8d9cdaa0ed0640f80"
+        }
+      },
+      {
+        "id": "mocci-bennett-v2",
+        "character": "班尼特",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/bennett-v2.pth",
+          "size": 55224197,
+          "sha256": "e0ba3a39928644aa3b516a643b5eeda486bd5b32a3849828b9d24c4027631d6b"
+        },
+        "index": {
+          "file": "model/bennett-v2/added_IVF900_Flat_nprobe_1_benett-v2_v2.index",
+          "size": 110926339,
+          "sha256": "26bddef4a5b5d77f022e902e0488da4f5d3841b6836d6cc99583598b347ff64a"
+        }
+      },
+      {
+        "id": "mocci-candez",
+        "character": "坎蒂丝",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/candez.pth",
+          "size": 55216420,
+          "sha256": "aa51dee508f1cd9ec83b53fd9aeded03edfa645733eaa7a981ab4dd51ae27f63"
+        },
+        "index": {
+          "file": "model/candez-v2/added_IVF920_Flat_nprobe_1_candez_v2.index",
+          "size": 113402659,
+          "sha256": "06bef32a5fcf926a92b05a35984dc40b29c4c367f91f38134a620f63293b266d"
+        }
+      },
+      {
+        "id": "mocci-childe-v2",
+        "character": "达达利亚",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/childe-v2.pth",
+          "size": 55224197,
+          "sha256": "b51574b1b23f74c5b9bc38db18704a8fb40abbf82b64b5a9fae05e0d82671d2c"
+        },
+        "index": {
+          "file": "model/childe-v2/added_IVF684_Flat_nprobe_1_childe-v2_v2.index",
+          "size": 84302819,
+          "sha256": "f7d2110372d685ad79a43cd288842939276e0f3cf65665b77c8bcb71cc0011b9"
+        }
+      },
+      {
+        "id": "mocci-chiori-rmvpe",
+        "character": "千织",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/chiori_rmvpe.pth",
+          "size": 55226017,
+          "sha256": "dbefa6346c1bdc5876aa2711e8fc49660a61d6fc7ebee2db24efe3ebf95901a9"
+        },
+        "index": {
+          "file": "model/chiori_rmvpe/added_IVF450_Flat_nprobe_1_chiori_rmvpe_v2.index",
+          "size": 55452459,
+          "sha256": "59e23fdcc10f1ff952f0cd07037624bad5744fb0574c19acfbdd39aacbccb937"
+        }
+      },
+      {
+        "id": "mocci-clorinde",
+        "character": "克洛琳德",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/clorinde.pth",
+          "size": 55223738,
+          "sha256": "2206ac8066a371a7de7e093e634cfd872e29aea84a812ae9e84783164ca36a9a"
+        },
+        "index": {
+          "file": "model/clorinde/added_IVF217_Flat_nprobe_1_clorinde_v2.index",
+          "size": 26765339,
+          "sha256": "c0822cbccfc499e8a98094769d48734e5ace6647a31584ffa792f241d7fee6d2"
+        }
+      },
+      {
+        "id": "mocci-collei-v2",
+        "character": "柯莱",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/collei-v2.pth",
+          "size": 55216420,
+          "sha256": "253515c4fbc4abd333b2e8e9f351dc0c6cd9b828905840e6f925b9892c50c305"
+        },
+        "index": {
+          "file": "model/collei-v2/added_IVF1127_Flat_nprobe_1_collei_v2.index",
+          "size": 138874259,
+          "sha256": "9fed2da73c8abf97c72c4f45700baa31168b2cd7b786bd1a794fdb9ef85edb15"
+        }
+      },
+      {
+        "id": "mocci-dehya-rmvpe",
+        "character": "迪希雅",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/dehya_rmvpe.pth",
+          "size": 55225115,
+          "sha256": "3253c91ed2f66889f4e50c4efb0729b1786689bf85aea0c539bc3c1d0288d59b"
+        },
+        "index": {
+          "file": "model/dehya_rmvpe/added_IVF493_Flat_nprobe_1_dehya_rmvpe_v2.index",
+          "size": 60793179,
+          "sha256": "71c6e5b98fc26989736ab82939076d40352b6b18658b74b22bde9ee8c6b9894b"
+        }
+      },
+      {
+        "id": "mocci-eula-rmvpe",
+        "character": "优菈",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/eula_rmvpe.pth",
+          "size": 55222703,
+          "sha256": "9ad45e2628aa550b45cc8968ab7a96f397f80754ef98569af8bc8d67f969fb6f"
+        },
+        "index": {
+          "file": "model/eula_rmvpe/added_IVF1185_Flat_nprobe_1_eula-v2_v2.index",
+          "size": 146001379,
+          "sha256": "2316bcc18469246dc7cfdbc8dda4887b2c7b3d2a0fe9cca5f4562c94b5ee3303"
+        }
+      },
+      {
+        "id": "mocci-faruzan-rmvpe",
+        "character": "珐露珊",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/faruzan_rmvpe.pth",
+          "size": 55226033,
+          "sha256": "65c369aeb8b727ac0bbb8a72aeb9eec7ca56b26a8cb86ed1c89a4ebedc124ca7"
+        },
+        "index": {
+          "file": "model/faruzan_rmvpe/added_IVF1101_Flat_nprobe_1_faruzan_rmvpe_v2.index",
+          "size": 135680299,
+          "sha256": "de5b4ab22c1b6bc561b9357eb307b6d6551cd6690d1f35e858da0012b9e5acdc"
+        }
+      },
+      {
+        "id": "mocci-furina-rmvpe",
+        "character": "芙宁娜",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/furina_rmvpe.pth",
+          "size": 55226017,
+          "sha256": "f661fc99b18a71c42f4686a20f683d62eb082ac36c5fc0fdb9b3a285b4ae14e4"
+        },
+        "index": {
+          "file": "model/furina_rmvpe/added_IVF1203_Flat_nprobe_1_furina_rmvpe_v2.index",
+          "size": 148323699,
+          "sha256": "eb2e16433c0d29fc3e9b717ddcc020476a445e89c578192dbfba9a30889b8fc6"
+        }
+      },
+      {
+        "id": "mocci-ganyu-v2",
+        "character": "甘雨",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/ganyu-v2.pth",
+          "size": 55193241,
+          "sha256": "14af6ff9c15fc6080d287bcd904f60aea0ce2e2338017e2839aec2aae2712234"
+        },
+        "index": {
+          "file": "model/ganyu-v2/added_IVF816_Flat_nprobe_1_ganyu_v2.index",
+          "size": 100642219,
+          "sha256": "24b0d3b9392f59e98b404ccaf1dbb27ae74c9b529945a0432191fb7f3ea8cd51"
+        }
+      },
+      {
+        "id": "mocci-hutao-v2",
+        "character": "胡桃",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/hutao-v2.pth",
+          "size": 55193241,
+          "sha256": "bc9c86efc114e98f59051f7d42ed92616f0cd98a687181ad49bd25155b31f539"
+        },
+        "index": {
+          "file": "model/hutao-v2/added_IVF601_Flat_nprobe_1_hutao_v2.index",
+          "size": 74055659,
+          "sha256": "6f6bdc1ad4b7d2d0884bde86178fb9afa6a5635696157201d572ac3221ccf69a"
+        }
+      },
+      {
+        "id": "mocci-jean-v2",
+        "character": "琴",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/jean-v2.pth",
+          "size": 55222703,
+          "sha256": "ea00c1ddce9792ab544e13b6ea9e5e3506ff04c1442f5cfa8646bd9cbc6adbae"
+        },
+        "index": {
+          "file": "model/jean-v2/added_IVF675_Flat_nprobe_1_jean-v2_v2.index",
+          "size": 83277179,
+          "sha256": "c30fefd5db4c9896a02c326a4f455649fe5ad31d8b78f177c4c36fa367c2445a"
+        }
+      },
+      {
+        "id": "mocci-kazuha-v2",
+        "character": "枫原万叶",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/kazuha-v2.pth",
+          "size": 55225574,
+          "sha256": "44526878df699952092d4bd6e8edcee7fe016e0895ca011829338c3a4ed59ef3"
+        },
+        "index": {
+          "file": "model/kazuha-v2/added_IVF860_Flat_nprobe_1_kazuha_v2.index",
+          "size": 137395859,
+          "sha256": "13341d3ac6dcc5bda7699dd3fcb91f0b246db3123b80328944bfc2568f6e5834"
+        }
+      },
+      {
+        "id": "mocci-keqing-v2",
+        "character": "刻晴",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/keqing-v2.pth",
+          "size": 55224197,
+          "sha256": "56dfb0359cacdd316ff5441bffec49821e7aa7b544d82fc5a89a7c89cc86cad7"
+        },
+        "index": {
+          "file": "model/keqing-v2/added_IVF1430_Flat_nprobe_1_keqing-v2_v2.index",
+          "size": 176197699,
+          "sha256": "5dcdad6acf10fed21512a53d4210597b5199a3b1838bc8212b0724f717cdb251"
+        }
+      },
+      {
+        "id": "mocci-kirara-rmvpe",
+        "character": "绮良良",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/kirara_rmvpe.pth",
+          "size": 55225574,
+          "sha256": "178f1d1e375f9144e242970703986ce0d6d7686da850df547b01afbbaf4adbbd"
+        },
+        "index": {
+          "file": "model/kirara_rmvpe/added_IVF443_Flat_nprobe_1_kirara_rmvpe_v2.index",
+          "size": 54691699,
+          "sha256": "db915e420545f5559389cd32fdce3c4a980b1f1dd275cde34b2df271e661996f"
+        }
+      },
+      {
+        "id": "mocci-kokomi-v2",
+        "character": "珊瑚宫心海",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/kokomi-v2.pth",
+          "size": 55216420,
+          "sha256": "504fbd99454494b43ad513878550b45f4f5c6b7a1b3e54ff25e385a33aab214e"
+        },
+        "index": {
+          "file": "model/kokomi-v2/added_IVF934_Flat_nprobe_1_kokomi_v2.index",
+          "size": 115155179,
+          "sha256": "5fe4e87de42f6b089d20ab99f26278aa602451569b77f25cdd0cc10aefb57cc0"
+        }
+      },
+      {
+        "id": "mocci-kujou-sara",
+        "character": "九条裟罗",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/kujou_sara.pth",
+          "size": 55224656,
+          "sha256": "a9c7749ffc25d443d27b83b1562d314c5a99d4ce22fb6cadc7b8f930a93a3aef"
+        },
+        "index": {
+          "file": "model/kujou_sara/added_IVF398_Flat_nprobe_1_kujou_sara_v2.index",
+          "size": 49055299,
+          "sha256": "75c0b603b5afcd9b1ebeca449c8b0278fc1d87eea112d575ad7e46c82eeae906"
+        }
+      },
+      {
+        "id": "mocci-layla-v2",
+        "character": "莱依拉",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/layla-v2.pth",
+          "size": 55223738,
+          "sha256": "e3921520217fdbd60dbeaa0dfacde610171a7417d27d656afafc33086d9d4b95"
+        },
+        "index": {
+          "file": "model/layla-v2/added_IVF1099_Flat_nprobe_1_layla-v2_v2.index",
+          "size": 135501659,
+          "sha256": "83681f693197d19cff135daa155ea4c4d0d302f461473573dbdf55072e108209"
+        }
+      },
+      {
+        "id": "mocci-lisa-v2",
+        "character": "丽莎",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/lisa-v2.pth",
+          "size": 55192782,
+          "sha256": "f70b41090008cffa4d8d4f6eebcb9319f79587aeb15b84a0e4e8c72a7c8336dc"
+        },
+        "index": {
+          "file": "model/lisa-v2/added_IVF758_Flat_nprobe_1_lisa_v2.index",
+          "size": 93468899,
+          "sha256": "1104ddc0bf73c98a8d69496535e0055385266315b54aacd016ea8d970e08b742"
+        }
+      },
+      {
+        "id": "mocci-lumine-v2",
+        "character": "荧",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/lumine-v2.pth",
+          "size": 55226033,
+          "sha256": "5141ebf6e1c0daee84ef176441cf63fdb744096830859f39af7f292e051dba90"
+        },
+        "index": {
+          "file": "model/lumine-v2/added_IVF1165_Flat_nprobe_1_lumine-v2-new_v2.index",
+          "size": 143555859,
+          "sha256": "38614d9b5ae5efde88a7032c768698b83a65a8f2dd4758d876807c0e8daf6b90"
+        }
+      },
+      {
+        "id": "mocci-lynette-rmvpe",
+        "character": "琳妮特",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/lynette_rmvpe.pth",
+          "size": 55226033,
+          "sha256": "0d041b5804f1c951cc2cbb3cfa025e4cd52f697832c0e6943b7e4706bf5ae450"
+        },
+        "index": {
+          "file": "model/lynette_rmvpe/added_IVF386_Flat_nprobe_1_lynette_rmvpe_v2.index",
+          "size": 47555339,
+          "sha256": "2b7a1007b227e7812add6e62ea35ca5f3bc86b6f89cafbd575816debb8bd3552"
+        }
+      },
+      {
+        "id": "mocci-lyney-rmvpe",
+        "character": "林尼",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/lyney_rmvpe.pth",
+          "size": 55225115,
+          "sha256": "0df0bc20c1dac32143643310be21fe560af94710675bc5e070226daf2732f74b"
+        },
+        "index": {
+          "file": "model/lyney_rmvpe/added_IVF467_Flat_nprobe_1_lyney_rmvpe_v2.index",
+          "size": 57571499,
+          "sha256": "00f2d8aa442a536cab26e0eb37d397a7d9d090ecdcd4dd95da24a6710eff9a35"
+        }
+      },
+      {
+        "id": "mocci-mavuika-rmvpe",
+        "character": "玛薇卡",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/mavuika-rmvpe.pth",
+          "size": 55223136,
+          "sha256": "861b474c4f0755af3b4f08f7e5f56cc582b3480f42c6a8c648d6dc504842fec1"
+        },
+        "index": {
+          "file": "model/mavuika-rmvpe/added_IVF406_Flat_nprobe_1_mavuika_v2.index",
+          "size": 50102499,
+          "sha256": "e43d5d254786de2beca155914d87b94f51b5e5d3c9fa2792441038122602f12b"
+        }
+      },
+      {
+        "id": "mocci-nahida-v2",
+        "character": "纳西妲",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/nahida-v2.pth",
+          "size": 55224197,
+          "sha256": "9abec9d8c223f5bfcfe023b798ffc97b839a88451a713aa7841546dda3f3b3fa"
+        },
+        "index": {
+          "file": "model/nahida-v2/added_IVF1062_Flat_nprobe_1_nahida-v2_v2.index",
+          "size": 130881659,
+          "sha256": "f5a19a263d8de97384aaee34d4e5c6771418dc3862aed3e4c17e3aa7fef6f193"
+        }
+      },
+      {
+        "id": "mocci-navia-rmvpe",
+        "character": "娜维娅",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/navia_rmvpe.pth",
+          "size": 55225115,
+          "sha256": "6b26092d0ede48dd28ac003cc6c98a578317109f41a0b89323d3cd3450e5e9a7"
+        },
+        "index": {
+          "file": "model/navia_rmvpe/added_IVF453_Flat_nprobe_1_navia_rmvpe_v2.index",
+          "size": 55883659,
+          "sha256": "a02ebf9cb34ba7d7277faae062a3f2cfcb84a0ed45480c519f8d06554ba004d8"
+        }
+      },
+      {
+        "id": "mocci-neuvillette",
+        "character": "那维莱特",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/neuvillette.pth",
+          "size": 55225115,
+          "sha256": "c722f1b7bd77819f7f6cba72dffac946402f1a22f9adeedae8697b5dc25a7972"
+        },
+        "index": {
+          "file": "model/neuvillette/added_IVF353_Flat_nprobe_1_neuvillette_v2.index",
+          "size": 43502059,
+          "sha256": "186c5fa2a68b2ad1125570cae6004074e1c001bd9348cd6d79335f6b26a64a1f"
+        }
+      },
+      {
+        "id": "mocci-nilou-rmvpe",
+        "character": "妮露",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/nilou_rmvpe.pth",
+          "size": 55225115,
+          "sha256": "adeea76ce45bb06c9fbce3cb43bf65ec15ed0282a848aa3872f1d5d4e3db1ab9"
+        },
+        "index": {
+          "file": "model/nilou_rmvpe/added_IVF479_Flat_nprobe_1_nilou_rmvpe_v2.index",
+          "size": 59086859,
+          "sha256": "b32ef7c6e4d497f5242825819c3c165bf745c47b5a27023021ded4522c6ecc51"
+        }
+      },
+      {
+        "id": "mocci-paimon-rmvpe",
+        "character": "派蒙",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/paimon_rmvpe.pth",
+          "size": 55225574,
+          "sha256": "61ed0491832f01186f21d6df38be30db5d3c33639bda2fe9a6a505862d389c29"
+        },
+        "index": {
+          "file": "model/paimon_rmvpe/added_IVF1480_Flat_nprobe_1_paimon_rmvpe_v2.index",
+          "size": 182397739,
+          "sha256": "3aebebe18ffb6b26f237eb8e7f83a3cf1c3e635493a29d157ac59089259cb8ee"
+        }
+      },
+      {
+        "id": "mocci-raiden-ei-rmvpe",
+        "character": "雷电影",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/raiden-ei-rmvpe.pth",
+          "size": 55226951,
+          "sha256": "dc3c6a04f7ea18126f5a336d69d8b35f22181910b4307ee4fa45cd6ecbc5af27"
+        },
+        "index": {
+          "file": "model/raiden-ei-rmvpe/added_IVF489_Flat_nprobe_1_raiden-ei_rmvpe_v2.index",
+          "size": 60334259,
+          "sha256": "ee4253209c243fc23c76af0a32b82a929c4b5545ac174f83222e3554af432cad"
+        }
+      },
+      {
+        "id": "mocci-raiden-puppet-rmvpe",
+        "character": "雷电将军",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/raiden-puppet-rmvpe.pth",
+          "size": 55228787,
+          "sha256": "98901434d2b4939f0568f39cf19328c5f0c3fa015cf1d17e7188bdf14b96c35c"
+        },
+        "index": {
+          "file": "model/raiden-puppet-rmvpe/added_IVF645_Flat_nprobe_1_raiden-puppet_rmvpe_v2.index",
+          "size": 79485699,
+          "sha256": "b28499d666af7956c19f4b3e24abd906e1a9645b9defb664e179a01b20ff43fe"
+        }
+      },
+      {
+        "id": "mocci-shenhe-rmvpe",
+        "character": "申鹤",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/shenhe_rmvpe.pth",
+          "size": 55225574,
+          "sha256": "d208bccb6f94480a7f6974cde14f8fa6b03dc4d97be33c0cabfef3566ab93b4b"
+        },
+        "index": {
+          "file": "model/shenhe_rmvpe/added_IVF453_Flat_nprobe_1_shenhe_rmvpe_v2.index",
+          "size": 55871339,
+          "sha256": "f7f54d37036a78416ac5aa89734e8e843315f05fcb5dc57dbfba56005f09c9fe"
+        }
+      },
+      {
+        "id": "mocci-venti-rmvpe",
+        "character": "温迪",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/venti_rmvpe.pth",
+          "size": 55225115,
+          "sha256": "815c4e2b547cb8aef64543742d33d4004fa221a8e8da2924e412583ec2db6c7d"
+        },
+        "index": {
+          "file": "model/venti_rmvpe/added_IVF463_Flat_nprobe_1_venti_rmvpe_v2.index",
+          "size": 57134139,
+          "sha256": "d4bf275a441242bb75708b212cc048ccb7d6e4204827585eb6ab7287ac53bfaa"
+        }
+      },
+      {
+        "id": "mocci-warderer-v2",
+        "character": "流浪者",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/warderer-v2.pth",
+          "size": 55225115,
+          "sha256": "00db5815f1593ab6ba2236a1b2c0b65646630a3916e44195800cea60c9026328"
+        },
+        "index": {
+          "file": "model/warderer-v2/added_IVF953_Flat_nprobe_1_wanderer-v2_v2.index",
+          "size": 117415899,
+          "sha256": "47f6c40dc54b8892ac3975acc465ff3a614427bc3f58586b2803de8ec8c19bc0"
+        }
+      },
+      {
+        "id": "mocci-wriothesley",
+        "character": "莱欧斯利",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/wriothesley.pth",
+          "size": 55225115,
+          "sha256": "9467f25fa26eeb293c87fa0fea16c767b435e7c4bb9f33890526b9f901cd9783"
+        },
+        "index": {
+          "file": "model/wriothesley/added_IVF408_Flat_nprobe_1_wriothesley_v2.index",
+          "size": 50370459,
+          "sha256": "8c01f9edab125f888cc8812af7bd9df8ae65009a57e4a7dbd111a5a8f8259c02"
+        }
+      },
+      {
+        "id": "mocci-xiangling-v2",
+        "character": "香菱",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/xiangling-v2.pth",
+          "size": 55225115,
+          "sha256": "543ee1d701db0c0a1983d6c659e65b711e2d5cdfb8e6635a640cf1928eb4e7cb"
+        },
+        "index": {
+          "file": "model/xiangling-v2/added_IVF814_Flat_nprobe_1_xianling-v2_v2.index",
+          "size": 100340379,
+          "sha256": "5ed9e34353c58fea14f59ca03b93bbcf5c22bc02bdc3e9648678ee13f998589c"
+        }
+      },
+      {
+        "id": "mocci-xiao-v2",
+        "character": "魈",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/xiao-v2.pth",
+          "size": 55192782,
+          "sha256": "a2f14c1bf3cf5f4d802ba56d8f372749b127b45fab28e67286430b681a068cc4"
+        },
+        "index": {
+          "file": "model/xiao-v2/added_IVF647_Flat_nprobe_1_xiao_v2.index",
+          "size": 79824499,
+          "sha256": "8966cf90e4f28fd473dc4f2aa693c2fb1368bf5a92584a5b96a05733e5cd209e"
+        }
+      },
+      {
+        "id": "mocci-xinyan-v2",
+        "character": "辛焱",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/xinyan-v2.pth",
+          "size": 55216420,
+          "sha256": "9dec1ae0b4492343a07d66e1ba4b0216679dd5fed0bae39720805da113802c35"
+        },
+        "index": {
+          "file": "model/xinyan-v2/added_IVF971_Flat_nprobe_1_xinyan_v2.index",
+          "size": 119735139,
+          "sha256": "94955edd259bd10becaed2c4ccf67bd4c5a88af75c949bcd3d14cee6156c155d"
+        }
+      },
+      {
+        "id": "mocci-yae-v2",
+        "character": "八重神子",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/yae-v2.pth",
+          "size": 55216420,
+          "sha256": "d05c059257abafa7504748a2e9c3226f8df30e70b8cfca836b9d81e93b0e8bc0"
+        },
+        "index": {
+          "file": "model/yae-v2/added_IVF1097_Flat_nprobe_1_yae-v2_v2.index",
+          "size": 135236779,
+          "sha256": "878f9566b86e9170d7afb143194ad8024b3163b1c78dba577fa0ad86c9f4e108"
+        }
+      },
+      {
+        "id": "mocci-yanfei",
+        "character": "烟绯",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/yanfei.pth",
+          "size": 55224197,
+          "sha256": "fb0b7c6abad6e6f854d6a9c7a504147557481939fcfce837884d59784076e868"
+        },
+        "index": {
+          "file": "model/yanfei/added_IVF1271_Flat_nprobe_1_yanfei-v2_v2.index",
+          "size": 156608899,
+          "sha256": "8cf71cbde75213b451e5850ce6f6bde5647de1a1642a56df15367c0ff76783ba"
+        }
+      },
+      {
+        "id": "mocci-yelan-v2",
+        "character": "夜兰",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/yelan-v2.pth",
+          "size": 55225115,
+          "sha256": "f0e7d736fd46ff77d7eacf234ecf8b67547ee4bcfd0752207759fc3e197630ef"
+        },
+        "index": {
+          "file": "model/yelan-v2/added_IVF1017_Flat_nprobe_1_yelan-v2_v2.index",
+          "size": 149183019,
+          "sha256": "2d9133f81ce99171ef5784948af656044d7d7f9cfd9dfbc40eab127eb680b432"
+        }
+      },
+      {
+        "id": "mocci-yoimiya-v2",
+        "character": "宵宫",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/yoimiya-v2.pth",
+          "size": 55224656,
+          "sha256": "e6fca930dee627a165e6366de4bf9e5ae4775b800866cbecac69284eef5c70a3"
+        },
+        "index": {
+          "file": "model/yoimiya-v2/added_IVF871_Flat_nprobe_1_yoimiya-v2_v2.index",
+          "size": 107378179,
+          "sha256": "fd49a2f800cd5fca4e5ea3a993e02dc2880cbcb91a6b6d7dcb40523095b5ed14"
+        }
+      },
+      {
+        "id": "mocci-zhongli-rmvpe",
+        "character": "钟离",
+        "family": "原神",
+        "lang": "日语",
+        "model": {
+          "file": "model/weights/zhongli_rmvpe.pth",
+          "size": 55226033,
+          "sha256": "e8dac41d32b6109c93a255cba06322369c718d75c0ec00843bf87b1bef8e42a8"
+        },
+        "index": {
+          "file": "model/zhongli_rmvpe/added_IVF1059_Flat_nprobe_1_zhongli_rmvpe_v2.index",
+          "size": 130539779,
+          "sha256": "dc4193c3cf4833e217729aebb5a30d8652713ca8589fa1aa50f23e18edbc67f7"
+        }
+      }
+    ]
+  }
+]
