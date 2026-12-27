@@ -2122,8 +2122,12 @@ def main(argv=None):
     # It is only used on an explicit request; failures never switch engines.
     if wanted == "notelia":
         try:
-            from engine_notelia import recognize
-            info = recognize(args, out_mid, prog)
+            from engine_notelia import recognize, BlankPage
+            try:
+                info = recognize(args, out_mid, prog)
+            except BlankPage as exc:
+                emit("RESULT", {"ok": False, "backend": "notelia", "code": "empty-page", "error": str(exc)})
+                return 1
             stats = postprocess_midi_file(out_mid, _quantize_ticks(args.quantize), args.min_note_ms,
                                           _bool_arg(args.dedupe, True))
             if not stats["kept"]:

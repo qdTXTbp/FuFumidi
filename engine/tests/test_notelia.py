@@ -97,3 +97,49 @@ def test_wrong_vocabulary_is_rejected_before_inference(tmp_path):
     (tmp_path / 'omrnet_vocab.txt').write_text('bad\n', encoding='utf-8')
     with pytest.raises(E.LineError):
         E.load_model(tmp_path)
+
+
+def test_scan_windows_fix_faint_small_staff_in_source_coordinates():
+    scan = np.full((156, 270), 255, dtype=np.uint8)
+    for start in (24, 88):
+        for y in range(start, start + 15, 3):
+            scan[y, 12:258] = 192
+    scans = list(E.prepared_windows(scan, 1.6, 'auto'))
+    assert len(scans) == 2
+    for start, (image, box, staff) in zip((24, 88), scans):
+        assert abs(staff[1] - start) <= 1
+        assert box[0] <= 12 and box[2] >= 257 and box[1] < start < box[3] <= 156
+        assert image.getextrema()[0] < 32
+
+
+def test_blank_pages_skip_without_discarding_other_staves(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(E, 'load_model', lambda folder: (None, []))
+    monkeypatch.setattr(E, 'read_line', lambda *a: [('E4_4', .5, .96)])
+    blank, music = tmp_path / 'blank.png', tmp_path / 'music.png'
+    page = np.full((120, 720), 245, dtype=np.uint8)
+    Image.fromarray(page).save(blank)
+    for y in range(40, 81, 10):
+        page[y:y+2, 16:693] = 0
+    Image.fromarray(page).save(music)
+    dest = tmp_path / 'score.mid'
+    args = SimpleNamespace(inputs=[blank], notelia_dir='unused', tempo='auto', beats='auto',
+                           prep='off', beat_type=4, line_margin=1.6, line_transpose=0, overlay=tmp_path)
+    with pytest.raises(E.BlankPage, match='检测到空白页'):
+        E.recognize(args, dest, lambda *_: None)
+    assert not dest.exists()
+    args.inputs = [music, blank, music]
+    info = E.recognize(args, dest, lambda *_: None)
+    assert info['notes'] == 2 and info['durationMs'] == 1000
+    assert [n['page'] for n in info['lines']] == [1, 3]
+    assert [n['notes'] for n in info['pageChecks']] == [1, 0, 1]
+    assert info['pageChecks'][1]['issues'] == [{'code': 'empty-page'}]
+    assert len(info['overlays']) == 3
+    assert all(Path(p).is_file() for p in info['overlays'])
+    # A damaged page with material on it must not masquerade as whitespace.
+    page = np.full((420, 720), 245, dtype=np.uint8)
+    page[25:40, 8:87] = 65
+    Image.fromarray(page).save(music)
+    args.inputs = [music]
+    with pytest.raises(E.LineError, match='未识别到单声部'):
+        E.recognize(args, dest, lambda *_: None)

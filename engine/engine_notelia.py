@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 TPB = 480
 KEYS = ('Cb', 'Gb', 'Db', 'Ab', 'Eb', 'Bb', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#')
@@ -23,6 +23,10 @@ MAX_WIDTH = 8192
 
 class LineError(ValueError):
     """A page or model cannot be processed safely."""
+
+
+class BlankPage(LineError):
+    """An empty sheet may be skipped; a failed recognition still needs review."""
 
 
 def collapse(logp, vocab):
@@ -192,6 +196,27 @@ def line_windows(gray, margin=1.6):
         yield patch, (x, low, right, high), (x, round(top), right, round(bottom))
 
 
+def prepared_windows(gray, margin, prep):
+    """Improve faint and narrow scans, keeping overlay boxes in source coordinates."""
+    scale = 1
+    if prep != "off":
+        page = Image.fromarray(gray)
+        low, high = page.getextrema()
+        if low > 8 and high - low > 20:
+            page = ImageOps.autocontrast(page, cutoff=(.2, .5))
+        # The stave detector merges adjacent rows. Give compressed small staves
+        # enough room to distinguish their rules before finding crop windows.
+        if page.width < 320 and page.height * 3 <= 8192 and page.width * page.height * 9 <= MAX_PIXELS:
+            scale = 3
+            page = page.resize((page.width * scale, page.height * scale), Image.Resampling.LANCZOS)
+        gray = np.asarray(page)
+    for patch, box, staff in line_windows(gray, margin):
+        if scale > 1:
+            box = tuple(round(x / scale) for x in box)
+            staff = tuple(round(x / scale) for x in staff)
+        yield patch, box, staff
+
+
 def read_line(session, vocab, image):
     w = round(128 * image.width / image.height)
     if not 32 <= w <= MAX_WIDTH:
@@ -241,12 +266,19 @@ def recognize(args, out_mid, report):
                 paper.paste(rgba.convert('L'), mask=rgba.getchannel('A'))
             else:
                 paper = im.convert('L')
-            gray, _ = prep_gray(np.asarray(paper), args.prep)
+            low, high = paper.getextrema()
+            blank = low >= 160 and high - low <= 4
+            gray = np.asarray(paper)
+            if not blank:
+                gray, _ = prep_gray(gray, args.prep)
+                # Faint ink is still content. Only consider a despeckled scan
+                # blank if its original background also had very low contrast.
+                blank = low >= 180 and high - low <= 48 and gray.min() >= 250
         gray = np.clip(gray, 0, 255).astype(np.uint8)
         output = Image.fromarray(gray).convert('RGB') if args.overlay else None
         pen = ImageDraw.Draw(output) if output else None
         n_before, b_before = len(part.notes), part.bars
-        for i, (image, box, staff) in enumerate(line_windows(gray, margin), 1):
+        for i, (image, box, staff) in enumerate(() if blank else prepared_windows(gray, margin, args.prep), 1):
             tokens = read_line(session, vocab, image)
             symbols = [token for token, _, _ in tokens]
             start = part.tick
@@ -265,15 +297,20 @@ def recognize(args, out_mid, report):
                     col = x + round(pos * (right-x))
                     color = '#d24e32' if score < .60 else '#4a64d6'
                     pen.ellipse((col-size, bottom+size, col+size, bottom+size*3), fill=color)
-        if len(part.notes) == n_before:
+        if not blank and len(part.notes) == n_before:
             raise LineError("未识别到单声部五线谱，请框选包含谱号的完整谱行")
         if output:
             Path(args.overlay).mkdir(parents=True, exist_ok=True)
             target = Path(args.overlay) / ('notelia-%03d.png' % index)
             output.save(target)
             overlays.append(str(target))
+        if blank:
+            checks.append({'page': index, 'bars': 0, 'notes': 0, 'issues': [{'code': 'empty-page'}]})
+            continue
         checks.append({'page': index, 'bars': part.bars-b_before + int(part.tick > part.bar_start),
                        'notes': len(part.notes)-n_before, 'issues': []})
+    if not part.notes:
+        raise BlankPage("检测到空白页")
     part.save(out_mid, bpm)
     return {'ok': True, 'backend': 'notelia', 'engine': 'notelia', 'out': out_mid,
             'lines': reports, 'lineCount': len(reports), 'pageChecks': checks, 'overlays': overlays,

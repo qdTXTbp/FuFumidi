@@ -92,7 +92,7 @@ const adjacent=computed(()=>{
   const idx=marked.value.indexOf(number.value),prev=pageResults.value.get(marked.value[idx-1]);
   return !!prev&&prev.file===selected.value?.file&&prev.page+1===selected.value?.page;
 });
-const labels=computed(()=>({ready:t('已完成'),cached:t('已复用'),failed:t('失败'),skip:t('已取消'),edited:t('已校正')}));
+const labels=computed(()=>({ready:t('已完成'),cached:t('已复用'),failed:t('失败'),blank:t('已跳过'),skip:t('已取消'),edited:t('已校正')}));
 const listener=new Listening(()=>{},()=>{});
 let stop=false,skip=false,dead=false,token=0,timer;
 async function preview(){
@@ -175,6 +175,10 @@ async function recognize(n,opts,retry){
     if(skip||stop)return;
     const r=await bridge.scoreToMidi({...opts,name:entry.name,inputs:[base64?{pages:[base64]}:{path:entry.path}]});
     if(skip||stop||r?.canceled)return;
+    if(!r?.ok&&r?.errorCode==='empty-page'&&!pageResults.value.has(n)){
+      status[n]='blank';details[n]=t('检测到空白页');
+      return;
+    }
     if(!r?.ok)throw Error(r?.error||t('转换失败'));
     const bytes=r.bytes instanceof Uint8Array?r.bytes:Uint8Array.from(atob(r.bytes),c=>c.charCodeAt(0));
     Object.assign(row,{info:r.info||{},bytes,original:bytes,path:r.pages?.[0],overlay:r.overlays?.[0]});
@@ -286,7 +290,7 @@ defineExpose({cancel});
             <button class="btn sm" data-retry-sheet :disabled="blocked||!!running" @click="start(number)">{{t('单页重试')}} · {{number}}</button>
             <button v-if="overlay" class="btn sm" @click="cutting=false;showOverlay=!showOverlay">{{showOverlay?t('原图'):t('识别对照图')}}</button>
           </div>
-          <p v-if="details[number]" role="alert">{{details[number]}}</p>
+          <p v-if="details[number]" :role="status[number]==='blank'?'status':'alert'">{{details[number]}}</p>
           <small v-if="cutting">{{t('保留谱号和上下留白')}}</small>
           <small class="sh-name">{{active.name}}</small>
           <template v-if="doc">
@@ -345,7 +349,7 @@ defineExpose({cancel});
 .sh-tools .weak{color:var(--t-warn)}
 .sh-name{overflow-wrap:anywhere}
 .sh-tools button{font-variant-numeric:tabular-nums}
-.sh-tools label{display:flex;gap:5px;align-items:center;min-width:0}
+.sh-tools label{display:flex;gap:var(--sp-1);align-items:center;min-width:0}
 .sh-notes label{display:flex;align-items:center;gap:3px;min-width:0;flex:1}
 .sh-notes input[type=number]:not([type=checkbox]){width:8.5ch;font-variant-numeric:tabular-nums;padding:4px}
 .sh-notes input[type=number]::-webkit-inner-spin-button{appearance:none}
