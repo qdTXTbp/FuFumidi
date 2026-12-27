@@ -1,6 +1,7 @@
 // node scripts/qa772/recital-skins.cjs
 // Render the production score canvas in a hidden, sandboxed Electron window.
 // No song, external images, installation files or production profile involved.
+require('../../main/stdio').guardOutputPipes();
 const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'../..'),dir=path.resolve(__dirname,'../e2e/artifacts/recital-cards');
 async function main(){

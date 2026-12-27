@@ -1,4 +1,5 @@
 'use strict';
+require('../../main/stdio').guardOutputPipes();
 // Run with the project's Electron executable and a fresh --user-data-dir.
 // No live microphones, user projects, model downloads or system voices.
 const { app, BrowserWindow, ipcMain } = require('electron');

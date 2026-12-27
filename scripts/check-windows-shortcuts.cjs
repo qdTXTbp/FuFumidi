@@ -1,4 +1,5 @@
 'use strict';
+require('../main/stdio').guardOutputPipes();
 // Run with Electron on Windows. Use only temporary shortcuts and an invisible
 // test window. Do not notify Explorer, register the app, or change real pins.
 const fs = require('node:fs');

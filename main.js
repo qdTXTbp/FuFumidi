@@ -2,6 +2,7 @@
 // FuFumidi —— Electron 主进程
 // 纯离线本地应用：加载内置 renderer 界面 + 本地 Python 转录引擎子进程
 // ============================================================
+require('./main/stdio').guardOutputPipes();
 const { app, BrowserWindow, session, dialog, shell, Menu, ipcMain, net, Tray, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');

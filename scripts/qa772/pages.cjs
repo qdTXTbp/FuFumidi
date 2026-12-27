@@ -1,5 +1,6 @@
 // node scripts/qa772/pages.cjs <empty test output directory> [1,24,100,500]
 // Run the real Chromium rasterizer, packaged Verovio worker and page IPC in an isolated Electron window.
+require('../../main/stdio').guardOutputPipes();
 const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'../..');
 const dir=path.resolve(process.argv[2]);

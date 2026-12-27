@@ -39,7 +39,7 @@
     "test:plugin": "node --test scripts/test-plugin-sandbox.mjs",
     "test:download": "node --test scripts/test-fast-download.mjs scripts/test-model-sources.mjs scripts/test-download-registry.mjs test/diffsinger-progress-752.test.js test/singer-training.test.js test/model-packs.test.js test/separation-packs.test.js test/update-portable-754.test.js test/rhythm-download.test.js test/rhythm-directory.test.js frontend/tests/rhythm-scenery-772.test.js",
     "test:hotpatch": "node --test scripts/test-hotpatch.mjs",
-    "test:engine": "node --test scripts/test-engine-supervisor.mjs",
+    "test:engine": "node --test scripts/test-engine-supervisor.mjs test/stdio-pipes.test.js",
     "test:autosave": "node --test scripts/test-autosave.mjs",
     "test:export": "node --test scripts/test-export.mjs",
     "test:taskcenter": "node --test scripts/test-taskcenter.mjs",

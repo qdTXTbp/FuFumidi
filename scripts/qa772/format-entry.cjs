@@ -1,4 +1,5 @@
 'use strict';
+require('../../main/stdio').guardOutputPipes();
 // Test entry only. The production main process does not special-case a directory grant.
 const {dialog, app}=require('electron');
 const path=require('node:path');
