@@ -108,7 +108,8 @@ function onProgress(p) {
 async function showPublisher(row) {
   section.value='online';
   await nextTick();
-  q.value=row.source;
+  const fromPublisher = packs.value.filter(m => m.source === row.url);
+  q.value = fromPublisher.length === 1 ? fromPublisher[0].name : row.source;
 }
 async function start(item) {
   if (progress.value[item.id] || item.state !== 'missing') return;
