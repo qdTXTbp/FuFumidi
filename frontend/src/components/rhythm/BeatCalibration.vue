@@ -13,6 +13,12 @@ const r=rhythm(),o=r.o;
 const input=ref(o.offset),visual=ref(r.feel.visual),show=ref(false);
 const stage=ref(-1),at=ref(0),pulses=ref([]),estimate=ref(null),recommended=ref(null);
 const status=ref(''),last=ref(null),sync=ref(true),check=ref(null),baseline=ref(null);
+const notices=computed(()=>({
+  saved:t('已保存本设备校准'),
+  unstable:t('本轮按键不足或波动过大，保留原值。'),
+  mismatch:t('两轮偏差不一致，请重新测量。'),
+  adjust:t('试听时调整画面，使音符在重音响起时到线。')
+}));
 const names=computed(()=>[t('偏移粗测'),t('慢速复测'),t('快速复测'),t('试打')]);
 const active=computed(()=>stage.value>=0);
 const preview=computed(()=>stage.value===3);
@@ -67,7 +73,7 @@ onBeforeUnmount(stop);
 function save(){
   if(active.value)return;
   r.calibrate(input.value);r.feel.visual=visual.value;
-  status.value=t('已保存本设备校准');
+  status.value='saved';
 }
 function next(index,guess){
   stage.value=index;at.value=0;last.value=estimate.value=null;
@@ -77,17 +83,17 @@ function next(index,guess){
 }
 function finish(){
   const result=measure.estimate();estimate.value=result;
-  if(!result.stable){status.value=t('本轮按键不足或波动过大，保留原值。');stop();return;}
+  if(!result.stable){status.value='unstable';stop();return;}
   if(stage.value===0){coarse=result.value;next(1,coarse);return;}
   if(stage.value===1){first=result;next(2,coarse);return;}
   if(preview.value){
     check.value={before:result.value-o.offset,after:result.value-trialOffset};
   }else{
     recommended.value=suggestion(first,result);
-    if(recommended.value==null)status.value=t('两轮偏差不一致，请重新测量。');
+    if(recommended.value==null)status.value='mismatch';
     else{
       baseline.value=recommended.value-o.offset;input.value=recommended.value;
-      show.value=true;status.value=t('试听时调整画面，使音符在重音响起时到线。');
+      show.value=true;status.value='adjust';
     }
   }
   stop();
@@ -206,7 +212,7 @@ async function run(test=false){
         <p v-else-if="!status">{{preview?t('重音到线时按下'):t('按得偏晚时增加延迟补偿')}}</p>
       </div>
       <p v-if="!sync">{{t('当前设备未提供输出时间戳，请以试打为准。')}}</p>
-      <p v-if="status" role="status">{{status}}</p>
+      <p v-if="status" role="status">{{Object.hasOwn(notices,status)?notices[status]:status}}</p>
       <div class="rh-row bc-save">
         <button class="rh-btn text" @click="restore"><Icon name="undo" :size="15"/>{{t('恢复原值')}}</button>
         <button class="rh-btn primary rh-push" :disabled="active" @click="save"><Icon name="check" :size="17"/>{{t('完成并保存')}}</button>
@@ -277,7 +283,7 @@ async function run(test=false){
 .bc-step .rh-num::-webkit-inner-spin-button {appearance:none;}
 .bc-options .rh-btn {border-radius:var(--r-md);}
 .bc-options .rh-btn:focus-visible {outline:2px solid var(--accent);outline-offset:1px;}
-.bc-modes {gap:var(--sp-2);grid-template-columns:repeat(2,minmax(0,1fr));}
+.bc-modes {gap:var(--sp-2);grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;}
 .bc-modes .rh-btn {width:100%;min-height:40px;font-weight:640;}
 .bc-info .rh-check {flex:none;min-height:26px;}
 .bc-info p {text-align:end;}
@@ -301,12 +307,14 @@ async function run(test=false){
   .bc-touch {min-height:226px;}
   .bc-art {width:min(76%,200px);margin-bottom:0;}
   .bc-options {gap:var(--sp-2);}
+  .bc-save {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:var(--sp-2);}
+  .bc-save .rh-btn {width:100%;padding-inline:var(--sp-2);}
   .bc-instruction strong {font-size:var(--fs-md);}
 }
 @media(max-width:420px){
   .bc-step {grid-template-columns:repeat(2,1fr) 6.4em repeat(2,1fr);}
   .bc-step label {grid-column:1/-1;}
-  .bc-save .primary {padding-inline:var(--sp-3);}
+  .bc-save .rh-btn,.bc-modes .rh-btn {padding-inline:var(--sp-1);font-size:var(--fs-sm);}
   .bc-info {flex-wrap:wrap;}
   .bc-metrics b {font-size:var(--fs-md);}
 }
