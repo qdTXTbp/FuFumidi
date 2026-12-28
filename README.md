@@ -49,7 +49,7 @@ Back up projects, drafts, voicebanks and source recordings before opening **Sett
 
 **Calibrate rhythm input.** Open latency calibration in the rhythm settings. Choose **Calibrate by ear** and tap each accent through the first pass and the slower and faster checks. Choose **Test visuals** and adjust the visual offset until each note reaches the line on the accent. Choose **Save calibration** to store both offsets for the current device.
 
-**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-7.6-course.md) and [offline manual](docs/FuFumidi-7.6-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
+**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-course.md) and [offline manual](docs/FuFumidi-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
 
 | Task | How to start |
 | --- | --- |
@@ -64,7 +64,7 @@ Default shortcuts include `Ctrl+T` to choose a song, `Ctrl+W` to close, `Ctrl+Sh
 
 **Transcription and scores.** If Basic Pitch adds weak octave echoes, try **Reduce false octaves** on a short passage. Leave it off for deliberate octave doubling. Export MusicXML from Convert to share melodic parts, lyrics, tempo changes, key and meter. The full score omits drums and markers.
 
-**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML accelerates compatible ONNX models such as Basic Pitch. The Piano CRNN ONNX option runs on CPU. Check the [device guide](docs/gpu-710.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Install GPU packages separately. Use Settings → Updates to update the app.
+**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML accelerates compatible ONNX models such as Basic Pitch. The Piano CRNN ONNX option runs on CPU. Check the [device guide](docs/gpu.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Install GPU packages separately. Use Settings → Updates to update the app.
 
 **What leaves your computer?** Built-in transcription and editing run locally. Updates, optional downloads, online plugin listings and cloud sync use the network. The assistant is off by default. If you select a remote provider and confirm a job, prompts or selected audio are sent to that provider and charges may apply. A custom adapter controls its own network access.
 
@@ -279,7 +279,7 @@ FuFumidi is a three-process application.
 Optional accelerations:
 
 - **Rust core** (`rust-core/`) - a standalone native CLI (`fufumidi-core`) driven over a JSON subprocess protocol. It handles the heavy, CPU-bound batch work in the library: track-health scanning (`batch-stats`), duplicate detection via SHA-256 content hashing (`hash-batch`), and batch quantization / transposition (`quantize-batch` / `transpose-batch`). It degrades gracefully to JS / Python when the binary is not bundled. (`src-tauri/` is a separate Tauri migration shell, not used by the current Electron runtime.) Built via `npm run build:rust` and validated by `npm run test:rust`.
-- **GPU runtime** detects accelerators and checks backend availability. CPU execution remains available. See the [device guide](docs/gpu-710.md).
+- **GPU runtime** detects accelerators and checks backend availability. CPU execution remains available. See the [device guide](docs/gpu.md).
 - **Plugins** (`plugins/`, `plugin-host.js`, `plugin-worker.js`) - a sandboxed extension system that runs each plugin in a dedicated worker with a scoped API.
 
 ---

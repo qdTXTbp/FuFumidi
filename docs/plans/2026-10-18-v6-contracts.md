@@ -306,7 +306,7 @@
 
 ## 发布记录（6.0.0）
 
-- 版本四源一致 6.0.0；发布说明 `scripts/release-notes-v6.0.0.md`；更新日志内置 6.0.0。
+- 版本四源一致 6.0.0；发布说明 [6.0.0 发布说明](https://github.com/qdTXTbp/FuFumidi/blob/v7.8.2/scripts/release-notes-v6.0.0.md)；更新日志内置 6.0.0。
 - 构建：`scripts/build-release.ps1 -Version 6.0.0` 成功（Setup 675.9MB / Install 145.7MB / 更新器嵌入配置断言通过）。
 - 签名：`scripts/sign-update.mjs` 对 `FuFumidi.Install.6.0.0.exe` 生成 `update-manifest.json`（Ed25519）；
   `archive-release.mjs` 归档到 `E:\Midi\安装包\FuFumidi\6.0.0`（含 SHA256SUMS）。

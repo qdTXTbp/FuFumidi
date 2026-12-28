@@ -365,4 +365,4 @@ Audiveris 不导出 `<time>`，而且**没有拍号时它不会按统一长度�
     `beam_size`），不做任何后处理；`beam_size=3` 约慢 4 倍且镲更多，不推荐。
 - **相关**：`engine/engine_muscriptor.py`、`engine/audio_io.py`、`engine/presets.py`；
   实验记录见 `.workbuddy/memory/2026-11-10.md`、`2026-11-11.md`；
-  发布说明 `scripts/release-notes-v6.5.0.md`。
+  发布说明 [6.5.0 发布说明](https://github.com/qdTXTbp/FuFumidi/blob/v7.8.2/scripts/release-notes-v6.5.0.md)。

@@ -49,7 +49,7 @@ Windows x64 首次安装请选择 `FuFumidi-Setup-7.8.2.exe`。便携版 `FuFumi
 
 **校准音游**　在音游设置里打开「延迟校准」。先点「听音校准」，听重音按键，完成粗测和慢、快两轮复测。再点「画面试打」，微调画面偏移，使音符在重音时到线。输入补偿和画面偏移分开调整，点「完成并保存」为当前设备保存。
 
-**先试一首曲子**　按 `F1` 打开音乐工坊，保存[《晨光》双轨练习曲](docs/Morning.mid)，再从曲库导入。双击播放，切换卷帘和乐谱，观察同一小节的旋律与低音。进入实操后再按 `F1` 可返回原课。也可以下载[离线说明书](docs/FuFumidi-7.6-manual.html)在浏览器中打开，或阅读[全部 21 节课程](docs/FuFumidi-7.6-course.md)。公开版采用文字教学，保留四拍试听和练习，不附讲解录音。
+**先试一首曲子**　按 `F1` 打开音乐工坊，保存[《晨光》双轨练习曲](docs/Morning.mid)，再从曲库导入。双击播放，切换卷帘和乐谱，观察同一小节的旋律与低音。进入实操后再按 `F1` 可返回原课。也可以下载[离线说明书](docs/FuFumidi-manual.html)在浏览器中打开，或阅读[全部 21 节课程](docs/FuFumidi-course.md)。公开版采用文字教学，保留四拍试听和练习，不附讲解录音。
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
@@ -64,7 +64,7 @@ Windows x64 首次安装请选择 `FuFumidi-Setup-7.8.2.exe`。便携版 `FuFumi
 
 **转录与交谱**　通用转录出现成对的八度误音时，可在 Basic Pitch 中开启「减少八度误音」，先对比一段。刻意安排了八度齐奏时保持关闭。转换页可将旋律声部导出为 MusicXML 总谱，包含歌词、速度变化、调号与拍号。鼓轨和标记不写入总谱。
 
-**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。使用 Basic Pitch 等 ONNX 模型时，也可选择 DirectML。请看[安装与验证步骤](docs/gpu-710.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。Piano CRNN ONNX 使用 CPU。增强包只增加运行组件，主程序请通过「设置 → 更新」升级。
+**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。使用 Basic Pitch 等 ONNX 模型时，也可选择 DirectML。请看[安装与验证步骤](docs/gpu.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。Piano CRNN ONNX 使用 CPU。增强包只增加运行组件，主程序请通过「设置 → 更新」升级。
 
 **哪些内容会离开电脑？**　内置转录引擎和编辑器可在本地使用。可选模型下载、更新、在线插件目录和云同步需要网络。创作助手默认关闭。选用远程平台并确认提交后，提示词或所选音频会发给该平台，可能产生费用。自备程序的联网行为由该程序决定。
 
@@ -278,7 +278,7 @@ FuFumidi 由三个进程组成。
 可选加速：
 
 - **Rust 核心**（`rust-core/`）：独立原生命令行工具 `fufumidi-core`，经子进程 JSON 协议调用，承担曲库里的批量重活——文件体检（`batch-stats`）、按 SHA-256 内容哈希去重（`hash-batch`）、批量量化 / 移调（`quantize-batch` / `transpose-batch`）。未内置该二进制时优雅降级到 JS / Python。（`src-tauri/` 是独立的 Tauri 迁移壳，当前 Electron 运行时未驱动。）通过 `npm run build:rust` 构建，`npm run test:rust` 验证。
-- **GPU 运行时**负责检测显卡并验证所选后端。若不兼容，可使用 CPU。参阅[设备支持与验证](docs/gpu-710.md)。
+- **GPU 运行时**负责检测显卡并验证所选后端。若不兼容，可使用 CPU。参阅[设备支持与验证](docs/gpu.md)。
 - **插件系统**（`plugins/`、`plugin-host.js`、`plugin-worker.js`）：每个插件运行在独立 worker 内，拥有受限的 API。
 
 ---

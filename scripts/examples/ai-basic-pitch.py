@@ -2,7 +2,7 @@
 
 Uses the ONNX weights installed with basic-pitch. No shell, prompt execution,
 downloads or network services. Point a Python environment with basic-pitch and
-onnxruntime at this script. See docs/ai-workflows-710.md for a command example.
+onnxruntime at this script. See docs/ai-workflows.md for a command example.
 """
 import argparse
 import json
