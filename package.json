@@ -45,7 +45,7 @@
     "test:taskcenter": "node --test scripts/test-taskcenter.mjs",
     "test:quality": "node scripts/eval-quality.mjs",
     "test:storage": "node --test scripts/test-paths-storage.mjs test/storage-maintenance.test.js test/storage-selection.test.js test/update-cache-cleanup.test.js",
-    "test:update-sign": "node --test scripts/test-update-sign.mjs",
+    "test:update-sign": "node --test scripts/test-update-sign.mjs test/update-metadata-782.test.js",
     "test:omr": "node scripts/test-engine-omr.mjs",
     "test:platform": "node --test scripts/test-platform.mjs",
     "test:dataroot": "node --test scripts/test-data-root-pick.mjs scripts/test-data-root-io.mjs",

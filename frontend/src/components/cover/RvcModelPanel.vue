@@ -400,7 +400,7 @@ async function remove(m) {
 .sm-quick small { margin-left:3px; font-variant-numeric:tabular-nums; }
 .sm-paging { margin-left:auto; flex-wrap:nowrap; }
 .sm-paging .text-input { width:auto; min-width:72px; padding:3px 6px; font-size:var(--fs-xs); }
-.sm-quick .sm-step { font-size:18px; line-height:1; }
+.sm-quick .sm-step { font-size:var(--fs-xl); line-height:1; }
 .sm-quick button:disabled { opacity:.4; cursor:default; }
 .sm-langs { gap:3px; align-self:flex-start; }
 .sm-langs button { padding:3px 8px; border-color:var(--hairline); }

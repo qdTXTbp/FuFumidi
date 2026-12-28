@@ -98,7 +98,7 @@ function registerPortableDownload({ ipcMain, dialog, BrowserWindow, currentChann
       const expectSize = Number.isSafeInteger(asset?.size) ? asset.size : 0;
       const downloaded = await fast.downloadFast({
         ...options, dest: staged, label: file, ctrl, minSize: 10 * 1024 * 1024,
-        expectSize, maxSize: 2 * 1024 * 1024 * 1024,
+        expectSize, resumeKey: expected, maxSize: 2 * 1024 * 1024 * 1024,
         onProgress: p => emit('downloading', { bytes: p.received || 0, total: p.total || expectSize, ...transferStats(p) }),
       });
       ctrl.signal.throwIfAborted();

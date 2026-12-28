@@ -597,8 +597,11 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     };
     sendP(false);
 
+    const switched = new Set();
     const fetchSeg = async (i, url) => {
       const have = offset(i);
+      const canSwitch = resumable && !preferred && order.length > 1 && !switched.has(i);
+      let windowStart = Date.now(), windowBytes = 0;
       const start = i * segSize + have;
       const end = Math.min(total, (i + 1) * segSize) - 1;
       const gd = await fetchGuarded(url, {
@@ -633,6 +636,16 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
           lastHost = hostOf(url);
           sendP(false);
           await Promise.race([errP, new Promise((res2, rej2) => ws.write(Buffer.from(value), (err) => (err ? rej2(err) : res2())))]);
+          // A trickling connection never reaches the no-data timeout. Switch at
+          // most once per segment, only after persisting the received bytes.
+          if (canSwitch) {
+            const now = Date.now();
+            if (slowSegment(now - windowStart, got - windowBytes, segBytes(i) - have - got)) {
+              switched.add(i);
+              throw new Error('下载速度过低，换源续传');
+            }
+            if (now - windowStart >= 12000) { windowStart = now; windowBytes = got; }
+          }
         }
         await new Promise((res2, rej2) => ws.end((err) => (err ? rej2(err) : res2())));
         ws = null;
@@ -955,7 +968,12 @@ function pinnedPlan(bytes, primary, sha256) {
     ...(sha256 ? { resumeKey: sha256 } : {}) };
 }
 
-module.exports.pure = { pinnedPlan, planSegments, orderByHostRank, expectedPartSize, partsLayoutOk, totalOfHeaders, hostOf };
+function slowSegment(elapsed, received, remaining) {
+  return elapsed >= 12000 && remaining >= 2 * 1024 * 1024 &&
+    received * 1000 < 96 * 1024 * elapsed;
+}
+
+module.exports.pure = { slowSegment, pinnedPlan, planSegments, orderByHostRank, expectedPartSize, partsLayoutOk, totalOfHeaders, hostOf };
 module.exports.PART_CHUNK = PART_CHUNK;
 module.exports.PARTS_CONCURRENCY = PARTS_CONCURRENCY;
 module.exports.SEG_MAX = SEG_MAX;
