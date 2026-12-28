@@ -7,7 +7,7 @@ import {LIBRARY} from '../../core/rhythm/repertoire.js';
 import {levelOf} from '../../core/rhythm/difficulty.js';
 import {preset} from '../../core/rhythm/theme.js';
 import {albumGroups,catalogueLinks,filterSongs,highlights,libraryCover,neighbours,personalBests,
-  playlistGroups,previewBands,recentSongs} from '../../core/rhythm/library.js';
+  playlistGroups,previewBands,recentSongs,sleeveCaption} from '../../core/rhythm/library.js';
 import {libraryInk,sleeveColors,sleeveScene as printFor} from '../../core/rhythm/library-art.js';
 import {usePlaylistStore} from '../../stores/playlist';
 import {rhythm} from './useRhythm.js';
@@ -42,7 +42,7 @@ const players=computed(()=>{
   const out=new Map(),tags=r.app.tagsMap(),copies=records.value.copies;
   for(const [id,row] of records.value.players) {
     const details=tags[id]||{},copy=copies.get(id);
-    out.set(id,{id,title:row.name,entry:row,origin:'player',style:[details.artist,details.genre].filter(Boolean).join(' · ')||'MIDI',
+    out.set(id,{id,title:row.name,entry:row,origin:'player',artist:details.artist,style:[details.artist,details.genre].filter(Boolean).join(' · ')||'MIDI',
       album:details.album,scene:printFor(row),cover:libraryCover(details.cover),musicKey:copy?.key,count:copy?.count||row.song?.notes?.length,
       length:copy?.length||Math.round((row.meta?.dur||0)*1000)});
   }
@@ -141,6 +141,12 @@ const currentDisplay=computed(()=>currentVisible.value?track.value:
 const currentVisible=computed(()=>page.value==='home'||(page.value==='album'?position.value>=0:filtered.value.some(g=>g.items.some(selected))));
 const realPlay=computed(()=>canLaunch.value&&currentVisible.value);
 const loadedTitle=computed(()=>track.value?.title||t('选择曲目'));
+const caption=computed(()=>sleeveCaption(track.value));
+// Give short bilingual titles a natural break. Excessively long titles
+// still use the two-line clamp, with the unabridged filename on hover.
+const coverTitle=computed(()=>caption.value.title.replace(
+  /^(?=.{21,}$)([\x20-\x7e]{3,28})\s+([\u3040-\u30ff\u3400-\u9fff].{1,13})$/u,'$1\n$2'));
+const previewCaption=computed(()=>sleeveCaption(currentDisplay.value));
 const template=computed(()=>r.look?.theme||preset());
 const chosenColor=computed(()=>sleeveColors(track.value?.scene)[1]);
 const sourceItems=computed(()=>{
@@ -516,7 +522,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
                     <LibraryCover :item="item" small/>
                   </span>
                   <span class="lv-pick-caption">
-                    <b>{{item.title}}</b>
+                    <b>{{sleeveCaption(item).title}}</b>
                     <span><em>{{selected(item)?r.keys.length:(o.lanes||4)}}K</em>
                       <small>{{o.rawNotes?t('原样演奏'):label(String(levelOf(o.level)))}}</small>
                       <LibraryStars v-if="!o.rawNotes" :count="levelOf(o.level)"/>
@@ -530,11 +536,10 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
               </div>
             </div>
           </aside>
-          <button class="lv-hero" :class="{listening:r.listening,long:Array.from(loadedTitle||'').length>14}" v-if="track" :title="loadedTitle" @click="openAlbum()">
+          <button class="lv-hero" :class="{listening:r.listening,long:Array.from(caption.title).length>14}" v-if="track" :title="loadedTitle" @click="openAlbum()">
             <Transition name="lv-art">
               <span class="lv-artwork" :key="track.id"><LibraryCover :item="track" wide/></span>
             </Transition>
-            <span class="lv-record-edge"></span><span class="lv-halo"></span>
             <span class="lv-cut" aria-hidden="true">
               <i v-for="n in 5" :key="n" :style="{'--i':n}"></i>
             </span>
@@ -545,14 +550,14 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
               </svg>
             </span>
             <span class="lv-caption" :key="track.id">
-              <strong>{{loadedTitle}}</strong>
-              <span>{{track.style}} · {{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</span>
+              <strong>{{coverTitle}}</strong>
+              <span><b v-if="caption.credit">{{caption.credit}}</b><time>{{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</time></span>
             </span>
             <i v-if="r.listening" class="lv-progress" :style="{width:(albumPosition)+'%'}"></i>
           </button>
           <button v-else-if="recommendations.length" class="lv-hero lv-reload" data-no-sfx @click="select(recommendations[0])">
             <LibraryCover :item="recommendations[0]" wide/>
-            <span class="lv-caption"><strong>{{recommendations[0].title}}</strong><span>{{t('选择曲目')}}</span></span>
+            <span class="lv-caption"><strong>{{sleeveCaption(recommendations[0]).title}}</strong><span>{{t('选择曲目')}}</span></span>
           </button>
           <button v-else class="lv-hero lv-reload" @click="emit('import')">
             <LibraryCover :item="{id:'first-song',scene:'harp'}" wide/>
@@ -615,7 +620,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
                   <LibraryCover :item="row" small/>
                   <i v-if="latest.has(row.id)"><Icon name="check" :size="12"/></i>
                 </span>
-                <b>{{row.title}}</b>
+                <b>{{sleeveCaption(row).title}}</b>
                 <small v-if="row.artist">{{row.artist}}</small>
               </button>
             </div>
@@ -660,7 +665,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
             <button class="lv-now" :title="loadedTitle" @click="openGrid(playlistId)">
               <span class="lv-seal" :key="track.id"><LibraryCover :item="track" small/><em v-if="position>=0">{{position+1}} / {{album.length}}</em></span>
               <span class="lv-now-copy" :key="'copy-'+track.id">
-                <strong>{{loadedTitle}}</strong>
+                <strong>{{caption.title}}</strong>
                 <span>{{t('乐曲时长')}} {{clock(r.music.length)}}　 {{Math.round(r.music.bpm)}} BPM</span>
               </span>
               <Icon name="list" :size="20"/>
@@ -673,9 +678,9 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
             <Transition name="lv-art">
               <span class="lv-artwork" :key="currentDisplay.id"><LibraryCover :item="currentDisplay"/></span>
             </Transition>
-            <strong :key="currentDisplay.id">{{currentDisplay.title}}</strong>
+            <strong :key="currentDisplay.id">{{previewCaption.title}}</strong>
             <span v-if="currentVisible">{{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</span>
-            <span v-else>{{currentDisplay.style}}</span>
+            <span v-else>{{previewCaption.credit}}</span>
           </button>
           <div class="lv-grade-list" v-if="currentVisible">
             <div class="lv-grade-h" v-if="o.rawNotes||o.adaptive">
@@ -867,7 +872,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   display:flex;justify-content:space-between;background:linear-gradient(106deg,color-mix(in srgb,var(--lib-grain) 70%,var(--accent)),var(--accent) 53%,var(--hall-wash) 57%,var(--surface));
   overflow:hidden;isolation:isolate;padding:0 3%;border-radius:var(--r-sm);box-shadow:var(--shadow);
 }
-.lv-community .lv-tiny-vinyl,.lv-sleeve-vinyl,.lv-disc,.lv-record-edge{
+.lv-community .lv-tiny-vinyl,.lv-sleeve-vinyl,.lv-disc{
   position:absolute;aspect-ratio:1;border-radius:50%;
   background:repeating-radial-gradient(transparent 0 1px,color-mix(in srgb,var(--lib-groove) 44%,transparent) 1.5px,transparent 2.7px),
     conic-gradient(from 32deg,var(--lib-grain),var(--lib-record),var(--lib-groove),var(--lib-record),var(--lib-grain),var(--lib-groove),var(--lib-record),var(--lib-grain));
@@ -925,28 +930,31 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 .lv-floor .lv-pick .lv-preview{color:var(--hall-link);background:var(--surface);border:1.5px solid var(--hall-rim);width:min(var(--disc),4.9cqh);height:min(var(--disc),4.9cqh);}
 .lv-hero,.lv-print{isolation:isolate;overflow:hidden;box-shadow:var(--shadow);}
 .lv-floor .lv-hero,.lv-floor .lv-print{border-radius:var(--r-sm);background:var(--lib-steel);}
-.lv-hero::before,.lv-print::before,.lv-sleeve-face::after,.lv-label::before{
-  content:'';position:absolute;z-index:1;inset:0;mix-blend-mode:soft-light;background:url('../../assets/recital/Paper001.jpg') center/cover;opacity:.36;pointer-events:none;
-}
+.lv-hero{container-type:inline-size;}
 .lv-hero::after,.lv-print::after{
-  content:'';position:absolute;inset:0;pointer-events:none;
-  background:linear-gradient(transparent 51%,color-mix(in srgb,var(--lib-grain) 78%,transparent));
-  box-shadow:inset 0 0 0 1px var(--frost),inset 0 3px 16px var(--shade);border-radius:inherit;
+  content:'';position:absolute;inset:0;pointer-events:none;border-radius:inherit;
 }
-.lv-hero .lv-record-edge{
-  pointer-events:none;width:148%;top:40%;right:-4%;transform:translateY(-50%);
-  mask:radial-gradient(circle closest-side,transparent 82%,var(--lib-ink) 82.3%);opacity:.84;
+.lv-hero:has(.lv-photo)::after,.lv-print:has(.lv-photo)::after{
+  background:linear-gradient(transparent 20%,color-mix(in srgb,var(--lib-grain) 84%,transparent));
 }
-.lv-hero .lv-halo{
-  position:absolute;pointer-events:none;width:61%;aspect-ratio:1;right:5.5%;top:40%;transform:translateY(-50%);
-  border-radius:50%;border-right:2px solid var(--frost);
+.lv-hero .lv-caption{
+  position:absolute;right:5.4%;bottom:10%;z-index:2;max-width:63%;min-width:0;color:var(--rh-white);
+  display:grid;grid-template-columns:minmax(0,1fr);justify-items:end;gap:clamp(4px,1.25cqw,14px);text-align:end;
 }
-.lv-hero .lv-caption{color:var(--rh-white);
-  position:absolute;right:5.5%;bottom:9%;z-index:2;text-align:end;max-width:90%;display:grid;justify-items:end;gap:var(--sp-1);
-  text-shadow:0 1px 5px var(--lib-grain);
+.lv-hero.long .lv-caption{max-width:71%;}
+.lv-caption strong{
+  max-width:100%;font-size:clamp(19px,5.3cqw,52px);font-weight:710;letter-spacing:.01em;
+  line-height:1.23;white-space:pre-line;text-wrap:balance;overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;
+  -webkit-line-clamp:2;-webkit-box-orient:vertical;
 }
-.lv-caption strong{max-width:100%;font-size:clamp(20px,min(2.7cqw,5.7cqh),49px);line-height:1.35;letter-spacing:.028em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
-.lv-caption span{font-size:var(--small);letter-spacing:.032em;padding:4px 7px 0 16px;border-top:1px solid var(--lib-honey);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%;}
+.lv-hero.long .lv-caption strong{font-size:clamp(15px,3.78cqw,38px);line-height:1.3;}
+.lv-caption>span{
+  display:flex;align-items:center;min-width:0;max-width:100%;white-space:nowrap;
+  font-size:clamp(11px,1.86cqw,18px);line-height:1.35;letter-spacing:.02em;
+}
+.lv-caption b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:530;}
+.lv-caption time{flex:none;font-variant-numeric:tabular-nums;}
+.lv-caption b+time{margin-inline-start:.82em;padding-inline-start:.82em;border-inline-start:1px solid color-mix(in srgb,var(--rh-white) 48%,transparent);}
 .lv-reload{gap:var(--sp-3);}
 .lv-waiting{
   display:flex;align-items:center;justify-content:center;gap:var(--sp-3);
@@ -1044,10 +1052,10 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 .lv-browse.empty .lv-grid{width:100%;padding-inline-end:0;}
 .lv-detail .lv-print{color:var(--rh-white);
   display:flex;align-items:flex-start;justify-content:flex-end;flex-direction:column;width:100%;height:min(44%,22cqw);
-  padding:2cqh 1.2cqw;flex:auto;text-shadow:0 1px 3px var(--lib-ink);gap:var(--sp-1);
+  padding:2cqh 1.2cqw;flex:auto;text-align:start;gap:var(--sp-1);
 }
 .lv-detail .lv-print strong,.lv-detail .lv-print span:not(.lv-artwork){position:relative;z-index:1;overflow:hidden;max-width:100%;}
-.lv-print strong{font-size:var(--title);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
+.lv-print strong{font-size:var(--title);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
 .lv-print span{font-size:var(--small);letter-spacing:.04em;}
 .lv-grade-list{display:grid;gap:calc(var(--sp-1) + .56cqh);align-content:center;align-self:stretch;min-height:0;}
 .lv-grade-h,.lv-grade-stats{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-1);}
@@ -1359,32 +1367,10 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   background:var(--disc-ink);isolation:isolate;
 }
 .lv-artwork{position:absolute;inset:0;pointer-events:none;overflow:hidden;border-radius:inherit;}
-.lv-artwork::after{
-  content:'';position:absolute;inset:0;pointer-events:none;
-  background:linear-gradient(121deg,color-mix(in srgb,var(--rh-white) 14%,transparent),transparent 31%,transparent 67%,color-mix(in srgb,var(--lib-grain) 17%,transparent));
-}
 .lv-artwork::before{
   content:'';position:absolute;top:0;bottom:0;left:0;width:34%;opacity:0;z-index:1;
-  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--rh-white) 24%,transparent),transparent);
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--rh-white) 10%,transparent),transparent);
 }
-.lv-hero .lv-record-edge{opacity:.74;}
-.lv-hero .lv-record-edge::before{
-  content:'';position:absolute;inset:7%;border:1px solid color-mix(in srgb,var(--rh-white) 52%,transparent);
-  border-radius:50%;outline:1px solid color-mix(in srgb,var(--rh-white) 23%,transparent);outline-offset:5px;
-}
-.lv-hero .lv-halo::before{
-  content:'';position:absolute;top:50%;right:0;width:6px;height:6px;background:var(--lib-sand);
-  border-radius:50%;box-shadow:0 0 9px var(--lib-sand);transform:translate(50%,-50%);
-}
-.lv-hero .lv-halo{border-color:color-mix(in srgb,var(--rh-white) 14%,transparent);}
-.lv-floor.home .lv-hero::after{
-  background:linear-gradient(0deg,color-mix(in srgb,var(--lib-grain) 83%,transparent),transparent 46%),radial-gradient(ellipse at 88% 103%,color-mix(in srgb,var(--lib-grain) 45%,transparent),transparent 44%);
-  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--rh-white) 15%,transparent);
-}
-.lv-hero .lv-caption{bottom:8.7%;right:5%;text-shadow:0 2px 8px color-mix(in srgb,var(--lib-grain) 54%,transparent);}
-.lv-hero .lv-caption strong{font-weight:750;letter-spacing:.02em;}
-.lv-hero .lv-caption>span{font-size:clamp(11px,min(1.03cqw,1.94cqh),17px);letter-spacing:.02em;color:color-mix(in srgb,var(--rh-white) 93%,transparent);line-height:1.35;
-  border-top:1px solid color-mix(in srgb,var(--rh-white) 31%,transparent);padding:5px 1px 0 14px;}
 .lv-hero .lv-density{position:absolute;z-index:2;left:4.5%;bottom:9.8%;width:27%;display:block;color:var(--rh-white);pointer-events:none;}
 .lv-density svg{display:block;width:100%;height:auto;overflow:visible;}
 .lv-density path{stroke:currentColor;stroke-width:2.35;stroke-linecap:round;fill:none;opacity:.62;}
@@ -1432,8 +1418,6 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 @keyframes lv-favor {0%{scale:.9;rotate:-12deg;}48%{scale:1.16;rotate:5deg;}100%{scale:1;rotate:0deg;}}
 @keyframes lv-scan{to{rotate:1turn;}}
 @keyframes lv-orbit-in{from{opacity:.08;}to{opacity:1;}}
-@keyframes lv-arc-open{from{transform:translateY(-50%) rotate(-42deg);opacity:0;}}
-@keyframes lv-edge-in{from{transform:translate(8%,-50%) rotate(11deg);opacity:.22;}}
 @keyframes lv-crossfade{from{opacity:1;}to{opacity:0;}}
 @keyframes lv-cover{from{opacity:.35;scale:1.052;}to{opacity:1;scale:1;}}
 @keyframes lv-turn{from{rotate:-22deg;scale:.94;opacity:.32;}to{rotate:0deg;scale:1;opacity:1;}}
@@ -1464,8 +1448,6 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   .lv-floor:not(.quiet) .lv-band-choice button.chosen{animation:lv-favor .26s var(--flow);}
   .lv-floor:not(.quiet) .lv-medallion.chosen .lv-seal::before{animation:lv-zoom .31s var(--flow);}
   .lv-floor:not(.quiet) .lv-medallion.chosen .lv-seal :deep(:is(canvas,img)){animation:lv-turn .31s var(--flow);}
-  .lv-floor:not(.quiet) .lv-hero .lv-halo{animation:lv-arc-open .68s var(--flow);}
-  .lv-floor:not(.quiet) .lv-hero .lv-record-edge{animation:lv-edge-in .6s var(--flow);}
   .lv-floor:not(.quiet) .lv-hero .lv-artwork{transition:transform .55s var(--flow);}
   .lv-floor:not(.quiet) .lv-hero:hover .lv-artwork{transform:scale(1.027);}
   .lv-floor:not(.quiet) .lv-hero.listening .lv-cut>i{animation:lv-signal .71s ease-in-out infinite;animation-delay:calc(-.17s*var(--i));}
