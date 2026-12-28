@@ -1001,8 +1001,8 @@ onBeforeUnmount(() => {
           <div v-if="!state.gpuInstall.done" class="gpu-bar-track">
             <div class="gpu-bar-fill" :style="{ transform: 'scaleX(' + ((Math.min(100, state.gpuInstall.percent || 0)) / 100) + ')' }"></div>
           </div>
-          <div v-else class="gpu-bar-msg">{{ state.gpuInstall.ok ? t('增强包已就绪，点击查看详情') : (state.gpuInstall.error || t('安装失败，点击查看详情')) }}</div>
-          <div v-if="!state.gpuInstall.done && state.gpuInstall.text" class="gpu-bar-tip">{{ state.gpuInstall.text }}</div>
+          <div v-else-if="state.gpuInstall.error !== t('已取消安装')" class="gpu-bar-msg">{{ state.gpuInstall.ok ? t('增强包已就绪，点击查看详情') : (state.gpuInstall.error || t('安装失败，点击查看详情')) }}</div>
+          <div v-if="!state.gpuInstall.done && state.gpuInstall.text && state.gpuInstall.text !== t('正在安装 RVC 推理包')" class="gpu-bar-tip">{{ state.gpuInstall.text }}</div>
         </div>
         <button class="gpu-bar-x" :title="t('关闭')" :aria-label="t('关闭')" @click.stop="dismissGpuBar"><Icon name="close" :size="13" /></button>
       </div>

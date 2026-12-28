@@ -1624,6 +1624,7 @@ export const I18N_MAP = {
   "命中光环": "Hit ring",
   "判定文字": "Judgment text",
   "谱面外观": "Chart themes",
+  "封面配色": "Cover palette",
   "谱师背景": "Creator background",
   "切角": "Beveled",
   "清除该设置": "Clear preference",

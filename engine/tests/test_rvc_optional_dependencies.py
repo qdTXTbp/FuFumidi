@@ -1,5 +1,6 @@
 """Dependency policy tests with import doubles. No models or audio are opened."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,23 @@ class OptionalDependencies(unittest.TestCase):
             load.assert_called_once_with('parselmouth')
         for name, module in previous.items():
             self.assertIs(sys.modules.get(name), module)
+
+    def test_only_the_adapter_module_gets_lazy_imports(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / 'vendor' / 'rvc' / 'infer' / 'vc' / 'pipeline.py'
+            source.parent.mkdir(parents=True)
+            source.write_text('import faiss, parselmouth, sys\n'
+                              'class Pipeline:\n'
+                              '    normal = sys\n'
+                              '    optional = (faiss, parselmouth)\n', encoding='utf8')
+            optional.pipeline_class.cache_clear()
+            self.addCleanup(optional.pipeline_class.cache_clear)
+            with patch.object(optional, '__file__', str(Path(root) / 'optional.py')):
+                with patch.object(optional.importlib, 'import_module') as load:
+                    result = optional.pipeline_class()
+                    load.assert_not_called()
+                    self.assertIs(result.normal, sys)
+                    self.assertTrue(all(isinstance(m, optional._OptionalModule) for m in result.optional))
 
     def test_error_gets_a_single_prefix_across_processes(self):
         once = optional.conversion_error(RuntimeError('缺少依赖'))

@@ -288,7 +288,11 @@ def render_phrase(cfg: Dict, on_progress=None,
         samples = _protect_output(samples, sr)
     # Compare only the final aligned vocal. Edited pitch curves can move a
     # sustained note away from its score pitch and invalidate the comparison.
-    if timing and not pitch_curve and weak_low_notes(samples, sr, timing, grouped, g2p.is_vowel):
+    # A pre-phonemized preview can have timings without a vowel classifier.
+    # The advisory must never prevent returning the completed render.
+    vowel_test = getattr(g2p, 'is_vowel', None)
+    if timing and not pitch_curve and callable(vowel_test) and weak_low_notes(
+            samples, sr, timing, grouped, vowel_test):
         warnings.append(WEAK_LOW_NOTES)
 
     out = cfg.get('out')

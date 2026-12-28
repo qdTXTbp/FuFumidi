@@ -9,7 +9,8 @@ import { roleOf } from './ensemble.js';
 import { RHYTHM_INK as paint } from '../palette.js';
 import { noteName, clamp, lowerBound, beatTime } from './score.js';
 import { keyForTarget, SIX_PAD_TEXT, PAD_TEXT, padHint, pianoKeys } from './input.js';
-import { vista, colors } from './art.js';
+import { colors } from './art.js';
+import { paintSleeve, sleeveScene } from './library-art.js';
 
 export const laneWidth=w=>Math.min(w*.88,760);
 // Share the hit rail with the keyboard/touch caps, including negative line offsets.
@@ -83,10 +84,13 @@ export function renderer(canvas){
     const feel=opts.feel||{};
     const show=sim.show,now=visualTime(sim,opts),reduce=sim.options.reduceMotion||feel.flash===false;
     const custom=opts.theme&&sim.lanes===6&&!opts.piano;
-    const key=[show.scene,canvas.width,canvas.height].join('/');
+    const identity=sim.music?.key||show.scene;
+    const key=[identity,show.scene,canvas.width,canvas.height].join('/');
     if(!custom&&!opts.media&&cache!==key){
       sky=document.createElement('canvas');sky.width=canvas.width;sky.height=canvas.height;
-      const k=sky.getContext('2d');k.scale(scale,scale);vista(k,w,h,show.scene);cache=key;
+      const k=sky.getContext('2d');k.scale(scale,scale);
+      paintSleeve(k,w,h,sleeveScene({key:identity,scene:show.scene}),identity);
+      cache=key;
     }
     const next=sim.next;
     const view=reduce?'wide':show.camera;

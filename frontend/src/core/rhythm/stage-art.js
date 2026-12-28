@@ -346,8 +346,12 @@ export function drawSix(c,w,h,sim,opts,label) {
     c.save();c.globalAlpha=((reduce&&!skin)?.64:1)*style.opacity;
     c.translate(0,h*(1-style.scale));c.scale(1,style.scale);
     const still=reduce||opts.compact||opts.motion===0;
-    if(skin)scoreGround(c,w,h,skin,now,still,opts.media,style.color,false);
-    else atmosphere(c,w,h,s,now,geo,still,false,style.color);
+    // Keep note feedback and combos on flat backgrounds, without the
+    // illustrated foreground that normally accompanies a concert theme.
+    if (!opts.flat) {
+      if(skin)scoreGround(c,w,h,skin,now,still,opts.media,style.color,false);
+      else atmosphere(c,w,h,s,now,geo,still,false,style.color);
+    }
     if(!still&&s.comboFx!==false&&latest&&(sim.stats?.combo>=2||opts.preview&&sim.hits.length>1)){
       const strength=Math.min(1,.5+(sim.stats?.combo||0)/48);
       edgeLight(c,w,h,latest,(sim.now-latest.at)/rate,style.color||color(0),style.color||color(5),strength*s.glow);
@@ -516,13 +520,13 @@ const example=[
 ].map(([lane,at,end])=>({lane,at,end:end||at,kind:end?'hold':'tap'}));
 const design={...sample,chart:{targets:example},limit:example.length,options:{speed:1,reduceMotion:true},
   status:new Uint8Array(example.length),hits:[]};
-export function drawDesign(c,w,h,theme,{compact=false,media=false,feel={},noteMode,veil,keys=SIX_KEYS,fieldWidth,fieldHeight}={}){
+export function drawDesign(c,w,h,theme,{compact=false,media=false,flat=false,feel={},noteMode,veil,keys=SIX_KEYS,fieldWidth,fieldHeight}={}){
   const skin=concert(theme.source);
   if(!media)stageBackdrop(c,w,h,theme,0,0);
   const stage={...design,options:{...design.options,noteMode,veil}};
   // A still compares the same symbols across every skin. A user's fast
   // mobile scroll or latency calibration must not push the release offscreen.
-  drawSix(c,w,h,stage,{theme,media,feel:{...feel,speed:1,visual:0},preview:true,compact,motion:0,clean:!!skin,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
+  drawSix(c,w,h,stage,{theme,media,flat,feel:{...feel,speed:1,visual:0},preview:true,compact,motion:0,clean:!!skin,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
 }
 export function drawSwatch(c,w,h,theme){
   if(concert(theme.source))return drawDesign(c,w,h,theme,{compact:true});

@@ -96,6 +96,7 @@ function updateMotion(e){reduced.value=e.matches;}
 const quiet=computed(()=>reduced.value||r.o.reduceMotion||r.feel?.flash===false);
 const own=computed(()=>r.themes.filter(s=>s.id===draft.value.id).sort((a,b)=>b.version-a.version));
 const media=computed(()=>bg.value.type!=='author');
+const flat=computed(()=>bg.value.type==='sleeve'||bg.value.type==='color');
 const dirty=ref(false);
 let handle=0,lastFrame=0,storageTimer,drag=null,observer;
 const snapshot=()=>cleanTheme(draft.value);
@@ -402,11 +403,11 @@ function draw(){
     shadeMedia(c,w,h);
   }
   if(still.value){
-    drawDesign(c,w,h,theme,{keys,media:media.value,fieldWidth,fieldHeight,feel:r.feel});
+    drawDesign(c,w,h,theme,{keys,media:media.value,flat:flat.value,fieldWidth,fieldHeight,feel:r.feel});
     return;
   }
   drawSix(c,w,h,sim,{theme,beat:500,grades:{perfect:t('完美')},phase:now,pressed,preview:true,feel:r.feel,
-    media:media.value,motion:bg.value.frozen?0:bg.value.motion,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
+    media:media.value,flat:flat.value,motion:bg.value.frozen?0:bg.value.motion,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
 }
 function frameLoop(ms){
   handle=0;
@@ -617,12 +618,12 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
             <RhythmScenery @use="setScenery"/>
       <small>{{t('个人媒体仅保存在当前设备')}}</small>
       <div class="rh-row">
-        <select v-model="bg.type" :aria-label="t('背景')"><option v-for="(v,k) in {author:t('谱师背景'),color:t('纯色'),gradient:t('动态渐变'),stone:t('镜头石阶'),light:t('光尾')}" :key="k" :value="k">{{v}}</option>
+        <select v-model="bg.type" :aria-label="t('背景')"><option v-for="(v,k) in {sleeve:t('封面配色'),author:t('谱师背景'),color:t('纯色'),gradient:t('动态渐变'),stone:t('镜头石阶'),light:t('光尾')}" :key="k" :value="k">{{v}}</option>
           <option v-if="local" :value="local.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option></select>
         <button class="rh-btn" @click="mediaInput.click()"><Icon name="wallpaper" :size="15"/>{{t('自选背景')}}</button>
         <input ref="mediaInput" hidden type="file" :aria-label="t('自选背景')" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" @change="chooseFile">
-        <input type="color" v-model="bg.color" :aria-label="t('底色')">
-        <select v-model="bg.fit" :aria-label="t('适应')"><option value="cover">{{t('裁切')}}</option><option value="contain">{{t('适应')}}</option></select>
+        <input v-if="bg.type!=='sleeve'" type="color" v-model="bg.color" :aria-label="t('底色')">
+        <select v-if="['image','video'].includes(bg.type)" v-model="bg.fit" :aria-label="t('适应')"><option value="cover">{{t('裁切')}}</option><option value="contain">{{t('适应')}}</option></select>
         <label>{{t('冻结')}}<input type="checkbox" v-model="bg.frozen"></label>
       </div>
       <div class="rh-row">

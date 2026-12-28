@@ -18,13 +18,14 @@ import { decodeScore, digest, MODES } from '../../core/rhythm/score.js';
 import { LIBRARY } from '../../core/rhythm/repertoire.js';
 import { realign } from '../../core/rhythm/edit.js';
 import { chartIssues } from '../../core/rhythm/chart.js';
+import LevelPicker from './LevelPicker.vue';
 const r=rhythm();
 const bridge=window.fuBridge?.rhythm;
 const vault=shallowRef(new Set()),starter=shallowRef(null),remote=shallowRef([]);
 const blocks=shallowRef(new Map());
 const busy=ref(''),host=ref(''),note=ref(''),warn=ref(false),amount=ref(0),total=ref(0);
 const library=ref('installed'),q=ref(''),kind=ref(''),mode=ref(''),withMedia=ref(false);
-const picker=ref(null),match=ref(null),media=ref(null),removeItem=shallowRef(null),align=shallowRef(null),shift=ref(0);
+const match=ref(null),media=ref(null),removeItem=shallowRef(null),align=shallowRef(null),shift=ref(0);
 const waiting=shallowRef(null),available=shallowRef(new Set());
 const level=ref(''),keys=ref(0),length=ref(''),favorites=ref(false),show=ref(36),trimAll=ref(false);
 const {sleeve}=useTrackShelf(r);
@@ -175,8 +176,11 @@ async function download(row,extras){
     guard();info(t('已安装到本机'));library.value='installed';reset();
   });
 }
-async function local(e,partsOnly=false){
+function addParts(e){
   const files=Array.from(e.target.files||[]);e.target.value='';
+  return local(files,true);
+}
+async function local(files,partsOnly=false){
   if(!files.length)return;
   await operate('local',async()=>{
     const chunks=new Map(),levels=[];
@@ -234,11 +238,18 @@ async function init(){
     if(!r.packs.length&&!saved.value.length||r.communityMusic)library.value='browse';
   }catch(e){info(errorText(e),true);}
 }
-onMounted(()=>{
+onMounted(async()=>{
   off=bridge?.onProgress?.(item=>{
     if(job===item.hash){amount.value=done+item.received;host.value=item.host;}
   });
-  init();
+  const files=r.pendingLevels;
+  r.pendingLevels=null;
+  if(files)busy.value='init';
+  await init();
+  if(files&&!leaving){
+    busy.value='';
+    if(r.active)await local(files);
+  }
 });
 watch(()=>r.active,x=>{if(!x)abort();});
 onBeforeUnmount(()=>{leaving=true;abort();off?.();r.communityMusic='';});
@@ -252,10 +263,9 @@ onBeforeUnmount(()=>{leaving=true;abort();off?.();r.communityMusic='';});
         <h2>{{t('社区关卡')}}</h2>
       </div>
       <div class="rh-row rh-push">
-        <input type="file" multiple hidden ref="picker" accept=".fulevel,.fupart" @change="local($event)">
         <input type="file" hidden ref="match" accept=".mid,.midi,.rmi,.kar" @change="supplyMidi">
-        <input type="file" multiple hidden ref="media" accept=".fupart" @change="local($event,true)">
-        <button class="rh-btn" :disabled="!!busy" @click="picker.click()"><Icon name="import"/>{{t('导入关卡')}}</button>
+        <input type="file" multiple hidden ref="media" accept=".fupart" @change="addParts">
+        <LevelPicker :disabled="!!busy" @pick="local"/>
         <button class="rh-btn" :aria-pressed="preferences" @click="preferences=!preferences"><Icon name="sliders"/>{{t('来源与缓存')}}</button>
         <button class="rh-btn primary" data-market-publish :disabled="!!busy" @click="r.publishForm={kind:'midi'}"><Icon name="plus"/>{{t('投稿')}}</button>
       </div>

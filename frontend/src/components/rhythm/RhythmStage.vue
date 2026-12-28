@@ -33,6 +33,7 @@ function motionChanged(){systemQuiet.value=motionQuery.matches;}
 const noFlash=computed(()=>!game.feedback?.flash||o.reduceMotion||focus.value||systemQuiet.value);
 const paintFeel=computed(()=>noFlash.value?{...game.feedback,flash:false}:game.feedback);
 const personal=computed(()=>look.value.background.type!=='author');
+const flat=computed(()=>look.value.background.type==='sleeve'||look.value.background.type==='color');
 const background=ref(null),focus=ref(game.focus||false);
 const bgFailure=ref(false),mediaInput=ref(null),mediaWarning=ref(''),ghostVisible=ref(true);
 let lastDraw=0,lag=0;
@@ -190,7 +191,7 @@ function paint(){
   const wall=performance.now();
   lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
   if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
-  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
+  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
   const ms=performance.now();
   const lights=noFlash.value||lag>6?0:keyLights(sim);
   if(ms-updated<42&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
@@ -416,7 +417,7 @@ onBeforeUnmount(()=>{
             <option v-if="game.look" value="-1">{{t('开局外观')}}</option>
             <option v-for="p in availableThemes" :key="p.source" :value="p.source">{{t(p.name)}}</option></select></label>
           <label class="rh-field">{{t('背景')}}<select :value="look.background.type" @change="sceneChange">
-            <option value="author">{{t('谱师背景')}}</option><option value="color">{{t('纯色')}}</option>
+            <option value="sleeve">{{t('封面配色')}}</option><option value="author">{{t('谱师背景')}}</option><option value="color">{{t('纯色')}}</option>
             <option value="gradient">{{t('动态渐变')}}</option><option value="stone">{{t('镜头石阶')}}</option><option value="light">{{t('光尾')}}</option>
             <option v-if="look.blob" :value="look.blob.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option>
           </select></label>

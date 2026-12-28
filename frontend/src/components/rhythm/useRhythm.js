@@ -11,7 +11,7 @@ import { normalPreferences } from '../../core/rhythm/difficulty.js';
 import { settings, adapt, chartHash, chartIssues, blankChart, density } from '../../core/rhythm/chart.js';
 import { companionTrack } from '../../core/rhythm/performance.js';
 import { PARTNER_KEYS } from '../../core/rhythm/ensemble.js';
-import { cleanTheme, preset, publicBackground, recommendedTheme } from '../../core/rhythm/theme.js';
+import { cleanTheme, preset, publicBackground, performanceBackground, recommendedTheme } from '../../core/rhythm/theme.js';
 import { performanceOptions } from '../../core/rhythm/performance-options.js';
 import { feel } from '../../core/rhythm/feel.js';
 import { MusicClock } from '../../core/rhythm/audio.js';
@@ -38,7 +38,7 @@ export function useRhythm(){
   const o=reactive(settings({lanes:6,volume:1,reduceMotion:matchMedia('(prefers-reduced-motion: reduce)').matches}));
   const r=shallowReactive({
     tab:'library',libraryReset:0,settingsPage:'',active:true,ready:false,loading:false,preparing:false,error:'',progress:0,paused:false,
-    publishForm:null,communityRows:[],communityMusic:'',communityFocus:'',themeIncoming:null,personalSfx:null,tapSfx:null,
+    publishForm:null,pendingLevels:null,communityRows:[],communityMusic:'',communityFocus:'',themeIncoming:null,personalSfx:null,tapSfx:null,
     wallet:readWallet(),
     hasTheme:id=>ownsTheme(r.wallet,id),
     rewardFor:key=>rewardFor(r.wallet,key),
@@ -112,6 +112,7 @@ export function useRhythm(){
     playingBefore='';
   }
   function setTab(tab){
+    if(tab!=='community')r.pendingLevels=null;
     stopListening();r.tab=tab;r.error='';
   }
   function setMode(mode){
@@ -181,7 +182,7 @@ export function useRhythm(){
       fail(e);
     }}finally{if(id===chartEpoch)r.preparing=false;}
   }
-  async function lookFor(key,song=r.music?.key===key?r.official:null){
+  async function lookFor(key,song=r.music?.key===key?r.official:null,assets=r.music?.key===key?r.assets:[]){
     // Never replace a pinned song theme, the next-run choice or its scenery.
     // A recommendation is scoped to the current song and is never persisted.
     const local=key?(r.oneLook?.key===key?r.oneLook:await get('profile','look:'+key)):null;
@@ -190,7 +191,7 @@ export function useRhythm(){
     const suggested=recommend?recommendedTheme(song.i):null;
     const fallback=entry?.theme&&r.hasTheme(entry.theme.source)?cleanTheme(entry.theme):preset();
     const theme=suggested&&r.hasTheme(suggested.source)?suggested:fallback;
-    return {theme,background:publicBackground(entry?.background),blob:entry?.blob||null};
+    return {theme,background:performanceBackground(entry?.background,assets),blob:entry?.blob||null};
   }
   async function applyLook(theme,background,blob,scope){
     if(!r.music&&scope!=='global')return;
@@ -240,7 +241,7 @@ export function useRhythm(){
       }
       if(id!==epoch)return;
       if(r.oneLook?.key!==music.key)r.oneLook=null;
-      const look=await lookFor(music.key,meta.official||null).catch(()=>({theme:preset(),background:publicBackground()}));
+      const look=await lookFor(music.key,meta.official||null,meta.assets).catch(()=>({theme:preset(),background:performanceBackground(null,meta.assets)}));
       if(id!==epoch)return;
       r.look=look;
       if(r.selectedDraft?.chart.musicKey!==music.key)r.selectedDraft=null;
@@ -332,7 +333,7 @@ export function useRhythm(){
       const data=await get('profile','communityFile:'+r.personalSfx.hash);
       if(data)media.push({data,info:{role:'sample',hash:r.personalSfx.hash,mime:r.personalSfx.mime}});
     }
-    const look=args.look||await lookFor(args.music.key,args.official);
+    const look=args.look||await lookFor(args.music.key,args.official,args.assets);
     if(!r.active||r.run||serial!==epoch)return;
     if(r.oneLook?.key===args.music.key&&!args.preview){
       r.oneLook=null;
@@ -559,7 +560,7 @@ export function useRhythm(){
       r.drafts=r.drafts.filter(x=>x.id!==id);
     })});
   function deactivate(){
-    r.active=false;r.settingsPage='';cancel();stopListening();leave();
+    r.active=false;r.pendingLevels=null;r.settingsPage='';cancel();stopListening();leave();
   }
   provide(service,r);
   watch(()=>[r.active,r.ready],()=>{

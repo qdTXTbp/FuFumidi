@@ -96,10 +96,17 @@ export function keyStyle(theme,index,contrast=false){
     '--cap-radius':theme.source===4?'4px':theme.source===2?'10px':'24px'};
 }
 export function publicBackground(raw={}) {
-  return {type:choice(['author','color','gradient','stone','light','image','video'],raw?.type,'author'),
+  return {type:choice(['author','sleeve','color','gradient','stone','light','image','video'],raw?.type,'author'),
     color:color(raw?.color,THEMES[0].base),fit:raw?.fit==='contain'?'contain':'cover',
     brightness:value(raw?.brightness,.2,1.4,.85),mask:value(raw?.mask,0,.9,.26),blur:value(raw?.blur,0,22,0),
     motion:value(raw?.motion,0,1,.6),frozen:!!raw?.frozen};
+}
+// An explicit personal choice wins. Only visual chart assets have a background
+// of their own. An audio sample on its own still gets the track's sleeve.
+export function performanceBackground(saved, assets = []) {
+  if (saved) return publicBackground(saved);
+  const supplied = assets?.some(asset => asset?.role === 'backdrop' || asset?.role === 'video');
+  return publicBackground({ type: supplied ? 'author' : 'sleeve' });
 }
 export const chooseLook=(state,key,session)=>session||state?.songs?.[key]||state?.global||null;
 export async function themePackage(raw){

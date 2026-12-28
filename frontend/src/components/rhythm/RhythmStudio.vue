@@ -10,6 +10,7 @@ import Icon from '../Icon.vue';
 import RhythmEditor from './RhythmEditor.vue';
 import LibraryCover from './LibraryCover.vue';
 import RhythmDialog from './RhythmDialog.vue';
+import LevelPicker from './LevelPicker.vue';
 const r=rhythm();
 const {shelves,selected:playlist,includes,sleeve}=useTrackShelf(r);
 const asking=ref(null),busy=ref(false),query=ref(''),hover=ref(null);
@@ -44,6 +45,10 @@ async function write(kind){
   busy.value=true;
   try{await r.draft(kind);}finally{busy.value=false;}
 }
+function importLevels(files){
+  r.pendingLevels=files;
+  r.setTab('community');
+}
 function close(){
   r.selectedDraft=null;
 }
@@ -57,7 +62,7 @@ function close(){
       </template>
       <h2 v-else>{{t('谱面工坊')}}</h2>
       <button class="rh-btn text rh-push" @click="r.setTab('library')"><Icon name="music"/>{{t('换曲')}}</button>
-      <button class="rh-btn soft" @click="r.setTab('community')"><Icon name="import"/>{{t('导入关卡')}}</button>
+      <LevelPicker class="soft" :disabled="busy" @pick="importLevels"/>
     </header>
     <RhythmEditor :key="selected.id" v-if="selected" :draft="selected"/>
     <template v-else>

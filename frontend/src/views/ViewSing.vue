@@ -2751,7 +2751,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <!-- ==================== 页签：编辑器 / 声库 ====================
          两页合并后入口只有一个（顶栏「调教」），这里切工作台的两半。
          用 v-show 保留编辑器状态（卷帘滚动位置、选中音符）；声库面板按需挂载，进页即拉列表。 -->
-    <div v-show="!focusRoll || toolsOpen" ref="toolsMenu" class="sing-nav" :class="{ 'voice-menu':focusRoll }"
+    <div v-show="!focusRoll || toolsOpen" ref="toolsMenu" class="sing-nav" v-slide-tabs="{ selector: '.sn-tab.on' }" :class="{ 'voice-menu':focusRoll }"
          :style="focusRoll ? toolsPosition : undefined" :aria-label="t('工具')">
       <template v-if="focusRoll">
         <button class="sn-tab" data-guide="roll-project" :aria-pressed="projectTools" @click="setRollPanel('project')">

@@ -4,6 +4,21 @@ import { levelOf } from '../src/core/rhythm/difficulty.js';
 import { songId, recentSongs, catalogueLinks, filterSongs, highlights, neighbours, playlistGroups,
   personalBests, previewBands, sleeveCaption, libraryCover, membershipChanges } from '../src/core/rhythm/library.js';
 import { sleeveScene, sleeveColors, paintSleeve } from '../src/core/rhythm/library-art.js';
+import { performanceBackground, publicBackground } from '../src/core/rhythm/theme.js';
+
+test('stage uses the track palette without overwriting personal or chart media', () => {
+  assert.equal(performanceBackground().type, 'sleeve');
+  assert.equal(performanceBackground(undefined, [{role:'sample'}]).type, 'sleeve');
+  for (const role of ['backdrop', 'video']) {
+    const assets = [{role:'sample'}, {role}];
+    assert.equal(performanceBackground(null, assets).type, 'author');
+    for (const type of ['sleeve','image','color','gradient','video','light','stone','author']) {
+      const choice = {type, mask: .61, motion: .22, frozen: true};
+      assert.equal(performanceBackground(choice, assets).type, type);
+      assert.deepEqual(performanceBackground(choice, assets), publicBackground(choice));
+    }
+  }
+});
 
 const a={id:'a',name:'First song'};
 const b={id:'b',name:'Second song'};
