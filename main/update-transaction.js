@@ -175,6 +175,9 @@ function prepareInner(opts) {
     if (!extracted.ok) throw new Error(extracted.error);
     for (const file of files) hashes[file] = hashFile(path.join(work, 'stage', file));
     const state = { rollbackFormat: 2, stagingBytes, work, root, dataRoot, version, previousDbMode, database, files, hashes, pid: process.pid, token: crypto.randomUUID() };
+    // Reopen only the profile owning the saved DB. Do not replay arbitrary
+    // command-line flags or user-controlled filenames on the detached child.
+    if (database && opts.customProfile === true) state.customProfile = true;
     fs.writeFileSync(path.join(work, 'transaction.json'), JSON.stringify(state), { flag: 'wx' });
     return state;
   } catch (error) {
@@ -189,7 +192,7 @@ function psSingle(value) { return "'" + String(value).replace(/'/g, "''") + "'";
 // overrides and startup switches. Never enumerate credentials or AI settings.
 const RESTART_ENV = [
   'CACHE_DIR', 'DATA_ROOT', 'DIFFSINGER_ROOT', 'DIFFSINGER_VB_DIR', 'DISABLE_GPU',
-  'E2E', 'E2E_DATA_ROOT', 'GPU_KINDS', 'INSTALL_ROOT', 'MIDI_DIR', 'MODELS_BUNDLED_DIR',
+  'E2E', 'E2E_DATA_ROOT', 'E2E_HIDDEN', 'GPU_KINDS', 'INSTALL_ROOT', 'MIDI_DIR', 'MODELS_BUNDLED_DIR',
   'MODELS_DIR', 'NO_HOTPATCH', 'PLUGIN_DIRS', 'PLUGIN_PYTHON', 'PYTHON', 'SAFE_GPU',
   'SETTINGS_PATH', 'SOUNDFONTS_DIR', 'TEMP_DIR', 'WE_DIR',
 ];

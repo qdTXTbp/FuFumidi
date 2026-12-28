@@ -576,3 +576,38 @@ test('rollbackFailed is retried on next startup after the file lock is released'
     userFilesUnchanged(ctx);
     try { processQuery(ctx, 'kill'); } catch (_) { /* launched old stub may already have exited */ }
   });
+
+// Exercise the real Windows argument construction before any files are replaced.
+test('custom profile survives update, rollback and recovery without inheriting other switches',
+  { skip: !WIN, timeout: 30000 }, (t) => {
+    const ctx = fixture(t);
+    const custom = path.join(ctx.dataRoot, "Singer's profile 中文 & MIDI");
+    const state = prepareState(ctx, updateEntries(), { customProfile: true });
+    assert.equal(state.customProfile, true);
+    const out = path.join(state.work, 'profile-options.json');
+    const script = installScript(state, (source) => {
+      const starts = source.split(/\r?\n/).filter(line => line.includes('Start-' + 'Process -FilePath $mainExe'));
+      assert.equal(starts.length, 3);
+      for (const line of starts) assert.match(line, /@profileOptions/);
+      return source.replace('function Write-Result', [
+        "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'profile-options.json'), ($profileOptions | ConvertTo-Json -Compress))",
+        'exit 0',
+        'function Write-Result',
+      ].join('\n'));
+    });
+    for (const [file, customProfile] of [['fufumidi.sqlite', true], ['fufumidi-db.json', true], ['fufumidi.sqlite', false]]) {
+      const txn = { ...state, database: path.join(custom, 'fufumidi', file) };
+      if (!customProfile) delete txn.customProfile;
+      fs.writeFileSync(path.join(state.work, 'transaction.json'), JSON.stringify(txn));
+      const result = runApply(state, script);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), customProfile
+        ? { ArgumentList: '"--user-data-dir=' + custom + '"' } : {});
+      fs.unlinkSync(out);
+    }
+    const malformed = { ...state, database: path.join(custom + '" --unexpected', 'fufumidi', 'fufumidi.sqlite') };
+    fs.writeFileSync(path.join(state.work, 'transaction.json'), JSON.stringify(malformed));
+    assert.notEqual(runApply(state, script).status, 0);
+    assert.equal(fs.existsSync(out), false);
+    userFilesUnchanged(ctx);
+  });
