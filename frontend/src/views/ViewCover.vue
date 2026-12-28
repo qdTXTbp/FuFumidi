@@ -1388,7 +1388,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           </div>
         </div>
         <div v-if="!running" class="cv-row cv-actions">
-        <label class="cv-check"><input data-guide="cover-authorized" type="checkbox" v-model="authorized"
+        <label class="cv-check"><input data-guide="cover-authorized" data-mcp-sensitive type="checkbox" v-model="authorized"
           :disabled="!audio || busy || !currentSinger?.ready || projectChanged" />
           {{ t('我已获得所选音频和全部音色模型的使用授权。') }}
         </label>

@@ -62,7 +62,7 @@ function submit(){
     <div class="rh-strip"><span>{{chart.targets.length}} {{t('个动作')}}</span><span>{{chart.events.length}} {{t('个事件')}}</span><span>{{chart.variants.length}} {{t('专属谱')}}</span></div>
     <p v-if="kind==='deluxe'">{{assets.map(x=>x.name).join(' · ')}}</p>
     <label>{{t('来源与署名')}}<input type="text" v-model="credit" :disabled="busy" maxlength="200" :placeholder="t('曲作者、谱师、素材许可或出处')"></label>
-    <label class="rh-check"><input type="checkbox" v-model="rights" :disabled="busy">{{t('我有权分发本次选择的内容')}}</label>
+    <label class="rh-check" data-mcp-sensitive><input type="checkbox" v-model="rights" :disabled="busy">{{t('我有权分发本次选择的内容')}}</label>
     <button v-if="!pack" class="rh-btn primary" :disabled="busy||!rights||kind!=='light'&&!credit.trim()" @click="build">{{t('检查并预览')}}</button>
     <template v-if="pack">
       <div class="rh-row">
@@ -73,7 +73,7 @@ function submit(){
         <span class="rh-mono">{{i+1}} · {{part.hash.slice(0,12)}}.fupart · {{SIZE(part.size)}}</span>
         <button class="rh-btn rh-push" :disabled="busy" @click="write(part)"><Icon :name="written.includes(part.hash)?'check':'download'"/>{{t('保存分卷')}}</button>
       </div>
-      <button class="rh-btn soft" @click="submit">{{t('上传作品')}}</button>
+      <button class="rh-btn soft" @click="submit" data-mcp-sensitive>{{t('上传作品')}}</button>
     </template>
     <div v-if="message" class="rh-feedback">{{message}}</div>
   </RhythmDialog>

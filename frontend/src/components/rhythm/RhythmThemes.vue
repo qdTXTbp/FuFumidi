@@ -635,7 +635,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
       <small>{{t('镜头石阶')}} · 音跃Animato　 {{t('光尾')}} · Maple-Kaede</small>
 
           </div>
-          <div v-show="pane==='share'" class="rt-share">
+          <div v-show="pane==='share'" class="rt-share" data-mcp-sensitive>
       <b>{{t('导入与分享主题')}}</b>
       <div class="rh-row">
         <button class="rh-btn" @click="themeInput.click()"><Icon name="import" :size="15"/>{{t('导入主题')}}</button>

@@ -364,6 +364,7 @@ if (!gotLock) {
 
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
+    require('./main/mcp').registerMcpIpc({ ipcMain, app, win: mainWin, rootDir: __dirname });
     if (hiddenTest) mainWin.webContents.setAudioMuted(true);
     formatService = require('./main/format').registerFormatIpc({
       ipcMain, win: mainWin, BrowserWindow, shell, taskCenter, dialog, engineDir,
@@ -428,7 +429,11 @@ ipcMain.handle('open-file:take', () => takePendingOpen());
 
     app.on('activate', () => {
       const wins = BrowserWindow.getAllWindows();
-      if (!wins.length) { createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname }); return; }
+      if (!wins.length) {
+        const win = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname });
+        require('./main/mcp').registerMcpIpc({ ipcMain, app, win, rootDir: __dirname });
+        return;
+      }
       const win = wins[0];
       if (win.isMinimized()) win.restore();
       if (!win.isVisible()) win.show();

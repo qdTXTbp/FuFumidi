@@ -1,6 +1,7 @@
 <script setup>
 // 设置面板。页签和搜索入口共用 data-setting 锚点。
 import AiProviderSettings from './AiProviderSettings.vue';
+import McpSettings from './McpSettings.vue';
 import { aiDraft, aiFields, aiChange, aiPreview, aiIssue, AI_ERRORS } from '../core/ai_setup.js';
 import { useTasksStore } from '../stores/tasks';
 import LibraryRepair from './LibraryRepair.vue';
@@ -75,6 +76,7 @@ const TABS = computed(() => [
   { id: 'feedback', label: t('反馈'), icon: 'info' },
 ]);
 const tab = ref('feature');
+const mcpOpen = computed(() => state.ui.settingsTab === 'mcp');
 
 const cardRef = ref(null);
 const tabsRef = ref(null);
@@ -121,7 +123,7 @@ async function gotoSetting(entry) {
   if (!entry) return;
   const a = SHORTCUTS.find(item => 'shortcut_' + item.id === entry.id);
   if (a) shortcutGroup.value = a.group;
-  switchTab(entry.tab);
+  switchTab(entry.id === 'ai_mcp' ? 'mcp' : entry.tab);
   const id = entry.id;
   await nextTick();
   const el = cardRef.value?.querySelector('[data-setting="' + id + '"]');
@@ -140,7 +142,7 @@ function openSetting(id) { gotoSetting(SETTINGS_INDEX.find(e => e.id === id)); }
 function switchTab(id) {
   stopRecording();
   searchQuery.value = '';
-  tab.value = id;
+  tab.value = id === 'mcp' ? 'ai' : id;
   state.ui.settingsTab = id;
 }
 function tabKey(e, i) {
@@ -151,7 +153,7 @@ function tabKey(e, i) {
   switchTab(TABS.value[to].id);
   nextTick(() => tabsRef.value?.querySelector('.active')?.focus());
 }
-watch(tab, () => {
+watch([tab, mcpOpen], () => {
   stopRecording();
   const body = cardRef.value?.querySelector('.settings-body');
   if (body) body.scrollTop = 0;
@@ -1561,7 +1563,8 @@ function openLicenses() {
 // immediate：设置面板是「打开时才挂载」的，而调用方（如转录页的「GPU 加速」按钮）会先写
 // state.ui.settingsTab 再打开面板 —— 不 immediate 的话挂载时这次变更已经发生，面板永远停在「外观」。
 watch(() => state.ui.settingsTab, v => {
-  if (TABS.value.some(t => t.id === v)) tab.value = v;
+  if (v === 'mcp') tab.value = 'ai';
+  else if (TABS.value.some(t => t.id === v)) tab.value = v;
 }, { immediate: true });
 async function initializeSettings() {
   if (initializing.value) return;
@@ -1587,7 +1590,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="overlay" :data-shortcut-recording="(hkRecording || appRecording) ? 'true' : null" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('设置')" @click.self="cancel" @keydown.esc="cancel">
+  <div class="overlay" :data-shortcut-recording="(hkRecording || appRecording) ? 'true' : null" data-mcp-sensitive v-focus-trap role="dialog" aria-modal="true" :aria-label="t('设置')" @click.self="cancel" @keydown.esc="cancel">
     <div class="overlay-card settings-card" ref="cardRef" @pointerdown.capture="leaveControl" @focusin="leaveControl">
       <div class="settings-head">
         <Icon name="gear" :size="17" />
@@ -1647,7 +1650,20 @@ onBeforeUnmount(() => {
       </div>
       <div class="settings-body" :inert="saving || initializing || loadFailed" :aria-busy="initializing" role="tabpanel" :aria-label="sectionName(tab)">
         <div v-if="tab === 'sound'" data-setting="sound"><SoundSettings /></div>
-        <AiProviderSettings v-else-if="tab === 'ai'" :draft="provider" @launch="apply(true)" />
+        <div v-else-if="tab === 'ai'" data-mcp-sensitive>
+          <div class="ai-settings-pages" role="group" :aria-label="t('AI 接入')">
+            <button type="button" class="btn sm" data-guide="set-ai-provider"
+                    :class="{ primary: !mcpOpen }" :aria-pressed="!mcpOpen" @click="switchTab('ai')">
+              <Icon name="spark" :size="15" />{{ t('AI 生成服务') }}
+            </button>
+            <button type="button" class="btn sm" data-guide="set-ai-mcp"
+                    :class="{ primary: mcpOpen }" :aria-pressed="mcpOpen" @click="switchTab('mcp')">
+              <Icon name="extension" :size="15" />{{ t('MCP 客户端') }}
+            </button>
+          </div>
+          <AiProviderSettings v-show="!mcpOpen" :draft="provider" @launch="apply(true)" />
+          <McpSettings v-if="mcpOpen" data-setting="ai_mcp" />
+        </div>
 
         <!-- ============ GPU 加速 ============ -->
         <div v-else-if="tab === 'gpu'" data-setting="gpu_install">
@@ -2417,6 +2433,10 @@ onBeforeUnmount(() => {
   .settings-tabs .ov-tab.active { background: var(--accent); color: var(--on-accent); }
   .section-select { display: none; }
   .settings-body { padding: 0 var(--sp-2); }
+  .ai-settings-pages {
+    display: flex; flex-wrap: wrap; gap: var(--sp-2);
+    padding: var(--sp-1) 0 var(--sp-3);
+  }
   /* 避免 Chromium 把滚动区内行内键帽的模糊层绘制在左上角。 */
   .settings-body :deep(.kbd-key) {
     display: inline-block;

@@ -11,6 +11,7 @@ const rootFiles = [
   'package.json','LICENSE','main.js','integrity.js','preload.js','preload-splash.js',
   'plugin-contract.js','plugin-host.js','plugin-worker.js','plugin-sandbox-context.js',
   'runtime-requirements.json','build/icon.ico','build/icon.png','renderer/edit-guide.html',
+  'shared/mcp-app.json','shared/mcp-editor.json',
 ];
 
 function excluded(name) {
@@ -118,6 +119,7 @@ function verifyArchive(file) {
   const invalid=names.find(n=>excluded(n) || /^(?:_artifacts|dist|release(?:-[^/]*)?|gpu-package[^/]*|resources|models|frontend\/node_modules|node_modules\/electron|engine\/tests)(?:\/|$)/i.test(n));
   if (invalid) throw Error('Unexpected ASAR entry: '+invalid);
   const required=[...rootFiles,'main/ai-platform.js','main/ai-generate.js','main/ai-credentials.js','main/rhythm.js','main/windows-brand.js',
+    'main/mcp.js','main/mcp-host.js','main/mcp-protocol.js','main/mcp-tools.js','main/mcp-stdio.cjs',
     'main/update-transaction.ps1','main/model-packs.js','main/model-pack-files.json','main/gpt-packs.js','main/gpt-voices.js',
     'main/gpt-character-packs.js','main/gpt-characters.json','main/rvc-voices.json',
     'main/dialogue.js','main/dialogue-runtime.js','main/dialogue-audio.js','engine/engine_dialogue.py',
@@ -132,7 +134,7 @@ function verifyArchive(file) {
     if (!entries.has(name) || !asar.statFile(file,path.normalize(name)).size) throw Error('Missing ASAR entry: '+name);
   }
   const read=name=>asar.extractFile(file,path.normalize(name));
-  for (const name of required.filter(n=>n.endsWith('.js') || n.endsWith('.ps1'))) {
+  for (const name of required.filter(n=>n.endsWith('.js') || n.endsWith('.ps1') || n.endsWith('.cjs') || n.startsWith('shared/mcp-'))) {
     if (!read(name).equals(fs.readFileSync(path.join(root,name)))) throw Error('ASAR differs from source: '+name);
   }
   require('./release-updates.cjs').checkGuideVoice(file);

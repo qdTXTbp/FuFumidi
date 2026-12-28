@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { computed, reactive, ref } from 'vue';
 import * as aiSetup from '../src/core/ai_setup.js';
 import { rhythmEn, rhythmJa } from '../src/core/rhythm/locale.js';
+import { mcpEn, mcpJa } from '../src/core/mcpI18n782.js';
 import * as shortcuts from '../src/core/app_shortcuts.js';
 import assert from 'node:assert/strict';
 import { SETTINGS_INDEX, searchSettings, tabsOfHits, validateSettingsIndex } from '../src/core/settings_index.js';
@@ -57,7 +58,7 @@ test('all indexed settings point to real sections and translated labels', () => 
   assert.deepEqual([...new Set(SETTINGS_INDEX.map(a => a.tab))].sort(), tabs.sort());
   const provider = readFileSync(new URL('../src/components/AiProviderSettings.vue', import.meta.url), 'utf8');
   const languages = ['i18n.js', 'i18n_ja.js'].map((f,i) => readFileSync(new URL('../src/core/' + f, import.meta.url), 'utf8')
-    + JSON.stringify(i ? rhythmJa : rhythmEn));
+    + JSON.stringify(i ? rhythmJa : rhythmEn) + JSON.stringify(i ? mcpJa : mcpEn));
   for (const entry of SETTINGS_INDEX) {
     assert.ok((panel + editor + provider).includes('data-setting="' + entry.id + '"'), entry.id);
     for (const table of languages) for (const key of [entry.label, entry.hint].filter(Boolean)) {
@@ -69,6 +70,12 @@ test('all indexed settings point to real sections and translated labels', () => 
 test('settings search accepts translated text, device families, actions and assigned chords', () => {
   for (const q of ['API key', '密钥', '平台']) assert.equal(searchSettings(q)[0].tab, 'ai');
   assert.equal(searchSettings('接入文档')[0].id, 'ai_guide');
+  for (const q of ['MCP', 'mcpServers', 'Codex', 'VS Code', '读取范围', '连接诊断']) {
+    assert.equal(searchSettings(q)[0].id, 'ai_mcp', q);
+  }
+  for (const lang of [mcpEn, mcpJa]) {
+    assert.equal(searchSettings(lang['外部 AI 访问权限'], 10, key => lang[key] || key)[0].id, 'ai_mcp');
+  }
   for (const phrase of ['ROCm', 'XPU', 'DirectML', 'NVIDIA']) assert.equal(searchSettings(phrase)[0].id, 'gpu_install');
   const tr = key => key === '应用内快捷键' ? 'In-app shortcuts' : key === '音效' ? 'サウンド' : key;
   assert.equal(searchSettings('In-app', 10, tr)[0].id, 'hotkeys');

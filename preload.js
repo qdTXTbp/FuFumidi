@@ -551,6 +551,17 @@ contextBridge.exposeInMainWorld('fuBridge', {
   exportStemsZip: (payload) => ipcRenderer.invoke('export:stems-zip', payload),
   // P2-5 DAW 互通：DAWproject 导出（ZIP：project.xml + metadata.xml）
   exportDawproject: (payload) => ipcRenderer.invoke('dawproject:export', payload),
+  mcp: {
+    status: () => ipcRenderer.invoke('mcp:status'),
+    setAccess: next => ipcRenderer.invoke('mcp:set-access', next),
+    clientConfig: () => ipcRenderer.invoke('mcp:client-config'),
+    onRequest: cb => {
+      const receive = (_event, payload) => cb(payload);
+      ipcRenderer.on('mcp:request', receive);
+      return () => ipcRenderer.removeListener('mcp:request', receive);
+    },
+    respond: (id, result) => ipcRenderer.send('mcp:response', id, result),
+  },
   // P2-6 AI 生成（可选、默认关）：产物带 AI 标注；没有本地命令时明确报 not-configured
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),

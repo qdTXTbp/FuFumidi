@@ -1,0 +1,44 @@
+[
+  {
+    "name": "editor_select",
+    "description": "In the active piano roll select all matching notes or clear selection. Filter by zero-based track, exact pitch or pitch range, and onset in [startTick,endTick). Omit trackIndex to include all tracks.",
+    "inputSchema": {"type":"object","properties":{"mode":{"type":"string","enum":["all","filter","clear"]},"trackIndex":{"type":"integer","minimum":0,"maximum":255,"description":"Zero-based MIDI track index."},"pitch":{"type":"integer","minimum":0,"maximum":127},"minPitch":{"type":"integer","minimum":0,"maximum":127},"maxPitch":{"type":"integer","minimum":0,"maximum":127},"startTick":{"type":"integer","minimum":0,"maximum":268435454},"endTick":{"type":"integer","minimum":1,"maximum":268435455},"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":["mode"],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":false}
+  },
+  {
+    "name": "editor_edit",
+    "description": "Apply one undoable transform to existing notes in the active editor. Default scope is selection, or track when trackIndex is specified. Transpose by ±24 semitones (drums and out-of-range pitches skipped), velocity by ±126, velocity-set to 1–127, duration to 10–400 percent. Quantize grid denominator 4/8/16/32/64, strength 1–100 percent. Muted notes are skipped.",
+    "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["transpose","velocity","velocity-set","duration","quantize"]},"scope":{"type":"string","enum":["selection","track","song"]},"trackIndex":{"type":"integer","minimum":0,"maximum":255,"description":"Zero-based MIDI track index."},"amount":{"type":"integer","minimum":-126,"maximum":400},"grid":{"type":"integer","enum":[4,8,16,32,64]},"strength":{"type":"integer","minimum":1,"maximum":100},"previewOnly":{"type":"boolean","description":"If true, validate and count without changing notes."},"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":["action"],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":true}
+  },
+  {
+    "name": "editor_insert_notes",
+    "description": "Insert a batch of notes into the active MIDI editor. Each endTick must exceed startTick. Defaults to the current track and velocity 96. One undo step.",
+    "inputSchema": {"type":"object","properties":{"notes":{"type":"array","items":{"type":"object","properties":{"trackIndex":{"type":"integer","minimum":0,"maximum":255,"description":"Zero-based MIDI track index."},"startTick":{"type":"integer","minimum":0,"maximum":268435454},"endTick":{"type":"integer","minimum":1,"maximum":268435455},"pitch":{"type":"integer","minimum":0,"maximum":127},"velocity":{"type":"integer","minimum":1,"maximum":127}},"required":["startTick","endTick","pitch"],"additionalProperties":false},"minItems":1,"maxItems":512},"previewOnly":{"type":"boolean","description":"If true, validate and count without changing notes."},"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":["notes"],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":true}
+  },
+  {
+    "name": "editor_update_notes",
+    "description": "Change one or more fields of each addressed MIDI note. Use zero-based indices from the current track state. All entries are validated before any write. One undo step.",
+    "inputSchema": {"type":"object","properties":{"notes":{"type":"array","items":{"type":"object","properties":{"trackIndex":{"type":"integer","minimum":0,"maximum":255,"description":"Zero-based MIDI track index."},"noteIndex":{"type":"integer","minimum":0,"maximum":16777215,"description":"Zero-based index in the track before this batch."},"startTick":{"type":"integer","minimum":0,"maximum":268435454},"endTick":{"type":"integer","minimum":1,"maximum":268435455},"pitch":{"type":"integer","minimum":0,"maximum":127},"velocity":{"type":"integer","minimum":1,"maximum":127},"muted":{"type":"boolean"}},"required":["trackIndex","noteIndex"],"additionalProperties":false},"minItems":1,"maxItems":512},"previewOnly":{"type":"boolean","description":"If true, validate and count without changing notes."},"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":["notes"],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":true}
+  },
+  {
+    "name": "editor_delete_notes",
+    "description": "Remove the exact current selection, or delete an explicit non-empty batch of note addresses. Omit notes only for the current selection. One undo step.",
+    "inputSchema": {"type":"object","properties":{"notes":{"type":"array","items":{"type":"object","properties":{"trackIndex":{"type":"integer","minimum":0,"maximum":255,"description":"Zero-based MIDI track index."},"noteIndex":{"type":"integer","minimum":0,"maximum":16777215,"description":"Zero-based index in the track before this batch."}},"required":["trackIndex","noteIndex"],"additionalProperties":false},"minItems":1,"maxItems":512},"previewOnly":{"type":"boolean","description":"If true, validate and count without changing notes."},"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":[],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":true}
+  },
+  {
+    "name": "editor_undo",
+    "description": "Undo one MIDI edit in the active piano roll. Does not save or modify project files.",
+    "inputSchema": {"type":"object","properties":{"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":[],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":true}
+  },
+  {
+    "name": "editor_redo",
+    "description": "Redo one MIDI edit in the active piano roll. Does not save or modify project files.",
+    "inputSchema": {"type":"object","properties":{"revision":{"type":"integer","minimum":0,"maximum":9007199254740991,"description":"Optional document revision from the latest summary or selection. Read again after edits or switching songs."}},"required":[],"additionalProperties":false},
+    "annotations": {"readOnlyHint":false,"destructiveHint":true}
+  }
+]

@@ -1298,7 +1298,24 @@ export interface RhythmEntry {
 export type DialogueAudio = { id:string; key:string; durationMs:number };
 export type DialogueRef = { key:string; name:string; language:string; text:string; durationMs:number };
 type DialogueResult<T = object> = { canceled?:boolean; error?:string } & Partial<T>;
+export type McpProfile = 'readonly' | 'summary' | 'tasks' | 'full';
+export type McpStatus = {
+  ok: boolean; enabled: boolean; profile: McpProfile; running: boolean; connections: number;
+  error?: 'DISABLED' | 'UNAVAILABLE' | 'INVALID_ACCESS' | 'SAVE_FAILED' | 'ACCESS_DENIED' | 'CONFIRM_REQUIRED';
+};
+export type McpRequest = { op: 'cancel'; id: string } | {
+  op: 'run'; id: string; clientId: string; group: 'snapshot' | 'app' | 'editor'; name: string; args: Record<string, unknown>;
+};
 export interface FuBridge {
+  mcp?: {
+    status(): Promise<McpStatus>;
+    setAccess(next: { enabled: boolean; profile: McpProfile; confirmed?: boolean }): Promise<McpStatus>;
+    clientConfig(): Promise<McpStatus & {
+      config?: { mcpServers: { fufumidi: { command: string; args: string[]; env: Record<string, string> } } };
+    }>;
+    onRequest(callback: (message: McpRequest) => void): () => void;
+    respond(id: string, result: Record<string, unknown> | null): void;
+  };
   rhythm: {
     bundle(request:{entry:RhythmEntry;files:Uint8Array[]}):Promise<GeneralResult & {size?:number}>;
     publish(request:{entry:RhythmEntry;files:Uint8Array[];confirmed:true;language:string;reviewOnly?:boolean}):

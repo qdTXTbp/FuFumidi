@@ -106,9 +106,9 @@ async function scan(action) {
           <option v-for="(info,key) in PLUGIN_TYPES" :key="key" :value="key">{{ tr(info.label) }}</option>
         </select>
         <button class="btn sm" :disabled="full" @click="append()">{{ tr('添加效果') }}</button>
-        <button v-if="plugin" class="btn sm" :disabled="full" @click="scan('pickFile')">{{ tr('选择 VST3 文件') }}</button>
+        <button v-if="plugin" class="btn sm" data-mcp-sensitive :disabled="full" @click="scan('pickFile')">{{ tr('选择 VST3 文件') }}</button>
       </div>
-      <details v-if="plugin">
+      <details v-if="plugin" data-mcp-sensitive>
         <summary>VST3 · {{ tr('扫描目录') }}</summary>
         <small>{{ tr('仅加载可信文件。宿主需要 Python、pedalboard、numpy 和 soundfile。') }}</small>
         <div class="row">
@@ -124,7 +124,7 @@ async function scan(action) {
         </div>
       </details>
       <small role="status" v-if="notice">{{ notice }}</small>
-      <article v-for="(node,i) in modelValue" :key="node.id+'-'+i">
+      <article v-for="(node,i) in modelValue" :data-mcp-sensitive="node.type==='vst3' ? '' : null" :key="node.id+'-'+i">
         <div class="row">
           <label class="node" :title="node.path">
             <input type="checkbox" :checked="node.enabled" @change="modify(i,{enabled:!node.enabled})" />

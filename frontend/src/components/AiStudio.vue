@@ -385,7 +385,7 @@ onBeforeUnmount(()=>{ if (running.value) stop(); forget(); });
 <template>
   <button v-if="bridge" class="btn sm" data-guide="ai-studio" @click="open"><DotSprite style="--dot-size:24px" :action="busy?'conduct':'idle'"/>{{ t('创作助手') }}{{ busy?' …':'' }}</button>
   <Teleport to="body">
-    <dialog ref="panel" class="ai-studio" :aria-label="t('创作助手')" @close="confirmed=false">
+    <dialog ref="panel" class="ai-studio" data-mcp-sensitive :aria-label="t('创作助手')" @close="confirmed=false">
       <header><b><DotSprite style="--dot-size:56px" :action="running?'conduct':'waiting'"/> Dot · {{ t('创作助手') }} · MIDI</b><button class="btn sm" @click="panel.close()">{{ running?t('后台运行'):t('关闭') }}</button></header>
       <div v-if="!status">{{ t('加载中') }}</div>
       <div v-else-if="!status.ready">

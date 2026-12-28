@@ -19,6 +19,8 @@ import { resourceEn } from './resourceI18n750.js';
 import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
+import { assistantEn } from './assistantI18n782.js';
+import { mcpEn } from './mcpI18n782.js';
 export const I18N_MAP = {
   '这位歌手的部分低音偏弱。可试着升高八度，或换一位歌手。': 'Some low notes sound weak with this singer. Try moving them up an octave or choosing another singer.',
   '声库模型无法识别该音素。请检查声库文件和轨道语言。': 'The voice model does not recognize this phoneme. Check the voicebank files and the track language.',
@@ -1784,6 +1786,8 @@ export const I18N_MAP = {
   "全部导入": "Import all",
   "渲染": "Render",
   ...rhythmEn,
+  ...assistantEn,
+  ...mcpEn,
   ...workbenchEn,
   ...coverEn,
   ...resourceEn,
