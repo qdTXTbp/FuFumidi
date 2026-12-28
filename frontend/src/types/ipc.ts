@@ -1377,6 +1377,9 @@ export interface FuBridge {
   /** P1-9 存储治理：分类占用与安全清理 */
   storage?: {
     report(): Promise<StorageReport>;
+    maintenance(): Promise<StorageMaintenance>;
+    maintenanceOptions(request: {intervalDays:number;keepDays:number}): Promise<StorageMaintenance>;
+    cleanExpired(): Promise<StorageMaintenance>;
     review(request: {quick:true} | {quick:false;ids:string[]}): Promise<
       {ok:false;code:string} | {ok:true;token:string;files:number;web:boolean;totalBytes:number;confirm:boolean;
         rows:Array<{id:string;bytes:number;files:number;skipped:number;recycle:boolean;sample:string[]}>}>;
@@ -1822,4 +1825,13 @@ export interface FuBridge {
     autosaveRead(docId: string, name?: string): Promise<{ ok: boolean; docId?: string; ts?: number; meta?: any; data?: any; path?: string; error?: string }>;
     autosaveClear(docId: string): Promise<{ ok: boolean; removed?: boolean }>;
   };
+}
+
+export interface StorageMaintenance {
+  ok:boolean;
+  code?:string;
+  intervalDays:number;
+  keepDays:number;
+  running:boolean;
+  last:{at:number;bytes:number;files:number;skipped:number}|null;
 }

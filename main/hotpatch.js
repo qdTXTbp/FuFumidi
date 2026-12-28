@@ -41,11 +41,22 @@ function log(level, msg) {
   try { require('./log').write(level, 'hotpatch', msg); } catch (_) { /* 日志不可用时不影响补丁 */ }
 }
 
-function atomicJson(file, obj) {
+function replaceFile(file, bytes) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
+  const tmp = file + '.fuhp-' + crypto.randomUUID();
+  const fd = fs.openSync(tmp, 'wx');
+  try {
+    try { fs.writeFileSync(fd, bytes); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch { /* Failed writes must not break rollback. */ }
+    throw error;
+  }
+}
+
+function atomicJson(file, obj) {
+  replaceFile(file, JSON.stringify(obj, null, 2));
 }
 
 function stateFile(root) { return path.join(root, 'state.json'); }
@@ -103,10 +114,7 @@ function applyToDisk(plan, ctx) {
       let original = null;
       try { original = fs.readFileSync(abs); } catch (_) { original = null; }
       backups.push({ rel: f.rel, absent: original === null, buf: original });
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      const tmp = abs + '.fuhp-' + process.pid;
-      fs.writeFileSync(tmp, f.buf);
-      fs.renameSync(tmp, abs);
+      replaceFile(abs, f.buf);
       done.push(abs);
     }
     // 备份落盘（回滚依据）；失败不阻断本次应用，但记录告警
@@ -240,9 +248,13 @@ function check(ctx) {
     } catch (_) { /* 缓存不存在或已损坏 */ }
     if (!zipBuf) {
       const FastDL = createFastDownload({ net, fs, path: ctx.path || path });
-      fs.mkdirSync(cacheDir, { recursive: true });
       const tmp = cachePath + '.part';
+      let cache;
       try {
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const dir = fs.lstatSync(cacheDir);
+        if (!dir.isDirectory() || path.relative(cacheDir, fs.realpathSync(cacheDir))) throw Error('补丁缓存目录无效');
+        cache = dir;
         await FastDL.downloadFast({
           urls: urlsFor(manifest.package.name, source),
           dest: tmp,
@@ -257,8 +269,20 @@ function check(ctx) {
         }
         fs.renameSync(tmp, cachePath);
       } catch (e) {
-        try { fs.unlinkSync(tmp); } catch (_) { /* 下载失败的临时文件可能本就不存在 */ }
         return finish({ ok: false, status: 'download-failed', error: String((e && e.message) || e) });
+      } finally {
+        // Hotpatch downloads use <zip>.part as the destination. A bad checksum
+        // returns above, while an interrupted transfer can leave .part.part
+        // and segments. Never remove the verified replay ZIP or a backup.
+        try {
+          const dir = fs.lstatSync(cacheDir);
+          if (cache && dir.isDirectory() && dir.dev === cache.dev && dir.ino === cache.ino &&
+              !path.relative(cacheDir, fs.realpathSync(cacheDir))) {
+            FastDL.cleanDownloadParts(tmp);
+            const st = fs.lstatSync(tmp, { throwIfNoEntry: false });
+            if (st?.isFile() && st.nlink === 1) fs.unlinkSync(tmp);
+          }
+        } catch (error) { log('WARN', '补丁临时文件清理失败 ' + error.code); }
       }
     }
     const plan = planFromZip(zipBuf, v.files);

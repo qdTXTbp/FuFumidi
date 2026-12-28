@@ -9,7 +9,7 @@
 const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
 const { pipCommand } = require('./python-pip');
-const { hasRvcEncoder, rvcSupported, prepareRvcWheels, rvcPipArgs, rvcImportProbe } = require('./rvc-runtime');
+const { hasRvcEncoder, rvcSupported, prepareRvcWheels, cleanupRvcWheels, rvcPipArgs, rvcImportProbe } = require('./rvc-runtime');
 const Gpu = require('./gpu');
 const DownloadRegistry = require('./download-registry');
 const DS = require('./download-source');
@@ -47,6 +47,25 @@ async function verifyDownloaded(file, expected, bytes) {
 function ghReleaseTagOf(url) {
   const m = String(url || '').match(/\/releases\/download\/([^/]+)\//);
   return m ? m[1] : '';
+}
+
+// Only release volumes verified by this installation. The shared download
+// directory can hold a different GPU's partial download and offline files.
+function cleanupGpuVolumes(folder, jobs, fastDL, removeEmpty = true) {
+  const path = require('node:path');
+  try { if (!fsForHash.lstatSync(folder).isDirectory()) return; } catch { return; }
+  for (const job of jobs) {
+    if (!job.owned || path.dirname(path.resolve(job.outPath)) !== path.resolve(folder)) continue;
+    try {
+      const file = fsForHash.lstatSync(job.outPath);
+      const saved = job.owned;
+      if (!file.isFile() || file.nlink > 1 || file.ino !== saved.ino || file.size !== saved.size ||
+          file.ctimeMs !== saved.ctimeMs || file.mtimeMs !== saved.mtimeMs) continue;
+      fastDL.cleanDownloadParts?.(job.outPath);
+      fsForHash.unlinkSync(job.outPath);
+    } catch { /* Do not replace a successful install with a cleanup failure. */ }
+  }
+  if (removeEmpty) try { fsForHash.rmdirSync(folder); } catch { /* Keep all other entries. */ }
 }
 
 function registerGpuIpc({
@@ -88,11 +107,24 @@ function registerGpuIpc({
   let _gpuDownloadCtl = null;
   let _gpuCanceled = false;
   let changingPack = false;
+  let pendingCleanup;
+  function releaseRvcCache() {
+    // A status check can arrive while an installation is consuming the cache.
+    // Coalesce checks and make a new installer wait for the first one.
+    pendingCleanup ??= Promise.resolve().then(() => cleanupRvcWheels(Paths.pipCacheDir()))
+      .catch(() => {}).finally(() => { pendingCleanup = undefined; });
+    return pendingCleanup;
+  }
   function handleChange(channel, task) {
     ipcMain.handle(channel, async (...args) => {
       if (changingPack) return { ok: false, error: '正在处理其他 GPU 增强包，请稍后重试' };
       changingPack = true;
-      try { return await task(...args); }
+      try {
+        if (pendingCleanup) await pendingCleanup;
+        const result = await task(...args);
+        if (result?.ok && result.kind === 'rvc') await releaseRvcCache();
+        return result;
+      }
       finally { changingPack = false; }
     });
   }
@@ -260,6 +292,7 @@ function registerGpuIpc({
           ? fitsPython(k, out.currentPython) && hasRvcEncoder(gpuEnhanceSite(k)) : out.active === k;
       }
       out.rvcSupported = rvcSupported(out.currentPython);
+      if (out.rvcActive && !changingPack) await releaseRvcCache();
       // rocm 已安装但当前解释器不满足 → 需切到 3.12 才生效
       out.needsPython312 = dirs.indexOf('rocm') >= 0 && !fitsPython('rocm', currentPythonMinor());
       out.canPython312 = !!pythonForMinor('3.12');
@@ -359,7 +392,8 @@ function registerGpuIpc({
         }
         const single = assets.find((a) => a.name && a.name.toLowerCase() === ('fufumidi-gpu-' + kind + '.zip'));
         if (single) {
-          out.push({ tag: rel.tag_name, name: single.name, url: single.browser_download_url, size: single.size, kind, requiresPython: requiredPython(kind), warn: kindPrereq(kind).warn });
+          out.push({ tag: rel.tag_name, name: single.name, url: single.browser_download_url,
+            size: single.size, digest: single.digest, kind, requiresPython: requiredPython(kind), warn: kindPrereq(kind).warn });
         }
         const parts = splitPartsFor(assets, kind);
         if (parts.length) {
@@ -461,7 +495,7 @@ function registerGpuIpc({
       const assets = ((rel && rel.assets) || []).filter(a => a.name && a.name.toLowerCase().includes('gpu-' + kind) && a.name.toLowerCase().endsWith('.zip'));
       if (!assets.length) return { ok: false, error: '未找到 GPU 增强包资产：fufumidi-gpu-' + kind + '.zip' };
       const a = assets[0];
-      return { ok: true, url: a.browser_download_url, name: a.name, size: a.size };
+      return { ok: true, url: a.browser_download_url, name: a.name, size: a.size, digest:a.digest };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
@@ -486,26 +520,24 @@ function registerGpuIpc({
       };
     }
     const win = BrowserWindow.fromWebContents(evt.sender);
-    const dlDir = path.join(Paths.tempDir(), 'fufumidi-gpu-dl');
-    const extractDir = path.join(Paths.tempDir(), 'fufumidi-gpu-extract');
-    const zipTmp = path.join(Paths.tempDir(), 'fufumidi-gpu-dl.zip');
-    fs.mkdirSync(dlDir, { recursive: true });
+    const temp = Paths.tempDir();
+    const dlDir = path.join(temp, 'fufumidi-gpu-dl');
+    let staging;
     let lastErr = null;
     _gpuCanceled = false;
     const ctl = new AbortController();
     _gpuDownloadCtl = ctl;   // 供 gpu:cancelInstall 中止下载流
     try {
-      const files = (Array.isArray(opts.files) && opts.files.length) ? opts.files : [{ name: opts.name || '', url: opts.url, size: opts.size || 0 }];
+      fs.mkdirSync(dlDir, {recursive:true});
+      if (!fs.lstatSync(dlDir).isDirectory()) throw new Error('增强包临时目录不能是链接');
+      const files = (Array.isArray(opts.files) && opts.files.length) ? opts.files : [{ name: opts.name || '', url: opts.url, size: opts.size || 0, digest:opts.digest }];
       const isSplit = files.length > 1 || /.part\d+$|\.zip\.\d{3}$/i.test(files[0].name || '');
       const totalAll = files.reduce((sum, f) => sum + (f.size || 0), 0);
       let receivedAll = 0;
-      // ★ 分卷并发 + 每卷多连接。
-      //   原先这里是内联的 `net.fetch` 单连接流，且分卷之间 `for...of await` **串行**，
-      //   无断点续传、无测速选源 —— 实测组件 + 加速包合计只有 3.2 Mbps。
-      //   现在：每卷交给 fast-download（多源测速 + Range 8 段 × 4 并发 + 续传 + 慢源轮换），
-      //   卷与卷之间再开 PART_CONCURRENCY 路并发。
+      // Bound package-level concurrency while permitting range workers per volume.
       const FastDL = createFastDownload({ net, fs, path });
-      const PART_CONCURRENCY = 3;          // 卷间并发（卷内 fast-download 已是 8 段 × 4 并发）
+      const PART_CONCURRENCY = 3;
+      const source = DS.currentSource();
       const jobs = files.map((f) => {
         if (!f || !f.url) throw new Error('missing file url');
         const name = f.name || decodeURIComponent((new URL(f.url).pathname.split('/').pop() || 'part'));
@@ -515,24 +547,30 @@ function registerGpuIpc({
         // 所以镜像只能落在 CNB Release 资产上（对象存储），地址形如
         // /-/releases/download/<tag>/<file>；tag 与 GitHub 侧保持一致。
         const cnbUrl = ghReleaseTagOf(f.url) ? DS.cnbRepoReleaseUrl(DS.CNB_MIRROR_REPOS.fufumidi, ghReleaseTagOf(f.url), name) : null;
+        const urls = DS.orderUrls(cnbUrl, DS.githubMirrorCandidates(f.url), source);
+        const preferredUrl = source === 'cnb' ? (cnbUrl || '') : source === 'github' ? f.url : '';
         return {
-          name,
+          name, urls, preferredUrl,
           outPath: path.join(dlDir, name), digest: f.digest, size: f.size,
-          urls: DS.orderUrls(cnbUrl, DS.githubMirrorCandidates(f.url)),
           // 声明体积已知时用它当"过小"下限的一半，避免代理拦截的半截文件被当成成功
           minSize: (f.size || 0) > 0 ? Math.max(1024, Math.min(f.size, 200000)) : 200000,
           done: 0,
         };
       });
-      let lastSpeed = 0;
+      if (new Set(jobs.map(j => j.name.toLowerCase())).size !== jobs.length) throw new Error('增强包文件名重复');
       const emitProgress = () => {
         receivedAll = 0;
-        for (const j of jobs) receivedAll += j.done;
+        let speed = 0;
+        const now = Date.now();
+        for (const j of jobs) {
+          receivedAll += j.done;
+          if (now - j.at < 3000) speed += j.speed;
+        }
         if (win && !win.isDestroyed()) {
           win.webContents.send('gpu:progress', {
             received: receivedAll, total: totalAll,
             percent: totalAll ? Math.min(99, Math.round(receivedAll / totalAll * 100)) : 0,
-            speed: lastSpeed,
+            speed, bytesDone: receivedAll,
           });
         }
       };
@@ -555,20 +593,37 @@ function registerGpuIpc({
           if (i >= jobs.length) return;
           const j = jobs[i];
           try {
-            if (fs.existsSync(j.outPath)) {
+            const previous = fs.lstatSync(j.outPath, {throwIfNoEntry:false});
+            if (previous) {
+              if (!previous.isFile() || previous.nlink > 1) throw new Error('增强包下载位置已被占用');
               if (j.digest) {
                 try {
                   await verifyDownloaded(j.outPath, j.digest, j.size);
+                  if (/^fufumidi-gpu-(?:cuda|xpu|rocm|dml)(?:-710|-parts)?(?:\.zip(?:\.\d{3})?|\.part\d+)$/i.test(j.name))
+                    j.owned = previous;
                   j.done = j.size;
                   emitProgress();
                   continue;
-                } catch { /* discard an incomplete or stale volume */ }
+                } catch { /* Preserve unknown or changed files instead of overwriting them. */ }
               }
-              fs.unlinkSync(j.outPath);
+              const key = crypto.createHash('sha256').update(j.urls.join('\n')).digest('hex').slice(0,16);
+              j.outPath = path.join(dlDir, j.name + '.retry-' + key);
+              const retry = fs.lstatSync(j.outPath,{throwIfNoEntry:false});
+              if (retry) {
+                if (!j.digest || !retry.isFile() || retry.nlink > 1) throw new Error('增强包下载位置已被占用');
+                await verifyDownloaded(j.outPath, j.digest, j.size);
+                j.owned = retry;
+                j.done = j.size;
+                emitProgress();
+                continue;
+              }
             }
+            const expected = j.digest && Number.isSafeInteger(j.size) && j.size > 0 ? j.size : 0;
+            const plan = expected ? createFastDownload.pure.pinnedPlan(expected,
+              j.preferredUrl, String(j.digest).replace(/^sha256:/i, '')) : {};
             await FastDL.downloadFast({
-              urls: j.urls,
-              dest: j.outPath,
+              ...plan, urls: j.urls, preferredUrl: j.preferredUrl,
+              dest: j.outPath, expectSize: expected, maxSize: expected,
               minSize: j.minSize,
               headers: { 'user-agent': 'FuFumidi' },
               // fast-download 的取消判据是 `.aborted` / `.isUserAbort`
@@ -576,11 +631,22 @@ function registerGpuIpc({
               ctrl: ctl,
               onProgress: (p) => {
                 if (p && typeof p.received === 'number') j.done = p.received;
-                if (p && p.speed) lastSpeed = p.speed;
+                j.at = Date.now();
+                j.speed = p?.done ? 0 : (p?.speed || 0);
                 emitProgress();
               },
             });
-            await verifyDownloaded(j.outPath, j.digest, j.size);
+            j.speed = 0;
+            j.owned = fs.lstatSync(j.outPath);
+            try { await verifyDownloaded(j.outPath, j.digest, j.size); }
+            catch (error) {
+              // This completed file came from the current download and failed
+              // verification. Keep unrelated packages and partial files intact.
+              cleanupGpuVolumes(dlDir, [j], FastDL, false);
+              throw error;
+            }
+            j.done = j.owned.size;
+            emitProgress();
           } catch (e) {
             // 取消不算错误：交给下面 `if (_gpuCanceled)` 分支统一收尾
             if (lastErr || _gpuCanceled) return;
@@ -592,22 +658,18 @@ function registerGpuIpc({
       };
       await Promise.all(Array.from({ length: Math.max(1, Math.min(PART_CONCURRENCY, jobs.length)) }, () => worker()));
       if (lastErr) throw lastErr;
-      const paths = jobs.map((j) => j.outPath);
-      if (_gpuCanceled) {
-        try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-        return { ok: false, canceled: true, error: '已取消下载' };
-      }
+      if (_gpuCanceled) return { ok:false, canceled:true, error:'已取消下载' };
+      // A private scratch directory keeps extraction isolated from earlier
+      // imports. A single archive can be read in place without copying it.
+      staging = fs.mkdtempSync(path.join(temp,'gpu-unpack-'));
+      const paths = jobs.map(j => j.outPath);
+      const zipTmp = isSplit ? path.join(staging,'package.zip') : paths[0];
+      const extractDir = path.join(staging,'extract');
       if (isSplit) {
         sendStage('下载完成，正在合并分卷…');
-        await combineSplitParts(paths, zipTmp);
-      } else {
-        sendStage('下载完成，正在整理安装包…');
-        fs.copyFileSync(paths[0], zipTmp);
+        await combineSplitParts(paths,zipTmp);
       }
-      // 合并后立即释放分卷空间，避免同时保留两份完整压缩包。
-      fs.rmSync(dlDir, { recursive: true, force: true });
-      fs.rmSync(extractDir, { recursive: true, force: true });
-      fs.mkdirSync(extractDir, { recursive: true });
+      fs.mkdirSync(extractDir);
       // 解压期间持续汇报进度。
       // 期间百分比起不来，必须靠文案让用户知道还在动。
       const zipMB = (() => { try { return (fs.statSync(zipTmp).size / 1048576).toFixed(0); } catch (e) { return ''; } })();
@@ -622,19 +684,16 @@ function registerGpuIpc({
       sendStage('正在验证增强包…');
       const result = await installGpuSite(kind, spSrc, { name: opts.name || 'fufumidi-gpu-' + kind + '.zip',
         url: opts.url, source: 'download', split: isSplit, requiresPython: requiredPython(kind) }, probeForInstall(kind), { consumeStage: true });
-      try { fs.unlinkSync(zipTmp); } catch {}
-      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch {}
-      try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch {}
+      if (result.ok) cleanupGpuVolumes(dlDir,jobs,FastDL);
       if (result.ok && win && !win.isDestroyed()) win.webContents.send('gpu:progress', { received: receivedAll, total: totalAll, percent: 100, done: true });
       return result;
     } catch (e) {
-      try { fs.unlinkSync(zipTmp); } catch {}
-      try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch { /* temp cleanup */ }
-      if (_gpuCanceled) try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch { /* temp cleanup */ }
       if (_gpuCanceled) return { ok: false, canceled: true, error: '已取消下载' };
       return { ok: false, error: String((e && e.message) || e) };
     } finally {
       _gpuDownloadCtl = null;
+      if (staging && path.dirname(staging) === temp)
+        await fs.promises.rm(staging,{recursive:true,force:true,maxRetries:2}).catch(()=>{});
     }
   });
 
@@ -901,8 +960,9 @@ function registerGpuIpc({
         targetSite = path.join(stage, String(i), 'site-packages');
         if (rvc) send({ phase: 'unpack', percent: 82, text: '正在解压 RVC 依赖', installing: true });
         else send({ percent: 1, text: '正在安装 ' + KIND_LABEL[kind] + '（' + (track ? track + ' · ' : '') + src.label + '）…', installing: true });
-        // --retries/--timeout：网络抖动自动重试；--cache-dir：已下载 wheel 复用，失败后续传
-        const pipCache = Paths.pipCacheDir();
+        // Mirror retries share a private cache for this install. Its finally
+        // block discards only our own scratch data, never the user's pip cache.
+        const pipCache = path.join(stage, 'pip-cache');
         // Keep the RVC hash-locked requirements intact. Other packs use
         // direct version pins and a backend-specific index.
         const pins = rvc ? [] : kind === 'dml' ? ['onnxruntime-directml==1.24.4']
@@ -1002,4 +1062,4 @@ function registerGpuIpc({
   }
 }
 
-module.exports = { registerGpuIpc, gpuAssetsFor, verifyDownloaded };
+module.exports = { registerGpuIpc, gpuAssetsFor, verifyDownloaded, cleanupGpuVolumes };

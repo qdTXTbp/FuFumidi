@@ -535,6 +535,14 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
 
   // 下载进度缓存：供取消
   const _aborts = new Map();
+  function clearCompletedSoundfont(it, file) {
+    // Curated slots only. Never touch bundled banks, user imports or links.
+    if (it.manual || it.bundledPath || path.dirname(file) !== sfDir()) return;
+    try {
+      if (fs.lstatSync(sfDir()).isDirectory() && fs.lstatSync(file).isFile())
+        FastDL.cleanDownloadParts?.(file);
+    } catch { /* A locked sidecar can be retried on the next check. */ }
+  }
 
   ipcMain.handle('sf-workshop:download', async (_e, id) => {
     const it = REGISTRY.find(x => x.id === id);
@@ -544,17 +552,26 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
     const win = BrowserWindow.fromWebContents(_e.sender);
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('sf-workshop:progress', p); };
     // 已存在完整 → 直接返回
-    let cur = await statFile(localFilePath(it));
-    if (isCompleteSf(it, cur)) { send({ id, received: cur, total: cur, percent: 100, done: true }); return { ok: true, existed: true }; }
-    // ★ 不合格的旧文件（如 beta.1 的 1.18GB Salamander）先删掉再下：
-    //   留着它只会让列表继续显示“本地 1.2GB”，而新文件也写不进去。
-    if (cur > 0) {
-      try { fs.rmSync(localFilePath(it), { force: true }); cur = 0; } catch (e) { /* 删不掉就继续，落盘时会被覆盖 */ }
+    const cur = await statFile(localFilePath(it));
+    if (_aborts.has(id)) return { ok:false, active:true, error:'音色库正在下载' };
+    if (isCompleteSf(it, cur)) {
+      clearCompletedSoundfont(it,localFilePath(it));
+      send({ id, received:cur, total:cur, percent:100, done:true });
+      return { ok:true, existed:true };
     }
+    // Leave an old soundfont in place during transfer. FastDL publishes
+    // only a completed replacement, so canceling cannot destroy its source.
+    const existing = fs.lstatSync(localFilePath(it),{throwIfNoEntry:false});
+    if (existing && (!existing.isFile() || existing.nlink > 1 || it.bundledPath))
+      return {ok:false,error:'音色库文件位置已被占用'};
     fs.mkdirSync(sfDir(), { recursive: true });
     const out = localFilePath(it);
     // 候选 URL 列表：仓库 raw 镜像 + 自有 Release 镜像（按下载源偏好排序，国内优先时 CNB 打头）
     const candidates = orderSfUrls([...githubRawCandidates(it), ...(it.urls || [])]);
+    const source = DS.currentSource();
+    const preferredUrl = source === 'cnb' ? candidates.find(url => url.startsWith('https://cnb.cool/'))
+      : source === 'github' ? (candidates.find(url => /^https:\/\/(?:github\.com|raw\.githubusercontent\.com)\//i.test(url))
+        || candidates.find(url => !url.startsWith('https://cnb.cool/'))) : '';
 
     // 下载字节统一交给 main/fast-download.js：
     //   多源并发测速 → 分段/单连接 → 断点续传（沿用同名 .part）→ 停滞看门狗 → 低速轮换 → 大小校验。
@@ -567,8 +584,8 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
     let lastReceived = await statFile(out + '.part');
     try {
       await FastDL.downloadFast({
-        urls: candidates,
-        dest: out,
+        urls: candidates, preferredUrl,
+        dest: out, maxSize: it.maxSize || 0,
         minSize: it.minSize,
         headers: { 'user-agent': 'FuFumidi' },
         isUserAbort: entry,
@@ -592,7 +609,7 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
           send({
             id, received: lastReceived, total: total || undefined,
             percent: total ? Math.min(99, Math.round(lastReceived / total * 100)) : 99,
-            done: false,
+            bytesDone: lastReceived, speed: p.speed || 0, done: false,
           });
         },
       });
@@ -602,6 +619,7 @@ function registerSoundfontWorkshopIpc({ ipcMain, BrowserWindow, app, path, fs, n
         try { fs.rmSync(out, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
         return { ok: false, error: '文件不完整（' + fin + ' 字节不在 ' + it.minSize + '..' + (it.maxSize || '∞') + ' 之间），可能被代理拦截，请重试或手动导入' };
       }
+      clearCompletedSoundfont(it,out);
       send({ id, received: fin, total: fin, percent: 100, done: true });
       return { ok: true, path: out, size: fin };
     } catch (e) {

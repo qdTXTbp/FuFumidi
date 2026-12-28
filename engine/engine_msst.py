@@ -20,6 +20,7 @@ bandit / apollo / vr 等架构。
 """
 
 import os
+import shutil
 import tempfile
 import time
 
@@ -557,28 +558,35 @@ def find_denoise_model():
     return None
 
 
-def denoise_file(audio_path, log_cb=None, progress_cb=None):
-    """用去噪模型处理整段音频，返回处理后文件路径；没有可用模型返回 None（由调用方说明）。"""
+def denoise_file(audio_path, log_cb=None, progress_cb=None, *, output_dir=None):
+    """返回降噪 WAV 的路径。调用方提供的工作目录由调用方回收。
+
+    保留独立调用返回路径的约定。未指定目录时，仅在成功后将临时输出交给调用方。
+    """
     found = find_denoise_model()
     if not found:
         return None
     mp, cfg, arch = found
-    out_dir = tempfile.mkdtemp(prefix='fufumidi-denoise-')
+    owned = output_dir is None
+    out_dir = tempfile.mkdtemp(prefix='fufumidi-denoise-') if owned else output_dir
     try:
-        outs = separate(audio_path, out_dir, params={
-            'model_path': mp, 'config_path': cfg, 'arch': arch,
-            'output_format': 'wav', 'chunk_size': 926100, 'num_overlap': 4, 'batch_size': 2,
-        }, log_cb=log_cb, progress_cb=progress_cb)
-    except Exception as e:
-        _log(log_cb, '· 去噪模型执行失败：%s' % e)
-        return None
-    if not outs:
-        return None
-    out = _pick_denoised(outs)
-    if not out or not os.path.isfile(out):
-        return None
-    _log(log_cb, '· 去噪完成（%s → %s）' % (os.path.basename(mp), os.path.basename(out)))
-    return out
+        try:
+            outs = separate(audio_path, out_dir, params={
+                'model_path': mp, 'config_path': cfg, 'arch': arch,
+                'output_format': 'wav', 'chunk_size': 926100, 'num_overlap': 4, 'batch_size': 2,
+            }, log_cb=log_cb, progress_cb=progress_cb)
+        except Exception as e:
+            _log(log_cb, '· 去噪模型执行失败：%s' % e)
+            return None
+        out = _pick_denoised(outs) if outs else None
+        if not out or not os.path.isfile(out):
+            return None
+        _log(log_cb, '· 去噪完成（%s → %s）' % (os.path.basename(mp), os.path.basename(out)))
+        owned = False
+        return out
+    finally:
+        if owned:
+            shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def _pick_denoised(outs):

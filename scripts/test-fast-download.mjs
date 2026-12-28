@@ -359,6 +359,93 @@ test('探测首选线路已经收到响应头时取消，不能再请求备用�
   } finally { await Promise.all([srv.close(),other.close()]); }
 });
 
+test('size-pinned jobs use a single request for small files and one byte before splitting large files', async () => {
+  const MiB = 1024 * 1024;
+  const key = 'a'.repeat(64);
+  for (const [size, lanes] of [[2048,1], [16 * MiB,2], [96 * MiB,3]]) {
+    const plan = pure.pinnedPlan(size, 'url', key);
+    assert.equal(plan.singleStream, lanes === 1);
+    if (lanes > 1) {
+      assert.equal(plan.segMax, 2 * lanes);
+      assert.equal(plan.concurrency, lanes);
+      assert.equal(plan.resumeKey, key);
+    }
+  }
+  for (const size of [500000, 5 * MiB]) {
+    const body = payload(size);
+    const srv = await serve(rangeHandler(body));
+    const out = dest('one-' + size);
+    try {
+      await FastDL.downloadFast({ urls:[srv.url], dest:out, expectSize:size, segMax:2 });
+      assert.equal(srv.log[0].range, size < MiB ? '' : 'bytes=0-0');
+      assert.equal(srv.log.length, size < MiB ? 1 : 3);
+      assert.deepEqual(fs.readFileSync(out),body);
+    } finally { await srv.close(); }
+  }
+});
+
+test('one stalled mirror cannot hold a verified fast route hostage, and stays available as fallback', {timeout:8000}, async () => {
+  const body = payload(2 * 1024 * 1024);
+  const slow = await serve(() => {});
+  const good = await serve(rangeHandler(body));
+  const ctrl = new AbortController();
+  try {
+    const start = Date.now();
+    const ranked = await FastDL.rankMirrors([slow.url,good.url],ctrl,{ fastStart:true,expectSize:body.length });
+    assert.ok(Date.now() - start < 3500);
+    assert.equal(ranked[0].url,good.url);
+    assert.equal(ranked[1].url,slow.url);
+    assert.equal(ranked[1].mbps,0);
+    assert.equal(ctrl.signal.aborted,false);
+  } finally {
+    ctrl.abort();
+    await Promise.all([slow.close(),good.close()]);
+  }
+});
+
+test('pin-bound partial ranges survive interruption and a fresh downloader, with no missing or repeated bytes', {timeout:12000}, async () => {
+  const MiB = 1024 * 1024, size = 8 * MiB, body = payload(size);
+  const ctrl = new AbortController(), key = '4'.repeat(64);
+  const first = MiB + 111, out = dest('restart-segment.bin');
+  const srv = await serve((req,res,i) => {
+    if (i !== 2) return rangeHandler(body)(req,res);
+    res.writeHead(206, { 'content-length': size / 2, 'content-range':'bytes 0-' + (size / 2 - 1) + '/' + size });
+    res.write(body.subarray(0,first));
+  });
+  const opts = { urls:[srv.url], dest:out, expectSize:size, resumeKey:key, concurrency:1, segMax:2 };
+  try {
+    const abort = setInterval(() => {
+      if (srv.log.length >= 2) { clearInterval(abort); setTimeout(()=>ctrl.abort(),280); }
+    },15);
+    try {
+      await assert.rejects(FastDL.downloadFast({ ...opts, ctrl }), err => err.cancelled === true);
+    } finally { clearInterval(abort); }
+    assert.ok(!fs.existsSync(out));
+    const part = out + '.fs0.' + key.slice(0,16) + '.' + size / 2 + '.part';
+    const retained = fs.statSync(part).size;
+    assert.ok(retained > 0 && retained <= first);
+    const next = createFastDownload({ fs, path });
+    await next.downloadFast(opts);
+    assert.equal(srv.log[2].range,'bytes=' + retained + '-' + (size / 2 - 1));
+    assert.deepEqual(fs.readFileSync(out),body);
+    assert.ok(!fs.existsSync(part));
+  } finally { await srv.close(); }
+});
+
+test('a changed digest and old unverified ranges cannot contribute bytes to the current file', async () => {
+  const body = payload(5 * 1024 * 1024);
+  const srv = await serve(rangeHandler(body));
+  const out = dest('new-revision.bin');
+  const old = out + '.fs0.' + '1'.repeat(16) + '.' + body.length / 2 + '.part';
+  fs.writeFileSync(old,Buffer.alloc(4000,0xaa));
+  try {
+    await FastDL.downloadFast({ urls:[srv.url], dest:out, expectSize:body.length, resumeKey:'2'.repeat(64), concurrency:1, segMax:2 });
+    assert.match(srv.log[1].range,/^bytes=0-/);
+    assert.deepEqual(fs.readFileSync(out),body);
+    assert.equal(fs.existsSync(old),false);
+  } finally { await srv.close(); }
+});
+
 test.after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {} });
 
 test('bounded ZIP transfer rejects oversized declarations and chunked bodies and cancels the reader', async () => {

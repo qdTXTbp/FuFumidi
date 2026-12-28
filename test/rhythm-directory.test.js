@@ -48,8 +48,9 @@ test('10,000 listings round-trip as deterministic bounded metadata shards, only 
       const data=files.get(url.split('/master/')[1]);assert.ok(data.length<=maxBytes);
       return {ok:true,bytes:bad&&url.includes('/midi/')?Buffer.alloc(data.length):data};
     },
-    async downloadFast({dest,urls}){
+    async downloadFast({dest,urls,resumeKey,singleStream}){
       calls++;assert.equal(urls.length,1);
+      assert.equal(resumeKey,digest);assert.equal(singleStream,true);
       assert.ok(urls[0].startsWith('https://github.com/fixture/works/releases/download/'));
       assert.ok(urls[0].endsWith('/'+digest));requests++;fs.writeFileSync(dest,bytes);
     }

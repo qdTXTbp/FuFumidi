@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set
 
 from . import RenderError
+from .speaker_embed import frame_tensor_for
 from .voicebank import stage_tokens
 from .utils import (
     HEAD_FRAMES, TAIL_FRAMES, durations_ms_to_frames, fit_duration_sum,
@@ -286,7 +287,8 @@ def load_rendered_pitch(singer, cfg: DsPitchConfig, phrase, notes: Sequence,
     pit_names = [o.name for o in make_session(cfg.model('pitch'), providers).get_outputs()]
     outs = dict(zip(pit_names, run_session(
         cfg.model('pitch'), feeds, providers, 'dspitch',
-        identifier=(hashes or {}).get('pitch'), cache_dir=cache_dir)))
+        identifier=(hashes or {}).get('pitch'), cache_dir=cache_dir,
+        spk_factory=lambda: frame_tensor_for(singer, total_frames, stage=cfg))))
     tones = [float(x) for x in np.asarray(outs['pitch_pred']).reshape(-1)]
     if len(tones) < total_frames:                          # 长度兜底
         tones = tones + [tones[-1] if tones else 60.0] * (total_frames - len(tones))

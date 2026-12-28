@@ -1,5 +1,7 @@
 'use strict';
 
+const { pinnedPlan } = require('./fast-download').pure;
+
 // Only these build-time entries may download weights. The refreshable
 // ModelScope index is for browsing and can never supply a URL or digest.
 const path = require('node:path');
@@ -62,6 +64,31 @@ function roleVoices(group) {
   }));
 }
 
+// These reviewed pairs are separate from the mutable community catalog.
+// Download only from the publisher; never mirror the weights or indices.
+function modelScopeVoices({ repo, revision, groups }) {
+  if (repo !== 'aihobbyist/RVC_Model_Collection' || !/^[a-f0-9]{40}$/.test(revision))
+    throw new Error('未知的翻唱音色来源');
+  const providers = { '原神':'红血球AE3803', '崩坏：星穹铁道':'红血球AE3803', '崩坏3':'YSJS有所建树', '绝区零':'小虫哥_' };
+  const prefix = COMMUNITY + '/resolve/' + revision + '/';
+  return groups.flatMap(({ root, family, lang, sr, voices }) => {
+    if (!providers[family]) throw new Error('未知的翻唱音色来源');
+    const credit = '训练 · 红血球AE3803、白菜工厂1145号员工 · 数据 · ' + providers[family];
+    return voices.map(({ id, character, model, index }) => {
+      const component = (path, { file, size, sha256 }) => ({
+        path, size, sha256, url:prefix + [...root.split('/'),character,file].map(encodeURIComponent).join('/'),
+      });
+      return {
+        id, name:[character, family, lang].join(' · '), character, family, lang, sr, credit,
+        author:'aihobbyist', source:COMMUNITY, terms:COMMUNITY, revision,
+        license:'CC BY-NC 4.0 · 仅限非商业二创 · 须署名 · 禁止二次配布',
+        termsRequired:true, kind:'voice', version:'v2', f0:true, hasIndex:true,
+        components:[component('voice.pth',model), component('voice.index',index)],
+      };
+    });
+  });
+}
+
 const standard = [
   resource('rvc-hubert', 'HuBERT · RVC', [
     ['hubert_base/pytorch_model.bin', 189206711, 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5'],
@@ -80,11 +107,32 @@ const standard = [
   aiso('SYAKITTO', 55074757, '569257d45848dada4ba604dfb9a60496d3043eb112e82c81d71eb37be942be50'),
 ];
 const mirrored = new Set(standard.flatMap(spec => spec.components.map(part => part.url)));
-const packs = [...standard, ...require('./rvc-voices.json').flatMap(roleVoices)]
+const packs = [...standard, ...require('./rvc-voices.json').flatMap(roleVoices),
+  ...modelScopeVoices(require('./rvc-modelscope.json'))]
   .map(spec => ({ ...spec, size: spec.components.reduce((n, part) => n + part.size, 0) }));
 
 function allowedPage(url) {
   return typeof url === 'string' && (url === COMMUNITY || packs.some(s => s.source === url || s.terms === url));
+}
+
+// Only a display hint after a verified installation. The installer, probe,
+// and conversion worker always use their own pinned SHA-256 checks.
+function displayStamp(spec, dir) {
+  return spec.components.map(part => {
+    const st = fs.lstatSync(path.join(dir, part.path), { throwIfNoEntry:false });
+    return st?.isFile() && st.size === part.size ?
+      [st.ino, st.size, st.ctimeMs, st.mtimeMs].join('/') : '';
+  }).join('|');
+}
+
+// Single byte range check before splitting a large object. Keep weight and
+// index in parallel, with at most five streams for a typical 48 kHz pair.
+function transferJobs(jobs) {
+  return jobs.map(job => {
+    const source = job.urls[0];
+    const urls = mirrored.has(source) ? [source.replace(RELEASE,'https://hf-mirror.com/'),source] : [source];
+    return { ...job, urls, ...pinnedPlan(job.expectSize, urls[0]) };
+  });
 }
 
 // Same immutable revision, size and SHA-256 on both transports.
@@ -94,13 +142,19 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
   const { inspect, download } = require('./model-packs').installTools({ fs, sha256File, FastDL: {
     checkDiskSpace: FastDL.checkDiskSpace,
     downloadMany: (jobs, options) => {
-      // Community voices must be fetched by the user directly from the
-      // publisher. No mirror fallback, including on cancellation or retry.
-      if (!jobs.every(job => mirrored.has(job.urls[0])))
-        return FastDL.downloadMany(jobs, { ...options, hostRank:['huggingface.co'] });
-      return FastDL.downloadMany(jobs.map(job => ({
-        ...job, urls: [job.urls[0].replace(RELEASE, 'https://hf-mirror.com/'), ...job.urls],
-      })), { ...options, hostRank: ['hf-mirror.com', 'huggingface.co'] });
+      const transfers = transferJobs(jobs);
+      const hostRank = [...new Set(transfers.flatMap(job => job.urls.map(url => new URL(url).hostname)))];
+      // FastDL reports bytesDone for the batch but rate for the current
+      // file. Sum live streams only; a finished or stalled file contributes 0.
+      const rates = new Map();
+      return FastDL.downloadMany(transfers, { ...options, hostRank, concurrency:2, onProgress(p) {
+        const now = Date.now();
+        if (p.done || p.phase === 'retry') rates.delete(p.index);
+        else if (!p.phase && Number.isFinite(p.speed)) rates.set(p.index,{ at:now, rate:Math.max(0,p.speed) });
+        let speed = 0;
+        for (const item of rates.values()) if (now - item.at < 3000) speed += item.rate;
+        options.onProgress({ ...p, speed });
+      } });
     },
   } });
   const running = new Map();
@@ -123,6 +177,7 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
       const model = installed ? installed.get(spec.id) : find(spec.id);
       if (model && (model.external || model.catalogId !== spec.id || model.dir !== dir)) return 'occupied';
       if (exists && (!model || !model.ready)) return 'occupied';
+      if (installed && exists && model.displayStamp && model.displayStamp === displayStamp(spec,dir)) return 'ready';
     }
     const info = stat(dest);
     if (!info) return 'missing';
@@ -134,10 +189,16 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
     // A status refresh must enumerate the local registry once, not once
     // for each available voice and every external file reference.
     const voices = list && new Map(list().map(row => [row.id,row]));
+    // Check real conflicts and registered voices as before. Avoid thousands
+    // of synchronous filesystem probes for absent entries on every refresh.
+    let entries;
+    try { entries = new Set(fs.readdirSync(root).map(name => name.toLowerCase())); }
+    catch (e) { if (e.code === 'ENOENT') entries = new Set(); }
     const items = [];
     for (const spec of packs) {
       const { components, ...details } = spec;
-      const installed = await state(spec, root, voices);
+      const absent = spec.kind === 'voice' && voices && entries && !voices.has(spec.id) && !entries.has(spec.id.toLowerCase());
+      const installed = absent ? 'missing' : await state(spec, root, voices);
       items.push({ ...details, state: installed, progress: running.get(spec.id)?.progress });
     }
     return { ok: true, items };
@@ -159,7 +220,7 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
     const job = { task };
     running.set(id, job);
     const send = progress => {
-      job.progress = { id, total: spec.size, ...progress };
+      job.progress = { id, total:spec.size, speed:0, bytesDone:progress.received || 0, ...progress };
       task.progress(job.progress);
       broadcast(job.progress);
     };
@@ -207,7 +268,9 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
       }
       const done = !!result?.ok;
       task.finish(result);
-      broadcast({ id, total: spec.size, percent: done ? 100 : 0, done: true, ...result });
+      const bytesDone = done ? spec.size : job.progress?.bytesDone || 0;
+      broadcast({ id, total:spec.size, bytesDone, received:bytesDone, speed:0,
+        percent:done ? 100 : 0, done:true, ...result });
     }
   }
   async function verifyVoice(model) {
@@ -221,4 +284,4 @@ function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwn
   return { status, install, cancel, verifyVoice };
 }
 
-module.exports = { createDownloads, allowedPage, packs, COMMUNITY };
+module.exports = { createDownloads, allowedPage, displayStamp, transferJobs, packs, COMMUNITY };

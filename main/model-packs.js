@@ -3,6 +3,7 @@
 // 固定到发布者的不可变版本。来源、大小和校验只接受随应用发布的清单。
 const files = require('./model-pack-files.json');
 const path = require('node:path');
+const { pinnedPlan } = require('./fast-download').pure;
 
 function pack(id, kind, name, arch, use, note) {
   const components = files[id];
@@ -67,8 +68,10 @@ function installTools({ fs, FastDL, sha256File }) {
           if (channel === 'huggingface') urls.push(mirror);
           else urls.unshift(mirror);
         }
+        // Small configs share a host order. Probe the chosen route for
+        // ranges on large weights only, with bounded per-file parallelism.
         return { urls, dest: dest + '.pending', expectSize: f.size, minSize: f.size, maxSize: f.size,
-          label: f.path, noProbe: true, singleStream: true };
+          label: f.path, noProbe: true, ...pinnedPlan(f.size, urls[0], f.sha256) };
       });
       const pending = [];
       let ready = size;
@@ -107,6 +110,7 @@ function installTools({ fs, FastDL, sha256File }) {
         }
         check();
         await fs.promises.rename(dest, path.join(dir, part.path));
+        FastDL.cleanDownloadParts?.(dest);
         verified.delete(dest);
       }
     }

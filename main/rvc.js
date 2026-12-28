@@ -12,7 +12,7 @@
 'use strict';
 const path = require('path');
 const fs = require('fs');
-const { StringDecoder } = require('node:string_decoder');
+const community = require('./rvc-community');
 const Paths = require('./paths');
 const RvcPacks = require('./rvc-packs');
 
@@ -399,7 +399,7 @@ function catalog() {
   const base = builtinCatalog();
   const cache = readJson(catalogCacheFile());
   const source = Array.isArray(cache?.models) && cache.generated > (base.generated || '') ? cache : base;
-  const models = (source.models || []).filter(m => m?.engine === 'rvc' && m.supported !== false);
+  const models = (source.models || []).filter(community.browseOnly);
   return { generated: source.generated, refreshed: !!source.refreshed, models,
     langs: [...new Set(models.map(m => m.lang).filter(Boolean))],
     works: [...new Set(models.map(m => m.work).filter(Boolean))],
@@ -407,47 +407,12 @@ function catalog() {
 }
 /** 在线刷新：重新拉文件树，写一份缓存到数据目录（失败不影响内置快照） */
 async function refreshCatalog(net) {
-  const url = 'https://www.modelscope.cn/api/v1/models/aihobbyist/RVC_Model_Collection/repo/files?Revision=master&Recursive=True';
-  const body = await new Promise((resolve, reject) => {
-    const req = net.request({ url, method: 'GET', headers: { 'user-agent': 'FuFumidi' } });
-    let buf = '';
-    const decoder = new StringDecoder('utf8');
-    req.on('response', (res) => {
-      res.on('data', (c) => { buf += decoder.write(c); });
-      res.on('end', () => resolve(buf + decoder.end()));
-    });
-    req.on('error', reject);
-    req.end();
+  const files = await community.readTree(async url => {
+    const response = await net.fetch(url, { signal:AbortSignal.timeout(30000), headers:{ 'user-agent':'FuFumidi' } });
+    if (!response.ok) throw new Error('模型目录 HTTP ' + response.status);
+    return response.json();
   });
-  const j = JSON.parse(body);
-  const files = ((j && j.Data && j.Data.Files) || []).filter((f) => f.Type === 'blob');
-  // 与 scripts/build-rvc-catalog.js 同一套规则（避免两处逻辑走偏）
-  const byDir = new Map();
-  for (const f of files) {
-    if (!/\.pth$/i.test(f.Name)) continue;
-    const dir = f.Path.split('/').slice(0, -1).join('/');
-    if (!byDir.has(dir)) byDir.set(dir, { pth: f, index: null });
-  }
-  for (const f of files) {
-    if (!/\.index$/i.test(f.Name)) continue;
-    const e = byDir.get(f.Path.split('/').slice(0, -1).join('/'));
-    if (e) e.index = f;
-  }
-  const LANGS = ['中文', '日语', '英语', '韩语'];
-  const models = [];
-  for (const [dir, e] of byDir) {
-    const parts = dir.split('/');
-    const gen = parts[0] || '';
-    const sr = /40k/.test(gen) ? 40000 : /48k/.test(gen) ? 48000 : /32k/.test(gen) ? 32000 : 0;
-    const hasLang = parts.length > 3 && LANGS.indexOf(parts[2]) >= 0;
-    models.push({
-      id: 'rvc:' + dir, name: parts[parts.length - 1] || '', work: parts[1] || '',
-      lang: hasLang ? parts[2] : '未标语言', sr, gen, engine: 'rvc', repo: 'rvc',
-      pth: e.pth.Path, pthSize: e.pth.Size || 0,
-      index: e.index ? e.index.Path : '', indexSize: e.index ? e.index.Size || 0 : 0,
-    });
-  }
-  if (!models.length) throw new Error('未获取到有效的 RVC 模型目录');
+  const models = community.buildRows(files);
   const next = { generated: new Date().toISOString(), refreshed: true, models };
   if (!writeJson(catalogCacheFile(), next)) throw new Error('无法保存模型目录');
   return { ok: true, count: models.length, generated: next.generated };
@@ -487,7 +452,7 @@ function registerRvcIpc({ ipcMain, BrowserWindow, path: _path, fs: _fs, dialog, 
         lang: spec.lang, work: spec.family, engine: 'rvc', version: spec.version, sr: spec.sr, f0: spec.f0,
         files: { model: part.path, index: index?.path || '' }, defaults: { ...DEFAULTS, indexRate: index ? DEFAULTS.indexRate : 0 },
         license: spec.license, credit: spec.credit, sourceUrl: spec.source, sha256: part.sha256,
-        termsUrl: spec.terms, importedAt: now,
+        termsUrl: spec.terms, importedAt: now, displayStamp: RvcPacks.displayStamp(spec, stage),
         ...(index ? {indexSha256:index.sha256} : {}),
         ...(spec.termsRequired ? {termsAcceptedAt:now, author:spec.author,
           character:spec.character, revision:spec.revision} : {}) };

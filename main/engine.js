@@ -143,6 +143,18 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     return child;
   }
 
+  // A resident but idle Python worker should not block routine maintenance.
+  function hasBusyWork() {
+    if (startingWorkers || _engineWorkerPending.size) return true;
+    const idle = new Set(_workers.values());
+    for (const session of _sessions) {
+      if (session.busy()) return true;
+      idle.add(session.process());
+    }
+    for (const child of activeChildren) if (!idle.has(child)) return true;
+    return false;
+  }
+
   // Verify all queues before retiring any process. Existing clients hold
   // their session handles, so each handle must lazily reopen on next use.
   async function prepareGpuChange() {
@@ -603,6 +615,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     spawnEngine,
     stopEngineWorker,
     prepareGpuChange,
+    hasBusyWork,
     cancelJob,
     engineWorkerConvert,
     runEngineInline,

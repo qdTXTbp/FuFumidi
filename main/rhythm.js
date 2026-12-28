@@ -7,6 +7,7 @@ const fs=require('node:fs');
 const {readDirectory}=require('./rhythm-directory');
 const path=require('node:path');
 const sources=require('./download-source');
+const {pinnedPlan}=require('./fast-download').pure;
 const HASH=/^[0-9a-f]{64}$/;
 const hashId=value=>typeof value==='string'&&HASH.test(value);
 const limits={index:2*1024*1024,level:64*1024*1024,part:8*1024*1024};
@@ -129,6 +130,7 @@ function createCommunity({fast,getCache,source,task,startUrls=urlsFor}){
         if(ticket.ctrl.signal.aborted)break;
         try{
           await fast.downloadFast({urls:[url],dest,minSize:size,expectSize:size,maxSize:size,
+            ...pinnedPlan(size,url,hash),resumeKey:hash,
             ctrl:ticket.ctrl,isUserAbort:ticket.isUserAbort,label:'Rhythm',
             onProgress:p=>{ticket.progress(p);progress?.({hash,received:p.received||0,total:size,host:new URL(url).hostname});}});
           const st=await fs.promises.lstat(dest);

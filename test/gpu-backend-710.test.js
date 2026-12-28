@@ -22,6 +22,59 @@ try {
   Module._load = load;
 }
 
+test('GPU release cleanup preserves unrelated, swapped and resumable files', t => {
+  setup(t);
+  const { cleanupGpuVolumes } = require('../main/gpu-ipc.js');
+  const dir = path.join(paths.tempDir(),'fufumidi-gpu-dl');
+  fs.mkdirSync(dir);
+  function file(name) {
+    const outPath = path.join(dir,name);
+    fs.writeFileSync(outPath, 'archive');
+    return {outPath, owned:fs.lstatSync(outPath)};
+  }
+  const used = file('cuda.zip'), other = file('unrelated.zip'), partial = file('dml.zip.part');
+  const outside = file('../offline.zip'), changed = file('xpu.zip'), linked = file('linked.zip');
+  fs.appendFileSync(changed.outPath, 'new version');
+  fs.linkSync(linked.outPath, path.join(dir,'copy.zip'));
+  const cleaned = [];
+  cleanupGpuVolumes(dir, [used, outside, changed, linked, {outPath:other.outPath}],
+    {cleanDownloadParts:f => cleaned.push(f)});
+  assert.deepEqual(cleaned,[used.outPath]);
+  assert.ok(!fs.existsSync(used.outPath));
+  for (const job of [other,partial,outside,changed,linked]) assert.ok(fs.existsSync(job.outPath));
+});
+
+test('RVC status releases only verified cached wheels and only when the encoder is active', async t => {
+  const { install, ipc } = setup(t);
+  const wheels = require('../main/rvc-wheels.json');
+  const original = wheels[0];
+  t.after(()=>{ wheels[0] = original; delete paths.pipCacheDir; });
+  const bytes = Buffer.from('cached wheel');
+  wheels[0] = {...original, size: bytes.length,
+    sha256: require('node:crypto').createHash('sha256').update(bytes).digest('hex')};
+  paths.pipCacheDir = () => path.join(paths.tempDir(),'pip-cache');
+  const cache = path.join(paths.pipCacheDir(),'rvc-cp312');
+  fs.mkdirSync(cache,{recursive:true});
+  const used = path.join(cache,path.basename(original.url)), keep = path.join(cache,'mine.whl');
+  fs.writeFileSync(used,bytes);
+  fs.writeFileSync(keep,bytes);
+  const call = ipc();
+  const site = install('rvc');
+  assert.ok(!(await call('status')).rvcActive);
+  assert.ok(fs.existsSync(used));
+  for (const file of ['transformers/__init__.py','transformers/models/hubert/modeling_hubert.py',
+    'tokenizers/__init__.py','tokenizers/tokenizers.pyd','huggingface_hub/__init__.py',
+    'regex/__init__.py','regex/_regex.cp312-win_amd64.pyd']) {
+    fs.mkdirSync(path.dirname(path.join(site,file)),{recursive:true});
+    fs.writeFileSync(path.join(site,file), 'stub');
+  }
+  const results = await Promise.all([call('status'),call('status')]);
+  assert.ok(results.every(result=>result.ok && result.rvcActive));
+  assert.ok(!fs.existsSync(used));
+  assert.deepEqual(fs.readFileSync(keep),bytes);
+  assert.ok(fs.existsSync(path.join(site,'tokenizers/tokenizers.pyd')));
+});
+
 function setup(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-backend-'));
   paths.gpuEnhanceRoot = paths.tempDir = () => root;

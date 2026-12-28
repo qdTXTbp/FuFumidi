@@ -329,6 +329,36 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     return line ? '：' + line : '';
   }
 
+  // Keep the numeric filename pattern used by recovery cleanup. Reserve the
+  // file before spawning Python so concurrent requests never share a path.
+  async function withUstxFile(kind, request, work) {
+    const dir = path.join(Paths.tempDir(), 'fufumidi');
+    const file = path.join(dir, `ustx_${kind}_${Date.now()}_${crypto.randomInt(1e12)}.json`);
+    let owned;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const fd = fs.openSync(file, 'wx');
+      try {
+        owned = fs.fstatSync(fd, { bigint: true });
+        if (request) fs.writeFileSync(fd, JSON.stringify(request), 'utf8');
+      } finally { fs.closeSync(fd); }
+      return await work(file);
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    } finally {
+      // A response may contain arbitrary source and backing-track paths.
+      // Only unlink the exact exchange file created by this request.
+      if (owned) {
+        try {
+          const st = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+          if (st?.isFile() && st.nlink === 1n && st.dev === owned.dev && st.ino === owned.ino) {
+            fs.unlinkSync(file);
+          }
+        } catch (e) { require('./log').write('WARN', 'USTX cleanup', e.code); }
+      }
+    }
+  }
+
   ipcMain.handle('project:importUstx', async () => {
     if (typeof spawnEngine !== 'function') return { ok: false, error: '当前版本不支持 .ustx 导入' };
     const r = await dialog.showOpenDialog({
@@ -339,29 +369,27 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: false, cancelled: true };
     const fp = r.filePaths[0];
 
-    const outJson = path.join(Paths.tempDir(), 'fufumidi', `ustx_import_${Date.now()}_${process.pid}.json`);
-    try { fs.mkdirSync(path.dirname(outJson), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-
-    const run = await runUstxEngine(['import', '--in', fp, '--out', outJson]);
-    const res = run.result;
-    if (!res || !res.ok) {
-      return { ok: false, error: (res && res.error) || ('.ustx 转换失败' + firstErrLine(run.err)) };
-    }
-    let json;
-    try {
-      json = JSON.parse(fs.readFileSync(res.jsonPath || outJson, 'utf8'));
-    } catch (e) {
-      return { ok: false, error: '转换结果读取失败：' + String(e && e.message || e) };
-    }
-    try { fs.unlinkSync(res.jsonPath || outJson); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    return {
-      ok: true,
-      filePath: fp,
-      json,
-      /** assetId → 伴奏源文件的本地绝对路径（运行时回填 audio.path 用，不进工程包） */
-      resolved: res.resolved || {},
-      warnings: res.warnings || [],
-    };
+    return withUstxFile('import', null, async outJson => {
+      const run = await runUstxEngine(['import', '--in', fp, '--out', outJson]);
+      const res = run.result;
+      if (!res || !res.ok) {
+        return { ok: false, error: (res && res.error) || ('.ustx 转换失败' + firstErrLine(run.err)) };
+      }
+      let json;
+      try {
+        json = JSON.parse(fs.readFileSync(outJson, 'utf8'));
+      } catch (e) {
+        return { ok: false, error: '转换结果读取失败：' + String(e && e.message || e) };
+      }
+      return {
+        ok: true,
+        filePath: fp,
+        json,
+        /** assetId → 伴奏源文件的本地绝对路径（运行时回填 audio.path 用，不进工程包） */
+        resolved: res.resolved || {},
+        warnings: res.warnings || [],
+      };
+    });
   });
 
   ipcMain.handle('project:exportUstx', async (_e, payload) => {
@@ -382,17 +410,14 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     if (!/\.ustx$/i.test(target)) target += '.ustx';
 
     // 交换 JSON + 伴奏源路径走 @临时文件（整轨音符 JSON 会撞 Windows 32K 上限）
-    const reqFile = path.join(Paths.tempDir(), 'fufumidi', `ustx_export_${Date.now()}_${process.pid}.json`);
-    try { fs.mkdirSync(path.dirname(reqFile), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    fs.writeFileSync(reqFile, JSON.stringify({ project: p.json, audioFiles: p.audioFiles || [] }), 'utf8');
-
-    const run = await runUstxEngine(['export', '--project', '@' + reqFile, '--out', target]);
-    try { fs.unlinkSync(reqFile); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    const res = run.result;
-    if (!res || !res.ok) {
-      return { ok: false, error: (res && res.error) || ('导出 .ustx 失败' + firstErrLine(run.err)) };
-    }
-    return { ok: true, filePath: res.outPath || target, warnings: res.warnings || [] };
+    return withUstxFile('export', { project: p.json, audioFiles: p.audioFiles || [] }, async reqFile => {
+      const run = await runUstxEngine(['export', '--project', '@' + reqFile, '--out', target]);
+      const res = run.result;
+      if (!res || !res.ok) {
+        return { ok: false, error: (res && res.error) || ('导出 .ustx 失败' + firstErrLine(run.err)) };
+      }
+      return { ok: true, filePath: res.outPath || target, warnings: res.warnings || [] };
+    });
   });
 
   // P0-2：自动保存草稿（temp/autosave）

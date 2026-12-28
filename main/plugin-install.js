@@ -190,7 +190,6 @@ function stagePackage(buf, opts) {
   if (!buf.length || buf.length > MAX_DOWNLOAD_BYTES) return { ok: false, error: '插件包大小无效' };
   const token = randToken();
   const zipPath = path.join(cacheDir(), token + '.zip');
-  fs.writeFileSync(zipPath, buf);
 
   const meta = {
     token,
@@ -203,11 +202,21 @@ function stagePackage(buf, opts) {
     publicKey: String(opts.publicKey || ''),
     downloadedAt: Date.now(),
   };
-  pending.set(token, meta);
-
-  const result = inspect(meta, opts.userPluginsDir);
-  if (!result.ok) discard(token);
-  return result;
+  // 独占创建，只保留通过检查并等待用户确认的插件包。
+  const fd = fs.openSync(zipPath, 'wx');
+  let keep = false;
+  try {
+    try { fs.writeFileSync(fd, buf); } finally { fs.closeSync(fd); }
+    pending.set(token, meta);
+    const result = inspect(meta, opts.userPluginsDir);
+    keep = result.ok;
+    return result;
+  } finally {
+    if (!keep) {
+      pending.delete(token);
+      try { fs.unlinkSync(zipPath); } catch { /* 过期清理会重试。 */ }
+    }
+  }
 }
 
 // ---------------------------------------------------------------- 检查

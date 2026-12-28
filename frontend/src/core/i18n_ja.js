@@ -11,6 +11,7 @@ import { workbenchJa } from './workbenchI18n750.js';
 import { rhythmJa } from './rhythm/locale.js';
 import { assistantJa } from './assistantI18n782.js';
 import { mcpJa } from './mcpI18n782.js';
+import { voice782Ja } from './voiceI18n782.js';
 export const I18N_JA = {
   '这位歌手的部分低音偏弱。可试着升高八度，或换一位歌手。': 'この歌手では一部の低音が弱く聞こえます。1オクターブ上げるか、別の歌手を試してください。',
   '声库模型无法识别该音素。请检查声库文件和轨道语言。': '音源モデルでこの音素を認識できません。音源ファイルとトラックの言語を確認してください。',
@@ -1779,6 +1780,7 @@ export const I18N_JA = {
   ...rhythmJa,
   ...assistantJa,
   ...mcpJa,
+  ...voice782Ja,
   ...workbenchJa,
   ...coverJa,
   ...resourceJa,

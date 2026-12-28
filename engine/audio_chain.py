@@ -21,6 +21,7 @@
 import os
 import tempfile
 import time
+from contextlib import ExitStack
 
 #: 降噪档位。off=不处理；light=改进版谱减法；strong=真去噪模型（需要模型文件）。
 DENOISE_MODES = ('off', 'light', 'strong')
@@ -332,15 +333,23 @@ def _resample_to(mono, sr0, sr):
         return np.asarray(_resample(mono, sr0, sr), dtype='float32'), sr
 
 
-def make_strong_runner(log_cb=None):
-    """「强」档的执行器：交给 engine_msst 用去噪模型处理整段（找不到模型就返回 None）。"""
-    def run(path):
+class _StrongRunner:
+    """The built-in runner can write all stems to a caller-owned scratch folder."""
+
+    def __init__(self, log_cb):
+        self.log_cb = log_cb
+
+    def __call__(self, path, *, output_dir=None):
         try:
             from engine_msst import denoise_file
         except Exception:
             return None
-        return denoise_file(path, log_cb=log_cb)
-    return run
+        return denoise_file(path, log_cb=self.log_cb, output_dir=output_dir)
+
+
+def make_strong_runner(log_cb=None):
+    """「强」档的执行器：交给 engine_msst 用去噪模型处理整段（找不到模型就返回 None）。"""
+    return _StrongRunner(log_cb)
 
 
 def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None, *, measure_after=True):
@@ -361,27 +370,30 @@ def _apply(mono, sr, params, log_cb, strong_runner, tmp_path=None, *, measure_af
     if mode == 'strong':
         done = False
         if strong_runner is not None and not before['silent']:
-            # Never infer ownership of a directory from a file path. The caller
-            # owns tmp_path. For arrays we allocate a private scratch directory.
-            scratch = None
             try:
-                if tmp_path is None:
-                    import soundfile as sf
-                    scratch = tempfile.TemporaryDirectory(prefix='fufumidi-chain-', ignore_cleanup_errors=True)
-                    tmp_path = os.path.join(scratch.name, 'input.wav')
-                    sf.write(tmp_path, mono, sr, subtype='PCM_16')
-                new_path = strong_runner(tmp_path)
-                if new_path and os.path.isfile(new_path):
-                    import soundfile as sf
-                    d2, sr2 = sf.read(new_path, dtype='float32', always_2d=True)
-                    mono = np.asarray(d2.mean(axis=1) if d2.ndim > 1 else d2, dtype='float32')
-                    sr = sr2
-                    done = True
+                import soundfile as sf
+                with ExitStack() as scratch:
+                    if tmp_path is None:
+                        folder = scratch.enter_context(tempfile.TemporaryDirectory(
+                            prefix='fufumidi-chain-', ignore_cleanup_errors=True))
+                        tmp_path = os.path.join(folder, 'input.wav')
+                        sf.write(tmp_path, mono, sr, subtype='PCM_16')
+                    if isinstance(strong_runner, _StrongRunner):
+                        # MSST may write both the clean signal and a full-length noise stem.
+                        folder = scratch.enter_context(tempfile.TemporaryDirectory(
+                            prefix='fufumidi-denoise-', ignore_cleanup_errors=True))
+                        new_path = strong_runner(tmp_path, output_dir=folder)
+                    else:
+                        # An external runner may point at user audio. Never infer directory
+                        # ownership from either the input or the returned path.
+                        new_path = strong_runner(tmp_path)
+                    if new_path and os.path.isfile(new_path):
+                        d2, sr2 = sf.read(new_path, dtype='float32', always_2d=True)
+                        mono = np.asarray(d2.mean(axis=1) if d2.ndim > 1 else d2, dtype='float32')
+                        sr = sr2
+                        done = True
             except Exception as e:
                 _log(log_cb, '[预处理] 强降噪模型失败：%s' % e)
-            finally:
-                if scratch is not None:
-                    scratch.cleanup()
         if done:
             applied.append('model')
         else:

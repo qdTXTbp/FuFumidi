@@ -578,6 +578,9 @@ contextBridge.exposeInMainWorld('fuBridge', {
   // 主进程按分类生成清单。重要文件只接受本次预览凭据和系统二次确认。
   storage: {
     report: () => ipcRenderer.invoke('storage:report'),
+    maintenance: () => ipcRenderer.invoke('storage:maintenance'),
+    maintenanceOptions: request => ipcRenderer.invoke('storage:maintenanceOptions', request),
+    cleanExpired: () => ipcRenderer.invoke('storage:cleanExpired'),
     review: request => ipcRenderer.invoke('storage:review', request),
     applySelection: request => ipcRenderer.invoke('storage:applySelection', request),
     preview: (scope) => ipcRenderer.invoke('storage:preview', scope),

@@ -2,9 +2,8 @@
 //
 //   node scripts/build-rvc-catalog.js
 //
-// ★ 目录只是「有哪些模型、在哪、多大」的索引，**不含权重**。应用不内置一键下载
-//   （两个仓库都是 CC-BY-NC-4.0：禁商用、必须署名训练者 —— 分发不在我们这边），
-//   界面只把用户送到 ModelScope 页面，下载由用户自己完成，再用「导入」放进应用。
+// 这里只列出供手动浏览的条目。已收录的直装版本由 build-rvc-modelscope.cjs
+// 单独固定版本、大小及校验值，在线目录无权改变这些值。
 //
 // 仓库结构（实测 2026-10-10）：
 //   RVC  48k（新版）/原神/{中文|英语|日语|韩语}/角色/角色.pth + 同名目录里的 added_*.index
@@ -13,6 +12,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const community = require('../main/rvc-community');
 
 const REPOS = [
   {
@@ -48,58 +48,14 @@ async function fetchJson(url) {
   return r.json();
 }
 
-/** 拉一个仓库的完整文件树 */
+/** DDSP 的旧索引不参与 RVC 搜索或下载。 */
 async function fileTree(repo) {
+  if (repo.key === 'rvc') return community.readTree(fetchJson);
   const url = `https://www.modelscope.cn/api/v1/models/${repo.ns}/${repo.name}/repo/files?Revision=master&Recursive=True`;
-  const j = await fetchJson(url);
-  const files = (j && j.Data && j.Data.Files) || [];
-  return files.filter((f) => f.Type === 'blob');
+  const files = (await fetchJson(url))?.Data?.Files;
+  if (!Array.isArray(files) || !files.length || files.length >= 3000) throw new Error('DDSP 目录不完整');
+  return files.filter(f => f.Type === 'blob');
 }
-
-/** RVC：把 .pth 与同目录的 .index 配成对，解析出 采样率 / 作品 / 语言 / 角色 */
-function buildRvc(files) {
-  const byDir = new Map();
-  for (const f of files) {
-    if (!/\.pth$/i.test(f.Name)) continue;
-    const dir = f.Path.split('/').slice(0, -1).join('/');
-    if (!byDir.has(dir)) byDir.set(dir, { pth: null, index: null });
-    byDir.get(dir).pth = f;
-  }
-  for (const f of files) {
-    if (!/\.index$/i.test(f.Name)) continue;
-    const dir = f.Path.split('/').slice(0, -1).join('/');
-    const e = byDir.get(dir);
-    if (e) e.index = f;
-  }
-  const out = [];
-  for (const [dir, e] of byDir) {
-    if (!e.pth) continue;
-    const parts = dir.split('/');
-    // 48k（新版）/作品/语言/角色   |   40k（旧版）/作品/角色
-    const gen = parts[0] || '';
-    const sr = /40k/.test(gen) ? 40000 : /48k/.test(gen) ? 48000 : /32k/.test(gen) ? 32000 : 0;
-    const hasLang = parts.length > 3 && LANGS.indexOf(parts[2]) >= 0;
-    const work = hasLang ? parts[1] : parts[1] || '';
-    const lang = hasLang ? parts[2] : UNKNOWN_LANG;
-    const character = parts[parts.length - 1] || '';
-    out.push({
-      id: 'rvc:' + dir,
-      name: character,
-      work: work || '',
-      lang,
-      sr,
-      gen,
-      engine: 'rvc',
-      pth: e.pth.Path,
-      pthSize: e.pth.Size || 0,
-      index: e.index ? e.index.Path : '',
-      indexSize: e.index ? e.index.Size || 0 : 0,
-    });
-  }
-  out.sort((a, b) => (a.work === b.work ? (a.lang === b.lang ? a.name.localeCompare(b.name, 'zh') : LANGS.indexOf(a.lang) - LANGS.indexOf(b.lang)) : a.work.localeCompare(b.work, 'zh')));
-  return out;
-}
-
 /** DDSP（.sf_pkg，本轮只登记不接入） */
 function buildDdsp(files) {
   const out = [];
@@ -123,14 +79,9 @@ async function main() {
   const models = [];
   const repos = [];
   for (const repo of REPOS) {
-    let files = [];
-    try {
-      files = await fileTree(repo);
-    } catch (e) {
-      console.warn('[rvc-catalog] 拉取失败，跳过：' + repo.name + ' → ' + e.message);
-      continue;
-    }
-    const list = repo.key === 'rvc' ? buildRvc(files) : buildDdsp(files);
+    // Leave the last complete snapshot untouched if either repository fails.
+    const files = await fileTree(repo);
+    const list = repo.key === 'rvc' ? community.buildRows(files) : buildDdsp(files);
     for (const m of list) models.push({ ...m, repo: repo.key });
     repos.push({
       key: repo.key, engine: repo.engine, name: repo.name, site: repo.site,

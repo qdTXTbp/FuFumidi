@@ -122,6 +122,8 @@ function verifyArchive(file) {
     'main/mcp.js','main/mcp-host.js','main/mcp-protocol.js','main/mcp-tools.js','main/mcp-stdio.cjs',
     'main/update-transaction.ps1','main/model-packs.js','main/model-pack-files.json','main/gpt-packs.js','main/gpt-voices.js',
     'main/gpt-character-packs.js','main/gpt-characters.json','main/rvc-voices.json',
+    'main/rvc-modelscope.json','main/rvc-community.js','main/rvc-catalog.json',
+    'main/storage-maintenance.js','main/update-cache-cleanup.js',
     'main/dialogue.js','main/dialogue-runtime.js','main/dialogue-audio.js','engine/engine_dialogue.py',
     'main/diffsinger-packages.js','main/diffsinger-singers.json','main/diffsinger-deps.json','main/diffsinger-install.js',
     'main/rvc-packs.js','main/separation-packs.js','main/separation-packs.json','main/voicebank-links.js','main/wav-save.js',

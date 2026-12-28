@@ -35,9 +35,10 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const root = modelsDir();
       for (const name of fs.readdirSync(root)) {
         const p = path.join(root, name);
-        let st = null;
-        try { st = fs.statSync(p); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-        if (!st) { try { fs.rmSync(p, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
+        // An I/O failure on a real model must never trigger recursive removal.
+        if (!fs.lstatSync(p,{throwIfNoEntry:false})?.isSymbolicLink()) continue;
+        try { fs.statSync(p); }
+        catch (error) { if (error.code === 'ENOENT') fs.unlinkSync(p); }
       }
     } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
   }
@@ -345,15 +346,32 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     }
     return { label: '音频分离', notFor: '' };
   }
-  async function ensureMsstModels() {
-    let manifest = null;
-    const manifestFile = path.join(modelsDir(), 'msst-manifest.json');
-    for (const u of modelSrcUrls('manifest.json')) {
+  // Reuse one fresh, source-specific response when a download follows a
+  // list refresh. Offline catalog data is never used to validate downloads.
+  let recentManifest;
+  async function remoteManifest(ctrl) {
+    const urls = modelSrcUrls('manifest.json');
+    const key = urls.join('\n');
+    if (recentManifest?.key === key && Date.now() - recentManifest.at < 30000)
+      return recentManifest.data;
+    for (const url of urls) {
+      if (ctrl?.signal.aborted) throw new Error('aborted');
       try {
-        const r = await net.fetch(u, { headers: { 'user-agent': 'FuFumidi' } });
-        if (r.ok) { manifest = await r.json(); break; }
-      } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+        const timeout = AbortSignal.timeout(4500);
+        const signal = ctrl ? AbortSignal.any([ctrl.signal,timeout]) : timeout;
+        const r = await net.fetch(url, { headers:{'user-agent':'FuFumidi'}, signal });
+        if (!r.ok) { await r.body?.cancel(); continue; }
+        const data = await r.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+        recentManifest = { key, data, at:Date.now() };
+        return data;
+      } catch { /* Continue with the next configured mirror. */ }
     }
+    return null;
+  }
+  async function ensureMsstModels() {
+    const manifestFile = path.join(modelsDir(), 'msst-manifest.json');
+    let manifest = await remoteManifest();
     if (!manifest) {
       try { manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8')); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     } else {
@@ -396,6 +414,91 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
   const FastDL = createFastDownload({ net, fs, path });
   const packs = modelPacks.installTools({ fs, FastDL, sha256File });
+
+  // Keep resumable files out of model status and size checks. A partial
+  // segmented transfer can be larger than a model's minimum size.
+  function installedBytes(file) {
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile()) return st.size;
+      if (!st.isDirectory()) return 0;
+      let bytes = 0;
+      for (const entry of fs.readdirSync(file, { withFileTypes:true })) {
+        if (entry.isSymbolicLink() || /\.(?:parts|tmp|part\d*|fs\d+)$/i.test(entry.name)) continue;
+        bytes += installedBytes(path.join(file,entry.name));
+      }
+      return bytes;
+    } catch { return 0; }
+  }
+  function ownedFolder(folder) {
+    try {
+      const base = modelsDir();
+      const rel = path.relative(base,folder);
+      return !path.isAbsolute(rel) && !rel.startsWith('..') &&
+        fs.lstatSync(base).isDirectory() && fs.lstatSync(folder).isDirectory() &&
+        !path.relative(path.resolve(fs.realpathSync(base),rel),fs.realpathSync(folder));
+    } catch { return false; }
+  }
+  function completedFile(file) {
+    try {
+      if (ownedFolder(path.dirname(file)) && fs.lstatSync(file).isFile()) FastDL.cleanDownloadParts?.(file);
+    } catch { /* Cleanup must not turn a successful installation into a failure. */ }
+  }
+  // A .parts directory can contain another model's resumable download.
+  // Remove only the expected, completed volumes, then remove the folder if empty.
+  function releaseVolumes(folder, names) {
+    if (!ownedFolder(folder)) return;
+    for (const {name,size} of names) {
+      if (path.basename(name) !== name) continue;
+      const file = path.join(folder,name);
+      try {
+        const st = fs.lstatSync(file,{throwIfNoEntry:false});
+        if (!st?.isFile() || st.nlink !== 1 || (size && st.size !== size)) continue;
+        FastDL.cleanDownloadParts?.(file);
+        fs.unlinkSync(file);
+      } catch { /* A file may still be open. */ }
+    }
+    try { fs.rmdirSync(folder); } catch { /* Preserve other files. */ }
+  }
+  // Stream volumes in order and hash exactly the bytes written. Await closing
+  // the destination and verify its actual length before accepting the digest.
+  // A failed merge leaves all source volumes available for the next attempt.
+  async function mergeVolumes(files, dest, ctrl, sha256) {
+    const { pipeline } = require('node:stream/promises');
+    const hash = sha256 && require('node:crypto').createHash('sha256');
+    let written = 0, created = false;
+    const output = fs.createWriteStream(dest, { flags: 'wx' });
+    output.once('open', () => { created = true; });
+    const pieces = async function *() {
+      for (const file of files) {
+        const st = fs.lstatSync(file);
+        if (!st.isFile() || st.nlink !== 1) throw new Error('模型分卷位置已被占用');
+        for await (const chunk of fs.createReadStream(file, { highWaterMark: 256 * 1024 })) {
+          if (ctrl.signal.aborted) throw new Error('aborted');
+          if (hash) hash.update(chunk);
+          written += chunk.length;
+          yield chunk;
+        }
+      }
+    };
+    try {
+      await pipeline(pieces(), output, { signal: ctrl.signal });
+      if (fs.statSync(dest).size !== written) throw new Error('合并后文件大小不符');
+      return hash ? hash.digest('hex') : '';
+    } catch (error) {
+      if (created) try { fs.unlinkSync(dest); } catch { /* Keep the original error. */ }
+      throw error;
+    }
+  }
+  function releaseArchive(archive) {
+    if (!ownedFolder(path.dirname(archive))) return;
+    try {
+      const st = fs.lstatSync(archive,{throwIfNoEntry:false});
+      if (!st?.isFile() || st.nlink !== 1) return;
+      FastDL.cleanDownloadParts?.(archive);
+      fs.unlinkSync(archive);
+    } catch { /* Do not affect user files or installation state. */ }
+  }
   /** 取消 / 暂停的统一契约：FastDL 每读一块都会问一次，用户点了就立刻停 */
   const guardOf = (id) => ({ get aborted() { return _modelCancels.has(id) || _modelPause.has(id); } });
 
@@ -452,8 +555,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       if (m.type === 'link') continue;
       if (!m.dest) continue;   // 没有落点的条目（历史遗留）直接跳过，不许拖垮整份清单
       const dest = path.join(dir, m.dest);
-      // 目录总大小（排除临时隐藏目录，如 .parts），用于展示
-      const dirSize = (() => { try { let s = 0; const walk = (p) => { const st = fs.statSync(p); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(p)) { if (f === '.parts') continue; walk(path.join(p, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
+      // Check only the relevant package representation, avoiding a second runtime tree walk.
       let exists = false, size = 0;
       let fromBundle = false;      // true = 随包自带（不是用户下载的）
       if (m.type === 'pack') {
@@ -475,7 +577,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         exists = st.exists; size = st.size;
         if (st.bundled) fromBundle = true;
       } else {
-        exists = dirSize >= m.minSize; size = dirSize;
+        size = installedBytes(dest);
+        exists = size >= m.minSize;
       }
       // 音频处理（分离）「能不能真跑起来」：面板必须看得见「已下载但缺配置」这类模型 ——
       // 否则用户选中它、点了开始才在引擎里炸出「该模型缺少配置文件」（实测 UVR 家族就撞过）。
@@ -793,7 +896,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       // 注意：**不**用 HF 清单里的 f.size 当 expectSize —— LFS 文件报的是指针大小还是实体大小
       // 各端点不一致，猜错会让本来能下的模型直接判失败。完整性交给两道更可靠的关卡：
       // downloadFast 内部比对响应 content-length，外层再校验整仓总大小 >= spec.minSize。
-      return { urls, dest: path.join(destDir, rel), expectSize: 0, minSize: 1024, label: rel };
+      const preferredUrl = channel === 'hf-mirror'
+        ? urls.find(url => url.startsWith('https://' + HF_HOSTS[channel] + '/')) : preferredModelUrl(urls);
+      return { urls, preferredUrl, dest: path.join(destDir, rel), expectSize: 0, minSize: 1024, label: rel };
     });
     const totalKnown = items.reduce((s, it) => s + (it.expectSize || 0), 0);
     FastDL.checkDiskSpace(path.join(destDir, 'placeholder'), totalKnown || spec.minSize || 0);
@@ -811,10 +916,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         });
       },
     });
-    let size = 0;
-    const walk = (p) => { const st = fs.statSync(p); if (st.isFile()) size += st.size; else for (const f of fs.readdirSync(p)) walk(path.join(p, f)); };
-    walk(destDir);
+    const size = items.reduce((sum,file) => sum + installedBytes(file.dest),0);
     if (size < spec.minSize) throw new Error('下载文件不完整：' + size + ' bytes');
+    for (const file of items) completedFile(file.dest);
     // ★ 音频处理（MSST）模型：**下载完就把配置备齐**（用户 2026-10-15 的决定 ——
     //   配置文件不内置到工具里，改成下载时从上游取 / 现场生成）。失败不阻断下载：
     //   分离前还有一次自愈（engine:separate 会 await ensureSepConfig），界面也会提示缺配置。
@@ -836,6 +940,16 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
 
 
   /** 由原始 URL 推导候选下载源（自有 Models 仓库优先 CNB 镜像；GitHub 走加速镜像，其它源原样） */
+  // Choose only among existing candidates. Automatic mode lets FastDL race
+  // mirrors, manual mode probes the selected endpoint before falling back.
+  function preferredModelUrl(urls) {
+    const source = DS.sourceOf(readSettings?.());
+    if (source === 'auto') return '';
+    const host = source === 'cnb' ? /^https:\/\/cnb\.cool\//i
+      : /^https:\/\/(?:github\.com|raw\.githubusercontent\.com|huggingface\.co)\//i;
+    return urls.find(url => host.test(url)) || '';
+  }
+
   function mirrorUrls(spec) {
     return ModelSources.mirrorUrls(spec, { source: DS.sourceOf(readSettings()) });
   }
@@ -849,30 +963,31 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   //   ① 每卷的期望字节数是**推导**出来的（仓库固定 25 MiB 切片、末卷为余数，见 fast-download.js）。
   //      长度不符的分卷一律删掉重下，绝不复用 —— 复用半截分卷会让 SHA 校验在 100% 处失败并无限重来。
   //   ② 合并前先校验「每卷字节数」（downloadMany 用 expectSize 做），合并后再校验「总大小 == 清单 size」，
-  //      最后才算 SHA256 —— 让错误在最早、最便宜的地方暴露。
+  //      最后核对流式计算的 SHA256，避免数 GB 权重再读一遍。
   //   ③ SHA256 失败 = 分卷整体不可信 → 连 .parts 一起丢弃重下；只删成品文件会让用户永远卡在同一处失败。
   async function downloadSplitRepo(spec, win, ctrl) {
     const _cat = spec.splitCat || 'muscriptor';   // 分卷仓库分类：muscriptor / vocal / multi / single / vr
     const base = _cat + '/' + spec.sizeKey;       // 仓库内相对路径（ref 由 modelSrcUrls 统一处理）
     const headers = { 'user-agent': 'FuFumidi' };
     // 1) 分卷清单（manifest.json）：parts 数 / 总大小 / SHA256
-    let manifest = null;
-    for (const u of modelSrcUrls('manifest.json')) {
-      try {
-        const r = await net.fetch(u, { headers, signal: ctrl.signal });
-        if (r.ok) { manifest = await r.json(); break; }
-      } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    }
+    const manifest = await remoteManifest(ctrl);
     const meta = manifest && manifest[_cat] && manifest[_cat][spec.sizeKey];
     if (!meta || !meta.parts) throw new Error('分卷清单获取失败：请确认 Models 仓库已发布 ' + spec.sizeKey + ' 分卷（manifest.json）');
     const parts = parseInt(meta.parts, 10) || 0;
     if (!parts) throw new Error('分卷清单缺少 parts');
     const model = meta.model || 'model.safetensors';
+    if (typeof model !== 'string' || /[\\/:]/.test(model) || model === '..' || model === '.' ||
+        !Number.isSafeInteger(parts) || parts < 1 || parts > 10000) throw new Error('分卷清单无效');
     const total = meta.size || 0;
     const destDir = path.join(modelsDir(), spec.dest);
     fs.mkdirSync(destDir, { recursive: true });
     const outFile = path.join(destDir, model);
     const partName = (i) => model + '.part' + String(i).padStart(2, '0');
+    const partsDir = path.join(destDir, '.parts');
+    const layoutOk = FastDL.partsLayoutOk(total, parts);
+    const expectBytes = (i) => (layoutOk ? FastDL.expectedPartSize(total, parts, i) : 0);
+    const release = () => releaseVolumes(partsDir,Array.from({length:parts},(_,i) =>
+      ({ name:partName(i+1), size:expectBytes(i+1) })));
     const partUrls = (name) => modelSrcUrls(base + '/' + name);
     const sendP = (p) => { if (win && !win.isDestroyed()) win.webContents.send('model:progress', Object.assign({ id: spec.id }, p)); };
     // 2) 已存在且完整 → 直接返回（避免重复下载）
@@ -884,15 +999,16 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       //   但模型是坏的（2026-12-05 反馈：进度秒完成、日志空白）。
       const want = total || (spec.minSize || 0);
       const tol = total ? Math.max(1 << 20, Math.floor(total * 0.001)) : 0;   // 允许 1MB 或 0.1%
-      if (sz >= want - tol) { sendP({ received: sz, total: sz, percent: 100, done: true }); return { ok: true, path: destDir, size: sz, existed: true }; }
+      if (sz >= want - tol) {
+        if (total && sz === total && fs.existsSync(partsDir) && meta.sha256 && (await sha256File(outFile)) === meta.sha256) release();
+        sendP({ received: sz, total: sz, percent: 100, done: true });
+        return { ok: true, path: destDir, size: sz, existed: true };
+      }
       try { fs.rmSync(outFile, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }   // 上次中断残留的半成品
     }
     try { fs.rmSync(outFile + '.tmp', { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-    const partsDir = path.join(destDir, '.parts');
     fs.mkdirSync(partsDir, { recursive: true });
-    // 3) 期望字节数（固定 25 MiB 切片；清单不自洽时退化成「只校验总大小」）
-    const layoutOk = FastDL.partsLayoutOk(total, parts);
-    const expectBytes = (i) => (layoutOk ? FastDL.expectedPartSize(total, parts, i) : 0);
+    if (!ownedFolder(partsDir)) throw new Error('模型分卷目录不能是链接');
     // 4) 复用「已下完且长度正确」的分卷；长度不对的一律删掉重下
     const jobs = [];
     let reuseBytes = 0, needBytes = 0;
@@ -900,17 +1016,28 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const dest = path.join(partsDir, partName(i));
       const want = expectBytes(i);
       let have = 0;
-      try { have = fs.statSync(dest).size; } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+      const entry = fs.lstatSync(dest,{throwIfNoEntry:false});
+      if (entry && (!entry.isFile() || entry.nlink !== 1)) throw new Error('模型分卷位置已被占用');
+      have = entry?.size || 0;
       if (have > 0 && (!want || have === want)) { reuseBytes += have; continue; }
       if (have > 0) { try { fs.rmSync(dest, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
       jobs.push({ urls: partUrls(partName(i)), dest, expectSize: want, minSize: 1024, label: partName(i), singleStream: true });
       needBytes += want || (total ? Math.ceil(total / parts) : 0);
     }
     // 5) 磁盘预检：分卷 + 合并临时文件（不够就在动手前报，别等到 90%）
-    FastDL.checkDiskSpace(outFile, (needBytes || total) * 2 + 64 * 1024 * 1024);
+    FastDL.checkDiskSpace(outFile, needBytes + (total || needBytes + reuseBytes) + 64 * 1024 * 1024);
     // 6) 只测速一次，其余分卷复用同一份源顺序（省掉每卷一次测速）
     let hostRank = [];
-    try { hostRank = FastDL.hostRankOf(await FastDL.rankMirrors(partUrls(partName(1)), ctrl)); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    if (jobs.length) {
+      const first = jobs[0];
+      const primary = preferredModelUrl(first.urls);
+      if (primary) hostRank = [new URL(primary).host];
+      else try {
+        hostRank = FastDL.hostRankOf(await FastDL.rankMirrors(first.urls, ctrl, {
+          fastStart: true, expectSize: first.expectSize, minSize: first.minSize,
+        }));
+      } catch { /* A failed probe still leaves the original candidate order. */ }
+    }
     const partsConcurrency = Math.min(FastDL.PARTS_CONCURRENCY, Math.max(1, jobs.length));
     const denom = total || (reuseBytes + needBytes);
     sendP({
@@ -945,19 +1072,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // 8) 按序合并（先写临时文件再原子重命名，中断不会留下半成品最终文件）
     const tmpOut = outFile + '.tmp';
     try { fs.rmSync(tmpOut, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-    const ws = fs.createWriteStream(tmpOut);
-    ws.on('error', () => {});   // 消费 'error'，防 EPERM 等未捕获异常打崩主进程
-    for (let i = 1; i <= parts; i++) {
-      const p = path.join(partsDir, partName(i));
-      if (!fs.existsSync(p)) throw new Error('分卷缺失：' + partName(i));
-      await new Promise((resolve, reject) => {
-        const rs = fs.createReadStream(p);
-        rs.on('error', reject);
-        rs.pipe(ws, { end: false });
-        rs.on('end', resolve);
-      });
-    }
-    await new Promise((res2, rej2) => ws.end((err) => (err ? rej2(err) : res2())));
+    const files = Array.from({length:parts}, (_,i) => path.join(partsDir, partName(i + 1)));
+    const mergedDigest = await mergeVolumes(files,tmpOut,ctrl,meta.sha256);
     const size = fs.statSync(tmpOut).size;
     if (total && size !== total) {
       try { fs.rmSync(tmpOut, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
@@ -965,10 +1081,10 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     }
     // 9) SHA256：失败说明分卷整体不可信 → 连 .parts 一起丢弃，避免「每次都卡在同一处」
     if (meta.sha256) {
-      const hash = await sha256File(tmpOut);
+      const hash = mergedDigest;
       if (hash !== meta.sha256) {
         try { fs.rmSync(tmpOut, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-        try { fs.rmSync(partsDir, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+        release();
         try { fs.rmSync(outFile, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
         throw new Error('SHA256 校验失败：' + String(hash).slice(0, 12) + '…（已丢弃全部分卷，重试会重新下载；反复失败请换下载源）');
       }
@@ -991,7 +1107,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         try { fs.writeFileSync(path.join(destDir, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8'); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       }
     }
-    try { fs.rmSync(partsDir, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+    release();
     sendP({ received: finalSize, total: finalSize, percent: 100, done: true, speed: 0 });
     return { ok: true, path: destDir, size: finalSize };
   }
@@ -1049,14 +1165,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         return { exists: true, size, bundled: true };
       }
     }
-    if (unpackReady(m, dest)) {
-      const size = (() => { try { let s = 0; const walk = (q) => { const st = fs.statSync(q); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(q)) { if (f === '.parts') continue; walk(path.join(q, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
-      return { exists: true, size };
-    }
-    // A missing/truncated ONNX cannot be compensated by an unrelated file.
-    if (m.checkOnnx) return { exists: false, size: 0 };
-    // 没有 marker 的老条目退回到体积判据（保持旧行为）
-    const size = (() => { try { let s = 0; const walk = (q) => { const st = fs.statSync(q); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(q)) { if (f === '.parts') continue; walk(path.join(q, f)); } }; walk(dest); return s; } catch (e) { return 0; } })();
+    if (unpackReady(m, dest)) return { exists:true, size:installedBytes(dest) };
+    if (m.checkOnnx || m.unpackMarker) return { exists:false, size:0 };
+    const size = installedBytes(dest);
     return { exists: size >= (m.minSize || 0), size };
   }
 
@@ -1065,31 +1176,44 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
    *   spec.parts  —— 分片包（CNB/GitHub 单资产上限 2 GiB，按序拼接后校验/解包）
    *   spec.url    —— 单文件（mirrorUrls 负责叠加 gh 镜像与 CNB 镜像）
    * 两条来源共用同一套：磁盘预检 → 下载 → 体积/SHA256 校验 → 安全解包 →
-   * **marker 验收** → 清理临时产物。任何一步失败都把临时产物清干净再抛。
+   * **marker 验收** → 清理本次已用完的文件。暂停或中断保留可续传分片。
    */
   async function installUnpackEntry(spec, win, ctrl) {
     const destDir = path.join(modelsDir(), spec.dest);
     const marker = spec.unpackMarker ? path.join(destDir, spec.unpackMarker) : '';
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('model:progress', Object.assign({ id: spec.id }, p)); };
     const label = spec.name || spec.id;
+    const archive = destDir + '.oudep';
+    const partsDir = destDir + '.parts';
+    const partPlan = (spec.parts || []).map((_,i) =>
+      ({name:String(i).padStart(3,'0') + '.part', size:spec.partSizes?.[i] || 0}));
+    const expectArchiveBytes = partPlan.length ? partPlan.reduce((sum,part) => sum + Number(part.size),0)
+      : (Number(spec.size) || Number(spec.minSize) || 0);
     if (unpackReady(spec, destDir)) {
+      // Retry a post-install cleanup only for an exact, verified archive.
+      try {
+        const st = fs.lstatSync(archive,{throwIfNoEntry:false});
+        if (st?.isFile() && st.size === expectArchiveBytes && spec.sha256 &&
+            (await sha256File(archive)).toLowerCase() === spec.sha256.toLowerCase()) {
+          releaseArchive(archive);
+          releaseVolumes(partsDir,partPlan);
+        }
+      } catch { /* The installed model is unaffected. */ }
       send({ percent: 100, done: true, text: label + ' 已就绪' });
       return { ok: true, path: destDir, existed: true };
     }
     _modelCancels.delete(spec.id); _modelPause.delete(spec.id);
     _modelAborts.set(spec.id, ctrl);
     fs.mkdirSync(destDir, { recursive: true });
-    const archive = destDir + '.oudep';   // 解包后删掉，不留双份
-    const partsDir = destDir + '.parts';
+    let consumedParts = false, archiveOwned = false;
     // 解包**失败**时保留压缩包：包已通过体积/SHA256 校验，问题在解包这一侧（磁盘满、被杀进程…），
     // 重试时直接复用，不必再下几 GB（MIROS 一次 5 GB，此前失败即删，用户白下一次）。
     let keepArchive = false;
     try {
       // ---- 来源①：上次下好但没解开的包（体积对得上就直接复用）----
-      const expectArchiveBytes = spec.parts && spec.parts.length
-        ? (spec.partSizes || []).reduce((a, b) => a + (Number(b) || 0), 0)
-        : (Number(spec.size) || Number(spec.minSize) || 0);
-      let fromCache = false;
+      const existing = fs.lstatSync(archive,{throwIfNoEntry:false});
+      if (existing && (!existing.isFile() || existing.nlink > 1)) throw new Error('模型临时文件位置已被占用');
+      let fromCache = false, mergedDigest = '';
       if (fs.existsSync(archive)) {
         const have = (() => { try { return fs.statSync(archive).size; } catch (_) { return 0; } })();
         fromCache = have > 0 && (!expectArchiveBytes || have === expectArchiveBytes);
@@ -1100,52 +1224,48 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       }
 
       if (fromCache) {
+        archiveOwned = true;
         send({ received: expectArchiveBytes, total: expectArchiveBytes, percent: 99, done: false, text: label + ' 复用已下载的压缩包…' });
       } else if (spec.parts && spec.parts.length) {
-        // ---- 分片包：逐片下载 → 按序拼接 → 校验 → 解包 ----
+        // Download up to two missing volumes in parallel, each with at most
+        // three range workers. Their final ordered archive is verified below.
         fs.mkdirSync(partsDir, { recursive: true });
-        const partPaths = [];
-        let received = 0;
+        if (!ownedFolder(partsDir)) throw new Error('模型分片目录不能是链接');
+        const partPaths = [], pending = [];
+        let ready = 0;
         for (let i = 0; i < spec.parts.length; i++) {
-          const pp = path.join(partsDir, String(i).padStart(3, '0') + '.part');
+          const pp = path.join(partsDir, partPlan[i].name);
           partPaths.push(pp);
-          const expect = (spec.partSizes && spec.partSizes[i]) || 0;
-          if (fs.existsSync(pp) && (!expect || fs.statSync(pp).size === expect)) { received += expect; continue; }
-          send({ received, total: spec.size || 0, percent: received && spec.size ? Math.round(received / spec.size * 100) : 0, done: false, text: label + ' 分片 ' + (i + 1) + '/' + spec.parts.length });
-          await FastDL.downloadFast({
-            urls: [spec.parts[i]],
-            dest: pp,
-            minSize: expect || 0,
-            headers: { 'user-agent': 'FuFumidi' },
-            isUserAbort: guardOf(spec.id),
-            ctrl,
-            expectSize: expect || 0,
-            label: label + ' ' + (i + 1) + '/' + spec.parts.length,
-            onProgress: (p2) => {
-              if (!win || win.isDestroyed()) return;
-              const total = spec.size || 0;
-              const got = received + (p2.received || 0);
-              send({
-                id: spec.id, received: got, total,
-                percent: total ? Math.min(99, Math.round(got / total * 100)) : (p2.percent || 0),
-                done: false, speed: p2.speed || 0,
-                text: label + ' 分片 ' + (i + 1) + '/' + spec.parts.length,
-              });
-            },
-          });
-          received += expect || fs.statSync(pp).size;
-        }
-        send({ received, total: spec.size || received, percent: 99, done: false, text: label + ' 合并分片…' });
-        const outStream = fs.createWriteStream(archive);
-        for (const pp of partPaths) {
-          await new Promise((res, rej) => {
-            const rs = fs.createReadStream(pp);
-            rs.on('error', rej);
-            rs.on('end', res);
-            rs.pipe(outStream, { end: false });
+          const expect = partPlan[i].size;
+          const piece = fs.lstatSync(pp,{throwIfNoEntry:false});
+          if (piece && (!piece.isFile() || piece.nlink > 1)) throw new Error('模型分片位置已被占用');
+          if (piece?.size && (!expect || piece.size === expect)) { ready += piece.size; continue; }
+          pending.push({
+            urls: [spec.parts[i]], dest: pp, minSize: expect, expectSize: expect, maxSize: expect,
+            label: label + ' 分片 ' + (i + 1) + '/' + spec.parts.length,
+            ...createFastDownload.pure.pinnedPlan(expect, '', spec.sha256),
           });
         }
-        await new Promise((res, rej) => outStream.end(err => err ? rej(err) : res()));
+        const total = expectArchiveBytes || spec.size || 0;
+        FastDL.checkDiskSpace(archive, total + Math.max(0,total - ready));
+        const rates = new Map();
+        if (pending.length) await FastDL.downloadMany(pending, {
+          concurrency: 2, headers: { 'user-agent': 'FuFumidi' }, ctrl,
+          isUserAbort: guardOf(spec.id),
+          onProgress: p => {
+            const received = ready + p.bytesDone;
+            const now = Date.now();
+            rates.set(p.index,{ at: now, rate: p.done ? 0 : (p.speed || 0) });
+            let speed = 0;
+            for (const r of rates.values()) if (now - r.at < 3000) speed += r.rate;
+            send({ received, bytesDone: received, total, speed, done: false, text: p.label,
+              percent: total ? Math.min(99, Math.round(received / total * 100)) : (p.overallPercent || 0) });
+          },
+        });
+        const received = partPaths.reduce((sum,file) => sum + fs.statSync(file).size, 0);
+        send({ received, total: total || received, percent: 99, done: false, speed: 0, text: label + ' 合并分片…' });
+        mergedDigest = await mergeVolumes(partPaths,archive,ctrl,spec.sha256);
+        archiveOwned = true;
       } else {
         // ---- 单文件：mirrorUrls 叠加镜像，FastDL 负责测速/分段/续传/看门狗 ----
         const urls = mirrorUrls(spec);
@@ -1154,6 +1274,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         await FastDL.downloadFast({
           urls,
           dest: archive,
+          preferredUrl: preferredModelUrl(urls), resumeKey: spec.sha256,
           minSize: spec.minSize,
           headers: { 'user-agent': 'FuFumidi' },
           isUserAbort: guardOf(spec.id),
@@ -1169,11 +1290,15 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
             });
           },
         });
+        archiveOwned = true;
       }
       // SHA256 统一在这里校验：三个来源（分片拼接 / 单文件下载 / 复用上次的包）
       // 都必须过同一道闸，失败即丢文件重来。
+      // No complete archive exists on transport interruption, so keep all
+      // reusable parts. A verified archive supersedes its exact source pieces.
+      consumedParts = !fromCache;
       if (spec.sha256) {
-        const hash = await sha256File(archive);
+        const hash = mergedDigest || await sha256File(archive);
         if (String(hash).toLowerCase() !== String(spec.sha256).toLowerCase()) {
           throw new Error('SHA256 校验失败：' + String(hash).slice(0, 16) + '…（期望 ' + String(spec.sha256).slice(0, 16) + '…）。文件已丢弃，请重试或换下载源。');
         }
@@ -1183,6 +1308,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       //   传路径会直接 TypeError；而 5 GB 的包也**不能** new AdmZip（它整包 readFileSync
       //   进内存 → 主进程卡死几分钟 / 低内存机器 OOM）。safeExtractFile 只读中央目录，
       //   大包走流式解压，小包仍交给 adm-zip。
+      consumedParts = true;
       const zsafe = await safeExtractFile(archive, destDir, {
         maxEntries: 80000,                        // python 运行时 site-packages 条目多，默认 2 万会误拒
         maxTotalBytes: 16 * 1024 * 1024 * 1024,
@@ -1213,13 +1339,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       send({ received: finalSize, total: finalSize, percent: 100, done: true, speed: 0, text: label + ' 就绪' });
       return { ok: true, path: destDir, size: finalSize, unpacked: true };
     } finally {
-      // 成功与失败都清临时产物：压缩包不留双份，分片目录不留几个 GB。
-      // 唯一例外：解包失败时保留压缩包（keepArchive），重试直接复用。
-      if (!keepArchive) {
-        try { fs.rmSync(archive, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      }
-      try { fs.rmSync(partsDir, { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      try { FastDL.cleanSegments(archive); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+      if (archiveOwned && !keepArchive) releaseArchive(archive);
+      if (consumedParts && partPlan.length) releaseVolumes(partsDir,partPlan);
     }
   }
 
@@ -1256,26 +1377,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // HuggingFace 整仓下载（MuScriptor / Aria-AMT）
     if (spec.type === 'hf') {
       const destDir = path.join(modelsDir(), spec.dest);
-      // ★ 只统计「最终的模型文件」，必须跳过 .parts 分卷与 .tmp 临时文件。
-      //   分卷总和本来就接近模型大小，把它们算进去会让「下到一大半、合并还没跑」的
-      //   状态被判成已完成 —— 用户再点下载会立刻显示 100% 且没有任何日志，
-      //   但模型其实不可用（2026-12-05 反馈：Medium 模型下载失败后再点，进度秒完成）。
-      const curSize = fs.existsSync(destDir) ? (() => {
-        try {
-          let s = 0;
-          const walk = (p) => {
-            let ents;
-            try { ents = fs.readdirSync(p, { withFileTypes: true }); } catch (e) { return; }
-            for (const f of ents) {
-              if (f.isDirectory()) { if (f.name !== '.parts') walk(path.join(p, f.name)); continue; }
-              if (/\.(tmp|part\d*)$/i.test(f.name)) continue;
-              try { s += fs.statSync(path.join(p, f.name)).size; } catch (e) { /* 正在写入，跳过 */ }
-            }
-          };
-          walk(destDir);
-          return s;
-        } catch (e) { return 0; }
-      })() : 0;
+      const curSize = installedBytes(destDir);
       if (curSize >= spec.minSize) {
         _activeDownloads.delete(id);
         if (win && !win.isDestroyed()) win.webContents.send('model:progress', { id, received: curSize, total: curSize, percent: 100, done: true });
@@ -1298,26 +1400,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     // GitHub Models 仓库分卷下载（MuScriptor）
     if (spec.type === 'ghsplit') {
       const destDir = path.join(modelsDir(), spec.dest);
-      // ★ 只统计「最终的模型文件」，必须跳过 .parts 分卷与 .tmp 临时文件。
-      //   分卷总和本来就接近模型大小，把它们算进去会让「下到一大半、合并还没跑」的
-      //   状态被判成已完成 —— 用户再点下载会立刻显示 100% 且没有任何日志，
-      //   但模型其实不可用（2026-12-05 反馈：Medium 模型下载失败后再点，进度秒完成）。
-      const curSize = fs.existsSync(destDir) ? (() => {
-        try {
-          let s = 0;
-          const walk = (p) => {
-            let ents;
-            try { ents = fs.readdirSync(p, { withFileTypes: true }); } catch (e) { return; }
-            for (const f of ents) {
-              if (f.isDirectory()) { if (f.name !== '.parts') walk(path.join(p, f.name)); continue; }
-              if (/\.(tmp|part\d*)$/i.test(f.name)) continue;
-              try { s += fs.statSync(path.join(p, f.name)).size; } catch (e) { /* 正在写入，跳过 */ }
-            }
-          };
-          walk(destDir);
-          return s;
-        } catch (e) { return 0; }
-      })() : 0;
+      const curSize = installedBytes(path.join(destDir, spec.outName || 'model.safetensors'));
       if (curSize >= spec.minSize) {
         _activeDownloads.delete(id);
         if (win && !win.isDestroyed()) win.webContents.send('model:progress', { id, received: curSize, total: curSize, percent: 100, done: true });
@@ -1362,6 +1445,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
 
     const dest = path.join(modelsDir(), spec.dest);
     if (fs.existsSync(dest) && fs.statSync(dest).size >= spec.minSize) {
+      completedFile(dest);
       _activeDownloads.delete(id);
       if (win && !win.isDestroyed()) win.webContents.send('model:progress', { id, received: fs.statSync(dest).size, total: fs.statSync(dest).size, percent: 100, done: true });
       return { ok: true, path: dest, size: fs.statSync(dest).size, existed: true };
@@ -1379,6 +1463,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       const r = await FastDL.downloadFast({
         urls,
         dest,
+        preferredUrl: preferredModelUrl(urls), resumeKey: spec.sha256,
         minSize: spec.minSize,
         headers: { 'user-agent': 'FuFumidi' },
         isUserAbort: guardOf(id),
@@ -1402,6 +1487,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
           throw new Error('SHA256 校验失败：' + hash + '（文件已丢弃，请重试或换源）');
         }
       }
+      completedFile(dest);
       if (win && !win.isDestroyed()) win.webContents.send('model:progress', { id, received: r.size, total: r.size, percent: 100, done: true, speed: 0 });
       return { ok: true, path: dest, size: r.size, segments: r.segments };
     } catch (e) {
@@ -1644,11 +1730,13 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         try { fs.mkdirSync(cfgCacheDir(), { recursive: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
         try {
           if (onText) onText('下载配置 ' + cand.name);
+          const urls = cfgUrls(cand.repo, cand.dir, cand.name);
           await FastDL.downloadFast({
-            urls: cfgUrls(cand.repo, cand.dir, cand.name), singleStream: true,
+            urls, preferredUrl: preferredModelUrl(urls), singleStream: true,
             dest: dst, expectSize: 0, minSize: 32,
             headers: { 'user-agent': 'FuFumidi' }, label: cand.name,
           });
+          completedFile(dst);
           hit = pickYml(cfgCacheDir(), want) || dst;
         } catch (e) { try { fs.rmSync(dst, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
       }

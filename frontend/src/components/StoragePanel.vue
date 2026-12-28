@@ -7,7 +7,40 @@ import { useSettingsStore } from '../stores/settings';
 import { protectWrite, updateBlocker } from '../core/updateGuard';
 const app=useAppStore(),prefs=useSettingsStore(),storage=window.fuBridge?.storage;
 const pending=ref(false),loading=ref(false),report=ref(null),selected=ref([]),result=ref(null),status=ref('');
+const maintenance=ref(null);
 const busy=computed(()=>pending.value||loading.value);
+const lastCleanup=computed(()=>{
+  const last=maintenance.value?.last;
+  if(!last)return t('尚未清理');
+  const at=new Date(last.at).toLocaleString(undefined,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+  return t('上次清理')+' '+at+' · '+last.files+' '+t('个文件')+' · '+t('释放')+' '+size(last.bytes);
+});
+const frequencies = [[1,'每天'],[3,'每 3 天'],[7,'每周'],[0,'关闭']];
+async function setMaintenance(key,event){
+  if(busy.value||!maintenance.value)return;
+  const {intervalDays,keepDays}=maintenance.value;
+  const request={intervalDays,keepDays,[key]:Number(event.target.value)};
+  pending.value=true;status.value='';
+  try{
+    const next=await storage.maintenanceOptions(request);
+    if(!next.ok)throw Error(next.code);
+    maintenance.value=next;
+  }catch(e){event.target.value=String(maintenance.value[key]);status.value=message(e.message);}
+  finally{pending.value=false;}
+}
+async function cleanExpired(){
+  if(busy.value)return;
+  pending.value=true;status.value=t('正在清理…');result.value=null;
+  try{
+    if(updateBlocker()||app.gpuInstall?.active)throw Error('BUSY');
+    const next=await protectWrite(()=>storage.cleanExpired());
+    if(!next?.ok)throw Error(next?.code);
+    maintenance.value=next;
+    status.value=next.last.skipped?t('清理期间跳过或未能删除的文件')+' · '+next.last.skipped:t('清理完成');
+    await refresh();
+  }catch(e){status.value=message(e.message);}
+  finally{pending.value=false;}
+}
 const rows=computed(()=>report.value?.areas||[]);
 const bySize=ref(false);
 const displayRows=computed(()=>bySize.value ? [...rows.value].sort((a,b)=>b.bytes-a.bytes) : rows.value);
@@ -44,6 +77,7 @@ async function refresh(){
   if(!storage||loading.value)return;
   loading.value=true;
   try{
+    if(storage.maintenance)maintenance.value=await storage.maintenance();
     report.value=await storage.report();
     selected.value=selected.value.filter(id=>rows.value.some(a=>a.id===id&&a.files));
   }catch{status.value=t('无法读取存储报告');}
@@ -110,6 +144,25 @@ onMounted(refresh);
       <button class="btn sm" :disabled="busy" @click="refresh">{{ t('刷新') }}</button>
       <button class="btn sm primary" data-quick-cache :disabled="busy||!report" @click="run(null)">{{t('一键清理缓存')}}</button>
     </div>
+    <div v-if="maintenance" class="st-maintenance" data-guide="auto-maintenance">
+      <div class="st-history">
+        <b>{{t('自动清理')}}</b>
+        <small role="status">{{lastCleanup}}</small>
+      </div>
+      <label>{{t('空闲时')}}
+        <select :aria-label="t('自动清理频率')" :value="maintenance.intervalDays" :disabled="busy"
+                @change="setMaintenance('intervalDays',$event)">
+          <option v-for="[n,label] in frequencies" :key="n" :value="n">{{t(label)}}</option>
+        </select>
+      </label>
+      <label>{{t('缓存保留')}}
+        <select :aria-label="t('缓存保留')" :value="maintenance.keepDays" :disabled="busy"
+                @change="setMaintenance('keepDays',$event)">
+          <option v-for="d in [3,7,14,30]" :key="d" :value="d">{{d}} {{t('天')}}</option>
+        </select>
+      </label>
+      <button class="btn sm" :disabled="busy" @click="cleanExpired">{{t('清理过期文件')}}</button>
+    </div>
     <div v-if="report" class="st-summary">
       <div class="st-graph" aria-hidden="true"><i v-for="g of breakdown" :key="g.id" :class="g.id" :style="{flexGrow:g.bytes}"></i></div>
       <span v-for="g of breakdown" :key="g.id"><i :class="g.id"></i>{{g.label}} <b>{{size(g.bytes)}}</b></span>
@@ -146,6 +199,12 @@ onMounted(refresh);
   </section>
 </template>
 <style scoped>
+.st-maintenance {display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;padding:var(--sp-2) 0;font-size:var(--fs-sm);}
+.st-history {display:grid;gap:var(--sp-1);margin-right:auto;}
+.st-history small {font-size:var(--fs-xs);color:var(--text2);font-variant-numeric:tabular-nums;}
+.st-maintenance label {display:inline-flex;align-items:center;gap:var(--sp-2);color:var(--text2);}
+.st-maintenance select {width:auto;min-width:82px;padding:4px 8px;font:inherit;color:var(--text);background:var(--surface-soft);border:1px solid var(--border);border-radius:var(--r-sm);}
+@container (max-width:720px){.st-history {flex:1 1 100%;}.st-maintenance {gap:var(--sp-2);}}
 .storage-panel {display:grid;gap:var(--sp-3);padding:var(--sp-4);min-width:0;container-type:inline-size;}
 .st-head,.st-actions,.st-result {display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);}
 .st-note,.st-total {font-size:var(--fs-sm);color:var(--text2);margin:0;}

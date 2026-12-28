@@ -491,8 +491,8 @@ def load_singer(singer_dir: str, dependency_dir: Optional[str] = None) -> DsSing
     sg.hashes = ModelHashes({k: v for k, v in paths.items() if os.path.isfile(v)})
     if sig is not None:
         import hashlib
-        # Old phrase WAVs encoded every model's input with dsdur IDs.
-        sg.cache_revision = hashlib.blake2b(repr(('stage-tokens', sig)).encode('utf8'),
+        # Old phrase WAVs reused the acoustic speaker table in every model.
+        sg.cache_revision = hashlib.blake2b(repr(('stage-tokens-speakers', sig)).encode('utf8'),
                                            digest_size=12).hexdigest()
         for old in list(_SINGER_CACHE):
             if old[:2] == sig[:2] and old != sig:

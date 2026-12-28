@@ -292,24 +292,36 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     const o = opts || {};
     const list = [...new Set((urls || []).filter(Boolean))];
     if (!list.length) return [];
-    const key = list.join('|');
+    const fast = !!o.fastStart && list.length > 1;
+    const key = (fast ? 'quick|' + (o.expectSize || 0) + '|' : '') + list.join('|');
     const hit = _rankCache.get(key);
     if (o.useCache !== false && hit && Date.now() - hit.at < RANK_TTL_MS) return hit.ranked;
+    const probeBytes = fast && o.expectSize ? Math.min(384 * 1024, o.expectSize) : PROBE_BYTES;
+    const probeCtrl = fast ? new AbortController() : ctrl;
+    const stopProbes = () => probeCtrl.abort();
+    if (ctrl?.signal.aborted) return [];
+    if (fast) ctrl?.signal.addEventListener('abort', stopProbes, { once: true });
     const probe = async (u) => {
       const t0 = Date.now();
       const gd = await fetchGuarded(u, {
-        headers: { 'user-agent': UA_DEFAULT, Range: 'bytes=0-' + (PROBE_BYTES - 1) },
-        ctrl, connectMs: 8000, stallMs: 10000,
+        headers: { 'user-agent': UA_DEFAULT, Range: 'bytes=0-' + (probeBytes - 1) },
+        ctrl: probeCtrl, connectMs: 8000, stallMs: 10000,
       });
       try {
         let got = 0;
         const total = totalOfHeaders(gd.res.headers);
         const ranged = gd.res.status === 206;
+        if (fast && o.expectSize && ((total && total !== o.expectSize) ||
+            (ranged && gd.res.headers.get('content-range') !==
+              'bytes 0-' + (probeBytes - 1) + '/' + o.expectSize))) {
+          gd.srcCtrl.abort();
+          throw new Error('Mirror returned a different file or byte range');
+        }
         for (;;) {
           const { done, value } = await gd.reader.read();
           if (done) break;
           got += value.length;
-          if (got >= PROBE_BYTES || Date.now() - t0 >= PROBE_MS) {
+          if (got >= probeBytes || Date.now() - t0 >= PROBE_MS) {
             try { await gd.reader.cancel(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
             break;
           }
@@ -318,10 +330,29 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
         return { url: u, mbps: (got / ms) * 1000 / 1048576, total, ranged };
       } finally { try { gd.cleanup(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
     };
-    const settled = await Promise.all(list.map(async (u) => {
-      try { return await probe(u); } catch (_) { return { url: u, mbps: 0, total: 0, ranged: false }; }
-    }));
+    // Stop a stalled runner-up only after a complete, usable sample. Retain
+    // interrupted URLs for real retries, without ranking them as measured.
+    let grace = null, shortCircuit = false, settled;
+    try {
+      settled = await Promise.all(list.map(async (u) => {
+        try {
+          const r = await probe(u);
+          if (fast && !grace && r.mbps >= (o.expectSize ? 0.075 : 1) && r.total >= (o.minSize || 1) &&
+              (!o.expectSize || r.total === o.expectSize) && (!o.maxSize || r.total <= o.maxSize)) {
+            grace = setTimeout(() => { shortCircuit = true; stopProbes(); }, r.mbps >= 1 ? 450 : 900);
+          }
+          return r;
+        } catch (_) {
+          return { url: u, mbps: 0, total: 0, ranged: false, interrupted: shortCircuit };
+        }
+      }));
+    } finally {
+      clearTimeout(grace);
+      if (fast) ctrl?.signal.removeEventListener('abort', stopProbes);
+    }
+    if (ctrl?.signal.aborted) return [];
     const ranked = settled.filter((r) => r.mbps > 0).sort((a, b) => b.mbps - a.mbps);
+    if (shortCircuit) ranked.push(...settled.filter(r => r.interrupted));
     if (ranked.length) _rankCache.set(key, { at: Date.now(), ranked });
     return ranked;
   }
@@ -368,24 +399,30 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     return true;
   }
 
-  /** 只清理分段临时文件（保留已完整的分段，便于续传） */
-  function cleanSegTmp(dest) {
-    let names = [];
-    try { names = fs.readdirSync(path.dirname(dest)); } catch (_) { return; }
-    const base = path.basename(dest) + '.fs';
-    for (const n of names) {
-      if (!n.startsWith(base) || !n.endsWith('.tmp')) continue;
-      try { fs.rmSync(path.join(path.dirname(dest), n), { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+  // Never trim a whole directory. Even if a filename starts with the same
+  // string as the target, it must match one of our exact scratch formats.
+  function clearParts(dest, level) {
+    if (!dest || typeof dest !== 'string') return;
+    const dir = path.dirname(dest), prefix = path.basename(dest) + '.';
+    let files;
+    try { files = fs.readdirSync(dir); } catch { return; }
+    for (const name of files) {
+      if (!name.startsWith(prefix)) continue;
+      const suffix = name.slice(prefix.length);
+      const owned = /^fs\d+\.[a-z0-9]{6,14}\.tmp$/.test(suffix) ||
+        (level >= 1 && /^fs\d+(?:\.[a-f0-9]{16}\.\d+\.part)?$/i.test(suffix)) ||
+        (level >= 2 && suffix === 'part');
+      if (!owned) continue;
+      const file = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(file);
+        if (st.isFile() && st.nlink === 1) fs.unlinkSync(file);
+      } catch { /* A busy file can be retried by the next maintenance pass. */ }
     }
   }
-
-  /** 清掉目标文件的全部分段残片 */
-  function cleanSegments(dest) {
-    cleanSegTmp(dest);
-    for (let i = 0; i < SEG_MAX; i++) {
-      try { fs.rmSync(dest + '.fs' + i, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-    }
-  }
+  const cleanSegTmp = dest => clearParts(dest, 0);
+  const cleanSegments = dest => clearParts(dest, 1);
+  const cleanDownloadParts = dest => clearParts(dest, 2);
 
   /**
    * 高速下载单个文件。
@@ -396,7 +433,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     const {
       urls, dest, headers, minSize = 200000, onProgress,
       isUserAbort, ctrl: outerCtrl, segMax = SEG_MAX, concurrency = SEG_CONCURRENCY,
-      singleStream = false, hostRank = null, expectSize = 0, label = '', noProbe = false, preferredUrl = '', maxSize = 0,
+      singleStream = false, hostRank = null, expectSize = 0, label = '', noProbe = false, preferredUrl = '', maxSize = 0, resumeKey = '',
     } = opts || {};
     const abortObj = isUserAbort || {};
     const head = { 'user-agent': UA_DEFAULT, ...(headers || {}) };
@@ -414,67 +451,121 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     const stopped = () => ctrl.signal.aborted || userAborted();
     const checkStop = () => { if (stopped()) throw cancelledError(); };
 
-    // ---- ① 用户选定线路优先，未指定时复用同批测速或重新测速 ----
-    let ranked;
-    const preferred = !!preferredUrl && candidates.includes(preferredUrl);
-    if (preferred) {
-      ranked = await preferredRoute(candidates, preferredUrl, head, ctrl, expectSize, minSize, report);
+    try {
+      // A sole pinned source needs no throughput race. Fetch small files and
+      // resume a sequential download directly, otherwise probe just one byte.
       checkStop();
-      report({ phase: 'ranked', host: hostOf(ranked[0].url), sources: ranked.length, ranged: ranked[0].ranged });
-    } else if (hostRank && hostRank.length) {
-      ranked = orderByHostRank(candidates, hostRank).map((u) => ({ url: u, mbps: 0, total: 0, ranged: false }));
-      report({ phase: 'ranked', host: hostOf(ranked[0].url), sources: ranked.length, text: '沿用已测速的源顺序' });
-    } else {
-      report({ phase: 'probe', text: '正在测速选择最快的下载源…' });
-      ranked = await rankMirrors(candidates, ctrl, { useCache: !noProbe }).catch(() => []);
+      const sole = candidates.length === 1;
+      const bytesAt = file => fs.lstatSync(file, { throwIfNoEntry: false })?.size || 0;
+      const sequential = expectSize ? bytesAt(dest + '.part') : 0;
+      // Prefer the most complete compatible cache. A failed probe on a
+      // previous launch can leave a short sequential fallback alongside
+      // completed segments. Never downgrade to that smaller prefix.
+      let rangedBytes = 0;
+      if (!singleStream && expectSize && /^[0-9a-f]{64}$/i.test(resumeKey)) {
+        const n = planSegments(expectSize, 0, { segMax, concurrencyMax: concurrency }).segCount;
+        const span = Math.ceil(expectSize / n);
+        for (let i = 0; i < n && n > 1; i++) {
+          const file = dest + '.fs' + i;
+          const length = Math.min(span, expectSize - span * i);
+          const have = bytesAt(file + '.' + resumeKey.slice(0, 16) + '.' + span + '.part');
+          rangedBytes += bytesAt(file) === length ? length : have < length ? have : 0;
+        }
+      }
+      const knownRanges = rangedBytes > sequential;
+      const resume = sequential > 0 && !knownRanges;
+      // ---- ① 用户选定线路优先，未指定时复用同批测速或重新测速 ----
+      let ranked;
+      const explicit = !!preferredUrl && candidates.includes(preferredUrl);
+      const preferred = explicit || sole;
+      if ((knownRanges && (sole || explicit)) || (!explicit && sole && expectSize && (resume || singleStream || expectSize < SEG_MIN_BYTES))) {
+        ranked = orderByHostRank(candidates, explicit ? [hostOf(preferredUrl)] : []).map(url =>
+          ({ url, mbps: 0, total: expectSize, ranged: !!knownRanges }));
+        report({ phase: 'ranked', host: hostOf(ranked[0].url), sources: ranked.length, ranged: !!knownRanges });
+      } else if (preferred) {
+        ranked = await preferredRoute(candidates, explicit ? preferredUrl : candidates[0], head, ctrl, expectSize, minSize, report);
+        checkStop();
+        report({ phase: 'ranked', host: hostOf(ranked[0].url), sources: ranked.length, ranged: ranked[0].ranged });
+      } else if (hostRank && hostRank.length) {
+        ranked = orderByHostRank(candidates, hostRank).map((u) => ({ url: u, mbps: 0, total: 0, ranged: false }));
+        report({ phase: 'ranked', host: hostOf(ranked[0].url), sources: ranked.length, text: '沿用已测速的源顺序' });
+      } else {
+        report({ phase: 'probe', text: '正在测速选择最快的下载源…' });
+        ranked = await rankMirrors(candidates, ctrl, { useCache: !noProbe, fastStart: true, expectSize, minSize, maxSize }).catch(() => []);
+        checkStop();
+        if (!ranked.length) ranked = candidates.map((u) => ({ url: u, mbps: 0, total: 0, ranged: knownRanges }));
+        else if (resumeKey) {
+          // A route interrupted during sampling may recover mid-download.
+          for (const url of candidates) if (!ranked.some(r => r.url === url)) {
+            ranked.push({ url, mbps: 0, total: 0, ranged: false });
+          }
+        }
+        report({ phase: 'ranked', host: hostOf(ranked[0].url), speed: ranked[0].mbps, sources: ranked.length, ranged: ranked[0].ranged });
+      }
+      const order = ranked.map((r) => r.url);
       checkStop();
-      if (!ranked.length) ranked = candidates.map((u) => ({ url: u, mbps: 0, total: 0, ranged: false }));
-      report({ phase: 'ranked', host: hostOf(ranked[0].url), speed: ranked[0].mbps, sources: ranked.length, ranged: ranked[0].ranged });
-    }
-    const order = ranked.map((r) => r.url);
-    checkStop();
 
-    // ---- ② 定长度 + 定分段计划 ----
-    let total = ranked[0].total || 0;
-    if (!total && ranked[0].ranged) { try { total = await remoteSize(order[0], ctrl); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
-    checkStop();
-    if (maxSize) {
-      const size = total || expectSize;
-      if (!Number.isSafeInteger(size) || size < minSize || size > maxSize) {
-        throw Object.assign(new Error('Invalid remote file size'), { code: 'SIZE' });
+      // ---- ② 定长度 + 定分段计划 ----
+      let total = ranked[0].total || expectSize || 0;
+      if (!total && ranked[0].ranged) { try { total = await remoteSize(order[0], ctrl); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
+      checkStop();
+      if (maxSize) {
+        const size = total || expectSize;
+        if (!Number.isSafeInteger(size) || size < minSize || size > maxSize) {
+          throw Object.assign(new Error('Invalid remote file size'), { code: 'SIZE' });
+        }
+        try { checkDiskSpace(dest, size * 2); }
+        catch (e) { throw Object.assign(e, { code: 'ENOSPC' }); }
       }
-      try { checkDiskSpace(dest, size * 2); }
-      catch (e) { throw Object.assign(e, { code: 'ENOSPC' }); }
-    }
-    let plan = { segCount: 1, concurrency: 1 };
-    if (!singleStream && ranked[0].ranged && (total || expectSize)) {
-      plan = planSegments(total || expectSize, ranked[0].mbps, { segMax, concurrencyMax: concurrency });
-    }
-
-    if (plan.segCount > 1) {
-      try {
-        return await runSegmented({
-          order, dest, total, segCount: plan.segCount, concurrency: plan.concurrency, preferred,
-          head, minSize, expectSize, label, report, checkStop, stopped, ctrl,
-        });
-      } catch (e) {
-        if (e && e.cancelled) throw e;
-        report({ phase: 'retry', host: hostOf(order[0]), error: '分段下载失败，改用单连接续传：' + short(e) });
-        cleanSegTmp(dest);
+      let plan = { segCount: 1, concurrency: 1 };
+      if (!singleStream && !resume && ranked[0].ranged && total) {
+        plan = planSegments(total, resumeKey ? 0 : ranked[0].mbps, { segMax, concurrencyMax: concurrency });
       }
-    }
 
-    // ---- ③ 单连接 + 断点续传（兜底 / 小文件 / 源不支持 Range）----
-    return await runSingle({ order, dest, total, expectSize: expectSize || (maxSize ? total : 0), label, head, minSize, report, checkStop, stopped, ctrl });
+      if (plan.segCount > 1) {
+        try {
+          return await runSegmented({
+            order, dest, total, segCount: plan.segCount, concurrency: plan.concurrency, preferred, resumeKey,
+            head, minSize, expectSize, label, report, checkStop, stopped, ctrl,
+          });
+        } catch (e) {
+          if (e && e.cancelled) throw e;
+          report({ phase: 'retry', host: hostOf(order[0]), error: '分段下载失败，改用单连接续传：' + short(e) });
+          cleanSegTmp(dest);
+        }
+      }
+
+      // ---- ③ 单连接 + 断点续传（兜底 / 小文件 / 源不支持 Range）----
+      const result = await runSingle({ order, dest, total, expectSize: expectSize || (maxSize ? total : 0), label, head, minSize, report, checkStop, stopped, ctrl });
+      if (resumeKey || !singleStream) cleanDownloadParts(dest);
+      return result;
+    } finally {
+      outerCtrl?.signal.removeEventListener('abort', kill);
+    }
   }
 
   // ============================================================
   // 分段并发下载（源支持 Range 时）
   // ============================================================
-  async function runSegmented({ order, dest, total, segCount, concurrency, preferred, head, minSize, expectSize, label, report, checkStop, stopped, ctrl }) {
+  async function runSegmented({ order, dest, total, segCount, concurrency, preferred, resumeKey, head, minSize, expectSize, label, report, checkStop, stopped, ctrl }) {
     const segSize = Math.ceil(total / segCount);
     const segPath = (i) => dest + '.fs' + i;
     const segBytes = (i) => Math.max(0, Math.min(total, (i + 1) * segSize) - i * segSize);
+
+    // Only manifests that pin the entire file by SHA-256 may keep a
+    // partially written range. A changed revision or segment layout must
+    // never append at an offset from the previous file.
+    const resumable = /^[0-9a-f]{64}$/i.test(resumeKey);
+    const partial = i => segPath(i) + '.' + resumeKey.slice(0, 16) + '.' + segSize + '.part';
+    const offset = i => {
+      if (!resumable) return 0;
+      const st = fs.lstatSync(partial(i), { throwIfNoEntry: false });
+      if (!st) return 0;
+      if (!st.isFile() || st.nlink > 1) throw new Error('无效的分段缓存');
+      if (st.size > 0 && st.size < segBytes(i)) return st.size;
+      fs.unlinkSync(partial(i));
+      return 0;
+    };
 
     let segCtrl = new AbortController();
     const onOuterAbort = () => { try { segCtrl.abort(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } };
@@ -487,7 +578,8 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     for (let i = 0; i < segCount; i++) {
       let ok = false;
       try { ok = fs.existsSync(segPath(i)) && fs.statSync(segPath(i)).size === segBytes(i); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-      if (ok) downloaded += segBytes(i); else todo.push(i);
+      if (ok) downloaded += segBytes(i);
+      else { downloaded += offset(i); todo.push(i); }
     }
 
     let lastSend = 0, lastT = 0, lastR = 0, speed = 0;
@@ -506,23 +598,25 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     sendP(false);
 
     const fetchSeg = async (i, url) => {
-      const start = i * segSize;
-      const end = Math.min(total, start + segSize) - 1;
+      const have = offset(i);
+      const start = i * segSize + have;
+      const end = Math.min(total, (i + 1) * segSize) - 1;
       const gd = await fetchGuarded(url, {
         headers: { ...head, Range: 'bytes=' + start + '-' + end },
-        ctrl: segCtrl, connectMs: 20000, stallMs: 60000,
+        ctrl: segCtrl, connectMs: resumable && order.length > 1 ? 9000 : 20000,
+        stallMs: resumable && order.length > 1 ? 15000 : 60000,
       });
       // 每次尝试都用唯一临时名：重试同一分段时不会与上一轮残留的文件句柄打架
       //（Windows 上「先 rm 再同名 open」经常拿到 EPERM）
-      const fn = segPath(i) + '.' + Date.now().toString(36) + '.tmp';
+      const fn = resumable ? partial(i) : segPath(i) + '.' + Date.now().toString(36) + '.tmp';
       let got = 0;
       let ws = null;
       try {
         if (gd.res.status !== 206) throw new Error('该源不支持分段（Range）');
-        if (preferred && gd.res.headers.get('content-range') !== 'bytes ' + start + '-' + end + '/' + total) {
+        if ((preferred || resumable) && gd.res.headers.get('content-range') !== 'bytes ' + start + '-' + end + '/' + total) {
           throw new Error('分段范围不符');
         }
-        ws = fs.createWriteStream(fn, { flags: 'w' });
+        ws = fs.createWriteStream(fn, { flags: have ? 'a' : 'wx' });
         const errP = new Promise((_res, rej) => ws.on('error', rej));
         errP.catch(() => {});
         const reader = gd.reader;
@@ -531,7 +625,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
           if (done) break;
           if (stopped()) { try { reader.cancel(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } throw cancelledError(); }
           got += value.length;
-          if (got > segBytes(i)) {
+          if (got + have > segBytes(i)) {
             got -= value.length;
             throw new Error('分段长度超限');
           }
@@ -542,17 +636,22 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
         }
         await new Promise((res2, rej2) => ws.end((err) => (err ? rej2(err) : res2())));
         ws = null;
-        if (got !== segBytes(i)) throw new Error('分段长度不符：' + got + '/' + segBytes(i));
+        if (got + have !== segBytes(i)) throw new Error('分段长度不符：' + (got + have) + '/' + segBytes(i));
         fs.renameSync(fn, segPath(i));
       } catch (e) {
         gd.srcCtrl.abort();
-        // 回退本段已计入的进度，避免进度条虚高后卡住
-        downloaded = Math.max(0, downloaded - got);
+        if (ws && !ws.closed) {
+          await new Promise(resolve => { ws.once('close', resolve); ws.destroy(); });
+          ws = null;
+        }
+        // Count only bytes retained on disk. A failed first write must not
+        // move the next request's range forward.
+        downloaded = Math.max(0, downloaded - got - have + offset(i));
         throw e;
       } finally {
         // 先关写入流再删文件：Windows 下文件被占用时删除会静默失败
         if (ws) { try { ws.destroy(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } await sleep(30); }
-        try { fs.rmSync(fn, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
+        if (!resumable) try { fs.rmSync(fn, { force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
         try { gd.cleanup(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
       }
     };
@@ -581,7 +680,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
           lastErr = e;
           if (e && e.cancelled) throw e;
           const msg = String((e && e.message) || e);
-          if (/不支持分段/.test(msg) || segCtrl.signal.aborted) throw e;
+          if ((/不支持分段/.test(msg) && sourceOrder.length === 1) || segCtrl.signal.aborted) throw e;
           await sleep(Math.min(400 * Math.pow(2, attempt), 4000));   // 指数退避，避免连续触发对端限流
         }
       }
@@ -613,6 +712,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     };
 
     let fail = await runRound();
+    if (fail && stopped()) fail = cancelledError();
     if (fail && !(fail.cancelled)) {
       // 整体再试一轮：重新测速排序（网络状况可能已变），已完成分段自动跳过
       stopRound();
@@ -620,7 +720,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
       cleanSegTmp(dest);
       if (stopped()) { releaseOuter(); throw cancelledError(); }
       try {
-        const reranked = preferred ? [] : await rankMirrors(sourceOrder, ctrl, { useCache: false });
+        const reranked = preferred ? [] : await rankMirrors(sourceOrder, ctrl, { useCache: false, fastStart: true, expectSize, minSize });
         if (reranked.length) { sourceOrder.length = 0; sourceOrder.push(...reranked.map((r) => r.url)); }
       } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
       startRound();
@@ -839,14 +939,23 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
   return {
     fetchGuarded, rankMirrors, remoteSize, hostRankOf,
     downloadFast, downloadMany, downloadBuffer,
-    cleanSegTmp, cleanSegments,
+    cleanSegTmp, cleanSegments, cleanDownloadParts,
     hostOf, cancelledError, verifySize, checkDiskSpace, planSegments,
     expectedPartSize, partsLayoutOk,
     PART_CHUNK, PARTS_CONCURRENCY, SEG_MAX,
   };
 };
 
-module.exports.pure = { planSegments, orderByHostRank, expectedPartSize, partsLayoutOk, totalOfHeaders, hostOf };
+// Verified, size-pinned resources. Keep a weight/index pair below six
+// simultaneous connections and avoid probing small configuration files.
+function pinnedPlan(bytes, primary, sha256) {
+  const streams = bytes >= 96 * 1024 * 1024 ? 3 : bytes >= 16 * 1024 * 1024 ? 2 : 1;
+  if (streams === 1) return { singleStream: true };
+  return { singleStream: false, preferredUrl: primary, segMax: 2 * streams, concurrency: streams,
+    ...(sha256 ? { resumeKey: sha256 } : {}) };
+}
+
+module.exports.pure = { pinnedPlan, planSegments, orderByHostRank, expectedPartSize, partsLayoutOk, totalOfHeaders, hostOf };
 module.exports.PART_CHUNK = PART_CHUNK;
 module.exports.PARTS_CONCURRENCY = PARTS_CONCURRENCY;
 module.exports.SEG_MAX = SEG_MAX;

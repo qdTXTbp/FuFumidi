@@ -278,6 +278,7 @@ function registerSelection({ipcMain,areas,root,busy=()=>false,retire,confirm,tra
     }catch(e){return {...result,ok:false,code:problem(e).code};}
     finally{running=false;}
   });
+  return () => running;
 }
 
 function nativeConfirmation(dialog,BrowserWindow){

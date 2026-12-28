@@ -177,7 +177,7 @@ function registerStorageIpc({ ipcMain, areas, busy = () => false, ...options }) 
   if (!ipcMain || typeof areas !== 'function') return;
   ipcMain.handle('storage:report', async () => reportStorage(areas()));
   require('./cleanup-preview').registerCleanup({ ipcMain, areas, busy });
-  if(options.root)require('./storage-selection').registerSelection({ipcMain,areas,busy,labels:CATEGORY_META,...options});
+  if(options.root)return require('./storage-selection').registerSelection({ipcMain,areas,busy,labels:CATEGORY_META,...options});
 }
 
 module.exports = { CATEGORY_META, reportStorage, cleanupPlan, runCleanup, pruneLogs, emptyDir, statTree, registerStorageIpc };

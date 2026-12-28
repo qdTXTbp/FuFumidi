@@ -279,6 +279,15 @@
   ],
   "rvc": [
     {
+      "name": "原神 · 崩坏：星穹铁道 · 崩坏3 · 绝区零",
+      "version": "V2",
+      "lang": "中文、日语、英语、韩语",
+      "url": "https://www.modelscope.cn/models/aihobbyist/RVC_Model_Collection",
+      "source": "aihobbyist",
+      "kind": "series",
+      "notice": "按角色和语言下载 · 非商业二创 · 须署名 · 禁止二次配布"
+    },
+    {
       "name": "原神",
       "version": "V2",
       "lang": "",

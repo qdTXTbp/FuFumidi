@@ -350,6 +350,7 @@ export const useAppStore = defineStore('app', {
     libraryBusy: false,
     currentId: null as string | null,
     pendingMidiTrack: null as null | { id:string; drum:boolean },
+    pendingCoverVoice: '', // One-shot, in-memory selection from the resource manager.
     playing: false,
     studioPlaying: false,
     curSec: 0,
