@@ -67,6 +67,7 @@ const { registerWallpaperIpc } = require('./main/wallpaper');
 const { registerWallpaperEngineIpc } = require('./main/wallpaper-engine');
 const { registerUtauIpc } = require('./main/utau');
 const { registerDiffsingerIpc } = require('./main/diffsinger');
+const { developmentVoicePython } = require('./main/diffsinger-runtime');
 const { registerCoverIpc } = require('./main/cover');
 const { registerAiIpc } = require('./main/ai-generate');
 const aiCredentials = require('./main/ai-credentials').createAiCredentials(app, require('electron').safeStorage);
@@ -574,7 +575,7 @@ function currentPythonMinor() {
     return pythonMinorOfDir(path.dirname(exe)) || '3.12';
   } catch (_) { return '3.12'; }
 }
-function resolvePython() {
+function resolvePython(script) {
   const s = readSettings();
   if (s.engine_path && fs.existsSync(s.engine_path)) return s.engine_path;  // 用户显式指定优先
   // 装了 rocm 且有就绪的 3.12 运行时 → 切过去（ROCm 只有 cp312 轮子）。
@@ -587,6 +588,8 @@ function resolvePython() {
   const b = bundledPython();
   if (b) { ensureRuntimeDlls(b); return b; }                                   // 内置运行时其次
   if (process.env.FUFUMIDI_PYTHON && fs.existsSync(process.env.FUFUMIDI_PYTHON)) return process.env.FUFUMIDI_PYTHON;
+  const voicePython = developmentVoicePython(__dirname, script, app.isPackaged, process.platform);
+  if (voicePython) return voicePython;
   if (process.platform === 'win32') {
     // 开发机已知的完整环境（含 torch/demucs，供钢琴/人声分离模式）
     if (fs.existsSync('D:/manga-image-translator/Miniconda3/python.exe')) return 'D:/manga-image-translator/Miniconda3/python.exe';
@@ -749,7 +752,7 @@ function migrateUserModels() {
     console.warn('[models] 迁移失败（忽略，下次启动重试）:', e && e.message);
   }
 }
-function engineEnv(extra, gpuCandidate) {
+function engineEnv(extra, gpuCandidate, executable) {
   const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', FUFUMIDI_MODELS_DIR: modelsDir(), FUFUMIDI_MODELS_BUNDLED_DIR: bundledModelsDir() };
   // 内置 Python 必须运行在「干净」环境：宿主机的 PYTHONPATH / PYTHONHOME / PYTHONSTARTUP 等
   // 会把系统上版本不匹配或半损坏的第三方包（numpy / torch）带进来，表现为
@@ -771,7 +774,9 @@ function engineEnv(extra, gpuCandidate) {
     const st = readSettings();
     if (st && st.hf_token) env.HF_TOKEN = String(st.hf_token).trim();
   } catch (_) { try { require('./main/log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
-  GpuService.applyGpuEnv(env, currentPythonMinor(), gpuCandidate);
+  // Match enhancement wheels to the interpreter that will actually load them.
+  const minor = executable && pythonMinorOfDir(path.dirname(executable));
+  GpuService.applyGpuEnv(env, minor || currentPythonMinor(), gpuCandidate);
   if (extra) Object.assign(env, extra);
   return env;
 }

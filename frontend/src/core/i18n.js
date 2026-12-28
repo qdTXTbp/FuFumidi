@@ -20,6 +20,11 @@ import { coverEn } from './coverI18n750.js';
 import { workbenchEn } from './workbenchI18n750.js';
 import { rhythmEn } from './rhythm/locale.js';
 export const I18N_MAP = {
+  '这位歌手的部分低音偏弱。可试着升高八度，或换一位歌手。': 'Some low notes sound weak with this singer. Try moving them up an octave or choosing another singer.',
+  '声库模型无法识别该音素。请检查声库文件和轨道语言。': 'The voice model does not recognize this phoneme. Check the voicebank files and the track language.',
+  '请先为音符填写歌词。延音符号需要接在有歌词的音符后面。': 'Enter lyrics first. An extension mark must follow a note with lyrics.',
+  '歌声引擎无法加载 pypinyin。请补全 DiffSinger 依赖，或直接填写拼音。': 'The vocal engine could not load pypinyin. Repair the DiffSinger dependencies or enter the lyrics in Pinyin.',
+  '声库词典无法识别这些歌词。请核对轨道语言、歌词和发音。': 'The voicebank dictionary could not match these lyrics. Check the track language, lyrics and pronunciation.',
   "辅助复核": "Cross-check",
   "鼓轨与乐器": "Drums and instruments",
   "鼓轨": "Drums",

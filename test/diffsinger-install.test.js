@@ -10,6 +10,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const AdmZip = require('adm-zip');
 const packs = require('../main/diffsinger-packages');
+const library = require('../main/diffsinger-library');
 const { createInstaller } = require('../main/diffsinger-install');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -45,7 +46,7 @@ function put(root, files) {
   }
 }
 
-function setup(t) {
+function setup(t, realFolders = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-ds-install-'));
   const banks = path.join(root,'banks'), runtime = path.join(root,'runtime');
   fs.mkdirSync(banks);
@@ -80,7 +81,8 @@ function setup(t) {
   const hooks = {};
   const installer = createInstaller({
     vbRoot:()=>banks, dsRoot:()=>runtime, tempDir:()=>root,
-    catalogFolders:() => new Map(fs.readdirSync(banks).map(name => [name,path.join(banks,name)])),
+    catalogFolders:realFolders ? () => library.catalogFolders(banks,runtime,packs) :
+      () => new Map(fs.readdirSync(banks).map(name => [name,path.join(banks,name)])),
     detectVoicebankRoot:stage => ({ root:path.join(stage,'pack') }),
     installVocoder(stage, id) {
       assert.equal(id,dep.id);
@@ -113,6 +115,93 @@ function setup(t) {
   };
   return { banks, runtime, add, dep, calls, events, archives, hooks, get, clean, cancel:installer.cancel };
 }
+
+test('a verified renamed import resolves its real folder, skips download and never masks the next release', async t => {
+  const h = setup(t,true), item = h.add();
+  const folder = path.join(h.banks,'my local copy_2');
+  const archive = await library.archiveRelease(h.archives.get(item.ghUrl),packs.registry);
+  assert.equal(archive,item.sha256);
+  put(folder,bank());
+  library.writeReceipt(folder,'import',archive);
+  const find = async () => {
+    const result = packs.catalogue(await library.catalogFolders(h.banks,h.runtime,packs),h.runtime);
+    const voice = result.works.flatMap(w=>w.categories.flatMap(c=>c.models)).find(m=>m.registryId===item.id);
+    return {voice,count:result.stats.installed};
+  };
+  const {voice,count} = await find();
+  assert.equal(count,1);
+  assert.equal(voice.installSource,'import');
+  assert.equal(voice.dir,folder);
+  assert.equal(voice.installed,true);
+  assert.equal((await h.get(item)).existed,true);
+  assert.deepEqual(h.calls,[]);
+  item.sha256 = 'f'.repeat(64);
+  assert.equal((await find()).count,0);
+  item.sha256 = archive;
+  put(folder,{'files/dur.onnx':''});
+  assert.equal((await find()).count,0);
+  const repaired = await h.get(item);
+  assert.equal(repaired.ok,true,repaired.error);
+  assert.notEqual(repaired.dir,folder);
+  assert.equal((await find()).voice.installSource,'download');
+  put(folder,{'files/dur.onnx':'duration'});
+  assert.equal((await find()).voice.dir,repaired.dir);
+  assert.equal((await find()).count,1);
+  assert.equal(library.bankDirectories(h.banks).length,2);
+  fs.renameSync(repaired.dir,path.join(h.banks,'.removed'));
+  assert.equal((await find()).voice.dir,folder);
+});
+
+test('an unrelated same-name import or an invalid receipt cannot claim a release', async t => {
+  const h = setup(t,true), item = h.add();
+  const bytes = Buffer.from(h.archives.get(item.ghUrl));
+  bytes[0] ^= 1;
+  const wrong = await library.archiveRelease(bytes,packs.registry);
+  assert.equal(wrong,'');
+  for (const suffix of ['','_2']) {
+    const dir = path.join(h.banks,item.dirName+suffix);
+    put(dir,bank());
+    if (suffix) put(dir,{[library.receiptName]:'{'});
+    else library.writeReceipt(dir,'import',wrong);
+  }
+  assert.equal((await library.catalogFolders(h.banks,h.runtime,packs)).has(item.dirName),false);
+  const downloaded = await h.get(item);
+  assert.equal(downloaded.dir,path.join(h.banks,item.dirName+'_3'));
+  assert.equal((await h.get(item)).existed,true);
+  assert.deepEqual(h.calls,[item.ghUrl]);
+});
+
+test('a manually imported singer only fetches the missing matching vocoder', async t => {
+  const h = setup(t,true), item = h.add(bank(false),true);
+  const dir = path.join(h.banks,'local singer');
+  put(dir,bank(false));
+  library.writeReceipt(dir,'import',item.sha256);
+  const pending = packs.status(item,dir,h.runtime);
+  assert.equal(pending.installed,false);
+  assert.equal(pending.dependencyOnly,true);
+  assert.equal(pending.transferSize,h.dep.size);
+  assert.equal((await h.get(item)).dir,dir);
+  assert.deepEqual(h.calls,[h.dep.url]);
+  assert.equal(packs.status(item,dir,h.runtime).installed,true);
+  assert.equal(library.bankDirectories(h.banks).length,1);
+});
+
+test('pre-receipt bank identification requires every path, size and ZIP CRC, invalidating cached matches', async t => {
+  const h = setup(t), files = bank(), item = h.add(files);
+  const dir = path.join(h.banks,'old manual import');
+  put(dir,files);
+  const entries = new AdmZip(h.archives.get(item.ghUrl)).getEntries()
+    .map(e=>[e.entryName.slice('pack/'.length),e.header.size,e.header.crc >>> 0])
+    .sort((a,b)=>a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const profiles = [{archive:item.sha256,contents:digest(JSON.stringify(entries)),
+    layout:digest(JSON.stringify(entries.map(([name,size])=>[name,size]))) }];
+  assert.equal(await library.legacyArchive(dir,profiles),item.sha256);
+  put(dir,{'files/acoustic.onnx':'acoustiX'});
+  fs.utimesSync(path.join(dir,'files/acoustic.onnx'),new Date(0),new Date(0));
+  assert.equal(await library.legacyArchive(dir,profiles),'');
+  put(dir,{'files/acoustic.onnx':'acoustic', 'files/dur.onnx':''});
+  assert.equal(await library.legacyArchive(dir,profiles),'');
+});
 
 function gate() {
   let release;

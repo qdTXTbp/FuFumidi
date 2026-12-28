@@ -251,6 +251,20 @@ def build_linguistic_inputs(singer: DsSinger, tokens: Sequence[int],
     return feeds
 
 
+def empty_phoneme_reason(groups: Sequence[Sequence], lang_code: str) -> str:
+    """Classify failed input without copying private lyrics into diagnostics."""
+    words = [group[0] for group in groups if group]
+    lyrics = [str(note.lyric or '').strip() for note in words]
+    if not any(text and not text.startswith('+') for text in lyrics) and not any(
+            getattr(note, 'phonetic_hint', None) for note in words):
+        return '请先为音符填写歌词。延音符号需要接在有歌词的音符后面。'
+    if lang_code == 'zh':
+        from singing.openutau.base_chinese import is_hanzi, pinyin_available
+        if any(is_hanzi(text) for text in lyrics) and not pinyin_available():
+            return '歌声引擎无法加载 pypinyin。请补全 DiffSinger 依赖，或直接填写拼音。'
+    return '声库词典无法识别这些歌词。请核对轨道语言、歌词和发音。'
+
+
 def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
                  axis, g2p, lang_code: str, providers,
                  warn: Optional[List[str]] = None) -> List[UPhoneme]:
@@ -265,6 +279,8 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
     tokens_map = singer.phoneme_tokens
 
     notes = phrase_notes
+    if not notes:
+        return []
     last_note = notes[-1][-1]
     end_tick = last_note.position + last_note.duration   # :358
 
@@ -306,6 +322,10 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
         pp.extend(wps[1:])                                # :386
         note_ph_index.append(note_ph_index[-1]
                              + sum(len(n.phonemes) for n in wps))
+    # Unrecognized words are omitted at write-back. A whole phrase of
+    # placeholders cannot produce a phone, so skip both ONNX models.
+    if not any(word_found):
+        return []
     pp.append(PhonemesPerNote(end_tick, last_note.tone))  # :390
     # ★ :391-393 padding 只在这里减一次（作用在 pp[0]）
     pp[0].position = axis.ms_pos_to_tick_pos(

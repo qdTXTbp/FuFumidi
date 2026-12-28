@@ -25,8 +25,9 @@ import os
 from typing import Dict, List, Optional, Sequence
 
 from . import RenderError
+from .diagnostics import WEAK_LOW_NOTES, weak_low_notes
 from .g2p import load_ds_g2p
-from .phonemizer import group_extensions, process_part
+from .phonemizer import empty_phoneme_reason, group_extensions, process_part
 from .renderer import DEFAULT_DEPTH, DEFAULT_STEPS, Phrase, build_pitches, render_phrase as _render
 from .session import RenderProviders
 from .variance import load_variance
@@ -194,6 +195,7 @@ def render_phrase(cfg: Dict, on_progress=None,
     #   却每次都报一条「暂不支持」—— 实际上通用声码器是**能用**的，没有 dsvocoder 的声库正需要它。
     _voc = cfg.get('vocoder') or None
     singer = for_render(load_singer(voicebank, _voc), cfg.get('speaker'))
+    vocoder_info = None
     if _voc:
         _name = os.path.basename(str(_voc).rstrip('\\/'))
         try:
@@ -201,8 +203,8 @@ def render_phrase(cfg: Dict, on_progress=None,
             _used = os.path.realpath(_dir) == os.path.realpath(singer.vocoder.root)
         except Exception:
             _used = False
-        warnings.append(('声码器：使用外部通用声码器（%s）' % _name) if _used
-                        else ('声码器：使用声库自带（已忽略外部 %s）' % _name))
+        vocoder_info = {'source': 'external' if _used else 'voicebank',
+                        'model': os.path.basename(getattr(singer.vocoder, 'model', '') or _name)}
     # ★ 语言来自轨道（cfg.language），不再硬编码 'zh'：
     #   多语声库（如 花火 带 zh/ja/ko/en 四本词典）用日文/韩文歌词时必须能切换。
     lang = str(cfg.get('language') or 'zh')
@@ -221,7 +223,7 @@ def render_phrase(cfg: Dict, on_progress=None,
     grouped = group_extensions(part.notes)
     phones = process_part(singer, grouped, axis, g2p, lang, providers, warnings)
     if not phones:
-        raise RenderError('音素化没有产出任何音素（歌词是否为空？）')
+        raise RenderError(empty_phoneme_reason(grouped, lang))
 
     # ---- 组 Phrase
     _prog(on_progress, 40, '构建音高曲线…')
@@ -284,6 +286,10 @@ def render_phrase(cfg: Dict, on_progress=None,
     samples, timing = _place_render(samples, sr, phrase, warnings)
     if not cfg.get('raw_output'):
         samples = _protect_output(samples, sr)
+    # Compare only the final aligned vocal. Edited pitch curves can move a
+    # sustained note away from its score pitch and invalidate the comparison.
+    if timing and not pitch_curve and weak_low_notes(samples, sr, timing, grouped, g2p.is_vowel):
+        warnings.append(WEAK_LOW_NOTES)
 
     out = cfg.get('out')
     if out:
@@ -298,6 +304,7 @@ def render_phrase(cfg: Dict, on_progress=None,
         'engine_version': ENGINE_VERSION,
         'phoneme_count': len(phones),
         'phoneme_timing': timing,
+        'vocoder_info': vocoder_info,
         'sample_rate': sr,
         'device': providers.report(),
         'pipeline': 'upstream',
@@ -476,8 +483,10 @@ def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
 
     axis, project = _make_axis({'bpm': bpm, 'tempos': tempo_map}, raw_notes)
     part = project.parts[0]
-    phones = process_part(singer, group_extensions(part.notes), axis, g2p, 'zh',
-                          providers, warnings)
+    grouped = group_extensions(part.notes)
+    phones = process_part(singer, grouped, axis, g2p, 'zh', providers, warnings)
+    if not phones:
+        raise RenderError(empty_phoneme_reason(grouped, 'zh'))
     phrase = Phrase(
         axis=axis, part_position=part.position, position=phones[0].position, leading=0,
         position_ms=axis.tick_pos_to_ms_pos(phones[0].position),

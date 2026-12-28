@@ -12,7 +12,7 @@ import Icon from '../components/Icon.vue';
 import PianoRoll from '../components/pianoroll/PianoRoll.vue';
 import { trackColorOf, newNoteId, colorblindMode, setColorblindMode } from '../stores/singer';
 import VoicebankRecovery from '../components/sing/VoicebankRecovery.vue';
-import { bankOptions, bankPathKey, brokenBank } from '../core/voicebank_links.js';
+import { bankFolder, bankOptions, bankPathKey, brokenBank } from '../core/voicebank_links.js';
 import VoicebankPanel from '../components/sing/VoicebankPanel.vue';
 import PhraseDeck from '../components/sing/PhraseDeck.vue';
 import SingerTraining from '../components/sing/SingerTraining.vue';
@@ -400,17 +400,53 @@ const bankMenu = computed(() => bankOptions(store.banks, 'diffsinger'));
 function selectedBank(track) {
   return bankMenu.value.find(b => bankPathKey(b.dir) === bankPathKey(track.singer));
 }
-async function onSingerPick(id: string, e: Event) {
-  const dir = String((e.target as HTMLSelectElement).value || '');
-  const track = store.tracks.find(tr => tr.id === id);
-  if (!track) return;
-  const hit = bankMenu.value.find(b => b.dir === dir);
-  (e.target as HTMLSelectElement).value = track.singer || '';
-  if (!(await allowVoiceChange(track, dir))) return;
-  store.pushUndo();
-  store.patchTrack(id, { singer: dir, singerName: hit?.name || '' });
+// Keep the original name and path in the project. Only trim archive and
+// engine suffixes in the picker, leaving version and variant names visible.
+function shortBankName(raw: string) {
+  const name = String(raw || '').trim();
+  return name.replace(/\.(zip|oudep)$/i,'').replace(/(?:[_. -]+(?:diffsinger|openutau))+$/i,'')
+    .replace(/_+/g,' ').trim() || name;
 }
-
+function bankLabel(bank) {
+  const name = shortBankName(bank.name || bankFolder(bank.dir));
+  return bank.label && bank.label !== bank.name && bank.name ? name + ' · ' + bank.dir : name;
+}
+const singerTitle = computed(() => tr.value?.singerName || bankFolder(tr.value?.singer));
+const pickingSinger = ref(false);
+async function assignBank(track, dir: string, fromPicker = false) {
+  if (store.busy || pickingSinger.value) return;
+  const hit = bankMenu.value.find(b => b.dir === dir);
+  if (dir && !hit) return;
+  pickingSinger.value = true;
+  try {
+    if (track?.kind === 'voice') {
+      const previous = track.singer;
+      if (!(await allowVoiceChange(track, dir))) return;
+      if (store.busy || !store.tracks.includes(track) || track.singer !== previous) return;
+      if (fromPicker && (!visibleRoute() || tr.value !== track || tab.value !== 'editor' || !paletteOpen.value)) return;
+      if (previous !== dir || track.singerName !== (hit?.name || '')) {
+        store.pushUndo();
+        store.patchTrack(track.id, { singer:dir, singerName:hit?.name || '' });
+      }
+    } else if (fromPicker && hit) {
+      // addTrack owns this undo entry. Never replace an audio lane or its source.
+      const id = store.addTrack();
+      store.selectTrack(id);
+      store.patchTrack(id, { singer:hit.dir, singerName:hit.name });
+    } else return;
+    if (fromPicker) setRollPanel();
+  } finally {
+    pickingSinger.value = false;
+  }
+}
+function onSingerPick(id: string, e: Event) {
+  const input = e.target as HTMLSelectElement;
+  const dir = input.value;
+  const track = store.tracks.find(row => row.id === id);
+  if (!track) return;
+  input.value = selectedBank(track)?.dir || track.singer || '';
+  return assignBank(track, dir);
+}
 const deck = ref<{ stop(): void; play(): Promise<void> } | null>(null);
 const paletteOpen = ref(false);
 const sidebar = ref<'voices' | 'details' | ''>('');
@@ -2716,7 +2752,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
          两页合并后入口只有一个（顶栏「调教」），这里切工作台的两半。
          用 v-show 保留编辑器状态（卷帘滚动位置、选中音符）；声库面板按需挂载，进页即拉列表。 -->
     <div v-show="!focusRoll || toolsOpen" ref="toolsMenu" class="sing-nav" :class="{ 'voice-menu':focusRoll }"
-         :style="focusRoll ? toolsPosition : undefined" :aria-label="t('工具')" v-slide-tabs>
+         :style="focusRoll ? toolsPosition : undefined" :aria-label="t('工具')">
       <template v-if="focusRoll">
         <button class="sn-tab" data-guide="roll-project" :aria-pressed="projectTools" @click="setRollPanel('project')">
           <Icon name="folder" :size="15"/>{{ t('工程') }}
@@ -2744,19 +2780,20 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </button>
         <span class="voice-menu-line"></span>
       </template>
-      <button v-show="!focusRoll" class="sn-tab" :class="{ on: tab === 'editor' }" data-guide="sing-tab-editor"
+      <button v-show="!focusRoll" class="sn-tab" :class="{ on: tab === 'editor' }" :aria-pressed="tab === 'editor'" data-guide="sing-tab-editor"
               :title="t('编辑器：给音符选歌手、填词、画音高/参数曲线，然后“渲染”成人声')" @click="setTab('editor')">
         <Icon name="edit" :size="13" /> {{ t('编辑器') }}
         <i>{{ t('选歌手 · 画音符 · 渲染') }}</i>
       </button>
-      <button class="sn-tab" :class="{ on: tab === 'training' }" data-guide="sing-tab-training" @click="setTab('training')">
+      <button class="sn-tab" :class="{ on: tab === 'training' }" :aria-pressed="tab === 'training'" data-guide="sing-tab-training" @click="setTab('training')">
         <Icon name="spark" :size="13" /> {{ t('歌手与训练') }}
       </button>
-      <button class="sn-tab" :class="{ on: tab === 'banks' }" data-guide="sing-tab-banks"
+      <button class="sn-tab" :class="{ on: tab === 'banks' }" :aria-pressed="tab === 'banks'" data-guide="sing-tab-banks"
               title="DiffSinger" @click="setTab('banks')">
         <Icon name="box" :size="13" /> {{ t('声库') }}
         <i>DiffSinger</i>
       </button>
+      <SingerChoices v-if="tab==='banks'" import-only :label-for="bankLabel" :locked="projectBusy || tpending || mixBusy"/>
     </div>
 
     <!-- 轨列表右键菜单（复制 / 清空 / 删除） -->
@@ -2921,13 +2958,14 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           </div>
           <!-- 声部轨：选歌手 + 语言；音频轨：文件信息 + 静音 -->
           <template v-if="x.kind === 'voice'">
-            <select class="pth" :value="selectedBank(x)?.dir || x.singer || ''" :title="t('该轨使用哪个声库')"
+            <select class="pth" :value="selectedBank(x)?.dir || x.singer || ''" :title="x.singerName || x.singer || t('该轨使用哪个声库')"
+                    :aria-label="t('该轨使用哪个声库')" :disabled="store.busy || pickingSinger"
                     @click.stop @change="onSingerPick(x.id, $event)">
               <option value="">{{ t('（未选歌手）') }}</option>
               <option v-if="x.singer && !selectedBank(x)" :value="x.singer">
-                {{ x.singerName || String(x.singer).split(/[\\/]/).pop() }}
+                {{ shortBankName(x.singerName || bankFolder(x.singer)) }}
               </option>
-              <option v-for="b in bankMenu" :key="b.dir" :value="b.dir">{{ b.label }}</option>
+              <option v-for="b in bankMenu" :key="b.dir" :value="b.dir" :title="b.label">{{ bankLabel(b) }}</option>
             </select>
             <button class="ib" :title="t('刷新声库列表')" @click.stop="store.loadBanks()">
               <Icon name="refresh" :size="11" />
@@ -3079,7 +3117,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <span class="tag" :class="isAudio ? 'e-audio' : 'e-' + tr.engine">
             {{ isAudio ? (tr.audioRole === 'audio' ? t('音频') : t('伴奏')) : 'DiffSinger' }}
           </span>
-          <span class="who" :title="isAudio ? tr.audio?.path : tr.singer">{{ isAudio ? (tr.audio?.fileName || tr.name) : (tr.singerName || tr.singer?.split(/[\\/]/).filter(Boolean).pop() || t('未选歌手')) }}</span>
+          <span class="who" :title="isAudio ? tr.audio?.path : tr.singer">{{ isAudio ? (tr.audio?.fileName || tr.name) : (shortBankName(singerTitle) || t('未选歌手')) }}</span>
           <span v-if="!isAudio" class="muted small" :title="t('语言：决定歌词怎么转发音')">{{ langLabel(tr.language) }} · {{ tr.notes.length }} {{ t('音符') }}</span>
         </template>
         <span v-else class="muted small">{{ t('左侧选一条轨道') }}</span>
@@ -3140,9 +3178,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="info" :size="12" /> {{ t('自动渲染失败') }} · {{ t(idleError) }}
         <button class="btn sm" @click="retryIdle">{{ t('重试') }}</button>
       </p>
-      <div v-if="tab === 'editor' && !isAudio && (paletteOpen || (!focusRoll && emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
-        <SingerChoices compact @manage="setTab('training')" />
-        <button type="button" class="btn sm quick-start" @click="setTab('training')">{{ t('起步模板') }} · DiffSinger</button>
+      <div v-if="tab === 'editor' && (paletteOpen || (!focusRoll && !isAudio && emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
+        <SingerChoices compact :label-for="bankLabel" :locked="pickingSinger || projectBusy || tpending || mixBusy"
+          @pick="assignBank(tr, $event, true)" @manage="setTab('training')" />
       </div>
       <div v-show="!focusRoll || rollPanel === 'phrases'" class="voice-phrases">
         <PhraseAssistant v-if="!isAudio" />
@@ -3575,8 +3613,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <button data-guide="roll-track-list" :class="{ on:sidebar === 'voices' }" :aria-pressed="sidebar === 'voices'" @click="toggleSidebar('voices')" :title="t('轨道')" :aria-label="t('轨道')">
               <Icon name="layers" :size="15"/>
             </button>
-            <button class="voice-picker" data-guide="roll-choose" :aria-expanded="paletteOpen" @click="setRollPanel('singer')" :title="tr.singerName || t('选择歌手')">
-              <Icon name="mic" :size="14"/><span class="voice-title">{{ tr.singerName || t('选择歌手') }}</span>
+            <button class="voice-picker" data-guide="roll-choose" :aria-expanded="paletteOpen" @click="setRollPanel('singer')" :title="singerTitle || t('选择歌手')">
+              <Icon name="mic" :size="14"/><span class="voice-title">{{ shortBankName(singerTitle) || t('选择歌手') }}</span>
             </button>
             <button data-guide="roll-midi" :disabled="projectBusy || busyImport" :aria-label="t('导入 MIDI')" :title="t('导入 MIDI')" @click="importMidi">
               <Icon name="import" :size="15"/><span v-if="!tr.notes.length">MIDI</span>
@@ -3722,7 +3760,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <button class="ib" :title="t('关闭')" @click="sidebar = ''">×</button>
       </div>
       <div class="inspector-voice">
-        <b>{{ tr.singerName || t('未选歌手') }}</b>
+        <b :title="singerTitle">{{ shortBankName(singerTitle) || t('未选歌手') }}</b>
         <small>{{ ENGINES.find(e => e.id === tr.engine)?.label }} · {{ langLabel(tr.language) }}</small>
         <button type="button" class="btn sm" @click="openLyricDialog()">{{ t('批量填词') }}</button>
         <button type="button" class="btn sm" @click="importLyricsFile">{{ t('导入歌词') }}</button>
@@ -3749,13 +3787,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <button class="btn sm" data-guide="ou-breath" @click="setSingingMark('AP')">AP · {{ t('换气') }}</button>
           <button class="btn sm" data-guide="ou-silence" @click="setSingingMark('SP')">SP · {{ t('休止') }}</button>
         </div>
-        <!-- P2-5：这个词不在声库别名表里 —— 行内标红 + 相近别名一键替换 -->
-        <div v-if="selLyricMissing" class="ly-bad small">
-          <Icon name="info" :size="12" />
-          <span>{{ t('「') }}{{ sel.lyric }}{{ t('」不在当前声库的别名表里，渲染时会静音或被跳过') }}</span>
-          <button v-for="a in suggestAliases(sel.lyric)" :key="a" class="chip-btn" :title="t('替换成这个别名')"
-                  @click="store.updateNote(sel.id, { lyric: a })">{{ a }}</button>
-        </div>
+
         <div class="det-sec">{{ t('音高与时值') }}</div>
         <label><span>{{ t('起点') }}</span><input type="number" step="0.125" min="0" :value="sel.startBeat"
           @change="store.updateNote(sel.id, { startBeat: nval($event, 0) })" /></label>
@@ -3859,9 +3891,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .bulk b { font-size: var(--fs-md); }
 .bulk .muted { margin-left: auto; font-size: var(--fs-xs); }
 .edt-msg.bad { display: flex; align-items: center; gap: var(--sp-2); color: var(--brand-coral); }
-.ly-bad { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; grid-column: 1 / -1;
-  margin: 2px 0 4px; color: var(--brand-coral); }
-.ly-bad .chip-btn { font-size: var(--fs-xs); }
+
 .edt-prog-wrap { display: flex; align-items: center; gap: var(--sp-3); padding: 4px 2px; }
 .trk-item .rdy.stale { color: var(--brand-coral); font-weight: 700; }
 /* 拖拽排序 / 静音 / 独奏 / 右键菜单 */
@@ -4282,13 +4312,19 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .vocal-editor .roll-strip > *,.vocal-editor .edt-bar > :not(.sp):not(.who) { flex:none; white-space:nowrap; }
 .vocal-editor .lane-choice { padding:3px 5px; font-size:var(--fs-xs);color:var(--ink);background:var(--surface);border:1px solid var(--hairline); border-radius:var(--r-sm); }
 .vocal-editor .roll-box { min-height:clamp(230px,46%,480px); margin:5px 7px 0; }
-.vocal-editor .choose-voice { padding:8px; flex:none; }
-.quick-start { margin-top:6px; }
+.vocal-editor .choose-voice {
+  padding:var(--sp-2); flex:none; min-width:0; border-bottom:1px solid var(--border); background:var(--surface);
+}
+.vocal-editor .sing-nav:not(.voice-menu) { overflow-y:hidden; }
+.sing-banks :deep(.vbp-list .nm) { max-width:min(34%,42ch); overflow-wrap:anywhere; }
+.sing-banks :deep(.vbp-row .btn) { flex:none; white-space:nowrap; }
+.vocal-editor .sing-nav:not(.voice-menu) .sn-tab.on { background:var(--brand-soft); color:var(--brand-text); }
+@media (prefers-reduced-motion:no-preference) {
+  .vocal-editor .sn-tab { transition:background-color .15s ease,color .15s ease; }
+}
 @container sing-tools (min-width:896px) and (max-width:1230px) {
   .vocal-editor .sing { --rail:206px; }
-  .vocal-editor .choose-voice :deep(.compact) { display:flex;gap:var(--sp-1);overflow:auto; }
-  .vocal-editor .choose-voice :deep(.compact .singer) { flex:1;min-width:132px; }
-  .vocal-editor .choose-voice :deep(.sigil) { display:none; }
+  .vocal-editor .choose-voice { padding:var(--sp-1) var(--sp-2); }
   .vocal-editor .edt-bar > .tag,.vocal-editor .edt-bar > .muted { display:none; }
   .vocal-editor .edt-bar .who { max-width:78px; }
 }

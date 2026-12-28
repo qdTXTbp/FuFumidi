@@ -55,13 +55,13 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     //   （2026-10-17 实测：一场演唱会 FLAC 分离跑过 30 分钟被「引擎执行超时」干掉）。
     //   有 progress/log 输出就刷新计时，只有真的长时间一句话都没有才终止。
     const { script = 'music2midi.py', onLog, onProgress, onDone, onError, timeoutMs = 30 * 60 * 1000, idleTimeoutMs = 0, env: envOverride } = opts;
-    const py = resolvePython();
+    const py = resolvePython(script);
     const eng = engineDir();
     const scriptPath = path.isAbsolute(script) ? script : path.join(eng, script);
     const child = spawn(py, [scriptPath, ...pyArgs], {
       cwd: eng,
       windowsHide: true,
-      env: envOverride || engineEnv(),
+      env: envOverride || engineEnv(undefined, undefined, py),
     });
     activeChildren.add(child);
     // 只结束本次创建且仍存活的进程树。翻唱和部分转录器会派生独立推理进程。
@@ -409,13 +409,13 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     const pending = new Map();   // 请求 id -> { resolve, reject, timer, onProgress }
 
     function start() {
-      const py = resolvePython();
+      const py = resolvePython(script);
       const eng = engineDir();
       const scriptPath = path.isAbsolute(script) ? script : path.join(eng, script);
       child = spawn(py, [scriptPath, ...serveArgs], {
         cwd: eng,
         windowsHide: true,
-        env: engineEnv(),
+        env: engineEnv(undefined, undefined, py),
       });
       const current = child;
       _sessions.add(handle);

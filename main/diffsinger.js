@@ -19,6 +19,7 @@
 'use strict';
 const Paths = require('./paths');
 const { pipCommand } = require('./python-pip');
+const { modules: DS_PY_DEPS, dependencyStatus, packagesToInstall } = require('./diffsinger-runtime');
 const { modelFile, vocoders, resolveVocoder } = require('./singing-resources');
 const { randomUUID } = require('node:crypto');
 const { deliverVoice } = require('./singing-output');
@@ -48,7 +49,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
 
   // Pin the author's release, never mirror the bank or its voice. New banks
   // ship their matching vocoder or use an explicitly imported dependency.
-  const DS_PY_DEPS = ['onnxruntime', 'pyyaml'];
+  const allPackages = packagesToInstall();
   const VOCODER_SPEC = { id: 'bank-vocoder', name: 'dsvocoder', size: 0 };
   const packages = require('./diffsinger-packages');
   const VB_REGISTRY = packages.registry;
@@ -140,30 +141,8 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
     } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     return sum;
   }
-  // A previous manual import may own the unsuffixed directory. Detect the
-  // installed copy even if the downloader had to pick a unique suffix.
-  function catalogFolders(root) {
-    let dirs = [];
-    try { dirs = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.')).map(d => d.name); }
-    catch { /* no banks installed */ }
-    const result = new Map();
-    dirs.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-    for (const name of dirs) {
-      const dir = path.join(root, name);
-      if (!fs.existsSync(path.join(dir, 'dsconfig.yaml'))) continue;
-      result.set(name, dir);
-      const base = name.replace(/_\d+$/, '');
-      if (base === name) continue;
-      const item = VB_REGISTRY.find(v => v.dirName === base);
-      if (!item) continue;
-      const previous = packages.status(item, result.get(base), dsRoot());
-      if (!previous.installed) {
-        const candidate = packages.status(item, dir, dsRoot());
-        if (!previous.dir || candidate.installed || candidate.transferSize < previous.transferSize) result.set(base, dir);
-      }
-    }
-    return result;
-  }
+  const library = require('./diffsinger-library');
+  const catalogFolders = root => library.catalogFolders(root, dsRoot(), packages);
 
   /** 剥掉压缩包/文件夹外层多余的包裹目录：返回真正含内容的目录 */
   function stripWrapperDir(dir, maxDepth = 3) {
@@ -340,7 +319,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
           script: 'engine_diffsinger.py',
           timeoutMs: 60000,
           onDone: (code, r) => {
-            const data = (r && r.result && r.result.ok) ? r.result : { ok: false, missing: [], installed: [], error: (r && (r.err || r.out || '') || '').slice(-300) || ('引擎退出码 ' + code) };
+            const data = r?.result ? dependencyStatus(r.result) : { ok: false, missing: DS_PY_DEPS, installed: [], error: (r && (r.err || r.out || '') || '').slice(-300) || ('引擎退出码 ' + code) };
             _depsCache = { at: Date.now(), data };
             resolve(data);
           },
@@ -364,7 +343,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       const force = !!(opts && opts.force);
       const deps = enabledNow ? await checkDeps(force) : { ok: false, missing: DS_PY_DEPS, installed: [], skipped: true };
       const rt = readRuntime();
-      const vocoderInstalled = vocoders(dsRoot()).length > 0 || [...catalogFolders(vbRoot()).values()]
+      const vocoderInstalled = vocoders(dsRoot()).length > 0 || library.bankDirectories(vbRoot())
         .some(dir => !!modelFile(path.join(dir, 'dsvocoder'), 'vocoder.yaml'));
       let voicebanks = [];
       try {
@@ -420,16 +399,17 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       const before = await checkDeps(true);
       signal.throwIfAborted();
       if (!(before && before.ok)) {
-        const py = resolvePython();
+        const py = resolvePython('engine_diffsinger.py');
         // pip 源策略：用户下载源偏好「国内优先」时先用清华镜像，失败换官方；
         // 其余情况先官方源，失败换清华镜像。
         const mirrorFirst = (readSettings && readSettings().download_source) === 'cnb';
-        const pkgs = DS_PY_DEPS.filter(d => !(before.installed || []).includes(d));
+        const missing = packagesToInstall(before);
+        const pkgs = missing.length ? missing : allPackages;
         const runPip = (extraArgs) => new Promise((resolvePip) => {
-          const args = [...pipCommand(py), 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, ...(pkgs.length ? pkgs : DS_PY_DEPS)];
+          const args = [...pipCommand(py), 'install', '--no-input', '--disable-pip-version-check', ...extraArgs, ...pkgs];
           const child = spawn(py, args, {
             signal, windowsHide: true,
-            env: engineEnv({ PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }),
+            env: engineEnv({ PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }, undefined, py),
           });
           let outBuf = '';
           let lastSend = 0;
@@ -451,7 +431,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
           child.on('error', (e) => { if (!signal.aborted) resolvePip({ ok: false, error: String(e) }); });
           child.on('close', (code) => { outBuf += outDec.end() + errDec.end(); resolvePip({ ok: code === 0, code }); });
         });
-        send({ phase: 'deps', percent: 40, text: '正在安装推理依赖（onnxruntime / pyyaml）…', done: false });
+        send({ phase: 'deps', percent: 40, text: '正在安装推理依赖（' + pkgs.join(' / ') + '）…', done: false });
         let r = await runPip(mirrorFirst ? ['-i', 'https://pypi.tuna.tsinghua.edu.cn/simple'] : []);
         signal.throwIfAborted();
         if (!r.ok) {
@@ -461,12 +441,14 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
         }
         signal.throwIfAborted();
         if (!r.ok) {
-          throw new Error('推理依赖安装失败（pip 退出码 ' + r.code + '）。请检查网络或手动执行：pip install ' + DS_PY_DEPS.join(' '));
+          throw new Error('推理依赖安装失败（pip 退出码 ' + r.code + '）。请检查网络或手动执行：pip install ' + pkgs.join(' '));
         }
+        // A running session may have cached the failed optional pinyin import.
+        dropSession();
         const after = await checkDeps(true);
         signal.throwIfAborted();
         if (!(after && after.ok)) {
-          throw new Error('依赖安装后校验未通过：' + ((after && after.error) || '未知错误'));
+          throw new Error('依赖安装后校验未通过：' + (after?.error || after?.missing?.join(', ') || '未知错误'));
         }
       }
       send({ phase: 'deps', percent: 100, text: '推理依赖就绪', done: true, step: 'deps' });
@@ -555,13 +537,17 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       const isOudep = /\.oudep$/i.test(picked);
       let stage = null;
       let cleanupStage = false;
+      let archive = '';
 
       if (!isDir) {
         if (!/\.(zip|oudep)$/i.test(picked)) {
           return { ok: false, error: '不支持的文件类型：请选择 .zip / .oudep 声库包，或直接选择已解压的声库文件夹' };
         }
         const AdmZip = require('adm-zip');
-        const zip = new AdmZip(picked);
+        // Hash the same buffer AdmZip extracts, including renamed local ZIPs.
+        const bytes = await fs.promises.readFile(picked);
+        if (!isOudep) archive = await library.archiveRelease(bytes, VB_REGISTRY);
+        const zip = new AdmZip(bytes);
         const dlDir = path.join(Paths.tempDir(), 'diffsinger-dl');
         fs.mkdirSync(dlDir, { recursive: true });
         stage = path.join(dlDir, 'import-' + Date.now());
@@ -604,7 +590,9 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
         while (fs.existsSync(dest)) { dest = path.join(root, name + '_' + i++); }
 
         fs.mkdirSync(dest, { recursive: true });
+        library.writeReceipt(dest, 'import', archive);
         for (const n of fs.readdirSync(cfgDir)) {
+          if (n.toLowerCase() === library.receiptName) continue;
           const p = path.join(cfgDir, n);
           let st;
           try { st = fs.statSync(p); } catch (e) { continue; }
@@ -658,9 +646,9 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
   });
 
   /* ---------------- 公开声库下载 ---------------- */
-  ipcMain.handle('diffsinger:voicebankRegistry', () => {
+  ipcMain.handle('diffsinger:voicebankRegistry', async () => {
     try {
-      const dirs = catalogFolders(vbRoot());
+      const dirs = await catalogFolders(vbRoot());
       const list = VB_REGISTRY.map(it => {
         const state = packages.status(it, dirs.get(it.dirName), dsRoot());
         return {
@@ -684,9 +672,9 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
   });
   ipcMain.handle('diffsinger:cancelVoicebankDownload', (_evt,id) => installer.cancel(id));
 
-  ipcMain.handle('diffsinger:msCatalog', () => {
+  ipcMain.handle('diffsinger:msCatalog', async () => {
     try {
-      return { ...packages.catalogue(catalogFolders(vbRoot()),dsRoot()), dir:vbRoot() };
+      return { ...packages.catalogue(await catalogFolders(vbRoot()),dsRoot()), dir:vbRoot() };
     } catch (err) { return { ok:false,error:String(err.message || err) }; }
   });
   ipcMain.handle('diffsinger:msDownload', () => ({ ok: false, error: '旧版声库已停用' }));
@@ -832,12 +820,15 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
       resolve(r);
     };
     const failed = e => done({ ok: false, error: String(e.message || e) });
-    const deliver = r => deliverVoice(r, out, outPath, {
-      duration_ms: r.duration_ms, warnings: r.warnings || [],
-      engineVersion: r.engine_version || '', pipeline: r.pipeline || '',
-      device: r.device || null, range: r.range || null,
-      ...(r.phrase_stats ? { phraseStats: r.phrase_stats } : {}),
-    }).then(done, failed);
+    const deliver = r => {
+      if (r.vocoder_info) require('./log').write('INFO', 'DiffSinger vocoder', JSON.stringify(r.vocoder_info));
+      return deliverVoice(r, out, outPath, {
+        duration_ms: r.duration_ms, warnings: r.warnings || [],
+        engineVersion: r.engine_version || '', pipeline: r.pipeline || '',
+        device: r.device || null, range: r.range || null,
+        ...(r.phrase_stats ? { phraseStats: r.phrase_stats } : {}),
+      }).then(done, failed);
+    };
     try {
       const requestId = randomUUID();
       out = path.join(Paths.tempDir(), 'fufumidi', 'diffsinger_render_' + requestId + '.wav');
@@ -933,7 +924,7 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
   ipcMain.handle('voicebank:unified', () => {
     try {
       const root = vbRoot();
-      const list = [...new Set(catalogFolders(root).values())].map(dir => ({
+      const list = library.bankDirectories(root).map(dir => ({
         id:'diffsinger:' + path.basename(dir), name:path.basename(dir),
         kind:'diffsinger', dir, size:dirBytes(dir),
       }));

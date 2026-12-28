@@ -52,6 +52,11 @@ def _pypinyin():
     return _PINYIN_MODULE or None
 
 
+def pinyin_available() -> bool:
+    """Whether this engine process can actually load the Mandarin converter."""
+    return _pypinyin() is not None
+
+
 def is_hanzi(s: str) -> bool:
     """对应 `Pinyin.Instance.IsHanzi(string)`（见模块 docstring 的判据说明）。"""
     return bool(s) and len(s) == 1 and _HANZI_RE.match(s) is not None

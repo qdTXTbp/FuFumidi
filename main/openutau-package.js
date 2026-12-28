@@ -124,6 +124,7 @@ async function install(selected,choice,destination,summary) {
     const vocoder=inspectVocoder(path.join(stage,'dsvocoder'));
     if(!info.acoustic||!info.duration||!vocoder||!compatible(info.cfg,vocoder))throw Error(invalid);
     const models=summary(stage);
+    require('./diffsinger-library').writeReceipt(stage,'import');
     let name=selected.name;
     for(let i=2;fs.existsSync(path.join(destination,name));i++)name=selected.name+'_'+i;
     const dir=path.join(destination,name);

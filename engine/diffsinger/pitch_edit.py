@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set
 
 from . import RenderError
+from .voicebank import stage_tokens
 from .utils import (
     HEAD_FRAMES, TAIL_FRAMES, durations_ms_to_frames, fit_duration_sum,
     padded_phone_durations, padded_segments, padded_voiced_mask, sample_curve,
@@ -139,12 +140,7 @@ def load_rendered_pitch(singer, cfg: DsPitchConfig, phrase, notes: Sequence,
 
     # ---- linguistic（:126-181）
     segments = padded_segments(phrase.phones, frame_ms, HEAD_FRAMES, TAIL_FRAMES)
-    tokens = []
-    for sym, _, _ in segments:
-        if sym not in phoneme_tokens:
-            raise RenderError('音素 "%s" 不被音高模型支持（查 dspitch/%s）'
-                              % (sym, cfg.phonemes))
-        tokens.append(phoneme_tokens[sym])
+    tokens = stage_tokens(cfg, segments, phoneme_tokens)
     ph_dur = padded_phone_durations(phrase.phones, frame_ms, HEAD_FRAMES, TAIL_FRAMES)
     total_frames = int(sum(ph_dur))
     # ★ head/tail padding 与音素间隙是静音：模型在这些帧上吐的值**不能**变成曲线点

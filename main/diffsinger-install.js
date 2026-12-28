@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const packs = require('./diffsinger-packages');
+const { writeReceipt } = require('./diffsinger-library');
 const { safeExtractFile } = require('./zip-safe');
 
 function createInstaller({ vbRoot, dsRoot, tempDir, catalogFolders, downloadWithMirrors, detectVoicebankRoot, installVocoder, dirBytes }) {
@@ -62,7 +63,9 @@ function createInstaller({ vbRoot, dsRoot, tempDir, catalogFolders, downloadWith
     jobs.set(id, job);
     let owns = '';
     try {
-      const local = packs.status(item, catalogFolders(vbRoot()).get(item.dirName), dsRoot());
+      const folders = await catalogFolders(vbRoot());
+      check(job);
+      const local = packs.status(item, folders.get(item.dirName), dsRoot());
       if (local.installed) {
         send({ id, percent:100, done:true, phase:'done' });
         return { ok:true, existed:true, name:item.name, dir:local.dir };
@@ -114,6 +117,7 @@ function createInstaller({ vbRoot, dsRoot, tempDir, catalogFolders, downloadWith
           const root = vbRoot();
           let dest = path.join(root,item.dirName);
           for (let n=2;fs.existsSync(dest);n++) dest = path.join(root,item.dirName+'_'+n);
+          writeReceipt(source, 'download', item.sha256);
           await fs.promises.rename(source, dest);
           return dest;
         });

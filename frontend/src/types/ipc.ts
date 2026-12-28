@@ -534,8 +534,18 @@ export interface DiffsingerStatus {
   error?: string;
 }
 
+/** A complete voice can require a separate vocoder before it is usable. */
+interface DiffsingerReleaseState {
+  installedVoice: boolean;
+  installSource: 'download' | 'import' | 'legacy' | '';
+  dependencyOnly: boolean;
+  dependency: string;
+  needsRepair: boolean;
+  transferSize: number;
+}
+
 /** DiffSinger 公开声库条目（diffsinger:voicebankRegistry） */
-export interface DiffsingerVoicebankEntry {
+export interface DiffsingerVoicebankEntry extends DiffsingerReleaseState {
   id: string;
   name: string;
   author: string;
@@ -570,7 +580,9 @@ export interface DiffsingerVoicebankProgress {
 }
 
 /** ModelScope 声库目录条目（diffsinger:msCatalog） */
-export interface DiffsingerMsModel {
+export interface DiffsingerMsModel extends DiffsingerReleaseState {
+  registryId: string;
+  dir: string;
   name: string;
   work: string;
   workId: string;
@@ -611,6 +623,7 @@ export interface DiffsingerMsCatalog {
     total: number;
     available: number;
     placeholder: number;
+    installed: number;
     works: { id: string; label: string; source: string; models: number; categories: number }[];
   };
   works?: DiffsingerMsWork[];
