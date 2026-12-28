@@ -6,7 +6,7 @@ import { useSingerStore } from '../stores/singer';
 import { t } from '../core/i18n.js';
 import { protectWrite, useUpdateGuard } from '../core/updateGuard';
 import { insertStudioAudio } from '../core/studio_audio_insert.js';
-import { defaultSteps, dialogueBatch, languageOf, lineLimit, modelNames, referenceValid, selectionOf,
+import { defaultSteps, dialogueBatch, dialogueTrackName, languageOf, lineLimit, modelNames, referenceValid, selectionOf,
   splitDialogue, takeFor, textLimit, usesSteps } from '../core/dialogue.js';
 import Icon from '../components/Icon.vue';
 
@@ -18,6 +18,11 @@ const references=ref([]), reference=ref(''), prompt=ref(''), promptLanguage=ref(
 const speed=ref(1), steps=ref(4), seed=ref(0), gap=ref(250), consent=ref(false);
 const running=ref(false), canceling=ref(false), scanning=ref(false), picking=ref(false), saving=ref(false);
 const message=ref(''), current=ref(''), phase=ref(''), done=ref(0), total=ref(0), editor=ref();
+const progressText=computed(()=>{
+  if (canceling.value) return t('取消中');
+  if (phase.value==='confirming') return t('等待确认本机引擎');
+  return phase.value==='loading'?t('加载模型'):t('合成中');
+});
 const playing=ref(''), audioProgress=ref(0);
 let frame,player,objectURL,playTicket=0,request=0,alive=true,active=false,sequence=0,offProgress;
 const newRow=(text='',checked=true)=>({id:'r'+(++sequence),checked,text,take:null});
@@ -266,7 +271,8 @@ async function save(insert){
       if(!result?.ok)throw Error(result?.error||t('导出失败'));
       if(insert){
         if(!result.path||!result.durationMs)throw Error(t('读取文件失败'));
-        await insertStudioAudio(app,useSingerStore(),result);
+        const fileName=dialogueTrackName(t('台词'),selection.value.selected);
+        await insertStudioAudio(app,useSingerStore(),{...result,fileName});
         app.setView('arrange');
       }else app.toast(t('导出成功'),'ok');
     });
@@ -418,7 +424,7 @@ onBeforeUnmount(()=>{
                 @paste="paste($event,row)" @keydown.enter="enter($event,row)"
                 :placeholder="i===0?t('输入台词，或粘贴多行文本'):t('输入台词')" />
               <div class="meta">
-                <span v-if="current===row.id" class="live">{{t('合成中')}}</span>
+                <span v-if="current===row.id" class="live">{{progressText}}</span>
                 <span v-else-if="takeFor(row)" class="rendered">
                   <i></i>{{row.take.speaker}} · {{languages[row.take.language]}} · {{showTime(row.take.durationMs)}}
                 </span>
@@ -450,7 +456,7 @@ onBeforeUnmount(()=>{
           </div>
           <div class="line action">
             <template v-if="running">
-              <span role="status">{{canceling?t('取消中'):phase==='loading'?t('加载模型'):t('合成中')}} · {{done}} / {{total}}</span>
+              <span role="status">{{progressText}} · {{done}} / {{total}}</span>
               <progress :value="done" :max="total"></progress>
               <button class="btn sm" :disabled="canceling" @click="cancel" data-dlg-cancel><Icon name="stop" :size="13"/>{{t('取消')}}</button>
             </template>

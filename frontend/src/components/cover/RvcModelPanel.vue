@@ -113,12 +113,12 @@ async function showPublisher(row) {
 }
 async function start(item) {
   if (progress.value[item.id] || item.state !== 'missing') return;
-  if (item.researchOnly && !window.confirm(item.name + '\n' + t('仅供研究使用。确认已阅读并同意上游条款后下载。'))) return;
-  if (item.termsRequired && !await app.confirmDialog({
-    title:item.name,
-    msg:[item.credit, t(item.license), item.terms, '', t('已阅读上游条款，确认拥有所需授权并信任此来源的权重和检索索引。')].join('\n'),
-    okText:t('同意并下载'),
-  })) return;
+  if (item.researchOnly || item.termsRequired) {
+    const notes = [item.credit, t(item.license), item.terms, ''];
+    if (item.researchOnly) notes.push(t('仅供研究使用。确认已阅读并同意上游条款后下载。'));
+    if (item.termsRequired) notes.push(t('已阅读上游条款，确认拥有所需授权并信任此来源的权重和检索索引。'));
+    if (!await app.confirmDialog({title:item.name, msg:notes.join('\n'), okText:t('同意并下载')})) return;
+  }
   const id = item.id;
   if (progress.value[id]) return;
   progress.value[id] = { percent: 0 };

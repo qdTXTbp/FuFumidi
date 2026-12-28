@@ -1595,6 +1595,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     }
     const m = msstEntry(id);
     if (!m || !m.outName || !m.dest) return null;
+    // VR weights contain their own metadata. Never fetch the upstream YAML catalog for them.
+    if (!SepCommon.archNeedsConfig(m.arch)) return null;
     const entry = msstConfigIndex()[m.outName] || {};
     const want = entry.config || '';
     const modelDirAbs = path.join(modelsDir(), m.dest);

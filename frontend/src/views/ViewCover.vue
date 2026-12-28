@@ -268,7 +268,11 @@ function mixPreset(wet, doubling) {
 let off = null;
 
 const canRun = computed(() => authorized.value && !projectChanged.value && !draftBusy.value && !missingFiles.value.length && !!audio.value && !!currentSinger.value && !!currentSinger.value.ready && !!outdir.value && !!profile.value && !missingSeparator.value && !segmentError.value && !running.value);
+const needsRvcPackage = computed(() => /RVC 推理包|No module named ['"](?:transformers|faiss|parselmouth|tokenizers)/i.test(error.value));
 const errorText = computed(() => {
+  if (/RVC 推理环境未就绪|RVC 推理代码未就位/.test(error.value)) return t('翻唱的基础运行环境不完整，请检查自定义 Python 路径或修复应用安装。');
+  if (/PM 需要 parselmouth/.test(error.value)) return t('PM 音高算法不可用，请改用 RMVPE 或修复 RVC 推理包。');
+  if (needsRvcPackage.value) return t('翻唱依赖缺失或版本不兼容。请在设置的 GPU 页安装或修复 RVC 推理包。');
   if (/缺少 RMVPE 权重/.test(error.value)) return t('找不到 rmvpe.pt。请选择推理资源目录，或改用 PM 后重新生成。');
   if (/缺少 HuBERT 权重|未找到 HuBERT 配置/.test(error.value)) return t('未找到 HuBERT 配置，请重新选择包含 hubert_base 的推理资源目录');
   return [engineHint(issue.value), error.value].filter(Boolean).join(' · ');
@@ -1370,7 +1374,8 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
         <div v-if="errorText" class="cv-err" role="alert">
           {{ errorText }}
           <div class="cv-row" v-if="!running">
-            <button v-if="/hubert|rmvpe|contentvec/i.test(error)" class="btn sm"
+            <button v-if="needsRvcPackage" class="btn sm" @click="app.openGpuSettings()">{{ t('RVC 推理包设置') }}</button>
+            <button v-else-if="/hubert|rmvpe|contentvec/i.test(error)" class="btn sm"
               @click="chooseRvcAssets">{{ t('推理资源目录') }}</button>
             <template v-else-if="issue === 'MODEL_MISSING'">
               <button class="btn sm" @click="load()">{{ t('刷新模型列表') }}</button>

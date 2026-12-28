@@ -430,11 +430,12 @@ def do_rvc(voc, outdir, model_id, device='auto', log=print, resume=True, params=
                 'params': p, 'device': device,
                 'backend': _cover_backend(device),
                 'engine': [_file_sig(os.path.join(_HERE, f))
-                    for f in ('engine_rvc.py', 'rvc/adapter.py', 'rvc/audio_stream.py', 'rvc/resources.py',
+                    for f in ('engine_rvc.py', 'rvc/adapter.py', 'rvc/optional.py', 'rvc/audio_stream.py', 'rvc/resources.py',
                               'rvc/compat/configs/config.py', 'rvc/vendor/rvc/infer/rmvpe.py',
                               'rvc/vendor/rvc/infer/vc/pipeline.py', 'rvc/vendor/rvc/tools/cuda_graph.py')]})
     cached = _read_meta(meta)
     reusable = (resume and cached.get('sig') == sig and os.path.isfile(dry) and cached.get('wav') == _file_sig(dry)
+                and not cached.get('index_unavailable')
                 and cached.get('fallback') not in ('GPU_INIT', 'GPU_MEMORY', 'GPU_RUNTIME'))
     if job_cache is not None:
         from cover_segments import validate_render
@@ -465,7 +466,7 @@ def do_rvc(voc, outdir, model_id, device='auto', log=print, resume=True, params=
     _write_meta(meta, {'sig': sig, 'model': model_id, 'params': p, 'wav': digest,
                        'device': res.get('device'),
                        'requested_device': res.get('requested_device') or device,
-                       'fallback': res.get('fallback')})
+                       'fallback': res.get('fallback'), 'index_unavailable': res.get('index_unavailable', False)})
     return dry, res
 
 
@@ -526,7 +527,8 @@ def _run_rvc(voc, model_dir, dry, p, device, log):
         why = str(res.get('error') or ('进程退出码 %s' % proc.returncode))
         if tail:
             why += '｜' + tail[-1]
-        raise RuntimeError('变声失败：%s' % why[:400])
+        from rvc.optional import conversion_error
+        raise RuntimeError(conversion_error(why))
     for w in res.get('warnings') or []:
         log('  ⚠ ' + str(w))
     return res

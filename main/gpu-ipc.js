@@ -9,7 +9,9 @@
 const { StringDecoder } = require('node:string_decoder');
 const Paths = require('./paths');
 const { pipCommand } = require('./python-pip');
+const { hasRvcEncoder, rvcSupported, prepareRvcWheels, rvcPipArgs, rvcImportProbe } = require('./rvc-runtime');
 const Gpu = require('./gpu');
+const DownloadRegistry = require('./download-registry');
 const DS = require('./download-source');
 const { chooseGpuInstall, reusable, pipSources } = require('./gpu-track');
 // ★ 统一走 fast-download：多源测速 + Range 分段（8 段 × 4 并发）+ 断点续传 + 慢源自动轮换。
@@ -198,12 +200,13 @@ function registerGpuIpc({
   }
 
   // 取消进行中的 GPU 增强包安装/下载：杀掉 pip 进程树并中止下载流。
-  ipcMain.handle('gpu:cancelInstall', async () => {
+  function cancelInstall() {
     _gpuCanceled = true;
     try { if (_gpuDownloadCtl) _gpuDownloadCtl.abort(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     try { if (_gpuInstallProc && _gpuInstallProc.pid) _killProcTree(_gpuInstallProc.pid); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     return { ok: true };
-  });
+  }
+  ipcMain.handle('gpu:cancelInstall', cancelInstall);
 
   // Each probe starts a new interpreter with just the candidate package.
   // Only a successful device operation can change the preferred backend.
@@ -214,7 +217,9 @@ function registerGpuIpc({
       return { ok: false, kind, error: (KIND_LABEL[kind] || kind) + ' 需要 Python ' +
         (Gpu.packAbi(kind) || requiredPython(kind)) + '，当前为 ' + minor };
     }
-    if (kind === 'rvc') return { ok: true, kind, active: true };
+    if (kind === 'rvc') return hasRvcEncoder(gpuEnhanceSite(kind))
+      ? { ok: true, kind, active: true }
+      : { ok: false, kind, error: 'RVC 推理包缺少编码器依赖，请重新安装。' };
     if (adapter != null && (!Number.isInteger(adapter) || adapter < 0 || adapter > 63)) return { ok: false, error: '设备编号无效' };
     const verified = await verifyTorchBackend(kind, adapter);
     if (!verified.ok && (!verified.error || verified.error === 'backend unavailable')) {
@@ -251,8 +256,10 @@ function registerGpuIpc({
       Object.assign(out, Gpu.gpuPlan(out.currentPython));
       for (const k of GPU_KINDS) {
         out[k] = dirs.indexOf(k) >= 0;
-        if (dirs.indexOf(k) >= 0) out[k + 'Active'] = k === 'rvc' ? fitsPython(k, out.currentPython) : out.active === k;
+        if (dirs.indexOf(k) >= 0) out[k + 'Active'] = k === 'rvc'
+          ? fitsPython(k, out.currentPython) && hasRvcEncoder(gpuEnhanceSite(k)) : out.active === k;
       }
+      out.rvcSupported = rvcSupported(out.currentPython);
       // rocm 已安装但当前解释器不满足 → 需切到 3.12 才生效
       out.needsPython312 = dirs.indexOf('rocm') >= 0 && !fitsPython('rocm', currentPythonMinor());
       out.canPython312 = !!pythonForMinor('3.12');
@@ -265,7 +272,7 @@ function registerGpuIpc({
     if (!isGpuKind(k)) return { ok: false, error: '未知的增强包类型' };
     const dir = gpuEnhanceDir(k);
     const existed = fs.existsSync(dir);
-    try { await stopEngineWorker(); }
+    try { if (k !== 'rvc') await stopEngineWorker(); }
     catch (e) { return { ok: false, error: String(e.message || e) }; }
     if (existed) {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
@@ -341,6 +348,7 @@ function registerGpuIpc({
       const assets = rel.assets || [];
       const out = [];
       for (const kind of GPU_KINDS) {
+        if (kind === 'rvc') continue; // Only the hash-locked installer can fetch RVC code.
         const current = gpuAssetsFor(assets, kind);
         if (current.length) {
           const files = current.map(a => ({ name: a.name, url: a.browser_download_url, size: a.size, digest: a.digest }));
@@ -413,7 +421,7 @@ function registerGpuIpc({
         }
       }
       const k = String(detected || kind || '').toLowerCase();
-      if (!isGpuKind(k)) return { ok: false, error: '无法识别增强包类型，请选择 CUDA、ROCm、XPU 或 ONNX DirectML 包或分卷' };
+      if (!isGpuKind(k)) return { ok: false, error: '无法识别增强包类型，请选择 CUDA、ROCm、XPU、ONNX DirectML 或 RVC 包或分卷' };
       const block = prereqError(k);
       if (block) return { ok: false, kind: k, error: block, requiresPython: requiredPython(k) };
       if (!split && /^fufumidi-gpu-\w+-710\.zip$/i.test(path.basename(first)) && fs.existsSync(first + '.sha256')) {
@@ -433,7 +441,10 @@ function registerGpuIpc({
       await extractGpuZip(zipTmp, extractDir, null);
       const spSrc = path.join(extractDir, 'site-packages');
       if (!fs.existsSync(spSrc)) return { ok: false, error: '压缩包内缺少 site-packages 目录' };
-      await stopEngineWorker();
+      if (k === 'rvc' && !hasRvcEncoder(spSrc)) {
+        return { ok: false, kind: k, error: 'RVC 推理包缺少编码器依赖，请重新安装。' };
+      }
+      if (k !== 'rvc') await stopEngineWorker();
       const result = await installGpuSite(k, spSrc, { name: path.basename(first), source: 'local',
         requiresPython: requiredPython(k) }, probeForInstall(k), { consumeStage: true });
       return { ...result, split: localPaths.length > 1 || isSplitPackagePath(first) };
@@ -445,7 +456,7 @@ function registerGpuIpc({
 
   ipcMain.handle('gpu:packageUrl', async (_e, kind) => {
     try {
-      if (!isGpuKind(kind)) return { ok: false, error: '未知的增强包类型' };
+      if (!isGpuKind(kind) || kind === 'rvc') return { ok: false, error: '未知的增强包类型' };
       const rel = await findGpuRelease();
       const assets = ((rel && rel.assets) || []).filter(a => a.name && a.name.toLowerCase().includes('gpu-' + kind) && a.name.toLowerCase().endsWith('.zip'));
       if (!assets.length) return { ok: false, error: '未找到 GPU 增强包资产：fufumidi-gpu-' + kind + '.zip' };
@@ -457,7 +468,7 @@ function registerGpuIpc({
   handleChange('gpu:downloadPackage', async (evt, opts) => {
     if (!opts || (!opts.url && !(opts.files && opts.files.length))) return { ok: false, error: 'empty url' };
     const kind = String(opts.kind || inferGpuKind(opts.name || (opts.files && opts.files[0] && (opts.files[0].name || opts.files[0].url)) || opts.url) || '').toLowerCase();
-    if (!isGpuKind(kind)) return { ok: false, error: '无法识别增强包类型' };
+    if (!isGpuKind(kind) || kind === 'rvc') return { ok: false, error: '无法识别增强包类型' };
     // 前置条件（如 ROCm 需 Python 3.12）：先拦下来，别让用户白下 1.9GB
     const block = prereqError(kind);
     if (block) return { ok: false, kind, error: block, requiresPython: requiredPython(kind) };
@@ -829,15 +840,28 @@ function registerGpuIpc({
   }
 
   handleChange('gpu:installAuto', async (evt, requested) => {
+    if (requested !== 'rvc') return installAuto(evt, requested);
+    return DownloadRegistry.run({ domain: 'runtime', key: 'rvc', title: 'RVC 推理包',
+      onCancel: cancelInstall }, task => installAuto(evt, requested, task));
+  });
+
+  async function installAuto(evt, requested, task) {
     let stage;
     const win = BrowserWindow.fromWebContents(evt.sender);
-    const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('gpu:progress', p); };
+    const rvc = requested === 'rvc';
+    const send = p => {
+      task?.progress(p);
+      if (win && !win.isDestroyed()) win.webContents.send('gpu:progress',
+        rvc ? { ...p, kind: 'rvc' } : p);
+    };
     _gpuCanceled = false;   // 新一轮安装：清除上次的取消标记
     try {
-      const py = resolvePython();
+      if (rvc && !rvcSupported(currentPythonMinor())) {
+        return { ok: false, kind: 'rvc', error: 'RVC 推理包需要 Windows x64 和 Python 3.12。' };
+      }
+      const py = resolvePython(rvc ? 'engine_rvc.py' : 'music2midi.py');
       const code = 'from engine_gpu import detect; import json; print(\'###RESULT \' + json.dumps(detect()))';
-      const rr = await runEngineInline(code, null);
-      const d = parsePyJson(rr.out) || {};
+      const d = rvc ? {} : parsePyJson((await runEngineInline(code, null)).out) || {};
       const gpuDetect = {
         vendor: d.vendor || null,
         name: d.name || '',
@@ -850,13 +874,20 @@ function registerGpuIpc({
       if (selection.error) return { ok: false, error: selection.error, gpu: gpuDetect };
       const { kind, track } = selection;
       gpuDetect.track = track;
-      if (installedGpuKinds().includes(kind) && fitsPython(kind, currentPythonMinor()) && reusable(selection, readGpuManifest(kind))) {
+      if (!rvc && installedGpuKinds().includes(kind) && fitsPython(kind, currentPythonMinor()) && reusable(selection, readGpuManifest(kind))) {
         const result = await validatePack(kind);
         if (result.ok || kind !== 'cuda' || _gpuCanceled) return { ...result, already: result.ok };
       }
-      const reqPath = path.join(engineDir(), 'requirements-gpu-' + selection.requirements + '.txt');
-      if (kind !== 'dml' && !fs.existsSync(reqPath)) return { ok: false, error: 'GPU requirement file missing: ' + reqPath, kind, gpu: gpuDetect };
       stage = fs.mkdtempSync(path.join(Paths.tempDir(), 'gpu-'));
+      let reqPath;
+      if (rvc) {
+        _gpuDownloadCtl = task.ctrl;
+        reqPath = await prepareRvcWheels({ stage, cache: Paths.pipCacheDir(), ctrl: task.ctrl, send,
+          preference: DS.currentSource(), downloader: createFastDownload({ net, fs, path }) });
+      } else {
+        reqPath = path.join(engineDir(), 'requirements-gpu-' + selection.requirements + '.txt');
+        if (kind !== 'dml' && !fs.existsSync(reqPath)) return { ok: false, error: 'GPU requirement file missing: ' + reqPath, kind, gpu: gpuDetect };
+      }
       let targetSite;
       const sourceSets = kind === 'cuda' ? pipSources(CUDA_PIP_SOURCES, track, DS.currentSource()) : [{
         torch: kind === 'xpu' ? 'https://download.pytorch.org/whl/xpu' : '',
@@ -868,22 +899,24 @@ function registerGpuIpc({
         if (_gpuCanceled) break;
         // Never combine partial wheels left by different mirrors.
         targetSite = path.join(stage, String(i), 'site-packages');
-        send({ percent: 1, text: '正在安装 ' + KIND_LABEL[kind] + '（' + (track ? track + ' · ' : '') + src.label + '）…', installing: true });
+        if (rvc) send({ phase: 'unpack', percent: 82, text: '正在解压 RVC 依赖', installing: true });
+        else send({ percent: 1, text: '正在安装 ' + KIND_LABEL[kind] + '（' + (track ? track + ' · ' : '') + src.label + '）…', installing: true });
         // --retries/--timeout：网络抖动自动重试；--cache-dir：已下载 wheel 复用，失败后续传
         const pipCache = Paths.pipCacheDir();
-        // The embedded runtime already owns numpy, scipy and transformers. Only
-        // deploy pinned inference binaries and their package-specific runtimes.
-        const pins = kind === 'dml' ? ['onnxruntime-directml==1.24.4']
+        // Keep the RVC hash-locked requirements intact. Other packs use
+        // direct version pins and a backend-specific index.
+        const pins = rvc ? [] : kind === 'dml' ? ['onnxruntime-directml==1.24.4']
           : fs.readFileSync(reqPath, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(s => /^[\w-]+==[\w.+-]+$/.test(s));
-        if (!pins.length) throw new Error('缺少增强包版本清单');
-        const args = [...pipCommand(py), 'install', '--target', targetSite,
+        if (!rvc && !pins.length) throw new Error('缺少增强包版本清单');
+        const args = rvc ? ['-I', '-B', ...pipCommand(py), ...rvcPipArgs(reqPath, targetSite)]
+          : [...pipCommand(py), 'install', '--target', targetSite,
                       '--no-deps', '--no-compile', '--only-binary=:all:', ...pins,
                       '--no-input', '--disable-pip-version-check',
                       '--retries', '5', '--timeout', '60', '--cache-dir', pipCache];
         if (src.torch) { args.push('-i', src.torch, '--extra-index-url', src.pypi); }
-        else if (src.pypi) { args.push('-i', src.pypi); }
+        else if (src.pypi && !rvc) { args.push('-i', src.pypi); }
         result = await new Promise((res) => {
-          const c = spawn(py, args, { env: engineEnv(undefined, null), windowsHide: true });
+          const c = spawn(py, args, { env: engineEnv(undefined, null, py), windowsHide: true });
           _gpuInstallProc = c;   // 供 gpu:cancelInstall 杀掉进程树
           let out = '', err = '';
           const outDec = new StringDecoder('utf8');
@@ -891,6 +924,7 @@ function registerGpuIpc({
           let lastLine = '', lastTick = 0, warnedForeign = false;
           const push = (s) => {
             out += s;
+            if (rvc) return; // Local pip lines include the full staging path.
             // pip 的下载进度是同一行用 \r 反复刷新：\r 和 \n 都要当分隔符，
             // 否则进度行永远被后一条覆盖，日志面板只剩开头那句 "Downloading ... (2862.6 MB)"，
             // 用户看到的就是「日志没有内容、进度不动」（2026-11-29 的反馈截图正是如此）。
@@ -928,27 +962,44 @@ function registerGpuIpc({
         });
         if (_gpuCanceled) break;
         if (result.code === 0) break;
-        send({ percent: -1, text: '源「' + src.label + '」安装失败，切换下一镜像…', installing: true });
+        if (i + 1 < sourceSets.length) send({ percent: -1, text: '源「' + src.label + '」安装失败，切换下一镜像…', installing: true });
       }
       // 用户取消：清理半装的 targetSite，避免残留损坏的 site-packages 被 PYTHONPATH 加载
       if (_gpuCanceled) {
-        send({ percent: 0, text: '已取消安装', done: true });
+        if (!rvc) send({ percent: 0, text: '已取消安装', done: true });
         return { ok: false, canceled: true, kind, error: '已取消安装' };
       }
       if (result.code === 0) {
-        send({ percent: 90, text: '正在验证 ' + KIND_LABEL[kind] + '…', installing: true });
-        await stopEngineWorker();
+        send({ phase: 'verify', percent: 90, text: '正在验证 ' + KIND_LABEL[kind] + '…', installing: true });
+        if (rvc) {
+          if (!hasRvcEncoder(targetSite)) throw new Error('RVC 推理包缺少编码器依赖，请重新安装。');
+          const probe = await runEngineInline(rvcImportProbe, null, targetSite, task.ctrl.signal);
+          if (_gpuCanceled) return { ok: false, canceled: true, kind, error: '已取消安装' };
+          if (!probe.ok || !probe.out?.includes('RVC_IMPORT_OK')) {
+            require('./log').write('WARN', 'RVC import', String(probe.error || probe.out || '').slice(-500));
+            return { ok: false, kind, error: 'RVC 推理包验证失败，请检查运行时或导入完整的离线包。' };
+          }
+        }
+        if (!rvc) await stopEngineWorker();
         const checked = await installGpuSite(kind, targetSite, { source: 'auto', track, requiresPython: requiredPython(kind) },
-          probeForInstall(kind), { consumeStage: true });
-        if (checked.ok) send({ percent: 100, done: true });
+          probeForInstall(kind), { consumeStage: true, signal: task?.ctrl.signal });
+        if (checked.ok && !rvc) send({ percent: 100, done: true });
         return checked;
       }
+      if (rvc) {
+        require('./log').write('WARN', 'RVC pip', String(result.err || result.out || '').slice(-500));
+        return { ok: false, kind, error: 'RVC 依赖安装失败，请检查磁盘空间和 Python 运行环境。' };
+      }
       return { ok: false, kind, error: KIND_LABEL[kind] + ' ' + (result.err || result.out || '安装失败').slice(-300), gpu: gpuDetect };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    } catch (e) {
+      if (_gpuCanceled) return { ok: false, canceled: true, error: '已取消安装' };
+      return { ok: false, error: String((e && e.message) || e) };
+    }
     finally {
+      if (rvc) _gpuDownloadCtl = null;
       if (stage) await fs.promises.rm(stage, { recursive: true, force: true }).catch(() => {});
     }
-  });
+  }
 }
 
 module.exports = { registerGpuIpc, gpuAssetsFor, verifyDownloaded };

@@ -229,15 +229,16 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
       params["arch"]         架构名（用于推导 model_type）
       params["output_dir"]   输出目录（等同 out_dir）
     """
-    from pymss.separator import MSSeparator
-    from pymss.audio_io import load_audio, save_audio
+    try:
+        from pymss.separator import MSSeparator
+        from pymss.audio_io import load_audio, save_audio
+    except ModuleNotFoundError as exc:
+        # Keep the original missing submodule for the dependency hint and log.
+        raise RuntimeError(
+            f"音频处理缺少依赖。请在「资源管理 → 模型运行时」检查依赖。{exc}"
+        ) from exc
 
     params = params or {}
-    if not available():
-        raise RuntimeError(
-            "未检测到 pymss（MSST 分离引擎）。\n内置的音频分离引擎未加载，请重新安装 AudioMuse。"
-        )
-
     model_path = params.get("model_path") or ""
     config_path = params.get("config_path") or None
     arch = params.get("arch") or ""
@@ -397,6 +398,12 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
         # pymss normalizes by the standard deviation of the mono downmix.
         # Silence and anti-phase stereo both make this divisor zero.
         import numpy as np
+        source_frames = mix.shape[-1]
+        if model_type == "vr" and source_frames:
+            # VR's inverse STFT returns only whole hops. Pad the input, not
+            # the output, so a final partial hop still contains real audio.
+            # 2048 samples cover the longest bundled hop (1412 at 44.1 kHz).
+            mix = np.pad(mix, [(0, 0)] * (mix.ndim - 1) + [(0, 2048)])
         if normalize and model_type != "vr":
             mono = mix.mean(axis=0) if mix.ndim == 2 else mix
             if float(np.std(mono)) < 1e-8:
@@ -432,6 +439,9 @@ def separate(audio_path, out_dir, params=None, log_cb=None, progress_cb=None):
                 pass
             raise
 
+        if model_type == "vr":
+            mix = mix[..., :source_frames]
+            results = {name: wave[:source_frames] for name, wave in results.items()}
         if normalize and model_type != "vr" and stem_plan:
             # Each pymss stem is denormalized with the full input DC offset.
             # Share it once across tracks rather than summing it four times.

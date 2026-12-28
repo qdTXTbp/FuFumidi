@@ -34,7 +34,7 @@ export interface FormatBridge {
 
 export type EngineMode = 'universal' | 'piano' | 'separate';
 export type PerfMode = 'quality' | 'balanced' | 'fast';
-export type GpuKind = 'cuda' | 'rocm' | 'xpu' | 'dml';
+export type GpuKind = 'cuda' | 'rocm' | 'xpu' | 'dml' | 'rvc';
 
 export interface ConvertRequest {
   /** MuScriptor 乐器组约束：'auto' 或不约束为空；否则是组名列表（如 'voice,drums'，硬约束） */
@@ -223,6 +223,9 @@ export interface GpuPackage {
 
 export interface GpuStatusResult {
   ok: boolean;
+  rvc?: boolean;
+  rvcActive?: boolean;
+  rvcSupported?: boolean;
   directml?: boolean;
   cuda?: boolean;
   rocm?: boolean;
@@ -1476,7 +1479,7 @@ export interface FuBridge {
     ok:boolean; path:string; fileName:string; durationMs:number
   }>>;
   dialogueDrop(keys:string[]): Promise<DialogueResult<{ok:boolean}>>;
-  onDialogueProgress(cb:(payload:{phase:'loading'|'running'|'ready'; index:number; total:number; item?:DialogueAudio})=>void):()=>void;
+  onDialogueProgress(cb:(payload:{phase:'confirming'|'loading'|'running'|'ready'; index:number; total:number; item?:DialogueAudio})=>void):()=>void;
   gptReveal(key: string): Promise<boolean>;
   gptExport(version: string): Promise<{ ok:boolean; canceled?:boolean; error?:string }>;
   modelList(): Promise<any[]>;

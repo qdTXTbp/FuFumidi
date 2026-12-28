@@ -67,7 +67,7 @@ const { registerWallpaperIpc } = require('./main/wallpaper');
 const { registerWallpaperEngineIpc } = require('./main/wallpaper-engine');
 const { registerUtauIpc } = require('./main/utau');
 const { registerDiffsingerIpc } = require('./main/diffsinger');
-const { developmentVoicePython } = require('./main/diffsinger-runtime');
+const { developmentPython } = require('./main/development-python');
 const { registerCoverIpc } = require('./main/cover');
 const { registerAiIpc } = require('./main/ai-generate');
 const aiCredentials = require('./main/ai-credentials').createAiCredentials(app, require('electron').safeStorage);
@@ -266,7 +266,7 @@ if (!gotLock) {
     // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录 —— 必须在翻唱之前，
     // 因为翻唱的音色下拉要读它。
     registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv: coverEngineEnv, sha256File });
-    require('./main/gpt-voices').register({ ipcMain, app, shell, dialog, modelsDir, sha256File, engineDir, paths: Paths });
+    require('./main/gpt-voices').register({ ipcMain, app, shell, dialog, BrowserWindow, modelsDir, sha256File, engineDir, paths: Paths });
     // 翻唱工作流（一首歌 → 分离 → 变声 → 混音 → 成品）：引擎是 engine_cover.py，
     // 变声这一步走 engine_rvc.py（导入的 RVC 模型）。
     registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv: coverEngineEnv, readSettings, modelsService: ModelsService });
@@ -571,7 +571,7 @@ function pythonForMinor(minor) {
 /** 当前实际会用的引擎 Python 次版本（供 GPU 增强包判断能否加载） */
 function currentPythonMinor() {
   try {
-    const exe = resolvePython();
+    const exe = resolvePython('music2midi.py');
     return pythonMinorOfDir(path.dirname(exe)) || '3.12';
   } catch (_) { return '3.12'; }
 }
@@ -588,8 +588,8 @@ function resolvePython(script) {
   const b = bundledPython();
   if (b) { ensureRuntimeDlls(b); return b; }                                   // 内置运行时其次
   if (process.env.FUFUMIDI_PYTHON && fs.existsSync(process.env.FUFUMIDI_PYTHON)) return process.env.FUFUMIDI_PYTHON;
-  const voicePython = developmentVoicePython(__dirname, script, app.isPackaged, process.platform);
-  if (voicePython) return voicePython;
+  const local = developmentPython(__dirname, script, app.isPackaged, process.platform);
+  if (local) return local;
   if (process.platform === 'win32') {
     // 开发机已知的完整环境（含 torch/demucs，供钢琴/人声分离模式）
     if (fs.existsSync('D:/manga-image-translator/Miniconda3/python.exe')) return 'D:/manga-image-translator/Miniconda3/python.exe';
@@ -782,8 +782,10 @@ function engineEnv(extra, gpuCandidate, executable) {
 }
 
 function coverEngineEnv(extra) {
-  const env = engineEnv(extra);
-  if (installedGpuKinds().includes('rvc') && fitsPython('rvc', currentPythonMinor())) {
+  const py = resolvePython('engine_cover.py');
+  const env = engineEnv(extra, undefined, py);
+  const minor = pythonMinorOfDir(path.dirname(py)) || currentPythonMinor();
+  if (installedGpuKinds().includes('rvc') && fitsPython('rvc', minor)) {
     env.FUFUMIDI_RVC_SITE = gpuEnhanceView('rvc');
     env.FUFUMIDI_RVC_PACK = path.join(gpuEnhanceDir('rvc'), 'assets');
   }

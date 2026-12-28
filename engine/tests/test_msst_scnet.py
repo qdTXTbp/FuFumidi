@@ -20,6 +20,47 @@ import engine_msst as msst
 NAMES = ["drums", "bass", "other", "vocals"]
 
 
+def test_missing_separation_package_points_to_the_runtime_panel(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "pymss", None)
+    monkeypatch.delitem(sys.modules, "pymss.separator", raising=False)
+    with pytest.raises(RuntimeError, match="资源管理 → 模型运行时") as error:
+        msst.separate("not-opened.wav", str(tmp_path), {"arch": "UVR-VR"})
+    assert isinstance(error.value.__cause__, ModuleNotFoundError)
+    assert "pymss" in str(error.value)
+
+
+@pytest.mark.parametrize("shape", [(697,), (2, 1721), (2, 2048)])
+def test_vr_preserves_the_final_partial_hop(monkeypatch, tmp_path, shape):
+    source = np.zeros(shape, dtype=np.float32)
+    source[..., -1] = 0.75
+    model = tmp_path / "vr.pth"
+    model.touch()
+    outputs = {}
+
+    class Separator:
+        def __init__(self, **kwargs):
+            self.config = SimpleNamespace(training=SimpleNamespace(instruments=["Noise", "No Noise"]))
+
+        def separate(self, mix, **kwargs):
+            # Model the full-hop truncation at the inverse transform.
+            signal = mix[..., :mix.shape[-1] // 1024 * 1024].T
+            return {"Noise": signal * 0, "No Noise": signal}
+
+    def save(path, audio, *_args):
+        outputs[Path(path).name] = audio
+
+    monkeypatch.setitem(sys.modules, "pymss", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "pymss.separator", SimpleNamespace(MSSeparator=Separator))
+    monkeypatch.setitem(sys.modules, "pymss.audio_io", SimpleNamespace(
+        load_audio=lambda *_a, **_k: (source, 44100), save_audio=save))
+    monkeypatch.setattr(msst, "_install_progress", lambda *_: None)
+    import engine_gpu
+    monkeypatch.setattr(engine_gpu, "torch_device", lambda: "cpu")
+    msst.separate("end.wav", str(tmp_path), dict(arch="UVR-VR", model_path=str(model)))
+    np.testing.assert_array_equal(outputs["end_No Noise.wav"], source.T)
+    assert outputs["end_Noise.wav"].shape == source.T.shape
+
+
 def test_backing_is_a_sum_not_the_first_non_vocal_sample():
     selected, plan = msst._stem_plan(NAMES, ["Vocals", "Instrumental", "bass"])
     assert selected == NAMES

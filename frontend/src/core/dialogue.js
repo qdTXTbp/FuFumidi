@@ -58,6 +58,14 @@ export function takeFor(row) {
   return row.take?.text===row.text.trim() ? row.take : null;
 }
 
+// Never use the generated cache filename as a project or track title.
+export function dialogueTrackName(label, selected) {
+  const preview = (selected[0]?.text || '').replace(/[\\/:*?"<>|\u0000-\u001f]+/gu,' ')
+    .replace(/\s+/gu,' ').trim().replace(/[。，、.！!?？…\s]+$/u,'');
+  const chars=Array.from(preview);
+  return (chars.length ? label+' · '+chars.slice(0,16).join('')+(chars.length>16?'…':'') : label)+'.wav';
+}
+
 export function selectionOf(rows,gapMs) {
   const selected=rows.filter(row=>row.checked && row.text.trim());
   const ready=selected.map(takeFor).filter(Boolean);

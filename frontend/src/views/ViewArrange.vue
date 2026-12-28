@@ -13,6 +13,7 @@ import Icon from '../components/Icon.vue';
 import ArrangeVoices from '../components/ArrangeVoices.vue';
 const showVoices = ref(false);
 import { useAppStore } from '../stores/app';
+import { useSingerStore } from '../stores/singer';
 import { t } from '../core/i18n.js';
 import { arrangedMidiTracks, independentClipTracks } from '../core/arrange_midi.js';
 import { buildChannelState, encodeMidi, midiSongOptions } from '../core/midi.js';
@@ -38,7 +39,7 @@ import { rememberEdit, reflectEdit } from '../core/studio_history.js';
 import StudioParts from '../components/arrange/StudioParts.vue';
 import SampleWorkbench from '../components/arrange/SampleWorkbench.vue';
 const showSampler = ref(false);
-const app = useAppStore();
+const app = useAppStore(), singer = useSingerStore();
 const song = computed(() => (app.currentSong && app.currentSong.song) || null);
 const wrap = ref(null);
 const cv = ref(null);
@@ -409,6 +410,8 @@ const playTick = computed(() => {
   try { return Math.round(s.secToTick(referencePosition.value ?? app.curSec ?? 0)); } catch (e) { return 0; }
 });
 const clipCount = computed(() => state.value.clips.length);
+const audioCount = computed(() => singer.studio?.song === song.value
+  ? singer.tracks.filter(tr => tr.kind === 'audio' && tr.audio?.path).length : 0);
 const markerCount = computed(() => state.value.markers.length);
 const regionCount = computed(() => state.value.regions.length);
 
@@ -1269,7 +1272,7 @@ onBeforeUnmount(() => {
     </div>
     <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
     <footer class="arr-foot" v-if="song&&step==='arrange'">
-      <span class="arr-stat">{{clipCount}} {{t('片段')}} · {{markerCount}} {{t('标记')}} · {{regionCount}} {{t('区间')}}</span>
+      <span class="arr-stat"><template v-if="audioCount">{{audioCount}} {{t('音频轨')}} · MIDI </template>{{clipCount}} {{t('片段')}} · {{markerCount}} {{t('标记')}} · {{regionCount}} {{t('区间')}}</span>
       <input type="range" class="arr-pan" min="0" :max="maxScroll" step="any" :disabled="!maxScroll" :value="scrollX"
              :style="{'--thumb':Math.min(100,100*visibleTicks/Math.max(1,totalTicks))+'%'}"
              :aria-label="t('编排时间线')" @input="scrollX=$event.target.valueAsNumber">

@@ -7,7 +7,7 @@ import { useCreationStore } from '../stores/creation.js';
 import { cacheFeedback, readSource } from '../core/creation/repository.js';
 import { ensureAudio } from '../audio.js';
 import { takeConversion } from '../core/format-handoff.js';
-import { engineHint, executionLabel, executionRequestedLabel } from '../core/engineHint.js';
+import { engineHint, executionLabel, executionRequestedLabel, missingPythonModule } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
 import { themeColor } from '../core/palette.js';
 // 转录视图：音频 → MIDI（本地 Python 引擎，桌面端通过 fuBridge 桥接）
@@ -374,6 +374,7 @@ const sepDur = ref(0);                // 待分离音频时长(s)
 const sepBusy = ref(false);
 const sepProgress = ref(0);
 const sepStage = ref('');
+const sepMissingModule = ref('');
 const sepStartAt = ref(0);
 const sepOutputs = ref([]);
 const sepOutDir = ref('');
@@ -467,13 +468,19 @@ function toggleStem(s) { const i = msStems.value.indexOf(s); if (i >= 0) msStems
 function allStems() { msStems.value = msStemOptions.value.slice(); }
 function logSep(txt, isErr) { sepLogs.value.push({ txt, isErr: !!isErr }); if (sepLogs.value.length > 200) sepLogs.value.splice(0, sepLogs.value.length - 200); }
 async function pickSepFile() {
+  if (sepBusy.value) return;
   if (bridge?.pickAudio) { const p = await bridge.pickAudio(); if (p) selectSeparateFile(p); }
   else toast(t('请使用桌面版 FuFumidi 选择音频'), 'warn');
+}
+function resetSeparateResult() {
+  sepProgress.value = 0; sepLogs.value = []; sepOutputs.value = [];
+  sepOutDir.value = ''; sepStage.value = ''; sepMissingModule.value = '';
 }
 function selectSeparateFile(p) {
   if (sepBusy.value || !p) return;
   stopSourceAudio();
-  sepOutputs.value = []; sepOutDir.value = ''; sepFile.value = p; sepDur.value = 0; stemCue.value=0;
+  resetSeparateResult();
+  sepFile.value = p; sepDur.value = 0; stemCue.value = 0;
   decodeSepDur(p);
   nextTick(() => previewWave(p));
 }
@@ -517,12 +524,22 @@ function sepEstSec() {
   if (msTta.value) rtf *= 3;
   return sepDur.value * rtf;
 }
+function showSeparateError(msg, issue) {
+  sepMissingModule.value = missingPythonModule(msg);
+  const hint = sepMissingModule.value
+    ? t('缺少依赖') + ' · ' + sepMissingModule.value
+    : engineHint(issue);
+  sepStage.value = hint || t('失败');
+  logSep(msg, true);
+  toast(hint || msg, 'warn');
+}
 async function runSeparate() {
   if (!isDesktop || !bridge.separateAudio) { toast(t('请使用桌面版 FuFumidi 进行分离'), 'warn'); return; }
   if (!sepFile.value) { toast(t('请先选择要分离的音频'), 'warn'); return; }
   if (!currentSep.value || !currentSep.value.exists) { toast(t('请先选择/下载处理模型'), 'warn'); return; }
   if (msChunk.value < 44100) { toast(t('分块大小 chunk_size 至少 44100'), 'warn'); return; }
-  sepBusy.value = true; sepCanceled.value = false; sepProgress.value = 0; sepLogs.value = []; sepOutputs.value = []; sepOutDir.value = ''; sepStage.value = '';
+  resetSeparateResult();
+  sepBusy.value = true; sepCanceled.value = false;
   sepStartAt.value = Date.now(); sepJobId.value++;
   const stems = msStems.value.length ? msStems.value.slice() : null;
   const cfg = { id: 'sep' + sepJobId.value, audio: sepFile.value, sep_model: sepModel.value,
@@ -538,11 +555,11 @@ async function runSeparate() {
       sepStage.value = t('已取消'); toast(t('已取消分离'), 'ok');
     } else {
       const msg = (res && res.error) || t('分离失败');
-      sepStage.value = engineHint(res?.issue) || t('失败'); logSep(msg, true); toast(engineHint(res?.issue) || msg, 'warn');
+      showSeparateError(msg, res?.issue);
     }
   } catch (e) {
     if (sepCanceled.value) { sepStage.value = t('已取消'); toast(t('已取消分离'), 'ok'); return; }
-    const msg = (e && e.message) || String(e); sepStage.value = t('失败'); logSep(msg, true); toast(t('分离失败：') + msg, 'warn');
+    showSeparateError((e && e.message) || String(e), e?.issue);
   }
   finally { sepBusy.value = false; }
 }
@@ -1683,6 +1700,12 @@ async function restoreModelDefault() {
   toast(t('已恢复该模型默认预设'));
 }
 
+// With out-in transitions the old picker remains mounted during the fade.
+// Retire its mouse, keyboard and drop targets before the new mode is usable.
+const modePanelTransition = {
+  onBeforeLeave(panel) { panel.inert = true; },
+  onBeforeEnter(panel) { panel.inert = false; },
+};
 function onModeChange(m) {
   // 切模式后交给 watch：新模式的模型默认预设会自动套上
   //（旧版是查一张"模式 → 预设名"的表，现在那张表已经删了 —— 预设按模型归属）
@@ -2339,11 +2362,11 @@ onMounted(() => {
     offModelProg = bridge.onModelProgress(recordProgress);
   }
   if (bridge && bridge.onSeparateLog) {
-    offSeparate = bridge.onSeparateLog(p => { if (p && p.id === 'sep' + sepJobId.value && p.line) logSep(p.line); });
+    offSeparate = bridge.onSeparateLog(p => { if (sepBusy.value && p && p.id === 'sep' + sepJobId.value && p.line) logSep(p.line); });
   }
   if (bridge && bridge.onSeparateProgress) {
     offSepProg = bridge.onSeparateProgress(p => {
-      if (!p || p.id !== 'sep' + sepJobId.value || p.percent == null) return;
+      if (!sepBusy.value || !p || p.id !== 'sep' + sepJobId.value || p.percent == null) return;
       const pct = Math.round(p.percent);
       sepProgress.value = Math.max(sepProgress.value, Math.min(100, pct));
       const el = (Date.now() - sepStartAt.value) / 1000;
@@ -2411,9 +2434,9 @@ onBeforeUnmount(() => {
       </div>
     <div class="tr-layout">
     <aside class="tr-inputs">
-    <Transition name="trSwap" mode="out-in" @after-enter="refreshSourceWave">
+    <Transition name="trSwap" mode="out-in" v-bind="modePanelTransition" @after-enter="refreshSourceWave">
     <div v-if="mode === 'separate'" class="card tr-drop-card">
-        <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop" role="button" tabindex="0"
+        <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop" role="button" :aria-disabled="sepBusy" :tabindex="sepBusy ? -1 : 0"
           @dragover.prevent="dropOver=true" @dragleave="dropOver=false" @drop.prevent="onDrop"
           @click="pickSepFile" @keydown.enter.self.prevent="pickSepFile" @keydown.space.self.prevent="pickSepFile">
         <div class="td-ic"><Icon name="transcribe" :size="26" /></div>
@@ -2542,7 +2565,7 @@ onBeforeUnmount(() => {
     <div class="card tr-card tr-settings">
       <!-- ★ 切换动画：只包"随模式变化"的内容（引擎模式三张选择卡本身不动）
            方向感：往后切（通用→钢琴→音频）从右进、往回切从左进，比单纯淡入淡出"有说法" -->
-      <Transition :name="swapDir === 'fwd' ? 'trSwapFwd' : 'trSwapBack'" mode="out-in" @after-leave="onSwapLeft">
+      <Transition :name="swapDir === 'fwd' ? 'trSwapFwd' : 'trSwapBack'" mode="out-in" v-bind="modePanelTransition" @after-leave="onSwapLeft">
       <div :key="mode" class="tr-mode-body">
 
       <!-- 通用子模型：Basic Pitch（兜底）/ MuScriptor（可选，三档规格） -->
@@ -3003,10 +3026,13 @@ onBeforeUnmount(() => {
         <div v-if="sepBusy" class="row" style="gap:var(--sp-2);margin-top:8px">
           <button class="btn ghost" style="flex:1;justify-content:center" @click="cancelSeparate"><Icon name="stop" :size="14" /> {{ t('取消分离') }}</button>
         </div>
-        <div v-if="sepBusy || sepStage" class="tr-progress" style="margin-top:8px">
+        <div v-if="sepBusy || (sepStage && !sepMissingModule)" class="tr-progress" style="margin-top:8px">
           <div class="pfill" :style="{ transform: 'scaleX(' + ((sepProgress) / 100) + ')' }"></div><span>{{ sepProgress }}%</span>
         </div>
         <div v-if="sepStage" class="tr-stage muted small">{{ sepStage }}</div>
+        <button v-if="sepMissingModule" class="btn sm" @click="$router.push({ path: '/resources', query: { tab: 'resources' } })">
+          <Icon name="layers" :size="13" /> {{ t('资源管理') }} → {{ t('模型运行时') }}
+        </button>
 
         <div v-if="sepOutputs.length" class="tr-done">
           <span class="muted small">{{ t('已生成 ') }}{{ sepOutputs.length }}{{ t(' 个音轨：') }}</span>

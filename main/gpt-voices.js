@@ -95,7 +95,7 @@ async function exportProfile(version, root, output, sha256File) {
   }
 }
 
-function register({ ipcMain, app, shell, dialog, modelsDir, sha256File, engineDir, paths }) {
+function register({ ipcMain, app, shell, dialog, BrowserWindow, modelsDir, sha256File, engineDir, paths }) {
   const runtime=require('./dialogue-runtime');
   // The path selected in the native picker remains local to this session.
   let selected;
@@ -114,7 +114,7 @@ function register({ ipcMain, app, shell, dialog, modelsDir, sha256File, engineDi
     return '';
   }
   const getVoice=key=>handles.get(key);
-  if (engineDir && paths) require('./dialogue').register({ipcMain,app,dialog,modelsDir,engineDir,paths,
+  if (engineDir && paths) require('./dialogue').register({ipcMain,app,dialog,BrowserWindow,modelsDir,engineDir,paths,
     sha256File,detect,getVoice,config});
   ipcMain.handle('gpt:voices', async (_evt, choose) => {
     if (choose === true) {

@@ -269,12 +269,12 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     sup = createSupervisor({
       name: 'worker#' + slot,
       spawnChild: () => {
-        const py = resolvePython();
+        const py = resolvePython('music2midi.py');
         const eng = engineDir();
         const child = spawn(py, [path.join(eng, 'music2midi.py'), 'worker'], {
           cwd: eng,
           windowsHide: true,
-          env: engineEnv(),
+          env: engineEnv(undefined, undefined, py),
         });
         activeChildren.add(child);
         // A deliberate supervisor.stop() detaches its child before close.
@@ -368,17 +368,25 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     return p;
   }
 
-  function runEngineInline(code, gpuCandidate) {
-    const py = resolvePython();
+  function runEngineInline(code, gpuCandidate, verifiedRvcSite, signal) {
+    const py = resolvePython(verifiedRvcSite ? 'engine_rvc.py'
+      : gpuCandidate !== undefined ? 'music2midi.py' : undefined);
     const eng = engineDir();
     return new Promise((resolve) => {
-      const child = spawn(py, ['-c', code], {
+      const args = verifiedRvcSite ? ['-I', '-B', '-X', 'utf8', '-c', code, verifiedRvcSite] : ['-c', code];
+      const child = spawn(py, args, {
         cwd: eng,
         windowsHide: true,
-        env: engineEnv(undefined, gpuCandidate),
+        env: engineEnv(undefined, gpuCandidate, py),
       });
-      const timer = gpuCandidate ? setTimeout(() => child.kill(), 90000) : null;
-      child.once('close', () => clearTimeout(timer));
+      const stop = () => child.kill();
+      const timer = gpuCandidate || verifiedRvcSite ? setTimeout(stop, 90000) : null;
+      if (signal?.aborted) stop();
+      else signal?.addEventListener('abort', stop, { once: true });
+      child.once('close', () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', stop);
+      });
       let out = '';
       const outDec = new StringDecoder('utf8');
       const errDec = new StringDecoder('utf8');

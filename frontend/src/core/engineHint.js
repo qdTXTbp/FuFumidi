@@ -26,6 +26,12 @@ export function executionRequestedLabel(info) {
   return t('请求设备') + '：' + requested;
 }
 
+// Show the import that failed, without treating driver/DLL errors as missing packages.
+export function missingPythonModule(message) {
+  const match = /\bNo module named\s+['"]?([a-z_]\w*(?:\.[a-z_]\w*)*)['"]?(?=\s|[;,:)]|$)/i.exec(String(message || ''));
+  return match?.[1] || '';
+}
+
 export function engineHint(code) {
   switch (code) {
     case 'GPU_MEMORY': return t('显存不足。请减少并行任务或缩短音频片段。');

@@ -57,8 +57,8 @@ def deps():
     except Exception as e:      # noqa: BLE001
         out['torch_error'] = str(e)[:120]
     try:
-        import faiss  # noqa: F401
-        out['faiss'] = True
+        from importlib.util import find_spec
+        out['faiss'] = find_spec('faiss') is not None
     except Exception as e:      # noqa: BLE001
         out['faiss_error'] = str(e)[:120]
     try:
@@ -77,17 +77,18 @@ def missing_hint(d):
     if not d.get('soundfile'):
         miss.append('soundfile')
     if miss:
-        return 'RVC 推理环境未就绪：缺 %s。请在「加速包」里安装 RVC 推理包（kind=rvc）。' % '、'.join(miss)
+        return 'RVC 推理环境未就绪：缺 %s。请先修复内置 Python 环境，再检查设置的 GPU 页（kind=rvc）。' % '、'.join(miss)
     if not d.get('vendor_rvc'):
-        return 'RVC 推理代码未就位（engine/rvc/vendor/rvc）：本轮先做骨架，尚未接入实际推理。'
+        return 'RVC 推理代码未就位（engine/rvc/vendor/rvc），请修复应用安装。'
     return ''
 
 
-def dep_warnings(d):
+def dep_warnings(d, use_index=True):
     """**不致命**的降级：能跑，但必须如实说出来（不许静默）。"""
     w = []
-    if d.get('torch') and not d.get('faiss'):
-        w.append('faiss 不可用：index 检索会关闭（只按模型合成），音色相似度会差一些。')
+    if use_index and d.get('torch') and not d.get('faiss'):
+        from rvc.optional import INDEX_WARNING
+        w.append(INDEX_WARNING)
     return w
 
 
@@ -160,7 +161,7 @@ def cmd_probe(a):
         engine = 'ddsp'
     emit_result({'ok': True, 'engine': engine, 'version': version, 'f0': bool(f0), 'sr': sr,
                  'weights': os.path.relpath(pth, a.model), 'index': os.path.relpath(index, a.model) if index else '',
-                 'deps': d, 'warnings': dep_warnings(d)})
+                 'deps': d, 'warnings': dep_warnings(d, bool(index))})
     return 0
 
 
@@ -186,8 +187,8 @@ def cmd_convert(a):
     emit_prog(5, '分块', {'parts': n, 'chunk_sec': chunk})
     if not d.get('vendor_rvc'):
         # 推理代码没就位 —— 说清楚，别装成功（不能拿 faiss 那类降级提示顶替）
-        emit_result({'ok': False, 'error': 'RVC 推理代码未就位（engine/rvc/vendor/rvc）：请先同步上游 vendor 代码。',
-                     'deps': d, 'warnings': dep_warnings(d),
+        emit_result({'ok': False, 'error': hint,
+                     'deps': d, 'warnings': [],
                      'planned': {'parts': n, 'chunk_sec': chunk, 'seconds': round(total, 1)}})
         return 0
     model_dir = a.model
@@ -208,12 +209,13 @@ def cmd_convert(a):
                           log=lambda s: emit_prog(-1, '', {'log': str(s)}),
                           on_progress=lambda pct, stage: emit_prog(pct, stage))
     except Exception as e:                               # noqa: BLE001
-        emit_result({'ok': False, 'error': '变声失败：%s' % str(e)[:400], 'deps': d})
+        from rvc.optional import conversion_error
+        emit_result({'ok': False, 'error': conversion_error(e), 'deps': d})
         return 0
     if not os.path.isfile(a.out):
         emit_result({'ok': False, 'error': '变声没有产出文件（%s）' % a.out})
         return 0
-    res.update({'warnings': dep_warnings(d), 'planned_parts': n})
+    res.update({'warnings': res.get('warnings', []), 'planned_parts': n})
     emit_prog(100, '完成')
     emit_result(res)
     return 0

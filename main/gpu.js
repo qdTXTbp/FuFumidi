@@ -12,8 +12,8 @@
 //                 但界面应标注「未经实机验证」，别让用户以为一定可用。
 //
 // 另有一类**不是加速、而是能力包**：
-//   rvc      —— 翻唱变声推理（torch + faiss + contentvec/hubert 编码器 + rmvpe 权重 + pyworld）。
-//               不塞进本体（体积大），用户按需在「加速包」页安装；角色权重仍是用户导入的。
+//   rvc      —— 翻唱专用的 HuBERT 编码器依赖及可选的 faiss 和 PM。
+//               设置的 GPU 页按需安装，沿用主运行时的 torch。角色及公共权重可单独下载。
 //
 // ★ Python 版本约束：增强包是按某个 CPython 次版本编译的（site-packages 里的
 //   *.pyd 带 ABI tag）。2026-11-12 起内置运行时统一为 3.12，四种增强包都按 cp312 构建；
@@ -121,7 +121,11 @@ function gpuEnhanceView(kind) {
     if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8').trim() === want) {
       // A copied data directory can keep the stamp but lose its junctions
       // or point at a different package. Never silently import CPU modules.
-      const runtime = kind === 'dml' ? ['onnxruntime'] : ['torch'];
+      // The RVC-only pack uses the base runtime's torch, so its view can
+      // be complete without a torch junction. Do not delete a live view
+      // whenever the next voice is probed or a cover job starts.
+      const runtime = kind === 'rvc' ? ['transformers', 'tokenizers', 'huggingface_hub']
+        : kind === 'dml' ? ['onnxruntime'] : ['torch'];
       if (kind !== 'dml' && fs.existsSync(path.join(site, 'onnxruntime'))) runtime.push('onnxruntime');
       if (kind === 'rocm') {
         for (const name of fs.readdirSync(site)) {
@@ -192,7 +196,7 @@ function writeGpuManifest(kind, meta) {
 //   会把主进程整条卡住 1~3 分钟 —— 窗口白屏、进度条不动，用户只能以为死机
 //   （2026-11-29 反馈「进度停住不推进」就是这个阶段）。改成 await fs.promises.cp，
 //   事件循环不被占住，前端浮层的阶段文案能持续刷新。
-async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = false } = {}) {
+async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = false, signal } = {}) {
   if (!fs.existsSync(srcSite)) throw new Error('缺少 site-packages 目录');
   const finalDir = gpuEnhanceDir(kind);
   // ★ Windows MAX_PATH = 260：torch 包里的 include 路径本身就很深，临时目录再挂一个
@@ -218,7 +222,10 @@ async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = fa
     }
     if (!moved) await fs.promises.cp(long(srcSite), long(tmpSite), { recursive: true, force: true });
     if (kind === 'rvc') {
-      const assets = path.join(path.dirname(srcSite), 'assets');
+      // A dependency-only repair must not remove a user's existing encoder
+      // or pitch assets bundled with an earlier offline package.
+      const assets = meta?.source === 'auto' ? path.join(finalDir, 'assets')
+        : path.join(path.dirname(srcSite), 'assets');
       if (fs.existsSync(assets)) {
         await fs.promises.cp(long(assets), long(path.join(tmpDir, 'assets')), {
           recursive: true,
@@ -232,6 +239,7 @@ async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = fa
         });
       }
     }
+    signal?.throwIfAborted();
     fs.writeFileSync(long(path.join(tmpDir, 'manifest.json')), JSON.stringify({ kind, installedAt: new Date().toISOString(), ...(meta || {}) }, null, 2), 'utf8');
     // Keep the prior package until the candidate has passed its native probe.
     const backup = tmpDir + '.old';
