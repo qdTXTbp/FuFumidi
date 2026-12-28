@@ -82,7 +82,7 @@ const trainingLoaded = ref(false);
 watch(tab, value => { if (value === 'training') trainingLoaded.value = true; }, { immediate:true });
 async function openVocalEditor(tryVoice = false) {
   setTab('editor');
-  paletteOpen.value = false;
+  resetRollPanels();
   await nextTick();
   if (tryVoice) await deck.value?.play();
 }
@@ -255,6 +255,7 @@ function autoSetPoint(pts: { beat: number; value: number }[], i: number, field: 
 /** 卷帘里双击音符：选中它，并把详情面板打开 —— 颤音/音素/曲线都在那里面（M6c） */
 function onEditNoteFromRoll(note: { id:string } | string) {
   store.select(typeof note === 'string' ? note : note.id);
+  if (rollPanel.value) setRollPanel();
   sidebar.value = 'details';
 }
 /* ---------------- 曲线的复制与锁定（M6c，计划书 §4.1 曲线工具条的剩余项） ---------------- */
@@ -424,30 +425,83 @@ function goWorkspace(e: Event) {
   if (target === 'leave') workMode?.leave();
   else switchWorkspace(target);
 }
-const extraTools = ref(false);
-const rollSession = computed(() => !!(workMode?.active.value && tab.value === 'editor' && tr.value && !isAudio.value));
-const focusRoll = computed(() => rollSession.value && !extraTools.value && !!tr.value?.notes.length);
-watch(rollSession, () => { extraTools.value = false; });
-function switchRollTools() {
-  extraTools.value = !extraTools.value;
-  if (!extraTools.value) {
-    paletteOpen.value = false;
-    propsOpen.value = false;
-    showProject.value = false;
-    arrangeOpen.value = false;
-    sidebar.value = '';
-    detailOpen.value = false;
-    void nextTick(() => { if (prRef.value?.scrollEl) prRef.value.scrollEl.focus({ preventScroll: true }); });
-  }
-}
-function dismissVoiceDrawer(e: KeyboardEvent) {
-  if (e.defaultPrevented || (!sidebar.value && !detailOpen.value) || e.isComposing || e.repeat) return;
-  e.preventDefault();
-  if (sidebar.value) sidebar.value = '';
-  else if (detailOpen.value) detailOpen.value = false;
-}
+// The voice roll is the editor. Work mode only changes the surrounding navigation.
+// Keep the roll mounted across panel switches so that zoom, playhead and selection survive.
+const focusRoll = computed(() => tab.value === 'editor' && !!tr.value && !isAudio.value);
 const showProject = ref(false);
 const showExtras = ref(false);
+const toolsOpen = ref(false);
+const toolsTrigger = ref<HTMLButtonElement | null>(null);
+const toolsMenu = ref<HTMLElement | null>(null);
+const toolsPosition = ref<Record<string, string>>({});
+type RollPanel = '' | 'project' | 'singer' | 'properties' | 'layers' | 'phrases' | 'transport' | 'render';
+const rollPanel = ref<RollPanel>('');
+const projectTools = computed(() => focusRoll.value && rollPanel.value === 'project');
+
+function closeToolsMenu(returnFocus = false) {
+  toolsOpen.value = false;
+  if (returnFocus) toolsTrigger.value?.focus({ preventScroll: true });
+}
+function closeOutsideTools(e: Event) {
+  if (toolsOpen.value && !e.composedPath().some(el => el === toolsMenu.value || el === toolsTrigger.value)) closeToolsMenu();
+}
+function switchRollTools() {
+  if (toolsOpen.value) return closeToolsMenu(true);
+  const trigger = toolsTrigger.value;
+  const host = toolsMenu.value?.parentElement;
+  if (!trigger || !host) return;
+  const origin = host.getBoundingClientRect(), button = trigger.getBoundingClientRect();
+  const top = button.bottom - origin.top + host.scrollTop + 2;
+  toolsPosition.value = {
+    left: Math.max(0, Math.min(button.left - origin.left, origin.width - 320)) + 'px',
+    top: top + 'px', maxHeight: Math.max(96, origin.bottom - button.bottom - 8) + 'px',
+  };
+  toolsOpen.value = true;
+  void nextTick(() => toolsMenu.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll:true }));
+}
+function setRollPanel(panel: RollPanel = '') {
+  closeToolsMenu();
+  rollPanel.value = panel === rollPanel.value ? '' : panel;
+  showProject.value = rollPanel.value === 'project';
+  if (!showProject.value) arrangeOpen.value = false;
+  paletteOpen.value = rollPanel.value === 'singer';
+  propsOpen.value = rollPanel.value === 'properties';
+  showExtras.value = rollPanel.value === 'render';
+  if (rollPanel.value) {
+    sidebar.value = '';
+    detailOpen.value = false;
+  } else {
+    void nextTick(() => prRef.value?.scrollEl?.focus({ preventScroll: true }));
+  }
+}
+function resetRollPanels() {
+  setRollPanel();
+  sidebar.value = '';
+  detailOpen.value = false;
+}
+watch(focusRoll, resetRollPanels);
+watch(toolsOpen, (open, _prev, cleanup) => {
+  if (!open) return;
+  document.addEventListener('pointerdown', closeOutsideTools, true);
+  document.addEventListener('focusin', closeOutsideTools, true);
+  cleanup(() => {
+    document.removeEventListener('pointerdown', closeOutsideTools, true);
+    document.removeEventListener('focusin', closeOutsideTools, true);
+  });
+});
+onDeactivated(() => closeToolsMenu());
+function dismissVoiceDrawer(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.repeat) return;
+  if (toolsOpen.value) closeToolsMenu(true);
+  else if (midiPick.value) midiPick.value = null;
+  else if (lyricDlg.value) lyricDlg.value = null;
+  else if (libDlg.value) libDlg.value = null;
+  else if (sidebar.value) sidebar.value = '';
+  else if (focusRoll.value && rollPanel.value) setRollPanel();
+  else if (detailOpen.value) detailOpen.value = false;
+  else return;
+  e.preventDefault();
+}
 
 async function allowVoiceChange(track, singer = '') {
   if (store.busy || !track) return false;
@@ -475,7 +529,18 @@ function focusImportedLyrics() {
   });
 }
 function toggleSidebar(panel: 'voices' | 'details') {
+  closeToolsMenu();
+  if (rollPanel.value) setRollPanel();
   sidebar.value = sidebar.value === panel ? '' : panel;
+}
+function toggleRollDetails() {
+  if (rollPanel.value) setRollPanel();
+  detailOpen.value = !detailOpen.value;
+}
+async function auditionPhrase() {
+  if (rollPanel.value !== 'phrases') setRollPanel('phrases');
+  await nextTick();
+  await deck.value?.play();
 }
 
 /* ------------------------------------------------------------ 音符 */
@@ -1271,6 +1336,8 @@ function groupSolo(g: any) {
 function onSingKey(e: KeyboardEvent) {
   if (!visibleRoute() || tab.value !== 'editor' || e.defaultPrevented || e.isComposing) return;
   const el = e.target as HTMLElement | null;
+  if (toolsOpen.value || el?.closest?.('select, [role="dialog"]')) return;
+  if (el?.closest?.('button') && (e.key === ' ' || e.key === 'Tab' || e.key === 'Enter')) return;
   const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   const mod = e.ctrlKey || e.metaKey;
   /* ★ 卷帘自己也监听 window.keydown（PianoRoll.onKey），撤销/重做两边都会响应 →
@@ -1327,6 +1394,12 @@ function onLyric(note, e) {
   void askCands(note.id, text);
 }
 
+function leaveLyric(e:FocusEvent) {
+  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node|null)) {
+    cands.value = [];
+    candFor.value = '';
+  }
+}
 async function askCands(noteId, text) {
   cands.value = [];
   candFor.value = '';
@@ -1341,8 +1414,8 @@ async function askCands(noteId, text) {
       voicebank: tr.value.singer,
       limit: 10,
     });
-    if (candFor.value !== noteId) return;          // 过期响应
-    cands.value = (r && r.ok && r.items) || [];
+    if (candFor.value !== noteId || sel.value?.id !== noteId || sel.value.lyric !== text) return;
+    cands.value = r?.ok && Array.isArray(r.items) ? r.items.filter(c=>c.text!==text) : [];
   } catch (_) { /* 无 bridge 时静默 —— 候选是增强功能，不该挡住编辑 */ }
 }
 
@@ -2571,6 +2644,7 @@ function openProject() {
     const err = await store.openProject();
     if (err === null) return;
     if (err) { sayErr(err); return; }
+    resetRollPanels();
     await reloadTransport();
     if (needsCopy.value) {
       const audio = store.tracks.filter(track => track.kind === 'audio');
@@ -2592,6 +2666,7 @@ function newProject() {
   return projectAction(async () => {
     if (!(await canReplaceProject())) return;
     store.newProject();
+    resetRollPanels();
     store.studio = createStudio(t('未命名工程'),t('音轨 1'));
     syncVocalClock(store,store.studio.song);
     markSaved();
@@ -2620,7 +2695,7 @@ const vocalEditor = computed(() => ({
   newProject, openProject, saveProject, dirty: dirty.value,
   busy: projectBusy.value || busyImport.value || mixBusy.value,
 }));
-defineExpose({ vocalEditor, focusRoll });
+defineExpose({ vocalEditor, focusRoll, projectTools });
 
 /* ------------------------------------------------------------ 小工具 */
 const sval = (e) => (e && e.target ? e.target.value : e);
@@ -2628,7 +2703,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 </script>
 
 <template>
-  <div class="sing-page vocal-editor" :class="{ 'sing-embedded':embedded, 'roll-session':focusRoll }">
+  <div class="sing-page vocal-editor" @keydown.esc="dismissVoiceDrawer" :class="{ 'sing-embedded':embedded, 'roll-session':focusRoll }">
     <header v-if="!embedded" class="sing-head">
       <div class="sing-head-emblem"><Icon name="mic" :size="22" /></div>
       <div class="sing-head-copy">
@@ -2640,8 +2715,36 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <!-- ==================== 页签：编辑器 / 声库 ====================
          两页合并后入口只有一个（顶栏「调教」），这里切工作台的两半。
          用 v-show 保留编辑器状态（卷帘滚动位置、选中音符）；声库面板按需挂载，进页即拉列表。 -->
-    <div v-show="!focusRoll" class="sing-nav" v-slide-tabs>
-      <button class="sn-tab" :class="{ on: tab === 'editor' }" data-guide="sing-tab-editor"
+    <div v-show="!focusRoll || toolsOpen" ref="toolsMenu" class="sing-nav" :class="{ 'voice-menu':focusRoll }"
+         :style="focusRoll ? toolsPosition : undefined" :aria-label="t('工具')" v-slide-tabs>
+      <template v-if="focusRoll">
+        <button class="sn-tab" data-guide="roll-project" :aria-pressed="projectTools" @click="setRollPanel('project')">
+          <Icon name="folder" :size="15"/>{{ t('工程') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-voices" :aria-pressed="sidebar === 'voices'" @click="toggleSidebar('voices')">
+          <Icon name="layers" :size="15"/>{{ t('轨道') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-singers" :aria-pressed="paletteOpen" @click="setRollPanel('singer')">
+          <Icon name="mic" :size="15"/>{{ t('换歌手') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-properties" :aria-pressed="propsOpen" @click="setRollPanel('properties')">
+          <Icon name="sliders" :size="15"/>{{ t('轨道属性') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-phrases" :aria-pressed="rollPanel === 'phrases'" @click="setRollPanel('phrases')">
+          <Icon name="edit" :size="15"/>{{ t('乐句助手') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-layers" :aria-pressed="rollPanel === 'layers'" @click="setRollPanel('layers')">
+          <Icon name="viz" :size="15"/>{{ t('多轨叠置') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-transport" :aria-pressed="rollPanel === 'transport'" @click="setRollPanel('transport')">
+          <Icon name="play2" :size="15"/>{{ t('播放') }} · {{ t('循环') }}
+        </button>
+        <button class="sn-tab" data-guide="roll-render" :aria-pressed="rollPanel === 'render'" @click="setRollPanel('render')">
+          <Icon name="zap" :size="15"/>{{ t('渲染') }} · {{ t('导出') }}
+        </button>
+        <span class="voice-menu-line"></span>
+      </template>
+      <button v-show="!focusRoll" class="sn-tab" :class="{ on: tab === 'editor' }" data-guide="sing-tab-editor"
               :title="t('编辑器：给音符选歌手、填词、画音高/参数曲线，然后“渲染”成人声')" @click="setTab('editor')">
         <Icon name="edit" :size="13" /> {{ t('编辑器') }}
         <i>{{ t('选歌手 · 画音符 · 渲染') }}</i>
@@ -2653,9 +2756,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               title="DiffSinger" @click="setTab('banks')">
         <Icon name="box" :size="13" /> {{ t('声库') }}
         <i>DiffSinger</i>
-      </button>
-      <button v-if="rollSession && tr?.notes.length" class="btn sm back-roll" data-guide="sing-tools" @click="switchRollTools">
-        <Icon name="edit" :size="13" /> {{ t('钢琴卷帘') }}
       </button>
     </div>
 
@@ -2673,11 +2773,11 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 
     <SingerTraining v-if="trainingLoaded" v-show="tab === 'training'" :visible="tab === 'training'"
       @banks="setTab('banks')" @editor="openVocalEditor" />
-    <div v-show="tab === 'editor' && !focusRoll" class="vocal-dock">
-      <div class="xport voice-xport" data-guide="sing-transport">
+    <div v-show="tab === 'editor' && (!focusRoll || rollPanel === 'transport' || rollPanel === 'render')" class="vocal-dock">
+      <div v-show="!focusRoll || rollPanel === 'transport'" class="xport voice-xport" data-guide="sing-transport">
         <button class="btn sm voice-side" :class="{ on: sidebar === 'voices' }" @click="toggleSidebar('voices')"><Icon name="layers" :size="13"/> {{ t('声部') }}</button>
         <button v-if="tr && !isAudio" class="btn sm inspector-switch" :aria-pressed="sidebar === 'details'" :class="{ on: sidebar === 'details' }" @click="toggleSidebar('details')">{{ t('音符属性') }}</button>
-        <button class="btn sm" :class="{ on: showProject }" @click="showProject = !showProject"><Icon name="sliders" :size="12"/> {{ t('工程') }}</button>
+        <button class="btn sm" :class="{ on: showProject }" @click="focusRoll ? setRollPanel('project') : showProject = !showProject"><Icon name="sliders" :size="12"/> {{ t('工程') }}</button>
         <!-- 撤销 / 重做：覆盖音符、轨道、效果链、自动化、轨名（页面级；栈在 store._hist，计数器 histRev） -->
         <button class="ib" :disabled="!store.canUndo" :title="t('撤销 Ctrl+Z')" @click="store.undo()">
           <Icon name="undo" :size="13" />
@@ -2753,7 +2853,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </div>
       </div>
     </div>
-    <div class="sing" @keydown.esc="dismissVoiceDrawer" :class="{ voicesShown: sidebar === 'voices', detailsShown: sidebar === 'details' }" v-show="tab === 'editor'">
+    <div class="sing" :class="{ voicesShown: sidebar === 'voices', detailsShown: sidebar === 'details' }" v-show="tab === 'editor'">
     <!-- ==================== 左：轨道列表 ==================== -->
       <aside v-show="!focusRoll || sidebar === 'voices'" class="trk">
       <div class="trk-head">
@@ -2878,7 +2978,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <!-- ==================== 右：共用编辑器 ==================== -->
     <section class="edt">
       <!-- 工程文件：新建 / 打开 / 保存 / 另存为 -->
-      <div v-show="!focusRoll && (showProject || !embedded)" class="proj" data-guide="sing-project">
+      <div v-show="showProject || !embedded" class="proj" data-guide="sing-project">
         <input class="ptitle text-input" :value="store.meta.title" :placeholder="t('工程标题')"
                @change="onTitle" />
         <button v-if="!embedded" class="btn" :title="t('新建一个空工程')" @click="newProject">
@@ -2933,7 +3033,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       </div>
       <!-- ★ 编排时间线（对齐 OpenUTAU 的「轨道行 → part 块」）：每轨一行铺 part 块，
            拖动块 = 平移整段音符，双击块 = 切到该轨并让卷帘聚焦到这段。可折叠。 -->
-      <div class="arr-head" v-if="!focusRoll && (showProject || arrangeOpen)">
+      <div class="arr-head" v-if="showProject || arrangeOpen">
         <button class="btn" :title="t('多轨时间线：每条轨一行，part 块铺在时间轴上（对齐 OpenUTAU）')"
                 @click="arrangeOpen = !arrangeOpen">
           <Icon :name="arrangeOpen ? 'chevron' : 'chevron'" :size="12"
@@ -2954,7 +3054,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <button class="btn sm" @click="deleteClip">{{ t('删除自动化') }}</button>
         </template>
       </div>
-      <ArrangeView v-if="arrangeOpen && !focusRoll" class="arrv" data-guide="sing-arrange" :tracks="arrangeTracks"
+      <ArrangeView v-if="arrangeOpen" class="arrv" data-guide="sing-arrange" :tracks="arrangeTracks"
                    :bpm="store.bpm" :beats-per-bar="beatsPerBar"
                    :playhead-beat="playheadBeat"
                    :active-track-id="store.activeTrackId"
@@ -2965,7 +3065,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
                    @select-clip="onClipSelect" @clip-drag-start="onClipDragStart"
                    @move-clip="onClipMove" @resize-clip="onClipResize" @clip-drag-end="onClipDragEnd"
                    @clip-menu="onClipMenu" />
-      <VoicebankRecovery :disabled="projectBusy || store.busy" @manage="tab = 'banks'" />
+      <VoicebankRecovery :disabled="projectBusy || store.busy" @manage="setTab('banks')" />
       <ul v-if="missingTracks.length" class="warn small">
         <li v-for="track in missingTracks" :key="track.id">
           {{ t('缺失的伴奏') }} · {{ track.audio?.fileName || track.name }}
@@ -2973,8 +3073,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </li>
       </ul>
 
-      <div v-show="!focusRoll" class="edt-bar">
-        <button class="ib" @click="paletteOpen = !paletteOpen" :title="t('试唱与安装')"><Icon name="mic" :size="13" /> {{ t('换歌手') }}</button>
+      <div v-show="!focusRoll || rollPanel === 'render'" class="edt-bar">
+        <button class="ib" @click="focusRoll ? setRollPanel('singer') : paletteOpen = !paletteOpen" :title="t('试唱与安装')"><Icon name="mic" :size="13" /> {{ t('换歌手') }}</button>
         <template v-if="tr">
           <span class="tag" :class="isAudio ? 'e-audio' : 'e-' + tr.engine">
             {{ isAudio ? (tr.audioRole === 'audio' ? t('音频') : t('伴奏')) : 'DiffSinger' }}
@@ -2985,9 +3085,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <span v-else class="muted small">{{ t('左侧选一条轨道') }}</span>
 
         <span class="sp" />
-        <PhraseAssistant v-if="!isAudio" />
         <button class="btn" data-guide="sing-track-props" :disabled="!tr"
-                :title="t('这条轨怎么唱：引擎参数 / 效果链 / 自动化（后两块只作用于本轨）')" @click="propsOpen = !propsOpen">
+                :title="t('这条轨怎么唱：引擎参数 / 效果链 / 自动化（后两块只作用于本轨）')" @click="focusRoll ? setRollPanel('properties') : propsOpen = !propsOpen">
           <Icon name="sliders" :size="13" /> {{ t('轨道属性') }}
         </button>
         <!-- 轨道渲染器：放在渲染按钮旁边 —— 它是「点下去会发生什么」的一部分。 -->
@@ -3041,18 +3140,15 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="info" :size="12" /> {{ t('自动渲染失败') }} · {{ t(idleError) }}
         <button class="btn sm" @click="retryIdle">{{ t('重试') }}</button>
       </p>
-      <div v-if="tab === 'editor' && !focusRoll && !isAudio && (paletteOpen || (emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
+      <div v-if="tab === 'editor' && !isAudio && (paletteOpen || (!focusRoll && emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
         <SingerChoices compact @manage="setTab('training')" />
         <button type="button" class="btn sm quick-start" @click="setTab('training')">{{ t('起步模板') }} · DiffSinger</button>
       </div>
-      <div v-else-if="tab === 'editor' && tr?.kind === 'voice' && tr.singer && !tr.notes.length" class="choose-voice">
-        <button type="button" class="btn sm primary" data-guide="sing-check-note"
-          :disabled="store.busy || projectBusy || busyImport" @click="startNote">{{ t('添加单音并试唱') }}</button>
-        <button type="button" class="btn sm" :disabled="store.busy || projectBusy || busyImport"
-          @click="importMidi">{{ t('导入 MIDI') }}</button>
+      <div v-show="!focusRoll || rollPanel === 'phrases'" class="voice-phrases">
+        <PhraseAssistant v-if="!isAudio" />
+        <PhraseDeck ref="deck" :visible="tab === 'editor'" :playing="tplaying" :locked="tpending || mixBusy || projectBusy"
+          @jump="focusPhrase" @before-play="transport.pause()" @lyrics="fillPhrase" @export="exportMaster" />
       </div>
-      <PhraseDeck v-show="!focusRoll" ref="deck" :visible="tab === 'editor'" :playing="tplaying" :locked="tpending || mixBusy || projectBusy"
-        @jump="focusPhrase" @before-play="transport.pause()" @lyrics="fillPhrase" @export="exportMaster" />
       <!-- 渲染进行中：进度条 + 分条文案 + 取消入口（不然长曲只能干等） -->
       <div v-if="store.busy" class="edt-prog-wrap">
         <div class="edt-prog"><i :style="{ transform: 'scaleX(' + ((store.progress) / 100) + ')' }" /></div>
@@ -3062,7 +3158,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </button>
       </div>
       <!-- 渲染门禁原因：只在"想渲但渲不了"时显示，平时不占位（提示本身走 app.toast，见 P1-4） -->
-      <p v-if="!focusRoll && renderReason && !store.busy && !isAudio" class="edt-msg small hint" data-guide="sing-render-why">
+      <p v-if="(!focusRoll || rollPanel === 'render') && renderReason && !store.busy && !isAudio" class="edt-msg small hint" data-guide="sing-render-why">
         <Icon name="info" :size="12" /> {{ renderReason }}
       </p>
       <!-- 传输栏：伴奏与渲染结果**同时播放**（Web Audio 单时钟，采样级同步） -->
@@ -3071,7 +3167,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       </ul>
 
       <!-- 轨道属性：参数 / 效果链 / 自动化（后两者都是**本轨独享**的） -->
-      <div v-if="!focusRoll && propsOpen && tr" class="tprops">
+      <div v-if="propsOpen && tr" class="tprops">
         <div class="tabs small">
           <button class="tab" :class="{ on: propsTab === 'params' }"
                   :title="t('参数 = 这条轨怎么发声：推理后端、采样音，以及 PIT（音高）/ VOL（音量）/ PAN（声像）等引擎参数')" @click="propsTab = 'params'">
@@ -3380,7 +3476,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <!-- 多轨叠置条：一眼看清有哪几条声部、各自什么颜色、现在在编辑哪条 -->
       <!-- ★ 以前没有这一条：卷帘只画当前轨，用户在第二条轨上工作时看不到第一条，
            和声/对词只能靠记。点色块＝切轨，点眼睛＝临时藏起来，点圆点＝换色。 -->
-      <div v-if="tr && !isAudio && voiceTracks.length" v-show="!focusRoll" class="roll-strip">
+      <div v-if="tr && !isAudio && voiceTracks.length" v-show="!focusRoll || rollPanel === 'layers'" class="roll-strip">
         <select v-if="autoTargets.length" class="lane-choice" :value="propsTab === 'auto' ? curAbbr : ''" :aria-label="t('参数曲线')" @change="curAbbr = sval($event) || 'PIT'; propsTab = sval($event) ? 'auto' : 'params'">
           <option value="">{{ t('参数曲线') }}</option>
           <option v-for="a in autoTargets" :key="a" :value="a">{{ t(curTgt(a).label) }} · {{ a }}</option>
@@ -3468,22 +3564,37 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       >
         <template v-if="focusRoll" #leading>
           <div class="v-tools">
-            <select class="jump-workspace" data-guide="voice-switch" :aria-label="t('工作台')" value="singer" @change="goWorkspace">
+            <select v-if="workMode?.active.value" class="jump-workspace" data-guide="voice-switch" :aria-label="t('工作台')" value="singer" @change="goWorkspace">
               <option v-for="item in WORKSPACE_TABS" :key="item.id" :value="item.id" :selected="item.id === 'singer'">{{ t(item.label) }}</option>
               <option value="leave">{{ t('退出工作模式') }}</option>
             </select>
-            <button data-guide="sing-tools" :title="t('工具')" @click="switchRollTools"><Icon name="sliders" :size="14"/>{{ t('工具') }}</button>
-            <button :class="{ on:sidebar === 'voices' }" :aria-pressed="sidebar === 'voices'" @click="toggleSidebar('voices')" :title="tr.singerName || t('声部')">
-              <Icon name="mic" :size="13"/><span class="voice-title">{{ tr.singerName || t('声部') }}</span>
+            <button ref="toolsTrigger" data-guide="sing-tools" :class="{on:toolsOpen}" :aria-expanded="toolsOpen" @click="switchRollTools">
+              <Icon name="sliders" :size="14"/>{{ t('工具') }}<Icon name="chevron" :size="11"/>
             </button>
-            <button :title="t('保存工程')" :disabled="projectBusy" @click="saveProject(false)"><Icon name="save" :size="14"/></button>
-            <button :title="t('撤销 Ctrl+Z')" :disabled="!store.canUndo" @click="store.undo()"><Icon name="undo" :size="14"/></button>
-            <button class="listen" :disabled="tpending" :title="t('播放 / 暂停')" @click="tplay"><Icon :name="tplaying ? 'pause' : 'play'" :size="14"/></button>
-            <button :title="t('停止（回到 0）')" @click="tstop"><Icon name="stop" :size="13"/></button>
-            <button :disabled="store.busy || projectBusy" @click="openLyricDialog()">{{ t('批量填词') }}</button>
-            <button :class="{ on:sidebar === 'details' }" :aria-pressed="sidebar === 'details'" @click="toggleSidebar('details')">{{ t('音符属性') }}</button>
-            <button :class="{ on:detailOpen }" :aria-pressed="detailOpen" @click="detailOpen = !detailOpen">{{ t('参数曲线') }}</button>
-            <button :disabled="store.busy || projectBusy || tpending || !tr.singer" data-guide="focus-audition" @click="deck?.play()">{{ t('试听本句') }}</button>
+            <button v-if="rollPanel" class="on" data-guide="roll-close" :title="t('关闭') + ' · Esc'" @click="setRollPanel()">× {{ t('收起') }}</button>
+            <button data-guide="roll-track-list" :class="{ on:sidebar === 'voices' }" :aria-pressed="sidebar === 'voices'" @click="toggleSidebar('voices')" :title="t('轨道')" :aria-label="t('轨道')">
+              <Icon name="layers" :size="15"/>
+            </button>
+            <button class="voice-picker" data-guide="roll-choose" :aria-expanded="paletteOpen" @click="setRollPanel('singer')" :title="tr.singerName || t('选择歌手')">
+              <Icon name="mic" :size="14"/><span class="voice-title">{{ tr.singerName || t('选择歌手') }}</span>
+            </button>
+            <button data-guide="roll-midi" :disabled="projectBusy || busyImport" :aria-label="t('导入 MIDI')" :title="t('导入 MIDI')" @click="importMidi">
+              <Icon name="import" :size="15"/><span v-if="!tr.notes.length">MIDI</span>
+            </button>
+            <button :title="t('保存工程')" :aria-label="t('保存工程')" :class="{ unsaved:dirty }" :disabled="vocalEditor.busy || store.busy" @click="saveProject(false)"><Icon name="save" :size="14"/></button>
+            <button :title="t('撤销 Ctrl+Z')" :aria-label="t('撤销')" :disabled="!store.canUndo" @click="store.undo()"><Icon name="undo" :size="14"/></button>
+            <button :title="t('重做 Ctrl+Shift+Z')" :aria-label="t('重做')" :disabled="!store.canRedo" @click="store.redo()"><Icon name="redo" :size="14"/></button>
+            <span class="voice-rule"></span>
+            <button class="listen" :disabled="tpending" :title="t('播放 / 暂停')" :aria-label="t('播放 / 暂停')" @click="tplay"><Icon :name="tplaying ? 'pause' : 'play'" :size="14"/></button>
+            <button :title="t('停止（回到 0）')" :aria-label="t('停止')" @click="tstop"><Icon name="stop" :size="13"/></button>
+            <button v-if="tr.singer && !tr.notes.length" :disabled="store.busy || projectBusy || busyImport" data-guide="sing-check-note" @click="startNote">{{ t('添加单音并试唱') }}</button>
+            <button v-else :disabled="store.busy || projectBusy || !tr.notes.length" @click="openLyricDialog()">{{ t('批量填词') }}</button>
+            <button data-guide="roll-inspector" :class="{ on:sidebar === 'details' }" :aria-pressed="sidebar === 'details'" @click="toggleSidebar('details')">{{ t('音符属性') }}</button>
+            <button data-guide="roll-curves" :class="{ on:detailOpen }" :aria-pressed="detailOpen" @click="toggleRollDetails">{{ t('参数曲线') }}</button>
+            <button :disabled="store.busy || projectBusy || tpending || !tr.singer || !tr.notes.length" data-guide="focus-audition" @click="auditionPhrase">{{ t('试听本句') }}</button>
+            <button data-guide="roll-output" class="roll-output" :aria-pressed="rollPanel === 'render'" @click="setRollPanel('render')">
+              <Icon name="zap" :size="13"/>{{ t('渲染') }}
+            </button>
           </div>
         </template>
       </PianoRoll>
@@ -3620,10 +3731,10 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <button v-if="tr.notes.length" type="button" class="btn sm" @click="store.select(tr.notes[0].id);focusPhrase(tr.notes[0].startBeat,tr.notes[0].pitch,projectClock(tr.notes[0].startBeat)*1000)">{{ t('选中首音') }}</button>
         <span v-else>{{ t('请先添加音符') }}</span>
       </div>
-      <div v-if="detailOpen && sel && !isAudio" class="det">
+      <div v-if="sel && !isAudio" class="det">
         <label class="ly">
           <span>{{ t('歌词') }}</span>
-          <span class="ly-wrap">
+          <span class="ly-wrap" @focusout="leaveLyric">
             <input :value="sel.lyric" @input="onLyric(sel, $event)" />
             <span v-if="cands.length && candFor === sel.id" class="cands">
               <button v-for="c in cands" :key="c.kind + c.text" class="cand"
@@ -4218,7 +4329,28 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 }
 
 /* Keep the same roll mounted while entering and leaving the workspace. */
-.vocal-editor .sing-nav .back-roll { margin-inline-start:auto; flex:none; }
+.vocal-editor.roll-session { position:relative; }
+.vocal-editor .voice-menu {
+  position:absolute; z-index:25; display:grid; grid-template-columns:repeat(2,minmax(0,1fr));
+  width:min(320px,100%); padding:var(--sp-2); background:var(--surface);
+  border:1px solid var(--border); box-shadow:var(--shadow-lg); overscroll-behavior:contain;
+}
+.voice-menu-line { height:1px; background:var(--border); grid-column:1/-1; margin-block:var(--sp-1); }
+.vocal-editor .voice-menu .sn-tab {
+  min-width:0; min-height:35px; justify-content:flex-start;
+  padding:var(--sp-2); text-align:left; white-space:normal; line-height:1.25;
+}
+.voice-menu .sn-tab > :first-child { flex:none; }
+.voice-menu .sn-tab:hover, .voice-menu .sn-tab[aria-pressed=true] {
+  background:var(--brand-soft); color:var(--brand-text);
+}
+.voice-phrases { display:flex; gap:var(--sp-2); align-items:center; flex-shrink:0; min-width:0; }
+.voice-phrases > :last-child { flex:1; min-width:0; }
+.roll-session .edt > :is(.tprops, .choose-voice, .singdlg, .pick) {
+  max-height:min(42%,360px); flex:none; overflow:auto; overscroll-behavior:contain;
+}
+.roll-session .singdlg-ta { min-height:60px; }
+.roll-session .voice-rule { width:1px; height:16px; margin-inline:var(--sp-1); background:var(--border); flex:none; }
 .vocal-editor .inspector-switch.on { color:var(--brand-text); }
 .vocal-editor .det-mini { flex:none; overflow-x:auto; white-space:nowrap; margin:2px 6px; padding:2px 6px; }
 .sing-page.vocal-editor.roll-session { padding:0; gap:0; }
@@ -4243,7 +4375,17 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
   background:transparent; border:0; border-radius:var(--r-sm); padding:0 7px;
   height:28px; min-width:28px; color:var(--text2);font-size:var(--fs-sm); cursor:pointer;
 }
-.v-tools .voice-title { max-width:102px;overflow:hidden;text-overflow:ellipsis; }
+.v-tools .voice-title { max-width:92px;overflow:hidden;text-overflow:ellipsis; }
+.v-tools .voice-picker, .v-tools .roll-output { color:var(--brand-text);background:var(--brand-soft);font-weight:600; }
+.v-tools button { flex:none; }
+.v-tools .unsaved { position:relative; }
+.v-tools .unsaved::after { content:""; position:absolute; top:3px;right:3px; width:5px;height:5px;background:var(--brand);border-radius:50%; }
+.v-tools button:focus-visible,.voice-menu button:focus-visible { outline:2px solid var(--brand);outline-offset:-2px; }
+@container voice-roll (min-width:1260px) and (max-width:1490px) {
+  .v-tools button { padding-inline:5px; }
+  .vocal-editor .roll-box :deep(.pr-bar) { gap:var(--sp-1); }
+  .vocal-editor .roll-box :deep(.pr-tool),.vocal-editor .roll-box :deep(.pr-mini) { padding-inline:4px; }
+}
 .v-tools button:disabled { opacity:.4; cursor:default; }
 .v-tools button:hover:not(:disabled), .v-tools button.on, .v-tools button.listen { background:var(--brand-soft);color:var(--brand-text); }
 @container voice-roll (min-width:1260px) and (max-width:1579px) {

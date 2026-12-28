@@ -48,7 +48,7 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 });
 </script>
 <template>
-  <div class="group-page studio-host" :class="{ 'work-edit': workModeActive && tab === 'edit', 'work-roll': tab === 'singer' && page?.focusRoll }">
+  <div class="group-page studio-host" :class="{ 'work-edit': workModeActive && tab === 'edit', 'work-roll': tab === 'singer' && page?.focusRoll, 'roll-only': workModeActive, 'roll-project': tab === 'singer' && page?.projectTools }">
     <header class="studio-heading">
       <div class="group-tabs" v-slide-tabs>
         <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
@@ -72,7 +72,11 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 }
 .studio-heading .group-tabs { min-width:0; flex:1 1 max-content; overflow-x:auto; }
 .studio-host .gp-tab { font-weight:600; }
-.studio-host.work-roll > .studio-heading, .studio-host.work-roll > :deep(.studio-bar) { display:none; }
+.studio-host.work-roll.roll-only > .studio-heading,
+.studio-host.work-roll:not(.roll-project) > :deep(.studio-bar) { display:none; }
+.studio-host.work-roll > .studio-heading { padding:var(--sp-1) var(--sp-2); border-bottom:1px solid var(--hairline); }
+.studio-host.work-roll .group-tabs { padding:2px; }
+.studio-host.work-roll .gp-tab { min-height:28px; padding-block:var(--sp-1); }
 .studio-host.work-roll { gap:0; padding:0; }
 .studio-host.work-roll > :deep(.sing-page) { scrollbar-gutter:auto; }
 @container studio-heading (max-width: 980px) {

@@ -266,31 +266,147 @@ function setupCanvas() {
   ctx = g;
 }
 
-// Only show authored cent offsets, never infer slides across a gap or invent expression.
-function drawNotePitch(g, n, x, y, w, h, points, colour) {
-  if (!points.length || !Number.isFinite(n.startBeat) || w < 5) return;
+// Keep the ruler and all lanes on the same beat grid, including fractional zoom.
+function vocalBeats(g, top, bottom) {
+  const perBar = perBarFor(props.beatsPerBar), step = noteW.value;
+  const barStride = 2 ** Math.max(0, Math.ceil(Math.log2(40 / (step * perBar))));
+  const lineStride = 2 ** Math.max(0, Math.ceil(Math.log2(12 / (step * perBar))));
+  const div = snapOn.value && step / snapDiv.value >= 9 ? snapDiv.value : 1;
+  const grid = V('--grid'), beat = V('--grid-strong'), bar = V('--grid-bar'), ink = V('--text');
+  g.save();
+  g.font = '500 11px system-ui, sans-serif'; g.textAlign = 'left';
+  for (let b = firstBeat(), end = lastBeat(); b <= end; b++) {
+    const x = xOf(b), isBar = b % perBar === 0;
+    if (isBar ? b / perBar % lineStride === 0 : step >= 9) {
+      g.fillStyle = isBar && (lineStride === 1 || b / perBar % barStride === 0) ? bar : beat;
+      g.fillRect(Math.round(x), top - (isBar ? 7 : 4), 1, bottom - top + 7);
+    }
+    g.fillStyle = grid;
+    for (let i = 1; i < div; i++) g.fillRect(Math.round(x + i * step / div), top, 1, bottom - top);
+    if (top && isBar && b / perBar % barStride === 0) {
+      g.fillStyle = ink;
+      g.fillText(String(b / perBar + 1), x + 5, top - 6);
+    }
+  }
+  g.restore();
+}
+
+function vocalPlayhead(g, top, bottom) {
+  if (!(props.playheadBeat >= 0)) return;
+  const x = Math.round(xOf(props.playheadBeat));
+  if (x < scrollX.value + LEFT || x > scrollX.value + surfaceWidth()) return;
+  g.save();
+  g.fillStyle = V('--playhead-soft'); g.fillRect(x - 2, top, 5, bottom - top);
+  g.fillStyle = V('--playhead'); g.fillRect(x, top, 1.5, bottom - top);
+  if (top) {
+    g.beginPath();
+    g.moveTo(x - 5, top - 9); g.lineTo(x + 6, top - 9); g.lineTo(x + 6, top - 5);
+    g.lineTo(x + .5, top + 1); g.lineTo(x - 5, top - 5); g.closePath(); g.fill();
+  }
+  g.restore();
+}
+
+// Opaque, fixed axes. Draw last so notes and curve handles cannot cover their labels.
+function vocalAxis(g, height, title, ticks = []) {
+  vocalPlayhead(g, 0, height);
+  g.save(); g.translate(scrollX.value, 0);
+  g.fillStyle = V('--surface-muted'); g.fillRect(0, 0, LEFT, height);
+  g.fillStyle = V('--grid-strong'); g.fillRect(LEFT - 1, 0, 1, height);
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  g.fillStyle = V('--text'); g.font = '600 11px system-ui, sans-serif';
+  g.fillText(title, LEFT - 7, height / 2, LEFT - 10);
+  g.font = '10px monospace'; g.globalAlpha = .72;
+  for (const [label, y] of ticks) g.fillText(label, LEFT - 7, y, LEFT - 10);
+  g.restore();
+}
+
+function vocalKeys(g, selected, playing) {
+  const white = V('--surface-muted'), black = V('--surface'), ink = V('--text');
+  const tint = V('--tint-strong'), accent = V('--curve'), edge = V('--grid-strong');
+  const h = rowH.value;
+  g.save(); g.translate(scrollX.value, 0);
+  g.fillStyle = white; g.fillRect(0, 0, LEFT, ch);
+  g.textAlign = 'right'; g.textBaseline = 'middle';
+  for (let p = pitchSpan.value.lo; p <= pitchSpan.value.hi; p++) {
+    const y = yOf(p), isC = p % 12 === 0, sharp = pitchName(p).includes('#');
+    const active = playing.has(p), sel = selected.has(p);
+    g.fillStyle = active ? accent : sharp ? black : white;
+    g.fillRect(0, y, LEFT, h);
+    if (!active && (isC || sel)) {
+      g.fillStyle = tint; g.fillRect(0, y, LEFT, h);
+    }
+    if (sharp && !active) {
+      g.fillStyle = edge; g.fillRect(0, y, LEFT * .25, h);
+    }
+    if (isC || sel) {
+      g.fillStyle = active ? white : accent; g.fillRect(0, y, sel ? 4 : 2, h);
+    }
+    g.fillStyle = edge; g.fillRect(0, Math.round(y + h) - 1, LEFT, 1);
+    if (isC || h >= 12) {
+      g.fillStyle = active ? black : ink; g.globalAlpha = active || isC || sel ? 1 : .8;
+      g.font = (isC || sel || active ? 'bold ' : '') + (h >= 16 ? '12px' : '11px') + ' "FuFumidi Mochi", monospace';
+      g.fillText(pitchName(p), LEFT - 7, y + h / 2, LEFT - 10);
+      g.globalAlpha = 1;
+    }
+  }
+  g.fillStyle = edge; g.fillRect(LEFT - 1, 0, 1, ch); g.fillRect(0, TOP - 1, LEFT, 1);
+  g.restore();
+}
+
+function pitchIndex(points, beat) {
   let lo = 0, hi = points.length;
   while (lo < hi) {
     const m = (lo + hi) >> 1;
-    if (points[m].beat < n.startBeat) lo = m + 1;
+    if (points[m].beat < beat) lo = m + 1;
     else hi = m;
   }
-  const end = n.startBeat + n.durBeat;
-  if (lo >= points.length || points[lo].beat >= end) return;
+  return lo;
+}
+
+// Retain every authored vertex. Thin only the markers, never join separate notes.
+function vocalCurve(g, points, first, end, yOfPoint, colour, bg, lane) {
+  if (first >= end) return;
+  g.save();
+  g.lineJoin = 'round'; g.lineCap = 'round';
   g.beginPath();
-  for (let i = lo; i < points.length && points[i].beat <= end; i++) {
-    const p = points[i];
-    const py = y + h / 2 - p.cents * rowH.value / 100;
-    if (i === lo) g.moveTo(xOf(p.beat), py);
-    else g.lineTo(xOf(p.beat), py);
+  for (let i = first; i < end; i++) {
+    const p = points[i], x = xOf(p.beat), y = yOfPoint(p.cents);
+    if (i === first) g.moveTo(x, y); else g.lineTo(x, y);
   }
-  g.strokeStyle = colour; g.lineWidth = 1.5; g.stroke();
-  g.fillStyle = colour;
-  for (let i = lo; i < points.length && points[i].beat <= end; i++) {
-    const p = points[i];
-    const py = y + h / 2 - p.cents * rowH.value / 100;
-    g.fillRect(xOf(p.beat) - 1.5, py - 1.5, 3, 3);
+  if (!lane) {
+    g.strokeStyle = bg; g.lineWidth = 3; g.globalAlpha = .75; g.stroke(); g.globalAlpha = 1;
   }
+  g.strokeStyle = colour; g.lineWidth = 1.6; g.stroke();
+  g.beginPath();
+  let prev = -Infinity;
+  for (let i = first; i < end; i++) {
+    const p = points[i], x = xOf(p.beat);
+    if (x - prev < (lane ? 10 : 18) && i !== end - 1) continue;
+    const y = yOfPoint(p.cents), r = lane ? 2.6 : 1.9;
+    g.moveTo(x + r, y); g.arc(x, y, r, 0, 2 * Math.PI);
+    prev = x;
+  }
+  g.fillStyle = lane ? bg : colour; g.fill();
+  g.strokeStyle = lane ? colour : bg; g.lineWidth = lane ? 1.25 : .8; g.stroke();
+  g.restore();
+}
+
+function vocalLyric(g, label, x, y, w, h, fill, text, sel) {
+  const left = Math.max(x, scrollX.value + LEFT);
+  const space = x + w - left - (sel ? 6 : 3);
+  if (space < 8 || h < 9) return;
+  const size = Math.min(13, Math.floor(h - 2), Math.floor(space));
+  g.save(); g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.font = '600 ' + size + 'px system-ui, sans-serif';
+  const pad = space > size + 4 ? 4 : 1;
+  g.beginPath(); g.rect(left + 1, y, space + 1, h); g.clip();
+  // A small halo makes the lyric legible even at zero cents.
+  g.lineJoin = 'round'; g.strokeStyle = fill; g.lineWidth = 2.5;
+  const metrics = g.measureText(label);
+  const baseline = y + (h + metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+  g.strokeText(label, left + pad, baseline);
+  g.fillStyle = text; g.fillText(label, left + pad, baseline);
+  g.restore();
 }
 
 function draw() {
@@ -299,43 +415,49 @@ function draw() {
   // 宽或高任一变化都要重建（行高/音域变化只影响高度，漏判会导致底部残影）
   scrollX.value = scrollOrigin();
   cw = Math.max(surfaceWidth(), viewW.value);
-  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(viewH.value * dpr)) setupCanvas();
+  if (ctx?.canvas !== c || c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(viewH.value * dpr)) setupCanvas();
   if (!ctx) return;
   const g = ctx;
   const bg = V('--surface'), surfaceMuted = V('--surface-muted'), border = V('--border');
   const ink = V('--text'), muted = V('--text-muted'), brand = V('--brand'), grid = V('--grid');
   const onNote = V('--on-note'), noteFill = V('--note-fill');
   const vocal = props.vocal;
-  const keyTint = vocal ? V('--brand-soft') : '';
-  const accent = vocal ? V('--brand-text') : '';
-  const pitchTint = vocal ? V('--brand-coral') : '';
+  const keyTint = vocal ? V('--row-alt') : '';
+  const accent = vocal ? V('--curve') : '';
+  const pitchTint = vocal ? V('--brand-magenta') : '';
+  const octave = vocal ? V('--grid-strong') : '';
+  const keySelection = vocal ? new Set() : null, sounding = vocal ? new Set() : null;
   const noteEdge = V('--note-edge');
   g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
-  g.clearRect(0, 0, cw, ch);
-  g.fillStyle = bg; g.fillRect(0, 0, cw, ch);
+  const origin = vocal ? scrollX.value : 0, width = vocal ? surfaceWidth() : cw;
+  g.clearRect(origin, 0, width, ch);
+  g.fillStyle = bg; g.fillRect(origin, 0, width, ch);
 
   // 键盘列 + 顶部标尺底色
-  g.fillStyle = surfaceMuted; g.fillRect(0, 0, LEFT, ch); g.fillRect(0, 0, cw, TOP);
+  g.fillStyle = surfaceMuted; g.fillRect(origin, 0, LEFT, ch); g.fillRect(origin, 0, width, TOP);
 
   // 音高行 + 键盘
   for (let p = pitchSpan.value.lo; p <= pitchSpan.value.hi; p++) {
     const y = yOf(p);
     const semi = ((p % 12) + 12) % 12;
     const isBlack = [1, 3, 6, 8, 10].includes(semi);
-    if (vocal && isBlack) {
-      g.fillStyle = ink; g.globalAlpha = .038;
-      g.fillRect(LEFT, y, cw - LEFT, rowH.value); g.globalAlpha = 1;
+    if (vocal) {
+      if (isBlack) {
+        g.fillStyle = keyTint; g.fillRect(origin + LEFT, y, width - LEFT, rowH.value);
+      }
+      g.fillStyle = semi === 0 ? octave : grid;
+      g.globalAlpha = semi === 0 ? 1 : .5;
+      g.fillRect(origin + LEFT, Math.round(y + rowH.value) - 1, width - LEFT, 1);
+    } else {
+      g.fillStyle = isBlack ? bg : surfaceMuted;
+      g.fillRect(0, y, LEFT - 1, rowH.value);
+      if (semi === 0) {
+        g.fillStyle = ink; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'right';
+        g.fillText(pitchName(p), LEFT - 5, y + rowH.value / 2 + 3);
+      }
+      g.strokeStyle = border; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(0, y + rowH.value + 0.5); g.lineTo(cw, y + rowH.value + 0.5); g.stroke();
     }
-    g.fillStyle = vocal && !isBlack ? keyTint : isBlack ? bg : surfaceMuted;
-    g.fillRect(0, y, LEFT - 1, rowH.value);
-    if (semi === 0 || (vocal && rowH.value >= 12)) {
-      g.fillStyle = vocal && !isBlack ? accent : ink;
-      g.font = vocal ? (semi === 0 ? 'bold 11px monospace' : '10px monospace') : '9px "FuFumidi Mochi", monospace'; g.textAlign = 'right';
-      g.fillText(pitchName(p), LEFT - 5, y + rowH.value / 2 + 3);
-    }
-    if (vocal && semi !== 0) g.globalAlpha = .38;
-    g.strokeStyle = border; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(0, y + rowH.value + 0.5); g.lineTo(cw, y + rowH.value + 0.5); g.stroke();
     g.globalAlpha = 1;
     // 调外音行压暗（音阶高亮，P2-1）：只影响音符区，键盘列不动
     if (scaleSet.value && !inScale(p)) {
@@ -347,14 +469,15 @@ function draw() {
   // 拍线
   const beats = lastBeat();
   const perBar = perBarFor(props.beatsPerBar);
-  for (let b = firstBeat(); b <= beats; b++) {
+  if (vocal) {
+    vocalBeats(g, TOP, ch);
+    g.save(); g.beginPath(); g.rect(origin + LEFT, TOP, width - LEFT, ch - TOP); g.clip();
+  } else for (let b = firstBeat(); b <= beats; b++) {
     const x = xOf(b);
     const isBar = b % perBar === 0;
-    g.strokeStyle = isBar ? (vocal ? muted : border) : grid;
-    if (vocal && isBar) g.globalAlpha = .47;
+    g.strokeStyle = isBar ? border : grid;
     g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, TOP); g.lineTo(x + 0.5, ch); g.stroke();
-    if (vocal) g.globalAlpha = 1;
     if (isBar) {
       g.fillStyle = muted; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'left';
       g.fillText(String(b / perBar + 1), x + 3, TOP - 5);
@@ -391,30 +514,47 @@ function draw() {
 
   // 音符
   const selSet = new Set(props.selectedIds);
+  const lyrics = [], curves = [];
   for (const n of props.notes) {
     const { x, y, w, h } = noteGeo(n);
-    if (x + w < scrollX.value - 40 || x > scrollX.value + (wrap.value ? wrap.value.clientWidth : cw) + 40) continue;
-    const sel = selSet.has(n.id);
     const primary = props.selectedId === n.id;
-    g.fillStyle = sel ? brand : noteFill;
-    g.strokeStyle = primary ? ink : (sel ? brand : noteEdge);
+    const sel = selSet.has(n.id) || (vocal && primary);
+    if (vocal && sel) keySelection.add(n.pitch);
+    if (x + w < gx0 || x > gx1) continue;
+    const fill = vocal ? (sel ? ink : accent) : (sel ? brand : noteFill);
+    g.fillStyle = fill;
+    g.strokeStyle = vocal ? (sel ? accent : noteEdge) : (primary ? ink : sel ? brand : noteEdge);
     g.lineWidth = sel ? 1.6 : 0.8;
-    roundRect(g, x, y, w, h, 3); g.fill(); g.stroke();
+    roundRect(g, x, y, w, h, vocal ? 2.5 : 3); g.fill(); g.stroke();
 
     const label = props.noteLabel ? props.noteLabel(n) : '';
-    if (label && w > 8) {
+    if (vocal) {
+      if (props.playheadBeat >= n.startBeat && props.playheadBeat < n.startBeat + n.durBeat) sounding.add(n.pitch);
+      if (label) lyrics.push([String(label), x, y, w, h, fill, bg, sel]);
+      if (pCurve.value.length && w >= 5) curves.push(n);
+    } else if (label && w > 8) {
       g.save(); g.beginPath(); g.rect(x + 1, y, w - 2, h); g.clip();
-      g.fillStyle = onNote; g.font = vocal && h >= 15 ? '500 12px system-ui, sans-serif' : '10px system-ui, sans-serif'; g.textAlign = 'left';
+      g.fillStyle = onNote; g.font = '10px system-ui, sans-serif'; g.textAlign = 'left';
       g.fillText(String(label), x + 3, y + h / 2 + 3.5); g.restore();
     }
-    if (vocal && pCurve.value.length) drawNotePitch(g, n, x, y, w, h, pCurve.value, pitchTint);
     // 右缘把手
     if (sel && w > 6) {
-      g.fillStyle = onNote; g.globalAlpha = 0.7;
+      g.fillStyle = vocal ? bg : onNote; g.globalAlpha = 0.7;
       g.fillRect(x + w - 3, y + 1, 2.5, h - 2);
       g.globalAlpha = 1;
     }
   }
+  // 先画完所有音符，再叠实际音高和歌词，交叠的音符不会盖住曲线。
+  for (const n of curves) {
+    const pts = pCurve.value, lo = pitchIndex(pts, n.startBeat);
+    const end = n.startBeat + n.durBeat;
+    if (!pts[lo] || pts[lo].beat >= end) continue;
+    let hi = lo + 1;
+    while (hi < pts.length && pts[hi].beat <= end) hi++;
+    const mid = yOf(n.pitch) + (rowH.value - 1) / 2;
+    vocalCurve(g, pts, lo, hi, cents => mid - cents * rowH.value / 100, pitchTint, bg, false);
+  }
+  for (const args of lyrics) vocalLyric(g, ...args);
 
   // 框选矩形
   if (drag && drag.mode === 'box') {
@@ -428,7 +568,11 @@ function draw() {
   }
 
   // 播放头（P2-1）：一条竖线标出"现在播到哪/将从哪开始"，切分与粘贴都以它为准
-  if (props.playheadBeat >= 0) {
+  if (vocal) {
+    g.restore();
+    vocalPlayhead(g, TOP, ch);
+    vocalKeys(g, keySelection, sounding);
+  } else if (props.playheadBeat >= 0) {
     const phx = xOf(props.playheadBeat);
     if (phx >= LEFT - 1 && phx <= cw) {
       g.save();
@@ -440,16 +584,16 @@ function draw() {
     }
   }
 
-  if (scrollX.value > 0) {
+  if (!vocal && scrollX.value > 0) {
     // Pin the pitch labels at the left edge after horizontal panning.
     g.save(); g.translate(scrollX.value, 0);
     g.fillStyle = surfaceMuted; g.fillRect(0, 0, LEFT, ch);
     for (let p = pitchSpan.value.lo; p <= pitchSpan.value.hi; p++) {
       const y = yOf(p), semi = p % 12, black = [1,3,6,8,10].includes(semi);
-      g.fillStyle = black ? bg : (vocal ? keyTint : surfaceMuted);
+      g.fillStyle = black ? bg : surfaceMuted;
       g.fillRect(0,y,LEFT-1,rowH.value-1);
-      if (!semi || (vocal && rowH.value >= 12)) {
-        g.fillStyle = vocal && !black ? accent : ink; g.textAlign = 'right';
+      if (!semi) {
+        g.fillStyle = ink; g.textAlign = 'right';
         g.font = !semi ? 'bold 11px monospace' : '10px monospace';
         g.fillText(pitchName(p),LEFT-5,y+rowH.value/2+3);
       }
@@ -748,6 +892,7 @@ function onDbl(e) {
 
 function onCtx(e) {
   e.preventDefault();
+  if (props.vocal && e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return;
   const { x, y } = toXY(e);
   const h = hit(x, y);
   ctxOnNote.value = !!h;
@@ -983,7 +1128,7 @@ function drawPhoneme() {
   const c = phonemeCanvas.value;
   if (!c || !showPhoneme.value) return;
   const dpr = window.devicePixelRatio || 1;
-  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(PH_H * dpr)) setupPhonemeCanvas();
+  if ((props.vocal && phCtx?.canvas !== c) || c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(PH_H * dpr)) setupPhonemeCanvas();
   const g = phCtx; if (!g) return;
   g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   const surf = V('--surface'), muted = V('--surface-muted'), border = V('--border');
@@ -996,7 +1141,8 @@ function drawPhoneme() {
 
   // 拍线（与音符区一致，便于对齐阅读）
   const perBarPh = perBarFor(props.beatsPerBar);
-  for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
+  if (props.vocal) vocalBeats(g, 0, PH_H);
+  else for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
     const x = xOf(b); const isBar = b % perBarPh === 0;
     g.strokeStyle = isBar ? border : grid; g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, PH_H); g.stroke();
@@ -1004,6 +1150,8 @@ function drawPhoneme() {
 
   const selSet = new Set(props.selectedIds);
   const bandTop = 5, bandH = PH_H - 16;
+  const bandColour = V(props.vocal ? '--tint-strong' : '--note-fill');
+  const edgeColour = V('--note-edge'), consonant = V(props.vocal ? '--tint' : '--tint-strong');
   let lastTextEndX = -Infinity, raise = false;
   for (const row of derivePhonemes(props.notes, props.phonemeTiming)) {
     const selected = selSet.has(row.noteId);
@@ -1016,9 +1164,9 @@ function drawPhoneme() {
       const phSel = !!props.selPhoneme && props.selPhoneme.noteId === row.noteId
         && Number(props.selPhoneme.index) === phIdx;
       // 分段块：辅音用强调底、元音用普通底
-      g.fillStyle = phSel ? V('--brand-coral') : (selected ? brand : (it.cons ? V('--tint-strong') : V('--note-fill')));
+      g.fillStyle = phSel ? V('--brand-coral') : (selected ? brand : (it.cons ? consonant : bandColour));
       g.fillRect(x0, bandTop, w, bandH);
-      g.strokeStyle = phSel ? V('--brand-coral') : (selected ? brand : V('--note-edge'));
+      g.strokeStyle = phSel ? V('--brand-coral') : (selected ? brand : edgeColour);
       g.lineWidth = phSel ? 2 : 1;
       g.strokeRect(x0 + 0.5, bandTop + 0.5, w, bandH);
       // 音素起点竖线（对应 OpenUTAU 的 position 线）
@@ -1040,6 +1188,7 @@ function drawPhoneme() {
       }
     });
   }
+  if (props.vocal) vocalAxis(g, PH_H, t('音素'));
 }
 
 /**
@@ -1051,6 +1200,7 @@ function phDown(e) {
   if (palmRejected(e)) return;             // 音素条带是"点一下就完事"，不占主指针，只挡掌侧
   if (!props.canEdit || !phonemeCanvas.value) return;
   const rect = phonemeCanvas.value.getBoundingClientRect();
+  if (props.vocal && e.clientX - rect.left < LEFT) return;
   const x = e.clientX - rect.left + scrollOrigin();
   if (x < LEFT) return;
   const beat = beatOf(x);
@@ -1117,11 +1267,11 @@ function drawAuto() {
   const spec = autoSpec();
   if (!c || !spec) return;
   const dpr = window.devicePixelRatio || 1;
-  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(AUTO_H * dpr)) setupAutoCanvas();
+  if ((props.vocal && autoCtx?.canvas !== c) || c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(AUTO_H * dpr)) setupAutoCanvas();
   const g = autoCtx; if (!g) return;
   g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   const surf = V('--surface'), muted = V('--surface-muted'), border = V('--border');
-  const ink = V('--text'), dim = V('--text-muted'), brand = V('--brand'), grid = V('--grid');
+  const ink = V('--text'), dim = V('--text-muted'), brand = V(props.vocal ? '--curve' : '--brand'), grid = V('--grid');
   g.clearRect(0, 0, cw, AUTO_H);
   g.fillStyle = surf; g.fillRect(0, 0, cw, AUTO_H);
   g.fillStyle = muted; g.fillRect(0, 0, LEFT, AUTO_H);
@@ -1131,7 +1281,8 @@ function drawAuto() {
   g.fillText(String(spec.min), LEFT - 6, AUTO_H - 4);
 
   const perBarA = perBarFor(props.beatsPerBar);
-  for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
+  if (props.vocal) vocalBeats(g, 0, AUTO_H);
+  else for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
     const x = xOf(b); const isBar = b % perBarA === 0;
     g.strokeStyle = isBar ? border : grid; g.lineWidth = isBar ? 1.2 : 0.6;
     g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, AUTO_H); g.stroke();
@@ -1162,6 +1313,7 @@ function drawAuto() {
       g.fillText(String(cur.value) + spec.unit + ' @ ' + cur.beat.toFixed(2), xOf(cur.beat) + 7, yOfVal(cur.value, spec) - 5);
     }
   }
+  if (props.vocal) vocalAxis(g, AUTO_H, props.automation.abbr, [[spec.max, 10], [spec.min, AUTO_H - 10]]);
 }
 
 function autoXY(e) {
@@ -1179,6 +1331,7 @@ function autoHit(x, y, spec) {
 function emitAuto(pts) { emit('set-automation', pts); }
 
 function aDown(e) {
+  if (props.vocal && e.clientX - autoCanvas.value.getBoundingClientRect().left < LEFT) return;
   if (!claimPointer(e)) return;            // 自动化车道：拖拽前先抢主指针
   const spec = autoSpec();
   if (!spec || !props.canEdit) return;
@@ -1296,7 +1449,7 @@ function drawPitch() {
   const c = pitchCanvas.value;
   if (!c || !pitchOn.value) return;
   const dpr = window.devicePixelRatio || 1;
-  if (c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(PI_H * dpr)) setupPitchCanvas();
+  if ((props.vocal && piCtx?.canvas !== c) || c.width !== Math.round(surfaceWidth() * dpr) || c.height !== Math.round(PI_H * dpr)) setupPitchCanvas();
   const g = piCtx; if (!g) return;
   g.setTransform(dpr, 0, 0, dpr, -scrollX.value * dpr, 0);
   const surf = V('--surface'), muted = V('--surface-muted'), border = V('--border');
@@ -1315,7 +1468,8 @@ function drawPitch() {
     g.fillStyle = dim; g.textAlign = 'right'; g.font = '8px "FuFumidi Mochi", monospace';
     g.fillText(String(cval), LEFT - 3, y + 3);
   }
-  for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
+  if (props.vocal) vocalBeats(g, 0, PI_H);
+  else for (let b = firstBeat(), max = lastBeat(); b <= max; b++) {
     const x = xOf(b); const isBar = b % perBarFor(props.beatsPerBar) === 0;
     g.strokeStyle = isBar ? border : grid; g.lineWidth = isBar ? 1 : 0.5;
     g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, PI_H); g.stroke();
@@ -1323,7 +1477,12 @@ function drawPitch() {
 
   // 曲线折线
   const pts = pCurve.value;
-  if (pts.length) {
+  if (props.vocal && pts.length) {
+    // Include the two neighbours of the viewport so panning never breaks the line.
+    const start = Math.max(0, pitchIndex(pts, beatOf(scrollX.value + LEFT)) - 1);
+    const end = Math.min(pts.length, pitchIndex(pts, beatOf(scrollX.value + surfaceWidth())) + 1);
+    vocalCurve(g, pts, start, end, yOfCents, V('--curve'), muted, true);
+  } else if (pts.length) {
     g.strokeStyle = brand; g.lineWidth = 1.6; g.beginPath();
     pts.forEach((p, i) => { const x = xOf(p.beat), y = yOfCents(p.cents); i ? g.lineTo(x, y) : g.moveTo(x, y); });
     g.stroke();
@@ -1353,9 +1512,14 @@ function drawPitch() {
       }
     }
   }
+  if (props.vocal) {
+    const ticks = [-200, -100, 100, 200].map(cents => [(cents > 0 ? '+' : '') + cents, yOfCents(cents)]);
+    vocalAxis(g, PI_H, t('音高'), ticks);
+  }
 }
 
 function pDown(e) {
+  if (props.vocal && e.clientX - pitchCanvas.value.getBoundingClientRect().left < LEFT) return;
   if (!claimPointer(e)) return;            // 音高车道：同上
   if (!pitchOn.value || !props.canEdit) return;
   const r = pitchCanvas.value.getBoundingClientRect();
@@ -1415,6 +1579,7 @@ const rev = computed(() => {
 const selRev = computed(() => props.selectedIds.join(',') + '|' + props.selectedId);
 // 歌词变化也要重绘音素条带（音素由歌词派生）
 const lyricRev = computed(() => {
+  if (props.vocal) return props.notes.map(n => props.noteLabel?.(n));
   let s = 0;
   for (const n of props.notes) s += String(n.lyric || '').length * 13;
   return s;
@@ -1460,10 +1625,18 @@ watch(() => props.selPhoneme && (props.selPhoneme.noteId + '#' + props.selPhonem
 watch(() => props.automation, () => nextTick(drawAuto), { deep: true });
 watch(() => props.beatsPerBar, () => nextTick(drawAuto));
 watch(pitchRev, () => { loadPitch(); nextTick(props.vocal ? draw : drawPitch); });
-if (props.vocal) watch([rows, showPhoneme, pitchOn, () => props.automation?.abbr], () => nextTick(applyFluidHeight));
+if (props.vocal) {
+  watch([rows, showPhoneme, pitchOn, () => props.automation?.abbr], () => nextTick(applyFluidHeight));
+  watch([snapOn, snapDiv], () => nextTick(draw));
+}
 watch(showPhoneme, v => { try { localStorage.setItem('fufumidi_roll_phoneme', v ? '1' : '0'); } catch (e) {} });
 
+let themeObserver;
 onMounted(() => {
+  if (props.vocal && typeof MutationObserver !== 'undefined') {
+    themeObserver = new MutationObserver(() => draw());
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  }
   loadPitch();
   setupCanvas(); draw();
   window.addEventListener('keydown', onKey);
@@ -1490,6 +1663,7 @@ onActivated(() => {
   draw();
 });
 onBeforeUnmount(() => {
+  themeObserver?.disconnect();
   window.removeEventListener('keydown', onKey);
   if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
 });
