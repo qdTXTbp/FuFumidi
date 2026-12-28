@@ -1,0 +1,295 @@
+{
+  "python": "3.12.13",
+  "numpy": "1.26.4",
+  "weights_sha256": "e88ad30480bf39429293cbb6a8ec9ff4adf943f2f6f3a73b8d681c909c23b918",
+  "weights_bytes": 26167,
+  "trainable_parameters": 6387,
+  "thresholds": {
+    "kick": 0.7,
+    "snare": 0.7,
+    "cymbal": 0.6
+  },
+  "onset_tolerance_ms": 32,
+  "results": {
+    "new_seeds": {
+      "clips": 64,
+      "seconds": 163.84,
+      "overall": {
+        "tp": 1418,
+        "fp": 92,
+        "fn": 28,
+        "precision": 0.9391,
+        "recall": 0.9806,
+        "f1": 0.9594
+      },
+      "by_class": {
+        "kick": {
+          "tp": 468,
+          "fp": 8,
+          "fn": 4,
+          "precision": 0.9832,
+          "recall": 0.9915,
+          "f1": 0.9873
+        },
+        "snare": {
+          "tp": 474,
+          "fp": 7,
+          "fn": 11,
+          "precision": 0.9854,
+          "recall": 0.9773,
+          "f1": 0.9814
+        },
+        "cymbal": {
+          "tp": 476,
+          "fp": 77,
+          "fn": 13,
+          "precision": 0.8608,
+          "recall": 0.9734,
+          "f1": 0.9136
+        }
+      },
+      "median_abs_error_ms_matched": 2.062
+    },
+    "unseen_timbres": {
+      "clips": 64,
+      "seconds": 163.84,
+      "overall": {
+        "tp": 1379,
+        "fp": 255,
+        "fn": 67,
+        "precision": 0.8439,
+        "recall": 0.9537,
+        "f1": 0.8955
+      },
+      "by_class": {
+        "kick": {
+          "tp": 467,
+          "fp": 11,
+          "fn": 5,
+          "precision": 0.977,
+          "recall": 0.9894,
+          "f1": 0.9832
+        },
+        "snare": {
+          "tp": 476,
+          "fp": 90,
+          "fn": 9,
+          "precision": 0.841,
+          "recall": 0.9814,
+          "f1": 0.9058
+        },
+        "cymbal": {
+          "tp": 436,
+          "fp": 154,
+          "fn": 53,
+          "precision": 0.739,
+          "recall": 0.8916,
+          "f1": 0.8082
+        }
+      },
+      "median_abs_error_ms_matched": 2.062
+    },
+    "unseen_rhythm": {
+      "clips": 64,
+      "seconds": 163.84,
+      "overall": {
+        "tp": 1436,
+        "fp": 83,
+        "fn": 30,
+        "precision": 0.9454,
+        "recall": 0.9795,
+        "f1": 0.9621
+      },
+      "by_class": {
+        "kick": {
+          "tp": 480,
+          "fp": 7,
+          "fn": 2,
+          "precision": 0.9856,
+          "recall": 0.9959,
+          "f1": 0.9907
+        },
+        "snare": {
+          "tp": 470,
+          "fp": 5,
+          "fn": 8,
+          "precision": 0.9895,
+          "recall": 0.9833,
+          "f1": 0.9864
+        },
+        "cymbal": {
+          "tp": 486,
+          "fp": 71,
+          "fn": 20,
+          "precision": 0.8725,
+          "recall": 0.9605,
+          "f1": 0.9144
+        }
+      },
+      "median_abs_error_ms_matched": 2.0
+    },
+    "both_unseen": {
+      "clips": 64,
+      "seconds": 163.84,
+      "overall": {
+        "tp": 1401,
+        "fp": 232,
+        "fn": 65,
+        "precision": 0.8579,
+        "recall": 0.9557,
+        "f1": 0.9042
+      },
+      "by_class": {
+        "kick": {
+          "tp": 477,
+          "fp": 8,
+          "fn": 5,
+          "precision": 0.9835,
+          "recall": 0.9896,
+          "f1": 0.9866
+        },
+        "snare": {
+          "tp": 468,
+          "fp": 77,
+          "fn": 10,
+          "precision": 0.8587,
+          "recall": 0.9791,
+          "f1": 0.915
+        },
+        "cymbal": {
+          "tp": 456,
+          "fp": 147,
+          "fn": 50,
+          "precision": 0.7562,
+          "recall": 0.9012,
+          "f1": 0.8224
+        }
+      },
+      "median_abs_error_ms_matched": 2.0
+    },
+    "silence_and_noise": {
+      "clips": 16,
+      "seconds": 40.96,
+      "overall": {
+        "tp": 0,
+        "fp": 13,
+        "fn": 0,
+        "precision": 0.0,
+        "recall": null,
+        "f1": 0.0
+      },
+      "by_class": {
+        "kick": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": null,
+          "recall": null,
+          "f1": null
+        },
+        "snare": {
+          "tp": 0,
+          "fp": 4,
+          "fn": 0,
+          "precision": 0.0,
+          "recall": null,
+          "f1": 0.0
+        },
+        "cymbal": {
+          "tp": 0,
+          "fp": 9,
+          "fn": 0,
+          "precision": 0.0,
+          "recall": null,
+          "f1": 0.0
+        }
+      },
+      "median_abs_error_ms_matched": null
+    },
+    "generaluser_isolated": {
+      "clips": 41,
+      "seconds": 48.824,
+      "overall": {
+        "tp": 41,
+        "fp": 26,
+        "fn": 0,
+        "precision": 0.6119,
+        "recall": 1.0,
+        "f1": 0.7593
+      },
+      "by_class": {
+        "kick": {
+          "tp": 10,
+          "fp": 3,
+          "fn": 0,
+          "precision": 0.7692,
+          "recall": 1.0,
+          "f1": 0.8696
+        },
+        "snare": {
+          "tp": 16,
+          "fp": 17,
+          "fn": 0,
+          "precision": 0.4848,
+          "recall": 1.0,
+          "f1": 0.6531
+        },
+        "cymbal": {
+          "tp": 15,
+          "fp": 6,
+          "fn": 0,
+          "precision": 0.7143,
+          "recall": 1.0,
+          "f1": 0.8333
+        }
+      },
+      "median_abs_error_ms_matched": 2.0
+    },
+    "generaluser_overlap": {
+      "clips": 64,
+      "seconds": 163.84,
+      "overall": {
+        "tp": 1052,
+        "fp": 370,
+        "fn": 340,
+        "precision": 0.7398,
+        "recall": 0.7557,
+        "f1": 0.7477
+      },
+      "by_class": {
+        "kick": {
+          "tp": 413,
+          "fp": 60,
+          "fn": 47,
+          "precision": 0.8732,
+          "recall": 0.8978,
+          "f1": 0.8853
+        },
+        "snare": {
+          "tp": 421,
+          "fp": 255,
+          "fn": 26,
+          "precision": 0.6228,
+          "recall": 0.9418,
+          "f1": 0.7498
+        },
+        "cymbal": {
+          "tp": 218,
+          "fp": 55,
+          "fn": 267,
+          "precision": 0.7985,
+          "recall": 0.4495,
+          "f1": 0.5752
+        }
+      },
+      "median_abs_error_ms_matched": 2.844
+    }
+  },
+  "scipy": "1.17.1",
+  "generaluser_sha256": "f45b6b4a68b6bf3d792fcbb6d7de24dc701a0f89c5900a21ef3aaece993b839a",
+  "sample_counts": {
+    "kick": 10,
+    "snare": 16,
+    "cymbal": 15
+  }
+}

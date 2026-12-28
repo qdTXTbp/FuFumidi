@@ -1,0 +1,8 @@
+__pycache__/
+*.wav
+*.flac
+*.ogg
+*.mp3
+*.m4a
+*.mid
+*.midi
