@@ -78,7 +78,7 @@ watch(()=>props.models.map(m=>m.exists?m.id:'').join(','),()=>scan());
       <button type="button" class="btn sm primary" @click="speak()"><Icon name="dialogue" :size="14"/>{{t('台词合成')}}</button>
       <input v-if="roles.length > 3" class="gsv-search" type="search" v-model="filter" :placeholder="t('搜索角色')" :aria-label="t('搜索角色')">
       <div class="spacer"></div>
-      <button class="btn sm" @click="scan(true)" :disabled="busy"><Icon name="folder" :size="14"/>{{t('选择 Fabric 目录')}}</button>
+      <button class="btn sm" @click="scan(true)" data-mcp-sensitive :disabled="busy"><Icon name="folder" :size="14"/>{{t('选择 Fabric 目录')}}</button>
       <button class="icon-btn" :title="t('刷新')" :aria-label="t('刷新')" @click="scan()" :disabled="busy"><Icon name="refresh" :size="14"/></button>
     </div>
     <div class="gsv-roles" v-if="matched.length">

@@ -34,5 +34,35 @@
     "archive": "9b47c960c42a46cefb42b669813dc37b5712e505f07dcb5085dd20105b3d8180",
     "layout": "384e7c36f04dedfd2a43d5065d29830a3214106b5d9e1b1d4a8d92e24c23f657",
     "contents": "7925c6c890ea1b1c4f7cf61e23982e15128122cb485fb66f8f842e08af3b74fd"
+  },
+  {
+    "name": "LaBei_Rasubeku_DiffSinger1.1dur.zip",
+    "archive": "c5dcb51d905d1e62560ef63ca21d736d6b2f81f6159df5a2d8987b91e571ff80",
+    "layout": "44517c9ca0d5abeb371735e4dea22e8c600593c61b8d1c4fe33e0e7bd48e06f7",
+    "contents": "df07f63c2fbfb824014e28a67040f12a397db6ba69c387b4315123e998b1bf56"
+  },
+  {
+    "name": "DiffSinger_lang.zip",
+    "archive": "3111bbbce2431defd0935159002c92972320a84b3adeb6b8795469c537580190",
+    "layout": "878d8734cdd17e74fbc1326ccffd8396bddf10d5468403057dd184eca584b81d",
+    "contents": "84c9afe14836a761ee8d3825cfcec28a4c582d75e3f241eb0f90e71a8bc7933d"
+  },
+  {
+    "name": "DiffSinger_ji.zip",
+    "archive": "b8e258b17c06baff65c0ad052c0b9a0b4ab32811f31e60b3e68e1ee258c16437",
+    "layout": "83de654d629f786b71fe1b14fb63bf42d99c95172a9c0e2d3e2dde6e06ce9da1",
+    "contents": "3a57e1d3e066cad5c0fc0aede3c70ad6da10eb6b23f837c689946cf43a0880fd"
+  },
+  {
+    "name": "yoko.0814.zip",
+    "archive": "dcc8db4973ef36fb1d2bcfa94fb973602ee11efd1487f4435a73b03fe465ec71",
+    "layout": "55951ffde8a5adf2063cf60d0e6e4f9242418c2dae0d68b95b6f31ae8e412a90",
+    "contents": "1bc8567b4f7d9af9add69ea26257de79619f6fa554af5f13123f43e7854f84e1"
+  },
+  {
+    "name": "Evelyn_DS_v110.zip",
+    "archive": "6330a7c928eaa29bda72d0809834415268a8f4d4e97c49bba38d486b3239b3ba",
+    "layout": "8305fd4235e3553ed95120accd13da3f4c05c31fa5d17f30f423f2bcbd3a5b79",
+    "contents": "b4f99f88215fc3f87761c02ed083939e1c6633b86e6495a4ef6bac8534aa655e"
   }
 ]

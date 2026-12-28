@@ -267,7 +267,7 @@ onBeforeUnmount(()=>{leaving=true;abort();off?.();r.communityMusic='';});
         <input type="file" multiple hidden ref="media" accept=".fupart" @change="addParts">
         <LevelPicker :disabled="!!busy" @pick="local"/>
         <button class="rh-btn" :aria-pressed="preferences" @click="preferences=!preferences"><Icon name="sliders"/>{{t('来源与缓存')}}</button>
-        <button class="rh-btn primary" data-market-publish :disabled="!!busy" @click="r.publishForm={kind:'midi'}"><Icon name="plus"/>{{t('投稿')}}</button>
+        <button class="rh-btn primary" data-market-publish data-mcp-sensitive :disabled="!!busy" @click="r.publishForm={kind:'midi'}"><Icon name="plus"/>{{t('投稿')}}</button>
       </div>
     </header>
     <div v-if="preferences" class="rh-slate rh-flow cm-options">
@@ -295,7 +295,7 @@ onBeforeUnmount(()=>{leaving=true;abort();off?.();r.communityMusic='';});
       <div class="rh-seg" v-slide-tabs>
         <button :aria-pressed="library==='browse'" data-market-browse @click="library='browse'">{{t('浏览作品')}}</button>
         <button :aria-pressed="library==='installed'" data-market-local @click="library='installed'">{{t('已安装')}} · {{r.packs.length+saved.length}}</button>
-        <button :aria-pressed="library==='receipts'" data-market-receipts @click="library='receipts'">{{t('我的投稿')}} · {{receipts.length}}</button>
+        <button :aria-pressed="library==='receipts'" data-market-receipts data-mcp-sensitive @click="library='receipts'">{{t('我的投稿')}} · {{receipts.length}}</button>
       </div>
       <button class="rh-btn rh-push" :disabled="!!busy||!valid" v-if="!preferences&&library==='browse'" @click="operate('index',catalog)"><Icon name="refresh"/>{{t('刷新社区目录')}}</button>
     </div>

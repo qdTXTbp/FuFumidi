@@ -60,6 +60,37 @@ class OptionalDependencies(unittest.TestCase):
                     self.assertIs(result.normal, sys)
                     self.assertTrue(all(isinstance(m, optional._OptionalModule) for m in result.optional))
 
+    def test_hubert_ignores_optional_image_ops_and_restores_transformers_flag(self):
+        real_import = optional.builtins.__import__
+        flags = SimpleNamespace(_torchvision_available=True)
+        fake = SimpleNamespace(import_utils=flags)
+        loaded = SimpleNamespace(extract_hubert_features=object())
+
+        def importing(name, *args, **kwargs):
+            if name == 'infer.hubert':
+                self.assertFalse(flags._torchvision_available)
+                if fail:
+                    raise ImportError("missing audio dependency")
+                return loaded
+            return real_import(name, *args, **kwargs)
+
+        with patch.dict(sys.modules, {'transformers.utils': fake}):
+            with patch('builtins.__import__', side_effect=importing):
+                fail = False
+                self.assertIs(optional._pipeline_import('infer.hubert'), loaded)
+                self.assertTrue(flags._torchvision_available)
+                fail = True
+                with self.assertRaisesRegex(ImportError, "missing audio dependency"):
+                    optional._pipeline_import('infer.hubert')
+                self.assertTrue(flags._torchvision_available)
+                # Older transformers releases can lack this private flag.
+                del flags._torchvision_available
+                with patch('builtins.__import__',
+                           side_effect=lambda n, *a, **kw: loaded if n == 'infer.hubert' else real_import(n, *a, **kw)):
+                    self.assertIs(optional._pipeline_import('infer.hubert'), loaded)
+                    self.assertFalse(hasattr(flags, '_torchvision_available'))
+                self.assertIs(optional._pipeline_import('sys'), sys)
+
     def test_error_gets_a_single_prefix_across_processes(self):
         once = optional.conversion_error(RuntimeError('缺少依赖'))
         self.assertEqual(once, '变声失败：缺少依赖')

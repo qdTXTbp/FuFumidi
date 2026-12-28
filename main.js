@@ -227,9 +227,12 @@ if (!gotLock) {
     require('./main/studio-io').registerStudioIO({ ipcMain, dialog, spawnEngine });
   registerTaskIpc({ ipcMain, center: taskCenter, e2e: process.env.FUFUMIDI_E2E === '1' });
   // 常规清理不含资产、曲库和草稿。高级清理只接受分类 ID，并使用独立的系统确认框。
-  registerStorageIpc({
+  let maintenance;
+  const storageBusy = () => app.isQuiting || DownloadRegistry.activeCount() > 0 ||
+    taskCenter.list().some(task => ['running','paused','canceling'].includes(task.status));
+  const manualCleaning = registerStorageIpc({
     ipcMain,
-    busy: () => taskCenter.list().some(task => ['running','paused','canceling'].includes(task.status)),
+    busy: () => maintenance?.running() || storageBusy(),
     root: Paths.dataRoot,
     retire: () => EngineService.prepareGpuChange(),
     confirm: require('./main/storage-selection').nativeConfirmation(dialog,BrowserWindow),
@@ -256,6 +259,19 @@ if (!gotLock) {
       { id: 'logs', dir: Paths.logDir() },
       { id: 'midi', dir: Paths.midiDir() },
     ],
+  });
+  maintenance = require('./main/storage-maintenance').registerMaintenance({
+    ipcMain, app, root: Paths.dataRoot, version: app.getVersion(),
+    stateDir: path.join(app.getPath('userData'), 'fufumidi'),
+    systemTemp: app.getPath('temp'),
+    busy: () => !!manualCleaning?.() || storageBusy() || EngineService.hasBusyWork(),
+    idle: () => require('electron').powerMonitor.getSystemIdleTime() >= 30,
+    clearWeb: async stopped => {
+      const s = session.defaultSession, before = await s.getCacheSize();
+      if (before < 512 * 1024 * 1024 || stopped()) return 0;
+      await s.clearCache();
+      return Math.max(0, before - await s.getCacheSize());
+    },
   });
   registerExportIpc({ ipcMain, dialog, app, path, center: taskCenter, runEngineInline, parsePyJson });
     registerWallpaperIpc({ ipcMain, app, fs, net, runEngineInline, parsePyJson });
@@ -364,6 +380,7 @@ if (!gotLock) {
 
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
+    require('./main/mcp').registerMcpIpc({ ipcMain, app, win: mainWin, rootDir: __dirname });
     if (hiddenTest) mainWin.webContents.setAudioMuted(true);
     formatService = require('./main/format').registerFormatIpc({
       ipcMain, win: mainWin, BrowserWindow, shell, taskCenter, dialog, engineDir,
@@ -428,7 +445,11 @@ ipcMain.handle('open-file:take', () => takePendingOpen());
 
     app.on('activate', () => {
       const wins = BrowserWindow.getAllWindows();
-      if (!wins.length) { createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname }); return; }
+      if (!wins.length) {
+        const win = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname });
+        require('./main/mcp').registerMcpIpc({ ipcMain, app, win, rootDir: __dirname });
+        return;
+      }
       const win = wins[0];
       if (win.isMinimized()) win.restore();
       if (!win.isVisible()) win.show();

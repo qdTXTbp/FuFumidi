@@ -58,15 +58,17 @@ const rvcReviews = {
     ['Richopera/' + id + '-rvc-v2', [1, /Richopera.*个人非商用.*署名/]])),
 };
 
-test('all 26 speech and 17 conversion source pages survive indexing, including link-only entries', async () => {
+const aihRvc = modelScope('aihobbyist/RVC_Model_Collection');
+
+test('all 26 speech and 18 conversion source pages survive indexing, including link-only entries', async () => {
   const { indexVoiceSources } = await import(pathToFileURL(path.resolve(__dirname, '../frontend/src/core/voice_sources.js')));
-  for (const [type, reviews, count] of [['gpt',gptReviews,26], ['rvc',rvcReviews,17]]) {
+  for (const [type, reviews, count] of [['gpt',gptReviews,26], ['rvc',rvcReviews,18]]) {
     const rows = sources[type];
     const {items} = indexVoiceSources(rows);
     assert.equal(rows.length, count);
     assert.equal(items.length, count);
     assert.deepEqual(items.map(i => i.row.url).sort(),
-      [...linkOnly[type], ...Object.keys(reviews).map(hf)].sort());
+      [...linkOnly[type], ...Object.keys(reviews).map(hf), ...(type === 'rvc' ? [aihRvc] : [])].sort());
     for (const { row, link } of items) {
       assert.ok(link && row.source && row.name && ['series','voices','indexes'].includes(row.kind));
       assert.doesNotMatch([row.notice,row.license].join(' '), /可商用|不限用途|可自由分发|免授权/);
@@ -83,7 +85,13 @@ function checkFiles(spec) {
   assert.ok(spec.components.length > 0);
   assert.equal(new Set(spec.components.map(c => c.path)).size, spec.components.length);
   for (const part of spec.components) {
-    assert.match(part.url, /^https:\/\/huggingface\.co\/[^/?#]+\/[^/?#]+\/resolve\/[a-f0-9]{40}\/[^?#]+$/);
+    if (spec.source === aihRvc) {
+      assert.match(spec.revision, /^[a-f0-9]{40}$/);
+      assert.ok(part.url.startsWith(aihRvc + '/resolve/' + spec.revision + '/'));
+      assert.doesNotMatch(part.url, /[?#]/);
+    } else {
+      assert.match(part.url, /^https:\/\/huggingface\.co\/[^/?#]+\/[^/?#]+\/resolve\/[a-f0-9]{40}\/[^?#]+$/);
+    }
     assert.match(part.sha256, /^[a-f0-9]{64}$/);
     assert.ok(Number.isSafeInteger(part.size) && part.size > 0);
     for (const name of [part.path, decodeURIComponent(part.url.split('/resolve/')[1])]) {
@@ -122,8 +130,26 @@ test('13 speech packs map to exactly one reviewed page, version, license and ord
   }
 });
 
-test('111 paired RVC downloads are separate from dependencies and the read-only community index', () => {
-  const paired = packs.filter(p => p.termsRequired);
+test('ModelScope supplies 1265 unique, versioned pairs across four works', () => {
+  const page = sources.rvc.find(row => row.url === aihRvc);
+  const voices = packs.filter(p => p.source === aihRvc);
+  assert.equal(voices.length,1265);
+  const byFamily = {};
+  for (const p of voices) {
+    byFamily[p.family] = (byFamily[p.family] || 0) + 1;
+    assert.ok(p.termsRequired && p.terms && p.credit && p.hasIndex && p.kind === 'voice');
+    assert.equal(p.author,page.source);
+    assert.equal(p.version.toUpperCase(),page.version);
+    assert.match(p.license,/非商业.*署名.*禁止二次配布/);
+    assert.deepEqual(p.components.map(c => c.path), ['voice.pth','voice.index']);
+  }
+  assert.deepEqual(byFamily, { 原神:859, '崩坏：星穹铁道':323, 崩坏3:58, 绝区零:25 });
+  for (const i of [0,1]) assert.equal(new Set(voices.map(p => p.components[i].sha256)).size,voices.length);
+  assert.equal(packs.filter(p => p.termsRequired).length,1376);
+});
+
+test('111 paired Hugging Face RVC downloads stay separate from dependencies and the read-only index', () => {
+  const paired = packs.filter(p => p.termsRequired && p.source.startsWith('https://huggingface.co/'));
   assert.equal(paired.length,111);
   for (const [repo,[count,license]] of Object.entries(rvcReviews)) {
     const page = sources.rvc.find(row => row.url === hf(repo));

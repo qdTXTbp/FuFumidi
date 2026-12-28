@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+const { orderByHostRank } = require('./fast-download').pure;
 const wheels = require('./rvc-wheels.json');
 
 // Offline imports are checked structurally. Never execute files from an
@@ -40,20 +41,70 @@ function matchesWheel(data, wheel) {
     crypto.createHash('sha256').update(data).digest('hex') === wheel.sha256;
 }
 
+// The pip cache also contains unrelated and potentially resumable files.
+// Never traverse a linked cache or sweep a directory by extension.
+async function rvcCacheFolder(cache, create = false) {
+  if (!cache) return null;
+  const folder = path.join(cache, 'rvc-cp312');
+  try {
+    if (create) await fs.promises.mkdir(cache, { recursive:true });
+    for (const dir of [path.dirname(cache), cache]) {
+      if (!(await fs.promises.lstat(dir)).isDirectory()) return null;
+    }
+    if (create) await fs.promises.mkdir(folder,{recursive:true});
+    if (!(await fs.promises.lstat(folder)).isDirectory()) return null;
+    return folder;
+  } catch { return null; }
+}
+
+async function cleanupRvcWheels(cache) {
+  const folder = await rvcCacheFolder(cache);
+  const result = { removed:0, bytes:0 };
+  if (!folder) return result;
+  for (const wheel of wheels) {
+    const file = path.join(folder,path.basename(wheel.url));
+    try {
+      const before = await fs.promises.lstat(file);
+      if (!before.isFile() || before.size !== wheel.size || before.nlink > 1) continue;
+      if (!matchesWheel(await fs.promises.readFile(file),wheel)) continue;
+      const after = await fs.promises.lstat(file);
+      if (!after.isFile() || before.ino !== after.ino || before.ctimeMs !== after.ctimeMs ||
+          before.mtimeMs !== after.mtimeMs || before.size !== after.size) continue;
+      await fs.promises.unlink(file);
+      result.removed++;
+      result.bytes += wheel.size;
+    } catch { /* Missing or locked files can be retried at the next installed check. */ }
+  }
+  if (result.removed) await fs.promises.rmdir(folder).catch(()=>{}); // Empty directory only.
+  return result;
+}
+
 async function prepareRvcWheels({ stage, cache, downloader, preference, ctrl, send }) {
   const total = wheels.reduce((sum, wheel) => sum + wheel.size, 0);
   const lines = [];
-  let completed = 0;
-  const folder = path.join(cache, 'rvc-cp312');
-  await fs.promises.mkdir(folder, { recursive: true });
-  // Each file is at most 14 MB. Limit memory to one file, verify before
-  // staging and keep completed files across retries and canceled repairs.
-  for (const [i, wheel] of wheels.entries()) {
+  const progress = wheels.map(() => 0);
+  let sourceOrder, next = 0;
+  // Share one automatic mirror comparison among all cache misses. Explicit
+  // preferences keep their original order, including the two fallback URLs.
+  async function rankedSources(wheel) {
+    const urls = wheelSources(wheel.url, preference);
+    if (preference !== 'auto' || !downloader.rankMirrors) return urls;
+    sourceOrder ??= downloader.rankMirrors(urls, ctrl, {
+      fastStart: true, expectSize: wheel.size,
+    }).catch(() => []);
+    return orderByHostRank(urls, (await sourceOrder).filter(item => item.mbps > 0)
+      .map(item => new URL(item.url).host));
+  }
+  const folder = await rvcCacheFolder(cache,true);
+  // At most three buffers (each below 14 MB). No unverified file is
+  // published, including when one worker fails during another's download.
+  async function receive(i) {
+    const wheel = wheels[i];
     if (ctrl.signal.aborted) throw new Error('已取消安装');
     const name = path.basename(wheel.url);
-    const cached = path.join(folder, name);
+    const cached = folder && path.join(folder, name);
     let data;
-    try {
+    if (cached) try {
       const stat = await fs.promises.lstat(cached);
       if (stat.isFile() && stat.size === wheel.size) {
         const bytes = await fs.promises.readFile(cached);
@@ -61,12 +112,13 @@ async function prepareRvcWheels({ stage, cache, downloader, preference, ctrl, se
       }
     } catch { /* No usable cached wheel. */ }
     const report = (bytes, host) => {
-      const received = completed + bytes;
+      progress[i] = Math.max(progress[i], Math.min(bytes, wheel.size));
+      const received = progress.reduce((sum, n) => sum + n, 0);
       send({ phase: 'download', received, total, percent: Math.floor(received * 80 / total),
         host, text: (i + 1) + '/' + wheels.length + ' · ' + wheel.pkg });
     };
     if (!data) {
-      for (const url of wheelSources(wheel.url, preference)) {
+      for (const url of await rankedSources(wheel)) {
         if (ctrl.signal.aborted) throw new Error('已取消安装');
         const host = new URL(url).hostname;
         let last = 0;
@@ -89,19 +141,26 @@ async function prepareRvcWheels({ stage, cache, downloader, preference, ctrl, se
         }
       }
       if (!data) throw new Error('RVC 依赖下载或校验失败，请切换下载源重试，或导入可信的离线包。');
-      // Never follow an existing cache link when repairing a damaged file.
-      try {
-        await fs.promises.rm(cached, { force: true });
+      // No existing file or link is ours to replace without a matching hash.
+      if (cached) try {
         await fs.promises.writeFile(cached, data, { flag: 'wx' });
       } catch { /* Caching is optional. */ }
     }
     if (ctrl.signal.aborted) throw new Error('已取消安装');
     const file = path.join(stage, name);
     await fs.promises.writeFile(file, data, { flag: 'wx' });
-    lines.push(pathToFileURL(file).href + ' --hash=sha256:' + wheel.sha256);
+    lines[i] = pathToFileURL(file).href + ' --hash=sha256:' + wheel.sha256;
     report(wheel.size, '');
-    completed += wheel.size;
   }
+  let failure;
+  async function worker() {
+    while (!failure && next < wheels.length) {
+      try { await receive(next++); } catch (err) { failure ??= err; }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, wheels.length) }, worker));
+  if (ctrl.signal.aborted) throw new Error('已取消安装');
+  if (failure) throw failure;
   const lock = path.join(stage, 'rvc-wheels.txt');
   await fs.promises.writeFile(lock, lines.join('\n') + '\n', { flag: 'wx' });
   return lock;
@@ -126,4 +185,4 @@ const rvcImportProbe = [
 ].join('\n');
 
 module.exports = { hasRvcEncoder, rvcSupported, wheelSources, matchesWheel,
-  prepareRvcWheels, rvcPipArgs, rvcImportProbe };
+  prepareRvcWheels, cleanupRvcWheels, rvcPipArgs, rvcImportProbe };

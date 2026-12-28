@@ -13,7 +13,8 @@
 // ============================================================
 'use strict';
 
-const os = require('os');
+const os = require('node:os');
+const crypto = require('node:crypto');
 
 function registerFeedbackIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawnEngine, net, readSettings }) {
   const F = require('./feedback-format');
@@ -53,20 +54,24 @@ function registerFeedbackIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, sp
       const v = fs.readFileSync(p, 'utf8').trim();
       if (/^[a-f0-9-]{16,}$/i.test(v)) return v;
     } catch (e) { /* 还没有 */ }
-    const id = require('crypto').randomUUID();
+    const id = crypto.randomUUID();
     try { fs.writeFileSync(p, id, 'utf8'); } catch (e) { /* 写不了就用本次的 */ }
     return id;
   }
 
   function runEngine(args, script, timeoutMs = 120000) {
     return new Promise((resolve) => {
-      let done = false;
-      const t = setTimeout(() => { if (!done) { done = true; resolve({ ok: false, error: '引擎超时' }); } }, timeoutMs);
+      let done = false, child;
+      const t = setTimeout(() => {
+        if (done) return;
+        fin({ ok: false, error: '引擎超时' });
+        try { child?.killTree?.(); } catch { /* The engine may already have stopped. */ }
+      }, timeoutMs);
       const fin = (v) => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
       try {
-        spawnEngine(args, {
-          script,
-          onDone: (_code, r) => fin({ ok: true, result: (r && r.result) || null, raw: (r && r.out) || '' }),
+        child = spawnEngine(args, {
+          script, timeoutMs,
+          onDone: (code, r) => fin({ ok: code === 0, result: (r && r.result) || null, raw: (r && r.out) || '' }),
           onError: (e) => fin({ ok: false, error: String(e) }),
         });
       } catch (e) { fin({ ok: false, error: String(e) }); }
@@ -78,15 +83,18 @@ function registerFeedbackIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, sp
     const r = await runEngine([], 'health.py', 180000);
     if (!r.ok) return { ok: false, text: '', error: r.error };
     const res = r.result || {};
-    return { ok: true, text: String(res.report_text || res.report || ''), raw: res };
+    const text = res.report_text || res.report?.report_text || res.report;
+    return { ok: true, text: typeof text === 'string' ? text : '', raw: res };
   }
 
   /** 诊断包（diag.py → 原始 zip；脱敏在打包阶段做） */
-  async function diagZip() {
-    const p = path.join(app.getPath('temp'), 'fufumidi-feedback-diag-' + Date.now() + '.zip');
+  async function diagZip(p) {
     const r = await runEngine(['-o', p], 'diag.py', 180000);
-    if (!r.ok || !fs.existsSync(p)) return { ok: false, error: r.error || '诊断包生成失败' };
-    return { ok: true, path: p, bytes: fs.statSync(p).size };
+    const st = fs.lstatSync(p, { throwIfNoEntry: false });
+    if (!r.ok || !r.result?.ok || !st?.isFile() || st.nlink !== 1 || !st.size) {
+      return { ok: false, error: r.error || '诊断包生成失败' };
+    }
+    return { ok: true, path: p, bytes: st.size };
   }
 
   function ctxFor(fields, opts = {}) {
@@ -114,13 +122,12 @@ function registerFeedbackIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, sp
     };
   }
 
-  async function buildAll(fields, opts = {}) {
+  async function buildAll(fields, includeDiagnostic, scratch) {
     const f = fields || {};
-    const id = F.feedbackId(new Date(), require('crypto').randomBytes(3).toString('hex'));
-    const wantDiag = !!opts.includeDiagnostic;
+    const id = F.feedbackId(new Date(), crypto.randomBytes(3).toString('hex'));
     const [health, diag] = await Promise.all([
       healthReport(),
-      wantDiag ? diagZip() : Promise.resolve({ ok: false, skipped: true }),
+      includeDiagnostic ? diagZip(scratch('diagnostic.zip')) : { ok: false, skipped: true },
     ]);
     const host = os.hostname();
     const user = (os.userInfo && os.userInfo().username) || '';
@@ -131,107 +138,146 @@ function registerFeedbackIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, sp
     if (diag.ok) attachments.push({ name: 'diagnostic.zip', bytes: diag.bytes, path: diag.path });
     const ctx = ctxFor(f, { id, healthReport: report, hasDiagnostic: !!diag.ok, attachments });
     const markdown = F.sanitizeText(F.buildMarkdown(f, ctx), sanitizeOpts);
-    return { id, markdown, filePath: F.fileNameFor(id, f.title, f.kind), health: report, diag, ctx, sanitizeOpts };
+    return { id, markdown, filePath: F.fileNameFor(id, f.title, f.kind), health: report, diag, ctx };
   }
 
-  // 预览：只生成，不落盘、不上传（用户点「查看将要上传的内容」）
-  ipcMain.handle('feedback:preview', async (_e, payload) => {
-    try {
-      const { fields, includeDiagnostic } = payload || {};
-      const b = await buildAll(fields, { includeDiagnostic });
-      return {
-        ok: true, id: b.id, markdown: b.markdown, path: b.filePath,
-        attachments: b.ctx.attachments.map((a) => ({ name: a.name, bytes: a.bytes })),
-        healthOk: !!b.health,
-      };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
+  // One private directory per request, allocated lazily. No renderer-provided
+  // path or user-selected output is ever added to this list.
+  function withFeedback(action) {
+    return async (evt, payload = {}) => {
+      const owned = new Set();
+      let dir, identity;
+      function scratch(name) {
+        if (!dir) {
+          dir = fs.mkdtempSync(path.join(app.getPath('temp'), 'fufumidi-feedback-'));
+          identity = fs.lstatSync(dir);
+        }
+        const file = path.join(dir, name);
+        if (fs.lstatSync(file, { throwIfNoEntry: false })) throw Error('打包失败');
+        owned.add(file);
+        return file;
+      }
+      try {
+        const b = await buildAll(payload?.fields, payload?.includeDiagnostic, scratch);
+        return await action(b, scratch, evt, payload || {});
+      } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+      finally {
+        if (identity) {
+          try {
+            const st = fs.lstatSync(dir);
+            if (st.isDirectory() && st.dev === identity.dev && st.ino === identity.ino) {
+              for (const file of owned) {
+                try {
+                  const item = fs.lstatSync(file, { throwIfNoEntry: false });
+                  if (item?.isFile() && item.nlink === 1) fs.unlinkSync(file);
+                } catch { /* Absent or locked by a terminating worker. */ }
+              }
+              fs.rmdirSync(dir); // Only remove an empty, still-owned directory.
+            }
+          } catch (e) { require('./log').write('WARN', 'feedback cleanup', e.code); }
+        }
+      }
+    };
+  }
+
+  async function pack(b, scratch) {
+    const md = scratch('issue.md'), report = b.health ? scratch('health-report.md') : '';
+    const file = scratch('bundle.zip');
+    fs.writeFileSync(md, b.markdown, { flag: 'wx' });
+    if (report) fs.writeFileSync(report, b.health, { flag: 'wx' });
+    const res = await runEngine(['--out', file, '--md', md, '--report', report,
+      '--diag', b.diag.ok ? b.diag.path : ''], 'feedback_bundle.py', 180000);
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!res.ok || !res.result?.ok || !st?.isFile() || st.nlink !== 1 || !st.size) {
+      throw Error(res.result?.error || res.error || '打包失败');
+    }
+    return { file, result: res.result };
+  }
+
+  ipcMain.handle('feedback:preview', withFeedback(async b => {
+    return {
+      ok: true, id: b.id, markdown: b.markdown, path: b.filePath,
+      attachments: b.ctx.attachments.map((a) => ({ name: a.name, bytes: a.bytes })),
+      healthOk: !!b.health,
+    };
+  }));
 
   // 本地打包（失败兜底 / 手动提交）
-  ipcMain.handle('feedback:saveLocal', async (evt, payload) => {
-    try {
-      const win = BrowserWindow.fromWebContents(evt.sender);
-      const { fields, includeDiagnostic } = payload || {};
-      const b = await buildAll(fields, { includeDiagnostic });
-      const r = await dialog.showSaveDialog(win, {
-        title: '保存反馈包',
-        defaultPath: path.join(app.getPath('downloads'), 'fufumidi-feedback-' + b.id + '.zip'),
-        filters: [{ name: 'ZIP', extensions: ['zip'] }],
-      });
-      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-      const mdPath = path.join(app.getPath('temp'), 'fufumidi-feedback-' + b.id + '.md');
-      fs.writeFileSync(mdPath, b.markdown, 'utf8');
-      const repPath = path.join(app.getPath('temp'), 'fufumidi-feedback-report-' + b.id + '.md');
-      if (b.health) fs.writeFileSync(repPath, b.health, 'utf8');
-      const res = await runEngine(['--out', r.filePath, '--md', mdPath,
-        '--report', b.health ? repPath : '', '--diag', b.diag.ok ? b.diag.path : ''], 'feedback_bundle.py', 180000);
-      try { fs.rmSync(mdPath, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      try { fs.rmSync(repPath, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      if (!res.ok || !(res.result && res.result.ok)) return { ok: false, error: (res.result && res.result.error) || res.error || '打包失败' };
-      return { ok: true, path: r.filePath, bytes: res.result.bytes, entries: res.result.entries, stripped: res.result.stripped };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
+  ipcMain.handle('feedback:saveLocal', withFeedback(async (b, scratch, evt) => {
+    const win = BrowserWindow.fromWebContents(evt.sender);
+    const r = await dialog.showSaveDialog(win, {
+      title: '保存反馈包',
+      defaultPath: path.join(app.getPath('downloads'), 'fufumidi-feedback-' + b.id + '.zip'),
+      filters: [{ name: 'ZIP', extensions: ['zip'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    const res = await pack(b, scratch);
+    if (!path.relative(fs.realpathSync(path.dirname(res.file)), fs.realpathSync(path.dirname(r.filePath)))) {
+      throw Error('打包失败');
+    }
+    const stage = path.join(path.dirname(r.filePath), '.' + crypto.randomUUID() + '.tmp');
+    await fs.promises.copyFile(res.file, stage, fs.constants.COPYFILE_EXCL);
+    try { await fs.promises.rename(stage, r.filePath); }
+    catch (err) { await fs.promises.unlink(stage).catch(() => {}); throw err; }
+    return { ok: true, path: r.filePath, bytes: res.result.bytes, entries: res.result.entries, stripped: res.result.stripped };
+  }));
 
   // 上传（worker 持有写仓库的令牌；客户端只 POST）
-  ipcMain.handle('feedback:submit', async (_e, payload) => {
+  ipcMain.handle('feedback:submit', withFeedback(async (b, scratch, _evt, payload) => {
+    const { fields, turnstile, createIssue } = payload;
+    const body = {
+      installId: b.ctx.installId,
+      kind: fields && fields.kind, area: fields && fields.area, severity: fields && fields.severity,
+      title: fields && fields.title, filePath: b.filePath, md: b.markdown,
+      createIssue: createIssue !== false,
+      turnstile: turnstile || '',
+      attachments: [],
+    };
+    let bundle;
+    if (b.diag.ok) {
+      // Only the bundled copy has passed the settings and log redactor.
+      bundle = await pack(b, scratch);
+      const AdmZip = require('adm-zip');
+      const clean = new AdmZip(bundle.file).readFile('diagnostic.zip');
+      if (!clean?.length) throw Error('诊断包生成失败');
+      body.attachments.push({ name: 'diagnostic.zip', b64: clean.toString('base64') });
+    }
+    let lastErr = '';
+    for (const base of BASES) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), BASE_TIMEOUT_MS);
+      try {
+        const res = await net.fetch(base + '/feedback', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          signal: ctrl.signal,
+        });
+        const j = await res.json().catch(() => null);
+        if (res.ok && j && j.ok) {
+          return { ok: true, id: j.id, url: j.url, path: j.path, issue: j.issue || null };
+        }
+        lastErr = (j && j.error) || ('HTTP ' + res.status);
+        if (res.status === 429 || res.status === 413 || res.status === 400) break;   // 这些重试也没用
+      } catch (e) { lastErr = String((e && e.message) || e); }
+      finally { clearTimeout(timer); }
+    }
+    // 上传失败：**自动兜一份到本地**，用户不至于白填
+    const local = path.join(app.getPath('downloads'), 'fufumidi-feedback-' + b.id + '.zip');
+    let savedLocal = false;
     try {
-      const { fields, includeDiagnostic, turnstile, createIssue } = payload || {};
-      const b = await buildAll(fields, { includeDiagnostic });
-      const body = {
-        installId: b.ctx.installId,
-        kind: fields && fields.kind, area: fields && fields.area, severity: fields && fields.severity,
-        title: fields && fields.title, filePath: b.filePath, md: b.markdown,
-        createIssue: createIssue !== false,
-        turnstile: turnstile || '',
-        attachments: [],
-      };
-      if (b.diag.ok) {
-        body.attachments.push({ name: 'diagnostic.zip', b64: fs.readFileSync(b.diag.path).toString('base64') });
-      }
-      let lastErr = '';
-      for (const base of BASES) {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }, BASE_TIMEOUT_MS);
-        try {
-          const res = await net.fetch(base + '/feedback', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-            signal: ctrl.signal,
-          });
-          clearTimeout(timer);
-          const j = await res.json().catch(() => null);
-          if (res.ok && j && j.ok) {
-            if (b.diag.ok) { try { fs.rmSync(b.diag.path, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
-            return { ok: true, id: j.id, url: j.url, path: j.path, issue: j.issue || null };
-          }
-          lastErr = (j && j.error) || ('HTTP ' + res.status);
-          if (res.status === 429 || res.status === 413 || res.status === 400) break;   // 这些重试也没用
-        } catch (e) { clearTimeout(timer); lastErr = String((e && e.message) || e); }
-      }
-      // 上传失败：**自动兜一份到本地**，用户不至于白填
-      const local = path.join(app.getPath('downloads'), 'fufumidi-feedback-' + b.id + '.zip');
-      const mdPath = path.join(app.getPath('temp'), 'fufumidi-feedback-' + b.id + '.md');
-      fs.writeFileSync(mdPath, b.markdown, 'utf8');
-      const repPath = path.join(app.getPath('temp'), 'fufumidi-feedback-report-' + b.id + '.md');
-      if (b.health) fs.writeFileSync(repPath, b.health, 'utf8');
-      const packed = await runEngine(['--out', local, '--md', mdPath,
-        '--report', b.health ? repPath : '', '--diag', b.diag.ok ? b.diag.path : ''], 'feedback_bundle.py', 180000);
-      try { fs.rmSync(mdPath, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      try { fs.rmSync(repPath, { force: true }); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      return { ok: false, error: lastErr || '上传失败', savedLocal: !!(packed.ok && packed.result && packed.result.ok), localPath: local, markdown: b.markdown };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
+      bundle ||= await pack(b, scratch);
+      await fs.promises.copyFile(bundle.file, local, fs.constants.COPYFILE_EXCL);
+      savedLocal = true;
+    } catch (e) { lastErr += ' / ' + e.message; }
+    return { ok: false, error: lastErr || '上传失败', savedLocal, localPath: savedLocal ? local : '', markdown: b.markdown };
+  }));
 
   /** 网页兜底：把 md 变成 GitHub「新建文件」页（路径 + 内容都预填） */
-  ipcMain.handle('feedback:webFallback', async (_e, payload) => {
-    try {
-      const { fields, includeDiagnostic } = payload || {};
-      const b = await buildAll(fields, { includeDiagnostic });
-      const repo = 'qdTXTbp/FuFumidi-Feedback';
-      const url = 'https://github.com/' + repo + '/new/main?filename=' + encodeURIComponent(b.filePath)
-        + '&value=' + encodeURIComponent(b.markdown.slice(0, 6000));
-      return { ok: true, url, markdown: b.markdown, path: b.filePath };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
+  ipcMain.handle('feedback:webFallback', withFeedback(async b => {
+    const repo = 'qdTXTbp/FuFumidi-Feedback';
+    const url = 'https://github.com/' + repo + '/new/main?filename=' + encodeURIComponent(b.filePath)
+      + '&value=' + encodeURIComponent(b.markdown.slice(0, 6000));
+    return { ok: true, url, markdown: b.markdown, path: b.filePath };
+  }));
 
   return { installId };
 }

@@ -83,9 +83,9 @@ onMounted(async()=>{
   <RhythmDialog :title="t('上传到社区')" wide :locked="busy" @close="emit('close')">
     <div class="rh-row">
       <span class="rh-pill">{{t('作者托管')}}</span><span>{{t('文件存入你的公开仓库，社区只收录清单。')}}</span>
-      <button class="rh-btn text rh-push" v-if="saved" :disabled="busy" @click="restore">{{t('恢复草稿')}}</button>
+      <button class="rh-btn text rh-push" v-if="saved" :disabled="busy" @click="restore" data-mcp-sensitive>{{t('恢复草稿')}}</button>
     </div>
-    <fieldset :disabled="busy" class="sub-fields">
+    <fieldset :disabled="busy" class="sub-fields" data-mcp-sensitive>
       <div class="rh-seg sub-all">
         <button v-for="k in choices" :key="k" :disabled="k==='deluxe'&&!source.assets?.length" :aria-pressed="k===form.kind" @click="form.kind=k">{{kinds[k]||label(k)}}</button>
       </div>
@@ -109,10 +109,10 @@ onMounted(async()=>{
       <label class="sub-all sub-check"><input type="checkbox" v-model="form.rights">{{t('我拥有这些文件的公开分发权，已核对许可与署名。')}}</label>
     </fieldset>
     <div class="rh-row">
-      <button class="rh-btn text" :disabled="busy" @click="run('save')">{{t('保存草稿')}}</button>
-      <button class="rh-btn main rh-push" :disabled="busy||!form.rights||mediaKind&&!media" @click="run('preview')">{{t('预览投稿')}}</button>
+      <button class="rh-btn text" :disabled="busy" @click="run('save')" data-mcp-sensitive>{{t('保存草稿')}}</button>
+      <button class="rh-btn main rh-push" :disabled="busy||!form.rights||mediaKind&&!media" @click="run('preview')" data-mcp-sensitive>{{t('预览投稿')}}</button>
     </div>
-    <div v-if="pack" class="sub-preview">
+    <div v-if="pack" class="sub-preview" data-mcp-sensitive>
       <b>{{form.repo}} / {{tag}} · {{pack.files.length}} {{t('个文件')}} · {{SIZE(pack.total)}}</b>
       <small>SHA-256 · {{pack.entry.hash}}</small>
       <details><summary>{{t('检查公开清单')}}</summary><pre>{{JSON.stringify(pack.entry,null,2)}}</pre></details>

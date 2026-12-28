@@ -12,6 +12,7 @@ asarUnpack:
 files:
   - "main.js"
   - "main/**"
+  - "shared/mcp-*.json"
   - "preload*.js"
   - "plugin-*.js"
   - "plugins/**"

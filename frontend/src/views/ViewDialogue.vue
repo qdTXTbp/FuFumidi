@@ -390,7 +390,7 @@ onBeforeUnmount(()=>{
           </details>
           <div class="divider"></div>
           <small v-if="role" class="license">{{role.license||t('请核对角色包授权')}}</small>
-          <label class="authorization"><input type="checkbox" data-dlg-consent v-model="consent" :disabled="pending||!referenceValid(clip)">
+          <label class="authorization" data-mcp-sensitive><input type="checkbox" data-dlg-consent v-model="consent" :disabled="pending||!referenceValid(clip)">
             {{t('确认有权使用该模型与参考声音')}}</label>
         </section>
       </aside>

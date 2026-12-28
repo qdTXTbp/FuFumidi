@@ -238,7 +238,7 @@ onBeforeUnmount(()=>{stop();cancel();});
           <div class="pub-list">
             <span v-for="kind in o.formats" :key="kind">{{labels[kind]}}</span><span>manifest.json</span>
           </div>
-          <label class="pub-rights"><input type="checkbox" data-rights v-model="o.allow"/> {{t('已核对清单和素材授权，允许导出所选内容')}}</label>
+          <label class="pub-rights" data-mcp-sensitive><input type="checkbox" data-rights v-model="o.allow"/> {{t('已核对清单和素材授权，允许导出所选内容')}}</label>
         </section>
       </fieldset>
       <div class="pub-action">

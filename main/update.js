@@ -8,7 +8,7 @@ const createFastDownload = require('./fast-download');
 const UpdateTransaction = require('./update-transaction');
 const ST = require('./update-speedtest');
 const UC = require('./update-channel');
-const { fetchManifest, verifyManifest } = require('./update_sign');
+const { fetchManifest, verifyManifest, firstMetadata } = require('./update_sign');
 
 // ── 更新通道 ────────────────────────────────────────────────────────────────
 // stable：用 GitHub 的 releases/latest 锚点。该端点会自动跳过 prerelease，
@@ -86,7 +86,8 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
 
   function transferOptions(channel, candidates) {
     const urls = orderUpdateUrls(channel, candidates);
-    return { urls, preferredUrl: urls[0], concurrency: 6 };
+    const manual = pref() !== 'auto' || orderedUpdateSources(channel).some(line => line.id === preferred());
+    return { urls, preferredUrl: manual ? urls[0] : '', concurrency: 6 };
   }
 
   function orderedGithubMirrors(channel) {
@@ -145,30 +146,17 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
   // 拉某个通道的 release（多镜像回退）
   async function fetchChannelRelease(channel, signal) {
     const ch = normChannel(channel);
-    let lastErr = null;
-    for (const m of orderedGithubMirrors(ch)) {
-      signal.throwIfAborted();
-      const ctrl = new AbortController();
-      const to = setTimeout(() => ctrl.abort(), 12000);
-      try {
-        const r = await net.fetch(m.prefix + GH_API + CHANNEL_API_PATH[ch], { headers: { 'user-agent': UA }, signal: AbortSignal.any([ctrl.signal, signal]) });
-        if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
-        const d = await r.json();
-        const rel = ch === 'beta' ? pickBetaRelease(d) : d;
-        if (!rel || !rel.tag_name) { lastErr = new Error('该源无可用版本'); continue; }
-        // ★ 通道硬约束：正式通道只接受正式版。GitHub 的 releases/latest 端点本应跳过
-        //   prerelease，但第三方镜像可能缓存了旧响应、发布侧也可能把 alpha 标成正式 release。
-        //   这里不信任上游标记，自己再判一次：tag 带预发布后缀就换下一个源。
-        if (!UC.allowsRelease(ch, rel)) {
-          lastErr = new Error('镜像 ' + m.id + ' 返回了不属于 ' + ch + ' 通道的版本 ' + rel.tag_name);
-          continue;
-        }
-
-        return rel;
-      } catch (e) { lastErr = e; }
-      finally { clearTimeout(to); }
-    }
-    throw lastErr || new Error('无法访问 GitHub');
+    const release = await firstMetadata(orderedGithubMirrors(ch), async (m, request) => {
+      const r = await net.fetch(m.prefix + GH_API + CHANNEL_API_PATH[ch], {
+        headers: { 'user-agent': UA }, signal: request,
+      });
+      if (!r.ok) return null;
+      const d = await r.json();
+      const rel = ch === 'beta' ? pickBetaRelease(d) : d;
+      return rel?.tag_name && UC.allowsRelease(ch, rel) ? rel : null;
+    }, signal);
+    if (!release) throw new Error('该源无可用版本');
+    return release;
   }
 
   // 语义化版本比较（与 frontend/src/core/version.js 同规则；主进程不能 import 前端代码）
@@ -274,12 +262,9 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
       Number.isSafeInteger(manifest.size) && manifest.size > 0 && manifest.size <= 1400 * 1024 * 1024;
   }
 
-  async function packageManifest(urls, file, target) {
-    for (const url of urls) {
-      const manifest = await fetchManifest([url], net);
-      if (matchesPackage(manifest, file, target) && manifest.sig && manifest.sha256) return manifest;
-    }
-    return null;
+  async function packageManifest(urls, file, target, includeUrl = false) {
+    return fetchManifest(urls, net, m => matchesPackage(m, file, target) &&
+      m.sig && /^[a-f0-9]{64}$/.test(m.sha256), includeUrl);
   }
 
   // latest.yml lists the installer, not signed transaction bundles. Probe only
@@ -310,15 +295,13 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
         // GitHub metadata may work even when its asset hosts are blocked.
         return { ...listed, manifestUrls: urls(listed.signed), downloadUrls: urls(listed.asset) };
       }
-      for (const link of [tagUrl, anchorUrl]) {
-        const manifest = await packageManifest([link(pkg.manifest)], pkg.file, target);
-        if (!manifest) continue;
-        // This is only discovery. Re-resolve on launch, and verify both the
-        // actual archive hash and signature before preparing any staged files.
-        return { ...pkg, asset: { ...pkg.asset, size: manifest.size }, manifestData: manifest,
-          downloadUrls: [link(pkg.file), ...DS.githubMirrorCandidates(GH_WEB + 'releases/download/v' + target + '/' + pkg.file)] };
-      }
-      return null;
+      const sources = [tagUrl, anchorUrl];
+      const hit = await packageManifest(sources.map(fn => fn(pkg.manifest)), pkg.file, target, true);
+      if (!hit) return null;
+      const { manifest } = hit;
+      const link = sources.find(fn => fn(pkg.manifest) === hit.url);
+      return { ...pkg, asset: { ...pkg.asset, size: manifest.size }, manifestData: manifest,
+        downloadUrls: [link(pkg.file), ...DS.githubMirrorCandidates(GH_WEB + 'releases/download/v' + target + '/' + pkg.file)] };
     }));
     return packages.filter(Boolean);
   }
@@ -384,20 +367,15 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
   }
   // 按 tag 拉取 release 说明（更新完成后首次启动的更新日志补充，多镜像回退）
   async function fetchReleaseNotes(tag) {
-    let lastErr = null;
     const endpoints = orderedGithubMirrors(currentChannel()).map(m => m.prefix + GH_API + 'releases/tags/' + tag);
-    for (const u of endpoints) {
-      const ctrl = new AbortController();
-      const to = setTimeout(() => ctrl.abort(), 12000);
-      try {
-        const r = await net.fetch(u, { headers: { 'user-agent': UA }, signal: ctrl.signal });
-        if (!r.ok) { lastErr = new Error('HTTP ' + r.status); continue; }
-        const d = await r.json();
-        if (d && d.tag_name) return d;
-      } catch (e) { lastErr = e; }
-      finally { clearTimeout(to); }
-    }
-    throw lastErr || new Error('无法访问 GitHub');
+    const release = await firstMetadata(endpoints, async (url, signal) => {
+      const r = await net.fetch(url, { headers: { 'user-agent': UA }, signal });
+      if (!r.ok) return null;
+      const d = await r.json();
+      return d?.tag_name === tag ? d : null;
+    });
+    if (!release) throw new Error('无法访问 GitHub');
+    return release;
   }
 
   function transferStats(p) {
@@ -449,7 +427,15 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
     // 安装包百兆起步，单连接要几分钟；统一入口会先测速、再按需分段并发（Release 资产支持 Range）。
     // 仍然只写 temp 目录，失败/中断不影响当前安装。
     try {
+      const manifest = await fetchManifest(updateManifestUrls(ch), net,
+        m => m.file === 'FuFumidi.Install.exe' && m.sig && /^[0-9a-f]{64}$/.test(m.sha256) &&
+          Number.isSafeInteger(m.size) && m.size >= 10 * 1024 * 1024 && m.size <= 2 * 1024 * 1024 * 1024 &&
+          require('semver').valid(m.version) === m.version && UC.allowsRelease(ch, { tag_name:'v' + m.version }));
+      if (!manifest) {
+        return { ok: false, verified: false, error: '缺少更新签名清单，已拒绝未校验的安装包' };
+      }
       const r = await FastDL.downloadFast({
+        expectSize: manifest.size, resumeKey: manifest.sha256,
         ...transferOptions(ch, mirrors),
         dest,
         minSize: 10 * 1024 * 1024,   // 安装包不可能小于 10MB：过小必是错误页
@@ -457,23 +443,13 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
         label: 'FuFumidi.Install.exe',
         onProgress: (p) => { if (!p.done) sendUpdateProgress(win, p.received || 0, p.total || 0, false, p); },
       });
-      sendUpdateProgress(win, r.size, r.size, true, r);
-      // Fail closed: an installer that cannot be tied to a valid signed manifest
-      // must never be handed to the updater. Older manifests without this file
-      // are no longer accepted by the legacy download path; the signed
-      // transaction path below enforces the same rule without exceptions.
-      let manifest = null;
-      try { manifest = await fetchManifest(updateManifestUrls(ch), net); }
-      catch (e) { console.warn('[update] manifest lookup failed: ' + String((e && e.message) || e)); }
-      if (!manifest) {
-        try { fs.rmSync(dest, { force: true }); } catch (_) { /* installer already absent */ }
-        return { ok: false, verified: false, error: '缺少更新签名清单，已拒绝未校验的安装包' };
-      }
+      // Never pass an installer to the updater without verifying the full file.
       const v = await verifyManifest({ filePath: dest, manifest });
       if (!v.ok) {
         try { fs.rmSync(dest, { force: true }); } catch (_) { /* installer cleanup best-effort */ }
         return { ok: false, error: '安装包签名校验失败：' + v.error, verified: false };
       }
+      sendUpdateProgress(win, r.size, r.size, true, r);
       console.log('[update] 安装包签名验证通过：v' + v.version + ' · ' + v.sha256);
       return { ok: true, path: dest, size: r.size, segments: r.segments, verified: true };
     } catch (e) {
@@ -749,7 +725,7 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
             progress(phase);
             await FastDL.downloadFast({
               ...transferOptions(release.channel, pkg.downloadUrls || DS.githubMirrorCandidates(pkg.asset.browser_download_url)),
-              dest, expectSize: manifest.size, label: pkg.file,
+              dest, expectSize: manifest.size, resumeKey: manifest.sha256, label: pkg.file,
               onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size, p),
             });
             validating();

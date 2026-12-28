@@ -9,6 +9,9 @@ import { useVoicebankStore } from '../stores/voicebank';
 import { useSingerStore } from '../stores/singer';
 import { useDiffsingerStore } from '../stores/diffsinger';
 import { t } from '../core/i18n.js';
+import voiceAliases from '../core/hoyo_voice_aliases.json';
+import { makeVoiceIndex, voiceFilter, matchesWork, gameId } from '../core/voice_discovery.js';
+const indexVoice = makeVoiceIndex(voiceAliases);
 import { pickTrainingBank } from '../core/singer_training.js';
 import ItemMetaEditor from '../components/models/ItemMetaEditor.vue';
 // 用户元数据：名字/作者/标签/分类 + 顶置/排序（四页共用一张表，见 core/usermeta.js）
@@ -126,14 +129,13 @@ const isBusy = m => !!prog.value[m.registryId] && !prog.value[m.registryId].done
 const more = computed(() => workFilter.value === 'links');
 const others = computed(() => {
   if (!more.value && (stateFilter.value !== 'all' || catFilter.value !== 'all')) return [];
-  const words = query.value.trim().toLowerCase().split(/\s+/);
+  const matches = voiceFilter(query.value);
   return external.filter(([name,url]) => {
     const guest = name.includes('流浪者');
     const index = ['DiffSinger 中文社区', '社区声库汇总', 'UtauDB', 'VCPedia'].includes(name);
     if (!more.value && workFilter.value !== 'all' &&
         (index || workFilter.value !== (guest ? 'genshin' : 'author'))) return false;
-    const search = [name, t(name), url, guest ? '原神 日本語 日语 B2 C4' : ''].join(' ').toLowerCase().replace(/\s/g, '');
-    return words.every(term => search.includes(term));
+    return matches(indexVoice(guest?'genshin':'author',guest?'流浪者':name,guest?'日语':'',name,t(name),url,guest?'B2 C4':''));
   });
 });
 function publishStats() {
@@ -182,7 +184,7 @@ function countWork(w) {
 const catOptions = computed(() => {
   const seen = [];
   for (const w of works.value) {
-    if (workFilter.value !== 'all' && w.id !== workFilter.value) continue;
+    if (!matchesWork(w.id,workFilter.value)) continue;
     for (const c of w.categories) if (!seen.includes(c.label)) seen.push(c.label);
   }
   return seen;
@@ -190,10 +192,11 @@ const catOptions = computed(() => {
 
 /** 按「作品 → 目录 → 模型」逐层应用搜索与筛选 */
 const filteredWorks = computed(() => {
-  const q = query.value.trim().toLowerCase();
+  const q = query.value.trim();
+  const matches = voiceFilter(q);
   const out = [];
   for (const w of works.value) {
-    if (workFilter.value !== 'all' && w.id !== workFilter.value) continue;
+    if (!matchesWork(w.id,workFilter.value)) continue;
     const cats = [];
     for (const c of w.categories) {
       if (catFilter.value !== 'all' && c.label !== catFilter.value) continue;
@@ -204,9 +207,8 @@ const filteredWorks = computed(() => {
         if (stateFilter.value === 'active' && !isBusy(m)) return false;
         if (!q) return true;
         const keyed = { ...m, id: dsId(m) };
-        const words = [m.name, m.category, m.desc, m.work, m.lang, m.author, m.source, m.path, m.dir?.split(/[\\/]/).pop(),
-          displayName('ds', keyed), authorOf('ds', keyed), ...tagsOf('ds', keyed)].join(' ').toLowerCase();
-        return q.split(/\s+/).every(term => words.includes(term));
+        return matches(indexVoice(w.id, m.name, m.lang, m.category, m.desc, m.work, m.author, m.source, m.path,
+          m.dir?.split(/[\\/]/).pop(), displayName('ds', keyed), authorOf('ds', keyed), ...tagsOf('ds', keyed)));
       });
       if (models.length) cats.push({ ...c, models });
     }
@@ -214,6 +216,7 @@ const filteredWorks = computed(() => {
   }
   return out;
 });
+const gamesCount = computed(() => stats.value.works.reduce((total,w)=>total+(gameId(w.id)?w.models:0),0));
 const shownCount = computed(() => filteredWorks.value.reduce((n, work) => n + countWork(work), 0));
 function resetFilters() {
   query.value = '';
@@ -227,7 +230,7 @@ function pickWork(id) {
   catFilter.value = 'all';
 }
 function onQuery() {
-  if (query.value.trim()) { workFilter.value = 'all'; catFilter.value = 'all'; }
+  if (query.value.trim() && !more.value) { workFilter.value = 'all'; catFilter.value = 'all'; }
 }
 
 function human(n) {
@@ -378,14 +381,17 @@ onActivated(() => { if (!loading.value) refresh(); });
         <option value="active">{{ t('下载中') }}</option>
       </select>
     </div>
-    <div class="ds-works row">
+    <div class="ds-works row" role="group" :aria-label="t('作品')">
+      <button v-if="gamesCount" class="ds-wchip" :aria-pressed="workFilter==='hoyo'" @click="pickWork('hoyo')">
+        {{t('米哈游')}} <small>{{gamesCount}}</small>
+      </button>
       <button v-for="w in stats.works" :key="w.id" class="ds-wchip" :aria-pressed="workFilter===w.id" @click="pickWork(w.id)">
         {{t(w.label)}} <small>{{w.models}}</small>
       </button>
       <button class="ds-wchip" :aria-pressed="workFilter==='all'" @click="pickWork('all')">{{t('全部')}} <small>{{stats.total}}</small></button>
       <button class="ds-wchip" :aria-pressed="more" @click="pickWork('links')">{{t('更多配布')}}</button>
       <span class="grow"></span>
-      <span v-if="!more" class="muted" aria-live="polite">{{t('已安装')}} {{stats.installed || 0}}<template v-if="pendingVocoders"> · {{t('缺少匹配声码器')}} {{pendingVocoders}}</template> · {{t('显示')}} {{shownCount + others.length}}</span>
+      <span v-if="!more" class="muted" aria-live="polite">{{t('已安装')}} {{stats.installed || 0}}<template v-if="pendingVocoders"> · {{t('缺少匹配声码器')}} {{pendingVocoders}}</template> · {{t('显示')}} {{shownCount}}</span>
     </div>
     <p v-if="errMsg" class="error" role="alert">{{errMsg}}</p>
     <p v-else-if="loading && !data" aria-live="polite">{{ t('正在加载声库目录…') }}</p>

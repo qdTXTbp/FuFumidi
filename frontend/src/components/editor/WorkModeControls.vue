@@ -36,6 +36,10 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
         @blur="seek.cancel" @pointercancel="seek.cancel" @keydown.esc.stop="seek.cancel" />
       <span class="work-time">{{ app.totalStr }}</span>
     </div>
+    <button v-if="active" type="button" class="icon-btn work-dot" data-work-dot aria-haspopup="dialog"
+      :title="t('Dot 智能助手')" :aria-label="t('Dot 智能助手')" @click="app.ui.dotOpen=true">
+      <Icon name="spark" :size="15"/>
+    </button>
     <button type="button" class="btn sm work-switch" :class="{ primary:active }"
       data-work-mode :aria-label="modeLabel" :aria-pressed="active" :title="modeLabel + (active ? ' · Esc' : '')" @click="toggle">
       <Icon :name="active ? 'panel' : 'expand'" :size="14"/><span>{{ modeLabel }}</span>
@@ -48,6 +52,7 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
 .work-tools { gap:var(--sp-2); justify-content:flex-end; margin-inline-start:auto; }
 .work-tools.expanded { flex:1 1 410px; }
 .work-switch { flex:none; white-space:nowrap; }
+.work-dot { width:28px; height:28px; flex:none; color:var(--brand-text); }
 .project-player {
   flex:1 1 auto; max-width:520px; gap:var(--sp-1); padding:3px var(--sp-3);
   background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-pill);
@@ -72,6 +77,11 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
 @container studio-heading (max-width: 1210px) {
   .compact .work-switch span,.compact .work-time:last-child { display:none; }
   .compact .work-switch { padding-inline:var(--sp-2); }
+}
+@container studio-heading (max-width: 1100px) {
+  .compact:has(.work-dot) { gap:var(--sp-1); }
+  .compact:has(.work-dot) .work-time { display:none; }
+  .compact:has(.work-dot) .project-player input[type="range"] { flex-basis:40px; margin:0; }
 }
 @container studio-heading (max-width: 980px) {
   .work-tools.compact { flex:1 1 210px; min-width:min(210px,100%); }

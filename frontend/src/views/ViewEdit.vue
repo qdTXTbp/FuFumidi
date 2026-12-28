@@ -26,6 +26,8 @@ import { ensureAudio } from '../audio.js';
 import { changeTrackOrder } from '../core/studio_tracks.js';
 import { useStudioMidiImport } from '../core/studio_midi_import.js';
 import { publishEditorSelection } from '../core/workbench_range.js';
+import { useDotEditor } from '../core/dot-editor.js';
+import { invalidateDocument } from '../core/mcp-revision.js';
 import { inject, toRaw } from 'vue';
 import { makeMidiTrack } from '../core/studio_project.js';
 import { syncVocalClock } from '../core/studio_link.js';
@@ -715,6 +717,7 @@ const menuGroups = computed(() => {
     { label: t('帮助'), items: [
       { label: t('快捷键一览'), hint: '?', run: () => { shortcutsOpen.value = true; } },
       { label: t('编辑功能介绍'), run: () => { helpOpen.value = true; } },
+      { label: t('Dot 智能助手'), run: () => { app.ui.dotOpen = true; } },
       { sep: true },
       { label: t('转到转谱页'), run: () => setView('score') },
       { label: t('转到调教页'), run: () => setView('singer') },
@@ -770,6 +773,10 @@ function syncCommandRegistry() {
    watch(menuGroups) 会在这个 setup 阶段读 computed，实测直接踩 TDZ —— 不要用。 */
 
 const patternVersion = ref(0);
+useDotEditor({
+  active: editActive, song, canvas: editor, trackIndex, editTracks, version: patternVersion,
+  busy: () => recording.value || sqOpen.value || logicOpen.value || listOpen.value || app.studioPlaying,
+});
 function refreshSel() {
   patternVersion.value++;
   const info = editor.value ? editor.value.selInfo() : null;
@@ -2555,6 +2562,7 @@ function scheduleDraw() {
 // 真正改动曲目：迷你图缓存失效 + 重绘（选区变化不重建缩略图）
 function onModified() {
   const s = song.value;
+  invalidateDocument(s);
   if (s?.studioId) { s.studioRev++; syncVocalClock(singer,s); }
   drumRevision.value++;
   miniRev++; refreshSel(); scheduleDraw();

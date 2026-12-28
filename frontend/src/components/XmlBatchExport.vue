@@ -188,10 +188,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
           </div>
           <div class="xbe-row">
             <label class="xbe-label" for="xbe-dir">{{ t('输出目录') }}</label>
-            <input id="xbe-dir" v-model="dir" class="ov-input mono xbe-dir" :placeholder="t('留空 = 每次询问')" :aria-label="t('输出目录')" :disabled="running" />
+            <input id="xbe-dir" data-mcp-sensitive v-model="dir" class="ov-input mono xbe-dir" :placeholder="t('留空 = 每次询问')" :aria-label="t('输出目录')" :disabled="running" />
             <button class="btn sm" :disabled="running" @click="pickDir">{{ t('浏览') }}</button>
           </div>
-          <label class="ov-check xbe-default">
+          <label class="ov-check xbe-default" data-mcp-sensitive>
             <input type="checkbox" v-model="saveAsDefault" :disabled="running" />{{ t('同时设为导出默认目录') }}
           </label>
 

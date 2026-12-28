@@ -21,7 +21,7 @@ function createInstaller({ vbRoot, dsRoot, tempDir, catalogFolders, downloadWith
     let stage;
     try {
       check(job);
-      await downloadWithMirrors({ urls: [url], out: file, minSize: size, expectSize: size,
+      await downloadWithMirrors({ urls: [url], out: file, minSize: size, expectSize: size, sha256: expected,
         isUserAbort: job, onProgress: progress });
       check(job);
       const hash = crypto.createHash('sha256');

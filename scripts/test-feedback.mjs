@@ -7,9 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const F = require('../main/feedback-format.js');
+const { registerFeedbackIpc } = require('../main/feedback.js');
+const AdmZip = require('adm-zip');
 
 const OPTS = { hostname: 'DESKTOP-AB12CD', username: 'someuser' };
 
@@ -112,4 +117,158 @@ test('md 模板：没填的可选项不出现多余小节，附件为空时写 [
   assert.ok(!md.includes('## 复现步骤'), md);
   assert.ok(!md.includes('<details>'), md);
   assert.ok(md.includes('- [ ] 诊断包') && md.includes('- [ ] 体检报告'), '没带附件时应是未勾选');
+});
+
+// Fully offline IPC fixture. Fake diagnostics and an in-memory transport only.
+function harness(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fu-test-feedback-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const dirs = {};
+  for (const key of ['userData', 'temp', 'downloads']) {
+    dirs[key] = path.join(root, key);
+    fs.mkdirSync(dirs[key]);
+  }
+  t.mock.method(os, 'cpus', () => [{ model: 'test' }]);
+  t.mock.method(os, 'hostname', () => 'test-host');
+  t.mock.method(os, 'userInfo', () => ({ username: 'test-user' }));
+  const handlers = new Map();
+  const state = { requests: [], inputs: [], packs: 0, file: path.join(dirs.downloads, 'chosen.zip') };
+  const unrelated = path.join(dirs.temp, 'fufumidi-feedback-diag-1234567890123.zip');
+  fs.writeFileSync(unrelated, 'unrelated');
+  const check = () => {
+    assert.deepEqual(fs.readdirSync(dirs.temp), [path.basename(unrelated)]);
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated');
+  };
+  registerFeedbackIpc({
+    ipcMain: { handle: (channel, handle) => handlers.set(channel, handle) },
+    app: { getPath: key => dirs[key], getVersion: () => '0.0.0' },
+    BrowserWindow: { fromWebContents: () => ({}) },
+    dialog: { showSaveDialog: async () => {
+      state.onDialog?.();
+      return { filePath: state.file, canceled: !state.file };
+    } },
+    fs, path,
+    spawnEngine(args, { script, onDone, onError }) {
+      const arg = key => args[args.indexOf(key) + 1];
+      const done = result => onDone(0, { result });
+      if (script === 'health.py') return done({ ok: true, report: { report_text: 'test health' } });
+      if (script === 'diag.py') {
+        const file = arg('-o');
+        state.inputs.push(file);
+        fs.writeFileSync(file, 'unfiltered');
+        if (state.diagError) return onError('test diagnostic error');
+        return done({ ok: true });
+      }
+      assert.equal(script, 'feedback_bundle.py');
+      state.packs++;
+      const zip = new AdmZip();
+      zip.addFile('issue.md', fs.readFileSync(arg('--md')));
+      if (arg('--report')) zip.addFile('health-report.md', fs.readFileSync(arg('--report')));
+      if (arg('--diag')) {
+        assert.equal(fs.readFileSync(arg('--diag'), 'utf8'), 'unfiltered');
+        zip.addFile('diagnostic.zip', Buffer.from('filtered'));
+      }
+      const out = arg('--out');
+      if (state.packError) {
+        fs.writeFileSync(out, 'unfinished');
+        return onError('test pack error');
+      }
+      zip.writeZip(out);
+      return done({ ok: true, bytes: fs.statSync(out).size, entries: zip.getEntries().map(e => e.entryName) });
+    },
+    net: { fetch: async (_url, request) => {
+      const body = JSON.parse(request.body);
+      state.requests.push(body);
+      state.beforeResponse?.(body);
+      if (state.offline) throw new Error('offline');
+      return { ok: true, json: async () => ({ ok: true, id: 'test' }) };
+    } },
+  });
+  const run = (op, includeDiagnostic = true) => handlers.get('feedback:' + op)(
+    { sender: {} }, { fields: { title: 'test' }, includeDiagnostic, createIssue: false });
+  return { run, dirs, state, check };
+}
+
+test('预览、网页链接和取消各自清理诊断包，重叠请求互不影响', async t => {
+  const { run, dirs, state, check } = harness(t);
+  state.file = '';
+  const [preview, link, cancel] = await Promise.all([run('preview'), run('webFallback'), run('saveLocal')]);
+  assert.ok(preview.ok && link.ok && cancel.canceled);
+  assert.match(preview.markdown, /test health/);
+  assert.equal(preview.attachments[0].name, 'diagnostic.zip');
+  assert.equal(new Set(state.inputs).size, 3);
+  assert.equal(state.requests.length, 0);
+  assert.equal(state.packs, 0);
+  assert.deepEqual(fs.readdirSync(dirs.downloads), []);
+  check();
+  state.diagError = true;
+  assert.deepEqual((await run('preview')).attachments, []);
+  check();
+});
+
+test('打包失败不覆盖已有导出，成功后保留用户选择的 ZIP', async t => {
+  const { run, dirs, state, check } = harness(t);
+  fs.writeFileSync(state.file, 'saved');
+  state.packError = true;
+  assert.equal((await run('saveLocal')).ok, false);
+  assert.equal(fs.readFileSync(state.file, 'utf8'), 'saved');
+  check();
+  state.packError = false;
+  const res = await run('saveLocal');
+  assert.ok(res.ok, res.error);
+  assert.equal(res.path, state.file);
+  assert.deepEqual(fs.readdirSync(dirs.downloads), ['chosen.zip']);
+  assert.equal(new AdmZip(res.path).readFile('diagnostic.zip').toString(), 'filtered');
+  check();
+});
+
+test('模拟提交只读脱敏附件，发送失败复用一次打包且保留用户副本', async t => {
+  const { run, dirs, state, check } = harness(t);
+  assert.ok((await run('submit')).ok);
+  assert.equal(state.requests.length, 1);
+  assert.deepEqual(fs.readdirSync(dirs.downloads), []);
+  check();
+  state.offline = true;
+  const result = await run('submit');
+  assert.ok(!result.ok && result.savedLocal, result.error);
+  assert.equal(state.packs, 2);
+  for (const request of state.requests) {
+    assert.equal(Buffer.from(request.attachments[0].b64, 'base64').toString(), 'filtered');
+  }
+  assert.equal(new AdmZip(result.localPath).readFile('diagnostic.zip').toString(), 'filtered');
+  check();
+});
+
+test('脱敏失败时不发送原始诊断，自动保存不会覆盖已有同名 ZIP', async t => {
+  const { run, dirs, state, check } = harness(t);
+  state.packError = true;
+  assert.equal((await run('submit')).ok, false);
+  assert.equal(state.requests.length, 0);
+  check();
+  state.packError = false;
+  state.offline = true;
+  let prior;
+  state.beforeResponse = body => {
+    const id = /^id: (\d{4}-\d{2}-\d{2}-[a-z0-9]{6})$/m.exec(body.md)[1];
+    prior = path.join(dirs.downloads, 'fufumidi-feedback-' + id + '.zip');
+    fs.writeFileSync(prior, 'prior');
+  };
+  const result = await run('submit', false);
+  assert.equal(result.savedLocal, false);
+  assert.equal(fs.readFileSync(prior, 'utf8'), 'prior');
+  assert.ok(result.markdown.includes('test'));
+  check();
+});
+
+test('临时目录内出现其他文件时只清理自己创建的文件', async t => {
+  const { run, state } = harness(t);
+  let other;
+  state.onDialog = () => {
+    other = path.join(path.dirname(state.inputs[0]), 'issue.md');
+    fs.writeFileSync(other, 'other');
+  };
+  assert.equal((await run('saveLocal')).ok, false);
+  assert.equal(fs.readFileSync(other, 'utf8'), 'other');
+  assert.equal(fs.existsSync(state.inputs[0]), false);
+  assert.equal(fs.existsSync(state.file), false);
 });

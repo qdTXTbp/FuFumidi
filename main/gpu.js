@@ -204,11 +204,11 @@ async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = fa
   //   **EPERM 而不是「路径太长」**，极易被误判成权限或磁盘问题
   //   （2026-11-29 实测：用户 C 盘还剩 60 GB，仍报 EPERM 指向 ...\tmp-xxx\site-packages）。
   //   两个对策：临时目录后缀压到最短；所有文件操作加 \\?\ 长路径前缀。
-  const tmpDir = finalDir + '.t' + Date.now().toString(36).slice(-4);
+  // Never reclaim a pre-existing directory or rollback backup on name collision.
+  fs.mkdirSync(path.dirname(finalDir), { recursive:true });
+  const tmpDir = fs.mkdtempSync(finalDir + '.t');
   const long = (p) => (process.platform === 'win32' ? '\\\\?\\' + path.resolve(p) : p);
   try {
-    fs.rmSync(long(tmpDir), { recursive: true, force: true });
-    fs.mkdirSync(long(tmpDir), { recursive: true });
     const tmpSite = path.join(tmpDir, 'site-packages');
     // App-owned extraction and pip staging folders can be promoted on the
     // same volume. Local user archives and external callers are never moved.
@@ -262,7 +262,7 @@ async function installGpuSite(kind, srcSite, meta, validate, { consumeStage = fa
       }
       throw err;
     }
-    if (replacing) await fs.promises.rm(long(backup), { recursive: true, force: true }).catch(() => {});
+    if (replacing) await fs.promises.rm(long(backup), { recursive:true, force:true, maxRetries:2 }).catch(() => {});
     return result;
   } catch (e) {
     try { fs.rmSync(long(tmpDir), { recursive: true, force: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }

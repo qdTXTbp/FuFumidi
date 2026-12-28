@@ -1394,7 +1394,7 @@ async function renderVideo() {
       </div>
 
       <ExportCompatibility v-if="song" :song="song" format="daw" />
-      <button class="btn primary big" @click="renderAudio" :disabled="busy || vstBusy || !song">
+      <button class="btn primary big" @click="renderAudio" :data-mcp-sensitive="exp.plugins.some(node => node.type === 'vst3' && node.enabled) ? '' : null" :disabled="busy || vstBusy || !song">
         <Icon name="audioFile" :size="16" />{{ busy ? t('渲染中…') : t('渲染并导出音频') }}
       </button>
       <button class="btn big" style="margin-left:var(--sp-2)" data-guide="export-musicxml"
@@ -1404,10 +1404,10 @@ async function renderVideo() {
       <button class="btn big" style="margin-left:var(--sp-2)" data-guide="export-dawproject" @click="exportDawproject" :disabled="!song">
         <Icon name="export" :size="16" />{{ t('导出 DAWproject') }}
       </button>
-      <button class="btn big" style="margin-left:var(--sp-2)" data-guide="vst3-render" @click="quickVst3Render" :disabled="busy || vstBusy" :title="t('可选能力：需自备 pedalboard 宿主与 .vst3 插件')">
+      <button class="btn big" style="margin-left:var(--sp-2)" data-guide="vst3-render" data-mcp-sensitive @click="quickVst3Render" :disabled="busy || vstBusy" :title="t('可选能力：需自备 pedalboard 宿主与 .vst3 插件')">
         <Icon name="render" :size="16" />{{ t('VST3 离线渲染（实验）') }}
       </button>
-      <button class="btn big ghost" style="margin-left:var(--sp-2)" @click="enqueueVst3" :disabled="busy" :title="t('把插件/输入/输出加入队列，顺序渲染')">
+      <button class="btn big ghost" style="margin-left:var(--sp-2)" @click="enqueueVst3" data-mcp-sensitive :disabled="busy" :title="t('把插件/输入/输出加入队列，顺序渲染')">
         <Icon name="list" :size="16" />{{ t('加入 VST3 队列') }}{{ vstQueue.length ? ' (' + vstQueue.length + ')' : '' }}
       </button>
 

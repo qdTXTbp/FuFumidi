@@ -347,7 +347,7 @@ onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
 </script>
 
 <template>
-  <div class="pc">
+  <div class="pc" data-mcp-sensitive>
     <div class="pc-toolbar">
       <div class="pc-tabs" v-slide-tabs="'soft'">
         <button class="pc-tab" :class="{ on: tab === 'store' }" @click="tab = 'store'">
@@ -513,7 +513,7 @@ onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
     <Teleport to="body">
     <template v-if="active">
     <Transition name="ov">
-    <div v-if="storeDetail" class="pc-mask" @click.self="storeDetail = null">
+    <div v-if="storeDetail" class="pc-mask" data-mcp-sensitive @click.self="storeDetail = null">
       <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" aria-labelledby="pc-store-title" @keydown="modalKeys">
         <div class="pc-dlg-head"><b id="pc-store-title">{{ storeDetail.name || storeDetail.slug }}</b></div>
         <div class="pc-dlg-body">
@@ -536,7 +536,7 @@ onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
     </div>
     </Transition>
     <Transition name="ov">
-    <div v-if="confirm" class="pc-mask" @click.self="cancel">
+    <div v-if="confirm" class="pc-mask" data-mcp-sensitive @click.self="cancel">
       <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" aria-labelledby="pc-install-title" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="box" :size="17" /></span>
@@ -572,7 +572,7 @@ onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
     </Transition>
 
     <Transition name="ov">
-    <div v-if="detailTarget" class="pc-mask" @click.self="closeDetails">
+    <div v-if="detailTarget" class="pc-mask" data-mcp-sensitive @click.self="closeDetails">
       <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" :aria-label="detailTarget.name || detailTarget.id" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="info" :size="17" /></span>
@@ -620,7 +620,7 @@ onBeforeUnmount(() => { mounted = false; offLog?.(); offState?.(); });
 
 
     <Transition name="ov">
-    <div v-if="uninstallTarget" class="pc-mask" @click.self="closeUninstall">
+    <div v-if="uninstallTarget" class="pc-mask" data-mcp-sensitive @click.self="closeUninstall">
       <div ref="modal" class="pc-dlg" role="dialog" aria-modal="true" :aria-label="t('卸载插件')" @keydown="modalKeys">
         <div class="pc-dlg-head">
           <span class="pc-dlg-ic"><Icon name="trash" :size="17" /></span>

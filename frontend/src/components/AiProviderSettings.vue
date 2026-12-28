@@ -43,7 +43,7 @@ const feedback=computed(()=>{
 </script>
 
 <template>
-  <section class="ai-provider" data-setting="ai_mode" data-guide="ai-generate-row">
+  <section class="ai-provider" data-mcp-sensitive data-setting="ai_mode" data-guide="ai-generate-row">
     <header class="ap-head">
       <div class="ap-mark"><Icon name="spark" :size="20"/></div>
       <div class="ap-intro">

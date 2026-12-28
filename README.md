@@ -6,7 +6,7 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
-**[7.8.1 notes (Chinese)](scripts/release-notes-v7.8.1.md)** · Compare a passage with its recording, edit chords and tune a vocal phrase, then export stems. Back up older vocal projects before importing. Only basic notes and lyrics carry over. Choose a singer and save a new copy.
+**[7.8.2 release notes (Chinese)](scripts/release-notes-v7.8.2.md)** · Preview edits with Dot or connect a local AI client. Back up older vocal projects before importing. Only basic notes and lyrics carry over. Choose a singer and save a new copy.
 
 [About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Voices](#singing-voice-conversion-and-dialogue) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
 
@@ -20,6 +20,13 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
+### FuFumidi 7.8.2
+
+- **Preview edits**　Select notes in the piano roll and open the Dot assistant. Try transposing the selection up two semitones. Review the affected notes and tracks before applying the change. Press `Ctrl+Z` to undo.
+- **Local MCP access**　Off by default. Start with read-only access under **Settings → AI connections → MCP clients**. Granting full control makes 23 tools available for editing, playback, saving and task management without approval for each action. You still handle file pickers and license prompts. See the [connection guide](docs/AI-ACCESS.md) (Chinese).
+- **Singing and covers**　Download 11 new original DiffSinger singers and 1,265 community RVC voice and index pairs for HoYoverse titles on demand. Language variants count separately. Fixed a conflict with computer vision dependencies that could prevent HuBERT from loading.
+- **Downloads and storage**　Improved source selection and resuming interrupted downloads, including updates. Installation releases temporary packages. Periodic cleanup runs while idle and removes expired temporary files, caches and logs. Projects, drafts and exports are preserved.
+
 ### FuFumidi 7.8.1
 
 - **Tuning workspace**　Tuning opens with a large piano roll, even outside Work mode. Open tools and note properties as needed. This release fixes the properties panel for selected notes, scrolling and redraws.
@@ -30,9 +37,9 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 ### Install or update
 
-For Windows x64, choose `FuFumidi-Setup-7.8.1.exe` or extract the complete portable archive `FuFumidi-7.8.1-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
+For Windows x64, choose `FuFumidi-Setup-7.8.2.exe` or extract the complete portable archive `FuFumidi-7.8.2-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
 
-Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Only an unmodified **7.7.2 stable** installation qualifies for a delta. The **7.8.0 preview** can use the full in-app update. Use the full installer if the update is unavailable or your installation is older or modified. Let the updater apply update ZIPs automatically.
+Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Let the app verify and apply update ZIPs. If in-app updates are unavailable, use the full installer. Avoid extracting update ZIPs over your existing installation.
 
 ### Quick guide
 
@@ -141,7 +148,7 @@ See the [transcription tests](engine/tests/test_workstation_fidelity.py) for che
 
 **Tuning supports DiffSinger only.** Older tuning models and bindings are incompatible. Only basic notes and lyrics transfer from older tuning projects. The original project and voicebank files remain on disk. Choose a singer again, render and save a new copy.
 
-1. Open **Resources → Model Manager → DiffSinger** and read the source and terms. The catalog lists **8 original singers and 160 character packs** (89 Genshin Impact, 71 Honkai: Star Rail) for on-demand installation. Other entries lead to authors or indexes. You can also select a DiffSinger singer and matching vocoder from an extracted OpenUtau folder.
+1. Open **Resources → Model Manager → DiffSinger** and read the source and terms. The catalog lists **19 original singers and 160 character packs** (89 Genshin Impact, 71 Honkai: Star Rail) for on-demand installation. Other entries lead to authors or indexes. You can also select a DiffSinger singer and matching vocoder from an extracted OpenUtau folder.
 2. Preview a single syllable to check the local setup. For Chinese voicebanks, try `DIFFS ZH` in the **Starter project**. Edit lyrics, phonemes, pitch and expression by phrase. Use `+` on an adjacent note to extend a syllable, `AP` for a breath and `SP` for a rest.
 3. Preview with **Quick**, then listen with **Track settings**. Preview level matching and click and clip protection are optional. Export **Final WAV** or keep raw stems. To prepare a singer you have the rights to train, pair WAV recordings with LAB labels and export a job sheet for an external trainer.
 
@@ -149,7 +156,7 @@ See the [transcription tests](engine/tests/test_workstation_fidelity.py) for che
 
 **Dialogue**　Choose a local GPT-SoVITS voice, supply an authorized reference WAV and transcribe the words in it. Preview and redo individual lines, then export one WAV or insert it into the arrangement.
 
-**Before downloading**　See the [singers and vocoders](docs/diffsinger-resources-7.8.md) and [speech and cover resources](docs/voice-sources-7.8.md) (Chinese). The latter lists 13 GPT-SoVITS weight pairs and 111 RVC voice and index pairs. The character voices in this catalog have been checked against source metadata only. Some require additional permission.
+**Before downloading**　Review the terms for [singers and vocoders](docs/diffsinger-resources-7.8.md) and [speech and cover resources](docs/voice-sources-7.8.md) (Chinese). The catalog offers 13 GPT-SoVITS weight pairs, 1,376 RVC character voice and index pairs and 7 basic voices. The [1,265 new RVC pairs](docs/rvc-catalog-782.md) are for noncommercial fan works only. Give the required credit and do not redistribute the models. Lang and Ji prohibit voice conversion of their output and public access to the singers through APIs or network services.
 
 Of the 160 fan-made DiffSinger character packs, we tested two locally with single syllables (Furina and Sparkle). All 160 are restricted to noncommercial fan works. Do not redistribute them, and credit the model trainer when publishing videos. Other packs have their own terms. These weights, reference recordings and private user audio are excluded from the app.
 

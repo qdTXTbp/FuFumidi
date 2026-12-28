@@ -294,6 +294,24 @@ function deviceLabel(v) {
 
 function toast(m, type) { try { app.toast(m, type || 'info'); } catch (e) {} }
 
+// Only a deliberate "Use for cover" action from the resource manager
+// changes the active voice. Never restore a different file or replace parts.
+function adoptPendingVoice() {
+  const id = app.pendingCoverVoice;
+  if (!id || deactivated) return;
+  app.pendingCoverVoice = '';
+  if (running.value || draftBusy.value || importBusy.value || segments.value.length) {
+    toast(t('保留当前任务与分段，请手动选择音色'), 'warn');
+    return;
+  }
+  const voice = singers.value.find(s=>s.id===id && s.ready);
+  if (!voice) return toast(t('请选择可用音色'),'warn');
+  singerId.value = voice.id;
+  authorized.value = false;
+  step.value = 1;
+  toast(t('已选择音色')+' · '+voice.name,'ok');
+}
+
 let readModels = 0;
 let initialized = false;
 async function load() {
@@ -319,6 +337,7 @@ async function load() {
   }
   // Revisiting the model manager must not restore a saved mix over unsaved edits.
   if (initialized) {
+    adoptPendingVoice();
     if (draftPath.value || inProject.value) return; // Missing model IDs belong to the file and can become available again.
     if (!currentSinger.value?.ready) singerId.value = '';
     if (selectedSepId.value && !sepOptions.value.some(s => s.id === selectedSepId.value))
@@ -345,6 +364,7 @@ async function load() {
     if (saved.clarityDb != null) clarityDb.value = saved.clarityDb;
     useProfile(restoreVoiceProfile({ ...DEFAULT_PROFILE, ...saved }) || DEFAULT_PROFILE);
   } catch (e) {}
+  adoptPendingVoice();
 }
 
 function coverName(path) {
@@ -1388,7 +1408,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           </div>
         </div>
         <div v-if="!running" class="cv-row cv-actions">
-        <label class="cv-check"><input data-guide="cover-authorized" type="checkbox" v-model="authorized"
+        <label class="cv-check"><input data-guide="cover-authorized" data-mcp-sensitive type="checkbox" v-model="authorized"
           :disabled="!audio || busy || !currentSinger?.ready || projectChanged" />
           {{ t('我已获得所选音频和全部音色模型的使用授权。') }}
         </label>

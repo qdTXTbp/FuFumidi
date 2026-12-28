@@ -572,7 +572,7 @@ onBeforeUnmount(() => {
       <button class="rc-tab" :class="{ on: rcTab === 'soundfonts' }" :aria-current="rcTab==='soundfonts'?'page':undefined" @click="selectRc('soundfonts')"><Icon name="performance" :size="14" /> {{ t('音色工坊') }}</button>
       <button class="rc-tab" :class="{ on: rcTab === 'resources' }" :aria-current="rcTab==='resources'?'page':undefined" @click="selectRc('resources')"><Icon name="layers" :size="14" /> {{ t('资源管理') }}</button>
       <button class="rc-tab" :class="{ on: rcTab === 'storage' }" :aria-current="rcTab==='storage'?'page':undefined" @click="selectRc('storage')" data-guide="rc-storage-tab"><Icon name="storage" :size="14" /> {{ t('存储治理') }}</button>
-      <button class="rc-tab" :class="{ on: rcTab === 'plugins' }" :aria-current="rcTab==='plugins'?'page':undefined" @click="selectRc('plugins')" data-guide="rc-plugins-tab"><Icon name="extension" :size="14" /> {{ t('插件中心') }}</button>
+      <button class="rc-tab" :class="{ on: rcTab === 'plugins' }" :aria-current="rcTab==='plugins'?'page':undefined" @click="selectRc('plugins')" data-guide="rc-plugins-tab" data-mcp-sensitive><Icon name="extension" :size="14" /> {{ t('插件中心') }}</button>
       </nav>
     </div>
 
@@ -596,7 +596,7 @@ onBeforeUnmount(() => {
 
     <template v-else>
     <!-- ============ Python 依赖 ============ -->
-    <div class="card res-sec">
+    <div class="card res-sec" data-mcp-sensitive>
       <div class="res-sec-head"><Icon name="zap" :size="15" /> {{ t('Python 依赖') }}</div>
       <div class="field-row top">
         <div>
@@ -622,7 +622,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ============ 模型运行时 ============ -->
-    <div class="card res-sec">
+    <div class="card res-sec" data-mcp-sensitive>
       <div class="res-sec-head"><Icon name="spark" :size="15" /> {{ t('模型运行时') }}</div>
       <div class="field-row">
         <div>
@@ -646,7 +646,7 @@ onBeforeUnmount(() => {
 
 
     <!-- ============ GPU 加速 ============ -->
-    <div v-if="expertMode" class="card res-sec" data-guide="res-gpu">
+    <div v-if="expertMode" class="card res-sec" data-guide="res-gpu" data-mcp-sensitive>
       <div class="res-sec-head"><Icon name="zap" :size="15" /> {{ t('GPU 加速') }}</div>
       <div class="field-row">
         <div>
@@ -750,7 +750,7 @@ onBeforeUnmount(() => {
           <div class="fr-hint" v-else>{{ t('当前环境不支持识谱引擎（请使用桌面版）') }}</div>
         </div>
         <div class="fr-ctl">
-          <button class="btn sm primary" v-if="omr.st && !omr.st.installed" :disabled="omr.busy" @click="installOmr">
+          <button class="btn sm primary" v-if="omr.st && !omr.st.installed" :disabled="omr.busy" @click="installOmr" data-mcp-sensitive>
             <Icon name="download" :size="12" /> {{ omr.busy ? t('安装中…') : t('安装识谱引擎') }}
           </button>
           <button class="btn sm" v-if="omr.st && omr.st.installed" @click="openOmrDir">{{ t('打开目录') }}</button>
@@ -772,7 +772,7 @@ onBeforeUnmount(() => {
           <div class="fr-hint">{{ t('安装位置：') }}{{ homr.st.dir }}</div>
         </div>
         <div class="fr-ctl">
-          <button class="btn sm primary" v-if="!homr.st.ready" :disabled="homr.busy" @click="installHomr">
+          <button class="btn sm primary" v-if="!homr.st.ready" :disabled="homr.busy" @click="installHomr" data-mcp-sensitive>
             <Icon name="download" :size="12" /> {{ homr.busy ? t('安装中…') : (homr.st.installed ? t('补齐权重') : t('安装 AI 识谱')) }}
           </button>
           <button class="btn sm ghost" v-if="homr.st.installed" :disabled="homr.busy" @click="removeHomr">{{ t('卸载') }}</button>
@@ -828,7 +828,7 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- ============ 诊断与配置 ============ -->
-    <div class="card res-sec rc-wide">
+    <div class="card res-sec rc-wide" data-mcp-sensitive>
       <div class="res-sec-head"><Icon name="save" :size="15" /> {{ t('诊断与配置') }}</div>
       <div class="field-row">
         <div>
@@ -856,7 +856,7 @@ onBeforeUnmount(() => {
 
     <!-- 检查结果弹窗 -->
     <Transition name="ov">
-      <div v-if="resultOpen" class="overlay" role="dialog" aria-modal="true" :aria-label="resultTitle" @click.self="resultOpen = false" @keydown.esc="resultOpen = false">
+      <div v-if="resultOpen" class="overlay" data-mcp-sensitive role="dialog" aria-modal="true" :aria-label="resultTitle" @click.self="resultOpen = false" @keydown.esc="resultOpen = false">
       <div class="overlay-card res-result">
         <div class="settings-head">
           <Icon name="info" :size="17" />

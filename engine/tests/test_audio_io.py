@@ -91,8 +91,7 @@ def test_find_ffmpeg_returns_path_or_none():
 
 
 # ---------- sweep_stale_temp ----------
-# 回归守卫：引擎进程被强杀时 finally 不执行，解码出的 WAV（单文件上百 MB）与
-# demucs 声部目录会一直堆在 %TEMP%。实测曾遗留 12 个文件共 1.34 GB。
+# 只回收数据根的解码与预处理 WAV。其他目录可能是工程引用或用户分轨。
 
 def _seed(root, name, age_hours, is_dir=False):
     p = root / name
@@ -106,25 +105,56 @@ def _seed(root, name, age_hours, is_dir=False):
     return p
 
 
-def test_sweep_removes_stale_files_and_dirs(monkeypatch, tmp_path):
-    monkeypatch.setattr(audio_io.tempfile, "gettempdir", lambda: str(tmp_path))
-    old_file = _seed(tmp_path, "midi_tool_old.wav", 10)
-    old_dir = _seed(tmp_path, "midi_tool_sep_old", 10, is_dir=True)
-    fresh = _seed(tmp_path, "midi_tool_fresh.wav", 0)
-    foreign = _seed(tmp_path, "other_app.wav", 10)
+def _managed_temp(monkeypatch, tmp_path):
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setenv("FUFUMIDI_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("FUFUMIDI_TEMP_DIR", str(temp))
+    monkeypatch.setattr(audio_io.tempfile, "gettempdir", lambda: str(temp))
+    return temp
+
+
+def test_sweep_removes_only_stale_generated_wavs(monkeypatch, tmp_path):
+    temp = _managed_temp(monkeypatch, tmp_path)
+    old_file = _seed(temp, "midi_tool_abl2u_3c.wav", 10)
+    old_chain = _seed(temp, "midi_tool_chain_abcdefg1.wav", 10)
+    old_dir = _seed(temp, "midi_tool_sep_old", 10, is_dir=True)
+    wav_dir = _seed(temp, "midi_tool_12345678.wav", 10, is_dir=True)
+    fresh = _seed(temp, "midi_tool_fresh123.wav", 0)
+    foreign = _seed(temp, "other_app.wav", 10)
+    similar = _seed(temp, "midi_tool_foo.wav", 10)
+    midi = _seed(temp, "midi_tool_12345678.mid", 10)
 
     n = audio_io.sweep_stale_temp(max_age_hours=6)
 
     assert n == 2
     assert not old_file.exists()
-    assert not old_dir.exists()
+    assert not old_chain.exists()
+    assert (old_dir / "stem.wav").exists() and (wav_dir / "stem.wav").exists()
+    assert similar.exists() and midi.exists()
     assert fresh.exists(), "刚生成的临时文件可能正被别的进程使用，不能删"
     assert foreign.exists(), "不是本应用前缀的文件不能碰"
 
 
 def test_sweep_no_leftovers_returns_zero(monkeypatch, tmp_path):
+    _managed_temp(monkeypatch, tmp_path)
+    assert audio_io.sweep_stale_temp() == 0
+
+
+def test_sweep_skips_links_and_shared_temp(monkeypatch, tmp_path):
+    temp = _managed_temp(monkeypatch, tmp_path)
+    original = _seed(temp, "midi_tool_1234abcd.wav", 20)
+    alias = tmp_path / "project.wav"
+    os.link(original, alias)
+    assert audio_io.sweep_stale_temp() == 0
+    assert original.exists() and alias.exists()
+    alias.unlink()
     monkeypatch.setattr(audio_io.tempfile, "gettempdir", lambda: str(tmp_path))
     assert audio_io.sweep_stale_temp() == 0
+    monkeypatch.setattr(audio_io.tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.delenv("FUFUMIDI_TEMP_DIR")
+    assert audio_io.sweep_stale_temp() == 0
+    assert original.exists()
 
 
 def test_temp_prefix_is_what_engine_writes():

@@ -2,7 +2,7 @@
 // ============================================================
 // 热补丁回归：签名/白名单/内容校验/原子覆盖/回滚/更新后重放/构建工具
 // ============================================================
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,7 +26,16 @@ function keys() {
     publicKeyB64: kp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
   };
 }
-function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'fuhp-test-')); }
+const roots = new Set();
+function tmp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fuhp-test-'));
+  roots.add(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of roots) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  roots.clear();
+});
 function sha(buf) { return HM.sha256Buffer(buf); }
 
 /** 造一个合法补丁：返回 manifest、zip、公钥、密钥、两个文件的内容 */
@@ -203,6 +212,61 @@ test('check：首次应用 → 再次检查 up-to-date → 被冲掉后自动重
   const r3 = await HP.check(c);
   assert.equal(r3.status, 'replayed', JSON.stringify(r3));
   assert.equal(fs.readFileSync(p, 'utf8'), f.a.toString());
+});
+
+test('补丁下载校验失败即清本次残片，重试成功后保留重放包与回滚文件', async t => {
+  const root = tmp();
+  const f = fixture();
+  const c = ctxFor(f, root);
+  const cache = path.join(c.stateRoot, 'cache');
+  const dest = path.join(cache, f.manifest.package.name);
+  fs.unlinkSync(dest);
+  const temp = dest + '.part';
+  const unrelated = [temp + '.notes', temp + '.fs1.personal.txt', dest + '.saved'];
+  for (const file of unrelated) fs.writeFileSync(file, 'unrelated');
+  let bytes = Buffer.alloc(f.zipBuf.length);
+  const respond = async () => new Response(bytes, { headers: { 'content-length': String(bytes.length) } });
+  t.mock.method(globalThis, 'fetch', respond);
+  const manifest = c.net.fetch;
+  c.net.fetch = url => url.endsWith('.zip') ? respond() : manifest(url);
+  const result = await HP.check(c);
+  assert.equal(result.status, 'corrupt', JSON.stringify(result));
+  assert.ok(!fs.existsSync(temp));
+  assert.ok(!fs.existsSync(temp + '.part'));
+  assert.ok(!fs.existsSync(dest));
+  assert.deepEqual(HP.readState(c.stateRoot).applied, []);
+  bytes = f.zipBuf;
+  const retry = await HP.check(c);
+  assert.equal(retry.status, 'applied', JSON.stringify(retry));
+  assert.deepEqual(fs.readFileSync(dest), f.zipBuf);
+  assert.ok(fs.existsSync(path.join(c.stateRoot, 'backup', f.manifest.id, 'index.json')));
+  for (const file of unrelated) assert.equal(fs.readFileSync(file, 'utf8'), 'unrelated');
+});
+
+test('原子写被拒仍清理本次临时文件，原内容和相邻文件保持不变', () => {
+  const root = tmp();
+  const blocked = path.join(root, 'state.json');
+  fs.mkdirSync(blocked);
+  fs.writeFileSync(blocked + '.tmp', 'keep');
+  assert.throws(() => HP._internals.atomicJson(blocked, { applied: [] }));
+  assert.deepEqual(fs.readdirSync(root).sort(), ['state.json', 'state.json.tmp']);
+  assert.equal(fs.readFileSync(blocked + '.tmp', 'utf8'), 'keep');
+});
+
+test('补丁缓存目录被替换为链接时不下载、不清理链接目标', async t => {
+  const root = tmp();
+  const f = fixture(), c = ctxFor(f, root);
+  const cache = path.join(c.stateRoot, 'cache');
+  const outside = path.join(root, 'outside');
+  fs.renameSync(cache, outside);
+  const dest = path.join(outside, f.manifest.package.name);
+  fs.renameSync(dest, dest + '.part');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error('offline'); });
+  fs.symlinkSync(outside, cache, 'junction');
+  const result = await HP.check(c);
+  assert.equal(result.status, 'download-failed');
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(fs.readFileSync(dest + '.part'), f.zipBuf);
 });
 
 test('check：签名不对 / 源不可用 / 版本不匹配都安全跳过，不写任何文件', async () => {

@@ -26,13 +26,13 @@ test('downloads only the pinned author URL, transfers progress and rejects a mis
   let spec;
   const { registerDiffsingerIpc } = loadIpc(t, {
     paths: { tempDir: () => root, diffsingerRoot: () => root, diffsingerVoicebanksDir: () => root },
-    'fast-download': () => ({
+    'fast-download': Object.assign(() => ({
       async downloadFast(opts) {
         spec = opts;
         opts.onProgress({ received: 1024, total: opts.expectSize, host: 'huggingface.co' });
         fs.writeFileSync(opts.dest, 'corrupt');
       },
-    }),
+    }), { pure: require('../main/fast-download').pure }),
   });
   const win = {
     isDestroyed: () => false,

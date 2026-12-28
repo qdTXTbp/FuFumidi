@@ -19,7 +19,7 @@ require.cache[filename] = { id: filename, filename, loaded: true, exports: {
 } };
 const { registerRvcIpc } = require('../main/rvc');
 
-function fixture(t) {
+function fixture(t, options = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-rvc-'));
   data = folder;
   const root = path.join(folder, 'models', 'rvc');
@@ -37,10 +37,13 @@ function fixture(t) {
     });
     packs[i] = { ...spec, components, size: components.reduce((s, c) => s + c.size, 0) };
   }
-  const fetch = async url => {
+  const hashReads = [];
+  const fetch = async (url,init) => {
+    if (options.catalog && url.includes('/repo/files?')) return Response.json(options.catalog(new URL(url)));
     const bytes = payloads.get(url.replace('https://hf-mirror.com/', 'https://huggingface.co/'));
     assert.ok(bytes, 'unexpected request ' + url);
     transfers.push(url);
+    if (options.stream) return options.stream(bytes,init.signal);
     return new Response(bytes, { headers: { 'content-length': String(bytes.length) } });
   };
   t.mock.method(globalThis, 'fetch', fetch);
@@ -51,11 +54,11 @@ function fixture(t) {
     ipcMain: { handle: (key, fn) => routes.set(key, fn) }, net: { fetch },
     shell: { openExternal: url => pages.push(url) },
     BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents }] },
-    sha256File: async file => digest(fs.readFileSync(file)),
+    sha256File: async file => { hashReads.push(file); return digest(fs.readFileSync(file)); },
   });
   const run = (key, ...args) => routes.get('rvc:' + key)({}, ...args);
   const item = async id => (await run('downloadStatus')).items.find(row => row.id === id);
-  return { root, run, item, transfers, payloads, events, pages, webContents, folder };
+  return { root, run, item, transfers, payloads, events, pages, webContents, folder, hashReads };
 }
 
 test('RVC downloads only accept pinned releases, restrict links and check upstream terms', async t => {
@@ -67,7 +70,11 @@ test('RVC downloads only accept pinned releases, restrict links and check upstre
     assert.equal(spec.size, spec.components.reduce((n, p) => n + p.size, 0));
     for (const part of spec.components) {
       assert.match(part.sha256, /^[a-f0-9]{64}$/);
-      assert.match(part.url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[a-f0-9]{40}\//);
+      if (spec.source === COMMUNITY) {
+        assert.match(part.url, /^https:\/\/www\.modelscope\.cn\/models\/aihobbyist\/RVC_Model_Collection\/resolve\/[a-f0-9]{40}\//);
+      } else {
+        assert.match(part.url, /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/[a-f0-9]{40}\//);
+      }
     }
   }
   const { run, folder, pages, transfers } = fixture(t);
@@ -89,6 +96,149 @@ test('RVC downloads only accept pinned releases, restrict links and check upstre
   assert.ok((await run('openCatalogPage', COMMUNITY)).ok);
   assert.deepEqual(pages, [COMMUNITY]);
   assert.deepEqual(transfers, []);
+});
+
+test('RVC status skips absent voices and never rehashes unchanged downloads for display', async t => {
+  const { run, item, root, hashReads } = fixture(t);
+  const original = fs.lstatSync;
+  let probes = 0;
+  t.mock.method(fs,'lstatSync',(...args) => {
+    if (String(args[0]).startsWith(root)) probes++;
+    return original(...args);
+  });
+  const status = await run('downloadStatus');
+  assert.equal(status.items.length,packs.length);
+  assert.ok(status.items.length > 1300 && probes < 16, 'empty status: ' + probes + ' probes');
+  t.diagnostic(status.items.length + ' entries, ' + probes + ' lstat probes under an empty registry');
+  const id = 'aih-a659883a5c53c87e5e8a';
+  assert.ok((await run('download',id,true)).ok);
+  assert.ok(hashReads.length >= 2);
+  hashReads.length = 0;
+  assert.equal((await item(id)).state,'ready');
+  assert.deepEqual(hashReads,[]);
+  const index = path.join(root,id,'voice.index');
+  fs.writeFileSync(index,Buffer.alloc(fs.statSync(index).size));
+  fs.utimesSync(index,new Date(0),new Date(0));
+  assert.equal((await item(id)).state,'occupied');
+  assert.ok(hashReads.includes(index));
+  assert.match((await run('probe',id)).error,/重新下载/);
+});
+
+test('RVC range plans keep pinned URLs and bounds, and cancelling a pair removes both partial files', async t => {
+  const {transferJobs} = require('../main/rvc-packs');
+  const id = 'aih-a659883a5c53c87e5e8a';
+  const spec = packs.find(p=>p.id===id);
+  const plan = transferJobs(spec.components.map(p => ({ urls:[p.url], expectSize:p.size, minSize:p.size, maxSize:p.size })));
+  for (const [n,part] of plan.entries()) {
+    assert.deepEqual(part.urls,[spec.components[n].url]);
+    assert.equal(part.preferredUrl,part.urls[0]);
+    assert.equal(part.minSize,part.maxSize);
+    assert.ok(!part.singleStream && part.concurrency === 2);
+  }
+  let aborted = 0;
+  const {run,root,transfers,events} = fixture(t,{stream(bytes,signal) {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0,2048));
+        signal.addEventListener('abort',() => { aborted++; controller.error(new Error('aborted')); },{once:true});
+      },
+    });
+    return new Response(stream,{headers:{'content-length':String(bytes.length)}});
+  }});
+  const outcome = run('download',id,true);
+  let partial = 0;
+  try {
+    for (let i=0; i<100 && partial<2; i++) {
+      await new Promise(resolve=>setTimeout(resolve,10));
+      const stage = fs.readdirSync(root).find(x=>x.startsWith('.rvc-stage-'));
+      if (stage) partial = fs.readdirSync(path.join(root,stage)).filter(x=>x.endsWith('.part')).length;
+    }
+  } finally {
+    assert.ok((await run('cancelDownload',id)).ok);
+  }
+  const result = await outcome;
+  assert.equal(partial,2);
+  assert.equal(aborted,2);
+  assert.equal(transfers.length,2);
+  assert.ok(result.canceled && !result.ok);
+  assert.ok(events.every(p=>Number.isFinite(p.speed) && p.bytesDone === p.received));
+  assert.ok(events.some(p=>p.total===16384 && p.bytesDone===4096 && p.percent===25));
+  assert.ok(events.at(-1).done && events.at(-1).canceled);
+  assert.deepEqual(fs.readdirSync(root),[]);
+});
+
+test('RVC task and UI receive the combined byte count and the two active file rates', async t => {
+  const { createDownloads } = require('../main/rvc-packs');
+  const id = 'aih-a659883a5c53c87e5e8a';
+  const spec = packs.find(p=>p.id===id);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'rvc-rates-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const events = [], task = [];
+  const agent = createDownloads({
+    manager:{ start:()=>({ ctrl:new AbortController(), isUserAbort:{}, progress:p=>task.push(p), finish:()=>{} }) },
+    registryRoot:()=>root, find:()=>null, broadcast:p=>events.push(p),
+    discardOwned:stage=>fs.rmSync(stage,{recursive:true,force:true}),
+    FastDL:{ checkDiskSpace() {}, async downloadMany(jobs,{concurrency,onProgress}) {
+      assert.equal(jobs.length,2);
+      assert.equal(concurrency,2);
+      onProgress({index:0,speed:1200000,bytesDone:1000000});
+      onProgress({index:1,speed:2000000,bytesDone:3000000});
+      onProgress({index:1,done:true,speed:0,bytesDone:spec.components[1].size+1000000});
+      throw new Error('rate test complete');
+    } },
+  });
+  const result = await agent.install(id,true);
+  assert.match(result.error,/rate test complete/);
+  assert.deepEqual(task.map(p=>p.speed),[0,1200000,3200000,1200000]);
+  assert.deepEqual(events.slice(0,-1),task);
+  assert.equal(events[2].total,spec.size);
+  assert.equal(events[2].bytesDone,3000000);
+  assert.equal(events[2].percent,Math.floor(3000000/spec.size*100));
+  assert.equal(events.at(-1).speed,0);
+});
+
+test('RVC read-only catalog deduplicates pinned paths but keeps different versions and languages', async t => {
+  const snapshot = require('../main/rvc-modelscope.json');
+  const built = require('../main/rvc-catalog.json');
+  const paths = new Set(snapshot.groups.flatMap(g=>g.voices.map(v=>g.root+'/'+v.character+'/'+v.model.file)));
+  const rows = built.models.filter(m=>m.engine==='rvc');
+  assert.equal(rows.length,159);
+  assert.ok(rows.every(row=>!paths.has(row.pth) && row.sr===40000));
+  assert.equal(new Set([...paths,...rows.map(m=>m.pth)]).size,1424);
+
+  const type = '48k（新版）', work = type+'/原神', lang = work+'/中文';
+  const folder = Path => ({Path,Type:'tree',Name:Path.split('/').at(-1)});
+  const blob = (who,Name,Sha256) => ({Name,Path:lang+'/'+who+'/'+Name,Type:'blob',Sha256,Size:57630112});
+  const furina = snapshot.groups[0].voices.find(v=>v.character==='芙宁娜');
+  let broken = false;
+  const requests = [];
+  const {run,folder:temp} = fixture(t,{catalog(url) {
+    assert.equal(url.hostname,'www.modelscope.cn');
+    const root = url.searchParams.get('Root') || '';
+    const deep = url.searchParams.get('Recursive') === 'True';
+    requests.push([root,deep]);
+    if (broken) return {Data:{Files:[]}};
+    const Files = !root ? [folder(type)] : root===type ? [folder(work)] :
+      root===work ? (deep ? Array(3000).fill(folder(lang)) : [folder(lang)]) : [
+        blob('芙宁娜','芙宁娜.pth',furina.model.sha256),blob('缺权重','no.index'),
+        blob('不同版本','different.pth'),blob('流萤','流萤.pth'),blob('胡桃','胡桃.pth','1'.repeat(64)),
+      ];
+    return {Data:{Files}};
+  }});
+  const refresh = await run('refreshCatalog');
+  assert.ok(refresh.ok && refresh.count===3);
+  assert.deepEqual(requests,[['',false],[type,false],[work,true],[work,false],[lang,true]]);
+  const result = (await run('catalog')).catalog;
+  assert.deepEqual(result.models.map(m=>m.name),['不同版本','流萤','胡桃']);
+  assert.ok(result.models.every(m=>!m.url && !m.components && !m.downloadable));
+  const cache = path.join(temp,'rvc-catalog.json');
+  const before = fs.readFileSync(cache,'utf8');
+  broken = true;
+  assert.equal((await run('refreshCatalog')).ok,false);
+  assert.equal(fs.readFileSync(cache,'utf8'),before);
+  const legacy = {id:'old-cache',engine:'rvc',pth:lang+'/芙宁娜/芙宁娜.pth',pthSize:furina.model.size};
+  fs.writeFileSync(cache,JSON.stringify({generated:'2999',models:[legacy,...result.models]}));
+  assert.deepEqual((await run('catalog')).catalog.models,result.models);
 });
 
 test('RVC dependencies go to the engine paths, voices activate atomically and can be removed', async t => {
@@ -130,7 +280,7 @@ test('RVC dependencies go to the engine paths, voices activate atomically and ca
 
 test('community voices only reference the reviewed, matching model/index pair', () => {
   const {repos} = require('../scripts/build-rvc-voices.cjs');
-  const roles = packs.filter(p => p.termsRequired);
+  const roles = packs.filter(p => p.termsRequired && p.source !== COMMUNITY);
   assert.equal(roles.length,111);
   assert.deepEqual(roles.reduce((n,p) => {n[p.author] = (n[p.author] || 0)+1;return n;},{}),
     { Moear:50, Cinnamomo:9, Richopera:4, mrmocciai:48 });
@@ -175,9 +325,76 @@ test('community voices only reference the reviewed, matching model/index pair', 
   }
 });
 
+test('ModelScope voices have immutable, unique sibling pairs with language and upstream terms', () => {
+  const {revision,roots} = require('../scripts/build-rvc-modelscope.cjs');
+  const roles = packs.filter(p => p.source === COMMUNITY);
+  const totals = new Map(), files = new Set(), voices = new Set();
+  for (const spec of roles) {
+    assert.equal(spec.author,'aihobbyist');
+    assert.equal(spec.terms,COMMUNITY);
+    assert.equal(spec.revision,revision);
+    assert.match(spec.id,/^aih-[a-f0-9]{20}$/);
+    assert.match(spec.license,/CC BY-NC 4\.0.*非商业二创.*署名.*禁止二次配布/);
+    assert.match(spec.credit,/红血球AE3803、白菜工厂1145号员工/);
+    if (spec.family === '崩坏3') assert.match(spec.credit,/YSJS有所建树/);
+    if (spec.family === '绝区零') assert.match(spec.credit,/小虫哥_/);
+    assert.ok(spec.termsRequired && spec.hasIndex && spec.f0 && spec.version === 'v2');
+    const root = roots.find(g => g.family === spec.family && g.lang === spec.lang);
+    assert.ok(root && spec.sr === root.sr);
+    totals.set(root.root, (totals.get(root.root) || 0) + 1);
+    assert.ok(spec.name.includes(spec.lang) && !voices.has(spec.name));
+    voices.add(spec.name);
+    assert.deepEqual(spec.components.map(p=>p.path), ['voice.pth','voice.index']);
+    const [model,index] = spec.components.map(part => {
+      const url = new URL(part.url);
+      assert.equal(url.search + url.hash, '');
+      const prefix = COMMUNITY + '/resolve/' + revision + '/';
+      assert.ok(part.url.startsWith(prefix));
+      const chunks = part.url.slice(prefix.length).split('/').map(decodeURIComponent);
+      const name = chunks.pop();
+      assert.deepEqual(chunks, [...root.root.split('/'),spec.character]);
+      assert.ok(Number.isSafeInteger(part.size) && part.size > 0 && !files.has(part.sha256));
+      files.add(part.sha256);
+      return name;
+    });
+    assert.match(index,/^added_IVF\d+_Flat_nprobe_1_.+_v2\.index$/);
+    if (spec.sr === 48000) assert.equal(model,spec.character+'.pth');
+    else assert.ok(index.endsWith('_1_' + model.slice(0,-4) + '_v2.index'));
+  }
+  assert.deepEqual(roots.map(g => totals.get(g.root)), [222,202,211,224,112,103,108,58,25]);
+  assert.equal(voices.size,1265);
+  const furina = roles.filter(p => p.family === '原神' && p.character === '芙宁娜');
+  assert.deepEqual(furina.map(p => p.lang),['中文','日语','英语','韩语']);
+  assert.equal(furina[0].id,'aih-a659883a5c53c87e5e8a');
+  assert.equal(furina[0].size,89218731);
+  assert.equal(furina[0].components[0].sha256,'d10565cf25e70d15531ff22bfc90b452ee53f6524476f2eeb329f8e16d0e37b1');
+});
+
+test('ModelScope build rejects ambiguous folders, unsafe paths, truncated lists and incompatible headers', () => {
+  const {pairs,checkHeader,roots} = require('../scripts/build-rvc-modelscope.cjs');
+  const group = roots[0];
+  const blob = (who,Name,extra) => ({Type:'blob',Name,Path:group.root+'/'+who+'/'+Name,Size:60000000,
+    Sha256:digest(Name),Mode:33188,...extra});
+  const index = 'added_IVF100_Flat_nprobe_1_default_exp_name_v2.index';
+  const files = [
+    blob('正常','正常.pth'),blob('正常',index),blob('缺索引','缺索引.pth'),blob('缺权重',index),
+    blob('重复','重复.pth'),blob('重复',index),blob('重复','added_IVF1_Flat_nprobe_1_dup_v2.index'),
+    blob('错名','其他.pth'),blob('错名',index),blob('核查','核查.pth',{InCheck:true}),blob('核查',index),
+    blob('未校验','未校验.pth',{Sha256:''}),blob('未校验',index),blob('..','...pth'),blob('..',index),
+  ];
+  assert.deepEqual(pairs(group,files).voices.map(v=>v.character), ['正常']);
+  assert.throws(()=>pairs(group,Array(3000).fill(files[0])));
+  assert.throws(()=>checkHeader(Buffer.alloc(128),48000,true));
+  const header = Buffer.alloc(128);
+  header.write('IwFl'); header.writeUInt32LE(768,4); header.writeUInt32LE(16,8);
+  checkHeader(header,48000,false);
+  header.writeUInt32LE(256,4);
+  assert.throws(()=>checkHeader(header,48000,false));
+});
+
 test('role installs require explicit consent, go straight to the publisher and do not run models', async t => {
   const {run,root,item,transfers,pages} = fixture(t);
-  for (const role of ['大凤','Lisa','弗洛洛','芙宁娜']) {
+  for (const role of ['大凤','Lisa','弗洛洛','芙宁娜','流萤','丽塔','Fairy']) {
     const spec = packs.find(s => s.character === role);
     const {id} = spec;
     for (const answer of [false,undefined,1,'true',{}]) assert.equal((await run('download',id,answer)).ok,false);

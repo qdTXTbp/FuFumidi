@@ -294,12 +294,20 @@ function registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dial
      「低速轮换」，慢源会被主动放弃并换到下一个（已下字节通过 .part 续传）。 */
   const FastDL = createFastDownload({ net, fs, path });
 
-  async function downloadWithMirrors({ urls, out, minSize, expectSize, onProgress, isUserAbort }) {
+  async function downloadWithMirrors({ urls, out, minSize, expectSize, sha256, onProgress, isUserAbort }) {
     const entry = isUserAbort || {};
+    // Only public, checksum-pinned release assets may use the application's
+    // configured GitHub transports. Never relay private URLs or credentials.
+    const author = urls[0];
+    const source = readSettings?.()?.download_source || 'auto';
+    const routed = urls.length === 1 && source !== 'github' && /^[0-9a-f]{64}$/i.test(sha256) &&
+      /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/[^?#]+$/i.test(author);
+    const candidates = routed ? require('./model-sources').mirrorUrls({ url: author }, { source }) : urls;
     return await FastDL.downloadFast({
-      urls,
+      urls: candidates,
       dest: out,
       minSize, expectSize,
+      ...(expectSize && urls.length === 1 ? createFastDownload.pure.pinnedPlan(expectSize, routed ? '' : author, sha256) : {}),
       headers: { 'user-agent': 'FuFumidi' },
       isUserAbort: entry,
       ctrl: entry.ctrl || null,

@@ -239,8 +239,9 @@ async function main() {
     const { createRequire } = await import('node:module');
     const req = createRequire(import.meta.url);
     const cur = req(OUT_FILE);
-    const same = JSON.stringify(cur.WORKS) === JSON.stringify(works);
-    console.log(same ? '✅ 现有清单与上游一致' : '⚠️  现有清单与上游不一致，请重新生成');
+    const same = JSON.stringify(cur.WORKS) === JSON.stringify(works) &&
+      JSON.stringify(cur.STATS) === JSON.stringify(stats);
+    console.log(same ? '✅ 角色清单及统计与本地快照一致' : '⚠️  角色清单或统计与本地快照不一致，请重新生成');
     process.exit(same ? 0 : 2);
   }
 

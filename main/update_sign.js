@@ -77,27 +77,62 @@ async function verifyManifest(opts) {
   }
 }
 
-/** 从多个候选 URL 抓 update-manifest.json（哪个先成功用哪个；失败返回 null，不抛） */
-async function fetchManifest(candidates, net) {
-  for (const url of (candidates || [])) {
-    if (!url) continue;
-    try {
-      const ctrl = new AbortController();
-      const to = setTimeout(() => ctrl.abort(), 12000);
-      try {
-        const r = await net.fetch(url, {
-          headers: { 'user-agent': 'FuFumidi', accept: 'application/json' },
-          signal: ctrl.signal,
+// Limit simultaneous metadata requests. Stagger healthy routes, replace a failed
+// one immediately, and abort the remaining requests as soon as a match wins.
+function firstMetadata(candidates, lookup, signal, stagger = 300) {
+  const queue = [...new Set((candidates || []).filter(Boolean))];
+  if (!queue.length || signal?.aborted) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const group = new AbortController();
+    let timer, active = 0, done = false;
+    const finish = result => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      group.abort();
+      resolve(result);
+    };
+    const cancel = () => finish(null);
+    signal?.addEventListener('abort', cancel, {once:true});
+    function launch() {
+      clearTimeout(timer);
+      if (done || active >= 3) return;
+      if (!queue.length) { if (!active) finish(null); return; }
+      active++;
+      const candidate = queue.shift();
+      const timeout = new AbortController();
+      const clock = setTimeout(() => timeout.abort(), 10000);
+      const request = AbortSignal.any([group.signal, timeout.signal]);
+      if (queue.length && active < 3) timer = setTimeout(launch, stagger);
+      Promise.resolve().then(() => request.aborted ? null : lookup(candidate, request))
+        .catch(() => null).then(value => {
+          clearTimeout(clock);
+          active--;
+          if (done) return;
+          if (value && !request.aborted) finish(value);
+          else launch();
         });
-        if (!r.ok) continue;
-        const text = await r.text();
-        if (!text || text.length > 256 * 1024) continue;
-        const j = JSON.parse(text);
-        if (j && j.format === FORMAT) return j;
-      } finally { clearTimeout(to); }
-    } catch (e) { /* 换下一个源 */ }
-  }
-  return null;
+    }
+    launch();
+  });
 }
 
-module.exports = { UPDATE_PUBKEY, FORMAT, canonicalPayload, sha256File, signManifest, verifyManifest, fetchManifest };
+// A mirror can return a valid JSON document for an older tag. Match the
+// requested asset before stopping the other requests. Installation always
+// verifies the file, digest and Ed25519 signature separately.
+async function fetchManifest(candidates, net, accept = () => true, includeUrl = false) {
+  return firstMetadata(candidates, async (url, signal) => {
+    const r = await net.fetch(url, {
+      headers: { 'user-agent': 'FuFumidi', accept: 'application/json' }, signal,
+    });
+    if (!r.ok || Number(r.headers?.get?.('content-length')) > 256 * 1024) return null;
+    const body = await r.text();
+    if (!body || body.length > 256 * 1024) return null;
+    const j = JSON.parse(body);
+    if (j?.format !== FORMAT || !accept(j)) return null;
+    return includeUrl ? { manifest: j, url } : j;
+  });
+}
+
+module.exports = { UPDATE_PUBKEY, FORMAT, canonicalPayload, sha256File, signManifest, verifyManifest, fetchManifest, firstMetadata };

@@ -6,12 +6,23 @@ import { useTasksStore } from '../stores/tasks';
 import { t } from '../core/i18n.js';
 import { TOPICS, dotSearch, dotAction, dotError, dotSuggestions } from '../core/dot-guide.js';
 import DotSprite from './DotSprite.vue';
+import DotWorkbench from './DotWorkbench.vue';
 import Icon from './Icon.vue';
 
 const app=useAppStore(),tasks=useTasksStore(),route=useRoute(),ai=window.fuBridge?.ai;
-const modal=ref(),editor=ref(),thread=ref(),picker=ref();
-const status=ref(null),question=ref(''),online=ref(false),loading=ref(false);
-const replies=ref([]),pose=ref('wave'),importing=ref(false);
+const modal=ref(),editor=ref(),thread=ref(),picker=ref(),workbench=ref();
+const status=ref(null),online=ref(false),loading=ref(false);
+const pose=ref('wave'),importing=ref(false);
+// Switching modes must not hand an unsent local request to the online provider.
+const localDraft=ref(''),onlineDraft=ref(''),localReplies=ref([]),onlineReplies=ref([]);
+const question=computed({
+  get:()=>online.value?onlineDraft.value:localDraft.value,
+  set:value=>{(online.value?onlineDraft:localDraft).value=value;},
+});
+const replies=computed({
+  get:()=>online.value?onlineReplies.value:localReplies.value,
+  set:value=>{(online.value?onlineReplies:localReplies).value=value;},
+});
 const available=computed(()=>!!(ai?.help && status.value?.ready && status.value.route==='platform'));
 const topics=computed(()=>dotSuggestions(app.view,route.query.tab,!!app.currentSong&&!app.isAudio,app.isAudio));
 const firstTask=computed(()=>tasks.running[0] || tasks.tasks.find(job=>job.status==='error'));
@@ -47,7 +58,9 @@ function close(){
   stop();modal.value?.close();app.ui.dotOpen=false;
 }
 function clear(){
-  stop();replies.value=[];question.value='';editor.value?.focus();
+  stop();replies.value=[];question.value='';
+  if (!online.value) workbench.value?.reset();
+  editor.value?.focus();
 }
 function go(id){
   if(id==='import'){picker.value?.click();return;}
@@ -63,6 +76,7 @@ function append(row){
   nextTick(()=>{if(thread.value)thread.value.scrollTop=thread.value.scrollHeight;});
 }
 function local(id,label,links=[]) {
+  workbench.value?.collapse();
   const topic=TOPICS[id];
   const related=topic?[id,...links,...topic.related]:topics.value;
   append({label,text:topic?t(topic.hint):t('我还没找到对应操作。试试输入“识谱”“音色”或“清理缓存”。'),
@@ -79,6 +93,11 @@ async function ask(){
   const text=question.value.trim();
   if(!inputOk.value)return;
   if(!online.value){
+    if(workbench.value?.request(text)){
+      question.value='';react('review');
+      nextTick(()=>{if(thread.value)thread.value.scrollTop=0;});
+      return;
+    }
     const [topic,...links]=dotSearch(text);
     local(topic,text,links);question.value='';return;
   }
@@ -120,7 +139,7 @@ async function imported(e){
   }finally{importing.value=false;}
 }
 onMounted(()=>{
-  modal.value.showModal();editor.value.focus();react('wave');void refresh();
+  modal.value.showModal();editor.value.focus();react('wave');
 });
 onBeforeUnmount(()=>{
   live=false;stop();clearTimeout(timer);
@@ -137,22 +156,25 @@ onBeforeUnmount(()=>{
             <h2>{{t('Dot 智能助手')}}</h2>
             <small>{{summary || t('随时帮你找到下一步')}}</small>
           </div>
-          <button class="btn sm ghost" type="button" :title="t('清空对话')" :aria-label="t('清空对话')" @click="clear" v-if="replies.length||question">
+          <button class="btn sm ghost" type="button" :title="t('清空对话')" :aria-label="t('清空对话')" @click="clear" v-if="!online||replies.length||question">
             <Icon name="trash" :size="15"/>
           </button>
           <button class="btn sm ghost" type="button" :aria-label="t('关闭')" @click="close"><Icon name="close" :size="16"/></button>
         </header>
         <div class="dot-mode" role="group" :aria-label="t('提问方式')">
-          <button type="button" :aria-pressed="!online" :disabled="loading" @click="online=false">{{t('离线帮助')}}</button>
+          <button type="button" :aria-pressed="!online" :disabled="loading" @click="online=false">{{t('本地助手')}}</button>
           <button type="button" :aria-pressed="online" :disabled="loading" @click="online=true;refresh()">{{t('AI 问答')}}</button>
         </div>
         <div ref="thread" class="dot-thread">
+          <div v-show="!online">
+            <DotWorkbench ref="workbench" @go="go" @activate="dotAction('edit',app,tasks)" @changed="react('jump',650)"/>
+          </div>
           <div v-if="!replies.length" class="dot-start">
             <div v-if="!online">
-              <b>{{t('想先做什么？')}}</b>
-              <p>{{t('选一个操作查看步骤，或直接输入你的问题。')}}</p>
+              <b>{{t('操作指南')}}</b>
               <div class="dot-topics">
-                <button v-for="id in topics" type="button" :key="id" :data-topic="id" @click="local(id,t(TOPICS[id].title))">{{t(TOPICS[id].title)}}</button>
+                <button v-for="id in topics" type="button" :key="id" :data-topic="id" :aria-label="t('操作指南')+' · '+t(TOPICS[id].title)"
+                  @click="local(id,t(TOPICS[id].title))">{{t(TOPICS[id].title)}}</button>
               </div>
               <button v-if="firstTask" type="button" class="dot-task" @click="inspect">{{firstTask.status==='error'?t('查看失败任务'):t('查看进行中的任务')}} →</button>
             </div>
@@ -186,16 +208,16 @@ onBeforeUnmount(()=>{
             </div>
             <small>{{t('仅发送本次输入和内置使用说明。不会自动附带文件、曲名或聊天历史。服务商可能收费。')}}</small>
           </div>
-          <small v-else>{{t('本地匹配操作指南，不会发送网络请求。')}}</small>
-          <form class="dot-input" @submit.prevent="ask">
+          <small v-else>{{t('本地分析，确认后才修改音符。')}}</small>
+          <form class="dot-input" :class="{local:!online}" @submit.prevent="ask">
             <textarea ref="editor" rows="2" maxlength="1600" v-model="question" :disabled="loading" :aria-label="t('向 Dot 提问')"
-              :placeholder="online?t('输入问题，请勿填写密钥'):t('例如，怎样把音频转成 MIDI？')"
+              :placeholder="online?t('输入问题，请勿填写密钥'):t('试试“选区升两个半音”或“力度设为 90”')"
               @keydown.enter.exact="e=>{if(!e.isComposing&&e.keyCode!==229){e.preventDefault();ask()}}"/>
             <div class="dot-controls">
               <button v-if="online&&summary" type="button" class="btn sm ghost" :disabled="loading" @click="insertSummary">{{t('插入曲目概况')}}</button>
               <small v-if="question.length">{{question.length}} / 1600</small>
               <button v-if="loading" type="button" class="btn sm" @click="stop">{{t('停止回答')}}</button>
-              <button v-else type="submit" class="btn primary sm" :disabled="!inputOk">{{online?t('发送给 AI'):t('查找操作')}}</button>
+              <button v-else type="submit" class="btn primary sm" :disabled="!inputOk">{{online?t('发送给 AI'):t('查看建议')}}</button>
             </div>
           </form>
         </footer>
@@ -207,7 +229,7 @@ onBeforeUnmount(()=>{
 
 <style scoped>
 .dot-dialog {
-  width:min(438px,calc(100vw - 24px)); height:min(600px,calc(100dvh - 54px)); padding:0;
+  width:min(510px,calc(100vw - 24px)); height:min(718px,calc(100dvh - 54px)); padding:0;
   margin:auto auto var(--sp-4) clamp(12px, 5vw, 68px); border:1px solid var(--hairline);
   color:var(--text); background:var(--surface); font-size:var(--fs-sm); line-height:1.55;
   border-radius:var(--r-lg); box-shadow:var(--sh-3); overflow:hidden;
@@ -219,7 +241,7 @@ onBeforeUnmount(()=>{
   background:radial-gradient(ellipse at 11% 20%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 75%);
 }
 .dot-top h2 {font-size:var(--fs-lg);font-weight:650;line-height:1.4;margin:0}
-.dot-top .dot-sprite {--dot-size:76px; flex-shrink:0;}
+.dot-top .dot-sprite {--dot-size:58px; flex-shrink:0;}
 .dot-identity { flex:1; min-width:0; }
 .dot-mode { background:var(--canvas); display:flex; border:1px solid var(--hairline); border-radius:var(--r-md); margin:0 var(--sp-4); padding:var(--sp-1); }
 .dot-mode button { flex:1; text-align:center; padding:var(--sp-1); color:var(--text2); border-radius:var(--r-sm); background:transparent; }
@@ -227,8 +249,8 @@ onBeforeUnmount(()=>{
 .dot-thread { overflow:auto; flex:1; min-height:0; overscroll-behavior:contain; padding:var(--sp-4); overflow-wrap:anywhere; }
 .dot-start b { font-size:var(--fs-md); }
 .dot-start p {color:var(--text2);margin:var(--sp-1) 0 var(--sp-3);}
-.dot-topics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2); }
-.dot-topics button { text-align:left; background:var(--canvas); border:1px solid var(--hairline); color:inherit; border-radius:var(--r-sm); padding:var(--sp-3); line-height:1.4; }
+.dot-topics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2); margin-top:var(--sp-2); }
+.dot-topics button { text-align:left; background:var(--canvas); border:1px solid var(--hairline); color:inherit; border-radius:var(--r-sm); padding:var(--sp-2); line-height:1.4; }
 .dot-topics button:hover { color:var(--accent-sapphire);border-color:currentColor; }
 .dot-shortcuts,.dot-controls,.dot-provider { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center; }
 .dot-shortcuts { margin-top:var(--sp-3); }
@@ -248,6 +270,15 @@ footer { padding:var(--sp-3) var(--sp-4) var(--sp-4); border-top:1px solid var(-
 .dot-input textarea { color:var(--text); font:inherit; background:none; border:0; outline:none; width:100%; padding:var(--sp-1); resize:none; }
 .dot-controls {justify-content:flex-end;}
 .dot-controls button:first-child:not(:last-child) {margin-right:auto;}
-@media(max-width:520px) { .dot-dialog {margin:auto;} }
-@media(max-height:570px) { .dot-top .dot-sprite {--dot-size:46px;} .dot-input textarea {height:40px;} }
+@media(max-width:570px) { .dot-dialog {margin:auto;} .dot-thread,footer {padding:var(--sp-2);} }
+@media(max-height:730px) {
+  .dot-top {padding-block:var(--sp-1)}
+  .dot-top .dot-sprite {--dot-size:42px}
+  .dot-thread,footer {padding:var(--sp-2) var(--sp-3)}
+  .dot-input.local {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:var(--sp-2);margin-top:var(--sp-1)}
+  .dot-input.local textarea {height:44px}
+  .dot-input.local .dot-controls small {display:none}
+  .dot-input.local .dot-controls button {max-width:12em;white-space:normal}
+}
+@media(max-height:570px) { .dot-input textarea {height:40px;} }
 </style>

@@ -26,38 +26,54 @@ MIDI_EXTENSIONS = {".mid", ".midi", ".kar", ".rmi"}
 # 最近一次解码耗时（秒）：转录引擎完成后由 engine.transcribe 读取并上报 [计时] 日志
 LAST_DECODE_SEC = 0.0
 
-# 本模块所有临时文件/目录统一用这个前缀，便于启动时批量回收
+# 本模块的临时 WAV 前缀，不能据此认领同名前缀的用户目录。
 TEMP_PREFIX = "midi_tool_"
 # 回收阈值：超过这个时长仍留在临时目录的，视为上次异常退出（进程被强杀）留下的
 STALE_TEMP_HOURS = 6
 
 
 def sweep_stale_temp(max_age_hours=STALE_TEMP_HOURS):
-    """清掉系统临时目录里本应用遗留的临时文件/目录，返回清理项数。
-
-    正常路径下每个临时文件都在调用方的 finally 里删掉了；但引擎进程被强杀
-    （取消转录 / 超时 / 崩溃）时 finally 不会执行 —— 而解码出来的 WAV 是整首歌
-    （单文件上百 MB），demucs 的声部目录更大，堆在 %TEMP% 里会一直涨。
-    实测遗留 12 个 midi_tool_*.wav 共 1.34 GB。
-    """
-    import glob
-    import shutil
+    """只回收数据根 temp 中由解码器或预处理生成的过期 WAV。"""
+    import math
+    import re
+    import stat
     import time
-    root = tempfile.gettempdir()
+    data = os.environ.get("FUFUMIDI_DATA_ROOT", "")
+    root = os.environ.get("FUFUMIDI_TEMP_DIR", "")
+    if (not os.path.isabs(data) or not os.path.isabs(root)
+            or not math.isfinite(max_age_hours) or max_age_hours <= 0):
+        return 0
+    root = os.path.abspath(root)
+    expected = os.path.normcase(os.path.abspath(os.path.join(data, "temp")))
+    # Standalone CLI jobs may use a shared OS temp directory. Leave it alone.
+    if (os.path.normcase(root) != expected
+            or os.path.normcase(os.path.abspath(tempfile.gettempdir())) != expected
+            or os.path.normcase(os.path.realpath(root)) != expected):
+        return 0
+    generated = re.compile(re.escape(TEMP_PREFIX) + r"(?:chain_)?[a-z0-9_]{8}\.wav")
     cutoff = time.time() - max_age_hours * 3600
     n = 0
-    for p in glob.glob(os.path.join(root, TEMP_PREFIX + "*")):
-        try:
-            # 刚生成的可能正被别的进程使用，只回收"明显过期"的
-            if os.path.getmtime(p) > cutoff:
-                continue
-            if os.path.isdir(p):
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                os.remove(p)
-            n += 1
-        except Exception:
-            pass
+    try:
+        parent = os.lstat(root)
+        if not stat.S_ISDIR(parent.st_mode):
+            return 0
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if not generated.fullmatch(entry.name):
+                    continue
+                try:
+                    st = os.lstat(entry.path)
+                    if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mtime >= cutoff
+                            or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                        continue
+                    if not os.path.samestat(parent, os.lstat(root)):
+                        break
+                    os.unlink(entry.path)
+                    n += 1
+                except OSError:
+                    continue
+    except OSError:
+        pass
     return n
 
 

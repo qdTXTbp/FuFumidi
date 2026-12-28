@@ -11,32 +11,26 @@ const fs = require('fs');
 const Paths = require('./paths');
 const createFastDownload = require('./fast-download');
 
+const THUMB_LIMIT = 8 * 1024 * 1024;
+const IMAGE_LIMIT = 64 * 1024 * 1024;
 
-
-async function fetchThumbData(net, url) {
+async function fetchThumbDataCached(dl, url, cachePath) {
   try {
-    const res = await net.fetch(url, { headers: { 'User-Agent': 'FuFumidi' } });
-    if (!res.ok || !res.body) return '';
-    const buf = Buffer.from(await res.arrayBuffer());
     const mime = /\.png$/i.test(url) ? 'image/png' : 'image/jpeg';
-    return 'data:' + mime + ';base64,' + buf.toString('base64');
-  } catch (e) { return ''; }
-}
-
-async function fetchThumbDataCached(net, url, cachePath) {
-  try {
-    if (fs.existsSync(cachePath)) {
-      return 'data:image/jpeg;base64,' + fs.readFileSync(cachePath).toString('base64');
+    const cached = fs.lstatSync(cachePath, { throwIfNoEntry: false });
+    let bytes;
+    if (cached?.isFile() && cached.size > 0 && cached.size <= THUMB_LIMIT) {
+      bytes = await fs.promises.readFile(cachePath);
+    } else {
+      const res = await dl.downloadBuffer({
+        url, headers: { 'User-Agent': 'FuFumidi' }, maxBytes: THUMB_LIMIT, connectMs: 7000, stallMs: 8000,
+      });
+      if (!res.ok || !res.bytes.length) return '';
+      bytes = res.bytes;
+      if (!cached) await fs.promises.writeFile(cachePath, bytes, { flag: 'wx' }).catch(() => {});
     }
-    const data = await fetchThumbData(net, url);
-    if (data && data.startsWith('data:image/')) {
-      const base64 = data.split(',')[1];
-      if (base64) {
-        try { fs.writeFileSync(cachePath, Buffer.from(base64, 'base64')); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      }
-    }
-    return data;
-  } catch (e) { return ''; }
+    return 'data:' + mime + ';base64,' + bytes.toString('base64');
+  } catch { return ''; }
 }
 
 const { execFile } = require('child_process');
@@ -201,7 +195,7 @@ function registerWallpaperIpc({ ipcMain, app, fs: f, net, runEngineInline, parse
         let thumb = '';
         if (th) {
           for (const u of DS.orderUrls(cnbWallpaperUrl(th.name), `${WALLPAPER_RAW}/${encodeURIComponent(th.name)}`)) {
-            thumb = await fetchThumbDataCached(net, u, path.join(thumbCacheDir, safeName));
+            thumb = await fetchThumbDataCached(FastDL, u, path.join(thumbCacheDir, safeName));
             if (thumb) break;
           }
         }
@@ -306,13 +300,16 @@ function registerWallpaperIpc({ ipcMain, app, fs: f, net, runEngineInline, parse
       // 候选源：CNB 镜像（国内快）与 GitHub media，按下载源偏好排序，逐个回退
       const cnb = cnbBestWallpaperUrl(safe);   // 超限视频自动改用 Release 资产地址
       const gh = `${WALLPAPER_MEDIA}/${encodeURIComponent(safe)}`;
-      const candidates = /^https:\/\/cnb\.cool\//i.test(url)
-        ? DS.orderUrls(url, gh)
-        : DS.orderUrls(cnb, /^https:\/\/media\.githubusercontent\.com\//i.test(url) ? url : gh);
-      // 下载字节交给统一入口：多源并发测速 + 分段并发 + 断点续传 + 停滞看门狗 + 完整性校验。
-      // 旧实现自己写 http/https 流 —— 没有测速、没有续传，断了就从 0 重来，被限速也只能一路慢到底。
+      // 只有目录中固定的公开地址可切换镜像。含凭据/查询串的链接不得转发到其他源。
+      const source = DS.currentSource();
+      const catalogUrl = url === cnb || url === gh;
+      if (!catalogUrl && !/^https:\/\/(?:cnb\.cool|media\.githubusercontent\.com)\//i.test(url)) {
+        return { ok: false, error: '无效 URL' };
+      }
+      const candidates = catalogUrl ? DS.orderUrls(cnb, gh, source) : [url];
       const r = await FastDL.downloadFast({
         urls: candidates,
+        preferredUrl: source === 'auto' ? '' : candidates[0],
         dest,
         minSize: 64 * 1024,
         headers: { 'user-agent': 'FuFumidi' },
@@ -384,27 +381,32 @@ function registerWallpaperIpc({ ipcMain, app, fs: f, net, runEngineInline, parse
       if (!/^https?:\/\//i.test(src)) return { ok: false, error: '无效 URL' };
       const dir = path.join(app.getPath('userData'), 'wallpapers');
       f.mkdirSync(dir, { recursive: true });
-      let ct = '';
-      try {
-        const head = await net.fetch(src, { method: 'HEAD', headers: { 'User-Agent': 'FuFumidi' } });
-        ct = String(head.headers.get('content-type') || '').toLowerCase();
-      } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       const urlPath = (() => { try { return new URL(src).pathname; } catch (e) { return src; } })();
       const extOfUrl = (path.extname(urlPath) || '').toLowerCase();
       const imageExt = /\.(jpe?g|png|webp|avif|gif|bmp)$/i.test(extOfUrl);
       const videoExt = /\.(mp4|webm|mov|mkv)$/i.test(extOfUrl);
+      // 常规图片和视频不必额外往返一次 HEAD。无扩展名时才探测类型。
+      let ct = '';
+      if (!imageExt && !videoExt) {
+        try {
+          const head = await net.fetch(src, {
+            method: 'HEAD', headers: { 'User-Agent': 'FuFumidi' }, signal: AbortSignal.timeout(7000),
+          });
+          ct = String(head.headers.get('content-type') || '').toLowerCase();
+        } catch { /* 部分服务禁用 HEAD，继续单源下载。 */ }
+      }
       const isImage = /^image\//i.test(ct) || imageExt;
       const isVideo = /^video\//i.test(ct) || videoExt;
       const safeBase = String(name || path.basename(urlPath) || 'wallpaper').replace(/[\\/:*?"<>|]/g, '_').replace(/\.(jpe?g|png|webp|avif|gif|bmp|mp4|webm|mov|mkv)$/i, '');
       const stamp = Date.now().toString(36);
       if (isImage || (!isVideo && !isImage)) {
-        const res = await net.fetch(src, { headers: { 'User-Agent': 'FuFumidi' } });
+        const res = await FastDL.downloadBuffer({ url: src, headers: { 'User-Agent': 'FuFumidi' }, maxBytes: IMAGE_LIMIT });
         if (!res.ok) return { ok: false, error: '下载失败：HTTP ' + res.status };
-        const buf = Buffer.from(await res.arrayBuffer());
+        const buf = res.bytes;
         if (!buf.length) return { ok: false, error: '下载文件为空' };
         const ext = extOfUrl && imageExt ? extOfUrl : (ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : ct.includes('gif') ? '.gif' : '.jpg');
         const dest = path.join(dir, safeBase + '-' + stamp + ext);
-        f.writeFileSync(dest, buf);
+        await f.promises.writeFile(dest, buf, { flag: 'wx' });
         return { ok: true, path: dest, name: path.basename(dest), kind: 'image', size: buf.length };
       }
       const ext = extOfUrl && videoExt ? extOfUrl : '.mp4';

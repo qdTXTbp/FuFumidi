@@ -206,7 +206,7 @@ def predict(singer, cfg: DsVarianceConfig, phrase, segments, durations: Sequence
     v_outs = run_session(cfg.model('variance'), feeds, providers,
                          'dsvariance', identifier=(hashes or {}).get('variance'),
                          cache_dir=cache_dir,
-                         spk_factory=lambda: frame_tensor_for(singer, total_frames))
+                         spk_factory=lambda: frame_tensor_for(singer, total_frames, stage=cfg))
     outs = dict(zip(_output_names(cfg.model('variance'), providers), v_outs))
     result = VarianceResult(head_frames=HEAD_FRAMES, tail_frames=TAIL_FRAMES,
                             frame_ms=frame_ms)

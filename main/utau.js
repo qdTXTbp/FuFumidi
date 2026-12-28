@@ -6,34 +6,11 @@ const crypto = require('crypto');
 const Paths = require('./paths');
 const { resolveVocoder } = require('./singing-resources');
 const { deliverVoice } = require('./singing-output');
-const { safeExtractAllTo } = require('./zip-safe');
+const { safeExtractAllTo, inspectEntries } = require('./zip-safe');
 const createFastDownload = require('./fast-download');
 // 直接 require 而不是走 `registerUtauIpc` 的入参：本模块的注册参数里没有 readSettings，
 // 而引擎选择要读设置。Node 模块缓存保证拿到的是同一个 settings 单例。
 const { readSettings } = require('./settings');
-
-/**
- * 只保留最近 `keep` 份 payload 缓存目录（每份里是 OpenUtau 的乐句缓存，几十 MB 级）。
- * 见 `utau:renderTrack` 里"缓存按 payload 隔离"的说明。
- */
-function pruneOuCacheDirs(root, current, keep = 8) {
-  try {
-    const fs = require('fs');
-    const path = require('path');
-    const items = fs.readdirSync(root, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && path.join(root, e.name) !== current)
-      .map((e) => {
-        const p = path.join(root, e.name);
-        let mtime = 0;
-        try { mtime = fs.statSync(p).mtimeMs; } catch (err) { mtime = 0; }
-        return { p, mtime };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
-    for (const it of items.slice(Math.max(0, keep - 1))) {
-      try { fs.rmSync(it.p, { recursive: true, force: true }); } catch (err) { /* 正被占用就算了 */ }
-    }
-  } catch (err) { /* 目录不存在等：不影响渲染 */ }
-}
 
 function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, spawnEngine, createEngineSession }) {
   // 统一高速下载器（规范入口，见 docs/DOWNLOADS.md）
@@ -378,7 +355,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
         .digest('hex').slice(0, 16);
       const ouDir = path.join(Paths.tempDir(), 'fufumidi', 'ou', payloadKey);
       fs.mkdirSync(ouDir, { recursive: true });
-      pruneOuCacheDirs(path.dirname(ouDir), ouDir);
+      // pcm-v2 由空闲维护按文件和过期时间回收，渲染时不遍历或整目录删除。
       const requestId = crypto.randomUUID();
       out = path.join(ouDir, 'render_' + requestId + '.wav');
       const deliver = (result, engine) => deliverVoice(result, out, outPath, {
@@ -568,6 +545,7 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
     const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('utau:voicebankProgress', p); };
     const it = VB_REGISTRY.find(x => x.id === id);
     if (!it) return { ok: false, error: '未知声库: ' + id };
+    if (_vbAborts.has(it.id)) return { ok: false, error: '该声库正在下载' };
     if (vbInstalled(it)) {
       send({ id, percent: 100, done: true, phase: 'done' });
       return { ok: true, existed: true, name: it.name, dir: vbDirOf(it) };
@@ -583,7 +561,8 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
     const dlDir = path.join(Paths.tempDir(), 'voicebank-dl');
     fs.mkdirSync(dlDir, { recursive: true });
     const zipPath = path.join(dlDir, it.id + '.zip');
-    const part = zipPath + '.part';
+    if (fs.lstatSync(zipPath, { throwIfNoEntry: false })) return { ok: false, error: '安装包临时文件已存在' };
+    let stage, downloaded = false;
 
     // 下载字节交给统一入口（多源测速 + 分段并发 + 断点续传 + 停滞看门狗 + 低速轮换）
     const entry = { ctrl: null, isUserAbort: false };
@@ -598,6 +577,8 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
       await FastDL.downloadFast({
         urls,
         dest: zipPath,
+        // 归档基于可变分支，无固定 SHA 时不复用分块。
+        preferredUrl: require('./download-source').currentSource() === 'github' ? arch : '',
         minSize: 200000,             // 归档 zip 至少几百 KB；过小多半是被代理返回的错误页
         headers: { 'user-agent': 'FuFumidi' },
         isUserAbort: entry,
@@ -616,15 +597,16 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
         },
       });
 
+      downloaded = true;
       // 解包：只取声库目录，剥掉 GitHub 归档的顶层 <repo>-<ref>/ 前缀
       send({ id, phase: 'extract', percent: 88, done: false });
       const AdmZip = require('adm-zip');
       const zip = new AdmZip(zipPath);
       const norm = (p) => String(p).replace(/\\/g, '/');
       const needle = it.subdir ? '/' + it.subdir + '/' : null;
-      const stage = path.join(dlDir, it.id + '-extract');
-      try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
-      fs.mkdirSync(stage, { recursive: true });
+      stage = fs.mkdtempSync(path.join(dlDir, it.id + '-extract-'));
+      const check = inspectEntries(zip, stage);
+      if (!check.ok) throw new Error(check.error);
       let count = 0;
       for (const e of zip.getEntries()) {
         if (e.isDirectory) continue;
@@ -641,7 +623,8 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
           rel = nm.slice(i + 1);
         }
         if (!rel || rel.endsWith('/')) continue;
-        const dest = path.join(stage, rel);
+        const dest = path.resolve(stage, rel);
+        if (!dest.startsWith(stage + path.sep)) throw new Error('声库路径越界');
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         fs.writeFileSync(dest, e.getData());
         count++;
@@ -652,15 +635,13 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
 
       // 落盘到 <voicebanks>/<dirName>
       const finalDir = vbDirOf(it);
-      try { fs.rmSync(finalDir, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
+      if (fs.lstatSync(finalDir, { throwIfNoEntry: false })) throw new Error('声库目录已存在，已保留原文件');
       fs.mkdirSync(path.dirname(finalDir), { recursive: true });
       try {
         fs.renameSync(otoRoot, finalDir);
       } catch (e2) {
         fs.cpSync(otoRoot, finalDir, { recursive: true });
       }
-      try { fs.rmSync(stage, { recursive: true, force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
-      try { fs.rmSync(zipPath, { force: true }); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } }
       if (!findOto(finalDir, 0)) throw new Error('安装后未找到 oto.ini');
       send({ id, phase: 'done', percent: 100, done: true });
       return { ok: true, name: it.name, dir: finalDir, files: count, size: dirBytes(finalDir) };
@@ -668,6 +649,8 @@ function registerUtauIpc({ ipcMain, BrowserWindow, path, fs, app, dialog, net, s
       send({ id, phase: 'error', percent: 0, done: true, error: String((err && err.message) || err) });
       return { ok: false, error: String((err && err.message) || err) };
     } finally {
+      if (stage) await fs.promises.rm(stage, { recursive: true, force: true }).catch(() => {});
+      if (downloaded) await fs.promises.unlink(zipPath).catch(() => {});
       _vbAborts.delete(it.id);
     }
   });

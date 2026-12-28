@@ -18,6 +18,7 @@ export const SETTINGS_INDEX = [
   { id: 'expert_mode', tab: 'feature', label: '专家模式', hint: '显示高级入口', aliases: ['高级', 'advanced', 'OMR', '翻唱'] },
   { id: 'ai_mode', tab: 'ai', label: 'AI 接入', hint: '配置生成 MIDI 和音频转录服务', aliases: ['ai', '生成', '人工智能', '平台', '创作助手', 'provider', '助手', 'api key', 'model', 'endpoint', '模型', '密钥', '地址', '本地命令', 'API'] },
   { id: 'ai_guide', tab: 'ai', label: 'AI 接入指南', aliases: ['接口文档', '使用说明', '协议', '环境变量', '配置示例', '接入文档', 'setup', 'guide'] },
+  { id: 'ai_mcp', tab: 'ai', label: 'MCP 客户端', hint: '外部 AI 访问权限', aliases: ['MCP', 'Model Context Protocol', 'mcpServers', 'stdio', 'Codex', 'VS Code', 'JSON', 'TOML', '客户端配置', '读取范围', '连接诊断', '只读', '完整控制'] },
   { id: 'batch_concurrency', tab: 'feature', label: '批量并发转录', aliases: ['批处理', 'batch'] },
   { id: 'name_rule', tab: 'feature', label: '导出命名规则', aliases: ['文件名', '命名', 'filename'] },
   { id: 'guide', tab: 'feature', label: '新手引导', aliases: ['帮助', '课程', '音乐工坊', 'help', 'tutorial'] },

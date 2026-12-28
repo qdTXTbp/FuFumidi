@@ -3,6 +3,8 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import Icon from '../Icon.vue';
 import VoiceSources from '../models/VoiceSources.vue';
 import sources from '../../core/voice_sources.json';
+import voiceAliases from '../../core/hoyo_voice_aliases.json';
+import { games, matchesWork, voiceCards, voiceFilter, makeVoiceIndex } from '../../core/voice_discovery.js';
 import { t } from '../../core/i18n.js';
 import { useAppStore } from '../../stores/app';
 
@@ -36,22 +38,58 @@ const rows = computed(() => section.value === 'online' ? packs.value
 const unique = key => [...new Set(rows.value.map(m => m[key]).filter(Boolean))];
 const langs = computed(() => unique('lang'));
 const works = computed(() => section.value==='online' ? unique('family') : unique('work'));
+const packState = ref('');
+const sourceOnly = ref('');
+const choice = ref({});
+const panel = ref(null);
+const indexVoice = makeVoiceIndex(voiceAliases);
+const indexed = computed(() => rows.value.map(m=>({
+  m, index:indexVoice(m.family || m.work, m.character || m.name, m.lang,
+    m.name, m.credit, m.license, m.author, m.sr ? (m.sr / 1000)+'k' : '', m.version),
+})));
+const origin = computed(() => packs.value.find(row=>row.source===sourceOnly.value)?.author || '');
+const quickWorks = computed(() => [
+  ['',t('全部')],['hoyo',t('米哈游')],...games.map(([,work])=>[work,t(work)]),
+].map(([id,label])=>({id,label,count:packs.value.filter(m=>matchesWork(m.family,id)).length})).filter(x=>x.count));
 const filtered = computed(() => {
-  const needle = q.value.toLowerCase().trim().split(/\s+/);
-  return rows.value.filter(m => {
+  const matches=voiceFilter(q.value);
+  const online=section.value==='online';
+  return indexed.value.filter(({m,index}) => {
     if (lang.value && m.lang !== lang.value) return false;
-    if (work.value && (section.value==='online'?m.family:m.work) !== work.value) return false;
+    if (!matchesWork(online ? m.family : m.work,work.value)) return false;
     if (pitch.value && (m.kind === 'asset' || (m.f0 === false ? 'off' : 'on') !== pitch.value)) return false;
-    const fields = [m.name, m.lang, m.work, m.credit, m.license, m.family, m.author, m.character].join(' ').toLowerCase();
-    return needle.every(word => fields.includes(word));
-  });
+    if (online) {
+      if (sourceOnly.value && m.source!==sourceOnly.value) return false;
+      if (packState.value==='progress' ? !progress.value[m.id] : packState.value && m.state!==packState.value) return false;
+    }
+    return matches(index);
+  }).map(row=>row.m);
 });
-const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / perPage)));
-const shown = computed(() => filtered.value.slice((page.value-1)*perPage, page.value*perPage));
-watch(section, () => { lang.value = work.value = pitch.value = q.value = ''; page.value = 1; });
-watch([lang, work, pitch, q], () => { page.value = 1; });
+const cards = computed(() => section.value==='online' ? voiceCards(filtered.value,choice.value) : filtered.value);
+const pages = computed(() => Math.max(1, Math.ceil(cards.value.length / perPage)));
+const shown = computed(() => cards.value.slice((page.value-1)*perPage, page.value*perPage));
+function resetFilters() {
+  lang.value = work.value = pitch.value = q.value = packState.value = sourceOnly.value = '';
+  page.value=1;
+}
+watch(section, resetFilters);
+watch([lang,work,pitch,q,packState,sourceOnly], () => { page.value=1; });
+watch(pages, max => { page.value = Math.min(page.value, max); });
+async function goPage(number) {
+  if (!Number.isInteger(number) || number < 1 || number > pages.value) return;
+  page.value=number;
+  await nextTick();
+  panel.value?.scrollIntoView({block:'start',behavior:'instant'});
+}
+function goCover(id) {
+  app.pendingCoverVoice = id;
+  app.setView('cover');
+}
 watch(pages, max => { page.value = Math.min(page.value, max); });
 
+function speed(bps) {
+  return bps >= 1e6 ? (bps / 1e6).toFixed(1)+' MB/s' : Math.max(1,Math.round(bps/1e3))+' KB/s';
+}
 function human(n) {
   if (!n) return '—';
   return n >= 1e9 ? (n/1e9).toFixed(2)+' GB' : (n/1e6).toFixed(1)+' MB';
@@ -108,8 +146,7 @@ function onProgress(p) {
 async function showPublisher(row) {
   section.value='online';
   await nextTick();
-  const fromPublisher = packs.value.filter(m => m.source === row.url);
-  q.value = fromPublisher.length === 1 ? fromPublisher[0].name : row.source;
+  sourceOnly.value = row.url;
 }
 async function start(item) {
   if (progress.value[item.id] || item.state !== 'missing') return;
@@ -204,7 +241,7 @@ async function remove(m) {
 </script>
 
 <template>
-  <div class="sm-wrap">
+  <div class="sm-wrap" ref="panel">
     <div class="sm-bar">
       <div class="sm-tabs" role="group" :aria-label="t('翻唱模型')">
         <button v-for="entry in entries" :key="entry.id" class="btn sm"
@@ -234,25 +271,53 @@ async function remove(m) {
       </select>
       <select v-if="works.length" class="text-input sm-sel" v-model="work" :aria-label="t('作品')">
         <option value="">{{ t('全部作品') }}</option>
-        <option v-for="w in works" :key="w" :value="w">{{ w }}</option>
+        <option v-if="section==='online'" value="hoyo">{{t('米哈游')}}</option>
+        <option v-for="w in works" :key="w" :value="w">{{ t(w) }}</option>
       </select>
       <select v-if="section!=='community'" class="text-input sm-sel" v-model="pitch" :aria-label="t('音高控制')">
         <option value="">{{ t('全部音色') }}</option>
         <option value="on">{{ t('支持移调') }}</option>
         <option value="off">{{ t('无音高控制') }}</option>
       </select>
+      <select v-if="section==='online'" v-model="packState" class="text-input sm-sel" :aria-label="t('全部状态')">
+        <option value="">{{t('全部状态')}}</option>
+        <option value="missing">{{t('可下载')}}</option>
+        <option value="ready">{{t('已安装')}}</option>
+        <option value="progress">{{t('下载中')}}</option>
+      </select>
       <span class="muted small" role="status">{{filtered.length}} / {{rows.length}}</span>
+    </div>
+    <div class="sm-quick" v-if="section==='online' && quickWorks.length>1" role="group" :aria-label="t('作品')">
+      <button v-for="key in quickWorks" :key="key.id" type="button"
+        :aria-pressed="work===key.id" @click="work=key.id">
+        {{key.label}} <small>{{key.count}}</small>
+      </button>
+      <button type="button" v-if="sourceOnly" class="sm-source" @click="sourceOnly=''">{{origin}} ×</button>
+      <span v-if="pages>1" class="sm-paging">
+        <button class="sm-step" :aria-label="t('上一页')" :disabled="page<=1" @click="goPage(page-1)">‹</button>
+        <select class="text-input" :value="page" :aria-label="t('页码')" @change="goPage(Number($event.target.value))">
+          <option v-for="n in pages" :key="n" :value="n">{{n}} / {{pages}}</option>
+        </select>
+        <button class="sm-step" :aria-label="t('下一页')" :disabled="page>=pages" @click="goPage(page+1)">›</button>
+      </span>
     </div>
     <div v-if="error" class="sm-warn" role="alert">{{ error }}</div>
     <div v-if="section==='online'" class="sm-grid">
-      <article v-for="item in shown" :key="item.id" class="sm-card" :class="{ 'sm-base':item.kind==='asset' }">
+      <article v-for="{key,item,variants} in shown" :key="key" class="sm-card" :class="{ 'sm-base':item.kind==='asset' }">
         <div class="sm-head">
           <Icon :name="item.kind==='asset'?'box':'mic'" :size="16" />
-          <strong>{{item.name}}</strong>
+          <strong :title="item.name">{{item.character || item.name}}</strong>
+          <span v-if="item.character" class="sm-series">{{t(item.family)}}</span>
           <span class="sm-size">{{ human(item.size) }}</span>
         </div>
+        <div v-if="variants.length>1" class="sm-langs" role="group" :aria-label="item.character+' · '+t('语言')">
+          <button type="button" v-for="v in variants" :key="v.id" :aria-pressed="v.id===item.id"
+            :title="v.name" @click="choice[key]=v.id">
+            {{language(v.lang)}}<span v-if="v.state==='ready'" :aria-label="t('已安装')"> ✓</span><span v-else-if="progress[v.id]"> {{progress[v.id].percent}}%</span>
+          </button>
+        </div>
         <div class="sm-meta" v-if="item.kind==='voice'">
-          <span>{{language(item.lang)}}</span>
+          <span v-if="variants.length===1">{{language(item.lang)}}</span>
           <span>{{srTxt(item.sr)}}</span>
           <span v-if="item.hasIndex">.index</span>
           <b :class="{ 'sm-ok':item.f0 }">{{item.f0 ? t('支持移调') : t('无音高控制')}}</b>
@@ -264,8 +329,11 @@ async function remove(m) {
         <span class="sm-meta" :title="item.credit">{{item.credit}}</span>
         <div class="sm-bar sm-foot">
           <button class="sm-link" @click="openPage(item.source)">{{t('来源')}}</button>
-          <button class="sm-link" @click="openPage(item.terms)">{{t(item.license)}}{{item.researchOnly?' · '+t('使用条款'):''}}</button>
-          <span v-if="item.state==='ready'" class="sm-right sm-ok">{{t('已安装')}}</span>
+          <button class="sm-link sm-policy" @click="openPage(item.terms)">{{t(item.license)}}{{item.researchOnly?' · '+t('使用条款'):''}}</button>
+          <template v-if="item.state==='ready'">
+            <span class="sm-right sm-ok">{{t('已安装')}}</span>
+            <button v-if="item.kind==='voice'" type="button" class="btn sm" @click="goCover(item.id)">{{t('用于翻唱')}}</button>
+          </template>
           <span v-else-if="item.state==='occupied'" class="sm-warn">{{t('目标目录冲突')}}</span>
           <button v-else-if="progress[item.id]" class="btn sm sm-right" @click="cancel(item.id)">
             {{t('取消')}} · {{progress[item.id].percent}}%
@@ -274,7 +342,10 @@ async function remove(m) {
             <Icon name="download" :size="14" /> {{failed[item.id] ? t('重试') : t('下载')}}
           </button>
         </div>
-        <progress v-if="progress[item.id]" :value="progress[item.id].percent" max="100" :aria-label="item.name" />
+        <template v-if="progress[item.id]">
+          <progress :value="progress[item.id].percent" max="100" :aria-label="item.name" />
+          <span v-if="progress[item.id].speed>0" class="sm-size">{{speed(progress[item.id].speed)}}</span>
+        </template>
         <div v-if="failed[item.id]" class="sm-warn" role="alert">{{failed[item.id]}}</div>
       </article>
     </div>
@@ -290,7 +361,8 @@ async function remove(m) {
         <div v-else-if="!m.ready" class="sm-warn">{{m.missing?.length ? t('缺文件')+' · '+m.missing.join(' / ') : t('引擎未识别')}}</div>
         <div class="sm-bar sm-foot">
           <span v-if="m.license" class="sm-meta">{{m.license}}</span>
-          <button class="btn sm sm-right" :disabled="checking.has(m.id)" @click="probe(m.id)">{{checking.has(m.id)?t('正在校验音色…'):t('校验')}}</button>
+          <button v-if="m.ready" class="btn sm sm-right" @click="goCover(m.id)">{{t('用于翻唱')}}</button>
+          <button class="btn sm" :class="{'sm-right':!m.ready}" :disabled="checking.has(m.id)" @click="probe(m.id)">{{checking.has(m.id)?t('正在校验音色…'):t('校验')}}</button>
           <button class="btn sm ghost danger" :disabled="checking.has(m.id)" @click="remove(m)">{{m.external?t('移除引用'):t('删除')}}</button>
         </div>
       </article>
@@ -310,16 +382,34 @@ async function remove(m) {
     </template>
     <div v-if="!filtered.length && !loading && !error" class="muted small" role="status">
       {{section==='local' && !models.length ? t('还没有导入任何翻唱模型') : t('该分类暂无模型')}}
+      <button v-if="q||lang||work||pitch||packState||sourceOnly" type="button" class="sm-link" @click="resetFilters">{{t('重置筛选')}}</button>
     </div>
     <div v-if="pages>1" class="sm-bar">
-      <button class="btn sm" :disabled="page===1" @click="page--">{{t('上一页')}}</button>
+      <button class="btn sm" :disabled="page===1" @click="goPage(page-1)">{{t('上一页')}}</button>
       <span role="status">{{page}} / {{pages}}</span>
-      <button class="btn sm" :disabled="page===pages" @click="page++">{{t('下一页')}}</button>
+      <button class="btn sm" :disabled="page===pages" @click="goPage(page+1)">{{t('下一页')}}</button>
     </div>
     </template>
   </div>
 </template>
 <style scoped>
+.sm-quick,.sm-paging,.sm-langs { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-1); }
+.sm-quick button,.sm-langs button { font:inherit; font-size:var(--fs-xs); color:var(--slate); padding:5px 8px; background:transparent; border:1px solid transparent; border-radius:var(--r-sm); cursor:pointer; line-height:1.4; }
+.sm-quick button:hover:not(:disabled),.sm-langs button:hover { background:var(--surface-soft); color:var(--ink); }
+.sm-quick button[aria-pressed="true"],.sm-langs button[aria-pressed="true"] { color:var(--accent); border-color:color-mix(in srgb,var(--accent) 24%,transparent); background:color-mix(in srgb,var(--accent) 9%,var(--surface)); font-weight:650; }
+.sm-quick small { margin-left:3px; font-variant-numeric:tabular-nums; }
+.sm-paging { margin-left:auto; flex-wrap:nowrap; }
+.sm-paging .text-input { width:auto; min-width:72px; padding:3px 6px; font-size:var(--fs-xs); }
+.sm-quick .sm-step { font-size:var(--fs-xl); line-height:1; }
+.sm-quick button:disabled { opacity:.4; cursor:default; }
+.sm-langs { gap:3px; align-self:flex-start; }
+.sm-langs button { padding:3px 8px; border-color:var(--hairline); }
+.sm-series { font-size:var(--fs-xs); color:var(--slate); }
+.sm-quick .sm-source { border-color:var(--hairline); color:var(--accent); }
+.sm-head strong { overflow-wrap:anywhere; }
+.sm-foot .sm-policy { max-width:100%; text-align:left; }
+.sm-grid .sm-foot .sm-link { font-size:var(--fs-xs); }
+
 .sm-wrap { display:flex; flex-direction:column; gap:var(--sp-3); color:var(--ink); min-width:0; }
 .sm-bar, .sm-tabs, .sm-head, .sm-meta { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); min-width:0; }
 .sm-tabs { gap:var(--sp-1); }

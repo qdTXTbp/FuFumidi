@@ -26,6 +26,7 @@
   `SampleCurve` 的等价物），这里只做上游那两个构造器**真正独有**的部分：曲线矩阵与嵌入相乘。
 """
 
+import os
 from typing import Dict, List, Sequence
 
 import numpy as np
@@ -39,7 +40,6 @@ class SpeakerEmbedError(Exception):
 
 def load_speaker_embed(root: str, name: str, hidden_size: int) -> np.ndarray:
     """读一个 `.emb`：裸 float32 × hidden_size，无文件头（上游 :26-30）。"""
-    import os
     path = os.path.join(root, name + ".emb")
     if not os.path.isfile(path):
         raise SpeakerEmbedError("缺少说话人嵌入文件：%s" % path)
@@ -119,7 +119,6 @@ def embeds_by_frame(speakers: Sequence[str], hidden_size: int, total_frames: int
 
 
 def speaker_signature(root, speakers):
-    import os
     stamps = []
     for name in speakers:
         try:
@@ -143,20 +142,42 @@ def matrix_for(root: str, speakers: Sequence[str], hidden_size: int) -> np.ndarr
     return entry[1]
 
 
-def _singer_speaker_info(singer):
-    """从 singer（或 DsSinger）上取 (root, speakers, hiddenSize)；没有说话人信息则 None。"""
+def _singer_speaker_info(singer, stage=None):
+    """Each stage can train its own speaker table, even for the same singer names."""
     ac = getattr(singer, "acoustic", None)
-    if ac is None:
-        return None
-    spk = getattr(ac, "speakers", None)
+    raw = getattr(stage, "raw", None) or {}
+    declared = getattr(stage, "speakers", None) or raw.get("speakers")
+    if declared:
+        # Duration has typed fields. Pitch and variance retain their original YAML.
+        root = stage.root
+        spk = declared
+        hidden = getattr(stage, "hidden_size", None) or raw.get("hidden_size", raw.get("hiddenSize"))
+    else:
+        # Older banks share the acoustic table across stages.
+        root = getattr(ac, "root", "")
+        spk = getattr(ac, "speakers", None)
+        hidden = getattr(ac, "hidden_size", None)
     if not spk:
         return None
-    hidden = int(getattr(ac, "hidden_size", DEFAULT_HIDDEN_SIZE) or DEFAULT_HIDDEN_SIZE)
-    # ★ 本次渲染选中的说话人由渲染入口写进 `ac.speaker`（见 pipeline.render_phrase /
-    #   session.render_notes）。它必须在这里被读到 —— 不然逐帧嵌入会一直用第一个说话人，
-    #   表现就是「界面选了没反应」。
-    return (str(getattr(ac, "root", "") or ""), list(spk), hidden,
-            str(getattr(ac, "speaker", "") or ""))
+    if not isinstance(spk, (list, tuple)) or not root:
+        raise SpeakerEmbedError("声库的 speakers 配置无效")
+    hidden = int(hidden or DEFAULT_HIDDEN_SIZE)
+    bank = os.path.realpath(getattr(singer, "dir", "") or getattr(ac, "root", "") or root)
+    for name in spk:
+        if not isinstance(name, str) or not name or os.path.isabs(name) or os.path.splitdrive(name)[0]:
+            raise SpeakerEmbedError("声库的 speakers 配置无效")
+        # ../embeds is legitimate inside a bank. Do not follow paths outside it.
+        target = os.path.realpath(os.path.join(root, name + ".emb"))
+        if os.path.commonpath((bank, target)) != bank:
+            raise SpeakerEmbedError("说话人嵌入文件超出声库目录")
+    # Some legacy projects repeat the same speaker list but store only one
+    # table. Never cover up a partial stage table or a different dimension.
+    if (declared and list(spk) == list(getattr(ac, "speakers", None) or [])
+            and hidden == getattr(ac, "hidden_size", DEFAULT_HIDDEN_SIZE)
+            and not any(os.path.lexists(os.path.join(root, n + ".emb")) for n in spk)):
+        return _singer_speaker_info(singer)
+    # for_render stores the track selection on a private copy of the acoustic config.
+    return str(root), list(spk), hidden, str(getattr(ac, "speaker", "") or "")
 
 
 def phone_tensor_for(singer, names: Sequence[str], speaker: str = ""):
@@ -166,7 +187,7 @@ def phone_tensor_for(singer, names: Sequence[str], speaker: str = ""):
     `speaker` 非空时当作"本轨默认说话人"替换掉空名字 —— 这是本项目的过渡做法：
     音符级 speaker 字段与声部颜色曲线还没接（见文件头的说明）。
     """
-    info = _singer_speaker_info(singer)
+    info = _singer_speaker_info(singer, getattr(singer, "dur", None))
     if info is None:
         return None
     root, spk, hidden, picked = info
@@ -175,12 +196,12 @@ def phone_tensor_for(singer, names: Sequence[str], speaker: str = ""):
     return embeds_by_phone(spk, hidden, use, matrix_for(root, spk, hidden))
 
 
-def frame_tensor_for(singer, total_frames: int, speaker: str = ""):
-    """给 variance / acoustic 的逐帧嵌入 `[1, F, hidden]`；没有说话人信息 → None。
+def frame_tensor_for(singer, total_frames: int, speaker: str = "", *, stage=None):
+    """给 pitch / variance / acoustic 的逐帧嵌入 `[1, F, hidden]`；没有说话人信息 → None。
 
     暂不叠声部颜色曲线（上游 :117-135 那条 `vc1`/`vc2` 通路），所以整段都是默认说话人。
     """
-    info = _singer_speaker_info(singer)
+    info = _singer_speaker_info(singer, stage)
     if info is None:
         return None
     root, spk, hidden, picked = info
