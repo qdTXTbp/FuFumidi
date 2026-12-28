@@ -43,6 +43,19 @@ class _OptionalModule(ModuleType):
 def _pipeline_import(name, globals=None, locals=None, fromlist=(), level=0):
     if not level and not fromlist and name in ('faiss', 'parselmouth'):
         return _OptionalModule(name)
+    if not level and name == 'infer.hubert':
+        # HuBERT uses audio only. In the desktop RVC worker, CUDA torch can
+        # shadow CPU torch while the bundled CPU torchvision is still visible.
+        # Transformers 4.57 then imports torchvision::nms from image_utils
+        # during HuBERT initialization and reports an unrelated missing model.
+        from transformers.utils import import_utils
+        if getattr(import_utils, '_torchvision_available', False):
+            available = import_utils._torchvision_available
+            try:
+                import_utils._torchvision_available = False
+                return builtins.__import__(name, globals, locals, fromlist, level)
+            finally:
+                import_utils._torchvision_available = available
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
