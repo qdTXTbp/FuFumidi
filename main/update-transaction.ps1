@@ -10,6 +10,29 @@ $changed = [System.Collections.Generic.List[string]]::new()
 $newProcess = $null
 $old = $null
 
+# The helper is detached from Electron. Preserve only the profile that owns
+# this library, never the original command line (debug ports, open files, etc.).
+# Older transactions with no library keep the default startup behaviour.
+function Get-ProfileOptions([string]$database) {
+    if (-not $database) { throw 'Missing update library path' }
+    if ($database -notmatch '^(?:[a-z]:\\|\\\\[^\\]+\\[^\\]+\\)' -or $database -match '["\x00-\x1f]') {
+        throw 'Invalid update library path'
+    }
+    $folder = [IO.Path]::GetDirectoryName($database)
+    if ([IO.Path]::GetFileName($folder) -ne 'fufumidi' -or
+        [IO.Path]::GetFileName($database) -notin @('fufumidi.sqlite', 'fufumidi-db.json')) {
+        throw 'Unexpected update library name'
+    }
+    $profileDir = [IO.Path]::GetDirectoryName($folder)
+    if (-not $profileDir) { throw 'Missing update profile' }
+    # PowerShell joins ArgumentList with spaces. Quote the entire switch
+    # and avoid a trailing backslash escaping the closing quote at a drive root.
+    if ($profileDir.EndsWith('\')) { $profileDir += '.' }
+    return @{ ArgumentList = ('"--user-data-dir=' + $profileDir + '"') }
+}
+$profileOptions = @{}
+if ($state.customProfile -eq $true) { $profileOptions = Get-ProfileOptions $state.database }
+
 function Write-Result([string]$phase, [string]$detail = '') {
     $payload = @{ phase = $phase; detail = $detail; version = $state.version; dataRoot = $state.dataRoot; work = $PSScriptRoot; runnerPid = $PID }
     $temp = "$resultPath.$($state.token).tmp"
@@ -161,7 +184,7 @@ if ($Recover) {
         try { Restore-ProgramFiles $files }
         finally { Restore-Library ($files.Count -gt 0) }
         Write-Result 'rolledBack' 'Update was interrupted.'
-        Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden
+        Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden @profileOptions
         exit 0
     } catch {
         Write-Result 'rollbackFailed' $_.Exception.Message
@@ -209,7 +232,7 @@ try {
     $env:FUFUMIDI_UPDATE_WORK = $PSScriptRoot
     $env:FUFUMIDI_UPDATE_TOKEN = $state.token
     try {
-        $newProcess = Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden -PassThru
+        $newProcess = Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden @profileOptions -PassThru
     } finally {
         # The restored application must never inherit verification mode.
         Remove-Item Env:\FUFUMIDI_UPDATE_WORK, Env:\FUFUMIDI_UPDATE_TOKEN -ErrorAction SilentlyContinue
@@ -245,7 +268,7 @@ try {
         try { Restore-ProgramFiles ($changed.ToArray()) }
         finally { Restore-Library ($changed.Count -gt 0) }
         Write-Result 'rolledBack' $detail
-        if (-not $old -or $old.HasExited) { Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden }
+        if (-not $old -or $old.HasExited) { Start-Process -FilePath $mainExe -WorkingDirectory $state.root -WindowStyle Hidden @profileOptions }
     } catch {
         Write-Result 'rollbackFailed' ($detail + ' / ' + $_.Exception.Message)
     }

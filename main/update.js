@@ -734,7 +734,10 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
           }
           phase = 'preparing';
           progress(phase);
-          state = UpdateTransaction.prepare({ archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion });
+          state = UpdateTransaction.prepare({
+            archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion,
+            customProfile: app.commandLine?.hasSwitch('user-data-dir') === true,
+          });
           break;
         } catch (error) {
           if (error.code === 'ENOSPC') return {
