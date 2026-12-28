@@ -89,7 +89,14 @@ test('同组功能的图形可区分，窄屏更多菜单与播放栏工具一�
     const tabs = page === 'ViewViews' ? WORKSPACE_TABS.map(t => t.ic) :
       page === 'ViewTranscode' ? CREATE_TABS.map(t => t.ic) :
       [...read('views/'+page+'.vue').matchAll(/\bic: '([-\w]+)'/g)].map(m => m[1]);
-    if (page === 'ViewViews') assert.deepEqual(tabs, ['edit', 'chart', 'arrange', 'utau', 'mic', 'dialogue']);
+    if (page === 'ViewViews') {
+      assert.deepEqual(tabs, ['edit', 'chart', 'utau', 'mic', 'dialogue']);
+      const editor=read('views/ViewViews.vue');
+      for (const name of ['roll','arrange']) {
+        assert.ok(editor.includes('data-editor-panel="'+name+'"'));
+        assert.ok(editor.includes('<Icon name="'+name+'"'));
+      }
+    }
     else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'render', 'scan', 'convert']);
     else assert.ok(tabs.length >= 4, page);
     assert.equal(new Set(tabs).size, tabs.length, page);

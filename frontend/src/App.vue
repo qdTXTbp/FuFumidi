@@ -1120,13 +1120,13 @@ onBeforeUnmount(() => {
 /* Preserve dock settings, task notifications, player state and native titlebar. */
 /* Give the vocal roll the available width without changing the saved layout.
    Keep the navigation rail in normal mode, including during workbench switches. */
-.app-shell:not(.work-mode,.immersive):has(.studio-host.work-roll) {
+.app-shell:not(.work-mode,.immersive):has(.studio-host:is(.work-roll,.work-edit)) {
   grid-template-columns:64px 0 minmax(0,1fr);
   grid-template-rows:var(--topbar-h) minmax(0,1fr) 0;
   transition:none;
 }
-.app-shell:has(.studio-host.work-roll) > :is(.sidebar,.playerbar),
-.app-shell:has(.studio-host.work-roll) > .work-area :deep(.task-center) { display:none; }
+.app-shell:has(.studio-host:is(.work-roll,.work-edit)) > :is(.sidebar,.playerbar),
+.app-shell:has(.studio-host:is(.work-roll,.work-edit)) > .work-area :deep(.task-center) { display:none; }
 .app-shell.work-mode {
   grid-template-columns: 0 0 minmax(0,1fr);
   grid-template-rows: var(--topbar-h) minmax(0,1fr) 0;

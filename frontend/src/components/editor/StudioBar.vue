@@ -169,7 +169,7 @@ function historyKey(e) {
 const attach = () => { if (!props.launcher) window.addEventListener('keydown',historyKey,true); };
 const detach = () => window.removeEventListener('keydown',historyKey,true);
 onMounted(attach); onActivated(attach); onDeactivated(detach); onBeforeUnmount(detach);
-defineExpose({newProject, saveProject, openProject});
+defineExpose({newProject, saveProject, openProject, active, lock});
 </script>
 
 <template>

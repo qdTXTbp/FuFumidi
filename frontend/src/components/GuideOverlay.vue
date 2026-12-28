@@ -47,19 +47,20 @@ const CHAPTERS = computed(() => [
   {
     id: 'playedit', icon: 'edit', title: t('第三章 · 编辑与工作台'), desc: t('钢琴卷帘、检查器、歌词、分析、编排与聚焦联动。'),
     steps: [
-      { title: t('统一工程与工作台'), desc: t('首页可新建或打开工程。工作台共享工程栏。歌词在编辑页，调教、翻唱与台词合成各有入口。'), selector: '.group-tabs', route: '#/views?tab=edit' },
-      { title: t('空白轨与录音'), desc: t('点 MIDI 轨或鼓组轨开始写音符。音频轨和伴奏轨可先留空，再添加音频或录音。选择旋律后可复制到新歌声轨。'), selector: '[data-guide="studio-add-midi"]', route: '#/views?tab=edit' },
-      { title: t('编辑器：工具与画布'), desc: t('选择 / 画笔 / 橡皮 / 静音 / 录音 / 步进；拖动移动音符，拖边缘改长度；滚轮缩放平移。'), selector: '[data-guide=\'edit-canvas\']', route: '#/views?tab=edit' },
-      { title: t('检查器与高级工具'), desc: t('检查器改音高 / 力度 / 起点 / 长度；「更多」展开可拖动的高级工具浮层，里面有量化、移调、逻辑、宏与 CC 泳道。'), selector: '.ed-insp', route: '#/views?tab=edit' },
-      { title: t('轨道颜色与名称'), desc: t('在检查器「轨道」页用色块区分轨道；点颜色按钮换色，点「自动」恢复。轨道名可直接编辑，保存后写入 MIDI。'), selector: '.insp-tab:nth-child(2)', route: '#/views?tab=edit' },
-      { title: t('保存与自动保存'), desc: t('编辑器里 Ctrl+S 保存工程。直接编辑 MIDI 时可能写回原文件，可用 Ctrl+Shift+S 另行导出 MIDI。'), selector: '[data-guide="studio-bar"]', route: '#/views?tab=edit' },
+      { title: t('统一工程与工作台'), desc: t('工作台有编辑、分析、调教、翻唱和台词合成五个标签。「编辑」默认打开钢琴卷帘，点顶栏「编排」切换到多轨时间线。'), selector: '.studio-heading .group-tabs', route: '#/views?tab=edit' },
+      { title: t('空白轨与录音'), desc: t('点「工程」新建或打开工程、添加 MIDI 轨或鼓组轨。音频轨和伴奏轨可稍后添加素材。再次点击可收起工程栏。'), selector: '[data-edit-project]', route: '#/views?tab=edit' },
+      { title: t('编辑器：工具与画布'), desc: t('选择 / 画笔 / 橡皮 / 静音 / 录音 / 步进；拖动移动音符，拖边缘改长度；滚轮缩放平移。'), selector: '[data-guide="edit-canvas"]', fallback: '[data-editor-panel="roll"]', route: '#/views?tab=edit' },
+      { title: t('检查器与高级工具'), desc: t('检查器改音高 / 力度 / 起点 / 长度；「更多」展开可拖动的高级工具浮层，里面有量化、移调、逻辑、宏与 CC 泳道。'), selector: '.edit-view .et-insp', fallback: '[data-editor-panel="roll"]', route: '#/views?tab=edit' },
+      { title: t('轨道颜色与名称'), desc: t('在检查器「轨道」页用色块区分轨道；点颜色按钮换色，点「自动」恢复。轨道名可直接编辑，保存后写入 MIDI。'), selector: '.ed-insp .insp-tab:nth-child(2)', fallback: '.edit-view .et-insp, [data-edit-project]', route: '#/views?tab=edit' },
+      { title: t('保存与自动保存'), desc: t('编辑器里 Ctrl+S 保存工程。直接编辑 MIDI 时可能写回原文件，可用 Ctrl+Shift+S 另行导出 MIDI。'), selector: '[data-edit-save]', route: '#/views?tab=edit' },
       { title: t('歌词：对齐与批量处理'), desc: t('导入 LRC、逐字拆分、拖时间轴对齐、批量替换，然后导出字幕或写回音符。'), selector: '.ly-strip', fallback: '.lyr-toolbar', route: '#/views?tab=edit&panel=lyrics' },
       { title: t('分析：调性、和弦与密度'), desc: t('一首歌的调性、和弦、音高 / 力度 / 密度报告；用统计结果判断改写方向。'), selector: '.page', route: '#/views?tab=analyze' },
-      { title: t('音 MAD 采样'), desc: t('选择已绑定素材的音频轨，拖选波形并切片。按字母键试听，点步进编排，另存 WAV 后自动加入新轨。'), selector: '[data-guide="arrange-sampler"]', fallback: '[data-guide="studio-bar"]', route: '#/views?tab=arrange' },
-      { title: t('编排：时间线与片段'), desc: t('轨道 M / S、吸附、复制、右键菜单、标记与区间；片段内会画 MIDI 音符缩略。'), selector: '[data-guide=\'arrange-canvas\']', route: '#/views?tab=arrange' },
-      { title: t('编排 ↔ 编辑联动'), desc: t('双击编排片段会跳到编辑器，按轨道 ID / 名称定位，并选中片段范围内的音符。'), selector: '[data-guide=\'arrange-canvas\']', route: '#/views?tab=arrange' },
-      { title: t('调教：选歌手与画音符'), desc: t('在工作台顶部打开工程，或从调教页左侧导入 MIDI。选好声库、画好音符后，点击「渲染本轨」。'), selector: '.sing-page', route: '#/views?tab=singer' },
+      { title: t('编排：时间线与片段'), desc: t('在「编辑」顶栏点「编排」。在「时间线」移动片段、添加标记或区间，切到「校对」逐段检查。'), selector: '[data-editor-panel="arrange"]', route: '#/views?tab=edit&panel=arrange' },
+      { title: t('音 MAD 采样'), desc: t('点「工具 → 音 MAD 采样」，选择已有素材的音频轨。拖选波形并切片，按字母键试听，编排后另存 WAV 并加入新轨。'), selector: '.arr-tool-toggle', fallback: '[data-editor-panel="arrange"]', route: '#/views?tab=edit&panel=arrange' },
+      { title: t('从片段回到钢琴卷帘'), desc: t('双击可编辑的 MIDI 片段，钢琴卷帘会选中对应范围的音符。也可点顶栏「钢琴卷帘」返回。'), selector: '[data-editor-panel="roll"]', route: '#/views?tab=edit&panel=arrange' },
+      { title: t('调教：选歌手与画音符'), desc: t('调教默认打开大卷帘。点「导入 MIDI」或直接画音符，选择 DiffSinger 歌手。工程、乐句和渲染选项在「工具」里。'), selector: '[data-guide="sing-tools"]', fallback: '.sing-page', route: '#/views?tab=singer' },
       { title: t('翻唱：分离到混音'), desc: t('选歌 → 人声分离（可选）→ RVC 变声 → 混音导出；先确认模型与音色。'), selector: '.cv-wrap', route: '#/views?tab=cover' },
+      { title: t('台词合成'), desc: t('在「台词合成」选择本机 GPT-SoVITS 角色，添加获授权的参考音频和原文。逐句试听后导出 WAV 或插入编排。'), selector: '[data-dialogue]', route: '#/views?tab=dialogue' },
     ],
   },
   {
@@ -106,12 +107,12 @@ function measure() { measureTarget(0); }
 function measureTarget(retry) {
   clearTimeout(measureTimer);
   if (mode.value !== 'lesson' || !step.value.selector) { targetRect.value = null; targetMissing.value = false; return; }
-  let el = document.querySelector(step.value.selector);
+  const visibleTarget = selector => Array.from(document.querySelectorAll(selector)).find(node => node.getClientRects().length);
+  const el = visibleTarget(step.value.selector) || (step.value.fallback && visibleTarget(step.value.fallback));
   if (!el && retry < 4) {
     measureTimer = setTimeout(() => measureTarget(retry + 1), 200);
     return;
   }
-  if (!el && step.value.fallback) el = document.querySelector(step.value.fallback);
   if (!el) { targetRect.value = null; targetMissing.value = true; return; }
   try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' }); } catch (e) {}
   measureTimer = setTimeout(() => {

@@ -15,6 +15,8 @@ import { cleanTheme, preset, publicBackground, recommendedTheme } from '../../co
 import { performanceOptions } from '../../core/rhythm/performance-options.js';
 import { feel } from '../../core/rhythm/feel.js';
 import { MusicClock } from '../../core/rhythm/audio.js';
+import { keyPreview } from '../../core/rhythm/key-preview.js';
+import { sfxConfig } from '../../core/sfx.js';
 import { Session } from '../../core/rhythm/session.js';
 import { matchReplay, loadMedia, findLocalMidi } from '../../core/rhythm/match.js';
 import { errorText } from '../../core/rhythm/labels.js';
@@ -57,6 +59,18 @@ export function useRhythm(){
     previewRecord:null,pending:null,offsetKey:'',conflict:0
   });
   const writes=new Map();
+  // Call only for explicit gestures on controls marked data-no-sfx. Loading
+  // the last song on launch, rebuilding a chart and browsing silently must
+  // never sound like a selection. A device error cannot block navigation.
+  const cues=keyPreview(r);
+  function playCue(kind='select',volume=o.volume){
+    if(!r.active||!r.ready||r.run||document.hidden)return;
+    const ui=sfxConfig.categories.ui;
+    const gain=sfxConfig.enabled&&ui.enabled?sfxConfig.master*ui.volume:0;
+    void cues.play(0,kind,volume*gain);
+  }
+  watch(()=>[o.volume,r.feel.fxEnabled,r.feel.key,r.feel.hit,r.feel.wrong,r.output,
+    sfxConfig.enabled,sfxConfig.master,sfxConfig.categories.ui.enabled,sfxConfig.categories.ui.volume],cues.stop);
   let opening=0,epoch=0,chartEpoch=0,read=null,configuring=false,saving,playingBefore='',player,listenFrame,listenId=0;
   const worker=new ScoreAnalysis(n=>{r.progress=n;});
   const fail=e=>{if(e?.message!=='canceled')r.error=errorText(e);};
@@ -324,7 +338,7 @@ export function useRhythm(){
       r.oneLook=null;
       lookFor(args.music.key).then(value=>{if(serial===epoch&&!r.oneLook)r.look=value;}).catch(fail);
     }
-    stopListening(false);silenceMain();
+    cues.stop();stopListening(false);silenceMain();
     r.error='';r.result=null;
     r.run={...args,wallet:r.wallet,tapSfx:r.tapSfx,bytes:args.bytes||r.bytes,look,focus:r.focus,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,
       ramp:r.ramp&&args.options.loop&&!args.replay,feedback:feel(r.feel),keys:r.keyset(args.chart),midiId:r.midiId,output:r.output,key:uid(),media};
@@ -357,9 +371,10 @@ export function useRhythm(){
     await stage({music:r.music,chart,original,options,hash,official,assets,preview,override,look});
   }
   function leave(){
+    cues.stop();
     r.run=null;r.result=null;r.previewRecord=null;restoreMain();
   }
-  async function finish(data){
+  async function finish({volume,...data}){
     const game=r.run;
     if(!game)return;
     r.run=null;
@@ -368,6 +383,9 @@ export function useRhythm(){
     r.result=context;
     try{
       if(!game.replay){
+        // The stage clock closes on unmount. Keep the temporary stage volume
+        // for this gesture only, separate from the score and replay.
+        playCue(data.summary.failed?'failed':'result',volume??game.options.volume);
         const source=game.official?{mode:game.chart.mode,id:game.official.id,hidden:game.options.hidden}:null;
         const snapshot=game.original?.source==='custom'?{chart:game.original,assets:game.assets}:null;
         const best=r.records.filter(x=>x.category===data.summary.category&&x.board===data.replay.board)
@@ -384,6 +402,7 @@ export function useRhythm(){
     finally{if(r.result===context)r.result={...context,pending:false};}
   }
   function retry(){
+    cues.stop();
     if(r.run)r.run={...r.run,key:uid()};
     else if(r.result)r.run={...r.result.game,key:uid()};
     r.result=null;
@@ -529,6 +548,7 @@ export function useRhythm(){
   watch(()=>r.feel.visual,v=>{if(r.offsetKey)r.visualOffsets={...r.visualOffsets,[r.offsetKey]:v};},{flush:'sync'});
   watch(()=>[...Object.values(o),...Object.values(r.feel),...Object.values(r.performance),r.focus,r.favorites,r.tiles,r.partnerId,r.partnerKeys,r.partnerLag,r.ramp,r.legacyKeys,r.sixKeys,r.offsets,r.output,r.midiId],remember);
   Object.assign(r,{app,toast,applyLook,resetLook,fail,safe,refresh,stopListening,silenceMain,restoreMain,calibrate,offset,build,
+    playCue,selectSound:()=>playCue('select'),
     setMode,setTab,setEntry,autoVersion,isAuto,readFile,choose:safe(choose),uploaded:safe(uploaded),fromPlayer:safe(fromPlayer),
     song:safe(song),localSong:safe(localSong),openItem:safe(openItem),reparse:safe(reparse),cancel,pauseAnalysis,
     audition:safe(audition),launch:safe(launch),finish,leave,retry,rehearse:safe(rehearse),watchPlay:safe(watchPlay),

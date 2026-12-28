@@ -4,18 +4,23 @@ export { transient };
 const CUES={
   //        mixer     gain  merge window (seconds)  group
   key:     ['key',   .49,  .009, 'key'],
-  hit:     ['hit',   .26,  .012, 'press'],
-  good:    ['hit',   .21,  .012, 'press'],
-  hold:    ['hit',   .30,  .012, 'hold'],
-  tail:    ['hit',   .26,  .010, 'tail'],
-  combo:   ['hit',   .17,  .300, 'combo'],
-  wrong:   ['wrong', .49,  .074, 'error'],
-  break:   ['wrong', .69,  .074, 'error']
+  hit:     ['hit',   .30,  .010, 'press'],
+  good:    ['hit',   .24,  .010, 'press'],
+  hold:    ['hit',   .32,  .010, 'hold'],
+  tail:    ['hit',   .29,  .010, 'tail'],
+  combo:   ['hit',   .20,  .300, 'combo'],
+  wrong:   ['wrong', .53,  .074, 'error'],
+  break:   ['wrong', .67,  .074, 'error'],
+  select:  ['key',   .91,  .050, 'selection'],
+  enter:   ['hit',   .41,  .120, 'enter'],
+  result:  ['hit',   .72,  .300, 'outcome'],
+  failed:  ['wrong', .76,  .300, 'outcome']
 };
+const accents=new Set(['combo','select','enter','result','failed']);
 const level=v=>Number.isFinite(v)?Math.max(0,Math.min(1,v)):0;
 export function feedbackLevel(s,kind){
   if(s.fxEnabled===false||!Object.hasOwn(CUES,kind))return 0;
-  if(kind==='combo'&&s.preset==='minimal')return 0;
+  if(s.preset==='minimal'&&accents.has(kind))return 0;
   const [channel]=CUES[kind];
   // Preserve the older three master controls. A zero on a parent bus also
   // silences the cues nested in that bus, including their preview buttons.
@@ -65,22 +70,27 @@ export function feedback(ctx,destination,settings){
     const amount=feedbackLevel(s,kind);
     if(!amount)return;
     at=Math.max(ctx.currentTime,at);
-    const prior=last.get(group)??-Infinity;
-    // A six-key chord has one contact, not six stacked copies of that contact.
-    // Never merge an attack, a tail judgement and a milestone with one another.
-    if(at>=prior&&at-prior<gap)return;
+    const previous=last.get(group),prior=previous?.at??-Infinity;
+    // Fingers on the same chord can arrive in adjacent audio blocks. Give
+    // separate lanes a little more tolerance without delaying the first one
+    // or swallowing a rapid re-strike on an already heard lane.
+    const finger=Number.isInteger(lane)&&lane>=0&&lane<8?1<<lane:0;
+    const window=previous&&finger&&!(previous.fingers&finger)?Math.max(.014,gap):gap;
+    if(previous&&at>=prior&&at-prior<window){previous.fingers|=finger;return;}
     const sample=kind==='key'&&custom;
     const timbre=kind!=='key'?kind:s.instrument!=='song'?s.instrument:s.preset==='beat'?'beat':'clear';
     const bank=impacts(ctx);
     const buffer=sample||(Object.hasOwn(bank,timbre)?bank[timbre]:bank.clear);
     const bound=envelope(buffer),until=at+buffer.duration;
-    let overlap=0,used=0;
+    let overlap=0,used=0,pressure=0;
     for(const voice of active){
       if(voice.until<=ctx.currentTime){active.delete(voice);continue;}
       if(voice.start>=until||voice.until<=at)continue;
       overlap++;
       const block=Math.floor(Math.max(0,at-voice.start)*voice.rate/STRIDE);
-      used+=voice.level*(voice.bound[block]||0);
+      const remaining=voice.bound[block]||0;
+      used+=voice.level*remaining;
+      pressure+=remaining/Math.max(.001,voice.bound[0]);
       if(sample&&voice.custom&&voice.start<=at)release(voice,at,.012);
     }
     // The estimate is conservative even for a user clip with a loud late
@@ -89,9 +99,11 @@ export function feedback(ctx,destination,settings){
     // At the shortest legal merge intervals a 6-lane burst can have 28
     // decaying layers. Keep room for release judgements at the end of it.
     if(overlap>=32||room<.001)return;
-    const dense=.72+.28*Math.min(1,Math.abs(at-prior)/.083);
-    const volume=Math.min(room*.94,amount*base*dense/Math.sqrt(1+.22*overlap));
-    last.set(group,at);
+    // A nearly silent tail should not duck the next hit. Leave space even at
+    // maximum slider settings for a simultaneous release, error or milestone.
+    const dense=.70+.30*Math.min(1,Math.abs(at-prior)/.074);
+    const volume=Math.min(room*.62,amount*base*dense/Math.sqrt(1+.22*pressure));
+    last.set(group,{at,fingers:finger});
     const node=ctx.createBufferSource(),gain=ctx.createGain();
     node.buffer=buffer;
     const voice={node,gain,start:at,until,custom:!!sample,level:volume,bound,rate:buffer.sampleRate};

@@ -69,7 +69,7 @@ onMounted(()=>{view.value.focus();window.addEventListener('keydown',onKey,true);
 onBeforeUnmount(()=>{window.removeEventListener('keydown',onKey,true);});
 </script>
 <template>
-  <div class="rh-finish rh-scope" data-rhythm-stage ref="view" tabindex="-1" role="dialog" aria-modal="true" :aria-label="stamp">
+  <div class="rh-finish rh-scope" :class="{quiet:o.reduceMotion}" data-rhythm-stage ref="view" tabindex="-1" role="dialog" aria-modal="true" :aria-label="stamp">
     <RhythmFinale :inert="detail" @stop="next(r.tab)" @select="chooseSong" @retry="r.retry()" @more="setDetail(true)"/>
     <div v-if="detail" class="rr-shade" @click="setDetail(false)"/>
     <section v-if="detail" class="rh-result" :style="{'--rr-light':tone.keys[0].color,'--rr-gold':tone.holdColor||tone.keys[5].color}">
@@ -198,6 +198,14 @@ onBeforeUnmount(()=>{window.removeEventListener('keydown',onKey,true);});
 .rh-strip b{font-size:var(--fs-md);margin-left:3px;color:var(--ink);}
 .rr-actions{position:sticky;bottom:0;background:var(--canvas);padding:13px 0 16px;border-top:1px solid var(--hairline);z-index:2;}
 .rr-actions button{min-height:36px;}
+@keyframes rr-open{from{translate:0 10px;opacity:.18;scale:.987;}to{translate:0;opacity:1;scale:1;}}
+@keyframes rr-veil{from{opacity:0;}to{opacity:1;}}
+@keyframes rr-turn{from{transform:translateY(-50%) rotate(-23deg);}to{transform:translateY(-50%) rotate(0deg);}}
+@media(prefers-reduced-motion:no-preference){
+  .rh-finish:not(.quiet) .rr-shade{animation:rr-veil .18s ease-out;}
+  .rh-finish:not(.quiet) .rh-result{animation:rr-open .24s cubic-bezier(.18,.78,.24,1);}
+  .rh-finish:not(.quiet) .rr-marquee .rc-disc{animation:rr-turn .52s cubic-bezier(.18,.78,.24,1);}
+}
 @media(max-width:580px){
   .rr-marquee .rc-disc{right:-10%;opacity:.57;}
   .rr-marquee :is(.rh-eyebrow,h2,.rh-points){max-width:78%;}

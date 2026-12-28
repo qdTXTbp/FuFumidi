@@ -147,29 +147,32 @@ export function star(c,x,y,r,tint,angle=0){
 // Shared geometry. Key hitboxes are sized by the playfield, independent of
 // visual scale, effect size, long-note width and the decoration on each theme.
 export function layout(w,h,s,feel={},preview=false,compact=false){
+  // Only the appearance preview supplies an intermediate spread. The live hit test always
+  // uses the exact layout, independently of any in-progress menu animation.
+  const amount=preview&&Number.isFinite(s.previewSpread)?clamp(s.previewSpread,0,1):Number(s.layout==='fan');
   if(concert(s.source)){
     // Equal pitch for all six columns, 13.16% of the viewport per key.
     // Fan and arc paths share the same final hit centre and finger target.
     const width=(compact?w*.741:Math.min(w*.7896,h*2.16))*(feel.width||1);
     const slot=width/6,mid=w/2,top=h*(compact?.165:.091);
     const floor=compact?h*.815:Math.max(h*.68,h*.857-(feel.line||0));
-    const fan=compact||s.layout==='fan';
+    const fanAmount=compact?1:amount,fan=fanAmount>0;
     const radius=compact?Math.min(slot*.235,h*.053):Math.min(slot*.207,h*.0417);
-    const x=(i,q=1)=>mid+slot*((i-2.5)*(fan?.124+q*.876:1)+Math.sin(q*Math.PI)*(s.keys[i]?.curve||0));
+    const x=(i,q=1)=>mid+slot*((i-2.5)*(1-(1-q)*.876*fanAmount)+Math.sin(q*Math.PI)*(s.keys[i]?.curve||0));
     const y=(i,q=1)=>{
       const arc=compact?-.031*h*((i-2.5)**2-.25):arcAt(s,i,h);
-      return lerp(top,floor+arc,fan?.66*q+.34*q*q:q);
+      return lerp(top,floor+arc,q+.34*q*(q-1)*fanAmount);
     };
-    return {width,slot,mid,top,floor,radius,x,y,compact,fan,h,veil:false,straight:k=>!fan&&!s.keys[k]?.curve};
+    return {width,slot,mid,top,floor,radius,x,y,compact,fan,fanAmount,h,veil:false,straight:k=>!fan&&!s.keys[k]?.curve};
   }
   const width=compact?w*.94:Math.min(w*(preview?.91:.7),h*1.46,1520)*(feel.width||1);
   const slot=width/6,mid=w/2,top=compact?h*.035:Math.min(h*.16,preview?48:138);
   const floor=compact?h*.81:h-Math.min(h*.29,Math.max(preview?54:76,h*.155)+(feel.line||0));
   const radius=compact?Math.min(slot*.292,h*.093):clamp(Math.min(slot*.25,h*.043),preview?8:11,54);
-  const fan=s.layout==='fan';
-  const x=(i,q=1)=>mid+slot*((i-2.5)*(fan?.73+q*.27:1)+Math.sin(q*Math.PI)*(s.keys[i]?.curve||0));
-  const y=(i,q=1)=>lerp(top,floor+arcAt(s,i)*(compact?Math.min(1,h/358):1),fan?.76*q+.24*q*q:q);
-  return {width,slot,mid,top,floor,radius,x,y,compact,fan,h,veil:false,straight:k=>!fan&&!s.keys[k]?.curve};
+  const fanAmount=amount,fan=amount>0;
+  const x=(i,q=1)=>mid+slot*((i-2.5)*(1-(1-q)*.27*fanAmount)+Math.sin(q*Math.PI)*(s.keys[i]?.curve||0));
+  const y=(i,q=1)=>lerp(top,floor+arcAt(s,i)*(compact?Math.min(1,h/358):1),q+.24*q*(q-1)*fanAmount);
+  return {width,slot,mid,top,floor,radius,x,y,compact,fan,fanAmount,h,veil:false,straight:k=>!fan&&!s.keys[k]?.curve};
 }
 export function atmosphere(c,w,h,s,now,geo,reduce,brightness,override){
   const tint=override||color(s,0),tint2=override||color(s,5),t=now*.00033;

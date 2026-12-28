@@ -1,42 +1,66 @@
-// Reproduce the header jump with the real workbench, route and KeepAlive.
+// Compact workbench, editor steps and KeepAlive. Exercise only visible controls.
+import { expectArrangement, pressControl } from '../workbench-ui.mjs';
+
 export default async function (app) {
   await app.completeFirstRun();
   await app.send('Emulation.setDeviceMetricsOverride', { width:1440,height:900,deviceScaleFactor:1,mobile:false });
   await app.navigate('#/views?tab=edit');
-  const click = async selector => {
-    const query = 'document.querySelector(' + JSON.stringify(selector) + ')';
-    await app.waitFor('!!' + query);
-    await app.eval(query + '.click()');
-  };
-  await app.waitFor('!!document.querySelector(".studio-host .studio-bar")');
-  // Also exercise fast tab switching while the workbench is still fading in.
-  await app.waitFor('innerWidth===1440 && !!document.querySelector(".studio-host .edit-view")');
+  const click = selector => pressControl(app, selector);
+  const visible = selector => app.waitFor(`document.querySelector(${JSON.stringify(selector)})?.offsetWidth`);
+  const header = 'Math.round(document.querySelector(".studio-heading").getBoundingClientRect().top)';
+  const projectHidden = '!document.querySelector(".studio-host .studio-bar")?.offsetWidth';
+  await visible('.studio-host .edit-view');
+  await visible('[data-editor-panel=roll][aria-pressed=true]');
+  await visible('[data-edit-save]');
+  await visible('[data-edit-project][aria-expanded=false]');
+  await app.waitFor(projectHidden);
   app.assert(await app.eval('getComputedStyle(document.querySelector(".studio-host")).transform==="none"'),'Workbench does not slide or scale on entry');
-  app.assert(await app.eval('Array.from(document.querySelectorAll(".studio-host .gp-tab"), b=>b.dataset.view).join(",")') === 'edit,analyze,arrange,singer,cover,dialogue','Lyrics are part of the editor, and the workbench has three vocal tabs');
-  const geometry = '[".studio-host .group-tabs",".studio-host .studio-bar"].map(s=>Math.round(document.querySelector(s).getBoundingClientRect().top)).join(",")';
-  const before = await app.eval(geometry);
+  app.assert(await app.eval('Array.from(document.querySelectorAll(".studio-heading .gp-tab"), b=>b.dataset.view).join(",")') === 'edit,analyze,singer,cover,dialogue','Arrangement and lyrics are both part of Edit');
+  const before = await app.eval(header);
+  await click('[data-edit-project]');
+  await visible('[data-edit-project][aria-expanded=true]');
+  await visible('.studio-bar [data-guide=studio-add-midi]');
+  await click('[data-edit-project]');
+  await app.waitFor(projectHidden);
+  await click('[data-editor-panel=arrange]');
+  await expectArrangement(app);
+  await visible('[data-edit-save]');
+  await app.waitFor(projectHidden);
+  app.assert(await app.eval(header)===before, 'Edit header stays in place on the timeline');
+  await click('[data-editor-panel=roll]');
+  await visible('.studio-host .edit-view');
+  await app.waitFor('location.hash==="#/views?tab=edit"');
   let captured=false;
-  for (const [tab,body] of [['singer','.sing-page'],['cover','.cv-wrap'],['dialogue','[data-dialogue]'],['singer','.sing-page'],['edit','.edit-view']]) {
-    await click('.studio-host .gp-tab[data-view='+tab+']');
-    await app.waitFor('!!document.querySelector(".studio-host '+body+'") && location.hash.includes("views?tab='+tab+'")');
-    await app.waitFor('!!document.querySelector(".studio-host .gp-tab.on[data-view='+tab+']")');
-    const after=await app.eval(geometry);
-    app.assert(after===before, 'Fixed tab and project bars: '+tab+' ('+before+' -> '+after+')');
+  for (const [tab,body] of [['analyze','.gp-tab.on[data-view=analyze]'],['singer','.sing-page'],['cover','.cv-wrap'],['dialogue','[data-dialogue]'],['singer','.sing-page'],['edit','.edit-view']]) {
+    await click('.studio-heading .gp-tab[data-view='+tab+']');
+    await visible('.studio-host '+body);
+    await app.waitFor('location.hash.includes("views?tab='+tab+'") && !!document.querySelector(".studio-heading .gp-tab.on[data-view='+tab+']")');
+    app.assert(await app.eval(header)===before, 'Workbench header stays in place: '+tab);
     if (tab === 'singer') {
-      await app.waitFor('!!document.querySelector(".studio-controls [data-guide=sing-save]")');
-      app.assert(await app.eval('!!document.querySelector(".sing-page .e-diffsinger") && !document.querySelector(".sing-page select.eng, [data-guide=sing-tab-maker]")'), 'DiffSinger is the sole singing editor engine');
-      for (const name of ['sing-save','sing-import-midi','sing-add-audio','sing-add-backing']) {
-        app.assert(await app.eval('document.querySelectorAll(".studio-host [data-guide='+name+']").length') === 1, 'One action per workspace: '+name);
-      }
-      app.assert(await app.eval('document.querySelectorAll(".studio-host .sing-head-actions, .sing-empty button, .sing-page .proj button").length') === 0, 'No duplicate project controls in the page body');
+      await visible('[data-guide=sing-tools][aria-expanded=false]');
+      await visible('[data-guide=sing-roll]');
+      await visible('[data-guide=roll-midi]');
+      await app.waitFor(projectHidden);
+      app.assert(await app.eval('!document.querySelector(".sing-page select.eng, [data-guide=sing-tab-maker]")'), 'No legacy engine picker or voicebank maker');
       if (!captured) {
         await app.screenshot('workbench-desktop');
         captured=true;
       }
+      await click('[data-guide=sing-tools]');
+      await click('[data-guide=roll-project]');
+      await visible('.studio-controls [data-guide=sing-save]');
+      for (const name of ['sing-save','sing-import-midi','sing-add-audio','sing-add-backing']) {
+        app.assert(await app.eval('document.querySelectorAll(".studio-host [data-guide='+name+']").length') === 1, 'One action per workspace: '+name);
+      }
+      app.assert(await app.eval('document.querySelectorAll(".studio-host .sing-head-actions, .sing-empty button, .sing-page .proj button").length') === 0, 'No duplicate project controls in the page body');
+      await click('[data-guide=roll-close]');
+      await app.waitFor(projectHidden);
+      await click('[data-guide=sing-tools]');
       await click('[data-guide=sing-tab-banks]');
       await app.waitFor('location.hash.includes("singTab=banks") && !!document.querySelector(".studio-host .sing-page")');
       await click('[data-guide=sing-tab-editor]');
       await app.waitFor('location.hash.endsWith("views?tab=singer")');
+      await visible('[data-guide=sing-tools]');
     }
   }
   await app.navigate('#/views?tab=lyrics');
@@ -53,6 +77,7 @@ export default async function (app) {
   await app.navigate('#/transcode?tab=cover');
   await app.waitFor('location.hash.includes("views?tab=cover") && !!document.querySelector(".studio-host .cv-wrap")');
   await app.navigate('#/transcode?tab=singer');
+  await click('[data-guide=sing-tools]');
   await click('.studio-host [data-guide=sing-tab-training]');
   await app.waitFor('location.hash.includes("views?tab=singer") && location.hash.includes("singTab=training")');
   app.assert(await app.eval('!!document.querySelector("[data-guide=sing-ds-download]") && !document.querySelector("[data-guide=sing-tab-maker]")'), 'The vocal editor offers DiffSinger setup only');
@@ -60,7 +85,7 @@ export default async function (app) {
   await app.waitFor('!!document.querySelector(".studio-host .sing-page .sn-tab.on[data-guide=sing-tab-banks]")');
 
   await app.key('Ctrl+6');
-  await app.waitFor('location.hash==="#/views?tab=singer" && !!document.querySelector(".sing-page .sn-tab.on[data-guide=sing-tab-editor]")');
+  await app.waitFor('location.hash==="#/views?tab=singer" && !!document.querySelector(".sing-page [data-guide=sing-tools]")?.offsetWidth');
   await app.key('Ctrl+7');
   await app.waitFor('location.hash==="#/views?tab=cover" && !!document.querySelector(".studio-host .cv-wrap")');
   // Narrow windows must keep the timeline, transport and export button on screen.

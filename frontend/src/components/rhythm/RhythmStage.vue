@@ -17,7 +17,7 @@ import { partnerEvent, roleOf } from '../../core/rhythm/ensemble.js';
 import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
 import { barAt, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
-import { renderer, laneWidth } from '../../core/rhythm/draw.js';
+import { renderer, laneWidth, fourKeyArc, fourKeyFloorOffset } from '../../core/rhythm/draw.js';
 import { keyName, keyForTarget, SIX_PAD_TEXT, PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
 import { label, errorText } from '../../core/rhythm/labels.js';
 
@@ -68,7 +68,10 @@ let observe;
 // on the same pearl whether the current skin is vertical, arced or fanned.
 const geometry=computed(()=>layout(...size.value,look.value.theme,game.feedback));
 const padStyle=computed(()=>{
-  if(lanes!==6)return {width:laneWidth(size.value[0])*(game.feedback?.width||1)+'px'};
+  if(lanes!==6)return {
+    width:laneWidth(size.value[0])*(game.feedback?.width||1)+'px',
+    bottom:(fourKeyFloorOffset(game.feedback?.line)-76)+'px'
+  };
   const h=size.value[1],{width,floor,radius}=geometry.value;
   const span=Math.max(30,Math.min(h-floor,Math.max(52,radius*1.58+38)));
   const offset=isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
@@ -76,7 +79,9 @@ const padStyle=computed(()=>{
     '--rs-cap-offset':Math.min(h-floor-15,offset)+'px'};
 });
 const pads=computed(()=>{
-  if(lanes!==6)return [];
+  if(lanes!==6)return keys.map((_,i)=>({
+    translate:'0 '+fourKeyArc(look.value.theme,i,size.value[1])+'px'
+  }));
   const g=geometry.value;
   return keys.map((_,i)=>({
     ...keyStyle(look.value.theme,i,game.feedback?.contrast),
@@ -235,7 +240,7 @@ function frame(){
         ended=true;
         audio.freeze();movie.value?.pause();
         const replay=game.replay||replayFrom(sim,game.hash);
-        emit('finish',{replay,summary:sim.summary(),passes:pass.value});
+        emit('finish',{replay,summary:sim.summary(),passes:pass.value,volume:volume.value});
         return;
       }
     }
@@ -301,6 +306,7 @@ async function start(){
     bankError.value=audio.bankUnavailable?(audio.bankMessage||t('音色包加载失败，正在使用内置音色')):'';
     setup();ready.value=true;screen.value?.focus();
     if(bankError.value||document.hidden)pause();
+    else if(!onlyWatch)audio.fx.trigger('enter');
     frame();
   }catch(e){if(!destroyed){issue.value=errorText(e);halted.value=true;}}
   finally{busy.value=false;}

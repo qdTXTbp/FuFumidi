@@ -97,15 +97,47 @@ function changeProperty(key, event) {
 const zoom = ref(0.12);      // 每 tick 像素
 const snap = ref(true);
 const arrCtx = ref(null);
+const contextMenu = ref(null);
 const refRevision=ref(0);
 const refAudio = computed(() => {void refRevision.value;return song.value?.arrange?.audio||null;});
 const referencePosition = ref(null);
 let previews = new WeakMap();
 const HEADER_W = 160;
 const scrollX = ref(0);      // tick
-const rowH = 56;
-const RULER_H = 26;
-let raf = 0;
+const rowH = ref(56);
+const RULER_H = 28;
+const inspect = ref(false);
+const showTools = ref(false);
+const toolButton = ref(null);
+const viewWidth = ref(0), viewHeight = ref(0);
+let autoFit = true;
+const scrollY = ref(0);
+const selectedLanes = computed(() => new Set(selectedClips.value.map(c => c.trackId)));
+const contentHeight = computed(() => RULER_H + rowH.value * state.value.tracks.length + (refAudio.value ? 24 : 0));
+const visibleTicks = computed(() => Math.max(1,viewWidth.value-HEADER_W)/zoom.value);
+const maxScroll = computed(() => Math.max(0,totalTicks.value-visibleTicks.value));
+const rowTop = i => RULER_H + i * rowH.value - scrollY.value;
+const rowIndex = y => Math.floor((y - RULER_H + scrollY.value) / rowH.value);
+const visibleLanes = computed(() => {
+  const first = Math.max(0,rowIndex(RULER_H)-1);
+  const end = Math.max(first,rowIndex(viewHeight.value)+2);
+  return state.value.tracks.slice(first,end).map((tr,i) => ({tr,ti:first+i}));
+});
+let hovered = '';
+function laneColor(tr) {
+  return tr.color || app.tracks[Number(tr.id.slice(1))]?.color || themeColor('--accent-sky');
+}
+function selectLane(tr) {
+  setSelection(state.value.clips.filter(c => c.trackId === tr.id).map(c => c.id));
+}
+function closeTools(event) {
+  if (showTools.value && !event.target.closest?.('.arr-popover,.arr-tool-toggle')) showTools.value = false;
+}
+function scrollLanes() {
+  if (!arranging || !wrap.value || step.value!=='arrange') return;
+  scrollY.value = wrap.value.scrollTop;
+  draw();
+}
 let gs = createGestureState();       // 当前指针手势（P1-13）
 let dragCtx = null;                  // 拖动上下文：clip 原值 + 命中边缘
 // P1-13：**分标签页独立撤销栈** —— 每个曲目一个快照栈，切走再切回仍能撤销/重做
@@ -156,8 +188,9 @@ function chooseStep(mode,clip) {
     if (xOfTick(current.endTick)<HEADER_W||xOfTick(current.startTick)>(root.value?.clientWidth||800))
       scrollX.value=Math.max(0,current.startTick-12/zoom.value);
   }
+  showTools.value = false;
   step.value=mode;
-  nextTick(draw);
+  nextTick(restoreViewport);
 }
 function seek(tick){
   if (!song.value) return;
@@ -167,7 +200,7 @@ function seek(tick){
     scrollX.value=Math.max(0,position-48/zoom.value);
 }
 function pan(ticks) {
-  scrollX.value=Math.min(totalTicks.value,Math.max(0,scrollX.value+ticks));
+  scrollX.value=Math.min(maxScroll.value,Math.max(0,scrollX.value+ticks));
 }
 function jumpBar(event) {
   if (timeline.value) seek(tickOfBarBeat(timeline.value,Math.max(0,event.target.valueAsNumber-1)));
@@ -182,7 +215,7 @@ function joinSelected(){
   if(!next)return;
   const id=selectedClips.value.slice().sort((a,b)=>a.startTick-b.startTick)[0].id;
   commit(next);
-  select([id]);
+  setSelection([id]);
 }
 // Only the MIDI arrays touched by a gesture participate in its history entry.
 // Source edits remain linked for linked copies and isolated for detached ones.
@@ -315,10 +348,37 @@ function redoArrange() {
 }
 /** 键盘：交给 C1 命令表解析（Mod+Z / Mod+Shift+Z），保证与全局快捷键同一套 */
 let arranging = true;
-onActivated(() => { arranging = true; nextTick(draw); });
-onDeactivated(() => { arranging = false; cancelDrag(); closeCtx(); });
+function restoreViewport() {
+  if (!arranging || step.value!=='arrange' || !wrap.value) return;
+  wrap.value.scrollTop = scrollY.value;
+  if (autoFit && wrap.value.clientWidth) fitAll();
+  scrollLanes();
+}
+onActivated(() => {
+  if (arranging) return;
+  arranging = true;
+  // The full roll can change a source in place while the timeline is cached.
+  previews = new WeakMap();
+  revision.value++;
+  nextTick(restoreViewport);
+});
+onDeactivated(() => {
+  arranging = false;
+  showTools.value = false;
+  cancelDrag();
+  closeCtx();
+  clearHover();
+});
 function onArrangeKey(e) {
-  if (!arranging || e.defaultPrevented || e.isComposing || e.target?.closest?.('input,select,textarea,[contenteditable=true]')) return;
+  if (!arranging || e.defaultPrevented || e.isComposing) return;
+  if (e.key==='Escape' && (showTools.value || arrCtx.value)) {
+    e.preventDefault(); e.stopPropagation();
+    if (showTools.value) toolButton.value?.focus();
+    showTools.value=false;
+    closeCtx();
+    return;
+  }
+  if (e.target?.closest?.('input,select,textarea,[contenteditable=true]')) return;
   if (e.target?.closest?.('dialog, .arr-ctx, [role=dialog]') || document.querySelector('dialog[open]')) return;
   if (gs.active) {
     if (e.key === 'Escape') { e.preventDefault(); cancelDrag(); }
@@ -353,30 +413,37 @@ const markerCount = computed(() => state.value.markers.length);
 const regionCount = computed(() => state.value.regions.length);
 
 let resetting = false;
-function resetState() {
-  previews=new WeakMap();
-  referencePosition.value=null;
-  // 切标签：先把**上一个**标签的滚动位置存起来，再换到该曲目的历史栈（**不清空**，切回可撤销）
-  scrollByTab.set(lastTabKey, scrollX.value);
+function resetState(preserve = false) {
+  previews = new WeakMap();
+  referencePosition.value = null;
   const key = tabKey();
+  const last = { left:scrollX.value, top:scrollY.value, zoom:zoom.value, autoFit, ids:[...selection.value], inspect:inspect.value, step:step.value };
+  if (key!==lastTabKey) {
+    scrollByTab.set(lastTabKey, last);
+    if (scrollByTab.size>16) scrollByTab.delete(scrollByTab.keys().next().value);
+  }
+  const saved = key===lastTabKey ? (preserve ? last : null) : scrollByTab.get(key);
   lastTabKey = key;
   hist = tabHist.forTab(key);
   syncHist();
-  const s = song.value;
-  // P1-1c：优先恢复 song.arrange（会话内持久化），没有则按曲目生成默认编排
   resetting = true;
-  try { state.value = readArrangeFromSong(s) || defaultArrangeState(s); }
+  try { state.value = readArrangeFromSong(song.value) || defaultArrangeState(song.value); }
   finally { resetting = false; }
-  scrollX.value = Number(scrollByTab.get(key) || 0);
-  step.value='arrange';
+  scrollX.value = saved?.left || 0;
+  scrollY.value = saved?.top || 0;
+  autoFit = saved?.autoFit ?? true;
+  if (saved) zoom.value = saved.zoom;
   noteSelection.value=[];
   dragCtx = null;
   gs = createGestureState();
   arrCtx.value = null;
-  select();
-  draw();
+  showTools.value=false;
+  inspect.value=!!saved?.inspect;
+  select(saved?.ids);
+  step.value = primary.value && saved?.step==='review' ? 'review' : 'arrange';
+  nextTick(restoreViewport);
 }
-watch([song, () => song.value?.midiLaneRevision], () => { resetState(); });
+watch([song, () => song.value?.midiLaneRevision], ([current],[previous]) => resetState(current===previous));
 // 同步保留编排快照，只延迟播放器的重排，避免快速切换曲目时把旧编排写到新曲。
 let persistTimer = 0;
 watch(state, () => {
@@ -412,9 +479,12 @@ watch(state, () => {
 function ensureCv() {
   const el = cv.value, w = wrap.value;
   if (!el || !w) return null;
-  const W = w.clientWidth || 800;
-  const rows = state.value.tracks.length;
-  const H = Math.max(wrap.value ? wrap.value.clientHeight : 0, RULER_H + Math.max(160, rows * rowH + 48));
+  // Keep only the visible area in the bitmap. A tall song at 2× DPI must
+  // never allocate a canvas the height of the entire project.
+  const W = w.clientWidth, H = w.clientHeight;
+  if (!W || !H) return null;
+  viewWidth.value = W;
+  viewHeight.value = H;
   const dpr = window.devicePixelRatio || 1;
   if (el.width !== Math.floor(W * dpr) || el.height !== Math.floor(H * dpr)) {
     el.width = Math.floor(W * dpr); el.height = Math.floor(H * dpr);
@@ -430,193 +500,235 @@ function snapTick(tick) {
   return Math.max(0, Math.round(tick / step) * step);
 }
 
-function draw() {
-  if(!arranging||step.value!=='arrange')return;
-  const c = ensureCv();
-  const s = song.value;
-  if (!c) return;
-  const { g, W, H, dpr } = c;
-  const rows = dragCtx?.preview || state.value;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const bg = themeColor('--surface', '#14161c');
-  const line = themeColor('--hairline', 'rgba(255,255,255,.08)');
-  const strong = themeColor('--border-strong', 'rgba(255,255,255,.18)');
-  const ink = themeColor('--text', '#e8e8ea');
-  const muted = themeColor('--muted', '#9aa0aa');
-  const brand = themeColor('--brand', '#5b8def');
-  const accent = themeColor('--brand-coral', '#e06c75');
-  g.clearRect(0, 0, W, H);
-  g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  if (!s) {
-    g.fillStyle = muted; g.font = '13px system-ui'; g.fillText(t('还没有载入曲目'), 16, 24);
-    return;
-  }
-  const tl = timeline.value;
-  // 标尺 + 小节线
-  g.fillStyle = themeColor('--surface-soft', '#1b1e26');
-  g.fillRect(0, 0, W, RULER_H);
-  g.font = '10px system-ui'; g.textAlign = 'left'; g.textBaseline = 'middle';
-  if (tl) {
-    let bars = [];
-    try { bars = iterBars(tl, Math.max(0, scrollX.value), scrollX.value + W / zoom.value); } catch (e) { bars = []; }
-    for (const bar of bars) {
-      const x = Math.round(xOfTick(bar.tick)) + 0.5;
-      if (x < -40 || x > W + 40) continue;
-      g.strokeStyle = strong;
-      g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
-      g.fillStyle = muted;
-      g.fillText(String(bar.bar + 1), x + 3, 12);
-      // 拍线
-      g.strokeStyle = line;
-      const beat = bar.ticks / Math.max(1, bar.num);
-      for (let k = 1; k < bar.num; k++) {
-        const bx = Math.round(xOfTick(bar.tick + k * beat)) + 0.5;
-        if (bx < -5 || bx > W + 5) continue;
-        g.beginPath(); g.moveTo(bx, RULER_H); g.lineTo(bx, H); g.stroke();
-      }
-    }
-  }
-  // 参考音频条（只画时间范围与名字；不进入 MIDI 混音）
-  if (refAudio.value) {
-    const y = H - 22;
-    g.fillStyle = themeColor('--surface-soft', '#1b1e26'); g.fillRect(0, y, W, 22);
-    g.fillStyle = themeColor('--accent-sky', '#69c8f0');
-    g.font = '10px system-ui'; g.textAlign = 'left';
-    g.fillText(t('参考音频') + ' · ' + refAudio.value.name, HEADER_W + 6, y + 14);
-    const delay=(refAudio.value.offsetMs||0)/1000;
-    const begin=tl?xOfTick(tickOfSec(tl,Math.max(0,delay))):HEADER_W;
-    const end = tl ? tickOfSec(tl,Math.max(0,(refAudio.value.duration||0)+delay)) : 0;
-    const x2 = Math.min(W, xOfTick(end));
-    if (x2>Math.max(HEADER_W,begin))g.fillRect(Math.max(HEADER_W,begin),y,x2-Math.max(HEADER_W,begin),2);
-  }
-  // 轨道行 + clip
-  const byLane=new Map();
-  for(const clip of rows.clips){
-    if(xOfTick(clip.startTick)>W||xOfTick(clip.endTick)<HEADER_W)continue;
-    if(!byLane.has(clip.trackId))byLane.set(clip.trackId,[]);
+function indexLanes(clips) {
+  const byLane = new Map();
+  for (const clip of clips) {
+    if (!byLane.has(clip.trackId)) byLane.set(clip.trackId, []);
     byLane.get(clip.trackId).push(clip);
   }
-  rows.tracks.forEach((tr, i) => {
-    const y = RULER_H + i * rowH;
-    g.fillStyle = i % 2 ? themeColor('--surface-soft', '#1b1e26') : bg;
-    g.fillRect(0, y, W, rowH);
-    g.strokeStyle = line;
-    g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke();
-    // 轨道名（左侧固定 96px 区域用半透明底遮住内容）
-    g.fillStyle = themeColor('--surface', '#14161c');
-    g.fillRect(0, y, HEADER_W, rowH);
-    g.fillStyle = tr.mute ? muted : ink;
-    g.font = '11px system-ui';
-    g.fillText('', 8, y + 16);
-    for (const clip of byLane.get(tr.id)||[]) {
-      const x0 = xOfTick(clip.startTick), x1 = xOfTick(clip.endTick);
-      if (x1 < 0 || x0 > W) continue;
-      const left = Math.max(HEADER_W, x0), right = Math.min(W, x1);
-      if (right <= left) continue;
-      const sel = selection.value.has(clip.id);
-      if (clip.muted) g.globalAlpha = 0.35;
-      const r = 7;
-      const trackColor = /^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : tr.color || app.tracks[Number(tr.id.slice(1))]?.color || themeColor('--accent-sky', '#69c8f0');
-      squirclePath(g, left, y + 7, right - left, rowH - 14, r);
-      g.save();
-      g.globalAlpha *= sel ? .34 : .18;
-      g.fillStyle=trackColor;
-      g.fill();
-      g.restore();
-      g.strokeStyle = trackColor;
-      g.lineWidth = sel ? 2 : 1; g.stroke(); g.lineWidth = 1;
-      // 迷你 MIDI 音符预览：trackId tN 对应原曲第 N 条轨，按 clip 源区间裁剪
-      const srcTrack = s && s.tracks ? s.tracks[Number(String(clip.sourceTrackId || clip.trackId).replace(/^t/, ''))] : null;
-      if (srcTrack && Array.isArray(srcTrack.notes) && srcTrack.notes.length) {
-        const srcStart = clip.offsetTick;
-        if(!previews.has(srcTrack.notes))previews.set(srcTrack.notes,previewIndex(srcTrack.notes));
-        const innerTop = y + 24, innerBot = y + rowH - 9;
-        g.save();
-        g.beginPath(); g.rect(left + 1, innerTop, Math.max(1, right - left - 2), innerBot - innerTop); g.clip();
-        g.globalAlpha *= sel ? .84 : .63;
-        g.fillStyle = ink;
-        for (const n of previews.get(srcTrack.notes)(clip,tickOfX(left),tickOfX(right))) {
-          const nx = xOfTick(clip.startTick + (n.start - srcStart));
-          const nw = Math.max(1.5, (n.end - n.start) * zoom.value);
-          if (nx + nw < left || nx > right) continue;
-          const pitch = Math.max(0, Math.min(127, n.midi));
-          const ny = innerBot - 2 - (pitch / 127) * Math.max(6, innerBot - innerTop - 2);
-          g.fillRect(nx, ny, nw, Math.max(1.5, Math.min(4, (innerBot - innerTop) / 22)));
-        }
-        g.restore();
-      }
-      // 标题与边缘握把
-      g.fillStyle = ink; g.font = '11px system-ui'; g.textAlign = 'left';
-      g.fillStyle = trackColor;
-      g.fillRect(left+2, y+11, 3, rowH-22);
-      g.fillStyle = ink;
-      g.fillText((clip.groupId ? '⛓ ' : '') + (clip.name || clip.id), left + 9, y + 15, Math.max(1,right-left-14));
-      g.fillStyle = 'rgba(255,255,255,.45)';
-      g.fillRect(left + 2, y + 22, 2, rowH - 30);
+  return byLane;
+}
+const laneClips = computed(() => indexLanes(state.value.clips));
+
+function notesPreview(notes) {
+  if (!previews.has(notes)) {
+    let lo=127, hi=0;
+    for (const note of notes) {
+      lo=Math.min(lo,note.midi);
+      hi=Math.max(hi,note.midi);
     }
-  });
-  // 空白轨道区：专业编辑器不会把时间线截在最后一条轨，下面保留可滚动的空轨网格
-  const tracksBottom = RULER_H + state.value.tracks.length * rowH;
-  if (tracksBottom < H) {
-    g.fillStyle = 'rgba(0,0,0,.06)';
-    g.fillRect(0, tracksBottom, W, H - tracksBottom);
-    g.strokeStyle = line;
-    for (let yy = tracksBottom + rowH; yy < H; yy += rowH) {
-      g.beginPath(); g.moveTo(0, yy + 0.5); g.lineTo(W, yy + 0.5); g.stroke();
-    }
+    const span=Math.max(16,hi-lo+4);
+    previews.set(notes, {visible:previewIndex(notes), low:(lo+hi-span)/2, span});
   }
-  // regions + markers
-  for (const rg of state.value.regions) {
-    const x0 = xOfTick(rg.startTick), x1 = xOfTick(rg.endTick);
-    if (x1 < 0 || x0 > W) continue;
-    g.fillStyle = 'rgba(224,108,117,.10)';
-    g.fillRect(Math.max(0, x0), RULER_H, Math.min(W, x1) - Math.max(0, x0), H - RULER_H);
-  }
-  // 标尺拖拽中的区间预览（P1-13：拖宽即框区间，松手才落地）
-  if (gs && gs.active && gs.ruler && gs.moved && gs.start && gs.point) {
-    const a = Math.min(gs.start.x, gs.point.x), b = Math.max(gs.start.x, gs.point.x);
-    g.fillStyle = 'rgba(224,108,117,.16)';
-    g.fillRect(Math.max(0, a), RULER_H, Math.min(W, b) - Math.max(0, a), H - RULER_H);
-    g.strokeStyle = accent; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(a, RULER_H); g.lineTo(a, H); g.moveTo(b, RULER_H); g.lineTo(b, H); g.stroke(); g.lineWidth = 1;
-  }
-  for (const m of state.value.markers) {
-    const x = xOfTick(m.tick);
-    if (x < -10 || x > W + 10) continue;
-    g.fillStyle = accent;
-    g.beginPath(); g.moveTo(x, RULER_H); g.lineTo(x - 4, RULER_H - 7); g.lineTo(x + 4, RULER_H - 7); g.closePath(); g.fill();
-    g.fillStyle = ink; g.font = '10px system-ui';
-    g.fillText(m.title || '', x + 5, RULER_H - 13);
-  }
-  if (gs.active && gs.intent === INTENTS.MARQUEE && !gs.ruler && gs.moved) {
-    const x = gs.start.x, y = gs.start.y;
-    g.fillStyle = 'rgba(105,200,240,.16)';
-    g.strokeStyle = brand;
-    g.fillRect(x,y,gs.dx,gs.dy);
-    g.strokeRect(x,y,gs.dx,gs.dy);
-  }
+  return previews.get(notes);
 }
 
-function setZoom(mult) {
+function paintClip(g, clip, tr, y, W, ink, brand) {
+  const x0=xOfTick(clip.startTick), x1=xOfTick(clip.endTick);
+  const left=Math.max(HEADER_W,x0), right=Math.min(W,x1), width=right-left;
+  if (width<=0) return;
+  const sel=selection.value.has(clip.id), hot=hovered===clip.id;
+  const shade=clip.muted || tr.mute ? .45 : 1;
+  const hue=/^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : laneColor(tr);
+  const height=rowH.value-8, top=y+4;
+  const start=x0>=HEADER_W, end=x1<=W;
+  const rounded=start && end ? 5 : [start?5:0,end?5:0,end?5:0,start?5:0];
+  g.save();
+  squirclePath(g,left,top,width,height,rounded);
+  g.strokeStyle=sel ? brand : hue;
+  g.globalAlpha=sel || hot ? 1 : .76*shade;
+  g.lineWidth=sel ? 2 : 1;
+  g.stroke();
+  g.clip();
+  g.fillStyle=hue;
+  g.globalAlpha=(sel ? .27:hot ? .20:.135)*shade;
+  g.fillRect(left,top,width,height);
+  g.globalAlpha=(sel ? .23:.13)*shade;
+  g.fillRect(left,top,width,16);
+  if (start) {
+    g.globalAlpha=shade;
+    g.fillRect(left,top,3,height);
+  }
+  if (width>=17) {
+    g.font=(sel?'600 ':'500 ')+'11px system-ui';
+    g.fillStyle=ink;
+    g.globalAlpha=shade;
+    g.fillText((clip.groupId ? '⛓ ' : '') + (clip.name || clip.id),left+7,top+8);
+  }
+  const track=song.value.tracks[Number(String(clip.sourceTrackId || clip.trackId).replace(/^t/,''))];
+  if (track?.notes?.length && width>4) {
+    const {visible,low,span}=notesPreview(track.notes);
+    const h=height-22, noteH=Math.max(1.4,Math.min(3,h/12));
+    g.fillStyle=ink;
+    g.globalAlpha=(sel ? .85:hot ? .75:.62)*shade;
+    for (const n of visible(clip,tickOfX(left),tickOfX(right))) {
+      const x=xOfTick(clip.startTick+n.start-clip.offsetTick);
+      const yy=top+19+(1-(n.midi-low)/span)*(h-noteH);
+      const len=Math.max(1.5,(n.end-n.start)*zoom.value-.65);
+      g.fillRect(x,yy,len,noteH);
+    }
+  }
+  if ((sel || hot) && width>=14 && !tr.locked) {
+    g.fillStyle=sel ? brand : hue;
+    g.globalAlpha=1;
+    if (start) g.fillRect(left+2,top+height/2-6,2,12);
+    if (end) g.fillRect(right-4,top+height/2-6,2,12);
+  }
+  g.restore();
+}
+
+function paintGrid(g,tl,W,H,ink,muted) {
+  if (!tl) return;
+  // All subdivisions follow the same tick transform as clips, including the
+  // partially visible first bar and meter changes. Thin out dense labels.
+  const from=scrollX.value, to=tickOfX(W);
+  const step=gridTicks.value;
+  g.fillStyle=ink;
+  if (snap.value && step*zoom.value>=10) {
+    g.globalAlpha=.048;
+    for (let n=Math.ceil(from/step)*step; n<=to; n+=step)
+      g.fillRect(Math.round(xOfTick(n)),RULER_H,1,H-RULER_H);
+  }
+  let bars;
+  try { bars=iterBars(tl,from,to); } catch { return; }
+  let lastX=-Infinity;
+  g.font='500 11px system-ui';
+  for (const bar of bars) {
+    const x=Math.round(xOfTick(bar.tick));
+    const barWidth=bar.ticks*zoom.value;
+    const stride=2**Math.max(0,Math.ceil(Math.log2(36/Math.max(.001,barWidth))));
+    if (barWidth>=6 || !(bar.bar%stride)) {
+      g.fillStyle=ink;
+      g.globalAlpha=bar.bar%4===0 ? .22:.14;
+      g.fillRect(x,0,1,H);
+    }
+    if (!(bar.bar%stride) && x-lastX>=32 && x>=HEADER_W-2) {
+      g.globalAlpha=1;
+      g.fillStyle=bar.bar%4===0 ? ink : muted;
+      g.fillText(String(bar.bar+1),x+5,10);
+      lastX=x;
+    }
+    const beat=bar.ticks/Math.max(1,bar.num);
+    if (beat*zoom.value<9) continue;
+    g.globalAlpha=.08;
+    g.fillStyle=ink;
+    for(let k=1;k<bar.num;k++) {
+      const bx=Math.round(xOfTick(bar.tick+k*beat));
+      if (bx>=HEADER_W && bx<=W) g.fillRect(bx,RULER_H-5,1,H-RULER_H+5);
+    }
+  }
+  g.globalAlpha=1;
+}
+
+function draw() {
+  if(!arranging||step.value!=='arrange')return;
+  const c=ensureCv();
+  if (!c) return;
+  const {g,W,H,dpr}=c;
+  const bg=themeColor('--surface'), soft=themeColor('--surface-soft');
+  const line=themeColor('--hairline'), ink=themeColor('--text');
+  const muted=themeColor('--text2'), brand=themeColor('--accent');
+  const accent=themeColor('--playhead');
+  g.setTransform(dpr,0,0,dpr,0,0);
+  g.clearRect(0,0,W,H);
+  g.fillStyle=bg;
+  g.fillRect(0,0,W,H);
+  if (!song.value || W<=HEADER_W) return;
+  const rows=dragCtx?.preview || state.value;
+  const lanes=dragCtx?.preview ? indexLanes(rows.clips) : laneClips.value;
+  const first=Math.max(0,rowIndex(RULER_H)), last=rowIndex(H);
+  const tl=timeline.value;
+  g.save();
+  g.beginPath(); g.rect(HEADER_W,0,W-HEADER_W,H); g.clip();
+  g.textAlign='left'; g.textBaseline='middle';
+  g.fillStyle=soft;
+  g.fillRect(0,0,W,RULER_H);
+  g.save();
+  g.beginPath(); g.rect(HEADER_W,RULER_H,W-HEADER_W,H-RULER_H); g.clip();
+  for(let i=first;i<=last;i++) {
+    const y=Math.round(rowTop(i)), track=rows.tracks[i];
+    if (i%2) {
+      g.fillStyle=ink; g.globalAlpha=.023;
+      g.fillRect(0,y,W,rowH.value);
+    }
+    if (track && selectedLanes.value.has(track.id)) {
+      g.fillStyle=laneColor(track); g.globalAlpha=.055;
+      g.fillRect(0,y,W,rowH.value);
+    }
+    g.fillStyle=line; g.globalAlpha=1;
+    g.fillRect(0,y+rowH.value-1,W,1);
+  }
+  g.restore();
+  paintGrid(g,tl,W,H,ink,muted);
+  g.fillStyle=line; g.fillRect(0,RULER_H-1,W,1);
+  for (const rg of state.value.regions) {
+    const a=Math.max(HEADER_W,xOfTick(rg.startTick)), b=Math.min(W,xOfTick(rg.endTick));
+    if (b<=a) continue;
+    g.fillStyle=brand;
+    g.globalAlpha=.055; g.fillRect(a,RULER_H,b-a,H-RULER_H);
+    g.globalAlpha=.6; g.fillRect(a,RULER_H-3,b-a,3);
+    g.globalAlpha=1;
+  }
+  g.save();
+  g.beginPath(); g.rect(HEADER_W,RULER_H,W-HEADER_W,H-RULER_H); g.clip();
+  for(let i=first;i<=last && i<rows.tracks.length;i++) {
+    const tr=rows.tracks[i];
+    for (const clip of lanes.get(tr.id)||[]) paintClip(g,clip,tr,Math.round(rowTop(i)),W,ink,brand);
+  }
+  if (refAudio.value) {
+    const y=rowTop(rows.tracks.length);
+    const delay=(refAudio.value.offsetMs||0)/1000;
+    const begin=tl ? xOfTick(tickOfSec(tl,Math.max(0,delay))) : HEADER_W;
+    const end=tl ? xOfTick(tickOfSec(tl,Math.max(0,(refAudio.value.duration||0)+delay))) : W;
+    g.fillStyle=soft; g.fillRect(0,y,W,22);
+    g.fillStyle=brand; g.font='11px system-ui';
+    g.fillText(t('参考音频')+' · '+refAudio.value.name,HEADER_W+6,y+12);
+    if (end>begin) g.fillRect(begin,y,end-begin,2);
+  }
+  if (gs.active && gs.moved && gs.start && gs.point) {
+    const x=gs.start.x, y=gs.ruler ? RULER_H : gs.start.y;
+    const h=gs.ruler ? H-RULER_H : gs.dy;
+    if (gs.ruler || gs.intent===INTENTS.MARQUEE) {
+      g.globalAlpha=.15;
+      g.fillStyle=brand; g.fillRect(x,y,gs.dx,h);
+      g.globalAlpha=1;
+      g.strokeStyle=brand; g.strokeRect(x,y,gs.dx,h);
+    }
+  }
+  g.restore();
+  for (const m of state.value.markers) {
+    const x=xOfTick(m.tick);
+    if (x<HEADER_W-5 || x>W+5) continue;
+    g.fillStyle=accent;
+    g.beginPath(); g.moveTo(x,RULER_H); g.lineTo(x-4,RULER_H-8); g.lineTo(x+4,RULER_H-8); g.closePath(); g.fill();
+    g.fillStyle=ink; g.font='10px system-ui';
+    g.fillText(m.title || '',x+5,RULER_H-7);
+  }
+  g.restore();
+}
+function setZoom(mult, pointerX) {
+  autoFit=false;
   const old = zoom.value;
-  const w=(root.value?.clientWidth||800)-HEADER_W;
+  const w=(wrap.value?.clientWidth||root.value?.clientWidth||800)-HEADER_W;
   const head=(playTick.value-scrollX.value)*old;
-  const anchor=head>=0&&head<=w?head:w/2;
+  const anchor=pointerX ?? (head>=0&&head<=w?head:w/2);
   zoom.value = Math.max(0.001, Math.min(2.4, old * mult));
   pan(anchor/old-anchor/zoom.value);
   draw();
 }
 function tickAt(x, y) {
-  const row = Math.floor((y - RULER_H) / rowH);
+  const row = y < RULER_H ? -1 : rowIndex(y);
   return { tick: Math.max(0, Math.round(tickOfX(x))), trackIndex: row };
 }
 function hitClip(x, y) {
-  if (x < HEADER_W) return null;
+  if (x < HEADER_W || y < RULER_H) return null;
+  const inset = y - rowTop(rowIndex(y));
+  if (inset < 4 || inset >= rowH.value-4) return null;
   const { trackIndex } = tickAt(x, y);
   const tr = state.value.tracks[trackIndex];
   if (!tr) return null;
   const tick = tickOfX(x);
-  const list = state.value.clips.filter((c) => c.trackId === tr.id);
+  const list = laneClips.value.get(tr.id) || [];
   for (let i = list.length - 1; i >= 0; i--) {
     const c = list[i];
     if (tick >= c.startTick && tick <= c.endTick) {
@@ -669,12 +781,22 @@ function onDown(e) {
   gs.initialSelection = [...selection.value];
   gs.rulerStartTick = inRuler ? Math.max(0, Math.round(tickOfX(x))) : 0;
   gs.panLastX = x;
+  if (e.button===1 || (hit && !dragCtx?.edge)) e.currentTarget.style.cursor='grabbing';
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
   draw();
 }
 function onMove(e) {
-  if (!gs.active || gs.pointerId !== e.pointerId) return;
-  // The selection inspector may appear between pointerdown and the first move.
+  if (!gs.active) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const x=e.clientX-r.left, y=e.clientY-r.top;
+    const hit = hitClip(x,y);
+    const next = hit?.clip.id || '';
+    if (next!==hovered) { hovered=next; queueResize(); }
+    e.currentTarget.style.cursor = y<RULER_H ? 'pointer' : !hit ? 'crosshair'
+      : clipLocked(state.value,hit.clip) ? 'default' : hit.edge ? 'ew-resize' : 'grab';
+    return;
+  }
+  if (gs.pointerId !== e.pointerId) return;
   const rect = gs.originRect;
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
   updateGesture(gs, { x, y });
@@ -682,7 +804,7 @@ function onMove(e) {
   if (gs.intent === INTENTS.PAN) {
     const d = x - (gs.panLastX == null ? gs.start.x : gs.panLastX);
     gs.panLastX = x;
-    scrollX.value = Math.max(0, scrollX.value - d / zoom.value);
+    pan(-d / zoom.value);
     draw();
     return;
   }
@@ -691,8 +813,8 @@ function onMove(e) {
     const from = tickOfX(Math.min(gs.start.x,x)), to = tickOfX(Math.max(gs.start.x,x));
     const top = Math.min(gs.start.y,y), bottom = Math.max(gs.start.y,y);
     const ids = new Set(state.value.tracks.filter((tr,i) => {
-      const rowTop = RULER_H + i * rowH;
-      return rowTop + 7 < bottom && rowTop + rowH - 7 > top;
+      const y0 = rowTop(i);
+      return y0 + 4 < bottom && y0 + rowH.value - 4 > top;
     }).map(tr => tr.id));
     const matches = state.value.clips.filter(c => ids.has(c.trackId) && c.startTick < to && c.endTick > from);
     setSelection([...gs.initialSelection,...matches.map(c => c.id)]);
@@ -706,7 +828,7 @@ function onMove(e) {
     const tick = snapTick(origin+dTick);
     dragCtx.preview = tick === origin ? null : resizeClip(dragCtx.base,dragCtx.clipId,dragCtx.edge,tick);
   } else {
-    const row = Math.floor((y-RULER_H)/rowH);
+    const row = rowIndex(y);
     dragCtx.preview = moveClips(dragCtx.base,selection.value,
       snapTick(dragCtx.origStart + dTick) - dragCtx.origStart, row-dragCtx.trackIndex);
   }
@@ -721,6 +843,7 @@ function onUp(e) {
   const end = endGesture(gs);
   try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (err) {}
   dragCtx = null;
+  if (e.currentTarget.style.cursor==='grabbing') e.currentTarget.style.cursor='grab';
   if (preview && end.moved) commit(preview);
   if (wasActive && inRuler) {
     if (end.moved && end.end) {
@@ -738,17 +861,30 @@ function onUp(e) {
   }
   draw();
 }
+function clearHover() {
+  if (hovered) { hovered=''; if(arranging) queueResize(); }
+}
 function onWheel(e) {
+  if (gs.active) { e.preventDefault(); return; }
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    if (e.deltaY) setZoom(e.deltaY < 0 ? 1.15 : 1/1.15, Math.max(0,e.clientX - cv.value.getBoundingClientRect().left - HEADER_W));
+    return;
+  }
+  const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+  if (!horizontal && !e.shiftKey && wrap.value.scrollHeight > wrap.value.clientHeight) return;
+  if (!maxScroll.value && !e.shiftKey && !horizontal) return;
   e.preventDefault();
-  if (e.ctrlKey) { setZoom(e.deltaY < 0 ? 1.15 : 0.87); return; }
-  const dx = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / zoom.value;
-  scrollX.value = Math.max(0, scrollX.value + dx);
-  draw();
+  const pixels = e.deltaMode===1 ? 16 : e.deltaMode===2 ? viewWidth.value : 1;
+  pan((horizontal ? e.deltaX : e.deltaY) * pixels / zoom.value);
 }
 function onDblClick(e) {
   const rect = e.currentTarget.getBoundingClientRect();
   const hit = hitClip(e.clientX - rect.left, e.clientY - rect.top);
-  if (hit) return chooseStep('review',hit.clip);
+  if (hit) {
+    setSelection([hit.clip.id]);
+    return focusClip(hit.clip);
+  }
   const x = e.clientX - rect.left;
   if (!song.value || x < HEADER_W) return;
   const {tick,trackIndex} = tickAt(x,e.clientY-rect.top);
@@ -764,10 +900,12 @@ function onDblClick(e) {
   chooseStep('review',clip);
 }
 function focusClip(clip) {
+  if (clipLocked(state.value,clip)) return chooseStep('review',clip);
   const fr = focusRangeOfClip(clip);
   const match = /^t(\d+)$/.exec(fr.trackId);
   const trackIndex = match ? Number(match[1]) : song.value?.tracks.findIndex(t => t.name === fr.trackId);
-  window.__fufumidiArrangeFocus = { ...fr, song:song.value, trackIndex, trackName: song.value?.tracks[trackIndex]?.name || '' };
+  if (!song.value?.tracks[trackIndex]) return chooseStep('review',clip);
+  window.__fufumidiArrangeFocus = { ...fr, keepPlayhead:true, song:song.value, trackIndex, trackName: song.value.tracks[trackIndex].name || '' };
   app.setView('edit');
 }
 
@@ -796,7 +934,7 @@ function duplicateSelected(detach = independent.value) {
   setSelection(batch.ids);
   if (sources && wrap.value) {
     const firstCopy = state.value.tracks.length - sources.length;
-    nextTick(() => { if (wrap.value) wrap.value.scrollTop = RULER_H + firstCopy*rowH; });
+    nextTick(() => { if (wrap.value) wrap.value.scrollTop = firstCopy*rowH.value; });
   }
   const first = primary.value;
   if (first && xOfTick(first.startTick) >= (wrap.value?.clientWidth || 800)-40) {
@@ -810,6 +948,12 @@ function onCtx(e) {
   if (!hit) { arrCtx.value = null; return; }
   if (!selection.value.has(hit.clip.id)) select([hit.clip.id]);
   arrCtx.value = { x: e.clientX, y: e.clientY, clipId: hit.clip.id };
+  nextTick(() => {
+    const menu = contextMenu.value;
+    if (!menu || !arrCtx.value) return;
+    arrCtx.value.x = Math.max(4, Math.min(e.clientX, window.innerWidth-menu.offsetWidth-4));
+    arrCtx.value.y = Math.max(4, Math.min(e.clientY, window.innerHeight-menu.offsetHeight-4));
+  });
   draw();
 }
 function closeCtx() { arrCtx.value = null; }
@@ -925,6 +1069,7 @@ function addRegionHere() {
   draw();
 }
 function fitAll() {
+  autoFit=true;
   const w = wrap.value?.clientWidth || root.value?.clientWidth || 800;
   zoom.value = Math.max(0.001, (w - HEADER_W-12) / Math.max(1, totalTicks.value));
   scrollX.value = 0;
@@ -938,7 +1083,12 @@ function queueResize(){
   if(resizeFrame)return;
   resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;draw();});
 }
-watch(scrollX,draw);
+watch([scrollX, snap, division, rowH],queueResize);
+watch([viewWidth,totalTicks],() => {
+  if (!arranging || !viewWidth.value) return;
+  if (autoFit && step.value==='arrange' && !gs.active) fitAll();
+  else pan(0);
+});
 watch(playTick,tick=>{
   if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||!root.value?.clientWidth)return;
   if (xOfTick(tick)>root.value.clientWidth-16||xOfTick(tick)<HEADER_W)
@@ -958,7 +1108,6 @@ onMounted(async () => {
     };
   }
   await nextTick();
-  fitAll();
   observer = new ResizeObserver(queueResize);
   themeObserver = new MutationObserver(draw);
   themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
@@ -966,11 +1115,11 @@ onMounted(async () => {
   // C1：编排页自己的撤销/重做命令（命令面板/快捷键/Menu 都查同一张表）
   cmdOffs.push(commands.register({
     id: 'arrange.undo', title: '撤销', area: 'arrange', keys: 'Mod+Z', undoable: true,
-    when: () => hist.canUndo(), run: () => { undoArrange(); },
+    when: () => arranging && hist.canUndo(), run: () => { undoArrange(); },
   }));
   cmdOffs.push(commands.register({
     id: 'arrange.redo', title: '重做', area: 'arrange', keys: 'Mod+Shift+Z', undoable: true,
-    when: () => hist.canRedo(), run: () => { redoArrange(); },
+    when: () => arranging && hist.canRedo(), run: () => { redoArrange(); },
   }));
   const actions = [
     ['selectAll','全选片段','Mod+A',selectAll,() => clipCount.value > 0],
@@ -993,6 +1142,7 @@ onMounted(async () => {
       when:() => arranging && step.value==='arrange' && !!song.value && (available ? available() : !!selected.value), run,
     }));
   }
+  document.addEventListener('pointerdown',closeTools,true);
   window.addEventListener('keydown', onArrangeKey);
 });
 onBeforeUnmount(() => {
@@ -1002,72 +1152,131 @@ onBeforeUnmount(() => {
   observer?.disconnect();themeObserver?.disconnect();
   if(resizeFrame)cancelAnimationFrame(resizeFrame);
   while (cmdOffs.length) { try { cmdOffs.pop()(); } catch (e) {} }
+  document.removeEventListener('pointerdown',closeTools,true);
   window.removeEventListener('keydown', onArrangeKey);
 });
 
 </script>
 
 <template>
-  <div ref="root" class="arrange-page">
-    <SampleWorkbench v-if="showSampler" />
-    <div class="arr-toolbar card">
+  <div ref="root" class="arrange-page" :style="{'--arr-head':HEADER_W+'px','--arr-ruler':RULER_H+'px','--arr-row':rowH+'px'}">
+    <div class="arr-toolbar">
       <nav class="arr-steps" :aria-label="t('编排时间线')">
-        <button data-guide="arrange-step" :aria-pressed="step==='arrange'" @click="chooseStep('arrange')">{{t('编排')}}</button>
+        <button data-guide="arrange-step" :aria-pressed="step==='arrange'" @click="chooseStep('arrange')">{{t('时间线')}}</button>
         <button data-guide="review-step" :aria-pressed="step==='review'" :disabled="!clipCount" @click="chooseStep('review')">{{t('校对')}}</button>
       </nav>
-      <button class="btn sm" :disabled="!song" @click="app.togglePlay()" :aria-label="app.playing?t('暂停'):t('播放')"><Icon :name="app.playing?'pause':'play'" :size="14"/></button>
-      <button class="btn sm" :disabled="!song" :class="{on:app.loop}" @click="app.toggleLoop()">{{t('循环')}}</button>
-      <label class="arr-position" v-if="bar">
-        <input type="number" min="1" :aria-label="t('小节')" :value="bar.bar+1" @change="jumpBar"> · {{bar.beat+1}}
-        <span>{{bar.num}}/{{bar.den}}</span>
-      </label>
-      <label class="arr-position"><input type="number" :aria-label="t('播放速度')" min="25" max="400" step="5" :value="Math.round(app.tempo*100)" @change="app.setTempo(($event.target.valueAsNumber||100)/100)">%</label>
-      <span class="arr-stat">{{ clipCount }} {{ t('片段') }} · {{ markerCount }} {{ t('标记') }} · {{ regionCount }} {{ t('区间') }}</span>
-      <span class="arr-grow"></span>
-      <button class="btn sm" :class="{ on:showSampler }" :aria-pressed="showSampler" data-guide="arrange-sampler" @click="showSampler=!showSampler">{{ t('音 MAD 采样') }}</button>
-      <button class="btn sm" :disabled="!song" :aria-pressed="showVoices" @click="showVoices=!showVoices">{{ t('声部拆分') }}</button>
-      <button class="btn sm" data-guide="arrange-export-midi" :disabled="!song || exportingMidi" @click="exportArrangement">{{ t('导出编排 MIDI') }}</button>
-      <button class="btn sm" @click="setZoom(1.2)">{{ t('放大') }}</button>
-      <button class="btn sm" @click="setZoom(1 / 1.2)">{{ t('缩小') }}</button>
-      <button class="btn sm" @click="fitAll">{{ t('全览') }}</button>
-      <button class="btn sm" :class="{ on: snap }" @click="snap = !snap">{{ t('吸附') }}</button>
-      <select v-model.number="division" class="arr-grid" :disabled="!snap" :aria-label="t('吸附网格')">
-        <option v-for="d in [4,8,12,16,24,32,48,64]" :key="d" :value="d">1/{{d}}</option>
-      </select>
-      <button class="btn sm" data-guide="arrange-undo" :disabled="!histDepth.undo" @click="undoArrange">{{ t('撤销') }}</button>
-      <button class="btn sm" data-guide="arrange-redo" :disabled="!histDepth.redo" @click="redoArrange">{{ t('重做') }}</button>
-      <button class="btn sm" @click="pickReferenceAudio">{{ t('参考音频') }}</button>
-      <template v-if="step==='arrange'">
-      <button class="btn sm" :disabled="!clipCount" @click="selectAll">{{ t('全选片段') }}</button>
-      <label class="arr-copy">
-        <select class="select-input" v-model="independent" :aria-label="t('复制方式')">
-          <option :value="false">{{ t('联动复制') }} · Ctrl+D</option>
-          <option :value="true">{{ t('独立复制') }} · Ctrl+Shift+D</option>
-        </select>
-        <button class="btn sm" :disabled="!selected||frozen" @click="duplicateSelected()"
-          :title="independent ? t('新建独立 MIDI 源轨，双击可单独编辑。') : t('共用原 MIDI 源轨，编辑音符会同步到所有引用。')">{{ t('复制片段') }}</button>
-      </label>
-      <button class="btn sm" :disabled="!selected||frozen" @click="splitAtPlayhead">{{ t('在播放头切分') }}</button>
-      <button class="btn sm" :disabled="!selected" @click="toggleMute">{{ t('静音轨道') }}</button>
-      <button class="btn sm" :disabled="!selected||frozen" @click="toggleClipMute">{{ t('静音片段') }}</button>
-      <button class="btn sm" :disabled="!selected||frozen" @click="deleteSelected">{{ t('删除片段') }}</button>
-      <button class="btn sm" @click="addMarkerHere">{{ t('加标记') }}</button>
-      <button class="btn sm" @click="addRegionHere">{{ t('加区间') }}</button>
-      <button class="btn sm" :disabled="selection.size<2 || !joinClips(state,selection)" @click="joinSelected">{{t('合并片段')}}</button>
-      </template>
-      <template v-else-if="primary">
-        <select class="arr-grid arr-choice" :aria-label="t('片段')" :value="primary.id" @change="chooseStep('review',findClip(state,$event.target.value))">
-          <option v-for="c in state.clips" :key="c.id" :value="c.id">{{c.name||c.trackId}} · {{c.startTick}}</option>
-        </select>
-        <button class="btn sm" @click="auditionRange([primary.startTick,primary.endTick])">{{t('循环片段')}}</button>
-      </template>
+      <div class="arr-tools">
+        <div class="arr-group">
+          <button data-guide="arrange-undo" :disabled="!histDepth.undo" @click="undoArrange" :title="t('撤销')+' · Ctrl+Z'" :aria-label="t('撤销')"><Icon name="undo" :size="15"/></button>
+          <button data-guide="arrange-redo" :disabled="!histDepth.redo" @click="redoArrange" :title="t('重做')+' · Ctrl+Shift+Z'" :aria-label="t('重做')"><Icon name="redo" :size="15"/></button>
+        </div>
+        <div class="arr-group">
+          <button :disabled="!song" :aria-pressed="!!app.loop" :title="t('循环')" :aria-label="t('循环')" @click="app.toggleLoop()"><Icon name="loop" :size="15"/></button>
+          <label class="arr-position" v-if="bar" :title="t('小节')">
+            <input type="number" min="1" :aria-label="t('小节')" :value="bar.bar+1" @change="jumpBar">· {{bar.beat+1}}
+            <span>{{bar.num}}/{{bar.den}}</span>
+          </label>
+          <label class="arr-position" :title="t('播放速度')"><input type="number" :aria-label="t('播放速度')" min="25" max="400" step="5" :value="Math.round(app.tempo*100)" @change="app.setTempo(($event.target.valueAsNumber||100)/100)">%</label>
+        </div>
+        <div class="arr-group">
+          <button :aria-pressed="snap" :title="t('吸附')" :aria-label="t('吸附')" @click="snap=!snap"><Icon name="quantize" :size="15"/><span class="arr-label">{{t('吸附')}}</span></button>
+          <select v-model.number="division" class="arr-grid" :disabled="!snap" :aria-label="t('吸附网格')">
+            <option v-for="d in [4,8,12,16,24,32,48,64]" :key="d" :value="d">1/{{d}}</option>
+          </select>
+        </div>
+        <div class="arr-group">
+          <button @click="setZoom(1/1.2)" :title="t('缩小')" :aria-label="t('缩小')"><Icon name="minus" :size="15"/></button>
+          <button @click="setZoom(1.2)" :title="t('放大')" :aria-label="t('放大')"><Icon name="plus" :size="15"/></button>
+          <button @click="fitAll" :title="t('全览')"><Icon name="expand" :size="15"/><span class="arr-label">{{t('全览')}}</span></button>
+        </div>
+        <template v-if="step==='arrange'">
+          <div class="arr-group">
+            <button :disabled="!song" @click="addMarkerHere" :title="t('加标记')"><Icon name="bookmark" :size="15"/><span class="arr-label">{{t('加标记')}}</span></button>
+            <button :disabled="!song" @click="addRegionHere" :title="t('加区间')"><Icon name="cclane" :size="15"/><span class="arr-label">{{t('加区间')}}</span></button>
+          </div>
+          <div class="arr-group">
+            <button :disabled="!selected||frozen" @click="splitAtPlayhead" :title="t('在播放头切分')+' · S'" :aria-label="t('在播放头切分')"><Icon name="cut" :size="15"/></button>
+            <button :disabled="!selected||frozen" @click="duplicateSelected()" :aria-label="t('复制片段')" :title="independent ? t('独立复制')+' · Ctrl+Shift+D' : t('联动复制')+' · Ctrl+D'"><Icon name="copy" :size="15"/></button>
+            <button :disabled="!selected||frozen" @click="deleteSelected" :title="t('删除片段')+' · Delete'" :aria-label="t('删除片段')"><Icon name="trash" :size="15"/></button>
+          </div>
+        </template>
+        <div v-else-if="primary" class="arr-group">
+          <select class="arr-grid arr-choice" :aria-label="t('片段')" :value="primary.id" @change="chooseStep('review',findClip(state,$event.target.value))">
+            <option v-for="c in state.clips" :key="c.id" :value="c.id">{{c.name||c.trackId}} · {{c.startTick}}</option>
+          </select>
+          <button @click="auditionRange([primary.startTick,primary.endTick])">{{t('循环片段')}}</button>
+        </div>
+      </div>
+      <button v-if="step==='arrange'" :disabled="!selected" :aria-pressed="inspect && !!selected" :title="t('片段属性')" @click="inspect=!inspect"><Icon name="sliders" :size="15"/><span class="arr-label">{{t('片段属性')}}</span></button>
+      <button ref="toolButton" class="arr-tool-toggle" :aria-expanded="showTools" @click="showTools=!showTools"><Icon name="menu" :size="15"/>{{t('工具')}}</button>
+      <div v-if="showTools" class="arr-popover" @click="($event.target.closest('button') && (showTools=false))">
+        <div>
+          <button data-guide="arrange-sampler" :aria-pressed="showSampler" @click="showSampler=!showSampler"><Icon name="fx" :size="15"/>{{t('音 MAD 采样')}}</button>
+          <button :disabled="!song" :aria-pressed="showVoices" @click="showVoices=!showVoices"><Icon name="split" :size="15"/>{{t('声部拆分')}}</button>
+          <button :disabled="!song" @click="pickReferenceAudio"><Icon name="audioFile" :size="15"/>{{t('参考音频')}}</button>
+          <button data-guide="arrange-export-midi" :disabled="!song || exportingMidi" @click="exportArrangement"><Icon name="export" :size="15"/>{{t('导出编排 MIDI')}}</button>
+        </div>
+        <div v-if="step==='arrange'">
+          <button :disabled="!clipCount" @click="selectAll">{{t('全选片段')}}<kbd>Ctrl+A</kbd></button>
+          <button :disabled="selection.size<2 || !joinClips(state,selection)" @click="joinSelected">{{t('合并片段')}}</button>
+          <button :disabled="!selected" @click="toggleMute">{{t('静音轨道')}}</button>
+          <button :disabled="!selected||frozen" @click="toggleClipMute">{{t('静音片段')}}<kbd>M</kbd></button>
+          <label>{{t('复制方式')}}
+            <select class="arr-grid" v-model="independent" :aria-label="t('复制方式')" :title="independent ? t('新建独立 MIDI 源轨，双击可单独编辑。') : t('共用原 MIDI 源轨，编辑音符会同步到所有引用。')">
+              <option :value="false">{{t('联动复制')}} · Ctrl+D</option>
+              <option :value="true">{{t('独立复制')}} · Ctrl+Shift+D</option>
+            </select>
+          </label>
+          <label>{{t('行高')}} <input type="range" min="48" max="96" step="4" v-model.number="rowH">{{rowH}}</label>
+        </div>
+      </div>
     </div>
+    <SampleWorkbench v-if="showSampler" />
     <ReferenceCompare v-if="song&&refAudio" :audio="refAudio" :song="song"
       @position="referencePosition=$event" @offset="changeReference" @remove="changeReference(null)" />
     <ChordStrip v-if="song" :track="harmony" :tick="playTick" editable :range="recalculation"
       @seek="seek" @analyse="analyseHarmony" @local="analyseSelection" @change="writeHarmony" />
-    <section v-if="primary && step==='arrange'" class="arr-properties card" data-guide="arrange-properties">
-      <b>{{ t('片段属性') }} · {{ selection.size }}</b>
+    <ArrangeVoices v-if="showVoices && song" />
+    <div class="arr-desk">
+    <ClipRoll v-if="primary&&sourceTrack&&step==='review'" :track="sourceTrack" :tracks="song.tracks" :clips="state.clips"
+      :clip="primary" :revision="revision" :picked="noteSelection" :timeline="timeline" :grid="gridTicks" :tpb="song.tpb"
+      :head="HEADER_W" :play-tick="playTick" :zoom="zoom" :left="scrollX" :locked="frozen"
+      @patch="patchSource" @select="noteSelection=$event" @seek="seek" @pan="pan" @zoom="setZoom" @loop="auditionRange" />
+    <div class="arr-canvas-wrap" v-show="step==='arrange'" ref="wrap" data-guide="arrange-canvas" @scroll.passive="scrollLanes" @wheel="onWheel">
+      <div class="arr-surface" :style="{height:contentHeight+'px'}">
+        <div class="arr-viewport">
+          <canvas ref="cv" class="arr-canvas"
+              @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="cancelDrag" @lostpointercapture="gs.active && cancelDrag()"
+              @pointerleave="clearHover" @dblclick="onDblClick" @contextmenu.prevent="onCtx" />
+          <i v-if="song && playTick>=scrollX && xOfTick(playTick)<viewWidth" class="arr-headline" :style="{transform:'translateX('+xOfTick(playTick)+'px)'}"></i>
+          <div v-if="song" class="arr-corner"><Icon name="layers" :size="13"/>{{t('轨道')}}<b>{{state.tracks.length}}</b></div>
+          <div v-if="song" class="arr-heads">
+            <div v-for="{tr,ti} in visibleLanes" :key="tr.id" class="arr-head" :class="{chosen:selectedLanes.has(tr.id),quiet:tr.mute}"
+              :style="{top: (ti*rowH-scrollY)+'px','--lane': laneColor(tr)}">
+              <button class="arr-track-title" :title="tr.name || t('轨道')+' '+(ti+1)" @click="selectLane(tr)">
+                <span>{{String(ti+1).padStart(2,'0')}}</span><b>{{tr.name || t('轨道')+' '+(ti+1)}}</b>
+              </button>
+              <div class="arr-flags">
+                <button class="arr-ms mute" :aria-pressed="!!tr.mute" :title="t('静音')" :aria-label="t('静音')" @click.stop="toggleTrackFlag(tr, 'mute')">M</button>
+                <button class="arr-ms solo" :aria-pressed="!!tr.solo" :title="t('独奏')" :aria-label="t('独奏')" @click.stop="toggleTrackFlag(tr, 'solo')">S</button>
+                <button class="arr-ms" :aria-pressed="!!tr.locked" :title="t('锁定轨道')" :aria-label="t('锁定轨道')" @click.stop="toggleTrackFlag(tr,'locked')"><Icon :name="tr.locked?'lock':'unlock'" :size="12"/></button>
+              </div>
+            </div>
+          </div>
+          <div v-if="!song" class="arr-empty">{{t('还没有载入曲目')}}</div>
+        </div>
+      </div>
+    </div>
+    <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
+    <footer class="arr-foot" v-if="song&&step==='arrange'">
+      <span class="arr-stat">{{clipCount}} {{t('片段')}} · {{markerCount}} {{t('标记')}} · {{regionCount}} {{t('区间')}}</span>
+      <input type="range" class="arr-pan" min="0" :max="maxScroll" step="any" :disabled="!maxScroll" :value="scrollX"
+             :style="{'--thumb':Math.min(100,100*visibleTicks/Math.max(1,totalTicks))+'%'}"
+             :aria-label="t('编排时间线')" @input="scrollX=$event.target.valueAsNumber">
+    </footer>
+    <section v-if="inspect && primary && step==='arrange'" class="arr-properties" data-guide="arrange-properties">
+      <header><b>{{t('片段属性')}} · {{selection.size}}</b><button class="btn sm ghost" :aria-label="t('关闭')" @click="inspect=false"><Icon name="close" :size="14"/></button></header>
+      <button class="btn sm" :disabled="frozen" @click="focusClip(primary)"><Icon name="roll" :size="14"/>{{t('聚焦编辑')}}</button>
       <button class="btn sm" @click="chooseStep('review')">{{t('校对')}}</button>
       <template v-if="activeMix">
         <label>{{t('音量')}}<input type="range" min="0" max="1" step=".01" :value="activeMix.vol" @input="app.setTrackVol(sourceIndex,$event.target.valueAsNumber)"></label>
@@ -1095,7 +1304,7 @@ onBeforeUnmount(() => {
       </template>
       <small class="muted">tick</small>
       <label>{{ t('颜色') }}
-        <input type="color" :value="primary.color || '#69c8f0'" @change="changeProperty('color',$event)">
+        <input type="color" :value="primary.color || themeColor('--accent-sky')" @change="changeProperty('color',$event)">
       </label>
       <button class="btn sm" :disabled="selection.size < 2" title="Ctrl+G" @click="setGroup(true)">{{ t('组合片段') }}</button>
       <button v-if="selectedGroup" class="btn sm" title="Ctrl+Shift+G" @click="setGroup(false)">{{ t('取消组合') }}</button>
@@ -1103,99 +1312,177 @@ onBeforeUnmount(() => {
       <span v-else>{{t('轨道已锁定')}}</span>
       <button class="btn sm ghost" @click="clearSelection">{{ t('清除选区') }}</button>
     </section>
-    <ArrangeVoices v-if="showVoices && song" />
-    <ClipRoll v-if="primary&&sourceTrack&&step==='review'" :track="sourceTrack" :tracks="song.tracks" :clips="state.clips"
-      :clip="primary" :revision="revision" :picked="noteSelection" :timeline="timeline" :grid="gridTicks" :tpb="song.tpb"
-      :head="HEADER_W" :play-tick="playTick" :zoom="zoom" :left="scrollX" :locked="frozen"
-      @patch="patchSource" @select="noteSelection=$event" @seek="seek" @pan="pan" @zoom="setZoom" @loop="auditionRange" />
-    <div v-show="step==='arrange'" ref="wrap" class="arr-canvas-wrap card" data-guide="arrange-canvas">
-      <canvas ref="cv" class="arr-canvas"
-              @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="cancelDrag" @lostpointercapture="gs.active && cancelDrag()"
-              @dblclick="onDblClick" @wheel="onWheel" @contextmenu.prevent="onCtx" />
-      <i v-if="song&&playTick>=scrollX&&xOfTick(playTick)<(root?.clientWidth||800)" class="arr-headline" :style="{left:xOfTick(playTick)+'px',height:Math.max((wrap?.clientHeight||0),RULER_H+state.tracks.length*rowH)+'px'}"></i>
-      <div class="arr-heads">
-        <div v-for="(tr, ti) in state.tracks" :key="tr.id" class="arr-head" :style="{ top: (RULER_H + ti * rowH) + 'px', height: rowH + 'px' }">
-          <span class="arr-head-dot" :style="{ background: tr.color || app.tracks[Number(tr.id.slice(1))]?.color || 'var(--accent-sky)' }"></span>
-          <b :title="tr.name">{{ tr.name || ('轨道 ' + (ti + 1)) }}</b>
-          <button class="arr-ms" :class="{ on: tr.mute }" :title="t('静音')" @click.stop="toggleTrackFlag(tr, 'mute')">M</button>
-          <button class="arr-ms" :class="{ on: tr.solo }" :title="t('独奏')" @click.stop="toggleTrackFlag(tr, 'solo')">S</button>
-          <button class="arr-ms" :class="{on:tr.locked}" :aria-pressed="!!tr.locked" :title="t('锁定轨道')" :aria-label="t('锁定轨道')" @click.stop="toggleTrackFlag(tr,'locked')"><Icon :name="tr.locked?'lock':'unlock'" :size="11" /></button>
-        </div>
-      </div>
-      <div v-if="!song" class="arr-empty">{{ t('还没有载入曲目') }}</div>
     </div>
-    <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
+    <Teleport to="body">
     <div v-if="arrCtx" class="arr-ctx-mask" @click.self="closeCtx" @contextmenu.prevent="closeCtx">
       <Transition name="mnu">
-      <div class="arr-ctx" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
+      <div class="arr-ctx" ref="contextMenu" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
         <button @click="ctxFocus"><Icon name="edit" :size="13" />{{ t('聚焦编辑') }}</button>
-        <button @click="ctxSplit"><Icon name="cut" :size="13" />{{ t('在播放头切分') }}</button>
-        <button @click="ctxDup(false)"><Icon name="copy" :size="13" />{{ t('联动复制') }}</button>
-        <button @click="ctxDup(true)"><Icon name="copy" :size="13" />{{ t('独立复制') }}</button>
-        <button class="danger" @click="ctxDelete"><Icon name="trash" :size="13" />{{ t('删除片段') }}</button>
+        <button :disabled="frozen" @click="ctxSplit"><Icon name="cut" :size="13" />{{ t('在播放头切分') }}</button>
+        <button :disabled="frozen" @click="ctxDup(false)"><Icon name="copy" :size="13" />{{ t('联动复制') }}</button>
+        <button :disabled="frozen" @click="ctxDup(true)"><Icon name="copy" :size="13" />{{ t('独立复制') }}</button>
+        <button class="danger" :disabled="frozen" @click="ctxDelete"><Icon name="trash" :size="13" />{{ t('删除片段') }}</button>
       </div>
       </Transition>
     </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.arrange-page { container: arrange / inline-size; display: flex; flex-direction: column; gap: var(--sp-2); flex:1; min-height:0; min-width:0; overflow:auto; }
-.arr-toolbar { display: flex; flex:none; max-height:clamp(110px,23vh,182px); overflow:auto; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); flex-wrap: wrap; }
-.arr-stat { color:var(--muted); font-size:var(--fs-xs); white-space:nowrap; }
-.arr-steps { display:flex; align-items:center; border-radius:var(--r-sm); padding:3px; background:var(--canvas); gap:2px; }
-.arr-steps button { border:0; background:none; color:var(--text2); padding:5px 15px; font-weight:600; border-radius:var(--r-sm); cursor:pointer; }
-.arr-steps [aria-pressed=true] { background:var(--accent-sapphire,var(--accent)); color:var(--on-accent,white); }
-.arr-steps button:disabled { opacity:.38; cursor:default; }
-.arr-position { display:flex; align-items:center; gap:var(--sp-1); color:var(--text2); font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
-.arr-position span { color:var(--muted); padding-inline:4px; }
-.arr-position input,.arr-grid { width:7ch; background:var(--canvas); color:var(--text); border:1px solid var(--hairline); border-radius:var(--r-sm); padding:4px; }
-.arr-grid { width:auto; max-width:24ch; }
-.arr-headline { position:absolute; width:1.5px; background:var(--accent-gold,#ffcb73); pointer-events:none; top:0; }
-.arr-headline::before { content:''; position:absolute; left:-4px; border:5px solid transparent; border-top:8px solid var(--accent-gold,#ffcb73); }
-.arr-properties input[type=range]{ width:88px; }
-@media (max-width:1240px){.arr-stat{display:none}}
-.arr-copy, .arr-properties, .arr-properties label { display:flex; align-items:center; gap:var(--sp-2); }
-.arr-copy select { max-width: 24ch; width:auto; }
-.arr-properties { flex:none; flex-wrap:wrap; font-size:var(--fs-sm); padding:var(--sp-2) var(--sp-3); }
-.arr-properties label { color:var(--steel); }
-.arr-properties input { width:16ch; padding:4px 7px; color:var(--ink); background:var(--canvas); border:1px solid var(--hairline); border-radius:var(--r-sm); }
-.arr-properties input[type=number] { width:11ch; font-variant-numeric:tabular-nums; }
-.arr-properties input[type=color] { width:32px; padding:2px; cursor:pointer; }
-.arr-grow { flex: 1; }
-.arr-canvas-wrap { position: relative; flex: 1; min-height: 136px; overflow: auto; padding: 0; }
-.arr-canvas { display: block; width: 100%; cursor: pointer; touch-action:none; }
-.arr-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
-
-.arr-heads { position: absolute; left: 0; top: 0; width: 160px; pointer-events: none; z-index: 3; }
-.arr-head { position: absolute; left: 0; width: 160px; display: flex; align-items: center; gap: var(--sp-1); padding: 0 var(--sp-2); box-sizing: border-box; background: color-mix(in srgb, var(--surface) 72%, transparent); border-right: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); color: var(--text2); font-size: var(--fs-xs); pointer-events: none; }
-.arr-head-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.arr-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
-.arr-ms { display:grid; place-items:center; padding:0; width: 19px; height: 18px; border: 1px solid var(--hairline); border-radius: var(--r-xs); background: transparent; color: var(--text3); font: 600 var(--fs-xs) var(--font-num); cursor: pointer; pointer-events: auto; }
-.arr-ms:hover { color: var(--text); border-color: var(--accent-sky); }
-.arr-ms.on { color: var(--canvas); background: var(--accent-sky); border-color: var(--accent-sky); }
-.arr-hints { position: absolute; left: 168px; right: 8px; bottom: 5px; z-index: 4; pointer-events: none; color: var(--text3); font-size: var(--fs-xs); opacity: .8; }
+.arrange-page {
+  container:arrange / inline-size; position:relative; isolation:isolate; display:flex; flex-direction:column;
+  flex:1; min-height:0; min-width:0; overflow:auto; background:var(--surface); color:var(--text);
+  --line:1px solid var(--hairline); --hover:color-mix(in srgb,var(--accent) 8%,transparent);
+  --pressed:color-mix(in srgb,var(--accent) 14%,var(--surface));
+}
+.arr-toolbar, .arr-steps, .arr-tools, .arr-group, .arr-position,
+.arr-properties label, .arr-properties header, .arr-popover label, .arr-foot, .arr-flags, .arr-corner {
+  display:flex; align-items:center; gap:var(--sp-1);
+}
+.arr-toolbar {
+  position:relative; flex:none; z-index:6; border-bottom:var(--line); padding:var(--sp-1) var(--sp-2);
+  font-size:var(--fs-sm); white-space:nowrap; background:var(--surface);
+}
+.arr-tools { flex:1; overflow:auto hidden; min-width:0; scrollbar-width:thin; }
+.arr-group { flex:none; gap:0; }
+.arr-group + .arr-group { border-left:var(--line); padding-left:var(--sp-1); }
+.arr-steps { flex:none; padding:2px; gap:0; border-radius:var(--r-md); background:var(--surface-soft); }
+.arr-toolbar button, .arr-head button {
+  display:inline-flex; flex:none; align-items:center; justify-content:center; gap:var(--sp-1);
+  font:inherit; line-height:1.15; color:var(--text2); background:transparent; cursor:pointer; border:0;
+  border-radius:var(--r-sm); padding:0 var(--sp-2); height:28px; min-width:28px; white-space:nowrap;
+}
+.arr-steps button { font-weight:600; height:26px; padding:0 var(--sp-3); }
+.arr-toolbar button:hover:enabled, .arr-head button:hover { color:var(--accent); background:var(--hover); }
+.arr-toolbar button:is([aria-pressed=true],[aria-expanded=true]) { color:var(--accent); background:var(--pressed); }
+.arr-steps button[aria-pressed=true] { color:var(--accent); background:var(--surface); box-shadow:var(--shadow-sm); }
+.arr-toolbar button:disabled, .arr-ctx button:disabled { opacity:.38; cursor:default; }
+.arrange-page :is(button,input,select):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.arr-position { color:var(--text2); padding:0 var(--sp-1); font-variant-numeric:tabular-nums; }
+.arr-position span { color:var(--muted); padding-inline:3px; font-size:var(--fs-xs); }
+.arr-grid, .arr-position input, .arr-properties input:not([type=range]) {
+  min-width:0; border:var(--line); border-radius:var(--r-sm); background:var(--surface-soft);
+  color:var(--text); font:inherit; font-variant-numeric:tabular-nums; padding:2px 5px; height:26px;
+}
+.arr-position input { width:7ch; text-align:center; }
+.arr-grid { max-width:24ch; cursor:pointer; }
+.arr-grid:disabled { opacity:.5; }
+.arr-grid:hover,.arr-position input:hover { border-color:var(--border-strong); }
+.arr-popover, .arr-properties {
+  position:absolute; top:var(--sp-1); right:var(--sp-2); z-index:5;
+  width:min(270px,calc(100% - var(--sp-4))); max-height:calc(100% - var(--sp-2)); overflow:auto;
+  padding:var(--sp-2); background:var(--surface); border:var(--line); border-radius:var(--r-md);
+  box-shadow:var(--shadow-lg); font-size:var(--fs-sm); scrollbar-width:thin;
+}
+.arr-toolbar .arr-popover { top:100%; max-height:min(60vh,480px); }
+.arr-popover > div { display:grid; gap:var(--sp-1); }
+.arr-popover > div + div { margin-top:var(--sp-1); padding-top:var(--sp-1); border-top:var(--line); }
+.arr-popover button, .arr-popover label { padding:0 var(--sp-2); gap:var(--sp-2); justify-content:flex-start; min-height:29px; }
+.arr-popover label { justify-content:space-between; }
+.arr-popover kbd { margin-left:auto; color:var(--muted); font-size:var(--fs-xs); }
+.arr-popover select { flex:1; }
+.arr-popover input { min-width:45px; flex:1; }
+.arr-properties { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-2); padding:var(--sp-3); }
+.arr-properties :is(label, header, span, small) { grid-column:1/-1; color:var(--text2); }
+.arr-properties header { justify-content:space-between; color:var(--text); padding-bottom:var(--sp-1); border-bottom:var(--line); }
+.arr-properties label { display:grid; grid-template-columns:35% minmax(0,1fr); }
+.arr-properties input, .arr-properties select { width:100%; min-width:0; }
+.arr-properties input[type=color] { cursor:pointer; }
+.arr-properties small { margin-top:calc(-1 * var(--sp-1)); text-align:end; color:var(--muted); }
+.arr-properties .btn { white-space:normal; min-width:0; height:auto; padding:var(--sp-1); }
+.arrange-page :deep(.ch-strip), .arrange-page :deep(.parts) {
+  border:0; border-radius:0; border-bottom:var(--line); box-shadow:none;
+}
+.arrange-page :deep(.ch-strip) { padding:2px var(--sp-2); }
+.arrange-page :deep(.ch-line:not(.ch-edit)) { overflow-x:auto; scrollbar-width:thin; }
+.arrange-page :deep(.ch-now) { flex:0 0 62px; overflow:hidden; text-overflow:ellipsis; padding-left:var(--sp-1); }
+.arrange-page :deep(.ch-next) { flex:0 0 calc(var(--arr-head) - 62px - 2 * var(--sp-2) - 2 * var(--sp-1)); overflow:hidden; text-overflow:ellipsis; }
+.arrange-page :deep(.ch-line button) { font-size:var(--fs-xs); min-height:24px; }
+.arrange-page :deep(.parts) { border-top:var(--line); }
+.arr-desk :deep(.detail) { border:0; box-shadow:none; border-radius:0; }
+.arr-desk :deep(.detail > .tools) {
+  flex-wrap:nowrap; white-space:nowrap; overflow:auto hidden; scrollbar-width:thin;
+  padding:var(--sp-1) var(--sp-2); gap:var(--sp-1);
+}
+.arr-desk :deep(.detail > .tools > *) { flex:none; }
+.arr-desk :deep(.detail .piano i) { background:var(--playhead); width:1.5px; }
+.arrange-page :deep(.parts .inspect) { flex-wrap:nowrap; overflow:auto hidden; scrollbar-width:thin; }
+.arrange-page :deep(.parts .inspect > *) { flex:none; white-space:nowrap; }
+.arr-desk { flex:1; min-height:154px; min-width:0; display:flex; flex-direction:column; position:relative; }
+.arr-canvas-wrap { flex:1; min-height:130px; position:relative; overflow:hidden auto; padding:0; scrollbar-width:thin; }
+.arr-surface { position:relative; min-height:100%; }
+.arr-viewport { position:sticky; top:0; overflow:hidden; }
+.arr-canvas { display:block; width:100%; cursor:crosshair; touch-action:none; }
+.arr-empty { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); pointer-events:none; }
+.arr-headline {
+  position:absolute; inset:0 auto 0 0; width:1.5px; pointer-events:none; background:var(--playhead);
+  box-shadow:0 0 0 1px var(--playhead-soft);
+}
+.arr-headline::before { content:''; position:absolute; left:-4px; border:5px solid transparent; border-top:8px solid var(--playhead); }
+.arr-corner,.arr-heads { position:absolute; left:0; width:var(--arr-head); overflow:hidden; border-right:1px solid var(--border-strong); }
+.arr-corner {
+  top:0; height:var(--arr-ruler); padding-inline:var(--sp-3); gap:var(--sp-2); border-bottom:var(--line);
+  font-size:var(--fs-xs); font-weight:600; color:var(--text2); background:var(--surface-soft);
+}
+.arr-corner b { font-variant-numeric:tabular-nums; color:var(--muted); margin-left:auto; }
+.arr-heads { top:var(--arr-ruler); bottom:0; background:var(--surface-soft); }
+.arr-head {
+  position:absolute; left:0; width:100%; height:var(--arr-row); display:grid; align-content:center;
+  border-left:4px solid var(--lane); border-bottom:var(--line); gap:var(--sp-1); padding-inline:var(--sp-1);
+  color:var(--text); background:var(--surface); font-size:var(--fs-xs);
+}
+.arr-head:hover { background:color-mix(in srgb,var(--lane) 6%,var(--surface)); }
+.arr-head.chosen { background:color-mix(in srgb,var(--lane) 13%,var(--surface)); }
+.arr-head .arr-track-title { justify-content:flex-start; min-width:0; height:18px; gap:var(--sp-2); padding:0 var(--sp-1); }
+.arr-track-title span { color:var(--muted); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
+.arr-track-title b { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--fs-sm); font-weight:600; }
+.arr-head.quiet .arr-track-title b { color:var(--muted); }
+.arr-flags { margin-left:calc(2ch + var(--sp-3)); }
+.arr-head button.arr-ms {
+  min-width:24px; height:19px; padding:0; border:var(--line); border-radius:var(--r-xs);
+  background:var(--surface-soft); font-weight:600; font-family:var(--font-num);
+}
+.arr-head button.arr-ms[aria-pressed=true] {
+  --flag:var(--accent); color:var(--flag); border-color:color-mix(in srgb,var(--flag) 44%,var(--hairline));
+  background:color-mix(in srgb,var(--flag) 14%,var(--surface));
+}
+.arr-head button.arr-ms.mute[aria-pressed=true] { --flag:var(--t-err); }
+.arr-head button.arr-ms.solo[aria-pressed=true] { --flag:var(--t-warn); }
+.arr-foot {
+  flex:none; min-height:22px; padding:0 var(--sp-2); gap:var(--sp-3); background:var(--surface-soft);
+  border-top:var(--line); color:var(--text2); font-size:var(--fs-xs); white-space:nowrap; font-variant-numeric:tabular-nums;
+}
+.arr-stat { min-width:calc(var(--arr-head) - var(--sp-2) - var(--sp-3)); }
+.arr-foot input.arr-pan {
+  appearance:none; min-width:0; flex:1; height:8px; border-radius:var(--r-pill); border:0;
+  padding:0; margin:0; cursor:pointer; background:var(--hairline);
+}
+.arr-pan::-webkit-slider-thumb { appearance:none; width:max(24px,var(--thumb)); height:8px; border-radius:var(--r-pill); background:var(--muted); }
+.arr-pan:hover:enabled::-webkit-slider-thumb { background:var(--accent); }
+.arr-foot input.arr-pan:disabled { opacity:.28; cursor:default; }
+@container arrange (max-width:1200px) {
+  .arr-toolbar { padding-inline:var(--sp-1); }
+  .arr-toolbar button { padding-inline:var(--sp-1); }
+  .arr-steps button, .arr-popover button { padding-inline:var(--sp-2); }
+  .arr-toolbar .arr-label { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); }
+}
+@container arrange (max-width:900px) {
+  .arr-position span { display:none; }
+  .arr-position input { width:5ch; padding:2px; appearance:textfield; }
+  .arr-position input::-webkit-inner-spin-button { appearance:none; }
+  .arr-steps button { padding-inline:var(--sp-1); }
+  .arr-toolbar .arr-group { padding-left:0; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .arr-toolbar button, .arr-head, .arr-head button { transition:background-color .13s ease,color .13s ease,opacity .13s ease; }
+  .arr-toolbar button:enabled:active, .arr-head button:active { transform:scale(.965); }
+  .arr-popover, .arr-properties { animation:arr-appear .15s ease-out; }
+}
+@keyframes arr-appear { from { opacity:0; transform:translateY(-4px); } }
 .arr-ctx-mask { position: fixed; inset: 0; z-index: var(--z-ctx); }
 .arr-ctx { position: fixed; min-width: 168px; padding: var(--sp-1); border: 1px solid color-mix(in srgb, var(--ornament) 32%, var(--hairline)); border-radius: var(--r-md); background-color: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: var(--glass-blur); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 2px; }
 .arr-ctx button { display: flex; align-items: center; gap: var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); text-align: left; cursor: pointer; }
 .arr-ctx button:hover { background: color-mix(in srgb, var(--accent-sapphire) 14%, var(--surface)); }
 .arr-ctx button.danger { color: var(--t-err); }
-/* Fit transport and clip tools to the space left by the sidebar and player. */
-@container arrange (max-width:1190px) {
-  .arr-toolbar, .arr-properties { gap:var(--sp-1); padding:var(--sp-1) var(--sp-2); scrollbar-width:thin; }
-  .arr-toolbar .btn, .arr-properties .btn, .arr-copy select, .arr-grid {
-    padding:2px var(--sp-2); font-size:var(--fs-sm); min-height:26px; height:26px;
-  }
-  .arr-steps { padding:2px; }
-  .arr-steps button { padding:3px var(--sp-2); font-size:var(--fs-sm); }
-  .arr-stat { display:none; }
-  .arr-copy, .arr-properties label { gap:var(--sp-1); }
-  .arr-properties { flex-wrap:nowrap; overflow:auto hidden; }
-  .arr-properties > * { flex:none; white-space:nowrap; }
-}
-@container arrange (max-width:850px) {
-  .arr-toolbar .btn, .arr-properties .btn, .arr-copy select, .arr-grid { padding-inline:var(--sp-1); }
-  .arr-toolbar { padding-inline:var(--sp-1); }
-  .arr-copy select { max-width:18ch; }
-}
 </style>
