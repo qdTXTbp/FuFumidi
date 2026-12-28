@@ -2,6 +2,7 @@
 // 从 v2.1.0 renderer/FuFumidi.html 抽取，行为保持一致。
 
 import { scoreMeasureMap } from './measure_map.js';
+import { percussionInstruments, percussionNote } from './percussion.js';
 
 function meterChange(bar) {
   if (!bar.index || !bar.change) return '';
@@ -324,6 +325,13 @@ function attachLyrics(notes, lyrics, tpb) {
 
 // 单轨 MusicXML（供 Verovio 渲染当前乐谱轨道）
 export function songToMusicXMLTrack(song, ti, noteMap = null, layout = null, options = {}) {
+  if (song.tracks[ti]?.isDrum) {
+    const score = buildFullScore({ ...song, tracks: [song.tracks[ti]] }, {
+      ...options, includeDrums: true, skipNoteMap: !noteMap,
+    });
+    if (noteMap) for (const [id, note] of score.noteMap) noteMap.set(id, { ...note, track: ti });
+    return score.xml;
+  }
   song = quantizeForNotation(song, options.tidy);
   const tr = song.tracks[ti];
   const mode = !tr.isDrum && layout?.staff?.length === tr.notes.length ? layout.mode : 'single';
@@ -519,10 +527,10 @@ export function buildFullScore(song, opts) {
   const sig = measures.at(0), bars = measures.count, barLen = sig.length;
   const parts = (song.tracks || [])
     .map((tr, i) => ({ tr, i }))
-    .filter((x) => x.tr && x.tr.notes && x.tr.notes.length && !x.tr.isDrum);
+    .filter((x) => x.tr && x.tr.notes && x.tr.notes.length && (o.includeDrums !== false || !x.tr.isDrum));
   // Stream the key histogram; repeated concat copies every preceding part.
   function* allNotes() {
-    for (const p of parts) yield* p.tr.notes;
+    for (const p of parts) if (!p.tr.isDrum) yield* p.tr.notes;
   }
   const kf = o.keyFifths != null ? { fifths:o.keyFifths } : scoreKey(song, allNotes());
   const lyrics = lyricRows(song);
@@ -537,7 +545,13 @@ export function buildFullScore(song, opts) {
   }
   parts.forEach((p, i) => {
     xml += '<score-part id="P' + (i + 1) + '"><part-name>' + escXml(p.tr.name || ('Part ' + (i + 1))) + '</part-name>';
-    if (!o.noMidi) xml += instrumentXml(p.tr, i);
+    if (!o.noMidi) {
+      if (p.tr.isDrum) {
+        const kit = percussionInstruments(p.tr.notes, i + 1);
+        p.drumIds = kit.ids;
+        xml += kit.xml;
+      } else xml += instrumentXml(p.tr, i);
+    }
     xml += '</score-part>\n';
   });
   if (parts.length > 1) xml += '<part-group type="stop" number="1"/>\n';
@@ -547,8 +561,8 @@ export function buildFullScore(song, opts) {
   parts.forEach((p, pi) => {
     const tr = p.tr;
     const notes = tr.notes;
-    attachLyrics(notes, lyrics.get(tr), tpb);
-    let curClef = (notes.reduce((s2, n) => s2 + n.midi, 0) / notes.length) < 55 ? 'F' : 'G';
+    if (!tr.isDrum) attachLyrics(notes, lyrics.get(tr), tpb);
+    let curClef = tr.isDrum ? 'percussion' : (notes.reduce((s2, n) => s2 + n.midi, 0) / notes.length) < 55 ? 'F' : 'G';
     const segmentsByBar = notationSegments(notes, measures, tpb);
     xml += '<part id="P' + (pi + 1) + '">\n';
     for (let b = 0; b < bars; b++) {
@@ -560,12 +574,12 @@ export function buildFullScore(song, opts) {
       const hasLow = inBar.some((s) => s.note.midi <= 40);
       let newClef = curClef;
       if (hasHigh && curClef === 'F') newClef = 'G';
-      else if (!hasHigh && mAvg < 50) newClef = 'F';
+      else if (!tr.isDrum && !hasHigh && mAvg < 50) newClef = 'F';
       else if (hasLow && curClef === 'G' && mAvg < 55) newClef = 'F';
       if (b === 0) {
-        const cl = curClef === 'F' ? 4 : 2;
-        xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + fifths + '</fifths>'
-          + (kf.mode ? '<mode>' + kf.mode + '</mode>' : '') + '</key>'
+        const cl = tr.isDrum ? 3 : curClef === 'F' ? 4 : 2;
+        xml += '<attributes><divisions>' + tpb + '</divisions>'
+          + (tr.isDrum ? '' : '<key><fifths>' + fifths + '</fifths>' + (kf.mode ? '<mode>' + kf.mode + '</mode>' : '') + '</key>')
           + '<time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time>'
           + '<clef><sign>' + curClef + '</sign><line>' + cl + '</line></clef></attributes>\n';
         if (pi === 0) {
@@ -599,12 +613,14 @@ export function buildFullScore(song, opts) {
           inner += tupletXml(seg, isChord);
           if (inner) notationXml = '<notations>' + inner + '</notations>';
         }
-        let xml = '<note xml:id="' + nid + '" id="' + nid + '">' + (isChord ? '<chord/>' : '') + '<pitch><step>' + p2.step + '</step>';
-        if (p2.alter !== 0) xml += '<alter>' + p2.alter + '</alter>';
-        xml += '<octave>' + p2.octave + '</octave></pitch><duration>' + dur + '</duration>' + tieXml
-          + '<voice>' + voice + '</voice>' + typeXml(dur, tpb, seg.triplet, seg.accidental)
-          + (seg.beams || '') + notationXml + (seg.first && seg.note.lyricXml || '') + '</note>\n';
-        return xml;
+        const drum = tr.isDrum ? percussionNote(seg.note.midi, p.drumIds) : null;
+        const position = drum ? drum.position : '<pitch><step>' + p2.step + '</step>'
+          + (p2.alter !== 0 ? '<alter>' + p2.alter + '</alter>' : '') + '<octave>' + p2.octave + '</octave></pitch>';
+        return '<note xml:id="' + nid + '" id="' + nid + '">' + (isChord ? '<chord/>' : '') + position
+          + '<duration>' + dur + '</duration>' + tieXml + (drum?.instrument || '')
+          + '<voice>' + voice + '</voice>' + typeXml(dur, tpb, seg.triplet, drum ? '' : seg.accidental)
+          + (drum?.head || '') + (seg.beams || '') + notationXml
+          + (!drum && seg.first && seg.note.lyricXml || '') + '</note>\n';
       }, 0, o.beams);
       if (b === bars - 1) xml += '<barline location="right"><bar-style>light-heavy</bar-style></barline>\n';
       xml += '</measure>\n';

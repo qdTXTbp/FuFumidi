@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, provide, inject } from 'vue';
+import { ref, computed, watch, provide, inject, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { WORKSPACE_TABS as tabs } from '../core/workspace_tabs.js';
 import Icon from '../components/Icon.vue';
@@ -42,8 +42,12 @@ function save() {
   if (studio.value?.active || arranging.value) return studio.value?.saveProject();
   return page.value?.saveMidi?.();
 }
-function showPanel(id) {
-  select('edit', id === 'arrange' ? 'arrange' : '');
+async function showPanel(id) {
+  await select('edit', id === 'arrange' ? 'arrange' : '');
+  if (id === 'roll') {
+    await nextTick();
+    if (bodyKey.value === 'edit') page.value?.showPiano?.();
+  }
 }
 function select(id, panel) {
   if (id === 'arrange') return showPanel('arrange');
@@ -52,7 +56,7 @@ function select(id, panel) {
   if (id === 'edit' && (panel === 'arrange' || (panel === undefined && arranging.value))) query.panel='arrange';
   else if (query.panel === 'lyrics' || query.panel === 'arrange') delete query.panel;
   if (id !== 'singer') delete query.singTab;
-  router.replace({ query, hash:route.hash });
+  return router.replace({ query, hash:route.hash });
 }
 provide('switchWorkspace', select);
 watch([() => route.path, () => route.query.tab, () => route.query.panel], ([path,v,mode]) => {
@@ -95,7 +99,7 @@ function closeProject(e) {
       </div>
       <WorkModeControls :editor="tab==='edit'" />
     </header>
-    <StudioBar ref="studio" :vocal-editor="tab === 'singer' ? page?.vocalEditor : null" :vocal-tab="tab === 'singer' || tab === 'cover' || tab === 'dialogue'" @add-midi="addMidiTrack" />
+    <StudioBar ref="studio" :midi-editor="tab === 'edit' && !arranging" :vocal-editor="tab === 'singer' ? page?.vocalEditor : null" :vocal-tab="tab === 'singer' || tab === 'cover' || tab === 'dialogue'" @add-midi="addMidiTrack" />
     <KeepAlive :max="tabs.length+1"><component ref="page" :is="cur" :key="bodyKey" /></KeepAlive>
   </div>
 </template>

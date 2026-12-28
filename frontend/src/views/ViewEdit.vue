@@ -2,6 +2,8 @@
 import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 import { themeColor, trackColorOf, TRACK_COLOR_PRESETS } from '../core/palette.js';
 import { GM_INSTRUMENTS, gmDisplayName } from '../core/gmInstruments.js';
+import { DRUM_NAMES } from '../core/percussion.js';
+import { drumGrid, firstDrumOnset, isDrumTrack, drumHit } from '../core/drum_grid.js';
 // 编辑视图：钢琴卷帘工作台（单行工具栏、可选检查器、轨道和缩略图）
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -1081,11 +1083,25 @@ function clearLoopSel() {
 }
 
 // 鼓组网格视图（原独立弹窗 → 收编为编辑器内的第二视图）
-const drumTrack = ref(0);
+const drumTrack = ref(-1);
 const drumCv = ref(null);
-const DRUM_PITCHES = [35,36,38,40,41,43,45,47,48,50,51,53,55,57,59,60,61,63,65,66,67,69,71,72,73,75,76,77,79,81];
-const DRUM_NAMES = {35:'Acoustic Bass Drum',36:'Bass Drum 1',38:'Acoustic Snare',40:'Electric Snare',41:'Floor Tom 2',43:'Floor Tom 1',45:'Low Tom',47:'Low-Mid Tom',48:'Hi-Mid Tom',50:'High Tom',51:'Ride Cymbal 1',53:'Ride Bell',55:'Splash Cymbal',57:'Crash Cymbal 2',59:'Ride Cymbal 2',60:'Hi Bongo',61:'Low Bongo',63:'High Conga',65:'Low Conga',66:'High Timbale',67:'Low Timbale',69:'Cowbell',71:'High Agogo',72:'Low Agogo',73:'Maracas',75:'Claves',76:'Hi Wood Block',77:'Low Wood Block',79:'Open Cuica',81:'Open Hi-Hat'};
-const drumTracks = computed(() => song.value ? song.value.tracks.map((t, i) => ({ i, t })) : []);
+const drumPage = ref(0);
+const drumDivision = ref(8);
+const drumRevision = ref(0);
+const DRUM_PITCHES = Object.keys(DRUM_NAMES).map(Number);
+const drumTracks = computed(() => {
+  // The MIDI editor owns raw track arrays, including during undo and redo.
+  void drumRevision.value;
+  return (song.value?.tracks || []).map((t, i) => ({ i, t })).filter(x => isDrumTrack(x.t));
+});
+const drumLayout = computed(() => {
+  void drumRevision.value;
+  return drumGrid(song.value, drumPage.value, drumDivision.value);
+});
+watch(song, () => { drumPage.value = 0; drumTrack.value = -1; });
+watch(drumTracks, tracks => {
+  if (!tracks.some(x => x.i === drumTrack.value)) drumTrack.value = tracks[0]?.i ?? -1;
+}, { immediate:true });
 /* 鼓组命名（M4，借 REAPER 的 note name map）：GM 名字只是默认值，
    用户自己的鼓机/音源映射经常不一样（36 是 Kick 还是别的），所以允许逐音改名并持久化。 */
 const DRUM_NAME_KEY = 'fufumidi_drum_names';
@@ -1163,77 +1179,70 @@ function pickClef(c) {
 }
 function openDrumEditor() {
   if (!song.value) { toast(t('请先载入 MIDI'), 'warn'); return; }
-  const drums = drumTracks.value.filter(x => x.t.isDrum || x.t.ch === 9);
-  const list = drums.length ? drums : drumTracks.value;
-  drumTrack.value = list.length ? list[0].i : 0;
+  if (drumTracks.value.some(x => x.i === trackIndex.value)) drumTrack.value = trackIndex.value;
   viewMode.value = 'drum';
   nextTick(drawDrum);
 }
 function drawDrum() {
-  const cv = drumCv.value, s = song.value;
-  if (!cv || !s) return;
-  const dpr = window.devicePixelRatio || 1;
-  const w = cv.clientWidth || 700, h = cv.clientHeight || 420;
-  if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) { cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr); }
+  const cv = drumCv.value, tr = song.value?.tracks[drumTrack.value];
+  if (!cv || !isDrumTrack(tr) || !cv.clientWidth || !cv.clientHeight) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) {
+    cv.width = Math.floor(w * dpr); cv.height = Math.floor(h * dpr);
+  }
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, w, h);
-  g.fillStyle = cssVar('--canvas', '#ffffff'); g.fillRect(0, 0, w, h);
-  const rows = DRUM_PITCHES.length;
-  const tr = s.tracks[drumTrack.value]; if (!tr) return;
-  const tpb = s.tpb || 480, bars = Math.min(8, s.bars || 4), beats = bars * 4;
-  const rowH = h / rows, colW = w / beats;
+  g.clearRect(0,0,w,h);
+  const { cells } = drumLayout.value;
+  const rowH = h / DRUM_PITCHES.length, colW = w / cells.length;
   const hair = cssVar('--hairline', 'rgba(10,10,10,0.07)');
   const border2 = cssVar('--border-strong', 'rgba(10,10,10,0.16)');
-  const slate = cssVar('--steel', 'rgba(10,10,10,0.5)');
-  for (let i = 0; i < rows; i++) {
+  g.fillStyle = cssVar('--row-alt', 'rgba(10,10,10,0.03)');
+  for (let i = 0; i < DRUM_PITCHES.length; i++) {
     const y = i * rowH;
-    if (i % 2) { g.fillStyle = cssVar('--row-alt', 'rgba(10,10,10,0.03)'); g.fillRect(0, y, w, rowH); }
+    if (i % 2) g.fillRect(0, y, w, rowH);
     g.strokeStyle = hair; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
-    g.fillStyle = slate; g.font = '9px "FuFumidi Mochi", monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
-    g.fillText(String(drumName(DRUM_PITCHES[i])).slice(0, 14), 4, y + rowH / 2);
   }
-  for (let b = 0; b < beats; b++) {
-    const x = b * colW;
-    g.strokeStyle = b % 4 === 0 ? border2 : hair;
+  const fill = cssVar('--note-fill', '#8b83f0');
+  let index = firstDrumOnset(tr.notes, cells[0].start);
+  cells.forEach((cell, col) => {
+    const x = col * colW;
+    g.strokeStyle = cell.downbeat ? border2 : hair;
     g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke();
-  }
-  g.fillStyle = cssVar('--note-fill', '#8b83f0');
-  // 只画可见的 8 小节：notes 按 start 升序，二分定位右界后截断遍历
-  // （大 MIDI 单轨 9 万+ 音符时，全量遍历 + indexOf 会直接卡死主线程）
-  const maxTick = beats * tpb;
-  let end = tr.notes.length, lo = 0, hi = end;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (tr.notes[m].start < maxTick) lo = m + 1; else hi = m; }
-  for (let i = 0; i < lo; i++) {
-    const n = tr.notes[i];
-    const ri = DRUM_PITCHES.indexOf(n.midi); if (ri < 0) continue;
-    const x = n.start / (tpb * 4) * colW;
-    g.fillRect(x + 1, ri * rowH + 2, Math.max(4, (n.end - n.start) / (tpb * 4) * colW - 2), rowH - 4);
-  }
+    g.fillStyle = fill;
+    while (index < tr.notes.length && tr.notes[index].start < cell.end) {
+      const n = tr.notes[index++];
+      const row = DRUM_PITCHES.indexOf(n.midi);
+      if (row < 0) continue;
+      // Center the hit inside its actual cell; do not quantize imported notes.
+      const ratio = (n.start - cell.start) / (cell.end - cell.start);
+      const width = Math.max(2, Math.min(colW - 4, Math.max(8, (n.end - n.start) * colW / (cell.end - cell.start))));
+      const px = Math.max(1, Math.min(colW - width - 1, 2 + ratio * colW));
+      g.beginPath(); g.roundRect(x + px, row * rowH + 4, width, rowH - 8, 3); g.fill();
+    }
+  });
 }
 function drumClick(e) {
-  const cv = drumCv.value, s = song.value;
-  if (!cv || !s) return;
+  const cv = drumCv.value, tr = song.value?.tracks[drumTrack.value];
+  if (!cv || !isDrumTrack(tr)) return;
   const rect = cv.getBoundingClientRect();
-  const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  const rows = DRUM_PITCHES.length;
-  const tr = s.tracks[drumTrack.value]; if (!tr) return;
-  const tpb = s.tpb || 480, bars = Math.min(8, s.bars || 4), beats = bars * 4;
-  const rowH = rect.height / rows, colW = rect.width / beats;
-  const ri = Math.floor(y / rowH), bi = Math.floor(x / colW);
-  if (ri < 0 || ri >= rows || bi < 0 || bi >= beats) return;
-  const midi = DRUM_PITCHES[ri], tick = Math.round(bi * tpb);
-  const hit = tr.notes.find(n => n.midi === midi && Math.abs(n.start - tick) < tpb / 8);
+  const { cells } = drumLayout.value;
+  const cell = cells[Math.floor((e.clientX - rect.left) * cells.length / rect.width)];
+  const midi = DRUM_PITCHES[Math.floor((e.clientY - rect.top) * DRUM_PITCHES.length / rect.height)];
+  if (!cell || midi == null) return;
+  const hit = drumHit(tr, midi, cell);
   editor.value?.pushStateForTrack(drumTrack.value, hit ? '删除音符' : '添加音符');
-  if (hit) { const i = tr.notes.indexOf(hit); if (i >= 0) tr.notes.splice(i, 1); }
-  else tr.notes.push({ start: tick, end: tick + Math.round(tpb / 2), midi, vel: 100 });
-  tr.notes.sort((a, b) => a.start - b.start);
+  if (hit) tr.notes.splice(tr.notes.indexOf(hit), 1);
+  else tr.notes.splice(firstDrumOnset(tr.notes, cell.start), 0, {
+    start:cell.start, end:cell.start + Math.max(1, Math.round((cell.end-cell.start)/2)), midi, vel:100,
+  });
   editor.value?.notifyExternalEdit();
   drawDrum();
 }
 function drumClear() {
   const s = song.value; if (!s) return;
-  const tr = s.tracks[drumTrack.value]; if (!tr) return;
+  const tr = s.tracks[drumTrack.value]; if (!isDrumTrack(tr)) return;
   const hits = tr.notes.filter(n => DRUM_PITCHES.includes(n.midi));
   if (hits.length) {
     editor.value?.pushStateForTrack(drumTrack.value, '删除音符');
@@ -1243,7 +1252,10 @@ function drumClear() {
     toast(t('已清除 ') + hits.length + t(' 个鼓点'), 'ok');
   }
 }
-watch(drumTrack, () => nextTick(drawDrum));
+watch([drumTrack, drumLayout], () => nextTick(drawDrum));
+watch([viewMode, drumTrack], ([mode, index]) => {
+  if (mode === 'drum' && isDrumTrack(song.value?.tracks[index])) trackIndex.value = index;
+});
 
 /* ============ 高级编辑功能（对齐原仓库） ============ */
 /* P0-1 调内编辑：音阶配置（本地持久化）+ 关闭/高亮/约束三态 */
@@ -2092,6 +2104,7 @@ function addMidiTrack(drum = false) {
   c.pushStateForTrack(-1,t('新增 MIDI 轨'));
   s.tracks.push(tr);
   trackIndex.value = tr.index;
+  if (drum) drumTrack.value = tr.index;
   clearEditTracks();
   c.selectNone();
   c.notifyExternalEdit();
@@ -2543,6 +2556,7 @@ function scheduleDraw() {
 function onModified() {
   const s = song.value;
   if (s?.studioId) { s.studioRev++; syncVocalClock(singer,s); }
+  drumRevision.value++;
   miniRev++; refreshSel(); scheduleDraw();
 }
 
@@ -2682,7 +2696,12 @@ onBeforeUnmount(() => {
   for (const off of cmdOffs) { try { off(); } catch (e) {} }
   cmdOffs = [];
 });
-defineExpose({ saveMidi });
+function showPiano() {
+  if (!song.value) return;
+  if (lyricsExpanded.value) lyricsMode.value = 'lane';
+  if (viewMode.value !== 'piano') setEditorView('piano');
+}
+defineExpose({ saveMidi, showPiano });
 </script>
 
 <template>
@@ -2726,28 +2745,30 @@ defineExpose({ saveMidi });
                 :title="t('菜单')" :aria-label="t('菜单')" @click="menuOpen = !menuOpen; advOpen = false">
           <Icon name="list" :size="16" /><span class="et-caption">{{ t('菜单') }}</span>
         </button>
-        <div class="et-track" :title="curTrackInfo?.name || t('轨道')">
-          <button class="et-track-info" :title="t('当前轨道') + ' · ' + t('检查器')"
-                  :aria-pressed="inspOpen && inspTab === 'track'" @click="openInspectorTab('track')">
-            <span :style="{ background: currentTrackColor }"></span>
-          </button>
-          <select v-model.number="trackIndex" :aria-label="t('当前轨道')">
-            <option v-for="{ tr, i } in visibleTracks" :key="i" :value="i">{{ i + 1 }} · {{ tr.name || t('轨道') }}</option>
-          </select>
-        </div>
-        <div class="et-group et-draw">
-          <button v-for="item in EDIT_TOOLS" :key="item.id" class="et-btn" :class="{ active: tool === item.id }"
-                  :title="t(item.hint)" :aria-label="t(item.name)" :aria-pressed="tool === item.id" @click="tool = item.id">
-            <Icon :name="item.icon" :size="15" /><span class="et-label-main">{{ t(item.name) }}</span>
-          </button>
-        </div>
-        <label v-if="!frameSnapOn" class="et-snap" :title="t('吸附') + ' · ' + snapLabel">
-          <span class="et-caption">{{ t('吸附') }}</span>
-          <select v-model.number="snapRatio" :aria-label="t('吸附')">
-            <option v-for="s in SNAPS" :key="s[0]" :value="s[0]">{{ s[1] }}</option>
-          </select>
-        </label>
-        <button v-else class="et-btn active" :title="t('帧吸附')" @click="openInspectorTab('view')">{{ videoFps }} fps</button>
+        <template v-if="viewMode !== 'drum'">
+          <div class="et-track" :title="curTrackInfo?.name || t('轨道')">
+            <button class="et-track-info" :title="t('当前轨道') + ' · ' + t('检查器')"
+                    :aria-pressed="inspOpen && inspTab === 'track'" @click="openInspectorTab('track')">
+              <span :style="{ background: currentTrackColor }"></span>
+            </button>
+            <select v-model.number="trackIndex" :aria-label="t('当前轨道')">
+              <option v-for="{ tr, i } in visibleTracks" :key="i" :value="i">{{ i + 1 }} · {{ tr.name || t('轨道') }}</option>
+            </select>
+          </div>
+          <div class="et-group et-draw">
+            <button v-for="item in EDIT_TOOLS" :key="item.id" class="et-btn" :class="{ active: tool === item.id }"
+                    :title="t(item.hint)" :aria-label="t(item.name)" :aria-pressed="tool === item.id" @click="tool = item.id">
+              <Icon :name="item.icon" :size="15" /><span class="et-label-main">{{ t(item.name) }}</span>
+            </button>
+          </div>
+          <label v-if="!frameSnapOn" class="et-snap" :title="t('吸附') + ' · ' + snapLabel">
+            <span class="et-caption">{{ t('吸附') }}</span>
+            <select v-model.number="snapRatio" :aria-label="t('吸附')">
+              <option v-for="s in SNAPS" :key="s[0]" :value="s[0]">{{ s[1] }}</option>
+            </select>
+          </label>
+          <button v-else class="et-btn active" :title="t('帧吸附')" @click="openInspectorTab('view')">{{ videoFps }} fps</button>
+        </template>
         <div class="et-group">
           <button class="et-btn" :title="t('撤销 Ctrl+Z')" :aria-label="t('撤销')" @click="undo"><Icon name="undo" :size="15" /></button>
           <button class="et-btn" :title="t('重做 Ctrl+Y')" :aria-label="t('重做')" @click="redo"><Icon name="redo" :size="15" /></button>
@@ -3223,16 +3244,37 @@ defineExpose({ saveMidi });
 
       <!-- 鼓组网格（打击乐专用视图） -->
       <div v-show="viewMode === 'drum'" class="ed-wrap-rel ed-drum" :class="{ 'ed-flash': viewFlash }">
-        <div class="ed-drum-bar">
-          <select class="select-input" v-model="drumTrack">
-            <option v-for="d in drumTracks" :key="d.i" :value="d.i">{{ d.t.name }}{{ t('（') }}{{ d.t.notes.length }}{{ t('）') }}</option>
+        <div v-if="drumTracks.length" class="ed-drum-bar">
+          <select class="select-input" v-model="drumTrack" :aria-label="t('鼓组轨')">
+            <option v-for="d in drumTracks" :key="d.i" :value="d.i">{{ d.t.name || t('鼓组轨') }} · {{ d.t.notes.length }}</option>
           </select>
-          <span class="et-label">{{ t('点击格子添加 / 删除鼓点') }}</span>
+          <button class="ib" :disabled="!drumLayout.current" :aria-label="t('上一页')" @click="drumPage = drumLayout.current - 1"><Icon name="prev" :size="14"/></button>
+          <span class="et-label">{{ drumLayout.current + 1 }} / {{ drumLayout.pages }}</span>
+          <button class="ib" :disabled="drumLayout.current + 1 >= drumLayout.pages" :aria-label="t('下一页')" @click="drumPage = drumLayout.current + 1"><Icon name="next" :size="14"/></button>
+          <select class="select-input drum-snap" v-model.number="drumDivision" :aria-label="t('量化网格')">
+            <option v-for="d in [4,8,16,32]" :key="d" :value="d">1/{{ d }}</option>
+          </select>
           <button class="btn sm" :title="t('逐音改名：GM 名字只是默认值，鼓机映射不一样时改这里（本地保存）')" @click="openDrumNames">
             <Icon name="edit" :size="12" />{{ t('鼓组命名') }}</button>
           <button class="btn sm danger" style="margin-left:auto" @click="drumClear">{{ t('清除当前轨道鼓点') }}</button>
         </div>
-        <canvas ref="drumCv" class="drum-canvas" @click="drumClick"></canvas>
+        <div v-if="drumTracks.length" class="drum-scroll">
+          <div class="drum-grid" :style="{ minWidth:(148 + Math.min(3600, drumLayout.cells.length * 16)) + 'px' }">
+            <div class="drum-corner">{{ t('鼓组') }}</div>
+            <div class="drum-bars">
+              <span v-for="bar in drumLayout.bars" :key="bar.index" :style="{flex:bar.columns}">
+                {{ bar.index + 1 }} <small>{{ bar.meter }}</small>
+              </span>
+            </div>
+            <div class="drum-keys">
+              <div v-for="key in DRUM_PITCHES" :key="key" :title="drumName(key)"><small>{{ key }}</small>{{ drumName(key) }}</div>
+            </div>
+            <canvas ref="drumCv" class="drum-canvas" :title="t('点击格子添加 / 删除鼓点')" @click="drumClick"></canvas>
+          </div>
+        </div>
+        <div v-else class="drum-empty">
+          <button class="btn primary" @click="addMidiTrack(true)"><Icon name="plus" :size="14"/>{{ t('鼓组轨') }}</button>
+        </div>
       </div>
 
         </section>
@@ -3827,9 +3869,22 @@ defineExpose({ saveMidi });
 .st-grow { flex: 1; }
 .st-tip { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ed-drum { display: flex; flex-direction: column; gap: var(--sp-2); }
-.ed-drum-bar { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
-.ed-drum-bar .select-input { min-width: 170px; }
-.ed-drum .drum-canvas { flex: 1; min-height: 0; width: 100%; display: block; background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md); cursor: crosshair; }
+.ed-drum-bar { display: flex; align-items: center; gap: var(--sp-2); flex: none; flex-wrap:wrap; }
+.ed-drum-bar .select-input { min-width: 125px; max-width: 220px; }
+.ed-drum-bar .drum-snap { min-width: 74px; }
+.drum-scroll { flex:1; min-height:0; overflow:auto; border:1px solid var(--hairline); border-radius:var(--r-md); }
+.drum-grid { display:grid; grid-template-columns:148px minmax(0,1fr); grid-template-rows:26px auto; background:var(--canvas); }
+.drum-corner, .drum-bars, .drum-keys { background:var(--canvas); position:sticky; z-index:1; }
+.drum-bars, .drum-corner { top:0; display:flex; align-items:center; font-size:var(--fs-sm); border-bottom:1px solid var(--border); }
+.drum-corner { left:0; z-index:3; padding-left:var(--sp-3); }
+.drum-bars { z-index:2; }
+.drum-bars span { min-width:0; overflow:hidden; white-space:nowrap; text-indent:var(--sp-2); box-shadow:inset 1px 0 var(--hairline); }
+.drum-grid small { color:var(--steel); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
+.drum-keys { left:0; min-width:0; border-right:1px solid var(--border); }
+.drum-keys div { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; height:24px; line-height:24px; box-shadow:inset 0 -1px var(--hairline); font-size:var(--fs-sm); }
+.drum-keys small { display:inline-block; width:30px; text-align:center; }
+.drum-grid .drum-canvas { width:100%; min-width:0; min-height:0; height:100%; display:block; cursor:crosshair; touch-action:pan-x pan-y; }
+.drum-empty { flex:1; display:grid; place-items:center; }
 .et-group { display: flex; align-items: center; gap: var(--sp-1); }
 /* 统一 26px 基准高度：原先分段控件（padding 2px + 26px 按钮 = 30px）比同排按钮高 2px，
    是「功能栏错位」的直接原因 */
@@ -3865,7 +3920,7 @@ defineExpose({ saveMidi });
 .ed-list-table th { position: sticky; top: 0; background: var(--surface); text-align: left; padding: 6px 8px; font-weight: 600; color: var(--slate); border-bottom: 1px solid var(--hairline); font-size: var(--fs-xs); }
 .ed-list-table td { padding: 3px 6px; border-bottom: 1px solid var(--hairline-soft); color: var(--ink); }
 .ed-list-table td .num-input { width: 70px; }
-.drum-canvas { width: 100%; display: block; background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md); cursor: crosshair; touch-action: none; }
+
 /* 「更多」高级工具面板：悬浮分栏卡片（贴在工具栏正下方）。
    历史问题有两个：
      ① 原先是「在文档流里」的块，展开就把钢琴卷帘压矮（卷帘过小）；

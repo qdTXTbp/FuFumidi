@@ -43,7 +43,7 @@ export function uniqueName(used, desired) {
 
 /**
  * 一首曲目 → 待写盘的文件列表。
- * mode='score'：整份总谱一份；mode='parts'：每个有音符的非鼓轨一份分谱。
+ * mode='score'：整份总谱一份；mode='parts'：每个有音符的轨道一份分谱，包含鼓轨。
  * 一首歌一条可导出轨都没有时退回总谱，避免静默产出 0 个文件。
  * @returns {{file:string, xml:string}[]}
  */
@@ -62,7 +62,7 @@ export function jobsForSong(item, song, mode, used, template = '{song}', index =
   if (mode !== 'parts') return full();
   const jobs = [];
   (song.tracks || []).forEach((tr, ti) => {
-    if (!tr || !tr.notes || !tr.notes.length || tr.isDrum) return;
+    if (!tr?.notes?.length) return;
     const part = safeFileBase(tr.name || ('Part ' + (ti + 1)), 'Part');
     jobs.push({
       file: uniqueName(used, title + ' - ' + part + '.musicxml'),

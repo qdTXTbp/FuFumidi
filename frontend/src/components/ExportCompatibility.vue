@@ -5,7 +5,7 @@ import { t } from '../core/i18n.js';
 const props = defineProps({ song: Object, format: String });
 const rows = computed(() => [
   ['midi', 'MIDI', t('保留音符、变速、拍号、控制器和歌词。设备专用消息可能丢失。')],
-  ['score', 'MusicXML', t('写入变速、拍号与起始音色，歌词按音符匹配。总谱省略鼓轨与标记。')],
+  ['score', 'MusicXML', t('保留变速、拍号、起始音色和鼓轨。歌词匹配音符，总谱省略标记。')],
   ['stems', t('音频分轨'), t('仅导出有音符的轨道，音色渲染为音频，无法编辑原始音符。')],
   ['video', t('视频成片'), t('画面与配乐合成，字幕无法作为独立歌词轨编辑。')],
   ['daw', 'DAWproject', t('保留音符、初始速度、初始拍号和标记。目标软件导入效果待验证。')],
@@ -18,7 +18,6 @@ const omitted = computed(() => {
   if (props.format === 'daw' && s.tempoMap?.length > 1) items.push(t('后续变速'));
   if (props.format === 'daw' && s.sigMap?.length > 1) items.push(t('后续拍号'));
   if (tracks.some(tr => tr.ccs?.length || tr.events?.some(e => e.type === 'bend'))) items.push(t('控制器与弯音'));
-  if (['score', 'parts'].includes(props.format) && tracks.some(tr => tr.isDrum && tr.notes?.length)) items.push(t('鼓轨音符'));
   if (props.format === 'daw' && tracks.some(tr => tr.events?.some(e => e.type === 'lyric' && e.text))) items.push(t('歌词事件'));
   if (props.format === 'score' && tracks.some(tr => tr.events?.some(e => (e.type === 'marker' || e.type === 'text') && e.text))) items.push(t('标记'));
   if (props.format === 'daw') {

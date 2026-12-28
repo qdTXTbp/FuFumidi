@@ -34,7 +34,7 @@ const modeLabel = computed(() => ({ staff: t('五线谱'), score: t('总谱'), j
 // 总谱模式与单轨五线谱共用同一个 Verovio 容器与刻版流程，差别只在喂哪份 MusicXML：
 //   staff → songToMusicXMLTrack(当前轨)；score → buildFullScore(全曲所有声部，带谱表括号)
 const isStaffLike = computed(() => mode.value === 'staff' || mode.value === 'score');
-const fullScoreParts = computed(() => tracks.value.filter((x) => !x.tr.isDrum).length);
+const fullScoreParts = computed(() => tracks.value.length);
 /** 工具栏右侧状态：总谱模式报「声部数 / 小节数 / 拍号」，单轨模式报「轨名 / 拍号 / 调号 / 音符数」。 */
 const defStatus = computed(() => {
   const s = song.value;
@@ -224,7 +224,7 @@ const tracks = computed(() => allTracks.value
   .filter(x => x.notes && x.notes.length));
 
 const trackSel = computed({
-  get: () => mode.value === 'score' && singlePart.value ? tracks.value.findIndex(t => !t.tr.isDrum)
+  get: () => mode.value === 'score' && singlePart.value ? 0
     : clamp(track.value, 0, Math.max(0, tracks.value.length - 1)),
   set: v => { track.value = parseInt(v, 10) || 0; },
 });
