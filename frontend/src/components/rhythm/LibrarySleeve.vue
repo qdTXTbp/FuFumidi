@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { paintSleeve } from '../../core/rhythm/library-art.js';
+import { paintSleeve, sleeveColors } from '../../core/rhythm/library-art.js';
 
 const props = defineProps({
   scene:{type:String,required:true}, identity:{type:String,default:''}, wide:Boolean, small:Boolean
@@ -25,6 +25,7 @@ function schedule() {
   if (visible) frame = requestAnimationFrame(draw);
 }
 onMounted(()=>{
+  if (props.wide) { visible = true; draw(); }
   visibility = new IntersectionObserver(([e])=>{
     visible = e.isIntersecting;
     if (visible) draw();
@@ -39,7 +40,7 @@ onBeforeUnmount(()=>{
 watch(()=>[props.scene,props.identity,props.small,props.wide],schedule);
 </script>
 <template>
-  <canvas ref="el" class="lv-art" width="8" height="8" aria-hidden="true"/>
+  <canvas ref="el" class="lv-art" :style="{backgroundColor:sleeveColors(scene)[0]}" width="8" height="8" aria-hidden="true"/>
 </template>
 <style scoped>
 .lv-art{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;}

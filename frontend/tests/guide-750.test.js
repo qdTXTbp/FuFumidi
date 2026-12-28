@@ -23,6 +23,13 @@ test('studio labs preserve all original lesson IDs and resume without changing p
   }
 });
 
+test('arrangement lesson and sampler lab both open the editor timeline', () => {
+  const lesson = lessons.find(item => item.id === 'arrange');
+  assert.equal(lesson.where, '工作台 → 编辑 → 编排');
+  assert.equal(lesson.route, 'views?tab=edit&panel=arrange');
+  assert.equal(studioLabs.arrange.route, lesson.route);
+});
+
 test('lesson hints follow remapped and cleared shortcuts', () => {
   const text = lessons[0].steps[2];
   const remapped = explainShortcut(text, { guide: 'F4', tabReopen: 'Ctrl+I' });

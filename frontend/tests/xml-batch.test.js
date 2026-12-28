@@ -41,21 +41,24 @@ test('jobsForSong：总谱模式每首一份，XML 结构合法', () => {
   assert.match(jobs[0].xml, /<part-name>Piano<\/part-name>/);
 });
 
-test('jobsForSong：分谱模式跳过鼓轨，轨名进文件名且非法字符被洗掉', () => {
+test('jobsForSong：分谱模式保留鼓轨，轨名进文件名且非法字符被洗掉', () => {
   const song = fakeSong();
   song.tracks[0].name = 'Lead/Voice';
   const jobs = jobsForSong({ name: 'demo' }, song, 'parts', new Set());
-  assert.equal(jobs.length, 1);
+  assert.equal(jobs.length, 2);
   assert.equal(jobs[0].file, 'demo - Lead_Voice.musicxml');
+  assert.equal(jobs[1].file, 'demo - Drums.musicxml');
+  assert.match(jobs[1].xml, /<unpitched>/);
   assert.match(jobs[0].xml, /<score-partwise/);
 });
 
-test('jobsForSong：没有可导出轨时退回总谱，不静默产出 0 个文件', () => {
+test('jobsForSong：纯鼓轨也能生成可回读的分谱', () => {
   const song = fakeSong();
   song.tracks = [{ name: 'Drums', isDrum: true, notes: [{ start: 0, end: 480, midi: 36 }], events: [] }];
   const jobs = jobsForSong({ name: 'only-drums' }, song, 'parts', new Set());
   assert.equal(jobs.length, 1);
-  assert.equal(jobs[0].file, 'only-drums.musicxml');
+  assert.equal(jobs[0].file, 'only-drums - Drums.musicxml');
+  assert.match(jobs[0].xml, /<midi-unpitched>37<\/midi-unpitched>/);
 });
 
 test('整批共享 used：两首同名曲不会互相覆盖', () => {

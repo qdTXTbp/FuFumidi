@@ -11,10 +11,12 @@ import { normalPreferences } from '../../core/rhythm/difficulty.js';
 import { settings, adapt, chartHash, chartIssues, blankChart, density } from '../../core/rhythm/chart.js';
 import { companionTrack } from '../../core/rhythm/performance.js';
 import { PARTNER_KEYS } from '../../core/rhythm/ensemble.js';
-import { cleanTheme, preset, publicBackground, recommendedTheme } from '../../core/rhythm/theme.js';
+import { cleanTheme, preset, publicBackground, performanceBackground, recommendedTheme } from '../../core/rhythm/theme.js';
 import { performanceOptions } from '../../core/rhythm/performance-options.js';
 import { feel } from '../../core/rhythm/feel.js';
 import { MusicClock } from '../../core/rhythm/audio.js';
+import { keyPreview } from '../../core/rhythm/key-preview.js';
+import { sfxConfig } from '../../core/sfx.js';
 import { Session } from '../../core/rhythm/session.js';
 import { matchReplay, loadMedia, findLocalMidi } from '../../core/rhythm/match.js';
 import { errorText } from '../../core/rhythm/labels.js';
@@ -36,7 +38,7 @@ export function useRhythm(){
   const o=reactive(settings({lanes:6,volume:1,reduceMotion:matchMedia('(prefers-reduced-motion: reduce)').matches}));
   const r=shallowReactive({
     tab:'library',libraryReset:0,settingsPage:'',active:true,ready:false,loading:false,preparing:false,error:'',progress:0,paused:false,
-    publishForm:null,communityRows:[],communityMusic:'',communityFocus:'',themeIncoming:null,personalSfx:null,tapSfx:null,
+    publishForm:null,pendingLevels:null,communityRows:[],communityMusic:'',communityFocus:'',themeIncoming:null,personalSfx:null,tapSfx:null,
     wallet:readWallet(),
     hasTheme:id=>ownsTheme(r.wallet,id),
     rewardFor:key=>rewardFor(r.wallet,key),
@@ -57,6 +59,18 @@ export function useRhythm(){
     previewRecord:null,pending:null,offsetKey:'',conflict:0
   });
   const writes=new Map();
+  // Call only for explicit gestures on controls marked data-no-sfx. Loading
+  // the last song on launch, rebuilding a chart and browsing silently must
+  // never sound like a selection. A device error cannot block navigation.
+  const cues=keyPreview(r);
+  function playCue(kind='select',volume=o.volume){
+    if(!r.active||!r.ready||r.run||document.hidden)return;
+    const ui=sfxConfig.categories.ui;
+    const gain=sfxConfig.enabled&&ui.enabled?sfxConfig.master*ui.volume:0;
+    void cues.play(0,kind,volume*gain);
+  }
+  watch(()=>[o.volume,r.feel.fxEnabled,r.feel.key,r.feel.hit,r.feel.wrong,r.output,
+    sfxConfig.enabled,sfxConfig.master,sfxConfig.categories.ui.enabled,sfxConfig.categories.ui.volume],cues.stop);
   let opening=0,epoch=0,chartEpoch=0,read=null,configuring=false,saving,playingBefore='',player,listenFrame,listenId=0;
   const worker=new ScoreAnalysis(n=>{r.progress=n;});
   const fail=e=>{if(e?.message!=='canceled')r.error=errorText(e);};
@@ -98,6 +112,7 @@ export function useRhythm(){
     playingBefore='';
   }
   function setTab(tab){
+    if(tab!=='community')r.pendingLevels=null;
     stopListening();r.tab=tab;r.error='';
   }
   function setMode(mode){
@@ -167,7 +182,7 @@ export function useRhythm(){
       fail(e);
     }}finally{if(id===chartEpoch)r.preparing=false;}
   }
-  async function lookFor(key,song=r.music?.key===key?r.official:null){
+  async function lookFor(key,song=r.music?.key===key?r.official:null,assets=r.music?.key===key?r.assets:[]){
     // Never replace a pinned song theme, the next-run choice or its scenery.
     // A recommendation is scoped to the current song and is never persisted.
     const local=key?(r.oneLook?.key===key?r.oneLook:await get('profile','look:'+key)):null;
@@ -176,7 +191,7 @@ export function useRhythm(){
     const suggested=recommend?recommendedTheme(song.i):null;
     const fallback=entry?.theme&&r.hasTheme(entry.theme.source)?cleanTheme(entry.theme):preset();
     const theme=suggested&&r.hasTheme(suggested.source)?suggested:fallback;
-    return {theme,background:publicBackground(entry?.background),blob:entry?.blob||null};
+    return {theme,background:performanceBackground(entry?.background,assets),blob:entry?.blob||null};
   }
   async function applyLook(theme,background,blob,scope){
     if(!r.music&&scope!=='global')return;
@@ -226,7 +241,7 @@ export function useRhythm(){
       }
       if(id!==epoch)return;
       if(r.oneLook?.key!==music.key)r.oneLook=null;
-      const look=await lookFor(music.key,meta.official||null).catch(()=>({theme:preset(),background:publicBackground()}));
+      const look=await lookFor(music.key,meta.official||null,meta.assets).catch(()=>({theme:preset(),background:performanceBackground(null,meta.assets)}));
       if(id!==epoch)return;
       r.look=look;
       if(r.selectedDraft?.chart.musicKey!==music.key)r.selectedDraft=null;
@@ -318,13 +333,13 @@ export function useRhythm(){
       const data=await get('profile','communityFile:'+r.personalSfx.hash);
       if(data)media.push({data,info:{role:'sample',hash:r.personalSfx.hash,mime:r.personalSfx.mime}});
     }
-    const look=args.look||await lookFor(args.music.key,args.official);
+    const look=args.look||await lookFor(args.music.key,args.official,args.assets);
     if(!r.active||r.run||serial!==epoch)return;
     if(r.oneLook?.key===args.music.key&&!args.preview){
       r.oneLook=null;
       lookFor(args.music.key).then(value=>{if(serial===epoch&&!r.oneLook)r.look=value;}).catch(fail);
     }
-    stopListening(false);silenceMain();
+    cues.stop();stopListening(false);silenceMain();
     r.error='';r.result=null;
     r.run={...args,wallet:r.wallet,tapSfx:r.tapSfx,bytes:args.bytes||r.bytes,look,focus:r.focus,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,
       ramp:r.ramp&&args.options.loop&&!args.replay,feedback:feel(r.feel),keys:r.keyset(args.chart),midiId:r.midiId,output:r.output,key:uid(),media};
@@ -357,9 +372,10 @@ export function useRhythm(){
     await stage({music:r.music,chart,original,options,hash,official,assets,preview,override,look});
   }
   function leave(){
+    cues.stop();
     r.run=null;r.result=null;r.previewRecord=null;restoreMain();
   }
-  async function finish(data){
+  async function finish({volume,...data}){
     const game=r.run;
     if(!game)return;
     r.run=null;
@@ -368,6 +384,9 @@ export function useRhythm(){
     r.result=context;
     try{
       if(!game.replay){
+        // The stage clock closes on unmount. Keep the temporary stage volume
+        // for this gesture only, separate from the score and replay.
+        playCue(data.summary.failed?'failed':'result',volume??game.options.volume);
         const source=game.official?{mode:game.chart.mode,id:game.official.id,hidden:game.options.hidden}:null;
         const snapshot=game.original?.source==='custom'?{chart:game.original,assets:game.assets}:null;
         const best=r.records.filter(x=>x.category===data.summary.category&&x.board===data.replay.board)
@@ -384,6 +403,7 @@ export function useRhythm(){
     finally{if(r.result===context)r.result={...context,pending:false};}
   }
   function retry(){
+    cues.stop();
     if(r.run)r.run={...r.run,key:uid()};
     else if(r.result)r.run={...r.result.game,key:uid()};
     r.result=null;
@@ -529,6 +549,7 @@ export function useRhythm(){
   watch(()=>r.feel.visual,v=>{if(r.offsetKey)r.visualOffsets={...r.visualOffsets,[r.offsetKey]:v};},{flush:'sync'});
   watch(()=>[...Object.values(o),...Object.values(r.feel),...Object.values(r.performance),r.focus,r.favorites,r.tiles,r.partnerId,r.partnerKeys,r.partnerLag,r.ramp,r.legacyKeys,r.sixKeys,r.offsets,r.output,r.midiId],remember);
   Object.assign(r,{app,toast,applyLook,resetLook,fail,safe,refresh,stopListening,silenceMain,restoreMain,calibrate,offset,build,
+    playCue,selectSound:()=>playCue('select'),
     setMode,setTab,setEntry,autoVersion,isAuto,readFile,choose:safe(choose),uploaded:safe(uploaded),fromPlayer:safe(fromPlayer),
     song:safe(song),localSong:safe(localSong),openItem:safe(openItem),reparse:safe(reparse),cancel,pauseAnalysis,
     audition:safe(audition),launch:safe(launch),finish,leave,retry,rehearse:safe(rehearse),watchPlay:safe(watchPlay),
@@ -539,7 +560,7 @@ export function useRhythm(){
       r.drafts=r.drafts.filter(x=>x.id!==id);
     })});
   function deactivate(){
-    r.active=false;r.settingsPage='';cancel();stopListening();leave();
+    r.active=false;r.pendingLevels=null;r.settingsPage='';cancel();stopListening();leave();
   }
   provide(service,r);
   watch(()=>[r.active,r.ready],()=>{

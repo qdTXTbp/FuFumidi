@@ -159,6 +159,9 @@ const _active = new Map();
 function observe(channel, p) {
   const spec = PROGRESS_CHANNELS[channel];
   if (!spec || !p || typeof p !== 'object') return;
+  // RVC owns a cancelable task for the entire download/install/probe, even
+  // if the Settings panel closes. Do not add a second read-only task here.
+  if (channel === 'gpu:progress' && p.kind === 'rvc') return;
   const key = String(spec.key(p) || 'download');
   const mapKey = spec.domain + ':' + key;
   let task = _active.get(mapKey);

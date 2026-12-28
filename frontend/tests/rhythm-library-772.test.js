@@ -2,8 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { levelOf } from '../src/core/rhythm/difficulty.js';
 import { songId, recentSongs, catalogueLinks, filterSongs, highlights, neighbours, playlistGroups,
-  personalBests, previewBands, libraryCover, membershipChanges } from '../src/core/rhythm/library.js';
-import { sleeveScene, sleeveColors } from '../src/core/rhythm/library-art.js';
+  personalBests, previewBands, sleeveCaption, libraryCover, membershipChanges } from '../src/core/rhythm/library.js';
+import { sleeveScene, sleeveColors, paintSleeve } from '../src/core/rhythm/library-art.js';
+import { performanceBackground, publicBackground } from '../src/core/rhythm/theme.js';
+
+test('stage uses the track palette without overwriting personal or chart media', () => {
+  assert.equal(performanceBackground().type, 'sleeve');
+  assert.equal(performanceBackground(undefined, [{role:'sample'}]).type, 'sleeve');
+  for (const role of ['backdrop', 'video']) {
+    const assets = [{role:'sample'}, {role}];
+    assert.equal(performanceBackground(null, assets).type, 'author');
+    for (const type of ['sleeve','image','color','gradient','video','light','stone','author']) {
+      const choice = {type, mask: .61, motion: .22, frozen: true};
+      assert.equal(performanceBackground(choice, assets).type, type);
+      assert.deepEqual(performanceBackground(choice, assets), publicBackground(choice));
+    }
+  }
+});
 
 const a={id:'a',name:'First song'};
 const b={id:'b',name:'Second song'};
@@ -93,7 +108,7 @@ test('Best accuracy keeps raw MIDI apart from level 15 and excludes assistance a
   assert.equal(personalBests(records,{...option,noMiss:true}).get('9').accuracy,96);
 });
 
-test('Song covers use local images only and each of the 19 selected songs has its own original illustration',()=>{
+test('Song covers use local images only and each of the 19 selected songs has its own solid color',()=>{
   const embedded='data:image/webp;base64,YWJj';
   assert.equal(libraryCover(embedded),embedded);
   for(const unsafe of ['file:///test.png','https://test.invalid/a.jpg','data:image/svg+xml;base64,YWJj',null,{}])assert.equal(libraryCover(unsafe),'');
@@ -151,8 +166,39 @@ test('Four difficulty cards preserve exact levels, per-record grades and shared 
     Array.from({length:15},(_,n)=>n+1));
 });
 
-test('Large playlist illustrations cycle through all scenes without adjacent repeats',()=>{
+test('Large playlist covers cycle through all colors without adjacent repeats',()=>{
   const scenes=Array.from({length:1923},(_,n)=>sleeveScene({id:'song-'+n,batch:1,i:n+19,scene:'sky'}));
   assert.equal(new Set(scenes.slice(0,20)).size,20);
   for(let i=1;i<scenes.length;i++)assert.notEqual(scenes[i],scenes[i-1]);
+});
+
+test('Sleeves use one flat base across the thumbnail and the wide hero',()=>{
+  const scenes=Array.from({length:20},(_,n)=>sleeveScene({id:'song-'+n,batch:2,i:n+19}));
+  assert.equal(new Set(scenes.map(key=>sleeveColors(key)[0])).size,20);
+  const noop=()=>{};
+  for (const scene of scenes) for (const [w,h] of [[88,88],[860,400]]) {
+    const ground=[];
+    const ctx={
+      save:noop,restore:noop,translate:noop,scale:noop,rotate:noop,beginPath:noop,closePath:noop,
+      arc:noop,lineTo:noop,moveTo:noop,fill:noop,stroke:noop,
+      fillRect(...bounds){ground.push([this.fillStyle,...bounds]);}
+    };
+    paintSleeve(ctx,w,h,scene,'song-'+scene);
+    const [color]=sleeveColors(scene);
+    assert.deepEqual(ground,[[color,0,0,w,h]]);
+    const [r,g,b]=color.slice(1).match(/../g).map(hex=>parseInt(hex,16)/255)
+      .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+    assert.ok(1.05/(.2126*r+.7152*g+.0722*b+.05)>=4.5);
+  }
+});
+test('Sleeve captions separate explicit credits without editing the original title',()=>{
+  const title="Let's Go, Crimson Knight! 真红骑士，出发！";
+  const item={title:title+'_陈致逸_HOYO-MiX',style:'MIDI'};
+  assert.deepEqual(sleeveCaption(item),{title,credit:'陈致逸 & HOYO-MiX'});
+  assert.equal(item.title,title+'_陈致逸_HOYO-MiX');
+  assert.deepEqual(sleeveCaption({title:title+' - 陈致逸 _ HOYO-MiX'}),{title,credit:'陈致逸 & HOYO-MiX'});
+  assert.equal(sleeveCaption({title:'HOYO-MiX - '+title}).title,title);
+  assert.equal(sleeveCaption({title:'城市 - 练习_第2版'}).title,'城市 - 练习_第2版');
+  assert.equal(sleeveCaption({title:'A_B',artist:'B'}).title,'A');
+  assert.deepEqual(sleeveCaption({title,artist:'甲',style:'唱片 · 甲'}),{title,credit:'甲'});
 });

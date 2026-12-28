@@ -2,7 +2,8 @@ import { responseScale } from './key-feedback.js';
 import { concert, scoreSkin } from './concert.js';
 import { keyName, SIX_KEYS } from './input.js';
 import { concertNote } from './concert-notes.js';
-import { concertLine, pearl, concertLane, concertHold, chord, concertFlash, missedPulse } from './concert-field.js';
+import { concertLine, centerGuide, pearl, concertLane, concertHold, chord, concertFlash, missedPulse } from './concert-field.js';
+import { edgeLight, holdBloom, impactCore } from './stage-light.js';
 import { scoreSky, scoreGround } from './concert-ground.js';
 import { callout, hitOffset, noteScale, visibility } from './note-assists.js';
 import { clamp, lowerBound } from './score.js';
@@ -228,7 +229,8 @@ function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   c.textAlign='center';c.textBaseline='middle';
   // Keep the judgement in the gap between the two centre lanes. Long
   // translated grades must not cover the next note or its release target.
-  const safe=Math.max(24,geo.slot*(geo.fan?.392:.496)-geo.radius*s.size*noteScale(opts.noteMode));
+  const fan=geo.fanAmount??Number(geo.fan);
+  const safe=Math.max(24,geo.slot*(.496-.104*fan)-geo.radius*s.size*noteScale(opts.noteMode));
   const tx=Math.min(safe,c.measureText(text).width*.5);
   c.shadowColor=ink.ink;c.shadowBlur=size*.18;
   if(!quiet){
@@ -277,10 +279,13 @@ export function drawSix(c,w,h,sim,opts,label) {
   const s=opts.theme,feel=opts.feel||{},rate=sim.options.speed;
   const now=visualTime(sim,opts),approach=1780*rate/(feel.speed||1);
   const field=opts.fieldWidth||w;
-  const geo=layout(field,h,s,feel,opts.preview,opts.compact);
+  // Leave space for the appearance dock without moving real game targets.
+  const stageHeight=opts.preview&&opts.fieldHeight?opts.fieldHeight:h;
+  const geo=layout(field,stageHeight,s,feel,opts.preview,opts.compact);
   const skin=scoreSkin(s),symbolScale=noteScale(sim.options.noteMode);
   geo.veil=!!sim.options.veil;
   const {x,y,top,floor,radius,slot}=geo;
+  const fan=geo.fanAmount??Number(geo.fan);
   if(floor-top<24)return;
   // Notes emerge below the HUD. Keep the static comparison still fully lit.
   geo.entry=skin&&!opts.preview?top/h:0;
@@ -295,12 +300,13 @@ export function drawSix(c,w,h,sim,opts,label) {
   const pct=at=>clamp(1-(at-now)/approach,0,1);
   const color=(k,hold=false)=>feel.contrast?(skin?(hold?ink.gold:ink.ice):k<3?ink.ice:ink.gold)
     :skin&&hold?s.holdColor||skin.hold:s.keys[k].color;
-  const shown=[],active=new Set(),faded=new Set();
+  // A later hold on the same lane is not active until the player catches it.
+  const shown=[],active=new Map(),faded=new Set();
   for(let i=end-1;i>=first;i--)if(sim.status[i]===0&&sim.visualAt(i))shown.push(list[i]);
-  for(const hold of sim.holds.values()){shown.push(list[hold.i]);active.add(list[hold.i].lane);}
+  for(const hold of sim.holds.values()){const t=list[hold.i];shown.push(t);active.set(t.lane,t);}
   if(skin&&!opts.preview)for(const {target,faded:dim} of rememberHolds(sim,now).values()){
     if(active.has(target.lane)||shown.includes(target))continue;
-    if(dim)faded.add(target);else active.add(target.lane);
+    if(dim)faded.add(target);else active.set(target.lane,target);
     shown.push(target);
   }
   // Reserve room for rapid repeats and unusually short holds. Use the
@@ -334,14 +340,22 @@ export function drawSix(c,w,h,sim,opts,label) {
   const hand=sim.mode==='conduct';
   const latest=sim.hits[sim.hits.length-1];
   const back=s.layers.find(l=>l.key==='back');
-  const sizeAt=(p,scale)=>Math.min(slot*.395,radius*(skin?geo.fan?.44+p*.56:1:.76+.1*p)*s.size*scale*symbolScale);
+  const sizeAt=(p,scale)=>Math.min(slot*.395,radius*(skin?1-.56*fan*(1-p):.76+.1*p)*s.size*scale*symbolScale);
   if((skin||!opts.compact)&&!opts.focus&&back?.visible){
     const style=layerTime(back,phase);
     c.save();c.globalAlpha=((reduce&&!skin)?.64:1)*style.opacity;
     c.translate(0,h*(1-style.scale));c.scale(1,style.scale);
-    const bright=!reduce&&latest&&sim.now-latest.at<135*rate&&latest.points>0;
-    if(skin)scoreGround(c,w,h,skin,now,reduce||opts.compact||opts.motion===0,opts.media,style.color,bright);
-    else atmosphere(c,w,h,s,now,geo,reduce,bright,style.color);
+    const still=reduce||opts.compact||opts.motion===0;
+    // Keep note feedback and combos on flat backgrounds, without the
+    // illustrated foreground that normally accompanies a concert theme.
+    if (!opts.flat) {
+      if(skin)scoreGround(c,w,h,skin,now,still,opts.media,style.color,false);
+      else atmosphere(c,w,h,s,now,geo,still,false,style.color);
+    }
+    if(!still&&s.comboFx!==false&&latest&&(sim.stats?.combo>=2||opts.preview&&sim.hits.length>1)){
+      const strength=Math.min(1,.5+(sim.stats?.combo||0)/48);
+      edgeLight(c,w,h,latest,(sim.now-latest.at)/rate,style.color||color(0),style.color||color(5),strength*s.glow);
+    }
     c.restore();
   }
   for(const layer of s.layers){
@@ -352,13 +366,14 @@ export function drawSix(c,w,h,sim,opts,label) {
     if(layer.key==='tracks'){
       c.globalAlpha*=feel.opacity??1;
       if(skin)concertLine(c,geo,s,style.color||s.ink,style.scale);
+      if(s.guides!==false&&s.centerGuide===true)centerGuide(c,geo,style.color||s.ink,style.scale);
       for(let k=0;k<6;k++){
         const tint=style.color||color(k);
         if(skin){
-          concertLane(c,geo,k,tint,lit(k),style.scale,reduce);
+          if(s.guides!==false)concertLane(c,geo,k,tint,lit(k),style.scale,reduce);
           continue;
         }
-        lane(c,geo,k,s,tint,lit(k),style,reduce);
+        if(s.guides!==false)lane(c,geo,k,s,tint,lit(k),style,reduce);
         if(k<5)stroke(c,x(k),y(k),x(k+1),y(k+1),1.4,s.ink+'c0');
         if(k===0||k===5){
           const edge=x(k)+(k?1:-1)*slot*.58;
@@ -366,7 +381,7 @@ export function drawSix(c,w,h,sim,opts,label) {
         }
       }
     }else if(layer.key==='tails'||layer.key==='heads'){
-      if(skin&&layer.key==='tails'&&shown.length>1){
+      if(s.chordLinks!==false&&layer.key==='tails'&&shown.length>1){
         const groups=new Map();
         for(const t of shown){
           if(t.at<now-12*rate||faded.has(t))continue;
@@ -377,13 +392,17 @@ export function drawSix(c,w,h,sim,opts,label) {
         for(const [at,[lo,hi]] of groups){
           if(lo===hi)continue;
           const p=pct(at),a=y(lo,p),b=y(hi,p);
-          c.globalAlpha=layerTime(layer,p*1000).opacity*alphaAt((a+b)/2);
-          const arch=(y(3,p)-y(5,p))/12;
-          chord(c,x(lo,p),a,x(hi,p),b,radius*(geo.fan?.48+p*.52:1),opts.compact,s.ink,arch*(hi-lo)**2*.6);
+          const frame=layerTime(layer,p*1000);
+          const arc=(y(3,p)-y(5,p))*(hi-lo)**2/12;
+          c.globalAlpha=frame.opacity*Math.min(alphaAt(a),alphaAt(b),alphaAt((a+b+arc)/2));
+          if(!c.globalAlpha)continue;
+          chord(c,x(lo,p),a,x(hi,p),b,radius*frame.scale*(1-.52*fan*(1-p)),opts.compact,
+            frame.color||s.ink,arc,frame.color||color(lo),frame.color||color(hi));
         }
       }
       for(const t of shown){
-        const k=t.lane,p=pct(t.at),xx=x(k,p),yy=y(k,p),long=t.kind==='hold';
+        const k=t.lane,held=active.get(k)===t;
+        const p=held?1:pct(t.at),xx=x(k,p),yy=y(k,p),long=t.kind==='hold';
         const frame=layerTime(layer,p*1000),tint=frame.color||color(k,long);
         const fit=frame.scale*(fits.get(t)||1),d=sizeAt(p,fit);
         const muted=faded.has(t);
@@ -394,12 +413,12 @@ export function drawSix(c,w,h,sim,opts,label) {
             const tail=pct(t.end);
             if(skin){
               const beam=frame.color||feel.contrast&&tint||(tint===skin.hold?skin.beam:tint);
-              concertHold(c,geo,k,tail,p,s,beam,active.has(k),fit*s.size*symbolScale,reduce);
-            }else holdTrail(c,geo,k,tail,p,s,tint,active.has(k),frame.scale*symbolScale,reduce);
+              concertHold(c,geo,k,tail,p,s,beam,held,fit*s.size*symbolScale,reduce);
+            }else holdTrail(c,geo,k,tail,p,s,tint,held,frame.scale*symbolScale,reduce);
           }
           continue;
         }
-        const key=s.hints||hand||sim.options.duet||sim.mode==='perform'?label(t):'';
+        const key=s.hints||hand||sim.options.duet||(sim.mode==='perform'&&sim.rule!=='rhythm')?label(t):'';
         const full=skin&&s.keys[k].shape==='signature';
         const head=(q,caption)=>{
           const xe=x(k,q),ye=y(k,q),rr=sizeAt(q,fit);
@@ -427,7 +446,7 @@ export function drawSix(c,w,h,sim,opts,label) {
         else target(c,xx,yy,Math.min(radius*style.scale,slot*.313),s,k,tint,lit(k),reduce,opts.compact);
         if(opts.preview&&!opts.compact&&!opts.clean){
           const name=keyName((opts.keys||SIX_KEYS)[k]);
-          const yKey=Math.min(h-12,yy+radius*1.58+10);
+          const yKey=Math.min(stageHeight-12,yy+radius*1.58+10);
           const span=Math.min(slot*.83,Math.max(20,name.length*7+8));
           c.beginPath();c.roundRect(xx-span/2,yKey-9,span,18,4);
           c.fillStyle=ink.snow+'eb';c.fill();c.strokeStyle=ink.ink+'79';c.lineWidth=1;c.stroke();
@@ -436,6 +455,13 @@ export function drawSix(c,w,h,sim,opts,label) {
         }
       }
     }else{
+      if(layer.key==='ring')for(const [k,t] of active){
+        const remaining=clamp((t.end-now)/Math.max(1,t.end-t.at),0,1);
+        const frame=layerTime(layer,(1-remaining)*1000);
+        const r=Math.min(slot*.266,sizeAt(1,frame.scale*(fits.get(t)||1)));
+        c.globalAlpha=frame.opacity*alphaAt(y(k));
+        holdBloom(c,x(k),y(k),r,frame.color||color(k,true),remaining,reduce||opts.compact,s.glow,s.particles);
+      }
       let used=0;
       for(let j=sim.hits.length-1;j>=0;j--){
         const hit=sim.hits[j];
@@ -445,14 +471,19 @@ export function drawSix(c,w,h,sim,opts,label) {
         const k=hit.lane,hx=x(k),hy=y(k);
         if(used&(1<<k))continue;
         used|=1<<k;
-        const tint=frame.color||(hit.points===0?ink.missText:hit.points===1?ink.gold:color(k));
+        const isHold=hit.kind==='hold'||Number.isFinite(hit.release);
+        const tint=frame.color||(!hit.points?ink.missText:color(k,isHold));
         c.globalAlpha=(1-p*p)*frame.opacity;
         if(layer.key==='ring'){
           if(!hit.points)missedPulse(c,hx,hy,Math.min(slot*.43,h*.054*frame.scale),p,reduce);
           else {
             if(opts.compact)c.globalAlpha*=.48;
-            if(skin)concertFlash(c,skin,hx,hy,radius*frame.scale,s,p,tint,reduce,Number.isFinite(hit.release));
-            else burst(c,hx,hy,radius*frame.scale,s,p,tint,reduce);
+            const r=Math.min(slot*.225,radius*frame.scale);
+            if(skin)concertFlash(c,skin,hx,hy,r,s,p,tint,reduce,Number.isFinite(hit.release));
+            else {
+              if(!reduce)impactCore(c,hx,hy,r,tint,p,s.glow,s.particles);
+              burst(c,hx,hy,r,s,p,tint,reduce);
+            }
           }
         }else if(layer.key==='grade'&&!opts.compact){
           // One centre callout per chord. A simultaneous error must not be
@@ -489,13 +520,13 @@ const example=[
 ].map(([lane,at,end])=>({lane,at,end:end||at,kind:end?'hold':'tap'}));
 const design={...sample,chart:{targets:example},limit:example.length,options:{speed:1,reduceMotion:true},
   status:new Uint8Array(example.length),hits:[]};
-export function drawDesign(c,w,h,theme,{compact=false,media=false,feel={},noteMode,veil,keys=SIX_KEYS,fieldWidth}={}){
+export function drawDesign(c,w,h,theme,{compact=false,media=false,flat=false,feel={},noteMode,veil,keys=SIX_KEYS,fieldWidth,fieldHeight}={}){
   const skin=concert(theme.source);
   if(!media)stageBackdrop(c,w,h,theme,0,0);
   const stage={...design,options:{...design.options,noteMode,veil}};
   // A still compares the same symbols across every skin. A user's fast
   // mobile scroll or latency calibration must not push the release offscreen.
-  drawSix(c,w,h,stage,{theme,media,feel:{...feel,speed:1,visual:0},preview:true,compact,motion:0,clean:!!skin,keys,fieldWidth},v=>keyName(keys[v.lane]));
+  drawSix(c,w,h,stage,{theme,media,flat,feel:{...feel,speed:1,visual:0},preview:true,compact,motion:0,clean:!!skin,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
 }
 export function drawSwatch(c,w,h,theme){
   if(concert(theme.source))return drawDesign(c,w,h,theme,{compact:true});

@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultSteps, dialogueBatch, languageOf, lineLimit, referenceValid, selectionOf,
+import { defaultSteps, dialogueBatch, dialogueTrackName, languageOf, lineLimit, referenceValid, selectionOf,
   splitDialogue, takeFor, textLimit, usesSteps } from '../src/core/dialogue.js';
 
 const row=(text,checked=true)=>({text,checked});
+test('Dialogue inserts use readable, short track names, independently of the cache path',()=>{
+  assert.equal(dialogueTrackName('台词',[row('先听一遍节拍。'),row('开始')]),'台词 · 先听一遍节拍.wav');
+  assert.equal(dialogueTrackName('台词',[row('  你好 / 世界?  ')]),'台词 · 你好 世界.wav');
+  assert.equal(dialogueTrackName('台词',[]),'台词.wav');
+  assert.equal(dialogueTrackName('台词',[row('a'.repeat(15)+'😀!!b')]),'台词 · '+'a'.repeat(15)+'😀….wav');
+});
 const audio=(id,key,durationMs=1000)=>({id,key,durationMs});
 
 test('script import preserves lines and punctuation, including mixed decimal numbers',()=>{

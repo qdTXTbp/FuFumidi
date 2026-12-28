@@ -13,7 +13,6 @@ export const VOCAL_TABS = [
 export const WORKSPACE_TABS = [
   { id: 'edit', label: '编辑', ic: 'edit' },
   { id: 'analyze', label: '分析', ic: 'chart' },
-  { id: 'arrange', label: '编排', ic: 'arrange' },
   ...VOCAL_TABS,
 ];
 
@@ -29,8 +28,11 @@ export const CREATE_TABS = [
 export function opensLyrics(view, tab) {
   return view === 'lyrics' || (tab === 'lyrics' && ['views','music','transcode','edit'].includes(view));
 }
+export function opensArrangement(view, tab) {
+  return view === 'arrange' || (tab === 'arrange' && ['views', 'edit'].includes(view));
+}
 export function tabParent(view, tab) {
-  if (opensLyrics(view, tab)) return 'views';
+  if (view === 'edit' || opensArrangement(view, tab) || opensLyrics(view, tab)) return 'views';
   if (view === 'transcode' && VOCAL_TABS.some(v => v.id === tab)) return 'views';
   if (view === 'music' && tab === 'edit') return 'views';
   if (view === 'views' && ['viz', 'score'].includes(tab)) return 'music';

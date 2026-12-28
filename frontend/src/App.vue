@@ -764,8 +764,14 @@ function onGpuProgressGlobal(p) {
   const gi = state.gpuInstall;
   if (p.done) gi.percent = 100;
   else if (p.percent != null && p.percent >= 0) gi.percent = p.percent;
-  if (p.text) gi.text = String(p.text);
-  if (p.error) gi.error = String(p.error);
+  if (p.kind === 'rvc') {
+    if (p.phase === 'download') {
+      const mb = bytes => (bytes / 1e6).toFixed(1);
+      gi.text = p.text + ' · ' + mb(p.received) + ' / ' + mb(p.total) + ' MB';
+    } else if (p.phase === 'unpack') gi.text = t('正在解压 RVC 依赖');
+    else if (p.phase === 'verify') gi.text = t('正在验证 RVC 推理包');
+  } else if (p.text) gi.text = String(p.text);
+  if (p.error) gi.error = t(String(p.error));
 }
 // 安装中常驻显示；完成后保留 10 秒展示结果。用户手动收起后不再弹出。
 const gpuBarVisible = computed(() => {
@@ -774,8 +780,9 @@ const gpuBarVisible = computed(() => {
   return gi.active || (gi.done && Date.now() - gi.ts < 10000);
 });
 watch(() => state.gpuInstall.done, (v) => {
-  if (!v) return;
   clearTimeout(gpuBarTimer);
+  if (!v) return;
+  state.gpuInstall.ts = Date.now();
   gpuBarTimer = setTimeout(() => { state.gpuInstall.done = false; }, 10000);
 });
 /* 富提示里的动作按钮：点完就收起提示（动作本身可能切视图/开设置） */
@@ -984,15 +991,18 @@ onBeforeUnmount(() => {
         <Icon :name="state.gpuInstall.done ? (state.gpuInstall.ok ? 'zap' : 'close') : 'zap'" :size="17" />
         <div class="gpu-bar-body">
           <div class="gpu-bar-title">
-            {{ state.gpuInstall.done
+            <template v-if="state.gpuInstall.kind === 'rvc'">
+              {{ state.gpuInstall.done ? (state.gpuInstall.ok ? t('RVC 推理包安装完成') : state.gpuInstall.error === t('已取消安装') ? t('已取消安装') : t('RVC 推理包安装失败')) : t('正在安装 RVC 推理包') }}
+            </template>
+            <template v-else>{{ state.gpuInstall.done
               ? (state.gpuInstall.ok ? t('GPU 加速安装完成') : t('GPU 加速安装失败'))
-              : t('正在安装 GPU 加速') + (state.gpuInstall.kind ? t('（') + (state.gpuInstall.kind === 'cuda' ? 'CUDA cu128' : 'DirectML') + t('）') : '') }}
+              : t('正在安装 GPU 加速') + (state.gpuInstall.kind ? t('（') + state.gpuInstall.kind.toUpperCase() + t('）') : '') }}</template>
           </div>
           <div v-if="!state.gpuInstall.done" class="gpu-bar-track">
             <div class="gpu-bar-fill" :style="{ transform: 'scaleX(' + ((Math.min(100, state.gpuInstall.percent || 0)) / 100) + ')' }"></div>
           </div>
-          <div v-else class="gpu-bar-msg">{{ state.gpuInstall.ok ? t('增强包已就绪，点击查看详情') : (state.gpuInstall.error || t('安装失败，点击查看详情')) }}</div>
-          <div v-if="!state.gpuInstall.done && state.gpuInstall.text" class="gpu-bar-tip">{{ state.gpuInstall.text }}</div>
+          <div v-else-if="state.gpuInstall.error !== t('已取消安装')" class="gpu-bar-msg">{{ state.gpuInstall.ok ? t('增强包已就绪，点击查看详情') : (state.gpuInstall.error || t('安装失败，点击查看详情')) }}</div>
+          <div v-if="!state.gpuInstall.done && state.gpuInstall.text && state.gpuInstall.text !== t('正在安装 RVC 推理包')" class="gpu-bar-tip">{{ state.gpuInstall.text }}</div>
         </div>
         <button class="gpu-bar-x" :title="t('关闭')" :aria-label="t('关闭')" @click.stop="dismissGpuBar"><Icon name="close" :size="13" /></button>
       </div>
@@ -1118,6 +1128,15 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* Preserve dock settings, task notifications, player state and native titlebar. */
+/* Give the vocal roll the available width without changing the saved layout.
+   Keep the navigation rail in normal mode, including during workbench switches. */
+.app-shell:not(.work-mode,.immersive):has(.studio-host:is(.work-roll,.work-edit)) {
+  grid-template-columns:64px 0 minmax(0,1fr);
+  grid-template-rows:var(--topbar-h) minmax(0,1fr) 0;
+  transition:none;
+}
+.app-shell:has(.studio-host:is(.work-roll,.work-edit)) > :is(.sidebar,.playerbar),
+.app-shell:has(.studio-host:is(.work-roll,.work-edit)) > .work-area :deep(.task-center) { display:none; }
 .app-shell.work-mode {
   grid-template-columns: 0 0 minmax(0,1fr);
   grid-template-rows: var(--topbar-h) minmax(0,1fr) 0;

@@ -52,6 +52,10 @@ function addNote(track, ties, el, pitch, start, end, transpose, velocity = 80) {
   const step = STEP[text(pitch, 'step')] ?? 0;
   const midi = clamp(Math.round(12 * (number(pitch, 'octave', 4) + 1) + step
     + number(pitch, 'alter') + transpose), 0, 127);
+  appendNote(track, ties, el, midi, start, end, velocity);
+}
+
+function appendNote(track, ties, el, midi, start, end, velocity) {
   // <tie> 控制播放；有的打谱软件只给出谱面上的 <tied>。
   const marks = child(el, 'tie') ? children(el, 'tie') : children(child(el, 'notations'), 'tied');
   let stop = false, begin = false;
@@ -145,7 +149,11 @@ export function parseMusicXMLToSong(xmlText, fileName) {
     const track = partInfo(info.get(part.getAttribute('id')), tracks.length);
     tracks.push(track);
     let cursor = 0, scale = tpb, transpose = 0, barIndex = 0, barTicks = tpb * 4, velocity = 80;
-    const inst = child(info.get(part.getAttribute('id')), 'midi-instrument');
+    const instruments = new Map();
+    for (const item of children(info.get(part.getAttribute('id')), 'midi-instrument')) {
+      instruments.set(item.getAttribute('id'), item);
+    }
+    const inst = instruments.values().next().value;
     if (number(inst,'midi-channel') === 10) {
       track.ch = 9;
       for (const ev of track.events) ev.ch = 9;
@@ -197,13 +205,18 @@ export function parseMusicXMLToSong(xmlText, fileName) {
         const end = lastStart + dur;
         barEnd = Math.max(barEnd, end);
         const pitch = child(el, 'pitch');
+        const startTick = Math.round(lastStart), endTick = Math.max(startTick + 1, Math.round(end));
         if (child(el,'unpitched')) {
-          const midi = number(inst,'midi-unpitched',0) - 1;
-          if (midi >= 0 && midi < 128) track.notes.push({ start:Math.round(lastStart), end:Math.round(end), midi, vel:velocity });
-          else warnings.add('unpitched');
+          const id = child(el, 'instrument')?.getAttribute('id');
+          const kit = id ? instruments.get(id) : instruments.size === 1 ? inst : null;
+          const midi = number(kit, 'midi-unpitched', 0) - 1;
+          if (Number.isInteger(midi) && midi >= 0 && midi < 128) {
+            appendNote(track, ties, el, midi, startTick, endTick, velocity);
+          } else warnings.add('unpitched');
+        } else if (pitch) {
+          if (!Number.isInteger(number(pitch,'alter'))) warnings.add('microtone');
+          addNote(track, ties, el, pitch, startTick, endTick, transpose, velocity);
         }
-        if (pitch && !Number.isInteger(number(pitch,'alter'))) warnings.add('microtone');
-        if (pitch) addNote(track, ties, el, pitch, Math.round(lastStart), Math.max(Math.round(lastStart) + 1, Math.round(end)), transpose, velocity);
       }
       // 末尾的短声部可能未写足休止，下一小节从最远走到的位置开始。
       cursor = barEnd > barStart || measure.getAttribute('implicit') === 'yes' ? barEnd : barStart + barTicks;

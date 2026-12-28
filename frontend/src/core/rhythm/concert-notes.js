@@ -2,6 +2,7 @@
 // No bitmaps or fonts are needed. High-DPI stamps are pooled across the
 // performance, the gallery and the editor, with a fixed memory budget.
 import { TAU, snow, navy, ivory, mix, glow, oval, paint, path, spark, gradient, rotate, rng } from './concert-ink.js';
+import { RHYTHM_INK as ink } from '../palette.js';
 
 const disc='M0 -48A48 48 0 1 0 0 48A48 48 0 1 0 0 -48Z';
 const outlines={
@@ -193,8 +194,17 @@ function symbol(c,skin,tint,hold,plain,contrast){
       rotate(c,8,()=>{v('M0 -41Q22 -19 0 -2Q-22 -19 0 -41Z',mix(inner,tint,.37));v('M0 -29Q13 -19 0 3Q-13 -19 0 -29Z',light);},TAU/16);
       circle(4,tint);break;
   }
-  if(foil.has(id)&&!contrast)grain(c,id,outline,light);
-  if(contrast)c.restore();
+  if(contrast){c.restore();return;}
+  if(foil.has(id))grain(c,id,outline,light);
+  // Cut the reflection into the actual skin silhouette, once per cached
+  // stamp. Cool and rose edges distinguish taps from the warm sustain rim
+  // without replacing the user's chosen note colours or any key label.
+  const upper=mix(tint,hold?ivory:ink.laneA,.62);
+  const lower=mix(tint,hold?ink.gold:ink.laneD,.58);
+  v(outline,null,gradient(c,-26,-40,25,41,upper,pale+'e2',tint+'47',lower),2.5);
+  c.save();c.clip(path(outline));
+  v('M-54 -57H54V-28Q-6 -31 -48 5Z',gradient(c,-24,-47,-4,-7,pale+'91',upper+'32',pale+'00'));
+  c.restore();
 }
 const atlas=new Map();
 const pixels=240;

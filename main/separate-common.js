@@ -106,7 +106,7 @@ function buildSeparateRequest(cfg, { resolveSeparateModel, readSettings, Paths, 
 
   const dir = pickOutputDir(cfg, { readSettings, Paths, fs });
   const args = ['separate', cfg.audio, '--output', dir, '--model', resolved.modelPath];
-  if (resolved.configPath) args.push('--config', resolved.configPath);   // VR 家族没有 yaml，引擎也不读它
+  if (needsCfg && resolved.configPath) args.push('--config', resolved.configPath);   // VR 从权重读元数据，不传入共享缓存里碰巧唯一的 yaml
   args.push('--arch', resolved.arch);
   if (cfg.chunk_size) args.push('--chunk-size', String(cfg.chunk_size));
   if (cfg.num_overlap) args.push('--num-overlap', String(cfg.num_overlap));

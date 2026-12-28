@@ -13,7 +13,7 @@ import StudioTransport from './StudioTransport.vue';
 const recordingTarget = ref(null);
 const toolsExpanded = ref(false);
 
-const props = defineProps({ launcher:Boolean, vocalTab:Boolean, vocalEditor:Object });
+const props = defineProps({ launcher:Boolean, vocalTab:Boolean, vocalEditor:Object, midiEditor:Boolean });
 const app = useAppStore(), singer = useSingerStore();
 const emit = defineEmits(['addMidi']);
 const busy = ref(false);
@@ -169,7 +169,7 @@ function historyKey(e) {
 const attach = () => { if (!props.launcher) window.addEventListener('keydown',historyKey,true); };
 const detach = () => window.removeEventListener('keydown',historyKey,true);
 onMounted(attach); onActivated(attach); onDeactivated(detach); onBeforeUnmount(detach);
-defineExpose({newProject, saveProject, openProject});
+defineExpose({newProject, saveProject, openProject, active, lock});
 </script>
 
 <template>
@@ -186,8 +186,8 @@ defineExpose({newProject, saveProject, openProject});
       <button v-else-if="song" class="btn sm" :disabled="lock" @click="saveProject()"><Icon name="save" :size="14" />{{ active ? t('保存工程') : t('另存为工程') }}</button>
       <button v-if="props.vocalEditor || (active && singer.projectPath)" class="btn sm" :disabled="lock" @click="saveProject(true)">{{ t('另存为') }}</button>
       <button v-if="singer.studio && !active" class="btn sm" :disabled="lock" @click="app.selectSong(singer.studio.song.studioId)">{{ t('返回工程') }}</button>
-      <button v-if="active && !props.vocalEditor" class="btn sm" :disabled="lock || !history?.undo.length" :title="t('撤销') + ' · Ctrl+Z'" @click="runStudioEdit(song,'undo')">{{ t('撤销') }}</button>
-      <button v-if="active && !props.vocalEditor" class="btn sm" :disabled="lock || !history?.redo.length" :title="t('重做') + ' · Ctrl+Y'" @click="runStudioEdit(song,'redo')">{{ t('重做') }}</button>
+      <button v-if="active && !props.vocalEditor && !props.midiEditor" class="btn sm" :disabled="lock || !history?.undo.length" :title="t('撤销') + ' · Ctrl+Z'" @click="runStudioEdit(song,'undo')">{{ t('撤销') }}</button>
+      <button v-if="active && !props.vocalEditor && !props.midiEditor" class="btn sm" :disabled="lock || !history?.redo.length" :title="t('重做') + ' · Ctrl+Y'" @click="runStudioEdit(song,'redo')">{{ t('重做') }}</button>
       <StudioTransport v-if="active && !props.vocalEditor" :key="song.studioId" />
       <span class="studio-rule"></span>
       <button class="btn sm" data-guide="studio-add-midi" :disabled="lock" @click="addMidi(false)"><Icon name="plus" :size="13" />{{ t('MIDI 轨') }}</button>

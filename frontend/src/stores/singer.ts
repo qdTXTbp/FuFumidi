@@ -299,6 +299,12 @@ export interface SingTrack {
   noVoiceConversion?: boolean;
 }
 
+function renderErrorText(message: string): string {
+  // Engine errors can include a model filename or phoneme on a second line.
+  const split = message.indexOf('\n');
+  return split < 0 ? translate(message) : translate(message.slice(0, split)) + message.slice(split);
+}
+
 let _seq = 0;
 function nid(): string {
   _seq += 1;
@@ -1965,7 +1971,7 @@ export const useSingerStore = defineStore('singer', {
           this.msg = translate('导出原始分轨') + ' ' + (i + 1) + '/' + queue.length + ' · ' + job.name;
           try {
             const result = await job.run();
-            if (!result?.ok || !result.savedTo) throw new Error(translate(result?.error || '分轨导出失败'));
+            if (!result?.ok || !result.savedTo) throw new Error(renderErrorText(result?.error || '分轨导出失败'));
             saved.push(result.savedTo);
           } catch (e: any) {
             failed.push(job.name + ' · ' + String(e?.message || e));
@@ -2362,7 +2368,7 @@ export const useSingerStore = defineStore('singer', {
      *   `Uint8Array` 也可能是普通数组（跨进程序列化差异），两种都要处理。
      */
     _acceptResult(r: any, pipeline: string, trackId?: string): string {
-      if (!r || !r.ok) return (r && r.error) || '渲染失败';
+      if (!r || !r.ok) return renderErrorText(r?.error || '渲染失败');
       if (r.bytes) {
         const bytes = r.bytes instanceof Uint8Array
           ? r.bytes : new Uint8Array(r.bytes as any);
@@ -2392,7 +2398,9 @@ export const useSingerStore = defineStore('singer', {
         this.renderUrlB = this.renderUrl;
         this.abWhich = 'B';
       }
-      this.renderWarnings = r.warnings || [];
+      this.renderWarnings = Array.isArray(r.warnings)
+        ? r.warnings.filter((w: unknown) => typeof w === 'string').map((w: string) => translate(w))
+        : [];
       this.lastDurationMs = r.duration_ms || 0;
       this.lastPipeline = r.pipeline || pipeline;
       return '';
@@ -2490,7 +2498,7 @@ export const useSingerStore = defineStore('singer', {
         if (!windowed.notes.length) throw new Error(translate('试听失败'));
         const result = await (bridge as any).diffsingerRender(leadIn
           ? auditionWindow(windowed, this.fastAuditions) : windowed);
-        if (!result?.ok || !result.bytes) throw new Error(result?.error || translate('试听失败'));
+        if (!result?.ok || !result.bytes) throw new Error(renderErrorText(result?.error || '试听失败'));
         if (!parseWav(result.bytes, true).frames) throw new Error(translate('渲染音频无效'));
         return new Uint8Array(result.bytes);
       } finally {

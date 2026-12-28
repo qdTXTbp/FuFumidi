@@ -72,17 +72,21 @@ function fmtGroups(groups, names) {
 // 转录模型运行时的依赖组定义（组 → 依赖包说明）
 const MODEL_DEP_GROUPS = [
   { id: 'piano', label: '钢琴转录（piano_transcription_inference + torch）' },
-  { id: 'separate', label: '人声分离（demucs + torch）' },
+  { id: 'separate', label: '音频处理' },
   { id: 'muscriptor', label: 'MuScriptor 通用转录（muscriptor）' },
   { id: 'aria', label: 'Aria-AMT 钢琴（ariautils）' },
   { id: 'transkun', label: 'Transkun 钢琴（transkun）' },
 ];
 const MODEL_DEP_LABEL = Object.fromEntries(MODEL_DEP_GROUPS.map(g => [g.id, g.label]));
+function modelDepLabel(group) {
+  const name = t(MODEL_DEP_LABEL[group] || group);
+  return group === 'separate' ? name + ' (MSST · pymss)' : name;
+}
 function fmtGroupsPretty(groups, names) {
   const lines = [];
   for (const g of names) {
     const info = groups && groups[g];
-    const label = t(MODEL_DEP_LABEL[g] || g);
+    const label = modelDepLabel(g);
     if (!info) { lines.push('[' + label + '] ' + t('未知')); continue; }
     if (info.ok) { lines.push('[' + label + '] ' + t('通过')); continue; }
     const parts = [];
@@ -179,10 +183,10 @@ async function installModels() {
   try {
     for (const g of MODEL_GROUP_IDS) {
       resultText.value = parts.length
-        ? parts.join('\n') + '\n' + t('正在安装：') + t(MODEL_DEP_LABEL[g] || g) + '…'
-        : t('正在安装：') + t(MODEL_DEP_LABEL[g] || g) + '…';
+        ? parts.join('\n') + '\n' + t('正在安装：') + modelDepLabel(g) + '…'
+        : t('正在安装：') + modelDepLabel(g) + '…';
       const r = await bridge.depInstall(g);
-      parts.push('[' + t(MODEL_DEP_LABEL[g] || g) + '] ' + ((r && r.ok) ? t('完成') : t('失败：') + String((r && (r.error || r.raw)) || 'unknown')));
+      parts.push('[' + modelDepLabel(g) + '] ' + ((r && r.ok) ? t('完成') : t('失败：') + String((r && (r.error || r.raw)) || 'unknown')));
       resultText.value = parts.join('\n');
     }
     refreshModels();
@@ -470,7 +474,7 @@ function runtimeOk(m) {
 async function installModelRuntime(m) {
   if (!bridge || !bridge.depInstall || !m.runtime) return;
   modelRtBusy.value = true;
-  const label = t(MODEL_DEP_LABEL[m.runtime] || m.runtime);
+  const label = modelDepLabel(m.runtime);
   toast(t('正在安装 ') + label + t(' 运行时…'));
   try {
     const r = await bridge.depInstall(m.runtime);

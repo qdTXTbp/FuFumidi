@@ -2,7 +2,7 @@
 // DiffSinger 声库目录（资源中心 · 模型管理 → DiffSinger）
 // ------------------------------------------------------------
 // 只从作者主页下载，清单和校验值由主进程提供。
-import { ref, computed, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useVoicebankStore } from '../stores/voicebank';
@@ -149,22 +149,29 @@ function publishStats() {
   vbStore.setDiffsingerInstalled(installed);
 }
 
+// Legacy imports may take longer to check than a later refresh after a
+// download or removal. Only the latest response may update cards and counts.
+let requestId = 0;
 async function refresh() {
   if (!bridge || !bridge.diffsingerMsCatalog) { errMsg.value = t('当前环境不支持声库目录'); return; }
+  const request = ++requestId;
   loading.value = true;
   try {
     const r = await bridge.diffsingerMsCatalog();
+    if (request !== requestId) return;
     if (r && r.ok) { data.value = r; errMsg.value = ''; publishStats(); }
     else errMsg.value = (r && r.error) || t('加载失败');
   } catch (e) {
-    errMsg.value = String((e && e.message) || e);
+    if (request === requestId) errMsg.value = String((e && e.message) || e);
   } finally {
-    loading.value = false;
+    if (request === requestId) loading.value = false;
   }
 }
 
 /* ---------------- 分组与统计 ---------------- */
 const works = computed(() => (data.value && data.value.works) || []);
+const pendingVocoders = computed(() => works.value.reduce((total, w) =>
+  total + w.categories.reduce((n,c) => n + c.models.filter(m => m.dependencyOnly).length,0),0));
 const stats = computed(() => (data.value && data.value.stats) || { total: 0, available: 0, placeholder: 0, works: [] });
 
 function countWork(w) {
@@ -193,10 +200,11 @@ const filteredWorks = computed(() => {
       const models = c.models.filter(m => {
         if (stateFilter.value === 'available' && m.installed) return false;
         if (stateFilter.value === 'installed' && !m.installed) return false;
+        if (stateFilter.value === 'imported' && !(m.installSource === 'import' && (m.installed || m.dependencyOnly))) return false;
         if (stateFilter.value === 'active' && !isBusy(m)) return false;
         if (!q) return true;
         const keyed = { ...m, id: dsId(m) };
-        const words = [m.name, m.category, m.desc, m.work, m.lang, m.author, m.source, m.path,
+        const words = [m.name, m.category, m.desc, m.work, m.lang, m.author, m.source, m.path, m.dir?.split(/[\\/]/).pop(),
           displayName('ds', keyed), authorOf('ds', keyed), ...tagsOf('ds', keyed)].join(' ').toLowerCase();
         return q.split(/\s+/).every(term => words.includes(term));
       });
@@ -241,19 +249,20 @@ async function importBank(folder) {
     const result = await pickTrainingBank(bridge, folder);
     if (!result) return;
     await ds.refreshImport(result);
-    await refreshAll();
+    await singerStore.loadBanks();
     toast(t('已导入') + ' · ' + result.name, 'ok');
   } catch (err) { toast(err.message || t('导入失败'), 'warn'); }
   finally { importing.value = false; }
 }
 async function startDownload(m) {
-  if (!m.registryId || isBusy(m)) return;
-  const info = [t(m.license), '', t(m.source) + ' · ' + human(m.transferSize || m.size)];
-  if (m.dependency) info.push('OpenVPI · ' + t('声码器') + ' ' + m.dependency);
+  if (!m.registryId || isBusy(m) || m.installed || loading.value || importing.value) return;
+  const info = [t(m.license), ''];
+  if (!m.dependencyOnly) info.push(t(m.source) + ' · ' + human(m.transferSize || m.size));
+  if (m.dependency) info.push('OpenVPI · ' + t('声码器') + ' ' + m.dependency + (m.dependencyOnly ? ' · ' + human(m.transferSize) : ''));
   if (!await app.confirmDialog({ title: m.name, msg: info.join('\n'), okText:t('同意并下载') })) return;
   const error = await ds.downloadVoicebank(m.registryId);
   if (error) toast(error, 'warn');
-  await refreshAll();
+  await Promise.all([singerStore.loadBanks(), ds.loadStatus(), ds.loadVocoders()]);
 }
 function phaseText(m) {
   const p = prog.value[m.registryId];
@@ -328,6 +337,7 @@ async function installRuntime() {
   } catch (e) { toast(String(e.message || e), 'warn'); }
 }
 
+watch(() => ds.catalogRevision, refresh);
 onMounted(() => Promise.all([refresh(), ds.loadStatus(), ds.loadVocoders()]));
 onActivated(() => { if (!loading.value) refresh(); });
 </script>
@@ -364,6 +374,7 @@ onActivated(() => { if (!loading.value) refresh(); });
         <option value="all">{{ t('全部状态') }}</option>
         <option value="available">{{ t('可下载') }}</option>
         <option value="installed">{{ t('已安装') }}</option>
+        <option value="imported">{{ t('已导入') }}</option>
         <option value="active">{{ t('下载中') }}</option>
       </select>
     </div>
@@ -374,7 +385,7 @@ onActivated(() => { if (!loading.value) refresh(); });
       <button class="ds-wchip" :aria-pressed="workFilter==='all'" @click="pickWork('all')">{{t('全部')}} <small>{{stats.total}}</small></button>
       <button class="ds-wchip" :aria-pressed="more" @click="pickWork('links')">{{t('更多配布')}}</button>
       <span class="grow"></span>
-      <span v-if="!more" class="muted" aria-live="polite">{{t('已安装')}} {{stats.installed || 0}} · {{t('显示')}} {{shownCount + others.length}}</span>
+      <span v-if="!more" class="muted" aria-live="polite">{{t('已安装')}} {{stats.installed || 0}}<template v-if="pendingVocoders"> · {{t('缺少匹配声码器')}} {{pendingVocoders}}</template> · {{t('显示')}} {{shownCount + others.length}}</span>
     </div>
     <p v-if="errMsg" class="error" role="alert">{{errMsg}}</p>
     <p v-else-if="loading && !data" aria-live="polite">{{ t('正在加载声库目录…') }}</p>
@@ -404,7 +415,8 @@ onActivated(() => { if (!loading.value) refresh(); });
                 <span v-if="w.id==='author'">{{authorOf('ds',m) || m.author}}</span>
                 <span v-for="tg in tagsOf('ds',m)" :key="tg">{{tg}}</span>
               </div>
-              <div v-if="m.dependency" class="muted">{{ t('含声码器') }} · OpenVPI {{m.dependency}}</div>
+              <div v-if="m.dependencyOnly" class="caution">{{ t('缺少匹配声码器') }} · OpenVPI {{m.dependency}}</div>
+              <div v-else-if="m.dependency" class="muted">{{ t('含声码器') }} · OpenVPI {{m.dependency}}</div>
               <details>
                 <summary>{{t(m.source)}} · {{ t('来源与许可') }}</summary>
                 <p v-if="m.desc">{{t(m.desc)}}</p>
@@ -415,7 +427,9 @@ onActivated(() => { if (!loading.value) refresh(); });
                 </div>
               </details>
               <div class="ds-foot row">
-                <span v-if="m.installed" class="ready">{{t('已安装')}}</span>
+                <span v-if="m.installed || m.dependencyOnly" :class="m.installed ? 'ready' : 'muted'" :title="m.dir">
+                  {{m.installSource === 'import' ? t('已导入') : m.installSource === 'download' ? t('已下载') : t('已安装')}}
+                </span>
                 <span v-else class="muted">{{human(m.transferSize || m.size)}}</span>
                 <span class="grow"></span>
                 <button v-if="isBusy(m)" class="btn sm ds-btn" :disabled="prog[m.registryId].canceling" @click="ds.cancelVoicebankDownload(m.registryId)">
@@ -426,8 +440,8 @@ onActivated(() => { if (!loading.value) refresh(); });
                     @click="listen(m)">{{preview===m.path ? (playing ? t('停止') : t('正在渲染')) : t('试听')}}</button>
                   <button class="btn sm primary ds-btn" :disabled="singerStore.busy" @click="addVoice(m)">{{ t('新建歌声轨') }}</button>
                 </template>
-                <button v-else class="btn sm primary ds-btn" @click="startDownload(m)">
-                  <Icon name="download" :size="13"/> {{m.needsRepair ? t('修复') : prog[m.registryId]?.error ? t('重试') : t('下载')}}
+                <button v-else class="btn sm primary ds-btn" :disabled="loading || importing" @click="startDownload(m)">
+                  <Icon name="download" :size="13"/> {{m.dependencyOnly ? t('声码器') + ' · ' + human(m.transferSize) : m.needsRepair ? t('修复') : prog[m.registryId]?.error ? t('重试') : t('下载')}}
                 </button>
               </div>
               <div v-if="isBusy(m)" class="progress muted" aria-live="polite">

@@ -4,7 +4,7 @@
 function chooseGpuInstall(requested, d={}) {
   const explicit=requested==='cuda-legacy';
   const kind=explicit?'cuda':requested||({nvidia:'cuda',intel:'xpu',amd:'dml'})[d.vendor];
-  if(!['cuda','dml','xpu'].includes(kind))return {error:'请选择增强包'};
+  if(!['cuda','dml','xpu','rvc'].includes(kind))return {error:'请选择增强包'};
   if(kind!=='cuda')return {kind,requirements:kind};
   const cap=Number(d.capability);
   const known=Number.isFinite(cap)&&cap>0;

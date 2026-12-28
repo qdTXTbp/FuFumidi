@@ -17,7 +17,7 @@ import { partnerEvent, roleOf } from '../../core/rhythm/ensemble.js';
 import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
 import { barAt, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
-import { renderer, laneWidth } from '../../core/rhythm/draw.js';
+import { renderer, laneWidth, fourKeyArc, fourKeyFloorOffset } from '../../core/rhythm/draw.js';
 import { keyName, keyForTarget, SIX_PAD_TEXT, PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
 import { label, errorText } from '../../core/rhythm/labels.js';
 
@@ -33,6 +33,7 @@ function motionChanged(){systemQuiet.value=motionQuery.matches;}
 const noFlash=computed(()=>!game.feedback?.flash||o.reduceMotion||focus.value||systemQuiet.value);
 const paintFeel=computed(()=>noFlash.value?{...game.feedback,flash:false}:game.feedback);
 const personal=computed(()=>look.value.background.type!=='author');
+const flat=computed(()=>look.value.background.type==='sleeve'||look.value.background.type==='color');
 const background=ref(null),focus=ref(game.focus||false);
 const bgFailure=ref(false),mediaInput=ref(null),mediaWarning=ref(''),ghostVisible=ref(true);
 let lastDraw=0,lag=0;
@@ -68,7 +69,10 @@ let observe;
 // on the same pearl whether the current skin is vertical, arced or fanned.
 const geometry=computed(()=>layout(...size.value,look.value.theme,game.feedback));
 const padStyle=computed(()=>{
-  if(lanes!==6)return {width:laneWidth(size.value[0])*(game.feedback?.width||1)+'px'};
+  if(lanes!==6)return {
+    width:laneWidth(size.value[0])*(game.feedback?.width||1)+'px',
+    bottom:(fourKeyFloorOffset(game.feedback?.line)-76)+'px'
+  };
   const h=size.value[1],{width,floor,radius}=geometry.value;
   const span=Math.max(30,Math.min(h-floor,Math.max(52,radius*1.58+38)));
   const offset=isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
@@ -76,7 +80,9 @@ const padStyle=computed(()=>{
     '--rs-cap-offset':Math.min(h-floor-15,offset)+'px'};
 });
 const pads=computed(()=>{
-  if(lanes!==6)return [];
+  if(lanes!==6)return keys.map((_,i)=>({
+    translate:'0 '+fourKeyArc(look.value.theme,i,size.value[1])+'px'
+  }));
   const g=geometry.value;
   return keys.map((_,i)=>({
     ...keyStyle(look.value.theme,i,game.feedback?.contrast),
@@ -185,7 +191,7 @@ function paint(){
   const wall=performance.now();
   lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
   if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
-  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
+  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
   const ms=performance.now();
   const lights=noFlash.value||lag>6?0:keyLights(sim);
   if(ms-updated<42&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
@@ -235,7 +241,7 @@ function frame(){
         ended=true;
         audio.freeze();movie.value?.pause();
         const replay=game.replay||replayFrom(sim,game.hash);
-        emit('finish',{replay,summary:sim.summary(),passes:pass.value});
+        emit('finish',{replay,summary:sim.summary(),passes:pass.value,volume:volume.value});
         return;
       }
     }
@@ -301,6 +307,7 @@ async function start(){
     bankError.value=audio.bankUnavailable?(audio.bankMessage||t('音色包加载失败，正在使用内置音色')):'';
     setup();ready.value=true;screen.value?.focus();
     if(bankError.value||document.hidden)pause();
+    else if(!onlyWatch)audio.fx.trigger('enter');
     frame();
   }catch(e){if(!destroyed){issue.value=errorText(e);halted.value=true;}}
   finally{busy.value=false;}
@@ -410,7 +417,7 @@ onBeforeUnmount(()=>{
             <option v-if="game.look" value="-1">{{t('开局外观')}}</option>
             <option v-for="p in availableThemes" :key="p.source" :value="p.source">{{t(p.name)}}</option></select></label>
           <label class="rh-field">{{t('背景')}}<select :value="look.background.type" @change="sceneChange">
-            <option value="author">{{t('谱师背景')}}</option><option value="color">{{t('纯色')}}</option>
+            <option value="sleeve">{{t('封面配色')}}</option><option value="author">{{t('谱师背景')}}</option><option value="color">{{t('纯色')}}</option>
             <option value="gradient">{{t('动态渐变')}}</option><option value="stone">{{t('镜头石阶')}}</option><option value="light">{{t('光尾')}}</option>
             <option v-if="look.blob" :value="look.blob.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option>
           </select></label>

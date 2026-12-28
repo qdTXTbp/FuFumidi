@@ -366,8 +366,8 @@ const xmlBusy = ref(false);
 async function exportMusicXML() {
   const s = song.value;
   if (!s || xmlBusy.value) return;
-  if (!s.tracks.some(tr => !tr.isDrum && tr.notes?.length)) {
-    toast(t('没有可导出的旋律声部'), 'warn');
+  if (!s.tracks.some(tr => tr.notes?.length)) {
+    toast(t('没有可导出的音符'), 'warn');
     return;
   }
   const sourcePath = currentSong.value?.meta?.path || '';

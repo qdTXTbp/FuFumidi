@@ -1,6 +1,6 @@
 // Vue Router：视图哈希路由（Electron file:// 下使用 hash 历史）
 import { createRouter, createWebHashHistory, RouteRecordRaw } from 'vue-router';
-import { tabParent, opensLyrics } from './core/workspace_tabs.js';
+import { tabParent, opensLyrics, opensArrangement } from './core/workspace_tabs.js';
 import { singerSection } from './core/nav_history.js';
 
 const routes: RouteRecordRaw[] = [
@@ -8,7 +8,9 @@ const routes: RouteRecordRaw[] = [
   { path: '/home', name: 'home', component: () => import('./views/ViewHome.vue') },
   { path: '/play', name: 'play', component: () => import('./views/ViewPlay.vue') },
   { path: '/lyrics', name: 'lyrics', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash }) },
-  { path: '/edit', name: 'edit', component: () => import('./views/ViewEdit.vue') },
+  { path: '/edit', name: 'edit', redirect: to => ({ path: '/views', query: { ...to.query,
+      tab: 'edit', panel: opensLyrics('edit', to.query.tab) ? 'lyrics' : opensArrangement('edit', to.query.tab) ? 'arrange' : to.query.panel
+  }, hash: to.hash }) },
   { path: '/viz', name: 'viz', component: () => import('./views/ViewViz.vue') },
   { path: '/analyze', name: 'analyze', component: () => import('./views/ViewAnalyze.vue') },
   { path: '/score', name: 'score', component: () => import('./views/ViewScore.vue') },
@@ -17,8 +19,8 @@ const routes: RouteRecordRaw[] = [
   { path: '/music', name: 'music', component: () => import('./views/ViewMusic.vue') },
   { path: '/rhythm', name: 'rhythm', component: () => import('./views/ViewRhythm.vue') },
   { path: '/views', name: 'views', component: () => import('./views/ViewViews.vue') },
-  // 编排时间线（P1-1）：并入「视图」组做页签，旧/外部链接 /arrange 重定向过去
-  { path: '/arrange', redirect: { path: '/views', query: { tab: 'arrange' } } },
+  // Old arrangement links share the editor, including the song and clip context.
+  { path: '/arrange', redirect: to => ({ path: '/views', query: { ...to.query, tab: 'edit', panel: 'arrange' }, hash: to.hash }) },
   { path: '/transcode', name: 'transcode', component: () => import('./views/ViewTranscode.vue') },
   // P1-7 关于与许可（从设置-关于进入，也可直接开 #/about）
   { path: '/about', name: 'about', component: () => import('./views/ViewAbout.vue') },
@@ -55,6 +57,7 @@ router.beforeEach((to) => {
     return { path: '/views', query: { ...to.query, singTab: undefined }, hash: to.hash };
   }
   if (opensLyrics(raw, tab)) return { path: '/views', query: { ...to.query, tab: 'edit', panel: 'lyrics' }, hash: to.hash };
+  if (opensArrangement(raw, tab)) return { path: '/views', query: { ...to.query, tab:'edit', panel:'arrange' }, hash: to.hash };
   const parent = tabParent(raw, tab);
   const path = '/' + parent;
   if (path !== to.path) return { path, query: { ...to.query }, hash: to.hash };

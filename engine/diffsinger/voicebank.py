@@ -87,7 +87,7 @@ def load_ds_dur(singer_dir: str) -> DsDurConfig:
     )
 
 
-def load_phoneme_tokens(cfg: DsDurConfig) -> Dict[str, int]:
+def load_phoneme_tokens(cfg) -> Dict[str, int]:
     """对应 `LoadPhonemes`（`DiffSingerUtils.cs:363-384`）。
 
     ★ `.json` → **取 JSON 的值**；其它（`.txt`）→ **token id = 行号（0-based）**。
@@ -95,18 +95,42 @@ def load_phoneme_tokens(cfg: DsDurConfig) -> Dict[str, int]:
       所以「id = 行号」那条分支在这里不适用 —— 别混用根目录的
       `liu2_ying2_aco.phonemes.json`，那是**声学模型**的表，语义不同。
     """
-    path = cfg.path(cfg.phonemes)
+    # Pitch and variance configs only provide root/model(), unlike dsdur.
+    path = os.path.realpath(os.path.join(cfg.root, cfg.phonemes))
+    try:
+        stat = os.stat(path)
+    except OSError as exc:
+        raise RenderError('找不到音素表：%s' % path) from exc
+    return _read_phoneme_tokens(path, stat.st_size, stat.st_mtime_ns)
+
+
+@lru_cache(maxsize=32)
+def _read_phoneme_tokens(path, size, mtime_ns):
     if not os.path.isfile(path):
         raise RenderError('找不到音素表：%s' % path)
     if os.path.splitext(path)[1].lower() == '.json':
-        with io.open(path, encoding='utf-8') as f:
+        with io.open(path, encoding='utf-8-sig') as f:
             return {str(k): int(v) for k, v in json.load(f).items()}
     result: Dict[str, int] = {}
-    with io.open(path, encoding='utf-8') as f:
+    with io.open(path, encoding='utf-8-sig') as f:
         for i, line in enumerate(f):
             # ★ 照搬 :377-384：整行作为 key（不 strip），重复行后者覆盖
             result[line.rstrip('\r\n')] = i
     return result
+
+
+def stage_tokens(cfg, segments, fallback):
+    """Encode symbols using the vocabulary of the model about to consume them.
+
+    Equal spellings do not imply equal IDs across dsdur, acoustic, dsvariance
+    and dspitch. Only older configurations without a table may share IDs.
+    """
+    table = load_phoneme_tokens(cfg) if getattr(cfg, 'phonemes', None) else fallback
+    try:
+        return [table[symbol] for symbol, _, _ in segments]
+    except KeyError as exc:
+        raise RenderError('声库模型无法识别该音素。请检查声库文件和轨道语言。\n%s · %s' %
+                          (exc.args[0], getattr(cfg, 'phonemes', '') or 'dsdur')) from exc
 
 
 def load_language_ids(cfg) -> Dict[str, int]:
@@ -467,7 +491,9 @@ def load_singer(singer_dir: str, dependency_dir: Optional[str] = None) -> DsSing
     sg.hashes = ModelHashes({k: v for k, v in paths.items() if os.path.isfile(v)})
     if sig is not None:
         import hashlib
-        sg.cache_revision = hashlib.blake2b(repr(sig).encode('utf8'), digest_size=12).hexdigest()
+        # Old phrase WAVs encoded every model's input with dsdur IDs.
+        sg.cache_revision = hashlib.blake2b(repr(('stage-tokens', sig)).encode('utf8'),
+                                           digest_size=12).hexdigest()
         for old in list(_SINGER_CACHE):
             if old[:2] == sig[:2] and old != sig:
                 _SINGER_CACHE.pop(old, None)

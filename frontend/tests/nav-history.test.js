@@ -48,11 +48,11 @@ test('P1-14 normalizePath：hash / 纯路径统一', () => {
 });
 
 test('P1-14 深链接解析：视图 + 合法页签 + 查询参数', () => {
-  const r = parseDeepLink('#/views?tab=arrange&x=1');
+  const r = parseDeepLink('#/views?tab=edit&panel=arrange&x=1');
   assert.equal(r.valid, true);
   assert.equal(r.view, 'views');
-  assert.equal(r.tab, 'arrange');
-  assert.deepEqual(r.query, { tab: 'arrange', x: '1' });
+  assert.equal(r.tab, 'edit');
+  assert.deepEqual(r.query, { tab: 'edit', panel: 'arrange', x: '1' });
   // 非法页签被丢弃（allowed 表拦截），不崩
   assert.equal(parseDeepLink('#/resources?tab=nope').tab, '');
   assert.equal(parseDeepLink('#/nope/x').valid, false);
@@ -61,10 +61,29 @@ test('P1-14 深链接解析：视图 + 合法页签 + 查询参数', () => {
 });
 
 test('P1-14 深链接生成：合法 tab 保留、非法 tab 丢弃、query 编码', () => {
-  assert.equal(buildDeepLink('views', { tab: 'arrange' }), '#/views?tab=arrange');
+  assert.equal(buildDeepLink('views', { tab: 'edit', query: { panel: 'arrange' } }), '#/views?tab=edit&panel=arrange');
   assert.equal(buildDeepLink('resources', { tab: 'nope' }), '#/resources');
   assert.equal(buildDeepLink('music', { query: { name: 'a b' } }), '#/music?name=a%20b');
   assert.equal(buildDeepLink('home'), '#/home');
+});
+
+test('编排旧链接打开编辑内的编排步骤，保留曲目并生成统一地址', () => {
+  for (const old of ['#/arrange?song=a%20b', '#/views?tab=arrange&song=a%20b', '#/edit?tab=arrange&song=a%20b']) {
+    const route = parseDeepLink(old);
+    assert.equal(route.valid, true);
+    assert.equal(route.path, '/views');
+    assert.equal(route.tab, 'edit');
+    assert.deepEqual(route.query, { tab: 'edit', panel: 'arrange', song: 'a b' });
+    const roundTrip = parseDeepLink(buildDeepLink(route.view, { query: route.query }));
+    assert.deepEqual(roundTrip, route);
+  }
+  for (const link of [buildDeepLink('views', { tab: 'arrange' }), buildDeepLink('arrange'), buildDeepLink('edit', { tab: 'arrange' })]) {
+    assert.equal(link, '#/views?tab=edit&panel=arrange');
+  }
+  assert.equal(buildDeepLink('edit'), '#/views?tab=edit');
+  assert.deepEqual(parseDeepLink('#/edit').query, { tab: 'edit' });
+  assert.deepEqual(parseDeepLink('#/edit?tab=lyrics').query, { tab: 'edit', panel: 'lyrics' });
+  assert.equal(parseDeepLink('#/music?tab=arrange').view, 'music');
 });
 
 test('调教链接只保留现有工作区，旧入口不会误打开训练器', () => {

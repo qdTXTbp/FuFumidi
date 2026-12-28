@@ -6,6 +6,7 @@ import { fmtTime } from '../../core/util.js';
 import { t } from '../../core/i18n.js';
 import { createProjectSeek, workModeKey } from './work_mode.js';
 
+defineProps({editor:Boolean});
 const app = useAppStore();
 const { active, toggle } = inject(workModeKey);
 const seek = createProjectSeek(app);
@@ -18,9 +19,9 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
 </script>
 
 <template>
-  <div class="work-tools" :class="{ expanded:active }" @keydown.space.stop>
-    <div v-if="active" class="project-player" data-work-player role="group" :aria-label="t('工程播放')" :title="title">
-      <span class="player-name">{{ app.currentSong ? t('工程播放') : t('未选择曲目') }}</span>
+  <div class="work-tools" :class="{ expanded:active||editor, compact:editor }" @keydown.space.stop>
+    <div v-if="active||editor" class="project-player" data-work-player role="group" :aria-label="t('工程播放')" :title="title">
+      <span v-if="!editor" class="player-name">{{ app.currentSong ? t('工程播放') : t('未选择曲目') }}</span>
       <button type="button" class="icon-btn main-play" data-work-play :disabled="!app.currentSong"
         :title="playing ? t('暂停') : t('播放')" :aria-label="playing ? t('暂停') : t('播放')" @click="app.togglePlay()">
         <Icon :name="playing ? 'pause' : 'play'" :size="14"/>
@@ -36,8 +37,8 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
       <span class="work-time">{{ app.totalStr }}</span>
     </div>
     <button type="button" class="btn sm work-switch" :class="{ primary:active }"
-      data-work-mode :aria-pressed="active" :title="modeLabel + (active ? ' · Esc' : '')" @click="toggle">
-      <Icon :name="active ? 'panel' : 'expand'" :size="14"/>{{ modeLabel }}
+      data-work-mode :aria-label="modeLabel" :aria-pressed="active" :title="modeLabel + (active ? ' · Esc' : '')" @click="toggle">
+      <Icon :name="active ? 'panel' : 'expand'" :size="14"/><span>{{ modeLabel }}</span>
     </button>
   </div>
 </template>
@@ -64,6 +65,17 @@ watch([active, () => app.currentId], seek.cancel, { flush:'sync' });
 .project-player input::-webkit-slider-thumb { border-color:var(--accent); }
 .project-player input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .project-player :disabled { opacity:.5; cursor:default; }
+.work-tools.compact { flex:1 1 230px; min-width:min(240px,100%); }
+.compact .project-player { max-width:460px; border:0; padding:0; background:transparent; }
+.compact .project-player .main-play { box-shadow:0 2px 6px color-mix(in srgb,var(--accent) 14%,transparent); }
+.compact .work-switch { min-height:28px; }
+@container studio-heading (max-width: 1210px) {
+  .compact .work-switch span,.compact .work-time:last-child { display:none; }
+  .compact .work-switch { padding-inline:var(--sp-2); }
+}
+@container studio-heading (max-width: 980px) {
+  .work-tools.compact { flex:1 1 210px; min-width:min(210px,100%); }
+}
 @container studio-heading (max-width: 610px) {
   .work-tools { width:100%; }
   .work-tools.expanded { flex-basis:100%; }

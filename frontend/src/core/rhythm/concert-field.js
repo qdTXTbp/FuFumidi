@@ -1,10 +1,12 @@
 import { RHYTHM_INK as ink } from '../palette.js';
 import { TAU, snow, navy, ivory, mix, gradient, glow, paint, oval, rotate, spark } from './concert-ink.js';
 import { visibility, veilPaint } from './note-assists.js';
+import { impactCore, ribbonFill } from './stage-light.js';
 
 function guide(c,geo,k,a,b,weight,tint,offset=0,taper=false){
-  const {x,y,fan}=geo;
-  const xp=q=>x(k,q)+offset*(taper&&fan?.38+.62*q:1);
+  const {x,y}=geo;
+  const fan=taper?(geo.fanAmount??Number(geo.fan)):0;
+  const xp=q=>x(k,q)+offset*(1-fan*.62*(1-q));
   c.beginPath();c.moveTo(xp(a),y(k,a));
   if(geo.straight(k))c.lineTo(xp(b),y(k,b));
   else for(let j=1;j<=16;j++){
@@ -12,39 +14,48 @@ function guide(c,geo,k,a,b,weight,tint,offset=0,taper=false){
   }
   c.lineWidth=weight;c.strokeStyle=tint;c.stroke();
 }
+export function centerGuide(c,geo,tint,scale){
+  const {x,y,top,h,compact}=geo;
+  const mid=q=>(x(2,q)+x(3,q))*.5;
+  const base=(y(2)+y(3))*.5;
+  const wire=gradient(c,0,top,0,base,tint+'00',[.23,tint+'82'],tint+'c9');
+  c.save();c.beginPath();c.moveTo(mid(0),top);
+  for(let i=1;i<=16;i++)c.lineTo(mid(i/16),(y(2,i/16)+y(3,i/16))*.5);
+  c.strokeStyle=wire;c.lineWidth=Math.max(compact?.85:1.3,h*.0022)*scale;
+  c.setLineDash(compact?[3,2]:[9,6]);c.stroke();
+  c.restore();
+}
 export function concertLane(c,geo,k,tint,lit,scale,simple){
   const {top,h,y,radius:r,compact}=geo,base=y(k);
-  const size=Math.max(compact?.46:.94,h*.00185)*scale;
+  const size=Math.max(compact?.46:.9,h*.00138)*scale;
   const line=gradient(c,0,top,0,base,snow+'00',[.27,snow+(lit?'a6':'32')],ink.noteWhite+(lit?'ed':'79'));
   c.save();c.lineCap='butt';
   if(lit&&!simple){
     guide(c,geo,k,0,1,r*1.59,gradient(c,0,top,0,base,tint+'00',tint+'34',tint+'a2'));
     guide(c,geo,k,0,1,r*.66,gradient(c,0,top,0,base,tint+'00',tint+'4a',tint+'ce'));
   }
-  c.globalAlpha*=simple?.12:.26;
+  c.globalAlpha*=simple?.08:.18;
   guide(c,geo,k,0,1,size*2.7,line);
   c.restore();guide(c,geo,k,0,1,size,line);
 }
-export function chord(c,xa,ya,xb,yb,r,compact,tint=ivory,arc=0){
-  // A gently pinched gold strip links targets with the same onset. For a
-  // fan the control points follow the judgement arc, including long spans.
-  if(xb<xa){[xa,xb]=[xb,xa];[ya,yb]=[yb,ya];}
-  const dx=xb-xa,dy=yb-ya;
-  if(dx<r*.34)return;
-  const lean=dx*.195,w=Math.max(compact?.68:1.35,r*.226),wa=w*.29;
-  c.save();c.translate(xa,ya);
-  const upper=dy*.16+arc;
-  c.beginPath();c.moveTo(0,-w);
-  c.bezierCurveTo(lean,upper-wa,dx-lean,dy-upper+arc*2-wa,dx,dy-w);
-  c.lineTo(dx,dy+w);
-  c.bezierCurveTo(dx-lean,dy-upper+arc*2+wa,lean,upper+wa,0,w);c.closePath();
-  c.fillStyle=gradient(c,0,0,dx,dy,tint+'94',tint+'fe',tint+'94');
-  c.fill();c.restore();
+export function chord(c,xa,ya,xb,yb,r,compact,tint=ivory,arc=0,left=tint,right=tint){
+  // This quadratic has the same sag as the judgement curve. It remains
+  // straight on vertical tracks and only links genuinely simultaneous notes.
+  const width=Math.max(compact?.68:1.1,r*.073);
+  if(Math.abs(xb-xa)<r*.34)return;
+  const midX=(xa+xb)*.5,midY=(ya+yb)*.5+arc;
+  c.save();c.lineCap='round';
+  c.beginPath();c.moveTo(xa,ya);c.quadraticCurveTo(midX,midY,xb,yb);
+  c.lineWidth=width*3.2;
+  c.strokeStyle=gradient(c,xa,ya,xb,yb,left+'aa',tint+'42',right+'aa');c.stroke();
+  c.lineWidth=width;
+  c.strokeStyle=gradient(c,xa,ya,xb,yb,mix(left,tint,.51),tint+'ef',mix(right,tint,.51));c.stroke();
+  c.restore();
 }
 export function concertLine(c,geo,s,tint,scale){
   const {x,y,h,compact}=geo;
   c.save();c.lineCap='round';
-  const width=Math.max(compact?.95:1.6,h*.00425)*scale;
+  const width=Math.max(compact?.83:1.4,h*.00265)*scale;
   // Highlight the horizontal centre without turning the two outer lanes
   // into thick columns on bright videos and photographs.
   const white=tint===ivory?ink.noteWhite:tint;
@@ -72,17 +83,17 @@ export function pearl(c,x,y,r,tint,on,compact){
   c.restore();
 }
 export function concertHold(c,geo,k,a,b,s,tint,lit,scale,simple){
-  const {y,x,fan,compact,h,radius,veil}=geo;
+  const {y,x,compact,h,radius,veil}=geo;
   if(b<=a)return;
-  const r=radius*scale,span=Math.min(geo.slot*.32,r*(s.hold*.88+.24)),tight=fan?.38:1;
+  const tight=1-.62*(geo.fanAmount??Number(geo.fan));
+  const r=radius*scale,span=Math.min(geo.slot*.32,r*(s.hold*.88+.24));
   const length=Math.abs(y(k,b)-y(k,a));
   if(length<.5)return;
   const w=q=>span*(tight+(1-tight)*q);
   const entry=geo.entry&&y(k,a)<h*(geo.entry+.071)?geo.entry:0;
   const masked=color=>veilPaint(c,h,color,veil,entry);
   c.save();c.lineCap='butt';
-  if(geo.entry||veil)c.fillStyle=masked(tint+(lit?'be':geo.media?'79':'9e'));
-  else c.fillStyle=gradient(c,0,y(k,a),0,y(k,b),tint+'41',tint+(lit?'ef':'c5'),tint+'98');
+  c.fillStyle=ribbonFill(c,y(k,a),y(k,b),h,tint,lit,veil,entry,geo.media);
   if(geo.straight(k)){
     c.fillRect(x(k)-span,y(k,a),2*span,length);
   }else{
@@ -110,18 +121,18 @@ export function concertHold(c,geo,k,a,b,s,tint,lit,scale,simple){
   c.setLineDash([]);
   guide(c,geo,k,a,b,Math.max(compact?.75:1,r*(s.tail==='thread'?.089:.16)),masked(snow+'57'));
   guide(c,geo,k,a,b,Math.max(compact?.5:1,r*.071),masked(ivory+'fd'));
-  if(!compact){
+  if(!compact&&!simple&&s.particles>0){
     // Movement belongs to the sustain, not to the surrounding stage.
     // It follows the song clock, including pause, seek and practice speed.
-    const tick=simple?0:geo.seconds;
-    const count=Math.min(simple?8:24,length/(simple?26:14));
+    const tick=geo.seconds;
+    const count=Math.min(s.particles*3+1,length/16);
     for(let j=1;j<count;j++){
       const t=((j*.618034+tick*(.23+(j%4)*.066)+k*.29)%1+1)%1;
       const q=a+(b-a)*t,yy=y(k,q);
       if((veil&&visibility(yy,h,true)<.65)||(entry&&yy<h*(entry+.071)))continue;
       const xx=x(k,q)+Math.sin(j*2.4+tick*1.85)*w(q)*.8;
       const r=(j%4===0?.105:.051)*radius*(.3+.7*Math.sin(t*Math.PI));
-      if(j%4===0&&!simple)glow(c,xx,yy,r*3.1,r*3.1,ivory+'b5');
+      if(j%4===0&&s.glow>0)glow(c,xx,yy,r*3.1,r*3.1,ivory+'b5');
       spark(c,xx,yy,Math.max(.75,r),j%3===0?ink.noteWhite:ivory+'ce',tick);
     }
   }
@@ -145,12 +156,16 @@ export function missedPulse(c,x,y,r,p,quiet){
 export function concertFlash(c,skin,x,y,r,s,p,tint,quiet,released=false){
   const u=1-(1-p)**3;
   const hot=mix(tint,skin.spark,.68);
-  const size=r*(1.1+u*.87);
-  c.save();c.translate(x,y);c.globalCompositeOperation='screen';
+  const size=r*(.68+u*1.17);
+  c.save();c.translate(x,y);
   if(quiet){
-    oval(c,0,0,r*(1+u*.18),r*(1+u*.18),null,hot,1.5);c.restore();return;
+    oval(c,0,0,r,r,null,hot,1.5);c.restore();return;
   }
-  glow(c,0,0,size*1.32,size*1.32,hot+'c1');glow(c,0,0,size*2.45,size*.34,snow+'8b');
+  c.globalCompositeOperation='screen';
+  impactCore(c,0,0,r,tint,p,s.glow,s.particles);
+  // The expanding rim lingers after the impact, but doesn't wash out the next note.
+  c.globalAlpha*=1-p;
+  if(s.glow>0)glow(c,0,0,size*1.18,size*1.18,hot+(s.glow>.65?'8a':'54'));
   c.lineJoin='round';c.lineCap='round';
   c.rotate(u*(skin.index%2?.42:-.42));
   const spokes=skin.index%3+4;
@@ -169,15 +184,10 @@ export function concertFlash(c,skin,x,y,r,s,p,tint,quiet,released=false){
   if(released){
     const rr=r*(.39+u*.88);
     oval(c,0,0,rr,rr,null,ink.noteWhite+'cd',Math.max(1,r*.061));
-    rotate(c,4,()=>spark(c,0,-rr,r*.23,ink.noteWhite),TAU/8);
+    if(s.particles)rotate(c,4,()=>spark(c,0,-rr,r*.18,ink.noteWhite),TAU/8);
   }
-  oval(c,0,0,size,size,null,hot,Math.max(1,r*.052));
-  oval(c,0,0,size*.88,size*.88,null,ivory+'86',.94);
-  rotate(c,spokes,()=>spark(c,0,-size,r*.22,ivory));
-  for(let j=0;j<s.particles;j++){
-    const rot=j*2.27+p*(j%2?-1:1);
-    const rr=(.72+1.5*u)*r;
-    spark(c,Math.cos(rot)*rr,Math.sin(rot)*rr-r*.94*u,r*.17,hot,p);
-  }
-  spark(c,0,0,r*.96,ivory);c.restore();
+  oval(c,0,0,size,size,null,hot,Math.max(1,r*.065*(1-p)));
+  oval(c,0,0,size*(.62+.23*u),size*(.62+.23*u),null,ivory+'aa',1);
+  if(s.particles)rotate(c,Math.min(spokes,s.particles),()=>spark(c,0,-size,r*.15,ivory));
+  if(p<.4&&s.glow>0)spark(c,0,0,r*(1-p/.4),ivory);c.restore();
 }

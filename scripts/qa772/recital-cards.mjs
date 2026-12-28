@@ -162,12 +162,16 @@ async function visit(){
   await wait('.rt-rail .rt-stage canvas');
   await snap('live-vertical');
   await click('[data-theme-layout]');
+  await click('[data-layout=fan]');
+  await click('[data-theme-details]');
+  await wait('.stage-details [data-option=guides]');
+  await click('[data-details-close]');
   await snap('live-fan');
   await click('[data-preset="49"]');
-  app.assert((await app.eval('document.querySelector("[data-theme-layout]").innerText')).includes('扇形'),'layout preserved');
+  app.assert((await app.eval('document.querySelector("[data-theme-layout]").innerText')).includes('扩散模式'),'layout preserved');
   await snap('live-lotus');
   await click('[data-theme-motion]');
-  await snap('live-moving');
+  await snap('live-paused');
   await click('[data-preset="34"]');
   await click('[data-theme-apply]');
   await wait('.rt-confirm [role=status]');

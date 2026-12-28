@@ -6,6 +6,7 @@ const { readConfig, modelFile, vocoders, compatible } = require('./singing-resou
 const { WORKS } = require('./diffsinger-ms-catalog');
 const singers = require('./diffsinger-singers.json');
 const deps = require('./diffsinger-deps.json');
+const { sourceFor } = require('./diffsinger-library');
 
 // These ZIPs only contain dictionaries and config files. They require
 // a separate sr5_2 acoustic base, absent from this upstream snapshot.
@@ -108,6 +109,7 @@ function status(item, dir, root) {
     compatible(readConfig(path.join(dir,'dsconfig.yaml')) || {}, {});
   return {
     installed, installedVoice, dir: dir || '', needsRepair: !!dir && !installed,
+    installSource: sourceFor(dir,item), dependencyOnly: !!repairDependencyOnly,
     dependency: needs ? item.vocoder : '',
     transferSize: (installed || repairDependencyOnly ? 0 : item.size) + (needs ? dependency.size : 0),
   };

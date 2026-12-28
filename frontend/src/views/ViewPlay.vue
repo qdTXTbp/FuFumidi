@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import Icon from '../components/Icon.vue';
 import PianoRoll from '../components/PianoRoll.vue';
 import { useAppStore } from '../stores/app';
-import { fmtTime } from '../core/util.js';
+import { fmtSize, fmtTime } from '../core/util.js';
 import { t } from '../core/i18n.js';
 import NumSlider from '../components/NumSlider.vue';
 
@@ -41,7 +41,10 @@ function panStyle(i) {
       <div class="page-ic"><Icon name="performance" :size="20" /></div>
       <div class="grow">
         <div class="page-title">{{ currentSong?.name || t('演奏工作区') }}</div>
-        <div class="page-sub">{{ currentSong ? t('钢琴卷帘预览 · 轨道混音 · 实时播放') : t('导入 MIDI 文件即可开始演奏与混音') }}</div>
+        <div v-if="state.isAudio" class="page-sub">
+          {{ t('音频') }}<template v-if="currentSong.meta?.size"> · {{ fmtSize(currentSong.meta.size) }}</template>
+        </div>
+        <div v-else class="page-sub">{{ currentSong ? t('钢琴卷帘预览 · 轨道混音 · 实时播放') : t('导入 MIDI 文件即可开始演奏与混音') }}</div>
       </div>
       <div v-if="stats" class="row" style="gap:var(--sp-2);flex-wrap:wrap">
         <span class="tag accent">♩ {{ stats.bpm }} BPM</span>
@@ -59,7 +62,18 @@ function panStyle(i) {
       <p>{{ t('点击左侧「导入 MIDI」按钮，或直接把 .mid / .midi 文件拖进窗口，即可在此查看钢琴卷帘并实时播放。') }}</p>
     </div>
 
-    <template v-else>
+    <div v-else-if="state.isAudio" class="card audio-preview">
+      <button class="btn primary" :aria-label="state.playing ? t('暂停') : t('试听')" @click="app.togglePlay()">
+        <Icon :name="state.playing ? 'pause' : 'play'" :size="16" />
+        {{ state.playing ? t('暂停') : t('试听') }}
+      </button>
+      <span class="small">{{ state.curStr }}</span>
+      <input type="range" :aria-label="t('播放位置')" min="0" max="1" step="0.0001" :disabled="!state.totalSec"
+             :value="state.progress" @input="app.seekRatio($event.target.valueAsNumber)" />
+      <span class="small">{{ state.totalSec ? state.totalStr : '—' }}</span>
+    </div>
+
+    <template v-else-if="stats">
       <PianoRoll />
 
       <div class="grid play-grid">
@@ -94,11 +108,11 @@ function panStyle(i) {
           <div style="display:flex;flex-direction:column;gap:var(--sp-3)">
             <div class="spread" v-for="(row, i) in [
               { k: t('曲名'), v: currentSong?.name },
-              { k: t('速度'), v: stats?.bpm + ' BPM' },
-              { k: t('拍号'), v: stats?.sig },
-              { k: t('小节数'), v: stats?.bars },
-              { k: t('音符数'), v: stats?.notes },
-              { k: t('时长'), v: stats?.dur },
+              { k: t('速度'), v: stats.bpm + ' BPM' },
+              { k: t('拍号'), v: stats.sig },
+              { k: t('小节数'), v: stats.bars },
+              { k: t('音符数'), v: stats.notes },
+              { k: t('时长'), v: stats.dur },
               { k: t('轨道数'), v: state.tracks.length },
             ]" :key="i">
               <span class="muted small">{{ row.k }}</span>
@@ -117,6 +131,15 @@ function panStyle(i) {
 </template>
 
 <style scoped>
+.page { width: 100%; min-width: 0; }
+.audio-preview {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-variant-numeric: tabular-nums;
+}
+.audio-preview input { flex: 1; min-width: 0; accent-color: var(--accent); }
+.audio-preview button { flex: none; }
 /* 卷帘 + 混音/概览两栏：窄窗口自动堆叠，避免轨道行被挤压。
    内容区 ≈ 视口 − 580px；1280 宽窗口只有 ~700px，若还保持两栏，轨道名会被挤成两行、
    音量和声像滑块缩到几乎不可用。所以 ≤1400 直接单栏。 */

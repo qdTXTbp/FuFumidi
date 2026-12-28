@@ -123,8 +123,9 @@ test('audio handoff waits for MIDI selection, drains FIFO and prefers finite pro
   const queue = ['stem', 'cover', 'fallback', 'invalid'].map(path => ({
     path, kind: 'audio', fileName: path + '.wav', durationMs: 800,
   }));
-  const added = [], errors = [];
+  const added = [], errors = [], vocalReturns = [];
   const context = {
+    focusVocalTrack: () => vocalReturns.push(added.length),
     busyImport, midiPick, watch, queueMicrotask, takeProjectImport: () => queue.shift(),
     store: { addAudioTrack: (...args) => added.push(args) },
     window: { fuBridge: { audioDuration: async p => {
@@ -140,6 +141,7 @@ test('audio handoff waits for MIDI selection, drains FIFO and prefers finite pro
   await nextTick();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(errors, []);
+  assert.deepEqual(vocalReturns, [1, 2, 3, 4]);
   assert.deepEqual(added.map(([p, , ms]) => [p, ms]), [
     ['stem', 1234], ['cover', 5000], ['fallback', 800], ['invalid', 800],
   ]);

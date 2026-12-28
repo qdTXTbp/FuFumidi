@@ -22,6 +22,13 @@ let audioSongId: string | null = null;
 let audioPlayRequest = 0;
 let selectionEpoch = 0;
 
+// 只调整媒体元素的播放倍率。切歌时浏览器会把 playbackRate 重置为默认倍率。
+function setLibraryAudioRate(el: HTMLAudioElement, rate: number) {
+  if ('preservesPitch' in el) el.preservesPitch = true;
+  el.defaultPlaybackRate = rate;
+  el.playbackRate = rate;
+}
+
 // Metadata can arrive after another song has been selected. Only the current
 // library audio element may update the shared transport, never editor previews.
 function syncAudioClock(state: {
@@ -95,7 +102,7 @@ import { VOCAL_TABS } from '../core/workspace_tabs.js';
 export const VIEWS = [
   { id: 'home', label: '首页', ic: 'home', hint: '继续上次的工作、最近项目与系统状态' },
   { id: 'music', label: '音乐', ic: 'music', hint: '曲库、歌单、播放、可视化与乐谱' },
-  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 分析 / 编排 / 调教 / 翻唱 / 台词合成' },
+  { id: 'views', label: '工作台', ic: 'workbench', hint: '编辑 / 分析 / 调教 / 翻唱 / 台词合成' },
   { id: 'transcode', label: '创作', ic: 'create', hint: '转录 / 渲染 / 识谱 / 格式转换' },
   { id: 'resources', label: '资源', ic: 'box', hint: '模型、音色、声库、插件、识谱引擎与诊断' },
   // 保留 Ctrl+6、Ctrl+7 的顺序。歌声与台词页都在工作台中打开。
@@ -516,7 +523,7 @@ export const useAppStore = defineStore('app', {
       if (!b || typeof b.gpuInstallAuto !== 'function') return t('当前环境不支持安装 GPU 加速');
       if (this.gpuInstall.active) return t('GPU 加速正在安装中，请稍候');
       const gi = this.gpuInstall;
-      gi.active = true; gi.done = false; gi.ok = false;
+      gi.active = true; gi.done = false; gi.ok = false; gi.kind = null;
       gi.error = ''; gi.percent = 0; gi.text = t('正在检测显卡…');
       gi.ts = Date.now(); gi.dismissed = false;   // 新一轮安装：恢复浮层显示
       try {
@@ -547,6 +554,7 @@ export const useAppStore = defineStore('app', {
       const requested = selectionEpoch;
       let lastAdded = '';
       let ok = 0, dup = 0, linked = 0;
+      let hasAudio = false;
       const imported: string[] = [];
       for (const it of items) {
         // 音频曲目（播客/有声书/音乐音频）：不解析 MIDI，按 <audio> 播放
@@ -562,6 +570,7 @@ export const useAppStore = defineStore('app', {
             meta: { size: it.bytes ? it.bytes.byteLength : 0, time: Date.now(), tracks: 0, dur: 0, fp: abytes ? contentFp(aname, abytes) : '' },
           };
           this.songs.push(aitem);
+          hasAudio = true;
           imported.push(aitem.id);
           lastAdded = aitem.id;
           if (it.bytes) {
@@ -657,7 +666,7 @@ export const useAppStore = defineStore('app', {
           if (plName) suffix = t(' 到「') + plName + t('」') + suffix;
         }
         if (keptPlaying) suffix += t('（正在播放，未切换曲目）');
-        this.toast(t('已导入 ') + ok + t(' 首 MIDI') + suffix);
+        this.toast(t('已导入 ') + ok + (hasAudio ? t(' 个文件') : t(' 首 MIDI')) + suffix);
       } else if (dup > 0) {
         this.toast(t('所选曲目已在资料库中，未重复导入'), 'warn');
       } else if (items.length) {
@@ -1048,6 +1057,7 @@ export const useAppStore = defineStore('app', {
         if (audioUrl) URL.revokeObjectURL(audioUrl);
         audioUrl = URL.createObjectURL(new Blob([bytes.slice().buffer]));
         audioSongId = id;
+        setLibraryAudioRate(el, this.tempo);
         el.src = audioUrl;
         const sourceUrl = audioUrl;
         el.onended = () => {
@@ -1180,6 +1190,12 @@ export const useAppStore = defineStore('app', {
         const { player } = ensureAudio();
         player.pause();
         this.playing = false;
+        // 暂停后不会再刷新播放帧，保存断点前读取播放器实际停下的位置。
+        const song = this.currentSong.song;
+        if (song) {
+          this.curSec = player.currentSec();
+          this.progress = song.totalTicks ? player.currentTick() / song.totalTicks : 0;
+        }
         this.saveResumePos(); // 暂停即记录断点
       } else {
         // ★ 播放前体检：context 被毒化（一切装载成功却永远无声，见 audio.js）时
@@ -1520,7 +1536,12 @@ export const useAppStore = defineStore('app', {
       this.seekSec(Math.max(0, Math.min(1, r)) * s.totalSec);
     },
     setTempo(v: number) {
+      if (!Number.isFinite(v)) return;
       this.tempo = Math.max(0.25, Math.min(4, v));
+      if (this.isAudio) {
+        if (audioEl && audioSongId === this.currentId) setLibraryAudioRate(audioEl, this.tempo);
+        return;
+      }
       const { player } = ensureAudio();
       if (this.currentSong) player.setScale(this.tempo);
     },
@@ -1712,7 +1733,7 @@ export const useAppStore = defineStore('app', {
     },
     syncHash(tab = '', singTab = '') {
       if (typeof location === 'undefined') return;
-      const target = '#/' + this.view + (tab === 'lyrics' ? '?tab=edit&panel=lyrics' : tab ? '?tab=' + encodeURIComponent(tab) : '')
+      const target = '#/' + this.view + ((tab === 'lyrics' || tab === 'arrange') ? '?tab=edit&panel=' + tab : tab ? '?tab=' + encodeURIComponent(tab) : '')
         + (singTab ? '&singTab=' + encodeURIComponent(singTab) : '');
       if (location.hash !== target) {
         try { location.hash = target; } catch (e) {}

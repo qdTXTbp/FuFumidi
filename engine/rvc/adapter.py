@@ -15,6 +15,7 @@ import os
 import sys
 
 from rvc.resources import resources
+from rvc.optional import pipeline_class, select_index
 from rvc.audio_stream import split_points  # re-export the planning helper
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -175,9 +176,10 @@ class ConversionSession:
 
     def prepare(self, model_path, device, is_half, mem_gb, identity, log, encoder, pitch):
         try:
-            from infer.vc.pipeline import Pipeline
+            loaded = sys.modules.get('infer.vc.pipeline')
+            Pipeline = loaded.Pipeline if loaded is not None else pipeline_class()
         except (ImportError, OSError) as exc:
-            raise RuntimeError('缺少依赖或运行时不兼容，请检查 RVC 推理包：%s' % exc) from exc
+            raise RuntimeError('请在设置的 GPU 页安装或修复 RVC 推理包：%s' % exc) from exc
 
         assets = identity[1:] if isinstance(identity, tuple) else ()
         device_key = (str(device), is_half, os.path.realpath(encoder), os.path.realpath(pitch), assets)
@@ -265,6 +267,9 @@ def _convert_once(in_wav, out_wav, model_path, index_path, transpose, f0_method,
     net_g, tgt_sr, version, if_f0 = session.voice
     if if_f0 and f0_method == 'rmvpe' and not (pitch / 'rmvpe.pt').is_file():
         raise RuntimeError('缺少 RMVPE 权重，请检查推理资源目录中的 rmvpe.pt 或改用 PM')
+    index_path, warnings = select_index(index_path, index_rate)
+    for warning in warnings:
+        log(warning)
 
     def infer(seg):
         # HuBERT produces one feature per 320 input samples with a 400-sample
@@ -275,7 +280,7 @@ def _convert_once(in_wav, out_wav, model_path, index_path, transpose, f0_method,
         seg = np.pad(seg, (0, pad), mode='reflect')
         return session.pipeline.pipeline(
             session.hubert, net_g, 0, seg, [0, 0, 0], int(transpose), f0_method,
-            index_path if index_path and os.path.exists(index_path) else '',
+            index_path,
             float(index_rate), int(if_f0), int(tgt_sr), 0, float(rms_mix_rate),
             version, float(protect),
         )
@@ -300,4 +305,5 @@ def _convert_once(in_wav, out_wav, model_path, index_path, transpose, f0_method,
             actual = actual.replace('cuda', 'rocm', 1)
     return {'ok': True, 'out': out_wav, 'sr': int(tgt_sr), 'seconds': round(frames / float(tgt_sr), 2),
             'version': version, 'if_f0': int(if_f0), 'parts': parts, 'device': actual, 'fp16': is_half,
-            'requested_device': requested, 'fallback': fallback, 'voice_loaded': not reused}
+            'requested_device': requested, 'fallback': fallback, 'voice_loaded': not reused,
+            'warnings': warnings, 'index_unavailable': bool(warnings)}

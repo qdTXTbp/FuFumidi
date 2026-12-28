@@ -128,14 +128,17 @@ test('总谱：多声部带谱表括号、每轨一条 part，音符 id 能在 n
   assert.equal(one.track, 0);
 });
 
-test('总谱：空轨不进总谱、鼓轨排除', () => {
+test('总谱：保留鼓组，支持仅导出旋律声部，跳过空轨', () => {
   const s = song6_8([
     tr('Part 1', [{ start: 0, end: 480, midi: 72, velocity: 80 }]),
     tr('Empty', []),
     { name: 'Drums', isDrum: true, program: 0, notes: [{ start: 0, end: 480, midi: 38, velocity: 90 }] },
   ]);
   const r = buildFullScore(s);
-  assert.equal(r.partCount, 1, '空轨与鼓轨都不进总谱');
+  assert.equal(r.partCount, 2);
+  assert.match(r.xml, /<midi-channel>10<\/midi-channel>/);
+  assert.doesNotMatch(r.xml, /<part-name>Empty/);
+  assert.equal(buildFullScore(s, {includeDrums:false}).partCount, 1);
 });
 
 test('splitVoices：同刻起音归同一组，重叠才另起声部', () => {

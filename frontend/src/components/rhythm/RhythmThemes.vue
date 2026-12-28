@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch, nextTick 
 import Icon from '../Icon.vue';
 import { rhythm } from './useRhythm.js';
 import StageBackground from './StageBackground.vue';
+import StageControls from './StageControls.vue';
 import RhythmScenery from './RhythmScenery.vue';
 import RecitalGallery from './RecitalGallery.vue';
 import RecitalSwatch from './RecitalSwatch.vue';
@@ -21,6 +22,7 @@ import { t } from '../../core/i18n.js';
 
 const r=rhythm();
 const area=ref('cabinet'),still=ref(true),stageBox=ref(null);
+const details=ref(false);
 const keyLabels=computed(()=>(r.sixKeys||SIX_KEYS).map(keyName));
 const cabinet=computed(()=>area.value==='cabinet');
 const closeup=computed(()=>area.value==='rail');
@@ -88,9 +90,13 @@ const designs=computed(()=>({
   ripple:t('涟漪'),bloom:t('绽放'),prism:t('棱镜'),streak:t('流星'),
   ribbon:t('丝带'),lace:t('蕾丝'),twin:t('双弦'),thread:t('丝线')
 }));
-const quiet=computed(()=>r.o.reduceMotion||r.feel?.flash===false);
+const systemMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+const reduced=ref(systemMotion.matches);
+function updateMotion(e){reduced.value=e.matches;}
+const quiet=computed(()=>reduced.value||r.o.reduceMotion||r.feel?.flash===false);
 const own=computed(()=>r.themes.filter(s=>s.id===draft.value.id).sort((a,b)=>b.version-a.version));
 const media=computed(()=>bg.value.type!=='author');
+const flat=computed(()=>bg.value.type==='sleeve'||bg.value.type==='color');
 const dirty=ref(false);
 let handle=0,lastFrame=0,storageTimer,drag=null,observer;
 const snapshot=()=>cleanTheme(draft.value);
@@ -106,6 +112,7 @@ function travel(back){
   to.value.push(snapshot());draft.value=from.value.pop();dirty.value=true;
 }
 function setTheme(v){
+  glide=null;rangeKey='';
   if(dirty.value)writeDraft();
   if(v.source!==draft.value.source)milestone.value='';
   pendingImport.value='';
@@ -129,7 +136,34 @@ function setKeys(prop,val){
     if(link.value==='all'||key.value===i||link.value==='hand'&&Math.floor(i/3)===Math.floor(key.value/3))k[prop]=val;
   });
 }
+// Preview geometry is transient. Saves, exports, hit tests and undo only see the chosen layout.
+let glide=null,rangeKey='',drawerSlide=null;
+function appearanceAt(now){
+  const source=comparison.value?base.value:draft.value;
+  if(!glide)return source;
+  const elapsed=Math.max(0,now-glide.start)/310;
+  if(elapsed>=1||quiet.value||comparison.value){glide=null;return source;}
+  const k=(1-elapsed)**3,spread=Number(source.layout==='fan');
+  return {...source,previewSpread:spread+(glide.from-spread)*k,arc:source.arc+(glide.arc-source.arc)*k};
+}
+function drawerAt(now){
+  const end=Number(details.value);
+  if(!drawerSlide)return end;
+  const t=Math.max(0,now-drawerSlide.start)/260;
+  if(t>=1||quiet.value||!closeup.value){drawerSlide=null;return end;}
+  return end+(drawerSlide.from-end)*(1-t)**3;
+}
+watch(area,()=>{details.value=false;glide=drawerSlide=null;rangeKey='';});
+watch(details,(on,was)=>{
+  if(quiet.value||!closeup.value){drawerSlide=null;return;}
+  const start=performance.now();
+  const from=drawerSlide?drawerSlide.from+(Number(was)-drawerSlide.from)*(1-(1-Math.min(1,(start-drawerSlide.start)/260))**3):Number(was);
+  drawerSlide={start,from};
+});
 function setLayout(value){
+  if(!['fan','line','arc'].includes(value)||value===draft.value.layout)return;
+  const start=performance.now(),old=appearanceAt(start);
+  glide=quiet.value||comparison.value?null:{start,from:old.previewSpread??Number(old.layout==='fan'),arc:old.arc};
   draft.value.layout=value;
   draft.value.arc=value==='line'?0:value==='arc'?4:3.45;
 }
@@ -155,7 +189,7 @@ function openCover(v){
   }
   if(!r.music)scope.value='global';
   area.value='rail';comparison.value=false;
-  if(start){still.value=true;playing.value=false;}
+  if(start){still.value=quiet.value;playing.value=!quiet.value;}
   nextTick(draw);
 }
 function leavePreview(){
@@ -163,13 +197,35 @@ function leavePreview(){
   area.value='cabinet';playing.value=false;still.value=true;comparison.value=false;
 }
 function goBack(e){
+  if(details.value&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();details.value=false;return;}
   if(e.defaultPrevented||offer.value||cabinet.value||r.run||r.result||r.settingsPage||r.publishForm||e.target.matches('input,select,textarea'))return;
   e.stopPropagation();e.preventDefault();leavePreview();
 }
-function changeFormat(){
-  if(imported.value)return;
+function changeFormat(id){
+  if(imported.value||id===draft.value.layout)return;
   checkpoint();
-  setLayout(draft.value.layout==='line'?'fan':'line');
+  setLayout(id);
+  r.playCue?.('select');
+}
+function quickOption(id,value){
+  if(imported.value)return;
+  if(id==='glow'||id==='back'){
+    const back=draft.value.layers.find(v=>v.key==='back');
+    if(!Number.isFinite(value)||(id==='back'&&back.locked))return;
+    if(rangeKey!==id)checkpoint();
+    rangeKey=id;
+    const level=Math.min(1,Math.max(0,value));
+    if(id==='glow')draft.value.glow=level;
+    else{
+      back.visible=level>0;
+      if(back.visible)back.opacity=Math.max(.12,level);
+    }
+  }else if(['guides','centerGuide','chordLinks','comboFx','hints'].includes(id)){
+    rangeKey='';
+    checkpoint();
+    draft.value[id]=!!value;
+    r.playCue?.('select');
+  }
 }
 function motionPreview(){
   if(still.value){still.value=false;playing.value=true;}
@@ -325,7 +381,7 @@ function draw(){
   if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height;}
   const c=cv.getContext('2d');
   c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,w,h);
-  const theme=comparison.value?base.value:draft.value;
+  const currentTime=performance.now(),theme=appearanceAt(currentTime);
   const now=phase.value;sim.now=now;sim.holds.clear();sim.hits=[];
   const pressed=new Set();
   for(const [i,v] of targets.entries()){
@@ -336,7 +392,10 @@ function draw(){
   sim.options.reduceMotion=quiet.value;
   sim.options.veil=!!r.o.veil;
   sim.options.noteMode=r.o.noteMode;
-  const fieldWidth=closeup.value?Math.min(w*.931,w-(stageBox.value?.offsetWidth||0)+w*.115):w;
+  const fieldHeight=closeup.value?Math.max(h*.8,h-56):h;
+  const railWidth=Math.min(w*.931,w-(stageBox.value?.offsetWidth||0)+Math.min(96,w*.075));
+  const drawerWidth=w<=520?Math.min(300,w*.9):w<=800?Math.min(300,w*.56):Math.min(335,w*.42);
+  const fieldWidth=closeup.value?railWidth+(Math.max(w*.44,w-drawerWidth)-railWidth)*drawerAt(currentTime):w;
   const keys=r.sixKeys||SIX_KEYS;
   if(!media.value&&!still.value)stageBackdrop(c,w,h,theme,now,quiet.value||bg.value.frozen?0:bg.value.motion,phase.value);
   else if(media.value){
@@ -344,32 +403,39 @@ function draw(){
     shadeMedia(c,w,h);
   }
   if(still.value){
-    drawDesign(c,w,h,theme,{keys,media:media.value,fieldWidth,feel:r.feel});
+    drawDesign(c,w,h,theme,{keys,media:media.value,flat:flat.value,fieldWidth,fieldHeight,feel:r.feel});
     return;
   }
   drawSix(c,w,h,sim,{theme,beat:500,grades:{perfect:t('完美')},phase:now,pressed,preview:true,feel:r.feel,
-    media:media.value,motion:bg.value.frozen?0:bg.value.motion,keys,fieldWidth},v=>keyName(keys[v.lane]));
+    media:media.value,flat:flat.value,motion:bg.value.frozen?0:bg.value.motion,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
 }
 function frameLoop(ms){
   handle=0;
-  if(cabinet.value||still.value||!playing.value||!display.value||!r.active||r.run)return;
-  if(!lastFrame||ms-lastFrame>=(quiet.value?70:32)){
-    if(lastFrame)phase.value=Math.round((phase.value+Math.min(90,ms-lastFrame)*.55)%1000);
+  if(cabinet.value||!display.value||!r.active||r.run)return;
+  const live=!still.value&&playing.value;
+  if(!live&&!glide&&!drawerSlide)return;
+  if(glide||drawerSlide||!lastFrame||ms-lastFrame>=(quiet.value?70:15)){
+    if(lastFrame&&live)phase.value=Math.round((phase.value+Math.max(0,Math.min(90,ms-lastFrame))*.55)%1000);
     draw();lastFrame=ms;
   }
-  handle=requestAnimationFrame(frameLoop);
+  if(live||glide||drawerSlide)handle=requestAnimationFrame(frameLoop);
+  else lastFrame=0;
 }
-// A paused preview must update on each edit, including when Chromium
-// throttles animation frames. It should have no idle rendering loop.
 function repaint(){
   if(!display.value)return;
-  if(cabinet.value||still.value||!playing.value||!r.active||r.run){
+  if(cabinet.value||!r.active||r.run){
     cancelAnimationFrame(handle);handle=lastFrame=0;
-    if(r.active&&!r.run)draw();
-  }else if(!handle)handle=requestAnimationFrame(frameLoop);
+    return;
+  }
+  if(still.value||!playing.value){
+    draw();
+    if(!glide&&!drawerSlide){cancelAnimationFrame(handle);handle=lastFrame=0;return;}
+  }
+  if(!handle)handle=requestAnimationFrame(frameLoop);
 }
+watch(quiet,on=>{if(on){glide=drawerSlide=null;playing.value=false;}});
 watch([draft,bg],repaint,{deep:true,flush:'post'});
-watch([area,still,local,comparison,playing,quiet,()=>r.active,()=>r.run],repaint,{flush:'post'});
+watch([area,details,still,local,comparison,playing,quiet,()=>r.active,()=>r.run],repaint,{flush:'post'});
 watch(phase,()=>{if(!playing.value)repaint();},{flush:'post'});
 function writeDraft(){
   clearTimeout(storageTimer);
@@ -379,6 +445,7 @@ function writeDraft(){
 }
 watch(draft,()=>{clearTimeout(storageTimer);if(dirty.value)storageTimer=setTimeout(writeDraft,450);},{deep:true});
 onMounted(async()=>{
+  systemMotion.addEventListener('change',updateMotion);
   observer=new ResizeObserver(repaint);
   observer.observe(display.value);
   if(quiet.value||cabinet.value)playing.value=false;
@@ -392,11 +459,11 @@ onMounted(async()=>{
     openDesk();
   }
 });
-onBeforeUnmount(()=>{observer?.disconnect();cancelAnimationFrame(handle);writeDraft();});
+onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);observer?.disconnect();cancelAnimationFrame(handle);writeDraft();});
 </script>
 
 <template>
-  <section class="rh-flow rt-desk" :class="'rt-'+area" @keydown.esc="goBack">
+  <section class="rh-flow rt-desk" :class="['rt-'+area,{'rt-details':details,'rt-quiet':quiet}]" @keydown.esc="goBack">
     <RecitalExchange v-if="offer" :wallet="r.wallet" :offer="offer" :busy="busy" :issue="issue" @dismiss="offer=null" @redeem="redeem"/>
     <header v-if="cabinet" class="rt-collection">
       <h3><Icon name="music" :size="20"/>{{t('千音藏品')}}</h3>
@@ -408,7 +475,7 @@ onBeforeUnmount(()=>{observer?.disconnect();cancelAnimationFrame(handle);writeDr
         <RecitalCoin/><b>{{r.wallet.balance}}</b><span>{{t('千音币')}}</span><Icon name="help" :size="15"/>
       </button>
     </header>
-    <RecitalGallery v-show="!editing" :personal="r.themes" :applied-version="appliedTheme.version" :has-theme="r.hasTheme" :selected="draft" :applied="nowApplied" :mode="closeup?'rail':'cabinet'" @choose="openCover">
+    <RecitalGallery v-show="!editing" :inert="details" :personal="r.themes" :applied-version="appliedTheme.version" :has-theme="r.hasTheme" :selected="draft" :applied="nowApplied" :mode="closeup?'rail':'cabinet'" @choose="openCover">
       <template #footer v-if="cabinet">
         <div class="rt-footer">
           <button class="rt-current" data-theme-active @click="openCover(appliedTheme)" :title="t(appliedTheme.name)">
@@ -459,11 +526,8 @@ onBeforeUnmount(()=>{observer?.disconnect();cancelAnimationFrame(handle);writeDr
               <button class="rt-command rt-filled" data-theme-modify @click="openDesk()"><Icon name="sliders" :size="16"/>{{t('编辑外观')}}</button>
             </div>
           </div>
-          <div v-if="closeup" class="rt-layout">
-            <button class="rt-command" :disabled="imported" data-theme-layout @click="changeFormat">
-              <Icon name="modeOrder" :size="16"/>{{draft.layout==='line'?t('垂直模式'):draft.layout==='fan'?t('扇形模式'):t('弧形模式')}}
-            </button>
-          </div>
+          <StageControls v-if="closeup" :theme="draft" :locked="imported" :details="details" :quiet="quiet"
+              @layout="changeFormat" @details="details=$event" @option="quickOption" @commit="rangeKey=''"/>
           <div v-if="closeup" class="rt-confirm" ref="stageBox">
             <small v-if="issue" role="alert">{{issue}}</small>
             <small v-else-if="saved||milestone" role="status">{{[milestone,saved].filter(Boolean).join(' · ')}}</small>
@@ -554,12 +618,12 @@ onBeforeUnmount(()=>{observer?.disconnect();cancelAnimationFrame(handle);writeDr
             <RhythmScenery @use="setScenery"/>
       <small>{{t('个人媒体仅保存在当前设备')}}</small>
       <div class="rh-row">
-        <select v-model="bg.type" :aria-label="t('背景')"><option v-for="(v,k) in {author:t('谱师背景'),color:t('纯色'),gradient:t('动态渐变'),stone:t('镜头石阶'),light:t('光尾')}" :key="k" :value="k">{{v}}</option>
+        <select v-model="bg.type" :aria-label="t('背景')"><option v-for="(v,k) in {sleeve:t('封面配色'),author:t('谱师背景'),color:t('纯色'),gradient:t('动态渐变'),stone:t('镜头石阶'),light:t('光尾')}" :key="k" :value="k">{{v}}</option>
           <option v-if="local" :value="local.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option></select>
         <button class="rh-btn" @click="mediaInput.click()"><Icon name="wallpaper" :size="15"/>{{t('自选背景')}}</button>
         <input ref="mediaInput" hidden type="file" :aria-label="t('自选背景')" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" @change="chooseFile">
-        <input type="color" v-model="bg.color" :aria-label="t('底色')">
-        <select v-model="bg.fit" :aria-label="t('适应')"><option value="cover">{{t('裁切')}}</option><option value="contain">{{t('适应')}}</option></select>
+        <input v-if="bg.type!=='sleeve'" type="color" v-model="bg.color" :aria-label="t('底色')">
+        <select v-if="['image','video'].includes(bg.type)" v-model="bg.fit" :aria-label="t('适应')"><option value="cover">{{t('裁切')}}</option><option value="contain">{{t('适应')}}</option></select>
         <label>{{t('冻结')}}<input type="checkbox" v-model="bg.frozen"></label>
       </div>
       <div class="rh-row">
@@ -690,8 +754,15 @@ fieldset{border:none;padding:0;margin:0;}
 .rt-preview-tools .rt-command{pointer-events:auto;background:var(--glass-dark);border-color:transparent;}
 .rt-preview-tools .rt-command:not(.rt-filled){color:var(--lib-parchment);}
 .rt-preview-tools .rt-command.rt-filled{background:var(--hall-action);}
-.rt-layout{position:absolute;bottom:14px;left:16px;z-index:2;}
-.rt-layout .rt-command{color:var(--lib-cream);border-color:var(--lib-parchment);}
+.rt-desk.rt-details>.rc-gallery,.rt-details .rt-confirm,.rt-details .rt-preview-end {opacity:0;pointer-events:none;visibility:hidden;}
+@media(prefers-reduced-motion:no-preference){
+  .rt-rail:not(.rt-quiet) :is(.rt-confirm,.rt-preview-end),.rt-rail:not(.rt-quiet)>.rc-gallery {
+    transition:opacity .18s ease,transform .24s cubic-bezier(.2,.8,.2,1),visibility .18s;
+  }
+  .rt-rail.rt-details:not(.rt-quiet) :is(.rt-confirm,.rt-preview-end),.rt-rail.rt-details:not(.rt-quiet)>.rc-gallery{transform:translateX(13px);}
+  .rt-rail:not(.rt-quiet) .rt-preview-tools,.rt-rail:not(.rt-quiet) .rt-confirm {animation:rt-rise-in .28s cubic-bezier(.2,.8,.2,1);}
+}
+@keyframes rt-rise-in{from{opacity:0;translate:0 8px;}}
 .rt-confirm{position:absolute;right:20px;bottom:12px;width:calc(var(--rt-rail) - 20px);display:grid;justify-content:stretch;gap:var(--sp-1);z-index:3;padding:9px 11px;border-radius:var(--r-md);background:var(--rt-black);border:1px solid var(--rt-rim);text-align:center;}
 .rt-confirm b{font-size:var(--fs-lg);color:var(--ink);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;}
 .rt-confirm small{position:absolute;right:calc(100% + 12px);bottom:1px;padding:6px 14px;max-width:280px;width:max-content;font-size:var(--fs-sm);color:var(--ink);background:var(--rt-black);border-radius:var(--r-md);}
@@ -714,7 +785,6 @@ fieldset{border:none;padding:0;margin:0;}
   .rt-rail>.rc-gallery{top:48px;bottom:118px;right:7px;}
   .rt-preview-tools{top:9px;right:14px;left:12px;}
   .rt-footer{gap:var(--sp-1);padding-top:6px;}
-  .rt-layout{bottom:8px;left:10px;}
 }
 @container (max-width:790px){
   .rt-rail>.rc-gallery{width:116px;}

@@ -53,7 +53,7 @@ export function estimateWork(rendered,options) {
   else if(needs.stems&&notes>128)error='stemsLimit';
   else if(needs.video&&frames>180000)error='frames';
   else if(needs.sound&&samples*options.channels>256*mb)error='tooLarge';
-  else if(needs.score&&!rendered.stems.some(stem=>!stem.drum))error='noPitched';
+
   return {bytes,frames,wav,samples,sec,needs,error};
 }
 

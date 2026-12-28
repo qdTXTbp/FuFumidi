@@ -10,7 +10,7 @@
 // 会话恢复：只存「最近一次视图 hash + 曲目 id + 时间」，7 天内且当前还在首页时才恢复，
 //           避免用户主动打开某个文件时被旧会话抢走。
 
-import { WORKSPACE_TABS, CREATE_TABS, tabParent, opensLyrics } from './workspace_tabs.js';
+import { WORKSPACE_TABS, CREATE_TABS, tabParent, opensLyrics, opensArrangement } from './workspace_tabs.js';
 
 export const NAV_LIMIT = 50;
 export const SESSION_KEY = 'fufumidi.session.v1';
@@ -94,7 +94,7 @@ export function normalizePath(hash) {
 }
 
 /**
- * 深链接解析：#/views?tab=arrange&song=abc → {view:'views', tab:'arrange', query:{...}, valid:true}
+ * 深链接解析：#/views?tab=arrange&song=abc → {view:'views', tab:'edit', query:{panel:'arrange',...}, valid:true}
  * 未知视图返回 {view:'', valid:false}（调用方回落首页，不抛）。
  */
 export function parseDeepLink(hash) {
@@ -106,6 +106,8 @@ export function parseDeepLink(hash) {
   const query = Object.fromEntries([...params].filter(([key]) => key));
   const view = tabParent(raw, query.tab);
   cleanSingerQuery(view, query);
+  if (opensArrangement(raw,query.tab)) Object.assign(query, { tab:'edit', panel:'arrange' });
+  else if (raw === 'edit' && !opensLyrics(raw,query.tab)) query.tab='edit';
   if (opensLyrics(raw, query.tab)) Object.assign(query, { tab: 'edit', panel: 'lyrics' });
   const known = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources', 'singer', 'cover', 'dialogue', 'plugins', 'about', 'edit', 'play', 'lyrics', 'viz', 'analyze', 'score', 'transcribe', 'convert'];
   if (!known.includes(view)) return { view: '', tab: '', query, path: p, valid: false };
@@ -121,6 +123,10 @@ export function buildDeepLink(view, opts = {}) {
   const v = tabParent(String(view || 'home'), tab);
   const query = { ...opts.query };
   cleanSingerQuery(v, query, tab);
+  if (opensArrangement(view,tab)) {
+    tab='edit';
+    query.panel='arrange';
+  } else if (view==='edit' && !opensLyrics(view,tab)) tab='edit';
   if (opensLyrics(view, tab)) {
     tab = 'edit';
     query.panel = 'lyrics';

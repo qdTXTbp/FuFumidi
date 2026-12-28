@@ -4,10 +4,27 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { registry, resolve } = require('../main/separation-packs');
 const catalog = require('../main/models-msst-catalog');
-const { buildSeparateRequest } = require('../main/separate-common');
+const { archNeedsConfig, buildSeparateRequest } = require('../main/separate-common');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
+
+test('VR denoisers use embedded metadata even with one unrelated cached YAML', () => {
+  const cfg = { audio: 'test.wav', out_dir: 'test-output', sep_model: 'uvr_denoise_lite' };
+  for (const arch of ['UVR-VR', 'vr', 'UVR']) {
+    assert.equal(archNeedsConfig(arch), false);
+    for (const configPath of [null, 'unrelated.yaml']) {
+      const result = buildSeparateRequest(cfg, {
+        fs: { mkdirSync() {} }, Paths: { path },
+        resolveSeparateModel: () => ({ arch, exists: true, modelPath: 'UVR-DeNoise-Lite.pth', configPath }),
+      });
+      assert.equal(result.ok, true);
+      assert.ok(result.args.includes('UVR-DeNoise-Lite.pth'));
+      assert.ok(!result.args.includes('--config'));
+    }
+  }
+  for (const arch of ['SCNet', 'BS-Roformer', 'HTDemucs']) assert.equal(archNeedsConfig(arch), true);
+});
 
 test('SCNet variants are new, distinct and point to pinned release files', () => {
   assert.equal(resolve('unknown', ''), null);

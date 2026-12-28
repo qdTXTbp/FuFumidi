@@ -230,7 +230,7 @@ onBeforeUnmount(()=>{stop();cancel();});
         <section class="card pub-summary">
           <h3>{{t('发布前检查')}}</h3>
           <p>{{t('只在所选目录新建文件夹，不上传。清单包含版本、选段、依赖和文件校验值。')}}</p>
-          <p v-if="needs.score">{{t('谱面会简化弯音、连续控制器与打击乐。请保留 MIDI 原件。')}}</p>
+          <p v-if="needs.score">{{t('鼓组按 MIDI 键号保留。弯音与控制器另存 MIDI。')}}</p>
           <p v-if="o.formats.includes('daw')">{{t('DAWproject 仅记录初始速度与拍号，不包含插件。')}}</p>
           <p v-if="needs.level">{{t('关卡会内嵌选段 MIDI 和署名，分享前请核对授权。')}}</p>
           <p v-if="o.formats.includes('opus')||o.formats.includes('webm')">{{t('Opus 使用 48 kHz 编码。')}}</p>

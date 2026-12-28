@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, reactive } from 'vue';
+import { computed, nextTick, ref, reactive, watch } from 'vue';
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { hint: shortcutHint } = useShortcutHints();
@@ -92,6 +92,10 @@ function onProgressHover(e) {
 function onProgressLeave() { hoverRatio.value = -1; }
 
 function stepTempo(d) { setTempo(Math.round((state.tempo + d) * 100) / 100); }
+function commitTempo(input) {
+  if (Number.isFinite(input.valueAsNumber)) setTempo(input.valueAsNumber);
+  input.value = String(state.tempo);
+}
 
 /* ---------------- BPM 输入（BPM = 歌曲初始速度 × 倍率） ---------------- */
 const bpmVal = computed({
@@ -140,8 +144,24 @@ const mixerOpen = ref(false);
 // 音色选择：instrumentFor 为正在换音色的轨道序号；instQuery 为搜索词
 const instrumentFor = ref(null);
 const instQuery = ref('');
-function openInstrument(i) { instrumentFor.value = i; instQuery.value = ''; }
-function closeInstrument() { instrumentFor.value = null; instQuery.value = ''; }
+const instSearch = ref(null);
+// 下标 0 对应第一轨；同时防止切歌后仍通过已失效的下标访问音色。
+const instrumentTrack = computed(() => instrumentFor.value === null ? null : state.tracks[instrumentFor.value]);
+let instTrigger = null;
+function openInstrument(i, event) {
+  instTrigger = event.currentTarget;
+  instrumentFor.value = i;
+  instQuery.value = '';
+  nextTick(() => instSearch.value?.focus());
+}
+function closeInstrument() {
+  const trigger = instTrigger;
+  instTrigger = null;
+  instrumentFor.value = null;
+  instQuery.value = '';
+  if (trigger && mixerOpen.value) nextTick(() => trigger.focus({ preventScroll: true }));
+}
+watch([mixerOpen, () => app.currentId], closeInstrument);
 function instPicked(i, prog) { app.setTrackProgram(i, prog); instQuery.value = ''; }
 function instReset(i) { app.setTrackProgram(i, -1); instQuery.value = ''; }
 function instrumentNameOf(program) {
@@ -310,11 +330,12 @@ function toggleCrossfade() {
 
       <div class="pb-group pb-tempo">
         <button class="chip-btn" @click="stepTempo(-0.05)" :title="t('减速')" :aria-label="t('减速')">−</button>
-        <input id="pb-tempo" name="pb-tempo" class="num-input" :aria-label="t('速度倍率')" type="number" min="0.25" max="4" step="0.05" v-model.number="state.tempo" style="width:52px;text-align:center" :title="t('速度倍率')">
+        <input id="pb-tempo" name="pb-tempo" class="num-input" :aria-label="t('速度倍率')" type="number" min="0.25" max="4" step="0.05" :value="state.tempo"
+               @change="commitTempo($event.target)" @keydown.enter.prevent="$event.target.blur()" style="width:52px;text-align:center" :title="t('速度倍率')">
         <button class="chip-btn" @click="stepTempo(0.05)" :title="t('加速')" :aria-label="t('加速')">＋</button>
       </div>
 
-      <div class="pb-group pb-bpm">
+      <div v-if="!isAudio" class="pb-group pb-bpm">
         <div class="bpm-wrap">
           <input id="pb-bpm" name="pb-bpm" class="num-input" :aria-label="t('BPM（修改后应用到歌曲）')" type="number" min="20" max="400" step="1" v-model.number="bpmVal" style="width:64px;text-align:center" :title="t('BPM（修改后应用到歌曲）')">
           <span class="bpm-lbl">BPM</span>
@@ -347,7 +368,7 @@ function toggleCrossfade() {
     <Teleport to="body">
     <Transition name="ov">
       <div v-if="mixerOpen" class="mx-overlay" @click.self="mixerOpen = false">
-      <div class="mx-card">
+      <div class="mx-card" :inert="!!instrumentTrack">
         <div class="mx-head">
           <b>{{ t('混音台') }}</b>
           <button class="icon-btn" @click="mixerOpen = false" :title="t('关闭')"><Icon name="close" :size="14" /></button>
@@ -358,42 +379,42 @@ function toggleCrossfade() {
           <span class="mt-color" :style="{ background: tr.color }"></span>
           <div class="mt-name">
             <b>{{ tr.name }}</b>
-            <button v-if="!tr.isDrum" class="mt-inst" :title="t('点击更换音色')" @click="openInstrument(i)">
+            <button v-if="!tr.isDrum" class="mt-inst" :title="t('点击更换音色')" @click="openInstrument(i, $event)">
               <small>{{ t(instrumentNameOf(tr.program)) }}<em v-if="instrumentFamilyOf(tr.program)"> · {{ t(instrumentFamilyOf(tr.program)) }}</em></small>
               <Icon name="target" :size="11" />
             </button>
             <small v-else>Ch {{ (tr.ch || 0) + 1 }} · {{ t('打击乐') }} · {{ tr.noteCount }}{{ t(' 音符') }}</small>
           </div>
           <div class="mt-ctl">
-            <button class="chip-btn" :class="{ 'on-solo': tr.solo }" :title="t('独奏')" :aria-label="t('独奏')" @click="toggleTrackSolo(i)">S</button>
-            <button class="chip-btn" :class="{ 'on-mute': tr.mute }" :title="t('静音')" :aria-label="t('静音')" @click="toggleTrackMute(i)">M</button>
+            <button class="chip-btn" :class="{ 'on-solo': tr.solo }" :title="t('独奏')" :aria-label="t('独奏')" :aria-pressed="!!tr.solo" @click="toggleTrackSolo(i)">S</button>
+            <button class="chip-btn" :class="{ 'on-mute': tr.mute }" :title="t('静音')" :aria-label="t('静音')" :aria-pressed="!!tr.mute" @click="toggleTrackMute(i)">M</button>
           </div>
           <div class="mt-vol" :title="t('音量 ') + Math.round(tr.vol * 100) + '%'">
-            <NumSlider :model-value="tr.vol" @update:model-value="v => { setTrackVol(i, parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="{ '--fill': tr.vol * 100 + '%' }" :input-width="46" no-input />
+            <NumSlider :model-value="tr.vol" :aria-label="tr.name + ' · ' + t('音量')" @update:model-value="v => { setTrackVol(i, parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="{ '--fill': tr.vol * 100 + '%' }" :input-width="46" no-input />
           </div>
           <div style="width:70px;display:flex;align-items:center;gap:var(--sp-2)" :title="panTitle(i)">
             <span class="muted small">L</span>
-            <NumSlider :model-value="tr.pan" @update:model-value="v => { setTrackPan(i, parseFloat(v)) }" :min="-1" :max="1" :step="0.01" :range-style="panStyle(i)" :input-width="46" no-input />
+            <NumSlider :model-value="tr.pan" :aria-label="tr.name + ' · ' + t('声像 ')" @update:model-value="v => { setTrackPan(i, parseFloat(v)) }" :min="-1" :max="1" :step="0.01" :range-style="panStyle(i)" :input-width="46" no-input />
             <span class="muted small">R</span>
           </div>
         </div>
-
-        <!-- 音色选择浮层（覆盖在混音台卡片内；选择即生效，可反复试听，完成/恢复后关闭） -->
-        <Transition name="ov">
-        <div v-if="instrumentFor" class="mx-instr-mask" @click.self="closeInstrument">
-          <div class="mx-instr">
+      </div>
+      <!-- 独立于可滚动的混音卡片，单轨和多轨时都为音色列表留出可用高度。 -->
+      <Transition name="ov">
+        <div v-if="instrumentTrack" class="mx-instr-mask" @click.self="closeInstrument" @keydown.esc.stop.prevent="closeInstrument">
+          <div class="mx-instr" role="dialog" aria-modal="true" :aria-label="t('选择音色')">
             <div class="mx-head">
               <b>{{ t('选择音色') }}</b>
               <button class="icon-btn" @click="closeInstrument" :title="t('关闭')"><Icon name="close" :size="14" /></button>
             </div>
             <div class="mx-inst-search">
               <Icon name="search" :size="13" />
-              <input v-model="instQuery" class="text-input" :placeholder="t('搜索音色，如「钢琴」')" autofocus />
+              <input ref="instSearch" v-model="instQuery" class="text-input" :placeholder="t('搜索音色，如「钢琴」')" />
             </div>
             <div class="mx-inst-note">{{ t('这里只改变试听音色，不写入 MIDI 文件；要保存请到编辑页修改音色并按「保存」。') }}</div>
             <div class="mx-inst-list">
               <button v-for="it in instFiltered" :key="it.program" class="mx-inst-item"
-                      :class="{ sel: it.program === state.tracks[instrumentFor].program }"
+                      :class="{ sel: it.program === instrumentTrack.program }" :aria-pressed="it.program === instrumentTrack.program"
                       @click="instPicked(instrumentFor, it.program)">
                 <span class="muted small" style="width:32px;flex:none">{{ ('00' + (it.program + 1)).slice(-3) }}</span>
                 <span class="mx-inst-names">
@@ -409,8 +430,7 @@ function toggleCrossfade() {
             </div>
           </div>
         </div>
-        </Transition>
-      </div>
+      </Transition>
       </div>
     </Transition>
     <!-- 音效调节弹窗 -->
@@ -519,18 +539,18 @@ function toggleCrossfade() {
 /* 音色选择浮层 */
 .mx-instr-mask {
   position: absolute; inset: 0; z-index: 5;
-  background: rgba(10, 10, 10, 0.35); border-radius: var(--r-lg);
-  display: flex; align-items: stretch; justify-content: center;
+  background: rgba(10, 10, 10, 0.35); color: var(--ink);
+  display: flex; align-items: center; justify-content: center; padding: var(--sp-3);
 }
-.mx-card { position: relative; }
 .mx-instr {
-  width: 100%; max-width: 440px; margin: var(--sp-3);
-  display: flex; flex-direction: column;
+  width: 100%; max-width: 440px; height: min(78vh, 620px); max-height: 100%;
+  display: flex; flex-direction: column; box-shadow: var(--shadow-lg);
   background: var(--glass-bg-strong);
   -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
   border: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent);
   border-radius: var(--r-md); padding: var(--sp-3);
 }
+.mx-inst-search .text-input { flex: 1; min-width: 0; }
 .mx-inst-search {
   display: flex; align-items: center; gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2); margin-bottom: var(--sp-2);

@@ -798,6 +798,9 @@ const GPU_KIND_LABEL = { cuda: 'CUDA', rocm: 'ROCm', xpu: 'Intel XPU', dml: 'ONN
 function gpuKindLabel(k) { return GPU_KIND_LABEL[k] || String(k || '').toUpperCase(); }
 const gpu = reactive({
   detect: null,        // {vendor,name,blackwell,needCu128,available,backend}
+  rvcSupported: null,
+  rvcInstalled: false,
+  rvcActive: false,
   installed: t('检测中…'),
   installedKind: null,
   packs: [], active: null,
@@ -849,6 +852,9 @@ async function gpuRefreshInstalled() {
     const r = await bridge.gpuStatus();
     if (r && r.ok) {
       const kinds = Array.isArray(r.kinds) ? r.kinds.filter(k => k !== 'rvc') : ['cuda', 'rocm', 'xpu'].filter((k) => !!r[k]);
+      gpu.rvcSupported = r.rvcSupported ?? null;
+      gpu.rvcInstalled = !!r.rvc;
+      gpu.rvcActive = !!r.rvcActive;
       gpu.packs = r.packs || [];
       gpu.active = r.active || null;
       gpu.kinds = kinds;
@@ -889,9 +895,11 @@ async function gpuAutoInstall(kind) {
   if (app.gpuInstall.active) { toast(t('GPU 加速正在安装中，请稍候')); return; } // 防重复触发
   gpu.busy = true;
   gpu.status = '';
-  gpuSetProgress(0, t('正在检测显卡…'));
+  const rvc = kind === 'rvc';
+  gpuSetProgress(rvc ? null : 0, rvc ? '' : t('正在检测显卡…'));
   // 常驻通知条：全局展示安装进度（App.vue 订阅 gpu:progress 更新）
   app.gpuInstall.active = true;
+  app.gpuInstall.kind = kind || null;
   app.gpuInstall.done = false;
   app.gpuInstall.ok = false;
   app.gpuInstall.error = '';
@@ -900,7 +908,7 @@ async function gpuAutoInstall(kind) {
   app.gpuInstall.ts = Date.now();
   app.gpuInstall.dismissed = false;   // 新一轮安装：恢复浮层显示
   const un = bridge.onGpuProgress ? bridge.onGpuProgress((p) => {
-    if (!p) return;
+    if (!p || rvc) return; // The RVC card follows the shared progress, even after reopening Settings.
     if (p.done) gpuSetProgress(100, t('安装完成'));
     else if (p.text) gpuSetProgress(gpu.progress || 2, p.text);
     else if (p.percent != null && p.percent >= 0) gpuSetProgress(p.percent, (p.percent) + '%');
@@ -908,25 +916,25 @@ async function gpuAutoInstall(kind) {
   try {
     const r = await bridge.gpuInstallAuto(kind);
     if (r && r.ok) {
-      gpu.status = r.already ? t('GPU 加速已安装（无需重复安装）') : t('GPU 加速安装完成');
+      gpu.status = rvc ? t('RVC 推理包安装完成') : r.already ? t('GPU 加速已安装（无需重复安装）') : t('GPU 加速安装完成');
       if (r.gpu) gpu.detect = r.gpu;
       if (r.already) gpuSetProgress(100, '');
       app.gpuInstall.kind = r.kind || app.gpuInstall.kind;
       app.gpuInstall.done = true; app.gpuInstall.ok = true; app.gpuInstall.percent = 100;
     } else if (r && r.canceled) {
       // 用户主动取消：中性提示，不计为安装失败
-      gpu.status = t('已取消 GPU 加速安装');
+      gpu.status = rvc ? t('已取消安装') : t('已取消 GPU 加速安装');
       gpuSetProgress(null, '');
       app.gpuInstall.done = true; app.gpuInstall.ok = false; app.gpuInstall.error = t('已取消安装');
     } else {
-      gpu.status = t('安装失败：') + ((r && r.error) || t('未知'));
+      gpu.status = t('安装失败：') + t(r?.error || '未知');
       if (r && r.gpu) gpu.detect = r.gpu;
       gpuSetProgress(null, '');
       app.gpuInstall.kind = (r && r.kind) || app.gpuInstall.kind;
-      app.gpuInstall.done = true; app.gpuInstall.ok = false; app.gpuInstall.error = (r && r.error) || t('安装失败');
+      app.gpuInstall.done = true; app.gpuInstall.ok = false; app.gpuInstall.error = t(r?.error || '安装失败');
     }
     await gpuRefreshInstalled();
-    await gpuLoadDetect();
+    if (!rvc) await gpuLoadDetect();
   } catch (e) {
     gpu.status = t('安装失败：') + String((e && e.message) || e);
     gpuSetProgress(null, '');
@@ -951,6 +959,7 @@ async function gpuImportLocal() {
   if (!bridge || !bridge.pickZip || !bridge.gpuImportLocal) { gpu.status = t('当前环境不支持本地导入'); return; }
   if (app.gpuInstall.active) { toast(t('GPU 增强包正在安装中，请稍候')); return; } // 防重复触发
   gpu.busy = true;
+  app.gpuInstall.kind = null;
   app.gpuInstall.active = true;
   app.gpuInstall.done = false;
   app.gpuInstall.ok = false;
@@ -962,16 +971,17 @@ async function gpuImportLocal() {
   try {
     const p = await bridge.pickZip();
     if (!p) { app.gpuInstall.active = false; return; }
+    if (/(?:rvc|svc)/i.test(String(Array.isArray(p) ? p[0] : p).split(/[\\/]/).pop())) app.gpuInstall.kind = 'rvc';
     gpu.status = t('正在导入本地包…');
     gpuSetProgress(1, t('正在导入…'));
     app.gpuInstall.text = t('正在解压并安装增强包…');
     const r = await bridge.gpuImportLocal(p);
-    gpu.status = (r && r.ok) ? t('本地包已导入隔离环境') : (t('导入失败：') + ((r && r.error) || t('未知')));
+    gpu.status = (r && r.ok) ? t('本地包已导入隔离环境') : (t('导入失败：') + t(r?.error || '未知'));
     gpuSetProgress(null, '');
     app.gpuInstall.done = true;
     app.gpuInstall.ok = !!(r && r.ok);
     app.gpuInstall.percent = 100;
-    if (!r || !r.ok) app.gpuInstall.error = (r && r.error) || t('导入失败');
+    if (!r || !r.ok) app.gpuInstall.error = t(r?.error || '导入失败');
     await gpuRefreshInstalled();
     await gpuLoadDetect();
   } catch (e) {
@@ -1160,6 +1170,9 @@ async function fbWebFallback() {
 async function gpuUninstall(which) {
   if (!bridge || !bridge.gpuUninstall) { gpu.status = t('当前环境不支持卸载'); return; }
   const kind = which || gpu.installedKind || 'cuda';
+  if (kind === 'rvc' && !await app.confirmDialog({
+    msg: t('卸载 RVC 推理包及其自带资源？单独下载的音色和资源会保留。'),
+  })) return;
   gpu.busy = true;
   gpu.status = t('正在卸载…');
   gpuSetProgress(10, t('正在卸载…'));
@@ -1196,6 +1209,7 @@ async function gpuDownloadRemote(pkg) {
   if (!bridge || !bridge.gpuDownloadPackage) { gpu.status = t('当前环境不支持下载增强包'); return; }
   if (app.gpuInstall.active) { toast(t('GPU 增强包正在安装中，请稍候')); return; }
   gpu.busy = true;
+  app.gpuInstall.kind = pkg.kind || null;
   gpu.status = '';
   app.gpuInstall.active = true;
   app.gpuInstall.done = false;
@@ -1637,8 +1651,27 @@ onBeforeUnmount(() => {
 
         <!-- ============ GPU 加速 ============ -->
         <div v-else-if="tab === 'gpu'" data-setting="gpu_install">
-          <p class="ov-note">{{ t('每次启用一个增强包。验证通过后，新任务将使用所选后端。') }}</p>
           <div class="gpu-panel">
+            <div v-if="gpu.rvcSupported !== null" class="gpu-pack">
+              <div class="gpu-row">
+                <strong>{{ t('RVC 推理包') }}</strong>
+                <span class="gpu-v">{{ gpu.rvcActive ? t('已安装') : gpu.rvcInstalled ? t('需要修复') : t('未安装') }}</span>
+              </div>
+              <div class="small muted">{{ t('翻唱专用，支持 CPU。音色、HuBERT 和 RMVPE 可在资源页另行下载。') }}</div>
+              <div v-if="!gpu.rvcSupported" class="gpu-warn">{{ t('RVC 推理包需要 Windows x64 和 Python 3.12。') }}</div>
+              <div class="gpu-extra">
+                <button class="btn sm" @click="gpuAutoInstall('rvc')" :disabled="!gpu.rvcSupported || gpu.busy || app.gpuInstall.active">
+                  {{ gpu.rvcInstalled ? t('修复 RVC 推理包') : t('安装 RVC 推理包') }}
+                </button>
+                <button v-if="gpu.rvcInstalled" class="btn sm danger" @click="gpuUninstall('rvc')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('卸载') }}</button>
+                <button v-if="app.gpuInstall.active && app.gpuInstall.kind === 'rvc' && bridge?.gpuCancelInstall"
+                  class="btn sm danger" @click="cancelGpuInstall">{{ t('取消安装') }}</button>
+              </div>
+              <div v-if="app.gpuInstall.active && app.gpuInstall.kind === 'rvc'" class="gpu-prog-text" role="status">
+                {{ app.gpuInstall.percent }}% · {{ app.gpuInstall.text || t('正在安装 RVC 推理包') }}
+              </div>
+            </div>
+            <p class="ov-note">{{ t('每次启用一个增强包。验证通过后，新任务将使用所选后端。') }}</p>
             <div class="gpu-detect">
               <div class="gpu-row"><span class="gpu-k">{{ t('显卡') }}</span><span class="gpu-v">{{ gpuCard }}</span></div>
               <div class="gpu-row"><span class="gpu-k">{{ t('推荐加速') }}</span><span class="gpu-v">{{ gpuRecommended }}</span></div>
@@ -1675,7 +1708,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <button class="btn primary gpu-install" @click="gpuAutoInstall()" :disabled="gpu.busy || app.gpuInstall.active">
-              {{ (gpu.busy || app.gpuInstall.active) ? t('正在安装…') : t('自动选择并安装') }}
+              {{ (gpu.busy || app.gpuInstall.active) && app.gpuInstall.kind !== 'rvc' ? t('正在安装…') : t('自动选择并安装') }}
             </button>
             <div v-if="bridge?.gpuActivate" class="gpu-extra">
               <button v-if="!gpu.detect?.blackwell && gpu.detect?.track !== 'cpu'" class="btn sm" @click="gpuAutoInstall('cuda-legacy')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 GTX 10 兼容包') }} · cu126</button>
@@ -1683,7 +1716,7 @@ onBeforeUnmount(() => {
               <button class="btn sm" @click="gpuAutoInstall('dml')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 ONNX DirectML') }}</button>
             </div>
             <p class="ov-note">{{ t('ONNX DirectML 仅加速兼容的 ONNX 模型，如 Basic Pitch。其他引擎可能使用 CPU。') }}</p>
-            <button v-if="app.gpuInstall.active && bridge && bridge.gpuCancelInstall" class="btn sm danger" style="margin-top:8px;width:100%" @click="cancelGpuInstall">{{ t('取消安装') }}</button>
+            <button v-if="app.gpuInstall.active && app.gpuInstall.kind !== 'rvc' && bridge?.gpuCancelInstall" class="btn sm danger" style="margin-top:8px;width:100%" @click="cancelGpuInstall">{{ t('取消安装') }}</button>
             <div v-if="gpu.status" class="gpu-status" role="status">{{ gpu.status }}</div>
             <div v-if="gpu.progress != null" class="gpu-prog">
               <div style="height:8px;background:var(--surface-soft);border-radius:var(--r-pill);overflow:hidden;border:1px solid var(--hairline)">

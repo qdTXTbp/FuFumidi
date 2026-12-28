@@ -23,7 +23,7 @@ export function explanation(key){
     tempoRange:t('拍点不能交叉。请将速度保持在 10 至 480 BPM。'),
     model:t('无法完成复核。请检查本地模型或切换引擎。'),
     noNotes:t('选段内没有可演奏的音符'),
-    noPitched:t('乐谱需要旋律声部。请取消乐谱格式或更换选段。'),
+
     selectFormat:t('请选择至少一种成品格式。'),
     stemsLimit:t('一次最多导出 128 条分轨。请先静音部分轨道。'),
     alignment:t('音频长度或分轨起点不一致，已停止导出。'),

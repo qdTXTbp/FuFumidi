@@ -77,24 +77,28 @@ test('batch MusicXML: full score and parts match documented fields and omissions
   const full = X.jobsForSong({ name: '夜曲.mid' }, richSong(), 'score', new Set())[0];
   assert.equal(full.file, '夜曲.musicxml');
   assert.match(full.xml, /<score-partwise version="3\.1">/);
-  assert.equal((full.xml.match(/<part id=/g) || []).length, 2);
+  assert.equal((full.xml.match(/<part id=/g) || []).length, 3);
   assert.ok(full.xml.includes('<part-name>Piano</part-name>'));
   assert.ok(full.xml.includes('<part-name>Strings</part-name>'));
-  assert.ok(!full.xml.includes('<part-name>Drums</part-name>'), 'drums are omitted from the full score');
+  assert.ok(full.xml.includes('<part-name>Drums</part-name>'));
+  assert.ok(full.xml.includes('<midi-channel>10</midi-channel><midi-unpitched>37</midi-unpitched>'));
   assert.ok(full.xml.includes('<sound tempo="120"/>'));
   assert.ok(full.xml.includes('<beats>4</beats><beat-type>4</beat-type>'));
   assert.equal(full.xml.split('<sound tempo="150"/>').length - 1, 1, 'write one playback tempo for the entire score');
-  assert.equal(full.xml.split('<beats>3</beats><beat-type>4</beat-type>').length - 1, 2, 'both parts change meter');
+  assert.equal(full.xml.split('<beats>3</beats><beat-type>4</beat-type>').length - 1, 3, 'pitched and percussion parts change meter');
   const scoreParts = [...full.xml.matchAll(/<part id="P\d+">([\s\S]*?)<\/part>/g)].map(m => m[1]);
-  assert.equal(scoreParts.length, 2);
+  assert.equal(scoreParts.length, 3);
   const lyrics = part => [...part.matchAll(/<lyric\b[^>]*>[\s\S]*?<text>(.*?)<\/text>/g)].map(m => m[1]);
   assert.deepEqual(lyrics(scoreParts[0]), ['月光', '下']);
   assert.deepEqual(lyrics(scoreParts[1]), [], 'vocal text does not leak to other parts');
   assert.deepEqual([...full.xml.matchAll(/<midi-program>(\d+)<\/midi-program>/g)].map(m => Number(m[1])), [1, 49]);
-  for (const part of scoreParts) assert.match(part, /<fifths>-2<\/fifths><mode>major<\/mode>/);
+  assert.deepEqual(lyrics(scoreParts[2]), []);
+  assert.doesNotMatch(scoreParts[2], /<key>|<pitch>/);
+  assert.match(scoreParts[2], /<unpitched>/);
+  for (const part of scoreParts.slice(0,2)) assert.match(part, /<fifths>-2<\/fifths><mode>major<\/mode>/);
   assert.ok(!/controlChange|midi-controller/i.test(full.xml), 'MusicXML does not write controllers');
   const parts = X.jobsForSong({ name: '夜曲.mid' }, richSong(), 'parts', new Set());
-  assert.deepEqual(parts.map((j) => j.file), ['夜曲 - Piano.musicxml', '夜曲 - Strings.musicxml']);
+  assert.deepEqual(parts.map((j) => j.file), ['夜曲 - Piano.musicxml', '夜曲 - Strings.musicxml', '夜曲 - Drums.musicxml']);
   assert.ok(parts[0].xml.includes('<text>月光</text>'));
   assert.ok(parts[0].xml.includes('<text>下</text>'));
   for (const p of parts) {
@@ -102,7 +106,7 @@ test('batch MusicXML: full score and parts match documented fields and omissions
     assert.ok(p.xml.includes('<sound tempo="150"/>'));
     assert.ok(p.xml.includes('<beats>3</beats>'));
   }
-  assert.ok(!parts.some((j) => j.file.includes('Drums')), 'drum-only tracks are skipped in parts mode');
+  assert.ok(parts[2].xml.includes('<instrument id="P1-I37"/>'));
 });
 
 test('batch naming: same-name songs, duplicate track names and {n} templates never collide', () => {
@@ -117,7 +121,7 @@ test('batch naming: same-name songs, duplicate track names and {n} templates nev
   const dup = richSong();
   dup.tracks[1].name = 'Piano';
   const parts = X.jobsForSong({ name: '重名轨' }, dup, 'parts', new Set());
-  assert.deepEqual(parts.map((j) => j.file), ['重名轨 - Piano.musicxml', '重名轨 - Piano (2).musicxml']);
+  assert.deepEqual(parts.map((j) => j.file), ['重名轨 - Piano.musicxml', '重名轨 - Piano (2).musicxml', '重名轨 - Drums.musicxml']);
 });
 
 function saveHandler(filePath, io = fs.promises) {
@@ -220,8 +224,8 @@ test('batch export + retry produces the same successful file set and digests as 
   items.forEach((it, i) => {
     for (const j of X.jobsForSong(it, songs[i], 'parts', used, '{song}', i + 1)) jobs.push(j);
   });
-  assert.equal(jobs.length, 6);
-  assert.equal(new Set(jobs.map((j) => j.file.toLowerCase())).size, 6);
+  assert.equal(jobs.length, 9);
+  assert.equal(new Set(jobs.map((j) => j.file.toLowerCase())).size, 9);
   const encode = (xml) => new TextEncoder().encode(xml);
   const cleanDir = tmpDir();
   for (const j of jobs) {
@@ -231,7 +235,7 @@ test('batch export + retry produces the same successful file set and digests as 
   }
   const cleanSet = {};
   for (const n of fs.readdirSync(cleanDir).sort()) cleanSet[n] = sha256(fs.readFileSync(path.join(cleanDir, n)));
-  assert.equal(Object.keys(cleanSet).length, 6);
+  assert.equal(Object.keys(cleanSet).length, 9);
   // First run: simulate a write failure on the 3rd job only, then retry just the failed job.
   const runDir = tmpDir();
   const failed = [];

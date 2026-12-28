@@ -37,6 +37,16 @@ test('L69 UI engineHint has a visible prompt for each structured AI issue code',
   assert.equal(mod.engineHint('SOMETHING_ELSE'), '');
 });
 
+test('Audio processing identifies an absent Python module without blaming GPU drivers', async () => {
+  const { missingPythonModule } = await import(pathToFileURL(path.join(REPO, 'frontend/src/core/engineHint.js')).href);
+  assert.equal(missingPythonModule("No module named 'pymss'"), 'pymss');
+  assert.equal(missingPythonModule("音频处理缺少依赖。No module named 'pymss.audio_io'"), 'pymss.audio_io');
+  assert.equal(missingPythonModule('ModuleNotFoundError: No module named "ml_collections"'), 'ml_collections');
+  assert.equal(missingPythonModule('CUDA driver version is insufficient'), '');
+  assert.equal(missingPythonModule('DLL load failed while importing onnxruntime'), '');
+  assert.equal(missingPythonModule(''), '');
+});
+
 test('L69 invalid transcription input fails before any process is launched', async (t) => {
   const h = makeQueueHarness(t, { missingAudio: true });
   const out = await h.convert({ id: 'bad-input' });

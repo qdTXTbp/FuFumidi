@@ -90,6 +90,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
     /* 声库 */
     voicebanks: [] as { name: string; dir: string; size?: number }[],
     registry: [] as any[],
+    catalogRevision: 0,
     vbProgress: {} as Record<string, { percent: number; phase?: string; done?: boolean; error?: string; speed?: number; received?: number; total?: number; host?: string; text?: string; canceled?: boolean; canceling?: boolean }>,
     voicebankInfo: null as any,
     inspecting: false,
@@ -242,6 +243,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
         // ★ 只维护「已装列表」——「当前用哪个声库」是**轨道**的事（`singer.ts`），
         //   本 store 不再持有 selected 语义。
         this.voicebanks = (r && r.list) || [];
+        this.catalogRevision++;
       } catch (e) {}
     },
     async refreshRegistry() {
@@ -258,6 +260,7 @@ export const useDiffsingerStore = defineStore('diffsinger', {
         // Primary is the automatic selection, imported alternatives have a
         // distinct configuration folder in Dependency.
         this.setVocoder(this.vocoders.find(v => v.path === result.dir)?.path || '');
+        this.catalogRevision++;
       } else {
         await this.refreshVoicebanks();
       }

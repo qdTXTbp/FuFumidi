@@ -379,7 +379,9 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       try {
         const id = cfg && (cfg.sep_model || cfg.model || cfg.modelId || cfg.sepModel);
         const cur = resolveSeparateModel ? resolveSeparateModel(id) : null;
-        if (cur && cur.exists && !cur.configPath && ensureSepConfig) await ensureSepConfig(id);
+        if (cur?.exists && !cur.configPath && SepCommon.archNeedsConfig(cur.arch) && ensureSepConfig) {
+          await ensureSepConfig(id);
+        }
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       if (canceled) return { ok: false, canceled: true };
       ticket = center?.requestInference?.('separate');

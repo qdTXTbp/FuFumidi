@@ -28,6 +28,7 @@ from .utils import (
     padded_segments, sample_curve, tone_to_freq,
 )
 from .speaker_embed import frame_tensor_for
+from .voicebank import stage_tokens
 
 #: 上游默认采样步数（`Preferences.cs:190-194`）
 DEFAULT_STEPS = 20
@@ -259,7 +260,7 @@ def build_acoustic_inputs(singer, phrase: Phrase, segments, durations: Sequence[
     frame_ms = singer.vocoder.frame_ms
     total_frames = int(sum(durations))
 
-    tokens = [singer.phoneme_tokens.get(sym, 0) for sym, _, _ in segments]
+    tokens = stage_tokens(cfg, segments, singer.phoneme_tokens)
     feeds: Dict[str, object] = {
         'tokens': np.asarray([tokens], dtype=np.int64),
         'durations': np.asarray([list(durations)], dtype=np.int64),
@@ -426,8 +427,8 @@ def render_phrase(singer, phrase: Phrase, providers, depth: float = DEFAULT_DEPT
         if variance_cfg is None:
             raise RenderError('声学模型要求方差输入，但该声库没有 dsvariance/（上游同样直接抛）')
         progress(35, '方差预测…')
-        tokens = [singer.phoneme_tokens.get(sym, 0) for sym, _, _ in segments]
         vcfg = variance_cfg
+        tokens = stage_tokens(vcfg, segments, singer.phoneme_tokens)
         var = V.predict(singer, vcfg, phrase, segments, durations, tokens,
                         lambda sym: True, providers,
                         steps, compute_speedup(steps),

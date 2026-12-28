@@ -86,7 +86,7 @@ function createScenery({fast,cache,task,external,entries=photos}){
       busy.set(id,ticket);
       const res=await fast.downloadBuffer({
         url:row.url,ctrl:ticket.ctrl,maxBytes:row.size,connectMs:11000,stallMs:15000,
-        headers:{Accept:'image/jpeg','User-Agent':'FuFumidi/7.7.2'},
+        headers:{Accept:'image/jpeg','User-Agent':`FuFumidi/${require('../package.json').version}`},
         onProgress:received=>{
           ticket.progress({received,total:row.size,host:origin});
           progress?.({hash:'scene:'+id,received,total:row.size,host:origin});

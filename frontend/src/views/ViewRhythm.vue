@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, nextTick, defineAsyncComponent, onDeactivated } from 'vue';
+import { ref, watch, nextTick, defineAsyncComponent, onDeactivated, onBeforeUnmount } from 'vue';
 import { t } from '../core/i18n.js';
 import { label } from '../core/rhythm/labels.js';
 import { useRhythm } from '../components/rhythm/useRhythm.js';
@@ -52,22 +52,50 @@ watch(()=>r.loading||r.preparing,busy=>{
   clearTimeout(timer);visible.value=false;
   if(busy)timer=setTimeout(()=>{visible.value=true;},270);
 });
-watch(()=>r.tab,async()=>{
-  await nextTick();const main=view.value?.closest('.app-main');
+// Do not keep the previous section alive while a new song or chart is loading.
+// Animate the container only, so the play clock and input targets stay independent.
+let arrival,turn;
+function clearMotion(){
+  arrival?.cancel();turn?.cancel();
+  arrival=turn=null;
+}
+function enterSection(key){
+  if(key===r.tab)return;
+  r.playCue?.('select');
+  r.setTab(key);
+}
+watch(()=>r.tab,async(key,previous)=>{
+  clearMotion();
+  await nextTick();
+  if(key!==r.tab||!r.active)return;
+  const main=view.value?.closest('.app-main');
   if(main)main.scrollTop=0;
   if(panel.value){
     panel.value.scrollTop=0;
     if(!r.o.reduceMotion&&!r.run&&!r.result&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
-      panel.value.animate([{opacity:.55,translate:'0 5px'},{opacity:1,translate:'none'}],{duration:185,easing:'cubic-bezier(.16,.72,.3,1)'});
+      const direction=keys.indexOf(key)>keys.indexOf(previous)?1:-1;
+      const easing='cubic-bezier(.18,.8,.22,1)';
+      arrival=panel.value.animate([
+        {opacity:.52,translate:direction*18+'px 3px'},
+        {opacity:1,translate:'0 0'}
+      ],{duration:245,easing});
+      turn=view.value?.querySelector('.rh-brand-disc')?.animate([
+        {rotate:direction*-52+'deg',scale:'.9'},
+        {rotate:'0deg',scale:'1'}
+      ],{duration:380,easing});
     }
   }
-  view.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  view.value?.querySelector('.rh-tabs [aria-selected="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
 });
-onDeactivated(()=>{clearTimeout(timer);guide.value=false;r.settingsPage='';});
+watch(()=>r.o.reduceMotion,on=>{if(on)clearMotion();});
+function reset(){clearMotion();clearTimeout(timer);guide.value=false;r.settingsPage='';}
+onDeactivated(reset);
+onBeforeUnmount(reset);
 function navigate(e,i){
   const n={ArrowLeft:(i+keys.length-1)%keys.length,ArrowRight:(i+1)%keys.length,Home:0,End:keys.length-1}[e.key];
   if(n==null)return;
-  e.preventDefault();r.setTab(keys[n]);e.currentTarget.parentElement.children[n]?.focus();
+  e.preventDefault();enterSection(keys[n]);
+  e.currentTarget.parentElement.querySelectorAll('[role="tab"]')[n]?.focus({preventScroll:true});
 }
 </script>
 <template>
@@ -83,7 +111,7 @@ function navigate(e,i){
     <div class="group-tabs rh-tabs" role="tablist" :aria-label="t('音游')" v-slide-tabs>
       <button v-for="(key,i) in keys" :key="key" :class="['gp-tab',{on:key===r.tab}]" role="tab"
         :tabindex="r.tab===key?0:-1" :aria-selected="key===r.tab" :id="'rh-tab-'+key" aria-controls="rh-panel"
-        @keydown="navigate($event,i)" @click="r.setTab(key)"><Icon :name="icons[key]" :size="15"/>{{label(key)}}</button>
+        @keydown="navigate($event,i)" data-no-sfx @click="enterSection(key)"><Icon :name="icons[key]" :size="15"/>{{label(key)}}</button>
     </div>
     <div class="rh-tools">
       <button type="button" class="rh-tool" @click="showGuide" :aria-label="t('演奏指南')" :title="t('演奏指南')" :disabled="!r.ready" data-rhythm-guide><Icon name="help" :size="18"/></button>

@@ -222,7 +222,15 @@ export const RECITAL_HALL = Object.freeze({
   vault:'#080e27', sky:'#11254d', air:'#293f75', haze:'#8578a6', rose:'#f0ac9c', azure:'#5fa6cc',
   gold:'#ffd890', dark:'#080f25', metal:'#85664c', stone:'#182848', drape:'#162a61', pearl:'#fff2cf',
 });
-// Vinyl sleeves and cover illustrations, kept legible under both shell themes.
+// Single-ink sleeves. These keys also identify existing catalogue entries.
+export const RHYTHM_SLEEVE_COLORS = Object.freeze({
+  sky:'#345db2', sail:'#167466', rain:'#8e4679', night:'#4c50ae', citrus:'#b54b38',
+  glass:'#7851a5', reed:'#32744e', pixel:'#ad3f68', radio:'#286582', beam:'#995f20',
+  storm:'#495876', tide:'#14748a', polar:'#5b468d', garden:'#65742f', orbit:'#944450',
+  feather:'#9a4e28', chapel:'#446b9b', serpent:'#27635b', harp:'#954985', carnival:'#9e3e55'
+});
+
+// Vinyl sleeves and music library.
 export const RHYTHM_LIBRARY = Object.freeze({
   ink:'#171322', mid:'#34305e', violet:'#665699', iris:'#bca4e6', blush:'#f6cbd4',
   grain:'#070812', plum:'#453050', record:'#181621', groove:'#59566a',

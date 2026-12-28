@@ -135,7 +135,35 @@ test('独立歌词轨只分配给首个旋律声部，空轨和鼓轨不抢词',
   const drums = track([[0,120,42]], {ch:9,isDrum:true});
   const song = {tpb:480,tracks:[vocals,drums,track([[0,480,67]]),track([[0,480,43]])]};
   const parsed = read(songToMusicXML(song));
-  assert.deepEqual(parsed.tracks.map(t=>t.events.filter(e=>e.type==='lyric').map(e=>e.text)),[['歌'],[]]);
+  assert.deepEqual(parsed.tracks.map(t=>t.events.filter(e=>e.type==='lyric').map(e=>e.text)),[[],['歌'],[]]);
+});
+
+test('打击乐总谱和分谱保留每个鼓件、叠击、非标准键及跨小节延音', () => {
+  const hits = [[0,120,36],[0,120,42],[480,720,38],[1440,2400,49],[2400,2520,81],[2640,2760,23]];
+  const drum = track(hits,{ch:9,isDrum:true, name:'Drums'});
+  const song = {tpb:480,tracks:[track([[0,480,63]]),drum]};
+  const noteMap = new Map();
+  const xml = songToMusicXML(song);
+  const solo = songToMusicXMLTrack(song,1,noteMap);
+  assert.ok(noteMap.size > hits.length);
+  for (const note of noteMap.values()) assert.equal(note.track,1);
+  for (const [source,index] of [[xml,1],[solo,0]]) {
+    assert.match(source,/<sign>percussion<\/sign>/);
+    assert.match(source,/<midi-unpitched>37<\/midi-unpitched>/);
+    assert.match(source,/<notehead>x<\/notehead>/);
+    const parsed = read(source);
+    const d = parsed.tracks[index];
+    assert.equal(d.isDrum,true);
+    assert.equal(d.ch,9);
+    const rows = tr => tr.notes.map(n=>[n.start,n.end,n.midi]).sort((a,b)=>a[0]-b[0]||a[2]-b[2]);
+    assert.deepEqual(rows(d),hits);
+    const exported = buildSong(parseMidi(encodeImportedScore(parsed))).tracks.find(t=>t.isDrum);
+    assert.deepEqual(rows(exported),hits);
+  }
+  assert.doesNotMatch(solo,/<pitch>|<accidental>|<key>/);
+  const missing = read(solo.replace(/<instrument id="P1-I37"/, '<instrument id="P1-bad"'));
+  assert.ok(missing.importWarnings.includes('unpitched'));
+  assert.equal(missing.tracks[0].notes.length,hits.length - 1);
 });
 
 test('MusicXML 双谱表交叉手导入曲库再读回，手的标注不会变成歌词、文字或播放事件', async () => {

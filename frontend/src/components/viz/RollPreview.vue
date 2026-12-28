@@ -542,31 +542,35 @@ onBeforeUnmount(() => { suspend(); window.removeEventListener('fufu:appearance',
     </div>
 
     <div v-show="!compact" class="roll-bar">
-      <label class="roll-lbl" for="rollBpm">{{ t('BPM（可选）') }}</label>
-      <input id="rollBpm" v-model="bpmInput" class="roll-num" type="number" min="20" max="400"
-             :placeholder="String(originalBpm)" :title="t('按起始 BPM 等比例变速，保留曲内速度变化')" @keydown.enter="applyBpm" />
-      <button class="chip-btn" :title="t('按这个 BPM 改变播放速度（不只是预览）')" @click="applyBpm">{{ t('应用BPM') }}</button>
-
-      <span class="roll-gap"></span>
-      <label class="roll-lbl" for="rollPx">{{ t('横向缩放') }}（px/s）</label>
-      <input id="rollPx" v-model.number="pxPerSec" type="range"
-             :min="ROLL_LIMITS.pxPerSec.min" :max="ROLL_LIMITS.pxPerSec.max" :step="ROLL_LIMITS.pxPerSec.step" />
-      <span class="roll-val">{{ pxPerSec }}</span>
-
-      <label class="roll-lbl" for="rollRow">{{ t('纵向间距') }}（px）</label>
-      <input id="rollRow" v-model.number="rowPx" type="range"
-             :min="ROLL_LIMITS.rowPx.min" :max="ROLL_LIMITS.rowPx.max" :step="ROLL_LIMITS.rowPx.step" />
-      <span class="roll-val">{{ rowPx }}</span>
-
-      <label class="roll-lbl" for="rollHl">{{ t('最短高亮时间') }}</label>
-      <input id="rollHl" v-model.number="minHighlight" class="roll-num" type="number"
-             :min="ROLL_LIMITS.minHighlight.min" :max="ROLL_LIMITS.minHighlight.max" :step="ROLL_LIMITS.minHighlight.step" />
-
-      <span class="roll-gap"></span>
-      <button class="chip-btn" :disabled="!summary.count || isPlaying" @click="replay">{{ t('开始') }}</button>
-      <button class="chip-btn" :disabled="!app.currentSong" @click="app.togglePlay()">{{ isPlaying ? t('暂停') : t('继续') }}</button>
-      <button class="chip-btn" @click="reset">{{ t('重置') }}</button>
-      <button class="chip-btn" :disabled="!summary.count" @click="replay">{{ t('重新播放') }}</button>
+      <div v-if="!app.isAudio" class="roll-control">
+        <label class="roll-lbl" for="rollBpm">{{ t('BPM（可选）') }}</label>
+        <input id="rollBpm" v-model="bpmInput" class="roll-num" type="number" min="20" max="400"
+               :placeholder="String(originalBpm)" :title="t('按起始 BPM 等比例变速，保留曲内速度变化')" @keydown.enter="applyBpm" />
+        <button class="chip-btn" :title="t('按这个 BPM 改变播放速度（不只是预览）')" @click="applyBpm">{{ t('应用BPM') }}</button>
+      </div>
+      <div class="roll-control">
+        <label class="roll-lbl" for="rollPx">{{ t('横向缩放') }}（px/s）</label>
+        <input id="rollPx" v-model.number="pxPerSec" type="range"
+               :min="ROLL_LIMITS.pxPerSec.min" :max="ROLL_LIMITS.pxPerSec.max" :step="ROLL_LIMITS.pxPerSec.step" />
+        <span class="roll-val">{{ pxPerSec }}</span>
+      </div>
+      <div class="roll-control">
+        <label class="roll-lbl" for="rollRow">{{ t('纵向间距') }}（px）</label>
+        <input id="rollRow" v-model.number="rowPx" type="range"
+               :min="ROLL_LIMITS.rowPx.min" :max="ROLL_LIMITS.rowPx.max" :step="ROLL_LIMITS.rowPx.step" />
+        <span class="roll-val">{{ rowPx }}</span>
+      </div>
+      <div class="roll-control">
+        <label class="roll-lbl" for="rollHl">{{ t('最短高亮时间') }}</label>
+        <input id="rollHl" v-model.number="minHighlight" class="roll-num" type="number"
+               :min="ROLL_LIMITS.minHighlight.min" :max="ROLL_LIMITS.minHighlight.max" :step="ROLL_LIMITS.minHighlight.step" />
+      </div>
+      <div class="roll-control">
+        <button class="chip-btn" :disabled="!summary.count || isPlaying" @click="replay">{{ t('开始') }}</button>
+        <button class="chip-btn" :disabled="!app.currentSong" @click="app.togglePlay()">{{ isPlaying ? t('暂停') : t('继续') }}</button>
+        <button class="chip-btn" @click="reset">{{ t('重置') }}</button>
+        <button class="chip-btn" :disabled="!summary.count" @click="replay">{{ t('重新播放') }}</button>
+      </div>
     </div>
 
     <!-- 多轨曲目：让用户挑哪几条轨参与（默认全选有音符的轨） -->
@@ -587,15 +591,17 @@ onBeforeUnmount(() => { suspend(); window.removeEventListener('fufu:appearance',
       <button v-if="compact" class="chip-btn" :disabled="!app.currentSong" @click="app.togglePlay()">{{ isPlaying ? t('暂停') : t('继续') }}</button>
       <button class="chip-btn" :class="{active:follow}" :aria-pressed="follow" @click="follow = !follow">{{ t('跟随播放') }}</button>
       <template v-if="songDoc && summary.count">
-        <button class="chip-btn" :disabled="!currentBar.index" @click="jumpBar(currentBar.index)" :title="t('上一小节')" :aria-label="t('上一小节')">‹</button>
-        <label class="roll-lbl">{{ t('小节') }}
-          <input class="roll-num roll-measure" type="number" min="1" step="1" :max="meters.count"
-            :value="barInput ?? currentBar.index+1" @input="barInput=$event.target.value"
-            @change="jumpBar($event.target.valueAsNumber); $event.target.value=currentBar.index+1"
-            @keydown.enter.prevent="$event.target.blur()" @blur="barInput=null" />
-        </label>
-        <span class="roll-val">/ {{ meters.count }}</span>
-        <button class="chip-btn" :disabled="currentBar.index+1>=meters.count" @click="jumpBar(currentBar.index+2)" :title="t('下一小节')" :aria-label="t('下一小节')">›</button>
+        <div class="roll-control">
+          <button class="chip-btn" :disabled="!currentBar.index" @click="jumpBar(currentBar.index)" :title="t('上一小节')" :aria-label="t('上一小节')">‹</button>
+          <label class="roll-lbl">{{ t('小节') }}
+            <input class="roll-num roll-measure" type="number" min="1" step="1" :max="meters.count"
+              :value="barInput ?? currentBar.index+1" @input="barInput=$event.target.value"
+              @change="jumpBar($event.target.valueAsNumber); $event.target.value=currentBar.index+1"
+              @keydown.enter.prevent="$event.target.blur()" @blur="barInput=null" />
+          </label>
+          <span class="roll-val">/ {{ meters.count }}</span>
+          <button class="chip-btn" :disabled="currentBar.index+1>=meters.count" @click="jumpBar(currentBar.index+2)" :title="t('下一小节')" :aria-label="t('下一小节')">›</button>
+        </div>
         <button class="chip-btn" @click="loopBar">{{ t('循环本小节') }}</button>
         <button class="chip-btn" :class="{active:snap}" :aria-pressed="snap" @click="toggleSnap">{{ t('按小节吸附') }}</button>
         <span v-if="!compact && !selection && !app.practice" class="muted small">{{ t('单击定位，拖动选择练习区间') }}</span>
@@ -665,7 +671,9 @@ onBeforeUnmount(() => { suspend(); window.removeEventListener('fufu:appearance',
   color: var(--text);
 }
 .roll-bar input[type='range'] { width: 96px; }
-.roll-gap { width: 8px; }
+.roll-control { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; }
+.roll-control .roll-lbl { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.roll-control input[type='range'] { min-width: 0; }
 
 /* 多轨选择条：一行排不下就换行，和参数条用同一条分隔线 */
 .roll-tracks {

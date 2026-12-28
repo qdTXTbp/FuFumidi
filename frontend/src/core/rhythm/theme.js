@@ -56,6 +56,9 @@ export function cleanTheme(raw) {
     ...(isRecitalSkin(base.source)?{holdColor:color(raw.holdColor,base.holdColor)}:{}),
     layout:choice(LAYOUTS,raw.layout,base.layout),burst:choice(BURSTS,raw.burst,base.burst),
     tail:choice(TAILS,raw.tail,base.tail),hints:!!raw.hints,
+    // Keep the canonical payload of existing .futheme files byte-for-byte stable.
+    ...(raw.guides===false?{guides:false}:{}),...(raw.centerGuide===true?{centerGuide:true}:{}),
+    ...(raw.chordLinks===false?{chordLinks:false}:{}),...(raw.comboFx===false?{comboFx:false}:{}),
     arc:value(raw.arc,0,5,base.arc),glow:value(raw.glow,0,1,base.glow),particles:Math.round(value(raw.particles,0,8,base.particles)),
     hold:value(raw.hold,.1,.95,base.hold),size:value(raw.size,.65,1.35,1),decay:Math.round(value(raw.decay,100,850,base.decay)),
     keys:raw.keys.map((key,i)=>({color:color(key?.color,base.keys[i].color),curve:value(key?.curve,-.32,.32,0),
@@ -93,16 +96,24 @@ export function keyStyle(theme,index,contrast=false){
     '--cap-radius':theme.source===4?'4px':theme.source===2?'10px':'24px'};
 }
 export function publicBackground(raw={}) {
-  return {type:choice(['author','color','gradient','stone','light','image','video'],raw?.type,'author'),
+  return {type:choice(['author','sleeve','color','gradient','stone','light','image','video'],raw?.type,'author'),
     color:color(raw?.color,THEMES[0].base),fit:raw?.fit==='contain'?'contain':'cover',
     brightness:value(raw?.brightness,.2,1.4,.85),mask:value(raw?.mask,0,.9,.26),blur:value(raw?.blur,0,22,0),
     motion:value(raw?.motion,0,1,.6),frozen:!!raw?.frozen};
+}
+// An explicit personal choice wins. Only visual chart assets have a background
+// of their own. An audio sample on its own still gets the track's sleeve.
+export function performanceBackground(saved, assets = []) {
+  if (saved) return publicBackground(saved);
+  const supplied = assets?.some(asset => asset?.role === 'backdrop' || asset?.role === 'video');
+  return publicBackground({ type: supplied ? 'author' : 'sleeve' });
 }
 export const chooseLook=(state,key,session)=>session||state?.songs?.[key]||state?.global||null;
 export async function themePackage(raw){
   const theme=cleanTheme(raw);
   const hash=await digest(JSON.stringify(theme));
-  return {format:'fu-theme',schema:1,minimum:'7.7.2',theme,hash};
+  const hasOptions=['guides','centerGuide','chordLinks','comboFx'].some(key=>Object.hasOwn(theme,key));
+  return {format:'fu-theme',schema:1,minimum:hasOptions?'7.8.1':'7.7.2',theme,hash};
 }
 export async function importTheme(value){
   if(value?.format!=='fu-theme'||value.schema!==1||!value.theme)throw Error('invalid');

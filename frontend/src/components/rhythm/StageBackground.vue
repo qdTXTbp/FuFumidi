@@ -1,8 +1,16 @@
 <script setup>
 import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue';
 import { buildSong, parseMidi } from '../../core/midi.js';
+import { rhythm } from './useRhythm.js';
+import { useTrackShelf } from './useTrackShelf.js';
+import { sleeveScene } from '../../core/rhythm/library-art.js';
+import LibrarySleeve from './LibrarySleeve.vue';
 import { publicBackground } from '../../core/rhythm/theme.js';
 const props=defineProps({look:Object,music:Object,bytes:Object,slow:Boolean});
+const { sleeve } = useTrackShelf(rhythm());
+// Keep the palette tied to the song even in replays. Never use cover photos
+// as a stage texture. Personal photos remain available via the media picker.
+const jacket=computed(()=>sleeve(props.music?.key||'',props.music?.scene));
 const emit=defineEmits(['fallback']);
 const canvas=ref(null),movie=ref(null),url=ref(''),failed=ref(false);
 const bg=computed(()=>publicBackground(props.look?.background));
@@ -71,7 +79,8 @@ onBeforeUnmount(()=>{serial++;clear();});
 </script>
 <template>
   <div class="rh-scene-media" :style="{backgroundColor:bg.color}">
-    <canvas class="rh-scene-layer" v-if="['light','stone'].includes(bg.type)&&!failed" ref="canvas" :style="css"/>
+    <LibrarySleeve v-if="bg.type==='sleeve'" :scene="sleeveScene(jacket)" :identity="jacket.id" :style="css" wide/>
+    <canvas class="rh-scene-layer" v-else-if="['light','stone'].includes(bg.type)&&!failed" ref="canvas" :style="css"/>
     <video v-else-if="bg.type==='video'&&url&&!failed" muted loop playsinline class="rh-scene-layer" ref="movie" :src="url" :style="css" @error="fallback"/>
     <img v-else-if="bg.type==='image'&&url&&!failed" class="rh-scene-layer" :src="url" alt="" :style="css" @error="fallback"/>
     <div class="rh-scene-layer" v-else-if="bg.type==='gradient'" :style="{...css,backgroundImage:'linear-gradient(136deg,'+bg.color+',var(--rh-deep),var(--rh-pad))',animationDuration:(12-8*bg.motion)+'s',animationPlayState:bg.frozen||!bg.motion||stopped?'paused':'running'}"/>

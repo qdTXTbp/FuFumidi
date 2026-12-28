@@ -14,7 +14,7 @@ function project() {
 }
 
 test('old lyrics links land on the piano roll with the correct project',()=>{
-  assert.deepEqual(WORKSPACE_TABS.map(x=>x.id),['edit','analyze','arrange','singer','cover','dialogue']);
+  assert.deepEqual(WORKSPACE_TABS.map(x=>x.id),['edit','analyze','singer','cover','dialogue']);
   for (const old of ['lyrics?song=a','views?tab=lyrics&song=a','music?tab=lyrics&song=a','transcode?tab=lyrics&song=a']) {
     const p=parseDeepLink('#/'+old);
     assert.equal(p.path,'/views');

@@ -7,10 +7,16 @@ const runtime=require('./dialogue-runtime');
 const audio=require('./dialogue-audio');
 const { saveDefaultPath }=require('./export-dir');
 
-function register({ ipcMain, app, dialog, modelsDir, engineDir, paths, sha256File,
+function register({ ipcMain, app, dialog, BrowserWindow, modelsDir, engineDir, paths, sha256File,
   detect, getVoice, config, start=runtime.createWorker }) {
   // Files and in-flight operations belong to the window that requested them.
   const sessions=new Map();
+  // Keep native prompts attached to the requesting editor, including when
+  // another window is in front or the workbench is in focus mode.
+  function prompt(s,method,options) {
+    const parent=BrowserWindow?.fromWebContents(s.owner);
+    return parent ? dialog[method](parent,options) : dialog[method](options);
+  }
   let active=null;
   function stop(s) {
     clearTimeout(s.timer);
@@ -64,7 +70,7 @@ function register({ ipcMain, app, dialog, modelsDir, engineDir, paths, sha256Fil
     items:runtime.references(getVoice(key),config,(clip,lang,text)=>remember(s,clip,lang,text,key)),
   }));
   handle('pick',async s=>{
-    const result=await dialog.showOpenDialog({title:'选择参考音',properties:['openFile'],
+    const result=await prompt(s,'showOpenDialog',{title:'选择参考音',properties:['openFile'],
       filters:[{name:'WAV',extensions:['wav']}]});
     if (s.closed || result.canceled || !result.filePaths[0]) return {canceled:true};
     const file=result.filePaths[0];
@@ -96,7 +102,7 @@ function register({ ipcMain, app, dialog, modelsDir, engineDir, paths, sha256Fil
         await fs.promises.mkdir(dir,{recursive:true});
         dest=path.join(dir,'Dialogue-'+Date.now()+'-'+randomUUID().slice(0,8)+'.wav');
       } else {
-        const result=await dialog.showSaveDialog({title:'保存 WAV',defaultPath:saveDefaultPath(app,path,'Dialogue.wav'),
+        const result=await prompt(s,'showSaveDialog',{title:'保存 WAV',defaultPath:saveDefaultPath(app,path,'Dialogue.wav'),
           filters:[{name:'WAV',extensions:['wav']}]});
         if (result.canceled || !result.filePath) return {canceled:true};
         dest=result.filePath;
@@ -145,7 +151,8 @@ function register({ ipcMain, app, dialog, modelsDir, engineDir, paths, sha256Fil
     clearTimeout(s.timer);
     try {
       if (s.trusted!==identity) {
-        const answer=await dialog.showMessageBox({type:'question',title:'GPT-SoVITS Fabric',
+        send('confirming',0);
+        const answer=await prompt(s,'showMessageBox',{type:'question',title:'GPT-SoVITS Fabric',
           message:'是否信任并启动此本机语音引擎？',detail:rt.base+'\n\n只在本次会话中授权。请仅使用可信来源的引擎与权重。',
           buttons:['信任并启动','取消'],defaultId:1,cancelId:1,noLink:true});
         signal();

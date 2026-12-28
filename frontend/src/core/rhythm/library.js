@@ -15,6 +15,29 @@ export function recentSongs(records) {
   return played;
 }
 
+// Keep filenames and search keys intact. Only split explicit credits, never
+// guess that any trailing underscore or hyphen denotes an artist.
+export function sleeveCaption(item) {
+  const raw = String(item?.title || '').trim();
+  const artist = String(item?.artist || '').trim();
+  const style = item?.style || '';
+  const suffix = raw.match(/^(.+?)(?:\s+-\s+|_\s*)(?:([^_]{1,32}?)\s*_\s*)?(HOYO-MiX)$/iu);
+  if (suffix) {
+    return {title:suffix[1].trim(),credit:artist || suffix.slice(2).filter(Boolean).join(' & ')};
+  }
+  const cut = raw.indexOf(' - ');
+  if (cut > 0 && raw.slice(cut+3).trim()) {
+    const prefix = raw.slice(0,cut).trim();
+    if (prefix === artist || /\bHOYO-MiX\b/iu.test(prefix)) {
+      return {title:raw.slice(cut+3).trim(),credit:artist || prefix};
+    }
+  }
+  if (artist && raw.endsWith('_'+artist) && raw.length > artist.length+1) {
+    return {title:raw.slice(0,-artist.length-1).trim(),credit:artist};
+  }
+  return {title:raw,credit:artist || style};
+}
+
 export function libraryIndex(item) {
   const id = songId(item);
   let h = 0;
