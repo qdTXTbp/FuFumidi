@@ -1,15 +1,10 @@
 # Security policy
 
-FuFumidi is an **offline-first desktop application**: it does not run a server, and it does not
-send your songs, audio or projects anywhere unless you explicitly turn on cloud sync
-(`cloud-sync/`, an optional Cloudflare Worker you deploy yourself).
+FuFumidi is an offline-first desktop app. Optional cloud sync, online AI providers, and external MCP clients may process data you choose to share. Check the configured destination before sharing a project.
 
 ## Supported versions
 
-| Version | Supported |
-| --- | --- |
-| 5.0.x (current) | yes |
-| 4.x and older | no — please upgrade |
+We maintain the [latest stable release](https://github.com/qdTXTbp/FuFumidi/releases/latest). Include your exact version when reporting an issue, even if you use an older build.
 
 ## Reporting a vulnerability
 

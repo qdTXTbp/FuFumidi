@@ -17,21 +17,9 @@ fufumidi-update/v1
 `fileName` 必须等于更新器实际下载的资产名：kachina 更新器下载的是 **`FuFumidi.Install.exe`**，
 所以签名时固定传 `--name FuFumidi.Install.exe`（beta 通道同名覆盖上传）。
 
-## 发布流程（在 build 之后、上传之前）
+## 构建、签名与上传
 
-```powershell
-# 1) 签名（私钥默认 E:\ed25519-private.pem，可用 --key / FUFUMIDI_UPDATE_KEY 指定）
-node scripts/sign-update.mjs `
-  --exe "release/update/FuFumidi.Install.6.0.0.exe" `
-  --version 6.0.0 --name FuFumidi.Install.exe `
-  --out release/update-manifest.json
-
-# 2) 归档（archive-release 会把 update-manifest.json 一起复制并进 SHA256SUMS）
-node scripts/archive-release.mjs 6.0.0
-
-# 3) 上传：八个资产一起发（stable → latest；beta → beta tag）。
-#    现行流程用 scripts/publish-<ver>-{cnb,github}.js，完整步骤见 docs/RELEASE.md。
-```
+按[发版手册](RELEASE.md)准备上一正式版和本地签名环境。构建脚本为全量更新、差分更新和旧版安装器生成各自的清单。组装脚本会校验版本、文件及签名。任何一项失败都应停止发布。
 
 ## 验签（应用内，自动）
 

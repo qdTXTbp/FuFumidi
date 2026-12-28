@@ -22,7 +22,7 @@
 - 产物：
   - E:/Midi/安装包/FuFumidi/6.3.0/FuFumidi Setup 6.3.0.exe
   - E:/Midi/安装包/FuFumidi/6.3.0/FuFumidi.Install.6.3.0.exe
-  - release-notes-v6.3.0.md
+  - [6.3.0 发布说明](https://github.com/qdTXTbp/FuFumidi/blob/v7.8.2/scripts/release-notes-v6.3.0.md)
 - 源码：feat/audio-tagger-auto-probe，提交 6fd2bea（已推送）。
 
 ## FuMiVoice 1.1.0
