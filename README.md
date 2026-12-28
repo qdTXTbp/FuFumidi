@@ -6,7 +6,7 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
-**[7.8.0 notes (Chinese)](scripts/release-notes-v7.8.0.md)** · Compare a passage with its recording, edit chords and tune a vocal phrase, then export stems. Back up older vocal projects before importing. Only basic notes and lyrics carry over. Choose a singer and save a new copy.
+**[7.8.1 notes (Chinese)](scripts/release-notes-v7.8.1.md)** · Compare a passage with its recording, edit chords and tune a vocal phrase, then export stems. Back up older vocal projects before importing. Only basic notes and lyrics carry over. Choose a singer and save a new copy.
 
 [About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Voices](#singing-voice-conversion-and-dialogue) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
 
@@ -20,22 +20,23 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
 
-### FuFumidi 7.8.0
+### FuFumidi 7.8.1
 
+- **Tuning workspace**　Tuning opens with a large piano roll, even outside Work mode. Open tools and note properties as needed. This release fixes the properties panel for selected notes, scrolling and redraws.
 - **Transcription and scores**　Choose Universal, Piano or Audio processing. Compare a passage with the original recording and recheck drum hits. Choose PDF pages or import an image, then review recognized staves one line at a time.
-- **Editing and arrangement**　Edit now contains the lyrics lane. Send timed lines to Tuning or switch between Arrange and Proof to edit clips and notes. Both steps share the cursor, selection, zoom and undo history. Move clips across tracks, change chords within a bar and recalculate a selection.
+- **Editing and arrangement**　Workspace → Edit opens a large piano roll with a lyrics lane. Use **Project** to show project controls and the save icon to save. Choose **Arrange** in the same toolbar to move clips across tracks on the Timeline or inspect them in Proof. Double-click an editable MIDI clip to return to its notes in the piano roll.
 - **Vocals and dialogue**　Tuning now uses DiffSinger exclusively. Use RVC in Cover to change a recorded voice, or use a local GPT-SoVITS model in Dialogue for spoken lines. See the [singer catalog](docs/diffsinger-resources-7.8.md) and [voice sources](docs/voice-sources-7.8.md) for availability and terms (Chinese).
-- **Rhythm**　Press `Ctrl+9` to [play](docs/RHYTHM.md) one of 150 built-in MIDI tracks or open your playlist. Four-lane (`D F J K`) and six-lane (`A S D J K L`) charts prioritize melody onsets. Song selection, difficulty, hit feedback and results follow the workstation theme. Enable **Reduce motion** to limit animation.
+- **Rhythm**　Press `Ctrl+9` to [play](docs/RHYTHM.md) one of 150 built-in MIDI tracks or open your playlist. Four-lane (`D F J K`) and six-lane (`A S D J K L`) charts prioritize melody onsets. The record and highlight follow your selection. Hit feedback and results follow the workstation theme. Enable **Reduce motion** to limit animation.
 
 ### Install or update
 
-For Windows x64, choose `FuFumidi-Setup-7.8.0.exe` or extract the complete portable archive `FuFumidi-7.8.0-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
+For Windows x64, choose `FuFumidi-Setup-7.8.1.exe` or extract the complete portable archive `FuFumidi-7.8.1-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
 
-Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Only an unmodified **7.7.2 stable** installation qualifies for a delta. Use the full installer for older or modified installations. Let the updater apply update ZIPs automatically.
+Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Only an unmodified **7.7.2 stable** installation qualifies for a delta. The **7.8.0 preview** can use the full in-app update. Use the full installer if the update is unavailable or your installation is older or modified. Let the updater apply update ZIPs automatically.
 
 ### Quick guide
 
-**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a `.fufumidi` project before importing files. Use Import legacy project to open `.fufu` files. All six Workspace tabs support **Work mode**. It hides the sidebar and bottom player and keeps play, stop and seek controls at the top. Exit with the same button or press `Esc` outside text fields and dialogs.
+**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a `.fufumidi` project before importing files. Use Import legacy project to open `.fufu` files. All five Workspace tabs support **Work mode**. It hides the sidebar and bottom player and keeps play, stop and seek controls at the top. Exit with the same button or press `Esc` outside text fields and dialogs.
 
 **Set lyrics to a melody.** Open the lyrics lane in Workspace → Edit. Drag its edge to resize it or adjust timing in full screen. Check timed lines or select notes, choose a melody and click **Send to Vocal Editor**. This adds an editable track in Tuning. You can undo it without changing the original lyrics or other tracks. Choose a singer before previewing. Select Include project MIDI in mix to export the backing with the vocal.
 
@@ -99,7 +100,7 @@ A short map of the main views. Each view is reachable from the sidebar or via th
 | Home | Continue or start a project, recent items, system status, appearance shortcut. |
 | Music | Library/playlists, playback, visualization, score. |
 | Rhythm | Free play, ranked challenges, themes, chart creation, community stages, scores and replays. |
-| Workspace | Edit (including lyrics), Analyze, Arrange, Tuning, Cover and Dialogue. Check mute and solo, then choose **Export arrangement as MIDI** and save under a new filename. |
+| Workspace | Edit (including lyrics and arrangement), Analyze, Tuning, Cover and Dialogue. In **Edit → Arrange**, check mute and solo, then choose **Tools → Export arrangement as MIDI** and save under a new filename. |
 | Create | Transcribe, Render, Score recognition and Convert. Transcribe also offers an optional assistant. |
 | Resources | Models, soundfonts, storage, plugins and diagnostics. |
 | Appearance (drawer) | Themes, accent colour, wallpapers, font size, density, UI scale, language, reduced motion. |
@@ -117,7 +118,7 @@ Install optional models under **Resources → Model Manager**. Once the models a
 | Piano | Piano CRNN, CRNN ONNX (CPU), Aria-AMT, Transkun, hFT-Transformer | Check quiet passages, repeated notes and legato. Pedal controls depend on the model. |
 | Audio processing | Demucs, SCNet Tran Small, SCNet Masked Small and others | Separate or restore audio. Both SCNet models produce vocals, drums, bass and a fourth stem for the remaining instruments. |
 
-MuScriptor can recheck suspected gaps in the drum part. MuScriptor and MIROS can also run a separate Dettato drum pass on sources sampled at **40 kHz or higher**. Check dense percussion and similar instruments against the recording. The selected soundfont or instrument determines the timbre of MIDI playback.
+MuScriptor can recheck suspected gaps in the drum part. With MuScriptor or MIROS, use Dettato to recheck drums alone or drums and instruments together. MuScriptor disables the combined option when you choose instruments manually. Drum review requires a recording sampled at **40 kHz or higher**. Check dense percussion and similar instruments against the recording. The selected soundfont or instrument determines the timbre of MIDI playback.
 
 For images and PDFs, select pages and preview the recognized score. [Notelia](https://huggingface.co/HMSOFT/notelia-omr-line) handles single-line, monophonic staves and is limited to noncommercial use. Review polyphony, ties across systems and faint scans manually.
 
