@@ -992,7 +992,23 @@ watch(rollGhostLabels, (v) => { try { localStorage.setItem('fufumidi_roll_ghostl
 
 /** 声部轨（叠置只对声部有意义；伴奏轨没有音符） */
 const voiceTracks = computed<any[]>(() => (store.tracks || []).filter(t => t.kind !== 'audio'));
-/** 传给卷帘的轨道表：含当前轨，顺序与左侧轨列表一致 */
+// 伴奏在列表首位，也会在台词、翻唱送入工程时被选中。只在进入卷帘或
+// 新增伴奏后切回歌声；用户在轨道面板里手选音频时仍能操作它。
+let lastVocalId = '';
+watch(tr, track => {
+  if (track?.kind === 'voice') lastVocalId = track.id;
+}, { immediate: true });
+function focusVocalTrack() {
+  if (tr.value?.kind === 'voice') return;
+  const voices = voiceTracks.value;
+  const target = voices.find(x => x.id === lastVocalId)
+    || voices.find(x => x.notes?.length) || voices[0];
+  if (target) store.selectTrack(target.id);
+  else if (!tr.value && store.tracks.length) store.selectTrack(store.tracks[0].id);
+}
+watch(() => visibleRoute() && tab.value === 'editor', active => {
+  if (active) focusVocalTrack();
+});
 /** 卷帘的像素高度：只有「手动档」才给具体值（自动档走 fill） */
 const rollH = ref(rollManualH.value || 0);
 watch(rollManualH, (v) => { rollH.value = v || 0; });
@@ -1550,6 +1566,7 @@ async function importAudio(targetId?: string) {
       return;
     }
     store.addAudioTrack(path, fileName, durMs);
+    focusVocalTrack();
     if (durMs > 0) say(t('已导入伴奏：') + fileName, 'ok');
     else say(t('已导入伴奏（时长未探到，可能是浏览器不支持的编码）：') + fileName, 'warn',
       { hint: t('能播放，但进度条总长不准；换成 wav/mp3 再导一次即可。') });
@@ -1687,6 +1704,7 @@ async function consumeProjectImport() {
         }
       }
       store.addAudioTrack(String(job.path), String(job.fileName || 'audio.wav'), ms);
+      focusVocalTrack();
       say(t('已把结果加入当前工程'), 'ok');
     } catch (e) { sayErr(String((e && e.message) || e)); }
     finally { busyImport.value = false; }
@@ -2294,7 +2312,7 @@ onMounted(() => {
   /* 一条轨都没选中时自动选第一条：新建工程的预置轨就在那儿，但 activeTrackId 是空的 ——
      于是整页自相矛盾（左边有轨卡片、空态说"这条声部轨还是空的"、渲染按钮却说"先新建或选中一条轨道"）。
      选中它之后，"还不能渲染"的原因才会落到真正缺的那件事上（没音符 / 没选歌手）。 */
-  if (!store.activeTrackId && store.tracks.length) store.selectTrack(store.tracks[0].id);
+  if (tab.value === 'editor') focusVocalTrack();
   focusImportedLyrics();
   /* 验收桥（M8d 前置）：生产包里拿不到组件实例，所以像音乐编辑器那样留一个显式开关
      （localStorage.fufumidi_debug = '1'），把卷帘实例与 store 挂到 window 供 CDP 验收使用。
@@ -2325,6 +2343,7 @@ onMounted(() => {
   void consumeProjectImport();
 });
 onActivated(() => {
+  if (tab.value === 'editor') focusVocalTrack();
   focusImportedLyrics();
   void store.loadBanks();
   void consumeProjectImport();
@@ -2680,6 +2699,7 @@ function openProject() {
     const err = await store.openProject();
     if (err === null) return;
     if (err) { sayErr(err); return; }
+    focusVocalTrack();
     resetRollPanels();
     await reloadTransport();
     if (needsCopy.value) {
@@ -3004,7 +3024,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
                        @change="onMuteAudio(x, $event)" />
                 <span>{{ t('静音') }}</span>
               </label>
-              <button class="ib" :title="t('重装并从头播放')" @click="reloadThenPlay">
+              <button class="ib" :title="t('从头播放')" @click="reloadThenPlay">
                 <Icon name="play" :size="11" />
               </button>
             </div>
@@ -3112,7 +3132,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       </ul>
 
       <div v-show="!focusRoll || rollPanel === 'render'" class="edt-bar">
-        <button class="ib" @click="focusRoll ? setRollPanel('singer') : paletteOpen = !paletteOpen" :title="t('试唱与安装')"><Icon name="mic" :size="13" /> {{ t('换歌手') }}</button>
+        <button v-if="!isAudio" class="ib" @click="focusRoll ? setRollPanel('singer') : paletteOpen = !paletteOpen" :title="t('试唱与安装')"><Icon name="mic" :size="13" /> {{ t('换歌手') }}</button>
         <template v-if="tr">
           <span class="tag" :class="isAudio ? 'e-audio' : 'e-' + tr.engine">
             {{ isAudio ? (tr.audioRole === 'audio' ? t('音频') : t('伴奏')) : 'DiffSinger' }}
@@ -3178,11 +3198,28 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <Icon name="info" :size="12" /> {{ t('自动渲染失败') }} · {{ t(idleError) }}
         <button class="btn sm" @click="retryIdle">{{ t('重试') }}</button>
       </p>
-      <div v-if="tab === 'editor' && (paletteOpen || (!focusRoll && !isAudio && emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
+      <div v-if="tab === 'editor' && !isAudio && (paletteOpen || (!focusRoll && emptyKind && !tr?.singer))" class="choose-voice" data-guide="sing-empty">
         <SingerChoices compact :label-for="bankLabel" :locked="pickingSinger || projectBusy || tpending || mixBusy"
           @pick="assignBank(tr, $event, true)" @manage="setTab('training')" />
       </div>
-      <div v-show="!focusRoll || rollPanel === 'phrases'" class="voice-phrases">
+      <div v-if="isAudio && tr" class="audio-return" data-guide="sing-audio-return">
+        <Icon name="music" :size="28" />
+        <strong :title="tr.audio?.path">{{ tr.audio?.fileName || tr.name }}</strong>
+        <span v-if="tr.audio?.durationMs" class="muted small">{{ fmtMs(tr.audio.durationMs) }}</span>
+        <div class="audio-actions">
+          <button v-if="tr.emptyAudio" class="btn" :disabled="projectBusy || busyImport" @click="importAudio(tr.id)">
+            <Icon name="folder" :size="13" /> {{ t('选择音频') }}
+          </button>
+          <button v-else-if="tr.audio?.path" class="btn" :disabled="projectBusy || tpending" @click="reloadThenPlay">
+            <Icon name="play" :size="13" /> {{ t('从头播放') }}
+          </button>
+          <button v-if="voiceTracks.length" class="btn primary" @click="focusVocalTrack">{{ t('返回卷帘') }}</button>
+          <button v-else class="btn primary" :disabled="projectBusy || store.busy" @click="addTrack('diffsinger')">
+            <Icon name="plus" :size="13" /> {{ t('新建歌声轨') }}
+          </button>
+        </div>
+      </div>
+      <div v-show="!isAudio && (!focusRoll || rollPanel === 'phrases')" class="voice-phrases">
         <PhraseAssistant v-if="!isAudio" />
         <PhraseDeck ref="deck" :visible="tab === 'editor'" :playing="tplaying" :locked="tpending || mixBusy || projectBusy"
           @jump="focusPhrase" @before-play="transport.pause()" @lyrics="fillPhrase" @export="exportMaster" />
@@ -4380,6 +4417,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .voice-menu .sn-tab:hover, .voice-menu .sn-tab[aria-pressed=true] {
   background:var(--brand-soft); color:var(--brand-text);
 }
+.audio-return { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; padding:var(--sp-4); gap:var(--sp-2); }
+.audio-return strong { overflow-wrap:anywhere; }
+.audio-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:var(--sp-2); margin-top:var(--sp-2); }
 .voice-phrases { display:flex; gap:var(--sp-2); align-items:center; flex-shrink:0; min-width:0; }
 .voice-phrases > :last-child { flex:1; min-width:0; }
 .roll-session .edt > :is(.tprops, .choose-voice, .singdlg, .pick) {

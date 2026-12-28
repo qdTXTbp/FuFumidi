@@ -982,6 +982,33 @@ function singerControls(scope, names) {
   return new Function(...Object.keys(scope), js + '\nreturn {' + names.join(',') + '}')(...Object.values(scope));
 }
 
+test('Opening the vocal roll after an audio handoff prioritizes the previous voice without adding a track', () => {
+  const audio = { id: 'speech', kind: 'audio' };
+  const empty = { id: 'voice1', kind: 'voice', notes: [] };
+  const sung = { id: 'voice2', kind: 'voice', notes: [{ pitch: 60 }] };
+  const tr = { value: audio };
+  const store = { tracks: [audio, empty, sung], selectTrack(id) { tr.value = this.tracks.find(x => x.id === id); } };
+  const voiceTracks = { value: [empty, sung] };
+  const focus = lastVocalId => singerControls({ store, tr, voiceTracks, lastVocalId }, ['focusVocalTrack']).focusVocalTrack();
+  focus('');
+  assert.equal(tr.value, sung);
+  focus('voice1');
+  assert.equal(tr.value, sung);
+  tr.value = audio;
+  focus('voice1');
+  assert.equal(tr.value, empty);
+  tr.value = audio;
+  voiceTracks.value = [empty];
+  focus('old-project');
+  assert.equal(tr.value, empty);
+  tr.value = null;
+  voiceTracks.value = [];
+  store.tracks = [audio];
+  focus('');
+  assert.equal(tr.value, audio);
+  assert.equal(store.tracks.length, 1);
+});
+
 test('DiffSinger lyric entry preserves ties, breaths and rests in auto and single-character modes', () => {
   const { tokenizeLyrics } = singerControls({ isDs: { value:true } }, ['CJK_RE','isWordChar','tokenizePlainLyrics','tokenizeLyrics']);
   for(const mode of ['auto','char']){

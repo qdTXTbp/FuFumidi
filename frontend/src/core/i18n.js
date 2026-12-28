@@ -4394,7 +4394,7 @@ export const I18N_MAP = {
   '还没有可导出的音频': 'No audio to export yet',
   '未命名轨': 'Untitled track',
   '删除轨': 'Delete track',
-  '重装并从头播放': 'Reload and play from the start',
+  '从头播放': 'Play from start',
   '未选歌手': 'No singer selected',
   '左侧选一条轨道': 'Pick a track on the left',
   '按该轨的引擎自动分派': 'Dispatched automatically by the track engine',
