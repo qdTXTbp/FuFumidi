@@ -4,7 +4,7 @@ export const LICENSES = {
   "generatedBy": "scripts/gen-licenses.mjs",
   "app": {
     "name": "fufumidi",
-    "version": "7.8.2",
+    "version": "7.8.3",
     "license": "MIT"
   },
   "soundfonts": [

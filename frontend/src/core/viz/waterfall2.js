@@ -1,29 +1,11 @@
-// ============================================================
-// 音符瀑布 v2 —— 重写版（2026-12）
-//
-// 旧瀑布（scene/compile + raster/webgl2 + post/bloom2d）是一套很重的「图元编译器 +
-// GPU 光栅 + 泛光后处理」流水线：3D 键盘、透视坡道、坡道光带、粒子、光柱、残影、
-// 玻璃块…… 观感更像特效演示而不是「读谱」：
-//   · 默认摊开全部 88 键 → 音符被压成细条，音高走向很难读；
-//   · 背景 / 网格 / 键盘 / 光晕互相抢对比度，画面发糊；
-//   · 每帧要走编译器 + 光栅器两条路，参数一多就慢。
-//
-// 这一版只保留「看谱」真正需要的东西（重写，不复用旧 compiler）：
-//   · 音域自适应：默认按曲目实际用到的音高取景（两侧留白），音符宽、落点清楚；
-//     「缩放」滑杆在自适应基础上再放大/缩小（100% = 恰好装下这首歌）；
-//   · 一条清晰的击键线；小节线 + 拍线只做低对比度参考；
-//   · 扁平键盘（白键浅灰 / 黑键深灰），只有被按下的键上色发光；
-//   · 音符是圆角条：轨道色渐变 + 顶部高光 + 落点白边，越接近击键线越亮，
-//     正在发声的再加一层柔光；力度大 → 略亮；
-//   · 背景沿用「主题 / 纯色 / 图片 / 动态壁纸 / 透明」五档（与旧版同一份 bg 参数），
-//     主题档画暗色舞台渐变，不再叠坡道光带。
-//
-// 实时（ViewViz：仪表盘 hero + 瀑布流）与视频导出（ViewConvert）共用本文件 ——
-// 所以预览与成片一定是同一幅画。
-// ============================================================
-import { buildVizBlocks, visibleRange, ensurePm, WHITE_MIDI, whiteIndexOf, pitchGeom, paintVizBgDirect } from '../viz.js';
+// MIDI time drives both live and offline rendering. The optional hand state
+// exists on the live canvas only. The fallback draws the same key layout in 2D.
+import { WHITE_MIDI, whiteIndexOf, paintVizBgDirect } from '../viz.js';
+import { pianoLayout } from './piano.js';
+import { renderInstrument, effectsLayer } from './piano-gl.js';
+import { indexPerformance, performanceFrame } from './waterfall-fx.js';
 import { resolveTheme } from './state/themes.js';
-import { noteColorOf, toHsl, hslHex } from './state/colors.js';
+import { toHsl, hslHex } from './state/colors.js';
 
 const WHITE_TOTAL = WHITE_MIDI.length;
 
@@ -134,7 +116,7 @@ function drawKeyboard(ctx, w, h, hitY, wk0, span, g, look, theme, fx) {
   const keyH = h - hitY;
   if (keyH <= 2) return;
   const pressed = look.pressed;         // Map<midi, color>
-  const keyNames = !!fx.keyNames;
+
   const rrBottom = Math.min(7, g * 0.28);
 
   // —— 键盘底槽：一条深色阴影带，把键盘与坡道分开
@@ -179,8 +161,8 @@ function drawKeyboard(ctx, w, h, hitY, wk0, span, g, look, theme, fx) {
   }
 
   // —— 黑键（叠在白键之上）：骑在相邻白键的接缝上
-  const bw = Math.max(4, Math.round(g * 0.6));
-  const bh = Math.max(14, Math.round(keyH * 0.62));
+  const bw = g * .6;
+  const bh = keyH * .62;
   for (let i = wk0; i < wk0 + span; i++) {
     const midi = WHITE_MIDI[i];
     const black = midi + 1;
@@ -210,6 +192,9 @@ function drawKeyboard(ctx, w, h, hitY, wk0, span, g, look, theme, fx) {
     ctx.restore();
   }
 
+}
+
+function drawKeyLabels(ctx, h, keyH, wk0, span, g, pressed, keyNames) {
   // —— 键名：开启「键名标注」时每个白键都标；否则只在 C 键上标八度（很淡）
   ctx.save();
   ctx.textAlign = 'center';
@@ -238,8 +223,8 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   const c = cacheOf(opts);
   const pedal = opts.layout && opts.layout.pedal === true;
   if (!c.blocks || c.song !== song || c.pedal !== pedal) {
-    const built = song ? buildVizBlocks(song, pedal) : { byPitch: new Map(), centerPitch: 60, total: 0 };
-    c.song = song; c.pedal = pedal; c.blocks = built.byPitch; c.range = rangeOf(built.byPitch);
+    c.blocks = indexPerformance(song, pedal);
+    c.song = song; c.pedal = pedal; c.range = rangeOf(c.blocks);
   }
 
   /* ---------- 时间：秒 + 速度 ---------- */
@@ -255,24 +240,25 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   d += clamp(num(Number(fx.latencyMs), 0) / 1000, -0.2, 0.2);
 
   const scrollSpeed = clamp(num(Number(fx.scrollSpeed), 1) || 1, 0.25, 4);
-  const ppb = 30 * scrollSpeed;                      // px / 四分音符
-  const barBeats = Math.max(0.25, (sig.num * 4) / (sig.beatType || 4));
-  const barPx = ppb * barBeats;
-  const v = ppb * tempo / 60;                        // px / 秒
-  const j = d * v;
-
   /* ---------- 版面：键盘高度 / 击键线 ---------- */
   const ratio = opts.layout && opts.layout.keyboard;
-  const keyH = Number.isInteger(ratio) && ratio >= 10 && ratio <= 25
+  const keyH = fx.keysOn === false ? 0 : Number.isInteger(ratio) && ratio >= 10 && ratio <= 30
     ? Math.round(ratio * h / 100)
-    : clamp(Math.round(h * 0.16), 40, 110);
-  const hitY = h - keyH;
+    : clamp(Math.round(h * 0.22), Math.min(40,h*.25), h*.25);
+  const hitY = Math.max(1, h - keyH);
+  const ppb = hitY / 10 * scrollSpeed;
+  const barBeats = Math.max(0.25, sig.num * 4 / (sig.beatType || sig.den || 4));
+  const barPx = ppb * barBeats;
+  const v = ppb * tempo / 60;
+  const j = song?.tpb && song.secToTick && !song.smpte ? song.secToTick(d) / song.tpb * ppb : d * v;
 
   /* ---------- 音域：默认自适应（100% = 装下这首歌的全部音高） ---------- */
   const zoom = clamp(num(Number(opts.zoom), 1) || 1, 0.35, 3);
   let span, wk0;
   const range = c.range;
-  if (range) {
+  if (fx.fullRange && zoom === 1) {
+    wk0 = 0; span = WHITE_TOTAL;
+  } else if (range && !fx.fullRange) {
     const loWk = whiteIndexOf(range.lo), hiWk = whiteIndexOf(range.hi);
     const fit = Math.max(6, Math.min(WHITE_TOTAL, hiWk - loWk + 1 + 6));
     span = Math.max(6, Math.min(WHITE_TOTAL, Math.round(fit / zoom)));
@@ -286,7 +272,8 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   }
   wk0 = Math.max(0, Math.min(WHITE_TOTAL - span, wk0));
   const g = w / span;
-  const pm = ensurePm();
+  const layout = pianoLayout(w, h, hitY, wk0, span, fx);
+  if (opts.state) opts.state.pianoLayout = keyH ? layout : null;
 
   ctx.save();
   ctx.lineJoin = 'round';
@@ -332,129 +319,34 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
     ctx.restore();
   }
 
-  /* ---------- 音符 ---------- */
-  const noteAlpha = clamp(num(Number(fx.noteAlpha), 1), 0.05, 1);
-  const gloss = fx.gloss !== false;
-  const glowK = clamp(num(Number(fx.glow), 1) || 1, 0.3, 2);
-  const pressed = new Map();
-  let hitGlow = 0;
-  const visSec = v > 0 ? (hitY / v) : 0;
-  const loMidi = WHITE_MIDI[wk0], hiMidi = WHITE_MIDI[Math.min(WHITE_TOTAL - 1, wk0 + span - 1)];
 
-  if (song) {
-    for (const [pitch, arr] of c.blocks) {
-      if (pitch < loMidi - 1 || pitch > hiMidi + 1) continue;       // 视野外的音高直接跳过
-      const rng = visibleRange(arr, d, visSec);
-      if (rng.from >= rng.to) continue;
-      const geo = pitchGeom(pitch, pm, g, wk0);
-      const x = geo.sx + Math.max(1, geo.cw * 0.03);
-      const nw = Math.max(3, geo.cw - Math.max(2, geo.cw * 0.06));
-      for (let k = rng.from; k < rng.to; k++) {
-        const b = arr[k];
-        const yBottom = hitY - (b.start - d) * v;
-        if (yBottom < -2) continue;
-        const yTopRaw = hitY - (b.end - d) * v;
-        const yTop = Math.max(-h, yTopRaw);
-        const yBot = Math.min(hitY, yBottom);
-        const nh = yBot - yTop;
-        if (nh <= 0.4) continue;
-
-        const color = noteColorOf(fx, b);
-        const hl = toHsl(color);
-        const velN = clamp(num(b.vel, 90) / 127, 0, 1);
-        const sounding = b.start <= d && d < b.end;
-        const age = d - b.start;
-        const justHit = age >= 0 && age < 0.18 ? 1 - age / 0.18 : 0;
-        if (justHit > hitGlow) hitGlow = justHit;
-        if (sounding) {
-          if (!pressed.has(pitch)) pressed.set(pitch, color);
-        }
-
-        // 纵深淡出：越靠屏顶越淡（与顶部压暗配合，不会有硬边）
-        const dist = clamp((hitY - yBot) / Math.max(1, hitY), 0, 1);
-        const alpha = noteAlpha * (0.62 + 0.38 * (1 - dist));
-        const rad = clamp(theme.note && theme.note.radius ? theme.note.radius : 6, 2, Math.min(nw / 2, 10));
-
-        ctx.save();
-        ctx.globalAlpha = alpha;
-
-        // 正在发声 + 贴近击键线的音符：柔光（发光用 shadowBlur，数量少）
-        if (sounding && gloss) {
-          ctx.save();
-          ctx.shadowColor = withAlpha(color, 0.85);
-          ctx.shadowBlur = Math.round((12 + 16 * velN) * glowK * (1 - dist * 0.6));
-          ctx.fillStyle = withAlpha(color, 0.9);
-          ctx.beginPath();
-          rr(ctx, x, yTop + Math.max(0, 1 - nh), nw, Math.max(1, nh - 1), rad);
-          ctx.fill();
-          ctx.restore();
-        }
-
-        // 本体：竖向渐变（上亮下深）+ 顶部高光 + 底部落点白边
-        const grd = ctx.createLinearGradient(0, yTop, 0, yBot);
-        grd.addColorStop(0, hslHex(hl.h, hl.s, Math.min(88, hl.l + 12)));
-        grd.addColorStop(0.55, hslHex(hl.h, hl.s, hl.l));
-        grd.addColorStop(1, hslHex(hl.h, hl.s, Math.max(24, hl.l - 10)));
-        ctx.fillStyle = grd;
-        ctx.beginPath();
-        rr(ctx, x, yTop, nw, nh, rad);
-        ctx.fill();
-
-        // 内高光：顶部一条亮带 + 左缘高光（玻璃感）
-        if (gloss && nh > 6) {
-          const hg = ctx.createLinearGradient(0, yTop, 0, yTop + Math.min(nh, 18));
-          hg.addColorStop(0, 'rgba(255,255,255,0.36)');
-          hg.addColorStop(1, 'rgba(255,255,255,0)');
-          ctx.fillStyle = hg;
-          ctx.beginPath();
-          rr(ctx, x, yTop, nw, Math.min(nh, 18), rad);
-          ctx.fill();
-          ctx.fillStyle = 'rgba(255,255,255,0.16)';
-          ctx.fillRect(x + 1.5, yTop + rad * 0.6, Math.max(1, nw * 0.12), Math.max(0, nh - rad * 1.2));
-        }
-
-        // 描边：细亮边（让相邻同色音符分得开）
-        ctx.strokeStyle = withAlpha('#ffffff', 0.20 + 0.25 * velN * (0.4 + 0.6 * (1 - dist)));
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        rr(ctx, x + 0.5, yTop + 0.5, nw - 1, Math.max(0.5, nh - 1), Math.max(1, rad - 0.5));
-        ctx.stroke();
-
-        // 落点白边：音符即将/刚刚抵达击键线时最亮
-        const near = clamp(1 - (hitY - yBot) / Math.max(24, hitY * 0.14), 0, 1);
-        if (gloss && near > 0.01 && yBottom > hitY - 1) {
-          ctx.fillStyle = 'rgba(255,255,255,' + (0.30 + 0.55 * near * (0.5 + 0.5 * velN)).toFixed(3) + ')';
-          ctx.fillRect(x + 1, yBot - 2.2, nw - 2, 2.2);
-        }
-        ctx.restore();
-      }
-    }
+  const layer = keyH && fx.keys3d ? effectsLayer(ctx,layout,opts.tier??2) : null;
+  let use3D=false;
+  const keys = performanceFrame(layer || ctx, layout, c.blocks, song, tick, d, v, fx, opts);
+  if (keyH) {
+    use3D = renderInstrument(ctx, layout, keys, fx, theme, opts.tier ?? 2, layer);
+    if (layer && !use3D) ctx.drawImage(layer.canvas,0,0,w,h);
+    if (opts.state) opts.state.keyboardRenderer = use3D ? '3d' : '2d';
+    const pressed = new Map();
+    for (const [midi, k] of keys) if (k.light > .05) pressed.set(midi, k.color);
+    if (!use3D) drawKeyboard(ctx, w, h, hitY, wk0, span, g, { pressed }, theme, fx);
+    if (!use3D || fx.keyNames) drawKeyLabels(ctx, h, keyH, wk0, span, g, pressed, fx.keyNames);
   }
-
-  /* ---------- 击键光带 + 击键线 ---------- */
-  // 最近的击键（0~0.18s）→ 击键线上方一段柔光；正在响的键越多，底光越亮
-  const pressN = pressed.size;
-  const bandH = Math.max(18, Math.min(64, hitY * 0.12));
-  const bandA = (fx.hitLine !== false ? 1 : 0) * Math.min(1, 0.16 + hitGlow * 0.5 + pressN * 0.08);
-  if (bandA > 0.01 && hitY > 12) {
-    ctx.save();
-    const bg = ctx.createLinearGradient(0, hitY - bandH, 0, hitY);
-    bg.addColorStop(0, 'rgba(160,200,255,0)');
-    bg.addColorStop(0.7, 'rgba(170,210,255,' + (0.10 * bandA).toFixed(3) + ')');
-    bg.addColorStop(1, 'rgba(210,232,255,' + (0.30 * bandA).toFixed(3) + ')');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, hitY - bandH, w, bandH);
-    ctx.restore();
+  if (!use3D && fx.hitLine !== false) {
+    const r = Math.min(13, Math.max(3, hitY * .018)) * (.55 + .45 * (fx.glow ?? 1));
+    const beam = ctx.createLinearGradient(0, hitY-r, 0, hitY+r);
+    beam.addColorStop(0, 'rgba(33,64,232,0)');
+    beam.addColorStop(.37, 'rgba(52,97,255,.64)');
+    beam.addColorStop(.47, '#9ac9ff');
+    beam.addColorStop(.5, '#fff');
+    beam.addColorStop(.55, '#d0e2ff');
+    beam.addColorStop(.67, 'rgba(61,91,255,.38)');
+    beam.addColorStop(1, 'rgba(31,52,172,0)');
+    ctx.fillStyle = beam;
+    ctx.fillRect(0, hitY-r, w, 2*r);
+    ctx.fillStyle = '#f7fcff';
+    ctx.fillRect(0, hitY-.85, w, Math.max(1, r*.14));
   }
-  // 击键线本体：一条细亮线（无键盘时也画出这条线，作为"现在"的参照）
-  ctx.save();
-  ctx.fillStyle = 'rgba(255,255,255,' + (0.28 + 0.42 * Math.min(1, hitGlow + pressN * 0.1)).toFixed(3) + ')';
-  ctx.fillRect(0, hitY - 1, w, 2);
-  ctx.restore();
-
-  /* ---------- 键盘 ---------- */
-  const keysOn = fx.keysOn !== false;
-  if (keysOn) drawKeyboard(ctx, w, h, hitY, wk0, span, g, { pressed }, theme, fx);
 
   /* ---------- 歌词字幕（导出用；实时传空串） ---------- */
   if (opts.showLyrics && opts.lyricAt) {

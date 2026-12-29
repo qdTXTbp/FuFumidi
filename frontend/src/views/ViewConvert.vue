@@ -54,6 +54,7 @@ const toast = (m, t) => app.toast(m, t);
 import { clamp } from '../core/util.js';
 import { squirclePath } from '../core/canvas_shape.js';
 // ★ paintVizBg：与「可视化」页**同一个**背景绘制函数（主题/纯色/图片/透明）
+import WaterfallControls from '../components/WaterfallControls.vue';
 import { drawWaterfall2 } from '../core/viz/waterfall2.js';
 import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, buildActiveIndex, visualSong, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
 import { renderAudioBuffer, mixInto } from '../core/midi_offline.js';
@@ -505,6 +506,7 @@ async function initVizBg() {
 }
 
 /** 动态壁纸：与「可视化」页**共用同一份设置** —— 这里挑的壁纸就是导出的背景（同一绘制函数） */
+import { videoClockFor, drainVideoQueue } from '../core/viz/video-clock.js';
 import { videoFrameSize, videoSceneHeight } from '../core/viz/video-frame.js';
 const videoPixels = computed(() => videoFrameSize(VE.res,VE.template));
 const vePreviewEl = ref(null);
@@ -648,7 +650,7 @@ watch(stoneScene, () => {
   disposeVideoReplica();
   nextTick(drawVideoPreview);
 });
-watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, VE.visual, VE.showProgress, vizBg.layout, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.watermark, VE.watermarkOpacity, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
+watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, bg.fx, vizBg.themeName, VE.visual, VE.showProgress, vizBg.layout, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.watermark, VE.watermarkOpacity, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
 // 曲目是异步切换的：挂载时可能还没选曲，选曲后必须重绘，否则画布永远停在默认 300×150。
 watch(selection,()=>{done.value=false;arrangeExport.value=false;VE.durMode='full';});
 watch(()=>creation.opened,open=>{if(open)stopVideoPreview();});
@@ -826,7 +828,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
     st.noteIndex = buildActiveIndex(s, st.pedal);
   }
   const activeNotes = activeNotesAt(s, tick, {
-    index: st.noteIndex,
+    index: st.noteIndex, pitchedOnly:true,
     mute: (s.tracks || []).filter((tr) => tr.muted).map((tr) => tr.index),
     solo: VE.track === 'melody' ? (vf.melodyTrack != null ? vf.melodyTrack : -1) : -1,
   });
@@ -843,6 +845,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
   const prefs = drawVideoFrame._prefs;
   const opts = {
     state: st,
+    tier: ({low:0,medium:1,high:2})[snapshot?.fx?.exportTier ?? bg.fx.exportTier] ?? 2,
     layout: frameLayout,
     // ★ ⑤ 与实时统一：读「可视化」页持久化的同一份偏好（原来写死 zoom:1 / colorScheme:0，
     //   用户在瀑布流里调的缩放与配色，导出的成片一概不认）
@@ -851,8 +854,8 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
     // 背景已经在上面铺满整帧了，瀑布只画音符（'keep' = 不动背景），
     // 否则它会在自己那块区域再清一次/再铺一次，仪表盘的下半块就跟上半块断层。
     bg: { mode: 'keep' },
-    showLyrics: !!VE.showLyrics,
-    lyricAt: vf.lyricAt || '',
+    showLyrics: false, // The compositor draws the subtitle once.
+    lyricAt: '',
     activeNotes,
     energy: st.energy,
     // ★ 视效开关也走同一份设置：以前只有背景同源，开关若只在实时视图生效，
@@ -1030,7 +1033,7 @@ async function renderVideo() {
     const startSec = 0;
     // 1) 离线渲染音频：按导出范围切片（[startSec, startSec+sec] 归一化），
     //    与视频长度严格一致，避免整曲渲染后截断导致音乐「被切断/变快」
-    const buf = await renderAudioBuffer(s, { video: true, rate: 44100, scale: 1, mode: preset.value, startSec, endSec: startSec + sec, checkCancelled, onProgress: (p) => { VE.veProgress = Math.min(10, Math.round(p * 10)); } });
+    const buf = await renderAudioBuffer(s, { video: true, tail: 0, rate: 44100, scale: 1, mode: preset.value, startSec, endSec: startSec + sec, checkCancelled, onProgress: (p) => { VE.veProgress = Math.min(10, Math.round(p * 10)); } });
     checkCancelled();
     VE.veProgress = 10;
     const wavBytes = await videoWav(buf, (p) => {
@@ -1054,7 +1057,8 @@ async function renderVideo() {
     cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d');
     const melodyTrack = s.tracks.findIndex((tr) => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
-    const totalFrames = Math.max(1, Math.round(sec * fps));
+    const clock = videoClockFor(buf, fps);
+    const totalFrames = clock.frames;
     const ds = H / VIZ_REF_H;
     drawVideoFrame._bgScale = ds / VIZ_REF_DPR;   // 背景模糊随分辨率等比（见 drawVideoFrame）
     // 每次导出都从干净的帧间状态起笔（粒子 / 能量包络 / 上次绘制时刻）。
@@ -1076,8 +1080,8 @@ async function renderVideo() {
      *  一屏塞 36 秒音乐、音符变成细丝 —— 与实时画面完全不是一幅画。
      *  这里固定逻辑高度 = VIZ_REF_H，用 ctx.scale 映射到物理像素。 */
     const drawOne = (el) => {
-      const tSec = Math.min(el, Math.max(0, sec - 1 / (fps * 2)));
-      const tick = s.secToTick(Math.min(startSec + tSec, Math.max(0.001, s.totalSec - 0.001)));
+      const tSec = Math.min(el, (buf.length-1)/buf.sampleRate);
+      const tick = s.secToTick(Math.min(startSec + tSec, s.totalSec));
       const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: (el / sec), remaining: sec - el };
       ctx.save();
       ctx.scale(ds, ds);
@@ -1112,17 +1116,12 @@ async function renderVideo() {
       const t0 = performance.now();
       for (let i = 0; i < totalFrames; i++) {
         if (VE.veCancel || encErr) break;
-        drawOne(i / fps);
-        const frame = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+        drawOne(clock.at(i));
+        const frame = new VideoFrame(cv, clock.frame(i));
         try { enc.encode(frame, { keyFrame: i % KEY_EVERY === 0 }); }
         finally { frame.close(); }
         // 背压：编码队列积压时等 dequeue，避免长片把编码器内部队列顶爆
-        const queuedAt = performance.now();
-        while (enc.encodeQueueSize > 8 && !encErr) {
-          checkCancelled();
-          if (performance.now() - queuedAt > 15000) throw new Error('video-encoder-timeout');
-          await waitEncoder(enc, 300);
-        }
+        await drainVideoQueue(enc, waitEncoder, () => { checkCancelled(); if (encErr) throw encErr; });
         await flushOut(false);
         if ((i & 15) === 0) {
           const done = (i + 1) / totalFrames;
@@ -1144,8 +1143,8 @@ async function renderVideo() {
       VE.veProgress = 97;
       VE.veStage = t('封装为 MP4…');
       // ★ 编码产物是 Annex B 裸 H.264，主进程用 -c:v copy 直接封装 —— 不再跑 libx264 重编码
-      // duration = 帧数 / 帧率：主进程用它 -t 收尾（不能用 -shortest，见 main/video.js）
-      const r = await bridge.videoExportEnd({ id: streamId, fps, duration: totalFrames / fps, audio: wavBytes, name: s.name });
+      // 按采样长度截取，不把不足一帧的尾音扩展到下一帧边界。
+      const r = await bridge.videoExportEnd({ id: streamId, fps, duration: clock.seconds, audio: wavBytes, name: s.name });
       streamId = null;
       if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
       else if (r?.canceled) { VE.veStage = t('已取消'); return; }
@@ -1512,6 +1511,7 @@ async function renderVideo() {
         <small v-if="bg.mode === 'transparent' && ['dash','waterfall'].includes(VE.visual)" class="muted">{{ t('MP4 不支持透明背景，预览和导出使用深蓝底色。') }}</small>
         <small v-if="videoSong !== song" class="muted">{{ t('视频与音频将跳过静音音符和未参与播放的轨道。') }}</small>
         <label><input type="checkbox" v-model="VE.showProgress" /> {{ t('进度条') }}</label>
+        <WaterfallControls v-if="['dash','waterfall'].includes(VE.visual)" compact />
         <VizLayoutControls v-if="['dash','waterfall'].includes(VE.visual)" :dashboard="VE.visual === 'dash'" :disabled="VE.veBusy" />
         <label><input type="checkbox" v-model="VE.showTimecode" /> {{ t('时间码') }}</label>
         <label><input type="checkbox" v-model="VE.showLyrics" /> {{ t('歌词字幕') }}</label>

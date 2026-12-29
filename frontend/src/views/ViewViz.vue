@@ -1,5 +1,9 @@
 <script setup>
+import WaterfallControls from '../components/WaterfallControls.vue';
+import { autoQuality, pianoInput } from '../core/viz/piano.js';
+import { pianoMonitor } from '../core/viz/piano-audio.js';
 import VizLayoutControls from '../components/VizLayoutControls.vue';
+import { lightPaper, liveRow, paintFrequency, paintWave, paintHarmony } from '../core/viz/meters.js';
 import { panelIds } from '../core/viz/dashboard.js';
 import { visualCredit } from '../core/viz/credits.js';
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
@@ -16,7 +20,7 @@ import Icon from '../components/Icon.vue';
 // ★ 音符瀑布重写版（2026-12）：core/viz/waterfall2.js —— 与视频导出用同一个函数，
 //   预览与成片是同一幅画。旧的重型管线（scene/compile + webgl2 + bloom）不再参与实时绘制。
 import { drawWaterfall2 } from '../core/viz/waterfall2.js';
-import { rmsFromBytes, smoothEnergyDt, FX_DEFAULTS, visualSong } from '../core/viz.js';
+import { rmsFromBytes, smoothEnergyDt, FX_DEFAULTS, visualSong, buildActiveIndex, activeNotesAt } from '../core/viz.js';
 // 配色：取色方式 / 预设 / 参数范围都来自 state/colors.js（与渲染层同一份，不在 UI 里另写一遍）
 import { COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from '../core/viz/state/colors.js';
 import { t } from '../core/i18n.js';
@@ -216,10 +220,32 @@ let raf = null;
 //   声明成 null 会在 onMounted 里抛 TypeError，而 `raf = requestAnimationFrame(tick)`
 //   就在它后面 —— 循环永远不启动，仪表盘与瀑布流**一起**全白（用户实测就是这个）。
 let cvs = { roll: null, spec: null, scope: null, chord: null };
-let spec = [];
-watch([currentSong, mode, () => vizBg.layout.spectrum], () => { spec = []; });
+let spec = [], specFrame = -1, scopeSamples = new Float32Array(0);
+const harmonyIndex = computed(()=>performanceSong.value ? buildActiveIndex(performanceSong.value,vizBg.layout.pedal) : []);
+watch([currentSong, mode, () => vizBg.layout.spectrum], () => { spec = []; specFrame = -1; });
 // 帧间状态交给 core/viz.js 自己按需补齐字段（块、粒子、能量包络都在里面）
 let rollState = {};
+const quality = autoQuality();
+const realTier = ref(2);
+const flatFallback = ref(false);
+const monitor = pianoMonitor(ensureAudio, () => bg.fx);
+function activeLayout() {
+  return !audioOnly.value && !isReplica.value && bg.fx.keysOn ? rollState.pianoLayout : null;
+}
+const keyboard = pianoInput(activeLayout, monitor.attack, handle => handle.stop());
+function leavePiano() {
+  keyboard.reset();
+  rollState.pianoLayout = null;
+  monitor.close();
+}
+function visibilityChanged() { if (document.hidden) keyboard.reset(); }
+function keyCursor(event) {
+  keyboard.move(event);
+  const layout = activeLayout();
+  const r = event.currentTarget.getBoundingClientRect();
+  event.currentTarget.style.cursor = layout && (event.clientY - r.top) * layout.height >= layout.top * r.height ? 'pointer' : '';
+}
+watch([currentSong, mode, () => bg.fx.keysOn, () => bg.fx.fullRange, wfZoom], leavePiano);
 let tdBuf = null, freqBuf = null;
 function frequencies(analyser) {
   if (freqBuf?.length !== analyser.frequencyBinCount) freqBuf = new Uint8Array(analyser.frequencyBinCount);
@@ -248,70 +274,40 @@ function clearCanvas(cv) {
   return { ctx, w, h };
 }
 
-function drawSpectrum(cv, syn) {
-  const { ctx: ctx2d, w, h } = clearCanvas(cv);
-  const a = syn.analyser;
-  const freq = frequencies(a);
-  const bars = 72, binPer = a.frequencyBinCount / bars, bw = w / bars;
-  const rowH = Math.max(2, Math.round(h / 44));
-  const maxRows = Math.max(1, Math.floor(h / rowH));
-  if (spec.length > maxRows) spec.length = maxRows;
-  const row = spec.length === maxRows ? spec.pop() : new Uint8Array(bars);
-  for (let i = 0; i < bars; i++) {
-    let v = 0;
-    for (let k = Math.floor(i * binPer); k < Math.floor((i + 1) * binPer); k++) if (freq[k] > v) v = freq[k];
-    row[i] = v;
+function drawPanelHint(ctx,w,h,text) {
+  if(rollState.energy>.02 || h<62) return;
+  ctx.save();
+  ctx.font='12px "Microsoft YaHei","Segoe UI",sans-serif';
+  ctx.fillStyle=cssVar('--stone','#8395ad');
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+  ctx.fillText(text,w/2,h*.22,w-20);
+  ctx.restore();
+}
+function drawSpectrum(cv, analyser, seconds, light) {
+  const {ctx:ctx2d,w,h}=clearCanvas(cv);
+  const frame = Math.floor(seconds*24);
+  if(frame<specFrame || frame>specFrame+5) spec=[];
+  if(analyser && (frame!==specFrame || !spec.length)){
+    if (spec.length) for(let skip=specFrame+1;skip<frame;skip++)spec.unshift(null);
+    spec.unshift(liveRow(analyser,frequencies(analyser)));
+    if(spec.length>48)spec.length=48;
+    specFrame=frame;
   }
-  spec.unshift(row);
-  for (let r = 0; r < spec.length; r++) {
-    const rr = spec[r];
-    const y = r * rowH;
-    const fade = 1 - (r / spec.length) * 0.55;
-    for (let i = 0; i < bars; i++) {
-      const v = rr[i] / 255;
-      if (v < 0.05) continue;
-      const hue = 210 + 40 * (i / bars);
-      ctx2d.fillStyle = `hsla(${hue},85%,50%,${(0.2 + v * 0.8) * fade})`;
-      ctx2d.fillRect(i * bw, y, bw, rowH);
-    }
-  }
-  ctx2d.fillStyle = cssVar('--stone', 'rgba(10,10,10,0.4)'); ctx2d.font = '10px "FuFumidi Mochi", monospace'; ctx2d.textAlign = 'right';
-  ctx2d.fillText('20k', w - 6, h - 6); ctx2d.fillText('40', w - 6, h - 6 - Math.min(40, h / 3));
-  // 没播放时 analyser 仍有数据（静音），画出来只剩空白 —— 和和弦面板一样给一句占位提示。
+  paintFrequency(ctx2d,w,h,spec,Math.min(18000,(analyser?.context.sampleRate||48000)/2),light);
   if (!app.playing) drawPanelHint(ctx2d, w, h, t('播放时显示频谱'));
 }
 
-function drawScope(cv, td) {
-  const { ctx: ctx2d, w, h } = clearCanvas(cv);
-  ctx2d.strokeStyle = cssVar('--accent-sapphire', 'rgba(20,86,240,0.9)'); ctx2d.lineWidth = 1.6; ctx2d.beginPath();
-  for (let i = 0; i < td.length; i++) {
-    const x = i / td.length * w, y = h / 2 + (td[i] - 128) / 128 * (h / 2 - 6);
-    i ? ctx2d.lineTo(x, y) : ctx2d.moveTo(x, y);
+function drawScope(cv, analyser, light) {
+  const {ctx:ctx2d,w,h}=clearCanvas(cv);
+  if(analyser) {
+    if(scopeSamples.length!==analyser.fftSize)scopeSamples=new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(scopeSamples);
   }
-  ctx2d.stroke();
-  ctx2d.strokeStyle = cssVar('--hairline', 'rgba(10,10,10,0.08)');
-  ctx2d.beginPath(); ctx2d.moveTo(0, h / 2); ctx2d.lineTo(w, h / 2); ctx2d.stroke();
+  paintWave(ctx2d,w,h,analyser?[scopeSamples]:[],analyser?.context.sampleRate,light);
   if (!app.playing) drawPanelHint(ctx2d, w, h, t('播放时显示波形'));
 }
 
-/** 仪表盘小面板的 idle 占位字（居中，不改变调用方的画笔状态）。 */
-function drawPanelHint(ctx, w, h, text) {
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = '12px "Microsoft YaHei", "Segoe UI", sans-serif';
-  // 给文字垫一块底色：示波器会横穿一条中线，直接写会压在线上。
-  const tw = Math.min(w - 24, ctx.measureText(text).width + 18);
-  ctx.fillStyle = cssVar('--canvas', '#ffffff');
-  ctx.fillRect(w / 2 - tw / 2, h / 2 - 11, tw, 22);
-  ctx.fillStyle = cssVar('--stone', 'rgba(10,10,10,.55)');
-  ctx.fillText(text, w / 2, h / 2, Math.max(1, w - 24));
-  ctx.restore();
-}
-
-/* 没有音频引擎（syn 还没建起来 / AudioContext 被挂起）时的占位画面。
-   ★ 为什么不干脆什么都不画：那看起来就是「功能坏了」（用户截图里四个白框）。
-   这里画上「播放时显示…」，既说明组件是活的，也告诉用户它需要播放才有数据。 */
 function drawIdle(cv, text) {
   const { ctx, w, h } = clearCanvas(cv);
   ctx.fillStyle = cssVar('--canvas', '#ffffff');
@@ -364,54 +360,17 @@ function drawAudioScene(cv, analyser) {
   }
 }
 
-function drawChord(cv, acts) {
-  const { ctx: ctx2d, w, h } = clearCanvas(cv);
-  const pcs = [...new Set(acts.map(x => ((x.midi % 12) + 12) % 12))].sort((a, b) => a - b);
-  const KEY_NAME = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  let chord = null;
-  if (pcs.length >= 3) {
-    let best = null;
-    for (let r = 0; r < 12; r++) {
-      for (const [mi, set] of [[0, [0, 4, 7]], [1, [0, 3, 7]]]) {
-        let sc = 0;
-        for (const d of set) if (pcs.includes((r + d) % 12)) sc++;
-        if (!best || sc > best.sc) best = { r, mi, sc };
-      }
-    }
-    if (best && best.sc >= 3) chord = { name: KEY_NAME[best.r] + (best.mi ? 'm' : ''), pcs };
-  }
-  const bgc = cssVar('--canvas', '#ffffff');
-  const stone = cssVar('--stone', 'rgba(10,10,10,.55)');
-  const slate = cssVar('--slate', 'rgba(10,10,10,.75)');
-  ctx2d.fillStyle = bgc; ctx2d.fillRect(0, 0, w, h);
-  ctx2d.textAlign = 'center'; ctx2d.textBaseline = 'middle';
-  if (chord) {
-    ctx2d.fillStyle = cssVar('--data-1', '#ff5530');
-    ctx2d.font = '700 ' + Math.max(18, Math.round(h * 0.3)) + 'px "Segoe UI", "Microsoft YaHei", sans-serif';
-    ctx2d.fillText(chord.name, w / 2, h * 0.34);
-    ctx2d.fillStyle = stone;
-    ctx2d.font = '10px Consolas, "Microsoft YaHei", sans-serif';
-    ctx2d.fillText(chord.pcs.map(p => KEY_NAME[p]).join(' · '), w / 2, h * 0.62);
-    ctx2d.fillStyle = stone;
-    ctx2d.font = '10px "Microsoft YaHei", sans-serif';
-    ctx2d.fillText(t('播放中'), w / 2, h * 0.8);
-  } else if (pcs.length) {
-    ctx2d.fillStyle = slate;
-    ctx2d.font = '600 ' + Math.max(14, Math.round(h * 0.16)) + 'px "Segoe UI", "Microsoft YaHei", sans-serif';
-    ctx2d.fillText(pcs.map(p => KEY_NAME[p]).join(' · '), w / 2, h * 0.4);
-    ctx2d.fillStyle = stone;
-    ctx2d.font = '10px "Microsoft YaHei", sans-serif';
-    ctx2d.fillText(t('未形成完整三和弦'), w / 2, h * 0.68);
-  } else {
-    ctx2d.fillStyle = stone;
-    ctx2d.font = '12px "Microsoft YaHei", sans-serif';
-    ctx2d.fillText(t('播放时显示实时和弦'), w / 2, h * 0.45);
-  }
+function drawChord(cv, song, tick, hand, light) {
+  const {ctx,w,h}=clearCanvas(cv);
+  const notes=song?activeNotesAt(song,tick,{index:harmonyIndex.value,pitchedOnly:true}):[];
+  for(const g of hand.gestures)if(g.end===Infinity)notes.push({midi:g.pitch,vel:g.vel});
+  paintHarmony(ctx,w,h,notes,light);
 }
 
 function drawRoll(ctx2d, c, u, activeNotes, song, tick) {
   drawWaterfall2(ctx2d, c, u, song, tick, {
     state: rollState,
+    tier: realTier.value, hand: keyboard.snapshot(),
     zoom: wfZoom.value,
     layout: vizBg.layout,
     showLyrics: true,
@@ -424,6 +383,7 @@ function drawRoll(ctx2d, c, u, activeNotes, song, tick) {
     // 背景只作用于音符瀑布（频谱/示波器/和弦仍是主题底）
     bg: vizBg.drawOpts(),
   });
+  flatFallback.value = bg.fx.keysOn && bg.fx.keys3d && rollState.keyboardRenderer === '2d';
 }
 
 /* ---------------- 源码包 A/B：独立内置引擎 ----------------
@@ -556,6 +516,8 @@ function tick(ts) {
   const now = ts || performance.now();
   if (now - lastPaint < MIN_FRAME_MS) return;
   const dt = lastPaint ? Math.min(.15, (now - lastPaint) / 1000) : 1 / 60;
+  const sampling=app.playing && !document.hidden && !audioOnly.value && !isReplica.value;
+  realTier.value = quality(now, sampling && lastPaint ? now-lastPaint : 0, bg.fx.performanceTier);
   lastPaint = now;
   const syn = getSynth();
   const song = performanceSong.value;
@@ -588,15 +550,18 @@ function tick(ts) {
     }
     return;
   }
-  const acts = syn?.activeNow?.() || [];
+  const playTick=player?.currentTick()??0;
   if (!isWaterfall.value) {
-    if (cvs.spec?.clientWidth) analyser ? drawSpectrum(cvs.spec, syn) : drawIdle(cvs.spec, t('播放时显示频谱'));
-    if (cvs.scope?.clientWidth) analyser ? drawScope(cvs.scope, tdBuf) : drawIdle(cvs.scope, t('播放时显示波形'));
-    if (cvs.chord?.clientWidth) drawChord(cvs.chord, acts);
+    const light=lightPaper(cssVar('--canvas','#101826'));
+    const hand=keyboard.snapshot();
+    const seconds=app.playing&&song?song.baseSec(playTick):(syn?.ctx.currentTime??0);
+    if(cvs.spec?.clientWidth)drawSpectrum(cvs.spec,analyser,seconds,light);
+    if(cvs.scope?.clientWidth)drawScope(cvs.scope,analyser,light);
+    if(cvs.chord?.clientWidth)drawChord(cvs.chord,song,playTick,hand,light);
   }
-  if (cvs.roll?.clientWidth && song) {
+  if (cvs.roll?.clientWidth && (song || mode.value === 'waterfall' || mode.value==='dash')) {
     const { ctx, w, h } = clearCanvas(cvs.roll);
-    drawRoll(ctx, w, h, acts, song, player?.currentTick() ?? 0);
+    drawRoll(ctx,w,h,[],song,playTick);
   }
 }
 
@@ -737,6 +702,8 @@ onMounted(() => {
   window.addEventListener('keydown', onKey);
   window.addEventListener('mousemove', onPointerMove);
   window.addEventListener('resize', onWindowResize);
+  window.addEventListener('blur', keyboard.reset);
+  document.addEventListener('visibilitychange', visibilityChanged);
   raf = requestAnimationFrame(tick);
 });
 // KeepAlive 保活期间停掉循环：频谱/瀑布每帧都要算 FFT 与大量绘制，
@@ -750,6 +717,8 @@ onActivated(() => {
   scheduleWarmStages();
 });
 onDeactivated(() => {
+  spec=[];specFrame=-1;lastPaint=0;
+  leavePiano();
   foreground = false;
   if (fxDrag) onPanelUp();
   if (raf) cancelAnimationFrame(raf);
@@ -760,6 +729,7 @@ onDeactivated(() => {
   vizBg.setWallActive(false);
 });
 onBeforeUnmount(() => {
+  leavePiano();
   foreground = false;
   onPanelUp();   // 摘掉可能还挂着的拖拽监听
   if (raf) cancelAnimationFrame(raf);
@@ -772,6 +742,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('mousemove', onPointerMove);
   window.removeEventListener('resize', onWindowResize);
+  window.removeEventListener('blur', keyboard.reset);
+  document.removeEventListener('visibilitychange', visibilityChanged);
   setImmersive(false);
   vizBg.setWallActive(false);
   spec = [];
@@ -783,7 +755,7 @@ onBeforeUnmount(() => {
     <div class="viz-col">
       <div class="viz-hero card">
         <div class="vc-head" :class="{ 'hud-hidden': immersive && !hudOn }">
-          <span class="dot" style="background:var(--brand-coral)"></span><b>{{ audioOnly ? t('音频可视化') : t(vizTitle) }}</b>
+          <template v-if="audioOnly || mode!=='dash'"><span class="dot" style="background:var(--brand-coral)"></span><b>{{ audioOnly ? t('音频可视化') : t(vizTitle) }}</b></template>
           <span v-if="audioOnly" class="muted small" data-guide="viz-audio">{{ t('实时频谱与波形') }}</span>
           <template v-else>
           <button class="chip-btn" :class="{ 'active': mode === 'dash' }" data-guide="viz-modes" @click="mode = 'dash'">{{ t('仪表盘') }}</button>
@@ -809,7 +781,7 @@ onBeforeUnmount(() => {
             <span class="vc-zoom">{{ Math.round(wfZoom * 100) }}%</span>
             <button class="chip-btn" @click="wfZoom = Math.min(3, +(wfZoom + 0.1).toFixed(2))">+</button>
           </template>
-          <button class="chip-btn" :disabled="!currentSong" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
+          <button class="chip-btn" :disabled="!currentSong && isReplica" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
             <Icon name="expand" :size="13" />{{ t('沉浸模式') }}
           </button>
           <span class="muted small" style="margin-left:10px">{{ audioOnly ? t('转录为 MIDI 后可切换音符视图') : vizCredit }}</span>
@@ -863,6 +835,7 @@ onBeforeUnmount(() => {
                 <button class="chip-btn" :title="t('关闭')" @pointerdown.stop @click="fxPanel = false">✕</button>
               </div>
               <div class="fx-panel-body">
+          <WaterfallControls v-if="!audioOnly && !isReplica" :tier="realTier" :fallback="flatFallback" />
           <div class="viz-bg-bar">
             <span class="muted small">{{ t('视效主题') }}</span>
             <!-- 内置主题 = 视觉主题（舞台/键面/音符材质/后处理整包换）；用户主题带 user 标记 -->
@@ -881,7 +854,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="viz-bg-bar">
             <span class="muted small">{{ t('视效参数') }}</span>
-            <template v-for="p in vizBg.FX_PARAMS" :key="p.k">
+            <template v-for="p in vizBg.FX_PARAMS.filter(row => !['partScale','bloom','persp'].includes(row.k))" :key="p.k">
               <span class="muted small" :title="fxParamLocked(p) ? t('这项只在「3D 键盘」开启时生效') : ''">{{ t(p.label) }}</span>
               <NumSlider :model-value="fxNum(p.k)" @update:model-value="v2 => vizBg.setFxAny(p.k, +v2)"
                          :min="p.min" :max="p.max" :step="p.step" range-style="width:74px" :input-width="54" no-input
@@ -901,11 +874,11 @@ onBeforeUnmount(() => {
             <button v-for="cp in COLOR_PRESETS" :key="cp.k" class="chip-btn"
                     :class="{ active: colorPreset === cp.k }"
                     :title="t('填一组色相参数，填完还能继续拖滑块')" @click="applyColorPreset(cp)">{{ t(cp.label) }}</button>
-            <template v-if="colorMode === 'hand'">
-              <span class="muted small" style="margin-left:6px">{{ t('左手') }}</span>
+            <template v-if="colorMode === 'hand' || colorMode === 'duet'">
+              <span class="muted small" style="margin-left:6px">{{ t(colorMode === 'duet' ? '第一色' : '左手') }}</span>
               <input type="color" class="viz-color" :value="fxColor('handL')" :aria-label="t('左手颜色')"
                      @input="vizBg.setFxAny('handL', $event.target.value)">
-              <span class="muted small">{{ t('右手') }}</span>
+              <span class="muted small">{{ t(colorMode === 'duet' ? '第二色' : '右手') }}</span>
               <input type="color" class="viz-color" :value="fxColor('handR')" :aria-label="t('右手颜色')"
                      @input="vizBg.setFxAny('handR', $event.target.value)">
             </template>
@@ -936,8 +909,10 @@ onBeforeUnmount(() => {
           <!-- ★ 画布自己有一层 CSS 底色（.vc-body canvas 的 background）—— 透明档只 clearRect
                是没用的，元素底色照样透不出来。所以透明档必须把画布元素的底色也去掉，
                并由容器铺 --canvas（否则透出的是卡片那层半透明白，和沉浸态不一致）。 -->
-          <canvas id="vizRoll" :class="{ 'cv-transparent': bg.mode === 'transparent' || bg.mode === 'we' }"></canvas>
-          <div v-if="!currentSong" class="viz-empty" role="status">
+          <canvas id="vizRoll" style="touch-action:none"
+                  @pointerdown="keyboard.down" @pointermove="keyCursor" @pointerup="keyboard.stop"
+                  @pointercancel="keyboard.stop" @lostpointercapture="keyboard.stop" :class="{ 'cv-transparent': bg.mode === 'transparent' || bg.mode === 'we' }"></canvas>
+          <div v-if="!currentSong && isReplica" class="viz-empty" role="status">
             <b>{{ t('还没有可播放的曲目') }}</b>
             <span>{{ t('载入一首曲目后，这里会显示音符瀑布与实时频谱。') }}</span>
             <button class="btn sm" @click="app.setView('music')">{{ t('去曲库') }}</button>
@@ -978,28 +953,46 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.viz-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.page.viz-page, .viz-page { display: flex; flex-direction: column; height: 100%; min-height: 0; width: 100%; max-width: none; box-sizing: border-box; }
 .viz-col { display: flex; flex-direction: column; gap: var(--sp-4); height: 100%; min-height: 0; }
 .viz-hero { display: flex; flex-direction: column; min-height: 0; position: relative; }
 .viz-hero .vc-body { height: 46vh; min-height: 260px; position: relative; }
 /* 卡片列用 minmax(0,1fr)：canvas 的内在宽度（300px）会把纯 1fr 撑破并横向裁切 */
 .viz-grid { display: grid; grid-template-columns: repeat(var(--panels), minmax(0, 1fr)); gap: var(--sp-4); }
-.viz-card { min-width: 0; }
-.viz-card .vc-body { height: clamp(140px, 20vh, 220px); }
-@media (max-width: 1024px) { .viz-grid { grid-template-columns: repeat(min(2, var(--panels)), minmax(0, 1fr)); } }
-/* 仪表盘工具栏换行后，主画面与卡片均保留最小高度，超出时由整列滚动。 */
-.viz-page:not(.waterfall):not(.immersive) .viz-col { overflow-y: auto; }
-.viz-page:not(.waterfall):not(.immersive) .viz-hero { flex: 0 0 auto; }
+.viz-card { min-width: 0; padding: var(--sp-3); }
+.viz-grid .vc-head { margin-bottom: var(--sp-2); gap: var(--sp-2); }
+.viz-grid .vc-head .dot { height: 12px; width: 3px; border-radius: var(--r-pill); }
+.viz-grid canvas { border: 0; border-radius: var(--r-md); }
+.viz-card .vc-body { height: clamp(112px, 18vh, 214px); }
+/* Size the desk against the available work area, after the player and tasks. */
+.viz-page:not(.waterfall):not(.immersive) .viz-col {
+  container-type: size; overflow-y: auto; min-width: 0;
+}
+.viz-page:not(.waterfall):not(.immersive) .viz-hero { flex: 1 0 auto; }
+.viz-page:not(.waterfall):not(.immersive) .viz-hero .vc-body {
+  flex: 1 0 156px; height: auto; min-height: 156px;
+}
 .viz-page:not(.waterfall):not(.immersive) .viz-grid { flex: 0 0 auto; }
-@media (max-width: 1024px) {
+.viz-grid .vc-head { white-space: nowrap; }
+@container (min-height: 340px) {
+  .viz-card .vc-body { height: clamp(96px, 24cqh, 216px); }
+}
+@container (max-height: 530px) {
+  .viz-grid, .viz-hero.card { gap: var(--sp-2); }
+  .viz-grid .viz-card, .viz-hero.card { padding: var(--sp-2); }
+  .viz-grid .vc-head, .viz-hero .vc-head { margin-bottom: var(--sp-1); }
+}
+@container (max-width: 780px) {
+  .viz-grid { gap: var(--sp-2); }
+  .viz-grid .vc-head .muted { display:none; }
+  .viz-grid .viz-card { padding: var(--sp-2); }
+}
+@container (max-width: 565px) {
+  .viz-grid { grid-template-columns: repeat(min(2, var(--panels)), minmax(0, 1fr)); }
   .viz-grid .viz-card:nth-child(3) { grid-column: 1 / -1; }
+  .viz-grid .viz-card .vc-body { height: 105px; }
 }
-@media (max-width: 720px) {
-  .viz-grid .vc-head .muted { display: none; }
-  .viz-grid .viz-card .vc-body { height: 136px; }
-  .viz-page:not(.waterfall):not(.immersive) .viz-hero .vc-body { height: clamp(260px, 35vh, 390px); }
-}
-@media (max-width: 420px) { .viz-grid { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 360px) { .viz-grid { grid-template-columns: minmax(0, 1fr); } }
 .vc-head { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 10px; font-size: var(--fs-md); font-weight: 600; color: var(--ink); flex-wrap: wrap; }
 .vc-head b { letter-spacing: -0.2px; }
 .vc-head .vc-zoom { font-size: var(--fs-xs); min-width: 44px; text-align: center; font-weight: 500; }

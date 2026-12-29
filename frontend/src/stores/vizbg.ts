@@ -35,6 +35,7 @@ export type FxUserThemes = Record<string, Record<string, unknown>>;
 
 export const FX_ITEMS = [
   { k: 'keys3d', label: '3D 键盘', hint: '立体键盘：透视 + 键面厚度 + 侧面 + 按压下沉（关掉 = 平板键，透视也一起关）' },
+  { k: 'keyLight', label: '琴键灯', hint: '琴键灯' },
   { k: 'particles', label: '粒子光效', hint: '击键火花 + 冲击波环' },
   { k: 'beams', label: '落键光柱', hint: '按键向上洒光' },
   { k: 'hitLine', label: '击键光带', hint: '整条击键线随击键亮起' },
@@ -67,10 +68,10 @@ function read() {
     if (s && typeof s === 'object' && s.v === BG_VER) {
       // fx 要**逐键**合并：整体覆盖会把后来新增的档位丢成 undefined（viz.js 那边再补默认，
       // 于是界面显示"开"、实际却是默认值，用户改了不生效）
-      return { ...BG_DEFAULTS, ...s, weTitle: cleanText(s.weTitle), v: BG_VER, path: s.path || '', wallPath: s.wallPath || '', weUrl: '', fx: { ...FX_DEFAULTS, ...(s.fx || {}) } };
+      return { ...BG_DEFAULTS, ...s, weTitle: cleanText(s.weTitle), v: BG_VER, path: s.path || '', wallPath: s.wallPath || '', weUrl: '', fx: { ...FX_DEFAULTS, ...Object.fromEntries(Object.entries(s.fx || {}).filter(([k,v]) => typeof (FX_DEFAULTS as any)[k] === typeof v)) } };
     }
   } catch (e) { /* 存储坏了就用默认值 */ }
-  return { ...BG_DEFAULTS };
+  return { ...BG_DEFAULTS, fx: {...FX_DEFAULTS} };
 }
 
 /* ★ 只持久化**文件路径**，不存 blob: URL —— blob URL 是「本次会话」的，重启后必然失效。
@@ -347,8 +348,15 @@ export const useVizBgStore = defineStore('vizbg', () => {
    * 用户主题存的是 { viz: 视觉主题 id, fx: 参数 diff } —— 两样都要能存能还原。 */
   const userThemes = reactive<FxUserThemes>(readUserThemes());
   const VIZ_THEMES = Object.keys(THEMES).map((k) => ({ k, label: (THEMES as any)[k].name }));
-  const themeName = ref<string>((bg as any).theme || 'studio');
-  function vizTheme(): string { return (bg as any).theme || 'studio'; }
+  const themeName = ref<string>((bg as any).selection || (bg as any).theme || 'studio');
+  function vizTheme(): string {
+    const name = (bg as any).theme;
+    return (THEMES as any)[name] ? name : String(userThemes[name]?.viz || 'studio');
+  }
+  function selectTheme(name: string) {
+    themeName.value = (bg as any).selection = name;
+    save();
+  }
   /** 导出超采样倍率（1/1.5/2）—— 只在导出侧用；实时不需要 */
   const ssaa = ref<number>((bg as any).ssaa || 1);
   function setSsaa(v: number) {
@@ -357,8 +365,7 @@ export const useVizBgStore = defineStore('vizbg', () => {
   }
   function setVizTheme(id: string) {
     (bg as any).theme = id;
-    themeName.value = id;
-    save();
+    selectTheme(id);
   }
   function readUserThemes(): FxUserThemes {
     try {
@@ -376,31 +383,28 @@ export const useVizBgStore = defineStore('vizbg', () => {
   }
   /** 应用主题：内置主题只切视觉主题；用户主题同时还原视觉主题与参数 diff */
   function applyTheme(name: string) {
-    const u = userThemes[name];
+    const u = Object.prototype.hasOwnProperty.call(userThemes, name) && userThemes[name];
     if (u) {
       if (u.viz) (bg as any).theme = u.viz;
-      (bg as any).fx = { ...FX_DEFAULTS, ...((bg as any).fx || {}), ...((u.fx as any) || {}) };
+      (bg as any).fx = { ...FX_DEFAULTS, ...((u.fx as any) || {}) };
     } else if ((THEMES as any)[name]) {
       (bg as any).theme = name;
     }
-    themeName.value = name;
-    save();
+    selectTheme(name);
   }
   /** 用当前参数存成自定义主题（命名由用户决定） */
   function saveTheme(name: string) {
     const n = String(name || '').trim();
-    if (!n) return false;
+    if (!n || n in THEMES || n in Object.prototype) return false;
     const cur = { ...((bg as any).fx || {}) };
     // 只存与默认值不同的部分：主题更小、也更清楚"这套主题改了什么"
     const diff: Record<string, unknown> = {};
     for (const k of Object.keys(FX_DEFAULTS)) {
       if (cur[k] !== (FX_DEFAULTS as any)[k]) diff[k] = cur[k];
     }
-    userThemes[n] = { viz: (bg as any).theme || 'studio', fx: diff };
+    userThemes[n] = { viz: vizTheme(), fx: diff };
     saveUserThemes();
-    (bg as any).theme = n;
-    themeName.value = n;
-    save();
+    selectTheme(n);
     return true;
   }
   function deleteTheme(name: string) {
@@ -411,19 +415,16 @@ export const useVizBgStore = defineStore('vizbg', () => {
     return true;
   }
   /** 改一个视效参数/开关（用户手改后主题名退成"自定义"，避免"主题"与实际值不符） */
-  function setFxAny(k: string, v: unknown) {
-    if (!(bg as any).fx) (bg as any).fx = { ...FX_DEFAULTS };
-    (bg as any).fx[k] = v;
-    (bg as any).theme = '自定义';
-    themeName.value = '自定义';
-    save();
+  function setFxPatch(patch: Record<string,unknown>) {
+    Object.assign(bg.fx, patch);
+    selectTheme('自定义');
   }
+  function setFxAny(k: string, v: unknown) { setFxPatch({ [k]:v }); }
   /** 交给绘制函数的视效开关（与背景同源，导出页读同一份） */
   function fxOpts() { return { ...((bg as any).fx || {}) }; }
   function setFx(k: string, v: boolean) { setFxAny(k, !!v); }
   function resetFx(on: boolean) {
-    (bg as any).fx = Object.fromEntries(Object.keys(FX_DEFAULTS).map((k) => [k, on]));
-    save();
+    setFxPatch(Object.fromEntries(FX_ITEMS.map(item => [item.k, on])));
   }
 
   function setMode(m: string) {
@@ -547,7 +548,7 @@ export const useVizBgStore = defineStore('vizbg', () => {
   return { bg, layout, BG_MODES, FX_ITEMS, FX_PARAMS, FX_COLORBY, VIZ_THEMES,
            userThemes, themeName, vizTheme, setVizTheme, themeList, applyTheme, saveTheme, deleteTheme,
            ssaa, setSsaa,
-           save, drawOpts, fxOpts, setFx, setFxAny, resetFx, imageEl,
+           save, drawOpts, fxOpts, setFx, setFxPatch, setFxAny, resetFx, imageEl,
            wallReady, wallActive, wallName, setWall, setImagePath, clearWall, setWallActive, wallFileUrl,
            weName, setWe, refreshWe,
            setMode, setColor, setBlur, setDim, ensureImage, pickImage, init, syncFromAppWallpaper };

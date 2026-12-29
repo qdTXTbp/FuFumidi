@@ -39,7 +39,7 @@ export function maxPolyphony(notes) {
 
 // 和弦类型表（s：相对根音的半音集合；suffix：显示后缀）。
 // 顺序即同分优先级：三和弦在前，避免七和弦因音数多而在证据不足时抢占判定。
-const CHORD_TYPES = [
+export const CHORD_TYPES = [
   { s: [0, 4, 7],      suffix: '' },      // 大三
   { s: [0, 3, 7],      suffix: 'm' },     // 小三
   { s: [0, 4, 7, 11],  suffix: 'maj7' },  // 大七

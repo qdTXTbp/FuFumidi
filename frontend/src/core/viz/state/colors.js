@@ -19,6 +19,7 @@ export const COLOR_MODES = [
   /* ★ 2026-10-18f（用户决策二）：默认改成「左右手 + 音区冷暖」渐变 ——
      左手区 C1–B3 深蓝 → 紫，右手区 C4–B6 粉紫 → 明黄/橙。
      多人总谱要按声部区分时，切到「轨道色」（= 多轨总谱模式，保留 8 色高对比）。 */
+  { k: 'duet', label: '轨道双色' },
   { k: 'handPitch', label: '左右手音区' },
   { k: 'track', label: '轨道色' },
   { k: 'pitch', label: '按音高' },
@@ -145,8 +146,10 @@ export function noteColorOf(cfg, note) {
       }
       break;
     }
+    case 'duet':
     case 'hand': {
-      const src = toHsl(pitch < 60 ? c.handL : c.handR);
+      const first = c.colorMode === 'duet' && Number.isInteger(note?.trackIndex) ? note.trackIndex % 2 === 0 : pitch < 60;
+      const src = toHsl(first ? c.handL : c.handR);
       base.h = src.h; base.s = src.s; base.l = src.l;
       break;
     }

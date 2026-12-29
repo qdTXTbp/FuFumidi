@@ -16,7 +16,7 @@
 // ============================================================
 import { trackColorOf } from './palette.js';
 import { COLOR_DEFAULTS, COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from './viz/state/colors.js';
-import { t } from './i18n.js';
+import { lightPaper, paintWave, paintHarmony } from './viz/meters.js';
 import { paintSpectrum } from './viz/dashboard.js';
 
 function cssVar(name, fb) {
@@ -250,24 +250,24 @@ export function noise(n) {
  * · 确定性：随机量一律走 noise(seed)（与旧版同一套），不用 Math.random，
  *   否则同一次导出重跑两遍会得到不同画面。
  * ============================================================ */
+import { effectsDefaults, styles as waterfallStyles } from './viz/state/waterfall-style.js';
 export const FX_DEFAULTS = {
+  ...effectsDefaults,
   // —— 开关（面板里是勾选项）——
   keys3d: true, particles: true, beams: true, hitLine: true, gloss: true, keyNames: false,
   grid: true,        // 键位竖线 + 小节线 + 小节编号（想要干净画面就关掉）
   // —— 参数（面板里是滑块）——
-  // D2 决定**不做固定档位**，改成用户可调：这些值就是那套"档位"的自由形式。
-  persp: 0,          // 键盘透视强度 0..1（0 = 平板键，与 Synthesia/SeeMusic 同路线）。
-                     // 3D 只做"温和倾斜"：横向扇形很小、纵向 1/z 缩短 + 远端压暗 + 黑键前脸。
-                     // 2026-10-17：默认从 0.45 改回 0 —— 上一版的大扇形被用户判为"粗暴的拉伸"。
+  persp: 0.4,
   bloom: 0.55,       // 后处理泛光强度 0..1.2
   bloomThr: 0.5,     // 泛光阈值 0..1（越大只有最亮的地方发光）
   flash: 0.7,        // 击键闪光 0..1.5（借 MIDIVisualizer 的 --flashes-size）
-  partScale: 1,      // 粒子数量倍率 0.3..1.6
+  partScale: 1,      // 粒子数量倍率 0..1.6
   glow: 1,           // 光柱/发光强度倍率 0.4..1.6
   scrollSpeed: 1,    // 下落速度倍率（只改 PPB = 每个四分音符的像素长度，不改 BPM）0.4..2.5
   latencyMs: 0,      // 视觉偏移（ms）：正 = 画面提前，用来对齐蓝牙/音频缓冲导致的"声画差" -200..200
   // 配色：取色方式 + 参数（色相/跨度/旋转/饱和/亮度/手色）全在 state/colors.js，这里是单一来源的并入
   ...COLOR_DEFAULTS,
+  colorMode:'duet', handL:waterfallStyles[0].colors[0], handR:waterfallStyles[0].colors[1],
   keysOn: true,      // 显示琴键（关掉 = 只留音符与光效，给叠加层用）
   // 琴键不透明度已移除（用户要求去掉：琴键要么显示要么隐藏，透明度留给音符）
   noteAlpha: 1,      // 下落音符的不透明度 0.15..1（玻璃质感下用它做通透度）
@@ -281,7 +281,7 @@ export const FX_PARAMS = [
   { k: 'bloom', label: '泛光', min: 0, max: 1.2, step: 0.05 },
   { k: 'bloomThr', label: '泛光阈值', min: 0, max: 1, step: 0.05 },
   { k: 'flash', label: '击键闪光', min: 0, max: 1.5, step: 0.05 },
-  { k: 'partScale', label: '粒子数量', min: 0.3, max: 1.6, step: 0.1 },
+  { k: 'partScale', label: '粒子数量', min: 0, max: 1.6, step: 0.1 },
   { k: 'glow', label: '光柱强度', min: 0.4, max: 1.6, step: 0.05 },
   { k: 'scrollSpeed', label: '下落速度', min: 0.4, max: 2.5, step: 0.1 },
   { k: 'latencyMs', label: '视觉偏移(ms)', min: -200, max: 200, step: 5 },
@@ -490,62 +490,23 @@ export function smoothEnergy(prev, target, attack = 0.5, release = 0.06) {
   return p + (target - p) * k;
 }
 
-export function drawVizSpectrum(ctx, w, h, audioBuf, nowSec) {
-  paintSpectrum(ctx, w, h, audioBuf, nowSec);
+const meterPaper = () => lightPaper(cssVar('--canvas','#101826'));
+export function drawVizSpectrum(ctx,w,h,buffer,seconds,light=meterPaper()) {
+  paintSpectrum(ctx,w,h,buffer,seconds,light);
 }
 
-export function drawVizScope(ctx, w, h, audioBuf, nowSec) {
-  if (!audioBuf) return;
-  const channels = Math.min(2, audioBuf.numberOfChannels || 1);
-  const sr = audioBuf.sampleRate, start = Math.max(0, Math.floor(nowSec * sr));
-  for (let ch = 0; ch < channels; ch++) {
-    const data = audioBuf.getChannelData(ch);
-    const n = Math.min(Math.floor(sr * 0.05), data.length - start);
-    if (n < 2) continue;
-    const lane = h / channels;
-    ctx.strokeStyle = ch ? cssVar('--t-info', 'dodgerblue') : cssVar('--accent', 'coral');
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    for (let i = 0; i < n; i += Math.max(1, Math.floor(n / (w * 3)))) {
-      const x = i / (n - 1) * w, y = lane * (ch + 0.5 - 0.44 * data[start + i]);
-      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-    }
-    ctx.stroke();
+export function drawVizScope(ctx,w,h,buffer,seconds,light=meterPaper()) {
+  const sr=buffer?.sampleRate||48000;
+  const from=Math.max(0,Math.floor(seconds*sr));
+  const pcm=[];
+  if(buffer)for(let ch=0;ch<Math.min(2,buffer.numberOfChannels||1);ch++){
+    pcm.push(buffer.getChannelData(ch).subarray(from,from+Math.floor(sr*.05)));
   }
+  paintWave(ctx,w,h,pcm,sr,light);
 }
 
-export function drawVizChord(ctx, w, h, activeNotes) {
-  const pcs = [...new Set(activeNotes.map(n => ((n.midi % 12) + 12) % 12))].sort((a, b) => a - b);
-  const KEY_NAME = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
-  let chord = null;
-  if (pcs.length >= 3) {
-    let best = null;
-    for (let r = 0; r < 12; r++) for (const [mi, set] of [[0,[0,4,7]],[1,[0,3,7]]]) {
-      let sc=0; for (const d of set) if (pcs.includes((r+d)%12)) sc++;
-      if (!best || sc > best.sc) best = { r, mi, sc };
-    }
-    if (best && best.sc >= 3) chord = { name: KEY_NAME[best.r] + (best.mi ? 'm' : ''), pcs };
-  }
-  if (h < 74) {
-    ctx.fillStyle = cssVar('--ink', 'black');
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '600 14px "Segoe UI", sans-serif';
-    const names = pcs.map(p => KEY_NAME[p]).join(' · ');
-    ctx.fillText(chord ? chord.name + '   ' + names : names || '—', w / 2, h / 2, w - 6);
-    return;
-  }
-  ctx.textAlign='center'; ctx.textBaseline='middle';
-  if (chord) {
-    ctx.fillStyle='#ff5530'; ctx.font='700 '+Math.max(18,Math.round(h*.3))+'px "Segoe UI", "Microsoft YaHei", sans-serif';   // ui-tokens-allow: 可视化内部绘制（该子系统自带主题，见 docs/DESIGN.md 第 8 节）
-    ctx.fillText(chord.name, w/2, h*.34);
-    ctx.fillStyle=cssVar('--stone','rgba(10,10,10,.55)'); ctx.font='10px Consolas, monospace';
-    ctx.fillText(chord.pcs.map(p=>KEY_NAME[p]).join(' · '), w/2, h*.62);
-    ctx.fillStyle=cssVar('--slate','rgba(10,10,10,.75)'); ctx.font='12px "Microsoft YaHei", sans-serif';
-    ctx.fillText(t('播放中'), w/2, h*.8);
-  } else {
-    ctx.fillStyle=cssVar('--slate','rgba(10,10,10,.75)'); ctx.font='12px "Microsoft YaHei", sans-serif';
-    ctx.fillText(pcs.length ? pcs.map(p=>KEY_NAME[p]).join(' · ') : t('播放时显示实时和弦'), w/2, h*.45);
-  }
+export function drawVizChord(ctx,w,h,notes,light=meterPaper()) {
+  return paintHarmony(ctx,w,h,notes,light);
 }
 /** 按**秒**平滑的能量包络（③ 导出/实时统一）。
  *  旧的 smoothEnergy(prev, target, attack, release) 是**逐帧**系数：实时 60~144Hz 与导出固定 fps
@@ -588,11 +549,13 @@ export function activeNotesAt(song, tick, opts = {}) {
   const out = [];
   const index = opts.index || buildActiveIndex(song, opts.pedal === true);
   for (const {track: tr, notes} of index) {
+    if (opts.pitchedOnly && (tr.isDrum || tr.ch === 9)) continue;
     if (solo >= 0 ? tr.index !== solo : mute.indexOf(tr.index) >= 0) continue;
     if (tr.muted && solo < 0) continue;
     const start = out.length;
     for (let i = firstStartGT(notes, tick) - 1; i >= 0 && notes[i].last >= tick; i--) {
       const {note, end} = notes[i];
+      if (opts.pitchedOnly && (note.ch === 9 || note.isDrum || note.muted || end === tick)) continue;
       if (end >= tick && (note.vel ?? 127) >= minVel) out.push(note);
     }
     for (let a = start, b = out.length - 1; a < b; a++, b--) [out[a], out[b]] = [out[b], out[a]];
