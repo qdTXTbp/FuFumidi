@@ -2622,7 +2622,7 @@ async function doSave() {
 
 /* ------------------------------------------------------------ 工程文件 */
 /**
- * `.fufumidi` 自包含工程包。
+ * `.fufu` 自包含工程包。
  *
  * 编辑器状态原本只在内存里，关掉就没了；伴奏轨存的又是本机绝对路径，
  * 换台机器必然断链。工程包把伴奏一起打进 `files/`，轨道上只留 asset id。
@@ -2651,12 +2651,10 @@ useUpdateGuard(() => projectBusy.value || mixBusy.value || store.busy || busyImp
 const { enabled: idleEnabled, phase: idlePhase, error: idleError, retry: retryIdle } =
   useIdleRender(() => tab.value !== 'editor' || tplaying.value || tpending.value || app.playing ||
     mixBusy.value || projectBusy.value || busyImport.value || pinyinBusy.value || !!midiPick.value);
-const needsCopy = computed(() => !!store.originalProject && !store.projectPath);
-const projectFile = computed(() => (store.projectPath || store.originalProject).split(/[\\/]/).pop() || '');
+const projectFile = computed(() => store.projectPath.split(/[\\/]/).pop() || '');
 const projectState = computed(() => {
   const label = projectFile.value || t('未保存到文件');
   if (dirty.value) return { text: label + t(' · 有未保存改动'), kind: 'dirty' };
-  if (needsCopy.value) return { text: t('旧工程将另存为副本，原文件保留。'), kind: 'none' };
   return { text: label, kind: store.projectPath ? 'saved' : 'none' };
 });
 function markSaved() {
@@ -2680,12 +2678,11 @@ async function projectAction(action: () => Promise<void>) {
 
 function saveProject(saveAs: boolean) {
   return projectAction(async () => {
-    const migrating = needsCopy.value;
     const err = await store.saveProject(saveAs);
     if (err === null) return;
     if (err) { sayErr(err); return; }
     if (dirty.value) say(t('工程保存期间内容已变更，请再次保存。'), 'warn');
-    else say((migrating ? t('已保存迁移副本') + ' · ' : t('工程已保存：')) + projectFile.value, 'ok');
+    else say(t('工程已保存：') + projectFile.value, 'ok');
   });
 }
 
@@ -2702,20 +2699,6 @@ function openProject() {
     focusVocalTrack();
     resetRollPanels();
     await reloadTransport();
-    if (needsCopy.value) {
-      const audio = store.tracks.filter(track => track.kind === 'audio');
-      await app.alertDialog({
-        title: t('迁移报告'),
-        msg: [
-          t('旧工程将另存为副本，原文件保留。'),
-          t('原工程') + ' · ' + store.originalProject,
-          t('轨道数量') + ' · ' + store.tracks.length,
-          t('已恢复的伴奏') + ' · ' + audio.filter(track => track.audio?.path).length,
-          t('缺失的伴奏') + ' · ' + store.missingAudio.length,
-          t('旧声部仅导入词谱。请重新选择歌手。'),
-        ].join('\n'),
-      });
-    }
   });
 }
 function newProject() {
@@ -3042,7 +3025,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <button v-if="!embedded" class="btn" :title="t('新建一个空工程')" @click="newProject">
           <Icon name="plus" :size="12" /> {{ t('新建') }}
         </button>
-        <button v-if="!embedded" class="btn" :title="t('打开工程（.fufumidi / OpenUTAU .ustx / .ust）')" @click="openProject">
+        <button v-if="!embedded" class="btn" :title="t('打开工程（.fufu / OpenUTAU .ustx / .ust）')" @click="openProject">
           <Icon name="folder" :size="12" /> {{ t('打开') }}
         </button>
         <!-- 工程级参数（P2-3）：BPM / 拍号 / 对齐偏移。三个都是**整个工程**的属性，
@@ -3078,7 +3061,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </label>
         <span class="sp" />
         <span class="pstate" :class="projectState.kind" data-guide="sing-project-state"
-              :title="store.projectPath || store.originalProject || t('还没有保存过（保存后会生成 .fufumidi 工程包）')">
+              :title="store.projectPath || t('还没有保存过（保存后会生成 .fufu 工程包）')">
           <Icon :name="projectState.kind === 'dirty' ? 'edit' : (projectState.kind === 'saved' ? 'check' : 'info')" :size="11" />
           {{ projectState.text }}
         </span>

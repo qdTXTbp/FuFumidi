@@ -1,5 +1,5 @@
 // -*- coding: utf-8 -*-
-/** DiffSinger 声部、音频轨与工程状态。旧文件只提取词谱，渲染始终使用当前歌手。 */
+/** DiffSinger 声部、音频轨与工程状态。外部交换文件只提取词谱，渲染始终使用当前歌手。 */
 
 import { bankFolder, bankGroups, bankKey, bankMatches, bankOptions, bankPathKey, brokenBank } from '../core/voicebank_links.js';
 import { ref } from 'vue';
@@ -7,7 +7,7 @@ import { defineStore } from 'pinia';
 import { bridge, isDesktop } from '../api';
 import { t as translate } from '../core/i18n.js';
 import {
-  missingAssets, noteExpression, parseProject, resolveAssetPaths, serializeProject,
+  isNativeProject, missingAssets, noteExpression, parseProject, resolveAssetPaths, serializeProject,
   convertExternalProject,
 } from '../core/song_project.js';
 import { rememberEdit, reflectEdit, forgetEdits } from '../core/studio_history.js';
@@ -513,12 +513,10 @@ export const useSingerStore = defineStore('singer', {
     /** 仅供交换工程格式使用。 */
     sampleNote: 'C4' as string,
     renderUrl: '' as string,
-    /* ---- 工程文件（.fufumidi 自包含包）---- */
+    /* ---- 工程文件（.fufu 自包含包）---- */
     /** 当前工程路径；空 = 还没保存过（此时"保存"会走另存为对话框） */
     projectPath: '' as string,
     projectRevision: '',
-    originalProject: '',
-    migratedAt: '',
     /** 编辑历史栈（song_history 实例；非序列化字段，不进工程文件） */
     _hist: null as any,
     createdAt: '' as string,
@@ -1616,7 +1614,7 @@ export const useSingerStore = defineStore('singer', {
       this.clearHistory();
     },
 
-    /* ---------------- 工程文件（.fufumidi 自包含包） ---------------- */
+    /* ---------------- 工程文件（.fufu 自包含包） ---------------- */
     /** Detached snapshot shared by portable saves and local recovery. */
     projectSnapshot() {
       const studio = this.studio;
@@ -1654,8 +1652,6 @@ export const useSingerStore = defineStore('singer', {
       this.projectSaved = null;
       this.projectPath = '';
       this.projectRevision = '';
-      this.originalProject = '';
-      this.migratedAt = '';
       this.createdAt = '';
       this.meta = { title: '', comment: '', artist: '', timeSig: '4/4', alignMs: 0, groups: [] };
       this.tempoMap = [];
@@ -1690,14 +1686,13 @@ export const useSingerStore = defineStore('singer', {
           assets,
           filePath: saveAs ? '' : this.projectPath,
           currentPath: this.projectPath,
-          originalPath: this.originalProject,
           revision: this.projectRevision,
-          migratedAt: this.migratedAt,
           suggestName: this.meta.title || 'song',
         });
         if (r?.cancelled) return null;
         if (!r?.ok) {
-          if (r?.code === 'COPY_REQUIRED') return translate('请选择与原工程不同的文件名。');
+          if (r?.code === 'COPY_REQUIRED') return translate('目标文件已存在，请另选文件名。');
+          if (r?.code === 'UNSUPPORTED_PROJECT') return translate('请保存为 .fufu 工程包。');
           if (r?.code === 'CHANGED') return translate('工程已在其他窗口或程序中更改，请另存为副本。');
           if (r?.code === 'VERIFY_FAILED') return translate('工程包校验失败，原文件未被替换。');
           if (r?.code === 'COVER_CHANGED') return translate('翻唱素材无效或已更改，请重新关联后写入工程。');
@@ -1715,7 +1710,6 @@ export const useSingerStore = defineStore('singer', {
         this.projectSaved = saved;
         this.projectPath = r.filePath;
         this.projectRevision = r.revision;
-        this.migratedAt = r.migratedAt || '';
         this.createdAt = plain.createdAt;
         this.missingAudio = missingAssets(this.tracks);
         return '';
@@ -1725,7 +1719,7 @@ export const useSingerStore = defineStore('singer', {
     },
 
     /**
-     * 打开工程：弹窗选 `.fufumidi` → 校验 → 解包伴奏 → 灌进 store。
+     * 打开工程：弹窗选 `.fufu` → 校验 → 解包伴奏 → 灌进 store。
      *
      * 取消返回 null，失败返回原因，成功返回空串。缺少的伴奏由轨道列表提示。
      */
@@ -1749,15 +1743,18 @@ export const useSingerStore = defineStore('singer', {
       if (r?.cancelled) return null;
       if (r?.code === 'INVALID_AUDIO') return translate('无法验证工程中的伴奏文件，请使用原工程或备份。');
       if (r?.code === 'CHANGED') return translate('工程已在其他窗口或程序中更改，请另存为副本。');
-      if (r?.code === 'UNSUPPORTED_PROJECT') return translate('工程格式或版本不受支持，请检查文件或升级应用。');
+      if (r?.code === 'UNSUPPORTED_PROJECT') return translate('请选择新版 .fufu 工程包。旧工程和 JSON 文件不受支持。');
       if (!r?.ok) return r?.error || translate('打开失败');
 
       return this.applyProjectData(r);
     },
 
     applyProjectData(r: any): string {
+      if (!r || r.legacy || (!r.external && !r.draft && !isNativeProject(r.filePath, r.json))) {
+        return translate('请选择新版 .fufu 工程包。旧工程和 JSON 文件不受支持。');
+      }
       // ★ OpenUTAU 工程（.ust/.ustx）：引擎侧给的是 tick/ms 单位的导入数据，
-      //   先转成 `.fufumidi` 形状（拍），再走同一套 parseProject 校验。
+      //   先转成 `.fufu` 形状（拍），再走同一套 parseProject 校验。
       let rawJson: any = r.json;
       let resolvedMap: Record<string, string> = r.resolved || {};
       if (r.external) {
@@ -1769,7 +1766,9 @@ export const useSingerStore = defineStore('singer', {
 
       const imported = importVocalScore(rawJson);
       rawJson = imported.json;
-      if (imported.migrated) r = { ...r, legacy: true };
+      if (imported.migrated && !r.external && !r.draft) {
+        return translate('工程格式或版本不受支持，请检查文件或升级应用。');
+      }
       let studio = null;
       try {
         if (rawJson?.studio != null) studio = readStudio(rawJson.studio);
@@ -1804,12 +1803,9 @@ export const useSingerStore = defineStore('singer', {
       this.createdAt = proj.createdAt || '';
       this.automationClips = (proj.automationClips || []) as AutomationClip[];
       // ★ 导入的 OpenUTAU 工程：projectPath 置空 —— 用户的 .ustx 原文件不能被
-      //   「保存」覆盖（保存会写 zip 包），首次保存时走另存为生成 .fufumidi。
-      this.originalProject = r.legacy ? (r.filePath || '') : '';
-      this.projectPath = r.external || r.legacy ? '' : (r.filePath || '');
+      //   「保存」覆盖（保存会写 zip 包），首次保存时走另存为生成 .fufu。
+      this.projectPath = r.external || r.draft ? '' : r.filePath;
       this.projectRevision = this.projectPath ? r.revision : '';
-      this.migratedAt = !r.legacy && typeof rawJson.migration?.at === 'string' &&
-        Number.isFinite(Date.parse(rawJson.migration.at)) ? rawJson.migration.at : '';
       this.selectedId = null;
       this.selectedIds = [];
       this.lastTweaked = null;              // 新工程：上一条「最后调整」已失效
@@ -1876,11 +1872,9 @@ export const useSingerStore = defineStore('singer', {
       this.meta = proj.meta;
       this.createdAt = proj.createdAt || '';
       this.automationClips = (proj.automationClips || []) as AutomationClip[];
-      // ★ 导入的 .ustx 不是 .fufumidi —— projectPath 置空，"保存"会走另存为
+      // ★ 导入的 .ustx 不是 .fufu —— projectPath 置空，"保存"会走另存为
       this.projectPath = '';
       this.projectRevision = '';
-      this.originalProject = '';
-      this.migratedAt = '';
       this.selectedId = null;
       this.selectedIds = [];
       this.lastTweaked = null;              // 新工程：上一条「最后调整」已失效

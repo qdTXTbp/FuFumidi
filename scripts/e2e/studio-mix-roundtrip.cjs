@@ -9,7 +9,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../..');
 const temp = fs.mkdtempSync(path.join(app.getPath('temp'), 'mix-roundtrip-'));
 process.env.FUFUMIDI_E2E_DATA_ROOT = temp;
-const file = path.join(temp, 'session.fufumidi');
+const file = path.join(temp, 'session.fufu');
 const front = path.join(root, 'frontend');
 app.disableHardwareAcceleration();
 require('../../main/project').registerProjectIpc({

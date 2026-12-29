@@ -391,7 +391,19 @@ const labels = {
   "同输出采样率 PCM WAV · 1× · 其余尽量预载": ["PCM WAV at the output rate, 1×. Otherwise preload if available.","出力レートと同じ PCM WAV は等速で。他は可能なら先読み"],
   "已调整旧版分辨率预设": ["Updated the legacy resolution preset","旧バージョンの解像度設定を調整しました"],
   "视频分辨率超出范围，最高支持 1080P": ["Video resolution out of range. Up to 1080p supported.","動画の解像度が範囲外です。上限は 1080p です。"],
-  "视频尺寸与导出设置不一致": ["Video dimensions differ from the export settings","動画のサイズが書き出し設定と一致しません"]
+  "视频尺寸与导出设置不一致": ["Video dimensions differ from the export settings","動画のサイズが書き出し設定と一致しません"],
+  "目标文件已存在，请另选文件名。": ["File already exists. Choose another name.","同名のファイルが存在します。別の名前を指定してください。"],
+  "请保存为 .fufu 工程包。": ["Save the project as a .fufu file.",".fufu 形式で保存してください。"],
+  "请选择新版 .fufu 工程包。旧工程和 JSON 文件不受支持。": ["Choose a current .fufu project. Legacy projects and JSON files are unsupported.","新しい .fufu プロジェクトを選択してください。旧形式と JSON ファイルは読み込めません。"],
+  "打开工程（.fufu / OpenUTAU .ustx / .ust）": ["Open project (.fufu / OpenUTAU .ustx / .ust)","プロジェクトを開く（.fufu / OpenUTAU .ustx / .ust）"],
+  "还没有保存过（保存后会生成 .fufu 工程包）": ["Unsaved project. Saving creates a .fufu file.","未保存です。保存すると .fufu ファイルが作成されます。"],
+  "点顶栏保存按钮，另存一份 .fufu。关闭后用「工程 → 打开工程」重新读入，核对音符、鼓组和空白轨。只想分享演奏事件时再导出 MIDI。": ["Save a .fufu copy from the top bar. Close it, reopen it from Project → Open Project, and check the notes, drums and empty tracks. Use MIDI export to share the performance events alone.","上部の保存ボタンから .fufu 形式で別名保存します。閉じた後に「プロジェクト → プロジェクトを開く」から再度開き、音符、ドラム、空のトラックを確認します。演奏情報だけを共有する場合は MIDI を書き出します。"],
+  "FuFumidi · .fufu": ["FuFumidi · .fufu","FuFumidi · .fufu"],
+  "旋转外缘选曲": ["Turn the outer rim to select a track","外周を回して曲を選択"],
+  "拖动内环定位试听": ["Drag the inner ring to seek","内側のリングで再生位置を調整"],
+  "试听位置，分秒或秒数": ["Preview position in minutes and seconds or seconds","試聴位置、分秒または秒"],
+  "暂停试听": ["Pause preview","試聴を一時停止"],
+  "请输入有效时间": ["Enter a valid time","有効な時刻を入力してください"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

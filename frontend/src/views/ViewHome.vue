@@ -7,8 +7,6 @@ import Icon from '../components/Icon.vue';
 import ExportHistory from '../components/ExportHistory.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
-import { ensureAudio } from '../audio.js';
-import { encodeMidi } from '../core/midi.js';
 import { t } from '../core/i18n.js';
 import DotSprite from '../components/DotSprite.vue';
 const dotHover=ref(false);
@@ -35,12 +33,6 @@ const appVersion = ref('');
 const engineReady = computed(() => !!(bridge && bridge.convert));
 const currentTracks = computed(() => (currentSong.value && currentSong.value.song ? currentSong.value.song.tracks.length : 0));
 onMounted(async () => { try { appVersion.value = String(await getAppVersion() || '').replace(/^v/i, ''); } catch (e) {} });
-const importFiles = (items) => app.importFiles(items);
-const setTempo = (v) => app.setTempo(v);
-const setTrackVol = (i, v) => app.setTrackVol(i, v);
-const setTrackPan = (i, v) => app.setTrackPan(i, v);
-const toggleTrackMute = (i) => app.toggleTrackMute(i);
-const toggleTrackSolo = (i) => app.toggleTrackSolo(i);
 
 function openGuide() { state.ui.guideOpen = true; }
 /** 首页 → 调试工具 · 全局体检（settingsTab 用 'gpu'，体检区块就在那个标签页里） */
@@ -130,47 +122,6 @@ onActivated(async () => {
     : result?.phase === 'rolledBack' ? t('应用更新失败，已恢复上一版') : '';
 });
 const needsAttention = computed(() => !!(failedPlugins.value || updateProblem.value || tasks.tasks.some(item => item.status === 'error')));
-function bufToB64(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-  return btoa(s);
-}
-function b64ToBuf(b64) {
-  const s = atob(b64);
-  const arr = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
-  return arr;
-}
-async function saveProject() {
-  const song = currentSong.value && currentSong.value.song;
-  if (!song) { app.alertDialog({ msg: t('请先载入 MIDI 文件') }); return; }
-  const midiBytes = encodeMidi(song.tracks.map(t => ({ name: t.name, program: t.program, ch: t.ch, notes: t.notes, ccs: t.ccs || [] })),
-    { division: song.tpb, tempoMap: song.tempoMap, sigMap: song.sigMap });
-  const { player } = ensureAudio();
-  const ver = (await getAppVersion()).replace(/^v/i, '');
-  const proj = {
-    app: 'FuFumidi', version: ver || '3.1.8',
-    fileName: song.name || 'project',
-    midi: bufToB64(midiBytes),
-    speed: state.tempo || 1,
-    loop: { on: state.loop, start: player ? player.loopStart : 0, end: player ? player.loopEnd : 0 },
-    mixer: state.tracks.map((t, i) => ({ vol: t.vol, pan: t.pan, mute: !!t.mute, solo: !!t.solo })),
-  };
-  const bytes = new TextEncoder().encode(JSON.stringify(proj));
-  const name = (song.name || 'project').replace(/\.midi?$/i, '') + '.fufu';
-  try {
-    if (bridge && bridge.saveBinary) {
-      const r = await bridge.saveBinary({ name, data: Array.from(bytes) });
-      if (r && r.ok) app.alertDialog({ msg: t('已保存工程：') + r.path });
-      else if (r && !r.canceled) app.alertDialog({ msg: t('保存工程失败') });
-    } else {
-      const blob = new Blob([bytes], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      app.alertDialog({ msg: t('已保存工程') });
-    }
-  } catch (e) { app.alertDialog({ msg: t('保存工程失败：') + (e.message || e) }); }
-}
 function continueWork() {
   if (currentSong.value) setView('edit');
   else setView('transcode');
@@ -178,45 +129,20 @@ function continueWork() {
 async function pickMidi() {
   if (!bridge || !bridge.pickFile || !bridge.readBinary) { app.alertDialog({ msg: t('请使用桌面版导入 MIDI') }); return; }
   try {
-    const p = await bridge.pickFile({ filters: [{ name: t('MIDI'), extensions: ['mid', 'midi'] }], multi: true });
+    const p = await bridge.pickFile({ filters: [{ name: t('MIDI'), extensions: ['mid', 'midi', 'kar', 'rmi'] }], multi: true });
     if (!p) return;
-    const paths = Array.isArray(p) ? p : [p];
+    const paths = [...new Set(Array.isArray(p) ? p : [p])];
     const items = [];
     for (const fp of paths) {
+      if (typeof fp !== 'string' || !/\.(mid|midi|kar|rmi)$/i.test(fp)) continue;
       try {
         const bytes = await bridge.readBinary(fp);
-        items.push({ name: String(fp).replace(/^.*[\\/]/, ''), bytes });
-      } catch (e) {}
+        if (bytes?.byteLength || bytes?.length) items.push({ name: fp.replace(/^.*[\\/]/, ''), sourcePath: fp, bytes: new Uint8Array(bytes) });
+      } catch { /* report incomplete imports once below */ }
     }
+    if (items.length !== paths.length) app.toast(t('无法读取 MIDI') + ' · ' + (paths.length-items.length), 'warn');
     if (items.length) app.importWithPicker(items);
   } catch (e) { app.alertDialog({ msg: t('导入失败：') + (e.message || e) }); }
-}
-async function openProject() {
-  if (!bridge || !bridge.pickFile || !bridge.readBinary) { app.alertDialog({ msg: t('请使用桌面版打开工程') }); return; }
-  try {
-    const p = await bridge.pickFile({ filters: [{ name: t('FuFumidi 工程'), extensions: ['fufu'] }] });
-    if (!p) return;
-    const bytes = await bridge.readBinary(p);
-    const proj = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(bytes)));
-    if (!proj || !proj.midi) { app.alertDialog({ msg: t('不是有效的工程文件') }); return; }
-    await importFiles([{ name: proj.fileName || 'project.mid', bytes: b64ToBuf(proj.midi) }]);
-    if (proj.speed) setTempo(proj.speed);
-    if (Array.isArray(proj.mixer)) {
-      proj.mixer.forEach((m, i) => {
-        if (!state.tracks[i]) return;
-        if (m.vol != null) setTrackVol(i, m.vol);
-        if (m.pan != null) setTrackPan(i, m.pan);
-        if (m.mute && !state.tracks[i].mute) toggleTrackMute(i);
-        if (m.solo && !state.tracks[i].solo) toggleTrackSolo(i);
-      });
-    }
-    if (proj.loop && proj.loop.on) {
-      state.loop = true;
-      const { player } = ensureAudio();
-      player.setLoop(true, proj.loop.start || 0, proj.loop.end || (currentSong.value && currentSong.value.song.totalTicks) || 0);
-    }
-    app.alertDialog({ msg: t('已打开工程') });
-  } catch (e) { app.alertDialog({ msg: t('解析工程失败：') + (e.message || e) }); }
 }
 </script>
 
@@ -232,7 +158,6 @@ async function openProject() {
         <button class="btn ghost" @click="openGuide">{{ t('帮助') }}</button>
         <button v-if="bridge?.project?.autosaveList" class="btn ghost" :disabled="recoveryBusy" @click="openRecovery">{{ t('恢复草稿') }}</button>
         <StudioLauncher launcher />
-        <button class="btn ghost" @click="openProject">{{ t('导入旧工程') }} (.fufu)</button>
         <button v-if="currentSong" class="btn primary" @click="pickMidi"><Icon name="import" :size="14" />{{ t('导入 MIDI') }}</button>
       </div>
     </div>

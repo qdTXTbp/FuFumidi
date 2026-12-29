@@ -821,11 +821,9 @@ export interface ProjectSaveRequest {
   /** `serializeProject()` 产出的清单 */
   json: any;
   assets?: ProjectAssetSource[];
-  /** 旧包原路径禁止写入。revision 用于检查当前文件是否在外部被修改。 */
-  originalPath?: string;
+  /** revision 用于检查当前文件是否在外部被修改。 */
   currentPath?: string;
   revision?: string;
-  migratedAt?: string;
   filePath?: string;
   suggestName?: string;
 }
@@ -836,7 +834,6 @@ export interface ProjectSaveResult {
   error?: string;
   filePath?: string;
   revision?: string;
-  migratedAt?: string;
   code?: string;
   missingIds?: string[];
   /** 缺少源文件时中止保存，原件保持不变。 */
@@ -844,7 +841,6 @@ export interface ProjectSaveResult {
 }
 
 export interface ProjectOpenResult {
-  legacy?: boolean;
   revision?: string;
   code?: string;
   ok: boolean;
@@ -1939,7 +1935,7 @@ export interface FuBridge {
   notify(ev: string, payload: any): void;
   openEditGuide(): Promise<GeneralResult>;
 
-  /** 歌声工程文件（`.fufumidi` 自包含包） */
+  /** 歌声工程文件（`.fufu` 自包含包） */
   project: {
     save(payload: ProjectSaveRequest): Promise<ProjectSaveResult>;
     open(): Promise<ProjectOpenResult>;

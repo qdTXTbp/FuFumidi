@@ -1,5 +1,5 @@
 // ============================================================
-// 主进程工程服务：`.fufumidi` 自包含工程包的保存 / 打开
+// 主进程工程服务：`.fufu` 自包含工程包的保存 / 打开
 // ============================================================
 //
 // 包的结构与字段语义定义在 `frontend/src/core/song_project.js`（前端也要读它
@@ -53,6 +53,20 @@ function cacheDirFor(filePath) {
 }
 
 function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
+  // An in-place save needs a revision actually issued for this renderer and
+  // pathname. "Save as" always creates a new file, never replaces an old JSON,
+  // renamed archive, unrelated document or a hard link to one.
+  const issued = new Map();
+  const remember = (event, result) => {
+    if (!result.ok) return result;
+    const owner = event.sender?.id;
+    if (!issued.has(owner)) {
+      issued.set(owner, new Map());
+      event.sender?.once?.('destroyed', () => issued.delete(owner));
+    }
+    issued.get(owner).set(result.filePath, result.revision);
+    return result;
+  };
   /* ---------------------------------------------------------- 保存 */
 
   ipcMain.handle('project:save', async (_e, payload) => {
@@ -60,33 +74,33 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     const json = p.json;
     if (!json || typeof json !== 'object') return { ok: false, error: '没有可保存的工程数据' };
 
-    if (json.format !== 'fufumidi-song' || ![1, 2].includes(json.version) || !Array.isArray(json.tracks) ||
+    if (!Archive.isCurrentPackage(json) || json.format !== 'fufumidi-song' || ![1, 2].includes(json.version) || !Array.isArray(json.tracks) ||
         !json.tracks.length || !validTrackFlags(json) || (json.version === 1 && json.studio != null)) {
       return { ok: false, code: 'VERIFY_FAILED' };
     }
-    const original = String(p.originalPath || '');
     let target = String(p.filePath || '');
     const direct = !!target;
     if (!direct) {
-      const suggestion = String(original ? path.parse(original).name : p.suggestName || 'untitled').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120);
+      const suggestion = String(p.suggestName || 'untitled').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120);
       const r = await dialog.showSaveDialog({
         title: '保存工程',
-        defaultPath: suggestion + (original ? '-copy' : '') + '.fufumidi',
-        filters: [{ name: 'FuFumidi 工程', extensions: ['fufumidi'] }],
+        defaultPath: suggestion.replace(/\.fufu$/i, '') + '.fufu',
+        filters: [{ name: 'FuFumidi 工程', extensions: ['fufu'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
       target = r.filePath;
     }
 
     try {
-      const selected = target;
-      if (!/\.fufumidi$/i.test(target)) target += '.fufumidi';
-      if (Archive.sameFile(original, target)) return { ok: false, code: 'COPY_REQUIRED' };
+      if (!direct && !path.extname(target)) target += '.fufu';
+      if (!Archive.nativePath(target)) return { ok: false, code: 'UNSUPPORTED_PROJECT' };
       const expected = Archive.revision(target);
-      // An extension added after the dialog did not receive overwrite confirmation.
-      if ((!direct && Archive.sameFile(p.currentPath, target) && expected !== p.revision) ||
-          (target !== selected && expected) || (direct && (!p.revision || expected !== p.revision))) {
-        return { ok: false, code: 'CHANGED' };
+      if (direct) {
+        const granted = issued.get(_e.sender?.id)?.get(target);
+        if (!expected || expected !== p.revision || granted !== expected ||
+            p.currentPath !== target) return { ok: false, code: 'CHANGED' };
+      } else if (expected || fs.lstatSync(target, { throwIfNoEntry: false })) {
+        return { ok: false, code: 'COPY_REQUIRED' };
       }
       const AdmZip = require('adm-zip');
       const zip = new AdmZip();
@@ -132,13 +146,7 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
           json.tracks.some(track => needsAsset(track) && !assets[track.audio?.asset])) {
         return { ok: false, code: 'MISSING_AUDIO' };
       }
-      const document = { ...json, assets, packageRevision: 1 };
-      if (original || p.migratedAt) {
-        const at = p.migratedAt ? new Date(p.migratedAt) : new Date();
-        document.migration = { fromPackageRevision: 0, at: at.toISOString() };
-      }
-      const result = Archive.commitArchive(target, zip, document, expected, original);
-      return { ...result, migratedAt: document.migration?.at };
+      return remember(_e, Archive.commitArchive(target, zip, { ...json, assets }, expected));
     } catch (e) {
       return { ok: false, error: '保存失败：' + String(e && e.message || e) };
     }
@@ -146,19 +154,20 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
 
   /* ---------------------------------------------------------- 打开 */
 
-  ipcMain.handle('project:open', async () => {
+  ipcMain.handle('project:open', async (_e) => {
     const r = await dialog.showOpenDialog({
       title: '打开工程',
       properties: ['openFile'],
       // ★ 同时接受 OpenUTAU 工程（.ust / .ustx）—— 走引擎 importProject 转换
       filters: [
-        { name: '歌声工程', extensions: ['fufumidi', 'ustx', 'ust'] },
-        { name: 'FuFumidi 工程', extensions: ['fufumidi'] },
+        { name: '歌声工程', extensions: ['fufu', 'ustx', 'ust'] },
+        { name: 'FuFumidi 工程', extensions: ['fufu'] },
         { name: 'OpenUTAU 工程', extensions: ['ustx', 'ust'] },
       ],
     });
     if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: false, cancelled: true };
     const fp = r.filePaths[0];
+    if (typeof fp !== 'string' || !path.isAbsolute(fp)) return { ok: false, code: 'UNSUPPORTED_PROJECT' };
 
     // ---- OpenUTAU 工程：交给引擎 export-project 转成导入 JSON（tick/ms 单位），
     //      前端再转成编辑器工程（convertExternalProject）。*.ustx v0.3~v0.10 与
@@ -186,6 +195,7 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
 
     let zip, revision;
     try {
+      if (!Archive.nativePath(fp) || !Archive.hasZipHeader(fp)) return { ok: false, code: 'UNSUPPORTED_PROJECT' };
       revision = Archive.revision(fp);
       const AdmZip = require('adm-zip');
       zip = new AdmZip(fp);
@@ -194,11 +204,6 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
     }
 
     const dir = cacheDirFor(fp);
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-    } catch (e) {
-      return { ok: false, error: '创建工程缓存目录失败：' + String(e && e.message || e) };
-    }
 
     // 整包先过一遍条目校验（绝对路径 / `..` / 重名 / 解压炸弹），任一不满足就整包拒绝
     const check = inspectEntries(zip, dir, Archive.limits);
@@ -214,17 +219,23 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       return { ok: false, error: 'project.json 解析失败：' + String(e && e.message || e) };
     }
 
-    if (json?.format !== 'fufumidi-song' || ![1, 2].includes(json.version) || !Array.isArray(json.tracks) ||
-        !validTrackFlags(json) || (json.version === 1 && json.studio != null) ||
-        ((json.version === 2 || json.packageRevision != null) && json.packageRevision !== 1)) {
+    if (!Archive.isCurrentPackage(json) || json.format !== 'fufumidi-song' || ![1, 2].includes(json.version) ||
+        !Array.isArray(json.tracks) || !json.tracks.length || !validTrackFlags(json) ||
+        (json.version === 1 && json.studio != null) || !json.assets || typeof json.assets !== 'object' ||
+        Array.isArray(json.assets)) {
       return { ok: false, code: 'UNSUPPORTED_PROJECT' };
     }
-    const legacy = json.packageRevision == null;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      return { ok: false, error: '创建工程缓存目录失败：' + String(e && e.message || e) };
+    }
     // 只解「清单里登记过的」资产
     const allowed = new Set();
-    const assets = (json && json.assets && typeof json.assets === 'object') ? json.assets : {};
+    const assets = json.assets;
     for (const id of Object.keys(assets)) {
-      if (ASSET_ID_RE.test(id)) allowed.add(id.toLowerCase());
+      if (!ASSET_ID_RE.test(id) || allowed.has(id.toLowerCase())) return { ok: false, code: 'INVALID_AUDIO' };
+      allowed.add(id.toLowerCase());
     }
 
     const resolved = Object.create(null);
@@ -236,11 +247,11 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
       try {
         if (e.isDirectory) continue;
         const bytes = e.getData();
-        if (!legacy && (resolved[m[1]] || assets[m[1]]?.entry !== name || !Archive.validAudio(bytes, assets[m[1]]))) {
+        if (resolved[m[1]] || assets[m[1]]?.entry !== name || !Archive.validAudio(bytes, assets[m[1]])) {
           return { ok: false, code: 'INVALID_AUDIO' };
         }
         // Reuse unchanged audio across edits without overwriting a track still in use.
-        const hash = legacy ? Archive.digest(bytes) : assets[m[1]].sha256;
+        const hash = assets[m[1]].sha256;
         // Equal audio bytes may belong to different historical takes.
         const prefix = json.cover && /^cv_[0-9a-f]{32}$/.test(m[1]) ? m[1] + '-' : '';
         const dest = path.join(dir, prefix + hash + (m[2] || ''));
@@ -255,18 +266,18 @@ function registerProjectIpc({ ipcMain, dialog, path, fs, spawnEngine }) {
         }
         resolved[m[1]] = dest;
       } catch (err) {
-        // 单个资产解不出来不影响其它轨，缺的会在前端由 missingAssets() 提示
+        return { ok: false, code: 'INVALID_AUDIO' };
       }
     }
 
-    if (!legacy && (Object.keys(assets).some(id => !resolved[id]) ||
-        json.tracks.some(track => needsAsset(track) && !resolved[track.audio?.asset]))) {
+    if (Object.keys(assets).some(id => !resolved[id]) ||
+        json.tracks.some(track => needsAsset(track) && !resolved[track.audio?.asset])) {
       return { ok: false, code: 'INVALID_AUDIO' };
     }
     try {
       if (revision !== Archive.revision(fp)) return { ok: false, code: 'CHANGED' };
     } catch (_) { return { ok: false, code: 'CHANGED' }; }
-    return { ok: true, filePath: fp, json, resolved, cacheDir: dir, revision, legacy };
+    return remember(_e, { ok: true, filePath: fp, json, resolved, cacheDir: dir, revision });
   });
 
   /* ------------------------------------------------ 分轨导出：伴奏源文件复制 */

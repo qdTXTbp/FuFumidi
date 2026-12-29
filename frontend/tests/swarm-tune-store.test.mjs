@@ -1111,9 +1111,11 @@ test('vocal edition isolates obsolete bindings, preserves the score and never wr
   delete json.tracks[0].vocalEdition;
   const before = JSON.stringify(json);
   const filePath = 'test.old.fufumidi';
-  assert.equal(s.applyProjectData({ json, filePath }), '');
+  assert.ok(s.applyProjectData({ json, filePath }));
+  assert.ok(s.applyProjectData({ json, filePath:'renamed.fufu' }));
+  assert.equal(s.activeTrack.singer,'old/location');
+  assert.equal(s.applyProjectData({ json, draft:true }), '');
   assert.equal(JSON.stringify(json), before);
-  assert.equal(s.originalProject, filePath);
   assert.equal(s.projectPath, '');
   assert.equal(s.activeTrack.engine, 'diffsinger');
   assert.equal(s.activeTrack.singer, '');
@@ -1125,9 +1127,8 @@ test('vocal edition isolates obsolete bindings, preserves the score and never wr
   const saved = s.projectSnapshot().json;
   assert.equal(saved.tracks[0].vocalEdition, 2);
   const target = freshStore();
-  assert.equal(target.applyProjectData({ json: saved, filePath: 'new.fufumidi' }), '');
-  assert.equal(target.originalProject, '');
-  assert.equal(target.projectPath, 'new.fufumidi');
+  assert.equal(target.applyProjectData({ json: saved, filePath: 'new.fufu' }), '');
+  assert.equal(target.projectPath, 'new.fufu');
   assert.equal(target.activeTrack.singer, 'ds/new');
 });
 
@@ -1137,11 +1138,11 @@ test('DiffSinger is the only selectable engine, new tracks start unbound and old
     const old = { ...s.projectSnapshot().json.tracks[0], vocalEdition:2, engine,
       singer: engine === 'formant' ? 'fuform:silk' : 'old/utau', notes:[makeNote('a',1,2,60)] };
     const json = {...s.projectSnapshot().json, tracks:[old]};
-    assert.equal(s.applyProjectData({json, filePath:'old.fufumidi'}), '');
+    assert.ok(s.applyProjectData({json, filePath:'old.fufumidi'}));
+    assert.equal(s.applyProjectData({json, draft:true}), '');
     assert.equal(s.activeTrack.engine, 'diffsinger');
     assert.equal(s.activeTrack.singer, '');
     assert.equal(s.projectPath, '');
-    assert.equal(s.originalProject, 'old.fufumidi');
     assert.equal(s.activeTrack.notes.length, 1);
     s.patchTrack(s.activeTrackId, {engine, singer:old.singer});
     assert.ok(await s.renderTrack());
