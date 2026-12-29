@@ -17,11 +17,11 @@ import RhythmDialog from './RhythmDialog.vue';
 import Icon from '../Icon.vue';
 
 const props=defineProps({track:{type:Object,required:true},grades:{type:Map,required:true},advanced:Boolean});
-const emit=defineEmits(['back','play','advanced','devices','lanes']);
+const emit=defineEmits(['back','play','advanced','devices']);
 const r=rhythm(),o=r.o;
 const panel=ref(null),preferences=ref({}),pairing=ref(false),duet=ref('');
 const claimed=computed(()=>r.rewardFor(r.music?.key));
-const rewardTip=computed(()=>t('完成率达到 50% 可领取该档及未领的低档奖励，四键与六键共享。'));
+const rewardTip=computed(()=>t('完成率达到 50% 可领取该档及未领的低档奖励。'));
 const {drag:swipe,preview:aim}=useLevelSwipe(r);
 const current=computed(()=>levelOf(o.level));
 const band=computed(()=>bandOf(current.value));
@@ -62,7 +62,6 @@ async function savePair(devices=false){
   if(duet.value){
     r.setEntry('free');
     o.hand='';
-    if(r.keys.length!==6)emit('lanes',6);
     if(!['keyboard','midi'].includes(o.device))o.device='keyboard';
   }
   o.duet=duet.value;
@@ -116,9 +115,6 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',key,true));
       <span>{{clock(r.music.length)}}</span>
     </header>
     <div class="ld-switches">
-      <div class="ld-lanes" role="group" :aria-label="t('键数')">
-        <button v-for="n in [4,6]" :key="n" :aria-pressed="r.keys.length===n" :disabled="!r.isAuto()||r.loading||r.preparing" @click="emit('lanes',n)">{{n}}K</button>
-      </div>
       <button class="ld-round" :title="r.listening?t('停止试听'):t('试听')" :aria-label="r.listening?t('停止试听'):t('试听')" :aria-pressed="!!r.listening" :disabled="!ready" @click="r.audition()"><Icon :name="r.listening?'stop':'play'" :size="14"/></button>
       <button class="ld-round" :title="t('演奏与练习')" :aria-label="t('演奏与练习')" @click="emit('advanced')"><Icon name="sliders" :size="16"/></button>
     </div>
@@ -295,12 +291,6 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',key,true));
 .ld-round b{font-family:Georgia,serif;font-size:1.3em;font-weight:700;}
 .ld-page .ld-back{outline:4px solid var(--hair);}
 .ld-page .ld-round[aria-pressed=true]{color:var(--on-accent);background:var(--hall-action);}
-.ld-lanes{
-  display:flex;gap:1px;padding:2px;height:var(--dot);
-  background:var(--surface);border:1px solid var(--hair);border-radius:var(--r-pill);
-}
-.ld-lanes button{font-size:var(--tiny);min-width:var(--dot);padding-inline:5px;border-radius:var(--r-pill);}
-.ld-lanes button[aria-pressed=true]{color:var(--on-accent);background:var(--hall-action);}
 .ld-deck{
   --slot-gap:calc(var(--sp-1) + var(--card-w) * .108);
   width:max-content;height:var(--card-h);top:46.4%;transform:translate(-50%,-50%);display:flex;

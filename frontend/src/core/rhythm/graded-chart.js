@@ -325,7 +325,7 @@ function materialize(blocks,music,o,p,chart){
 function shapeHolds(targets,p,primary){
   const allowance=p.level<5 ? .12:p.level<9 ? .17:p.level<13 ? .22:.27;
   const spacing=p.speed*Math.max(470,1670-80*p.level);
-  const limit=p.level<9?1:p.lanes===6&&p.level>=13?3:2;
+  const limit=p.level<9?1:p.level>=13?3:2;
   let credit=1,active=[],last=-Infinity;
   for(let i=0;i<targets.length;){
     const at=targets[i].at,start=i;
@@ -354,7 +354,7 @@ function shapeHolds(targets,p,primary){
 // bytes and all source note positions remain immutable.
 export async function gradedChart(music,o,chart,progress,arrange){
   const p=levelProfile(o.level,o),blocks=[];
-  if(p.lanes===6)Object.assign(chart,sixOptions(o));
+  Object.assign(chart,sixOptions(o));
   const modern=chart.version===2&&!p.raw&&o.mode!=='conduct';
   const track=o.track>=0?o.track:!modern&&o.mode==='perform'&&!p.raw&&!music.stems.every(s=>s.drum)?music.lead:-1;
   const path=modern?melodyPlan(music,track):null;

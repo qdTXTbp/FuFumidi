@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { preset, cleanTheme, themePackage, importTheme } from '../src/core/rhythm/theme.js';
 import { layout } from '../src/core/rhythm/recital-paint.js';
-import { fourKeyArc, fourKeyFloorOffset } from '../src/core/rhythm/draw.js';
 
 test('theme flags round trip without changing existing appearance packages',async()=>{
   const original=preset();
@@ -36,16 +35,16 @@ test('spread interpolates only in the preview and keeps the end point fixed',()=
   }
 });
 
-test('four-key target rail and finger targets stay symmetric and clear of the bottom edge',()=>{
-  assert.equal(fourKeyFloorOffset(),92);
-  assert.equal(fourKeyFloorOffset(-300),80);
-  assert.equal(fourKeyFloorOffset(48),140);
-  for(const height of [360,720,2160]){
-    const curve={layout:'arc',arc:4};
-    for(let i=0;i<4;i++){
-      assert.equal(fourKeyArc({layout:'line',arc:4},i,height),0);
-      assert.equal(fourKeyArc(curve,i,height),fourKeyArc(curve,3-i,height));
+test('six-lane rail and finger targets stay symmetric and clear of the bottom edge',()=>{
+  for(const h of [360,720,1080])for(const w of [720,1280,1920])for(const line of [0,48,100]){
+    for(const kind of ['line','arc','fan']){
+      const g=layout(w,h,cleanTheme({...preset(0),layout:kind,arc:4}),{line});
+      for(let i=0;i<6;i++){
+        assert.ok(g.y(i)>g.top&&g.y(i)+g.radius<h);
+        assert.ok(Math.abs(g.y(i)-g.y(5-i))<1e-5);
+        assert.ok(Math.abs(g.x(i)+g.x(5-i)-w)<1e-5);
+        if(i)assert.ok(g.x(i)>g.x(i-1));
+      }
     }
-    assert.ok(fourKeyArc(curve,0,height)<fourKeyArc(curve,1,height));
   }
 });

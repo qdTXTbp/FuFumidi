@@ -1,10 +1,10 @@
 import { clamp } from './score.js';
-import { DEFAULT_KEYS, keyboardEvent, midiEvent, padEvents } from './input.js';
+import { SIX_KEYS, keyboardEvent, midiEvent, padEvents } from './input.js';
 import { listenForPerformance } from '../midiin.js';
 
 // A short-lived capture handle for a game, mapping test or live chart take.
 // Only game actions cross the boundary into the simulation / replay.
-export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pause,shift,
+export function openControls({device,midiId,keys=SIX_KEYS,octave=0,action,pause,shift,
   targets=()=>[],pitched=()=>false,lost=()=>{},connected=()=>{},enabled=()=>true}) {
   let stopped=false,releaseMidi,prev=[],index=-1,wasConnected=false;
   const pressed=new Map(),pitches=new Map();

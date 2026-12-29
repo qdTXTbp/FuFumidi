@@ -33,7 +33,7 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 - **Transcription and scores**　Choose Universal, Piano or Audio processing. Compare a passage with the original recording and recheck drum hits. Choose PDF pages or import an image, then review recognized staves one line at a time.
 - **Editing and arrangement**　Workspace → Edit opens a large piano roll with a lyrics lane. Use **Project** to show project controls and the save icon to save. Choose **Arrange** in the same toolbar to move clips across tracks on the Timeline or inspect them in Proof. Double-click an editable MIDI clip to return to its notes in the piano roll.
 - **Vocals and dialogue**　Tuning now uses DiffSinger exclusively. Use RVC in Cover to change a recorded voice, or use a local GPT-SoVITS model in Dialogue for spoken lines. See the [singer catalog](docs/diffsinger-resources-7.8.md) and [voice sources](docs/voice-sources-7.8.md) for availability and terms (Chinese).
-- **Rhythm**　Press `Ctrl+9` to [play](docs/RHYTHM.md) one of 150 built-in MIDI tracks or open your playlist. Four-lane (`D F J K`) and six-lane (`A S D J K L`) charts prioritize melody onsets. The record and highlight follow your selection. Hit feedback and results follow the workstation theme. Enable **Reduce motion** to limit animation.
+- **Rhythm**　Press `Ctrl+9` to [play](docs/RHYTHM.md) one of 150 built-in MIDI tracks or open your playlist. Six-lane (`A S D J K L`) charts prioritize melody onsets. The record and highlight follow your selection. Hit feedback and results follow the workstation theme. Enable **Reduce motion** to limit animation.
 
 ### Install or update
 
@@ -234,7 +234,7 @@ The audio renderer is written as a bucketed offline synthesis (`renderAudioBuffe
 Video export uses `canvas.captureStream` plus `MediaRecorder` to record the visualization canvas, then runs the captured stream through the bundled ffmpeg via the `video:transcode` bridge to produce an MP4 with the rendered audio. Available controls:
 
 - Aspect ratio: landscape, portrait, subtitle-safe area.
-- Resolution: 720p up to 4K.
+- Choose 720p or 1080p for video.
 - Frame rate: 24, 30, 60 fps.
 - Quality preset or a custom bitrate.
 - Clip length: 15 s, 30 s, 60 s, full song, or a custom range.

@@ -51,7 +51,7 @@ function cleanSpec(d) {
     channels:choice(d.channels,[1,2]),bits:choice(d.bits,[16,24,32]),kbps:choice(d.kbps,[96,128,192,256,320]),
     fps:choice(d.fps,[24,25,30,50,60]),height:choice(d.height,[360,540,720,1080]),crf:choice(d.crf,[16,20,24]),
     tail:number(d.tail,0,15),gain:number(d.gain,0,2),lufs:choice(d.lufs,[0,-14,-16,-18,-23]),
-    stems:number(d.stems,0,128),lanes:choice(d.lanes,[4,6]),level:number(d.level,1,15),
+    stems:number(d.stems,0,128),lanes:formats.includes('level')?choice(d.lanes,[6]):6,level:number(d.level,1,15),
     instrument:safeName(text(d.instrument||d.mode,100)),voice:{mode:token(d.voice?.mode||'auto')},
     threads:2,scene:choice(d.scene,['performance','midnight','paper'])};
   for(const key of ['a','d','s','r','brightness'])if(d.voice?.[key]!=null)spec.voice[key]=number(d.voice[key],0,10);

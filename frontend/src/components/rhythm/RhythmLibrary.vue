@@ -18,7 +18,7 @@ import { MODES, DEVICES, LEVELS, RULES, SOUNDS, clock, barAt, noteName } from '.
 import { LIBRARY } from '../../core/rhythm/repertoire.js';
 import { label, MODE_ICONS } from '../../core/rhythm/labels.js';
 import { saveFile } from '../../core/rhythm/package.js';
-import { keyName, SIX_PAD_TEXT, PAD_TEXT } from '../../core/rhythm/input.js';
+import { keyName, SIX_PAD_TEXT } from '../../core/rhythm/input.js';
 import { forgetSong } from '../../core/rhythm/archive.js';
 const r=rhythm(),o=r.o,playlists=usePlaylistStore();
 const advanced=ref(false), drawer=ref(null), uploads=ref(0);
@@ -128,8 +128,8 @@ const soundTips={
 const ruleTips={rhythm:'按轨道跟拍，音高自动校正。',dual:'分别评估节奏和音高，错音保留节奏分。',strict:'音高和时机都正确才算命中。'};
 const entryTips={free:'可选段、变速或循环练习',ranked:'固定路线 · 按相同规则排名'};
 const hotkey=computed(()=>{
-  if(o.device==='midi')return o.mode==='perform'&&o.rule!=='rhythm'?t('实际音高'):r.keys.length===6?'C D E F♯ G♯ A♯':'C D E F';
-  if(o.device==='pad')return (r.keys.length===6?SIX_PAD_TEXT:PAD_TEXT).slice(0,r.keys.length).join(' ');
+  if(o.device==='midi')return o.mode==='perform'&&o.rule!=='rhythm'?t('实际音高'):'C D E F♯ G♯ A♯';
+  if(o.device==='pad')return SIX_PAD_TEXT.slice(0,r.keys.length).join(' ');
   if(o.device==='keyboard')return o.mode==='perform'&&o.rule!=='rhythm'?'Z … M / Q … I':r.keys.map(keyName).join(' ');
   return t('点击对应轨道');
 });
@@ -288,7 +288,6 @@ function segment(key,val){
         </div>
         <div v-else-if="r.chart&&!r.isAuto()" class="rh-row rh-existing">
           <strong>{{r.keys.length}}K</strong><span>{{origin}}</span>
-          <button v-if="r.keys.length===4" class="rh-btn" @click="r.draft('six')">{{t('另存为六键谱')}}</button>
           <button class="rh-btn text" @click="r.autoVersion(true)">{{t('智能制谱')}}</button>
         </div>
         <div class="rh-settings">
@@ -307,9 +306,6 @@ function segment(key,val){
           </select></label>
         </div>
         <div class="rh-row rh-practice">
-          <div v-if="r.isAuto()" class="rh-seg compact">
-            <button v-for="n in [4,6]" :key="n" :aria-pressed="r.keys.length===n" @click="o.lanes=n;if(n===6&&!o.strategy)o.strategy='smart'">{{n}}K</button>
-          </div>
           <label class="rh-check"><input type="checkbox" v-model="o.rawNotes" @change="o.rawNotes && (o.adaptive=false)">{{t('原样演奏')}}</label>
           <label class="rh-check"><input type="checkbox" v-model="o.adaptive" :disabled="o.entry==='ranked'" @change="o.adaptive && (o.rawNotes=false)">{{t('动态难度')}}</label>
           <span v-if="r.fixed&&!r.customAuto" class="rh-hint">{{t('手工谱跟随作者变体，原样演奏保留全部动作。')}}</span>

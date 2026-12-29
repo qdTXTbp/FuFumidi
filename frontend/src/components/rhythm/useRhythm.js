@@ -24,8 +24,8 @@ import { sfxConfig } from '../../core/sfx.js';
 import { Session } from '../../core/rhythm/session.js';
 import { matchReplay, loadMedia, findLocalMidi } from '../../core/rhythm/match.js';
 import { errorText } from '../../core/rhythm/labels.js';
-import { laneCount, sixOptions, analyzeChart, templateChart, TEMPLATES, widen } from '../../core/rhythm/six.js';
-import { DEFAULT_KEYS, SIX_KEYS, deviceOffsetKey, validKeys } from '../../core/rhythm/input.js';
+import { laneCount, sixOptions, analyzeChart, templateChart, TEMPLATES } from '../../core/rhythm/six.js';
+import { SIX_KEYS, deviceOffsetKey, validKeys } from '../../core/rhythm/input.js';
 import { loadWallet, redeemTheme as redeem, get, list, save, remove, recordGame, storeSong, importReplay } from '../../core/rhythm/archive.js';
 import { plain, saveFile, readJSON, LIMIT } from '../../core/rhythm/package.js';
 
@@ -86,10 +86,10 @@ export function useRhythm(){
     },
     look:null,oneLook:null,themes:[],focus:false,favorites:[],tiles:false,partnerId:'',partnerLag:0,partnerKeys:PARTNER_KEYS.slice(),ramp:false,
     performance:reactive(performanceOptions()),unsaved:shallowReactive(new Map()),
-    feel:reactive(feel()),visualOffsets:{},bankStatus:'',legacyKeys:DEFAULT_KEYS.slice(),sixKeys:SIX_KEYS.slice(),
-    get keys(){return this.keyset(this.tab==='studio'&&this.selectedDraft?this.selectedDraft.chart:this.chart||this.o);},
-    set keys(v){if(v.length===6)this.sixKeys=v;else if(v.length===4)this.legacyKeys=v;},
-    keyset(c){return laneCount(c)===6?this.sixKeys:this.legacyKeys;},midiId:'',offsets:{},output:'',o,records:[],local:[],drafts:[],packs:[],
+    feel:reactive(feel()),visualOffsets:{},bankStatus:'',sixKeys:SIX_KEYS.slice(),
+    get keys(){return this.sixKeys;},
+    set keys(v){if(validKeys(v,6))this.sixKeys=v;},
+    midiId:'',offsets:{},output:'',o,records:[],local:[],drafts:[],packs:[],
     music:null,bytes:null,official:null,fixed:null,chart:null,base:null,customAuto:false,assets:[],packKey:'',
     run:null,result:null,stats:{},listening:'',auditionAt:0,recordLoading:false,selectedDraft:null,
     previewRecord:null,pending:null,offsetKey:'',conflict:0
@@ -413,7 +413,7 @@ export function useRhythm(){
     cues.stop();stopListening(false);silenceMain();
     r.error='';r.result=null;
     r.run={...args,wallet:r.wallet,tapSfx:r.tapSfx,bytes:args.bytes||r.bytes,look,focus:r.focus,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,
-      ramp:r.ramp&&args.options.loop&&!args.replay,feedback:feel(r.feel),keys:r.keyset(args.chart),midiId:r.midiId,output:r.output,key:uid(),media};
+      ramp:r.ramp&&args.options.loop&&!args.replay,feedback:feel(r.feel),keys:r.sixKeys,midiId:r.midiId,output:r.output,key:uid(),media};
   }
   async function launch(extra={}){
     const {preview=false,override,assets=r.assets}=extra;
@@ -541,7 +541,6 @@ export function useRhythm(){
     if(adapted)chart=adapted;
     else if(kind==='blank')chart={...blankChart(r.music,o.mode),...sixOptions(o)};
     else if(TEMPLATES.includes(kind))chart=templateChart(r.music,kind);
-    else if(kind==='six'&&r.base)chart=widen(plain(r.base),o);
     else if(kind==='auto')chart=await generate(o);
     else if(r.base)chart=plain(r.base);
     if(idAtStart!==chartEpoch||!r.active)return;
@@ -555,12 +554,10 @@ export function useRhythm(){
     r.drafts=[record,...r.drafts];
     if(idAtStart===chartEpoch&&r.active){r.selectedDraft=record;setTab('studio');}
   }
-  // settings() intentionally omits the legacy 4K lane field in replay data.
-  // Store the preference explicitly so switching 6K → 4K survives a restart.
   function remember(){
     if(!r.ready||configuring)return;
     clearTimeout(saving);
-    const value={focus:r.focus,favorites:r.favorites,tiles:r.tiles,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,ramp:r.ramp,preferences:{...settings(o),lanes:laneCount(o)},performance:performanceOptions(r.performance),feedback:feel(r.feel),visualOffsets:r.visualOffsets,midiId:r.midiId,keys:r.legacyKeys,sixKeys:r.sixKeys,offsets:r.offsets,output:r.output,
+    const value={focus:r.focus,favorites:r.favorites,tiles:r.tiles,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,ramp:r.ramp,preferences:{...settings(o),lanes:laneCount(o)},performance:performanceOptions(r.performance),feedback:feel(r.feel),visualOffsets:r.visualOffsets,midiId:r.midiId,sixKeys:r.sixKeys,offsets:r.offsets,output:r.output,
       selected:r.official?.id||(!r.fixed?r.music?.key||'':''),lastDraft:r.selectedDraft?.id};
     saving=setTimeout(()=>save('profile','preferences',value).catch(fail),120);
   }
@@ -575,7 +572,7 @@ export function useRhythm(){
       r.wallet=await loadWallet(r.themes);
       prefs=await get('profile','preferences');
       if(prefs){
-        Object.assign(o,settings(normalPreferences(prefs.preferences)),{lanes:prefs.preferences?.lanes===4?4:6});
+        Object.assign(o,settings({...normalPreferences(prefs.preferences),lanes:6}));
         // An existing installation may already have an explicit global look.
         Object.assign(r.performance,performanceOptions(prefs.performance||{recommend:false}));
         Object.assign(r.feel,feel(prefs.feedback));r.visualOffsets=prefs.visualOffsets||{};
@@ -584,7 +581,6 @@ export function useRhythm(){
         r.partnerId=prefs.partnerId||'';r.partnerLag=clamp(Number(prefs.partnerLag)||0,-500,500);
         if(validKeys(prefs.partnerKeys,6))r.partnerKeys=prefs.partnerKeys;
         r.ramp=!!prefs.ramp;
-        if(validKeys(prefs.keys,4))r.legacyKeys=prefs.keys;
         if(validKeys(prefs.sixKeys,6))r.sixKeys=prefs.sixKeys;
       }
     }catch(e){app.toast(errorText(e),'warn');}
@@ -621,7 +617,7 @@ export function useRhythm(){
     }catch(e){fail(e);}
   });
   watch(()=>r.feel.visual,v=>{if(r.offsetKey)r.visualOffsets={...r.visualOffsets,[r.offsetKey]:v};},{flush:'sync'});
-  watch(()=>[...Object.values(o),...Object.values(r.feel),...Object.values(r.performance),r.focus,r.favorites,r.tiles,r.partnerId,r.partnerKeys,r.partnerLag,r.ramp,r.legacyKeys,r.sixKeys,r.offsets,r.output,r.midiId],remember);
+  watch(()=>[...Object.values(o),...Object.values(r.feel),...Object.values(r.performance),r.focus,r.favorites,r.tiles,r.partnerId,r.partnerKeys,r.partnerLag,r.ramp,r.sixKeys,r.offsets,r.output,r.midiId],remember);
   Object.assign(r,{app,toast,applyLook,resetLook,fail,safe,refresh,stopListening,silenceMain,restoreMain,calibrate,offset,build,
     relinkRecording,playCue,selectSound:()=>playCue('select'),
     setMode,setTab,setEntry,autoVersion,isAuto,readFile,choose:safe(choose),uploaded:safe(uploaded),fromPlayer:safe(fromPlayer),

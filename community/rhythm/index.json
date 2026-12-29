@@ -2,15 +2,16 @@
   "schema": 1,
   "levels": [
     {
-      "id": "night-packet",
-      "title": "邮船夜航",
+      "id": "arcade-study",
+      "title": "Sun over the Arcade",
       "version": 1,
-      "kind": "light",
-      "mode": "story",
+      "kind": "standard",
+      "mode": "fall",
       "author": "FuFumidi",
-      "description": "跟随三连拍划桨，在码头回应船笛。",
-      "hash": "2d765a47fe26c6f24944b6ca0fe645644a2b9762012a1df7d9752686125910a5",
-      "size": 4444,
+      "lanes": 6,
+      "description": "六键练习 · 从钢琴独奏到合奏，留意中段的变拍。",
+      "hash": "1b9fd9340ae0b900e6f4c66c7f1593729fe13069ac0a2b6d1d3e83a03a00d7ea",
+      "size": 10953,
       "parts": [],
       "devices": [],
       "media": []

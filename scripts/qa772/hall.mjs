@@ -48,7 +48,7 @@ async function seed(){
     const record={id,at:Date.now()-i*100000,mode:o.mode,device:o.device,level:o.level,lanes:6,entry:o.entry,rule:o.rule,category:s.category,board:replay.board,musicKey:m.key,version:1,title:row.title,score:s.score,best:s.best,accuracy:s.accuracy,official:row.id,tails:s.tails};
     await app.eval('('+function(v){
       return new Promise((resolve,reject)=>{
-        const request=indexedDB.open('FuFumidi-Rhythm',1);
+        const request=indexedDB.open('FuFumidi-Rhythm');
         request.onupgradeneeded=()=>{for(const id of ['songs','drafts','replays','records','profile','assets','packs','metadata'])request.result.createObjectStore(id);};
         request.onsuccess=()=>{
           const db=request.result,tx=db.transaction(['replays','records'],'readwrite');

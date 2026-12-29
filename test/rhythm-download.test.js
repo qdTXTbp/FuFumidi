@@ -18,9 +18,14 @@ function fakeTask(log) {
     done:()=>log.push([id,'done']),fail:()=>log.push([id,'failed']),canceled:()=>log.push([id,'canceled'])});
 }
 
-test('legacy catalog object stays byte-identical after removing the old stages and both repository URLs obey preferences',async()=>{
-  const {introduction}=await import('../frontend/tests/fixtures/legacy-rhythm/introduction.js');
-  const {body,row}=await introduction();
+test('offline six-key study includes its own MIDI, round-trips exactly and both repository URLs obey preferences',async()=>{
+  const {openPack,makePack}=await import('../frontend/src/core/rhythm/package.js');
+  const {record,music,bytes}=await openPack(raw,undefined,level);
+  assert.equal(record.chart.lanes,6);
+  assert.equal(record.kind,'standard');
+  assert.equal(new Set(record.chart.targets.map(v=>v.lane)).size,6);
+  assert.equal(music.key,record.chart.musicKey);
+  const {body,row}=await makePack({...record,music,bytes,rights:true});
   assert.equal(sha(raw),level.hash);
   assert.deepEqual(row,level);
   assert.deepEqual(Buffer.from(body),raw);
@@ -40,12 +45,21 @@ test('only catalogued objects are admitted. Reject conflicting duplicates, undec
   const media={...part,parts:[part.hash]};
   const deluxe={...level,kind:'deluxe',parts:[part],media:[media]};
   assert.equal(validateIndex({schema:1,levels:[deluxe]}).files.size,2);
-  for(const rows of [[level,level],[{...level,id:undefined}],[{...level,hash:[level.hash]}],
+  for(const rows of [[level,level],[{...level,id:undefined}],[{...level,hash:[level.hash]}],[{...level,lanes:4}],[{...level,lanes:undefined}],
     [{...level,size:65*1024**2}],[{...level,parts:[part]}],[{...deluxe,media:[]}],
     [{...deluxe,parts:[{...part,size:9*1024**2}]}],[{...deluxe,media:[{...media,size:30}]}],
     [level,{...level,id:'second',size:5}],[{...level,devices:['unknown']}]]){
     assert.throws(()=>validateIndex({schema:1,levels:rows}),/badCatalog/);
   }
+});
+
+test('obsolete catalogue rows never authorize downloads or suppress a valid six-key level',async()=>{
+  const old={...level,id:'retired',hash:'9'.repeat(64),lanes:4};
+  const implicit={...level,id:'absent',hash:'7'.repeat(64),lanes:undefined};
+  const index=Buffer.from(JSON.stringify({schema:1,levels:[old,level,implicit]}));
+  const api=createCommunity({source:()=>'auto',task:fakeTask([]),fast:{downloadBuffer:async()=>({ok:true,bytes:index})}});
+  assert.deepEqual((await api.catalog()).levels,[level]);
+  for(const row of [old,implicit])assert.equal((await api.read(row.hash)).error,'unknownObject');
 });
 
 test('two local mirrors exercise real shared download code, fallback, verification and cleanup',async t=>{

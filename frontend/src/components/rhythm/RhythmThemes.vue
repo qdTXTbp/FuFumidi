@@ -1,4 +1,5 @@
 <script setup>
+import { surfaceScale } from '../../core/rhythm/surface-scale.js';
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch, nextTick } from 'vue';
 import Icon from '../Icon.vue';
 import { rhythm } from './useRhythm.js';
@@ -415,7 +416,7 @@ const sim={options:{speed:1,reduceMotion:false},mode:'fall',stats:{combo:0},musi
 function draw(){
   const cv=display.value;
   if(cabinet.value||!cv||!cv.clientWidth||!cv.clientHeight)return;
-  const w=cv.clientWidth,h=cv.clientHeight,dpr=Math.min(devicePixelRatio||1,1.7);
+  const w=cv.clientWidth,h=cv.clientHeight,dpr=surfaceScale(w,h,Math.min(devicePixelRatio||1,1.7));
   const width=Math.floor(w*dpr),height=Math.floor(h*dpr);
   if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height;}
   const c=cv.getContext('2d');
@@ -745,7 +746,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
 .rt-stage canvas{position:absolute;width:100%;height:100%;inset:0;}
 .rt-edit .rt-stage canvas{touch-action:none;}
 .rt-edit .rt-stage canvas:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;}
-.rt-geometry{display:flex;align-items:center;gap:4px;pointer-events:none;margin-left:auto;min-width:0;font-size:var(--fs-sm);color:var(--rh-white);}
+.rt-geometry{display:flex;align-items:center;gap:var(--sp-1);pointer-events:none;margin-left:auto;min-width:0;font-size:var(--fs-sm);color:var(--rh-white);}
 .rt-geometry output{flex-shrink:0;max-width:100%;}
 .rt-geometry>*{background:var(--glass-dark);padding:3px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:var(--r-sm);font-variant-numeric:tabular-nums;}
 .rt-titling{position:absolute;top:0;left:0;right:0;z-index:1;pointer-events:none;display:flex;align-items:center;gap:calc((var(--sp-2) + var(--sp-3)) / 2);color:var(--rh-white);background:linear-gradient(var(--rh-deep),transparent);padding:13px 18px 20px;text-shadow:0 1px 5px var(--rh-deep);}

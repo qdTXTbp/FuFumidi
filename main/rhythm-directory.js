@@ -62,7 +62,7 @@ function checkEntry(raw,validateIndex,{submission=false}={}){
       raw.musicKey.endsWith('.'+raw.sequence)&&integer(raw.duration,1,86400000));
   }
   if(isChart(raw.kind)){
-    ensure([4,6].includes(raw.lanes)&&integer(raw.targets,1,1200000)&&integer(raw.peak,1,7));
+    ensure(raw.lanes===6&&integer(raw.targets,1,1200000)&&integer(raw.peak,1,7));
     ensure(typeof raw.level==='string'&&(/^(?:[1-9]|1[0-5])$/.test(raw.level)||
       ['easy','normal','hard','adaptive','expert','original','master','custom'].includes(raw.level)));
     ensure(Array.isArray(raw.media)&&raw.media.every(x=>only(x,['hash','size','parts']))&&
@@ -111,6 +111,7 @@ async function readDirectory(ref,fetchJSON,validateIndex,mode,files,paths){
     const list=await fetchJSON(catalogSource(ref,shard.kind+'/'+shard.hash+'.json'),shard);
     ensure(Array.isArray(list)&&list.length<=1000);
     for(const entry of list){
+      if(isChart(shard.kind)&&entry?.kind===shard.kind&&(entry.lanes===4||entry.lanes==null))continue;
       checkEntry(entry,validateIndex);
       ensure(entry.kind===shard.kind);
       const key=entry.id.toLowerCase()+'@'+entry.version;

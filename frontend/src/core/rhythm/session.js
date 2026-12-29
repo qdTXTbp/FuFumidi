@@ -1,7 +1,7 @@
 import { completionUnits, ratingOf } from './evaluation.js';
 import { NOTE_WINDOWS, timingGrade } from './performance-options.js';
 import { roleOf, activeHand, phraseResponse, conductGesture } from './ensemble.js';
-import { laneCount, sixOptions } from './six.js';
+import { laneCount, sixOptions, matchesLaneSpec } from './six.js';
 // Deterministic simulation. Only transport time, not frame cadence or the audio lookahead,
 // moves this machine. It is also used to recompute imported performances.
 import { lowerBound, clamp, RULES, SOUNDS } from './score.js';
@@ -39,8 +39,9 @@ export function qualifying(o){
 }
 export class Session {
   constructor(music,chart,options={},callbacks={}) {
+    if(!matchesLaneSpec(chart)||options?.lanes!=null&&options.lanes!==6)throw Error('invalidChart');
     this.lanes=laneCount(chart);
-    this.options=settings({...options,lanes:this.lanes,...(this.lanes===6?sixOptions(chart):{})});
+    this.options=settings({...options,lanes:this.lanes,...sixOptions(chart)});
     const o=this.options;
     this.chart=chart;
     this.music=music;
@@ -305,7 +306,7 @@ export class Session {
     const lane=input.lane;
     const player=this.options.duet&&input.player===2?2:1;
     if(lane===this.lanes&&token.startsWith('p:'))this.handlers.pedal?.(token,true);
-    if(!this.skipRecording)this.inputs.push({at:this.now,kind,token,lane,pitch,playedAt:stamp,...(this.options.duet?{player}:{}),...(this.lanes===6&&input.velocity!=null?{velocity:clamp(Math.round(input.velocity)||90,1,127)}:{})});
+    if(!this.skipRecording)this.inputs.push({at:this.now,kind,token,lane,pitch,playedAt:stamp,...(this.options.duet?{player}:{}),...(input.velocity!=null?{velocity:clamp(Math.round(input.velocity)||90,1,127)}:{})});
     let best=-1,quality=Infinity,correct=null;
     for(let i=this.first;i<this.limit;i++){
       const t=this.chart.targets[i];
@@ -329,7 +330,7 @@ export class Session {
     }
     const late=(stamp-t.at)/this.options.speed;
     const grade=this.rule==='strict'&&correct===false?0:Math.max(1,timingGrade(late,this.windows));
-    if(this.mode==='conduct'&&this.lanes===6&&!t.extra){
+    if(this.mode==='conduct'&&!t.extra){
       const intent=conductGesture(t,input.velocity,grade);
       this.gestures.push({at:stamp,index:best,...intent});
       this.dynamics=intent.gain;
@@ -375,12 +376,12 @@ export function replayFrom(session,hash){
   const {options:o,chart}=session;
   return {format:'fu-replay',schema:1,hash,board:boardKey(hash,o),musicKey:chart.musicKey,
     mode:chart.mode,version:chart.version,options:{...o,volume:undefined,offset:0},
-    ...(o.lanes===6?{calibration:o.offset,decisionLog:session.phrases.slice()}:{}),
+    calibration:o.offset,decisionLog:session.phrases.slice(),
     origin:chart.source==='official'?chart.id:chart.source==='auto'?'auto':'custom',
     manualBpm:chart.manualBpm||0,title:chart.title,events:session.inputs,summary:session.summary()};
 }
 export function validateReplay(r){
-  if(r?.format!=='fu-replay'||r.schema!==1||!Array.isArray(r.events)||r.events.length>2500000||
+  if(r?.options?.lanes!==6||r.format!=='fu-replay'||r.schema!==1||!Array.isArray(r.events)||r.events.length>2500000||
     typeof r.hash!=='string'||typeof r.musicKey!=='string'||
     !/^[a-f0-9]{64}$/.test(r.hash)||!/^[a-f0-9]{64}\.\d{1,6}$/.test(r.musicKey)||
     typeof r.title!=='string'||r.title.length>120||!r.options||typeof r.options!=='object'||Array.isArray(r.options)||
@@ -388,7 +389,7 @@ export function validateReplay(r){
     typeof r.origin!=='string'||!/^[a-z]{1,16}$/.test(r.origin))throw Error('badReplay');
   const o=settings(r.options);
   if(['noteMode','noMiss','veil','adaptive','rawNotes'].some(k=>r.options[k]!=null&&o[k]!==r.options[k])||
-     r.options.lanes!=null&&![4,6].includes(r.options.lanes)||r.mode!==o.mode||r.board!==boardKey(r.hash,o)||o.from>86400000||o.to>86400000||
+     r.mode!==o.mode||r.board!==boardKey(r.hash,o)||o.from>86400000||o.to>86400000||
      (o.to&&o.to<=o.from)||(!Number.isFinite(r.manualBpm)||r.manualBpm!==0&&(r.manualBpm<20||r.manualBpm>400))||
      Object.keys(o).some(k=>k!=='volume'&&k!=='offset'&&o[k]!==r.options[k]))throw Error('badReplay');
   let last=-Infinity;
@@ -404,7 +405,7 @@ export function validateReplay(r){
     if(i.velocity!=null&&(!Number.isInteger(i.velocity)||i.velocity<1||i.velocity>127))throw Error('badReplay');
     return {kind:i.kind,token:i.token,lane:i.lane,...(i.velocity!=null?{velocity:i.velocity}:{}),pitch:i.pitch??null,...(o.duet?{player:i.player||1}:{}),at:i.at,playedAt:clamp(i.playedAt??i.at,i.at-80,i.at)};
   });
-  return {format:'fu-replay',schema:1,...(o.lanes===6?{calibration:clamp(Math.round(Number(r.calibration))||0,-500,500)}:{}),hash:r.hash,musicKey:r.musicKey,options:o,title:r.title,
+  return {format:'fu-replay',schema:1,calibration:clamp(Math.round(Number(r.calibration))||0,-500,500),hash:r.hash,musicKey:r.musicKey,options:o,title:r.title,
     origin:r.origin,manualBpm:r.manualBpm,version:r.version,events,mode:o.mode,board:boardKey(r.hash,o)};
 }
 export class Playback {

@@ -8,20 +8,12 @@ import { makeDotActor } from './dot-actor.js';
 import { roleOf } from './ensemble.js';
 import { RHYTHM_INK as paint } from '../palette.js';
 import { noteName, clamp, lowerBound, beatTime } from './score.js';
-import { keyForTarget, SIX_PAD_TEXT, PAD_TEXT, padHint, pianoKeys } from './input.js';
+import { surfaceScale } from './surface-scale.js';
+import { keyForTarget, SIX_PAD_TEXT, padHint, pianoKeys } from './input.js';
 import { colors } from './art.js';
 import { paintSleeve, sleeveScene } from './library-art.js';
 
 export const laneWidth=w=>Math.min(w*.88,760);
-// Share the hit rail with the keyboard/touch caps, including negative line offsets.
-export function fourKeyFloorOffset(line=0) {
-  return Math.max(80,92+line);
-}
-export function fourKeyArc(theme,lane,h) {
-  if(!theme||theme.layout==='line')return 0;
-  const depth=Math.min(36,h*.045)*clamp((theme.arc??0)/4,0,1);
-  return -depth*Math.max(0,((lane-1.5)**2-.25)*.5);
-}
 const CYAN=paint.cyan,GOLD=paint.gold,ICE=paint.ice;
 const classic=[paint.laneA,paint.laneB,paint.laneC,paint.laneD];
 function round(c,x,y,w,h,r,color){
@@ -43,8 +35,8 @@ function targetLabel(t,sim,keys,octave){
   const pitched=sim.mode==='perform'&&sim.rule!=='rhythm';
   if(t.kind==='pedal')return sim.options.device==='keyboard'?'⇧':sim.options.device==='pad'?'RB':'♩';
   if(sim.options.device==='keyboard')return keyForTarget(t,pitched,octave,keys);
-  if(sim.options.device==='pad')return pitched&&!t.extra?padHint(t.pitch,octave,sim.lanes):(sim.lanes===6?SIX_PAD_TEXT:PAD_TEXT)[t.lane];
-  if(sim.options.device==='midi')return pitched&&!t.extra?noteName(t.pitch):(sim.lanes===6?['C','D','E','F♯','G♯','A♯']:['C','D','E','F'])[t.lane];
+  if(sim.options.device==='pad')return pitched&&!t.extra?padHint(t.pitch,octave,sim.lanes):SIX_PAD_TEXT[t.lane];
+  if(sim.options.device==='midi')return pitched&&!t.extra?noteName(t.pitch):['C','D','E','F♯','G♯','A♯'][t.lane];
   return pitched&&!t.extra?noteName(t.pitch):String(t.lane+1);
 }
 function impulses(c,w,h,show,sim,near){
@@ -75,7 +67,7 @@ export function renderer(canvas){
   return function draw(sim,opts={}){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(w<4||h<4)return;
-    const scale=Math.min(devicePixelRatio||1,1.65);
+    const scale=surfaceScale(w,h,Math.min(globalThis.devicePixelRatio||1,opts.pixelRatio||1.65));
     if(canvas.width!==Math.floor(w*scale)||canvas.height!==Math.floor(h*scale)){
       canvas.width=w*scale;canvas.height=h*scale;
     }
@@ -83,7 +75,7 @@ export function renderer(canvas){
     c.setTransform(scale,0,0,scale,0,0);
     const feel=opts.feel||{};
     const show=sim.show,now=visualTime(sim,opts),reduce=sim.options.reduceMotion||feel.flash===false;
-    const custom=opts.theme&&sim.lanes===6&&!opts.piano;
+    const custom=opts.theme&&!opts.piano;
     const identity=sim.music?.key||show.scene;
     const key=[identity,show.scene,canvas.width,canvas.height].join('/');
     if(!custom&&!opts.media&&cache!==key){
@@ -108,19 +100,19 @@ export function renderer(canvas){
     }
     if(!custom&&!reduce&&!opts.focus)impulses(c,w,h,show,sim,next);
     const approach=1780*sim.options.speed/(feel.speed||1);
-    const lanes=sim.lanes||4,mid=(lanes-1)*.5;
-    const hues=lanes===6?[classic[0],classic[1],classic[2],classic[3],classic[1],classic[0]]:classic;
+    const lanes=sim.lanes,mid=(lanes-1)*.5;
+    const hues=[...classic,classic[1],classic[0]];
     const center=w*.5, size=laneWidth(w)*(opts.piano?1:feel.width||1),slot=size/lanes;
-    const floor=h-(opts.piano?120:lanes===4?fourKeyFloorOffset(feel.line):92+(feel.line||0)),top=Math.min(h*.3,148),run=floor-top;
+    const floor=h-(opts.piano?120:92+(feel.line||0)),top=Math.min(h*.3,148),run=floor-top;
     if(run<20)return;
     const style=sim.mode;
     const conduct=style==='conduct', story=style==='story', play=style==='perform';
-    const taper=lanes===4&&opts.theme?(opts.theme.layout==='fan'?.62:0):conduct?.55:story?.68:play?.05:.41;
+    const taper=conduct?.55:story?.68:play?.05:.41;
     const spread=p=>1-(1-p)*taper;
     const keyboard=opts.piano?pianoKeys(opts.octave):null;
     const x=(lane,f)=>center+slot*(lane-mid)*spread(f);
     const fraction=at=>1-(at-now)/approach;
-    const arc=k=>keyboard?0:lanes===4?fourKeyArc(opts.theme,k,h):-2.75*((k-mid)**2-.25);
+    const arc=k=>keyboard?0:-2.75*((k-mid)**2-.25);
     const y=(f,k=mid)=>top+(run+arc(k))*(play?f:.34*f+.66*f*f);
     c.lineCap='round';
     if(!opts.focus){
@@ -129,7 +121,7 @@ export function renderer(canvas){
     }
     if(conduct){
       const s=Math.min(w/8,70), cy=custom?Math.max(h*.21,125):top-10;
-      const points=lanes===6?[[-1,0],[-.65,-.32],[-.2,-.5],[.2,-.5],[.65,-.32],[1,0]]:[[-1,0],[-.38,-.4],[.38,-.4],[1,0]];
+      const points=[[-1,0],[-.65,-.32],[-.2,-.5],[.2,-.5],[.65,-.32],[1,0]];
       for(let i=0;i<lanes;i++){
         const [tx,ty]=points[i];
         dot(c,center+tx*s,cy+s*ty,i===next?.lane?6:3,i===next?.lane?GOLD:ICE);
@@ -188,20 +180,7 @@ export function renderer(canvas){
       const x1=x(lane-.5,1),x2=x(lane+.5,1);
       const y1=y(1,lane-.5),y2=y(1,lane+.5);
       const hue=feel.contrast?ICE:hues[lane];
-      // Contact glow stays below the descending label. A strong centre
-      // pixel remains visible even when all animated feedback is disabled.
-      if(!keyboard&&lanes===4){
-        const down=opts.pressed?.has(lane);
-        const contactY=y(1,lane);
-        const contact=c.createLinearGradient(0,contactY-34,0,contactY+6);
-        contact.addColorStop(0,hue+'00');
-        contact.addColorStop(.85,hue+(down?'85':'28'));
-        contact.addColorStop(1,hue+'00');
-        c.fillStyle=contact;c.fillRect(x1,contactY-34,x2-x1,40);
-        line(c,x1,y1,(x1+x2)*.5,contactY,2,hue);
-        line(c,(x1+x2)*.5,contactY,x2,y2,2,hue);
-        line(c,x1+slot*.35,contactY,x2-slot*.35,contactY,down?5:3,ICE);
-      }else line(c,x1,y1,x2,y2,3,CYAN);
+      line(c,x1,y1,x2,y2,3,CYAN);
     }
     const list=sim.chart.targets;
     const start=Math.max(sim.begin,lowerBound(list,now-sim.window));
@@ -269,7 +248,7 @@ export function renderer(canvas){
       const needsLabel=opts.theme?.hints||conduct||sim.options.duet||(play&&sim.rule!=='rhythm')||t.kind==='pedal';
       const key=(partner?'② ':'')+(t.kind==='cut'?'× ':'')+(needsLabel?targetLabel(t,sim,mapped,opts.octave):'');
       // A hit label and hand assignment are distinct from the authored note.
-      if(key)text(c,xx,yy,key+(lanes===6&&t.refs?.length>1?' ×'+t.refs.length:''),Math.max(9,Math.min(16,10+6*u)*factor),paint.ink);
+      if(key)text(c,xx,yy,key+(t.refs?.length>1?' ×'+t.refs.length:''),Math.max(9,Math.min(16,10+6*u)*factor),paint.ink);
       if(play&&sim.rule!=='rhythm'&&!t.extra&&t.kind!=='pedal'&&key!==noteName(t.pitch)&&u>.16)text(c,xx,yy-tall*.5-10,noteName(t.pitch),12);
       if(t.extra&&!conduct)dot(c,xx,yy+tall*.5+5,2.8,ICE);
       c.restore();

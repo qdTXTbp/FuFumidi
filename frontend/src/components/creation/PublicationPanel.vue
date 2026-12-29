@@ -55,7 +55,7 @@ function recall(){
   try{
     const data=JSON.parse(localStorage.getItem(key));
     const base=defaultOptions();
-    for(const k of Object.keys(base))if(typeof data[k]===typeof base[k]&&k!=='credit'&&k!=='allow'&&k!=='formats')o[k]=data[k];
+    for(const k of Object.keys(base))if(typeof data[k]===typeof base[k]&&!['credit','allow','formats','lanes'].includes(k))o[k]=data[k];
     o.formats=data.formats.filter(k=>Object.hasOwn(types,k));
     o.allow=false;
   }catch{app.toast(t('无法读取预设'),'warn');}
@@ -222,7 +222,6 @@ onBeforeUnmount(()=>{stop();cancel();});
             <label>{{t('画质')}}<select class="select-input" v-model.number="o.crf"><option :value="16">{{t('高')}}</option><option :value="20">{{t('标准')}}</option><option :value="24">{{t('小体积')}}</option></select></label>
           </div>
           <div class="pub-fields" v-if="needs.level">
-            <label>{{t('键位')}}<select class="select-input" v-model.number="o.lanes"><option :value="4">4K</option><option :value="6">6K</option></select></label>
             <label>{{t('难度')}}<select class="select-input" v-model.number="o.level"><option v-for="n in 15" :key="n" :value="n">Lv.{{n}}</option></select></label>
             <label class="pub-credit">{{t('素材署名')}}<input data-credit class="select-input" maxlength="160" v-model.trim="o.credit"/></label>
           </div>

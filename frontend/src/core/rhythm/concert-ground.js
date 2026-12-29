@@ -1,3 +1,4 @@
+import {surfaceSize} from './surface-scale.js';
 // Procedural proscenia. The upper score field and the bottom scenery have
 // separate lifetimes so a local photograph never gets replaced by a preset.
 import { TAU, snow, ivory, mix, glow, gradient, paint, rotate, rng, oval, spark } from './concert-ink.js';
@@ -413,7 +414,7 @@ function paintSurface(c,w,h,s,base){
     }
     c.restore();return;
   }
-  const ww=Math.min(2048,Math.ceil(w*1.12)),hh=Math.min(1230,Math.ceil(h*1.12));
+  const {w:ww,h:hh}=surfaceSize(w,h,1.12);
   const layer=surface(s,base,ww,hh),height=h*layer.height/hh;
   c.drawImage(layer,0,h-height,w,height);
 }

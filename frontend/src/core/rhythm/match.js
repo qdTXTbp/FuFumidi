@@ -20,6 +20,7 @@ export async function loadMedia(assets=[]) {
 // A shared replay is just input data. Reconstruct the score from local content;
 // never accept tallies, chart data, script, device paths or achievements from it.
 export async function matchReplay(value,library={}) {
+  if(value?.options?.lanes!==6)throw Error('badReplay');
   const replay=validateReplay(value);
   const {options,musicKey}=replay;
   const official=replay.origin==='auto'?builtInByKey(musicKey):null;
@@ -44,13 +45,14 @@ export async function matchReplay(value,library={}) {
     const preserved=await get('assets','chart:'+replay.hash);
     if(preserved)candidates.push(preserved);
     for(const item of [...(library.drafts||[]),...(library.packs||[])]){
-      if(item.chart.musicKey===musicKey&&item.chart.mode===options.mode)candidates.push(item);
+      if(item.chart?.lanes===6&&item.chart.musicKey===musicKey&&item.chart.mode===options.mode)candidates.push(item);
       for(const prior of item.history||[]){
-        if(prior.chart.musicKey===musicKey&&prior.chart.mode===options.mode)candidates.push(prior);
+        if(prior.chart?.lanes===6&&prior.chart.musicKey===musicKey&&prior.chart.mode===options.mode)candidates.push(prior);
       }
     }
   }
   for(const candidate of candidates){
+    if(candidate.chart?.lanes!==6)continue;
     let chart;
     try{chart=adapt(candidate.chart,options);}catch{continue;}
     if(chartIssues(chart,music).length||await chartHash(chart)!==replay.hash)continue;

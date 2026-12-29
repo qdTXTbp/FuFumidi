@@ -2,9 +2,9 @@ import { gradedChart } from './graded-chart.js';
 import { LEGACY_LEVELS, levelOf } from './difficulty.js';
 import { modifiers, modifierFlags } from './performance-options.js';
 import { practiceOptions } from './ensemble.js';
-import { MODES, DEVICES, LEVELS, RULES, SOUNDS, MAX_NOTES, beatTime, beatNumber, clamp, sorted, lowerBound, digest } from './score.js';
+import { MODES, DEVICES, LEVELS, RULES, SOUNDS, MAX_NOTES, beatTime, clamp, sorted, lowerBound, digest } from './score.js';
 
-import { laneCount, sixOptions, matchesLaneSpec, widen, createSixWriter } from './six.js';
+import { laneCount, sixOptions, matchesLaneSpec, arrangeCuePulses, createSixWriter } from './six.js';
 
 export const ACTIONS=['tap','hold','accent','cue','cut','echo','step','pedal'];
 export const EVENTS=['scene','camera','effect','actor','mode','branch','end','caption','backdrop','ensemble'];
@@ -14,14 +14,15 @@ export const ACTORS=['idle','wave','jump','bow','conduct'];
 export const CAMERA=['wide','close','left','right'];
 export const CONDITIONS=['accuracy','combo','miss','lane','last'];
 export const CHART_VERSION=1;
-export const LANES=4;
+export const LANES=6;
 
 export function settings(raw={}) {
+  if(raw.lanes!=null&&raw.lanes!==LANES)throw Error('invalidChart');
   const choose=(a,v,f)=>a.includes(v)?v:f;
   const mode=choose(MODES,raw.mode,'fall');
   return {
     ...modifiers(raw),
-    ...(raw.lanes===6?{...sixOptions(raw),...practiceOptions(raw)}:{}),
+    ...sixOptions(raw),...practiceOptions(raw),
     mode, device:choose(DEVICES,raw.device,'keyboard'),
     // Preserve v1 tokens only on old replays and explicit author previews.
     level:Object.hasOwn(LEGACY_LEVELS,raw.level)?raw.level:String(levelOf(raw.level)),
@@ -47,14 +48,13 @@ export function settings(raw={}) {
 }
 
 export function blankChart(music,mode,source='custom') {
-  return {schema:CHART_VERSION,source,musicKey:music.key,title:music.title,author:'',version:1,mode,
+  return {...sixOptions(),schema:CHART_VERSION,source,musicKey:music.key,title:music.title,author:'',version:1,mode,
     description:'',scene:'sky',targets:[],events:[],variants:[],media:[],sequence:music.sequence,
     manualBpm:music.manualBpm||0,extras:[],goal:60};
 }
 export function noteTarget(n,index,lane,kind='tap',end=0) {
   return {at:n.at,end:end>n.at?end:n.at,lane,pitch:n.pitch,kind,refs:[index]};
 }
-export function laneAt(pitch) { return Math.abs(Math.floor(pitch))%4; }
 export function barNotes(music,bar,track=-1) {
   const a=[];
   for(let j=lowerBound(music.notes,bar.at);j<music.notes.length;j++){
@@ -138,29 +138,20 @@ export async function autoChart(music,options,progress=async()=>{},generation=2)
   // Previous-generation automatic charts are reproduced solely for v1 replays.
   const original=o.level==='original', easy=o.level==='easy', drum=music.stems.every(s=>s.drum);
   const lead=o.track>=0?o.track:o.mode==='perform'&&!drum&&!original?music.lead:-1;
-  const six=o.lanes===6&&(o.mode!=='conduct'||original)?createSixWriter(music,o,chart):null;
+  const six=o.mode!=='conduct'||original?createSixWriter(music,o,chart):null;
   const gap=(easy?245:96)*o.speed;
-  let previous=-1,played=0,last=-Infinity, sustainUntil=0;
+  let played=0,last=-Infinity;
   let lane=0;
-  let carry=null;
   const add=t=>{chart.targets.push(t);last=t.at;played++;};
   for(const bar of bars) {
     if(bar.i%128===0)await progress(Math.floor(99*bar.i/bars.length));
     const indices=barNotes(music,bar,lead);
     if(!original&&o.arrange!=='off')background(music,bar,barNotes(music,bar),o.arrange,chart.extras);
     if(six){six(bar,indices);continue;}
-    if(!indices.length){
-      // A sustained note is still music. Extend only while it sounds, never into a rest.
-      if(carry&&o.expand&&!music.timed&&!original&&o.mode!=='perform'){
-        const at=beatTime(bar,Math.floor(bar.num/2));
-        if(at<Math.min(carry.end,bar.end)&&at-last>=gap)add({at,end:at,lane:(carry.lane+1)%4,
-          pitch:carry.pitch,kind:'step',refs:[],extra:true});
-      }
-      continue;
-    }
-    let pure=0;
+    if(!indices.length)continue;
+    // Preserve the four-beat conductor gesture cycle for six-lane replays.
     const before=played;
-    if(o.mode==='conduct' && !original) {
+    {
       const unit=bar.den===8&&bar.num%3===0&&bar.num>=6?3:easy&&bar.num>=4?2:1;
       let soundingUntil=0;
       for(const j of indices)soundingUntil=Math.max(soundingUntil,notes[j].end);
@@ -177,66 +168,6 @@ export async function autoChart(music,options,progress=async()=>{},generation=2)
       }
       continue;
     }
-    for(let x=0;x<indices.length;){
-      const first=notes[indices[x]];
-      const group=[];
-      while(x<indices.length && notes[indices[x]].at-first.at<=(original?0:28)) group.push(indices[x++]);
-      if(original){
-        for(const idx of group){
-          const n=notes[idx],hold=n.end-n.at>=500;
-          add(noteTarget(n,idx,laneAt(n.pitch),hold?'hold':'tap',hold?n.end:0));
-        }
-        continue;
-      }
-      const rank=j=>{
-        const n=notes[j];
-        const phrase=previous<0?0:Math.max(-15,12-Math.abs(previous-n.pitch));
-        return n.vel*.45 + (n.track===music.lead?18:0)+phrase+(n.drum?0:n.pitch*.16);
-      };
-      const j=group.reduce((a,b)=>rank(a)>=rank(b)?a:b);
-      const n=notes[j],p=n.pitch;
-      const onBeat=beatNumber(bar,n.at);
-      const accent=Math.abs(onBeat-Math.round(onBeat))<.055;
-      if(n.at-last<gap||n.at<sustainUntil|| (easy && !accent && x<indices.length &&
-          notes[indices[x]].at-n.at<gap && notes[indices[x]].vel>n.vel))continue;
-      let holdEnd=n.end;
-      if(n.end>bar.end&&!n.drum){
-        // Carry a real tie over a barline, but never bury the next phrase.
-        let i=lowerBound(notes,bar.end);
-        while(i<notes.length&&notes[i].at<holdEnd&&lead>=0&&notes[i].track!==lead)i++;
-        if(i<notes.length)holdEnd=Math.min(holdEnd,notes[i].at);
-      }
-      const isHold=!n.drum && holdEnd-n.at>Math.max(480,bar.beat*1.2) &&
-        (indices[x]==null || notes[indices[x]].at>=holdEnd-40);
-      lane=n.drum?({36:0,35:0,38:1,40:1,42:2,46:3}[p]??laneAt(p)):
-        previous<0?laneAt(p):p===previous?(lane+2)%4:clamp(lane+Math.sign(p-previous),0,3);
-      const story=o.mode==='story';
-      const t=noteTarget(n,j,lane,isHold?'hold':story?'echo':accent?'accent':'tap',isHold?holdEnd:0);
-      carry=t.kind==='hold'?t:null;
-      if(t.kind==='hold')sustainUntil=t.end-35;
-      t.refs=group.filter(k=>notes[k].pitch===p&&notes[k].at===n.at&&notes[k].drum===n.drum);
-      t.optional=!accent && (played%2!==0);
-      add(t);previous=p;
-      if(!easy&&accent&&!isHold&&group.length>=3){
-        // A second hand can echo the lowest chord tone. Leave inner voices
-        // in the band, and let a mouse collapse the two attacks into one.
-        const others=group.filter(k=>notes[k].at===n.at&&notes[k].pitch!==p);
-        if(others.length){
-          const low=others.reduce((a,b)=>notes[a].pitch<notes[b].pitch?a:b);
-          const answer=noteTarget(notes[low],low,(lane+2)%4,story?'echo':'tap');
-          answer.optional=true;add(answer);
-        }
-      }
-    }
-    if(played-before===1&&o.expand&&!music.timed&&o.mode!=='perform'&&!original) {
-      const n=chart.targets.at(-1);
-      for(let k=1;k<bar.num&&pure<3;k++){
-        const at=beatTime(bar,k);
-        if(at>=Math.min(bar.end,music.length) || at-last<Math.max(260,gap) || at>=notes[n.refs[0]].end) continue;
-        add({at,end:at,lane:(n.lane+1+pure)%4,pitch:n.pitch,kind:'step',refs:[],extra:true,optional:pure>0});
-        pure++;
-      }
-    }
   }
   sorted(chart.targets);
   if(!chart.targets.length)throw Error('noNotes');
@@ -246,7 +177,7 @@ export async function autoChart(music,options,progress=async()=>{},generation=2)
   }
   if(!original && o.mode==='conduct')chart.events.push({at:0,type:'actor',value:'conduct'});
   await progress(100);
-  return o.lanes===6&&!six?widen(chart,o):chart;
+  return six?chart:arrangeCuePulses(chart,o);
 }
 
 export function addFork(chart,at,end,yes='encore',no='harbour',preserveLanes=false){
@@ -259,7 +190,7 @@ export function addFork(chart,at,end,yes='encore',no='harbour',preserveLanes=fal
     for (const t of options.slice(0,4)) {
       t.route=no;
       // Keep six-lane holds on the same finger across alternative routes.
-      chart.targets.push({...t,kind:t.kind==='hold'?'hold':'accent',lane:preserveLanes||chart.lanes===6?t.lane:3-t.lane,route:yes,lock:true});
+      chart.targets.push({...t,kind:t.kind==='hold'?'hold':'accent',lane:t.lane,route:yes,lock:true});
     }
   }
   sorted(chart.targets);
@@ -383,7 +314,8 @@ export async function chartHash(chart){
     [e.at,e.type,e.route||'',e.value||'',e.condition||'',e.threshold??null,e.yes||'',e.no||'']);
   const extras=chart.extras.map(n=>[n.at,n.end,n.pitch,n.vel,n.program,!!n.drum]);
   const payload=[chart.musicKey,chart.mode,notes,branches,extras,chart.goal];
-  if(chart.lanes===6)payload.push(6,chart.algorithm,chart.strategy);
+  if(!matchesLaneSpec(chart))throw Error('invalidChart');
+  payload.push(6,chart.algorithm,chart.strategy);
   if(chart.source==='auto'&&chart.version===2)payload.push('melody2');
   return digest(JSON.stringify(payload));
 }

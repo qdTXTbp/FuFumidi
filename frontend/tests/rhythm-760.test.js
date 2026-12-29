@@ -15,7 +15,7 @@ function playIdeal(music,chart,options) {
   const sim=new S.Session(music,chart,options);
   const inputs=[];
   for(const [i,t] of chart.targets.entries()){
-    const token='k:'+i,lane=t.kind==='pedal'?4:t.lane;
+    const token='k:'+i,lane=t.kind==='pedal'?6:t.lane;
     inputs.push({at:t.at,kind:'down',token,lane,pitch:t.pitch,i},
       {at:t.end>t.at?t.end:t.at+18,kind:'up',token,i});
   }
@@ -160,7 +160,7 @@ test('Hold, pause, mid-run rule changes, partial scopes and assisted scores',asy
   assert.equal(early.stats.miss,1);
   for(const sound of ['wait','assist'])assert.equal(init({sound,entry:'ranked'}).ranked,false);
   assert.equal(init({entry:'ranked',auto:true}).summary().category,'preview');
-  const rows=['ranked','free','external','ranked'].map((category,i)=>({category,board:'A',score:i+1}));
+  const rows=['ranked','free','external','ranked'].map((category,i)=>({category,lanes:6,board:'A',score:i+1}));
   assert.deepEqual(leaderboard(rows,'A').map(r=>r.score),[4,1]);
 });
 
@@ -180,14 +180,14 @@ test('Replay validator rejects broken options, event timing and mismatched board
 test('Physical mapping is independent from expected pitches and the offset estimate rejects outliers',()=>{
   assert.equal(keyboardEvent('KeyQ',true,{pitched:true}).pitch,60);
   assert.equal(keyboardEvent('KeyD',false,{pitched:true,octave:2}).kind,'up');
-  assert.equal(midiEvent({type:'cc',ch:0,cc:64,cv:127}).lane,4);
+  assert.equal(midiEvent({type:'cc',ch:0,cc:64,cv:127}).lane,6);
   assert.deepEqual(pianoKeys().map(x=>x.pitch),Array.from({length:25},(_,i)=>48+i));
   const pad=(...keys)=>Array.from({length:16},(_,i)=>({pressed:keys.includes(i)}));
   const first=padEvents(pad(0),[],[{lane:2,pitch:79}],true);
-  assert.equal(first.actions[0].pitch,62);
-  assert.equal(padEvents(pad(0,6),[],[],true).actions[0].pitch,66);
+  assert.equal(first.actions[0].pitch,64);
+  assert.equal(padEvents(pad(0,6),[],[],true).actions[0].pitch,70);
   assert.equal(padEvents(pad(0,7,15),[],[],true).actions[0].pitch,82);
-  assert.equal(padHint(66),'LT+A');
+  assert.equal(padHint(70),'LT+A');
   assert.deepEqual(padEvents(pad(0),first.down).actions,[]);
   assert.equal(padEvents(pad(),first.down).actions[0].kind,'up');
   assert.equal(estimateOffset([40,42,38,39,400]),40);

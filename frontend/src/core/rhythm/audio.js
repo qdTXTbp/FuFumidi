@@ -266,7 +266,7 @@ export class MusicClock {
     if(this.frozen!==null)this.resume();
     const at=this.position;
     if(this.muted)return;
-    const step=sim.lanes===6?(sim.countIn/2||500*this.o.speed):500*this.o.speed;
+    const step=sim.countIn/2||500*this.o.speed;
     while(this.nextTick<sim.start-1 && this.nextTick<=at+45*this.o.speed){
       if(this.nextTick>=at-100*this.o.speed)this.click(sim.start-this.nextTick<=step+1,this.nextTick);
       this.nextTick+=step;

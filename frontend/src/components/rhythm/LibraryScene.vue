@@ -163,7 +163,6 @@ function releaseRail(){wheel.cancel();}
 watch([railEnabled,playlistId,()=>album.value.length],releaseRail);
 onMounted(()=>window.addEventListener('blur',releaseRail));
 onBeforeUnmount(()=>{releaseRail();window.removeEventListener('blur',releaseRail);});
-const coatable=computed(()=>!r.fixed||r.customAuto);
 const canLaunch=computed(()=>!!r.chart&&!r.loading&&!r.preparing&&!busy.value&&!props.importing&&!pending.value);
 const currentDisplay=computed(()=>currentVisible.value?track.value:
   page.value==='album'?album.value[0]:filtered.value.find(group=>group.items.length)?.items[0]);
@@ -237,11 +236,6 @@ function toggleStar(){
     lists.setFavorites([row.id],!has);
     if(has)r.favorites=r.favorites.filter(id=>id!==row.id&&id!==row.musicKey);
   }else r.favorites=has?r.favorites.filter(id=>id!==row.id):[...r.favorites,row.id];
-}
-function setLanes(n){
-  if(!coatable.value||r.loading||r.preparing)return;
-  o.lanes=n;
-  if(n===6&&!o.strategy)o.strategy='smart';
 }
 let sequence=0;
 async function select(row,listen=false,source=''){
@@ -564,7 +558,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
                   </span>
                   <span class="lv-pick-caption">
                     <b>{{sleeveCaption(item).title}}</b>
-                    <span><em>{{selected(item)?r.keys.length:(o.lanes||4)}}K</em>
+                    <span><em>6K</em>
                       <small>{{o.rawNotes?t('原样演奏'):label(String(levelOf(o.level)))}}</small>
                       <LibraryStars v-if="!o.rawNotes" :count="levelOf(o.level)"/>
                     </span>
@@ -756,7 +750,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
                   </button>
                 </div>
                 <span v-if="row.index<3&&!r.fixed" class="lv-bonus"
-                      :title="t('完成率达到 50% 可领取该档及未领的低档奖励，四键与六键共享。')">
+                      :title="t('完成率达到 50% 可领取该档及未领的低档奖励。')">
                   <RecitalCoin/><b v-if="row.reward">{{row.reward}}</b>
                   <Icon v-else name="check" :size="13"/>
                 </span>
@@ -780,11 +774,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
         <button class="lv-dock-open" data-library="advanced" :title="t('演奏与练习')" :aria-label="t('演奏与练习')" @click="emit('advanced')">
           <Icon name="sliders" :size="17"/><span>{{label(o.mode)}} · {{o.rawNotes?t('原样演奏'):label(String(levelOf(o.level)))}}</span>
         </button>
-        <div class="lv-keyswitch" :aria-label="t('键数')" role="group">
-          <button v-for="n in [4,6]" :key="n" :data-lanes="n" :aria-pressed="r.keys.length===n"
-                  :disabled="!coatable||r.loading||r.preparing" @click="setLanes(n)">{{n}}K</button>
-        </div>
-        <button v-if="track&&r.keys.length===6" :class="{'rc-current':!advanced}" class="lv-current" :title="t('切换谱面主题')+' · '+t(template.name)"
+        <button v-if="track" :class="{'rc-current':!advanced}" class="lv-current" :title="t('切换谱面主题')+' · '+t(template.name)"
                 :aria-label="t('切换谱面主题')+' · '+t(template.name)" @click="emit('gallery')">
           <RecitalSwatch :theme="template"/><span>{{t(template.name)}}</span>
         </button>
@@ -855,7 +845,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
       </dialog>
     </div>
     <RhythmDifficulty v-if="difficulty&&track" :track="track" :grades="grades" :advanced="advanced"
-      @lanes="setLanes" @back="returnToSongs" @play="emit('play')" @advanced="emit('advanced')" @devices="emit('devices')"/>
+      @back="returnToSongs" @play="emit('play')" @advanced="emit('advanced')" @devices="emit('devices')"/>
     <LibraryPlaylistEditor v-if="editing!==null&&r.active" :playlist="editing" :items="[...players.values()]" :current="track" @close="editing=null" @save="saved"/>
   </section>
 </template>
@@ -1251,7 +1241,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 .album .lv-grade-list{gap:calc(var(--sp-2) + .63cqh);}
 .album .lv-levels{--unit:clamp(26px,6.4cqh,94px);}
 .lv-floor .lv-dock{position:relative;display:flex;flex-wrap:nowrap;align-items:center;gap:calc(var(--sp-1) + .6cqw);padding:0;z-index:3;white-space:nowrap;}
-.lv-dock .lv-dock-open,.lv-dock .lv-current,.lv-keyswitch{
+.lv-dock .lv-dock-open,.lv-dock .lv-current{
   display:inline-flex;align-items:center;padding:0 1.1cqw;min-height:var(--disc);gap:var(--sp-2);
   background:var(--hall-glass);border:1px solid var(--frost);border-radius:var(--r-md);
   box-shadow:var(--shadow);font-weight:620;font-size:var(--small);flex:none;
@@ -1259,9 +1249,6 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 .lv-dock .lv-current{min-width:0;flex:0 1 auto;max-width:19cqw;padding-inline-start:3px;}
 .lv-current .rc-swatch{flex:none;width:calc(var(--disc)*1.78);height:calc(var(--disc) - 7px);border-radius:var(--r-pill);object-fit:cover;}
 .lv-current span{min-width:0;overflow:hidden;text-overflow:ellipsis;}
-.lv-keyswitch{gap:2px;padding:2px;}
-.lv-keyswitch button{height:calc(var(--disc) - 6px);min-width:calc(var(--disc)*1.1);padding-inline:5px;border-radius:var(--r-sm);}
-.lv-keyswitch [aria-pressed=true]{color:var(--on-accent);background:var(--hall-action);}
 .lv-dock .lv-filter[aria-pressed=true]{color:var(--on-accent);background:var(--hall-action);}
 .lv-star svg{width:63%;height:63%;color:var(--lib-groove);opacity:.76;}
 .lv-star[aria-pressed=true] svg{opacity:1;color:var(--lib-honey);stroke:var(--lib-brass);stroke-width:1.4;}
@@ -1366,7 +1353,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   .lv-sleeve .lv-jacket{width:min(100%,19.8cqh);}
   .album .lv-grade-list{gap:var(--sp-1);}
 }
-.lv-floor button.lv-cream.play,.lv-floor .lv-keyswitch [aria-pressed=true]{background:var(--hall-action);color:var(--on-accent);border-color:var(--accent);}
+.lv-floor button.lv-cream.play{background:var(--hall-action);color:var(--on-accent);border-color:var(--accent);}
 .lv-dock .lv-cream.play i{background:color-mix(in srgb,var(--on-accent) 15%,transparent);color:inherit;}
 .lv-floor .lv-pick.chosen .lv-pick-caption em{color:var(--on-accent);background:var(--accent);}
 .lv-floor .lv-pick.chosen .lv-preview{background:var(--accent);color:var(--on-accent);border-color:transparent;}
@@ -1539,7 +1526,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 .lv-cell.targeted:is(.after,.before){outline:0;background:var(--hall-wash);}
 .lv-cell.targeted:is(.after,.before)::after{content:'';position:absolute;inset:2% auto 2% calc(var(--shelf-gap) * -.5);width:3px;border-radius:var(--r-sm);background:var(--accent);}
 .lv-cell.targeted.after::after{left:auto;right:calc(var(--shelf-gap) * -.5);}
-.lv-floor .lv-cell .lv-eject{position:absolute;top:4%;left:5%;width:28px;height:24px;letter-spacing:1px;font-size:12px;
+.lv-floor .lv-cell .lv-eject{position:absolute;top:4%;left:5%;width:28px;height:24px;letter-spacing:1px;font-size:var(--fs-sm);
  background:var(--surface);color:var(--ink);border:1px solid var(--hairline);border-radius:var(--r-pill);z-index:4;}
 @media(hover:hover) and (pointer:fine){.lv-cell:not(:hover,:focus-within) .lv-eject{opacity:0;pointer-events:none;}}
 .lv-floor .lv-medallion .lv-seal{cursor:grab;touch-action:none;}

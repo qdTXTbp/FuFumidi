@@ -1,4 +1,5 @@
 <script setup>
+import { surfaceSize } from '../../core/rhythm/surface-scale.js';
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { paintSleeve, sleeveColors } from '../../core/rhythm/library-art.js';
 
@@ -11,8 +12,9 @@ function draw() {
   if (!visible || !el.value) return;
   const cv = el.value, w = cv.clientWidth, h = cv.clientHeight;
   if (!w || !h) return;
-  const pixels = Math.min(props.small ? 256 : props.wide ? 1920 : 1280, Math.ceil(w * Math.max(window.devicePixelRatio || 1,1.35)));
-  const height = props.wide ? Math.ceil(pixels * h / w) : pixels;
+  const density = Math.max(window.devicePixelRatio || 1,1.35);
+  const {w:pixels,h:height} = props.wide ? surfaceSize(w,h,density)
+    : surfaceSize(w,w,Math.min(density,(props.small ? 256 : 1080)/w));
   const signature = [pixels,height,props.scene,props.identity].join(':');
   if (last === signature) return;
   cv.width = pixels;

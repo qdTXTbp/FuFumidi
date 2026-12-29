@@ -34,7 +34,7 @@ const rows=[
   [ 48,22,6, 96,  270,1.0]
 ];
 export function levelProfile(value,options={}){
-  const level=levelOf(value),lanes=options.lanes===6?6:4;
+  const level=levelOf(value),lanes=6;
   const raw=options.rawNotes===true;
   const simple=options.strategy==='simple'&&!raw, exact=options.strategy==='exact';
   const pointer=options.device==='pointer';
@@ -44,7 +44,7 @@ export function levelProfile(value,options={}){
   return {
     level,lanes,raw,speed,
     gap:raw?0:Math.ceil(Math.max(pointer?100:0,gap*(simple?1.1:exact ? .9:1))*speed),
-    peak:raw?Infinity:Math.min(peak+(exact&&level>6?2:0),sole?10:lanes===4?18:24),
+    peak:raw?Infinity:Math.min(peak+(exact&&level>6?2:0),sole?10:24),
     chord:pointer?1:raw?lanes:Math.min(chord,simple?1:lanes),
     repeat:raw?0:Math.ceil(repeat*speed),
     release:raw?0:Math.ceil(Math.max(40,repeat*.42)*speed),

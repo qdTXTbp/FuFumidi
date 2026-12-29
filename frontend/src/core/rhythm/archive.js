@@ -4,15 +4,129 @@ import { recordEvaluation } from './evaluation.js';
 import { validateReplay } from './session.js';
 
 const STORES=['songs','drafts','replays','records','profile','assets','packs','metadata'];
+const levelKinds=['light','standard','deluxe'];
+const six=chart=>chart?.lanes===6;
+const validChart=chart=>six(chart)&&(!chart.variants||Array.isArray(chart.variants)&&
+  chart.variants.every(v=>v&&(!Object.hasOwn(v,'lanes')||six(v))));
+const sixSheet=row=>validChart(row?.chart)&&(!row.history||Array.isArray(row.history)&&row.history.every(v=>validChart(v?.chart)));
+export const supportedEntry=row=>!!row&&(!levelKinds.includes(row.kind)||
+  (row.chart?validChart(row.chart)&&(!Object.hasOwn(row,'lanes')||six(row)):six(row)));
+
+// v1 always stored a numeric 6 for six-key charts and replay options.
+// Legacy four-key rows either say 4 or omit the lane count entirely. Never
+// infer it from the largest lane actually played (a six-key solo can use one).
+// IDB's upgrade transaction commits every affected store together or none.
+function upgradeLibrary(tx){
+  const profile=tx.objectStore('profile');
+  const scan=(store,visit,range,done)=>{
+    tx.objectStore(store).openCursor(range).onsuccess=e=>{
+      const cursor=e.target.result;
+      if(!cursor){done?.();return;}
+      visit(cursor,cursor.value);
+      cursor.continue();
+    };
+  };
+  const revise=(key,fn)=>{
+    profile.get(key).onsuccess=e=>{
+      const value=e.target.result;
+      if(value==null)return;
+      const next=fn(value);
+      if(next!==undefined)profile.put(next,key);
+    };
+  };
+  scan('records',(c,row)=>{if(!six(row))c.delete();});
+  scan('replays',(c,row)=>{if(!six(row?.options))c.delete();});
+  // No broad eviction: a song, image, sound or MIDI blob can have another
+  // owner even when the last score that referred to it was removed.
+  scan('assets',(c,row)=>{if(!validChart(row?.chart))c.delete();},IDBKeyRange.bound('chart:','chart;',false,true));
+  scan('packs',(c,row)=>{if(!validChart(row?.chart))c.delete();});
+  const removed=new Set();
+  scan('drafts',(c,row)=>{
+    const old=Array.isArray(row?.history)?row.history:[];
+    const history=old.filter(v=>validChart(v?.chart));
+    if(validChart(row?.chart)){
+      if(history.length!==old.length)c.update({...row,history});
+    }else if(history.length){
+      // History is newest first. Keep the untouched six-key revision and
+      // its own media, never remap or regenerate the discarded sheet.
+      const [latest,...others]=history;
+      c.update({...row,chart:latest.chart,at:latest.at,assets:latest.assets||[],history:others});
+    }else{
+      removed.add(c.key);c.delete();
+    }
+  },undefined,()=>{
+    revise('preferences',prefs=>{
+      let changed=false;
+      if(removed.has(prefs.lastDraft)){delete prefs.lastDraft;changed=true;}
+      if(Array.isArray(prefs.keys)&&prefs.keys.length===4){delete prefs.keys;changed=true;}
+      if(prefs.preferences?.lanes===4){delete prefs.preferences.lanes;changed=true;}
+      if(changed)return prefs;
+    });
+    // Historical publication receipts store an author/title, not a chart.
+    // Only discard a receipt known to belong to a removed draft.
+    const obsolete=row=>levelKinds.includes(row?.kind)&&(removed.has(row.id)||row.lanes===4);
+    revise('submissions',rows=>{
+      if(!Array.isArray(rows))return;
+      const keep=rows.filter(row=>!obsolete(row));
+      if(keep.length!==rows.length)return keep;
+    });
+    scan('profile',(c,row)=>{if(obsolete(row))c.delete();},
+      IDBKeyRange.bound('submissionDraft:','submissionDraft;',false,true));
+  });
+  const removedPins=new Set();
+  function keepEntry(row){
+    if(supportedEntry(row))return true;
+    if(row)removedPins.add([row.id,row.version,row.hash].join(':'));
+    return false;
+  }
+  for(const [key,field] of [['market','items'],['catalog','rows']]){
+    revise(key,cache=>{
+      if(!Array.isArray(cache[field]))return;
+      const rows=cache[field].filter(keepEntry);
+      if(rows.length!==cache[field].length)return {...cache,[field]:rows};
+    });
+  }
+  revise('communityDownloads',rows=>{
+    if(!Array.isArray(rows))return;
+    const keep=rows.filter(keepEntry);
+    if(keep.length===rows.length)return;
+    const live=new Set(keep.map(row=>row.hash));
+    for(const row of rows)if(row?.hash&&!live.has(row.hash))profile.delete('communityFile:'+row.hash);
+    return keep;
+  });
+  // IDB serves these requests in insertion order in this transaction.
+  revise('communityOptions',options=>{
+    if(!Array.isArray(options.pins)||!removedPins.size)return;
+    const pins=options.pins.filter(id=>!removedPins.has(id));
+    if(pins.length!==options.pins.length)return {...options,pins};
+  });
+}
+
+function checkWrite(store,key,row){
+  if(store==='records'&&!six(row)||store==='replays'&&!six(row?.options))throw Error('badReplay');
+  if((store==='packs'||store==='drafts'||store==='assets'&&String(key).startsWith('chart:'))&&!sixSheet(row))
+    throw Error('invalidChart');
+  if(store==='profile'){
+    const entries=key==='market'?row?.items:key==='catalog'?row?.rows:key==='communityDownloads'?row:null;
+    if(entries!=null&&(!Array.isArray(entries)||!entries.every(supportedEntry)))throw Error('invalidChart');
+  }
+}
 let opening;
 function db() {
   if(!opening)opening=new Promise((resolve,reject)=>{
-    const req=indexedDB.open('FuFumidi-Rhythm',1);
-    req.onupgradeneeded=()=>{for(const key of STORES)if(!req.result.objectStoreNames.contains(key))
-      req.result.createObjectStore(key);};
-    req.onsuccess=()=>{const value=req.result;value.onversionchange=()=>{value.close();opening=null;};resolve(value);};
+    const req=indexedDB.open('FuFumidi-Rhythm',2);
+    let blocked=false;
+    req.onupgradeneeded=e=>{
+      for(const key of STORES)if(!req.result.objectStoreNames.contains(key))req.result.createObjectStore(key);
+      if(e.oldVersion===1)upgradeLibrary(req.transaction);
+    };
+    req.onsuccess=()=>{
+      const value=req.result;
+      if(blocked){value.close();return;}
+      value.onversionchange=()=>{value.close();opening=null;};resolve(value);
+    };
     req.onerror=()=>reject(Error('storage'));
-    req.onblocked=()=>reject(Error('storage'));
+    req.onblocked=()=>{blocked=true;reject(Error('storage'));};
   }).catch(e=>{opening=null;throw e;});
   return opening;
 }
@@ -29,7 +143,10 @@ async function run(stores,mode,fn) {
 }
 export const get=(store,key)=>run([store],'readonly',(s,out)=>{s(store).get(key).onsuccess=e=>out(e.target.result);});
 export const list=store=>run([store],'readonly',(s,out)=>{s(store).getAll().onsuccess=e=>out(e.target.result);});
-export const save=(store,key,data)=>run([store],'readwrite',s=>s(store).put(data,key));
+export async function save(store,key,data){
+  checkWrite(store,key,data);
+  return run([store],'readwrite',s=>s(store).put(data,key));
+}
 export const remove=(store,key)=>run([store],'readwrite',s=>s(store).delete(key));
 export function editProfile(key,change) {
   return run(['profile'],'readwrite',(s,out)=>{
@@ -39,7 +156,8 @@ export function editProfile(key,change) {
 }
 // Cache receipts and bytes atomically. Player songs, drafts, saved themes and
 // explicitly installed level packs occupy separate stores and are never evicted.
-export function updateDownloads(items,drop=[],file=null){
+export async function updateDownloads(items,drop=[],file=null){
+  checkWrite('profile','communityDownloads',items);
   return run(['profile'],'readwrite',s=>{
     const profile=s('profile');
     for(const hash of drop)profile.delete('communityFile:'+hash);
@@ -94,15 +212,17 @@ export async function loadWallet(themes=[]){
 export const redeemTheme=id=>editProfile(REWARD_KEY,raw=>buyTheme(raw,id));
 
 export function leaderboard(records,board){
-  return records.filter(r=>r.category==='ranked'&&r.board===board)
+  return records.filter(r=>six(r)&&r.category==='ranked'&&r.board===board)
     .sort((a,b)=>b.score-a.score||b.best-a.best||a.at-b.at);
 }
 export async function recordGame(replay,source,snapshot=null) {
+  if(!six(replay?.options))throw Error('badReplay');
+  if(snapshot&&!sixSheet(snapshot))throw Error('invalidChart');
   const {summary:s,board,musicKey,title,options:o}=replay;
   if(!s?.total||s.category==='preview')return;
   const id=uid();
   const header={id,title,board,musicKey,mode:o.mode,at:Date.now(),level:o.level,rawNotes:!!o.rawNotes,adaptive:!!o.adaptive,
-    lanes:o.lanes||4,strategy:o.strategy,device:o.device,entry:o.entry,rule:o.rule,category:s.category,score:s.score,accuracy:s.accuracy,
+    lanes:o.lanes,strategy:o.strategy,device:o.device,entry:o.entry,rule:o.rule,category:s.category,score:s.score,accuracy:s.accuracy,
     best:s.best,version:replay.version,official:source?.id,ending:s.ending,
     noteMode:o.noteMode,noMiss:!!o.noMiss,veil:!!o.veil,...recordEvaluation(s)};
   // Serialise first clears, saved score and its replay together. A quota
@@ -121,10 +241,11 @@ export async function recordGame(replay,source,snapshot=null) {
   });
 }
 export async function importReplay(value) {
+  if(!six(value?.options))throw Error('badReplay');
   const r=validateReplay(value);
   const id='shared-'+await digest(JSON.stringify(r));
   const header={id,title:r.title,board:r.board,musicKey:r.musicKey,at:Date.now(),mode:r.mode,
-    lanes:r.options.lanes||4,strategy:r.options.strategy,device:r.options.device,level:r.options.level,rawNotes:!!r.options.rawNotes,adaptive:!!r.options.adaptive,rule:r.options.rule,category:'external',version:r.version};
+    lanes:r.options.lanes,strategy:r.options.strategy,device:r.options.device,level:r.options.level,rawNotes:!!r.options.rawNotes,adaptive:!!r.options.adaptive,rule:r.options.rule,category:'external',version:r.version};
   await run(['replays','records'],'readwrite',s=>{
     s('replays').put(r,id);s('records').put(header,id);
   });
@@ -149,6 +270,8 @@ function persistPack(record,assets) {
   });
 }
 export async function installPack(pack,assets=new Map()){
+  if(!sixSheet(pack))throw Error('invalidChart');
+  for(const [key,data] of assets)checkWrite('assets',key,data);
   const key=pack.id+'@'+pack.version+'-'+pack.hash;
   const record={...pack,key,at:Date.now()};
   await persistPack(record,assets);

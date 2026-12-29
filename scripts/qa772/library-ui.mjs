@@ -102,12 +102,7 @@ async function music(){
   await click('[data-level="15"]');
   await wait('[data-level="15"][aria-pressed=true]');
   await wait(ready);
-  await click('[data-lanes="4"]');
-  await wait('[data-lanes="4"][aria-pressed=true]');
-  await wait(ready);
-  await click('[data-lanes="6"]');
-  await wait('[data-lanes="6"][aria-pressed=true]');
-  await wait(ready);
+  app.assert(await count('[data-lanes]')===0,'only the six-key layout is available');
   await click('[data-level="6"]');
   await wait(ready);
   await app.key('S');
@@ -282,7 +277,7 @@ async function graded(){
   app.assert(wallet.balance===120,'Completed sessions award 120 total');
   await app.eval('('+function({rows,wallet,bytes,length}){
     return new Promise((resolve,reject)=>{
-      const open=indexedDB.open('FuFumidi-Rhythm',1);
+      const open=indexedDB.open('FuFumidi-Rhythm');
       open.onsuccess=()=>{
         const db=open.result,tx=db.transaction(['songs','records','replays','profile','metadata'],'readwrite');
         const {musicKey:key,title}=rows[0].record;
@@ -317,10 +312,8 @@ async function graded(){
   await snap('difficulty-rated');
   await size(980,640);
   await snap('difficulty-rated-small');
-  await click('.ld-lanes button:first-child');
-  await wait('.ld-lanes button:first-child[aria-pressed=true]');
-  await wait('.ld-cta .play:enabled');
-  app.assert(await count('.ld-result,.ld-reward')===0,'4K has separate records but shares rewards with 6K');
+  app.assert(await count('.ld-lanes')===0,'difficulty has no retired lane picker');
+  app.assert(await count('.ld-result')===4,'all four difficulty ratings survive resize');
 }
 async function empty(){
   await wait(home);

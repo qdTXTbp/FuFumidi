@@ -91,9 +91,7 @@ async function controls(){
   await app.key('Escape');
   await gone('.rh-dialog[open]');
   await page('keys');
-  await click('[data-key-count="4"]');
-  await keys('DFJK');
-  await click('[data-key-count="6"]');
+  await keys('ASDJKL');
   await click('[data-key-preset="1"]');
   await keys('SDFJKL');
   await click('[data-bind="0"]');

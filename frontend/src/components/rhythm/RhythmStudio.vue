@@ -3,7 +3,6 @@ import { computed, ref } from 'vue';
 import { t } from '../../core/i18n.js';
 import { label, difficultyLabel } from '../../core/rhythm/labels.js';
 import { clock } from '../../core/rhythm/score.js';
-import { laneCount } from '../../core/rhythm/six.js';
 import { rhythm } from './useRhythm.js';
 import { useTrackShelf } from './useTrackShelf.js';
 import Icon from '../Icon.vue';
@@ -14,9 +13,9 @@ import LevelPicker from './LevelPicker.vue';
 const r=rhythm();
 const {shelves,selected:playlist,includes,sleeve}=useTrackShelf(r);
 const asking=ref(null),busy=ref(false),query=ref(''),hover=ref(null);
-const selected=computed(()=>r.music?.key===r.selectedDraft?.chart.musicKey?r.selectedDraft:null);
+const selected=computed(()=>r.selectedDraft?.chart?.lanes===6&&r.music?.key===r.selectedDraft.chart.musicKey?r.selectedDraft:null);
 const current=computed(()=>sleeve(r.music?.key,r.chart?.scene));
-const drafts=computed(()=>r.drafts.filter(row=>includes(row.chart.musicKey)&&row.chart.title.toLowerCase().includes(query.value.trim().toLowerCase())));
+const drafts=computed(()=>r.drafts.filter(row=>row.chart?.lanes===6&&includes(row.chart.musicKey)&&row.chart.title.toLowerCase().includes(query.value.trim().toLowerCase())));
 const steps=[
   ['blank','plus','空白谱面','保留原曲，在时间线上手写或敲击录入。'],
   ['auto','spark','自动起稿','按当前玩法智能制谱，再细调每一个动作。'],
@@ -69,7 +68,7 @@ function close(){
       <section v-if="r.music" class="rws-score">
         <div class="rws-art"><LibraryCover :item="current" wide/></div>
         <div class="rws-about">
-          <div class="rh-row rh-eyebrow">{{current.shelves[0]||t('原曲')}}　/　{{label(r.o.mode)}} · {{laneCount(r.chart||r.o)}}K · {{difficultyLabel(r.o)}}</div>
+          <div class="rh-row rh-eyebrow">{{current.shelves[0]||t('原曲')}}　/　{{label(r.o.mode)}} · 6K · {{difficultyLabel(r.o)}}</div>
           <strong :title="r.music.title">{{r.music.title}}</strong>
           <div class="rh-row rws-info">
             <button :disabled="locked||!r.chart" class="rh-btn soft icon" :aria-label="r.listening?t('停止试听'):t('试听')" @click="r.audition('mix')">
@@ -121,7 +120,7 @@ function close(){
         <article v-for="row in drafts" :key="row.id" class="rh-record">
           <div class="rh-track-stamp"><LibraryCover :item="sleeve(row.chart.musicKey,row.chart.scene)" small/></div>
           <div class="rh-name rh-trunc"><strong>{{row.chart.title}} · v{{row.chart.version}}</strong>
-            <small><b v-if="r.unsaved.has(row.id)">{{t('尚未保存')}} · </b>{{laneCount(row.chart)}}K · {{label(row.chart.mode)}} · {{row.chart.targets.length}} {{t('个动作')}} · {{new Date(row.at).toLocaleString()}}</small>
+            <small><b v-if="r.unsaved.has(row.id)">{{t('尚未保存')}} · </b>6K · {{label(row.chart.mode)}} · {{row.chart.targets.length}} {{t('个动作')}} · {{new Date(row.at).toLocaleString()}}</small>
           </div>
           <div class="rh-row">
             <button class="rh-btn soft" @click="r.editDraft(row)"><Icon name="pencil" :size="15"/>{{t('编辑')}}</button>

@@ -17,15 +17,15 @@ import { partnerEvent, roleOf } from '../../core/rhythm/ensemble.js';
 import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
 import { barAt, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
-import { renderer, laneWidth, fourKeyArc, fourKeyFloorOffset } from '../../core/rhythm/draw.js';
-import { keyName, keyForTarget, SIX_PAD_TEXT, PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
+import { renderer } from '../../core/rhythm/draw.js';
+import { keyName, keyForTarget, SIX_PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
 import { label, errorText } from '../../core/rhythm/labels.js';
 
 const props=defineProps({run:{type:Object,required:true}});
 const emit=defineEmits(['leave','finish','restart']);
 const game=props.run;
 const {chart,music,options:o,keys,media=[]}=game;
-const lanes=keys.length,beatIn=lanes===6?clamp(barAt(music,o.from).beat/o.speed,200,1200):500;
+const lanes=keys.length,beatIn=clamp(barAt(music,o.from).beat/o.speed,200,1200);
 const look=ref(game.look?{...game.look,background:{...game.look.background}}:{theme:preset(),background:publicBackground()});
 const motionQuery=matchMedia('(prefers-reduced-motion: reduce)');
 const systemQuiet=ref(motionQuery.matches);
@@ -69,10 +69,6 @@ let observe;
 // on the same pearl whether the current skin is vertical, arced or fanned.
 const geometry=computed(()=>layout(...size.value,look.value.theme,game.feedback));
 const padStyle=computed(()=>{
-  if(lanes!==6)return {
-    width:laneWidth(size.value[0])*(game.feedback?.width||1)+'px',
-    bottom:(fourKeyFloorOffset(game.feedback?.line)-76)+'px'
-  };
   const h=size.value[1],{width,floor,radius}=geometry.value;
   const span=Math.max(30,Math.min(h-floor,Math.max(52,radius*1.58+38)));
   const offset=isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
@@ -80,9 +76,6 @@ const padStyle=computed(()=>{
     '--rs-cap-offset':Math.min(h-floor-15,offset)+'px'};
 });
 const pads=computed(()=>{
-  if(lanes!==6)return keys.map((_,i)=>({
-    translate:'0 '+fourKeyArc(look.value.theme,i,size.value[1])+'px'
-  }));
   const g=geometry.value;
   return keys.map((_,i)=>({
     ...keyStyle(look.value.theme,i,game.feedback?.contrast),
@@ -105,8 +98,8 @@ const stepHint=computed(()=>awaitedPitch.value==null?0:awaitedPitch.value<keyboa
 function changeOctave(step){octave.value=clamp(octave.value+step,-4,5);}
 const controlsText=computed(()=>({
   keyboard:pitched.value?t('下排 Z 起，上排 Q 起，用 [ 和 ] 切换八度'):keys.map(keyName).join('  ·  '),
-  midi:pitched.value?t('按提示弹奏对应音高'):lanes===6?'C · D · E · F♯ · G♯ · A♯':t('任意八度的 C、D、E、F'),
-  pad:lanes===6?SIX_PAD_TEXT.slice(0,6).join(' · '):pitched.value?t('按住 LT 或 RT 换音组，↑ 降八度，→ 升八度'):t('方向左、方向下、A、B，开始键暂停'),
+  midi:pitched.value?t('按提示弹奏对应音高'):'C · D · E · F♯ · G♯ · A♯',
+  pad:pitched.value?t('按住 LT 或 RT 换音组，↑ 降八度，→ 升八度'):SIX_PAD_TEXT.slice(0,6).join(' · '),
   pointer:t('点击判定线下方对应的琴键'),touch:t('轻触或长按对应的琴键，支持多指')
 })[o.device]);
 const pedal=chart.targets.some(n=>n.kind==='pedal');
@@ -121,7 +114,7 @@ let wrong='',wrongAt=0;
 const held=new Set();
 function setup(){
   partnerCursor=0;
-  const hooks={countIn:lanes===6?beatIn*2:2000,
+  const hooks={countIn:beatIn*2,
     sound:(...args)=>audio.hit(...args),release:token=>audio.lift(token),
     pedal:(token,down)=>audio.pedal(token,down),
     wrong:(target,pitch)=>{audio.fx.trigger('wrong',target.lane);wrong=noteName(pitch)+' → '+noteName(target.pitch);wrongAt=performance.now()+1100;},
@@ -204,16 +197,16 @@ function paint(){
   const future=sim.chart.events.slice(sim.eventIndex,sim.eventIndex+12).find(e=>e.type==='mode'&&e.at<=sim.now+2000&&(!e.route||e.route===sim.route));
   hud.value={
     mode:sim.mode,rule:sim.rule,sound:sim.sound,now:sim.now,score,completion:sim.completion,bar:bar.i+1,combo:sim.stats.combo,
-    count:clamp(Math.ceil((sim.start-sim.now)/(beatIn*o.speed)),0,lanes===6?2:4),waiting:sim.waiting,ranked:sim.ranked,
+    count:clamp(Math.ceil((sim.start-sim.now)/(beatIn*o.speed)),0,2),waiting:sim.waiting,ranked:sim.ranked,
     reduced:sim.reduced,progress:clamp((sim.now-sim.start)/Math.max(1,sim.end-sim.start),0,1),
     route:label(sim.route),caption:t(sim.show.caption),pressed:Array.from(pressed),lights,activeNotes,targets:laneTargets,
     wrong:wrongAt>ms?wrong:'',incoming:future?.value,next:sim.next,other:ghost?.best??0,
     delta:score-(other?.sim.score||0),
     keys:laneTargets.map((n,l)=>{
       if(o.duet&&o.device==='keyboard'&&n&&roleOf(n,music,o.duet)===2)return game.companion?'P2':keyName(game.partnerKeys[l]);
-      if(o.device==='pad')return inputPitch&&n&&!n.extra?padHint(n.pitch,octave.value,lanes):(lanes===6?SIX_PAD_TEXT:PAD_TEXT)[l];
+      if(o.device==='pad')return inputPitch&&n&&!n.extra?padHint(n.pitch,octave.value,lanes):SIX_PAD_TEXT[l];
       if(inputPitch&&n&&!n.extra)return o.device==='keyboard'?keyForTarget(n,true,octave.value,keys):noteName(n.pitch);
-      if(o.device==='midi')return (lanes===6?['C','D','E','F♯','G♯','A♯']:['C','D','E','F'])[l];
+      if(o.device==='midi')return ['C','D','E','F♯','G♯','A♯'][l];
       return o.device==='keyboard'?keyName(keys[l]):String(l+1);
     })
   };
@@ -335,7 +328,7 @@ onBeforeUnmount(()=>{
 });
 </script>
 <template>
-  <section class="rh-stage" :class="{'rs-quiet':noFlash||hud.reduced,'rs-recital':lanes===6}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
+  <section class="rh-stage rs-recital" :class="{'rs-quiet':noFlash||hud.reduced}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
     <div class="rs-performance" :inert="halted">
     <StageBackground v-if="personal&&!focus" :slow="noFlash||hud.reduced" ref="background" :look="look" :bytes="game.bytes" :music="music" @fallback="bgFailure=true"/>
     <template v-else-if="!focus&&visual&&!videoError">
@@ -389,7 +382,7 @@ onBeforeUnmount(()=>{
       </div>
       <div v-if="pedal" data-rhythm-key class="rs-pedal" :class="{live:hud.pressed.includes(lanes)}" @pointerdown="pointer($event,lanes)" @mousedown="pointer($event,lanes)">♩</div>
     </div>
-    <div v-else class="rs-pads" :class="{six:lanes===6}" :style="padStyle" aria-hidden="true">
+    <div v-else class="rs-pads six" :style="padStyle" aria-hidden="true">
       <div v-for="(key,i) in hud.keys" :key="i" :style="pads[i]" class="rs-pad" :class="{live:hud.pressed.includes(i),struck:hud.lights&(1<<i)}" data-rhythm-key @pointerdown="pointer($event,i)" @mousedown="pointer($event,i)">
         <small v-if="pitched&&hud.targets[i]&&!hud.targets[i].extra&&['keyboard','pad'].includes(o.device)">{{noteName(hud.targets[i].pitch)}}</small><kbd v-if="lanes===6">{{key}}</kbd><template v-else>{{key}}</template>
       </div>
@@ -415,7 +408,7 @@ onBeforeUnmount(()=>{
         <p v-if="bankError" role="alert">{{bankError}} · {{t('继续使用内置音色，或重新开始以重试')}}</p>
         <details v-if="ready" class="rh-write">
           <summary>{{t('本局外观')}} · {{t(look.theme.name)}}</summary>
-          <RecitalSwatch v-if="lanes===6" :theme="look.theme"/>
+          <RecitalSwatch :theme="look.theme"/>
           <label class="rh-field">{{t('谱面外观')}}<select :value="look.theme.id===game.look?.theme?.id?-1:look.theme.source" @change="presetChange">
             <option v-if="game.look" value="-1">{{t('开局外观')}}</option>
             <option v-for="p in availableThemes" :key="p.source" :value="p.source">{{t(p.name)}}</option></select></label>
@@ -443,7 +436,7 @@ onBeforeUnmount(()=>{
             <p v-if="o.entry==='ranked'">{{hud.ranked?t('开启等待、辅助或更改判定后，本局会单独记录。'):t('本局已转为练习或辅助记录。')}}</p>
           </template>
           <button class="rh-btn text rs-help" @click="help=!help" :aria-expanded="help">{{t('操作说明')}} <Icon name="chevron"/></button>
-          <p v-if="help">{{lanes===6?t('音符落到判定线时按下。金线相连的音符同时按，长音按住至尾端。'):t('音符碰到亮线时按下，带尾音符按住至尾端。金色标记重音或关键动作。')}} {{pitched?label(hud.rule):''}}</p>
+          <p v-if="help">{{t('音符落到判定线时按下。金线相连的音符同时按，长音按住至尾端。')}} {{pitched?label(hud.rule):''}}</p>
         </template>
         <div class="rh-row rs-actions">
           <button v-if="!issue" class="rh-btn primary" @click="resume" data-resume><Icon name="play"/>{{t('继续')}}</button>

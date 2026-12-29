@@ -162,7 +162,7 @@ onBeforeUnmount(clear);
 .dial-control:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
 .lv-seek-ring:focus-visible{outline-offset:-3.5cqw;}
 .dial-hint,.dial-readout{position:absolute;translate:-50% -50%;left:50%;top:68%;white-space:nowrap;display:flex;align-items:center;
-  color:var(--rh-white);background:color-mix(in srgb,var(--lib-grain) 83%,transparent);border:1px solid var(--frost);border-radius:25px;
+  color:var(--rh-white);background:color-mix(in srgb,var(--lib-grain) 83%,transparent);border:1px solid var(--frost);border-radius:var(--r-pill);
   gap:var(--sp-1);font-size:clamp(11px,1.05cqw,18px);font-weight:580;font-variant-numeric:tabular-nums;line-height:1.25;padding:2px 10px;}
 .dial-readout input{background:transparent;color:inherit;border:0;padding:0;text-align:center;font:inherit;width:5.2ch;min-height:24px;cursor:text;}
 .dial-readout span{opacity:.83;}

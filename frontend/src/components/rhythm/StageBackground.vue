@@ -1,4 +1,5 @@
 <script setup>
+import {surfaceSize} from '../../core/rhythm/surface-scale.js';
 import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue';
 import { createTimeMap } from '../../core/media-library/alignment.js';
 import { buildSong, parseMidi } from '../../core/midi.js';
@@ -64,8 +65,9 @@ function render(ms,paused=false,rate=1){
   if(!viz||!canvas.value||b.frozen&&Number.isFinite(frame))return;
   const cap=props.slow?12:Math.round(14+16*b.motion);
   if(ms>=frame&&ms-frame<rate*1000/cap)return;
-  const cv=canvas.value,w=Math.min(1400,cv.clientWidth),h=Math.max(1,Math.round(w*cv.clientHeight/Math.max(1,cv.clientWidth)));
-  if(!w)return;
+  const cv=canvas.value;
+  if(!cv.clientWidth||!cv.clientHeight)return;
+  const {w,h}=surfaceSize(cv.clientWidth,cv.clientHeight,Math.min(1,1400/cv.clientWidth));
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
   const ctx=cv.getContext('2d');
   try {

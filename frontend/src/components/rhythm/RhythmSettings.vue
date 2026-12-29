@@ -43,16 +43,16 @@ watch(()=>[r.feel.fxEnabled,r.o.volume,r.feel.key,...Object.keys(effectNames.val
   ()=>{quiet.value=false;sounds.stop();},{flush:'sync'});
 const pending=ref(modifiers(r.o)),saved=ref(false);
 const changed=computed(()=>modifierFlags(r.o).join('/')!==modifierFlags(pending.value).join('/'));
-const lanes=ref(r.keys.length);
+const lanes=6;
 const pressed=ref(new Set()),binding=ref(-1);
-const bindings=computed(()=>lanes.value===6?r.sixKeys:r.legacyKeys);
-const presets=computed(()=>KEY_PRESETS[lanes.value]);
+const bindings=computed(()=>r.sixKeys);
+const presets=computed(()=>KEY_PRESETS[lanes]);
 const matches=keys=>keys.every((k,i)=>k===bindings.value[i]);
 function setKeys(keys){
-  if(r.o.duet&&lanes.value===6&&keys.some(k=>r.partnerKeys.includes(k))){
+  if(r.o.duet&&keys.some(k=>r.partnerKeys.includes(k))){
     warning.value=t('键位与另一位玩家重复');return;
   }
-  if(lanes.value===6)r.sixKeys=keys.slice();else r.legacyKeys=keys.slice();
+  r.sixKeys=keys.slice();
   cancelBinding();
 }
 function cancelBinding(){
@@ -142,7 +142,7 @@ watch(page,()=>{
   if(content.value)content.value.scrollTop=0;
   help.value=false;
 });
-watch(lanes,cancelBinding);
+
 watch(auxiliary,open=>{if(open){cancelBinding();sounds.stop();}});
 onMounted(()=>{
   r.stopListening();
@@ -251,8 +251,6 @@ onBeforeUnmount(()=>{
               <div class="co-access">
                 <h2>{{t('键位设置')}}</h2>
                 <div class="co-presets" role="group" :aria-label="t('键位预设')">
-                  <button v-for="n in [4,6]" :key="n" :aria-pressed="lanes===n" @click="lanes=n" :data-key-count="n">{{n}}K</button>
-                  <i></i>
                   <button v-for="(keys,i) in presets" :key="i" :aria-pressed="matches(keys)" :data-key-preset="i" @click="setKeys(keys)">
                     {{keys.slice(0,lanes/2).map(keyName).join('')}} {{keys.slice(lanes/2).map(keyName).join('')}}
                   </button>
