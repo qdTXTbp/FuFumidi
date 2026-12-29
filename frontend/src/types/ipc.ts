@@ -1510,7 +1510,11 @@ export interface FuBridge {
   videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg' }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string }>;
   videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
-  videoExportEnd(opts: { id: string; saveCopy?: boolean; fps?: number; duration?: number; audio?: any; audioOffset?: number; name?: string; targetPath?: string }): Promise<GeneralResult & { bytes?: number; copy?: boolean }>;
+  videoExportEnd(opts: { id: string; saveCopy?: boolean; name?: string; targetPath?: string } & (
+    | { fps?: number; duration?: number; audio?: any; audioOffset?: number; localAudio?: never }
+    /** startSec is relative to the indexed track or CUE. Duration is in output seconds. */
+    | { fps: number; duration: number; audio?: never; audioOffset?: never; localAudio: { id: string; startSec?: number; rate?: number } }
+  )): Promise<GeneralResult & { bytes?: number; copy?: boolean; tracks?: Partial<Record<'vide' | 'soun', { start: number; end: number }>> }>;
   gptVoices(choose?: boolean): Promise<{
     canceled?: boolean; error?: string; detected?: boolean; repo?: string;
     profiles?: Record<string, string[]>;

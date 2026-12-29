@@ -2,7 +2,7 @@
 const fs = require('fs');
 
 // 仅处理本应用生成的非分片 MP4。跳过 mdat，不把整段视频载入内存。
-function verifyVideoTiming(file, { audio, duration, fps }) {
+function verifyVideoTiming(file, { audio, duration, fps, exact = false }) {
   const fd = fs.openSync(file, 'r');
   try {
     const bytes = fs.fstatSync(fd).size;
@@ -46,9 +46,16 @@ function verifyVideoTiming(file, { audio, duration, fps }) {
     const tracks = {};
     for (const track of movie.filter(b => b.type === 'trak')) {
       const parts = boxes(track);
-      const handler = find(boxes(find(parts, 'mdia')), 'hdlr');
+      const media = boxes(find(parts, 'mdia'));
+      const handler = find(media, 'hdlr');
       const kind = read(handler, 8, 4).toString('ascii');
       if (kind !== 'vide' && kind !== 'soun') continue;
+      if (exact && kind === 'vide') {
+        const table = boxes(find(boxes(find(media, 'minf')), 'stbl'));
+        const sizes = table.find(b => b.type === 'stsz' || b.type === 'stz2') || invalid();
+        const frames = read(sizes, 8, 4).readUInt32BE();
+        if (frames !== Math.round(duration * fps)) throw Error('视频帧数与导出范围不一致');
+      }
       const tk = find(parts, 'tkhd');
       const length = wide(tk) ? Number(read(tk, 28, 8).readBigUInt64BE()) : read(tk, 20, 4).readUInt32BE();
       const edit = parts.find(b => b.type === 'edts');
@@ -65,8 +72,8 @@ function verifyVideoTiming(file, { audio, duration, fps }) {
       tracks[kind] = { start: delay / scale, end: length / scale };
     }
     if (!tracks.vide || (audio && !tracks.soun)) invalid();
-    // 允许视频帧取整和 AAC 编码延迟。
-    const tolerance = Math.max(0.1, 2 / (Number(fps) || 24));
+    // 本地音频使用 48 kHz 的编辑列表消除 AAC 起始延迟，最多容许一帧及一个采样点的取整。
+    const tolerance = exact ? 1 / fps + 1 / scale : Math.max(0.1, 2 / (Number(fps) || 24));
     const target = Number(duration) || tracks.vide.end;
     for (const track of Object.values(tracks)) {
       if (track.start > tolerance || Math.abs(track.end - target) > tolerance) {

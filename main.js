@@ -196,7 +196,8 @@ if (!gotLock) {
     registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngine, engineWorkerConvert, cancelEngineJob: (...a) => cancelJob(...a), pluginHost, readSettings, center: taskCenter, resolveSeparateModel: (id) => (ModelsService ? ModelsService.resolveSeparateModel(id) : null),
     // 分离前自愈：MSST 模型的配置是**下载时**从上游备齐的，老安装/半装状态在这里补一次
     ensureSepConfig: (id) => (ModelsService && ModelsService.ensureSepConfig ? ModelsService.ensureSepConfig(id) : null) });
-    registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson });
+    let audioLibrary;
+    registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson, getAudioLibrary: () => audioLibrary });
     registerPresetsIpc({ ipcMain, runEngineInline, parsePyJson, pyLit });
     // 用户元数据（名字/作者/来源/标签/分类/排序/顶置）：资源中心四页 + 音色工坊共用一张表
     registerUserMetaIpc({ ipcMain });
@@ -215,7 +216,7 @@ if (!gotLock) {
     migrateUserModels();
     ModelsService = registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsDir, engineDir, sha256File, readSettings, resolvePython });
     DbService.registerDbIpc({ ipcMain });
-    require('./main/audio-library').registerAudioLibrary({
+    audioLibrary = require('./main/audio-library').registerAudioLibrary({
       ipcMain, dialog, BrowserWindow, protocol, app, shell, nativeImage, Paths,
       resolvePython: () => bundledPython() || resolvePython(),
     });
