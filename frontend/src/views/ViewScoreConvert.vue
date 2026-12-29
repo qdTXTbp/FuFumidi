@@ -3,6 +3,7 @@ import { onActivated, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { takeConversion } from '../core/format-handoff.js';
 import { CHART_RAMP } from '../core/palette.js';
+import { scoreSelection } from '../core/score-selection.js';
 // ============================================================
 // 变谱：谱面 → MIDI（全格式）
 // ============================================================
@@ -314,7 +315,17 @@ async function run(cfg: any) {
   return await b.scoreToMidi(cfg);
 }
 
-/** 单选/多选/拖拽都汇到这里：inputs 是**有序**的 [{path} | {pages}]。 */
+function selectedInputs(items:any[]) {
+  const selected=scoreSelection(items);
+  if (selected.error) {
+    err.value=selected.error==='mixed' ? t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。') :
+      selected.error==='format' ? t('PNG · JPG · PDF · MusicXML / MXL · MIDI · 支持多选') : t('拖进来的文件拿不到路径');
+    return null;
+  }
+  return selected.inputs;
+}
+
+/** 单选/多选/拖拽都汇到这里。空列表表示调起文件选择器。 */
 async function convert(inputs: any[], label?: string) {
   if(busy.value)return;
   const b = bridge();
@@ -322,10 +333,25 @@ async function convert(inputs: any[], label?: string) {
   busy.value = true; err.value = '';
   progress.value = 0; progressText.value = t('读取文件…');
   try {
+    if (inputs.length) {
+      const valid=selectedInputs(inputs);
+      if (!valid) return;
+      inputs=valid;
+    }
     const base = baseOpts();
     canceling.value = false;
     let r = await run({ ...base, inputs, sharedReader:true,previewRaster:true });
     if(!r||r.canceled)return;
+    // A picker can also supply unsupported paths via a typed filename.
+    if (r.errorCode==='mixed') {
+      err.value=t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。');
+      return;
+    }
+    if ((r.direct||r.previewRaster||r.needRaster) && Array.isArray(r.inputs) && !r.inputs.some((x:any)=>x.pages)) {
+      const valid=selectedInputs(r.inputs);
+      if (!valid) return;
+      if (valid.length!==r.inputs.length) r={...r,inputs:valid,names:valid.map((it:any)=>it.name||it.path.split(/[\\/]/).pop())};
+    }
     // Opening a picker is provisional. Preserve the last usable result if it
     // is cancelled or the dropped selection is invalid.
     if(!r.ok && !r.direct && !r.previewRaster && !r.needRaster && r.kind!=='raster'){
@@ -495,21 +521,22 @@ async function retryPage(n: number) {
 async function pick() { await convert([]); }
 
 /** 拖拽导入：Electron 里 File 对象拿不到路径，走 preload 的 webUtils 桥。 */
+function dragFiles(e:DragEvent) {
+  dropOn.value=!busy.value && !!e.dataTransfer?.types.includes('Files');
+  if(e.dataTransfer) e.dataTransfer.dropEffect=dropOn.value?'copy':'none';
+}
+function dragOut(e:DragEvent) {
+  if(!(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) dropOn.value=false;
+}
 async function onDrop(e: DragEvent) {
-  e.preventDefault();
   dropOn.value = false;
-  if (busy.value) return;
-  const b = bridge();
+  if (busy.value) { app.toast(progressText.value||t('转换中…'),'warn'); return; }
   const list = Array.from(e.dataTransfer?.files || []);
   if (!list.length) { err.value=t('拖进来的文件拿不到路径');return; }
-  const seen=new Set<string>();
-  const inputs=list.flatMap(f=>{
-    const path=b?.pathForFile?.(f);
-    if(!path||seen.has(path))return [];
-    seen.add(path);
-    return [{path,name:f.name}];
-  });
-  if (!inputs.length) { err.value = t('拖进来的文件拿不到路径'); return; }
+  const b=bridge();
+  let inputs;
+  try { inputs=list.map(f=>({path:b?.pathForFile?.(f),name:f.name})); }
+  catch { err.value=t('拖进来的文件拿不到路径');return; }
   await convert(inputs);
 }
 
@@ -725,8 +752,8 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
     <div class="sc-grid">
     <div class="sc-col">
     <div class="card sc-card sc-in" :class="{ 'sc-drop-on': dropOn }"
-         @dragenter.prevent="dropOn = !busy" @dragover.prevent="dropOn = !busy"
-         @dragleave="dropOn = false" @drop="onDrop">
+         @dragenter.prevent.stop="dragFiles" @dragover.prevent.stop="dragFiles"
+         @dragleave.stop="dragOut" @drop.prevent.stop="onDrop">
       <button v-if="!files.length" type="button" class="sc-dropzone" :disabled="busy" :class="{ over: dropOn }" @click="pick">
         <span class="sc-dz-ic"><Icon name="scan" :size="26" /></span>
         <span class="sc-dz-tx">
@@ -756,7 +783,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
         @busy="sheetActivity" @progress="sheetProgress" @result="sheetResult" @reset="resetSheets" @focus="ovIndex = Math.max(0,$event)"/>
     </div>
 
-    <div v-if="err" class="sc-err sc-in"><Icon name="warn" :size="14" /> {{ err }}</div>
+    <div v-if="err" class="sc-err sc-in" role="alert"><Icon name="warn" :size="14" /> {{ err }}</div>
 
     <!-- ★ 识别参数（用户：「识别参数模块应该放到第一张图片的两个模块之间」）：
          原先在右栏，调参时看不到结果；现在夹在「导入」卡与「结果」卡之间，

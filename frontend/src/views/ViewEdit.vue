@@ -938,14 +938,14 @@ const CTX_QUANTIZE = [
 ];
 
 /* ---------------- 力度曲线 ---------------- */
+let curveSelection=[];
 function openVelCurve() {
-  if (!editor.value?.selCount()) { toast(t('请先在钢琴卷帘中选择音符'), 'warn'); return; }
-  const n = editor.value.selCount();
-  const v = editor.value.selInfo();
-  // 初始：线性渐变（首音符力度 → 末音符力度）
-  const from = (v && v.vel != null) ? v.vel : 80;
-  const to = 100;
-  vcVals.value = Array.from({ length: n }, (_, i) => n > 1 ? Math.round(from + (to - from) * i / (n - 1)) : from);
+  const notes=editor.value?.selRef()||[];
+  if (!notes.length) { toast(t('请先在钢琴卷帘中选择音符'), 'warn'); return; }
+  // selRef uses the same stable order as applyVelCurve, including chord ties.
+  // Leave untouched notes at their recorded velocity rather than a preset ramp.
+  curveSelection=notes;
+  vcVals.value=notes.map(note=>note.vel);
   vcIndex.value=0;
   vcOpen.value = true;
   nextTick(drawVelCurve);
@@ -1050,6 +1050,7 @@ const curveGrip=pointerDrag({
 watch(vcOpen,open=>{
   if(!open){
     curveGrip.cancel('closed');
+    curveSelection=[];
     curvePast.value=[];curveFuture.value=[];
   }
 });
@@ -1082,6 +1083,13 @@ function vcPaint(e) {
 }
 function applyVelCurve() {
   if(curveGrip.active)return;
+  const notes=editor.value?.selRef()||[];
+  if (!notes.length || notes.length!==curveSelection.length || notes.some((note,i)=>note!==curveSelection[i])) {
+    vcOpen.value=false;
+    toast(t('请先在钢琴卷帘中选择音符'),'warn');
+    return;
+  }
+  if (!notes.some((note,i)=>note.vel!==vcVals.value[i])) {vcOpen.value=false;return;}
   if(!editor.value?.applyVelCurve([...vcVals.value])){toast(t('请先在钢琴卷帘中选择音符'),'warn');return;}
   vcOpen.value = false;
   refreshSel();

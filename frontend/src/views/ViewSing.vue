@@ -144,11 +144,11 @@ function persistSingPresets() {
   try { localStorage.setItem(SING_PRESET_KEY, JSON.stringify(singPresets.value)); } catch (e) {}
 }
 loadSingPresets();
-function saveSingPreset() {
+async function saveSingPreset() {
   const t0 = tr.value;
-  if (!t0 || t0.kind !== 'voice') return;
-  const name = String(window.prompt(t('预设名'), t0.singerName || t0.name || '') || '').trim();
-  if (!name) return;
+  if (!t0 || t0.kind !== 'voice' || app.dialog) return;
+  const name = (await app.promptDialog({title:t('预设名'),value:t0.singerName||t0.name||''}))?.trim();
+  if (!name || tr.value !== t0) return;
   const preset = {
     id: 'sp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     name, engine: t0.engine, singer: t0.singer || '', singerName: t0.singerName || '',
@@ -336,8 +336,43 @@ function langLabel(code: string) {
 /* ---- 轨列表：拖拽排序 / 静音 / 双击改名 / 右键菜单 ---- */
 const dragId = ref('');
 const dragOver = ref('');
-function onTrackDragStart(id: string) { dragId.value = id; }
+const trackOrderLocked=computed(()=>store.busy||projectBusy.value||busyImport.value||mixBusy.value);
+function clearTrackDrag() { dragId.value = ''; dragOver.value = ''; }
+function trackAt(s:any) {
+  if (trackOrderLocked.value || !s.root.isConnected ||
+      store.tracks.length!==s.payload.order.length || store.tracks.some((x,i)=>x!==s.payload.order[i])) return '';
+  const hit=s.root.ownerDocument.elementFromPoint(s.x,s.y)?.closest('[data-vocal-track]');
+  return hit?.parentElement===s.payload.list ? hit.dataset.vocalTrack : '';
+}
+const trackDrag=pointerDrag({
+  capture:false,
+  start(e:PointerEvent,s:any) {
+    const target=e.target as HTMLElement;
+    if(trackOrderLocked.value||store.tracks.length<2||!target.closest('.tk-drag')&&
+      (s.kind!=='mouse'||target.closest('button,input,select,textarea,label,a'))) return false;
+    return {from:s.root.dataset.vocalTrack,list:s.root.parentElement,order:[...store.tracks]};
+  },
+  move(_:PointerEvent,s:any) {
+    dragId.value=s.payload.from;
+    const list=s.payload.list;
+    const box=list.getBoundingClientRect();
+    if (s.x>=box.left&&s.x<=box.right&&s.y>=box.top&&s.y<=box.bottom) {
+      if (s.y<box.top+22) list.scrollTop-=10;
+      else if(s.y>box.bottom-22) list.scrollTop+=10;
+    }
+    dragOver.value=trackAt(s);
+  },
+  cancel:clearTrackDrag,
+  commit(_:PointerEvent,s:any) {
+    const to=trackAt(s);
+    clearTrackDrag();
+    if(!to) { say(t('拖动排序')+' · '+t('已取消'),'info'); return; }
+    if(to!==s.payload.from) store.moveTrack(s.payload.from,to);
+  },
+});
+const dragIndex=computed(()=>store.tracks.findIndex(x=>x.id===dragId.value));
 function stepTrack(e:KeyboardEvent,id:string,d:number) {
+  if(trackDrag.active||trackOrderLocked.value)return;
   const i=store.tracks.findIndex((x:any)=>x.id===id);
   const to=store.tracks[i+d];
   if(i<0||!to)return;
@@ -345,30 +380,46 @@ function stepTrack(e:KeyboardEvent,id:string,d:number) {
   store.moveTrack(id,to.id);
   nextTick(()=>grip.focus());
 }
-function onTrackDragEnd() { dragId.value = ''; dragOver.value = ''; }
-function onTrackDrop(toId: string) {
-  if (dragId.value && dragId.value !== toId) store.moveTrack(dragId.value, toId);
-  onTrackDragEnd();
-}
 async function toggleMute(x: any) {
   if (x.audio) store.patchAudio(x.id, { muted: !(x.audio.muted || x.muted) });
   else { store.pushUndo(); store.patchTrack(x.id, { muted: !x.muted }); }
   reloadCurrentMix();
 }
-function renameTrack(x: any) {
-  const next = window.prompt(t('轨道名称'), x.name || '');
-  if (next == null) return;
+function commitTrackName(x:any,next:string|null) {
+  if(next==null || !store.tracks.includes(x) || next.trim()===x.name) return;
   store.pushUndo();
-  store.patchTrack(x.id, { name: String(next).trim() });
+  store.patchTrack(x.id, { name: next.trim() });
+}
+function inlineTrackName(e:Event,x:any,cancel=false) {
+  const input=e.currentTarget as HTMLInputElement;
+  if(!cancel) commitTrackName(x,input.value);
+  input.value=x.name;
+  if(cancel)input.blur();
+}
+async function renameTrack(x:any,e?:MouseEvent) {
+  if(app.dialog || !store.tracks.includes(x) || (e?.target as Element)?.closest('button,input,select,textarea,label,a')) return;
+  const previous=x.name;
+  const next=await app.promptDialog({title:t('轨道名称'),value:previous||''});
+  if(x.name===previous)commitTrackName(x,next);
 }
 const trackMenu = ref<{ x: number; y: number; track: any } | null>(null);
 /* ★ 落点按真实尺寸夹住（旧版裸坐标：窗口下半部右键时菜单会伸出窗口，底部项点不到） */
 const trackMenuEl = ref(null);
 const trackMenuPos = ref<{ left: number; top: number } | null>(null);
-function openTrackMenu(e: MouseEvent, x: any) {
-  trackMenu.value = { x: e.clientX, y: e.clientY, track: x };
+function openTrackMenu(e: MouseEvent|KeyboardEvent, x: any) {
+  if ((e.target as Element)?.closest('input,select,textarea')) return;
+  e.preventDefault();
+  const grip=(e.currentTarget as HTMLElement).closest('.trk-item')?.querySelector('.tk-drag') as HTMLElement;
+  const box=grip.getBoundingClientRect();
+  const cx=e instanceof MouseEvent&&e.clientX?e.clientX:box.left;
+  const cy=e instanceof MouseEvent&&e.clientY?e.clientY:box.bottom;
+  trackMenu.value = { x:cx, y:cy, track:x };
   trackMenuPos.value = null;
-  nextTick(() => { const p = fitMenu(trackMenuEl.value, e.clientX, e.clientY); if (p) trackMenuPos.value = p; });
+  nextTick(() => {
+    const p = fitMenu(trackMenuEl.value,cx,cy);
+    if (p) trackMenuPos.value = p;
+    if(e instanceof KeyboardEvent) nextTick(()=>(trackMenuEl.value as HTMLElement|null)?.querySelector('button')?.focus());
+  });
   store.selectTrack(x.id);
 }
 function closeTrackMenu() { trackMenu.value = null; trackMenuPos.value = null; }
@@ -1016,10 +1067,14 @@ function resizeRollKey(e:KeyboardEvent) {
   setRollHeight(e.key==='Enter'?0:e.key==='Home'?160:e.key==='End'?rollMax.value:m.height+(e.key==='ArrowUp'?-step:step));
   nextTick(()=>rollMetrics(handle));
 }
-function cancelRollGrip(){rollGrip.cancel('closed');onTrackDragEnd();}
+function cancelRollGrip(){rollGrip.cancel('closed');trackDrag.cancel('closed');}
 watch([detailOpen,tr],cancelRollGrip);
 onDeactivated(cancelRollGrip);
 onBeforeUnmount(cancelRollGrip);
+onDeactivated(closeTrackMenu);
+watch(()=>store.tracks.slice(),tracks=>{
+  if(trackMenu.value&&!tracks.includes(trackMenu.value.track))closeTrackMenu();
+});
 
 const rollOverlay = ref(localStorage.getItem('fufumidi_roll_overlay') !== '0');
 watch(rollOverlay, (v) => { try { localStorage.setItem('fufumidi_roll_overlay', v ? '1' : '0'); } catch (e) {} });
@@ -2858,7 +2913,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     <!-- 轨列表右键菜单（复制 / 清空 / 删除） -->
     <div v-if="trackMenu" class="tk-menu-mask" @click="closeTrackMenu" @contextmenu.prevent="closeTrackMenu"></div>
     <Transition name="mnu">
-    <div v-if="trackMenu" ref="trackMenuEl" class="tk-menu" :style="trackMenuStyle()" @click.stop>
+    <div v-if="trackMenu" ref="trackMenuEl" class="tk-menu" :style="trackMenuStyle()" @click.stop @keydown.esc.prevent.stop="closeTrackMenu">
       <b>{{ trackMenu.track.name || t('未命名轨') }}</b>
       <button @click="renameTrack(trackMenu.track); closeTrackMenu()"><Icon name="edit" :size="13" /> {{ t('重命名') }}</button>
       <button @click="menuDuplicate(trackMenu.track)"><Icon name="copy" :size="13" /> {{ t('复制这条轨') }}</button>
@@ -2988,27 +3043,25 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
       <div class="trk-list" data-guide="sing-tracks">
         <div
           v-for="(x, xi) in store.tracks" :key="x.id"
-          class="trk-item" :class="{ on: x.id === store.activeTrackId, dragging: dragId === x.id }"
-          :draggable="true"
-          @click="store.selectTrack(x.id)"
-          @dragstart="onTrackDragStart(x.id)"
-          @dragover.prevent="dragOver = x.id"
-          @dragleave="dragOver = (dragOver === x.id ? '' : dragOver)"
-          @drop.prevent="onTrackDrop(x.id)"
-          @dragend="onTrackDragEnd"
-          @contextmenu.prevent="openTrackMenu($event, x)"
-          @dblclick="renameTrack(x)"
+          class="trk-item" :data-vocal-track="x.id"
+          :class="{ on:x.id===store.activeTrackId, dragging:dragId===x.id,
+            'insert-before':dragOver===x.id&&xi<dragIndex,'insert-after':dragOver===x.id&&xi>dragIndex }"
+          @click="store.selectTrack(x.id)" @pointerdown="trackDrag.down"
+          @contextmenu="openTrackMenu($event,x)" @dblclick="renameTrack(x,$event)"
         >
           <div class="trk-row1">
             <button type="button" class="tk-drag" :title="t('拖动排序')" :aria-label="t('拖动排序')+' · '+x.name"
-                    aria-keyshortcuts="ArrowUp ArrowDown" @click.stop="store.selectTrack(x.id)"
+                    aria-keyshortcuts="ArrowUp ArrowDown F2 Shift+F10" @click.stop="store.selectTrack(x.id)"
+                    @keydown.f2.prevent.stop="renameTrack(x)" @keydown.shift.f10.stop.prevent="openTrackMenu($event,x)"
                     @keydown.up.stop.prevent="stepTrack($event,x.id,-1)" @keydown.down.stop.prevent="stepTrack($event,x.id,1)">
               <Icon name="drag" :size="11" />
             </button>
             <span v-if="x.kind === 'audio'" class="eng audio-kind">{{ x.audioRole === 'audio' ? t('音频') : t('伴奏') }}</span>
             <span v-else class="eng e-diffsinger" title="DiffSinger">DS</span>
-            <input class="nm" :value="x.name" :placeholder="t('未命名轨')" :title="t('双击改名')"
-                   @click.stop @change="store.pushUndo(); store.patchTrack(x.id, { name: sval($event) })" />
+            <input class="nm" :value="x.name" :placeholder="t('未命名轨')" :title="t('双击改名')" :aria-label="t('轨道名称')"
+                   @click.stop @dblclick.stop @change="inlineTrackName($event,x)"
+                   @keydown.enter.stop="!$event.isComposing&&($event.currentTarget as HTMLInputElement).blur()"
+                   @keydown.esc.stop="!$event.isComposing&&inlineTrackName($event,x,true)" />
             <button class="ib" :class="{ on: !!(x.muted || x.audio?.muted) }" :title="t('静音（M）')" @click.stop="toggleMute(x)">
               <Icon name="volume" :size="11" />
             </button>
@@ -3983,6 +4036,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .trk-item .rdy.stale { color: var(--brand-coral); font-weight: 700; }
 /* 拖拽排序 / 静音 / 独奏 / 右键菜单 */
 .trk-item.dragging { opacity: .45; }
+.trk-item.insert-before { box-shadow: 0 -2px var(--brand); }
+.trk-item.insert-after { box-shadow: 0 2px var(--brand); }
+.trk-item .tk-drag { touch-action:none; user-select:none; }
 .trk-item .tk-drag { flex:none;background:transparent;min-height:24px;min-width:20px;justify-content:center;border:none;padding:0; color: var(--stone); cursor: grab; display: inline-flex; align-items: center; }
 .trk-item .ib.on { color: var(--brand-coral); }
 .tk-menu-mask { position: fixed; inset: 0; z-index: 60; }

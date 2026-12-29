@@ -7,6 +7,53 @@ import {createPinia,setActivePinia} from 'pinia';
 import {parse,compileScript} from 'vue/compiler-sfc';
 import {createStudio} from '../src/core/studio_project.js';
 import {parseProject} from '../src/core/song_project.js';
+import {scoreSelection} from '../src/core/score-selection.js';
+
+test('score drops reject unresolved, mixed and unrelated paths as a unit, preserving the previous result',()=>{
+  const choose=(...paths)=>scoreSelection(paths.map(path=>({path})));
+  assert.equal(choose('page.jpg','demo.xml').error,'mixed');
+  assert.equal(choose('demo.mid','page.pdf').error,'mixed');
+  assert.equal(choose('demo.WAV','demo.musicxml').error,'format');
+  assert.equal(choose('demo.mid.wav').error,'format');
+  assert.equal(choose('demo.musicxml',null).error,'path');
+  assert.equal(choose('demo.musicxml','bad\0.xml').error,'path');
+  assert.equal(choose('a.xml','b.MXL','c.MusicXML').kind,'score');
+  assert.equal(choose('a.JPG','b.pdf','c.avif','d.TIFF').kind,'raster');
+  const items=[{path:'F:/中文/1.mid'},{path:'f:\\中文\\1.MID'},{path:'F:/中文/2.midi'}];
+  const v=scoreSelection(items);
+  assert.equal(v.kind,'midi');
+  assert.deepEqual(v.inputs,[items[0],items[2]]);
+  assert.equal(items.length,3);
+  const entry=readFileSync(new URL('../src/views/ViewScoreConvert.vue',import.meta.url),'utf8');
+  assert.ok(entry.indexOf('selectedInputs(inputs)')<entry.indexOf('run({ ...base, inputs, sharedReader:'));
+  assert.ok(entry.indexOf('selectedInputs(r.inputs)')<entry.indexOf('async function replaceSource()'));
+});
+
+test('editing one velocity preserves the other chord members and prevents stale selection writes',()=>{
+  const src=readFileSync(new URL('../src/views/ViewEdit.vue',import.meta.url),'utf8');
+  const extract=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)+1));
+  const make=new Function('editor','toast',
+    'const vcVals={},vcIndex={},vcOpen={},curveGrip={},refreshSel=()=>{},nextTick=()=>{},drawVelCurve=()=>{},t=s=>s;'+
+    extract('let curveSelection=','function drawVelCurve')+extract('function applyVelCurve()','/* ---------------- 列表编辑器')+
+    'return {openVelCurve,applyVelCurve,vcVals,vcOpen};');
+  const notes=[{start:1,vel:90},{start:1,vel:70},{start:3,vel:112}];
+  const commits=[];
+  const editor={value:{selRef:()=>notes.slice(),applyVelCurve:vals=>commits.push(vals)}};
+  const panel=make(editor,()=>{});
+  panel.openVelCurve();
+  panel.applyVelCurve();
+  assert.equal(commits.length,0);
+  panel.openVelCurve();
+  panel.vcVals.value[1]=37;
+  panel.applyVelCurve();
+  assert.deepEqual(commits,[[90,37,112]]);
+  panel.openVelCurve();
+  panel.vcVals.value[0]=66;
+  notes.reverse();
+  panel.applyVelCurve();
+  assert.equal(commits.length,1);
+  assert.equal(panel.vcOpen.value,false);
+});
 
 test('vocal history restores the group, live tracks, solo mask, membership, order and revision together',async()=>{
   const out=new URL('../.tmp/interaction-recovery-'+process.pid+'.mjs',import.meta.url);
@@ -99,6 +146,12 @@ test('SFC compile and control semantics for the four repaired surfaces',()=>{
   for(const view of views){
     const filename=view+'.vue';
     const src=readFileSync(new URL('../src/'+filename,import.meta.url),'utf8');
+    if(view==='views/ViewSing'){
+      assert.doesNotMatch(src,/window\.prompt\(/);
+      assert.match(src,/trackDrag=pointerDrag\(/);
+      assert.match(src,/keydown\.f2/);
+      assert.match(src,/app\.promptDialog\(\{title:t\('轨道名称'\)/);
+    }
     const {descriptor,errors}=parse(src,{filename});
     assert.deepEqual(errors,[]);
     const walk=q=>{
