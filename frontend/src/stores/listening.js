@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import {reorderVisible,sameOrder} from '../core/list-reorder.js';
 import {manualOrder,moveMembers,memberKeys,appendReferences,editHistory,restorable} from '../core/media-library/order.js';
+import {mergeManifests} from '../core/media-library/manifests.js';
 import {smartCount,smartItems,smartRule} from '../core/media-library/smart.js';
 import { useAppStore } from './app';
 import { usePlaylistStore } from './playlist';
@@ -378,7 +379,17 @@ export const useListening=defineStore('listening',{
       const result=await api().locate(id);
       if(result.error)return notify(result);
       if(result.cancelled)return;
-      this.replace(result);
+      const {relocatedIds,...row}=result;
+      this.replace(row);
+      if(relocatedIds?.length){
+        const affected=new Set(relocatedIds);
+        const {path,displayName,folder,mtimeMs,size}=row;
+        for(const item of useAppStore().songs){
+          if(!item.audio||!affected.has(item.id))continue;
+          Object.assign(item,toItem({...item.audio,path,displayName,folder,mtimeMs,size}));
+          delete this.missing[item.id];
+        }
+      }
     },
     async saveList(format,rows=this.visible){
       const r=await api().export(rows.filter(row=>!row.legacy).map(row=>row.id),format);
@@ -415,7 +426,9 @@ export const useListening=defineStore('listening',{
         const res=kind==='drop'?await api().drop(files,this.prefs.copy):await api().import(kind,this.prefs.copy);
         if(res.error){notify(res);return;}
         let action='';
-        if(target!=='all'&&ids.size){
+        const source=this.playlists.find(p=>p.id===target)?.manifestKey;
+        const rescanning=!destination&&source&&res.lists?.some(p=>p.manifestKey===source);
+        if(target!=='all'&&ids.size&&!rescanning){
           const prev=this.orderOf(target);
           if(!prev)action=t('目标列表不可用');
           else {
@@ -424,7 +437,12 @@ export const useListening=defineStore('listening',{
             action=targetName+' · '+t('已加入')+' '+(this.orderOf(target).length-count);
           }
         }
-        for(const p of res.lists||[])this.newList(p.name,p.songIds);
+        const previous=this.playlists;
+        const merged=mergeManifests(previous,res.lists,()=> 'audio:list:'+crypto.randomUUID());
+        if(merged!==previous){
+          this.playlists=merged;
+          if(!this.persist())this.playlists=previous;
+        }
         if(!res.count&&!res.duplicates&&!res.failures&&res.cancelled)return;
         this.lastReport=res;
         this.importErrors=(res.errors||[]).map(e=>({...e,error:audioErrorText(e.error)+' ('+e.error+')'}));

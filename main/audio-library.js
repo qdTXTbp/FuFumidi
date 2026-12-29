@@ -5,7 +5,7 @@
 const path=require('node:path');
 const fs=require('node:fs');
 const fsp=fs.promises;
-const {randomUUID}=require('node:crypto');
+const {createHash,randomUUID}=require('node:crypto');
 const {setImmediate:yieldTask}=require('node:timers/promises');
 const flac=require('./audio-flac-tags');
 const {createMediaService}=require('./audio-media');
@@ -121,6 +121,7 @@ function createIndex({directory,probe}) {
     const stored=opts.folder?await copyTo(source,opts.folder,hash,signal):source;
     signal?.throwIfAborted();
     const earlier=byContent.get(fp),base=earlier?JSON.parse(earlier.record):null;
+    const previousPath=cue&&opts.replaceId&&base&&!base.copied?base.path:'';
     const row=base||{...meta,id:'audio:'+randomUUID(),fp,added:Date.now(),override:{},
       title:opts.title||meta.title||path.parse(p).name,artist:opts.artist||meta.artist,
       album:opts.album||meta.album,trackNumber:opts.trackNumber||meta.trackNumber,
@@ -128,11 +129,25 @@ function createIndex({directory,probe}) {
     if(!base || opts.folder || opts.replaceId || earlier?.hidden || !fs.existsSync(row.path)){
       Object.assign(row,stored,{copied:!!opts.folder});
     }
+    const relocatedIds=[];
     transaction(()=>{
+      // Reconnect slices only if their primary file and its complete hash match.
+      // Aliases of other recordings, user-managed copies and hidden rows stay put.
+      if(previousPath && previousPath!==stored.path){
+        const siblings=db.prepare("SELECT id FROM source WHERE location=? AND region<>'' AND id<>?").all(previousPath,row.id);
+        for(const {id} of siblings){
+          const old=byId.get(id);
+          if(!old)continue;
+          const slice=JSON.parse(old.record);
+          if(slice.copied || slice.path!==previousPath || slice.startSec==null || slice.fp!==hash+region(slice))continue;
+          put({...slice,...stored});
+          relocatedIds.push(id);
+        }
+      }
       put(row);
       writePath.run(source.path,cue,identity(source),row.id);
     });
-    return {row:trimRow(row),duplicate:!!earlier && !earlier.hidden};
+    return {row:trimRow(row),duplicate:!!earlier && !earlier.hidden,...(relocatedIds.length?{relocatedIds}:{})};
   }
   function updateLabels(id,values){
     const row=get(id),next={};
@@ -236,6 +251,9 @@ async function* walk(folder,signal) {
   }
 }
 
+// Keep the manifest path in the main process. A list has a stable source and
+// a distinct revision for each ordered sequence (including repeated tracks).
+function manifestDigest(text){return createHash('sha256').update(text).digest('hex');}
 async function importAudio(index,inputs,{signal,folder,emit}) {
   let count=0,duplicates=0,failures=0,visited=0;
   const errors=[],lists=[],ids=new Set();
@@ -272,7 +290,10 @@ async function importAudio(index,inputs,{signal,folder,emit}) {
           const list={name:parsed.name,songIds:[]};
           for(const error of parsed.skipped)failed(p,Error(error.code));
           for(const item of parsed.entries)await accept(item.path,item,list);
-          if(list.songIds.length)lists.push(list);
+          if(list.songIds.length)lists.push({...list,
+            manifestKey:manifestDigest('audio-playlist-v1\0'+keyOf(path.resolve(p))),
+            sequenceKey:manifestDigest(JSON.stringify(list.songIds)),
+            incomplete:!!parsed.skipped.length || list.songIds.length!==parsed.entries.length});
         }else await accept(p);
       }catch(e){signal.throwIfAborted();failed(p,e);}
     }
@@ -410,7 +431,8 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
     const db=index(),old=db.get(id);
     const [file]=await choose(win,{...selectAudio,properties:['openFile']});
     if(!file)return {cancelled:true};
-    return (await db.add(file,{startSec:old.startSec,endSec:old.endSec,replaceId:id})).row;
+    const {row,relocatedIds}=await db.add(file,{startSec:old.startSec,endSec:old.endSec,replaceId:id});
+    return relocatedIds?{...row,relocatedIds}:row;
   });
   bind('export',async({win},ids,format)=>{
     if(!['m3u','m3u8','pls'].includes(format)||!Array.isArray(ids)||!ids.length||ids.length>50000)throw Error('AUDIO_FORMAT');
