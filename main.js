@@ -187,6 +187,7 @@ if (!gotLock) {
     registerOmrIpc({ ipcMain, BrowserWindow, app, path, fs, shell, net, bundledPython });
   // C2 TaskCenter：全局长任务中心（进度/取消/离开页面不丢）。先建中心，再把句柄分给各业务模块。
   const taskCenter = getTaskCenter({
+    readGpu: require('./main/runtime-budget').nvidiaSample,
     emit: (ev) => {
       for (const w of BrowserWindow.getAllWindows()) {
         try { w.webContents.send('task:update', ev); } catch (e) { try { require('./main/log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -197,7 +198,7 @@ if (!gotLock) {
     // 分离前自愈：MSST 模型的配置是**下载时**从上游备齐的，老安装/半装状态在这里补一次
     ensureSepConfig: (id) => (ModelsService && ModelsService.ensureSepConfig ? ModelsService.ensureSepConfig(id) : null) });
     let audioLibrary;
-    registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson, getAudioLibrary: () => audioLibrary });
+    const videoService = registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson, taskCenter, getAudioLibrary: () => audioLibrary });
     registerPresetsIpc({ ipcMain, runEngineInline, parsePyJson, pyLit });
     // 用户元数据（名字/作者/来源/标签/分类/排序/顶置）：资源中心四页 + 音色工坊共用一张表
     registerUserMetaIpc({ ipcMain });
@@ -235,7 +236,7 @@ if (!gotLock) {
   registerTaskIpc({ ipcMain, center: taskCenter, e2e: process.env.FUFUMIDI_E2E === '1' });
   // 常规清理不含资产、曲库和草稿。高级清理只接受分类 ID，并使用独立的系统确认框。
   let maintenance;
-  const storageBusy = () => app.isQuiting || DownloadRegistry.activeCount() > 0 ||
+  const storageBusy = () => app.isQuiting || videoService?.busy() || DownloadRegistry.activeCount() > 0 ||
     taskCenter.list().some(task => ['running','paused','canceling'].includes(task.status));
   const manualCleaning = registerStorageIpc({
     ipcMain,

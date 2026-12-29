@@ -1176,6 +1176,11 @@ export interface StorageReport {
 }
 
 export interface TaskItem {
+  resources?: {
+    gpuTotalMiB: number; gpuFreeMiB: number; gpuReserveMiB: number; gpuSharedLimit: number;
+    pressure: 'normal' | 'low' | 'critical'; sampledAt: number;
+    activeInference: number; queuedInference: number;
+  };
   issue?: EngineIssue;
   id: string;
   kind: string;
@@ -1596,14 +1601,14 @@ export interface FuBridge {
      begin → 多次 write（data 为编码后的字节片段）→ end（封装 MP4，弹保存对话框）。
      container: 'h264'（WebCodecs 硬件编码，Annex B）| 'webm'（MediaRecorder 回退路径）。
      targetPath 仅供自动化冒烟跳过对话框，界面不传。 */
-  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg' }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string }>;
-  videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; error?: string }>;
+  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg'; estimatedBytes?: number }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string; code?: string }>;
+  videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; canceled?: boolean; code?: string; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
   videoExportEnd(opts: { id: string; saveCopy?: boolean; name?: string; targetPath?: string } & (
     | { fps?: number; duration?: number; audio?: any; audioOffset?: number; localAudio?: never }
     /** startSec is relative to the indexed track or CUE. Duration is in output seconds. */
     | { fps: number; duration: number; audio?: never; audioOffset?: never; localAudio: { id: string; startSec?: number; rate?: number } }
-  )): Promise<GeneralResult & { bytes?: number; copy?: boolean; tracks?: Partial<Record<'vide' | 'soun', { start: number; end: number }>> }>;
+  )): Promise<GeneralResult & { bytes?: number; copy?: boolean; code?: string; tracks?: Partial<Record<'vide' | 'soun', { start: number; end: number }>> }>;
   gptVoices(choose?: boolean): Promise<{
     canceled?: boolean; error?: string; detected?: boolean; repo?: string;
     profiles?: Record<string, string[]>;
@@ -1957,5 +1962,5 @@ export interface StorageMaintenance {
   intervalDays:number;
   keepDays:number;
   running:boolean;
-  last:{at:number;bytes:number;files:number;skipped:number}|null;
+  last:{at:number;bytes:number;files:number;skipped:number;freeBeforeBytes?:number;freeAfterBytes?:number}|null;
 }
