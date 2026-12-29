@@ -384,7 +384,7 @@ onBeforeUnmount(()=>{
     </div>
     <div v-else class="rs-pads six" :style="padStyle" aria-hidden="true">
       <div v-for="(key,i) in hud.keys" :key="i" :style="pads[i]" class="rs-pad" :class="{live:hud.pressed.includes(i),struck:hud.lights&(1<<i)}" data-rhythm-key @pointerdown="pointer($event,i)" @mousedown="pointer($event,i)">
-        <small v-if="pitched&&hud.targets[i]&&!hud.targets[i].extra&&['keyboard','pad'].includes(o.device)">{{noteName(hud.targets[i].pitch)}}</small><kbd v-if="lanes===6">{{key}}</kbd><template v-else>{{key}}</template>
+        <small v-if="pitched&&hud.targets[i]&&!hud.targets[i].extra&&['keyboard','pad'].includes(o.device)">{{noteName(hud.targets[i].pitch)}}</small><kbd>{{key}}</kbd>
       </div>
       <div v-if="pedal" class="rs-pedal" :class="{live:hud.pressed.includes(lanes)}" data-rhythm-key @pointerdown="pointer($event,lanes)" @mousedown="pointer($event,lanes)">{{o.device==='keyboard'?'⇧':o.device==='pad'?'RB':'♩'}}</div>
     </div>
