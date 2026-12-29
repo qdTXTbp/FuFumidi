@@ -1,0 +1,29 @@
+# FuFumidi 桌面交互回归
+
+先在仓库运行 `npm run build:ui`。使用全新的空路径生成脉冲和节奏夹具。每个用例从欢迎页进入，选择项目自制 MIDI 及本地脉冲片段。预置的只有原生文件对话框返回值，操作走真实控件，结果读取可见界面与 DOM。测试禁止安装版、ASAR 和外部配置目录。测试窗口隐藏、静音、无托盘，逐条串行运行。
+
+```powershell
+$root = Join-Path $env:TEMP ('fu-ui-' + [guid]::NewGuid())
+$sample = Join-Path $root 'audio-fixtures'
+New-Item -ItemType Directory -Path $root
+node scripts/qa783/audio-fixtures.mjs $sample
+if ($LASTEXITCODE) { throw 'fixtures' }
+foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','parameters') {
+  node "scripts/qa783/interaction/$name.mjs" $sample $root
+  if ($LASTEXITCODE) { throw $name }
+}
+```
+
+需要本地 FFmpeg、ffprobe。可选 `FU_NARROW=1` 运行 wheel、dial 和 shelf 窄窗用例，`FU_RECORD=1` 为有录屏的用例写入无声 MP4。录制按实际采集时间戳合成，不能当作实时 FPS 测量。每次生成独立的 gestures 证据目录。只有已合成的临时帧可清理。
+
+| 用例 | 可见入口与验证 |
+| --- | --- |
+| wheel | 四首测试曲，滚轮、拖动、越界、回转和释放选曲 |
+| dial | 外圈切歌、内圈进度、过零、连续旋转、反向、播放中定位和暂停数值定位 |
+| shelf | 从封套拖唱片、歌单引用、收藏、试听、调整顺序、撤销、难度滑动和按键 |
+| drag-midi | 筛选子集换序、取消、多选、跨列表、无效落点、自动排序锁定 |
+| link-play | 脉冲配对、试听、进入音游、按键、暂停、恢复和返回校准 |
+| six-play | 纯 MIDI、实机六键落点区与两层画布实际尺寸 |
+| parameters | 音量与均衡器、滚轮焦点、精确输入、复位、取消、模拟笔和返回焦点 |
+
+开发态输入事件验证不代表真实触控板、硬件触控笔、MIDI 设备、音频输出延迟或休眠恢复验证。

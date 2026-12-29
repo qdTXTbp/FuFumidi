@@ -266,6 +266,10 @@ class Harness {
 export async function launchApp(opts = {}) {
   ensureArtifacts();
   const port = opts.port || (9400 + Math.floor(Math.random() * 400));
+  const interaction = opts.interactionFixture === true;
+  if (interaction && (opts.videoFixture || opts.formatFixture || process.env.FUFUMIDI_E2E_EXECUTABLE ||
+      process.env.FUFUMIDI_E2E_ASAR || opts.env || opts.userDataDir || !Number.isInteger(port) || port < 1024 || port > 65535 ||
+      process.env.FUFUMIDI_E2E_HIDDEN !== "1")) throw Error("The interaction fixture requires a hidden isolated development session");
   const packed = process.env.FUFUMIDI_E2E_EXECUTABLE;
   const executable = packed ? path.resolve(packed) : ELECTRON;
   if (!fs.existsSync(executable)) throw new Error("找不到 Electron：" + executable);
@@ -274,13 +278,19 @@ export async function launchApp(opts = {}) {
   // ★ 数据根隔离（main/paths.js 的 FUFUMIDI_E2E_DATA_ROOT）：每次启动一个干净目录，
   //   绝不读/写用户真实曲库、模型与自动保存草稿。目录在 artifacts 下（已 gitignore）。
   const dataRoot = path.join(ARTIFACTS, "data-" + port);
-  try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch (_) {}
-  fs.mkdirSync(dataRoot, { recursive: true });
+  if (interaction) fs.mkdirSync(dataRoot);
+  else {
+    try { fs.rmSync(dataRoot, { recursive: true, force: true }); } catch (_) {}
+    fs.mkdirSync(dataRoot, { recursive: true });
+  }
   // ★ Chromium userData 也必须隔离：IndexedDB / localStorage 里的曲库快照、最近播放都
   //   存在 userData 下 —— 只隔离 FuFumidiData 的话，dev 实例仍会读到用户真实曲库（实测 280 首）。
   const userDataDir = opts.userDataDir ? path.resolve(opts.userDataDir) : path.join(ARTIFACTS, "ud-" + port);
-  if (!opts.userDataDir) { try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {} }
-  fs.mkdirSync(userDataDir, { recursive: true });
+  if (interaction) fs.mkdirSync(userDataDir);
+  else {
+    if (!opts.userDataDir) { try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {} }
+    fs.mkdirSync(userDataDir, { recursive: true });
+  }
   const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`];
   if (opts.videoFixture && (packed || process.env.FUFUMIDI_E2E_ASAR || opts.formatFixture)) {
     throw new Error('Use the video save dialog fixture only in isolated development E2E runs');
@@ -289,7 +299,8 @@ export async function launchApp(opts = {}) {
   if (!packed) {
     const archive = process.env.FUFUMIDI_E2E_ASAR;
     if (archive && (!archive.endsWith('.asar') || !fs.statSync(archive).isFile())) throw new Error('Invalid E2E archive');
-    const fixture = opts.videoFixture ? path.join(ROOT, 'scripts', 'e2e', 'video-entry.cjs')
+    const fixture = interaction ? path.join(ROOT, 'scripts', 'qa783', 'interaction', 'entry.cjs')
+      : opts.videoFixture ? path.join(ROOT, 'scripts', 'e2e', 'video-entry.cjs')
       : opts.formatFixture && path.join(ROOT,'scripts','qa772','format-entry.cjs');
     args.unshift(archive ? path.resolve(archive) : fixture || ROOT);
   }
@@ -313,6 +324,7 @@ export async function launchApp(opts = {}) {
     await app.close();
     throw e;
   }
+  if (interaction) return app; // The interaction suite explicitly drives onboarding and any dialogs.
   // 「更新内容」浮层（ChangeLogOverlay）会在全新 userData 首次启动时挡住页面。
   // 注入一个自动关闭器：只点 .cl-mask 里的主按钮，不影响用例自己的弹窗。
   try {
