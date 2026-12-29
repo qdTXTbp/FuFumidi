@@ -1141,7 +1141,8 @@ async function renderVideo() {
     };
     if (codec && bridge && bridge.videoExportBegin) {
       // ================= 新链路：GPU 硬件编码 + 流式落盘 =================
-      const begin = await bridge.videoExportBegin({ container: 'h264', width:W, height:H });
+      const begin = await bridge.videoExportBegin({ container: 'h264', width:W, height:H,
+        estimatedBytes: Math.ceil((codec.config.bitrate || bitrate) * clock.seconds / 8) });
       if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'export-begin-failed');
       streamId = begin.id;
       checkCancelled();
@@ -1230,7 +1231,8 @@ async function renderVideo() {
         if (rec) break;
       }
       if (!rec) throw new Error('no supported mime');
-      const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm', width:W, height:H }) : null;
+      const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm', width:W, height:H,
+        estimatedBytes: Math.ceil((rec.videoBitsPerSecond || recOpts.videoBitsPerSecond) * sec / 8) }) : null;
       if (bridge?.videoExportBegin && !begin?.ok) throw new Error(begin?.error || 'export-begin-failed');
       streamId = begin?.id ?? null;
       checkCancelled();

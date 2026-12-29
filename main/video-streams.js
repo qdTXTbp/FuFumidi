@@ -1,6 +1,6 @@
 'use strict';
 const {spawn}=require('node:child_process');
-const {checkVideoSpace}=require('./runtime-budget');
+const {createVideoSpaceBudget}=require('./runtime-budget');
 const {assertVideoSize}=require('./video-timing');
 const Paths=require('./paths');
 const MiB=1024**2;
@@ -39,8 +39,20 @@ function byteView(data) {
   return ArrayBuffer.isView(data)?Buffer.from(data.buffer,data.byteOffset,data.byteLength):Buffer.from(data);
 }
 
+// The save dialog, decoder setup, and mux can yield to other applications.
+// Match the open handle's identity again before using or removing a path.
+function ownsVideoTemp(fs,file,identity,bytes) {
+  if(!file || !identity)return false;
+  try {
+    const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+    return !!stat?.isFile() && stat.nlink===1 && stat.dev===identity.dev &&
+      stat.ino===identity.ino && (bytes==null || stat.size===bytes);
+  } catch {return false;}
+}
+
 function createVideoStreams({fs,path,app,taskCenter},mux) {
   const streams=new Map(),canceled=new Set();
+  const reserve=createVideoSpaceBudget(fs);
   // Electron may hand out different wrappers for the same WebContents.
   // Adapters without a WebContents or event lifetime have one implicit sender.
   const ownerKey=sender=>Number.isSafeInteger(sender?.id) ? sender.id :
@@ -51,13 +63,11 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
   function drop(id) {
     const st=streams.get(id);
     if(!st)return;
+    st.space.release();
     st.owner?.removeListener?.('destroyed',st.onClose);
     st.owner?.removeListener?.('did-navigate',st.onClose);
     if(st.fd!=null)try {fs.closeSync(st.fd);} catch {}
-    try {
-      const stat=fs.lstatSync(st.path,{throwIfNoEntry:false});
-      if(stat?.isFile() && stat.ino===st.identity.ino && stat.dev===st.identity.dev)fs.unlinkSync(st.path);
-    } catch {}
+    if(ownsVideoTemp(fs,st.path,st.identity))try {fs.unlinkSync(st.path);} catch {}
     streams.delete(id);
   }
   function stop(id,fromCenter=false,explicit=false) {
@@ -109,17 +119,21 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
       const container=['webm','mjpeg'].includes(opts?.container)?opts.container:'h264';
       const file=path.join(dir,id+'.'+container);
       const estimate=Number.isSafeInteger(opts?.estimatedBytes) && opts.estimatedBytes>0?opts.estimatedBytes:0;
-      checkVideoSpace(dir,estimate,fs);
-      const fd=fs.openSync(file,'wx');
-      const st={path:file,fd,bytes:0,container,estimate,width,height,owner:evt.sender,
-        onClose:()=>stop(id),nextCheck:0,nextReport:0};
-      streams.set(id,st);
+      const st={path:file,fd:null,bytes:0,container,estimate,width,height,owner:evt.sender,
+        onClose:()=>stop(id),nextReport:0};
+      st.space=reserve(dir,estimate,()=>st.bytes);
       try {
-        st.identity=fs.fstatSync(fd);
+        st.fd=fs.openSync(file,'wx');
+        streams.set(id,st);
+        st.identity=fs.fstatSync(st.fd);
         st.owner?.once?.('destroyed',st.onClose);
         st.owner?.once?.('did-navigate',st.onClose);
         st.task=taskCenter?.register({id,kind:'export',title:'MP4',cancelable:true,onCancel:()=>stop(id,true)});
-      } catch(e) {drop(id);throw e;}
+      } catch(e) {
+        if(st.fd==null)st.space.release();
+        else drop(id);
+        throw e;
+      }
       return {ok:true,id,container,path:file};
     } catch(e) {return videoFailure(e);}
   }
@@ -129,11 +143,7 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
     if(!st || st.controller || ownerKey(st.owner)!==ownerKey(evt.sender))return missing(opts?.id);
     try {
       const buf=byteView(opts.data);
-      // Amortize disk checks. IPC backpressure keeps pending chunks bounded.
-      if(st.bytes+buf.length>=st.nextCheck) {
-        const room=checkVideoSpace(path.dirname(st.path),buf.length,fs);
-        st.nextCheck=st.bytes+buf.length+Math.min(16*MiB,room??Infinity);
-      }
+      st.space.beforeWrite(buf.length);
       let written=0;
       while(written<buf.length) {
         const count=fs.writeSync(st.fd,buf,written,buf.length-written);
@@ -167,9 +177,10 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
     try {
       fs.closeSync(st.fd);
       st.fd=null;
-      const current=fs.lstatSync(st.path);
-      if(!current.isFile() || current.nlink!==1 || current.dev!==st.identity.dev ||
-          current.ino!==st.identity.ino || current.size!==st.bytes)throw Error('视频缓存已变更');
+      // The closed input is fully reflected in statfs. The muxer reserves
+      // its own sidecar and target volume only after a location is chosen.
+      st.space.release();
+      if(!ownsVideoTemp(fs,st.path,st.identity,st.bytes))throw Error('视频缓存已变更');
       result=st.bytes?await mux(evt,opts,st):{ok:false,error:'empty-stream'};
     } catch(e) { result=videoFailure(e); }
     finally {drop(opts.id);}
@@ -180,7 +191,7 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
     return result;
   }
 
-  return {begin,append,abort,finish,temp,busy:()=>streams.size>0};
+  return {begin,append,abort,finish,temp,reserve,busy:()=>streams.size>0};
 }
 
-module.exports={createVideoStreams,byteView,muxFile,videoFailure};
+module.exports={createVideoStreams,byteView,muxFile,videoFailure,ownsVideoTemp};

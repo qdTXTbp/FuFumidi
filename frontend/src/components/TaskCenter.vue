@@ -12,6 +12,7 @@ import { usePluginInstallStore } from '../stores/pluginInstall';
 import { useRouter } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import { playSfx } from '../core/sfx.js';
+import { taskResources } from '../core/task-resources.js';
 
 function displayTitle(it) {
   if (it?.kind !== 'dsStudio') return it?.title || '';
@@ -42,6 +43,11 @@ const list = computed(() => tasksStore.tasks.filter((x) => !hidden.value.include
 const running = computed(() => list.value.filter((x) => x.status === 'running'));
 const finished = computed(() => list.value.filter((x) => x.status !== 'running'));
 const activeCount = computed(() => running.value.length);
+const resources = computed(() => open.value ? taskResources(running.value, now.value) : null);
+const resourceDetails = computed(() => {
+  const r = resources.value;
+  return r ? t('预留显存') + ' ' + r.gpuReserveMiB + ' MiB · ' + t('转录并发上限') + ' ' + r.gpuSharedLimit : '';
+});
 const shown = computed(() => {
   const q = query.value.trim().toLowerCase();
   const result = list.value.filter((it) => {
@@ -295,6 +301,20 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
           <button class="icon-btn tc-refresh" :title="t('刷新')" :aria-label="t('刷新')" @click="tasksStore.refresh()"><Icon name="refresh" :size="14" /></button>
           <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="open = false"><Icon name="close" :size="14" /></button>
         </div>
+        <div v-if="resources" class="tc-budget" :data-pressure="resources.pressure" :title="resourceDetails">
+          <span>{{ t('空闲显存') }} <strong>{{ resources.gpuFreeMiB }} / {{ resources.gpuTotalMiB }}</strong> MiB</span>
+          <b v-if="resources.pressure !== 'normal'" role="status">{{ resources.pressure === 'critical' ? t('显存余量不足') : t('显存紧张') }}</b>
+          <span v-if="resources.activeInference || resources.queuedInference" class="tc-queue">
+            {{ t('推理中') }} <strong>{{ resources.activeInference }}</strong> ·
+            {{ t('排队中') }} <strong>{{ resources.queuedInference }}</strong>
+          </span>
+          <div class="tc-budget-bar" role="meter" :aria-label="t('空闲显存')" aria-valuemin="0"
+            :aria-valuemax="resources.gpuTotalMiB" :aria-valuenow="resources.gpuFreeMiB"
+            :aria-valuetext="resources.gpuFreeMiB + ' / ' + resources.gpuTotalMiB + ' MiB · ' + resourceDetails">
+            <i :style="{ transform: 'scaleX(' + resources.freeRatio + ')' }"></i>
+            <em :style="{ left: resources.reserveRatio * 100 + '%' }"></em>
+          </div>
+        </div>
         <button v-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="btn sm tc-plugin-review" @click="showPlugins">
           <Icon name="extension" :size="14" />{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}
         </button>
@@ -445,6 +465,20 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 .tc-head-ic { color: var(--accent); display: grid; place-items: center; }
 .tc-count { color: var(--ui-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .tc-grow { flex: 1; }
+.tc-budget {
+  --meter: var(--accent);
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-2);
+  padding-inline: var(--sp-3); color: var(--ui-muted); font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.tc-budget[data-pressure="critical"] { --meter: var(--t-err); }
+.tc-budget[data-pressure="low"] { --meter: var(--t-warn); }
+.tc-budget strong { color: var(--text); }
+.tc-budget b { color: color-mix(in srgb, var(--meter) 72%, var(--text)); }
+.tc-queue { margin-inline-start: auto; }
+.tc-budget-bar { position: relative; width: 100%; height: 4px; border-radius: var(--r-pill); overflow: hidden; background: var(--ui-edge); }
+.tc-budget-bar i { display: block; height: 100%; background: var(--meter); transform-origin: left; }
+.tc-budget-bar em { position: absolute; inset-block: 0; width: 2px; margin-left: -1px; background: var(--text); }
 .tc-controls {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1);
   border-top: 1px solid var(--ui-edge); padding: var(--sp-2) var(--sp-3);

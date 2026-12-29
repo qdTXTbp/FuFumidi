@@ -568,7 +568,13 @@ const labels = {
   "取消排队": ["Cancel queued task","待機中のタスクをキャンセル"],
   "未添加": ["Not added","追加されませんでした"],
   "队列已切换，请重新选择文件": ["The queue changed. Please select the files again.","キューが切り替わりました。ファイルを選び直してください"],
-  "音频处理一次只接受一个文件": ["Audio processing accepts one file at a time","音声処理では一度に1つのファイルを選択してください"]
+  "音频处理一次只接受一个文件": ["Audio processing accepts one file at a time","音声処理では一度に1つのファイルを選択してください"],
+  "预留显存": ["VRAM reserve","予約 VRAM"],
+  "转录并发上限": ["Parallel transcriptions","同時採譜数の上限"],
+  "推理中": ["Active inference","推論中"],
+  "排队中": ["Queued","待機中"],
+  "显存紧张": ["Low VRAM","VRAM 残量低下"],
+  "显存余量不足": ["VRAM at or below reserve","VRAM が予約分以下"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

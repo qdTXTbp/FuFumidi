@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const {execFile} = require('node:child_process');
 const MiB = 1024 ** 2;
+const admissionCap=value=>Number.isFinite(value)?Math.max(1,Math.floor(value)):4;
 
 // These are admission heuristics, not hard allocator limits. The engine still
 // measures available memory in each worker. Never evict a running task.
@@ -14,7 +15,7 @@ function gpuBudget(sample, maxShared, at) {
   const usable = Math.max(0,free-reserve);
   return {
     gpuTotalMiB:total, gpuFreeMiB:free, gpuReserveMiB:reserve, sampledAt:at,
-    gpuSharedLimit:Math.max(1,Math.min(maxShared,Math.floor(usable / 2560))),
+    gpuSharedLimit:Math.max(1,Math.min(admissionCap(maxShared),Math.floor(usable / 2560))),
     pressure:usable===0?'critical':usable<2560?'low':'normal',
   };
 }
@@ -41,18 +42,23 @@ function nvidiaSample() {
 // One non-overlapping sampler for all eligible tasks. No background polling
 // while idle. A missing driver or a failed sample restores the old policy.
 function createGpuMonitor({sample,now,changed,maxShared}) {
-  let active=false, inFlight=false, timer=null, first=false, budget=null;
+  const cap=admissionCap(maxShared);
+  let active=false, inFlight=false, timer=null, first=false, budget=null, generation=0;
   async function poll() {
     if(inFlight || !active)return;
+    const cycle=generation;
     inFlight=true;
     let value=null;
-    try { value=gpuBudget(await sample(),maxShared,now()); } catch {}
+    try { value=gpuBudget(await sample(),cap,now()); } catch {}
     inFlight=false;
     if(!active)return;
+    // A quick cancel and restart may have happened while nvidia-smi was
+    // running. Keep the new queue at one slot until its own reading arrives.
+    if(cycle!==generation)return poll();
     first=false;
     budget=value;
     changed();
-    if(active) {
+    if(active && cycle===generation) {
       timer=setTimeout(poll,budget?5000:30000);
       timer.unref?.();
     }
@@ -60,6 +66,7 @@ function createGpuMonitor({sample,now,changed,maxShared}) {
   return {
     watch(on) {
       if(!sample || active===on)return;
+      generation++;
       active=on;
       if(active) {
         first=true;
@@ -70,7 +77,7 @@ function createGpuMonitor({sample,now,changed,maxShared}) {
         first=false;
       }
     },
-    get limit(){return first?1:budget?.gpuSharedLimit ?? maxShared;},
+    get limit(){return first?1:budget?.gpuSharedLimit ?? cap;},
     get reading(){return budget;},
   };
 }
@@ -78,7 +85,9 @@ function createGpuMonitor({sample,now,changed,maxShared}) {
 function diskFree(folder,io=fs) {
   try {
     const st=io.statfsSync(folder);
-    const value=Number(st.bavail)*Number(st.bsize);
+    const available=Number(st.bavail),blockSize=Number(st.bsize);
+    if(!Number.isSafeInteger(available) || available<0 || !Number.isSafeInteger(blockSize) || blockSize<=0)return null;
+    const value=available*blockSize;
     if(Number.isSafeInteger(value) && value>=0)return value;
   } catch {}
   return null;
@@ -94,4 +103,45 @@ function checkVideoSpace(folder,bytes,io) {
   return remaining;
 }
 
-module.exports={gpuBudget,nvidiaSample,createGpuMonitor,diskFree,checkVideoSpace};
+// Each service tracks only unfinished allocations. statfs already counts data
+// written by a stream, so reserving its entire estimate again would double bill
+// it. Share the 16 MiB polling allowance between writers on the same device.
+function createVideoSpaceBudget(io=fs) {
+  const active=new Set();
+  function device(folder) {
+    try {
+      const dev=io.statSync(folder).dev;
+      if(Number.isSafeInteger(dev) && dev>0)return 'dev:'+dev;
+    } catch {}
+    return path.parse(path.resolve(folder)).root.toLowerCase();
+  }
+  function pending(entry) {
+    const written=entry.written();
+    return Math.max(0,entry.bytes-(Number.isSafeInteger(written) && written>0?written:0));
+  }
+  return function reserve(folder,bytes,written=()=>0) {
+    const key=device(folder);
+    const volume=[...active].find(other=>other.volume.key===key)?.volume ?? {key,allowance:0};
+    const entry={volume,bytes,written};
+    function check(chunk=0) {
+      let needed=Math.max(chunk,pending(entry));
+      for(const other of active)if(other!==entry && other.volume===volume)needed+=pending(other);
+      // A mux watchdog may notice external disk use between two IPC writes.
+      // Invalidate the shared allowance even when the check is about to fail.
+      volume.allowance=0;
+      return checkVideoSpace(folder,needed,io);
+    }
+    check();
+    active.add(entry);
+    return {
+      check,
+      beforeWrite(chunk) {
+        if(chunk>=volume.allowance)volume.allowance=Math.min(16*MiB,check(chunk)??Infinity);
+        else volume.allowance-=chunk;
+      },
+      release(){active.delete(entry);},
+    };
+  };
+}
+
+module.exports={gpuBudget,nvidiaSample,createGpuMonitor,diskFree,checkVideoSpace,createVideoSpaceBudget};
