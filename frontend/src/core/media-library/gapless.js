@@ -1,4 +1,6 @@
-// Bounded PCM playback for contiguous WAV tracks. Sample placement always uses
+import {inspectFlac} from './flac-frames.js';
+
+// Bounded PCM playback for compatible WAV and FLAC tracks. Sample placement always uses
 // the audio graph clock. The main thread can refill early without scheduling
 // a transition with a JavaScript timer. Unsupported inputs use HTMLMediaElement.
 const HEADER=65536, MAX_RANGE=1024*1024;
@@ -71,12 +73,14 @@ export async function readRange(url,offset,length,signal) {
 }
 
 export function pcmEligible(row,prefs,tempo,rate) {
-  return !!prefs?.gapless && !Number(prefs.fade) && tempo===1 && row?.sampleRate===rate &&
-    row?.mime==='audio/wav' && /^pcm_(?:s16|s24|s32|f32)le$/.test(row.codec) &&
+  const format=row?.mime==='audio/wav' && /^pcm_(?:s16|s24|s32|f32)le$/.test(row.codec) ||
+    row?.mime==='audio/flac' && row.codec==='flac';
+  return format && !!prefs?.gapless && !Number(prefs.fade) && tempo===1 && row.sampleRate===rate &&
     row.startSec==null && row.endSec==null && (row.channels===1 || row.channels===2) && row.size>=44;
 }
 
 export async function inspectPcm(url,row,rate,signal,read=readRange) {
+  if(row.codec==='flac')return inspectFlac(url,row,rate,signal,read);
   const bytes=await read(url,0,Math.min(HEADER,row.size),signal);
   const fmt=waveInfo(bytes,row.size);
   if(!fmt || fmt.hz!==rate || fmt.channels!==row.channels || fmt.frames<fmt.hz/4)return null;
@@ -164,9 +168,15 @@ export function createPcmDeck({ctx,input,initial,read=readRange,gain,nextId,prep
   async function schedule(track,signal) {
     const {fmt,url}=track.desc;
     const n=track.cursor, length=Math.min(half,fmt.frames-n);
-    const bytes=await read(url,fmt.begin+n*fmt.step,length*fmt.step,signal);
-    if(signal.aborted || track!==active && track!==next)return;
-    const buffer=pcmBuffer(ctx,fmt,bytes);
+    let buffer;
+    if(track.desc.decodeBlock) {
+      buffer=await track.desc.decodeBlock(ctx,n,length,signal);
+      if(signal.aborted || track!==active && track!==next)return;
+    } else {
+      const bytes=await read(url,fmt.begin+n*fmt.step,length*fmt.step,signal);
+      if(signal.aborted || track!==active && track!==next)return;
+      buffer=pcmBuffer(ctx,fmt,bytes);
+    }
     if(!Number.isFinite(track.at))track.at=Math.ceil((ctx.currentTime+.03)*hz)/hz;
     // Derive all start times from an integer sample index. Never accumulate
     // floating point block lengths or postpone late data past the true clock.

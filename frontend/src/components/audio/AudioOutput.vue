@@ -106,7 +106,7 @@ async function apply(field,value){
           <small v-if="prefs.gapless" data-output-status role="status">{{ status }}</small>
           <input type="checkbox" data-output-gapless :checked="prefs.gapless" @change="apply('gapless',$event.target.checked)">
         </label>
-        <small v-if="prefs.gapless">{{ t('同输出采样率 PCM WAV · 1× · 其余尽量预载') }}</small>
+        <small v-if="prefs.gapless">{{ t('同采样率 WAV / FLAC · 1× · 不兼容时预载') }}</small>
         <div class="row">
           <label for="listening-fade">{{ t('淡入淡出') }}</label>
           <button type="button" class="value" :title="t('关闭')" @click="apply('fade',0)">{{ prefs.fade ? prefs.fade+' s' : t('关闭') }}</button>

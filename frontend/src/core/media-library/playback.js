@@ -8,7 +8,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
   lookup,nextId,advance,finished,notify,status,fallback,clock,active,recover}) {
   const graph=createOutput({ctx,synth,devices,onFallback:fallback});
   let deck=null, url='', decoded=false, disposed=false, header=null;
-  let unwatch;
+  let unwatch,unsupported='';
   let standby=null, opening=null,miss='', generation=0;
   const current=()=>deck||media();
   const release=uri=>{if(uri?.startsWith('fufu-media:'))void api?.close(uri)?.catch(()=>{});};
@@ -92,7 +92,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
     deck?.dispose();deck=null;
     clearStandby();
     graph.attach(null);
-    url='';miss='';
+    url='';miss='';unsupported='';
     if(restore)void graph.sink.restore();
     status('');
   }
@@ -116,7 +116,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
   async function apply() {
     if(disposed || !url)return;
     const item=row();
-    const canStream=!decoded && eligible(item);
+    const canStream=!decoded && unsupported!==url && eligible(item);
     if(deck && !canStream)nativeAt(deck.currentTime,!deck.paused);
     if(!canStream) {
       header?.abort();header=null;
@@ -146,14 +146,17 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
             advance(active.row,url);
           },
           onEnd:finished,onStatus:status,
-          onFail:position=>nativeAt(position,true),
+          onFail:position=>{unsupported=url;nativeAt(position,true);},
         });
         status('pcm');
         if(position>0)deck.seek(position);
         void graph.apply(item,prefs(),volume());
         clock();
         if(resume)await deck.play();
-      } else status('fallback');
+      } else {
+        if(!first)unsupported=url;
+        status('fallback');
+      }
     }
     await sink;
   }

@@ -594,7 +594,32 @@ const labels = {
   "显示帧率与帧耗时": ["Show FPS and frame time","FPS とフレーム時間を表示"],
   "演奏准确率": ["Play accuracy","演奏精度"],
   "全完美": ["All Perfect","オールパーフェクト"],
-  "全连击": ["Full Combo","フルコンボ"]
+  "全连击": ["Full Combo","フルコンボ"],
+  "请在音频曲库中重新定位文件": ["Locate the file in the audio library","音声ライブラリでファイルの場所を指定し直してください"],
+  "关联已失效，请重新对齐或改用音频画面": ["The link has changed. Align again or use an audio visual.","リンクが無効です。再調整するか音声ビジュアルを選んでください"],
+  "无法读取音频或对应的 MIDI": ["Cannot read the audio or linked MIDI","音声またはリンクされた MIDI を読み込めません"],
+  "读取音频画面失败，请重试": ["Audio analysis failed. Try again.","音声解析に失敗しました。再試行してください"],
+  "原音轨发声，MIDI 只驱动画面": ["Original audio with visuals driven by MIDI","元の音声を再生し MIDI は映像にのみ使用します"],
+  "原音轨与画面在本机合成": ["The original audio and visuals stay on this device","元の音声と映像はこの端末内で合成します"],
+  "音频视频": ["Audio visualizer video","音声ビジュアライザー動画"],
+  "画面来源": ["Visual source","映像ソース"],
+  "音频画面": ["Audio visualizer","音声ビジュアル"],
+  "前往曲库": ["Go to library","ライブラリへ"],
+  "调整对齐": ["Adjust alignment","同期を調整"],
+  "导出联动视频": ["Export linked video","連動動画を書き出す"],
+  "成片时长": ["Video duration","動画の長さ"],
+  "准备原始音轨": ["Preparing source audio","元の音声を準備中"],
+  "请在桌面版中导出音频视频": ["Open the desktop app to export audio visuals","音声ビジュアルの書き出しはデスクトップ版でご利用ください"],
+  "已切换为实时录制，负载过高可能造成画面延迟": ["Recording in real time. Heavy load may delay video.","リアルタイム録画に切り替えました。高負荷時は映像が遅れる場合があります"],
+  "保留音高": ["Preserve pitch","音程を維持"],
+  "同采样率 WAV / FLAC · 1× · 不兼容时预载": ["WAV / FLAC at output rate · 1× · Preload if unsupported","出力と同じレートの WAV / FLAC · 1倍 · 非対応時は先読み"],
+  "符合全部条件": ["Match all","すべての条件に一致"],
+  "符合任一条件": ["Match any","いずれかの条件に一致"],
+  "匹配方式": ["Match","一致条件"],
+  "添加条件": ["Add rule","条件を追加"],
+  "移除条件": ["Remove rule","条件を削除"],
+  "采样率（Hz）": ["Sample rate (Hz)","サンプルレート（Hz）"],
+  "位深（bit）": ["Bit depth (bits)","ビット深度（bit）"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

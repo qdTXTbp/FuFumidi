@@ -50,3 +50,37 @@ test('10k current library entries produce stable unique results without touching
   assert.equal(new Set(ids).size,8000);
   assert.deepEqual(ids,list({},[...many].reverse()));
 });
+
+const group={version:2,match:'all',order:'title',direction:'asc',conditions:[
+  {field:'tags',compare:'exact',value:'试验'},{field:'duration',compare:'min',value:140},
+]};
+test('combined smart predicates remain dynamic and favorites inside an OR group are independent',()=>{
+  assert.deepEqual(list(group),['b']);
+  assert.deepEqual(list({...group,match:'any'}),['c','a','b']);
+  const liked=new Set(['a']);
+  assert.deepEqual(list({...group,match:'any',liked:true},songs,liked),['a']);
+  const choice={...group,match:'any',liked:true,conditions:[
+    {field:'favorites'}, {field:'title',value:'音频 2',compare:'exact'},
+  ]};
+  assert.deepEqual(list(choice,songs,liked),['c','a']);
+  liked.delete('a');liked.add('b');
+  assert.deepEqual(list(choice,songs,liked),['c','b']);
+  assert.deepEqual(list(group,[{...songs[1],tags:'校准、试验'}]),['c']);
+  const original=smartRule({...group,conditions:[base]});
+  assert.deepEqual(original,smartRule(base));
+});
+test('high-resolution and year rules exclude absent technical metadata',()=>{
+  const sample=songs.map((s,i)=>({...s,bits:[24,0,16][i],sampleRate:[96000,48000,44100][i],
+    year:['2025','2020',''][i],channels:2}));
+  const r={...group,order:'sampleRate',conditions:[
+    {field:'bits',compare:'min',value:24},{field:'sampleRate',compare:'min',value:48000},
+    {field:'channels',compare:'exact',value:2},{field:'year',compare:'min',value:2025},
+  ]};
+  assert.deepEqual(list(r,sample),['b']);
+  assert.deepEqual(list({field:'bits',compare:'max',value:16},sample),['a']);
+  assert.deepEqual(list({field:'year',compare:'max',value:2025},sample),['c','b']);
+  assert.deepEqual(list({...r,conditions:[...r.conditions,base]},sample),[]);
+  assert.deepEqual(list({...r,match:'unknown'},sample),[]);
+  assert.deepEqual(list({...r,conditions:[group]},sample),[]);
+  assert.deepEqual(list({...r,conditions:[]},sample),[]);
+});

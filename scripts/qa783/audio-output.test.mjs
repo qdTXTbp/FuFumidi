@@ -260,3 +260,99 @@ test('compare every scheduled stereo PCM frame to the original unsplit diagnosti
       q.player.dispose();
     } finally {grants.close(7);}
   });
+
+// Use the real frame reader and scheduler with a separate reference decoder.
+// This verifies packet boundaries and samples. Desktop WebCodecs support is
+// checked independently via the output dialog and the WebAudio graph.
+test('24-bit FLAC sample boundaries and nonsequential seeks match the source PCM', {
+  skip:!source || !process.env.FU_AUDIO_FFMPEG,
+},async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const {tmpdir}=await import('node:os');
+  const {inspectFlac}=await import('../../frontend/src/core/media-library/flac-frames.js');
+  const directory=fs.mkdtempSync(path.join(tmpdir(),'qa-local-flac-'));
+  t.after(()=>{
+    for(const name of ['a.flac','b.flac'])fs.rmSync(path.join(directory,name),{force:true});
+    fs.rmdirSync(directory);
+  });
+  const manifest=JSON.parse(fs.readFileSync(path.join(source,'manifest.json'),'utf8'));
+  assert.equal(manifest.generation,'Local test chirps, no recorded music');
+  assert.deepEqual(manifest.gapless.parts,['gapless/01.wav','gapless/02.wav']);
+  function run(args,input) {
+    const result=spawnSync(process.env.FU_AUDIO_FFMPEG,['-nostdin','-v','error','-threads','1',...args],
+      {input,windowsHide:true,maxBuffer:1024*1024,timeout:5000});
+    assert.equal(result.status,0,String(result.stderr));
+    return result.stdout;
+  }
+  const api={
+    EncodedAudioChunk:class {constructor(init){Object.assign(this,init);}},
+    AudioDecoder:class {
+      static isConfigSupported(){return {supported:true};}
+      constructor({output}){this.output=output;this.packets=[];}
+      configure(config){this.config=config;}
+      decode(chunk){this.packets.push(chunk);}
+      close(){this.state='closed';}
+      async flush(){
+        const {description,sampleRate,numberOfChannels}=this.config;
+        const block=new DataView(description.buffer).getUint16(8);
+        const bytes=run(['-f','flac','-i','pipe:0','-f','f32le','pipe:1'],
+          Buffer.concat([description,...this.packets.map(p=>p.data)]));
+        let base=0;
+        for(const {timestamp} of this.packets) {
+          const numberOfFrames=Math.min(block,(bytes.length-base)/8);
+          this.output({sampleRate,numberOfChannels,numberOfFrames,timestamp,close(){},
+            copyTo(to,{frameOffset,frameCount,planeIndex}){
+              assert.equal(to.length,frameCount);
+              for(let i=0;i<frameCount;i++)to[i]=bytes.readFloatLE(base+8*(i+frameOffset)+planeIndex*4);
+            }});
+          base+=numberOfFrames*8;
+        }
+        assert.equal(base,bytes.length);
+      }
+    },
+  };
+  const requests=[];
+  async function read(file,start,length,signal) {
+    signal?.throwIfAborted();
+    assert.ok(length>0&&length<=256*1024);
+    requests.push(length);
+    const fd=fs.openSync(file,'r'),data=Buffer.alloc(length);
+    try {assert.equal(fs.readSync(fd,data,0,length,start),length);return data;}
+    finally {fs.closeSync(fd);}
+  }
+  const token=new AbortController();
+  async function part(index,id) {
+    const file=path.join(directory,id+'.flac');
+    run(['-i',path.join(source,manifest.gapless.parts[index]),'-c:a','flac','-frame_size','1024','-n',file]);
+    const row={id,size:fs.statSync(file).size,mime:'audio/flac',channels:2,codec:'flac',sampleRate:48000};
+    assert.ok(pcmEligible(row,{gapless:true},1,48000));
+    assert.ok(!pcmEligible(row,{gapless:true},1,44100));
+    const item=await inspectFlac(file,row,48000,token.signal,read,api);
+    assert.ok(item);assert.equal(item.fmt.bits,24);
+    return item;
+  }
+  const a=await part(0,'a'),b=await part(1,'b');
+  const original=path.join(source,'pair/pulse.wav');
+  const wav=waveInfo(await read(original,0,512),fs.statSync(original).size);
+  const q=queue(a,{prepare:async()=>b});
+  async function compare(block,start) {
+    const expected=pcmBuffer(q.ctx,wav,await read(original,wav.begin+start*wav.step,block.length*wav.step));
+    for(const [ch,values] of block.data.entries())assert.ok(values.every((v,i)=>v===expected.data[ch][i]));
+  }
+  for(const pos of [264072,101,160899,a.fmt.frames-7,133333]){
+    const length=Math.min(1128,a.fmt.frames-pos);
+    await compare(await a.decodeBlock(q.ctx,pos,length,token.signal),pos);
+  }
+  await q.player.play();
+  for(let i=0;i<28&&!q.ended;i++)assert.ok(await q.ctx.runBlock());
+  assert.equal(q.error,null);assert.equal(q.ended,1);
+  let total=0;
+  for(const src of q.ctx.starts){
+    assert.equal(src.frame,q.ctx.starts[0].frame+total);
+    await compare(src.buffer,total);total+=src.buffer.length;
+  }
+  assert.equal(total,576000);
+  assert.deepEqual(q.ids,['b']);
+  q.player.dispose();
+  t.diagnostic(total+' stereo frames, 5 seek windows, max range '+Math.max(...requests)+' bytes');
+});
