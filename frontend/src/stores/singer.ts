@@ -1528,18 +1528,14 @@ export const useSingerStore = defineStore('singer', {
      *   只改一边会出现"钢琴卷帘里拉了曲线、存出来的工程没有"这种错位。
      */
     setPitchCurve(pts: PitchPoint[]) {
-      this.pushUndo();
       const tr = this.activeTrack;
       if (!tr) return;
-      const sorted = pts.slice().sort((a, b) => a.beat - b.beat);
-      tr.pitchCurve = sorted;
-      this.setCurve(tr.id, 'PIT', sorted.map(p => ({ beat: p.beat, value: p.cents })));
+      // setCurve 统一快照并维护 pitchCurve，不能在入栈前覆盖旧音高。
+      this.setCurve(tr.id, 'PIT', pts.map(p => ({ beat: p.beat, value: p.cents })));
     },
     clearPitchCurve() {
-      this.pushUndo();
       const tr = this.activeTrack;
       if (!tr) return;
-      tr.pitchCurve = [];
       this.clearCurve(tr.id, 'PIT');
     },
 
@@ -2244,16 +2240,21 @@ export const useSingerStore = defineStore('singer', {
         const targets = grouped.get(tr.id);
         if (!targets) continue;
         grouped.delete(tr.id);
+        let needsSort = false;
         for (const note of tr.notes) {
           const mv = targets.get(note.id);
           if (!mv) continue;
           targets.delete(note.id);
-          if (mv.startBeat != null && Number.isFinite(mv.startBeat)) note.startBeat = Math.max(0, mv.startBeat);
+          if (mv.startBeat != null && Number.isFinite(mv.startBeat)) {
+            needsSort ||= note.startBeat !== mv.startBeat;
+            note.startBeat = Math.max(0, mv.startBeat);
+          }
           if (mv.durBeat != null && Number.isFinite(mv.durBeat)) note.durBeat = Math.max(0.0625, mv.durBeat);
           if (mv.pitch != null && Number.isFinite(mv.pitch)) note.pitch = Math.max(0, Math.min(127, Math.round(mv.pitch)));
           n += 1;
           if (!targets.size) break;
         }
+        if (needsSort) tr.notes.sort((a,b) => a.startBeat-b.startBeat);
         if (!grouped.size) break;
       }
       return n;

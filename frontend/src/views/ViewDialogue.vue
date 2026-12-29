@@ -9,6 +9,10 @@ import { insertStudioAudio } from '../core/studio_audio_insert.js';
 import { defaultSteps, dialogueBatch, dialogueTrackName, languageOf, lineLimit, modelNames, referenceValid, selectionOf,
   splitDialogue, takeFor, textLimit, usesSteps } from '../core/dialogue.js';
 import Icon from '../components/Icon.vue';
+import NumSlider from '../components/NumSlider.vue';
+import DialogueWave from '../components/DialogueWave.vue';
+import { dialoguePeaks } from '../core/wave_region.js';
+import { peakPath } from '../core/cover_timeline.js';
 
 const app=useAppStore(), route=useRoute(), router=useRouter();
 const bridge=window.fuBridge;
@@ -24,6 +28,8 @@ const progressText=computed(()=>{
   return phase.value==='loading'?t('加载模型'):t('合成中');
 });
 const playing=ref(''), audioProgress=ref(0);
+const referenceWave=ref(null),takeWave=ref(null),waveLoading=ref(false),starting=ref(false);
+let waveTicket=0;
 let frame,player,objectURL,playTicket=0,request=0,alive=true,active=false,sequence=0,offProgress;
 const newRow=(text='',checked=true)=>({id:'r'+(++sequence),checked,text,take:null});
 const rows=ref([newRow()]);
@@ -58,8 +64,45 @@ const issue=err=>{if(alive)message.value=t(String(err?.message||err||'操作失�
 function resources(){router.push({path:'/resources',query:{tab:'model',m:'gpt'}});}
 useUpdateGuard(()=>pending.value?'WORK_ACTIVE':null);
 
+// Wave selections only audition the current source. Synthesis always uses the
+// full authorised reference WAV and its matching transcript.
+function waveOf(key,bytes) {
+  const info=dialoguePeaks(bytes);
+  return info && {key,columns:info.peaks.length,path:peakPath(info.peaks),duration:info.duration,position:0,range:null};
+}
+async function updateReference(key) {
+  const ticket=++waveTicket;
+  referenceWave.value=null;
+  waveLoading.value=Boolean(key && active && bridge?.dialogueListen);
+  if(!waveLoading.value)return;
+  try {
+    const result=await bridge.dialogueListen(key);
+    if (ticket!==waveTicket || !alive || !active || key!==reference.value) return;
+    if (result?.bytes) referenceWave.value=waveOf(key,result.bytes);
+  } catch { /* Listening reports file errors, a missing preview must not block synthesis. */ }
+  finally { if(ticket===waveTicket)waveLoading.value=false; }
+}
+watch(reference,key=>updateReference(key));
+function waveFor(key) {
+  return key && key===reference.value?referenceWave.value:
+    key && key===takeWave.value?.key?takeWave.value:null;
+}
+function previewAt(wave,seconds) {
+  if (!wave || pending.value) return;
+  wave.position=Math.max(0,Math.min(wave.duration,seconds));
+  if (wave.range && (wave.position<wave.range.start || wave.position> wave.range.end)) wave.range=null;
+  if(wave.key===playing.value && player)player.currentTime=wave.position;
+}
+function previewRange(wave,range) {
+  if (!wave || pending.value) return;
+  wave.range=range;
+  if (range) previewAt(wave,range.start);
+}
 function stop(){
   ++playTicket;
+  const wave=waveFor(playing.value);
+  if(wave) wave.position=wave.range?.start||0;
+  starting.value=false;
   cancelAnimationFrame(frame);
   if(player){
     player.onended=player.onerror=null;
@@ -74,19 +117,36 @@ async function listen(key){
   stop();
   if(!key||pause)return;
   const ticket=playTicket;
-  playing.value=key;message.value='';
+  playing.value=key;starting.value=true;message.value='';
   try{
     const result=await bridge.dialogueListen(key);
     if(ticket!==playTicket)return;
     if(result?.canceled){stop();return;}
     if(!result?.bytes?.byteLength)throw Error(result?.error||t('读取文件失败'));
+    if (key!==reference.value && key!==takeWave.value?.key) takeWave.value=waveOf(key,result.bytes);
+    const wave=waveFor(key);
     objectURL=URL.createObjectURL(new Blob([result.bytes],{type:'audio/wav'}));
     player=new Audio(objectURL);
     player.onerror=()=>{if(ticket===playTicket){stop();issue(t('试听失败'));}};
-    player.onended=stop;
+    player.onended=()=>{
+      if(ticket!==playTicket)return;
+      if(!wave?.range || wave.range.start>=player.duration){stop();return;}
+      player.currentTime=wave.range.start;
+      player.play().catch(()=>{if(ticket===playTicket)stop();});
+    };
+    if(wave) {
+      if(wave.position>=(wave.range?.end??wave.duration))wave.position=wave.range?.start||0;
+      player.currentTime=wave.position;
+    }
     await player.play();
+    if(ticket!==playTicket)return;
+    starting.value=false;
     const tick=()=>{
       if(ticket!==playTicket)return;
+      if(wave) {
+        if (wave.range && player.currentTime>=wave.range.end) player.currentTime=wave.range.start;
+        wave.position=player.currentTime;
+      }
       audioProgress.value=player.duration ? player.currentTime/player.duration : 0;
       frame=requestAnimationFrame(tick);
     };
@@ -281,10 +341,10 @@ async function save(insert){
 }
 
 onMounted(()=>{active=true;scan();});
-onActivated(()=>{if(!active){active=true;scan();}});
-onDeactivated(()=>{active=false;stop();});
+onActivated(()=>{if(!active){active=true;scan();if(reference.value&&!referenceWave.value)updateReference(reference.value);}});
+onDeactivated(()=>{active=false;waveTicket++;waveLoading.value=false;stop();});
 onBeforeUnmount(()=>{
-  active=false;alive=false;++request;stop();offProgress?.();offProgress=null;
+  active=false;alive=false;++request;++waveTicket;stop();offProgress?.();offProgress=null;
   if(running.value)cancel();
   const keys=rows.value.map(row=>row.take?.key);
   rows.value=[];drop(keys);
@@ -351,7 +411,8 @@ onBeforeUnmount(()=>{
           </div>
           <div class="ref-select">
             <button class="btn listen" :class="{audition:reference&&playing===reference}" data-dlg-listen-ref
-              :disabled="pending||!clip" @click="listen(reference)" :aria-label="t('试听参考音频')" :title="t('试听参考音频')">
+              :disabled="pending||!clip||waveLoading" @click="listen(reference)" :aria-label="t('试听参考音频')" :title="t('试听参考音频')"
+              :aria-busy="waveLoading || (starting&&playing===reference)">
               <Icon :name="reference&&playing===reference?'stop':'play'" :size="13"/>
             </button>
             <select :aria-label="t('参考音频')" data-dlg-ref :value="reference" :disabled="pending||!references.length"
@@ -360,6 +421,9 @@ onBeforeUnmount(()=>{
               <option v-for="r in references" :key="r.key" :value="r.key">{{r.name}}</option>
             </select>
           </div>
+          <small v-if="waveLoading" role="status">{{t('正在读取波形')}}</small>
+          <DialogueWave v-else-if="referenceWave" :wave="referenceWave" :key="referenceWave.key" :disabled="pending"
+            @seek="previewAt(referenceWave,$event)" @range="previewRange(referenceWave,$event)" />
           <div class="line">
             <label for="dlg-prompt">{{t('参考台词')}}</label>
             <div class="push"></div>
@@ -372,14 +436,14 @@ onBeforeUnmount(()=>{
           <small v-if="prompt.length>textLimit" class="error">{{t('每行最多 300 字')}}</small>
           <div class="range-row">
             <label for="dlg-speed">{{t('语速')}}</label>
-            <input id="dlg-speed" type="range" v-model.number="speed" min="0.6" max="1.6" step="0.05" :disabled="locked">
+            <NumSlider input-id="dlg-speed" v-model="speed" :min="0.6" :max="1.6" :step="0.05" :disabled="locked" :default-value="1" :aria-label="t('语速')" no-input />
             <output>{{speed.toFixed(2)}}×</output>
           </div>
           <details>
             <summary><Icon name="sliders" :size="13"/>{{t('高级参数')}}<Icon name="chevron" :size="12"/></summary>
             <div v-if="usesSteps(model)" class="range-row">
               <label for="dlg-steps">{{t('采样步数')}}</label>
-              <input id="dlg-steps" data-dlg-steps type="range" min="4" max="32" step="1" v-model.number="steps" :disabled="locked">
+              <NumSlider input-id="dlg-steps" data-dlg-steps :min="4" :max="32" :step="1" v-model="steps" :disabled="locked" :default-value="defaultSteps(model)" :aria-label="t('采样步数')" no-input />
               <output>{{steps}}</output>
             </div>
             <div class="line param">
@@ -432,10 +496,12 @@ onBeforeUnmount(()=>{
                 <span v-else>{{speaker}} · {{languages[language]}}</span>
                 <span class="number">{{row.text.length}} / {{textLimit}}</span>
               </div>
+              <DialogueWave v-if="takeWave && row.take?.key===takeWave.key && takeFor(row)" :wave="takeWave"
+                :key="takeWave.key" :disabled="pending" @seek="previewAt(takeWave,$event)" @range="previewRange(takeWave,$event)" />
             </div>
             <div class="row-actions">
               <button class="icon-btn" data-dlg-play :disabled="pending||!takeFor(row)" :title="t('试听')" :aria-label="t('试听')"
-                :class="{audition:playing===row.take?.key}" @click="listen(row.take.key)">
+                :class="{audition:playing===row.take?.key}" :aria-busy="starting && playing===row.take?.key" @click="listen(row.take.key)">
                 <Icon :name="playing===row.take?.key?'stop':'play'" :size="15"/>
               </button>
               <button class="icon-btn" data-dlg-redo :disabled="!canRun||!valid(row)" @click="run([row])"

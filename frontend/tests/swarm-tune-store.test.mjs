@@ -695,6 +695,35 @@ test('swarm-tune L74: 连续 50 步撤销上限与内存规模（300 音符 × 6
   assert.equal(track(s, id).notes.find(n => n.id === 'm59').lyric, 's59', 'redo 回到最新状态');
 });
 
+test('each pitch stroke and clear share one snapshot across both curve representations', () => {
+  const s = freshStore();
+  const original = [{beat:.25,cents:7},{beat:.75,cents:34}];
+  const changed = [{beat:.25,cents:-6},{beat:1,cents:38}];
+  s.setPitchCurve(original);
+  s.setPitchCurve(changed);
+  s.clearPitchCurve();
+  assert.deepEqual(s.activeTrack.pitchCurve,[]);
+  for (const expected of [changed,original]) {
+    s.undo();
+    assert.deepEqual(s.activeTrack.pitchCurve,expected);
+    assert.deepEqual(s.activeTrack.curves.find(c=>c.abbr==='PIT').points,
+      expected.map(p=>({beat:p.beat,value:p.cents})));
+  }
+  s.redo();
+  assert.deepEqual(s.activeTrack.pitchCurve,changed);
+});
+
+test('batch dragging one note past its neighbour keeps storage ordered and restores order on undo', () => {
+  const s = freshStore();
+  const track = s.activeTrack;
+  track.notes = [makeNote('first',1,1,60),makeNote('second',3,1,61)];
+  s.pushUndo();
+  s.applyNoteMoves([{trackId:track.id,noteId:'first',startBeat:4}]);
+  assert.deepEqual(s.activeTrack.notes.map(n=>n.id),['second','first']);
+  s.undo();
+  assert.deepEqual(s.activeTrack.notes.map(n=>n.id),['first','second']);
+});
+
 test('batch moves keep duplicate IDs isolated by track and preserve undo', () => {
   const s = freshStore();
   const first = s.activeTrack;

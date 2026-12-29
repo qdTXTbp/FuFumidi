@@ -1,6 +1,8 @@
 <script setup>
 import { themeColor } from '../../core/palette.js';
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onDeactivated, onBeforeUnmount, nextTick } from 'vue';
+import { pointerDrag } from '../../core/direct-manipulation.js';
+import { lyricSnapshot, changedLyricTracks } from '../../core/lyrics_snapshot.js';
 import Icon from '../Icon.vue';
 import WorkbenchRange from '../WorkbenchRange.vue';
 import { previousLyrics } from '../../core/studio_checkpoints.js';
@@ -23,12 +25,18 @@ import { decodeTextBytes, withBom } from '../../core/text_decode.js';
 
 // Save only lyric events so a text operation cannot undo unrelated MIDI edits.
 function captureLyrics(s) {
-  if (!s?.studioId) return null;
+  if (!s) return null;
+  if (!s.studioId) return lyricSnapshot(s);
   return s.tracks.map(tr => [tr.uid, JSON.stringify((tr.events || []).filter(e=>e.type==='lyric'))]);
 }
 function markLyricsChanged(s,before) {
   bumpLyrics(s);
   if (!before) return;
+  if (!s.studioId) {
+    const changed=changedLyricTracks(before,s);
+    if(changed.length && s===song.value) emit('history',s,changed);
+    return;
+  }
   const after = new Map(captureLyrics(s));
   const changed = before.filter(([uid,events])=>after.get(uid)!==events);
   if (!changed.length) return;
@@ -47,7 +55,7 @@ function markLyricsChanged(s,before) {
 
 /* ---------------- 歌词数据 ---------------- */
 const props = defineProps({ active: Boolean, expanded: Boolean, slim: Boolean });
-const emit = defineEmits(['expand','close','enlarge']);
+const emit = defineEmits(['expand','close','enlarge','history']);
 const singer = useSingerStore();
 const lyrList = ref(null);
 const chosen = ref(new Set());
@@ -544,6 +552,14 @@ function drawTimeline() {
     ctx.fillRect(range.value.from * scale, 0, (range.value.to - range.value.from) * scale, h);
     ctx.globalAlpha = 1;
   }
+  if (drag?.row && drag.moved) {
+    const scale=w/Math.max(1,s.totalTicks);
+    ctx.fillStyle=cssVar('--accent','#4090ff');
+    ctx.globalAlpha=.19;
+    ctx.fillRect(drag.start*scale,h*.45,(drag.tick-drag.start)*scale,h*.55);
+    ctx.globalAlpha=1;
+    ctx.fillRect(Math.round(drag.tick*scale)-2,h*.45,4,h*.55);
+  }
   ctx.fillStyle = cssVar('--ink', '#7088a0');
   const tick = drag?.tick ?? (state.playing ? getPlayer()?.currentTick() : s.secToTick(state.curSec || 0));
   if (Number.isFinite(tick)) ctx.fillRect(Math.round(tick/Math.max(1,s.totalTicks)*w)-.5,0,1.5,h);
@@ -557,7 +573,8 @@ function timelinePosition(e) {
 }
 function startDrag(e) {
   const s = song.value;
-  if (!s?.totalTicks || e.button !== 0 || drag) return;
+  if (!s?.totalTicks || !props.active || props.slim || drag) return false;
+  tlEl.value.focus({preventScroll:true});
   const tick = timelinePosition(e);
   const box = tlEl.value.getBoundingClientRect();
   let best = 8 * s.totalTicks / box.width;
@@ -568,9 +585,9 @@ function startDrag(e) {
       if (distance <= best) { row = item; best = distance; }
     }
   }
-  tlEl.value.setPointerCapture(e.pointerId);
   drag = { song:s, id:e.pointerId, x:e.clientX, row, tick, moved:false, start:row?.tick };
   trackDrag(e);
+  return drag;
 }
 function trackDrag(e) {
   if (drag?.id !== e.pointerId || drag.song !== song.value) return;
@@ -581,22 +598,25 @@ function trackDrag(e) {
 }
 function finishDrag(e) {
   if (drag?.id !== e.pointerId) return;
-  if (e.type === 'pointerup') trackDrag(e);
+  trackDrag(e);
   const { row, tick, moved, song:s, start } = drag;
-  cancelDrag();
-  if (e.type !== 'pointerup' || s !== song.value) return;
-  if (row && moved && row.ev.tick === start && row.ev.text.trim() === row.text) {
+  clearDrag();
+  if (s !== song.value) return;
+  if (row && moved) {
+    if (tick===start || row.ev.tick!==start || row.ev.text.trim()!==row.text ||
+        !lyrics.value.some(item=>item.ev===row.ev)) return;
     const before = captureLyrics(s);
     if (moveLyric(s,row.ev,tick)) markLyricsChanged(s,before);
   }
   seekLyric(tick);
 }
-function cancelDrag() {
-  if (drag && tlEl.value?.hasPointerCapture(drag.id)) tlEl.value.releasePointerCapture(drag.id);
+function clearDrag() {
   drag = null;
   preview.value = '';
   drawTimeline();
 }
+const positionGesture=pointerDrag({start:startDrag,move:trackDrag,tap:finishDrag,commit:finishDrag,cancel:clearDrag});
+function cancelDrag(){positionGesture.cancel('route');}
 let resize;
 let raf = 0;
 function stopLoop() {
@@ -614,6 +634,7 @@ function refresh() {
   if (props.active && !raf) raf = requestAnimationFrame(loop);
 }
 watch([song, lyrics, () => props.slim, () => props.expanded, () => song.value?.studioRev], () => {
+  cancelDrag();
   _tlCache.cv = null;
   const present = new Set(lyrics.value.map(l => l.ev));
   if ([...chosen.value].some(ev => !present.has(ev)))
@@ -644,7 +665,8 @@ onMounted(() => {
   if (tlEl.value) resize.observe(tlEl.value);
   refresh();
 });
-onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
+onDeactivated(cancelDrag);
+onBeforeUnmount(() => { cancelDrag(); stopLoop(); resize?.disconnect(); });
 </script>
 
 <template>
@@ -745,8 +767,8 @@ onBeforeUnmount(() => { stopLoop(); resize?.disconnect(); });
       <button v-if="range && addTarget==='cursor'" class="btn sm" @click="attachSelection" :disabled="!newText.trim()">{{ t('添加到所选音符') }}</button>
     </div>
     <div class="lyr-position" v-show="song" >
-      <canvas ref="tlEl" class="lyr-timeline" :title="t('点击定位，拖动歌词标记校时')" @pointerdown="startDrag" @pointermove="trackDrag"
-        @pointerup="finishDrag" @pointercancel="finishDrag" @lostpointercapture="finishDrag"></canvas>
+      <canvas ref="tlEl" class="lyr-timeline" tabindex="0" :aria-label="t('点击定位，拖动歌词标记校时')"
+        :title="t('点击定位，拖动歌词标记校时')" @pointerdown="positionGesture.down"></canvas>
       <output v-if="preview">{{ preview }}</output>
     </div>
     <div class="lyr-list" ref="lyrList">

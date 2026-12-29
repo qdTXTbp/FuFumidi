@@ -9,6 +9,8 @@ import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, onActivat
 import { useRouter } from 'vue-router';
 import { useUpdateGuard } from '../core/updateGuard';
 import Icon from '../components/Icon.vue';
+import NumSlider from '../components/NumSlider.vue';
+import { coverDropPath } from '../core/wave_region.js';
 import LogPanel from '../components/LogPanel.vue';
 import { restrictedVoiceSource, projectSources, projectSelection, materializeSelection, coverStamps } from '../core/cover_project.js';
 import { captureCover, restoreCover, setStudioCover } from '../core/studio_cover.js';
@@ -581,13 +583,34 @@ async function linkMissingResult(field) {
   finally { draftBusy.value = false; }
 }
 
+const audioOver=ref('');
+function allowAudioDrop(e,target) {
+  audioOver.value='';
+  if (!e.dataTransfer) return;
+  const allowed=!busy.value && !deactivated && e.dataTransfer.types.includes('Files') &&
+    e.dataTransfer.items.length===1 && (target!=='backing' || !!audio.value);
+  e.dataTransfer.dropEffect=allowed?'copy':'none';
+  if (allowed) audioOver.value=target;
+}
+async function dropAudio(e,target) {
+  audioOver.value='';
+  if (busy.value || deactivated) return;
+  let path;
+  try { path=coverDropPath(e.dataTransfer?.files,bridge?.pathForFile); } catch {}
+  if (!path) return toast(t('请拖入一个本地音频文件'),'warn');
+  if (target==='backing') await pickBacking(path);
+  else await pickAudio('',target==='lead',{path});
+}
 async function pickAudio(field = '', dry = false, recording = null) {
   if (!bridge?.coverPickAudio) return toast(t('请使用桌面版 FuFumidi'), 'warn');
-  if (draftBusy.value || running.value) return;
+  if (busy.value || deactivated) return;
   draftBusy.value = true;
   try {
     const r = recording ? {ok:true,path:recording.path} : await bridge.coverPickAudio();
-    if (!r?.ok || !r.path) return;
+    if (!r?.ok || !r.path || deactivated) return;
+    const info=await bridge.audioDuration(r.path);
+    if(deactivated)return;
+    if(!info?.ok || !Number.isFinite(info.seconds) || info.seconds<=0) return toast(t('读取文件失败'),'warn');
     if (field) {
       const linked = relinkCoverSource({audio:audio.value,preVocals:preVocals.value,preInst:preInst.value},
         field, r.path, missingFiles.value);
@@ -596,10 +619,11 @@ async function pickAudio(field = '', dry = false, recording = null) {
       toast(t('重新关联将保留原分段，请核对时长和音色。'), 'info');
       return;
     }
-    if (!await confirmDiscard()) return;
+    if (!await confirmDiscard() || deactivated) return;
     if (!name.value || name.value === coverName(audio.value)) name.value = coverName(r.path);
     draftPath.value = '';
     replaceSources({audio:r.path,preVocals:'',preInst:''},[],0,[]);
+    sourceDuration.value=info.seconds;
     if(recording)step.value=0;
     if (dry) {
       selectedSepId.value = '';
@@ -611,7 +635,8 @@ async function pickAudio(field = '', dry = false, recording = null) {
       const dir = String(r.path).replace(/[\\/][^\\/]*$/, '');
       outdir.value = dir + '\\' + (name.value || 'cover');
     }
-  } finally { draftBusy.value = false; }
+  } catch { toast(t('读取文件失败'),'warn'); }
+  finally { draftBusy.value = false; }
 }
 
 async function useProjectSource() {
@@ -916,18 +941,19 @@ function pair(vocals,backing) {
   selectedSepId.value = '';
   step.value = 1;
 }
-async function pickBacking() {
-  if (!audio.value || busy.value) return;
+async function pickBacking(dropped='') {
+  if (!audio.value || busy.value || deactivated) return;
+  const origin=audio.value;
   draftBusy.value = true;
   try {
-    const r = await bridge.coverPickAudio();
-    if (!r?.ok || !r.path) return;
+    const r = dropped?{ok:true,path:dropped}:await bridge.coverPickAudio();
+    if (!r?.ok || !r.path || deactivated) return;
     if (r.path.toLowerCase() === audio.value.toLowerCase()) return toast(t('请为伴奏选择另一份音频'),'warn');
     const info = await bridge.audioDuration(r.path);
     if (!info?.ok || !(info.seconds > 0)) return toast(t('读取文件失败'),'error');
     if (sourceDuration.value && Math.abs(sourceDuration.value - info.seconds) > .25 &&
         !await app.confirmDialog({msg:t('伴奏和人声长度不同，仍要从头对齐吗？')})) return;
-    pair(audio.value,r.path);
+    if (!deactivated && audio.value===origin) pair(origin,r.path);
   } catch { toast(t('读取文件失败'),'error'); }
   finally { draftBusy.value = false; }
 }
@@ -1032,8 +1058,14 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           <section>
             <div class="cv-title"><Icon name="audioFile" :size="15"/>{{t('音频素材')}}</div>
             <div class="cv-pair">
-              <button class="btn" data-guide="cover-pick-audio" @click="pickAudio()">{{t('导入整曲')}}</button>
-              <button class="btn" data-guide="cover-pick-lead" @click="pickAudio('',true)">{{t('已有干声')}}</button>
+              <button class="btn" data-guide="cover-pick-audio" @click="pickAudio()" :disabled="busy"
+                :class="{'drop-ready':audioOver==='source'}" :title="t('拖入音频 / 点击选择')"
+                @dragover.prevent.stop="allowAudioDrop($event,'source')" @dragleave="audioOver=''"
+                @drop.prevent.stop="dropAudio($event,'source')">{{t('导入整曲')}}</button>
+              <button class="btn" data-guide="cover-pick-lead" @click="pickAudio('',true)" :disabled="busy"
+                :class="{'drop-ready':audioOver==='lead'}" :title="t('拖入音频 / 点击选择')"
+                @dragover.prevent.stop="allowAudioDrop($event,'lead')" @dragleave="audioOver=''"
+                @drop.prevent.stop="dropAudio($event,'lead')">{{t('已有干声')}}</button>
             </div>
             <div v-if="audio" class="file-list">
               <button v-for="item in sourceFields" :key="item.id" class="file-row" :class="{missing:missingFiles.includes(item.id)}"
@@ -1045,7 +1077,10 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             </div>
             <small v-else class="muted">WAV · FLAC · MP3 · M4A · OGG</small>
           <div v-if="missingFiles.length" class="cv-err" role="alert">{{ t('源文件缺失，请重新关联后再生成。') }}</div>
-            <button v-if="audio && !preInst && !missingFiles.length" class="btn sm" @click="pickBacking">
+            <button v-if="audio && !preInst && !missingFiles.length" class="btn sm" @click="pickBacking()" :disabled="busy"
+              :class="{'drop-ready':audioOver==='backing'}" :title="t('拖入音频 / 点击选择')"
+              @dragover.prevent.stop="allowAudioDrop($event,'backing')" @dragleave="audioOver=''"
+              @drop.prevent.stop="dropAudio($event,'backing')">
               <Icon name="plus" :size="13"/>{{t('配对伴奏')}}
             </button>
             <button v-if="preInst" class="btn sm ghost" @click="clearStems">{{t('取消配对')}}</button>
@@ -1171,7 +1206,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             </div>
             <div class="cv-faders">
               <label :title="t('同步抑制过强齿音，0% 保留模型动态')">{{t('跟随原声动态')}} <b>{{dynamics}}%</b>
-                <input type="range" v-model.number="dynamics" min="0" max="100" step="1" @change="saveOpts"/>
+                <NumSlider v-model="dynamics" :min="0" :max="100" :step="1" @change="saveOpts" :default-value="75" :aria-label="t('跟随原声动态')" no-input />
               </label>
             </div>
           </section>
@@ -1207,7 +1242,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             </div>
             <div v-if="pitchEnabled" class="cv-faders">
               <label>{{t('变调（半音）')}} <b>{{transpose>0?'+':''}}{{transpose}}</b>
-                <input v-model.number="transpose" type="range" min="-24" max="24" step="1" @change="saveOpts" />
+                <NumSlider v-model="transpose" :min="-24" :max="24" :step="1" @change="saveOpts" :default-value="0" :aria-label="t('变调（半音）')" no-input />
               </label>
             </div>
             <div class="cv-pair">
@@ -1269,15 +1304,15 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           </div>
           <div class="cv-faders">
             <label>{{ t('混响比例') }} <b>{{ Math.round(mix.reverbWet * 100) }}%</b>
-              <input v-model.number="mix.reverbWet" type="range" min="0" max="0.6" step="0.01" /></label>
+              <NumSlider v-model="mix.reverbWet" :min="0" :max="0.6" :step="0.01" :default-value="0.09" :aria-label="t('混响比例')" no-input /></label>
             <label>{{ t('伴奏增益') }} <b>{{ mix.backingDb }} dB</b>
-              <input v-model.number="mix.backingDb" type="range" min="-24" max="12" step="0.5" /></label>
+              <NumSlider v-model="mix.backingDb" :min="-24" :max="12" :step="0.5" :default-value="0" :aria-label="t('伴奏增益')" no-input /></label>
             <label>{{ t('人声声像') }} <b>{{ mix.vocalPan < 0 ? 'L' : mix.vocalPan > 0 ? 'R' : 'C' }} {{ Math.round(Math.abs(mix.vocalPan) * 100) }}</b>
-              <input v-model.number="mix.vocalPan" type="range" min="-1" max="1" step="0.01" /></label>
+              <NumSlider v-model="mix.vocalPan" :min="-1" :max="1" :step="0.01" :default-value="0" :aria-label="t('人声声像')" no-input /></label>
             <label>{{ t('人声压缩混合比例') }} <b>{{ Math.round(mix.compression * 100) }}%</b>
-              <input v-model.number="mix.compression" type="range" min="0" max="1" step="0.05" /></label>
+              <NumSlider v-model="mix.compression" :min="0" :max="1" :step="0.05" :default-value="1" :aria-label="t('人声压缩混合比例')" no-input /></label>
             <label>{{ t('采样峰值上限') }} <b>{{ mix.ceilingDb }} dBFS</b>
-              <input v-model.number="mix.ceilingDb" type="range" min="-12" max="-0.5" step="0.5" /></label>
+              <NumSlider v-model="mix.ceilingDb" :min="-12" :max="-0.5" :step="0.5" :default-value="-1" :aria-label="t('采样峰值上限')" no-input /></label>
             <label class="cv-check"><input v-model="mix.autoLevel" type="checkbox" /> {{ t('自动提升输出电平（最多 12 dB）') }}</label>
             <label class="cv-check"><input v-model="mix.doubling" type="checkbox" /> {{ t('人声加厚') }}</label>
           </div>
@@ -1302,7 +1337,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 
           <section v-if="step===1 || step===3" class="cv-faders" :inert="busy">
             <label>{{t('变声比例')}} <b>{{Math.round(voiceMix*100)}}%</b>
-              <input v-model.number="voiceMix" type="range" min="0" max="1" step=".01" @change="saveOpts"/>
+              <NumSlider v-model="voiceMix" :min="0" :max="1" :step=".01" @change="saveOpts" :default-value="1" :aria-label="t('变声比例')" no-input />
             </label>
           </section>
           <section v-if="step===1 || step===2" :inert="busy">
@@ -1481,7 +1516,8 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
 .cv-adv-grid .text-input { width:40%; }
 .cv-faders label:not(.cv-check) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px; }
 .cv-faders b { font-variant-numeric:tabular-nums; font-weight:500; }
-.cv-faders input[type=range] { grid-column:1/-1; width:100%; margin:0; }
+.cv-faders .numslider { grid-column:1/-1; width:100%; margin:0; }
+.cv-rail button.drop-ready { outline:2px solid var(--accent); background:color-mix(in srgb,var(--accent) 14%,var(--surface)); }
 .cv-wrap input { accent-color:var(--accent); }
 .cv-check { gap:var(--sp-1); }
 .cv-check input { margin:0; }

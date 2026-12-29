@@ -84,6 +84,7 @@ import {
 } from '../core/expression-map.js';
 import { t } from '../core/i18n.js';
 import NumSlider from '../components/NumSlider.vue';
+import { pointerDrag } from '../core/direct-manipulation.js';
 
 const bridge = window.fuBridge;
 
@@ -269,7 +270,7 @@ const maxLyricsHeight = computed(() => Math.max(LYRICS_MIN, Math.floor(paneHeigh
 const laneHeight = computed(() => Math.min(lyricsHeight.value, maxLyricsHeight.value));
 const lyricsSlim = computed(() => !lyricsExpanded.value && laneHeight.value < 130);
 const resizingLyrics = ref(false);
-let lyricsResize, lyricsDrag;
+let lyricsResize;
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined') return;
   lyricsResize = new ResizeObserver(([entry]) => {
@@ -290,28 +291,26 @@ function enlargeLyrics() {
   if (maxLyricsHeight.value < 176) lyricsMode.value = 'expanded';
   else lyricsHeight.value = Math.min(maxLyricsHeight.value, Math.max(220, laneHeight.value));
 }
-function beginLyricsResize(e) {
-  if (e.button !== 0 || !e.isPrimary || lyricsDrag) return;
-  e.currentTarget.setPointerCapture(e.pointerId);
-  const el = editRoot.value;
-  lyricsDrag = { id: e.pointerId, y: e.clientY, height: laneHeight.value, previous: lyricsHeight.value,
-    scale: el.getBoundingClientRect().height / el.offsetHeight || 1 };
-  resizingLyrics.value = true;
-}
-function moveLyricsResize(e) {
-  const drag = lyricsDrag;
-  if (drag?.id !== e.pointerId) return;
-  const value = drag.height + Math.round((drag.y - e.clientY) / drag.scale);
-  lyricsHeight.value = clamp(value, LYRICS_MIN, maxLyricsHeight.value);
-}
-function finishLyricsResize(e) {
-  const drag = lyricsDrag;
-  if (drag?.id !== e.pointerId) return;
-  if (e.type === 'pointerup' && laneHeight.value !== drag.height) saveLyricsHeight(laneHeight.value);
-  else lyricsHeight.value = drag.previous;
+function finishLyricsResize(commit,{payload}) {
+  if (commit && laneHeight.value !== payload.height) saveLyricsHeight(laneHeight.value);
+  else lyricsHeight.value = payload.previous;
   resizingLyrics.value = false;
-  lyricsDrag = null;
 }
+const lyricsGrip=pointerDrag({
+  start() {
+    if (!lyricsActive.value || lyricsExpanded.value || !editRoot.value) return false;
+    const el = editRoot.value;
+    resizingLyrics.value = true;
+    return {height:laneHeight.value, previous:lyricsHeight.value, scale:el.getBoundingClientRect().height / el.offsetHeight || 1};
+  },
+  move(e,{dy,payload}) {
+    lyricsHeight.value=clamp(payload.height-Math.round(dy/payload.scale),LYRICS_MIN,maxLyricsHeight.value);
+  },
+  commit:(e,s)=>finishLyricsResize(true,s),tap:(e,s)=>finishLyricsResize(false,s),
+  cancel:(reason,s)=>finishLyricsResize(false,s),
+});
+watch([lyricsActive,lyricsExpanded,song],()=>lyricsGrip.cancel('route'));
+onBeforeUnmount(()=>lyricsGrip.cancel('route'));
 function lyricsResizeKey(e) {
   const step = e.shiftKey ? 32 : 8;
   const positions = { Home: LYRICS_MIN, End: maxLyricsHeight.value,
@@ -2503,11 +2502,16 @@ function miniClick(e) {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
-  if (!editActive.value || lyricsExpanded.value || e.defaultPrevented || e.target?.closest?.('.ed-lyrics')) return;
-  if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (!editActive.value || e.defaultPrevented || e.isComposing || e.target?.isContentEditable ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) return;
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key === 'z') { e.preventDefault(); undo(); return; }
-  if (mod && e.key === 'y') { e.preventDefault(); redo(); return; }
+  const letter = e.key.toLowerCase();
+  if (mod && !e.altKey && (letter==='z'||letter==='y')) {
+    e.preventDefault();
+    if (letter==='y'||e.shiftKey) redo(); else undo();
+    return;
+  }
+  if (lyricsExpanded.value || e.target?.closest?.('.ed-lyrics')) return;
   if (mod && e.key === 'a') { e.preventDefault(); selectAll(); return; }
   if (mod && e.key === 'c') { e.preventDefault(); copy(); return; }
   if (mod && e.key === 'v') { e.preventDefault(); paste(); return; }
@@ -3025,7 +3029,7 @@ defineExpose({ saveMidi, showPiano });
             <div class="insp-row"><span>{{ t('MPE 弯音') }}</span>
               <input type="number" class="num-input" :value="sel.bend ?? 0" step="0.1" min="-12" max="12" :disabled="!sel.count"
                      @change="e => editor?.setSelBend(+e.target.value)" /></div>
-            <NumSlider :model-value="sel.vel ?? 80" @update:model-value="v => { editor?.setSelVel(+v) }" :min="1" :max="127" :disabled="!sel.vel" range-class="insp-range" data-guide="velocity-slider" :input-width="56" no-input />
+            <NumSlider defer :default-value="80" :aria-label="t('力度')" :model-value="sel.vel ?? 80" @update:model-value="v => { editor?.setSelVel(+v) }" :min="1" :max="127" :disabled="!sel.vel" range-class="insp-range" data-guide="velocity-slider" :input-width="56" no-input />
             <div class="insp-row"><span>{{ t('起点') }}</span>
               <input type="number" class="num-input" :value="sel.start ?? 0" step="1" min="0" :disabled="!sel.start"
                      @change="e => editor?.setSelStart(+e.target.value)" /></div>
@@ -3157,7 +3161,7 @@ defineExpose({ saveMidi, showPiano });
         <span class="art-lane-label">{{ t('谱面底图') }}</span>
         <button class="btn sm" @click="pickUnderlay"><Icon name="import" :size="12" />{{ t('选择图片…') }}</button>
         <label class="ul-f">{{ t('不透明度') }}
-          <NumSlider v-model="ulOpacity" :min="0.05" :max="0.9" :step="0.05" no-input />
+          <NumSlider :default-value="0.35" :aria-label="t('不透明度')" v-model="ulOpacity" :min="0.05" :max="0.9" :step="0.05" no-input />
           <em>{{ Math.round(ulOpacity * 100) }}%</em></label>
         <label class="ul-f">{{ t('宽度(拍)') }}
           <input class="num-input" type="number" min="1" max="512" step="1" v-model.number="ulBeats" style="width:64px" /></label>
@@ -3318,10 +3322,10 @@ defineExpose({ saveMidi, showPiano });
            tabindex="0" aria-orientation="horizontal" :aria-label="t('歌词轨高度')" :title="t('拖动调整歌词轨高度，双击还原')"
            :aria-valuemin="LYRICS_MIN" :aria-valuemax="maxLyricsHeight" :aria-valuenow="laneHeight"
            :style="{ height: LYRICS_GRIP + 'px' }"
-           @pointerdown="beginLyricsResize" @pointermove="moveLyricsResize" @pointerup="finishLyricsResize"
-           @pointercancel="finishLyricsResize" @lostpointercapture="finishLyricsResize"
+           @pointerdown="lyricsGrip.down"
            @dblclick="saveLyricsHeight(LYRICS_MIN)" @keydown="lyricsResizeKey"></div>
       <LyricsLane ref="lyricsLane" :slim="lyricsSlim" :expanded="lyricsExpanded" :active="lyricsActive"
+                  @history="(owner, changed) => editor?.recordLyrics(owner,changed)"
                   @enlarge="enlargeLyrics" @expand="lyricsMode = lyricsExpanded ? 'lane' : 'expanded'" @close="closeLyrics" />
     </section>
 
@@ -3451,7 +3455,7 @@ defineExpose({ saveMidi, showPiano });
               <option value="none">{{ t('无') }}</option><option value="funk">Funk</option><option value="jazz">Jazz</option><option value="rock">Rock</option><option value="latin">Latin</option><option value="custom">{{ t('自定义 Groove') }}</option>
             </select>
           </label>
-          <label class="span2">{{ t('强度') }}<NumSlider v-model="sqStrength" :min="0" :max="100" style="width:100%" no-input /> <span class="muted small">{{ sqStrength }}%</span></label>
+          <label class="span2">{{ t('强度') }}<NumSlider :default-value="60" :aria-label="t('强度')" v-model="sqStrength" :min="0" :max="100" style="width:100%" no-input /> <span class="muted small">{{ sqStrength }}%</span></label>
         </div>
         <NoteBatchDiff :changes="batch" />
         <div class="ed-modal-foot">

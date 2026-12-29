@@ -28,6 +28,7 @@ import { timelineOfSong, iterBars } from '../core/timeline.js';
 /* 手写笔 / 触控（M9 收尾）：掌侧误触、第二根手指、长按=右键、笔压当力度 */
 import { penPressure, makeLongPress } from '../core/pointer.js';
 import { pointerDrag } from '../core/direct-manipulation.js';
+import { restoreLyrics } from '../core/lyrics_snapshot.js';
 import { clipEdge, groupDelta, moveController, projectNotes, samePose } from '../core/editor_gesture.js';
 
 const props = defineProps({
@@ -575,11 +576,30 @@ function clearGhostSelection() {
   }
   for (const n of stale) selection.delete(n);
 }
+function lyricsEntry(rows) {
+  const bytes=rows.reduce((sum,row)=>sum+row.events.length*2+32,0);
+  return { ti:-1, lyrics:rows, ...snapshotMeta(t('歌词'),bytes,0) };
+}
+function recordLyrics(owner, rows) {
+  if (!rows?.length || owner!==song() || owner.studioId) return;
+  pushSnapshot(undoStack,lyricsEntry(rows),false);
+  redoStack.length=0;
+  emit('modify');
+}
 function restoreHistory(from, to) {
   const s = song();
   const st = from[from.length - 1];
   if (!s || !st || (st.ti >= 0 && !s.tracks[st.ti])) return;
   if (previewBase) cancelPreview();
+  if (st.lyrics) {
+    const previous=restoreLyrics(s,st.lyrics);
+    if (!previous) return;
+    pushSnapshot(to,lyricsEntry(previous),false);
+    from.pop();
+    emit('modify');
+    draw();
+    return;
+  }
   const current = st.ti < 0 ? makeAllSnapshot(st.label) : makeTrackSnapshot(st.ti, st.label);
   if (!pushSnapshot(to, current, false)) return;
   reflectEdit(s,'midi',from === undoStack ? 'undo' : 'redo');
@@ -2370,7 +2390,7 @@ defineExpose({
   setStepCursor, stepBy, stepAt,
   // 轨道级外部编辑（M5）
   editNote, deleteNoteExternal, insertKeySwitch,
-  undo, redo, canUndo, canRedo, clearHistory, historySnapshots,
+  undo, redo, canUndo, canRedo, clearHistory, historySnapshots, recordLyrics,
   snapSelToAudio,
   // 乐谱视图（五线谱）对外：滚动/谱号/插入时值/重绘
   scoreScrollY, scoreClef, insertTicks, insertDot, setInsert, draw,

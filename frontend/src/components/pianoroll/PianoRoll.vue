@@ -21,7 +21,10 @@ import { t } from '../../core/i18n.js';
 import { derivePhonemes } from '../../core/phoneme.js';
 import { squirclePath } from '../../core/canvas_shape.js';
 /* 手写笔 / 触控（M9 收尾）：掌侧误触、第二根手指、长按=右键 */
-import { claimPointer, isPrimaryPointer, releasePointer, palmRejected, makeLongPress } from '../../core/pointer.js';
+import { palmRejected, makeLongPress } from '../../core/pointer.js';
+import { pointerDrag } from '../../core/direct-manipulation.js';
+import { drawnLength, previewNotes } from '../../core/vocal_roll_gesture.js';
+import { nearestNode, startNode, moveNode, pitchStroke, sameNodes } from '../../core/curve_brush.js';
 
 const props = defineProps({
   notes: { type: Array, default: () => [] },
@@ -75,7 +78,7 @@ const props = defineProps({
   automation: { type: Object, default: null },
 });
 const emit = defineEmits(['edit-lyric', 'set-scale', 'set-scale-root', 'edit-phoneme',
-  'set-automation', 'automation-begin',
+  'set-automation',
   // 点到了别的轨的音符：宿主据此把那条轨切成当前轨，并把该音符选上
   'pick-note']);
 
@@ -495,7 +498,8 @@ function draw() {
     g.fillStyle = col;
     g.strokeStyle = col;
     g.lineWidth = 1;
-    for (const n of t.notes) {
+    for (const raw of t.notes) {
+      const n = previewNote(raw, t.id);
       const { x, y, w, h } = noteGeo(n);
       if (x + w < gx0 || x > gx1) continue;
       roundRect(g, x, y, w, h, 3); g.fill(); g.stroke();
@@ -515,9 +519,10 @@ function draw() {
   // 音符
   const selSet = new Set(props.selectedIds);
   const lyrics = [], curves = [];
-  for (const n of props.notes) {
+  for (const raw of drag?.draft ? [...props.notes, drag.draft] : props.notes) {
+    const n = previewNote(raw, props.activeTrackId);
     const { x, y, w, h } = noteGeo(n);
-    const primary = props.selectedId === n.id;
+    const primary = n === drag?.draft || props.selectedId === n.id;
     const sel = selSet.has(n.id) || (vocal && primary);
     if (vocal && sel) keySelection.add(n.pitch);
     if (x + w < gx0 || x > gx1) continue;
@@ -608,6 +613,10 @@ function draw() {
 
 /* ---------------- 交互 ---------------- */
 let drag = null;
+function previewNote(raw, trackId) {
+  const patch = drag?.preview?.get(raw.id);
+  return patch && patch.trackId === trackId ? { ...raw, ...patch } : raw;
+}
 function toXY(e) {
   const r = canvas.value.getBoundingClientRect();
   return { x: e.clientX - r.left + scrollOrigin(), y: e.clientY - r.top };
@@ -741,146 +750,101 @@ function decideDown(x, y) {
 }
 
 function onDown(e) {
-  if (e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return;
-  /* 手写笔/触控第一道闸：笔在附近挡掉手指（掌侧误触），已在拖拽挡掉第二根手指。
-     必须放在最前 —— 后面的分支会重接 drag，接上了就是"两指一碰音符跳走"。 */
-  if (!claimPointer(e)) return;
-  longPress.cancel();
-  longPress.down(e);
-  if (!props.canEdit) return;
+  if (!props.canEdit || e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return false;
   closeCtx();
-  const { x, y } = toXY(e);
-  const d = decideDown(x, y);
-  if (d.action === 'none') return;
-
-  // 画笔工具：空白处拖出音符
-  if (d.action === 'create') {
-    props.api.pushUndo();
-    const id = props.api.addNote(snapBeat(beatOf(x)), pitchOf(y));
-    props.api.setSelection([id], id);
-    drag = { mode: 'create', id, b0: snapBeat(beatOf(x)), x0: x };
-    try { canvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-    draw();
-    return;
-  }
-
+  const {x,y} = toXY(e);
+  const d = decideDown(x,y);
+  if (d.action === 'none') return false;
   if (d.action === 'pick-note') {
-    // 多轨叠置下「点别人的音符」= 选中它（宿主决定是否顺手切轨）；拖动要再按一次
-    emit('pick-note', { trackId: d.trackId, noteId: d.noteId });
-    return;
+    emit('pick-note',{trackId:d.trackId,noteId:d.noteId});
+    return false;
   }
-
-  if (d.action === 'box') {
-    drag = { mode: 'box', x0: x, y0: y, x1: x, y1: y, additive: e.shiftKey };
-    try { canvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-    draw();
-    return;
-  }
-
-  if (d.ghost) {
-    // 幽灵在选区里 → 整组（跨轨）拖动
-    props.api.pushUndo();
-    const sel = currentSelection();
-    drag = {
-      mode: 'move', ids: sel, x0: x, y0: y,
-      orig: crossOrig(sel),
-    };
-    try { canvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-    draw();
-    return;
-  }
-
-  if (d.hit) {
-    const { n, side } = d.hit;
-    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-    // 先算好本次拖拽要作用的集合：props 要到下一帧才更新，不能 setSelection 后立刻回读
-    const prev = currentSelection();
-    let use, primary = n.id;
-    if (additive) {
-      use = prev.includes(n.id) ? prev.filter(i => i !== n.id) : [...prev, n.id];
-    } else if (prev.includes(n.id)) {
-      use = prev.slice();          // 点组内已选项：保持整组，便于整体拖动
-    } else {
-      use = [n.id];
+  const first = {mode:d.action,x0:x,y0:y,trackId:props.activeTrackId};
+  if (d.action === 'create') {
+    drag = {...first,draft:{id:null,startBeat:snapBeat(beatOf(x)),pitch:pitchOf(y),durBeat:1,lyric:'啊'}};
+  } else if (d.action === 'box') {
+    drag = {...first,x1:x,y1:y,additive:e.shiftKey || e.ctrlKey || e.metaKey};
+  } else {
+    const before = currentSelection();
+    const primary = props.selectedId;
+    const additive = !d.ghost && (e.shiftKey || e.ctrlKey || e.metaKey);
+    if (additive && before.includes(d.noteId)) {
+      const keep = before.filter(id => id !== d.noteId);
+      props.api.setSelection(keep,keep[0] ?? null);
+      return false;
     }
-    props.api.setSelection(use, use.length ? primary : null);
-    if (!use.length) { draw(); return; }   // 只是取消了唯一选中，不起拖拽
-    /* ★ 跨轨（M8h）：选区里可能混着别的轨的音符 —— 原位置表要**按轨**取，
-       否则别的轨的音符会被当成当前轨的几何来算，一拖就跳。 */
-    const orig = crossOrig(use);
-    props.api.pushUndo();
-    drag = {
-      mode: side === 'r' ? 'rresize' : side === 'l' ? 'lresize' : 'move',
-      ids: use, x0: x, y0: y,
-      orig,
-      // 左右边缘拉伸只对**当前轨**有效（每轨的时长语义要自己的 api），cross-track 不参与
-      snapshot: orig.filter(o => (o.trackId || props.activeTrackId) === props.activeTrackId)
-        .map(o => ({ id: o.id, b0: o.b0, d0: o.d0 })),
-    };
+    const ids = additive ? [...before,d.noteId] : before.includes(d.noteId) ? before : [d.noteId];
+    // The grabbed note anchors snapping, even when it was selected last.
+    const orig = crossOrig([d.noteId,...ids.filter(id => id !== d.noteId)])
+      .filter(o => d.action === 'move' || o.trackId === props.activeTrackId);
+    if (!orig.length) return false;
+    if (!d.ghost) props.api.setSelection(ids,d.noteId);
+    drag = {...first,before,primary,orig};
   }
-  try { canvas.value.setPointerCapture(e.pointerId); } catch (err) {}
+  longPress.down(e);
   draw();
 }
-
+function onHover(e) {
+  if (drag || !props.canEdit || e.pointerType === 'touch') return;
+  const {x,y} = toXY(e);
+  const h = hit(x,y);
+  cursor.value = !h ? (tool.value === 'pen' ? 'crosshair' : 'default')
+    : h.ghost ? (currentSelection().includes(h.n.id) ? 'move' : 'pointer')
+    : h.side === 'body' ? 'move' : 'ew-resize';
+}
 function onMove(e) {
-  if (!isPrimaryPointer(e)) return;       // 第二根手指的移动必须丢
-  longPress.move(e);                       // 位移超过 8px → 长按取消
-  const { x, y } = toXY(e);
-  if (!drag) {
-    const h = hit(x, y);
-    cursor.value = !h ? (tool.value === 'pen' ? 'crosshair' : 'default')
-      : (h.ghost
-        // 已经选中的幽灵 = 可以直接拖（整组跨轨移动）；没选中就是"点一下选中"
-        ? (currentSelection().includes(h.n.id) ? 'move' : 'pointer')
-        : (h.side === 'body' ? 'move' : 'ew-resize'));
-    return;
+  if (!drag) return;
+  longPress.cancel();
+  const {x,y} = toXY(e);
+  const grid = snapOn.value ? 1 / snapDiv.value : 0;
+  const delta = beatOf(x) - beatOf(drag.x0);
+  if (drag.mode === 'box') { drag.x1 = x; drag.y1 = y; }
+  else if (drag.mode === 'create') {
+    drag.draft.durBeat = drawnLength(delta,grid);
+  } else {
+    // Never recalculate the start position or pitch span from preview coordinates.
+    const moves = previewNotes(drag.orig,drag.mode,delta,pitchOf(y) - pitchOf(drag.y0),grid);
+    drag.preview = new Map(moves.map(m => [m.noteId,m]));
   }
-  if (drag.mode === 'box') { drag.x1 = x; drag.y1 = y; return draw(); }
-  if (drag.mode === 'create') {
-    const dur = Math.max(1 / snapDiv.value, snapBeat(drag.b0 + beatOf(x) - beatOf(drag.x0)));
-    props.api.setNotesDuration([drag.id], dur);
-    return draw();
-  }
-  if (drag.mode === 'move') {
-    const dBeat = snapBeat(drag.orig[0].b0 + beatOf(x) - beatOf(drag.x0)) - drag.orig[0].b0;
-    const dPitch = pitchOf(y) - pitchOf(drag.y0);
-    applyMove(drag.orig, dBeat, dPitch);
-    return draw();
-  }
-  if (drag.mode === 'rresize') {
-    const d = snapBeat(beatOf(x) - beatOf(drag.x0));
-    for (const o of drag.orig) props.api.updateNote(o.id, { durBeat: Math.max(1 / snapDiv.value, o.d0 + d) });
-    return draw();
-  }
-  if (drag.mode === 'lresize') {
-    const d = beatOf(x) - beatOf(drag.x0);
-    for (const o of drag.snapshot) {
-      const nb = Math.max(0, snapBeat(o.b0 + d));
-      const shift = nb - o.b0;
-      const nd = Math.max(1 / snapDiv.value, o.d0 - shift);
-      props.api.updateNote(o.id, { startBeat: nb, durBeat: nd });
-    }
-    return draw();
-  }
-}
-
-function onUp(e) {
-  if (!releasePointer(e)) return;             // 被挡掉的指针抬起不收尾（否则打断正在进行的拖拽）
-  /* 长按已经转成右键菜单：这一次交互不再提交（框选/拖动都不该落位） */
-  if (longPress.up()) { drag = null; draw(); return; }
-  if (drag && drag.mode === 'box') {
-    /* 框选走共用逻辑 boxIds()：当前轨 + （叠加显示打开时的）幽灵音符。
-       验收钩子 selectBox() 走的是**同一个函数**，所以这里能被确定性地测到（附录 U）。 */
-    const ids = boxIds(drag.x0, drag.y0, drag.x1, drag.y1);
-    const prev = props.selectedIds;
-    const next = drag.additive ? Array.from(new Set([...prev, ...ids])) : ids;
-    props.api.setSelection(next, next[0] ?? null);
-  }
-  drag = null;
   draw();
 }
-
+function cancelNotes() {
+  longPress.cancel();
+  const state = drag;
+  drag = null;
+  if (state?.before && props.activeTrackId === state.trackId) props.api.setSelection(state.before,state.primary);
+  draw();
+}
+function onUp() {
+  longPress.cancel();
+  const state = drag;
+  if (!state || state.trackId !== props.activeTrackId || !props.canEdit) return cancelNotes();
+  drag = null;
+  if (state.mode === 'box') {
+    const ids = boxIds(state.x0,state.y0,state.x1,state.y1);
+    const next = state.additive ? Array.from(new Set([...currentSelection(),...ids])) : ids;
+    props.api.setSelection(next,next[0] ?? null);
+  } else if (state.draft) {
+    const {startBeat,pitch,durBeat} = state.draft;
+    // addNote already snapshots the track. A cancelled draft never enters it.
+    const id = props.api.addNote(startBeat,pitch);
+    if (id != null) {
+      props.api.updateNote(id,{durBeat});
+      props.api.setSelection([id],id);
+    }
+  } else if (state.preview?.size) {
+    props.api.pushUndo();
+    const moves = Array.from(state.preview.values());
+    if (props.api.moveNotesById) props.api.moveNotesById(moves);
+    else for (const {noteId,trackId,...patch} of moves) {
+      if (trackId === props.activeTrackId) props.api.updateNote(noteId,patch);
+    }
+  }
+  nextTick(draw);
+}
+const noteGesture = pointerDrag({start:onDown,move:onMove,commit:onUp,tap:onUp,cancel:cancelNotes});
 function onDbl(e) {
+  if (!props.canEdit) return;
   if (e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return;
   const g0 = toXY(e);
   const gh = g0.x >= LEFT && g0.y >= TOP ? hit(g0.x, g0.y) : null;
@@ -892,6 +856,7 @@ function onDbl(e) {
 
 function onCtx(e) {
   e.preventDefault();
+  if (!props.canEdit || drag || autoDrag || pDrag) return;
   if (props.vocal && e.clientX - canvas.value.getBoundingClientRect().left < LEFT) return;
   const { x, y } = toXY(e);
   const h = hit(x, y);
@@ -911,11 +876,7 @@ function closeCtx() { ctxOpen.value = false; ctxPos.value = null; }
    触摸屏没有右键；画布又是 touch-action:none（否则手指一拖就滚页面），
    浏览器因此不再自己发 contextmenu —— 不自己记时，触控屏上永远打不开这个菜单。 */
 const longPress = makeLongPress((e) => {
-  /* 长按只在「还没移动」时成立。onDown 里已经 pushUndo() 过一次，这里把空的那一步丢掉，
-     否则撤销栈里会留下"按一次没反应"的空步。 */
-  try { if (props.api && props.api.dropUndo) props.api.dropUndo(); } catch (err) {}
-  drag = null;
-  draw();
+  noteGesture.cancel('longpress');
   onCtx(e);
 });
 
@@ -1046,6 +1007,7 @@ function mergeSelection() {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
+  if (drag || autoDrag || pDrag || !props.canEdit) return;
   if (e.defaultPrevented || e.isComposing || e.target?.isContentEditable ||
       e.target?.tagName === 'SELECT' || !rootEl.value?.getClientRects().length) return;
   const tag = (e.target && e.target.tagName) || '';
@@ -1258,6 +1220,7 @@ function valOfY(y, spec) {
   return Math.round(v * 100) / 100;
 }
 function autoPoints() {
+  if (autoDrag) return autoDrag.pts;
   const a = props.automation;
   const pts = (a && Array.isArray(a.points)) ? a.points : [];
   return pts.map((p) => ({ beat: Number(p.beat) || 0, value: Number(p.value) || 0 })).sort((x, y) => x.beat - y.beat);
@@ -1320,60 +1283,44 @@ function autoXY(e) {
   const r = autoCanvas.value.getBoundingClientRect();
   return { x: e.clientX - r.left + scrollOrigin(), y: e.clientY - r.top };
 }
-function autoHit(x, y, spec) {
-  const pts = autoPoints();
-  for (let i = pts.length - 1; i >= 0; i--) {
-    const px = xOf(pts[i].beat), py = yOfVal(pts[i].value, spec);
-    if (Math.abs(px - x) <= 6 && Math.abs(py - y) <= 6) return i;
-  }
-  return -1;
-}
-function emitAuto(pts) { emit('set-automation', pts); }
-
-function aDown(e) {
-  if (props.vocal && e.clientX - autoCanvas.value.getBoundingClientRect().left < LEFT) return;
-  if (!claimPointer(e)) return;            // 自动化车道：拖拽前先抢主指针
-  const spec = autoSpec();
-  if (!spec || !props.canEdit) return;
-  const { x, y } = autoXY(e);
-  if (x < LEFT) return;
-  const pts = autoPoints();
-  const hitIdx = autoHit(x, y, spec);
-  /* 一次拖拽 = 一步撤销：宿主收到 begin 才 pushUndo，
-     后续的 set-automation 只改数据（否则拖一次会灌满整个撤销栈）。 */
-  emit('automation-begin');
-  if (hitIdx >= 0 && (e.altKey || e.button === 2)) {           // Alt / 右键点：删点
-    pts.splice(hitIdx, 1);
-    emitAuto(pts);
-    return;
-  }
-  let index = hitIdx;
-  if (index < 0) {                                             // 空白：加点并直接进入拖动
-    pts.push({ beat: Math.max(0, snapBeat(beatOf(x))), value: valOfY(y, spec) });
-    pts.sort((a, b) => a.beat - b.beat);
-    index = pts.length - 1;
-    emitAuto(pts);
-  }
-  autoDrag = { index };
-  try { autoCanvas.value.setPointerCapture(e.pointerId); } catch (err) { /* 老实现忽略 */ }
-  nextTick(drawAuto);
-}
-function aMove(e) {
-  if (!isPrimaryPointer(e)) return;
-  if (!autoDrag) return;
+function autoPick(e) {
+  if (!props.canEdit || !autoCanvas.value || e.clientX - autoCanvas.value.getBoundingClientRect().left < LEFT) return;
   const spec = autoSpec();
   if (!spec) return;
-  const { x, y } = autoXY(e);
-  const pts = autoPoints();
-  const p = pts[autoDrag.index];
-  if (!p) return;
-  p.beat = Math.max(0, snapBeat(beatOf(x)));
-  p.value = valOfY(y, spec);
-  pts.sort((a, b) => a.beat - b.beat);
-  emitAuto(pts);
+  const {x,y} = autoXY(e);
+  const before = autoPoints();
+  const hit = nearestNode(before,x,y,xOf,v=>yOfVal(v,spec),e.pointerType==='touch'?11:8);
+  return {before,hit,spec,at:{beat:snapBeat(beatOf(x)),value:valOfY(y,spec)}};
+}
+function deleteAuto(e) {
+  if (pDrag || drag || autoDrag || palmRejected(e)) return;
+  const pick = autoPick(e);
+  if (pick && pick.hit >= 0) emit('set-automation',pick.before.filter((_,i)=>i!==pick.hit));
+}
+function aDown(e) {
+  const pick = autoPick(e);
+  if (!pick) return false;
+  const {before,hit,spec,at} = pick;
+  if (e.altKey && hit < 0) return false;
+  const state = e.altKey ? {index:-1,pts:before.filter((_,i)=>i!==hit)} : startNode(before,hit,at);
+  autoDrag = { ...state,before,source:state.pts,spec };
+  drawAuto();
+}
+function aMove(e) {
+  if (!autoDrag || autoDrag.index < 0) return;
+  const {x,y} = autoXY(e);
+  autoDrag.pts = moveNode(autoDrag.source,autoDrag.index,{beat:snapBeat(beatOf(x)),value:valOfY(y,autoDrag.spec)});
+  drawAuto();
+}
+function finishAuto(commit) {
+  const d = autoDrag;
+  autoDrag = null;
+  if (commit && d && props.canEdit && !sameNodes(d.before,d.pts)) emit('set-automation',d.pts);
   nextTick(drawAuto);
 }
-function aUp(e) { if (!releasePointer(e)) return; autoDrag = null; nextTick(drawAuto); }
+const autoGesture = pointerDrag({
+  start:aDown,move:aMove,commit:()=>finishAuto(true),tap:()=>finishAuto(true),cancel:()=>finishAuto(false),
+});
 /* ---------------- 音高车道（P3） ----------------
    参考 OpenUTAU 的曲线车道：车道内是「拍 → 音分」的控制点折线，工具齐全
    （手绘 / 直线 / 正弦 / 平滑 / 移动控制点）。与音符、音素同处一个滚动容器，天然对齐。 */
@@ -1403,7 +1350,7 @@ function centsOfY(y) { const half = PI_H / 2 - 6; return Math.max(PITCH_MIN, Mat
 function loadPitch() {
   if (pitchBusy) return;
   const pts = (props.api && props.api.getPitchPoints) ? (props.api.getPitchPoints() || []) : [];
-  pCurve.value = pts.slice().sort((a, b) => a.beat - b.beat);
+  pCurve.value = pts.map(p => ({ beat:p.beat, cents:p.cents })).sort((a, b) => a.beat - b.beat);
 }
 const pitchRev = computed(() => {
   const pts = (props.api && props.api.getPitchPoints) ? (props.api.getPitchPoints() || []) : [];
@@ -1412,39 +1359,10 @@ const pitchRev = computed(() => {
   return s;
 });
 
-function upsertPitchPoint(b, c) {
-  const eps = 1 / 32;
-  pCurve.value = pCurve.value.filter(p => Math.abs(p.beat - b) > eps);
-  pCurve.value.push({ beat: b, cents: c });
-  pCurve.value.sort((a, x) => a.beat - x.beat);
-  if (pCurve.value.length > 4000) pCurve.value = pCurve.value.filter((_, i) => i % 2 === 0);
+function refreshPitch() {
+  if (props.vocal) draw();
+  else drawPitch();
 }
-function applyLineOrSine(d) {
-  let b0 = Math.min(d.b0, d.b1), b1 = Math.max(d.b0, d.b1);
-  let c0, c1;
-  if (d.b0 <= d.b1) { c0 = d.c0; c1 = d.c1; } else { c0 = d.c1; c1 = d.c0; }
-  if (b1 - b0 < 1 / 32) { upsertPitchPoint(b0, c0); return; }
-  const eps = 1 / 64;
-  pCurve.value = pCurve.value.filter(p => p.beat < b0 - eps || p.beat > b1 + eps);
-  const span = b1 - b0, step = 1 / 16;
-  const cyc = Math.max(1, Math.round(span * 1.5));
-  const amp = d.tool === 'sine' ? (c1 - c0) * 0.5 : 0;
-  for (let t = 0; t <= span + 1e-9; t += step) {
-    const frac = t / span;
-    let c = c0 + (c1 - c0) * frac;
-    if (d.tool === 'sine') c += amp * Math.sin(frac * Math.PI * 2 * cyc);
-    pCurve.value.push({ beat: b0 + t, cents: Math.round(c) });
-  }
-  pCurve.value.sort((a, x) => a.beat - x.beat);
-}
-function smoothPitchAt(b) {
-  const win = 0.4;
-  const pts = pCurve.value;
-  for (let i = 1; i < pts.length - 1; i++) {
-    if (Math.abs(pts[i].beat - b) <= win) pts[i].cents = Math.round((pts[i - 1].cents + pts[i].cents + pts[i + 1].cents) / 3);
-  }
-}
-
 function drawPitch() {
   const c = pitchCanvas.value;
   if (!c || !pitchOn.value) return;
@@ -1490,86 +1408,68 @@ function drawPitch() {
     for (const p of pts) g.fillRect(xOf(p.beat) - 2, yOfCents(p.cents) - 2, 4, 4);
   }
 
-  // 直线 / 正弦拖拽预览
-  if (pDrag && (pDrag.tool === 'line' || pDrag.tool === 'sine')) {
-    const x0 = xOf(pDrag.b0), y0 = yOfCents(pDrag.c0), x1 = xOf(pDrag.b1), y1 = yOfCents(pDrag.c1);
-    g.save(); g.strokeStyle = brand; g.setLineDash([4, 3]); g.lineWidth = 1;
-    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.setLineDash([]); g.restore();
-    if (pDrag.tool === 'sine') {
-      let a = Math.min(pDrag.b0, pDrag.b1), bb = Math.max(pDrag.b0, pDrag.b1);
-      let ca = pDrag.b0 <= pDrag.b1 ? pDrag.c0 : pDrag.c1, cb = pDrag.b0 <= pDrag.b1 ? pDrag.c1 : pDrag.c0;
-      const span = bb - a; if (span >= 1 / 32) {
-        const cyc = Math.max(1, Math.round(span * 1.5));
-        const amp = (cb - ca) * 0.5;
-        g.strokeStyle = brand; g.lineWidth = 1; g.beginPath();
-        for (let t = 0; t <= span + 1e-9; t += 1 / 32) {
-          const frac = t / span;
-          const y = yOfCents(ca + (cb - ca) * frac + amp * Math.sin(frac * Math.PI * 2 * cyc));
-          const x = xOf(a + t);
-          t === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
-        }
-        g.stroke();
-      }
-    }
-  }
+  // Preview and commit share the same sampled points and the same clipping.
   if (props.vocal) {
     const ticks = [-200, -100, 100, 200].map(cents => [(cents > 0 ? '+' : '') + cents, yOfCents(cents)]);
     vocalAxis(g, PI_H, t('音高'), ticks);
   }
 }
 
-function pDown(e) {
-  if (props.vocal && e.clientX - pitchCanvas.value.getBoundingClientRect().left < LEFT) return;
-  if (!claimPointer(e)) return;            // 音高车道：同上
-  if (!pitchOn.value || !props.canEdit) return;
+function pitchXY(e) {
   const r = pitchCanvas.value.getBoundingClientRect();
-  const x = e.clientX - r.left + scrollOrigin(), y = e.clientY - r.top;
-  if (x < LEFT) return;
-  if (props.api && props.api.pushUndo) props.api.pushUndo();
-  pitchBusy = true;
+  const x = e.clientX-r.left+scrollOrigin(), y = e.clientY-r.top;
+  return {x,y,at:{beat:snapBeat(beatOf(x)),value:centsOfY(y)}};
+}
+function pitchPreview(to) {
+  const d = pDrag;
+  if (d.tool === 'move') d.pts = moveNode(d.before,d.idx,to);
+  else if (d.tool === 'draw' || d.tool === 'smooth') d.pts = pitchStroke(d.pts,d.last,to,d.tool);
+  else d.pts = pitchStroke(d.before,d.anchor,to,d.tool);
+  d.last = to;
+  pCurve.value = d.pts.map(p=>({beat:p.beat,cents:p.value}));
+  refreshPitch();
+}
+function pDown(e) {
+  if (!pitchOn.value || !props.canEdit || !pitchCanvas.value ||
+      e.clientX - pitchCanvas.value.getBoundingClientRect().left < LEFT) return false;
   loadPitch();
-  const b = snapBeat(beatOf(x)), c = centsOfY(y);
-  if (pitchTool.value === 'move') {
-    let best = -1, bd = 9;
-    pCurve.value.forEach((p, i) => { const d = Math.hypot(xOf(p.beat) - x, yOfCents(p.cents) - y); if (d < bd) { bd = d; best = i; } });
-    if (best < 0) { pitchBusy = false; return; }
-    pDrag = { tool: 'move', idx: best };
-  } else {
-    pDrag = { tool: pitchTool.value, b0: b, c0: c, b1: b, c1: c };
-    if (pitchTool.value === 'draw') upsertPitchPoint(b, c);
-    else if (pitchTool.value === 'smooth') smoothPitchAt(b);
-  }
-  try { pitchCanvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-  if (props.vocal) draw(); else drawPitch();
+  const {x,y,at} = pitchXY(e);
+  const before = pCurve.value.map(p=>({beat:p.beat,value:p.cents}));
+  const idx = nearestNode(before,x,y,xOf,yOfCents,e.pointerType==='touch'?12:9);
+  if (pitchTool.value === 'move' && idx < 0) return false;
+  pitchBusy = true;
+  pDrag = { tool:pitchTool.value, idx, before, pts:before, anchor:at, last:at };
+  if (pDrag.tool !== 'move') pitchPreview(at);
 }
 function pMove(e) {
-  if (!isPrimaryPointer(e)) return;
-  if (!pDrag) return;
-  const r = pitchCanvas.value.getBoundingClientRect();
-  const x = e.clientX - r.left + scrollOrigin(), y = e.clientY - r.top;
-  const b = snapBeat(beatOf(x)), c = centsOfY(y);
-  if (pDrag.tool === 'draw') upsertPitchPoint(b, c);
-  else if (pDrag.tool === 'smooth') smoothPitchAt(b);
-  else if (pDrag.tool === 'move') { const p = pCurve.value[pDrag.idx]; if (p) { p.beat = b; p.cents = c; pCurve.value.sort((a, z) => a.beat - z.beat); } }
-  else { pDrag.b1 = b; pDrag.c1 = c; }
-  if (props.vocal) draw(); else drawPitch();
+  if (pDrag) pitchPreview(pitchXY(e).at);
 }
-function pUp(e) {
-  if (!releasePointer(e)) return;
-  if (!pDrag) return;
-  if (pDrag.tool === 'line' || pDrag.tool === 'sine') applyLineOrSine(pDrag);
+function finishPitch(commit) {
+  const d = pDrag;
   pDrag = null;
   pitchBusy = false;
-  if (props.api && props.api.setPitchPoints) props.api.setPitchPoints(pCurve.value.slice());
-  if (props.vocal) draw(); else drawPitch();
+  if (commit && props.canEdit && d && !sameNodes(d.before,d.pts)) props.api.setPitchPoints?.(pCurve.value);
+  loadPitch();
+  refreshPitch();
 }
+const pitchGesture = pointerDrag({
+  start:pDown,move:pMove,commit:()=>finishPitch(true),tap:()=>finishPitch(true),cancel:()=>finishPitch(false),
+});
 function clearPitch() {
-  if (props.api && props.api.pushUndo) props.api.pushUndo();
-  pCurve.value = [];
-  if (props.api && props.api.setPitchPoints) props.api.setPitchPoints([]);
-  if (props.vocal) draw(); else drawPitch();
+  if (!props.canEdit || pitchGesture.active || !pCurve.value.length) return;
+  props.api.setPitchPoints?.([]);
+  loadPitch();
+  refreshPitch();
 }
-
+function cancelGestures() {
+  noteGesture.cancel('owner');
+  autoGesture.cancel('owner');
+  pitchGesture.cancel('owner');
+  longPress.cancel();
+}
+watch([() => props.canEdit, () => props.activeTrackId, () => props.automation?.abbr, tool, pitchTool,
+  pitchOn, showPhoneme, noteW, rowH, snapOn, snapDiv],cancelGestures);
+watch(() => props.activeTrackId, () => { loadPitch(); nextTick(draw); });
 /* ---------------- 重绘触发 ---------------- */
 const rev = computed(() => {
   let s = props.notes.length;
@@ -1648,6 +1548,7 @@ onMounted(() => {
   nextTick(applyFluidHeight);
 });
 onDeactivated(() => {
+  cancelGestures();
   suspended = true;
   closeCtx();
 });
@@ -1663,6 +1564,7 @@ onActivated(() => {
   draw();
 });
 onBeforeUnmount(() => {
+  cancelGestures();
   themeObserver?.disconnect();
   window.removeEventListener('keydown', onKey);
   if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
@@ -1838,7 +1740,7 @@ defineExpose({
     <div ref="wrap" class="pr-scroll" @scroll.passive="scrollRoll" tabindex="-1" :style="fluid ? null : { height: height + 'px' }" @pointerdown="closeCtx" @wheel="onWheel">
       <div class="pr-surface" :style="{width:viewW + 'px'}">
       <canvas ref="canvas" class="pr-canvas" :style="{ cursor }"
-        @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="onUp"
+        @pointerdown="noteGesture.down" @pointermove="onHover"
         @dblclick="onDbl" @contextmenu="onCtx"></canvas>
       <!-- 音素条带：与上方音符画布同处一个滚动容器，横向天然对齐 -->
       <canvas v-if="showPhoneme" ref="phonemeCanvas" class="pr-canvas pr-ph-canvas"
@@ -1846,11 +1748,10 @@ defineExpose({
       <!-- 参数车道（P2-4）：拖拽编辑自动化曲线 -->
       <canvas v-if="automation && automation.abbr" ref="autoCanvas" class="pr-canvas pr-ph-canvas pr-auto-canvas"
         :style="{ cursor: canEdit ? 'crosshair' : 'default' }"
-        @pointerdown="aDown" @pointermove="aMove" @pointerup="aUp" @pointercancel="aUp"
-        @contextmenu.prevent="aDown"></canvas>
+        @pointerdown="autoGesture.down" @contextmenu.prevent="deleteAuto"></canvas>
       <!-- 音高车道：曲线与控制点 -->
       <canvas v-if="pitchOn" ref="pitchCanvas" class="pr-canvas pr-ph-canvas"
-        @pointerdown="pDown" @pointermove="pMove" @pointerup="pUp" @pointercancel="pUp"></canvas>
+        @pointerdown="pitchGesture.down"></canvas>
       </div>
     </div>
 

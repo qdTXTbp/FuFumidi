@@ -607,7 +607,7 @@ function rollApi() {
        以前这里只在当前轨里找 —— 于是"跨轨选中后按方向键"什么都不动。
        现在交给 store 按 id 在哪条轨就在哪条轨上改。 */
     moveNotes: (ids, dBeat, dPitch) => store.nudgeNotes(ids || [], dBeat, dPitch),
-    /** 跨轨拖动用：按绝对目标一次写回多条轨（卷帘已经在拖拽开始时 pushUndo，这里不再入栈） */
+    /** 卷帘在松手且有变化时入栈一次，按绝对位置批量写回。 */
     moveNotesById: (moves) => store.applyNoteMoves(moves || []),
     setNotesDuration: (ids, durBeat) => {
       for (const id of ids || []) store.updateNote(id, { durBeat: Math.max(0.125, durBeat) });
@@ -1036,10 +1036,11 @@ const arrangeTracks = computed<any[]>(() => (store.tracks || []).map((t: any, i:
   notes: t.kind === 'audio' ? [] : (t.notes || []),
   partStarts: t.kind === 'audio' ? [] : (t.partStarts || []),
   hidden: store.rollHidden.includes(t.id),
-  muted: !!t.muted,
-  audioBeats: t.kind === 'audio'
-    ? beatAtMs(t.audio?.durationMs || 0)
-    : 0,
+  muted: !!(t.muted || t.audio?.muted),
+  locked: !!(t.locked || t.freezeOf || store.busy),
+  audioStart: t.audio?.startBeat || 0,
+  audioEnd: t.audio ? projectClock.value.beatAt(projectClock.value(t.audio.startBeat || 0) +
+    Math.max(0,t.audio.durationMs - (t.audio.skip || 0) - (t.audio.trim || 0))/1000) : 0,
 })));
 
 function onArrPick(trackId: string) {
@@ -1065,7 +1066,8 @@ function onArrOpen(e: any) {
  *  ★ 音高曲线只平移 pitchCurve（手画的音高编辑线）；PIT 镜像子轨的同步沿用
  *    setPitchCurve 的职责，这里不动 curves。 */
 function onArrMove(e: any) {
-  if (!e || !e.trackId || !e.delta) return;
+  if (store.busy || !e?.trackId || !Number.isFinite(e.delta) ||
+      (e.delta===0 && (!e.toTrackId || e.toTrackId===e.trackId))) return;
   const src = store.tracks.find((x: any) => x.id === e.trackId);
   if (!src) return;
   const sameTrack = !e.toTrackId || e.toTrackId === e.trackId;
@@ -2396,13 +2398,14 @@ const curveBeats = computed(() => {
 });
 const curveCents = computed(() => (tr.value && tr.value.pitchCurve ? tr.value.pitchCurve.length : 0));
 function onCurveCommit(pts: { beat: number; value: number }[]) {
+  if (curveLocked.value || store.busy) return;
   store.setPitchCurve(pts.map((p) => ({ beat: p.beat, cents: p.value })));
 }
 /* ---- 自动化子轨也用同一块画布（M6b）：于是每条引擎参数都能直接画，不再只能敲数字 ---- */
 const curveCanvasAuto = ref<any>(null);
-function onAutoCurveCommit(pts: { beat: number; value: number }[]) {
-  const t0 = tr.value; if (!t0) return;
-  store.setCurve(t0.id, curAbbr.value, pts.map((p) => ({ beat: p.beat, value: p.value })));
+function onAutoCurveCommit(pts: { beat: number; value: number }[], abbr: string) {
+  const t0 = tr.value; if (!t0 || curveLocked.value || store.busy) return;
+  store.setCurve(t0.id, abbr, pts.map((p) => ({ beat: p.beat, value: p.value })));
 }
 /* ---------------- 颤音包络预览（M6b，计划书 §4.2） ----------------
    画的是这个音的颤音包络：振幅按 淡入(vibFade) 渐入、中间保持、末尾同样渐出，
@@ -3347,9 +3350,9 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
                              :points="((curveOf(tr, a) || {}).points) || []"
                              :min="curTgt(a).min ?? -1200" :max="curTgt(a).max ?? 1200"
                              :beats="curveBeats" :beats-per-bar="beatsPerBar" :tool="curveTool"
-                             :unit="curTgt(a).unit || ''" :locked="curveLocked"
+                             :unit="curTgt(a).unit || ''" :owner="tr.id + ':' + a" :locked="curveLocked || store.busy"
                              :ghost-points="ghostFor(a)" :ghost-label="a === curAbbr ? ghostLabel : ''"
-                             @commit="onAutoCurveCommit" />
+                             @commit="onAutoCurveCommit($event,a)" />
               </div>
             </div>
           </div>
@@ -3388,8 +3391,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               <button v-for="tl in CURVE_TOOLS" :key="tl[0]" class="chip-btn" :class="{ on: curveTool === tl[0] }"
                       :title="t(CURVE_TOOL_TIP)" @click="curveTool = tl[0]">{{ t(tl[1]) }}</button>
             </span>
-            <button class="btn" @click="curveCanvasAuto?.smooth()">{{ t('平滑') }}</button>
-            <button class="btn" @click="curveCanvasAuto?.quantize(0.25)">{{ t('量化 1/16') }}</button>
+            <button class="btn" :disabled="curveLocked || store.busy" @click="curveCanvasAuto?.smooth()">{{ t('平滑') }}</button>
+            <button class="btn" :disabled="curveLocked || store.busy" @click="curveCanvasAuto?.quantize(0.25)">{{ t('量化 1/16') }}</button>
             <span class="muted">{{ (curCurve && curCurve.points.length) || 0 }}{{ t(' 个点') }}</span>
           </div>
           <!-- ★ 单张画布已由上面的「参数行」取代（每行一张，可折叠/Solo）——
@@ -3602,6 +3605,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         :selected-ids="store.selectedIds"
         :bpm="store.bpm"
         :api="rollApi()"
+        :can-edit="!store.busy"
         :playhead-beat="playheadBeat"
         :beats-per-bar="beatsPerBar"
         :scale="scale"
@@ -3613,7 +3617,6 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         :overlay="rollOverlay"
         :ghost-labels="rollGhostLabels"
         @edit-lyric="onEditNoteFromRoll"
-        @automation-begin="store.pushUndo()"
         @set-automation="onAutoLane"
         @set-scale="onRollScale"
         @set-scale-root="onRollScaleRoot"
@@ -3758,7 +3761,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <template v-if="curveOpen">
         <CurveCanvas ref="curveCanvas" :points="(tr && tr.pitchCurve) || []" :min="-1200" :max="1200"
                      :beats="curveBeats" :beats-per-bar="beatsPerBar" :tool="curveTool" unit="cent"
-                     :ghost-points="ghostPitch" :ghost-label="ghostLabel"
+                     :ghost-points="ghostPitch" :ghost-label="ghostLabel" :owner="tr?.id" :locked="curveLocked || store.busy"
                      @commit="onCurveCommit" />
         <details v-if="tr && tr.pitchCurve.length" class="curve-nums">
           <summary class="muted small">{{ t('数值表（精确输入）') }}</summary>
@@ -3823,13 +3826,13 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
               @change="store.updateNote(sel.id, { vibrato: $event.target.checked })" /><span>{{ t('颤音') }}</span></label>
           </div>
           <label class="vib-row"><span>{{ t('深度') }}</span>
-            <NumSlider :model-value="vibVal('vibDepth')" @update:model-value="v => { store.updateNote(sel.id, { vibDepth: v }) }" :min="0" :max="100" :step="1" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <NumSlider :default-value="35" :aria-label="t('深度')" :model-value="vibVal('vibDepth')" @update:model-value="v => { store.updateNote(sel.id, { vibDepth: v }) }" :min="0" :max="100" :step="1" :disabled="!sel.vibrato" :input-width="68" no-input />
             <em>{{ vibVal('vibDepth') }}</em></label>
           <label class="vib-row"><span>{{ t('速率') }}</span>
-            <NumSlider :model-value="vibVal('vibFreq')" @update:model-value="v => { store.updateNote(sel.id, { vibFreq: v }) }" :min="0" :max="12" :step="0.1" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <NumSlider :default-value="5.5" :aria-label="t('速率')" :model-value="vibVal('vibFreq')" @update:model-value="v => { store.updateNote(sel.id, { vibFreq: v }) }" :min="0" :max="12" :step="0.1" :disabled="!sel.vibrato" :input-width="68" no-input />
             <em>{{ Number(vibVal('vibFreq')).toFixed(1) }} Hz</em></label>
           <label class="vib-row"><span>{{ t('淡入') }}</span>
-            <NumSlider :model-value="vibVal('vibFade')" @update:model-value="v => { store.updateNote(sel.id, { vibFade: v, vibIn: undefined, vibOut: undefined }) }" :min="0" :max="0.9" :step="0.05" :disabled="!sel.vibrato" :input-width="68" no-input />
+            <NumSlider :default-value="0" :aria-label="t('淡入')" :model-value="vibVal('vibFade')" @update:model-value="v => { store.updateNote(sel.id, { vibFade: v, vibIn: undefined, vibOut: undefined }) }" :min="0" :max="0.9" :step="0.05" :disabled="!sel.vibrato" :input-width="68" no-input />
             <em>{{ Math.round(Number(vibVal('vibFade')) * 100) }}%</em></label>
           <canvas ref="vibCv" class="vib-cv" height="46"></canvas>
         </div>
