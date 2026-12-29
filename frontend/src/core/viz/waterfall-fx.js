@@ -65,7 +65,7 @@ function shape(ctx,x,y,w,h,cut,style) {
   }
 }
 
-function drawBar(ctx,x,top,bottom,w,color,style,fx,tier,age,vel,seed) {
+function drawBar(ctx,x,top,bottom,w,color,style,fx,tier,age,vel,seed,column) {
   const h=bottom-top;
   if (h<.25) return;
   const left=x-w/2;
@@ -76,14 +76,19 @@ function drawBar(ctx,x,top,bottom,w,color,style,fx,tier,age,vel,seed) {
     ctx.strokeStyle='rgba(13,16,33,.52)';
     ctx.lineWidth=2.2;
     ctx.stroke();
-    const grad=ctx.createLinearGradient(left,top,left+w,style==='aurora'?bottom:top);
-    const inside=style==='crystal'?mixHex(color,'#ffffff',.27):color;
-    const edge=mixHex(color,'#0e1434',.23);
-    grad.addColorStop(0,edge);
-    grad.addColorStop(.16,mixHex(color,'#ffffff',.35));
-    grad.addColorStop(.38,inside);
-    grad.addColorStop(.68,style==='aurora'?mixHex(color,'#67f7ff',.58):inside);
-    grad.addColorStop(1,edge);
+    let grad=column.gradient;
+    if(!grad) {
+      grad=ctx.createLinearGradient(left,top,left+w,style==='aurora'?bottom:top);
+      const inside=style==='crystal'?mixHex(color,'#ffffff',.27):color;
+      const edge=mixHex(color,'#0e1434',.23);
+      grad.addColorStop(0,edge);
+      grad.addColorStop(.16,mixHex(color,'#ffffff',.35));
+      grad.addColorStop(.38,inside);
+      grad.addColorStop(.68,style==='aurora'?mixHex(color,'#67f7ff',.58):inside);
+      grad.addColorStop(1,edge);
+      // All notes on this key share x and width. Aurora is diagonal.
+      if(style!=='aurora')column.gradient=grad;
+    }
     ctx.fillStyle=grad;
   } else ctx.fillStyle=color;
   ctx.fill();
@@ -91,6 +96,23 @@ function drawBar(ctx,x,top,bottom,w,color,style,fx,tier,age,vel,seed) {
     ctx.lineWidth=Math.min(1.45,w*.19);
     ctx.strokeStyle='rgba(255,255,255,.93)';
     ctx.stroke();
+    // A faceted glint can be cut analytically instead of constructing a
+    // separate antialiased clip mask on every note in a dense passage.
+    if(style==='crystal'){
+      const cut=Math.min(w*.32,8),rise=Math.min(cut,h*.5);
+      const l=w*.11,r=w*.23;
+      const inset=u=>rise*Math.max(0,1-u/cut);
+      ctx.fillStyle='rgba(255,255,255,'+(.14+.12*vel)+')';
+      ctx.beginPath();
+      ctx.moveTo(left+l,top+inset(l));
+      if(cut<r)ctx.lineTo(left+cut,top);
+      ctx.lineTo(left+r,top+inset(r));
+      ctx.lineTo(left+r,bottom-inset(r));
+      if(cut<r)ctx.lineTo(left+cut,bottom);
+      ctx.lineTo(left+l,bottom-inset(l));
+      ctx.fill();ctx.restore();
+      return;
+    }
     ctx.clip();
     if (style==='dust' && tier) {
       ctx.fillStyle='rgba(255,255,255,.73)';
@@ -182,7 +204,8 @@ export function performanceFrame(ctx,layout,index,song,tick,seconds,speed,fx,opt
   const ppq=clip(+fx.scrollSpeed||1,.25,4)*top/10;
   const atTick=useTicks?song.secToTick(seconds):tick;
   const horizon=useTicks?song.baseSec(atTick+(top/ppq)*song.tpb):seconds+top/speed;
-  function event(n,now,manual=false) {
+  const byVelocity=(fx.colorMode||fx.colorBy)==='vel';
+  function event(n,now,column,manual=false) {
     const {pitch,start}=n;
     const x=keyCentre(pitch,layout);
     if (x<0 || x>width) return;
@@ -190,7 +213,16 @@ export function performanceFrame(ctx,layout,index,song,tick,seconds,speed,fx,opt
     const age=now-start, duration=(n.up??n.end)-start;
     const vel=clip((n.vel??90)/127,0,1);
     const seed=manual?pitch*31:pitch*31+start*793+(n.trackIndex??0)*13;
-    const color=noteColorOf(fx,n);
+    // Cache only within the current pitch and frame. Track identity and
+    // velocity colour changes still take effect at the exact event time.
+    if(!column.color || column.track!==n.trackIndex || column.base!==n.color || (byVelocity && column.vel!==n.vel)) {
+      column.color=noteColorOf(fx,n);
+      column.track=n.trackIndex;
+      column.base=n.color;
+      column.vel=n.vel;
+      column.gradient=null;
+    }
+    const color=column.color;
     if (age>=0) {
       const {press,light}=keyMotion(age,duration,n.vel,(fx.afterglow??160)/1000,manual ? 0 : Math.max(0,n.end-n.up));
       const old=keys.get(pitch);
@@ -203,20 +235,21 @@ export function performanceFrame(ctx,layout,index,song,tick,seconds,speed,fx,opt
     const yBottom=top-(useTicks?(n.tick-atTick)/song.tpb*ppq:(start-seconds)*speed);
     const yTop=top-(useTicks?(n.upTick-atTick)/song.tpb*ppq:(n.up-seconds)*speed);
     drawBar(ctx,x,Math.max(-top,Math.min(yTop,yBottom-1.2)),
-      Math.min(top,yBottom),w,color,style,fx,tier,age,vel,seed);
+      Math.min(top,yBottom),w,color,style,fx,tier,age,vel,seed,column);
   }
   ctx.save();
   ctx.beginPath();ctx.rect(0,0,width,top);ctx.clip();
   for(const [m,list] of index) {
     const x=keyCentre(m,layout);
     if (x<0 || x>width) continue;
+    const column={};
     for(let i=firstVisible(list,seconds-1.1);i<list.length && list[i].start<=horizon;i++) {
       const n=list[i];
-      if (n.end>=seconds-1.1) event(n,seconds);
+      if (n.end>=seconds-1.1) event(n,seconds,column);
     }
   }
   const hand=opts.hand;
-  if (hand) for (const item of hand.gestures) event(item,hand.time,true);
+  if (hand) for (const item of hand.gestures) event(item,hand.time,{},true);
   ctx.globalCompositeOperation='lighter';
   let budget=[150,420,850][tier];
   const scale=Math.min(1,Math.sqrt(6/Math.max(1,impacts.length)));

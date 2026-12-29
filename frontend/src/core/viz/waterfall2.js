@@ -1,7 +1,8 @@
 // MIDI time drives both live and offline rendering. The optional hand state
 // exists on the live canvas only. The fallback draws the same key layout in 2D.
 import { WHITE_MIDI, whiteIndexOf, paintVizBgDirect } from '../viz.js';
-import { pianoLayout } from './piano.js';
+import { keyCentre, pianoLayout } from './piano.js';
+import { dimensions } from './piano-mesh.js';
 import { renderInstrument, effectsLayer } from './piano-gl.js';
 import { indexPerformance, performanceFrame } from './waterfall-fx.js';
 import { resolveTheme } from './state/themes.js';
@@ -111,11 +112,11 @@ function paintBackground(ctx, w, h, bg, theme, hitY) {
 /* ---------------------------------------------------------------
  * 键盘
  * ------------------------------------------------------------- */
-function drawKeyboard(ctx, w, h, hitY, wk0, span, g, look, theme, fx) {
+function drawKeyboard(ctx, layout, pressed, theme) {
+  const { height:h, width:w, top:hitY, first:wk0, count:span, gap:g } = layout;
   const tk = theme.keys || {};
   const keyH = h - hitY;
   if (keyH <= 2) return;
-  const pressed = look.pressed;         // Map<midi, color>
 
   const rrBottom = Math.min(7, g * 0.28);
 
@@ -160,14 +161,14 @@ function drawKeyboard(ctx, w, h, hitY, wk0, span, g, look, theme, fx) {
     ctx.fillRect(x + g - 0.8, hitY, 1.4, keyH);
   }
 
-  // —— 黑键（叠在白键之上）：骑在相邻白键的接缝上
-  const bw = g * .6;
-  const bh = keyH * .62;
-  for (let i = wk0; i < wk0 + span; i++) {
+  // The fallback uses the same projection as pointer picking and note impacts.
+  const bw = g * 2 * dimensions.blackHalfWidth;
+  const bh = layout.blackEnd - hitY;
+  for (let i = wk0; i < wk0 + span - 1; i++) {
     const midi = WHITE_MIDI[i];
     const black = midi + 1;
-    if (black > 108 || ![1, 3, 6, 8, 10].includes(black % 12)) continue;
-    const bx = (i - wk0 + 1) * g - bw / 2;
+    if (WHITE_MIDI[i+1] !== midi+2) continue;
+    const bx = keyCentre(black,layout) - bw / 2;
     if (bx + bw < 0 || bx > w) continue;
     const c = pressed.get(black);
     ctx.save();
@@ -325,11 +326,15 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   const keys = performanceFrame(layer || ctx, layout, c.blocks, song, tick, d, v, fx, opts);
   if (keyH) {
     use3D = renderInstrument(ctx, layout, keys, fx, theme, opts.tier ?? 2, layer);
-    if (layer && !use3D) ctx.drawImage(layer.canvas,0,0,w,h);
+    if (layer && !use3D) {
+      // Losing the scratch surface must not erase the notes on the fallback frame.
+      if (layer.isContextLost?.()) performanceFrame(ctx, layout, c.blocks, song, tick, d, v, fx, opts);
+      else ctx.drawImage(layer.canvas,0,0,w,h);
+    }
     if (opts.state) opts.state.keyboardRenderer = use3D ? '3d' : '2d';
     const pressed = new Map();
     for (const [midi, k] of keys) if (k.light > .05) pressed.set(midi, k.color);
-    if (!use3D) drawKeyboard(ctx, w, h, hitY, wk0, span, g, { pressed }, theme, fx);
+    if (!use3D) drawKeyboard(ctx, layout, pressed, theme);
     if (!use3D || fx.keyNames) drawKeyLabels(ctx, h, keyH, wk0, span, g, pressed, fx.keyNames);
   }
   if (!use3D && fx.hitLine !== false) {
