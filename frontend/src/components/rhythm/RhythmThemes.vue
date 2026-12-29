@@ -13,6 +13,7 @@ import RecitalCoin from './RecitalCoin.vue';
 import { THEME_PRICE } from '../../core/rhythm/rewards.js';
 import { movable,rotatable,moveLayer,applyScale } from '../../core/rhythm/theme-transform.js';
 import { useThemeCanvas } from './useThemeCanvas.js';
+import { fieldLocked,themeFields } from '../../core/rhythm/theme-fields.js';
 import { useThemeSorter } from './useThemeSorter.js';
 import { LAYOUTS, BURSTS, TAILS, recital } from '../../core/rhythm/recitals.js';
 import { get, save } from '../../core/rhythm/archive.js';
@@ -81,7 +82,10 @@ function tryTheme(){
   }}));
 }
 const noCopy=computed(()=>imported.value&&draft.value.license==='CC BY-ND 4.0');
-const locked=computed(()=>layer.value.locked||imported.value);
+const readOnly=computed(()=>imported.value||comparison.value||busy.value);
+const locked=computed(()=>layer.value.locked||readOnly.value);
+const sharedLocked=field=>fieldLocked(draft.value,field);
+const curveLocked=computed(()=>sharedLocked('curve'));
 const frame=computed(()=>layer.value.frames.find(f=>f.at===phase.value));
 const labels=computed(()=>({back:t('舞台光效'),tracks:t('轨迹'),tails:t('长按条'),heads:t('音头'),caps:t('键帽'),ring:t('命中光环'),grade:t('判定文字')}));
 const shapes=computed(()=>({signature:t('主题原型'),capsule:t('圆角'),star:t('星芒'),diamond:t('菱形'),petal:t('花瓣'),pulse:t('切角'),disk:t('圆盘'),pearl:t('珍珠'),hex:t('六边形'),bud:t('花苞')}));
@@ -109,15 +113,24 @@ function checkpoint(before){
   if(JSON.stringify(undo.value.at(-1))!==JSON.stringify(current))undo.value=[...undo.value.slice(-49),current];
   redo.value=[];dirty.value=true;saved.value='';
 }
+const fields=themeFields(snapshot,checkpoint,before=>{draft.value=before;glide=null;});
+function beginField(e){
+  if(readOnly.value||!e.target.closest('[data-theme-field]')||!e.target.matches('input,select'))return;
+  fields.begin(e.target);
+}
+function commitField(e){
+  if(fields.finish(e.target))saveLater();
+}
 function travel(back){
-  if(canvas.cancel()||sorter.cancel())return;
+  if(busy.value||canvas.cancel()||sorter.cancel())return;
+  fields.finish();
   const [from,to]=back?[undo,redo]:[redo,undo];
   if(!from.value.length)return;
   to.value.push(snapshot());draft.value=from.value.pop();dirty.value=true;saved.value='';
   comparison.value=false;
 }
 function setTheme(v){
-  canvas.cancel();sorter.cancel();
+  canvas.cancel();sorter.cancel();fields.finish();
   glide=null;rangeKey='';
   if(dirty.value)writeDraft();
   if(v.source!==draft.value.source)milestone.value='';
@@ -138,6 +151,7 @@ function copy(blank=false){
   setTheme(source);dirty.value=true;
 }
 function setKeys(prop,val){
+  if(readOnly.value||sharedLocked(prop))return;
   draft.value.keys.forEach((k,i)=>{
     if(link.value==='all'||key.value===i||link.value==='hand'&&Math.floor(i/3)===Math.floor(key.value/3))k[prop]=val;
   });
@@ -167,7 +181,7 @@ watch(details,(on,was)=>{
   drawerSlide={start,from};
 });
 function setLayout(value){
-  if(!['fan','line','arc'].includes(value)||value===draft.value.layout)return;
+  if(readOnly.value||sharedLocked('layout')||!['fan','line','arc'].includes(value)||value===draft.value.layout)return;
   const start=performance.now(),old=appearanceAt(start);
   glide=quiet.value||comparison.value?null:{start,from:old.previewSpread??Number(old.layout==='fan'),arc:old.arc};
   draft.value.layout=value;
@@ -204,18 +218,19 @@ function leavePreview(){
   area.value='cabinet';playing.value=false;still.value=true;comparison.value=false;
 }
 function goBack(e){
+  if(editing.value&&fields.cancel()){e.preventDefault();e.stopPropagation();return;}
   if(details.value&&!e.defaultPrevented){e.preventDefault();e.stopPropagation();details.value=false;return;}
   if(e.defaultPrevented||offer.value||cabinet.value||r.run||r.result||r.settingsPage||r.publishForm||e.target.matches('input,select,textarea'))return;
   e.stopPropagation();e.preventDefault();leavePreview();
 }
 function changeFormat(id){
-  if(imported.value||id===draft.value.layout)return;
+  if(readOnly.value||sharedLocked('layout')||id===draft.value.layout)return;
   checkpoint();
   setLayout(id);
   r.playCue?.('select');
 }
 function quickOption(id,value){
-  if(imported.value)return;
+  if(readOnly.value||sharedLocked(id))return;
   if(id==='glow'||id==='back'){
     const back=draft.value.layers.find(v=>v.key==='back');
     if(!Number.isFinite(value)||(id==='back'&&back.locked))return;
@@ -246,15 +261,25 @@ function setScenery({blob}){
   saved.value='';
 }
 function mirror(){
+  if(readOnly.value||sharedLocked('color'))return;
+  const before=snapshot();
   draft.value.keys=draft.value.keys.slice().reverse().map(k=>({...k,curve:-k.curve}));
+  if(JSON.stringify(snapshot())!==JSON.stringify(before))checkpoint(before);
   key.value=5-key.value;
 }
-const canvas=useThemeCanvas({display,draft,layer,key,active,playing,editing,comparison,imported,
-  snapshot,setKeys,checkpoint,repaint,saveLater});
+const canvas=useThemeCanvas({display,draft,layer,key,active,playing,editing,comparison,imported:readOnly,
+  snapshot,setKeys,checkpoint,repaint,saveLater,curveLocked});
 const snap=canvas.mode;
 const layerRows=computed(()=>[draft.value.layers.find(v=>v.key==='back'),...draft.value.layers.filter(v=>v.key!=='back')]);
-const canMove=(from,to)=>!imported.value&&moveLayer(layerRows.value,from,to)!==layerRows.value;
+const canMove=(from,to)=>!readOnly.value&&!canvas.busy.value&&moveLayer(layerRows.value,from,to)!==layerRows.value;
+function toggleLayer(id,field){
+  if(readOnly.value||canvas.busy.value||sorter.active)return;
+  const item=draft.value.layers.find(v=>v.key===id);
+  if(!item||field==='visible'&&item.locked)return;
+  checkpoint();item[field]=!item[field];
+}
 function selectLayer(id){
+  if(canvas.busy.value)return;
   // Show a fresh hit when selecting a transient effect on a quiet frame.
   if(id==='grade'||id==='ring')jump(210);
   canvas.focus(id,key.value);
@@ -267,25 +292,27 @@ function orderLayers(from,to){
 }
 const sorter=useThemeSorter({container:panel,allowed:canMove,commit:orderLayers});
 function hotkey(e){
-  if(!editing.value||!e.ctrlKey&&!e.metaKey||e.target.closest('input,textarea,select,[contenteditable=true]'))return;
+  if(!editing.value||!e.ctrlKey&&!e.metaKey||e.target.closest('input:not([type=range]):not([type=checkbox]),textarea,[contenteditable=true]'))return;
   const k=e.key.toLowerCase();
   if(k!=='z'&&k!=='y')return;
   e.preventDefault();e.stopPropagation();
   if(!e.repeat)travel(k==='z'&&!e.shiftKey);
 }
 function resetDesign(){
-  if(imported.value||draft.value.layers.some(v=>v.locked))return;
-  checkpoint();
+  if(readOnly.value||draft.value.layers.some(v=>v.locked))return;
   const {id,author,name,version,license,parent}=draft.value;
-  draft.value={...preset(draft.value.source),id,author,name,version,license,parent};
+  const next={...preset(draft.value.source),id,author,name,version,license,parent};
+  if(JSON.stringify(snapshot())===JSON.stringify(cleanTheme(next)))return;
+  checkpoint();
+  draft.value=next;
   comparison.value=false;
 }
 function resizeLayer(scale){
-  const initial=snapshot().layers.find(v=>v.key===active.value);
+  const initial=(fields.initial||snapshot()).layers.find(v=>v.key===active.value);
   applyScale(layer.value,initial,scale/initial.scale);
 }
 function discardDesign(){
-  canvas.cancel();sorter.cancel();clearTimeout(storageTimer);
+  canvas.cancel();sorter.cancel();fields.cancel();clearTimeout(storageTimer);
   draft.value=cleanTheme(base.value);comparison.value=false;
   undo.value=[];redo.value=[];dirty.value=false;saved.value='';
 }
@@ -295,7 +322,7 @@ const handleHint=computed(()=>{
   if(layer.value.locked)return t('锁定');
   if(!layer.value.visible)return t('已隐藏');
   if(movable(active.value))return t('拖动位置');
-  if(['tracks','tails','heads'].includes(active.value))return t('横拖调节轨迹');
+  if(['tracks','tails','heads'].includes(active.value))return curveLocked.value?t('请先解锁图层'):t('横拖调节轨迹');
   return t('判定位置固定');
 });
 const readout=computed(()=>{
@@ -306,7 +333,7 @@ const readout=computed(()=>{
 });
 watch([area,pane,()=>r.active,()=>r.run],()=>{canvas.cancel();sorter.cancel();});
 function toggleFrame(){
-  if(!frame.value&&layer.value.frames.length>=24)return;
+  if(locked.value||!layer.value.visible||!frame.value&&layer.value.frames.length>=24)return;
   checkpoint();playing.value=false;
   if(frame.value)layer.value.frames=layer.value.frames.filter(x=>x.at!==phase.value);
   else {
@@ -481,7 +508,7 @@ watch([area,details,still,local,comparison,playing,quiet,key,active,snap,()=>r.a
 watch(phase,()=>{if(!playing.value)repaint();},{flush:'post'});
 function writeDraft(){
   clearTimeout(storageTimer);
-  if(!dirty.value||!owned.value||canvas.busy.value)return;
+  if(!dirty.value||!owned.value||canvas.busy.value||fields.initial)return;
   const current=snapshot();
   save('profile','stageDraft',current).then(()=>{backup.value=current;}).catch(e=>{issue.value=e.message;});
 }
@@ -505,11 +532,12 @@ onMounted(async()=>{
     openDesk();
   }
 });
-onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);observer?.disconnect();cancelAnimationFrame(handle);writeDraft();});
+onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);observer?.disconnect();cancelAnimationFrame(handle);fields.finish();writeDraft();});
 </script>
 
 <template>
-  <section class="rh-flow rt-desk" :class="['rt-'+area,{'rt-details':details,'rt-quiet':quiet}]" @keydown.esc="goBack" @keydown="hotkey">
+  <section class="rh-flow rt-desk" :class="['rt-'+area,{'rt-details':details,'rt-quiet':quiet}]" @keydown.esc="goBack" @keydown="hotkey"
+           @input.capture="beginField" @change.capture="beginField" @change="commitField" @focusout="commitField">
     <RecitalExchange v-if="offer" :wallet="r.wallet" :offer="offer" :busy="busy" :issue="issue" @dismiss="offer=null" @redeem="redeem"/>
     <header v-if="cabinet" class="rt-collection">
       <h3><Icon name="music" :size="20"/>{{t('千音藏品')}}</h3>
@@ -538,24 +566,24 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
     <div v-show="editing" class="rh-row rt-bar">
       <button class="rh-btn soft" data-theme-back @click="leavePreview"><Icon name="back" :size="15"/>{{t('预览')}}</button>
       <button class="rh-btn icon" @click="copy(true)" :aria-label="t('新建主题')"><Icon name="plus" :size="15"/></button>
-      <button class="rh-btn" :disabled="noCopy" @click="protect(t('复制并编辑'),()=>copy())">{{t('复制并编辑')}}</button>
+      <button class="rh-btn" :disabled="noCopy||comparison||busy" @click="protect(t('复制并编辑'),()=>copy())">{{t('复制并编辑')}}</button>
       <select v-model="mine" :aria-label="t('个人预设')" @change="setTheme(r.themes.find(x=>x.id+'/'+x.version===mine))">
         <option value="" disabled>{{t('个人预设')}}</option>
         <option v-for="v in r.themes" :key="v.id+'/'+v.version" :value="v.id+'/'+v.version">{{v.name}} · {{v.version}}</option>
       </select>
       <button class="rh-btn text" v-if="backup" @click="setTheme(backup)">{{t('恢复草稿')}}</button>
-      <button class="rh-btn icon text rh-push" :disabled="!undo.length" :aria-label="t('撤销')" @click="travel(true)"><Icon name="undo"/></button>
-      <button class="rh-btn icon text" :disabled="!redo.length" :aria-label="t('重做')" @click="travel(false)"><Icon name="redo"/></button>
+      <button class="rh-btn icon text rh-push" :disabled="!undo.length||busy" :aria-label="t('撤销')" @click="travel(true)"><Icon name="undo"/></button>
+      <button class="rh-btn icon text" :disabled="!redo.length||busy" :aria-label="t('重做')" @click="travel(false)"><Icon name="redo"/></button>
       <button v-if="dirty" class="rh-btn text" data-theme-discard @click="discardDesign">{{t('取消编辑')}}</button>
     <div class="rh-row rt-actions">
       <span role="alert" v-if="issue">{{issue}}</span><span role="status" v-if="saved">{{saved}}</span>
-      <button class="rh-btn" @click="protect(t('保存预设'),()=>persist(incoming))" :disabled="busy||imported&&!incoming">{{t('保存预设')}}</button>
+      <button class="rh-btn" @click="protect(t('保存预设'),()=>persist(incoming))" :disabled="comparison||busy||imported&&!incoming">{{t('保存预设')}}</button>
       <select v-model="scope" :aria-label="t('应用范围')"><option value="song" :disabled="!r.music">{{t('本曲')}}</option><option value="global">{{t('全局')}}</option><option value="once" :disabled="!r.music">{{t('仅本局')}}</option></select>
       <button class="rh-btn text" :disabled="busy" @click="run(reset)">{{t('清除该设置')}}</button>
-      <button class="rh-btn primary" :disabled="busy" @click="protect(t('应用外观'),apply)">
+      <button class="rh-btn primary" :disabled="comparison||busy" @click="protect(t('应用外观'),apply)">
         <template v-if="!owned"><RecitalCoin class="rt-coin"/>{{THEME_PRICE}}</template>{{t('应用外观')}}
       </button>
-      <button class="rh-btn" :disabled="busy||!r.chart" data-theme-trial @click="tryTheme">{{t('试玩')}}</button>
+      <button class="rh-btn" :disabled="comparison||busy||!r.chart" data-theme-trial @click="tryTheme">{{t('试玩')}}</button>
     </div>
     </div>
     <small v-if="editing&&milestone" class="rt-notice" role="status">{{milestone}}</small>
@@ -609,10 +637,10 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
           <button class="rh-btn text" :aria-pressed="comparison" @click="comparison=!comparison">{{t('原版对照')}}</button>
         </div>
         <div class="rh-row" v-if="editing&&pane==='layers'">
-          <button class="rh-btn" :disabled="locked" @click="toggleFrame">{{frame?t('删除关键帧'):t('添加关键帧')}}</button>
+          <button class="rh-btn" :disabled="locked||!layer.visible||(!frame&&layer.frames.length>=24)" @click="toggleFrame">{{frame?t('删除关键帧'):t('添加关键帧')}}</button>
           <button class="rh-btn text" v-for="f in layer.frames" :key="f.at" :aria-pressed="f===frame" @click="jump(f.at)">{{f.at}}</button>
         </div>
-        <div class="rh-row" v-if="editing&&pane==='layers'&&!playing&&frame&&!locked" @pointerdown.capture="checkpoint">
+        <div class="rh-row" v-if="editing&&pane==='layers'&&!playing&&frame&&layer.visible&&!locked" data-theme-field>
           <input type="color" v-model="frame.color" :aria-label="t('颜色')">
           <label>{{t('缩放')}} <input type="range" min=".55" max="1.45" step=".01" v-model.number="frame.scale"></label>
           <label>{{t('透明度')}} <input type="range" min=".25" max="1" step=".01" v-model.number="frame.opacity"></label>
@@ -626,33 +654,33 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
         </div>
         <div class="rt-content" ref="panel">
       <div v-show="pane==='score'" class="rt-sliders">
-        <fieldset class="rt-design" :disabled="imported" @pointerdown.capture="checkpoint" @keydown.capture="!$event.repeat&&checkpoint()">
-          <label>{{t('轨道布局')}}<select :value="draft.layout" @change="setLayout($event.target.value)">
+        <fieldset class="rt-design" :disabled="readOnly" data-theme-field>
+          <label>{{t('轨道布局')}}<select :disabled="sharedLocked('layout')" :title="sharedLocked('layout')?t('请先解锁图层'):undefined" :value="draft.layout" @change="setLayout($event.target.value)">
             <option v-for="id in LAYOUTS" :key="id" :value="id">{{designs[id]}}</option></select></label>
-          <label>{{t('长按条')}}<select v-model="draft.tail"><option v-for="id in TAILS" :key="id" :value="id">{{designs[id]}}</option></select></label>
-          <label>{{t('命中光环')}}<select v-model="draft.burst"><option v-for="id in BURSTS" :key="id" :value="id">{{designs[id]}}</option></select></label>
-          <label class="rh-check"><input type="checkbox" v-model="draft.hints">{{t('音符显示键名')}}</label>
+          <label>{{t('长按条')}}<select :disabled="sharedLocked('tail')" :title="sharedLocked('tail')?t('请先解锁图层'):undefined" v-model="draft.tail"><option v-for="id in TAILS" :key="id" :value="id">{{designs[id]}}</option></select></label>
+          <label>{{t('命中光环')}}<select :disabled="sharedLocked('burst')" :title="sharedLocked('burst')?t('请先解锁图层'):undefined" v-model="draft.burst"><option v-for="id in BURSTS" :key="id" :value="id">{{designs[id]}}</option></select></label>
+          <label class="rh-check"><input :disabled="sharedLocked('hints')" :title="sharedLocked('hints')?t('请先解锁图层'):undefined" type="checkbox" v-model="draft.hints">{{t('音符显示键名')}}</label>
         </fieldset>
         <div class="rt-lane-title"><b>{{t('按键')}}</b><small>{{labels[active]}}{{locked?' · '+t('锁定'):''}}</small></div>
         <div class="rh-row rt-keys"><button v-for="(k,i) in draft.keys" :key="i" class="rh-btn icon" :aria-pressed="key===i" @click="key=i"><i :style="{'--tone':k.color}">{{keyLabels[i]}}</i></button></div>
-        <fieldset :disabled="locked" @pointerdown.capture="checkpoint" @keydown.capture="!$event.repeat&&checkpoint()">
+        <fieldset :disabled="locked" data-theme-field>
           <div class="rh-row">
             <select v-model="link" :aria-label="t('联动')"><option value="one">{{t('单键')}}</option><option value="hand">{{t('同手')}}</option><option value="all">{{t('六键联动')}}</option></select>
-            <input type="color" :value="draft.keys[key].color" @input="setKeys('color',$event.target.value)" :aria-label="t('颜色')">
-            <label v-if="draft.holdColor">{{t('长按颜色')}} <input type="color" v-model="draft.holdColor" :aria-label="t('长按颜色')"></label>
-            <button class="rh-btn text" @click="mirror">{{t('镜像')}}</button>
+            <input :disabled="sharedLocked('color')" :title="sharedLocked('color')?t('请先解锁图层'):undefined" type="color" :value="draft.keys[key].color" @input="setKeys('color',$event.target.value)" :aria-label="t('颜色')">
+            <label v-if="draft.holdColor">{{t('长按颜色')}} <input :disabled="sharedLocked('holdColor')" :title="sharedLocked('holdColor')?t('请先解锁图层'):undefined" type="color" v-model="draft.holdColor" :aria-label="t('长按颜色')"></label>
+            <button :disabled="sharedLocked('color')" :title="sharedLocked('color')?t('请先解锁图层'):undefined" class="rh-btn text" @click="mirror">{{t('镜像')}}</button>
           </div>
-          <label>{{t('音符形状')}}<select :value="draft.keys[key].shape" @change="setKeys('shape',$event.target.value)" :aria-label="t('音符形状')"><option v-for="shape in SHAPES" :key="shape" :value="shape">{{shapes[shape]}}</option></select></label>
-          <label>{{t('轨迹')}} <input type="range" min="-.32" max=".32" step=".01" :value="draft.keys[key].curve" @input="setKeys('curve',+$event.target.value)"></label>
-          <label>{{t('弧度')}} <input type="range" v-model.number="draft.arc" @input="draft.layout==='line'&&(draft.layout='arc')" min="0" max="5" step=".25"></label>
+          <label>{{t('音符形状')}}<select :disabled="sharedLocked('shape')" :title="sharedLocked('shape')?t('请先解锁图层'):undefined" :value="draft.keys[key].shape" @change="setKeys('shape',$event.target.value)" :aria-label="t('音符形状')"><option v-for="shape in SHAPES" :key="shape" :value="shape">{{shapes[shape]}}</option></select></label>
+          <label>{{t('轨迹')}} <input :disabled="sharedLocked('curve')" :title="sharedLocked('curve')?t('请先解锁图层'):undefined" type="range" min="-.32" max=".32" step=".01" :value="draft.keys[key].curve" @input="setKeys('curve',+$event.target.value)"></label>
+          <label>{{t('弧度')}} <input :disabled="sharedLocked('layout')" :title="sharedLocked('layout')?t('请先解锁图层'):undefined" type="range" v-model.number="draft.arc" @input="draft.layout==='line'&&(draft.layout='arc')" min="0" max="5" step=".25"></label>
           <label>{{t('图层不透明度')}} <input type="range" v-model.number="layer.opacity" min=".12" max="1" step=".01"></label>
           <label>{{t('图层缩放')}} <input type="range" :value="layer.scale" min=".55" max="1.45" step=".01" @input="resizeLayer(+$event.target.value)"></label>
-          <label>{{t('音符大小')}} <input type="range" v-model.number="draft.size" min=".65" max="1.35" step=".05"></label>
-          <label>{{t('长按宽度')}} <input type="range" v-model.number="draft.hold" min=".1" max=".95" step=".05"></label>
-          <label>{{t('光效')}} <input type="range" v-model.number="draft.glow" min="0" max="1" step=".05"></label>
-          <label>{{t('粒子')}} <input type="range" v-model.number="draft.particles" min="0" max="8"></label>
-          <label>{{t('光环时长')}} <input type="range" v-model.number="draft.decay" min="100" max="850" step="10"></label>
-          <div class="rh-row"><label v-for="(v,k) in {base:t('底色'),fade:t('渐变'),ink:t('文字')}" :key="k">{{v}}<input type="color" v-model="draft[k]"></label></div>
+          <label>{{t('音符大小')}} <input :disabled="sharedLocked('size')" :title="sharedLocked('size')?t('请先解锁图层'):undefined" type="range" v-model.number="draft.size" min=".65" max="1.35" step=".05"></label>
+          <label>{{t('长按宽度')}} <input :disabled="sharedLocked('hold')" :title="sharedLocked('hold')?t('请先解锁图层'):undefined" type="range" v-model.number="draft.hold" min=".1" max=".95" step=".05"></label>
+          <label>{{t('光效')}} <input :disabled="sharedLocked('glow')" :title="sharedLocked('glow')?t('请先解锁图层'):undefined" type="range" v-model.number="draft.glow" min="0" max="1" step=".05"></label>
+          <label>{{t('粒子')}} <input :disabled="sharedLocked('particles')" :title="sharedLocked('particles')?t('请先解锁图层'):undefined" type="range" v-model.number="draft.particles" min="0" max="8"></label>
+          <label>{{t('光环时长')}} <input :disabled="sharedLocked('decay')" :title="sharedLocked('decay')?t('请先解锁图层'):undefined" type="range" v-model.number="draft.decay" min="100" max="850" step="10"></label>
+          <div class="rh-row"><label v-for="(v,k) in {base:t('底色'),fade:t('渐变'),ink:t('文字')}" :key="k">{{v}}<input :disabled="sharedLocked('color')" :title="sharedLocked('color')?t('请先解锁图层'):undefined" type="color" v-model="draft[k]"></label></div>
         </fieldset>
       </div>
       <div v-show="pane==='layers'" class="rt-layers">
@@ -667,26 +695,26 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
         </div>
         <div v-for="(v,i) in layerRows" :key="v.key" class="rh-row rt-layer" :data-sort-id="v.key"
           :class="{'rt-focused':active===v.key,'rt-hidden':!v.visible}">
-          <button class="rh-btn text icon rt-grip" :disabled="v.key==='back'||v.locked||imported"
-            :title="v.key==='back'?t('固定在底层'):v.locked?t('锁定'):t('拖动或用方向键排序')"
+          <button class="rh-btn text icon rt-grip" :disabled="v.key==='back'||v.locked||readOnly"
+            :title="v.key==='back'?t('固定在底层'):v.locked?t('锁定'):readOnly?handleHint:t('拖动或用方向键排序')"
             :aria-label="labels[v.key]+' · '+t('拖动或用方向键排序')" @pointerdown="sorter.down"
             @keydown.up.prevent="orderLayers(v.key,layerRows[i-1]?.key)" @keydown.down.prevent="orderLayers(v.key,layerRows[i+1]?.key)">
             <Icon :name="v.key==='back'?'lock':'drag'" :size="16"/>
           </button>
           <button class="rh-btn text rt-layer-name" :aria-pressed="active===v.key" @click="selectLayer(v.key)">{{labels[v.key]}}</button>
-          <button class="rh-btn text icon" :aria-label="t('可见')+' · '+labels[v.key]" :aria-pressed="v.visible" :disabled="v.locked||imported" @click="checkpoint();v.visible=!v.visible"><Icon :name="v.visible?'eye':'eye-off'" :size="14"/></button>
-          <button class="rh-btn text icon" :aria-label="t('锁定')+' · '+labels[v.key]" :aria-pressed="v.locked" :disabled="imported" @click="checkpoint();v.locked=!v.locked"><Icon :name="v.locked?'lock':'unlock'" :size="14"/></button>
+          <button class="rh-btn text icon" :aria-label="t('可见')+' · '+labels[v.key]" :aria-pressed="v.visible" :disabled="v.locked||readOnly" @click="toggleLayer(v.key,'visible')"><Icon :name="v.visible?'eye':'eye-off'" :size="14"/></button>
+          <button class="rh-btn text icon" :aria-label="t('锁定')+' · '+labels[v.key]" :aria-pressed="v.locked" :disabled="readOnly" @click="toggleLayer(v.key,'locked')"><Icon :name="v.locked?'lock':'unlock'" :size="14"/></button>
           <button class="rh-btn text icon" :disabled="!canMove(v.key,layerRows[i-1]?.key)" @click="orderLayers(v.key,layerRows[i-1]?.key)" :aria-label="t('上移')+' · '+labels[v.key]">↑</button>
           <button class="rh-btn text icon" :disabled="!canMove(v.key,layerRows[i+1]?.key)" @click="orderLayers(v.key,layerRows[i+1]?.key)" :aria-label="t('下移')+' · '+labels[v.key]">↓</button>
         </div>
-        <fieldset :disabled="locked||!layer.visible||comparison" @pointerdown.capture="checkpoint" @keydown.capture="!$event.repeat&&checkpoint()">
+        <fieldset :disabled="locked||!layer.visible||comparison" data-theme-field>
           <label>{{t('图层缩放')}}<input type="range" :value="layer.scale" min=".55" max="1.45" step=".01"
             @input="resizeLayer(+$event.target.value)"><output>{{Math.round(layer.scale*100)}}%</output></label>
           <label v-if="rotatable(active)">{{t('旋转')}}<input type="range" min="-180" max="179" step="1" :value="layer.angle||0"
             @input="layer.angle=+$event.target.value"><output>{{layer.angle||0}}°</output></label>
         </fieldset>
-        <label>{{t('主题名称')}}<input :disabled="imported" v-model="draft.name" maxlength="64" @focus="checkpoint"></label>
-        <button class="rh-btn text" :disabled="imported||draft.layers.some(v=>v.locked)" :title="draft.layers.some(v=>v.locked)?t('请先解锁图层'):undefined"
+        <label>{{t('主题名称')}}<input :disabled="readOnly" v-model="draft.name" maxlength="64" data-theme-field></label>
+        <button class="rh-btn text" :disabled="readOnly||draft.layers.some(v=>v.locked)" :title="draft.layers.some(v=>v.locked)?t('请先解锁图层'):undefined"
           @click="resetDesign">{{t('恢复默认')}}</button>
       </div>
           <div v-show="pane==='scene'" class="rt-scene">
@@ -715,8 +743,8 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
       <div class="rh-row">
         <button class="rh-btn" @click="themeInput.click()"><Icon name="import" :size="15"/>{{t('导入主题')}}</button>
         <input ref="themeInput" hidden type="file" :aria-label="t('导入主题')" accept=".futheme,.json" @change="importFile">
-        <input type="text" maxlength="64" :aria-label="t('作者')" :placeholder="t('作者')" :disabled="imported" v-model="draft.author" @focus="checkpoint">
-        <select :disabled="imported" v-model="draft.license" @focus="checkpoint" :aria-label="t('许可')">
+        <input type="text" maxlength="64" :aria-label="t('作者')" :placeholder="t('作者')" :disabled="readOnly" v-model="draft.author" data-theme-field>
+        <select :disabled="readOnly" v-model="draft.license" data-theme-field :aria-label="t('许可')">
           <option value="personal">{{t('仅个人使用')}}</option><option>CC0</option><option>CC BY 4.0</option><option>CC BY-ND 4.0</option>
         </select>
         <button class="rh-btn" @click="requestShare">{{t('导出主题')}}</button>

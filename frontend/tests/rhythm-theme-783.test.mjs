@@ -2,10 +2,76 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {preset, THEMES, themePackage, importTheme} from '../src/core/rhythm/theme.js';
 import {layout} from '../src/core/rhythm/recital-paint.js';
+import {fieldLocked,themeFields} from '../src/core/rhythm/theme-fields.js';
+import {readFileSync} from 'node:fs';
+import {parse,compileScript} from 'vue/compiler-sfc';
 import {
   moveLayer, galleryOrder, moveCover, applyLayerPose, applyScale, mutatePose, poseFields,
   localPoint, selectionHandles, pickMark,
 } from '../src/core/rhythm/theme-transform.js';
+
+test('locked geometry also blocks shared changes through another layer without locking independent settings',()=>{
+  const theme=preset(),layer=name=>theme.layers.find(v=>v.key===name);
+  layer('tracks').locked=true;
+  for(const id of ['curve','layout','color','guides','centerGuide'])assert.equal(fieldLocked(theme,id),true,id);
+  for(const id of ['shape','particles','back','tail'])assert.equal(fieldLocked(theme,id),false,id);
+  layer('tracks').locked=false;
+  layer('ring').locked=true;
+  assert.equal(fieldLocked(theme,'curve'),false);
+  assert.equal(fieldLocked(theme,'particles'),true);
+  assert.equal(fieldLocked(theme,'glow'),true);
+  assert.equal(fieldLocked(theme,'burst'),true);
+});
+
+test('native control edits make no history on Tab, preserve original keyframe after saturation and cancel cleanly',()=>{
+  let theme=preset();
+  const snapshot=()=>structuredClone(theme),history=[];
+  const fields=themeFields(snapshot,v=>history.push(v),v=>theme=v);
+  const target={},other={};
+  const layer=()=>theme.layers[3];
+  layer().frames=[{scale:1.25}];
+  const first=snapshot();
+  assert.equal(fields.finish(target),false);
+  fields.begin(target);
+  applyScale(layer(),fields.initial.layers[3],1.45);
+  assert.equal(layer().frames[0].scale,1.45);
+  fields.begin(target);
+  applyScale(layer(),fields.initial.layers[3],1);
+  assert.equal(fields.finish(target),false);
+  assert.deepEqual(theme,first);
+  assert.equal(history.length,0);
+  fields.begin(target);
+  layer().scale=1.11;
+  fields.begin(target);
+  layer().scale=1.17;
+  assert.equal(fields.finish(other),false);
+  assert.equal(fields.finish(target),true);
+  assert.deepEqual(history,[first]);
+  fields.begin(other);
+  layer().scale=.7;
+  assert.equal(fields.cancel(),true);
+  assert.equal(layer().scale,1.17);
+  assert.equal(history.length,1);
+  assert.equal(fields.initial,undefined);
+});
+
+test('theme and gallery components compile with input-based history, comparison guards and keyboard sorting',()=>{
+  for(const name of ['RhythmThemes','StageControls','RecitalGallery']){
+    const filename=name+'.vue';
+    const source=readFileSync(new URL('../src/components/rhythm/'+filename,import.meta.url),'utf8');
+    const {descriptor,errors}=parse(source,{filename});
+    assert.deepEqual(errors,[]);
+    compileScript(descriptor,{id:name,inlineTemplate:true});
+    if(name==='RhythmThemes'){
+      assert.doesNotMatch(source,/(@focus|@pointerdown.capture)="checkpoint"/);
+      assert.match(source,/@input.capture="beginField"/);
+      assert.match(source,/comparison\.value\|\|busy\.value/);
+      assert.match(source,/curveLocked/);
+    }
+    if(name==='RecitalGallery')assert.match(source,/@keydown="historyKey"/);
+    if(name==='StageControls')assert.match(source,/fieldLocked\(theme,'layout'\)/);
+  }
+});
 
 test('untouched themes serialize without new keys, transformed package round-trips and rejects invalid poses', async()=>{
   for(const theme of THEMES){

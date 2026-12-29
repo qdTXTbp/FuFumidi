@@ -9,11 +9,11 @@ const distance=(p,b)=>Math.max(1,Math.hypot(p.x-b.x,p.y-b.y));
 const degreesPerRad=180/Math.PI;
 
 export function useThemeCanvas({display,draft,layer,active,key,playing,editing,comparison,imported,
-  snapshot,setKeys,checkpoint,repaint,saveLater}){
+  snapshot,setKeys,checkpoint,repaint,saveLater,curveLocked}){
   const mode=ref('free'),busy=ref(false);
   const editable=computed(()=>editing.value&&!comparison.value&&!imported.value);
+  let regions=[],selected=null,w=0,h=0,wanted=null,lastWheel=null;
   const blocked=()=>!editable.value||layer.value.locked||!layer.value.visible;
-  let regions=[],selected=null,w=0,h=0,wanted=null,wheelAt=0;
   function point(e){
     return localPoint(e.clientX??e.x,e.clientY??e.y,display.value.getBoundingClientRect(),w,h);
   }
@@ -26,13 +26,14 @@ export function useThemeCanvas({display,draft,layer,active,key,playing,editing,c
     playing.value=false;
     active.value=keyName;
     if(Number.isInteger(lane))key.value=lane;
-    wanted=box;wheelAt=0;
+    wanted=box; lastWheel=null;
     repaint();
   }
   function cursor(e){
     if(!editing.value)return;
     const hit=locate(e);
-    const disabled=!editable.value||draft.value.layers.find(v=>v.key===hit?.box.key)?.locked;
+    const disabled=!editable.value||draft.value.layers.find(v=>v.key===hit?.box.key)?.locked||
+      (hit?.operation==='curve'&&curveLocked.value);
     display.value.style.cursor=!hit?'default':disabled?'not-allowed':
       hit.operation==='scale'?'nwse-resize':hit.operation==='curve'?'ew-resize':
       hit.operation==='select'?'pointer':drag.active?'grabbing':'grab';
@@ -50,6 +51,7 @@ export function useThemeCanvas({display,draft,layer,active,key,playing,editing,c
     repaint();saveLater();
   }
   function change(e,s){
+    if (blocked() || active.value!==s.payload.box.key) return drag.cancel('changed');
     const {box,op,initial,first,secondary}=s.payload;
     const fine=e.shiftKey||mode.value==='fine' ? .17 : 1;
     const snap=mode.value==='grid'&&!e.altKey;
@@ -62,7 +64,7 @@ export function useThemeCanvas({display,draft,layer,active,key,playing,editing,c
       mutatePose(item,origin,'scale',ratio,0,snap);
       if(rotatable(item.key))mutatePose(item,origin,'rotate',degrees((radians(p,b)-radians(first,a))*degreesPerRad),0,snap);
       if(movable(item.key))mutatePose(item,origin,'move',(dx+b.x-a.x)/(2*w),(dy+b.y-a.y)/(2*h),snap);
-    }else if(op==='curve'){
+    }else if(op==='curve'&&!curveLocked.value){
       const n=initial.keys[key.value].curve+dx/box.curve;
       const grid=snap?20:1000;
       setKeys('curve',clamp(Math.round(n*grid)/grid,-.32,.32));
@@ -83,7 +85,7 @@ export function useThemeCanvas({display,draft,layer,active,key,playing,editing,c
       if(!hit)return false;
       const {box,operation}=hit;
       focus(box.key,box.lane,box);
-      if(blocked())return false;
+      if(blocked()||operation==='curve'&&curveLocked.value)return false;
       display.value.focus({preventScroll:true});
       busy.value=true;
       const before=snapshot(),first=point(e);
@@ -101,7 +103,8 @@ export function useThemeCanvas({display,draft,layer,active,key,playing,editing,c
     const first=point(e);
     s.payload.secondary={id:e.pointerId,first,now:first};
     s.payload.first=point(s);s.payload.initial=snapshot();
-    s.root.setPointerCapture(e.pointerId);
+    try {s.root.setPointerCapture(e.pointerId);}
+    catch {drag.cancel('capture');}
   }
   function move(e){
     const s=drag.state;
@@ -112,36 +115,49 @@ export function useThemeCanvas({display,draft,layer,active,key,playing,editing,c
     }else if(s.id===e.pointerId&&s.moved)cursor(e);
   }
   function endTouch(e){
-    if(drag.state?.payload.secondary?.id===e.pointerId)drag.cancel(e.type==='pointerup'?'pinch-complete':'cancel');
+    const s=drag.state;
+    if(s?.payload.secondary?.id!==e.pointerId)return;
+    if(e.type==='pointerup'){
+      s.payload.secondary.now=point(e);
+      change(e,s);
+    }
+    drag.cancel(e.type==='pointerup'?'pinch-complete':'cancel');
   }
   function reset(){
     if(blocked()||drag.cancel())return;
-    checkpoint();
+    const before=snapshot();
+    lastWheel=null;
     for(const field of ['angle','dx','dy'])delete layer.value[field];
     layer.value.scale=1;
     for(const f of layer.value.frames)f.scale=1;
-    if(['tracks','tails','heads'].includes(active.value))setKeys('curve',0);
+    if(!curveLocked.value&&['tracks','tails','heads'].includes(active.value))setKeys('curve',0);
+    if(JSON.stringify(snapshot())!==JSON.stringify(before))checkpoint(before);
   }
   function adjust(op,dx,dy=0,mark=true){
-    if(blocked()||drag.active)return;
+    if(blocked()||drag.active||op==='curve'&&curveLocked.value)return false;
     const prior=snapshot();
     if(op==='curve')setKeys('curve',clamp(Math.round((draft.value.keys[key.value].curve+dx)*1000)/1000,-.32,.32));
     else mutatePose(layer.value,prior.layers.find(v=>v.key===active.value),op,dx,dy);
-    if(mark&&JSON.stringify(snapshot())!==JSON.stringify(prior))checkpoint(prior);
+    if(JSON.stringify(snapshot())===JSON.stringify(prior))return false;
+    if(mark)checkpoint(prior);
+    return true;
   }
   function wheel(e){
     if(blocked()||drag.active||playing.value||!e.deltaY||document.activeElement!==display.value)return;
     if(locate(e)?.box.key!==active.value)return;
     if(e.altKey&&!rotatable(active.value))return;
     e.preventDefault();e.stopPropagation();
-    const tick=performance.now(),single=!wheelAt||tick-wheelAt>250;
+    const tick=performance.now();
     const n=-Math.sign(e.deltaY)*(e.shiftKey ? .25 : 1);
     const op=e.altKey?'rotate':'scale';
-    adjust(op,e.altKey?n*5:1+n*.05,0,single);
-    wheelAt=tick;
+    const single=!lastWheel||lastWheel.item!==layer.value||lastWheel.op!==op||
+      tick-lastWheel.tick>250||lastWheel.after!==JSON.stringify(snapshot());
+    if(adjust(op,e.altKey?n*5:1+n*.05,0,single))
+      lastWheel={tick,item:layer.value,op,after:JSON.stringify(snapshot())};
   }
   function keyboard(e){
     if(e.ctrlKey||e.metaKey||e.altKey||blocked()||drag.active)return;
+    lastWheel=null;
     const k=e.key;
     const dx=Number(k==='ArrowRight')-Number(k==='ArrowLeft');
     const dy=Number(k==='ArrowDown')-Number(k==='ArrowUp');

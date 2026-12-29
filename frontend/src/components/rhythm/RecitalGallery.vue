@@ -95,7 +95,13 @@ async function moveCoverTo(from,to){
   if(item)reveal(item);
 }
 const sorter=useThemeSorter({container:rail,allowed:()=>canSort.value,commit:moveCoverTo});
-watch([filter,query,()=>props.mode],()=>sorter.cancel());
+watch([filter,query,sort,()=>props.mode,()=>visible.value.map(v=>v.id).join('|')],()=>sorter.cancel());
+function historyKey(e) {
+  if(props.mode!=='cabinet'||!(e.ctrlKey||e.metaKey)||e.target.closest('input,select,textarea')||e.repeat)return;
+  const k=e.key.toLowerCase();
+  if(k!=='z'&&k!=='y')return;
+  e.preventDefault();e.stopPropagation();rewind(k==='z'&&!e.shiftKey?-1:1);
+}
 function moveTo(event,step,vertical=false){
   const item=event.target.closest('article');
   if(!item)return;
@@ -129,24 +135,34 @@ function reveal(tile=null,force=false){
     }else node.scrollTop=Math.max(0,top-(node.clientHeight-height)/2);
   }
 }
-function changeFilter(id){
-  filter.value=id;query.value='';
+function changeFilter(id,clear=false){
+  filter.value=id;
+  if(clear)query.value='';
   if(rail.value)rail.value.scrollTop=0;
 }
-async function favorite(id){
-  if(loading.value)return;
+async function favorite(id,event){
+  if(loading.value||sorting.value)return;
+  sorter.cancel();
+  const restore=document.activeElement===event.currentTarget;
+  const index=visible.value.findIndex(v=>v.id===id),mode=props.mode;
   const before=stars.value;
   stars.value=before.includes(id)?before.filter(v=>v!==id):[...before,id];
   loading.value=true;error.value=false;
   try{await save('profile','recitalFavorites',[...stars.value]);}
   catch{stars.value=before;error.value=true;}
   finally{loading.value=false;}
+  await nextTick();
+  if(!restore||props.mode!==mode||!rail.value||document.activeElement!==document.body)return;
+  const rows=[...rail.value.querySelectorAll('article')];
+  const target=rows.find(v=>v.dataset.sortId===id)||rows[Math.min(index,rows.length-1)];
+  if(target){target.querySelector('.rc-star')?.focus({preventScroll:true});reveal(target);}
+  else rail.value.querySelector('.rc-empty button')?.focus();
 }
 async function focus(){
   await nextTick();
   let item=rail.value?.querySelector('.is-current');
   if(!item&&props.mode==='rail'){
-    changeFilter('all');await nextTick();item=rail.value?.querySelector('.is-current');
+    changeFilter('all',true);await nextTick();item=rail.value?.querySelector('.is-current');
   }
   reveal(item,true);
   item?.querySelector('.rc-choose')?.focus({preventScroll:true});
@@ -156,6 +172,7 @@ let resize;
 onBeforeUnmount(()=>resize?.disconnect());
 onMounted(async()=>{
   resize=new ResizeObserver(()=>{
+    sorter.cancel();
     if(props.mode!=='cabinet'||!rail.value?.contains(document.activeElement))return;
     const tile=document.activeElement.closest('article');
     if(tile)reveal(tile,true);
@@ -178,7 +195,7 @@ watch(()=>props.selected?.id,()=>reveal(),{flush:'post'});
 watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
 </script>
 <template>
-  <section class="rc-gallery" :class="['rc-'+mode,{'rc-shop':!!hasTheme}]" :aria-label="t('谱面主题')">
+  <section class="rc-gallery" :class="['rc-'+mode,{'rc-shop':!!hasTheme}]" :aria-label="t('谱面主题')" @keydown="historyKey">
     <aside v-show="mode!=='rail'" class="rc-index">
       <div v-if="mode==='cabinet'&&!hasTheme" class="rc-index-name">
         <svg viewBox="0 0 40 40" role="presentation">
@@ -222,20 +239,20 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
           </span>
           <i v-else-if="active(v)||mode==='compact'&&v.id===selected?.id" class="rc-tick" :aria-label="t('已应用')"><Icon name="check" :size="16"/></i>
         </button>
-        <button v-if="mode==='cabinet'&&sort==='manual'" class="rc-grip" :disabled="loading||visible.length<2"
+        <button v-if="mode==='cabinet'&&sort==='manual'" class="rc-grip" :disabled="!canSort||visible.length<2"
           :aria-label="t('拖动或用方向键排序')+' · '+t(v.name)" :title="t('拖动或用方向键排序')" @pointerdown="canSort&&sorter.down($event)">
           <Icon name="drag" :size="17"/>
         </button>
-        <button class="rc-star" :aria-pressed="stars.includes(v.id)" :disabled="loading"
+        <button class="rc-star" :aria-pressed="stars.includes(v.id)" :disabled="loading||sorting"
                 :title="(stars.includes(v.id)?t('取消收藏'):t('收藏'))+' · '+t(v.name)"
-                :aria-label="(stars.includes(v.id)?t('取消收藏'):t('收藏'))+' · '+t(v.name)" @click="favorite(v.id)">
+                :aria-label="(stars.includes(v.id)?t('取消收藏'):t('收藏'))+' · '+t(v.name)" @click="favorite(v.id,$event)">
           <Icon :name="stars.includes(v.id)?'heart':'heart-o'" :size="16"/>
         </button>
       </article>
       <div v-if="!visible.length" class="rc-empty">
         <Icon :name="query?'search':'heart-o'" :size="23"/>
         {{query?t('没有匹配的主题'):t('点击谱面名称旁的爱心收藏主题')}}
-        <button @click="changeFilter('all')">{{t('全部')}}</button>
+        <button @click="changeFilter('all',true)">{{t('全部')}}</button>
       </div>
     </div>
     <small v-if="error" role="alert">{{t('收藏保存失败')}}</small>

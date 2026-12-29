@@ -57,9 +57,13 @@ export function useThemeSorter({container,allowed,commit}){
     },
     move:(_,s)=>preview(s),
     commit:(_,s)=>{
-      const {from,to}=s.payload;
+      const {from,to,entries,list}=s.payload;
+      const rows=list.querySelectorAll('[data-sort-id]');
+      // Discard a stale target after list replacement, filtering or reordering.
+      const current=container.value===list&&list.isConnected&&rows.length===entries.length&&
+        entries.every(({node,id},index)=>node===rows[index]&&node.dataset.sortId===id);
       cleanup(s);
-      if(to&&allowed(from,to))commit(from,to);
+      if(current&&to&&allowed(from,to))commit(from,to);
     },
     cancel:(_,s)=>cleanup(s)
   });
