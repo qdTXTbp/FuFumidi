@@ -568,7 +568,7 @@ export const useAppStore = defineStore('app', {
         gi.active = false; gi.done = true; gi.ts = Date.now();
       }
     },
-    async importFiles(items: any[], target?: string, opts?: { keepPlaying?: boolean; background?: boolean; checkedMidi?: { bytes: Uint8Array; tracks: number; duration: number } }) {
+    async importFiles(items: any[], target?: string, opts?: { keepPlaying?: boolean; background?: boolean; linkExisting?: boolean; checkedMidi?: { bytes: Uint8Array; tracks: number; duration: number } }) {
       // target: 歌单 id | 'all'（仅加入资料库/全部曲目，不归入任何歌单）
       //         | undefined（沿用当前激活歌单，否则默认歌单）
       // opts.keepPlaying: 后台导入（如转录完成）时，若正在播放则不抢切曲目
@@ -617,7 +617,7 @@ export const useAppStore = defineStore('app', {
           });
           if (existed) {
             listening?.rememberSource(existed.id,it.sourcePath);
-            if (target && target !== 'all') { imported.push(existed.id); linked++; }
+            if (opts?.linkExisting || (target && target !== 'all')) { imported.push(existed.id); linked++; }
             else { dup++; }
             continue;
           }
@@ -670,7 +670,7 @@ export const useAppStore = defineStore('app', {
         }
       }
       // Assistant rows already show save results and one batch notification.
-      if (opts?.background && opts.checkedMidi) return imported;
+      if (opts?.background && (opts.checkedMidi || opts.linkExisting)) return imported;
       if (ok > 0 || linked > 0) {
         let keptPlaying = false;
         // 文件写入期间可能已切歌或有另一批后台导入；只选择本批刚入库的曲目。

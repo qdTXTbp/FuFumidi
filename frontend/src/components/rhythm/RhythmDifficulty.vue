@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {useLevelSwipe} from './useLevelSwipe.js';
 import { t } from '../../core/i18n.js';
 import { LEVELS, clock } from '../../core/rhythm/score.js';
 import { levelOf } from '../../core/rhythm/difficulty.js';
@@ -21,6 +22,7 @@ const r=rhythm(),o=r.o;
 const panel=ref(null),preferences=ref({}),pairing=ref(false),duet=ref('');
 const claimed=computed(()=>r.rewardFor(r.music?.key));
 const rewardTip=computed(()=>t('完成率达到 50% 可领取该档及未领的低档奖励，四键与六键共享。'));
+const {drag:swipe,preview:aim}=useLevelSwipe(r);
 const current=computed(()=>levelOf(o.level));
 const band=computed(()=>bandOf(current.value));
 const ready=computed(()=>r.chart&&!r.loading&&!r.preparing&&!r.run&&!r.result);
@@ -71,6 +73,7 @@ function settings(page){
   r.stopListening();r.settingsPage=page;
 }
 function key(e){
+  if(swipe.active)return;
   if(!r.active||r.tab!=='library'||r.run||r.result||r.settingsPage||props.advanced||r.pending||pairing.value||
      e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey||e.isComposing||
      document.querySelector('dialog[open],[aria-modal=true]')||
@@ -124,8 +127,8 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',key,true));
       <button class="ld-round" :title="t('演奏指南')" :aria-label="t('演奏指南')" @click="r.showGuide()"><b>i</b></button>
       <button class="ld-round ld-back" :title="t('返回')+' · Esc'" :aria-label="t('返回')" aria-keyshortcuts="Escape" @click="emit('back')"><Icon name="undo" :size="19"/></button>
     </div>
-    <div class="ld-deck" :style="{'--active':band}" role="group" :aria-label="t('选择难度')">
-      <button v-for="(entry,index) in cards" :key="entry.title" class="ld-card" :class="{current:band===index,raw:entry.raw}"
+    <div class="ld-deck" @pointerdown="swipe.down" :style="{'--active':band}" role="group" :aria-label="t('选择难度')">
+      <button v-for="(entry,index) in cards" :key="entry.title" class="ld-card" :data-rank="entry.level" :class="{aimed:aim===+entry.level,current:band===index,raw:entry.raw}"
               :aria-pressed="index===band" :data-band="index" :style="{'--order':index}" :title="t(entry.title)+' · Lv.'+entry.min+'–'+entry.max"
               :disabled="o.rawNotes||r.loading" @click="choose(entry.level)">
         <div class="ld-paper">
@@ -156,11 +159,11 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',key,true));
         </div>
       </button>
     </div>
-    <div class="ld-levels" role="group" :aria-label="t('调整难度')">
+    <div class="ld-levels" @pointerdown="swipe.down" role="group" :aria-label="t('调整难度')">
       <button v-if="o.rawNotes" class="ld-original" @click="o.rawNotes=false">{{t('原样演奏')}} · {{t('调整难度')}}</button>
       <template v-else>
         <em v-if="o.adaptive">{{t('动态难度')}}</em>
-        <button v-for="level in LEVELS" :key="level" :data-level="level" :aria-pressed="+level===current"
+        <button v-for="level in LEVELS" :key="level" :data-level="level" :class="{aimed:aim===+level}" :aria-pressed="+level===current"
                 :aria-label="label(level)" :title="t(BANDS[bandOf(level)].title)+' · '+label(level)"
                 :disabled="r.loading" @click="choose(level)">{{level}}</button>
       </template>
@@ -515,4 +518,6 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',key,true));
 .ld-cta button.play{background:var(--hall-action);border-color:var(--accent);color:var(--on-accent);}
 .ld-cta button.play i{color:inherit;background:color-mix(in srgb,currentColor 14%,transparent);}
 .ld-page button:focus-visible{outline-color:var(--accent);}
+.ld-deck,.ld-levels{touch-action:pan-y pinch-zoom;user-select:none;}
+.ld-page button.aimed{outline:2px solid var(--accent);outline-offset:2px;}
 </style>

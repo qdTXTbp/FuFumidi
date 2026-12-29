@@ -1,6 +1,10 @@
 <script setup>
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {t} from '../../core/i18n.js';
+import {useShelfDrag} from './useShelfDrag.js';
+import {useLevelSwipe} from './useLevelSwipe.js';
+import RecordPlatter from './RecordPlatter.vue';
+import {recordWheel} from '../../core/rhythm/record-wheel.js';
 import {label} from '../../core/rhythm/labels.js';
 import {clock,LEVELS} from '../../core/rhythm/score.js';
 import {LIBRARY} from '../../core/rhythm/repertoire.js';
@@ -37,7 +41,7 @@ const picks=computed(()=>LIBRARY.map((row,i)=>({
   id:row.id,musicKey:row.key,origin:'selection',entry:row,title:row.title,artist:row.artist,album:row.album,style:[row.albumId==='album-0'?t(row.album):row.album,row.artist].filter(Boolean).join(' · ')||'MIDI',scene:printFor(row),
   count:row.count,bpm:row.bpm,length:row.length,meter:row.meter,cover:libraryCover(row.cover),i
 })));
-const records=computed(()=>playlistGroups(r.app.songs,lists.playlists,r.local));
+const records=computed(()=>playlistGroups(r.app.midiSongs,lists.playlists,r.local));
 const players=computed(()=>{
   const out=new Map(),tags=r.app.tagsMap(),copies=records.value.copies;
   for(const [id,row] of records.value.players) {
@@ -133,7 +137,32 @@ const bandRows=computed(()=>previewBands(grades.value,levelOf(o.level),o.rawNote
   r.fixed?Infinity:r.rewardFor(r.music?.key)));
 const album=computed(()=>activeGroup.value.items||[]);
 const position=computed(()=>album.value.findIndex(row=>row.id===current.value));
-const around=computed(()=>neighbours(album.value,track.value));
+const railSteps=ref(null),railRemainder=ref(0);
+const sliding=computed(()=>railSteps.value!==null);
+const railIndex=computed(()=>{
+  if(!album.value.length)return -1;
+  const base=pending.value?album.value.findIndex(x=>x.id===pending.value):position.value;
+  if(base<0)return position.value;
+  const n=album.value.length;
+  return ((base+(railSteps.value||0))%n+n)%n;
+});
+const railTrack=computed(()=>album.value[railIndex.value]||track.value);
+const around=computed(()=>neighbours(album.value,railTrack.value));
+const railEnabled=computed(()=>page.value==='album' && position.value>=0 && album.value.length>1 &&
+  r.active && r.tab==='library' && !r.run && !r.result && !difficulty.value && !props.advanced &&
+  !r.settingsPage && !r.pending && !props.importing && !fileProgress.value && editing.value===null);
+const wheel=recordWheel({
+  count:()=>album.value.length,
+  spacing:()=>host.value.clientHeight*.12,
+  enabled:()=>railEnabled.value,
+  preview:previewTrack,
+  choose:seek,
+});
+function previewTrack(steps,remainder){railSteps.value=steps;railRemainder.value=remainder;}
+function releaseRail(){wheel.cancel();}
+watch([railEnabled,playlistId,()=>album.value.length],releaseRail);
+onMounted(()=>window.addEventListener('blur',releaseRail));
+onBeforeUnmount(()=>{releaseRail();window.removeEventListener('blur',releaseRail);});
 const coatable=computed(()=>!r.fixed||r.customAuto);
 const canLaunch=computed(()=>!!r.chart&&!r.loading&&!r.preparing&&!busy.value&&!props.importing&&!pending.value);
 const currentDisplay=computed(()=>currentVisible.value?track.value:
@@ -219,7 +248,7 @@ async function select(row,listen=false,source=''){
   if(!row||props.importing||fileProgress.value)return;
   if(source&&source!=='favorites')lastGroup.value=source;
   const id=++sequence;
-  const announce=shouldListen=>shouldListen&&r.chart&&r.active&&!r.run&&r.tab==='library'&&r.audition();
+  const announce=shouldListen=>id===sequence&&shouldListen&&r.chart&&r.active&&!r.run&&r.tab==='library'&&r.audition();
   if(selected(row)){
     if(pending.value){r.cancel();pending.value='';}
     return announce(listen);
@@ -271,7 +300,7 @@ function seek(step){
   const rows=page.value==='home'?recommendations.value:page.value==='album'?album.value:[...new Map(filtered.value.flatMap(g=>g.items).map(x=>[x.id,x])).values()];
   if(!rows.length)return;
   const index=rows.findIndex(x=>x.id===(pending.value||current.value));
-  const at=index<0?(step>0?0:rows.length-1):(index+step+rows.length)%rows.length;
+  const at=index<0?(step>0?0:rows.length-1):((index+step)%rows.length+rows.length)%rows.length;
   select(rows[at]);
 }
 function searchGrid(){
@@ -332,11 +361,20 @@ function returnToSongs(){
   });
 }
 watch(()=>r.libraryReset,()=>{if(difficulty.value)returnToSongs();});
+const rack=useShelfDrag({host,shelf,groups:shelfRows,grid,page,selected,select,r,lists,marked,expanded});
+const {floating,over,side,panning,menu,panel}=rack;
+const {drag:rankDrag,arrow:rankKey,preview:rankPreview,clear:clearRank}=useLevelSwipe(r);
+watch([page,difficulty],()=>{clearRank();releaseRail();});
 function shortcut(event){
+  if(rack.drag.active||rankDrag.active)return;
+  if(sliding.value){
+    if(event.code==='Escape') {if(wheel.active)releaseRail();else return;}
+    event.preventDefault();event.stopImmediatePropagation();return;
+  }
   if(difficulty.value||!r.active||r.tab!=='library'||r.run||r.result||r.pending||r.publishForm||r.settingsPage||props.advanced||editing.value!==null||
     event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||event.isComposing||event.defaultPrevented)return;
   if(document.querySelector('dialog[open],[aria-modal=true],.ed-modal-mask')||
-    event.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
+    event.target.closest?.('input,textarea,select,[contenteditable=true],[role=slider],.lv-levels'))return;
   if(event.target!==document.body&&!host.value?.contains(event.target)&&!event.target.closest?.('.rh-toolbar'))return;
   let action;
   if(event.code==='Escape'){
@@ -385,6 +423,7 @@ function measureShelf(){
   shelfMore.value=el.scrollWidth-el.clientWidth-el.scrollLeft>3;
 }
 function turnShelf(dir){
+  rack.stop();
   const el=shelf.value;
   if(!el)return;
   const gap=parseFloat(getComputedStyle(el).columnGap)||0;
@@ -406,6 +445,7 @@ watch(shelf,(el)=>{
 watch([expanded,()=>shelfRows.value.length],()=>nextTick(measureShelf));
 onBeforeUnmount(()=>shelfObserver?.disconnect());
 function slide(e){
+  rack.stop();
   if(expanded.value||Math.abs(e.deltaY)<=Math.abs(e.deltaX)||e.ctrlKey)return;
   const el=shelf.value;
   if(!el||el.scrollWidth<=el.clientWidth)return;
@@ -415,6 +455,7 @@ function slide(e){
 function arc(n){
   // The orbit spans 80% of the screen. Move existing covers via transforms so
   // scrolling the collection doesn't resize or repaint their canvases.
+  n+=railRemainder.value;
   const y=32+n*15;
   return {'--dx':Math.pow((y-53)/18,2)*.94+'cqw','--dy':n*12+'cqh','--size':1-Math.abs(n)*.07};
 }
@@ -436,7 +477,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 <template>
   <section ref="host" class="lv-host" :style="libraryInk" :aria-label="t('选曲')" :data-screen="difficulty?'difficulty':page">
     <input type="file" ref="playlistFiles" accept=".mid,.midi,.rmi,.kar" hidden multiple @change="addFiles">
-    <div v-show="!difficulty" class="lv-floor" :class="[page,{quiet:o.reduceMotion||!!r.run||!!r.result}]" :style="{'--print':chosenColor}">
+    <div v-show="!difficulty" class="lv-floor" :class="[page,{quiet:o.reduceMotion||!!r.run||!!r.result,panning,carrying:floating,'preview-here':over==='preview'}]" :style="{'--print':chosenColor}">
       <svg class="lv-staff" viewBox="0 0 1440 204" preserveAspectRatio="none" aria-hidden="true">
         <g stroke="currentColor" fill="none">
           <path v-for="n in 5" :key="n" :opacity="n===3 ? .83 : .54" :stroke-width="n===3?1.6:.78"
@@ -576,11 +617,16 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
             </button>
           </div>
         </div>
-        <div ref="shelf" class="lv-shelf" @wheel="slide" @scroll.passive="measureShelf">
-          <button v-for="(group,pos) in shelfRows" :key="group.id" class="lv-sleeve" :style="{'--order':Math.min(pos,7)}" :data-group="group.id" :data-playlist="group.playlist" :data-no-sfx="switchingGroups.has(group.id)?'':null"
+        <div ref="shelf" class="lv-shelf" @pointerdown="rack.drag.down" @wheel="slide" @scroll.passive="measureShelf">
+          <div v-for="(group,pos) in shelfRows" :key="group.id" class="lv-cell" :data-group="group.id"
+               :class="{legal:floating&&(floating.kind==='disc'?rack.canAdd(floating.row,group):group.playlist&&group!==floating.group),
+                        targeted:over===group.id, [side]:side&&over===group.id, pulling:floating?.group===group}">
+          <button class="lv-sleeve" @contextmenu.prevent="rack.show($event,group)" @keydown.alt.left.prevent="rack.step(group,-1)"
+                  @keydown.alt.right.prevent="rack.step(group,1)" :style="{'--order':Math.min(pos,7)}" :data-group="group.id" :data-playlist="group.playlist" :data-no-sfx="switchingGroups.has(group.id)?'':null"
                   :title="group.name+' · '+(group.count??group.items.length)" @click="openAlbum(group)">
             <span class="lv-jacket">
               <span class="lv-sleeve-vinyl"></span>
+              <span v-if="group.items?.length" data-disc :title="t('拖出唱片')+' · '+rack.rowOf(group).title"></span>
               <span class="lv-sleeve-face" :class="{special:group.id==='all'||group.id==='favorites',favorite:group.id==='favorites'}">
                 <svg v-if="group.id==='all'" viewBox="0 0 30 30" aria-hidden="true">
                   <path d="M1 1H13V13H1ZM17 1H29V13H17ZM1 17H13V29H1ZM17 17H29V29H17Z" stroke="currentColor" stroke-width="2" fill="none"/>
@@ -596,16 +642,20 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
               </span>
               <b>{{group.count??group.items.length}}</b>
             </span>
-            <strong>{{group.name}}</strong>
+            <strong :data-spine="!rack.fixed(group)?'':null" :title="!rack.fixed(group)?t('拖动排序'):group.name">{{group.name}}</strong>
           </button>
+          <button v-if="group.playlist||group.items?.length" class="lv-eject" :aria-label="t('唱片操作')+' · '+group.name"
+                  :title="t('唱片操作')" @click="rack.show($event,group)"><span aria-hidden="true">•••</span></button>
+          </div>
           <button class="lv-sleeve lv-add" @click="editing=''">
             <span class="lv-jacket"><span class="lv-sleeve-face"><Icon name="plus" :size="25"/></span></span><strong>{{t('新建歌单')}}</strong>
           </button>
         </div>
       </div>
-      <main v-else class="lv-browse" :class="{empty:!hasRows}">
-        <div v-if="page==='grid'" ref="grid" class="lv-grid">
-          <article v-for="group in gridGroups" :key="group.id" class="lv-group" :data-group="group.id">
+      <main v-else class="lv-browse" :class="{empty:!hasRows,sliding,'rail-enabled':railEnabled}"
+            @pointerdown="wheel.down" @wheel="wheel.wheel">
+        <div v-if="page==='grid'" ref="grid" class="lv-grid" @pointerdown="rack.drag.down">
+          <article v-for="group in gridGroups" :key="group.id" class="lv-group" :data-group="group.id" :class="{targeted:over===group.id,legal:floating&&rack.canAdd(floating.row,group)}">
             <div class="lv-group-head">
               <button :title="group.name" :data-no-sfx="group.items?.length&&!group.items.some(selected)?'':null" @click="openAlbum(group)">
                 <strong>{{group.name}}</strong><span>{{filtersOn?group.items.length:group.total??group.items.length}}</span>
@@ -615,7 +665,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
             </div>
             <div class="lv-medallions" v-if="group.items.length">
               <button v-for="row in pageRows(group)" :key="row.id" class="lv-medallion" :title="row.title" :aria-pressed="selected(row)"
-                      :class="{chosen:selected(row)}" :data-song="row.id" data-no-sfx @click="select(row,false,group.id)" @dblclick="openAlbum(group,row)">
+                      :class="{chosen:selected(row)}" :data-song="row.id" @contextmenu.prevent="rack.show($event,group,row)" data-no-sfx @click="select(row,false,group.id)" @dblclick="openAlbum(group,row)">
                 <span class="lv-seal">
                   <LibraryCover :item="row" small/>
                   <i v-if="latest.has(row.id)"><Icon name="check" :size="12"/></i>
@@ -642,15 +692,11 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
           </div>
         </div>
         <template v-else>
-          <div class="lv-wrap-disc"><div class="lv-disc">
-            <button v-if="track" class="lv-label" :class="{spinning:r.listening}" :title="r.listening?t('停止试听'):t('试听')" :aria-label="r.listening?t('停止试听'):t('试听')" :disabled="!canLaunch" @click="r.audition()">
-              <Transition name="lv-art">
-                <span class="lv-artwork" :key="track.id"><LibraryCover :item="track"/></span>
-              </Transition>
-              <i class="lv-play-gloss" :class="{audible:r.listening}"><Icon :name="r.listening?'stop':'play'" :size="24"/></i>
-              <span class="lv-seek-ring" v-if="r.listening" :style="{'--track':(r.auditionAt/r.music.length*360)+'deg'}"></span>
-            </button>
-          </div></div>
+          <div class="lv-wrap-disc" aria-hidden="true"><div class="lv-disc"></div></div>
+          <RecordPlatter v-if="track && railTrack" :item="railTrack" :source="track.id" :length="r.music.length"
+                         :position="railIndex" :count="album.length" :quiet="o.reduceMotion" :enabled="canLaunch"
+                         :can-turn="railEnabled" @select="seek" @preview="previewTrack"/>
+          <div v-if="railEnabled" class="lv-drag-strip" aria-hidden="true"></div>
           <div class="lv-arc">
             <button v-for="link in around" :key="link.item.id" class="lv-seal lv-orbit" data-no-sfx :title="link.item.title" :aria-label="link.item.title" :style="arc(link.offset)" @click="select(link.item)">
               <LibraryCover :item="link.item" small/>
@@ -662,11 +708,14 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
               <button :disabled="album.length<2" :title="t('上一首')" :aria-label="t('上一首')" data-no-sfx @click="seek(-1)"><kbd>W</kbd></button>
               <button :disabled="album.length<2" :title="t('下一首')" :aria-label="t('下一首')" data-no-sfx @click="seek(1)"><kbd>S</kbd></button>
             </div>
-            <button class="lv-now" :title="loadedTitle" @click="openGrid(playlistId)">
-              <span class="lv-seal" :key="track.id"><LibraryCover :item="track" small/><em v-if="position>=0">{{position+1}} / {{album.length}}</em></span>
-              <span class="lv-now-copy" :key="'copy-'+track.id">
-                <strong>{{caption.title}}</strong>
-                <span>{{t('乐曲时长')}} {{clock(r.music.length)}}　 {{Math.round(r.music.bpm)}} BPM</span>
+            <button class="lv-now" :title="railEnabled ? t('上下拖动或滚轮选曲，点击打开列表') : loadedTitle"
+                    :aria-busy="!!pending" @click="openGrid(playlistId)">
+              <span class="lv-seal" :key="railTrack.id"><LibraryCover :item="railTrack" small/><em v-if="railIndex>=0">{{railIndex+1}} / {{album.length}}</em></span>
+              <span class="lv-now-copy" :key="'copy-'+railTrack.id">
+                <strong>{{sleeveCaption(railTrack).title}}</strong>
+                <span v-if="sliding">{{t('松开选曲')}} · Esc {{t('取消')}}</span>
+                <span v-else-if="pending">{{t('加载中…')}}</span>
+                <span v-else>{{t('乐曲时长')}} {{clock(r.music.length)}}　 {{Math.round(r.music.bpm)}} BPM</span>
               </span>
               <Icon name="list" :size="20"/>
             </button>
@@ -687,8 +736,8 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
               <strong>{{o.rawNotes?t('原样演奏'):t('动态难度')}}</strong>
               <button v-if="o.rawNotes" class="lv-unlock" @click="o.rawNotes=false">{{t('调整难度')}}</button>
             </div>
-            <div class="lv-levels" :aria-label="t('难度')" role="group">
-              <div v-for="row in bandRows" :key="row.index" class="lv-band" :class="{active:row.active}" :data-band="row.index" :style="{'--band':row.index}">
+            <div class="lv-levels" @pointerdown="rankDrag.down" @keydown="rankKey" :aria-label="t('难度')" role="group">
+              <div v-for="row in bandRows" :key="row.index" class="lv-band" :class="{active:row.active,aimed:rankPreview===row.level}" :data-rank="row.level" :data-band="row.index" :style="{'--band':row.index}">
                 <button class="lv-badge" :aria-label="t(row.title)+' · '+t(row.caption)"
                         :title="t(row.title)+' · '+t(row.caption)" :disabled="r.loading||o.rawNotes"
                         @click="o.level=String(row.level)">
@@ -700,7 +749,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
                 </button>
                 <div class="lv-band-choice">
                   <button v-for="level in LEVELS.slice(row.min-1,row.max)" :key="level" :aria-pressed="!o.rawNotes&&row.active&&row.level===+level"
-                          :class="{chosen:!o.rawNotes&&row.active&&row.level===+level,recorded:grades.has(level)}"
+                          :class="{aimed:rankPreview===+level,chosen:!o.rawNotes&&row.active&&row.level===+level,recorded:grades.has(level)}"
                           :data-level="level" @click="o.level=level" :disabled="r.loading||o.rawNotes"
                           :title="label(level)+(grades.has(level)?' · '+t('最佳准确率')+' '+grades.get(level).accuracy.toFixed(1)+'%':'')">
                     {{level}}
@@ -777,6 +826,33 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
           <button @click="clearFilter">{{t('清除筛选')}}</button>
         </div>
       </footer>
+      <div v-if="floating" :style="floating.style" class="lv-carried" :class="{square:floating.kind==='playlist',invalid:!floating.valid}" aria-hidden="true">
+        <LibraryCover v-if="floating.row" :item="floating.row" small/>
+        <Icon v-else name="music" :size="20"/>
+      </div>
+      <strong v-if="floating" role="status" class="lv-drop-tip" :class="{valid:floating.valid}">{{floating.hint}}</strong>
+      <dialog v-if="menu" ref="panel" class="lv-eject-menu" :aria-label="t('唱片操作')" @cancel.prevent="rack.close()" @click.self="rack.close()">
+        <div>
+          <header><strong>{{menu.row?.title||menu.group.name}}</strong>
+            <button :aria-label="t('关闭')" @click="rack.close()"><Icon name="close" :size="16"/></button>
+          </header>
+          <button v-if="menu.row" :disabled="r.loading||r.preparing" @click="rack.audition(menu.row);rack.close()">
+            <Icon name="play" :size="15"/>{{t('试听')}}
+          </button>
+          <div v-if="!rack.fixed(menu.group)" class="lv-eject-ways">
+            <button :disabled="rack.custom.value[0]?.id===menu.group.id" @click="rack.step(menu.group,-1);rack.close()">{{t('向左移动')}}</button>
+            <button :disabled="rack.custom.value.at(-1)?.id===menu.group.id" @click="rack.step(menu.group,1);rack.close()">{{t('向右移动')}}</button>
+          </div>
+          <button v-if="menu.group.playlist" @click="editing=menu.group.playlist;rack.close()">{{t('编辑歌单')}}</button>
+          <template v-if="menu.row">
+            <small>{{t('添加到歌单')}}</small>
+            <button v-for="g in shelfRows.filter(g=>g.id==='favorites'||g.playlist&&menu.row.origin==='player')" :key="g.id"
+                    :disabled="!rack.canAdd(menu.row,g)" @click="rack.add(menu.row,g);rack.close()">
+              <Icon :name="rack.canAdd(menu.row,g)?'plus':'check'" :size="15"/>{{g.name}}
+            </button>
+          </template>
+        </div>
+      </dialog>
     </div>
     <RhythmDifficulty v-if="difficulty&&track" :track="track" :grades="grades" :advanced="advanced"
       @lanes="setLanes" @back="returnToSongs" @play="emit('play')" @advanced="emit('advanced')" @devices="emit('devices')"/>
@@ -1124,35 +1200,14 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   inset:15%;border-radius:50%;background:none;border:1px solid var(--lib-cream);
   outline:1px solid var(--lib-cream);outline-offset:3cqw;opacity:.34;
 }
-.lv-disc .lv-label{
-  pointer-events:auto;isolation:isolate;overflow:hidden;position:absolute;width:min(31cqw,58cqh);aspect-ratio:1;
-  top:50%;left:50%;transform:translate(-50%,-50%);border-radius:50%;
-  outline:clamp(7px,.8cqw,25px) solid color-mix(in srgb,var(--print) 73%,var(--lib-cream));
-  box-shadow:0 0 0 2.3cqw color-mix(in srgb,var(--print) 36%,transparent),0 0 0 4cqw var(--shade);
-  border:clamp(2px,.23cqw,8px) solid var(--lib-cream);background:var(--print);
-}
-.lv-label::after{
-  content:'';position:absolute;inset:1%;pointer-events:none;border-radius:50%;border:1px solid color-mix(in srgb,var(--rh-white) 64%,transparent);
-  box-shadow:inset 0 0 2.5cqh color-mix(in srgb,var(--lib-grain) 26%,transparent);
-}
-.lv-label.spinning::after{
-  background:conic-gradient(from -40deg,transparent 0 52%,color-mix(in srgb,var(--rh-white) 72%,transparent) 66%,transparent 67% 94%,var(--lib-sand) 99%,transparent);
-  mask-image:radial-gradient(closest-side,transparent 95%,currentColor 95.5%);
-}
-.lv-label .lv-play-gloss svg{
-  width:clamp(32px,5.6cqw,86px);height:auto;aspect-ratio:1;padding:clamp(8px,1.45cqw,22px);box-sizing:border-box;
-  border-radius:50%;border:1px solid color-mix(in srgb,var(--rh-white) 58%,transparent);
-  background:color-mix(in srgb,var(--lib-grain) 65%,transparent);color:var(--rh-white);
-}
-.lv-label .lv-play-gloss{
-  opacity:0;position:absolute;inset:0;display:grid;place-content:center;
-  background:var(--shade);transition:opacity var(--dur-2);
-}
-.lv-label:hover .lv-play-gloss,.lv-label:focus-visible .lv-play-gloss,.lv-play-gloss.audible{opacity:1;}
-.lv-seek-ring{
-  position:absolute;inset:0;background:conic-gradient(var(--lib-lemon) 0 var(--track),transparent var(--track));
-  mask:radial-gradient(circle closest-side,transparent 96%,var(--lib-ink) 97%);
-}
+.lv-drag-strip{position:absolute;left:9%;top:12%;bottom:12%;width:11%;}
+.rail-enabled :is(.lv-drag-strip,.lv-orbit,.lv-now){cursor:grab;touch-action:none;user-select:none;-webkit-user-drag:none;}
+.rail-enabled :is(.lv-orbit,.lv-now) :deep(img){-webkit-user-drag:none;}
+.lv-browse.sliding,.lv-browse.sliding :is(.lv-orbit,.lv-now,.lv-drag-strip){cursor:grabbing;}
+.lv-browse.sliding .lv-now{background:var(--hall-wash);box-shadow:inset 0 0 0 2px var(--accent);}
+.lv-browse.sliding .lv-detail{opacity:.5;pointer-events:none;}
+.lv-floor.album .lv-browse.sliding :is(.lv-orbit,.lv-now .lv-seal,.lv-now-copy){animation:none;transition:none;}
+.lv-browse.sliding .lv-arc .lv-orbit{transform:translate(calc(var(--dx) - 50%),calc(var(--dy) - 50%)) scale(var(--size));}
 .lv-arc{pointer-events:none;position:absolute;inset:10% 0 10%;overflow:hidden;isolation:isolate;mask-image:linear-gradient(transparent,var(--lib-cream) 8% 89%,transparent);}
 .lv-arc::before{
   content:'';position:absolute;top:53%;left:72%;transform:translate(-50%,-50%);width:117%;height:186%;
@@ -1439,8 +1494,6 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   .lv-floor:not(.quiet) .lv-artwork::before{animation:lv-travel .74s .04s var(--flow) backwards;}
   .lv-floor:not(.quiet) .lv-artwork.lv-art-leave-active{animation:lv-crossfade .16s ease-out both;}
   .lv-floor:not(.quiet) .lv-art-leave-active::before{animation:none;}
-  .lv-floor:not(.quiet) .lv-disc .lv-label{animation:lv-zoom .5s var(--flow);transform-origin:0 0;}
-  .lv-floor:not(.quiet) .lv-disc .lv-label.spinning::after{animation:lv-scan 9s linear infinite;}
   .lv-floor:not(.quiet) .lv-cursor{animation:lv-rack .35s var(--flow);}
   .lv-floor:not(.quiet) .lv-now .lv-seal{animation:lv-turn .36s var(--flow);}
   .lv-floor:not(.quiet) .lv-arc .lv-orbit{transition:transform .33s var(--flow),box-shadow .18s;animation:lv-orbit-in .26s var(--flow);}
@@ -1471,4 +1524,46 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
   .lv-floor *, .lv-floor *::before,.lv-floor *::after{transition:none!important;animation:none!important;}
   .lv-floor .lv-sleeve:hover .lv-sleeve-vinyl,.lv-floor .lv-dock button.lv-cream:enabled:hover{transform:none;}
 }
+
+/* Hit regions mirror the exposed record, its jacket and the label below it. */
+.lv-cell{position:relative;min-width:0;min-height:0;height:100%;border-radius:var(--r-sm);}
+.lv-home.expanded .lv-cell{height:auto;}
+.lv-shelf,.lv-cell .lv-jacket{user-select:none;cursor:grab;touch-action:pan-x pan-y pinch-zoom;}
+.lv-cell [data-disc]{position:absolute;z-index:3;inset:14% -3% 14% auto;width:max(23%,25px);cursor:grab;touch-action:none;}
+.lv-cell [data-spine]{cursor:grab;touch-action:none;display:inline-block;padding-block:3px;}
+.lv-cell [data-spine]::before{content:'⠿';color:var(--steel);margin-inline-end:var(--sp-1);}
+.lv-cell.pulling .lv-sleeve-vinyl{visibility:hidden;}
+.lv-cell.pulling .lv-sleeve-face{opacity:.7;}
+.lv-cell.legal,.lv-group.legal,.carrying:not(.expanded) .lv-hero{outline:1px dashed var(--hall-rim);outline-offset:1px;}
+.lv-cell.targeted,.lv-group.targeted,.preview-here .lv-hero{outline:2px solid var(--accent);background:var(--hall-wash);}
+.lv-cell.targeted:is(.after,.before){outline:0;background:var(--hall-wash);}
+.lv-cell.targeted:is(.after,.before)::after{content:'';position:absolute;inset:2% auto 2% calc(var(--shelf-gap) * -.5);width:3px;border-radius:var(--r-sm);background:var(--accent);}
+.lv-cell.targeted.after::after{left:auto;right:calc(var(--shelf-gap) * -.5);}
+.lv-floor .lv-cell .lv-eject{position:absolute;top:4%;left:5%;width:28px;height:24px;letter-spacing:1px;font-size:12px;
+ background:var(--surface);color:var(--ink);border:1px solid var(--hairline);border-radius:var(--r-pill);z-index:4;}
+@media(hover:hover) and (pointer:fine){.lv-cell:not(:hover,:focus-within) .lv-eject{opacity:0;pointer-events:none;}}
+.lv-floor .lv-medallion .lv-seal{cursor:grab;touch-action:none;}
+.lv-floor.panning,.lv-floor.panning .lv-shelf,.lv-floor.carrying,.lv-floor.carrying button{cursor:grabbing;}
+.lv-floor.carrying .lv-sleeve-vinyl,.lv-floor.carrying .lv-sleeve-face{transform:none;translate:none;rotate:none;}
+.lv-carried{position:absolute;z-index:11;top:0;left:0;pointer-events:none;border-radius:50%;background:var(--lib-record);
+ box-shadow:var(--shadow);overflow:hidden;display:grid;place-items:center;outline:2px solid var(--accent);}
+.lv-carried:not(.square){border:1.2cqw solid var(--lib-record);}
+.lv-carried.square{border-radius:var(--r-sm);}
+.lv-carried.invalid{outline:1px solid var(--hairline);}
+.lv-drop-tip{position:absolute;max-width:80%;top:1.5%;left:50%;transform:translateX(-50%);border-radius:var(--r-pill);
+ background:var(--surface);color:var(--ink);border:1px solid var(--hairline);padding:var(--sp-2) var(--sp-4);z-index:12;
+ pointer-events:none;box-shadow:var(--shadow);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.lv-drop-tip.valid{background:var(--accent);color:var(--on-accent);}
+.lv-eject-menu{width:min(330px,84vw);max-height:68vh;padding:0;margin:auto;border:1px solid var(--hairline);
+ color:var(--ink);background:var(--surface);border-radius:var(--r-md);box-shadow:var(--shadow);}
+.lv-eject-menu::backdrop{background:color-mix(in srgb,var(--lib-grain) 36%,transparent);}
+.lv-eject-menu>div{display:grid;gap:var(--sp-1);padding:var(--sp-3);}
+.lv-eject-menu header,.lv-eject-ways{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);}
+.lv-eject-menu header strong{overflow-wrap:anywhere;}
+.lv-floor .lv-eject-menu button{padding:6px 10px;justify-content:flex-start;gap:var(--sp-2);border-radius:var(--r-sm);
+ font-weight:500;min-height:34px;overflow-wrap:anywhere;}
+.lv-eject-menu button:enabled:hover{background:var(--accent-dim);color:var(--ui-link);}
+.lv-eject-menu small{color:var(--steel);padding:var(--sp-2) var(--sp-2) 0;border-top:1px solid var(--hairline);}
+.lv-levels{touch-action:pan-y pinch-zoom;user-select:none;}
+.lv-band.aimed .lv-badge,.lv-band-choice button.aimed{outline:2px solid var(--accent);outline-offset:1px;}
 </style>
