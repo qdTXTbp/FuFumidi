@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import {reorderVisible,sameOrder} from '../core/list-reorder.js';
 import {manualOrder,moveMembers,memberKeys,appendReferences,editHistory,restorable} from '../core/media-library/order.js';
+import {smartCount,smartItems,smartRule} from '../core/media-library/smart.js';
 import { useAppStore } from './app';
 import { usePlaylistStore } from './playlist';
 import { useTabsStore } from './tabs';
@@ -67,6 +68,8 @@ export const useListening=defineStore('listening',{
     library(){return useAppStore().songs.filter(s=>s.kind==='audio').map(asRow);},
     byId(){return new Map(this.library.map(row=>[row.id,row]));},
     active(){return this.playlists.find(p=>p.id===this.prefs.list);},
+    manualLists(){return this.playlists.filter(p=>!p.smart);},
+    smartCounts(){return Object.fromEntries(this.playlists.filter(p=>p.smart).map(p=>[p.id,smartCount(p.smart,this.library,this.favs,this.stats)]));},
     favs:s=>new Set(s.favorites),
     current(){return this.byId.get(useAppStore().currentId)||null;},
     selected(){return this.byId.get(this.prefs.selected)||this.current||null;},
@@ -77,6 +80,7 @@ export const useListening=defineStore('listening',{
         recent:values.filter(x=>x.last).length,most:values.filter(x=>x.c>0).length};
     },
     canReorder(){
+      if(this.active?.smart)return false;
       const {list,sort,reverse}=this.prefs;
       return list==='queue'||(sort==='added'&&!reverse&&!['recent','most'].includes(list));
     },
@@ -87,11 +91,12 @@ export const useListening=defineStore('listening',{
       if(list==='favorites')items=strings(this.favorites,this.byId);
       else if(list==='queue')items=this.queue;
       else if(list==='recent'||list==='most')items=this.library.filter(s=>this.stats[s.id]?.c);
+      else if(this.active?.smart)items=smartItems(this.active.smart,this.library,this.favs,this.stats);
       else if(this.active)items=strings(this.active.songIds,this.byId);
       else items=strings(this.natural,this.byId);
       const q=query.toLocaleLowerCase().trim();
       if(q)items=items.filter(s=>[s.title,s.displayName,s.artist,s.album,s.genre,s.tags,s.folder,s.codec].some(x=>x?.toLocaleLowerCase().includes(q)));
-      if(list==='queue')return items;
+      if(list==='queue'||this.active?.smart)return items;
       const key=sort==='added'?(list==='recent'?'last':list==='most'?'c':'order'):sort;
       if(key!=='order')items=[...items].sort((a,b)=>{
         if(key==='c'||key==='last')return (this.stats[b.id]?.[key]||0)-(this.stats[a.id]?.[key]||0);
@@ -241,6 +246,21 @@ export const useListening=defineStore('listening',{
       this.playlists.push({id,name:name.trim().slice(0,120),songIds:ids.slice()});
       this.persist();return id;
     },
+    saveSmart(id,name,input){
+      const smart=smartRule(input);
+      if(!smart||this.locked||!this.ready||this.loading||!name?.trim())return false;
+      const prev=this.playlists.find(p=>p.id===id);
+      if(id&&!prev?.smart)return false;
+      const list={id:id||'audio:smart:'+crypto.randomUUID(),name:name.trim().slice(0,120),songIds:[],smart};
+      const before=this.playlists;
+      this.playlists=prev?before.map(p=>p.id===id?list:p):[...before,list];
+      if(!this.persist()){
+        this.playlists=before;
+        return false;
+      }
+      this.selectList(list.id);
+      return true;
+    },
     async create(ids=[]){
       const name=await useAppStore().promptDialog({title:t('新建歌单')});
       const id=this.newList(name,ids);if(id)this.selectList(id);
@@ -249,7 +269,7 @@ export const useListening=defineStore('listening',{
       if(!list || this.locked)return;
       const app=useAppStore();
       if(remove){
-        if(!await app.confirmDialog({title:t('删除歌单'),msg:t('仅移除歌单，保留音频和原文件')}))return;
+        if(!await app.confirmDialog({title:t('删除歌单'),msg:list.smart?t('仅删除智能规则，保留全部曲目'):t('仅移除歌单，保留音频和原文件')}))return;
         this.playlists=this.playlists.filter(p=>p.id!==list.id);
         if(this.prefs.list===list.id)this.selectList('all');
       }else{
@@ -264,7 +284,7 @@ export const useListening=defineStore('listening',{
       if(target==='queue')return this.queueIds;
       if(target==='favorites')return this.favorites;
       if(target==='all')return this.natural;
-      return this.playlists.find(p=>p.id===target)?.songIds;
+      return this.manualLists.find(p=>p.id===target)?.songIds;
     },
     applyOrder(target,ids){
       if(target==='lists'){
@@ -329,7 +349,7 @@ export const useListening=defineStore('listening',{
     },
     removeMembers(keys){
       const target=this.prefs.list;
-      if(!this.active&&!['queue','favorites'].includes(target))return false;
+      if(this.active?.smart||(!this.active&&!['queue','favorites'].includes(target)))return false;
       const order=this.orderOf(target),slots=memberKeys(order),remove=new Set(keys);
       return this.editOrder(target,order,order.filter((id,i)=>!remove.has(slots[i])));
     },
@@ -371,7 +391,7 @@ export const useListening=defineStore('listening',{
         if(kind==='drop')app.toast(this.locked?t('音频曲库暂时只读'):t('当前任务进行中，请稍后重试'),'warn');
         return;
       }
-      const target=destination ?? this.active?.id ?? 'all';
+      const target=destination ?? (this.active?.smart?'all':this.active?.id) ?? 'all';
       if(target!=='all'&&(target==='lists'||!this.orderOf(target)))return app.toast(t('目标列表不可用'),'warn');
       if(kind==='drop'&&(!files?.length||files.some(f=>/\.(?:mid|midi|kar|rmi|smf)$/i.test(f.name))))
         return app.toast(t('请将单个 MIDI 拖至音频曲目进行配对'),'warn');

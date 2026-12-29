@@ -315,7 +315,7 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
 .edge {top:30%;height:70%;width:min(8px,24%)}
 .edge.left {left:0}
 .edge.right {right:0}
-.fade {top:0;width:12px;height:11px;border-radius:0 0 5px 5px;background:var(--brand);opacity:.74}
+.fade {top:0;width:12px;height:11px;border-radius:0 0 var(--r-sm) var(--r-sm);background:var(--brand);opacity:.74}
 .knobs {position:absolute;inset:0;pointer-events:none;--knob:clamp(0px,calc(var(--a) - 6px),calc(100% - 24px))}
 .fade.start {pointer-events:auto;left:var(--knob)}
 .fade.end {pointer-events:auto;left:max(calc(var(--knob) + 12px),min(calc(var(--b) - 6px),calc(100% - 12px)))}

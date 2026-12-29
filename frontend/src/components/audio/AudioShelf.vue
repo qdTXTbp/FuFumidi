@@ -1,6 +1,7 @@
 <script setup>
 import {computed,ref} from 'vue';
 import {audioDrag,beforeRow,historyKeys,allowFiles,restoreFocus} from './audio-drag.js';
+import SmartPlaylist from './SmartPlaylist.vue';
 import AudioDragGhost from './AudioDragGhost.vue';
 import { useListening } from '../../stores/listening.js';
 import { useRouter, useRoute } from 'vue-router';
@@ -20,7 +21,7 @@ function show(id) { audio.selectList(id); toLibrary(); }
 function search() {
   audio.prefs.group = ''; audio.prefs.tab = 'library'; audio.savePrefs(); toLibrary();
 }
-const hover=ref('');
+const hover=ref(''),createSmart=ref(false);
 const {drag,preview}=audioDrag({
   start(e){
     const el=e.target.closest('[data-audio-list]');
@@ -67,14 +68,17 @@ function drop(e){
         <Icon :name="icon" :size="15"/><span>{{ title }}</span><small>{{ audio.counts[id] }}</small>
       </button>
     </nav>
-    <header><b>{{ t('歌单') }}</b><button :title="t('新建歌单')" :aria-label="t('新建歌单')" :disabled="audio.locked" @click="toLibrary();audio.create()"><Icon name="plus" :size="15"/></button></header>
+    <SmartPlaylist v-if="createSmart" @close="createSmart=false"/>
+    <header><b>{{ t('歌单') }}</b>
+      <button :title="t('新建智能歌单')" :aria-label="t('新建智能歌单')" :disabled="audio.locked||!audio.ready||audio.loading" @click="toLibrary();createSmart=true"><Icon name="spark" :size="15"/></button>
+      <button :title="t('新建歌单')" :aria-label="t('新建歌单')" :disabled="audio.locked" @click="toLibrary();audio.create()"><Icon name="plus" :size="15"/></button></header>
     <nav class="lists" tabindex="-1" data-audio-scroll :aria-label="t('歌单')" @pointerdown="drag.down">
-      <button v-for="p of audio.playlists" :key="p.id" class="entry" :data-audio-list="p.id" :data-audio-target="p.id"
+      <button v-for="p of audio.playlists" :key="p.id" class="entry" :data-audio-list="p.id" :data-audio-target="p.id" :data-read-only="p.smart?'':null"
         :class="{active:audio.prefs.list===p.id,copying:(audio.dropList||hover)===p.id,
           before:preview?.id===p.id&&preview.before,after:preview?.id===p.id&&!preview.before}"
         aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" :title="p.name" @keydown="step($event,p.id)" @click="show(p.id)">
         <i class="handle" :title="t('拖动排序 · Alt + ↑↓')"><Icon name="drag" :size="15"/></i>
-        <Icon name="folder" :size="15"/><span>{{ p.name }}</span><small>{{ p.songIds.length }}</small>
+        <Icon :name="p.smart?'spark':'folder'" :size="15"/><span>{{ p.name }}</span><small>{{ p.smart?audio.smartCounts[p.id]:p.songIds.length }}</small>
       </button>
     </nav>
     <AudioDragGhost :preview="preview"/>
@@ -101,6 +105,7 @@ button:hover{background:var(--surface-soft);color:var(--ink)}
 .lists .entry:active{cursor:grabbing}
 .entry span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .entry small{font-variant-numeric:tabular-nums;color:inherit;opacity:.82}
+header b{margin-right:auto}
 header{justify-content:space-between;padding-left:var(--sp-2);border-top:1px solid var(--hairline);padding-top:var(--sp-2);font-size:var(--fs-xs)}
 .lists{flex:1;overflow:auto;min-height:0}
 footer{font-size:var(--fs-xs);color:var(--stone);padding:var(--sp-2)}

@@ -12,6 +12,7 @@ import { protectWrite } from '../../core/updateGuard';
 import Icon from '../Icon.vue';
 import SongWindow from '../SongWindow.vue';
 import AudioInspector from './AudioInspector.vue';
+import SmartPlaylist from './SmartPlaylist.vue';
 import AudioDragGhost from './AudioDragGhost.vue';
 import {useLibraryActions} from './use-library-actions.js';
 import {allowFiles} from './audio-drag.js';
@@ -35,10 +36,11 @@ const canEdit = computed(()=>audio.ready && !audio.locked && !audio.loading);
 const grid = computed(()=>prefs.view!=='songs' && !prefs.group);
 const detail = computed(()=> audio.byId.get(audio.detailId));
 const limit = ref(96), menu = ref(null), popup=ref(null);
-const reset = computed(()=>JSON.stringify([prefs.list,prefs.view,prefs.query,prefs.sort,prefs.reverse,prefs.group]));
+const reset = computed(()=>JSON.stringify([prefs.list,prefs.view,prefs.query,prefs.sort,prefs.reverse,prefs.group,audio.active?.smart]));
 const {keys,table,selected,marked,active,multi,manual,drag,preview,held,external,
   choose,selectAll,clear,copy,step,keyboard,drop,offer}=useLibraryActions(audio,app,{reset,link,select,canEdit,menu});
-const removable=computed(()=>audio.active||['queue','favorites'].includes(prefs.list));
+const smartEditor=ref(null);
+const removable=computed(()=>audio.active&&!audio.active.smart||['queue','favorites'].includes(prefs.list));
 function over(e){
   if(allowFiles(e))external.value=e.target.closest('[data-audio-slot]')?.dataset.audioSlot||'';
 }
@@ -141,6 +143,7 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
 </script>
 <template>
   <div class="sound-library" @dragover="over" @dragleave="leave" @drop.stop.prevent="drop" @keydown.capture="keyboard">
+    <SmartPlaylist v-if="smartEditor" :list="smartEditor" @close="smartEditor=null"/>
     <AudioDragGhost :preview="preview"/>
     <main class="songs-main">
       <header class="s-head">
@@ -176,7 +179,7 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <select :aria-label="t('加入歌单')" :disabled="!canEdit" @change="append">
             <option value="">{{t('加入歌单')}}</option>
             <option value="queue">{{t('播放队列')}}</option>
-            <option v-for="p of audio.playlists" :key="p.id" :value="p.id">{{p.name}}</option>
+            <option v-for="p of audio.manualLists" :key="p.id" :value="p.id">{{p.name}}</option>
           </select>
           <button v-if="manual" @click="step(selected[0],-1)" :disabled="!canEdit">{{t('上移')}}</button>
           <button v-if="manual" @click="step(selected[0],1)" :disabled="!canEdit">{{t('下移')}}</button>
@@ -192,7 +195,8 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <button v-if="audio.redoEdits.length" class="symbol" :title="t('重做')" :aria-label="t('重做')" :disabled="!canEdit" @click="audio.undoList(true)"><Icon name="redo" :size="14"/></button>
           <button v-if="!grid&&table.length&&!active" class="symbol" :title="t('多选')" :aria-label="t('多选')" @click="multi=true;if(!selected.length)choose(keys[0]);"><Icon name="check" :size="15"/></button>
           <button v-if="!active&&audio.visible.length" class="symbol" :title="t('播放全部')" :aria-label="t('播放全部')" @click="audio.play(audio.visible[0].id)"><Icon name="play2" :size="18"/></button>
-          <template v-if="!active && !grid && prefs.list!=='queue'">
+          <button v-if="audio.active?.smart&&!active" class="btn" :title="t('编辑智能歌单')" :disabled="!canEdit" @click="smartEditor=audio.active"><Icon name="spark" :size="15"/>{{t('编辑规则')}}</button>
+          <template v-else-if="!active && !grid && prefs.list!=='queue'">
             <select v-model="prefs.sort" :title="manual?t('拖动排序 · Alt + ↑↓'):t('自动排序中，可拖入歌单')" :aria-label="t('排序')" @change="audio.savePrefs()">
               <option v-for="[id,label] of sorts" :key="id" :value="id">{{label}}</option>
             </select>
@@ -263,8 +267,8 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <b>{{t('歌曲')}} · {{selected.length}}</b>
           <button @click="copy('favorites')">{{t('收藏')}}</button>
           <button @click="copy('queue')">{{t('加入播放队列')}}</button>
-          <select v-if="audio.playlists.length" :aria-label="t('加入歌单')" @change="append">
-            <option value="">{{t('加入歌单')}}</option><option v-for="p of audio.playlists" :key="p.id" :value="p.id">{{p.name}}</option>
+          <select v-if="audio.manualLists.length" :aria-label="t('加入歌单')" @change="append">
+            <option value="">{{t('加入歌单')}}</option><option v-for="p of audio.manualLists" :key="p.id" :value="p.id">{{p.name}}</option>
           </select>
           <button @click="runMenu(()=>audio.create(selected.map(songId)))">{{t('新建歌单')}}</button>
           <button v-if="removable" @click="runMenu(()=>audio.removeMembers(selected))">{{t('从列表移除')}}</button>
@@ -273,8 +277,8 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <b>{{ menu.row.title||menu.row.displayName }}</b>
           <button @click="runMenu(play)"><Icon name="play" :size="15"/>{{isPlaying(menu.row)?t('暂停'):t('播放')}}</button>
           <button @click="runMenu(r=>audio.insert([r.id],'queue',true))"><Icon name="list" :size="15"/>{{ t('加入播放队列') }}</button>
-          <select v-if="audio.playlists.length" :aria-label="t('加入歌单')" @change="append">
-            <option value="">{{t('加入歌单')}}</option><option v-for="p of audio.playlists" :key="p.id" :value="p.id">{{p.name}}</option>
+          <select v-if="audio.manualLists.length" :aria-label="t('加入歌单')" @change="append">
+            <option value="">{{t('加入歌单')}}</option><option v-for="p of audio.manualLists" :key="p.id" :value="p.id">{{p.name}}</option>
           </select>
           <button @click="runMenu(r=>audio.create([r.id]))"><Icon name="plus" :size="15"/>{{t('新建歌单')}}</button>
           <button @click="runMenu(inspect)"><Icon name="info" :size="15"/>{{ t('曲目详情') }}</button>
@@ -293,11 +297,12 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
             <button @click="runMenu(r=>audio.locate(r.id))"><Icon name="refresh" :size="15"/>{{t('重新定位')}}</button>
           </template>
           <button v-if="removable" @click="runMenu((r,id)=>audio.removeMembers([id]))"><Icon name="minus" :size="15"/>{{t('从列表移除')}}</button>
-          <button v-else-if="!menu.row.legacy" @click="runMenu(r=>audio.hide(r))"><Icon name="trash" :size="15"/>{{t('从音频曲库移除')}}</button>
+          <button v-else-if="!audio.active?.smart&&!menu.row.legacy" @click="runMenu(r=>audio.hide(r))"><Icon name="trash" :size="15"/>{{t('从音频曲库移除')}}</button>
         </template>
         <template v-else>
           <label><input v-model="prefs.copy" type="checkbox" @change="audio.savePrefs()">{{ t('复制文件入库') }}</label>
-          <button v-if="audio.active" @click="runMenu(()=>audio.editList(audio.active,false))"><Icon name="edit" :size="15"/>{{ t('重命名') }}</button>
+          <button v-if="audio.active?.smart" @click="runMenu(()=>smartEditor=audio.active)"><Icon name="spark" :size="15"/>{{t('编辑智能歌单')}}</button>
+          <button v-else-if="audio.active" @click="runMenu(()=>audio.editList(audio.active,false))"><Icon name="edit" :size="15"/>{{ t('重命名') }}</button>
           <button v-if="audio.active" @click="runMenu(()=>audio.editList(audio.active,true))"><Icon name="trash" :size="15"/>{{t('删除歌单')}}</button>
           <template v-if="audio.visible.length">
             <button v-for="ext of ['m3u8','m3u','pls']" :key="ext" @click="runMenu(()=>audio.saveList(ext))"><Icon name="export" :size="15"/>{{t('导出歌单')}} · {{ ext.toUpperCase() }}</button>
