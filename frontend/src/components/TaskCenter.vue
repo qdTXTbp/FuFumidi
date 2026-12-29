@@ -30,6 +30,8 @@ const hidden = ref([]);
 const now = ref(Date.now());
 const trigger = ref(null);
 const search = ref(null);
+const statusTabs = ref(null);
+const results = ref(null);
 const list = computed(() => tasksStore.tasks.filter((x) => !hidden.value.includes(x.id)));
 const running = computed(() => list.value.filter((x) => x.status === 'running'));
 const finished = computed(() => list.value.filter((x) => x.status !== 'running'));
@@ -45,7 +47,7 @@ const shown = computed(() => {
     if (q && !(String(it.title || '') + ' ' + String(it.kind || '') + ' ' + kindLabel(it.kind) + ' ' + String(it.error || '')).toLowerCase().includes(q)) return false;
     return true;
   });
-  if (order.value === 'name') result.sort((a, b) => a.title.localeCompare(b.title));
+  if (order.value === 'name') result.sort((a, b) => String(a.title || '').localeCompare(b.title || ''));
   if (order.value === 'long') {
     const duration = it => (it.endedAt || now.value) - it.startedAt;
     result.sort((a, b) => duration(b) - duration(a));
@@ -53,7 +55,48 @@ const shown = computed(() => {
   return result;
 });
 const kindOptions = computed(() => [...new Set(list.value.map((x) => x.kind).filter(Boolean))]);
-const counts = computed(() => ({ running: list.value.filter((x) => x.status === 'running').length, done: list.value.filter((x) => x.status === 'done').length, error: list.value.filter((x) => x.status === 'error').length }));
+const counts = computed(() => {
+  const out = { running: 0, done: 0, error: 0, canceled: 0 };
+  for (const task of list.value) if (Object.hasOwn(out,task.status)) out[task.status]++;
+  return out;
+});
+const statusItems = computed(() => [
+  { id: 'active', label: t('进行中'), count: counts.value.running },
+  { id: 'all', label: t('全部'), count: list.value.length },
+  { id: 'done', label: t('已完成'), count: counts.value.done },
+  { id: 'error', label: t('失败'), count: counts.value.error },
+  { id: 'canceled', label: t('已取消'), count: counts.value.canceled },
+]);
+const filtered = computed(() => !!query.value.trim() || kindFilter.value !== 'all' || filter.value !== 'all');
+function clearSearch() {
+  query.value = '';
+  search.value?.focus();
+}
+function resetFilters() {
+  filter.value = kindFilter.value = 'all';
+  clearSearch();
+}
+function escape(e) {
+  if (e.isComposing || e.defaultPrevented) return;
+  e.preventDefault();
+  if (query.value && e.target === search.value) clearSearch();
+  else open.value = false;
+}
+function statusKey(e, index) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const n = statusItems.value.length;
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+  filter.value = statusItems.value[next].id;
+  nextTick(() => statusTabs.value?.querySelector('[aria-selected="true"]')?.focus());
+}
+watch([query, filter, kindFilter, order], () => {
+  if (results.value) results.value.scrollTop = 0;
+});
+watch(kindOptions, options => {
+  if (kindFilter.value !== 'all' && !options.includes(kindFilter.value)) kindFilter.value = 'all';
+});
 const STATUS_LABEL = { running: '进行中', done: '已完成', error: '失败', canceled: '已取消' };
 const KIND_LABEL = { pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '渲染', format: '格式转换', task: '任务' };
 const KIND_ICON = { pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
@@ -72,14 +115,14 @@ watch(() => tasksStore.inspectId, async id => {
   await nextTick();
   document.querySelector('.tc-item.expanded')?.scrollIntoView({ block: 'nearest' });
 }, { immediate: true });
-watch(open, (show) => {
+watch(open, (show, previous) => {
   clearInterval(timer);
   if (show) {
     now.value = Date.now();
     timer = setInterval(() => { now.value = Date.now(); }, 1000);
     nextTick(() => search.value?.focus());
-  } else nextTick(() => trigger.value?.focus());
-});
+  } else if (previous) nextTick(() => trigger.value?.focus());
+}, { immediate: true });
 let noticeTimer;
 const mountedAt = Date.now();
 onBeforeUnmount(() => { clearInterval(timer); clearTimeout(noticeTimer); });
@@ -87,7 +130,7 @@ watch(() => app.ui.immersive, (immersive) => { if (immersive) open.value = false
 
 // 外部取消/结束后自动切到“全部”，否则已完成任务在“进行中”页签里看不到。
 watch(activeCount, (n, old) => {
-  if (old > 0 && n === 0 && finished.value.length) filter.value = 'all';
+  if (filter.value === 'active' && old > 0 && n === 0 && finished.value.length) filter.value = 'all';
 });
 
 // 页面不在前台时也能知道结果：只有 running → done/error 的迁移才提示。
@@ -216,7 +259,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 </script>
 
 <template>
-  <div class="task-center" data-guide="task-center" @keydown.esc.stop="open = false">
+  <div class="task-center" data-guide="task-center" @keydown.esc.stop="escape">
     <button ref="trigger" class="tc-dock" data-guide="task-center-btn" aria-controls="task-drawer"
       :aria-expanded="open" @click="toggleOpen">
       <Icon name="task" :size="15" />
@@ -237,11 +280,11 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
       <div v-if="open" class="tc-scrim" aria-hidden="true" @click="open = false"></div>
     </Transition>
     <Transition name="tc-drawer">
-      <aside v-if="open" id="task-drawer" class="tc-panel" :aria-label="t('任务中心')">
+      <aside v-if="open" id="task-drawer" class="tc-panel" role="dialog" v-focus-trap :aria-label="t('任务中心')">
         <div class="tc-head">
           <span class="tc-head-ic"><Icon name="task" :size="15" /></span>
           <b>{{ t('任务中心') }}</b>
-          <span class="tc-count">{{ counts.running }} {{ t('进行中') }} · {{ counts.done }} {{ t('已完成') }}<template v-if="counts.error"> · {{ counts.error }} {{ t('失败') }}</template></span>
+          <span class="tc-count" v-if="list.length" role="status">{{ shown.length }} / {{ list.length }}</span>
           <span class="tc-grow"></span>
           <button class="icon-btn tc-refresh" :title="t('刷新')" :aria-label="t('刷新')" @click="tasksStore.refresh()"><Icon name="refresh" :size="14" /></button>
           <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="open = false"><Icon name="close" :size="14" /></button>
@@ -249,15 +292,12 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
         <button v-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="btn sm tc-plugin-review" @click="showPlugins">
           <Icon name="extension" :size="14" />{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}
         </button>
-        <div v-if="cancelable.length || hidden.length || finished.length || tasksStore.tasks.length" class="tc-controls">
-          <button v-if="cancelable.length" class="btn sm ghost" @click="cancelAll">{{ t('取消全部') }}</button>
-          <button v-if="hidden.length" class="btn sm ghost" @click="hidden = []">{{ t('显示全部') }}</button>
-          <button v-if="finished.length" class="btn sm ghost" @click="dismissFinished">{{ t('收起完成') }}</button>
-          <button v-if="finished.length || hidden.length" class="btn sm ghost" @click="clearFinished">{{ t('清除已完成') }}</button>
-          <button v-if="tasksStore.tasks.length" class="btn sm ghost" @click="exportReport">{{ t('导出报告') }}</button>
-        </div>
         <div class="tc-tools">
-          <input ref="search" v-model="query" :aria-label="t('搜索任务')" class="tc-search" :placeholder="t('搜索任务')" />
+          <div class="tc-search-field">
+            <Icon name="search" :size="14" />
+            <input ref="search" v-model="query" :aria-label="t('搜索任务')" class="tc-search" :placeholder="t('搜索任务')" />
+            <button v-if="query" class="icon-btn" :aria-label="t('清除')" @click="clearSearch"><Icon name="close" :size="12" /></button>
+          </div>
           <select :aria-label="t('全部类型')" v-model="kindFilter" class="tc-kind-select">
             <option value="all">{{ t('全部类型') }}</option>
             <option v-for="k in kindOptions" :key="k" :value="k">{{ kindLabel(k) }}</option>
@@ -268,29 +308,36 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             <option value="name">{{ t('名称') }}</option>
           </select>
         </div>
-        <div class="tc-tabs" role="tablist" v-slide-tabs="'soft'">
-          <button :class="{ on: filter === 'active' }" @click="filter = 'active'">{{ t('进行中') }} <i v-if="counts.running">{{ counts.running }}</i></button>
-          <button :class="{ on: filter === 'all' }" @click="filter = 'all'">{{ t('全部') }} <i v-if="list.length">{{ list.length }}</i></button>
-          <button :class="{ on: filter === 'done' }" @click="filter = 'done'">{{ t('已完成') }} <i v-if="counts.done">{{ counts.done }}</i></button>
-          <button :class="{ on: filter === 'error' }" @click="filter = 'error'">{{ t('失败') }} <i v-if="counts.error">{{ counts.error }}</i></button>
-          <button :class="{ on: filter === 'canceled' }" @click="filter = 'canceled'">{{ t('已取消') }}</button>
+        <div class="tc-tabs" role="tablist" v-slide-tabs="'soft'" ref="statusTabs" :aria-label="t('任务中心')">
+          <button v-for="(item,i) in statusItems" :key="item.id" :id="'tc-tab-' + item.id"
+            role="tab" :tabindex="filter === item.id ? 0 : -1" :aria-selected="filter === item.id"
+            aria-controls="tc-results" :class="{ on: filter === item.id }"
+            @keydown="statusKey($event, i)" @click="filter = item.id">
+            {{ item.label }}<i v-if="item.count">{{ item.count }}</i>
+          </button>
         </div>
+        <div id="tc-results" ref="results" role="tabpanel" class="tc-results" :aria-labelledby="'tc-tab-' + filter">
         <div v-if="!shown.length" class="tc-empty">
-          <span class="tc-empty-ic"><Icon name="task" :size="22" /></span>
-          <b>{{ filter === 'active' ? t('当前没有进行中的任务') : t('暂无任务') }}</b>
-          <span class="tc-empty-hint">{{ t('转录、下载、导出等长任务会显示在这里') }}</span>
+          <span class="tc-empty-ic"><Icon :name="filtered ? 'search' : 'task'" :size="22" /></span>
+          <b>{{ filtered ? t('无匹配结果') : t('暂无任务') }}</b>
+          <button v-if="filtered" class="btn sm" @click="resetFilters">{{ t('清除筛选') }}</button>
+          <span v-else class="tc-empty-hint">{{ t('转录、下载、导出等长任务会显示在这里') }}</span>
         </div>
         <TransitionGroup v-else name="fade" tag="div" class="tc-list">
           <div v-for="it in shown" :key="it.id" class="tc-item" :class="{ expanded: expandedId === it.id }">
-            <button class="tc-main" @click="expandedId = expandedId === it.id ? '' : it.id">
+            <button class="tc-main" :aria-expanded="expandedId === it.id" @click="expandedId = expandedId === it.id ? '' : it.id">
               <span class="tc-kind"><Icon :name="iconOf(it.kind)" :size="13" /></span>
               <span class="tc-title-wrap">
-                <span class="tc-title">{{ it.title }}</span>
+                <span class="tc-title" :title="it.title">{{ it.title }}</span>
                 <span class="tc-sub">{{ kindLabel(it.kind) }} · {{ elapsed(it) }}<template v-if="eta(it)"> · {{ eta(it) }}</template></span>
               </span>
               <span class="tc-status" :class="'st-' + it.status">{{ t(it.paused ? '已暂停' : STATUS_LABEL[it.status] || it.status) }}</span>
+              <Icon class="tc-toggle" name="chevron" :size="13" />
             </button>
-            <div class="tc-bar"><i :style="{ transform: 'scaleX(' + (Number(it.progress) || 0) + ')' }"></i></div>
+            <div v-if="it.status === 'running'" class="tc-bar" role="progressbar" :aria-label="it.title"
+              :aria-valuenow="parseInt(fmtProgress(it.progress), 10)">
+              <i :style="{ transform: 'scaleX(' + Math.min(1,Math.max(0, Number(it.progress) || 0)) + ')' }"></i>
+            </div>
             <div class="tc-foot">
               <span>{{ fmtProgress(it.progress) }}</span>
               <span v-if="it.result?.execution" class="tc-sub" :title="executionLabel(it.result.execution)">{{ executionLabel(it.result.execution) }}</span>
@@ -321,6 +368,14 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             </div>
           </div>
         </TransitionGroup>
+        </div>
+        <div v-if="cancelable.length || hidden.length || finished.length || tasksStore.tasks.length" class="tc-controls">
+          <button v-if="tasksStore.tasks.length" class="btn sm ghost" @click="exportReport"><Icon name="export" :size="13" />{{ t('导出报告') }}</button>
+          <button v-if="hidden.length" class="btn sm ghost" @click="hidden = []">{{ t('显示全部') }}</button>
+          <button v-if="finished.length" class="btn sm ghost" @click="dismissFinished">{{ t('收起完成') }}</button>
+          <button v-if="finished.length || hidden.length" class="btn sm ghost" @click="clearFinished">{{ t('清除已完成') }}</button>
+          <button v-if="cancelable.length" class="btn sm ghost tc-cancel-all" @click="cancelAll">{{ t('取消全部') }}</button>
+        </div>
       </aside>
     </Transition>
   </div>
@@ -330,35 +385,43 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
 .task-center { display: contents; }
 .tc-dock {
   grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; gap: var(--sp-2);
-  min-width: 0; padding: 7px var(--sp-4); color: var(--text2); background: var(--canvas);
-  font-size: var(--fs-xs); border: 0; border-top: 1px solid var(--hairline); cursor: pointer;
+  min-width: 0; padding: 6px var(--sp-4); color: var(--text2); background: var(--ui-panel,var(--canvas));
+  font-size: var(--fs-xs); border: 0; border-top: 1px solid var(--ui-edge); cursor: pointer;
 }
-.tc-dock:hover, .tc-dock[aria-expanded="true"] { background: var(--surface); color: var(--text); }
+.tc-dock:hover, .tc-dock[aria-expanded="true"] { background: var(--ui-hover); color: var(--text); }
 .tc-dock b, .tc-active { flex: none; }
 .tc-active { color: var(--accent-sky); }
-.tc-summary { flex: 1; min-width: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.tc-summary { flex: 1; min-width: 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--ui-muted); }
 .tc-meter { width: min(12vw, 140px); height: 4px; background: var(--hairline); border-radius: var(--r-sm); overflow: hidden; }
 .tc-meter i { display: block; height: 100%; background: var(--accent-sapphire); }
 .tc-panel {
-  /* 覆盖式抽屉：贴在内容区右侧（不占网格列，打开时主区不再被挤窄瞬移）。
-     背景/毛玻璃在 brand.css 里统一成 Zilux2 Frost 面板。 */
+  /* Reserve no grid column. Keep the transport and the dock in place. */
   position: absolute;
   grid-area: 1 / 1 / 2 / 2;
   top: 8px;
   right: 8px;
   bottom: 8px;
-  width: min(420px, calc(100% - 16px));
+  width: min(484px, calc(100% - 16px));
   z-index: 32;
   min-height: 0;
   overflow: auto;
-  padding: var(--sp-4);
+  overscroll-behavior: contain;
+  container: tasks / size;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   color: var(--text);
   border: 1px solid var(--hairline);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-lg);
+}
+#task-drawer.tc-panel {
+  background: var(--ui-popover,var(--canvas)) !important;
+  border-color: var(--ui-edge) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: var(--sh-3);
 }
 .tc-scrim {
   position: absolute;
@@ -369,46 +432,106 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
 }
-.tc-panel > * { flex-shrink: 0; }
-.tc-dock:focus-visible, .tc-panel :focus-visible { outline: 2px solid var(--accent-sapphire); outline-offset: -2px; }
-.tc-detail .tc-error, .tc-result { max-width: none; white-space: pre-wrap; overflow-wrap: anywhere; }
-.tc-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
-.tc-head-ic { color: var(--accent-sky); display: grid; place-items: center; }
-.tc-count { color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); }
+.tc-panel > * { flex: none; min-width: 0; }
+.tc-dock:focus-visible, .tc-panel :deep(:is(button,select):focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tc-head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) 0; }
+.tc-head b { font-size: var(--fs-lg); }
+.tc-head-ic { color: var(--accent); display: grid; place-items: center; }
+.tc-count { color: var(--ui-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .tc-grow { flex: 1; }
-.tc-controls { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
-.tc-tools { display: flex; flex-wrap: wrap; gap: var(--sp-1); align-items: center; }
-.tc-search { flex: 1 1 100px; min-width: 0; height: 28px; padding: 0 9px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font-size: var(--fs-xs); outline: none; }
-.tc-search:focus { border-color: color-mix(in srgb, var(--accent-sky) 45%, var(--hairline)); }
-.tc-kind-select { height: 28px; max-width: 108px; padding: 0 6px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface); color: var(--text2); font-size: var(--fs-xs); }
-.tc-result { color: var(--text2); font-size: var(--fs-xs); font-family: var(--font-num); word-break: break-all; }
-.tc-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1); border-bottom: 1px solid var(--hairline); padding-bottom: var(--sp-1); }
-.tc-tabs button { border: 0; background: transparent; color: var(--text3); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); font-size: var(--fs-xs); }
-.tc-tabs button.on { color: var(--text); background: color-mix(in srgb, var(--accent-sapphire) 12%, var(--surface)); }
-.tc-tabs i { font-style: normal; color: var(--accent-sky); margin-left: 3px; }
-.tc-empty { color: var(--text3); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); padding: 44px var(--sp-4); text-align: center; }
-.tc-empty-ic { width: 48px; height: 48px; border-radius: var(--r-lg); display: grid; place-items: center; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); border: 1px solid var(--hairline); box-shadow: var(--sh-1); }
+.tc-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1);
+  border-top: 1px solid var(--ui-edge); padding: var(--sp-2) var(--sp-3);
+}
+.tc-controls .btn { padding-inline: var(--sp-2); font-size: var(--fs-xs); }
+.tc-cancel-all { margin-inline-start: auto; color: var(--t-err); }
+.tc-tools {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,26%) minmax(0,26%);
+  gap: var(--sp-2); margin-inline: var(--sp-3);
+}
+.tc-tools .tc-search-field, .tc-tools .tc-kind-select {
+  display: flex; align-items: center; gap: var(--sp-1); min-width: 0; min-height: 34px;
+  padding: 0 var(--sp-2); border: 1px solid var(--ui-edge); border-radius: var(--r-sm);
+  background: var(--ui-field); color: var(--text2); font-size: var(--fs-sm);
+}
+.tc-search-field:focus-within { box-shadow: inset 0 0 0 1px var(--accent); }
+.tc-search-field .tc-search {
+  flex: 1; min-width: 0; width: 100%; height: 30px; padding: 0;
+  border: none; background: transparent; color: var(--text); font-size: var(--fs-sm); outline: none; box-shadow: none;
+}
+.tc-tools option { background: var(--ui-popover); color: var(--text); }
+.tc-tabs { display: flex; flex-wrap: wrap; gap: 2px; margin-inline: var(--sp-3); }
+.tc-tabs button {
+  position: relative; z-index: 1; flex: 1 0 auto; cursor: pointer;
+  border: none; background: transparent; color: var(--ui-muted); white-space: nowrap;
+  min-height: 30px; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); font-size: var(--fs-sm);
+}
+.tc-tabs button.on { color: var(--accent); font-weight: 600; }
+.tc-tabs button:not(.on):hover { background: var(--ui-hover); color: var(--text); }
+.tc-tabs i { font-style: normal; margin-left: 4px; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.tc-tabs :deep(.fu-tab-ind) { border-radius: var(--r-sm); }
+.tc-panel .tc-results {
+  flex: 1; min-height: 96px; overflow: auto; overscroll-behavior: contain;
+  padding: var(--sp-2) var(--sp-3); scroll-padding-block: var(--sp-2); background: var(--ui-inset);
+  border-top: 1px solid var(--ui-edge);
+}
+.tc-results:has(+ .tc-controls) { margin-bottom: calc(-1 * var(--sp-2)); }
+.tc-empty {
+  min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); padding: var(--sp-3); text-align: center;
+}
+.tc-empty-ic { display: grid; place-items: center; color: var(--ui-muted); }
 .tc-empty b { color: var(--text2); font-size: var(--fs-sm); font-weight: 600; }
-.tc-empty-hint { font-size: var(--fs-xs); color: var(--text3); }
-.tc-refresh:hover svg { transform: rotate(120deg) scale(1.08); }
+.tc-empty-hint { font-size: var(--fs-xs); color: var(--ui-muted); }
+.tc-refresh:hover :deep(svg) { transform: rotate(80deg); }
 .tc-list { display: flex; flex-direction: column; gap: var(--sp-2); }
-.tc-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
-.tc-item.expanded { border-color: color-mix(in srgb, var(--accent-sky) 26%, var(--hairline)); }
-.tc-main { display: flex; align-items: center; gap: var(--sp-2); width: 100%; border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; color: var(--text); }
-.tc-kind { width: 22px; height: 22px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--accent-sky); background: color-mix(in srgb, var(--accent-sapphire) 10%, var(--surface-soft)); flex: none; }
-.tc-title-wrap { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
-.tc-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--text); }
-.tc-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); }
-.tc-status { color: var(--text3); font-size: var(--fs-xs); flex: none; }
-.tc-status.st-running { color: var(--accent-sky); }
-.tc-status.st-error { color: var(--t-err); }
+.tc-item {
+  display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; padding: var(--sp-3);
+  border: 1px solid var(--ui-edge); border-radius: var(--r-md); background: var(--ui-popover);
+}
+.tc-item.expanded { border-color: color-mix(in srgb, var(--accent) 48%, var(--ui-edge)); }
+.tc-main {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-width: 0;
+  border: none; background: transparent; padding: 0; text-align: left; cursor: pointer; color: var(--text);
+}
+.tc-kind {
+  flex: none; width: 30px; aspect-ratio: 1; border-radius: var(--r-sm);
+  display: grid; place-items: center; color: var(--accent); background: var(--ui-inset);
+}
+.tc-title-wrap { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.tc-title, .tc-sub, .tc-error { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-title { font-size: var(--fs-sm); color: var(--text); font-weight: 600; }
+.tc-sub { color: var(--ui-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.tc-status { color: var(--ui-muted); font-size: var(--fs-xs); flex: none; }
+.tc-status.st-running { color: var(--accent); }
+.tc-status.st-error, .tc-error { color: var(--t-err); }
 .tc-status.st-done { color: var(--t-ok); }
-.tc-bar { height: 3px; background: var(--surface-soft); border-radius: var(--r-sm); overflow: hidden; }
-.tc-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-sapphire), var(--accent-sky)); transform-origin: left center; transition: transform var(--dur-1) linear; }
-.tc-plugin-review { white-space: normal; overflow-wrap: anywhere; max-height: 4em; overflow: hidden; }
-.tc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); }
-.tc-error { color: var(--t-err); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
-.tc-detail { border-top: 1px solid var(--hairline); padding-top: var(--sp-2); display: flex; flex-direction: column; gap: 3px; }
-.tc-log { color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); line-height: 1.5; word-break: break-all; }
-.tc-log-actions { display: flex; justify-content: flex-end; margin-top: var(--sp-1); }
+.tc-toggle { flex: none; color: var(--ui-muted); transition: transform var(--motion-fast); }
+.tc-main[aria-expanded="true"] .tc-toggle { transform: rotate(90deg); }
+.tc-bar { height: 4px; background: var(--ui-edge); border-radius: var(--r-pill); overflow: hidden; }
+.tc-bar i { display: block; height: 100%; background: var(--accent-grad,var(--accent)); transform-origin: left; transition: transform var(--motion-fast) linear; }
+.tc-plugin-review { margin-inline: var(--sp-3); white-space: normal; overflow-wrap: anywhere; max-height: 4em; overflow: hidden; }
+.tc-foot, .tc-log-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); }
+.tc-foot { color: var(--ui-muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.tc-foot > * { max-width: 100%; }
+.tc-detail {
+  display: flex; flex-direction: column; gap: var(--sp-1);
+  border-top: 1px solid var(--ui-edge); padding-top: var(--sp-2);
+  font-size: var(--fs-xs); overflow-wrap: anywhere; user-select: text;
+}
+.tc-detail .tc-error, .tc-result, .tc-log { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.tc-result, .tc-log { color: var(--text2); font-family: var(--font-num); }
+.tc-log-actions { justify-content: flex-end; margin-top: var(--sp-1); }
+@container tasks (max-width: 386px) {
+  .tc-tools { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .tc-search-field { grid-column: 1 / -1; }
+  .tc-head b { font-size: var(--fs-md); }
+  .tc-tabs button { font-size: var(--fs-xs); padding-inline: var(--sp-1); }
+  .tc-item { padding: var(--sp-2); }
+  .tc-kind { width: 24px; }
+}
+@container tasks (max-height: 340px) {
+  .tc-panel .tc-results { flex: none; min-height: 0; overflow: visible; }
+  .tc-head { position: sticky; top: 0; padding-block: var(--sp-1); z-index: 3; background: var(--ui-popover); }
+}
 </style>

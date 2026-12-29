@@ -146,10 +146,12 @@ function switchTab(id) {
   state.ui.settingsTab = id;
 }
 function tabKey(e, i) {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
   e.preventDefault();
+  e.stopPropagation();
   const n = TABS.value.length;
-  const to = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+  const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+  const to = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + step + n) % n;
   switchTab(TABS.value[to].id);
   nextTick(() => tabsRef.value?.querySelector('.active')?.focus());
 }
@@ -1593,7 +1595,7 @@ onBeforeUnmount(() => {
   <div class="overlay" :data-shortcut-recording="(hkRecording || appRecording) ? 'true' : null" data-mcp-sensitive v-focus-trap role="dialog" aria-modal="true" :aria-label="t('设置')" @click.self="cancel" @keydown.esc="cancel">
     <div class="overlay-card settings-card" ref="cardRef" @pointerdown.capture="leaveControl" @focusin="leaveControl">
       <div class="settings-head">
-        <Icon name="gear" :size="17" />
+        <span class="settings-symbol"><Icon name="gear" :size="18" /></span>
         <span class="settings-title">{{ t('应用设置') }}</span>
         <!-- P1-14 B4：设置搜索 -->
         <div class="settings-search">
@@ -1602,7 +1604,7 @@ onBeforeUnmount(() => {
                  role="combobox" aria-autocomplete="list" :aria-expanded="!!searchQuery.trim()" aria-controls="setting-hits"
                  :aria-activedescendant="searchHits[searchIndex] ? 'setting-hit-' + searchIndex : undefined"
                  :placeholder="t('搜索设置和快捷键')" :aria-label="t('搜索设置和快捷键')" @keydown="onSearchKey" />
-          <button v-if="searchQuery" class="icon-btn" :aria-label="t('清除')" @click="searchQuery = ''">×</button>
+          <button v-if="searchQuery" class="icon-btn" :aria-label="t('清除')" @click="searchQuery = ''; cardRef?.querySelector('.settings-search-input')?.focus()"><Icon name="close" :size="13" /></button>
           <div v-if="searchQuery.trim()" id="setting-hits" role="listbox" class="settings-search-results" data-guide="settings-search-results">
             <button v-for="(h,i) in searchHits" :id="'setting-hit-' + i" :key="h.id" role="option" tabindex="-1"
                     :aria-selected="i === searchIndex" class="settings-search-item" :class="{current: i === searchIndex}"
@@ -1613,19 +1615,22 @@ onBeforeUnmount(() => {
             <div v-if="!searchHits.length" class="settings-search-empty">{{ t('没有找到匹配的设置') }}</div>
           </div>
         </div>
+        <button class="icon-btn settings-close" :disabled="saving" :title="t('关闭')" :aria-label="t('关闭')" @click="cancel"><Icon name="close" :size="16" /></button>
       </div>
 
-      <div class="settings-tabs" ref="tabsRef" role="tablist" :aria-label="t('设置分区')" v-slide-tabs="'solid'">
+      <div class="settings-layout">
+      <div class="settings-tabs" ref="tabsRef" role="tablist" aria-orientation="vertical" :aria-label="t('设置分区')" v-slide-tabs="'solid'">
         <button class="ov-tab" v-for="(tb,i) in TABS" :key="tb.id" :data-guide="'set-tab-' + tb.id"
-                role="tab" :aria-selected="tab === tb.id" :tabindex="tab === tb.id ? 0 : -1"
+                role="tab" aria-controls="settings-content" :aria-selected="tab === tb.id" :tabindex="tab === tb.id ? 0 : -1"
                 :class="{ active: tab === tb.id }" @click="switchTab(tb.id)" @keydown="tabKey($event, i)">
-          {{ tb.label }}
+          <Icon :name="tb.icon" :size="15" /><span>{{ tb.label }}</span>
         </button>
       </div>
       <select class="ov-input section-select" data-guide="settings-sections" :aria-label="t('设置分区')" :value="tab" @change="switchTab($event.target.value)">
         <option v-for="tb in TABS" :key="tb.id" :value="tb.id">{{ tb.label }}</option>
       </select>
 
+      <div class="settings-main">
       <!-- 完整性检验警告条 -->
       <div class="integrity-bar" v-if="state.integrity && !state.integrity.ok">
         <div class="integrity-head">
@@ -1640,15 +1645,12 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <div class="integrity-ok" v-else-if="state.integrity && state.integrity.ok">
-        <span style="color:var(--success-text)">✓</span> {{ t('没有问题，一切正常') }}
-      </div>
 
       <div v-if="loadFailed" class="setting-quick" role="alert">
         {{ t('应用设置') }} · {{ t('加载失败') }}
         <button class="btn sm" data-guide="settings-reload" @click="initializeSettings">{{ t('重试') }}</button>
       </div>
-      <div class="settings-body" :inert="saving || initializing || loadFailed" :aria-busy="initializing" role="tabpanel" :aria-label="sectionName(tab)">
+      <div class="settings-body" id="settings-content" :inert="saving || initializing || loadFailed" :aria-busy="initializing" role="tabpanel" :aria-label="sectionName(tab)">
         <div v-if="tab === 'sound'" data-setting="sound"><SoundSettings /></div>
         <div v-else-if="tab === 'ai'" data-mcp-sensitive>
           <div class="ai-settings-pages" role="group" :aria-label="t('AI 接入')">
@@ -2358,7 +2360,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      </div><!-- settings-main -->
+      </div><!-- settings-layout -->
       <div class="settings-foot">
+        <div class="integrity-ok" v-if="state.integrity?.ok">
+          <Icon name="check" :size="14" /> {{ t('没有问题，一切正常') }}
+        </div>
         <button v-if="keysDirty && firstIssue" class="btn sm issue-link" data-guide="shortcut-issue" @click="showIssue">{{ t('检查快捷键冲突') }}</button>
         <button class="btn" :disabled="saving" @click="cancel">{{ t('取消') }}</button>
         <button class="btn primary" data-guide="settings-save" :disabled="initializing || loadFailed || saving || hkBusy || !!(keysDirty && firstIssue)" @click="apply">{{ t('保存') }}</button>
@@ -2407,64 +2414,187 @@ onBeforeUnmount(() => {
   .sp-use:disabled { opacity: .4; cursor: default; }
   .sp-empty { padding: 10px; font-size: var(--fs-sm); color: var(--text-soft); }
 
-  /* P1-14 B4：设置搜索 */
-  .settings-search { position: relative; margin-left: auto; display: flex; align-items: center; gap: var(--sp-1);
-                     padding: 2px var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--canvas); }
-  .settings-search-input { border: none; background: transparent; color: var(--ink); outline: none; width: 220px; font-size: var(--fs-sm); }
-  .settings-search-results { position: absolute; top: calc(100% + var(--sp-2)); right: 0; width: 380px; max-height: 320px; overflow-y: auto;
-                             background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md);
-                             box-shadow: var(--shadow-lg); z-index: 60; padding: var(--sp-1); }
-  .settings-search-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
-                          padding: var(--sp-1) var(--sp-2); border: none; background: transparent; color: var(--ink);
-                          cursor: pointer; border-radius: var(--r-sm); text-align: left; }
-  .settings-search-item:hover, .settings-search-item.current { background: var(--surface-soft); }
-  .settings-search-item.current { box-shadow: inset 3px 0 var(--accent); }
-  .settings-search-item span { color: var(--muted); font-size: var(--fs-sm); }
-  .settings-search-empty { padding: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
-  :deep(.set-flash) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
-  .settings-card { container: settings / inline-size; width: min(820px, 94vw); }
-  .settings-head { position: relative; z-index: 8; flex: none; }
-  .settings-search { min-width: 0; max-width: 60%; flex: 1 1 320px; }
-  .settings-search:focus-within { border-color: var(--accent); }
-  .settings-search-input { width: 100%; min-width: 0; min-height: 28px; }
-  .settings-search-results { max-width: 80vw; max-height: min(320px, 55vh); }
-  .settings-tabs .ov-tab { flex: 1 0 auto; padding: var(--sp-2); white-space: nowrap; }
-  .settings-tabs { overflow-x: auto; }
-  .settings-tabs .ov-tab.active { background: var(--accent); color: var(--on-accent); }
-  .section-select { display: none; }
-  .settings-body { padding: 0 var(--sp-2); }
-  .ai-settings-pages {
-    display: flex; flex-wrap: wrap; gap: var(--sp-2);
-    padding: var(--sp-1) 0 var(--sp-3);
+  .settings-card.overlay-card {
+    container: settings / inline-size;
+    width: min(950px, 96vw);
+    height: min(704px, 94vh);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+    padding: 0;
+    color: var(--text);
+    border-radius: var(--r-lg);
   }
-  /* 避免 Chromium 把滚动区内行内键帽的模糊层绘制在左上角。 */
-  .settings-body :deep(.kbd-key) {
-    display: inline-block;
-    background: var(--surface-soft);
-    -webkit-backdrop-filter: none;
+  /* The material layer may be translucent, dialogs must not be. */
+  .overlay .settings-card.overlay-card {
+    background: var(--ui-popover, var(--canvas)) !important;
+    border-color: var(--ui-edge) !important;
     backdrop-filter: none;
   }
-  .integrity-bar { max-height: min(22vh, 10rem); overflow: auto; }
+  .settings-head, .settings-foot {
+    flex: none;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-3) var(--sp-4);
+    align-items: center;
+  }
+  .settings-head { position: relative; z-index: 8; border-bottom: 1px solid var(--ui-edge); }
+  .settings-symbol { display: grid; place-items: center; flex: none; color: var(--accent); }
+  .settings-title { font-size: var(--fs-lg); white-space: nowrap; }
+  .settings-close { flex: none; }
+  .settings-search {
+    margin-left: auto;
+    display: flex;
+    gap: var(--sp-1);
+    align-items: center;
+    flex: 0 1 360px;
+    min-width: 0;
+    padding-inline: var(--sp-2);
+    border: 1px solid var(--ui-edge);
+    border-radius: var(--r-sm);
+    background: var(--ui-field);
+    color: var(--ui-muted);
+  }
+  .settings-search:focus-within { border-color: var(--accent); }
+  .settings-search .settings-search-input {
+    flex: 1; min-width: 0; min-height: 32px; padding: 0 var(--sp-1);
+    border: 0; background: transparent; color: var(--text);
+    outline: none; box-shadow: none; font-size: var(--fs-sm);
+  }
+  .settings-search-results {
+    position: absolute; top: calc(100% - var(--sp-1)); right: var(--sp-4);
+    width: min(460px, calc(100% - var(--sp-5) * 2)); max-height: min(360px, 56vh);
+    overflow: auto; overscroll-behavior: contain; padding: var(--sp-1);
+    background: var(--ui-popover, var(--canvas)); border: 1px solid var(--ui-edge);
+    box-shadow: var(--sh-3); border-radius: var(--r-md);
+  }
+  .settings-search-item {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
+    padding: var(--sp-2) var(--sp-3); border: 0; background: transparent; color: var(--text);
+    cursor: pointer; border-radius: var(--r-sm); text-align: left; overflow-wrap: anywhere;
+  }
+  .settings-search-item:hover, .settings-search-item.current { background: var(--ui-hover); }
+  .settings-search-item.current { box-shadow: inset 3px 0 var(--accent); }
+  .settings-search-item span, .settings-search-empty { color: var(--ui-muted); font-size: var(--fs-sm); }
+  .settings-search-empty { padding: var(--sp-2); }
+  :deep(.set-flash) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-sm); }
+  .settings-layout {
+    display: grid;
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: minmax(134px, 17%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .settings-tabs {
+    flex-flow: column nowrap;
+    align-items: stretch;
+    min-height: 0;
+    margin: 0;
+    padding: var(--sp-3) var(--sp-2);
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    border: 0;
+    border-right: 1px solid var(--ui-edge);
+    border-radius: 0;
+    background: var(--ui-inset) !important;
+    backdrop-filter: none;
+  }
+  .settings-tabs .ov-tab {
+    flex: none;
+    display: flex;
+    align-items: center;
+    text-align: left;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    min-height: 36px;
+    font-size: var(--fs-sm);
+    color: var(--text2);
+    border-radius: var(--r-sm);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .settings-tabs .ov-tab :deep(svg) { flex: none; }
+  .settings-tabs .ov-tab:hover { background: var(--ui-hover); color: var(--text); }
+  .settings-tabs :deep(.fu-tab-ind) { border-radius: var(--r-sm); box-shadow: none; }
+  .settings-tabs:not(.fu-slide-tabs) .ov-tab.active { background: var(--accent); color: var(--on-accent); }
+  .section-select { display: none; }
+  .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .settings-body {
+    container: settings-content / inline-size;
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scroll-padding-block: var(--sp-3);
+  }
+  .settings-body :deep(.field-row) {
+    min-width: 0; min-height: 48px; margin: 0; padding: var(--sp-2) 0;
+    border-color: var(--ui-edge); gap: var(--sp-3); overflow-wrap: anywhere;
+  }
+  .settings-body :deep(.field-row > *) { min-width: 0; }
+  .settings-body :deep(.fr-ctl) { flex-wrap: wrap; max-width: 62%; justify-content: flex-end; }
+  .settings-body :deep(.fr-ctl > *) { max-width: 100%; }
+  .settings-body :deep(.fr-hint) { font-size: var(--fs-xs); color: var(--ui-muted); line-height: 1.5; }
+  .settings-body :deep(.fr-label) { font-size: var(--fs-sm); }
+  .settings-card :deep(.ov-input) { background: var(--ui-field); border-color: var(--ui-edge); }
+  .settings-card :deep(option) { background: var(--ui-popover); color: var(--text); }
+  .settings-card :deep(:is(button, summary, [role=radio], .ov-input):focus-visible) {
+    outline: 2px solid var(--accent); outline-offset: -2px;
+  }
+  .settings-foot { flex-wrap: wrap; border-top: 1px solid var(--ui-edge); }
+  .settings-foot .btn { min-width: 76px; }
+  .settings-foot .integrity-ok {
+    margin: 0 auto 0 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ui-muted);
+    font-size: var(--fs-xs);
+  }
+  .integrity-ok :deep(svg) { color: var(--success-text); }
+  .integrity-bar { max-height: min(22vh, 10rem); overflow: auto; margin: var(--sp-2) var(--sp-3) 0; }
+  .integrity-head { flex-wrap: wrap; }
+  .integrity-title { flex-basis: 160px; }
+  .ai-settings-pages { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: 0 0 var(--sp-3); }
+  .settings-body :deep(.kbd-key) {
+    display: inline-block; background: var(--ui-field); backdrop-filter: none;
+  }
   .kbd-keys { flex-wrap: wrap; }
   .kbd-row { gap: var(--sp-2); flex-wrap: wrap; }
-  .setting-quick, .hk-head, .hk-row, .settings-foot { flex-wrap: wrap; }
+  .setting-quick, .hk-head, .hk-row { flex-wrap: wrap; }
   .setting-quick { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--fs-sm); }
+  .settings-main > .setting-quick { padding: var(--sp-3); }
+  .setting-quick[data-guide], nav.setting-quick {
+    padding: var(--sp-2); background: var(--ui-inset); border-radius: var(--r-md);
+  }
   .key-reference { margin-top: var(--sp-3); font-size: var(--fs-sm); }
   .key-reference summary { cursor: pointer; padding: var(--sp-2); }
   .issue-link { margin-right: auto; color: var(--t-err); }
   .hk-bad { flex-basis: 100%; overflow-wrap: anywhere; }
-  @container settings (max-width: 620px) {
+
+  @container settings (max-width: 760px) {
+    .settings-layout { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
     .settings-tabs { display: none; }
-    .section-select { display: block; flex: none; width: 100%; margin-bottom: var(--sp-2); }
-    .settings-head { gap: var(--sp-2); margin-bottom: var(--sp-2); }
+    .settings-layout .section-select {
+      display: block; width: calc(100% - var(--sp-3) * 2);
+      margin: var(--sp-2) var(--sp-3) 0;
+    }
+    .settings-head, .settings-foot { gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); }
     .settings-title { font-size: var(--fs-md); }
-    .settings-head .settings-search { position: static; }
-    .settings-head .settings-search-results { width: 100%; max-width: none; }
-    .settings-body .field-row { flex-direction: column; align-items: stretch; gap: var(--sp-2); margin: 0; padding: var(--sp-2) 0; }
-    .field-row .fr-ctl { flex-wrap: wrap; max-width: 100%; justify-content: flex-start; }
-    .fr-ctl > *, .settings-body .ov-input { max-width: 100%; min-width: 0; }
+    .settings-body { padding: var(--sp-3); }
+    .settings-head .settings-search-results { width: calc(100% - var(--sp-3) * 2); right: var(--sp-3); }
+  }
+  @container settings (max-width: 460px) {
+    .settings-head { flex-wrap: wrap; }
+    .settings-close { margin-left: auto; }
+    .settings-head .settings-search { order: 1; flex-basis: 100%; }
+    .settings-foot .integrity-ok { font-size: var(--fs-xs); max-width: 37%; }
+    .settings-foot .btn { min-width: 0; }
+  }
+  @container settings-content (max-width: 596px) {
+    .settings-body :deep(.field-row) { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
+    .settings-body :deep(.fr-ctl) { max-width: 100%; justify-content: flex-start; }
+    .settings-body :deep(.ov-input) { max-width: 100%; min-width: 0; }
     .hk-lb { width: 100%; }
     .sp-table { overflow-x: auto; }
-    .settings-foot { padding-top: var(--sp-2); margin-top: var(--sp-2); }
   }
 </style>

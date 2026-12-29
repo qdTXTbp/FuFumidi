@@ -342,6 +342,8 @@ input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
   transition: opacity var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard));
 }
 .ov-leave-active { transition-duration: var(--spring-dur-fast, var(--dur-fast)); }
+/* A closed drawer must release input immediately, even if animation frames are throttled. */
+:is(.ap-mask,.overlay).ov-leave-active { pointer-events: none; }
 .ov-enter-from, .ov-leave-to { opacity: 0; }
 .ov-enter-active .overlay-card, .ov-leave-active .overlay-card,
 .ov-enter-active .ed-modal, .ov-leave-active .ed-modal,

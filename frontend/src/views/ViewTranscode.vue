@@ -1,4 +1,5 @@
 <script setup>
+import { navigateWorkspace } from '../core/workspace_tabs.js';
 import { defineAsyncComponent, ref, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { CREATE_TABS as tabs } from '../core/workspace_tabs.js';
@@ -31,7 +32,7 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 </script>
 <template>
   <div class="group-page">
-    <div class="group-tabs" v-slide-tabs>
+    <div class="group-tabs" v-slide-tabs role="group" :aria-label="t('创作')" @keydown="navigateWorkspace($event,select)">
       <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>

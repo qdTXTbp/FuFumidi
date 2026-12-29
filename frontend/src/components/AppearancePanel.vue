@@ -1,7 +1,7 @@
 <script setup>
 // 统一外观抽屉（2026-10-22）：主题 / 明暗模式 / 壁纸 / 减弱动态，一处改完即时预览。
 // 保留原有主题库与壁纸库入口，不替换旧数据与键名。
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from './Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
@@ -22,6 +22,25 @@ const vizBg = useVizBgStore();
 const vbg = vizBg.bg;
 const wpApplyTarget = ref('app'); // app | viz
 const tab = ref('theme');
+const tabList = ref(null);
+const panel = ref(null);
+const tabs = [
+  { id: 'theme', icon: 'palette', label: '主题' },
+  { id: 'wallpaper', icon: 'wallpaper', label: '壁纸' },
+  { id: 'display', icon: 'sliders', label: '显示' },
+  { id: 'profiles', icon: 'layers', label: '预设' },
+];
+function tabKey(e, index) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const count = tabs.length;
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? count - 1
+    : (index + (e.key === 'ArrowRight' ? 1 : -1) + count) % count;
+  tab.value = tabs[next].id;
+  nextTick(() => tabList.value?.querySelector('[aria-selected="true"]')?.focus());
+}
+watch(tab, () => { if (panel.value) panel.value.scrollTop = 0; });
 const material = computed(() => String((settingsStore.settings && settingsStore.settings.ui_material) || 'default'));
 let pendingPatch={}, flushTimer;
 function persistSliders(patch){
@@ -146,7 +165,7 @@ function pickVizImage() { void vizBg.pickImage(); }
 
 function clearVizWall() { vizBg.clearWall(); }
 function saveVizBg() { vizBg.save(); }
-function openThemes() { state.ui.themesOpen = true; }
+function openThemes() { close(); state.ui.themesOpen = true; }
 function openSound() { state.ui.appearanceOpen = false; state.ui.settingsTab = 'sound'; state.ui.settingsOpen = true; }
 async function pickLocal() {
   if (isVizTarget.value) { void pickVizImage(); return; }
@@ -171,6 +190,7 @@ function toggleMotion() {
   document.documentElement.classList.toggle('reduce-motion', reduceMotion.value);
 }
 function onEsc(e) {
+  if (e.defaultPrevented || e.isComposing || state.ui.themesOpen || state.ui.wallpaperOpen) return;
   if ((e.key === 'Escape' || e.key === 'Esc') && state.ui.appearanceOpen) {
     e.preventDefault();
     close();
@@ -178,6 +198,7 @@ function onEsc(e) {
 }
 onMounted(async () => {
   window.addEventListener('keydown', onEsc);
+  nextTick(() => tabList.value?.querySelector('[aria-selected="true"]')?.focus());
   try { await settingsStore.load(); } catch (e) {}
   try { await vizBg.init(); vizBg.setWallActive(vbg.mode === 'wallpaper'); } catch (e) {}
   try { reduceMotion.value = localStorage.getItem('fufumidi_reduce_motion') === '1'; } catch (e) {}
@@ -189,37 +210,40 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
 <template>
   <Teleport to="body">
     <div class="ap-mask" @click.self="close">
-      <aside class="ap-drawer" role="dialog" aria-modal="true" :aria-label="t('外观')">
+      <aside class="ap-drawer" role="dialog" aria-modal="true" :aria-label="t('外观')" v-focus-trap>
         <header class="ap-head">
-          <div><span class="ap-eyebrow">APPEARANCE</span><h2>{{ t('外观') }}</h2></div>
+          <Icon name="palette" :size="18" /><h2>{{ t('外观') }}</h2>
+          <button class="btn sm ghost" @click="openSound"><Icon name="volume" :size="13" /> {{ t('音效设置') }}</button>
           <button class="icon-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="close"><Icon name="close" :size="16" /></button>
         </header>
 
-        <nav class="ap-tabs" role="tablist" v-slide-tabs>
-          <button :class="{ on: tab === 'theme' }" @click="tab = 'theme'">{{ t('主题') }}</button>
-          <button :class="{ on: tab === 'wallpaper' }" @click="tab = 'wallpaper'">{{ t('壁纸') }}</button>
-          <button :class="{ on: tab === 'display' }" @click="tab = 'display'">{{ t('显示') }}</button>
-          <button :class="{on:tab==='profiles'}" @click="tab='profiles'">{{ t('预设') }}</button>
+        <nav class="ap-tabs" role="tablist" v-slide-tabs ref="tabList" :aria-label="t('外观')">
+          <button v-for="(item,i) in tabs" :key="item.id" :id="'ap-tab-' + item.id" role="tab"
+            :aria-selected="tab === item.id" :tabindex="tab === item.id ? 0 : -1" aria-controls="ap-content"
+            :class="{ on: tab === item.id }" @click="tab = item.id" @keydown="tabKey($event, i)">
+            <Icon :name="item.icon" :size="14" />{{ t(item.label) }}
+          </button>
         </nav>
+        <div ref="panel" class="ap-scroll" id="ap-content" role="tabpanel" :aria-labelledby="'ap-tab-' + tab">
         <AppearanceProfiles v-if="tab==='profiles'" @apply="syncProfile" />
 
         <section v-show="tab === 'theme'" class="ap-sec ap-sec-first">
-          <div class="ap-sec-head"><span>{{ t('主题') }}</span><button class="ap-link" @click="openThemes">{{ t('全部主题库') }} <Icon name="forward" :size="12" /></button></div>
+          <div class="ap-sec-head"><span>{{ t('主题') }} <small>{{ t(currentName) }}</small></span><button class="ap-link" @click="openThemes">{{ t('全部主题库') }} <Icon name="forward" :size="12" /></button></div>
           <div class="ap-modes" v-slide-tabs>
-            <button :class="{ on: mode === 'dark' }" @click="chooseMode('dark')">{{ t('深色') }}</button>
-            <button :class="{ on: mode === 'light' }" @click="chooseMode('light')">{{ t('浅色') }}</button>
-            <button :class="{ on: mode === 'auto' }" @click="chooseMode('auto')">{{ t('跟随系统') }}</button>
+            <button :aria-pressed="mode === 'dark'" :class="{ on: mode === 'dark' }" @click="chooseMode('dark')"><Icon name="moon" :size="13" />{{ t('深色') }}</button>
+            <button :aria-pressed="mode === 'light'" :class="{ on: mode === 'light' }" @click="chooseMode('light')"><Icon name="sun" :size="13" />{{ t('浅色') }}</button>
+            <button :aria-pressed="mode === 'auto'" :class="{ on: mode === 'auto' }" @click="chooseMode('auto')">{{ t('跟随系统') }}</button>
           </div>
           <div class="ap-th-grid">
-            <button v-for="th in featured" :key="th.id" class="ap-th" :class="{ on: theme === th.id }" @click="chooseTheme(th)">
-              <i :style="{ background: 'linear-gradient(135deg,' + th.accent + ',' + th.accent2 + ')' }"></i>
+            <button v-for="th in featured" :key="th.id" class="ap-th" :aria-pressed="theme === th.id" :class="{ on: theme === th.id }" @click="chooseTheme(th)">
+              <i :style="{ '--chip': th.accent, '--chip-alt': th.accent2 }"></i>
               <b>{{ t(th.name) }}</b>
               <small>{{ theme === th.id ? t('当前') : t(th.desc) }}</small>
               <span v-if="theme === th.id" class="ap-th-check"><Icon name="check" :size="12" /></span>
             </button>
           </div>
-          <div class="ap-row"><span>{{ t('强调色') }}</span><div class="ap-color"><input type="color" :value="accent || themeById(theme).accent" @input="accent = $event.target.value; chooseAccent()" /><button class="ap-link" @click="resetAccent">{{ t('还原默认') }}</button></div></div>
-          <div class="ap-row"><span>{{ t('界面材质') }}</span><div class="ap-material-grid"><button v-for="m in MATERIALS" :key="m.id" class="ap-material" :class="[ 'mat-' + m.id, { on: material === m.id } ]" :title="t(m.label)" @click="setMaterial(m.id)"><i></i><span>{{ t(m.label) }}</span></button></div></div>
+          <div class="ap-row"><span>{{ t('强调色') }}</span><div class="ap-color"><input type="color" :aria-label="t('强调色')" :value="accent || themeById(theme).accent" @input="accent = $event.target.value; chooseAccent()" /><button class="ap-link" @click="resetAccent">{{ t('还原默认') }}</button></div></div>
+          <div class="ap-row ap-surfaces"><span>{{ t('界面材质') }}</span><div class="ap-material-grid"><button v-for="m in MATERIALS" :key="m.id" class="ap-material" :aria-pressed="material === m.id" :class="[ 'mat-' + m.id, { on: material === m.id } ]" :title="t(m.label)" @click="setMaterial(m.id)"><i></i><span>{{ t(m.label) }}</span></button></div></div>
           <div class="ap-slider"><label for="ap-material-blur">{{ t('材质模糊') }}<b>{{ materialBlurValue }} px</b></label><input id="ap-material-blur" :aria-label="t('材质模糊')" type="range" min="0" max="40" step="1" :value="materialBlurValue"  @input="setMaterialBlur($event.target.value)" /></div>
           <div class="ap-slider"><label for="ap-material-opacity">{{ t('材质不透明度') }}<b>{{materialOpacityValue}}%</b></label><input id="ap-material-opacity" type="range" min="0" max="100" step="1" :value="materialOpacityValue" @input="setOpacity($event.target.value)"/></div>
           <div class="ap-row ap-row-tight"><button class="ap-link" @click="sharpen">{{t('关闭界面与壁纸模糊')}}</button><button class="ap-link" v-if="materialBlur !== null || materialOpacity !== null" @click="resetMaterialBlur">{{ t('恢复材质默认') }}</button></div>
@@ -230,12 +254,12 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
             <span>{{ t('壁纸') }}</span>
             <span class="ap-state" :class="{ on: isVizTarget ? vizActive : hasWallpaper }">{{ (isVizTarget ? vizActive : hasWallpaper) ? t('已启用') : t('未启用') }}</span>
           </div>
-          <div class="ap-row ap-row-tight"><span>{{ t('应用目标') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: wpApplyTarget === 'app' }" @click="wpApplyTarget = 'app'">{{ t('整窗壁纸') }}</button><button :class="{ on: wpApplyTarget === 'viz' }" @click="wpApplyTarget = 'viz'">{{ t('音符瀑布背景') }}</button></div></div>
+          <div class="ap-row ap-row-tight"><span>{{ t('应用目标') }}</span><div class="ap-seg" v-slide-tabs><button :aria-pressed="wpApplyTarget === 'app'" :class="{ on: wpApplyTarget === 'app' }" @click="wpApplyTarget = 'app'">{{ t('整窗壁纸') }}</button><button :aria-pressed="wpApplyTarget === 'viz'" :class="{ on: wpApplyTarget === 'viz' }" @click="wpApplyTarget = 'viz'">{{ t('音符瀑布背景') }}</button></div></div>
 
           <div class="ap-wp-sources">
-            <button :class="{ on: wpSource === 'local' }" @click="wpSource = 'local'">{{ t('本地') }}</button>
-            <button :class="{ on: wpSource === 'library' }" @click="wpSource = 'library'">{{ t('壁纸库') }}</button>
-            <button :class="{ on: wpSource === 'we' }" @click="wpSource = 'we'">Wallpaper Engine</button>
+            <button :aria-pressed="wpSource === 'local'" :class="{ on: wpSource === 'local' }" @click="wpSource = 'local'">{{ t('本地') }}</button>
+            <button :aria-pressed="wpSource === 'library'" :class="{ on: wpSource === 'library' }" @click="wpSource = 'library'">{{ t('壁纸库') }}</button>
+            <button :aria-pressed="wpSource === 'we'" :class="{ on: wpSource === 'we' }" @click="wpSource = 'we'">Wallpaper Engine</button>
           </div>
 
           <template v-if="wpSource === 'local'">
@@ -251,24 +275,24 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
                 <button v-if="hasWallpaper" class="btn sm ghost" @click="toggleWallpaper">{{ t('关闭壁纸') }}</button>
                 <button v-else class="btn sm ghost" @click="toggleWallpaper">{{ t('启用壁纸') }}</button>
               </div>
-              <div class="ap-row"><span>{{ t('适配方式') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fit === 'cover' }" @click="setFit('cover')">{{ t('填充') }}</button><button :class="{ on: fit === 'contain' }" @click="setFit('contain')">{{ t('完整显示') }}</button></div></div>
+              <div class="ap-row"><span>{{ t('适配方式') }}</span><div class="ap-seg" v-slide-tabs><button :aria-pressed="fit === 'cover'" :class="{ on: fit === 'cover' }" @click="setFit('cover')">{{ t('填充') }}</button><button :aria-pressed="fit === 'contain'" :class="{ on: fit === 'contain' }" @click="setFit('contain')">{{ t('完整显示') }}</button></div></div>
               <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ dim }}%</b></label><input type="range" min="0" max="80" step="1" id="ap-wallpaper-dim" :aria-label="t('暗化')" :value="dim" @input="dim = Number($event.target.value)" /></div>
               <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ blur }} px</b></label><input type="range" min="0" max="24" step="1" id="ap-wallpaper-blur" :aria-label="t('模糊')" :value="blur" @input="blur = Number($event.target.value)" /></div>
               <div class="ap-row ap-row-tight"><button class="ap-link" @click="sharpen">{{t('关闭界面与壁纸模糊')}}</button><button class="ap-link" @click="persistSliders({wallpaper_blur:null,wallpaper_dim:18})">{{t('恢复壁纸默认')}}</button></div>
             </template>
             <template v-else>
               <div class="ap-modes ap-viz-modes" v-slide-tabs>
-                <button :class="{ on: vbg.mode === 'theme' }" @click="setVizMode('theme')">{{ t('主题') }}</button>
-                <button :class="{ on: vbg.mode === 'solid' }" @click="setVizMode('solid')">{{ t('纯色') }}</button>
-                <button :class="{ on: vbg.mode === 'image' }" @click="setVizMode('image')">{{ t('图片') }}</button>
-                <button :class="{ on: vbg.mode === 'wallpaper' }" @click="setVizMode('wallpaper')">{{ t('动态壁纸') }}</button>
-                <button :class="{ on: vbg.mode === 'transparent' }" @click="setVizMode('transparent')">{{ t('透明') }}</button>
+                <button :aria-pressed="vbg.mode === 'theme'" :class="{ on: vbg.mode === 'theme' }" @click="setVizMode('theme')">{{ t('主题') }}</button>
+                <button :aria-pressed="vbg.mode === 'solid'" :class="{ on: vbg.mode === 'solid' }" @click="setVizMode('solid')">{{ t('纯色') }}</button>
+                <button :aria-pressed="vbg.mode === 'image'" :class="{ on: vbg.mode === 'image' }" @click="setVizMode('image')">{{ t('图片') }}</button>
+                <button :aria-pressed="vbg.mode === 'wallpaper'" :class="{ on: vbg.mode === 'wallpaper' }" @click="setVizMode('wallpaper')">{{ t('动态壁纸') }}</button>
+                <button :aria-pressed="vbg.mode === 'transparent'" :class="{ on: vbg.mode === 'transparent' }" @click="setVizMode('transparent')">{{ t('透明') }}</button>
               </div>
-              <div v-if="vbg.mode === 'solid'" class="ap-row"><span>{{ t('背景色') }}</span><input type="color" class="ap-color-input" :value="vbg.color" @input="vbg.color = $event.target.value; saveVizBg()" /></div>
+              <div v-if="vbg.mode === 'solid'" class="ap-row"><span>{{ t('背景色') }}</span><input type="color" :aria-label="t('背景色')" class="ap-color-input" :value="vbg.color" @input="vbg.color = $event.target.value; saveVizBg()" /></div>
               <div class="ap-wp-actions"><button class="btn sm" @click="pickVizImage"><Icon name="folder" :size="13" />{{ t('选择图片') }}</button><button v-if="vbg.wallPath || vbg.path" class="btn sm ghost" @click="clearLocal">{{ t('清除') }}</button></div>
               <template v-if="vbg.mode === 'image' || vbg.mode === 'wallpaper'">
-                <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ vbg.blur }} px</b></label><input type="range" min="0" max="40" step="1" :value="vbg.blur" @input="vbg.blur = Number($event.target.value); saveVizBg()" /></div>
-                <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ Math.round(vbg.dim * 100) }}%</b></label><input type="range" min="0" max="80" step="5" :value="Math.round(vbg.dim * 100)" @input="vbg.dim = Number($event.target.value) / 100; saveVizBg()" /></div>
+                <div class="ap-slider"><label>{{ t('模糊') }}<b>{{ vbg.blur }} px</b></label><input type="range" :aria-label="t('模糊')" min="0" max="40" step="1" :value="vbg.blur" @input="vbg.blur = Number($event.target.value); saveVizBg()" /></div>
+                <div class="ap-slider"><label>{{ t('暗化') }}<b>{{ Math.round(vbg.dim * 100) }}%</b></label><input type="range" :aria-label="t('暗化')" min="0" max="80" step="5" :value="Math.round(vbg.dim * 100)" @input="vbg.dim = Number($event.target.value) / 100; saveVizBg()" /></div>
               </template>
             </template>
           </template>
@@ -286,100 +310,173 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onEsc); });
 
         <section v-show="tab === 'display'" class="ap-sec ap-sec-first">
           <div class="ap-sec-head"><span>{{ t('显示与语言') }}</span></div>
-          <div class="ap-row"><span>{{ t('界面字号') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fontSize === 'standard' }" @click="setFont('standard')">{{ t('标准') }}</button><button :class="{ on: fontSize === 'large' }" @click="setFont('large')">{{ t('大') }}</button><button :class="{ on: fontSize === 'xlarge' }" @click="setFont('xlarge')">{{ t('超大') }}</button></div></div>
-          <div class="ap-row"><span>{{ t('界面密度') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: density === 'compact' }" @click="setDensity('compact')">{{ t('紧凑') }}</button><button :class="{ on: density === 'comfortable' }" @click="setDensity('comfortable')">{{ t('舒适') }}</button><button :class="{ on: density === 'relaxed' }" @click="setDensity('relaxed')">{{ t('宽松') }}</button></div></div>
-          <div class="ap-slider"><label>{{ t('界面圆角') }}<b>{{ radius }} px</b></label><input type="range" :min="RADIUS_MIN" :max="RADIUS_MAX" step="1" :value="radius" @input="setRadius($event.target.value)" /></div>
-          <div class="ap-row"><span>{{ t('界面字体') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: fontFace === 'mix' }" @click="setFontFace('mix')">{{ t('混搭') }}</button><button :class="{ on: fontFace === 'mono' }" @click="setFontFace('mono')">{{ t('等宽') }}</button><button :class="{ on: fontFace === 'sans' }" @click="setFontFace('sans')">{{ t('无衬线') }}</button></div></div>
-          <div class="ap-row"><span>{{ t('动效速度') }}</span><div class="ap-seg" v-slide-tabs><button :class="{ on: motionSpeed === 0.6 }" @click="setMotionSpeed(0.6)">0.6×</button><button :class="{ on: motionSpeed === 1 }" @click="setMotionSpeed(1)">{{ t('标准') }}</button><button :class="{ on: motionSpeed === 1.4 }" @click="setMotionSpeed(1.4)">1.4×</button></div></div>
-          <div class="ap-slider"><label>{{ t('界面缩放') }}<b>{{ Math.round(uiScale * 100) }}%</b></label><input type="range" :min="UI_SCALE_MIN" :max="UI_SCALE_MAX" :step="UI_SCALE_STEP" :value="uiScale" @input="setUiScale($event.target.value)" /></div>
-          <div class="ap-row"><span>{{ t('界面语言') }}</span><select class="ap-select" :value="lang" @change="setLanguage($event.target.value)"><option value="zh">简体中文</option><option value="zh-Hant">繁體中文</option><option value="en">English</option><option value="ja">日本語</option></select></div>
-          <div class="ap-row"><span>{{ t('减少动态效果') }}</span><button class="ap-switch" :class="{ on: reduceMotion }" :aria-pressed="reduceMotion" @click="toggleMotion"><i></i></button></div>
+          <div class="ap-row"><span>{{ t('界面字号') }}</span><div class="ap-seg" v-slide-tabs><button :aria-pressed="fontSize === 'standard'" :class="{ on: fontSize === 'standard' }" @click="setFont('standard')">{{ t('标准') }}</button><button :aria-pressed="fontSize === 'large'" :class="{ on: fontSize === 'large' }" @click="setFont('large')">{{ t('大') }}</button><button :aria-pressed="fontSize === 'xlarge'" :class="{ on: fontSize === 'xlarge' }" @click="setFont('xlarge')">{{ t('超大') }}</button></div></div>
+          <div class="ap-row"><span>{{ t('界面密度') }}</span><div class="ap-seg" v-slide-tabs><button :aria-pressed="density === 'compact'" :class="{ on: density === 'compact' }" @click="setDensity('compact')">{{ t('紧凑') }}</button><button :aria-pressed="density === 'comfortable'" :class="{ on: density === 'comfortable' }" @click="setDensity('comfortable')">{{ t('舒适') }}</button><button :aria-pressed="density === 'relaxed'" :class="{ on: density === 'relaxed' }" @click="setDensity('relaxed')">{{ t('宽松') }}</button></div></div>
+          <div class="ap-slider"><label>{{ t('界面圆角') }}<b>{{ radius }} px</b></label><input type="range" :aria-label="t('界面圆角')" :min="RADIUS_MIN" :max="RADIUS_MAX" step="1" :value="radius" @input="setRadius($event.target.value)" /></div>
+          <div class="ap-row"><span>{{ t('界面字体') }}</span><div class="ap-seg" v-slide-tabs><button :aria-pressed="fontFace === 'mix'" :class="{ on: fontFace === 'mix' }" @click="setFontFace('mix')">{{ t('混搭') }}</button><button :aria-pressed="fontFace === 'mono'" :class="{ on: fontFace === 'mono' }" @click="setFontFace('mono')">{{ t('等宽') }}</button><button :aria-pressed="fontFace === 'sans'" :class="{ on: fontFace === 'sans' }" @click="setFontFace('sans')">{{ t('无衬线') }}</button></div></div>
+          <div class="ap-row"><span>{{ t('动效速度') }}</span><div class="ap-seg" v-slide-tabs><button :aria-pressed="motionSpeed === 0.6" :class="{ on: motionSpeed === 0.6 }" @click="setMotionSpeed(0.6)">0.6×</button><button :aria-pressed="motionSpeed === 1" :class="{ on: motionSpeed === 1 }" @click="setMotionSpeed(1)">{{ t('标准') }}</button><button :aria-pressed="motionSpeed === 1.4" :class="{ on: motionSpeed === 1.4 }" @click="setMotionSpeed(1.4)">1.4×</button></div></div>
+          <div class="ap-slider"><label>{{ t('界面缩放') }}<b>{{ Math.round(uiScale * 100) }}%</b></label><input type="range" :aria-label="t('界面缩放')" :min="UI_SCALE_MIN" :max="UI_SCALE_MAX" :step="UI_SCALE_STEP" :value="uiScale" @input="setUiScale($event.target.value)" /></div>
+          <div class="ap-row"><span>{{ t('界面语言') }}</span><select class="ap-select" :aria-label="t('界面语言')" :value="lang" @change="setLanguage($event.target.value)"><option value="zh">简体中文</option><option value="zh-Hant">繁體中文</option><option value="en">English</option><option value="ja">日本語</option></select></div>
+          <div class="ap-row"><span>{{ t('减少动态效果') }}</span><button class="ap-switch" :aria-label="t('减少动态效果')" :class="{ on: reduceMotion }" :aria-pressed="reduceMotion" @click="toggleMotion"><i></i></button></div>
           <p class="ap-note">{{ t('关闭过渡与壁纸动效，适合长时间工作或低性能设备。') }}</p>
         </section>
 
-        <footer class="ap-foot">
-          <button class="btn sm ghost" @click="openSound"><Icon name="volume" :size="13" /> {{ t('音效设置') }}</button>
-          <span class="ap-note">{{ t('设置会立即应用并记住。') }}</span>
-        </footer>
+        <p v-if="tab !== 'profiles'" class="ap-note ap-status"><Icon name="check" :size="13" />{{ t('设置会立即应用并记住。') }}</p>
+        </div>
       </aside>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.ap-material-grid { display: flex; gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-end; }
-.ap-material { width: 46px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface); color: var(--text3); padding: 3px 2px; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); font-size: var(--fs-xs); }
-.ap-material.on { border-color: var(--accent-sky); color: var(--text); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-sky) 30%, transparent); }
-.ap-material i { width: 28px; height: 12px; border-radius: var(--r-sm); border: 1px solid color-mix(in srgb, var(--text) 12%, transparent); }
-.ap-material.mat-default i { background: var(--surface-soft); }
-.ap-material.mat-glass i { background: linear-gradient(135deg, rgba(255,255,255,.52), rgba(140,190,255,.15)); backdrop-filter: blur(5px); }
-.ap-material.mat-acrylic i { background: linear-gradient(120deg, rgba(255,255,255,.68), rgba(150,170,220,.28)); }
-.ap-material.mat-mica i { background: linear-gradient(145deg, rgba(255,255,255,.55), rgba(90,140,210,.22) 55%, rgba(255,255,255,.24)); }
-.ap-material.mat-frosted i { background: rgba(220,230,245,.48); filter: blur(1px); }
-.ap-material.mat-velvet i { background: radial-gradient(circle at 30% 20%, rgba(255,255,255,.22), rgba(30,35,55,.92)); }
-
-.ap-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; margin-bottom: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
-.ap-tabs button { border: 0; border-radius: var(--r-sm); padding: var(--sp-2); background: transparent; color: var(--text3); font-size: var(--fs-sm); cursor: pointer; }
-.ap-tabs button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-1); }
-.ap-sec-first { border-top: 0; padding-top: var(--sp-3); }
-.ap-wp-sources { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-1); margin-top: var(--sp-3); }
-.ap-wp-sources button { border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface); color: var(--text3); padding: 6px; font-size: var(--fs-xs); cursor: pointer; }
-.ap-wp-sources button.on { color: var(--text); border-color: color-mix(in srgb, var(--accent-sky) 45%, var(--hairline)); background: color-mix(in srgb, var(--accent-sapphire) 10%, var(--surface)); }
-.ap-row-tight { margin-top: var(--sp-3); }
-
-.ap-mask { position: fixed; inset: 0; z-index: var(--z-overlay); background: color-mix(in srgb, var(--canvas) 10%, transparent); }
-.ap-drawer { position: absolute; right: 0; top: 0; bottom: 0; overflow-y: auto; background-color: color-mix(in srgb, var(--canvas) 92%, transparent); backdrop-filter: var(--glass-blur); border-left: 1px solid color-mix(in srgb, var(--ornament) 34%, var(--hairline)); box-shadow: var(--sh-3); padding: var(--sp-5); color: var(--text); animation: ap-in var(--motion-base) var(--ease-out); }
-@keyframes ap-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
-.ap-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-5); }
-.ap-eyebrow { color: var(--accent-sky); font: var(--fs-xs) var(--font-num); letter-spacing: .16em; }
-.ap-head h2 { margin: var(--sp-1) 0 0; font-size: var(--fs-xl); letter-spacing: -.02em; }
-.ap-sec { padding: var(--sp-4) 0; border-top: 1px solid var(--hairline); }
-.ap-sec-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-2); font-size: var(--fs-sm); font-weight: 700; color: var(--text); }
-.ap-link { border: 0; background: transparent; color: var(--accent-sky); font-size: var(--fs-xs); cursor: pointer; display: inline-flex; align-items: center; gap: var(--sp-1); }
-.ap-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
-.ap-modes button { border: 0; border-radius: var(--r-sm); padding: var(--sp-2); color: var(--text3); background: transparent; font-size: var(--fs-sm); cursor: pointer; }
-.ap-modes button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-1); }
-.ap-th-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); margin-top: var(--sp-2); }
-.ap-th { position: relative; text-align: left; display: grid; grid-template-columns: 20px 1fr; gap: var(--sp-1) var(--sp-2); align-items: center; padding: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 58%, transparent); color: var(--text); cursor: pointer; }
-.ap-th:hover { border-color: color-mix(in srgb, var(--accent-sky) 35%, var(--hairline)); }
-.ap-th.on { border-color: var(--accent-sky); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-sky) 20%, transparent); }
-.ap-th i { width: 20px; height: 20px; border-radius: var(--r-sm); display: block; }
+.ap-mask { position: fixed; inset: 0; z-index: var(--z-overlay); background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.ap-mask .ap-drawer[role="dialog"] {
+  position: absolute; inset: 0 0 0 auto;
+  width: min(520px, 100vw);
+  display: flex;
+  flex-direction: column;
+  container: appearance / inline-size;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--ui-popover, var(--canvas)) !important;
+  border-left: 1px solid var(--ui-edge) !important;
+  backdrop-filter: none;
+  box-shadow: var(--sh-3);
+}
+.ap-head {
+  display: flex; align-items: center; flex: none; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  color: var(--accent);
+}
+.ap-head h2 { margin: 0 auto 0 0; color: var(--text); font-size: var(--fs-lg); font-weight: 700; }
+.ap-drawer :deep(:is(button, input, select, summary):focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ap-drawer :deep(option) { background: var(--ui-popover); color: var(--text); }
+.ap-tabs, .ap-modes, .ap-wp-sources, .ap-seg {
+  display: grid; grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 2px; padding: 3px; border: 1px solid var(--ui-edge);
+  border-radius: var(--r-md); background: var(--ui-inset);
+}
+.ap-modes, .ap-wp-sources { margin-block: var(--sp-2); }
+.ap-tabs { flex: none; margin-inline: var(--sp-4); margin-bottom: var(--sp-3); grid-template-columns: repeat(4, minmax(0,1fr)); }
+.ap-seg { display: inline-flex; max-width: 100%; }
+.ap-seg button { flex: 1 1 auto; }
+.ap-drawer :is(.ap-modes,.ap-seg) :deep(.fu-tab-ind) { background: var(--ui-popover); box-shadow: var(--sh-1); }
+.ap-drawer :is(.ap-tabs, .ap-modes, .ap-wp-sources, .ap-seg) button {
+  display: inline-flex; justify-content: center; align-items: center; gap: var(--sp-1);
+  background: transparent; border: 0; border-radius: var(--r-sm); position: relative;
+  min-height: 30px; min-width: 0; padding: 4px var(--sp-2);
+  font-size: var(--fs-sm); color: var(--ui-muted); overflow-wrap: anywhere; cursor: pointer;
+}
+.ap-drawer .ap-tabs button { min-height: 34px; border-radius: var(--r-pill); }
+.ap-drawer :is(.ap-modes, .ap-wp-sources, .ap-seg) button.on { color: var(--text); font-weight: 600; }
+.ap-drawer .ap-wp-sources { grid-template-columns: 1fr 1fr 1.5fr; }
+.ap-drawer .ap-wp-sources button.on { background: var(--ui-popover); box-shadow: var(--sh-1); }
+.ap-drawer :is(.ap-modes, .ap-seg, .ap-tabs, .ap-wp-sources) button:not(.on):hover { background: var(--ui-hover); color: var(--text); }
+.ap-scroll {
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--ui-edge);
+  scroll-padding-block: var(--sp-3);
+}
+.ap-scroll :deep(.profiles) { margin-top: 0; }
+.ap-scroll :deep(.profiles select) { max-width: 100%; background: var(--ui-field); }
+.ap-scroll :deep(.profiles > div:last-child) { background: var(--ui-popover); }
+.ap-sec-head, .ap-row, .ap-slider label {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--sp-2); color: var(--text2); font-size: var(--fs-sm);
+}
+.ap-sec-head { margin-bottom: var(--sp-2); color: var(--text); font-weight: 650; }
+.ap-sec-head small { font-weight: 400; margin-inline-start: var(--sp-2); color: var(--ui-muted); font-size: var(--fs-xs); }
+.ap-row, .ap-slider { margin-top: var(--sp-3); }
+.ap-row-tight { margin-top: var(--sp-2); }
+.ap-link {
+  display: inline-flex; align-items: center; gap: var(--sp-1); padding: 0;
+  min-height: 26px; border: 0; background: transparent; color: var(--accent);
+  font-size: var(--fs-sm); font-weight: 500; cursor: pointer;
+}
+.ap-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ap-th-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--sp-2); }
+.ap-th, .ap-material {
+  display: grid; position: relative; gap: var(--sp-1); align-items: center;
+  border: 1px solid var(--ui-edge); border-radius: var(--r-md); color: var(--text);
+  background: var(--ui-field); padding: var(--sp-2); cursor: pointer; min-width: 0;
+}
+.ap-th { grid-template-columns: 32px minmax(0,1fr); gap: 2px var(--sp-2); text-align: start; padding-right: var(--sp-4); }
+.ap-th:hover, .ap-material:hover { background: var(--ui-hover); }
+.ap-th.on, .ap-material.on { border-color: var(--accent); background: color-mix(in srgb,var(--accent) 8%,var(--ui-popover)); }
+.ap-th i {
+  width: 32px; aspect-ratio: 1; grid-row: 1 / 3;
+  border-radius: var(--r-sm);
+  background: linear-gradient(135deg, var(--chip), var(--chip-alt) 74%, var(--chip));
+}
+.ap-th b, .ap-th small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ap-th b { font-size: var(--fs-sm); font-weight: 600; }
-.ap-th small { grid-column: 2; font-size: var(--fs-xs); color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ap-th-check { position: absolute; right: var(--sp-1); top: var(--sp-1); color: var(--accent-sky); }
-.ap-note { margin: var(--sp-2) 0 0; color: var(--text3); font-size: var(--fs-xs); line-height: 1.6; }
-.ap-state { color: var(--text3); font-size: var(--fs-xs); font-weight: 400; }
-.ap-state.on { color: var(--accent-sky); }
-.ap-wp-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface-soft); }
-.ap-wp-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); border: 0; border-radius: var(--r-sm); padding: var(--sp-2); background: transparent; color: var(--text3); font-size: var(--fs-sm); cursor: pointer; }
-.ap-wp-tabs button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-1); }
-.ap-preview { position: relative; height: 152px; margin-top: var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-md); overflow: hidden; background: linear-gradient(135deg, color-mix(in srgb, var(--accent-sapphire) 16%, var(--surface)), var(--surface-soft)); }
-.ap-preview img { width: 100%; height: 100%; object-fit: cover; opacity: .72; }
-.ap-preview-ph { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-1); color: var(--text3); font-size: var(--fs-xs); }
-.ap-preview-tag { position: absolute; left: var(--sp-2); bottom: var(--sp-2); max-width: calc(100% - var(--sp-4)); padding: 2px var(--sp-2); border-radius: var(--r-pill); background: color-mix(in srgb, var(--canvas) 70%, transparent); color: var(--text2); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ap-wp-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); flex-wrap: wrap; }
-.ap-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-top: var(--sp-3); font-size: var(--fs-sm); color: var(--text2); }
-.ap-seg { display: inline-flex; padding: 2px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface-soft); }
-.ap-seg button { border: 0; background: transparent; color: var(--text3); min-height: 28px; padding: 0 var(--sp-2); border-radius: var(--r-xs); font-size: var(--fs-xs); cursor: pointer; }
-.ap-seg button.on { background: var(--surface); color: var(--text); }
-.ap-slider { margin-top: var(--sp-3); }
-.ap-slider label { display: flex; align-items: center; justify-content: space-between; color: var(--text2); font-size: var(--fs-sm); }
-.ap-slider label b { color: var(--accent-sky); font: var(--fs-xs) var(--font-num); }
-.ap-slider input { width: 100%; accent-color: var(--accent-sapphire); margin-top: var(--sp-1); }
-.ap-switch { width: 34px; height: 18px; border-radius: var(--r-pill); border: 1px solid var(--hairline); background: var(--surface-soft); position: relative; cursor: pointer; }
-.ap-switch i { position: absolute; width: 12px; height: 12px; border-radius: 50%; left: 2px; top: 2px; background: var(--text3); transition: transform var(--dur-1), background var(--dur-1); }
-.ap-switch.on { background: color-mix(in srgb, var(--accent-sapphire) 38%, var(--surface)); border-color: color-mix(in srgb, var(--accent-sky) 40%, var(--hairline)); }
-.ap-switch.on i { transform: translateX(16px); background: var(--accent-sky); }
-.ap-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding-top: var(--sp-4); border-top: 1px solid var(--hairline); }
-.ap-foot .ap-note { margin: 0; }
-@media (max-width: 640px) { .ap-drawer { width: 100vw; padding: var(--sp-4); } }
+.ap-th small { font-size: var(--fs-xs); color: var(--ui-muted); }
+.ap-th-check { position: absolute; right: var(--sp-1); top: var(--sp-1); color: var(--accent); }
 .ap-color { display: flex; align-items: center; gap: var(--sp-2); }
-.ap-color input[type="color"] { width: 34px; height: 24px; padding: 0; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: none; cursor: pointer; }
-.ap-select { border: 1px solid var(--hairline); border-radius: var(--r-sm); background: var(--surface-soft); color: var(--text); padding: var(--sp-1) var(--sp-2); font-size: var(--fs-sm); }
-.ap-library { margin-top: var(--sp-3); border-top: 1px solid var(--hairline); padding-top: var(--sp-3); }
-.ap-drawer { width: min(580px, 94vw) !important; }
-.ap-viz-modes { grid-template-columns: repeat(3, 1fr); }
-.ap-color-input { width: 44px; height: 26px; border: 1px solid var(--hairline); border-radius: var(--r-sm); background: transparent; padding: 1px; }
-.ap-subsec { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--hairline); }
-.ap-subsec .ap-sec-head { margin-bottom: 8px; }
+.ap-color input[type="color"], .ap-color-input { width: 38px; height: 26px; padding: 1px; border: 1px solid var(--ui-edge); border-radius: var(--r-sm); background: var(--ui-field); cursor: pointer; }
+.ap-surfaces { padding-top: var(--sp-3); border-top: 1px solid var(--ui-edge); font-weight: 600; }
+.ap-material-grid { width: 100%; display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: var(--sp-1); }
+.ap-material { padding: var(--sp-1); font-size: var(--fs-xs); overflow-wrap: anywhere; border-radius: var(--r-sm); }
+.ap-material i {
+  height: 22px; border-radius: var(--r-xs);
+  border: 1px solid color-mix(in srgb,var(--text) 12%,transparent);
+}
+.ap-material.mat-default i { background: var(--ui-inset); }
+.ap-material.mat-glass i { background: linear-gradient(125deg, var(--ui-inset) 32%, var(--accent-sky) 50%, var(--ui-field) 51%, var(--ui-inset)); }
+.ap-material.mat-acrylic i { background: linear-gradient(142deg, var(--accent-sky), var(--ui-inset) 74%); }
+.ap-material.mat-mica i { background: radial-gradient(ellipse at top left, var(--accent-sky), var(--ui-inset) 74%, var(--ui-hover)); }
+.ap-material.mat-frosted i { background: linear-gradient(115deg, var(--ui-inset), color-mix(in srgb,var(--accent-sky) 40%,var(--ui-field)), var(--ui-inset)); filter: blur(1px); }
+.ap-material.mat-velvet i { background: radial-gradient(ellipse at 26% 0%, var(--ui-muted), var(--ink)); }
+.ap-slider label b { color: var(--accent); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.ap-slider input { display: block; width: 100%; margin: var(--sp-1) 0 0; accent-color: var(--accent); }
+.ap-note, .ap-state { color: var(--ui-muted); font-size: var(--fs-xs); font-weight: 400; line-height: 1.5; }
+.ap-note { margin: var(--sp-2) 0 0; }
+.ap-state.on { color: var(--success-text); }
+.ap-status {
+  display: flex; align-items: center; gap: var(--sp-1);
+  margin-top: var(--sp-4); padding-block: var(--sp-3); border-top: 1px solid var(--ui-edge);
+}
+.ap-preview {
+  position: relative; height: clamp(104px,23vh,184px);
+  margin-top: var(--sp-3); border: 1px solid var(--ui-edge);
+  border-radius: var(--r-md); overflow: hidden; background: var(--ui-inset);
+}
+.ap-preview img { width: 100%; height: 100%; object-fit: cover; }
+.ap-preview-ph {
+  width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); color: var(--ui-muted); font-size: var(--fs-sm); overflow-wrap: anywhere;
+}
+.ap-preview-tag {
+  position: absolute; left: var(--sp-2); bottom: var(--sp-2);
+  max-width: calc(100% - var(--sp-4)); padding: 2px var(--sp-2);
+  border-radius: var(--r-sm); background: var(--ui-popover); color: var(--text2);
+  font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ap-wp-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); flex-wrap: wrap; }
+.ap-viz-modes { grid-template-columns: repeat(5,minmax(0,1fr)); }
+.ap-library { margin-top: var(--sp-3); border-top: 1px solid var(--ui-edge); padding-top: var(--sp-3); }
+.ap-select { border: 1px solid var(--ui-edge); border-radius: var(--r-sm); background: var(--ui-field); color: var(--text); padding: var(--sp-1) var(--sp-2); font-size: var(--fs-sm); }
+.ap-switch {
+  flex: none; width: 38px; height: 22px; border-radius: var(--r-pill);
+  border: 1px solid var(--ui-edge); background: var(--ui-inset); position: relative; cursor: pointer;
+}
+.ap-switch i {
+  position: absolute; width: 14px; height: 14px; border-radius: 50%; left: 3px; top: 3px;
+  background: var(--ui-muted); transition: transform var(--motion-fast), background var(--motion-fast);
+}
+.ap-switch.on { background: var(--accent); border-color: var(--accent); }
+.ap-switch.on i { transform: translateX(16px); background: var(--on-accent); }
+@container appearance (max-width: 420px) {
+  .ap-head, .ap-scroll { padding-inline: var(--sp-3); }
+  .ap-tabs { margin-inline: var(--sp-3); }
+  .ap-tabs :deep(svg) { display: none; }
+  .ap-viz-modes, .ap-material-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .ap-drawer :is(.ap-tabs,.ap-modes,.ap-seg) button { padding-inline: var(--sp-1); }
+  .ap-th { grid-template-columns: 24px minmax(0,1fr); }
+  .ap-th i { width: 24px; }
+}
+@container appearance (max-width: 320px) {
+  .ap-th-grid { grid-template-columns: minmax(0,1fr); }
+  .ap-row .ap-seg { width: 100%; }
+}
 </style>

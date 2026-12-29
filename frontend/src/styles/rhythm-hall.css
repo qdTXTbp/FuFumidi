@@ -2,13 +2,13 @@
    The record illustrations and live note skins keep their own palettes. */
 .app-main:has(>.rh-page){overflow:hidden;scrollbar-gutter:auto;}
 :is(.rh-scope, .lv-drawer, .rx-screen, .co-sheet, .finale) {
-  --hall-edge:var(--hairline);
+  --hall-edge:var(--ui-edge,var(--hairline));
   --hall-glass:color-mix(in srgb,var(--surface) 90%,transparent);
   --hall-muted:color-mix(in srgb,var(--steel) 77%,var(--ink));
   --hall-link:color-mix(in srgb,var(--accent) 47%,var(--ink));
   --hall-rim:color-mix(in srgb,var(--accent) 36%,var(--hairline));
   --hall-wash:color-mix(in srgb,var(--accent) 10%,var(--surface));
-  --hall-action:linear-gradient(116deg,var(--accent),color-mix(in srgb,var(--accent) 84%,var(--accent2)));
+  --hall-action:var(--accent-grad,var(--accent));
   --hall-background:radial-gradient(ellipse at 82% 3%,color-mix(in srgb,var(--accent) 6%,transparent),transparent 61%),color-mix(in srgb,var(--canvas) 94%,transparent);
   --hall-depth:0 4px 16px color-mix(in srgb,var(--ink) 6%,transparent);
   --rh-main:var(--hall-link);
@@ -19,30 +19,37 @@
 }
 .rh-scope.rh-page {
   position:relative;isolation:isolate;min-height:0;height:100%;width:100%;overflow:hidden;
-  --hall-margin:clamp(18px,2.6cqw,70px);
-  --hall-font:clamp(14px,1.17cqw,20px);
-  --hall-title:clamp(22px,2.2cqw,42px);
+  --hall-margin:clamp(14px,1.6cqw,36px);
+  --hall-font:clamp(14px,1.04cqw,18px);
+  --hall-title:clamp(20px,1.65cqw,32px);
 }
-.rh-page .rh-toolbar {flex:none;height:56px;display:flex;align-items:center;padding:0 var(--hall-margin);
-  gap:clamp(12px,1.5cqw,28px);background:var(--hall-glass);color:var(--ink);border-bottom:1px solid var(--hairline);}
-.rh-page .rh-brand-disc {flex:none;color:var(--hall-link);--lib-ink:var(--surface);--lib-lemon:var(--accent);}
-.rh-page .rh-toolbar .rh-tabs {padding:6px 2px;border-radius:0;gap:clamp(2px,.6cqw,14px);
+.app-shell.wallpaper-on .rh-scope.rh-page {
+  /* The wallpaper is already dimmed. Keep the stage, overlays and theme artwork independent. */
+  --hall-glass:var(--shell-tint,var(--surface));
+  --hall-background:color-mix(in srgb,var(--canvas) 29%,transparent);
+  --hall-wash:color-mix(in srgb,var(--accent) 14%,var(--shell-tint,var(--canvas)));
+}
+.rh-page .rh-toolbar {flex:none;height:44px;display:flex;align-items:center;padding:0 var(--sp-3);
+  border:1px solid var(--ui-edge,var(--hairline));border-radius:var(--r-md);
+  gap:var(--sp-3);background:var(--hall-glass);color:var(--ink);border-bottom:1px solid var(--hairline);}
+.rh-page .rh-brand-disc {flex:none;width:23px;height:23px;color:var(--hall-link);--lib-ink:var(--surface);--lib-lemon:var(--accent);}
+.rh-page .rh-toolbar .rh-tabs {padding:var(--sp-1) 2px;border-radius:0;gap:var(--sp-1);
   border:0;position:relative;scrollbar-width:none;font-size:var(--hall-font);}
-.rh-page .rh-toolbar .rh-tabs .gp-tab {font-size:clamp(13px,1.08cqw,18px);font-weight:600;
-  border:none;color:var(--hall-muted);gap:var(--sp-2);padding:7px clamp(10px,1cqw,21px);line-height:1.4;}
+.rh-page .rh-toolbar .rh-tabs .gp-tab {font-size:var(--fs-sm);font-weight:600;
+  border:none;color:var(--hall-muted);gap:var(--sp-2);padding:6px var(--sp-3);line-height:1.35;}
 .rh-page .rh-toolbar .rh-tabs .gp-tab:not(.on):hover {background:var(--hall-wash);color:var(--ink);}
 .rh-page .rh-toolbar .rh-tabs .gp-tab.on {color:var(--on-accent)!important;text-shadow:none;}
 .rh-page .rh-toolbar .rh-tabs>.fu-tab-ind {background:var(--hall-action)!important;border:0;box-shadow:var(--hall-depth);}
 .rh-page .rh-tabs .gp-tab svg {width:1.1em;height:1.1em;}
-.rh-page .rh-tools {gap:clamp(6px,1.1cqw,19px);}
+.rh-page .rh-tools {gap:var(--sp-2);}
 .rh-page .rh-tools .rh-tool {width:30px;height:30px;padding:0;color:var(--hall-muted);
   border-radius:var(--r-sm);border:none;transition:background-color .15s, color .15s;}
-.rh-page .rh-tools .rh-tool svg {width:20px;height:20px;stroke-width:2.2px;}
+.rh-page .rh-tools .rh-tool svg {width:17px;height:17px;stroke-width:2px;}
 .rh-page .rh-tools .rh-tool.rh-expand {background:var(--surface-soft);box-shadow:inset 0 0 0 1px var(--hall-edge);color:var(--ink);}
 .rh-page .rh-tools .rh-tool:is(:hover,:focus-visible,[aria-pressed=true]) {background:var(--hall-wash);color:var(--hall-link);}
 .rh-page .rh-toolbar .rh-split {width:1px;height:17px;background:var(--hall-edge);}
 .rh-page .rh-body {position:relative;max-width:none;min-height:0;overflow:auto;overscroll-behavior:contain;
-  padding:clamp(14px,1.4cqw,24px) var(--hall-margin) clamp(24px,3.8cqw,92px);
+  padding:var(--sp-4) var(--hall-margin);
   scrollbar-color:var(--border-strong) transparent;scrollbar-width:thin;
   --rh-gap:clamp(12px,1.06cqw,22px);color:var(--ink);}
 .rh-page .rh-body>.rh-feedback {background:var(--surface);border:1px solid var(--hall-edge);box-shadow:var(--hall-depth);color:var(--ink);}
@@ -81,7 +88,7 @@
   .rh-page .rh-brand-disc {width:26px;}
 }
 @container rhythm (max-width:845px){
-  .rh-page .rh-toolbar {height:49px;gap:var(--sp-2);}
+  .rh-page .rh-toolbar {height:42px;gap:var(--sp-2);}
   .rh-page .rh-toolbar .rh-tabs .gp-tab {padding-inline:9px;}
   .rh-page .rh-toolbar .rh-tabs .gp-tab svg,.rh-page .rh-brand-disc,.rh-page .rh-split {display:none;}
   .rh-page .rh-tools {gap:var(--sp-1);}

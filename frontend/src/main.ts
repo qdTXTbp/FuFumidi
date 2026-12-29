@@ -24,6 +24,7 @@ import './styles/brand.css';
 import './styles/window-chrome.css';
 // 全局动效层：关键帧 / 全元素交互反馈 / 页面与浮层过渡 / 滑动胶囊（必须在所有皮肤之后）
 import './styles/motion.css';
+import './styles/surfaces.css';
 // 全局动效：把阻尼弹簧参数写成内联 CSS 变量（必须在样式加载后、挂载前）
 import { applyMotionVars } from './core/motion.js';
 import { initWindowChrome } from './core/windowChrome.js';

@@ -1,4 +1,5 @@
 <script setup>
+import { navigateWorkspace } from '../core/workspace_tabs.js';
 import { ref, computed, watch, provide, inject, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { WORKSPACE_TABS as tabs } from '../core/workspace_tabs.js';
@@ -76,7 +77,7 @@ function closeProject(e) {
 <template>
   <div class="group-page studio-host" :class="{ 'work-edit': tab === 'edit', 'edit-project': tab === 'edit' && projectOpen, 'work-roll': tab === 'singer' && page?.focusRoll, 'roll-only': workModeActive, 'roll-project': tab === 'singer' && page?.projectTools }">
     <header class="studio-heading" @keydown.esc="closeProject">
-      <div class="group-tabs" v-slide-tabs>
+      <div class="group-tabs" v-slide-tabs role="group" :aria-label="t('工作台')" @keydown="navigateWorkspace($event,select)">
         <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
           <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
         </button>

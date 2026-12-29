@@ -1,0 +1,122 @@
+/* Work surfaces stay opaque in plain themes. Only primary surfaces sample
+   the user's material; nested controls and repeating rows use a colour. */
+:root, .app-shell {
+  --ui-popover: color-mix(in srgb,var(--surface) 85%,var(--canvas));
+  --ui-panel: var(--surface);
+  --ui-field: color-mix(in srgb,var(--canvas) 66%,var(--surface));
+  --ui-inset: color-mix(in srgb,var(--ink) 5%,transparent);
+  --ui-hover: color-mix(in srgb,var(--accent) 10%,var(--ui-inset));
+  --ui-link: color-mix(in srgb,var(--accent) 52%,var(--ink));
+  --ui-edge: color-mix(in srgb,var(--ink) 6%,var(--hairline));
+  --ui-muted: color-mix(in srgb,var(--steel) 76%,var(--ink));
+}
+.app-shell.wallpaper-on {
+  --ui-panel: var(--panel-fill,var(--surface));
+  --ui-field: color-mix(in srgb,var(--canvas) 38%,transparent);
+  --ui-inset: color-mix(in srgb,var(--ink) 6%,transparent);
+  --ui-hover: color-mix(in srgb,var(--accent) 14%,var(--ui-inset));
+}
+/* Keep the workspace readable on both bright and dark wallpaper. */
+html[data-material] .app-shell.wallpaper-on .app-main {
+  background:color-mix(in srgb,var(--canvas) 24%,transparent);
+}
+.app-shell .app-main :is(.music-switch,.studio-heading,.group-page > .group-tabs,.rh-page .rh-toolbar,.rc-page .rc-tabs) {
+  background:var(--ui-panel) !important;
+  border-color:var(--ui-edge);
+  box-shadow:none;
+}
+.app-shell .app-main :is(.music-switch,.studio-heading,.rh-page .rh-toolbar) .group-tabs {
+  background:transparent !important;
+  border-color:transparent;
+  box-shadow:none;
+}
+.app-main .group-page .group-tabs {
+  align-items:center;
+  scrollbar-width:none;
+  overscroll-behavior-inline:contain;
+  scroll-padding-inline:var(--sp-2);
+}
+.app-main .group-tabs > .gp-tab {
+  display:inline-flex; align-items:center; justify-content:center; gap:var(--sp-2);
+  flex-shrink:0; font-size:var(--fs-sm); font-weight:600; white-space:nowrap;
+  line-height:1.35; min-height:32px; padding:6px var(--sp-3); border-radius:var(--r-sm);
+}
+.app-main .group-tabs > .gp-tab:not(.on) {color:var(--ui-muted);}
+.app-main .group-tabs > .gp-tab:not(.on):hover {color:var(--ink); background:var(--ui-inset);transform:none;}
+.app-main .group-tabs > .gp-tab.on {color:var(--on-accent);}
+.app-main .group-tabs > .gp-tab:focus-visible {
+  outline:2px solid var(--ui-link); outline-offset:-2px;
+}
+.app-main .group-tabs > .gp-tab.on:focus-visible {outline-color:var(--on-accent);}
+.app-main .group-tabs > .gp-tab svg {width:16px;height:16px;flex:none;}
+.app-main .group-page > .group-tabs, .app-main .studio-host:not(:is(.work-roll,.work-edit)) .studio-heading {
+  padding:var(--sp-1) var(--sp-2);
+  border:1px solid var(--ui-edge); border-radius:var(--r-md);
+}
+.app-main .studio-host .studio-heading .group-tabs {padding:0;border:0;top:auto;position:relative;}
+.app-main .studio-host:is(.work-roll,.work-edit) .studio-heading .gp-tab {min-height:28px;padding-block:var(--sp-1);}
+.app-main .studio-heading .editor-actions button {border-radius:var(--r-sm);}
+.app-main .group-tabs .cd-header {border-inline-start:1px solid var(--ui-edge);padding-left:var(--sp-2);}
+.app-main .group-tabs .cd-header button:not(:hover,.active) {color:var(--ui-muted);}
+.app-main .group-tabs .cd-header .cd-project:not(:hover,.active) {background:var(--ui-inset);}
+.app-main .studio-host .studio-bar.card {box-shadow:none;gap:var(--sp-2);border-radius:var(--r-md);}
+.app-main :is(.editor-panels,.cv-nav) button:focus-visible {outline-offset:-2px;}
+.app-main .cv-wrap .cv-nav button[aria-current=step] {background:var(--accent-dim);color:var(--ui-link);}
+.app-main .cv-wrap .cv-nav [aria-current=step] b {background:var(--accent);color:var(--on-accent);}
+.app-main .cv-wrap .cv-nav button:not([aria-current=step]) b {background:var(--ui-inset);color:var(--ink);}
+.app-main .cv-wrap :is(.cv-rail,.cv-center,.cv-footer),.app-main .dialogue-page :is(.panel,footer) {
+  border:1px solid var(--ui-edge);border-radius:var(--r-md);
+}
+.app-main .dialogue-page :is(.authorization,.dlg-row) {background:var(--ui-inset);}
+.app-main .cv-wrap .cv-nav button:not([aria-current=step]):hover {background:var(--ui-hover);color:var(--ink);}
+.app-main .tr-desk .tm-model[aria-pressed=true] {
+  background:var(--accent-dim);border-color:var(--accent);color:var(--ui-link);
+}
+.app-main .tr-desk .tr-modes .tr-mode.active {background:var(--accent-grad,var(--accent));color:var(--on-accent);}
+.app-main .tr-desk .tr-modes .tr-mode.active b {color:inherit;}
+.app-main .tr-desk .tr-perf .tr-pills,.app-main .tr-desk .tr-pills {
+  background:var(--ui-inset);border-color:var(--hairline);
+}
+.app-main .tr-desk .tr-pills .tr-pill:not(.active,.ghost-like) {background:transparent;border-color:transparent;color:var(--ui-muted);}
+.app-main .tr-desk .tr-pills .tr-pill:not(.active):hover {background:var(--ui-hover);color:var(--ink);}
+.app-main .tr-desk .tr-pills .tr-pill.active {background:var(--accent-grad,var(--accent));color:var(--on-accent);}
+.app-main .tr-desk .tr-layout .tr-drop:not(.over) {
+  color:var(--ink); background:color-mix(in srgb,var(--accent) 6%,var(--ui-field));
+}
+.app-main .tr-desk .tr-layout :is(.tr-drop,.sep-pick):is(:hover,.over) {background:var(--ui-hover);border-color:var(--accent);}
+.app-main .tr-desk .tr-adv .tr-switch label {color:var(--ui-muted);}
+.app-main .tr-desk .tr-adv .tr-switch label:focus-within {color:var(--ink);}
+.app-shell.wallpaper-on .app-main :is(.music-switch,.studio-heading,.group-page > .group-tabs,.rh-page .rh-toolbar,.rc-page .rc-tabs,
+  .cv-rail,.cv-center,.cv-footer,.cv-nav,.dialogue-page .panel,.dialogue-page footer,.tr-desk .tr-modes,.cd-top,.cd-footer,
+  .az-range,.rc-index,.rh-slate) {
+  background:var(--ui-panel);
+  backdrop-filter:var(--mat-filter,none);
+}
+.app-shell.wallpaper-on .app-main :is(.tr-desk,.cv-wrap,.dialogue-page,.convert-view,.sc-wrap,.fc-area,.studio-bar,.cd-main,.rc-page)
+  :is(.numslider-num,.num-input,select,.text-input,textarea,input[type=number],input[type=text],.tm-model[aria-pressed=false],
+  .tr-batch-list,.sc-dropzone:not(.over),.sc-field input,.sc-model:not(.active),.sc-files li,.sep-pick,
+  .btn:not(.primary,.ghost,.danger,.on,.active,[aria-pressed=true],[aria-expanded=true])):not(:hover,:focus-visible,:disabled) {
+  background-color:var(--ui-field);
+  border-color:var(--ui-edge);
+}
+.app-shell.wallpaper-on .app-main :is(.tr-desk,.cv-wrap,.dialogue-page,.convert-view,.sc-wrap,.fc-area,.studio-bar,.rc-page)
+  :is(.muted,.small.muted,.fb-label,.tr-stage,.tr-device,.td-txt span,.sc-hint,.cv-dim) {color:var(--ui-muted);}
+.app-shell.wallpaper-on :is(.tc-panel,.cd-float) {
+  --ui-field:color-mix(in srgb,var(--canvas) 62%,var(--surface));
+}
+.settings-card .sound-settings .ss-row output,
+.settings-card .sound-settings .ss-controls .btn[aria-pressed=true],
+#task-drawer .tc-tabs.fu-slide-tabs button.on, #task-drawer .tc-status.st-running,
+.ap-drawer .ap-slider label b, .ap-drawer .ap-link,
+.rh-page .rc-shop .is-applied .rc-choose[data-owned=true] .rc-price {
+  color:var(--ui-link);
+}
+@media (prefers-reduced-transparency:reduce), (forced-colors:active) {
+  html[data-material] .app-shell.wallpaper-on {
+    --ui-panel:var(--surface); --panel-fill:var(--surface); --mat-filter:none;
+    --ui-field:var(--canvas);
+  }
+}
+@media(max-width:1050px) {
+  .app-main .group-page .group-tabs > .gp-tab {padding-inline:var(--sp-2);gap:var(--sp-1);}
+}
