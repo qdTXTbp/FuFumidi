@@ -91,7 +91,7 @@ function onKey(e) {
            :aria-label="ariaLabel || null" :style="rangeStyle"
            :min="min" :max="max" :step="step"
            :disabled="disabled" :value="modelValue" @input="onSlide">
-    <input v-if="!noInput" class="numslider-num" type="number" :min="min" :max="max" :step="step"
+    <input v-if="!noInput" class="numslider-num" type="number" :aria-label="ariaLabel || null" :min="min" :max="max" :step="step"
            :disabled="disabled" :value="draft" :style="{ width: inputWidth + 'px' }"
            @input="draft = $event.target.value" @blur="commit" @keydown="onKey">
     <span v-if="unit && !noInput" class="numslider-unit">{{ unit }}</span>

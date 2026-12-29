@@ -2703,29 +2703,26 @@ onBeforeUnmount(() => {
       <div v-if="mode === 'separate'" class="tr-msst">
         <div class="tr-submodels">
             <div class="fb-label">{{ t('推理参数') }}</div>
-          <!-- 与「高级参数」里的滑条同一种排法：label + 值 → 滑条 → 说明 -->
-          <div class="tr-slider">
-            <label>{{ t('分块大小') }}<b>{{ chunkSec }}s</b></label>
-            <NumSlider v-model="chunkSec" :min="1" :max="30" :step="1" unit="s" />
 
+          <div class="tr-slider">
+            <label for="ts-chunkSec">{{ t('分块大小') }}</label>
+            <NumSlider v-model="chunkSec" input-id="ts-chunkSec" :aria-label="t('分块大小')" :min="1" :max="30" :step="1" unit="s" />
           </div>
           <div class="tr-slider">
-            <label>{{ t('重叠数') }}<b>{{ msOverlap }}</b></label>
-            <NumSlider v-model="msOverlap" :min="1" :max="10" :step="1" />
-
+            <label for="ts-msOverlap">{{ t('重叠数') }}</label>
+            <NumSlider v-model="msOverlap" input-id="ts-msOverlap" :aria-label="t('重叠数')" :min="1" :max="10" :step="1" />
           </div>
           <div class="tr-slider">
-            <label>{{ t('批次大小') }}<b>{{ msBatch }}</b></label>
-            <NumSlider v-model="msBatch" :min="1" :max="8" :step="1" />
-
+            <label for="ts-msBatch">{{ t('批次大小') }}</label>
+            <NumSlider v-model="msBatch" input-id="ts-msBatch" :aria-label="t('批次大小')" :min="1" :max="8" :step="1" />
           </div>
           <div class="tr-switch"><label><span><b>{{ t('音频归一化') }}</b></span><input type="checkbox" v-model="msNormalize"></label></div>
           <div class="tr-switch"><label><span><b>TTA</b></span><input type="checkbox" v-model="msTta"></label></div>
 
           <div class="tr-preset-row">
             <label class="fb-label" style="margin:0">{{ t('参数预设') }}</label>
-            <div class="row" style="gap:var(--sp-2);flex-wrap:wrap">
-              <select class="select-input" v-model="msPresetSel" style="min-width:130px">
+            <div class="row">
+              <select class="select-input" v-model="msPresetSel" :aria-label="t('参数预设')">
                 <option value="" disabled>{{ t('选择已保存预设') }}</option>
                 <option v-for="p in msPresetOptions" :key="p.name" :value="p.name">{{ t(p.name) }}</option>
               </select>
@@ -2746,12 +2743,11 @@ onBeforeUnmount(() => {
 
           <div class="tr-switch">
             <label><span><b>{{ t('输出格式') }}</b></span>
-              <select class="select-input" v-model="msFormat" style="width:104px;padding:2px 6px;font-size:var(--fs-xs)">
+              <select class="select-input" v-model="msFormat">
                 <option value="wav">{{ t('WAV（默认）') }}</option><option value="flac">FLAC</option><option value="mp3">MP3</option>
               </select></label>
           </div>
         </div>
-
 
       </div>
 
@@ -2762,24 +2758,48 @@ onBeforeUnmount(() => {
           <button class="fu-ctl tr-pill" :class="{ active: perf === 'balanced' }" @click="selectPerf('balanced')">{{ t('均衡') }}</button>
           <button class="fu-ctl tr-pill" :class="{ active: perf === 'fast' }" @click="selectPerf('fast')">{{ t('低配省资源') }}</button>
         </div>
-
       </div>
 
       <div v-if="mode !== 'separate'" class="tr-adv" :class="{ open: advOpen }" data-guide="adv-panel">
-        <button type="button" class="tr-adv-head" :aria-expanded="advOpen ? 'true' : 'false'" @click="advOpen = !advOpen">{{ t('高级参数') }}<span class="adv-arr" :class="{ open: advOpen }">▾</span></button>
-        <div class="tr-adv-body">
+        <button type="button" class="tr-adv-head" :aria-expanded="advOpen" aria-controls="transcribe-options" @click="advOpen = !advOpen">
+          <Icon name="sliders" :size="16" />{{ t('高级参数') }}
+          <Icon name="chevron" class="adv-arr" :class="{open:advOpen}" :size="16" />
+        </button>
+        <div class="tr-adv-body" id="transcribe-options" :inert="!advOpen">
         <div class="tr-adv-inner">
         <div class="tr-params">
-          <template v-if="mode === 'universal' && ['muscriptor', 'miros', 'dettato'].includes(umodel)">
+          <section class="tr-fields" v-if="mode === 'universal' && ['muscriptor', 'miros', 'dettato'].includes(umodel)">
             <div class="tr-group">{{ t('原音还原') }}</div>
             <div class="tr-slider">
-              <label>{{ t('力度跟随') }}<b>{{ detail.velocity_detail }}%</b></label>
-              <NumSlider v-model="detail.velocity_detail" :min="0" :max="100" :step="1"/>
+              <label for="ts-detail.velocity_detail">{{ t('力度跟随') }}</label>
+              <NumSlider v-model="detail.velocity_detail" input-id="ts-detail.velocity_detail" :aria-label="t('力度跟随')" :min="0" :max="100" :step="1" unit="%" />
             </div>
             <div class="tr-slider">
-              <label>{{ t('起音微调上限') }}<b>{{ detail.onset_detail_ms ? detail.onset_detail_ms+' ms' : t('关闭') }}</b></label>
-              <NumSlider v-model="detail.onset_detail_ms" :min="0" :max="40" :step="5"/>
+              <label for="ts-detail.onset_detail_ms">{{ t('起音微调上限') }}<small v-if="!detail.onset_detail_ms">{{ t('关闭') }}</small></label>
+              <NumSlider v-model="detail.onset_detail_ms" input-id="ts-detail.onset_detail_ms" :aria-label="t('起音微调上限')" :min="0" :max="40" :step="5" unit="ms" />
             </div>
+            <template v-if="umodel === 'muscriptor'">
+              <div v-if="msInstruments === 'adaptive'" class="tr-slider">
+                <label for="ts-detail.probe_segment_sec">{{ t('配器分析窗口') }}</label>
+                <NumSlider v-model="detail.probe_segment_sec" input-id="ts-detail.probe_segment_sec" :aria-label="t('配器分析窗口')" :min="5" :max="20" :step="1" unit="s" />
+              </div>
+              <div v-if="msDecode === 'sample'" class="tr-slider">
+                <label for="ts-detail.temperature">{{ t('采样温度') }}</label>
+                <NumSlider v-model="detail.temperature" input-id="ts-detail.temperature" :aria-label="t('采样温度')" :min=".1" :max="1.2" :step=".05" />
+              </div>
+            </template>
+            <template v-else-if="umodel === 'miros'">
+              <div class="tr-slider">
+                <label for="ts-detail.miros_batch">{{ t('每批分段上限') }}<small v-if="!detail.miros_batch">{{ t('自动') }}</small></label>
+                <NumSlider v-model="detail.miros_batch" input-id="ts-detail.miros_batch" :aria-label="t('每批分段上限')" :min="0" :max="8" :step="1" />
+              </div>
+              <div class="tr-switch"><label>
+                <span><b>{{ t('计算精度') }}</b></span>
+                <select class="select-input" v-model="detail.miros_precision">
+                  <option value="auto">{{ t('自动') }}</option><option value="fp32">FP32</option>
+                </select>
+              </label></div>
+            </template>
             <div class="tr-switch"><label><span><b>{{ t('剔除静音区误音') }}</b></span>
               <input type="checkbox" v-model="detail.silence_guard" :true-value="1" :false-value="0">
             </label></div>
@@ -2809,101 +2829,30 @@ onBeforeUnmount(() => {
               <span v-if="(umodel==='dettato' || ['dettato','dettato_all'].includes(drumMethod)) && queue.some(item=>item.sampleRate && item.sampleRate<40000)" class="tr-warn">{{ t('低于 40 kHz 的原音无法使用 Dettato 鼓轨') }}</span>
               <button v-if="!modelStatus.dettato && umodel!=='dettato'" class="btn sm" :disabled="installs.dettato?.active" @click="installModel('dettato')">{{ installs.dettato?.active ? (installs.dettato?.percent || 0)+'%' : t('下载') }} Dettato</button>
             </div>
-            <template v-if="umodel === 'muscriptor'">
-              <div v-if="msInstruments === 'adaptive'" class="tr-slider">
-                <label>{{ t('配器分析窗口') }}<b>{{ detail.probe_segment_sec }} s</b></label>
-                <NumSlider v-model="detail.probe_segment_sec" :min="5" :max="20" :step="1"/>
-              </div>
-              <div v-if="msDecode === 'sample'" class="tr-slider">
-                <label>{{ t('采样温度') }}<b>{{ detail.temperature.toFixed(2) }}</b></label>
-                <NumSlider v-model="detail.temperature" :min=".1" :max="1.2" :step=".05"/>
-              </div>
-            </template>
-            <template v-else-if="umodel === 'miros'">
-              <div class="tr-switch"><label>
-                <span><b>{{ t('计算精度') }}</b></span>
-                <select class="select-input" v-model="detail.miros_precision">
-                  <option value="auto">{{ t('自动') }}</option><option value="fp32">FP32</option>
-                </select>
-              </label></div>
-              <div class="tr-slider">
-                <label>{{ t('每批分段上限') }}<b>{{ detail.miros_batch || t('自动') }}</b></label>
-                <NumSlider v-model="detail.miros_batch" :min="0" :max="8" :step="1"/>
-              </div>
-            </template>
-          </template>
-          <template v-if="basicThresholds">
+          </section>
+          <section class="tr-fields" v-if="basicThresholds">
           <div class="tr-group">{{ t('音符识别') }}</div>
           <div class="tr-slider">
-            <label>{{ t('起音阈值') }}<b>{{ onset.toFixed(2) }}</b></label>
-            <NumSlider v-model="onset" :min="0" :max="1" :step="0.01" />
+            <label for="ts-onset">{{ t('起音阈值') }}</label>
+            <NumSlider v-model="onset" input-id="ts-onset" :aria-label="t('起音阈值')" :min="0" :max="1" :step="0.01" />
           </div>
           <div class="tr-slider">
-            <label>{{ t('音符判定阈值') }}<b>{{ frame.toFixed(2) }}</b></label>
-            <NumSlider v-model="frame" :min="0" :max="1" :step="0.01" />
+            <label for="ts-frame">{{ t('音符判定阈值') }}</label>
+            <NumSlider v-model="frame" input-id="ts-frame" :aria-label="t('音符判定阈值')" :min="0" :max="1" :step="0.01" />
           </div>
           <div class="tr-slider" v-if="mode==='universal' || supportsPedal">
-            <label>{{ t('最短音符') }}<b>{{ minNote }}ms</b></label>
-            <NumSlider v-model="minNote" :min="10" :max="300" :step="1" />
+            <label for="ts-minNote">{{ t('最短音符') }}</label>
+            <NumSlider v-model="minNote" input-id="ts-minNote" :aria-label="t('最短音符')" :min="10" :max="300" :step="1" unit="ms" />
             <!-- ★ 钢琴模型的碎音护栏（engine_pt._sane_min_note_ms）：10ms 等于关掉过滤器，
                  实测 30 秒样例 71 → 8037 个音符、3 分钟样例 47967 个 / 517 秒。 -->
-
           </div>
-          </template>
-          <div class="tr-switch" v-if="useModelMemory" data-guide="memory-mode">
-            <label>
-              <span><b>{{ t('显存策略') }}</b></span>
-              <select class="select-input" :value="memoryMode" @change="setMemoryMode($event.target.value)" style="width:auto;padding:2px 6px;font-size:var(--fs-xs)">
-                <option value="auto">{{ t('自动（默认）') }}</option>
-                <option value="low">{{ t('低显存模式（推荐）') }}</option>
-                <option value="allow">{{ t('允许借用系统内存') }}</option>
-              </select>
-            </label>
+          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
+            <label for="ts-maxFreq">{{ t('最高音高') }}<small v-if="!maxFreq">{{ t('不限制') }}</small></label>
+            <NumSlider v-model="maxFreq" input-id="ts-maxFreq" :aria-label="t('最高音高')" :min="0" :max="8000" :step="50" unit="Hz" />
           </div>
-
-          <p v-if="useModelMemory && vramPlan" class="small muted" data-vram-plan>
-            {{ t('预计分配上限') }} {{ vramPlan.limit_mb }} MiB
-            <span v-if="currModelKey().includes('miros')"> · MIROS {{ t('每批分段上限') }} {{ vramPlan.miros_batch }}</span>
-
-          </p>
-
-          <div class="tr-switch" v-if="supportsPedal || (mode==='universal' && umodel==='basic')" data-guide="denoise-mode">
-            <label>
-              <span><b>{{ t('转录前降噪') }}</b></span>
-              <select class="select-input" v-model="denoiseMode" style="width:auto;padding:2px 6px;font-size:var(--fs-xs)">
-                <option value="off">{{ t('关闭（默认）') }}</option>
-                <option value="light">{{ t('轻降噪（谱减）') }}</option>
-                <option value="strong">{{ t('强降噪（UVR 模型）') }}</option>
-              </select>
-            </label>
-          </div>
-          <div v-if="useModelMemory && cudaReady" class="tr-slider" data-guide="unified-memory">
-            <button class="btn sm ghost" :disabled="umBusy" @click="runUnifiedMemoryExperiment">{{ umBusy ? t('实验中…') : t('运行统一内存实验（CUDA Managed Memory）') }}</button>
-            <small v-if="umResult">{{ umResult }}</small>
-          </div>
-          <div v-if="supportsPedal" class="tr-group">{{ t('触键与踏板') }}</div>
-          <div class="tr-slider" v-if="supportsPedal">
-            <label>{{ t('松键阈值') }}<b>{{ keyDetails.release_threshold.toFixed(2) }}</b></label>
-            <NumSlider v-model="keyDetails.release_threshold" :min="0.01" :max="0.99" :step="0.01" />
-          </div>
-          <div class="tr-slider" v-if="supportsPedal">
-            <label>{{ t('力度倍率') }}<b>{{ keyDetails.piano_velocity.toFixed(2) }}</b></label>
-            <NumSlider v-model="keyDetails.piano_velocity" :min="0.5" :max="2" :step="0.05" />
-          </div>
-          <div class="tr-slider" v-if="supportsPedal">
-            <label>{{ t('音符合并间隔') }}<b>{{ mergeGap }}ms</b></label>
-            <NumSlider v-model="mergeGap" :min="0" :max="200" :step="1" />
-          </div>
-          <div class="tr-switch" v-if="supportsPedal">
-            <label><span><b>{{ t('包含踏板事件') }}</b></span><input type="checkbox" v-model="pedal"></label>
-          </div>
-          <div class="tr-slider" v-if="supportsPedal && pedal">
-            <label>{{ t('抬踏板阈值') }}<b>{{ keyDetails.pedal_release.toFixed(2) }}</b></label>
-            <NumSlider v-model="keyDetails.pedal_release" :min="0.01" :max="0.99" :step="0.01" />
-          </div>
-          <div class="tr-slider" v-if="supportsPedal && pedal">
-            <label>{{ t('最短踏板时长') }}<b>{{ keyDetails.min_pedal_ms }} ms</b></label>
-            <NumSlider v-model="keyDetails.min_pedal_ms" :min="0" :max="1000" :step="20" />
+          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
+            <label for="ts-minFreq">{{ t('最低音高') }}<small v-if="!minFreq">{{ t('不限制') }}</small></label>
+            <NumSlider v-model="minFreq" input-id="ts-minFreq" :aria-label="t('最低音高')" :min="0" :max="2000" :step="5" unit="Hz" />
           </div>
           <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
             <label><span><b>{{ t('多条弯音曲线') }}</b></span><input type="checkbox" v-model="pitchBends"></label>
@@ -2914,42 +2863,85 @@ onBeforeUnmount(() => {
           <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
             <label><span><b>{{ t('低音增强') }}</b></span><input type="checkbox" v-model="bassBoost"></label>
           </div>
-          <!-- WP1-5：分组标题按用户要求改为「质量组 / 速度组」，旧的按作用域分组作废 -->
-          <!-- ④ 批 A：模型选项（引擎早就有，只是界面没入口） -->
-          <!-- ★「自动检测 BPM」与「导出速度」是**同一件事**（用户 2026-10-14 定）：
-               导出速度就是写进 MIDI 的那个速度标签；勾了自动测速，这个值由源音频测出来，
-               手动档没有意义 → 直接隐藏，避免两个速度互相打架。
-               引擎侧 _apply_auto_bpm 会把整份 MIDI（含每个音符的 tick）一起换到测出来的
-               速度上、绝对秒数不变 —— 所以隐藏不是「少给一个选项」，它们本来就是同一个值。 -->
-          <div class="tr-switch" v-if="mode !== 'separate'">
+          </section>
+          <section class="tr-fields" v-if="supportsPedal">
+          <div class="tr-group">{{ t('触键与踏板') }}</div>
+          <div class="tr-slider">
+            <label for="ts-keyDetails.release_threshold">{{ t('松键阈值') }}</label>
+            <NumSlider v-model="keyDetails.release_threshold" input-id="ts-keyDetails.release_threshold" :aria-label="t('松键阈值')" :min="0.01" :max="0.99" :step="0.01" />
+          </div>
+          <div class="tr-slider">
+            <label for="ts-keyDetails.piano_velocity">{{ t('力度倍率') }}</label>
+            <NumSlider v-model="keyDetails.piano_velocity" input-id="ts-keyDetails.piano_velocity" :aria-label="t('力度倍率')" :min="0.5" :max="2" :step="0.05" />
+          </div>
+          <div class="tr-slider">
+            <label for="ts-mergeGap">{{ t('音符合并间隔') }}</label>
+            <NumSlider v-model="mergeGap" input-id="ts-mergeGap" :aria-label="t('音符合并间隔')" :min="0" :max="200" :step="1" unit="ms" />
+          </div>
+          <div class="tr-switch">
+            <label><span><b>{{ t('包含踏板事件') }}</b></span><input type="checkbox" v-model="pedal"></label>
+          </div>
+          <div class="tr-slider" v-if="pedal">
+            <label for="ts-keyDetails.pedal_release">{{ t('抬踏板阈值') }}</label>
+            <NumSlider v-model="keyDetails.pedal_release" input-id="ts-keyDetails.pedal_release" :aria-label="t('抬踏板阈值')" :min="0.01" :max="0.99" :step="0.01" />
+          </div>
+          <div class="tr-slider" v-if="pedal">
+            <label for="ts-keyDetails.min_pedal_ms">{{ t('最短踏板时长') }}</label>
+            <NumSlider v-model="keyDetails.min_pedal_ms" input-id="ts-keyDetails.min_pedal_ms" :aria-label="t('最短踏板时长')" :min="0" :max="1000" :step="20" unit="ms" />
+          </div>
+          </section>
+          <section class="tr-fields tr-engine">
+            <div class="tr-group">{{ t('处理与输出') }}</div>
+          <div class="tr-switch" v-if="supportsPedal || (mode==='universal' && umodel==='basic')" data-guide="denoise-mode">
+            <label>
+              <span><b>{{ t('转录前降噪') }}</b></span>
+              <select class="select-input" v-model="denoiseMode">
+                <option value="off">{{ t('关闭（默认）') }}</option>
+                <option value="light">{{ t('轻降噪（谱减）') }}</option>
+                <option value="strong">{{ t('强降噪（UVR 模型）') }}</option>
+              </select>
+            </label>
+          </div>
+          <div class="tr-switch">
             <label><span><b>{{ t('自动检测 BPM') }}</b></span><input type="checkbox" v-model="autoBpm"></label>
           </div>
           <div class="tr-slider" v-if="mode === 'universal' && !autoBpm">
-            <label>{{ t('导出速度') }}<b>{{ exportTempo > 0 ? exportTempo + ' BPM' : t('默认 120 BPM') }}</b></label>
-            <NumSlider v-model="exportTempo" :min="0" :max="240" :step="1" />
+            <label for="ts-exportTempo">{{ t('导出速度') }}<small v-if="!exportTempo">{{ t('默认 120 BPM') }}</small></label>
+            <NumSlider v-model="exportTempo" input-id="ts-exportTempo" :aria-label="t('导出速度')" :min="0" :max="240" :step="1" unit="BPM" />
           </div>
-          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
-            <label>{{ t('最高音高') }}<b>{{ maxFreq > 0 ? maxFreq + ' Hz' : t('不限制') }}</b></label>
-            <NumSlider v-model="maxFreq" :min="0" :max="8000" :step="50" />
+          <div class="tr-switch" v-if="useModelMemory" data-guide="memory-mode">
+            <label>
+              <span><b>{{ t('显存策略') }}</b></span>
+              <select class="select-input" :value="memoryMode" @change="setMemoryMode($event.target.value)">
+                <option value="auto">{{ t('自动（默认）') }}</option>
+                <option value="low">{{ t('低显存模式（推荐）') }}</option>
+                <option value="allow">{{ t('允许借用系统内存') }}</option>
+              </select>
+            </label>
           </div>
-          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
-            <label>{{ t('最低音高') }}<b>{{ minFreq > 0 ? minFreq + ' Hz' : t('不限制') }}</b></label>
-            <NumSlider v-model="minFreq" :min="0" :max="2000" :step="5" />
+            <div class="tr-memory" v-if="useModelMemory && (vramPlan || cudaReady)">
+          <p v-if="vramPlan" class="small muted" data-vram-plan>
+            {{ t('预计分配上限') }} <b>{{ vramPlan.limit_mb.toLocaleString() }} MiB</b>
+            <span v-if="currModelKey().includes('miros')"> · MIROS {{ t('每批分段上限') }} {{ vramPlan.miros_batch }}</span>
 
-          </div>
-
+          </p>
+              <button v-if="cudaReady" data-guide="unified-memory" class="btn sm" :disabled="umBusy" @click="runUnifiedMemoryExperiment" :title="t('运行统一内存实验（CUDA Managed Memory）')">
+                {{ umBusy ? t('实验中…') : t('统一内存实验') }}
+              </button>
+              <small v-if="umResult" role="status">{{ umResult }}</small>
+            </div>
+          </section>
           <div class="tr-preset-row">
-            <label class="fb-label" style="margin:0">{{ t('参数预设') }}</label>
-            <div class="row" style="gap:var(--sp-2)">
-              <select class="select-input" v-model="presetSel" :title="t('选择预设并应用')" style="min-width:138px">
+            <label class="tr-group">{{ t('参数预设') }}</label>
+            <div class="row">
+              <select class="select-input" v-model="presetSel" :title="t('选择预设并应用')" :aria-label="t('参数预设')">
                 <option v-for="p in presets.list" :key="p.name" :value="p.name">{{ t(p.name) }}{{ presets.builtins.includes(p.name) ? '' : ' ✎' }}</option>
               </select>
               <button class="btn sm" @click="applySelectedPreset()">{{ t('应用') }}</button>
               <button class="btn sm" @click="savePreset"><Icon name="plus" :size="13" />{{ t('保存') }}</button>
-              <button class="btn sm ghost danger" @click="delPreset"><Icon name="trash" :size="13" />{{ t('删除') }}</button>
+              <button class="btn sm ghost danger" :disabled="!presetSel || presets.builtins.includes(presetSel)" @click="delPreset"><Icon name="trash" :size="13" />{{ t('删除') }}</button>
               <button class="btn sm ghost" @click="openPresetMgr"><Icon name="menu" :size="13" /> {{ t('管理') }}</button>
-              <button class="btn sm ghost" @click="restoreModelDefault" :title="t('解绑本模型的自定义预设，回到内置默认')">{{ t('恢复该模型默认') }}</button>
-
+              <button class="btn sm ghost tr-reset" @click="restoreModelDefault" :title="t('解绑本模型的自定义预设，回到内置默认')">{{ t('恢复该模型默认') }}</button>
             </div>
           </div>
         </div>
@@ -3160,32 +3152,80 @@ onBeforeUnmount(() => {
 .tr-perf-hint { font-size: var(--fs-sm); color: var(--success-text); }
 .tr-slider-hint { margin-top: 4px; font-size: var(--fs-sm); color: var(--stone); line-height: 1.5; }
 .tr-perf-desc { margin-top: 6px; font-size: var(--fs-sm); color: var(--stone); line-height: 1.5; }
-.tr-adv { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
-.tr-adv-head { display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: 10px 14px; font-size: var(--fs-md); font-weight: 600; color: var(--ink); cursor: pointer; user-select: none; background: none; border: 0; font-family: inherit; text-align: left; }
-.tr-adv-head .adv-cnt { font-weight: 400; color: var(--stone); font-size: var(--fs-xs); }
-.tr-adv-head .adv-arr { margin-left: auto; color: var(--stone); transition: transform var(--motion-base) var(--ease-out); }
-.tr-adv-head .adv-arr.open { transform: rotate(180deg); }
-/* 折叠动画用 grid-template-rows 0fr→1fr：不用事先知道内容高度，长短内容都能平滑展开 */
-.tr-adv-body { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out); }
-.tr-adv.open .tr-adv-body { grid-template-rows: 1fr; opacity: 1; }
-/* 里面再包一层：.tr-params 自带 4/14px 上下 padding，折叠态会留下一条 18px 的边。
-   ★ min-height:0 只能在**折叠态**给：展开态给了它，1fr 会被解析成 0（这套 0fr↔1fr 技巧的关键）。 */
-.tr-adv-body > * { overflow: hidden; }
-.tr-adv:not(.open) .tr-adv-body > * { min-height: 0; }
-/* 折叠/展开时把 .tr-params 的上下 padding 也一起收掉，免得留边 */
-.tr-adv:not(.open) .tr-params { padding-top: 0; padding-bottom: 0; }
-.tr-params { padding: 4px 14px 14px; display: flex; flex-direction: column; gap: var(--sp-3); }
-/* WP1-5：分组标题。第一条不画上边线（它紧跟在容器 padding 之后）。 */
-.tr-group { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--hairline); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .02em; color: var(--stone); }
-.tr-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-.tr-slider label { display: flex; justify-content: space-between; font-size: var(--fs-sm); color: var(--slate); margin-bottom: 2px; }
-.tr-slider label b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.tr-slider input[type=range] { width: 100%; accent-color: var(--ink); }
-.tr-switch label { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-sm); color: var(--slate); }
-.tr-switch b { display: block; color: var(--ink); font-weight: 600; }
-.tr-switch small { color: var(--stone); font-size: var(--fs-xs); }
-.tr-switch input[type=checkbox] { accent-color: var(--ink); }
-.tr-preset-row { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.tr-settings { container: trform / inline-size; }
+.tr-adv { border-top:1px solid var(--hairline); }
+.tr-adv-head {
+  border:0; background:none; font:inherit; font-weight:600; color:var(--ink); cursor:pointer;
+  display:flex; align-items:center; gap:var(--sp-2); width:100%; padding:var(--sp-3) 0;
+}
+.tr-adv-head > :first-child { color:var(--accent); }
+.adv-arr { margin-inline-start:auto; color:var(--steel); transition:transform var(--motion-base) var(--ease-out); }
+.adv-arr.open { transform:rotate(180deg); }
+.tr-adv-body { display:grid; grid-template-rows:0fr; opacity:0; transition:grid-template-rows var(--motion-base) var(--ease-out), opacity var(--motion-base) var(--ease-out); }
+.tr-adv.open .tr-adv-body { grid-template-rows:1fr; opacity:1; }
+.tr-adv-inner { min-height:0; min-width:0; overflow:hidden; }
+.tr-params { display:grid; gap:var(--sp-2); }
+.tr-fields,.tr-layout .tr-msst > .tr-submodels,.tr-params > .tr-preset-row {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sp-3) var(--sp-5); align-items:center;
+  border:1px solid var(--ui-edge,var(--hairline)); border-radius:var(--r-md); min-width:0;
+  background:var(--ui-inset,var(--glass)); padding:var(--sp-3) var(--sp-4);
+}
+.tr-fields > *,.tr-layout .tr-msst > .tr-submodels > * { min-width:0; }
+.tr-group,.tr-layout .tr-msst .fb-label {
+  display:flex; align-items:center; gap:var(--sp-2); color:var(--ink); font-size:var(--fs-sm); font-weight:650;
+}
+.tr-group::before,.tr-msst .fb-label::before { content:''; width:3px; height:1em; background:var(--accent); border-radius:var(--r-pill); }
+.tr-group,.tr-preset-row,.tr-preset-row .row,.tr-memory,.tr-msst .fb-label,.tr-msst .tr-pills { grid-column:1/-1; }
+.tr-source-check:empty { display:none; }
+.tr-source-check { display:flex; gap:var(--sp-2); flex-wrap:wrap; }
+.tr-source-check:has(.tr-warn) { grid-column:1/-1; }
+.tr-slider { display:flex; flex-direction:column; gap:var(--sp-1); }
+.tr-slider label,.tr-switch label {
+  display:flex; align-items:center; gap:var(--sp-2); font-size:var(--fs-sm); font-weight:500;
+  color:var(--slate); line-height:1.4; cursor:pointer; overflow-wrap:anywhere;
+}
+.tr-slider small,.tr-memory small { color:var(--steel); font-size:var(--fs-xs); }
+.tr-slider :deep(.numslider) { width:100%; }
+.tr-slider :deep(.numslider-range) { margin-inline:2px; width:0; accent-color:var(--accent); cursor:pointer; }
+.tr-slider :deep(.numslider-num) { height:27px; font-variant-numeric:tabular-nums; padding-inline:var(--sp-2); }
+.tr-slider :deep(.numslider-unit) { min-width:1.35em; color:var(--steel); font-size:var(--fs-xs); }
+.tr-switch label { justify-content:space-between; min-height:32px; }
+.tr-switch b { font-weight:500; }
+.tr-switch .select-input { width:auto; min-width:0; max-width:65%; min-height:30px; padding:var(--sp-1) var(--sp-2); font-size:var(--fs-sm); }
+.tr-switch input[type=checkbox] {
+  flex:none; appearance:none; cursor:pointer; margin:0; width:32px; height:18px; padding:2px;
+  border:1px solid var(--ui-edge,var(--hairline)); border-radius:var(--r-pill);
+  background:color-mix(in srgb,var(--ink) 18%,transparent);
+  transition:background-color var(--motion-fast);
+}
+.tr-switch input[type=checkbox]::before {
+  content:''; display:block; width:12px; height:12px; background:var(--ink); border-radius:50%;
+  transition:transform var(--motion-base) var(--ease-out);
+}
+.tr-switch input[type=checkbox]:checked { background:var(--accent); border-color:transparent; }
+.tr-switch input[type=checkbox]:checked::before { transform:translateX(14px); background:var(--on-accent,white); }
+.tr-memory { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; }
+.tr-memory [data-vram-plan] { margin:0; color:var(--steel); font-variant-numeric:tabular-nums; }
+.tr-memory b { color:var(--ink); font-weight:550; }
+.tr-memory small { flex-basis:100%; overflow-wrap:anywhere; }
+.tr-preset-row,.tr-params > .tr-preset-row { display:flex; flex-direction:column; align-items:stretch; gap:var(--sp-2); }
+.tr-msst .tr-preset-row { padding-top:var(--sp-3); border-top:1px solid var(--hairline); }
+.tr-preset-row .row { flex-wrap:wrap; gap:var(--sp-2); }
+.tr-preset-row .select-input { flex:1 1 140px; min-width:0; max-width:100%; }
+.tr-preset-row .btn { min-height:30px; padding:var(--sp-1) var(--sp-2); }
+@container trform (min-width: 790px) {
+  .tr-fields:not(.tr-engine),.tr-layout .tr-msst > .tr-submodels:first-child { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@container trform (max-width: 550px) {
+  .tr-fields,.tr-layout .tr-msst > .tr-submodels,.tr-params > .tr-preset-row {
+    grid-template-columns:minmax(0,1fr); gap:var(--sp-2); padding:var(--sp-3);
+  }
+  .tr-preset-row .select-input { flex-basis:100%; }
+}
+@media (forced-colors:active) {
+  .tr-switch input[type=checkbox] { appearance:auto; }
+  .tr-switch input[type=checkbox]::before { display:none; }
+}
 /* 多队列条：切队列 = 切模型与参数 */
 .tr-queues { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 8px; }
 .tr-queues .tr-pill { padding: 2px var(--sp-2); font-size: var(--fs-xs); }   /* 与 .fu-ctl--sm 同值 */
@@ -3272,7 +3312,6 @@ onBeforeUnmount(() => {
 .tr-msst .tr-submodels { margin-top: 0; }
 /* 音频处理的分组框与「通用识别 / 钢琴专用」的分组框用同一套间距，避免第三页看起来是另一个页面 */
 .tr-msst .ms-grid { margin-top: 8px; }
-.tr-msst .tr-switch { margin-top: 8px; }
 .ms-mut { color: var(--stone); font-weight: 400; }
 .ms-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-3); }
 @media (max-width: 640px) { .ms-grid { grid-template-columns: 1fr; } }
@@ -3332,7 +3371,6 @@ onBeforeUnmount(() => {
 .tr-layout .tr-queue-target select { width:auto; }
 .tr-layout :is(.tr-perf,.tr-queues) .fu-ctl { margin:0; }
 .tr-layout .tr-batch-item .tb-name { flex-basis: 54%; }
-.tr-layout .tr-slider label b { font-size:var(--fs-xs); color:var(--steel); }
 .sep-pane .si-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sep-item .si-arch { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .sep-pane .sep-item { min-width:0; }
@@ -3379,25 +3417,6 @@ onBeforeUnmount(() => {
 .tr-layout .tr-pills .tr-pill { min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere; flex:1 1 auto; }
 .tr-perf { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); }
 .tr-perf .tr-pills { flex:1 1 285px; }
-.tr-layout .tr-adv { border: 0; border-radius: 0; border-top: 1px solid var(--hairline); }
-.tr-layout .tr-adv-head { padding: var(--sp-3) 0; }
-.tr-layout .tr-params, .tr-layout .tr-msst > .tr-submodels {
-  display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%,232px),1fr)); gap: var(--sp-3) var(--sp-4); align-items:center;
-  padding:0;
-}
-.tr-layout .tr-params > *, .tr-layout .tr-msst > .tr-submodels > * { min-width:0; }
-.tr-layout :is(.tr-group,.tr-preset-row,.tr-source-check,[data-vram-plan],[data-guide="unified-memory"],.tr-msst .fb-label,.tr-msst .tr-pills) { grid-column: 1/-1; }
-.tr-source-check:empty { display:none; }
-.tr-layout .tr-group { padding:0; margin:0; border:0; color:var(--steel); font-size:var(--fs-sm); }
-.tr-layout .tr-slider { display:flex; flex-direction:column; gap:var(--sp-1); }
-.tr-layout .tr-slider :deep(.numslider) { width:100%; }
-.tr-layout .tr-slider :deep(.numslider-range) { width:0; accent-color:var(--brand-blue); }
-.tr-layout .tr-slider label { gap:var(--sp-2); margin:0; }
-.tr-layout .tr-switch label { gap:var(--sp-2); flex-wrap:wrap; min-height:34px; }
-.tr-layout .tr-switch select { max-width:100%; width:auto; }
-.tr-layout .tr-switch input[type="checkbox"] { accent-color:var(--brand-blue); }
-.tr-layout .tr-preset-row { margin:0; padding:var(--sp-3) 0 0; }
-.tr-layout .tr-preset-row .row { flex-wrap:wrap; }
 .tr-layout .tr-run-panel { max-width:100%; gap:var(--sp-2); min-width:0; }
 .tr-run-info, .tr-par { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; font-size:var(--fs-sm); }
 .tr-par { margin-left:auto; color:var(--steel); }

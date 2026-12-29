@@ -157,7 +157,11 @@ const labels = {
   "确认关联": ["Confirm link","連携を確定"],
   "音频波形与 MIDI 音符": ["Audio waveform and MIDI notes","音声波形とMIDIノート"],
   "时间范围": ["Time range","時間範囲"],
-  "选择 MIDI": ["Select MIDI","MIDIを選択"]
+  "选择 MIDI": ["Select MIDI","MIDIを選択"],
+  "返回对齐": ["Back to alignment","位置合わせに戻る"],
+  "超出音频范围": ["Outside audio range","音声の範囲外です"],
+  "处理与输出": ["Processing & output","処理と出力"],
+  "统一内存实验": ["Unified memory test","統合メモリテスト"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));
