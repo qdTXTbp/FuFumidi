@@ -303,7 +303,7 @@ function readableMidi(raw: unknown): { bytes: Uint8Array; dur: number } | null {
   } catch { return null; }
 }
 
-function fingerprintMatches(fp: string, name: string, bytes: Uint8Array) {
+export function fingerprintMatches(fp: string, name: string, bytes: Uint8Array) {
   // Names are editable. Only compare the byte count and FNV suffix of local fingerprints.
   const suffix = /\|\d+\|[0-9a-f]+$/i.exec(fp)?.[0];
   return !suffix || contentFp(name, bytes).endsWith(suffix.toLowerCase());

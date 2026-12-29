@@ -86,7 +86,9 @@ export function useAudioVideo(app,creation,ve,redraw,stop) {
         pages:signalPages(bridge,item,rate.value<1?120:60),
         accent:getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()};
       await nextTick();if(valid())redraw();
-    }catch{if(valid())issue.value=t('无法读取音频或对应的 MIDI');}
+    }catch(err){
+      if(valid())issue.value=err?.message==='linkChanged' ? t('关联已失效，请重新对齐或改用音频画面') : t('无法读取音频或对应的 MIDI');
+    }
   }
   watch([id,linked,mode,()=>rate.value<1,()=>row.value,()=>audio.missing[id.value],
     ()=>linked.value?choice.value.record:null,()=>linked.value?choice.value.status:'',

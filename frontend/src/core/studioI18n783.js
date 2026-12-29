@@ -652,7 +652,9 @@ const labels = {
   "粒子量": ["Particles","粒子量"],
   "只连接同一声部": ["Connect within each part","同じ声部のみを接続"],
   "减少动效": ["Reduce motion","動きを減らす"],
-  "自动画质仅在播放时调节，导出使用精美档。": ["Auto adjusts quality during playback and exports at high quality.","自動画質は再生時のみ調整し、書き出しは高画質に固定します。"]
+  "自动画质仅在播放时调节，导出使用精美档。": ["Auto adjusts quality during playback and exports at high quality.","自動画質は再生時のみ調整し、書き出しは高画質に固定します。"],
+  "恢复原有对齐": ["Restore previous alignment","元の位置合わせを復元"],
+  "确认后生效": ["Confirm to apply","確定後に反映"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {mapRecording,alignmentKey} from '../src/core/rhythm/recording-map.js';
 import {beatNumber,beatTime} from '../src/core/rhythm/score.js';
 import {MusicClock} from '../src/core/rhythm/audio.js';
+import {autoChart} from '../src/core/rhythm/chart.js';
+import {visualTime} from '../src/core/rhythm/stage-art.js';
 import {Recording} from '../src/core/rhythm/recording.js';
 
 const record=(options={})=>({
@@ -117,4 +119,35 @@ test('a changed file cannot silently play another take, including during cancell
   const running=canceled.prepare();canceled.close();finish({url:'late'});
   await assert.rejects(running,/canceled/);
   assert.deepEqual(calls.slice(-2),['cancel','close late']);
+});
+
+test('linked track filtering retains each selected source onset after piecewise alignment',async()=>{
+  const music=await mapRecording(source(),record({anchors:[{midiSec:0,audioSec:0},{midiSec:2,audioSec:2.25}]}));
+  for(const track of [0,1,-1]){
+    const chart=await autoChart(music,{track,mode:'fall',lanes:6,rawNotes:true});
+    const expected=music.notes.filter(n=>track===-1||track===n.track);
+    assert.deepEqual(chart.targets.map(t=>t.at),expected.map(n=>n.at));
+    for(const t of chart.targets)for(const id of t.refs){
+      assert.equal(music.notes[id].at,t.at);
+      if(track!==-1)assert.equal(music.notes[id].track,track);
+    }
+  }
+});
+
+test('linked judgement compensates input once and never moves with the display calibration',async()=>{
+  const {context,el,calls,recordingOptions}=setup();
+  const options={volume:.5,speed:1.25,offset:80};
+  const clock=new MusicClock({...source(),recording:record()},{targets:[],extras:[]},options,
+    {context,recordingOptions,source:()=>{calls.push('synth');}});
+  try{
+    await clock.prepare();clock.seek(2200);el.currentTime=2.2;
+    for(const visual of [-60,0,90]){
+      const sim={now:clock.stamp(),options};
+      assert.equal(sim.now,2100);
+      assert.equal(visualTime(sim,{inputOffset:options.offset,feel:{visual}}),2200+visual*1.25);
+      assert.equal(clock.stamp(),2100);
+    }
+    assert.equal(calls.includes('synth'),false);
+    assert.equal(el.currentTime,2.2);
+  }finally{clock.close();}
 });

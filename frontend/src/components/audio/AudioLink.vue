@@ -9,7 +9,7 @@ import {allowFiles} from './audio-drag.js';
 import {useAppStore} from '../../stores/app';
 import {useListening} from '../../stores/listening.js';
 import {createTimeMap,midiOnsets,suggestAlignment} from '../../core/media-library/alignment.js';
-import {purposes,versionOf,versionedChoices,editionNames} from '../../core/media-library/pairing.js';
+import {purposes,versionOf,versionedChoices,editionNames,recoverablePair} from '../../core/media-library/pairing.js';
 import {videoRoute} from '../../core/media-library/audio-video.js';
 import {readMidiReference} from '../../core/media-library/linked.js';
 import { t } from '../../core/i18n.js';
@@ -27,12 +27,21 @@ const midiIndex=computed(()=>new Map(app.midiSongs.map(m=>[m.id,m])));
 const midi=computed(()=>midiIndex.value.get(midiId.value));
 const existing=computed(()=>audio.links.filter(p=>p.audioId===row.value?.id));
 const saved=computed(()=>existing.value.find(p=>p.midiId===midiId.value));
+const recovery=computed(()=>recoverablePair(existing.value,row.value,midi.value,midiIndex.value));
 const changed=computed(()=>!!saved.value && (saved.value.audioVersion!==versionOf(row.value)||saved.value.midiVersion!==versionOf(midi.value)));
 const duration=computed(()=>data.value?.duration||row.value?.duration||(at.value>=0?app.totalSec:0));
 const map=computed(()=>{
   if(!song.value || !duration.value || !Number.isFinite(offset.value))return null;
   try{return createTimeMap({offsetSec:offset.value/1000,anchors:pins.value,audioDuration:duration.value,midiDuration:song.value.totalSec});}
   catch{return null;}
+});
+const edited=computed(()=>{
+  const linked=saved.value;
+  if(!linked)return false;
+  return Math.round((linked.offsetSec||0)*100000)/100!==offset.value ||
+    purposes.some(k=>linked.purposes.includes(k)!==usage.value.includes(k)) ||
+    !Array.isArray(linked.anchors) || linked.anchors.length!==pins.value.length ||
+    pins.value.some(({audioSec,midiSec},i)=>linked.anchors[i]?.audioSec!==audioSec||linked.anchors[i]?.midiSec!==midiSec);
 });
 const warning=computed(()=>song.value&&duration.value&&Math.abs(song.value.totalSec-duration.value)>Math.max(1,duration.value*.03));
 const picked=ref(new Set()),batch=ref(false),midiQuery=ref(''),sourceQuery=ref('');
@@ -73,8 +82,9 @@ function pickMidi(id){
   pendingSeek=null;
   midiId.value=id;
   const p=existing.value.find(l=>l.midiId===id);
-  pins.value=(p?.anchors||[]).map(a=>({...a}));
-  offset.value=p?Math.round(p.offsetSec*100000)/100:0;
+  if(p)audio.alignmentFocus={audioId:p.audioId,midiId:id};
+  pins.value=Array.isArray(p?.anchors)?p.anchors.filter(a=>Number.isFinite(a?.audioSec)&&Number.isFinite(a?.midiSec)).map(a=>({...a})):[];
+  offset.value=p?Math.round((p.offsetSec||0)*100000)/100:0;
   usage.value=p?[...p.purposes]:[...purposes];answer.value=null;
   inputM.value=inputA.value=0;
 }
@@ -114,17 +124,19 @@ async function analyze(){
   }catch{if(seq===scan)loadError.value='AUDIO_RELOCATE';}
   finally{off?.();if(seq===scan)progress.value=-1;}
 }
-watch([()=>row.value?.id,()=>row.value?.path],()=>{
+watch([()=>row.value?.id,()=>row.value?.path,()=>versionOf(row.value)],()=>{
   resetPair();pairOver.value=false;
   const request=audio.pendingMidi;
   audio.pendingMidi=null;
   const dropped=request?.audioId===row.value?.id&&midiIndex.value.has(request?.midiId)?request.midiId:'';
   const candidate=matches.value.find(p=>p.audioId===row.value?.id&&!p.ambiguous);
-  pickMidi(dropped||existing.value.find(p=>p.purposes.includes('viz'))?.midiId||existing.value[0]?.midiId||candidate?.midiId||'');
+  const focus=audio.alignmentFocus;
+  const remembered=focus?.audioId===row.value?.id&&existing.value.find(p=>p.midiId===focus?.midiId);
+  pickMidi(dropped||remembered?.midiId||existing.value.find(p=>p.purposes.includes('viz'))?.midiId||existing.value[0]?.midiId||candidate?.midiId||'');
   if(row.value?.duration>600){halt();data.value=null;loadError.value='';}
   else void analyze();
 },{immediate:true});
-watch([midi,()=>midi.value?.meta?.fp],async([item],_,clean)=>{
+watch([midi,()=>versionOf(midi.value),()=>midi.value?.meta?.path],async([item],_,clean)=>{
   let active=true;clean(()=>{active=false;});
   song.value=null;midiError.value=false;
   if(!item)return;
@@ -164,12 +176,30 @@ function audition(){
 }
 async function confirm(){
   if(!map.value||!usage.value.length)return;
-  const p={audioId:row.value.id,midiId:midiId.value,offsetSec:offset.value/1000,anchors:pins.value,usage:usage.value,midiDuration:song.value.totalSec};
-  if(audio.confirmLinks([p]))app.toast(t('已保存联动'),'ok');
+  const p={audioId:row.value.id,midiId:midiId.value,offsetSec:offset.value/1000,anchors:pins.value,usage:usage.value,
+    audioVersion:versionOf(row.value),midiVersion:versionOf(midi.value),audioDuration:duration.value,midiDuration:song.value.totalSec};
+  if(audio.confirmLinks([p])){
+    audio.alignmentFocus={audioId:p.audioId,midiId:p.midiId};
+    app.toast(t('已保存联动'),'ok');
+  }
+}
+async function restore(){
+  const previous=recovery.value,id=midiId.value;
+  if(!previous||!song.value||audio.locked||pending.value||loadError.value)return;
+  pending.value=true;
+  try{
+    const msg=[names.value.get(id),signedOffset(previous),previous.purposes.map(k=>options.value[k]).join(' / ')].join(' · ');
+    if(!await app.confirmDialog({title:t('恢复原有对齐'),msg}))return;
+    if(recovery.value!==previous||midiId.value!==id||!song.value||loadError.value||audio.locked)return;
+    if(audio.restoreLink(previous,previous.audioId,id)){
+      pickMidi(id);app.toast(t('已保存联动'),'ok');
+    }
+  }finally{pending.value=false;}
 }
 async function unlink(p){
   if(await app.confirmDialog({title:t('解除关联'),msg:t('保留原音频和 MIDI')})){
-    if(audio.unlink(p)&&p.midiId===midiId.value)pickMidi('');
+    if(!existing.value.includes(p)||audio.locked)return;
+    if(audio.unlink(p)&&p.midiId===midiId.value)pickMidi(existing.value[0]?.midiId||'');
   }
 }
 async function confirmMany(){
@@ -191,9 +221,11 @@ async function confirmMany(){
   }finally{pending.value=false;}
 }
 async function open(purpose){
-  if(purpose==='rhythm')return router.push({path:'/rhythm',query:{audio:row.value.id}});
-  if(at.value<0)await audio.play(row.value.id,[row.value]);
-  if(at.value<0)return;
+  const pair=saved.value;
+  if(!pair?.purposes.includes(purpose)||changed.value||edited.value||!map.value)return;
+  if(purpose==='rhythm')return router.push({path:'/rhythm',query:{audio:pair.audioId}});
+  if(at.value<0)await audio.play(pair.audioId,[row.value]);
+  if(at.value<0||saved.value!==pair||changed.value||edited.value)return;
   emit('stage',purpose);
 }
 </script>
@@ -238,6 +270,7 @@ async function open(purpose){
           <input v-if="app.midiSongs.length>100" v-model="midiQuery" :placeholder="t('搜索曲目')">
           <select data-pair-midi :value="midiId" @change="pickMidi($event.target.value)">
             <option value="">{{t('选择 MIDI')}}</option>
+            <option v-if="midiId&&!midi" disabled :value="midiId">{{t('MIDI 不可用')}}</option>
             <option v-for="m of midiItems" :key="m.id" :value="m.id">{{names.get(m.id)}} · {{fmtTime(m.meta?.dur||0)}}</option>
           </select>
         </label>
@@ -248,6 +281,10 @@ async function open(purpose){
           <button @click="pickMidi(p.midiId)">{{names.get(p.midiId)||t('MIDI 不可用')}} · v{{p.version}} · {{signedOffset(p)}} · {{p.purposes.map(k=>options[k]).join(' / ')||t('未分配用途')}}</button>
           <button :title="t('解除关联')" :aria-label="t('解除关联')" @click="unlink(p)"><Icon name="close" :size="12"/></button>
         </div>
+      </div>
+      <div class="line" v-if="recovery">
+        <button class="btn" data-pair-restore :disabled="!song||audio.locked||pending||!!loadError" @click="restore">{{t('恢复原有对齐')}}</button>
+        <span>{{signedOffset(recovery)}} · {{recovery.purposes.map(k=>options[k]).join(' / ')}}</span>
       </div>
       <small v-if="replacing.length">{{t('确认后切换版本')}} · {{replacing.map(k=>options[k]).join(' / ')}}</small>
       <div class="line">
@@ -299,7 +336,8 @@ async function open(purpose){
         <span v-if="song&&!map">{{t('请检查偏移和锚点')}}</span>
         <button class="btn primary" data-pair-confirm :disabled="!map||!usage.length||audio.locked||!!loadError" @click="confirm">{{ t('确认关联') }}</button>
         <span class="grow"></span>
-        <template v-if="saved&&!changed&&midi&&!midiError">
+        <span v-if="edited">{{t('确认后生效')}}</span>
+        <template v-else-if="saved&&!changed&&midi&&map&&!midiError&&!loadError">
           <button v-if="saved.purposes.includes('viz')" data-pair-video type="button" class="btn" @click="router.push(videoRoute(row,true))">
             <Icon name="video" :size="15"/>{{t('导出联动视频')}}
           </button>

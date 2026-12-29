@@ -1,17 +1,32 @@
 import {computed,shallowRef,watch} from 'vue';
-import {useAppStore,cachedSongBytes,libraryAudioElement} from '../../stores/app';
+import {useAppStore,cachedSongBytes,libraryAudioElement,fingerprintMatches} from '../../stores/app';
 import {useListening} from '../../stores/listening.js';
 import {buildSong,parseMidi} from '../midi.js';
-import {linkedClock,resolveAssociation} from './pairing.js';
+import {linkedClock,resolveAssociation,versionOf} from './pairing.js';
 
-// Decoding a reference must not select it, create an audio engine or send MIDI.
-export async function readMidiReference(item) {
-  if(!item || item.kind==='audio')throw Error('MIDI_REFERENCE');
-  if(item.song?.secToTick)return item.song;
+// All media views read the same saved revision without selecting it or
+// starting a second player. The archive is authoritative when available.
+// A renamed source can match by size and hash, never by display label alone.
+export async function readLinkedBytes(item) {
+  if(!item?.id || item.kind==='audio')throw Error('linkChanged');
+  const version=versionOf(item),path=item.meta?.path;
   let bytes=await cachedSongBytes(item);
-  if(!bytes?.byteLength && item.meta?.path)bytes=await window.fuBridge?.readBinary(item.meta.path);
-  if(!bytes?.byteLength)throw Error('MIDI_REFERENCE');
-  return buildSong(parseMidi(new Uint8Array(bytes.buffer||bytes,bytes.byteOffset||0,bytes.byteLength)),{name:item.name});
+  if(!bytes?.byteLength && path){
+    bytes=await window.fuBridge?.readBinary(path,64*1024*1024);
+    if(path!==item.meta?.path)throw Error('linkChanged');
+  }
+  if(version!==versionOf(item))throw Error('linkChanged');
+  if(!bytes?.byteLength)return null;
+  const view=new Uint8Array(bytes.buffer||bytes,bytes.byteOffset||0,bytes.byteLength);
+  if(!fingerprintMatches(version,item.name,view))throw Error('linkChanged');
+  return view;
+}
+
+export async function readMidiReference(item) {
+  const bytes=await readLinkedBytes(item);
+  if(bytes)return buildSong(parseMidi(bytes),{name:item.name});
+  if(item.song?.secToTick)return item.song;
+  throw Error('MIDI_REFERENCE');
 }
 
 export function useLinked(purpose='viz') {

@@ -9,7 +9,7 @@ import { useAppStore } from './app';
 import { usePlaylistStore } from './playlist';
 import { useTabsStore } from './tabs';
 import { t } from '../core/i18n.js';
-import {saveBatch,candidatesFor} from '../core/media-library/pairing.js';
+import {saveBatch,candidatesFor,restoreAssociation} from '../core/media-library/pairing.js';
 import {currentResult,transcriptionCandidates,transcriptionRecord} from '../core/media-library/workflow.js';
 import { AUDIO_DEFAULT, AUDIO_STATE, SPLIT_SNAPSHOT, audioRecord, snapshotOf, installSplit } from '../core/media-library/split.js';
 
@@ -26,7 +26,7 @@ const asRow=s=>s.audio||{id:s.id,legacy:true,title:s.name,displayName:s.name,add
   duration:s.meta?.dur||0,size:s.meta?.size,fp:s.meta?.fp,path:s.meta?.path||'',artist:'',tags:''};
 
 function audioErrorText(code) {
-  const msg={AUDIO_RELOCATE:t('文件已移动或已更改'),AUDIO_CHANGED:t('文件内容与原记录不同'),
+  const msg={linkChanged:t('原音频或 MIDI 已变更，请重新关联'),AUDIO_RELOCATE:t('文件已移动或已更改'),AUDIO_CHANGED:t('文件内容与原记录不同'),
     AUDIO_LIMIT:t('超出本机缓存限制'),AUDIO_SPACE:t('可用磁盘空间不足'),ENOSPC:t('可用磁盘空间不足'),
     EEXIST:t('文件已存在'),AUDIO_INVALID:t('无法读取音频'),AUDIO_DECODE:t('无法读取音频'),
     ENOENT:t('文件不存在'),EACCES:t('无权读取文件'),EPERM:t('无权读取文件'),
@@ -57,7 +57,7 @@ export const useListening=defineStore('listening',{
     // Transient interaction state is never written to either index.
     undoEdits:[],redoEdits:[],dropList:'',pendingMidi:null,
     libraryOrder:[],playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], queueCursor:null, links:[], origins:{}, transcriptions:[], midiMode:'order',
-    missing:{}, decoding:false, target:'', decoded:false, detailId:'', menuId:'', alignmentId:'', lastReport:null,
+    missing:{}, decoding:false, target:'', decoded:false, detailId:'', menuId:'', alignmentId:'', alignmentFocus:null, lastReport:null,
   }),
   getters:{
     suggestions(){
@@ -173,6 +173,16 @@ export const useListening=defineStore('listening',{
         if(this.persist())return true;
         this.links=previous;
       }catch(e){notify(e);}
+      return false;
+    },
+    restoreLink(previousPair,audioId,midiId) {
+      const previous=this.links;
+      try {
+        const midis=new Map(useAppStore().midiSongs.map(m=>[m.id,m]));
+        this.links=restoreAssociation(previous,previousPair,this.byId.get(audioId),midis.get(midiId),midis);
+        if(this.persist())return true;
+      }catch(e){notify(e);}
+      this.links=previous;
       return false;
     },
     unlink(pair){

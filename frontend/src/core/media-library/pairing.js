@@ -22,8 +22,15 @@ export function resolveAssociation(links,audio,midis,purpose) {
   const record=selectAssociation(links,audio?.id,purpose);
   if(!record)return {status:'absent'};
   const midi=midis.find(s=>s.id===record.midiId);
-  if(!midi)return {status:'missing',record};
+  if(!midi || midi.kind==='audio')return {status:'missing',record};
   if(record.audioVersion!==versionOf(audio)||record.midiVersion!==versionOf(midi))return {status:'changed',record};
+  // Validate persisted maps before handing them to a chart or renderer.
+  // A different recording length is not an excuse to reinterpret anchors.
+  if(audio.duration>0 && record.audioDuration>0 &&
+      Math.abs(record.audioDuration-audio.duration)>.25)return {status:'changed',record};
+  if(purpose==='rhythm' && (!Number.isFinite(record.audioDuration) ||
+      !Number.isFinite(record.midiDuration) || !Array.isArray(record.anchors)))return {status:'invalid',record};
+  try { createTimeMap(record); }catch{return {status:'invalid',record};}
   return {status:'confirmed',record,midi};
 }
 
@@ -31,10 +38,12 @@ export function resolveAssociation(links,audio,midis,purpose) {
 // A purpose goes to one version at a time. Unselected pairs stay available.
 export function saveAssociation(links,audio,midi,options={}) {
   if(!audio?.id || !midi?.id || audio.id===midi.id || midi.kind==='audio' || audio.kind==='midi')throw Error('pair-source');
+  if((options.audioVersion!=null && options.audioVersion!==versionOf(audio)) ||
+     (options.midiVersion!=null && options.midiVersion!==versionOf(midi)))throw Error('linkChanged');
   const {anchors=[],offsetSec=0,usage=purposes,source='manual',taskId=''}=options;
   const used=purposes.filter(p=>usage.includes(p));
   if(!used.length)throw Error('pair-use');
-  const audioDuration=audio.duration || undefined;
+  const audioDuration=audio.duration || options.audioDuration || undefined;
   const midiDuration=options.midiDuration || midi.song?.totalSec || midi.meta?.dur || undefined;
   const map=createTimeMap({anchors,offsetSec,audioDuration,midiDuration});
   const old=links.find(r=>r.audioId===audio.id && r.midiId===midi.id);
@@ -45,6 +54,34 @@ export function saveAssociation(links,audio,midi,options={}) {
   const others=links.filter(r=>r!==old).map(r=>r.audioId!==audio.id?r:
     {...r,purposes:r.purposes.filter(p=>!used.includes(p))});
   return [...others,record];
+}
+
+// Only a missing MIDI with the same local content fingerprint can be offered
+// for recovery. The user still confirms, including after a rename.
+function contentKey(fp) { return /\|\d+\|[0-9a-f]+$/i.exec(fp || '')?.[0].toLowerCase(); }
+export function recoverablePair(links,audio,midi,midiIndex) {
+  const key=contentKey(versionOf(midi));
+  if(!key || !audio?.id || !versionOf(audio) || !midi?.id || midi.kind==='audio' ||
+      versionOf(midiIndex.get(midi.id))!==versionOf(midi))return null;
+  let match=null;
+  for(const row of links){
+    if(row.audioId!==audio.id)continue;
+    if(row.midiId===midi.id)return null;
+    if(row.status!=='confirmed' || midiIndex.has(row.midiId) ||
+       row.audioVersion!==versionOf(audio) || contentKey(row.midiVersion)!==key ||
+       !Array.isArray(row.purposes) || !row.purposes.length)continue;
+    if(match || (row.audioDuration>0 && audio.duration>0 && Math.abs(row.audioDuration-audio.duration)>.25))return null;
+    match=row;
+  }
+  return match;
+}
+export function restoreAssociation(links,expected,audio,midi,midiIndex){
+  const previous=recoverablePair(links,audio,midi,midiIndex);
+  if(!previous || expected!==previous)throw Error('linkChanged');
+  const restored={...previous,midiId:midi.id,midiVersion:versionOf(midi),version:(previous.version||0)+1,
+    audioDuration:audio.duration||previous.audioDuration,midiDuration:midi.song?.totalSec||midi.meta?.dur||previous.midiDuration};
+  createTimeMap(restored);
+  return links.map(row=>row===previous?restored:row);
 }
 
 export function linkedClock(record,song,duration) {
@@ -92,8 +129,10 @@ export function saveBatch(links, pairs, audioById, midiById) {
 }
 
 export function versionedChoices(candidates,audioById,midiById){
-  return candidates.map(p=>({...p,id:JSON.stringify([p.audioId,p.midiId,
-    versionOf(audioById.get(p.audioId)),versionOf(midiById.get(p.midiId))])}));
+  return candidates.map(p=>{
+    const audioVersion=versionOf(audioById.get(p.audioId)),midiVersion=versionOf(midiById.get(p.midiId));
+    return {...p,audioVersion,midiVersion,id:JSON.stringify([p.audioId,p.midiId,audioVersion,midiVersion])};
+  });
 }
 
 // The list must distinguish e.g. two different tracks both titled "take".

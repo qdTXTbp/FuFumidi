@@ -1,6 +1,7 @@
 import { useRoute,useRouter } from 'vue-router';
 import { useListening } from '../../stores/listening.js';
 import { resolveAssociation } from '../../core/media-library/pairing.js';
+import { readLinkedBytes } from '../../core/media-library/linked.js';
 import { alignmentKey } from '../../core/rhythm/recording-map.js';
 import { takeConversion } from '../../core/format-handoff.js';
 import { shallowReactive, reactive, watch, onMounted, onDeactivated, onActivated, onBeforeUnmount, toRaw, nextTick, provide, inject } from 'vue';
@@ -62,11 +63,18 @@ export function useRhythm(){
     if(!pair){r.error=errorText(Error('linkChanged'));return;}
     const {midi,row,record}=pair;
     const raw=toRaw(midi);
-    return openBytes(async()=>new Uint8Array(await cachedSongBytes(raw)||sourceBytes(toRaw(raw.song))),
-      {title:row.displayName||row.title,keep:true,recording:record});
+    return openBytes(async()=>{
+      const bytes=await readLinkedBytes(raw);
+      assertPair(record);
+      if(!bytes && !raw.song)throw Error('linkChanged');
+      return bytes || sourceBytes(toRaw(raw.song));
+    },{title:row.title||row.displayName,keep:true,recording:record});
   }
   function relinkRecording(){
     audioLibrary.alignmentId=r.relink||r.music?.recording?.audioId||'';
+    const row=audioLibrary.byId.get(audioLibrary.alignmentId);
+    const pair=row&&resolveAssociation(audioLibrary.links,row,app.midiSongs,'rhythm').record;
+    if(pair)audioLibrary.alignmentFocus={audioId:row.id,midiId:pair.midiId};
     audioLibrary.prefs.tab='link';
     audioLibrary.browse('audio');
     return router.push('/music');
