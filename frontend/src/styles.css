@@ -232,6 +232,8 @@ body {
   transition: grid-template-columns var(--motion-base) var(--ease-out), grid-template-rows var(--motion-slow) var(--ease-out);
 }
 .app-shell.side-collapsed { grid-template-columns: 64px 0 1fr; }
+/* 选曲封套一出现就能拖动，收起曲库栏时不让正在点击的目标横移。 */
+.app-shell.rhythm-view { transition-property: grid-template-rows; }
 /* 拖动调整侧边栏宽度时禁用网格过渡，避免拖拽卡顿/滞后 */
 .app-shell.resizing { transition: none; }
 /* 拖拽宽度时：列调整光标 + 禁止文本选中 */

@@ -952,7 +952,7 @@ onBeforeUnmount(() => {
     <img v-if="wpKind === 'image'" :key="wpUrl" class="app-wallpaper" :src="wpUrl" alt="" :style="wallpaperStyle" />
     <video v-else :key="wpUrl" ref="bgVideo" class="app-wallpaper" :src="wpUrl" autoplay muted playsinline preload="auto" :style="wallpaperStyle" @timeupdate="onBgTime"></video>
   </template>
-  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen || workModeActive, 'work-mode': workModeActive, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
+  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'rhythm-view': state.view==='rhythm', 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen || workModeActive, 'work-mode': workModeActive, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
     <PrimaryRail />
     <SideBar />
     <TopBar />
