@@ -132,8 +132,3 @@ https://data.jsdelivr.com/v1/packages/npm/verovio@<版本>?structure=flat
 | `fu-complete-bright.wav` | 31,436 | `b8cc68604195460c32475487` | FuFumidi UI SFX | 1 |
 | `fu-complete-soft.wav` | 28,172 | `9360960ada11c6942df6aea5` | FuFumidi UI SFX | 1 |
 | `fu-complete-short.wav` | 10,412 | `a8038a20bcb96585677d67db` | FuFumidi UI SFX | 1 |
-
-
-## FuMiVoice 下载卡片
-
-使用 FuMiVoice Android 工程的 mipmap-xxxhdpi/ic_launcher.png 原始启动图标。文件 frontend/src/components/fumivoice-launcher.png 的 SHA-256 为 47e51eeec1599505cde7cbeea344e72f5e32c85daf5a974fa9c9c7526682bf08。
