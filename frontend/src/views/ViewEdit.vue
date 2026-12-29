@@ -165,31 +165,34 @@ const menuOpen = ref(false);
 const selectionTools = ref(false);
 const advOpen = ref(false);
 const advPos = ref(null);
-const advDrag = ref(null);
 const advStyle = computed(() => advPos.value ? { left: advPos.value.x + 'px', top: advPos.value.y + 'px', right: 'auto' } : {});
-function startAdvDrag(e) {
-  if (e.button !== 0) return;
-  const panel = e.currentTarget && e.currentTarget.closest('.ed-adv');
-  if (!panel) return;
+function readToolPanel(root) {
+  const panel = root.closest('.ed-adv');
+  if (!panel) return false;
   const r = panel.getBoundingClientRect();
-  advPos.value = { x: r.left, y: r.top };
-  advDrag.value = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-  e.preventDefault();
-  window.addEventListener('pointermove', onAdvDrag);
-  window.addEventListener('pointerup', endAdvDrag, { once: true });
+  return { r, left:panel.offsetLeft, top:panel.offsetTop, scale:r.width/panel.offsetWidth || 1, previous:advPos.value };
 }
-function onAdvDrag(e) {
-  if (!advDrag.value) return;
-  const w = 540, h = Math.min(460, window.innerHeight - 40);
+function moveTools({r,left,top,scale},dx,dy) {
   advPos.value = {
-    x: Math.max(8, Math.min(window.innerWidth - w - 8, e.clientX - advDrag.value.dx)),
-    y: Math.max(8, Math.min(window.innerHeight - h - 8, e.clientY - advDrag.value.dy)),
+    x:left + clamp(dx,8-r.left,Math.max(8-r.left,window.innerWidth-r.right-8))/scale,
+    y:top + clamp(dy,8-r.top,Math.max(8-r.top,window.innerHeight-r.bottom-8))/scale,
   };
 }
-function endAdvDrag() {
-  advDrag.value = null;
-  window.removeEventListener('pointermove', onAdvDrag);
+const toolGrip=pointerDrag({
+  start:e=>readToolPanel(e.currentTarget),
+  move:(e,s)=>moveTools(s.payload,s.dx,s.dy),
+  cancel(reason,s){advPos.value=s.payload.previous;},
+});
+function moveToolsKey(e) {
+  if (toolGrip.active || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home'].includes(e.key)) return;
+  e.stopPropagation();e.preventDefault();
+  if (e.key==='Home') { advPos.value=null; return; }
+  const step=e.shiftKey ? 1 : 12;
+  const pane=readToolPanel(e.currentTarget);
+  if (pane) moveTools(pane, e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0,
+    e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0);
 }
+watch(advOpen,open=>{if(!open)toolGrip.cancel('closed');});
 const recordLocked = ref(false);
 const recOpen = ref(false);   // P0-3b：录音面板
 // 三视图切换：钢琴卷帘 / 鼓组网格（乐谱为独立页面，见 setEditorView）
@@ -204,7 +207,7 @@ watch(viewMode, value => {
 const vcOpen = ref(false);
 const vcCanvas = ref(null);
 const vcVals = ref([]);
-const vcPainting = ref(false);
+const vcIndex=ref(0),curvePast=ref([]),curveFuture=ref([]);
 
 // 列表编辑器弹窗
 const listOpen = ref(false);
@@ -310,7 +313,6 @@ const lyricsGrip=pointerDrag({
   cancel:(reason,s)=>finishLyricsResize(false,s),
 });
 watch([lyricsActive,lyricsExpanded,song],()=>lyricsGrip.cancel('route'));
-onBeforeUnmount(()=>lyricsGrip.cancel('route'));
 function lyricsResizeKey(e) {
   const step = e.shiftKey ? 32 : 8;
   const positions = { Home: LYRICS_MIN, End: maxLyricsHeight.value,
@@ -944,6 +946,7 @@ function openVelCurve() {
   const from = (v && v.vel != null) ? v.vel : 80;
   const to = 100;
   vcVals.value = Array.from({ length: n }, (_, i) => n > 1 ? Math.round(from + (to - from) * i / (n - 1)) : from);
+  vcIndex.value=0;
   vcOpen.value = true;
   nextTick(drawVelCurve);
 }
@@ -981,13 +984,75 @@ function drawVelCurve() {
   vcVals.value.forEach((v, i) => {
     const x = x0 + (n > 1 ? i / (n - 1) * xw : 0);
     const y = H - 5 - (v / 127) * (H - 10);
-    g.beginPath(); g.arc(x, y, 2.5, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(x, y, i===vcIndex.value?4.5:2.5, 0, Math.PI * 2); g.fill();
   });
 }
-function vcDown(e) { vcPainting.value = true; vcLast = null; vcPaint(e); }
-function vcMove(e) { if (vcPainting.value) vcPaint(e); }
-function vcUp() { vcPainting.value = false; vcLast = null; }
+// Keep a local undo point for each draft stroke. Applying writes once through
+// the editor's existing project history. Cancelling does not touch the song.
+const curveSnapshot=()=>({values:vcVals.value.slice(),index:vcIndex.value});
+function restoreCurve(snapshot) {
+  vcVals.value=snapshot.values;
+  vcIndex.value=snapshot.index;
+  drawVelCurve();
+}
+function rememberCurve(before) {
+  if(!before.values.some((v,i)=>v!==vcVals.value[i]))return;
+  curvePast.value.push(before);
+  if(curvePast.value.length>Math.max(1,Math.min(24,Math.floor(131072/before.values.length))))curvePast.value.shift();
+  curveFuture.value=[];
+}
+function undoCurve(redo=false) {
+  if(curveGrip.active)return;
+  const from=redo?curveFuture:curvePast, to=redo?curvePast:curveFuture;
+  if(!from.value.length)return;
+  const active=document.activeElement;
+  to.value.push(curveSnapshot());
+  restoreCurve(from.value.pop());
+  if(active?.matches('.vc-inputs button')&&!from.value.length) {
+    nextTick(()=>active.parentElement?.querySelector('button:enabled')?.focus({preventScroll:true}));
+  }
+}
+function curveKeys(e) {
+  if(!(e.ctrlKey||e.metaKey)||e.isComposing)return;
+  const k=e.key.toLowerCase();
+  if(k!=='z'&&k!=='y')return;
+  e.stopPropagation();e.preventDefault();
+  undoCurve(k==='y'||e.shiftKey);
+}
+function editCurvePoint(e,index) {
+  const field=e.currentTarget;
+  const old=index?vcIndex.value+1:vcVals.value[vcIndex.value];
+  const next=Number.isFinite(field.valueAsNumber)?clamp(Math.round(field.valueAsNumber),1,index?vcVals.value.length:127):old;
+  field.value=String(next);
+  if(next===old)return;
+  if(index)vcIndex.value=next-1;
+  else {
+    const before=curveSnapshot();
+    vcVals.value[vcIndex.value]=next;
+    rememberCurve(before);
+  }
+  drawVelCurve();
+}
 let vcLast = null;
+function finishStroke(e,s) { vcLast=null;rememberCurve(s.payload); }
+const curveGrip=pointerDrag({
+  threshold:1,
+  start(e){
+    if(!vcCanvas.value||!vcVals.value.length)return false;
+    vcLast=null;
+    const before=curveSnapshot();
+    vcPaint(e);
+    return before;
+  },
+  move:vcPaint,commit:finishStroke,tap:finishStroke,
+  cancel(reason,s){vcLast=null;restoreCurve(s.payload);},
+});
+watch(vcOpen,open=>{
+  if(!open){
+    curveGrip.cancel('closed');
+    curvePast.value=[];curveFuture.value=[];
+  }
+});
 function vcPaint(e) {
   const cv = vcCanvas.value; if (!cv) return;
   const rect = cv.getBoundingClientRect();
@@ -1011,11 +1076,13 @@ function vcPaint(e) {
   } else {
     vcVals.value[idx] = v;
   }
+  vcIndex.value=idx;
   vcLast = { idx, v };
   drawVelCurve();
 }
 function applyVelCurve() {
-  editor.value?.applyVelCurve([...vcVals.value]);
+  if(curveGrip.active)return;
+  if(!editor.value?.applyVelCurve([...vcVals.value])){toast(t('请先在钢琴卷帘中选择音符'),'warn');return;}
   vcOpen.value = false;
   refreshSel();
   toast(t('力度曲线已应用'), 'ok');
@@ -1935,24 +2002,52 @@ const inspW = computed({
   get: () => ws.layout.inspW,
   set: (v) => { ws.layout.inspW = Math.max(0, Math.round(v || 0)); },
 });
-const mainStyle = computed(() => (inspW.value >= 140 ? { '--inspector-w': inspW.value + 'px' } : {}));
-// ★ 这个 SFC 是**普通 JS**（没有 lang="ts"），别写类型标注 —— 会直接编译失败
-function startInspResize(e) {
-  const aside = editRoot.value?.querySelector('.ed-insp');
-  if (!aside) return;
-  const startX = e.clientX;
-  const startW = aside.getBoundingClientRect().width;
-  const move = (ev) => {
-    inspW.value = Math.round(Math.max(150, Math.min(window.innerWidth - 420, startW - (ev.clientX - startX))));
-  };
-  const up = () => {
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
-    ws.save();
-  };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
+// Preview dimensions never reach the persisted workspace until release.
+const inspectorPreview=ref(null),inspectorMax=ref(520),inspectorSize=ref(232);
+const mainStyle = computed(() => {
+  const w=inspectorPreview.value ?? inspW.value;
+  return w>=140 ? { '--inspector-w': w+'px' } : {};
+});
+function inspectorMetrics(root) {
+  const aside=root.parentElement?.querySelector('.ed-insp');
+  if (!aside?.offsetWidth) return false;
+  const limit=Math.max(1,Math.floor(aside.parentElement.clientWidth*.45));
+  inspectorMax.value=limit;
+  inspectorSize.value=aside.offsetWidth;
+  return {w:aside.offsetWidth,limit,scale:aside.getBoundingClientRect().width / aside.offsetWidth || 1};
 }
+function resizeInspector(m,px) {
+  return clamp(m.w+Math.round(px/m.scale),Math.min(150,m.limit),m.limit);
+}
+const inspGrip=pointerDrag({
+  start:e=>inspectorMetrics(e.currentTarget),
+  move(e,s){ inspectorPreview.value=resizeInspector(s.payload,-s.dx); },
+  commit(e,s){
+    if(inspectorPreview.value!==s.payload.w)inspW.value=inspectorPreview.value;
+    inspectorPreview.value=null;
+  },
+  cancel(){inspectorPreview.value=null;},
+});
+function inspectorKey(e) {
+  if(inspGrip.active || !['ArrowLeft','ArrowRight','Home','End','Enter'].includes(e.key))return;
+  e.stopPropagation();e.preventDefault();
+  const m=inspectorMetrics(e.currentTarget);
+  if(!m)return;
+  const step=e.shiftKey?1:8;
+  inspW.value=e.key==='Enter'?0:e.key==='End'?m.limit:e.key==='Home'?Math.min(150,m.limit):
+    resizeInspector(m,e.key==='ArrowLeft'?step:-step);
+}
+watch([inspW,inspOpen],()=>{
+  const grip=editRoot.value?.querySelector('.ed-split');
+  if(grip && inspOpen.value)inspectorMetrics(grip);
+},{flush:'post'});
+function cancelEditDrags(){
+  toolGrip.cancel('route');inspGrip.cancel('route');curveGrip.cancel('route');lyricsGrip.cancel('route');
+}
+watch(inspOpen,open=>{if(!open)inspGrip.cancel('closed');});
+watch(song,()=>{cancelEditDrags();vcOpen.value=false;});
+onDeactivated(cancelEditDrags);
+onBeforeUnmount(cancelEditDrags);
 
 /* ---- 识谱校对底图（M0 收尾，§6.4）：原谱页图半透明垫在网格下面 ---- */
 const ulPath = ref(localStorage.getItem('fufumidi_underlay_path') || '');
@@ -2502,7 +2597,11 @@ function miniClick(e) {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
-  if (!editActive.value || e.defaultPrevented || e.isComposing || e.target?.isContentEditable ||
+  if (!editActive.value || e.defaultPrevented || e.isComposing) return;
+  // The last undo or redo disables the focused button, so Chromium can send
+  // the next shortcut to the document instead of the dialog.
+  if (vcOpen.value) { curveKeys(e);return; }
+  if (e.target?.isContentEditable ||
       /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) return;
   const mod = e.ctrlKey || e.metaKey;
   const letter = e.key.toLowerCase();
@@ -2854,8 +2953,13 @@ defineExpose({ saveMidi, showPiano });
       <!-- 高级工具区（折叠，按用途分组） -->
       <Transition name="fade">
       <div v-if="advOpen" class="card ed-adv" :style="advStyle">
-        <div class="adv-drag" :title="t('拖动调整位置')" @pointerdown="startAdvDrag">
-          <span class="adv-grip">⠿</span><b>{{ t('高级工具') }}</b><span class="adv-grow"></span>
+        <div class="adv-drag">
+          <button class="adv-move" type="button" :title="t('拖动调整位置')" :aria-label="t('拖动调整位置')"
+                  aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+                  @pointerdown="toolGrip.down" @keydown="moveToolsKey"
+                  @dblclick="advPos=null" @click="!$event.detail && (advPos=null)">
+            <span class="adv-grip" aria-hidden="true">⠿</span><b>{{ t('高级工具') }}</b>
+          </button>
           <button class="adv-close" :title="t('关闭')" @pointerdown.stop @click="advOpen = false"><Icon name="close" :size="13" /></button>
         </div>
         <div class="adv-row">
@@ -3122,7 +3226,11 @@ defineExpose({ saveMidi, showPiano });
           </div>
         </aside>
 
-        <div v-show="inspOpen" class="ed-split" :title="t('拖动调整检查器宽度')" @pointerdown.prevent="startInspResize"></div>
+        <div v-show="inspOpen" class="ed-split" role="separator" tabindex="0" aria-orientation="vertical"
+             :title="t('拖动调整检查器宽度')" :aria-label="t('拖动调整检查器宽度')" :aria-valuemin="Math.min(150,inspectorMax)"
+             :aria-valuemax="inspectorMax" :aria-valuenow="inspectorPreview ?? inspectorSize"
+             @focus="inspectorMetrics($event.currentTarget)" @pointerdown="inspGrip.down"
+             @keydown="inspectorKey" @dblclick="inspW=0"></div>
 
         <section class="ed-stage">
         <!-- 乐谱工具条：独一条横排（放在主工具条里会把工具栏撑到 256px 高，音符区只剩 187px）。
@@ -3362,14 +3470,22 @@ defineExpose({ saveMidi, showPiano });
     <!-- 力度曲线弹窗 -->
     <Transition name="ov">
     <div v-if="vcOpen" class="ed-modal-mask" v-focus-trap role="dialog" aria-modal="true"
-         :aria-label="t('力度曲线')" @click.self="vcOpen = false" @keydown.esc="vcOpen = false">
+         :aria-label="t('力度曲线')" @click.self="vcOpen = false" @keydown="curveKeys" @keydown.esc.stop.prevent="vcOpen = false">
       <div class="ed-modal">
         <div class="ed-modal-head">
           <b>{{ t('力度曲线') }}</b><span class="muted small">{{ t('在画布上拖拽绘制力度包络，应用到选区 ') }}{{ vcVals.length }}{{ t(' 个音符') }}</span>
-          <button class="icon-btn" style="margin-left:auto" @click="vcOpen = false"><Icon name="minus" :size="14" /></button>
+          <button class="icon-btn" style="margin-left:auto" :aria-label="t('关闭')" @click="vcOpen = false"><Icon name="minus" :size="14" /></button>
         </div>
-        <canvas ref="vcCanvas" class="vc-canvas" style="height:160px"
-                @pointerdown="vcDown" @pointermove="vcMove" @pointerup="vcUp" @pointerleave="vcUp"></canvas>
+        <canvas ref="vcCanvas" class="vc-canvas" role="img" :aria-label="t('力度曲线')" style="height:160px"
+                @pointerdown="curveGrip.down"></canvas>
+        <div class="vc-inputs">
+          <label>{{ t('音符') }} <input type="number" class="num-input" min="1" :max="vcVals.length"
+            :value="vcIndex+1" @change="editCurvePoint($event,true)" /></label>
+          <label>{{ t('力度') }} <input type="number" class="num-input" min="1" max="127"
+            :value="vcVals[vcIndex]" @change="editCurvePoint($event,false)" /></label>
+          <button class="btn sm" :disabled="!curvePast.length" @click="undoCurve()">{{ t('撤销') }}</button>
+          <button class="btn sm" :disabled="!curveFuture.length" @click="undoCurve(true)">{{ t('重做') }}</button>
+        </div>
         <div class="ed-modal-foot">
           <button class="btn sm" @click="vcOpen = false">{{ t('取消') }}</button>
           <button class="btn sm primary" @click="applyVelCurve">{{ t('应用曲线') }}</button>
@@ -3835,7 +3951,10 @@ defineExpose({ saveMidi, showPiano });
 /* 检查器与舞台之间的拖拽分隔条 */
 .ed-split { order: 1; flex: none; width: 7px; margin: 0 -4px; cursor: ew-resize; position: relative; touch-action: none; }
 .ed-split::after { content: ''; position: absolute; inset: 0 3px; border-radius: var(--r-sm); background: transparent; transition: background var(--motion-fast) var(--ease-out); }
-.ed-split:hover::after { background: var(--brand); }
+.ed-split:hover::after,.ed-split:focus-visible::after { background:var(--brand); }
+.ed-split:focus-visible,.adv-move:focus-visible { outline:2px solid var(--accent);outline-offset:1px; }
+.vc-inputs { display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:center;font-size:var(--fs-sm); }
+.vc-inputs label:first-child .num-input { width:84px; }
 /* 窄窗口：逐级收窄检查器，把宽度让给卷帘（默认窗口下保持 232px 不动） */
 @media (max-width: 1120px) { .edit-view { --inspector-w: 200px; } }
 @media (max-width: 1000px) { .edit-view { --inspector-w: 176px; } }
@@ -4159,7 +4278,8 @@ defineExpose({ saveMidi, showPiano });
 .adv-drag:active { cursor: grabbing; }
 .adv-drag b { font-size: var(--fs-xs); font-weight: 600; color: var(--text); }
 .adv-grip { color: var(--accent-sky); letter-spacing: 2px; font-size: var(--fs-sm); }
-.adv-grow { flex: 1; }
+.adv-move { flex:1;min-width:0;display:flex;align-items:center;gap:var(--sp-2);border:0;color:inherit;background:transparent;cursor:grab;touch-action:none; }
+.adv-move:active { cursor:grabbing; }
 .adv-close { border: 0; background: transparent; color: var(--text3); cursor: pointer; padding: 0; display: grid; place-items: center; }
 .adv-close:hover { color: var(--text); }
 .ed-adv .adv-row { min-width: 0; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-sm); background: color-mix(in srgb, var(--surface) 46%, transparent); gap: var(--sp-1) var(--sp-1); align-content: flex-start; }

@@ -319,20 +319,30 @@ async function convert(inputs: any[], label?: string) {
   if(busy.value)return;
   const b = bridge();
   if (!b || typeof b.scoreToMidi !== 'function') { err.value = t('桌面版才能用「变谱」'); return; }
-  busy.value = true; err.value = ''; info.value = null; midiBytes.value = null; tracks.value = [];
+  busy.value = true; err.value = '';
   progress.value = 0; progressText.value = t('读取文件…');
-  files.value = (inputs || []).map((it: any) => it.name || String(it.path || '').split(/[\\/]/).pop() || 'page');
-  await loadOverlays([]);
   try {
     const base = baseOpts();
-    directResults.value = [];
     canceling.value = false;
     let r = await run({ ...base, inputs, sharedReader:true,previewRaster:true });
     if(!r||r.canceled)return;
-    sheetInputs.value=[];lastRun.value=null;pages.value=[];
-    sourcePaths.value=(r?.inputs||inputs||[]).map((item:any)=>item?.path||'').filter(Boolean);
+    // Opening a picker is provisional. Preserve the last usable result if it
+    // is cancelled or the dropped selection is invalid.
+    if(!r.ok && !r.direct && !r.previewRaster && !r.needRaster && r.kind!=='raster'){
+      err.value=r.errorCode==='mixed'?t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。'):String(r.error||t('转换失败'));
+      return;
+    }
+    async function replaceSource() {
+      info.value=null;midiBytes.value=null;tracks.value=[];directResults.value=[];
+      const picked=r.inputs||inputs||[];
+      files.value=picked.map((it:any)=>it.name||String(it.path||'').split(/[\\/]/).pop()||'page');
+      await loadOverlays([]);
+      sheetInputs.value=[];lastRun.value=null;pages.value=[];
+      sourcePaths.value=picked.map((item:any)=>item?.path||'').filter(Boolean);
+    }
     if (r?.direct) {
       directController = new AbortController();
+      const successes:any[]=[];
       const failures: string[] = [];
       for (const item of r.inputs) {
         if (canceling.value) break;
@@ -347,22 +357,26 @@ async function convert(inputs: any[], label?: string) {
             const mid = parseMidi(new Uint8Array(bytes));
             result = {bytes:new Uint8Array(bytes),info:{notes:mid.tracks.reduce((n:number,tr:any)=>n+tr.notes.length,0)}};
           }
-          directResults.value.push({...result,kind:r.kind,fileName:name,sourcePath:path});
+          successes.push({...result,kind:r.kind,fileName:name,sourcePath:path});
         } catch (e:any) {
-          if (e.name !== 'AbortError') failures.push(name+' · '+e.message);
+          if (e?.name !== 'AbortError') {
+            // The MIDI reader may reject with a string instead of an Error.
+            const message = e?.message || (typeof e === 'string' ? e : '');
+            failures.push(name+' · '+(r.kind==='score' ? message || t('转换失败') : t('无法解析 MIDI')));
+          }
         }
       }
-      if (directResults.value.length) await applyResult(directResults.value[0]);
+      if (canceling.value) return;
+      if (successes.length) {
+        await replaceSource();
+        directResults.value=successes;
+        await applyResult(successes[0]);
+      }
       err.value = failures.join('\n');
-      directController = undefined;
-      canceling.value = false;
-      return;
-    }
-    if (!r || r.canceled) {
-      if (r && r.canceled) { canceling.value = false; app.toast(t('已取消识别'), 'warn'); }
       return;
     }
     if ((r.previewRaster||r.needRaster) && Array.isArray(r.inputs)) {
+      await replaceSource();
       srcName.value = r.fileName || label || '';
       files.value = r.names?.slice()||[];
       await nextTick();
@@ -382,10 +396,13 @@ async function convert(inputs: any[], label?: string) {
       err.value = r && r.errorCode === 'mixed' ? t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。') : String((r && r.error) || t('转换失败'));
       return;
     }
+    await replaceSource();
     await applyResult(r, label, base);
   } catch (e: any) {
     err.value = String((e && e.message) || e);
   } finally {
+    directController = undefined;
+    canceling.value = false;
     busy.value = false;
     progressText.value = '';
   }
@@ -481,10 +498,17 @@ async function pick() { await convert([]); }
 async function onDrop(e: DragEvent) {
   e.preventDefault();
   dropOn.value = false;
+  if (busy.value) return;
   const b = bridge();
-  const list = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-  if (!list.length) return;
-  const inputs = list.map((f) => ({ path: b.pathForFile ? b.pathForFile(f) : '', name: f.name })).filter((x) => x.path);
+  const list = Array.from(e.dataTransfer?.files || []);
+  if (!list.length) { err.value=t('拖进来的文件拿不到路径');return; }
+  const seen=new Set<string>();
+  const inputs=list.flatMap(f=>{
+    const path=b?.pathForFile?.(f);
+    if(!path||seen.has(path))return [];
+    seen.add(path);
+    return [{path,name:f.name}];
+  });
   if (!inputs.length) { err.value = t('拖进来的文件拿不到路径'); return; }
   await convert(inputs);
 }
@@ -701,15 +725,15 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
     <div class="sc-grid">
     <div class="sc-col">
     <div class="card sc-card sc-in" :class="{ 'sc-drop-on': dropOn }"
-         @dragenter.prevent="dropOn = true" @dragover.prevent="dropOn = true"
+         @dragenter.prevent="dropOn = !busy" @dragover.prevent="dropOn = !busy"
          @dragleave="dropOn = false" @drop="onDrop">
-      <div v-if="!files.length" class="sc-dropzone" :class="{ over: dropOn }" @click="pick">
-        <div class="sc-dz-ic"><Icon name="scan" :size="26" /></div>
-        <div class="sc-dz-tx">
+      <button v-if="!files.length" type="button" class="sc-dropzone" :disabled="busy" :class="{ over: dropOn }" @click="pick">
+        <span class="sc-dz-ic"><Icon name="scan" :size="26" /></span>
+        <span class="sc-dz-tx">
           <b>{{ dropOn ? t('释放以导入') : t('拖入谱面 / 点击选择') }}</b>
           <span>{{ t('PNG · JPG · PDF · MusicXML / MXL · MIDI · 支持多选') }}</span>
-        </div>
-      </div>
+        </span>
+      </button>
       <div class="sc-row">
         <button class="btn primary sc-main" :disabled="busy" @click="pick">
           <Icon name="import" :size="14" />
@@ -1068,10 +1092,12 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 @keyframes scIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .sc-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
 /* 与转录的 .tr-drop 同一套几何：1.5px 虚线 + 14 圆角 + 22 内边距 */
-.sc-dropzone { display: flex; align-items: center; gap: var(--sp-4); padding: 20px 22px; border: 1.5px dashed var(--border-strong);
+.sc-dropzone { width:100%; color:inherit; font:inherit; text-align:start; display: flex; align-items: center; gap: var(--sp-4); padding: 20px 22px; border: 1.5px dashed var(--border-strong);
   border-radius: var(--r-lg); background: var(--canvas); cursor: pointer;
   transition: border-color var(--motion-base) var(--ease-out), background var(--motion-base) var(--ease-out); }
-.sc-dropzone:hover, .sc-dropzone.over { border-color: var(--accent); background: var(--surface-soft); }
+.sc-dropzone:enabled:hover, .sc-dropzone.over { border-color: var(--accent); background: var(--surface-soft); }
+.sc-dropzone:focus-visible { outline:2px solid var(--brand);outline-offset:2px; }
+.sc-dropzone:disabled { opacity:.65;cursor:not-allowed; }
 .sc-dz-ic { width: 46px; height: 46px; border-radius: var(--r-md); background: var(--surface); display: grid; place-items: center; color: var(--accent); flex: none; }
 .sc-card.sc-drop-on { border-color: var(--accent); }
 .sc-dz-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -6,6 +6,7 @@ import { useIdleRender } from '../core/useIdleRender';
 /** DiffSinger voice editor and score import. */
 import { computed, inject, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { WORKSPACE_TABS } from '../core/workspace_tabs.js';
+import { pointerDrag } from '../core/direct-manipulation.js';
 import { workModeKey } from '../components/editor/work_mode.js';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
@@ -336,6 +337,14 @@ function langLabel(code: string) {
 const dragId = ref('');
 const dragOver = ref('');
 function onTrackDragStart(id: string) { dragId.value = id; }
+function stepTrack(e:KeyboardEvent,id:string,d:number) {
+  const i=store.tracks.findIndex((x:any)=>x.id===id);
+  const to=store.tracks[i+d];
+  if(i<0||!to)return;
+  const grip=e.currentTarget as HTMLElement;
+  store.moveTrack(id,to.id);
+  nextTick(()=>grip.focus());
+}
 function onTrackDragEnd() { dragId.value = ''; dragOver.value = ''; }
 function onTrackDrop(toId: string) {
   if (dragId.value && dragId.value !== toId) store.moveTrack(dragId.value, toId);
@@ -344,7 +353,7 @@ function onTrackDrop(toId: string) {
 async function toggleMute(x: any) {
   if (x.audio) store.patchAudio(x.id, { muted: !(x.audio.muted || x.muted) });
   else { store.pushUndo(); store.patchTrack(x.id, { muted: !x.muted }); }
-  await reloadTransport();          // 静音要立刻听得见：lane 是 load 时生成的
+  reloadCurrentMix();
 }
 function renameTrack(x: any) {
   const next = window.prompt(t('轨道名称'), x.name || '');
@@ -955,35 +964,62 @@ function pickPhonemeIndex(i: number) {
  *   · 手动：用户拖过分隔条之后按像素固定（存 localStorage），双击分隔条恢复自动。
  */
 const rollManualH = ref(Number(localStorage.getItem('fufumidi_roll_h')) || 0);
-const rollBoxStyle = computed(() => (detailOpen.value && rollManualH.value >= 160 ? { flex: 'none', height: rollManualH.value + 'px' } : {}));
+const rollBoxStyle = computed(() => (detailOpen.value && rollManualH.value >= 160 ? { flex: 'none', minHeight:'160px', maxHeight:'calc(100% - 42px)', height: rollManualH.value + 'px' } : {}));
 /*
  * 详情面板（歌词/音素/曲线）默认**收起**：它们加起来 350px+，全展开时会把音符区挤到
  * 只剩一条缝（实测固定高度时甚至压到 2px —— 卷帘直接看不见）。
  * 收起后音符区吃满编辑区；选中音符时下面给一条单行「已选音符」摘要，点「显示详情」再展开。
  */
 const detailOpen = ref(false);
-/** 拖分隔条：往上拖 = 音符区更高。拖过就算手动档，双击恢复自动 */
-function startRollResize(e: PointerEvent) {
-  const box = document.querySelector('.roll-box') as HTMLElement | null;
-  if (!box) return;
-  const startY = e.clientY, startH = box.getBoundingClientRect().height;
-  const move = (ev: PointerEvent) => {
-    const h = Math.round(Math.max(160, Math.min(window.innerHeight - 160, startH + (ev.clientY - startY))));
-    rollManualH.value = h;
-    rollH.value = h;
-  };
-  const up = () => {
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
-    try { localStorage.setItem('fufumidi_roll_h', String(rollManualH.value)); } catch (err) {}
-  };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
+const rollActual=ref(320),rollMax=ref(800);
+const rollHandle=ref<HTMLElement|null>(null);
+watch(rollHandle,(handle,_old,cleanup)=>{
+  if(!handle)return;
+  rollMetrics(handle);
+  const box=handle.previousElementSibling;
+  if(!box||typeof ResizeObserver==='undefined')return;
+  const observer=new ResizeObserver(()=>rollMetrics(handle));
+  observer.observe(box);
+  cleanup(()=>observer.disconnect());
+},{flush:'post'});
+function rollMetrics(handle:HTMLElement){
+  const box=handle.previousElementSibling as HTMLElement|null;
+  if(!box?.classList.contains('roll-box')||!box.offsetHeight)return false;
+  rollActual.value=box.offsetHeight;
+  rollMax.value=Math.max(160,(box.parentElement?.clientHeight||window.innerHeight)-42);
+  return {height:box.offsetHeight,previous:rollManualH.value,scale:box.getBoundingClientRect().height/box.offsetHeight||1};
 }
-function resetRollHeight() {
-  rollManualH.value = 0;
-  try { localStorage.removeItem('fufumidi_roll_h'); } catch (e) {}
+function setRollHeight(px:number) {
+  const height=px?Math.max(160,Math.min(rollMax.value,Math.round(px))):0;
+  rollManualH.value=height;
+  try {
+    if(height)localStorage.setItem('fufumidi_roll_h', String(height));
+    else localStorage.removeItem('fufumidi_roll_h');
+  } catch {}
 }
+const rollGrip=pointerDrag({
+  start:(e:PointerEvent)=>rollMetrics(e.currentTarget as HTMLElement),
+  move(e:PointerEvent,{payload,dy}:any){
+    rollManualH.value=Math.round(Math.max(160,Math.min(rollMax.value,payload.height+dy/payload.scale)));
+  },
+  commit(){setRollHeight(rollManualH.value);},
+  cancel(reason:string,s:any){rollManualH.value=s.payload.previous;},
+});
+function resetRollHeight(){rollGrip.cancel('reset');setRollHeight(0);}
+function resizeRollKey(e:KeyboardEvent) {
+  if(rollGrip.active||!['ArrowUp','ArrowDown','Enter','Home','End'].includes(e.key))return;
+  e.preventDefault();e.stopPropagation();
+  const handle=e.currentTarget as HTMLElement;
+  const m=rollMetrics(handle);
+  if(!m)return;
+  const step=e.shiftKey?1:8;
+  setRollHeight(e.key==='Enter'?0:e.key==='Home'?160:e.key==='End'?rollMax.value:m.height+(e.key==='ArrowUp'?-step:step));
+  nextTick(()=>rollMetrics(handle));
+}
+function cancelRollGrip(){rollGrip.cancel('closed');onTrackDragEnd();}
+watch([detailOpen,tr],cancelRollGrip);
+onDeactivated(cancelRollGrip);
+onBeforeUnmount(cancelRollGrip);
 
 const rollOverlay = ref(localStorage.getItem('fufumidi_roll_overlay') !== '0');
 watch(rollOverlay, (v) => { try { localStorage.setItem('fufumidi_roll_overlay', v ? '1' : '0'); } catch (e) {} });
@@ -1345,6 +1381,7 @@ function addCurrentToGroup(g: any) {
   if (!store.activeTrackId) return;
   if (g.trackIds.includes(store.activeTrackId)) { say(t('当前轨已经在这个组里'), 'warn'); return; }
   store.setGroupMembers(g.id, [...g.trackIds, store.activeTrackId]);
+  if (g.solo) reloadCurrentMix();
   say(t('已加入该组'), 'ok');
 }
 function useGroup(g: any) {
@@ -1353,17 +1390,25 @@ function useGroup(g: any) {
   rollOverlay.value = true;
   say(t('已切到组内首轨，其余成员以幽灵音符显示'), 'ok');
 }
-function dropGroup(g: any) { store.removeGroup(g.id); }
+function dropGroup(g: any) {
+  const solo=g.solo;
+  store.removeGroup(g.id);
+  if (solo) reloadCurrentMix();
+}
 /** 组级静音 / 只听本组（M8b）：批量写回成员轨，用户能在每条轨上直接看到结果 */
 function groupMute(g: any) {
   const n = store.applyGroup(g.id, { muted: !g.muted });
+  reloadCurrentMix();
   say((g.muted ? t('已取消本组静音（') : t('已静音本组（')) + n + t(' 条轨）'), 'ok');
 }
 /** 组内统一音量（M8b）：一次把增益写到每条成员轨 —— 和声组平衡靠这一个旋钮 */
 function groupGain(g: any, e: Event) {
-  const v = Number((e.target as HTMLInputElement).value);
-  const n = store.applyGroup(g.id, { gainDb: Number.isFinite(v) ? v : 0 });
-  say(t('本组音量已设为 ') + (Number.isFinite(v) ? v : 0) + t(' dB（') + n + t(' 条轨）'), 'ok');
+  const field = e.target as HTMLInputElement;
+  const v = Math.max(-24,Math.min(24,Number(field.value)||0));
+  field.value = String(v);
+  const n = store.applyGroup(g.id, { gainDb:v });
+  // The gain watcher updates the active mixer without restarting playback.
+  say(t('本组音量已设为 ') + v + t(' dB（') + n + t(' 条轨）'), 'ok');
 }
 /** 组内统一编辑 v1（M8c）：整组移调（一次撤销点） */
 function groupTranspose(g: any, d: number) {
@@ -1383,7 +1428,8 @@ function toggleColorblind() {
 }
 function groupSolo(g: any) {
   const n = store.applyGroup(g.id, { solo: !g.solo });
-  say((g.solo ? t('已退出独奏：全部轨道恢复发声') : t('只听本组：') + n + t(' 条轨发声')), 'ok');
+  reloadCurrentMix();
+  say((g.solo ? t('独奏') + ' · ' + t('关闭') : t('只听本组：') + n + t(' 条轨发声')), 'ok');
 }
 
 /** 页面级快捷键：卷帘有焦点时它自己处理，这里负责"没点进卷帘也能用"的那部分 */
@@ -2284,6 +2330,12 @@ function pauseVoiceEditor() {
 onDeactivated(pauseVoiceEditor);
 watch(tab, value => { if (value !== 'editor') pauseVoiceEditor(); });
 let reloadQueued = false;
+function reloadCurrentMix() {
+  if (!resumeTake && (transport.playing || transport.positionMs)) {
+    resumeTake = {at:transport.positionMs, playing:transport.playing};
+  }
+  scheduleTransportReload();
+}
 function scheduleTransportReload() {
   if (reloadQueued) return;
   reloadQueued = true;
@@ -2300,7 +2352,8 @@ function scheduleTransportReload() {
     tplaying.value = transport.playing;
   });
 }
-watch([() => store.renderUrl, () => store.abWhich, () => store.restoreRev, () => store.sampleRate,
+watch(() => store.restoreRev, reloadCurrentMix);
+watch([() => store.renderUrl, () => store.abWhich, () => store.sampleRate,
   () => JSON.stringify(store.tracks.filter(x => x.kind === 'audio' && !x.emptyAudio).map(x => [x.id, x.audio?.path, x.audio?.startBeat, x.audio?.skip, x.audio?.trim, x.audio?.fadeIn, x.audio?.fadeOut]))], () => {
   scheduleTransportReload();
 });
@@ -2947,7 +3000,11 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           @dblclick="renameTrack(x)"
         >
           <div class="trk-row1">
-            <span class="tk-drag" :title="t('拖动排序')"><Icon name="drag" :size="11" /></span>
+            <button type="button" class="tk-drag" :title="t('拖动排序')" :aria-label="t('拖动排序')+' · '+x.name"
+                    aria-keyshortcuts="ArrowUp ArrowDown" @click.stop="store.selectTrack(x.id)"
+                    @keydown.up.stop.prevent="stepTrack($event,x.id,-1)" @keydown.down.stop.prevent="stepTrack($event,x.id,1)">
+              <Icon name="drag" :size="11" />
+            </button>
             <span v-if="x.kind === 'audio'" class="eng audio-kind">{{ x.audioRole === 'audio' ? t('音频') : t('伴奏') }}</span>
             <span v-else class="eng e-diffsinger" title="DiffSinger">DS</span>
             <input class="nm" :value="x.name" :placeholder="t('未命名轨')" :title="t('双击改名')"
@@ -2955,7 +3012,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <button class="ib" :class="{ on: !!(x.muted || x.audio?.muted) }" :title="t('静音（M）')" @click.stop="toggleMute(x)">
               <Icon name="volume" :size="11" />
             </button>
-            <button class="ib" :title="t('独奏：只留这一条出声（再点恢复）')" @click.stop="store.toggleSolo(x.id); reloadTransport()">
+            <button class="ib" :title="t('独奏：只留这一条出声（再点恢复）')" @click.stop="store.toggleSolo(x.id); reloadCurrentMix()">
               S
             </button>
             <button class="ib del" :title="t('删除轨')" @click.stop="store.removeTrack(x.id)">
@@ -3334,14 +3391,15 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
           <!-- 参数行（M6c）：每行 = 一条参数曲线，可折叠、可 Solo；聚焦行才是工具条的目标 -->
           <div class="auto-rows">
             <div v-for="a in autoTargets" :key="a" class="auto-row" :class="{ on: a === curAbbr, solo: soloAbbr === a }">
-              <div class="auto-row-head" :title="t(curTgt(a).label)" @click="curAbbr = a">
+              <div class="auto-row-head" :title="t(curTgt(a).label)">
                 <button class="ib" :title="rowExpanded(a) ? t('折叠这一行') : t('展开这一行')"
                         @click.stop="toggleRow(a)"><Icon name="chevron" :size="11"
                         :style="{ transform: rowExpanded(a) ? 'none' : 'rotate(-90deg)' }" /></button>
-                <b>{{ a }}</b>
-                <span class="muted small">{{ t(curTgt(a).label) }}</span>
-                <span class="muted small">{{ (ghostFor(a, tr).length ? t('本轨 ') : '') }}{{ ((curveOf(tr, a) || {}).points || []).length }}{{ t(' 点') }}</span>
-                <span class="sp" />
+                <button type="button" class="auto-select" :aria-pressed="a===curAbbr" @click="curAbbr=a">
+                  <b>{{ a }}</b>
+                  <span class="muted small">{{ t(curTgt(a).label) }}</span>
+                  <span class="muted small">{{ (ghostFor(a, tr).length ? t('本轨 ') : '') }}{{ ((curveOf(tr, a) || {}).points || []).length }}{{ t(' 点') }}</span>
+                </button>
                 <button class="chip-s" :class="{ on: soloAbbr === a }" :title="t('只看这一条（再点一次取消）')"
                         @click.stop="toggleSolo(a)">S</button>
               </div>
@@ -3547,19 +3605,22 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <button v-if="rollOverlay" class="chip-btn" :class="{ on: rollGhostLabels }" :title="t('幽灵音符上也显示歌词，便于对齐字位')"
                 @click="rollGhostLabels = !rollGhostLabels"><Icon name="edit" :size="12" />{{ t('显示歌词') }}</button>
         <span class="rs-sep" />
-        <button v-for="(tk, i) in voiceTracks" :key="tk.id" class="rs-track"
-                :class="{ on: tk.id === store.activeTrackId, off: store.rollHidden.includes(tk.id) }"
-                :title="t('点一下切到这条轨编辑；点圆点换颜色；点眼睛临时隐藏')"
-                @click="store.selectTrack(tk.id)">
-          <i class="rs-dot" :style="{ background: colorOf(tk) }" @click.stop="store.cycleTrackColor(tk.id)" />
-          <span class="rs-name">{{ tk.name || tk.singerName || t('未命名轨') }}</span>
-          <span class="rs-cnt">{{ (tk.notes || []).length }}</span>
-          <span class="rs-ib" :title="t('渲染结果')" v-if="store.renderByTrack[tk.id]">●</span>
-          <span class="rs-ib" :class="{ on: tk.muted }" :title="t('静音')" @click.stop="store.pushUndo(); store.patchTrack(tk.id, { muted: !tk.muted })">M</span>
-          <span class="rs-ib" :title="t('独奏')" @click.stop="store.toggleSolo(tk.id)">S</span>
-          <span class="rs-ib" :title="t('在卷帘里显示/隐藏')" @click.stop="store.toggleRollHidden(tk.id)">
-            <Icon :name="store.rollHidden.includes(tk.id) ? 'eye-off' : 'eye'" :size="11" /></span>
-        </button>
+        <div v-for="tk in voiceTracks" :key="tk.id" class="rs-track" role="group"
+             :aria-label="tk.name || tk.singerName || t('未命名轨')" :class="{ on:tk.id===store.activeTrackId, off:store.rollHidden.includes(tk.id) }">
+          <button type="button" class="rs-color" :title="t('轨道颜色')" :aria-label="t('轨道颜色')" @click="store.cycleTrackColor(tk.id)">
+            <i class="rs-dot" :style="{ background: colorOf(tk) }" />
+          </button>
+          <button type="button" class="rs-choose" :aria-pressed="tk.id===store.activeTrackId" @click="store.selectTrack(tk.id)">
+            <span class="rs-name">{{ tk.name || tk.singerName || t('未命名轨') }}</span>
+            <span class="rs-cnt">{{ (tk.notes || []).length }}</span>
+            <span :title="t('渲染结果')" v-if="store.renderByTrack[tk.id]">●</span>
+          </button>
+          <button type="button" class="rs-ib" :aria-pressed="!!tk.muted" :aria-label="t('静音')" :title="t('静音')" @click="toggleMute(tk)">M</button>
+          <button type="button" class="rs-ib" :aria-pressed="!!store._soloMuted.length && !tk.muted" :aria-label="t('独奏')" :title="t('独奏')" @click="store.toggleSolo(tk.id); reloadCurrentMix()">S</button>
+          <button type="button" class="rs-ib" :aria-pressed="!store.rollHidden.includes(tk.id)" :aria-label="t('在卷帘里显示/隐藏')" :title="t('在卷帘里显示/隐藏')" @click="store.toggleRollHidden(tk.id)">
+            <Icon :name="store.rollHidden.includes(tk.id) ? 'eye-off' : 'eye'" :size="12" />
+          </button>
+        </div>
         <!-- 这是一**个状态开关**（详情面板开/关），不是两个不同的命令：
              以前同一位置随状态改文案（显示详情 ↔ 放大音符区），看上去像两个动作、也没有开合指示。
              现在标签固定 + 箭头随状态翻转 + aria-pressed，悬停说清"点下去会发生什么"。 -->
@@ -3575,19 +3636,19 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         <button class="chip-btn" :title="t('色盲友好配色：整体换成 Okabe–Ito 八色，红绿色盲下也能分辨轨道')"
                 @click="toggleColorblind" :class="{ on: cbOn }"><Icon name="eye" :size="12" />{{ t('配色') }}</button>
         <button class="chip-btn" :title="t('把当前声部轨建成一个和声组')" @click="makeGroup"><Icon name="plus" :size="12" />{{ t('成组') }}</button>
-        <span v-for="g in groups" :key="g.id" class="rs-group" :title="t('点一下切到组内首轨并把其余成员叠出来')">
-          <input class="rs-group-name" :value="g.name" @click.stop @change="renameGroup(g, $event)" />
+        <span v-for="g in groups" :key="g.id" class="rs-group" role="group" :aria-label="g.name">
+          <input class="rs-group-name" :aria-label="t('重命名')" :value="g.name" @change="renameGroup(g, $event)" />
           <span class="rs-group-n">{{ g.trackIds.length }}</span>
           <input class="rs-group-gain" type="number" step="1" min="-24" max="24" :value="g.gainDb || 0"
                  :title="t('组内统一音量（dB）：改一次，所有成员轨一起改')" @click.stop @change="groupGain(g, $event)" />
-          <span class="rs-ib" :class="{ on: g.muted }" :title="t('静音/取消静音本组全部成员（批量写回成员轨）')" @click.stop="groupMute(g)">M</span>
-          <span class="rs-ib" :class="{ on: g.solo }" :title="t('只听本组：其余轨道全部静音')" @click.stop="groupSolo(g)">S</span>
-          <span class="rs-ib" :title="t('组内统一编辑：整组降半音（一次撤销点）')" @click.stop="groupTranspose(g, -1)">♭</span>
-          <span class="rs-ib" :title="t('组内统一编辑：整组升半音（一次撤销点）')" @click.stop="groupTranspose(g, 1)">♯</span>
-          <span class="rs-ib" :title="t('组内统一编辑：整组量化到 1/16 网格（一次撤销点）')" @click.stop="groupQuantize(g)">量</span>
-          <span class="rs-ib" :title="t('把当前轨加进这个组')" @click.stop="addCurrentToGroup(g)">+</span>
-          <span class="rs-ib" :title="t('切到这个组')" @click.stop="useGroup(g)">→</span>
-          <span class="rs-ib" :title="t('解散这个组（不动成员轨）')" @click.stop="dropGroup(g)">✕</span>
+          <button type="button" class="rs-ib" :aria-pressed="!!g.muted" :class="{ on: g.muted }" :title="t('静音/取消静音本组全部成员（批量写回成员轨）')" :aria-label="t('静音/取消静音本组全部成员（批量写回成员轨）')" @click.stop="groupMute(g)">M</button>
+          <button type="button" class="rs-ib" :aria-pressed="!!g.solo" :class="{ on: g.solo }" :title="t('只听本组：其余轨道全部静音')" :aria-label="t('只听本组：其余轨道全部静音')" @click.stop="groupSolo(g)">S</button>
+          <button type="button" class="rs-ib" :title="t('组内统一编辑：整组降半音（一次撤销点）')" :aria-label="t('组内统一编辑：整组降半音（一次撤销点）')" @click.stop="groupTranspose(g, -1)">♭</button>
+          <button type="button" class="rs-ib" :title="t('组内统一编辑：整组升半音（一次撤销点）')" :aria-label="t('组内统一编辑：整组升半音（一次撤销点）')" @click.stop="groupTranspose(g, 1)">♯</button>
+          <button type="button" class="rs-ib" :title="t('组内统一编辑：整组量化到 1/16 网格（一次撤销点）')" :aria-label="t('组内统一编辑：整组量化到 1/16 网格（一次撤销点）')" @click.stop="groupQuantize(g)">量</button>
+          <button type="button" class="rs-ib" :title="t('把当前轨加进这个组')" :aria-label="t('把当前轨加进这个组')" @click.stop="addCurrentToGroup(g)">+</button>
+          <button type="button" class="rs-ib" :title="t('切到这个组')" :aria-label="t('切到这个组')" @click.stop="useGroup(g)">→</button>
+          <button type="button" class="rs-ib" :title="t('解散这个组（不动成员轨）')" :aria-label="t('解散这个组（不动成员轨）')" @click.stop="dropGroup(g)">✕</button>
         </span>
       </div>
 
@@ -3660,8 +3721,11 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </template>
       </PianoRoll>
       </div>
-      <div v-if="detailOpen && tr && !isAudio" class="roll-resizer" :title="t('拖动调整音符区高度；双击恢复自动铺满')"
-           @pointerdown.prevent="startRollResize" @dblclick="resetRollHeight">
+      <div v-if="detailOpen && tr && !isAudio" ref="rollHandle" class="roll-resizer" tabindex="0" role="separator" aria-orientation="horizontal"
+           :aria-label="t('拖动调整音符区高度；双击恢复自动铺满')" :title="t('拖动调整音符区高度；双击恢复自动铺满')"
+           :aria-valuemin="160" :aria-valuemax="rollMax" :aria-valuenow="rollManualH||rollActual"
+           @focus="rollMetrics($event.currentTarget as HTMLElement)" @keydown="resizeRollKey"
+           @pointerdown="rollGrip.down" @dblclick="resetRollHeight">
         <span class="rr-grip"></span>
       </div>
 
@@ -3919,7 +3983,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .trk-item .rdy.stale { color: var(--brand-coral); font-weight: 700; }
 /* 拖拽排序 / 静音 / 独奏 / 右键菜单 */
 .trk-item.dragging { opacity: .45; }
-.trk-item .tk-drag { flex: none; color: var(--stone); cursor: grab; display: inline-flex; align-items: center; }
+.trk-item .tk-drag { flex:none;background:transparent;min-height:24px;min-width:20px;justify-content:center;border:none;padding:0; color: var(--stone); cursor: grab; display: inline-flex; align-items: center; }
 .trk-item .ib.on { color: var(--brand-coral); }
 .tk-menu-mask { position: fixed; inset: 0; z-index: 60; }
 .tk-menu { position: fixed; z-index: 61; min-width: 168px; padding: 6px;
@@ -4010,13 +4074,16 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 /* 分隔条：上下拖动改变音符区高度；双击恢复自动 */
 .roll-resizer { flex: none; height: 10px; margin: 0 12px; display: flex; align-items: center;
   cursor: ns-resize; touch-action: none; }
-.roll-resizer:hover .rr-grip { background: var(--brand); }
+.roll-resizer:hover .rr-grip,.roll-resizer:focus-visible .rr-grip { background:var(--brand); }
+.roll-resizer:focus-visible,.roll-strip button:focus-visible,.roll-strip input:focus-visible,.auto-select:focus-visible,.tk-drag:focus-visible {
+  outline:2px solid var(--accent);outline-offset:1px;
+}
 .rr-grip { display: block; width: 100%; height: 3px; border-radius: var(--r-sm); background: var(--border); transition: background var(--motion-fast) var(--ease-out); }
 /* 多轨叠置条（卷帘上方）：色块=切轨 / 圆点=换色 / 眼睛=临时隐藏 / M,S=静音独奏 */
 .roll-strip { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin: 6px 12px 0;
   padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-soft); }
 .roll-strip .rs-sep { width: 1px; height: 18px; background: var(--border); }
-.roll-strip .rs-track { display: inline-flex; align-items: center; gap: var(--sp-1); padding: 2px 7px; cursor: pointer;
+.roll-strip .rs-track { display: inline-flex; align-items: center; gap:var(--sp-1); padding:2px var(--sp-1);
   border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface); color: var(--slate);
   font-size: var(--fs-sm); line-height: 1.6; }
 .roll-strip .rs-track:hover { border-color: var(--brand); color: var(--ink); }
@@ -4025,10 +4092,12 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .roll-strip .rs-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px rgba(0,0,0,.18) inset; }
 .roll-strip .rs-name { max-width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .roll-strip .rs-cnt { font-size: var(--fs-xs); color: var(--stone); }
-.roll-strip .rs-ib { display: inline-flex; align-items: center; justify-content: center; min-width: 13px;
-  font-size: var(--fs-xs); color: var(--stone); }
-.roll-strip .rs-ib:hover { color: var(--brand-text); }
-.roll-strip .rs-ib.on { color: var(--brand-coral); font-weight: 700; }
+.roll-strip .rs-track button,.roll-strip .rs-ib,.auto-select { display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-1);
+  min-width:24px;min-height:24px;padding:0 var(--sp-1);border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;cursor:pointer; }
+.roll-strip button.rs-ib { font-size:var(--fs-xs);color:var(--stone); }
+.roll-strip .rs-track button:hover,.roll-strip button.rs-ib:hover,.auto-select:hover { color:var(--brand-text);background:var(--ui-hover); }
+.roll-strip button.rs-ib[aria-pressed=true] { color:var(--brand-text);background:var(--brand-soft);font-weight:700; }
+.auto-select { flex:1;justify-content:flex-start;gap:var(--sp-2); }
 .roll-strip .rs-hint { margin-left: auto; }
 
 .edt-bar .dev, .edt-bar .smp { font-size: var(--fs-sm); }
@@ -4222,7 +4291,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 .auto-row { border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; background: var(--surface); }
 .auto-row.on { border-color: var(--brand); }
 .auto-row.solo { box-shadow: inset 0 0 0 1px var(--accent); }
-.auto-row-head { display: flex; align-items: center; gap: var(--sp-2); padding: 2px 6px; cursor: pointer; font-size: var(--fs-sm); }
+.auto-row-head { display: flex; align-items: center; gap: var(--sp-2); padding: 2px 6px;  font-size: var(--fs-sm); }
 .auto-row-head b { min-width: 34px; }
 .auto-row-head .sp { flex: 1; }
 .auto-row-body { padding: 0 4px 4px; }

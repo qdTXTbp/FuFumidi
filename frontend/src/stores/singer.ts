@@ -532,7 +532,7 @@ export const useSingerStore = defineStore('singer', {
       { title: string; comment: string; artist: string; timeSig?: string; alignMs?: number; mix?: Record<string, any>;
         /** 和声组（M8a）。类型以前漏了这个字段 —— 运行时有、类型里没有，
          *  于是所有读 meta.groups 的地方都报 TS2339（9 处），是"类型债"不是逻辑债。 */
-        groups?: { id: string; name: string; trackIds: string[] }[] },
+        groups?: { id: string; name: string; trackIds: string[]; muted?: boolean; gainDb?: number; solo?: boolean; soloBackup?: string[] }[] },
     /**
      * 多点变速（拍单位，首点 beat=0）。`bpm` 标量仍是首点真源 ——
      * 序列化时 `song_project.js` 会把标量回填进 tempoMap[0]。
@@ -742,6 +742,12 @@ export const useSingerStore = defineStore('singer', {
       this.pushUndo();
       const frozen = this.tracks[i]?.freezeOf;
       this.tracks.splice(i, 1);
+      for (const g of this.meta.groups || []) {
+        g.trackIds = g.trackIds.filter(x => x !== id);
+        if (g.soloBackup) g.soloBackup = g.soloBackup.filter(x => x !== id);
+        if (g.solo && !g.trackIds.length) this._endGroupSolo(g);
+      }
+      this._soloMuted = this._soloMuted.filter(x => x !== id);
       if (frozen && !this.tracks.some(t=>t.freezeOf===frozen)) {
         const source = this.tracks.find(t=>t.id===frozen);
         if (source) source.muted = false;
@@ -937,26 +943,47 @@ export const useSingerStore = defineStore('singer', {
     },
 
     /* ---------------- 和声组（M8a，计划书 §4.5） ----------------
-       组是**视图层概念**：只记「哪几条轨属于一组 + 组名」，成员轨的数据一个字段都不改 ——
-       这样渲染、导出、撤销栈全都不用跟着动，风险最低。组级参数覆盖留给下一步。 */
+       组成员、组参数和受影响的真实轨道共用同一个撤销点。 */
     addGroup(trackIds?: string[], name?: string) {
-      const ids = (trackIds && trackIds.length ? trackIds : (this.activeTrackId ? [this.activeTrackId] : []))
+      const ids = [...new Set(trackIds && trackIds.length ? trackIds : (this.activeTrackId ? [this.activeTrackId] : []))]
         .filter((id) => this.tracks.some((t) => t.id === id));
       if (!ids.length) return null;
+      this.pushUndo();
       const g = { id: 'grp' + Math.random().toString(36).slice(2, 9), name: (name || '').trim() || ('组 ' + ((this.meta.groups || []).length + 1)), trackIds: ids };
       this.meta = Object.assign({}, this.meta, { groups: [...(this.meta.groups || []), g] });
       return g.id;
     },
     renameGroup(id: string, name: string) {
-      const groups = (this.meta.groups || []).map((g) => (g.id === id ? { ...g, name: String(name || '').slice(0, 60) } : g));
+      const prior = this.meta.groups?.find(g => g.id === id);
+      const next = String(name || '').slice(0, 60);
+      if (!prior || prior.name === next) return;
+      this.pushUndo();
+      const groups = (this.meta.groups || []).map((g) => (g.id === id ? { ...g, name: next } : g));
       this.meta = Object.assign({}, this.meta, { groups });
     },
     setGroupMembers(id: string, trackIds: string[]) {
-      const ids = (trackIds || []).filter((x) => this.tracks.some((t) => t.id === x));
+      const prior = this.meta.groups?.find(g => g.id === id);
+      const ids = [...new Set(trackIds || [])].filter((x) => this.tracks.some((t) => t.id === x));
+      if (!prior || (ids.length === prior.trackIds.length && ids.every((x,i) => prior.trackIds[i] === x))) return;
+      this.pushUndo();
+      if (prior.solo) {
+        if (!ids.length) this._endGroupSolo(prior);
+        else for (const t of this.tracks) if (t.kind !== 'audio') t.muted = !ids.includes(t.id);
+      }
       const groups = (this.meta.groups || []).map((g) => (g.id === id ? { ...g, trackIds: ids } : g));
       this.meta = Object.assign({}, this.meta, { groups });
     },
+    _endGroupSolo(group: { solo?: boolean; soloBackup?: string[] }) {
+      const before = new Set(group.soloBackup || []);
+      for (const t of this.tracks) if (t.kind !== 'audio') t.muted = before.has(t.id);
+      group.solo = false;
+      delete group.soloBackup;
+    },
     removeGroup(id: string) {
+      const group = this.meta.groups?.find(g => g.id === id);
+      if (!group) return;
+      this.pushUndo();
+      if (group.solo) this._endGroupSolo(group);
       this.meta = Object.assign({}, this.meta, { groups: (this.meta.groups || []).filter((g) => g.id !== id) });
     },
     /**
@@ -1016,18 +1043,35 @@ export const useSingerStore = defineStore('singer', {
       const g = (this.meta.groups || []).find((x) => x.id === id);
       if (!g) return 0;
       const members = new Set(g.trackIds);
-      let n = 0;
-      for (const t of this.tracks) {
-        if (t.kind === 'audio') continue;
-        const isMember = members.has(t.id);
-        if (patch.muted !== undefined && isMember) { t.muted = !!patch.muted; n++; }
-        else if (patch.solo !== undefined) { t.muted = patch.solo ? !isMember : false; n++; }
-        // 组内统一音量：把组的增益一次性写到每条成员轨（-24 ~ +24 dB）
-        if (patch.gainDb !== undefined && isMember) { t.gainDb = Math.max(-24, Math.min(24, Number(patch.gainDb) || 0)); n++; }
+      const voices = this.tracks.filter(t => t.kind !== 'audio');
+      const targets = voices.filter(t => members.has(t.id));
+      if (!targets.length) return 0;
+      const gain = patch.gainDb === undefined ? undefined : Math.max(-24, Math.min(24, Number(patch.gainDb) || 0));
+      const priorSolo = this.meta.groups?.find(x => x.solo);
+      const before = new Set(priorSolo ? priorSolo.soloBackup || [] : voices.filter(t => t.muted).map(t => t.id));
+      const nextMute = (t: typeof voices[number]) => {
+        if (patch.muted !== undefined && members.has(t.id)) return !!patch.muted;
+        if (patch.solo !== undefined) return patch.solo ? !members.has(t.id) : before.has(t.id);
+        return t.muted;
+      };
+      if ((patch.muted === undefined || g.muted === patch.muted) &&
+          (patch.solo === undefined || g.solo === patch.solo) &&
+          (gain === undefined || g.gainDb === gain) &&
+          !voices.some(t => nextMute(t) !== t.muted || (members.has(t.id) && gain !== undefined && t.gainDb !== gain))) return targets.length;
+      this.pushUndo();
+      for (const t of voices) {
+        t.muted = nextMute(t);
+        if (gain !== undefined && members.has(t.id)) t.gainDb = gain;
       }
-      const groups = (this.meta.groups || []).map((x) => (x.id === id ? { ...x, ...patch } : x));
+      const groups = (this.meta.groups || []).map(x => {
+        if (x.id !== id) return patch.solo && x.solo ? { ...x, solo:false, soloBackup:undefined } : x;
+        const next = { ...x, ...patch };
+        if (gain !== undefined) next.gainDb = gain;
+        if (patch.solo !== undefined) next.soloBackup = patch.solo ? [...before] : undefined;
+        return next;
+      });
       this.meta = Object.assign({}, this.meta, { groups });
-      return n;
+      return targets.length;
     },
 
     /** 拖拽排序：把 fromId 移到 toId 的位置（toId 之后或之前均可，保持其余顺序） */
@@ -1372,6 +1416,7 @@ export const useSingerStore = defineStore('singer', {
         v: 2, tracks, mix:this.meta.mix, sampleRate:this.sampleRate, bpm: this.bpm, tempoMap: this.tempoMap, sigMap: this.sigMap,
         // automation clip 也是工程内容：撤销「加/删/拖动 clip」必须能一起回滚
         clips: this.automationClips || [],
+        groups: this.meta.groups || [],
         soloMuted: this._soloMuted || [],
         activeTrackId: this.activeTrackId || '',
       });
@@ -1401,6 +1446,12 @@ export const useSingerStore = defineStore('singer', {
         if (!this.tracks.some((t: any) => t.id === this.activeTrackId)) this.activeTrackId = this.tracks[0]?.id || '';
 
         const ids = new Set<string>(this.tracks.map((t: any) => t.id));
+        if (Array.isArray(parsed.groups)) this.meta.groups = parsed.groups;
+        for (const group of this.meta.groups || []) {
+          group.trackIds = group.trackIds.filter(id => ids.has(id));
+          if (group.soloBackup) group.soloBackup = group.soloBackup.filter(id => ids.has(id));
+        }
+        this._soloMuted = this._soloMuted.filter(id => ids.has(id));
         let removedTrack = false;
         for (const id of beforeIds) if (!ids.has(id)) removedTrack = true;
         let dropped = false;
