@@ -9,7 +9,7 @@ import Icon from '../Icon.vue';
 
 const props = defineProps({
   source:Object, dimensions:{ type:Object, required:true }, templateName:String,
-  busy:Boolean, enabled:Boolean,
+  busy:Boolean, enabled:Boolean, linked:Boolean,
 });
 const emit = defineEmits(['changing','redraw','source-change']);
 const mounted = ref(true);
@@ -72,13 +72,21 @@ function failed(err) {
 }
 function requestFrame(seconds) {
   const target = scene.value;
-  if (!target || pending || props.busy) return;
-  pending = target.preload(seconds).then(() => {
-    if (target !== scene.value) return;
+  if (!target || props.busy) return;
+  const job = target.preload(seconds);
+  if (pending === job) return;
+  pending = job;
+  job.then(ready => {
+    if (target !== scene.value || pending !== job) return;
     pending = null;
+    if (props.busy || !ready) return;
     warnings.value = [...target.info.warnings];
     emit('redraw');
-  }).catch(err => { if (target === scene.value && err.name !== 'AbortError') failed(err); });
+  }, err => {
+    if (target !== scene.value || pending !== job) return;
+    pending = null;
+    if (err.name !== 'AbortError') failed(err);
+  });
 }
 async function refresh(force = false) {
   if (props.busy) return; // Pin the exact preview session until the encoder releases it.
@@ -155,10 +163,10 @@ defineExpose({ ready, scene, status, external, song, requestFrame, stop, failed 
 <template>
   <div class="score-options">
     <div class="score-tools">
-      <button type="button" class="btn sm" :aria-pressed="!external" :disabled="reading || !external" @click="file=null">
+      <button v-if="!linked" type="button" class="btn sm" :aria-pressed="!external" :disabled="reading || !external" @click="file=null">
         <Icon name="music" :size="14" />{{ t('当前 MIDI') }}
       </button>
-      <button type="button" class="btn sm" :aria-pressed="external" :disabled="reading" @click="openScore()">
+      <button v-if="!linked" type="button" class="btn sm" :aria-pressed="external" :disabled="reading" @click="openScore()">
         <Icon name="folder" :size="14" />{{ t('打开 MusicXML') }}
       </button>
       <input ref="picker" type="file" accept=".musicxml,.xml,.mxl" hidden @change="fromBrowser" />

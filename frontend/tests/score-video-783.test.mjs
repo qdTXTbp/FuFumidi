@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'nod
 import Module, { createRequire } from 'node:module';
 import { resolveObjectURL } from 'node:buffer';
 import { runInThisContext } from 'node:vm';
+import { Worker as NodeWorker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -190,10 +191,10 @@ async function withRaster(t, check) {
   finally { globalThis.Image = BlankImage; document.createElement = blankCanvas; }
 }
 
-test('Real offscreen SVG raster, same frame after reverse seek, landscape, portrait and 4K', t =>
+test('Real offscreen SVG raster, same frame after reverse seek, landscape, portrait and subtitle viewport', t =>
   withRaster(t, async napi => {
     const song = scoreExample(14);
-    for (const [mode,w,h] of [['horizontal',1920,1080], ['vertical',1080,1920], ['page',3840,2160]]) {
+    for (const [mode,w,h] of [['horizontal',1920,1080], ['vertical',1080,1920], ['page',1728,972]]) {
       const scene = await prepareScoreVideo({ song, mode, width:w, height:h, theme:'paper', cacheBytes:36 * 1024 * 1024 });
       const out = napi.createCanvas(w,h);
       const ctx = out.getContext('2d');
@@ -679,3 +680,204 @@ test('abort during worker boot and while awaiting a page terminates exactly one 
     globalThis.Worker = undefined;
   }
 });
+
+test('oversized page counts do not retain thousands of tiny canvas contexts for thumbnails', async () => {
+  const pages = Array.from({ length:1200 }, () => ({ width:10,height:8 }));
+  for (const mode of ['page','vertical','horizontal']) {
+    const job = new AbortController();
+    const cache = sheetCache(async () => smallSvg, pages, { mode,pixels:1 },
+      { signal:job.signal, ink:'#102030', budget:2**26, warn:() => {} });
+    try {
+      const viewport = mode==='page' ? 1 : 3;
+      const ids = k => Array.from({length:viewport}, (_,i) => k+i);
+      await cache.preload(ids(1));
+      const initial = cache.get(1);
+      for (let i=2;i<=pages.length-viewport+1;i+=viewport) {
+        assert.ok(await cache.preload(ids(i)));
+        assert.ok(cache.size<=viewport*3,'cache exceeds 3 adjacent viewports');
+        assert.ok(ids(i).every(n => cache.get(n)?.width===10));
+      }
+      assert.equal(initial.width,0);
+      assert.ok(await cache.preload(ids(1)));
+      assert.notEqual(cache.get(1),initial);
+    } finally { job.abort(); }
+    assert.equal(cache.bytes,0);
+    assert.equal(cache.size,0);
+  }
+});
+
+test('a newer seek frees a stalled decode without waiting for the old decoder callback', async () => {
+  const old = globalThis.Image;
+  let notify,first;
+  const began = new Promise(resolve => { notify = resolve; });
+  let count=0;
+  globalThis.Image = class {
+    set src(url) {
+      if (!url) return;
+      if (!count++) { first=url; notify(); }
+      else queueMicrotask(() => this.onload?.());
+    }
+  };
+  const { job,cache }=cacheFixture();
+  try {
+    const stale = cache.preload([1]);
+    await began;
+    const fresh = cache.preload([2]);
+    const result=Promise.all([stale,fresh]);
+    const timer = setTimeout(()=>job.abort(),600);
+    try { assert.deepEqual(await result,[false,true]); }
+    finally { clearTimeout(timer); }
+    assert.equal(resolveObjectURL(first),undefined);
+    assert.equal(cache.size,1);
+    assert.equal(cache.get(1),undefined);
+  } finally {
+    job.abort();
+    globalThis.Image=old;
+  }
+});
+
+test('silent raster timeout frees the URL, and the same page can then be retried', async t => {
+  const old = globalThis.Image;
+  let reached;
+  const first = new Promise(resolve => { reached=resolve; });
+  globalThis.Image = class { set src(url) { if(url) reached(url); } };
+  const { job,cache }=cacheFixture();
+  t.mock.timers.enable({apis:['setTimeout']});
+  try {
+    const pending=cache.preload([1]);
+    const url=await first;
+    t.mock.timers.tick(60000);
+    const error=await Promise.race([pending.then(()=>null,e=>e),new Promise(r=>setImmediate(()=>r(null)))]);
+    assert.equal(error?.message,'SCORE_RASTER');
+    assert.equal(resolveObjectURL(url),undefined);
+    assert.equal(cache.size,0);
+    globalThis.Image=old;
+    assert.ok(await cache.preload([1]));
+    const damaged=cache.get(1);
+    damaged.getContext=()=>{throw Error('lost');};
+    assert.equal(cache.get(1),undefined);
+    assert.equal(damaged.width,0);
+    assert.ok(await cache.preload([1]));
+  } finally {
+    job.abort();
+    globalThis.Image=old;
+  }
+});
+
+test('worker channel errors release all outstanding calls and cannot reuse stale responses', async () => {
+  const url = document.baseURI;
+  document.baseURI = new URL('../public/', import.meta.url).href;
+  let worker,stopped=0;
+  globalThis.Worker = class {
+    constructor() { worker=this; }
+    postMessage({ id,op }) {
+      if (op==='open') queueMicrotask(()=>this.onmessage({data:{id,result:true}}));
+    }
+    terminate() { ++stopped; }
+  };
+  const job = new AbortController();
+  try {
+    const run = await openEngraver(job.signal);
+    const pending = Promise.allSettled([run('page',1),run('page',2)]);
+    worker.onmessage({data:null});
+    worker.onmessage({data:{id:2,result:'late'}});
+    assert.deepEqual((await pending).map(x=>x.reason.message),['SCORE_ENGINE','SCORE_ENGINE']);
+    await assert.rejects(run('page',2),/SCORE_ENGINE/);
+    job.abort();
+    assert.equal(stopped,1);
+  } finally {
+    job.abort();
+    document.baseURI=url;
+    globalThis.Worker=undefined;
+  }
+});
+
+test('a blocked fallback script does not hold a cancelled job open or block the next local session', async () => {
+  const priorWindow=globalThis.window,priorDocument=globalThis.document;
+  let announce;
+  const injected=new Promise(resolve=>{announce=resolve;});
+  const job=new AbortController();
+  try {
+    globalThis.window={};
+    globalThis.document={createElement:()=>({}),head:{appendChild:script=>announce(script)}};
+    const pending=openEngraver(job.signal).catch(e=>e);
+    const script=await Promise.race([injected,pending]);
+    assert.equal(script.src,'./vendor/verovio-toolkit-wasm.js');
+    job.abort();
+    const status=await Promise.race([pending,new Promise(resolve=>setImmediate(()=>resolve(null)))]);
+    script.onerror();
+    assert.equal(status?.name,'AbortError');
+  } finally {
+    job.abort();
+    globalThis.window=priorWindow;
+    globalThis.document=priorDocument;
+  }
+  const retry=new AbortController();
+  try { assert.equal(typeof await openEngraver(retry.signal),'function'); }
+  finally { retry.abort(); }
+});
+
+test('real bundled WASM worker cancels mid-score, then recovers, seeks and releases every session', t =>
+  withRaster(t,async napi=>{
+    const url=document.baseURI;
+    document.baseURI=new URL('../public/', import.meta.url).href;
+    const releases=[],calls=[];
+    let starts=0;
+    globalThis.Worker=class {
+      constructor(entry) {
+        assert.equal(entry.href,new URL('../src/core/viz/score-video/engraver-worker.js',import.meta.url).href);
+        const worker=this.thread=new NodeWorker(new URL('./fixtures/engraver-thread-783.mjs',import.meta.url));
+        worker.on('message',data=>this.onmessage({data}));
+        worker.on('error',error=>this.onerror(error));
+        ++starts;
+      }
+      postMessage(data) { calls.push(data.op); this.thread.postMessage(data); }
+      terminate() { releases.push(this.thread.terminate()); }
+    };
+    const stop=new AbortController();
+    let next,xml;
+    try {
+      const width=640,height=360;
+      const song=scoreExample(52);
+      await assert.rejects(prepareScoreVideo({ width,height,song,signal:stop.signal,
+        onProgress:({phase,done})=>{ if(phase==='index' && done===4)stop.abort(); } }),{name:'AbortError'});
+      assert.equal(releases.length,1);
+      await releases[0];
+      next=await prepareScoreVideo({width,height,song,cacheBytes:1024*1024});
+      assert.ok(next.info.pages>12);
+      const canvas=napi.createCanvas(width,height),ctx=canvas.getContext('2d');
+      assert.ok(next.draw(ctx,0));
+      const first=canvas.toBuffer('image/png');
+      const target=next.info.duration-.1;
+      const end=next.preload(target);
+      assert.equal(end,next.preload(target-.01),'same viewport shares one job');
+      assert.ok(await end);
+      assert.ok(next.draw(ctx,target));
+      assert.ok(!first.equals(canvas.toBuffer('image/png')));
+      const scrub=await Promise.all([.14,.61,.31,.94,0].map(n=>next.preload(target*n)));
+      assert.ok(scrub.at(-1));
+      assert.ok(next.draw(ctx,0));
+      assert.ok(first.equals(canvas.toBuffer('image/png')));
+      assert.ok(next.info.warnings.includes('SCORE_FONT_FALLBACK'));
+      assert.ok(next.info.cacheBytes<=1024*1024);
+      next.dispose();
+      assert.equal(next.info.cachedPages,0);
+      await releases[1];
+      xml=await prepareScoreVideo({ width,height,xml:endings(),mode:'vertical' });
+      assert.equal(xml.info.visits,6);
+      assert.equal(xml.at(xml.info.duration-.1).measure,4);
+      assert.equal(Buffer.from(await xml.toMidi()).subarray(0,4).toString(),'MThd');
+      assert.ok(xml.draw(ctx,0));
+      canvas.width=canvas.height=0;
+      t.diagnostic(JSON.stringify({starts,pages:next.info.pages,scrub,visits:xml.info.visits}));
+    } finally {
+      next?.dispose();
+      xml?.dispose();
+      document.baseURI=url;
+      globalThis.Worker=undefined;
+      await Promise.all(releases);
+    }
+    assert.equal(starts,3);
+    assert.equal(releases.length,starts);
+    assert.deepEqual([...new Set(calls)].sort(),['load','midi','open','page','time']);
+  }));

@@ -49,21 +49,25 @@ function decode(svg, signal) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(new Blob([svg], { type:'image/svg+xml;charset=utf-8' }));
+    // Bounds a single silent image decoder, never the duration of a score.
+    const timer = setTimeout(() => fail(new Error('SCORE_RASTER')), 30000);
     const clear = () => {
+      clearTimeout(timer);
       img.onload = img.onerror = null;
       signal.removeEventListener('abort', cancel);
       URL.revokeObjectURL(url);
     };
-    function cancel() {
+    function fail(error) {
       clear();
       try { img.src = ''; } catch { /* URL already revoked. */ }
-      reject(abortError());
+      reject(error);
     }
+    function cancel() { fail(abortError()); }
     img.onload = () => { clear(); resolve(img); };
     img.onerror = () => { clear(); reject(new Error('SCORE_RASTER')); };
     signal.addEventListener('abort', cancel, { once:true });
     try { img.src = url; }
-    catch (error) { clear(); reject(error); }
+    catch { fail(new Error('SCORE_RASTER')); }
   });
 }
 
@@ -120,8 +124,11 @@ async function rasterize(svg, width, height, ink, fonts, signal, warn) {
 export function sheetCache(run, pages, plan, { signal, ink, budget, warn }) {
   const entries = new Map();
   const fonts = {};
-  let bytes = 0, requested = [], job;
+  let bytes = 0, requested = [], job, decoding;
   const maxSheets = Math.min(pages.length, plan.mode === 'page' ? 1 : 3);
+  // Tiny previews can fit thousands of canvases in the pixel budget, each
+  // with its own context. Retain at most three viewports, including the live one.
+  const maxEntries = maxSheets * 3;
   const limit = Math.floor(budget / maxSheets);
   function remove(id) {
     const entry = entries.get(id);
@@ -131,14 +138,17 @@ export function sheetCache(run, pages, plan, { signal, ink, budget, warn }) {
     entry.canvas.width = entry.canvas.height = 0;
   }
   signal.addEventListener('abort', () => {
+    decoding?.controller.abort();
     for (const id of entries.keys()) remove(id);
   }, { once:true });
   function get(id) {
     const canvas = entries.get(id)?.canvas;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!canvas.width || !canvas.height || !ctx || ctx.isContextLost?.()) { remove(id); return; }
-    return canvas;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (canvas.width && canvas.height && ctx && !ctx.isContextLost?.()) return canvas;
+    } catch { /* Some discarded contexts throw instead of returning null. */ }
+    remove(id);
   }
   async function fill() {
     let viewport;
@@ -158,11 +168,22 @@ export function sheetCache(run, pages, plan, { signal, ink, budget, warn }) {
       if (signal.aborted) throw abortError();
       if (!requested.includes(id)) continue;
       for (const key of entries.keys()) {
-        if (bytes + w * h * 4 <= budget) break;
+        if (entries.size < maxEntries && bytes + w * h * 4 <= budget) break;
         if (!requested.includes(key)) remove(key);
       }
       if (bytes + w * h * 4 > budget) throw new Error('SCORE_LIMIT');
-      const canvas = await rasterize(svg, w, h, ink, fonts, signal, warn);
+      // Seeks within a visible page share its decode. Once offscreen, abort
+      // only that image (including the font probe), leaving the layout live.
+      const controller = new AbortController();
+      decoding = { id, controller };
+      let canvas;
+      try {
+        canvas = await rasterize(svg, w, h, ink, fonts, controller.signal, warn);
+      } catch (error) {
+        if (signal.aborted) throw abortError();
+        if (controller.signal.aborted) continue;
+        throw error;
+      } finally { decoding = null; }
       if (signal.aborted || !requested.includes(id)) {
         canvas.width = canvas.height = 0;
         if (signal.aborted) throw abortError();
@@ -181,6 +202,7 @@ export function sheetCache(run, pages, plan, { signal, ink, budget, warn }) {
       throw new Error('SCORE_LAYOUT');
     }
     requested = ids;
+    if (decoding && !ids.includes(decoding.id)) decoding.controller.abort();
     for (const id of ids) {
       if (get(id)) {
         const entry = entries.get(id);

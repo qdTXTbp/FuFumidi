@@ -21,22 +21,32 @@ export async function prepareScoreVideo({
   const controller = new AbortController();
   const { signal } = controller;
   const pages = [], warnings = [];
-  let time, cache, plan, run, expansion, performance;
+  let time, cache, plan, run, expansion, performance, queued;
   const warn = code => { if (!warnings.includes(code)) warnings.push(code); };
   function check() { if (signal.aborted) throw abortError(); }
   function dispose() {
     external?.removeEventListener('abort', dispose);
     controller.abort();
     pages.length = 0;
-    time = cache = plan = run = expansion = performance = null;
+    time = cache = plan = run = expansion = performance = queued = null;
   }
   external?.addEventListener('abort', dispose, { once:true });
   const colors = theme === 'night' ? palettes.night : palettes.paper;
   const budget = Math.floor(cacheBytes);
   function at(seconds) { check(); return time.at(seconds); }
-  async function preload(seconds) {
-    const pos = at(seconds);
-    return cache.preload(plan.sheets(pos).map(slot => slot.page.number));
+  function preload(seconds) {
+    // Consecutive frames share a job only when all visible sheets match.
+    // The same primary page can straddle different seams while scrubbing.
+    let ids;
+    try { ids = plan.sheets(at(seconds)).map(slot => slot.page.number); }
+    catch (err) { return Promise.reject(signal.aborted ? abortError() : err); }
+    const key = ids.join(',');
+    if (queued?.key === key) return queued.job;
+    const job = cache.preload(ids).finally(() => {
+      if (queued?.job === job) queued = null;
+    });
+    queued = { key, job };
+    return job;
   }
   function draw(ctx, seconds, w = width, h = height) {
     if (signal.aborted || !ctx || ctx.isContextLost?.()) return false;

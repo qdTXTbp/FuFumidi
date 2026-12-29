@@ -14,11 +14,16 @@ function remoteEngraver(signal) {
   }
   const abort = () => stop(abortError());
   signal.addEventListener('abort', abort, { once:true });
-  worker.onerror = event => { event.preventDefault(); stop(new Error('SCORE_ENGINE')); };
+  worker.onerror = event => { event.preventDefault?.(); stop(new Error('SCORE_ENGINE')); };
   worker.onmessageerror = () => stop(new Error('SCORE_ENGINE'));
-  worker.onmessage = ({ data: { id, result, error } }) => {
+  worker.onmessage = ({ data }) => {
+    if (closed) return;
+    if (!data || !pending.has(data.id) || (!data.error && !('result' in data))) {
+      stop(new Error('SCORE_ENGINE'));
+      return;
+    }
+    const { id, result, error } = data;
     const request = pending.get(id);
-    if (!request) return;
     pending.delete(id);
     if (error) request.reject(new Error(error)); else request.resolve(result);
   };
@@ -32,6 +37,25 @@ function remoteEngraver(signal) {
     });
   }
   return { run, abort };
+}
+
+// Other local score views may share the same script promise. Stop waiting for
+// this job immediately without removing their script tag or replacing Module.
+function waitForLocalToolkit(signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => finish(abortError());
+    const fail = () => finish(new Error('SCORE_ENGINE'));
+    const timer = setTimeout(fail, 20000);
+    function finish(error) {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      if (error) reject(error); else resolve();
+    }
+    signal.addEventListener('abort', abort, { once:true });
+    import('../../verovio-load.js')
+      .then(({ loadVerovio }) => signal.aborted || loadVerovio())
+      .then(() => finish(), fail);
+  });
 }
 
 export async function openEngraver(signal) {
@@ -55,8 +79,7 @@ export async function openEngraver(signal) {
   // Older file:// shells may disallow a worker. Only retry startup, never
   // repeat a failed/memory-heavy engraving on the UI thread.
   if (!globalThis.window?.verovio?.toolkit) {
-    const { loadVerovio } = await import('../../verovio-load.js');
-    await loadVerovio();
+    await waitForLocalToolkit(signal);
   }
   if (signal.aborted) throw abortError();
   const kit = new window.verovio.toolkit();
