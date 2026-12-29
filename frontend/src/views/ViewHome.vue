@@ -336,7 +336,7 @@ async function openProject() {
       </button>
     </section>
     <section class="card home-fumivoice">
-      <div class="home-fumivoice-ic"><Icon name="logo" :size="26" /></div>
+      <img class="home-fumivoice-ic" src="../components/fumivoice-launcher.png" alt="" width="48" height="48" />
       <div class="home-fumivoice-copy">
         <b>{{ t('FuMiVoice 手机版') }}</b>
         <span>{{ t('Android 播放器 · SoundFont · 瀑布钢琴卷帘 · 音频导出') }}</span>
@@ -382,10 +382,10 @@ async function openProject() {
 .home-wallpaper p { color: var(--text3); font-size: var(--fs-sm); margin: var(--sp-1) 0 0; }
 .home-wallpaper > svg { color: var(--accent); flex: none; }
 .home-fumivoice { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-4) var(--sp-5); margin-top: var(--sp-4); border-color: var(--hairline) !important; }
-.home-fumivoice-ic { width: 44px; height: 44px; border-radius: var(--r-md); display: grid; place-items: center; color: var(--brand-coral); background: color-mix(in srgb, var(--brand-coral) 10%, transparent); flex: none; }
+.home-fumivoice-ic { width: 48px; height: 48px; flex: none; border-radius: 24%; box-shadow: 0 0 0 1px var(--hairline), 0 4px 12px color-mix(in srgb, var(--text) 13%, transparent); }
 .home-fumivoice-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; flex: 1; }
 .home-fumivoice-copy b { color: var(--text); font-size: var(--fs-md); }
-.home-fumivoice-copy span { color: var(--text3); font-size: var(--fs-xs); }
+.home-fumivoice-copy span { color: var(--text2); font-size: var(--fs-xs); }
 @media (max-width: 760px) { .home-fumivoice { flex-wrap: wrap; } .home-fumivoice .btn { width: 100%; } }
 
 .home-view { max-width: 1280px; }
