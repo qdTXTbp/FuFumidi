@@ -10,7 +10,9 @@ import RecitalSwatch from './RecitalSwatch.vue';
 import RecitalExchange from './RecitalExchange.vue';
 import RecitalCoin from './RecitalCoin.vue';
 import { THEME_PRICE } from '../../core/rhythm/rewards.js';
-import { layout } from '../../core/rhythm/recital-paint.js';
+import { movable,rotatable,moveLayer,applyScale } from '../../core/rhythm/theme-transform.js';
+import { useThemeCanvas } from './useThemeCanvas.js';
+import { useThemeSorter } from './useThemeSorter.js';
 import { LAYOUTS, BURSTS, TAILS, recital } from '../../core/rhythm/recitals.js';
 import { get, save } from '../../core/rhythm/archive.js';
 import { uid } from '../../core/rhythm/score.js';
@@ -98,20 +100,23 @@ const own=computed(()=>r.themes.filter(s=>s.id===draft.value.id).sort((a,b)=>b.v
 const media=computed(()=>bg.value.type!=='author');
 const flat=computed(()=>bg.value.type==='sleeve'||bg.value.type==='color');
 const dirty=ref(false);
-let handle=0,lastFrame=0,storageTimer,drag=null,observer;
+let handle=0,lastFrame=0,storageTimer,observer;
 const snapshot=()=>cleanTheme(draft.value);
-function checkpoint(){
+function checkpoint(before){
   if(imported.value)return;
-  const current=snapshot();
+  const current=before?.layers?before:snapshot();
   if(JSON.stringify(undo.value.at(-1))!==JSON.stringify(current))undo.value=[...undo.value.slice(-49),current];
   redo.value=[];dirty.value=true;saved.value='';
 }
 function travel(back){
+  if(canvas.cancel()||sorter.cancel())return;
   const [from,to]=back?[undo,redo]:[redo,undo];
   if(!from.value.length)return;
-  to.value.push(snapshot());draft.value=from.value.pop();dirty.value=true;
+  to.value.push(snapshot());draft.value=from.value.pop();dirty.value=true;saved.value='';
+  comparison.value=false;
 }
 function setTheme(v){
+  canvas.cancel();sorter.cancel();
   glide=null;rangeKey='';
   if(dirty.value)writeDraft();
   if(v.source!==draft.value.source)milestone.value='';
@@ -193,6 +198,7 @@ function openCover(v){
   nextTick(draw);
 }
 function leavePreview(){
+  canvas.cancel();sorter.cancel();
   if(editing.value){openCover();return;}
   area.value='cabinet';playing.value=false;still.value=true;comparison.value=false;
 }
@@ -242,29 +248,62 @@ function mirror(){
   draft.value.keys=draft.value.keys.slice().reverse().map(k=>({...k,curve:-k.curve}));
   key.value=5-key.value;
 }
-function begin(e){
-  if(!editing.value||locked.value||comparison.value||e.button!==0)return;
-  const rect=display.value.getBoundingClientRect();
-  const geo=layout(rect.width,rect.height,draft.value,r.feel,true);
-  const p=Math.max(0,Math.min(1,(e.clientY-rect.top-geo.top)/(geo.floor-geo.top)));
-  const distance=i=>Math.abs(geo.x(i,p)-(e.clientX-rect.left));
-  let lane=0;
-  for(let i=1;i<6;i++)if(distance(i)<distance(lane))lane=i;
-  if(distance(lane)>geo.slot/2)return;
-  key.value=lane;
+const canvas=useThemeCanvas({display,draft,layer,key,active,playing,editing,comparison,imported,
+  snapshot,setKeys,checkpoint,repaint,saveLater});
+const snap=canvas.mode;
+const layerRows=computed(()=>[draft.value.layers.find(v=>v.key==='back'),...draft.value.layers.filter(v=>v.key!=='back')]);
+const canMove=(from,to)=>!imported.value&&moveLayer(layerRows.value,from,to)!==layerRows.value;
+function selectLayer(id){
+  // Show a fresh hit when selecting a transient effect on a quiet frame.
+  if(id==='grade'||id==='ring')jump(210);
+  canvas.focus(id,key.value);
+}
+function orderLayers(from,to){
+  if(!canMove(from,to))return;
   checkpoint();
-  display.value.setPointerCapture?.(e.pointerId);
-  drag={x:e.clientX,curve:draft.value.keys[key.value].curve,slot:geo.slot};
+  draft.value.layers=moveLayer(layerRows.value,from,to);
+  selectLayer(from);
 }
-function move(e){
-  if(!drag)return;
-  setKeys('curve',Math.round(100*Math.max(-.32,Math.min(.32,drag.curve+(e.clientX-drag.x)/drag.slot)))/100);
+const sorter=useThemeSorter({container:panel,allowed:canMove,commit:orderLayers});
+function hotkey(e){
+  if(!editing.value||!e.ctrlKey&&!e.metaKey||e.target.closest('input,textarea,select,[contenteditable=true]'))return;
+  const k=e.key.toLowerCase();
+  if(k!=='z'&&k!=='y')return;
+  e.preventDefault();e.stopPropagation();
+  if(!e.repeat)travel(k==='z'&&!e.shiftKey);
 }
-function shiftLayer(i,d){
-  const rows=draft.value.layers;
-  if(!rows[i+d]||rows[i].locked||rows[i+d].locked)return;
-  checkpoint();[rows[i],rows[i+d]]=[rows[i+d],rows[i]];
+function resetDesign(){
+  if(imported.value||draft.value.layers.some(v=>v.locked))return;
+  checkpoint();
+  const {id,author,name,version,license,parent}=draft.value;
+  draft.value={...preset(draft.value.source),id,author,name,version,license,parent};
+  comparison.value=false;
 }
+function resizeLayer(scale){
+  const initial=snapshot().layers.find(v=>v.key===active.value);
+  applyScale(layer.value,initial,scale/initial.scale);
+}
+function discardDesign(){
+  canvas.cancel();sorter.cancel();clearTimeout(storageTimer);
+  draft.value=cleanTheme(base.value);comparison.value=false;
+  undo.value=[];redo.value=[];dirty.value=false;saved.value='';
+}
+const handleHint=computed(()=>{
+  if(comparison.value)return t('原版对照');
+  if(imported.value)return t('复制并编辑');
+  if(layer.value.locked)return t('锁定');
+  if(!layer.value.visible)return t('已隐藏');
+  if(movable(active.value))return t('拖动位置');
+  if(['tracks','tails','heads'].includes(active.value))return t('横拖调节轨迹');
+  return t('判定位置固定');
+});
+const readout=computed(()=>{
+  const v=layer.value;
+  const pos=movable(v.key)?'X '+Math.round((v.dx||0)*100)+'%  Y '+Math.round((v.dy||0)*100)+'%':
+    ['tracks','tails','heads'].includes(v.key)?keyLabels.value[key.value]+'  '+draft.value.keys[key.value].curve.toFixed(2):'';
+  return [pos,Math.round(v.scale*100)+'%',rotatable(v.key)?(v.angle||0)+'°':''].filter(Boolean).join('  ·  ');
+});
+watch([area,pane,()=>r.active,()=>r.run],()=>{canvas.cancel();sorter.cancel();});
 function toggleFrame(){
   if(!frame.value&&layer.value.frames.length>=24)return;
   checkpoint();playing.value=false;
@@ -402,12 +441,14 @@ function draw(){
     background.value?.render(now,!playing.value);
     shadeMedia(c,w,h);
   }
-  if(still.value){
+  const regions=editing.value?[]:undefined;
+  if(still.value&&!editing.value){
     drawDesign(c,w,h,theme,{keys,media:media.value,flat:flat.value,fieldWidth,fieldHeight,feel:r.feel});
     return;
   }
-  drawSix(c,w,h,sim,{theme,beat:500,grades:{perfect:t('完美')},phase:now,pressed,preview:true,feel:r.feel,
+  drawSix(c,w,h,sim,{theme,beat:500,grades:{perfect:t('完美')},phase:now,pressed,preview:true,regions,feel:r.feel,
     media:media.value,flat:flat.value,motion:bg.value.frozen?0:bg.value.motion,keys,fieldWidth,fieldHeight},v=>keyName(keys[v.lane]));
+  if(regions)canvas.draw(c,regions,w,h);
 }
 function frameLoop(ms){
   handle=0;
@@ -435,18 +476,22 @@ function repaint(){
 }
 watch(quiet,on=>{if(on){glide=drawerSlide=null;playing.value=false;}});
 watch([draft,bg],repaint,{deep:true,flush:'post'});
-watch([area,details,still,local,comparison,playing,quiet,()=>r.active,()=>r.run],repaint,{flush:'post'});
+watch([area,details,still,local,comparison,playing,quiet,key,active,snap,()=>r.active,()=>r.run],repaint,{flush:'post'});
 watch(phase,()=>{if(!playing.value)repaint();},{flush:'post'});
 function writeDraft(){
   clearTimeout(storageTimer);
-  if(!dirty.value||!owned.value)return;
+  if(!dirty.value||!owned.value||canvas.busy.value)return;
   const current=snapshot();
   save('profile','stageDraft',current).then(()=>{backup.value=current;}).catch(e=>{issue.value=e.message;});
 }
-watch(draft,()=>{clearTimeout(storageTimer);if(dirty.value)storageTimer=setTimeout(writeDraft,450);},{deep:true});
+function saveLater(){
+  clearTimeout(storageTimer);
+  if(dirty.value&&!canvas.busy.value)storageTimer=setTimeout(writeDraft,450);
+}
+watch(draft,saveLater,{deep:true});
 onMounted(async()=>{
   systemMotion.addEventListener('change',updateMotion);
-  observer=new ResizeObserver(repaint);
+  observer=new ResizeObserver(()=>{canvas.cancel();sorter.cancel();repaint();});
   observer.observe(display.value);
   if(quiet.value||cabinet.value)playing.value=false;
   repaint();
@@ -463,7 +508,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
 </script>
 
 <template>
-  <section class="rh-flow rt-desk" :class="['rt-'+area,{'rt-details':details,'rt-quiet':quiet}]" @keydown.esc="goBack">
+  <section class="rh-flow rt-desk" :class="['rt-'+area,{'rt-details':details,'rt-quiet':quiet}]" @keydown.esc="goBack" @keydown="hotkey">
     <RecitalExchange v-if="offer" :wallet="r.wallet" :offer="offer" :busy="busy" :issue="issue" @dismiss="offer=null" @redeem="redeem"/>
     <header v-if="cabinet" class="rt-collection">
       <h3><Icon name="music" :size="20"/>{{t('千音藏品')}}</h3>
@@ -500,6 +545,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
       <button class="rh-btn text" v-if="backup" @click="setTheme(backup)">{{t('恢复草稿')}}</button>
       <button class="rh-btn icon text rh-push" :disabled="!undo.length" :aria-label="t('撤销')" @click="travel(true)"><Icon name="undo"/></button>
       <button class="rh-btn icon text" :disabled="!redo.length" :aria-label="t('重做')" @click="travel(false)"><Icon name="redo"/></button>
+      <button v-if="dirty" class="rh-btn text" data-theme-discard @click="discardDesign">{{t('取消编辑')}}</button>
     <div class="rh-row rt-actions">
       <span role="alert" v-if="issue">{{issue}}</span><span role="status" v-if="saved">{{saved}}</span>
       <button class="rh-btn" @click="protect(t('保存预设'),()=>persist(incoming))" :disabled="busy||imported&&!incoming">{{t('保存预设')}}</button>
@@ -543,9 +589,15 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
           <div v-if="editing" class="rt-titling">
             <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path :d="recital(draft.source).path"/></svg>
             <strong>{{comparison?t(base.name):t(draft.name)}}</strong>
-            <span>{{comparison?t('原版对照'):t('实时预览')}}</span>
+            <span v-if="comparison||playing">{{comparison?t('原版对照'):t('实时预览')}}</span>
+            <div v-else class="rt-geometry">
+              <span>{{labels[active]}} · {{handleHint}}</span><output>{{readout}}</output>
+            </div>
           </div>
-          <canvas ref="display" :aria-label="t('实时预览')" @pointerdown="begin" @pointermove="move" @pointercancel="drag=null" @pointerup="drag=null" @lostpointercapture="drag=null"></canvas>
+          <canvas ref="display" :tabindex="editing?0:-1" :aria-label="editing?t('主题编辑画布'):t('实时预览')"
+            :data-selected-layer="editing?active:undefined" :aria-description="editing?handleHint+' · '+t('方柄缩放，圆柄旋转'):undefined"
+            @pointerdown="canvas.down" @pointermove="canvas.move" @pointercancel="canvas.endTouch" @pointerup="canvas.endTouch"
+            @lostpointercapture="canvas.endTouch" @keydown="canvas.keyboard" @wheel="canvas.wheel"></canvas>
         </div>
         <div class="rh-row rt-timing" v-if="editing">
           <button class="rh-btn icon" @click="playing=!playing" :aria-label="playing?t('暂停'):t('预览')"><Icon :name="playing?'pause':'play'"/></button>
@@ -565,7 +617,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
           <label>{{t('透明度')}} <input type="range" min=".25" max="1" step=".01" v-model.number="frame.opacity"></label>
           <select v-model="frame.ease" :aria-label="t('缓动')"><option value="linear">{{t('线性')}}</option><option value="out">{{t('减速')}}</option><option value="soft">{{t('平滑')}}</option></select>
         </div>
-        <small v-if="editing&&pane==='layers'">{{t('拖动预览轨迹可调节曲线。终点和判定时间保持不变。')}}</small>
+        <small v-if="editing&&pane==='layers'">{{t('场景装饰只读')}} · {{t('方柄缩放，圆柄旋转')}}</small>
       </main>
       <aside v-show="editing" class="rt-panel">
         <div class="rh-seg rt-tabs">
@@ -593,7 +645,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
           <label>{{t('轨迹')}} <input type="range" min="-.32" max=".32" step=".01" :value="draft.keys[key].curve" @input="setKeys('curve',+$event.target.value)"></label>
           <label>{{t('弧度')}} <input type="range" v-model.number="draft.arc" @input="draft.layout==='line'&&(draft.layout='arc')" min="0" max="5" step=".25"></label>
           <label>{{t('图层不透明度')}} <input type="range" v-model.number="layer.opacity" min=".12" max="1" step=".01"></label>
-          <label>{{t('图层缩放')}} <input type="range" v-model.number="layer.scale" min=".55" max="1.45" step=".01"></label>
+          <label>{{t('图层缩放')}} <input type="range" :value="layer.scale" min=".55" max="1.45" step=".01" @input="resizeLayer(+$event.target.value)"></label>
           <label>{{t('音符大小')}} <input type="range" v-model.number="draft.size" min=".65" max="1.35" step=".05"></label>
           <label>{{t('长按宽度')}} <input type="range" v-model.number="draft.hold" min=".1" max=".95" step=".05"></label>
           <label>{{t('光效')}} <input type="range" v-model.number="draft.glow" min="0" max="1" step=".05"></label>
@@ -603,16 +655,38 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
         </fieldset>
       </div>
       <div v-show="pane==='layers'" class="rt-layers">
-        <b>{{t('图层')}}</b>
-        <div v-for="(v,i) in draft.layers" :key="v.key" class="rh-row">
-          <button class="rh-btn text" :aria-pressed="active===v.key" @click="active=v.key">{{labels[v.key]}}</button>
-          <button class="rh-btn text icon" :aria-label="t('可见')" :aria-pressed="v.visible" :disabled="v.locked||imported" @click="checkpoint();v.visible=!v.visible"><Icon :name="v.visible?'eye':'eye-off'" :size="14"/></button>
-          <button class="rh-btn text icon" :aria-label="t('锁定')" :aria-pressed="v.locked" :disabled="imported" @click="checkpoint();v.locked=!v.locked"><Icon :name="v.locked?'lock':'unlock'" :size="14"/></button>
-          <button class="rh-btn text icon" :disabled="!i||v.locked||imported||draft.layers[i-1]?.locked" @click="shiftLayer(i,-1)" :aria-label="t('上移')">↑</button>
-          <button class="rh-btn text icon" :disabled="i===draft.layers.length-1||v.locked||imported||draft.layers[i+1]?.locked" @click="shiftLayer(i,1)" :aria-label="t('下移')">↓</button>
+        <div class="rh-row">
+          <b>{{t('图层')}}</b>
+          <select v-model="snap" class="rh-push" :aria-label="t('画布调整')">
+            <option value="free">{{t('自由移动')}}</option>
+            <option value="grid">{{t('网格吸附')}}</option>
+            <option value="fine">{{t('精细调节')}}</option>
+          </select>
+          <button class="rh-btn text" :disabled="locked||!layer.visible||comparison" @click="canvas.reset">{{t('复位变换')}}</button>
         </div>
+        <div v-for="(v,i) in layerRows" :key="v.key" class="rh-row rt-layer" :data-sort-id="v.key"
+          :class="{'rt-focused':active===v.key,'rt-hidden':!v.visible}">
+          <button class="rh-btn text icon rt-grip" :disabled="v.key==='back'||v.locked||imported"
+            :title="v.key==='back'?t('固定在底层'):v.locked?t('锁定'):t('拖动或用方向键排序')"
+            :aria-label="labels[v.key]+' · '+t('拖动或用方向键排序')" @pointerdown="sorter.down"
+            @keydown.up.prevent="orderLayers(v.key,layerRows[i-1]?.key)" @keydown.down.prevent="orderLayers(v.key,layerRows[i+1]?.key)">
+            <Icon :name="v.key==='back'?'lock':'drag'" :size="16"/>
+          </button>
+          <button class="rh-btn text rt-layer-name" :aria-pressed="active===v.key" @click="selectLayer(v.key)">{{labels[v.key]}}</button>
+          <button class="rh-btn text icon" :aria-label="t('可见')+' · '+labels[v.key]" :aria-pressed="v.visible" :disabled="v.locked||imported" @click="checkpoint();v.visible=!v.visible"><Icon :name="v.visible?'eye':'eye-off'" :size="14"/></button>
+          <button class="rh-btn text icon" :aria-label="t('锁定')+' · '+labels[v.key]" :aria-pressed="v.locked" :disabled="imported" @click="checkpoint();v.locked=!v.locked"><Icon :name="v.locked?'lock':'unlock'" :size="14"/></button>
+          <button class="rh-btn text icon" :disabled="!canMove(v.key,layerRows[i-1]?.key)" @click="orderLayers(v.key,layerRows[i-1]?.key)" :aria-label="t('上移')+' · '+labels[v.key]">↑</button>
+          <button class="rh-btn text icon" :disabled="!canMove(v.key,layerRows[i+1]?.key)" @click="orderLayers(v.key,layerRows[i+1]?.key)" :aria-label="t('下移')+' · '+labels[v.key]">↓</button>
+        </div>
+        <fieldset :disabled="locked||!layer.visible||comparison" @pointerdown.capture="checkpoint" @keydown.capture="!$event.repeat&&checkpoint()">
+          <label>{{t('图层缩放')}}<input type="range" :value="layer.scale" min=".55" max="1.45" step=".01"
+            @input="resizeLayer(+$event.target.value)"><output>{{Math.round(layer.scale*100)}}%</output></label>
+          <label v-if="rotatable(active)">{{t('旋转')}}<input type="range" min="-180" max="179" step="1" :value="layer.angle||0"
+            @input="layer.angle=+$event.target.value"><output>{{layer.angle||0}}°</output></label>
+        </fieldset>
         <label>{{t('主题名称')}}<input :disabled="imported" v-model="draft.name" maxlength="64" @focus="checkpoint"></label>
-        <button class="rh-btn text" @click="setTheme(preset(draft.source))">{{t('恢复默认')}}</button>
+        <button class="rh-btn text" :disabled="imported||draft.layers.some(v=>v.locked)" :title="draft.layers.some(v=>v.locked)?t('请先解锁图层'):undefined"
+          @click="resetDesign">{{t('恢复默认')}}</button>
       </div>
           <div v-show="pane==='scene'" class="rt-scene">
             <RhythmScenery @use="setScenery"/>
@@ -668,7 +742,12 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
 .rt-center{display:grid;gap:var(--sp-2);min-width:0;}
 .rt-center input[type=range]{flex:1;min-width:76px;}
 .rt-stage{position:relative;height:var(--screen-h);overflow:hidden;border-radius:var(--r-lg);background:var(--rh-deep);}
-.rt-stage canvas{position:absolute;width:100%;height:100%;inset:0;touch-action:none;cursor:ew-resize;}
+.rt-stage canvas{position:absolute;width:100%;height:100%;inset:0;}
+.rt-edit .rt-stage canvas{touch-action:none;}
+.rt-edit .rt-stage canvas:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;}
+.rt-geometry{display:flex;align-items:center;gap:4px;pointer-events:none;margin-left:auto;min-width:0;font-size:var(--fs-sm);color:var(--rh-white);}
+.rt-geometry output{flex-shrink:0;max-width:100%;}
+.rt-geometry>*{background:var(--glass-dark);padding:3px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-radius:var(--r-sm);font-variant-numeric:tabular-nums;}
 .rt-titling{position:absolute;top:0;left:0;right:0;z-index:1;pointer-events:none;display:flex;align-items:center;gap:calc((var(--sp-2) + var(--sp-3)) / 2);color:var(--rh-white);background:linear-gradient(var(--rh-deep),transparent);padding:13px 18px 20px;text-shadow:0 1px 5px var(--rh-deep);}
 .rt-titling svg{stroke:currentColor;stroke-linejoin:round;stroke-linecap:round;fill:none;stroke-width:1.65;color:var(--rh-gold);flex-shrink:0;}
 .rt-titling strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
@@ -680,7 +759,17 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
 .rt-content :where(input[type=file],select,input[type=text]){max-width:100%;}
 .rt-layers,.rt-sliders,.rt-scene,.rt-share,fieldset{display:grid;gap:var(--sp-2);min-width:0;}
 .rt-layers .rh-row,.rt-sliders .rh-row{gap:var(--sp-1);}
-.rt-layers .rh-btn:first-child{padding-inline:4px;flex:1;justify-content:flex-start;}
+.rt-layers .rt-layer-name{padding-inline:4px;flex:1;justify-content:flex-start;}
+.rt-layers .rt-grip{touch-action:none;cursor:grab;}
+.rt-layers .rt-grip:active{cursor:grabbing;}
+.rt-layers .rt-grip:disabled{cursor:not-allowed;}
+.rt-layers .rt-layer{position:relative;flex-wrap:nowrap;gap:2px;}
+.rt-layer.rt-focused{background:var(--ui-hover);border-radius:var(--r-sm);}
+.rt-layer.rt-hidden .rt-layer-name{opacity:.54;}
+.rt-layer[data-dragging]{z-index:3;background:var(--ui-popover);box-shadow:var(--hall-depth);pointer-events:none;}
+.rt-layer[data-drop=allow]{outline:2px dashed var(--accent);}
+.rt-layer[data-drop=deny]{outline:1px solid var(--danger);}
+.rt-layers output{min-width:45px;font-variant-numeric:tabular-nums;text-align:right;}
 .rt-layers .icon,.rt-sliders .icon{min-height:28px;min-width:24px;padding:3px;}
 .rt-layers input{min-width:0;width:100%;}
 .rt-layers .rh-row{border-bottom:1px solid var(--hairline);padding-bottom:6px;}

@@ -8,6 +8,7 @@ import { scoreSky, scoreGround } from './concert-ground.js';
 import { callout, hitOffset, noteScale, visibility } from './note-assists.js';
 import { clamp, lowerBound } from './score.js';
 import { styleAt } from './theme.js';
+import { applyLayerPose } from './theme-transform.js';
 import { layout, atmosphere, seal, lane, holdTrail, star, target, burst } from './recital-paint.js';
 import { RHYTHM_INK as ink, RECITAL_HALL as hall } from '../palette.js';
 
@@ -24,7 +25,7 @@ function caption(ctx,value,x,y,size,color){
 // per-frame motion and timing. Limit the combined offscreen canvas cost.
 let room;
 function concertHall(width,height){
-  const ratio=Math.min(1.25,1920/width,1140/height);
+  const ratio=Math.min(1.25,1920/Math.max(width,height),1080/Math.min(width,height));
   const w=Math.max(1,Math.round(width*ratio)),h=Math.max(1,Math.round(height*ratio));
   if(room?.width===w&&room.height===h)return room;
   const cv=document.createElement('canvas');cv.width=w;cv.height=h;
@@ -222,7 +223,9 @@ function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   const text=callout(hit,opts.grades);
   const size=clamp(h*.041,13,39)*style.scale;
   const cx=w/2,cy=Math.min(h*.63,geo.floor-h*.12)-(quiet?0:size*.22*p);
-  c.save();c.translate(cx,cy);
+  c.save();
+  applyLayerPose(c,style,cx,cy,w,h);
+  c.translate(cx,cy);
   const scale=responseScale(p,quiet);
   if(scale!==1)c.scale(scale,scale);
   c.font='bold '+Math.round(size)+'px "Microsoft YaHei UI",system-ui';
@@ -232,6 +235,8 @@ function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   const fan=geo.fanAmount??Number(geo.fan);
   const safe=Math.max(24,geo.slot*(.496-.104*fan)-geo.radius*s.size*noteScale(opts.noteMode));
   const tx=Math.min(safe,c.measureText(text).width*.5);
+  if(opts.regions)opts.regions.push({key:'grade',x:cx+(style.dx||0)*w,y:cy+(style.dy||0)*h,
+    rx:Math.max(14,tx*scale+4),ry:size*.64*scale});
   c.shadowColor=ink.ink;c.shadowBlur=size*.18;
   if(!quiet){
     const g=c.createRadialGradient(0,0,0,0,0,tx+size*1.85);
@@ -285,6 +290,17 @@ export function drawSix(c,w,h,sim,opts,label) {
   const skin=scoreSkin(s),symbolScale=noteScale(sim.options.noteMode);
   geo.veil=!!sim.options.veil;
   const {x,y,top,floor,radius,slot}=geo;
+  // Only the authoring canvas requests hit regions. These are in CSS pixels
+  // from the actual preview, including speed, spread and current note sizes.
+  const regions=opts.preview&&opts.regions;
+  const pathMarks=regions?(key,k,from,to,rx)=>{
+    const steps=Math.max(1,Math.ceil(Math.abs(y(k,to)-y(k,from))/13));
+    for(let i=0;i<=steps;i++){
+      const q=from+(to-from)*i/steps;
+      if(q<.045||q>.95||!alphaAt(y(k,q)))continue;
+      regions.push({key,lane:k,x:x(k,q),y:y(k,q),rx,ry:10,q,curve:slot*Math.sin(Math.PI*q)});
+    }
+  }:null;
   const fan=geo.fanAmount??Number(geo.fan);
   if(floor-top<24)return;
   // Notes emerge below the HUD. Keep the static comparison still fully lit.
@@ -344,11 +360,15 @@ export function drawSix(c,w,h,sim,opts,label) {
   if((skin||!opts.compact)&&!opts.focus&&back?.visible){
     const style=layerTime(back,phase);
     c.save();c.globalAlpha=((reduce&&!skin)?.64:1)*style.opacity;
+    const by=h*(1-style.scale*.5);
+    applyLayerPose(c,style,w*.5,by,w,h);
     c.translate(0,h*(1-style.scale));c.scale(1,style.scale);
     const still=reduce||opts.compact||opts.motion===0;
     // Keep note feedback and combos on flat backgrounds, without the
     // illustrated foreground that normally accompanies a concert theme.
     if (!opts.flat) {
+      if(regions)regions.push({key:'back',x:w*(.5+(style.dx||0)),y:by+(style.dy||0)*h,
+        rx:w*.18,ry:h*.14*style.scale});
       if(skin)scoreGround(c,w,h,skin,now,still,opts.media,style.color,false);
       else atmosphere(c,w,h,s,now,geo,still,false,style.color);
     }
@@ -369,6 +389,7 @@ export function drawSix(c,w,h,sim,opts,label) {
       if(s.guides!==false&&s.centerGuide===true)centerGuide(c,geo,style.color||s.ink,style.scale);
       for(let k=0;k<6;k++){
         const tint=style.color||color(k);
+        if(regions&&s.guides!==false)pathMarks('tracks',k,.05,.95,10);
         if(skin){
           if(s.guides!==false)concertLane(c,geo,k,tint,lit(k),style.scale,reduce);
           continue;
@@ -411,6 +432,7 @@ export function drawSix(c,w,h,sim,opts,label) {
         if(layer.key==='tails'){
           if(long&&t.end>now){
             const tail=pct(t.end);
+            if(regions)pathMarks('tails',k,tail,p,d*.8);
             if(skin){
               const beam=frame.color||feel.contrast&&tint||(tint===skin.hold?skin.beam:tint);
               concertHold(c,geo,k,tail,p,s,beam,held,fit*s.size*symbolScale,reduce);
@@ -424,8 +446,12 @@ export function drawSix(c,w,h,sim,opts,label) {
           const xe=x(k,q),ye=y(k,q),rr=sizeAt(q,fit);
           c.globalAlpha=opacity*alphaAt(ye);
           if(!c.globalAlpha)return;
+          if(regions)regions.push({key:'heads',lane:k,x:xe,y:ye,rx:rr,ry:rr,q,at:t.at,
+            curve:q>.05&&q<.95?slot*Math.sin(Math.PI*q):0});
+          if(frame.angle){c.save();applyLayerPose(c,frame,xe,ye,w,h);}
           if(full)concertNote(c,skin,xe,ye,rr,tint,long,caption,reduce?0:s.glow,!!feel.contrast);
           else seal(c,s,s.keys[k].shape,xe,ye,rr,tint,caption,reduce?0:s.glow,!!feel.contrast);
+          if(frame.angle)c.restore();
         };
         if(long&&(skin||sim.options.noteMode==='hard')&&t.end<=now+approach){
           // A real release target follows the same trajectory as the head.
@@ -442,8 +468,11 @@ export function drawSix(c,w,h,sim,opts,label) {
     }else if(layer.key==='caps'){
       for(let k=0;k<6;k++){
         const xx=x(k),yy=y(k),tint=style.color||color(k);
+        if(regions)regions.push({key:'caps',lane:k,x:xx,y:yy,rx:Math.min(radius*style.scale,slot*.313),ry:Math.min(radius*style.scale,slot*.313)});
+        if(style.angle){c.save();applyLayerPose(c,style,xx,yy,w,h);}
         if(skin)pearl(c,xx,yy,Math.min(radius*style.scale,slot*.313),tint,lit(k),opts.compact);
         else target(c,xx,yy,Math.min(radius*style.scale,slot*.313),s,k,tint,lit(k),reduce,opts.compact);
+        if(style.angle)c.restore();
         if(opts.preview&&!opts.compact&&!opts.clean){
           const name=keyName((opts.keys||SIX_KEYS)[k]);
           const yKey=Math.min(stageHeight-12,yy+radius*1.58+10);
@@ -460,7 +489,10 @@ export function drawSix(c,w,h,sim,opts,label) {
         const frame=layerTime(layer,(1-remaining)*1000);
         const r=Math.min(slot*.266,sizeAt(1,frame.scale*(fits.get(t)||1)));
         c.globalAlpha=frame.opacity*alphaAt(y(k));
+        if(regions)regions.push({key:'ring',lane:k,x:x(k),y:y(k),rx:r*1.45,ry:r*1.45});
+        if(frame.angle){c.save();applyLayerPose(c,frame,x(k),y(k),w,h);}
         holdBloom(c,x(k),y(k),r,frame.color||color(k,true),remaining,reduce||opts.compact,s.glow,s.particles);
+        if(frame.angle)c.restore();
       }
       let used=0;
       for(let j=sim.hits.length-1;j>=0;j--){
@@ -475,6 +507,8 @@ export function drawSix(c,w,h,sim,opts,label) {
         const tint=frame.color||(!hit.points?ink.missText:color(k,isHold));
         c.globalAlpha=(1-p*p)*frame.opacity;
         if(layer.key==='ring'){
+          if(regions)regions.push({key:'ring',lane:k,x:hx,y:hy,rx:radius*1.7,ry:radius*1.7});
+          if(frame.angle){c.save();applyLayerPose(c,frame,hx,hy,w,h);}
           if(!hit.points)missedPulse(c,hx,hy,Math.min(slot*.43,h*.054*frame.scale),p,reduce);
           else {
             if(opts.compact)c.globalAlpha*=.48;
@@ -485,6 +519,7 @@ export function drawSix(c,w,h,sim,opts,label) {
               burst(c,hx,hy,r,s,p,tint,reduce);
             }
           }
+          if(frame.angle)c.restore();
         }else if(layer.key==='grade'&&!opts.compact){
           // One centre callout per chord. A simultaneous error must not be
           // hidden by a later successful note in the same update.

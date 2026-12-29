@@ -85,7 +85,7 @@ function component(name,env,t) {
   compileScript(descriptor,{id:name,inlineTemplate:true});
   assert.deepEqual(compileStyle({id:name,source:descriptor.styles[0].content,scoped:true}).errors,[]);
   const code=compileScript(descriptor,{id:name}).content.replace(/^import .+$/gm,'').replace('export default','return');
-  const hooks={computed,nextTick,ref,shallowRef,watch,Icon:{},audioLyricIndex,t:x=>x,...env};
+  const hooks={computed,nextTick,ref,shallowRef,watch,Icon:{},AudioOutput:{},audioLyricIndex,t:x=>x,...env};
   const scope=effectScope();
   t.after(()=>scope.stop());
   return scope.run(()=>compileFunction(code,Object.keys(hooks))(...Object.values(hooks)).setup({},{expose(){},emit(){}}));

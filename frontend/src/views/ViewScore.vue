@@ -4,7 +4,7 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated
 import ExportCompatibility from '../components/ExportCompatibility.vue';
 import ExportHistory from '../components/ExportHistory.vue';
 import Icon from '../components/Icon.vue';
-import { useAppStore } from '../stores/app';
+import { useAppStore, libraryAudioElement } from '../stores/app';
 import { getPlayer } from '../audio.js';
 
 const app = useAppStore();
@@ -15,7 +15,11 @@ const currentSong = computed(() => linked.choice.value.midi || app.currentSong);
 function seekScore(sec) {
   if(!linked.clock.value){app.seekSec(sec);return;}
   const target=linked.clock.value.map.midiToAudio(sec);
-  if(target!==null)app.seekSec(target);
+  if(target!==null){
+    const loop=audioLoop.value;
+    if(loop&&(target<loop.a||target>=loop.b))audioLoop.value=null;
+    app.seekSec(target);
+  }
   else app.toast(t('超出音频范围'),'warn');
 }
 const toast = (m, t) => app.toast(m, t);
@@ -32,6 +36,7 @@ import { pianoLayout, splitPitchLabel } from '../core/piano-staff.js';
 import { scoreMeasureMap } from '../core/measure_map.js';
 import { createEngraver } from '../core/score-engraver.js';
 import { createScoreViewport } from '../core/score-viewport.js';
+import { scoreGestures, edgePosition, edgeIndex, linkedLoop, keyboardRange, clampZoom } from '../core/score-gestures.js';
 import { noteWindow } from '../core/note_window.js';
 import { songToMusicXMLTrack, songToMusicXML, buildFullScore } from '../core/musicxml_out.js';
 import { openXmlBatch } from '../core/xml_batch_state.js';
@@ -164,6 +169,38 @@ function goToBar(number) {
   tickFollow(true);
 }
 const shared = computed(() => workbenchRange(song.value));
+// Practice on a linked recording owns no synthesizer. The bounds are in
+// real media seconds, derived once from the confirmed MIDI mapping.
+const audioLoop=ref(null);
+const practicing=computed(()=>app.isAudio?audioLoop.value:app.practice);
+const edgePreview=ref(null),edgeHandles=ref([]),moving=ref(false);
+const scoreRange=computed(()=>edgePreview.value||shared.value||
+  (app.isAudio?audioLoop.value:workbenchRange(song.value,app.practice)));
+function startLoop(from,to){
+  if(!app.isAudio)return app.setPracticeLoop(from,to);
+  const clock=linked.clock.value;
+  if(!clock||clock.record.audioId!==app.currentId||!libraryAudioElement())return false;
+  const range=linkedLoop(clock.song,clock.map,from,to);
+  if(!range)return false;
+  audioLoop.value=range;
+  app.seekSec(range.a);
+  return true;
+}
+function clearLoop(){
+  if(app.isAudio)audioLoop.value=null;
+  else app.clearPracticeLoop();
+}
+function followAudioLoop(){
+  const range=audioLoop.value;
+  if(!range||!app.isAudio||!state.playing||linked.clock.value?.record.audioId!==app.currentId)return;
+  const el=libraryAudioElement();
+  if(!el||el.seeking||el.paused)return;
+  if(el.currentTime>=range.b||el.currentTime<range.a-.01)app.seekSec(range.a);
+}
+watch([()=>app.currentId,linked.clock],()=>{audioLoop.value=null;});
+function loopWarning(){
+  toast(app.isAudio?t('请检查联动范围及最短时长 0.1 秒'):t('练习区间至少需要 0.1 秒'),'warn');
+}
 function selectBar() {
   const bar = currentBar.value;
   setWorkbenchRange(song.value, { from: bar.start, to: bar.end });
@@ -171,7 +208,7 @@ function selectBar() {
 function loopSelection() {
   const range = shared.value;
   if (!range) return;
-  if (!app.setPracticeLoop(range.from, range.to)) return toast(t('练习区间至少需要 0.1 秒'), 'warn');
+  if (!startLoop(range.from, range.to)) return loopWarning();
   setWorkbenchRange(song.value, null);
 }
 const paletteRevision = ref(0);
@@ -183,17 +220,24 @@ const scoreColors = computed(() => {
 });
 function loopBar() {
   const bar = currentBar.value;
-  if (!app.setPracticeLoop(bar.start, bar.end)) toast(t('练习区间至少需要 0.1 秒'), 'warn');
+  if (startLoop(bar.start, bar.end)) setWorkbenchRange(song.value,null);
+  else loopWarning();
 }
 function displayPage(index, end = index) {
   page.value = clamp(index, 0, Math.max(0, pageCount.value-1));
   viewport?.show(page.value, paged.value, Math.max(page.value,end));
-  viewport?.select(shared.value);
+  viewport?.select(scoreRange.value);
+  queueHandles();
 }
 function browsePage(delta) {
+  jumpPage(page.value+delta+1);
+}
+function jumpPage(n) {
+  if(!Number.isFinite(n)||!pageCount.value)return;
   follow.value = false;
-  displayPage(page.value + delta);
-  scrollEl.value.scrollTop = 0;
+  displayPage(Math.round(n)-1);
+  const sc=scrollEl.value,sheet=viewport.pages[page.value]?.sheet;
+  sc.scrollTop=paged.value||!sheet?0:sc.scrollTop+sheet.getBoundingClientRect().top-sc.getBoundingClientRect().top-6;
   lastTick = -1;
   tickFollow();
 }
@@ -211,7 +255,7 @@ function onScoreScroll() {
     }
   });
 }
-watch(shared, range => viewport?.select(range));
+watch(scoreRange,range=>{viewport?.select(range);queueHandles();});
 watch(paged, () => {
   displayPage(page.value);
   if (follow.value) tickFollow(true);
@@ -222,6 +266,75 @@ watch(paged, () => {
   }
 });
 watch(follow, on => { if (on) tickFollow(true); });
+let handleFrame=0,zoomAnchor=null,zoomTimer=0,wheelZoom=null;
+function queueHandles(){
+  if(handleFrame)return;
+  handleFrame=requestAnimationFrame(()=>{
+    handleFrame=0;
+    const sc=scrollEl.value,range=scoreRange.value,edges=[];
+    if(sc?.isConnected&&range&&viewport&&isStaffLike.value){
+      const r=sc.getBoundingClientRect();
+      for(const edge of ['from','to']){
+        const i=edgeIndex(meters.value,range[edge],edge);
+        const hit=viewport.box(i);
+        if(!hit)continue;
+        // Controls live outside the engraved SVG, so exports remain clean.
+        const x=edgePosition(hit,range[edge])-r.left-sc.clientLeft+sc.scrollLeft;
+        const y=hit.rect.top-r.top-sc.clientTop+sc.scrollTop;
+        const top=Math.max(0,y-9);
+        const bottom=Math.min(sc.scrollHeight,Math.max(top+24,y+hit.rect.height+9));
+        const left=clamp(x,12,Math.max(12,sc.clientWidth-12));
+        edges.push({edge,tick:range[edge],bar:i+1,style:{left:left+'px',top:top+'px',height:(bottom-top)+'px'}});
+      }
+    }
+    edgeHandles.value=edges;
+  });
+}
+function commitRange(next,active){
+  edgePreview.value=null;
+  const prev=scoreRange.value;
+  if(!next||!prev||next.from===prev.from&&next.to===prev.to)return;
+  if(active){
+    if(!startLoop(next.from,next.to))loopWarning();
+  }else setWorkbenchRange(song.value,next);
+}
+function edgeKey(e,edge){
+  const range=keyboardRange(scoreRange.value,edge,meters.value,song.value,e.key,e);
+  if(!range)return;
+  e.stopPropagation();e.preventDefault();
+  if(!gestures.active)commitRange(range,!shared.value&&!!practicing.value);
+}
+function anchorAt(x,y){
+  const hit=viewport?.barAt(x,y),sc=scrollEl.value;
+  if(!hit||!sc)return null;
+  const box=sc.getBoundingClientRect(),r=hit.rect;
+  return {index:hit.index,fx:clamp((x-r.left)/r.width,0,1),fy:clamp((y-r.top)/r.height,0,1),
+    x:x-box.left,y:y-box.top};
+}
+function anchoredZoom(value,anchor,dx=0,dy=0){
+  const next=clampZoom(value);
+  if(next===zoom.value)return;
+  follow.value=false;
+  zoomAnchor=anchor&&{...anchor,x:anchor.x+dx,y:anchor.y+dy};
+  setZoom(next);
+}
+function stopZoom(){
+  clearTimeout(zoomTimer);
+  wheelZoom=null;
+}
+const gestures=scoreGestures({
+  reading:()=>focusReading.value,score:()=>scoreEl.value,viewport:()=>viewport,
+  song:()=>song.value,map:()=>meters.value,range:()=>scoreRange.value,looping:()=>!shared.value&&!!practicing.value,
+  follow:()=>follow.value,setFollow:on=>{follow.value=on;},moving:on=>{moving.value=on;},
+  level:()=>zoom.value,anchor:anchorAt,zoom:anchoredZoom,
+  preview:range=>{edgePreview.value=range;},
+  finish:(accept,active)=>commitRange(accept?edgePreview.value:null,active)
+});
+function stopGestures(){
+  gestures.cancel();stopZoom();zoomAnchor=null;edgePreview.value=null;
+  cancelAnimationFrame(handleFrame);handleFrame=0;edgeHandles.value=[];
+}
+watch([song,mode,track,paged,focusReading],()=>{stopGestures();measureAnchor=null;queueHandles();});
 const allTracks = computed(() => {
   void studioRevision.value;
   return song.value?.tracks?.slice() || [];
@@ -269,6 +382,7 @@ async function renderStaff() {
   el.style.cssText = '';
   el.classList.remove('fu-paged');
   viewport = null;
+  edgeHandles.value=[];
   splitOpen.value = false;
   tune = null; measureFlow = []; playingSet.clear();
   pageCount.value = 0;
@@ -347,9 +461,16 @@ async function renderStaff() {
     measureFlow = next.bars;
     pageCount.value = next.pages.length;
     tune = next.visit;
-    const target = follow.value ? currentBar.value.index : readingAnchor;
+    const anchor=zoomAnchor;
+    zoomAnchor=null;
+    const target = anchor?.index ?? (follow.value ? currentBar.value.index : readingAnchor);
     displayPage(measureFlow[Math.min(target,measureFlow.length-1)]?.page || 0);
-    if (!follow.value) {
+    const focused=anchor&&viewport.box(target)?.rect;
+    if(focused&&sc){
+      const box=sc.getBoundingClientRect();
+      sc.scrollTop+=focused.top+focused.height*anchor.fy-box.top-anchor.y;
+      sc.scrollLeft+=focused.left+focused.width*anchor.fx-box.left-anchor.x;
+    }else if (!follow.value) {
       const line = measureFlow[target]?.line;
       if (line && sc) sc.scrollTop = Math.max(0,line.getBoundingClientRect().top-sc.getBoundingClientRect().top-18);
     }
@@ -471,6 +592,8 @@ watch(song, () => {
 });
 watch([song, trackSel], () => { handMode.value = 'auto'; splitPitch.value = null; });
 watch([song, mode, trackSel, handMode, splitPitch, engravingPrefs, zoom], (now,previous) => {
+  gestures.cancel();
+  edgeHandles.value=[];
   if (viewport && now?.[0] === previous?.[0]) rememberReadingPosition();
   layoutEpoch++;
   if (engraving) { engraveDirty = true; engraver?.stop(); }
@@ -787,15 +910,42 @@ function onScoreClick(e) {
 function scoreWheel(e) {
   if (!e.ctrlKey || !isStaffLike.value || !e.deltaY) return;
   e.preventDefault();
-  setZoom(zoom.value + (e.deltaY < 0 ? 0.05 : -0.05));
+  if(gestures.active)return;
+  const anchor=anchorAt(e.clientX,e.clientY);
+  wheelZoom=clampZoom((wheelZoom??zoom.value)+(e.deltaY<0 ? .05 : -.05));
+  clearTimeout(zoomTimer);
+  zoomTimer=setTimeout(()=>{
+    anchoredZoom(wheelZoom,anchor);
+    wheelZoom=null;
+  },95);
 }
 function toggleReading() {
   closePanels();
   focusReading.value = !focusReading.value;
   nextTick(() => scrollEl.value?.focus({preventScroll:true}));
 }
-function openEditorAtTick(e) {
-  if (e.target.closest('[data-tick]')) setView('edit');
+async function openEditorAtTick(e) {
+  if(e.shiftKey||!song.value)return;
+  const index=Number(e.target.closest('[data-measure]')?.dataset.measure);
+  const node=e.target.closest('[data-tick]');
+  const bar=Number.isInteger(index)&&index>=0&&index<meters.value.count?meters.value.at(index):null;
+  if(!node&&!bar)return;
+  const start=node?Number(node.dataset.tick):bar.start;
+  if(!Number.isFinite(start))return;
+  const info=node&&viewport?.noteMap.get(node.id);
+  const trackIndex=info?.track??Number(node?.closest('[data-ti]')?.dataset.ti??selTrackIdx.value);
+  const toTick=info?.sourceEnd??(info?info.tick+info.dur:bar?.end??start+1);
+  let target=song.value;
+  if(app.isAudio){
+    const clock=linked.clock.value,id=linked.choice.value.midi?.id;
+    if(!clock||!id||!await app.confirmDialog({title:t('编辑关联 MIDI'),msg:t('暂停音频并打开对应小节？')}))return;
+    if(clock!==linked.clock.value||!await app.selectSong(id)||app.currentId!==id||app.isAudio)return;
+    target=app.currentSong?.song;
+    if(!target)return;
+    app.seekSec(midiToSec(target,start));
+  }
+  window.__fufumidiArrangeFocus={song:target,trackIndex,fromTick:start,toTick,keepPlayhead:true};
+  setView('edit');
 }
 
 /* ---------------- 生命周期 ---------------- */
@@ -808,6 +958,7 @@ function loop(ts) {
   const now = ts || performance.now();
   if (now - lastFollow < MIN_FRAME_MS) return;
   lastFollow = now;
+  followAudioLoop();
   tickFollow();
 }
 /** 「变谱」页交接过来的一次性请求：以总谱模式打开（见 ViewScoreConvert.openAsFullScore）。 */
@@ -818,6 +969,7 @@ function takeScoreModeHandoff() {
   if (want !== mode.value) { mode.value = want; changeMode(); }
 }
 onActivated(() => {
+  queueHandles();
   studioRevision.value = song.value?.studioRev || 0;
   takeScoreModeHandoff();
   // KeepAlive 重新激活：补渲染停用期间搁置的请求。是否需要重刻由 renderKeyOf
@@ -832,7 +984,7 @@ onActivated(() => {
   });
 });
 // KeepAlive 保活期间停掉跟随循环，否则离开乐谱页后仍每帧 tickFollow
-onDeactivated(() => { closePanels(); if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; } });
+onDeactivated(() => { stopGestures();audioLoop.value=null;closePanels(); if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; } });
 onMounted(() => {
   window.addEventListener('fufu:appearance', refreshColors);
   window.addEventListener('pointerdown', outsideScoreMenu, true);
@@ -854,6 +1006,7 @@ onMounted(() => {
     // 是否重刻交给 renderKeyOf（含宽度）判定，这里不再强制失效——避免 RO 在
     // 切页重连时以瞬时宽度误判触发整页重刻（卡顿复发根因）
     if (w > 0 && Math.abs(w - roW) > 1) {
+      gestures.cancel();queueHandles();
       roW = w;
       clearTimeout(roTimer);
       roTimer = setTimeout(scheduleRender, 120);
@@ -869,6 +1022,7 @@ onMounted(() => {
   _scoreRO = { dropRO, observe: () => { try { resizeObserver.observe(scrollEl.value); } catch (e) {} } };
 });
 onBeforeUnmount(() => {
+  stopGestures();
   window.removeEventListener('fufu:appearance', refreshColors);
   window.removeEventListener('pointerdown', outsideScoreMenu, true);
   clearTimeout(activationTimer);
@@ -1005,12 +1159,16 @@ onBeforeUnmount(() => {
         <button class="btn sm" @click="setWorkbenchRange(song,null)">{{ t('取消选区') }}</button>
       </template>
       <button class="btn sm" @click="loopBar">{{ t('循环本小节') }}</button>
-      <button v-if="app.practice" class="btn sm active" @click="app.clearPracticeLoop()">{{ t('结束练习循环') }}</button>
+      <button v-if="practicing" class="btn sm active" @click="clearLoop">{{ t('结束练习循环') }}</button>
       </div>
       <div v-if="isStaffLike && pageCount" class="score-pages">
         <button class="btn sm" :aria-pressed="paged" :class="{active:paged}" @click="paged=!paged">{{ paged ? t('分页阅读') : t('连续滚动') }}</button>
         <button v-if="paged" class="btn sm" :disabled="!page" @click="browsePage(-1)">{{ t('上一页') }}</button>
-        <span>{{ page+1 }} / {{ pageCount }}</span>
+        <label class="score-page-field">
+          <input type="number" min="1" :max="pageCount" :value="page+1" :aria-label="t('跳转到页')"
+            @change="jumpPage($event.target.valueAsNumber); $event.target.value=page+1" @keydown.enter="$event.target.blur()" />
+          / {{pageCount}}
+        </label>
         <button v-if="paged" class="btn sm" :disabled="page+1>=pageCount" @click="browsePage(1)">{{ t('下一页') }}</button>
         <div class="zoom-fab" role="group" :aria-label="t('缩放')">
           <button class="icon-btn" :disabled="zoom <= 0.3" @click="setZoom(zoom - 0.1)" :aria-label="t('缩小')" :title="t('缩小')"><Icon name="minus" :size="14" /></button>
@@ -1019,11 +1177,21 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-    <button v-if="focusReading" class="btn sm score-exit" @click="toggleReading">
-      <Icon name="expand" :size="14" />{{ t('退出读谱') }} · Esc
-    </button>
-    <div class="score-scroll" :class="{paper:opts.paper && isStaffLike}" ref="scrollEl" tabindex="0"
-         @scroll.passive="onScoreScroll" @wheel="scoreWheel">
+    <div v-if="focusReading" class="score-exit">
+      <template v-if="isStaffLike&&pageCount">
+        <button class="btn sm" :disabled="page===0" @click="browsePage(-1)" :aria-label="t('上一页')">‹</button>
+        <span>{{page+1}} / {{pageCount}}</span>
+        <button class="btn sm" :disabled="page+1>=pageCount" @click="browsePage(1)" :aria-label="t('下一页')">›</button>
+        <button class="btn sm" :aria-pressed="follow" :class="{active:follow}" @click="follow=!follow">{{t('跟随')}}</button>
+      </template>
+      <button class="btn sm" @click="toggleReading">
+        <Icon name="expand" :size="14" />{{ t('退出读谱') }} · Esc
+      </button>
+    </div>
+    <div class="score-scroll" :class="{paper:opts.paper && isStaffLike,moving}" ref="scrollEl" tabindex="0"
+         @scroll.passive="onScoreScroll" @wheel="scoreWheel"
+         @pointerdown="gestures.down" @pointermove="gestures.move" @pointerup="gestures.end"
+         @pointercancel="gestures.end" @lostpointercapture="gestures.end">
       <div ref="scoreEl" id="abcScore" :class="{ 'fu-grid':opts.grid, 'fu-paper':opts.paper, 'fu-no-cursor':!opts.cursor, 'fu-paged':paged }" v-show="isStaffLike" @click="onScoreClick" @dblclick="openEditorAtTick"></div>
       <div v-if="mode === 'jianpu'" @click="onScoreClick" @dblclick="openEditorAtTick">
         <div v-for="b in jianpuBlocks" :key="b.ti" class="score-block">
@@ -1053,6 +1221,14 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </div>
+      </div>
+      <div v-for="h in edgeHandles" :key="h.edge" class="score-edge" :class="h.edge" :style="h.style">
+        <button type="button" role="slider" :data-score-edge="h.edge" :aria-label="h.edge==='from'?t('循环起点'):t('循环终点')"
+          :title="t('拖动按小节调整，Shift 按拍，Alt 精调')" :aria-valuemin="h.edge==='from'?0:scoreRange?.from+1"
+          :aria-valuemax="h.edge==='from'?scoreRange?.to-1:song?.totalTicks" :aria-valuenow="h.tick"
+          :aria-valuetext="t('小节')+' '+h.bar+' · '+h.tick+' ticks'" @keydown="edgeKey($event,h.edge)">
+          <i aria-hidden="true"></i>
+        </button>
       </div>
     </div>
 
@@ -1166,8 +1342,8 @@ onBeforeUnmount(() => {
 .score-switches label { font-size:var(--fs-sm); min-height:24px; }
 .score-scroll.paper { background:#fffefa; } /* ui-tokens-allow dedicated paper */
 .score-view.reading { position:relative; padding-block:0; }
-.score-exit { position:absolute; z-index:3; top:6px; right:18px; opacity:.65; }
-.score-exit:hover, .score-exit:focus-visible { opacity:1; }
+.score-exit { position:absolute; z-index:3; top:6px; right:18px; opacity:.8; display:flex; align-items:center; gap:var(--sp-1); background:var(--ui-popover); border:1px solid var(--ui-edge); border-radius:var(--r-md); padding:2px; }
+.score-exit:hover, .score-exit:focus-within { opacity:1; }
 .score-pop label { display:flex; gap:var(--sp-2); cursor:pointer; align-items:center; }
 .score-pop label select { margin-left:auto; }
 .score-pop input { accent-color:var(--accent-sky); }
@@ -1180,17 +1356,28 @@ onBeforeUnmount(() => {
 .score-transport, .score-pages { white-space:nowrap; }
 .score-transport { flex:1; overflow-x:auto; scrollbar-width:thin; }
 .score-transport > * { flex:none; }
-.score-transport input { width:56px; height:25px; padding:0 5px; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-sm); }
+.score-transport input,.score-page-field input { width:56px; height:25px; padding:0 5px; color:var(--text); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-sm); }
 .score-pages { margin-left:auto; flex:none; }
 .zoom-fab { border:1px solid var(--hairline); border-radius:var(--r-pill); background:var(--surface); gap:0; }
 .zoom-fab .icon-btn { min-width:0; min-height:0; width:26px; height:26px; }
 .zf-pct { min-width:35px; padding:0; color:var(--text2); height:24px; background:transparent; border:0; cursor:pointer; font:var(--fs-xs) var(--font-num); }
 .score-scroll {
-  flex:1; min-height:0; overflow:auto; padding:6px 10px 12px;
+  position:relative; flex:1; min-height:0; overflow:auto; padding:6px 10px 12px;
   border:1px solid var(--hairline); border-radius:var(--r-md);
   background:color-mix(in srgb,var(--canvas) 88%,transparent); scrollbar-gutter:stable;
 }
 .score-scroll #abcScore { max-width:100%; }
+.reading .score-scroll { touch-action:none; user-select:none; cursor:grab; overscroll-behavior:contain; }
+.reading .score-scroll.moving, .reading .score-scroll.moving :deep(*) { cursor:grabbing !important; }
+.score-edge { position:absolute; width:2px; margin-left:-1px; z-index:1; background:var(--accent); pointer-events:none; }
+.score-edge button { position:absolute; left:-11px; height:24px; width:24px; padding:0; color:var(--t-stage); background:transparent; border:none; display:grid; place-items:center; border-radius:var(--r-sm); pointer-events:auto; user-select:none; touch-action:none; cursor:ew-resize; }
+.score-edge.from button { top:0; }
+.score-edge.to button { bottom:0; }
+.score-edge i { display:grid; place-items:center; width:16px; height:18px; background:var(--accent); border-radius:var(--r-sm); box-shadow:0 0 0 1px var(--surface); }
+.score-edge i::after { content:''; width:5px; height:8px; border-inline:1.5px solid currentColor; }
+.score-edge button:is(:focus-visible,:hover,:active) i { width:20px; height:22px; }
+.score-edge button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.score-page-field { font-variant-numeric:tabular-nums; color:var(--text2); }
 .score-legend {
   gap:var(--sp-3); padding:0 5px; color:var(--text2); font-size:var(--fs-xs); min-height:16px;
   font-variant-numeric:tabular-nums; white-space:nowrap;

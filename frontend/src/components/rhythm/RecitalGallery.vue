@@ -7,6 +7,8 @@ import { THEME_PRICE } from '../../core/rhythm/rewards.js';
 import { get,save } from '../../core/rhythm/archive.js';
 import { recital } from '../../core/rhythm/recitals.js';
 import { THEME_CATALOG } from '../../core/rhythm/theme.js';
+import { galleryOrder,moveCover } from '../../core/rhythm/theme-transform.js';
+import { useThemeSorter } from './useThemeSorter.js';
 import { t } from '../../core/i18n.js';
 
 const props=defineProps({
@@ -22,6 +24,8 @@ const props=defineProps({
 const emit=defineEmits(['choose']);
 const filter=ref('all'),rail=ref(null),stars=ref([]),error=ref(false),loading=ref(true);
 const query=ref('');
+const sort=ref('manual'),order=ref([]),before=ref([]),after=ref([]),sorting=ref(false),sortError=ref(false);
+const sorts=computed(()=>({manual:t('手动排序'),name:t('按名称'),favorite:t('收藏优先'),owned:t('已拥有优先')}));
 // Keep all revisions in the editor. The shelf displays the newest cover
 // per design so repeated editing never fills the collection with copies.
 const personal=computed(()=>{
@@ -33,6 +37,7 @@ const personal=computed(()=>{
   return [...latest.values()];
 });
 const collection=computed(()=>personal.value.length?[...THEME_CATALOG,...personal.value]:THEME_CATALOG);
+const fullOrder=computed(()=>galleryOrder(collection.value.map(v=>v.id),order.value));
 const tabs=computed(()=>[
   ['all',t('全部'),'list'],
   ...(props.hasTheme?[['owned',t('可用主题'),'check']]:[]),
@@ -48,13 +53,59 @@ const subset=id=>id==='mine'?personal.value:id==='all'?collection.value:id==='ow
 const active=v=>props.applied===v.id&&(!props.appliedVersion||props.appliedVersion===v.version);
 const visible=computed(()=>{
   const q=query.value.trim().toLowerCase();
-  return subset(filter.value).filter(v=>!q||v.name.toLowerCase().includes(q)||t(v.name).toLowerCase().includes(q));
+  const ids=new Map(fullOrder.value.map((id,i)=>[id,i]));
+  const rows=subset(filter.value).filter(v=>!q||v.name.toLowerCase().includes(q)||t(v.name).toLowerCase().includes(q));
+  return rows.sort((a,b)=>{
+    const prior=ids.get(a.id)-ids.get(b.id);
+    if(sort.value==='name')return t(a.name).localeCompare(t(b.name))||prior;
+    if(sort.value==='favorite')return Number(stars.value.includes(b.id))-Number(stars.value.includes(a.id))||prior;
+    if(sort.value==='owned'&&props.hasTheme)return Number(props.hasTheme(b.source))-Number(props.hasTheme(a.source))||prior;
+    return prior;
+  });
 });
+const canSort=computed(()=>props.mode==='cabinet'&&sort.value==='manual'&&!loading.value&&!sorting.value);
+async function storeOrder(next,mode=sort.value,direction=0){
+  if(loading.value||sorting.value)return;
+  const prior={ids:[...order.value],mode:sort.value};
+  sorting.value=true;sortError.value=false;
+  order.value=next;sort.value=mode;
+  try{
+    await save('profile','recitalOrder',{ids:[...next],mode});
+    if(direction===0)after.value=[];
+    const stack=direction<0?after:before;
+    stack.value=[...stack.value.slice(-23),prior];
+    if(direction)(direction<0?before:after).value.pop();
+  }catch{order.value=prior.ids;sort.value=prior.mode;sortError.value=true;}
+  finally{sorting.value=false;}
+}
+function rewind(direction){
+  if(sorter.cancel())return;
+  const entry=(direction<0?before:after).value.at(-1);
+  if(entry)storeOrder(entry.ids,entry.mode,direction);
+}
+async function moveCoverTo(from,to){
+  if(!canSort.value)return;
+  const ids=fullOrder.value;
+  const next=moveCover(ids,visible.value.map(v=>v.id),from,to);
+  if(next===ids)return;
+  await storeOrder(next);
+  await nextTick();
+  const item=[...rail.value?.children||[]].find(row=>row.dataset.sortId===from);
+  item?.querySelector('.rc-grip')?.focus({preventScroll:true});
+  if(item)reveal(item);
+}
+const sorter=useThemeSorter({container:rail,allowed:()=>canSort.value,commit:moveCoverTo});
+watch([filter,query,()=>props.mode],()=>sorter.cancel());
 function moveTo(event,step,vertical=false){
   const item=event.target.closest('article');
   if(!item)return;
   const items=[...rail.value.querySelectorAll('article')],index=items.indexOf(item);
   const cols=vertical?getComputedStyle(rail.value).gridTemplateColumns.split(' ').length:1;
+  if(event.target.closest('.rc-grip')||event.shiftKey&&canSort.value){
+    const to=items[index+step*cols];
+    if(to)moveCoverTo(item.dataset.sortId,to.dataset.sortId);
+    return;
+  }
   const i=((index+step*cols)%items.length+items.length)%items.length;
   const key=event.target.closest('.rc-star')?'.rc-star':'.rc-choose';
   items[i]?.querySelector(key)?.focus({preventScroll:true});reveal(items[i]);
@@ -110,7 +161,11 @@ onMounted(async()=>{
     if(tile)reveal(tile,true);
   });
   resize.observe(rail.value);
-  const ids=await get('profile','recitalFavorites').catch(()=>[]);
+  const [ids,memory]=await Promise.all([get('profile','recitalFavorites').catch(()=>[]),get('profile','recitalOrder').catch(()=>null)]);
+  if(memory&&Array.isArray(memory.ids)){
+    order.value=memory.ids.filter(v=>typeof v==='string'&&/^[a-z0-9_-]{1,64}$/i.test(v));
+    if(Object.hasOwn(sorts.value,memory.mode))sort.value=memory.mode;
+  }
   // Do not discard a favorite if another picker only shows built-ins.
   stars.value=Array.isArray(ids)?[...new Set(ids.filter(v=>typeof v==='string'&&/^[a-z0-9_-]{1,64}$/i.test(v)))]:[];
   loading.value=false;
@@ -137,6 +192,14 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
         <Icon name="search" :size="17"/>
         <input type="search" v-model="query" :aria-label="t('搜索主题')" :placeholder="t('搜索主题')">
       </label>
+      <div v-if="mode==='cabinet'" class="rc-sort">
+        <select :value="sort" :aria-label="t('主题排序')" :disabled="sorting||loading" @change="storeOrder(order,$event.target.value)">
+          <option v-for="(name,id) in sorts" :key="id" :value="id">{{name}}</option>
+        </select>
+        <button :aria-label="t('撤销排序')" :title="t('撤销排序')" :disabled="!before.length||sorting" @click="rewind(-1)"><Icon name="undo" :size="15"/></button>
+        <button :aria-label="t('重做排序')" :title="t('重做排序')" :disabled="!after.length||sorting" @click="rewind(1)"><Icon name="redo" :size="15"/></button>
+      </div>
+      <small v-if="sortError" role="alert">{{t('排序保存失败')}}</small>
       <div class="rc-filters">
         <button v-for="[id,name,icon,total] in tabs" :key="id" :aria-pressed="filter===id" @click="changeFilter(id)" :data-filter="id">
           <Icon v-if="mode==='cabinet'" :name="icon" :size="17"/>
@@ -147,17 +210,21 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
     </aside>
     <div ref="rail" class="rc-rail rt-palettes" @keydown.left.stop.prevent="moveTo($event,-1)" @keydown.right.stop.prevent="moveTo($event,1)"
          @keydown.up.stop.prevent="moveTo($event,-1,true)" @keydown.down.stop.prevent="moveTo($event,1,true)">
-      <article v-for="v in visible" :key="v.id" :class="{'is-current':v.id===selected?.id,'is-applied':active(v)}"
+      <article v-for="v in visible" :key="v.id" :data-sort-id="v.id" :class="{'is-current':v.id===selected?.id,'is-applied':active(v)}"
         :style="{'--rc-a':v.keys[0].color,'--rc-b':v.holdColor||v.keys[5].color}">
         <button class="rc-choose" :data-owned="hasTheme?!!hasTheme(v.source):undefined" :data-preset="v.id.startsWith('preset-')?v.source:undefined" :data-theme-id="v.id" :aria-pressed="v.id===selected?.id" @click="$emit('choose',v)"
-                :aria-label="t(v.name)" :title="t(v.name)" :aria-description="hasTheme?(hasTheme(v.source)?t('已拥有'):THEME_PRICE+' '+t('千音币')):undefined">
+                :aria-label="t(v.name)" :title="t(v.name)+(hasTheme&&!hasTheme(v.source)?' · '+t('兑换')+' '+THEME_PRICE+' '+t('千音币'):'')" :aria-description="hasTheme?(hasTheme(v.source)?t('已拥有'):THEME_PRICE+' '+t('千音币')):undefined">
           <RecitalSwatch :theme="v" lazy/>
           <span class="rc-name"><span>{{t(v.name)}}</span></span>
           <span v-if="hasTheme&&mode!=='rail'" class="rc-price">
             <template v-if="hasTheme(v.source)"><Icon name="check" :size="16"/>{{active(v)?t('已应用'):t('已拥有')}}</template>
-            <template v-else><RecitalCoin/>{{THEME_PRICE}}</template>
+            <template v-else><Icon name="lock" :size="13"/><RecitalCoin/>{{THEME_PRICE}}</template>
           </span>
           <i v-else-if="active(v)||mode==='compact'&&v.id===selected?.id" class="rc-tick" :aria-label="t('已应用')"><Icon name="check" :size="16"/></i>
+        </button>
+        <button v-if="mode==='cabinet'&&sort==='manual'" class="rc-grip" :disabled="loading||visible.length<2"
+          :aria-label="t('拖动或用方向键排序')+' · '+t(v.name)" :title="t('拖动或用方向键排序')" @pointerdown="canSort&&sorter.down($event)">
+          <Icon name="drag" :size="17"/>
         </button>
         <button class="rc-star" :aria-pressed="stars.includes(v.id)" :disabled="loading"
                 :title="(stars.includes(v.id)?t('取消收藏'):t('收藏'))+' · '+t(v.name)"
@@ -194,6 +261,16 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
 .rc-compact .rc-rail{max-height:clamp(120px,calc(100vh - 412px),426px);}
 .rc-rail article{position:relative;min-width:0;border:1px solid var(--rc-rim);background:var(--rc-wash);border-radius:var(--r-md);color:var(--rc-cream);isolation:isolate;}
 .rc-rail article:hover{border-color:var(--hall-rim);box-shadow:var(--hall-depth);}
+.rc-sort{display:flex;align-items:center;gap:2px;}
+.rc-sort select{min-width:0;flex:1;height:32px;padding:0 5px;color:var(--rc-cream);border:1px solid var(--rc-rim);border-radius:var(--r-sm);font-size:var(--fs-sm);background:var(--ui-field);}
+.rc-sort button,.rc-rail .rc-grip{display:grid;place-items:center;height:28px;width:28px;border-radius:var(--r-sm);}
+.rc-sort button:disabled,.rc-grip:disabled{opacity:.4;}
+.rc-sort button:enabled:hover{background:var(--ui-hover);}
+.rc-rail .rc-grip{position:absolute;top:5px;left:5px;touch-action:none;cursor:grab;background:var(--glass-dark);color:var(--rh-white);}
+.rc-rail .rc-grip:disabled{cursor:not-allowed;}
+.rc-rail .rc-grip:active{cursor:grabbing;}
+.rc-rail article[data-dragging]{z-index:3;opacity:.88;box-shadow:var(--hall-depth);pointer-events:none;}
+.rc-rail article[data-drop=allow]{outline:2px dashed var(--accent);outline-offset:2px;}
 .rc-rail article.is-current{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
 .rc-rail article:has(.rc-choose:focus-visible) {outline:2px solid var(--hall-link);outline-offset:3px;}
 .rc-rail article .rc-choose:focus-visible{outline:none;}

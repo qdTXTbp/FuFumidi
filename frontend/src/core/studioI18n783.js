@@ -489,7 +489,16 @@ const labels = {
   "联动复制": ["Linked copy","リンク複製"],
   "无法独立复制，请检查来源和剩余轨数。": ["Cannot create an independent copy. Check the source and available track slots.","個別に複製できません。コピー元と追加できるトラック数を確認してください。"],
   "无法放置到此轨道": ["Cannot drop on this track","このトラックには配置できません"],
-  "副本": ["Copy","コピー"]
+  "副本": ["Copy","コピー"],
+  "请检查联动范围及最短时长 0.1 秒": ["Check linked bounds and minimum duration of 0.1 s","連携範囲と最短時間 0.1 秒を確認してください"],
+  "编辑关联 MIDI": ["Edit linked MIDI","連携 MIDI を編集"],
+  "暂停音频并打开对应小节？": ["Pause audio and open this measure?","音声を一時停止して、この小節を開きますか？"],
+  "跳转到页": ["Go to page","ページへ移動"],
+  "循环起点": ["Loop start","ループ開始"],
+  "循环终点": ["Loop end","ループ終了"],
+  "拖动按小节调整，Shift 按拍，Alt 精调": ["Drag by bar, Shift by beat, Alt for fine adjustment","ドラッグで小節単位、Shift で拍単位、Alt で微調整"],
+  "跟随": ["Follow","追従"],
+  "多选": ["Select multiple","複数選択"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

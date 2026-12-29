@@ -7,6 +7,7 @@ import { noteWindow } from '../src/core/note_window.js';
 import * as ranges from '../src/core/workbench_range.js';
 import * as meter from '../src/core/measure_map.js';
 import * as roll from '../src/core/roll_preview.js';
+import * as scoreGestures from '../src/core/score-gestures.js';
 
 const text = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8');
 const noop = () => {};
@@ -16,6 +17,7 @@ const jianpuData = compileFunction(core + '\nreturn jianpuData')();
 function setup(view, app, exposed) {
   const watchers = [];
   const scope = {
+    ...scoreGestures, libraryAudioElement: () => app.media || null,
     useLinked: () => app.linked || {choice:{value:{}},clock:{value:null}},
     ...roll, ...meter, ...ranges, trackColorOf: (tr,i,opts) => tr.color || opts.seed + i, noteWindow, jianpuData, useAppStore: () => app,
     ref: value => ({value}), computed: getter => ({get value() { return (getter.get || getter)(); }}),
@@ -214,4 +216,32 @@ test('linked score bar jumps seek the recording, never the inactive MIDI player'
   assert.equal(app.curSec,2.37);
   ui.seekScore(7);
   assert.equal(app.curSec,2.37);
+});
+
+test('linked practice loops use current media time and never start MIDI or redirect another source',()=>{
+  const model=song(),record={audioId:'original'},calls=[];
+  const map={midiToAudio:x=>x<=6?x+.4:null,audioToMidi:x=>x-.4};
+  const app={isAudio:true,currentId:'original',curSec:.4,playing:true,currentSong:{kind:'audio'},toast:noop,
+    media:{currentTime:.4,paused:false,seeking:false},
+    seekSec(x){this.curSec=x;this.media.currentTime=x;calls.push(x);},
+    setPracticeLoop:assert.fail,clearPracticeLoop:assert.fail,
+    linked:{choice:{value:{midi:{name:'Practice'}}},clock:{value:{song:model,record,map}}}};
+  const ui=setup('views/ViewScore.vue',app,'startLoop,clearLoop,audioLoop,followAudioLoop,commitRange,scoreRange');
+  assert.equal(ui.startLoop(0,90),false);
+  assert.equal(ui.startLoop(0,6720),false);
+  assert.equal(ui.startLoop(0,1920),true);
+  app.media.currentTime=2.5;
+  app.media.seeking=true;
+  ui.followAudioLoop();
+  assert.deepEqual(calls,[.4]);
+  app.media.seeking=false;
+  ui.followAudioLoop();
+  assert.deepEqual(calls,[.4,.4]);
+  ui.commitRange({from:1920,to:3360},true);
+  assert.equal(calls.at(-1),2.4);
+  app.currentId='elsewhere';app.media.currentTime=5;
+  ui.followAudioLoop();
+  assert.equal(calls.length,3);
+  ui.clearLoop();
+  assert.equal(ui.scoreRange.value,null);
 });

@@ -58,7 +58,7 @@ function barGeometry(bar, measure, noteMap, tpb) {
     guides += 'M'+Math.round(xAt(tick))+' '+(top-90)+'V'+(bottom+90);
   }
   if (guides) rect.after(element('path',{d:guides,class:'fu-guide'}));
-  return { xAt, top:top-135, bottom:bottom+135 };
+  return { xAt, top:top-135, bottom:bottom+135, rect, left, right };
 }
 
 export function pageInfo(svg) {
@@ -171,5 +171,36 @@ export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 48
     }
   }
   function visit(from,to,fn) { for (const fnPage of mounted.values()) fnPage(from,to,fn); }
-  return { append, show, pageAt, visit, mark, select, bars, pages, noteMap };
+  // All hit tests use the engraved staff rectangle, not the width of the
+  // whole SVG (which also contains margins, clefs and text). Only currently
+  // mounted pages have geometry. The fallback handles gaps between systems.
+  function box(index) {
+    const geom=bars[index]?.geom;
+    const rect=geom?.rect.getBoundingClientRect();
+    return rect?.width && rect.height ? { index, rect, geom } : null;
+  }
+  function barAt(x,y) {
+    const node=el.ownerDocument.elementFromPoint(x,y)?.closest('[data-measure]');
+    if(node && el.contains(node)) {
+      const hit=box(Number(node.dataset.measure));
+      if(hit)return hit;
+    }
+    let best=null,distance=Infinity;
+    for(const n of mounted.keys()) {
+      const {sheet,first,count}=pages[n];
+      if(single&&!sheet.classList.contains('sheet-visible'))continue;
+      const outer=sheet.getBoundingClientRect();
+      if(outer.top-y>distance || y-outer.bottom>distance)continue;
+      for(let i=first;i<first+count;i++) {
+        const hit=box(i);
+        if(!hit)continue;
+        const r=hit.rect;
+        const d=Math.max(r.left-x,x-r.right,0)+2*Math.max(r.top-y,y-r.bottom,0);
+        if(d===0)return hit;
+        if(d<distance) {best=hit;distance=d;}
+      }
+    }
+    return best;
+  }
+  return { append, show, pageAt, visit, mark, select, box, barAt, bars, pages, noteMap };
 }

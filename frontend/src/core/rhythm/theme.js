@@ -3,6 +3,7 @@ import { RHYTHM_STAGE_COLORS, RHYTHM_INK } from '../palette.js';
 import { concert, DEFAULT_THEME_SOURCE, FIRST_CONCERT, isRecitalSkin } from './concert.js';
 export { DEFAULT_THEME_SOURCE, isRecitalSkin };
 import { clamp, digest } from './score.js';
+import { poseFields } from './theme-transform.js';
 
 export const THEME_NAMES=RECITALS.map(x=>x.name);
 export const SHAPES=['signature','capsule','star','diamond','petal','pulse','disk','pearl','bud','hex'];
@@ -66,7 +67,7 @@ export function cleanTheme(raw) {
     layers:raw.layers.map(v=>{
       if(!LAYERS.includes(v?.key)||!Array.isArray(v.frames)||v.frames.length>24)throw Error('invalid');
       return {key:v.key,visible:v.visible!==false,locked:!!v.locked,opacity:value(v.opacity,.12,1,1),
-        scale:value(v.scale,.55,1.45,1),frames:v.frames.map(keyframe).sort((a,b)=>a.at-b.at)};
+        scale:value(v.scale,.55,1.45,1),...poseFields(v),frames:v.frames.map(keyframe).sort((a,b)=>a.at-b.at)};
     })};
 }
 function blend(from,to,k){
@@ -113,7 +114,8 @@ export async function themePackage(raw){
   const theme=cleanTheme(raw);
   const hash=await digest(JSON.stringify(theme));
   const hasOptions=['guides','centerGuide','chordLinks','comboFx'].some(key=>Object.hasOwn(theme,key));
-  return {format:'fu-theme',schema:1,minimum:hasOptions?'7.8.1':'7.7.2',theme,hash};
+  const positioned=theme.layers.some(layer=>layer.angle||layer.dx||layer.dy);
+  return {format:'fu-theme',schema:1,minimum:positioned?'7.8.3':hasOptions?'7.8.1':'7.7.2',theme,hash};
 }
 export async function importTheme(value){
   if(value?.format!=='fu-theme'||value.schema!==1||!value.theme)throw Error('invalid');

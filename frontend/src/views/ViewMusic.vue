@@ -104,7 +104,7 @@ watch(() => route.query.tab, (v) => {
       <AudioLibrary v-else @section="openSection"/>
     </template>
     <Transition name="group-tab" mode="out-in">
-      <KeepAlive :max="3"><component v-if="!audio.audioMode" :is="cur" /></KeepAlive>
+      <KeepAlive :max="3"><component v-if="!audio.audioMode" :is="cur" :key="tab" /></KeepAlive>
     </Transition>
   </div>
 </template>
