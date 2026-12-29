@@ -5,6 +5,9 @@ import { useAppStore } from '../../stores/app';
 import { t } from '../../core/i18n.js';
 import { fmtTime } from '../../core/util.js';
 import { vAudioCover } from '../../core/media-library/metadata.js';
+import { isClip, recordingForTool } from '../../core/media-library/workflow.js';
+import { sendConversion } from '../../core/format-handoff.js';
+import { queueProjectImport } from '../../core/project_import_queue.js';
 import Icon from '../Icon.vue';
 import SongWindow from '../SongWindow.vue';
 import AudioInspector from './AudioInspector.vue';
@@ -80,6 +83,37 @@ function append(e){
 async function reveal(row){
   const res=await window.fuBridge?.localAudio?.detail(row.id,'location');
   if(res?.error)audio.notify(res);
+}
+const opening=ref(false);
+const tools=computed(()=>[
+  ['transcribe','transcribe',t('转录为 MIDI')],['separate','splitAudio',t('人声伴奏分离')],
+  ['cover','mic',t('翻唱')],['format','convert',t('格式转换')],['project','layers',t('加入工程')],
+]);
+async function openTool(row,tool){
+  if(!canEdit.value || opening.value || isClip(row))return;
+  opening.value=true;
+  try{
+    if(tool==='format'){
+      const {useFormatStore}=await import('../../stores/format.js');
+      const format=useFormatStore();
+      if(format.busy)return app.toast(t('当前任务进行中，请稍后重试'),'warn');
+      if(app.view!=='music')return;
+      app.setView('format');
+      await format.add(null,row);
+      return;
+    }
+    const source=await recordingForTool(window.fuBridge?.formats,row);
+    if(app.view!=='music' || audio.byId.get(row.id)?.fp!==source.audioVersion)return;
+    if(tool==='project'){
+      queueProjectImport({kind:'audio',path:source.path,fileName:source.name,durationMs:Math.round(source.duration*1000)});
+      app.setView('singer');
+    }else{
+      const target=tool==='cover'?'cover':'transcribe';
+      sendConversion('library-'+target,{...source,tool});
+      app.setView(target);
+    }
+  }catch(e){audio.notify(e);}
+  finally{opening.value=false;}
 }
 function runMenu(fn){const m=menu.value;menu.value=null;return fn(m.row,m.index);}
 const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'music');
@@ -193,6 +227,15 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <button @click="runMenu(inspect)"><Icon name="info" :size="15"/>{{ t('曲目详情') }}</button>
           <button @click="runMenu(link)"><Icon name="merge" :size="15"/>{{ t('MIDI 联动') }}</button>
           <template v-if="!menu.row.legacy">
+            <div class="al-tools">
+              <small v-if="isClip(menu.row)">{{t('CUE 分轨请先导出为独立音频')}}</small>
+              <template v-else>
+                <button v-for="[tool,icon,label] of tools" :key="tool" :data-audio-tool="tool"
+                  :disabled="!canEdit||opening" @click="runMenu(row=>openTool(row,tool))">
+                  <Icon :name="icon" :size="15"/>{{label}}
+                </button>
+              </template>
+            </div>
             <button @click="runMenu(reveal)"><Icon name="folder" :size="15"/>{{t('打开文件位置')}}</button>
             <button @click="runMenu(r=>audio.locate(r.id))"><Icon name="refresh" :size="15"/>{{t('重新定位')}}</button>
           </template>
@@ -265,6 +308,9 @@ select{padding:var(--sp-1) var(--sp-2);font-size:var(--fs-sm);border-radius:var(
 .al-menu{position:fixed;z-index:3000;max-height:calc(100vh - 16px);width:min(228px,calc(100vw - 16px));display:flex;flex-direction:column;gap:2px;overflow:auto;background:var(--surface);color:var(--ink);padding:var(--sp-2);box-shadow:0 12px 42px color-mix(in srgb,var(--ink) 16%, transparent);border:1px solid var(--hairline);border-radius:var(--r-sm)}
 .al-menu button,.al-menu label,.al-menu select,.al-menu b{font-size:var(--fs-sm);padding:var(--sp-2);gap:var(--sp-2);flex:none;color:var(--ink);outline-offset:-2px}
 .al-menu b{border-bottom:1px solid var(--hairline)}
+.al-tools{display:grid;flex:none;border-block:1px solid var(--hairline);padding-block:var(--sp-1)}
+.al-tools small{color:var(--steel);padding:var(--sp-2)}
+.al-tools button:disabled{opacity:.55;cursor:wait}
 @container (max-width: 920px){.detail{position:absolute;right:0;top:0;z-index:10;max-width:100%;box-shadow:-8px 0 32px var(--hairline)}}
 @container (max-width: 795px){.times,.codec{display:none}.row{grid-template-columns:32px minmax(120px,2fr) minmax(60px,1fr) 52px 94px}.switch :deep(svg){display:none}}
 @container (max-width: 540px){.row .album{display:none}.row{grid-template-columns:30px minmax(68px,1fr) 48px 90px;gap:var(--sp-1)}.song-name b{font-size:var(--fs-sm)}.caption{gap:var(--sp-1)}.s-head,.s-tools{margin-bottom:var(--sp-1)}.acts .btn{padding-inline:var(--sp-2)}}

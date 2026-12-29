@@ -5,6 +5,7 @@ import { usePlaylistStore } from './playlist';
 import { useTabsStore } from './tabs';
 import { t } from '../core/i18n.js';
 import {saveAssociation,candidatesFor} from '../core/media-library/pairing.js';
+import {currentResult,transcriptionCandidates,transcriptionRecord} from '../core/media-library/workflow.js';
 import { AUDIO_DEFAULT, AUDIO_STATE, SPLIT_SNAPSHOT, audioRecord, snapshotOf, installSplit } from '../core/media-library/split.js';
 
 const api=()=>window.fuBridge?.localAudio;
@@ -41,13 +42,14 @@ export function groupKeys(row,view) {
 export const useListening=defineStore('listening',{
   state:()=>({
     prefs:pref(), ready:false,locked:false,loading:false,issue:'',progress:null,importErrors:[],
-    playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], links:[], origins:{}, midiMode:'order',
+    playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], links:[], origins:{}, transcriptions:[], midiMode:'order',
     missing:{}, decoding:false, target:'', decoded:false, detailId:'', menuId:'', alignmentId:'', lastReport:null,
   }),
   getters:{
     suggestions(){
       const linked=new Set(this.links.map(l=>l.audioId+'|'+l.midiId));
-      return candidatesFor(this.library,useAppStore().midiSongs,this.origins)
+      const songs=useAppStore().midiSongs;
+      return transcriptionCandidates(this.transcriptions,this.byId,songs,candidatesFor(this.library,songs,this.origins))
         .filter(r=>!linked.has(r.audioId+'|'+r.midiId));
     },
     audioMode:s=>s.prefs.mode==='audio',
@@ -105,9 +107,9 @@ export const useListening=defineStore('listening',{
     },
     persist(){
       if(this.locked || !this.ready)return;
-      const {playlists,favorites,stats,privateLists,queueIds,links,origins}=this;
+      const {playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions}=this;
       try{
-        const raw=JSON.stringify({version:1,playlists,favorites,stats,privateLists,queueIds,links,origins,activePlaylistId:this.prefs.list});
+        const raw=JSON.stringify({version:1,playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions,activePlaylistId:this.prefs.list});
         localStorage.setItem(AUDIO_STATE,raw);
         void window.fuBridge?.dbKvSet?.(AUDIO_STATE,JSON.parse(raw)).catch(()=>{this.issue=t('音频曲库未能保存');});
         return true;
@@ -118,12 +120,25 @@ export const useListening=defineStore('listening',{
       const list=this.origins[id]||[];
       if(!list.includes(path))this.origins[id]=[path,...list].slice(0,12);
     },
+    rememberTranscription(source,midi,task) {
+      const previous=this.transcriptions;
+      const record=transcriptionRecord(previous,source,midi,task);
+      if(previous.includes(record))return record;
+      this.transcriptions=[record,...previous];
+      if(this.persist())return record;
+      this.transcriptions=previous;
+      return null;
+    },
     confirmLinks(pairs) {
       const previous=this.links;
       try {
         const midis=new Map(useAppStore().midiSongs.map(m=>[m.id,m]));
         let next=previous;
-        for(const p of pairs)next=saveAssociation(next,this.byId.get(p.audioId),midis.get(p.midiId),p);
+        for(const p of pairs) {
+          const audio=this.byId.get(p.audioId),midi=midis.get(p.midiId);
+          const source=this.transcriptions.find(r=>currentResult(r,audio,midi));
+          next=saveAssociation(next,audio,midi,source?{...p,source:'transcription',taskId:source.taskId}:p);
+        }
         this.links=next;
         if(this.persist())return true;
         this.links=previous;
@@ -167,6 +182,7 @@ export const useListening=defineStore('listening',{
           pl.favorites=pl.favorites.filter(k=>!oldIds.has(k));
         }
         for(const k of ['playlists','favorites','privateLists','stats','queueIds','links','origins'])if(audio[k])this[k]=audio[k];
+        if(Array.isArray(audio.transcriptions))this.transcriptions=audio.transcriptions;
         if(!localStorage.getItem(prefKey) && audio.activePlaylistId!==AUDIO_DEFAULT)this.prefs.list=audio.activePlaylistId;
       }catch(e){
         this.locked=true;this.issue=t('音频曲库暂时只读');

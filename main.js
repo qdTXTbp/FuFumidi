@@ -400,6 +400,7 @@ if (!gotLock) {
     require('./main/mcp').registerMcpIpc({ ipcMain, app, win: mainWin, rootDir: __dirname });
     if (hiddenTest) mainWin.webContents.setAudioMuted(true);
     formatService = require('./main/format').registerFormatIpc({
+      getAudioLibrary: () => audioLibrary,
       ipcMain, win: mainWin, BrowserWindow, shell, taskCenter, dialog, engineDir,
       resolvePython: () => bundledPython() || resolvePython()
     });

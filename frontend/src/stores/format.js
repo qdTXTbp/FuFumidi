@@ -1,5 +1,6 @@
 import {ref,computed} from 'vue';
 import {defineStore} from 'pinia';
+import {acquireRecording} from '../core/media-library/workflow.js';
 import {availableTargets,defaultFormats,initialParams,paramsFor,groupOptions,validateQueue} from '../core/format-model.js';
 
 // Jobs live beyond the view cache. Only a running job subscribes to IPC events.
@@ -59,12 +60,13 @@ export const useFormatStore=defineStore('format-jobs',()=>{
     probing.value=true;
     try {await probe(row);} finally {probing.value=false;}
   }
-  async function add(files=null) {
+  async function add(files=null,recording=null) {
     if(busy.value)return;
     if(!bridge()) {notice.value='missingRuntime';return;}
     notice.value='';probing.value=true;
     try {
-      const input=await (files?bridge().drop(Array.from(files)):bridge().choose());
+      const input=recording?await acquireRecording(bridge(),recording):
+        await (files?bridge().drop(Array.from(files)):bridge().choose());
       if(!input.ok||input.canceled) {notice.value=input.error||'';return;}
       if(input.ignored?.length)notice.value=input.ignored[0].error;
       if(input.files.length+rows.value.length>4096) {
@@ -88,7 +90,9 @@ export const useFormatStore=defineStore('format-jobs',()=>{
         await probe(row);
         if(i>start+12 && i%8===0)await new Promise(resolve=>setTimeout(resolve,0));
       }
-    } catch(e) {notice.value='failed';} finally {probing.value=false;}
+    } catch(e) {
+      notice.value=({AUDIO_CHANGED:'changed',AUDIO_RELOCATE:'missing'})[e.message]||'failed';
+    } finally {probing.value=false;}
   }
   async function destination() {
     const choose=await bridge()?.folder();

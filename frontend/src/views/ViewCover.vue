@@ -23,6 +23,7 @@ import CoverSegments from '../components/CoverSegments.vue';
 import { t } from '../core/i18n.js';
 import { engineHint, executionLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
+import { takeConversion } from '../core/format-handoff.js';
 import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS,
   relinkCoverSource, vocalStyle, protectsConsonants } from '../core/cover_profile.js';
 import { useAppStore } from '../stores/app';
@@ -373,6 +374,12 @@ function coverName(path) {
 
 let deactivated = false;
 async function applyPrefill() {
+  const recording=!deactivated&&takeConversion('library-cover');
+  if(recording){
+    if(running.value || draftBusy.value || importBusy.value)
+      return toast(t('当前任务进行中，请稍后重试'),'warn');
+    return pickAudio('',false,recording);
+  }
   if (running.value || draftBusy.value || importBusy.value || deactivated) return;
   let pre;
   try {
@@ -574,12 +581,12 @@ async function linkMissingResult(field) {
   finally { draftBusy.value = false; }
 }
 
-async function pickAudio(field = '', dry = false) {
+async function pickAudio(field = '', dry = false, recording = null) {
   if (!bridge?.coverPickAudio) return toast(t('请使用桌面版 FuFumidi'), 'warn');
   if (draftBusy.value || running.value) return;
   draftBusy.value = true;
   try {
-    const r = await bridge.coverPickAudio();
+    const r = recording ? {ok:true,path:recording.path} : await bridge.coverPickAudio();
     if (!r?.ok || !r.path) return;
     if (field) {
       const linked = relinkCoverSource({audio:audio.value,preVocals:preVocals.value,preInst:preInst.value},
@@ -593,6 +600,7 @@ async function pickAudio(field = '', dry = false) {
     if (!name.value || name.value === coverName(audio.value)) name.value = coverName(r.path);
     draftPath.value = '';
     replaceSources({audio:r.path,preVocals:'',preInst:''},[],0,[]);
+    if(recording)step.value=0;
     if (dry) {
       selectedSepId.value = '';
       step.value = 1;

@@ -196,6 +196,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   pickMusicXML: () => ipcRenderer.invoke('dialog:pickMusicXML'),
   formats: {
     choose: () => ipcRenderer.invoke('format:choose'),
+    library: audioId => ipcRenderer.invoke('format:library',audioId),
     drop: files => ipcRenderer.invoke('format:drop',Array.from(files || []).map(filePathFor).filter(Boolean)),
     release: ids => ipcRenderer.invoke('format:release',ids),
     inspect: (id,page) => ipcRenderer.invoke('format:inspect',{id,page}),

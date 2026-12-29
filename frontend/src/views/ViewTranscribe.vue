@@ -7,6 +7,9 @@ import { useCreationStore } from '../stores/creation.js';
 import { cacheFeedback, readSource } from '../core/creation/repository.js';
 import { ensureAudio } from '../audio.js';
 import { takeConversion } from '../core/format-handoff.js';
+import { importedMidi, recordingForTool } from '../core/media-library/workflow.js';
+import { useListening } from '../stores/listening.js';
+import TranscriptionSource from '../components/audio/TranscriptionSource.vue';
 import { engineHint, executionLabel, executionRequestedLabel, missingPythonModule } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
 import { themeColor } from '../core/palette.js';
@@ -27,6 +30,7 @@ import { fidelityDefaults, normalizeFidelity, fidelityOptions, canReviewDrums } 
 import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
 
 const app = useAppStore();
+const library = useListening();
 const playlist = usePlaylistStore();
 const creation = useCreationStore();
 const toast = (m, t) => app.toast(m, t);
@@ -55,6 +59,7 @@ const isDesktop = !!(bridge && bridge.convert);
 
 /* ---------------- 状态 ---------------- */
 const mode = ref('universal');           // universal | piano | separate
+let recognitionMode = 'universal';
 const umodel = ref('basic');             // 通用子模型：basic | muscriptor
 const msSize = ref('medium');            // MuScriptor 规格：small | medium | large
 // 官方 instruments= 硬约束（对照官方 API / 第三方 --instrument）。
@@ -405,6 +410,7 @@ function _clearFlip() {
 }
 
 watch(mode, (nv, ov) => {
+  if(nv!=='separate')recognitionMode=nv;
   stopSourceAudio();
   swapDir.value = MODE_ORDER.indexOf(nv) >= MODE_ORDER.indexOf(ov) ? 'fwd' : 'back';
   const el = pageEl.value;
@@ -477,12 +483,15 @@ function resetSeparateResult() {
   sepProgress.value = 0; sepLogs.value = []; sepOutputs.value = [];
   sepOutDir.value = ''; sepStage.value = ''; sepMissingModule.value = '';
 }
-function selectSeparateFile(p) {
+let separationSource=null;
+function selectSeparateFile(p,recording=null) {
   if (sepBusy.value || !p) return;
   stopSourceAudio();
   resetSeparateResult();
-  sepFile.value = p; sepDur.value = 0; stemCue.value = 0;
-  decodeSepDur(p);
+  separationSource=recording;
+  sepFile.value = p; sepDur.value = recording?.duration||0; stemCue.value = 0;
+  if(recording)sepProbeId++;
+  else decodeSepDur(p);
   nextTick(() => previewWave(p));
 }
 let sepProbeId = 0;
@@ -547,6 +556,8 @@ async function runSeparate() {
     chunk_size: msChunk.value, num_overlap: msOverlap.value, batch_size: msBatch.value,
     normalize: msNormalize.value, tta: msTta.value, format: msFormat.value, stems };
   try {
+    if(separationSource)cfg.audio=await recordingPath(separationSource);
+    if(sepCanceled.value)return;
     const res = await bridge.separateAudio(cfg);
     if (res && res.ok) {
       sepOutputs.value = res.outputs || []; sepOutDir.value = res.out_dir || ''; sepProgress.value = 100; sepStage.value = [t('分离完成'), executionLabel(res.execution)].filter(Boolean).join(' · ');
@@ -878,12 +889,23 @@ const sumTime = computed(() => {
 const pendingCount = computed(() => queue.filter(i => i.status === 'pending' || i.status === 'error' || i.status === 'canceled').length);
 
 /* ---------------- 队列 ---------------- */
-function addPaths(paths) {
+function addPaths(paths,recording=null) {
   const q = currentQueue();
   for (const p of (paths || [])) {
     if (!p) continue;
-    if (queue.some(i => i.path === p)) continue;
-    const it = { id: nextId++, path: p, name: String(p).replace(/^.*[\\/]/, ''), status: 'pending', progress: 0, realPct: 0, duration: 0, out: '', note_count: 0, error: '' };
+    const existing=queue.find(i=>i.path===p && (!recording || i.status!=='done'));
+    if(existing && !recording)continue;
+    const it = { id: existing?.id??nextId++, path: p, name: String(p).replace(/^.*[\\/]/, ''), status: 'pending', progress: 0, realPct: 0, duration: 0, out: '', note_count: 0, error: '' };
+    if(recording){
+      it.recording={audioId:recording.audioId,audioVersion:recording.audioVersion};
+      it.duration=recording.duration;
+      it.channels=recording.channels;
+      it.sampleRate=recording.sampleRate;
+      if(existing){
+        Object.assign(existing,it);
+        continue;
+      }
+    }
     queue.push(it);
     decodeDuration(it);
     // 运行中往当前视图队列加条目：同时写进队列对象，正在跑的 worker 才能捡到
@@ -981,6 +1003,7 @@ function persistQueues() {
         issue: it.status === 'error' ? it.issue : undefined,
         execution: it.status === 'done' ? it.execution : undefined,
         review: it.review, channels:it.channels, sampleRate:it.sampleRate,
+        recording:it.recording, receipt:it.receipt,
         out: it.out || '', note_count: it.note_count || 0, error: it.error || '',
         progress: it.status === 'done' ? 100 : 0, realPct: 0,
       })),
@@ -1341,6 +1364,7 @@ async function previewWave(pathOrName) {
     } catch { /* metadata is optional */ }
     return;
   }
+  if((separationSource&&sepFile.value===pathOrName)||queue.some(i=>i.path===pathOrName&&i.recording))return;
   let ab = null;
   try {
     if (isDesktop && bridge.readBinary) ab = await bridge.readBinary(pathOrName);
@@ -1865,7 +1889,7 @@ async function decodeDuration(it) {
       }
     }
   } catch (e) {}
-  if (!bridge.readBinary) return;
+  if (it.recording || !bridge.readBinary) return;
   try {
     const buf = await bridge.readBinary(it.path, 48 * 1024 * 1024);
     if (!buf || buf.byteLength > 48 * 1024 * 1024) return;
@@ -1876,6 +1900,36 @@ async function decodeDuration(it) {
     });
     if (actx.close) actx.close();
   } catch (e) {}
+}
+async function recordingPath(source) {
+  const row=library.byId.get(source.audioId);
+  if(row && source.audioVersion===row.fp){
+    try{return (await recordingForTool(bridge.formats,row)).path;}
+    catch{ /* report the recoverable library action below */ }
+  }
+  throw Error(t('请到音频曲库重新定位原文件'));
+}
+async function importResult(it,bytes,target){
+  const file={name:String(it.out).replace(/^.*[\\/]/,''),bytes};
+  if(!it.recording)return importFiles([file],target);
+  const ids=await app.importFiles([file],target,{background:true,keepPlaying:true});
+  const midi=importedMidi(app.midiSongs,ids,file);
+  if(!midi)throw Error(t('转录结果尚未入库，请先载入校对'));
+  it.receipt=library.rememberTranscription(it.recording,midi,{
+    id:crypto.randomUUID(),created:it.startedAt||Date.now(),engine:it.review?.engine,model:it.review?.model,
+  });
+  if(!it.receipt)throw Error(t('音频曲库未能保存'));
+}
+async function retryImport(it){
+  if(it.retrying || !/\.midi?$/i.test(it.out))return;
+  it.retrying=true;
+  try{
+    const bytes=await bridge.readBinary(it.out);
+    if(!bytes?.byteLength)throw Error(t('转录结果文件不存在或为空'));
+    await importResult(it,bytes,effectiveTarget(currentQueue()));
+    persistQueues();
+  }catch(e){toast(e.message,'warn');}
+  finally{it.retrying=false;}
 }
 async function runBatch() {
   if (running.value) return;
@@ -1962,6 +2016,8 @@ async function runBatch() {
     logLine('→ ' + it.name);
     try {
       const cfg = Object.assign({}, cfgBase);
+      if(it.recording)it.path=await recordingPath(it.recording);
+      if(cancelAll.value){it.status='canceled';totals.canceled++;return;}
       cfg.audio = it.path; cfg.id = jid; cfg.out = null;
       cfg.mode = (runQ && runQ.mode) || mode.value;
       cfg.perf = (runQ && runQ.perf) || perf.value;
@@ -1969,23 +2025,31 @@ async function runBatch() {
       const res = await bridge.convert(cfg);
       if (cancelAll.value || res?.canceled) { it.status = 'canceled'; totals.canceled++; }
       else if (res && res.ok && res.out) {
-        lastCompleted = it;
-        it.status = 'done'; it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
+        it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
         try { if (!it._etaMeasured) trRecordEta(_etaKey, it.duration || duration.value, (Date.now() - it.startedAt) / 1000, _etaParams); } catch (e) {}
-        totals.done += 1;
         it.review = {engine:cfg.mode,model:cfg.model||'',elapsed:Date.now()-it.startedAt,
           settings:Object.fromEntries(Object.entries(cfg).filter(([k,v])=>!['id','audio','out'].includes(k)&&
             !k.startsWith('_')&&['boolean','number','string'].includes(typeof v))),
           measured:res.note_evidence?.values?.length||0};
         try {
           const bytes = await bridge.readBinary(res.out);
-          if (bytes) {
-            try{
-              it.review.quality=inspectOutput(bytes);
-              if(res.note_evidence)await cacheFeedback(bytes,res.note_evidence);
-            }catch(err){logLine(it.name+' · '+String(err?.message||err),true);}
-            await importFiles([{ name: String(res.out).replace(/^.*[\\/]/, ''), bytes }], target); }
-        } catch (e) {}
+          if (!bytes?.byteLength)throw Error(t('转录结果文件不存在或为空'));
+          try{
+            it.review.quality=inspectOutput(bytes);
+            it.note_count=it.review.quality.notes;
+            if(res.note_evidence)await cacheFeedback(bytes,res.note_evidence);
+          }catch(err){logLine(it.name+' · '+String(err?.message||err),true);}
+          if(it.recording && it.review.quality?.notes===0){
+            it.status='error';it.error=t('未识别出音符，请更换模型或调整阈值');
+            totals.err++;logLine(it.name+' · '+it.error,true);
+            return;
+          }
+          await importResult(it,bytes,target);
+        } catch (e) {
+          logLine(it.name+' · '+String(e.message||e),true);
+          if(it.recording)toast(t('MIDI 已生成，来源未保存，可重试入库'),'warn');
+        }
+        it.status='done';lastCompleted=it;totals.done++;
       } else {
         it.issue = res?.issue || '';
         it.status = 'error'; it.error = (res && res.error) || (res ? 'code ' + res.code : '');
@@ -1995,11 +2059,12 @@ async function runBatch() {
     } catch (e) {
       if (cancelAll.value) { it.status = 'canceled'; totals.canceled++; }
       else { it.status = 'error'; it.error = (e && e.message) || String(e); totals.err += 1; logLine(it.name + t('：') + it.error, true); }
+    } finally {
+      runningJobIds.delete(jid);
+      const rest = [...runningJobIds];
+      currentJobId.value = rest.length ? rest[rest.length - 1] : null;
+      persistQueues();
     }
-    runningJobIds.delete(jid);
-    const rest = [...runningJobIds];
-    currentJobId.value = rest.length ? rest[rest.length - 1] : null;
-    persistQueues();
   };
   const runQueue = async (q, qi) => {
     runQ = q; runningQueueId.value = q.id; totals.queueIndex = qi + 1;
@@ -2143,6 +2208,7 @@ async function previewItem(it){
     if(epoch!==previewEpoch)return;
     const from=cue.value;
     const clipped=!!bridge?.previewAudioClip;
+    if(!clipped && (it.recording || (separationSource&&it.path===sepFile.value)))throw Error(t('无法读取原音频'));
     const bytes=clipped ? await bridge.previewAudioClip(it.path,from) : await readSource(it.path,'audio');
     if(epoch!==previewEpoch)return;
     if(!bytes)throw Error(t('无法读取原音频'));
@@ -2161,8 +2227,10 @@ watch(()=>creation.opened,value=>{if(value)stopSourceAudio();});
 /** 试听转录 MIDI：结果已自动入库，按输出路径找到对应曲目直接播放。 */
 function playMidiResult() {
   if (!lastOut.value) return;
-  const hit = (app.songs || []).find((x) => x && x.meta && x.meta.path === lastOut.value);
+  const result=queues.flatMap(q=>q.items||[]).find(i=>i.out===lastOut.value)?.receipt;
+  const hit = app.midiSongs.find(x=>result?x.id===result.midiId&&x.meta?.fp===result.midiVersion:x.meta?.path===lastOut.value);
   if (!hit) { toast(t('转录结果尚未入库，请先载入校对'), 'warn'); return; }
+  stopSourceAudio();
   app.playSongById(hit.id);
 }
 async function openTranscribedForEdit() {
@@ -2304,6 +2372,17 @@ onActivated(() => {
   firstActivation = false;
   const job = takeConversion('transcribe');
   if (job) addPaths(job.map(file => file.path));
+  const recording=takeConversion('library-transcribe');
+  if(!recording)return;
+  if(running.value||busy.value||sepBusy.value)return toast(t('当前任务进行中，请稍后重试'),'warn');
+  if(recording.tool==='separate'){
+    onModeChange('separate');
+    selectSeparateFile(recording.path,recording);
+  }else{
+    if(mode.value==='separate')onModeChange(recognitionMode);
+    addPaths([recording.path],recording);
+    setPrimary(recording.path,true);
+  }
 });
 let offLog = null, offRefine = null, offModelProg = null, offSeparate = null, offSepProg = null;
 onMounted(() => {
@@ -2547,6 +2626,8 @@ onBeforeUnmount(() => {
           <span class="tb-badge" :class="it.status">{{ statusTxt(it.status) }}{{ it.status === 'done' && it.note_count ? ' · ' + it.note_count : '' }}</span>
           <button v-if="it.status === 'error'" class="btn sm ghost" @click="retryItem(it)">{{ t('重试') }}</button>
           <template v-else-if="it.status === 'done' && it.out">
+            <TranscriptionSource v-if="it.receipt" :result="it.receipt"/>
+            <button v-else-if="it.recording" class="btn sm" :disabled="it.retrying||running" @click="retryImport(it)">{{t('重试入库')}}</button>
             <button class="btn sm" data-review-result :disabled="creation.busy" @click="reviewResult(it)"><Icon name="roll" :size="13"/>{{t('音符复核')}}</button>
             <StudioMidiButton :path="it.out" />
             <button class="btn sm ghost" @click="addResultToProject(it)">{{ t('作为新轨送到调教') }}</button>

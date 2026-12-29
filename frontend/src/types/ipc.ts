@@ -21,6 +21,7 @@ export interface FormatRequest {
 }
 export interface FormatBridge {
   choose():Promise<FormatResult>
+  library(audioId:string):Promise<FormatResult & {sourceVersion?:string}>
   drop(files: File[]):Promise<FormatResult>
   release(ids:string[]):Promise<FormatResult>
   inspect(id:string,page?:number):Promise<FormatResult>
@@ -1580,7 +1581,8 @@ export interface FuBridge {
      ★ 契约漂移实例：桥与主进程 2026 年就实现了它，类型表里一直没写，
        于是 app.ts 里两处调用报 TS2339 —— 类型漏一个成员 = 调用方永远"看不见"这个能力。 */
   pickCover(): Promise<{ ok?: boolean; canceled?: boolean; dataUrl?: string; error?: string }>;
-  pickFile(opts: any): Promise<string | null>;
+  pickFile(opts: {multi:true; filters?:Array<{name:string; extensions:string[]}>}):Promise<string[] | null>;
+  pickFile(opts: {multi?:false; filters?:Array<{name:string; extensions:string[]}>}):Promise<string | null>;
   /** 选目录；defaultPath 可指定对话框初始位置（省略则从系统默认位置开始） */
   pickDirectory(opts?: { defaultPath?: string }): Promise<string | null>;
   readSoundFont(p: string): Promise<Uint8Array | null>;
@@ -1601,7 +1603,7 @@ export interface FuBridge {
      begin → 多次 write（data 为编码后的字节片段）→ end（封装 MP4，弹保存对话框）。
      container: 'h264'（WebCodecs 硬件编码，Annex B）| 'webm'（MediaRecorder 回退路径）。
      targetPath 仅供自动化冒烟跳过对话框，界面不传。 */
-  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg'; estimatedBytes?: number }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string; code?: string }>;
+  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg'; estimatedBytes?: number; width?: number; height?: number }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string; code?: string }>;
   videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; canceled?: boolean; code?: string; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
   videoExportEnd(opts: { id: string; saveCopy?: boolean; name?: string; targetPath?: string } & (
