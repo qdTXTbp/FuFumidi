@@ -23,10 +23,10 @@ export function projection(mode, pages, width, height, pixelRatio) {
     if (mode === 'page') return slots;
     const prev = pages[pos.page - 2], next = pages[pos.page];
     if (prev && (across ? x > 0 : y > 0)) {
-      slots.push({ page:prev, x:across ? x - prev.width * s : x, y:across ? cy - prev.height * s / 2 : y - prev.height * s });
+      slots.push({ page:prev, x:across ? x - prev.width * s : cx - prev.width * s / 2, y:across ? cy - prev.height * s / 2 : y - prev.height * s });
     }
     if (next && (across ? x + page.width * s < width : y + page.height * s < height)) {
-      slots.push({ page:next, x:across ? x + page.width * s : x, y:across ? cy - next.height * s / 2 : y + page.height * s });
+      slots.push({ page:next, x:across ? x + page.width * s : cx - next.width * s / 2, y:across ? cy - next.height * s / 2 : y + page.height * s });
     }
     return slots;
   }

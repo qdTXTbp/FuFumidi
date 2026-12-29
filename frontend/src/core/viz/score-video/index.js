@@ -80,7 +80,9 @@ export async function prepareScoreVideo({
       onProgress?.({ phase:'index', done:n, total });
     }
     check();
-    time = scoreTimeline(pages, source, song, timing);
+    // An external MusicXML score owns its expanded tempo track. A MIDI in
+    // the library may still be selected while that external file is open.
+    time = scoreTimeline(pages, source, performance || song, timing);
     plan = projection(mode, pages, width, height, pixelRatio);
     cache = sheetCache(run, pages, plan, { signal, ink:colors.ink, budget, warn });
     await preload(0);

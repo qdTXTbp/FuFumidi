@@ -40,7 +40,12 @@ export async function openEngraver(signal) {
     let session;
     try {
       session = remoteEngraver(signal);
-      await session.run('open', { url:new URL('./vendor/verovio-toolkit-wasm.js', document.baseURI).href });
+      // Cover importScripts / worker bootstrap as well as the WASM startup
+      // timer in the worker. A slow score load itself has no arbitrary timeout.
+      const deadline = setTimeout(session.abort, 20000);
+      try {
+        await session.run('open', { url:new URL('./vendor/verovio-toolkit-wasm.js', document.baseURI).href });
+      } finally { clearTimeout(deadline); }
       return session.run;
     } catch {
       session?.abort();

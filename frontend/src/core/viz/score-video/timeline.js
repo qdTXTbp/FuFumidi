@@ -66,19 +66,29 @@ export function scoreTimeline(pages, source, song, time) {
   const bars = pages.flatMap(p => p.bars);
   bars.forEach((b,i) => { b.number = i + 1; });
   const visits = source.noteMap ? midiVisits(bars, source, song) : xmlVisits(bars, time);
+  // Keep selection and note lifetimes in media seconds. Only the horizontal
+  // cursor interpolates in musical time: a tempo change may occur in the
+  // middle of a held note, with no printed head to anchor the change.
+  const musicalTime = typeof song?.secToTick === 'function' ? t => song.secToTick(t) : t => t;
+  if (!visits.length) throw new Error('SCORE_TIMING');
   for (let i = visits.length - 1; i >= 0; --i) {
     const visit = visits[i], next = visits[i + 1];
     const { bar, notes } = visit;
+    const span = { start:musicalTime(visit.start), end:musicalTime(visit.end) };
+    if (!Number.isFinite(span.start) || !Number.isFinite(span.end) || span.start >= span.end) {
+      throw new Error('SCORE_TIMING');
+    }
     const positions = new Map();
     for (const n of notes) {
       n.end ??= visit.end;
-      if (!n.rest || !positions.has(n.start)) positions.set(n.start, n.x);
+      const tick = musicalTime(n.start);
+      if (!n.rest || !positions.has(tick)) positions.set(tick, n.x);
     }
-    visit.xAt = measureAxis(visit, bar.left, bar.right, positions);
+    visit.xAt = measureAxis(span, bar.left, bar.right, positions);
     if (next && next.bar.number === bar.number + 1 &&
         (next.bar.page === bar.page + 1 || (next.bar.page === bar.page && next.bar.row === bar.row))) {
       const shift = next.bar.page === bar.page ? 0 : pages[bar.page - 1].width;
-      visit.panX = measureAxis(visit, bar.left, shift + next.xAt(next.start), positions);
+      visit.panX = measureAxis(span, bar.left, shift + next.xAt(span.end), positions);
     }
     visit.active = noteWindow(notes.filter(n => !n.rest));
     delete visit.notes;
@@ -112,9 +122,10 @@ export function scoreTimeline(pages, source, song, time) {
     const y = pan.center + (pan.target - pan.center) * u * u * (3 - 2 * u);
     const active = [];
     cursor.active(seconds, seconds, n => active.push(n));
+    const tick = musicalTime(seconds);
     return {
       page:bar.page, measure:bar.number, visit:lo + 1, start:cursor.start, end:cursor.end,
-      x:cursor.xAt(seconds), panX:(cursor.panX || cursor.xAt)(seconds), y, bar, active,
+      x:cursor.xAt(tick), panX:(cursor.panX || cursor.xAt)(tick), y, bar, active,
     };
   }
   return { at, duration, count:visits.length, measures:bars.length };

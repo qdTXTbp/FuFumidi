@@ -13,8 +13,11 @@ import { videoPcmWindow } from '../src/core/viz/video-pcm.js';
 import { videoClockFor } from '../src/core/viz/video-clock.js';
 import { prepareScoreVideo } from '../src/core/viz/score-video/index.js';
 import { scoreSource } from '../src/core/viz/score-video/layout.js';
+import { sheetCache } from '../src/core/viz/score-video/raster.js';
+import { openEngraver } from '../src/core/viz/score-video/engraver.js';
+import { projection } from '../src/core/viz/score-video/paint.js';
 
-const globals = ['window','document','Image','Worker'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+const globals = ['window','document','Image','Worker','FontFace'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
 const blankCanvas = () => ({ width:0, height:0, getContext:() => ({ drawImage() {} }) });
 class BlankImage {
   set src(url) { if (url) queueMicrotask(() => this.onload?.()); }
@@ -233,4 +236,258 @@ test('Shared PCM window preserves full tracks, valid partial tails and rejects i
     assert.throws(() => videoPcmWindow(buffer,a,b), /video-pcm-range/);
   }
   assert.throws(() => videoPcmWindow(null,0,1), /video-pcm-range/);
+});
+
+function tieExample() {
+  const note=(id,step,tie='')=>'<note id="'+id+'"><pitch><step>'+step+'</step><octave>4</octave></pitch>'+
+    '<duration>2</duration>'+(tie?'<tie type="'+tie+'"/>':'')+'<voice>1</voice><type>half</type>'+
+    (tie?'<notations><tied type="'+tie+'"/></notations>':'')+'</note>';
+  return '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list><part id="P1">'+
+    '<measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>'+
+    '<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type><sound tempo="120"/></direction>'+
+    note('a','C')+note('b','E','start')+'</measure><measure number="2">'+note('c','E','stop')+note('d','C')+'</measure></part></score-partwise>';
+}
+
+test('a tempo change inside one note moves the cursor in ticks and survives repeated seeks', async () => {
+  const song = buildSong({ format:1, ticksPerBeat:480, tracks:[{
+    name:'Hold', ch:0, notes:[{ midi:60, start:0, end:1920, velocity:80 }],
+    events:[{ type:'tempo', tick:0, us:500000 }, { type:'tempo', tick:960, us:1500000 }],
+  }] });
+  const scene = await prepareScoreVideo({ song, mode:'horizontal' });
+  try {
+    const from = scene.at(0), to = scene.at(4);
+    assert.equal(song.baseSec(960), 1);
+    const xAt = tick => from.x + (to.x - from.x) * tick / 1920;
+    for (const tick of [480,960,1150,1919,960,384,1440,0,960]) {
+      const pos = scene.at(song.baseSec(tick));
+      assert.ok(Math.abs(pos.x - xAt(tick)) < 1e-6);
+      assert.equal(pos.active[0].midi, 60);
+    }
+    assert.equal(to.active.length, 0);
+  } finally { scene.dispose(); }
+});
+
+test('partial bar, 11/16 and 12/8 stay on written bar boundaries', async () => {
+  const ticks = [0,600,1920,4800];
+  const song = buildSong({ format:1, ticksPerBeat:480, tracks:[{
+    name:'Meter', ch:0, notes:ticks.map((start,i) => ({ midi:60+i, start, end:start+120, velocity:90 })),
+    events:[{ type:'sig', tick:600, num:11, den:16 }, { type:'sig', tick:1920, num:12, den:8 }],
+  }] });
+  const scene = await prepareScoreVideo({ song });
+  try {
+    assert.equal(scene.info.measures, 4);
+    for (const i of [3,1,0,2]) {
+      const pos = scene.at(song.baseSec(ticks[i]));
+      assert.equal(pos.measure, i+1);
+      assert.equal(pos.active[0].midi, 60+i);
+      if (i) assert.equal(scene.at(song.baseSec(ticks[i])-1e-6).measure, i);
+    }
+  } finally { scene.dispose(); }
+});
+
+test('tied MusicXML note changes written head, not audio attack, with an unrelated MIDI still selected', async () => {
+  const song = { secToTick() { throw new Error('used unrelated library clock'); } };
+  const scene = await prepareScoreVideo({ xml:tieExample(), song, mode:'page', width:1280, height:720 });
+  try {
+    const notes = scene.performance.tracks.flatMap(t => t.notes);
+    assert.equal(notes.length, 3);
+    const images = [];
+    const ctx = new Proxy({}, {
+      get:(_, name) => name === 'drawImage' ? (...args) => images.push(args) : () => {},
+    });
+    assert.ok(scene.draw(ctx, 2.1));
+    const [, x, , w, h] = images[0];
+    assert.ok(Math.abs(x+w/2-640) < 1e-6);
+    assert.ok(h > 320 && h < 720, 'short score must fill useful vertical area');
+    assert.ok(scene.performance.baseSec(notes[1].end) > 2.9);
+    for (const [sec,id,bar] of [[2.5,'c',2], [1,'b',1], [3,'d',2], [2,'c',2], [0,'a',1]]) {
+      assert.equal(scene.at(sec).measure, bar);
+      assert.equal(scene.at(sec).active[0].id, id);
+    }
+  } finally { scene.dispose(); }
+});
+
+test('vertical scroll keeps each adjacent sheet centred across a narrow final page', () => {
+  const pages = [1600,1000,1200].map((width,i) => ({
+    width, height:700, number:i+1, bars:[{ top:200, bottom:440 }],
+  }));
+  const view = projection('vertical',pages,1280,960,1);
+  const slots = view.sheets({ page:2, y:320 });
+  assert.equal(slots.length,3);
+  for (const {page,x} of slots) assert.ok(Math.abs(x + page.width * view.scale/2 - 640) < 1e-6);
+});
+
+test('sparse corrupt edits and excessive tied durations are bounded before MusicXML allocation', () => {
+  const song = scoreExample(0);
+  const tr = song.tracks[0];
+  const note = { ...tr.notes[0] };
+  tr.notes = [note, { ...note, midi:58, start:240, end:240 }];
+  assert.ok(scoreSource(song).noteMap.size > 0);
+  tr.notes = [{ ...note, end:480 * 6 * 100001 }];
+  assert.throws(() => scoreSource(song, null, 0), /SCORE_LIMIT/);
+  tr.notes = Array.from({ length:12 }, (_,i) => ({ ...note, midi:46+i, end:480 * 5 * 89000 }));
+  assert.throws(() => scoreSource(song, null, 0), /SCORE_LIMIT/);
+  tr.notes = [{ ...note, end:Infinity }];
+  assert.throws(() => scoreSource(song), /SCORE_TIMING/);
+  assert.throws(() => scoreSource(null, '<score-partwise>'+'<measure/>'.repeat(100001)+'</score-partwise>'), /SCORE_LIMIT/);
+  assert.throws(() => scoreSource(null, '<score-partwise><broken></score-partwise>'), /SCORE_XML/);
+});
+
+test('an unavailable font service can be cancelled mid-probe and retried with generic serif', async () => {
+  const old = { fonts:document.fonts, face:globalThis.FontFace };
+  let started;
+  const wait = new Promise(resolve => { started = resolve; });
+  document.fonts = { check:() => true };
+  globalThis.FontFace = class { load() { started(); return new Promise(() => {}); } };
+  const one = cacheFixture();
+  try {
+    const pending = one.cache.preload([1]);
+    await wait;
+    one.job.abort();
+    await assert.rejects(pending, { name:'AbortError' });
+    assert.equal(one.cache.bytes,0);
+    document.fonts = { check() { throw new Error('font access disabled'); } };
+    const two = cacheFixture();
+    try {
+      assert.ok(await two.cache.preload([1]));
+      assert.deepEqual(two.warnings, ['SCORE_FONT_FALLBACK']);
+    } finally { two.job.abort(); }
+  } finally {
+    one.job.abort();
+    globalThis.FontFace = old.face;
+    document.fonts = old.fonts;
+  }
+});
+
+const smallSvg = '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Times, serif">x</text></svg>';
+function cacheFixture(run = async () => smallSvg) {
+  const job = new AbortController(), warnings = [];
+  const pages = Array.from({ length:8 }, () => ({ width:12, height:12 }));
+  const cache = sheetCache(run, pages, { mode:'page', pixels:1 }, {
+    signal:job.signal, ink:'#102030', budget:12*12*4, warn:w => warnings.push(w),
+  });
+  return { job, cache, warnings };
+}
+
+test('missing local and failed bundled fonts keep readable metronome units without network loads', async () => {
+  const old = { fonts:document.fonts, image:globalThis.Image, face:globalThis.FontFace };
+  const families = [];
+  let decoded;
+  try {
+    document.fonts = { check:() => true };
+    globalThis.FontFace = class {
+      constructor(_label, source) { families.push(source); }
+      load() { return Promise.reject(new Error('font unavailable')); }
+    };
+    globalThis.Image = class {
+      set src(url) { if (url) resolveObjectURL(url).text().then(text => { decoded = text; this.onload(); }); }
+    };
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><style>@font-face{src:url(data:application/font-woff2;charset=utf-8;base64,AA==)}</style>' +
+      '<text font-family="Times, serif"><tspan font-family="Leipzig" font-size="720px">\ueca5\uecb7</tspan></text></svg>';
+    const { job, cache, warnings } = cacheFixture(async () => svg);
+    try {
+      assert.ok(await cache.preload([1]));
+      assert.ok(await cache.preload([2]));
+      assert.equal(families.length, 3);
+      assert.ok(families.every(src => src.startsWith('local(') || src.startsWith('url(data:')));
+      assert.match(decoded, /font-family="serif"/);
+      assert.match(decoded, />1\/4\.<\/tspan>/);
+      assert.doesNotMatch(decoded, /\ueca5/);
+      assert.ok(warnings.includes('SCORE_FONT_FALLBACK'));
+    } finally { job.abort(); }
+    const external = cacheFixture(async () => '<svg xmlns="http://www.w3.org/2000/svg"><style>text {fill:url(https://example.invalid)}</style></svg>');
+    await assert.rejects(external.cache.preload([1]), /SCORE_RASTER/);
+    external.job.abort();
+  } finally {
+    globalThis.FontFace = old.face;
+    globalThis.Image = old.image;
+    document.fonts = old.fonts;
+  }
+});
+
+test('lost or released 2D sheets are evicted and rerendered, repeated device failure terminates', async () => {
+  const { job, cache } = cacheFixture();
+  try {
+    assert.ok(await cache.preload([2]));
+    const first = cache.get(2);
+    first.getContext = () => ({ isContextLost:() => true });
+    assert.equal(cache.get(2), undefined);
+    assert.equal(cache.bytes, 0);
+    assert.equal(first.width, 0);
+    assert.ok(await cache.preload([2]));
+    const second = cache.get(2);
+    assert.notEqual(second, first);
+    second.width = 0;
+    assert.equal(cache.get(2), undefined);
+    assert.equal(cache.bytes, 0);
+    document.createElement = () => {
+      let calls = 0;
+      return { width:0, height:0, getContext:() => ++calls === 1 ? { drawImage() {} } : null };
+    };
+    await assert.rejects(cache.preload([3]), /SCORE_RASTER/);
+    assert.equal(cache.bytes, 0);
+    document.createElement = blankCanvas;
+    assert.ok(await cache.preload([2]));
+  } finally {
+    job.abort();
+    document.createElement = blankCanvas;
+  }
+});
+
+test('rapid scrub keeps the latest page and discards a superseded decode, abort revokes pending URL', async () => {
+  let notify, loading;
+  const next = () => { loading = new Promise(resolve => { notify = resolve; }); };
+  next();
+  globalThis.Image = class { set src(url) { if (url) notify({ url, done:() => this.onload?.() }); } };
+  const { job, cache } = cacheFixture();
+  try {
+    const first = cache.preload([1]);
+    const one = await loading;
+    next();
+    const superseded = cache.preload([3]);
+    const latest = cache.preload([5]);
+    one.done();
+    const five = await loading;
+    assert.equal(resolveObjectURL(one.url), undefined);
+    five.done();
+    assert.deepEqual(await Promise.all([first, superseded, latest]), [false,false,true]);
+    assert.equal(cache.size, 1);
+    assert.ok(cache.get(5));
+    next();
+    const waiting = cache.preload([7]);
+    const seventh = await loading;
+    job.abort();
+    await assert.rejects(waiting, { name:'AbortError' });
+    assert.equal(cache.bytes, 0);
+    assert.equal(resolveObjectURL(seventh.url), undefined);
+  } finally { job.abort(); globalThis.Image = BlankImage; }
+});
+
+test('abort during worker boot and while awaiting a page terminates exactly one worker per job', async () => {
+  const old = document.baseURI;
+  document.baseURI = 'file:///test/';
+  let terminated = 0, boots = 0;
+  globalThis.Worker = class {
+    postMessage({ id, op }) {
+      if (op === 'open' && ++boots > 1) queueMicrotask(() => this.onmessage({ data:{ id, result:true } }));
+    }
+    terminate() { terminated++; }
+  };
+  try {
+    const boot = new AbortController();
+    const pending = openEngraver(boot.signal);
+    boot.abort();
+    await assert.rejects(pending, { name:'AbortError' });
+    assert.equal(terminated, 1);
+    const job = new AbortController();
+    const run = await openEngraver(job.signal);
+    const page = run('page', 1);
+    job.abort(); job.abort();
+    await assert.rejects(page, { name:'AbortError' });
+    await assert.rejects(run('page', 2), { name:'AbortError' });
+    assert.equal(terminated, 2);
+  } finally {
+    document.baseURI = old;
+    globalThis.Worker = undefined;
+  }
 });
