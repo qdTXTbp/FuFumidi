@@ -1306,7 +1306,37 @@ export type McpStatus = {
 export type McpRequest = { op: 'cancel'; id: string } | {
   op: 'run'; id: string; clientId: string; group: 'snapshot' | 'app' | 'editor'; name: string; args: Record<string, unknown>;
 };
+export type LocalAudioRow = {
+  id:string; fp:string; path:string; displayName:string; folder:string;
+  title:string; album:string; artist:string; genre:string; year:string; tags?:string; trackNumber:number;
+  duration:number; dur:number; added:number; startSec?:number; endSec?:number; size:number; mtimeMs:number;
+  embedded:boolean; coverVersion?:number; hasLyrics:boolean; gain:number; peak:number;
+  bitrate:number; sampleRate:number; bits:number; channels:number; container:string; codec:string; mime:string;
+};
+type LocalAudioReply<T> = Promise<T | {error:string}>;
+type LocalAudioImport = {cancelled?:boolean;count:number;duplicates:number;failures:number;
+  errors?:Array<{name:string;error:string}>;lists?:Array<{name:string;songIds:string[]}>};
+export interface LocalAudioBridge {
+  page(after?:number):LocalAudioReply<{rows:LocalAudioRow[];next:number;more:boolean}>;
+  import(kind:'files'|'folder',copy?:boolean):LocalAudioReply<LocalAudioImport>;
+  drop(files:File[],copy?:boolean):LocalAudioReply<LocalAudioImport>;
+  cancel(key:string):LocalAudioReply<boolean>;
+  open(id:string,force?:boolean,slot?:'play'|'next'|'rhythm'):LocalAudioReply<{url:string;decoded:boolean;duration:number}>;
+  analyze(id:string):LocalAudioReply<{duration:number;peaks:Array<[number,number]>;onsets:number[]}>;
+  frames(id:string,startSec:number,duration:number,fps:number):LocalAudioReply<Array<{
+    time:number;bands:Float32Array;left:Float32Array;right:Float32Array;rms:number;beat:number}>>;
+  onAnalysis(cb:(data:{id:string;percent:number})=>void):()=>void;
+  close(url:string):LocalAudioReply<boolean>;
+  detail(id:string,part:'cover'|'lyrics'|'location'):LocalAudioReply<{data:string}|boolean>;
+  labels(id:string,values:Partial<LocalAudioRow>):LocalAudioReply<LocalAudioRow>;
+  cover(id:string,reset?:boolean):LocalAudioReply<LocalAudioRow|{cancelled:true}>;
+  locate(id:string):LocalAudioReply<LocalAudioRow|{cancelled:true}>;
+  hide(id:string):LocalAudioReply<boolean>;
+  export(ids:string[],format:'m3u'|'m3u8'|'pls'):LocalAudioReply<{count:number}|{cancelled:true}>;
+  onBatch(cb:(batch:LocalAudioImport & {rows:LocalAudioRow[];visited:number})=>void):()=>void;
+}
 export interface FuBridge {
+  localAudio?:LocalAudioBridge;
   mcp?: {
     status(): Promise<McpStatus>;
     setAccess(next: { enabled: boolean; profile: McpProfile; confirmed?: boolean }): Promise<McpStatus>;

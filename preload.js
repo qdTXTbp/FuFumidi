@@ -4,6 +4,26 @@ const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 function filePathFor(f) { try { return webUtils.getPathForFile(f); } catch (e) { return null; } }
 
 contextBridge.exposeInMainWorld('fuBridge', {
+  localAudio: {
+    page: (after=0) => ipcRenderer.invoke('local-audio:page',after),
+    import: (kind,copy=false) => ipcRenderer.invoke('local-audio:import',kind==='folder'?'folder':'files',copy),
+    drop: (files,copy=false) => ipcRenderer.invoke('local-audio:import','drop',copy,Array.from(files || [],filePathFor).filter(Boolean)),
+    cancel: key => ipcRenderer.invoke('local-audio:cancel',key),
+    open: (id,force=false,slot='play') => ipcRenderer.invoke('local-audio:open',id,force,slot),
+    analyze: id=>ipcRenderer.invoke('local-audio:analyze',id),
+    frames: (id,startSec,duration,fps)=>ipcRenderer.invoke('local-audio:frames',id,startSec,duration,fps),
+    onAnalysis: cb=>{const listener=(_event,data)=>cb(data);ipcRenderer.on('local-audio:analysis',listener);
+      return ()=>ipcRenderer.removeListener('local-audio:analysis',listener);},
+    close: url => ipcRenderer.invoke('local-audio:close',url),
+    detail: (id,part) => ipcRenderer.invoke('local-audio:detail',id,part),
+    labels: (id,values) => ipcRenderer.invoke('local-audio:labels',id,values),
+    cover: (id,reset=false) => ipcRenderer.invoke('local-audio:cover',id,reset),
+    locate: id => ipcRenderer.invoke('local-audio:locate',id),
+    hide: id => ipcRenderer.invoke('local-audio:hide',id),
+    export: (ids,format) => ipcRenderer.invoke('local-audio:export',ids,format),
+    onBatch: cb => { const listener=(_event,batch)=>cb(batch); ipcRenderer.on('local-audio:batch',listener);
+      return ()=>ipcRenderer.removeListener('local-audio:batch',listener); },
+  },
   rhythm: {
     scenes: () => ipcRenderer.invoke('rhythm:scenes'),
     scene: (op,id) => ipcRenderer.invoke('rhythm:scene',op,id),

@@ -20,6 +20,8 @@ function sha256File(filePath) {
 }
 const { createIntegrity } = require('./integrity');
 const Paths = require('./main/paths');
+const { protocol, nativeImage } = require('electron');
+require('./main/audio-media').registerMediaScheme(protocol);
 const { installLogging } = require('./main/log');
 const GpuService = require('./main/gpu');
 const {
@@ -213,6 +215,10 @@ if (!gotLock) {
     migrateUserModels();
     ModelsService = registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsDir, engineDir, sha256File, readSettings, resolvePython });
     DbService.registerDbIpc({ ipcMain });
+    require('./main/audio-library').registerAudioLibrary({
+      ipcMain, dialog, BrowserWindow, protocol, app, shell, nativeImage, Paths,
+      resolvePython: () => bundledPython() || resolvePython(),
+    });
     // 可选 Rust 核心：先建好服务，供曲库文件体检/重复检测等热点路径优先使用
     const RustService = createRustService({ app, path, fs });
     RustService.registerRustIpc({ ipcMain });
