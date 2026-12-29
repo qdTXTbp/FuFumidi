@@ -33,7 +33,9 @@ import { COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from '../core/viz/state/colo
 import { t } from '../core/i18n.js';
 import NumSlider from '../components/NumSlider.vue';
 import StoneSceneSelect from '../components/StoneSceneSelect.vue';
-import { stoneScene } from '../stores/stoneScene.js';
+import { stoneScene,stageStyles,updateStyle } from '../stores/stoneScene.js';
+import StageStyleControls from '../components/StageStyleControls.vue';
+import { surfaceScale } from '../core/rhythm/surface-scale.js';
 import { stagePrefs, prepareStoneStage, prepareLightStage } from '../core/viz/stage.js';
 
 const mode = ref('dash'); // 'dash' | 'waterfall' | 'orchestra' (A) | 'neotrail' (B)
@@ -42,8 +44,8 @@ const immersive = ref(false);
 // A / B 两个内置视觉引擎的轻量选项。它们和瀑布流共用同一份本地偏好，导出页也读这份。
 const aFocus = ref(true), aLabels = ref('auto');
 const aVoices = ref(false), aPulse = ref(false), bSustain = ref(true), bBalance = ref(true);
-function stageOptions() {
-  return stagePrefs({aScene:stoneScene.value,aFocus:aFocus.value,aLabels:aLabels.value,aVoices:aVoices.value,aPulse:aPulse.value,
+function stageOptions(includeStyles=true) {
+  return stagePrefs({scenes:includeStyles?stageStyles.value:null,aScene:stoneScene.value,aFocus:aFocus.value,aLabels:aLabels.value,aVoices:aVoices.value,aPulse:aPulse.value,
     bTilt:bTilt.value,bLinkMode:bLinkMode.value,bSingleArc:bSingleArc.value,bSustain:bSustain.value,bBalance:bBalance.value});
 }
 const bTilt = ref(60), bLinkMode = ref('greedy'), bSingleArc = ref(false);
@@ -149,7 +151,7 @@ const layoutOpen = ref(false);
 const panelCount = computed(() => panelIds.filter(id => vizBg.layout[id]).length);
 const vizTitle = computed(() => mode.value === 'orchestra' ? '镜头石阶' : mode.value === 'neotrail' ? 'JMBox 光尾' : mode.value === 'dash' ? '仪表盘' : '音符瀑布');
 const vizCredit = computed(() => visualCredit(mode.value, t) || (mode.value === 'dash' ? t('播放同步') : t('Synthesia · 播放同步')));
-function resetNeoTrail() { bTilt.value = 60; bLinkMode.value = 'greedy'; bSingleArc.value = bSustain.value = bBalance.value = false; }
+function resetNeoTrail() { updateStyle('trail',{style:'original'}); bTilt.value = 60; bLinkMode.value = 'greedy'; bSingleArc.value = bSustain.value = bBalance.value = false; }
 
 /* 缓存失效就重新查一次：`isConnected === false` 说明这个节点已被 v-if 移除/重建。
    （只查已缓存的那一个 id；画布不存在时返回 null，调用方负责判空。） */
@@ -222,9 +224,9 @@ watch(audioOnly, () => {
 });
 
 function clearCanvas(cv) {
-  const dpr = window.devicePixelRatio || 1;
   const w = cv.clientWidth || 200, h = cv.clientHeight || 120;
-  const W = Math.floor(w * dpr), H = Math.floor(h * dpr);
+  const dpr = surfaceScale(w,h,window.devicePixelRatio);
+  const W = Math.max(1,Math.floor(w * dpr)), H = Math.max(1,Math.floor(h * dpr));
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
   const ctx = cv.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -350,7 +352,7 @@ function drawRoll(ctx2d, c, u, activeNotes, song, tick) {
  * 换曲、改选项、离开页面时销毁。 */
 let vizA = null, vizASong = null, vizB = null, vizBSong = null;
 let lastStageFrame = null;
-function disposeA() { vizA = vizASong = lastStageFrame = null; }
+function disposeA() { vizA?.dispose?.(); vizA = vizASong = lastStageFrame = null; }
 function disposeB() { if (vizB) { try { vizB.dispose(); } catch (e) {} vizB = null; } vizBSong = lastStageFrame = null; }
 function disposeReplicas() { disposeA(); disposeB(); }
 function secondsAtTick(song, tick) {
@@ -366,6 +368,7 @@ function secondsAtTick(song, tick) {
 function drawStage(cv, song, tick) {
   if (isReplicaA.value) {
     if (!vizA || vizASong !== song) {
+      disposeA();
       vizA = prepareStoneStage(song, {...stageOptions(), fx:vizBg.fxOpts()});
       vizASong = song;
     }
@@ -376,7 +379,7 @@ function drawStage(cv, song, tick) {
   }
   const stage = isReplicaA.value ? vizA : vizB;
   const old = lastStageFrame;
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = surfaceScale(cv.clientWidth,cv.clientHeight,window.devicePixelRatio);
   const reduced = document.documentElement.classList.contains('reduce-motion');
   if (old && old.stage === stage && old.cv === cv && old.tick === tick &&
       old.w === cv.clientWidth && old.h === cv.clientHeight && old.dpr === dpr &&
@@ -388,6 +391,10 @@ function drawStage(cv, song, tick) {
   lastStageFrame = {stage, cv, tick, w, h, dpr, reduced};
 }
 watch(() => bg.fx, disposeReplicas, {deep:true});
+watch(stageStyles,(next,old)=>{
+  if(next[stoneScene.value]!==old[stoneScene.value])disposeA();
+  if(next.trail!==old.trail)disposeB();
+});
 watch([stoneScene, aFocus, aLabels, aVoices, aPulse], () => { if (vizA) disposeA(); });
 watch([bTilt, bLinkMode, bSingleArc, bSustain, bBalance], () => { if (vizB) disposeB(); });
 /* 切换可视化方式（仪表盘 / 瀑布流 / 镜头石阶 / 光尾）：
@@ -418,8 +425,8 @@ let warmTimer = 0, warmIdle = 0;
 function warmReplicaStages() {
   const song = performanceSong.value;
   if (!song || !foreground) return;
-  if (!vizA) { vizA = prepareStoneStage(song, {...stageOptions(), fx:vizBg.fxOpts()}); vizASong = song; }
-  if (!vizB) { vizB = prepareLightStage(song, {...stageOptions(), fx:vizBg.fxOpts()}); vizBSong = song; }
+  if (!vizA && stageStyles.value[stoneScene.value].style==='original') { vizA = prepareStoneStage(song, {...stageOptions(), fx:vizBg.fxOpts()}); vizASong = song; }
+  if (!vizB && stageStyles.value.trail.style==='original') { vizB = prepareLightStage(song, {...stageOptions(), fx:vizBg.fxOpts()}); vizBSong = song; }
 }
 function scheduleWarmStages() {
   clearTimeout(warmTimer);
@@ -643,7 +650,7 @@ function savePrefs() {
   try {
     localStorage.setItem(LS_VIZ, JSON.stringify({
       zoom: wfZoom.value, mode: mode.value, fxPanelPos: fxPanelPos.value, fxPanelSize: fxPanelSize.value,
-      ...stageOptions(),
+      ...stageOptions(false),
     }));
   } catch (e) {}
 }
@@ -760,21 +767,24 @@ onBeforeUnmount(() => {
         <div v-if="!audioOnly && isReplica && !immersive" class="viz-replica-bar">
           <template v-if="isReplicaA">
             <StoneSceneSelect />
+            <StageStyleControls :scene="stoneScene" />
             <span class="muted small">{{ t('镜头') }}</span>
             <button class="chip-btn" :class="{ active: aFocus }" @click="aFocus = true">{{ t('自适应') }}</button>
             <button class="chip-btn" :class="{ active: !aFocus }" @click="aFocus = false">{{ t('固定') }}</button>
             <button class="chip-btn" :class="{active:aVoices}" :aria-pressed="aVoices" @click="aVoices=!aVoices">{{ t('声部编队') }}</button>
             <button class="chip-btn" :class="{active:aPulse}" :disabled="!aFocus" :aria-pressed="aPulse" @click="aPulse=!aPulse">{{ t('重拍镜头') }}</button>
+            <template v-if="stoneScene!=='court' || stageStyles.court.style==='original'">
             <span class="muted small">{{ t('标签') }}</span>
             <button v-for="lm in LABEL_MODES"  :key="lm.id" class="chip-btn" :class="{ active: aLabels === lm.id }" @click="aLabels = lm.id">{{ t(lm.label) }}</button>
-            <span class="muted small">{{ t('镜头随声部密度推近/拉远，石阶落点随乐器着色') }}</span>
+            </template>
           </template>
           <template v-else>
+            <StageStyleControls scene="trail" />
             <span class="muted small">{{ t('倾斜') }}</span>
             <button v-for="deg in [45, 60, 75]" :key="deg" class="chip-btn" :class="{ active: bTilt === deg }" @click="bTilt = deg">{{ deg }}°</button>
             <span class="muted small">{{ t('连接') }}</span>
-            <button class="chip-btn" :class="{ active: bLinkMode === 'greedy' }" @click="bLinkMode = 'greedy'">{{ t('贪心') }}</button>
-            <button class="chip-btn" :class="{ active: bLinkMode === 'lookahead' }" @click="bLinkMode = 'lookahead'">{{ t('前瞻') }}</button>
+            <button class="chip-btn" :class="{ active: !bSingleArc && bLinkMode === 'greedy' }" @click="bLinkMode = 'greedy';bSingleArc=false">{{ t('贪心') }}</button>
+            <button class="chip-btn" :class="{ active: !bSingleArc && bLinkMode === 'lookahead' }" @click="bLinkMode = 'lookahead';bSingleArc=false">{{ t('前瞻') }}</button>
             <button class="chip-btn" :class="{ active: bSingleArc }" @click="bSingleArc = !bSingleArc">{{ t('单弧线') }}</button>
             <button class="chip-btn" :class="{active:bSustain}" :aria-pressed="bSustain" @click="bSustain=!bSustain">{{ t('踏板光尾') }}</button>
             <button class="chip-btn" :class="{active:bBalance}" :aria-pressed="bBalance" @click="bBalance=!bBalance">{{ t('密集段限光') }}</button>

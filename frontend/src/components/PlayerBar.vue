@@ -657,8 +657,8 @@ async function toggleCrossfade() {
 .audio-player.compact .pb-vol { padding-right: 0; }
 .audio-player.compact :is(.pb-time,[data-guide="pb-bookmark"],[data-guide="pb-sleep"],.pb-tempo) { display: none; }
 @media (max-width: 780px) {
-  .playerbar.audio-player.compact { gap: 6px; padding-inline: 6px; }
-  .audio-player.compact .pb-main { gap: 4px; }
+  .playerbar.audio-player.compact { gap: calc(var(--sp-1) * 1.5); padding-inline: calc(var(--sp-1) * 1.5); }
+  .audio-player.compact .pb-main { gap: var(--sp-1); }
   .audio-player.compact .tp-btn { width: 32px; }
   .audio-player.compact .pb-group { padding-inline: 4px; }
   .audio-player.compact .pb-right .vol-wrap { width: 70px; }

@@ -81,7 +81,8 @@ import { timelineOfSong } from '../core/timeline.js';
 import { songToMusicXML } from '../core/musicxml_out.js';
 import NumSlider from '../components/NumSlider.vue';
 import StoneSceneSelect from '../components/StoneSceneSelect.vue';
-import { stoneScene } from '../stores/stoneScene.js';
+import { stoneScene,stageStyles,sharedSceneOptions } from '../stores/stoneScene.js';
+import StageStyleControls from '../components/StageStyleControls.vue';
 import { stagePrefs, prepareStoneStage, prepareLightStage } from '../core/viz/stage.js';
 
 const tempo = ref(1);
@@ -739,7 +740,7 @@ watch(videoSong, () => {
     nextTick(drawVideoPreview);
   }
 });
-watch(stoneScene, () => {
+watch([stoneScene,stageStyles], () => {
   if (VE.veBusy) return;
   drawVideoFrame._state = null;
   disposeVideoReplica();
@@ -815,13 +816,12 @@ function detectLiveChord(notes) {
  * 导出使用有状态的 prepared/renderer 缓存；每次 _state 复位（导出/预览重开）时释放。 */
 const videoReplica = { song: null, aPrepared: null, aKey: '', b: null, bKey: '' };
 function disposeVideoReplica() {
+  videoReplica.aPrepared?.dispose?.();
   if (videoReplica.b) { try { videoReplica.b.dispose(); } catch (e) {} }
   videoReplica.song = null; videoReplica.aPrepared = null; videoReplica.aKey = ''; videoReplica.b = null; videoReplica.bKey = '';
 }
-function replicaVizPrefs() {
-  let p = {};
-  try { p = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; } catch (e) {}
-  return {...stagePrefs({...p,aScene:stoneScene.value}), fx:vizBg.fxOpts()};
+function replicaVizPrefs(offline=false) {
+  return {...stagePrefs(sharedSceneOptions()), fx:vizBg.fxOpts(),offline};
 }
 
 function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = nowSec) {
@@ -1135,7 +1135,7 @@ async function renderVideo() {
     if (typeof MediaRecorder === 'undefined' && typeof VideoEncoder === 'undefined') { toast(t('视频导出不可用（当前内核不支持）'), 'err'); return; }
   drawVideoFrame._score = score;
   drawVideoFrame._layout = visualLayout(vizBg.layout);
-  drawVideoFrame._stage = replicaVizPrefs();
+  drawVideoFrame._stage = replicaVizPrefs(true);
   drawVideoFrame._template = VE.template;
   drawVideoFrame._appearance = {
     background: vizBg.drawOpts(true), fx: vizBg.fxOpts(), theme: vizBg.vizTheme(), ssaa: vizBg.ssaa,
@@ -1648,6 +1648,8 @@ async function renderVideo() {
             <option value="score">{{ t('乐谱滚动') }}</option>
           </select>
           <StoneSceneSelect v-if="VE.visual === 'orchestra'" :disabled="VE.veBusy" />
+          <StageStyleControls v-if="VE.visual==='orchestra'||VE.visual==='neotrail'"
+            :scene="VE.visual==='neotrail'?'trail':stoneScene" :disabled="VE.veBusy" />
           <small v-if="visualCredit(VE.visual, t)" class="muted">{{ visualCredit(VE.visual, t) }} · {{ t('片尾显示') }}</small>
         </div>
         <ScoreVideoOptions v-if="scrollScore" ref="scoreVideo" :key="usingAudio ? avUi.id : 'midi'" :source="usingAudio ? source?.song : midiVideoSong" :linked="usingAudio"

@@ -1,4 +1,6 @@
 <script setup>
+import {stoneScene,stageStyles,sharedSceneOptions} from '../../stores/stoneScene.js';
+import {useVizBgStore} from '../../stores/vizbg';
 import {surfaceSize} from '../../core/rhythm/surface-scale.js';
 import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue';
 import { createTimeMap } from '../../core/media-library/alignment.js';
@@ -9,6 +11,7 @@ import { sleeveScene } from '../../core/rhythm/library-art.js';
 import LibrarySleeve from './LibrarySleeve.vue';
 import { publicBackground } from '../../core/rhythm/theme.js';
 const props=defineProps({look:Object,music:Object,bytes:Object,slow:Boolean});
+const vizBg=useVizBgStore();
 const mapping=computed(()=>props.music?.recording?createTimeMap(props.music.recording):null);
 const { sleeve } = useTrackShelf(rhythm());
 // Keep the palette tied to the song even in replays. Never use cover photos
@@ -44,7 +47,8 @@ async function load(){
       const {prepareLightStage,prepareStoneStage,stagePrefs}=await import('../../core/viz/stage.js');
       if(id!==serial)return;
       const song=buildSong(parseMidi(props.bytes));
-      const config=stagePrefs({aLabels:'off'});
+      const config={...stagePrefs({...sharedSceneOptions(),aLabels:'off'}),fx:vizBg.fxOpts(),
+        reducedMotion:!!props.look?.reducedMotion};
       viz=type==='light'?prepareLightStage(song,config):prepareStoneStage(song,config);
       render(0,true,1);
     }catch{fallback();}
@@ -80,6 +84,7 @@ function render(ms,paused=false,rate=1){
 }
 defineExpose({render});
 watch([()=>props.look?.background?.type,()=>props.look?.blob,()=>props.music?.key],load);
+watch([stoneScene,stageStyles],()=>{if(['light','stone'].includes(bg.value.type))void load();});
 onMounted(load);
 onBeforeUnmount(()=>{serial++;clear();});
 </script>

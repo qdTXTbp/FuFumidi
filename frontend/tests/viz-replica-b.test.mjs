@@ -318,7 +318,7 @@ test('空曲 / 无轨：映射为空、不抛错、首帧仍可画', () => {
   renderer.dispose();
 });
 
-test('createSongRenderer 首帧 / 无效入参 / resize（dpr 与 2560×1440 上限）', () => {
+test('createSongRenderer 首帧 / 无效入参 / resize（横竖屏像素上限）', () => {
   const song = makeEncodedSong();
   window.devicePixelRatio = 1;
   try {
@@ -353,17 +353,19 @@ test('createSongRenderer 首帧 / 无效入参 / resize（dpr 与 2560×1440 上
     assert.equal(host.draws.length, drawsBeforeBad);
     renderer.dispose();
 
-    // dpr = 2：640×360 → 内部 1280×720；1920×1080 / 3840×2160 → 缓冲封顶 2560×1440
+    // dpr = 2 时仍以宿主实际物理尺寸为准。
     window.devicePixelRatio = 2;
     const hi = createInspected(song);
     const host2 = makeHostCtx();
     hi.renderer.render(host2, 0, 640, 360);
     assert.equal(hi.internal.width, 1280); assert.equal(hi.internal.height, 720);
     hi.renderer.render(host2, 0.1, 1920, 1080);
-    assert.equal(hi.internal.width, 2560); assert.equal(hi.internal.height, 1440);
-    assert.ok(hi.internal.width <= 2560 && hi.internal.height <= 1440);
-    hi.renderer.render(host2, 0.2, 3840, 2160);
-    assert.equal(hi.internal.width, 2560); assert.equal(hi.internal.height, 1440);
+    assert.equal(hi.internal.width, 1920); assert.equal(hi.internal.height, 1080);
+    hi.renderer.render(host2, 0.2, 1080, 1920);
+    assert.equal(hi.internal.width, 1080); assert.equal(hi.internal.height, 1920);
+    host2.getTransform = () => ({a:1,b:0,c:0,d:1});
+    hi.renderer.render(host2, 0.25, 1280, 720);
+    assert.equal(hi.internal.width, 1280); assert.equal(hi.internal.height, 720);
     // dpr 变化后重新建缓冲
     window.devicePixelRatio = 1;
     hi.renderer.render(host2, 0.3, 800, 450);

@@ -10,7 +10,7 @@ const run=(name,args)=>execFileSync(name,['-v','error',...args],{windowsHide:tru
 const {streams}=JSON.parse(run('ffprobe',['-show_streams','-of','json',file]));
 const v=streams.find(s=>s.codec_type==='video'), a=streams.find(s=>s.codec_type==='audio');
 assert.equal(streams.length,2);assert.ok(v&&a);
-assert.ok(+v.width<=1920 && +v.height<=1080 && +v.duration<=25);
+assert.ok(Math.max(v.width,v.height)<=1920 && Math.min(v.width,v.height)<=1080 && +v.duration<=25);
 const [num,den]=v.avg_frame_rate.split('/').map(Number),fps=num/den,step=1000/fps;
 const decode=args=>run('ffmpeg',['-i',file,...args,'pipe:1']);
 const pcm=decode(['-map','0:a:0','-ar','48000','-ac','2','-f','f32le']);
