@@ -10,6 +10,7 @@
 // ============================================================
 
 import { t } from './i18n.js';
+import { AUDIO_STATE, audioKey, midiForSync, syncPlaylist } from './media-library/split.js';
 
 // 主用自定义域名（国内可直连），失败自动回退 workers.dev 兜底
 const BASES = [
@@ -136,29 +137,34 @@ async function httpJson(path: string, opts: { method?: string; token?: string; b
 
 /* ---------------- 本地数据读取 ---------------- */
 interface LocalSong {
-  id: string; name: string; size?: number; time?: number; dur?: number; fp?: string; bytes?: number[]; kind?: string;
+  id: string; name: string; size?: number; time?: number; dur?: number; fp?: string; bytes?: number[] | Uint8Array; kind?: string;
 }
 
 async function localSongs(): Promise<LocalSong[]> {
   // 优先 IndexedDB（曲库真实来源），再补上 SQLite 中不在 IDB 的记录。
   // 只读 SQLite 会让云同步认为本机没有任何曲目（实测该库长期为空），电脑端因此永远传不上去。
-  const out: LocalSong[] = [];
-  const seen = new Set<string>();
-  for (const r of (await idbSongs()).values()) {
-    seen.add(r.id);
-    out.push(r as LocalSong);
-  }
+  const candidates = new Map<string, LocalSong>(await idbSongs());
+  const blocked = new Set<string>();
   const b = br();
-  if (!b || typeof b.dbSongsList !== 'function') return out;
-  try {
-    const arr = await b.dbSongsList();
-    for (const s of (Array.isArray(arr) ? arr : [])) {
-      if (!s || !s.id || seen.has(s.id)) continue;
-      seen.add(s.id);
-      out.push(s);
+  if (typeof b?.dbSongsList === 'function') {
+    // A stale IDB record must not expose an id that is explicitly audio in
+    // SQLite (or the reverse). A failed read is not an empty library.
+    const rows = await b.dbSongsList();
+    if (!Array.isArray(rows)) throw new Error(t('曲库读取失败'));
+    for (const row of rows) {
+      if (!row?.id) continue;
+      if (!midiForSync(row)) blocked.add(row.id);
+      else {
+        const cached = candidates.get(row.id);
+        if (!cached) candidates.set(row.id,row);
+        else if (midiForSync(cached) && !cached.bytes) cached.bytes = row.bytes;
+      }
     }
-  } catch (e) {}
-  return out;
+  }
+  return [...candidates.values()].filter(row => !blocked.has(row.id) && midiForSync(row));
+}
+function localAudioState() {
+  return JSON.parse(localStorage.getItem(AUDIO_STATE) || 'null');
 }
 async function localPlaylists(): Promise<any[]> {
   // 歌单的真实来源是渲染层 localStorage（见 stores/playlist.ts 的 persist()），
@@ -167,13 +173,14 @@ async function localPlaylists(): Promise<any[]> {
   try {
     const raw = localStorage.getItem('fufumidi_playlists_v1');
     if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.length) return arr;
+      const arr = JSON.parse(raw), state = localAudioState();
+      if (Array.isArray(arr) && arr.length) return arr.filter(p => syncPlaylist(p.id, state));
     }
-  } catch (e) {}
+  } catch (e) { throw new Error(t('曲库读取失败')); }
   const b = br();
   if (!b || typeof b.dbPlaylistsList !== 'function') return [];
-  try { const arr = await b.dbPlaylistsList(); return Array.isArray(arr) ? arr : []; } catch (e) { return []; }
+  const arr = await b.dbPlaylistsList(), state = localAudioState();
+  return Array.isArray(arr) ? arr.filter(p => syncPlaylist(p.id,state)) : [];
 }
 
 /** 归一化字节来源：IndexedDB 里可能是 Uint8Array，也可能是 ArrayBuffer/其它 TypedArray 视图 */
@@ -194,7 +201,7 @@ function pickBytes(v: any): Uint8Array | null {
 }
 
 interface IdbSong {
-  id: string; name: string; size?: number; time?: number; dur?: number; fp?: string; bytes?: Uint8Array;
+  kind?: string; id: string; name: string; size?: number; time?: number; dur?: number; fp?: string; bytes?: Uint8Array;
 }
 
 /**
@@ -204,10 +211,11 @@ interface IdbSong {
  * 因此「本地有哪些曲目、有没有字节」必须以它为准。
  */
 function idbSongs(): Promise<Map<string, IdbSong>> {
-  return new Promise((resolve) => {
+  return new Promise((resolve,reject) => {
     const out = new Map<string, IdbSong>();
     let req: IDBOpenDBRequest;
-    try { req = indexedDB.open('fufumidi-db', 1); } catch (e) { return resolve(out); }
+    if (typeof indexedDB === 'undefined') return resolve(out);
+    try { req = indexedDB.open('fufumidi-db', 1); } catch (e) { return reject(e); }
     req.onupgradeneeded = () => {
       const d = req.result;
       if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id' });
@@ -215,27 +223,24 @@ function idbSongs(): Promise<Map<string, IdbSong>> {
     req.onsuccess = () => {
       const db = req.result;
       try {
-        const rq = db.transaction('songs', 'readonly').objectStore('songs').getAll();
+        // Stream old records one at a time, keeping at most the metadata for audio.
+        const rq = db.transaction('songs','readonly').objectStore('songs').openCursor();
         rq.onsuccess = () => {
-          for (const r of rq.result || []) {
-            if (!r || !r.id) continue;
-            out.set(String(r.id), {
-              id: String(r.id),
-              name: String(r.name || ''),
-              size: Number(r.size) || 0,
-              time: Number(r.time) || 0,
-              dur: Number(r.dur) || 0,
-              fp: r.fp || '',
-              bytes: pickBytes(r.bytes) || undefined,
-            });
-          }
-          resolve(out);
+          const cursor = rq.result;
+          if (!cursor) { db.close(); resolve(out); return; }
+          const r = cursor.value;
+          if (r?.id) out.set(String(r.id), {
+            id:String(r.id), name:String(r.name || ''), kind:r.kind,
+            size:Number(r.size) || 0, time:Number(r.time) || 0,
+            dur:Number(r.dur) || 0, fp:r.fp || '',
+            bytes:midiForSync(r) ? pickBytes(r.bytes) || undefined : undefined,
+          });
+          cursor.continue();
         };
-        rq.onerror = () => resolve(out);
-      } catch (e) { resolve(out); }
+        rq.onerror = () => { db.close(); reject(new Error(t('曲库读取失败'))); };
+      } catch (e) { db.close(); reject(e); }
     };
-    req.onerror = () => resolve(out);
-    req.onblocked = () => resolve(out);
+    req.onerror = req.onblocked = () => reject(new Error(t('曲库读取失败')));
   });
 }
 
@@ -360,15 +365,15 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   const playlists = await localPlaylists();
   report('prepare', t('本机 ') + songs.length + t(' 首，正在与云端比对…'));
 
-  const knownSongs: string[] = (await kvGet(KNOWN_SONGS_KEY)) || [];
-  const knownPls: string[] = (await kvGet(KNOWN_PLAYLISTS_KEY)) || [];
+  const audioState = localAudioState();
+  const knownSongs: string[] = ((await kvGet(KNOWN_SONGS_KEY)) || []).filter((k:string) => !audioKey(k) && MIDI_RE.test(k));
+  const knownPls: string[] = ((await kvGet(KNOWN_PLAYLISTS_KEY)) || []).filter((id:string) => syncPlaylist(id,audioState));
   const plState: Record<string, { hash: string; ts: number }> = (await kvGet(PL_STATE_KEY)) || {};
 
   // ---- 曲目字节来源：记录内嵌 bytes 优先，缺失时回退 IndexedDB ----
-  const idbMap = await idbSongs();
   const bytesById = new Map<string, Uint8Array>();
   for (const s of songs) {
-    const own = pickBytes(s.bytes) || idbMap.get(s.id)?.bytes;
+    const own = pickBytes(s.bytes);
     if (own) bytesById.set(s.id, own);
   }
 
@@ -423,7 +428,7 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
     body: { deviceId: await deviceId(), mode, songs: songMeta, playlists: plPayload },
   });
 
-  const cloudSongs: any[] = res.songs || [];
+  const cloudSongs: any[] = (res.songs || []).filter((row:any) => row && !audioKey(row.id) && MIDI_RE.test(row.id) && !audioKey(row.meta?.localId));
   const cloudMap = new Map<string, any>();
   for (const r of cloudSongs) if (r && r.id) cloudMap.set(String(r.id), r);
 
@@ -486,7 +491,7 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
       for (const s of fresh) {
         const key = cloudKeyOf(s.name);
         if (!MIDI_RE.test(key)) continue;
-        if (!keepNames.has(key)) { await b.dbSongsDelete(s.id); removedSongIds.push(s.id); }
+        if (!keepNames.has(key) && byName.has(key)) { await b.dbSongsDelete(s.id); removedSongIds.push(s.id); }
       }
     }
   }
@@ -504,7 +509,7 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
     for (const item of (r.songs || [])) {
       const key = String(item.id || '');
       const bytes = b64ToBytes(item.data || '');
-      if (!key || !bytes.length) continue;
+      if (!ids.includes(key) || !bytes.length) continue;
       const sv = cloudMap.get(key);
       const exist = byName.get(key);
       const id = exist ? exist.id : cryptoId();
@@ -541,7 +546,7 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   for (const r of retPls) {
     if (r.deleted) continue;
     const id = String(r.id || '');
-    if (!id) continue;
+    if (!syncPlaylist(id, audioState)) continue;
     keepPlIds.add(id);
     const ids = (r.songIds || []).map((n: string) => nameToId.get(n)).filter(Boolean);
     const pl = { id, name: r.name || '', songIds: ids };
