@@ -43,7 +43,12 @@ const filters=(list,q,id)=>{
 const audioItems=computed(()=>filters(audio.library,sourceQuery.value,row.value?.id));
 const midiItems=computed(()=>filters(app.midiSongs,midiQuery.value,midiId.value));
 function selectAudio(id){audio.alignmentId=id;audio.prefs.selected=id;audio.savePrefs();}
+const timelineVersion=ref(0);
+let pendingSeek=null;
+onBeforeUnmount(()=>{pendingSeek=null;});
 function pickMidi(id){
+  timelineVersion.value++;
+  pendingSeek=null;
   midiId.value=id;
   const p=existing.value.find(l=>l.midiId===id);
   pins.value=(p?.anchors||[]).map(a=>({...a}));
@@ -128,8 +133,16 @@ function apply(){
 async function seek(value){
   if(!row.value || !Number.isFinite(value))return;
   const id=row.value.id;
-  if(app.currentId!==id)await audio.play(id,[row.value]);
-  if(app.currentId===id)app.seekSec(value);
+  // A decoder can still be opening during repeated clicks or keyboard seeks.
+  // Keep the most recent target and never seek a different selection on return.
+  if(pendingSeek?.id===id){pendingSeek.value=value;return;}
+  if(app.currentId===id){app.seekSec(value);return;}
+  const request={id,value};
+  pendingSeek=request;
+  try{
+    await audio.play(id,[row.value]);
+    if(pendingSeek===request&&app.currentId===id&&row.value?.id===id)app.seekSec(request.value);
+  }finally{if(pendingSeek===request)pendingSeek=null;}
 }
 function audition(){
   if(at.value>=0)return app.togglePlay();
@@ -239,7 +252,7 @@ async function open(purpose){
         <span v-else>{{t('无法可靠对齐，请手动设置锚点')}}</span>
         <button class="btn" @click="answer=null">{{ t('关闭') }}</button>
       </div>
-      <AudioTimeline :analysis="data" :at="at" :duration="duration" :map="map" :song="song" :audio="inputA" :midi="inputM" @point="point" @seek="seek"/>
+      <AudioTimeline :key="timelineVersion" :analysis="data" :at="at" :duration="duration" :map="map" :song="song" :audio="inputA" :midi="inputM" @point="point" @seek="seek"/>
       <div class="line">
         <label>{{t('全局偏移')}} <input v-model.number="offset" data-pair-offset type="number" step="1"> ms</label>
         <button v-for="n in [-10,10]" :key="n" class="btn" @click="offset=Number(offset||0)+n">{{n>0?'+':''}}{{n}}</button>
