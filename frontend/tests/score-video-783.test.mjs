@@ -2,20 +2,21 @@
 // No network, song library, user settings or installed desktop app required.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import Module, { createRequire } from 'node:module';
 import { resolveObjectURL } from 'node:buffer';
 import { runInThisContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { dirname } from 'node:path';
-import { buildSong, parseMidi } from '../src/core/midi.js';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { buildSong, encodeMidi, parseMidi } from '../src/core/midi.js';
 import { videoPcmWindow } from '../src/core/viz/video-pcm.js';
 import { videoClockFor } from '../src/core/viz/video-clock.js';
 import { prepareScoreVideo } from '../src/core/viz/score-video/index.js';
 import { scoreSource } from '../src/core/viz/score-video/layout.js';
 import { sheetCache } from '../src/core/viz/score-video/raster.js';
 import { openEngraver } from '../src/core/viz/score-video/engraver.js';
-import { projection } from '../src/core/viz/score-video/paint.js';
+import { palettes, paint, projection } from '../src/core/viz/score-video/paint.js';
 
 const globals = ['window','document','Image','Worker','FontFace'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
 const blankCanvas = () => ({ width:0, height:0, getContext:() => ({ drawImage() {} }) });
@@ -174,7 +175,7 @@ test('Rejects invalid or external score input, cancels before work, while indexi
   assert.equal(scene.info.cacheBytes, 0);
 });
 
-test('Real offscreen SVG raster, same frame after reverse seek, landscape, portrait and 4K', async t => {
+async function withRaster(t, check) {
   let napi;
   try { napi = await import('@napi-rs/canvas'); }
   catch { return t.skip('Optional offscreen canvas not installed'); }
@@ -185,7 +186,12 @@ test('Real offscreen SVG raster, same frame after reverse seek, landscape, portr
     }
   };
   document.createElement = () => napi.createCanvas(1, 1);
-  try {
+  try { await check(napi); }
+  finally { globalThis.Image = BlankImage; document.createElement = blankCanvas; }
+}
+
+test('Real offscreen SVG raster, same frame after reverse seek, landscape, portrait and 4K', t =>
+  withRaster(t, async napi => {
     const song = scoreExample(14);
     for (const [mode,w,h] of [['horizontal',1920,1080], ['vertical',1080,1920], ['page',3840,2160]]) {
       const scene = await prepareScoreVideo({ song, mode, width:w, height:h, theme:'paper', cacheBytes:36 * 1024 * 1024 });
@@ -207,9 +213,191 @@ test('Real offscreen SVG raster, same frame after reverse seek, landscape, portr
         assert.ok(scene.info.cacheBytes <= scene.info.cacheLimit);
       } finally { scene.dispose(); out.width = out.height = 0; }
     }
-  } finally { globalThis.Image = BlankImage; document.createElement = blankCanvas; }
+  }));
+
+// Real local file inputs. The exercises contain no production recordings or
+// copied repertoire. Only the transient SMF is written, in a new temp folder.
+function binaryScore(tracks) {
+  const dir = mkdtempSync(join(tmpdir(), 'fufu-score-783-'));
+  const file = join(dir, '复调 测试.mid');
+  try {
+    writeFileSync(file, encodeMidi(tracks, { division:480 }), { flag:'wx' });
+    const data = new Uint8Array(readFileSync(file));
+    return buildSong(parseMidi(data));
+  } finally {
+    rmSync(file, { force:true });
+    rmdirSync(dir);
+  }
+}
+
+const eventNote = (midi,start,end) => ({ midi,start,end,velocity:74 });
+const readExercise = () => readFileSync(new URL('./fixtures/score-783.musicxml', import.meta.url), 'utf8');
+
+test('File SMF · early quantized attacks must not silence the other staff before or after a barline', async () => {
+  const n = eventNote;
+  const song = binaryScore([{
+    name:'Lead', ch:0,
+    events:[
+      { type:'sig', tick:0, num:7, den:8 }, { type:'sig', tick:1680, num:11, den:16 },
+      { type:'sig', tick:3000, num:5, den:4 }, { type:'tempo', tick:0, us:500000 },
+      { type:'tempo', tick:831, us:666667 }, { type:'tempo', tick:2213, us:375000 },
+    ],
+    notes:[n(70,0,160), n(73,160,320), n(65,320,480), n(67,491,1107), n(69,1401,1665),
+      n(62,1669,2151), n(66,2155,3006), n(74,3016,5400)],
+  },{
+    name:'Bass', ch:1, events:[], notes:[n(36,0,1439), n(40,1443,1933), n(41,2155,3010), n(38,3015,5277)],
+  }]);
+  const original = JSON.stringify(song), notes = song.tracks.flatMap(track => track.notes);
+  assert.deepEqual(song.sigMap.map(m => [m.tick,m.num,m.den]), [[0,7,8],[1680,11,16],[3000,5,4]]);
+  const source = scoreSource(song);
+  const nextHead = [...source.noteMap.values()].find(h => h.sourceTick === 1669);
+  assert.equal(nextHead.tick, 1680);
+  for (const mode of ['horizontal','vertical','page']) {
+    const scene = await prepareScoreVideo({ song, mode });
+    try {
+      for (let tick = 0; tick <= 5400; ++tick) {
+        const expected = notes.filter(n => n.start <= tick && n.end > tick).map(n => n.midi).sort();
+        const sounding = scene.at(song.baseSec(tick)).active.map(n => n.midi).sort();
+        assert.deepEqual(sounding, expected, mode + ' at tick ' + tick);
+      }
+      const at = t => scene.at(song.baseSec(t));
+      assert.equal(at(1669).active.find(n => n.midi === 62).start, song.baseSec(1669));
+      assert.equal(at(1669).active.find(n => n.midi === 40).start, at(1668).active[0].start);
+      assert.equal(at(3000).measure, 3);
+      assert.equal(at(3005).active.length, 2);
+      assert.equal(at(3010).active.length, 0);
+    } finally { scene.dispose(); }
+  }
+  const printed = await prepareScoreVideo({ xml:source.xml });
+  try {
+    // Engraved MusicXML plays the written grid. It must never replace an
+    // existing MIDI timeline with the snapped performance on export.
+    const score = printed.performance;
+    const attack = score.tracks.flatMap(tr => tr.notes).find(n => n.midi === 62);
+    assert.equal(attack.start / score.tpb, 1680 / song.tpb);
+    assert.equal(JSON.stringify(song), original);
+  } finally { printed.dispose(); }
 });
 
+test('A quantized release keeps its own sheet coordinates and cannot flash onto an unrelated page', () => {
+  const pages = [1,2].map(number => ({ number, width:1000, height:1000, bars:[] }));
+  const pos = { page:2, panX:120, x:120, y:160, bar:{ left:10, right:860, top:50, bottom:260 },
+    active:[{ x:120,y:160,start:1 }, { page:1,x:960,y:920,start:.8 }] };
+  for (const mode of ['page','horizontal','vertical']) {
+    const plan = projection(mode,pages,1280,720,1);
+    const rings = [];
+    const ctx = new Proxy({}, { get:(_,k) => k==='ellipse' ? (x,y) => rings.push([x,y]) : () => {} });
+    assert.ok(paint(ctx,1280,720,plan,{get:() => ({})},palettes.paper,pos,1,2));
+    const first = plan.sheets(pos).find(s => s.page.number===1);
+    if (mode==='page') assert.equal(rings.length,1);
+    else assert.deepEqual(rings[1],[first.x+960*plan.scale, first.y+920*plan.scale]);
+  }
+});
+
+test('File MusicXML · repeated polyphony, B-flat transposition, triplets, ties, odd meters and a final rest', async () => {
+  const xml = readExercise();
+  for (const mode of ['horizontal','vertical','page']) {
+    const scene = await prepareScoreVideo({ xml, mode });
+    try {
+      assert.equal(scene.info.measures,4);
+      assert.equal(scene.info.visits,6);
+      const song = buildSong(parseMidi(await scene.toMidi()));
+      const tick = beat => Math.round(beat * song.tpb);
+      const at = beat => scene.at(song.baseSec(tick(beat)));
+      const heads = beat => at(beat).active.map(n => n.id).sort();
+      const notes = song.tracks.flatMap(t => t.notes);
+      const attacks = beat => notes.filter(n => n.start === tick(beat)).map(n => n.midi).sort();
+      assert.equal(notes.length,26);
+      assert.deepEqual([0,3.5,7,10.5,14,16.75].map(b => at(b).measure), [1,2,1,2,3,4]);
+      assert.deepEqual(song.tempoMap.map(e => e.tick / song.tpb), [0,3.5,7,10.5,14]);
+      assert.deepEqual(song.tempoMap.map(e => Math.round(60e6/e.us)), [96,142,96,142,84]);
+      for (const start of [0,7]) {
+        assert.deepEqual(attacks(start), [50,58]);
+        assert.deepEqual(heads(start), ['a1','b1']);
+        assert.deepEqual(heads(start+1/3), ['a2','b1']);
+        assert.deepEqual(heads(start+2/3), ['a3','b1']);
+        assert.deepEqual(heads(start+3), ['a5','b2']);
+        assert.deepEqual(heads(start+3.5), ['a6','b3']);
+        assert.deepEqual(attacks(start+3.5), [48]); // E4 crosses the bar without attacking again.
+        assert.deepEqual(attacks(start+4), [64]);
+      }
+      assert.deepEqual(heads(15.75), ['a11']);
+      assert.deepEqual(heads(16.75), ['a12']);
+      assert.deepEqual(heads(21), []);
+      assert.ok(Math.abs(scene.info.duration - song.baseSec(tick(21.75))) < 1e-8);
+    } finally {scene.dispose();}
+  }
+});
+
+
+test('Long file SMF · real raster cache at page seams, random seeks, missing fonts and release', t =>
+  withRaster(t, async napi => {
+    // Keep CI quick. Run the 34-minute fixture with FUFUMIDI_SCORE_STRESS=1.
+    const stress = process.env.FUFUMIDI_SCORE_STRESS === '1';
+    const bars = stress ? 1024 : 64;
+    const lead = [], bass = [];
+    for (let i = 0; i < bars; ++i) {
+      const q = 1920 * i;
+      lead.push(eventNote(60, Math.max(0,q-11), q+440), eventNote(72,q+486,q+941), eventNote(60,q+970,q+1234));
+      bass.push(eventNote(40, q+24, q+1920+(i===bars-1 ? 0 : 9)));
+    }
+    const song = binaryScore([{ name:'1',ch:0,notes:lead,events:[{type:'tempo',tick:0,us:500000}] },
+      { name:'2',ch:1,notes:bass,events:[] }]);
+    const width = 1280, height = 720, cacheBytes = 4 * 1024 * 1024;
+    const output = napi.createCanvas(width,height), ctx = output.getContext('2d');
+    const visited = new Set(), started = performance.now();
+    const residentBefore = process.memoryUsage.rss();
+    let peakCache = 0, residentPeak = residentBefore;
+    const sample = () => { residentPeak = Math.max(residentPeak,process.memoryUsage.rss()); };
+    const scene = await prepareScoreVideo({song,width,height,cacheBytes,mode:'horizontal',
+      onProgress:ev => {if(ev.done % 10===0)sample();}});
+    try {
+      assert.equal(scene.info.measures,bars);
+      assert.equal(scene.info.duration,song.totalSec);
+      assert.equal(song.baseSec(1920*bars),bars*2);
+      assert.ok(scene.info.pages > 10);
+      assert.ok(scene.info.warnings.includes('SCORE_FONT_FALLBACK'));
+      assert.ok(scene.info.warnings.includes('SCORE_RESOLUTION_LIMIT'));
+      const pageCuts = [];
+      for(let i = 1; i < bars; ++i) {
+        const sec = song.baseSec(1920*i);
+        const pos = scene.at(sec), last = scene.at(sec-.02);
+        if (pos.page!==last.page) {
+          pageCuts.push(sec);
+          const outgoing = pos.active.find(n => n.midi===40);
+          assert.equal(outgoing?.page,last.page);
+          assert.equal(pos.active.filter(n => n.midi===60).length,1);
+          assert.ok(!scene.at(sec+.01).active.some(n => n.midi===40));
+        }
+      }
+      assert.equal(pageCuts.length,scene.info.pages-1);
+      const seeks = stress ? 40 : 12;
+      const show = async sec => {
+        const pos = scene.at(sec);
+        assert.ok(await scene.preload(sec));
+        assert.ok(scene.draw(ctx,sec));
+        visited.add(pos.page);
+        peakCache = Math.max(peakCache,scene.info.cacheBytes);
+        assert.ok(scene.info.cacheBytes<=cacheBytes);
+        sample();
+      };
+      await show(0);
+      const first = output.toBuffer('image/png');
+      await show(song.totalSec-.1);
+      for (let i=0; i<seeks; ++i) await show(pageCuts[(i*17+3)%pageCuts.length]);
+      await show(0);
+      assert.ok(first.equals(output.toBuffer('image/png')));
+      assert.ok(visited.size>=6);
+      if (stress) t.diagnostic(JSON.stringify({bars,pages:scene.info.pages,seconds:scene.info.duration,
+        visited:visited.size,peakCache,cacheBytes,residentBefore,residentPeak,elapsedMs:Math.round(performance.now()-started),
+        warnings:scene.info.warnings}));
+    } finally {
+      scene.dispose();
+      output.width = output.height = 0;
+    }
+    assert.equal(scene.info.cacheBytes,0);
+    assert.equal(scene.info.cachedPages,0);
+  }));
 
 test('Nonzero excerpt ending 5.4s produces 120 frames at 60 fps without copying PCM', () => {
   const sampleRate = 44100;

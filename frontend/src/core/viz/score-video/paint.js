@@ -69,7 +69,11 @@ export function paint(ctx, width, height, plan, cache, colors, pos, seconds, pag
     ctx.arc(x, top, 2 * line, 0, 2 * Math.PI);
     ctx.fill();
     for (const note of pos.active) {
-      const px = current.x + note.x * s, py = current.y + note.y * s;
+      // A held head can belong to the outgoing sheet for a few more ticks.
+      // Never project it onto an unrelated staff after a page turn.
+      const sheet = note.page == null ? current : slots.find(slot => slot.page.number === note.page);
+      if (!sheet) continue;
+      const px = sheet.x + note.x * s, py = sheet.y + note.y * s;
       const pulse = Math.exp(-Math.max(0, seconds - note.start) * 12);
       ctx.fillStyle = colors.focus;
       ctx.globalAlpha = 0.17 + 0.13 * pulse;

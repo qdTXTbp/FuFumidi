@@ -71,6 +71,11 @@ export function scoreTimeline(pages, source, song, time) {
   // middle of a held note, with no printed head to anchor the change.
   const musicalTime = typeof song?.secToTick === 'function' ? t => song.secToTick(t) : t => t;
   if (!visits.length) throw new Error('SCORE_TIMING');
+  // Quantization can place an attack just before its printed barline, or
+  // leave a release sounding beyond it. A different voice can also advance
+  // the displayed bar. Index only these overhangs in source time. Retain the
+  // original head and attack time so this is not a second note-on.
+  const overhangs = [];
   for (let i = visits.length - 1; i >= 0; --i) {
     const visit = visits[i], next = visits[i + 1];
     const { bar, notes } = visit;
@@ -81,6 +86,11 @@ export function scoreTimeline(pages, source, song, time) {
     const positions = new Map();
     for (const n of notes) {
       n.end ??= visit.end;
+      if (source.noteMap && (n.start < visit.start || n.end > visit.end)) {
+        const note = { ...n, page:bar.page };
+        if (i > 0 && n.start < visit.start) overhangs.push({ start:n.start, end:Math.min(n.end,visit.start), note });
+        if (next && n.end > visit.end) overhangs.push({ start:Math.max(n.start,visit.end), end:n.end, note });
+      }
       const tick = musicalTime(n.start);
       if (!n.rest || !positions.has(tick)) positions.set(tick, n.x);
     }
@@ -109,6 +119,7 @@ export function scoreTimeline(pages, source, song, time) {
     const ease = Math.min(0.7, (end - first.start) * 0.38);
     for (; i < j; ++i) visits[i].pan = { center, target, end, ease };
   }
+  const carry = noteWindow(overhangs);
   const duration = source.noteMap && song.totalSec > 0 ? song.totalSec : visits[visits.length - 1].end;
   function at(seconds) {
     if (!Number.isFinite(seconds)) throw new Error('SCORE_TIMING');
@@ -122,6 +133,7 @@ export function scoreTimeline(pages, source, song, time) {
     const y = pan.center + (pan.target - pan.center) * u * u * (3 - 2 * u);
     const active = [];
     cursor.active(seconds, seconds, n => active.push(n));
+    carry(seconds, seconds, item => active.push(item.note));
     const tick = musicalTime(seconds);
     return {
       page:bar.page, measure:bar.number, visit:lo + 1, start:cursor.start, end:cursor.end,
