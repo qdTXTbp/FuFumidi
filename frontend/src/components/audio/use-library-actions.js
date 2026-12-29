@@ -19,8 +19,9 @@ export function useLibraryActions(audio,app,{reset,link,select,canEdit,menu}){
   function clear(){
     selected.value=[];anchor.value='';multi.value=false;
   }
-  function choose(id,e={}){
+  function choose(id,e={},from=''){
     const range=!!e.shiftKey;
+    if(range&&!anchor.value)anchor.value=from||id;
     const additive=e.ctrlKey||e.metaKey||multi.value&&!range;
     selected.value=selectionFor(keys.value,selected.value,anchor.value,id,{range,additive});
     if(!range||!anchor.value)anchor.value=id;

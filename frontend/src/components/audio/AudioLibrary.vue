@@ -225,6 +225,7 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <span class="clock">{{t('时长')}}</span><span></span>
         </div>
         <SongWindow :items="table" :row-height="54" :reset-key="reset" :pinned="preview?.source" class="scroll"
+          :select-range="(e,next,from)=>choose(next.id,e,from.id)"
           role="list" tabindex="-1" data-audio-scroll @pointerdown="drag.down" v-slot="{item:{id,row},index,style}">
           <div class="row track" :data-song-index="index" :data-audio-slot="id" :style="style" tabindex="0"
             data-pair-target @fufu-pair-midi.stop="offer(row,$event.detail?.midiId)" role="listitem"

@@ -934,6 +934,7 @@ const showAuth = ref(false);
 
       <!-- 曲目行：listbox + option（P1-3）。行内仍有收藏/加歌单/编辑/删除按钮，键盘处理判 e.target 避免抢键 -->
       <SongWindow class="song-list" :items="visibleSongs" :row-height="70" :pinned="dragId"
+           :select-range="(e,next,from)=>reorder.select(e,next,'song',true,from.id)"
            :reset-key="playlist.activePlaylistId + '|' + playlist.search" role="listbox" :aria-label="t('曲库')" :aria-multiselectable="playlist.batchOn ? 'true' : undefined"
            :class="{ 'drag-active': dragId && canReorder }" :aria-description="orderTip">
         <template #default="{ item: s, index: i, style }">
@@ -1189,7 +1190,8 @@ const showAuth = ref(false);
             <button class="btn sm danger" @click="bmDeleteForever" :disabled="!bmSel.size">{{ t('删除') }}</button>
             <button class="btn sm ghost" @click="closeBatchManager">{{ t('完成') }}</button>
           </div>
-          <SongWindow class="bm-list" :items="bmSongs" :row-height="48" :pinned="bmDragId">
+          <SongWindow class="bm-list" :items="bmSongs" :row-height="48" :pinned="bmDragId"
+                      :select-range="(e,next,from)=>reorder.select(e,next,'bm',true,from.id)">
             <template #empty><div class="muted small" style="padding:var(--sp-3) var(--sp-1)">{{ t('当前歌单没有曲目') }}</div></template>
             <template #default="{ item: s, index: i, style }">
             <div :data-song-index="i" :style="style" class="bm-item" :class="{dragging:bmDragId===s.id,'bm-fav-on':playlist.isFavorite(s.id)}"
