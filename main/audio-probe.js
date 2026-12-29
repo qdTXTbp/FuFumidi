@@ -3,6 +3,7 @@ const fs=require('node:fs'), fsp=fs.promises, path=require('node:path');
 const {spawn}=require('node:child_process');
 const {createHash,randomUUID}=require('node:crypto');
 const {pipeline}=require('node:stream/promises');
+const {probeWave}=require('./audio-wave-info');
 const EXT='mp3 wav wave flac m4a m4b aac ogg oga opus alac aif aiff aifc ape wma wv wavpack caf dsf dff dts ac3 mka weba'.split(' ');
 const TYPES='mp3,wav,flac,mov,mp4,m4a,3gp,3g2,mj2,aac,ogg,aiff,ape,asf,wv,caf,dsf,iff,dts,ac3,matroska,webm';
 const options=['-hide_banner','-nostdin','-threads','2','-max_alloc','134217728','-protocol_whitelist','file,pipe','-format_whitelist',TYPES];
@@ -139,6 +140,8 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
     return run(await getExe(),[...options,...seek,'-i',file,...args],config);
   };
   async function probe(file,signal){
+    const pcm=await probeWave(file,signal);
+    if(pcm)return pcm;
     const {stderr}=await processAudio(file,['-map','0:a:0','-t','0.035','-ar','8000','-ac','1','-f','null','-'],{signal});
     const info=readProbe(stderr);
     // A bitrate estimate is unreliable on raw variable-rate AAC. Walk packet
