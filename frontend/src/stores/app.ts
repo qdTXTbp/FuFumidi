@@ -13,6 +13,7 @@ import { bridge } from '../api';
 import { t } from '../core/i18n';
 import { playbackPrefs } from '../core/playback_prefs';
 import { seekTarget } from '../core/transport_keys';
+import { bindLibraryMediaSession } from '../core/media-library/session.js';
 import { libraryPlayback } from '../core/media-library/playback.js';
 
 /* 音频曲目（播客 / 有声书）的播放元素与 objectURL。
@@ -24,6 +25,7 @@ let audioUrl = '';
 let audioSongId: string | null = null;
 let audioPlayRequest = 0;
 let audioSession = 0;
+let detachLibrarySession: (()=>void) | undefined;
 let selectionEpoch = 0;
 let pendingAudioStart = 0;
 let playbackHealth: ReturnType<typeof ensureEngineHealthy> | null = null;
@@ -1938,6 +1940,9 @@ export const useAppStore = defineStore('app', {
     },
     startTickLoop() {
       if (_raf) return;
+      detachLibrarySession = bindLibraryMediaSession({
+        app:this,watch,bridge,source:()=>audioSongId,media:libraryAudioElement,
+      });
       let last = 0;
       const tick = () => {
         // 播放进度以 ~30fps 节流写入响应式状态：原来 60fps 逐帧写 reactive 会让所有依赖
@@ -1963,6 +1968,7 @@ export const useAppStore = defineStore('app', {
       _raf = requestAnimationFrame(tick);
     },
     stopTickLoop() {
+      detachLibrarySession?.();detachLibrarySession=undefined;
       if (_raf) { cancelAnimationFrame(_raf); _raf = null; }
     },
   },

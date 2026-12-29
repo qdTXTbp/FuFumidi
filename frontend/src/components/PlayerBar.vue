@@ -281,7 +281,7 @@ async function toggleCrossfade() {
 </script>
 
 <template>
-  <footer class="playerbar" :class="{ compact }">
+  <footer class="playerbar" :class="{ compact, 'audio-player': isAudio }">
     <div class="pb-main">
       <div class="pb-transport">
         <button class="tp-btn" data-guide="pb-mode" :title="shortcutHint(t('播放模式：') + modeTitle, 'cycleMode')" :aria-label="t('播放模式')" @click="cycleMode" :class="{ on: playMode !== 'order' }"><Icon :name="modeIcon" :size="15" /></button>
@@ -341,7 +341,7 @@ async function toggleCrossfade() {
         <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="shortcutHint(t('节拍器'), 'metro')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
         <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="mixer" :size="16" /></button>
         <button class="tp-btn pb-tool-secondary" data-guide="pb-fx" :class="{ 'toggle-on': fxOpen || fx.enabled }" :title="t('音效调节')" :aria-label="t('音效调节')" @click="toggleFxOpen"><Icon name="fx" :size="16" /></button>
-        <button class="tp-btn" :class="{ 'toggle-on': compact }" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="compact" :size="16" /></button>
+        <button class="tp-btn pb-compact" :class="{ 'toggle-on': compact }" :aria-pressed="compact" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="compact" :size="16" /></button>
         <button class="tp-btn pb-more" :class="{ 'toggle-on': moreOpen }" :title="t('更多播放工具')" :aria-label="t('更多播放工具')" @click="moreOpen = !moreOpen"><Icon name="menu" :size="16" /></button>
       </div>
 
@@ -637,4 +637,33 @@ async function toggleCrossfade() {
 .playerbar.compact .pb-progress { max-width: 180px; }
 .playerbar.compact .bpm-wrap { display: none; }
 .playerbar.compact .pb-right .vol-wrap { width: 90px; }
+/* In audio mode the second button is compact, not one of the MIDI tools
+   hidden on small screens. Always leave a way back to the full footer. */
+.playerbar.audio-player .pb-tools > .tp-btn.pb-compact { display: grid; }
+.playerbar.audio-player.compact {
+  gap: var(--sp-3);
+  padding-inline: var(--sp-3);
+}
+.audio-player.compact .pb-tools, .audio-player.compact .pb-transport { gap: 0; }
+.audio-player.compact .pb-title {
+  display: block;
+  width: clamp(112px, 16vw, 204px);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.audio-player.compact .pb-title small { display: block; white-space: nowrap; }
+.audio-player.compact .pb-progress { max-width: none; min-width: 84px; }
+.audio-player.compact .pb-group { padding-inline: var(--sp-2); }
+.audio-player.compact .pb-vol { padding-right: 0; }
+.audio-player.compact :is(.pb-time,[data-guide="pb-bookmark"],[data-guide="pb-sleep"],.pb-tempo) { display: none; }
+@media (max-width: 780px) {
+  .playerbar.audio-player.compact { gap: 6px; padding-inline: 6px; }
+  .audio-player.compact .pb-main { gap: 4px; }
+  .audio-player.compact .tp-btn { width: 32px; }
+  .audio-player.compact .pb-group { padding-inline: 4px; }
+  .audio-player.compact .pb-right .vol-wrap { width: 70px; }
+}
+@media (max-width: 620px) {
+  .audio-player.compact .pb-vol { display: none; }
+}
 </style>
