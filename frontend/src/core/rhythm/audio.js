@@ -5,6 +5,7 @@ import { RhythmBank, rhythmSoundfont } from './soundfont.js';
 import { feel, feedback } from './feel.js';
 import { decodeTap } from './tap-sfx.js';
 import { clamp, lowerBound } from './score.js';
+import { Recording } from './recording.js';
 import { outputTime } from './calibration.js';
 
 // Final safety curve is exactly linear at ordinary levels, with no limiter
@@ -22,7 +23,7 @@ function peakGuard(ctx){
 // Independent graph: game voices never mute an entire channel in the editor.
 // The clock is always expressed in song ms, including the lead-in and pauses.
 export class MusicClock {
-  constructor(music,chart,o,{context,samples,tapSfx,output,feedback:preference,source=rhythmSoundfont,bankFactory=(ctx,out)=>new RhythmBank(ctx,out)}={}) {
+  constructor(music,chart,o,{context,samples,tapSfx,output,recordingOptions,feedback:preference,source=rhythmSoundfont,bankFactory=(ctx,out)=>new RhythmBank(ctx,out)}={}) {
     this.music=music;this.chart=chart;this.o=o;
     this.feel=feel(preference);
     this.ctx=context||new AudioContext({latencyHint:this.feel.lowLatency?'interactive':'balanced'});
@@ -41,6 +42,7 @@ export class MusicClock {
     this.master.connect(this.guard);this.guard.connect(this.ctx.destination);
     this.mix.gain.value=this.fxMix.gain.value=.31;
     this.master.gain.value=clamp(o.volume,0,1);
+    this.backing=music.recording ? new Recording(music.recording,this.ctx,this.master,recordingOptions) : null;
     this.fx=feedback(this.ctx,this.fxMix,()=>this.feel);
     this.events=music.controls||[];this.eventCursor=0;this.bankMessage='';
     this.owners=new Map();
@@ -67,6 +69,7 @@ export class MusicClock {
     }
     if(!this.enabled)return;
     this.fx.prepare(sample);
+    if(this.backing)return this.backing.prepare();
     if(this.music.notes.length || this.chart.extras.length){
       let bank;
       try {
@@ -100,13 +103,16 @@ export class MusicClock {
     gain.linearRampToValueAtTime(clamp(value,0,1),at+.005);
   }
   get position(){
-    return this.frozen??(this.masterTime+(this.ctx.currentTime-this.zero)*1000*this.o.speed);
+    if(this.frozen!==null)return this.frozen;
+    const lead=this.masterTime+(this.ctx.currentTime-this.zero)*1000*this.o.speed;
+    return this.backing ? this.backing.position(lead) : lead;
   }
   // Schedule ahead on the render clock; judge and draw on the output clock.
   audibleAt(timeStamp){
     if(this.frozen!=null)return this.frozen;
     const {seconds,synced}=outputTime(this.ctx,performance.now(),timeStamp);
     this.synced=synced;
+    if(this.backing)return this.position+(seconds-this.ctx.currentTime)*1000*this.o.speed;
     return this.masterTime+(seconds-this.zero)*1000*this.o.speed;
   }
   stamp(timeStamp) {
@@ -116,6 +122,7 @@ export class MusicClock {
     this.flush();this.pedals.clear();
     this.suspended=[];this.frozen=null;this.masterTime=ms;this.zero=this.ctx.currentTime;
     const start=Math.max(ms,first);
+    this.backing?.start(ms,start,this.o.speed);
     this.cursor=this.streams.map(rows=>lowerBound(rows,start));
     this.restoreControllers(start);
     this.budgetStart=-1000;this.spawned=0;
@@ -141,6 +148,7 @@ export class MusicClock {
   freeze(at=this.position,waiting=false){
     if(this.frozen!==null&&this.muted)return;
     this.frozen=at;
+    this.backing?.pause();
     // A wait for a chord freezes transport only. Notes already struck by
     // the player must still be audible while the other fingers catch up.
     if(waiting)return;
@@ -154,6 +162,7 @@ export class MusicClock {
     if(this.frozen===null)return;
     this.masterTime=this.frozen;this.zero=this.ctx.currentTime;
     this.frozen=null;this.muted=false;
+    this.backing?.start(this.masterTime,this.backing.first??this.masterTime,this.o.speed);
     this.restoreControllers(this.masterTime);
     const saved=this.suspended;
     this.suspended=[];
@@ -165,11 +174,13 @@ export class MusicClock {
     this.live=[];
   }
   close(){
+    this.backing?.close();
     this.enabled=false;this.suspended=[];this.flush();this.bank?.close();this.bank=null;this.mix.disconnect();this.limiter.disconnect();
     this.fxMix.disconnect();this.master.disconnect();this.guard.disconnect();
     if(this.own && this.ctx.state!=='closed')this.ctx.close().catch(()=>{});
   }
   voice(n,at,factor=1,playedPitch=null,token='',sustain=''){
+    if(this.backing && !n.cue)return;
     if(!this.enabled || this.live.length>(token||n.cue?244:220))return;
     const time=this.ctx.currentTime+Math.max(0,at-this.position)/1000/this.o.speed;
     const until=time+Math.max(.04,(n.end-Math.max(n.at,at))/1000/this.o.speed);
@@ -260,6 +271,7 @@ export class MusicClock {
       if(this.nextTick>=at-100*this.o.speed)this.click(sim.start-this.nextTick<=step+1,this.nextTick);
       this.nextTick+=step;
     }
+    if(this.backing)return;
     let nextBranch;
     for(let i=sim.eventIndex;i<sim.chart.events.length&&sim.chart.events[i].at<=at+95*this.o.speed;i++){
       const e=sim.chart.events[i];

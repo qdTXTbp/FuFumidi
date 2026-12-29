@@ -125,6 +125,7 @@ function navigate(e,i){
       <div class="rh-body" ref="panel" :class="{'rh-vinyl':r.tab==='library'}" :inert="r.run||r.result?true:undefined" id="rh-panel" role="tabpanel" :aria-labelledby="'rh-tab-'+r.tab">
       <div v-if="r.error" class="rh-feedback" role="alert">
         <Icon name="warn" :size="17"/><span>{{r.error}} <template v-if="r.conflict">· {{t('小节')}} {{r.conflict}}</template></span>
+        <button v-if="r.relink||r.music?.recording" class="rh-btn" @click="r.relinkRecording">{{t('检查关联')}}</button>
         <button class="rh-btn text icon rh-push" :aria-label="t('关闭')" @click="r.error=''"><Icon name="close"/></button>
       </div>
       <div class="rh-feedback" role="status" v-if="visible">

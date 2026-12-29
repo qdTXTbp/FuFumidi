@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue';
+import { createTimeMap } from '../../core/media-library/alignment.js';
 import { buildSong, parseMidi } from '../../core/midi.js';
 import { rhythm } from './useRhythm.js';
 import { useTrackShelf } from './useTrackShelf.js';
@@ -7,6 +8,7 @@ import { sleeveScene } from '../../core/rhythm/library-art.js';
 import LibrarySleeve from './LibrarySleeve.vue';
 import { publicBackground } from '../../core/rhythm/theme.js';
 const props=defineProps({look:Object,music:Object,bytes:Object,slow:Boolean});
+const mapping=computed(()=>props.music?.recording?createTimeMap(props.music.recording):null);
 const { sleeve } = useTrackShelf(rhythm());
 // Keep the palette tied to the song even in replays. Never use cover photos
 // as a stage texture. Personal photos remain available via the media picker.
@@ -67,8 +69,10 @@ function render(ms,paused=false,rate=1){
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
   const ctx=cv.getContext('2d');
   try {
-    if(b.type==='stone')viz.draw(ctx,Math.max(0,ms/1000),w,h);
-    else viz.render(ctx,Math.max(0,ms/1000),w,h);
+    const sec=mapping.value ? mapping.value.audioToMidi(ms/1000) : Math.max(0,ms/1000);
+    if (sec==null)ctx.clearRect(0,0,w,h);
+    else if(b.type==='stone')viz.draw(ctx,sec,w,h);
+    else viz.render(ctx,sec,w,h);
     frame=ms;
   }catch{clear();fallback();}
 }

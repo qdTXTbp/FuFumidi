@@ -49,7 +49,7 @@ const players=computed(()=>{
   return out;
 });
 const imported=computed(()=>records.value.local.map(row=>({
-  id:row.key,origin:'local',entry:row,title:row.title,style:'MIDI',length:row.length,count:row.count,scene:printFor(row)
+  id:row.key,origin:'local',entry:row,title:row.title,style:row.recording?t('音频联动'):'MIDI',length:row.length,count:row.count,scene:printFor(row)
 })));
 const playerGroups=computed(()=>records.value.groups.map(group=>({
   ...group,name:group.playlist==='default'&&group.name==='默认歌单'?t('默认歌单'):group.name,
@@ -551,7 +551,7 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
             </span>
             <span class="lv-caption" :key="track.id">
               <strong>{{coverTitle}}</strong>
-              <span><b v-if="caption.credit">{{caption.credit}}</b><time>{{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</time></span>
+              <span><b v-if="r.music.recording" data-linked-game>{{t('音频联动')}}</b><b v-else-if="caption.credit">{{caption.credit}}</b><time>{{clock(r.music.length)}} · {{Math.round(r.music.bpm)}} BPM</time></span>
             </span>
             <i v-if="r.listening" class="lv-progress" :style="{width:(albumPosition)+'%'}"></i>
           </button>

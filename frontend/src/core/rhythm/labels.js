@@ -26,6 +26,8 @@ const labels={
   badReplay:'回放损坏或未完成',incompatible:'设备无法完成锁定动作，请换设备或使用自动谱',
   noDevice:'未连接所选设备',soundUnavailable:'音频尚未就绪，请重新开始',badMedia:'素材格式或大小不受支持',
   storage:'本机保存失败，请检查可用空间',canceled:'已取消',saveFailed:'保存失败，请更换文件名',
+  localRecording:'音频联动谱面仅保存在本机',
+  linkChanged:'音频关联已变化，请重新配对',recordingUnavailable:'无法播放关联音频，请在音频曲库重新定位',
   needMidi:'请先导入与关卡匹配的原始 MIDI',badHash:'文件校验失败，请重新下载损坏的分卷',
   badCatalog:'社区目录格式不正确',downloadError:'暂时无法取得社区内容，已安装关卡可离线使用',busy:'下载进行中',
   unknownObject:'请刷新目录后重试',rights:'请确认分发授权并填写素材来源',tapMore:'请稳定跟拍至少三次',missingPart:'缺少所选演出素材的分卷',

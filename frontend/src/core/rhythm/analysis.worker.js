@@ -1,3 +1,4 @@
+import { mapRecording } from './recording-map.js';
 import { decodeScore } from './score.js';
 import { autoChart } from './chart.js';
 
@@ -17,6 +18,7 @@ self.onmessage=async ({data})=>{
   try {
     if(data.bytes){
       source=await decodeScore(data.bytes,data.options,progress);
+      if (data.options?.recording) source=await mapRecording(source,data.options.recording);
       self.postMessage({music:source});
     }else if(source){
       const chart=await autoChart(source,data.options,progress);

@@ -72,6 +72,9 @@ export function createTimeMap({ offsetSec = 0, anchors = [], audioDuration, midi
     audioToMidi(sec) {
       return Number.isFinite(sec) && sec >= 0 && sec <= aMax ? inRange(forward(sec), mMax) : null;
     },
+    // Keep signed bar positions when a recording starts mid-measure.
+    // Playback cursors must use the bounded methods above and below.
+    midiTimeUnbounded(sec) { return Number.isFinite(sec) ? inverse(sec) : null; },
     midiToAudio(sec) {
       return Number.isFinite(sec) && sec >= 0 && sec <= mMax ? inRange(inverse(sec), aMax) : null;
     },

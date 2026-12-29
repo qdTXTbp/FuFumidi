@@ -51,6 +51,7 @@ export async function storeSong(music,bytes,libraryId) {
   const key=music.key;
   const item={key,title:music.title,sequence:music.sequence,at:Date.now(),size:bytes.byteLength,
     count:music.notes.length,length:music.length,manualBpm:music.manualBpm};
+  if(music.recording)item.recording=music.recording;
   await run(['songs','metadata'],'readwrite',s=>{
     s('songs').put(bytes,key);
     const meta=s('metadata');

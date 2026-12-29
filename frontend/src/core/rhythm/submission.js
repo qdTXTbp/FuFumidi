@@ -41,6 +41,7 @@ export async function submission(input,{bytes,music,chart,assets=[],theme,media,
   const extra=new Map();
   if(isLevel(kind)||kind==='midi'){
     check(!!music?.key,'needMidi');
+    check(!music.recording,'localRecording');
     Object.assign(entry,{musicKey:music.key,duration:Math.ceil(music.length),sequence:music.sequence});
     if(kind==='midi'){
       check(bytes?.length<=sizes.midi&&await digest(bytes)===music.fingerprint,'mismatch');

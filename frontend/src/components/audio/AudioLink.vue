@@ -161,9 +161,9 @@ async function confirmMany(){
   }finally{pending.value=false;}
 }
 async function open(purpose){
+  if(purpose==='rhythm')return router.push({path:'/rhythm',query:{audio:row.value.id}});
   if(at.value<0)await audio.play(row.value.id,[row.value]);
   if(at.value<0)return;
-  if(purpose==='rhythm')return router.push({path:'/rhythm',query:{audio:row.value.id}});
   emit('stage',purpose);
 }
 </script>

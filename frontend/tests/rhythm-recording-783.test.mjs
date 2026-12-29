@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mapRecording,alignmentKey} from '../src/core/rhythm/recording-map.js';
+import {beatNumber,beatTime} from '../src/core/rhythm/score.js';
+import {MusicClock} from '../src/core/rhythm/audio.js';
+import {Recording} from '../src/core/rhythm/recording.js';
+
+const record=(options={})=>({
+  status:'confirmed',audioId:'a',midiId:'m',audioVersion:'a-fp',midiVersion:'m-fp',
+  audioDuration:6,midiDuration:4,purposes:['rhythm'],offsetSec:.25,anchors:[],...options
+});
+function source(){
+  return {key:'m.0',sequence:0,fingerprint:'m',length:4000,bpm:120,
+    bars:[{i:0,at:0,end:3000,num:4,den:4,beat:500,ramp:[{unit:0,at:0},{unit:2,at:1000},{unit:4,at:3000}]},
+      {i:1,at:3000,end:4000,num:2,den:4,beat:500}],
+    timing:{division:480},controls:[{ch:0,kind:'cc',cc:64,val:127,at:100},{ch:0,kind:'cc',cc:64,val:0,at:2000}],
+    notes:[0,500,1000,1500,2000,2500,3000,3500].map((at,i)=>({at,end:at+500,track:i<3?0:1,vel:80,pitch:66})),
+    stems:[{track:0,weight:5,size:3},{track:1,weight:2,size:5}],lead:0};
+}
+
+test('confirmed recording and track version define the local key without changing source MIDI',async()=>{
+  const sourceScore=source(), snapshot=structuredClone(sourceScore);
+  const mapped=await mapRecording(sourceScore,record());
+  assert.deepEqual(sourceScore,snapshot);
+  assert.equal(mapped.length,6000);
+  assert.equal(mapped.notes[0].at,250);
+  assert.equal(mapped.controls[1].at,2250);
+  assert.equal(mapped.bars[0].at,250);
+  assert.match(mapped.key,/^[0-9a-f]{64}\.0$/);
+  assert.equal(mapped.key,(await mapRecording(sourceScore,record({version:2,purposes:['viz','rhythm']}))).key);
+  assert.notEqual(mapped.key,(await mapRecording(sourceScore,record({audioVersion:'other'}))).key);
+  assert.notEqual(mapped.key,(await mapRecording(sourceScore,record({offsetSec:.5}))).key);
+  assert.equal(await mapRecording(sourceScore,null),sourceScore);
+  assert.throws(()=>alignmentKey(record({purposes:['viz']})),/linkChanged/);
+  await assert.rejects(mapRecording(sourceScore,record({anchors:[{midiSec:1,audioSec:2},{midiSec:0,audioSec:3}]})),/linkChanged/);
+});
+
+test('tempo breakpoints and alignment anchors within one bar compose exactly, even on a long recording',async()=>{
+  const anchors=[{midiSec:0,audioSec:0},{midiSec:.5,audioSec:1},{midiSec:2,audioSec:2},{midiSec:3,audioSec:4}];
+  const m=await mapRecording(source(),record({anchors,offsetSec:.125}));
+  const b=m.bars[0];
+  assert.deepEqual(m.notes.map(n=>n.at),[125,1125,1458,1792,2125,3125,4125,4625]);
+  assert.deepEqual([0,1,2,3,4].map(u=>beatTime(b,u)),[125,1125,1458,2125,4125]);
+  assert.ok(Math.abs(beatNumber(b,3125)-3.5)<1e-6);
+  const veryLong=source();
+  veryLong.notes.push({at:7200000,end:7201000,track:1});
+  const end=await mapRecording(veryLong,record({audioDuration:7250,midiDuration:7202,offsetSec:0,
+    anchors:[{midiSec:0,audioSec:.4},{midiSec:7200,audioSec:7214.8}]}));
+  assert.equal(end.notes.at(-1).at,7214800);
+});
+
+test('negative shift skips cropped attacks, preserves pedal state and reindexes bars and stems',async()=>{
+  const m=await mapRecording(source(),record({offsetSec:-1.5,audioDuration:1.21}));
+  assert.deepEqual(m.notes.map(n=>n.at),[0,500,1000]);
+  assert.equal(m.notes.at(-1).end,1210);
+  assert.deepEqual(m.controls.map(c=>[c.at,c.val]),[[0,127],[500,0]]);
+  assert.equal(m.lead,1);assert.equal(m.stems.length,1);assert.equal(m.stems[0].size,3);
+  const tail=await mapRecording(source(),record({offsetSec:-3.1}));
+  assert.equal(tail.bars[0].i,0);assert.ok(Math.abs(tail.bars[0].at+100)<1e-8);
+  await assert.rejects(mapRecording(source(),record({offsetSec:10})),/linkChanged/);
+});
+function setup({fallback=false, duration=6}={}) {
+  const calls=[],port=()=>({connect(){},disconnect(){}});
+  const el={duration,currentTime:0,paused:true,seeking:false,
+    async play(){this.paused=false;calls.push('play');},pause(){this.paused=true;},
+    set src(url){queueMicrotask(()=>{if(fallback&&url==='first')this.onerror();else this.oncanplay();});},
+    removeAttribute(){},load(){}};
+  const context={currentTime:0,destination:port(),state:'running',
+    createMediaElementSource:()=>port(),createGain:()=>({...port(),gain:{}}),
+    createDynamicsCompressor:()=>({...port(),threshold:{},ratio:{}})};
+  const bridge={async open(id,force,slot){calls.push([id,force,slot]);return {url:force?'second':'first',decoded:force};},
+    async close(url){calls.push('close '+url);},async cancel(){calls.push('cancel');}};
+  return {context,el,calls,recordingOptions:{bridge,media:()=>el}};
+}
+test('the game clock follows media during stalls and seek, with independent pre-roll and a finite judgement tail',async()=>{
+  const {context,el,calls,recordingOptions}=setup({fallback:true});
+  const clock=new MusicClock({...source(),recording:record()},{targets:[],extras:[]},{volume:.5,speed:1.25},
+    {context,recordingOptions,source:()=>{calls.push('synth');}});
+  await clock.prepare();
+  assert.deepEqual(calls,[['a',false,'rhythm'],'close first',['a',true,'rhythm']]);
+  assert.equal(clock.bank,null);
+  clock.seek(-1000,0);context.currentTime=.4;
+  assert.equal(clock.position,-500);assert.ok(el.paused);
+  context.currentTime=.8;assert.equal(clock.position,0);assert.equal(el.paused,false);
+  el.currentTime=2.2;context.currentTime=5;
+  assert.equal(clock.position,2200);context.currentTime=9;assert.equal(clock.position,2200);
+  assert.equal(el.playbackRate,1.25);
+  clock.freeze();assert.equal(el.paused,true);el.currentTime=2.3;assert.equal(clock.position,2200);
+  clock.resume();assert.equal(el.currentTime,2.2);assert.equal(el.paused,false);
+  clock.seek(3400);el.seeking=true;el.currentTime=1;assert.equal(clock.position,3400);
+  el.seeking=false;el.currentTime=3.4;assert.equal(clock.audibleAt(),3400);
+  clock.voice({pitch:70},3400);assert.equal(clock.live.length,0);
+  el.ended=true;assert.equal(clock.position,6000);context.currentTime+=.5;assert.equal(clock.position,6625);
+  clock.close();assert.equal(calls.at(-1),'close second');assert.ok(el.paused);
+});
+test('a changed file cannot silently play another take, including during cancellation',async()=>{
+  const {context,calls,recordingOptions}=setup({duration:16});
+  const changed=new Recording(record(),context,null,recordingOptions);
+  await assert.rejects(changed.prepare(),/linkChanged/);
+  assert.equal(calls.at(-1),'close first');
+  let finish;
+  recordingOptions.bridge.open=()=>new Promise(resolve=>{finish=resolve;});
+  const canceled=new Recording(record(),context,null,recordingOptions);
+  const running=canceled.prepare();canceled.close();finish({url:'late'});
+  await assert.rejects(running,/canceled/);
+  assert.deepEqual(calls.slice(-2),['cancel','close late']);
+});

@@ -1,3 +1,4 @@
+import { mapRecording } from './recording-map.js';
 import { decodeScore } from './score.js';
 import { chartHash, adapt, autoChart, chartIssues } from './chart.js';
 import { readSelection, builtInByKey } from './repertoire.js';
@@ -24,8 +25,12 @@ export async function matchReplay(value,library={}) {
   const official=replay.origin==='auto'?builtInByKey(musicKey):null;
   const bytes=official?await readSelection(official.id):await findLocalMidi(musicKey);
   if(!bytes)throw Error('needMidi');
-  const music=await decodeScore(bytes,{title:official?.title||replay.title,
+  let music=await decodeScore(bytes,{title:official?.title||replay.title,
     sequence:Number(musicKey.split('.')[1]),manualBpm:replay.manualBpm});
+  if(!official && music.key!==musicKey) {
+    const local=await get('metadata',musicKey);
+    if(local?.recording)music=await mapRecording(music,local.recording);
+  }
   if(music.key!==musicKey)throw Error('mismatch');
   const candidates=[];
   if(replay.origin==='auto'){

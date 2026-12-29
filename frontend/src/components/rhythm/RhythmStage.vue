@@ -223,6 +223,9 @@ function frame(){
   if(ended||destroyed)return;
   controller?.poll();
   if(ready.value&&!halted.value){
+    if(audio.backing?.issue){
+      issue.value=errorText(audio.backing.issue);pause();return;
+    }
     const at=audio.audibleAt()-o.offset*o.speed;
     advancePartner(at);
     if(playback)playback.advance(at);else sim.advance(at);
@@ -303,7 +306,7 @@ async function start(){
     await Promise.all([audio.prepare(),controller.connect(),partner?.connect()]);
     if(destroyed)return;
     sampleError.value=audio.sampleUnavailable||audio.tapUnavailable;
-    bankStatus.value=audio.bank?'SF2':t('内置音色');
+    bankStatus.value=audio.backing?t('音频联动'):audio.bank?'SF2':t('内置音色');
     bankError.value=audio.bankUnavailable?(audio.bankMessage||t('音色包加载失败，正在使用内置音色')):'';
     setup();ready.value=true;screen.value?.focus();
     if(bankError.value||document.hidden)pause();

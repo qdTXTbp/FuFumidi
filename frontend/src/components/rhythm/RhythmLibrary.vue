@@ -248,7 +248,7 @@ function segment(key,val){
             <LibraryCover :item="r.official||r.music"/>
           </span>
           <div class="rh-banner-front">
-            <small><i></i> {{r.official?(r.official.albumId==='album-0'?t('精选歌单'):r.official.album)+'  /  '+String(r.official.track).padStart(2,'0'):r.fixed?.author||'MIDI'}}　·　{{origin}}</small>
+            <small><i></i> {{r.official?(r.official.albumId==='album-0'?t('精选歌单'):r.official.album)+'  /  '+String(r.official.track).padStart(2,'0'):r.music.recording?t('音频联动'):r.fixed?.author||'MIDI'}}　·　{{origin}}</small>
             <h1 :title="headline">{{headline}}</h1>
             <span class="rh-facts">{{r.official?.artist?r.official.artist+'　·　':''}}{{Math.round(r.music.bpm)}} BPM　·　{{r.official?.meter||(r.music.bars[0].num+'/'+r.music.bars[0].den)}}　·　{{clock(r.music.length)}}</span>
           </div>
@@ -264,9 +264,10 @@ function segment(key,val){
           </i>
         </button>
         <div v-if="!r.official" class="rh-row rh-own">
-          <button class="rh-btn" @click="r.communityMusic=r.music.key;r.setTab('community')">{{t('找社区谱')}} · {{matches}}</button>
+          <button v-if="r.music.recording" class="rh-btn" @click="r.relinkRecording"><Icon name="merge" :size="15"/>{{t('音频联动')}} · {{t('对齐')}}</button>
+          <button v-else class="rh-btn" @click="r.communityMusic=r.music.key;r.setTab('community')">{{t('找社区谱')}} · {{matches}}</button>
           <button class="rh-btn" @click="r.draft()">{{t('自己写谱')}}</button>
-          <button class="rh-btn soft" @click="r.publishForm={kind:'midi'}"><Icon name="cloud" :size="15"/>{{t('上传到社区')}}</button>
+          <button v-if="!r.music.recording" class="rh-btn soft" @click="r.publishForm={kind:'midi'}"><Icon name="cloud" :size="15"/>{{t('上传到社区')}}</button>
         </div>
         <div class="rh-quad">
           <button v-for="x in MODES" :key="x" :disabled="!!r.fixed&&!r.customAuto&&x!==r.fixed.mode"
@@ -396,13 +397,13 @@ function segment(key,val){
                 <option :value="-1">{{o.mode==='perform'&&!o.rawNotes?t('自动选择主奏'):t('全部声部')}}</option>
                 <option v-for="s in r.music.stems" :key="s.track" :value="s.track">{{s.track===r.music.lead?'★ ':''}}{{s.name||s.track+1}} · {{s.size}}</option>
               </select>
-              <button class="rh-btn" :disabled="!r.chart" @click="r.audition('track',o.track<0?r.music.lead:o.track)">{{r.listening.startsWith('track')?t('停止试听'):t('独奏试听')}}</button>
+              <button v-if="!r.music.recording" class="rh-btn" :disabled="!r.chart" @click="r.audition('track',o.track<0?r.music.lead:o.track)">{{r.listening.startsWith('track')?t('停止试听'):t('独奏试听')}}</button>
               <template v-if="!o.rawNotes">
                 <label class="rh-check" v-if="o.mode!=='perform'"><input type="checkbox" v-model="o.expand">{{t('智能扩展')}}</label>
-                <label>{{t('自动编曲')}} <select v-model="o.arrange"><option v-for="x in ['off','rhythm','bass','full']" :key="x" :value="x">{{label(x==='rhythm'?'drums':x)}}</option></select></label>
+                <label v-if="!r.music.recording">{{t('自动编曲')}} <select v-model="o.arrange"><option v-for="x in ['off','rhythm','bass','full']" :key="x" :value="x">{{label(x==='rhythm'?'drums':x)}}</option></select></label>
               </template>
             </div>
-            <div class="rh-row" v-else>
+            <div class="rh-row" v-else-if="!r.music.recording">
               <button v-for="s in r.music.stems.slice(0,16)" :key="s.track" class="rh-btn" :aria-pressed="r.listening==='track'+s.track" @click="r.audition('track',s.track)">
                 <Icon :name="r.listening==='track'+s.track?'stop':'play'" :size="12"/>{{s.name||s.track+1}} · {{s.size}}
               </button>
@@ -418,7 +419,7 @@ function segment(key,val){
               <span v-if="r.music.timed">SMPTE</span>
 
             </div>
-            <div class="rh-row" v-if="!r.official&&!r.fixed">
+            <div class="rh-row" v-if="!r.official&&!r.fixed&&!r.music.recording">
               <label>{{t('手动标拍')}} <input class="rh-num" type="number" min="0" max="400" v-model.number="tempo"> BPM</label>
               <button class="rh-btn" :disabled="tempo!==0&&(tempo<20||tempo>400)" @click="r.reparse({manualBpm:tempo})">{{t('应用')}}</button>
               <span class="rh-hint">{{t('填 0 恢复原速度图')}}</span>
