@@ -479,7 +479,17 @@ const labels = {
   "无法读取时长": ["Unable to read duration","再生時間を取得できません"],
   "无效的分轨范围": ["Invalid cue range","無効なトラック範囲"],
   "找不到 FFmpeg": ["FFmpeg not found","FFmpeg が見つかりません"],
-  "无效的歌单": ["Invalid playlist","無効なプレイリスト"]
+  "无效的歌单": ["Invalid playlist","無効なプレイリスト"],
+  "播放位置": ["Playhead","再生位置"],
+  "轨道名称": ["Track name","トラック名"],
+  "轨道头宽度": ["Track header width","トラックヘッダーの幅"],
+  "裁剪": ["Trim","トリミング"],
+  "移动": ["Move","移動"],
+  "独立复制": ["Independent copy","個別に複製"],
+  "联动复制": ["Linked copy","リンク複製"],
+  "无法独立复制，请检查来源和剩余轨数。": ["Cannot create an independent copy. Check the source and available track slots.","個別に複製できません。コピー元と追加できるトラック数を確認してください。"],
+  "无法放置到此轨道": ["Cannot drop on this track","このトラックには配置できません"],
+  "副本": ["Copy","コピー"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));
