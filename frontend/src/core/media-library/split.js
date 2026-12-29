@@ -5,7 +5,7 @@ export const AUDIO_PREFIX = 'audio:';
 export const AUDIO_DEFAULT = 'audio:default';
 export const AUDIO_STATE = 'fufumidi_audio_library_v1';
 export const SPLIT_SNAPSHOT = 'fufumidi_before_audio_split_v1';
-export const AUDIO_EXT = /\.(mp3|wav|wave|flac|m4a|m4b|aac|ogg|oga|opus|alac|aiff?|aifc|ape|wma|wv|caf|dsf|dff|dts|ac3|mka|weba)$/i;
+export const AUDIO_EXT = /\.(mp3|wav|wave|flac|m4a|m4b|aac|ogg|oga|opus|alac|aiff?|aifc|ape|wma|wv|wavpack|caf|dsf|dff|dts|ac3|mka|weba)$/i;
 const MIDI_EXT = /\.(mid|midi|kar|rmi|smf)$/i;
 export const audioKey = id => typeof id === 'string' && id.startsWith(AUDIO_PREFIX);
 export function audioRecord(row) {
@@ -34,7 +34,7 @@ export function syncFingerprint(fp) {
 export function localAudioIds(state, original) {
   const ids = new Set(original?.ids || []);
   for (const p of state?.playlists || []) for (const id of p.songIds || []) ids.add(id);
-  for (const key of ['queueIds','favorites']) for (const id of state?.[key] || []) ids.add(id);
+  for (const key of ['libraryOrder','queueIds','favorites']) for (const id of state?.[key] || []) ids.add(id);
   for (const link of state?.links || []) if (link.audioId) ids.add(link.audioId);
   for (const id of Object.keys(state?.stats || {})) ids.add(id);
   return ids;

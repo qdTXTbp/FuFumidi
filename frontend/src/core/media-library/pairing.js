@@ -65,3 +65,46 @@ export function linkedClock(record,song,duration) {
     },
   };
 }
+
+// Apply one confirmed batch without scanning the entire catalogue per item.
+// Views pass the exact pair + version shown to the user into the transaction.
+export function saveBatch(links, pairs, audioById, midiById) {
+  const assigned=new Map();
+  for(const p of pairs){
+    if(assigned.has(p.audioId))throw Error('pair-duplicate');
+    assigned.set(p.audioId,[]);
+  }
+  for(const p of links)assigned.get(p.audioId)?.push(p);
+  const accepted=[];
+  for(const p of pairs){
+    const audio=audioById.get(p.audioId),midi=midiById.get(p.midiId);
+    const updated=saveAssociation(assigned.get(p.audioId),audio,midi,p);
+    accepted.push(updated.pop());
+    assigned.set(p.audioId,new Map(updated.map(p=>[p.midiId,p])));
+  }
+  const retained=[];
+  for(const p of links){
+    const changed=assigned.get(p.audioId);
+    const entry=changed?changed.get(p.midiId):p;
+    if(entry)retained.push(entry);
+  }
+  return retained.concat(accepted);
+}
+
+export function versionedChoices(candidates,audioById,midiById){
+  return candidates.map(p=>({...p,id:JSON.stringify([p.audioId,p.midiId,
+    versionOf(audioById.get(p.audioId)),versionOf(midiById.get(p.midiId))])}));
+}
+
+// The list must distinguish e.g. two different tracks both titled "take".
+// Include basename and a stable local ID suffix only for duplicate titles.
+export function editionNames(midis,origins) {
+  const count=new Map(),names=new Map();
+  for(const {name} of midis)count.set(name,(count.get(name)||0)+1);
+  for(const {id,name} of midis){
+    const file=origins[id]?.[0]?.split(/[\\/]/).pop();
+    const label=file&&file.replace(/\.(?:midi?|kar|rmi)$/i,'')===name?file:name;
+    names.set(id,count.get(name)>1?label+' · '+id.slice(-6):name);
+  }
+  return names;
+}

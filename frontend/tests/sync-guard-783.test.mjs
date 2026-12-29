@@ -209,3 +209,26 @@ test('valid pull applies both stores and ordered duplicate references, then writ
   assert.deepEqual(f.playlists.get('default').songIds,['good',newId,'good']);
   assert.equal(f.mirrors.length,2);
 });
+
+test('10,000 local audio references and their manual ordering are absent from all three sync payloads',async()=>{
+  const ids=Array.from({length:10000},(_,i)=>'audio:private-'+i);
+  const stale={id:'legacy-without-prefix',name:'private-old.mid',kind:'midi',bytes:smf()};
+  const source='D:/private/demo.wavpack';
+  const audio={version:1,libraryOrder:[...ids.slice().reverse(),stale.id],queueIds:ids.slice(1,71),
+    favorites:[ids[44]],stats:{[ids[43]]:{c:5}},playlists:[{id:'audio:list:1',name:'private',songIds:ids}],
+    links:[{audioId:ids[13],midiId:valid.id,purposes:['rhythm'],offsetSec:0.213}],
+    transcriptions:[{audioId:ids[18],midiId:valid.id,source,taskId:'private-job'}],
+    origins:{[valid.id]:['D:/private/local.mid']}};
+  const rows=[valid,stale,{id:'wavpack',path:source,name:'private-fake.mid',bytes:smf()}];
+  for(const mode of ['merge','push','pull']){
+    const f=fixture({audio,rows,remote:{...cloud,songs:[{id:valid.name,hasData:true,updatedAt:2}]}});
+    const result=await f.sync(mode);
+    assert.ok(result.ok,result.error);
+    assert.equal(f.values[AUDIO_STATE],JSON.stringify(audio));
+    assert.equal(f.sql.size,3);
+    assert.deepEqual(f.indexed.get(stale.id),stale);
+    assert.deepEqual(f.sql.get('wavpack'),rows[2]);
+    assert.doesNotMatch(JSON.stringify(f.requests),/audio:|private|source|offsetSec|legacy-without-prefix|wavpack/);
+    assert.deepEqual(f.requests.findLast(r=>r.path==='/sync').body.songs.map(s=>s.id),[valid.name]);
+  }
+});

@@ -2,11 +2,14 @@
 import {computed,ref,shallowRef,watch,onBeforeUnmount} from 'vue';
 import {useRouter} from 'vue-router';
 import Icon from '../Icon.vue';
+import SongWindow from '../SongWindow.vue';
 import AudioTimeline from './AudioTimeline.vue';
+import {usePairDrop} from './pair-drop.js';
+import {allowFiles} from './audio-drag.js';
 import {useAppStore} from '../../stores/app';
 import {useListening} from '../../stores/listening.js';
 import {createTimeMap,midiOnsets,suggestAlignment} from '../../core/media-library/alignment.js';
-import {purposes,versionOf} from '../../core/media-library/pairing.js';
+import {purposes,versionOf,versionedChoices,editionNames} from '../../core/media-library/pairing.js';
 import {readMidiReference} from '../../core/media-library/linked.js';
 import { t } from '../../core/i18n.js';
 import { fmtTime } from '../../core/util.js';
@@ -31,8 +34,12 @@ const map=computed(()=>{
   catch{return null;}
 });
 const warning=computed(()=>song.value&&duration.value&&Math.abs(song.value.totalSec-duration.value)>Math.max(1,duration.value*.03));
-const picked=ref([]),batch=ref(false),midiQuery=ref(''),sourceQuery=ref('');
-const matches=computed(()=>audio.suggestions.map(p=>({...p,id:JSON.stringify([p.audioId,p.midiId])})));
+const picked=ref(new Set()),batch=ref(false),midiQuery=ref(''),sourceQuery=ref('');
+const names=computed(()=>editionNames(app.midiSongs,audio.origins));
+const matches=computed(()=>versionedChoices(audio.suggestions,audio.byId,midiIndex.value));
+const selected=computed(()=>matches.value.filter(p=>picked.value.has(p.id)));
+const replacing=computed(()=>midi.value?purposes.filter(k=>usage.value.includes(k)&&
+  existing.value.some(p=>p.midiId!==midiId.value&&p.purposes.includes(k))):[]);
 const filters=(list,q,id)=>{
   const key=q.trim().toLocaleLowerCase();
   const rows=key?list.filter(r=>(r.title||r.name||r.displayName||'').toLocaleLowerCase().includes(key)):list;
@@ -43,6 +50,20 @@ const filters=(list,q,id)=>{
 const audioItems=computed(()=>filters(audio.library,sourceQuery.value,row.value?.id));
 const midiItems=computed(()=>filters(app.midiSongs,midiQuery.value,midiId.value));
 function selectAudio(id){audio.alignmentId=id;audio.prefs.selected=id;audio.savePrefs();}
+const pairOver=ref(false);
+const {offer,importMidi,pairBusy,reset:resetPair}=usePairDrop((source,id)=>{
+  if(source.id===row.value?.id&&id!==midiId.value)pickMidi(id);
+});
+function dropMidi(event){
+  pairOver.value=false;
+  const files=event.dataTransfer?.files;
+  if(files?.length===1)return importMidi(row.value,files[0]);
+  app.toast(t('请拖入一份 MIDI 文件（不超过 64 MB）'),'warn');
+}
+function signedOffset(record){
+  const ms=Number((record.offsetSec*1000).toFixed(2));
+  return (ms>0?'+':'')+ms+' ms';
+}
 const timelineVersion=ref(0);
 let pendingSeek=null;
 onBeforeUnmount(()=>{pendingSeek=null;});
@@ -93,8 +114,12 @@ async function analyze(){
   finally{off?.();if(seq===scan)progress.value=-1;}
 }
 watch([()=>row.value?.id,()=>row.value?.path],()=>{
+  resetPair();pairOver.value=false;
+  const request=audio.pendingMidi;
+  audio.pendingMidi=null;
+  const dropped=request?.audioId===row.value?.id&&midiIndex.value.has(request?.midiId)?request.midiId:'';
   const candidate=matches.value.find(p=>p.audioId===row.value?.id&&!p.ambiguous);
-  pickMidi(existing.value.find(p=>p.purposes.includes('viz'))?.midiId||existing.value[0]?.midiId||candidate?.midiId||'');
+  pickMidi(dropped||existing.value.find(p=>p.purposes.includes('viz'))?.midiId||existing.value[0]?.midiId||candidate?.midiId||'');
   if(row.value?.duration>600){halt();data.value=null;loadError.value='';}
   else void analyze();
 },{immediate:true});
@@ -107,18 +132,6 @@ watch([midi,()=>midi.value?.meta?.fp],async([item],_,clean)=>{
     if(active)song.value=decoded;
   }catch{if(active)midiError.value=true;}
 },{immediate:true});
-async function addMidi(){
-  const b=window.fuBridge;
-  const path=await b?.pickFile({filters:[{name:'MIDI',extensions:['mid','midi','kar','rmi']}]});
-  if(!path)return;
-  const name=path.split(/[\\/]/).pop();
-  try {
-    const bytes=new Uint8Array(await b.readBinary(path));
-    const added=await app.importFiles([{sourcePath:path,name,bytes}],'all',{background:true});
-    const id=added[0]||app.midiSongs.find(r=>audio.origins[r.id]?.includes(path))?.id;
-    if(id)pickMidi(id);
-  }catch{app.toast(t('无法读取 MIDI'),'warn');}
-}
 async function suggest(){
   if(!data.value)await analyze();
   if(!data.value||!song.value)return;
@@ -159,16 +172,19 @@ async function unlink(p){
   }
 }
 async function confirmMany(){
-  const rows=matches.value.filter(p=>picked.value.includes(p.id));
-  if(!rows.length||pending.value)return;
+  const rows=selected.value;
+  if(!rows.length||pending.value||audio.locked)return;
   if(new Set(rows.map(p=>p.audioId)).size!==rows.length){
     app.toast(t('批量配对时每首音频只选一份 MIDI'),'warn');return;
   }
-  if(!await app.confirmDialog({title:t('确认批量配对')+' · '+rows.length,msg:t('按零偏移关联到可视化、练习和音游')}))return;
   pending.value=true;
   try{
+    if(!await app.confirmDialog({title:t('确认批量配对')+' · '+rows.length,msg:t('按零偏移关联到可视化、练习和音游')}))return;
+    if(selected.value.length!==rows.length||rows.some((r,i)=>selected.value[i].id!==r.id)){
+      app.toast(t('候选已更改，请重新确认'),'warn');return;
+    }
     if(audio.confirmLinks(rows.map(p=>({...p,source:'sibling'})))){
-      selectAudio(rows[0].audioId);pickMidi(rows[0].midiId);picked.value=[];batch.value=false;
+      selectAudio(rows[0].audioId);pickMidi(rows[0].midiId);picked.value.clear();batch.value=false;
       app.toast(t('已保存联动'),'ok');
     }
   }finally{pending.value=false;}
@@ -191,22 +207,26 @@ async function open(purpose){
     </div>
     <template v-else-if="batch">
       <div class="line">
-        <button class="btn" @click="picked=matches.filter(p=>!p.ambiguous).map(p=>p.id)">{{t('选择唯一匹配')}}</button>
-        <button class="btn" @click="picked=[]">{{t('清空')}}</button>
-        <button class="btn primary" :disabled="!picked.length||pending" @click="confirmMany">{{ t('确认批量配对') }} · {{picked.length}}</button>
+        <button class="btn" @click="picked=new Set(matches.filter(p=>!p.ambiguous).map(p=>p.id))">{{t('选择唯一匹配')}}</button>
+        <button class="btn" @click="picked.clear()">{{t('清空')}}</button>
+        <button class="btn primary" :disabled="!selected.length||pending||audio.locked" @click="confirmMany">{{ t('确认批量配对') }} · {{selected.length}}</button>
       </div>
       <p v-if="!matches.length">{{t('暂无同目录同名候选')}}</p>
-      <div v-else class="choices">
-        <label v-for="p of matches.slice(0,500)" :key="p.id">
+      <SongWindow v-else class="choices" :items="matches" :row-height="48" v-slot="{item:p,index,style}">
+        <label :data-song-index="index" :style="style">
           <input type="checkbox" v-model="picked" :value="p.id">
-          <span>{{audio.byId.get(p.audioId)?.displayName}}</span>
-          <Icon name="merge" :size="15"/><b>{{midiIndex.get(p.midiId)?.name}}</b>
+          <span :title="audio.byId.get(p.audioId)?.path">{{audio.byId.get(p.audioId)?.displayName}}</span>
+          <Icon name="merge" :size="15"/><b :title="names.get(p.midiId)">{{names.get(p.midiId)}}</b>
+          <small>{{fmtTime(midiIndex.get(p.midiId)?.meta?.dur||0)}}</small>
           <small v-if="p.ambiguous">{{ t('多项候选') }}</small>
         </label>
-      </div>
+      </SongWindow>
     </template>
     <template v-else>
-      <div class="sources">
+      <div class="sources" data-pair-target :class="{'pair-over':pairOver}" :title="t('拖入 MIDI 预览配对')"
+        @fufu-pair-midi.stop="offer(row,$event.detail?.midiId)" @dragover="pairOver=allowFiles($event)"
+        @dragleave="$event.currentTarget.contains($event.relatedTarget)||(pairOver=false)"
+        @drop.stop.prevent="dropMidi">
         <label><b>{{t('音频')}}</b>
           <input v-if="audio.library.length>100" v-model="sourceQuery" :placeholder="t('搜索音频')">
           <select :value="row.id" @change="selectAudio($event.target.value)">
@@ -217,17 +237,18 @@ async function open(purpose){
           <input v-if="app.midiSongs.length>100" v-model="midiQuery" :placeholder="t('搜索曲目')">
           <select data-pair-midi :value="midiId" @change="pickMidi($event.target.value)">
             <option value="">{{t('选择 MIDI')}}</option>
-            <option v-for="m of midiItems" :key="m.id" :value="m.id">{{m.name}} · {{fmtTime(m.meta?.dur||0)}}</option>
+            <option v-for="m of midiItems" :key="m.id" :value="m.id">{{names.get(m.id)}} · {{fmtTime(m.meta?.dur||0)}}</option>
           </select>
         </label>
-        <button class="btn" data-pair-open @click="addMidi"><Icon name="folder" :size="15"/>{{t('导入 MIDI')}}</button>
+        <button class="btn" data-pair-open :disabled="pairBusy" @click="importMidi(row)"><Icon name="folder" :size="15"/>{{pairOver?t('拖入 MIDI 预览配对'):t('导入 MIDI')}}</button>
       </div>
       <div v-if="existing.length" class="pairs">
         <div v-for="p of existing" :key="p.midiId" class="saved" :class="{selected:p.midiId===midiId}">
-          <button @click="pickMidi(p.midiId)">{{midiIndex.get(p.midiId)?.name||t('MIDI 不可用')}} · v{{p.version}} · {{p.purposes.map(k=>options[k]).join(' / ')}}</button>
+          <button @click="pickMidi(p.midiId)">{{names.get(p.midiId)||t('MIDI 不可用')}} · v{{p.version}} · {{signedOffset(p)}} · {{p.purposes.map(k=>options[k]).join(' / ')||t('未分配用途')}}</button>
           <button :title="t('解除关联')" :aria-label="t('解除关联')" @click="unlink(p)"><Icon name="close" :size="12"/></button>
         </div>
       </div>
+      <small v-if="replacing.length">{{t('确认后切换版本')}} · {{replacing.map(k=>options[k]).join(' / ')}}</small>
       <div class="line">
         <button class="btn" :disabled="audio.decoding" @click="audition"><Icon :name="at>=0&&app.playing?'pause':'play'" :size="14"/>{{ at>=0&&app.playing?t('暂停'):t('试听') }}</button>
         <span>{{fmtTime(Math.max(0,at))}} / {{fmtTime(duration||0)}}</span>
@@ -301,12 +322,16 @@ label,.line span,small{color:var(--steel)}
 label{white-space:nowrap}
 .result{padding:var(--sp-2) var(--sp-3);border-radius:var(--r-sm);background:var(--accent-dim)}
 .pairs{max-height:125px;overflow:auto;gap:var(--sp-1)}
+.sources.pair-over{outline:2px dashed var(--accent);outline-offset:4px;border-radius:var(--r-sm)}
 .saved{gap:0;border-radius:var(--r-sm);max-width:100%;overflow:hidden;background:var(--surface-soft)}
 .saved.selected{background:var(--accent-dim);color:var(--accent)}
 .saved button{background:transparent;border:0;color:inherit;font:inherit;display:inline-block;min-width:26px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:var(--sp-2);cursor:pointer}
 .saved button:hover{color:var(--accent)}
 footer{position:sticky;bottom:calc(-1 * var(--sp-4));background:var(--canvas);padding-block:var(--sp-3);border-top:1px solid var(--hairline);z-index:1}
-.choices label{padding:var(--sp-3) 0;border-bottom:1px solid var(--hairline)}
+.choices{max-height:60vh;overflow:auto}
+.choices label{height:48px;box-sizing:border-box;border-bottom:1px solid var(--hairline);cursor:pointer}
+.choices label :is(b,span){flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden}
+.choices label:hover{background:var(--surface-soft)}
 .empty{display:grid;place-items:center;min-height:230px}
 @container(max-width:690px){.sources{display:grid;grid-template-columns:1fr}.sources label{min-width:0}.sources b{width:42px}footer{position:relative;bottom:auto}}
 </style>

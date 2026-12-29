@@ -1,5 +1,7 @@
 <script setup>
-import { computed } from 'vue';
+import {computed,ref} from 'vue';
+import {audioDrag,beforeRow,historyKeys,allowFiles,restoreFocus} from './audio-drag.js';
+import AudioDragGhost from './AudioDragGhost.vue';
 import { useListening } from '../../stores/listening.js';
 import { useRouter, useRoute } from 'vue-router';
 import { t } from '../../core/i18n.js';
@@ -18,24 +20,64 @@ function show(id) { audio.selectList(id); toLibrary(); }
 function search() {
   audio.prefs.group = ''; audio.prefs.tab = 'library'; audio.savePrefs(); toLibrary();
 }
+const hover=ref('');
+const {drag,preview}=audioDrag({
+  start(e){
+    const el=e.target.closest('[data-audio-list]');
+    if(!el||audio.locked||!audio.ready||audio.loading)return false;
+    return {id:el.dataset.audioList,text:el.title,handle:!!e.target.closest('.handle')};
+  },
+  hit(el,s){
+    const list=el?.closest('[data-audio-list]');
+    if(list&&s.root.contains(list))return {id:list.dataset.audioList,before:beforeRow(list,s.y)};
+    if(el===s.root)return {id:null};
+  },
+  commit(target,src){
+    if(target.id!==undefined)audio.reorderLists(src.id,target.id,target.before);
+  },
+});
+function step(e,id){
+  if(!e.altKey||!['ArrowUp','ArrowDown'].includes(e.key))return;
+  e.preventDefault();e.stopPropagation();
+  const i=audio.playlists.findIndex(p=>p.id===id),up=e.key==='ArrowUp';
+  const target=audio.playlists[i+(up?-1:1)];
+  if(target){audio.reorderLists(id,target.id,up);restoreFocus(e.target);}
+}
+function over(e){
+  if(!allowFiles(e))return;
+  const target=e.target.closest('[data-audio-target]');
+  hover.value=target&&!target.hasAttribute('data-read-only')?target.dataset.audioTarget:'';
+}
+function leave(e){if(!e.currentTarget.contains(e.relatedTarget))hover.value='';}
+function drop(e){
+  hover.value='';
+  const id=e.target.closest('.entry')?.dataset.audioTarget;
+  void audio.ingest('drop',Array.from(e.dataTransfer.files||[]),id);
+}
 </script>
 
 <template>
-  <div class="local-shelf">
+  <div class="local-shelf" @keydown="historyKeys($event,audio)" @dragover="over" @dragleave="leave" @drop.stop.prevent="drop">
     <label class="lookup"><Icon name="search" :size="14"/>
       <input v-model="audio.prefs.query" type="search" :placeholder="t('搜索音频')" :aria-label="t('搜索音频')" @input="search">
     </label>
     <nav :aria-label="t('音频曲库')">
-      <button v-for="[id,icon,title] of groups" :key="id" class="entry" :class="{active:audio.prefs.list===id}" @click="show(id)">
+      <button v-for="[id,icon,title] of groups" :key="id" class="entry" :data-audio-target="id" :data-read-only="id==='recent'||id==='most'?'':null"
+        :class="{active:audio.prefs.list===id,copying:(audio.dropList||hover)===id}" @click="show(id)">
         <Icon :name="icon" :size="15"/><span>{{ title }}</span><small>{{ audio.counts[id] }}</small>
       </button>
     </nav>
     <header><b>{{ t('歌单') }}</b><button :title="t('新建歌单')" :aria-label="t('新建歌单')" :disabled="audio.locked" @click="toLibrary();audio.create()"><Icon name="plus" :size="15"/></button></header>
-    <nav class="lists" :aria-label="t('歌单')">
-      <button v-for="p of audio.playlists" :key="p.id" class="entry" :class="{active:audio.prefs.list===p.id}" :title="p.name" @click="show(p.id)">
+    <nav class="lists" tabindex="-1" data-audio-scroll :aria-label="t('歌单')" @pointerdown="drag.down">
+      <button v-for="p of audio.playlists" :key="p.id" class="entry" :data-audio-list="p.id" :data-audio-target="p.id"
+        :class="{active:audio.prefs.list===p.id,copying:(audio.dropList||hover)===p.id,
+          before:preview?.id===p.id&&preview.before,after:preview?.id===p.id&&!preview.before}"
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" :title="p.name" @keydown="step($event,p.id)" @click="show(p.id)">
+        <i class="handle" :title="t('拖动排序 · Alt + ↑↓')"><Icon name="drag" :size="15"/></i>
         <Icon name="folder" :size="15"/><span>{{ p.name }}</span><small>{{ p.songIds.length }}</small>
       </button>
     </nav>
+    <AudioDragGhost :preview="preview"/>
     <footer><Icon name="storage" :size="14"/>{{ t('仅存本机') }}</footer>
   </div>
 </template>
@@ -49,6 +91,14 @@ button{background:none;border:0;cursor:pointer;color:inherit;font:inherit;border
 button:hover{background:var(--surface-soft);color:var(--ink)}
 .entry{width:100%;min-height:34px}
 .entry.active{color:var(--accent);background:var(--accent-dim);font-weight:600}
+.entry{user-select:none;touch-action:pan-y}
+.entry.before{box-shadow:inset 0 2px var(--accent)}
+.entry.after{box-shadow:inset 0 -2px var(--accent)}
+.entry.copying{outline:1px dashed var(--accent);outline-offset:-1px;background:var(--accent-dim)}
+.entry.copying small:before{content:"+ ";font-weight:700}
+.handle{cursor:grab;touch-action:none;width:19px;height:26px;display:flex;align-items:center;justify-content:center;color:var(--stone);margin-block:-4px}
+.lists .entry{cursor:grab}
+.lists .entry:active{cursor:grabbing}
 .entry span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .entry small{font-variant-numeric:tabular-nums;color:inherit;opacity:.82}
 header{justify-content:space-between;padding-left:var(--sp-2);border-top:1px solid var(--hairline);padding-top:var(--sp-2);font-size:var(--fs-xs)}

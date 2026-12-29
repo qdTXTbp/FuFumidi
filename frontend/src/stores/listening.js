@@ -1,10 +1,12 @@
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
+import {reorderVisible,sameOrder} from '../core/list-reorder.js';
+import {manualOrder,moveMembers,memberKeys,appendReferences,editHistory,restorable} from '../core/media-library/order.js';
 import { useAppStore } from './app';
 import { usePlaylistStore } from './playlist';
 import { useTabsStore } from './tabs';
 import { t } from '../core/i18n.js';
-import {saveAssociation,candidatesFor} from '../core/media-library/pairing.js';
+import {saveBatch,candidatesFor} from '../core/media-library/pairing.js';
 import {currentResult,transcriptionCandidates,transcriptionRecord} from '../core/media-library/workflow.js';
 import { AUDIO_DEFAULT, AUDIO_STATE, SPLIT_SNAPSHOT, audioRecord, snapshotOf, installSplit } from '../core/media-library/split.js';
 
@@ -20,13 +22,20 @@ const toItem=row=>({id:row.id,kind:'audio',name:row.title||row.displayName,song:
 const asRow=s=>s.audio||{id:s.id,legacy:true,title:s.name,displayName:s.name,added:s.meta?.time||0,
   duration:s.meta?.dur||0,size:s.meta?.size,fp:s.meta?.fp,path:s.meta?.path||'',artist:'',tags:''};
 
-function notify(err) {
+function audioErrorText(code) {
   const msg={AUDIO_RELOCATE:t('文件已移动或已更改'),AUDIO_CHANGED:t('文件内容与原记录不同'),
     AUDIO_LIMIT:t('超出本机缓存限制'),AUDIO_SPACE:t('可用磁盘空间不足'),ENOSPC:t('可用磁盘空间不足'),
-    EEXIST:t('文件已存在'), AUDIO_INVALID:t('无法读取音频'),AUDIO_DECODE:t('无法读取音频')};
+    EEXIST:t('文件已存在'),AUDIO_INVALID:t('无法读取音频'),AUDIO_DECODE:t('无法读取音频'),
+    ENOENT:t('文件不存在'),EACCES:t('无权读取文件'),EPERM:t('无权读取文件'),
+    AUDIO_PATH:t('文件格式或路径不受支持'),AUDIO_TIMEOUT:t('读取超时'),
+    AUDIO_STREAM:t('未找到音轨'),AUDIO_DURATION:t('无法读取时长'),AUDIO_CUE:t('无效的分轨范围'),
+    AUDIO_FFMPEG:t('找不到 FFmpeg'),AUDIO_LIST:t('无效的歌单')};
+  return msg[code]||t('音频操作失败');
+}
+function notify(err) {
   const code=err?.error||err?.message||err;
   if(code==='AUDIO_CANCELLED')return;
-  useAppStore().toast(msg[code]||t('音频操作失败'),'warn',{detail:String(code||'')});
+  useAppStore().toast(audioErrorText(code),'warn',{detail:String(code||'')});
 }
 export function groupKeys(row,view) {
   if(view==='album')return [row.album||t('未知专辑')];
@@ -42,15 +51,17 @@ export function groupKeys(row,view) {
 export const useListening=defineStore('listening',{
   state:()=>({
     prefs:pref(), ready:false,locked:false,loading:false,issue:'',progress:null,importErrors:[],
-    playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], links:[], origins:{}, transcriptions:[], midiMode:'order',
+    // Transient interaction state is never written to either index.
+    undoEdits:[],redoEdits:[],dropList:'',pendingMidi:null,
+    libraryOrder:[],playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], links:[], origins:{}, transcriptions:[], midiMode:'order',
     missing:{}, decoding:false, target:'', decoded:false, detailId:'', menuId:'', alignmentId:'', lastReport:null,
   }),
   getters:{
     suggestions(){
-      const linked=new Set(this.links.map(l=>l.audioId+'|'+l.midiId));
+      const linked=new Set(this.links.map(l=>JSON.stringify([l.audioId,l.midiId])));
       const songs=useAppStore().midiSongs;
       return transcriptionCandidates(this.transcriptions,this.byId,songs,candidatesFor(this.library,songs,this.origins))
-        .filter(r=>!linked.has(r.audioId+'|'+r.midiId));
+        .filter(r=>!linked.has(JSON.stringify([r.audioId,r.midiId])));
     },
     audioMode:s=>s.prefs.mode==='audio',
     library(){return useAppStore().songs.filter(s=>s.kind==='audio').map(asRow);},
@@ -65,6 +76,11 @@ export const useListening=defineStore('listening',{
       return {all:this.library.length,favorites:this.favorites.length,queue:this.queue.length,
         recent:values.filter(x=>x.last).length,most:values.filter(x=>x.c>0).length};
     },
+    canReorder(){
+      const {list,sort,reverse}=this.prefs;
+      return list==='queue'||(sort==='added'&&!reverse&&!['recent','most'].includes(list));
+    },
+    natural(){return manualOrder(this.library,this.libraryOrder);},
     filtered(){
       const {query,list,sort,reverse}=this.prefs;
       let items;
@@ -72,11 +88,11 @@ export const useListening=defineStore('listening',{
       else if(list==='queue')items=this.queue;
       else if(list==='recent'||list==='most')items=this.library.filter(s=>this.stats[s.id]?.c);
       else if(this.active)items=strings(this.active.songIds,this.byId);
-      else items=this.library;
+      else items=strings(this.natural,this.byId);
       const q=query.toLocaleLowerCase().trim();
       if(q)items=items.filter(s=>[s.title,s.displayName,s.artist,s.album,s.genre,s.tags,s.folder,s.codec].some(x=>x?.toLocaleLowerCase().includes(q)));
       if(list==='queue')return items;
-      const key=sort==='added'?(list==='recent'?'last':list==='most'?'c':this.active?'order':sort):sort;
+      const key=sort==='added'?(list==='recent'?'last':list==='most'?'c':'order'):sort;
       if(key!=='order')items=[...items].sort((a,b)=>{
         if(key==='c'||key==='last')return (this.stats[b.id]?.[key]||0)-(this.stats[a.id]?.[key]||0);
         if(key==='added'||key==='duration')return (b[key]||0)-(a[key]||0);
@@ -107,9 +123,9 @@ export const useListening=defineStore('listening',{
     },
     persist(){
       if(this.locked || !this.ready)return;
-      const {playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions}=this;
+      const {libraryOrder,playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions}=this;
       try{
-        const raw=JSON.stringify({version:1,playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions,activePlaylistId:this.prefs.list});
+        const raw=JSON.stringify({version:1,libraryOrder,playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions,activePlaylistId:this.prefs.list});
         localStorage.setItem(AUDIO_STATE,raw);
         void window.fuBridge?.dbKvSet?.(AUDIO_STATE,JSON.parse(raw)).catch(()=>{this.issue=t('音频曲库未能保存');});
         return true;
@@ -133,13 +149,15 @@ export const useListening=defineStore('listening',{
       const previous=this.links;
       try {
         const midis=new Map(useAppStore().midiSongs.map(m=>[m.id,m]));
-        let next=previous;
-        for(const p of pairs) {
-          const audio=this.byId.get(p.audioId),midi=midis.get(p.midiId);
-          const source=this.transcriptions.find(r=>currentResult(r,audio,midi));
-          next=saveAssociation(next,audio,midi,source?{...p,source:'transcription',taskId:source.taskId}:p);
+        const results=new Map();
+        for(const r of this.transcriptions){
+          const key=JSON.stringify([r.audioId,r.midiId]);
+          if(!results.has(key)&&currentResult(r,this.byId.get(r.audioId),midis.get(r.midiId)))results.set(key,r);
         }
-        this.links=next;
+        this.links=saveBatch(previous,pairs.map(p=>{
+          const source=results.get(JSON.stringify([p.audioId,p.midiId]));
+          return source?{...p,source:'transcription',taskId:source.taskId}:p;
+        }),this.byId,midis);
         if(this.persist())return true;
         this.links=previous;
       }catch(e){notify(e);}
@@ -182,6 +200,7 @@ export const useListening=defineStore('listening',{
           pl.favorites=pl.favorites.filter(k=>!oldIds.has(k));
         }
         for(const k of ['playlists','favorites','privateLists','stats','queueIds','links','origins'])if(audio[k])this[k]=audio[k];
+        if(Array.isArray(audio.libraryOrder))this.libraryOrder=audio.libraryOrder;
         if(Array.isArray(audio.transcriptions))this.transcriptions=audio.transcriptions;
         if(!localStorage.getItem(prefKey) && audio.activePlaylistId!==AUDIO_DEFAULT)this.prefs.list=audio.activePlaylistId;
       }catch(e){
@@ -240,27 +259,79 @@ export const useListening=defineStore('listening',{
       }
       this.persist();
     },
-    insert(ids,target){
-      if(this.locked || !target)return;
-      const list=target==='queue'?this.queueIds:this.playlists.find(p=>p.id===target)?.songIds;
-      if(!list)return;
-      const existing=new Set(list);
-      for(const id of ids)if(!existing.has(id)&&this.byId.has(id)){list.push(id);existing.add(id);}
-      this.persist();
+    orderOf(target){
+      if(target==='lists')return this.playlists.map(p=>p.id);
+      if(target==='queue')return this.queueIds;
+      if(target==='favorites')return this.favorites;
+      if(target==='all')return this.natural;
+      return this.playlists.find(p=>p.id===target)?.songIds;
+    },
+    applyOrder(target,ids){
+      if(target==='lists'){
+        const catalog=new Map(this.playlists.map(p=>[p.id,p]));
+        this.playlists=ids.map(id=>catalog.get(id));
+      }else if(target==='queue')this.queueIds=ids;
+      else if(target==='favorites')this.favorites=ids;
+      else if(target==='all')this.libraryOrder=ids;
+      else this.playlists.find(p=>p.id===target).songIds=ids;
+    },
+    editOrder(target,before,after){
+      if(this.locked||!this.ready||!before||sameOrder(before,after)||!sameOrder(this.orderOf(target),before))return false;
+      this.applyOrder(target,after);
+      if(!this.persist()){this.applyOrder(target,before);return false;}
+      this.undoEdits=editHistory(this.undoEdits,markRaw({target,before:before.slice(),after:after.slice()}));
+      this.redoEdits=[];
+      return true;
+    },
+    undoList(redo=false){
+      if(this.locked||this.loading||!this.ready)return false;
+      const stack=redo?this.redoEdits:this.undoEdits;
+      const edit=stack.at(-1);
+      if(!edit)return false;
+      const current=this.orderOf(edit.target);
+      if(!restorable(current,edit,redo)){
+        stack.pop();useAppStore().toast(t('列表已更改，已跳过过期操作'),'warn');return false;
+      }
+      this.applyOrder(edit.target,(redo?edit.after:edit.before).slice());
+      if(!this.persist()){this.applyOrder(edit.target,current);return false;}
+      stack.pop();(redo?this.undoEdits:this.redoEdits).push(edit);
+      useAppStore().toast(redo?t('已重做'):t('已撤销'),'ok');
+      return true;
+    },
+    reorderLists(id,target,before=true){
+      const ids=this.orderOf('lists');
+      return this.editOrder('lists',ids,reorderVisible(ids,ids,[id],target,before));
+    },
+    reorderMembers(visible,group,target,before=true){
+      if(!this.canReorder||this.loading)return false;
+      const id=this.prefs.list, order=this.orderOf(id);
+      return !!order && this.editOrder(id,order,moveMembers(order,visible,group,target,before));
+    },
+    insert(ids,target,announce=false){
+      const order=this.orderOf(target);
+      if(this.locked||!order||target==='all'||target==='lists')return false;
+      const next=appendReferences(order,ids,this.byId);
+      const ok=this.editOrder(target,order,next);
+      if(announce){
+        const name=target==='queue'?t('播放队列'):target==='favorites'?t('我的收藏'):this.playlists.find(p=>p.id===target)?.name;
+        if(ok)useAppStore().toast(name+' · '+t('已加入')+' '+(next.length-order.length),'ok');
+        else if(next===order)useAppStore().toast(t('已在列表中'),'warn');
+      }
+      return ok;
     },
     toggle(id){
-      if(this.locked)return;
-      this.favorites=this.favs.has(id)?this.favorites.filter(x=>x!==id):[...this.favorites,id];
-      this.persist();
+      if(this.locked||!this.byId.has(id))return;
+      const next=this.favs.has(id)?this.favorites.filter(x=>x!==id):[...this.favorites,id];
+      this.editOrder('favorites',this.favorites,next);
     },
     track(id){
       this.stats[id]={c:(this.stats[id]?.c||0)+1,last:Date.now()};this.persist();
     },
-    removeFrom(id,idx){
-      const p=this.prefs.list==='queue'?this.queueIds:this.active?.songIds;
-      if(!p || this.locked)return;
-      const i=p[idx]===id?idx:p.indexOf(id);if(i>=0)p.splice(i,1);
-      this.persist();
+    removeMembers(keys){
+      const target=this.prefs.list;
+      if(!this.active&&!['queue','favorites'].includes(target))return false;
+      const order=this.orderOf(target),slots=memberKeys(order),remove=new Set(keys);
+      return this.editOrder(target,order,order.filter((id,i)=>!remove.has(slots[i])));
     },
     async hide(row){
       const app=useAppStore();
@@ -270,6 +341,7 @@ export const useListening=defineStore('listening',{
       if(app.currentId===row.id){app.stopPlay();app.releaseAudio();app.currentId=null;app.totalSec=0;}
       app.songs=app.songs.filter(s=>s.id!==row.id);
       useTabsStore().forget(row.id);
+      this.libraryOrder=this.libraryOrder.filter(id=>id!==row.id);
       this.favorites=this.favorites.filter(id=>id!==row.id);
       this.queueIds=this.queueIds.filter(id=>id!==row.id);
       for(const p of this.playlists)p.songIds=p.songIds.filter(id=>id!==row.id);
@@ -293,15 +365,23 @@ export const useListening=defineStore('listening',{
       if(r.error)notify(r);
       else if(r.count)useAppStore().toast(t('已导出')+' '+r.count,'ok');
     },
-    async ingest(kind='files',files){
-      if(this.loading||this.locked||!this.ready)return;
+    async ingest(kind='files',files,destination){
       const app=useAppStore();
+      if(this.loading||this.locked||!this.ready){
+        if(kind==='drop')app.toast(this.locked?t('音频曲库暂时只读'):t('当前任务进行中，请稍后重试'),'warn');
+        return;
+      }
+      const target=destination ?? this.active?.id ?? 'all';
+      if(target!=='all'&&(target==='lists'||!this.orderOf(target)))return app.toast(t('目标列表不可用'),'warn');
+      if(kind==='drop'&&(!files?.length||files.some(f=>/\.(?:mid|midi|kar|rmi|smf)$/i.test(f.name))))
+        return app.toast(t('请将单个 MIDI 拖至音频曲目进行配对'),'warn');
       if(!api()){app.toast(t('请使用桌面版'),'warn');return;}
       this.loading=true;this.progress={visited:0};this.importErrors=[];this.lastReport=null;
-      const ids=new Set(),target=this.active?.id;
+      const ids=new Set();
+      const targetName=target==='queue'?t('播放队列'):target==='favorites'?t('我的收藏'):this.playlists.find(p=>p.id===target)?.name;
       const items=new Map(app.songs.map(s=>[s.id,s]));
       const off=api().onBatch(batch=>{
-        this.progress={visited:batch.visited,count:batch.count,failures:batch.failures};
+        this.progress={visited:batch.visited,count:batch.count,duplicates:batch.duplicates,failures:batch.failures};
         const added=[];
         for(const row of batch.rows){
           const item=toItem(row);
@@ -314,16 +394,25 @@ export const useListening=defineStore('listening',{
       try{
         const res=kind==='drop'?await api().drop(files,this.prefs.copy):await api().import(kind,this.prefs.copy);
         if(res.error){notify(res);return;}
-        if(target && ids.size)this.insert([...ids],target);
+        let action='';
+        if(target!=='all'&&ids.size){
+          const prev=this.orderOf(target);
+          if(!prev)action=t('目标列表不可用');
+          else {
+            const count=prev.length;
+            this.insert([...ids],target);
+            action=targetName+' · '+t('已加入')+' '+(this.orderOf(target).length-count);
+          }
+        }
         for(const p of res.lists||[])this.newList(p.name,p.songIds);
         if(!res.count&&!res.duplicates&&!res.failures&&res.cancelled)return;
         this.lastReport=res;
-        this.importErrors=res.errors||[];
-        if(ids.size){
-          if(!target)this.selectList('all');
+        this.importErrors=(res.errors||[]).map(e=>({...e,error:audioErrorText(e.error)+' ('+e.error+')'}));
+        if(ids.size && !destination){
+          if(target==='all')this.selectList('all');
           this.prefs.query='';this.prefs.group='';this.prefs.view='songs';this.prefs.tab='library';this.savePrefs();
         }
-        app.toast([res.cancelled?t('已取消'):'',t('已导入')+' '+res.count,t('重复')+' '+res.duplicates,t('失败')+' '+res.failures].filter(Boolean).join(' · '),
+        app.toast([res.cancelled?t('已取消'):'',action,t('已导入')+' '+res.count,t('重复')+' '+res.duplicates,t('失败')+' '+res.failures].filter(Boolean).join(' · '),
           res.failures?'warn':'ok',{detail:this.importErrors.map(x=>x.name+' · '+x.error).join('\n')});
       }catch(e){notify(e);}
       finally{off();this.loading=false;this.progress=null;}
@@ -345,8 +434,11 @@ export const useListening=defineStore('listening',{
           if(!app.playing)await app.togglePlay();
         }else await app.playSongById(id);
         if(app.currentId!==id||this.target!==id)return;
-        if(ids.includes(id))this.queueIds=ids;
-        else if(!this.queueIds.includes(id))this.queueIds=[id];
+        // A search in the active queue must never trim hidden entries.
+        if(this.prefs.list!=='queue'||!this.queueIds.includes(id)){
+          if(ids.includes(id))this.queueIds=ids;
+          else if(!this.queueIds.includes(id))this.queueIds=[id];
+        }
         this.prefs.selected=id;
         this.savePrefs();this.persist();
       }finally{if(this.target===id)this.target='';}
