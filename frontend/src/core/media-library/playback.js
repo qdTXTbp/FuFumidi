@@ -1,12 +1,14 @@
 import {createOutput,playbackGain} from './output.js';
+import {watchOutputRecovery} from './recovery.js';
 import {createPcmDeck,inspectPcm,pcmEligible} from './gapless.js';
 
 // Native decoding stays the default. The optional seamless path only claims
 // a compatible, same-clock WAV. Browsing a different library is irrelevant.
 export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,media,
-  lookup,nextId,advance,finished,notify,status,fallback,clock}) {
+  lookup,nextId,advance,finished,notify,status,fallback,clock,active,recover}) {
   const graph=createOutput({ctx,synth,devices,onFallback:fallback});
   let deck=null, url='', decoded=false, disposed=false, header=null;
+  let unwatch;
   let standby=null, opening=null,miss='', generation=0;
   const current=()=>deck||media();
   const release=uri=>{if(uri?.startsWith('fufu-media:'))void api?.close(uri)?.catch(()=>{});};
@@ -84,6 +86,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
     }
   }
   function reset(restore=true) {
+    unwatch?.();unwatch=null;
     generation++;
     header?.abort();header=null;
     deck?.dispose();deck=null;
@@ -158,6 +161,8 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
     url=uri;
     decoded=isDecoded;
     graph.attach(media());
+    unwatch?.();
+    unwatch=watchOutputRecovery({ctx,devices,media:media(),active,recover,notify});
   }
   function dispose() {
     disposed=true;

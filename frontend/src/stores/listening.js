@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import {reorderVisible,sameOrder} from '../core/list-reorder.js';
-import {manualOrder,moveMembers,memberKeys,appendReferences,editHistory,restorable} from '../core/media-library/order.js';
+import {manualOrder,moveMembers,memberKeys,songId,appendReferences,editHistory,restorable} from '../core/media-library/order.js';
+import {currentSlot,queueStep,moveCursor} from '../core/media-library/queue.js';
 import {mergeManifests} from '../core/media-library/manifests.js';
 import {smartCount,smartItems,smartRule} from '../core/media-library/smart.js';
 import { useAppStore } from './app';
@@ -55,7 +56,7 @@ export const useListening=defineStore('listening',{
     prefs:pref(), ready:false,locked:false,loading:false,issue:'',progress:null,importErrors:[],
     // Transient interaction state is never written to either index.
     undoEdits:[],redoEdits:[],dropList:'',pendingMidi:null,
-    libraryOrder:[],playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], links:[], origins:{}, transcriptions:[], midiMode:'order',
+    libraryOrder:[],playlists:[], favorites:[], privateLists:[], stats:{}, queueIds:[], queueCursor:null, links:[], origins:{}, transcriptions:[], midiMode:'order',
     missing:{}, decoding:false, target:'', decoded:false, detailId:'', menuId:'', alignmentId:'', lastReport:null,
   }),
   getters:{
@@ -75,6 +76,11 @@ export const useListening=defineStore('listening',{
     current(){return this.byId.get(useAppStore().currentId)||null;},
     selected(){return this.byId.get(this.prefs.selected)||this.current||null;},
     queue(){return strings(this.queueIds,this.byId);},
+    queueSlots(){
+      const rows=this.queueIds.length || this.queueCursor?.slot==='' ? this.queue : this.library;
+      return memberKeys(rows.map(r=>r.id));
+    },
+    activeSlot(){return currentSlot(this.queueSlots,this.current?.id,this.queueCursor);},
     counts(){
       const values=Object.values(this.stats);
       return {all:this.library.length,favorites:this.favorites.length,queue:this.queue.length,
@@ -129,9 +135,9 @@ export const useListening=defineStore('listening',{
     },
     persist(){
       if(this.locked || !this.ready)return;
-      const {libraryOrder,playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions}=this;
+      const {libraryOrder,playlists,favorites,stats,privateLists,queueIds,queueCursor,links,origins,transcriptions}=this;
       try{
-        const raw=JSON.stringify({version:1,libraryOrder,playlists,favorites,stats,privateLists,queueIds,links,origins,transcriptions,activePlaylistId:this.prefs.list});
+        const raw=JSON.stringify({version:1,libraryOrder,playlists,favorites,stats,privateLists,queueIds,queueCursor,links,origins,transcriptions,activePlaylistId:this.prefs.list});
         localStorage.setItem(AUDIO_STATE,raw);
         void window.fuBridge?.dbKvSet?.(AUDIO_STATE,JSON.parse(raw)).catch(()=>{this.issue=t('音频曲库未能保存');});
         return true;
@@ -205,7 +211,7 @@ export const useListening=defineStore('listening',{
           for(const p of pl.playlists)p.songIds=p.songIds.filter(k=>!oldIds.has(k));
           pl.favorites=pl.favorites.filter(k=>!oldIds.has(k));
         }
-        for(const k of ['playlists','favorites','privateLists','stats','queueIds','links','origins'])if(audio[k])this[k]=audio[k];
+        for(const k of ['playlists','favorites','privateLists','stats','queueIds','queueCursor','links','origins'])if(audio[k])this[k]=audio[k];
         if(Array.isArray(audio.libraryOrder))this.libraryOrder=audio.libraryOrder;
         if(Array.isArray(audio.transcriptions))this.transcriptions=audio.transcriptions;
         if(!localStorage.getItem(prefKey) && audio.activePlaylistId!==AUDIO_DEFAULT)this.prefs.list=audio.activePlaylistId;
@@ -296,11 +302,23 @@ export const useListening=defineStore('listening',{
       else if(target==='all')this.libraryOrder=ids;
       else this.playlists.find(p=>p.id===target).songIds=ids;
     },
-    editOrder(target,before,after){
-      if(this.locked||!this.ready||!before||sameOrder(before,after)||!sameOrder(this.orderOf(target),before))return false;
+    editOrder(target,before,after,slots=null){
+      if(this.locked||!this.ready||!before||!sameOrder(this.orderOf(target),before))return false;
+      if(sameOrder(before,after)&&(target!=='queue'||!slots||sameOrder(memberKeys(before),slots)))return false;
+      const edit={target,before:before.slice(),after:after.slice()};
+      if(target==='queue'){
+        edit.slots=slots||memberKeys(after);
+        edit.previousCursor=this.queueCursor;
+        this.queueCursor=moveCursor(this.queueCursor,before,after,edit.slots);
+        edit.nextCursor=this.queueCursor;
+      }
       this.applyOrder(target,after);
-      if(!this.persist()){this.applyOrder(target,before);return false;}
-      this.undoEdits=editHistory(this.undoEdits,markRaw({target,before:before.slice(),after:after.slice()}));
+      if(!this.persist()){
+        this.applyOrder(target,before);
+        if(edit.slots)this.queueCursor=edit.previousCursor;
+        return false;
+      }
+      this.undoEdits=editHistory(this.undoEdits,markRaw(edit));
       this.redoEdits=[];
       return true;
     },
@@ -313,8 +331,14 @@ export const useListening=defineStore('listening',{
       if(!restorable(current,edit,redo)){
         stack.pop();useAppStore().toast(t('列表已更改，已跳过过期操作'),'warn');return false;
       }
-      this.applyOrder(edit.target,(redo?edit.after:edit.before).slice());
-      if(!this.persist()){this.applyOrder(edit.target,current);return false;}
+      const next=(redo?edit.after:edit.before).slice(),previous=this.queueCursor;
+      if(edit.slots){
+        this.queueCursor=previous===(redo?edit.previousCursor:edit.nextCursor)
+          ?(redo?edit.nextCursor:edit.previousCursor)
+          :moveCursor(previous,current,next,edit.slots,!redo);
+      }
+      this.applyOrder(edit.target,next);
+      if(!this.persist()){this.applyOrder(edit.target,current);this.queueCursor=previous;return false;}
       stack.pop();(redo?this.undoEdits:this.redoEdits).push(edit);
       useAppStore().toast(redo?t('已重做'):t('已撤销'),'ok');
       return true;
@@ -326,6 +350,10 @@ export const useListening=defineStore('listening',{
     reorderMembers(visible,group,target,before=true){
       if(!this.canReorder||this.loading)return false;
       const id=this.prefs.list, order=this.orderOf(id);
+      if(id==='queue'){
+        const slots=reorderVisible(memberKeys(order),visible,group,target,before);
+        return this.editOrder(id,order,slots.map(songId),slots);
+      }
       return !!order && this.editOrder(id,order,moveMembers(order,visible,group,target,before));
     },
     insert(ids,target,announce=false){
@@ -352,7 +380,8 @@ export const useListening=defineStore('listening',{
       const target=this.prefs.list;
       if(this.active?.smart||(!this.active&&!['queue','favorites'].includes(target)))return false;
       const order=this.orderOf(target),slots=memberKeys(order),remove=new Set(keys);
-      return this.editOrder(target,order,order.filter((id,i)=>!remove.has(slots[i])));
+      const remaining=slots.filter(key=>!remove.has(key));
+      return this.editOrder(target,order,remaining.map(songId),remaining);
     },
     async hide(row){
       const app=useAppStore();
@@ -364,7 +393,9 @@ export const useListening=defineStore('listening',{
       useTabsStore().forget(row.id);
       this.libraryOrder=this.libraryOrder.filter(id=>id!==row.id);
       this.favorites=this.favorites.filter(id=>id!==row.id);
-      this.queueIds=this.queueIds.filter(id=>id!==row.id);
+      const kept=memberKeys(this.queueIds).filter(key=>songId(key)!==row.id),next=kept.map(songId);
+      this.queueCursor=moveCursor(this.queueCursor,this.queueIds,next,kept);
+      this.queueIds=next;
       for(const p of this.playlists)p.songIds=p.songIds.filter(id=>id!==row.id);
       delete this.stats[row.id];
       this.detailId='';this.persist();
@@ -458,25 +489,37 @@ export const useListening=defineStore('listening',{
     cancel(){return api()?.cancel('import');},
     transport(songs){
       const entries=songs.filter(s=>s.kind==='audio');
-      if(!this.queueIds.length)return entries;
+      if(!this.queueIds.length)return this.queueCursor?.slot===''?[]:entries;
       const byId=new Map(entries.map(s=>[s.id,s]));
       return strings(this.queueIds,byId);
     },
-    async play(id,rows=this.visible){
+    neighbor(id,mode,dir,ended=false){
+      return queueStep(this.queueSlots,id,this.queueCursor,mode,dir,ended);
+    },
+    sameSlot(slot){return this.activeSlot===slot;},
+    selectQueueItem(id,plan){
+      if(plan?.ids)this.queueIds=plan.ids;
+      const old=this.queueCursor;
+      if(!plan&&old?.id===id)return;
+      const slot=currentSlot(this.queueSlots,id,plan);
+      this.queueCursor=slot?{id,slot}:null;
+    },
+    async play(id,rows=this.visible,slot=''){
       if(!this.byId.has(id))return;
       const app=useAppStore();
-      const ids=rows.map(x=>x.id);
+      // A search in the active queue must never trim hidden entries.
+      const keep=this.prefs.list==='queue'&&this.queueIds.includes(id);
+      let ids=keep?undefined:rows.map(x=>x.id);
+      if(ids&&!ids.includes(id))ids=this.queueIds.includes(id)?undefined:[id];
+      const plan={id,slot:slot||'1:'+id,ids};
       this.target=id;
       try{
-        if(app.currentId===id && !this.missing[id]){
+        if(app.currentId===id && !this.missing[id]&&(!slot||slot===this.activeSlot)){
+          app.cancelAudioSwitch();
+          this.selectQueueItem(id,plan);
           if(!app.playing)await app.togglePlay();
-        }else await app.playSongById(id);
+        }else await app.playSongById(id,'manual',plan);
         if(app.currentId!==id||this.target!==id)return;
-        // A search in the active queue must never trim hidden entries.
-        if(this.prefs.list!=='queue'||!this.queueIds.includes(id)){
-          if(ids.includes(id))this.queueIds=ids;
-          else if(!this.queueIds.includes(id))this.queueIds=[id];
-        }
         this.prefs.selected=id;
         this.savePrefs();this.persist();
       }finally{if(this.target===id)this.target='';}

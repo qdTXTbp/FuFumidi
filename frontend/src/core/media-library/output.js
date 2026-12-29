@@ -41,8 +41,8 @@ export function sinkController(ctx,devices,onFallback) {
   let previous='',wanted='',active=false,epoch=0,tail=Promise.resolve();
   const supported=typeof ctx.setSinkId==='function';
   const current=()=>typeof ctx.sinkId==='string'?ctx.sinkId:'';
-  function select(id,restore=false) {
-    if(!restore && active && id===wanted)return tail;
+  function select(id,restore=false,force=false) {
+    if(!force && !restore && active && id===wanted)return tail;
     if(!restore && !active) {
       previous=current();
       active=true;
@@ -71,10 +71,14 @@ export function sinkController(ctx,devices,onFallback) {
     const key=epoch;
     try {
       const available=await outputDevices(devices);
-      if(key===epoch && !available.some(d=>d.deviceId===wanted)) {
+      if(key!==epoch||!active)return;
+      if(!available.some(d=>d.deviceId===wanted)) {
         const wait=select('');
         onFallback?.();
         await wait;
+      } else if(current()!==wanted) {
+        // The OS may have reset this context to default during sleep.
+        await select(wanted,false,true);
       }
     } catch {} // A failed enumeration does not prove that the device is gone.
   }

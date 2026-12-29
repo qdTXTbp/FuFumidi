@@ -18,18 +18,27 @@ import { libraryPlayback } from '../core/media-library/playback.js';
 /* 音频曲目（播客 / 有声书）的播放元素与 objectURL。
    ★ 放**模块级**而不是 store state：它们是 DOM 节点与浏览器对象，塞进 reactive 会被 Proxy 包一层，
      既没必要也容易出怪问题（`instanceof`、方法接收者）。全仓库只有本文件用它们（grep 过）。 */
+type AudioQueueTarget = {id:string;slot:string;ids?:string[]};
 let audioEl: HTMLAudioElement | null = null;
 let audioUrl = '';
 let audioSongId: string | null = null;
 let audioPlayRequest = 0;
 let audioSession = 0;
 let selectionEpoch = 0;
+let pendingAudioStart = 0;
+let playbackHealth: ReturnType<typeof ensureEngineHealthy> | null = null;
+// The visualizer and the local audio lifecycle can both notice the same
+// interruption. Only one of them may rebuild the underlying context.
+function healthyPlaybackEngine() {
+  if (!playbackHealth) playbackHealth = ensureEngineHealthy().finally(()=>{playbackHealth=null;});
+  return playbackHealth;
+}
 let unwatchQueue: (()=>void) | undefined;
 let listening: ReturnType<typeof import('./listening.js').useListening> | null = null;
 export function bindAudioLibrary(store: ReturnType<typeof import('./listening.js').useListening>) {
   listening = store;
   unwatchQueue?.();
-  unwatchQueue=watch(()=>[store.queueIds.slice(),store.decoding],()=>audioBranch?.refresh());
+  unwatchQueue=watch(()=>[store.queueIds.slice(),store.queueCursor,store.decoding],()=>audioBranch?.refresh());
 }
 let audioBranch: ReturnType<typeof libraryPlayback> | null = null;
 export function libraryAudioElement() { return audioBranch?.current() ?? audioEl; }
@@ -1079,16 +1088,19 @@ export const useAppStore = defineStore('app', {
           audioBranch?.dispose();
           audioBranch=libraryPlayback({
             ctx,synth,api:bridge?.localAudio,devices:navigator.mediaDevices,
+            active:()=>this.playing&&this.isAudio&&this.currentId===audioSongId&&!this.studioPlaying&&!listening?.decoding,
+            recover:()=>this.healEngineDuringPlay(),
             media:()=>audioEl,prefs:()=>listening?.prefs||{},volume:()=>this.volume,tempo:()=>this.tempo,
             row:()=>this.currentSong?.audio,lookup:(id:string)=>this.songs.find(item=>item.id===id)?.audio,
             nextId:()=>{
               if(!this.isAudio || this.currentId!==audioSongId || this.studioPlaying ||
                  this.playMode==='shuffle' || this.playMode==='once' || listening?.decoding)return null;
-              const id=this.pickNeighborId(1);
-              return id===this.currentId && this.playMode==='order'?null:id;
+              return listening?.neighbor(this.currentId,this.playMode,1,true)?.id??null;
             },
             advance:(row:any,url:string)=>{
               const previous=this.currentId;
+              const target=listening?.neighbor(previous,this.playMode,1,true);
+              listening?.selectQueueItem(row.id,target?.id===row.id?target:undefined);
               audioSongId=row.id;audioUrl=url;
               this.currentId=row.id;
               if(previous)this.clearResumePos(previous);
@@ -1117,9 +1129,10 @@ export const useAppStore = defineStore('app', {
       }
       return libraryAudioElement();
     },
-    async selectSong(id: string, source: SongSelection = 'manual'): Promise<true | undefined> {
+    async selectSong(id: string, source: SongSelection = 'manual', queueTarget?: AudioQueueTarget): Promise<true | undefined> {
       const epoch = ++selectionEpoch;
       const tabClosed = () => source === 'tab' && !useTabsStore().tabs.some(tab => tab.id === id);
+      const duplicate=queueTarget&&listening&&id===this.currentId&&!listening.sameSlot(queueTarget.slot);
       // 切歌前保存上一首的断点（≥30s 且未播完）
       try {
         if (this.currentId && this.curSec >= 30) {
@@ -1154,6 +1167,7 @@ export const useAppStore = defineStore('app', {
         listening?.switched(this,'audio',!!media?.decoded);
         audioUrl = media ? media.url : URL.createObjectURL(new Blob([bytes!.slice().buffer]));
         audioSongId = id;
+        listening?.selectQueueItem(id,queueTarget);
         setLibraryAudioRate(el, this.tempo);
         if (!ready) el.src = audioUrl;
         try { localStorage.setItem('fufumidi_active', id); } catch (e) {}
@@ -1172,7 +1186,7 @@ export const useAppStore = defineStore('app', {
         syncAudioClock(this);
         try {
           const rp = JSON.parse(localStorage.getItem('fufumidi_resume') || '{}');
-          const pos = Number(rp[id]);
+          const pos = duplicate || source==='rebuild' ? 0 : Number(rp[id]);
           if(Number.isFinite(pos) && pos>=30) {
             const active=libraryAudioElement();
             const restore=()=>{
@@ -1275,29 +1289,63 @@ export const useAppStore = defineStore('app', {
       commitSongTab(source, id, item.name);
       return true;
     },
-    async togglePlay() {
+    cancelAudioSwitch() {
+      if (!pendingAudioStart && !listening?.decoding) return;
+      selectionEpoch++;
+      pendingAudioStart = 0;
+      listening?.cancelPrepare();
+    },
+    async togglePlay(restoring: unknown=false) {
       if (!this.playing && projectPlayback?.owns(this.currentId)) return projectPlayback.toggle();
       // 音频曲目：走 <audio>
       if (this.isAudio) {
+        this.cancelAudioSwitch();
+        if (this.playing) {
+          audioPlayRequest++;
+          libraryAudioElement()?.pause();
+          this.playing=false;
+          this.saveResumePos();
+          return;
+        }
+        if (audioBranch && audioBranch.ctx.state!=='running' && this.currentId) {
+          const epoch=selectionEpoch, request=++audioPlayRequest, position=this.curSec;
+          this.playing=true;
+          try {
+            const result=await healthyPlaybackEngine();
+            if (request!==audioPlayRequest || epoch!==selectionEpoch || !this.playing) return;
+            this.playing=false;
+            if (result.rebuilt || audioBranch.ctx.state==='closed') {
+              if (!await this.selectSong(this.currentId,'rebuild') || epoch+1!==selectionEpoch) return;
+              this.seekSec(position);
+            }
+            if (audioBranch && audioBranch.ctx.state!=='running') {
+              this.toast(t('音频播放失败，请检查文件或音频设备'),'warn');
+              return;
+            }
+          } catch {
+            if (request===audioPlayRequest && epoch===selectionEpoch) {
+              this.playing=false;
+              this.toast(t('音频播放失败，请检查文件或音频设备'),'warn');
+            }
+            return;
+          }
+        }
         const el = this.ensureAudioEl();
         if (!el.src) { this.toast(t('请先选择音频文件'), 'warn'); return; }
         ensureAudio(); // 确保 ctx/EQ 就绪（媒体源已接入效果链）
-        if (this.playing) { audioPlayRequest++; el.pause(); this.playing = false; this.saveResumePos(); }
-        else {
-          const request = ++audioPlayRequest;
-          const item = this.currentSong;
-          const src = el.src;
-          // Allow a second click to pause while the browser decodes the file.
-          this.playing = true;
-          try { await el.play(); }
-          catch (error) {
-            if (request !== audioPlayRequest || this.currentSong !== item || el.src !== src) return;
-            this.playing = false;
-            if ((error as Error)?.name !== 'AbortError') this.toast(t('音频播放失败，请检查文件或音频设备'), 'warn');
-            return;
-          }
-          if (request === audioPlayRequest && this.currentSong === item && el.src === src && this.playing) this.trackPlay();
+        const request = ++audioPlayRequest;
+        const item = this.currentSong;
+        const src = el.src;
+        // Allow a second click to pause while the browser decodes the file.
+        this.playing = true;
+        try { await el.play(); }
+        catch (error) {
+          if (request !== audioPlayRequest || this.currentSong !== item || el.src !== src) return;
+          this.playing = false;
+          if ((error as Error)?.name !== 'AbortError') this.toast(t('音频播放失败，请检查文件或音频设备'), 'warn');
+          return;
         }
+        if (request === audioPlayRequest && this.currentSong === item && el.src === src && this.playing && restoring!==true) this.trackPlay();
         return;
       }
       if (!this.currentSong) { this.toast(t('请先导入一首 MIDI'), 'warn'); return; }
@@ -1316,7 +1364,7 @@ export const useAppStore = defineStore('app', {
         // ★ 播放前体检：context 被毒化（一切装载成功却永远无声，见 audio.js）时
         //   整体重建引擎；重建后旧 player 作废，必须把当前曲重新装回去再播。
         const requested = selectionEpoch;
-        const rv = await ensureEngineHealthy();
+        const rv = await healthyPlaybackEngine();
         if (requested !== selectionEpoch || !this.currentId) return;
         if (rv.rebuilt) {
           this.playing = false;
@@ -1338,14 +1386,14 @@ export const useAppStore = defineStore('app', {
     async healEngineDuringPlay() {
       if (!this.playing) return { rebuilt: false };
       const requested = selectionEpoch;
-      const rv = await ensureEngineHealthy();
+      const rv = await healthyPlaybackEngine();
       if (rv.rebuilt && this.currentId && this.playing && requested === selectionEpoch) {
         const position=this.curSec;
         this.playing = false;
         if (!await this.selectSong(this.currentId, 'rebuild') || selectionEpoch !== requested + 1) return rv;
         if(this.isAudio) {
           this.seekSec(position);
-          await this.togglePlay();
+          await this.togglePlay(true);
           return rv;
         }
         const { player } = ensureAudio();
@@ -1355,6 +1403,7 @@ export const useAppStore = defineStore('app', {
       return rv;
     },
     stopPlay() {
+      this.cancelAudioSwitch();
       if (projectPlayback?.owns(this.currentId)) projectPlayback.stop();
       if (this.isAudio && audioEl) { audioPlayRequest++; const active=libraryAudioElement(); active.pause(); active.currentTime = 0; this.playing = false; this.curSec = 0; this.progress = 0; this.clearResumePos(this.currentId); return; }
       const { player } = ensureAudio();      player.stop();
@@ -1379,6 +1428,7 @@ export const useAppStore = defineStore('app', {
     },
     // 按模式计算下一首目标 id；dir: 1 下一首 / -1 上一首；返回 null 表示维持当前（单曲循环）或无处可去
     pickNeighborId(dir: number): string | null {
+      if (this.isAudio && listening) return listening.neighbor(this.currentId,this.playMode,dir)?.id??null;
       const q = this.transportQueue;
       if (!q.length) return null;
       const cur = this.currentId;
@@ -1396,13 +1446,18 @@ export const useAppStore = defineStore('app', {
       return q[ni].id;
     },
     // 载入并播放指定曲目（上一首/下一首/自动切歌共用）
-    async playSongById(id: string, source: 'manual' | 'follow' = 'manual') {
+    async playSongById(id: string, source: 'manual' | 'follow' = 'manual', queueTarget?: AudioQueueTarget) {
       // ★ 先体检再选曲：若引擎需要重建，selectSong 会把曲目装进**新** player
       const requested = ++selectionEpoch;
-      await ensureEngineHealthy();
-      if (requested !== selectionEpoch) return;
-      const selected = await this.selectSong(id, source);
-      if (!selected || this.currentId !== id || requested + 1 !== selectionEpoch) return;
+      pendingAudioStart=this.songs.some(row=>row.id===id && row.kind==='audio')?requested:0;
+      try {
+        await healthyPlaybackEngine();
+        if (requested !== selectionEpoch) return;
+        const selected = await this.selectSong(id, source, queueTarget);
+        if (!selected || this.currentId !== id || requested + 1 !== selectionEpoch) return;
+      } finally {
+        if (pendingAudioStart===requested) pendingAudioStart=0;
+      }
       const epoch = selectionEpoch;
       if (this.isAudio) {
         const el = this.ensureAudioEl();
@@ -1460,6 +1515,12 @@ export const useAppStore = defineStore('app', {
       } catch (e) {}
     },
     skip(dir: number) {
+      if(this.isAudio && listening){
+        const next=listening.neighbor(this.currentId,this.playMode,dir);
+        if(next)return this.playSongById(next.id,'follow',next);
+        if(dir<0)return this.seekSec(0);
+        return;
+      }
       const id = this.pickNeighborId(dir);
       if (id) return this.playSongById(id, 'follow');
       else if (dir < 0) { if(this.isAudio)return this.seekSec(0); const { player } = ensureAudio(); player.seekTick(0); }
@@ -1476,10 +1537,17 @@ export const useAppStore = defineStore('app', {
       const mode = this.playMode;
       // 「播完就停」：不切歌、不复位到列表头 —— 放完这一首就停下（用户 2026-10-14 要的模式）
       if (mode === 'once') {
+        if(this.isAudio)return this.stopPlay();
         this.playing = false;
         this.curSec = 0;
         this.progress = 0;
         try { if (this.currentId) this.clearResumePos(this.currentId); } catch (e) {}
+        return;
+      }
+      if(this.isAudio && listening){
+        const next=listening.neighbor(this.currentId,mode,1,true);
+        if(next)await this.playSongById(next.id,'follow',next);
+        else this.stopPlay();
         return;
       }
       if (mode === 'repeatOne') { if (this.currentId) await this.playSongById(this.currentId, 'follow'); return; }
@@ -1680,7 +1748,10 @@ export const useAppStore = defineStore('app', {
       if (this.isAudio && audioEl) {
         const active=libraryAudioElement();
         const d=active.duration||0;
-        if(d)active.currentTime=Math.max(0,Math.min(d-0.001,Number(sec)||0));
+        // Rebinding after an output failure creates a fresh media element.
+        // Before metadata arrives currentTime sets its default start position.
+        const target=Number.isFinite(sec)?Math.max(0,sec):0;
+        active.currentTime=d?Math.max(0,Math.min(d-0.001,target)):target;
         this.curSec=active.currentTime;
         this.progress = d ? this.curSec / d : 0;
         return;

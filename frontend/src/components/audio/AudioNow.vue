@@ -24,7 +24,7 @@ const details=computed(()=>{
   return [codec,item.sampleRate>0 && item.sampleRate/1000+' kHz',item.bits>0 && item.bits+' bit']
     .filter(Boolean).join('  ·  ');
 });
-const queue=computed(()=>(audio.queue.length || !owns.value) ? audio.queue : audio.library);
+const queue=computed(()=>(audio.queue.length || audio.queueCursor?.slot==='' || !owns.value) ? audio.queue : audio.library);
 const lyrics=shallowRef(null), unavailable=ref(false), retry=ref(0);
 const pane=ref('queue'), list=ref(null), follow=ref(true), offset=ref(0);
 const pageSize=64;
@@ -34,7 +34,7 @@ const page=computed(()=>items.value.slice(offset.value,offset.value+pageSize));
 const index=computed(()=>{
   if (!owns.value) return -1;
   return isLyrics.value ? audioLyricIndex(lyrics.value?.lines,at.value) :
-    queue.value.findIndex(entry=>entry.id===row.value.id);
+    audio.queueSlots?audio.queueSlots.indexOf(audio.activeSlot):queue.value.findIndex(entry=>entry.id===row.value.id);
 });
 let requested='', lastAutoTop=0;
 function place(top) {
@@ -183,7 +183,7 @@ async function jump(sec) {
           </template>
           <template v-else>
             <button v-for="(entry,i) in page" :key="offset+i" class="entry" type="button" :aria-current="offset+i===index?'true':undefined"
-              :disabled="app.studioPlaying" @click="audio.play(entry.id,queue)">
+              :disabled="app.studioPlaying" @click="audio.play(entry.id,queue,audio.queueSlots?.[offset+i])">
               <span class="tile"><Icon name="music" :size="16"/><img v-audio-cover="entry" alt="" decoding="async"></span>
               <span class="caption"><b>{{ entry.title||entry.displayName }}</b><small v-if="entry.artist">{{ entry.artist }}</small></span>
               <time v-if="entry.duration>0">{{ fmtTime(entry.duration) }}</time>

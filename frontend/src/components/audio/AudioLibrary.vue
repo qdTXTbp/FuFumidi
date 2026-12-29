@@ -48,11 +48,17 @@ function leave(e){if(!e.currentTarget.contains(e.relatedTarget))external.value='
 watch(reset,()=>{limit.value=96;menu.value=null;});
 function inspect(row){audio.detailId=row.id;menu.value=null;}
 function select(row){prefs.selected=row.id;audio.savePrefs();}
-function play(row){
-  if(app.currentId===row.id && app.playing)app.togglePlay();
-  else audio.play(row.id);
+const currentEntry=computed(()=>{
+  if(!app.isAudio||!app.currentId)return '';
+  const slot=audio.activeSlot;
+  if(prefs.list==='queue'||slot&&keys.value.includes(slot))return slot;
+  return '1:'+app.currentId;
+});
+function play(row,slot){
+  if(isPlaying(row,slot))app.togglePlay();
+  else audio.play(row.id,audio.visible,slot);
 }
-function isPlaying(row) { return app.currentId===row.id && app.playing; }
+function isPlaying(row,slot) { return app.currentId===row.id && app.playing && (!slot||slot===currentEntry.value); }
 async function seek(row,sec) {
   if(app.currentId!==row.id)await audio.play(row.id);
   if(app.currentId===row.id)app.seekSec(sec);
@@ -194,7 +200,7 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <button v-if="audio.undoEdits.length" class="symbol" :title="t('撤销')" :aria-label="t('撤销')" :disabled="!canEdit" @click="audio.undoList()"><Icon name="undo" :size="14"/></button>
           <button v-if="audio.redoEdits.length" class="symbol" :title="t('重做')" :aria-label="t('重做')" :disabled="!canEdit" @click="audio.undoList(true)"><Icon name="redo" :size="14"/></button>
           <button v-if="!grid&&table.length&&!active" class="symbol" :title="t('多选')" :aria-label="t('多选')" @click="multi=true;if(!selected.length)choose(keys[0]);"><Icon name="check" :size="15"/></button>
-          <button v-if="!active&&audio.visible.length" class="symbol" :title="t('播放全部')" :aria-label="t('播放全部')" @click="audio.play(audio.visible[0].id)"><Icon name="play2" :size="18"/></button>
+          <button v-if="!active&&audio.visible.length" class="symbol" :title="t('播放全部')" :aria-label="t('播放全部')" @click="audio.play(audio.visible[0].id,audio.visible,keys[0])"><Icon name="play2" :size="18"/></button>
           <button v-if="audio.active?.smart&&!active" class="btn" :title="t('编辑智能歌单')" :disabled="!canEdit" @click="smartEditor=audio.active"><Icon name="spark" :size="15"/>{{t('编辑规则')}}</button>
           <template v-else-if="!active && !grid && prefs.list!=='queue'">
             <select v-model="prefs.sort" :title="manual?t('拖动排序 · Alt + ↑↓'):t('自动排序中，可拖入歌单')" :aria-label="t('排序')" @change="audio.savePrefs()">
@@ -230,12 +236,12 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           <div class="row track" :data-song-index="index" :data-audio-slot="id" :style="style" tabindex="0"
             data-pair-target @fufu-pair-midi.stop="offer(row,$event.detail?.midiId)" role="listitem"
             :aria-posinset="index+1" :aria-setsize="table.length" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Control+Space"
-            :class="{playing:app.currentId===row.id,selected:marked.has(id),target:external===id,
+            :class="{playing:currentEntry===id,selected:marked.has(id),target:external===id,
               before:preview?.id===id&&preview.before,after:preview?.id===id&&!preview.before}"
-            @click="choose(id,$event)" @dblclick="!active&&audio.play(row.id)" @contextmenu="context($event,row,index)"
-            @keydown.enter.self.stop.prevent="audio.play(row.id)" @keydown.space.self.stop.prevent="play(row)">
-            <button class="symbol start" :title="isPlaying(row)?t('暂停'):t('播放')" :aria-label="isPlaying(row)?t('暂停'):t('播放')" @dblclick.stop @click.stop="play(row)">
-              <span v-if="app.currentId!==row.id" class="number">{{marked.has(id)?'✓':index+1}}</span><Icon :name="isPlaying(row)?'pause':'play'" :size="15"/>
+            @click="choose(id,$event)" @dblclick="!active&&audio.play(row.id,audio.visible,id)" @contextmenu="context($event,row,index)"
+            @keydown.enter.self.stop.prevent="audio.play(row.id,audio.visible,id)" @keydown.space.self.stop.prevent="play(row,id)">
+            <button class="symbol start" :title="isPlaying(row,id)?t('暂停'):t('播放')" :aria-label="isPlaying(row,id)?t('暂停'):t('播放')" @dblclick.stop @click.stop="play(row,id)">
+              <span v-if="currentEntry!==id" class="number">{{marked.has(id)?'✓':index+1}}</span><Icon :name="isPlaying(row,id)?'pause':'play'" :size="15"/>
             </button>
             <div class="caption">
               <span class="art grip" :title="manual?t('拖动排序 · Alt + ↑↓'):t('自动排序中，可拖入歌单')"><Icon name="music" :size="16"/><img v-audio-cover="row" draggable="false" alt="" decoding="async"></span>
@@ -276,7 +282,7 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
         </template>
         <template v-else-if="menu.row">
           <b>{{ menu.row.title||menu.row.displayName }}</b>
-          <button @click="runMenu(play)"><Icon name="play" :size="15"/>{{isPlaying(menu.row)?t('暂停'):t('播放')}}</button>
+          <button @click="runMenu(play)"><Icon name="play" :size="15"/>{{isPlaying(menu.row,menu.slot)?t('暂停'):t('播放')}}</button>
           <button @click="runMenu(r=>audio.insert([r.id],'queue',true))"><Icon name="list" :size="15"/>{{ t('加入播放队列') }}</button>
           <select v-if="audio.manualLists.length" :aria-label="t('加入歌单')" @change="append">
             <option value="">{{t('加入歌单')}}</option><option v-for="p of audio.manualLists" :key="p.id" :value="p.id">{{p.name}}</option>

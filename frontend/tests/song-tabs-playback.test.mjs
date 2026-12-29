@@ -239,3 +239,54 @@ test('failed audio decode does not count as playback, and an old rejection canno
   assert.equal(played, 1);
   assert.equal(warnings, 1);
 });
+
+test('stop or pause cancels a pending switch before it can start a different local recording',async()=>{
+  const {app,media,env}=fixture([audio('a'),audio('b')]);
+  const starts=[];
+  media.play=async()=>{starts.push(app.currentId);};
+  await app.playSongById('a');
+  for(const action of ['stopPlay','togglePlay']){
+    const waiting=Promise.withResolvers();
+    env.ensureEngineHealthy=()=>waiting.promise;
+    const request=app.playSongById('b');
+    await app[action]();
+    waiting.resolve({rebuilt:false});
+    await request;
+    assert.equal(app.playing,false);
+    assert.equal(app.currentId,'a');
+    await app.togglePlay();
+    assert.equal(app.playing,true);
+  }
+  assert.deepEqual(starts,['a','a','a']);
+});
+
+test('a simultaneous wake check performs one recovery and cannot unpause a manually paused track',async()=>{
+  const {app,media,env}=fixture([audio('a')]);
+  let checks=0,starts=0;
+  media.play=async()=>{starts++;};
+  await app.playSongById('a');
+  const waiting=Promise.withResolvers();
+  env.ensureEngineHealthy=()=>{checks++;return waiting.promise;};
+  const pending=Promise.all([app.healEngineDuringPlay(),app.healEngineDuringPlay()]);
+  await app.togglePlay();
+  waiting.resolve({rebuilt:true});await pending;
+  assert.equal(checks,1);assert.equal(starts,1);
+  assert.equal(app.playing,false);
+});
+
+test('an engine rebuild restores sub-30s positions before metadata without counting another listen',async()=>{
+  const {app,media}=fixture([audio('a')]);
+  let count=0;
+  app.trackPlay=()=>count++;
+  await app.playSongById('a');
+  app.curSec=7.375;
+  media.duration=NaN;
+  const result=await app.healEngineDuringPlay();
+  assert.equal(result.rebuilt,true);
+  assert.equal(media.currentTime,7.375);
+  assert.equal(app.playing,true);assert.equal(count,1);
+  Object.assign(media,{currentSrc:media.src,duration:12});
+  media.onloadedmetadata();
+  assert.equal(app.curSec,7.375);
+  assert.equal(app.progress,7.375/12);
+});
