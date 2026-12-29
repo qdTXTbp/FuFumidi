@@ -80,13 +80,14 @@ function snippet(text: string): string {
   return s.length > 120 ? s.slice(0, 120) + '…' : s;
 }
 
-async function httpJson(path: string, opts: { method?: string; token?: string; body?: any } = {}): Promise<any> {
+async function httpJson(path: string, opts: { method?: string; token?: string; body?: any; verify?: () => void } = {}): Promise<any> {
   const { method = 'GET', token, body } = opts;
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
   const candidates = [activeBase, ...BASES.filter((b) => b !== activeBase)];
   const failures: string[] = [];
   for (const base of candidates) {
+    opts.verify?.();
     try {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), REQ_TIMEOUT_MS);
@@ -137,13 +138,70 @@ interface LocalSong {
   id: string; name: string; size?: number; time?: number; dur?: number; fp?: string; bytes?: Uint8Array; kind?: string; path?: string; invalidBytes?: boolean;
 }
 
+// Load the local-only ownership journal before the first catalogue exchange.
+// Startup can race the audio store's restoration from SQLite. Check those
+// backups only when the primary key is absent. Never send or write them.
+type AudioBoundary = { ids: Set<string>; privateLists: string[] };
+async function audioBoundary() {
+  const b = br();
+  const backup = async (key:string) => {
+    if (localStorage.getItem(key) != null || typeof b?.dbKvGet !== 'function') return null;
+    return b.dbKvGet(key);
+  };
+  const [fallback,journal] = await Promise.all([backup(AUDIO_STATE),backup(SPLIT_SNAPSHOT)]);
+  function decoded(value: any) {
+    if (value == null) return null;
+    const row=typeof value==='string'?JSON.parse(value):value;
+    const object=(v:any)=>v && typeof v==='object' && !Array.isArray(v);
+    const arrays=['ids','playlists','queueIds','libraryOrder','favorites','links','transcriptions','privateLists'];
+    // Old versions may omit newer keys. Never treat a corrupted string as
+    // a list of single-character IDs or a missing ownership journal.
+    if (!object(row) || row.version!=null && row.version!==1 ||
+        arrays.some(k=>row[k]!=null && !Array.isArray(row[k])) ||
+        ['stats','queueCursor'].some(k=>row[k]!=null && !object(row[k])) ||
+        row.playlists?.some((p:any)=>!object(p) || p.songIds!=null && !Array.isArray(p.songIds)))
+      throw new Error(t('曲库读取失败'));
+    return row;
+  }
+  let last: AudioBoundary | undefined;
+  let prevState: string | null, prevSnapshot: string | null;
+  return () => {
+    const raw=localStorage.getItem(AUDIO_STATE), saved=localStorage.getItem(SPLIT_SNAPSHOT);
+    if (last && raw===prevState && saved===prevSnapshot) return last;
+    if (last && (prevState!=null && raw==null || prevSnapshot!=null && saved==null))
+      throw new Error(t('曲库读取失败'));
+    const state=decoded(raw ?? fallback), original=decoded(saved ?? journal);
+    const ids=localAudioIds(state,original) as Set<string>;
+    const privateLists=new Set<string>(state?.privateLists || []);
+    for (const list of state?.playlists || []) if (list.id && list.id!=='default') privateLists.add(list.id);
+    // If a crash interrupted the split before the final marker, a removed
+    // all-audio list must not be interpreted as a MIDI tombstone.
+    if (!state?.privateLists) for (const list of original?.playlists || []) {
+      if (list.id!=='default' && list.songIds?.length &&
+          list.songIds.every((id:string)=>ids.has(id)||audioKey(id))) privateLists.add(list.id);
+    }
+    prevState=raw;
+    prevSnapshot=saved;
+    last={ids,privateLists:[...privateLists]};
+    return last;
+  };
+}
+
+function referencesAudio(row:any,protectedIds:Set<string>) {
+  let meta=row?.meta;
+  if (typeof meta==='string' && meta) {
+    try { meta=JSON.parse(meta); } catch { return true; }
+  }
+  return [row?.localId,meta?.localId].some(id=>audioKey(id)||protectedIds.has(id));
+}
+
 async function localSongs() {
   const candidates = await idbSongs();
   const b = br();
   const rows = typeof b?.dbSongsList === 'function' ? await b.dbSongsList() : [];
   if (!Array.isArray(rows)) throw new Error(t('曲库读取失败'));
-  const original = JSON.parse(localStorage.getItem(SPLIT_SNAPSHOT) || 'null');
-  const protectedIds = localAudioIds(localAudioState(), original) as Set<string>;
+  const boundary=await audioBoundary(), state=boundary();
+  const protectedIds=new Set(state.ids);
   const hiddenNames = new Set<string>(), unverified = new Set<string>();
   const otherNames = new Map<string, string>();
   const unavailable = (row: LocalSong) => !midiForSync(row) || !midiSyncKey(cloudKeyOf(row.name));
@@ -178,26 +236,23 @@ async function localSongs() {
   }
   // A genuine MIDI sharing only a title with an audio item still syncs.
   for (const s of songs) hiddenNames.delete(cloudKeyOf(s.name));
-  return { songs, protectedIds, hiddenNames, unverified };
+  return { songs, protectedIds, hiddenNames, unverified, boundary, state };
 }
 
-function localAudioState() {
-  return JSON.parse(localStorage.getItem(AUDIO_STATE) || 'null');
-}
-async function localPlaylists(): Promise<any[]> {
+async function localPlaylists(state:AudioBoundary): Promise<any[]> {
   // 歌单的真实来源是渲染层 localStorage（见 stores/playlist.ts 的 persist()），
   // SQLite 只是备份来源。此前只读 SQLite，一旦它尚未回填就会上传空歌单，
   // 导致云端 playlists 长期为空、手机端看不到歌单结构。
   try {
     const raw = localStorage.getItem('fufumidi_playlists_v1');
     if (raw) {
-      const arr = JSON.parse(raw), state = localAudioState();
+      const arr = JSON.parse(raw);
       if (Array.isArray(arr) && arr.length) return arr.filter(p => syncPlaylist(p.id, state));
     }
   } catch (e) { throw new Error(t('曲库读取失败')); }
   const b = br();
   if (!b || typeof b.dbPlaylistsList !== 'function') return [];
-  const arr = await b.dbPlaylistsList(), state = localAudioState();
+  const arr = await b.dbPlaylistsList();
   return Array.isArray(arr) ? arr.filter(p => syncPlaylist(p.id,state)) : [];
 }
 
@@ -274,7 +329,7 @@ function idbSongs(): Promise<Map<string, LocalSong>> {
 
 // Queue puts and tombstones in a single transaction. An abort must never
 // look like a successful pull or leave the other mirror ahead of this one.
-function idbCommit(rows: LocalSong[], removed: string[]): Promise<void> {
+function idbCommit(rows: LocalSong[], removed: string[], verify:()=>void): Promise<void> {
   if ((!rows.length && !removed.length) || typeof indexedDB === 'undefined') return Promise.resolve();
   return new Promise((resolve,reject) => {
     const req = indexedDB.open('fufumidi-db', 1);
@@ -286,6 +341,7 @@ function idbCommit(rows: LocalSong[], removed: string[]): Promise<void> {
       if (blocked) { db.close(); return; }
       let tx: IDBTransaction | undefined;
       try {
+        verify();
         tx = db.transaction('songs', 'readwrite');
         const store = tx.objectStore('songs');
         tx.oncomplete = () => resolve();
@@ -296,6 +352,7 @@ function idbCommit(rows: LocalSong[], removed: string[]): Promise<void> {
         function apply(id: string, row?: LocalSong) {
           const read = store.get(id);
           read.onsuccess = () => {
+            try { verify(); } catch { transaction.abort(); return; }
             if (!safeMirror(read.result)) { transaction.abort(); return; }
             if (row) store.put(row);
             else store.delete(id);
@@ -311,7 +368,7 @@ function idbCommit(rows: LocalSong[], removed: string[]): Promise<void> {
   });
 }
 
-async function commitLocal(rows: LocalSong[], removed: string[], lists: any[], dropped: string[]) {
+async function commitLocal(rows: LocalSong[], removed: string[], lists: any[], dropped: string[], verify:()=>void) {
   const b = br();
   const undo: (() => Promise<any>)[] = [];
   const changed = new Set([...removed,...rows.map(s => s.id)]);
@@ -327,6 +384,7 @@ async function commitLocal(rows: LocalSong[], removed: string[], lists: any[], d
   const previousLists = lists.length || dropped.length ? await b.dbPlaylistsList?.() : [];
   const saved = new Map<string,any>((previousLists || []).map((p:any) => [p.id,p]));
   async function write(action: () => Promise<any>, restore: () => Promise<any>) {
+    verify();
     if (await action() === false) throw new Error(t('曲库读取失败'));
     undo.push(restore);
   }
@@ -350,7 +408,8 @@ async function commitLocal(rows: LocalSong[], removed: string[], lists: any[], d
       const old = saved.get(id);
       if (old) await write(() => b.dbPlaylistsDelete(id), () => b.dbPlaylistsPut(old));
     }
-    await idbCommit(rows,removed);
+    verify();
+    await idbCommit(rows,removed,verify);
   } catch (err) {
     let failed = false;
     for (const restore of undo.reverse()) {
@@ -433,26 +492,38 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   report('prepare', t('正在读取本机曲库…'));
   const local = await localSongs();
   const { songs, hiddenNames, protectedIds, unverified } = local;
-  const lists = await localPlaylists();
+  const lists = await localPlaylists(local.state);
   const privateList = (p: any) => (p.songIds || []).some((id: string) => audioKey(id) || protectedIds.has(id));
   const heldLists = new Set(lists.filter(privateList).map(p => p.id));
   const playlists = lists.filter(p => !heldLists.has(p.id));
   report('prepare', t('本机 ') + songs.length + t(' 首，正在与云端比对…'));
 
-  const audioState = localAudioState();
+  const audioState = local.state;
   const previousSongs: string[] = (await kvGet(KNOWN_SONGS_KEY)) || [];
   const knownSongs = previousSongs.filter(k => midiSyncKey(k) && !hiddenNames.has(k));
   const knownPls: string[] = ((await kvGet(KNOWN_PLAYLISTS_KEY)) || []).filter((id:string) => syncPlaylist(id,audioState) && !heldLists.has(id));
   const plState: Record<string, { hash: string; ts: number }> = (await kvGet(PL_STATE_KEY)) || {};
 
+  // Recheck on every network retry, including the transition from metadata
+  // to bytes. Ordinary playback stats can change without aborting a sync.
+  let checked=audioState;
+  const verify=()=>{
+    const current=local.boundary();
+    if(current===checked)return;
+    if (songs.some(s=>current.ids.has(s.id)) || knownPls.some(id=>!syncPlaylist(id,current)) ||
+        playlists.some(p=>!syncPlaylist(p.id,current) || (p.songIds||[]).some((id:string)=>current.ids.has(id))))
+      throw new Error(t('曲库读取失败'));
+    checked=current;
+  };
+
   // A push tombstones *omitted* records on the server. A filtered catalogue
   // must not silently erase an earlier valid version. Probe without sending
   // any local records. Only an actual collision blocks replacement.
   if (mode === 'push' && (unverified.size || heldLists.size || previousSongs.some(k => midiSyncKey(k) && hiddenNames.has(k)))) {
-    const probe = await httpJson('/sync', { method:'POST', token:acc.token,
+    const probe = await httpJson('/sync', { method:'POST', token:acc.token, verify,
       body:{ deviceId:await deviceId(), mode:'pull', songs:[], playlists:[] } });
     if (!Array.isArray(probe.songs) || !Array.isArray(probe.playlists) ||
-        probe.songs.some((r:any) => hiddenNames.has(r.id) || protectedIds.has(r.meta?.localId)) ||
+        probe.songs.some((r:any) => hiddenNames.has(r.id) || referencesAudio(r,protectedIds)) ||
         probe.playlists.some((p:any) => heldLists.has(p.id)))
       throw new Error(t('本机有无法核验的曲目或歌单。已停止覆盖云端，请改用合并同步。'));
   }
@@ -501,14 +572,14 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   // ---- 请求服务器（只搬元数据，响应因此很小）----
   const res = await httpJson('/sync', {
     method: 'POST',
-    token: acc.token,
+    token: acc.token, verify,
     body: { deviceId: await deviceId(), mode, songs: songMeta, playlists: plPayload },
   });
 
   if (!Array.isArray(res.songs) || !Array.isArray(res.playlists)) throw new Error(t('曲库读取失败'));
   const denied = new Set<string>(hiddenNames);
   for (const r of res.songs) {
-    if (r && (!midiSyncRecord(r) || protectedIds.has(r.meta?.localId))) denied.add(r.id);
+    if (r && (!midiSyncRecord(r) || referencesAudio(r,protectedIds))) denied.add(r.id);
   }
   // An untrusted remote tombstone must not sever the local playlist reference
   // to an unrelated MIDI which happens to have the same display name.
@@ -546,7 +617,7 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
       if (!info.local.bytes || !midiSyncBytes(info.local.bytes)) throw new Error(t('曲库读取失败'));
       return { id: key, name: key, meta: info.meta, updatedAt: info.updatedAt, data: bytesToB64(info.local.bytes) };
     });
-    const r = await httpJson('/songs/put', { method: 'POST', token: acc.token, body: { songs: batch } });
+    const r = await httpJson('/songs/put', { method: 'POST', token: acc.token, verify, body: { songs: batch } });
     uploadedSongs += Number(r.saved) || 0;
     report('upload', t('已上传 ') + Math.min(i + BATCH, toUpload.length) + '/' + toUpload.length + t(' 首…'), Math.min(i + BATCH, toUpload.length), toUpload.length);
   }
@@ -566,11 +637,11 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   if (toDownload.length) report('download', t('准备下载 ') + toDownload.length + t(' 首…'), 0, toDownload.length);
   for (let i = 0; i < toDownload.length; i += BATCH) {
     const ids = toDownload.slice(i, i + BATCH);
-    const r = await httpJson('/songs/get', { method: 'POST', token: acc.token, body: { ids } });
+    const r = await httpJson('/songs/get', { method: 'POST', token: acc.token, verify, body: { ids } });
     for (const item of (r.songs || [])) {
       const key = item?.id;
       if (!ids.includes(key)) continue;
-      if (staged.has(key) || !midiSyncRecord(item) || protectedIds.has(item.meta?.localId)) throw invalidMidi();
+      if (staged.has(key) || !midiSyncRecord(item) || referencesAudio(item,protectedIds)) throw invalidMidi();
       let bytes: Uint8Array;
       try { bytes = b64ToBytes(item.data); } catch { throw invalidMidi(); }
       if (!midiSyncBytes(bytes)) throw invalidMidi();
@@ -599,7 +670,7 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   }
   for (const [key, bytes] of staged) {
     const sv = cloudMap.get(key), exist = current.get(key);
-    if (latest.hiddenNames.has(key) || latest.protectedIds.has(sv.meta?.localId) || (exist && !byName.has(key)))
+    if (latest.hiddenNames.has(key) || referencesAudio(sv,latest.protectedIds) || (exist && !byName.has(key)))
       throw new Error(t('曲库读取失败'));
     const row: LocalSong = {
       id: exist?.id || cryptoId(), name:key, size:bytes.length, bytes, kind:'midi',
@@ -613,9 +684,9 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
   report('playlist', t('正在写入歌单…'));
   const finalPls: any[] = [], writeLists: any[] = [], dropLists: string[] = [];
   const keepPlIds = new Set<string>();
-  const localPlsNow = await localPlaylists();
+  const localPlsNow = await localPlaylists(latest.state);
   if (JSON.stringify(lists) !== JSON.stringify(localPlsNow)) throw new Error(t('曲库读取失败'));
-  const latestAudio = localAudioState();
+  const latestAudio = latest.state;
   for (const r of res.playlists) {
     const id = r?.id;
     if (r?.deleted || !syncPlaylist(id, latestAudio) || heldLists.has(id)) continue;
@@ -631,7 +702,17 @@ async function syncInner(acc: any, mode: 'merge' | 'push' | 'pull'): Promise<Clo
     if (mode === 'pull' && p.id !== 'default' && !heldLists.has(p.id)) dropLists.push(p.id);
     else finalPls.push(p);
   }
-  await commitLocal(idbRows,removedSongIds,writeLists,dropLists);
+  let checkedWrites=latestAudio;
+  function verifyWrites() {
+    verify();
+    const next=latest.boundary();
+    if(checkedWrites===next)return;
+    if (dropLists.some(id=>!syncPlaylist(id,next)) || writeLists.some(p=>!syncPlaylist(p.id,next)) ||
+        idbRows.some(row=>next.ids.has(row.id)||referencesAudio(cloudMap.get(row.name),next.ids)))
+      throw new Error(t('曲库读取失败'));
+    checkedWrites=next;
+  }
+  await commitLocal(idbRows,removedSongIds,writeLists,dropLists,verifyWrites);
   // ---- 记录本次已知集合（供下次生成墓碑）----
   const knownSongsNext = Array.from(new Set([...(mode === 'pull' ? [] : knownSongs), ...localNames, ...keepNames]));
   const knownPlsNext = Array.from(new Set([...(mode === 'pull' ? [] : knownPls), ...localPlIds, ...keepPlIds]));
@@ -669,8 +750,8 @@ async function markLinked(userId: string) {
  *  电脑端总会存在一个空的「默认歌单」，它不算"有存档"，
  *  否则全新设备登录会被误判为"两边都有存档"而多弹一次冲突。 */
 async function localCounts() {
-  const { songs, protectedIds } = await localSongs();
-  const pls = (await localPlaylists()).filter(
+  const { songs, protectedIds, state } = await localSongs();
+  const pls = (await localPlaylists(state)).filter(
     (p) => !(p.songIds || []).some((id:string) => protectedIds.has(id) || audioKey(id))
       && (p.id !== 'default' || (p.songIds || []).length > 0),
   );

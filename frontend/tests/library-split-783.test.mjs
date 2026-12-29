@@ -94,3 +94,28 @@ for(const mode of ['pull','merge','push'])test('cloud '+mode+' shields audio, pr
   assert.doesNotMatch(JSON.stringify(requests),/record.flac|private|audio:|C x Y|CyI=/);
   assert.deepEqual(requests[0].songs.map(s=>s.meta.localId),['a','d']);
 });
+
+test('detached audio references survive a first split even when every source volume is offline',()=>{
+  const prior={
+    activePlaylistId:'travel',
+    playlists:[{id:'default',name:'mixed',songIds:['a','audio:usb','offline','a','audio:usb']},
+      {id:'travel',name:'portable',songIds:['audio:usb']}],
+    favorites:['audio:missing','a','audio:usb'],
+  };
+  const stats={'audio:usb':{c:2},'audio:stats-only':{c:8},a:{c:3}};
+  const snapshot=snapshotOf(prior,stats,[rows[0]]);
+  assert.deepEqual(snapshot.ids,['audio:usb','audio:missing','audio:stats-only']);
+  for(const input of [snapshot,{...snapshot,ids:[]}]){
+    const {api}=fake(),{audio,midi}=installSplit(api,input,'default');
+    assert.deepEqual(midi.playlists[0].songIds,['a','offline','a']);
+    assert.deepEqual(midi.favorites,['a']);
+    assert.deepEqual(audio.playlists.map(p=>p.songIds),[['audio:usb','audio:usb'],['audio:usb']]);
+    assert.deepEqual(audio.favorites,['audio:missing','audio:usb']);
+    assert.deepEqual(audio.stats,{'audio:usb':{c:2},'audio:stats-only':{c:8}});
+    assert.equal(audio.activePlaylistId,'audio:legacy:travel');
+    assert.deepEqual(rollbackSplit(api,'default'),input);
+    assert.deepEqual(JSON.parse(api.getItem('fufumidi_playlists_v1')),prior.playlists);
+    assert.deepEqual(JSON.parse(api.getItem('fufumidi_favs')),prior.favorites);
+    assert.equal(api.getItem('fufumidi_active_playlist'),prior.activePlaylistId);
+  }
+});

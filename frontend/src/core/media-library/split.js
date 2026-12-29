@@ -7,7 +7,7 @@ export const AUDIO_STATE = 'fufumidi_audio_library_v1';
 export const SPLIT_SNAPSHOT = 'fufumidi_before_audio_split_v1';
 export const AUDIO_EXT = /\.(mp3|wav|wave|flac|m4a|m4b|aac|ogg|oga|opus|alac|aiff?|aifc|ape|wma|wv|wavpack|caf|dsf|dff|dts|ac3|mka|weba)$/i;
 const MIDI_EXT = /\.(mid|midi|kar|rmi|smf)$/i;
-export const audioKey = id => typeof id === 'string' && id.startsWith(AUDIO_PREFIX);
+export const audioKey = id => typeof id === 'string' && /^audio:/i.test(id);
 export function audioRecord(row) {
   return !!row && (audioKey(row.id) || row.kind === 'audio' || (!row.kind && AUDIO_EXT.test(String(row.name || '').trim())));
 }
@@ -25,7 +25,7 @@ export function midiForSync(row) {
 // length and a checksum. Never send a stale recording name or local path.
 export function syncFingerprint(fp) {
   if (typeof fp !== 'string' || /[\\/\0-\x1f]/.test(fp) || audioKey(fp) ||
-      AUDIO_EXT.test(fp.split('|',1)[0])) return '';
+      AUDIO_EXT.test(fp.split('|',1)[0].trim())) return '';
   return fp;
 }
 
@@ -35,14 +35,28 @@ export function localAudioIds(state, original) {
   const ids = new Set(original?.ids || []);
   for (const p of state?.playlists || []) for (const id of p.songIds || []) ids.add(id);
   for (const key of ['libraryOrder','queueIds','favorites']) for (const id of state?.[key] || []) ids.add(id);
-  for (const link of state?.links || []) if (link.audioId) ids.add(link.audioId);
+  for (const key of ['links','transcriptions']) {
+    for (const link of state?.[key] || []) if (link.audioId) ids.add(link.audioId);
+  }
+  // A deleted queue entry can still be the current local playback source.
+  // Its successor is recorded as an occurrence key (number:recording id).
+  const cursor=state?.queueCursor;
+  if(cursor?.id)ids.add(cursor.id);
+  for(const slot of [cursor?.slot,cursor?.next]) {
+    if(typeof slot==='string'&&/^\d+:.+/.test(slot))ids.add(slot.slice(slot.indexOf(':')+1));
+  }
   for (const id of Object.keys(state?.stats || {})) ids.add(id);
   return ids;
 }
 
 export function snapshotOf({playlists, favorites, activePlaylistId}, stats, rows) {
-  const ids = rows.filter(audioRecord).map(r => r.id);
-  const set = new Set(ids);
+  const set = new Set(rows.filter(audioRecord).map(r => r.id));
+  // An offline drive can leave no song rows on first boot. Unambiguous
+  // namespaced references still belong to local audio, in their saved order.
+  for (const list of playlists) for (const id of list.songIds) if (audioKey(id)) set.add(id);
+  for (const id of favorites) if (audioKey(id)) set.add(id);
+  for (const id of Object.keys(stats || {})) if (audioKey(id)) set.add(id);
+  const ids = [...set];
   // This is a snapshot of *references*, not the recordings or a second index.
   return JSON.parse(JSON.stringify({version:1, playlists, favorites, activePlaylistId, ids,
     stats:Object.fromEntries(Object.entries(stats || {}).filter(([k]) => set.has(k)))}));
@@ -115,7 +129,8 @@ export function installSplit(storage, snapshot, name) {
   const original = journal ? JSON.parse(journal) : snapshot;
   const {midi,audio} = splitSnapshot(original,name);
   const state = {version:1,...audio};
-  if (!original.ids.length && !journal) return {audio:state};
+  if (!original.ids.length && !journal && !audio.favorites.length &&
+      !audio.playlists.some(p => p.songIds.length)) return {audio:state};
   transaction(storage,[SPLIT_SNAPSHOT,...originalKeys,AUDIO_STATE],
     [JSON.stringify(original),...midiValues(midi),JSON.stringify(state)]);
   return {midi,audio:state,original};

@@ -45,7 +45,7 @@ test('fake headers, malformed events, non-MIDI RIFF, unaccounted suffixes and au
 const source = stripTypeScriptTypes(readFileSync(new URL('../src/core/cloudSync.ts',import.meta.url),'utf8')
   .replace(/^import .*;$/gm,'').replace(/^export /gm,''));
 const asMap = rows => new Map(structuredClone(rows).map(row=>[row.id,row]));
-function fixture({rows=[valid], idb=rows, lists=[playlist], remote=cloud, get, fail='', audio, known=[], snapshot}={}) {
+function fixture({rows=[valid], idb=rows, lists=[playlist], remote=cloud, get, fail='', audio, known=[], snapshot, network}={}) {
   const sql=asMap(rows), indexed=asMap(idb), playlists=asMap(lists);
   const kv={cloud_known_songs:known,cloud_account:{token:'fixture'}};
   const values={fufumidi_playlists_v1:JSON.stringify(lists), [AUDIO_STATE]:JSON.stringify(audio),
@@ -55,7 +55,10 @@ function fixture({rows=[valid], idb=rows, lists=[playlist], remote=cloud, get, f
   const bridge={
     dbSongsList:async()=>copy([...sql.values()]),dbSongGet:async id=>copy(sql.get(id)),
     dbPlaylistsList:async()=>copy([...playlists.values()]),
-    dbKvGet:async k=>copy(kv[k]), dbKvSet:async(k,v)=>{kv[k]=copy(v);return true;},
+    dbKvGet:async k=>{
+      if(fail==='audio-backup' && k===AUDIO_STATE)throw Error('unavailable simulated backup');
+      return copy(kv[k]);
+    }, dbKvSet:async(k,v)=>{kv[k]=copy(v);return true;},
     dbSongsDelete:async id=>{writes.push(id);sql.delete(id);return true;},
     dbSongsPut:async r=>{writes.push(r.id);sql.set(r.id,copy(r));return true;},
     dbPlaylistsDelete:async id=>{writes.push(id);playlists.delete(id);return true;},
@@ -65,6 +68,7 @@ function fixture({rows=[valid], idb=rows, lists=[playlist], remote=cloud, get, f
   function transaction(_,mode) {
     let aborted=false;
     const tx={abort(){aborted=true;}}, ops=[];
+    if(mode==='readwrite' && fail==='late-owner')values[AUDIO_STATE]=JSON.stringify({...oldState,queueIds:[valid.id]});
     if (mode==='readwrite' && fail==='late-audio') indexed.get(valid.id).kind='audio';
     tx.objectStore=()=>({
       get(id){const req={result:copy(indexed.get(id))};queueMicrotask(()=>req.onsuccess());return req;},
@@ -89,6 +93,8 @@ function fixture({rows=[valid], idb=rows, lists=[playlist], remote=cloud, get, f
   async function fetch(url,init){
     const path=new URL(url).pathname, body=JSON.parse(init.body);
     requests.push({path,body});
+    const response=network?.({url,path,body,values,kv,sql,indexed,requests});
+    if(response)return response;
     let out;
     if(path==='/sync')out=remote;
     else if(path==='/songs/put')out={saved:body.songs.length};
@@ -96,9 +102,9 @@ function fixture({rows=[valid], idb=rows, lists=[playlist], remote=cloud, get, f
     else throw Error('unexpected endpoint');
     return new Response(JSON.stringify({ok:true,...out}));
   }
-  const sync=vm.runInNewContext(source+'\ncloudSync',{...split,window:{fuBridge:bridge},indexedDB,ArrayBuffer,
+  const {cloudSync:sync,cloudLogin:login}=vm.runInNewContext(source+'\n({cloudSync,cloudLogin})',{...split,window:{fuBridge:bridge},indexedDB,ArrayBuffer,
     localStorage:{getItem:k=>values[k]??null},fetch,Response,AbortController,btoa,atob,setTimeout,clearTimeout,t:k=>k});
-  return {sync,requests,writes,mirrors,sql,indexed,playlists,kv,values};
+  return {sync,login,requests,writes,mirrors,sql,indexed,playlists,kv,values};
 }
 
 for (const mode of ['merge','pull','push']) test(mode+' withholds suspicious names and bytes, aliases, private lists, links and tombstones',async()=>{
@@ -230,5 +236,165 @@ test('10,000 local audio references and their manual ordering are absent from al
     assert.deepEqual(f.sql.get('wavpack'),rows[2]);
     assert.doesNotMatch(JSON.stringify(f.requests),/audio:|private|source|offsetSec|legacy-without-prefix|wavpack/);
     assert.deepEqual(f.requests.findLast(r=>r.path==='/sync').body.songs.map(s=>s.id),[valid.name]);
+  }
+});
+
+// Old local IDs can pre-date the 'audio:' namespace. A stale valid MIDI
+// blob in the old mirror is deliberately present to catch metadata leaks too.
+const audioLegacy=[
+  {id:'offline-source',name:'private-source.mid',bytes:smf()},
+  {id:'held-current',name:'private-now.mid',bytes:smf()},
+  {id:'held-next',name:'private-next.mid',bytes:smf()},
+];
+const oldState={
+  version:1,playlists:[],favorites:[],privateLists:['old-private'],
+  transcriptions:[{audioId:'offline-source',midiId:valid.id,taskId:'local-label'}],
+  queueCursor:{id:'held-current',slot:'',next:'1:held-next'},
+  links:[{audioId:'audio:file',midiId:valid.id,anchors:[{sourceSec:6,playSec:7}]}],
+};
+const okRemote={songs:[{id:valid.name,updatedAt:2,hasData:true}],playlists:[{...playlist,songIds:[valid.name]}]};
+const withheld=/offline-source|private-|held-|old-private|audio:|local-label|anchors|queueCursor/;
+for(const mode of ['merge','push','pull'])test(mode+' shields old IDs known only by a transcription or a detached queue cursor',async()=>{
+  const f=fixture({rows:[valid,...audioLegacy],audio:oldState,remote:okRemote});
+  const result=await f.sync(mode);
+  assert.ok(result.ok,result.error);
+  assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+  assert.equal(f.values[AUDIO_STATE],JSON.stringify(oldState));
+  for(const item of audioLegacy) {
+    assert.deepEqual(f.sql.get(item.id),item);
+    assert.deepEqual(f.indexed.get(item.id),item);
+  }
+  assert.deepEqual(f.requests.findLast(r=>r.path==='/sync').body.songs.map(r=>r.id),[valid.name]);
+});
+
+test('SQLite-only startup reads the migration journal before preparing any network body',async()=>{
+  const old={id:'old-private',name:'private-list',songIds:['offline-source']};
+  const f=fixture({rows:[valid,audioLegacy[0]],remote:okRemote,lists:[playlist,old]});
+  f.kv[AUDIO_STATE]={...oldState,transcriptions:[]};
+  f.kv[SPLIT_SNAPSHOT]={version:1,ids:['offline-source'],playlists:[playlist,old]};
+  f.kv.cloud_known_playlists=[old.id];
+  const result=await f.sync('merge');
+  assert.ok(result.ok,result.error);
+  assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+  assert.deepEqual(f.playlists.get(old.id),old);
+  assert.equal(f.values[AUDIO_STATE],undefined);
+});
+
+test('interrupted migration never sends a private-list tombstone when the commit marker is absent',async()=>{
+  const old={id:'old-private',name:'private-list',songIds:['offline-source']};
+  const f=fixture({rows:[valid,audioLegacy[0]],remote:okRemote,
+    snapshot:{version:1,ids:['offline-source'],playlists:[playlist,old]}});
+  f.kv.cloud_known_playlists=[old.id];
+  assert.ok((await f.sync()).ok);
+  assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+});
+
+test('a serialized legacy audio tombstone cannot remove a same-title MIDI or its playlist',async()=>{
+  const f=fixture({audio:{favorites:['old-private']},remote:{songs:[
+    {id:valid.name,deleted:true,meta:JSON.stringify({localId:'old-private'})},
+  ],playlists:[{id:'default',songIds:[],deleted:true}]}});
+  const result=await f.sync('pull');
+  assert.ok(result.ok,result.error);
+  assert.deepEqual(f.sql.get(valid.id),valid);assert.deepEqual(f.indexed.get(valid.id),valid);
+  assert.deepEqual(f.playlists.get(playlist.id),playlist);
+  assert.equal(result.removedSongIds.length,0);
+});
+
+test('when local ownership changes after the catalogue exchange, no pending bytes can be sent',async()=>{
+  const f=fixture({network({path,values}){
+    if(path==='/sync')values[AUDIO_STATE]=JSON.stringify({...oldState,queueIds:[valid.id]});
+  }});
+  const result=await f.sync();
+  assert.equal(f.requests.filter(r=>r.path==='/songs/put').length,0);
+  assert.equal(result.ok,false);assert.equal(f.writes.length,0);
+});
+
+test('an offline endpoint and a failed secondary leave all stores intact; reconnect retries only valid MIDI',async()=>{
+  let online=false;
+  const hosts=[];
+  const f=fixture({rows:[valid,...audioLegacy],audio:oldState,remote:okRemote,
+    network({url}){hosts.push(new URL(url).host);if(!online)throw TypeError('offline simulation');}});
+  const start=structuredClone(f.values);
+  const offline=await f.sync('pull');
+  assert.equal(offline.ok,false);
+  assert.equal(new Set(hosts).size,2);assert.equal(f.writes.length,0);
+  assert.deepEqual(f.values,start);assert.equal(f.kv.cloud_playlist_state,undefined);
+  online=true;
+  assert.ok((await f.sync()).ok);
+  assert.deepEqual(f.values,start);assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+});
+
+test('a full empty pull can clear only the MIDI projection and never a private list or detached source',async()=>{
+  const old={id:'old-private',name:'private-list',songIds:['offline-source','held-current']};
+  const f=fixture({rows:[valid,...audioLegacy],audio:oldState,lists:[playlist,old]});
+  const result=await f.sync('pull');
+  assert.ok(result.ok,result.error);
+  assert.deepEqual(Array.from(result.removedSongIds),[valid.id]);
+  assert.deepEqual(f.playlists.get(old.id),old);
+  assert.deepEqual([...f.sql.values()],audioLegacy);assert.deepEqual([...f.indexed.values()],audioLegacy);
+  assert.equal(f.values[AUDIO_STATE],JSON.stringify(oldState));
+  assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+});
+
+test('legacy first login with only local audio and no cloud counts does not push a catalogue',async()=>{
+  for(const counts of [{},{cloudPlaylists:1}]){
+    const audio={...oldState};delete audio.version;delete audio.privateLists;
+    const f=fixture({rows:audioLegacy,lists:[],audio,network({path}){
+      if(path==='/auth/login')return Response.json({ok:true,token:'simulated',userId:'fixture',...counts});
+    }});
+    const out=await f.login('qa@example.invalid','simulation');
+    assert.ok(out.ok,out.error);assert.ok(!out.conflict);
+    const catalogue=f.requests.filter(r=>r.path==='/sync');
+    assert.deepEqual(catalogue.map(r=>r.body.mode),counts.cloudPlaylists?['pull']:[]);
+    assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+    assert.deepEqual([...f.sql.values()],audioLegacy);assert.deepEqual([...f.indexed.values()],audioLegacy);
+  }
+});
+
+test('invalid local ownership fields or unavailable startup backup block sync without requests or mutation',async()=>{
+  for(const options of [
+    {audio:{version:2}},{audio:{queueIds:'offline-source'}},{audio:{playlists:[{id:'x',songIds:'offline-source'}]}},
+    {audio:{stats:'offline-source'}},{audio:{queueCursor:'held-current'}},{snapshot:{ids:'offline-source'}},
+    {audio:{links:{audioId:'offline-source'}}},{fail:'audio-backup'},
+  ]){
+    const f=fixture({rows:[valid,...audioLegacy],...options});
+    const before=structuredClone(f.values);
+    const result=await f.sync();
+    assert.equal(result.ok,false,JSON.stringify(options));
+    assert.equal(f.requests.length,0);assert.equal(f.writes.length,0);
+    assert.deepEqual(f.values,before);assert.equal(f.kv.cloud_playlist_state,undefined);
+  }
+});
+
+test('a failed upload must re-check ownership before retrying another endpoint',async()=>{
+  const f=fixture({network({path,values}){
+    if(path==='/songs/put'){
+      values[AUDIO_STATE]=JSON.stringify({...oldState,queueIds:[valid.id]});
+      return new Response('<html>Simulated offline gateway</html>',{status:502});
+    }
+  }});
+  const result=await f.sync();
+  assert.equal(result.ok,false);assert.equal(f.writes.length,0);
+  assert.equal(f.requests.filter(r=>r.path==='/songs/put').length,1);
+});
+
+test('play count changes during sync must not block a genuine MIDI upload',async()=>{
+  const f=fixture({rows:[valid,...audioLegacy],audio:oldState,network({path,values}){
+    if(path==='/sync')values[AUDIO_STATE]=JSON.stringify({...oldState,stats:{'held-current':{c:111}}});
+  }});
+  const result=await f.sync();
+  assert.ok(result.ok,result.error);assert.equal(result.uploadedSongs,1);
+  assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+  assert.equal(JSON.parse(f.values[AUDIO_STATE]).stats['held-current'].c,111);
+});
+
+test('an ownership change during the final mirror transaction cancels both replacement and full deletion',async()=>{
+  for(const remote of [replacement,cloud]){
+    const f=fixture({remote,get:payload,fail:'late-owner'});
+    const result=await f.sync('pull');
+    assert.equal(result.ok,false);assert.equal(f.kv.cloud_playlist_state,undefined);
+    assert.deepEqual([...f.indexed.values()],[valid]);assert.deepEqual([...f.sql.values()],[valid]);
+    assert.deepEqual([...f.playlists.values()],[playlist]);assert.equal(f.mirrors.length,0);
+    assert.deepEqual(JSON.parse(f.values[AUDIO_STATE]).queueIds,[valid.id]);
   }
 });
