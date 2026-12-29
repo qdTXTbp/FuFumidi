@@ -174,9 +174,9 @@ async function audioBoundary() {
     const ids=localAudioIds(state,original) as Set<string>;
     const privateLists=new Set<string>(state?.privateLists || []);
     for (const list of state?.playlists || []) if (list.id && list.id!=='default') privateLists.add(list.id);
-    // If a crash interrupted the split before the final marker, a removed
-    // all-audio list must not be interpreted as a MIDI tombstone.
-    if (!state?.privateLists) for (const list of original?.playlists || []) {
+    // A crash can leave no marker. Older clients also persisted an empty
+    // privateLists array on restart. Neither should tombstone an audio list.
+    for (const list of original?.playlists || []) {
       if (list.id!=='default' && list.songIds?.length &&
           list.songIds.every((id:string)=>ids.has(id)||audioKey(id))) privateLists.add(list.id);
     }

@@ -398,3 +398,18 @@ test('an ownership change during the final mirror transaction cancels both repla
     assert.deepEqual(JSON.parse(f.values[AUDIO_STATE]).queueIds,[valid.id]);
   }
 });
+
+test('an empty legacy marker after restart never tombstones a private list or suppresses the mixed MIDI projection',async()=>{
+  const old={id:'old-private',name:'private-list',songIds:['offline-source']};
+  const mixed={...playlist,id:'mixed'};
+  const snapshot={version:1,ids:['offline-source'],playlists:[old,{...mixed,songIds:[valid.id,'offline-source']}]};
+  const audio={...oldState,privateLists:[],playlists:[old,mixed].map(p=>({
+    id:'audio:legacy:'+p.id,sourceId:p.id,songIds:['offline-source'],
+  }))};
+  const f=fixture({rows:[valid,audioLegacy[0]],lists:[playlist,mixed],remote:okRemote,audio,snapshot});
+  f.kv.cloud_known_playlists=[old.id,mixed.id];
+  const out=await f.sync();
+  assert.ok(out.ok,out.error);
+  assert.doesNotMatch(JSON.stringify(f.requests),withheld);
+  assert.deepEqual(f.requests[0].body.playlists.find(p=>p.id===mixed.id).songIds,[valid.name]);
+});
