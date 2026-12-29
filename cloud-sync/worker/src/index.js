@@ -10,6 +10,7 @@ import { createAuth, cloudCounts } from './auth.js';
 import { buildStorage } from './storage.js';
 import { turnstileHtml } from './turnstilePage.js';
 import { createFeedback } from './feedback.js';
+import { midiSyncBytes, midiSyncKey, midiSyncRecord } from '../../../shared/midi-sync-guard.mjs';
 
 // 构建标记：用于确认线上实际跑的是哪一版代码（/health 会返回它）
 const BUILD = 'chunked-sync+feedback';
@@ -102,6 +103,12 @@ async function handleSync(env, storage, userId, body) {
   const incoming = body || {};
   const inSongs = incoming.songs || [];
   const inPlaylists = incoming.playlists || [];
+  // Reject the whole request. Silently filtering a push would tombstone
+  // omitted records, including a previously valid same-name MIDI.
+  if (!Array.isArray(inSongs) || !inSongs.every(midiSyncRecord) ||
+      !Array.isArray(inPlaylists) || !inPlaylists.every(p => p?.id && !/^audio:/i.test(p.id) &&
+        (p.songIds == null || (Array.isArray(p.songIds) && p.songIds.every(midiSyncKey)))))
+    return error('Invalid MIDI catalogue');
   const t = nowMs();
 
   // 服务器现有全量元数据（不含 MIDI 字节：字节由 /songs/get 分批下发）
@@ -265,20 +272,24 @@ async function handleSongsPut(storage, userId, body) {
   const list = (body && body.songs) || [];
   if (!Array.isArray(list) || !list.length) return error('缺少 songs');
   if (list.length > MAX_BATCH) return error(`每批最多 ${MAX_BATCH} 首`, 400);
-  let saved = 0;
+  // Validate every blob before the first D1/R2 write, including legacy clients.
+  const pending = [];
   for (const it of list) {
-    if (!it || !it.id || it.data == null) continue; // 没有字节的曲目不上传，避免写入"空壳"
-    await storage.putSongBlob({
+    if (!midiSyncRecord(it) || typeof it.data !== 'string') return error('Invalid MIDI record');
+    let data;
+    try { data = b64ToBytes(it.data); } catch { return error('Invalid MIDI encoding'); }
+    if (!midiSyncBytes(data)) return error('Invalid MIDI content');
+    pending.push({
       user_id: userId,
       id: it.id,
       name: it.name || '',
-      data: b64ToBytes(it.data),
+      data,
       meta: it.meta != null ? (typeof it.meta === 'string' ? it.meta : JSON.stringify(it.meta)) : null,
       updated_at: it.updatedAt || nowMs(),
     });
-    saved++;
   }
-  return ok({ saved });
+  for (const row of pending) await storage.putSongBlob(row);
+  return ok({ saved: pending.length });
 }
 
 async function handleSongsGet(storage, userId, body) {

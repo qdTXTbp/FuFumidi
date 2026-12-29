@@ -161,7 +161,9 @@ const labels = {
   "返回对齐": ["Back to alignment","位置合わせに戻る"],
   "超出音频范围": ["Outside audio range","音声の範囲外です"],
   "处理与输出": ["Processing & output","処理と出力"],
-  "统一内存实验": ["Unified memory test","統合メモリテスト"]
+  "统一内存实验": ["Unified memory test","統合メモリテスト"],
+  "本机有无法核验的曲目或歌单。已停止覆盖云端，请改用合并同步。": ["Some local songs or playlists could not be verified. The cloud copy was not replaced. Use merge sync instead.","一部のローカル曲またはプレイリストを確認できません。クラウドの上書きを中止しました。マージ同期をお使いください。"],
+  "云端 MIDI 校验失败，已保留本机曲目和歌单。": ["Cloud MIDI validation failed. Your local songs and playlists are unchanged.","クラウドの MIDI を検証できませんでした。ローカルの曲とプレイリストは変更されていません。"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

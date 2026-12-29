@@ -1,5 +1,6 @@
 // All local-only objects live outside the MIDI sync namespace. Version 1 audio
 // imports have random ids and sometimes no extension, so test kind *first*.
+export { midiSyncKey, midiSyncBytes, midiSyncRecord } from '../../../../shared/midi-sync-guard.mjs';
 export const AUDIO_PREFIX = 'audio:';
 export const AUDIO_DEFAULT = 'audio:default';
 export const AUDIO_STATE = 'fufumidi_audio_library_v1';
@@ -12,10 +13,31 @@ export function audioRecord(row) {
 }
 
 export function midiForSync(row) {
-  if (!row?.id || audioRecord(row) || (row.kind && row.kind !== 'midi')) return false;
+  if (typeof row?.id !== 'string' || !row.id || /[\\/\0-\x1f]/.test(row.id) ||
+      audioRecord(row) || (row.kind && row.kind !== 'midi') ||
+      AUDIO_EXT.test(String(row.path || '').trim())) return false;
   const name = String(row.name || '').trim();
   if (!name || audioKey(name) || AUDIO_EXT.test(name)) return false;
   return MIDI_EXT.test(name) || !/\.[a-z0-9]+$/i.test(name);
+}
+
+// Desktop fingerprints may contain the original filename followed by a
+// length and a checksum. Never send a stale recording name or local path.
+export function syncFingerprint(fp) {
+  if (typeof fp !== 'string' || /[\\/\0-\x1f]/.test(fp) || audioKey(fp) ||
+      AUDIO_EXT.test(fp.split('|',1)[0])) return '';
+  return fp;
+}
+
+// A stale MIDI mirror must not reclaim a legacy audio id. 'origins' keys and
+// link.midiId belong to the MIDI side, so they must remain eligible to sync.
+export function localAudioIds(state, original) {
+  const ids = new Set(original?.ids || []);
+  for (const p of state?.playlists || []) for (const id of p.songIds || []) ids.add(id);
+  for (const key of ['queueIds','favorites']) for (const id of state?.[key] || []) ids.add(id);
+  for (const link of state?.links || []) if (link.audioId) ids.add(link.audioId);
+  for (const id of Object.keys(state?.stats || {})) ids.add(id);
+  return ids;
 }
 
 export function snapshotOf({playlists, favorites, activePlaylistId}, stats, rows) {

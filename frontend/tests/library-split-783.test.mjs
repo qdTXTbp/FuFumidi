@@ -13,11 +13,13 @@ const original = {
     {id:'midi',name:'existing',songIds:['a','d']},
   ],favorites:['b','d','c'],activePlaylistId:'local'
 };
+// A real, silent type-0 MIDI. A header prefix alone must never pass the sync gate.
+const emptyTrack=[77,84,104,100,0,0,0,6,0,0,0,1,1,224,77,84,114,107,0,0,0,4,0,255,47,0];
 const rows = [
-  {id:'a', name:'same.mid', kind:'midi', bytes:[77,84,104,100,1]},
+  {id:'a', name:'same.mid', kind:'midi', bytes:emptyTrack.slice()},
   {id:'b', name:'same.mid', kind:'audio', bytes:[11,22]},
   {id:'c', name:'record.flac'},
-  {id:'d', name:'unlabelled',bytes:[77,84,104,100,2]},
+  {id:'d', name:'unlabelled',bytes:emptyTrack.slice()},
   {id:'audio:file',name:'private-file',bytes:[11,22]},
 ];
 const snap=()=>snapshotOf(original,{a:{c:41},b:{c:18,last:280}},rows);
