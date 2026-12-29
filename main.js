@@ -398,7 +398,10 @@ if (!gotLock) {
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
     require('./main/mcp').registerMcpIpc({ ipcMain, app, win: mainWin, rootDir: __dirname });
-    if (hiddenTest) mainWin.webContents.setAudioMuted(true);
+    if (hiddenTest) {
+      mainWin.setSkipTaskbar(true);
+      mainWin.webContents.setAudioMuted(true);
+    }
     formatService = require('./main/format').registerFormatIpc({
       getAudioLibrary: () => audioLibrary,
       ipcMain, win: mainWin, BrowserWindow, shell, taskCenter, dialog, engineDir,
@@ -431,7 +434,9 @@ if (!gotLock) {
       if (splash) splash.webContents.on('did-fail-load', () => setTimeout(() => finishSplash(), 600));
       mainWin.webContents.on('did-fail-load', () => finishSplash());
     }
-    setupTray({ win: mainWin, app, readSettings, rootDir: __dirname });
+    // Isolated UI tests must never register a second desktop tray icon.
+    app.on('before-quit', () => { app.isQuiting = true; });
+    if (!E2E_MODE) setupTray({ win: mainWin, app, readSettings, rootDir: __dirname });
 
     /* ---------- 操作系统级全局热键 ----------
        默认**一个都不注册**（设置里 global_hotkeys 为空）：系统级热键会和其他软件抢键，
@@ -494,6 +499,7 @@ function setupTray({ win, app, readSettings, rootDir }) {
     const iconPath = iconCandidates.find(p => { try { return p && fs.existsSync(p); } catch (_) { return false; } });
     if (!iconPath) throw new Error('托盘图标缺失: ' + iconCandidates.join(' , '));
     _tray = new Tray(iconPath);
+    app.once('will-quit', disposeTray);
     _tray.setToolTip('FuFumidi');
     const showWin = () => { if (win.isDestroyed()) return; win.show(); win.focus(); };
     _tray.setContextMenu(Menu.buildFromTemplate([
@@ -506,7 +512,7 @@ function setupTray({ win, app, readSettings, rootDir }) {
     _tray.on('double-click', showWin);
   } catch (e) {
     console.warn('[tray] 托盘初始化失败（关闭将直接退出）:', e && e.message);
-    _tray = null;
+    disposeTray();
   }
   // 关闭拦截与 Tray 创建解耦：仅在托盘就绪时隐藏到托盘，
   // 托盘失败时放行默认行为（避免窗口消失后无法找回）。
@@ -519,7 +525,11 @@ function setupTray({ win, app, readSettings, rootDir }) {
   win.on('close', (e) => {
     if (!app.isQuiting && _tray && toTrayOn()) { e.preventDefault(); win.hide(); }
   });
-  app.on('before-quit', () => { app.isQuiting = true; });
+}
+function disposeTray() {
+  const tray = _tray;
+  _tray = null;
+  if (tray && !tray.isDestroyed()) tray.destroy();
 }
 function bundledPython() {
   const names = process.platform === 'win32' ? ['python.exe'] : ['python', 'python3'];
