@@ -24,12 +24,14 @@ import { ensureAudio } from '../audio.js';
 import { timelineOfSong, iterBars, barBeatOf, tickOfBarBeat, secOfTick, tickOfSec } from '../core/timeline.js';
 import { squirclePath } from '../core/canvas_shape.js';
 // P1-13 B1：手势状态机（拖动/拖边/框选/平移/点击的判定与阈值统一走 core/gesture.js）
-import { createGestureState, beginGesture, updateGesture, endGesture, INTENTS } from '../core/gesture.js';
+import { createGestureState, INTENTS } from '../core/gesture.js';
+import { pointerDrag } from '../core/direct-manipulation.js';
+import { clipEdge } from '../core/editor_gesture.js';
 // P1-13 B2：撤销/重做走统一历史栈 + C1 命令注册表（菜单/命令面板/快捷键同一份）
 import { createTabbedHistoryRegistry } from '../core/history_stack.js';
 import { commands } from '../core/commands.js';
 import {
-  createArrangeState, addClip, resizeClip, clipSelection, copyClips, moveClips, removeClips, splitClips, patchClips,
+  createArrangeState, addClip, resizeClip, clipSelection, copyClips, dragClips, moveClips, removeClips, splitClips, patchClips,
   setTrackFlags, addMarker, addRegion, clipLen, findClip, focusRangeOfClip,
   readArrangeFromSong, writeArrangeToSong, defaultArrangeState,
 } from '../core/arrange.js';
@@ -37,6 +39,7 @@ import {
 import { previousArrange } from '../core/studio_checkpoints.js';
 import { rememberEdit, reflectEdit } from '../core/studio_history.js';
 import StudioParts from '../components/arrange/StudioParts.vue';
+import { audioLength } from '../core/studio_clip_gesture.js';
 import SampleWorkbench from '../components/arrange/SampleWorkbench.vue';
 const showSampler = ref(false);
 const app = useAppStore(), singer = useSingerStore();
@@ -103,7 +106,7 @@ const refRevision=ref(0);
 const refAudio = computed(() => {void refRevision.value;return song.value?.arrange?.audio||null;});
 const referencePosition = ref(null);
 let previews = new WeakMap();
-const HEADER_W = 160;
+const HEADER_W = ref(160);
 const scrollX = ref(0);      // tick
 const rowH = ref(56);
 const RULER_H = 28;
@@ -115,7 +118,7 @@ let autoFit = true;
 const scrollY = ref(0);
 const selectedLanes = computed(() => new Set(selectedClips.value.map(c => c.trackId)));
 const contentHeight = computed(() => RULER_H + rowH.value * state.value.tracks.length + (refAudio.value ? 24 : 0));
-const visibleTicks = computed(() => Math.max(1,viewWidth.value-HEADER_W)/zoom.value);
+const visibleTicks = computed(() => Math.max(1,viewWidth.value-HEADER_W.value)/zoom.value);
 const maxScroll = computed(() => Math.max(0,totalTicks.value-visibleTicks.value));
 const rowTop = i => RULER_H + i * rowH.value - scrollY.value;
 const rowIndex = y => Math.floor((y - RULER_H + scrollY.value) / rowH.value);
@@ -131,6 +134,71 @@ function laneColor(tr) {
 function selectLane(tr) {
   setSelection(state.value.clips.filter(c => c.trackId === tr.id).map(c => c.id));
 }
+const renameId=ref(''),reorder=ref(null);
+function beginRename(track) {
+  if(track.locked)return;
+  renameId.value=track.id;
+  nextTick(()=>{
+    const field=wrap.value?.querySelector('.arr-rename');
+    field?.focus();field?.select();
+  });
+}
+function renameTrack(track,event) {
+  if(renameId.value!==track.id)return;
+  renameId.value='';
+  const name=event.target.value.trim().slice(0,64);
+  if(!name || track.name===name || track.locked || !state.value.tracks.includes(track))return;
+  const index=/^t\d+$/.test(track.id)?Number(track.id.slice(1)):-1;
+  const edits=song.value?.tracks[index]?[{index,name}]:[];
+  pushHistory(edits);
+  restoreMidi(song.value,edits);
+  state.value=setTrackFlags(state.value,track.id,{name});
+}
+const headGesture=pointerDrag({
+  start(e,s){
+    const index=Number(s.root.dataset.index),base=state.value;
+    if(!base.tracks[index] || base.tracks[index].locked)return false;
+    return {base,index};
+  },
+  move(e,s) {
+    const rect=cv.value.getBoundingClientRect(),y=e.clientY-rect.top;
+    const to=rowIndex(y),{index,base}=s.payload;
+    const valid=base===state.value && y>=RULER_H && y<rect.height && e.clientX>=rect.left && e.clientX<rect.right &&
+      base.tracks[to] && !base.tracks.slice(Math.min(index,to),Math.max(index,to)+1).some(t=>t.locked);
+    reorder.value={from:index,to:valid?to:-1};
+    s.root.style.cursor=valid?'grabbing':'not-allowed';
+  },
+  commit(e,s){
+    const {base,index}=s.payload,to=reorder.value?.to;
+    reorder.value=null;s.root.style.cursor='';
+    if(state.value!==base || !(to>=0) || index===to)return;
+    const tracks=base.tracks.slice();
+    tracks.splice(to,0,...tracks.splice(index,1));
+    pushHistory();
+    state.value={...base,tracks};
+  },
+  cancel(reason,s){reorder.value=null;s.root.style.cursor='';}
+});
+function resizeAxis(target,size){
+  target.value=target===rowH ? Math.min(96,Math.max(48,Math.round(size/4)*4)) :
+    Math.min(Math.max(132,Math.min(340,viewWidth.value*.46)),Math.max(132,Math.round(size)));
+}
+function separatorDrag(target) {
+  return pointerDrag({threshold:2,
+    start(e,s){return {initial:target.value};},
+    move(e,s){resizeAxis(target,s.payload.initial+(target===rowH?s.dy:s.dx));},
+    cancel(reason,s){target.value=s.payload.initial;}
+  });
+}
+function separatorKey(e,vertical) {
+  const target=vertical ? HEADER_W : rowH;
+  const key=vertical?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown'];
+  if(!key.includes(e.key) && e.key!=='Home')return;
+  e.preventDefault();e.stopPropagation();
+  resizeAxis(target,e.key==='Home'?(vertical?160:56):target.value+(e.key===key[0]?-4:4));
+}
+const widthGesture=separatorDrag(HEADER_W);
+const heightGesture=separatorDrag(rowH);
 function closeTools(event) {
   if (showTools.value && !event.target.closest?.('.arr-popover,.arr-tool-toggle')) showTools.value = false;
 }
@@ -186,7 +254,7 @@ function chooseStep(mode,clip) {
     const current=clip||primary.value||state.value.clips.find(c=>c.startTick<=playTick.value&&c.endTick>playTick.value)||state.value.clips[0];
     if (!current) return;
     if (selected.value!==current.id) select([current.id]);
-    if (xOfTick(current.endTick)<HEADER_W||xOfTick(current.startTick)>(root.value?.clientWidth||800))
+    if (xOfTick(current.endTick)<HEADER_W.value||xOfTick(current.startTick)>(root.value?.clientWidth||800))
       scrollX.value=Math.max(0,current.startTick-12/zoom.value);
   }
   showTools.value = false;
@@ -197,7 +265,7 @@ function seek(tick){
   if (!song.value) return;
   const position=Math.max(0,Math.min(tick,song.value.totalTicks));
   app.seekSec(song.value.baseSec(position));
-  if (xOfTick(position)<HEADER_W||xOfTick(position)>(root.value?.clientWidth||800)-16)
+  if (xOfTick(position)<HEADER_W.value||xOfTick(position)>(root.value?.clientWidth||800)-16)
     scrollX.value=Math.max(0,position-48/zoom.value);
 }
 function pan(ticks) {
@@ -224,6 +292,7 @@ function restoreMidi(owner,edits) {
   if (!edits?.length) return;
   for (const {index,uid,...fields} of edits) {
     Object.assign(owner.tracks[index],fields);
+    if ('name' in fields && app.tracks[index]) app.tracks[index].name=fields.name;
     if (fields.notes) {
       owner.tracks[index].waitingForNotes=!fields.notes.length;
       if (app.tracks[index]) app.tracks[index].noteCount=fields.notes.length;
@@ -275,6 +344,7 @@ function snapshotArrange(edits=[]) {
       const tr=owner.tracks[index];
       const fields={index,uid:tr.uid};
       for(const field of ['notes','events','ccs']) if(field in patch)fields[field]=tr[field]||[];
+      if ('name' in patch) fields.name=tr.name||'';
       return fields;
     }),
     picked:[...noteSelection.value],
@@ -398,10 +468,18 @@ const timeline = computed(() => {
   if (!s) return null;
   try { return timelineOfSong(s); } catch (e) { return null; }
 });
+const partInteracting=ref(false);
 const totalTicks = computed(() => {
   const s = song.value;
   if (!s) return 0;
-  const end = state.value.clips.reduce((last,c)=>Math.max(last,c.endTick),Math.max(s.totalTicks||0,1920*4));
+  let end = state.value.clips.reduce((last,c)=>Math.max(last,c.endTick),Math.max(s.totalTicks||0,1920*4));
+  if(s.studioId && singer.studio?.song===s) for(const tr of singer.tracks) {
+    if (tr.audio) {
+      const sec=s.baseSec((tr.audio.startBeat || 0)*s.tpb)+audioLength(tr.audio)/1000;
+      if(Number.isFinite(sec)) end=Math.max(end,Math.ceil(s.secToTick(sec)));
+    }
+    for(const note of tr.notes || []) end=Math.max(end,Math.ceil((note.startBeat+note.durBeat)*s.tpb));
+  }
   return end + 1920 * 2;
 });
 const playTick = computed(() => {
@@ -417,6 +495,7 @@ const regionCount = computed(() => state.value.regions.length);
 
 let resetting = false;
 function resetState(preserve = false) {
+  cancelDrag();
   previews = new WeakMap();
   referencePosition.value = null;
   const key = tabKey();
@@ -495,8 +574,8 @@ function ensureCv() {
   }
   return { el, g: el.getContext('2d'), W, H, dpr };
 }
-function xOfTick(tick) { return HEADER_W + (tick - scrollX.value) * zoom.value; }
-function tickOfX(x) { return scrollX.value + (x - HEADER_W) / zoom.value; }
+function xOfTick(tick) { return HEADER_W.value + (tick - scrollX.value) * zoom.value; }
+function tickOfX(x) { return scrollX.value + (x - HEADER_W.value) / zoom.value; }
 function snapTick(tick) {
   if (!snap.value) return Math.round(tick);
   const step = gridTicks.value;
@@ -528,13 +607,13 @@ function notesPreview(notes) {
 
 function paintClip(g, clip, tr, y, W, ink, brand) {
   const x0=xOfTick(clip.startTick), x1=xOfTick(clip.endTick);
-  const left=Math.max(HEADER_W,x0), right=Math.min(W,x1), width=right-left;
+  const left=Math.max(HEADER_W.value,x0), right=Math.min(W,x1), width=right-left;
   if (width<=0) return;
-  const sel=selection.value.has(clip.id), hot=hovered===clip.id;
+  const sel=(dragCtx?.batch && dragCtx.preview ? dragCtx.batch.ids.includes(clip.id) : selection.value.has(clip.id)), hot=hovered===clip.id;
   const shade=clip.muted || tr.mute ? .45 : 1;
   const hue=/^#[0-9a-f]{6}$/i.test(clip.color) ? clip.color : laneColor(tr);
   const height=rowH.value-8, top=y+4;
-  const start=x0>=HEADER_W, end=x1<=W;
+  const start=x0>=HEADER_W.value, end=x1<=W;
   const rounded=start && end ? 5 : [start?5:0,end?5:0,end?5:0,start?5:0];
   g.save();
   squirclePath(g,left,top,width,height,rounded);
@@ -605,7 +684,7 @@ function paintGrid(g,tl,W,H,ink,muted) {
       g.globalAlpha=bar.bar%4===0 ? .22:.14;
       g.fillRect(x,0,1,H);
     }
-    if (!(bar.bar%stride) && x-lastX>=32 && x>=HEADER_W-2) {
+    if (!(bar.bar%stride) && x-lastX>=32 && x>=HEADER_W.value-2) {
       g.globalAlpha=1;
       g.fillStyle=bar.bar%4===0 ? ink : muted;
       g.fillText(String(bar.bar+1),x+5,10);
@@ -617,7 +696,7 @@ function paintGrid(g,tl,W,H,ink,muted) {
     g.fillStyle=ink;
     for(let k=1;k<bar.num;k++) {
       const bx=Math.round(xOfTick(bar.tick+k*beat));
-      if (bx>=HEADER_W && bx<=W) g.fillRect(bx,RULER_H-5,1,H-RULER_H+5);
+      if (bx>=HEADER_W.value && bx<=W) g.fillRect(bx,RULER_H-5,1,H-RULER_H+5);
     }
   }
   g.globalAlpha=1;
@@ -636,18 +715,18 @@ function draw() {
   g.clearRect(0,0,W,H);
   g.fillStyle=bg;
   g.fillRect(0,0,W,H);
-  if (!song.value || W<=HEADER_W) return;
+  if (!song.value || W<=HEADER_W.value) return;
   const rows=dragCtx?.preview || state.value;
   const lanes=dragCtx?.preview ? indexLanes(rows.clips) : laneClips.value;
   const first=Math.max(0,rowIndex(RULER_H)), last=rowIndex(H);
   const tl=timeline.value;
   g.save();
-  g.beginPath(); g.rect(HEADER_W,0,W-HEADER_W,H); g.clip();
+  g.beginPath(); g.rect(HEADER_W.value,0,W-HEADER_W.value,H); g.clip();
   g.textAlign='left'; g.textBaseline='middle';
   g.fillStyle=soft;
   g.fillRect(0,0,W,RULER_H);
   g.save();
-  g.beginPath(); g.rect(HEADER_W,RULER_H,W-HEADER_W,H-RULER_H); g.clip();
+  g.beginPath(); g.rect(HEADER_W.value,RULER_H,W-HEADER_W.value,H-RULER_H); g.clip();
   for(let i=first;i<=last;i++) {
     const y=Math.round(rowTop(i)), track=rows.tracks[i];
     if (i%2) {
@@ -665,7 +744,7 @@ function draw() {
   paintGrid(g,tl,W,H,ink,muted);
   g.fillStyle=line; g.fillRect(0,RULER_H-1,W,1);
   for (const rg of state.value.regions) {
-    const a=Math.max(HEADER_W,xOfTick(rg.startTick)), b=Math.min(W,xOfTick(rg.endTick));
+    const a=Math.max(HEADER_W.value,xOfTick(rg.startTick)), b=Math.min(W,xOfTick(rg.endTick));
     if (b<=a) continue;
     g.fillStyle=brand;
     g.globalAlpha=.055; g.fillRect(a,RULER_H,b-a,H-RULER_H);
@@ -673,7 +752,7 @@ function draw() {
     g.globalAlpha=1;
   }
   g.save();
-  g.beginPath(); g.rect(HEADER_W,RULER_H,W-HEADER_W,H-RULER_H); g.clip();
+  g.beginPath(); g.rect(HEADER_W.value,RULER_H,W-HEADER_W.value,H-RULER_H); g.clip();
   for(let i=first;i<=last && i<rows.tracks.length;i++) {
     const tr=rows.tracks[i];
     for (const clip of lanes.get(tr.id)||[]) paintClip(g,clip,tr,Math.round(rowTop(i)),W,ink,brand);
@@ -681,11 +760,11 @@ function draw() {
   if (refAudio.value) {
     const y=rowTop(rows.tracks.length);
     const delay=(refAudio.value.offsetMs||0)/1000;
-    const begin=tl ? xOfTick(tickOfSec(tl,Math.max(0,delay))) : HEADER_W;
+    const begin=tl ? xOfTick(tickOfSec(tl,Math.max(0,delay))) : HEADER_W.value;
     const end=tl ? xOfTick(tickOfSec(tl,Math.max(0,(refAudio.value.duration||0)+delay))) : W;
     g.fillStyle=soft; g.fillRect(0,y,W,22);
     g.fillStyle=brand; g.font='11px system-ui';
-    g.fillText(t('参考音频')+' · '+refAudio.value.name,HEADER_W+6,y+12);
+    g.fillText(t('参考音频')+' · '+refAudio.value.name,HEADER_W.value+6,y+12);
     if (end>begin) g.fillRect(begin,y,end-begin,2);
   }
   if (gs.active && gs.moved && gs.start && gs.point) {
@@ -701,7 +780,7 @@ function draw() {
   g.restore();
   for (const m of state.value.markers) {
     const x=xOfTick(m.tick);
-    if (x<HEADER_W-5 || x>W+5) continue;
+    if (x<HEADER_W.value-5 || x>W+5) continue;
     g.fillStyle=accent;
     g.beginPath(); g.moveTo(x,RULER_H); g.lineTo(x-4,RULER_H-8); g.lineTo(x+4,RULER_H-8); g.closePath(); g.fill();
     g.fillStyle=ink; g.font='10px system-ui';
@@ -712,7 +791,7 @@ function draw() {
 function setZoom(mult, pointerX) {
   autoFit=false;
   const old = zoom.value;
-  const w=(wrap.value?.clientWidth||root.value?.clientWidth||800)-HEADER_W;
+  const w=(wrap.value?.clientWidth||root.value?.clientWidth||800)-HEADER_W.value;
   const head=(playTick.value-scrollX.value)*old;
   const anchor=pointerX ?? (head>=0&&head<=w?head:w/2);
   zoom.value = Math.max(0.001, Math.min(2.4, old * mult));
@@ -724,7 +803,7 @@ function tickAt(x, y) {
   return { tick: Math.max(0, Math.round(tickOfX(x))), trackIndex: row };
 }
 function hitClip(x, y) {
-  if (x < HEADER_W || y < RULER_H) return null;
+  if (x < HEADER_W.value || y < RULER_H) return null;
   const inset = y - rowTop(rowIndex(y));
   if (inset < 4 || inset >= rowH.value-4) return null;
   const { trackIndex } = tickAt(x, y);
@@ -735,143 +814,191 @@ function hitClip(x, y) {
   for (let i = list.length - 1; i >= 0; i--) {
     const c = list[i];
     if (tick >= c.startTick && tick <= c.endTick) {
-      const edge = (xOfTick(c.startTick) > HEADER_W && Math.abs(xOfTick(c.startTick) - x) <= 6) ? 'start'
-        : (Math.abs(xOfTick(c.endTick) - x) <= 6 ? 'end' : '');
+      const edge = clipEdge(x,xOfTick(c.startTick),xOfTick(c.endTick));
       return { clip: c, edge };
     }
   }
   return null;
 }
+const dragLabel=ref(null);
+let edgeFrame=0, edgeTime=0, followAfter=0;
+function clearGesture(){
+  if(edgeFrame)cancelAnimationFrame(edgeFrame);
+  edgeFrame=0;edgeTime=0;
+  gs=createGestureState();
+  dragCtx=null;
+  dragLabel.value=null;
+  if(cv.value)cv.value.style.cursor='';
+}
+function rollbackGesture(){
+  if(gs.base===state.value){
+    select(gs.prior);
+    scrollX.value=gs.originTick;
+    if(wrap.value)wrap.value.scrollTop=gs.originTop;
+  }
+  clearGesture();
+  draw();
+}
 function cancelDrag() {
-  gs = createGestureState();
-  dragCtx = null;
-  draw();
+  moveGesture.cancel('route');
+  panGesture.cancel('route');
+  headGesture.cancel('route');
+  widthGesture.cancel('route');
+  heightGesture.cancel('route');
+  renameId.value='';
 }
-function onDown(e) {
-  if (gs.active || e.button === 2) return;
-  const rect = e.currentTarget.getBoundingClientRect();
+function beginCanvas(e){if(e.button===1)panGesture.down(e);else moveGesture.down(e);}
+function onDown(e,gesture) {
+  if (!song.value || gs.active || step.value!=='arrange') return false;
+  const rect = gesture.root.getBoundingClientRect();
   const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  if(x<HEADER_W)return;
-  const inRuler = y < RULER_H && e.button !== 1;
-  const hit = inRuler || e.button === 1 ? null : hitClip(x,y);
-  const additive = e.ctrlKey || e.metaKey || e.shiftKey;
-  dragCtx = null;
+  if (x<HEADER_W.value) return false;
+  const pan=e.button===1, inRuler=y<RULER_H && !pan;
+  const hit=inRuler || pan ? null : hitClip(x,y);
+  const copy=(e.ctrlKey || e.metaKey) && e.altKey;
+  const additive=!copy && (e.ctrlKey || e.metaKey || e.shiftKey);
+  const prior=[...selection.value];
+  let toggle;
   if (hit) {
-    if (additive) {
-      const next = new Set(selection.value);
-      const removing = next.has(hit.clip.id);
-      for (const clip of clipSelection(state.value, [hit.clip.id])) {
-        if (removing) next.delete(clip.id);
-        else next.add(clip.id);
-      }
-      setSelection(next);
-      if (removing) return;
-    } else if (!selection.value.has(hit.clip.id)) select([hit.clip.id]);
-    if (frozen.value) {draw();return;}
-    const { trackIndex } = tickAt(x, y);
-    dragCtx = { clipId:hit.clip.id, edge:selection.value.size > 1 ? '' : hit.edge,
-      origStart:hit.clip.startTick, origEnd:hit.clip.endTick, trackIndex, base:state.value };
-  } else if (!inRuler && !additive && e.button !== 1) select();
-  // 命中交给手势状态机判 intent（边缘 6px 内 = resize，空白 = marquee，中键 = pan）
-  const hitInfo = hit && {
-    bounds: { left: Math.max(HEADER_W, xOfTick(hit.clip.startTick)), right: xOfTick(hit.clip.endTick) },
-    edge: hit.edge,
-  };
-  beginGesture(gs, { point: { x, y }, hit: hitInfo, button: e.button, tool: 'select' });
-  gs.ruler = inRuler;
-  gs.pointerId = e.pointerId;
-  gs.originRect = rect;
-  gs.initialSelection = [...selection.value];
-  gs.rulerStartTick = inRuler ? Math.max(0, Math.round(tickOfX(x))) : 0;
-  gs.panLastX = x;
-  if (e.button===1 || (hit && !dragCtx?.edge)) e.currentTarget.style.cursor='grabbing';
-  try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    if (additive && selection.value.has(hit.clip.id))toggle=hit.clip.id;
+    if (!selection.value.has(hit.clip.id)) select(additive?[...prior,hit.clip.id]:[hit.clip.id]);
+    if (frozen.value) {draw();return false;}
+    dragCtx={clip:hit.clip,edge:copy || selection.value.size>1?'':hit.edge,
+      row:rowIndex(y),copy,detach:copy && (independent.value || e.shiftKey),ids:[...selection.value]};
+  } else if (!inRuler && !additive && !pan)select();
+  gs={active:true,base:state.value,prior,toggle,ruler:inRuler,
+    intent:pan?INTENTS.PAN:hit?INTENTS.DRAG:INTENTS.MARQUEE,
+    anchor:Math.max(0,tickOfX(x)),anchorY:y+scrollY.value,
+    initialSelection:[...selection.value],originTick:scrollX.value,originTop:scrollY.value};
+  if (pan) e.preventDefault();
+  if (pan || (hit && !dragCtx.edge)) gesture.root.style.cursor=copy?'copy':'grabbing';
   draw();
 }
-function onMove(e) {
-  if (!gs.active) {
-    const r = e.currentTarget.getBoundingClientRect();
-    const x=e.clientX-r.left, y=e.clientY-r.top;
-    const hit = hitClip(x,y);
-    const next = hit?.clip.id || '';
-    if (next!==hovered) { hovered=next; queueResize(); }
-    e.currentTarget.style.cursor = y<RULER_H ? 'pointer' : !hit ? 'crosshair'
-      : clipLocked(state.value,hit.clip) ? 'default' : hit.edge ? 'ew-resize' : 'grab';
+function onHover(e) {
+  if(gs.active)return;
+  const r=e.currentTarget.getBoundingClientRect();
+  const x=e.clientX-r.left,y=e.clientY-r.top;
+  const hit=hitClip(x,y);
+  const next=hit?.clip.id || '';
+  if(next!==hovered){hovered=next;queueResize();}
+  e.currentTarget.style.cursor=y<RULER_H?'pointer':!hit?'crosshair':
+    clipLocked(state.value,hit.clip)?'not-allowed':(e.ctrlKey||e.metaKey)&&e.altKey?'copy':
+    hit.edge?'ew-resize':'grab';
+}
+function onMove(e,gesture) {
+  if (gs.base!==state.value) return cancelDrag();
+  if (gs.intent===INTENTS.PAN) {
+    followAfter=performance.now()+1600;
+    scrollX.value=Math.max(0,Math.min(maxScroll.value,gs.originTick-gesture.dx/zoom.value));
+    wrap.value.scrollTop=gs.originTop-gesture.dy;
+    scrollLanes();
     return;
   }
-  if (gs.pointerId !== e.pointerId) return;
-  const rect = gs.originRect;
-  const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  updateGesture(gs, { x, y });
-  if (!gs.moved) return;                       // 3px 阈值内还是"点击"
-  if (gs.intent === INTENTS.PAN) {
-    const d = x - (gs.panLastX == null ? gs.start.x : gs.panLastX);
-    gs.panLastX = x;
-    pan(-d / zoom.value);
-    draw();
-    return;
+  const rect=gesture.root.getBoundingClientRect();
+  gs.point={x:e.clientX-rect.left,y:e.clientY-rect.top};
+  gs.moved=true;
+  gs.free=e.altKey && !dragCtx?.copy;
+  previewCanvas();
+  if(!edgeFrame) edgeFrame=requestAnimationFrame(scrollEdge);
+}
+function scrollEdge(now) {
+  edgeFrame=0;
+  if(!gs.active || !gs.point || !wrap.value || !arranging)return;
+  const {x,y}=gs.point, W=viewWidth.value, H=viewHeight.value;
+  if(x<HEADER_W.value || x>=W || y<0 || y>=H)return;
+  const rate=(v,start,end)=>Math.min(1,Math.max(0,1-(end-v)/32))-Math.min(1,Math.max(0,1-(v-start)/32));
+  const dt=edgeTime ? Math.min(38,now-edgeTime) : 16;
+  edgeTime=now;
+  const oldX=scrollX.value,oldY=scrollY.value;
+  pan(rate(x,HEADER_W.value,W)*.55*dt/zoom.value);
+  if(!gs.ruler && !dragCtx?.edge){
+    wrap.value.scrollTop+=rate(y,RULER_H,H)*.45*dt;
+    scrollY.value=wrap.value.scrollTop;
   }
-  if (gs.ruler) { draw(); return; }            // 标尺拖拽：onUp 落成区间（draw 里画预览带）
+  if(oldX!==scrollX.value || oldY!==scrollY.value) {
+    previewCanvas();
+    edgeFrame=requestAnimationFrame(scrollEdge);
+  }
+}
+function previewCanvas() {
+  const {x,y}=gs.point;
+  gs.start={x:xOfTick(gs.anchor),y:gs.anchorY-scrollY.value};
+  gs.dx=x-gs.start.x;gs.dy=y-gs.start.y;
+  if (gs.ruler) {draw();return;}
   if (!dragCtx) {
-    const from = tickOfX(Math.min(gs.start.x,x)), to = tickOfX(Math.max(gs.start.x,x));
-    const top = Math.min(gs.start.y,y), bottom = Math.max(gs.start.y,y);
-    const ids = new Set(state.value.tracks.filter((tr,i) => {
-      const y0 = rowTop(i);
-      return y0 + 4 < bottom && y0 + rowH.value - 4 > top;
-    }).map(tr => tr.id));
-    const matches = state.value.clips.filter(c => ids.has(c.trackId) && c.startTick < to && c.endTick > from);
-    setSelection([...gs.initialSelection,...matches.map(c => c.id)]);
+    const from=tickOfX(Math.min(gs.start.x,x)),to=tickOfX(Math.max(gs.start.x,x));
+    const top=Math.min(gs.start.y,y),bottom=Math.max(gs.start.y,y);
+    const ids=new Set(state.value.tracks.filter((tr,i)=>{
+      const y0=rowTop(i);
+      return y0+4<bottom && y0+rowH.value-4>top;
+    }).map(tr=>tr.id));
+    const matches=state.value.clips.filter(c=>ids.has(c.trackId)&&c.startTick<to&&c.endTick>from);
+    setSelection([...gs.initialSelection,...matches.map(c=>c.id)]);
     return;
   }
-  const dTick = Math.round(gs.dx / zoom.value);
-  // A preview is not project state. Commit once on release so cancel,
-  // pointer loss and a long drag cannot produce dozens of player reloads.
-  if (dragCtx.edge) {
-    const origin = dragCtx.edge === 'start' ? dragCtx.origStart : dragCtx.origEnd;
-    const tick = snapTick(origin+dTick);
-    dragCtx.preview = tick === origin ? null : resizeClip(dragCtx.base,dragCtx.clipId,dragCtx.edge,tick);
-  } else {
-    const row = rowIndex(y);
-    dragCtx.preview = moveClips(dragCtx.base,selection.value,
-      snapTick(dragCtx.origStart + dTick) - dragCtx.origStart, row-dragCtx.trackIndex);
-  }
-  draw();
-}
-function onUp(e) {
-  if (!gs.active || gs.pointerId !== e.pointerId) return;
-  const preview = dragCtx?.base === state.value ? dragCtx.preview : null;
-  const wasActive = gs.active;
-  const inRuler = gs.ruler;
-  const rulerStart = gs.rulerStartTick || 0;
-  const end = endGesture(gs);
-  try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (err) {}
-  dragCtx = null;
-  if (e.currentTarget.style.cursor==='grabbing') e.currentTarget.style.cursor='grab';
-  if (preview && end.moved) commit(preview);
-  if (wasActive && inRuler) {
-    if (end.moved && end.end) {
-      // 标尺拖拽 = 框一个区间（比"加区间"按钮更直观；太短当点击）
-      const tick2 = Math.max(0, Math.round(tickOfX(end.end.x)));
-      const a = Math.min(rulerStart, tick2), b = Math.max(rulerStart, tick2);
-      if (b - a >= Math.max(10, Math.round(zoom.value > 0 ? 20 / zoom.value : 10))) {
-        pushHistory();
-        state.value = addRegion(state.value, { name: 'R' + (regionCount.value + 1), startTick: a, endTick: b });
-      }
-    } else {
-      // 点标尺 = seek
-      try { const s = song.value; if (s && timeline.value) app.seekSec(secOfTick(timeline.value, rulerStart)); } catch (err) {}
+  const d=dragCtx;
+  const origin=d.edge==='end'?d.clip.endTick:d.clip.startTick;
+  const at=origin+gs.dx/zoom.value;
+  const tick=gs.free || Math.abs(gs.dx)<1?Math.round(at):snapTick(at);
+  const rows=rowIndex(y)-d.row;
+  const within=x>=HEADER_W.value && x<viewWidth.value && y>=RULER_H && y<viewHeight.value;
+  let result=null;
+  if (within && d.edge) result=resizeClip(gs.base,d.clip.id,d.edge,tick);
+  if (within && !d.edge) {
+    if(d.copy && !d.batch && !d.unavailable){
+      const clips=clipSelection(gs.base,d.ids);
+      d.sources=d.detach?independentClipTracks(song.value,clips,t(' 副本')):null;
+      d.batch=d.detach&&!d.sources ? null : copyClips(gs.base,d.ids,d.sources);
+      d.unavailable=!d.batch;
     }
+    if(!d.unavailable)result=dragClips(gs.base,d.ids,tick-origin,rows,d.batch);
+  }
+  d.preview=result && result!==gs.base?result:null;
+  cv.value.style.cursor=!result?'not-allowed':d.edge?'ew-resize':d.copy?'copy':'grabbing';
+  const projected=result && (!d.batch || !d.preview ? findClip(result,d.clip.id) :
+    findClip(result,d.batch.ids[clipSelection(gs.base,d.ids).findIndex(c=>c.id===d.clip.id)]));
+  const action=d.edge?t('裁剪'):d.copy?(d.detach?t('独立复制'):t('联动复制')):t('移动');
+  const seconds=tick=>secOfTick(timeline.value,tick).toFixed(3);
+  const text=!projected ? d.unavailable?t('无法独立复制，请检查来源和剩余轨数。'):t('无法放置到此轨道') :
+    action+' · '+seconds(projected.startTick)+' – '+seconds(projected.endTick)+' s';
+  dragLabel.value={text,valid:!!result,x:Math.max(HEADER_W.value,Math.min(x+12,viewWidth.value-248)),
+    y:Math.max(4,Math.min(y-33,viewHeight.value-30))};
+  draw();
+}
+function onUp() {
+  const d=dragCtx,previous=gs;
+  clearGesture();
+  if(previous.base!==state.value)return draw();
+  if(d?.preview && previous.moved) {
+    if(d.batch) publishCopy({state:d.preview,ids:d.batch.ids},d.sources,false);
+    else commit(d.preview);
+  } else if (previous.toggle && !previous.moved) {
+    const group=new Set(clipSelection(state.value,[previous.toggle]).map(c=>c.id));
+    select(previous.prior.filter(id=>!group.has(id)));
+  } else if (previous.ruler) {
+    const start=Math.round(previous.anchor);
+    if(previous.moved && previous.point){
+      const end=Math.max(0,Math.round(tickOfX(previous.point.x)));
+      const a=Math.min(start,end), b=Math.max(start,end);
+      if(b-a>=Math.max(10,Math.round(20/zoom.value))){
+        pushHistory();
+        state.value=addRegion(state.value,{name:'R'+(regionCount.value+1),startTick:a,endTick:b});
+      }
+    } else seek(start);
   }
   draw();
 }
+const moveGesture=pointerDrag({threshold:3,start:onDown,move:onMove,tap:onUp,commit:onUp,cancel:rollbackGesture});
+const panGesture=pointerDrag({button:1,threshold:3,start:onDown,move:onMove,tap:onUp,commit:onUp,cancel:rollbackGesture});
 function clearHover() {
   if (hovered) { hovered=''; if(arranging) queueResize(); }
 }
 function onWheel(e) {
-  if (gs.active) { e.preventDefault(); return; }
+  if (gs.active || headGesture.active || widthGesture.active || heightGesture.active) { e.preventDefault(); return; }
+  followAfter=performance.now()+1600;
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault();
-    if (e.deltaY) setZoom(e.deltaY < 0 ? 1.15 : 1/1.15, Math.max(0,e.clientX - cv.value.getBoundingClientRect().left - HEADER_W));
+    if (e.deltaY) setZoom(e.deltaY < 0 ? 1.15 : 1/1.15, Math.max(0,e.clientX - cv.value.getBoundingClientRect().left - HEADER_W.value));
     return;
   }
   const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
@@ -889,7 +1016,7 @@ function onDblClick(e) {
     return focusClip(hit.clip);
   }
   const x = e.clientX - rect.left;
-  if (!song.value || x < HEADER_W) return;
+  if (!song.value || x < HEADER_W.value) return;
   const {tick,trackIndex} = tickAt(x,e.clientY-rect.top);
   const lane = state.value.tracks[trackIndex];
   if (!lane||lane.locked) return;
@@ -926,6 +1053,11 @@ function duplicateSelected(detach = independent.value) {
   if (detach && !sources) return app.toast(t('无法独立复制，请检查来源和剩余轨数。'),'warn');
   const batch = copyClips(state.value,selection.value,sources);
   if (!batch) return;
+  publishCopy(batch,sources,true);
+}
+function publishCopy(batch,sources,focus) {
+  const owner=song.value;
+  if(!owner)return;
   pushHistory();
   if (sources) {
     if (!created.has(owner)) created.set(owner,new Map());
@@ -935,7 +1067,7 @@ function duplicateSelected(detach = independent.value) {
   }
   state.value = batch.state;
   setSelection(batch.ids);
-  if (sources && wrap.value) {
+  if (focus && sources && wrap.value) {
     const firstCopy = state.value.tracks.length - sources.length;
     nextTick(() => { if (wrap.value) wrap.value.scrollTop = firstCopy*rowH.value; });
   }
@@ -1074,7 +1206,7 @@ function addRegionHere() {
 function fitAll() {
   autoFit=true;
   const w = wrap.value?.clientWidth || root.value?.clientWidth || 800;
-  zoom.value = Math.max(0.001, (w - HEADER_W-12) / Math.max(1, totalTicks.value));
+  zoom.value = Math.max(0.001, (w - HEADER_W.value-12) / Math.max(1, totalTicks.value));
   scrollX.value = 0;
   draw();
 }
@@ -1086,15 +1218,15 @@ function queueResize(){
   if(resizeFrame)return;
   resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;draw();});
 }
-watch([scrollX, snap, division, rowH],queueResize);
+watch([scrollX, snap, division, rowH, HEADER_W],queueResize);
 watch([viewWidth,totalTicks],() => {
   if (!arranging || !viewWidth.value) return;
   if (autoFit && step.value==='arrange' && !gs.active) fitAll();
   else pan(0);
 });
 watch(playTick,tick=>{
-  if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||!root.value?.clientWidth)return;
-  if (xOfTick(tick)>root.value.clientWidth-16||xOfTick(tick)<HEADER_W)
+  if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||partInteracting.value||headGesture.active||performance.now()<followAfter||!root.value?.clientWidth)return;
+  if (xOfTick(tick)>root.value.clientWidth-16||xOfTick(tick)<HEADER_W.value)
     scrollX.value=Math.max(0,tick-24/zoom.value);
 });
 onMounted(async () => {
@@ -1149,6 +1281,7 @@ onMounted(async () => {
   window.addEventListener('keydown', onArrangeKey);
 });
 onBeforeUnmount(() => {
+  cancelDrag();
   clearTimeout(persistTimer);
   refProbeId++;
   if (window.__fufumidiArrange) { try { delete window.__fufumidiArrange; } catch (e) {} }
@@ -1249,14 +1382,20 @@ onBeforeUnmount(() => {
       <div class="arr-surface" :style="{height:contentHeight+'px'}">
         <div class="arr-viewport">
           <canvas ref="cv" class="arr-canvas"
-              @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="cancelDrag" @lostpointercapture="gs.active && cancelDrag()"
+              @pointerdown="beginCanvas" @pointermove="onHover"
               @pointerleave="clearHover" @dblclick="onDblClick" @contextmenu.prevent="onCtx" />
+          <output v-if="dragLabel" class="arr-drag-label" :class="{invalid:!dragLabel.valid}"
+            :style="{left:dragLabel.x+'px',top:dragLabel.y+'px'}">{{dragLabel.text}}</output>
           <i v-if="song && playTick>=scrollX && xOfTick(playTick)<viewWidth" class="arr-headline" :style="{transform:'translateX('+xOfTick(playTick)+'px)'}"></i>
           <div v-if="song" class="arr-corner"><Icon name="layers" :size="13"/>{{t('轨道')}}<b>{{state.tracks.length}}</b></div>
           <div v-if="song" class="arr-heads">
-            <div v-for="{tr,ti} in visibleLanes" :key="tr.id" class="arr-head" :class="{chosen:selectedLanes.has(tr.id),quiet:tr.mute}"
+            <div v-for="{tr,ti} in visibleLanes" :key="tr.id" class="arr-head"
+              :class="{chosen:selectedLanes.has(tr.id),quiet:tr.mute,locked:tr.locked,reordering:reorder?.from===ti,landing:reorder?.to===ti}"
               :style="{top: (ti*rowH-scrollY)+'px','--lane': laneColor(tr)}">
-              <button class="arr-track-title" :title="tr.name || t('轨道')+' '+(ti+1)" @click="selectLane(tr)">
+              <input v-if="renameId===tr.id" class="arr-rename" :aria-label="t('轨道名称')" maxlength="64"
+                :value="tr.name" @keydown.enter.stop.prevent="renameTrack(tr,$event)" @keydown.esc.stop.prevent="renameId=''" @blur="renameTrack(tr,$event)" />
+              <button v-else class="arr-track-title" :data-index="ti" :title="tr.name || t('轨道')+' '+(ti+1)"
+                @click="selectLane(tr)" @dblclick="beginRename(tr)" @keydown.f2.stop.prevent="beginRename(tr)" @pointerdown="headGesture.down">
                 <span>{{String(ti+1).padStart(2,'0')}}</span><b>{{tr.name || t('轨道')+' '+(ti+1)}}</b>
               </button>
               <div class="arr-flags">
@@ -1264,13 +1403,20 @@ onBeforeUnmount(() => {
                 <button class="arr-ms solo" :aria-pressed="!!tr.solo" :title="t('独奏')" :aria-label="t('独奏')" @click.stop="toggleTrackFlag(tr, 'solo')">S</button>
                 <button class="arr-ms" :aria-pressed="!!tr.locked" :title="t('锁定轨道')" :aria-label="t('锁定轨道')" @click.stop="toggleTrackFlag(tr,'locked')"><Icon :name="tr.locked?'lock':'unlock'" :size="12"/></button>
               </div>
+              <span class="arr-split-row" role="separator" aria-orientation="horizontal" :tabindex="ti===0?0:-1"
+                :aria-label="t('行高')" :aria-valuenow="rowH" aria-valuemin="48" aria-valuemax="96"
+                @pointerdown="heightGesture.down" @dblclick="rowH=56" @keydown="separatorKey($event,false)"></span>
             </div>
           </div>
+          <span v-if="song" role="separator" class="arr-split-col" tabindex="0" aria-orientation="vertical"
+            :aria-valuenow="HEADER_W" :aria-label="t('轨道头宽度')" aria-valuemin="132" aria-valuemax="340"
+            @pointerdown="widthGesture.down" @dblclick="HEADER_W=160" @keydown="separatorKey($event,true)"></span>
           <div v-if="!song" class="arr-empty">{{t('还没有载入曲目')}}</div>
         </div>
       </div>
     </div>
-    <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap" />
+    <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap"
+      :grid-ticks="gridTicks" @pan="pan" @interacting="partInteracting=$event" @wheel-timeline="onWheel"/>
     <footer class="arr-foot" v-if="song&&step==='arrange'">
       <span class="arr-stat"><template v-if="audioCount">{{audioCount}} {{t('音频轨')}} · MIDI </template>{{clipCount}} {{t('片段')}} · {{markerCount}} {{t('标记')}} · {{regionCount}} {{t('区间')}}</span>
       <input type="range" class="arr-pan" min="0" :max="maxScroll" step="any" :disabled="!maxScroll" :value="scrollX"
@@ -1441,6 +1587,18 @@ onBeforeUnmount(() => {
 .arr-track-title span { color:var(--muted); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
 .arr-track-title b { color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--fs-sm); font-weight:600; }
 .arr-head.quiet .arr-track-title b { color:var(--muted); }
+.arr-track-title { cursor:grab; touch-action:none; }
+.arr-head.locked .arr-track-title { cursor:pointer; }
+.arr-head.reordering { opacity:.75; }
+.arr-head.landing { box-shadow:inset 0 0 0 2px var(--accent); }
+.arr-rename { width:100%; height:20px; min-width:0; font:inherit; background:var(--surface); color:var(--text); border:var(--line); }
+.arr-split-row, .arr-split-col { position:absolute; touch-action:none; }
+.arr-split-row { inset:auto 0 -1px; height:5px; cursor:row-resize; }
+.arr-split-col { top:0; left:calc(var(--arr-head) - 4px); width:4px; height:100%; cursor:col-resize; }
+.arr-split-row:hover, .arr-split-col:hover { background:color-mix(in srgb,var(--accent) 35%,transparent); }
+.arr-drag-label { pointer-events:none; position:absolute; z-index:3; color:var(--text); background:var(--surface);
+  padding:5px 8px; border:var(--line); border-radius:var(--r-sm); font:600 var(--fs-xs) var(--font-num); }
+.arr-drag-label.invalid { color:var(--t-err); }
 .arr-flags { margin-left:calc(2ch + var(--sp-3)); }
 .arr-head button.arr-ms {
   min-width:24px; height:19px; padding:0; border:var(--line); border-radius:var(--r-xs);

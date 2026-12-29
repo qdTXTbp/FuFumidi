@@ -20,6 +20,7 @@ import { stemFileName, stemSafeName } from '../core/util.js';
 import { rememberDevice } from '../core/sing_device.js';
 import { rememberTiming } from '../core/phoneme_timing.js';
 import { phraseClock, phraseWindow } from '../core/phrase_assist.js';
+import { audioPlan } from '../core/studio_clip_gesture.js';
 import { importVocalScore } from '../core/vocal_edition.js';
 import { parseWav } from '../core/phrase_render.js';
 import { auditionWindow } from '../core/singer_quality.js';
@@ -830,6 +831,37 @@ export const useSingerStore = defineStore('singer', {
       this.tracks.splice(index + 1,0,part);
       this.selectTrack(part.id);
       return part.id;
+    },
+    /** A drag, even across multiple lanes, is exactly one project edit. */
+    editAudioParts(moves: { id:string; to:string; patch:Partial<AudioClip> }[], copy = false): string[] {
+      if (this.busy) return [];
+      const plan = audioPlan(this.tracks,moves,copy);
+      if (!plan || !plan.some(p => p.changed)) return [];
+      const additions: SingTrack[] = [];
+      for (const item of plan) {
+        if (copy) item.audio = JSON.parse(JSON.stringify(item.audio));
+        if (item.target) continue;
+        const next = makeAudioTrack(item.audio.path,item.audio.fileName,item.audio.durationMs);
+        next.audioRole = item.source.audioRole || 'audio';
+        next.name = item.source.name + ' · ' + translate('副本');
+        next.muted = item.source.muted;
+        additions.push(next);
+        item.target = next;
+      }
+      this.pushUndo();
+      // Take all sources out before filling any target (a group may overlap itself).
+      if (!copy) for (const {source,target} of plan) {
+        if (source.id === target.id) continue;
+        delete source.audio;
+        source.audioRole ||= 'audio';
+        source.emptyAudio = true;
+      }
+      for (const {target,audio} of plan) {
+        target.audio = audio;
+        delete target.emptyAudio;
+      }
+      if (additions.length) this.tracks.push(...additions);
+      return plan.map(p => p.target.id);
     },
     patchAudio(id: string, patch: Partial<AudioClip>) {
       const t = this.tracks.find(x => x.id === id);
