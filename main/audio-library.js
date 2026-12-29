@@ -375,7 +375,7 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
   }));
   bind('cancel',({session},key)=>{session.jobs.get(key)?.abort();return true;});
   bind('open',({session},id,force=false,which='play')=>{
-    const slot=which==='next'?'next':which==='rhythm'?'rhythm':'play';
+    const slot=['next','rhythm','video'].includes(which)?which:'play';
     return job(session,slot,async signal=>{
       const row=await index().usable(id);
       signal.throwIfAborted();

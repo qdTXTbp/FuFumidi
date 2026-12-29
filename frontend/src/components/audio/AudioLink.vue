@@ -10,6 +10,7 @@ import {useAppStore} from '../../stores/app';
 import {useListening} from '../../stores/listening.js';
 import {createTimeMap,midiOnsets,suggestAlignment} from '../../core/media-library/alignment.js';
 import {purposes,versionOf,versionedChoices,editionNames} from '../../core/media-library/pairing.js';
+import {videoRoute} from '../../core/media-library/audio-video.js';
 import {readMidiReference} from '../../core/media-library/linked.js';
 import { t } from '../../core/i18n.js';
 import { fmtTime } from '../../core/util.js';
@@ -299,6 +300,9 @@ async function open(purpose){
         <button class="btn primary" data-pair-confirm :disabled="!map||!usage.length||audio.locked||!!loadError" @click="confirm">{{ t('确认关联') }}</button>
         <span class="grow"></span>
         <template v-if="saved&&!changed&&midi&&!midiError">
+          <button v-if="saved.purposes.includes('viz')" data-pair-video type="button" class="btn" @click="router.push(videoRoute(row,true))">
+            <Icon name="video" :size="15"/>{{t('导出联动视频')}}
+          </button>
           <button v-for="k of saved.purposes" :key="k" class="btn" @click="open(k)"><Icon :name="k==='rhythm'?'rhythm':k==='viz'?'viz':'score'" :size="15"/>{{options[k]}}</button>
         </template>
       </footer>

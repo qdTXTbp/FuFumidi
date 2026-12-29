@@ -5,6 +5,7 @@ import Icon from '../components/Icon.vue';
 import { useListening } from '../stores/listening.js';
 import AudioLink from '../components/audio/AudioLink.vue';
 import AudioNow from '../components/audio/AudioNow.vue';
+import { videoRoute } from '../core/media-library/audio-video.js';
 import AudioVisual from '../components/audio/AudioVisual.vue';
 function linkRow(row) {
   if (row) audio.alignmentId=row.id;
@@ -100,7 +101,7 @@ watch(() => route.query.tab, (v) => {
       <component v-if="linkedStage" :is="comps[linkedStage]"/>
       <AudioLink v-else-if="audio.prefs.tab==='link'" @section="openSection" @stage="openLinked"/>
       <AudioNow v-else-if="audio.prefs.tab==='now'" @link="linkRow"/>
-      <AudioVisual v-else-if="audio.prefs.tab==='visual'" @link="linkRow" @export="router.push('/convert')"/>
+      <AudioVisual v-else-if="audio.prefs.tab==='visual'" @link="linkRow" @export="router.push(videoRoute($event))"/>
       <AudioLibrary v-else @section="openSection"/>
     </template>
     <Transition name="group-tab" mode="out-in">

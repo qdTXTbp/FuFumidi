@@ -29,6 +29,7 @@
      `preload.js` 暴露 → `main/<area>.js` 里 `registerXxxIpc` 注册 handler → 在 `frontend/src/types/ipc.ts` 补类型。
    - 插件安装先检查实际包并返回确认令牌，安装和启用分别回报。应用更新的完整包和差分包均通过主进程验签，更新进度和上次结果通过 update 桥读取。
    - **事件通道**（`webContents.send` → `onXxx(cb)`）必须返回**退订函数**，组件卸载时要调用（现有代码一律如此，别开例外）。
+   - 渲染页通过 `localAudio.open(id, force, 'video')` 取得仅本地的临时试听地址，单独取消与释放。预览和导出共用 `localAudio.frames` 的有界频谱窗口。MP4 封装传 `localAudio: { id, startSec, rate }`，主进程重新核验本地索引，禁止同时提交 MIDI 合成伴奏和路径。
    - 普通音频歌单、筛选规则、封面和元数据只存在本机，不参加云同步。默认编辑仅更新索引。只有用户在信息面板勾选并确认字段后，`localAudio.writeTags(id, revision, targets)` 才能对唯一来源、非分轨的本地原生 FLAC 执行写回，或用 `['undo']` 撤销最近一次。桥只收曲目 ID、已检查的索引版本和字段名，不接受目标路径或媒体字节。写回保留音频帧和联动版本，物理摘要单独更新。
 
 2. **主进程 ↔ 引擎（owner: `main/engine.js` 的 `spawnEngine`）**

@@ -1326,7 +1326,7 @@ export interface LocalAudioBridge {
   import(kind:'files'|'folder',copy?:boolean):LocalAudioReply<LocalAudioImport>;
   drop(files:File[],copy?:boolean):LocalAudioReply<LocalAudioImport>;
   cancel(key:string):LocalAudioReply<boolean>;
-  open(id:string,force?:boolean,slot?:'play'|'next'|'rhythm'):LocalAudioReply<{url:string;decoded:boolean;duration:number}>;
+  open(id:string,force?:boolean,slot?:'play'|'next'|'rhythm'|'video'):LocalAudioReply<{url:string;decoded:boolean;duration:number}>;
   analyze(id:string):LocalAudioReply<{duration:number;peaks:Array<[number,number]>;onsets:number[]}>;
   frames(id:string,startSec:number,duration:number,fps:number):LocalAudioReply<Array<{
     time:number;bands:Float32Array;left:Float32Array;right:Float32Array;rms:number;beat:number}>>;
