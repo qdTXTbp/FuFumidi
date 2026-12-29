@@ -1335,6 +1335,95 @@ export interface LocalAudioBridge {
   export(ids:string[],format:'m3u'|'m3u8'|'pls'):LocalAudioReply<{count:number}|{cancelled:true}>;
   onBatch(cb:(batch:LocalAudioImport & {rows:LocalAudioRow[];visited:number})=>void):()=>void;
 }
+export type DsStudioPath = 'python' | 'environment' | 'workspace' | 'repo' | 'source' | 'vocoder' | 'vocoderRepo' | 'bank' |
+  'config' | 'dictionary' | 'pretrained' | 'peCheckpoint' | 'sofaModel';
+export interface DsStudioReviewItem {
+  name: string;
+  source: string;
+  status: 'accepted' | 'review' | 'rejected';
+  reason: string;
+  reasons: string[];
+  split?: 'train' | 'valid';
+  language?: string;
+  material?: string;
+  sampleRate?: number;
+  channels?: number;
+  seconds?: number;
+  peak?: number;
+  rmsDB?: number;
+  f0Min?: number;
+  f0Max?: number;
+  clipped?: number;
+}
+export interface DsStudioRequest extends Partial<Record<Exclude<DsStudioPath,'environment'>,string>> {
+  action: 'probe' | 'inspect' | 'prepare' | 'train' | 'export' | 'validate';
+  language?: string;
+  origin?: string;
+  authorized?: boolean;
+  material?: 'singing' | 'speech' | 'mixed' | 'choir' | 'reverb' | 'unknown';
+  groups?: Record<string,string>;
+  device?: 'cpu' | 'cuda';
+  target?: 'acoustic' | 'variance' | 'duration' | 'vocoder';
+  mode?: 'scratch' | 'finetune' | 'vocoder';
+  pe?: 'parselmouth' | 'rmvpe' | 'harvest';
+  steps?: number;
+  interval?: number;
+  smoke?: boolean;
+  resume?: boolean;
+  autoExport?: boolean;
+  autoDuration?: boolean;
+  autoAlign?: boolean;
+}
+export interface DsStudioResult {
+  ok: boolean;
+  stage?: string;
+  code?: string;
+  error?: string;
+  cancelled?: boolean;
+  report?: string;
+  output?: string;
+  summary?: {
+    ready?: boolean; python?: string; missing?: string[]; warnings?: string[];
+    pythonPath?: string; repo?: string; device?: 'cpu'; reused?: boolean;
+    gpuFreeBytes?: number; gpuTotalBytes?: number; requiredBytes?: number; freeBytes?: number;
+    count?: number; accepted?: number; rejected?: number; review?: number; cached?: number;
+    seconds?: number; trainCount?: number; validationCount?: number; phones?: string[];
+    f0Min?: number; f0Max?: number; sampleRate?: number; hopSize?: number;
+    autoAligned?: number; autoNotes?: number; alignmentCache?: number;
+    steps?: number; checkpoint?: string; inferenceMs?: number; samples?: number; peak?: number;
+    verified?: boolean; installable?: boolean; installIssue?: string;
+    [name: string]: unknown;
+  };
+}
+export interface DsStudioProgress {
+  id: string;
+  action: DsStudioRequest['action'] | 'install' | 'setup';
+  status: 'running' | 'done' | 'error' | 'canceled';
+  stage: string;
+  done: number;
+  total: number;
+  message: string;
+  result?: DsStudioResult;
+}
+type DsStudioResponse = {ok: boolean; id?: string; code?: string; error?: string; canceled?: boolean};
+export interface DsStudioSetupPlan {
+  id:string; environment:string; python:string; repo:string; reusable:boolean; estimated:boolean;
+  freeBytes:number; peakBytes:number; downloadBytes:number; revision:string;
+  packages:{name:string; version:string; bytes:number; source:string}[];
+}
+export interface DsStudioBridge {
+  defaults(): Promise<DsStudioResponse & {python?: string; vocoder?: string; environment?: string; repo?: string; device?: 'cpu'; setupIssue?: string}>;
+  setupPlan(options?:{environment?:string;python?:string;repo?:string}):Promise<DsStudioResponse & Partial<DsStudioSetupPlan>>;
+  setup(options:{id:string;confirmed:true}):Promise<DsStudioResponse>;
+  pick(kind: DsStudioPath): Promise<DsStudioResponse & {path?: string}>;
+  start(request: DsStudioRequest): Promise<DsStudioResponse>;
+  cancel(id: string): Promise<DsStudioResponse>;
+  result(id: string): Promise<DsStudioResponse & Partial<Omit<DsStudioProgress, 'done'|'total'|'message'>>>;
+  review(id: string, filter?: DsStudioReviewItem['status'] | 'all', offset?: number):
+    Promise<DsStudioResponse & {total?: number; items?: DsStudioReviewItem[]}>;
+  install(options: {id:string;name:string}): Promise<DsStudioResponse>;
+  onProgress(callback: (event: DsStudioProgress) => void): () => void;
+}
 export interface FuBridge {
   localAudio?:LocalAudioBridge;
   mcp?: {
@@ -1609,6 +1698,7 @@ export interface FuBridge {
 
   // DiffSinger 模块化集成（未启用模块时 status 返回 enabled=false，组件零下载）
   // opts.force：跳过主进程 30s 依赖缓存强制重探（GPU 增强包安装/卸载后调用）
+  dsStudio: DsStudioBridge;
   diffsingerStatus(opts?: { force?: boolean }): Promise<DiffsingerStatus>;
   diffsingerSetEnabled(on: boolean): Promise<GeneralResult & { enabled?: boolean }>;
   diffsingerInstallRuntime(): Promise<GeneralResult>;

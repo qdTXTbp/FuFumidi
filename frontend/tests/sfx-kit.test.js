@@ -161,7 +161,7 @@ test('task starts are delayed and one status update yields at most one result cu
   let update, start;
   runInNewContext(code,{
     watch:(_,run)=>{update=run;},list,prev:new Map(),mountedAt:10,noticeTimer:null,
-    app:{toast:()=>{}},t:k=>k,playSfx:cue=>played.push(cue),
+    app:{toast:()=>{}},t:k=>k,displayTitle:item=>item.title,playSfx:cue=>played.push(cue),
     setTimeout:fn=>{start=fn;return 1;},clearTimeout:()=>{start=null;},
   });
   list.value=[{id:'old',kind:'render',status:'running',startedAt:1}];

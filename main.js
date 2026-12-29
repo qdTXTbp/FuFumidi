@@ -286,6 +286,15 @@ if (!gotLock) {
     registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, net, spawnEngine, createEngineSession: EngineService.createEngineSession });
     // DiffSinger 模块化集成：默认关闭；启用后才按需下载推理依赖与通用声码器（模块内自检）
     registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, net, spawn, spawnEngine, createEngineSession: EngineService.createEngineSession, resolvePython, engineEnv, readSettings, writeSettings });
+    require('./main/diffsinger-studio').registerDiffsingerStudio({
+      ipcMain, BrowserWindow, dialog, app, Paths, engineDir, taskCenter, net,
+      setupPython: bundledPython,
+      resolvePython: () => bundledPython() || resolvePython(),
+      runtime: () => {
+        const python = resolvePython('engine_diffsinger.py');
+        return { python, runtimeEnv: engineEnv({}, undefined, python) };
+      },
+    });
     // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录 —— 必须在翻唱之前，
     // 因为翻唱的音色下拉要读它。
     registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv: coverEngineEnv, sha256File });

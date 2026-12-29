@@ -130,6 +130,9 @@ function mount(el, binding) {
 function update(el, binding) {
   const st = INSTANCES.get(el);
   if (!st) { mount(el, binding); return; }
+  // Vue replaces the class attribute when a host switches layouts. Keep the
+  // indicator under the button labels after that patch (e.g. Vocal editor → Training).
+  if (!el.classList.contains('fu-slide-tabs')) el.classList.add('fu-slide-tabs');
   const next = readOptions(binding);
   const changed = next.tone !== st.opts.tone || next.selector !== st.opts.selector;
   st.opts = next;

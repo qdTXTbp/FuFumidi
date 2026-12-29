@@ -364,6 +364,22 @@ contextBridge.exposeInMainWorld('fuBridge', {
   utauCancelVoicebankDownload: (id) => ipcRenderer.invoke('utau:cancelVoicebankDownload', id),
   onVoicebankProgress: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('utau:voicebankProgress', w); return () => ipcRenderer.removeListener('utau:voicebankProgress', w); },
   // DiffSinger 模块化集成：启用开关 / 组件安装 / 声库管理 / 渲染（未启用时零下载）
+  dsStudio: {
+    defaults: () => ipcRenderer.invoke('ds-studio:defaults'),
+    setupPlan: (opts = {}) => ipcRenderer.invoke('ds-studio:setup-plan', opts),
+    setup: (opts) => ipcRenderer.invoke('ds-studio:setup', opts),
+    pick: (kind) => ipcRenderer.invoke('ds-studio:pick', kind),
+    start: (request) => ipcRenderer.invoke('ds-studio:start', request),
+    result: (id) => ipcRenderer.invoke('ds-studio:result', id),
+    review: (id, filter = 'all', offset = 0) => ipcRenderer.invoke('ds-studio:review', { id, filter, offset }),
+    cancel: (id) => ipcRenderer.invoke('ds-studio:cancel', id),
+    install: (opts) => ipcRenderer.invoke('ds-studio:install', opts),
+    onProgress: (cb) => {
+      const listener = (_event, payload) => cb(payload);
+      ipcRenderer.on('ds-studio:progress', listener);
+      return () => ipcRenderer.removeListener('ds-studio:progress', listener);
+    },
+  },
   diffsingerStatus: (opts) => ipcRenderer.invoke('diffsinger:status', opts),
   diffsingerSetEnabled: (on) => ipcRenderer.invoke('diffsinger:setEnabled', on),
   diffsingerInstallRuntime: () => ipcRenderer.invoke('diffsinger:installRuntime'),

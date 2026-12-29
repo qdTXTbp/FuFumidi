@@ -453,11 +453,37 @@ def _make_axis(cfg: Dict, notes: Sequence[Dict]):
     from singing.openutau.timeaxis import TimeAxis
     axis = TimeAxis()
     axis.build_segments(p)
+    # UNote 的毫秒字段只在完整工程校验时自动生成。CLI 的 dspitch 也需要
+    # 这两项，逐端点走 tempo map 才能正确处理一枚音符内的变速。
+    for note in part.notes:
+        note.position_ms = axis.tick_pos_to_ms_pos(part.position + note.position)
+        note.end_ms = axis.tick_pos_to_ms_pos(part.position + note.end)
     return axis, p
 
 
+def _pitch_language(singer, requested=None):
+    """独立音高编辑优先使用轨道语言，单语声库兼容没有传入语言的旧调用方。"""
+    lang = requested
+    if not lang:
+        # Without a language embedding the runtime does not need a language
+        # table, but it still needs the bank's one language-specific dictionary.
+        root = singer.dur.root
+        languages = set()
+        for filename in os.listdir(root):
+            for prefix, suffix in (('dsdict-', '.yaml'), ('dictionary-', '.txt')):
+                if filename.startswith(prefix) and filename.endswith(suffix):
+                    languages.add(filename[len(prefix):-len(suffix)])
+        if not languages:
+            languages = set(getattr(singer, 'language_ids', {}) or {})
+        lang = next(iter(languages)) if len(languages) == 1 else 'zh'
+    if (not isinstance(lang, str) or len(lang) > 32 or
+            not lang.replace('-', '').replace('_', '').isalnum()):
+        raise RenderError('无效的声库语言')
+    return lang
+
+
 def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
-                      pitch_steps=None, tempo_map=None) -> Dict:
+                      pitch_steps=None, tempo_map=None, language=None) -> Dict:
     """`pitch-edit` 的实现（编辑功能，**不参与渲染**）。
 
     流程：A 层音素化 → `dspitch` 预测 → 按 `NoteBatchEdits.cs:540-566` 写回 PITD。
@@ -474,11 +500,22 @@ def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
     if isinstance(notes, str) and notes.startswith('@'):
         with open(notes[1:].strip().strip('"'), encoding='utf-8') as f:
             notes = f.read()
+    if isinstance(notes, (str, bytes, bytearray)):
+        try:
+            notes = json.loads(notes)
+        except ValueError as exc:
+            raise RenderError('notes JSON 解析失败：%s' % exc) from exc
+    if isinstance(notes, dict):
+        language = language or notes.get('language')
+        notes = notes.get('notes')
+    if not isinstance(notes, (tuple, list)) or not notes:
+        raise RenderError('notes 必须是非空数组')
     raw_notes = parse_notes(notes)
     providers = resolve_providers(device)
     singer = load_singer(voicebank)
     warnings: List[str] = []
-    g2p, _ = load_ds_g2p(singer.dur.root, 'zh', warnings)
+    lang = _pitch_language(singer, language)
+    g2p, _ = load_ds_g2p(singer.dur.root, lang, warnings)
 
     cfg = load_pitch(voicebank)
     if cfg is None:
@@ -488,9 +525,9 @@ def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
     axis, project = _make_axis({'bpm': bpm, 'tempos': tempo_map}, raw_notes)
     part = project.parts[0]
     grouped = group_extensions(part.notes)
-    phones = process_part(singer, grouped, axis, g2p, 'zh', providers, warnings)
+    phones = process_part(singer, grouped, axis, g2p, lang, providers, warnings)
     if not phones:
-        raise RenderError(empty_phoneme_reason(grouped, 'zh'))
+        raise RenderError(empty_phoneme_reason(grouped, lang))
     phrase = Phrase(
         axis=axis, part_position=part.position, position=phones[0].position, leading=0,
         position_ms=axis.tick_pos_to_ms_pos(phones[0].position),

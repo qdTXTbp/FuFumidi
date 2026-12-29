@@ -6,12 +6,18 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import Icon from './Icon.vue';
 import StudioMidiButton from './StudioMidiButton.vue';
 import { t } from '../core/i18n.js';
+import { studioStages } from '../core/dsStudioRequest.js';
 import { useTasksStore } from '../stores/tasks';
 import { usePluginInstallStore } from '../stores/pluginInstall';
 import { useRouter } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import { playSfx } from '../core/sfx.js';
 
+function displayTitle(it) {
+  if (it?.kind !== 'dsStudio') return it?.title || '';
+  const key = String(it.title || '').replace(/^DiffSinger · /, '');
+  return studioStages[key] ? 'DiffSinger · ' + t(studioStages[key]) : it.title;
+}
 const tasksStore = useTasksStore();
 const installer = usePluginInstallStore();
 const router = useRouter();
@@ -44,10 +50,10 @@ const shown = computed(() => {
     if (filter.value === 'error' && it.status !== 'error') return false;
     if (filter.value === 'canceled' && it.status !== 'canceled') return false;
     if (kindFilter.value !== 'all' && it.kind !== kindFilter.value) return false;
-    if (q && !(String(it.title || '') + ' ' + String(it.kind || '') + ' ' + kindLabel(it.kind) + ' ' + String(it.error || '')).toLowerCase().includes(q)) return false;
+    if (q && !(displayTitle(it) + ' ' + String(it.kind || '') + ' ' + kindLabel(it.kind) + ' ' + String(it.error || '')).toLowerCase().includes(q)) return false;
     return true;
   });
-  if (order.value === 'name') result.sort((a, b) => String(a.title || '').localeCompare(b.title || ''));
+  if (order.value === 'name') result.sort((a, b) => displayTitle(a).localeCompare(displayTitle(b)));
   if (order.value === 'long') {
     const duration = it => (it.endedAt || now.value) - it.startedAt;
     result.sort((a, b) => duration(b) - duration(a));
@@ -98,8 +104,8 @@ watch(kindOptions, options => {
   if (kindFilter.value !== 'all' && !options.includes(kindFilter.value)) kindFilter.value = 'all';
 });
 const STATUS_LABEL = { running: '进行中', done: '已完成', error: '失败', canceled: '已取消' };
-const KIND_LABEL = { pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '渲染', format: '格式转换', task: '任务' };
-const KIND_ICON = { pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
+const KIND_LABEL = { dsStudio:'本机制库', pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '渲染', format: '格式转换', task: '任务' };
+const KIND_ICON = { dsStudio:'spark', pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
 
 let timer;
 const prev = new Map();
@@ -149,8 +155,8 @@ watch(() => list.value.map((x) => x.id + ':' + x.status).join('|'), () => {
       if (it.status === 'running' && it.startedAt >= mountedAt && it.kind !== 'transcribe') started.push(it.id);
       continue;
     }
-    if (old === 'running' && it.status === 'done') { app.toast(t('任务完成：') + it.title, 'ok'); if (it.kind !== 'transcribe' && !cue) cue = 'success'; }
-    else if (old === 'running' && it.status === 'error') { app.toast(t('任务失败：') + it.title + (it.error ? ' · ' + it.error : ''), 'warn'); if (it.kind !== 'transcribe') cue = 'error'; }
+    if (old === 'running' && it.status === 'done') { app.toast(t('任务完成：') + displayTitle(it), 'ok'); if (it.kind !== 'transcribe' && !cue) cue = 'success'; }
+    else if (old === 'running' && it.status === 'error') { app.toast(t('任务失败：') + displayTitle(it) + (it.error ? ' · ' + it.error : ''), 'warn'); if (it.kind !== 'transcribe') cue = 'error'; }
   }
   // Coalesce each batch. Short jobs play only the outcome, failed tasks take priority.
   if (cue) { clearTimeout(noticeTimer); playSfx(cue,'task'); }
@@ -266,7 +272,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
       <b>{{ t('任务中心') }}</b>
       <template v-if="activeCount">
         <span class="tc-active">{{ activeCount }} {{ t('进行中') }}</span>
-        <span class="tc-summary">{{ running[0].title }}</span>
+        <span class="tc-summary">{{ displayTitle(running[0]) }}</span>
         <span class="tc-meter"><i :style="{ width: fmtProgress(running[0].progress) }"></i></span>
         <span>{{ fmtProgress(running[0].progress) }}</span>
       </template>
@@ -328,13 +334,13 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             <button class="tc-main" :aria-expanded="expandedId === it.id" @click="expandedId = expandedId === it.id ? '' : it.id">
               <span class="tc-kind"><Icon :name="iconOf(it.kind)" :size="13" /></span>
               <span class="tc-title-wrap">
-                <span class="tc-title" :title="it.title">{{ it.title }}</span>
+                <span class="tc-title" :title="displayTitle(it)">{{ displayTitle(it) }}</span>
                 <span class="tc-sub">{{ kindLabel(it.kind) }} · {{ elapsed(it) }}<template v-if="eta(it)"> · {{ eta(it) }}</template></span>
               </span>
               <span class="tc-status" :class="'st-' + it.status">{{ t(it.paused ? '已暂停' : STATUS_LABEL[it.status] || it.status) }}</span>
               <Icon class="tc-toggle" name="chevron" :size="13" />
             </button>
-            <div v-if="it.status === 'running'" class="tc-bar" role="progressbar" :aria-label="it.title"
+            <div v-if="it.status === 'running'" class="tc-bar" role="progressbar" :aria-label="displayTitle(it)"
               :aria-valuenow="parseInt(fmtProgress(it.progress), 10)">
               <i :style="{ transform: 'scaleX(' + Math.min(1,Math.max(0, Number(it.progress) || 0)) + ')' }"></i>
             </div>

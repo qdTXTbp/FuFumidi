@@ -7,6 +7,7 @@ import { useAppStore } from '../../stores/app';
 import { useSingerStore } from '../../stores/singer';
 import { useDiffsingerStore } from '../../stores/diffsinger';
 import SingerChoices from './SingerChoices.vue';
+import DiffSingerMaker from './DiffSingerMaker.vue';
 import Icon from '../Icon.vue';
 
 const props = defineProps({ visible: Boolean });
@@ -15,7 +16,7 @@ const app = useAppStore();
 const singer = useSingerStore();
 const ds = useDiffsingerStore();
 const steps = ['环境与试唱','数据集','训练参数','导入与验收'];
-const page = ref(0);
+const page = ref(bridge?.dsStudio ? -1 : 0);
 const params = reactive({ project: 'myvoice', experiment: 'myvoice_exp', name: '', author: '',
   maxUpdates:100000, saveInterval:5000, memory:'6g_safe', checkpoint:0 });
 const clips = ref([]);
@@ -126,6 +127,11 @@ function acceptBank(folder) {
     await checkBank();
   });
 }
+function installed(result) {
+  imported.value = result;
+  page.value = 3;
+  void run(checkBank);
+}
 function add() {
   const voice = imported.value;
   if (!readyTrainingBank(voice) || singer.busy || busy.value) return;
@@ -140,9 +146,12 @@ function add() {
 <template>
   <section class="training" data-guide="singer-training">
     <nav class="steps">
+      <button v-if="bridge?.dsStudio" type="button" data-guide="ds-local" :aria-pressed="page===-1" :disabled="busy"
+        :class="{active:page===-1}" @click="page=-1"><Icon name="spark" :size="14"/>{{ t('本机制库') }}</button>
       <button v-for="(label,i) in steps" :key="label" type="button" :disabled="busy" :aria-pressed="page === i" :class="{ active:page === i }" @click="page=i"><span>{{ i+1 }}</span>{{ t(label) }}</button>
     </nav>
-    <div class="pane" v-if="page === 0">
+    <DiffSingerMaker v-if="page===-1" @installed="installed"/>
+    <div class="pane" v-else-if="page === 0">
       <div class="row"><b>{{ t('本机合成') }}</b>
         <span>DiffSinger · {{ ds.checking ? t('检测中') : ds.depsOk ? t('推理就绪') : t('缺少依赖') }}</span>
         <span>{{ t('声码器') }} · {{ ds.vocoderInstalled ? t('已就绪') : t('随歌手安装') }}</span>
@@ -213,7 +222,7 @@ function add() {
         <button type="button" class="btn" data-guide="training-folder" :disabled="busy" @click="acceptBank(true)">{{ t('文件夹') }}</button>
         <button type="button" class="btn" @click="emit('banks')">{{ t('声库管理') }}</button>
       </div>
-      <small>{{ t('先在训练器导出声学与时长 ONNX，再打包声库。') }}</small>
+      <small v-if="!imported">{{ t('先在训练器导出声学与时长 ONNX，再打包声库。') }}</small>
       <div class="row" v-if="imported">
         <b>{{ imported.name }}</b>
         <template v-if="imported.ok">
@@ -227,12 +236,12 @@ function add() {
   </section>
 </template>
 <style scoped>
-.training { overflow:auto;color:var(--ink);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-lg);font-size:var(--fs-sm);flex:1;min-height:0; }
+.training { overflow:auto;color:var(--ink);background:var(--ui-panel,var(--surface));border:1px solid var(--hairline);border-radius:var(--r-lg);font-size:var(--fs-sm);flex:1;min-height:0; }
 .steps,.row,.drop { display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap; }
 .steps { padding:var(--sp-3);border-bottom:1px solid var(--hairline); }
 .steps button { display:flex;gap:var(--sp-2);align-items:center;border:1px solid transparent;border-radius:var(--r-md);background:none;padding:6px 10px;cursor:pointer;color:var(--text2); }
 .steps span { font-variant-numeric:tabular-nums;border:1px solid currentColor;display:grid;place-items:center;width:20px;height:20px;border-radius:50%; }
-.steps .active { color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent); }
+.steps .active { color:var(--ui-link,var(--accent));background:color-mix(in srgb,var(--accent) 10%,transparent); }
 .pane { display:grid;gap:var(--sp-4);padding:var(--sp-4); }
 .pane small,.row span { font-size:var(--fs-xs);color:var(--text2); }
 .drop { justify-content:center;background:var(--canvas);border:1px dashed var(--accent);border-radius:var(--r-lg);padding:28px;color:var(--accent);cursor:pointer; }
