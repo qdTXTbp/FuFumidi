@@ -26,6 +26,8 @@ import { clamp, esc, fmtTime } from '../core/util.js';
 import { t } from '../core/i18n.js';
 import { playDoneChime } from '../core/sfx.js';
 import NumSlider from '../components/NumSlider.vue';
+import QueueOrder from '../components/creation/QueueOrder.vue';
+import {drainPending,jobPositions,mediaInput,reorderJobs,sourceKey} from '../core/creation-queue.js';
 import { fidelityDefaults, normalizeFidelity, fidelityOptions, canReviewDrums } from '../core/transcribe-fidelity.js';
 import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
 
@@ -68,8 +70,9 @@ const msSize = ref('medium');            // MuScriptor 规格：small | medium |
 // 6.4.8 回退时把这一项连同其它补丁一起删了，于是模型逐 5 秒块自由改判乐器，
 // 用户报「同一段旋律突然换音色、鼓点断断续续」——这里按 A/B 固化过的默认恢复。
 const msInstruments = ref('adaptive');
-const detail = reactive(fidelityDefaults());
-const keyDetails = reactive(pianoOptions());
+const originalDetail=fidelityDefaults(), originalPiano=pianoOptions();
+const detail = reactive({...originalDetail});
+const keyDetails = reactive({...originalPiano});
 const supportsPedal = computed(() => mode.value === 'piano' && ['piano_pt','piano_onnx'].includes(pmodel.value));
 const basicThresholds = computed(() => mode.value === 'universal' ? umodel.value === 'basic'
   : supportsPedal.value || pmodel.value === 'hft');
@@ -475,9 +478,14 @@ function toggleStem(s) { const i = msStems.value.indexOf(s); if (i >= 0) msStems
 function allStems() { msStems.value = msStemOptions.value.slice(); }
 function logSep(txt, isErr) { sepLogs.value.push({ txt, isErr: !!isErr }); if (sepLogs.value.length > 200) sepLogs.value.splice(0, sepLogs.value.length - 200); }
 async function pickSepFile() {
-  if (sepBusy.value) return;
-  if (bridge?.pickAudio) { const p = await bridge.pickAudio(); if (p) selectSeparateFile(p); }
-  else toast(t('请使用桌面版 FuFumidi 选择音频'), 'warn');
+  if (sepBusy.value || selecting.value) return;
+  if(!bridge?.pickAudio)return toast(t('请使用桌面版 FuFumidi 选择音频'),'warn');
+  selecting.value=true;
+  try {
+    const path=await bridge.pickAudio();
+    if(path&&mode.value==='separate')selectSeparateFile(path);
+  } catch(err){toast(t('选择音频失败：')+String(err.message||err),'warn');}
+  finally{selecting.value=false;}
 }
 function resetSeparateResult() {
   sepProgress.value = 0; sepLogs.value = []; sepOutputs.value = [];
@@ -486,6 +494,9 @@ function resetSeparateResult() {
 let separationSource=null;
 function selectSeparateFile(p,recording=null) {
   if (sepBusy.value || !p) return;
+  if(!recording&&sourceKey(p)===sourceKey(sepFile.value)){
+    toast(t('已跳过队列中的重复文件'),'info');return;
+  }
   stopSourceAudio();
   resetSeparateResult();
   separationSource=recording;
@@ -886,35 +897,59 @@ const sumTime = computed(() => {
   return any ? t('约 ') + fmtTime(Math.max(2, Math.round(total))) : null;
 });
 
-const pendingCount = computed(() => queue.filter(i => i.status === 'pending' || i.status === 'error' || i.status === 'canceled').length);
+const pendingCount = computed(() => queue.filter(i => i.status === 'pending').length);
+const selecting=ref(false), confirming=ref(false);
+const locked=computed(()=>running.value || busy.value || sepBusy.value || confirming.value);
+const lockText=computed(()=>locked.value?t('处理中，设置已锁定'):'');
+const canStart=computed(()=>isDesktop&&!locked.value&&!activeModelMissing.value&&
+  (pendingCount.value>0 || (chainMode.value&&queues.some(q=>q.id!==activeQid.value&&pendingItemsOf(q).length))));
+const mediaHint=()=>t('支持多选 · MP3 / WAV / FLAC / M4A / 视频');
+const waitingForInfo=[], probingCount=ref(0);
+let probingWorkers=0;
+function probePending(){
+  // A folder can hold 2,000 sources. Keep native probes and browser decoders bounded.
+  if(probingWorkers>=2||!waitingForInfo.length)return;
+  probingWorkers++;
+  void (async()=>{
+    try {
+      while(waitingForInfo.length) {
+        const [owner,item]=waitingForInfo.shift();
+        try {
+          if(queues.includes(owner)&&owner.items?.includes(item))await decodeDuration(item);
+        } finally {probingCount.value--;}
+      }
+    } finally {probingWorkers--;}
+  })();
+}
 
 /* ---------------- 队列 ---------------- */
-function addPaths(paths,recording=null) {
-  const q = currentQueue();
-  for (const p of (paths || [])) {
-    if (!p) continue;
-    const existing=queue.find(i=>i.path===p && (!recording || i.status!=='done'));
-    if(existing && !recording)continue;
-    const it = { id: existing?.id??nextId++, path: p, name: String(p).replace(/^.*[\\/]/, ''), status: 'pending', progress: 0, realPct: 0, duration: 0, out: '', note_count: 0, error: '' };
+function addPaths(paths,recording=null,files=null) {
+  const q=currentQueue(), known=new Map();
+  for(const item of queue)if(!recording || item.status!=='done')known.set(sourceKey(item.path),item);
+  const added=[];
+  for(const [index,p] of (paths||[]).entries()) {
+    if(!p)continue;
+    const key=sourceKey(p),existing=known.get(key);
+    if(existing && (!recording || existing.status==='running' || existing.retrying))continue;
+    const it={id:existing?.id??nextId++,path:p,name:String(p).replace(/^.*[\\/]/,''),status:'pending',progress:0,
+      realPct:0,duration:0,out:'',note_count:0,error:''};
     if(recording){
       it.recording={audioId:recording.audioId,audioVersion:recording.audioVersion};
       it.duration=recording.duration;
       it.channels=recording.channels;
       it.sampleRate=recording.sampleRate;
-      if(existing){
-        Object.assign(existing,it);
-        continue;
-      }
-    }
-    queue.push(it);
-    decodeDuration(it);
-    // 运行中往当前视图队列加条目：同时写进队列对象，正在跑的 worker 才能捡到
-    if (q && q.id === runningQueueId.value) {
-      q.items = Array.isArray(q.items) ? q.items : [];
-      if (!q.items.some((x) => x.id === it.id)) q.items.push(it);
-    }
+    } else if(!isDesktop&&files?.[index])it._file=files[index];
+    if(existing)Object.assign(existing,it);
+    else queue.push(it);
+    const item=existing||queue.at(-1);
+    known.set(key,item);added.push(item);
+    if(q&&bridge&&!item.duration){waitingForInfo.push([q,item]);probingCount.value++;}
   }
-  saveQueue();
+  if(added.length) {
+    saveQueue();
+    probePending();probePending();
+  }
+  return added;
 }
 function statusTxt(s) {
   return { pending: t('等待'), running: t('转录中'), done: t('完成'), error: t('失败'), canceled: t('已取消') }[s] || s;
@@ -1016,7 +1051,12 @@ function persistQueues() {
   } catch (e) {}
 }
 
-function saveQueue() { snapshotIntoQueue(currentQueue()); persistQueues(); }
+function saveQueue(){
+  const q=currentQueue();
+  if(running.value&&q?.id===runningQueueId.value)q.items=queue.slice();
+  else snapshotIntoQueue(q);
+  persistQueues();
+}
 
 function switchQueue(q) {
   if (!q || q.id === activeQid.value) return;
@@ -1089,6 +1129,7 @@ async function removeQueue(q) {
   if (running.value) { toast(t('队列运行中，请先停止再删除'), 'warn'); return; }
   if (queues.length <= 1) { toast(t('至少要保留一个队列'), 'warn'); return; }
   if (!await app.confirmDialog({ msg: t('删除队列「') + q.name + t('」？队列里的条目会一起删掉。') })) return;
+  if(running.value)return;
   const wasActive = q.id === activeQid.value;
   if (wasActive) snapshotIntoQueue(q);
   const i = queues.indexOf(q);
@@ -1134,19 +1175,35 @@ function loadQueue() {
   } catch (e) {}
 }
 function removeItem(it) {
-  if (running.value && it.status === 'running') return;
-  const i = queue.indexOf(it);
-  if (i >= 0) queue.splice(i, 1);
+  if(locked.value||it.retrying)return;
+  const i=queue.indexOf(it);
+  if(i>=0)queue.splice(i,1);
   saveQueue();
 }
-function retryItem(it) {
-  it.status = 'pending'; it.progress = 0; it.error = '';
-  if (!running.value) runBatch();
+function cancelItem(it) {
+  if(!running.value||cancelAll.value||!queue.includes(it))return;
+  if(it.status==='pending'){
+    it.status='canceled';
+    saveQueue();
+  } else if(it.status==='running'&&!it.cancelRequested&&!it.finalizing){
+    it.cancelRequested=true;
+    Promise.resolve(bridge?.cancel?.('batch'+it.id)).catch(err=>{
+      it.cancelRequested=false;
+      toast(String(err.message||err),'warn');
+    });
+  }
 }
-function retryAll() {
-  queue.forEach(i => { if (i.status === 'error' || i.status === 'canceled') { i.status = 'pending'; i.progress = 0; i.error = ''; } });
-  if (!running.value) runBatch();
+function retryItems(items) {
+  if(locked.value||!isDesktop||activeModelMissing.value)return;
+  const selected=items.filter(it=>queue.includes(it)&&['error','canceled'].includes(it.status));
+  if(!selected.length)return;
+  for(const it of selected){
+    it.status='pending';it.progress=0;it.realPct=0;it.error='';it.issue='';
+  }
+  void runBatch(new Set(selected.map(it=>it.id)));
 }
+function retryItem(it){retryItems([it]);}
+function retryAll(){retryItems(queue);}
 function clearDone() {
   if (running.value) { toast(t('队列运行中，请先停止'), 'warn'); return; }
   const before = queue.length;
@@ -1173,137 +1230,109 @@ const sortedQueue = computed(() => {
   else if (sort.value === 'duration') arr.sort((a, b) => (a.duration || 0) - (b.duration || 0));
   return arr;
 });
-/* ---------------- 队列拖动排序（用户 2026-10-14 要求） ----------------
-   与侧边栏歌单/歌曲一致的交互：整行可拖，落点用 2px accent 线标出（上/下半行决定插前插后）。
-   ★ 只在「默认顺序」下可拖：按名称/类型/时长是**显示层**排序，拖出来的顺序会立刻被排序覆盖，
-     看着像没生效。非默认顺序时右下角给一句提示。 */
-const dragItemId = ref(0);
-const dragQueueId = ref(0);
-const queueDropId = ref(0);
-function qDragStart(q, e) {
-  if (running.value) return;
-  dragQueueId.value = q.id;
-  if (e && e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', String(q.id)); } catch (err) {}
+// Display sorts do not change processing order. During work, move only
+// waiting slots. Even a pointer already held cannot relocate a running item.
+const queuePositions=computed(()=>jobPositions(locked.value?[]:queues.map(q=>q.id)));
+const filePositions=computed(()=>jobPositions(sort.value!=='default'||confirming.value||running.value&&cancelAll.value?[]:
+  queue.filter(it=>!it.retrying&&(!running.value||it.status==='pending')).map(it=>it.id)));
+function invalidDrop(message){toast(message,'warn');}
+function moveQueue(from,to,before){
+  if(locked.value)return;
+  if(reorderJobs(queues,queues.map(q=>q.id),from,to,before)){
+    persistQueues();
+    toast(t('队列顺序已更新'),'ok');
   }
 }
-function qDragOver(e, q) {
-  if (!dragQueueId.value || dragQueueId.value === q.id) return;
-  const r = e.currentTarget.getBoundingClientRect();
-  queueDropId.value = q.id;
-  e.currentTarget.classList.toggle('tr-q-drag-before', (e.clientY - r.top) < r.height / 2);
-  e.currentTarget.classList.toggle('tr-q-drag-after', (e.clientY - r.top) >= r.height / 2);
-}
-function qDragLeave(e) { e.currentTarget.classList.remove('tr-q-drag-before', 'tr-q-drag-after'); if (queueDropId.value) queueDropId.value = 0; }
-function qDragEnd() { dragQueueId.value = 0; queueDropId.value = 0; document.querySelectorAll('.tr-q-drag-before,.tr-q-drag-after').forEach((x) => x.classList.remove('tr-q-drag-before', 'tr-q-drag-after')); }
-function qDrop(e, target) {
-  e.stopPropagation();
-  const id = dragQueueId.value;
-  const r = e.currentTarget.getBoundingClientRect();
-  const before = (e.clientY - r.top) < r.height / 2;
-  qDragEnd();
-  if (!id || !target || id === target.id || running.value) return;
-  const from = queues.findIndex((q) => q.id === id);
-  if (from < 0) return;
-  const [moved] = queues.splice(from, 1);
-  let to = queues.findIndex((q) => q.id === target.id);
-  if (to < 0) to = queues.length;
-  if (!before) to += 1;
-  queues.splice(to, 0, moved);
-  persistQueues();
-  toast(t('队列顺序已更新'), 'ok');
-}function clearTrDragMarks() {
-  document.querySelectorAll('.tr-batch-item').forEach(x => x.classList.remove('tr-drag-before', 'tr-drag-after'));
-}
-function trDragStart(it, e) {
-  if (sort.value !== 'default') { toast(t('拖动排序要在「默认顺序」下进行'), 'warn'); return; }
-  dragItemId.value = it.id;
-  if (e && e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', String(it.id)); } catch (err) {}
-  }
-}
-function trDragOver(e, it) {
-  if (!dragItemId.value || dragItemId.value === it.id) return;
-  const r = e.currentTarget.getBoundingClientRect();
-  const before = (e.clientY - r.top) < r.height / 2;
-  e.currentTarget.classList.toggle('tr-drag-before', before);
-  e.currentTarget.classList.toggle('tr-drag-after', !before);
-}
-function trDragLeave(e) { e.currentTarget.classList.remove('tr-drag-before', 'tr-drag-after'); }
-function trDragEnd() { dragItemId.value = 0; clearTrDragMarks(); }
-function trDrop(e, target) {
-  e.stopPropagation();
-  const id = dragItemId.value;
-  const r = e.currentTarget.getBoundingClientRect();
-  const before = (e.clientY - r.top) < r.height / 2;
-  clearTrDragMarks();
-  if (!id || !target || id === target.id || sort.value !== 'default') { trDragEnd(); return; }
-  const from = queue.findIndex(x => x.id === id);
-  if (from < 0) { trDragEnd(); return; }
-  const [moved] = queue.splice(from, 1);
-  let to = queue.findIndex(x => x.id === target.id);   // 抽走之后重算落点
-  if (to < 0) to = queue.length;
-  if (!before) to += 1;
-  queue.splice(to, 0, moved);
-  saveQueue();
-  trDragEnd();
+function moveFile(from,to,before){
+  const ids=Array.from(filePositions.value.values(),v=>v.id);
+  if(reorderJobs(queue,ids,from,to,before))saveQueue();
 }
 
 const queueStat = computed(() => {
   const n = queue.length, d = queue.filter(i => i.status === 'done').length, e = queue.filter(i => i.status === 'error').length;
-  if (paused.value) return t('已暂停');
-  if (running.value) return t('队列运行中');
+  if (paused.value) return t('已暂停')+' · '+d+' / '+n;
+  if (running.value) return t('队列运行中')+' · '+d+' / '+n;
   if (!n) return t('队列为空');
   return t('共 ') + n + t(' 首 · 完成 ') + d + (e ? t(' · 失败 ') + e : '');
 });
 
 /* ---------------- 音频选择 / 波形 ---------------- */
-async function pickAudio() {
-  if (isDesktop && bridge.pickAudioFiles) {
-    try {
-      const paths = await bridge.pickAudioFiles();
-      if (paths && paths.length) { addPaths(paths); setPrimary(paths[0]); toast(t('已添加 ') + paths.length + t(' 个音频到队列'), 'ok'); }
-    } catch (err) { toast(t('选择音频失败：') + (err && err.message || err), 'warn'); }
-  } else {
-    fileInput.value && fileInput.value.click();
+function enqueue(paths,files=null){
+  const accepted=[], sources=[];
+  let ignored=0;
+  paths.forEach((path,i)=>{
+    if(!mediaInput(path)){ignored++;return;}
+    accepted.push(path);
+    if(files)sources.push(files[i]);
+  });
+  if(!accepted.length){toast(mediaHint(),'warn');return;}
+  const added=addPaths(accepted,null,sources);
+  const messages=[];
+  if(added.length){
+    setPrimary(added[0].path);
+    messages.push(t('已添加 ')+added.length+t(' 个音频到队列'));
   }
+  if(accepted.length>added.length)messages.push(t('已跳过队列中的重复文件')+' × '+(accepted.length-added.length));
+  if(ignored)messages.push(t('未添加')+' × '+ignored+' · '+mediaHint());
+  toast(messages.join(' · '),ignored?'warn':added.length?'ok':'info');
+}
+async function selectPaths(pick){
+  if(selecting.value||confirming.value)return;
+  const owner=activeQid.value;
+  selecting.value=true;
+  try {
+    const paths=await pick();
+    if(!paths?.length)return;
+    if(owner!==activeQid.value||mode.value==='separate'){
+      toast(t('队列已切换，请重新选择文件'),'warn');return;
+    }
+    enqueue(paths);
+  } catch(err){toast(t('选择音频失败：')+String(err.message||err),'warn');}
+  finally{selecting.value=false;}
+}
+function pickAudio() {
+  if(isDesktop&&bridge.pickAudioFiles)return selectPaths(()=>bridge.pickAudioFiles());
+  fileInput.value?.click();
+}
+function droppedPath(f){
+  try{return bridge?.pathForFile?.(f)||f.path||(isDesktop?'':f.name);}
+  catch{return '';}
 }
 function onFileChange(e) {
-  const files = Array.from(e.target.files || []);
-  if (files.length) {
-    addPaths(files.map(f => f.path || f.name));
-    files.forEach((f, i) => { const q = queue.find(x => x.path === (f.path || f.name)); if (q) q._file = f; });
-    setPrimary(files[0].path || files[0].name);
-    toast(t('已添加 ') + files.length + t(' 个音频到队列'), 'ok');
-  }
-  e.target.value = '';
+  const files=Array.from(e.target.files||[]);
+  if(files.length)enqueue(files.map(droppedPath),files);
+  e.target.value='';
 }
-async function pickFolder() {
-  if (!bridge || !bridge.pickDirectory || !bridge.listAudioFiles) { toast(t('请使用桌面版选择文件夹'), 'warn'); return; }
-  try {
-    const dir = await bridge.pickDirectory();
-    if (!dir) return;
-    const files = await bridge.listAudioFiles(dir);
-    if (!files || !files.length) { toast(t('文件夹里没有找到音频文件'), 'warn'); return; }
-    addPaths(files);
-    setPrimary(files[0]);
-    toast(t('已添加 ') + files.length + t(' 个音频到队列'), 'ok');
-  } catch (e) { /* ignore */ }
+function pickFolder(){
+  if(!bridge?.pickDirectory||!bridge.listAudioFiles)return toast(t('请使用桌面版选择文件夹'),'warn');
+  return selectPaths(async()=>{
+    const dir=await bridge.pickDirectory();
+    if(!dir)return [];
+    const files=await bridge.listAudioFiles(dir);
+    if(!files?.length)toast(t('文件夹里没有找到音频文件'),'warn');
+    return files;
+  });
 }
-const dropOver = ref(false);
+const dropOver=ref(false);
+function allowFiles(e){
+  const allowed=!sepBusy.value&&!selecting.value&&!confirming.value;
+  dropOver.value=allowed;
+  if(e.dataTransfer)e.dataTransfer.dropEffect=allowed?'copy':'none';
+}
+function leaveFiles(e){
+  if(!e.currentTarget.contains(e.relatedTarget))dropOver.value=false;
+}
 function onDrop(e) {
-  dropOver.value = false;
-  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-  if (!files.length) { toast(t('请拖入音频文件'), 'warn'); return; }
-  const paths = files.map(f => bridge?.pathForFile?.(f) || f.path || (isDesktop ? '' : f.name));
-  if (!paths[0]) { toast(t('请拖入音频文件'),'warn'); return; }
-  if (mode.value === 'separate') { selectSeparateFile(paths[0]); return; }
-  addPaths(paths.filter(Boolean));
-  files.forEach((f, i) => { const q = queue.find(x => x.path === paths[i]); if (q) q._file = f; });
-  setPrimary(paths[0]);
-  toast(t('已添加 ') + files.length + t(' 个音频到队列'), 'ok');
+  dropOver.value=false;
+  if(sepBusy.value||selecting.value||confirming.value)return toast(lockText.value||t('正在识别文件'),'warn');
+  const files=Array.from(e.dataTransfer?.files||[]);
+  const paths=files.map(droppedPath);
+  if(mode.value==='separate'){
+    if(paths.length!==1)return toast(t('音频处理一次只接受一个文件'),'warn');
+    if(!mediaInput(paths[0]))return toast(t('请拖入音频文件')+' · MP3 / WAV / FLAC / M4A / MP4','warn');
+    return selectSeparateFile(paths[0]);
+  }
+  enqueue(paths,files);
 }
 function updateAudioInfo() {
   if (!audioPath.value) { audioInfo.value = ''; return; }
@@ -1732,6 +1761,7 @@ const modePanelTransition = {
   onBeforeEnter(panel) { panel.inert = false; },
 };
 function onModeChange(m) {
+  if(locked.value||selecting.value)return;
   // 切模式后交给 watch：新模式的模型默认预设会自动套上
   //（旧版是查一张"模式 → 预设名"的表，现在那张表已经删了 —— 预设按模型归属）
   mode.value = m;
@@ -1757,10 +1787,26 @@ async function delPreset() {
     if (r && r.ok) { toast(t('预设已删除'), 'ok'); loadPresets(); }
   } catch (e) {}
 }
+const presetButton=ref(null), presetDialog=ref(null), orderingPreset=ref(false);
 async function openPresetMgr() {
-  presetMgrOpen.value = true;
+  if(locked.value)return;
+  presetMgrOpen.value=true;
+  await nextTick();
+  presetDialog.value?.querySelector('button')?.focus();
   await loadPresets();
 }
+function presetKeys(e){
+  if(e.key==='Escape'){
+    e.preventDefault();e.stopPropagation();
+    presetMgrOpen.value=false;
+  } else if(e.key==='Tab'){
+    const controls=[...e.currentTarget.querySelectorAll('button:not(:disabled)')];
+    if(e.target===(e.shiftKey?controls[0]:controls.at(-1))){
+      e.preventDefault();(e.shiftKey?controls.at(-1):controls[0])?.focus();
+    }
+  }
+}
+watch(presetMgrOpen,open=>{if(!open)nextTick(()=>presetButton.value?.focus());});
 async function mgrApply(name) {
   if (applyPreset(name)) {
     await bindPresetToCurrentModel(name);
@@ -1788,20 +1834,18 @@ async function mgrRestore() {
     else toast(t('恢复失败'), 'warn');
   } catch (e) {}
 }
-const presetDragName = ref('');
-function presetDragStart(p) { presetDragName.value = p.name; }
-async function presetDrop(p) {
-  const drag = presetDragName.value;
-  presetDragName.value = '';
-  if (!drag || drag === p.name || !bridge || !bridge.presets) return;
+const presetPositions=computed(()=>jobPositions(orderingPreset.value?[]:presets.list.map(p=>p.name)));
+async function movePreset(from,target,before) {
+  if(orderingPreset.value||!bridge?.presets)return;
+  const copy=presets.list.slice();
+  if(!reorderJobs(copy,copy.map(p=>p.name),from,target,before,p=>p.name))return;
+  orderingPreset.value=true;
   try {
-    const from = presets.list.findIndex(x => x.name === drag);
-    const to = presets.list.findIndex(x => x.name === p.name);
-    if (from < 0 || to < 0) return;
-    const r = await bridge.presets.reorderTo(drag, to);
-    if (r && r.ok) await loadPresets();
-    else toast(t('排序失败'), 'warn');
-  } catch (e) {}
+    const reply=await bridge.presets.reorderTo(from,copy.findIndex(p=>p.name===from));
+    if(reply?.ok)await loadPresets();
+    else toast(t('排序失败'),'warn');
+  } catch {toast(t('排序失败'),'warn');}
+  finally{orderingPreset.value=false;}
 }
 
 /* ---------------- 参数收集 ---------------- */
@@ -1887,9 +1931,10 @@ async function decodeDuration(it) {
       if (r && r.ok && Number(r.seconds) > 0) {
         it.duration = Number(r.seconds); it.channels = r.channels; it.sampleRate = r.sampleRate; return;
       }
+      return;
     }
   } catch (e) {}
-  if (it.recording || !bridge.readBinary) return;
+  if (bridge.audioDuration || it.recording || !bridge.readBinary) return;
   try {
     const buf = await bridge.readBinary(it.path, 48 * 1024 * 1024);
     if (!buf || buf.byteLength > 48 * 1024 * 1024) return;
@@ -1931,14 +1976,16 @@ async function retryImport(it){
   }catch(e){toast(e.message,'warn');}
   finally{it.retrying=false;}
 }
-async function runBatch() {
-  if (running.value) return;
+async function runBatch(only=null) {
+  if(locked.value)return;
+  const selected=only instanceof Set?only:null;
+  const itemsOf=q=>selected?(q.items||[]).filter(it=>selected.has(it.id)):(q.items||[]);
   // 当前界面是用户刚选的最终设置（例如 Medium）：先写回当前队列，
   // 否则 runQueue 里的 loadQueueSettings(q) 会用旧快照把 Large 切回来。
   saveQueue();
   if (!isDesktop) { toast(t('请使用桌面版 FuFumidi 进行转录'), 'warn'); return; }
   const activeQ = currentQueue();
-  const chain = !!chainMode.value;
+  const chain=!selected&&!!chainMode.value;
   let work = [];
   if (chain) {
     work = queueOrderFrom(activeQ && activeQ.id).filter((q) => pendingItemsOf(q).length);
@@ -1955,25 +2002,28 @@ async function runBatch() {
   try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}
   const para = Math.max(1, Math.min(4, parseInt(localStorage.getItem('fufumidi_parallel') || '1', 10) || 1));
   const totals = {
-    total: work.reduce((s, q) => s + pendingItemsOf(q).length, 0),
+    total: work.reduce((s,q)=>s+itemsOf(q).filter(it=>it.status==='pending').length,0),
     done: 0, err: 0, canceled: 0, queueIndex: 0, queueCount: work.length,
   };
   logLine(chain
     ? t('顺序转录：共 ') + work.length + t(' 个队列 / ') + totals.total + t(' 首')
     : t('转录队列：共 ') + totals.total + t(' 首') + (para > 1 ? t('，并行 ') + para + t(' 路') : t('，顺序处理')));
   let runQ = null;
-  let runItems = [];
-  let lastCompleted = null;
+  const totalNow=()=>{
+    const left=work.slice(Math.max(0,totals.queueIndex-1)).reduce((n,q)=>n+itemsOf(q).filter(it=>it.status==='pending'||it.status==='running').length,0);
+    return totals.done+totals.err+totals.canceled+left;
+  };
+  let lastCompleted=null;
   const t0 = Date.now();
   clearInterval(trTimer);
   trTimer = setInterval(() => {
+    const runItems=runQ?itemsOf(runQ):[];
+    totals.total=totalNow();
     if (paused.value) {
       const left = runItems.filter((i) => i.status === 'pending').length;
       stage.value = t('已暂停') + (left ? ' · ' + t('已暂停：还剩 {n} 首').replace('{n}', String(left)) : '') + (chain ? ' · ' + t('队列 ') + totals.queueIndex + '/' + totals.queueCount : '');
       return;
     }
-    const doneN = runItems.filter((i) => i.status === 'done').length;
-    const errN = runItems.filter((i) => i.status === 'error').length;
     const cur = runItems.find((i) => i.status === 'running');
     let curP = 0;
     if (cur) {
@@ -1997,7 +2047,8 @@ async function runBatch() {
         + t('已用 ') + fmtTime(elS) + (remains > 0 ? ' · ' + t('剩余约 ') + fmtTime(remains) : '');
     }
     const _allDone = Math.max(1, totals.total);
-    progress.value = Math.max(3, Math.min(95, Math.round(((totals.done + totals.err) + curP / 100) / _allDone * 100)));
+    const fractional=runItems.reduce((sum,it)=>sum+(it.status==='running'?Math.min(1,(it.progress||0)/100):0),0);
+    progress.value=Math.max(3,Math.min(99,Math.round(((totals.done+totals.err+totals.canceled)+fractional)/_allDone*100)));
     if (!cur) stage.value = t('完成 ') + (totals.done + totals.err) + ' / ' + totals.total + (totals.err ? t(' · 失败 ') + totals.err : '') + ' · ' + fmtTime((Date.now() - t0) / 1000);
   }, 500);
 
@@ -2005,6 +2056,7 @@ async function runBatch() {
   try { window.__fufumidiRunningJobs = runningJobIds; } catch (e) {}
   const processOne = async (it, cfgBase, target) => {
     it.status = 'running'; it.progress = 0; it.realPct = 0; it.error = ''; it.issue = ''; it.execution = undefined;
+    it.cancelRequested=false;it.finalizing=false;
     it.startedAt = Date.now();
     it._etaMeasured = false; it._etaLastAt = 0; it._etaLastCompleted = 0;
     await decodeDuration(it);
@@ -2017,13 +2069,14 @@ async function runBatch() {
     try {
       const cfg = Object.assign({}, cfgBase);
       if(it.recording)it.path=await recordingPath(it.recording);
-      if(cancelAll.value){it.status='canceled';totals.canceled++;return;}
+      if(cancelAll.value||it.cancelRequested){it.status='canceled';totals.canceled++;return;}
       cfg.audio = it.path; cfg.id = jid; cfg.out = null;
       cfg.mode = (runQ && runQ.mode) || mode.value;
       cfg.perf = (runQ && runQ.perf) || perf.value;
       cfg.__slots = para;
       const res = await bridge.convert(cfg);
-      if (cancelAll.value || res?.canceled) { it.status = 'canceled'; totals.canceled++; }
+      it.finalizing=true;
+      if(cancelAll.value||it.cancelRequested||res?.canceled){it.status='canceled';totals.canceled++;}
       else if (res && res.ok && res.out) {
         it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
         try { if (!it._etaMeasured) trRecordEta(_etaKey, it.duration || duration.value, (Date.now() - it.startedAt) / 1000, _etaParams); } catch (e) {}
@@ -2057,9 +2110,10 @@ async function runBatch() {
         logLine(it.name + t('：') + it.error, true);
       }
     } catch (e) {
-      if (cancelAll.value) { it.status = 'canceled'; totals.canceled++; }
+      if(cancelAll.value||it.cancelRequested){it.status='canceled';totals.canceled++;}
       else { it.status = 'error'; it.error = (e && e.message) || String(e); totals.err += 1; logLine(it.name + t('：') + it.error, true); }
     } finally {
+      it.cancelRequested=false;it.finalizing=false;
       runningJobIds.delete(jid);
       const rest = [...runningJobIds];
       currentJobId.value = rest.length ? rest[rest.length - 1] : null;
@@ -2081,34 +2135,38 @@ async function runBatch() {
     }
     if (activeQid.value === q.id) q.items = queue.slice();
     q.items = Array.isArray(q.items) ? q.items : [];
-    runItems = q.items;
     const target = effectiveTarget(q);
     const targetLabel = targetName(target);
     logLine(t('开始队列：') + q.name + (chain ? '（' + totals.queueIndex + '/' + totals.queueCount + '）' : '') + t(' · 产物：') + targetLabel);
-    const worker = async () => {
-      while (true) {
-        if (cancelAll.value) break;
-        const it = (q.items || []).find((x) => x.status === 'pending');
-        if (!it) break;
-        while (paused.value && !cancelAll.value) await new Promise((r) => setTimeout(r, 200));
-        if (cancelAll.value) break;
-        await processOne(it, cfgBase, target);
-      }
-    };
+    const worker=()=>drainPending({
+      items:()=>itemsOf(q),paused:()=>paused.value,stopped:()=>cancelAll.value,
+      run:it=>processOne(it,cfgBase,target),
+    });
     await Promise.all(Array.from({ length: para }, () => worker()));
     if (activeQid.value === q.id) queue.splice(0, queue.length, ...(q.items || []));
     persistQueues();
     // 暂停时不要启动下一个队列（继续按钮会解除暂停）
     while (paused.value && !cancelAll.value) await new Promise((r) => setTimeout(r, 200));
   };
-  for (let qi = 0; qi < work.length; qi++) {
-    if (cancelAll.value) break;
-    await runQueue(work[qi], qi);
+  let fatal=false;
+  try {
+    for(let qi=0;qi<work.length;qi++){
+      if(cancelAll.value)break;
+      await runQueue(work[qi],qi);
+    }
+  } catch(err){
+    fatal=true;
+    const issue=String(err.message||err);
+    logLine(issue,true);
+    toast(issue,'warn');
+  } finally {
+    totals.total=totalNow();
+    running.value=false;busy.value=false;runningQueueId.value=0;
+    clearInterval(trTimer);
+    if(runQ&&activeQid.value===runQ.id)queue.splice(0,queue.length,...(runQ.items||[]));
+    persistQueues();
   }
-  running.value = false; busy.value = false; runningQueueId.value = 0;
-  clearInterval(trTimer);
-  if (runQ && activeQid.value === runQ.id) queue.splice(0, queue.length, ...(runQ.items || []));
-  persistQueues();
+  if(fatal)return;
   const dN = totals.done; const eN = totals.err;
   if (totals.canceled) {
     const summary = t('本次转录已取消的任务') + ' · ' + totals.canceled;
@@ -2116,12 +2174,12 @@ async function runBatch() {
     toast(summary, 'warn');
   }
   progress.value = Math.round(dN / Math.max(1, totals.total) * 100);
-  if (dN && !eN) {
+  if(dN&&!eN&&!totals.canceled&&!cancelAll.value){
     const last = lastCompleted;
     if (last) { lastOut.value = last.out; lastSource.value = last.path || ''; doneInfo.value = t('成功 ') + dN + t(' 首') + (last.note_count != null ? ' · ' + last.note_count + t(' 个音符') : ''); logLine(doneInfo.value); await analyzeQuality(last.out); }
     done.value = true;
     toast(chain ? t('顺序转录完成：成功 ') + dN + t(' 首（各队列产物已按各自歌单加入）') : t('批量转录完成：成功 ') + dN + t(' 首'), 'ok');
-  } else if (dN) {
+  } else if(dN&&eN){
     logLine(t('[失败] ') + eN + t(' 首失败，可在队列中点击「重试」。'), true);
     toast(t('批量转录完成：成功 ') + dN + t(' 首，失败 ') + eN + t(' 首'), 'warn');
   } else if (eN) {
@@ -2129,7 +2187,7 @@ async function runBatch() {
     toast(t('转录失败'), 'warn');
   }
   if (cancelAll.value && !paused.value) logLine(t('已取消转录队列…'), true);
-  if (!cancelAll.value && (dN || eN)) playDoneChime(eN > 0);
+  if(!cancelAll.value&&!totals.canceled&&(dN||eN))playDoneChime(eN>0);
 }
 /** 转录结果结构体检：音符/轨道/长音/最大同时发声。MIDI 已落盘，不在主线程重跑模型。 */
 async function analyzeQuality(path) {
@@ -2222,7 +2280,7 @@ async function previewItem(it){
     if(epoch===previewEpoch){stopSourceAudio();toast(t('原音频试听失败：')+e.message,'warn');}
   }
 }
-onDeactivated(stopSourceAudio);
+onDeactivated(()=>{stopSourceAudio();dropOver.value=false;presetMgrOpen.value=false;});
 watch(()=>creation.opened,value=>{if(value)stopSourceAudio();});
 /** 试听转录 MIDI：结果已自动入库，按输出路径找到对应曲目直接播放。 */
 function playMidiResult() {
@@ -2244,7 +2302,7 @@ async function openTranscribedForEdit() {
   } catch (e) { toast(t('载入失败：') + (e.message || e), 'warn'); }
 }
 async function startTranscribe() {
-  if (busy.value) return;
+  if(!canStart.value||selecting.value)return;
   const chain = !!chainMode.value;
   const activeQ = currentQueue();
   const activePending = activeQ ? pendingItemsOf(activeQ).length : 0;
@@ -2255,9 +2313,11 @@ async function startTranscribe() {
   const msg = chain
     ? t('确认开始转录？') + '\n' + t('顺序转录全部队列：') + queues.filter((q) => pendingItemsOf(q).length).length + t(' 个队列，共 ') + pending + t(' 首')
     : t('确认开始转录？\n文件：') + first + t('\n模式：') + (MODE_NAMES()[mode.value] || mode.value) + t('\n质量：') + (PERF_NAMES()[perf.value] || perf.value) + (est ? t('\n预计耗时：约 ') + fmtTime(est) : '');
-  const ok = await app.confirmDialog({ title: t('开始转录'), msg, okText: t('开始') });
-  if (!ok) return;
-  runBatch();
+  confirming.value=true;
+  let ok;
+  try {ok=await app.confirmDialog({title:t('开始转录'),msg,okText:t('开始')});}
+  finally{confirming.value=false;}
+  if(ok&&activeQ===currentQueue())void runBatch();
 }
 /* ---------------- 暂停 / 继续（用户 2026-10-14 要求） ----------------
    语义：**当前这首跑完就停**。中途硬停会白扔这一首已经算的部分（引擎只在收尾时落盘 MIDI，
@@ -2293,15 +2353,15 @@ function resumeBatch() {
   if (!running.value) runBatch();
 }
 function cancelTranscribe() {
-  if (!busy.value && !paused.value) return;
+  if((!busy.value&&!paused.value)||cancelAll.value)return;
   cancelAll.value = true;
   paused.value = false;
   try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}   // 引擎不能卡在暂停里
   stage.value = '';
   // 并行模式下取消所有在跑任务
-  const jobs = window.__fufumidiRunningJobs || [];
-  for (const jid of jobs) { if (bridge && bridge.cancel) bridge.cancel(jid); }
-  if (currentJobId.value && bridge && bridge.cancel) bridge.cancel(currentJobId.value);
+  const jobs=new Set(window.__fufumidiRunningJobs||[]);
+  if(currentJobId.value)jobs.add(currentJobId.value);
+  for(const jid of jobs)if(bridge?.cancel)void bridge.cancel(jid);
   logLine(t('已请求取消转录队列…'), true);
 }
 function openOutput() {
@@ -2496,23 +2556,22 @@ onBeforeUnmount(() => {
       </div>
     </CreationHeading>
 
-      <div class="tr-modes" role="group" :aria-label="t('引擎模式')">
-        <button class="tr-mode" :class="{ active: mode === 'universal' }" :aria-pressed="mode === 'universal'" data-guide="mode-universal" @click="onModeChange('universal')">
+      <div class="tr-modes" :title="lockText" role="group" :aria-label="t('引擎模式')">
+        <button class="tr-mode" :disabled="locked||selecting" :class="{ active: mode === 'universal' }" :aria-pressed="mode === 'universal'" data-guide="mode-universal" @click="onModeChange('universal')">
           <Icon name="transcribe" :size="18" /><b>{{ t('通用识别') }}</b>
         </button>
-        <button class="tr-mode" :class="{ active: mode === 'piano' }" :aria-pressed="mode === 'piano'" data-guide="mode-piano" @click="onModeChange('piano')">
+        <button class="tr-mode" :disabled="locked||selecting" :class="{ active: mode === 'piano' }" :aria-pressed="mode === 'piano'" data-guide="mode-piano" @click="onModeChange('piano')">
           <Icon name="roll" :size="18" /><b>{{ t('钢琴专用') }}</b>
         </button>
-        <button class="tr-mode" :class="{ active: mode === 'separate' }" :aria-pressed="mode === 'separate'" data-guide="mode-separate" @click="onModeChange('separate')">
+        <button class="tr-mode" :disabled="locked||selecting" :class="{ active: mode === 'separate' }" :aria-pressed="mode === 'separate'" data-guide="mode-separate" @click="onModeChange('separate')">
           <Icon name="splitAudio" :size="18" /><b>{{ t('音频处理') }}</b>
         </button>
       </div>
     <div class="tr-layout">
-    <aside class="tr-inputs">
+    <aside class="tr-inputs" :class="{'tr-accept':dropOver}" @dragover.stop.prevent="allowFiles" @dragleave="leaveFiles" @drop.stop.prevent="onDrop">
     <Transition name="trSwap" mode="out-in" v-bind="modePanelTransition" @after-enter="refreshSourceWave">
     <div v-if="mode === 'separate'" class="card tr-drop-card">
-        <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop" role="button" :aria-disabled="sepBusy" :tabindex="sepBusy ? -1 : 0"
-          @dragover.prevent="dropOver=true" @dragleave="dropOver=false" @drop.prevent="onDrop"
+        <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop" role="button" :aria-disabled="sepBusy||selecting" :title="lockText" :tabindex="sepBusy||selecting ? -1 : 0"
           @click="pickSepFile" @keydown.enter.self.prevent="pickSepFile" @keydown.space.self.prevent="pickSepFile">
         <div class="td-ic"><Icon name="transcribe" :size="26" /></div>
         <div class="td-txt">
@@ -2531,15 +2590,15 @@ onBeforeUnmount(() => {
         </button>
       </div>
     <div v-else class="card tr-drop-card">
-      <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop" role="button" tabindex="0" @keydown.enter.self.prevent="pickAudio" @keydown.space.self.prevent="pickAudio"
-           @dragover.prevent="dropOver = true" @dragleave="dropOver = false" @drop.prevent="onDrop"
+      <div class="tr-drop" :class="{ over: dropOver }" data-guide="audio-drop" role="button"
+        :aria-disabled="selecting||confirming" :tabindex="selecting||confirming?-1:0" @keydown.enter.self.prevent="pickAudio" @keydown.space.self.prevent="pickAudio"
            @click="pickAudio">
         <div class="td-ic"><Icon name="transcribe" :size="26" /></div>
         <div class="td-txt">
-          <b>{{ dropOver ? t('释放以上传') : t('拖入音频 / 点击选择') }}</b>
+          <b>{{ dropOver ? t('松开添加文件') : t('拖入音频 / 点击选择') }}</b>
           <span>{{ t('支持多选 · MP3 / WAV / FLAC / M4A / 视频') }}</span>
         </div>
-        <input ref="fileInput" type="file" accept="audio/*,video/*" hidden multiple @change="onFileChange">
+        <input ref="fileInput" type="file" accept="audio/*,video/*" hidden multiple @click.stop @change="onFileChange">
       </div>
       <label class="tr-profile" v-if="queue.length">{{t('音源类型')}}
         <select class="select-input" data-source-profile v-model="profile" @change="pickProfile" :disabled="running">
@@ -2560,37 +2619,37 @@ onBeforeUnmount(() => {
 
         </div>
         <div class="tr-batch-ctls">
-          <button class="btn sm" @click="pickAudio"><Icon name="plus" :size="13" />{{ t('文件') }}</button>
-          <button class="btn sm" @click="pickFolder"><Icon name="folder" :size="13" /> {{ t('文件夹') }}</button>
-          <button v-if="busy && !paused" class="btn sm" @click="pauseBatch"><Icon name="pause" :size="13" />{{ t('暂停') }}</button>
+          <button class="btn sm" :disabled="selecting||confirming" @click="pickAudio"><Icon name="plus" :size="13" />{{ t('文件') }}</button>
+          <button class="btn sm" :disabled="selecting||confirming" @click="pickFolder"><Icon name="folder" :size="13" /> {{ t('文件夹') }}</button>
+          <button v-if="busy && !paused" class="btn sm" :disabled="cancelAll" @click="pauseBatch"><Icon name="pause" :size="13" />{{ t('暂停') }}</button>
           <button v-else-if="paused" class="btn sm" @click="resumeBatch"><Icon name="play" :size="13" />{{ t('继续') }}</button>
-          <button v-if="queue.some(i => ['error','canceled'].includes(i.status))" class="btn sm ghost" @click="retryAll">{{ t('重试全部') }}</button>
-          <button v-if="queue.some(i => i.status === 'done')" class="btn sm ghost" @click="clearDone">{{ t('清空完成') }}</button>
-          <select v-if="queue.length>1" class="select-input" v-model="sort" style="width:auto;padding:4px 8px;font-size:var(--fs-xs)">
+          <button v-if="queue.some(i => ['error','canceled'].includes(i.status))" class="btn sm ghost" :disabled="locked||!isDesktop||activeModelMissing" :title="lockText" @click="retryAll">{{ t('重试全部') }}</button>
+          <button v-if="queue.some(i => i.status === 'done')" class="btn sm ghost" :disabled="locked" :title="lockText" @click="clearDone">{{ t('清空完成') }}</button>
+          <select v-if="queue.length>1" class="select-input" :aria-label="t('排序')" v-model="sort" style="width:auto;padding:4px 8px;font-size:var(--fs-xs)">
             <option value="default">{{ t('默认顺序') }}</option><option value="name">{{ t('按名称') }}</option>
             <option value="type">{{ t('按类型') }}</option><option value="duration">{{ t('按时长') }}</option>
           </select>
-          <button v-if="queue.length" class="btn sm danger" @click="clearQueue">{{ t('清空') }}</button>
+          <button v-if="queue.length" class="btn sm danger" :disabled="locked" :title="lockText" @click="clearQueue">{{ t('清空') }}</button>
         </div>
       </div>
       <div class="fb-hint" v-if="queue.length && sort !== 'default'" style="margin:-4px 0 6px">{{ t('拖动排序需切回「默认顺序」') }}</div>
       <!-- 多队列：切队列 = 切模型与参数（每个队列自带一份设置） -->
       <div v-if="queues.length" class="tr-queues">
         <span class="fb-label" style="margin:0">{{ t('队列') }}</span>
-        <button v-for="q in queues" :key="q.id" class="fu-ctl fu-ctl--sm tr-pill" :class="{ active: q.id === activeQid, dragging: dragQueueId === q.id }"
-                :draggable="!running"
-                :title="t('切换到这个队列（模型与参数一起切）；拖动可调整队列顺序') + ' · ' + queueSummary(q)"
-                @click="switchQueue(q)"
-                @dragstart="qDragStart(q, $event)" @dragover.prevent="qDragOver($event, q)"
-                @dragleave="qDragLeave($event)" @drop.stop.prevent="qDrop($event, q)" @dragend="qDragEnd()">
-          {{ q.name }}<i v-if="q.id === runningQueueId" class="tr-q-run" :title="t('正在转录')">▶</i><i v-if="queueCount(q)" class="tr-q-n">{{ queueCount(q) }}</i>
-        </button>
+        <div v-for="q in queues" :key="q.id" class="tr-queue-choice" :data-job-id="q.id">
+          <QueueOrder v-if="queues.length>1" horizontal :row-id="q.id" :name="q.name" :positions="queuePositions"
+            :reason="lockText" @move="moveQueue" @invalid="invalidDrop"/>
+          <button class="fu-ctl fu-ctl--sm tr-pill" :class="{active:q.id===activeQid}" :aria-pressed="q.id===activeQid"
+            :title="queueSummary(q)" @click="switchQueue(q)" data-grab>
+            {{q.name}}<i v-if="q.id===runningQueueId" class="tr-q-run" :title="t('正在转录')">▶</i><i v-if="queueCount(q)" class="tr-q-n">{{queueCount(q)}}</i>
+          </button>
+        </div>
         <button class="btn sm ghost" @click="addQueue"><Icon name="plus" :size="13" />{{ t('新建队列') }}</button>
           <details class="tr-manage">
             <summary>{{t('管理')}}</summary>
             <div>        <button class="btn sm ghost" :disabled="!currentQueue()" @click="renameQueue(currentQueue())">{{ t('重命名') }}</button>
         <button class="btn sm ghost" :disabled="!currentQueue()" @click="duplicateQueue(currentQueue())">{{ t('复制') }}</button>
-        <button class="btn sm ghost danger" :disabled="queues.length <= 1 || !currentQueue()" @click="removeQueue(currentQueue())">{{ t('删除队列') }}</button>
+        <button class="btn sm ghost danger" :title="lockText" :disabled="locked || queues.length <= 1 || !currentQueue()" @click="removeQueue(currentQueue())">{{ t('删除队列') }}</button>
             </div>
           </details>
         <label v-if="queues.length>1" class="tr-chain" data-guide="chain-queues" :title="t('打开后按队列顺序：一个队列跑完自动接着跑下一个（默认关）')">
@@ -2607,12 +2666,10 @@ onBeforeUnmount(() => {
         </label>
       </div>
       <TransitionGroup v-if="queue.length" name="fade" tag="div" class="tr-batch-list">
-        <div class="tr-batch-item" v-for="it in sortedQueue" :key="it.id"
-             :draggable="sort === 'default'" :class="{ dragging: dragItemId === it.id }"
-             @dragstart="trDragStart(it, $event)" @dragenter.prevent="trDragOver($event, it)" @dragover.prevent="trDragOver($event, it)"
-             @dragleave="trDragLeave($event)" @drop.stop.prevent="trDrop($event, it)" @dragend="trDragEnd()">
-          <span class="tb-grip" :title="sort === 'default' ? t('拖动排序') : t('拖动排序需切回「默认顺序」')" aria-hidden="true">⋮⋮</span>
-          <button type="button" class="tb-name" :title="it.path" :aria-pressed="it.path===audioPath" @click="setPrimary(it.path,true)">{{ it.name }}
+        <div class="tr-batch-item" v-for="it in sortedQueue" :key="it.id" :data-job-id="it.id">
+          <QueueOrder v-if="queue.length>1" :row-id="it.id" :name="it.name" :positions="filePositions"
+            :reason="sort!=='default'?t('拖动排序需切回「默认顺序」'):lockText" @move="moveFile" @invalid="invalidDrop"/>
+          <button type="button" class="tb-name" data-grab :title="it.path" :aria-pressed="it.path===audioPath" @click="setPrimary(it.path,true)">{{ it.name }}
             <small class="tb-fileinfo" v-if="it.duration">{{fmtTime(it.duration)}} <template v-if="it.sampleRate"> · {{it.sampleRate}} Hz</template><template v-if="it.channels"> · {{it.channels}} ch</template>
               <template v-if="it.review?.quality"> · {{t('复音峰值')}} {{it.review.quality.maxPoly}} · {{t('超长音')}} {{it.review.quality.longNotes}}</template>
             </small>
@@ -2622,9 +2679,9 @@ onBeforeUnmount(() => {
           <button class="btn sm ghost" data-transcribe-audition :aria-label="t('试听选段')" :title="t('试听选段')" @click="previewItem(it)">
             <Icon :name="previewing===it.path?'stop':'play'" :size="13"/>15s
           </button>
-          <span class="tb-bar"><i :style="{ transform: 'scaleX(' + ((Math.round(it.progress || 0)) / 100) + ')' }"></i></span>
-          <span class="tb-badge" :class="it.status">{{ statusTxt(it.status) }}{{ it.status === 'done' && it.note_count ? ' · ' + it.note_count : '' }}</span>
-          <button v-if="it.status === 'error'" class="btn sm ghost" @click="retryItem(it)">{{ t('重试') }}</button>
+          <span class="tb-bar" role="progressbar" :aria-label="it.name" :aria-valuenow="Math.round(it.progress||0)"><i :style="{ transform:'scaleX('+Math.round(it.progress||0)/100+')' }"></i></span>
+          <span class="tb-badge" :class="it.status">{{statusTxt(it.status)}}{{it.status==='done'&&it.note_count?' · '+it.note_count:it.status==='running'?' · '+Math.round(it.progress||0)+'%':''}}</span>
+          <button v-if="it.status==='error'||it.status==='canceled'" class="btn sm ghost" :title="lockText" :disabled="locked||!isDesktop||activeModelMissing" @click="retryItem(it)">{{ t('重试') }}</button>
           <template v-else-if="it.status === 'done' && it.out">
             <TranscriptionSource v-if="it.receipt" :result="it.receipt"/>
             <button v-else-if="it.recording" class="btn sm" :disabled="it.retrying||running" @click="retryImport(it)">{{t('重试入库')}}</button>
@@ -2632,18 +2689,23 @@ onBeforeUnmount(() => {
             <StudioMidiButton :path="it.out" />
             <button class="btn sm ghost" @click="addResultToProject(it)">{{ t('作为新轨送到调教') }}</button>
           </template>
-          <button v-else-if="it.status === 'pending' || it.status === 'done' || it.status === 'canceled'" class="btn sm ghost danger" @click="removeItem(it)">{{ t('移除') }}</button>
+          <button v-if="running&&['pending','running'].includes(it.status)" class="btn sm ghost danger"
+            :disabled="cancelAll||it.cancelRequested||it.finalizing" :aria-label="t('取消')+' · '+it.name" @click="cancelItem(it)">{{it.status==='pending'?t('取消排队'):t('取消')}}</button>
+          <button v-else-if="!locked" class="btn sm ghost danger" :disabled="it.retrying" :aria-label="t('移除')+' · '+it.name" @click="removeItem(it)">{{ t('移除') }}</button>
         </div>
       </TransitionGroup>
-      <div v-if="queue.length" class="tr-batch-stat muted small">{{ queueStat }}</div>
+      <div v-if="queue.length" class="tr-batch-stat muted small" role="status">{{queueStat}}
+        <span v-if="probingCount" aria-live="off"> · {{t('正在识别文件')}} {{probingCount}}</span>
+      </div>
     </div>
     </Transition>
     </aside>
     <div class="card tr-card tr-settings">
+      <p v-if="locked" class="tr-lock" role="status">{{lockText}}</p>
       <!-- ★ 切换动画：只包"随模式变化"的内容（引擎模式三张选择卡本身不动）
            方向感：往后切（通用→钢琴→音频）从右进、往回切从左进，比单纯淡入淡出"有说法" -->
       <Transition :name="swapDir === 'fwd' ? 'trSwapFwd' : 'trSwapBack'" mode="out-in" v-bind="modePanelTransition" @after-leave="onSwapLeft">
-      <div :key="mode" class="tr-mode-body">
+      <fieldset :key="mode" class="tr-mode-body" :disabled="locked" :title="lockText" :aria-label="t('引擎模式')">
 
       <!-- 通用子模型：Basic Pitch（兜底）/ MuScriptor（可选，三档规格） -->
       <div v-if="mode === 'universal'" class="tr-submodels">
@@ -2787,15 +2849,15 @@ onBeforeUnmount(() => {
 
           <div class="tr-slider">
             <label for="ts-chunkSec">{{ t('分块大小') }}</label>
-            <NumSlider v-model="chunkSec" input-id="ts-chunkSec" :aria-label="t('分块大小')" :min="1" :max="30" :step="1" unit="s" />
+            <NumSlider v-model="chunkSec" :default-value="21" :disabled="locked" input-id="ts-chunkSec" :aria-label="t('分块大小')" :min="1" :max="30" :step="1" unit="s" />
           </div>
           <div class="tr-slider">
             <label for="ts-msOverlap">{{ t('重叠数') }}</label>
-            <NumSlider v-model="msOverlap" input-id="ts-msOverlap" :aria-label="t('重叠数')" :min="1" :max="10" :step="1" />
+            <NumSlider v-model="msOverlap" :default-value="4" :disabled="locked" input-id="ts-msOverlap" :aria-label="t('重叠数')" :min="1" :max="10" :step="1" />
           </div>
           <div class="tr-slider">
             <label for="ts-msBatch">{{ t('批次大小') }}</label>
-            <NumSlider v-model="msBatch" input-id="ts-msBatch" :aria-label="t('批次大小')" :min="1" :max="8" :step="1" />
+            <NumSlider v-model="msBatch" :default-value="2" :disabled="locked" input-id="ts-msBatch" :aria-label="t('批次大小')" :min="1" :max="8" :step="1" />
           </div>
           <div class="tr-switch"><label><span><b>{{ t('音频归一化') }}</b></span><input type="checkbox" v-model="msNormalize"></label></div>
           <div class="tr-switch"><label><span><b>TTA</b></span><input type="checkbox" v-model="msTta"></label></div>
@@ -2853,26 +2915,26 @@ onBeforeUnmount(() => {
             <div class="tr-group">{{ t('原音还原') }}</div>
             <div class="tr-slider">
               <label for="ts-detail.velocity_detail">{{ t('力度跟随') }}</label>
-              <NumSlider v-model="detail.velocity_detail" input-id="ts-detail.velocity_detail" :aria-label="t('力度跟随')" :min="0" :max="100" :step="1" unit="%" />
+              <NumSlider v-model="detail.velocity_detail" :default-value="originalDetail.velocity_detail" :disabled="locked" input-id="ts-detail.velocity_detail" :aria-label="t('力度跟随')" :min="0" :max="100" :step="1" unit="%" />
             </div>
             <div class="tr-slider">
               <label for="ts-detail.onset_detail_ms">{{ t('起音微调上限') }}<small v-if="!detail.onset_detail_ms">{{ t('关闭') }}</small></label>
-              <NumSlider v-model="detail.onset_detail_ms" input-id="ts-detail.onset_detail_ms" :aria-label="t('起音微调上限')" :min="0" :max="40" :step="5" unit="ms" />
+              <NumSlider v-model="detail.onset_detail_ms" :default-value="originalDetail.onset_detail_ms" :disabled="locked" input-id="ts-detail.onset_detail_ms" :aria-label="t('起音微调上限')" :min="0" :max="40" :step="5" unit="ms" />
             </div>
             <template v-if="umodel === 'muscriptor'">
               <div v-if="msInstruments === 'adaptive'" class="tr-slider">
                 <label for="ts-detail.probe_segment_sec">{{ t('配器分析窗口') }}</label>
-                <NumSlider v-model="detail.probe_segment_sec" input-id="ts-detail.probe_segment_sec" :aria-label="t('配器分析窗口')" :min="5" :max="20" :step="1" unit="s" />
+                <NumSlider v-model="detail.probe_segment_sec" :default-value="originalDetail.probe_segment_sec" :disabled="locked" input-id="ts-detail.probe_segment_sec" :aria-label="t('配器分析窗口')" :min="5" :max="20" :step="1" unit="s" />
               </div>
               <div v-if="msDecode === 'sample'" class="tr-slider">
                 <label for="ts-detail.temperature">{{ t('采样温度') }}</label>
-                <NumSlider v-model="detail.temperature" input-id="ts-detail.temperature" :aria-label="t('采样温度')" :min=".1" :max="1.2" :step=".05" />
+                <NumSlider v-model="detail.temperature" :default-value="originalDetail.temperature" :disabled="locked" input-id="ts-detail.temperature" :aria-label="t('采样温度')" :min=".1" :max="1.2" :step=".05" />
               </div>
             </template>
             <template v-else-if="umodel === 'miros'">
               <div class="tr-slider">
                 <label for="ts-detail.miros_batch">{{ t('每批分段上限') }}<small v-if="!detail.miros_batch">{{ t('自动') }}</small></label>
-                <NumSlider v-model="detail.miros_batch" input-id="ts-detail.miros_batch" :aria-label="t('每批分段上限')" :min="0" :max="8" :step="1" />
+                <NumSlider v-model="detail.miros_batch" :default-value="originalDetail.miros_batch" :disabled="locked" input-id="ts-detail.miros_batch" :aria-label="t('每批分段上限')" :min="0" :max="8" :step="1" />
               </div>
               <div class="tr-switch"><label>
                 <span><b>{{ t('计算精度') }}</b></span>
@@ -2915,25 +2977,25 @@ onBeforeUnmount(() => {
           <div class="tr-group">{{ t('音符识别') }}</div>
           <div class="tr-slider">
             <label for="ts-onset">{{ t('起音阈值') }}</label>
-            <NumSlider v-model="onset" input-id="ts-onset" :aria-label="t('起音阈值')" :min="0" :max="1" :step="0.01" />
+            <NumSlider v-model="onset" :default-value="0.5" :disabled="locked" input-id="ts-onset" :aria-label="t('起音阈值')" :min="0" :max="1" :step="0.01" />
           </div>
           <div class="tr-slider">
             <label for="ts-frame">{{ t('音符判定阈值') }}</label>
-            <NumSlider v-model="frame" input-id="ts-frame" :aria-label="t('音符判定阈值')" :min="0" :max="1" :step="0.01" />
+            <NumSlider v-model="frame" :default-value="0.3" :disabled="locked" input-id="ts-frame" :aria-label="t('音符判定阈值')" :min="0" :max="1" :step="0.01" />
           </div>
           <div class="tr-slider" v-if="mode==='universal' || supportsPedal">
             <label for="ts-minNote">{{ t('最短音符') }}</label>
-            <NumSlider v-model="minNote" input-id="ts-minNote" :aria-label="t('最短音符')" :min="10" :max="300" :step="1" unit="ms" />
+            <NumSlider v-model="minNote" :default-value="128" :disabled="locked" input-id="ts-minNote" :aria-label="t('最短音符')" :min="10" :max="300" :step="1" unit="ms" />
             <!-- ★ 钢琴模型的碎音护栏（engine_pt._sane_min_note_ms）：10ms 等于关掉过滤器，
                  实测 30 秒样例 71 → 8037 个音符、3 分钟样例 47967 个 / 517 秒。 -->
           </div>
           <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
             <label for="ts-maxFreq">{{ t('最高音高') }}<small v-if="!maxFreq">{{ t('不限制') }}</small></label>
-            <NumSlider v-model="maxFreq" input-id="ts-maxFreq" :aria-label="t('最高音高')" :min="0" :max="8000" :step="50" unit="Hz" />
+            <NumSlider v-model="maxFreq" :default-value="0" :disabled="locked" input-id="ts-maxFreq" :aria-label="t('最高音高')" :min="0" :max="8000" :step="50" unit="Hz" />
           </div>
           <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
             <label for="ts-minFreq">{{ t('最低音高') }}<small v-if="!minFreq">{{ t('不限制') }}</small></label>
-            <NumSlider v-model="minFreq" input-id="ts-minFreq" :aria-label="t('最低音高')" :min="0" :max="2000" :step="5" unit="Hz" />
+            <NumSlider v-model="minFreq" :default-value="0" :disabled="locked" input-id="ts-minFreq" :aria-label="t('最低音高')" :min="0" :max="2000" :step="5" unit="Hz" />
           </div>
           <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
             <label><span><b>{{ t('多条弯音曲线') }}</b></span><input type="checkbox" v-model="pitchBends"></label>
@@ -2949,26 +3011,26 @@ onBeforeUnmount(() => {
           <div class="tr-group">{{ t('触键与踏板') }}</div>
           <div class="tr-slider">
             <label for="ts-keyDetails.release_threshold">{{ t('松键阈值') }}</label>
-            <NumSlider v-model="keyDetails.release_threshold" input-id="ts-keyDetails.release_threshold" :aria-label="t('松键阈值')" :min="0.01" :max="0.99" :step="0.01" />
+            <NumSlider v-model="keyDetails.release_threshold" :default-value="originalPiano.release_threshold" :disabled="locked" input-id="ts-keyDetails.release_threshold" :aria-label="t('松键阈值')" :min="0.01" :max="0.99" :step="0.01" />
           </div>
           <div class="tr-slider">
             <label for="ts-keyDetails.piano_velocity">{{ t('力度倍率') }}</label>
-            <NumSlider v-model="keyDetails.piano_velocity" input-id="ts-keyDetails.piano_velocity" :aria-label="t('力度倍率')" :min="0.5" :max="2" :step="0.05" />
+            <NumSlider v-model="keyDetails.piano_velocity" :default-value="originalPiano.piano_velocity" :disabled="locked" input-id="ts-keyDetails.piano_velocity" :aria-label="t('力度倍率')" :min="0.5" :max="2" :step="0.05" />
           </div>
           <div class="tr-slider">
             <label for="ts-mergeGap">{{ t('音符合并间隔') }}</label>
-            <NumSlider v-model="mergeGap" input-id="ts-mergeGap" :aria-label="t('音符合并间隔')" :min="0" :max="200" :step="1" unit="ms" />
+            <NumSlider v-model="mergeGap" :default-value="30" :disabled="locked" input-id="ts-mergeGap" :aria-label="t('音符合并间隔')" :min="0" :max="200" :step="1" unit="ms" />
           </div>
           <div class="tr-switch">
             <label><span><b>{{ t('包含踏板事件') }}</b></span><input type="checkbox" v-model="pedal"></label>
           </div>
           <div class="tr-slider" v-if="pedal">
             <label for="ts-keyDetails.pedal_release">{{ t('抬踏板阈值') }}</label>
-            <NumSlider v-model="keyDetails.pedal_release" input-id="ts-keyDetails.pedal_release" :aria-label="t('抬踏板阈值')" :min="0.01" :max="0.99" :step="0.01" />
+            <NumSlider v-model="keyDetails.pedal_release" :default-value="originalPiano.pedal_release" :disabled="locked" input-id="ts-keyDetails.pedal_release" :aria-label="t('抬踏板阈值')" :min="0.01" :max="0.99" :step="0.01" />
           </div>
           <div class="tr-slider" v-if="pedal">
             <label for="ts-keyDetails.min_pedal_ms">{{ t('最短踏板时长') }}</label>
-            <NumSlider v-model="keyDetails.min_pedal_ms" input-id="ts-keyDetails.min_pedal_ms" :aria-label="t('最短踏板时长')" :min="0" :max="1000" :step="20" unit="ms" />
+            <NumSlider v-model="keyDetails.min_pedal_ms" :default-value="originalPiano.min_pedal_ms" :disabled="locked" input-id="ts-keyDetails.min_pedal_ms" :aria-label="t('最短踏板时长')" :min="0" :max="1000" :step="20" unit="ms" />
           </div>
           </section>
           <section class="tr-fields tr-engine">
@@ -2988,7 +3050,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="tr-slider" v-if="mode === 'universal' && !autoBpm">
             <label for="ts-exportTempo">{{ t('导出速度') }}<small v-if="!exportTempo">{{ t('默认 120 BPM') }}</small></label>
-            <NumSlider v-model="exportTempo" input-id="ts-exportTempo" :aria-label="t('导出速度')" :min="0" :max="240" :step="1" unit="BPM" />
+            <NumSlider v-model="exportTempo" :default-value="0" :disabled="locked" input-id="ts-exportTempo" :aria-label="t('导出速度')" :min="0" :max="240" :step="1" unit="BPM" />
           </div>
           <div class="tr-switch" v-if="useModelMemory" data-guide="memory-mode">
             <label>
@@ -3021,7 +3083,7 @@ onBeforeUnmount(() => {
               <button class="btn sm" @click="applySelectedPreset()">{{ t('应用') }}</button>
               <button class="btn sm" @click="savePreset"><Icon name="plus" :size="13" />{{ t('保存') }}</button>
               <button class="btn sm ghost danger" :disabled="!presetSel || presets.builtins.includes(presetSel)" @click="delPreset"><Icon name="trash" :size="13" />{{ t('删除') }}</button>
-              <button class="btn sm ghost" @click="openPresetMgr"><Icon name="menu" :size="13" /> {{ t('管理') }}</button>
+              <button ref="presetButton" class="btn sm ghost" @click="openPresetMgr"><Icon name="menu" :size="13" /> {{ t('管理') }}</button>
               <button class="btn sm ghost tr-reset" @click="restoreModelDefault" :title="t('解绑本模型的自定义预设，回到内置默认')">{{ t('恢复该模型默认') }}</button>
             </div>
           </div>
@@ -3030,10 +3092,7 @@ onBeforeUnmount(() => {
       </div>
       </div>
 
-      <!-- 任务模板已移除（2026-10-14）："记住一套设置"改由**队列**承担 ——
-           每个队列自带模型与参数，切队列即切设置（用户要求）。 -->
-
-      </div>
+      </fieldset>
       </Transition>
     </div>
 
@@ -3048,13 +3107,13 @@ onBeforeUnmount(() => {
           </select>
         </label>
       </div>
-        <button class="btn primary big" style="width:100%;justify-content:center;margin-top:0" data-guide="start-transcribe" @click="startTranscribe" :disabled="activeModelMissing || busy || !isDesktop || !queue.length">
+        <button class="btn primary big" style="width:100%;justify-content:center;margin-top:0" data-guide="start-transcribe" @click="startTranscribe" :title="lockText" :disabled="!canStart||selecting">
           <Icon name="transcribe" :size="16" />{{ busy ? t('转录中…') : t('开始转录') }}
         </button>
         <div v-if="busy || paused" class="row" style="gap:var(--sp-2);margin-top:8px">
-          <button v-if="busy && !paused" class="btn ghost" style="flex:1;justify-content:center" @click="pauseBatch"><Icon name="pause" :size="14" /> {{ t('暂停') }}</button>
+          <button v-if="busy && !paused" class="btn ghost" style="flex:1;justify-content:center" :disabled="cancelAll" @click="pauseBatch"><Icon name="pause" :size="14" /> {{ t('暂停') }}</button>
           <button v-else class="btn" style="flex:1;justify-content:center" @click="resumeBatch"><Icon name="play" :size="14" /> {{ t('继续') }}</button>
-          <button v-if="busy" class="btn ghost" style="flex:1;justify-content:center" @click="cancelTranscribe"><Icon name="stop" :size="14" /> {{ t('取消转录') }}</button>
+          <button v-if="busy" class="btn ghost" style="flex:1;justify-content:center" :disabled="cancelAll" @click="cancelTranscribe"><Icon name="stop" :size="14" /> {{ t('取消转录') }}</button>
         </div>
   
         <Transition name="fade">
@@ -3127,23 +3186,22 @@ onBeforeUnmount(() => {
     <!-- 预设管理 -->
     <Transition name="ov">
       <div v-if="presetMgrOpen" class="preset-mgr-overlay" @click.self="presetMgrOpen = false">
-      <div class="preset-mgr-card">
+      <div class="preset-mgr-card" role="dialog" aria-modal="true" :aria-label="t('参数预设管理')" ref="presetDialog" @keydown="presetKeys">
         <div class="preset-mgr-head">
           <b>{{ t('参数预设管理') }}</b>
           <button class="icon-btn" @click="presetMgrOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
         </div>
         <div class="preset-mgr-list">
           <div v-if="!presets.list.length" class="muted small" style="padding:16px">{{ t('暂无预设') }}</div>
-          <div v-for="p in presets.list" :key="p.name" class="preset-mgr-row"
-               draggable="true" @dragstart="presetDragStart(p)" @dragover.prevent @drop.prevent="presetDrop(p)" @dragend="presetDragName = ''">
-            <span class="pm-handle" :title="t('拖动排序')">⋮⋮</span>
-            <span class="pm-name" @click="mgrApply(p.name)" :title="t('点击应用')">{{ t(p.name) }}</span>
+          <div v-for="p in presets.list" :key="p.name" class="preset-mgr-row" :data-job-id="p.name">
+            <QueueOrder :row-id="p.name" :name="p.name" :positions="presetPositions" @move="movePreset" @invalid="invalidDrop"/>
+            <button class="pm-name" :disabled="orderingPreset||locked" @click="mgrApply(p.name)" data-grab :title="t('点击应用')">{{ t(p.name) }}</button>
             <span class="pm-mode">{{ p.mode }}</span>
-            <button class="btn sm ghost danger" :title="t('删除')" @click="mgrDelete(p.name)">{{ t('删除') }}</button>
+            <button class="btn sm ghost danger" :disabled="orderingPreset||locked" :title="t('删除')" @click="mgrDelete(p.name)">{{ t('删除') }}</button>
           </div>
         </div>
         <div class="preset-mgr-foot">
-          <button class="btn sm" @click="mgrRestore">{{ t('恢复全部内置') }}</button>
+          <button class="btn sm" :disabled="orderingPreset||locked" @click="mgrRestore">{{ t('恢复全部内置') }}</button>
           <span style="flex:1"></span>
           <button class="btn sm primary" @click="presetMgrOpen = false">{{ t('完成') }}</button>
         </div>
@@ -3175,15 +3233,16 @@ onBeforeUnmount(() => {
 .tr-profile { display:flex;gap:var(--sp-2);align-items:center;flex-wrap:wrap;font-weight:600;font-size:var(--fs-sm);margin:6px 0 12px; }
 .tr-profile select { width:auto;max-width:220px; }
 .tb-fileinfo { display:block;color:var(--steel);text-overflow:ellipsis;overflow:hidden; }
-.tr-batch-item { display: flex; flex-wrap: wrap; cursor: grab; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
+.tr-batch-item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
 .tr-batch-item:last-child { border-bottom: none; }
-.tr-batch-item.dragging { opacity: .55; }
-.tr-batch-item.tr-drag-before { box-shadow: inset 0 2px 0 var(--brand-blue); }
-.tr-batch-item.tr-drag-after { box-shadow: inset 0 -2px 0 var(--brand-blue); }
-.tr-pill[draggable="true"] { cursor: grab; }
-.tr-pill.dragging { opacity: .55; }
-.tr-pill.tr-q-drag-before { box-shadow: inset 3px 0 0 var(--brand-blue); }
-.tr-pill.tr-q-drag-after { box-shadow: inset -3px 0 0 var(--brand-blue); }
+.tr-queue-choice{display:inline-flex;align-items:center;max-width:100%;gap:2px}
+.tr-queue-choice .tr-pill{min-width:0;overflow-wrap:anywhere}
+.tr-batch-item[data-sorting],.tr-queue-choice[data-sorting],.preset-mgr-row[data-sorting]{opacity:.55}
+.tr-mode-body{border:0;padding:0;margin:0;min-width:0}
+.tr-lock{color:var(--ui-muted);font-size:var(--fs-xs);margin:0 0 8px}
+.tr-inputs.tr-accept{outline:2px dashed var(--accent);outline-offset:-2px}
+.tr-modes button:disabled,.tr-layout :is(button,select):disabled,.tr-layout [aria-disabled="true"]{opacity:.58;cursor:not-allowed}
+.tr-layout :is(button,select,input,summary,[role="button"]):focus-visible,.preset-mgr-card button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .tb-issue { display: block; color: var(--error); white-space: normal; overflow-wrap: anywhere; }
 .tb-name { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .tb-bar { width: 120px; height: 6px; border-radius: var(--r-pill); background: var(--surface-soft); overflow: hidden; flex: none; }
@@ -3330,12 +3389,11 @@ onBeforeUnmount(() => {
 .tr-rf-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .rf-path { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .preset-mgr-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(0,0,0,0.35); -webkit-backdrop-filter: blur(8px) saturate(1.4); backdrop-filter: blur(8px) saturate(1.4); display: flex; align-items: center; justify-content: center; padding: 24px; }
-.preset-mgr-card { width: 560px; max-width: 94vw; max-height: 82vh; background: var(--glass-bg-strong); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
+.preset-mgr-card { width: 560px; max-width: 94vw; max-height: 82vh; background: var(--ui-popover); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
 .preset-mgr-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--hairline); color: var(--ink); font-size: var(--fs-lg); }
 .preset-mgr-list { flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: var(--sp-2); }
 .preset-mgr-row { display: flex; align-items: center; gap: var(--sp-2); padding: 8px 10px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
-.pm-handle { color: var(--stone); cursor: grab; user-select: none; flex: none; }
-.pm-name { flex: 1; cursor: pointer; color: var(--ink); font-weight: 600; }
+.pm-name{flex:1;min-width:0;cursor:pointer;background:none;border:0;color:var(--ink);font-weight:600;text-align:left;overflow-wrap:anywhere}
 .pm-mode { font-size: var(--fs-xs); color: var(--stone); background: var(--surface-soft); padding: 2px 8px; border-radius: var(--r-pill); }
 .preset-mgr-foot { display: flex; align-items: center; gap: var(--sp-2); padding: 10px 14px; border-top: 1px solid var(--hairline); }
 

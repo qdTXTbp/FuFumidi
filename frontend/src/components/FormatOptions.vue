@@ -4,6 +4,7 @@ import {t} from '../core/i18n.js';
 import {AUDIO_TYPES,VIDEO_TYPES,ARCHIVE_TYPES,PRESETS,EXT_LABELS,MESSAGES,validateQueue} from '../core/format-model.js';
 import {useFormatStore} from '../stores/format.js';
 import Icon from './Icon.vue';
+import NumSlider from './NumSlider.vue';
 
 const q=useFormatStore();
 const row=computed(()=>q.active);
@@ -24,17 +25,19 @@ const rotations=[0,90,180,270];
 const presets={small:'小体积',normal:'均衡',high:'高质量'};
 const message=computed(()=>validateQueue(row.value,q.group,q.checked.length));
 function preset(key) {
+  if(q.busy)return;
   Object.assign(p.value,PRESETS[key],{preset:key});
   q.change(row.value);
 }
 function custom() {
+  if(q.busy)return;
   p.value.preset='';
   q.change(row.value);
 }
 function title(fmt) {return EXT_LABELS[fmt]?t(EXT_LABELS[fmt]):fmt.toUpperCase();}
 </script>
 <template>
-  <fieldset class="fc-options" :disabled="q.busy">
+  <fieldset class="fc-options" :disabled="q.busy" :title="q.busy?t('处理中，设置已锁定'):''">
     <div class="fc-split"><b>{{t('输出设置')}}</b>
       <button v-if="!q.group && q.rows.length>1" class="fc-link" @click="$emit('apply',row)">{{t('应用到同类文件')}}</button>
     </div>
@@ -115,7 +118,10 @@ function title(fmt) {return EXT_LABELS[fmt]?t(EXT_LABELS[fmt]):fmt.toUpperCase()
         <p v-if="type!=='pdf'">{{t('尺寸填 0 时自动保持比例。')}}</p>
         <label>{{t('顺时针旋转')}}<select v-model.number="p.rotate"><option v-for="angle in rotations" :key="angle" :value="angle">{{angle}}°</option></select></label>
         <label v-if="type==='image' && document">{{t('纸张边距')}} · mm<input v-model.number="p.margin" type="number" min="0" max="40"></label>
-        <label v-if="image && formats.some(f=>['jpg','webp'].includes(f))">{{t('图片质量')}} · {{p.quality}}<input type="range" min="1" max="100" v-model.number="p.quality"></label>
+        <div class="fc-range" v-if="image && formats.some(f=>['jpg','webp'].includes(f))"><span>{{t('图片质量')}}</span>
+          <NumSlider v-model="p.quality" :min="1" :max="100" :step="1" :default-value="PRESETS.normal.quality"
+            :aria-label="t('图片质量')" :disabled="q.busy" @update:model-value="custom"/>
+        </div>
         <label v-if="image && formats.includes('webp')" class="fc-tick"><input type="checkbox" v-model="p.lossless">{{t('无损 WebP')}}</label>
         <label v-if="info.alpha && formats.some(f=>['jpg','bmp'].includes(f))">{{t('背景填充')}}<select v-model="p.background"><option value="white">{{t('白色')}}</option><option value="black">{{t('黑色')}}</option></select></label>
         <template v-if="av">
@@ -129,7 +135,10 @@ function title(fmt) {return EXT_LABELS[fmt]?t(EXT_LABELS[fmt]):fmt.toUpperCase()
       <details v-if="withVideo&&!p.copy" class="fc-group">
         <summary>{{t('视频编码')}}</summary>
         <label>{{t('目标体积')}} · MiB<input type="number" min="0" step=".1" v-model.number="p.targetMB"></label>
-        <label v-if="!p.targetMB">{{t('压缩强度')}} · {{p.crf}}<input type="range" min="14" max="40" v-model.number="p.crf"></label>
+        <div class="fc-range" v-if="!p.targetMB"><span>{{t('压缩强度')}}</span>
+          <NumSlider v-model="p.crf" :min="14" :max="40" :step="1" :default-value="PRESETS.normal.crf"
+            :aria-label="t('压缩强度')" :disabled="q.busy" @update:model-value="custom"/>
+        </div>
         <p v-else>{{t('按时长估算码率，实际体积可能变化。')}}</p>
         <label v-if="formats.some(f=>['mp4','mkv','mov'].includes(f))">{{t('编码设备')}}<select v-model="p.hardware">
           <option value="cpu">CPU</option><option v-for="hw in info.hardware" :key="hw" :value="hw">{{hw}}</option></select>
@@ -137,7 +146,10 @@ function title(fmt) {return EXT_LABELS[fmt]?t(EXT_LABELS[fmt]):fmt.toUpperCase()
         <p v-if="p.hardware!=='cpu'">{{t('设备不可用时自动改用 CPU。')}}</p>
       </details>
       <div v-if="pack" class="fc-group">
-        <label>{{t('压缩等级')}} · {{p.level}}<input type="range" min="0" :max="formats.includes('7z')?6:9" v-model.number="p.level"></label>
+        <div class="fc-range"><span>{{t('压缩等级')}}</span>
+          <NumSlider v-model="p.level" :min="0" :max="formats.includes('7z')?6:9" :step="1" :default-value="PRESETS.normal.level"
+            :aria-label="t('压缩等级')" :disabled="q.busy" @update:model-value="custom"/>
+        </div>
         <label>{{t('分卷大小')}} · MiB<input type="number" v-model.number="p.volumeMB" min="0" max="2048"></label>
         <p>{{t('填 0 保存单个压缩包。分卷解压时请选齐全部文件。')}}</p>
       </div>
@@ -150,7 +162,7 @@ function title(fmt) {return EXT_LABELS[fmt]?t(EXT_LABELS[fmt]):fmt.toUpperCase()
 <style scoped>
 .fc-options{margin:0;min-width:0;padding:0;border:0}
 .fc-group{margin:14px 0 0;padding-top:13px;border-top:1px solid var(--hairline)}
-.fc-fields label{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0;font-size:var(--fs-sm);font-weight:500;color:var(--slate);margin-top:10px}
+.fc-range,.fc-fields label{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0;font-size:var(--fs-sm);font-weight:500;color:var(--slate);margin-top:10px}
 .fc-fields strong,.fc-fields summary{font-weight:650}
 .fc-fields summary{cursor:pointer}
 .fc-fields .fc-tick{flex-direction:row;align-items:center;cursor:pointer;color:var(--ink)}
