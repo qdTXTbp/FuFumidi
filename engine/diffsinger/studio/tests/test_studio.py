@@ -53,6 +53,37 @@ class Studio(unittest.TestCase):
         self.assertEqual(cli.run({**self.opts, 'language': '../bad'})['code'], 'BAD_LANGUAGE')
         self.assertEqual(cli.run({**self.opts, 'action': 'validate'})['code'], 'MISSING_BANK')
 
+    def test_probe_requires_actual_loadable_modules_and_never_installs_onnxruntime(self):
+        repo = self.home/'pinned'
+        for name in ('scripts/binarize.py', 'scripts/train.py', 'scripts/export.py',
+                     'configs/acoustic.yaml', 'configs/variance.yaml'):
+            (repo/name).parent.mkdir(exist_ok=True, parents=True)
+            (repo/name).touch()
+        seen = []
+
+        def load(name):
+            seen.append(name)
+            if name == 'onnxruntime':
+                raise OSError('missing runtime DLL')
+
+        with patch.object(cli.importlib.metadata, 'version', return_value='0.6.5'), \
+                patch.object(cli.importlib, 'import_module', side_effect=load):
+            job = self.job(action='probe', repo=str(repo))
+            cli.probe(job)
+        self.assertFalse(job.summary['ready'])
+        self.assertEqual(job.summary['missing'], ['onnxruntime (OSError)'])
+        self.assertIn('yaml', seen)
+        self.assertNotIn('onnxsim', seen)
+
+    def test_cancel_probe_before_loading_modules(self):
+        job = self.job(action='probe', cancelFile=str(self.home/'cancel'))
+        (self.home/'cancel').touch()
+        with patch.object(cli.importlib, 'import_module') as load:
+            with self.assertRaises(StudioError) as caught:
+                cli.check_imports(job, [])
+            self.assertEqual(caught.exception.code, 'CANCELLED')
+            load.assert_not_called()
+
     def test_file_boundaries_and_lock(self):
         self.assertEqual(cli.run({**self.opts, 'workspace': str(self.source/'nested')})['code'], 'OVERLAP')
         self.assertEqual(cli.run({**self.opts, 'steps': -1})['code'], 'BAD_VALUE')

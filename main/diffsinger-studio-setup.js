@@ -94,7 +94,8 @@ function invoke(base,args,cwd,signal) {
 
 async function probe(services,python,repo,signal,notify) {
   notify({stage:'setup-verify',done:0,total:1});
-  const result=await runStudio(services,{python,request:{action:'probe',device:'cpu',repo}},signal,()=>{});
+  const result=await runStudio(services,{python,request:{action:'probe',device:'cpu',repo}},signal,
+    status=>notify({...status,stage:'setup-verify'}));
   check(result.ok && result.summary?.ready,'SETUP_PROBE_FAILED',result.error || result.summary?.missing?.join(', '));
   return result.summary;
 }
@@ -140,6 +141,10 @@ async function install(services,plan,signal,notify) {
     notify({stage:'setup-check',done:1,total:1});
     const fetcher=services.net?.fetch?.bind(services.net) || fetch;
     const wheels=await downloadEnvironment(lock,repo,scratch,signal,fetcher,notify);
+    // A long download can outlive the original free-space observation.
+    signal.throwIfAborted();
+    const space=await fs.statfs(root);
+    check(space.bavail*space.bsize>=plan.peakBytes-plan.downloadBytes,'NO_SPACE');
     await installLocal(base,python,scratch,wheels,signal,notify);
     check(await matches(python,repo,signal),'SETUP_CHANGED');
     const summary=await probe(services,python,repo,signal,notify);

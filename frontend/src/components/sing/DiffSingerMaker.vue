@@ -15,6 +15,7 @@ const advanced=ref(false), bankName=ref(''), validPaths=ref(false);
 const labels={
   python:'训练 Python',repo:'DiffSinger 仓库',source:'录音目录',workspace:'工作目录',bank:'待验证声库',
   vocoder:'声码器',pretrained:'训练权重',config:'训练配置',peCheckpoint:'RMVPE 权重',
+  trainingVocoder:'参考声码器（可选）',
   sofaModel:'SOFA 对齐模型',dictionary:'音素字典',vocoderRepo:'SingingVocoders 仓库',
 };
 const types={singing:'歌唱干声',speech:'说话',mixed:'含伴奏',choir:'合唱',reverb:'明显混响',unknown:'待判断'};
@@ -28,12 +29,14 @@ const describe=issue=>issue?t(studioIssues[issue] || issue):'';
 const fileName=value=>value?.split(/[\\/]/).filter(Boolean).pop();
 const bytes=n=>n>=2**30?(n/2**30).toFixed(2)+' GiB':Math.ceil(n/2**20)+' MiB';
 const summary=computed(()=>studio.summary);
-const extraPaths=computed(()=>[
-  'config','dictionary',...(f.mode==='vocoder'?['vocoderRepo']:[]),
+const extraPaths=computed(()=>f.mode==='vocoder'?['config','vocoderRepo','pretrained','trainingVocoder']:[
+  'config','dictionary',
   ...(f.mode==='scratch'?[]:['pretrained']),...(f.pe==='rmvpe'?['peCheckpoint']:[]),
   ...(f.autoAlign?['sofaModel']:[])
 ]);
-const basicPaths=computed(()=>validPaths.value?['bank','workspace','vocoder','python']:['source','workspace','repo','python','vocoder']);
+const basicPaths=computed(()=>validPaths.value?['bank','workspace','vocoder','python']:[
+  'source','workspace','repo','python',...(f.mode!=='vocoder' && f.target==='acoustic'?['vocoder']:[])
+]);
 const action=computed(()=>validPaths.value?'validate':'train');
 const missing=computed(()=>studio.why(action.value));
 const canTest=computed(()=>!validPaths.value && f.mode==='scratch' && f.target==='acoustic');
@@ -121,6 +124,8 @@ onMounted(()=>studio.hydrate());
             <button type="button" :data-pick="key" :title="f[key] || t(labels[key])" :aria-label="t(labels[key])"
               @click="studio.pick(key)"><Icon :name="key==='python'?'gear':'folder'" :size="15"/>
               <span>{{fileName(f[key]) || t('选择')}}</span><Icon name="forward" :size="14"/></button>
+            <button v-if="validPaths && key==='vocoder' && f[key]" type="button" class="ds-clear"
+              :aria-label="t('清除')+' '+t(labels[key])" @click="f[key]=''"><Icon name="close" :size="12"/></button>
           </div>
           <div class="ds-grid">
             <label>{{t('语言代码')}}<input v-model.trim="f.language" aria-label="Language" data-ds="language" placeholder="zh / en / ja" maxlength="32"/></label>
@@ -148,7 +153,14 @@ onMounted(()=>studio.hydrate());
                 <label v-if="f.mode!=='vocoder'">{{t('训练目标')}}<select v-model="f.target" data-ds="target">
                   <option v-for="(name,id) in targets" :value="id" :key="id">{{t(name)}}</option>
                 </select></label>
-                <label>{{t('基频提取')}}<select v-model="f.pe"><option value="parselmouth">Parselmouth</option><option value="rmvpe">RMVPE</option><option value="harvest">Harvest</option></select></label>
+                <label>{{t('基频提取')}}
+                  <select v-if="f.mode==='vocoder'" v-model="f.vocoderPe" data-ds="vocoder-pe">
+                    <option value="parselmouth">Parselmouth</option><option value="harvest">Harvest</option>
+                  </select>
+                  <select v-else v-model="f.pe" data-ds="pe">
+                    <option value="parselmouth">Parselmouth</option><option value="rmvpe">RMVPE</option><option value="harvest">Harvest</option>
+                  </select>
+                </label>
                 <label>{{t('总步数')}}<input v-model.number="f.steps" type="number" min="1" max="10000000" step="1" data-ds="steps"/></label>
                 <label>{{t('保存间隔')}}<input v-model.number="f.interval" type="number" min="1" max="10000000" step="1"/></label>
               </div>
@@ -157,10 +169,10 @@ onMounted(()=>studio.hydrate());
                 <button type="button" :data-pick="key" :title="f[key] || t(labels[key])" :aria-label="t(labels[key])" @click="studio.pick(key)">
                   <Icon name="folder" :size="14"/><span>{{fileName(f[key]) || t('选择')}}</span>
                 </button>
-                <button v-if="f[key]" class="ds-clear" :aria-label="t('清除')+' '+t(labels[key])" @click="f[key]=''"><Icon name="close" :size="12"/></button>
+                <button v-if="f[key]" type="button" class="ds-clear" :aria-label="t('清除')+' '+t(labels[key])" @click="f[key]=''"><Icon name="close" :size="12"/></button>
               </div>
               <div class="ds-checks">
-                <label><input type="checkbox" v-model="f.autoAlign"/>{{t('自动对齐')}}</label>
+                <label v-if="f.mode!=='vocoder'"><input type="checkbox" v-model="f.autoAlign"/>{{t('自动对齐')}}</label>
                 <label v-if="f.mode!=='vocoder' && f.target==='acoustic'"><input type="checkbox" v-model="f.autoDuration" :disabled="!f.autoExport"/>{{t('配套训练时长模型')}}</label>
                 <label><input type="checkbox" v-model="f.autoExport"/>{{t('自动导出')}}</label>
                 <label><input type="checkbox" v-model="f.resume" data-ds="resume"/>{{t('断点续训')}}</label>

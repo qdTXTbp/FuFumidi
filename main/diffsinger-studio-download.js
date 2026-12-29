@@ -28,9 +28,15 @@ async function receive({url,dest,limit,hash},signal,fetcher,advance) {
   for(let retry=0;retry<2;retry++) {
     signal.throwIfAborted();
     const file=await fs.open(dest,'wx',0o600);
+    // A single stalled wheel must not block an otherwise complete installation
+    // for ten minutes. Keep the overall limit for slow, progressing downloads.
+    const idle=new AbortController();
+    const request=AbortSignal.any([signal,idle.signal,AbortSignal.timeout(600000)]);
+    const timer=setTimeout(()=>idle.abort(),45000);
+    timer.unref?.();
     let failure;
     try {
-      const response=await fetcher(url,{signal:AbortSignal.any([signal,AbortSignal.timeout(600000)]),
+      const response=await fetcher(url,{signal:request,
         credentials:'omit',redirect:'error',cache:'no-store'});
       if(response.status!==200 || !response.body || response.redirected ||
           Number(response.headers.get('content-length'))>limit) {
@@ -40,18 +46,24 @@ async function receive({url,dest,limit,hash},signal,fetcher,advance) {
       const sum=createHash('sha256');
       let size=0;
       for await(const chunk of response.body) {
-        signal.throwIfAborted();
+        request.throwIfAborted();
+        if (chunk.length)timer.refresh();
         size+=chunk.length;
         check(size<=limit,'SETUP_OVERSIZE');
         sum.update(chunk);
         await file.writeFile(chunk);
         advance?.(size);
       }
+      request.throwIfAborted();
       check(size>0 && (!hash || size===limit),'SETUP_SIZE_MISMATCH');
       if(hash)check(sum.digest('hex')===hash,'SETUP_HASH_MISMATCH',path.basename(dest));
       return size;
-    } catch(e) {failure=e;}
-    finally {await file.close();}
+    } catch(e) {
+      if(request.aborted || e.name==='TimeoutError')failure=Object.assign(Error(endpoint.hostname),{code:'SETUP_TIMEOUT'});
+      else if(e.name==='TypeError' || !e.code)failure=Object.assign(Error(endpoint.hostname),{code:'SETUP_DOWNLOAD_FAILED'});
+      else failure=e;
+    }
+    finally {clearTimeout(timer);await file.close();}
     await fs.unlink(dest);
     signal.throwIfAborted();
     if(retry || ['ENOSPC','SETUP_OVERSIZE','SETUP_HASH_MISMATCH'].includes(failure.code))throw failure;

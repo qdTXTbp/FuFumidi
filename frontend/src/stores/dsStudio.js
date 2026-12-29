@@ -12,10 +12,10 @@ export const useStudioTraining = defineStore('diffsinger-studio', () => {
   const action=ref(''), issue=ref(''), picking=ref(''), hydrated=ref(false);
   const review=ref(null), reviewFilter=ref('all'), offset=ref(0);
   const fingerprint=ref('');
-  const setupPlan=ref(null), environment=ref('');
+  const setupPlan=ref(null), environment=ref(''), hydrating=ref(false);
   let serial=0, unlisten, starting=null;
   const summary=computed(()=>last.value?.summary || {});
-  const idle=computed(()=>!busy.value && !picking.value);
+  const idle=computed(()=>!busy.value && !picking.value && !hydrating.value);
   const changed=computed(()=>!!fingerprint.value && fingerprint.value!==JSON.stringify(form));
   const installable=computed(()=>!changed.value && idle.value && mayInstallStudio(last.value,action.value));
 
@@ -39,6 +39,7 @@ export const useStudioTraining = defineStore('diffsinger-studio', () => {
   async function hydrate() {
     if (!api || hydrated.value) return;
     if (starting) return starting;
+    hydrating.value=true;
     starting=(async()=>{
       try {
         if (!unlisten) unlisten=api.onProgress(receive);
@@ -47,17 +48,18 @@ export const useStudioTraining = defineStore('diffsinger-studio', () => {
         for (const key of ['python','vocoder','repo']) if(!form[key]) form[key]=initial[key] || '';
         if (initial.repo && initial.device) form.device=initial.device;
         environment.value=initial.environment || '';
+        if (initial.setupIssue) issue.value=initial.setupIssue;
         hydrated.value=true;
       } catch (e) { issue.value=e.message; }
     })();
-    try { await starting; } finally { starting=null; }
+    try { await starting; } finally { starting=null; hydrating.value=false; }
   }
   onScopeDispose(()=>unlisten?.());
   async function pick(key) {
     if (!idle.value || !api) return;
     issue.value='';picking.value=key;
     try {
-      const r=await api.pick(key);
+      const r=await api.pick(key==='trainingVocoder'?'vocoder':key);
       if(r.ok && key==='environment') environment.value=r.path;
       else if(r.ok) form[key]=r.path;
       else if(!r.canceled) issue.value=r.code || r.error;

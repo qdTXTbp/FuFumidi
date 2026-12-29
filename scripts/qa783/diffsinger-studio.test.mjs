@@ -116,12 +116,41 @@ test('setup locks binary wheels and the OpenVPI tree, excluding arbitrary source
   assert.equal(fetched,0);
   await assert.rejects(receive({dest,url,hash,limit:3},signal,fetcher),{code:'SETUP_OVERSIZE'});
   await assert.rejects(receive({dest,url,hash:'0'.repeat(64),limit:4},signal,fetcher),{code:'SETUP_HASH_MISMATCH'});
+  for(const [reason,code] of [[new TypeError('offline'),'SETUP_DOWNLOAD_FAILED'],
+    [new DOMException('slow','TimeoutError'),'SETUP_TIMEOUT']]) {
+    await assert.rejects(receive({dest,url,hash,limit:4},signal,async()=>{throw reason;}),{code});
+  }
   assert.equal(fs.existsSync(dest),false);
   assert.equal(await receive({dest,url,hash,limit:4},signal,fetcher),4);
   await assert.rejects(receive({dest,url,hash,limit:4},signal,fetcher),{code:'EEXIST'});
   assert.equal(await sourceMatches(base,{files:{payload:[4,hash]}}),true);
   fs.writeFileSync(dest,'oops');
   assert.equal(await sourceMatches(base,{files:{payload:[4,hash]}}),false);
+});
+
+test('a stalled wheel retries after 45 seconds without progress and never reuses partial bytes',async t=>{
+  const {base}=studio(t);
+  const dest=path.join(base,'wheel'),url='https://files.pythonhosted.org/example.whl';
+  const hash=createHash('sha256').update('final').digest('hex');
+  t.mock.timers.enable({apis:['setTimeout']});
+  let attempts=0;
+  const started=Promise.withResolvers();
+  const fetcher=async(_url,{signal})=>{
+    if(++attempts===2)return new Response('final');
+    return new Response(new ReadableStream({
+      start(controller) {
+        signal.addEventListener('abort',()=>controller.error(signal.reason),{once:true});
+        controller.enqueue(Buffer.from('part'));
+      },
+    }));
+  };
+  const request=receive({url,dest,limit:5,hash},new AbortController().signal,fetcher,()=>started.resolve());
+  await Promise.race([started.promise,request]);
+  assert.equal(fs.readFileSync(dest,'utf8'),'part');
+  t.mock.timers.tick(45001);
+  assert.equal(await request,5);
+  assert.equal(attempts,2);
+  assert.equal(fs.readFileSync(dest,'utf8'),'final');
 });
 
 test('archive staging installs only pinned source files, rejecting any digest mismatch before wheel requests',async t=>{
@@ -214,21 +243,35 @@ test('real matching CPU checkout and venv can be reused offline and passed on to
   assert.ok((await wait(next.id)).summary.ready);
 });
 
-test('the bundled interpreter creates an isolated venv and installs its own tiny local wheel without a network',
+test('the bundled interpreter creates an isolated venv and installs a generated tiny local wheel offline',
   {skip:!(fixture && appPython)},async t=>{
   const {dir}=studio(t,path.dirname(fixture));
   const target=dir('训练 CPU'),scratch=dir('work');
   const signal=new AbortController().signal;
   const base=path.resolve(appPython);
   const child=await createVenv(base,target,scratch,signal);
-  const bundled=path.join(path.dirname(base),'Lib','ensurepip','_bundled');
-  const wheel=fs.readdirSync(bundled).find(s=>/^pip-.+\.whl$/.test(s));
-  const version=wheel.split('-')[1];
-  const hash=createHash('sha256').update(fs.readFileSync(path.join(bundled,wheel))).digest('hex');
+  // The reduced desktop runtime ships pip but not ensurepip's backup wheels.
+  // Use the actual installer against a known payload, never an external index.
+  const wheels=dir('测试轮'),archive=new AdmZip();
+  const prefix='fu_wheel_probe-1.0.dist-info/';
+  const entries=[
+    ['fu_wheel_probe.py','CHECK = 783\n'],
+    [prefix+'METADATA','Metadata-Version: 2.1\nName: fu-wheel-probe\nVersion: 1.0\n\n'],
+    [prefix+'WHEEL','Wheel-Version: 1.0\nGenerator: Fu-QA\nRoot-Is-Purelib: true\nTag: py3-none-any\n'],
+  ];
+  const records=[];
+  for(const [file,content] of entries) {
+    archive.addFile(file,Buffer.from(content));
+    records.push([file,'sha256='+createHash('sha256').update(content).digest('base64url'),Buffer.byteLength(content)].join(','));
+  }
+  archive.addFile(prefix+'RECORD',Buffer.from([...records,prefix+'RECORD,,',''].join('\n')));
+  const bytes=archive.toBuffer();
+  fs.writeFileSync(path.join(wheels,'fu_wheel_probe-1.0-py3-none-any.whl'),bytes);
+  const hash=createHash('sha256').update(bytes).digest('hex');
   const requirements=path.join(scratch,'local.lock');
-  fs.writeFileSync(requirements,'pip=='+version+' --hash=sha256:'+hash+'\n');
-  await installLocal(base,child,scratch,{dir:bundled,requirements},signal,()=>{});
-  assert.ok(fs.existsSync(path.join(target,'venv','Lib','site-packages','pip-'+version+'.dist-info')));
+  fs.writeFileSync(requirements,'fu-wheel-probe==1.0 --hash=sha256:'+hash+'\n');
+  await installLocal(base,child,scratch,{dir:wheels,requirements},signal,()=>{});
+  assert.equal(fs.readFileSync(path.join(target,'venv','Lib','site-packages','fu_wheel_probe.py'),'utf8'),entries[0][1]);
 });
 
 test('cancel while receiving the approved source archive only removes setup-owned paths',

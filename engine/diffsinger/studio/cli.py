@@ -19,12 +19,30 @@ else:
     from studio.project import Job, StudioError, read_json, require
 
 
+MODULES = ('numpy', 'scipy', 'soundfile', 'PyYAML', 'torch', 'torchaudio', 'lightning',
+           'onnx', 'onnxruntime', 'onnxsim', 'praat-parselmouth', 'librosa', 'pyworld',
+           'h5py', 'tensorboard', 'tensorboardX', 'MonkeyType')
+IMPORT_NAMES = {'PyYAML': 'yaml', 'praat-parselmouth': 'parselmouth', 'MonkeyType': 'monkeytype'}
+
+
+def check_imports(job, missing):
+    # dist-info can survive a partial installation or a missing runtime DLL.
+    # Check the interpreter itself only for an explicit probe, including the
+    # final setup step. Never let onnxsim try to install a broken onnxruntime.
+    for index, package in enumerate(MODULES):
+        job.notify('probe', index, len(MODULES), package)
+        try:
+            importlib.import_module(IMPORT_NAMES.get(package, package))
+        except Exception as exc:
+            missing.append(f'{package} ({type(exc).__name__})')
+            job.records['importError'] = str(exc)[:500]
+            return
+    job.notify('probe', len(MODULES), len(MODULES))
+
+
 def probe(job):
-    modules = ['numpy', 'scipy', 'soundfile', 'PyYAML', 'torch', 'torchaudio', 'lightning',
-               'onnx', 'onnxruntime', 'onnxsim', 'praat-parselmouth', 'librosa', 'pyworld',
-               'h5py', 'tensorboard', 'tensorboardX', 'MonkeyType']
     versions, missing = {}, job.summary['missing']
-    for module in modules:
+    for module in MODULES:
         try:
             versions[module] = importlib.metadata.version(module)
         except importlib.metadata.PackageNotFoundError:
@@ -37,7 +55,9 @@ def probe(job):
                  'configs/acoustic.yaml', 'configs/variance.yaml'):
         if not job.repo or not (job.repo/name).is_file():
             missing.append(name)
-    if job.device == 'cuda' and 'torch' in versions:
+    if job.action == 'probe' and not missing:
+        check_imports(job, missing)
+    if job.device == 'cuda' and 'torch' in versions and not missing:
         import torch
         if not torch.cuda.is_available():
             missing.append('CUDA')

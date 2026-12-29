@@ -2,6 +2,7 @@
 export function studioDefaults() {
   return {
     source:'',workspace:'',python:'',repo:'',vocoder:'',vocoderRepo:'',bank:'',
+    trainingVocoder:'',vocoderPe:'parselmouth',
     dictionary:'',peCheckpoint:'',sofaModel:'',pretrained:'',config:'',
     material:'singing',language:'zh',origin:'',authorized:false,pe:'parselmouth',
     mode:'scratch',target:'acoustic',steps:100000,interval:1000,device:'cuda',
@@ -14,26 +15,38 @@ export function studioRequest(form, action) {
   const copy = (...keys) => { for (const key of keys) if (form[key]) req[key]=String(form[key]).trim(); };
   copy('python','workspace');
   if (action === 'probe') { copy('repo'); return req; }
-  copy('language','vocoder');
-  if (action === 'validate') { copy('bank'); return req; }
-  copy('source','origin','material','pe','dictionary');
-  if (req.pe==='rmvpe') copy('peCheckpoint');
-  req.autoAlign=Boolean(form.autoAlign);
-  if (req.autoAlign) copy('sofaModel');
+  copy('language');
+  if (action === 'validate') { copy('bank','vocoder'); return req; }
+  copy('source','origin','material');
   req.authorized=form.authorized===true;
-  if (action === 'inspect') return req;
-  copy('repo');
   req.mode=test?'scratch':form.mode;
   req.target=test?'acoustic':req.mode==='vocoder'?'vocoder':form.target;
+  req.autoAlign=req.mode!=='vocoder' && Boolean(form.autoAlign);
+  if (req.mode!=='vocoder') {
+    copy('dictionary');
+    if (req.autoAlign) copy('sofaModel');
+  }
+  // Review the same labels training will consume. Vocoder input needs no
+  // phones, while duration and variance require word or note boundaries.
+  req.autoDuration=req.target==='acoustic' && (test || (!!form.autoExport && !!form.autoDuration));
+  if (action === 'inspect') return req;
+  copy('repo');
+  if (req.mode==='vocoder') {
+    req.pe=form.vocoderPe || 'parselmouth';
+    if (form.trainingVocoder) req.vocoder=String(form.trainingVocoder).trim();
+    copy('vocoderRepo');
+  } else {
+    copy('pe');
+    if (req.target==='acoustic') copy('vocoder');
+    if (req.pe==='rmvpe') copy('peCheckpoint');
+  }
   if (!test) copy('config');
-  if (req.mode==='vocoder') copy('vocoderRepo');
   if (req.mode!=='scratch') copy('pretrained');
   req.steps=test?2:Number(form.steps);
   req.interval=test?1:Number(form.interval);
   req.smoke=test;
   req.resume=!test && !!form.resume;
   req.autoExport=test || !!form.autoExport;
-  req.autoDuration=req.mode!=='vocoder' && req.target==='acoustic' && req.autoExport && (test || !!form.autoDuration);
   return req;
 }
 
@@ -50,6 +63,7 @@ export function studioBlocker(r) {
   if (r.material!=='singing') return '仅歌唱干声可直接训练';
   if (!r.repo) return '请选择 DiffSinger 仓库';
   if (r.mode==='vocoder' && !r.vocoderRepo) return '请选择 SingingVocoders 仓库';
+  if (r.mode==='vocoder' && !['parselmouth','harvest'].includes(r.pe)) return '声码器仅支持 Parselmouth 或 Harvest';
   if (r.mode!=='scratch' && (!r.config || !r.pretrained)) return '请选择底模与训练配置';
   if (r.mode!=='vocoder' && r.target==='acoustic' && !r.vocoder) return '请选择匹配的声码器';
   if (r.pe==='rmvpe' && !r.peCheckpoint) return '请选择 RMVPE 权重';
@@ -71,6 +85,11 @@ export const studioIssues={
   SETUP_OCCUPIED:'安装目录已占用，请另选目录', SETUP_BASE_MISSING:'请指定 Python 3.12 和仓库，或使用内置环境',SETUP_PLATFORM:'请手动指定训练环境',
   SETUP_CHANGED:'环境已变化，请重新检查',SETUP_PLAN_REQUIRED:'请重新检查安装计划',
   SETUP_CONFIRM:'请确认安装清单',SETUP_HASH:'下载文件校验失败',SETUP_TIMEOUT:'下载超时，请重试',
+  SETUP_HASH_MISMATCH:'下载文件校验失败',SETUP_SIZE_MISMATCH:'下载文件校验失败',
+  SETUP_OVERSIZE:'下载文件校验失败',SETUP_SOURCE_MISMATCH:'下载文件校验失败',
+  SETUP_DOWNLOAD_FAILED:'依赖下载失败，请检查网络后重试',SETUP_INSTALL_FAILED:'依赖安装失败，请查看错误详情',
+  SETUP_PROBE_FAILED:'训练环境验证失败，请查看错误详情',ENOSPC:'目标盘空间不足',EDQUOT:'目标盘空间不足',
+  EACCES:'无法写入所选目录，请检查权限',EPERM:'无法写入所选目录，请检查权限',
   UNAUTHORIZED:'填写来源并确认训练授权', NO_SOURCE:'请选择录音目录', OVERLAP:'工作目录需与素材和环境分开',
   NO_SPACE:'目标盘空间不足', INCOMPLETE_ENVIRONMENT:'训练环境缺少依赖', STUDIO_BUSY:'已有声库任务运行中',
   DATA_REVIEW:'有效录音组不足，请复核标注', VOCODER_MISMATCH:'声码器与声学参数不一致',
