@@ -45,7 +45,19 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 </template>
 <style scoped>
 /* .group-page / .group-tabs / .gp-tab 由 styles.css 统一提供 */
-.group-body { flex:1; min-height:0; overflow:auto; }
+.group-body {
+  flex:1; min-height:0; overflow:auto; scrollbar-gutter:stable;
+  --creation-gap:var(--sp-3); --creation-x:var(--page-pad-x); --creation-y:var(--sp-4);
+}
+/* Keep all four canvases aligned, including the independently scrolling file queue. */
+.group-body :deep(.page:is(.tr-desk,.sc-wrap,.convert-view)), .group-body :deep(.fc-root > .fc-area) {
+  width:100%; max-width:1520px; margin-inline:auto;
+  padding-inline:var(--creation-x); padding-top:var(--creation-y);
+}
+.group-body :deep(.fc-root > .fc-area) { gap:var(--creation-gap); }
+@media (max-height:780px), (max-width:1180px) {
+  .group-body { --creation-x:var(--sp-3); --creation-y:var(--sp-2); --creation-gap:var(--sp-2); }
+}
 .transcribe-host { container: transcribe / inline-size; width: 100%; min-width: 0; }
 .gp-tab { font-weight:600; }
 @media(max-width:1000px){.group-tabs{gap:var(--sp-1);padding-inline:10px}.gp-tab{padding-inline:9px}}

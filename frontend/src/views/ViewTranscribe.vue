@@ -13,6 +13,7 @@ import { themeColor } from '../core/palette.js';
 // 转录视图：音频 → MIDI（本地 Python 引擎，桌面端通过 fuBridge 桥接）
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import Icon from '../components/Icon.vue';
+import CreationHeading from '../components/creation/CreationHeading.vue';
 import LogPanel from '../components/LogPanel.vue';
 import AiStudio from '../components/AiStudio.vue';
 import StudioMidiButton from '../components/StudioMidiButton.vue';
@@ -2406,12 +2407,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="pageEl" class="page tr-view tr-desk">
-    <div class="page-head">
-      <div class="page-ic"><Icon name="transcribe" :size="20" /></div>
-      <div class="grow">
-        <div class="page-title">{{ t('转录') }}</div>
-
-      </div>
+    <CreationHeading tab="transcribe">
       <AiStudio :blocked="running || sepBusy || rf.busy" />
       <button v-if="isDesktop" class="btn sm ghost" @click="app.ui.settingsTab = 'gpu'; app.ui.settingsOpen = true">{{ t('GPU 加速') }}</button>
       <div class="tr-device">
@@ -2419,7 +2415,7 @@ onBeforeUnmount(() => {
         <span v-if="gpuInfo" class="tag accent">{{ gpuInfo }}</span>
         <span v-if="gpuDetail" class="tag" data-guide="gpu-detail" :title="gpuDetail">{{ gpuDetail }}</span>
       </div>
-    </div>
+    </CreationHeading>
 
       <div class="tr-modes" role="group" :aria-label="t('引擎模式')">
         <button class="tr-mode" :class="{ active: mode === 'universal' }" :aria-pressed="mode === 'universal'" data-guide="mode-universal" @click="onModeChange('universal')">
@@ -3086,8 +3082,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .tr-view { overflow-x: hidden; max-width: 900px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
-.tr-view > .page-head .grow { flex: 1 1 230px; }
-.tr-view .page-sub { white-space: normal; overflow-wrap: anywhere; }
 .tr-device { flex: 1 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); min-width:0; }
 .tr-device .tag { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .warn-tag { color: var(--amber); border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.1); }
@@ -3299,9 +3293,7 @@ onBeforeUnmount(() => {
 .tr-perf-hint.tr-warn { color: var(--t-warn); }
 
 /* 文件与任务同列，参数在宽屏并排，窄窗口保留自然阅读顺序。 */
-.tr-desk { max-width: 1520px; overflow-x: clip; container: trdesk / inline-size; }
-.tr-desk .page-head { gap: var(--sp-2); margin-bottom: var(--sp-3); }
-.tr-desk .page-head .grow { flex-basis: auto; }
+.tr-desk { overflow-x: clip; container: trdesk / inline-size; }
 .tr-desk .tr-device { flex: 0 1 auto; }
 .tr-device [data-guide="gpu-detail"] { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; max-width: 24ch; }
 .tr-desk .tr-modes {
@@ -3423,12 +3415,12 @@ onBeforeUnmount(() => {
   .tr-desk .tr-mode { flex-direction:column; gap:var(--sp-1); padding:6px 2px; }
   .tr-desk .tr-mode b { font-size:var(--fs-sm); }
   .tr-layout .card { padding:var(--sp-3); }
-  .tr-desk .tr-device { flex-basis:100%; }
+  .tr-desk .tr-device .tag { max-width: 124px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 }
 
 @media (max-height: 780px), (max-width: 1180px) {
   .page.tr-desk { padding:var(--sp-2) var(--sp-3) var(--sp-4); }
-  .tr-desk .page-head, .tr-desk .tr-modes { margin-bottom:var(--sp-2); }
+  .tr-desk .tr-modes { margin-bottom:var(--sp-2); }
   .tr-desk .tr-mode { min-height:30px; padding-block:var(--sp-1); }
   .tr-layout .card { padding:var(--sp-2); gap:var(--sp-2); }
   .tr-layout .tr-drop { min-height:52px; padding:var(--sp-2); }
@@ -3437,8 +3429,7 @@ onBeforeUnmount(() => {
   .tr-layout .tr-queues,.tr-layout .tr-batch-ctls { gap:var(--sp-1); }
   .tr-layout .tr-batch-head { flex-wrap:wrap; }
   .tr-layout .tr-queues .tr-queue-target { flex-wrap:nowrap; }
-  .tr-desk .page-head .tr-device { margin-left:auto; }
-  .tr-desk .page-head .page-title { font-size:var(--fs-lg); }
+  .tr-desk .tr-device { margin-left:auto; }
 }
 @container trdesk (max-width:850px) {
   .tr-layout { gap:var(--sp-2); }

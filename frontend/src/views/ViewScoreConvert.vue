@@ -21,6 +21,7 @@ import { ref, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
 import ScorePageDesk from '../components/creation/ScorePageDesk.vue';
 import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
 import Icon from '../components/Icon.vue';
+import CreationHeading from '../components/creation/CreationHeading.vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
 import { readScoreFile, importScoreBytes } from '../core/score-import.js';
@@ -681,18 +682,15 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 
 <template>
   <div class="page sc-wrap">
-    <div class="page-head">
-      <div class="page-ic"><Icon name="scan" :size="20" /></div>
-      <div class="grow">
-        <div class="page-title">{{ t('识谱') }}</div>
-        <div class="page-sub">{{ t(curModel.name) }} · MIDI / MusicXML</div>
+    <CreationHeading tab="score" :detail="t(curModel.name) + ' · MIDI / MusicXML'">
+      <template #picker>
         <select class="select-input sc-quick-model" :aria-label="t('识别模型')" v-model="model" :disabled="busy">
           <option v-for="m in MODELS" :key="m.id" :value="m.id">{{ t(m.name) }}</option>
         </select>
-      </div>
-      <span v-if="omrBusy" class="tag">{{ omrText }}</span>
-      <span v-else class="tag">{{ t('多选 / 拖拽 / PDF 按页识别') }}</span>
-    </div>
+      </template>
+      <span v-if="omrBusy" class="tag" role="status">{{ omrText }}</span>
+      <span v-else class="tag sc-hint">{{ t('多选 / 拖拽 / PDF 按页识别') }}</span>
+    </CreationHeading>
 
     <div class="sc-row" v-if="directResults.length>1">
       <select class="select" :aria-label="t('识谱')" @change="applyResult(directResults[Number(($event.target as HTMLSelectElement).value)])">
@@ -990,7 +988,7 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 
 <style scoped>
 /* 与「转录」「转换」同一条规矩：外边距由全局 .page 给，这里只限宽 */
-.sc-wrap { width: 100%; min-width: 0; box-sizing: border-box; max-width: 1480px; container: score-page / inline-size; }
+.sc-wrap { width: 100%; min-width: 0; box-sizing: border-box; container: score-page / inline-size; }
 /* 两栏：左边导入 + 结果，右边模型 / 参数。
    原来这些控件全塞在一张卡里，页面下半截是一大片空白（用户：「太空旷」）。 */
 .sc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 282px; gap: var(--sp-4); align-items: start; }
@@ -1062,10 +1060,8 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
 }
 @container score-page (max-width: 555px) {
   .sc-presets { grid-template-columns: 1fr; }
-  .page-head .tag { display: none; }
+  .sc-hint { display: none; }
 }
-/* 页头用全局 .page-head / .page-ic / .page-title / .page-sub（与转录、转换一致） */
-.sc-wrap > .page-head { margin-bottom: 16px; }
 /* 外观（白底 / hairline / 圆角 / 阴影）由全局 .card 提供，这里只补排布 */
 .sc-card { display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: 14px; }
 .sc-in { animation: scIn var(--motion-slow) var(--ease-out) both; }
@@ -1160,13 +1156,11 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
   .sc-presets { grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); }
 }
 @container score-page (max-width:639px) {
-  .page-head .grow { display:flex;align-items:center;gap:var(--sp-2);min-width:0; }
-  .sc-quick-model { display:block;max-width:66%; }
-  .page-head .page-sub { display:none; }
+  .sc-quick-model { display:block;max-width:min(56%, 220px); }
 }
 @media(max-width:1180px),(max-height:780px) {
   .page.sc-wrap { padding:var(--sp-2) var(--sp-3); }
-  .sc-wrap > .page-head,.sc-wrap .sc-card { margin-bottom:var(--sp-2); }
+  .sc-wrap .sc-card { margin-bottom:var(--sp-2); }
   .sc-wrap .sc-card { padding:var(--sp-2); gap:var(--sp-2); }
   .sc-wrap .sc-dropzone { padding:var(--sp-2); gap:var(--sp-2); }
   .sc-wrap .sc-side-head { margin-bottom:var(--sp-1); }

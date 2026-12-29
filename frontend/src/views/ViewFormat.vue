@@ -8,6 +8,7 @@ import {stageBlob,sendConversion} from '../core/format-handoff.js';
 import {queueProjectImport} from '../core/project_import_queue.js';
 import {t} from '../core/i18n.js';
 import Icon from '../components/Icon.vue';
+import CreationHeading from '../components/creation/CreationHeading.vue';
 import FormatOptions from '../components/FormatOptions.vue';
 
 const q=useFormatStore(),app=useAppStore(),router=useRouter();
@@ -116,15 +117,10 @@ function action(row) {
 <template>
   <section class="fc-root" data-format-view @dragover.prevent.stop="dragging=true" @dragleave.self="dragging=false" @drop.stop.prevent="drop">
     <div class="fc-area" :class="{dragging}">
-      <header class="fc-bar">
-        <div class="fc-title"><span class="fc-symbol"><Icon name="convert" :size="19"/></span>
-          <div><h2>{{t('格式转换')}}</h2><p>{{t('本地处理，保留原文件')}}</p></div>
-        </div>
-        <div class="fc-actions">
-          <button class="btn" data-format-history @click="history=!history" :aria-pressed="history"><Icon :name="history?'back':'clock'" :size="15"/>{{history?t('返回队列'):t('本次记录')}} <small v-if="q.history.length">{{q.history.length}}</small></button>
-          <button class="btn primary" data-fc-choose @click="history=false;q.add()" :disabled="q.busy"><Icon name="plus" :size="16"/>{{t('添加文件')}}</button>
-        </div>
-      </header>
+      <CreationHeading tab="format" :detail="t('本地处理，保留原文件')">
+        <button class="btn" data-format-history @click="history=!history" :aria-pressed="history"><Icon :name="history?'back':'clock'" :size="15"/>{{history?t('返回队列'):t('本次记录')}} <small v-if="q.history.length">{{q.history.length}}</small></button>
+        <button class="btn primary" data-fc-choose @click="history=false;q.add()" :disabled="q.busy"><Icon name="plus" :size="16"/>{{t('添加文件')}}</button>
+      </CreationHeading>
       <div v-if="q.notice" class="fc-bad" role="alert"><Icon name="warn"/>{{describe(q.notice)}}<button @click="q.notice=''" :aria-label="t('关闭')"><Icon name="close"/></button></div>
       <div v-if="history" class="fc-card fc-log">
         <h3>{{t('本次记录')}}</h3>
@@ -268,20 +264,18 @@ function action(row) {
 
 <style scoped>
 .fc-root{container:formats / inline-size;height:100%;min-height:0;display:flex;flex-direction:column;color:var(--ink)}
-.fc-area{position:relative;display:flex;flex:1 1 auto;flex-direction:column;gap:var(--sp-3);min-height:0;margin:0 auto;padding:14px var(--page-pad-x) 18px;width:100%;max-width:1740px;font-size:var(--fs-md)}
+.fc-area{position:relative;display:flex;flex:1 1 auto;flex-direction:column;gap:var(--sp-3);min-height:0;margin:0 auto;padding:14px var(--page-pad-x) 18px;width:100%;font-size:var(--fs-md)}
 .fc-root button:not(:disabled){cursor:pointer}
+.fc-area > .creation-heading{margin-bottom:0}
 .fc-root button:disabled,.fc-root select:disabled{opacity:.5;cursor:default}
-.fc-area h2,.fc-area h3,.fc-area p,.fc-area dl,.fc-area dd{margin:0}
-.fc-area h2{font-size:var(--fs-xl);line-height:1.35;font-weight:700}
+.fc-area h3,.fc-area p,.fc-area dl,.fc-area dd{margin:0}
 .fc-area h3{font-size:var(--fs-lg);font-weight:650;margin:10px 0 13px;overflow-wrap:anywhere}
 .fc-area small,.fc-muted,.fc-area p{color:var(--steel);font-size:var(--fs-sm);line-height:1.5}
-.fc-bar,.fc-title,.fc-actions,.fc-bottom,.fc-area :deep(.fc-split),.fc-pages{display:flex;align-items:center;gap:var(--sp-2)}
-.fc-area :deep(.fc-split),.fc-bar{justify-content:space-between}
-.fc-title{gap:var(--sp-3)}
 .fc-actions{flex-wrap:wrap}
+.fc-actions,.fc-bottom,.fc-area :deep(.fc-split),.fc-pages{display:flex;align-items:center;gap:var(--sp-2)}
+.fc-area :deep(.fc-split){justify-content:space-between}
 .fc-area .btn{min-height:34px;padding:7px 13px;display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-1);white-space:nowrap;font-size:var(--fs-md)}
 .fc-area .btn[aria-pressed=true]{border-color:var(--accent)}
-.fc-symbol{width:39px;height:39px;display:grid;place-items:center;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--canvas));border-radius:var(--r-md)}
 .fc-zones{display:none}
 .fc-start{flex:1;margin:0 auto;width:min(100%,1024px);display:flex;flex-direction:column;gap:var(--sp-4);justify-content:center;min-height:0;overflow:auto;padding:4px 0 5%}
 .fc-drop{width:100%;flex:1;max-height:406px;min-height:204px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-2);
@@ -383,8 +377,6 @@ function action(row) {
   .fc-samples{grid-template-columns:1fr;gap:var(--sp-1)}
   .fc-start{justify-content:flex-start}
   .fc-samples>div{padding:8px}
-  .fc-title p,.fc-symbol{display:none}
-  .fc-bar{flex-wrap:wrap}
   .fc-bottom{gap:var(--sp-1);display:grid;grid-template-columns:minmax(60px,1fr) auto auto}
   .fc-folder{max-width:100%}
   .fc-area .btn{font-size:var(--fs-sm)}
@@ -393,7 +385,6 @@ function action(row) {
 }
 @container formats (max-width:510px){
   .fc-area{overflow:auto}
-  .fc-bar h2{font-size:var(--fs-lg)}
   .fc-grid{min-height:175px}
   .fc-bottom{display:flex}
   .fc-folder{max-width:50%}

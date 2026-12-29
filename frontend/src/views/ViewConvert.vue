@@ -4,6 +4,7 @@ import { themeColor } from '../core/palette.js';
 import { onActivated, onDeactivated, ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import ExportCompatibility from '../components/ExportCompatibility.vue';
 import Icon from '../components/Icon.vue';
+import CreationHeading from '../components/creation/CreationHeading.vue';
 import { useAppStore } from '../stores/app';
 import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
@@ -1289,13 +1290,7 @@ async function renderVideo() {
 
 <template>
   <div class="page convert-view">
-    <div class="page-head">
-      <span class="page-ic"><Icon name="render" :size="20" /></span>
-      <div>
-        <div class="page-title">{{ t('渲染') }}</div>
-        <div class="page-sub">{{ t('音频导出 · 本地离线渲染 · 浏览器直接下载 WAV') }}</div>
-      </div>
-    </div>
+    <CreationHeading tab="convert" :detail="t('音频导出 · 本地离线渲染 · 浏览器直接下载 WAV')" />
 
     <div class="conv-switch">
       <button v-for="[id,icon,label] in [['single','render',t('单项渲染')],['publish','export',t('作品发布')],['recipes','task',t('批处理配方')]]" :key="id"
@@ -1536,7 +1531,7 @@ async function renderVideo() {
 </template>
 
 <style scoped>
-.convert-view { max-width: 1280px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
+.convert-view { padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
 .conv-switch { display:flex; flex-wrap:wrap; gap:var(--sp-1); margin:0 0 12px; }
 .conv-switch button { display:inline-flex; align-items:center; gap:var(--sp-2); border:1px solid transparent; padding:7px 12px; background:none; color:var(--steel); border-radius:var(--r-md); font:inherit; font-weight:600; cursor:pointer; }
 .conv-switch button:hover,.conv-switch button[aria-pressed=true] { color:var(--ink); border-color:var(--hairline); background:var(--surface); }
@@ -1617,8 +1612,7 @@ async function renderVideo() {
 }
 @media (max-height:780px), (max-width:1180px) {
   .page.convert-view { padding:var(--sp-2) var(--sp-3); }
-  .convert-view > .page-head,.conv-switch,.conv-info-bar { margin-bottom:var(--sp-2); }
-  .convert-view .page-sub { display:none; }
+  .conv-switch,.conv-info-bar { margin-bottom:var(--sp-2); }
   .conv-switch button { padding:5px 8px; }
   .conv-form { padding:var(--sp-3); gap:var(--sp-2); }
   .conv-form .form-grid { gap:var(--sp-2); }
