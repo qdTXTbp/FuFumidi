@@ -18,6 +18,18 @@ files:
   - "!dist/**"
   - "!.git/**"
   - "!_artifacts/**"
+  # 实验、回归输出与远程发布仓不参与桌面离线运行。内置插件和厂商许可照常分发。
+  - "!experiments/**"
+  - "!test-results/**"
+  - "!qa/**"
+  - "!patches/**"
+  - "!community/**"
+  - "!run-dev.cmd"
+  - "!electron-builder.*.yml"
+  - "!build/*.bmp"
+  - "!build/*.nsh"
+  - "!build/kachina.config.json"
+  - "!build/updater-left.webp"
   # 打包输出目录必须整体排除：默认 output 为 release/，但本地测试常用
   # release-test/ 等自定义 output（如 -c.directories.output=release-test），
   # 若只排除 release/** 会把上一次的完整产物（含 python/models，数 GB）
@@ -67,6 +79,11 @@ files:
   #   （实测 6.2.3 首次构建错位 142 字节，asar 直接不可读：app 起不来）。
   #   排除掉 + 构建日志写到仓库外，两道一起上。
   - "!*.log"
+  - "!**/*.log"
+  - "!**/.env*"
+  - "!*.asar"
+  - "!*.asar.unpacked/**"
+  - "!*.zip"
   - "!_*"
   # sql.js 只用到 dist/sql-wasm.js（包 main）+ sql-wasm.wasm（main/db.js:38 locateFile）。
   # 其余 16 个文件是 asm/browser/debug/zip 变体，实测 23.4MB，一个都加载不到：
@@ -77,6 +94,15 @@ files:
   - "!node_modules/sql.js/dist/sql-wasm-browser*"
   - "!node_modules/sql.js/dist/sql-wasm-debug*"
   - "!node_modules/sql.js/dist/sqljs-*.zip"
+  # sql.js 的开发容器、文档生成器与贡献说明不随桌面应用分发。保留 LICENSE 和 AUTHORS。
+  - "!node_modules/sql.js/.devcontainer/**"
+  - "!node_modules/sql.js/.eslintrc.js"
+  - "!node_modules/sql.js/.jsdoc.config.json"
+  - "!node_modules/sql.js/.nojekyll"
+  - "!node_modules/sql.js/eslint.config.cjs"
+  - "!node_modules/sql.js/CONTRIBUTING.md"
+  - "!node_modules/sql.js/documentation_index.md"
+  - "!node_modules/sql.js/logo.svg"
   - "!rust-core/**"         # Rust 源码（编译产物经 extraResources 分发到 resources/rust-core）
   - "!.github/**"
   - "!README.md"
@@ -85,6 +111,9 @@ files:
   - "!CHANGES.md"
   - "!UPDATING.md"
   - "!engine/tests/**"      # pytest 开发测试
+  - "!engine/**/tests/**"
+  - "!engine/bench_presets.py"
+  - "!engine/vendor_format/.staged-by-fufumidi"
   - "!**/__pycache__/**"
   - "!**/*.pyc"
   - "!**/.pytest_cache/**"  # 必须带 **/ 前缀：pytest 缓存实际在 engine/ 下，写成 !.pytest_cache/** 只匹配根目录，等于没排
