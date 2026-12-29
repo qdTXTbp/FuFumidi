@@ -2,12 +2,36 @@
 import { ref, computed, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
+import { useListening } from '../stores/listening.js';
+import AudioLink from '../components/audio/AudioLink.vue';
+import AudioNow from '../components/audio/AudioNow.vue';
+import AudioVisual from '../components/audio/AudioVisual.vue';
+function linkRow(row) {
+  if (row) audio.alignmentId=row.id;
+  openSection('link');
+}
+import AudioLibrary from '../components/audio/AudioLibrary.vue';
 import ViewPlay from './ViewPlay.vue';
 import ViewViz from './ViewViz.vue';
 import ViewRoll from './ViewRoll.vue';
 import ViewScore from './ViewScore.vue';
 import { t } from '../core/i18n.js';
+const audio = useListening();
 const route = useRoute();
+const sections = computed(() => [
+  ['library','list',t('曲目')], ['now','play2',t('正在播放')],
+  ['visual','viz',t('可视化')], ['link','merge',t('MIDI 联动')],
+]);
+const linkedStage=ref('');
+function openLinked(purpose) {
+  linkedStage.value=purpose==='practice'?'score':'viz';
+}
+watch(()=>[audio.prefs.tab,audio.audioMode],()=>{linkedStage.value='';});
+function openSection(id) {
+  linkedStage.value='';
+  audio.prefs.tab=id;
+  audio.savePrefs();
+}
 const router = useRouter();
 // 兼容旧深链：#/music?tab=edit|lyrics → 工作台
 if (route.query.tab === 'edit') router.replace({ path: '/views', query: { ...route.query } });
@@ -47,20 +71,40 @@ function onTabKey(e, i) {
 }
 watch(() => route.query.tab, (v) => {
   const id = String(v || '');
-  if (validTab(id)) tab.value = id;
+  if (validTab(id)) { tab.value = id; if (route.path==='/music') audio.browse('midi'); }
 });
 </script>
 <template>
   <div class="group-page">
-    <div class="group-tabs" role="tablist" :aria-label="t('视图')" v-slide-tabs>
+    <div class="music-switch">
+      <div class="sources" role="group" :aria-label="t('曲库')">
+        <button :aria-pressed="!audio.audioMode" @click="audio.browse('midi')"><Icon name="performance" :size="15"/>{{ t('MIDI 曲库') }}</button>
+        <button :aria-pressed="audio.audioMode" @click="audio.browse('audio')"><Icon name="audioFile" :size="15"/>{{ t('音频曲库') }}</button>
+      </div>
+      <button v-if="linkedStage" class="btn" @click="linkedStage=''"><Icon name="back" :size="14"/>{{ t('返回对齐') }}</button>
+      <div v-if="audio.audioMode" class="group-tabs" role="group" :aria-label="t('视图')" v-slide-tabs>
+        <button v-for="[id,ic,label] of sections" :key="id" class="gp-tab"
+          :class="{on:audio.prefs.tab===id}" :aria-pressed="audio.prefs.tab===id" @click="openSection(id)">
+          <Icon :name="ic" :size="14"/>{{ label }}
+        </button>
+      </div>
+      <div v-else class="group-tabs" role="tablist" :aria-label="t('视图')" v-slide-tabs>
       <button v-for="(x, i) in tabs" :key="x.id" class="gp-tab" role="tab"
               :class="{ on: tab === x.id }" :aria-selected="tab === x.id ? 'true' : 'false'" :tabindex="tab === x.id ? 0 : -1"
               @click="select(x.id)" @keydown="onTabKey($event, i)">
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>
+      </div>
     </div>
+    <template v-if="audio.audioMode">
+      <component v-if="linkedStage" :is="comps[linkedStage]"/>
+      <AudioLink v-else-if="audio.prefs.tab==='link'" @section="openSection" @stage="openLinked"/>
+      <AudioNow v-else-if="audio.prefs.tab==='now'" @link="linkRow"/>
+      <AudioVisual v-else-if="audio.prefs.tab==='visual'" @link="linkRow" @export="router.push('/convert')"/>
+      <AudioLibrary v-else @section="openSection"/>
+    </template>
     <Transition name="group-tab" mode="out-in">
-      <KeepAlive :max="2"><component :is="cur" /></KeepAlive>
+      <KeepAlive :max="3"><component v-if="!audio.audioMode" :is="cur" /></KeepAlive>
     </Transition>
   </div>
 </template>
@@ -68,4 +112,11 @@ watch(() => route.query.tab, (v) => {
 /* .group-page / .group-tabs / .gp-tab 统一由 styles.css 提供（三大类分组页共用），
    这里只声明本组特有的子视图高度约束 */
 .group-page > :deep(.score-view) { flex: 1; min-height: 0; }
+.music-switch{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-2) var(--page-pad-x);flex:none;background:var(--canvas);border-bottom:1px solid var(--hairline);flex-wrap:wrap}
+.sources{display:flex;align-items:center;gap:2px;padding:3px;border:1px solid var(--hairline);border-radius:var(--r-sm);background:var(--surface-soft)}
+.sources button{display:inline-flex;gap:var(--sp-1);align-items:center;border:none;font-size:var(--fs-sm);padding:var(--sp-2) var(--sp-3);background:transparent;color:var(--steel);cursor:pointer;border-radius:calc(var(--r-sm) - 2px);font-weight:600}
+.sources button[aria-pressed=true]{background:var(--surface);box-shadow:0 1px 4px var(--hairline);color:var(--accent)}
+.sources button:hover{color:var(--ink)}
+.music-switch .group-tabs{padding:0;flex:1;min-width:min(360px,100%);position:relative;overflow-x:auto;border:none;background:transparent;gap:var(--sp-1)}
+@media (max-width:1150px){.music-switch .gp-tab{padding-inline:var(--sp-2)}.music-switch{padding-inline:var(--sp-2)}}
 </style>

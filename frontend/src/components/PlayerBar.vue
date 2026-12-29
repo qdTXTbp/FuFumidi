@@ -4,6 +4,7 @@ import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { hint: shortcutHint } = useShortcutHints();
 import { useAppStore } from '../stores/app';
+import { useListening } from '../stores/listening.js';
 import { getPlayer, getCtx, getSynth } from '../audio.js';
 import { t } from '../core/i18n.js';
 import { playbackPrefs } from '../core/playback_prefs.js';
@@ -24,7 +25,8 @@ function toggleSkipSilence() {
   app.toast(playbackPrefs.skipSilence ? t('跳空白：开') : t('跳空白：关'));
 }
 const state = app;
-const isAudio = computed(() => state.isAudio);
+const audio = useListening();
+const isAudio = computed(() => state.isAudio || (!app.currentSong && audio.audioMode));
 const currentSong = computed(() => app.currentSong);
 const totalStr = computed(() => app.totalStr);
 const curStr = computed(() => app.curStr);
@@ -300,7 +302,7 @@ function toggleCrossfade() {
       </Teleport>
       <div class="pb-title">
         <b>{{ currentSong?.name || t('未选择曲目') }}</b>
-        <small>{{ currentSong ? (currentSong.song ? currentSong.song.tracks.length + t(' 轨 · ') : '') + curStr + ' / ' + totalStr : t('导入 MIDI 开始播放') }}</small>
+        <small>{{ currentSong ? (currentSong.song ? currentSong.song.tracks.length + t(' 轨 · ') : '') + curStr + ' / ' + totalStr : isAudio ? t('添加本地音乐') : t('导入 MIDI 开始播放') }}</small>
       </div>
     </div>
 
@@ -319,10 +321,10 @@ function toggleCrossfade() {
 
     <div class="pb-right">
       <div class="pb-group pb-tools">
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-midiout" :class="{ 'toggle-on': midiOn }" :title="t('MIDI 硬件输出')" :aria-label="t('MIDI 硬件输出')" @click="toggleMidiOut"><Icon name="midiOut" :size="16" /></button>
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-skip-silence" :class="{ 'toggle-on': playbackPrefs.skipSilence }" :title="t('跳过空白片段（没有音符的段落自动跳过）')" :aria-label="t('跳过空白片段')" @click="toggleSkipSilence" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="skipGap" :size="16" /></button>
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="shortcutHint(t('节拍器'), 'metro')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="mixer" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-midiout" :class="{ 'toggle-on': midiOn }" :title="t('MIDI 硬件输出')" :aria-label="t('MIDI 硬件输出')" @click="toggleMidiOut"><Icon name="midiOut" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-skip-silence" :class="{ 'toggle-on': playbackPrefs.skipSilence }" :title="t('跳过空白片段（没有音符的段落自动跳过）')" :aria-label="t('跳过空白片段')" @click="toggleSkipSilence" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="skipGap" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="shortcutHint(t('节拍器'), 'metro')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="mixer" :size="16" /></button>
         <button class="tp-btn pb-tool-secondary" data-guide="pb-fx" :class="{ 'toggle-on': fxOpen || fx.enabled }" :title="t('音效调节')" :aria-label="t('音效调节')" @click="toggleFxOpen"><Icon name="fx" :size="16" /></button>
         <button class="tp-btn" :class="{ 'toggle-on': compact }" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="compact" :size="16" /></button>
         <button class="tp-btn pb-more" :class="{ 'toggle-on': moreOpen }" :title="t('更多播放工具')" :aria-label="t('更多播放工具')" @click="moreOpen = !moreOpen"><Icon name="menu" :size="16" /></button>
@@ -353,10 +355,12 @@ function toggleCrossfade() {
     <Teleport to="body">
       <Transition name="mnu">
         <div v-if="moreOpen" class="pb-more-pop" role="menu" aria-label="更多播放工具">
+          <template v-if="!isAudio">
           <button class="pb-more-item" :class="{ on: midiOn }" @click="toggleMidiOut(); moreOpen = false"><Icon name="midiOut" :size="15" /><span>{{ t('MIDI 硬件输出') }}</span></button>
           <button class="pb-more-item" :class="{ on: playbackPrefs.skipSilence }" :disabled="isAudio" @click="toggleSkipSilence(); moreOpen = false"><Icon name="skipGap" :size="15" /><span>{{ t('跳过空白片段') }}</span></button>
           <button class="pb-more-item" :class="{ on: state.metro }" :disabled="isAudio" @click="toggleMetro(); moreOpen = false"><Icon name="metro" :size="15" /><span>{{ t('节拍器') }}</span></button>
           <button class="pb-more-item" :class="{ on: mixerOpen }" :disabled="isAudio || !state.tracks.length" @click="mixerOpen = true; moreOpen = false"><Icon name="mixer" :size="15" /><span>{{ t('混音台') }}</span></button>
+          </template>
           <button class="pb-more-item" :class="{ on: fxOpen || fx.enabled }" @click="toggleFxOpen(); moreOpen = false"><Icon name="fx" :size="15" /><span>{{ t('音效调节') }}</span></button>
         </div>
       </Transition>

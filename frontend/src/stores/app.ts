@@ -21,6 +21,15 @@ let audioUrl = '';
 let audioSongId: string | null = null;
 let audioPlayRequest = 0;
 let selectionEpoch = 0;
+let listening: ReturnType<typeof import('./listening.js').useListening> | null = null;
+export function bindAudioLibrary(store: ReturnType<typeof import('./listening.js').useListening>) {
+  listening = store;
+}
+export function libraryAudioElement() { return audioEl; }
+let mediaNode: MediaElementAudioSourceNode | undefined;
+export function libraryAudioSource() { return mediaNode ?? null; }
+let audioGain: GainNode | undefined;
+let balance: StereoPannerNode | undefined;
 
 // 只调整媒体元素的播放倍率。切歌时浏览器会把 playbackRate 重置为默认倍率。
 function setLibraryAudioRate(el: HTMLAudioElement, rate: number) {
@@ -404,6 +413,10 @@ export const useAppStore = defineStore('app', {
       // currentSong 是**同一 store 的 getter**：在 getter 里要走 this，state 上不存在（TS2339 就是这么来的）
       return !!(this.currentSong && this.currentSong.kind === 'audio');
     },
+    midiSongs(state): any[] { return state.songs.filter(s => s.kind !== 'audio' && !s.studioOnly); },
+    transportQueue(): any[] {
+      return this.isAudio && listening ? listening.transport(this.songs) : this.queueSongs;
+    },
     playlistScope(state): any[] {
       const pl = usePlaylistStore();
       const stats = (): Record<string, { c: number; last: number }> => { try { return JSON.parse(localStorage.getItem('fufumidi_stats') || '{}'); } catch (e) { return {}; } };
@@ -429,7 +442,7 @@ export const useAppStore = defineStore('app', {
           .slice()
           .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
       }
-      if (list.some(s => s.studioOnly)) list = list.filter(s => !s.studioOnly);
+      if (listening || list.some(s => s.studioOnly)) list = list.filter(s => !s.studioOnly && (!listening || s.kind !== 'audio'));
       return list;
     },
     // Build only on first search. Pinia invalidates this on rename, tag edits or scope changes.
@@ -560,6 +573,8 @@ export const useAppStore = defineStore('app', {
       for (const it of items) {
         // 音频曲目（播客/有声书/音乐音频）：不解析 MIDI，按 <audio> 播放
         if (/\.(mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(it.name || '')) {
+          // Desktop audio must come from an authorized file handle, never from the MIDI blob pipeline.
+          if (listening && bridge?.localAudio) { this.toast(t('请从音频曲库添加文件'),'warn'); continue; }
           const aname = String(it.name).replace(/\.[^.]+$/, '');
           const abytes = it.bytes ? new Uint8Array(it.bytes) : null;
           const aitem = {
@@ -572,14 +587,11 @@ export const useAppStore = defineStore('app', {
           };
           this.songs.push(aitem);
           hasAudio = true;
-          imported.push(aitem.id);
+          if (listening) listening.insert([aitem.id],listening.prefs.list);
+          else imported.push(aitem.id);
           lastAdded = aitem.id;
           if (it.bytes) {
-            // 归一化成 Uint8Array 再落库：readBinary 经 IPC 回来的是 ArrayBuffer，
-            // 原样存进 IndexedDB 后，云同步的 pickBytes 认不出（它只认 Uint8Array/数组），
-            // 会把这类曲目判成"本机没有 MIDI 内容"。SQLite 侧 Array.from(ArrayBuffer) 也会得到空数组。
             idbPut(STORE_SONGS, { id: aitem.id, name: it.name, size: aitem.meta.size, time: aitem.meta.time, dur: 0, fp: aitem.meta.fp, bytes: abytes, kind: 'audio' });
-            dbSongPut({ id: aitem.id, name: it.name, size: aitem.meta.size, time: aitem.meta.time, dur: 0, fp: aitem.meta.fp, bytes: Array.from(abytes as any), kind: 'audio' });
           }
           ok++;
           continue;
@@ -590,12 +602,14 @@ export const useAppStore = defineStore('app', {
         const fp = bytes ? contentFp(name, bytes) : '';
         if (bytes) {
           const existed = this.songs.find(x => {
+            if (x.kind === 'audio') return false;
             if (x.meta.fp && x.meta.fp === fp) return true;
             if (String(x.name || '') !== name) return false;
             const xf = fpOf(x, name);
             return !!xf && xf === fp;
           });
           if (existed) {
+            listening?.rememberSource(existed.id,it.sourcePath);
             if (target && target !== 'all') { imported.push(existed.id); linked++; }
             else { dup++; }
             continue;
@@ -621,6 +635,7 @@ export const useAppStore = defineStore('app', {
         };
         const publish = () => {
           this.songs.push(item);
+          listening?.rememberSource(item.id,it.sourcePath);
           imported.push(item.id);
           lastAdded = item.id;
         };
@@ -635,6 +650,7 @@ export const useAppStore = defineStore('app', {
         }
         ok++;
       }
+      if(listening && items.some(it=>it.sourcePath))listening.persist();
       // 批量归入目标歌单（全部曲目即全局资料库，无需额外归入）
       if ((ok > 0 || linked > 0) && imported.length) {
         const plStore = usePlaylistStore();
@@ -717,7 +733,7 @@ export const useAppStore = defineStore('app', {
         const merged = cur ? { ...cur, bytes: r.bytes } : r;
         byId.set(id, merged);
         // Keep an index row even when an IndexedDB-only track has lost its bytes.
-        if (!cur || fallback) backfill.push(merged);
+        if (merged.kind !== 'audio' && (!cur || fallback)) backfill.push(merged);
       }
       // 回写 SQLite：补齐缺失记录、修正空字节记录（IndexedDB 里的 ArrayBuffer 必须先归一化，
       // 否则 Array.from(ArrayBuffer) 又会写成空数组）。写完即收敛，不会每次启动都重写。
@@ -735,17 +751,18 @@ export const useAppStore = defineStore('app', {
           kind: r.kind || 'midi',
           song: null,
           meta: { size: r.size || 0, time: r.time || 0, dur: r.dur || 0, fp: r.fp || '', path: r.path || '' },
-          __bytes: toBytes(r.bytes), __dbBytes: !!r.hasBytes,
+          __bytes: r.kind === 'audio' ? null : toBytes(r.bytes), __dbBytes: !!r.hasBytes,
         });
       }
+      if (listening) await listening.boot(this);
       useTabsStore().hydrate(this.songs.map(s => s.id));
       if (!this.songs.length) return;
       // 曲库索引加载期间用户已切歌或打开文件，恢复任务不能覆盖这次选择。
       if (requested === selectionEpoch) {
         let active: string | null = null;
         try { active = localStorage.getItem('fufumidi_active'); } catch (e) {}
-        const target = this.songs.find(s => s.id === active) || this.songs[this.songs.length - 1];
-        await this.selectSong(target.id, 'restore');
+        const target = this.songs.find(s => s.id === active) || (listening ? this.midiSongs[this.midiSongs.length-1] : this.songs[this.songs.length-1]);
+        if (target) await this.selectSong(target.id, 'restore');
       }
       // 仅补齐可验证的 MIDI 镜像。无法恢复的条目保留给用户重新关联。
       this.ensureLibraryFiles().catch(() => {});
@@ -753,6 +770,7 @@ export const useAppStore = defineStore('app', {
     /** 云同步用：仅从内存移除曲目（DB 侧由同步逻辑负责），不触发其它副作用 */
     dropSongsLocal(ids: string[]) {
       const set = new Set(ids || []);
+      for (const s of this.songs) if (s.kind === 'audio') set.delete(s.id);
       if (!set.size) return;
       this.songs = this.songs.filter((s: any) => !set.has(s.id));
       const tabs = useTabsStore();
@@ -1009,9 +1027,32 @@ export const useAppStore = defineStore('app', {
       return { ok: true, message: synced ? undefined : t('本地备用索引写入失败，主索引已更新。') };
     },
     // 音频曲目播放元素：接入合成器效果链（EQ/空间声对音频同样生效）
+    releaseAudio() {
+      audioPlayRequest++;
+      if (audioEl) {
+        audioEl.onended=null;
+        audioEl.pause();
+        audioEl.removeAttribute?.('src');
+        audioEl.load?.();
+      }
+      if (audioUrl.startsWith('blob:')) URL.revokeObjectURL(audioUrl);
+      else if (audioUrl) listening?.release(audioUrl);
+      audioUrl='';audioSongId=null;
+    },
+    applyAudioOutput(item?: any) {
+      item ??= this.currentSong;
+      const prefs=listening?.prefs;
+      if (!audioGain || !prefs) return;
+      const at=audioGain.context.currentTime;
+      const gain=Number(item?.audio?.gain || 0), peak=Number(item?.audio?.peak || 0);
+      const amount=prefs.level ? Math.min(4,10**(gain/20),peak>0?1/peak:4) : 1;
+      audioGain.gain.setTargetAtTime(amount,at,0.015);
+      balance?.pan.setTargetAtTime(Math.max(-1, Math.min(1, Number(prefs.balance)||0)),at,0.015);
+    },
     ensureAudioEl(): any {
       if (audioEl) return audioEl;
       const el = new Audio();
+      el.crossOrigin = 'anonymous';
       el.preload = 'auto';
       // Also update while paused, before playback, or when RAF is suspended.
       const update = () => syncAudioClock(this);
@@ -1020,9 +1061,13 @@ export const useAppStore = defineStore('app', {
       try {
         const { ctx, synth } = ensureAudio();
         const src = ctx.createMediaElementSource(el);
-        src.connect(synth.fxIn);
-      } catch (e) {}
-      try { el.volume = this.volume; } catch (e) {}
+        mediaNode = src;
+        audioGain = ctx.createGain();
+        balance = ctx.createStereoPanner();
+        // Use the same master as MIDI so volume and the FX bypass work once.
+        src.connect(audioGain).connect(balance).connect(synth.master);
+        el.volume=1;
+      } catch (e) { try { el.volume=this.volume; } catch {} }
       audioEl = el;
       return el;
     },
@@ -1032,7 +1077,7 @@ export const useAppStore = defineStore('app', {
       // 切歌前保存上一首的断点（≥30s 且未播完）
       try {
         if (this.currentId && this.curSec >= 30) {
-          const s0 = this.currentSong && this.currentSong.song;
+          const s0 = this.isAudio ? { totalSec:this.totalSec } : this.currentSong && this.currentSong.song;
           const p0 = Math.floor(this.curSec || 0);
           if (s0 && (!s0.totalSec || p0 < s0.totalSec * 0.95)) {
             const m0 = JSON.parse(localStorage.getItem('fufumidi_resume') || '{}');
@@ -1049,14 +1094,19 @@ export const useAppStore = defineStore('app', {
       }
       // 音频曲目：不经 MIDI 解析/player，改走 <audio> 元素（仍接 EQ 效果链）
       if (item.kind === 'audio') {
-        const bytes = await cachedSongBytes(item);
-        if (selectionEpoch !== epoch || !this.songs.includes(item) || tabClosed()) return;
-        if (!bytes) { this.toast(t('请先选择音频文件'), 'warn'); return; }
+        const media=item.audio && listening ? await listening.prepare(id) : null;
+        const bytes = item.audio ? null : await cachedSongBytes(item);
+        if (selectionEpoch !== epoch || !this.songs.includes(item) || tabClosed()) {
+          if(media) listening?.release(media.url);
+          return;
+        }
+        if (!media && !bytes) { if (!item.audio) this.toast(t('请先选择音频文件'), 'warn'); return; }
         const el = this.ensureAudioEl();
         ensureAudio().player.stop();
-        el.pause();
-        if (audioUrl) URL.revokeObjectURL(audioUrl);
-        audioUrl = URL.createObjectURL(new Blob([bytes.slice().buffer]));
+        this.releaseAudio();
+        listening?.switched(this,'audio',!!media?.decoded);
+        this.applyAudioOutput(item);
+        audioUrl = media ? media.url : URL.createObjectURL(new Blob([bytes!.slice().buffer]));
         audioSongId = id;
         setLibraryAudioRate(el, this.tempo);
         el.src = audioUrl;
@@ -1103,7 +1153,9 @@ export const useAppStore = defineStore('app', {
         if (!item.song) this.toast(t('无法解析已保存的 MIDI：') + ((lastErr as any)?.message || ''), 'warn');
       }
       if (!item.song || tabClosed()) return;
-      audioEl?.pause();
+      listening?.cancelPrepare();
+      listening?.switched(this,'midi');
+      if(audioEl) this.releaseAudio();
       try { localStorage.setItem('fufumidi_active', id); } catch (e) {}
       const { player } = ensureAudio();
       player.stop();
@@ -1250,21 +1302,22 @@ export const useAppStore = defineStore('app', {
       const seq = ['order', 'once', 'shuffle', 'repeatOne', 'loopAll'];
       const i = seq.indexOf(this.playMode);
       this.playMode = seq[(i + 1) % seq.length] || 'order';
-      try { localStorage.setItem('fufumidi_playmode', this.playMode); } catch (e) {}
+      if(this.isAudio && listening) {
+        listening.prefs.playMode=this.playMode;listening.savePrefs();
+      } else try { localStorage.setItem('fufumidi_playmode', this.playMode); } catch (e) {}
       const label: Record<string, string> = { order: t('顺序播放'), once: t('播完就停'), shuffle: t('随机播放'), repeatOne: t('单曲循环'), loopAll: t('列表循环') };
       this.toast(t(label[this.playMode] || this.playMode), 'ok');
     },
     // 按模式计算下一首目标 id；dir: 1 下一首 / -1 上一首；返回 null 表示维持当前（单曲循环）或无处可去
     pickNeighborId(dir: number): string | null {
-      const q = this.queueSongs;
+      const q = this.transportQueue;
       if (!q.length) return null;
       const cur = this.currentId;
       const idx = q.findIndex((s: any) => s.id === cur);
       if (this.playMode === 'shuffle') {
         if (q.length === 1) return q[0].id;
-        let r: any;
-        do { r = q[Math.floor(Math.random() * q.length)]; } while (r.id === cur && q.length > 1);
-        return r.id;
+        const other=q.filter(s=>s.id!==cur);
+        return other.length ? other[Math.floor(Math.random()*other.length)].id : q[0].id;
       }
       if (this.playMode === 'repeatOne' && dir === 1) return cur || q[0].id;
       if (idx < 0) return dir > 0 ? q[0].id : q[q.length - 1].id;
@@ -1299,14 +1352,7 @@ export const useAppStore = defineStore('app', {
       }
       this.playing = true;
       this.preloadNext();
-      try { // 播放统计（最近/最常播放）
-        if (id) {
-          const st = JSON.parse(localStorage.getItem('fufumidi_stats') || '{}');
-          const e = st[id] || { c: 0, last: 0 };
-          st[id] = { c: (e.c || 0) + 1, last: Date.now() };
-          localStorage.setItem('fufumidi_stats', JSON.stringify(st));
-        }
-      } catch (e) {}
+      this.trackPlay();
     },
     // 无缝播放：播放期间按当前模式预解析下一首，自动切歌时无需再等 parseMidi
     preloadNext() {
@@ -1334,6 +1380,7 @@ export const useAppStore = defineStore('app', {
     },
     trackPlay() {
       const id = this.currentId; if (!id) return;
+      if(this.isAudio && listening){listening.track(id);return;}
       try {
         const st = JSON.parse(localStorage.getItem('fufumidi_stats') || '{}');
         const e = st[id] || { c: 0, last: 0 };
@@ -1344,7 +1391,7 @@ export const useAppStore = defineStore('app', {
     skip(dir: number) {
       const id = this.pickNeighborId(dir);
       if (id) return this.playSongById(id, 'follow');
-      else if (dir < 0) { const { player } = ensureAudio(); player.seekTick(0); }
+      else if (dir < 0) { if(this.isAudio)return this.seekSec(0); const { player } = ensureAudio(); player.seekTick(0); }
     },
     // 曲终自动处理：按播放模式决定「下一首 / 重播 / 停止」
     async handleTrackEnd() {
@@ -1354,7 +1401,7 @@ export const useAppStore = defineStore('app', {
         this.progress = 0;
         return;
       }
-      const q = this.queueSongs;
+      const q = this.transportQueue;
       const mode = this.playMode;
       // 「播完就停」：不切歌、不复位到列表头 —— 放完这一首就停下（用户 2026-10-14 要的模式）
       if (mode === 'once') {
@@ -1368,9 +1415,8 @@ export const useAppStore = defineStore('app', {
       const idx = q.findIndex((s: any) => s.id === this.currentId);
       if (mode === 'shuffle' && q.length) {
         if (q.length === 1) { await this.playSongById(q[0].id, 'follow'); return; }
-        let r: any;
-        do { r = q[Math.floor(Math.random() * q.length)]; } while (r.id === this.currentId && q.length > 1);
-        await this.playSongById(r.id, 'follow');
+        const next=this.pickNeighborId(1);
+        if(next) await this.playSongById(next, 'follow');
         return;
       }
       const ni = idx + 1;
@@ -1388,7 +1434,7 @@ export const useAppStore = defineStore('app', {
     saveResumePos() {
       if (!this.currentId) return;
       const pos = Math.floor(this.curSec || 0);
-      const s = this.currentSong && this.currentSong.song;
+      const s = this.isAudio ? {totalSec:this.totalSec} : this.currentSong && this.currentSong.song;
       if (!s || pos < 30 || (s.totalSec && pos > s.totalSec * 0.95)) { this.clearResumePos(this.currentId); return; }
       try { const m = this.resumeMap(); m[this.currentId] = pos; localStorage.setItem('fufumidi_resume', JSON.stringify(m)); } catch (e) {}
     },
@@ -1655,6 +1701,7 @@ export const useAppStore = defineStore('app', {
       try { window.__fufumidiBaseVol = this.volume; } catch (e) {}
       const { player } = ensureAudio();
       player.syn.setVolume(this.volume);
+      if (audioEl && !audioGain) audioEl.volume=this.volume;
     },
     setTrackVol(i: number, v: number) {
       const tr: any = this.tracks[i];

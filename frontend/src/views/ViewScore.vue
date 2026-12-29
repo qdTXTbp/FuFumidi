@@ -9,7 +9,15 @@ import { getPlayer } from '../audio.js';
 
 const app = useAppStore();
 const state = app;
-const currentSong = computed(() => app.currentSong);
+import {useLinked} from '../core/media-library/linked.js';
+const linked=useLinked('practice');
+const currentSong = computed(() => linked.choice.value.midi || app.currentSong);
+function seekScore(sec) {
+  if(!linked.clock.value){app.seekSec(sec);return;}
+  const target=linked.clock.value.map.midiToAudio(sec);
+  if(target!==null)app.seekSec(target);
+  else app.toast(t('超出音频范围'),'warn');
+}
 const toast = (m, t) => app.toast(m, t);
 const importFiles = (items) => app.importFiles(items);
 const setView = (v) => app.setView(v);
@@ -139,19 +147,19 @@ let playingSet = new Set(); // 当前高亮的 SVG 元素
 let resizeObserver = null;   // 滚动容器宽度监听（折叠侧栏等布局变化触发重排）
 let _scoreRO = null;         // 关闭/复用辅助句柄
 
-const song = computed(() => (currentSong.value && currentSong.value.song) || null);
+const song = computed(() => linked.clock.value?.song || (app.isAudio ? null : currentSong.value?.song) || null);
 const meters = computed(() => {
   void studioRevision.value;
   return scoreMeasureMap(song.value);
 });
 const currentBar = computed(() => {
   const map = meters.value;
-  return map.at(Math.min(map.count-1, map.indexAt((song.value?.secToTick(state.curSec) || 0) + 1e-7)));
+  return map.at(Math.min(map.count-1, map.indexAt((song.value?.secToTick(linked.clock.value ? linked.clock.value.map.audioToMidi(state.curSec)??0 : state.curSec) || 0) + 1e-7)));
 });
 function goToBar(number) {
   if (!song.value || !Number.isFinite(number)) return;
   const bar = meters.value.at(clamp(Math.round(number)-1, 0, meters.value.count-1));
-  app.seekSec(midiToSec(song.value, bar.start));
+  seekScore(midiToSec(song.value, bar.start));
   lastTick = -1;
   tickFollow(true);
 }
@@ -413,7 +421,7 @@ function renderKeyOf() {
   const s = song.value;
   const tr = selTrack.value;
   const wBucket = sc ? Math.round(sc.clientWidth / 48) * 48 : 0;
-  return [mode.value === 'score' ? 'full' : 'staff', state.currentId || '', s ? (s.totalTicks + ':' + s.tracks.length) : '', tr ? tr.notes.length : -1,
+  return [mode.value === 'score' ? 'full' : 'staff', currentSong.value?.id || '', s ? (s.totalTicks + ':' + s.tracks.length) : '', tr ? tr.notes.length : -1,
     selTrackIdx.value, s?.studioRev || 0, handMode.value, splitPitch.value, zoom.value.toFixed(2), engravingPrefs.value, wBucket].join('|');
 }
 function doRender() {
@@ -508,7 +516,8 @@ function tickFollow(force = false) {
   const s = song.value, sc = scrollEl.value;
   if (!s || !sc || !sc.isConnected) return;
   const p = state.playing ? getPlayer() : null;
-  const tick = p?.song ? p.currentTick() : s.secToTick(state.curSec);
+  const tick = linked.clock.value?linked.position()?.tick:p?.song?p.currentTick():s.secToTick(state.curSec);
+  if(tick==null){highlightNotes(new Set());lastTick=-1;return;}
   if (!force && tick === lastTick) return;
   lastTick = tick;
   /* 简谱 / 吉他 / 贝斯（HTML 渲染）：无 Verovio tune，独立实现视角跟随 */
@@ -722,7 +731,7 @@ function openScoreSplit(index = page.value) {
       n.addEventListener('click', () => {
         const tick = parseInt(n.getAttribute('data-tick'), 10);
         if (!Number.isFinite(tick) || !splitOpen.value || source !== tune) return;
-        app.seekSec(midiToSec(song.value, tick));
+        seekScore(midiToSec(song.value, tick));
         tickFollow(true);
         toast(t('已定位到音符 @ ') + tick, 'ok');
         splitOpen.value = false;
@@ -772,7 +781,7 @@ function onScoreClick(e) {
   const tick = n ? Number(n.dataset.tick) : validBar ? meters.value.at(index).start : NaN;
   if (!Number.isFinite(tick)) return;
   measureAnchor = validBar ? index : null;
-  app.seekSec(midiToSec(song.value,tick));
+  seekScore(midiToSec(song.value,tick));
   tickFollow();
 }
 function scoreWheel(e) {
@@ -970,7 +979,7 @@ onBeforeUnmount(() => {
               <button class="btn sm" @click="closePanels(); exportStaffPng()" :disabled="!isStaffLike || exporting || !pageCount">PNG</button>
               <button class="btn sm" @click="closePanels(); exportMusicXML()" :disabled="!song" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')">{{ t('完整乐谱') }} · XML</button>
               <button class="btn sm" @click="closePanels(); exportPartMusicXML()" :disabled="!selTrack || soloEmpty" :title="t('导出当前声部的 MusicXML 分谱')">{{ t('当前分谱') }} · XML</button>
-              <button class="btn sm" @click="closePanels(); openXmlBatch([state.currentId])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')">{{ t('批量导出') }}</button>
+              <button class="btn sm" @click="closePanels(); openXmlBatch([currentSong?.id])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')">{{ t('批量导出') }}</button>
             </div>
             <ExportCompatibility v-if="song" :song="song" format="score" />
             <ExportHistory />

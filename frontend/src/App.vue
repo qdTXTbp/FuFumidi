@@ -26,7 +26,8 @@ import { ref, computed, reactive } from 'vue';
 /* 全局 UI 缩放只走 core/display.js 的单一入口（Electron setZoomFactor / CSS zoom）。
    过去这里还监听 workspace.layout.scale 再写一次 documentElement.style.zoom，两套缩放会相乘；
    现在 App 不再直接施缩放，ViewEdit 的“界面缩放”菜单改为调用同一函数。 */
-import { useAppStore, viewParentOf } from './stores/app';
+import { useListening } from './stores/listening.js';
+import { bindAudioLibrary, useAppStore, viewParentOf } from './stores/app';
 import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
@@ -49,8 +50,10 @@ import { viewFromPath } from './router';
 
 import { useStudioLink } from './core/studio_link.js';
 const app = useAppStore();
+const listening = useListening();
+bindAudioLibrary(listening);
 useStudioLink(app);
-useUpdateGuard(() => app.libraryBusy ? 'WORK_ACTIVE' : null);
+useUpdateGuard(() => (app.libraryBusy || listening.loading) ? 'WORK_ACTIVE' : null);
 const state = app;
 const playlistStore = usePlaylistStore();
 const tabsStore = useTabsStore();
@@ -270,7 +273,10 @@ function restoreSessionView() {
 }
 const startTickLoop = () => app.startTickLoop();
 const stopTickLoop = () => app.stopTickLoop();
-const restoreSongs = () => app.restoreSongs();
+const restoreSongs = async () => {
+  await Promise.all([playlistStore.hydrateFromDb(),playlistStore.hydrateFavorites()]);
+  return app.restoreSongs();
+};
 const togglePlay = () => app.togglePlay();
 const seekRatio = (r) => app.seekRatio(r);
 // 方向键短按：按偏好步长跳（秒 / 百分比 / 小节）
@@ -866,7 +872,6 @@ onMounted(() => {
     signalUiReadyAfterPaint();
   });
   setTimeout(restoreSessionView, 350);   // 等首屏路由/曲库恢复稳定后再套用会话
-  playlistStore.hydrateFromDb();
   initGlobal();
   offPluginUi = bridge?.plugins?.onUi?.(event => {
     if (event?.name === '__toast') showPluginNotice(app, event.id, event.payload);

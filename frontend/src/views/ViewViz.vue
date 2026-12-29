@@ -14,8 +14,12 @@ import { FX_DEFAULT_COLORS } from '../core/palette.js';
 
 const app = useAppStore();
 const currentSong = computed(() => app.currentSong);
-const audioOnly = computed(() => currentSong.value?.kind === 'audio');
-const performanceSong = computed(() => visualSong(currentSong.value?.song, app.tracks));
+import {useLinked} from '../core/media-library/linked.js';
+const linked=useLinked('viz');
+const audioOnly = computed(() => currentSong.value?.kind === 'audio' && !linked.clock.value);
+const performanceSong = computed(() => linked.clock.value
+  ? visualSong(linked.clock.value.song)
+  : visualSong(currentSong.value?.song, app.tracks));
 import Icon from '../components/Icon.vue';
 // ★ 音符瀑布重写版（2026-12）：core/viz/waterfall2.js —— 与视频导出用同一个函数，
 //   预览与成片是同一幅画。旧的重型管线（scene/compile + webgl2 + bloom）不再参与实时绘制。
@@ -522,6 +526,8 @@ function tick(ts) {
   const syn = getSynth();
   const song = performanceSong.value;
   const player = getPlayer();
+  const cursor = linked.position();
+  const mapped = linked.clock.value ? cursor?.tick : player?.currentTick()??0;
   watchCtxDuringPlay(syn, now);
   // Stage scenes follow the score clock and never consume analyser data.
   cvs.roll = pickCanvas('vizRoll', cvs.roll);
@@ -530,7 +536,10 @@ function tick(ts) {
     try { ensureAudio(); } catch (e) { /* retry on the next timer */ }
   }
   if (!audioOnly.value && isReplica.value) {
-    if (song && cvs.roll?.clientWidth) drawStage(cvs.roll, song, player?.currentTick() ?? 0);
+    if (song && cvs.roll?.clientWidth) {
+      if(mapped!=null)drawStage(cvs.roll,song,mapped);
+      else { clearCanvas(cvs.roll);lastStageFrame=null; }
+    }
     return;
   }
   if (!isWaterfall.value) {
@@ -550,18 +559,19 @@ function tick(ts) {
     }
     return;
   }
-  const playTick=player?.currentTick()??0;
+  const playTick=mapped??0;
+  const activeSong=mapped==null?null:song;
   if (!isWaterfall.value) {
     const light=lightPaper(cssVar('--canvas','#101826'));
     const hand=keyboard.snapshot();
-    const seconds=app.playing&&song?song.baseSec(playTick):(syn?.ctx.currentTime??0);
+    const seconds=linked.clock.value?app.curSec:app.playing&&song?song.baseSec(playTick):(syn?.ctx.currentTime??0);
     if(cvs.spec?.clientWidth)drawSpectrum(cvs.spec,analyser,seconds,light);
     if(cvs.scope?.clientWidth)drawScope(cvs.scope,analyser,light);
-    if(cvs.chord?.clientWidth)drawChord(cvs.chord,song,playTick,hand,light);
+    if(cvs.chord?.clientWidth)drawChord(cvs.chord,activeSong,playTick,hand,light);
   }
   if (cvs.roll?.clientWidth && (song || mode.value === 'waterfall' || mode.value==='dash')) {
     const { ctx, w, h } = clearCanvas(cvs.roll);
-    drawRoll(ctx,w,h,[],song,playTick);
+    drawRoll(ctx,w,h,[],activeSong,playTick);
   }
 }
 
@@ -784,7 +794,7 @@ onBeforeUnmount(() => {
           <button class="chip-btn" :disabled="!currentSong && isReplica" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
             <Icon name="expand" :size="13" />{{ t('沉浸模式') }}
           </button>
-          <span class="muted small" style="margin-left:10px">{{ audioOnly ? t('转录为 MIDI 后可切换音符视图') : vizCredit }}</span>
+          <span class="muted small" style="margin-left:10px">{{ linked.problem.value ? t('MIDI 已更改，请重新选择') : linked.clock.value ? t('MIDI 联动')+' · '+linked.choice.value.midi?.name : audioOnly ? t('转录为 MIDI 后可切换音符视图') : vizCredit }}</span>
         </div>
         <VizLayoutControls v-if="layoutOpen && !isReplica && !immersive" :dashboard="mode === 'dash'" />
         <div v-if="!audioOnly && isReplica && !immersive" class="viz-replica-bar">

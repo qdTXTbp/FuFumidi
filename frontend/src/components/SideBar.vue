@@ -1,6 +1,9 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue';
 import SongWindow from './SongWindow.vue';
+import AudioShelf from './audio/AudioShelf.vue';
+import { useListening } from '../stores/listening.js';
+const listening = useListening();
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { keys: shortcutKeys } = useShortcutHints();
@@ -47,7 +50,7 @@ const dragOver = ref(false);
 const bridge = window.fuBridge;
 const playlist = usePlaylistStore();
 
-const currentSong = computed(() => (app.songs || []).find((s) => s.id === state.currentId) || null);
+const currentSong = computed(() => app.isAudio ? null : (app.songs || []).find((s) => s.id === state.currentId) || null);
 function currentRemove() {
   const s = currentSong.value;
   if (!s) return;
@@ -789,7 +792,7 @@ async function onPick() {
       if (!p) return;
       const ab = isScoreName(p) ? await readScoreFile(bridge,p) : await bridge.readBinary(p);
       if (!ab) { toast(t('读取文件失败'), 'error'); return; }
-      await importWithPicker([{ name: baseName(p), bytes: new Uint8Array(ab) }]);
+      await importWithPicker([{ name: baseName(p), sourcePath:p, bytes: new Uint8Array(ab) }]);
     } catch (e) { toast(String(e.message || e), 'warn'); }
     return;
   }
@@ -807,7 +810,7 @@ async function onPickFolder() {
     for (const p of files.slice(0, 100)) {
       try {
         const ab = await bridge.readBinary(p);
-        if (ab) items.push({ name: baseName(p), bytes: new Uint8Array(ab) });
+        if (ab) items.push({ name: baseName(p), sourcePath:p, bytes: new Uint8Array(ab) });
       } catch (e) {}
     }
     if (items.length) {
@@ -828,15 +831,15 @@ function onFileChange(e) {
 
 function onDrop(e) {
   dragOver.value = false;
-  const files = Array.from(e.dataTransfer.files || []).filter(f => /\.(mid|midi|kar|rmi|xml|musicxml|mxl|mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(f.name));
+  if(listening.audioMode) { listening.ingest('drop',Array.from(e.dataTransfer.files||[])); return; }
+  const files = Array.from(e.dataTransfer.files || []).filter(f => /\.(mid|midi|kar|rmi|xml|musicxml|mxl)$/i.test(f.name));
   if (!files.length) return;
   Promise.all(files.map(f => f.arrayBuffer())).then(bufs => {
-    importWithPicker(files.map((f, i) => ({ name: f.name, bytes: new Uint8Array(bufs[i]) })));
+    importWithPicker(files.map((f, i) => ({ name: f.name, sourcePath:bridge?.pathForFile?.(f), bytes: new Uint8Array(bufs[i]) })));
   });
 }
 
 onMounted(() => {
-  playlist.hydrateFavorites();
   cloud.init();
   document.addEventListener('pointerdown', onDocDown, true);
   document.addEventListener('keydown', onDocKey, true);
@@ -857,11 +860,13 @@ const showAuth = ref(false);
 <template>
   <aside class="sidebar" role="navigation" :aria-label="t('侧边导航')" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
     <div class="sidebar-body">
+      <AudioShelf v-if="listening.audioMode"/>
+      <template v-else>
       <div class="side-actions">
         <button class="icon-btn side-act" data-guide="sidebar-import" :title="t('导入到曲库')" :aria-label="t('导入到曲库')" @click="onPick"><Icon name="import" :size="16" /><span class="pl-sr">{{ t('导入到曲库') }}</span></button>
         <button class="icon-btn side-act" :title="t('导入文件夹')" :aria-label="t('导入文件夹')" @click="onPickFolder"><Icon name="folder" :size="16" /></button>
       </div>
-      <input ref="fileInput" id="midi-file-input" name="midi-file" type="file" accept=".mid,.midi,.kar,.rmi,.xml,.musicxml,.mxl,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus" hidden multiple @change="onFileChange">
+      <input ref="fileInput" id="midi-file-input" name="midi-file" type="file" accept=".mid,.midi,.kar,.rmi,.xml,.musicxml,.mxl" hidden multiple @change="onFileChange">
 
       <!-- 搜索 -->
       <div class="pl-search">
@@ -925,7 +930,7 @@ const showAuth = ref(false);
         <!-- 智能视图：div 保留（命中区/图标排版不动），补 button 语义 + 键盘 -->
         <div class="pl-item" role="button" tabindex="0" :title="t('全部曲目')" :class="{ on: isAllView }"
              :aria-current="isAllView ? 'true' : undefined" @click="playlist.select('all')" @keydown="onViewKey($event, 'all')">
-          <Icon name="music" :size="13" /><span class="pl-sr">{{ t('全部曲目') }}</span><em>{{ state.songs.length }}</em>
+          <Icon name="music" :size="13" /><span class="pl-sr">{{ t('全部曲目') }}</span><em>{{ app.midiSongs.length }}</em>
         </div>
         <div class="pl-item" role="button" tabindex="0" :title="t('收藏')" :class="{ on: isFavView }"
              :aria-current="isFavView ? 'true' : undefined" @click="playlist.select('favorites')" @keydown="onViewKey($event, 'favorites')">
@@ -1038,6 +1043,7 @@ const showAuth = ref(false);
         </div>
       </div>
       </div>
+      </template>
     </div>
 
     <div style="padding:var(--sp-3) var(--sp-4);border-top:1px solid var(--border)" class="small muted row">

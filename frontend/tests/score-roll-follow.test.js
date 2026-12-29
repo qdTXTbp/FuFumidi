@@ -16,6 +16,7 @@ const jianpuData = compileFunction(core + '\nreturn jianpuData')();
 function setup(view, app, exposed) {
   const watchers = [];
   const scope = {
+    useLinked: () => app.linked || {choice:{value:{}},clock:{value:null}},
     ...roll, ...meter, ...ranges, trackColorOf: (tr,i,opts) => tr.color || opts.seed + i, noteWindow, jianpuData, useAppStore: () => app,
     ref: value => ({value}), computed: getter => ({get value() { return (getter.get || getter)(); }}),
     watch: (source, fn) => watchers.push({source, fn}), defineProps: noop, useUpdateGuard: noop,
@@ -199,4 +200,18 @@ test('unnamed MIDI uses the library title as palette seed across roll and score,
   const b=setup('views/ViewScore.vue',app,'scoreColors');
   assert.deepEqual(a.colors.value,['untitled.mid0','#22c55e']);
   assert.deepEqual(b.scoreColors.value,a.colors.value);
+});
+
+test('linked score bar jumps seek the recording, never the inactive MIDI player',()=>{
+  const model=song();
+  const map={midiToAudio:x=>x<6?x*1.06+.25:null,audioToMidi:x=>(x-.25)/1.06};
+  const app={isAudio:true,currentSong:{kind:'audio'},curSec:.25,seekSec(v){this.curSec=v},toast:noop,
+    linked:{choice:{value:{midi:{name:'Practice'}}},clock:{value:{map,song:model}}}};
+  const ui=setup('views/ViewScore.vue',app,'goToBar,seekScore,song,currentSong');
+  assert.equal(ui.song.value,model);
+  assert.equal(ui.currentSong.value.name,'Practice');
+  ui.goToBar(2);
+  assert.equal(app.curSec,2.37);
+  ui.seekScore(7);
+  assert.equal(app.curSec,2.37);
 });
