@@ -41,8 +41,11 @@ const page = computed(() => lines.value.slice(offset.value,offset.value+pageSize
 const hasLyrics = computed(() => lines.value.some(line => line.text));
 const patch = computed(() => audioLabelPatch(props.row, draft.value));
 
+const tagDialog = ref(null), review = shallowRef(null), checked = ref([]), tagResult = ref('');
 watch(() => props.row.id, () => {
   editing.value = false;
+  tagResult.value='';
+  tagDialog.value?.close();
   panel.value = props.playing || props.row.hasLyrics ? 'lyrics' : 'info';
 }, {immediate:true});
 watch([() => props.row.id, () => props.row.path, () => props.row.mtimeMs, retry], async (_values, _previous, onCleanup) => {
@@ -106,9 +109,44 @@ function dismiss() {
   if (editing.value) editing.value = false;
   else emit('close');
 }
+async function openReview(undo=false) {
+  const row=props.row;
+  if(busy.value||!row.tagRevision||!props.editable)return;
+  checked.value=[];
+  tagResult.value='';
+  review.value={row,undo};
+  await nextTick();
+  if(review.value?.row.id===props.row.id)tagDialog.value?.showModal();
+}
+async function writeTags(){
+  const {row,undo}=review.value;
+  if(!props.editable||busy.value||(!undo&&!checked.value.length))return;
+  const targets=undo?['undo']:[...checked.value];
+  busy.value=true;
+  try{
+    if(row.id!==props.row.id||row.tagRevision!==props.row.tagRevision)throw Error('AUDIO_CHANGED');
+    const result=await window.fuBridge?.localAudio?.writeTags(row.id,row.tagRevision,targets);
+    if(!result||result.id!==row.id||result.error)throw Error(result?.error||'AUDIO_SAVE');
+    emit('updated',result);
+    if(row.id===props.row.id)tagResult.value=undo?t('已撤销写回，曲库编辑保留'):t('文件已更新，音频帧校验通过');
+  }catch(e){
+    if(row.id!==props.row.id)return;
+    if(e.message==='AUDIO_RECOVERY')tagResult.value=t('恢复失败，请保留同目录的 .orig 备份');
+    else if(e.message==='AUDIO_BUSY')tagResult.value=t('请先切换曲目或等待播放任务结束');
+    else if(e.message==='AUDIO_TAGS')tagResult.value=t('文件含特殊标签或有多个来源，仅保存到曲库');
+    else if(e.message==='AUDIO_DUPLICATE')tagResult.value=t('写入后与其他曲目重复，已取消');
+    else if(e.message==='AUDIO_CHANGED')tagResult.value=t('文件或曲库已变化，已取消写回');
+    else if(e.message==='AUDIO_SPACE'||e.message==='ENOSPC')tagResult.value=t('可用磁盘空间不足');
+    else tagResult.value=t('写回失败，请检查文件状态和权限');
+  }finally{
+    busy.value=false;
+    tagDialog.value?.close();
+  }
+}
 async function save(mode) {
   if (!props.editable || busy.value) return;
   const id = props.row.id;
+  tagResult.value='';
   busy.value = true;
   try {
     const api = window.fuBridge?.localAudio;
@@ -181,6 +219,15 @@ async function save(mode) {
             {{ t('恢复原封面') }}
           </button>
         </div>
+        <div v-if="editable && row.tagRevision" class="ai-cover-actions">
+          <button v-if="row.tagChanges?.length" type="button" class="btn sm" :disabled="busy" @click="openReview()">
+            <Icon name="save" :size="14"/>{{t('写入 FLAC 原件')}}
+          </button>
+          <button v-if="row.tagUndo" type="button" class="btn sm ghost" :disabled="busy" @click="openReview(true)">
+            <Icon name="undo" :size="14"/>{{t('撤销写回')}}
+          </button>
+        </div>
+        <small v-if="tagResult" role="status" class="ai-tag-status">{{tagResult}}</small>
         <dl v-if="stream.length" class="ai-stream">
           <div v-for="[label,value] in stream" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
         </dl>
@@ -216,6 +263,29 @@ async function save(mode) {
       </template>
     </template>
   </section>
+  <Teleport to="body">
+    <dialog ref="tagDialog" class="ai-tag-review" aria-labelledby="review-title" @cancel="busy&&$event.preventDefault()" @keydown.stop @close="review=null">
+      <form v-if="review" @submit.prevent="writeTags">
+        <strong id="review-title">{{review.undo?t('撤销写回'):t('写入 FLAC 原件')}}</strong>
+        <small>{{review.row.path}}</small>
+        <p>{{review.undo?t('恢复上次写入前的文件，保留曲库编辑。'):t('仅写入勾选的项目，可撤销最近一次写回。')}}</p>
+        <template v-if="!review.undo">
+          <label v-for="key of review.row.tagChanges" :key="key">
+            <input type="checkbox" v-model="checked" :value="key" :disabled="busy">
+            <b>{{key==='cover'?t('封面'):labels[key]}}</b>
+            <img v-if="key==='cover'" v-audio-cover="review.row" alt="">
+            <span v-else>{{review.row[key]}}</span>
+          </label>
+        </template>
+        <footer>
+          <button type="button" class="btn" autofocus :disabled="busy" @click="tagDialog.close()">{{t('取消')}}</button>
+          <button type="submit" class="btn primary" :disabled="busy||(!review.undo&&!checked.length)">
+            {{busy?t('校验中'):review.undo?t('确认撤销'):t('确认写入')}}
+          </button>
+        </footer>
+      </form>
+    </dialog>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -313,4 +383,15 @@ async function save(mode) {
   .ai-nav .ai-edit {margin-left:0}
   .ai-fields,.ai-labels {grid-template-columns:minmax(0,1fr)}
 }
+.ai-tag-status{display:block;margin:var(--sp-2) 0;color:var(--ink);overflow-wrap:anywhere}
+.ai-tag-review{width:min(440px,92vw);max-height:90vh;overflow:auto;margin:auto;background:var(--canvas);color:var(--ink);border:1px solid var(--hairline);border-radius:var(--r-lg);padding:var(--sp-5);font-size:var(--fs-sm)}
+.ai-tag-review::backdrop{background:rgb(0 0 0/.46)}
+.ai-tag-review form{display:grid;gap:var(--sp-2)}
+.ai-tag-review small,.ai-tag-review span{overflow-wrap:anywhere;color:var(--steel)}
+.ai-tag-review label,.ai-tag-review footer{display:flex;gap:var(--sp-2);align-items:center;min-width:0}
+.ai-tag-review label{cursor:pointer;min-height:32px}
+.ai-tag-review b{font-weight:500;flex-shrink:0}
+.ai-tag-review p{margin:0}
+.ai-tag-review img{width:42px;height:42px;object-fit:contain}
+.ai-tag-review footer{justify-content:flex-end;border-top:1px solid var(--hairline);padding-top:var(--sp-3)}
 </style>

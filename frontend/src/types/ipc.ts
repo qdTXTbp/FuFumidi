@@ -1313,8 +1313,10 @@ export type LocalAudioRow = {
   title:string; album:string; artist:string; genre:string; year:string; tags?:string; trackNumber:number;
   duration:number; dur:number; added:number; startSec?:number; endSec?:number; size:number; mtimeMs:number;
   embedded:boolean; coverVersion?:number; hasLyrics:boolean; gain:number; peak:number;
+  tagRevision?:string; tagChanges?:LocalAudioTag[]; tagUndo?:boolean;
   bitrate:number; sampleRate:number; bits:number; channels:number; container:string; codec:string; mime:string;
 };
+type LocalAudioTag = 'title' | 'artist' | 'album' | 'genre' | 'year' | 'trackNumber' | 'cover';
 type LocalAudioReply<T> = Promise<T | {error:string}>;
 type LocalAudioImport = {cancelled?:boolean;count:number;duplicates:number;failures:number;
   errors?:Array<{name:string;error:string}>;lists?:Array<{name:string;songIds:string[]}>};
@@ -1332,6 +1334,7 @@ export interface LocalAudioBridge {
   detail(id:string,part:'cover'|'lyrics'|'location'):LocalAudioReply<{data:string}|boolean>;
   labels(id:string,values:Partial<LocalAudioRow>):LocalAudioReply<LocalAudioRow>;
   cover(id:string,reset?:boolean):LocalAudioReply<LocalAudioRow|{cancelled:true}>;
+  writeTags(id:string,revision:string,targets:LocalAudioTag[]|['undo']):LocalAudioReply<LocalAudioRow>;
   locate(id:string):LocalAudioReply<LocalAudioRow|{cancelled:true}>;
   hide(id:string):LocalAudioReply<boolean>;
   export(ids:string[],format:'m3u'|'m3u8'|'pls'):LocalAudioReply<{count:number}|{cancelled:true}>;

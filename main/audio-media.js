@@ -75,6 +75,7 @@ function createMediaService() {
     } catch { return new Response(null,{status:404,headers}); }
     finally { if (file) await file.close().catch(()=>{}); }
   }
-  return {issue,release,close,handle,scheme:SCHEME};
+  const holds=path=>Array.from(tickets.values()).some(row=>row.path===path);
+  return {issue,release,close,handle,holds,scheme:SCHEME};
 }
 module.exports={registerMediaScheme,byteRange,createMediaService};

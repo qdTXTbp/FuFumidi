@@ -7,6 +7,7 @@ const fs=require('node:fs');
 const fsp=fs.promises;
 const {randomUUID}=require('node:crypto');
 const {setImmediate:yieldTask}=require('node:timers/promises');
+const flac=require('./audio-flac-tags');
 const {createMediaService}=require('./audio-media');
 const {EXT,validPath,audioFile,inspect,keyOf,unchanged,fingerprint,createAudioProbe,localLyrics}=require('./audio-probe');
 const {readAudioPlaylist,formatAudioPlaylist,isAudioPlaylist}=require('./audio-playlist-formats');
@@ -14,8 +15,13 @@ const selectAudio={properties:['openFile','multiSelections'],filters:[{name:'Aud
 const selectFolder={properties:['openDirectory','createDirectory']};
 const columnNames=['title','album','artist','genre','year','tags','trackNumber'];
 function trimRow(row) {
-  const {lyrics,ino,dev,override,...info}=row;
-  return {...info,...override,hasLyrics:!!lyrics,folder:path.dirname(row.path),displayName:path.basename(row.path)};
+  const {lyrics,ino,dev,override,recordingVersion,embeddedCoverVersion,...info}=row;
+  const result={...info,...override,fp:recordingVersion||row.fp,hasLyrics:!!lyrics,folder:path.dirname(row.path),displayName:path.basename(row.path)};
+  if(flac.writable(row)&&(row.tagUndo||flac.pending(row).length)){
+    result.tagChanges=flac.pending(row);
+    result.tagRevision=flac.revision(row);
+  }
+  return result;
 }
 function identity(st) {return [keyOf(st.path),st.size,st.mtimeMs,st.ino,st.dev].join('\0');}
 function region(options={}) {
@@ -37,6 +43,7 @@ function createIndex({directory,probe}) {
     'CREATE TABLE IF NOT EXISTS audio (id TEXT PRIMARY KEY,fp TEXT UNIQUE NOT NULL,record TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);'+
     'CREATE TABLE IF NOT EXISTS source (location TEXT NOT NULL, region TEXT NOT NULL, stamp TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (location,region));'+
     'CREATE INDEX IF NOT EXISTS alias_lookup ON source(id);'+
+    'CREATE TABLE IF NOT EXISTS flac_undo (id TEXT PRIMARY KEY,before_fp TEXT NOT NULL,after_fp TEXT NOT NULL,header BLOB NOT NULL,cover_version INTEGER NOT NULL);'+
     'CREATE TABLE IF NOT EXISTS cover (id TEXT PRIMARY KEY, data TEXT NOT NULL);');
   const byId=db.prepare('SELECT record FROM audio WHERE id=? AND hidden=0');
   const byContent=db.prepare('SELECT record,hidden FROM audio WHERE fp=?');
@@ -151,7 +158,61 @@ function createIndex({directory,probe}) {
     return trimRow(row);
   }
   function cover(id){return db.prepare('SELECT data FROM cover WHERE id=?').get(id)?.data || '';}
-  return {get,usable,page,add,hide,updateLabels,setCover,cover,close:()=>db.close()};
+  // The renderer submits an ID, reviewed revision and field names only, never a
+  // path, new bytes or additional values. Only a single, full-file source qualifies.
+  const writing=new Set();
+  async function writeTags(id,revision,targets,{signal,holds=()=>false,imageSize}={}){
+    const row=get(id);
+    if(writing.has(id))throw Error('AUDIO_BUSY');
+    if(!flac.writable(row)||!Array.isArray(targets)||!targets.length||targets.length>7||
+        new Set(targets).size!==targets.length)throw Error('AUDIO_TAGS');
+    function check(){
+      if(flac.revision(get(id))!==revision)throw Error('AUDIO_CHANGED');
+      if(holds(row.path))throw Error('AUDIO_BUSY');
+      const sources=db.prepare('SELECT location,region,id FROM source WHERE id=? OR location=? COLLATE NOCASE LIMIT 2').all(id,row.path);
+      if(sources.length!==1||sources[0].id!==id||sources[0].location!==row.path||sources[0].region!=='')
+        throw Error('AUDIO_TAGS');
+    }
+    check();
+    // WAL + rollback metadata live on the profile's volume, which may be
+    // separate from the source disk. Refuse before staging on a full profile.
+    const disk=fs.statfsSync(directory,{bigint:true});
+    if(disk.bavail*disk.bsize<64n*1024n*1024n)throw Error('AUDIO_SPACE');
+    const restoring=targets.length===1&&targets[0]==='undo';
+    const undo=restoring?db.prepare('SELECT * FROM flac_undo WHERE id=?').get(id):null;
+    const pending=flac.pending(row),changes={};
+    let art=null;
+    if(restoring){
+      if(!row.tagUndo||undo?.after_fp!==row.fp)throw Error('AUDIO_CHANGED');
+    }else for(const k of targets){
+      if(!pending.includes(k))throw Error('AUDIO_TAGS');
+      if(k==='cover'){
+        const url=cover(id),prefix='data:image/jpeg;base64,';
+        if(!url.startsWith(prefix)||!imageSize)throw Error('AUDIO_TAGS');
+        const data=Buffer.from(url.slice(prefix.length),'base64');
+        art={data,...imageSize(data)};
+      }else changes[k]=row.override[k];
+    }
+    writing.add(id);
+    try {
+      return await flac.writeFlac({row,changes,cover:art,undo,signal,probe,commit:({info,fp,header,stamp})=>{
+        check();
+        if(byContent.get(fp))throw Error('AUDIO_DUPLICATE');
+        const next={...row,...info,...stamp,fp,recordingVersion:row.recordingVersion||row.fp,
+          title:info.title||path.parse(row.path).name,tagUndo:!restoring,
+          embeddedCoverVersion:restoring?undo.cover_version:art?row.coverVersion:row.embeddedCoverVersion};
+        const result=trimRow(next);
+        transaction(()=>{
+          if(restoring)db.prepare('DELETE FROM flac_undo WHERE id=?').run(id);
+          else db.prepare('INSERT OR REPLACE INTO flac_undo(id,before_fp,after_fp,header,cover_version) VALUES(?,?,?,?,?)')
+            .run(id,row.fp,fp,header,row.embeddedCoverVersion||0);
+          put(next);
+        });
+        return result;
+      }});
+    }finally{writing.delete(id);}
+  }
+  return {get,usable,page,add,hide,updateLabels,setCover,cover,writeTags,close:()=>db.close()};
 }
 
 async function* walk(folder,signal) {
@@ -341,6 +402,9 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
     const cover=img.resize({width:Math.max(1,Math.round(dim.width*s)),height:Math.max(1,Math.round(dim.height*s))}).toJPEG(90);
     return index().setCover(id,'data:image/jpeg;base64,'+cover.toString('base64'));
   });
+  bind('write-tags',({session},id,revision,targets)=>job(session,'write-tags',signal=>
+    index().writeTags(id,revision,targets,{signal,holds:media.holds,
+      imageSize:data=>nativeImage.createFromBuffer(data).getSize()})));
   bind('hide',(_c,id)=>index().hide(id));
   bind('locate',async({win},id)=>{
     const db=index(),old=db.get(id);
@@ -363,6 +427,10 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
     for(const id of owners.keys())clear(id);
     database?.close();
   });
-  return {source:id=>index().usable(id),probe};
+  return {async source(id){
+    const row=await index().usable(id);
+    // The audio packet stream and hence the MIDI alignment remain the same.
+    return row.recordingVersion?{...row,fp:row.recordingVersion}:row;
+  },probe};
 }
 module.exports={createIndex,importAudio,registerAudioLibrary};

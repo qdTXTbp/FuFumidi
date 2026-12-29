@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
     detail: (id,part) => ipcRenderer.invoke('local-audio:detail',id,part),
     labels: (id,values) => ipcRenderer.invoke('local-audio:labels',id,values),
     cover: (id,reset=false) => ipcRenderer.invoke('local-audio:cover',id,reset),
+    writeTags: (id,revision,targets) => ipcRenderer.invoke('local-audio:write-tags',id,revision,targets),
     locate: id => ipcRenderer.invoke('local-audio:locate',id),
     hide: id => ipcRenderer.invoke('local-audio:hide',id),
     export: (ids,format) => ipcRenderer.invoke('local-audio:export',ids,format),
