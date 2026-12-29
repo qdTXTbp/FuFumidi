@@ -7,6 +7,7 @@ import { fmtTime } from '../../core/util.js';
 import { audioLyricIndex, vAudioCover } from '../../core/media-library/metadata.js';
 import { readLibraryLyrics } from '../../core/media-library/analyser.js';
 import Icon from '../Icon.vue';
+import AudioOutput from './AudioOutput.vue';
 
 defineEmits(['link']);
 const audio=useListening(), app=useAppStore();
@@ -123,7 +124,7 @@ async function jump(sec) {
           <div v-if="details || (owns && !row.legacy)" class="stream">
             <small v-if="details">{{ details }}</small>
             <small v-if="owns && !row.legacy" class="decoder" data-audio-decoder>
-              {{ audio.decoded?t('本地解码'):t('原生播放') }}
+              {{ ['pcm','armed'].includes(app.audioOutputMode)?t('PCM 分块播放'):audio.decoded?t('本地解码'):t('原生播放') }}
             </small>
           </div>
         </div>
@@ -162,6 +163,7 @@ async function jump(sec) {
           <button type="button" :aria-pressed="!isLyrics" @click="open('queue')">
             <Icon name="list" :size="15"/>{{ t('播放队列') }} <small>{{ queue.length }}</small>
           </button>
+          <AudioOutput/>
         </header>
         <div v-if="!items.length" class="blank">
           <Icon :name="isLyrics?'lyrics':'list'" :size="28"/>

@@ -1,6 +1,7 @@
 // Pinia 应用主 Store：播放 / 歌单 / 混音 / UI / 导入恢复
 // 所有组件直接使用 Pinia store，store.js 兼容层已移除
 import { defineStore } from 'pinia';
+import { watch } from 'vue';
 import { ensureAudio, ensureEngineHealthy } from '../audio';
 import { parseMidi, buildSong } from '../core/midi';
 import { fmtTime } from '../core/util';
@@ -12,6 +13,7 @@ import { bridge } from '../api';
 import { t } from '../core/i18n';
 import { playbackPrefs } from '../core/playback_prefs';
 import { seekTarget } from '../core/transport_keys';
+import { libraryPlayback } from '../core/media-library/playback.js';
 
 /* 音频曲目（播客 / 有声书）的播放元素与 objectURL。
    ★ 放**模块级**而不是 store state：它们是 DOM 节点与浏览器对象，塞进 reactive 会被 Proxy 包一层，
@@ -20,16 +22,18 @@ let audioEl: HTMLAudioElement | null = null;
 let audioUrl = '';
 let audioSongId: string | null = null;
 let audioPlayRequest = 0;
+let audioSession = 0;
 let selectionEpoch = 0;
+let unwatchQueue: (()=>void) | undefined;
 let listening: ReturnType<typeof import('./listening.js').useListening> | null = null;
 export function bindAudioLibrary(store: ReturnType<typeof import('./listening.js').useListening>) {
   listening = store;
+  unwatchQueue?.();
+  unwatchQueue=watch(()=>[store.queueIds.slice(),store.decoding],()=>audioBranch?.refresh());
 }
-export function libraryAudioElement() { return audioEl; }
-let mediaNode: MediaElementAudioSourceNode | undefined;
-export function libraryAudioSource() { return mediaNode ?? null; }
-let audioGain: GainNode | undefined;
-let balance: StereoPannerNode | undefined;
+let audioBranch: ReturnType<typeof libraryPlayback> | null = null;
+export function libraryAudioElement() { return audioBranch?.current() ?? audioEl; }
+export function libraryAudioSource() { return audioBranch?.input ?? null; }
 
 // 只调整媒体元素的播放倍率。切歌时浏览器会把 playbackRate 重置为默认倍率。
 function setLibraryAudioRate(el: HTMLAudioElement, rate: number) {
@@ -44,12 +48,13 @@ function syncAudioClock(state: {
   isAudio: boolean; currentId: string | null; studioPlaying: boolean;
   totalSec: number; curSec: number; progress: number;
 }) {
-  if (!audioEl || !audioUrl || audioEl.currentSrc !== audioUrl || !state.isAudio ||
+  const active = libraryAudioElement();
+  if (!active || !audioUrl || active.currentSrc !== audioUrl || !state.isAudio ||
       state.currentId !== audioSongId || state.studioPlaying) return;
-  const duration = audioEl.duration;
+  const duration = active.duration;
   if (!Number.isFinite(duration) || duration <= 0) return;
   state.totalSec = duration;
-  state.curSec = Math.max(0, Math.min(duration, audioEl.currentTime || 0));
+  state.curSec = Math.max(0, Math.min(duration, active.currentTime || 0));
   state.progress = state.curSec / duration;
 }
 
@@ -360,6 +365,8 @@ export const useAppStore = defineStore('app', {
     currentId: null as string | null,
     pendingMidiTrack: null as null | { id:string; drum:boolean },
     pendingCoverVoice: '', // One-shot, in-memory selection from the resource manager.
+    audioOutputMode: '',
+    audioOutputHz: 0,
     playing: false,
     studioPlaying: false,
     curSec: 0,
@@ -802,7 +809,7 @@ export const useAppStore = defineStore('app', {
       const rows = new Set([...ids, ...managed]);
       if (!rows.size) return;
       if (this.currentId && rows.has(this.currentId)) {
-        if (this.isAudio) audioEl?.pause();
+        if (this.isAudio) this.releaseAudio();
         ensureAudio().player.stop();
         this.playing=false;this.currentId=null;this.tracks=[];
         try { localStorage.removeItem('fufumidi_active'); } catch {}
@@ -830,7 +837,7 @@ export const useAppStore = defineStore('app', {
       const { player } = ensureAudio();
       const requested = selectionEpoch;
       if (wasCurrent) {
-        if (this.isAudio) audioEl?.pause();
+        if (this.isAudio) this.releaseAudio();
         player.stop(); this.playing = false; this.currentId = null; this.tracks = [];
         try { localStorage.removeItem('fufumidi_active'); } catch (e) {}
       }
@@ -1026,9 +1033,10 @@ export const useAppStore = defineStore('app', {
       const synced = await idbPut(STORE_SONGS, { ...previous, id, name, ...meta, bytes });
       return { ok: true, message: synced ? undefined : t('本地备用索引写入失败，主索引已更新。') };
     },
-    // 音频曲目播放元素：接入合成器效果链（EQ/空间声对音频同样生效）
-    releaseAudio() {
+    releaseAudio(restoreDevice = true) {
       audioPlayRequest++;
+      audioSession++;
+      audioBranch?.reset(restoreDevice);
       if (audioEl) {
         audioEl.onended=null;
         audioEl.pause();
@@ -1039,37 +1047,75 @@ export const useAppStore = defineStore('app', {
       else if (audioUrl) listening?.release(audioUrl);
       audioUrl='';audioSongId=null;
     },
-    applyAudioOutput(item?: any) {
-      item ??= this.currentSong;
-      const prefs=listening?.prefs;
-      if (!audioGain || !prefs) return;
-      const at=audioGain.context.currentTime;
-      const gain=Number(item?.audio?.gain || 0), peak=Number(item?.audio?.peak || 0);
-      const amount=prefs.level ? Math.min(4,10**(gain/20),peak>0?1/peak:4) : 1;
-      audioGain.gain.setTargetAtTime(amount,at,0.015);
-      balance?.pan.setTargetAtTime(Math.max(-1, Math.min(1, Number(prefs.balance)||0)),at,0.015);
+    async applyAudioOutput() {
+      if(this.isAudio && this.currentId===audioSongId && audioBranch)await audioBranch.apply();
     },
-    ensureAudioEl(): any {
-      if (audioEl) return audioEl;
-      const el = new Audio();
-      el.crossOrigin = 'anonymous';
-      el.preload = 'auto';
-      // Also update while paused, before playback, or when RAF is suspended.
-      const update = () => syncAudioClock(this);
-      el.onloadedmetadata = el.ondurationchange = update;
-      el.onseeked = el.onpause = el.ontimeupdate = update;
+    ensureAudioEl(ready?: HTMLAudioElement): any {
+      // A media element remains bound to its first AudioContext, even after
+      // disconnect(). Never reuse it when the engine rebuilt that context.
+      if(audioBranch?.ctx.state==='closed') {
+        audioBranch.dispose();
+        audioBranch=null;audioEl=null;
+      }
+      const el=ready || audioEl || new Audio();
+      if(!ready && !audioEl){el.crossOrigin='anonymous';el.preload='auto';}
+      audioEl=el;
+      const update=()=>syncAudioClock(this);
+      el.onloadedmetadata=el.ondurationchange=el.onseeked=el.onpause=update;
+      el.ontimeupdate=()=>{update();if(audioEl===el)void audioBranch?.warm();};
+      const ended=()=>{
+        if(!audioUrl || this.currentId!==audioSongId || this.studioPlaying)return;
+        if(this.currentId)this.clearResumePos(this.currentId);
+        if(listening?.decoding){this.playing=false;return;}
+        try {window.__fufumidiAutoNext?.();} catch {}
+      };
+      const session=audioSession;
+      el.onended=()=>{
+        if(session===audioSession && audioEl===el && !audioBranch?.pcm() && (el.currentSrc||el.src)===audioUrl)ended();
+      };
       try {
-        const { ctx, synth } = ensureAudio();
-        const src = ctx.createMediaElementSource(el);
-        mediaNode = src;
-        audioGain = ctx.createGain();
-        balance = ctx.createStereoPanner();
-        // Use the same master as MIDI so volume and the FX bypass work once.
-        src.connect(audioGain).connect(balance).connect(synth.master);
-        el.volume=1;
-      } catch (e) { try { el.volume=this.volume; } catch {} }
-      audioEl = el;
-      return el;
+        const {ctx,synth}=ensureAudio();
+        if(!audioBranch || audioBranch.ctx!==ctx) {
+          audioBranch?.dispose();
+          audioBranch=libraryPlayback({
+            ctx,synth,api:bridge?.localAudio,devices:navigator.mediaDevices,
+            media:()=>audioEl,prefs:()=>listening?.prefs||{},volume:()=>this.volume,tempo:()=>this.tempo,
+            row:()=>this.currentSong?.audio,lookup:(id:string)=>this.songs.find(item=>item.id===id)?.audio,
+            nextId:()=>{
+              if(!this.isAudio || this.currentId!==audioSongId || this.studioPlaying ||
+                 this.playMode==='shuffle' || this.playMode==='once' || listening?.decoding)return null;
+              const id=this.pickNeighborId(1);
+              return id===this.currentId && this.playMode==='order'?null:id;
+            },
+            advance:(row:any,url:string)=>{
+              const previous=this.currentId;
+              audioSongId=row.id;audioUrl=url;
+              this.currentId=row.id;
+              if(previous)this.clearResumePos(previous);
+              if(listening) {
+                listening.prefs.selected=row.id;
+                listening.decoded=false;
+                listening.savePrefs();
+              }
+              try {localStorage.setItem('fufumidi_active',row.id);} catch {}
+              commitSongTab('follow',row.id,this.currentSong?.name||row.id);
+              update();this.trackPlay();
+            },
+            finished:ended,clock:update,status:(s:string)=>{this.audioOutputMode=s;},
+            notify:()=>{this.playing=false;this.toast(t('音频播放失败，请检查文件或音频设备'),'warn');},
+            fallback:()=>{
+              if(listening){listening.prefs.output='';listening.savePrefs();}
+              this.toast(t('输出设备不可用，已切回系统默认'),'warn');
+            },
+          });
+          this.audioOutputHz=ctx.sampleRate;
+        }
+      } catch {
+        this.audioOutputHz=0;
+        audioBranch=null;
+        el.volume=this.volume;
+      }
+      return libraryAudioElement();
     },
     async selectSong(id: string, source: SongSelection = 'manual'): Promise<true | undefined> {
       const epoch = ++selectionEpoch;
@@ -1094,34 +1140,50 @@ export const useAppStore = defineStore('app', {
       }
       // 音频曲目：不经 MIDI 解析/player，改走 <audio> 元素（仍接 EQ 效果链）
       if (item.kind === 'audio') {
-        const media=item.audio && listening ? await listening.prepare(id) : null;
-        const bytes = item.audio ? null : await cachedSongBytes(item);
+        const ready=source==='follow'?audioBranch?.claim(id):null;
+        const media=ready || (item.audio && listening ? await listening.prepare(id) : null);
+        const bytes=item.audio ? null : await cachedSongBytes(item);
         if (selectionEpoch !== epoch || !this.songs.includes(item) || tabClosed()) {
-          if(media) listening?.release(media.url);
+          if(media)listening?.release(media.url);
           return;
         }
         if (!media && !bytes) { if (!item.audio) this.toast(t('请先选择音频文件'), 'warn'); return; }
-        const el = this.ensureAudioEl();
         ensureAudio().player.stop();
-        this.releaseAudio();
+        this.releaseAudio(false);
+        const el=this.ensureAudioEl(ready?.el);
         listening?.switched(this,'audio',!!media?.decoded);
-        this.applyAudioOutput(item);
         audioUrl = media ? media.url : URL.createObjectURL(new Blob([bytes!.slice().buffer]));
         audioSongId = id;
         setLibraryAudioRate(el, this.tempo);
-        el.src = audioUrl;
-        const sourceUrl = audioUrl;
-        el.onended = () => {
-          if (audioUrl !== sourceUrl || this.currentSong !== item) return;
-          try { window.__fufumidiAutoNext?.(); } catch (e) {}
-        };
+        if (!ready) el.src = audioUrl;
         try { localStorage.setItem('fufumidi_active', id); } catch (e) {}
         this.currentId = id; this.playing = false; this.curSec = 0; this.progress = 0; this.tracks = []; this.totalSec = 0;
+        if(audioBranch){
+          try {
+            audioBranch.mount(audioUrl,!!media?.decoded);
+            await this.applyAudioOutput();
+          } catch {
+            if(epoch!==selectionEpoch)return;
+            audioBranch.dispose();audioBranch=null;this.audioOutputHz=0;
+            el.volume=this.volume;
+          }
+        }
+        if(epoch!==selectionEpoch || this.currentId!==id)return;
+        syncAudioClock(this);
         try {
           const rp = JSON.parse(localStorage.getItem('fufumidi_resume') || '{}');
-          const pos = rp[id];
-          if (pos && pos >= 30) { el.addEventListener('loadedmetadata', () => { if (epoch !== selectionEpoch) return; try { el.currentTime = Number.isFinite(el.duration) ? Math.max(0, Math.min(pos, el.duration - 0.001)) : pos; } catch (e) {} }, { once: true }); this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok'); }
-        } catch (e) {}
+          const pos = Number(rp[id]);
+          if(Number.isFinite(pos) && pos>=30) {
+            const active=libraryAudioElement();
+            const restore=()=>{
+              if (epoch!==selectionEpoch || active!==libraryAudioElement())return;
+              try {active.currentTime=Number.isFinite(active.duration)?Math.max(0,Math.min(pos,active.duration-0.001)):pos;} catch {}
+            };
+            if(active?.duration>0)restore();
+            else active?.addEventListener('loadedmetadata',restore,{once:true});
+            this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok');
+          }
+        } catch {}
         commitSongTab(source, id, item.name);
         return true;
       }
@@ -1278,8 +1340,14 @@ export const useAppStore = defineStore('app', {
       const requested = selectionEpoch;
       const rv = await ensureEngineHealthy();
       if (rv.rebuilt && this.currentId && this.playing && requested === selectionEpoch) {
+        const position=this.curSec;
         this.playing = false;
         if (!await this.selectSong(this.currentId, 'rebuild') || selectionEpoch !== requested + 1) return rv;
+        if(this.isAudio) {
+          this.seekSec(position);
+          await this.togglePlay();
+          return rv;
+        }
         const { player } = ensureAudio();
         player.play();
         this.playing = true;
@@ -1288,7 +1356,7 @@ export const useAppStore = defineStore('app', {
     },
     stopPlay() {
       if (projectPlayback?.owns(this.currentId)) projectPlayback.stop();
-      if (this.isAudio && audioEl) { audioPlayRequest++; audioEl.pause(); audioEl.currentTime = 0; this.playing = false; this.curSec = 0; this.progress = 0; this.clearResumePos(this.currentId); return; }
+      if (this.isAudio && audioEl) { audioPlayRequest++; const active=libraryAudioElement(); active.pause(); active.currentTime = 0; this.playing = false; this.curSec = 0; this.progress = 0; this.clearResumePos(this.currentId); return; }
       const { player } = ensureAudio();      player.stop();
       this.playing = false;
       this.curSec = 0;
@@ -1304,6 +1372,7 @@ export const useAppStore = defineStore('app', {
       this.playMode = seq[(i + 1) % seq.length] || 'order';
       if(this.isAudio && listening) {
         listening.prefs.playMode=this.playMode;listening.savePrefs();
+        audioBranch?.refresh();
       } else try { localStorage.setItem('fufumidi_playmode', this.playMode); } catch (e) {}
       const label: Record<string, string> = { order: t('顺序播放'), once: t('播完就停'), shuffle: t('随机播放'), repeatOne: t('单曲循环'), loopAll: t('列表循环') };
       this.toast(t(label[this.playMode] || this.playMode), 'ok');
@@ -1338,6 +1407,7 @@ export const useAppStore = defineStore('app', {
       if (this.isAudio) {
         const el = this.ensureAudioEl();
         const request = ++audioPlayRequest;
+        this.playing=true;
         try { await el.play(); }
         catch (error) {
           if (epoch === selectionEpoch && request === audioPlayRequest) {
@@ -1357,6 +1427,7 @@ export const useAppStore = defineStore('app', {
     // 无缝播放：播放期间按当前模式预解析下一首，自动切歌时无需再等 parseMidi
     preloadNext() {
       try {
+        if(this.isAudio){audioBranch?.refresh();return;}
         if (this.playMode === 'shuffle' || this.playMode === 'once') return;   // 这两种模式不会自动切歌
         const nid = this.pickNeighborId(1);
         if (!nid || nid === this.currentId) return;
@@ -1477,7 +1548,7 @@ export const useAppStore = defineStore('app', {
           clearInterval(this.sleepTimer); this.sleepTimer = null; this.sleepUntil = 0;
           try { window.__fufumidiSleepFade = false; } catch (e) {}
           try { const { player } = ensureAudio(); player.pause(); } catch (e) {}
-          try { if (this.isAudio && audioEl) audioEl.pause(); } catch (e) {} // 音频曲目同样停止
+          try { if (this.isAudio && audioEl) libraryAudioElement()?.pause(); } catch (e) {} // 音频曲目同样停止
           this.playing = false;
           this.setVolume(this.volume);
           this.toast(t('睡眠定时到，已停止播放'), 'ok');
@@ -1573,9 +1644,10 @@ export const useAppStore = defineStore('app', {
     seekRatio(r: number) {
       // 音频曲目：直接设置 currentTime
       if (this.isAudio && audioEl) {
-        const d = audioEl.duration || 0;
-        if (d) audioEl.currentTime = Math.max(0, Math.min(d - 0.001, r * d));
-        this.curSec = audioEl.currentTime; this.progress = r;
+        const active=libraryAudioElement();
+        const d=active.duration||0;
+        if(d)active.currentTime=Math.max(0,Math.min(d-0.001,r*d));
+        this.curSec=active.currentTime;this.progress=d?this.curSec/d:0;
         return;
       }
       const s = this.currentSong && this.currentSong.song;
@@ -1586,7 +1658,10 @@ export const useAppStore = defineStore('app', {
       if (!Number.isFinite(v)) return;
       this.tempo = Math.max(0.25, Math.min(4, v));
       if (this.isAudio) {
-        if (audioEl && audioSongId === this.currentId) setLibraryAudioRate(audioEl, this.tempo);
+        if (audioEl && audioSongId === this.currentId) {
+          setLibraryAudioRate(audioEl, this.tempo);
+          void this.applyAudioOutput();
+        }
         return;
       }
       const { player } = ensureAudio();
@@ -1603,9 +1678,10 @@ export const useAppStore = defineStore('app', {
     /** 跳到歌曲时间轴上的某个秒（不受变速影响；音频曲目直接设 currentTime）。*/
     seekSec(sec: number) {
       if (this.isAudio && audioEl) {
-        const d = audioEl.duration || 0;
-        if (d) audioEl.currentTime = Math.max(0, Math.min(d - 0.001, Number(sec) || 0));
-        this.curSec = audioEl.currentTime;
+        const active=libraryAudioElement();
+        const d=active.duration||0;
+        if(d)active.currentTime=Math.max(0,Math.min(d-0.001,Number(sec)||0));
+        this.curSec=active.currentTime;
         this.progress = d ? this.curSec / d : 0;
         return;
       }
@@ -1624,10 +1700,11 @@ export const useAppStore = defineStore('app', {
     /** 方向键快进/快退：步长与单位来自播放偏好（core/transport_keys.js）。*/
     seekByStep(dir: number, multiplier = 1) {
       if (this.isAudio && audioEl) {
-        const d = audioEl.duration || 0;
+        const active=libraryAudioElement();
+        const d=active.duration||0;
         const step = Number(playbackPrefs.seekStep) || 5;
         const delta = playbackPrefs.seekStepUnit === "percent" ? d * step / 100 : step;
-        this.seekSec((audioEl.currentTime || 0) + (dir >= 0 ? delta : -delta));
+        this.seekSec((active.currentTime || 0) + (dir >= 0 ? delta : -delta));
         return;
       }
       const s = this.currentSong && this.currentSong.song;
@@ -1701,7 +1778,8 @@ export const useAppStore = defineStore('app', {
       try { window.__fufumidiBaseVol = this.volume; } catch (e) {}
       const { player } = ensureAudio();
       player.syn.setVolume(this.volume);
-      if (audioEl && !audioGain) audioEl.volume=this.volume;
+      if (audioEl && !audioBranch) audioEl.volume=this.volume;
+      audioBranch?.volume(this.volume);
     },
     setTrackVol(i: number, v: number) {
       const tr: any = this.tracks[i];
