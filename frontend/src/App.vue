@@ -1078,7 +1078,7 @@ onBeforeUnmount(() => {
   <!-- 全局 Web 弹窗：统一替代 window.confirm / alert / prompt -->
   <Teleport to="body">
     <Transition name="ov">
-      <div v-if="state.dialog" class="ed-modal-mask" role="dialog" aria-modal="true" :aria-label="state.dialog.title" @click.self="cancelDialog" @keydown.esc="cancelDialog">
+      <div v-if="state.dialog" class="ed-modal-mask" v-focus-trap role="dialog" aria-modal="true" :aria-label="state.dialog.title" @click.self="cancelDialog" @keydown.esc="cancelDialog">
         <div class="ed-modal" style="width:min(380px,92vw)">
           <div class="ed-modal-head">
             <b>{{ state.dialog.title }}</b>

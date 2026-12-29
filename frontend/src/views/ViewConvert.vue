@@ -1437,7 +1437,7 @@ async function renderVideo() {
         </div>
         <div class="field-row gain-row">
           <label>{{ t('输出音量') }}<b style="color:var(--brand-coral)">{{ gain }}%</b></label>
-          <NumSlider v-model="gain" :min="0" :max="150" class="range" />
+          <NumSlider v-model="gain" :default-value="100" :aria-label="t('输出音量')" :min="0" :max="150" class="range" />
         </div>
       </div>
 
@@ -1578,7 +1578,7 @@ async function renderVideo() {
           <label>{{ t('水印图片') }}</label>
           <div class="fr-inline">
             <button class="btn sm" @click="vePickWatermark">{{ VE.watermark ? t('更换') : t('选择') }}</button>
-            <NumSlider v-model="VE.watermarkOpacity" :min="0" :max="100" style="flex:1 1 80px;min-width:0" />
+            <NumSlider v-model="VE.watermarkOpacity" :default-value="50" :aria-label="t('水印不透明度')" :min="0" :max="100" style="flex:1 1 80px;min-width:0" />
           </div>
         </div>
       </div>

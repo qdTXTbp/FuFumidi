@@ -2058,7 +2058,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="kbd-row">
               <b>{{ t('最短空档') }}</b>
-              <NumSlider v-model="pb.skipSilenceMin" :min="1" :max="30" :step="0.5" unit="s" :input-width="72" :aria-label="t('最短空档')" @update:model-value="savePlayback" />
+              <NumSlider v-model="pb.skipSilenceMin" :default-value="2.5" :min="1" :max="30" :step="0.5" unit="s" :input-width="72" :aria-label="t('最短空档')" @update:model-value="savePlayback" />
             </div>
             <div class="kbd-row">
               <b>{{ t('开头静音') }}</b>
@@ -2067,7 +2067,7 @@ onBeforeUnmount(() => {
             <div class="kbd-row">
               <b>{{ t('方向键步长') }}</b>
               <div style="display:flex;gap:var(--sp-2);align-items:center">
-                <NumSlider v-model="pb.seekStep" :min="1" :max="600" :step="1" :input-width="72" :aria-label="t('方向键步长')" @update:model-value="savePlayback" />
+                <NumSlider v-model="pb.seekStep" :default-value="5" :min="1" :max="600" :step="1" :input-width="72" :aria-label="t('方向键步长')" @update:model-value="savePlayback" />
                 <select v-model="pb.seekStepUnit" class="ov-input" style="width:120px" @change="savePlayback">
                   <option value="sec">{{ t('秒') }}</option>
                   <option value="percent">{{ t('百分比') }}</option>
@@ -2078,7 +2078,7 @@ onBeforeUnmount(() => {
             <div class="kbd-row">
               <b>{{ t('长按倍数') }}</b>
               <div style="display:flex;gap:var(--sp-2);align-items:center">
-                <NumSlider v-model="pb.holdDelayMs" :min="150" :max="1500" :step="50" unit="ms" :input-width="72" :aria-label="t('长按判定')" @update:model-value="savePlayback" />
+                <NumSlider v-model="pb.holdDelayMs" :default-value="400" :min="150" :max="1500" :step="50" unit="ms" :input-width="72" :aria-label="t('长按判定')" @update:model-value="savePlayback" />
                 <select v-model.number="pb.holdRate" class="ov-input" style="width:90px" @change="savePlayback">
                   <option :value="1.5">1.5×</option>
                   <option :value="2">2×</option>

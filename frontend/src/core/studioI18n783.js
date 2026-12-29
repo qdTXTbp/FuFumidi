@@ -548,7 +548,27 @@ const labels = {
   "封面": ["Cover","カバー"],
   "校验中": ["Verifying","検証中"],
   "确认撤销": ["Confirm undo","元に戻す"],
-  "确认写入": ["Confirm write","書き込む"]
+  "确认写入": ["Confirm write","書き込む"],
+  "水印不透明度": ["Watermark opacity","透かしの不透明度"],
+  "参数值": ["Parameter value","パラメーターの値"],
+  "双击复位": ["Double-click to reset","ダブルクリックでリセット"],
+  "回车精确输入": ["Enter for precise value","Enter で数値入力"],
+  "直通输出会跳过均衡器": ["Direct output bypasses the EQ","ダイレクト出力では EQ を通りません"],
+  "开启淡入淡出会关闭无缝衔接": ["Enabling fades turns off gapless playback","フェードを有効にするとギャップレス再生はオフになります"],
+  "移动选区": ["Move selection","選択範囲を移動"],
+  "请拖入一个本地音频文件": ["Drop one local audio file","ローカル音声ファイルを1つドロップしてください"],
+  "没有其他可移动的任务": ["No other tasks can be moved","移動可能な他のタスクはありません"],
+  "请拖到同一队列中的可移动项": ["Drop on a movable item in this queue","同じキュー内の移動可能な項目にドロップしてください"],
+  "正在识别文件": ["Inspecting files","ファイルを確認中"],
+  "正在选择输出文件夹": ["Choosing an output folder","出力先を選択中"],
+  "处理中，设置已锁定": ["Settings locked during processing","処理中のため設定はロックされています"],
+  "请拖入音频、视频、图片、字幕、PDF 或压缩包": ["Drop audio, video, images, subtitles, PDFs or archives","音声・動画・画像・字幕・PDF・圧縮ファイルをドロップ"],
+  "已跳过队列中的重复文件": ["Skipped files already in the queue","キュー内の重複ファイルをスキップしました"],
+  "加入下一批": ["Add to next batch","次のバッチに追加"],
+  "取消排队": ["Cancel queued task","待機中のタスクをキャンセル"],
+  "未添加": ["Not added","追加されませんでした"],
+  "队列已切换，请重新选择文件": ["The queue changed. Please select the files again.","キューが切り替わりました。ファイルを選び直してください"],
+  "音频处理一次只接受一个文件": ["Audio processing accepts one file at a time","音声処理では一度に1つのファイルを選択してください"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

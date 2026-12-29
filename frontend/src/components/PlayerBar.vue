@@ -257,10 +257,25 @@ function applyPreset(name) {
   applyFx(); fxSave();
 }
 function toggleFxOpen() { fxOpen.value = !fxOpen.value; if (fxOpen.value) { fxLoad(); } }
-const crossfadeOn = computed(() => localStorage.getItem('fufumidi_crossfade') !== '0');
-function toggleCrossfade() {
-  const on = localStorage.getItem('fufumidi_crossfade') !== '0';
-  try { localStorage.setItem('fufumidi_crossfade', on ? '0' : '1'); } catch (e) {}
+const midiFade = ref(localStorage.getItem('fufumidi_crossfade') !== '0');
+const crossfadeOn = computed(() => isAudio.value ? audio.prefs.fade>0 : midiFade.value);
+const bypass = computed(() => isAudio.value && audio.prefs.direct);
+async function standardOutput(){
+  audio.prefs.direct=false;
+  audio.savePrefs();
+  if (app.isAudio) await app.applyAudioOutput();
+}
+async function toggleCrossfade() {
+  const on = crossfadeOn.value;
+  if(isAudio.value){
+    audio.prefs.fade=on?0:1;
+    if(!on)audio.prefs.gapless=false;
+    audio.savePrefs();
+    if(app.isAudio)await app.applyAudioOutput();
+  } else {
+    midiFade.value=!on;
+    try { localStorage.setItem('fufumidi_crossfade', on ? '0' : '1'); } catch (e) {}
+  }
   toast(on ? t('曲尾淡出已关闭') : t('曲尾淡出已开启'), 'ok');
 }
 </script>
@@ -347,7 +362,7 @@ function toggleCrossfade() {
       <div class="pb-group pb-vol">
         <div class="vol-wrap">
           <span class="vol-ic"><Icon name="volume" :size="16" /></span>
-          <NumSlider :model-value="state.volume" @update:model-value="v => { setVolume(parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="volStyle" input-id="pb-volume" input-name="pb-volume" :aria-label="t('音量')" :input-width="46" no-input />
+          <NumSlider :model-value="state.volume" :default-value="0.85" @update:model-value="v => { setVolume(parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="volStyle" input-id="pb-volume" input-name="pb-volume" :aria-label="t('音量')" :input-width="46" no-input />
         </div>
       </div>
     </div>
@@ -371,7 +386,7 @@ function toggleCrossfade() {
          导致 fixed 覆盖层被限制在播放条内而无法正常弹出（与 SideBar 弹窗做法一致） -->
     <Teleport to="body">
     <Transition name="ov">
-      <div v-if="mixerOpen" class="mx-overlay" @click.self="mixerOpen = false">
+      <div v-if="mixerOpen" class="mx-overlay" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('混音台')" @keydown.esc.stop.prevent="mixerOpen = false" @click.self="mixerOpen = false">
       <div class="mx-card" :inert="!!instrumentTrack">
         <div class="mx-head">
           <b>{{ t('混音台') }}</b>
@@ -394,11 +409,11 @@ function toggleCrossfade() {
             <button class="chip-btn" :class="{ 'on-mute': tr.mute }" :title="t('静音')" :aria-label="t('静音')" :aria-pressed="!!tr.mute" @click="toggleTrackMute(i)">M</button>
           </div>
           <div class="mt-vol" :title="t('音量 ') + Math.round(tr.vol * 100) + '%'">
-            <NumSlider :model-value="tr.vol" :aria-label="tr.name + ' · ' + t('音量')" @update:model-value="v => { setTrackVol(i, parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="{ '--fill': tr.vol * 100 + '%' }" :input-width="46" no-input />
+            <NumSlider :model-value="tr.vol" :default-value="1" :aria-label="tr.name + ' · ' + t('音量')" @update:model-value="v => { setTrackVol(i, parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="{ '--fill': tr.vol * 100 + '%' }" :input-width="46" no-input />
           </div>
           <div style="width:70px;display:flex;align-items:center;gap:var(--sp-2)" :title="panTitle(i)">
             <span class="muted small">L</span>
-            <NumSlider :model-value="tr.pan" :aria-label="tr.name + ' · ' + t('声像 ')" @update:model-value="v => { setTrackPan(i, parseFloat(v)) }" :min="-1" :max="1" :step="0.01" :range-style="panStyle(i)" :input-width="46" no-input />
+            <NumSlider :model-value="tr.pan" :default-value="0" :aria-label="tr.name + ' · ' + t('声像 ')" @update:model-value="v => { setTrackPan(i, parseFloat(v)) }" :min="-1" :max="1" :step="0.01" :range-style="panStyle(i)" :input-width="46" no-input />
             <span class="muted small">R</span>
           </div>
         </div>
@@ -406,7 +421,7 @@ function toggleCrossfade() {
       <!-- 独立于可滚动的混音卡片，单轨和多轨时都为音色列表留出可用高度。 -->
       <Transition name="ov">
         <div v-if="instrumentTrack" class="mx-instr-mask" @click.self="closeInstrument" @keydown.esc.stop.prevent="closeInstrument">
-          <div class="mx-instr" role="dialog" aria-modal="true" :aria-label="t('选择音色')">
+          <div class="mx-instr" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('选择音色')">
             <div class="mx-head">
               <b>{{ t('选择音色') }}</b>
               <button class="icon-btn" @click="closeInstrument" :title="t('关闭')"><Icon name="close" :size="14" /></button>
@@ -439,20 +454,24 @@ function toggleCrossfade() {
     </Transition>
     <!-- 音效调节弹窗 -->
     <Transition name="ov">
-      <div v-if="fxOpen" class="mx-overlay" @click.self="fxOpen = false">
+      <div v-if="fxOpen" class="mx-overlay" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('音效调节')" @keydown.esc.stop.prevent="fxOpen = false" @click.self="fxOpen = false">
       <div class="mx-card">
         <div class="mx-head">
           <b>{{ t('音效调节') }}</b>
           <button class="icon-btn" @click="fxOpen = false" :title="t('关闭')"><Icon name="close" :size="14" /></button>
         </div>
+        <div v-if="bypass" class="eq-toolbar" role="status">
+          {{ t('直通输出会跳过均衡器') }}
+          <button class="btn sm" @click="standardOutput">{{ t('标准 · EQ') }}</button>
+        </div>
         <div class="eq-toolbar">
           <label class="eq-switch">
-            <input type="checkbox" :checked="fx.enabled" @change="fxToggle"><span>{{ t('启用音效') }}</span>
+            <input type="checkbox" :checked="fx.enabled" :disabled="bypass" @change="fxToggle"><span>{{ t('启用音效') }}</span>
           </label>
-          <label class="eq-switch" :title="t('曲尾轻微淡出，让歌曲间的过渡更顺滑')">
-            <input type="checkbox" :checked="crossfadeOn" @change="toggleCrossfade"><span>{{ t('曲尾淡出') }}</span>
+          <label class="eq-switch" :title="isAudio ? t('开启淡入淡出会关闭无缝衔接') : t('曲尾轻微淡出，让歌曲间的过渡更顺滑')">
+            <input type="checkbox" :checked="crossfadeOn" @change="toggleCrossfade"><span>{{ isAudio ? t('淡入淡出') : t('曲尾淡出') }}</span>
           </label>
-          <select class="eq-preset" :value="fx.preset" @change="applyPreset($event.target.value)">
+          <select class="eq-preset" :aria-label="t('音效调节')" :disabled="bypass" :value="fx.preset" @change="applyPreset($event.target.value)">
             <option v-for="(p, k) in EQ_PRESETS" :key="k" :value="k">{{ t(p.name) }}</option>
             <option value="custom">{{ t('自定义') }}</option>
           </select>
@@ -460,15 +479,15 @@ function toggleCrossfade() {
         <div class="eq-bands">
           <div v-for="(f, i) in EQ_FREQS" :key="i" class="eq-band" :title="f + ' Hz'">
             <span class="eq-val">{{ (fx.gains[i] > 0 ? '+' : '') + (fx.gains[i] || 0) }}</span>
-            <NumSlider :model-value="fx.gains[i]" @update:model-value="v => { setEqGain(i, parseFloat(v)) }" :min="-12" :max="12" :step="0.5" range-class="eq-vslider" :input-width="46" no-input />
+            <NumSlider :model-value="fx.gains[i]" :default-value="0" :aria-label="f+' Hz · dB'" @update:model-value="v => { setEqGain(i, parseFloat(v)) }" :min="-12" :max="12" :step="0.5" :disabled="bypass" range-class="eq-vslider" :input-width="46" no-input />
             <span class="eq-hz">{{ f >= 1000 ? (f / 1000) + 'k' : f }}</span>
           </div>
         </div>
         <div class="eq-xrow">
           <span class="eq-lbl">{{ t('低音增强') }}</span>
-          <NumSlider :model-value="fx.bass" @update:model-value="v => { setBass(parseFloat(v)) }" :min="0" :max="12" :step="0.5" range-class="eq-hslider" :range-style="{ '--fill': (fx.bass / 12 * 100) + '%' }" :input-width="46" no-input />
+          <NumSlider :model-value="fx.bass" :default-value="0" :aria-label="t('低音增强')" @update:model-value="v => { setBass(parseFloat(v)) }" :min="0" :max="12" :step="0.5" :disabled="bypass" range-class="eq-hslider" :range-style="{ '--fill': (fx.bass / 12 * 100) + '%' }" :input-width="46" no-input />
           <span class="eq-lbl">{{ t('空间声') }}</span>
-          <NumSlider :model-value="fx.spatial" @update:model-value="v => { setSpatial(parseFloat(v)) }" :min="0" :max="1" :step="0.05" range-class="eq-hslider" :range-style="{ '--fill': (fx.spatial * 100) + '%' }" :input-width="46" no-input />
+          <NumSlider :model-value="fx.spatial" :default-value="0" :aria-label="t('空间声')" @update:model-value="v => { setSpatial(parseFloat(v)) }" :min="0" :max="1" :step="0.05" :disabled="bypass" range-class="eq-hslider" :range-style="{ '--fill': (fx.spatial * 100) + '%' }" :input-width="46" no-input />
         </div>
         <div class="eq-note">{{ t('提示：开启「启用音效」后调节实时生效，设置自动保存。') }}</div>
       </div>
@@ -515,11 +534,12 @@ function toggleCrossfade() {
 .eq-preset { background: var(--surface); color: var(--ink); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-3); font-size: var(--fs-md); }
 .eq-bands { display: flex; gap: var(--sp-3); justify-content: space-between; padding: var(--sp-2) 2px var(--sp-1); }
 .eq-band { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); flex: 1; min-width: 0; }
-.eq-vslider { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 120px; accent-color: var(--accent); }
+.eq-band :deep(.numslider){width:24px;flex:none;justify-content:center;}
+.eq-band :deep(.eq-vslider) { writing-mode: vertical-lr; direction: rtl; width: 24px; height: 120px; accent-color: var(--accent); }
 .eq-hz { font-size: var(--fs-xs); color: var(--stone); }
 .eq-val { font-size: var(--fs-xs); color: var(--steel); min-height: 13px; }
 .eq-xrow { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 2px 2px; }
-.eq-xrow input[type="range"] { flex: 1; accent-color: var(--accent); }
+.eq-xrow :deep(input[type="range"]) { flex: 1; accent-color: var(--accent); }
 .eq-lbl { font-size: var(--fs-sm); color: var(--steel); flex: none; }
 .eq-note { padding: var(--sp-3) 2px 0; font-size: var(--fs-sm); color: var(--stone); }
 .bpm-wrap { display: flex; align-items: center; gap: var(--sp-2); flex: none; }

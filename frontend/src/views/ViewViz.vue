@@ -831,7 +831,7 @@ onBeforeUnmount(() => {
             <span class="muted small">{{ t('视效参数') }}</span>
             <template v-for="p in vizBg.FX_PARAMS.filter(row => !['partScale','bloom','persp'].includes(row.k))" :key="p.k">
               <span class="muted small" :title="fxParamLocked(p) ? t('这项只在「3D 键盘」开启时生效') : ''">{{ t(p.label) }}</span>
-              <NumSlider :model-value="fxNum(p.k)" @update:model-value="v2 => vizBg.setFxAny(p.k, +v2)"
+              <NumSlider :model-value="fxNum(p.k)" :default-value="FX_DEFAULTS[p.k]" :aria-label="t(p.label)" @update:model-value="v2 => vizBg.setFxAny(p.k, +v2)"
                          :min="p.min" :max="p.max" :step="p.step" range-style="width:74px" :input-width="54" no-input
                          :disabled="fxParamLocked(p)" />
             </template>
@@ -870,7 +870,7 @@ onBeforeUnmount(() => {
             <span class="muted small">{{ t('调色') }}</span>
             <template v-for="p in colorParams" :key="p.k">
               <span class="muted small">{{ t(p.label) }}</span>
-              <NumSlider :model-value="fxNum(p.k)" @update:model-value="v2 => vizBg.setFxAny(p.k, +v2)"
+              <NumSlider :model-value="fxNum(p.k)" :default-value="FX_DEFAULTS[p.k]" :aria-label="t(p.label)" @update:model-value="v2 => vizBg.setFxAny(p.k, +v2)"
                          :min="p.min" :max="p.max" :step="p.step" range-style="width:74px" :input-width="54" no-input />
             </template>
             <span style="flex:1"></span>
