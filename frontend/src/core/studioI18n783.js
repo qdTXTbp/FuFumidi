@@ -574,7 +574,27 @@ const labels = {
   "推理中": ["Active inference","推論中"],
   "排队中": ["Queued","待機中"],
   "显存紧张": ["Low VRAM","VRAM 残量低下"],
-  "显存余量不足": ["VRAM at or below reserve","VRAM が予約分以下"]
+  "显存余量不足": ["VRAM at or below reserve","VRAM が予約分以下"],
+  "舞台演出": ["Stage","ステージ演出"],
+  "演出风格": ["Stage style","演出スタイル"],
+  "原版主题": ["Original theme","オリジナルテーマ"],
+  "经典竞技": ["Classic","クラシック"],
+  "剧院演出": ["Concert hall","劇場公演"],
+  "未来光域": ["Prism","プリズム"],
+  "轨道布局": ["Lane layout","レーン配置"],
+  "随演出切换": ["Follow style","スタイルに合わせる"],
+  "平面": ["Flat","平面"],
+  "轻透视": ["Perspective","遠近感"],
+  "弧形": ["Curved","アーチ"],
+  "演出画质": ["Stage quality","演出の画質"],
+  "性能": ["Performance","パフォーマンス"],
+  "精美": ["Detailed","高精細"],
+  "轨道间距": ["Lane spacing","レーン間隔"],
+  "减少闪烁": ["Reduce flashes","点滅を抑える"],
+  "显示帧率与帧耗时": ["Show FPS and frame time","FPS とフレーム時間を表示"],
+  "演奏准确率": ["Play accuracy","演奏精度"],
+  "全完美": ["All Perfect","オールパーフェクト"],
+  "全连击": ["Full Combo","フルコンボ"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

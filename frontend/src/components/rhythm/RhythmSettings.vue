@@ -1,4 +1,5 @@
 <script setup>
+import { productionNames, projectionNames, qualityNames, enhanced } from '../../core/rhythm/show-clock.js';
 import { ref,computed,watch,nextTick,onMounted,onBeforeUnmount } from 'vue';
 import Icon from '../Icon.vue';
 import RhythmDevices from './RhythmDevices.vue';
@@ -215,6 +216,16 @@ onBeforeUnmount(()=>{
               <RhythmOption :title="t('延迟校准')" :text="t('前往校准')" data-setting="calibration" @action="devices=true"/>
               <RhythmOption :title="t('低延迟模式')" type="toggle" data-setting="lowLatency" v-model="r.feel.lowLatency"/>
               <p>{{t('声音断续时可关闭低延迟模式。每种模式分别保存校准值。')}}</p>
+              <h2><Icon name="viz"/>{{t('舞台演出')}}</h2>
+              <RhythmOption :title="t('演出风格')" type="choice" data-setting="production" v-model="r.feel.production" :choices="productionNames(t)"/>
+              <template v-if="enhanced(r.feel)">
+                <RhythmOption :title="t('轨道布局')" type="choice" data-setting="projection" v-model="r.feel.projection" :choices="projectionNames(t)"/>
+                <RhythmOption :title="t('演出画质')" type="choice" data-setting="quality" v-model="r.feel.quality" :choices="qualityNames(t)"/>
+                <RhythmOption :title="t('轨道间距')" type="step" data-setting="gap" :model-value="Math.round(100*r.feel.gap)" @update:model-value="r.feel.gap=$event/100" :min="2" :max="32" :step="1" unit="%"/>
+                <RhythmOption :title="t('减少闪烁')" type="toggle" :model-value="!r.feel.flash" @update:model-value="r.feel.flash=!$event"/>
+                <RhythmOption :title="t('高对比')" type="toggle" v-model="r.feel.contrast"/>
+              </template>
+              <RhythmOption :title="t('显示帧率与帧耗时')" type="toggle" data-setting="diagnostics" v-model="r.feel.diagnostics"/>
               <h2><Icon name="viz"/>{{t('音符下落速度')}}</h2>
               <RhythmOption :title="t('速度设置')" type="step" data-setting="speed" v-model="r.feel.speed" :min=".5" :max="2.6" :step=".05" unit="×"/>
               <h2><Icon name="sliders"/>{{t('更多设置')}}</h2>

@@ -87,19 +87,68 @@ function plinth(c,seat,tint,base,hit) {
   c.restore();
 }
 
+// The concert pedestal is load-bearing: its shaft extends to the floor and
+// the light cone ends at the same contact ellipse used for the sprite.
+function rostrum(c,seat,h,production){
+  const {m,visual:v}=production;
+  const {x,height}=seat,top=seat.y+height*.968;
+  const r=height*.308,foot=Math.max(top+r*.34,h*.79);
+  c.save();
+  const shaft=c.createLinearGradient(x-r*.72,0,x+r*.72,0);
+  for(const [at,color] of [[0,m.deep],[.19,m.front],[.42,m.rim],[.55,m.front],[1,m.deep]])shaft.addColorStop(at,color);
+  const shaftWidth=r*.57;
+  const light=c.createLinearGradient(0,seat.y-height*.25,0,top);
+  light.addColorStop(0,m.snow+'00');light.addColorStop(.76,m.trim+'37');light.addColorStop(1,m.snow+'65');
+  c.globalAlpha=.48+v.beatGlow*.35;
+  c.fillStyle=light;c.beginPath();c.moveTo(x-r*.32,seat.y-height*.25);c.lineTo(x+r*.2,seat.y-height*.25);
+  c.lineTo(x+r*1.47,top);c.lineTo(x-r*1.46,top);c.closePath();c.fill();
+  c.globalAlpha=1;
+  const step=(y,width,fill,edge)=>{
+    c.beginPath();c.ellipse(x,y,width,r*.16,0,0,Math.PI*2);
+    c.fillStyle=fill;c.fill();
+    if(edge){c.lineWidth=1;c.strokeStyle=edge;c.stroke();}
+  };
+  step(foot+r*.15,1.39*r,m.deep+'8a');
+  for(let i=2;i>=0;i--)step(foot+i*r*.085,r*(.8+i*.14),shaft,i===1?m.trim:m.deep);
+  c.fillStyle=shaft;c.fillRect(x-shaftWidth,top,2*shaftWidth,foot-top);
+  for(const side of [-1,1]){
+    c.fillStyle=m.trim;
+    c.fillRect(x+side*shaftWidth*.78,top,1,foot-top);
+  }
+  step(foot,.75*r,m.front,m.trim);step(top+r*.15,r*.8,m.base,m.rim);
+  step(top+r*.09,r,m.deep,m.trim);
+  c.restore();
+}
+
 export function makeDotActor() {
   const clock=createDotClock(),image=warmDot();
-  return function paintDot(c,sim,w,h,fieldWidth,reduce,theme) {
+  return function paintDot(c,sim,w,h,fieldWidth,reduce,theme,production) {
     if (!image?.complete || image.naturalWidth!==DOT_FRAME.width*DOT_FRAME.cols ||
         image.naturalHeight!==DOT_FRAME.height*DOT_FRAME.rows) return;
     const seat=dotSeat(w,h,fieldWidth);
     if (!seat) return;
-    const {row,col}=clock(sim,reduce);
+    const stage=production?.id==='theatre'?production:null;
+    if(stage){
+      seat.y=Math.round(h*.705-seat.height);
+      rostrum(c,seat,h,stage);
+    }
+    const visual=stage?.visual;
+    let pose=clock(sim,reduce);
+    if(visual&&!reduce&&sim.now>=sim.start&&!sim.waiting){
+      const elapsed=sim.now-(sim.actorAt??-Infinity);
+      if(elapsed>=1150){
+        if(visual.close>.08)pose=dotFrame('bow',Math.min(885,visual.close*970));
+        else if(visual.section==='rest'&&!sim.last?.points)pose=dotFrame('waiting',sim.now);
+        else if(pose.row===7&&visual.emphasis>.12)pose=dotFrame('conduct',Math.pow(visual.beat,.74)*1000,{cycle:1000});
+      }
+    }
+    const {row,col}=pose;
     const {width:sw,height:sh}=DOT_FRAME;
     const height=clamp(seat.height,52,sh),width=Math.round(height*sw/sh);
     c.save();
     const hit=!reduce&&sim.last?.points?clamp(1-(sim.now-sim.last.at)/300,0,1):0;
-    plinth(c,seat,theme?.keys?.[0]?.color||RHYTHM_INK.gold,theme?.base||RHYTHM_INK.coat,hit);
+    plinth(c,seat,stage?.m.trim||theme?.keys?.[0]?.color||RHYTHM_INK.gold,stage?.m.base||theme?.base||RHYTHM_INK.coat,
+      Math.max(hit,visual?.beatGlow||0));
     c.imageSmoothingEnabled=true;
     c.drawImage(image,col*sw,row*sh,sw,sh,Math.round(seat.x-width/2),seat.y,width,height);
     c.restore();

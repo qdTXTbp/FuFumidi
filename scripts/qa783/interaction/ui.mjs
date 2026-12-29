@@ -39,12 +39,23 @@ export async function run(test,opts={}){
   const up=(x,y)=>a.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1})
   const shot=async(name,clip)=>{
     assert.match(name,/^[\w-]+$/);
+    const gameplay=await $('(()=>{const stage=document.querySelector(".rh-stage[data-rhythm-stage]");if(!stage)return null;return {show:stage.dataset.show,keys:[...stage.querySelectorAll(".rs-pad kbd")].map(el=>el.textContent.trim()),time:stage.querySelector(".rs-time")?.innerText,surfaces:[...stage.querySelectorAll("canvas")].map(c=>[c.width,c.height])}})()');
+    if(gameplay){
+      assert.deepEqual(gameplay.keys,['A','S','D','J','K','L'],'Unexpected key layout, capture rejected');
+      assert.ok(gameplay.surfaces.length>0&&gameplay.surfaces.every(([w,h])=>w>0&&h>0&&Math.max(w,h)<=1920&&Math.min(w,h)<=1080),'Unexpected drawing surface');
+    }
     const marker=path.join(a.dataRoot,'capture.json'),file=path.join(a.dataRoot,'capture.png');
+    const accept=png=>{
+      const w=png.readUInt32BE(16),h=png.readUInt32BE(20);
+      if(gameplay)assert.ok(w&&h&&Math.max(w,h)<=1920&&Math.min(w,h)<=1080,'Capture exceeds display budget');
+      fs.writeFileSync(path.join(dir,name+'.png'),png,{flag:'wx'});
+      if(gameplay)fs.appendFileSync(path.join(dir,'six-key-evidence.jsonl'),JSON.stringify({name,w,h,...gameplay})+'\n');
+    };
     fs.writeFileSync(marker,JSON.stringify(clip||{}));
     for(let n=0;n<50;n++){
-      await sleep(100); if(!fs.existsSync(marker)&&fs.existsSync(file)){fs.copyFileSync(file,path.join(dir,name+'.png'));fs.unlinkSync(file);return;}
+      await sleep(100); if(!fs.existsSync(marker)&&fs.existsSync(file)){accept(fs.readFileSync(file));fs.unlinkSync(file);return;}
     }
-    const img=await a.capturePng();fs.writeFileSync(path.join(dir,name+'.png'),Buffer.from(img.data,'base64'));
+    const img=await a.capturePng();accept(Buffer.from(img.data,'base64'));
   }
   const rect=async(q,tx='',idx=0,scroll=true)=>{
     let x='[...document.querySelectorAll('+JSON.stringify(q)+')].filter(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height&&('+JSON.stringify(tx)+'===""||(e.innerText||"").trim()==='+JSON.stringify(tx)+'||e.title==='+JSON.stringify(tx)+'||e.getAttribute("aria-label")==='+JSON.stringify(tx)+'))['+idx+']';

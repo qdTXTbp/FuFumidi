@@ -2,6 +2,8 @@
 import { difficultyLabel } from '../../core/rhythm/labels.js';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, nextTick } from 'vue';
 import { layout } from '../../core/rhythm/recital-paint.js';
+import { enhanced, scoreDynamics } from '../../core/rhythm/show-clock.js';
+import { showInk } from '../../core/rhythm/show-field.js';
 import { bandOf, BANDS } from '../../core/rhythm/evaluation.js';
 import { ownsTheme } from '../../core/rhythm/rewards.js';
 import { levelOf } from '../../core/rhythm/difficulty.js';
@@ -32,11 +34,29 @@ const systemQuiet=ref(motionQuery.matches);
 function motionChanged(){systemQuiet.value=motionQuery.matches;}
 const noFlash=computed(()=>!game.feedback?.flash||o.reduceMotion||focus.value||systemQuiet.value);
 const paintFeel=computed(()=>noFlash.value?{...game.feedback,flash:false}:game.feedback);
-const personal=computed(()=>look.value.background.type!=='author');
+const staged=computed(()=>enhanced(game.feedback)&&!onScreen.value);
+const materials=computed(()=>staged.value?showInk(look.value.theme,game.feedback):null);
+const personal=computed(()=>look.value.background.type!=='author'&&(!staged.value||look.value.background.type!=='sleeve'));
 const flat=computed(()=>look.value.background.type==='sleeve'||look.value.background.type==='color');
 const background=ref(null),focus=ref(game.focus||false);
 const bgFailure=ref(false),mediaInput=ref(null),mediaWarning=ref(''),ghostVisible=ref(true);
 let lastDraw=0,lag=0;
+// Diagnostic samples use wall time only. They cannot advance the transport.
+const performanceReadout=ref('');
+const frameSamples=[];
+let lastSample=0;
+function sampleFrame(ms,previous){
+  if(!game.feedback?.diagnostics||halted.value||!previous||ms<=previous)return;
+  const dt=ms-previous;
+  if(dt>=800){frameSamples.length=0;lastSample=ms;return;}
+  frameSamples.push(dt);
+  if(ms-lastSample<950||frameSamples.length<8)return;
+  const n=frameSamples.length;
+  const rate=1000*n/frameSamples.reduce((sum,d)=>sum+d,0);
+  frameSamples.sort((a,b)=>a-b);
+  performanceReadout.value=rate.toFixed(0)+' FPS · P95 '+frameSamples[Math.ceil(n*.95)-1].toFixed(1)+' ms';
+  lastSample=ms;frameSamples.length=0;
+}
 const availableThemes=THEME_CATALOG.filter(p=>ownsTheme(game.wallet,p.source));
 function presetChange(event){
   const id=Number(event.target.value);
@@ -71,7 +91,7 @@ const geometry=computed(()=>layout(...size.value,look.value.theme,game.feedback)
 const padStyle=computed(()=>{
   const h=size.value[1],{width,floor,radius}=geometry.value;
   const span=Math.max(30,Math.min(h-floor,Math.max(52,radius*1.58+38)));
-  const offset=isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
+  const offset=staged.value?Math.min(42,Math.max(23,h*.041)):isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
   return {width:width+'px',bottom:(h-floor-span)+'px',height:span*2+'px',
     '--rs-cap-offset':Math.min(h-floor-15,offset)+'px'};
 });
@@ -79,6 +99,7 @@ const pads=computed(()=>{
   const g=geometry.value;
   return keys.map((_,i)=>({
     ...keyStyle(look.value.theme,i,game.feedback?.contrast),
+    ...(materials.value?{'--key-color':materials.value.lanes[i],'--key-opacity':1}:{}),
     '--arc':(g.y(i,1)-g.floor)+'px',
     '--cap-x':(g.x(i,1)-(size.value[0]-g.width)/2-(i+.5)*g.width/6)+'px'
   }));
@@ -113,6 +134,8 @@ let sim,playback,other,audio,draw,controller,request,ended=false,destroyed=false
 let wrong='',wrongAt=0;
 const held=new Set();
 function setup(){
+  if(enhanced(game.feedback))scoreDynamics(music);
+  lastDraw=0;lag=0;frameSamples.length=0;lastSample=0;
   partnerCursor=0;
   const hooks={countIn:beatIn*2,
     sound:(...args)=>audio.hit(...args),release:token=>audio.lift(token),
@@ -182,9 +205,10 @@ function paint(){
   if(inputPitch&&sim.last&&activeNotes.includes(sim.last.playedPitch))pressed.add(sim.last.lane);
   if(held.has(lanes))pressed.add(lanes);
   const wall=performance.now();
+  sampleFrame(wall,lastDraw);
   lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
   if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
-  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
+  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,lag,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
   const ms=performance.now();
   const lights=noFlash.value||lag>6?0:keyLights(sim);
   if(ms-updated<42&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
@@ -196,7 +220,8 @@ function paint(){
   const ghost=other?.sim.stats;
   const future=sim.chart.events.slice(sim.eventIndex,sim.eventIndex+12).find(e=>e.type==='mode'&&e.at<=sim.now+2000&&(!e.route||e.route===sim.route));
   hud.value={
-    mode:sim.mode,rule:sim.rule,sound:sim.sound,now:sim.now,score,completion:sim.completion,bar:bar.i+1,combo:sim.stats.combo,
+    mode:sim.mode,rule:sim.rule,sound:sim.sound,now:sim.now,score,completion:sim.completion,
+    accuracy:sim.stats.total?sim.stats.credit*100/sim.stats.total:null,bar:bar.i+1,combo:sim.stats.combo,
     count:clamp(Math.ceil((sim.start-sim.now)/(beatIn*o.speed)),0,2),waiting:sim.waiting,ranked:sim.ranked,
     reduced:sim.reduced,progress:clamp((sim.now-sim.start)/Math.max(1,sim.end-sim.start),0,1),
     route:label(sim.route),caption:t(sim.show.caption),pressed:Array.from(pressed),lights,activeNotes,targets:laneTargets,
@@ -328,7 +353,7 @@ onBeforeUnmount(()=>{
 });
 </script>
 <template>
-  <section class="rh-stage rs-recital" :class="{'rs-quiet':noFlash||hud.reduced}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
+  <section class="rh-stage rs-recital" :data-show="staged?game.feedback.production:'theme'" :class="{'rs-quiet':noFlash||hud.reduced}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
     <div class="rs-performance" :inert="halted">
     <StageBackground v-if="personal&&!focus" :slow="noFlash||hud.reduced" ref="background" :look="look" :bytes="game.bytes" :music="music" @fallback="bgFailure=true"/>
     <template v-else-if="!focus&&visual&&!videoError">
@@ -341,11 +366,13 @@ onBeforeUnmount(()=>{
         <strong class="rs-title" :title="title"><span>{{title}}</span><span>{{t(BANDS[bandOf(o.level)].title)}} · Lv.{{levelOf(o.level)}}</span></strong>
         <strong class="rs-score" :aria-label="t('评分')+' '+hud.score+' · '+t('演奏完成率')+' '+hud.completion.toFixed(1)+'%'">{{hud.score.toLocaleString()}} <small>{{hud.completion.toFixed(1)}}%</small></strong>
         <small v-if="o.duet">P1 · {{o.device==='keyboard'?keys.map(keyName).join(' '):'MIDI'}}　 P2 · {{game.companion?t('回放'):o.device==='keyboard'?game.partnerKeys.map(keyName).join(' '):'MIDI'}}</small>
+        <small v-if="staged&&hud.accuracy!=null" class="rs-acc">{{t('演奏准确率')}} {{hud.accuracy.toFixed(2)}}%</small>
       </div>
       <div class="rs-streak" :class="{'is-running':hud.combo>0,'is-milestone':hud.combo>0&&hud.combo%25===0}">
         <b :key="hud.combo">{{hud.combo}}</b><small>{{t('连击')}}</small>
       </div>
       <div class="rs-center">
+        <span v-if="performanceReadout" class="rs-diag">{{performanceReadout}}</span>
         <span v-if="onlyWatch||game.preview||hud.ranked">{{game.replay?t('回放'):o.auto?t('自动演示'):game.preview?t('试玩'):label('ranked')}}</span>
         <span v-if="o.loop">{{finishPass?t('最后一轮'):'↻'}} {{pass}}</span><span v-if="hud.route">{{hud.route}}</span>
         <span v-if="hud.reduced">{{t('精简动作')}}</span>
@@ -448,3 +475,19 @@ onBeforeUnmount(()=>{
     </div>
   </section>
 </template>
+
+<style scoped>
+.rh-stage .rs-piece .rs-acc,.rh-stage .rs-center .rs-diag{
+  font-variant-numeric:tabular-nums;
+  font-size:clamp(11px,1.34vh,17px);
+  color:var(--rh-ice);
+}
+.rh-stage .rs-center .rs-diag {position:absolute;right:0;top:100%;white-space:nowrap;}
+.rh-stage:not([data-show="theme"]) .rs-pads.six .rs-pad kbd{
+  min-width:2.05em;border-radius:var(--r-sm);color:var(--key-color);
+  background:transparent;box-shadow:none;border-color:transparent;
+}
+.rh-stage:not([data-show="theme"]) .rs-pads.six .rs-pad:is(.live,.struck) kbd{
+  background:var(--key-color);color:var(--rh-deep);
+}
+</style>

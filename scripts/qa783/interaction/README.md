@@ -23,7 +23,7 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 | shelf | 从封套拖唱片、歌单引用、收藏、试听、调整顺序、撤销、难度滑动和按键 |
 | drag-midi | 筛选子集换序、取消、多选、跨列表、无效落点、自动排序锁定 |
 | link-play | 脉冲配对、试听、进入音游、六键操作、暂停、恢复和返回校准。另设 `FU_AUTO=1` 检查自动演示，进场、第 2 秒与恢复后必须显示 A S D J K L |
-| six-play | 纯 MIDI、实机六键落点区与两层画布实际尺寸 |
+| six-play | 纯 MIDI，设置 `FU_PRODUCTION=theme/ classic/ theatre/ prism` 中的一项。`FU_RECORD=1` 记录演示。`FU_MANUAL=1` 实际输入六键并检查暂停、恢复、结算、再次演奏与退出。演奏截图校验键位和画布尺寸，每次用独立目录保存，校验结果见 `six-key-evidence.jsonl`。 |
 | parameters | 音量与均衡器、滚轮焦点、精确输入、复位、取消、模拟笔和返回焦点 |
 
 开发态输入事件验证不代表真实触控板、硬件触控笔、MIDI 设备、音频输出延迟或休眠恢复验证。

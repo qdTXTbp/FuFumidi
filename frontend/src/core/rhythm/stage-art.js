@@ -1,3 +1,4 @@
+import { showRoad, showKey, showSustain, showConnector, showNote, showImpact } from './show-field.js';
 import { responseScale } from './key-feedback.js';
 import { concert, scoreSkin } from './concert.js';
 import { keyName, SIX_KEYS } from './input.js';
@@ -221,8 +222,10 @@ export function shadeMedia(c,w,h){
 function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   const delta=hitOffset(hit,opts.noteMode);
   const text=callout(hit,opts.grades);
-  const size=clamp(h*.041,13,39)*style.scale;
-  const cx=w/2,cy=Math.min(h*.63,geo.floor-h*.12)-(quiet?0:size*.22*p);
+  const size=clamp(h*(opts.production ? .023 : .041),13,39)*style.scale;
+  // The wider notes leave no centre gap. Reserve a readout under the
+  // keyboard, clear of every attack, instead of hiding the next centre hit.
+  const cx=w/2,cy=opts.production?Math.min(h-size*1.56,geo.floor+size*3.54):Math.min(h*.63,geo.floor-h*.12)-(quiet?0:size*.22*p);
   c.save();
   applyLayerPose(c,style,cx,cy,w,h);
   c.translate(cx,cy);
@@ -233,7 +236,7 @@ function grade(c,w,h,geo,s,hit,p,tint,style,opts,quiet){
   // Keep the judgement in the gap between the two centre lanes. Long
   // translated grades must not cover the next note or its release target.
   const fan=geo.fanAmount??Number(geo.fan);
-  const safe=Math.max(24,geo.slot*(.496-.104*fan)-geo.radius*s.size*noteScale(opts.noteMode));
+  const safe=opts.production?Math.min(119,w*.14):Math.max(24,geo.slot*(.496-.104*fan)-geo.radius*s.size*noteScale(opts.noteMode));
   const tx=Math.min(safe,c.measureText(text).width*.5);
   if(opts.regions)opts.regions.push({key:'grade',x:cx+(style.dx||0)*w,y:cy+(style.dy||0)*h,
     rx:Math.max(14,tx*scale+4),ry:size*.64*scale});
@@ -281,6 +284,7 @@ export function visualTime(sim, opts) {
   return sim.now+((opts.inputOffset||0)+(opts.feel?.visual||0))*sim.options.speed;
 }
 export function drawSix(c,w,h,sim,opts,label) {
+  const show=opts.production;
   const s=opts.theme,feel=opts.feel||{},rate=sim.options.speed;
   const now=visualTime(sim,opts),approach=1780*rate/(feel.speed||1);
   const field=opts.fieldWidth||w;
@@ -304,23 +308,23 @@ export function drawSix(c,w,h,sim,opts,label) {
   const fan=geo.fanAmount??Number(geo.fan);
   if(floor-top<24)return;
   // Notes emerge below the HUD. Keep the static comparison still fully lit.
-  geo.entry=skin&&!opts.preview?top/h:0;
+  geo.entry=(skin||show)&&!opts.preview?top/h:0;
   const alphaAt=yy=>visibility(yy,h,geo.veil)*(geo.entry?clamp((yy/h-geo.entry)/.071,0,1):1);
   const list=sim.chart.targets;
   const first=Math.max(sim.begin,lowerBound(list,now-350*rate));
-  const end=Math.min(sim.limit,lowerBound(list,now+approach),first+360);
+  const end=Math.min(sim.limit,lowerBound(list,now+approach),show?sim.limit:first+360);
   const dense=end-first>24||opts.slow;
-  const reduce=sim.options.reduceMotion||feel.flash===false||dense||opts.focus;
+  const reduce=sim.options.reduceMotion||feel.flash===false||(!show&&dense)||opts.focus;
   geo.seconds=reduce?0:now/1000;
   geo.media=!!opts.media;
   const pct=at=>clamp(1-(at-now)/approach,0,1);
-  const color=(k,hold=false)=>feel.contrast?(skin?(hold?ink.gold:ink.ice):k<3?ink.ice:ink.gold)
+  const color=(k,hold=false)=>show?show.lanes[k]:feel.contrast?(skin?(hold?ink.gold:ink.ice):k<3?ink.ice:ink.gold)
     :skin&&hold?s.holdColor||skin.hold:s.keys[k].color;
   // A later hold on the same lane is not active until the player catches it.
   const shown=[],active=new Map(),faded=new Set();
   for(let i=end-1;i>=first;i--)if(sim.status[i]===0&&sim.visualAt(i))shown.push(list[i]);
   for(const hold of sim.holds.values()){const t=list[hold.i];shown.push(t);active.set(t.lane,t);}
-  if(skin&&!opts.preview)for(const {target,faded:dim} of rememberHolds(sim,now).values()){
+  if((skin||show)&&!opts.preview)for(const {target,faded:dim} of rememberHolds(sim,now).values()){
     if(active.has(target.lane)||shown.includes(target))continue;
     if(dim)faded.add(target);else active.set(target.lane,target);
     shown.push(target);
@@ -329,7 +333,9 @@ export function drawSix(c,w,h,sim,opts,label) {
   // authored time next to each event, rather than the number of visible
   // notes, so a new chord never makes the rest of the field change size.
   const fits=new Map();
-  if(skin&&shown.length){
+  const simultaneous=show?new Map():null;
+  if(show)for(const t of shown)simultaneous.set(t.at,(simultaneous.get(t.at)||0)+1);
+  if((skin||show)&&shown.length){
     const previous=[];
     const reserve=(t,gap)=>{
       if(!(gap>0))return;
@@ -357,7 +363,7 @@ export function drawSix(c,w,h,sim,opts,label) {
   const latest=sim.hits[sim.hits.length-1];
   const back=s.layers.find(l=>l.key==='back');
   const sizeAt=(p,scale)=>Math.min(slot*.395,radius*(skin?1-.56*fan*(1-p):.76+.1*p)*s.size*scale*symbolScale);
-  if((skin||!opts.compact)&&!opts.focus&&back?.visible){
+  if(!show&&(skin||!opts.compact)&&!opts.focus&&back?.visible){
     const style=layerTime(back,phase);
     c.save();c.globalAlpha=((reduce&&!skin)?.64:1)*style.opacity;
     const by=h*(1-style.scale*.5);
@@ -385,6 +391,7 @@ export function drawSix(c,w,h,sim,opts,label) {
     c.globalAlpha=style.opacity;
     if(layer.key==='tracks'){
       c.globalAlpha*=feel.opacity??1;
+      if(show){showRoad(c,geo,show,opts,lit);c.restore();continue;}
       if(skin)concertLine(c,geo,s,style.color||s.ink,style.scale);
       if(s.guides!==false&&s.centerGuide===true)centerGuide(c,geo,style.color||s.ink,style.scale);
       for(let k=0;k<6;k++){
@@ -417,6 +424,7 @@ export function drawSix(c,w,h,sim,opts,label) {
           const arc=(y(3,p)-y(5,p))*(hi-lo)**2/12;
           c.globalAlpha=frame.opacity*Math.min(alphaAt(a),alphaAt(b),alphaAt((a+b+arc)/2));
           if(!c.globalAlpha)continue;
+          if(show){showConnector(c,geo,show,lo,hi,p,frame.color||show.m.trim);continue;}
           chord(c,x(lo,p),a,x(hi,p),b,radius*frame.scale*(1-.52*fan*(1-p)),opts.compact,
             frame.color||s.ink,arc,frame.color||color(lo),frame.color||color(hi));
         }
@@ -433,7 +441,8 @@ export function drawSix(c,w,h,sim,opts,label) {
           if(long&&t.end>now){
             const tail=pct(t.end);
             if(regions)pathMarks('tails',k,tail,p,d*.8);
-            if(skin){
+            if(show)showSustain(c,geo,t,k,tail,p,show,tint,held,muted);
+            else if(skin){
               const beam=frame.color||feel.contrast&&tint||(tint===skin.hold?skin.beam:tint);
               concertHold(c,geo,k,tail,p,s,beam,held,fit*s.size*symbolScale,reduce);
             }else holdTrail(c,geo,k,tail,p,s,tint,held,frame.scale*symbolScale,reduce);
@@ -442,25 +451,26 @@ export function drawSix(c,w,h,sim,opts,label) {
         }
         const key=s.hints||hand||sim.options.duet||(sim.mode==='perform'&&sim.rule!=='rhythm')?label(t):'';
         const full=skin&&s.keys[k].shape==='signature';
-        const head=(q,caption)=>{
+        const head=(q,caption,tail=false)=>{
           const xe=x(k,q),ye=y(k,q),rr=sizeAt(q,fit);
           c.globalAlpha=opacity*alphaAt(ye);
           if(!c.globalAlpha)return;
           if(regions)regions.push({key:'heads',lane:k,x:xe,y:ye,rx:rr,ry:rr,q,at:t.at,
             curve:q>.05&&q<.95?slot*Math.sin(Math.PI*q):0});
           if(frame.angle){c.save();applyLayerPose(c,frame,xe,ye,w,h);}
-          if(full)concertNote(c,skin,xe,ye,rr,tint,long,caption,reduce?0:s.glow,!!feel.contrast);
+          if(show)showNote(c,geo,k,q,show,t,tint,fit*s.size*symbolScale,held,tail,simultaneous.get(t.at)>1,caption,feel.contrast);
+          else if(full)concertNote(c,skin,xe,ye,rr,tint,long,caption,reduce?0:s.glow,!!feel.contrast);
           else seal(c,s,s.keys[k].shape,xe,ye,rr,tint,caption,reduce?0:s.glow,!!feel.contrast);
           if(frame.angle)c.restore();
         };
-        if(long&&(skin||sim.options.noteMode==='hard')&&t.end<=now+approach){
+        if(long&&(show||skin||sim.options.noteMode==='hard')&&t.end<=now+approach){
           // A real release target follows the same trajectory as the head.
           // It must not appear until its own timestamp enters the viewport.
-          head(pct(t.end),'');
+          head(pct(t.end),'',true);
         }
         if(muted)continue;
         head(p,key);
-        if(t.kind==='accent'||t.lock)star(c,xx,yy-d*1.3,d*.24,ink.gold);
+        if(!show&&(t.kind==='accent'||t.lock))star(c,xx,yy-d*1.3,d*.24,ink.gold);
         if(hand||t.kind==='cut'||t.kind==='pedal'){
           caption(c,t.kind==='cut'?'×':t.kind==='pedal'?'♩':t.kind==='cue'?'↗':'•',xx,yy-d*1.55,Math.max(9,d*.58),s.ink);
         }
@@ -470,7 +480,11 @@ export function drawSix(c,w,h,sim,opts,label) {
         const xx=x(k),yy=y(k),tint=style.color||color(k);
         if(regions)regions.push({key:'caps',lane:k,x:xx,y:yy,rx:Math.min(radius*style.scale,slot*.313),ry:Math.min(radius*style.scale,slot*.313)});
         if(style.angle){c.save();applyLayerPose(c,style,xx,yy,w,h);}
-        if(skin)pearl(c,xx,yy,Math.min(radius*style.scale,slot*.313),tint,lit(k),opts.compact);
+        if(show){
+          const hit=sim.hits.findLast(v=>v.lane===k&&v.points);
+          const age=hit?(sim.now-hit.at)/(130*rate):1;
+          showKey(c,geo,k,show,lit(k),tint,!reduce&&age>=0&&age<1?Math.sin(age*Math.PI*1.25)*(1-age):0);
+        }else if(skin)pearl(c,xx,yy,Math.min(radius*style.scale,slot*.313),tint,lit(k),opts.compact);
         else target(c,xx,yy,Math.min(radius*style.scale,slot*.313),s,k,tint,lit(k),reduce,opts.compact);
         if(style.angle)c.restore();
         if(opts.preview&&!opts.compact&&!opts.clean){
@@ -491,7 +505,13 @@ export function drawSix(c,w,h,sim,opts,label) {
         c.globalAlpha=frame.opacity*alphaAt(y(k));
         if(regions)regions.push({key:'ring',lane:k,x:x(k),y:y(k),rx:r*1.45,ry:r*1.45});
         if(frame.angle){c.save();applyLayerPose(c,frame,x(k),y(k),w,h);}
-        holdBloom(c,x(k),y(k),r,frame.color||color(k,true),remaining,reduce||opts.compact,s.glow,s.particles);
+        if(show){
+          const age=(sim.now-t.at)/(200*rate);
+          if(age>=0&&age<1&&!reduce){
+            c.globalAlpha*=1-age;
+            showImpact(c,geo,k,show,{points:.78,kind:'hold'},age,frame.color||color(k,true),s.particles);
+          }
+        }else holdBloom(c,x(k),y(k),r,frame.color||color(k,true),remaining,reduce||opts.compact,s.glow,s.particles);
         if(frame.angle)c.restore();
       }
       let used=0;
@@ -509,7 +529,8 @@ export function drawSix(c,w,h,sim,opts,label) {
         if(layer.key==='ring'){
           if(regions)regions.push({key:'ring',lane:k,x:hx,y:hy,rx:radius*1.7,ry:radius*1.7});
           if(frame.angle){c.save();applyLayerPose(c,frame,hx,hy,w,h);}
-          if(!hit.points)missedPulse(c,hx,hy,Math.min(slot*.43,h*.054*frame.scale),p,reduce);
+          if(show)showImpact(c,geo,k,show,hit,p,tint,s.particles);
+          else if(!hit.points)missedPulse(c,hx,hy,Math.min(slot*.43,h*.054*frame.scale),p,reduce);
           else {
             if(opts.compact)c.globalAlpha*=.48;
             const r=Math.min(slot*.225,radius*frame.scale);

@@ -4,6 +4,9 @@ import { gradient, mix } from './concert-ink.js';
 import { edgeLight, holdBloom, impactCore, ribbonFill } from './stage-light.js';
 import { drawSix, stageBackdrop, shadeMedia, visualTime } from './stage-art.js';
 import { layout as recitalLayout } from './recital-paint.js';
+import { createScenery } from './show-hall.js';
+import { enhanced, showBudget, performanceAt } from './show-clock.js';
+import { showInk } from './show-field.js';
 import { makeDotActor } from './dot-actor.js';
 import { roleOf } from './ensemble.js';
 import { RHYTHM_INK as paint } from '../palette.js';
@@ -63,17 +66,19 @@ function impulses(c,w,h,show,sim,near){
 
 export function renderer(canvas){
   let sky=null,cache='';
-  const dotActor=makeDotActor();
+  const dotActor=makeDotActor(),scenery=createScenery();
   return function draw(sim,opts={}){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(w<4||h<4)return;
-    const scale=surfaceScale(w,h,Math.min(globalThis.devicePixelRatio||1,opts.pixelRatio||1.65));
+    const feel=opts.feel||{};
+    const enhancedStage=opts.theme&&!opts.piano&&!opts.preview&&enhanced(feel);
+    const ratio=enhancedStage?showBudget(feel).resolution:1.65;
+    const scale=surfaceScale(w,h,Math.min(globalThis.devicePixelRatio||1,opts.pixelRatio||ratio));
     if(canvas.width!==Math.floor(w*scale)||canvas.height!==Math.floor(h*scale)){
       canvas.width=w*scale;canvas.height=h*scale;
     }
     const c=canvas.getContext('2d');
     c.setTransform(scale,0,0,scale,0,0);
-    const feel=opts.feel||{};
     const show=sim.show,now=visualTime(sim,opts),reduce=sim.options.reduceMotion||feel.flash===false;
     const custom=opts.theme&&!opts.piano;
     const identity=sim.music?.key||show.scene;
@@ -88,11 +93,20 @@ export function renderer(canvas){
     const view=reduce?'wide':show.camera;
     const zoom=view==='close'?1.23:view==='wide'?1:1.12;
     c.clearRect(0,0,w,h);
-    if(custom&&!opts.media){
+    if(enhancedStage){
+      const liveTime=sim.now+(opts.inputOffset||0)*sim.options.speed;
+      const visual=performanceAt(sim,liveTime,!!(reduce||opts.focus));
+      const rows=sim.chart.targets,reach=1780*sim.options.speed/(feel.speed||1);
+      const count=lowerBound(rows,now+reach)-lowerBound(rows,now);
+      const budget=showBudget(feel,count,opts.lag,visual.quiet);
+      const production={...showInk(opts.theme,feel),visual,budget};
+      opts={...opts,production};
+      scenery(c,w,h,production.id,visual,budget,opts.media,opts.focus);
+    }else if(custom&&!opts.media){
       if(opts.focus){c.fillStyle=opts.theme.base;c.fillRect(0,0,w,h);}
       else stageBackdrop(c,w,h,opts.theme,now,reduce?0:opts.motion,((now%opts.beat+opts.beat)%opts.beat)/opts.beat*1000);
     }else if(!opts.media)c.drawImage(sky,(view==='right'?1:view==='left'?0:.5)*w*(1-zoom),h*(1-zoom)/2,w*zoom,h*zoom);
-    if(opts.media)shadeMedia(c,w,h);
+    if(opts.media&&!enhancedStage)shadeMedia(c,w,h);
     else if(!custom){
       const shade=c.createLinearGradient(0,0,0,h);
       shade.addColorStop(0,paint.shadeTop);shade.addColorStop(.36,paint.shadeMid);shade.addColorStop(1,paint.shadeBottom);
@@ -115,9 +129,9 @@ export function renderer(canvas){
     const arc=k=>keyboard?0:-2.75*((k-mid)**2-.25);
     const y=(f,k=mid)=>top+(run+arc(k))*(play?f:.34*f+.66*f*f);
     c.lineCap='round';
-    if(!opts.focus){
+    if(!opts.focus&&(!enhancedStage||feel.production==='theatre')){
       const field=custom?recitalLayout(w,h,opts.theme,feel).width:size;
-      dotActor(c,sim,w,h,field,reduce,opts.theme);
+      dotActor(c,sim,w,h,field,reduce,opts.theme,opts.production);
     }
     if(conduct){
       const s=Math.min(w/8,70), cy=custom?Math.max(h*.21,125):top-10;

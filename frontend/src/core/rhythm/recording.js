@@ -2,7 +2,8 @@
 // sound bank, wall-clock transport or secondary ticker. The context covers
 // count-in and the judgement tail, where the recording has no samples.
 export class Recording {
-  constructor(record,ctx,out,{bridge=globalThis.window?.fuBridge?.localAudio,media=()=>new Audio()}={}) {
+  constructor(record,ctx,out,{bridge=globalThis.window?.fuBridge?.localAudio,media=()=>new Audio(),volume=1}={}) {
+    this.volume=Number.isFinite(volume)?Math.min(1,Math.max(0,volume)):1;
     this.record=record;
     this.ctx=ctx; this.out=out; this.api=bridge; this.media=media;
     this.active=true; this.serial=0; this.elapsed=null;
@@ -35,7 +36,7 @@ export class Recording {
            Math.abs(el.duration-this.record.audioDuration)>.25)throw Error('linkChanged');
         this.node=this.ctx.createMediaElementSource(el);
         this.gain=this.ctx.createGain();
-        this.gain.gain.value=.85;
+        this.gain.gain.value=.85*this.volume;
         this.node.connect(this.gain);this.gain.connect(this.out);
         el.onerror=()=>{this.issue=Error('recordingUnavailable');};
         return;

@@ -1,3 +1,4 @@
+import { showLayout, enhanced } from './show-clock.js';
 import { concert } from './concert.js';
 import { veilPaint, visibility } from './note-assists.js';
 import { recital } from './recitals.js';
@@ -147,6 +148,7 @@ export function star(c,x,y,r,tint,angle=0){
 // Shared geometry. Key hitboxes are sized by the playfield, independent of
 // visual scale, effect size, long-note width and the decoration on each theme.
 export function layout(w,h,s,feel={},preview=false,compact=false){
+  if(!preview&&enhanced(feel))return showLayout(w,h,feel);
   // Only the appearance preview supplies an intermediate spread. The live hit test always
   // uses the exact layout, independently of any in-progress menu animation.
   const amount=preview&&Number.isFinite(s.previewSpread)?clamp(s.previewSpread,0,1):Number(s.layout==='fan');

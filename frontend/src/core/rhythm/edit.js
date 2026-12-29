@@ -1,9 +1,9 @@
 import { barAt, beatTime, beatNumber, clamp, lowerBound, sorted, uid } from './score.js';
-import { nearestNote, sortEvents, chartIssues, adapt, ACTIONS } from './chart.js';
+import { nearestNote, sortEvents, chartIssues, adapt, ACTIONS, LANES } from './chart.js';
 
 export const STAGE=['scene','effect','actor','camera','caption','backdrop'];
 export const LOGIC=['mode','ensemble','branch','end'];
-export const laneFor=(x,count=4)=>x.type?(STAGE.includes(x.type)?count:count+1):x.lane;
+export const laneFor=(x,count=LANES)=>x.type?(STAGE.includes(x.type)?count:count+1):x.lane;
 export const inRange=(rows,start,end)=>rows.slice(lowerBound(rows,start),lowerBound(rows,end));
 export const partOf=(chart,id)=>chart.variants.find(v=>v.id===id)||chart;
 
@@ -33,7 +33,7 @@ export function newCue(type,at,options={}){
     actor:'wave',ensemble:'all',backdrop:options.backdrop||'',end:'encore'
   })[type]};
 }
-export function moveItems(items,music,delta,rows=0,track=-1,count=4){
+export function moveItems(items,music,delta,rows=0,track=-1,count=LANES){
   if(!items.length)return [];
   let min=Infinity,max=-Infinity,lo=count-1,hi=0;
   for(const x of items){

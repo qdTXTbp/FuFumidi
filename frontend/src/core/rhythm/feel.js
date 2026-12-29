@@ -1,5 +1,6 @@
 import { INSTRUMENT_PROGRAMS } from './performance-options.js';
 import { clamp } from './score.js';
+import { SHOWS, PROJECTIONS, QUALITIES } from './show-clock.js';
 
 // These display and audio preferences stay outside the replay. They never
 // alter target times, judgement windows or the result of a replay.
@@ -24,6 +25,10 @@ export function feel(raw={}){
     backing:vol('backing',1),player:vol('player',1),sample:vol('sample',.75),click:vol('click',.65),
     speed:bounded(raw.speed,1.5,.5,2.6),width:bounded(raw.width,1,.62,1),
     line:bounded(raw.line,0,0,100),opacity:vol('opacity',1),
+    production:SHOWS.includes(raw.production)?raw.production:'theme',
+    projection:PROJECTIONS.includes(raw.projection)?raw.projection:'auto',
+    quality:QUALITIES.includes(raw.quality)?raw.quality:'balanced',
+    gap:bounded(raw.gap,.10,.02,.32),diagnostics:raw.diagnostics===true,
     visual:bounded(raw.visual,0,-300,300),
     flash:raw.flash!==false,delta:raw.delta!==false,contrast:!!raw.contrast
   };

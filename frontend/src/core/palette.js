@@ -275,3 +275,11 @@ export const RHYTHM_SETTINGS = Object.freeze({
   night:'#232336',sky:'#7e8995',paper:'#eee6d8',gold:'#d9bf87',ink:'#435068',yellow:'#ffcc33',
   slate:'#293443',mint:'#83c934',ivory:'#fffbee',snow:'#ffffff',black:'#232323',azure:'#bad4e1'
 });
+
+// Six-lane stage materials. Each style has a pair of hand colours, a dark
+// support, a highlight, neutral lettering and separate sustain/miss inks.
+export const STAGE_MATERIALS = {
+  classic:{deep:'#071019',base:'#131e2c',front:'#243548',rim:'#566a7e',left:'#5ddacb',right:'#ff9674',trim:'#ffc870',snow:'#fffef6',hold:'#f6dd87',miss:'#ff566e'},
+  theatre:{deep:'#030d23',base:'#102750',front:'#185781',rim:'#529caf',left:'#64def1',right:'#ffd896',trim:'#ffd78f',snow:'#fff6df',hold:'#edacc1',miss:'#fe726e'},
+  prism:{deep:'#0a0b29',base:'#191646',front:'#323674',rim:'#8e88db',left:'#65eeff',right:'#db9eff',trim:'#96ffd7',snow:'#f6faff',hold:'#84facd',miss:'#ff6d88'}
+};

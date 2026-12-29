@@ -93,6 +93,19 @@ test('the game clock follows media during stalls and seek, with independent pre-
   el.ended=true;assert.equal(clock.position,6000);context.currentTime+=.5;assert.equal(clock.position,6625);
   clock.close();assert.equal(calls.at(-1),'close second');assert.ok(el.paused);
 });
+test('linked backing obeys independent gain including mute without preparing a MIDI synth',async()=>{
+  for(const backing of [0,.25,1]){
+    const {context,calls,recordingOptions}=setup();
+    const player=new MusicClock({...source(),recording:record()},{targets:[],extras:[]},{volume:.67,speed:1},
+      {context,recordingOptions,feedback:{backing,key:.11,hit:.32},source:()=>{calls.push('synth');}});
+    await player.prepare();
+    assert.equal(player.master.gain.value,.67);assert.equal(player.backing.gain.gain.value,.85*backing);
+    assert.equal(player.feel.key,.11);assert.equal(player.feel.hit,.32);
+    player.voice({pitch:64},0);assert.equal(player.live.length,0);
+    assert.ok(!calls.includes('synth'));
+    player.close();assert.equal(calls.at(-1),'close first');
+  }
+});
 test('a changed file cannot silently play another take, including during cancellation',async()=>{
   const {context,calls,recordingOptions}=setup({duration:16});
   const changed=new Recording(record(),context,null,recordingOptions);

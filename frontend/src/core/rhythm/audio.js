@@ -42,7 +42,7 @@ export class MusicClock {
     this.master.connect(this.guard);this.guard.connect(this.ctx.destination);
     this.mix.gain.value=this.fxMix.gain.value=.31;
     this.master.gain.value=clamp(o.volume,0,1);
-    this.backing=music.recording ? new Recording(music.recording,this.ctx,this.master,recordingOptions) : null;
+    this.backing=music.recording ? new Recording(music.recording,this.ctx,this.master,{...recordingOptions,volume:this.feel.backing}) : null;
     this.fx=feedback(this.ctx,this.fxMix,()=>this.feel);
     this.events=music.controls||[];this.eventCursor=0;this.bankMessage='';
     this.owners=new Map();

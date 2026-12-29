@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { isEn, t } from '../../core/i18n.js';
-import { bandOf, BANDS, completionText, completionUnits, goodHits, ratingIndex, ratingOf } from '../../core/rhythm/evaluation.js';
+import { bandOf, BANDS, completionText, completionUnits, goodHits, ratingIndex, ratingOf, streakBadge } from '../../core/rhythm/evaluation.js';
 import { levelOf } from '../../core/rhythm/difficulty.js';
 import { libraryInk } from '../../core/rhythm/library-art.js';
 import { useTrackShelf } from './useTrackShelf.js';
@@ -31,7 +31,7 @@ const rows=computed(()=>[
 // Never flash a placeholder number, even when the first paint is throttled.
 const digits=String(s.score).split('');
 const rate=completionText(s);
-const rank=ratingIndex(s);
+const rank=ratingIndex(s),streak=streakBadge(s);
 const modifiers=computed(()=>[
   o.noteMode==='hard'&&['hard',t('困难音符')],o.noteMode==='easy'&&['easy',t('简易音符')],
   o.noMiss&&['noMiss',t('不容差错')],o.veil&&['veil',t('谱面干扰')]
@@ -91,7 +91,7 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
           <dt>{{name}}<span aria-hidden="true" class="fn-track"><i :style="{width:(value/judged*100)+'%'}"></i></span></dt>
           <dd>{{value}}</dd>
         </div>
-        <div class="fn-combo" style="--row:3"><dt>{{t('最高连击')}}</dt><dd>{{s.best}}</dd></div>
+        <div class="fn-combo" style="--row:3"><dt>{{t('最高连击')}} <b v-if="streak" class="fn-streak" :title="streak==='AP'?t('全完美'):t('全连击')">{{streak}}</b></dt><dd>{{s.best}}</dd></div>
         <div class="fn-score">
           <dt>{{t('评分')}}</dt>
           <dd :aria-label="String(s.score)"><span v-for="(digit,index) in digits" :key="index" aria-hidden="true"
@@ -222,6 +222,11 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
 .fn-rows dd {font-weight:700;margin:0;}
 .fn-hit,.fn-combo {display:flex;align-items:center;gap:1.2em;grid-column:1/-1;line-height:2.05;}
 .fn-hit.perfect{--tint:var(--accent);}
+.fn-streak{
+  margin-left:.45em;padding:.15em .7em;border:1px solid currentColor;border-radius:var(--r-pill);
+  letter-spacing:.08em;font-size:.8em;font-weight:780;color:var(--hall-link);
+  background:var(--hall-glass);
+}
 .fn-hit.good{--tint:var(--t-ok);}
 .fn-hit.miss{--tint:var(--t-warn);}
 .fn-hit dt{display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;flex:1;min-width:0;}

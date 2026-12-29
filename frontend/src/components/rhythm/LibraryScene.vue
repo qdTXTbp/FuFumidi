@@ -1,4 +1,5 @@
 <script setup>
+import { productionNames } from '../../core/rhythm/show-clock.js';
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {t} from '../../core/i18n.js';
 import {useShelfDrag} from './useShelfDrag.js';
@@ -778,6 +779,14 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
                 :aria-label="t('切换谱面主题')+' · '+t(template.name)" @click="emit('gallery')">
           <RecitalSwatch :theme="template"/><span>{{t(template.name)}}</span>
         </button>
+        <label class="lv-production" :title="t('舞台演出')">
+          <Icon name="viz" :size="16"/>
+          <span>{{productionNames(t)[r.feel.production]}}</span>
+          <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+          <select data-production v-model="r.feel.production" :aria-label="t('舞台演出')">
+            <option v-for="(name,id) in productionNames(t)" :value="id" :key="id">{{name}}</option>
+          </select>
+        </label>
         <div class="lv-rest"></div>
         <button v-if="page==='grid'&&currentVisible" class="lv-circle lv-audition" :disabled="!canLaunch" :aria-label="r.listening?t('停止试听'):t('试听')" :title="r.listening?t('停止试听'):t('试听')" @click="r.audition()">
           <Icon :name="r.listening?'stop':'play'" :size="17"/>
@@ -1253,6 +1262,24 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
 .lv-star svg{width:63%;height:63%;color:var(--lib-groove);opacity:.76;}
 .lv-star[aria-pressed=true] svg{opacity:1;color:var(--lib-honey);stroke:var(--lib-brass);stroke-width:1.4;}
 .lv-rest{flex:1;}
+.lv-production{
+  position:relative;display:inline-flex;align-items:center;justify-content:center;
+  height:var(--disc);padding-inline:var(--sp-3);gap:var(--sp-2);font-size:var(--small);font-weight:620;
+  background:var(--hall-glass);border:1px solid var(--frost);border-radius:var(--r-md);
+  box-shadow:var(--shadow);color:inherit;flex:none;
+}
+.lv-production:hover,.lv-production:focus-within{border-color:var(--hall-link);color:var(--hall-link);}
+.lv-production:focus-within{outline:2px solid var(--hall-link);outline-offset:2px;}
+.lv-production select{cursor:pointer;opacity:0;position:absolute;inset:0;width:100%;height:100%;min-width:0;padding:0;}
+@container vinyl (max-width:920px){
+  .lv-production{padding-inline:var(--sp-2);gap:var(--sp-1);}
+  .lv-production svg:first-child{display:none;}
+}
+@container vinyl (max-width:660px){
+  .lv-production{width:var(--disc);padding:0;}
+  .lv-production svg:first-child{display:block;}
+  .lv-production span,.lv-production svg:nth-child(3){display:none;}
+}
 .lv-floor button.lv-cream{
   flex:none;position:relative;display:flex;min-height:var(--disc);min-width:14.8cqw;gap:calc(var(--sp-1) + 1.1cqw);
   padding:3px 1.7cqw 3px .36cqw;justify-content:flex-start;
