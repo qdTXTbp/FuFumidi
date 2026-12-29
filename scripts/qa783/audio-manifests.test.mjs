@@ -19,7 +19,9 @@ function wave(impulse){
 async function fixture(t){
   const root=path.resolve(os.tmpdir()),dir=await fs.mkdtemp(path.join(root,'fu-manifest-'));
   const file=name=>path.join(dir,name);
-  const db=createIndex({directory:dir,probe:createAudioProbe({ffmpeg:'unused'})});
+  let probes=0;
+  const probe=createAudioProbe({ffmpeg:'unused'});
+  const db=createIndex({directory:dir,probe:{probe(...args){probes++;return probe.probe(...args);}}});
   t.after(async()=>{
     db.close();
     if(path.dirname(dir)===root&&path.basename(dir).startsWith('fu-manifest-'))
@@ -28,7 +30,7 @@ async function fixture(t){
   const save=(name,data)=>fs.writeFile(file(name),data);
   await save('a.wav',wave(100));await save('b.wav',wave(200));
   const load=(...names)=>importAudio(db,names.map(file),{signal:new AbortController().signal,emit:()=>{}});
-  return {db,load,file,save};
+  return {db,load,file,save,probes:()=>probes};
 }
 
 test('manifest revisions retain manual edits, repeated members, ordered versions and separate sources',async t=>{
@@ -62,11 +64,12 @@ test('manifest revisions retain manual edits, repeated members, ordered versions
 });
 
 test('a verified CUE relocation keeps all slices of the same source usable and preserves labels',async t=>{
-  const {load,db,save,file}=await fixture(t);
+  const {load,db,save,file,probes}=await fixture(t);
   await save('parts.cue','TITLE "段落"\nFILE "a.wav" WAVE\n'+
     [0,1,2].map(i=>'TRACK 0'+(i+1)+' AUDIO\n  INDEX 01 00:0'+i+':00\n').join(''));
   const res=await load('parts.cue');
   assert.equal(res.failures,0);
+  assert.equal(probes(),1);
   const [first,second,third]=res.lists[0].songIds;
   assert.ok(first&&second&&third);
   db.updateLabels(third,{title:'手动标题'});
@@ -104,4 +107,59 @@ test('relocation leaves other versions, aliases, hidden slices and full recordin
   assert.equal(db.get(old.id).path,file('a.wav'));assert.equal(db.get(full.id).path,file('a.wav'));
   assert.equal(db.get(alias.id).path,file('copy.wav'));
   assert.throws(()=>db.get(hidden.id),/AUDIO_MISSING/);
+});
+
+test('CUE reuse is scoped to one import and never applies custom labels to another slice',async t=>{
+  const {load,db,save,file,probes}=await fixture(t);
+  const first=(await db.add(file('a.wav'),{startSec:0,endSec:1,title:'编辑前'})).row;
+  db.updateLabels(first.id,{title:'编辑后'});
+  await save('parts.cue','FILE "a.wav" WAVE\n'+
+    [0,1,2].map(i=>'TRACK 0'+(i+1)+' AUDIO\n  INDEX 01 00:0'+i+':00\n').join(''));
+  const res=await load('parts.cue');
+  assert.equal(res.failures,0);assert.equal(res.duplicates,1);assert.equal(res.count,2);
+  assert.equal(probes(),2);
+  const rows=db.page().rows;
+  assert.equal(rows[0].title,'编辑后');
+  for(const r of rows.slice(1))assert.ok(!r.title.includes('编辑'));
+  assert.equal((await load('parts.cue')).duplicates,3);
+  assert.equal(probes(),2);
+});
+
+test('replacing a CUE source mid-import cannot attach subsequent slices to the old hash',async t=>{
+  const {db,save,file,probes}=await fixture(t);
+  await save('parts.cue','FILE "a.wav" WAVE\n'+
+    [0,1,2].map(i=>'TRACK 0'+(i+1)+' AUDIO\n  INDEX 01 00:0'+i+':00\n').join(''));
+  let first=true;
+  const index={async add(...args){
+    const result=await db.add(...args);
+    if(first){first=false;await fs.rename(file('a.wav'),file('old.wav'));await fs.rename(file('b.wav'),file('a.wav'));}
+    return result;
+  }};
+  const res=await importAudio(index,[file('parts.cue')],{signal:new AbortController().signal,emit:()=>{}});
+  assert.equal(probes(),1);
+  assert.equal(res.count,1);assert.equal(res.failures,2);assert.equal(res.lists[0].incomplete,true);
+  assert.deepEqual(res.errors.map(e=>e.error),['AUDIO_CHANGED','AUDIO_CHANGED']);
+});
+
+test('a copied CUE imports one verified copy and rejects a replacement while slicing',async t=>{
+  const {db,save,file}=await fixture(t);
+  const folder=file('imported');
+  await fs.mkdir(folder);
+  await save('parts.cue','FILE "a.wav" WAVE\n'+
+    [0,1,2].map(i=>'TRACK 0'+(i+1)+' AUDIO\n  INDEX 01 00:0'+i+':00\n').join(''));
+  let slice=0;
+  const index={async add(...args){
+    const result=await db.add(...args);
+    if(++slice===2){
+      assert.equal(result.row.copied,true);
+      await fs.rename(result.row.path,file('copy-previous.wav'));
+      await fs.rename(file('b.wav'),result.row.path);
+    }
+    return result;
+  }};
+  const res=await importAudio(index,[file('parts.cue')],{folder,signal:new AbortController().signal,emit:()=>{}});
+  assert.equal(res.count,2);assert.equal(res.failures,1);
+  assert.equal(res.errors[0].error,'AUDIO_CHANGED');
+  assert.equal((await fs.readdir(folder)).length,1);
+  assert.deepEqual(await fs.readFile(file('a.wav')),wave(100));
 });

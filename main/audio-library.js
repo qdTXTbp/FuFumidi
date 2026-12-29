@@ -102,24 +102,36 @@ function createIndex({directory,probe}) {
       return await inspect(file);
     }finally{await fsp.unlink(tmp).catch(()=>{});}
   }
-  async function add(p,opts={},signal) {
+  async function add(p,opts={},signal,image=null) {
     const source=await inspect(p);
     const cue=region(opts);
+    // A CUE references one long recording from many adjacent entries. Reuse
+    // only that one source within this import, never the edited slice metadata.
+    const current=cue&&image?.source?.path===source.path?image:null;
+    if(current&&!unchanged(source,current.source))throw Error('AUDIO_CHANGED');
     const cached=bySource.get(source.path,cue,identity(source));
     if(cached && !cached.hidden && !opts.folder && !opts.replaceId){
       const row=JSON.parse(cached.record);
       if(row.path===source.path)return {row:trimRow(row),duplicate:true};
     }
-    const hash=await fingerprint(source.path,signal),fp=hash+cue;
+    const hash=current?.hash || await fingerprint(source.path,signal),fp=hash+cue;
     const duplicate=byContent.get(fp),known=duplicate?JSON.parse(duplicate.record):null;
     if(opts.replaceId && get(opts.replaceId).fp!==fp)throw Error('AUDIO_CHANGED');
     // A different file at the same path is a new version, never an implicit
     // replacement of someone's saved recording or alignment.
-    const meta=known || await probe.probe(source.path,signal);
+    const raw=current?.raw || (!known && await probe.probe(source.path,signal));
+    const meta=known || raw;
     if(!unchanged(source,await inspect(source.path)))throw Error('AUDIO_CHANGED');
     if(cue && (opts.startSec>=meta.dur || opts.endSec>meta.dur+0.03))throw Error('AUDIO_CUE');
-    const stored=opts.folder?await copyTo(source,opts.folder,hash,signal):source;
+    let stored=source;
+    if(opts.folder){
+      if(current?.stored){
+        stored=await inspect(current.stored.path);
+        if(!unchanged(stored,current.stored))throw Error('AUDIO_CHANGED');
+      }else stored=await copyTo(source,opts.folder,hash,signal);
+    }
     signal?.throwIfAborted();
+    if(cue&&image)Object.assign(image,{source,hash,raw,stored});
     const earlier=byContent.get(fp),base=earlier?JSON.parse(earlier.record):null;
     const previousPath=cue&&opts.replaceId&&base&&!base.copied?base.path:'';
     const row=base||{...meta,id:'audio:'+randomUUID(),fp,added:Date.now(),override:{},
@@ -266,10 +278,10 @@ async function importAudio(index,inputs,{signal,folder,emit}) {
     failures++;
     if(errors.length<32)errors.push({name:path.basename(p),error:cleanError(e)});
   }
-  async function accept(p,opts={},list=null){
+  async function accept(p,opts={},list=null,image=null){
     signal.throwIfAborted();
     try {
-      const {row,duplicate}=await index.add(p,{...opts,folder},signal);
+      const {row,duplicate}=await index.add(p,{...opts,folder},signal,image);
       if(duplicate)duplicates++;else count++;
       if(!ids.has(row.id)){ids.add(row.id);batch.push(row);}
       if(list)list.songIds.push(row.id);
@@ -287,9 +299,9 @@ async function importAudio(index,inputs,{signal,folder,emit}) {
           for await (const source of walk(p,signal))await accept(source);
         }else if(isAudioPlaylist(p)){
           const parsed=await readAudioPlaylist(p,{signal});
-          const list={name:parsed.name,songIds:[]};
+          const list={name:parsed.name,songIds:[]},image={};
           for(const error of parsed.skipped)failed(p,Error(error.code));
-          for(const item of parsed.entries)await accept(item.path,item,list);
+          for(const item of parsed.entries)await accept(item.path,item,list,item.startSec!=null?image:null);
           if(list.songIds.length)lists.push({...list,
             manifestKey:manifestDigest('audio-playlist-v1\0'+keyOf(path.resolve(p))),
             sequenceKey:manifestDigest(JSON.stringify(list.songIds)),
