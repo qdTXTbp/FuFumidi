@@ -1120,7 +1120,7 @@ export const useAppStore = defineStore('app', {
         try {
           const rp = JSON.parse(localStorage.getItem('fufumidi_resume') || '{}');
           const pos = rp[id];
-          if (pos && pos >= 30) { el.addEventListener('loadedmetadata', () => { if (epoch !== selectionEpoch) return; try { el.currentTime = Math.min(pos, (el.duration || pos) * 0.98); } catch (e) {} }, { once: true }); this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok'); }
+          if (pos && pos >= 30) { el.addEventListener('loadedmetadata', () => { if (epoch !== selectionEpoch) return; try { el.currentTime = Number.isFinite(el.duration) ? Math.max(0, Math.min(pos, el.duration - 0.001)) : pos; } catch (e) {} }, { once: true }); this.toast(t('已恢复上次进度 ') + fmtTime(Math.floor(pos)), 'ok'); }
         } catch (e) {}
         commitSongTab(source, id, item.name);
         return true;
@@ -1574,7 +1574,7 @@ export const useAppStore = defineStore('app', {
       // 音频曲目：直接设置 currentTime
       if (this.isAudio && audioEl) {
         const d = audioEl.duration || 0;
-        if (d) audioEl.currentTime = Math.max(0, Math.min(d * 0.999, r * d));
+        if (d) audioEl.currentTime = Math.max(0, Math.min(d - 0.001, r * d));
         this.curSec = audioEl.currentTime; this.progress = r;
         return;
       }
@@ -1604,7 +1604,7 @@ export const useAppStore = defineStore('app', {
     seekSec(sec: number) {
       if (this.isAudio && audioEl) {
         const d = audioEl.duration || 0;
-        if (d) audioEl.currentTime = Math.max(0, Math.min(d * 0.999, Number(sec) || 0));
+        if (d) audioEl.currentTime = Math.max(0, Math.min(d - 0.001, Number(sec) || 0));
         this.curSec = audioEl.currentTime;
         this.progress = d ? this.curSec / d : 0;
         return;
