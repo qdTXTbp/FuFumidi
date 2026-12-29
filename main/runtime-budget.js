@@ -41,41 +41,43 @@ function nvidiaSample() {
 
 // One non-overlapping sampler for all eligible tasks. No background polling
 // while idle. A missing driver or a failed sample restores the old policy.
-function createGpuMonitor({sample,now,changed,maxShared}) {
+function createGpuMonitor({sample,now=Date.now,changed,maxShared}) {
   const cap=admissionCap(maxShared);
   let active=false, inFlight=false, timer=null, first=false, budget=null, generation=0;
-  async function poll() {
+  // Match the task drawer's freshness window. A sleeping OS can resume the
+  // queue before the polling timer or deliver a result from before standby.
+  const stale=(start,end)=>end-start>15000 || start-end>1000;
+  async function poll(retry=false) {
     if(inFlight || !active)return;
-    const cycle=generation;
+    const cycle=generation, started=now();
     inFlight=true;
-    let value=null;
-    try { value=gpuBudget(await sample(),cap,now()); } catch {}
+    let reading=null;
+    try { reading=gpuBudget(await sample(),cap,now()); } catch {}
     inFlight=false;
     if(!active)return;
     // A quick cancel and restart may have happened while nvidia-smi was
     // running. Keep the new queue at one slot until its own reading arrives.
     if(cycle!==generation)return poll();
-    first=false;
-    budget=value;
+    first=stale(started,reading?.sampledAt ?? now());
+    budget=first?null:reading;
+    if(first && !retry)return poll(true);
     changed();
     if(active && cycle===generation) {
-      timer=setTimeout(poll,budget?5000:30000);
+      timer=setTimeout(poll,(budget || first)?5000:30000);
       timer.unref?.();
     }
   }
   return {
     watch(on) {
-      if(!sample || active===on)return;
+      if(!sample)return;
+      const refresh=on && budget && stale(budget.sampledAt,now());
+      if(active===on && !refresh)return;
       generation++;
+      clearTimeout(timer);
       active=on;
-      if(active) {
-        first=true;
-        poll();
-      } else {
-        clearTimeout(timer);
-        budget=null;
-        first=false;
-      }
+      budget=null;
+      first=active;
+      if(active)poll();
     },
     get limit(){return first?1:budget?.gpuSharedLimit ?? cap;},
     get reading(){return budget;},
@@ -121,7 +123,7 @@ function createVideoSpaceBudget(io=fs) {
   }
   return function reserve(folder,bytes,written=()=>0) {
     const key=device(folder);
-    const volume=[...active].find(other=>other.volume.key===key)?.volume ?? {key,allowance:0};
+    const volume=[...active].find(other=>other.volume.key===key)?.volume ?? {key,allowance:0,checkedAt:0};
     const entry={volume,bytes,written};
     function check(chunk=0) {
       let needed=Math.max(chunk,pending(entry));
@@ -136,8 +138,13 @@ function createVideoSpaceBudget(io=fs) {
     return {
       check,
       beforeWrite(chunk) {
-        if(chunk>=volume.allowance)volume.allowance=Math.min(16*MiB,check(chunk)??Infinity);
-        else volume.allowance-=chunk;
+        // A paused encoder may resume after another process fills the drive.
+        // Expire the shared polling allowance by elapsed time as well as bytes.
+        const at=Date.now();
+        if(chunk>=volume.allowance || at<volume.checkedAt || at-volume.checkedAt>=1000) {
+          volume.allowance=Math.min(16*MiB,check(chunk)??Infinity);
+          volume.checkedAt=at;
+        } else volume.allowance-=chunk;
       },
       release(){active.delete(entry);},
     };

@@ -41,7 +41,17 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
   async function mux(evt, opts, st) {
     const disk = new AbortController();
     const signal = AbortSignal.any([st.controller.signal, disk.signal]);
-    let wav, wavIdentity, staged, guard, outputSpace;
+    let wav, wavIdentity, staged, stageFd, stageIdentity, guard, outputSpace;
+    let linked = false;
+    const conflict = () => ({ok:false,error:'请使用新的视频文件名',code:'FILE_EXISTS'});
+    function ownsStage() {
+      if (!stageIdentity) return false;
+      try {
+        const stat = fs.lstatSync(staged, {throwIfNoEntry:false});
+        return !!stat?.isFile() && stat.dev === stageIdentity.dev && stat.ino === stageIdentity.ino &&
+          (stat.nlink === 1 || (linked && stat.nlink === 2));
+      } catch { return false; }
+    }
     function sizeOf(file) {
       if (!file) return 0;
       try {
@@ -67,7 +77,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       signal.throwIfAborted();
       if (hasLocal) {
         if (!validPath(out) || path.extname(out).toLowerCase() !== '.mp4') throw Error('请选择本地 MP4 文件名');
-        if (fs.existsSync(out)) return {ok:false,error:'请使用新的视频文件名',code:'FILE_EXISTS'};
+        if (fs.existsSync(out)) return conflict();
       }
       const local = hasLocal ? await localAudioInput(getAudioLibrary?.(), opts, signal) : null;
       signal.throwIfAborted();
@@ -88,7 +98,9 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
         signal.throwIfAborted();
       }
       const fps = Math.max(1, Math.min(240, Number(opts.fps) || 24));
-      const args = ['-n', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe'];
+      // FFmpeg may only truncate the exclusively reserved staging file below.
+      // The selected destination is never supplied as an encoder output.
+      const args = ['-y', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe'];
       if (st.container === 'webm') args.push('-f', 'webm');
       if (st.container === 'h264') {
         // 裸 H.264（Annex B）：渲染进程逐帧编码，时间戳严格等距。
@@ -130,23 +142,34 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
         ? Math.min(st.bytes, Math.ceil(dur * 2e6)) : st.bytes;
       const folder = path.dirname(out);
       outputSpace = streams.reserve(folder, videoBytes + audioBytes, () => sizeOf(staged));
-      staged = path.join(folder, '.' + randomUUID() + '.mp4');
-      args.push('-movflags', '+faststart', staged);
       st.task?.log('MP4 · FFmpeg');
       let exe;
       if (!local) {
         try { exe = await getAudioLibrary?.()?.probe?.getExe?.(); } catch {}
       }
       signal.throwIfAborted();
+      // Decoder lookup may have yielded while another export filled the disk.
+      outputSpace.check();
+      if (fs.lstatSync(out, {throwIfNoEntry:false})) return conflict();
+      staged = path.join(folder, '.' + randomUUID() + '.mp4');
+      // Keep the handle open until cleanup so a deleted name cannot recycle
+      // its inode and masquerade as this job's output.
+      try { stageFd = fs.openSync(staged, 'wx', 0o600); }
+      catch (e) {
+        if (e.code === 'EEXIST') return conflict();
+        throw e;
+      }
+      stageIdentity = fs.fstatSync(stageFd);
+      args.push('-movflags', '+faststart', staged);
       const checkSources = () => {
-        if (!ownsVideoTemp(fs, st.path, st.identity, st.bytes) ||
+        if (!ownsStage() || !ownsVideoTemp(fs, st.path, st.identity, st.bytes) ||
             (wav && !ownsVideoTemp(fs, wav, wavIdentity, audio.byteLength))) throw Error('视频缓存已变更');
       };
       checkSources();
       // Encoded size can differ from the estimate, especially for WebM and
       // MJPEG. Keep the reserve protected while FFmpeg owns the output file.
       guard = setInterval(() => {
-        try { outputSpace.check(); }
+        try { checkSources(); outputSpace.check(); }
         catch (e) { disk.abort(e); }
       }, 1000);
       guard.unref?.();
@@ -174,35 +197,32 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       outputSpace = streams.reserve(folder, 0);
       const timing = verifyVideoTiming(staged, { audio: !!(wav || local), duration: dur, fps, exact: !!local,
         width: st.width, height: st.height });
+      checkSources();
       // Once publication starts, a late cancel must not report a saved file as discarded.
       st.committing = true;
       st.task?.beginCommit?.();
-      if (local || opts.saveCopy === true) {
-        // The stage is in the destination directory. Publish atomically on
-        // filesystems with hardlinks, avoiding a second 4K-sized copy.
-        // Even if another process creates "out" during mux, never replace it.
-        async function copyExclusive() {
-          const copySpace = streams.reserve(folder, fs.statSync(staged).size, () => sizeOf(out));
-          try { await fs.promises.copyFile(staged, out, fs.constants.COPYFILE_EXCL); }
-          finally { copySpace.release(); }
-        }
-        try {
-          if (local) {
-            try { await fs.promises.link(staged, out); }
-            catch (e) {
-              if (!['EPERM','EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS','EXDEV'].includes(e.code)) throw e;
-              signal.throwIfAborted();
-              await copyExclusive();
-            }
-          } else await copyExclusive();
-        }
-        catch (e) {
-          if (e.code === 'EEXIST') return {ok:false,error:'请使用新的视频文件名',code:'FILE_EXISTS'};
-          throw e;
-        }
-      } else {
-        await fs.promises.rename(staged, out);
-        staged = null;
+      // Publish without replacement even if someone created the chosen file
+      // during mux. A same-volume link normally avoids a second full copy.
+      async function copyExclusive() {
+        checkSources();
+        const copySpace = streams.reserve(folder, timing.bytes, () => sizeOf(out));
+        try { await fs.promises.copyFile(staged, out, fs.constants.COPYFILE_EXCL); }
+        finally { copySpace.release(); }
+      }
+      try {
+        if (local || opts.saveCopy !== true) {
+          try {
+            await fs.promises.link(staged, out);
+            linked = true;
+          } catch (e) {
+            if (!['EPERM','EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS','EXDEV'].includes(e.code)) throw e;
+            signal.throwIfAborted();
+            await copyExclusive();
+          }
+        } else await copyExclusive();
+      } catch (e) {
+        if (e.code === 'EEXIST') return conflict();
+        throw e;
       }
       return { ok: true, path: out, ...timing, copy: st.container === 'h264' };
     } catch (e) {
@@ -212,7 +232,8 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       clearInterval(guard);
       outputSpace?.release();
       if (ownsVideoTemp(fs, wav, wavIdentity)) try { fs.unlinkSync(wav); } catch {}
-      if (staged) await fs.promises.unlink(staged).catch(() => {});
+      if (ownsStage()) try { fs.unlinkSync(staged); } catch {}
+      if (stageFd != null) try { fs.closeSync(stageFd); } catch {}
     }
   }
   ipcMain.handle('video:exportEnd', streams.finish);

@@ -3,13 +3,14 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {setImmediate as tick} from 'node:timers/promises';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Paths from '../../main/paths.js';
 import {createTaskCenter} from '../../main/taskcenter.js';
 import {registerVideoIpc} from '../../main/video.js';
-import {diskFree,gpuBudget} from '../../main/runtime-budget.js';
+import {createVideoSpaceBudget,diskFree,gpuBudget} from '../../main/runtime-budget.js';
 import {taskResources} from '../../frontend/src/core/task-resources.js';
 
 const MiB=1024**2;
@@ -36,6 +37,44 @@ test('the fallback admission cap is integral, even with a fractional setting',as
   const center=createTaskCenter({maxSharedInference:1.5});
   const a=center.requestInference('transcribe'),b=center.requestInference('transcribe');
   try {assert.equal(b.queued,true);} finally {a.release();b.release();}
+});
+
+test('a queue waking from sleep or a clock rollback cannot reuse a pre-sleep admission',async()=>{
+  for (const jump of [60_000,-1800]) {
+    let now=60_000;
+    const reads=[];
+    const center=createTaskCenter({now:()=>now,readGpu:()=>new Promise(resolve=>reads.push(resolve))});
+    const a=center.requestInference('transcribe');
+    reads[0]({total:12288,free:12288});
+    await tick();
+    now+=jump;
+    const b=center.requestInference('transcribe');
+    try {
+      assert.equal(b.queued,true);
+      assert.equal(reads.length,2);
+      reads[1]({total:12288,free:1376});
+      await tick();
+      assert.ok(b.queued);
+      a.release();
+      assert.equal(await b.ready,true);
+    } finally { a.release();b.release(); }
+  }
+});
+
+test('a driver reply spanning standby must be resampled without admitting pending work',async()=>{
+  let now=100;
+  const reads=[];
+  const center=createTaskCenter({now:()=>now,readGpu:()=>new Promise(resolve=>reads.push(resolve))});
+  const a=center.requestInference('transcribe'),b=center.requestInference('transcribe');
+  try {
+    now+=3_600_000;
+    reads[0]({total:12288,free:12288});
+    await tick();
+    assert.ok(b.queued);
+    assert.equal(reads.length,2);
+    reads[1]({total:12288,free:6750});
+    assert.equal(await b.ready,true);
+  } finally { a.release();b.release(); }
 });
 
 test('disk observations reject invalid counters before multiplying them',()=>{
@@ -129,6 +168,45 @@ test('an older stream cannot use cached headroom consumed by a new task',t=>{
   assert.ok(b.ok);
   assert.equal(append(a,256).code,'NO_SPACE');
   assert.ok(append(b,256).ok);
+});
+
+test('a paused writer checks external disk pressure again even for a tiny next chunk',t=>{
+  const {begin,append,space,api}=isolated(t);
+  t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000});
+  const stream=begin(2*MiB);
+  assert.ok(append(stream,256).ok);
+  space.available=127*MiB;
+  t.mock.timers.tick(1500);
+  assert.equal(append(stream,16).code,'NO_SPACE');
+  assert.equal(api.busy(),false);
+  assert.equal(fs.existsSync(stream.path),false);
+  space.available=256*MiB;
+  assert.ok(begin(128*MiB).ok,'failed writer released its reservation');
+});
+
+test('actual statfs and volume identity agree for separate cache and export folders',t=>{
+  const {base}=isolated(t);
+  const cache=path.join(base,'缓存'),target=path.join(base,'目的 · 1');
+  fs.mkdirSync(cache);fs.mkdirSync(target);
+  const before=diskFree(cache);
+  assert.ok(Number.isSafeInteger(before)&&before>=0);
+  assert.throws(()=>createVideoSpaceBudget()(target,Number.MAX_SAFE_INTEGER),{code:'NO_SPACE'});
+  // Keep device discovery real, but freeze only the counters to avoid
+  // asserting that other processes haven't changed free space meantime.
+  const snapshot=fs.statfsSync(target);
+  const reserve=createVideoSpaceBudget({...fs,statfsSync:()=>snapshot});
+  const free=diskFree(target,{statfsSync:()=>snapshot});
+  if (free>128*MiB) {
+    const request=free-128*MiB;
+    const a=reserve(cache,request);
+    assert.throws(()=>reserve(target,1),{code:'NO_SPACE'});
+    a.release();
+    reserve(target,request).release();
+  }
+  const after=diskFree(target);
+  assert.ok(Number.isSafeInteger(after)&&after>=0);
+  assert.deepEqual(fs.readdirSync(target),[]);
+  t.diagnostic(JSON.stringify({before,after,allocatedBytes:0}));
 });
 
 test('an overestimate is released before mux. Pending WAV and output space still count',async t=>{
@@ -248,3 +326,112 @@ test('the encoded source is rechecked after awaiting the file dialog or executab
   assert.equal(fs.readFileSync(a.path,'utf8'),'preserve');
   assert.equal(result.error,'视频缓存已变更');
 });
+
+test('space lost during decoder lookup stops mux before FFmpeg starts',async t=>{
+  let starts=0;
+  const {space,begin,append,end,api,base}=isolated(t,{
+    getAudioLibrary:()=>({probe:{getExe(){space.available=128*MiB;}}}),
+    runEngineInline:async()=>{starts++;throw Error('unexpected mux');},
+  });
+  const a=begin(0);
+  assert.ok(append(a,1024).ok);
+  assert.equal((await end(a)).code,'NO_SPACE');
+  assert.equal(starts,0);
+  assert.equal(api.busy(),false);
+  assert.deepEqual(fs.readdirSync(base),['fufumidi-video']);
+  space.available=256*MiB;
+  assert.ok(begin(128*MiB).ok);
+});
+
+const muxArgs=code=>JSON.parse(code.match(/\[ff\] \+ (.+), capture_output=True/)[1]);
+
+test('a file already occupying the chosen or random staging name never reaches FFmpeg',async t=>{
+  let collision,starts=0;
+  const {io,base,begin,append,end}=isolated(t,{runEngineInline:async()=>{
+    starts++;throw Error('unexpected mux');
+  }});
+  const targetPath=path.join(base,'occupied.mp4');
+  fs.writeFileSync(targetPath,'keep');
+  const a=begin(0);
+  assert.ok(append(a,64).ok);
+  assert.equal((await end(a,{targetPath})).code,'FILE_EXISTS');
+  assert.equal(fs.readFileSync(targetPath,'utf8'),'keep');
+  const b=begin(0);
+  assert.ok(append(b,64).ok);
+  io.openSync=(file,...rest)=>{
+    if (file.endsWith('.mp4')) {
+      collision=file;
+      fs.writeFileSync(file,'not owned',{flag:'wx'});
+    }
+    return fs.openSync(file,...rest);
+  };
+  assert.equal((await end(b)).code,'FILE_EXISTS');
+  assert.equal(starts,0);
+  assert.equal(fs.readFileSync(collision,'utf8'),'not owned');
+});
+
+for(const mode of ['failure','cancel','success']) {
+  test('a replaced staging MP4 is never cleaned or published after '+mode,async t=>{
+    let replacement;
+    const {base,begin,append,end,call,api}=isolated(t,{
+      parsePyJson:JSON.parse,
+      runEngineInline:async code=>{
+        replacement=muxArgs(code).at(-1);
+        fs.writeFileSync(replacement,'job output');
+        fs.renameSync(replacement,path.join(base,'original.mp4'));
+        fs.writeFileSync(replacement,'preserve');
+        if (mode==='failure') throw Error('mux failed');
+        if (mode==='cancel') call('Abort',{id:a.id});
+        return {out:'{"ok":true}'};
+      },
+    });
+    const a=begin(0);
+    assert.ok(append(a,64).ok);
+    const result=await end(a);
+    if (mode==='success') assert.equal(result.error,'视频缓存已变更');
+    if (mode==='cancel') assert.equal(result.canceled,true);
+    if (mode==='failure') assert.equal(result.error,'mux failed');
+    assert.equal(fs.readFileSync(replacement,'utf8'),'preserve');
+    assert.equal(fs.existsSync(path.join(base,a.id+'.mp4')),false);
+    assert.equal(api.busy(),false);
+  });
+}
+
+test('plain MIDI cannot replace a destination claimed during mux, including copy fallback',
+  {skip:!process.env.FU_AUDIO_FFMPEG},async t=>{
+    const run=(...args)=>execFileSync(process.env.FU_AUDIO_FFMPEG,args,{windowsHide:true,timeout:15000});
+    const bytes=run('-v','error','-f','lavfi','-i','color=c=black:s=160x90:r=30','-an','-threads','1',
+      '-frames:v','12','-c:v','libx264','-bf','0','-f','h264','pipe:1');
+    let target,claim=true;
+    const {base,io,space,begin,call,end}=isolated(t,{
+      parsePyJson:JSON.parse,
+      runEngineInline:async code=>{
+        run(...muxArgs(code));
+        if(claim)fs.writeFileSync(target,'claimed while muxing',{flag:'wx'});
+        return {out:'{"ok":true}'};
+      },
+    });
+    for (const kind of ['link','copy','low','ok']) {
+      target=path.join(base,kind+'.mp4');
+      claim=kind==='link'||kind==='copy';
+      space.available=256*MiB;
+      if(kind!=='link')io.promises={...fs.promises,async link(){
+        if(kind==='low')space.available=128*MiB;
+        throw Object.assign(Error('unsupported'),{code:'ENOTSUP'});
+      }};
+      const a=begin(bytes.length);
+      assert.ok(call('Write',{id:a.id,data:bytes}).ok);
+      const result=await end(a,{targetPath:target,duration:.4,fps:30});
+      if(claim) {
+        assert.equal(result.code,'FILE_EXISTS');
+        assert.equal(fs.readFileSync(target,'utf8'),'claimed while muxing');
+      } else if(kind==='low') {
+        assert.equal(result.code,'NO_SPACE');
+        assert.equal(fs.existsSync(target),false);
+      } else {
+        assert.ok(result.ok,result.error);
+        assert.equal(fs.statSync(target).size,result.bytes);
+      }
+      assert.ok(!fs.readdirSync(base).some(x=>x.startsWith('.')));
+    }
+  });
