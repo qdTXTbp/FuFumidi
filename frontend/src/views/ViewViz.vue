@@ -3,6 +3,9 @@ import WaterfallControls from '../components/WaterfallControls.vue';
 import { autoQuality, pianoInput } from '../core/viz/piano.js';
 import { pianoMonitor } from '../core/viz/piano-audio.js';
 import VizLayoutControls from '../components/VizLayoutControls.vue';
+import VizNavControls from '../components/viz/VizNavControls.vue';
+import { useVizPanel } from '../components/viz/useVizPanel.js';
+import { docked } from '../core/viz/view-motion.js';
 import { lightPaper, liveRow, paintFrequency, paintWave, paintHarmony } from '../core/viz/meters.js';
 import { panelIds } from '../core/viz/dashboard.js';
 import { visualCredit } from '../core/viz/credits.js';
@@ -61,65 +64,16 @@ const bgMore = ref(false);          // 设置条是否展开：纯 UI 状态，�
    为什么浮层化：原来视效条住在文档流里，一展开画布就被挤矮 —— 调参数时反而看不清效果。
    现在面板 Teleport 到 body、position:fixed，可以拖到不挡视线的地方，画布保持满幅。
    拖动手柄**只有标题栏**（面板里的滑块/色块照常点，不会一碰就拖走）；位置记在 localStorage。 */
-const fxPanel = ref(false);
-const fxPanelPos = ref({ x: 0, y: 0 });   // 面板左上角（视口坐标 px）
-const fxPanelEl = ref(null);
-const fxPanelSize = ref({ w: 0, h: 0 });  // 用户拖出来的尺寸（0 = 用 CSS 默认窄宽度）
-let fxRO = null;                          // ResizeObserver：把"拖出来的尺寸"记下来
-let fxDrag = null;                        // { dx, dy }：按下时指针相对面板左上角的偏移
-function attachPanelResize() {
-  if (fxRO || !fxPanelEl.value || typeof ResizeObserver === 'undefined') return;
-  fxRO = new ResizeObserver(() => {
-    const el = fxPanelEl.value;
-    if (!el) return;
-    const w = el.offsetWidth, h = el.offsetHeight;
-    if (Math.abs(w - fxPanelSize.value.w) > 1 || Math.abs(h - fxPanelSize.value.h) > 1) {
-      fxPanelSize.value = { w, h };
-      savePrefs();
-    }
-  });
-  fxRO.observe(fxPanelEl.value);
+const {fxPanel,fxPanelEl,fxPanelPos,fxPanelSize,dragging:panelDragging,
+  toggleFxPanel,fitPanel,hidePanel,dockPanel,keyPanel,resetPanelPos,onPanelDown}=useVizPanel(savePrefs);
+const navigating=ref(false);
+const navButton=ref(null);
+function endNavigation(){
+  navigating.value=false;
+  nextTick(()=>navButton.value?.focus({preventScroll:true}));
 }
-function panelSize() {
-  const el = fxPanelEl.value;
-  return { w: el ? el.offsetWidth : 780, h: el ? el.offsetHeight : 260 };
-}
-function clampPanel(x, y) {
-  const { w, h } = panelSize();
-  const maxX = Math.max(8, window.innerWidth - w - 8);
-  const maxY = Math.max(8, window.innerHeight - h - 8);
-  return { x: Math.round(Math.min(Math.max(8, x), maxX)), y: Math.round(Math.min(Math.max(8, y), maxY)) };
-}
-function defaultPanelPos() {
-  const { w } = panelSize();
-  return clampPanel(Math.round((window.innerWidth - w) / 2), Math.round(window.innerHeight * 0.14));
-}
-function toggleFxPanel() {
-  fxPanel.value = !fxPanel.value;
-  if (!fxPanel.value) return;
-  if (!fxPanelPos.value.x && !fxPanelPos.value.y) fxPanelPos.value = defaultPanelPos();
-  nextTick(() => { attachPanelResize(); fxPanelPos.value = clampPanel(fxPanelPos.value.x, fxPanelPos.value.y); });
-}
-function resetPanelPos() { fxPanelPos.value = defaultPanelPos(); savePrefs(); }
-function onPanelDown(e) {
-  if (e.button !== 0) return;
-  if (e.target && e.target.closest && e.target.closest('button')) return;   // 标题栏上的按钮不触发拖动
-  const p = fxPanelPos.value;
-  fxDrag = { dx: e.clientX - p.x, dy: e.clientY - p.y };
-  window.addEventListener('pointermove', onPanelMove);
-  window.addEventListener('pointerup', onPanelUp);
-  e.preventDefault();
-}
-function onPanelMove(e) {
-  if (!fxDrag) return;
-  fxPanelPos.value = clampPanel(e.clientX - fxDrag.dx, e.clientY - fxDrag.dy);
-}
-function onPanelUp() {
-  fxDrag = null;
-  window.removeEventListener('pointermove', onPanelMove);
-  window.removeEventListener('pointerup', onPanelUp);
-  savePrefs();
-}
+watch([mode,currentSong,immersive],()=>{navigating.value=false;});
+watch(navigating,on=>{if(on)leavePiano();});
 const fxItems = vizBg.FX_ITEMS;     // 视效开关清单（顺序即界面顺序）
 /* ---------------- 配色（2026-10-17 推倒重做） ----------------
    旧版有两行互相压制的控件：选了"按音高"之后，"配色档"就整排失效；
@@ -678,7 +632,7 @@ function loadPrefs() {
     if (s.bLinkMode === 'greedy' || s.bLinkMode === 'lookahead') bLinkMode.value = s.bLinkMode;
     if (typeof s.bSingleArc === 'boolean') bSingleArc.value = s.bSingleArc;
     if (s.fxPanelPos && typeof s.fxPanelPos.x === 'number' && typeof s.fxPanelPos.y === 'number') {
-      fxPanelPos.value = { x: s.fxPanelPos.x, y: s.fxPanelPos.y };
+      fxPanelPos.value = { x: s.fxPanelPos.x, y: s.fxPanelPos.y, dock:docked(s.fxPanelPos.dock) };
     }
     if (s.fxPanelSize && typeof s.fxPanelSize.w === 'number' && s.fxPanelSize.w > 0) {
       fxPanelSize.value = { w: s.fxPanelSize.w, h: s.fxPanelSize.h || 0 };
@@ -700,6 +654,7 @@ watch([wfZoom, mode, aFocus, aLabels, bTilt, bLinkMode, bSingleArc, aVoices, aPu
    全屏后就会沿用旧高度，底部留出一条。 */
 function onWindowResize() {
   if (!foreground) return;
+  fitPanel();
   try { grabCanvases(); } catch (e) {}
   if (immersive.value) pokeHud();
 }
@@ -730,7 +685,8 @@ onDeactivated(() => {
   spec=[];specFrame=-1;lastPaint=0;
   leavePiano();
   foreground = false;
-  if (fxDrag) onPanelUp();
+  navigating.value=false;
+  hidePanel();
   if (raf) cancelAnimationFrame(raf);
   raf = null;
   cancelWarmStages();
@@ -741,7 +697,7 @@ onDeactivated(() => {
 onBeforeUnmount(() => {
   leavePiano();
   foreground = false;
-  onPanelUp();   // 摘掉可能还挂着的拖拽监听
+  hidePanel();
   if (raf) cancelAnimationFrame(raf);
   raf = null;
   if (hudTimer) { clearTimeout(hudTimer); hudTimer = null; }
@@ -791,6 +747,10 @@ onBeforeUnmount(() => {
             <span class="vc-zoom">{{ Math.round(wfZoom * 100) }}%</span>
             <button class="chip-btn" @click="wfZoom = Math.min(3, +(wfZoom + 0.1).toFixed(2))">+</button>
           </template>
+          <button v-if="!audioOnly&&!immersive" ref="navButton" class="chip-btn" data-guide="viz-nav" :disabled="!currentSong"
+                  :class="{active:navigating}" :aria-pressed="navigating" :title="t('临时查看画面，导出保持原构图')" @click="navigating=!navigating">
+            {{t('镜头导航')}}
+          </button>
           <button class="chip-btn" :disabled="!currentSong && isReplica" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
             <Icon name="expand" :size="13" />{{ t('沉浸模式') }}
           </button>
@@ -836,13 +796,18 @@ onBeforeUnmount(() => {
                    left: fxPanelPos.x + 'px', top: fxPanelPos.y + 'px',
                    width: fxPanelSize.w ? fxPanelSize.w + 'px' : '', height: fxPanelSize.h ? fxPanelSize.h + 'px' : '',
                  }">
-              <div class="fx-panel-head" :title="t('拖动标题移动面板')" @pointerdown="onPanelDown">
+              <div class="fx-panel-head" :class="{dragging:panelDragging}" tabindex="0" :aria-label="t('拖动标题移动面板')"
+                   :title="t('拖动标题移动面板')" @pointerdown="onPanelDown" @keydown="keyPanel">
                 <Icon name="spark" :size="13" />
                 <b>{{ t('视效') }}</b>
-                <span class="muted small">{{ t('拖动标题移动面板') }}</span>
                 <span style="flex:1"></span>
-                <button class="chip-btn" :title="t('复位位置')" @pointerdown.stop @click="resetPanelPos">{{ t('复位') }}</button>
-                <button class="chip-btn" :title="t('关闭')" @pointerdown.stop @click="fxPanel = false">✕</button>
+                <select :value="fxPanelPos.dock" class="fx-dock" :aria-label="t('面板停靠')" @change="dockPanel($event.target.value)">
+                  <option value="free">{{t('浮动')}}</option><option value="left">{{t('左侧')}}</option>
+                  <option value="right">{{t('右侧')}}</option><option value="top">{{t('顶部')}}</option>
+                  <option value="bottom">{{t('底部')}}</option>
+                </select>
+                <button class="chip-btn" :title="t('重置布局')" @click="resetPanelPos">{{ t('复位') }}</button>
+                <button class="chip-btn" :title="t('关闭')" :aria-label="t('关闭')" @click="hidePanel"><Icon name="close" :size="13" /></button>
               </div>
               <div class="fx-panel-body">
           <WaterfallControls v-if="!audioOnly && !isReplica" :tier="realTier" :fallback="flatFallback" />
@@ -912,9 +877,11 @@ onBeforeUnmount(() => {
             <button class="chip-btn" :title="t('配色参数回到默认（取色方式=轨道色）')" @click="resetColors">{{ t('配色重置') }}</button>
           </div>
               </div>
+              <button type="button" data-panel-resize :aria-label="t('调整面板大小')" :title="t('调整面板大小')"
+                :class="['fx-resize',fxPanelPos.dock]" @pointerdown="onPanelDown" @keydown="keyPanel"></button>
             </div>
           </Teleport>
-        <div class="vc-body" :class="{ 'bd-canvas': bg.mode === 'transparent' || bg.mode === 'we' }">
+        <div class="vc-body" :class="{ 'bd-canvas': bg.mode === 'transparent' || bg.mode === 'we', reviewing:navigating }">
           <iframe v-if="!audioOnly && bg.mode === 'we' && bg.weUrl" class="viz-we-bg" :src="bg.weUrl" allow="autoplay" aria-hidden="true"></iframe>
           <!-- ★ 画布自己有一层 CSS 底色（.vc-body canvas 的 background）—— 透明档只 clearRect
                是没用的，元素底色照样透不出来。所以透明档必须把画布元素的底色也去掉，
@@ -922,6 +889,7 @@ onBeforeUnmount(() => {
           <canvas id="vizRoll" style="touch-action:none"
                   @pointerdown="keyboard.down" @pointermove="keyCursor" @pointerup="keyboard.stop"
                   @pointercancel="keyboard.stop" @lostpointercapture="keyboard.stop" :class="{ 'cv-transparent': bg.mode === 'transparent' || bg.mode === 'we' }"></canvas>
+          <VizNavControls v-if="navigating" @close="endNavigation"/>
           <div v-if="!currentSong && isReplica" class="viz-empty" role="status">
             <b>{{ t('还没有可播放的曲目') }}</b>
             <span>{{ t('载入一首曲目后，这里会显示音符瀑布与实时频谱。') }}</span>
@@ -1039,6 +1007,8 @@ onBeforeUnmount(() => {
 .vc-body canvas.cv-transparent { background: transparent; }
 .viz-we-bg { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; z-index: 0; }
 .vc-body canvas { position: relative; z-index: 1; }
+.vc-body.reviewing { overflow:hidden; }
+.vc-body.reviewing #vizRoll { pointer-events:none; transform:var(--review-frame,none); will-change:transform; }
 .vc-body.bd-canvas { background: var(--canvas); }
 .viz-page.immersive .vc-body canvas { border: 0; border-radius: 0; }
 /* ★ 高度链必须显式到底：.vc-body 靠 flex:1 撑，而 .viz-col/.viz-hero 若没有 100%，
@@ -1099,18 +1069,16 @@ onBeforeUnmount(() => {
 .fx-panel {
   position: fixed;
   z-index: 4200;
-  /* 默认窄一些：面板是浮层，宽了会挡住画面（用户反馈「面板太宽了」）。
-     需要更宽可以拖右下角 —— resize:both 给了原生缩放手柄，尺寸会记住。 */
+  display:flex;
+  flex-direction:column;
   width: min(560px, 92vw);
-  min-width: 330px;
+  min-width: min(330px,96vw);
   max-width: 96vw;
   max-height: 86vh;
-  resize: both;
-  overflow: auto;
+  overflow:hidden;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--card) 90%, transparent);
-  backdrop-filter: blur(12px) saturate(1.08);   /* 玻璃感：面板压着画面时仍然能看出下面的音符 */
+  background: var(--ui-popover);
   box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
   color: var(--ink);
 }
@@ -1118,7 +1086,8 @@ onBeforeUnmount(() => {
   display: flex; align-items: center; gap: var(--sp-2);
   padding: 8px 10px;
   border-bottom: 1px solid var(--line);
-  cursor: move;
+  cursor: grab;
+  flex:none;
   user-select: none;
   touch-action: none;          /* 拖动时不要触发页面滚动/手势 */
   position: sticky; top: 0;
@@ -1126,8 +1095,17 @@ onBeforeUnmount(() => {
   border-radius: var(--r-md) var(--r-md) 0 0;
 }
 .fx-panel-head b { font-size: var(--fs-md); }
+.fx-panel-head.dragging { cursor:grabbing; }
+.fx-panel-head:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.fx-dock { padding:3px 6px; color:var(--ink); background:var(--ui-field); border:1px solid var(--ui-edge); border-radius:var(--r-sm); font-size:var(--fs-sm); }
 .fx-panel-head .chip-btn { cursor: pointer; }
-.fx-panel-body { display: flex; flex-direction: column; padding-bottom: 6px; }
+.fx-panel-body { display:flex; flex:1 1 auto; min-height:0; flex-direction:column; padding-bottom:16px; overflow:auto; overscroll-behavior:contain; }
+.fx-panel-body > * { flex:none; }
+.fx-resize { position:absolute; width:22px; height:22px; right:0; bottom:0; padding:0; background:transparent; border:0; touch-action:none; cursor:nwse-resize; }
+.fx-resize::after { content:''; position:absolute; inset:9px 5px 5px 9px; border-right:3px double var(--ui-muted); border-bottom:3px double var(--ui-muted); }
+.fx-resize:hover::after { border-color:var(--accent); }
+.fx-resize.right { left:0; right:auto; transform:scaleX(-1); cursor:nesw-resize; }
+.fx-resize.bottom { top:0; bottom:auto; transform:scaleY(-1); cursor:nesw-resize; }
 /* 面板里的控件比工具条里更紧凑：窄面板下换行次数少一半 */
 .fx-panel-body .viz-bg-bar { padding: 5px 10px 6px; gap: var(--sp-2); }
 .fx-panel-body .chip-btn { padding: 3px 8px; font-size: var(--fs-sm); }
