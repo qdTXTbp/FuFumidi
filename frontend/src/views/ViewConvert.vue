@@ -510,7 +510,15 @@ async function initVizBg() {
 /** 动态壁纸：与「可视化」页**共用同一份设置** —— 这里挑的壁纸就是导出的背景（同一绘制函数） */
 import { videoPcmWindow } from '../core/viz/video-pcm.js';
 import { videoClockFor, drainVideoQueue } from '../core/viz/video-clock.js';
-import { videoFrameSize, videoSceneHeight } from '../core/viz/video-frame.js';
+import { fitsVideoFrame, videoFrameSize, videoResolution, videoSceneHeight } from '../core/viz/video-frame.js';
+const resolutionRestored = ref(false);
+watch(() => VE.res, value => {
+  const preset = videoResolution(value);
+  if (value !== preset) {
+    VE.res = preset;
+    resolutionRestored.value = true;
+  }
+}, { immediate:true, flush:'sync' });
 const videoPixels = computed(() => videoFrameSize(VE.res,VE.template));
 const vePreviewEl = ref(null);
 const scoreVideo = ref(null);
@@ -836,7 +844,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
   // ★ 背景 = 「可视化」页选的那一份（主题渐变 / 纯色 / 图片 + 模糊暗化 / 真透明）。
   //   用同一个 paintVizBg 铺**整帧**：仪表盘模板下面还有卡片区，瀑布只盖上半块。
   //   ★ 模糊半径按「物理像素 / 实时 dpr」等比换算：模糊是设备像素量，实时画布是 934×534@2.5，
-  //   照抄 13px 在 4K 帧上会清晰得多 —— 于是「导出比实时更清楚」也是不同一幅画。
+  //   固定像素值会让导出和实时预览的模糊半径比例不同。
   const snapshot = VE.veBusy ? drawVideoFrame._appearance : null;
   const bgOpts = snapshot ? { ...snapshot.background } : vizBg.drawOpts(true);
   // Both MP4 encoding paths are opaque. Show the actual matte in the preview
@@ -976,13 +984,14 @@ function lyricAtTick(s, tick) {
  * 用**导出同一条链路**（同一个 drawVideoFrame / 同一个逻辑尺寸 / 同一份背景缓存）渲染一帧，
  * 回报绘制耗时与 PNG，供自动化比对「导出画面 vs 实时画面」并量化单帧成本。
  * 不参与导出逻辑，也不留下状态（画完把 VE.visual 还原）。
- * 用法：window.__fuVizRender({ w: 3840, h: 2160, sec: 25, reps: 10 }) */
+ * 用法：window.__fuVizRender({ w: 1920, h: 1080, sec: 25, reps: 10 }) */
 if (typeof window !== 'undefined') {
   window.__fuVizRender = (o) => {
     o = o || {};
     const s = videoSong.value;
     if (!s) return { error: 'no-song' };
     const W = Number(o.w) || 1920, H = Number(o.h) || 1080;
+    if (!fitsVideoFrame(W,H)) return { error:'VIDEO_RESOLUTION' };
     const sec = Number(o.sec) || 0;
     const tick = s.secToTick(sec);
     // o.canvas：允许调用方指定画布（性能基准要复用导出的那块录制画布，量真实链路）
@@ -1010,8 +1019,8 @@ if (typeof window !== 'undefined') {
       drawVideoFrame(c2, W / ds, VIZ_REF_H, tick, s, fake, vf, sec);
       c2.restore();
       // ★ Canvas2D 的绘制命令是**延迟执行**的：只包 performance.now() 量到的是「提交命令」
-      //   的时间（4K 只有 0.8ms，看着像不要钱）。getImageData 会把管线冲干净，
-      //   量到的才是真实单帧成本（4K 41ms）。flush:false 用来分离「提交」与「光栅化」。
+      //   的时间。getImageData 会把管线冲干净，量到的才是真实单帧成本。
+      //   flush:false 用来分离「提交」与「光栅化」。
       if (doFlush) c2.getImageData(0, 0, 1, 1);
       if (!stateful) { drawVideoFrame._state = null; disposeVideoReplica(); }
     };
@@ -1065,7 +1074,7 @@ async function renderVideo() {
     if (!sec) { toast(t('没有可导出的音符'), 'warn'); return; }
     // ★ 时长不再设上限（用户明确要求）：新链路是 WebCodecs 逐帧编码 + 流式落盘——
     //   机器多快就多快，成片不再受实时约束，编码产物也直接写进临时文件，
-    //   不会像旧链路那样把整段视频堆在内存里（10 分钟 4K ≈ 1.2 GB）。
+    //   不会像旧链路那样把整段视频堆在内存里。
     // The selected score excerpt begins at media time startSec. PCM and
     // output PTS start at zero, while note positions remain in source time.
     // 1) 离线渲染音频：按导出范围切片（[startSec, startSec+sec] 归一化），
@@ -1082,11 +1091,6 @@ async function renderVideo() {
     VE.veStage = t('后台渲染中（可继续使用应用）…');
     const bitrate = VE.quality === 'low' ? 4e6 : VE.quality === 'high' ? 16e6 : (VE.quality === 'custom' ? (VE.bitrate * 1e6) : 8e6);
     // ---- 编码路线：优先 WebCodecs + 硬件编码器（GPU），不支持时回退 MediaRecorder ----
-    // ★ 实测（本机 RTX 5070 Ti）：H.264 硬件编码在 720P/1080P/2K/4K 都可用，
-    //   每帧编码提交仅 0.3~1 ms；整条链路 720P 93.7 fps、1080P 83.2 fps、4K 39.6 fps。
-    //   旧链路是 MediaRecorder 实时录 VP9（纯 CPU 软编），成片多长就得满载多久。
-    //   注意 codec 字符串里的 level 必须覆盖分辨率，否则 isConfigSupported 直接 false ——
-    //   实测 avc1.42002A（Level 4.2）在 4K 上不支持，换 Level 5.1（…33）就支持。
     const codec = await pickVideoCodec(W, H, fps, bitrate);
     checkCancelled();
     // 画布：WebCodecs 路径**不必挂进 DOM**（VideoFrame 直接读画布缓冲）；
@@ -1115,7 +1119,7 @@ async function renderVideo() {
      *  ★ 与实时同尺度（观感差距的**主因**）且**不动物理缓冲**：
      *  瀑布流里有绝对像素常量（琴键条上限 120、一小节 120px、发光 20、字号 10…），
      *  只有在「逻辑高度 ≈ 实时画布高度（实测 534）」时才与实时一致。
-     *  导出原来把物理像素当逻辑单位（4K 即 3840×2160）⇒ 琴键条只剩 5% 高、
+     *  导出原来把物理像素当逻辑单位，导致琴键条太矮、
      *  一屏塞 36 秒音乐、音符变成细丝 —— 与实时画面完全不是一幅画。
      *  这里固定逻辑高度 = VIZ_REF_H，用 ctx.scale 映射到物理像素。 */
     const mediaTime = el => Math.min(startSec + Math.min(el, (buf.length - 1) / buf.sampleRate), s.totalSec);
@@ -1137,7 +1141,7 @@ async function renderVideo() {
     };
     if (codec && bridge && bridge.videoExportBegin) {
       // ================= 新链路：GPU 硬件编码 + 流式落盘 =================
-      const begin = await bridge.videoExportBegin({ container: 'h264' });
+      const begin = await bridge.videoExportBegin({ container: 'h264', width:W, height:H });
       if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'export-begin-failed');
       streamId = begin.id;
       checkCancelled();
@@ -1226,7 +1230,7 @@ async function renderVideo() {
         if (rec) break;
       }
       if (!rec) throw new Error('no supported mime');
-      const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm' }) : null;
+      const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm', width:W, height:H }) : null;
       if (bridge?.videoExportBegin && !begin?.ok) throw new Error(begin?.error || 'export-begin-failed');
       streamId = begin?.id ?? null;
       checkCancelled();
@@ -1527,12 +1531,12 @@ async function renderVideo() {
           </select>
         </div>
         <div class="field-row">
-          <label>{{ t('分辨率') }}</label>
-          <select class="select-input" v-model="VE.res">
-            <option value="1280x720">720P</option><option value="1920x1080">1080P</option><option value="2560x1440">2K</option><option value="3840x2160">4K</option>
+          <label for="ve-resolution">{{ t('分辨率') }}</label>
+          <select id="ve-resolution" class="select-input" v-model="VE.res" @change="resolutionRestored=false">
+            <option value="1280x720">720P</option><option value="1920x1080">1080P</option>
           </select>
-          <small class="muted mono">{{ videoPixels.w }} × {{ videoPixels.h }}</small>
-          <div v-if="VE.res === '3840x2160'" class="muted small" style="margin-top:2px">{{ t('4K 导出优先尝试硬件编码，请预留足够的磁盘空间。') }}</div>
+          <small v-if="!resolutionRestored" class="muted mono">{{ videoPixels.w }} × {{ videoPixels.h }}</small>
+          <small v-if="resolutionRestored" role="status">{{ t('已调整旧版分辨率预设') }} · {{ videoPixels.w }} × {{ videoPixels.h }}</small>
         </div>
         <div class="field-row">
           <label>{{ t('帧率') }}</label>

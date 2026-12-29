@@ -100,7 +100,7 @@ function fit() {
   if (!canvas || !box) return;
   const w=box.clientWidth, h=box.clientHeight;
   if (!(w>0 && h>0)) return;
-  const ratio=Math.min(window.devicePixelRatio||1,Math.sqrt(3840*2160/(w*h)),8192/w,8192/h);
+  const ratio=Math.min(window.devicePixelRatio||1,1920/Math.max(w,h),1080/Math.min(w,h));
   const width=Math.max(1,Math.round(w*ratio)), height=Math.max(1,Math.round(h*ratio));
   if (canvas.width!==width) canvas.width=width;
   if (canvas.height!==height) canvas.height=height;

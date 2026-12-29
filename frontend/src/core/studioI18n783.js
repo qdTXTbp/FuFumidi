@@ -388,7 +388,10 @@ const labels = {
   "无缝播放": ["Gapless playback","ギャップレス再生"],
   "同采样率 PCM WAV · 1× · 其余预载切换": ["Matching PCM WAV rate at 1×. Otherwise preload when available.","同じレートの PCM WAV は等速で。他は可能なら先読み"],
   "淡入淡出": ["Fade in and out","フェードイン・アウト"],
-  "同输出采样率 PCM WAV · 1× · 其余尽量预载": ["PCM WAV at the output rate, 1×. Otherwise preload if available.","出力レートと同じ PCM WAV は等速で。他は可能なら先読み"]
+  "同输出采样率 PCM WAV · 1× · 其余尽量预载": ["PCM WAV at the output rate, 1×. Otherwise preload if available.","出力レートと同じ PCM WAV は等速で。他は可能なら先読み"],
+  "已调整旧版分辨率预设": ["Updated the legacy resolution preset","旧バージョンの解像度設定を調整しました"],
+  "视频分辨率超出范围，最高支持 1080P": ["Video resolution out of range. Up to 1080p supported.","動画の解像度が範囲外です。上限は 1080p です。"],
+  "视频尺寸与导出设置不一致": ["Video dimensions differ from the export settings","動画のサイズが書き出し設定と一致しません"]
 };
 export const studio783En = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[0]]));
 export const studio783Ja = Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[1]]));

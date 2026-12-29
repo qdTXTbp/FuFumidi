@@ -40,8 +40,8 @@ function sandbox(t, getAudioLibrary) {
     }, parsePyJson:JSON.parse,
   });
   const call = (method,args) => handlers.get('video:export'+method)({},args);
-  async function open(bytes=Buffer.alloc(16), container='h264') {
-    const s=await call('Begin',{container});
+  async function open(bytes=Buffer.alloc(16), container='h264',dimensions={}) {
+    const s=await call('Begin',{container,...dimensions});
     assert.ok(s.ok,s.error);
     const write=await call('Write',{id:s.id,data:bytes});
     assert.equal(write.bytes,bytes.length);
@@ -196,14 +196,26 @@ test('real MP4 mux and PCM/PTS check from indexed audio, CUE, VBR, ALAC, legacy 
     }finally{index.close();}
   });
 
-test('real H.264 1080p and 4K MP4 passthrough, short stream rejection and publish race',
+test('invalid or oversized video requests fail before opening a job or allocating temp files',async t=>{
+  const {base,call}=sandbox(t);
+  for(const [width,height] of [[1920,1200],[1440,2560],[2560,1440],[3840,2160],[720,1922],[1080,undefined],
+    [NaN,1080],['1920',1080],[0,0],[1280.5,720],[1920,1079]]) {
+    const r=await call('Begin',{width,height});
+    assert.equal(r.code,'VIDEO_RESOLUTION');
+    assert.equal(r.ok,false);
+  }
+  assert.deepEqual(fs.readdirSync(base),[]);
+});
+
+test('real H.264 portrait, landscape and subtitle MP4 up to 1080p, resolution rejection and publish race',
   {skip:!(fixtures && ffmpeg),timeout:60000},async t=>{
     const row={...await inspect(path.join(fixtures,'pair/pulse.wav')),id:fixtureId};
     const probe=createAudioProbe({ffmpeg});
     const {base,open,call,empty}=sandbox(t,()=>({source:async()=>row,probe}));
     const frames=72,duration=frames/60,targetPath=path.join(base,'export.mp4');
-    for(const size of ['1920x1080','1080x1920','3840x2160']) {
-      const id=await open(video(frames,'h264',size));
+    for(const size of ['1920x1080','1080x1920','1728x1080','1280x800','1280x720','720x1280']) {
+      const [width,height]=size.split('x').map(Number);
+      const id=await open(video(frames,'h264',size),'h264',{width,height});
       const saved=await call('End',{...opts,id,duration,targetPath});
       assert.ok(saved.ok,saved.error);
       assert.equal(saved.copy,true);
@@ -212,6 +224,19 @@ test('real H.264 1080p and 4K MP4 passthrough, short stream rejection and publis
       fs.unlinkSync(targetPath);
       empty();
     }
+    // No declared size on older clients. Validate the muxed stream before publication.
+    for (const size of ['2560x1440','3840x2160','2160x3840','1920x1200']) {
+      const id=await open(video(6,'h264',size));
+      const blocked=await call('End',{...opts,id,duration:6/60,targetPath});
+      assert.equal(blocked.code,'VIDEO_RESOLUTION',blocked.error);
+      assert.equal(fs.existsSync(targetPath),false);
+      empty();
+    }
+    const stale=await open(video(frames),'h264',{width:1920,height:1080});
+    const mismatch=await call('End',{...opts,id:stale,duration,targetPath});
+    assert.equal(mismatch.code,'VIDEO_RESOLUTION');
+    assert.equal(fs.existsSync(targetPath),false);
+    empty();
     const short=await call('End',{...opts,id:await open(video(frames-1)),duration,targetPath});
     assert.match(short.error,/帧数/);
     assert.equal(fs.existsSync(targetPath),false);

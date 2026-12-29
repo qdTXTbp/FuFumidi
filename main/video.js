@@ -149,7 +149,8 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       signal.throwIfAborted();
       clearInterval(guard);
       checkVideoSpace(path.dirname(out), 0, fs);
-      const timing = verifyVideoTiming(staged, { audio: !!(wav || local), duration: dur, fps, exact: !!local });
+      const timing = verifyVideoTiming(staged, { audio: !!(wav || local), duration: dur, fps, exact: !!local,
+        width: st.width, height: st.height });
       // Once publication starts, a late cancel must not report a saved file as discarded.
       st.committing = true;
       st.task?.beginCommit?.();
@@ -195,7 +196,8 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
     if (!opts?.data) return { ok: false, error: 'empty' };
     let bytes;
     try { bytes = byteView(opts.data); } catch (e) { return videoFailure(e); }
-    const start = streams.begin(evt, { container: 'webm', estimatedBytes: bytes.byteLength });
+    const start = streams.begin(evt, { container: 'webm', estimatedBytes: bytes.byteLength,
+      width: opts.width, height: opts.height });
     if (!start.ok) return start;
     const chunk = 4 * 1024 ** 2;
     for (let i = 0; i < bytes.length; i += chunk) {

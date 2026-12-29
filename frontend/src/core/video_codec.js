@@ -1,10 +1,10 @@
+import { fitsVideoFrame } from './viz/video-frame.js';
+
 /* 导出用 H.264 编码配置选择（WebCodecs）。
- * 候选按 level 从高到低排：**codec 字符串里的 level 必须覆盖分辨率**，否则 isConfigSupported
- * 直接返回 false —— 实测 avc1.42002A（Level 4.2，上限约 1080p）在 2K/4K 上不支持，
- * 换成 Level 5.1（…33）之后 4K 也能交给硬件编码器。
  * 先试 prefer-hardware（GPU / NVENC），再退 no-preference；都不支持返回 null（走 MediaRecorder）。 */
 const AVC_CANDIDATES = ['avc1.640034', 'avc1.640033', 'avc1.4D4033', 'avc1.420033', 'avc1.64002A', 'avc1.42002A'];
 export async function pickVideoCodec(W, H, fps, bitrate) {
+  if (!fitsVideoFrame(W,H)) throw new Error('视频分辨率超出范围，最高支持 1080P');
   if (typeof VideoEncoder === 'undefined') return null;
   for (const hardwareAcceleration of ['prefer-hardware', 'no-preference']) {
     for (const codec of AVC_CANDIDATES) {

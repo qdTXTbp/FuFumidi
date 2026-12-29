@@ -1,10 +1,12 @@
 'use strict';
 const {spawn}=require('node:child_process');
 const {checkVideoSpace}=require('./runtime-budget');
+const {assertVideoSize}=require('./video-timing');
 const Paths=require('./paths');
 const MiB=1024**2;
 
 function videoFailure(e) {
+  if(e?.code==='VIDEO_RESOLUTION')return {ok:false,code:e.code,error:e.message};
   if(['ENOSPC','EDQUOT','NO_SPACE'].includes(e?.code) || /no space left on device|disk full|not enough space on the disk/i.test(e?.message||'')) {
     return {ok:false,code:'NO_SPACE',error:'磁盘可用空间不足'};
   }
@@ -99,6 +101,8 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
     // Never recycle a live stream just because the next job is submitted.
     if(streams.size>=4)return {ok:false,error:'视频导出任务繁忙'};
     try {
+      const {width,height}=opts||{};
+      if(width!==undefined || height!==undefined)assertVideoSize(width,height);
       const dir=temp();
       sweep(dir);
       const id='v'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
@@ -107,7 +111,7 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
       const estimate=Number.isSafeInteger(opts?.estimatedBytes) && opts.estimatedBytes>0?opts.estimatedBytes:0;
       checkVideoSpace(dir,estimate,fs);
       const fd=fs.openSync(file,'wx');
-      const st={path:file,fd,bytes:0,container,estimate,owner:evt.sender,
+      const st={path:file,fd,bytes:0,container,estimate,width,height,owner:evt.sender,
         onClose:()=>stop(id),nextCheck:0,nextReport:0};
       streams.set(id,st);
       try {

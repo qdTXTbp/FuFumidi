@@ -1,5 +1,6 @@
 import { VIDEO_BLACK } from './palette.js';
 import { pickVideoCodec, waitEncoder } from './video_codec.js';
+import { fitsVideoFrame } from './viz/video-frame.js';
 import { videoWav } from './export_audio.js';
 import { midiSourceTime } from './sample_midi.js';
 import { renderSamplePattern } from './sample_render.js';
@@ -68,13 +69,15 @@ export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,heigh
   const check = () => {
     if (signal.aborted) throw new Error('aborted');
   };
+  const longEdge = Math.round(height * 16 / 9);
+  if (!fitsVideoFrame(longEdge,height)) throw new Error('视频分辨率超出范围，最高支持 1080P');
   const audio = await renderSamplePattern(buffer,plan);
   check();
   const wav = await videoWav(audio, p => { check(); progress(p * 10); });
   const portrait = video.videoWidth < video.videoHeight;
   const cv = document.createElement('canvas');
-  cv.width = portrait ? height : Math.round(height * 16 / 9);
-  cv.height = portrait ? Math.round(height * 16 / 9) : height;
+  cv.width = portrait ? height : longEdge;
+  cv.height = portrait ? longEdge : height;
   const ctx = cv.getContext('2d',{alpha:false});
   const scale = Math.min(cv.width / video.videoWidth,cv.height / video.videoHeight);
   const w = video.videoWidth * scale, h = video.videoHeight * scale;
@@ -82,7 +85,7 @@ export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,heigh
   const codec = await pickVideoCodec(cv.width,cv.height,fps,height >= 1080 ? 10000000 : 6000000);
   const locate = videoTimeline(plan);
   check();
-  const begin = await bridge.videoExportBegin({container:codec ? 'h264' : 'mjpeg'});
+  const begin = await bridge.videoExportBegin({container:codec ? 'h264' : 'mjpeg',width:cv.width,height:cv.height});
   if (!begin?.ok || !begin.id) throw new Error(begin?.error || 'video-export-failed');
   let encoder = null, fault, completed = false;
   let chunks = [], bytes = 0;
