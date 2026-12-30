@@ -18,7 +18,7 @@ import { MusicClock } from '../../core/rhythm/audio.js';
 import { openControls } from '../../core/rhythm/controls.js';
 import { partnerEvent, roleOf } from '../../core/rhythm/ensemble.js';
 import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
-import { barAt, beatNumber, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
+import { barAt, lowerBound, beatNumber, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
 import { renderer } from '../../core/rhythm/draw.js';
 import { createFrameMeter, frameReading } from '../../core/rhythm/frame-meter.js';
@@ -100,6 +100,17 @@ const pads=computed(()=>{
     '--arc':(g.y(i,1)-g.floor)+'px',
     '--cap-x':(g.x(i,1)-(size.value[0]-g.width)/2-(i+.5)*g.width/6)+'px'
   }));
+});
+// The pause elapsed time spans the entire recording. Keep the selected
+// rehearsal's audible interval visible as well, including the final short bar.
+const loopLabel=computed(()=>{
+  if(!o.loop||!music.bars.length)return '';
+  const from=o.from||0,to=Math.min(o.to||music.length,music.length);
+  // Authored bar boundaries are rounded to the nearest millisecond in options.
+  // Count rounded starts <= from, then starts < to for the exclusive end.
+  const first=Math.max(1,lowerBound(music.bars,from+0.5));
+  const last=lowerBound(music.bars,to-0.5);
+  return t('练习')+' · '+t('小节')+' '+first+'–'+Math.max(first,last)+' · '+clock(from)+'–'+clock(to);
 });
 const mods=computed(()=>[
   o.noteMode==='hard'?t('困难音符'):o.noteMode==='easy'?t('简易音符'):'',
@@ -409,7 +420,7 @@ onBeforeUnmount(()=>{
         <span v-if="frameStats" class="rs-diag" :data-window="frameStats.sequence" :data-frames="frameStats.count"
               :data-elapsed="frameStats.elapsed" :data-max-frame="frameStats.worst">{{frameReading(frameStats)}}</span>
         <span v-if="onlyWatch||game.preview||hud.ranked">{{game.replay?t('回放'):o.auto?t('自动演示'):game.preview?t('试玩'):label('ranked')}}</span>
-        <span v-if="o.loop">{{finishPass?t('最后一轮'):'↻'}} {{pass}}</span><span v-if="hud.route">{{hud.route}}</span>
+        <span v-if="o.loop" :title="loopLabel" :aria-label="loopLabel+' · '+pass">{{finishPass?t('最后一轮'):'↻'}} {{pass}}</span><span v-if="hud.route">{{hud.route}}</span>
         <span v-if="hud.reduced">{{t('精简动作')}}</span>
         <time class="rs-time">{{clock(Math.max(0,hud.now))}} <i>/</i> {{clock(music.length)}}</time>
       </div>
@@ -459,6 +470,7 @@ onBeforeUnmount(()=>{
           </div>
           <h2>{{issue||t('已暂停')}}</h2>
           <p v-if="mods" class="rs-mod-list">{{mods}}</p>
+          <p v-if="loopLabel" class="rs-mod-list" data-rehearsal-range>{{loopLabel}}</p>
           <p>{{title}} · {{clock(hud.now)}} / {{clock(music.length)}} · {{o.speed}}× · {{bankStatus}}</p>
           <div class="rs-elapsed"><i :style="{width:hud.progress*100+'%'}"></i></div>
           <div class="rh-row"><strong>{{hud.score.toLocaleString()}} <small>{{t('得分')}}</small></strong>

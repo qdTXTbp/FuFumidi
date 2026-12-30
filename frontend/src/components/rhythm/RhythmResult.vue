@@ -38,7 +38,7 @@ const selectedPhrase=ref(-1);
 const highlighted=computed(()=>phrases.value.find(p=>p.id===selectedPhrase.value)||phrases.value[0]);
 function phraseLabel(p){
   const last=Math.min(music.bars.length,p.bar+4);
-  const parts=[t('小节')+' '+(p.bar+1)+'–'+last,clock(music.bars[p.bar].at)+'–'+clock(Math.min(music.length,music.bars[last-1].end)),
+  const parts=[t('小节')+' '+(p.bar+1)+'–'+last,clock(Math.round(music.bars[p.bar].at))+'–'+clock(Math.min(music.length,Math.round(music.bars[last-1].end))),
     t('演奏准确率')+' '+p.accuracy+'%'];
   if(p.count>p.miss)parts.push(t('平均偏差')+' '+signed(p.offset),t('偏早')+' '+p.early,t('偏晚')+' '+p.late);
   if(p.holds)parts.push(t('松键平均偏差')+' '+signed(p.endOffset));

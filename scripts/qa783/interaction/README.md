@@ -39,6 +39,7 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 | arrange-flow.mjs | `FU_RECHECK=part-move` | 导入两段同名 WAV，从第二轨拖到第三轨。Esc、释放到有片段的轨道和最后一轨之外都应取消，合法移动两拍可撤销和重做 |
 | arrange-flow.mjs | `FU_RECHECK=part-edges` | 逐个拖动前后裁切和淡入淡出手柄，检查按下后比例稳定、Ctrl+Z 取消预览、轨外松手、提交与撤销重做，最后比对两个源文件 |
 | six-transport.mjs | `FU_RECHECK=compact-hud`、`FU_PRODUCTION=theatre` | 在 715 × 525 视口核对诊断栏没有遮住标题、分数、连击、时间与暂停，六键同时按下与松开，暂停后继续并退出。隐藏窗口的诊断帧率不可作为设备性能结论 |
+| six-transport.mjs | `FU_RECHECK=phrase` | 在乐句复盘选取最后一个非首段，进入复练并从暂停页读回小节与时间，核对是否一致。此用例让谱面走到结算，成绩不作输入质量参考 |
 
 这些脚本都关闭画面采集。其他脚本如需纯文本证据，使用 `FU_NO_CAPTURE=1`、`FU_SKIP_REPAINT=1` 并关闭 `FU_RECORD`。运行依赖视频或画面像素的项目时，缺少证据应记为未测。
 

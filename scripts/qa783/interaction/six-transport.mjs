@@ -41,6 +41,28 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
     for(const [w,h] of state.surfaces)assert.ok(w>0&&h>0&&Math.max(w,h)<=1920&&Math.min(w,h)<=1080);
     return state;
   };
+  if(process.env.FU_RECHECK==='phrase'){
+    await until('!!document.querySelector("[data-stage-summary] [data-retry]:enabled")',34000);
+    await click('[data-review]');
+    await click('.rh-review summary');await visible('.rh-phrases button');
+    const choices=await $('[...document.querySelectorAll(".rh-phrases button")].map(e=>e.getAttribute("aria-label"))');
+    assert.ok(choices.length>=2&&choices.length<=64,'A non-initial phrase is required');
+    const i=choices.length-1;
+    await click('.rh-phrases button','',i);
+    await until('document.querySelectorAll(".rs-pads.six .rs-pad kbd").length===6');
+    const practice=await sample();
+    await key('Escape');await visible('[data-resume]');
+    await visible('[data-rehearsal-range]');
+    const paused=await $('document.querySelector("[data-rehearsal-range]").innerText.trim()');
+    console.log('Review',choices[i],'Paused',paused);
+    assert.ok(paused&&choices[i].startsWith(paused+' · '));
+    await click('.rs-panel button','退出演奏');
+    await until('!document.querySelector("[data-rhythm-stage]")');
+    assert.deepEqual(a.exceptions,[]);assert.deepEqual(a.consoleErrors,[]);
+    fs.writeFileSync(path.join(a.evidence,'phrase.json'),JSON.stringify({production,choices,i,paused,practice},null,2),{flag:'wx'});
+    console.log('PASS non-initial phrase from score review to the paused loop',paused);
+    return;
+  }
   const event=(k,type)=>a.send('Input.dispatchKeyEvent',{key:k.toLowerCase(),code:'Key'+k,type,windowsVirtualKeyCode:k.charCodeAt(0)});
   const live='document.querySelectorAll(".rs-pad.live").length';
   const started=await sample();
