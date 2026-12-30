@@ -147,7 +147,7 @@ async function sweep({root, systemTemp, keepDays=7, started, now=Date.now(), bus
           const st=await fsp.lstat(request);
           if(!plain(st) || st.size>4*1024**2 || !old(st,1))continue;
           const data=JSON.parse(await fsp.readFile(request,'utf8'));
-          if(data.cancelFile!==cancel || !['probe','inspect','prepare','train','export','validate'].includes(data.action))continue;
+          if(data.cancelFile!==cancel || !['probe','inspect','estimate','prepare','train','export','validate'].includes(data.action))continue;
           if(beforeRemove)await beforeRemove(request);
           if(stopped())return;
           if(!stillInside(base,file))continue;
