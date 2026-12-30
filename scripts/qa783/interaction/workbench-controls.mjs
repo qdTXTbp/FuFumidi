@@ -84,6 +84,20 @@ await run(async({a,$,dir,wait,click,rect,btn,log,key,move,down,up})=>{
     record(host+' wave selection, Escape, keyboard trim, move and seek',{initial,range,shortened,moved,sought,duration});
   }
 
+  const part=process.env.FU_RECHECK;
+  if(part==='model-focus'){
+    await checkModel();
+    assert.deepEqual(a.exceptions,[]);
+    return;
+  }
+  if(part==='wave'){
+    await click('.rail-item','工作台');await wait(850);
+    await checkAudio();
+    assert.deepEqual(a.exceptions,[]);
+    assert.ok(fs.readFileSync(wav).equals(original));
+    return;
+  }
+
   pick(midi);await btn('导入 MIDI');await wait(900);await click('.ed-modal-mask button','确定');await wait(1900);
   await click('.rail-item','音乐');await wait(740);
   await click('.music-switch [role=tab]','乐谱');await wait(700);
@@ -98,13 +112,17 @@ await run(async({a,$,dir,wait,click,rect,btn,log,key,move,down,up})=>{
   await key('ArrowUp');await focus('.score-output button:last-child');
   await key('Escape');await focus('.score-menu-button[aria-expanded=false]');
   await click(preview);await focus('.pv-overlay [autofocus]');
+  await ready('document.querySelector(".pv-paper img")?.naturalWidth>0');
+  const pages=await $('document.querySelector(".pv-viewer-card .pv-title small").innerText');
   const count=await $('document.querySelectorAll(".pv-overlay .pv-thumb").length');
+  assert.equal(count||1,Number(pages.split('/').at(-1)));
   if(count>1){
     await key('End');await ready('document.querySelector(".pv-thumb:last-child[aria-current=page]")');
     await key('Home');await ready('document.querySelector(".pv-thumb:first-child[aria-current=page]")');
   }
   await key('Escape');await focus(preview);
-  record('score display, export menu and preview restore their triggers',{thumbnails:count});
+  record('score display, export menu and preview restore their triggers',{pages,thumbnails:count});
+  if(part==='score-focus')return;
   await click('.rail-item','工作台');await wait(850);
   await click('[data-edit-project]');
   await focus('[data-edit-project][aria-expanded=true]');
@@ -122,47 +140,54 @@ await run(async({a,$,dir,wait,click,rect,btn,log,key,move,down,up})=>{
   await ready('!document.querySelector(".pick-list")');
   record('project, singer tools and MIDI track picker return focus on Escape');
 
-  await tab('cover');
-  await click('[data-cover-step="0"]');await key('ArrowRight');await focus('[data-cover-step="1"]');
-  assert.equal(await $('document.querySelector(".cv-nav [aria-current=step]").dataset.coverStep'),'0');
-  pick(wav);await click('[data-guide=cover-pick-audio]:enabled');
-  await wave('.comparison');
-  await tab('dialogue');
-  pick(reference);await click('[data-dlg-pick]:enabled');
-  await wave('.dialogue-wave');
-  const speed=()=>$('document.querySelector("#dlg-speed").value');
-  await click('#dlg-speed');const before=await speed();
-  for(const [keyName,expected] of [['Escape',before],['Enter','1.45']]){
-    await key('Enter');await focus('.ns-pop .numslider-num');
-    await key('Ctrl+a');await a.type('1.45');await key(keyName);await focus('#dlg-speed');
-    assert.equal(await speed(),expected);
+  await checkAudio();
+  async function checkAudio(){
+    await tab('cover');
+    await click('[data-cover-step="0"]');await key('ArrowRight');await focus('[data-cover-step="1"]');
+    assert.equal(await $('document.querySelector(".cv-nav [aria-current=step]").dataset.coverStep'),'0');
+    pick(wav);await click('[data-guide=cover-pick-audio]:enabled');
+    await wave('.comparison');
+    await tab('dialogue');
+    pick(reference);await click('[data-dlg-pick]:enabled');
+    await wave('.dialogue-wave');
+    const speed=()=>$('document.querySelector("#dlg-speed").value');
+    await click('#dlg-speed');const before=await speed();
+    for(const [keyName,expected] of [['Escape',before],['Enter','1.45']]){
+      await key('Enter');await focus('.ns-pop .numslider-num');
+      await key('Ctrl+a');await a.type('1.45');await key(keyName);await focus('#dlg-speed');
+      assert.equal(await speed(),expected);
+    }
+    record('precise slider input cancels or commits once',{before,after:await speed()});
   }
-  record('precise slider input cancels or commits once',{before,after:await speed()});
 
-  await click('.rail-item','创作');await wait(1000);
-  await click('[data-guide=mode-universal]');await wait(650);
-  await key('ArrowRight');await focus('[data-guide=mode-piano]');
-  assert.equal(await $('document.querySelector("[data-guide=mode-universal]").getAttribute("aria-pressed")'),'true');
-  const model='.tm-options .tm-model[aria-pressed=true]';
-  const selected=()=>$('document.querySelector('+JSON.stringify(model)+').innerText');
-  await click(model);const chosen=await selected();
-  await key('End');await focus('.tm-options .tm-model:last-of-type');
-  await key('Home');await focus('.tm-options .tm-model:first-of-type');
-  assert.equal(await selected(),chosen);
-  await click('[data-guide=mode-separate]');await wait(710);
-  await a.send('Emulation.setDeviceMetricsOverride',{width:715,height:525,deviceScaleFactor:1,mobile:false});
-  await wait(450);
-  const trigger='.tr-pill.ghost-like[aria-haspopup=dialog]';
-  await click(trigger);await focus('.sep-search input');
-  await a.type('qa-783-search');
-  await click('.sep-search button');await focus('.sep-search input');
-  assert.equal(await $('document.activeElement.value'),'');
-  await key('Tab');await focus('.sep-tools .tr-pills button:first-of-type');
-  await key('End');await focus('.sep-tools .tr-pills button:last-of-type');
-  const pane=await rect('.sep-pane','',0,false);
-  assert.ok(pane.left>=0&&pane.top>=0&&pane.right<=716&&pane.bottom<=526);
-  await key('Escape');await focus(trigger+'[aria-expanded=false]');
-  await ready('!document.querySelector(".sep-scrim")');
-  record('model navigation without activation, narrow search, Tab, End and Escape',{chosen,pane});
-  assert.equal(fs.readFileSync(wav).equals(original),true);
+  await checkModel();
+  assert.ok(fs.readFileSync(wav).equals(original));
+
+  async function checkModel(){
+    await click('.rail-item','创作');await wait(1000);
+    await click('[data-guide=mode-universal]');await wait(650);
+    await key('ArrowRight');await focus('[data-guide=mode-piano]');
+    assert.equal(await $('document.querySelector("[data-guide=mode-universal]").getAttribute("aria-pressed")'),'true');
+    const model='.tm-options .tm-model[aria-pressed=true]';
+    const selected=()=>$('document.querySelector('+JSON.stringify(model)+').innerText');
+    await click(model);const chosen=await selected();
+    await key('End');await focus('.tm-options .tm-model:last-of-type');
+    await key('Home');await focus('.tm-options .tm-model:first-of-type');
+    assert.equal(await selected(),chosen);
+    await click('[data-guide=mode-separate]');await wait(710);
+    await a.send('Emulation.setDeviceMetricsOverride',{width:715,height:525,deviceScaleFactor:1,mobile:false});
+    await wait(450);
+    const trigger='.tr-pill.ghost-like[aria-haspopup=dialog]';
+    await click(trigger);await focus('.sep-search input');
+    await a.type('qa-783-search');
+    await click('.sep-search button');await focus('.sep-search input');
+    assert.equal(await $('document.activeElement.value'),'');
+    await key('Tab');await focus('.sep-tools .tr-pills button:first-of-type');
+    await key('End');await focus('.sep-tools .tr-pills button:last-of-type');
+    const pane=await rect('.sep-pane','',0,false);
+    assert.ok(pane.left>=0&&pane.top>=0&&pane.right<=716&&pane.bottom<=526);
+    await key('Escape');await focus(trigger+'[aria-expanded=false]');
+    await ready('!document.querySelector(".sep-scrim")');
+    record('model navigation without activation, narrow search, Tab, End and Escape',{chosen,pane});
+  }
 },{w:1360,h:860});

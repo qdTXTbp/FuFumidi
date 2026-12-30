@@ -41,6 +41,12 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 | six-transport.mjs | `FU_RECHECK=compact-hud`、`FU_PRODUCTION=theatre` | 在 715 × 525 视口核对诊断栏没有遮住标题、分数、连击、时间与暂停，六键同时按下与松开，暂停后继续并退出。隐藏窗口的诊断帧率不可作为设备性能结论 |
 | six-transport.mjs | `FU_RECHECK=phrase` | 在乐句复盘选取最后一个非首段，进入复练并从暂停页读回小节与时间，核对是否一致。此用例让谱面走到结算，成绩不作输入质量参考 |
 | controls-remaining.mjs | `FU_RECHECK=batch-order` | 两段本机 WAV 拖入、取消与查重，按钮调序后在通用和音频处理之间切换，键盘还原并核对原件 |
+| scenes.mjs | `FU_RECHECK=panel-focus` | 特效面板的键盘移动、位置输入、镜头缩放和旋转、复位、Esc 与焦点返回 |
+| scenes.mjs | `FU_RECHECK=scene-switch` | 仅切换经典石阶原版和象牙石雕，检查沉浸播放、暂停、定位、回到瀑布后恢复选择。记录画布与状态，不评判像素 |
+| six-transport.mjs | `FU_RECHECK=backdrop` | 六键剧院演出暂停后切到渐变、石阶和光尾，模拟减少动效及窗口调整，确认恢复前时间未变，恢复后进度增加 |
+| workbench-controls.mjs | `FU_RECHECK=wave` | 翻唱与台词参考音的波形拖选、Esc、键盘微调、平移和播放头。复核语速精确输入的取消和提交 |
+| workbench-controls.mjs | `FU_RECHECK=score-focus` | 乐谱菜单焦点、导出键盘操作与分页预览。等待真实谱页加载，核对页数后退出 |
+| workbench-controls.mjs | `FU_RECHECK=model-focus` | 确认导航不会误换模型，窄窗检查搜索、清空、Tab、End 及 Esc 返回 |
 
 这些脚本都关闭画面采集。其他脚本如需纯文本证据，使用 `FU_NO_CAPTURE=1`、`FU_SKIP_REPAINT=1` 并关闭 `FU_RECORD`。运行依赖视频或画面像素的项目时，缺少证据应记为未测。
 

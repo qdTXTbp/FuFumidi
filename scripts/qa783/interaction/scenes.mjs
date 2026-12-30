@@ -57,10 +57,44 @@ await run(async({a,$,dir,wait,click,btn,choose,key,move,log})=>{
   await btn('导入 MIDI');await wait(900);await click('.ed-modal-mask button','确定');await wait(1960);
   await click('.rail-item','音乐');await wait(980);await click('.gp-tab','可视化');
   await check('document.querySelector(".viz-page #vizRoll")','visualizer');
+  if(process.env.FU_RECHECK==='panel-focus'){
+    const fx='[data-guide=viz-fx]',nav='[data-guide=viz-nav]';
+    const focus=selector=>check('document.activeElement?.matches('+JSON.stringify(selector)+')','Focus '+selector);
+    const output=()=> $('document.querySelector(".viz-nav output")?.innerText');
+    const panel=()=> $('document.querySelector(".fx-panel").getBoundingClientRect().toJSON()');
+    await click('[data-guide=viz-waterfall]');
+    await click(fx);await focus('.fx-panel-head');
+    await wait(400);
+    const initial=await panel();
+    const direction=initial.x>12?'ArrowLeft':'ArrowRight';
+    await key(direction);
+    await wait(250);
+    const moved=await panel();
+    assert.ok(Math.abs(Math.abs(moved.left-initial.left)-4)<1,'The panel should move by one arrow step');
+    await click('.fx-panel-head button[aria-expanded]');
+    await check('document.querySelectorAll(".fx-panel-body label input[type=number]").length>=4','Position and size');
+    await key('Escape');await focus(fx);
+    await click(nav);await focus('.viz-nav');
+    const before=await output();
+    await click('[data-viz-nav=scale]');await click('.nav-step button','放大');
+    const zoom=await output();
+    assert.match(zoom,/110%/);
+    await click('[data-viz-nav=turn]');await click('.nav-step button','顺时针旋转');
+    const turn=await output();
+    assert.match(turn,/5°/);
+    await click('[data-viz-nav=reset]');assert.equal(await output(),before);
+    await key('Escape');await focus(nav);
+    assert.equal(await $('document.querySelector(".viz-nav")===null'),true);
+    assert.deepEqual(a.exceptions,[]);assert.deepEqual(a.consoleErrors,[]);
+    fs.writeFileSync(file,JSON.stringify({initial,moved,before,zoom,turn})+'\n');
+    log('PASS visualizer panel, numeric fields, zoom, turn, reset, Escape and focus',before,zoom,turn);
+    return;
+  }
   const modes='.viz-page .vc-head button';
   const playButton='.viz-hud .hud-btn';
   const panelOpen='!!document.querySelector(".viz-page .scene-panel:popover-open")';
   for(const [scene,enhanced,color] of [['classic','ivory','pitch'],['court','sunset','track'],['trail','galaxy','vel']]){
+    if(process.env.FU_RECHECK==='scene-switch'&&scene!=='classic')continue;
     const mode=scene==='trail'?'光尾':'镜头石阶';
     await click(modes,mode);
     if(scene!=='trail')await select('.viz-page [data-stone-scene]',scene);

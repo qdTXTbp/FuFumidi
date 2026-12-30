@@ -112,6 +112,7 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
   await changeMotion('reduce');
   await visible('.rh-stage.rs-quiet');
   await choose(bg,4);
+  await until('document.querySelector("select[data-stage-background]")?.value==="stone"');
   const initialized='document.querySelector("canvas.rh-scene-layer")?.width>300';
   await until(initialized);
   const before=await sample();
@@ -119,7 +120,9 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
   await until('document.querySelector("canvas.rh-scene-layer")?.width===1030');
   const after=await sample();
   assert.notDeepEqual(after.surfaces,before.surfaces);
-  await choose(bg,5);await until(initialized);
+  await choose(bg,5);
+  await until('document.querySelector("select[data-stage-background]")?.value==="light"');
+  await until(initialized);
   await changeMotion('no-preference');
   await until('!document.querySelector(".rh-stage.rs-quiet")');
   const held=await sample();
@@ -127,6 +130,16 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
   await click('[data-resume]');
   await until('Number(document.querySelector(".rs-line")?.getAttribute("aria-valuenow"))>'+paused.progress);
   const resumed=await sample();
+  if(process.env.FU_RECHECK==='backdrop'){
+    assert.ok(Number(resumed.progress)>Number(paused.progress));
+    await key('Escape');await visible('[data-resume]');
+    await click('.rs-panel button','退出演奏');
+    await until('!document.querySelector("[data-rhythm-stage]")');
+    assert.deepEqual(a.exceptions,[]);assert.deepEqual(a.consoleErrors,[]);
+    fs.writeFileSync(path.join(a.evidence,'six-backdrop.json'),JSON.stringify({started,paused,position,before,after,held,resumed},null,2));
+    console.log('PASS six-key paused gradient, reduced motion, stone, resize, trail and resume',paused.progress,held.progress,resumed.progress);
+    return;
+  }
   await until('!!document.querySelector("[data-stage-summary] [data-retry]:enabled")',27000);
   await click('[data-review]');
   assert.equal(await $('document.querySelectorAll(".rh-phrases button").length'),0);
