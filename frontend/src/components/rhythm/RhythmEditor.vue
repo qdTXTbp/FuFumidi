@@ -281,7 +281,7 @@ onBeforeUnmount(flush);onDeactivated(flush);
       <button class="rh-btn rh-push" @click="taking=true" :disabled="taking||!r.active"><Icon name="record" :size="14"/>{{t('敲击录入')}}</button>
     </div>
     <ChartTake v-if="taking&&r.active" :from="end?start:from" :to="end||to" :track="track" :grid="grid" :device="r.o.device" :chart="chart" @finish="completed" @cursor="cursor=$event"/>
-    <ChartTimeline :count="count" :music="music" :part="part" :first="page" :last="last" :grid="grid" :zoom="zoom" :cursor="cursor" :selected="selected"
+    <ChartTimeline :music="music" :part="part" :first="page" :last="last" :grid="grid" :zoom="zoom" :cursor="cursor" :selected="selected"
       :track="track" :recording="taking" :visibleRoute="scope" @insert="insert" @select="select" @move="patch" @span="span" @cursor="cursor=$event"/>
     <div class="rh-row rh-hint">
       <span class="rh-mono">{{clock(cursor)}} · {{cursor}} ms</span>

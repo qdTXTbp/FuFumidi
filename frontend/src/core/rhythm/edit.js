@@ -33,15 +33,30 @@ export function newCue(type,at,options={}){
     actor:'wave',ensemble:'all',backdrop:options.backdrop||'',end:'encore'
   })[type]};
 }
-export function moveItems(items,music,delta,rows=0,track=-1,count=LANES){
-  if(!items.length)return [];
+// Use the same snapped, clamped displacement for a drag preview and the saved chart.
+export function chartShift(items,music,delta,rows=0,count=LANES){
+  if(!items.length)return {dt:0,dy:0};
   let min=Infinity,max=-Infinity,lo=count-1,hi=0;
   for(const x of items){
     min=Math.min(min,x.at);max=Math.max(max,x.type?x.at:Math.max(x.at+1,x.end));
     if(!x.type){lo=Math.min(lo,x.lane);hi=Math.max(hi,x.lane);}
   }
   const dt=clamp(Math.round(delta),-min,music.length-max);
-  const dy=clamp(rows,-lo,count-1-hi);
+  const dy=items.some(x=>!x.type)?clamp(rows,-lo,count-1-hi):0;
+  return {dt:dt||0,dy:dy||0};
+}
+export function nudgeTime(music,at,direction,divisions){
+  if(!divisions)return clamp(at+direction,0,music.length-1);
+  const bar=barAt(music,Math.max(0,at-(direction<0?1:0)));
+  const index=beatNumber(bar,at)*divisions;
+  const j=direction>0?Math.floor(index)+1:Math.ceil(index)-1;
+  let next=beatTime(bar,j/divisions);
+  // A prior subdivision may round into the current millisecond in fast or uneven bars.
+  if((next-at)*direction<=0)next=beatTime(bar,(j+direction)/divisions);
+  return clamp(next,bar.at,Math.min(music.length-1,bar.end));
+}
+export function moveItems(items,music,delta,rows=0,track=-1,count=LANES){
+  const {dt,dy}=chartShift(items,music,delta,rows,count);
   return items.map(x=>{
     if(x.type)return {...x,at:x.at+dt};
     const item={...x,at:x.at+dt,end:x.end+dt,lane:x.lane+dy};
