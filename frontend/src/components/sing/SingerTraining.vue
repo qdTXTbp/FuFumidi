@@ -150,7 +150,7 @@ function add() {
         :class="{active:page===-1}" @click="page=-1"><Icon name="spark" :size="14"/>{{ t('本机制库') }}</button>
       <button v-for="(label,i) in steps" :key="label" type="button" :disabled="busy" :aria-pressed="page === i" :class="{ active:page === i }" @click="page=i"><span>{{ i+1 }}</span>{{ t(label) }}</button>
     </nav>
-    <DiffSingerMaker v-if="page===-1" @installed="installed"/>
+    <DiffSingerMaker v-if="page===-1" :visible="props.visible" @installed="installed"/>
     <div class="pane" v-else-if="page === 0">
       <div class="row"><b>{{ t('本机合成') }}</b>
         <span>DiffSinger · {{ ds.checking ? t('检测中') : ds.depsOk ? t('推理就绪') : t('缺少依赖') }}</span>

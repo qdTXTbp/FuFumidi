@@ -1,6 +1,7 @@
 """Orchestrate the official OpenVPI commands against an isolated project."""
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -76,7 +77,7 @@ def restore(job, target, key):
                 continue
             try:
                 info = read_json(run/'state.json')
-                if info.get('fingerprint') != key:
+                if info.get('target', target) != target or info.get('fingerprint') != key:
                     continue
             except (OSError, ValueError, TypeError, AttributeError, StudioError):
                 continue
@@ -162,6 +163,32 @@ def run_model(job, work, target, args, raw, export):
     return out
 
 
+def storage_plan(job, rows, hp):
+    """Estimate peak extra space before writing either the PCM cache or dataset."""
+    rate, hop = hp['audio_sample_rate'], hp['hop_size']
+    padding = job.smoke and 'SP' not in job.summary['phones']
+    pcm = dataset.copy_budget(rows, rate, padding)
+    frames = sum(math.ceil((row['seconds'] + (.2 if padding else 0)) * rate / hop) for row in rows)
+    # One float32 mel vector per frame plus alignment, pitch and auxiliary tracks.
+    features = frames * (hp['audio_num_mel_bins'] + 24) * 4
+    if job.target == 'vocoder':
+        features += sum(math.ceil(row['seconds'] * rate) * 4 for row in rows)
+    elif job.target == 'acoustic' and (job.smoke or job.cfg.get('autoDuration') is True):
+        features += frames * 24 * 4
+    features = max(features, math.ceil(job.summary['seconds'] * (400000 if job.target == 'vocoder' else 180000)))
+    if job.action == 'prepare':
+        models = 128 * 1024**2
+    else:
+        reserve_mb = 160 if job.smoke else 6144 if job.target == 'vocoder' else 3072
+        models = reserve_mb * 1024**2
+        base = job.paths.get('pretrained')
+        if base and base.is_file() and job.mode != 'scratch':
+            # Three retained snapshots, trainer working copies and staging.
+            models = max(models, base.stat().st_size * 8)
+    job.summary.update(recordingBytes=pcm, featureBytes=features, modelBytes=models)
+    job.free(pcm + features + models)
+
+
 def dispatch(job):
     if job.target == 'vocoder':
         from .vocoder import run_vocoder
@@ -169,14 +196,12 @@ def dispatch(job):
     require(job.repo and job.repo.is_dir(), 'NO_CHECKOUT', 'Select the OpenVPI/DiffSinger checkout')
     inspected = dataset.inspect(job)
     hp = hyperparameters(job, job.target)
+    storage_plan(job, inspected[1], hp)
     raw = dataset.prepare(job, inspected, hp['audio_sample_rate'])
     export = job.action == 'export' or (job.action == 'train' and
                                         (job.smoke or job.cfg.get('autoExport') is True))
     if job.smoke:
         job.diagnostic()
-    # Conservative lower bound for source staging, checkpoints and preprocessing.
-    estimate = (160 if job.smoke else 3072) * 1024**2 + job.summary['seconds'] * 180000
-    job.free(estimate)
     task_root = inside(job.workspace, 'tasks')
     task_root.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(prefix=job.uid + '-', dir=task_root) as tmp:

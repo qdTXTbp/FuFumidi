@@ -7,7 +7,9 @@ import { useTasksStore } from '../../stores/tasks';
 import { useDiffsingerStore } from '../../stores/diffsinger';
 import { useSingerStore } from '../../stores/singer';
 import Icon from '../Icon.vue';
+import ListeningTrial from './ListeningTrial.vue';
 
+defineProps({visible:{type:Boolean,default:true}});
 const emit=defineEmits(['installed']);
 const studio=useStudioTraining(), f=studio.form;
 const tasks=useTasksStore(), ds=useDiffsingerStore(), singer=useSingerStore();
@@ -19,7 +21,8 @@ const labels={
   sofaModel:'SOFA 对齐模型',dictionary:'音素字典',vocoderRepo:'SingingVocoders 仓库',
 };
 const types={singing:'歌唱干声',speech:'说话',mixed:'含伴奏',choir:'合唱',reverb:'明显混响',unknown:'待判断'};
-const filters={all:'全部',accepted:'通过',review:'待复核',rejected:'已剔除'};
+const filters=computed(()=>({all:'全部',accepted:'通过',review:'待复核',rejected:'已剔除',
+  ...(summary.value.reserved?{reserved:'盲听留出'}:{})}));
 const targets={acoustic:'声学模型',duration:'时长模型',variance:'方差模型'};
 const modes={scratch:'从零训练',finetune:'底模微调',vocoder:'声码器微调'};
 const flows={probe:'检查环境',inspect:'录音质检',prepare:'预处理',export:'导出声库'};
@@ -44,6 +47,10 @@ const metricRows=computed(()=>{
   const s=summary.value;
   return [
     ['训练 / 验证',s.trainCount!=null?s.trainCount+' / '+s.validationCount:null],
+    ['训练 / 验证时长',s.trainSeconds!=null?s.trainSeconds+' s / '+s.validationSeconds+' s':null],
+    ['训练副本与缓存估算',s.recordingBytes?bytes(s.recordingBytes):null],
+    ['中间数据估算',s.featureBytes?bytes(s.featureBytes):null],
+    ['训练与检查点预留',s.modelBytes?bytes(s.modelBytes):null],
     ['自动对齐 / 音符',s.autoAligned!=null?s.autoAligned+' / '+(s.autoNotes || 0):null],
     ['音素覆盖',s.phones?.length],['基频范围',s.f0Max?s.f0Min+' – '+s.f0Max+' Hz':null],
     ['采样率',s.sampleRate?s.sampleRate+' Hz':null],['帧移',s.hopSize],['训练步数',s.steps],
@@ -83,7 +90,8 @@ onMounted(()=>studio.hydrate());
           <button v-for="(label,i) of ['制作声库','验证已有声库']" :key="label" type="button" :disabled="!studio.idle"
             :aria-pressed="validPaths===!!i" @click="validPaths=!!i">{{ t(label) }}</button>
         </div>
-        <fieldset :disabled="!studio.idle">
+        <ListeningTrial :visible="visible"/>
+        <fieldset :disabled="!studio.idle || singer.busy">
           <details v-if="!validPaths" class="ds-setup">
             <summary><Icon name="download" :size="14"/>{{t('准备训练环境')}}<small>Windows · CPU</small><Icon name="chevron" :size="13"/></summary>
             <div class="ds-file">
@@ -139,6 +147,15 @@ onMounted(()=>studio.hydrate());
           <template v-if="!validPaths">
             <label class="ds-origin">{{t('录音与底模来源')}}<input v-model="f.origin" data-ds="origin" maxlength="4096" :placeholder="t('来源、作者和许可')"/></label>
             <label class="ds-check"><input v-model="f.authorized" type="checkbox" data-ds="authorized"/>{{t('我已获准使用所选录音和底模进行训练')}}</label>
+            <details class="ds-split">
+              <summary>{{t('如何留出盲听素材？')}}</summary>
+              <p>{{t('在录音目录放置 recordings.csv。来自同一次录音的片段使用相同的 groupId，留作盲听的组填写 test。')}}</p>
+              <pre dir="ltr">name,groupId,split
+take1_01,take1,train
+take2_01,take2,valid
+take3_01,take3,test</pre>
+              <p>{{t('名称不带扩展名。留空时按组自动分配训练和验证数据。盲听组及其重复录音不会用于训练或验证。')}}</p>
+            </details>
             <div class="ds-rule"></div>
             <div class="ds-flow" role="group" :aria-label="t('训练模式')">
               <button v-for="(name,id) of modes" :key="id" type="button" :data-ds-mode="id" :aria-pressed="f.mode===id"
@@ -182,12 +199,12 @@ onMounted(()=>studio.hydrate());
         </fieldset>
         <div class="ds-actions" v-if="!validPaths">
           <button type="button" v-for="(name,id) in flows" :key="id" class="btn sm" :data-ds-action="id"
-            :disabled="!studio.idle || !!studio.why(id)" :title="t(studio.why(id)||name)" @click="studio.start(id)">{{t(name)}}</button>
+            :disabled="!studio.idle || singer.busy || !!studio.why(id)" :title="t(studio.why(id)||name)" @click="studio.start(id)">{{t(name)}}</button>
         </div>
         <div class="ds-actions ds-run">
-          <button v-if="canTest" type="button" class="btn" data-ds-action="diagnostic" :disabled="!studio.idle || !!studio.why('diagnostic')"
+          <button v-if="canTest" type="button" class="btn" data-ds-action="diagnostic" :disabled="!studio.idle || singer.busy || !!studio.why('diagnostic')"
             :title="t(studio.why('diagnostic') || '仅用于诊断，不可安装')" @click="studio.start('diagnostic')">{{t('诊断小样')}} · CPU · 2 {{t('步')}}</button>
-          <button type="button" class="btn primary" :data-ds-action="action" :disabled="!studio.idle || !!missing"
+          <button type="button" class="btn primary" :data-ds-action="action" :disabled="!studio.idle || singer.busy || !!missing"
             @click="studio.start(action)"><Icon name="play" :size="13"/>{{t(validPaths?'验证推理':f.resume?'断点续训':'一键训练')}}</button>
         </div>
         <small v-if="missing" class="ds-muted">{{t(missing)}}</small>
@@ -246,6 +263,7 @@ onMounted(()=>studio.hydrate());
         <details v-if="summary.phones?.length">
           <summary>{{t('音素表')}}</summary><small>{{summary.phones.join(' · ')}}</small>
         </details>
+        <p class="ds-warn" v-if="summary.missingPhones?.length">{{t('验证集含未训练的音素')}} · {{summary.missingPhones.join(' ')}}</p>
         <p v-if="summary.warnings?.length" class="ds-warn">{{summary.warnings.map(describe).join(' · ')}}</p>
         <p v-if="summary.installIssue && !summary.warnings?.map(describe).includes(describe(summary.installIssue))" class="ds-warn">{{describe(summary.installIssue)}}</p>
         <div v-if="studio.installable" class="ds-row">
@@ -282,7 +300,10 @@ fieldset{padding:0;border:none}
 .ds-flow [aria-pressed=true]{color:var(--ui-link);background:var(--ui-popover);box-shadow:var(--sh-1)}
 .ds-stats [aria-pressed=true]{color:var(--ui-link);border-color:var(--accent)}
 .ds-grid,.ds-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(112px,100%),1fr));gap:var(--sp-2)}
-.ds-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.ds-stats{grid-template-columns:repeat(auto-fit,minmax(min(18%,74px),1fr))}
+.ds-split{font-size:var(--fs-xs);line-height:1.65;color:var(--ui-muted)}
+.ds-split summary{cursor:pointer;color:var(--ui-link)}
+.ds-split pre{overflow:auto;padding:var(--sp-2);background:var(--ui-inset);border-radius:var(--r-sm);color:var(--ink)}
 .ds-file>span{flex:0 0 min(38%,10em);font-weight:550}
 .ds-file button:not(.ds-clear),.ds-maker input:not([type=checkbox]),.ds-maker select{
   background:var(--ui-field);border:1px solid var(--ui-edge);border-radius:var(--r-sm);min-width:0;

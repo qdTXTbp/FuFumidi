@@ -203,6 +203,84 @@ class Studio(unittest.TestCase):
         self.assertEqual(sf.info(copies[0]).samplerate, 32000)
         self.assertEqual(before, {p.name: sha(p) for p in self.source.iterdir()})
 
+    def test_reserved_groups_and_duplicate_audio_survive_repackaging(self):
+        self.wav('learn', hz=220.)
+        self.wav('validation', hz=250.)
+        original = self.wav('held_1', hz=285.)
+        self.wav('held_2', hz=290.)
+        data, rate = sf.read(original, dtype='float32')
+        repacked = self.wav('copy')
+        sf.write(repacked, data, rate, subtype='FLOAT')
+        self.assertNotEqual(sha(original), sha(repacked))
+        (self.source/'recordings.csv').write_text(
+            'name,groupId,split\nlearn,s1,train\nvalidation,s2,valid\nheld_1,held,test\n', encoding='utf-8')
+        job = self.job()
+        inspected = dataset.inspect(job)
+        self.assertTrue(job.summary['ready'])
+        self.assertEqual(job.summary['reserved'], 2)
+        self.assertEqual(job.summary['trainSeconds'], .5)
+        self.assertEqual(job.summary['validationSeconds'], .5)
+        self.assertEqual(job.summary['seconds'], 1)
+        rows = {r['name']: r for r in job.records['items']}
+        self.assertEqual(rows['learn']['split'], 'train')
+        self.assertEqual(rows['validation']['split'], 'valid')
+        self.assertEqual(rows['copy']['reason'], 'copy_of_test_recording')
+        self.assertEqual(rows['held_2']['status'], 'reserved')
+        self.assertNotIn('labels', rows['held_1'])
+        raw = dataset.prepare(job, inspected, 48000)
+        outputs = sorted(p.stem for p in (raw/'wavs').glob('*.wav'))
+        self.assertEqual(outputs, ['train_' + rows['learn']['sha256'][:24],
+                                   'valid_' + rows['validation']['sha256'][:24]])
+
+    def test_split_conflicts_and_validation_only_fail_closed(self):
+        self.wav('part1')
+        self.wav('part2', hz=321.)
+        split = self.source/'recordings.csv'
+        for rows in ['part1,g1,train\npart2,g1,test', 'part1,g1,bad']:
+            split.write_text('name,groupId,split\n' + rows + '\n', encoding='utf-8')
+            with self.assertRaises(StudioError) as err:
+                dataset.inspect(self.job())
+            self.assertEqual(err.exception.code, 'BAD_GROUPS')
+        split.write_text('name,groupId,split\npart1,a,valid\npart2,b,valid\n', encoding='utf-8')
+        job = self.job()
+        dataset.inspect(job)
+        self.assertFalse(job.summary['ready'])
+        self.assertEqual(job.summary['trainCount'], 0)
+
+    def test_stale_cached_recording_does_not_hide_a_source_change(self):
+        self.wav('a')
+        self.wav('b', hz=321.)
+        job = self.job()
+        dataset.prepare(job, dataset.inspect(job), 32000)
+        cache = next((self.work/'cache/pcm-32000').glob('*.sha256'))
+        cache.write_bytes(bytes([0xFF])*64)
+        repeat = self.job()
+        dataset.prepare(repeat, dataset.inspect(repeat), 32000)
+        self.assertEqual(cache.read_text('ascii'), sha(cache.with_suffix('.wav')))
+        ready = dataset.inspect(self.job())
+        self.wav('a', hz=300.)
+        with self.assertRaises(StudioError) as err:
+            dataset.prepare(repeat, ready, 32000)
+        self.assertEqual(err.exception.code, 'SOURCE_CHANGED')
+
+    def test_peak_disk_plan_uses_actual_mel_and_blocks_before_training_copies(self):
+        self.wav('train')
+        self.wav('valid', hz=331.)
+        job = self.job()
+        rows = dataset.inspect(job)[1]
+        hp = {'audio_sample_rate': 48000, 'hop_size': 32, 'audio_num_mel_bins': 160}
+        with patch('studio.project.shutil.disk_usage') as usage:
+            usage.return_value.free = 1024**3
+            with self.assertRaises(StudioError) as err:
+                training.storage_plan(job, rows, hp)
+        self.assertEqual(err.exception.code, 'NO_SPACE')
+        s = job.summary
+        self.assertGreaterEqual(s['recordingBytes'], 48000 * 8)
+        self.assertGreaterEqual(s['featureBytes'], 1500 * 160 * 4)
+        self.assertEqual(s['requiredBytes'],
+                         s['recordingBytes'] + s['featureBytes'] + s['modelBytes'] + 64 * 1024**2)
+        self.assertFalse((self.work/'datasets').exists())
+
     def test_changed_source_and_wrong_split(self):
         self.wav('alpha')
         self.wav('beta', hz=330.)
@@ -317,6 +395,27 @@ class Studio(unittest.TestCase):
         resumed = self.home/'resumed'
         jobs.checkpoint_archiver(job, active, resumed, restored_step=5)()
         self.assertEqual(list(resumed.glob('*.ckpt')), [])
+
+    def test_checkpoint_target_and_interrupted_publication(self):
+        job = self.job()
+        folder = self.work/'checkpoints/acoustic/run'
+        folder.mkdir(parents=True)
+        put_json(folder/'state.json', {'target': 'duration', 'fingerprint': 'same'})
+        src = self.home/'model_ckpt_steps_1.ckpt'
+        with zipfile.ZipFile(src, 'w') as stream:
+            stream.writestr('torch/data.pkl', b'ok')
+        dest = folder/src.name
+        jobs.publish_checkpoint(job, src, dest, 1)
+        self.assertEqual(training.restore(job, 'acoustic', 'same'), (0, None))
+        saved = sha(dest)
+        with zipfile.ZipFile(src, 'w') as stream:
+            stream.writestr('torch/data.pkl', b'replacement')
+        with patch.object(job, 'check', side_effect=[None, StudioError('CANCELLED', 'cancel')]):
+            with self.assertRaises(StudioError):
+                jobs.publish_checkpoint(job, src, dest, 1)
+        self.assertEqual(sha(dest), saved)
+        self.assertEqual(jobs.latest(job, folder), (1, dest))
+        self.assertEqual(list(folder.glob('*.part')), [])
 
     def test_stale_windows_file_size_while_checkpoint_is_open(self):
         job = self.job()

@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {check, localPath} = require('./diffsinger-studio-paths');
 
-const statuses = ['accepted', 'review', 'rejected'];
+const statuses = ['accepted', 'review', 'rejected', 'reserved'];
 const stamp = st => [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join(':');
 
 // A review request names a previous job, never a file. Bind the capability

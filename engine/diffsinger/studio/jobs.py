@@ -1,6 +1,7 @@
 """Run only known upstream entry points. Keep completed checkpoints across cancellation."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 import zipfile
+import zlib
 
 from .project import (StudioError, atomic, digest, inside, put_json, read_json, require, sha)
 
@@ -146,6 +148,40 @@ def latest(job, folder):
     return 0, None
 
 
+def publish_checkpoint(job, path, dest, step):
+    """Validate the exact bytes being archived, not a previous open of a changing path."""
+    with zipfile.ZipFile(path, 'r') as ckpt:
+        if not any(n.endswith('/data.pkl') for n in ckpt.namelist()):
+            return False
+        # Read size through the open handle; Windows can report a stale path size.
+        src = ckpt.fp
+        archive_size = src.seek(0, os.SEEK_END)
+        job.free(archive_size)
+        checksum = hashlib.sha256()
+
+        def transfer(out):
+            src.seek(0)
+            remaining = archive_size
+            while remaining:
+                job.check()
+                block = src.read(min(1024 * 1024, remaining))
+                if not block:
+                    raise EOFError('checkpoint still being written')
+                out.write(block)
+                checksum.update(block)
+                remaining -= len(block)
+            out.flush()
+            # Validate CRCs from the private staging file before publication.
+            with zipfile.ZipFile(out.name, 'r') as staged:
+                if not any(n.endswith('/data.pkl') for n in staged.namelist()) or staged.testzip():
+                    raise zipfile.BadZipFile('invalid checkpoint payload')
+            job.check()
+
+        atomic(dest, transfer)
+        put_json(dest.with_suffix('.json'), {'step': step, 'size': archive_size, 'sha256': checksum.hexdigest()})
+        return True
+
+
 def checkpoint_archiver(job, active, archive, restored_step=0):
     """Publish complete torch ZIPs atomically; never trust a half-written checkpoint."""
     seen = {}
@@ -163,24 +199,12 @@ def checkpoint_archiver(job, active, archive, restored_step=0):
             signature = (stat.st_size, stat.st_mtime_ns)
             if seen.get(step) == signature:
                 continue
-            try:
-                with zipfile.ZipFile(path, 'r') as ckpt:
-                    if not any(n.endswith('/data.pkl') for n in ckpt.namelist()):
-                        continue
-                    if ckpt.testzip():
-                        continue
-                    # Read the actual byte count from the validated open handle.
-                    archive_size = ckpt.fp.seek(0, os.SEEK_END)
-            except (zipfile.BadZipFile, EOFError, PermissionError, FileNotFoundError):
-                continue
             dest = archive/path.name
-            existing = dest.with_suffix('.json')
-            if not (existing.is_file() and dest.is_file() and sha(dest, job.check) == sha(path, job.check)):
-                job.free(archive_size)
-                copy_file(path, dest)
-                if dest.stat().st_size != archive_size:
+            try:
+                if not publish_checkpoint(job, path, dest, step):
                     continue
-                put_json(existing, {'step': step, 'size': archive_size, 'sha256': sha(dest, job.check)})
+            except (zipfile.BadZipFile, EOFError, PermissionError, FileNotFoundError, zlib.error):
+                continue
             seen[step] = signature
             shown = step // 2 if job.target == 'vocoder' else step
             job.summary.update(steps=shown, checkpoint=str(dest))

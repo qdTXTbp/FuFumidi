@@ -91,7 +91,7 @@ function wizard(t,api) {
   assert.deepEqual(compileStyle({id,source:descriptor.styles[0].content,scoped:true}).errors,[]);
   let hydrate;
   const component=load(compileScript(descriptor,{id}).content.replace('export default','return'),{
-    ...studioAPI,ref,computed,watch,Icon:{},t:x=>x,onMounted:fn=>{hydrate=fn;},
+    ...studioAPI,ref,computed,watch,Icon:{},ListeningTrial:{},t:x=>x,onMounted:fn=>{hydrate=fn;},
     useStudioTraining:()=>use(pinia),useTasksStore:()=>({}),useDiffsingerStore:()=>({}),useSingerStore:()=>({}),
   });
   const state=scope.run(()=>component.setup({},{expose(){},emit(){}}));

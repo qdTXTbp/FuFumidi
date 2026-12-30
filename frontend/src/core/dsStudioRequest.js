@@ -100,6 +100,7 @@ export const studioIssues={
   mono_16bit_required:'单声道，至少 16 位', recording_format:'录音格式不符', segment_duration:'片段时长异常',
   non_finite:'录音存在无效采样', clipping:'检测到削波', level:'录音电平异常',low_periodicity:'音高不稳定或背景干扰',
   unsafe_file:'不安全的文件路径',no_permission:'缺少训练授权',language_mismatch:'语言与所选不符',
+  BAD_GROUPS:'请检查录音分组和数据用途', held_out_recording:'仅留作盲听，不参与训练或验证', copy_of_test_recording:'与盲听素材重复，已剔除',
   duplicate_recording:'重复录音',alignment_boundary:'请检查标注边界',unreadable_recording_or_label:'无法读取录音或标注',
   inconsistent_level:'录音间音量差异过大',unaligned_lab:'标注缺少时间',missing_alignment:'缺少音素对齐',
   alignment_length:'时长与录音不符',word_alignment:'字音对应不完整',note_alignment:'音符与录音不符',

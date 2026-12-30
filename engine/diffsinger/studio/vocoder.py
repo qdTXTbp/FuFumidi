@@ -11,7 +11,7 @@ from . import dataset
 from .jobs import checkpoint_archiver, checkout, copy_file, execute, latest
 from .profiles import check_vocoder, contract, mapping, resolve
 from .project import StudioError, bounded_int, digest, inside, put_json, put_text, read_json, require, sha
-from .training import restore, yaml_file
+from .training import restore, storage_plan, yaml_file
 
 
 def profile(job, repo):
@@ -125,8 +125,8 @@ def run_vocoder(job):
                 'Select a licensed PC-NSF-HiFiGAN training checkpoint')
     hp = profile(job, repo)
     inspected = dataset.inspect(job)
+    storage_plan(job, inspected[1], hp)
     raw = dataset.prepare(job, inspected, hp['audio_sample_rate'])
-    job.free((128 if job.action == 'prepare' else 6144)*1024**2 + job.summary['seconds']*400000)
     tasks = inside(job.workspace, 'tasks')
     tasks.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(prefix=job.uid + '-', dir=tasks) as tmp:

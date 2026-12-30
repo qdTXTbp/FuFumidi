@@ -296,6 +296,21 @@ test('cancel while receiving the approved source archive only removes setup-owne
   assert.deepEqual(fs.readdirSync(environment),['keep-me']);
 });
 
+test('holdout filter returns only reserved files without exposing source labels',async t=>{
+  const {workspace,dir}=studio(t);
+  const report=path.join(dir('project/reports'),'20261230-122400-abcd123456.json');
+  assert.equal(path.dirname(report),path.join(workspace,'reports'));
+  fs.writeFileSync(report,JSON.stringify({action:'inspect',items:[
+    {name:'a',status:'accepted',split:'valid'},
+    {name:'b',status:'reserved',reason:'held_out_recording',origin:'private',signalId:'secret'},
+  ]}));
+  const task={action:'inspect',report:await allowReport(workspace,report)};
+  const page=await reviewPage(task,{filter:'reserved'});
+  assert.equal(page.total,1);
+  assert.deepEqual(page.items[0].reasons,['held_out_recording']);
+  assert.doesNotMatch(JSON.stringify(page),/private|secret/);
+});
+
 test('review capability is bounded, private and bound to the original file',async t=>{
   const {workspace,dir}=studio(t);
   const report=path.join(dir('project/reports'),'20261229-100000-1234abcd56.json');

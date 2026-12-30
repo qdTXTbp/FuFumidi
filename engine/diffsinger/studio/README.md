@@ -19,7 +19,9 @@ python -I -B -u engine/diffsinger/studio/cli.py --request <absolute-request.json
 ## 原始录音与标注
 
 - 读取源目录或其 `wavs/` 下的单声道 WAV。原始采样率须高于 32 kHz、至少 16 位。建议先切成 0.25–45 秒的独唱干声，避免削波、过低电平、环境噪声或伴奏。
-- 在源目录提供可选的 `recordings.csv`，表头为 `name,groupId,material,origin,authorized,language`。文件名不含扩展名。同一录音切成的片段必须指定相同 `groupId`，至少两组独立录音。无显式分组时用去除末尾数字片段编号的名字推断，请人工核对。按整组划分训练和验证。
+- 在源目录提供可选的 `recordings.csv`，表头为 `name,groupId,material,origin,authorized,language,split`。文件名不含扩展名。同一录音切成的片段必须指定相同 `groupId`，至少两组独立录音。无显式分组时用去除末尾数字片段编号的名字推断，请人工核对。按整组划分训练和验证。
+- `split` 可留空，也可指定 `train`、`valid`、`test`。同组只要有一个片段声明用途就应用于整组。冲突时停止，避免泄漏。留作盲听的 `test` 组不做标注、不计入有效时长、不生成训练副本。质检按采样率和解码后的单声道样本检查重复，能识别相同样本换文件头或无损重封装。剪辑、重新采样或加效果的版本仍须人工核对分组。没有训练授权的文件请放在训练目录之外。
+- 预处理前使用当前采样率、帧移和 mel 维度估算 PCM 副本、特征、训练与检查点空间，空间不足时中止。估算按冷缓存计算，实际占用随上游模型和缓存复用变化。
 - 材料声明为 `singing` 才可能通过检查。`speech`、`mixed`、`choir`、`reverb` 和 `unknown` 不进入训练。声学检查只评估电平、周期性、一致性等线索，无法证明来源、演唱身份、无伴奏或使用权。
 - 优先读取 `transcriptions.csv` 的 `name,ph_seq,ph_dur`。时长训练另需 `ph_num`，音高训练另需 `note_seq,note_dur`。时长以秒为单位。可用同名 HTK 计时 `.lab` 或含 phones 与 words 层的 MFA 长格式 TextGrid。多说话人和边界不一致的记录进入复核。可参考 [MakeDiffSinger](https://github.com/openvpi/MakeDiffSinger/tree/main/acoustic_forced_alignment)。
 - `autoAlign` 默认开启。已知音素或同名 `.txt`、未计时 `.lab` 可使用独立元音的有声段测量，较复杂的发音需要 `dictionary` 和本地 [SOFA](https://github.com/openvpi/SOFA/blob/main/onnx_infer.py) 的 `sofaModel` 与同目录 `config.yaml`。未内置歌词识别。建议检查自动生成的音素边界。

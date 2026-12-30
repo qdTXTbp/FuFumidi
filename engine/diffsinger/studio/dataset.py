@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import math
 from pathlib import Path
@@ -142,6 +143,11 @@ def levels(path):
         x = audio.read(dtype='float32')
     if not np.isfinite(x).all():
         return {**info, 'reason': 'non_finite'}
+    # Metadata chunks and PCM container type can differ even for the same take.
+    # Compare the actual training input, bounded above by the duration guard.
+    pcm = hashlib.sha256(sr.to_bytes(4, 'little'))
+    pcm.update(memoryview(x.astype('<f4', copy=False)).cast('B'))
+    info['signalId'] = pcm.hexdigest()
     peak = float(np.max(np.abs(x)))
     rms = float(np.mean(x**2, dtype='float64')**.5)
     info.update(peak=peak, rmsDB=round(20*math.log10(max(1e-8, rms)), 2),
@@ -183,13 +189,42 @@ def cached_levels(job, path, key):
     if cache.is_file():
         try:
             data = read_json(cache)
-            if data.get('checksum') == digest(data['levels']):
+            if (isinstance(data.get('levels'), dict) and data['levels'].get('signalId')
+                    and data.get('checksum') == digest(data['levels'])):
                 return data['levels'], True
         except (KeyError, ValueError, OSError, TypeError, AttributeError, StudioError):
             pass
     data = levels(path)
     put_json(cache, {'levels': data, 'checksum': digest(data)})
     return data, False
+
+
+def recording_groups(files, details, groups):
+    """Honor explicit recording splits across cuts, including separately reserved tests."""
+    names, choices = {}, {}
+    for file in files:
+        name = file.stem
+        meta = details.get(name, {})
+        group = groups.get(name) or meta.get('groupId') or re.sub(r'[_-]\d+$', '', name) or name
+        require(isinstance(group, str) and group.strip(), 'BAD_GROUPS', name)
+        names[name] = group.strip()
+        choice = meta.get('split', '').lower()
+        if choice:
+            require(choice in ('train', 'valid', 'test'), 'BAD_GROUPS', name)
+            old = choices.setdefault(names[name], choice)
+            require(old == choice, 'BAD_GROUPS', name)
+    return names, choices
+
+
+def split_recordings(rows, choices):
+    groups = sorted({row['groupId'] for row in rows}, key=digest)
+    held = {g for g in groups if choices.get(g) == 'valid'}
+    if not held and len(groups) >= 2:
+        available = [g for g in groups if g not in choices]
+        held.update(available[:max(1, round(len(groups)*.1))])
+    for row in rows:
+        row['split'] = 'valid' if row['groupId'] in held else 'train'
+    return held
 
 
 def inspect(job):
@@ -210,13 +245,18 @@ def inspect(job):
     labels = read_csv(inside(root, 'transcriptions.csv'))
     details = read_csv(inside(root, 'recordings.csv'))
     aligner = Aligner(job)
-    seen, rows, n_cached = set(), [], 0
+    names, choices = recording_groups(files, details, groups)
+    # Process held-out recordings first to reject re-encoded copies in later
+    # splits. A file without permission is never opened, even for this check.
+    order = {'test': 0, 'valid': 1}
+    files.sort(key=lambda f: order.get(choices.get(names[f.stem]), 2))
+    seen, reserved, rows, n_cached = set(), set(), [], 0
     for i, path in enumerate(files):
         job.notify('inspect', i, len(files), path.name)
         name = path.stem
         meta = details.get(name, {})
         kind = meta.get('material') or material
-        group = groups.get(name) or meta.get('groupId') or re.sub(r'[_-]\d+$', '', name) or name
+        group = names[name]
         row = dict(name=name, source=path.name, groupId=str(group), material=kind, language=language,
                    origin=meta.get('origin') or job.cfg['origin'], authorized=True)
         rows.append(row)
@@ -236,13 +276,21 @@ def inspect(job):
             continue
         try:
             key = row['sha256'] = sha(path, job.check)
-            if key in seen:
-                row['reason'] = 'duplicate_recording'
-                continue
-            seen.add(key)
             info, hit = cached_levels(job, path, key)
             n_cached += int(hit)
             row.update(info)
+            signal = info.get('signalId') or key
+            if choices.get(group) == 'test':
+                reserved.add(signal)
+                row.update(status='reserved', reason='held_out_recording')
+                continue
+            if signal in reserved:
+                row['reason'] = 'copy_of_test_recording'
+                continue
+            if signal in seen:
+                row['reason'] = 'duplicate_recording'
+                continue
+            seen.add(signal)
             if row.get('reason'):
                 if row['reason'] in ('segment_duration', 'low_periodicity'):
                     row['status'] = 'review'
@@ -277,11 +325,7 @@ def inspect(job):
                 row.update(status='review', reason='inconsistent_level')
     passed = [r for r in passed if r['status'] == 'accepted']
     # Hold out complete recordings, never segments of the same recording.
-    group_ids = sorted({r['groupId'] for r in passed}, key=digest)
-    n = max(1, round(len(group_ids)*.1)) if len(group_ids) >= 2 else 0
-    held = set(group_ids[:n])
-    for row in passed:
-        row['split'] = 'valid' if row['groupId'] in held else 'train'
+    held = split_recordings(passed, choices)
     valid = [r for r in passed if r['split'] == 'valid']
     phones = Counter(p for r in passed for p in r['labels'].get('ph_seq', '').split())
     train_phones = {p for r in passed if r['split'] == 'train' for p in r['labels'].get('ph_seq', '').split()}
@@ -291,7 +335,7 @@ def inspect(job):
                        autoNotes=sum('notes' in r.get('auto', {}) for r in passed))
     if job.summary['autoAligned'] or job.summary['autoNotes']:
         warnings.append('review_automatic_annotations')
-    if not held:
+    if not held or len(valid) == len(passed):
         warnings.append('independent_recordings_required')
     if seconds < 900:
         warnings.append('short_dataset')
@@ -299,16 +343,27 @@ def inspect(job):
         warnings.append('unseen_validation_phonemes')
     job.summary.update(count=len(rows), accepted=len(passed),
                        rejected=sum(r['status'] == 'rejected' for r in rows),
+                       reserved=sum(r['status'] == 'reserved' for r in rows),
+                       trainSeconds=round(sum(r['seconds'] for r in passed if r['split'] == 'train'), 3),
+                       validationSeconds=round(sum(r['seconds'] for r in valid), 3),
+                       missingPhones=sorted(set(phones) - train_phones),
                        review=sum(r['status'] == 'review' for r in rows), cached=n_cached,
                        seconds=round(seconds, 3), trainCount=len(passed)-len(valid),
                        validationCount=len(valid), phones=sorted(phones),
                        f0Min=min((r['f0Min'] for r in passed), default=0),
                        f0Max=max((r['f0Max'] for r in passed), default=0),
-                       ready=bool(held))
+                       ready=bool(held) and len(valid) < len(passed))
     job.records.update(items=rows, phonemes=dict(phones), source=str(root), language=language,
                        origin=job.cfg['origin'], authorized=True, heldOutGroups=sorted(held))
     job.notify('inspect', len(files), len(files))
     return folder, passed
+
+
+def copy_budget(rows, sample_rate, padding=False):
+    # 32-bit float in the rebuildable cache and the independent training copy.
+    # Account for the largest atomic replacement plus headers and CSV labels.
+    sizes = [4 * math.ceil((r['seconds'] + (.2 if padding else 0)) * sample_rate) + 4096 for r in rows]
+    return 2 * sum(sizes) + max(sizes, default=0)
 
 
 def prepare(job, inspected, sample_rate):
@@ -328,7 +383,7 @@ def prepare(job, inspected, sample_rate):
     dest = inside(job.workspace, 'datasets/' + stamp)
     wavs = inside(dest, 'wavs')
     cache = inside(job.workspace, 'cache/pcm-' + str(sample_rate) + ('-pad' if padding else ''))
-    job.free(job.summary['seconds'] * sample_rate * 6)
+    job.free(copy_budget(rows, sample_rate, padding))
     text = io.StringIO()
     fields = [field for field in FIELDS if field != 'note_glide'
               or any(r['labels'].get(field) for r in rows)]
@@ -353,7 +408,15 @@ def prepare(job, inspected, sample_rate):
         pcm = inside(cache, row['sha256'] + '.wav')
         checksum = pcm.with_suffix('.sha256')
         target = inside(wavs, filename + '.wav')
-        if not (pcm.is_file() and checksum.is_file() and checksum.read_text('ascii') == sha(pcm)):
+        # An earlier run may already have cached this take. Check the selected
+        # source even on a hit and reject an input that changed since inspection.
+        require(source.is_file() and sha(source, job.check) == row['sha256'], 'SOURCE_CHANGED', source.name)
+        try:
+            reusable = (pcm.is_file() and checksum.is_file() and checksum.stat().st_size == 64
+                        and checksum.read_text('ascii') == sha(pcm, job.check))
+        except (OSError, UnicodeError):
+            reusable = False
+        if not reusable:
             data, rate = sf.read(source, dtype='float32')
             require(sha(source, job.check) == row['sha256'], 'SOURCE_CHANGED', source.name)
             if rate != sample_rate:
