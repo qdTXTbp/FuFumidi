@@ -83,7 +83,7 @@ function rewind(direction){
   const entry=(direction<0?before:after).value.at(-1);
   if(entry)storeOrder(entry.ids,entry.mode,direction);
 }
-async function moveCoverTo(from,to){
+async function moveCoverTo(from,to,step=0){
   if(!canSort.value)return;
   const ids=fullOrder.value;
   const next=moveCover(ids,visible.value.map(v=>v.id),from,to);
@@ -91,8 +91,18 @@ async function moveCoverTo(from,to){
   await storeOrder(next);
   await nextTick();
   const item=[...rail.value?.children||[]].find(row=>row.dataset.sortId===from);
-  item?.querySelector('.rc-grip')?.focus({preventScroll:true});
+  // Keep repeated clicks and keyboard activation on the moved card. At an
+  // edge the opposite action remains available, including in search results.
+  const control=step && (item?.querySelector('[data-cover-step="'+step+'"]:enabled') ||
+    item?.querySelector('[data-cover-step]:enabled'));
+  (control || item?.querySelector('.rc-grip'))?.focus({preventScroll:true});
   if(item)reveal(item);
+}
+function stepCover(id,step){
+  if(!canSort.value||sorter.active)return;
+  const index=visible.value.findIndex(v=>v.id===id);
+  const target=index>=0&&visible.value[index+step];
+  if(target)moveCoverTo(id,target.id,step);
 }
 const sorter=useThemeSorter({container:rail,allowed:()=>canSort.value,commit:moveCoverTo});
 watch([filter,query,sort,()=>props.mode,()=>visible.value.map(v=>v.id).join('|')],()=>sorter.cancel());
@@ -227,7 +237,7 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
     </aside>
     <div ref="rail" class="rc-rail rt-palettes" @keydown.left.stop.prevent="moveTo($event,-1)" @keydown.right.stop.prevent="moveTo($event,1)"
          @keydown.up.stop.prevent="moveTo($event,-1,true)" @keydown.down.stop.prevent="moveTo($event,1,true)">
-      <article v-for="v in visible" :key="v.id" :data-sort-id="v.id" :class="{'is-current':v.id===selected?.id,'is-applied':active(v)}"
+      <article v-for="(v,index) in visible" :key="v.id" :data-sort-id="v.id" :class="{'is-current':v.id===selected?.id,'is-applied':active(v)}"
         :style="{'--rc-a':v.keys[0].color,'--rc-b':v.holdColor||v.keys[5].color}">
         <button class="rc-choose" :data-owned="hasTheme?!!hasTheme(v.source):undefined" :data-preset="v.id.startsWith('preset-')?v.source:undefined" :data-theme-id="v.id" :aria-pressed="v.id===selected?.id" @click="$emit('choose',v)"
                 :aria-label="t(v.name)" :title="t(v.name)+(hasTheme&&!hasTheme(v.source)?' · '+t('兑换')+' '+THEME_PRICE+' '+t('千音币'):'')" :aria-description="hasTheme?(hasTheme(v.source)?t('已拥有'):THEME_PRICE+' '+t('千音币')):undefined">
@@ -243,6 +253,13 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
           :aria-label="t('拖动或用方向键排序')+' · '+t(v.name)" :title="t('拖动或用方向键排序')" @pointerdown="canSort&&sorter.down($event)">
           <Icon name="drag" :size="17"/>
         </button>
+        <div v-if="mode==='cabinet'&&sort==='manual'&&visible.length>1" class="rc-steps" role="group" :aria-label="t('主题排序')+' · '+t(v.name)">
+          <button v-for="step in [-1,1]" :key="step" type="button" :data-cover-step="step"
+            :disabled="!canSort||!visible[index+step]" :title="step<0?t('前移一位'):t('后移一位')"
+            :aria-label="(step<0?t('前移一位'):t('后移一位'))+' · '+t(v.name)" @click="stepCover(v.id,step)">
+            <Icon name="chevron" :size="15"/>
+          </button>
+        </div>
         <button class="rc-star" :aria-pressed="stars.includes(v.id)" :disabled="loading||sorting"
                 :title="(stars.includes(v.id)?t('取消收藏'):t('收藏'))+' · '+t(v.name)"
                 :aria-label="(stars.includes(v.id)?t('取消收藏'):t('收藏'))+' · '+t(v.name)" @click="favorite(v.id,$event)">
@@ -286,6 +303,12 @@ watch(query,()=>{if(rail.value)rail.value.scrollTop=0;});
 .rc-rail .rc-grip{position:absolute;top:5px;left:5px;touch-action:none;cursor:grab;background:var(--glass-dark);color:var(--rh-white);}
 .rc-rail .rc-grip:disabled{cursor:not-allowed;}
 .rc-rail .rc-grip:active{cursor:grabbing;}
+.rc-steps{position:absolute;top:5px;right:5px;display:flex;background:var(--glass-dark);color:var(--rh-white);border-radius:var(--r-sm);}
+.rc-steps button{width:28px;height:28px;border-radius:var(--r-sm);}
+.rc-steps button:disabled{opacity:.42;cursor:default;}
+.rc-steps button:enabled:hover{background:color-mix(in srgb,currentColor 18%,transparent);}
+.rc-steps button:focus-visible{outline:2px solid currentColor;outline-offset:-2px;}
+.rc-steps button:first-child svg{transform:rotate(180deg);}
 .rc-rail article[data-dragging]{z-index:3;opacity:.88;box-shadow:var(--hall-depth);pointer-events:none;}
 .rc-rail article[data-drop=allow]{outline:2px dashed var(--accent);outline-offset:2px;}
 .rc-rail article.is-current{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}

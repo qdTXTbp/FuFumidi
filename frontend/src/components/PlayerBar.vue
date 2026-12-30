@@ -1,5 +1,7 @@
 <script setup>
-import { computed, nextTick, ref, reactive, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, reactive, watch } from 'vue';
+import { pointerDrag } from '../core/direct-manipulation.js';
+import { sliderAxis } from '../core/parameter.js';
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { hint: shortcutHint } = useShortcutHints();
@@ -45,9 +47,9 @@ const setTrackPan = (i, v) => app.setTrackPan(i, v);
 
 // 播放中 rAF 会逐帧改写 state.progress；若用户在拖动进度条，则改为显示本地拖动值，
 // 避免手指/鼠标拖到哪又被拉回播放头位置（表现为“进度条拖不动”）。
-const dragging = ref(false);
-const dragRatio = ref(0);
-const displayProgress = computed(() => (dragging.value ? dragRatio.value : state.progress));
+const canSeek = computed(() => !!currentSong.value && state.totalSec > 0);
+const dragRatio = ref(null);
+const displayProgress = computed(() => dragRatio.value ?? state.progress);
 const compact = ref(false);
 const moreOpen = ref(false);
 
@@ -55,12 +57,48 @@ const pbStyle = computed(() => ({ '--fill': (displayProgress.value * 100) + '%' 
 const volStyle = computed(() => ({ '--fill': (state.volume * 100) + '%' }));
 const tempoStyle = computed(() => ({ '--fill': ((state.tempo - 0.25) / 3.75) * 100 + '%' }));
 
-function onProgressDragStart() { dragging.value = true; }
-function onProgressDragEnd() { dragging.value = false; }
+function moveProgress(e, {payload: {axis, offset, deferred}}) {
+  const ratio = Math.max(0, Math.min(1, axis.ratio(e) - offset));
+  if (ratio === dragRatio.value) return;
+  dragRatio.value = ratio;
+  if (!deferred) seekRatio(ratio);
+}
+function endProgress(e, {payload: {deferred, origin}}) {
+  const target = dragRatio.value;
+  dragRatio.value = null;
+  if (deferred && target !== origin && canSeek.value) seekRatio(target);
+}
+const progressDrag = pointerDrag({
+  threshold: 1, consumeTap: true,
+  start(e, {root}) {
+    if (!canSeek.value) return false;
+    root.focus({preventScroll:true});
+    const axis = sliderAxis(root.getBoundingClientRect(), false, getComputedStyle(root).direction === 'rtl', 13);
+    const origin = state.progress, delta = axis.ratio(e) - origin;
+    dragRatio.value = origin;
+    // Seeking beyond a practice loop clears it. Only the final release may
+    // do that, even when the cursor crosses a boundary during the drag.
+    const deferred = !isAudio.value && !!state.practice;
+    return {axis, origin, deferred, offset:Math.abs(delta) <= axis.hit ? delta : 0};
+  },
+  move: moveProgress, tap: endProgress, commit: endProgress,
+  cancel(reason, {payload: {origin, deferred}}) {
+    const changed = dragRatio.value !== origin;
+    dragRatio.value = null;
+    onProgressLeave();
+    if (changed && !deferred && reason !== 'source' && canSeek.value) seekRatio(origin);
+  },
+});
+function onProgressDragStart(e) {
+  if (e.button !== 0) return;
+  const active = progressDrag.down(e);
+  e.preventDefault();
+  if (active) moveProgress(e, progressDrag.state);
+}
 function onProgressInput(e) {
-  const r = parseFloat(e.target.value);
-  dragRatio.value = r;
-  seekRatio(r);
+  // Native keys and assistive technology keep the range's built-in behavior.
+  if (progressDrag.active || !canSeek.value) { e.target.value = displayProgress.value; return; }
+  seekRatio(Number(e.target.value));
 }
 
 /* ---------------- 进度条悬停预览（用户 2026-10-14 要求，仿参考截图） ----------------
@@ -92,6 +130,11 @@ function onProgressHover(e) {
   hoverTipPct.value = (Math.min(Math.max(x, half), rect.width - half) / rect.width) * 100;
 }
 function onProgressLeave() { hoverRatio.value = -1; }
+watch([currentSong, isAudio, canSeek, () => state.practice], () => {
+  progressDrag.cancel('source');
+  onProgressLeave();
+}, {flush:'sync'});
+onBeforeUnmount(() => progressDrag.cancel('source'));
 
 function stepTempo(d) { setTempo(Math.round((state.tempo + d) * 100) / 100); }
 function commitTempo(input) {
@@ -324,7 +367,8 @@ async function toggleCrossfade() {
     <div class="pb-progress">
       <div class="pb-time"><span>{{ curStr }}</span><span>{{ totalStr }}</span></div>
       <input id="pb-progress" name="pb-progress" type="range" :aria-label="t('播放进度')" min="0" max="1" step="0.0001" :style="pbStyle" :value="displayProgress"
-             @pointerdown="onProgressDragStart" @pointerup="onProgressDragEnd" @pointercancel="onProgressDragEnd"
+             :disabled="!canSeek" :aria-valuetext="curStr+' / '+totalStr"
+             @pointerdown="onProgressDragStart" @blur="progressDrag.cancel('blur')"
              @pointerenter="onProgressHover" @pointermove="onProgressHover" @pointerleave="onProgressLeave"
              @input="onProgressInput">
       <!-- ★ 悬停预览（用户 2026-10-14 要求，仿参考截图）：竖线落在指针处，气泡在正上方 -->
@@ -619,6 +663,8 @@ async function toggleCrossfade() {
 
 /* 进度条悬停预览（仿参考截图）：白底深字气泡 + 落点竖线；纯展示，不挡指针 */
 .pb-progress { position: relative; }
+#pb-progress { touch-action:none; }
+#pb-progress:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
 .pb-hoverline {
   position: absolute; bottom: -3px; width: 2px; height: 10px;
   background: var(--on-footer); border-radius: var(--r-sm);

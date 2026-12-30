@@ -149,8 +149,10 @@ test('可视化方式切换：mode-swap 揭幕动画 + 引擎缓存 / 空闲预�
   assert.match(viz, /function warmReplicaStages\(\)/);
   assert.match(viz, /scheduleWarmStages\(\)/);
   // 选项 / 视效 / 曲目变化仍必须让缓存失效
-  assert.match(viz, /watch\(\[stoneScene, aFocus, aLabels, aVoices, aPulse\], \(\) => \{ if \(vizA\) disposeA\(\); \}\)/);
-  assert.match(viz, /watch\(\[bTilt, bLinkMode, bSingleArc, bSustain, bBalance\], \(\) => \{ if \(vizB\) disposeB\(\); \}\)/);
+  assert.match(viz, /watch\(\[stoneScene, aFocus, aLabels, aVoices, aPulse\], disposeA\)/);
+  assert.match(viz, /function disposeA\(\) \{[^]*?vizA\?\.dispose\?\.\(\);[^]*?vizA = vizASong = null;/);
+  assert.match(viz, /watch\(\[bTilt, bLinkMode, bSingleArc, bSustain, bBalance\], disposeB\)/);
+  assert.match(viz, /function disposeB\(\) \{[^]*?vizB\?\.dispose\?\.\(\);[^]*?vizB = vizBSong = null;/);
   assert.match(viz, /watch\(\(\) => bg\.fx, disposeReplicas, \{deep:true\}\)/);
 });
 

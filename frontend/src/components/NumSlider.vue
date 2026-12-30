@@ -55,30 +55,42 @@ const bounds=computed(()=>limits.value.lo+' – '+limits.value.hi+' '+props.unit
 const label=computed(()=>props.ariaLabel||props.inputName||props.inputId||t('参数值'));
 const help=computed(()=>label.value+'  ·  '+bounds.value+'  ·  '+t('双击复位')+' '+format(resetValue.value)+'  ·  '+t('回车精确输入'));
 watch(formatted,x=>{if (!typing.value) draft.value=x;});
+const blocked=()=>props.disabled || range.value?.matches(':disabled') || range.value?.closest?.('[inert]');
 
 function publish(v,from=value.value,previewed=false) {
-  if (props.disabled) return;
+  if (blocked()) return;
   draft.value=format(v);
   if (v===from) return;
   if (!previewed) emit('update:modelValue',v);
   emit('change',v);
 }
 function preview(v,s) {
-  if (s.payload.last===v || props.disabled) return;
+  if (blocked()) { drag.cancel('disabled'); return; }
+  if (s.payload.last===v) return;
   s.payload.last=v;
   display.value=v;
   if (!props.defer) emit('update:modelValue',v);
 }
 function finish(e,s) {
+  if (blocked()) return rollback('disabled',s);
   const {origin,last}=s.payload;
   display.value=null;
   publish(last,origin,!props.defer);
+}
+function rollback(reason,s){
+  const {origin,last}=s.payload;
+  display.value=null;
+  // A change of track or preset may replace the value while a pointer is held.
+  // An old preview must never write its original value into the new source.
+  const external=reason==='external';
+  draft.value=format(external?value.value:origin);
+  if (!external && !props.defer && last!==origin) emit('update:modelValue',origin);
 }
 let tap;
 const drag=pointerDrag({
   threshold:1, consumeTap:true,
   start(e,s){
-    if (props.disabled) return false;
+    if (blocked()) return false;
     const el=s.root;
     el.focus({preventScroll:true});
     const css=getComputedStyle(el);
@@ -100,15 +112,15 @@ const drag=pointerDrag({
     finish(e,s);
   },
   commit:finish,
-  cancel(_,s){
-    const {origin,last}=s.payload;
-    display.value=null;
-    draft.value=format(origin);
-    if (!props.defer && last!==origin) emit('update:modelValue',origin);
-  }
+  cancel:rollback,
+});
+watch(()=>props.modelValue,()=>{
+  const state=drag.state?.payload;
+  if (state && value.value!==(props.defer?state.origin:state.last)) drag.cancel('external');
+  if (typing.value) draft.value=format(value.value);
 });
 function down(e) {
-  if (e.button!==0||props.disabled)return;
+  if (e.button!==0||blocked())return;
   if (!drag.down(e)) { e.preventDefault();return; }
   e.preventDefault();
   const s=drag.state,{axis,spec,same,delta}=s.payload;
@@ -120,8 +132,9 @@ function onSlide(e) {
   if (!drag.active) publish(limits.value.parse(e.target.value,value.value));
 }
 let rest=0,last=0;
+function resetWheel(){rest=last=0;}
 function wheel(e){
-  if (props.disabled||drag.active||e.currentTarget!==document.activeElement||e.ctrlKey||e.metaKey||
+  if (blocked()||drag.active||e.currentTarget!==document.activeElement||e.ctrlKey||e.metaKey||
      !e.deltaY||Math.abs(e.deltaX)>Math.abs(e.deltaY))return;
   e.preventDefault();
   e.stopPropagation();
@@ -135,22 +148,23 @@ function wheel(e){
   else publish(x);
 }
 function finishTyping(commit=true){
+  resetWheel();
   if (!typing.value)return;
   typing.value=false;
-  const v=commit?limits.value.parse(draft.value,value.value):value.value;
+  const v=commit&&!blocked()?limits.value.parse(draft.value,value.value):value.value;
   publish(v);
   draft.value=format(v);
   if(precise.value?.matches(':popover-open')) precise.value.hidePopover();
 }
 function typedKey(e){
-  if(e.isComposing||!['Enter','Escape'].includes(e.key))return;
+  if(e.defaultPrevented||e.isComposing||!['Enter','Escape'].includes(e.key))return;
   e.preventDefault();
   e.stopPropagation();
   finishTyping(e.key==='Enter');
   range.value?.focus({preventScroll:true});
 }
 async function exact(){
-  if (drag.active||props.disabled)return;
+  if (drag.active||blocked())return;
   if (!props.noInput){field.value?.focus();field.value?.select();return;}
   const box=range.value.getBoundingClientRect();
   const el=precise.value;
@@ -158,6 +172,7 @@ async function exact(){
   el.style.top=Math.max(4,Math.min(innerHeight-48,box.top>52?box.top-46:box.bottom+4))+'px';
   el.showPopover();
   await nextTick();
+  if(!el.isConnected||!el.matches(':popover-open')||blocked())return;
   field.value?.focus({preventScroll:true});
   field.value?.select();
 }
@@ -168,7 +183,7 @@ function stop(){
 }
 onDeactivated(stop);
 onBeforeUnmount(stop);
-watch(()=>[props.min,props.max,props.step,props.disabled],stop);
+watch(()=>[props.min,props.max,props.step,props.disabled,props.defer,props.noInput],stop);
 </script>
 
 <template>
@@ -176,14 +191,14 @@ watch(()=>[props.min,props.max,props.step,props.disabled],stop);
     <input ref="range" class="numslider-range" :class="rangeClass" type="range" :id="inputId || null" :name="inputName || null"
            :aria-label="label" :style="rangeStyle" :title="help" :aria-valuetext="formatted + unit"
            :min="limits.lo" :max="limits.hi" :step="limits.quantum" :disabled="disabled" :value="current"
-           @pointerdown="down" @input="onSlide" @dblclick.prevent.stop="reset" @wheel="wheel"
+           @pointerdown="down" @input="onSlide" @dblclick.prevent.stop="reset" @wheel="wheel" @blur="resetWheel"
            @contextmenu.prevent.stop="exact" @keydown.enter.stop.prevent="exact" @keydown.f2.stop.prevent="exact"
            @keydown.backspace.stop.prevent="reset">
     <span ref="precise" :class="noInput ? 'ns-pop' : 'ns-field'" :popover="noInput ? 'auto' : null">
       <input ref="field" class="numslider-num" type="number" :aria-label="label" :min="limits.lo" :max="limits.hi"
              :step="limits.quantum" :disabled="disabled" :value="draft" :title="bounds"
              :style="{width: (noInput ? 98 : inputWidth) + 'px'}"
-             @focus="typing=true" @wheel="wheel" @input="draft=$event.target.value" @blur="finishTyping()" @keydown="typedKey">
+             @focus="typing=true" @wheel="wheel" @input="typing=true;draft=$event.target.value" @blur="finishTyping()" @keydown="typedKey">
       <span v-if="unit && !noInput" class="numslider-unit">{{ unit }}</span>
     </span>
   </span>

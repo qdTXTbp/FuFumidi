@@ -1,4 +1,4 @@
-import {computed, onBeforeUnmount, ref, watch} from 'vue';
+import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue';
 import {pointerDrag} from '../core/direct-manipulation.js';
 import {makeLongPress} from '../core/pointer.js';
 import {sameOrder, selectionFor} from '../core/list-reorder.js';
@@ -33,20 +33,31 @@ export function useMidiReorder({app,playlist,listening,visibleSongs,libSort,bmSo
     if(kind==='bm')bmSel.value=new Set(next);
     else {if(!playlist.batchOn)playlist.toggleBatch();playlist.setBatchSelected(next);}
   }
-  function nudge(kind,id,direction){
+  function nudge(kind,id,direction,source){
+    if(listening.audioMode||drag.active||kind==='bm'&&!batchManagerOpen.value)return;
     if(kind==='song'&&!canReorder.value)return;
     const ids=idsFor(kind), moving=group(kind,id), set=new Set(moving);
     const start=direction<0?ids.indexOf(moving[0]):ids.indexOf(moving.at(-1));
     if(start<0)return;
     const dest=ids[start+direction];
     if(!dest||set.has(dest))return;
-    if(kind==='pl')edit.sortLists(id,dest,direction<0);
-    else edit.move(keyFor(kind),ids,moving,dest,direction<0);
+    const changed=kind==='pl'?edit.sortLists(id,dest,direction<0):edit.move(keyFor(kind),ids,moving,dest,direction<0);
+    if(!changed||!source)return;
+    nextTick(()=>{
+      // A keyed DOM move can blur its child. At the edge, the pressed
+      // button is now disabled, so continue on the same row's checkbox.
+      if(!source.isConnected)return;
+      const doc=source.ownerDocument;
+      if(doc.activeElement!==doc.body&&doc.activeElement!==source)return;
+      const target=source.disabled?source.closest('[data-list-drag]')?.querySelector('input[type=checkbox]'):source;
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:'nearest',inline:'nearest'});
+    });
   }
   function key(e,kind,id){
-    if(!e.altKey||!['ArrowUp','ArrowDown'].includes(e.key))return false;
+    if(!e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||!['ArrowUp','ArrowDown'].includes(e.key))return false;
     e.preventDefault();e.stopPropagation();
-    nudge(kind,id,e.key==='ArrowUp'?-1:1);
+    nudge(kind,id,e.key==='ArrowUp'?-1:1,e.target);
     return true;
   }
   let aim=null,frame=0,last=0;
@@ -132,7 +143,7 @@ export function useMidiReorder({app,playlist,listening,visibleSongs,libSort,bmSo
     commit(e,s){
       const to=locate(s),d=s.payload;
       reset();
-      if(!to||d.source!==keyFor(d.kind)||!sameOrder(d.ordered,idsFor(d.kind)))return;
+      if(!to||listening.audioMode||d.source!==keyFor(d.kind)||!sameOrder(d.ordered,idsFor(d.kind)))return;
       if(to.kind==='copy')edit.add(to.id,d.moving);
       else if(to.kind==='pl')edit.sortLists(d.id,to.id,to.before);
       else edit.move(d.source,d.ordered,d.moving,to.id,to.before);
@@ -140,7 +151,7 @@ export function useMidiReorder({app,playlist,listening,visibleSongs,libSort,bmSo
   });
   const stop=()=>{drag.cancel('view');reset();anchor.song=anchor.bm=null;};
   watch([()=>listening.audioMode,()=>playlist.activePlaylistId,()=>playlist.search,libSort,batchManagerOpen,
-    ()=>app.sidebarOpen],stop);
+    batchManagerPl,()=>app.sidebarOpen,()=>app.rhythmSidebarOpen,()=>app.view],stop);
   onBeforeUnmount(stop);
   return {dragId,plDragId,bmDragId,ghost,canReorder,canReorderPlaylists,orderTip,
     down:drag.down,key,select,nudge,add:edit.add,group};

@@ -11,7 +11,7 @@ import RecitalSwatch from './RecitalSwatch.vue';
 import RecitalExchange from './RecitalExchange.vue';
 import RecitalCoin from './RecitalCoin.vue';
 import { THEME_PRICE } from '../../core/rhythm/rewards.js';
-import { movable,rotatable,moveLayer,applyScale } from '../../core/rhythm/theme-transform.js';
+import { movable,rotatable,moveLayer,applyScale,poseFields,mutatePose } from '../../core/rhythm/theme-transform.js';
 import { useThemeCanvas } from './useThemeCanvas.js';
 import { fieldLocked,themeFields } from '../../core/rhythm/theme-fields.js';
 import { useThemeSorter } from './useThemeSorter.js';
@@ -311,6 +311,49 @@ function resizeLayer(scale){
   const initial=(fields.initial||snapshot()).layers.find(v=>v.key===active.value);
   applyScale(layer.value,initial,scale/initial.scale);
 }
+const percent=value=>Math.round((value||0)*10000)/100;
+function poseNumber(v,id){
+  return id==='angle'?v.angle||0:id==='scale'?Math.round(v.scale*100):percent(v[id]);
+}
+const poseControls=computed(()=>{
+  const v=layer.value,rows=[];
+  function add(id,label,min,max,step,grid){
+    rows.push({id,label,min,max,step,grid,key:v.key,value:poseNumber(v,id),unit:id==='angle'?'°':'%'});
+  }
+  // Derive the editor bounds from the same pose rules as canvas gestures.
+  // Fixed judgement geometry must never acquire position fields.
+  if(movable(v.key)){
+    const low=poseFields({key:v.key,dx:-1,dy:-1}),high=poseFields({key:v.key,dx:1,dy:1});
+    add('dx',t('水平位置'),percent(low.dx),percent(high.dx),.01,2.5);
+    add('dy',t('垂直位置'),percent(low.dy),percent(high.dy),.01,2.5);
+  }
+  add('scale',t('图层缩放'),55,145,1,5);
+  if(rotatable(v.key))add('angle',t('旋转'),-180,179.9,.1,15);
+  return rows;
+});
+function setPoseNumber(field,value){
+  const v=layer.value;
+  if(!Number.isFinite(value)||field.key!==v.key||locked.value||!v.visible||canvas.busy.value||sorter.active)return;
+  const n=Math.max(field.min,Math.min(field.max,value));
+  if(field.id==='scale'){resizeLayer(Math.round(n)/100);return;}
+  const source=(fields.initial||snapshot()).layers.find(item=>item.key===v.key);
+  if(field.id==='angle'&&rotatable(v.key))mutatePose(v,source,'rotate',n-(source.angle||0),0);
+  else if(movable(v.key))mutatePose(v,source,'move',
+    field.id==='dx'?n/100-(source.dx||0):0,field.id==='dy'?n/100-(source.dy||0):0);
+}
+function enterPose(field,input){
+  setPoseNumber(field,input.valueAsNumber);
+  input.value=poseNumber(layer.value,field.id);
+}
+function stepPose(field,direction){
+  fields.finish();
+  const before=snapshot(),value=poseNumber(layer.value,field.id);
+  const next=snap.value==='grid'?
+    ((direction>0?Math.floor:Math.ceil)(value/field.grid)+direction)*field.grid:
+    value+direction*(snap.value==='fine'?field.step:1);
+  setPoseNumber(field,next);
+  if(JSON.stringify(before)!==JSON.stringify(snapshot())){checkpoint(before);saveLater();}
+}
 function discardDesign(){
   canvas.cancel();sorter.cancel();fields.cancel();clearTimeout(storageTimer);
   draft.value=cleanTheme(base.value);comparison.value=false;
@@ -466,7 +509,7 @@ function draw(){
   const keys=r.sixKeys||SIX_KEYS;
   if(!media.value&&!still.value)stageBackdrop(c,w,h,theme,now,quiet.value||bg.value.frozen?0:bg.value.motion,phase.value);
   else if(media.value){
-    background.value?.render(now,!playing.value);
+    background.value?.render(now,still.value||!playing.value);
     shadeMedia(c,w,h);
   }
   const regions=editing.value?[]:undefined;
@@ -493,6 +536,7 @@ function frameLoop(ms){
 function repaint(){
   if(!display.value)return;
   if(cabinet.value||!r.active||r.run){
+    background.value?.suspend();
     cancelAnimationFrame(handle);handle=lastFrame=0;
     return;
   }
@@ -591,7 +635,7 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
     <div v-show="!cabinet" class="rt-grid">
       <main class="rt-center">
         <div class="rt-stage">
-          <StageBackground v-if="media" :slow="quiet" ref="background" :look="preview" :bytes="r.bytes" :music="r.music" @fallback="issue=t('背景不可用，已回退到纯色')"/>
+          <StageBackground v-if="media" :quiet="quiet" ref="background" :look="preview" :bytes="r.bytes" :music="r.music" @fallback="issue=t('背景不可用，已回退到纯色')"/>
           <div v-if="closeup" class="rt-preview-tools">
             <button class="rt-command" data-theme-return @click="leavePreview"><Icon name="back" :size="18"/>{{t('谱面主题')}}</button>
             <div class="rt-preview-end">
@@ -707,11 +751,22 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
           <button class="rh-btn text icon" :disabled="!canMove(v.key,layerRows[i-1]?.key)" @click="orderLayers(v.key,layerRows[i-1]?.key)" :aria-label="t('上移')+' · '+labels[v.key]">↑</button>
           <button class="rh-btn text icon" :disabled="!canMove(v.key,layerRows[i+1]?.key)" @click="orderLayers(v.key,layerRows[i+1]?.key)" :aria-label="t('下移')+' · '+labels[v.key]">↓</button>
         </div>
-        <fieldset :disabled="locked||!layer.visible||comparison" data-theme-field>
-          <label>{{t('图层缩放')}}<input type="range" :value="layer.scale" min=".55" max="1.45" step=".01"
-            @input="resizeLayer(+$event.target.value)"><output>{{Math.round(layer.scale*100)}}%</output></label>
-          <label v-if="rotatable(active)">{{t('旋转')}}<input type="range" min="-180" max="179" step="1" :value="layer.angle||0"
-            @input="layer.angle=+$event.target.value"><output>{{layer.angle||0}}°</output></label>
+        <fieldset class="rt-pose" :disabled="locked||!layer.visible||comparison||canvas.busy.value" data-theme-field :key="active">
+          <legend>{{labels[active]}} · {{t('画布调整')}}</legend>
+          <div v-for="field in poseControls" :key="field.id" class="rt-pose-row" :data-pose="field.id">
+            <span>{{field.label}}</span>
+            <button class="rh-btn text icon" type="button" :disabled="field.value<=field.min"
+              :aria-label="t('减少')+' · '+field.label" @click="stepPose(field,-1)">−</button>
+            <input type="number" :value="field.value" :min="field.min" :max="field.max" :step="field.step"
+              :aria-label="field.label+' ('+field.unit+')'" @change="enterPose(field,$event.target)"
+              @keydown.enter.stop.prevent="$event.target.blur()" @keydown.esc.stop.prevent="$event.target.value=field.value;fields.cancel()">
+            <span class="rt-unit">{{field.unit}}</span>
+            <button class="rh-btn text icon" type="button" :disabled="field.value>=field.max"
+              :aria-label="t('增加')+' · '+field.label" @click="stepPose(field,1)">+</button>
+            <input v-if="field.id==='scale'||field.id==='angle'" type="range" :aria-label="field.label"
+              :value="field.value" :min="field.min" :max="field.max" :step="field.step"
+              @input="setPoseNumber(field,$event.target.valueAsNumber)">
+          </div>
         </fieldset>
         <label>{{t('主题名称')}}<input :disabled="readOnly" v-model="draft.name" maxlength="64" data-theme-field></label>
         <button class="rh-btn text" :disabled="readOnly||draft.layers.some(v=>v.locked)" :title="draft.layers.some(v=>v.locked)?t('请先解锁图层'):undefined"
@@ -798,7 +853,12 @@ onBeforeUnmount(()=>{systemMotion.removeEventListener('change',updateMotion);obs
 .rt-layer[data-dragging]{z-index:3;background:var(--ui-popover);box-shadow:var(--hall-depth);pointer-events:none;}
 .rt-layer[data-drop=allow]{outline:2px dashed var(--accent);}
 .rt-layer[data-drop=deny]{outline:1px solid var(--danger);}
-.rt-layers output{min-width:45px;font-variant-numeric:tabular-nums;text-align:right;}
+.rt-pose legend{width:100%;padding:0 0 var(--sp-2);font-size:var(--fs-sm);font-weight:600;}
+.rt-pose-row{display:grid;grid-template-columns:minmax(0,1fr) 28px 68px 1.15em 28px;align-items:center;gap:var(--sp-1);font-size:var(--fs-sm);overflow-wrap:anywhere;}
+.rt-pose-row input[type=number]{appearance:textfield;min-height:28px;text-align:right;padding-inline:5px;font-variant-numeric:tabular-nums;}
+.rt-pose-row input[type=number]::-webkit-inner-spin-button{appearance:none;}
+.rt-pose-row input[type=range]{grid-column:1/-1;}
+.rt-pose-row .rt-unit{color:var(--ui-muted);}
 .rt-layers .icon,.rt-sliders .icon{min-height:28px;min-width:24px;padding:3px;}
 .rt-layers input{min-width:0;width:100%;}
 .rt-layers .rh-row{border-bottom:1px solid var(--hairline);padding-bottom:6px;}

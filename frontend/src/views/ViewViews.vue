@@ -1,6 +1,6 @@
 <script setup>
 import { navigateWorkspace } from '../core/workspace_tabs.js';
-import { ref, computed, watch, provide, inject, nextTick } from 'vue';
+import { ref, computed, watch, provide, inject, nextTick, onDeactivated } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { WORKSPACE_TABS as tabs } from '../core/workspace_tabs.js';
 import Icon from '../components/Icon.vue';
@@ -35,6 +35,8 @@ const tab = ref(validTab(String(route.query.tab || '')) ? String(route.query.tab
 // Keep both editors mounted while they share one playback clock and one undo stack.
 const arranging = ref(tab.value === 'edit' && route.query.panel === 'arrange');
 const projectOpen = ref(false);
+const projectTrigger = ref(null);
+onDeactivated(()=>{projectOpen.value=false;});
 const bodyKey = computed(() => tab.value === 'edit' && arranging.value ? 'arrange' : tab.value);
 const cur = computed(() => comps[bodyKey.value]);
 const saveLabel = computed(() => studio.value?.active ? t('保存工程') : arranging.value ? t('另存为工程') : t('保存'));
@@ -69,14 +71,17 @@ watch([() => route.path, () => route.query.tab, () => route.query.panel], ([path
   tab.value=id;
 });
 function closeProject(e) {
-  if (!projectOpen.value || e.defaultPrevented) return;
+  if (!projectOpen.value || e.defaultPrevented || e.isComposing ||
+      !e.target.closest?.('.studio-heading,.studio-bar') || e.target.closest('[role="dialog"],dialog')) return;
   e.preventDefault();
+  e.stopPropagation();
   projectOpen.value=false;
+  projectTrigger.value?.focus({preventScroll:true});
 }
 </script>
 <template>
-  <div class="group-page studio-host" :class="{ 'work-edit': tab === 'edit', 'edit-project': tab === 'edit' && projectOpen, 'work-roll': tab === 'singer' && page?.focusRoll, 'roll-only': workModeActive, 'roll-project': tab === 'singer' && page?.projectTools }">
-    <header class="studio-heading" @keydown.esc="closeProject">
+  <div class="group-page studio-host" @keydown.esc="closeProject" :class="{ 'work-edit': tab === 'edit', 'edit-project': tab === 'edit' && projectOpen, 'work-roll': tab === 'singer' && page?.focusRoll, 'roll-only': workModeActive, 'roll-project': tab === 'singer' && page?.projectTools }">
+    <header class="studio-heading">
       <div class="group-tabs" v-slide-tabs role="group" :aria-label="t('工作台')" @keydown="navigateWorkspace($event,select)">
         <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
           <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
@@ -91,7 +96,7 @@ function closeProject(e) {
             <Icon name="arrange" :size="15"/>{{ t('编排') }}
           </button>
         </div>
-        <button type="button" class="editor-project" data-edit-project :aria-expanded="projectOpen" :title="t('工程')" @click="projectOpen=!projectOpen">
+        <button ref="projectTrigger" type="button" class="editor-project" data-edit-project :aria-expanded="projectOpen" :title="t('工程')" @click="projectOpen=!projectOpen">
           <Icon name="folder" :size="15"/>{{ t('工程') }}<Icon class="fold" name="chevron" :size="12"/>
         </button>
         <button type="button" class="editor-save" data-edit-save :title="saveLabel" :aria-label="saveLabel" :disabled="!app.currentSong || studio?.lock" @click="save">

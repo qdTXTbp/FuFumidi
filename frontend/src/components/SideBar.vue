@@ -74,6 +74,17 @@ function toggleFav(id) {
 }
 
 /* ---------------- 侧边栏宽度拖动（带范围限制） ---------------- */
+const widthLimit=()=>Math.min(SIDEBAR_MAX_W,Math.max(SIDEBAR_MIN_W,window.innerWidth-360));
+const sidebarLimit=ref(widthLimit());
+let preferredWidth=app.sidebarWidth;
+function fitWidth(value){
+  return Math.round(Math.max(SIDEBAR_MIN_W,Math.min(sidebarLimit.value,value)));
+}
+function commitWidth(value){
+  if(fitWidth(value)===fitWidth(preferredWidth))return;
+  preferredWidth=fitWidth(value);
+  app.setSidebarWidth(preferredWidth);
+}
 function endResize(){
   app.sidebarResizing=false;
   document.body.classList.remove('resize-col');
@@ -84,20 +95,28 @@ const resize=pointerDrag({
   move(e,s){
     app.sidebarResizing=true;
     document.body.classList.add('resize-col');
-    app.sidebarWidth=Math.round(Math.min(SIDEBAR_MAX_W,Math.max(SIDEBAR_MIN_W,window.innerWidth-360),
-      Math.max(SIDEBAR_MIN_W,s.payload+s.dx)));
+    app.sidebarWidth=fitWidth(s.payload+s.dx);
   },
   cancel(reason,s){app.sidebarWidth=s.payload;endResize();},
-  commit(){app.setSidebarWidth(app.sidebarWidth);endResize();},
+  commit(){commitWidth(app.sidebarWidth);endResize();},
 });
+function fitSidebar(){
+  resize.cancel('viewport');
+  sidebarLimit.value=widthLimit();
+  // A temporary narrow window must not overwrite the user's saved width.
+  app.sidebarWidth=fitWidth(preferredWidth);
+}
+watch([()=>app.sidebarOpen,()=>app.rhythmSidebarOpen,()=>app.view,()=>listening.audioMode],()=>resize.cancel('view'));
 onBeforeUnmount(()=>resize.cancel('unmount'));
 function resetSidebarWidth() {
-  app.setSidebarWidth(SIDEBAR_DEFAULT_W);
+  if(!resize.active)commitWidth(SIDEBAR_DEFAULT_W);
 }
 function onResizerKey(e) {
-  if (e.key === 'ArrowLeft') { app.setSidebarWidth(app.sidebarWidth - 20); e.preventDefault(); }
-  else if (e.key === 'ArrowRight') { app.setSidebarWidth(app.sidebarWidth + 20); e.preventDefault(); }
-  else if (e.key === 'Home') { resetSidebarWidth(); e.preventDefault(); }
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  const value={ArrowLeft:app.sidebarWidth-20,ArrowRight:app.sidebarWidth+20,Home:SIDEBAR_DEFAULT_W,End:sidebarLimit.value}[e.key];
+  if(typeof value!=='number')return;
+  e.preventDefault();e.stopPropagation();
+  if(!resize.active)commitWidth(value);
 }
 
 /* ---------------- 歌单数据 ---------------- */
@@ -259,7 +278,8 @@ function rowSub(s) {
 
 /* ---------------- 歌单批量管理（4.0.0 式子页面） ---------------- */
 const batchManagerOpen = ref(false);
-const batchManagerPl = ref(null);
+const batchManagerId = ref('');
+const batchManagerPl = computed(()=>playlist.playlists.find(pl=>pl.id===batchManagerId.value));
 const bmSel = ref(new Set());
 const bmSongs = computed(() => {
   const pl = batchManagerPl.value;
@@ -269,13 +289,20 @@ const bmSongs = computed(() => {
 });
 function openBatchManager(pl) {
   if (!pl) return;
-  batchManagerPl.value = pl;
+  batchManagerId.value = pl.id;
   bmSel.value = new Set();
   playlist.select(pl.id);
   batchManagerOpen.value = true;
 }
-function closeBatchManager() { batchManagerOpen.value = false; batchManagerPl.value = null; bmSel.value = new Set(); }
+function closeBatchManager() { batchManagerOpen.value = false; batchManagerId.value = ''; bmSel.value = new Set(); }
+watch([batchManagerPl,()=>listening.audioMode],([pl,audio])=>{
+  if(batchManagerOpen.value&&(!pl||audio))closeBatchManager();
+});
 function bmIsSel(id) { return bmSel.value.has(id); }
+function bmAtEdge(id,direction){
+  const edge=bmSongs.value.at(direction<0?0:-1)?.id;
+  return id===edge || (bmIsSel(id)&&bmIsSel(edge));
+}
 function bmToggle(id) {
   const s = new Set(bmSel.value);
   if (s.has(id)) s.delete(id); else s.add(id);
@@ -402,6 +429,14 @@ function onViewKey(e, id) {
 function onPlaylistKey(e, pl) {
   if(reorder.key(e,'pl',pl.id))return;
   if (e.target !== e.currentTarget) return;
+  if(!e.altKey&&!e.ctrlKey&&!e.metaKey&&['ArrowUp','ArrowDown','Home','End'].includes(e.key)){
+    e.preventDefault();e.stopPropagation();
+    const rows=Array.from(e.currentTarget.parentElement.querySelectorAll('[data-list-drag=pl]'));
+    const at=rows.indexOf(e.currentTarget);
+    const next={ArrowUp:at-1,ArrowDown:at+1,Home:0,End:rows.length-1}[e.key];
+    rows[next]?.focus();
+    return;
+  }
   if (e.key === 'F10' && e.shiftKey) { e.preventDefault(); e.stopPropagation(); openPlMenu(e, pl); return; }
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); playlist.select(pl.id); }
 }
@@ -784,6 +819,8 @@ function onDrop(e){
 }
 
 onMounted(() => {
+  fitSidebar();
+  window.addEventListener('resize',fitSidebar);
   cloud.init();
   document.addEventListener('pointerdown', onDocDown, true);
   document.addEventListener('keydown', onDocKey, true);
@@ -791,6 +828,7 @@ onMounted(() => {
   window.addEventListener('scroll', positionFilterPop, true);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('resize',fitSidebar);
   document.removeEventListener('pointerdown', onDocDown, true);
   document.removeEventListener('keydown', onDocKey, true);
   window.removeEventListener('resize', positionFilterPop);
@@ -896,6 +934,7 @@ const showAuth = ref(false);
            role="button" tabindex="0" :aria-current="playlist.activePlaylistId === pl.id ? 'true' : undefined"
            :class="{ on: playlist.activePlaylistId === pl.id, dragging: plDragId === pl.id, 'copy-here': fileTarget===pl.id, dragable: canReorderPlaylists }"
            :data-midi-list="pl.id" data-list-drag="pl" @pointerdown="reorder.down"
+           :aria-keyshortcuts="canReorderPlaylists?'Alt+ArrowUp Alt+ArrowDown':undefined"
            @contextmenu.prevent="openPlMenu($event, pl)"
            @keydown="onPlaylistKey($event, pl)"
            @click="playlist.select(pl.id)">
@@ -1000,7 +1039,7 @@ const showAuth = ref(false);
     <!-- 宽度拖动把手：拖拽调整侧边栏宽度（带范围限制） -->
     <div class="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0"
          :title="t('拖动调整宽度')" :aria-label="t('拖动调整宽度')"
-         :aria-valuemax="SIDEBAR_MAX_W" :aria-valuemin="SIDEBAR_MIN_W" :aria-valuenow="app.sidebarWidth" @pointerdown="resize.down" @dblclick="resetSidebarWidth" @keydown="onResizerKey"></div>
+         :aria-valuemax="sidebarLimit" :aria-valuemin="SIDEBAR_MIN_W" :aria-valuenow="app.sidebarWidth" @pointerdown="resize.down" @dblclick="resetSidebarWidth" @keydown="onResizerKey"></div>
   </aside>
   <Teleport to="body">
     <div v-if="ghost" class="midi-floating" :class="{invalid:!ghost.valid}" :style="ghost.style" aria-hidden="true">
@@ -1198,10 +1237,10 @@ const showAuth = ref(false);
                  :data-midi-id="s.id" data-list-drag="bm" @pointerdown="reorder.down"
                  @keydown="reorder.key($event,'bm',s.id)" @click="reorder.select($event,s,'bm')">
               <span class="bm-drag" :title="t('拖动排序')"><Icon name="drag" :size="13" /></span>
-              <input type="checkbox" :checked="bmIsSel(s.id)" :aria-label="s.name" @click.stop="reorder.select($event,s,'bm')" />
+              <input type="checkbox" :checked="bmIsSel(s.id)" :aria-label="s.name" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" @click.stop="reorder.select($event,s,'bm')" />
               <span class="bm-name" :title="s.name">{{ s.name }}</span>
-              <button class="btn sm ghost" :aria-label="t('上移')" :disabled="!i" @click.stop="reorder.nudge('bm',s.id,-1)">↑</button>
-              <button class="btn sm ghost" :aria-label="t('下移')" :disabled="i===bmSongs.length-1" @click.stop="reorder.nudge('bm',s.id,1)">↓</button>
+              <button class="btn sm ghost" :aria-label="t('上移')" :disabled="bmAtEdge(s.id,-1)" @click.stop="reorder.nudge('bm',s.id,-1,$event.currentTarget)">↑</button>
+              <button class="btn sm ghost" :aria-label="t('下移')" :disabled="bmAtEdge(s.id,1)" @click.stop="reorder.nudge('bm',s.id,1,$event.currentTarget)">↓</button>
               <em class="muted small">{{ s.song ? s.song.tracks.length : (s.meta.tracks || '—') }} {{ t(' 轨') }}</em>
               <button class="bm-fav-btn" :class="{ on: playlist.isFavorite(s.id) }"
                       :title="playlist.isFavorite(s.id) ? t('取消收藏') : t('收藏')"

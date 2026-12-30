@@ -3,16 +3,16 @@ import {computed,ref,reactive,watch} from 'vue';
 import {useCreationStore} from '../../stores/creation.js';
 import {t} from '../../core/i18n.js';
 import {ensure} from '../../core/creation/document.js';
-import {recipePlan,presets,settingsForRecipe} from '../../core/creation/recipes.js';
+import {recipePlan,presets,restoreRecipe,recipeChanges} from '../../core/creation/recipes.js';
 import {prepareRecipe} from '../../core/creation/recipe-work.js';
 import {captureBank,requirements} from '../../core/creation/production.js';
 import Icon from '../Icon.vue';
 const props=defineProps({rendered:Object,options:Object,busy:Boolean});
 const emit=defineEmits(['changed','report','preset']);
 const c=useCreationStore();
-const project=computed(()=>c.project?.id===props.rendered.source.id?c.project:null);
-const assets=computed(()=>project.value?.assets.filter(a=>['audio','video'].includes(a.kind))||[]);
-const config=reactive(settingsForRecipe()),rerun=ref(''),phase=ref(''),active=ref(''),pause=ref(false);
+const saved=computed(()=>restoreRecipe(c.project,props.rendered?.source));
+const project=computed(()=>saved.value.project),assets=computed(()=>saved.value.assets);
+const config=reactive({}),rerun=ref(''),phase=ref(''),active=ref(''),pause=ref(false);
 const states=ref({}),saving=ref(false);
 const labels=computed(()=>({extract:t('提取音频'),transcribe:t('转录'),correct:t('节奏校正'),arrange:t('编配'),
   chart:t('制谱'),render:t('渲染'),deliver:t('转换与交付')}));
@@ -21,19 +21,16 @@ const stateText=computed(()=>({cached:t('已复用'),done:t('已完成'),running
   paused:t('已暂停'),canceled:t('已取消'),ready:t('已保存')}));
 const input=computed(()=>assets.value.find(a=>a.id===config.asset));
 const plan=computed(()=>recipePlan(config,props.options,requirements(props.options.formats),captureBank(props.options.mode),input.value));
-const canPause=computed(()=>props.busy&&active.value!=='deliver');
-let runId='';
+const canPause=computed(()=>props.busy&&active.value&&active.value!=='deliver');
+let runSource=null;
 function reset(){
-  const p=project.value,s=p?.recipes?.find(x=>x.name==='workbench'),job=p?.jobs?.find(x=>x.type==='recipe');
-  Object.assign(config,settingsForRecipe(s));
-  if(!input.value)config.asset='';
-  states.value={};phase.value='';active.value='';pause.value=false;rerun.value='';
-  if(job?.version===props.rendered.source.version&&job.first===props.rendered.source.region.first&&job.last===props.rendered.source.region.last){
-    phase.value=job.phase==='running'?'paused':job.phase;
-    states.value=Object.fromEntries(Object.entries(job.states||{}).map(([k,v])=>[k,v==='running'?'paused':v]));
-  }
+  runSource=null;
+  Object.assign(config,saved.value.config);
+  states.value=saved.value.states;phase.value=saved.value.phase;
+  active.value='';pause.value=false;rerun.value='';
 }
-watch(()=>props.rendered,reset,{immediate:true});
+// Saving also replaces c.project. Only a new selection or project ID resets the editor.
+watch([()=>props.rendered,()=>project.value?.id],reset,{immediate:true});
 function change(){
   phase.value='';states.value={};rerun.value='';
   emit('changed');
@@ -49,42 +46,43 @@ async function save(){
   saving.value=true;
   try{
     const {source}=props.rendered;
-    const recipe={name:'workbench',...config,steps:['model','correct','arrange'].map(type=>({type,preset:config[type]}))};
-    const job={type:'recipe',version:source.version,first:source.region.first,last:source.region.last,
-      states:{...states.value},phase:phase.value||'ready',updated:Date.now()};
-    const ok=await c.update({recipes:[recipe,...(p.recipes||[]).filter(x=>x.name!=='workbench')],
-      jobs:[job,...(p.jobs||[]).filter(x=>x.type!=='recipe')]});
+    const ok=await c.update(recipeChanges(p,source,config,phase.value,states.value));
+    if(source!==props.rendered?.source||project.value?.id!==p.id)return false;
     if(!phase.value)phase.value=ok?'ready':'failed';
     return ok;
   }finally{saving.value=false;}
 }
 async function start(options,signal){
   const {source}=props.rendered;
-  runId=source.id;
   ensure(!source.id||project.value,'projectChanged');
   const cfg={...config},asset=input.value;
   ensure(!cfg.asset||asset,'missing');
+  runSource=source;
   phase.value='running';states.value={};pause.value=false;
   active.value=plan.value[0].type;
   let fraction=0;
   const notify=async(step,state)=>{
+    ensure(runSource===source&&(!source.id||project.value?.id===source.id),'projectChanged');
     active.value=step.type;
     states.value[step.type]=state;
     fraction=plan.value.findIndex(s=>s.type===step.type);
     emit('report',labels.value[step.type],fraction/plan.value.length);
-    ensure(!runId||project.value?.id===runId&&await save(),c.error||'projectChanged');
+    if(source.id)ensure(await save(),c.error||'projectChanged');
     if(state==='running')await new Promise(resolve=>setTimeout(resolve,0));
+    ensure(runSource===source,'projectChanged');
   };
-  const progress=n=>emit('report',labels.value[active.value],(fraction+n)/plan.value.length);
+  const progress=n=>{if(runSource===source)emit('report',labels.value[active.value],(fraction+n)/plan.value.length);};
   const selected=rerun.value;rerun.value='';
   const result=await prepareRecipe(props.rendered,options,cfg,{asset,signal,notify,progress,pause:()=>pause.value,rerun:selected});
   if(result.paused)await finish('paused');
   return result;
 }
 async function finish(state){
+  if(!runSource||runSource!==props.rendered?.source)return;
+  runSource=null;
   if(active.value&&states.value[active.value]==='running')states.value[active.value]=state;
   phase.value=state;pause.value=false;active.value='';
-  if(runId&&project.value?.id===runId)await save();
+  if(project.value)await save();
 }
 defineExpose({start,finish});
 </script>
