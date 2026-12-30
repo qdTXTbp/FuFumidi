@@ -88,6 +88,52 @@ test('simulate a missing removable volume, replace a same-name source, then rest
   }
 });
 
+test('a surviving hard link beyond the first alias page repairs both the active path and the next cold open',async t=>{
+  const box=workspace(t),db=box.open(),main=path.join(box.directory,'main.wav');
+  const copies=Array.from({length:40},(_,i)=>path.join(box.directory,'copy-'+i+'.wav'));
+  try{
+    fs.writeFileSync(main,pulse(135),{flag:'wx'});
+    const {id}= (await db.add(main)).row;
+    db.updateLabels(id,{title:'Local label'});
+    for(const copy of copies){
+      fs.linkSync(main,copy);
+      assert.equal((await db.add(copy)).row.id,id);
+    }
+    fs.unlinkSync(main);
+    for(const file of copies.slice(1))fs.unlinkSync(file);
+    const active=await db.usable(id);
+    assert.equal(active.path,copies[0]);
+    assert.equal(fs.readFileSync(active.path).readInt16LE(240),135);
+    const cold=box.open().page().rows[0];
+    assert.equal(cold.path,copies[0]);assert.equal(cold.title,'Local label');
+  }finally{
+    for(const file of [main,...copies])fs.rmSync(file,{force:true});
+  }
+});
+
+test('a cancelled fingerprint and a source changed during verification cannot update the saved stamp',async t=>{
+  const box=workspace(t),db=box.open(),file=path.join(box.directory,'pending.wav');
+  try{
+    fs.writeFileSync(file,pulse(41),{flag:'wx'});
+    const {row}=await db.add(file);
+    fs.utimesSync(file,1000000000,1000000000);
+    const abort=new AbortController(),open=fs.createReadStream;
+    const intercept=t.mock.method(fs,'createReadStream',function(name,...args){
+      const stream=open.call(this,name,...args);
+      if(name===file){
+        if(!abort.signal.aborted)abort.abort();
+        else stream.once('end',()=>fs.utimesSync(file,1100000000,1100000000));
+      }
+      return stream;
+    });
+    await assert.rejects(db.usable(row.id,abort.signal),{name:'AbortError'});
+    await assert.rejects(db.usable(row.id),/AUDIO_RELOCATE/);
+    assert.equal(db.get(row.id).mtimeMs,row.mtimeMs);
+    intercept.mock.restore();
+    assert.equal((await db.usable(row.id)).mtimeMs,1100000000000);
+  }finally{fs.rmSync(file,{force:true});}
+});
+
 const report=process.env.FU_AUDIO_QA_REPORT;
 test('cold process index projection on a copy of the isolated 10k scan',{skip:!report},t=>{
   const result=JSON.parse(fs.readFileSync(report,'utf8'));

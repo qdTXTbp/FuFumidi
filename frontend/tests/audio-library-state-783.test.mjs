@@ -130,6 +130,51 @@ test('unsupported lengths and low cache space give recovery steps without markin
   }
 });
 
+test('a verified alternate refreshes path fields without rolling back a label edit or explicit relocation',async t=>{
+  const {app,store,finish,localAudio}=fixture(t,{Audio:class {
+    set src(value){queueMicrotask(()=>this.oncanplay?.());}
+    removeAttribute(){}load(){}
+  }});
+  await finish();
+  const before=store.byId.get(first.id);
+  const source={path:'other/new.flac',folder:'other',displayName:'new.flac',size:123,mtimeMs:1234};
+  localAudio.open=async()=>{
+    store.replace({...before,title:'Newest'});
+    return {url:'fufu-media://library/'+ 'd'.repeat(48),source,decoded:false};
+  };
+  store.missing[first.id]='AUDIO_RELOCATE';
+  await store.prepare(first.id);
+  const current=store.byId.get(first.id);
+  assert.equal(current.title,'Newest');assert.equal(current.folder,'other');
+  assert.equal(app.songs.find(item=>item.id===first.id).meta.path,source.path);
+  assert.equal(store.missing[first.id],undefined);
+  store.replace({...current,path:'manual.flac'});
+  store.verifiedSource(current,{...source,path:'late.flac'});
+  assert.equal(store.byId.get(first.id).path,'manual.flac');
+});
+
+test('hiding the active recording clears only its transient state and restores the MIDI transport mode',async t=>{
+  const forgotten=[];
+  const {app,store,storage,finish,localAudio}=fixture(t,{useTabsStore:()=>({forget:id=>forgotten.push(id)})});
+  await finish();
+  const id=first.id;
+  app.isAudio=true;app.currentId=id;app.playMode='repeatOne';store.midiMode='shuffle';
+  app.stopPlay=()=>{app.playing=false;};app.releaseAudio=()=>{};
+  store.prefs.selected=id;store.alignmentId=id;store.pendingMidi={audioId:id,midiId:'midi'};
+  store.detailId=second.id;store.missing[id]='AUDIO_RELOCATE';
+  store.queueIds=[id,second.id,id];store.queueCursor={id,slot:'2:'+id};
+  storage.set('fufumidi_active',id);
+  localAudio.hide=async()=>true;
+  await store.hide(store.byId.get(id));
+  assert.equal(app.currentId,null);assert.equal(app.playing,false);
+  assert.equal(app.playMode,'shuffle');assert.deepEqual(forgotten,[id]);
+  assert.equal(storage.has('fufumidi_active'),false);
+  assert.deepEqual(store.queueIds,[second.id]);assert.equal(store.queueCursor,null);
+  assert.equal(store.prefs.selected,'');assert.equal(store.alignmentId,'');
+  assert.equal(store.pendingMidi,null);assert.equal(store.missing[id],undefined);
+  assert.equal(store.detailId,second.id);
+});
+
 test('cancellation after the media ticket opens revokes its active range without waiting for canplay',async t=>{
   const started=Promise.withResolvers(),closed=[];
   const {store,app,finish,localAudio}=fixture(t,{Audio:class {

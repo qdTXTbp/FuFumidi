@@ -50,6 +50,7 @@ function createIndex({directory,probe}) {
   const bySource=db.prepare('SELECT a.record,a.hidden FROM source s JOIN audio a ON a.id=s.id WHERE s.location=? AND s.region=? AND s.stamp=?');
   const update=db.prepare('INSERT INTO audio(id,fp,record,hidden) VALUES(?,?,?,0) ON CONFLICT(id) DO UPDATE SET fp=excluded.fp,record=excluded.record,hidden=0');
   const writePath=db.prepare('INSERT OR REPLACE INTO source(location,region,stamp,id) VALUES (?,?,?,?)');
+  const aliases=db.prepare('SELECT rowid,location FROM source WHERE id=? AND location<>? AND rowid<? ORDER BY rowid DESC LIMIT 32');
   const paged=db.prepare('SELECT rowid,record FROM audio WHERE hidden=0 AND rowid>? ORDER BY rowid LIMIT 128');
   function get(id) {
     const found=typeof id==='string' && byId.get(id);
@@ -70,17 +71,44 @@ function createIndex({directory,probe}) {
     const rows=paged.all(after);
     return {rows:rows.map(r=>trimRow(JSON.parse(r.record))),more:rows.length===128,next:rows.at(-1)?.rowid||after};
   }
-  async function usable(id) {
+  function* locations(row) {
+    yield row.path;
+    // Prefer recent alternatives, but don't strand a valid older copy. Never
+    // keep a SQLite cursor or read transaction open across asynchronous I/O.
+    let before=Number.MAX_SAFE_INTEGER;
+    for(;;){
+      const batch=aliases.all(row.id,row.path,before);
+      for(const entry of batch)yield entry.location;
+      if(batch.length<32)return;
+      before=batch.at(-1).rowid;
+    }
+  }
+  async function usable(id,signal) {
+    signal?.throwIfAborted();
     const row=get(id);
-    for(const {location} of [{location:row.path},...db.prepare('SELECT location FROM source WHERE id=? AND location<>? LIMIT 16').all(id,row.path)]){
+    for(const location of locations(row)){
+      signal?.throwIfAborted();
       let st;
-      try{st=await inspect(location);}catch{continue;}
-      if(unchanged(row,st))return row;
-      if((await fingerprint(location))+region(row)!==row.fp)continue;
-      const newRow={...get(id),...st};
+      try{
+        st=await inspect(location);
+        signal?.throwIfAborted();
+        if(st.size!==row.size)continue;
+        if(!unchanged(row,st)){
+          if((await fingerprint(st.path,signal))+region(row)!==row.fp)continue;
+          if(!unchanged(st,await inspect(st.path)))continue;
+        }
+      }catch{signal?.throwIfAborted();continue;}
+      signal?.throwIfAborted();
+      const latest=get(id);
+      // Hard links may have identical stamps while only one path survives.
+      // Preserve concurrent labels and never overwrite a newer relocation.
+      if(latest.path===st.path && unchanged(latest,st))return latest;
+      if(latest.fp!==row.fp || identity(latest)!==identity(row))throw Error('AUDIO_BUSY');
+      const newRow={...latest,...st};
       transaction(()=>put(newRow));
       return newRow;
     }
+    signal?.throwIfAborted();
     throw Error('AUDIO_RELOCATE');
   }
   async function copyTo(st,folder,fp,signal){
@@ -377,18 +405,21 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
   bind('open',({session},id,force=false,which='play')=>{
     const slot=['next','rhythm','video'].includes(which)?which:'play';
     return job(session,slot,async signal=>{
-      const row=await index().usable(id);
+      const row=await index().usable(id,signal);
       signal.throwIfAborted();
       const needDecode=force || !row.mime || !!region(row);
       const item=needDecode?await probe.fallback(row,signal):row;
       try{
         signal.throwIfAborted();
-        return {url:media.issue(session.owner,item,item.done),decoded:needDecode,duration:item.wave?.duration??row.duration};
+        // A verified alternate may have become the primary path while the
+        // renderer was open. Report the source, never a decoder cache path.
+        const source={path:row.path,folder:path.dirname(row.path),displayName:path.basename(row.path),mtimeMs:row.mtimeMs,size:row.size};
+        return {url:media.issue(session.owner,item,item.done),decoded:needDecode,duration:item.wave?.duration??row.duration,source};
       }catch(e){item.done?.();throw e;}
     },true);
   });
   bind('analyze',({session,sender},id)=>job(session,'analysis',async signal=>{
-    const row = await index().usable(id);
+    const row = await index().usable(id,signal);
     let last=-1;
     return require('./audio-analysis').analyzeAudio(row,{ffmpeg:probe,signal,onProgress:value=>{
       const percent=Math.round(value*100);
@@ -398,7 +429,7 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
     }});
   },true));
   bind('frames',({session},id,startSec,duration,fps)=>job(session,'frames',async signal=>{
-    const row=await index().usable(id);
+    const row=await index().usable(id,signal);
     return require('./audio-analysis').analyzeFrames(row,{ffmpeg:probe,signal,startSec,duration,fps});
   },true));
   bind('close',({session},url)=>{media.release(session.owner,url);return true;});

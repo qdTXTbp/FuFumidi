@@ -56,6 +56,42 @@ test('a late recovery failure cannot interrupt a replacement song or continue re
   assert.equal(f.calls,1);
 });
 
+test('a second interruption during recovery is checked once, only after the context really ran',async t=>{
+  const f=fixture(t),wait=Promise.withResolvers();
+  f.work=wait.promise;
+  f.ctx.state='suspended';f.send('ctx','statechange');f.tick();
+  f.ctx.state='running';f.send('ctx','statechange');
+  f.ctx.state='interrupted';f.send('ctx','statechange');
+  f.send('host','focus');f.tick();assert.equal(f.calls,1);
+  wait.resolve();await Promise.resolve();
+  f.tick(1199);assert.equal(f.calls,1);
+  f.tick(1);assert.equal(f.calls,2);
+  await Promise.resolve();f.tick(12000);
+  assert.equal(f.calls,2);assert.equal(f.failed,0);
+});
+
+test('a temporarily empty device inventory during sleep cannot erase the selection; a real removal after wake falls back',async()=>{
+  const ctx=Object.assign(new EventTarget(),{state:'running',sinkId:'midi',async setSinkId(id){this.sinkId=id;}});
+  const devices=new EventTarget();
+  let present=true,failed=0;
+  devices.enumerateDevices=async()=>present?[{kind:'audiooutput',deviceId:'usb'}]:[];
+  const sink=sinkController(ctx,devices,()=>failed++);
+  await sink.select('usb');
+  for(const reconnected of [true,false]){
+    ctx.state='suspended';present=false;
+    devices.dispatchEvent(new Event('devicechange'));
+    await new Promise(setImmediate);
+    assert.equal(failed,0);assert.equal(ctx.sinkId,'usb');
+    present=reconnected;ctx.state='running';
+    ctx.dispatchEvent(new Event('statechange'));
+    await new Promise(setImmediate);
+    assert.equal(ctx.sinkId,reconnected?'usb':'');
+  }
+  assert.equal(failed,1);
+  await sink.restore();
+  assert.equal(ctx.sinkId,'midi');
+});
+
 test('sink reset on resume reapplies only the selected local output; MIDI restore wins a late device event',async()=>{
   const devices=new EventTarget(),calls=[];
   const ctx={sinkId:'midi',state:'running',async setSinkId(id){calls.push(id);this.sinkId=id;}};

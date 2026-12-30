@@ -412,17 +412,27 @@ export const useListening=defineStore('listening',{
       if(row.legacy||this.locked||!await app.confirmDialog({title:t('从音频曲库移除'),msg:t('仅移除本机索引，保留原文件')}))return;
       const res=await api().hide(row.id);
       if(res?.error)return notify(res);
-      if(app.currentId===row.id){app.stopPlay();app.releaseAudio();app.currentId=null;app.totalSec=0;}
+      if(app.currentId===row.id){
+        app.stopPlay();app.releaseAudio();this.switched(app,'midi');
+        app.currentId=null;app.totalSec=0;
+        try{if(localStorage.getItem('fufumidi_active')===row.id)localStorage.removeItem('fufumidi_active');}catch{}
+      }
       app.songs=app.songs.filter(s=>s.id!==row.id);
       useTabsStore().forget(row.id);
       this.libraryOrder=this.libraryOrder.filter(id=>id!==row.id);
       this.favorites=this.favorites.filter(id=>id!==row.id);
       const kept=memberKeys(this.queueIds).filter(key=>songId(key)!==row.id),next=kept.map(songId);
-      this.queueCursor=moveCursor(this.queueCursor,this.queueIds,next,kept);
+      this.queueCursor=this.queueCursor?.id===row.id?null:moveCursor(this.queueCursor,this.queueIds,next,kept);
       this.queueIds=next;
       for(const p of this.playlists)p.songIds=p.songIds.filter(id=>id!==row.id);
-      delete this.stats[row.id];
-      this.detailId='';this.persist();
+      delete this.stats[row.id];delete this.missing[row.id];
+      if(this.prefs.selected===row.id){this.prefs.selected='';this.savePrefs();}
+      if(this.detailId===row.id)this.detailId='';
+      if(this.menuId===row.id)this.menuId='';
+      if(this.alignmentId===row.id)this.alignmentId='';
+      if(this.alignmentFocus?.audioId===row.id)this.alignmentFocus=null;
+      if(this.pendingMidi?.audioId===row.id)this.pendingMidi=null;
+      this.persist();
     },
     replace(row){
       // Cover and label overrides can succeed when the source is offline.
@@ -430,6 +440,17 @@ export const useListening=defineStore('listening',{
       if(!row?.id)return;
       const app=useAppStore(),item=app.songs.find(s=>s.id===row.id&&s.kind==='audio');
       if(item)Object.assign(item,toItem(row));
+    },
+    verifiedSource(original,source){
+      if(!original)return;
+      const current=this.byId.get(original.id);
+      // An explicit relocation or tag write during a preload takes priority.
+      if(!current || current.fp!==original.fp || current.path!==original.path || current.mtimeMs!==original.mtimeMs)return false;
+      if(source && (source.path!==current.path || source.mtimeMs!==current.mtimeMs || source.size!==current.size)){
+        this.replace({...current,...source});
+      }
+      delete this.missing[original.id];
+      return true;
     },
     async locate(id) {
       const result=await api().locate(id);
@@ -558,6 +579,7 @@ export const useListening=defineStore('listening',{
     async prepare(id){
       this.decoding=true;
       const req=++prepareSerial;
+      const original=this.byId.get(id);
       pendingProbe?.abort();
       const controller=pendingProbe=new AbortController();
       try{
@@ -568,7 +590,7 @@ export const useListening=defineStore('listening',{
           try{
             await testMedia(r.url,controller.signal);
             if(req!==prepareSerial){this.release(r.url);return;}
-            delete this.missing[id];
+            if(this.verifiedSource(original,r.source)===false){this.release(r.url);return;}
             return r;
           }catch(e){
             this.release(r.url);

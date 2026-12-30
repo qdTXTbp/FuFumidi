@@ -5,7 +5,7 @@ import {createPcmDeck,inspectPcm,pcmEligible} from './gapless.js';
 // Native decoding stays the default. The optional seamless path only claims
 // a compatible, same-clock WAV. Browsing a different library is irrelevant.
 export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,media,
-  lookup,nextId,advance,finished,notify,status,fallback,clock,active,recover}) {
+  lookup,nextId,advance,finished,notify,status,fallback,clock,active,recover,verified}) {
   const graph=createOutput({ctx,synth,devices,onFallback:fallback});
   let deck=null, url='', decoded=false, disposed=false, header=null;
   let unwatch,unsupported='';
@@ -31,6 +31,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
   }
   function claim(id) {
     if(!standby || !standby.ready || standby.id!==id || wantsNext()!==id)return null;
+    if(standby.source && standby.source.path!==lookup(id)?.path){clearStandby();return null;}
     const ready=standby;
     ready.el.onerror=ready.el.oncanplay=null;
     standby=null;
@@ -52,11 +53,12 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
       if(!data?.url)throw Error('PRELOAD');
       if(opening!==request || id!==wantsNext()) {release(data.url);return;}
       const el=new Audio();
-      const ticket=standby={id,url:data.url,decoded:data.decoded,ready:false,el};
+      const ticket=standby={id,url:data.url,decoded:data.decoded,source:data.source,ready:false,el};
       el.preload='auto';el.crossOrigin='anonymous';
       el.oncanplay=()=>{
         if(standby!==ticket)return;
         ticket.ready=true;
+        verified?.(item,data.source);
         status('ready');
       };
       el.onerror=()=>{
@@ -79,6 +81,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
       data=await api.open(id,false,'next');
       if(!data?.url || data.decoded || signal.aborted)return null;
       descriptor=await inspectPcm(data.url,item,ctx.sampleRate,signal);
+      if(descriptor && !signal.aborted && verified?.(item,data.source)===false)descriptor=null;
       return descriptor;
     } finally {
       signal.removeEventListener('abort',stop);
