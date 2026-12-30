@@ -33,6 +33,22 @@ def update_config(job, bank):
     yaml_file(bank/'dsconfig.yaml', cfg)
 
 
+# In an English pronunciation the nucleus often precedes a final consonant.
+# The duration model and OpenUtau use this type to decide which sound to hold.
+_ARPA_VOWELS = frozenset(
+    'aa ae ah ao aw ax axr ay eh er ey ih ix iy ow oy uh uw ux'.split())
+
+
+def _nuclei(parts, lang):
+    if lang.lower().split('-')[0] == 'en':
+        vowels = [p for p in parts
+                  if p.rsplit('/', 1)[-1].lower().rstrip('012') in _ARPA_VOWELS]
+        if vowels:
+            return vowels
+    # Other dictionaries can represent the final as a single composite phone.
+    return parts[-1:]
+
+
 def make_dictionary(folder, lang):
     path = inside(folder, 'dictionary-' + lang + '.txt')
     if not path.is_file():
@@ -44,9 +60,10 @@ def make_dictionary(folder, lang):
         entries.append({'grapheme': text, 'phonemes': parts})
         for part in parts:
             symbols.setdefault(part, 'consonant')
-        symbols[parts[-1]] = 'vowel'
+        for vowel in _nuclei(parts, lang):
+            symbols[vowel] = 'vowel'
     data = {'symbols': [{'symbol': k, 'type': v} for k, v in symbols.items()], 'entries': entries}
-    put_text(inside(folder, 'dsdict-' + lang + '.yaml'), yaml.safe_dump(data, allow_unicode=True))
+    put_text(inside(folder, 'dsdict-' + lang + '.yaml'), yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
 
 
 def check_manifest(job, bank):

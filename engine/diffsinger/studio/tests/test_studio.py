@@ -48,6 +48,29 @@ class Studio(unittest.TestCase):
             f.with_suffix('.lab').write_text('0 5000000 a\n', encoding='utf-8')
         return f
 
+    def test_english_word_final_consonants_are_not_sustain_targets(self):
+        (self.home/'dictionary-en.txt').write_text(
+            'sun\ts ah n\nme\tm iy\nlight\tl ay t\nlong\tl AO1 NG\n'
+            'short\ten/sh en/ao en/r en/t\n', encoding='utf-8')
+        package.make_dictionary(self.home, 'en')
+        data = yaml.safe_load((self.home/'dsdict-en.yaml').read_text(encoding='utf-8'))
+        kinds = {s['symbol']: s['type'] for s in data['symbols']}
+        for vowel in ('SP', 'AP', 'ah', 'iy', 'ay', 'AO1', 'en/ao'):
+            self.assertEqual(kinds[vowel], 'vowel', vowel)
+        for consonant in ('s', 'n', 'm', 'l', 't', 'NG', 'en/sh', 'en/r', 'en/t'):
+            self.assertEqual(kinds[consonant], 'consonant', consonant)
+        self.assertEqual(data['entries'][0], {'grapheme': 'sun', 'phonemes': ['s', 'ah', 'n']})
+
+    def test_dictionary_keeps_other_phonetic_conventions(self):
+        for lang, word, phones in [('zh', 'ming', 'm ing'), ('en', 'custom', 'K nucleus')]:
+            (self.home/f'dictionary-{lang}.txt').write_text(
+                word + '\t' + phones + '\n', encoding='utf-8')
+            package.make_dictionary(self.home, lang)
+            data = yaml.safe_load((self.home/f'dsdict-{lang}.yaml').read_text(encoding='utf-8'))
+            kinds = {s['symbol']: s['type'] for s in data['symbols']}
+            self.assertEqual(kinds[phones.split()[0]], 'consonant')
+            self.assertEqual(kinds[phones.split()[-1]], 'vowel')
+
     def test_denied_or_incomplete_source(self):
         self.wav('a')
         self.assertEqual(cli.run({**self.opts, 'authorized': False})['code'], 'UNAUTHORIZED')
