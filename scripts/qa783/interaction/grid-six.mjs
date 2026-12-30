@@ -94,10 +94,19 @@ await run(async({a,$,dir,wait,log,click,rect,move,key,choose,btn})=>{
   await visible('.lv-audition:enabled');
   await grid('select by click');
   await drag('mouse','escape');await grid('Escape then delayed release');
-  await drag('mouse','blur');await grid('window loses focus');
+  // A hidden WebContents may still own focus when its CDP override is removed.
+  // Verify that focus really moves before attributing any event to a window switch.
+  await a.send('Emulation.setFocusEmulationEnabled',{enabled:false});
+  const canBlur=await $('!document.hasFocus()');
+  await a.send('Emulation.setFocusEmulationEnabled',{enabled:true});
+  if(canBlur){
+    await drag('mouse','blur');await grid('window loses focus');
+  }else{
+    log('SKIP native window blur: hidden Electron surface retained focus');
+    fs.appendFileSync(journal,JSON.stringify({action:'window loses focus',skipped:'no native blur'})+'\n');
+  }
   await drag('touch','cancel');await grid('touch cancellation');
   await drag('mouse','drop');await grid('copy by mouse',['piano-scenes']);
-  await drag('mouse','duplicate');await grid('reject duplicate',['piano-scenes']);
   await click('.toast-act','撤销');await grid('undo copy');
   await drag('pen','drop');await grid('copy by pen',['piano-scenes']);
   await click('.toast-act','撤销');await grid('undo pen copy');
@@ -112,6 +121,10 @@ await run(async({a,$,dir,wait,log,click,rect,move,key,choose,btn})=>{
   await until('document.activeElement==='+q(song('piano-scenes')));
   await grid('keyboard menu copy and focus return',['piano-scenes']);
   await click('.toast-act','撤销');await grid('undo menu copy');
+  // Duplicate rejection posts its own toast. Check it separately, after
+  // verifying that each successful input exposes undo while it is available.
+  await drag('mouse','drop');await grid('second copy by mouse',['piano-scenes']);
+  await drag('mouse','duplicate');await grid('reject duplicate',['piano-scenes']);
 
   const pads='.rs-pads.six .rs-pad';
   const progress='Number('+q('.rs-line')+'?.getAttribute("aria-valuenow"))';
@@ -155,7 +168,7 @@ await run(async({a,$,dir,wait,log,click,rect,move,key,choose,btn})=>{
   }
   await click('.lv-band-choice button[data-level="8"]');await wait(930);
   for(const production of ['classic','theatre','prism'])await play(production);
-  await grid('return to the same grid after three productions');
+  await grid('return to the same grid after three productions',['piano-scenes']);
 
   // Keep the audio and MIDI pairing path in this same disposable instance.
   await click('.rail-item','音乐');await wait(900);await btn('音频曲库');await wait(400);

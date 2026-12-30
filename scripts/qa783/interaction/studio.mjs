@@ -49,9 +49,26 @@ await run(async({a,$,dir,btn,click,move,up,down,rect,choose,shot,wait,log,key})=
   // Drag a cue by one eighth of this two-bar strip and compare against its snapped timestamp.
   const cue='.row-stage button[title*="QA-783"]';
   const shift=async cancel=>{
-    const b=await rect(cue),cx=b.left+b.width/2,cy=b.top+b.height/2,dx=Math.round(scroll.width*.125);
-    await move(cx,cy);await down(cx,cy);
+    // A previously cancelled cue can still be moving back to its lane.
+    // Require the same hit target before and after moving the pointer.
+    await rect(cue);
+    const center='(()=>{const e=document.querySelector('+JSON.stringify(cue)+'),b=e.getBoundingClientRect();'+
+      'const x=b.left+b.width/2,y=b.top+b.height/2;return document.elementFromPoint(x,y)===e?{x,y}:null})()';
+    let point;
+    for(let n=0;n<8;n++){
+      const p=await $(center);
+      if(p){
+        await move(p.x,p.y);
+        const next=await $(center);
+        if(next&&Math.abs(next.x-p.x)<1&&Math.abs(next.y-p.y)<1){point=next;break;}
+      }
+      await wait(120);
+    }
+    assert.ok(point,'The cue must remain under the pointer');
+    const {x:cx,y:cy}=point,dx=Math.round(scroll.width*.125);
+    await down(cx,cy);
     for(let i=1;i<=6;i++){await move(cx+dx*i/6,cy,1);await wait(65);}
+    await a.waitFor('!!document.querySelector(".re-proposal")',{timeout:2000,message:'Cue drag shows snapped time'});
     const read=await $('document.querySelector(".re-proposal")?.innerText');
     assert.match(read,/^\d+ ms$/);
     if(cancel)await key('Escape');

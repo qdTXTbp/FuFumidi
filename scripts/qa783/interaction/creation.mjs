@@ -125,7 +125,8 @@ await run(async({a,$,click,rect,btn,key,wait,move,down,up,log,shot,dir})=>{
   await ready(`document.body.innerText.includes('素材校验通过')`);
   await click('[data-tool=review]');await wait(380);await checkpoint('wave');
   await shot('linked');
-  await click('[data-listen]');await wait(720);
+  await click('[data-listen]');
+  await ready('document.querySelector(".cd-footer output").innerText!=='+JSON.stringify(trace.at(-1).time));
   assert.notEqual(await readTime(),trace.at(-1).time);
   await click('[data-listen]');await wait(400);
   const frozen=await readTime();await wait(300);
@@ -149,8 +150,7 @@ await run(async({a,$,click,rect,btn,key,wait,move,down,up,log,shot,dir})=>{
   await shot('expanded');
   await click('[data-properties]');await click('[data-desk-nav]');
   await a.send('Emulation.setDeviceMetricsOverride',{width:715,height:610,deviceScaleFactor:1,mobile:false});
-  await wait(640);
-  assert.ok(!await exists('.cd-right'));
+  await ready('document.querySelector(".cd.tiny") && !document.querySelector(".cd-right")');
   await shot('compact');await checkpoint('compact');
   await click('[data-tool=review]');await rect('.cd-right');await key('Escape');await wait(300);
   assert.ok(!await exists('.cd-right')&&await exists(canvas));

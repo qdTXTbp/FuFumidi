@@ -36,10 +36,19 @@ await run(async({a,$,dir,wait,click,rect,move,down,up,key,log})=>{
     }finally{await up(to.x,to.y);}
     await wait(400);
   }
-  const resize=w=>a.send('Emulation.setDeviceMetricsOverride',{width:w,height:900,deviceScaleFactor:1,mobile:false});
+  const resize=async w=>{
+    const before=await $(q(handle)+'.getAttribute("aria-valuemax")');
+    await a.send('Emulation.setDeviceMetricsOverride',{width:w,height:900,deviceScaleFactor:1,mobile:false});
+    // The sidebar recomputes its limits on the native resize notification.
+    // Reading a still-consistent pair of OLD values can hide a pending resize.
+    await a.waitFor('innerWidth==='+w+'&&'+q(handle)+'.getAttribute("aria-valuemax")!=='+JSON.stringify(before),
+      {timeout:4800,message:'Sidebar fitted to window '+w});
+  };
   await click('.rail-item','音乐');await wait(900);
   const handle='.sidebar-resizer';
   const width=async()=>{
+    await a.waitFor('Math.abs(document.querySelector(".sidebar").getBoundingClientRect().width-Number('+
+      q(handle)+'.getAttribute("aria-valuenow")))<2',{timeout:3200,message:'Wait for sidebar resize transition'});
     const info=await $('['+q(handle)+'.getAttribute("aria-valuenow"),'+q(handle)+'.getAttribute("aria-valuemax"),'+q('.sidebar')+'.getBoundingClientRect().width].map(Number)');
     assert.ok(info[0]<=info[1] && Math.abs(info[0]-info[2])<2,JSON.stringify(info));
     return info[0];
@@ -54,7 +63,8 @@ await run(async({a,$,dir,wait,click,rect,move,down,up,key,log})=>{
     },cancel);
     assert.equal(await $('document.body.classList.contains("resize-col")'),false);
   };
-  await changeWidth('Escape');assert.equal(await width(),originalWidth);
+  await changeWidth('Escape');
+  assert.equal(await width(),originalWidth);
   await changeWidth();assert.equal(await width(),originalWidth+52);
   await click(handle);await key('ArrowLeft');await wait(420);assert.equal(await width(),originalWidth+32);
   await key('End');await wait(480);
@@ -77,7 +87,8 @@ await run(async({a,$,dir,wait,click,rect,move,down,up,key,log})=>{
   }
   const songs='.song-list .si-name b';
   await ready('document.querySelectorAll('+JSON.stringify(songs)+').length===4');
-  const order=await list(songs,'e.innerText.trim()');
+  await ready('[...document.querySelectorAll('+JSON.stringify(songs)+')].every(e=>e.title && e.textContent.trim()===e.title)');
+  const order=await list(songs,'e.title');
   assert.deepEqual(order.map(s=>s.toLowerCase()).sort(),['arcade','drift','piano-scenes','pulse']);
   record('MIDI sidebar drop into default playlist',order);
   await click(songs);await ready(q('#pb-progress:enabled'));await wait(480);
@@ -144,7 +155,7 @@ await run(async({a,$,dir,wait,click,rect,move,down,up,key,log})=>{
   await key('Alt+ArrowUp');assert.deepEqual(await names(),order);assert.equal(await focusedSong(),group[0]);
   assert.deepEqual(await selected(),group);
   await key('Escape');await ready('!'+q('.bm-list'));
-  assert.deepEqual(await list(songs,'e.innerText.trim()'),order);
+  assert.deepEqual(await list(songs,'e.title'),order);
   files.forEach((file,i)=>assert.ok(fs.readFileSync(file).equals(originals[i]),path.basename(file)));
   record('batch group move, cancel, boundaries, focus and keyboard restoration with unchanged MIDI files',order);
 },{w:1440,h:900});

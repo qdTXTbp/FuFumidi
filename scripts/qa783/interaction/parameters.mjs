@@ -33,7 +33,7 @@ await run(async({a,$,click,rect,wait,move,down,up,key,shot,log})=>{
   await key('Enter');await wait(130);assert.equal(await editing(),true);
   await a.send('Input.insertText',{text:'-6.3'});await key('Enter');await check(knob,-6.5);
   await shot('eq');
-  await key('Escape');await wait(430);
+  await key('Escape');await a.waitFor('!document.querySelector(".mx-overlay")',{timeout:3200,message:'EQ returns to player'});
   assert.equal(await $('document.querySelector(".mx-overlay")===null'),true);
   assert.equal(await $('document.activeElement.matches(\'[data-guide="pb-fx"]\')'),true);
   await click(fx);await check(knob,-6.5);
