@@ -1240,6 +1240,7 @@ test('phrase boundaries keep extensions and AP with the syllable and respect res
   ]);
   assert.equal(diagnosticLyric('zh'), 'la');
   assert.equal(diagnosticLyric('ja'), 'あ');
+  assert.equal(diagnosticLyric('en'), 'ah');
 });
 
 test('preview level attenuates loud takes only, independent of digital silence', () => {

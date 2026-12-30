@@ -198,7 +198,8 @@ def cmd_inspect(args):
         emit_result({"ok": False, "error": "声库解析失败：" + str(e)})
         return 0
 
-    from diffsinger.g2p import load_ds_g2p_info
+    from yaml import YAMLError
+    from diffsinger.g2p import inspect_ds_dictionary
     from diffsinger.pitch_edit import load_pitch
     from diffsinger.variance import load_variance
 
@@ -211,10 +212,14 @@ def cmd_inspect(args):
     version = character.get('version', '')
 
     warn_list: list = []
-    _, dict_name, dictionary_words = load_ds_g2p_info(singer.dur.root, 'zh', warn_list)
-
     phonemes = sorted(singer.phoneme_tokens)
     prefixes = sorted({p.split('/')[0] for p in phonemes if '/' in p})
+    try:
+        languages, dict_name, dictionary_words = inspect_ds_dictionary(
+            singer.dur.root, prefixes, warn_list)
+    except (RenderError, OSError, ValueError, YAMLError) as e:
+        emit_result({"ok": False, "error": str(e)})
+        return 0
     # ★ `builtinVocoder`：声库自带 `dsvocoder/vocoder.yaml` 才算自带
     #   （对齐 `DiffSingerSinger.getVocoder()` :200-211 的优先级）
     builtin_vocoder = os.path.isfile(
@@ -224,10 +229,10 @@ def cmd_inspect(args):
         "name": name,
         "version": version,
         "character": character,
-        # 前端类型声明是 `string[]`；这里给**音素里出现过的语言前缀**（更有信息量）
-        "languages": prefixes,
+        # 单语声库的音素可能不带前缀，语言从实际词典确定。
+        "languages": languages,
         "langPrefixes": prefixes,
-        "multiLang": len(prefixes) > 1,
+        "multiLang": len(languages) > 1,
         "phonemeCount": len(phonemes),
         "phonemes": phonemes,
         "hasAcoustic": os.path.isfile(singer.model("acoustic")),

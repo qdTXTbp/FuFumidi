@@ -139,6 +139,33 @@ def load_ds_g2p(root: str, lang_code: str,
     return dictionary, name
 
 
+def inspect_ds_dictionary(root: str, prefixes: Sequence[str], warn: List[str]):
+    """Select a real bank dictionary, including monolingual banks with bare phones."""
+    specific = set()
+    generic = False
+    with os.scandir(root) as files:
+        for entry in files:
+            if not entry.is_file():
+                continue
+            if entry.name == 'dsdict.yaml':
+                generic = True
+            match = re.fullmatch(r'(?:dsdict-([A-Za-z][A-Za-z0-9_-]{0,31})\.yaml|'
+                                 r'dictionary-([A-Za-z][A-Za-z0-9_-]{0,31})\.txt)', entry.name)
+            if match:
+                specific.add(match[1] or match[2])
+    # With a shared YAML all actual language prefixes remain available. Otherwise
+    # do not advertise a prefix for which the renderer can't load a dictionary.
+    languages = set(prefixes) if generic and prefixes else specific
+    if prefixes and not generic:
+        languages = specific.intersection(prefixes) or specific
+    ordered = sorted(languages, key=lambda code: (code != 'zh', code))
+    # Preserve the original lookup for a shared, unlabelled dictionary. Never
+    # treat the fallback as proof that the bank actually supports Chinese.
+    code = ordered[0] if ordered else 'zh'
+    _, name, words = load_ds_g2p_info(root, code, warn)
+    return ordered, name, words
+
+
 def load_ds_g2p_info(root: str, lang_code: str,
                      warn: Optional[List[str]] = None) -> Tuple[G2pDictionary, str, int]:
     """对应 `LoadG2p`（:138-170）→ `(词典, 实际用的词典名, 词条数)`。
