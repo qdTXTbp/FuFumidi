@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { phraseClock } from '../core/phrase_assist.js';
 import { useUpdateGuard, protectWrite } from '../core/updateGuard';
-import { isDesktop } from '../api';
+import { bridge, isDesktop } from '../api';
 import { useIdleRender } from '../core/useIdleRender';
 /** DiffSinger voice editor and score import. */
 import { computed, inject, nextTick, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -80,6 +80,13 @@ const embedded = hostPath === '/views';
 const visibleRoute = () => route.path === hostPath && (!embedded || route.query.tab === 'singer');
 const section = () => embedded ? route.query.singTab : route.query.tab;
 const tab = ref<SingTab>(asTab(section()));
+const trainingPage = ref();
+async function openVoiceMaker() {
+  toolsOpen.value = false;
+  setTab('training');
+  await nextTick();
+  trainingPage.value?.openMaker();
+}
 const trainingLoaded = ref(false);
 watch(tab, value => { if (value === 'training') trainingLoaded.value = true; }, { immediate:true });
 async function openVocalEditor(tryVoice = false) {
@@ -3076,7 +3083,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     </div>
     </Transition>
 
-    <SingerTraining v-if="trainingLoaded" v-show="tab === 'training'" :visible="tab === 'training'"
+    <SingerTraining ref="trainingPage" v-if="trainingLoaded" v-show="tab === 'training'" :visible="tab === 'training'"
       @banks="setTab('banks')" @editor="openVocalEditor" />
     <div v-show="tab === 'editor' && (!focusRoll || rollPanel === 'transport' || rollPanel === 'render')" class="vocal-dock">
       <div v-show="!focusRoll || rollPanel === 'transport'" class="xport voice-xport" data-guide="sing-transport">
@@ -3912,6 +3919,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
             <button v-else class="voice-picker" data-guide="roll-choose" :aria-expanded="paletteOpen" @click="setRollPanel('singer')" :title="singerTitle || t('选择歌手')">
               <Icon name="mic" :size="14"/><span class="voice-title">{{ shortBankName(singerTitle) || t('选择歌手') }}</span>
             </button>
+            <button v-if="bridge?.dsStudio" type="button" data-guide="roll-maker" @click="openVoiceMaker"><Icon name="spark" :size="14"/>{{ t('声库制作') }}</button>
             <button ref="midiButton" data-guide="roll-midi" :disabled="projectBusy || busyImport" :aria-label="t('导入 MIDI')" :title="t('导入 MIDI')" @click="importMidi">
               <Icon name="import" :size="15"/><span v-if="!tr.notes.length">MIDI</span>
             </button>
