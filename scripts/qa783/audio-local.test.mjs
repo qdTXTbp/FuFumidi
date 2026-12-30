@@ -8,6 +8,31 @@ import {createIndex,importAudio} from '../../main/audio-library.js';
 import {createMediaService,byteRange} from '../../main/audio-media.js';
 import {inspect,fingerprint,createAudioProbe} from '../../main/audio-probe.js';
 
+test('media cancellation propagates after headers even if only the response is retained', {timeout:5000},async t=>{
+  const dir=await scratch(t),file=path.join(dir,'reader.wav');
+  await fs.writeFile(file,Buffer.alloc(100));
+  const api=createMediaService(),ctl=new AbortController();
+  const pending=Promise.withResolvers(),opened=Promise.withResolvers();
+  const wave={size:100,read(_offset,_bytes,signal){opened.resolve(signal);return pending.promise;}};
+  const url=api.issue(11,{...await inspect(file),mime:'audio/wav',wave});
+  try{
+    const res=await api.handle(new Request(url,{signal:ctl.signal}));
+    assert.equal(res.status,200);
+    const body=res.arrayBuffer().then(b=>b.byteLength,()=>0);
+    const decoding=await opened.promise;
+    // Run this suite with --expose-gc to exercise collection between headers
+    // and the first decoded block. No reference to the Request on the caller.
+    for(let i=0;i<5;i++){
+      await new Promise(resolve=>setImmediate(resolve));
+      globalThis.gc?.();
+    }
+    ctl.abort();
+    pending.resolve(Buffer.alloc(100));
+    assert.equal(decoding.aborted,true,'the decoder still owns a cancelled read');
+    assert.equal(await body,0);
+  }finally{pending.resolve(Buffer.alloc(100));api.close(11);}
+});
+
 async function scratch(t) {
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fu-media-'));
   t.after(async()=>{if(path.dirname(dir)===path.resolve(os.tmpdir()) && path.basename(dir).startsWith('fu-media-'))

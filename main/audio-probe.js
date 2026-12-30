@@ -44,7 +44,7 @@ function run(exe,args,{signal,timeout=15000,max=256*1024,onData}={}) {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data',b=>{if(stderr.length<128*1024)stderr+=b;});
     child.stdout.on('data',b=>{
-      if(failure)return;
+      if(failure||signal?.aborted)return;
       try {
         if(onData){onData(b);return;}
         size+=b.length;
@@ -55,6 +55,9 @@ function run(exe,args,{signal,timeout=15000,max=256*1024,onData}={}) {
     child.on('error',err=>{failure=err;});
     child.once('close',code=>{
       clearTimeout(timer);
+      // The process may have exited before its last pipe buffer is read.
+      // In that case spawn cannot signal the child or emit an AbortError.
+      if(signal?.aborted)return reject(signal.reason);
       if(failure) return reject(failure);
       if(code!==0) return reject(Error('AUDIO_DECODE'));
       resolve({bytes:Buffer.concat(stdout),stderr});

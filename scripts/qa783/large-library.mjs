@@ -210,6 +210,9 @@ export async function desktop(report,firstAction,secondAction,grant='重新定�
   const userDataDir=path.join(ARTIFACTS,'ud-'+initial);
   const root=path.join(ARTIFACTS,'data-'+initial);
   const directory=path.join(root,'qa-outputs');
+  report.port=initial;
+  report.profile=root;
+  console.log('Report',path.join(ARTIFACTS,'library-'+initial+'.json'));
   const save=record=>fs.writeFileSync(path.join(ARTIFACTS,'library-'+initial+'.json'),JSON.stringify(record,null,2));
   const args=['--mute-audio','--force-device-scale-factor=1','--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding','--disable-background-timer-throttling'];

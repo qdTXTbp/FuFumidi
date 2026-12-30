@@ -203,7 +203,7 @@ async function main(directory) {
   const dataRoot=path.join(ARTIFACTS,'data-'+first);
   const destination=path.join(ARTIFACTS,'player-'+first+'.json');
   const save=report=>fs.writeFileSync(destination,JSON.stringify(report,null,2));
-  const args=['--force-device-scale-factor=1','--disable-backgrounding-occluded-windows',
+  const args=['--mute-audio','--force-device-scale-factor=1','--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding','--disable-background-timer-throttling'];
   async function session(restart,run) {
     const app=await launchApp({port:restart?portAfter(first+1):first,formatFixture:true,userDataDir,

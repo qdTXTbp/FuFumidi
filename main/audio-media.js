@@ -31,7 +31,7 @@ function createMediaService() {
     const entry=tickets.get(url);
     if (!entry || entry.owner!==owner) return;
     tickets.delete(url);
-    for (const s of entry.streams) s.destroy();
+    for (const s of entry.streams.keys()) s.destroy();
     entry.done?.();
   };
   function close(owner) {
@@ -40,7 +40,7 @@ function createMediaService() {
   function issue(owner,item,done) {
     if (tickets.size>=64) throw Error('MEDIA_LIMIT');
     const url=SCHEME+'://library/'+randomBytes(24).toString('hex');
-    tickets.set(url,{...item,owner,done,streams:new Set(),reading:0});
+    tickets.set(url,{...item,owner,done,streams:new Map(),reading:0});
     return url;
   }
   async function handle(req) {
@@ -82,7 +82,10 @@ function createMediaService() {
         stream=file.createReadStream({start,end,autoClose:true,highWaterMark:128*1024,signal:req.signal});
         file=null;
       }
-      row.streams.add(stream);
+      // Fetch links the caller's AbortSignal to the lifetime of the Request.
+      // Keep it alive until close, including slow decodes after headers. The
+      // per-ticket and global limits above bound these retained references.
+      row.streams.set(stream,req);
       stream.once('close',finished);
       // Use a byte-counted high water mark, not the default *chunk count*
       // copied from the Node stream. This keeps a paused 4 GiB source bounded.
