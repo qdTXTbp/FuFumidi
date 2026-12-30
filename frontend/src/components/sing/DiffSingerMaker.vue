@@ -14,6 +14,7 @@ const emit=defineEmits(['installed']);
 const studio=useStudioTraining(), f=studio.form;
 const tasks=useTasksStore(), ds=useDiffsingerStore(), singer=useSingerStore();
 const advanced=ref(false), bankName=ref(''), validPaths=ref(false);
+defineExpose({openCreate(){ if(studio.idle) validPaths.value=false; }});
 const labels={
   python:'训练 Python',repo:'DiffSinger 仓库',source:'录音目录',workspace:'工作目录',bank:'待验证声库',
   vocoder:'声码器',pretrained:'训练权重',config:'训练配置',peCheckpoint:'RMVPE 权重',
