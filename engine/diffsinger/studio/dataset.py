@@ -11,7 +11,7 @@ from collections import Counter
 
 from .alignment import Aligner
 from .prep_cache import take_cache
-from .project import StudioError, atomic, digest, inside, put_text, read_json, require, sha
+from .project import atomic, digest, inside, put_text, require, sha
 
 
 FIELDS = ('name', 'ph_seq', 'ph_dur', 'ph_num', 'note_seq', 'note_dur', 'note_glide')
@@ -188,14 +188,9 @@ def levels(path):
 def cached_levels(job, path, key):
     budget = take_cache(job)
     cache = budget.path('quality-v1', key + '.json')
-    if cache and cache.is_file():
-        try:
-            data = read_json(cache)
-            if (isinstance(data.get('levels'), dict) and data['levels'].get('signalId')
-                    and data.get('checksum') == digest(data['levels'])):
-                return data['levels'], True
-        except (KeyError, ValueError, OSError, TypeError, AttributeError, StudioError):
-            pass
+    existing = budget.restore_json(cache, 'levels', 'checksum')
+    if existing and existing.get('signalId'):
+        return existing, True
     data = levels(path)
     budget.save_json(cache, {'levels': data, 'checksum': digest(data)})
     return data, False
@@ -410,17 +405,12 @@ def prepare(job, inspected, sample_rate):
         writer.writerow({**labels, 'name': filename})
         source = inside(folder, row['source'])
         pcm = budget.path(bucket, row['sha256'] + '.wav')
-        checksum = budget.path(bucket, row['sha256'] + '.sha256')
         target = inside(wavs, filename + '.wav')
         # An earlier run may already have cached this take. Check the selected
         # source even on a hit and reject an input that changed since inspection.
         require(source.is_file() and sha(source, job.check) == row['sha256'], 'SOURCE_CHANGED', source.name)
-        try:
-            reusable = (pcm and checksum and pcm.is_file() and checksum.is_file() and checksum.stat().st_size == 64
-                        and checksum.read_text('ascii') == sha(pcm, job.check))
-        except (OSError, UnicodeError):
-            reusable = False
-        if not reusable:
+        max_bytes = 4 * math.ceil((row['seconds'] + (.2 if padding else 0)) * sample_rate) + 4096
+        if not budget.restore_pcm(pcm, target, max_bytes):
             data, rate = sf.read(source, dtype='float32')
             require(sha(source, job.check) == row['sha256'], 'SOURCE_CHANGED', source.name)
             if rate != sample_rate:
@@ -431,8 +421,6 @@ def prepare(job, inspected, sample_rate):
                 data = np.pad(data, round(sample_rate*.10))
             atomic(target, lambda f: sf.write(f, data, sample_rate, format='WAV', subtype='FLOAT'))
             budget.save_pcm(pcm, target)
-        elif not target.is_file() or sha(target) != sha(pcm):
-            atomic(target, lambda f: f.write(pcm.read_bytes()))
     put_text(inside(dest, 'transcriptions.csv'), text.getvalue())
     job.records['dataVersion'] = stamp
     job.summary['sampleRate'] = sample_rate

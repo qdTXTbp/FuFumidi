@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import shutil
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from studio import alignment, cli, dataset, jobs, package, profiles, training, vocoder
+from studio.prep_cache import take_cache
 from studio.project import Job, StudioError, atomic, inside, put_json, read_json, sha
 
 
@@ -262,6 +264,55 @@ class Studio(unittest.TestCase):
         with self.assertRaises(StudioError) as err:
             dataset.prepare(repeat, ready, 32000)
         self.assertEqual(err.exception.code, 'SOURCE_CHANGED')
+
+    def test_cache_does_not_claim_unrelated_records_or_changed_pcm(self):
+        original = self.wav('a')
+        cache = take_cache(self.job(action='prepare'))
+        copied = self.work/'copy.wav'
+        copied.write_bytes(b'keep prior dataset')
+        pcm = cache.path('pcm-44100', sha(original) + '.wav')
+        cache.save_pcm(pcm, original)
+        self.assertTrue(cache.restore_pcm(pcm, copied, original.stat().st_size))
+        self.assertEqual(sha(copied), sha(original))
+        pcm.write_bytes(b'hand replaced take')
+        self.assertFalse(cache.restore_pcm(pcm, copied, original.stat().st_size))
+        cache.save_pcm(pcm, original)
+        self.assertEqual(pcm.read_bytes(), b'hand replaced take')
+        self.assertEqual(sha(copied), sha(original))
+        foreign = cache.path('alignment', 'c'*64 + '.json')
+        put_json(foreign, {'memo': 'not a cache entry'})
+        cache.save_json(foreign, {'result': {}})
+        self.assertEqual(read_json(foreign), {'memo': 'not a cache entry'})
+        self.assertEqual(cache.job.summary['takeCacheSkipped'], 2)
+
+    def test_cache_budget_protects_source_checkpoint_and_unknown_files(self):
+        original = self.wav('a')
+        expected = sha(original)
+        checkpoint = self.work/'checkpoints'/'resume.ckpt'
+        atomic(checkpoint, lambda out: out.write(b'resume'))
+        first = take_cache(self.job(action='prepare'))
+        pcm = first.path('pcm-44100', expected + '.wav')
+        first.save_pcm(pcm, original)
+        stale = time.time() - 10*86400
+        for item in pcm.parent.iterdir():
+            os.utime(item, (stale, stale))
+        foreign = first.path('quality-v1', 'b'*64 + '.json')
+        put_json(foreign, {'memo': 'unowned'})
+        os.utime(foreign, (stale, stale))
+        disabled = take_cache(self.job(action='prepare', takeCacheGiB=0))
+        self.assertIsNone(disabled.path('pcm-44100', pcm.name))
+        self.assertTrue(pcm.exists())
+        cache = take_cache(self.job(action='prepare'))
+        cache.limit = 1024  # Exercise pressure without allocating a gigabyte.
+        dest = cache.path('quality-v1', 'c'*64 + '.json')
+        cache.save_json(dest, {'levels': {}})
+        self.assertTrue(dest.exists())
+        self.assertFalse(pcm.exists())
+        self.assertEqual(sha(original), expected)
+        self.assertEqual(checkpoint.read_bytes(), b'resume')
+        self.assertEqual(read_json(foreign), {'memo': 'unowned'})
+        self.assertEqual(cache.used, dest.stat().st_size + foreign.stat().st_size)
+        self.assertGreater(cache.job.summary['takeCacheFreed'], 0)
 
     def test_peak_disk_plan_uses_actual_mel_and_blocks_before_training_copies(self):
         self.wav('train')

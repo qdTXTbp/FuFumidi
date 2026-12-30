@@ -7,7 +7,7 @@ import math
 import re
 
 from .prep_cache import take_cache
-from .project import StudioError, digest, inside, read_json, require, sha
+from .project import digest, inside, require, sha
 
 
 def sound_pitch(wav):
@@ -255,14 +255,10 @@ class Aligner:
         key = digest([1, item['sha256'], terms, need_notes, pitch_version, None if fast else self.sofa_key])
         cache = take_cache(self.job)
         file = cache.path('alignment', key + '.json')
-        if file and file.is_file():
-            try:
-                data = read_json(file)
-                if digest(data['result']) == data['sha256']:
-                    self.job.summary['alignmentCache'] += 1
-                    return {**row, **data['result']['labels']}, data['result']['auto']
-            except (OSError, ValueError, KeyError, TypeError, StudioError):
-                pass
+        result = cache.restore_json(file, 'result', 'sha256')
+        if result and isinstance(result.get('labels'), dict) and isinstance(result.get('auto'), dict):
+            self.job.summary['alignmentCache'] += 1
+            return {**row, **result['labels']}, result['auto']
         pitch = sound_pitch(wav) if need_notes or fast else None
         info, labels = {}, {}
         seconds = item['seconds']

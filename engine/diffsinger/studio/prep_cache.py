@@ -7,12 +7,14 @@ processed directly into the dataset (or returned to the inspector).
 from __future__ import annotations
 
 from functools import wraps
+import hashlib
 import json
 import re
 import stat
 import time
 
-from .project import atomic, bounded_int, digest, put_json, put_text, read_json, sha
+from .jobs import copy_file
+from .project import StudioError, atomic, bounded_int, digest, put_json, put_text, read_json, sha
 
 
 _OWNER = 'FuFumidi/take-cache/v1'
@@ -29,6 +31,26 @@ def _plain(path, directory=False):
     if directory:
         return stat.S_ISDIR(info.st_mode)
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _identity(path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _record(marker):
+    """A missing, invalid or foreign receipt can never authorize a replacement."""
+    try:
+        if not _plain(marker) or marker.lstat().st_size > 2**20:
+            return None
+        record = read_json(marker, limit=2**20)
+        if (isinstance(record, dict) and record.get('owner') == _OWNER
+                and record.get('key') == marker.stem):
+            return record
+    except (OSError, ValueError, RecursionError, StudioError):
+        # Only read_json runs here. Cancellation checks remain outside.
+        pass
+    return None
 
 
 def _optional(write):
@@ -100,15 +122,16 @@ class TakeCache:
             if (self.path(marker.parent.name, marker.name) != marker or not _plain(marker)
                     or marker.lstat().st_mtime != stamp or marker.lstat().st_size > 2**20):
                 return
-            record = read_json(marker)
-            if (not isinstance(record, dict) or record.get('owner') != _OWNER
-                    or record.get('key') != marker.stem):
+            versions = {marker: _identity(marker)}
+            record = _record(marker)
+            if not record:
                 return
             files = [marker]
             if marker.suffix == '.receipt' and marker.parent.name.startswith('pcm-'):
                 wav, checksum = marker.with_suffix('.wav'), marker.with_suffix('.sha256')
                 if not _plain(wav) or not _plain(checksum) or checksum.lstat().st_size != 64:
                     return
+                versions.update({wav: _identity(wav), checksum: _identity(checksum)})
                 if (record.get('pcm') != checksum.read_text('ascii')
                         or record['pcm'] != sha(wav, self.job.check)):
                     return
@@ -122,15 +145,20 @@ class TakeCache:
                 return
             for file in files:
                 if (self.path(file.parent.name, file.name) != file or not _plain(file)
-                        or file.lstat().st_mtime > stamp):
+                        or file.lstat().st_mtime > stamp or _identity(file) != versions[file]):
                     return
             for file in files:
-                size = file.lstat().st_size
+                # A sync client or another editor can replace a file while we
+                # verify its companions. Never unlink that replacement.
+                if (self.path(file.parent.name, file.name) != file or not _plain(file)
+                        or _identity(file) != versions[file]):
+                    return
+                size = versions[file][2]
                 file.unlink()
                 self.used -= size
                 self.job.summary['takeCacheFreed'] += size
                 self.job.summary['takeCacheBytes'] = self.used
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
             return
 
     def _admit(self, path, size):
@@ -148,9 +176,21 @@ class TakeCache:
         self.used += size
         self.job.summary['takeCacheBytes'] = self.used
 
+    def restore_json(self, path, body, signature):
+        if path is None or self.path(path.parent.name, path.name) != path:
+            return None
+        record = _record(path)
+        if not record or not isinstance(record.get(body), dict):
+            return None
+        try:
+            return record[body] if digest(record[body]) == record.get(signature) else None
+        except (ValueError, RecursionError, TypeError):
+            return None
+
     @_optional
     def save_json(self, path, values):
-        if path is None:
+        if (path is None or self.path(path.parent.name, path.name) != path
+                or (path.exists() and not _record(path))):
             self.job.summary['takeCacheSkipped'] += 1
             return
         data = dict(values, owner=_OWNER, key=path.stem)
@@ -160,18 +200,65 @@ class TakeCache:
             atomic(path, lambda out: out.write(raw))
             self._account(len(raw) - before)
 
+    def restore_pcm(self, path, target, max_bytes):
+        """Restore only an owned take. A changed cache must not replace a good dataset."""
+        if path is None:
+            return False
+        checksum, receipt = path.with_suffix('.sha256'), path.with_suffix('.receipt')
+        try:
+            if any(self.path(f.parent.name, f.name) != f or not _plain(f)
+                   for f in (path, checksum, receipt)):
+                return False
+            record = _record(receipt)
+            if (not record or checksum.stat().st_size != 64 or path.stat().st_size > max_bytes
+                    or checksum.read_text('ascii') != record.get('pcm')):
+                return False
+            expected = record['pcm']
+            if (target.is_file() and target.stat().st_size <= max_bytes
+                    and sha(target, self.job.check) == expected):
+                return sha(path, self.job.check) == expected
+
+            def write(out):
+                h = hashlib.sha256()
+                with path.open('rb') as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b''):
+                        self.job.check()
+                        if out.tell() + len(block) > max_bytes:
+                            raise ValueError('take cache size changed')
+                        h.update(block)
+                        out.write(block)
+                if h.hexdigest() != expected:
+                    raise ValueError('take cache checksum changed')
+
+            atomic(target, write)
+            return True
+        except (OSError, ValueError):
+            # Fall back to the original recording. Do not swallow cancellation.
+            return False
+
     @_optional
     def save_pcm(self, path, target):
         # The independent dataset copy is always written first.
-        if not self._admit(path, target.stat().st_size + 512):
+        if path is None:
+            self.job.summary['takeCacheSkipped'] += 1
             return
         checksum, receipt = path.with_suffix('.sha256'), path.with_suffix('.receipt')
         group = (path, checksum, receipt)
         if any(self.path(file.parent.name, file.name) != file for file in group):
             self.job.summary['takeCacheSkipped'] += 1
             return
+        prior = _record(receipt) if receipt.exists() else None
+        if any(file.exists() for file in group):
+            # Refresh our own damaged checksum only. A replaced recording or
+            # one with no verifiable receipt is never a writable target.
+            if (not prior or (path.exists() and (path.stat().st_size > target.stat().st_size + 4096
+                    or prior.get('pcm') != sha(path, self.job.check)))):
+                self.job.summary['takeCacheSkipped'] += 1
+                return
+        if not self._admit(path, target.stat().st_size + 512):
+            return
         before = sum(file.stat().st_size for file in group if file.exists())
-        atomic(path, lambda out: out.write(target.read_bytes()))
+        copy_file(target, path)
         value = sha(path, self.job.check)
         put_text(checksum, value)
         put_json(receipt, dict(owner=_OWNER, key=path.stem, pcm=value))
