@@ -125,4 +125,35 @@ const shutdown=fs.watch(dir,(_type,file)=>{
   app.quit();
 });
 app.once('will-quit',()=>{shutdown.close();note('will quit')});
+// A hidden Chromium window may throttle rAF to 1 Hz even when timers are
+// unthrottled. Ask Electron to drive a real offscreen surface for timing
+// checks. No pixel reads, picture captures, synthetic clocks or render hooks.
+if(process.env.FU_OFFSCREEN_HZ){
+  const hz=Number(process.env.FU_OFFSCREEN_HZ);
+  if(![60,120].includes(hz)||!process.env.FU_NO_CAPTURE||!process.env.FU_SKIP_REPAINT)
+    throw Error('Offscreen timing requires no-capture QA, 60 or 120 Hz');
+  const windows=require(path.join(root,'main/window.js')),create=windows.createWindow;
+  windows.createWindow=options=>create({...options,BrowserWindow:new Proxy(options.BrowserWindow,{
+    construct(Window,[config]){
+      if(config.show!==false)throw Error('Offscreen QA must be hidden');
+      const win=new Window({...config,webPreferences:{...config.webPreferences,offscreen:true}});
+      const web=win.webContents;
+      if(!web.isOffscreen())throw Error('Offscreen rendering unavailable');
+      web.setFrameRate(hz);
+      note('offscreen Hz='+web.getFrameRate());
+      const target=path.join(dir,'resources.jsonl');
+      const poll=setInterval(()=>{
+        if(win.isDestroyed())return;
+        const processes=app.getAppMetrics().map(p=>({
+          pid:p.pid,created:p.creationTime,type:p.type,cpuSeconds:p.cpu.cumulativeCPUUsage,
+          workingSetKiB:p.memory.workingSetSize,privateKiB:p.memory.privateBytes
+        }));
+        fs.appendFileSync(target,JSON.stringify({at:Date.now(),processes})+'\n');
+      },1000);
+      poll.unref();
+      win.once('closed',()=>clearInterval(poll));
+      return win;
+    }
+  })});
+}
 require(path.join(root,'main.js'));

@@ -110,6 +110,12 @@ export async function run(test,opts={}){
     await test({a,$,wait:sleep,log,move,down,up,shot,click,rect,btn,key,txt,choose,dir:fixtures});
     assert.deepEqual(a.exceptions,[]);
     assertHidden(a);
+    if(process.env.FU_OFFSCREEN_HZ){
+      const file=path.join(a.dataRoot,'resources.jsonl');
+      const lifecycle=fs.readFileSync(path.join(a.dataRoot,'lifecycle.txt'),'utf8');
+      assert.ok(lifecycle.split('\n').includes('offscreen Hz='+process.env.FU_OFFSCREEN_HZ));
+      fs.copyFileSync(file,path.join(a.evidence,'resources.jsonl'),fs.constants.COPYFILE_EXCL);
+    }
     log('Verified invisible test window, no tray icons')
   }catch(e){try{await shot('failed');log(await txt())}catch{}throw e}finally{
     try{log("Exceptions",JSON.stringify(a.exceptions).slice(0,500),"Console",JSON.stringify(a.consoleErrors).slice(0,500))}catch{}

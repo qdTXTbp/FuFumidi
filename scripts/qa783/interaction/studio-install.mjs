@@ -35,6 +35,20 @@ await run(async({a,$,dir,wait,click,key,log})=>{
   const edition=key=>path.join(a.dataRoot,key,'edition-2');
   const library=edition('diffsinger-voicebanks');
   const label='Studio-783-QA';
+  // Optional comparison of two isolated builds. Only supply an authorised
+  // holdout word, never a training or validation excerpt. No fabricated ratings.
+  const holdout=process.env.FU_STUDIO_AUTHORIZED_TEST_WORD;
+  if(holdout){
+    assert.match(holdout,/^[a-z]+$/);
+    const base=fs.realpathSync(process.env.FU_STUDIO_BASE);
+    const original=JSON.parse(fs.readFileSync(path.join(base,manifest),'utf8'));
+    assert.equal(original.kind,'acoustic');assert.equal(original.language,info.language);
+    assert.ok(!original.diagnostic && original.vocoder.sha256===info.vocoder.sha256);
+    assert.notEqual(hash(path.join(base,manifest)),identity);
+    const reference=path.join(library,'Studio-Reference');
+    fixture(base,reference,manifest);
+    for(const [file,sha] of Object.entries(original.files))fixture(base,reference,file,sha);
+  }
   const installed=path.join(library,label);
   fs.mkdirSync(workspace);
   fixture(source,bank,manifest,identity);
@@ -110,5 +124,41 @@ await run(async({a,$,dir,wait,click,key,log})=>{
   assert.ok(!await $('!!'+failed),'phrase playback error');
   if(info.language==='en')assert.equal(await $(query('.phrases .words')+'.title'),'ah');
   log('PASS studio added track and first-note playback');
+  if(holdout){
+    const tools=async()=>{
+      if(!await $('!!document.querySelector("[data-guide=sing-tab-training]")?.getClientRects().length'))
+        await click('[data-guide=sing-tools]');
+    };
+    await tools();await click('[data-guide=roll-phrases]');
+    await click('[data-guide=sing-phrase-lyrics]');
+    await click('.singdlg-ta');await key('Ctrl+A');await a.type(holdout);
+    await click('.singdlg-foot button','填入');
+    await ready(query('.phrases .words')+'.title==='+JSON.stringify(holdout));
+    await tools();await click('[data-guide=sing-tab-training]');
+    await click('[data-guide=ds-local]');
+    await click('[data-ds-listen] summary');
+    const bank='[data-ds-candidate]';
+    await ready('Array.from(document.querySelectorAll("'+bank+'")).filter(e=>e.value&&!e.disabled).length===2');
+    const pair=await $('Array.from(document.querySelectorAll("'+bank+'"),e=>e.value)');
+    assert.deepEqual(pair.map(x=>path.basename(x)).sort(),[label,'Studio-Reference'].sort());
+    const compare='[data-ds-compare]';
+    await click('[data-ds-listen] fieldset input[value=sustain]');
+    assert.equal(await $(query(compare)+'.disabled'),true);
+    await click('[data-ds-consent]');
+    await ready(query(compare+':enabled'));await click(compare);
+    const take=i=>'[data-ds-audition="'+i+'"]';
+    const issue='[data-ds-listen] [role=alert]';
+    await a.waitFor(query(take(1))+'||'+query(issue),{timeout:90000,message:'two takes'});
+    assert.equal(await $(query(issue)+'?.innerText||""'),'');
+    for(const i of [0,1]){
+      await click(take(i));
+      await ready(query(take(i))+'.innerText.includes("再听一次")');
+    }
+    const empty=await $('Array.from(document.querySelectorAll(".take input"),e=>e.value)');
+    assert.equal(empty.length,10);assert.ok(empty.every(v=>v===''));
+    assert.ok(await $(query('[data-ds-listen] button.primary:disabled')+'?.innerText.includes("揭晓顺序")'));
+    assert.equal(await $('document.querySelectorAll(".take b").length'),0);
+    log('PASS blinded A/B: two completed playbacks, no ratings, reveal remains locked');
+  }
   assert.deepEqual(a.consoleErrors,[]);
 },{w:1420,h:930});

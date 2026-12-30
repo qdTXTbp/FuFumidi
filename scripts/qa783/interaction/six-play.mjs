@@ -81,9 +81,10 @@ await run(async({dir,a,$,txt,log,shot,rect,click,btn,choose,key,wait,move,down,u
    }
    const finalAt=await $('document.querySelector(".rs-time")?.innerText');
    log('profile',production,profile,JSON.stringify(samples.map(p=>[p.at,p.value])));
-   fs.writeFileSync(path.join(a.evidence,'six-profile.json'),JSON.stringify({production,profile,geo,finalAt,samples},null,2),{flag:'wx'});
+   fs.writeFileSync(path.join(a.evidence,'six-profile.json'),JSON.stringify({production,profile,geo,finalAt,samples,offscreenHz:Number(process.env.FU_OFFSCREEN_HZ)||null,started,ended:Date.now()},null,2),{flag:'wx'});
    assert.ok(samples.length,'No HUD samples. Check hidden window throttling and display availability.');
    assert.ok(samples.length>=7,'Fewer than seven complete measurement windows');
+   assert.ok(samples.some(p=>p.frames*1000/p.elapsed>2),'Background throttling: not a valid performance run');
    assert.ok(shownSeconds(finalAt)>=13);
    await click('.rs-hold');
    await test('!!document.querySelector("[data-resume]")');await wait(370);

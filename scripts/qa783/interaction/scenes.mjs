@@ -8,6 +8,33 @@ process.env.FU_NO_CAPTURE='1';
 
 await run(async({a,$,dir,wait,click,btn,choose,key,move,log})=>{
   const file=path.join(a.evidence,'scenes.jsonl');
+  const profile=async(scene,expected)=>{
+    if(!process.env.FU_OFFSCREEN_HZ)return;
+    // Observe the compositor's rAF opportunities without touching the player's
+    // clock or rendering internals. This does not measure physical scanout.
+    const result=await $(`new Promise(resolve=>{
+      const frames=[], start=Date.now(), canvas=document.querySelector("#vizRoll");
+      const begin=Number(document.querySelector(".viz-hud .hud-seek").value);
+      function sample(t) {
+        frames.push(t);
+        if(t-frames[0]<1910 && Date.now()-start<4000)return requestAnimationFrame(sample);
+        resolve({start,end:Date.now(),frames,style:canvas.dataset.stageRendered,
+          begin,finish:Number(document.querySelector(".viz-hud .hud-seek").value)});
+      }
+      requestAnimationFrame(sample);
+    })`);
+    assert.equal(result.style,expected);
+    assert.ok(result.finish>result.begin,scene+' playback must advance during profiling');
+    const deltas=result.frames.slice(1).map((t,i)=>t-result.frames[i]).sort((a,b)=>a-b);
+    const fps=1000*deltas.length/(result.frames.at(-1)-result.frames[0]);
+    assert.ok(fps>2,'Hidden window throttled, timings invalid');
+    const p95=deltas[Math.ceil(.95*deltas.length)-1];
+    const hz=Number(process.env.FU_OFFSCREEN_HZ);
+    const missed=deltas.reduce((n,x)=>n+Math.max(0,Math.round(x*hz/1000)-1),0);
+    fs.appendFileSync(path.join(a.evidence,'stage-profile.jsonl'),JSON.stringify({
+      scene,hz,fps,p95,missed,...result})+'\n');
+    log('PROFILE',scene,expected,Math.round(fps),p95.toFixed(2),missed);
+  };
   const check=(expr,message)=>a.waitFor(expr,{timeout:15000,message});
   const select=async(selector,value)=>{
     const query='document.querySelector('+JSON.stringify(selector)+')';
@@ -117,8 +144,10 @@ await run(async({a,$,dir,wait,click,btn,choose,key,move,log})=>{
     await click(playButton,'播放');
     await check('document.querySelector(".viz-hud .hud-btn")?.title==="暂停"','start playback');
     assert.equal((await record('playing',scene,enhanced,true)).transport,'暂停');
+    await profile(scene,enhanced);
     await select(style,'original');
     assert.equal((await record('original while playing',scene,'original',true)).transport,'暂停');
+    await profile(scene,'original');
     await select(style,enhanced);
     await click(playButton,'暂停');await wait(350);
     const paused=await record('pause',scene,enhanced,true);

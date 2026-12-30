@@ -54,7 +54,17 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 
 先设 `FU_PRODUCTION=classic`、`theatre` 或 `prism`，再将 `FU_PROFILE` 设为 `fast`、`balanced` 或 `fine`。该用例需要自动演示，请关闭 `FU_MANUAL`。它从设置页选择对应质量和平面、轻透视或弧形投影，打开诊断 HUD，逐次检查演出模式、六个实际键位和播放进度，在第 13 秒暂停并退出。用 `FU_NARROW=1` 检查 1030 × 710 窗口。
 
-`six-profile.json` 保存 HUD 读数。隐藏窗口在这一项测试中按 60 Hz 请求刷新，避免默认 125 ms 唤醒周期使读数出现固定间隔的长帧。显示器实际呈现帧率、端到端输入延迟和 GPU 负载仍需在前台窗口另行采样。
+性能采样时设置 `FU_NO_CAPTURE=1`、`FU_SKIP_REPAINT=1`、`FU_RECORD=0`，再设置 `FU_OFFSCREEN_HZ=60` 或 `120`。使用 Electron 离屏窗口驱动合成器，原有音频、输入、画面与计时逻辑照常运行。测试不读取像素。普通隐藏窗口可能被限至 1 Hz，不能用这种结果评价流畅性。
+
+- `six-profile.json` 保留 HUD 的逐秒统计、观察区间与目标频率。区间平均帧率取总帧数除以累计测量秒数。每秒 P95 的中位数和最高值要分开列出，并核查最长单帧和第一个窗口。
+- `scenes.mjs` 在相同环境下输出 `stage-profile.jsonl`，记录原版和增强版播放时的 rAF 时间戳和进度变化。用连续时间差估算调度间隔及未赶上的刷新机会。此数值不能判断播放器是否提交了每一帧，也不能代表实体屏幕的呈现延迟。
+- `resources.jsonl` 每秒记录本次 Electron 的进程 ID、创建时间、累计 CPU 秒数、工作集和私有内存。只对 ID 与创建时间均相同的进程做差，按采样秒数和逻辑处理器数折算 CPU 百分比。工作集求和可能重复统计共享页。显存可在同一采样窗口按 PID 对照 Windows GPU Process Memory 的 Dedicated Usage，缺失样本保留未测。
+
+### 英文声库安装与双版本试唱
+
+`studio-install.mjs` 需要 `FU_STUDIO_BANK` 指向实际训练导出目录，`FU_STUDIO_VOCODER` 指向其声码器目录。用隔离目录副本检查缺依赖时拒装、补齐依赖重试、清单和文件哈希、添加声部和首音播放开始与结束。不要把安装目录或个人曲库指定为测试输出。
+
+可选参数 `FU_STUDIO_BASE` 指向另一份同语言、同声码器的训练结果。`FU_STUDIO_AUTHORIZED_TEST_WORD` 仅填已核实授权、发音与训练及验证集隔离的英文单词。测试通过本句填词与本机制库界面随机合成两段，检查完整播放后未评分不能揭晓。不会写入任何听感分数。
 
 开发态输入事件验证不代表真实触控板、硬件触控笔、MIDI 设备、音频输出延迟或休眠恢复验证。
 
