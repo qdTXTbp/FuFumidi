@@ -87,16 +87,16 @@ onDeactivated(dismiss)
 
 <style scoped>
 .catalog-reorder { display:inline-grid;place-items:center;width:26px;height:26px;flex:none;padding:0;border:0;
-  color:var(--muted);background:transparent;border-radius:7px;cursor:pointer; }
+  color:var(--muted);background:transparent;border-radius:calc(var(--r-sm)*.7);cursor:pointer; }
 .catalog-reorder:is(:hover,:focus-visible,[aria-expanded="true"]),.catalog-position button:enabled:is(:hover,:focus-visible) {
   color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent); }
 .catalog-position { position:fixed;inset:auto;margin:0;min-width:144px;padding:5px;
   max-height:calc(100vh - 16px);max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain;
   background:var(--ui-popover,var(--canvas));border:1px solid var(--ui-edge,var(--hairline));
-  color:var(--ink);border-radius:10px;box-shadow:var(--sh-2);cursor:default; }
+  color:var(--ink);border-radius:var(--r-sm);box-shadow:var(--sh-2);cursor:default; }
 .catalog-position:popover-open {display:grid;gap:2px}
 .catalog-position button {text-align:left;padding:6px 12px;border:none;background:transparent;color:inherit;
-  font-size:var(--fs-sm);border-radius:6px;min-height:32px;cursor:pointer}
+  font-size:var(--fs-sm);border-radius:calc(var(--r-sm)*.6);min-height:32px;cursor:pointer}
 .catalog-position button:disabled {opacity:.44;cursor:default}
 .catalog-position small {padding:6px;color:var(--muted)}
 @media (pointer:coarse) {.catalog-reorder{width:38px;height:38px}.catalog-position button{min-height:42px}}

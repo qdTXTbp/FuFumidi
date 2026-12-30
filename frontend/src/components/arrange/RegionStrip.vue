@@ -176,6 +176,6 @@ button[aria-pressed=true] {border-color:var(--brand);color:var(--brand)}
 output {position:absolute;right:5px;top:3px;z-index:3;background:var(--surface);padding:3px;pointer-events:none;max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fields {gap:var(--sp-2);overflow-x:auto;padding:3px 6px;white-space:nowrap}
 .fields>* {flex:none}
-.fields label {gap:4px}
+.fields label {gap:var(--sp-1)}
 .fields input {width:94px;padding:2px 5px;box-sizing:border-box}
 </style>

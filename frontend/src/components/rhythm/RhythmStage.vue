@@ -532,7 +532,7 @@ onBeforeUnmount(()=>{
 .rh-stage .rs-center .rs-diag {position:absolute;right:0;top:100%;white-space:nowrap;}
 @media(max-width:720px){
   .rh-stage .rs-center .rs-diag{
-    top:max(58px,8vh);right:2.58vw;padding:0 .35em;font-size:11px;letter-spacing:0;pointer-events:none;
+    top:max(58px,8vh);right:2.58vw;padding:0 .35em;font-size:var(--fs-xs);letter-spacing:0;pointer-events:none;
   }
   .rh-stage .rs-center .rs-diag::before{display:none;}
 }

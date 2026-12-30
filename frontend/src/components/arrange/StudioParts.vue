@@ -567,7 +567,7 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
 .hint.invalid {color:var(--t-err)}
 .lanes {overflow:auto;scrollbar-width:thin}
 .boundary {height:9px;cursor:ns-resize;touch-action:none;display:grid;place-items:center}
-.boundary::after {content:'';width:54px;height:3px;border-radius:2px;background:var(--muted)}
+.boundary::after {content:'';width:54px;height:3px;border-radius:var(--r-pill);background:var(--muted)}
 .boundary:hover::after,.boundary:focus-visible::after {background:var(--brand)}
 .boundary:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
 .lane,.head,.inspect,.name,.inspect label {display:flex;align-items:center;gap:var(--sp-1)}
