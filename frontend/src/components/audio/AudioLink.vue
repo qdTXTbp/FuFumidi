@@ -65,6 +65,9 @@ const audioItems=computed(()=>filters(audio.library,sourceQuery.value,row.value?
 const midiItems=computed(()=>filters(app.midiSongs,midiQuery.value,midiId.value));
 function selectAudio(id){audio.alignmentId=id;audio.prefs.selected=id;audio.savePrefs();}
 const pairOver=ref(false);
+function pairDragOver(e){
+  pairOver.value=allowFiles(e,()=>{pairOver.value=false;});
+}
 const {offer,importMidi,pairBusy,reset:resetPair}=usePairDrop((source,id)=>{
   if(source.id===row.value?.id&&id!==midiId.value)pickMidi(id);
 });
@@ -266,7 +269,7 @@ async function open(purpose){
     </template>
     <template v-else>
       <div class="sources" data-pair-target :class="{'pair-over':pairOver}" :title="t('拖入 MIDI 预览配对')"
-        @fufu-pair-midi.stop="offer(row,$event.detail?.midiId)" @dragover="pairOver=allowFiles($event)"
+        @fufu-pair-midi.stop="offer(row,$event.detail?.midiId)" @dragover="pairDragOver"
         @dragleave="$event.currentTarget.contains($event.relatedTarget)||(pairOver=false)"
         @drop.stop.prevent="dropMidi">
         <label><b>{{t('音频')}}</b>

@@ -42,7 +42,7 @@ const {keys,table,selected,marked,active,multi,manual,drag,preview,held,external
 const smartEditor=ref(null);
 const removable=computed(()=>audio.active&&!audio.active.smart||['queue','favorites'].includes(prefs.list));
 function over(e){
-  if(allowFiles(e))external.value=e.target.closest('[data-audio-slot]')?.dataset.audioSlot||'';
+  if(allowFiles(e,()=>{external.value='';}))external.value=e.target.closest('[data-audio-slot]')?.dataset.audioSlot||'';
 }
 function leave(e){if(!e.currentTarget.contains(e.relatedTarget))external.value='';}
 watch(reset,()=>{limit.value=96;menu.value=null;});

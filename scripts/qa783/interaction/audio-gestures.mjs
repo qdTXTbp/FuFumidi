@@ -103,7 +103,7 @@ await run(async({a,$,dir,wait,click,btn,rect,move,down,up,key,log})=>{
   record(7,'drop into empty audio library, cancel over row, then add second WAV',{titles,cancelledCount:1,initial});
 
   async function reorder(row,handle,read){
-    const before=await read(),reversed=[before[1],before[0]];
+    const before=await read(),reversed=[before[1],before[0],...before.slice(2)];
     const source=await point(row+' '+handle,1),dest=await point(row,0,.37,.18);
     const preview=async()=>{
       await ready(q('.audio-ghost')+'&&'+q(row+'.before'));
@@ -132,6 +132,8 @@ await run(async({a,$,dir,wait,click,btn,rect,move,down,up,key,log})=>{
   record(10,'cancel file drop, add exact copy to favorites, verify deduplication and undo',
     {favoriteSlot:original,afterUndo:await text(favorites+' small'),library:await slots()});
 
+  const existing=await listNames();
+  assert.deepEqual(existing,['默认歌单']);
   for(const name of ['QA-A','QA-B']){
     await click(shelf+' button[aria-label="新建歌单"]');
     await click('#global-prompt-input');
@@ -139,7 +141,7 @@ await run(async({a,$,dir,wait,click,btn,rect,move,down,up,key,log})=>{
     await ready(q(lists+'[title="'+name+'"].active'));
     await ready('!'+q('#global-prompt-input'));
   }
-  assert.deepEqual(await listNames(),['QA-A','QA-B']);
+  assert.deepEqual(await listNames(),[...existing,'QA-A','QA-B']);
   const playlistHistory=await reorder(lists,'.handle',listNames);
   await click(library);await songsReady(2);
   const dest=lists+'[title="QA-A"]';

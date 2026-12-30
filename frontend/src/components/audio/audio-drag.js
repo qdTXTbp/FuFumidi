@@ -1,4 +1,5 @@
 import {onBeforeUnmount,onDeactivated,shallowRef,nextTick} from 'vue';
+import {isFileDrag, watchFileOffer} from '../../core/creation/file-drop.js';
 import {pointerDrag} from '../../core/direct-manipulation.js';
 
 // A gesture owns the viewport, not the rendered slice. Store only IDs; geometry
@@ -87,8 +88,9 @@ export function historyKeys(e,audio){
   e.preventDefault();e.stopPropagation();audio.undoList(redo);restoreFocus(e.target,e.currentTarget);
 }
 
-export function allowFiles(e){
-  if(!e.dataTransfer?.types?.includes('Files'))return false;
+export function allowFiles(e, clear){
+  if(!isFileDrag(e.dataTransfer))return false;
+  if(clear)watchFileOffer(e,clear);
   e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect='copy';
   return true;
 }

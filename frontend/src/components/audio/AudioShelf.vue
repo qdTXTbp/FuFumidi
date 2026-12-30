@@ -45,7 +45,7 @@ function step(e,id){
   if(target){audio.reorderLists(id,target.id,up);restoreFocus(e.target);}
 }
 function over(e){
-  if(!allowFiles(e))return;
+  if(!allowFiles(e,()=>{hover.value='';}))return;
   const target=e.target.closest('[data-audio-target]');
   hover.value=target&&!target.hasAttribute('data-read-only')?target.dataset.audioTarget:'';
 }
