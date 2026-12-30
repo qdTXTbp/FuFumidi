@@ -106,7 +106,7 @@ export const audioFormats = [
     action: 'wav', secondary: 'edit',
   },
   {
-    name: 'FuFumidi · .fufumidi',
+    name: 'FuFumidi · .fufu',
     state: 'supported',
     note: '用保存工程保留可编辑版本。迁移时保留原始素材、声库和模型清单，再用打开工程复核资源。',
     action: 'edit',

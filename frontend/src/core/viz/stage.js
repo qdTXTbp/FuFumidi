@@ -1,3 +1,5 @@
+import { enhancedStage } from './scenes/adapter.js';
+import { sceneSnapshot } from './scenes/settings.js';
 import { createCourt } from './stone-court.js';
 import { measureMap } from '../measure_map.js';
 import { pedalRelease, vizTrackColor } from '../viz.js';
@@ -8,6 +10,7 @@ import { mapSongToB, createBRenderer } from './replica/B/index.js';
 // Both stage renderers use the same preferences in the live and video paths.
 export function stagePrefs(p={}) {
   return {
+    ...(p.scenes?{scenes:sceneSnapshot(p.scenes)}:{}),
     aScene:p.aScene==='court' ? 'court' : 'classic',
     aLabels:['auto','all','off'].includes(p.aLabels) ? p.aLabels : 'auto',
     aFocus:p.aFocus !== false, aVoices:p.aVoices === true, aPulse:p.aPulse === true,
@@ -45,10 +48,19 @@ function assignLanes(notes) {
   for (const n of notes) if (!n.isDrum) n.lane = parts.get(n.track*16+n.channel).lane;
 }
 
-export function prepareStoneStage(song,opts) {
+export function prepareStoneStage(song,opts={}) {
+  const original=()=>originalStone(song,opts);
+  return enhancedStage(song,opts.aScene==='court'?'court':'classic',opts,original) || original();
+}
+
+function originalStone(song,opts) {
   const mapped = mapFuFumidiSong(song);
-  const color = stageColors(song, opts.fx);
-  for (const n of mapped.notes) n.color = color(n.track, n.pitch, Math.round(n.velocity * 127));
+  // Only the old court accepts event colours. The upstream A and B palettes
+  // stay intact; selected palettes are consumed by the enhanced timeline.
+  if (opts.aScene === 'court') {
+    const color = stageColors(song, opts.fx);
+    for (const n of mapped.notes) n.color = color(n.track, n.pitch, Math.round(n.velocity * 127));
+  }
   if (opts.aScene !== 'court' && opts.aVoices) assignLanes(mapped.notes);
   const meter = measureMap(song);
   const weights = new Map();
@@ -95,14 +107,12 @@ export function trailEvents(song,opts) {
     stableCamera:opts.bBalance,
   });
   const events = mapped.events;
-  const color = stageColors(song, opts.fx);
   const release = opts.bSustain && song.secToTick && song.baseSec ? pedalRelease(song) : null;
   const retrigger = new Map();
   let lo=events.length,hi=events.length;
   for (let i=events.length-1;i>=0;i--) {
     const e=events[i];
-    e.color = color(e.trackIndex, e.pitch, e.midiVelocity);
-    const key=e.channel*128+e.pitch;
+    const key=(e.trackIndex*16+e.channel)*128+e.pitch;
     if (release && !e.isDrum) {
       const end = Math.round(song.secToTick(e.end));
       const lifted = release({end,ch:e.channel},song.tracks[e.trackIndex]);
@@ -115,13 +125,16 @@ export function trailEvents(song,opts) {
       while (lo && events[lo-1].start >= e.start-.10) lo--;
       while (hi && events[hi-1].start > e.start+.10) hi--;
       const exposure = Math.min(1,Math.sqrt(8/Math.max(1,hi-lo)));
-      e.velocity = Math.max(.06, e.velocity*exposure);
-      e.midiVelocity = Math.round(127*e.velocity);
+      e.displayVelocity = Math.max(.06, e.velocity*exposure);
     }
   }
   return mapped;
 }
-export function prepareLightStage(song,opts,fps) {
+export function prepareLightStage(song,opts={},fps) {
+  const original=()=>originalLight(song,opts,fps);
+  return enhancedStage(song,'trail',opts,original) || original();
+}
+function originalLight(song,opts,fps) {
   const {events,options} = trailEvents(song,opts);
   if (fps>0) options.fixedDeltaTime = 1/fps;
   return createBRenderer(events,options);

@@ -36,12 +36,14 @@ async function d1PutSongMeta(env, row) {
 }
 
 async function d1PutSongMetaMany(env, rows) {
+  // /songs/put carries bytes. A later /sync contains only metadata and
+  // must keep the last validated blob when no replacement was provided.
   const stmts = rows.map((row) => env.DB.prepare(
     `INSERT INTO songs (user_id,id,name,data,meta,updated_at,deleted) VALUES (?1,?2,?3,?4,?5,?6,?7)
      ON CONFLICT(user_id,id) DO UPDATE SET
-       name=excluded.name, meta=excluded.meta,
+       name=excluded.name, meta=excluded.meta, data=COALESCE(excluded.data,songs.data),
        updated_at=excluded.updated_at, deleted=excluded.deleted`
-  ).bind(row.user_id, row.id, row.name, null, row.meta, row.updated_at, row.deleted ? 1 : 0));
+  ).bind(row.user_id, row.id, row.name, row.data ?? null, row.meta, row.updated_at, row.deleted ? 1 : 0));
   for (let i = 0; i < stmts.length; i += BATCH_STMTS) {
     await env.DB.batch(stmts.slice(i, i + BATCH_STMTS));
   }

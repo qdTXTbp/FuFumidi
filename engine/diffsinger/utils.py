@@ -259,41 +259,21 @@ def _copy_resampled_segment(src: Sequence[float], src_start: int, src_len: int,
 def padded_word_div_and_dur(phrase, durations: Sequence[int], is_vowel,
                             frame_ms: float, head_frames: int, tail_frames: int
                             ) -> Tuple[List[int], List[int]]:
-    """对应 `PaddedWordDivAndDur`（`:124-174`）—— variance 的 **word 编码模式**。
+    """OpenUtau DiffSingerUtils.WordDivAndDur，供 dspitch 和 dsvariance 共用。
 
-    ★ 与音素化器里的 `word_div`/`word_dur` 是**不同的函数**：
-      这里按**元音**（`is_vowel`）切"字"，而不是按音符分组。
-    ★ 只在 `dsvariance/dsconfig.yaml` 的 `predict_dur: true` 时用到；
-      本声库是 `false`（走 `ph_dur` 分支），但换声库会用到 —— 两条都要实现。
+    每个元音开启一组，尾端 SP 单独成组。后续推理仍需完整的 ph_dur。
     """
     segments = padded_segments(phrase.phones, frame_ms, head_frames, tail_frames)
-    result_dur: List[int] = []
-    result_div: List[int] = []
-    f0 = durations[0] if durations else 0
-    x = f0
-    l = 0
-    while l < len(segments):
-        r = l
-        v = False
-        while r < len(segments):
-            if r > l:
-                _, _, index = segments[r]
-                if index >= 0 and is_vowel(segments[r][0]):
-                    break
-            r += 1
-        if r + 1 < len(durations) and l < len(durations) and r < len(durations):
-            result_dur.append(durations[r])
-            del durations[r]
-        else:
-            result_dur.append(0)
-        r -= l
-        if r <= 0:
-            break
-        result_div.append(r)
-        x += r
-        l += r
-    del f0
-    return result_div, result_dur
+    if len(segments) < 3 or len(segments) != len(durations):
+        raise ValueError('词组与音素时长不匹配')
+    boundaries = [i for i, (phone, _, index) in enumerate(segments)
+                  if index >= 0 and is_vowel(phone)]
+    if not boundaries:
+        boundaries = [len(segments) - 2]
+    cuts = [0, *boundaries, len(segments) - 1, len(segments)]
+    spans = list(zip(cuts, cuts[1:]))
+    return ([end - start for start, end in spans],
+            [sum(durations[start:end]) for start, end in spans])
 
 
 # ---------------------------------------------------------------- 方差 delta

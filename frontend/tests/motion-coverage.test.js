@@ -129,7 +129,9 @@ test('任务中心空态 / 刷新入口 + 无标签时不显示孤立的「全�
 
 test('引导步骤 / 音游舞台切换走 key 重挂载或 Transition', () => {
   assert.match(read('../src/components/GuideOverlay.vue'), /<div class="guide-step" :key="stepIdx">/);
-  assert.match(read('../src/views/ViewRhythm.vue'), /<Transition name="rh-fade" mode="out-in">/);
+  const view = read('../src/views/ViewRhythm.vue');
+  assert.match(view, /<Transition name="rh-fade" mode="out-in" @before-leave="retireOverlay">/);
+  assert.match(view, /function retireOverlay\(el\)[\s\S]*?el\.inert=true;[\s\S]*?removeAttribute\('aria-modal'\)/);
   // 外观抽屉支持 Esc 关闭（之前只能点遮罩）
   assert.match(read('../src/components/AppearancePanel.vue'), /if \(\(e\.key === 'Escape' \|\| e\.key === 'Esc'\) && state\.ui\.appearanceOpen\)/);
 });
@@ -149,8 +151,10 @@ test('可视化方式切换：mode-swap 揭幕动画 + 引擎缓存 / 空闲预�
   assert.match(viz, /function warmReplicaStages\(\)/);
   assert.match(viz, /scheduleWarmStages\(\)/);
   // 选项 / 视效 / 曲目变化仍必须让缓存失效
-  assert.match(viz, /watch\(\[stoneScene, aFocus, aLabels, aVoices, aPulse\], \(\) => \{ if \(vizA\) disposeA\(\); \}\)/);
-  assert.match(viz, /watch\(\[bTilt, bLinkMode, bSingleArc, bSustain, bBalance\], \(\) => \{ if \(vizB\) disposeB\(\); \}\)/);
+  assert.match(viz, /watch\(\[stoneScene, aFocus, aLabels, aVoices, aPulse\], disposeA\)/);
+  assert.match(viz, /function disposeA\(\) \{[^]*?vizA\?\.dispose\?\.\(\);[^]*?vizA = vizASong = null;/);
+  assert.match(viz, /watch\(\[bTilt, bLinkMode, bSingleArc, bSustain, bBalance\], disposeB\)/);
+  assert.match(viz, /function disposeB\(\) \{[^]*?vizB\?\.dispose\?\.\(\);[^]*?vizB = vizBSong = null;/);
   assert.match(viz, /watch\(\(\) => bg\.fx, disposeReplicas, \{deep:true\}\)/);
 });
 

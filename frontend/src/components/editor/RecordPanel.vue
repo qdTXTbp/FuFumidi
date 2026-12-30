@@ -10,6 +10,7 @@ import { ensureAudio,getSynth } from '../../audio.js';
 import { listMidiInputs,selectMidiInput,watchMidiInputs } from '../../core/midiin.js';
 import { midiAllOff } from '../../core/midiout.js';
 import { createMidiCapture,midiTakeSize } from '../../core/midi_take750.js';
+import { midiLanesLocked } from '../../core/studio_tracks.js';
 import { recordingText as tr } from './recording_words.js';
 import { calibrateLatency } from '../../core/recorder.js';
 
@@ -47,9 +48,10 @@ watch(() => !!(recording.value || pending.value || lastTake.value),locked => emi
 const notice = ref('');
 const received = ref(0);
 const selectedDevice = computed(() => devices.value.some(x => x.id === deviceId.value));
-const canRecord = computed(() => !!props.song?.tracks?.[props.trackIndex] && selectedDevice.value &&
+const trackLocked=computed(()=>midiLanesLocked(props.song,[lastTake.value?props.song?.tracks?.indexOf(target):props.trackIndex]));
+const canRecord = computed(() => !trackLocked.value && !!props.song?.tracks?.[props.trackIndex] && selectedDevice.value &&
   !pending.value && !lastTake.value && !calibrating.value);
-const canApply = computed(() => !!lastTake.value && props.song === ownerSong && props.song?.tracks?.includes(target));
+const canApply = computed(() => !trackLocked.value && !!lastTake.value && props.song === ownerSong && props.song?.tracks?.includes(target));
 const monitor = ref('');
 let mounted = false;
 
@@ -234,8 +236,8 @@ function panic() {
 function discardTake() { lastTake.value = null; target = ownerSong = null; }
 function applyTakeNow() {
   if (!canApply.value) return;
-  emit('apply',{take:lastTake.value,trackIndex:props.song.tracks.indexOf(target)});
-  discardTake();
+  // A late lock or song change must leave the take available for another attempt.
+  emit('apply',{take:lastTake.value,trackIndex:props.song.tracks.indexOf(target),accept:discardTake});
 }
 
 /* ---- 延迟校准：播 4 下 click，邀请用户跟着敲；中位偏移写入输入延迟 ---- */
@@ -330,9 +332,10 @@ function tapCalibration() {
     </div>
     <small class="rec-hint" v-if="recording">{{ received }} · {{ monitor }}</small>
     <small class="rec-hint" role="status" v-if="notice">{{ tr(notice) }}</small>
+    <small class="rec-hint" role="status" v-if="trackLocked">{{ t('轨道已锁定') }}</small>
     <div v-if="lastTake" class="rec-row rec-take">
       <span class="rec-grow">{{ t('已录制') }} {{ lastTake.notes.length }} {{ t('个音符') }} · {{ lastTake.events.length + lastTake.ccs.length }} {{ tr('其他事件') }} · {{ lastTake.quantize }} · {{ lastTake.mode }}</span>
-      <small v-if="!canApply" class="rec-hint">{{ tr('请返回录制时的工程与音轨') }}</small>
+      <small v-if="!canApply&&!trackLocked" class="rec-hint">{{ tr('请返回录制时的工程与音轨') }}</small>
       <button class="btn sm" @click="discardTake">{{ t('丢弃') }}</button>
       <button class="btn sm primary" :disabled="!canApply" @click="applyTakeNow">{{ t('采用') }}</button>
     </div>

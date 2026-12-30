@@ -1,3 +1,8 @@
+import { useRoute,useRouter } from 'vue-router';
+import { useListening } from '../../stores/listening.js';
+import { resolveAssociation } from '../../core/media-library/pairing.js';
+import { readLinkedBytes } from '../../core/media-library/linked.js';
+import { alignmentKey } from '../../core/rhythm/recording-map.js';
 import { takeConversion } from '../../core/format-handoff.js';
 import { shallowReactive, reactive, watch, onMounted, onDeactivated, onActivated, onBeforeUnmount, toRaw, nextTick, provide, inject } from 'vue';
 import { cachedSongBytes, useAppStore } from '../../stores/app';
@@ -20,8 +25,8 @@ import { sfxConfig } from '../../core/sfx.js';
 import { Session } from '../../core/rhythm/session.js';
 import { matchReplay, loadMedia, findLocalMidi } from '../../core/rhythm/match.js';
 import { errorText } from '../../core/rhythm/labels.js';
-import { laneCount, sixOptions, analyzeChart, templateChart, TEMPLATES, widen } from '../../core/rhythm/six.js';
-import { DEFAULT_KEYS, SIX_KEYS, deviceOffsetKey, validKeys } from '../../core/rhythm/input.js';
+import { laneCount, sixOptions, analyzeChart, templateChart, TEMPLATES } from '../../core/rhythm/six.js';
+import { SIX_KEYS, deviceOffsetKey, validKeys } from '../../core/rhythm/input.js';
 import { loadWallet, redeemTheme as redeem, get, list, save, remove, recordGame, storeSong, importReplay } from '../../core/rhythm/archive.js';
 import { plain, saveFile, readJSON, LIMIT } from '../../core/rhythm/package.js';
 
@@ -35,9 +40,48 @@ export async function readFile(file,limit=MAX_BYTES){
 }
 export function useRhythm(){
   const app=useAppStore();
+  const route=useRoute(),router=useRouter(),audioLibrary=useListening();
+  function currentPair(id) {
+    const row=audioLibrary.byId.get(id);
+    if(!row)return null;
+    const found=resolveAssociation(audioLibrary.links,row,app.midiSongs,'rhythm');
+    return found.status==='confirmed'?{row,...found}:null;
+  }
+  function assertPair(record) {
+    if(!record)return;
+    const pair=currentPair(record.audioId);
+    if(!pair||alignmentKey(record)!==alignmentKey(pair.record)) {
+      r.relink=record.audioId;
+      throw Error('linkChanged');
+    }
+  }
+  async function openRecording(id) {
+    if(r.run || !r.active || !id)return;
+    r.relink=id;r.result=null;
+    setTab('library');
+    const pair=currentPair(id);
+    if(!pair){r.error=errorText(Error('linkChanged'));return;}
+    const {midi,row,record}=pair;
+    const raw=toRaw(midi);
+    return openBytes(async()=>{
+      const bytes=await readLinkedBytes(raw);
+      assertPair(record);
+      if(!bytes && !raw.song)throw Error('linkChanged');
+      return bytes || sourceBytes(toRaw(raw.song));
+    },{title:row.title||row.displayName,keep:true,recording:record});
+  }
+  function relinkRecording(){
+    audioLibrary.alignmentId=r.relink||r.music?.recording?.audioId||'';
+    const row=audioLibrary.byId.get(audioLibrary.alignmentId);
+    const pair=row&&resolveAssociation(audioLibrary.links,row,app.midiSongs,'rhythm').record;
+    if(pair)audioLibrary.alignmentFocus={audioId:row.id,midiId:pair.midiId};
+    audioLibrary.prefs.tab='link';
+    audioLibrary.browse('audio');
+    return router.push('/music');
+  }
   const o=reactive(settings({lanes:6,volume:1,reduceMotion:matchMedia('(prefers-reduced-motion: reduce)').matches}));
   const r=shallowReactive({
-    tab:'library',libraryReset:0,settingsPage:'',active:true,ready:false,loading:false,preparing:false,error:'',progress:0,paused:false,
+    tab:'library',relink:'',libraryReset:0,settingsPage:'',active:true,ready:false,loading:false,preparing:false,error:'',progress:0,paused:false,
     publishForm:null,pendingLevels:null,communityRows:[],communityMusic:'',communityFocus:'',themeIncoming:null,personalSfx:null,tapSfx:null,
     wallet:readWallet(),
     hasTheme:id=>ownsTheme(r.wallet,id),
@@ -50,12 +94,12 @@ export function useRhythm(){
     },
     look:null,oneLook:null,themes:[],focus:false,favorites:[],tiles:false,partnerId:'',partnerLag:0,partnerKeys:PARTNER_KEYS.slice(),ramp:false,
     performance:reactive(performanceOptions()),unsaved:shallowReactive(new Map()),
-    feel:reactive(feel()),visualOffsets:{},bankStatus:'',legacyKeys:DEFAULT_KEYS.slice(),sixKeys:SIX_KEYS.slice(),
-    get keys(){return this.keyset(this.tab==='studio'&&this.selectedDraft?this.selectedDraft.chart:this.chart||this.o);},
-    set keys(v){if(v.length===6)this.sixKeys=v;else if(v.length===4)this.legacyKeys=v;},
-    keyset(c){return laneCount(c)===6?this.sixKeys:this.legacyKeys;},midiId:'',offsets:{},output:'',o,records:[],local:[],drafts:[],packs:[],
+    feel:reactive(feel()),visualOffsets:{},bankStatus:'',sixKeys:SIX_KEYS.slice(),
+    get keys(){return this.sixKeys;},
+    set keys(v){if(validKeys(v,6))this.sixKeys=v;},
+    midiId:'',offsets:{},output:'',o,records:[],local:[],drafts:[],packs:[],
     music:null,bytes:null,official:null,fixed:null,chart:null,base:null,customAuto:false,assets:[],packKey:'',
-    run:null,result:null,stats:{},listening:'',auditionAt:0,selectedDraft:null,
+    run:null,result:null,stats:{},listening:'',auditionAt:0,recordLoading:false,selectedDraft:null,
     previewRecord:null,pending:null,offsetKey:'',conflict:0
   });
   const writes=new Map();
@@ -71,6 +115,7 @@ export function useRhythm(){
   }
   watch(()=>[o.volume,r.feel.fxEnabled,r.feel.key,r.feel.hit,r.feel.wrong,r.output,
     sfxConfig.enabled,sfxConfig.master,sfxConfig.categories.ui.enabled,sfxConfig.categories.ui.volume],cues.stop);
+  let retarget=null;
   let opening=0,epoch=0,chartEpoch=0,read=null,configuring=false,saving,playingBefore='',player,listenFrame,listenId=0;
   const worker=new ScoreAnalysis(n=>{r.progress=n;});
   const fail=e=>{if(e?.message!=='canceled')r.error=errorText(e);};
@@ -101,16 +146,24 @@ export function useRhythm(){
     return job;
   }
   function stopListening(restore=true){
+    retarget=null;r.recordLoading=false;
     listenId++;cancelAnimationFrame(listenFrame);player?.close();player=null;r.listening='';r.auditionAt=0;
     if(restore)restoreMain();
   }
   function silenceMain(){
+    // Preparing a new local file may outlive the click that opens the game.
+    // Cancel it even if the previous song was already paused.
+    app.cancelAudioSwitch?.();
     if(app.playing){playingBefore=app.currentId;app.togglePlay().catch(fail);}
   }
   function restoreMain(){
+    if(r.run)return;
     if(playingBefore&&app.currentId===playingBefore&&!app.playing)app.togglePlay().catch(fail);
     playingBefore='';
   }
+  watch(()=>app.playing,playing=>{
+    if(playing && r.active && (r.run || r.listening || r.recordLoading))silenceMain();
+  },{flush:'post'});
   function setTab(tab){
     if(tab!=='community')r.pendingLevels=null;
     stopListening();r.tab=tab;r.error='';
@@ -118,7 +171,7 @@ export function useRhythm(){
   function setMode(mode){
     if(r.fixed&&!r.customAuto||o.mode===mode)return;
     o.mode=mode;o.rule=mode==='perform'&&!r.music?.stems.every(v=>v.drum)?'dual':'rhythm';
-    o.sound=mode==='perform'?'live':'follow';
+    o.sound=mode==='perform'&&!r.music?.recording?'live':'follow';
   }
   function setEntry(entry){
     if(entry!=='ranked')entry='free';
@@ -126,7 +179,7 @@ export function useRhythm(){
       o.from=o.to=0;o.loop=false;o.sameOctave=false;
       if(entry==='ranked'){
         o.adaptive=false;
-        if(['wait','assist'].includes(o.sound))o.sound=o.mode==='perform'?'live':'follow';
+        if(['wait','assist'].includes(o.sound))o.sound=o.mode==='perform'&&!r.music?.recording?'live':'follow';
         o.speed=1;
       }
     }
@@ -218,7 +271,9 @@ export function useRhythm(){
     if(key===(r.music?.key||''))r.look=await lookFor(key);
   }
   async function choose(bytes,meta={}){
+    if(meta.editing&&r.tab!=='studio')return;
     if(!bytes)throw Error('needMidi');
+    assertPair(meta.recording);
     const info=inspectMidi(bytes);
     cancel();stopListening();
     if(info.sequences>1&&meta.sequence==null){
@@ -228,6 +283,7 @@ export function useRhythm(){
     r.error='';r.conflict=0;r.loading=true;r.progress=0;configuring=true;
     try{
       const spec={title:meta.title||meta.official?.title,manualBpm:meta.manualBpm||0,sequence:meta.sequence||0};
+      if(meta.recording)spec.recording=JSON.parse(JSON.stringify(meta.recording));
       const music=await worker.request(bytes,spec);
       if(id!==epoch)return;
       if(meta.chart&&meta.chart.musicKey!==music.key)throw Error('mismatch');
@@ -240,12 +296,12 @@ export function useRhythm(){
         }catch(e){app.toast(errorText(e),'warn');}
       }
       if(id!==epoch)return;
-      if(r.oneLook?.key!==music.key)r.oneLook=null;
       const look=await lookFor(music.key,meta.official||null,meta.assets).catch(()=>({theme:preset(),background:performanceBackground(null,meta.assets)}));
-      if(id!==epoch)return;
+      if(id!==epoch||meta.editing&&r.tab!=='studio')return;
+      if(r.oneLook?.key!==music.key)r.oneLook=null;
       r.look=look;
       if(r.selectedDraft?.chart.musicKey!==music.key)r.selectedDraft=null;
-      r.music=music;r.official=meta.official||null;r.fixed=meta.chart||null;r.bytes=bytes;
+      r.relink='';r.music=music;r.official=meta.official||null;r.fixed=meta.chart||null;r.bytes=bytes;
       r.assets=meta.assets||[];r.packKey=meta.packKey||'';r.customAuto=false;read=spec;r.chart=r.base=null;
       o.track=-1;o.hidden=!!meta.hidden;o.arrange='off';o.from=0;o.to=0;o.loop=false;
       if(meta.entry)setEntry(meta.entry);
@@ -254,15 +310,21 @@ export function useRhythm(){
         o.mode=mode;o.rule=mode==='perform'?'dual':'rhythm';o.sound=mode==='perform'?'live':'follow';
       }
       if(meta.restore)Object.assign(o,{rawNotes:false,adaptive:false},settings(meta.restore));
+      if(music.recording){
+        o.arrange='off';o.sound='follow';
+        if(o.track>=0&&!music.stems.some(stem=>stem.track===o.track))o.track=-1;
+      }
       if(music.stems.every(v=>v.drum))o.rule='rhythm';
       if(meta.tab!==false)r.tab=meta.tab||'library';
+      // Set the editor mode before flushing the options watcher. A blank
+      // draft can be edited while an automatic chart backs the audition.
+      if(meta.editing){r.fixed=null;r.assets=[];r.packKey='';r.customAuto=true;}
       await nextTick();
       if(id!==epoch)return;
       configuring=false;r.loading=false;
-      // A work-in-progress (including a blank chart) does not have to be playable to edit it.
-      if(meta.editing){r.fixed=null;r.assets=[];r.packKey='';r.customAuto=true;}
       await build();
-      if(id===epoch)remember();
+      if(id!==epoch)return;
+      remember();
       return music;
     }catch(e){if(id===epoch)fail(e);}
     finally{if(id===epoch)r.loading=configuring=false;}
@@ -270,6 +332,10 @@ export function useRhythm(){
   const song=(s,more={})=>openBytes(()=>readSelection(s.id),{official:s,...more});
   // Claim the selection before a file/IndexedDB read, not just when analysis begins.
   async function openBytes(readSource,meta){
+    // Invalidate a pending analysis immediately. The next file read may
+    // take longer than the abandoned worker's last reply.
+    if(r.loading||r.preparing)cancel();
+    if(r.recordLoading||r.listening)stopListening();
     const ticket=++opening;
     try{
       const bytes=await readSource();
@@ -285,10 +351,17 @@ export function useRhythm(){
   const localSong=item=>openBytes(()=>get('songs',item.key),{...item});
   const openItem=(record,opts={})=>{
     const {chart}=record;
-    return openBytes(()=>findLocalMidi(chart.musicKey),{title:chart.title,chart,sequence:chart.sequence,
-      manualBpm:chart.manualBpm,assets:record.assets,packKey:record.key,...opts});
+    const meta={title:chart.title,chart,sequence:chart.sequence,manualBpm:chart.manualBpm,
+      assets:record.assets,packKey:record.key,...opts};
+    // Claim the request before either read. Otherwise a slow metadata lookup
+    // can take ownership back from the draft the user selected most recently.
+    return openBytes(async()=>{
+      const saved=r.local.find(row=>row.key===chart.musicKey)||await get('metadata',chart.musicKey);
+      if(!Object.hasOwn(opts,'recording'))meta.recording=saved?.recording;
+      return findLocalMidi(chart.musicKey);
+    },meta);
   };
-  const reparse=(more={})=>choose(r.bytes,{title:r.music.title,official:r.official,sequence:r.music.sequence,manualBpm:r.music.manualBpm,keep:!r.official&&!r.fixed,...more});
+  const reparse=(more={})=>choose(r.bytes,{title:r.music.title,recording:r.music.recording,official:r.official,sequence:r.music.sequence,manualBpm:r.music.manualBpm,keep:!r.official&&!r.fixed,...more});
   function autoVersion(value){
     r.customAuto=value;
     if(!value&&r.fixed&&o.mode!==r.fixed.mode){
@@ -296,24 +369,49 @@ export function useRhythm(){
     }
   }
 
-  async function audition(kind='mix',track=-1,at=null){
-    if(!r.chart)return;
+  function seekRecord(at) {
+    if(!r.chart||r.recordLoading||r.run||!Number.isFinite(at))return;
+    const ms=clamp(Math.round(at),0,Math.max(0,r.music.length-1));
+    if(r.listening==='mix-1'&&retarget)retarget(ms);
+    else if(r.listening)stopListening();
+    r.auditionAt=ms;
+  }
+  async function toggleRecord(){
+    if(r.recordLoading||!r.chart)return;
+    if(r.listening){
+      const ms=r.auditionAt;
+      stopListening(false);
+      r.auditionAt=ms;
+      return;
+    }
+    await audition('mix',-1,r.auditionAt,true);
+  }
+  async function audition(kind='mix',track=-1,at=null,full=false){
+    if(!r.chart||r.run||!r.active)return;
+    assertPair(r.music.recording);
     const tag=kind+track;
     if(r.listening===tag&&at===null){stopListening();return;}
     stopListening(false);silenceMain();const id=listenId;
     const music=track>=0?{...r.music,notes:r.music.notes.filter(n=>n.track===track)}:r.music;
     const chart={...r.chart,extras:kind==='mix'?r.chart.extras:[],targets:[]};
     const from=at==null?o.from||Math.max(0,(music.notes[0]?.at||0)-150):clamp(Math.round(at),0,music.length-1);
-    const opts=settings({...o,auto:true,from,to:Math.min(at==null&&o.to||music.length,from+16000*o.speed)});
-    const sim=new Session(music,chart,opts,{countIn:0,preview:true});
+    const opts=settings({...o,auto:true,from,to:full?music.length:Math.min(at==null&&o.to||music.length,from+16000*o.speed)});
+    r.recordLoading=true;
     try{
+      let sim=new Session(music,chart,opts,{countIn:0,preview:true});
       player=new MusicClock(music,chart,opts,{output:r.output,feedback:r.feel});
       await player.prepare();if(id!==listenId)return;
-      r.bankStatus=player.bank?'SF2':player.bankUnavailable?t('音色包加载失败，正在使用内置音色'):t('内置音色');
+      r.bankStatus=player.backing?t('音频联动'):player.bank?'SF2':player.bankUnavailable?t('音色包加载失败，正在使用内置音色'):t('内置音色');
       if(player.bankUnavailable)app.toast(r.bankStatus,'warn');
-      player.seek(from);r.listening=tag;
+      retarget=ms=>{
+        sim=new Session(music,chart,{...opts,from:ms,to:music.length},{countIn:0,preview:true});
+        player.seek(ms);
+      };
+      player.seek(from);r.listening=tag;r.recordLoading=false;
       const frame=()=>{
         if(id!==listenId||!player)return;
+        const problem=player.outputIssue||player.backing?.issue;
+        if(problem){fail(problem);stopListening();return;}
         sim.advance(player.position);player.tick(sim);r.auditionAt=sim.now;
         if(sim.complete)stopListening();else listenFrame=requestAnimationFrame(frame);
       };frame();
@@ -321,20 +419,22 @@ export function useRhythm(){
   }
   async function stage(args) {
     if(r.run||!r.active)return;
+    assertPair(args.music.recording);
     if(!args.replay&&!args.options.auto&&args.options.device==='midi'&&!r.midiId)throw Error('noDevice');
     if(args.options.duet&&!args.replay&&!args.companion){
       if(args.options.device==='midi'){
         if(!r.partnerId||r.partnerId===r.midiId)throw Error('noDevice');
       }else if(args.options.device!=='keyboard'||r.partnerKeys.some(k=>r.sixKeys.includes(k)))throw Error('incompatible');
     }
-    const serial=epoch;
+    const serial=epoch,generation=chartEpoch,profile=r.offsetKey;
     const media=await loadMedia(args.assets);
     if(r.personalSfx&&!media.some(v=>v.info.role==='sample')){
       const data=await get('profile','communityFile:'+r.personalSfx.hash);
       if(data)media.push({data,info:{role:'sample',hash:r.personalSfx.hash,mime:r.personalSfx.mime}});
     }
     const look=args.look||await lookFor(args.music.key,args.official,args.assets);
-    if(!r.active||r.run||serial!==epoch)return;
+    if(!r.active||r.run||serial!==epoch||generation!==chartEpoch||profile!==r.offsetKey)return;
+    assertPair(args.music.recording);
     if(r.oneLook?.key===args.music.key&&!args.preview){
       r.oneLook=null;
       lookFor(args.music.key).then(value=>{if(serial===epoch&&!r.oneLook)r.look=value;}).catch(fail);
@@ -342,7 +442,7 @@ export function useRhythm(){
     cues.stop();stopListening(false);silenceMain();
     r.error='';r.result=null;
     r.run={...args,wallet:r.wallet,tapSfx:r.tapSfx,bytes:args.bytes||r.bytes,look,focus:r.focus,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,
-      ramp:r.ramp&&args.options.loop&&!args.replay,feedback:feel(r.feel),keys:r.keyset(args.chart),midiId:r.midiId,output:r.output,key:uid(),media};
+      ramp:r.ramp&&args.options.loop&&!args.replay,feedback:feel(r.feel),keys:r.sixKeys,midiId:r.midiId,output:r.output,key:uid(),media};
   }
   async function launch(extra={}){
     const {preview=false,override,assets=r.assets}=extra;
@@ -354,7 +454,7 @@ export function useRhythm(){
       for(const key of ['duet','challenge','grade','hand'])delete opts[key];
     }
     if(opts.duet&&opts.device!=='midi')opts.rule='rhythm';
-    const selected=r.music, serial=epoch;
+    const selected=r.music, serial=epoch,profile=r.offsetKey;
     const original=extra.chart||r.base;
     const chart=extra.chart?adapt(extra.chart,opts):r.chart;
     if(!chart)throw Error('invalidChart');
@@ -362,7 +462,7 @@ export function useRhythm(){
     const errors=chartIssues(chart,r.music);
     if(errors.length)throw Error(errors[0]);
     const hash=await chartHash(chart);
-    if(epoch!==serial||selected!==r.music||!extra.chart&&(r.base!==original||r.chart!==chart))return;
+    if(epoch!==serial||profile!==r.offsetKey||selected!==r.music||!extra.chart&&(r.base!==original||r.chart!==chart))return;
     const official=!preview&&original.source==='auto'?r.official:null;
     const options={...opts,mode:chart.mode,variant:chart.variant};
     // Gallery trials are disposable. Never consume a pending one-off look,
@@ -408,12 +508,14 @@ export function useRhythm(){
     else if(r.result)r.run={...r.result.game,key:uid()};
     r.result=null;
   }
-  async function rehearse(branch=false,bar=null,hand='',speed=null,grade=null){
+  async function rehearse(branch=false,bar=null,hand='',speed=null,grade=null,measures=3){
     const {game,summary}=r.result;
     const ms=branch?summary.choices.at(-1)?.at:summary.firstMiss;
     const {bars}=game.music;
     const i=bar??barAt(game.music,Math.max(0,ms||0)).i;
-    const opts=settings({...game.options,entry:'free',duet:'',noMiss:false,veil:false,hand,speed:speed||game.options.speed,grade:grade||game.options.grade,from:bars[i].at,to:Math.min(bars[i+2]?.end||game.music.length,game.music.length),
+    const from=Math.max(0,Math.round(bars[i].at));
+    const to=Math.min(Math.round(bars[Math.min(i+measures,bars.length)-1].end),game.music.length);
+    const opts=settings({...game.options,entry:'free',duet:'',noMiss:false,veil:false,hand,speed:speed||game.options.speed,grade:grade||game.options.grade,from,to,
       loop:true,auto:false,offset:o.offset,volume:o.volume});
     await stage({...game,options:opts,replay:null,ghost:null,companion:null,preview:false});
   }
@@ -421,7 +523,7 @@ export function useRhythm(){
     if(!row)throw Error('badReplay');
     const value=await get('replays',row.id);
     if(!value)throw Error('badReplay');
-    const match=await matchReplay(value,r);
+    const match=await matchReplay(value,r,row.stageRevision);
     if(row.category==='external'){
       const {score,accuracy,best,ending}=match.summary;
       const change={...row,score,accuracy,best,ending,...recordEvaluation(match.summary)};
@@ -459,18 +561,18 @@ export function useRhythm(){
   }
 
   async function editDraft(record){
-    if(!await openItem(record,{tab:false,editing:true}))return;
+    const music=await openItem(record,{tab:false,editing:true});
+    if(!music||music!==r.music||!r.active||r.tab!=='studio')return;
     r.error='';
-    r.selectedDraft=record;r.tab='studio';
+    r.selectedDraft=record;
   }
   async function draft(kind='copy',adapted=null){
     if(!r.music||r.loading||r.preparing)throw Error('noNotes');
-    const idAtStart=chartEpoch;
+    const idAtStart=chartEpoch,tabAtStart=r.tab;
     let chart;
     if(adapted)chart=adapted;
     else if(kind==='blank')chart={...blankChart(r.music,o.mode),...sixOptions(o)};
     else if(TEMPLATES.includes(kind))chart=templateChart(r.music,kind);
-    else if(kind==='six'&&r.base)chart=widen(plain(r.base),o);
     else if(kind==='auto')chart=await generate(o);
     else if(r.base)chart=plain(r.base);
     if(idAtStart!==chartEpoch||!r.active)return;
@@ -482,14 +584,12 @@ export function useRhythm(){
     if(!r.official&&r.fixed)record.midiHash=r.music.fingerprint;
     await save('drafts',id,record);
     r.drafts=[record,...r.drafts];
-    if(idAtStart===chartEpoch&&r.active){r.selectedDraft=record;setTab('studio');}
+    if(idAtStart===chartEpoch&&r.active&&r.tab===tabAtStart){r.selectedDraft=record;setTab('studio');}
   }
-  // settings() intentionally omits the legacy 4K lane field in replay data.
-  // Store the preference explicitly so switching 6K → 4K survives a restart.
   function remember(){
     if(!r.ready||configuring)return;
     clearTimeout(saving);
-    const value={focus:r.focus,favorites:r.favorites,tiles:r.tiles,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,ramp:r.ramp,preferences:{...settings(o),lanes:laneCount(o)},performance:performanceOptions(r.performance),feedback:feel(r.feel),visualOffsets:r.visualOffsets,midiId:r.midiId,keys:r.legacyKeys,sixKeys:r.sixKeys,offsets:r.offsets,output:r.output,
+    const value={focus:r.focus,favorites:r.favorites,tiles:r.tiles,partnerId:r.partnerId,partnerLag:r.partnerLag,partnerKeys:r.partnerKeys,ramp:r.ramp,preferences:{...settings(o),lanes:laneCount(o)},performance:performanceOptions(r.performance),feedback:feel(r.feel),visualOffsets:r.visualOffsets,midiId:r.midiId,sixKeys:r.sixKeys,offsets:r.offsets,output:r.output,
       selected:r.official?.id||(!r.fixed?r.music?.key||'':''),lastDraft:r.selectedDraft?.id};
     saving=setTimeout(()=>save('profile','preferences',value).catch(fail),120);
   }
@@ -504,7 +604,7 @@ export function useRhythm(){
       r.wallet=await loadWallet(r.themes);
       prefs=await get('profile','preferences');
       if(prefs){
-        Object.assign(o,settings(normalPreferences(prefs.preferences)),{lanes:prefs.preferences?.lanes===4?4:6});
+        Object.assign(o,settings({...normalPreferences(prefs.preferences),lanes:6}));
         // An existing installation may already have an explicit global look.
         Object.assign(r.performance,performanceOptions(prefs.performance||{recommend:false}));
         Object.assign(r.feel,feel(prefs.feedback));r.visualOffsets=prefs.visualOffsets||{};
@@ -513,7 +613,6 @@ export function useRhythm(){
         r.partnerId=prefs.partnerId||'';r.partnerLag=clamp(Number(prefs.partnerLag)||0,-500,500);
         if(validKeys(prefs.partnerKeys,6))r.partnerKeys=prefs.partnerKeys;
         r.ramp=!!prefs.ramp;
-        if(validKeys(prefs.keys,4))r.legacyKeys=prefs.keys;
         if(validKeys(prefs.sixKeys,6))r.sixKeys=prefs.sixKeys;
       }
     }catch(e){app.toast(errorText(e),'warn');}
@@ -523,7 +622,8 @@ export function useRhythm(){
     const built=LIBRARY.find(x=>x.id===prefs?.selected);
     try{
       const opts={tab:false,restore:item||built?normalPreferences(prefs.preferences):undefined};
-      if(item)await openBytes(()=>get('songs',item.key),{...item,...opts});
+      if(route.name==='rhythm' && typeof route.query.audio==='string')await openRecording(route.query.audio);
+      else if(item)await openBytes(()=>get('songs',item.key),{...item,...opts});
       else if(LIBRARY.length)await song(built||LIBRARY[0],opts);
       else r.look=await lookFor('');
     }catch(e){fail(e);}
@@ -531,13 +631,18 @@ export function useRhythm(){
   }
   function speedSection(index,last){
     const bars=r.music.bars;
-    o.from=bars[clamp(index,0,bars.length-1)].at;
-    o.to=Math.min(r.music.length,bars[clamp(last,index,bars.length-1)].end);
+    if(!bars.length||r.music.length<1)return;
+    const first=clamp(index,0,bars.length-1),end=clamp(last,first,bars.length-1);
+    o.from=clamp(Math.round(bars[first].at),0,r.music.length-1);
+    o.to=end===bars.length-1?r.music.length:clamp(Math.round(bars[end].end),o.from+1,r.music.length);
   }
   watch(()=>[o.mode,o.level,o.rawNotes,o.adaptive,o.speed,o.device,o.track,o.expand,o.arrange,o.hidden,o.strategy,o.lanes,r.customAuto],()=>{
     if(!configuring&&r.ready&&r.active)build();
   });
   watch(()=>[o.device,r.midiId,r.output,r.feel.lowLatency],offset);
+  watch([()=>r.output,()=>r.feel.lowLatency],()=>{
+    if(r.recordLoading||r.listening)stopListening();
+  });
   watch(()=>r.performance.recommend,async recommend=>{
     if(!r.ready||!r.music)return;
     const music=r.music,prior=r.look;
@@ -547,12 +652,12 @@ export function useRhythm(){
     }catch(e){fail(e);}
   });
   watch(()=>r.feel.visual,v=>{if(r.offsetKey)r.visualOffsets={...r.visualOffsets,[r.offsetKey]:v};},{flush:'sync'});
-  watch(()=>[...Object.values(o),...Object.values(r.feel),...Object.values(r.performance),r.focus,r.favorites,r.tiles,r.partnerId,r.partnerKeys,r.partnerLag,r.ramp,r.legacyKeys,r.sixKeys,r.offsets,r.output,r.midiId],remember);
+  watch(()=>[...Object.values(o),...Object.values(r.feel),...Object.values(r.performance),r.focus,r.favorites,r.tiles,r.partnerId,r.partnerKeys,r.partnerLag,r.ramp,r.sixKeys,r.offsets,r.output,r.midiId],remember);
   Object.assign(r,{app,toast,applyLook,resetLook,fail,safe,refresh,stopListening,silenceMain,restoreMain,calibrate,offset,build,
-    playCue,selectSound:()=>playCue('select'),
+    relinkRecording,playCue,selectSound:()=>playCue('select'),
     setMode,setTab,setEntry,autoVersion,isAuto,readFile,choose:safe(choose),uploaded:safe(uploaded),fromPlayer:safe(fromPlayer),
     song:safe(song),localSong:safe(localSong),openItem:safe(openItem),reparse:safe(reparse),cancel,pauseAnalysis,
-    audition:safe(audition),launch:safe(launch),finish,leave,retry,rehearse:safe(rehearse),watchPlay:safe(watchPlay),
+    seekRecord:safe(seekRecord),toggleRecord:safe(toggleRecord),audition:safe(audition),launch:safe(launch),finish,leave,retry,rehearse:safe(rehearse),watchPlay:safe(watchPlay),
     addReplay:safe(addReplay),exportReplay:safe(exportReplay),editDraft:safe(editDraft),draft:safe(draft),
     speedSection,remember,updateDraft,deleteDraft:safe(async id=>{
       await writes.get(id);
@@ -571,11 +676,17 @@ export function useRhythm(){
       setTab('themes');
     }
   },{flush:'post'});
+  watch(()=>route.name==='rhythm'?route.query.audio:null,(id)=>{
+    if(typeof id==='string'&&r.active&&r.ready)safe(openRecording)(id);
+  },{flush:'pre'});
   onMounted(initial);
   onActivated(()=>{
     r.active=true;
     if(!r.ready||r.loading)return;
-    if(!r.music){r.ready=false;initial();}
+    if(route.name==='rhythm' && typeof route.query.audio==='string'){
+      if(r.ready && !r.loading)safe(openRecording)(route.query.audio);
+    }
+    else if(!r.music){r.ready=false;initial();}
     else if(!r.chart)build();
   });
   onDeactivated(deactivate);

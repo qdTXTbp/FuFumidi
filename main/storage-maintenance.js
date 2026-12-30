@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { removeObsoleteUpdates } = require('./update-cache-cleanup');
+const { diskFree } = require('./runtime-budget');
 const fsp = fs.promises;
 const DAY = 86400000;
 const CADENCE = [0, 1, 3, 7];
@@ -26,7 +27,7 @@ const paths = {
     new RegExp('^fufumidi/(?:(?:diffsinger_render|ou/[a-f0-9]{16}/render)_' + uuid +
       '\\.wav|(?:(?:diffsinger|utau)_(?:notes|tempo)|vbcheck)_' + uuid + '\\.json)$','i'),
     /^fufumidi-audio-encode\/\d{13}-\d+-[a-z0-9]{8}\.(?:wav|mp3|flac|ogg|opus)$/i,
-    new RegExp('^fufumidi-video/(?:v[a-z0-9]{6,18}\\.(?:h264|mjpeg|webm)|' + uuid + '\\.(?:wav|webm))$','i'),
+    /^fufumidi-video\/(?:v[a-z0-9]{14}\.(?:h264|mjpeg|webm)|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:webm|wav))$/,
     /^review-[a-z0-9]{6}\/(?:clip\.wav|take(?:_\d+)?\.mid)$/i,
     /^audition-[a-z0-9]{6}\/sample\.wav$/i,
     /^dialogue-[a-z0-9]{6}\/[a-f0-9]{32}\.wav$/i,
@@ -65,6 +66,7 @@ const paths = {
 };
 const cacheDirs = new Set(['matplotlib','numba','pip','rhythm','wallpaper-thumbs','torch_extensions','torchinductor','triton']);
 const tempDirs = /^(?:fufumidi(?:-score-png|-score-pdf|-audio-encode|-video)?|plugin-install|diffsinger-dl|(?:review|audition|dialogue)-[a-z0-9]{6}|(?:fufumidi-(?:chain|basic|denoise)-|fu-(?:outro|percussion)-|fuprobe_)[a-z0-9_]{8})$/i;
+const studioDir = /^ds-studio-[\w-]{6}$/;
 const systemDirs = /^fufumidi-(?:feedback|vst3)-[a-z0-9]{6}$/i;
 function visitFolder(area, rel) {
   if (area === 'temp') {
@@ -74,11 +76,15 @@ function visitFolder(area, rel) {
   if (area === 'osTemp') return systemDirs.test(rel);
   if (area !== 'cache') return false;
   const [first, second] = rel.split('/');
+  if(first==='audio-decode-v1')return !second;
   if (!cacheDirs.has(first)) return false;
   if (first === 'pip' && second && !['http','http-v2','wheels','selfcheck'].includes(second)) return false;
   return true;
 }
 function expiry(area, relative, keepDays) {
+  // Only our versioned decoder namespace and a named v4 UUID scratch file.
+  // Do not touch published FLACs, previous namings or nested folders.
+  if(area==='cache' && /^audio-decode-v1\/fufu-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.work$/.test(relative))return 1;
   if (area === 'temp' && paths.resumable.some(re => re.test(relative))) return keepDays;
   if ((area === 'temp' || area === 'osTemp') && paths.osTemp.some(re => re.test(relative))) return 1;
   if (area === 'temp' && paths.temp.some(re => re.test(relative))) return 1;
@@ -136,6 +142,34 @@ async function sweep({root, systemTemp, keepDays=7, started, now=Date.now(), bus
       if (name.includes('/') || name.includes('\\')) continue;
       const rel = relative ? relative + '/' + name : name;
       const file = path.join(dir,name);
+      if (area==='temp' && !relative && entry.isDirectory() && studioDir.test(name)) {
+        // This is the private IPC envelope, never the user's training project.
+        // A matching directory name alone is not proof of ownership.
+        if(!stillInside(base,file))continue;
+        try {
+          const request=path.join(file,'request.json'), cancel=path.join(file,'cancel');
+          const st=await fsp.lstat(request);
+          if(!plain(st) || st.size>4*1024**2 || !old(st,1))continue;
+          const data=JSON.parse(await fsp.readFile(request,'utf8'));
+          if(data.cancelFile!==cancel || !['probe','inspect','estimate','prepare','train','export','validate'].includes(data.action))continue;
+          if(beforeRemove)await beforeRemove(request);
+          if(stopped())return;
+          if(!stillInside(base,file))continue;
+          const current=fs.lstatSync(request);
+          if(!plain(current) || stamp(current)!==stamp(st))continue;
+          const marker=fs.lstatSync(cancel,{throwIfNoEntry:false});
+          if(marker) {
+            if(!plain(marker)||marker.size!==0||!old(marker,1))continue;
+            fs.unlinkSync(cancel);
+            result.files++;
+          }
+          fs.unlinkSync(request);
+          result.files++;
+          result.bytes+=st.size;
+          try {fs.rmdirSync(file);} catch {} // Any unknown files are retained.
+        } catch {result.skipped++;}
+        continue;
+      }
       if (entry.isDirectory() && visitFolder(area,rel)) {
         await walk(area,base,file,rel,depth+1);
         continue;
@@ -201,6 +235,9 @@ function createMaintenance({root, stateDir, systemTemp, version, busy, clearWeb,
         Number.isSafeInteger(raw.last[key]) && raw.last[key]>=0)) {
         const {at,files,bytes,skipped}=raw.last;
         last={at,files,bytes,skipped};
+        for(const key of ['freeBeforeBytes','freeAfterBytes']) {
+          if(Number.isSafeInteger(raw.last[key]) && raw.last[key]>=0)last[key]=raw.last[key];
+        }
       }
     }
   } catch { /* A clean profile has no previous maintenance record. */ }
@@ -234,11 +271,16 @@ function createMaintenance({root, stateDir, systemTemp, version, busy, clearWeb,
     active=true;
     let code;
     try {
+      const before=diskFree(base);
       const result=await perform({root:base,systemTemp,version,clearWeb,started,now:now(),
         keepDays:policy.keepDays,busy:stop});
       if (result.code || result.interrupted) code=result.code || 'BUSY';
       else {
         last={at:now(),files:result.files,bytes:result.bytes,skipped:result.skipped};
+        // Physical availability is a separate measurement. Compression,
+        // other writers and the system temp volume can change it independently.
+        const after=diskFree(base);
+        if(before!=null && after!=null)Object.assign(last,{freeBeforeBytes:before,freeAfterBytes:after});
         persist();
       }
     } catch { code='IO'; }

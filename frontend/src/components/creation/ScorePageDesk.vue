@@ -9,6 +9,8 @@ import {sha256} from '../../core/creation/repository.js';
 import {editNote} from '../../core/creation/review.js';
 import {Listening} from '../../core/creation/listening.js';
 import {explanation} from '../../core/creation/labels.js';
+import {createScoreQueue} from '../../core/score-queue.js';
+import ScoreTaskQueue from './ScoreTaskQueue.vue';
 import Icon from '../Icon.vue';
 const props=defineProps({inputs:Array,options:Function,name:String,blocked:Boolean});
 const emit=defineEmits(['result','busy','reset','progress','focus']);
@@ -17,6 +19,18 @@ const book=shallowRef(),expression=ref(''),number=ref(1),running=ref(0),failed=r
 const turn=ref(0),crop=ref(0),cache=ref(true),warning=ref(''),pageResults=shallowRef(new Map());
 const status=reactive({}),details=reactive({}),bar=ref(1),showOverlay=ref(false);
 const count=computed(()=>book.value?.entries.length||0);
+const tasks=createScoreQueue();
+function taskName(row){
+  const entry=book.value?.entries[row.id-1];
+  return entry?row.id+' · '+entry.name+' · '+t('第 ')+entry.page+t(' 页'):String(row.id);
+}
+function skipWaiting(row){
+  tasks.skip(row);
+  if(row.status==='canceled'){
+    status[row.id]='skip';
+    details[row.id]=pageResults.value.has(row.id)?t('已保留上次结果'):'';
+  }
+}
 const range=computed(()=>{
   if(!count.value)return {list:[]};
   try{return {list:pageRange(expression.value,count.value)};}
@@ -125,6 +139,7 @@ watch([number,turn,crop],()=>{
   emit('focus',marked.value.indexOf(number.value));
 });
 watch(expression,()=>{
+  tasks.reset();
   if(range.value.list.length)number.value=range.value.list[0];
   emit('reset');
 });
@@ -141,7 +156,14 @@ onMounted(async()=>{
 });
 function cancel(single=false){
   if(!running.value)return;
-  if(single)skip=true;else stop=true;
+  if(single){
+    if(skip||stop)return;
+    skip=true;
+    if(tasks.current)tasks.current.cancelRequested=true;
+  }else{
+    stop=true;
+    tasks.stop();
+  }
   void bridge.scoreCancel().catch(()=>{});
 }
 function rebuild(){
@@ -188,27 +210,43 @@ async function recognize(n,opts,retry){
   pageResults.value=new Map(pageResults.value).set(n,row);
   if(cache.value&&!local)await checkpoint(key,row).catch(()=>{warning.value=t('未能保存断点');});
 }
-async function start(only=0){
+async function start(only=0,retryTask=null){
   if(running.value||props.blocked||!range.value.list.length)return;
   cutting.value=false;drag.value=null;activeLine.value=null;
   listener.stop();
   stop=skip=false;failed.value=warning.value='';
   const opts=props.options(),list=only?[only]:range.value.list;
+  // Only the worker order changes. rebuild() always reads range.list, so a
+  // reprioritized PDF retains its original page numbers and musical order.
+  if(retryTask){
+    if(!tasks.retry(retryTask))return;
+  }else tasks.reset(list);
   emit('busy',true);
   try{
-    for(const [index,n] of list.entries()){
-      if(dead||stop)break;
+    while(!dead&&!stop){
+      const task=tasks.next();
+      if(!task)break;
+      const n=task.id;
       skip=false;running.value=n;details[n]='';
-      emit('progress',100*index/list.length,t('第 ')+n+' / '+count.value+t(' 页'));
+      emit('progress',100*tasks.finished/tasks.rows.length,t('第 ')+n+' / '+count.value+t(' 页'));
       try{
         await recognize(n,opts,!!only);
-        if(skip||stop)status[n]='skip';
       }catch(e){
         status[n]='failed';
         details[n]=(explanation(e.message)||e.message)+(pageResults.value.has(n)?' · '+t('已保留上次结果'):'');
       }
+      if(skip||stop){
+        status[n]='skip';
+        details[n]=pageResults.value.has(n)?t('已保留上次结果'):'';
+      }
+      task.error=details[n];
+      tasks.finish(task,({skip:'canceled',failed:'error',blank:'skipped',cached:'cached'})[status[n]]||'done');
     }
     if(!dead){
+      if(stop)for(const row of tasks.rows)if(row.status==='canceled'){
+        status[row.id]='skip';
+        details[row.id]=pageResults.value.has(row.id)?t('已保留上次结果'):'';
+      }
       number.value=list.find(n=>status[n]==='failed')||list.find(n=>pageResults.value.get(n))||list[0];
       rebuild();queuePreview();
     }
@@ -259,6 +297,9 @@ defineExpose({cancel});
     </div>
     <p v-if="range.error" role="alert">{{range.error}}</p>
     <p v-if="warning">{{warning}}</p>
+    <ScoreTaskQueue v-if="tasks.rows.length>1" :queue="tasks" :name="taskName" pages
+      :busy="!!running" :blocked="blocked" @select="number=$event.id" @skip="skipWaiting"
+      @cancel="cancel(true)" @retry="start($event.id,$event)" @invalid="warning=$event"/>
     <template v-if="range.list.length">
       <div class="sh-tabs">
         <button :aria-label="t('上一页')" @click="move(-1)">‹</button>

@@ -1,7 +1,8 @@
+import { mapRecording } from './recording-map.js';
 import { decodeScore } from './score.js';
 import { chartHash, adapt, autoChart, chartIssues } from './chart.js';
 import { readSelection, builtInByKey } from './repertoire.js';
-import { get } from './archive.js';
+import { get, readStage } from './archive.js';
 import { validateReplay, Playback } from './session.js';
 
 export async function findLocalMidi(key) {
@@ -18,14 +19,19 @@ export async function loadMedia(assets=[]) {
 }
 // A shared replay is just input data. Reconstruct the score from local content;
 // never accept tallies, chart data, script, device paths or achievements from it.
-export async function matchReplay(value,library={}) {
+export async function matchReplay(value,library={},localRevision) {
+  if(value?.options?.lanes!==6)throw Error('badReplay');
   const replay=validateReplay(value);
   const {options,musicKey}=replay;
   const official=replay.origin==='auto'?builtInByKey(musicKey):null;
   const bytes=official?await readSelection(official.id):await findLocalMidi(musicKey);
   if(!bytes)throw Error('needMidi');
-  const music=await decodeScore(bytes,{title:official?.title||replay.title,
+  let music=await decodeScore(bytes,{title:official?.title||replay.title,
     sequence:Number(musicKey.split('.')[1]),manualBpm:replay.manualBpm});
+  if(!official && music.key!==musicKey) {
+    const local=await get('metadata',musicKey);
+    if(local?.recording)music=await mapRecording(music,local.recording);
+  }
   if(music.key!==musicKey)throw Error('mismatch');
   const candidates=[];
   if(replay.origin==='auto'){
@@ -36,16 +42,17 @@ export async function matchReplay(value,library={}) {
     candidates.push({chart});
   }
   else{
-    const preserved=await get('assets','chart:'+replay.hash);
+    const preserved=await readStage(replay.hash,localRevision);
     if(preserved)candidates.push(preserved);
     for(const item of [...(library.drafts||[]),...(library.packs||[])]){
-      if(item.chart.musicKey===musicKey&&item.chart.mode===options.mode)candidates.push(item);
+      if(item.chart?.lanes===6&&item.chart.musicKey===musicKey&&item.chart.mode===options.mode)candidates.push(item);
       for(const prior of item.history||[]){
-        if(prior.chart.musicKey===musicKey&&prior.chart.mode===options.mode)candidates.push(prior);
+        if(prior.chart?.lanes===6&&prior.chart.musicKey===musicKey&&prior.chart.mode===options.mode)candidates.push(prior);
       }
     }
   }
   for(const candidate of candidates){
+    if(candidate.chart?.lanes!==6)continue;
     let chart;
     try{chart=adapt(candidate.chart,options);}catch{continue;}
     if(chartIssues(chart,music).length||await chartHash(chart)!==replay.hash)continue;

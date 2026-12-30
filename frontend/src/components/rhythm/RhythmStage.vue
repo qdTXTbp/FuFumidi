@@ -2,6 +2,9 @@
 import { difficultyLabel } from '../../core/rhythm/labels.js';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, nextTick } from 'vue';
 import { layout } from '../../core/rhythm/recital-paint.js';
+import { beatDuration, enhanced, scoreDynamics, stageCues, stageFinished, stageTime } from '../../core/rhythm/show-clock.js';
+import { stageVideo } from '../../core/rhythm/stage-media.js';
+import { showInk } from '../../core/rhythm/show-field.js';
 import { bandOf, BANDS } from '../../core/rhythm/evaluation.js';
 import { ownsTheme } from '../../core/rhythm/rewards.js';
 import { levelOf } from '../../core/rhythm/difficulty.js';
@@ -15,28 +18,41 @@ import { MusicClock } from '../../core/rhythm/audio.js';
 import { openControls } from '../../core/rhythm/controls.js';
 import { partnerEvent, roleOf } from '../../core/rhythm/ensemble.js';
 import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
-import { barAt, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
+import { barAt, lowerBound, beatNumber, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
-import { renderer, laneWidth, fourKeyArc, fourKeyFloorOffset } from '../../core/rhythm/draw.js';
-import { keyName, keyForTarget, SIX_PAD_TEXT, PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
+import { renderer } from '../../core/rhythm/draw.js';
+import { createFrameMeter, frameReading } from '../../core/rhythm/frame-meter.js';
+import { keyName, keyForTarget, SIX_PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
 import { label, errorText } from '../../core/rhythm/labels.js';
 
 const props=defineProps({run:{type:Object,required:true}});
 const emit=defineEmits(['leave','finish','restart']);
 const game=props.run;
 const {chart,music,options:o,keys,media=[]}=game;
-const lanes=keys.length,beatIn=lanes===6?clamp(barAt(music,o.from).beat/o.speed,200,1200):500;
+const lanes=keys.length;
+let beatIn;
 const look=ref(game.look?{...game.look,background:{...game.look.background}}:{theme:preset(),background:publicBackground()});
 const motionQuery=matchMedia('(prefers-reduced-motion: reduce)');
 const systemQuiet=ref(motionQuery.matches);
-function motionChanged(){systemQuiet.value=motionQuery.matches;}
-const noFlash=computed(()=>!game.feedback?.flash||o.reduceMotion||focus.value||systemQuiet.value);
+function motionChanged(){
+  systemQuiet.value=motionQuery.matches;
+  if(ready.value&&halted.value)nextTick(paint);
+}
+const noFlash=computed(()=>game.feedback?.flash===false||o.reduceMotion||focus.value||systemQuiet.value);
 const paintFeel=computed(()=>noFlash.value?{...game.feedback,flash:false}:game.feedback);
-const personal=computed(()=>look.value.background.type!=='author');
+const staged=computed(()=>enhanced(game.feedback)&&!onScreen.value);
+const materials=computed(()=>staged.value?showInk(look.value.theme,game.feedback):null);
+const personal=computed(()=>look.value.background.type!=='author'&&(!staged.value||look.value.background.type!=='sleeve'));
 const flat=computed(()=>look.value.background.type==='sleeve'||look.value.background.type==='color');
-const background=ref(null),focus=ref(game.focus||false);
+const background=ref(null),focus=ref(game.focus||false),slowStage=ref(false);
 const bgFailure=ref(false),mediaInput=ref(null),mediaWarning=ref(''),ghostVisible=ref(true);
 let lastDraw=0,lag=0;
+const meter=game.feedback?.diagnostics?createFrameMeter():null;
+const frameStats=shallowRef(null);
+function resetMeter(){
+  meter?.reset();
+  frameStats.value=null;
+}
 const availableThemes=THEME_CATALOG.filter(p=>ownsTheme(game.wallet,p.source));
 function presetChange(event){
   const id=Number(event.target.value);
@@ -57,38 +73,44 @@ function chooseMedia(e){
   look.value.blob=file;look.value.background.type=file.type.startsWith('video')?'video':'image';
   mediaWarning.value='';bgFailure.value=false;nextTick(paint);
 }
-const canvas=ref(null),screen=ref(null),movie=ref(null);
+const canvas=ref(null),screen=ref(null),movie=ref(null),poster=ref(null);
 const halted=ref(false),ready=ref(false),issue=ref(''),busy=ref(false);
 const octave=ref(o.octave),volume=ref(o.volume),pass=ref(1),finishPass=ref(false),help=ref(false);
 const hud=shallowRef({mode:chart.mode,rule:o.rule,sound:o.sound,now:0,score:0,completion:0,combo:0,progress:0,
   bar:1,count:0,keys:[],pressed:[],lights:0,route:'',waiting:false,caption:'',ranked:false,targets:[]});
-const grades=computed(()=>({perfect:t('完美'),good:t('良好'),ok:t('良好'),miss:t('错失')}));
+const grades=computed(()=>({perfect:t('完美'),good:t('良好'),ok:t('良好'),miss:t('错失'),
+  early:t('偏早'),late:t('偏晚'),tail:t('松开')}));
 const size=shallowRef([window.innerWidth,window.innerHeight]);
 let observe;
 // Use the renderer geometry after transforms and resizing. A tap should land
 // on the same pearl whether the current skin is vertical, arced or fanned.
 const geometry=computed(()=>layout(...size.value,look.value.theme,game.feedback));
 const padStyle=computed(()=>{
-  if(lanes!==6)return {
-    width:laneWidth(size.value[0])*(game.feedback?.width||1)+'px',
-    bottom:(fourKeyFloorOffset(game.feedback?.line)-76)+'px'
-  };
   const h=size.value[1],{width,floor,radius}=geometry.value;
   const span=Math.max(30,Math.min(h-floor,Math.max(52,radius*1.58+38)));
-  const offset=isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
+  const offset=staged.value?Math.min(42,Math.max(23,h*.041)):isRecitalSkin(look.value.theme.source)?h*.048:radius*1.51+21;
   return {width:width+'px',bottom:(h-floor-span)+'px',height:span*2+'px',
     '--rs-cap-offset':Math.min(h-floor-15,offset)+'px'};
 });
 const pads=computed(()=>{
-  if(lanes!==6)return keys.map((_,i)=>({
-    translate:'0 '+fourKeyArc(look.value.theme,i,size.value[1])+'px'
-  }));
   const g=geometry.value;
   return keys.map((_,i)=>({
     ...keyStyle(look.value.theme,i,game.feedback?.contrast),
+    ...(materials.value?{'--key-color':materials.value.lanes[i],'--key-opacity':1}:{}),
     '--arc':(g.y(i,1)-g.floor)+'px',
     '--cap-x':(g.x(i,1)-(size.value[0]-g.width)/2-(i+.5)*g.width/6)+'px'
   }));
+});
+// The pause elapsed time spans the entire recording. Keep the selected
+// rehearsal's audible interval visible as well, including the final short bar.
+const loopLabel=computed(()=>{
+  if(!o.loop||!music.bars.length)return '';
+  const from=o.from||0,to=Math.min(o.to||music.length,music.length);
+  // Authored bar boundaries are rounded to the nearest millisecond in options.
+  // Count rounded starts <= from, then starts < to for the exclusive end.
+  const first=Math.max(1,lowerBound(music.bars,from+0.5));
+  const last=lowerBound(music.bars,to-0.5);
+  return t('练习')+' · '+t('小节')+' '+first+'–'+Math.max(first,last)+' · '+clock(from)+'–'+clock(to);
 });
 const mods=computed(()=>[
   o.noteMode==='hard'?t('困难音符'):o.noteMode==='easy'?t('简易音符'):'',
@@ -105,8 +127,8 @@ const stepHint=computed(()=>awaitedPitch.value==null?0:awaitedPitch.value<keyboa
 function changeOctave(step){octave.value=clamp(octave.value+step,-4,5);}
 const controlsText=computed(()=>({
   keyboard:pitched.value?t('下排 Z 起，上排 Q 起，用 [ 和 ] 切换八度'):keys.map(keyName).join('  ·  '),
-  midi:pitched.value?t('按提示弹奏对应音高'):lanes===6?'C · D · E · F♯ · G♯ · A♯':t('任意八度的 C、D、E、F'),
-  pad:lanes===6?SIX_PAD_TEXT.slice(0,6).join(' · '):pitched.value?t('按住 LT 或 RT 换音组，↑ 降八度，→ 升八度'):t('方向左、方向下、A、B，开始键暂停'),
+  midi:pitched.value?t('按提示弹奏对应音高'):'C · D · E · F♯ · G♯ · A♯',
+  pad:pitched.value?t('按住 LT 或 RT 换音组，↑ 降八度，→ 升八度'):SIX_PAD_TEXT.slice(0,6).join(' · '),
   pointer:t('点击判定线下方对应的琴键'),touch:t('轻触或长按对应的琴键，支持多指')
 })[o.device]);
 const pedal=chart.targets.some(n=>n.kind==='pedal');
@@ -115,13 +137,19 @@ const visuals=media.filter(x=>x.info.role!=='sample').map(({info,data})=>({
 }));
 const bankError=ref(''),bankStatus=ref('');
 const visual=shallowRef(visuals[0]||null),videoError=ref(false),sampleError=ref(false);
+const backdrops=new Map(visuals.map(item=>[item.id,item]));
+const movieClock=stageVideo(mediaError);
+let cuesAt,songTime=0,pausedAt=0,frozenAt=null;
 let partner,partnerCursor=0,rounds=0;
 let sim,playback,other,audio,draw,controller,request,ended=false,destroyed=false,updated=-Infinity;
 let wrong='',wrongAt=0;
 const held=new Set();
 function setup(){
+  if(enhanced(game.feedback))scoreDynamics(music);
+  beatIn=clamp(beatDuration(barAt(music,o.from),o.from)/o.speed,200,1200);
+  lastDraw=0;lag=0;slowStage.value=false;resetMeter();
   partnerCursor=0;
-  const hooks={countIn:lanes===6?beatIn*2:2000,
+  const hooks={countIn:beatIn*2,
     sound:(...args)=>audio.hit(...args),release:token=>audio.lift(token),
     pedal:(token,down)=>audio.pedal(token,down),
     wrong:(target,pitch)=>{audio.fx.trigger('wrong',target.lane);wrong=noteName(pitch)+' → '+noteName(target.pitch);wrongAt=performance.now()+1100;},
@@ -134,30 +162,31 @@ function setup(){
       if(detail.pitchCorrect===false&&detail.playedPitch!=null){
         wrong=noteName(detail.playedPitch)+' → '+noteName(target.pitch);wrongAt=performance.now()+950;
       }
-    },cue:e=>{
-      if(e.type==='backdrop'){
-        videoError.value=false;
-        visual.value=visuals.find(x=>x.id===e.value)||null;
-      }
     },preview:!!game.preview,override:game.override
   };
   playback=game.replay?new Playback(music,chart,game.replay,hooks):null;
   sim=playback?.sim||new Session(music,chart,o,hooks);
+  cuesAt=stageCues(sim);
+  movieClock.stop();frozenAt=null;
   other=game.ghost?new Playback(music,chart,game.ghost):null;
   if(!onlyWatch&&sim.begin===sim.limit)throw Error('noTargets');
   audio.seek(sim.now,sim.start);
-  syncMovie();
   updated=-Infinity;
 }
+function mediaError(event){
+  const node=event.currentTarget||event;
+  if(destroyed||!visual.value||node!==(visual.value.video?movie.value:poster.value)||
+    node.getAttribute('src')!==visual.value.src)return;
+  movieClock.stop();videoError.value=true;
+}
 function syncMovie(){
-  const v=movie.value;if(!v||!sim)return;
-  if(halted.value||sim.waiting||sim.now<sim.start||focus.value){v.pause();return;}
-  v.playbackRate=o.speed;
-  if(v.duration>0){
-    const time=(sim.now/1000)%v.duration;
-    if(Math.abs(v.currentTime-time)>.25)v.currentTime=time;
-  }
-  if(v.paused)v.play().catch(e=>{if(!destroyed&&e.name!=='AbortError')videoError.value=true;});
+  const v=movie.value;
+  if(!v||!sim||destroyed||ended||personal.value||focus.value||videoError.value||
+    v.getAttribute('src')!==visual.value?.src){movieClock.stop();return;}
+  const time=Math.max(sim.start,songTime);
+  if(noFlash.value||look.value.background.frozen)frozenAt??=time;
+  else frozenAt=null;
+  movieClock.sync(v,frozenAt??time,frozenAt!=null||halted.value||sim.waiting||songTime<sim.start,o.speed);
 }
 function advancePartner(at){
   while(game.companion&&partnerCursor<game.companion.length&&game.companion[partnerCursor].at<=at){
@@ -165,7 +194,7 @@ function advancePartner(at){
   }
 }
 function apply(input,stamp){
-  if(ended||!sim||onlyWatch||(!ready.value&&input.kind!=='up'))return;
+  if(ended||!sim||sim.complete||onlyWatch||(!ready.value&&input.kind!=='up'))return;
   if((halted.value||!ready.value)&&input.kind==='down')return;
   const at=halted.value?sim.now:audio.stamp(stamp)+(input.player===2?(o.offset-game.partnerLag)*o.speed:0);
   advancePartner(at);
@@ -178,8 +207,17 @@ function applyChoice(kind,value){
   if(onlyWatch)return;
   apply({kind,value});paint();
 }
-function paint(){
-  const bar=barAt(music,Math.max(0,sim.now));
+function paint(audible){
+  if(!sim||ended||destroyed)return;
+  songTime=stageTime(sim,audible??(halted.value?pausedAt:audio.audibleAt()));
+  const cues=cuesAt(songTime);
+  const scene=cues.backdrop==null?visuals[0]||null:backdrops.get(cues.backdrop)||null;
+  if(scene!==visual.value){
+    movieClock.stop();frozenAt=null;videoError.value=false;visual.value=scene;
+  }
+  syncMovie();
+  const bar=barAt(music,Math.max(0,songTime));
+  const beat=beatNumber(bar,songTime),phase=(beat-Math.floor(beat))*1000;
   held.clear();
   for(const lane of controller?.pressed.values()||[])held.add(lane);
   for(const lane of partner?.pressed.values()||[])held.add(lane);
@@ -189,12 +227,24 @@ function paint(){
   if(inputPitch&&sim.last&&activeNotes.includes(sim.last.playedPitch))pressed.add(sim.last.lane);
   if(held.has(lanes))pressed.add(lanes);
   const wall=performance.now();
-  lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
-  if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
-  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
+  if(!halted.value){
+    lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
+    slowStage.value=lag>6;
+  }
+  if(personal.value&&!focus.value)background.value?.render(Math.max(sim.start,songTime),halted.value||sim.waiting||songTime<sim.start,o.speed);
+  draw(sim,{
+    songTime,cues,phase,beat:bar.beat,grades:grades.value,theme:look.value.theme,flat:flat.value,
+    focus:focus.value,quiet:noFlash.value,slow:slowStage.value,lag,feel:paintFeel.value,
+    motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,
+    media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),
+    partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,pressed,keys,octave:octave.value,
+    ghost:ghostVisible.value?other?.sim:null,domCaption:true
+  });
   const ms=performance.now();
   const lights=noFlash.value||lag>6?0:keyLights(sim);
-  if(ms-updated<42&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
+  const milestone=sim.now-sim.reaction.milestone<420*sim.options.speed?Math.floor(sim.stats.combo/25)*25:0;
+  const caption=t(cues.caption);
+  if(ms-updated<42&&hud.value.milestone===milestone&&hud.value.waiting===sim.waiting&&hud.value.caption===caption&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
     &&hud.value.activeNotes?.length===activeNotes.length&&hud.value.activeNotes.every(k=>activeNotes.includes(k)))return;
   updated=ms;
   const targets=sim.upcoming(18);
@@ -203,43 +253,53 @@ function paint(){
   const ghost=other?.sim.stats;
   const future=sim.chart.events.slice(sim.eventIndex,sim.eventIndex+12).find(e=>e.type==='mode'&&e.at<=sim.now+2000&&(!e.route||e.route===sim.route));
   hud.value={
-    mode:sim.mode,rule:sim.rule,sound:sim.sound,now:sim.now,score,completion:sim.completion,bar:bar.i+1,combo:sim.stats.combo,
-    count:clamp(Math.ceil((sim.start-sim.now)/(beatIn*o.speed)),0,lanes===6?2:4),waiting:sim.waiting,ranked:sim.ranked,
-    reduced:sim.reduced,progress:clamp((sim.now-sim.start)/Math.max(1,sim.end-sim.start),0,1),
-    route:label(sim.route),caption:t(sim.show.caption),pressed:Array.from(pressed),lights,activeNotes,targets:laneTargets,
+    mode:sim.mode,rule:sim.rule,sound:sim.sound,now:songTime,score,completion:sim.completion,
+    accuracy:sim.stats.total?sim.stats.credit*100/sim.stats.total:null,bar:bar.i+1,combo:sim.stats.combo,milestone,
+    count:clamp(Math.ceil((sim.start-songTime)/(beatIn*o.speed)),0,2),waiting:sim.waiting,ranked:sim.ranked,
+    reduced:sim.reduced,progress:clamp((songTime-sim.start)/Math.max(1,sim.end-sim.start),0,1),
+    route:label(sim.route),caption,pressed:Array.from(pressed),lights,activeNotes,targets:laneTargets,
     wrong:wrongAt>ms?wrong:'',incoming:future?.value,next:sim.next,other:ghost?.best??0,
     delta:score-(other?.sim.score||0),
     keys:laneTargets.map((n,l)=>{
       if(o.duet&&o.device==='keyboard'&&n&&roleOf(n,music,o.duet)===2)return game.companion?'P2':keyName(game.partnerKeys[l]);
-      if(o.device==='pad')return inputPitch&&n&&!n.extra?padHint(n.pitch,octave.value,lanes):(lanes===6?SIX_PAD_TEXT:PAD_TEXT)[l];
+      if(o.device==='pad')return inputPitch&&n&&!n.extra?padHint(n.pitch,octave.value,lanes):SIX_PAD_TEXT[l];
       if(inputPitch&&n&&!n.extra)return o.device==='keyboard'?keyForTarget(n,true,octave.value,keys):noteName(n.pitch);
-      if(o.device==='midi')return (lanes===6?['C','D','E','F♯','G♯','A♯']:['C','D','E','F'])[l];
+      if(o.device==='midi')return ['C','D','E','F♯','G♯','A♯'][l];
       return o.device==='keyboard'?keyName(keys[l]):String(l+1);
     })
   };
-  syncMovie();
 }
-function frame(){
+function frame(timestamp){
   if(ended||destroyed)return;
   controller?.poll();
   if(ready.value&&!halted.value){
-    const at=audio.audibleAt()-o.offset*o.speed;
+    const problem=audio.outputIssue||audio.backing?.issue;
+    if(problem){
+      issue.value=errorText(problem);pause();return;
+    }
+    if(audio.backing && audio.ctx.state!=='running')pause();
+    if(halted.value){request=requestAnimationFrame(frame);return;}
+    const audible=audio.audibleAt();
+    const at=audible-o.offset*o.speed;
     advancePartner(at);
     if(playback)playback.advance(at);else sim.advance(at);
     other?.advance(sim.now);
     audio.tick(sim);
-    paint();
-    if(sim.complete){
+    // Exclude incidental repaints caused by input, pause or a resize.
+    const reading=meter?.sample(timestamp);
+    if(reading)frameStats.value=reading;
+    paint(audible);
+    if(stageFinished(sim,audible)){
       if(o.loop&&!sim.failed&&!finishPass.value){
         controller?.releaseAll();partner?.releaseAll();
         if(game.ramp){
           rounds=sim.summary().accuracy>=90?rounds+1:0;
           if(rounds===2&&o.speed<1){o.speed=Math.min(1,Math.round((o.speed+.05)*100)/100);rounds=0;}
         }
-        pass.value++;setup();
+        pass.value++;setup();paint(sim.now);
       }else{
         ended=true;
-        audio.freeze();movie.value?.pause();
+        audio.freeze();movieClock.stop();background.value?.suspend();
         const replay=game.replay||replayFrom(sim,game.hash);
         emit('finish',{replay,summary:sim.summary(),passes:pass.value,volume:volume.value});
         return;
@@ -250,8 +310,10 @@ function frame(){
 }
 function pause(){
   if(halted.value||ended||!ready.value)return;
+  pausedAt=audio.audibleAt();
   halted.value=true;
-  audio.freeze();movie.value?.pause();updated=-Infinity;paint();
+  resetMeter();
+  audio.freeze();updated=-Infinity;paint();
   nextTick(()=>screen.value?.querySelector('[data-resume]')?.focus());
 }
 async function resume(){
@@ -261,9 +323,12 @@ async function resume(){
     catch{issue.value=label('soundUnavailable');return;}
     if(destroyed||ended||document.hidden)return;
   }
+  const problem=audio.outputIssue||audio.backing?.issue;
+  if(problem || audio.ctx.state!=='running'){issue.value=errorText(problem||Error('soundUnavailable'));return;}
   audio.resume();
   if(sim.waiting)audio.freeze(sim.now,true);
-  halted.value=false;screen.value?.focus();syncMovie();
+  lastDraw=0;
+  halted.value=false;screen.value?.focus();paint();
 }
 function toggle(){if(halted.value)resume();else pause();}
 function lost(){pause();issue.value=label('noDevice');}
@@ -303,7 +368,7 @@ async function start(){
     await Promise.all([audio.prepare(),controller.connect(),partner?.connect()]);
     if(destroyed)return;
     sampleError.value=audio.sampleUnavailable||audio.tapUnavailable;
-    bankStatus.value=audio.bank?'SF2':t('内置音色');
+    bankStatus.value=audio.backing?t('音频联动'):audio.bank?'SF2':t('内置音色');
     bankError.value=audio.bankUnavailable?(audio.bankMessage||t('音色包加载失败，正在使用内置音色')):'';
     setup();ready.value=true;screen.value?.focus();
     if(bankError.value||document.hidden)pause();
@@ -326,18 +391,19 @@ onMounted(()=>{
 onBeforeUnmount(()=>{
   motionQuery.removeEventListener('change',motionChanged);
   observe?.disconnect();destroyed=ended=true;
+  movieClock.stop();
   cancelAnimationFrame(request);controller?.close();partner?.close();audio?.close();
   window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',hidden);
   visuals.forEach(v=>URL.revokeObjectURL(v.src));
 });
 </script>
 <template>
-  <section class="rh-stage" :class="{'rs-quiet':noFlash||hud.reduced,'rs-recital':lanes===6}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
+  <section class="rh-stage rs-recital" :data-show="staged?game.feedback.production:'theme'" :class="{'rs-quiet':noFlash||hud.reduced}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
     <div class="rs-performance" :inert="halted">
-    <StageBackground v-if="personal&&!focus" :slow="noFlash||hud.reduced" ref="background" :look="look" :bytes="game.bytes" :music="music" @fallback="bgFailure=true"/>
+    <StageBackground v-if="personal&&!focus" :slow="slowStage||hud.reduced||game.feedback?.quality==='fast'" :quiet="noFlash" ref="background" :look="look" :bytes="game.bytes" :music="music" @fallback="bgFailure=true"/>
     <template v-else-if="!focus&&visual&&!videoError">
-      <video v-if="visual.video" class="rs-media" :src="visual.src" muted playsinline loop ref="movie" @error="videoError=true" />
-      <img v-else class="rs-media" :src="visual.src" alt="" @error="videoError=true">
+      <video v-if="visual.video" :key="visual.src" class="rs-media" :src="visual.src" muted playsinline loop ref="movie" @loadedmetadata="syncMovie" @error="mediaError" />
+      <img v-else :key="'image-'+visual.src" class="rs-media" :src="visual.src" ref="poster" alt="" @error="mediaError">
     </template>
     <canvas ref="canvas" class="rs-display" aria-hidden="true"></canvas>
     <header class="rs-hud">
@@ -345,13 +411,16 @@ onBeforeUnmount(()=>{
         <strong class="rs-title" :title="title"><span>{{title}}</span><span>{{t(BANDS[bandOf(o.level)].title)}} · Lv.{{levelOf(o.level)}}</span></strong>
         <strong class="rs-score" :aria-label="t('评分')+' '+hud.score+' · '+t('演奏完成率')+' '+hud.completion.toFixed(1)+'%'">{{hud.score.toLocaleString()}} <small>{{hud.completion.toFixed(1)}}%</small></strong>
         <small v-if="o.duet">P1 · {{o.device==='keyboard'?keys.map(keyName).join(' '):'MIDI'}}　 P2 · {{game.companion?t('回放'):o.device==='keyboard'?game.partnerKeys.map(keyName).join(' '):'MIDI'}}</small>
+        <small v-if="staged&&hud.accuracy!=null" class="rs-acc">{{t('演奏准确率')}} {{hud.accuracy.toFixed(2)}}%</small>
       </div>
-      <div class="rs-streak" :class="{'is-running':hud.combo>0,'is-milestone':hud.combo>0&&hud.combo%25===0}">
-        <b :key="hud.combo">{{hud.combo}}</b><small>{{t('连击')}}</small>
+      <div class="rs-streak" :class="{'is-running':hud.combo>0,'is-milestone':!!hud.milestone}">
+        <b :key="hud.combo">{{hud.combo}}</b><small>{{t('连击')}}<template v-if="hud.milestone&&hud.milestone!==hud.combo"> · {{hud.milestone}}×</template></small>
       </div>
       <div class="rs-center">
+        <span v-if="frameStats" class="rs-diag" :data-window="frameStats.sequence" :data-frames="frameStats.count"
+              :data-elapsed="frameStats.elapsed" :data-max-frame="frameStats.worst">{{frameReading(frameStats)}}</span>
         <span v-if="onlyWatch||game.preview||hud.ranked">{{game.replay?t('回放'):o.auto?t('自动演示'):game.preview?t('试玩'):label('ranked')}}</span>
-        <span v-if="o.loop">{{finishPass?t('最后一轮'):'↻'}} {{pass}}</span><span v-if="hud.route">{{hud.route}}</span>
+        <span v-if="o.loop" :title="loopLabel" :aria-label="loopLabel+' · '+pass">{{finishPass?t('最后一轮'):'↻'}} {{pass}}</span><span v-if="hud.route">{{hud.route}}</span>
         <span v-if="hud.reduced">{{t('精简动作')}}</span>
         <time class="rs-time">{{clock(Math.max(0,hud.now))}} <i>/</i> {{clock(music.length)}}</time>
       </div>
@@ -386,9 +455,9 @@ onBeforeUnmount(()=>{
       </div>
       <div v-if="pedal" data-rhythm-key class="rs-pedal" :class="{live:hud.pressed.includes(lanes)}" @pointerdown="pointer($event,lanes)" @mousedown="pointer($event,lanes)">♩</div>
     </div>
-    <div v-else class="rs-pads" :class="{six:lanes===6}" :style="padStyle" aria-hidden="true">
+    <div v-else class="rs-pads six" :style="padStyle" aria-hidden="true">
       <div v-for="(key,i) in hud.keys" :key="i" :style="pads[i]" class="rs-pad" :class="{live:hud.pressed.includes(i),struck:hud.lights&(1<<i)}" data-rhythm-key @pointerdown="pointer($event,i)" @mousedown="pointer($event,i)">
-        <small v-if="pitched&&hud.targets[i]&&!hud.targets[i].extra&&['keyboard','pad'].includes(o.device)">{{noteName(hud.targets[i].pitch)}}</small><kbd v-if="lanes===6">{{key}}</kbd><template v-else>{{key}}</template>
+        <small v-if="pitched&&hud.targets[i]&&!hud.targets[i].extra&&['keyboard','pad'].includes(o.device)">{{noteName(hud.targets[i].pitch)}}</small><kbd>{{key}}</kbd>
       </div>
       <div v-if="pedal" class="rs-pedal" :class="{live:hud.pressed.includes(lanes)}" data-rhythm-key @pointerdown="pointer($event,lanes)" @mousedown="pointer($event,lanes)">{{o.device==='keyboard'?'⇧':o.device==='pad'?'RB':'♩'}}</div>
     </div>
@@ -401,6 +470,7 @@ onBeforeUnmount(()=>{
           </div>
           <h2>{{issue||t('已暂停')}}</h2>
           <p v-if="mods" class="rs-mod-list">{{mods}}</p>
+          <p v-if="loopLabel" class="rs-mod-list" data-rehearsal-range>{{loopLabel}}</p>
           <p>{{title}} · {{clock(hud.now)}} / {{clock(music.length)}} · {{o.speed}}× · {{bankStatus}}</p>
           <div class="rs-elapsed"><i :style="{width:hud.progress*100+'%'}"></i></div>
           <div class="rh-row"><strong>{{hud.score.toLocaleString()}} <small>{{t('得分')}}</small></strong>
@@ -412,11 +482,11 @@ onBeforeUnmount(()=>{
         <p v-if="bankError" role="alert">{{bankError}} · {{t('继续使用内置音色，或重新开始以重试')}}</p>
         <details v-if="ready" class="rh-write">
           <summary>{{t('本局外观')}} · {{t(look.theme.name)}}</summary>
-          <RecitalSwatch v-if="lanes===6" :theme="look.theme"/>
+          <RecitalSwatch :theme="look.theme"/>
           <label class="rh-field">{{t('谱面外观')}}<select :value="look.theme.id===game.look?.theme?.id?-1:look.theme.source" @change="presetChange">
             <option v-if="game.look" value="-1">{{t('开局外观')}}</option>
             <option v-for="p in availableThemes" :key="p.source" :value="p.source">{{t(p.name)}}</option></select></label>
-          <label class="rh-field">{{t('背景')}}<select :value="look.background.type" @change="sceneChange">
+          <label class="rh-field">{{t('背景')}}<select data-stage-background :value="look.background.type" @change="sceneChange">
             <option value="sleeve">{{t('封面配色')}}</option><option value="author">{{t('谱师背景')}}</option><option value="color">{{t('纯色')}}</option>
             <option value="gradient">{{t('动态渐变')}}</option><option value="stone">{{t('镜头石阶')}}</option><option value="light">{{t('光尾')}}</option>
             <option v-if="look.blob" :value="look.blob.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option>
@@ -440,7 +510,7 @@ onBeforeUnmount(()=>{
             <p v-if="o.entry==='ranked'">{{hud.ranked?t('开启等待、辅助或更改判定后，本局会单独记录。'):t('本局已转为练习或辅助记录。')}}</p>
           </template>
           <button class="rh-btn text rs-help" @click="help=!help" :aria-expanded="help">{{t('操作说明')}} <Icon name="chevron"/></button>
-          <p v-if="help">{{lanes===6?t('音符落到判定线时按下。金线相连的音符同时按，长音按住至尾端。'):t('音符碰到亮线时按下，带尾音符按住至尾端。金色标记重音或关键动作。')}} {{pitched?label(hud.rule):''}}</p>
+          <p v-if="help">{{t('音符落到判定线时按下。金线相连的音符同时按，长音按住至尾端。')}} {{pitched?label(hud.rule):''}}</p>
         </template>
         <div class="rh-row rs-actions">
           <button v-if="!issue" class="rh-btn primary" @click="resume" data-resume><Icon name="play"/>{{t('继续')}}</button>
@@ -452,3 +522,25 @@ onBeforeUnmount(()=>{
     </div>
   </section>
 </template>
+
+<style scoped>
+.rh-stage .rs-piece .rs-acc,.rh-stage .rs-center .rs-diag{
+  font-variant-numeric:tabular-nums;
+  font-size:clamp(11px,1.34vh,17px);
+  color:var(--rh-ice);
+}
+.rh-stage .rs-center .rs-diag {position:absolute;right:0;top:100%;white-space:nowrap;}
+@media(max-width:720px){
+  .rh-stage .rs-center .rs-diag{
+    top:max(58px,8vh);right:2.58vw;padding:0 .35em;font-size:var(--fs-xs);letter-spacing:0;pointer-events:none;
+  }
+  .rh-stage .rs-center .rs-diag::before{display:none;}
+}
+.rh-stage:not([data-show="theme"]) .rs-pads.six .rs-pad kbd{
+  min-width:2.05em;border-radius:var(--r-sm);color:var(--key-color);
+  background:transparent;box-shadow:none;border-color:transparent;
+}
+.rh-stage:not([data-show="theme"]) .rs-pads.six .rs-pad:is(.live,.struck) kbd{
+  background:var(--key-color);color:var(--rh-deep);
+}
+</style>

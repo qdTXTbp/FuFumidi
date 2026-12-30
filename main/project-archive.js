@@ -8,7 +8,26 @@ const { inspectEntries } = require('./zip-safe');
 const limits = { maxEntries: 4096, maxTotalBytes: 4 * 1024 ** 3 };
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-// Kept separate from the song schema so existing readers can still open new files.
+// The portable envelope is independent from the editor's in-memory song schema.
+// Check both fields; changing a JSON or previous ZIP's extension is insufficient.
+const packageFormat = 'fufu';
+const packageRevision = 2;
+function isCurrentPackage(doc) {
+  return doc?.packageFormat === packageFormat && doc.packageRevision === packageRevision;
+}
+
+function nativePath(file) {
+  return typeof file === 'string' && path.isAbsolute(file) &&
+    !file.includes('\0') && path.extname(file).toLowerCase() === '.fufu';
+}
+
+function hasZipHeader(file) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size < 22 || stat.size > limits.maxTotalBytes) return false;
+  const fd = fs.openSync(file, 'r'), head = Buffer.alloc(4);
+  try { return fs.readSync(fd, head, 0, 4, 0) === 4 && head.readUInt32LE(0) === 0x04034b50; }
+  finally { fs.closeSync(fd); }
+}
 function revision(file) {
   const s = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!s) return '';
@@ -27,7 +46,8 @@ function validAudio(bytes, record) {
   return record?.bytes === bytes.length && record.sha256 === digest(bytes);
 }
 
-function commitArchive(target, zip, json, expected, original) {
+function commitArchive(target, zip, json, expected) {
+  if (!nativePath(target) || !isCurrentPackage(json)) return { ok: false, code: 'UNSUPPORTED_PROJECT' };
   const AdmZip = require('adm-zip');
   const dir = path.dirname(target);
   const temp = path.join(dir, '.fufumidi-' + crypto.randomUUID() + '.tmp');
@@ -53,7 +73,6 @@ function commitArchive(target, zip, json, expected, original) {
     } catch (error) {
       return { ok: false, code: 'VERIFY_FAILED', error: error.message };
     }
-    if (sameFile(original, target)) return { ok: false, code: 'COPY_REQUIRED' };
     if (revision(target) !== expected) return { ok: false, code: 'CHANGED' };
     fs.renameSync(temp, target);
     published = true;
@@ -63,4 +82,4 @@ function commitArchive(target, zip, json, expected, original) {
   }
 }
 
-module.exports = { limits, digest, revision, sameFile, validAudio, commitArchive };
+module.exports = { isCurrentPackage, nativePath, hasZipHeader, limits, digest, revision, sameFile, validAudio, commitArchive };

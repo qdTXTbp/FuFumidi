@@ -1,11 +1,16 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, reactive } from 'vue';
+import {pointerDrag} from '../core/direct-manipulation.js';
+import {useMidiReorder} from './useMidiReorder.js';
 import SongWindow from './SongWindow.vue';
+import AudioShelf from './audio/AudioShelf.vue';
+import { useListening } from '../stores/listening.js';
+const listening = useListening();
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { keys: shortcutKeys } = useShortcutHints();
 import CloudUserDialog from './CloudUserDialog.vue';
-import { useAppStore, SIDEBAR_DEFAULT_W, SIDEBAR_MIN_W } from '../stores/app';
+import { useAppStore, SIDEBAR_DEFAULT_W, SIDEBAR_MIN_W, SIDEBAR_MAX_W } from '../stores/app';
 import { usePlaylistStore } from '../stores/playlist';
 import { useCloudStore } from '../stores/cloud';
 import logoUrl from '../assets/logo.png';
@@ -23,7 +28,7 @@ const appVersion = ref('v3.1.8');
 getAppVersion().then(v => { appVersion.value = v; });
 const importFiles = (items, target) => app.importFiles(items, target);
 import { importScoreBytes, isScoreName, readScoreFile } from '../core/score-import.js';
-async function importWithPicker(items) {
+async function importWithPicker(items,target='') {
   const ready = [];
   for (const it of items) {
     try {
@@ -33,7 +38,12 @@ async function importWithPicker(items) {
       if (e.name !== 'AbortError') toast(it.name + ' · ' + e.message, 'warn');
     }
   }
-  if (ready.length) app.importWithPicker(ready);
+  if (!ready.length)return;
+  if(!target)return app.importWithPicker(ready);
+  const list=playlist.playlists.find(p=>p.id===target);
+  if(!list){toast(t('目标歌单已变更'),'warn');return;}
+  const ids=await app.importFiles(ready,'all',{keepPlaying:true,background:true,linkExisting:true});
+  if(ids?.length)reorder.add(target,ids);
 }
 const selectSong = (id) => app.selectSong(id);
 // 双击播放：常规歌单软件的通用交互（单击选中 / 双击切歌并开始播放）
@@ -42,12 +52,13 @@ const removeSong = (id, opts) => app.removeSong(id, opts);
 const toast = (m, t) => app.toast(m, t);
 
 const fileInput = ref(null);
-const dragOver = ref(false);
+const fileTarget = ref('');
+const reading = ref(false);
 
 const bridge = window.fuBridge;
 const playlist = usePlaylistStore();
 
-const currentSong = computed(() => (app.songs || []).find((s) => s.id === state.currentId) || null);
+const currentSong = computed(() => app.isAudio ? null : (app.songs || []).find((s) => s.id === state.currentId) || null);
 function currentRemove() {
   const s = currentSong.value;
   if (!s) return;
@@ -63,34 +74,49 @@ function toggleFav(id) {
 }
 
 /* ---------------- 侧边栏宽度拖动（带范围限制） ---------------- */
-function startResize(e) {
-  if (e.button !== 0) return;
-  e.preventDefault();
-  app.sidebarResizing = true;
-  document.body.classList.add('resize-col');
-  const startX = e.clientX;
-  const startW = app.sidebarWidth;
-  // 视口限制：拖动时最多占到视口减去主区域最小宽度，避免把主区域挤没
-  const maxW = Math.max(SIDEBAR_MIN_W, window.innerWidth - 360);
-  const onMove = (ev) => {
-    app.setSidebarWidth(Math.min(maxW, startW + (ev.clientX - startX)));
-  };
-  const onUp = () => {
-    app.sidebarResizing = false;
-    document.body.classList.remove('resize-col');
-    window.removeEventListener('mousemove', onMove);
-    window.removeEventListener('mouseup', onUp);
-  };
-  window.addEventListener('mousemove', onMove);
-  window.addEventListener('mouseup', onUp);
+const widthLimit=()=>Math.min(SIDEBAR_MAX_W,Math.max(SIDEBAR_MIN_W,window.innerWidth-360));
+const sidebarLimit=ref(widthLimit());
+let preferredWidth=app.sidebarWidth;
+function fitWidth(value){
+  return Math.round(Math.max(SIDEBAR_MIN_W,Math.min(sidebarLimit.value,value)));
 }
+function commitWidth(value){
+  if(fitWidth(value)===fitWidth(preferredWidth))return;
+  preferredWidth=fitWidth(value);
+  app.setSidebarWidth(preferredWidth);
+}
+function endResize(){
+  app.sidebarResizing=false;
+  document.body.classList.remove('resize-col');
+}
+const resize=pointerDrag({
+  threshold:1,
+  start(){return app.sidebarWidth;},
+  move(e,s){
+    app.sidebarResizing=true;
+    document.body.classList.add('resize-col');
+    app.sidebarWidth=fitWidth(s.payload+s.dx);
+  },
+  cancel(reason,s){app.sidebarWidth=s.payload;endResize();},
+  commit(){commitWidth(app.sidebarWidth);endResize();},
+});
+function fitSidebar(){
+  resize.cancel('viewport');
+  sidebarLimit.value=widthLimit();
+  // A temporary narrow window must not overwrite the user's saved width.
+  app.sidebarWidth=fitWidth(preferredWidth);
+}
+watch([()=>app.sidebarOpen,()=>app.rhythmSidebarOpen,()=>app.view,()=>listening.audioMode],()=>resize.cancel('view'));
+onBeforeUnmount(()=>resize.cancel('unmount'));
 function resetSidebarWidth() {
-  app.setSidebarWidth(SIDEBAR_DEFAULT_W);
+  if(!resize.active)commitWidth(SIDEBAR_DEFAULT_W);
 }
 function onResizerKey(e) {
-  if (e.key === 'ArrowLeft') { app.setSidebarWidth(app.sidebarWidth - 20); e.preventDefault(); }
-  else if (e.key === 'ArrowRight') { app.setSidebarWidth(app.sidebarWidth + 20); e.preventDefault(); }
-  else if (e.key === 'Home') { resetSidebarWidth(); e.preventDefault(); }
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  const value={ArrowLeft:app.sidebarWidth-20,ArrowRight:app.sidebarWidth+20,Home:SIDEBAR_DEFAULT_W,End:sidebarLimit.value}[e.key];
+  if(typeof value!=='number')return;
+  e.preventDefault();e.stopPropagation();
+  if(!resize.active)commitWidth(value);
 }
 
 /* ---------------- 歌单数据 ---------------- */
@@ -147,6 +173,12 @@ function onDocDown(e) {
 // 这里的捕获阶段兜底保证「焦点不巧落回行/遮罩」时 Esc 仍然有效。
 function onDocKey(e) {
   if (e.key !== 'Escape') return;
+  if (playlist.batchOn && !filterOpen.value && !plMenu.value && !songMenu.value &&
+      !batchManagerOpen.value && !e.target.closest?.('input,textarea,select,[contenteditable],[role=dialog]')) {
+    exitBatch();
+    e.preventDefault();
+    return;
+  }
   closeFilter();
   if (plMenu.value) closePlMenu();
   if (songMenu.value) closeSongMenu();
@@ -246,23 +278,31 @@ function rowSub(s) {
 
 /* ---------------- 歌单批量管理（4.0.0 式子页面） ---------------- */
 const batchManagerOpen = ref(false);
-const batchManagerPl = ref(null);
+const batchManagerId = ref('');
+const batchManagerPl = computed(()=>playlist.playlists.find(pl=>pl.id===batchManagerId.value));
 const bmSel = ref(new Set());
 const bmSongs = computed(() => {
   const pl = batchManagerPl.value;
   if (!pl) return [];
-  const byId = new Map(app.songs.map(s => [s.id, s]));
+  const byId = new Map(app.midiSongs.map(s => [s.id, s]));
   return (pl.songIds || []).map(id => byId.get(id)).filter(Boolean);
 });
 function openBatchManager(pl) {
   if (!pl) return;
-  batchManagerPl.value = pl;
+  batchManagerId.value = pl.id;
   bmSel.value = new Set();
   playlist.select(pl.id);
   batchManagerOpen.value = true;
 }
-function closeBatchManager() { batchManagerOpen.value = false; batchManagerPl.value = null; bmSel.value = new Set(); }
+function closeBatchManager() { batchManagerOpen.value = false; batchManagerId.value = ''; bmSel.value = new Set(); }
+watch([batchManagerPl,()=>listening.audioMode],([pl,audio])=>{
+  if(batchManagerOpen.value&&(!pl||audio))closeBatchManager();
+});
 function bmIsSel(id) { return bmSel.value.has(id); }
+function bmAtEdge(id,direction){
+  const edge=bmSongs.value.at(direction<0?0:-1)?.id;
+  return id===edge || (bmIsSel(id)&&bmIsSel(edge));
+}
 function bmToggle(id) {
   const s = new Set(bmSel.value);
   if (s.has(id)) s.delete(id); else s.add(id);
@@ -328,29 +368,8 @@ function bmToggleFav(id) {
   playlist.toggleFavorite(id);
   toast(on ? t('已收藏') : t('已取消收藏'), 'ok');
 }
-/* 子页面内拖动排序 */
-const bmDragId = ref(null);
-const bmDragOverId = ref(null);
-function bmDragStart(s, e) {
-  bmDragId.value = s.id;
-  if (e && e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', s.id); } catch (err) {}
-  }
-}
-function bmDragOver(e, s) { if (bmDragId.value) bmDragOverId.value = s.id; }
-function bmDrop(e, s) {
-  const dragId = bmDragId.value, targetId = s.id;
-  bmDragId.value = null; bmDragOverId.value = null;
-  if (dragId && targetId && dragId !== targetId) {
-    const pl = batchManagerPl.value;
-    if (pl) {
-      const ti = pl.songIds.indexOf(targetId);
-      if (ti >= 0) playlist.moveSongToIndex(dragId, ti);
-    }
-  }
-}
-function bmDragEnd() { bmDragId.value = null; bmDragOverId.value = null; }
+const reorder=useMidiReorder({app,playlist,listening,visibleSongs,libSort,bmSongs,bmSel,batchManagerPl,batchManagerOpen});
+const {dragId,plDragId,bmDragId,ghost,canReorder,canReorderPlaylists,orderTip}=reorder;
 
 /* ---------------- 歌单右键菜单 ---------------- */
 const plMenu = ref(null); // { x, y, pl }
@@ -408,17 +427,32 @@ function onViewKey(e, id) {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); playlist.select(id); }
 }
 function onPlaylistKey(e, pl) {
+  if(reorder.key(e,'pl',pl.id))return;
   if (e.target !== e.currentTarget) return;
+  if(!e.altKey&&!e.ctrlKey&&!e.metaKey&&['ArrowUp','ArrowDown','Home','End'].includes(e.key)){
+    e.preventDefault();e.stopPropagation();
+    const rows=Array.from(e.currentTarget.parentElement.querySelectorAll('[data-list-drag=pl]'));
+    const at=rows.indexOf(e.currentTarget);
+    const next={ArrowUp:at-1,ArrowDown:at+1,Home:0,End:rows.length-1}[e.key];
+    rows[next]?.focus();
+    return;
+  }
   if (e.key === 'F10' && e.shiftKey) { e.preventDefault(); e.stopPropagation(); openPlMenu(e, pl); return; }
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); playlist.select(pl.id); }
 }
 function onSongRowKey(e, s) {
+  if(reorder.key(e,'song',s.id))return;
   if (e.target !== e.currentTarget) return;
   if (e.key === 'F10' && e.shiftKey) { e.preventDefault(); e.stopPropagation(); openSongMenu(e, s); return; }
   // listbox 的方向键：上下移动焦点（不顺手切歌 —— 选中即加载曲目，方向键不该触发重活）
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     const el = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling;
-    if (el && el.focus) { e.preventDefault(); e.stopPropagation(); el.focus(); }
+    if (el?.dataset.midiId) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) reorder.select(e,{id:el.dataset.midiId},'song',true,s.id);
+      el.focus();
+    }
     return;
   }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -428,7 +462,7 @@ function onSongRowKey(e, s) {
   }
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault(); e.stopPropagation();
-    if (playlist.batchOn) batchToggle(s.id); else selectSong(s.id);
+    reorder.select(e,s);
   }
 }
 /** 菜单内的方向键 / Home / End 移动，Esc 关闭并把焦点还给来源行（role=menu 的键盘约定） */
@@ -486,7 +520,7 @@ function songMenuAddTo(plId) {
   const s = songMenu.value && songMenu.value.s;
   if (!s) return;
   const pl = playlist.playlists.find(p => p.id === plId);
-  if (pl) { playlist.addToPlaylist(plId, [s.id]); toast(t('已添加到「') + pl.name + '」', 'ok'); }
+  if (pl) reorder.add(plId,reorder.group('song',s.id));
   closeSongMenu();
 }
 /** 曲目列表右键「批量管理」：歌单内打开 4.0.0 式子页面；聚合视图（全部曲目/收藏等）退回顶部工具栏批量模式 */
@@ -498,87 +532,6 @@ function songMenuBatch(s) {
   const sel = new Set(playlist.batchSelection);
   sel.add(s.id);
   playlist.setBatchSelected([...sel]);
-}
-
-/* ---------------- 歌曲拖动排序 ---------------- */
-const dragId = ref(null);
-const dragOverId = ref(null);
-const canReorder = computed(() => !isFavView.value && playlist.songIds.length > 0);
-function resetDrag() {
-  dragId.value = null;
-  dragOverId.value = null;
-  document.querySelectorAll('.song-item').forEach(x => x.classList.remove('drag-before', 'drag-after'));
-}
-function dragStart(s, e) {
-  dragId.value = s.id;
-  dragOverId.value = s.id;
-  if (e && e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', s.id); } catch (err) {}
-  }
-}
-function dragOverRow(e, s) {
-  if (!dragId.value || !canReorder.value) return;
-  dragOverId.value = s.id;
-}
-function dragLeaveRow(e) {
-  e.currentTarget.classList.remove('drag-before', 'drag-after');
-}
-function dragOverList() {
-  if (dragId.value && canReorder.value) dragOverId.value = null;
-}
-function dropOn(e, target) {
-  e.stopPropagation();
-  if (dragId.value && target && dragId.value !== target.id) {
-    const to = visibleSongs.value.findIndex(x => x.id === target.id);
-    if (to >= 0) playlist.moveSongToIndex(dragId.value, to);
-  }
-  resetDrag();
-}
-function dropOnList() {
-  if (!dragId.value || !canReorder.value) return;
-  playlist.moveSongToEnd(dragId.value);
-  resetDrag();
-}
-
-/* ---------------- 歌单拖动重排 ---------------- */
-const plDragId = ref(null);
-const plOverId = ref(null);
-const canReorderPlaylists = computed(() => playlist.playlists.length > 1);
-function plDragStart(p) {
-  plDragId.value = p.id;
-  plOverId.value = p.id;
-}
-function plDragOver(e, targetId) {
-  if (!plDragId.value || plDragId.value === targetId) return;
-  plOverId.value = targetId;
-  const r = e.currentTarget.getBoundingClientRect();
-  const before = (e.clientY - r.top) < r.height / 2;
-  const row = e.currentTarget;
-  row.classList.toggle('pl-drag-before', before);
-  row.classList.toggle('pl-drag-after', !before);
-}
-function plDragLeave(e) {
-  e.currentTarget.classList.remove('pl-drag-before', 'pl-drag-after');
-}
-function plDrop(e, targetId) {
-  e.stopPropagation();
-  const r = e.currentTarget.getBoundingClientRect();
-  const before = (e.clientY - r.top) < r.height / 2;
-  if (plDragId.value && targetId && plDragId.value !== targetId) {
-    playlist.movePlaylist(plDragId.value, targetId, before);
-  }
-  resetPlDrag();
-}
-function plDropEnd() {
-  if (!plDragId.value || !canReorderPlaylists.value) return;
-  playlist.movePlaylistToEnd(plDragId.value);
-  resetPlDrag();
-}
-function resetPlDrag() {
-  plDragId.value = null;
-  plOverId.value = null;
-  document.querySelectorAll('.pl-item').forEach(x => x.classList.remove('pl-drag-before', 'pl-drag-after'));
 }
 
 function baseName(p) { return String(p).split(/[\\/]/).pop() || t('未命名.mid'); }
@@ -785,11 +738,17 @@ function fmtDur(s) {
 async function onPick() {
   if (bridge && bridge.pickFile) {
     try {
-      const p = await bridge.pickFile({ filters: [{ name: 'MIDI / MusicXML', extensions: ['mid', 'midi', 'kar', 'rmi', 'xml','musicxml','mxl'] }] });
-      if (!p) return;
-      const ab = isScoreName(p) ? await readScoreFile(bridge,p) : await bridge.readBinary(p);
-      if (!ab) { toast(t('读取文件失败'), 'error'); return; }
-      await importWithPicker([{ name: baseName(p), bytes: new Uint8Array(ab) }]);
+      const paths = await bridge.pickFile({ multi:true, filters: [{ name: 'MIDI / MusicXML', extensions: ['mid', 'midi', 'kar', 'rmi', 'xml','musicxml','mxl'] }] });
+      if (!paths) return;
+      const items=[];
+      for(const p of new Set(Array.isArray(paths)?paths:[paths])){
+        try{
+          const ab=isScoreName(p)?await readScoreFile(bridge,p):await bridge.readBinary(p);
+          if(!ab)throw Error(t('读取文件失败'));
+          items.push({name:baseName(p),sourcePath:p,bytes:new Uint8Array(ab)});
+        } catch(err){toast(baseName(p)+' · '+err.message,'warn');}
+      }
+      await importWithPicker(items);
     } catch (e) { toast(String(e.message || e), 'warn'); }
     return;
   }
@@ -807,7 +766,7 @@ async function onPickFolder() {
     for (const p of files.slice(0, 100)) {
       try {
         const ab = await bridge.readBinary(p);
-        if (ab) items.push({ name: baseName(p), bytes: new Uint8Array(ab) });
+        if (ab) items.push({ name: baseName(p), sourcePath:p, bytes: new Uint8Array(ab) });
       } catch (e) {}
     }
     if (items.length) {
@@ -818,25 +777,50 @@ async function onPickFolder() {
 }
 
 function onFileChange(e) {
-  const files = Array.from(e.target.files || []);
-  const items = files.map(f => ({ name: f.name, bytes: null }));
-  Promise.all(files.map(f => f.arrayBuffer())).then(bufs => {
-    importWithPicker(items.map((it, i) => ({ name: it.name, bytes: new Uint8Array(bufs[i]) })));
-  });
-  e.target.value = '';
+  const files=Array.from(e.target.files||[]);
+  e.target.value='';
+  return ingestMidi(files);
 }
-
-function onDrop(e) {
-  dragOver.value = false;
-  const files = Array.from(e.dataTransfer.files || []).filter(f => /\.(mid|midi|kar|rmi|xml|musicxml|mxl|mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(f.name));
-  if (!files.length) return;
-  Promise.all(files.map(f => f.arrayBuffer())).then(bufs => {
-    importWithPicker(files.map((f, i) => ({ name: f.name, bytes: new Uint8Array(bufs[i]) })));
-  });
+async function ingestMidi(files,target='') {
+  if(reading.value){toast(t('正在读取文件'),'warn');return;}
+  const valid=files.filter(f=>/\.(mid|midi|kar|rmi|xml|musicxml|mxl)$/i.test(f.name));
+  if(!valid.length){toast(t('请拖入 MIDI 或 MusicXML 文件'),'warn');return;}
+  reading.value=true;
+  try{
+    const items=[],errors=[];
+    for(const f of valid) {
+      try{
+        items.push({name:f.name,sourcePath:bridge?.pathForFile?.(f),bytes:new Uint8Array(await f.arrayBuffer())});
+      }catch{errors.push(f.name);}
+    }
+    if(errors.length)toast(t('读取文件失败')+' · '+errors.join('、'),'warn');
+    if(files.length>valid.length)toast(t('已跳过不支持的文件')+' · '+(files.length-valid.length),'warn');
+    if(items.length)await importWithPicker(items,target);
+  } catch(err){toast(err.message||t('读取文件失败'),'warn');}
+  finally{reading.value=false;}
+}
+function fileOver(e){
+  if(listening.audioMode||!e.dataTransfer?.types.includes('Files'))return;
+  const id=e.target.closest('[data-midi-list]')?.dataset.midiList;
+  fileTarget.value=id||'picker';
+  e.dataTransfer.dropEffect=id==='favorites'||reading.value?'none':'copy';
+}
+function fileLeave(e){
+  if(!e.currentTarget.contains(e.relatedTarget))fileTarget.value='';
+}
+function onDrop(e){
+  fileTarget.value='';
+  const files=Array.from(e.dataTransfer?.files||[]);
+  if(!files.length)return;
+  if(listening.audioMode)return listening.ingest('drop',files);
+  const id=e.target.closest('[data-midi-list]')?.dataset.midiList;
+  if(id==='favorites'){toast(t('请先导入曲库，再添加到收藏'),'warn');return;}
+  return ingestMidi(files,id);
 }
 
 onMounted(() => {
-  playlist.hydrateFavorites();
+  fitSidebar();
+  window.addEventListener('resize',fitSidebar);
   cloud.init();
   document.addEventListener('pointerdown', onDocDown, true);
   document.addEventListener('keydown', onDocKey, true);
@@ -844,6 +828,7 @@ onMounted(() => {
   window.addEventListener('scroll', positionFilterPop, true);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener('resize',fitSidebar);
   document.removeEventListener('pointerdown', onDocDown, true);
   document.removeEventListener('keydown', onDocKey, true);
   window.removeEventListener('resize', positionFilterPop);
@@ -855,13 +840,15 @@ const showAuth = ref(false);
 </script>
 
 <template>
-  <aside class="sidebar" role="navigation" :aria-label="t('侧边导航')" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop">
+  <aside class="sidebar" role="navigation" :aria-label="t('侧边导航')" @dragover.prevent="fileOver" @dragleave="fileLeave" @drop.stop.prevent="onDrop" :class="{'receiving-file':fileTarget==='picker'}">
     <div class="sidebar-body">
+      <AudioShelf v-if="listening.audioMode"/>
+      <template v-else>
       <div class="side-actions">
         <button class="icon-btn side-act" data-guide="sidebar-import" :title="t('导入到曲库')" :aria-label="t('导入到曲库')" @click="onPick"><Icon name="import" :size="16" /><span class="pl-sr">{{ t('导入到曲库') }}</span></button>
         <button class="icon-btn side-act" :title="t('导入文件夹')" :aria-label="t('导入文件夹')" @click="onPickFolder"><Icon name="folder" :size="16" /></button>
       </div>
-      <input ref="fileInput" id="midi-file-input" name="midi-file" type="file" accept=".mid,.midi,.kar,.rmi,.xml,.musicxml,.mxl,.mp3,.wav,.flac,.m4a,.ogg,.aac,.opus" hidden multiple @change="onFileChange">
+      <input ref="fileInput" id="midi-file-input" name="midi-file" type="file" accept=".mid,.midi,.kar,.rmi,.xml,.musicxml,.mxl" hidden multiple @change="onFileChange">
 
       <!-- 搜索 -->
       <div class="pl-search">
@@ -925,9 +912,9 @@ const showAuth = ref(false);
         <!-- 智能视图：div 保留（命中区/图标排版不动），补 button 语义 + 键盘 -->
         <div class="pl-item" role="button" tabindex="0" :title="t('全部曲目')" :class="{ on: isAllView }"
              :aria-current="isAllView ? 'true' : undefined" @click="playlist.select('all')" @keydown="onViewKey($event, 'all')">
-          <Icon name="music" :size="13" /><span class="pl-sr">{{ t('全部曲目') }}</span><em>{{ state.songs.length }}</em>
+          <Icon name="music" :size="13" /><span class="pl-sr">{{ t('全部曲目') }}</span><em>{{ app.midiSongs.length }}</em>
         </div>
-        <div class="pl-item" role="button" tabindex="0" :title="t('收藏')" :class="{ on: isFavView }"
+        <div class="pl-item" role="button" tabindex="0" :title="t('收藏')" data-midi-list="favorites" :class="{ on: isFavView }"
              :aria-current="isFavView ? 'true' : undefined" @click="playlist.select('favorites')" @keydown="onViewKey($event, 'favorites')">
           <Icon name="heart" :size="13" /><span class="pl-sr">{{ t('收藏') }}</span><em>{{ playlist.favorites.length }}</em>
         </div>
@@ -945,13 +932,9 @@ const showAuth = ref(false);
       <div class="pl-item pl-playlist" v-for="(pl, plIdx) in playlist.playlists" :key="pl.id"
            :title="shortcutKeys['playlist' + (plIdx + 1)] ? t('快捷键 ') + shortcutKeys['playlist' + (plIdx + 1)] : ''"
            role="button" tabindex="0" :aria-current="playlist.activePlaylistId === pl.id ? 'true' : undefined"
-           :class="{ on: playlist.activePlaylistId === pl.id, dragging: plDragId === pl.id, dragTarget: plOverId === pl.id, dragable: canReorderPlaylists }"
-           :draggable="canReorderPlaylists"
-           @dragstart="plDragStart(pl)"
-           @dragover.prevent="plDragOver($event, pl.id)"
-           @dragleave="plDragLeave($event)"
-           @drop.stop.prevent="plDrop($event, pl.id)"
-           @dragend="resetPlDrag()"
+           :class="{ on: playlist.activePlaylistId === pl.id, dragging: plDragId === pl.id, 'copy-here': fileTarget===pl.id, dragable: canReorderPlaylists }"
+           :data-midi-list="pl.id" data-list-drag="pl" @pointerdown="reorder.down"
+           :aria-keyshortcuts="canReorderPlaylists?'Alt+ArrowUp Alt+ArrowDown':undefined"
            @contextmenu.prevent="openPlMenu($event, pl)"
            @keydown="onPlaylistKey($event, pl)"
            @click="playlist.select(pl.id)">
@@ -990,25 +973,21 @@ const showAuth = ref(false);
 
       <!-- 曲目行：listbox + option（P1-3）。行内仍有收藏/加歌单/编辑/删除按钮，键盘处理判 e.target 避免抢键 -->
       <SongWindow class="song-list" :items="visibleSongs" :row-height="70" :pinned="dragId"
+           :select-range="(e,next,from)=>reorder.select(e,next,'song',true,from.id)"
            :reset-key="playlist.activePlaylistId + '|' + playlist.search" role="listbox" :aria-label="t('曲库')" :aria-multiselectable="playlist.batchOn ? 'true' : undefined"
-           :class="{ 'drag-active': dragId && canReorder && !playlist.batchOn }" @dragover.prevent="dragOverList" @drop.prevent.stop="dropOnList">
+           :class="{ 'drag-active': dragId && canReorder }" :aria-description="orderTip">
         <template #default="{ item: s, index: i, style }">
         <div class="song-item" :data-song-index="i" :style="style" :aria-posinset="i + 1" :aria-setsize="visibleSongs.length"
            role="option" tabindex="0" :aria-selected="playlist.batchOn ? batchIsSel(s.id) : s.id === state.currentId"
            :aria-label="s.name"
            @keydown="onSongRowKey($event, s)"
-           :class="{ active: s.id === state.currentId, dragging: dragId === s.id, dragTarget: dragOverId === s.id, 'batch-sel': playlist.batchOn && batchIsSel(s.id) }"
-           :draggable="canReorder && !playlist.batchOn"
-           @dragstart="dragStart(s, $event)"
-           @dragover.prevent="dragOverRow($event, s)"
-           @dragleave="dragLeaveRow($event)"
-           @drop.stop.prevent="dropOn($event, s)"
-           @dragend="resetDrag()"
+           :class="{ active: s.id === state.currentId, dragging: dragId === s.id, 'batch-sel': playlist.batchOn && batchIsSel(s.id) }"
+           :data-midi-id="s.id" data-list-drag="song" @pointerdown="reorder.down"
            @contextmenu.prevent="openSongMenu($event, s)"
-           @click="playlist.batchOn ? batchToggle(s.id) : selectSong(s.id)"
-           @dblclick="playlist.batchOn ? batchToggle(s.id) : playSong(s.id)">
-        <input v-if="playlist.batchOn" class="si-check" type="checkbox" :checked="batchIsSel(s.id)" :title="s.name" :aria-label="s.name" @click.stop="batchToggle(s.id)" />
-        <span v-if="canReorder && !playlist.batchOn" class="si-drag" :title="t('拖动排序')" :aria-label="t('拖动排序')"><Icon name="drag" :size="13" /></span>
+           @click="reorder.select($event,s)"
+           @dblclick="!playlist.batchOn && playSong(s.id)">
+        <input v-if="playlist.batchOn" class="si-check" type="checkbox" :checked="batchIsSel(s.id)" :title="s.name" :aria-label="s.name" @click.stop="reorder.select($event,s)" />
+        <span class="si-drag" :title="canReorder ? orderTip : orderTip+' · '+t('拖到歌单或收藏')" aria-hidden="true"><Icon :name="canReorder?'drag':'plus'" :size="13" /></span>
         <span class="si-num" v-if="(!state.playing || s.id !== state.currentId)">{{ i + 1 }}</span>
         <span class="si-num playing-ic" v-else>▶</span>
         <img v-if="rowCover(s.id)" class="si-cover" :src="rowCover(s.id)" alt="" />
@@ -1038,6 +1017,7 @@ const showAuth = ref(false);
         </div>
       </div>
       </div>
+      </template>
     </div>
 
     <div style="padding:var(--sp-3) var(--sp-4);border-top:1px solid var(--border)" class="small muted row">
@@ -1059,8 +1039,13 @@ const showAuth = ref(false);
     <!-- 宽度拖动把手：拖拽调整侧边栏宽度（带范围限制） -->
     <div class="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0"
          :title="t('拖动调整宽度')" :aria-label="t('拖动调整宽度')"
-         @mousedown="startResize" @dblclick="resetSidebarWidth" @keydown="onResizerKey"></div>
+         :aria-valuemax="sidebarLimit" :aria-valuemin="SIDEBAR_MIN_W" :aria-valuenow="app.sidebarWidth" @pointerdown="resize.down" @dblclick="resetSidebarWidth" @keydown="onResizerKey"></div>
   </aside>
+  <Teleport to="body">
+    <div v-if="ghost" class="midi-floating" :class="{invalid:!ghost.valid}" :style="ghost.style" aria-hidden="true">
+      <strong>{{ghost.count>1?ghost.count+' × ':''}}{{ghost.text}}</strong><span>{{ghost.detail}}</span>
+    </div>
+  </Teleport>
 
   <!-- 弹窗通过 Teleport 挂到 body：.sidebar 的 backdrop-filter 会为 fixed 后代创建包含块，
        导致 position:fixed 被限制在侧边栏内，Teleport 到 body 后弹窗才能全屏居中 -->
@@ -1172,6 +1157,8 @@ const showAuth = ref(false);
       <div v-if="plMenu" class="pl-ctx-mask" @click.self="closePlMenu" @contextmenu.prevent="closePlMenu">
         <div ref="plMenuEl" class="pl-ctx-menu" :style="plMenuStyle()" role="menu" :aria-label="t('歌单')"
              @keydown="onMenuKey($event, plMenuEl, closePlMenu)">
+          <button v-if="canReorderPlaylists" class="pl-ctx-item" :disabled="playlist.playlists[0]?.id===plMenu.pl.id" @click="reorder.nudge('pl',plMenu.pl.id,-1);closePlMenu()">{{ t('上移') }}</button>
+          <button v-if="canReorderPlaylists" class="pl-ctx-item" :disabled="playlist.playlists.at(-1)?.id===plMenu.pl.id" @click="reorder.nudge('pl',plMenu.pl.id,1);closePlMenu()">{{ t('下移') }}</button>
           <button class="pl-ctx-item" @click="openBatchManager(plMenu.pl); closePlMenu()">{{ t('批量管理歌单') }}</button>
           <button class="pl-ctx-item" @click="openRename(plMenu.pl); closePlMenu()">{{ t('重命名') }}</button>
           <button class="pl-ctx-item danger" @click="deletePl(plMenu.pl); closePlMenu()">{{ t('删除歌单') }}</button>
@@ -1185,6 +1172,11 @@ const showAuth = ref(false);
         <div ref="songMenuEl" class="pl-ctx-menu song-ctx" :style="songMenuStyle()" role="menu" :aria-label="t('操作')"
              @keydown="onMenuKey($event, songMenuEl, closeSongMenu)">
           <button class="pl-ctx-item" @click="playSong(songMenu.s.id); closeSongMenu()">{{ t('播放') }}</button>
+          <template v-if="canReorder">
+            <button class="pl-ctx-item" :disabled="visibleSongs[0]?.id===songMenu.s.id" @click="reorder.nudge('song',songMenu.s.id,-1);closeSongMenu()">{{t('上移')}} · Alt ↑</button>
+            <button class="pl-ctx-item" :disabled="visibleSongs.at(-1)?.id===songMenu.s.id" @click="reorder.nudge('song',songMenu.s.id,1);closeSongMenu()">{{t('下移')}} · Alt ↓</button>
+          </template>
+          <span v-else class="pl-ctx-item muted">{{orderTip}}</span>
           <div class="ctx-sub-wrap" @mouseenter="songSub = true" @mouseleave="songSub = false">
             <button class="pl-ctx-item ctx-has-sub" @click="openAddToPl(songMenu.s.id); closeSongMenu()">
               <span>{{ t('添加到歌单') }}</span><span class="ctx-arrow">▸</span>
@@ -1237,19 +1229,18 @@ const showAuth = ref(false);
             <button class="btn sm danger" @click="bmDeleteForever" :disabled="!bmSel.size">{{ t('删除') }}</button>
             <button class="btn sm ghost" @click="closeBatchManager">{{ t('完成') }}</button>
           </div>
-          <SongWindow class="bm-list" :items="bmSongs" :row-height="48" :pinned="bmDragId">
+          <SongWindow class="bm-list" :items="bmSongs" :row-height="48" :pinned="bmDragId"
+                      :select-range="(e,next,from)=>reorder.select(e,next,'bm',true,from.id)">
             <template #empty><div class="muted small" style="padding:var(--sp-3) var(--sp-1)">{{ t('当前歌单没有曲目') }}</div></template>
             <template #default="{ item: s, index: i, style }">
-            <div :data-song-index="i" :style="style" class="bm-item" :class="{ 'bm-drag-target': bmDragOverId === s.id, 'bm-fav-on': playlist.isFavorite(s.id) }"
-                 draggable="true"
-                 @dragstart="bmDragStart(s, $event)"
-                 @dragover.prevent="bmDragOver($event, s)"
-                 @drop.prevent="bmDrop($event, s)"
-                 @dragend="bmDragEnd()"
-                 @click="bmToggle(s.id)">
+            <div :data-song-index="i" :style="style" class="bm-item" :class="{dragging:bmDragId===s.id,'bm-fav-on':playlist.isFavorite(s.id)}"
+                 :data-midi-id="s.id" data-list-drag="bm" @pointerdown="reorder.down"
+                 @keydown="reorder.key($event,'bm',s.id)" @click="reorder.select($event,s,'bm')">
               <span class="bm-drag" :title="t('拖动排序')"><Icon name="drag" :size="13" /></span>
-              <input type="checkbox" :checked="bmIsSel(s.id)" :aria-label="s.name" @click.stop="bmToggle(s.id)" />
+              <input type="checkbox" :checked="bmIsSel(s.id)" :aria-label="s.name" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" @click.stop="reorder.select($event,s,'bm')" />
               <span class="bm-name" :title="s.name">{{ s.name }}</span>
+              <button class="btn sm ghost" :aria-label="t('上移')" :disabled="bmAtEdge(s.id,-1)" @click.stop="reorder.nudge('bm',s.id,-1,$event.currentTarget)">↑</button>
+              <button class="btn sm ghost" :aria-label="t('下移')" :disabled="bmAtEdge(s.id,1)" @click.stop="reorder.nudge('bm',s.id,1,$event.currentTarget)">↓</button>
               <em class="muted small">{{ s.song ? s.song.tracks.length : (s.meta.tracks || '—') }} {{ t(' 轨') }}</em>
               <button class="bm-fav-btn" :class="{ on: playlist.isFavorite(s.id) }"
                       :title="playlist.isFavorite(s.id) ? t('取消收藏') : t('收藏')"
@@ -1532,4 +1523,21 @@ body.resize-col .sidebar-resizer::after {
   white-space: nowrap !important;
   border: 0 !important;
 }
+.move-above,.move-below,.copy-here{position:relative;}
+.move-above{box-shadow:inset 0 2px var(--accent)!important;}
+.move-below{box-shadow:inset 0 -2px var(--accent)!important;}
+.copy-here,.sidebar.receiving-file{box-shadow:inset 0 0 0 2px var(--accent)!important;background:var(--accent-dim)!important;}
+.sidebar-resizer,.si-drag,.bm-drag,.pl-drag{touch-action:none;}
+.sidebar-resizer{cursor:col-resize;}
+.si-drag,.bm-drag,.pl-drag{min-width:20px;min-height:24px;justify-content:center;align-items:center;display:inline-flex;cursor:grab;}
+[data-list-drag]{user-select:none;touch-action:pan-y;}
+[data-list-drag] img{-webkit-user-drag:none;}
+.midi-floating{position:fixed;left:0;top:0;z-index:12000;pointer-events:none;display:flex;flex-direction:column;
+  justify-content:center;min-height:36px;gap:2px;box-sizing:border-box;background:var(--surface);color:var(--ink);
+  padding:2px var(--sp-3);box-shadow:0 6px 20px var(--shade);border:1px solid var(--accent);border-radius:var(--r-sm);}
+.midi-floating.invalid{border-color:var(--hairline);}
+.midi-floating strong,.midi-floating span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-sm);}
+.midi-floating span{color:var(--ui-link);font-size:var(--fs-xs);}
+.midi-floating.invalid span{color:var(--steel);}
+@media (pointer:coarse){.si-drag,.pl-drag,.bm-drag{min-width:28px;min-height:28px;opacity:1;}}
 </style>

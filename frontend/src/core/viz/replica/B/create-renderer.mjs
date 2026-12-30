@@ -2,6 +2,7 @@
  * Adapted from FuFumidi B package `jmbox/create-renderer.mjs` so FuFumidi can feed
  * its own song structure (`frontend/src/core/midi.js`) directly into the replica.
  * See README.md and vendor/LICENSE-JMBox-WebUI.txt in this directory. */
+import { surfaceScale } from '../../../rhythm/surface-scale.js';
 import { NeoRenderer } from './vendor/neo-renderer.mjs';
 import { mapSongToB } from './from-song.mjs';
 
@@ -18,7 +19,7 @@ export function toJMBoxMidi(events, options = {}) {
     const pitch = Number(e.pitch ?? e.p ?? e.midi);
     const stopTime = Number(e.end ?? startTime + Number(e.duration ?? e.d ?? .1));
     if (!Number.isFinite(startTime) || !Number.isFinite(stopTime) || !Number.isInteger(pitch) || pitch < 0 || pitch > 127 || startTime < 0) continue;
-    const v = Number(e.velocity ?? e.v ?? .7);
+    const v = Number(e.displayVelocity ?? e.velocity ?? e.v ?? .7);
     const midiVelocity = clamp(Math.round(Number.isFinite(v) ? v * 127 : 90), 1, 127);
     const channel = Number(e.channel ?? e.c ?? 0);
     channels[Number.isInteger(channel) ? clamp(channel, 0, 15) : 0].notes.push({
@@ -44,14 +45,16 @@ export function toJMBoxMidi(events, options = {}) {
  * Create the JMBox Neo Trail renderer from B events (source-compatible API).
  * render(ctx, t, width, height): width/height are logical (CSS) pixels in the same
  * coordinate space as ctx's current transform; the internal canvas is resized on
- * demand (physical buffer capped at 2560×1440) and drawn into ctx with drawImage.
+ * demand (orientation-aware, bounded by the host) and drawn into ctx with drawImage.
  * seek(t): discards transient state; the next render() paints the frame.
  * dispose(): releases renderer state; render()/seek() become no-ops afterwards.
  */
 export function createBRenderer(events = [], options = {}) {
   const data = toJMBoxMidi(events, options);
   const canvas = document.createElement('canvas');
-  let w = logicalWidth, h = logicalHeight;
+  const initial = surfaceScale(logicalWidth,logicalHeight,Math.min(2,globalThis.window?.devicePixelRatio || 1)) /
+    Math.min(2,globalThis.window?.devicePixelRatio || 1);
+  let w = logicalWidth*initial, h = logicalHeight*initial;
   let disposed = false;
   // A real isolated canvas retains the exact upstream context and works with host canvases that
   // are hidden, already transformed, or have other layers. Upstream resize reads this rectangle.
@@ -134,9 +137,11 @@ export function createBRenderer(events = [], options = {}) {
     render(ctx, t, width = logicalWidth, height = logicalHeight) {
       if (disposed || !ctx || !Number.isFinite(t) || !(width > 0 && height > 0) || !Number.isFinite(width) || !Number.isFinite(height)) return;
       const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
-      const scale = Math.min(1, 2560 / (width * dpr), 1440 / (height * dpr));
-      const rw = Math.max(1, Math.round(width * scale));
-      const rh = Math.max(1, Math.round(height * scale));
+      const m = ctx.getTransform?.();
+      const desired = m ? Math.max(Math.hypot(m.a,m.b),Math.hypot(m.c,m.d)) : dpr;
+      const scale = surfaceScale(width,height,desired);
+      const rw = Math.max(1, Math.round(width * scale)) / dpr;
+      const rh = Math.max(1, Math.round(height * scale)) / dpr;
       if (w !== rw || h !== rh || neo.dpr !== dpr) {
         w = rw; h = rh; paintedTime = undefined;
         neo.resize(); // upstream reads our getBoundingClientRect and rebuilds its buffers

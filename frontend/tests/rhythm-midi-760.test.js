@@ -70,7 +70,7 @@ test('Sparse extension keeps cross-bar holds and rests. Optional accompaniment n
   const drums=await decodeScore(midi([tick(36,0,100,true),tick(38,480,580,true)]));
   const beat=await autoChart(drums,{arrange:'full'});
   assert.ok(drums.stems.every(stem=>stem.drum));
-  assert.deepEqual(beat.targets.map(t=>t.lane),[0,1]);
+  assert.deepEqual(beat.targets.map(t=>t.lane),[0,2]);
   assert.ok(beat.extras.every(t=>t.drum));
 });
 

@@ -32,7 +32,7 @@ function freshStore() {
 }
 function doc(opts = {}) {
   const tracks = [{
-    id: 'tr1', name: '主旋律', kind: 'voice', engine: 'diffsinger', singer: '', singerName: '',
+    id: 'tr1', vocalEdition: 2, name: '主旋律', kind: 'voice', engine: 'diffsinger', singer: '', singerName: '',
     language: 'zh', notes: opts.notes || [{ id: 'n1', startBeat: 0, durBeat: 1, pitch: 60, lyric: 'a', vibrato: false }],
     pitchCurve: [], muted: false, gainDb: 0,
   }];
@@ -43,7 +43,7 @@ function doc(opts = {}) {
     });
   }
   return {
-    format: 'fufumidi-song', version: 1, app: 'FuFumidi', createdAt: '2026-12-16T00:00:00.000Z',
+    format: 'fufumidi-song', version: 1, packageFormat:'fufu', packageRevision:2, app: 'FuFumidi', createdAt: '2026-12-16T00:00:00.000Z',
     bpm: 120, tempoMap: [{ beat: 0, bpm: 120 }], sigMap: [{ beat: 0, num: 4, den: 4 }], keySf: 0,
     device: 'auto', sampleNote: 'C4', activeTrackId: 'tr1', tracks,
     assets: opts.audio ? { a1: { name: 'backing.wav' } } : {}, meta: { title: opts.title || '测试工程', comment: '', artist: '', groups: [] },
@@ -52,7 +52,7 @@ function doc(opts = {}) {
 }
 function openResult(opts = {}) {
   return {
-    ok: true, filePath: opts.filePath || 'C:/proj/a.fufumidi', revision: opts.revision || 'rev-a',
+    ok: true, filePath: opts.filePath || 'C:/proj/a.fufu', revision: opts.revision || 'rev-a',
     legacy: !!opts.legacy, json: opts.json || doc({ audio: opts.audio }),
     resolved: opts.resolved !== undefined ? opts.resolved : (opts.audio ? { a1: 'C:/cache/a1.wav' } : {}),
   };
@@ -62,18 +62,17 @@ function metaJson(s) { return JSON.stringify([s.meta, s.bpm, s.keySf, s.tempoMap
 /* ---------------------------------------------------------------- save cancel / errors */
 test('P01/P02 store：另存取消返回 null；COPY_REQUIRED/CHANGED/VERIFY_FAILED 等失败不改工程状态', async () => {
   const s = freshStore();
-  s.projectPath = 'C:/proj/current.fufumidi';
+  s.projectPath = 'C:/proj/current.fufu';
   s.projectRevision = 'rev-cur';
-  s.originalProject = 'C:/proj/legacy.fufumidi';
   s.addNote(0, 60);
-  const before = { path: s.projectPath, rev: s.projectRevision, orig: s.originalProject, notes: s.tracks[0].notes.length, histRev: s.histRev };
+  const before = { path: s.projectPath, rev: s.projectRevision, notes: s.tracks[0].notes.length, histRev: s.histRev };
 
   mock.saveImpl = async () => ({ ok: false, cancelled: true });
   const cancelled = await s.saveProject(true);
   assert.equal(cancelled, null, '取消返回 null（不是错误）');
   assert.equal(mock.saveCalls[0].filePath, '', '另存为传空 filePath 让主进程弹框');
   assert.equal(mock.saveCalls[0].currentPath, before.path);
-  assert.equal(mock.saveCalls[0].originalPath, before.orig);
+  assert.ok(!('originalPath' in mock.saveCalls[0]));
   assert.equal(mock.saveCalls[0].revision, before.rev);
   assert.equal(s.projectPath, before.path); assert.equal(s.projectRevision, before.rev);
   assert.equal(s.tracks[0].notes.length, before.notes); assert.equal(s.histRev, before.histRev);
@@ -93,38 +92,31 @@ test('P01/P02 store：另存取消返回 null；COPY_REQUIRED/CHANGED/VERIFY_FAI
   }
 });
 
-/* ---------------------------------------------------------------- P03 migration via store */
-test('P03 store：打开旧包 → projectPath 置空/originalProject 记录 → 首次保存写 migration → 重开 restored migratedAt', async () => {
+/* ---------------------------------------------------------------- P03 package boundary */
+test('P03 store：新工程正常读写，旧包与改名旧包不触及未保存的工程', async () => {
   const s = freshStore();
-  mock.openImpl = async () => openResult({ legacy: true, audio: true, filePath: 'C:/old/legacy.fufumidi', revision: 'rev-old' });
+  mock.openImpl = async () => openResult({audio:true});
   assert.equal(await s.openProject(), '');
-  assert.equal(s.projectPath, '', '旧包不能作为直接覆盖目标');
-  assert.equal(s.originalProject, 'C:/old/legacy.fufumidi');
-  assert.equal(s.migratedAt, '');
-  assert.equal(s.tracks.length, 2);
-  assert.equal(s.tracks.find(x => x.kind === 'audio').audio.path, 'C:/cache/a1.wav', 'resolveAssetPaths 回填缓存路径');
-  assert.equal(s.missingAudio.length, 0);
-
-  mock.saveImpl = async () => ({ ok: true, filePath: 'C:/new/migrated.fufumidi', revision: 'rev-new', migratedAt: '2026-12-16T10:00:00.000Z' });
-  assert.equal(await s.saveProject(false), '');
-  const call = mock.saveCalls.at(-1);
-  assert.equal(call.filePath, '', '旧包首次保存必须走另存为对话框');
-  assert.equal(call.originalPath, 'C:/old/legacy.fufumidi');
-  assert.equal(call.migratedAt, '', '首次迁移 migratedAt 为空由主进程生成');
-  assert.equal(s.projectPath, 'C:/new/migrated.fufumidi');
-  assert.equal(s.projectRevision, 'rev-new');
-  assert.equal(s.migratedAt, '2026-12-16T10:00:00.000Z');
-
-  // 再次打开（模拟重开新包）：migratedAt 从 json.migration.at 恢复
-  mock.openImpl = async () => openResult({
-    json: doc({ audio: true, extra: { packageRevision: 1, migration: { fromPackageRevision: 0, at: '2026-12-16T10:00:00.000Z' } } }),
-    audio: true, filePath: 'C:/new/migrated.fufumidi', revision: 'rev-new2', legacy: false,
-  });
-  assert.equal(await s.openProject(), '');
-  assert.equal(s.projectPath, 'C:/new/migrated.fufumidi');
-  assert.equal(s.originalProject, '', '非 legacy 包原路径不设为旧包');
-  assert.equal(s.migratedAt, '2026-12-16T10:00:00.000Z');
-  assert.equal(s.projectRevision, 'rev-new2');
+  s.addNote(2,67);
+  const before=JSON.stringify([s.projectPath,s.projectRevision,s.histRev,s.tracks,s.meta]);
+  for (const change of [
+    {filePath:'C:/old/legacy.fufumidi'}, {legacy:true},
+    {json:doc({extra:{packageRevision:1}})}, {json:doc({extra:{packageFormat:undefined}})},
+    {json:{app:'FuFumidi',midi:'example'}},
+  ]) {
+    mock.openImpl=async()=>openResult(change);
+    assert.ok(await s.openProject());
+    assert.equal(JSON.stringify([s.projectPath,s.projectRevision,s.histRev,s.tracks,s.meta]),before);
+  }
+  mock.saveImpl = async () => ({ok:true,filePath:'C:/new/clean.fufu',revision:'rev-new'});
+  assert.equal(await s.saveProject(true), '');
+  const call=mock.saveCalls.at(-1);
+  assert.equal(call.filePath,'');
+  assert.equal(call.json.packageFormat,'fufu');
+  assert.equal(call.json.packageRevision,2);
+  assert.equal(call.json.tracks[0].notes.length,2);
+  assert.equal(s.projectPath,'C:/new/clean.fufu');
+  assert.equal(s.projectRevision,'rev-new');
 });
 
 /* ---------------------------------------------------------------- P04 missing audio */
@@ -141,7 +133,7 @@ test('P04 store：MISSING_AUDIO 填充 missingAudio，保留轨道/修改/路径
   assert.ok(err && err.length > 0);
   assert.equal(s.missingAudio.length, 1);
   assert.deepEqual(s.missingAudio[0], { trackId: 'tr2', fileName: 'backing.wav', asset: 'a1', sourcePath: 'C:/cache/a1.wav' });
-  assert.equal(s.projectPath, 'C:/proj/a.fufumidi', '失败不改 projectPath');
+  assert.equal(s.projectPath, 'C:/proj/a.fufu', '失败不改 projectPath');
   assert.equal(s.projectRevision, 'rev-a', '失败不改 revision');
   assert.equal(s.tracks.length, 2, '轨道不丢');
   assert.equal(s.tracks[0].notes.length, 2, '内存修改保留');
@@ -152,12 +144,12 @@ test('P04 store：MISSING_AUDIO 填充 missingAudio，保留轨道/修改/路径
 /* ---------------------------------------------------------------- P06 / P12 open errors */
 test('P06/P12 store：打开 INVALID_AUDIO/UNSUPPORTED_PROJECT 失败不改当前工程/路径/撤销状态', async () => {
   const s = freshStore();
-  mock.openImpl = async () => openResult({ audio: true, filePath: 'C:/proj/A.fufumidi', revision: 'rev-A' });
+  mock.openImpl = async () => openResult({ audio: true, filePath: 'C:/proj/A.fufu', revision: 'rev-A' });
   assert.equal(await s.openProject(), '');
   s.addNote(2, 62); // dirty
   const snapshot = () => JSON.stringify({
-    tracks: s.tracks, path: s.projectPath, rev: s.projectRevision, orig: s.originalProject,
-    migratedAt: s.migratedAt, missing: s.missingAudio, histRev: s.histRev,
+    tracks: s.tracks, path: s.projectPath, rev: s.projectRevision,
+    missing: s.missingAudio, histRev: s.histRev,
   });
   const before = snapshot();
   for (const code of ['INVALID_AUDIO', 'UNSUPPORTED_PROJECT', 'CHANGED']) {
@@ -167,7 +159,7 @@ test('P06/P12 store：打开 INVALID_AUDIO/UNSUPPORTED_PROJECT 失败不改当�
     assert.ok(err.length > 0, code + ' 应有提示');
     assert.equal(snapshot(), before, code + ' 失败后当前工程状态必须完全不变');
   }
-  assert.equal(s.projectPath, 'C:/proj/A.fufumidi');
+  assert.equal(s.projectPath, 'C:/proj/A.fufu');
   assert.equal(s.tracks.length, 2);
   assert.equal(s.tracks[0].notes.length, 2);
 });
@@ -175,7 +167,7 @@ test('P06/P12 store：打开 INVALID_AUDIO/UNSUPPORTED_PROJECT 失败不改当�
 /* ---------------------------------------------------------------- P08 in-flight edits */
 test('P08 store：保存进行中继续加音符——保存完成新编辑仍在且 dirty 保持；再次保存写入新音符', async () => {
   const s = freshStore();
-  s.projectPath = 'C:/proj/p08.fufumidi';
+  s.projectPath = 'C:/proj/p08.fufu';
   s.projectRevision = 'rev-1';
   s.addNote(0, 60);
   let savedAt = s.histRev;
@@ -192,7 +184,7 @@ test('P08 store：保存进行中继续加音符——保存完成新编辑仍�
   // 保存进行中继续编辑
   s.addNote(4, 64);
   assert.notEqual(s.histRev, capturedRev, '编辑后 histRev 已变 → 保存完成时按 ViewSing 逻辑仍 dirty');
-  resolveFirst({ ok: true, filePath: 'C:/proj/p08.fufumidi', revision: 'rev-2', migratedAt: '' });
+  resolveFirst({ ok: true, filePath: 'C:/proj/p08.fufu', revision: 'rev-2' });
   assert.equal(await saving, '');
   assert.equal(mock.firstPayload.json.tracks[0].notes.length, 1, '第一次保存的 payload 是调用时快照（1 个音符）');
   assert.equal(s.tracks[0].notes.length, 2, '保存完成不得覆盖/丢失新编辑');
@@ -203,7 +195,7 @@ test('P08 store：保存进行中继续加音符——保存完成新编辑仍�
 
   // 再次保存：payload 应包含 2 个音符，成功后 dirty 清除
   const revBefore2 = s.histRev, metaBefore2 = metaJson(s);
-  mock.saveImpl = async (payload) => { mock.secondPayload = payload; return { ok: true, filePath: 'C:/proj/p08.fufumidi', revision: 'rev-3', migratedAt: '' }; };
+  mock.saveImpl = async (payload) => { mock.secondPayload = payload; return { ok: true, filePath: 'C:/proj/p08.fufu', revision: 'rev-3' }; };
   assert.equal(await s.saveProject(false), '');
   assert.equal(mock.secondPayload.json.tracks[0].notes.length, 2);
   assert.ok(mock.secondPayload.json.tracks[0].notes.some(n => n.pitch === 64));
@@ -215,9 +207,8 @@ test('P08 store：保存进行中继续加音符——保存完成新编辑仍�
 /* ---------------------------------------------------------------- P09 relink */
 test('P09 store：patchAudio 重新关联保留 skip/trim/fade/gain，清 missingAudio，序列化给新资产与源路径', async () => {
   const s = freshStore();
-  mock.openImpl = async () => openResult({ audio: true, legacy: true, resolved: {}, filePath: 'C:/proj/legacy-missing.fufumidi', revision: '' });
-  assert.equal(await s.openProject(), '');
-  assert.equal(s.missingAudio.length, 1, '旧包缺伴奏 → missingAudio 1 条');
+  assert.equal(s.applyProjectData({json:doc({audio:true}),draft:true,resolved:{}}), '');
+  assert.equal(s.missingAudio.length, 1, '草稿缺伴奏 → missingAudio 1 条');
   const track = s.tracks.find(x => x.kind === 'audio');
   const before = { ...track.audio };
   s.patchAudio(track.id, { path: 'C:/new/relinked.wav', asset: '', fileName: 'relinked.wav', durationMs: 999 });
@@ -228,7 +219,7 @@ test('P09 store：patchAudio 重新关联保留 skip/trim/fade/gain，清 missin
   assert.equal(after.path, 'C:/new/relinked.wav');
   assert.equal(after.asset, '');
   assert.equal(after.fileName, 'relinked.wav');
-  mock.saveImpl = async () => ({ ok: true, filePath: 'C:/new/relinked.fufumidi', revision: 'rev-r', migratedAt: '' });
+  mock.saveImpl = async () => ({ ok: true, filePath: 'C:/new/relinked.fufu', revision: 'rev-r' });
   assert.equal(await s.saveProject(true), '');
   const call = mock.saveCalls.at(-1);
   const at = call.json.tracks.find(x => x.kind === 'audio').audio;

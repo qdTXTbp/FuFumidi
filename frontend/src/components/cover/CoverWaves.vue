@@ -1,15 +1,16 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import { t } from '../../core/i18n.js';
 import Icon from '../Icon.vue';
 import { takeClock as clock } from '../../core/cover_takes.js';
-import { phraseRange, peakPath, probeWave } from '../../core/cover_timeline.js';
+import { peakPath, probeWave } from '../../core/cover_timeline.js';
+import WaveRegion from '../WaveRegion.vue';
 
 const props = defineProps({
   sources: Array, duration: Number, position: Number, selected: String,
   segments: Array, changed: Array, selectedRegion: Object, proposals: Array, busy: Boolean,
 });
-const emit = defineEmits(['choose','range','assign','pick','duration']);
+const emit = defineEmits(['choose','range','assign','pick','duration','seek']);
 const waveforms = shallowRef(new Map());
 const magnification = ref(1);
 const drag = ref(null);
@@ -49,30 +50,18 @@ function extent(track) {
   const end = Math.min(props.duration, track.row?.end || props.duration);
   return { left:pct(start), width:pct(Math.min(end - start, track.wave.seconds)) };
 }
-let first = null;
-function sample(e) {
-  const box = e.currentTarget.getBoundingClientRect();
-  return Math.max(0,Math.min(1,(e.clientX - box.left) / box.width)) * props.duration;
+const gestureLayer=ref(null);
+const audition=ref(null);
+function receivePreview(next) {
+  drag.value=next?.range || null;
+  audition.value=next?.seek ?? null;
 }
-function begin(e) {
-  if (!props.duration || !e.isPrimary || e.button !== 0) return;
-  e.currentTarget.setPointerCapture(e.pointerId);
-  first = sample(e);
-  drag.value = phraseRange(first, first, props.duration);
-}
-function move(e) {
-  if (first !== null && e.isPrimary) drag.value = phraseRange(first, sample(e), props.duration);
-}
-function cancel() { first = drag.value = null; }
-function finish(e) {
-  if (first == null || !e.isPrimary) return;
-  const range = phraseRange(first, sample(e), props.duration);
-  cancel();
-  if (range) emit('range', range);
-}
+watch([()=>tracks.value.map(r=>r.row?.path||'').join('\n'),()=>props.selected,magnification],()=>{
+  gestureLayer.value?.cancel();
+});
 watch(() => props.position, value => {
   const el = main.value;
-  if (!el || !props.duration || magnification.value <= 1 || drag.value) return;
+  if (!el || !props.duration || magnification.value <= 1 || drag.value || audition.value!=null) return;
   const x = value / props.duration * el.scrollWidth;
   if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth)
     el.scrollLeft = Math.max(0, x - el.clientWidth * .1);
@@ -80,7 +69,8 @@ watch(() => props.position, value => {
 function zoom(factor) {
   magnification.value = Math.max(1,Math.min(8, magnification.value * factor));
   const el = main.value;
-  if (el) requestAnimationFrame(() => {
+  if (el) nextTick(() => {
+    if (!el.isConnected || el !== main.value) return;
     el.scrollLeft = Math.max(0,props.position / (props.duration || 1) * el.scrollWidth - el.clientWidth / 2);
   });
 }
@@ -89,7 +79,8 @@ function zoom(factor) {
   <section class="tracks">
     <div class="wave-tools">
       <b>{{ t('演唱时间轴') }}</b>
-      <span v-if="visibleRange && visibleRange.end > visibleRange.start" class="small">
+      <span v-if="audition!=null" class="small">{{clock(audition)}}</span>
+      <span v-else-if="visibleRange && visibleRange.end > visibleRange.start" class="small">
         {{clock(visibleRange.start)}} – {{clock(visibleRange.end)}}
       </span>
       <button v-if="visibleRange && visibleRange.end - visibleRange.start >= .25 - 1e-8" class="btn sm"
@@ -109,8 +100,7 @@ function zoom(factor) {
         </button>
       </div>
       <div class="wave-scroll" ref="main">
-        <div class="ruler" :style="{width: (magnification * 100) + '%'}" @pointerdown="begin"
-          @pointermove="move" @pointerup="finish" @pointercancel="cancel" @lostpointercapture="cancel">
+        <div class="ruler" :style="{width: (magnification * 100) + '%'}">
           <div class="ticks"><span v-for="(v,i) in ticks" :key="i">{{duration ? v : '–'}}</span></div>
           <div v-for="track in tracks" :key="track.id" class="wave-lane" :class="[track.id, {active:selected===track.row?.id}]">
             <svg v-if="track.wave" :viewBox="'0 0 ' + track.wave.width + ' 100'" :style="extent(track)"
@@ -121,8 +111,8 @@ function zoom(factor) {
               <i v-for="(row,i) in segments" :key="i" :style="bounds(row)" :class="{stale:changed?.includes(i)}">{{i+1}}</i>
             </template>
           </div>
-          <div v-if="visibleRange" class="highlight" :style="bounds(visibleRange)"></div>
-          <div class="playhead" :style="{left:pct(position)}"></div>
+          <WaveRegion ref="gestureLayer" :duration="duration" :position="position" :selection="selectedRegion" :disabled="busy"
+            @preview="receivePreview" @seek="emit('seek',$event)" @range="emit('range',$event)" />
         </div>
       </div>
       <button v-if="!sources.length" class="btn primary choose" :disabled="busy" @click="emit('pick')">
@@ -159,10 +149,6 @@ function zoom(factor) {
 .wave-lane i.stale { color:var(--warning); border-color:currentColor; }
 .wave-lane i.proposal { border-style:dashed; }
 .wave-state { justify-content:center; color:var(--text2); height:100%; }
-.highlight,.playhead { position:absolute; inset-block:0; pointer-events:none; }
-.highlight { background:color-mix(in srgb,var(--accent) 14%,transparent); border-inline:1px solid var(--accent); }
-.playhead { width:1.5px; background:var(--ink); }
-.playhead:before { content:""; position:absolute; inset:0 auto auto -4px; border:5px solid transparent; border-top-color:var(--ink); }
 .choose { position:absolute; inset:50% auto auto 55%; transform:translate(-50%,-50%); }
 @media(max-width:1030px){ .lane-label { gap:2px; font-size:var(--fs-xs); } .track-body{grid-template-columns:62px minmax(0,1fr)} }
 @container cover (max-width:795px) {

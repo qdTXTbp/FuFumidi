@@ -24,7 +24,8 @@ export function noteIssues(doc,{threshold=.65,step=4}={}) {
   }
   return result.sort((a,b)=>a.sec-b.sec||a.note.midi-b.note.midi);
 }
-export function editNote(doc,id,patch) {
+// Inspector approval locks the note. Direct manipulation stays editable until explicitly locked.
+export function editNote(doc,id,patch,{lockAfter=true}={}) {
   const tracks=doc.tracks.map(tr=>{
     const at=tr.notes.findIndex(x=>x.id===id);
     if(at<0)return tr;
@@ -37,7 +38,7 @@ export function editNote(doc,id,patch) {
       const start=int(patch.start??n.start,0,0x7ffffffe);
       const updated={...n,start,end:int(patch.end??n.end,start+1,0x7fffffff),
         midi:int(patch.midi??n.midi,0,127),vel:int(patch.vel??n.vel,1,127),
-        ...(patch.staff?{staff:int(patch.staff,1,2)}:{}),manual:true,locked:true,
+        ...(patch.staff?{staff:int(patch.staff,1,2)}:{}),manual:true,locked:lockAfter,
         originalMidi:n.originalMidi??n.midi,originalAt:n.originalAt??clock(doc).sec(n.start)};
       notes[at]=updated;
       notes.sort(order);

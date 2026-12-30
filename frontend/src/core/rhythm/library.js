@@ -105,7 +105,7 @@ export function personalBests(records, { musicKey, official, mode, lanes, hidden
   if (!musicKey) return best;
   for (const row of records) {
     if (!['free', 'ranked'].includes(row.category) || !Number.isFinite(row.accuracy)) continue;
-    if (row.mode !== mode || (row.lanes || 4) !== lanes || row.musicKey !== musicKey) continue;
+    if (row.mode !== mode || row.lanes !== 6 || lanes !== 6 || row.musicKey !== musicKey) continue;
     if (Boolean(row.board?.split('/')[5] === 'bonus') !== hidden) continue;
     if (row.official && row.official !== official) continue;
     if (fixed && row.official) continue;

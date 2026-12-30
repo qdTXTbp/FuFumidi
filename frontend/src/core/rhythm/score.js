@@ -89,7 +89,9 @@ export function inspectMidi(raw) {
   const {format,ranges} = chunks(smf(raw));
   return { format, count:ranges.length, sequences:format===2 ? ranges.length : 1 };
 }
-export async function decodeScore(raw, options = {}, progress = async()=>{}) {
+// Both the chart worker and a personal stage need the same underlying
+// timeline, including RMID wrappers, type-2 sequence choice and manual BPM.
+export async function scoreSong(raw, options = {}, progress = async()=>{}) {
   const bytes=smf(raw);
   const { format, ranges } = chunks(bytes);
   const sequence = format===2 ? Number(options.sequence ?? 0) : 0;
@@ -125,10 +127,14 @@ export async function decodeScore(raw, options = {}, progress = async()=>{}) {
   const model=buildSong({...header,format,tracks});
   if (model.tempoMap.some(t=>!(t.us>0)) || !Number.isFinite(model.totalSec)) throw Error('invalid');
   if (model.totalSec*1000>MAX_DURATION) throw Error('tooBig');
+  return {model,format,sequence,sequences:format===2?ranges.length:1,count,meter,smpte:header.smpte};
+}
+export async function decodeScore(raw, options = {}, progress = async()=>{}) {
+  const {model,format,sequence,sequences,count,meter,smpte}=await scoreSong(raw,options,progress);
   const ms=tick=>Math.round(model.baseSec(tick)*1000);
   const baseMap=scoreMeasureMap(model);
   // A SMPTE stream is time-coded. Use real-time beats instead of treating frames as beats.
-  const fixedBeat=header.smpte ? 60000/(meter>=20 && meter<=400 ? meter : 120) : 0;
+  const fixedBeat=smpte ? 60000/(meter>=20 && meter<=400 ? meter : 120) : 0;
   const barCount=fixedBeat ? Math.ceil(ms(model.playbackTailStart)/(4*fixedBeat)) : baseMap.count;
   if (barCount>MAX_BARS) throw Error('tooBig');
   const bars=[];
@@ -199,10 +205,10 @@ export async function decodeScore(raw, options = {}, progress = async()=>{}) {
   // Match exact import bytes, including the wrapper in a .rmi file.
   const fingerprint=await digest(raw instanceof Uint8Array?raw:new Uint8Array(raw));
   await progress(100);
-  const timing=!header.smpte?{division:model.tpb,
+  const timing=!smpte?{division:model.tpb,
     tempoMap:model.tempoMap.map(({tick,us,sec})=>({tick,us,sec})),
     sigMap:model.sigMap.map(({tick,num,den})=>({tick,num,den}))}:null;
-  return {timing,format,sequence,sequences:format===2?ranges.length:1,
+  return {timing,format,sequence,sequences,
     title:String(options.title||'MIDI').slice(0,120), fingerprint, key:fingerprint+'.'+sequence,
     length,bars,notes,controls:sorted(controls),stems,lead:stems.slice().sort((a,b)=>b.weight-a.weight)[0].track,
     peak,chord,bpm:fixedBeat?Math.round(60000/fixedBeat):model.initialBpm,manualBpm:meter||0,

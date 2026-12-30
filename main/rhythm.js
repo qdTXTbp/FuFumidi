@@ -21,7 +21,7 @@ function urlsFor(file,source) {
     'https://raw.githubusercontent.com/'+sources.GH_REPO+'/'+branch+'/'+part,source);
 }
 
-function validateIndex(index){
+function validateIndex(index,{omitLegacy=false}={}){
   if(index?.schema!==1||!Array.isArray(index.levels)||index.levels.length>2048)throw Error('badCatalog');
   const files=new Map();
   const identities=new Set();
@@ -31,8 +31,11 @@ function validateIndex(index){
     files.set(file.hash,file.size);
     return {hash:file.hash,size:file.size};
   }
-  const levels=index.levels.map(r=>{
-    if(!r || typeof r.id!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(r.id)||!Number.isSafeInteger(r.version)||r.version<1||
+  // Filter before registering any hashes. A legacy row in a public directory
+  // must not disable adjacent six-key entries or authorize its old objects.
+  const rows=omitLegacy?index.levels.filter(r=>!r||r.lanes!=null&&r.lanes!==4):index.levels;
+  const levels=rows.map(r=>{
+    if(!r||r.lanes!==6||typeof r.id!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(r.id)||!Number.isSafeInteger(r.version)||r.version<1||
        typeof r.title!=='string'||!r.title||r.title.length>120||!['light','standard','deluxe'].includes(r.kind)||
        !['fall','perform','conduct','story'].includes(r.mode)||!Array.isArray(r.parts)||r.parts.length>256)
       throw Error('badCatalog');
@@ -57,7 +60,7 @@ function validateIndex(index){
       return {hash:m.hash,size,parts:m.parts.slice()};
     });
     if(j!==parts.length||refs.reduce((sum,m)=>sum+m.size,0)>512*1024*1024)throw Error('badCatalog');
-    return {id:r.id,version:r.version,title:r.title,mode:r.mode,kind:r.kind,...allow(r,limits.level),
+    return {id:r.id,version:r.version,title:r.title,mode:r.mode,kind:r.kind,lanes:r.lanes,...allow(r,limits.level),
       author:String(r.author||'').slice(0,96),description:String(r.description||'').slice(0,240),
       parts,media:refs,devices:[...new Set(devices)]};
   });
@@ -104,7 +107,7 @@ function createCommunity({fast,getCache,source,task,startUrls=urlsFor}){
       if(ticket.ctrl.signal.aborted)break;
       try{
         const index=await fetchJSON(url);
-        const {files,levels}=validateIndex(index);
+        const {files,levels}=validateIndex(index,{omitLegacy:true});
         let items=[],paths=new Map(),notice='';
         if(index.directory){
           // A failed newer shard must not poison the existing v1 catalogue.

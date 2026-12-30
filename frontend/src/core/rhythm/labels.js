@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import {decodeErrorMessage} from '../media-library/decode-errors.js';
 const labels={
   fall:'下落式',perform:'沉浸演奏',conduct:'动态指挥',story:'音乐冒险',
   duet:'双人合奏',free:'自由演奏',ranked:'竞技挑战',voyage:'冒险成长',practice:'片段练习',preview:'试玩',assisted:'辅助演奏',external:'朋友的回放',
@@ -26,13 +27,18 @@ const labels={
   badReplay:'回放损坏或未完成',incompatible:'设备无法完成锁定动作，请换设备或使用自动谱',
   noDevice:'未连接所选设备',soundUnavailable:'音频尚未就绪，请重新开始',badMedia:'素材格式或大小不受支持',
   storage:'本机保存失败，请检查可用空间',canceled:'已取消',saveFailed:'保存失败，请更换文件名',
+  localRecording:'音频联动谱面仅保存在本机',
+  linkChanged:'音频关联已变化，请重新配对',recordingUnavailable:'无法播放关联音频，请在音频曲库重新定位',
   needMidi:'请先导入与关卡匹配的原始 MIDI',badHash:'文件校验失败，请重新下载损坏的分卷',
   badCatalog:'社区目录格式不正确',downloadError:'暂时无法取得社区内容，已安装关卡可离线使用',busy:'下载进行中',
   unknownObject:'请刷新目录后重试',rights:'请确认分发授权并填写素材来源',tapMore:'请稳定跟拍至少三次',missingPart:'缺少所选演出素材的分卷',
 };
 export const label=key=>/^(?:[1-9]|1[0-5])$/.test(key)?'Lv.'+key:Object.hasOwn(labels,key)?t(labels[key]):String(key??'');
 export const difficultyLabel=o=>o?.rawNotes?label('original'):label(o?.level)+(o?.adaptive?' · '+label('adaptive'):'');
-export const errorText=e=>Object.hasOwn(labels,e?.message)?label(e.message):t('操作失败')+' · '+String(e?.message||e).slice(0,160);
+export const errorText=e=>{
+  if(e?.message==='AUDIO_LONG'||e?.message==='AUDIO_CACHE')return decodeErrorMessage(e,t);
+  return Object.hasOwn(labels,e?.message)?label(e.message):t('操作失败')+' · '+String(e?.message||e).slice(0,160);
+};
 export const ART=['sky','sail','rain','night','citrus','glass','reed','pixel','radio','beam','storm','tide'];
 export const MODE_ICONS={fall:'roll',perform:'music',conduct:'midiOut',story:'spark'};
 export const SIZE=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';

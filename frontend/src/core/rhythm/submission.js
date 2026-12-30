@@ -3,7 +3,7 @@
 import { digest, decodeScore } from './score.js';
 import { makePack, readJSON, openPack } from './package.js';
 import { get, save, editProfile } from './archive.js';
-import { analyzeChart, laneCount } from './six.js';
+import { analyzeChart } from './six.js';
 import { themePackage, importTheme } from './theme.js';
 
 export const KINDS=['midi','light','standard','deluxe','background','sfx','theme'];
@@ -41,12 +41,14 @@ export async function submission(input,{bytes,music,chart,assets=[],theme,media,
   const extra=new Map();
   if(isLevel(kind)||kind==='midi'){
     check(!!music?.key,'needMidi');
+    check(!music.recording,'localRecording');
     Object.assign(entry,{musicKey:music.key,duration:Math.ceil(music.length),sequence:music.sequence});
     if(kind==='midi'){
       check(bytes?.length<=sizes.midi&&await digest(bytes)===music.fingerprint,'mismatch');
       body=bytes;entry.mime='audio/midi';
     }else{
-      check(chart?.musicKey===music.key,'mismatch');
+      check(chart?.lanes===6,'invalidChart');
+      check(chart.musicKey===music.key,'mismatch');
       const data={...chart,version,title:entry.title,author:entry.author,description:entry.description};
       const safeAssets=kind==='deluxe'?assets.map((item,i)=>({...item,name:'asset-'+(i+1)})):[];
       if(kind==='deluxe')check(safeAssets.length,'missingPart');
@@ -56,7 +58,7 @@ export async function submission(input,{bytes,music,chart,assets=[],theme,media,
         check(!privateText.test(event.value),'invalidEvent');
       body=pack.body;
       const stats=analyzeChart(data,music);
-      details={...pack.row,level:input.level||'custom',peak:Math.max(1,stats.chord),lanes:laneCount(data),targets:data.targets.length};
+      details={...pack.row,level:input.level||'custom',peak:Math.max(1,stats.chord),targets:data.targets.length};
       for(const asset of safeAssets){
         const data=await read(asset.hash);
         check(data?.length===asset.size&&await digest(data)===asset.hash,'missingPart');
@@ -90,11 +92,12 @@ export async function submission(input,{bytes,music,chart,assets=[],theme,media,
 }
 
 export async function inspect(row,data,readLocal=async()=>null){
+  if(isLevel(row.kind))check(row.lanes===6,'invalidChart');
   check(data?.length===row.size&&await digest(data)===row.hash,'badHash');
   if(isLevel(row.kind)){
     const pack=await openPack(data,readLocal,row);
     const c=pack.record.chart;
-    check(c.musicKey===row.musicKey&&laneCount(c)===row.lanes&&c.targets.length===row.targets&&
+    check(c.musicKey===row.musicKey&&c.lanes===row.lanes&&c.targets.length===row.targets&&
       Math.ceil(pack.record.duration)===row.duration,'mismatch');
     return pack;
   }

@@ -5,7 +5,7 @@ const path=require('node:path');
 const fs=require('node:fs');
 const os=require('node:os');
 const {createCommunity,validateIndex}=require('../main/rhythm');
-const {checkEntry,sourceList,releaseTag,hash,mirrorBudget}=require('../main/rhythm-directory');
+const {checkEntry,sourceList,releaseTag,hash,mirrorBudget,readDirectory}=require('../main/rhythm-directory');
 const {publish,receiptState,publicFiles}=require('../main/rhythm-publish');
 const {compile}=require('../scripts/rhythm-directory.cjs');
 const bytes=Buffer.from('4d546864000000060000000101e04d54726b0000000c00903c508160803c0000ff2f00','hex');
@@ -19,6 +19,52 @@ function folder(t){
   const p=fs.mkdtempSync(path.join(os.tmpdir(),'fu-772-dir-'));
   t.after(()=>fs.rmSync(p,{force:true,recursive:true}));return p;
 }
+test('six-key workshop verifies body and metadata and ignores retired rows before resolving downloads',async()=>{
+  const {openPack,makePack}=await import('../frontend/src/core/rhythm/package.js');
+  const {submission,inspect}=await import('../frontend/src/core/rhythm/submission.js');
+  const {installLevel}=await import('../frontend/src/core/rhythm/community.js');
+  const {matchReplay}=await import('../frontend/src/core/rhythm/match.js');
+  const {leaderboard}=await import('../frontend/src/core/rhythm/archive.js');
+  const level=require('../community/rhythm/index.json').levels[0];
+  const body=fs.readFileSync(path.join(__dirname,'../community/rhythm/objects',level.hash));
+  const {record,music,bytes}=await openPack(body);
+  const form={...level,platform:'github',repo:'fixture/works',credit:'FuFumidi',license:'CC0',rights:true};
+  const {entry,files}=await submission(form,{chart:record.chart,music,bytes});
+  assert.equal(checkEntry(entry,validateIndex,{submission:true}).lanes,6);
+  assert.equal(publicFiles(entry,[files[0].data]).length,1);
+  assert.equal((await inspect(entry,files[0].data)).record.chart.lanes,6);
+  const rows=[entry];
+  for(const lanes of [4,undefined,'6',null]){
+    const chart={...record.chart,lanes};
+    const badRow={...entry,lanes,id:'retired',hash:'2'.repeat(64)};
+    assert.throws(()=>checkEntry(badRow,validateIndex,{submission:true}),/badCatalog/);
+    assert.throws(()=>compile([{entry:badRow,status:'listed'}],quota),/badCatalog/);
+    await assert.rejects(submission(form,{chart,music,bytes}),/invalidChart/);
+    await assert.rejects(makePack({...record,chart,music,bytes,rights:true}),/invalidChart/);
+    await assert.rejects(installLevel(body,badRow),/invalidChart/);
+    await assert.rejects(matchReplay({options:{lanes}}),/badReplay/);
+    if(lanes===4||lanes==null)rows.push(badRow);
+    const raw=JSON.parse(body);
+    raw.chart.lanes=lanes;
+    const spoof=Buffer.from(JSON.stringify(raw));
+    const fake={...entry,hash:hash(spoof),size:spoof.length};
+    assert.throws(()=>publicFiles(fake,[spoof]),/badCatalog/);
+    await assert.rejects(inspect(fake,spoof),/invalidChart/);
+    await assert.rejects(openPack(spoof),/invalidChart/);
+    await assert.rejects(installLevel(spoof),/invalidChart/);
+  }
+  const malformed=JSON.parse(body);
+  malformed.chart.variants=[{level:'5',id:'low',lanes:4,targets:[],events:[]}];
+  await assert.rejects(openPack(Buffer.from(JSON.stringify(malformed))),/invalidChart/);
+  const objects=new Map(),paths=new Map(),payload=Buffer.from(JSON.stringify(rows));
+  const shards=[{kind:entry.kind,hash:hash(payload),size:payload.length}];
+  const get=async(url,part)=>part?rows:{schema:2,shards};
+  assert.deepEqual(await readDirectory(entry.hosts[0],get,validateIndex,'auto',objects,paths),[entry]);
+  assert.deepEqual([...objects.keys()],[entry.hash]);
+  assert.deepEqual([...paths.keys()],[entry.hash]);
+  const ranked=[6,4,undefined].map((lanes,i)=>({lanes,category:'ranked',score:i+1,board:'board'}));
+  assert.deepEqual(leaderboard(ranked,'board'),[ranked[0]]);
+});
 test('author manifests limit public fields, permissions, paths, sequence and content type',()=>{
   assert.equal(checkEntry(metadata,validateIndex),metadata);
   for(const bad of [{token:'abc'},{description:'C:/Voices/file'},{title:'file:///d/song'},{author:'\u202efilename'},

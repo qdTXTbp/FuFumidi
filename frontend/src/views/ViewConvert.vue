@@ -4,16 +4,22 @@ import { themeColor } from '../core/palette.js';
 import { onActivated, onDeactivated, ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import ExportCompatibility from '../components/ExportCompatibility.vue';
 import Icon from '../components/Icon.vue';
+import CreationHeading from '../components/creation/CreationHeading.vue';
 import { useAppStore } from '../stores/app';
 import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
 import VizLayoutControls from '../components/VizLayoutControls.vue';
+import { audioVisuals, audioVideoWindow, mediaPosition, videoPreview } from '../core/media-library/audio-video.js';
+import { decodeErrorMessage } from '../core/media-library/decode-errors.js';
+import { useAudioVideo, audioFrame } from '../components/creation/useAudioVideo.js';
+import { paintFrequency, paintWave } from '../core/viz/meters.js';
 import { dashboardLayout, visualLayout } from '../core/viz/dashboard.js';
 import { visualCredit, paintClosingCredit } from '../core/viz/credits.js';
 import { recordExport } from '../core/export_history.js';
 
 const app = useAppStore();
 import {defineAsyncComponent} from 'vue';
+const ScoreVideoOptions = defineAsyncComponent(() => import('../components/creation/ScoreVideoOptions.vue'));
 const PublicationPanel=defineAsyncComponent(()=>import('../components/creation/PublicationPanel.vue'));
 import {asBytes,useCreationStore} from '../stores/creation.js';
 import {fromMidi,measures,rangeOf} from '../core/creation/document.js';
@@ -26,6 +32,7 @@ const changingSource = computed(()=>busy.value || VE.veBusy || xmlBusy.value || 
 function chooseTab(id){
   if(changingSource.value)return;
   stopVideoPreview();
+  if(usingAudio.value)av.select(null);
   if(id!=='single'&&!selection.value){
     if(creation.doc)useProject();
     else if(app.currentSong?.song)useEditor();
@@ -54,6 +61,7 @@ const toast = (m, t) => app.toast(m, t);
 import { clamp } from '../core/util.js';
 import { squirclePath } from '../core/canvas_shape.js';
 // ★ paintVizBg：与「可视化」页**同一个**背景绘制函数（主题/纯色/图片/透明）
+import WaterfallControls from '../components/WaterfallControls.vue';
 import { drawWaterfall2 } from '../core/viz/waterfall2.js';
 import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, buildActiveIndex, visualSong, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
 import { renderAudioBuffer, mixInto } from '../core/midi_offline.js';
@@ -74,7 +82,8 @@ import { timelineOfSong } from '../core/timeline.js';
 import { songToMusicXML } from '../core/musicxml_out.js';
 import NumSlider from '../components/NumSlider.vue';
 import StoneSceneSelect from '../components/StoneSceneSelect.vue';
-import { stoneScene } from '../stores/stoneScene.js';
+import { stoneScene,stageStyles,sharedSceneOptions } from '../stores/stoneScene.js';
+import StageStyleControls from '../components/StageStyleControls.vue';
 import { stagePrefs, prepareStoneStage, prepareLightStage } from '../core/viz/stage.js';
 
 const tempo = ref(1);
@@ -119,7 +128,7 @@ watch(() => [exp.format, exp.dither, exp.loudness, exp.plugins], () => {
 });
 
 const song = computed(() => (currentSong.value && currentSong.value.song) || null);
-const videoSong = computed(() => frozen.value ? song.value : visualSong(song.value, app.tracks));
+const midiVideoSong = computed(() => frozen.value ? song.value : visualSong(song.value, app.tracks));
 const totalNotes = computed(() => song.value ? song.value.tracks.reduce((a, tr) => a + tr.notes.length, 0) : 0);
 
 const PRESETS = [
@@ -505,23 +514,52 @@ async function initVizBg() {
 }
 
 /** 动态壁纸：与「可视化」页**共用同一份设置** —— 这里挑的壁纸就是导出的背景（同一绘制函数） */
-import { videoFrameSize, videoSceneHeight } from '../core/viz/video-frame.js';
+import { videoPcmWindow } from '../core/viz/video-pcm.js';
+import { videoClockFor, drainVideoQueue } from '../core/viz/video-clock.js';
+import { fitsVideoFrame, videoFrameSize, videoResolution, videoSceneHeight } from '../core/viz/video-frame.js';
+const resolutionRestored = ref(false);
+watch(() => VE.res, value => {
+  const preset = videoResolution(value);
+  if (value !== preset) {
+    VE.res = preset;
+    resolutionRestored.value = true;
+  }
+}, { immediate:true, flush:'sync' });
 const videoPixels = computed(() => videoFrameSize(VE.res,VE.template));
 const vePreviewEl = ref(null);
+const scoreVideo = ref(null);
+const scrollScore = computed(() => VE.visual === 'score');
+const previewPhase=ref('idle');
+let localPreview=null;
+let previewAudio, previewSource, previewFrame, previewStart = 0, previewEpoch = 0;
+const av=useAudioVideo(app,creation,VE,drawVideoPreview,stopVideoPreview);
+const avUi=reactive(av);
+const usingAudio=av.open;
+const source=av.src;
+const videoSong = computed(() => usingAudio.value ? source.value?.song :
+  scrollScore.value && scoreVideo.value?.external ? scoreVideo.value.song : midiVideoSong.value);
+const videoLength=computed(()=>usingAudio.value ? source.value?.duration||0 : videoSong.value?.totalSec||0);
+const audioRate=computed(()=>usingAudio.value ? av.rate.value : 1);
+const signalNeeded=(item)=>!!item && (!item.clock || ['dash','waterfall'].includes(VE.visual));
+const videoReady = computed(() => !!videoSong.value && !av.issue.value && (!scrollScore.value || scoreVideo.value?.ready));
+const scoreFrom = ref(0);
+const videoStart = computed(() => scrollScore.value || usingAudio.value
+  ? clamp(Number(scoreFrom.value) || 0, 0, Math.max(0, videoLength.value - 0.01)) : 0);
+function resetScorePreview() { scoreFrom.value = 0; seekPreview(0); }
 const previewTime = ref(0);
-const previewPhase = ref('idle');
 const videoDuration = computed(() => {
   const full = Math.max(0, Number(song.value?.totalSec) || 0);
-  return VE.durMode === 'custom' ? Math.min(full, Math.max(1, Number(VE.durCustom) || 30)) : full;
+  const end = scrollScore.value || usingAudio.value ? videoLength.value : full;
+  return VE.durMode === 'custom' ? Math.min(end, videoStart.value + Math.max(1, Number(VE.durCustom) || 30)*audioRate.value) : end;
 });
 function videoClock(seconds) {
   const units = Math.floor(seconds * 10);
   return Math.floor(units / 600) + ':' + String(Math.floor(units / 10) % 60).padStart(2, '0') + '.' + (units % 10);
 }
-let previewAudio, previewSource, previewFrame, previewStart = 0, previewEpoch = 0;
 const previewRendering = ref(false);
 function stopVideoPreview() {
   previewEpoch++;
+  localPreview?.close();localPreview=null;
   cancelAnimationFrame(previewFrame);
   if (previewSource) {
     previewSource.onended = null;
@@ -535,29 +573,68 @@ function stopVideoPreview() {
 }
 function seekPreview(sec) {
   stopVideoPreview();
-  previewTime.value = Math.min(videoDuration.value, Math.max(0, Number(sec) || 0));
+  if(usingAudio.value && !source.value)return;
+  previewTime.value = Math.min(videoDuration.value, Math.max(videoStart.value, Number(sec) || 0));
   if (!VE.veBusy) {
     drawVideoFrame._state = null;
     // A seek keeps the compiled stage. Song and option changes rebuild it.
-    if (VE.visual === 'neotrail') videoReplica.b?.seek(previewTime.value);
+    if (VE.visual === 'neotrail') videoReplica.b?.seek(mediaPosition(source.value?.clock,previewTime.value).sec??0);
   }
   drawVideoPreview();
+}
+watch(()=>app.playing,playing=>{if(playing && previewPhase.value!=='idle')stopVideoPreview();});
+async function auditionLocal(item,start,epoch) {
+  const valid=()=>epoch===previewEpoch && !VE.veBusy && source.value===item;
+  const speed=audioRate.value, end=Math.min(videoDuration.value,start+10*speed);
+  const pos=mediaPosition(item.clock,start);
+  if(scrollScore.value&&!pos.outside)await scoreVideo.value.scene.preload(pos.sec);
+  if(!valid())return;
+  if(signalNeeded(item))await item.pages.ensure(start);
+  if(!valid())return;
+  const player=localPreview=videoPreview(av.bridge);
+  const el=await player.prepare(item.id,start,speed);
+  if(!valid()){player.close();return;}
+  const finish=()=>{
+    if(!valid())return;
+    previewTime.value=Math.min(end,el.currentTime);
+    drawVideoPreview();stopVideoPreview();
+  };
+  el.onerror=()=>{if(valid()){stopVideoPreview();toast(t('无法读取音频'),'warn');}};
+  el.onended=finish;
+  drawVideoFrame._state=null;disposeVideoReplica();
+  const step=()=>{
+    if(!valid())return;
+    if(el.currentTime>=end){finish();return;}
+    previewTime.value=el.currentTime;
+    drawVideoPreview();
+    previewFrame=requestAnimationFrame(step);
+  };
+  await el.play();
+  if(!valid()){player.close();return;}
+  previewPhase.value='playing';step();
 }
 async function toggleVideoPreview() {
   if (previewPhase.value !== 'idle') { stopVideoPreview(); return; }
   const s = videoSong.value;
-  if (!s || VE.veBusy || !videoDuration.value || previewRendering.value) return;
+  if (!s || !videoReady.value || VE.veBusy || !videoDuration.value || previewRendering.value) return;
   const epoch = ++previewEpoch;
-  if (previewTime.value >= videoDuration.value - 0.01) previewTime.value = 0;
+  if (previewTime.value >= videoDuration.value - 0.01) previewTime.value = videoStart.value;
   const start = previewTime.value;
   const end = Math.min(videoDuration.value, start + 10);
   previewPhase.value = 'rendering';
   previewRendering.value = true;
   try {
+    if(app.playing)await app.togglePlay();
+    if(epoch!==previewEpoch)return;
+    if(source.value){await auditionLocal(source.value,start,epoch);return;}
     const ctx = new AudioContext();
     previewAudio = ctx;
     await ctx.resume();
     if (epoch !== previewEpoch) return;
+    if (scrollScore.value) {
+      await scoreVideo.value.scene.preload(start);
+      if (epoch !== previewEpoch) return;
+    }
     const buffer = await renderAudioBuffer(s, { video: true, rate: 44100, scale: 1, mode: preset.value,
       startSec: start, endSec: end, checkCancelled() {
         if (epoch !== previewEpoch) throw new DOMException('Preview stopped', 'AbortError');
@@ -589,13 +666,17 @@ async function toggleVideoPreview() {
   } catch (error) {
     if (epoch === previewEpoch) {
       stopVideoPreview();
-      toast(t('配乐预览失败') + ' · ' + String(error.message || error), 'warn');
+      const explanation=source.value && decodeErrorMessage(error,t);
+      toast(explanation || t('配乐预览失败') + ' · ' + String(error.message || error), 'warn');
     }
   } finally {
     previewRendering.value = false;
   }
 }
-watch([videoDuration, preset], () => seekPreview(previewTime.value));
+watch([audioRate,()=>VE.visual],()=>{if(!VE.veBusy)seekPreview(previewTime.value);});
+watch([videoDuration, preset], () => { if (!VE.veBusy) seekPreview(previewTime.value); });
+watch(scoreFrom, () => { if (!VE.veBusy) seekPreview(videoStart.value); });
+watch(av.id, () => { scoreFrom.value=0; previewTime.value=0; });
 onBeforeUnmount(stopVideoPreview);
 onDeactivated(stopVideoPreview);
 onBeforeUnmount(disposeVideoReplica);
@@ -610,15 +691,26 @@ function drawVideoPreview() {
   const canvas = vePreviewEl.value;
   if (!canvas) return;
   const s = videoSong.value;
-  if (!s) { const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, canvas.width, canvas.height); return; }
+  if (!s || !videoReady.value) { canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height); return; }
   const { w, h } = previewWH();
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext('2d');
-  const time = previewTime.value;
+  if (!ctx || ctx.isContextLost?.()) return;
+  const item=source.value;
+  const absolute=previewTime.value;
+  let signal=null;
+  if(signalNeeded(item)){
+    try{signal=item.pages.read(absolute);}catch{av.issue.value=t('读取音频画面失败，请重试');stopVideoPreview();return;}
+    if(!signal){
+      av.warm(absolute,drawVideoPreview);return;
+    }
+  }
+  const frame=item?audioFrame(item,absolute,signal,lyricAtTick):null;
+  const time=frame?.sec ?? absolute;
   const tick = s.secToTick ? s.secToTick(time) : 0;
-  const melodyTrack = s.tracks.findIndex(tr => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
-  const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: time / (videoDuration.value || 1), remaining: videoDuration.value - time };
+  const melodyTrack = (s.tracks||[]).findIndex(tr => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
+  const vf = { winSec: 8, melodyTrack, ...(frame||{lyricAt:lyricAtTick(s,tick)}), pct: (absolute - videoStart.value) / ((videoDuration.value - videoStart.value) || 1), remaining: (videoDuration.value - absolute)/audioRate.value };
   // ★ 以前这里静默吞异常：绘制中途抛错（实测踩过 'bgMode is not defined'）时预览只剩背景，
   //   看着「像」正常，导出才报错。现在至少把原因打到控制台。
   // ★ 预览与成片必须用**同一套逻辑尺寸**（VIZ_REF_H），否则预览里合适的琴键条/音符密度，
@@ -632,8 +724,16 @@ function drawVideoPreview() {
         previewSource ? time - previewStart : time);
     } finally { ctx.restore(); }
   }
-  catch (e) { console.warn('[video] 预览绘制失败：', e); }
+  catch (e) {
+    if (scrollScore.value) scoreVideo.value?.failed(e);
+    else console.warn('[video] 预览绘制失败：', e);
+  }
 }
+watch(source,(item)=>{
+  if(VE.veBusy)return;
+  if(item)seekPreview(previewTime.value);
+  if(item?.clock && pageActive)void initVizBg();
+});
 watch(videoSong, () => {
   if (!VE.veBusy) {
     stopVideoPreview();
@@ -642,17 +742,18 @@ watch(videoSong, () => {
     nextTick(drawVideoPreview);
   }
 });
-watch(stoneScene, () => {
+watch([stoneScene,stageStyles], () => {
   if (VE.veBusy) return;
   drawVideoFrame._state = null;
   disposeVideoReplica();
   nextTick(drawVideoPreview);
 });
-watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, VE.visual, VE.showProgress, vizBg.layout, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.watermark, VE.watermarkOpacity, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
+watch(() => [VE.template, bg.mode, bg.color, bg.blur, bg.dim, bg.wallPath, bg.fx, vizBg.themeName, VE.visual, VE.showProgress, vizBg.layout, VE.showTimecode, VE.showLyrics, VE.showWatermark, VE.watermark, VE.watermarkOpacity, VE.res, VE.fps, VE.quality, VE.track], () => nextTick(drawVideoPreview), { deep: true });
 // 曲目是异步切换的：挂载时可能还没选曲，选曲后必须重绘，否则画布永远停在默认 300×150。
 watch(selection,()=>{done.value=false;arrangeExport.value=false;VE.durMode='full';});
 watch(()=>creation.opened,open=>{if(open)stopVideoPreview();});
 watch(song, () => {
+  if (VE.veBusy || usingAudio.value || (scrollScore.value && scoreVideo.value?.external)) return;
   seekPreview(0);
   nextTick(drawVideoPreview);
   if (pageActive && song.value) void initVizBg();
@@ -667,7 +768,7 @@ onMounted(() => {
 // The router keeps this view mounted. A hidden view must not decode a live
 // wallpaper or steal it from the performance page when a song changes.
 onActivated(() => {
-  pageActive = true;
+  pageActive = true;av.resume();
   if (song.value) void initVizBg();
   vizBg.setWallActive(bg.mode === 'wallpaper');
   nextTick(drawVideoPreview);
@@ -717,13 +818,12 @@ function detectLiveChord(notes) {
  * 导出使用有状态的 prepared/renderer 缓存；每次 _state 复位（导出/预览重开）时释放。 */
 const videoReplica = { song: null, aPrepared: null, aKey: '', b: null, bKey: '' };
 function disposeVideoReplica() {
+  videoReplica.aPrepared?.dispose?.();
   if (videoReplica.b) { try { videoReplica.b.dispose(); } catch (e) {} }
   videoReplica.song = null; videoReplica.aPrepared = null; videoReplica.aKey = ''; videoReplica.b = null; videoReplica.bKey = '';
 }
-function replicaVizPrefs() {
-  let p = {};
-  try { p = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; } catch (e) {}
-  return {...stagePrefs({...p,aScene:stoneScene.value}), fx:vizBg.fxOpts()};
+function replicaVizPrefs(offline=false) {
+  return {...stagePrefs(sharedSceneOptions()), fx:vizBg.fxOpts(),offline};
 }
 
 function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = nowSec) {
@@ -741,7 +841,21 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
     ctx.beginPath(); ctx.rect(0,0,W,H); ctx.clip();
   }
   try {
-    if (mode === 'orchestra' || mode === 'neotrail') {
+    if (vf.outside) {
+      ctx.fillStyle=themeColor('--canvas','#101a29'); /* ui-tokens-allow 视频留白 */
+      ctx.fillRect(0,0,W,H);
+    } else if (mode==='spectrum') {
+      const {source:item,signal}=vf;
+      item.visual.draw(ctx,{...signal,title:item.title,artist:item.artist,cover:item.cover,
+        lyrics:item.lyrics,accent:item.accent},W,H);
+    } else if (mode === 'score') {
+      const scene = VE.veBusy ? drawVideoFrame._score : scoreVideo.value?.scene;
+      if (!scene?.draw(ctx, nowSec, W, H)) {
+        if (VE.veBusy) throw new Error(t('乐谱画布不可用，请重试'));
+        scoreVideo.value?.requestFrame(nowSec);
+        return;
+      }
+    } else if (mode === 'orchestra' || mode === 'neotrail') {
       drawStageFrame(ctx,W,H,tick,s,nowSec,mode);
     } else {
       drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout,strip,cvar,pad);
@@ -771,7 +885,8 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
   if (VE.showTimecode) {
     ctx.fillStyle = 'rgba(0,0,0,.58)'; ctx.fillRect(W-pad-54,H-34,54,24); /* ui-tokens-allow 导出时间码底色 */
     ctx.fillStyle = '#fff'; ctx.font = '12px Consolas, monospace'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; /* ui-tokens-allow 视频字幕 */
-    const mm = Math.floor(nowSec / 60), ss = String(Math.floor(nowSec % 60)).padStart(2, '0');
+    const stamp=vf.time??nowSec;
+    const mm = Math.floor(stamp / 60), ss = String(Math.floor(stamp % 60)).padStart(2, '0');
     ctx.fillText(mm + ':' + ss, W - pad - 4, H - 22, 46);
   }
 }
@@ -805,7 +920,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
   // ★ 背景 = 「可视化」页选的那一份（主题渐变 / 纯色 / 图片 + 模糊暗化 / 真透明）。
   //   用同一个 paintVizBg 铺**整帧**：仪表盘模板下面还有卡片区，瀑布只盖上半块。
   //   ★ 模糊半径按「物理像素 / 实时 dpr」等比换算：模糊是设备像素量，实时画布是 934×534@2.5，
-  //   照抄 13px 在 4K 帧上会清晰得多 —— 于是「导出比实时更清楚」也是不同一幅画。
+  //   固定像素值会让导出和实时预览的模糊半径比例不同。
   const snapshot = VE.veBusy ? drawVideoFrame._appearance : null;
   const bgOpts = snapshot ? { ...snapshot.background } : vizBg.drawOpts(true);
   // Both MP4 encoding paths are opaque. Show the actual matte in the preview
@@ -826,7 +941,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
     st.noteIndex = buildActiveIndex(s, st.pedal);
   }
   const activeNotes = activeNotesAt(s, tick, {
-    index: st.noteIndex,
+    index: st.noteIndex, pitchedOnly:true,
     mute: (s.tracks || []).filter((tr) => tr.muted).map((tr) => tr.index),
     solo: VE.track === 'melody' ? (vf.melodyTrack != null ? vf.melodyTrack : -1) : -1,
   });
@@ -834,7 +949,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
   // 因此导出画面与实时预览的「随音乐脉动」是同一套视觉语言且逐帧可复现。
   // ★ ③ 按**秒**平滑：dt = 1/fps，与实时的 rAF 间隔同量纲（旧的逐帧系数在两条链路
   //   上时间常数不同 ⇒ 脉动快慢/幅度对不上）
-  st.energy = smoothEnergyDt(st.energy, rmsAt(audioBuf, audioSec), 1 / (VE.fps || 30));
+  st.energy = smoothEnergyDt(st.energy, vf.signal?.rms ?? rmsAt(audioBuf, audioSec), 1 / (VE.fps || 30));
   // ★ 读用户同一份偏好（原来写死 zoom:1 / colorScheme:0，导出与实时看到的不是同一套密度与配色）
   if (!drawVideoFrame._prefs || !VE.veBusy) {
     try { drawVideoFrame._prefs = JSON.parse(localStorage.getItem('fufumidi_viz') || '{}') || {}; }
@@ -843,6 +958,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
   const prefs = drawVideoFrame._prefs;
   const opts = {
     state: st,
+    tier: ({low:0,medium:1,high:2})[snapshot?.fx?.exportTier ?? bg.fx.exportTier] ?? 2,
     layout: frameLayout,
     // ★ ⑤ 与实时统一：读「可视化」页持久化的同一份偏好（原来写死 zoom:1 / colorScheme:0，
     //   用户在瀑布流里调的缩放与配色，导出的成片一概不认）
@@ -851,8 +967,8 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
     // 背景已经在上面铺满整帧了，瀑布只画音符（'keep' = 不动背景），
     // 否则它会在自己那块区域再清一次/再铺一次，仪表盘的下半块就跟上半块断层。
     bg: { mode: 'keep' },
-    showLyrics: !!VE.showLyrics,
-    lyricAt: vf.lyricAt || '',
+    showLyrics: false, // The compositor draws the subtitle once.
+    lyricAt: '',
     activeNotes,
     energy: st.energy,
     // ★ 视效开关也走同一份设置：以前只有背景同源，开关若只在实时视图生效，
@@ -902,8 +1018,8 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
       drawWaterfall2(ctx, cw0, ch0, s, tick, opts);
     } finally { ctx.restore(); }
     const cards = {
-      spectrum: { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => drawVizSpectrum(ctx, cw, chh, audioBuf, audioSec) },
-      scope: { title: t('波形示波器'), sub: t('时域'), dot: themeColor('--t-info', '#5ac8fa'), draw: (cx, cy, cw, chh) => drawVizScope(ctx, cw, chh, audioBuf, audioSec) },
+      spectrum: { title: t('频谱瀑布'), sub: t('竖直下落'), dot: cvar('--accent', '#4f9dff'), draw: (cx, cy, cw, chh) => vf.signal ? paintFrequency(ctx,cw,chh,vf.signal.history,16000) : drawVizSpectrum(ctx, cw, chh, audioBuf, audioSec) },
+      scope: { title: t('波形示波器'), sub: t('时域'), dot: themeColor('--t-info', '#5ac8fa'), draw: (cx, cy, cw, chh) => vf.signal ? paintWave(ctx,cw,chh,[vf.signal.left,vf.signal.right],48000) : drawVizScope(ctx, cw, chh, audioBuf, audioSec) },
       chord: { title: t('实时和弦'), sub: t('播放同步'), dot: themeColor('--data-6', '#b48ef0'), draw: (cx, cy, cw, chh) => drawVizChord(ctx, cw, chh, activeNotes) },
     };
     layout.cards.forEach(({ id, x, y, w, h }) => {
@@ -912,7 +1028,7 @@ function drawDashboardFrame(ctx,W,H,tick,s,audioBuf,vf,audioSec,mode,frameLayout
       ctx.save();
       ctx.beginPath(); ctx.rect(x + 8, y + 30, w - 16, h - 36); ctx.clip();
       ctx.translate(x + 8, y + 30);
-      if (id !== 'chord' && !audioBuf) {
+      if (id !== 'chord' && !audioBuf && !vf.signal) {
         ctx.font = '12px "Segoe UI", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(t('暂无音频数据'), (w - 16) / 2, (h - 36) / 2, w - 24);
@@ -944,13 +1060,14 @@ function lyricAtTick(s, tick) {
  * 用**导出同一条链路**（同一个 drawVideoFrame / 同一个逻辑尺寸 / 同一份背景缓存）渲染一帧，
  * 回报绘制耗时与 PNG，供自动化比对「导出画面 vs 实时画面」并量化单帧成本。
  * 不参与导出逻辑，也不留下状态（画完把 VE.visual 还原）。
- * 用法：window.__fuVizRender({ w: 3840, h: 2160, sec: 25, reps: 10 }) */
+ * 用法：window.__fuVizRender({ w: 1920, h: 1080, sec: 25, reps: 10 }) */
 if (typeof window !== 'undefined') {
   window.__fuVizRender = (o) => {
     o = o || {};
     const s = videoSong.value;
     if (!s) return { error: 'no-song' };
     const W = Number(o.w) || 1920, H = Number(o.h) || 1080;
+    if (!fitsVideoFrame(W,H)) return { error:'VIDEO_RESOLUTION' };
     const sec = Number(o.sec) || 0;
     const tick = s.secToTick(sec);
     // o.canvas：允许调用方指定画布（性能基准要复用导出的那块录制画布，量真实链路）
@@ -978,8 +1095,8 @@ if (typeof window !== 'undefined') {
       drawVideoFrame(c2, W / ds, VIZ_REF_H, tick, s, fake, vf, sec);
       c2.restore();
       // ★ Canvas2D 的绘制命令是**延迟执行**的：只包 performance.now() 量到的是「提交命令」
-      //   的时间（4K 只有 0.8ms，看着像不要钱）。getImageData 会把管线冲干净，
-      //   量到的才是真实单帧成本（4K 41ms）。flush:false 用来分离「提交」与「光栅化」。
+      //   的时间。getImageData 会把管线冲干净，量到的才是真实单帧成本。
+      //   flush:false 用来分离「提交」与「光栅化」。
       if (doFlush) c2.getImageData(0, 0, 1, 1);
       if (!stateful) { drawVideoFrame._state = null; disposeVideoReplica(); }
     };
@@ -996,17 +1113,31 @@ if (typeof window !== 'undefined') {
     return out;
   };
 }
+function cancelVideo() {
+  VE.veCancel = true;
+  if (drawVideoFrame._score) scoreVideo.value?.stop();
+  if(source.value)source.value.pages.dispose();
+}
+
 async function renderVideo() {
   const s = videoSong.value;
   const bridge = window.fuBridge;
-  if (!s) { toast(t('请先载入 MIDI 文件'), 'warn'); return; }
-  if (VE.veBusy) return;
+  const item=source.value;
+  if (!s) { toast(usingAudio.value?t('无法读取音频'):t('请先载入 MIDI 文件'), 'warn'); return; }
+  if (VE.veBusy || !videoReady.value) return;
+  if (item && (!bridge?.videoExportBegin || !bridge?.videoExportEnd)){
+    toast(t('请在桌面版中导出音频视频'),'warn');return;
+  }
+  const exportName=item?.title||s.name;
+  const withSignal=signalNeeded(item);
   stopVideoPreview();
+  const score = scrollScore.value ? scoreVideo.value.scene : null;
   let streamId = null, activeEncoder = null, capture = null;
   let cv = null;   // 录制画布：finally 里要负责把它从 DOM 摘掉
     if (typeof MediaRecorder === 'undefined' && typeof VideoEncoder === 'undefined') { toast(t('视频导出不可用（当前内核不支持）'), 'err'); return; }
+  drawVideoFrame._score = score;
   drawVideoFrame._layout = visualLayout(vizBg.layout);
-  drawVideoFrame._stage = replicaVizPrefs();
+  drawVideoFrame._stage = replicaVizPrefs(true);
   drawVideoFrame._template = VE.template;
   drawVideoFrame._appearance = {
     background: vizBg.drawOpts(true), fx: vizBg.fxOpts(), theme: vizBg.vizTheme(), ssaa: vizBg.ssaa,
@@ -1016,24 +1147,27 @@ async function renderVideo() {
   const checkCancelled = () => {
     if (VE.veCancel) throw new DOMException('Video export cancelled', 'AbortError');
   };
-  VE.veBusy = true; VE.veProgress = 0; VE.veStage = t('准备音频（离线渲染）…'); VE.veCancel = false;
+  VE.veBusy = true; VE.veProgress = 0; VE.veStage = item?t('准备原始音轨'):t('准备音频（离线渲染）…'); VE.veCancel = false;
   try {
     const { w:W, h:H } = videoPixels.value;
     // 视频时长与起始（需在音频切片渲染前确定）
     const fps = VE.fps || 30;
-    const sec = videoDuration.value;
+    const startSec = videoStart.value;
+    const local=item?audioVideoWindow(item.row,startSec,videoDuration.value,audioRate.value,item.clock):null;
+    const sec = local?.seconds ?? videoDuration.value - startSec;
     if (!sec) { toast(t('没有可导出的音符'), 'warn'); return; }
     // ★ 时长不再设上限（用户明确要求）：新链路是 WebCodecs 逐帧编码 + 流式落盘——
     //   机器多快就多快，成片不再受实时约束，编码产物也直接写进临时文件，
-    //   不会像旧链路那样把整段视频堆在内存里（10 分钟 4K ≈ 1.2 GB）。
-    // 导出始终从曲首开始（「开始 / 结束（秒）」区间功能已移除）
-    const startSec = 0;
+    //   不会像旧链路那样把整段视频堆在内存里。
+    // The selected score excerpt begins at media time startSec. PCM and
+    // output PTS start at zero, while note positions remain in source time.
     // 1) 离线渲染音频：按导出范围切片（[startSec, startSec+sec] 归一化），
     //    与视频长度严格一致，避免整曲渲染后截断导致音乐「被切断/变快」
-    const buf = await renderAudioBuffer(s, { video: true, rate: 44100, scale: 1, mode: preset.value, startSec, endSec: startSec + sec, checkCancelled, onProgress: (p) => { VE.veProgress = Math.min(10, Math.round(p * 10)); } });
+    const rendered = local ? null : await renderAudioBuffer(s, { video: true, tail: 0, rate: 44100, scale: 1, mode: preset.value, startSec, endSec: startSec + sec, checkCancelled, onProgress: (p) => { VE.veProgress = Math.min(10, Math.round(p * 10)); } });
     checkCancelled();
     VE.veProgress = 10;
-    const wavBytes = await videoWav(buf, (p) => {
+    const buf = local ?? videoPcmWindow(rendered, startSec, startSec + sec);
+    const wavBytes = local ? null : await videoWav(buf, (p) => {
       checkCancelled();
       VE.veProgress = 10 + Math.round(p * 10);
     });
@@ -1041,11 +1175,6 @@ async function renderVideo() {
     VE.veStage = t('后台渲染中（可继续使用应用）…');
     const bitrate = VE.quality === 'low' ? 4e6 : VE.quality === 'high' ? 16e6 : (VE.quality === 'custom' ? (VE.bitrate * 1e6) : 8e6);
     // ---- 编码路线：优先 WebCodecs + 硬件编码器（GPU），不支持时回退 MediaRecorder ----
-    // ★ 实测（本机 RTX 5070 Ti）：H.264 硬件编码在 720P/1080P/2K/4K 都可用，
-    //   每帧编码提交仅 0.3~1 ms；整条链路 720P 93.7 fps、1080P 83.2 fps、4K 39.6 fps。
-    //   旧链路是 MediaRecorder 实时录 VP9（纯 CPU 软编），成片多长就得满载多久。
-    //   注意 codec 字符串里的 level 必须覆盖分辨率，否则 isConfigSupported 直接 false ——
-    //   实测 avc1.42002A（Level 4.2）在 4K 上不支持，换 Level 5.1（…33）就支持。
     const codec = await pickVideoCodec(W, H, fps, bitrate);
     checkCancelled();
     // 画布：WebCodecs 路径**不必挂进 DOM**（VideoFrame 直接读画布缓冲）；
@@ -1053,8 +1182,11 @@ async function renderVideo() {
     cv = document.createElement('canvas');
     cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d');
-    const melodyTrack = s.tracks.findIndex((tr) => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
-    const totalFrames = Math.max(1, Math.round(sec * fps));
+    if (!ctx) throw new Error(t('视频画布不可用'));
+    const muxAudio=local?.mux ?? {audio:wavBytes};
+    const melodyTrack = (s.tracks||[]).findIndex((tr) => tr.isDrum === false && !/bass|贝斯|低音/.test(tr.name || ''));
+    const clock = videoClockFor(buf, fps);
+    const totalFrames = clock.frames;
     const ds = H / VIZ_REF_H;
     drawVideoFrame._bgScale = ds / VIZ_REF_DPR;   // 背景模糊随分辨率等比（见 drawVideoFrame）
     // 每次导出都从干净的帧间状态起笔（粒子 / 能量包络 / 上次绘制时刻）。
@@ -1072,21 +1204,37 @@ async function renderVideo() {
      *  ★ 与实时同尺度（观感差距的**主因**）且**不动物理缓冲**：
      *  瀑布流里有绝对像素常量（琴键条上限 120、一小节 120px、发光 20、字号 10…），
      *  只有在「逻辑高度 ≈ 实时画布高度（实测 534）」时才与实时一致。
-     *  导出原来把物理像素当逻辑单位（4K 即 3840×2160）⇒ 琴键条只剩 5% 高、
+     *  导出原来把物理像素当逻辑单位，导致琴键条太矮、
      *  一屏塞 36 秒音乐、音符变成细丝 —— 与实时画面完全不是一幅画。
      *  这里固定逻辑高度 = VIZ_REF_H，用 ctx.scale 映射到物理像素。 */
-    const drawOne = (el) => {
-      const tSec = Math.min(el, Math.max(0, sec - 1 / (fps * 2)));
-      const tick = s.secToTick(Math.min(startSec + tSec, Math.max(0.001, s.totalSec - 0.001)));
-      const vf = { winSec: 8, melodyTrack, lyricAt: lyricAtTick(s, tick), pct: (el / sec), remaining: sec - el };
+    const mediaTime = el => local ? local.audioTime(el) : Math.min(startSec + Math.min(el,(buf.length-1)/buf.sampleRate),s.totalSec);
+    const preload = async el => {
+      const pos=mediaPosition(item?.clock,mediaTime(el));
+      if (withSignal)await item.pages.ensure(pos.time);
+      checkCancelled();
+      if (!score || pos.outside)return;
+      const ready=await score.preload(pos.sec);
+      checkCancelled();
+      if (!ready)throw new Error(t('乐谱画布不可用，请重试'));
+    };
+    const drawOne = el => {
+      const time=mediaTime(el);
+      const signal=withSignal?item.pages.read(time):null;
+      if(withSignal && !signal)throw Error(t('读取音频画面失败，请重试'));
+      const frame=item?audioFrame(item,time,signal,lyricAtTick):null;
+      const nowSec=frame?.sec??time;
+      const tick=frame ? frame.tick : s.secToTick(nowSec);
+      const vf={winSec:8,melodyTrack,...(frame||{lyricAt:lyricAtTick(s,tick)}),pct:el/sec,remaining:sec-el};
       ctx.save();
-      ctx.scale(ds, ds);
-      drawVideoFrame(ctx, W / ds, VIZ_REF_H, tick, s, buf, vf, tSec);
-      ctx.restore();
+      try {
+        ctx.scale(ds, ds);
+        drawVideoFrame(ctx,W/ds,VIZ_REF_H,tick,s,item?null:buf,vf,nowSec,Math.min(el,(buf.length-1)/buf.sampleRate));
+      } finally { ctx.restore(); }
     };
     if (codec && bridge && bridge.videoExportBegin) {
       // ================= 新链路：GPU 硬件编码 + 流式落盘 =================
-      const begin = await bridge.videoExportBegin({ container: 'h264' });
+      const begin = await bridge.videoExportBegin({ container: 'h264', width:W, height:H,
+        estimatedBytes: Math.ceil((codec.config.bitrate || bitrate) * clock.seconds / 8) });
       if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'export-begin-failed');
       streamId = begin.id;
       checkCancelled();
@@ -1112,17 +1260,13 @@ async function renderVideo() {
       const t0 = performance.now();
       for (let i = 0; i < totalFrames; i++) {
         if (VE.veCancel || encErr) break;
-        drawOne(i / fps);
-        const frame = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+        if (score || withSignal) await preload(clock.at(i));
+        drawOne(clock.at(i));
+        const frame = new VideoFrame(cv, clock.frame(i));
         try { enc.encode(frame, { keyFrame: i % KEY_EVERY === 0 }); }
         finally { frame.close(); }
         // 背压：编码队列积压时等 dequeue，避免长片把编码器内部队列顶爆
-        const queuedAt = performance.now();
-        while (enc.encodeQueueSize > 8 && !encErr) {
-          checkCancelled();
-          if (performance.now() - queuedAt > 15000) throw new Error('video-encoder-timeout');
-          await waitEncoder(enc, 300);
-        }
+        await drainVideoQueue(enc, waitEncoder, () => { checkCancelled(); if (encErr) throw encErr; });
         await flushOut(false);
         if ((i & 15) === 0) {
           const done = (i + 1) / totalFrames;
@@ -1144,15 +1288,19 @@ async function renderVideo() {
       VE.veProgress = 97;
       VE.veStage = t('封装为 MP4…');
       // ★ 编码产物是 Annex B 裸 H.264，主进程用 -c:v copy 直接封装 —— 不再跑 libx264 重编码
-      // duration = 帧数 / 帧率：主进程用它 -t 收尾（不能用 -shortest，见 main/video.js）
-      const r = await bridge.videoExportEnd({ id: streamId, fps, duration: totalFrames / fps, audio: wavBytes, name: s.name });
+      // 按采样长度截取，不把不足一帧的尾音扩展到下一帧边界。
+      const r = await bridge.videoExportEnd({ id: streamId, fps, duration: clock.seconds, ...muxAudio, name: exportName });
       streamId = null;
-      if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
+      if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (exportName || 'video') + '.mp4', path: r.path || '' }); }
       else if (r?.canceled) { VE.veStage = t('已取消'); return; }
       else throw new Error(r?.error || 'video-export-failed');
     } else {
       // ================= 回退链路：MediaRecorder（实时）+ 流式落盘 =================
       if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) throw new Error('no-recorder');
+      VE.veStage = t('实时录制，可能丢帧或出现音画偏差');
+      toast(VE.veStage, 'warn');
+      if (score || withSignal)await preload(0);
+      toast(t('已切换为实时录制，负载过高可能造成画面延迟'),'warn');
       // 录制画布必须挂到 DOM 并留在视口里：移出视口时合成器呈现延迟可达 300ms+，
       // 自动捕获会把「时间戳=捕获时刻、内容=δ 之前绘制」的帧写进视频（实测音频领先画面 ~340ms）。
       // 放在右下角、2×2 CSS 像素、几乎全透明：参与合成、用户看不见；抓的是像素缓冲 W×H。
@@ -1176,7 +1324,8 @@ async function renderVideo() {
         if (rec) break;
       }
       if (!rec) throw new Error('no supported mime');
-      const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm' }) : null;
+      const begin = (bridge && bridge.videoExportBegin) ? await bridge.videoExportBegin({ container: 'webm', width:W, height:H,
+        estimatedBytes: Math.ceil((rec.videoBitsPerSecond || recOpts.videoBitsPerSecond) * sec / 8) }) : null;
       if (bridge?.videoExportBegin && !begin?.ok) throw new Error(begin?.error || 'export-begin-failed');
       streamId = begin?.id ?? null;
       checkCancelled();
@@ -1223,13 +1372,19 @@ async function renderVideo() {
         // 尾部保护：录制器 stop() 之前还会丢掉最后 ~0.3 秒的帧，多跑一小段，
         // 让成片被 -shortest 按音频长度（= 目标时长）截断 —— 正好截在内容 sec 处。
         const TAIL_PAD = 0.6;
-        const step = () => {
+        let drawing = false;
+        const step = async () => {
+          if (drawing) return;
           const t1 = performance.now();
           const elRaw = (t1 - start) / 1000;
           const el = elRaw + drawDurEst / 1000;
           if (VE.veCancel || streamError || el >= sec + TAIL_PAD) { if (VE.veTimer) { clearInterval(VE.veTimer); VE.veTimer = null; } stopRec(); resolve(); return; }
-          try { drawOne(Math.min(el, sec)); }
-          catch (error) { streamError = error; return; }
+          drawing = true;
+          try {
+            if (score || withSignal)await preload(Math.min(el,sec));
+            drawOne(Math.min(el, sec));
+          } catch (error) { streamError = error; return; }
+          finally { drawing = false; }
           if (canManual) { try { vtrack.requestFrame(); } catch (e) {} }
           drawDurEst = Math.min(400, drawDurEst * 0.7 + (performance.now() - t1) * 0.3);
           VE.veProgress = Math.min(97, 20 + (Math.min(elRaw, sec) / sec) * 77);
@@ -1244,9 +1399,9 @@ async function renderVideo() {
       VE.veFinalizing = true;
       VE.veStage = t('转码为 MP4…');
       if (streamId) {
-        const r = await bridge.videoExportEnd({ id: streamId, fps, duration: sec, audio: wavBytes, name: s.name });
+        const r = await bridge.videoExportEnd({ id: streamId, fps, duration: sec, ...muxAudio, name: exportName });
         streamId = null;
-        if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (s.name || 'video') + '.mp4', path: r.path || '' }); }
+        if (r && r.ok) { toast(t('视频已导出：') + (r.path || ''), 'ok'); recordExport({ kind: 'Video', name: (exportName || 'video') + '.mp4', path: r.path || '' }); }
         else if (r?.canceled) { VE.veStage = t('已取消'); return; }
         else throw new Error(r?.error || 'video-export-failed');
       } else {
@@ -1279,7 +1434,7 @@ async function renderVideo() {
     capture?.getTracks().forEach(track => track.stop());
     if (streamId) await bridge.videoExportAbort(streamId).catch(() => {});
     try { if (cv && cv.remove) cv.remove(); } catch (e) {}
-    drawVideoFrame._appearance = drawVideoFrame._state = null;
+    drawVideoFrame._appearance = drawVideoFrame._state = drawVideoFrame._score = null;
     disposeVideoReplica();
     if (!pageActive && !document.querySelector('.viz-page')) vizBg.setWallActive(false);
     VE.veBusy = VE.veFinalizing = false;
@@ -1290,21 +1445,33 @@ async function renderVideo() {
 
 <template>
   <div class="page convert-view">
-    <div class="page-head">
-      <span class="page-ic"><Icon name="render" :size="20" /></span>
-      <div>
-        <div class="page-title">{{ t('渲染') }}</div>
-        <div class="page-sub">{{ t('音频导出 · 本地离线渲染 · 浏览器直接下载 WAV') }}</div>
-      </div>
-    </div>
+    <CreationHeading tab="convert" :detail="t('音频导出 · 本地离线渲染 · 浏览器直接下载 WAV')" />
 
     <div class="conv-switch">
       <button v-for="[id,icon,label] in [['single','render',t('单项渲染')],['publish','export',t('作品发布')],['recipes','task',t('批处理配方')]]" :key="id"
-        :data-render-tab="id" :aria-pressed="creation.renderTab===id" :disabled="changingSource" @click="chooseTab(id)">
+        :data-render-tab="id" :aria-pressed="creation.renderTab===id&&!usingAudio" :disabled="changingSource" @click="chooseTab(id)">
         <Icon :name="icon" :size="15"/>{{label}}
       </button>
+      <button v-if="av.bridge" type="button" data-audio-render :aria-pressed="usingAudio" :disabled="changingSource"
+        @click="avUi.current ? av.select(avUi.current) : av.browse('library')">
+        <Icon name="audioFile" :size="15"/>{{t('音频视频')}}
+      </button>
     </div>
-    <div class="conv-info-bar">
+    <div v-if="usingAudio" class="conv-info-bar av-source" :inert="VE.veBusy" data-audio-source>
+      <div class="conv-source">
+        <Icon name="audioFile" :size="18"/>
+        <b class="conv-song" :title="avUi.row?.displayName">{{ avUi.row?.title||avUi.row?.displayName||t('未加载曲目') }}</b>
+        <span v-if="videoLength" class="conv-source-time">{{videoClock(videoLength)}}</span>
+        <span v-if="avUi.linked && avUi.confirmed" class="conv-song">+ {{ avUi.choice.midi.name }}</span>
+        <button type="button" class="btn" @click="av.browse('library')">{{t('前往曲库')}}</button>
+      </div>
+      <div class="av-segment" role="group" :aria-label="t('画面来源')">
+        <button class="btn" data-plain :aria-pressed="avUi.pure" @click="av.select(avUi.row)">{{t('音频画面')}}</button>
+        <button class="btn" data-link :aria-pressed="avUi.linked" @click="avUi.confirmed?av.select(avUi.row,true):av.browse('link')">{{ avUi.confirmed?t('MIDI 联动'):t('关联 MIDI') }}</button>
+      </div>
+      <button type="button" v-if="avUi.linked" class="btn" @click="av.browse('link')">{{ t('调整对齐') }}</button>
+    </div>
+    <div v-else class="conv-info-bar">
       <div class="conv-source">
         <b>{{selection ? (selection.version?t('冻结版本')+' · v'+selection.sequence:t('小节选段')) : t('当前曲目')}}</b>
         <span class="conv-song" :title="song?.name">{{selection?.name || song?.name || t('未加载曲目')}}</span>
@@ -1324,8 +1491,8 @@ async function renderVideo() {
 
     <PublicationPanel v-if="creation.renderTab!=='single'" :rendered="frozen" :mode="preset" :options="PRESETS" :rate="rate"
       @source="useEditor" @open="creation.opened=true" @route="chooseTab"/>
-    <div v-show="creation.renderTab==='single'" class="conv-duo">
-    <div class="conv-col">
+    <div v-show="creation.renderTab==='single'" class="conv-duo" :class="{'local-video':usingAudio}">
+    <div v-if="!usingAudio" class="conv-col">
     <div class="card conv-form">
       <div class="form-grid">
         <div class="field-row">
@@ -1383,7 +1550,7 @@ async function renderVideo() {
         </div>
         <div class="field-row gain-row">
           <label>{{ t('输出音量') }}<b style="color:var(--brand-coral)">{{ gain }}%</b></label>
-          <NumSlider v-model="gain" :min="0" :max="150" class="range" />
+          <NumSlider v-model="gain" :default-value="100" :aria-label="t('输出音量')" :min="0" :max="150" class="range" />
         </div>
       </div>
 
@@ -1428,14 +1595,23 @@ async function renderVideo() {
     <div class="card conv-form ve-card">
       <div class="ve-head">
         <b>{{ t('视频 / 可视化导出') }}</b>
-        <span class="muted small">{{ t('把钢琴卷帘动画 + 频谱/波形/和弦渲染为 MP4 视频（本地 ffmpeg 合成）') }}</span>
+        <span v-if="usingAudio" class="muted small">{{avUi.linked?t('原音轨发声，MIDI 只驱动画面'):t('原音轨与画面在本机合成')}}</span>
+        <span v-else-if="scrollScore" class="muted small">{{ t('乐谱滚动') }} · MIDI / MusicXML</span>
+        <span v-else class="muted small">{{ t('把钢琴卷帘动画 + 频谱/波形/和弦渲染为 MP4 视频（本地 ffmpeg 合成）') }}</span>
       </div>
       <div class="ve-preview-wrap" :class="'ve-tpl-' + VE.template">
-        <canvas ref="vePreviewEl" class="ve-preview-canvas"></canvas>
-        <div v-if="!song" class="ve-preview-empty">{{ t('加载曲目后显示实时预览') }}</div>
+        <canvas ref="vePreviewEl" class="ve-preview-canvas" @contextrestored="drawVideoPreview"></canvas>
+        <div v-if="avUi.issue" class="ve-preview-empty" role="alert">
+          {{avUi.issue}} <button class="btn" @click="av.reload()" :disabled="VE.veBusy">{{t('重试')}}</button>
+        </div>
+        <div v-else-if="usingAudio && !source" class="ve-preview-empty" role="status">{{t('准备原始音轨')}}</div>
+        <div v-else-if="scrollScore && !videoReady" class="ve-preview-empty" role="status">
+          {{ scoreVideo?.status || t('乐谱排版中') }}
+        </div>
+        <div v-else-if="!videoSong" class="ve-preview-empty">{{ t('加载曲目后显示实时预览') }}</div>
       </div>
-      <div v-if="song" class="ve-timeline">
-        <input type="range" min="0" :max="videoDuration" step="0.01" :value="previewTime"
+      <div v-if="videoReady" class="ve-timeline">
+        <input type="range" :min="videoStart" :max="videoDuration" step="0.01" :value="previewTime"
           :aria-label="t('视频预览位置')" :aria-valuetext="videoClock(previewTime)"
           :disabled="VE.veBusy" @input="seekPreview($event.target.value)" />
         <span class="small mono">{{ videoClock(previewTime) }} / {{ videoClock(videoDuration) }}</span>
@@ -1445,22 +1621,43 @@ async function renderVideo() {
       </div>
       <div class="form-grid ve-form-grid" :inert="VE.veBusy">
         <div class="field-row">
+          <template v-if="usingAudio">
+            <label for="ve-local-rate">{{ t('播放速度') }} · {{ t('保留音高') }}</label>
+            <select id="ve-local-rate" class="select-input" v-model.number="avUi.rate">
+              <option v-for="n of [0.5,0.75,1,1.25,1.5,2]" :key="n" :value="n">{{ n }}×</option>
+            </select>
+          </template>
+          <template v-else>
           <label>{{ t('音色风格') }}</label>
           <select class="select-input" v-model="preset" style="min-width:150px">
             <option v-for="p in PRESETS" :key="p[0]" :value="p[0]">{{ t(p[1]) }}</option>
           </select>
+          </template>
         </div>
-<div class="field-row">
-          <label>{{ t('可视化模板') }}</label>
-          <select class="select-input" v-model="VE.visual">
+        <div v-if="avUi.pure" class="field-row">
+          <label for="ve-spectrum">{{ t('可视化模板') }}</label>
+          <select id="ve-spectrum" class="select-input" v-model="avUi.mode">
+            <option v-for="[key,name] of audioVisuals" :key="key" :value="key">{{t(name)}}</option>
+          </select>
+        </div>
+        <div v-else class="field-row">
+          <label for="ve-visual">{{ t('可视化模板') }}</label>
+          <select id="ve-visual" class="select-input" v-model="VE.visual">
             <option value="waterfall">{{ t('瀑布流') }}</option>
             <option value="dash">{{ t('仪表盘') }}</option>
             <option value="orchestra">{{ t('镜头石阶') }}</option>
             <option value="neotrail">{{ t('JMBox 光尾') }}</option>
+            <option value="score">{{ t('乐谱滚动') }}</option>
           </select>
           <StoneSceneSelect v-if="VE.visual === 'orchestra'" :disabled="VE.veBusy" />
+          <StageStyleControls v-if="VE.visual==='orchestra'||VE.visual==='neotrail'"
+            :scene="VE.visual==='neotrail'?'trail':stoneScene" :disabled="VE.veBusy" />
           <small v-if="visualCredit(VE.visual, t)" class="muted">{{ visualCredit(VE.visual, t) }} · {{ t('片尾显示') }}</small>
         </div>
+        <ScoreVideoOptions v-if="scrollScore" ref="scoreVideo" :key="usingAudio ? avUi.id : 'midi'" :source="usingAudio ? source?.song : midiVideoSong" :linked="usingAudio"
+          :dimensions="videoPixels" :template-name="VE.template" :busy="VE.veBusy"
+          :enabled="creation.renderTab === 'single' && !creation.opened"
+          @redraw="drawVideoPreview" @changing="stopVideoPreview" @source-change="resetScorePreview" />
         <div class="field-row">
           <label>{{ t('画面比例') }}</label>
           <select class="select-input" v-model="VE.template">
@@ -1468,16 +1665,16 @@ async function renderVideo() {
           </select>
         </div>
         <div class="field-row">
-          <label>{{ t('分辨率') }}</label>
-          <select class="select-input" v-model="VE.res">
-            <option value="1280x720">720P</option><option value="1920x1080">1080P</option><option value="2560x1440">2K</option><option value="3840x2160">4K</option>
+          <label for="ve-resolution">{{ t('分辨率') }}</label>
+          <select id="ve-resolution" class="select-input" v-model="VE.res" @change="resolutionRestored=false">
+            <option value="1280x720">720P</option><option value="1920x1080">1080P</option>
           </select>
-          <small class="muted mono">{{ videoPixels.w }} × {{ videoPixels.h }}</small>
-          <div v-if="VE.res === '3840x2160'" class="muted small" style="margin-top:2px">{{ t('4K 导出优先尝试硬件编码，请预留足够的磁盘空间。') }}</div>
+          <small v-if="!resolutionRestored" class="muted mono">{{ videoPixels.w }} × {{ videoPixels.h }}</small>
+          <small v-if="resolutionRestored" role="status">{{ t('已调整旧版分辨率预设') }} · {{ videoPixels.w }} × {{ videoPixels.h }}</small>
         </div>
         <div class="field-row">
           <label>{{ t('帧率') }}</label>
-          <select class="select-input" v-model.number="VE.fps">
+          <select id="ve-fps" class="select-input" v-model.number="VE.fps">
             <option :value="24">24 fps</option><option :value="30">30 fps</option><option :value="60">60 fps</option>
           </select>
         </div>
@@ -1491,33 +1688,46 @@ async function renderVideo() {
           <label>{{ t('码率') }}{{ t('（') }}Mbps{{ t('）') }}</label>
           <input type="number" min="0.5" step="0.5" class="num-input" v-model.number="VE.bitrate" />
         </div>
+        <div v-if="scrollScore || usingAudio" class="field-row">
+          <label for="ve-score-from">{{ t('起点（秒）') }}</label>
+          <div class="fr-inline">
+            <input id="ve-score-from" type="number" min="0" step="0.01" :max="Math.max(0,videoLength-0.01)"
+              class="num-input" :value="videoStart"
+              @change="scoreFrom=$event.target.valueAsNumber || 0; $event.target.value=videoStart" />
+            <button type="button" class="btn sm" :disabled="!videoReady" @click="scoreFrom=Number(previewTime.toFixed(2))">
+              {{ t('用预览位置') }}
+            </button>
+          </div>
+        </div>
         <div class="field-row">
           <label>{{ t('时长') }}</label>
           <div class="fr-inline">
-            <select class="select-input" v-model="VE.durMode">
+            <select id="ve-duration" class="select-input" v-model="VE.durMode">
               <option value="full">{{ t('整首') }}</option><option value="custom">{{ t('自定义（秒）') }}</option>
             </select>
-            <input v-if="VE.durMode === 'custom'" type="number" min="1" step="1" class="num-input" v-model.number="VE.durCustom" style="width:84px;flex:0 0 auto" />
+            <input v-if="VE.durMode === 'custom'" id="ve-seconds" type="number" min="1" step="1" class="num-input" v-model.number="VE.durCustom" style="width:84px;flex:0 0 auto" />
           </div>
         </div>
         <div class="field-row">
           <label>{{ t('水印图片') }}</label>
           <div class="fr-inline">
             <button class="btn sm" @click="vePickWatermark">{{ VE.watermark ? t('更换') : t('选择') }}</button>
-            <NumSlider v-model="VE.watermarkOpacity" :min="0" :max="100" style="flex:1 1 80px;min-width:0" />
+            <NumSlider v-model="VE.watermarkOpacity" :default-value="50" :aria-label="t('水印不透明度')" :min="0" :max="100" style="flex:1 1 80px;min-width:0" />
           </div>
         </div>
       </div>
       <div class="ve-opts" :inert="VE.veBusy">
         <small v-if="bg.mode === 'transparent' && ['dash','waterfall'].includes(VE.visual)" class="muted">{{ t('MP4 不支持透明背景，预览和导出使用深蓝底色。') }}</small>
-        <small v-if="videoSong !== song" class="muted">{{ t('视频与音频将跳过静音音符和未参与播放的轨道。') }}</small>
+        <small v-if="usingAudio && videoReady" class="muted small">{{t('成片时长')}} {{videoClock((videoDuration-videoStart)/audioRate)}}</small>
+        <small v-if="!usingAudio && !scoreVideo?.external && videoSong !== song" class="muted">{{ t('视频与音频将跳过静音音符和未参与播放的轨道。') }}</small>
         <label><input type="checkbox" v-model="VE.showProgress" /> {{ t('进度条') }}</label>
+        <WaterfallControls v-if="['dash','waterfall'].includes(VE.visual)" compact />
         <VizLayoutControls v-if="['dash','waterfall'].includes(VE.visual)" :dashboard="VE.visual === 'dash'" :disabled="VE.veBusy" />
         <label><input type="checkbox" v-model="VE.showTimecode" /> {{ t('时间码') }}</label>
         <label><input type="checkbox" v-model="VE.showLyrics" /> {{ t('歌词字幕') }}</label>
         <label><input type="checkbox" v-model="VE.showWatermark" /> {{ t('水印') }}</label>
       </div>
-      <button class="btn primary big" @click="renderVideo" :disabled="VE.veBusy || !song">
+      <button class="btn primary big" data-export-mp4 @click="renderVideo" :disabled="VE.veBusy || !videoReady">
         <Icon name="video" :size="16" />{{ VE.veBusy ? VE.veStage || t('导出中…') : t('导出视频 MP4') }}
       </button>
       <Transition name="cv">
@@ -1527,7 +1737,7 @@ async function renderVideo() {
         </div>
       </Transition>
       <Transition name="cv">
-        <button v-if="VE.veBusy && !VE.veFinalizing" :disabled="VE.veCancel" class="btn sm danger" @click="VE.veCancel = true">{{ t('取消导出') }}</button>
+        <button v-if="VE.veBusy && !VE.veFinalizing" :disabled="VE.veCancel" class="btn sm danger" @click="cancelVideo">{{ t('取消导出') }}</button>
       </Transition>
     </div>
     </div>
@@ -1536,7 +1746,7 @@ async function renderVideo() {
 </template>
 
 <style scoped>
-.convert-view { max-width: 1280px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
+.convert-view { padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
 .conv-switch { display:flex; flex-wrap:wrap; gap:var(--sp-1); margin:0 0 12px; }
 .conv-switch button { display:inline-flex; align-items:center; gap:var(--sp-2); border:1px solid transparent; padding:7px 12px; background:none; color:var(--steel); border-radius:var(--r-md); font:inherit; font-weight:600; cursor:pointer; }
 .conv-switch button:hover,.conv-switch button[aria-pressed=true] { color:var(--ink); border-color:var(--hairline); background:var(--surface); }
@@ -1592,7 +1802,7 @@ async function renderVideo() {
 .ve-timeline { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-block: var(--sp-2); }
 .ve-timeline input { flex: 1 1 140px; min-width: 0; accent-color: var(--accent); }
 .ve-preview-canvas { width: 100%; height: 100%; display: block; }
-.ve-preview-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--stone); font-size: var(--fs-sm); pointer-events: none; }
+.ve-preview-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--stone); font-size: var(--fs-sm); pointer-events: none; padding:var(--sp-4); text-align:center; background:var(--surface-soft); }
 /* 背景控件：跟「可视化」页的 .viz-bg-bar 同一套语言（chip-btn + 细滑杆） */
 .ve-bg-modes { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .ve-bg-sliders { display: flex; align-items: center; gap: var(--sp-2); margin-top: 6px; }
@@ -1603,6 +1813,22 @@ async function renderVideo() {
 .num-input { width: 100%; padding: 6px 8px; font-size: var(--fs-sm); background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-md); color: var(--ink); outline: none; box-sizing: border-box; }
 
 /* 转换页双栏：音频导出 / 视频导出并排，窄屏回退单栏 */
+.av-source { gap:var(--sp-2); }
+.av-segment { display:flex; padding:var(--sp-1); gap:var(--sp-1); border-radius:var(--r-md); background:var(--surface-soft); }
+.av-segment .btn { background:transparent; color:var(--steel); border:1px solid transparent; }
+.av-segment .btn[aria-pressed=true] { color:var(--ink); background:var(--surface); border-color:var(--hairline); box-shadow:inset 0 -2px var(--accent); }
+.conv-duo.local-video { display:block; max-width:1140px; margin-inline:auto; }
+.local-video .ve-preview-wrap { width:min(100%, 800px); align-self:center; }
+.local-video .ve-preview-wrap.ve-tpl-portrait { width:min(100%, 300px); }
+.local-video .ve-timeline { width:min(100%, 800px); align-self:center; }
+@media(min-width:1150px){
+  .local-video .ve-card {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(380px,1fr);align-items:start;}
+  .local-video .ve-head {grid-column:1/-1;}
+  .local-video .ve-form-grid {grid-column:2;grid-row:2/span 2;}
+  .local-video .ve-preview-wrap {grid-column:1;grid-row:2;}
+  .local-video .ve-timeline {grid-column:1;grid-row:3;flex-wrap:wrap;}
+  .local-video .ve-opts,.local-video .ve-card>button,.local-video .conv-progress {grid-column:1/-1;}
+}
 .conv-duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-3); align-items: stretch; }
 .conv-col { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); height: 100%; }
 .conv-col > .conv-form { flex: 1; }
@@ -1617,8 +1843,7 @@ async function renderVideo() {
 }
 @media (max-height:780px), (max-width:1180px) {
   .page.convert-view { padding:var(--sp-2) var(--sp-3); }
-  .convert-view > .page-head,.conv-switch,.conv-info-bar { margin-bottom:var(--sp-2); }
-  .convert-view .page-sub { display:none; }
+  .conv-switch,.conv-info-bar { margin-bottom:var(--sp-2); }
   .conv-switch button { padding:5px 8px; }
   .conv-form { padding:var(--sp-3); gap:var(--sp-2); }
   .conv-form .form-grid { gap:var(--sp-2); }

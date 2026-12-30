@@ -4,7 +4,7 @@ import { MODES, DEVICES, decodeScore } from '../src/core/rhythm/score.js';
 import { LIBRARY, officialMidi } from './fixtures/legacy-rhythm/repertoire.js';
 import { officialChart } from './fixtures/legacy-rhythm/official.js';
 import { autoChart, adapt, chartHash, chartIssues, settings } from '../src/core/rhythm/chart.js';
-import { analyzeChart, templateChart, TEMPLATES, widen } from '../src/core/rhythm/six.js';
+import { analyzeChart, templateChart, TEMPLATES } from '../src/core/rhythm/six.js';
 import { Session, Playback, validateReplay, replayFrom } from '../src/core/rhythm/session.js';
 import { SIX_KEYS, SIX_PAD, keyboardEvent, midiEvent, padEvents } from '../src/core/rhythm/input.js';
 import { moveItems, laneFor } from '../src/core/rhythm/edit.js';
@@ -54,18 +54,18 @@ test('6K: physical key mapping, independent pedal, shaping and timeline rows',()
   assert.equal(feel({width:99,key:NaN}).width,1);
   assert.deepEqual(tapStats([18,22,19,24,21]),{median:21,jitter:4});
 });
-test('6K: every official chart retains cues, actions, legacy digest and exact replay across devices',async()=>{
+test('6K: every official chart retains cues, actions, stable digest and exact replay across devices',async()=>{
   const hashes=new Set();
   for(const song of LIBRARY){
     const music=await decodeScore(officialMidi(song.id));
     for(const mode of MODES){
-      const old=officialChart(music,song.id,mode);
+      const standard=officialChart(music,song.id,mode);
       const o=settings({mode,lanes:6,level:'hard'});
       const next=officialChart(music,song.id,mode,o);
-      assert.deepEqual(next.events,old.events);
-      assert.equal(next.targets.length,old.targets.length);
-      assert.notEqual(await chartHash(next),await chartHash(old));
-      assert.equal(await chartHash(widen(old)),await chartHash(next));
+      assert.deepEqual(next.events,standard.events);
+      assert.deepEqual(next.targets,standard.targets);
+      assert.equal(await chartHash(next),await chartHash(standard));
+      await assert.rejects(chartHash({...standard,lanes:4}),/invalidChart/);
       hashes.add(await chartHash(next));
       for(const device of DEVICES){
         const opts={...o,device},chart=adapt(next,opts);

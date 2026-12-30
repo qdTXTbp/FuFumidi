@@ -10,12 +10,14 @@
 // 旧链路「录 VP9 → 解码 → x264 重编码」是整机满载的主要来源之一。
 // ============================================================
 'use strict';
-const Paths = require('./paths');
+const { createVideoStreams, byteView, muxFile, videoFailure, ownsVideoTemp } = require('./video-streams');
 const { randomUUID } = require('crypto');
 const { verifyVideoTiming } = require('./video-timing');
 const { exportDefaultDir } = require('./export-dir');
+const { localAudioInput } = require('./video-local-audio');
+const { validPath } = require('./audio-probe');
 
-function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson }) {
+function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson, getAudioLibrary, taskCenter }) {
   /** 导出视频的默认文件名 —— **用歌曲名**（渲染进程把曲名一起传过来）。
    *
    *  主进程必须自己再洗一遍：曲名里可能有 Windows 非法字符（反斜杠、斜杠、冒号、星号、问号、
@@ -32,90 +34,35 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
     return base.length > 100 ? base.slice(0, 100) : base;
   }
 
-  // ---- 导出流：渲染进程边编码边写，主进程只落盘 ----
-  // id → { path, fd, bytes, container }。异常退出留下的孤儿流由下次 begin 清理。
-  const STREAMS = new Map();
-  // IPC 已完成结构化克隆。按视图范围写入，避免再复制整段音轨或编码块。
-  function byteView(data) {
-    return ArrayBuffer.isView(data)
-      ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-      : Buffer.from(data);
-  }
-  function tmpDirOf() {
-    const d = path.join(Paths.tempDir(), 'fufumidi-video');
-    fs.mkdirSync(d, { recursive: true });
-    return d;
-  }
-  function dropStream(id, removeFile) {
-    const st = STREAMS.get(id);
-    if (!st) return;
-    try { if (st.fd != null) fs.closeSync(st.fd); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    if (removeFile) { try { fs.unlinkSync(st.path); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } } }
-    STREAMS.delete(id);
-  }
-  /** 清掉临时目录里的陈旧产物。
-   *  崩溃、强杀、导出中途刷新页面都不会走到 abort，半成品会留在盘上；
-   *  历史上 video:transcode 的 .webm/.wav 也会落在这个目录（实测见 122 MB 残留）。
-   *  按修改时间扫一遍即可 —— 正在导出的文件一直在写，mtime 是新的，不会被误删。 */
-  function sweepStale(maxAgeMs) {
-    try {
-      const dir = tmpDirOf();
-      const now = Date.now();
-      for (const name of fs.readdirSync(dir)) {
-        const p = path.join(dir, name);
-        try { if (now - fs.statSync(p).mtimeMs > maxAgeMs) fs.unlinkSync(p); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-      }
-    } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-  }
-
-  ipcMain.handle('video:exportBegin', async (_e, opts) => {
-    try {
-      sweepStale(6 * 3600 * 1000);   // 6 小时前的残留一律清掉
-      // 只保留最近 4 条：异常退出留下的孤儿流不该无限堆积占临时空间
-      const ids = [...STREAMS.keys()];
-      while (ids.length > 3) dropStream(ids.shift(), true);
-      const id = 'v' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      const container = ['webm','mjpeg'].includes(opts?.container) ? opts.container : 'h264';
-      const p = path.join(tmpDirOf(), id + '.' + container);
-      const fd = fs.openSync(p, 'w');
-      STREAMS.set(id, { path: p, fd, bytes: 0, container });
-      return { ok: true, id, container, path: p };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
-
-  ipcMain.handle('video:exportWrite', async (_e, opts) => {
-    const st = STREAMS.get(opts && opts.id);
-    if (!st) return { ok: false, error: 'stream-not-found' };
-    try {
-      const buf = byteView(opts.data);
-      // 同步追加：调用方 await 本方法即形成背压，编码快于写盘时不会把内存顶爆
-      let written = 0;
-      while (written < buf.length) {
-        const count = fs.writeSync(st.fd, buf, written, buf.length - written);
-        if (!count) throw new Error('视频写入不完整');
-        written += count;
-      }
-      st.bytes += buf.length;
-      return { ok: true, bytes: st.bytes };
-    } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
-
-  ipcMain.handle('video:exportAbort', async (_e, opts) => {
-    dropStream(opts && opts.id, true);
-    return { ok: true };
-  });
-
-  async function finishVideo(evt, opts) {
-    const st = STREAMS.get(opts && opts.id);
-    if (!st) return { ok: false, error: 'stream-not-found' };
-    try { if (st.fd != null) fs.closeSync(st.fd); } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-    st.fd = null;
-    const cleanup = () => { dropStream(opts.id, true); };
-    let wav, staged;
-    if (!st.bytes) { cleanup(); return { ok: false, error: 'empty-stream' }; }
+  const streams = createVideoStreams({ fs, path, app, taskCenter }, mux);
+  ipcMain.handle('video:exportBegin', streams.begin);
+  ipcMain.handle('video:exportWrite', streams.append);
+  ipcMain.handle('video:exportAbort', streams.abort);
+  async function mux(evt, opts, st) {
+    const disk = new AbortController();
+    const signal = AbortSignal.any([st.controller.signal, disk.signal]);
+    let wav, wavIdentity, staged, stageFd, stageIdentity, guard, outputSpace;
+    let linked = false;
+    const conflict = () => ({ok:false,error:'请使用新的视频文件名',code:'FILE_EXISTS'});
+    function ownsStage() {
+      if (!stageIdentity) return false;
+      try {
+        const stat = fs.lstatSync(staged, {throwIfNoEntry:false});
+        return !!stat?.isFile() && stat.dev === stageIdentity.dev && stat.ino === stageIdentity.ino &&
+          (stat.nlink === 1 || (linked && stat.nlink === 2));
+      } catch { return false; }
+    }
+    function sizeOf(file) {
+      if (!file) return 0;
+      try {
+        const stat = fs.lstatSync(file, {throwIfNoEntry: false});
+        return stat?.isFile() ? stat.size : 0;
+      } catch { return 0; }
+    }
     try {
       // targetPath 仅供自动化冒烟使用（跳过保存对话框）；界面一律不传。
-      let out = opts.targetPath ? String(opts.targetPath) : '';
+      const hasLocal = opts.localAudio !== undefined;
+      let out = opts.targetPath && !(hasLocal && app?.isPackaged) ? String(opts.targetPath) : '';
       if (!out) {
         const win = BrowserWindow.fromWebContents(evt.sender);
         const save = await dialog.showSaveDialog(win || undefined, {
@@ -124,16 +71,37 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
           defaultPath: path.join(exportDefaultDir(app), safeVideoBase(opts.name) + '.mp4'),
           filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
         });
-        if (save.canceled || !save.filePath) { cleanup(); return { ok: false, canceled: true }; }
+        if (save.canceled || !save.filePath) return { ok: false, canceled: true };
         out = save.filePath;
       }
+      signal.throwIfAborted();
+      if (hasLocal) {
+        if (!validPath(out) || path.extname(out).toLowerCase() !== '.mp4') throw Error('请选择本地 MP4 文件名');
+        if (fs.existsSync(out)) return conflict();
+      }
+      const local = hasLocal ? await localAudioInput(getAudioLibrary?.(), opts, signal) : null;
+      signal.throwIfAborted();
       const audio = opts.audio && byteView(opts.audio);
       if (audio?.byteLength) {
-        wav = path.join(tmpDirOf(), randomUUID() + '.wav');
-        await fs.promises.writeFile(wav, audio);
+        const dir = streams.temp();
+        const file = path.join(dir, randomUUID() + '.wav');
+        const wavSpace = streams.reserve(dir, audio.byteLength, () => sizeOf(wav));
+        try {
+          const handle = await fs.promises.open(file, 'wx');
+          st.wav = wav = file;
+          try {
+            wavIdentity = await handle.stat();
+            await handle.writeFile(audio, { signal });
+          }
+          finally { await handle.close(); }
+        } finally { wavSpace.release(); }
+        signal.throwIfAborted();
       }
       const fps = Math.max(1, Math.min(240, Number(opts.fps) || 24));
-      const args = ['-y', '-hide_banner', '-loglevel', 'error'];
+      // FFmpeg may only truncate the exclusively reserved staging file below.
+      // The selected destination is never supplied as an encoder output.
+      const args = ['-y', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe'];
+      if (st.container === 'webm') args.push('-f', 'webm');
       if (st.container === 'h264') {
         // 裸 H.264（Annex B）：渲染进程逐帧编码，时间戳严格等距。
         // ★ -r 必须放在 -i **之前**（输入侧），并且和 -framerate 一起给：
@@ -146,6 +114,7 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       }
       if (st.container === 'mjpeg') args.push('-f', 'mjpeg', '-framerate', String(fps));
       args.push('-i', st.path);
+      if (local) args.push(...local.args);
       if (wav) {
         // 自定义导出范围时，音频从 startSec 偏移（-ss 置于 -i 前为输入 seek），
         // 与画面 tick = startSec+el 对齐，避免音乐从头播、画面从中段开始导致的曲速错位
@@ -166,56 +135,126 @@ function registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEn
       const dur = Number(opts.duration);
       if (isFinite(dur) && dur > 0) args.push('-t', dur.toFixed(6));
       else args.push('-shortest');
-      staged = path.join(path.dirname(out), '.' + randomUUID() + '.mp4');
+      const audioBytes = Number.isFinite(dur) && dur > 0 && (local || wav) ? Math.ceil(dur * 32000) : 0;
+      // MJPEG source frames can dwarf the encoded output. Use a 16 Mbps
+      // planning ceiling in that case, with a live check for actual growth.
+      const videoBytes = st.container === 'mjpeg' && Number.isFinite(dur) && dur > 0
+        ? Math.min(st.bytes, Math.ceil(dur * 2e6)) : st.bytes;
+      const folder = path.dirname(out);
+      outputSpace = streams.reserve(folder, videoBytes + audioBytes, () => sizeOf(staged));
+      st.task?.log('MP4 · FFmpeg');
+      let exe;
+      if (!local) {
+        try { exe = await getAudioLibrary?.()?.probe?.getExe?.(); } catch {}
+      }
+      signal.throwIfAborted();
+      // Decoder lookup may have yielded while another export filled the disk.
+      outputSpace.check();
+      if (fs.lstatSync(out, {throwIfNoEntry:false})) return conflict();
+      staged = path.join(folder, '.' + randomUUID() + '.mp4');
+      // Keep the handle open until cleanup so a deleted name cannot recycle
+      // its inode and masquerade as this job's output.
+      try { stageFd = fs.openSync(staged, 'wx', 0o600); }
+      catch (e) {
+        if (e.code === 'EEXIST') return conflict();
+        throw e;
+      }
+      stageIdentity = fs.fstatSync(stageFd);
       args.push('-movflags', '+faststart', staged);
-      const code =
-        'import json, subprocess\n' +
-        'import imageio_ffmpeg\n' +
-        'ff = imageio_ffmpeg.get_ffmpeg_exe()\n' +
-        'r = subprocess.run([ff] + ' + JSON.stringify(args) +
-        ', capture_output=True)\n' +
-        "print(json.dumps({'ok': r.returncode == 0, 'err': (r.stderr or b'').decode('utf-8', 'replace')[-300:]}))";
-      const rr = await runEngineInline(code);
-      const d = parsePyJson(rr.out);
-      if (!d?.ok) return { ok: false, error: d?.err || (rr.out || 'ffmpeg failed').slice(-300) };
-      const timing = verifyVideoTiming(staged, { audio: !!wav, duration: dur, fps });
-      if (opts.saveCopy === true) {
-        // The input is a browser File. Never replace another file (including
-        // that source) even if the save picker confirmed overwriting it.
-        try { await fs.promises.copyFile(staged,out,fs.constants.COPYFILE_EXCL); }
-        catch (e) {
-          if (e.code === 'EEXIST') return {ok:false,error:'请使用新的视频文件名',code:'FILE_EXISTS'};
-          throw e;
-        }
+      const checkSources = () => {
+        if (!ownsStage() || !ownsVideoTemp(fs, st.path, st.identity, st.bytes) ||
+            (wav && !ownsVideoTemp(fs, wav, wavIdentity, audio.byteLength))) throw Error('视频缓存已变更');
+      };
+      checkSources();
+      // Encoded size can differ from the estimate, especially for WebM and
+      // MJPEG. Keep the reserve protected while FFmpeg owns the output file.
+      guard = setInterval(() => {
+        try { checkSources(); outputSpace.check(); }
+        catch (e) { disk.abort(e); }
+      }, 1000);
+      guard.unref?.();
+      if (local) {
+        await local.mux(args);
+      } else if (exe) {
+        await muxFile(exe, args, signal);
       } else {
-        await fs.promises.rename(staged, out);
-        staged = null;
+        const code =
+          'import json, subprocess\n' +
+          'import imageio_ffmpeg\n' +
+          'ff = imageio_ffmpeg.get_ffmpeg_exe()\n' +
+          'r = subprocess.run([ff] + ' + JSON.stringify(args) +
+          ', capture_output=True)\n' +
+          "print(json.dumps({'ok': r.returncode == 0, 'err': (r.stderr or b'').decode('utf-8', 'replace')[-300:]}))";
+        const rr = await runEngineInline(code, undefined, undefined, signal);
+        signal.throwIfAborted();
+        const d = parsePyJson(rr.out);
+        if (!d?.ok) throw Error(d?.err || (rr.out || 'ffmpeg failed').slice(-300));
+      }
+      signal.throwIfAborted();
+      clearInterval(guard);
+      checkSources();
+      outputSpace.release();
+      outputSpace = streams.reserve(folder, 0);
+      const timing = verifyVideoTiming(staged, { audio: !!(wav || local), duration: dur, fps, exact: !!local,
+        width: st.width, height: st.height });
+      checkSources();
+      // Once publication starts, a late cancel must not report a saved file as discarded.
+      st.committing = true;
+      st.task?.beginCommit?.();
+      // Publish without replacement even if someone created the chosen file
+      // during mux. A same-volume link normally avoids a second full copy.
+      async function copyExclusive() {
+        checkSources();
+        const copySpace = streams.reserve(folder, timing.bytes, () => sizeOf(out));
+        try { await fs.promises.copyFile(staged, out, fs.constants.COPYFILE_EXCL); }
+        finally { copySpace.release(); }
+      }
+      try {
+        if (local || opts.saveCopy !== true) {
+          try {
+            await fs.promises.link(staged, out);
+            linked = true;
+          } catch (e) {
+            if (!['EPERM','EINVAL','ENOTSUP','EOPNOTSUPP','ENOSYS','EXDEV'].includes(e.code)) throw e;
+            signal.throwIfAborted();
+            await copyExclusive();
+          }
+        } else await copyExclusive();
+      } catch (e) {
+        if (e.code === 'EEXIST') return conflict();
+        throw e;
       }
       return { ok: true, path: out, ...timing, copy: st.container === 'h264' };
     } catch (e) {
-      return { ok: false, error: String(e?.message || e) };
+      if (st.controller.signal.aborted) return {ok:false,canceled:true};
+      return videoFailure(disk.signal.reason || e);
     } finally {
-      cleanup();
-      for (const file of [wav, staged]) if (file) await fs.promises.unlink(file).catch(() => {});
+      clearInterval(guard);
+      outputSpace?.release();
+      if (ownsVideoTemp(fs, wav, wavIdentity)) try { fs.unlinkSync(wav); } catch {}
+      if (ownsStage()) try { fs.unlinkSync(staged); } catch {}
+      if (stageFd != null) try { fs.closeSync(stageFd); } catch {}
     }
   }
-  ipcMain.handle('video:exportEnd', finishVideo);
+  ipcMain.handle('video:exportEnd', streams.finish);
 
-  // 旧版整段 WebM 也走相同的写入、时间轴检查和清理流程。
+  // Keep the legacy single-blob WebM path cancellable during a large write.
   ipcMain.handle('video:transcode', async (evt, opts) => {
     if (!opts?.data) return { ok: false, error: 'empty' };
-    const id = randomUUID();
-    const webm = path.join(tmpDirOf(), id + '.webm');
-    try {
-      const bytes = byteView(opts.data);
-      await fs.promises.writeFile(webm, bytes);
-      STREAMS.set(id, { path: webm, fd: null, bytes: bytes.length, container: 'webm' });
-      return await finishVideo(evt, { ...opts, id, targetPath: undefined });
-    } catch (e) {
-      await fs.promises.unlink(webm).catch(() => {});
-      return { ok: false, error: String(e?.message || e) };
+    let bytes;
+    try { bytes = byteView(opts.data); } catch (e) { return videoFailure(e); }
+    const start = streams.begin(evt, { container: 'webm', estimatedBytes: bytes.byteLength,
+      width: opts.width, height: opts.height });
+    if (!start.ok) return start;
+    const chunk = 4 * 1024 ** 2;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      const result = streams.append(evt, { id: start.id, data: bytes.subarray(i, i + chunk) });
+      if (!result.ok) return result;
+      if (i + chunk < bytes.length) await new Promise(resolve => setImmediate(resolve));
     }
+    return streams.finish(evt, { ...opts, id: start.id, targetPath: undefined });
   });
+  return streams;
 }
 
 module.exports = { registerVideoIpc };

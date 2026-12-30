@@ -40,8 +40,9 @@ for(const row of (all?LIBRARY:LIBRARY.slice(0,19))){
   const m=await decodeScore(bytes,{title:row.title});
   assert.equal(m.key,row.key);
   const mhash=await digest(JSON.stringify(m.notes));
-  for(const mode of fast?['fall']:MODES)for(const lanes of [4,6])
-  for(const strategy of fast||lanes===4?['smart']:['smart','simple','exact']){
+  const lanes=6;
+  for(const mode of fast?['fall']:MODES)
+  for(const strategy of fast?['smart']:['smart','simple','exact']){
     let prev=new Set(),prior='',counts=[];
     for(const level of LEVELS){
       attempted++;

@@ -2,10 +2,11 @@
 import { previousMidi } from '../core/studio_checkpoints.js';
 import { rememberEdit, reflectEdit, forgetEdits } from '../core/studio_history.js';
 import { syncMidiLanes } from '../core/arrange.js';
+import { midiLanesLocked } from '../core/studio_tracks.js';
 import { themeColor, trackColorOf, TRACK_FALLBACK } from '../core/palette.js';
 // 可编辑钢琴卷帘：选择 / 画笔 / 橡皮 · 拖拽移动 · 缩放平移 · 撤销重做
 import { buildChannelState } from '../core/midi.js';
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick, toRaw } from 'vue';
+import { ref, shallowRef, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick, toRaw } from 'vue';
 import { useAppStore } from '../stores/app';
 import { ensureAudio } from '../audio.js';
 
@@ -26,10 +27,14 @@ import { followViewTick } from '../core/editor_nav.js';
 // P0-6b：变拍号的网格/谱面分段布局（C4 TimelineModel）
 import { timelineOfSong, iterBars } from '../core/timeline.js';
 /* 手写笔 / 触控（M9 收尾）：掌侧误触、第二根手指、长按=右键、笔压当力度 */
-import { claimPointer, isPrimaryPointer, releasePointer, penPressure, makeLongPress } from '../core/pointer.js';
+import { penPressure, makeLongPress } from '../core/pointer.js';
+import { pointerDrag } from '../core/direct-manipulation.js';
+import { restoreLyrics } from '../core/lyrics_snapshot.js';
+import { clipEdge, groupDelta, moveController, projectNotes, samePose, VELOCITY_LANE, firstOnset, velocityStroke } from '../core/editor_gesture.js';
 
 const props = defineProps({
-  tool: { type: String, default: 'select' },      // select | pencil | erase
+  tool: { type: String, default: 'select' },      // select | pencil | erase | mute | pan
+  locked: Boolean,
   snapRatio: { type: Number, default: 0.0625 },   // 拍的比例（0=关）
   frameSnap: { type: Object, default: null },     // P1-6：{ fps } 非空时按帧（时间域）吸附，优先于拍比例
   followPlay: { type: Boolean, default: false },  // P1-13 B4：播放时自动滚动，让播放头留在可视区
@@ -154,6 +159,15 @@ function editTrackList() {
   return idx.filter((i) => s.tracks[i]).map((i) => s.tracks[i]);
 }
 function isMultiEdit() { return (props.editTracks || []).length > 0; }
+function ensureWritable(index) {
+  const s=song();
+  if(!s)return false;
+  const ids=index===undefined?[props.trackIndex,...(props.editTracks||[])]:
+    index<0?s.tracks.map((tr,i)=>i):[index];
+  if(!midiLanesLocked(s,ids))return true;
+  app.toast(t('轨道已锁定'),'warn');
+  return false;
+}
 function topForViewport(pitch) {
   const bottomLimit = Math.min(127, Math.max(0, Math.floor(H.value / rowH.value) - 1));
   return clamp(Math.round(pitch), bottomLimit, 127);
@@ -302,14 +316,15 @@ function drawKeys(pal) {
   g.fillStyle = pal.border2; g.fillRect(width - 1, 0, 1, height);
 }
 function previewKey(e) {
-  if (e.button !== 0 || !e.isPrimary || dragState.value || ccDrawing.value) return;
   const rect = keys.value.getBoundingClientRect();
+  if (e.clientX < rect.left || e.clientX >= rect.right || e.clientY < rect.top || e.clientY >= rect.bottom) return releaseKey();
   const y = e.clientY - rect.top;
   let midi = yToMidi(y);
   if (isBlack(midi) && e.clientX - rect.left >= rect.width * 0.55) {
     midi += y - midiToY(midi) < rowH.value / 2 ? 1 : -1;
   }
-  if (midi < 0 || midi > 127) return;
+  if (midi < 0 || midi > 127) return releaseKey();
+  if (previewPitch.value === midi) return;
   previewPitch.value = midi;
   auditionNote(midi, props.defaultVelocity);
   drawKeys(themeColors());
@@ -319,6 +334,24 @@ function releaseKey() {
   previewPitch.value = null;
   drawKeys(themeColors());
 }
+const keyGesture = pointerDrag({threshold:0,start:previewKey,move:previewKey,tap:releaseKey,commit:releaseKey,cancel:releaseKey});
+let seekTick = null, followAfter = 0;
+function manualNavigation() { followAfter = performance.now()+1600; }
+function previewSeek(e) {
+  const s = song();
+  if (!s) return false;
+  const rect = ruler.value.getBoundingClientRect();
+  seekTick = clamp(Math.round(xToTick(clamp(e.clientX-rect.left,0,rect.width))),0,s.totalTicks);
+  manualNavigation(); draw();
+}
+function endSeek() {
+  const tick = seekTick;
+  seekTick = null;
+  if (tick != null && song()) app.seekSec(song().baseSec(tick));
+  draw();
+}
+const rulerGesture = pointerDrag({start:previewSeek,move:previewSeek,tap:endSeek,commit:endSeek,
+  cancel(){seekTick=null;draw();}});
 function drawRuler(bars, pal, width, dpr) {
   const el = ruler.value;
   if (!el?.clientHeight) return;
@@ -409,7 +442,7 @@ const HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
 const HISTORY_HUGE_BYTES = 8 * 1024 * 1024;
 const HISTORY_HUGE_KEEP = 2;
 const HISTORY_MIN_KEEP = 1;
-/* 入栈序号：条数会被预算裁剪，长按取消不能再用 undoStack.length 判断「这次交互有没有入栈」 */
+/* 入栈序号用于拒绝手势中途已被外部编辑替换的旧快照。 */
 let historySeq = 0;
 /* 速度轨（M5）：tempoMap 不在 notes/ccs 快照里，所以快照要单独带一份 —— 否则改速度不可撤销。
    注意 secToTick/baseSec 是**闭包捕获了 tempoMap 那个数组对象**的，恢复时必须原地改数组
@@ -488,10 +521,11 @@ function pushSnapshot(stack, snap, record = true) {
 }
 /** 记录「修改前」的轨道快照；label 只用于历史面板展示，不影响撤销语义 */
 function pushState(label) {
-  const tr = curTrack(); if (!tr) return;
-  if (isMultiEdit()) { pushStateForTrack(-1, label); return; }   // 跨轨：存全量，撤销才盖得住
+  const tr = curTrack(); if (!tr || !ensureWritable()) return false;
+  if (isMultiEdit()) { pushStateForTrack(-1, label); return true; }   // 跨轨：存全量，撤销才盖得住
   pushSnapshot(undoStack, makeTrackSnapshot(props.trackIndex, label));
   redoStack.length = 0;
+  return true;
 }
 function afterEdit() {
   const s = song(), item = currentSong.value;
@@ -540,6 +574,10 @@ function afterEdit() {
     return { ...prev, uid:tr.uid, index: i, name: tr.name, program: tr.program, isDrum: tr.isDrum, noteCount: tr.notes.length };
   });
   clearGhostSelection();
+  // Undo replaces the track object. Never keep a keyboard cursor or displayed
+  // velocity tied to an event from an obsolete snapshot.
+  ccCursor.value=null;
+  if(props.ccEnabled)ccDrawLane();
   emit('modify');
   draw();
 }
@@ -554,11 +592,30 @@ function clearGhostSelection() {
   }
   for (const n of stale) selection.delete(n);
 }
+function lyricsEntry(rows) {
+  const bytes=rows.reduce((sum,row)=>sum+row.events.length*2+32,0);
+  return { ti:-1, lyrics:rows, ...snapshotMeta(t('歌词'),bytes,0) };
+}
+function recordLyrics(owner, rows) {
+  if (!rows?.length || owner!==song() || owner.studioId) return;
+  pushSnapshot(undoStack,lyricsEntry(rows),false);
+  redoStack.length=0;
+  emit('modify');
+}
 function restoreHistory(from, to) {
   const s = song();
   const st = from[from.length - 1];
   if (!s || !st || (st.ti >= 0 && !s.tracks[st.ti])) return;
   if (previewBase) cancelPreview();
+  if (st.lyrics) {
+    const previous=restoreLyrics(s,st.lyrics);
+    if (!previous) return;
+    pushSnapshot(to,lyricsEntry(previous),false);
+    from.pop();
+    emit('modify');
+    draw();
+    return;
+  }
   const current = st.ti < 0 ? makeAllSnapshot(st.label) : makeTrackSnapshot(st.ti, st.label);
   if (!pushSnapshot(to, current, false)) return;
   reflectEdit(s,'midi',from === undoStack ? 'undo' : 'redo');
@@ -580,32 +637,42 @@ function redo() { restoreHistory(redoStack, undoStack); }
 /* ---------------- 编辑操作 ---------------- */
 function addNote(tick, midi, len) {
   const tr = curTrack(); if (!tr) return;
-  pushState('添加音符');
+  if (!pushState('添加音符')) return 0;
   tr.notes.push({ start: Math.round(tick), end: Math.round(tick + len), midi: clamp(scaleSnapPitch(Math.round(midi), tick), 0, 127), vel: clamp(Math.round(props.defaultVelocity), 1, 127) });
   afterEdit();
 }
 function deleteNotes(arr) {
-  const tr = curTrack(); if (!tr || !arr.length) return;
-  pushState('删除音符');
-  for (const n of arr) {
-    const i = tr.notes.indexOf(n);
-    if (i >= 0) tr.notes.splice(i, 1);
+  if(!arr.length)return;
+  const remove=new Set(arr.map(toRaw));
+  const edits=[];
+  for(const tr of editTrackList()){
+    const keep=tr.notes.filter(n=>!remove.has(toRaw(n)));
+    if(keep.length!==tr.notes.length)edits.push({tr,keep});
   }
-  afterEdit();
+  if(!edits.length)return;
+  if (!pushState('删除音符')) return 0;
+  for(const {tr,keep} of edits)tr.notes=keep;
+  afterEdit();emit('select');
 }
 function moveNotes(arr, dTick, dMidi) {
-  const tr = curTrack(); if (!tr) return;
-  for (const n of arr) {
-    n.start = Math.max(0, n.start + Math.round(dTick));
-    n.end = Math.max(n.start + 1, n.end + Math.round(dTick));
-    n.midi = clamp(n.midi + Math.round(dMidi), 0, 127);
-  }
-  afterEdit();
+  if(!arr.length||!curTrack())return;
+  const constrain=props.scaleMode==='constrain'&&dMidi?
+    (m,tick)=>clamp(snapToPcs(m,constrainPcsAt(tick)),0,127):null;
+  const next=projectNotes(arr,'move',dTick,dMidi,0,constrain);
+  if(next.every((n,i)=>samePose(n,arr[i]))||!pushState('移动'))return;
+  arr.forEach((n,i)=>Object.assign(n,next[i]));
+  const anchor=next[0],width=canvas.value.clientWidth;
+  if(tickToX(anchor.start)<0||tickToX(anchor.start)>=width)
+    viewTick.value=Math.max(0,anchor.start-width*.5/pxPerTick.value);
+  if(midiToY(anchor.midi)<0||midiToY(anchor.midi)+rowH.value>H.value)
+    viewTop.value=topForViewport(anchor.midi+H.value*.5/rowH.value);
+  manualNavigation();
+  afterEdit();emit('select');ccDrawLane();
 }
 function quantize(arr, ratio) {
   const tr = curTrack(); if (!tr || !arr.length) return;
   const s = song(); const st = (s.tpb * (ratio || props.snapRatio)) || 1;
-  pushState('量化');
+  if (!pushState('量化')) return 0;
   for (const n of arr) {
     const q = tick => Math.max(0, Math.round(tick / st) * st);
     const ns = q(n.start), ne = q(n.end);
@@ -615,13 +682,13 @@ function quantize(arr, ratio) {
 }
 function transpose(arr, d) {
   const tr = curTrack(); if (!tr || !arr.length) return;
-  pushState('移调');
+  if (!pushState('移调')) return 0;
   for (const n of arr) n.midi = clamp(n.midi + d, 0, 127);
   afterEdit();
 }
 function velRamp(arr, dir) {
   const tr = curTrack(); if (!tr || arr.length < 2) return;
-  pushState('力度');
+  if (!pushState('力度')) return 0;
   const sorted = arr.slice().sort((a, b) => a.start - b.start);
   sorted.forEach((n, i) => { n.vel = clamp(Math.round(n.vel + dir * i), 1, 127); });
   afterEdit();
@@ -635,13 +702,13 @@ function sortNotes(ns) {
 /* 静音：仅影响发声与显示，不改动力度/时值（撤销可回退） */
 function toggleMute(n) {
   const tr = curTrack(); if (!tr || !n) return;
-  pushState('静音');
+  if (!pushState('静音')) return 0;
   n.muted = !n.muted;
   afterEdit();
 }
 function setSelMuted(on) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('静音');
+  if (!pushState('静音')) return 0;
   for (const n of selection) n.muted = !!on;
   afterEdit();
 }
@@ -668,7 +735,7 @@ function copySelected() {
 function pasteAt(tick) {
   if (!clipNotes || !clipNotes.length) return 0;
   const tr = curTrack(); if (!tr) return 0;
-  pushState('粘贴');
+  if (!pushState('粘贴')) return 0;
   const min = Math.min(...clipNotes.map(n => n.start));
   const newNotes = clipNotes.map(n => ({ start: Math.max(0, n.start - min + tick), end: Math.max(0, n.end - min + tick), midi: n.midi, vel: n.vel }));
   tr.notes.push(...newNotes);
@@ -678,17 +745,23 @@ function pasteAt(tick) {
   return newNotes.length;
 }
 function duplicateSelected() {
-  if (!selection.size) return 0;
-  const tr = curTrack(); if (!tr) return 0;
-  const arr = [...selection].sort((a, b) => a.start - b.start);
-  const lastEnd = Math.max(...arr.map(n => n.end));
-  const min = Math.min(...arr.map(n => n.start));
-  pushState('复制');
-  const newNotes = arr.map(n => ({ start: lastEnd + (n.start - min), end: lastEnd + (n.end - min), midi: n.midi, vel: n.vel }));
-  tr.notes.push(...newNotes);
+  if (!selection.size || !curTrack()) return 0;
+  const d={type:'copy'};
+  ownNotes(d,[...selection]);
+  if(!d.notes.length)return 0;
+  let first=Infinity,last=0;
+  for(const note of d.notes){first=Math.min(first,note.start);last=Math.max(last,note.end);}
+  // Keyboard duplication must preserve the same track and MIDI channel as
+  // modifier-dragging the selection, including multichannel format-0 files.
+  const newNotes=projectNotes(d.notes,'copy',last-first,0,0);
+  if (!pushState('复制')) return 0;
   selection.clear();
-  for (const n of tr.notes.slice(-newNotes.length)) selection.add(n);
-  afterEdit();
+  newNotes.forEach((note,i)=>{
+    const tr=d.owners[i];
+    tr.notes.push(note);
+    selection.add(tr.notes.at(-1));
+  });
+  afterEdit();emit('select');
   return newNotes.length;
 }
 
@@ -710,7 +783,10 @@ function drawScore(g, W, HK) {
   const ink = pal.steel || '#333';
   const line = pal.hair || 'rgba(0,0,0,.25)';
   const accent = pal.accent || themeColor('--t-info', '#3d8bfd');
-  const selSet = selection;
+  const draft = dragState.value;
+  const projected = draft?.byTrack?.get(tr.index);
+  const scoreNotes = projected ? tr.notes.filter(n=>!draft.mask.has(toRaw(n))).concat(projected) : tr.notes;
+  const selSet = projected ? new Set(projected) : selection;
   for (let sys = 0; sys < lay.systems; sys++) {
     const y0 = 8 + sys * lay.systemH - scoreScrollY.value;
     if (y0 + lay.systemH < -20 || y0 > HK + 20) continue;
@@ -758,13 +834,13 @@ function drawScore(g, W, HK) {
       const barInfo = scoreBarAt(lay, firstBar + b);
       const t0 = barInfo.tick, t1 = t0 + barInfo.ticks;
       let has = false;
-      for (const n of tr.notes) { if (n.end > t0 && n.start < t1) { has = true; break; } }
+      for (const n of scoreNotes) { if (n.end > t0 && n.start < t1) { has = true; break; } }
       if (has) continue;
       const x = leftPad + b * barW + barW / 2;
       g.fillRect(x - gap * 0.7, top + staffH * 0.22, gap * 1.4, gap * 0.5);
     }
     // 音符
-    for (const n of tr.notes) {
+    for (const n of scoreNotes) {
       const bar = scoreBarIdx(lay, n.start);
       if (bar < firstBar || bar >= firstBar + barsThis) continue;
       const xRaw = scoreXOf(lay, n.start);
@@ -886,8 +962,9 @@ function draw(reuseStatic = false) {
   const pal = themeColors();
   let curTick = 0;
   if (s) {
-    curTick = s.secToTick(state.curSec);
-    if (props.followPlay && state.playing) {
+    curTick = seekTick ?? s.secToTick(state.curSec);
+    if (props.followPlay && state.playing && seekTick == null && !dragState.value && !ccDraft &&
+        !panning() && performance.now()>=followAfter) {
       const nt = followViewTick({ viewTick: viewTick.value, pxPerTick: pxPerTick.value, width: W, curTick });
       if (nt != null) viewTick.value = nt;
     }
@@ -1065,12 +1142,15 @@ function draw(reuseStatic = false) {
     while (a < b) { const m = (a + b) >> 1; if (ns[m].start < t0lo) a = m + 1; else b = m; }
     const isCur = tr.index === props.trackIndex;
     const inEdit = editIdx.has(tr.index);
-    for (let k = a; k < uLo; k++) {
-      const n = ns[k];
+    const draft = dragState.value;
+    const projected = draft?.byTrack?.get(tr.index);
+    for (let k = a; k < uLo+(projected?.length || 0); k++) {
+      const n = k < uLo ? ns[k] : projected[k-uLo];
+      if (k < uLo && projected && draft.mask.has(toRaw(n))) continue;
       const x = tickToX(n.start), w2 = Math.max(2, tickToX(n.end) - x);
       const y = (hi - n.midi) * rowH.value;
       if (x > W || x + w2 < 0 || y >= HK || y + h <= 0) continue;
-      const sel = inEdit && selection.has(n);
+      const sel = inEdit && (k >= uLo || selection.has(n));
       // 着色方案：非当前轨道一律灰（保持「正在编辑哪条轨」的视觉层级）
       let fill = steel;
       if (inEdit) {
@@ -1198,13 +1278,108 @@ function draw(reuseStatic = false) {
     ctx2d.restore();
   }
 }
-const dragState = ref(null);
+const dragState = shallowRef(null);
+const gestureLabel = shallowRef(null);
 
 /* ---------------- CC 泳道 ---------------- */
-const ccDrawing = ref(false);
-const ccLast = ref(null);   // {tick, val}
+let ccDraft = null;
 /* 弯音（PB）在编辑器里复用 CC 泳道：ccNumber=128 作为哨兵值 */
 const PB_LANE = 128;
+// midi.js reads/writes unsigned 14-bit data. bendToUnit expects the signed
+// offset from centre, while its inverse already returns an unsigned value.
+const bendUnit=raw=>bendToUnit(raw-8192);
+const laneName=cc=>cc===VELOCITY_LANE?t('力度'):cc===PB_LANE?'Pitch Bend':'CC '+cc;
+const ccCursor=shallowRef(null);
+function resetVelocity(note){
+  const value=clamp(Math.round(props.defaultVelocity),1,127);
+  if(value===note.vel||!pushState('力度'))return;
+  note.vel=value;
+  afterEdit();emit('select');ccDrawLane();
+}
+function lanePoints(tr,cc){
+  return cc===VELOCITY_LANE?tr.notes:(tr[cc===PB_LANE?'events':'ccs']||[]).filter(p=>matchesLane(p,cc));
+}
+function cursorAt(root,point){
+  const cc=ccNumberOf(root),velocity=cc===VELOCITY_LANE;
+  if(!point){ccCursor.value=null;ccDrawLane();return;}
+  const tick=velocity?point.start:point.tick;
+  const value=velocity?point.vel:cc===PB_LANE?point.val:point.cv;
+  const label=laneName(cc)+' · '+(velocity?noteName(point.midi)+' · ':'')+tick+' · '+value;
+  ccCursor.value={root,cc,point,tick,value,label};
+  manualNavigation();
+  const x=tickToX(tick);
+  if(x<0||x>=root.clientWidth){
+    viewTick.value=Math.max(0,tick-root.clientWidth*.5/pxPerTick.value);
+    draw();
+  }
+  ccDrawLane();
+}
+function cursorRing(g,root){
+  const p=ccCursor.value;
+  if(!p||p.root!==root||ccDraft)return;
+  const u=p.cc===PB_LANE?bendUnit(p.value):p.value;
+  g.strokeStyle=themeColors().sel;g.lineWidth=2;
+  g.beginPath();g.arc(tickToX(p.tick),CC_LANE_H-4-u*(CC_LANE_H-12)/127,5,0,Math.PI*2);g.stroke();
+}
+function ccKey(e){
+  if(e.isComposing||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||
+      !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','Insert','Backspace','Delete'].includes(e.key))return;
+  e.preventDefault();e.stopPropagation();
+  const root=e.currentTarget,cc=ccNumberOf(root),tr=curTrack();
+  if(!tr||ccDraft||panning()||dragState.value)return;
+  const bend=cc===PB_LANE,velocity=cc===VELOCITY_LANE;
+  const field=bend?'events':'ccs',list=lanePoints(tr,cc);
+  const index=ccCursor.value?.root===root?list.indexOf(ccCursor.value.point):-1;
+  const horizontal=e.key==='ArrowLeft'||e.key==='ArrowRight';
+  const sign=e.key==='ArrowLeft'||e.key==='ArrowDown'?-1:1;
+  if(e.key==='Insert'&&!velocity){
+    const tick=Math.max(0,Math.round(snapTick(song().secToTick(state.curSec||0))));
+    const ch=tr.ch??0,existing=list.find(p=>p.tick===tick&&(p.ch??ch)===ch);
+    if(existing)return cursorAt(root,existing);
+    if(!pushState(bend?'Pitch Bend':'CC'))return;
+    const point=bend?{tick,ch,type:'bend',val:8192}:{tick,ch,cc,cv:cc===64?127:64};
+    tr[field]=[...(tr[field]||[]),point].sort((a,b)=>a.tick-b.tick);
+    afterEdit();
+    return cursorAt(root,lanePoints(tr,cc).find(p=>toRaw(p)===point));
+  }
+  if(!list.length)return;
+  if(e.key==='Home'||e.key==='End')return cursorAt(root,e.key==='Home'?list[0]:list.at(-1));
+  if(index<0){
+    const first=list.findIndex(p=>(velocity?p.start:p.tick)>=viewTick.value);
+    return cursorAt(root,list[first<0?list.length-1:first]);
+  }
+  const point=list[index];
+  if(horizontal&&(!e.shiftKey||velocity))return cursorAt(root,list[clamp(index+sign,0,list.length-1)]);
+  const remove=e.key==='Delete'||e.key==='Backspace';
+  if(velocity){
+    if(remove)resetVelocity(point);
+    else if(!horizontal&&e.key!=='Insert'){
+      const value=clamp(point.vel+sign*(e.shiftKey?10:1),1,127);
+      if(value!==point.vel&&pushState('力度')){point.vel=value;afterEdit();emit('select');}
+    }
+    return cursorAt(root,point);
+  }
+  const old=bend?point.val:point.cv;
+  const tick=horizontal?Math.max(0,point.tick+sign):point.tick;
+  const value=horizontal?old:clamp(old+sign*(e.shiftKey?(bend?128:10):1),0,bend?16383:127);
+  if((!remove&&tick===point.tick&&value===old)||!pushState(bend?'Pitch Bend':'CC'))return;
+  const matches=p=>matchesLane(p,cc)&&(p.ch??tr.ch??0)===(point.ch??tr.ch??0);
+  tr[field]=remove?tr[field].filter(p=>p!==point):moveController(tr[field],point,tick,value,matches,bend);
+  afterEdit();
+  const next=lanePoints(tr,cc);
+  cursorAt(root,remove?next[Math.min(index,next.length-1)]:next.find(p=>p.tick===tick&&matches(p)));
+}
+function drawVelocity(g,w,h,tr,pal){
+  const notes=tr.notes,edits=ccDraft?.cc===VELOCITY_LANE&&ccDraft.tr===tr?ccDraft.edits:null;
+  const end=xToTick(w+5);
+  for(let i=firstOnset(notes,xToTick(-5));i<notes.length&&notes[i].start<=end;i++){
+    const n=notes[i],val=edits?.get(n)??n.vel;
+    const x=tickToX(n.start),y=h-4-val*(h-12)/127;
+    g.fillStyle=g.strokeStyle=edits?.has(n)||selection.has(n)?pal.sel:pal.cc;
+    g.beginPath();g.moveTo(x,h-4);g.lineTo(x,y);g.stroke();
+    g.beginPath();g.arc(x,y,3,0,Math.PI*2);g.fill();
+  }
+}
 function drawCC(g, W, H2, ccNum) {
   const s = song();
   const pal = themeColors();
@@ -1216,7 +1391,7 @@ function drawCC(g, W, H2, ccNum) {
   const stone = pal.stone;
   const slate = pal.steel;
   g.fillStyle = slate; g.font = '9.5px "FuFumidi Mochi", monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
-  g.fillText(isPB ? '弯音 PB' : (name + ' ' + ccNum), 6, 10);
+  g.fillText(ccNum===VELOCITY_LANE?laneName(ccNum):isPB ? '弯音 PB' : (name + ' ' + ccNum), 6, 10);
   if (isPB) {
     // 弯音：中间 = 0（精确 8192），上下 = ±2 半音；中心线画重一点
     const marks = [[0, '-2'], [64, '0'], [127, '+2']];
@@ -1234,12 +1409,10 @@ function drawCC(g, W, H2, ccNum) {
     }
   }
   const tr = curTrack();
-  const ccs = isPB
-    ? ((tr && Array.isArray(tr.events) ? tr.events : [])
-      .filter((e) => e && e.type === 'bend')
-      .map((e) => ({ tick: e.tick, cv: bendToUnit(e.val) }))
-      .sort((a, b) => a.tick - b.tick))
-    : ((tr && (tr.ccs || []).filter(c => c.cc === ccNum).sort((a, b) => a.tick - b.tick)) || []);
+  if(ccNum===VELOCITY_LANE){if(tr)drawVelocity(g,W,H2,tr,pal);return;}
+  const source = ccDraft?.cc === ccNum && ccDraft.tr === tr ? ccDraft.next : tr?.[isPB ? 'events':'ccs'];
+  const ccs = (source || []).filter(p=>matchesLane(p,ccNum))
+    .map(p=>isPB ? {tick:p.tick,cv:bendUnit(p.val)} : p).sort((a,b)=>a.tick-b.tick);
   if (!s || !ccs.length) return;
   g.strokeStyle = pal.cc; g.lineWidth = 1.4; g.beginPath();
   for (let i = 0; i < ccs.length; i++) {
@@ -1265,6 +1438,7 @@ function ccDrawLane() {
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawCC(g, W, H2, props.ccNumber);
+  cursorRing(g,cv);
   // 第二条泳道
   if (props.cc2Enabled) {
     const cv2 = ccCanvas2.value;
@@ -1273,6 +1447,7 @@ function ccDrawLane() {
       const g2 = cv2.getContext('2d');
       g2.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawCC(g2, W, H2, props.cc2Number);
+      cursorRing(g2,cv2);
     }
   }
 }
@@ -1280,40 +1455,133 @@ function ccYToVal(y) {
   const H2 = CC_LANE_H;
   return clamp(Math.round((H2 - 4 - y) / (H2 - 12) * 127), 0, 127);
 }
-function ccDown(e) {
-  if (e.button !== 0) return;
-  if (!claimPointer(e)) return;              // 笔/单指：CC 泳道同样要挡掌侧与第二根手指
-  const tr = curTrack(); if (!tr) { releasePointer(e); return; }
-  const target = e.target === ccCanvas2.value ? props.cc2Number : props.ccNumber;
-  pushState('CC');
-  ccDrawing.value = true;
-  ccLast.value = null;
-  ccTarget.value = target;
-  ccPaint(e);
+function matchesLane(p,cc) { return p && (cc === PB_LANE ? p.type === 'bend' : p.cc === cc); }
+function ccHit(e,root,tr,cc) {
+  const rect = root.getBoundingClientRect();
+  const x = e.clientX-rect.left, y = e.clientY-rect.top;
+  const bend = cc === PB_LANE;
+  let distance = e.pointerType==='touch' ? 10 : 6, best = null;
+  if(cc===VELOCITY_LANE){
+    const notes=tr?.notes||[],end=xToTick(x+distance);
+    for(let i=firstOnset(notes,xToTick(x-distance));i<notes.length&&notes[i].start<=end;i++){
+      const n=notes[i],d=Math.hypot(tickToX(n.start)-x,CC_LANE_H-4-n.vel*(CC_LANE_H-12)/127-y);
+      if(d<=distance){distance=d;best=n;}
+    }
+    return best;
+  }
+  for (const point of tr?.[bend ? 'events':'ccs'] || []) {
+    if (!matchesLane(point,cc)) continue;
+    const dx = tickToX(point.tick)-x;
+    if (Math.abs(dx)>distance) continue;
+    const val = bend ? bendUnit(point.val):point.cv;
+    const dy = CC_LANE_H-4-(val/127)*(CC_LANE_H-12)-y;
+    const d = Math.hypot(dx,dy);
+    if (d<=distance) { distance=d; best=point; }
+  }
+  return best;
 }
-function ccMove(e) { if (!isPrimaryPointer(e)) return; if (ccDrawing.value) ccPaint(e); }
-function ccUp(e) {
-  if (!ccDrawing.value || !releasePointer(e)) return;
-  ccDrawing.value = false;
-  const changed = ccLast.value !== null;
-  ccLast.value = null;
-  if (changed) afterEdit();
+function ccNumberOf(root){return root===ccCanvas2.value ? props.cc2Number : props.ccNumber;}
+function ccHover(e) {
+  if (ccDraft || dragState.value || panning()) return;
+  const root=e.currentTarget;
+  if(props.tool==='pan'||props.locked){root.style.cursor=props.tool==='pan'?'grab':'not-allowed';return;}
+  const cc=ccNumberOf(root),hit=ccHit(e,root,curTrack(),cc);
+  if(cc===VELOCITY_LANE){root.style.cursor=props.tool==='erase'?'pointer':hit&&!e.shiftKey?'ns-resize':'crosshair';return;}
+  root.style.cursor=props.tool==='erase' ? (hit?'pointer':'not-allowed') : hit && !e.shiftKey?'grab':'crosshair';
 }
-const ccTarget = ref(props.ccNumber);
-function ccPaint(e) {
-  const cv = e.target && e.target.tagName === 'CANVAS' ? e.target : ccCanvas.value;
-  if (!cv) return;
-  const ccNum = ccTarget.value;
-  const rect = cv.getBoundingClientRect();
-  const x = e.clientX - rect.left;
-  const tick = Math.max(0, Math.round(xToTick(x)));
-  const val = ccYToVal(e.clientY - rect.top);
-  const tr = curTrack(); if (!tr) return;
-  const isPB = ccNum === PB_LANE;
-  const ch = tr.ch ?? 0;
-  const matches = p => (p.ch ?? ch) === ch && (isPB ? p.type === 'bend' : p.cc === ccNum);
-  const arr = (isPB ? tr.events : tr.ccs) || [];
-  const from = ccLast.value;
+function deleteController(e) {
+  if (ccDraft || dragState.value || props.tool==='pan') return;
+  const root=e.currentTarget, tr=curTrack(), cc=ccNumberOf(root);
+  const point=ccHit(e,root,tr,cc);
+  if (!point) return;
+  if(cc===VELOCITY_LANE)return resetVelocity(point);
+  const field=cc===PB_LANE?'events':'ccs';
+  if (!pushState('CC')) return 0;
+  tr[field]=tr[field].filter(p=>p!==point);
+  afterEdit(); ccDrawLane();
+}
+function ccDown(e,s) {
+  const tr = curTrack(); if (!tr) return false;
+  ccCursor.value=null;
+  if(!ensureWritable())return false;
+  const cc=ccNumberOf(s.root), bend=cc===PB_LANE;
+  const point=e.shiftKey && props.tool!=='erase' ? null : ccHit(e,s.root,tr,cc);
+  const remove=props.tool==='erase';
+  if(cc===VELOCITY_LANE){
+    ccDraft={tr,cc,point,remove,source:tr.notes,revision:historySeq,edits:new Map()};
+    s.root.style.cursor=point&&!remove?'ns-resize':'crosshair';
+    if(!point||remove)ccPaint(e,s);
+    return;
+  }
+  if(remove && !point)return false;
+  const field=bend?'events':'ccs', source=tr[field]||[];
+  const ch=point?.ch ?? tr.ch ?? 0;
+  const matches=p=>matchesLane(p,cc) && (p.ch ?? tr.ch ?? 0)===ch;
+  ccDraft={tr,cc,field,bend,ch,matches,source,point,remove,revision:historySeq,
+    next:remove?source.filter(p=>p!==point):source};
+  s.root.style.cursor=point?'grabbing':'crosshair';
+  if (!point) ccPaint(e,s);
+  else ccDrawLane();
+}
+function ccEnd(e,s) {
+  const d=ccDraft;
+  ccDraft=null;
+  s.root.style.cursor='';
+  if(!d||d.tr!==curTrack()||d.revision!==historySeq)return ccDrawLane();
+  if(d?.cc===VELOCITY_LANE){
+    if(d.tr.notes!==d.source)return ccDrawLane();
+    if(d.edits.size&&pushState('力度')){
+      for(const [note,value] of d.edits)note.vel=value;
+      afterEdit();emit('select');
+    }
+    if(d.point&&!d.remove)return cursorAt(s.root,d.point);
+    return ccDrawLane();
+  }
+  if (d.tr[d.field]&&d.source!==d.tr[d.field])return ccDrawLane();
+  if (d.source!==d.next) {
+    if (!pushState(d.bend?'Pitch Bend':'CC')) return ccDrawLane();
+    d.tr[d.field]=d.next;
+    afterEdit();
+  }
+  const at=d.targetTick??d.last?.tick??d.point?.tick;
+  const node=!d.remove&&d.tr[d.field]?.find(p=>p.tick===at&&d.matches(p));
+  cursorAt(s.root,node);
+}
+const ccGesture=pointerDrag({
+  start:ccDown,move:ccPaint,tap:ccEnd,commit:ccEnd,
+  cancel(reason,s){ccDraft=null;s.root.style.cursor='';ccDrawLane();},
+});
+function ccPaint(e,s) {
+  const d=ccDraft;
+  if(d?.cc===VELOCITY_LANE){
+    if(d.point&&!d.remove){
+      const v=clamp(Math.round(d.point.vel-s.dy*127/(CC_LANE_H-12)),1,127);
+      if(v===d.point.vel)d.edits.clear();else d.edits.set(d.point,v);
+    }else{
+      const box=s.root.getBoundingClientRect();
+      velocityStroke(d.source,d,{tick:xToTick(clamp(s.x-box.left,0,box.width)),value:ccYToVal(s.y-box.top)},
+        props.ccMode,(e.pointerType==='touch'?8:4)/pxPerTick.value,d.remove?props.defaultVelocity:null);
+    }
+    return ccDrawLane();
+  }
+  if(!d || d.remove) return;
+  const {point,ch,matches,bend:isPB,cc:ccNum}=d;
+  if(point){
+    const tick=Math.max(0,point.tick+Math.round(s.dx/pxPerTick.value));
+    d.targetTick=tick;
+    const before=isPB?bendUnit(point.val):point.cv;
+    const val=clamp(Math.round(before-s.dy*127/(CC_LANE_H-12)),0,127);
+    // An unchanged lane height must not quantize the original 14-bit value.
+    const value=isPB?(val===before?point.val:unitToBend(val)):val;
+    d.next=tick===point.tick && value===(isPB?point.val:point.cv) ? d.source :
+      moveController(d.source,point,tick,value,matches,isPB);
+    ccDrawLane();
+    return;
+  }
+  const rect=s.root.getBoundingClientRect();
+  const tick=Math.max(0,Math.round(xToTick(clamp(e.clientX-rect.left,0,rect.width))));
+  const val=ccYToVal(e.clientY-rect.top);
+  const arr=d.next, from=d.last;
   const points = new Map();
   const put = (tick, value) => points.set(tick, isPB
     ? { tick, type: 'bend', val: unitToBend(value), ch }
@@ -1335,9 +1603,8 @@ function ccPaint(e) {
   const next = arr.filter(p => !matches(p) || (!points.has(p.tick) && !(p.tick > lo && p.tick < hi)));
   next.push(...points.values());
   next.sort((a, b) => a.tick - b.tick);
-  if (isPB) tr.events = next;
-  else tr.ccs = next;
-  ccLast.value = { tick, val };
+  d.next = next;
+  d.last = { tick, val };
   ccDrawLane();
 }
 
@@ -1501,271 +1768,250 @@ function scoreHit(x, y) {
   return best;
 }
 
-/** 乐谱视图里按下鼠标：选中 / 画笔插入 / 竖直拖动改音高 */
-function scoreDown(e, x, y, multi) {
-  const lay = scoreLayout(wrap.value ? wrap.value.clientWidth : 600, H.value);
-  if (!lay) return;
-  const hitNote = scoreHit(x, y);
-  if (props.tool === 'pencil' && !hitNote) {
-    const tick = snapTick(scoreTickAt(lay, x, y));
-    const midi = scorePitchAt(lay, y, 0);
-    const len = Math.max(30, insertTicks.value || (insertDot.value ? Math.round(lay.tpb * 1.5) : lay.tpb));
-    const note = { start: Math.max(0, tick), end: Math.max(0, tick) + len, midi, vel: props.defaultVelocity, ch: (curTrack() && curTrack().ch) || 0 };
-    pushState('添加音符');
-    lay.tr.notes.push(note);
-    sortNotes(lay.tr.notes);
-    selection.clear(); selection.add(note);
-    auditionNote(note.midi, note.vel);
-    dragState.value = { type: 'score-move', notes: [note], startX: x, startY: y,
-                        orig: [{ n: note, midi: note.midi, start: note.start, end: note.end }], moved: false };
-    afterEdit(); emit('modify'); emit('select'); draw();
-    return;
+// A drag updates only the projected notes. Window blur, a lost pointer or Esc
+// drop the projection without touching playback, redo or project history.
+function hitTest(x,y) {
+  if (props.view === 'score') return scoreHit(x,y);
+  let nearest=null, distance=Infinity;
+  for(const tr of editTrackList()) {
+    const ns=tr.notes;
+    for(const n of ns) {
+      const left=tickToX(n.start);
+      if(left>x+6)break;
+      const dy=Math.abs(midiToY(n.midi)+rowH.value/2-y);
+      if(dy>rowH.value/2+3)continue;
+      const right=tickToX(n.end);
+      const dx=Math.max(left-x,0,x-right);
+      if(dx>4)continue;
+      const dist=dy+dx*2;
+      if(dx===0 && dy<rowH.value/2)return n;
+      if(dist<distance){nearest=n;distance=dist;}
+    }
   }
-  if (!hitNote) { if (!multi) selection.clear(); emit('select'); draw(); return; }
-  if (!multi && !selection.has(hitNote)) { selection.clear(); selection.add(hitNote); }
-  else if (multi && selection.has(hitNote)) selection.delete(hitNote);
-  else if (multi) selection.add(hitNote);
-  if (!selection.has(hitNote)) { dragState.value = null; draw(); return; }
-  pushState('移动');
-  dragState.value = { type: 'score-move', notes: [...selection], startX: x, startY: y,
-                      orig: [...selection].map((n) => ({ n, midi: n.midi, start: n.start, end: n.end })), moved: false };
-  emit('select'); draw();
+  return nearest;
 }
-
-/** 乐谱视图里的拖动：竖直按**全音阶**换音高（保留变音记号），水平按拍移动 */
-function scoreMove(x, y) {
-  const d = dragState.value;
-  const lay = scoreLayout(wrap.value ? wrap.value.clientWidth : 600, H.value);
-  if (!d || !lay) return;
-  const step = Math.max(2, lay.gap / 2);
-  const diaSteps = Math.round((d.startY - y) / step);
-  const info0 = scoreBarAt(lay, scoreBarIdx(lay, d.orig[0].n.start));
-  const tickPerPx = info0.ticks / Math.max(1, lay.barW - 12);
-  const dTickRaw = (x - d.startX) * tickPerPx;
-  const dTick = snapTick(Math.abs(dTickRaw)) * (dTickRaw < 0 ? -1 : 1);
-  for (const o of d.orig) {
-    const sp = scoreSpell(o.midi, lay.sharps);
-    o.n.midi = scorePitchOf(sp.diatonic + diaSteps, sp.acc);
-    o.n.start = Math.max(0, Math.round(o.start + dTick));
-    o.n.end = Math.max(o.n.start + 1, Math.round(o.end + dTick));
-  }
-  d.moved = d.moved || diaSteps !== 0 || dTick !== 0;
-  if (d.moved) emit('modify');
-  draw();
+function rollType(e,n,x) {
+  if (!n) return 'marquee';
+  if (props.tool==='erase' || props.tool==='mute') return props.tool;
+  if (props.view==='score') return 'score-move';
+  if (e.altKey) return e.ctrlKey||e.metaKey?'copy':'vel';
+  const edge=clipEdge(x,tickToX(n.start),tickToX(n.end));
+  return edge==='end'?'resize':edge?'resize-left':'move';
 }
-
-function hitTest(x, y) {
-  if (props.view === 'score') return scoreHit(x, y);
-  const list = editTrackList(); if (!list.length) return null;
-  const hi = viewTop.value;
-  const midi = yToMidi(y);
-  const tick = xToTick(x);
-  const thresh = 4;
-  // 当前轨优先（同一像素位置重叠时，动的是「正在编辑的那条轨」）
-  for (const tr of list) {
-  for (const n of tr.notes) {
-    const nx = tickToX(n.start), nx2 = tickToX(n.end);
-    const ny = (hi - n.midi) * rowH.value;
-    if (Math.abs((nx + nx2) / 2 - x) < Math.max(6, (nx2 - nx) / 2 + 4) && Math.abs(ny + rowH.value / 2 - y) < rowH.value / 2 + thresh) return n;
-  }
-  }
-  return null;
+function rollCursor(type,active=false) {
+  if (type==='resize' || type==='resize-left')return 'ew-resize';
+  if (type==='vel')return 'ns-resize';
+  if (type==='copy')return 'copy';
+  if (type==='erase' || type==='mute')return 'pointer';
+  if (type==='move' || type==='score-move')return active?'grabbing':'grab';
+  return 'crosshair';
 }
-function onDown(e) {
-  // A context click must never place, mute or erase a note first.
-  if (e.button !== 0) return;
-  /* 手写笔/触控第一道闸：笔在附近时挡掉手指（掌侧误触），已经在拖拽时挡掉第二根手指。
-     必须放在最前面 —— 后面的分支会重接拖拽状态，接上了就是"两指一碰音符跳走"。 */
-  if (!claimPointer(e)) return;
-  pushMark = historySeq;
-  longPress.cancel(); longPressCancelled = false;
-  longPress.down(e);
-  const s = song(), tr = curTrack();
-  if (!s || !tr) return;
-  const rect = canvas.value.getBoundingClientRect();
-  const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  const multi = e.ctrlKey || e.metaKey || e.shiftKey;
-  if (props.view === 'score') {
-    scoreDown(e, x, y, multi);
-    try { canvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-    return;
+function editLabel(note,x,y,kind) {
+  const sec = tick=>song().baseSec(tick);
+  const a=sec(note.start), b=sec(note.end);
+  const text=(kind==='copy'?'+ ':'')+noteName(note.midi)+'  '+a.toFixed(3)+' – '+b.toFixed(3)+' s  ·  '+
+    Math.round((b-a)*1000)+' ms'+(kind==='vel'?'  ·  V '+note.vel:'');
+  gestureLabel.value={text,x:clamp(x+10,4,Math.max(4,canvas.value.clientWidth-264)),y:Math.max(2,y>38?y-35:y+18)};
+}
+function projectDraft(d,notes) {
+  d.preview=notes;
+  d.byTrack=new Map();
+  for(let i=0;i<notes.length;i++) {
+    const index=d.owners[i].index;
+    let arr=d.byTrack.get(index);
+    if (!arr) d.byTrack.set(index,arr=[]);
+    arr.push(notes[i]);
   }
-  if (props.tool === 'pencil' && props.stepOn) {
-    // 步进：音高来自点击位置，**位置来自指针**，落完整步前进
-    const midi = yToMidi(y);
-    if (midi < 0 || midi > 127) return;
-    const len = Math.max(30, Math.round(props.stepTicks || 120));
-    const st = Math.max(0, Math.round(stepCursor.value));
-    pushState('添加音符');
-    const note = { start: st, end: st + len, midi: clamp(scaleSnapPitch(midi, st), 0, 127), vel: velFromPointer(e) };
-    tr.notes.push(note);
-    selection.clear(); selection.add(note);
-    auditionNote(note.midi, note.vel);
-    stepCursor.value = st + len;
-    emit('step', stepCursor.value);
-    afterEdit();
-    emit('select');
-    return;
-  }
-  if (props.tool === 'pencil') {
-    const tick = snapTick(xToTick(x)), midi = yToMidi(y);
-    if (tick < 0 || midi < 0 || midi > 127) return;
-    const len = Math.max(s.tpb, 120);
-    dragState.value = { type: 'create', startTick: tick, startMidi: midi, len, note: null, rawEnd: tick + len, press: penPressure(e) };
-    try { canvas.value.setPointerCapture(e.pointerId); } catch (err) {}
-  } else if (props.tool === 'erase') {
-    const n = hitTest(x, y);
-    if (n) deleteNotes([n]);
-    else { dragState.value = { type: 'marquee', x0: x, y0: y, box: null }; }
-  } else if (props.tool === 'mute') {
-    // 静音工具：点击音符切换 muted（不改力度、不删音符，可撤销）
-    const n = hitTest(x, y);
-    if (n) toggleMute(n);
-    else { dragState.value = { type: 'marquee', x0: x, y0: y, box: null }; }
+}
+function ownNotes(d,notes,hit) {
+  const owners=new Map();
+  const selected=new Set(notes.map(toRaw));
+  const tracks=editTrackList();
+  // Common case: one editable track, with no need to scan an entire song.
+  if (tracks.length===1) {
+    for(const n of notes)owners.set(toRaw(n),tracks[0]);
   } else {
-    const n = hitTest(x, y);
-    if (n) {
-      auditionNote(n.midi, n.vel);
-      if (!multi && !selection.has(n)) { selection.clear(); selection.add(n); }
-      else if (multi && selection.has(n)) selection.delete(n);
-      else if (multi) selection.add(n);
-      if (!selection.has(n)) { dragState.value = null; draw(); emit('select'); return; }
-      // 边缘命中 → 拉伸长度（右边缘改 end，左边缘改 start 并保持 end 不动）
-      const nx = tickToX(n.start), nx2 = tickToX(n.end);
-      // M3 修饰键：Alt+拖拽 = 改力度（画布上最常用的「手感」参数）。
-      // 命中音符若已在多选集合里，就对整个选区生效，否则只动这一个。
-      if (e.altKey) {
-        const targets = selection.has(n) && selection.size > 1 ? [...selection] : [n];
-        dragState.value = { type: 'vel', notes: targets, startX: x, startY: y, orig: targets.map((m) => ({ vel: m.vel })), hit: n };
-      } else {
-        let type = 'move';
-        // Keep the middle of short notes draggable at low zoom.
-        const edge = nx2 - nx < 6 ? 0 : Math.min(7, (nx2 - nx) / 4);
-        if (Math.abs(nx2 - x) < edge) type = 'resize';
-        else if (Math.abs(x - nx) < edge) type = 'resize-left';
-        // 多选拖动：命中音符在选区里时拖整个选区；裁剪仍只针对单音
-        const targets = type === 'move' && selection.has(n) && selection.size > 1 ? [...selection] : [n];
-        dragState.value = {
-          type,
-          notes: targets,
-          startX: x,
-          startY: y,
-          orig: targets.map((m) => ({ start: m.start, end: m.end, midi: m.midi })),
-        };
-      }
-    } else {
-      if (!multi) selection.clear();
-      dragState.value = { type: 'marquee', x0: x, y0: y, box: null };
-    }
+    for(const tr of tracks) for(const n of tr.notes) if(selected.has(toRaw(n)))owners.set(toRaw(n),tr);
   }
-  emit('select');
+  d.notes=notes.filter(n=>owners.has(toRaw(n)));
+  d.owners=d.notes.map(n=>owners.get(toRaw(n)));
+  d.mask=d.type==='copy'?new Set():selected;
+  d.hit=Math.max(0,d.notes.findIndex(n=>toRaw(n)===toRaw(hit)));
+}
+function onDown(e,s) {
+  const sg=song(), tr=curTrack();
+  if(!sg || !tr)return false;
+  const rect=s.root.getBoundingClientRect();
+  const x=e.clientX-rect.left, y=e.clientY-rect.top;
+  const multi=e.ctrlKey||e.metaKey||e.shiftKey;
+  const score=props.view==='score';
+  const n=props.tool==='pencil'&&!score?null:hitTest(x,y);
+  if(props.locked&&props.tool==='select'&&n){
+    if(!multi)selection.clear();
+    if(multi&&selection.has(n))selection.delete(n);else selection.add(n);
+    emit('select');draw();return false;
+  }
+  if((n||props.tool!=='select')&&!ensureWritable())return false;
+  const d={type:rollType(e,n,x),owner:sg,tr,x0:x,y0:y,revision:historySeq,before:[...selection]};
+  if(props.tool==='pencil'&&!n) {
+    if(score){
+      const lay=scoreLayout(rect.width,H.value);
+      if(!lay)return false;
+      const start=Math.round(snapTick(scoreTickAt(lay,x,y)));
+      const len=Math.max(30,insertTicks.value || (insertDot.value?Math.round(lay.tpb*1.5):lay.tpb));
+      const note={start,end:start+len,midi:scorePitchAt(lay,y,0),vel:props.defaultVelocity,ch:tr.ch??0};
+      d.type='score-move'; d.insert=true; d.owners=[tr];d.notes=[note];d.hit=0;d.mask=new Set();
+      projectDraft(d,d.notes);
+      auditionNote(note.midi,note.vel);
+    } else {
+      const midi=yToMidi(y);
+      if(midi<0 || midi>127)return false;
+      d.type='create'; d.step=props.stepOn;
+      d.startTick=Math.round(d.step?stepCursor.value:snapTick(xToTick(x)));
+      d.startMidi=clamp(scaleSnapPitch(midi,d.startTick),0,127);
+      d.len=d.step?Math.max(30,Math.round(props.stepTicks||120)):Math.max(sg.tpb,120);
+      d.vel=velFromPointer(e);
+      auditionNote(d.startMidi,d.vel);
+    }
+  } else if(n) {
+    if(d.type==='erase' || d.type==='mute') d.target=n;
+    else {
+      if(!multi && !selection.has(n))selection.clear();
+      d.toggle=multi && selection.has(n);
+      selection.add(n);
+      if(!score)auditionNote(n.midi,n.vel);
+      const targets=d.type.startsWith('resize')?[n]:[...selection];
+      ownNotes(d,targets,n);
+    }
+  } else {
+    if(!multi)selection.clear();
+    d.append=multi;
+  }
+  dragState.value=d;
+  if(e.pointerType==='touch'||e.pointerType==='pen')longPress.down(e);
+  s.root.style.cursor=rollCursor(d.type,true);
+  onHoverLeave();
+  emit('select');draw();
+  return d;
+}
+function onMove(e,s) {
+  const d=s.payload;
+  longPress.cancel();
+  const rect=s.root.getBoundingClientRect(),x=s.x-rect.left,y=s.y-rect.top;
+  if(d.type==='marquee'){
+    if(props.view==='score')return;
+    d.box={x:Math.min(d.x0,x),y:Math.min(d.y0,y),w:Math.abs(x-d.x0),h:Math.abs(y-d.y0)};
+    selection.clear();
+    if(d.append)for(const n of d.before)selection.add(n);
+    const t0=xToTick(d.box.x), t1=xToTick(d.box.x+d.box.w);
+    const low=yToMidi(d.box.y+d.box.h), high=yToMidi(d.box.y);
+    for(const tr of editTrackList())for(const n of tr.notes){
+      if(n.start>t1)break;
+      if(n.end>=t0 && n.midi>=low && n.midi<=high)selection.add(n);
+    }
+  } else if(d.type==='create'){
+    if(!d.step){
+      const raw=xToTick(x);
+      const end=(e.ctrlKey||e.metaKey)?raw:snapTick(raw);
+      d.len=Math.max(1,Math.round(end-d.startTick));
+    }
+    editLabel({midi:d.startMidi,start:d.startTick,end:d.startTick+d.len},x,y,d.type);
+  } else if(d.type==='score-move'){
+    const lay=scoreLayout(rect.width,H.value);
+    if(!lay)return;
+    const steps=Math.round(-s.dy/Math.max(2,lay.gap/2));
+    const info=scoreBarAt(lay,scoreBarIdx(lay,d.notes[d.hit].start));
+    const ticks=s.dx*info.ticks/Math.max(1,lay.barW-12);
+    const dt=groupDelta(d.notes,Math.sign(ticks)*snapTick(Math.abs(ticks)),0).tick;
+    projectDraft(d,d.notes.map(n=>{
+      const sp=scoreSpell(n.midi,lay.sharps);
+      return {...n,midi:scorePitchOf(sp.diatonic+steps,sp.acc),start:n.start+dt,end:n.end+dt};
+    }));
+  } else if(d.notes?.length) {
+    const n=d.notes[d.hit];
+    const size=d.type.startsWith('resize');
+    const free=(e.ctrlKey||e.metaKey)&&d.type!=='copy';
+    const origin=d.type==='resize'?n.end:n.start;
+    let dt=s.dx/pxPerTick.value;
+    if(!free && s.dx) {
+      if(size || props.frameSnap?.fps) dt=snapTick(origin+dt)-origin;
+      else dt=Math.sign(dt)*snapTick(Math.abs(dt));
+    }
+    const pitch=e.shiftKey?0:-s.dy/rowH.value;
+    const constrain=props.scaleMode==='constrain'
+      ? (m,tick)=>clamp(snapToPcs(m,constrainPcsAt(tick)),0,127) : null;
+    projectDraft(d,projectNotes(d.notes,d.type,dt,pitch,-s.dy/2,constrain));
+    editLabel(d.preview[d.hit],x,y,d.type);
+  }
   draw();
 }
-function onMove(e) {
-  if (!isPrimaryPointer(e)) return;          // 第二根手指的移动必须丢
-  longPress.move(e);                          // 位移超过 8px → 长按取消
-  const d = dragState.value; if (!d) return;
-  const rect = canvas.value.getBoundingClientRect();
-  const x = e.clientX - rect.left, y = e.clientY - rect.top;
-  if (d.type === 'score-move') { scoreMove(x, y); return; }
-  if (d.notes && !d.changed) {
-    // Selecting a note should not create an undo step or reload playback.
-    // Take one snapshot just before the first change of a real drag.
-    if (Math.max(Math.abs(x - d.startX), Math.abs(y - d.startY)) < 2) return;
-    longPress.cancel();
-    pushState(d.type === 'vel' ? '力度' : '移动');
-    d.changed = true;
-  }
-  if (d.type === 'marquee') {
-    d.box = { x: Math.min(d.x0, x), y: Math.min(d.y0, y), w: Math.abs(x - d.x0), h: Math.abs(y - d.y0) };
-    if (d.x0 >= 0) {
-      selection.clear();
-      const t0 = xToTick(d.box.x), t1 = xToTick(d.box.x + d.box.w);
-      const hi = viewTop.value;
-      const m0 = yToMidi(d.box.y + d.box.h), m1 = yToMidi(d.box.y);
-      for (const tr of editTrackList()) for (const n of tr.notes) {
-        if (n.start <= t1 && n.end >= t0 && n.midi >= m0 && n.midi <= m1) selection.add(n);
-      }
-    }
-    // 框选期间必须重绘；此前只有 pointerup 才 draw，拖动过程中框几乎不可见
-    draw();
-  } else if (d.type === 'vel') {
-    // 竖直拖动改力度：约 2px = 1 级，够细也够快
-    const dv = (d.startY - y) * 0.5;
-    d.notes.forEach((n, i) => { n.vel = clamp(Math.round(d.orig[i].vel + dv), 1, 127); });
-    draw();
-    return;
-  } else if (d.type === 'move') {
-    let dTick = (x - d.startX) / pxPerTick.value;
-    // 拖动落点吸附：按当前拍比例取整，保持多选之间的相对间隔；Ctrl 拖拽可自由移动
-    if (!e.ctrlKey && props.snapRatio) {
-      const st = song() && song().tpb ? song().tpb * props.snapRatio : 0;
-      if (st > 0) dTick = Math.round(dTick / st) * st;
-    }
-    // M3 修饰键：Shift+拖拽 = 锁定音高，只改时间位置
-    const dMidi = e.shiftKey ? 0 : (d.startY - y) / rowH.value;
-    const orig = d.orig || [];
-    d.notes.forEach((n, i) => {
-      const o = orig[i];
-      const ns = Math.max(0, o.start + Math.round(dTick));
-      n.start = ns; n.end = Math.max(ns + 1, o.end + Math.round(dTick));
-      n.midi = clamp(o.midi + Math.round(dMidi), 0, 127);
+function finishRoll(e,s,cancel=false) {
+  const d=s.payload;
+  longPress.cancel();
+  dragState.value=null;
+  gestureLabel.value=null;
+  s.root.style.cursor='';
+  if(!d || d.owner!==song() || d.tr!==curTrack() || d.revision!==historySeq){draw();return;}
+  if(cancel){
+    selection.clear();
+    for(const n of d.before)selection.add(n);
+  } else if(d.target) {
+    const tr=editTrackList().find(t=>t.notes.includes(d.target));
+    if(tr && d.type==='erase'){
+      if (!pushState('删除音符')) return draw();
+      tr.notes.splice(tr.notes.indexOf(d.target),1);
+      selection.delete(d.target);afterEdit();
+    } else if(tr)toggleMute(d.target);
+  } else if(d.type==='create') {
+    if (!pushState('添加音符')) return draw();
+    const note={start:d.startTick,end:d.startTick+d.len,midi:d.startMidi,vel:d.vel};
+    d.tr.notes.push(note);
+    selection.clear();selection.add(note);
+    if(d.step){stepCursor.value=note.end;emit('step',note.end);}
+    afterEdit();
+  } else if(d.preview && (d.insert || d.preview.some((n,i)=>!samePose(n,d.notes[i])))) {
+    const copy=d.type==='copy'||d.insert;
+    if (!pushState(d.insert?'添加音符':copy?'复制':d.type==='vel'?'力度':'移动')) return draw();
+    if(copy)selection.clear();
+    d.preview.forEach((n,i)=>{
+      if(copy){d.owners[i].notes.push(n);selection.add(n);}
+      else Object.assign(d.notes[i],n);
     });
-    // 拖动改 start：实时维持升序，否则被拖的音符可能落在二分窗口外而看不见
-    const trM = curTrack(); if (trM) sortNotes(trM.notes);
-    draw();
-  } else if (d.type === 'resize' || d.type === 'resize-left') {
-    const n = d.notes[0], o = d.orig[0];
-    if (d.type === 'resize') {
-      n.end = Math.max(o.start + 60, snapTick(xToTick(x)));
-    } else {
-      n.start = Math.max(0, Math.min(o.end - 60, snapTick(xToTick(x))));
-    }
-    const trR = curTrack(); if (trR) sortNotes(trR.notes);
-    draw();
-  } else if (d.type === 'create') {
-    const raw = xToTick(x);
-    const end = Math.max(d.startTick + 60, raw);
-    d.rawEnd = end;
-    d.len = end - d.startTick;
-    draw();
-  }
+    afterEdit();
+  } else if(!s.moved && d.toggle && d.notes?.length) selection.delete(d.notes[d.hit]);
+  emit('select');draw();
 }
-function onUp(e) {
-  /* 不是主指针（掌侧 / 第二根手指）抬起 → 直接忽略：收尾会把还在进行的笔拖拽打断 */
-  if (!releasePointer(e)) return;             // 无参调用（pointerleave）= 无条件释放
-  const wasLong = longPress.up() || longPressCancelled;
-  longPressCancelled = false;
-  const d = dragState.value;
-  /* 长按已经转成右键菜单：这一次交互不再提交（画笔就不该插音符、拖拽不该落位） */
-  if (wasLong) { dragState.value = null; draw(); return; }
-  if (!d) return;
-  const tr = curTrack();
-  if (d.type === 'score-move') {
-    // 拖动期间已就地改过数据（撤销栈在 onDown 里入栈），这里只做收尾与重排
-    if (d.moved) { afterEdit(); emit('modify'); }
-    dragState.value = null;
-    draw();
-    return;
+const rollGesture=pointerDrag({threshold:3,start:onDown,move:onMove,tap:finishRoll,commit:finishRoll,
+  cancel(reason,s){finishRoll(null,s,true);}});
+function makePan(button){return pointerDrag({button,threshold:2,
+  start(e,s){
+    if(props.view==='score')return false;
+    e.preventDefault();s.root.style.cursor='grabbing';manualNavigation();
+    return {tick:viewTick.value,top:viewTop.value};
+  },
+  move(e,s){
+    centerEmptyRoll=false;
+    viewTick.value=Math.max(0,s.payload.tick-s.dx/pxPerTick.value);
+    viewTop.value=topForViewport(s.payload.top+s.dy/rowH.value);
+    manualNavigation();draw();ccDrawLane();
+  },
+  commit(e,s){s.root.style.cursor=props.tool==='pan'?'grab':'';},
+  tap(e,s){s.root.style.cursor=props.tool==='pan'?'grab':'';},
+  cancel(reason,s){
+    viewTick.value=s.payload.tick;viewTop.value=s.payload.top;
+    s.root.style.cursor='';draw();ccDrawLane();
   }
-  if (d.changed && d.notes?.length && tr) {
-    // A drag already mutated the notes in place and saved the pre-drag state.
-    if (d.type === 'move' && props.scaleMode === 'constrain') {
-      for (const n of d.notes) n.midi = clamp(snapToPcs(n.midi, constrainPcsAt(n.start)), 0, 127);
-    }
-    afterEdit();
-  } else if (d.type === 'create' && tr && e?.type !== 'pointercancel') {
-    pushState('添加音符');
-    const len = Math.max(d.len || Math.max(song()?.tpb || 480, 120), 60);
-    const st = Math.round(d.startTick);
-    const en = Math.round(st + len);
-    tr.notes.push({ start: st, end: en, midi: clamp(scaleSnapPitch(Math.round(d.startMidi), st), 0, 127), vel: (d.press ? pressToVel(d.press) : clamp(Math.round(props.defaultVelocity), 1, 127)) });
-    afterEdit();
-  } else if (d.type === 'marquee' && d.box) {
-    emit('select');
-    draw();
-  }
-  dragState.value = null;
+});}
+const panGesture=makePan(1),panTool=makePan(0);
+const panning=()=>panGesture.active||panTool.active;
+function beginRoll(e){
+  if(e.button===1)return panGesture.down(e);
+  if(props.tool==='pan')return panTool.down(e);
+  return (e.currentTarget===canvas.value?rollGesture:ccGesture).down(e);
+}
+function cancelInput(){
+  ccCursor.value=null;
+  for(const gesture of [rollGesture,panGesture,panTool,rulerGesture,keyGesture,ccGesture])gesture.cancel('route');
 }
 /* ---------------- 步进输入（M4） ----------------
    Cubase/Logic 的 Step Input：画笔不在「点哪落哪」，而是落在**指针**上，落完自动前进一格。
@@ -1780,9 +2026,14 @@ function stepAt() { return stepCursor.value; }
    只在**命中的音符发生变化**时才 emit：pointermove 一秒几十次，无脑 emit 会把 Vue 刷爆。 */
 let hoverNote = null;
 function onHoverMove(e) {
-  if (dragState.value) { if (hoverNote) { hoverNote = null; emit('hover', null); } return; }
+  if (dragState.value || panning()) { onHoverLeave(); return; }
+  if(props.tool==='pan'||props.locked){
+    e.currentTarget.style.cursor=props.tool==='pan'?'grab':props.tool==='select'?'default':'not-allowed';
+    onHoverLeave();return;
+  }
   const rect = canvas.value.getBoundingClientRect();
   const n = hitTest(e.clientX - rect.left, e.clientY - rect.top);
+  e.currentTarget.style.cursor=props.tool==='pencil'?'crosshair':rollCursor(rollType(e,n,e.clientX-rect.left));
   if (n === hoverNote) return;
   hoverNote = n;
   if (!n) { emit('hover', null); return; }
@@ -1804,7 +2055,7 @@ function hoverAction(kind) {
   const tr = curTrack(); const n = hoverNote;
   if (!tr || !n || !tr.notes.includes(n)) return 0;
   const targets = (selection.has(n) && selection.size > 1) ? [...selection] : [n];
-  pushState(kind === 'del' ? '删除音符' : kind === 'mute' ? '静音' : (kind === 'velUp' || kind === 'velDown') ? '力度' : '编辑');
+  if (!pushState(kind === 'del' ? '删除音符' : kind === 'mute' ? '静音' : (kind === 'velUp' || kind === 'velDown') ? '力度' : '编辑')) return 0;
   for (const x of targets) {
     if (kind === 'velUp') x.vel = clamp(x.vel + 5, 1, 127);
     else if (kind === 'velDown') x.vel = clamp(x.vel - 5, 1, 127);
@@ -1834,18 +2085,9 @@ function selectHover() {
 /* ---- 手写笔 / 触控（M9 收尾）----
    触控屏没有右键，而画布是 touch-action:none（否则手指一拖就滚页面），
    浏览器也就不再自己发 contextmenu —— 不自己记时的话，触控屏上永远打不开画布菜单。 */
-let pushMark = -1;                 // 本次交互开始时的入栈序号（条数会被预算裁剪，不能用栈深度）
-let longPressCancelled = false;
-const longPress = makeLongPress((e) => {
-  /* 长按只在「还没移动」时成立：把这次交互整个撤掉再弹菜单 ——
-     否则松手时 onUp 会把零长度的拖拽当成一次点击提交（画笔工具就会插一个音符）。 */
-  if (pushMark >= 0 && historySeq > pushMark) { undoStack.pop(); reflectEdit(song(),'midi','drop'); pushMark = historySeq; }
-  longPressCancelled = true;
-  dragState.value = null;
-  draw();
-  onCtxMenu(e);
+const longPress=makeLongPress(e=>{
+  if(rollGesture.cancel('longpress'))onCtxMenu(e);
 });
-
 /* 笔有真实压力（鼠标恒为 0.5 —— 那是「按下」不是压力）：用它当新音符的力度，是笔最自然的用法。
    拿不到笔压（鼠标/手指）时保持原来的默认力度，这些设备的体验一点不变。 */
 function pressToVel(p) { return clamp(Math.round(20 + p * 107), 1, 127); }
@@ -1855,6 +2097,32 @@ function velFromPointer(e) {
 }
 
 /* 右键菜单：命中音符时先选中它，再把坐标交给上层（ViewEdit）弹菜单 */
+function noteMenuKey(e){
+  if(!e.isComposing&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!props.stepOn&&props.view==='piano'&&
+     selection.size&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault();e.stopPropagation();
+    if(dragState.value||panning()||ccDraft||previewBase||!song()||props.locked)return;
+    const notes=[...selection],sign=e.key==='ArrowUp'||e.key==='ArrowRight'?1:-1;
+    if(e.key==='ArrowUp'||e.key==='ArrowDown')return moveNotes(notes,0,sign*(e.shiftKey?12:1));
+    let delta=sign*(e.shiftKey?1:Math.max(1,Math.round(song().tpb*props.snapRatio)));
+    if(!e.shiftKey&&props.frameSnap?.fps){
+      const tick=notes[0].start;
+      delta=snapTick(song().secToTick(Math.max(0,song().baseSec(tick)+sign/props.frameSnap.fps)))-tick;
+    }
+    return moveNotes(notes,delta,0);
+  }
+  if(e.isComposing||!(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')))return;
+  e.preventDefault();e.stopPropagation();
+  if(!song()||!curTrack()||dragState.value||panning()||ccDraft)return;
+  const box=canvas.value.getBoundingClientRect();
+  const note=selection.values().next().value;
+  const tick=note?.start??snapTick(xToTick(box.width/2));
+  emit('ctxmenu',{
+    x:box.left+clamp(tickToX(tick),8,box.width-8),
+    y:box.top+(note&&props.view==='piano'?clamp(midiToY(note.midi),8,box.height-8):box.height/2),
+    hit:!!note,tick,midi:note?.midi??yToMidi(box.height/2),anchor:canvas.value,
+  });
+}
 function onCtxMenu(e) {
   const s = song(), tr = curTrack();
   if (!s || !tr) { emit('ctxmenu', { x: e.clientX, y: e.clientY, hit: false, tick: 0, midi: 60 }); return; }
@@ -1864,13 +2132,15 @@ function onCtxMenu(e) {
   if (n && !selection.has(n)) { selection.clear(); selection.add(n); emit('select'); draw(); }
   emit('ctxmenu', {
     x: e.clientX, y: e.clientY,
-    hit: !!(n || selection.size),
+    hit: !!(n || selection.size),anchor:canvas.value,
     tick: snapTick(xToTick(x)),
     midi: yToMidi(y),
   });
 }
 function onWheel(e) {
   e.preventDefault();
+  if (dragState.value || ccDraft || panning() || seekTick!=null) return;
+  manualNavigation();
   const rect = canvas.value.getBoundingClientRect();
   const mx = clamp(e.clientX - rect.left, 0, rect.width);
   if (props.view === 'score') {
@@ -1989,38 +2259,38 @@ function selInfo() {
 }
 function setSelBend(v) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('MPE 弯音');
+  if (!pushState('MPE 弯音')) return 0;
   for (const n of selection) n.bend = clamp(Number(v) || 0, -12, 12);
   afterEdit();
 }
 function setSelVel(v) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('力度');
+  if (!pushState('力度')) return 0;
   for (const n of selection) n.vel = clamp(Math.round(v), 1, 127);
   afterEdit();
 }
 function setSelMidi(m) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('移调');
+  if (!pushState('移调')) return 0;
   for (const n of selection) n.midi = clamp(Math.round(m), 0, 127);
   afterEdit();
 }
 function setSelStart(t) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('移动');
+  if (!pushState('移动')) return 0;
   for (const n of selection) { const d = Math.round(t) - n.start; n.start = Math.max(0, Math.round(t)); n.end = Math.max(n.start + 1, n.end + d); }
   afterEdit();
 }
 function setSelLen(l) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('编辑');
+  if (!pushState('编辑')) return 0;
   for (const n of selection) n.end = Math.max(n.start + 1, n.start + Math.round(l));
   afterEdit();
 }
 /* 力度曲线：arr 为按 start 排序后每个选中音符的新力度（1-127） */
 function applyVelCurve(arr) {
   const tr = curTrack(); if (!tr || !selection.size || !arr) return 0;
-  pushState('力度');
+  if (!pushState('力度')) return 0;
   const sorted = [...selection].sort((a, b) => a.start - b.start);
   sorted.forEach((n, i) => { const v = arr[i]; if (v != null) n.vel = clamp(Math.round(v), 1, 127); });
   afterEdit();
@@ -2029,7 +2299,7 @@ function applyVelCurve(arr) {
 /* 列表编辑器：用新数组整体替换当前轨道音符（单个撤销点） */
 function replaceNotes(arr) {
   const tr = curTrack(); if (!tr || !arr) return;
-  pushState('编辑');
+  if (!pushState('编辑')) return 0;
   tr.notes = arr;
   selection.clear();
   afterEdit();
@@ -2062,7 +2332,7 @@ function selectNotes(arr) {
 /* 列表编辑器保存：按选中顺序写回草稿值 */
 function applyDraft(arr) {
   const tr = curTrack(); if (!tr || !selection.size || !arr) return;
-  pushState('编辑');
+  if (!pushState('编辑')) return 0;
   const sorted = [...selection].sort((a, b) => a.start - b.start);
   sorted.forEach((n, i) => {
     const d = arr[i]; if (!d) return;
@@ -2088,7 +2358,7 @@ function beginPreview(order) {
   // 上一次预览没提交就开新的：先把它的结构变更撤干净，避免新增音符泄漏到轨道
   if (previewBase) restorePreviewBase();
   const tr = curTrack();
-  if (!tr || !selection.size) { previewBase = null; return 0; }
+  if (!tr || !selection.size || !ensureWritable()) { previewBase = null; return 0; }
   const arr = (Array.isArray(order) && order.length) ? order.filter((n) => tr.notes.includes(n)) : [...selection];
   if (!arr.length) { previewBase = null; return 0; }
   previewBase = {
@@ -2145,7 +2415,7 @@ function commitPreview() {
   const extras = pb.extra.slice();
   const affected = pb.changed || pb.notes.length;
   restorePreviewBase();                 // 回到预览前，快照才是「修改前」
-  pushState('编辑');                    // 预览 + 结构变更一起落成一个撤销点
+  if (!pushState('编辑')) { cancelPreview(); return 0; }
   pb.notes.forEach((n, i) => {
     const a = final[i];
     n.start = a.start; n.end = a.end; n.midi = a.midi; n.vel = a.vel; n.muted = a.muted;
@@ -2176,6 +2446,7 @@ function editNote(note, patch) {
   for (let i = 0; i < s.tracks.length; i++) {
     const tr = s.tracks[i];
     if (!tr.notes.includes(note)) continue;
+    if(!ensureWritable(i))return 0;
     pushStateForTrack(i, '编辑');
     Object.assign(note, patch);
     afterEdit();
@@ -2190,6 +2461,7 @@ function deleteNoteExternal(note) {
     const tr = s.tracks[i];
     const k = tr.notes.indexOf(note);
     if (k < 0) continue;
+    if(!ensureWritable(i))return 0;
     pushStateForTrack(i, '删除音符');
     tr.notes.splice(k, 1);
     selection.delete(note);
@@ -2202,7 +2474,7 @@ function deleteNoteExternal(note) {
 function insertKeySwitch(midi, tick, len) {
   const tr = curTrack(), s = song();
   if (!tr || !s) return 0;
-  pushState('添加音符');
+  if (!pushState('添加音符')) return 0;
   const st = Math.max(0, Math.round(tick || 0));
   tr.notes.push({ start: st, end: st + Math.max(30, Math.round(len || (s.tpb / 2))), midi: clamp(Math.round(midi), 0, 24), vel: 100 });
   afterEdit();
@@ -2224,7 +2496,7 @@ function selSpan() {
 function addPedal() {
   const tr = curTrack(); if (!tr) return 0;
   const span = selSpan(); if (!span) return 0;
-  pushState('延音踏板');
+  if (!pushState('延音踏板')) return 0;
   const arr = tr.ccs = tr.ccs || [];
   const { a, b } = span;
   arr.push({ tick: a, cc: 64, cv: 127 });
@@ -2236,12 +2508,11 @@ function addPedal() {
 function delPedal() {
   const tr = curTrack(); if (!tr) return 0;
   const span = selSpan(); if (!span || !(tr.ccs || []).length) return 0;
-  pushState('延音踏板');
-  const before = tr.ccs.length;
-  tr.ccs = tr.ccs.filter(c => !(c.cc === 64 && c.tick >= span.a && c.tick <= span.b));
-  const removed = before - tr.ccs.length;
-  if (removed) afterEdit();
-  else { redoStack.length = 0; undoStack.pop(); reflectEdit(song(),'midi','drop'); }
+  const next=tr.ccs.filter(c => !(c.cc === 64 && c.tick >= span.a && c.tick <= span.b));
+  const removed=tr.ccs.length-next.length;
+  if(!removed||!pushState('延音踏板'))return 0;
+  tr.ccs=next;
+  afterEdit();
   return removed;
 }
 function canUndo() { return undoStack.length > 0; }
@@ -2287,7 +2558,7 @@ function snapSelToAudio() {
   const secPerTick = s.totalSec > 0 ? s.totalSec / s.totalTicks : 60 / 120 / s.tpb;
   const winSec = 0.08;
   const arr = selection.size ? [...selection] : tr.notes.slice();
-  pushState('对齐');
+  if (!pushState('对齐')) return 0;
   let moved = 0;
   for (const n of arr) {
     const sec = n.start * secPerTick;
@@ -2333,7 +2604,7 @@ defineExpose({
   selectAll, selectNone, selCount, selInfo,
   setSelVel, setSelBend, setSelMidi, setSelStart, setSelLen, applyVelCurve, replaceNotes, selNotes, selRef, selectNotes, applyDraft,
   toggleMute, setSelMuted, selMuted,
-  addPedal, delPedal, selSpan, addNote, deleteNotes, pushStateForTrack, notifyExternalEdit, refreshVisual,
+  addPedal, delPedal, selSpan, addNote, deleteNotes, pushStateForTrack, ensureWritable, notifyExternalEdit, refreshVisual,
   // 参数化工具的实时预览（M2）
   beginPreview, previewing, previewCount, applyPreviewNow, commitPreview, cancelPreview,
   // 悬停工具条（M3）
@@ -2342,7 +2613,7 @@ defineExpose({
   setStepCursor, stepBy, stepAt,
   // 轨道级外部编辑（M5）
   editNote, deleteNoteExternal, insertKeySwitch,
-  undo, redo, canUndo, canRedo, clearHistory, historySnapshots,
+  undo, redo, canUndo, canRedo, clearHistory, historySnapshots, recordLyrics,
   snapSelToAudio,
   // 乐谱视图（五线谱）对外：滚动/谱号/插入时值/重绘
   scoreScrollY, scoreClef, insertTicks, insertDot, setInsert, draw,
@@ -2378,14 +2649,14 @@ function startLoop() { if (!raf) raf = requestAnimationFrame(loop); }
 function stopLoop() { if (raf) { cancelAnimationFrame(raf); raf = 0; } }
 
 watch(() => song()?.checkpointRevision, () => {
+  cancelInput();
   selection.clear(); emit('select'); markDirty(); draw(); nextTick(ccDrawLane);
 });
 watch(song, (_,previous) => {
+  cancelInput();
   forgetEdits(previous,'midi');
   if (previewBase) { restorePreviewBase(); previewBase = null; }
   clearHistory();
-  if (ccDrawing.value) { releasePointer(); ccDrawing.value = false; ccLast.value = null; }
-  dragState.value = null;
   selection.clear();
   emit('select');
   _autoScale = null;
@@ -2394,22 +2665,34 @@ watch(song, (_,previous) => {
   draw();
 });
 watch(() => props.trackIndex, () => {
+  cancelInput();
   selection.clear(); emit('select'); onHoverLeave();
   markDirty(); draw();
   if (props.ccEnabled) ccDrawLane();
 });
-watch(() => props.editTracks, () => { markDirty(); }, { deep: true });
-watch(() => props.tool, () => { dragState.value = null; markDirty(); draw(); });
+watch(() => props.editTracks, () => {
+  cancelInput();
+  if(previewBase)cancelPreview();
+  // A deselected lane must not retain writable references in a single-track
+  // selection, where the next edit only snapshots the current track.
+  if(selection.size)selectNotes([...selection]);
+  markDirty();
+}, { deep: true });
+watch([() => props.tool, () => props.locked], () => {
+  cancelInput();onHoverLeave();
+  if(props.locked&&previewBase)cancelPreview();
+  for(const el of [canvas.value,ccCanvas.value,ccCanvas2.value])if(el)el.style.cursor=props.tool==='pan'?'grab':props.locked?'not-allowed':'';
+  markDirty(); draw();
+});
 // 视图切换（卷帘 ↔ 五线谱）：绘制是按需重绘的，不标脏就不会自己画
-watch(() => props.view, () => { dragState.value = null; scoreScrollY.value = 0; markDirty(); nextTick(draw); });
-watch(() => props.ccNumber, () => ccDrawLane());
-watch(() => props.cc2Number, () => ccDrawLane());
-watch([() => props.ccEnabled, () => props.cc2Enabled], ([first, second]) => {
-  if (!first || !second) ccUp();
+watch(() => props.view, () => { cancelInput(); scoreScrollY.value = 0; markDirty(); nextTick(draw); });
+watch([() => props.ccNumber, () => props.cc2Number], () => { cancelInput(); ccDrawLane(); });
+watch([() => props.ccEnabled, () => props.cc2Enabled], () => {
+  cancelInput();
   resizeRoll(availH());
   markDirty();
 }, { flush: 'post' });
-watch(() => props.ccMode, () => markDirty());
+watch(() => props.ccMode, () => { cancelInput(); markDirty(); });
 watch(() => props.scaleMode, () => { markDirty(); draw(); });
 watch(() => props.scaleSpec, () => { markDirty(); draw(); }, { deep: true });
 /* 着色方案、默认力度、步进参数都是「只影响绘制」的 prop：没有这个 watch，
@@ -2440,6 +2723,7 @@ onMounted(async () => {
     };
     syncVisible();
     ro = new ResizeObserver(() => {
+      cancelInput();
       resizeRoll(availH());
       syncVisible();
       // Width-only changes (sidebar, inspector) also invalidate hit geometry.
@@ -2454,8 +2738,9 @@ onMounted(async () => {
   startLoop();
 });
 onActivated(() => { markDirty(); startLoop(); });
-onDeactivated(stopLoop);
+onDeactivated(() => { cancelInput(); stopLoop(); });
 onBeforeUnmount(() => {
+  cancelInput();
   stopLoop();
   if (ro) { ro.disconnect(); ro = null; }
   if (palObs) { palObs.disconnect(); palObs = null; }
@@ -2466,21 +2751,30 @@ onBeforeUnmount(() => {
   <div class="ed-roll-frame" :class="{ piano: view === 'piano' }" @wheel.prevent="onWheel">
     <template v-if="view === 'piano'">
       <div class="roll-corner">{{ previewPitch == null ? meterText : noteName(previewPitch) }}</div>
-      <canvas ref="ruler" class="roll-ruler" aria-hidden="true"></canvas>
+      <canvas ref="ruler" class="roll-ruler" :aria-label="t('播放位置')" @pointerdown="rulerGesture.down"></canvas>
       <div class="roll-keybed">
         <canvas ref="keys" class="roll-keys" :title="t('试听')" :style="{ height: H + 'px' }"
-                @pointerdown="previewKey" @pointerup="releaseKey" @pointercancel="releaseKey" @pointerleave="releaseKey"></canvas>
-        <div v-if="ccEnabled" class="cc-caption">{{ ccNumber === PB_LANE ? 'PB' : 'CC ' + ccNumber }}</div>
-        <div v-if="ccEnabled && cc2Enabled" class="cc-caption">{{ cc2Number === PB_LANE ? 'PB' : 'CC ' + cc2Number }}</div>
+                @pointerdown="keyGesture.down"></canvas>
+        <div v-if="ccEnabled" class="cc-caption">{{ laneName(ccNumber) }}</div>
+        <div v-if="ccEnabled && cc2Enabled" class="cc-caption">{{ laneName(cc2Number) }}</div>
       </div>
     </template>
     <div class="ed-canvas-wrap" ref="wrap" data-guide="edit-canvas" @contextmenu.prevent="onCtxMenu">
-      <canvas ref="canvas" :style="{ height: H + 'px' }" @pointerdown="onDown" @pointermove="onMove($event); onHoverMove($event)" @pointerup="onUp" @pointercancel="onUp" @pointerleave="onUp(); onHoverLeave()"></canvas>
+      <canvas ref="canvas" :style="{ height: H + 'px' }" tabindex="0" :aria-label="t(props.view==='score'?'乐谱':'钢琴卷帘')"
+        aria-keyshortcuts="Shift+F10 ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight" aria-haspopup="menu" @keydown="noteMenuKey"
+        @pointerdown="beginRoll" @pointermove="onHoverMove" @pointerleave="onHoverLeave"></canvas>
+      <output v-if="gestureLabel" class="roll-edit-label" :style="{left:gestureLabel.x+'px',top:gestureLabel.y+'px'}">{{ gestureLabel.text }}</output>
       <div v-if="ccEnabled" class="cc-lane" :style="{ height: CC_LANE_H + 'px' }">
-        <canvas ref="ccCanvas" class="cc-lane-canvas" @pointerdown="ccDown" @pointermove="ccMove" @pointerup="ccUp" @pointercancel="ccUp" @pointerleave="ccUp"></canvas>
+        <canvas ref="ccCanvas" class="cc-lane-canvas" tabindex="0" :aria-label="laneName(ccNumber)"
+          :title="laneName(ccNumber)+' · ←→ ↑↓ · '+(ccNumber===VELOCITY_LANE?t('恢复默认')+' Del':'Insert / Del · Shift+←→')"
+          @keydown="ccKey" @blur="cursorAt($event.currentTarget,null)" @pointerdown="beginRoll" @pointermove="ccHover" @contextmenu.stop.prevent="deleteController"></canvas>
+        <output class="cc-label" v-if="ccCursor?.root===ccCanvas">{{ccCursor.label}}</output>
       </div>
       <div v-if="ccEnabled && cc2Enabled" class="cc-lane" :style="{ height: CC_LANE_H + 'px' }">
-        <canvas ref="ccCanvas2" class="cc-lane-canvas" @pointerdown="ccDown" @pointermove="ccMove" @pointerup="ccUp" @pointercancel="ccUp" @pointerleave="ccUp"></canvas>
+        <canvas ref="ccCanvas2" class="cc-lane-canvas" tabindex="0" :aria-label="laneName(cc2Number)"
+          :title="laneName(cc2Number)+' · ←→ ↑↓ · '+(cc2Number===VELOCITY_LANE?t('恢复默认')+' Del':'Insert / Del · Shift+←→')"
+          @keydown="ccKey" @blur="cursorAt($event.currentTarget,null)" @pointerdown="beginRoll" @pointermove="ccHover" @contextmenu.stop.prevent="deleteController"></canvas>
+        <output class="cc-label" v-if="ccCursor?.root===ccCanvas2">{{ccCursor.label}}</output>
       </div>
     </div>
   </div>
@@ -2493,7 +2787,12 @@ onBeforeUnmount(() => {
 }
 .ed-roll-frame.piano { display: grid; grid-template-columns: 50px minmax(0,1fr); grid-template-rows: 22px minmax(0,1fr); }
 .roll-ruler, .roll-keys { display: block; width: 100%; min-width: 0; }
-.roll-ruler { height: 22px; }
+.roll-ruler { height: 22px; cursor: pointer; touch-action: none; }
+.roll-edit-label {
+  pointer-events: none; position: absolute; z-index: 2; padding: 5px 8px; white-space: pre;
+  font: 600 var(--fs-xs) var(--font-num); font-variant-numeric: tabular-nums;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--r-sm);
+}
 .roll-keys { cursor: pointer; touch-action: none; }
 .roll-keybed { overflow: hidden; }
 .roll-corner, .cc-caption {
@@ -2504,6 +2803,8 @@ onBeforeUnmount(() => {
 .cc-caption { height: v-bind('CC_LANE_H + "px"'); border-top: 1px solid var(--hairline); box-sizing: border-box; }
 .ed-canvas-wrap { position: relative; width: 100%; height: 100%; overflow: hidden; }
 .ed-canvas-wrap canvas { display: block; width: 100%; cursor: crosshair; touch-action: none; }
-.cc-lane { border-top: 1px solid var(--hairline); background: var(--surface); }
+.cc-lane {position:relative;border-top:1px solid var(--hairline);background:var(--surface)}
+.cc-label {position:absolute;right:6px;top:4px;padding:1px 5px;font-size:var(--fs-xs);background:var(--surface);color:var(--text);pointer-events:none}
+.cc-lane-canvas:focus-visible,.ed-canvas-wrap>canvas:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
 .cc-lane-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 </style>

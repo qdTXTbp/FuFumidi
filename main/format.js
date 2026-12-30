@@ -1,7 +1,7 @@
 'use strict';
 
-// The renderer submits opaque grants. Only a file input/drop and a native
-// directory picker can grant access. Each child handles one request and exits.
+// The renderer submits opaque grants. Input sources come from an OS picker,
+// a drop, or a verified local audio index entry. Destination stays picker-only.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
@@ -257,6 +257,20 @@ function registerFormatIpc(deps) {
     return result.canceled ? {canceled:true} : inputs(result.filePaths);
   });
   on('drop',inputs);
+  on('library',async id=>{
+    // Never accept a renderer-supplied path. Recheck disk identity, including
+    // the case where the original was replaced or the drive went offline.
+    guard(typeof id==='string' && /^audio:[0-9a-f-]{36}$/i.test(id));
+    const library=deps.getAudioLibrary?.();
+    guard(library,'missing');
+    const row=await library.source(id).catch(()=>null);
+    guard(row && row.id===id,'missing');
+    guard(row.startSec==null && row.endSec==null,'invalid');
+    const file=await identify(row.path);
+    guard(file.size===row.size && file.modified===row.mtimeMs &&
+      file.inode===row.ino && file.dev===row.dev,'changed');
+    return {files:[source.add(file)],ignored:[],sourceVersion:row.fp};
+  });
   on('release',ids=>{
     guard(Array.isArray(ids) && ids.length<=MAX_ITEMS,'invalid');
     for (const id of ids) source.remove(id);

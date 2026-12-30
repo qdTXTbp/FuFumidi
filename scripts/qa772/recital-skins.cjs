@@ -140,21 +140,22 @@ async function stageQA(){
     }
     return changed;
   };
-  for(const lanes of [4,6]){
+  {
+    const lanes=6;
     const sim={
       lanes,mode:'fall',options:{speed:1,device:'keyboard',reduceMotion:true,veil:false},
       now:0,show:{camera:'wide',effect:'none'},music:{bars:[]},
       chart:{targets:[]},stats:{combo:0},hits:[],holds:new Map(),status:new Uint8Array(64),
       begin:0,limit:0,window:140,visualAt:()=>true
     };
-    const opts={theme:preset(50),focus:true,media:true,keys:lanes===4?['KeyD','KeyF','KeyJ','KeyK']:['KeyA','KeyS','KeyD','KeyJ','KeyK','KeyL'],beat:500,feel:{delta:true}};
+    const opts={theme:preset(50),focus:true,media:true,keys:['KeyA','KeyS','KeyD','KeyJ','KeyK','KeyL'],beat:500,feel:{delta:true}};
     const capture=(items,veil=false,noteMode='normal')=>{
       sim.options.veil=veil;sim.options.noteMode=noteMode;
       sim.chart.targets=items;sim.limit=items.length;
       run(sim,opts);return data();
     };
     const clean=capture([]);
-    const tap=[{at:lanes===4?703:919,end:971,lane:1,kind:'tap',pitch:61}];
+    const tap=[{at:919,end:971,lane:1,kind:'tap',pitch:61}];
     const dim=capture(tap,true);
     check(diff(clean,dim)===0,lanes+'K tap hidden over veil');
     const areas=['hard','normal','easy'].map(m=>diff(clean,capture(tap,false,m)));

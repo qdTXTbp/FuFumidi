@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import { t } from '../../core/i18n.js';
+import { pointerDrag } from '../../core/direct-manipulation.js';
 import { themeColor } from '../../core/palette.js';
 import { noteName } from '../../core/util.js';
 import { iterBars } from '../../core/timeline.js';
@@ -11,7 +12,7 @@ const p=defineProps({
   track:Object,tracks:Array,clip:Object,clips:Array,revision:Number,picked:Array,
   timeline:Object,tpb:Number,grid:Number,head:Number,playTick:Number,zoom:Number,left:Number,locked:Boolean
 });
-const emit=defineEmits(['patch','select','seek','pan','zoom','loop']);
+const emit=defineEmits(['patch','select','seek','pan','zoom','loop','interacting']);
 const surface=ref(null),board=ref(null),lane=ref(0),guitar=ref(false),depth=ref(1),cycles=ref(3);
 const hint=ref(''),row=ref(15),width=ref(0),height=ref(0),top=ref(76);
 const pitchSteps=computed(()=>Math.max(3,Math.floor((height.value-ruler-62)/row.value)));
@@ -196,29 +197,31 @@ function point(x,y){
   return {tick:clamp(local(x),p.clip.offsetTick,p.clip.endTick-shift.value-1),cv:y>=height.value-6?0:velAt(y)};
 }
 function down(e){
-  if(e.button>1||gesture)return;
+  if(gesture)return false;
   board.value.focus({preventScroll:true});
   hint.value='';
   const {x,y}=where(e);
-  if(x<p.head)return;
-  if(y<ruler){emit('seek',local(x)+shift.value);return;}
+  if(x<p.head)return false;
+  if(y<ruler){emit('seek',local(x)+shift.value);return false;}
   let mode='box',points=[];
   const additive=e.ctrlKey||e.shiftKey||e.metaKey;
   const found=hit(x,y);
   if(e.button===1)mode='pan';
   else if(y>=floor.value&&lane.value){
-    if(p.locked)return;
+    if(p.locked)return false;
     mode='cc';points=[point(x,y)];
   }else if(found){
     const {n,i}=found;
-    if(additive&&p.picked.includes(i)){emit('select',p.picked.filter(j=>j!==i));return;}
+    if(additive&&p.picked.includes(i)){emit('select',p.picked.filter(j=>j!==i));return false;}
     if(!p.picked.includes(i))emit('select',additive?[...p.picked,i]:[i]);
-    if(p.locked)return;
+    if(p.locked)return false;
     mode=y>=floor.value?'velocity':Math.abs(at(n.end+shift.value)-x)<5?'end':'move';
   }else if(!additive)emit('select',[]);
-  if(y>=floor.value&&mode==='box')return;
-  gesture={mode,points,x,y,dx:0,dy:0,vel:velAt(y),id:e.pointerId,base:additive?p.picked:[]};
-  board.value.setPointerCapture(e.pointerId);
+  if(y>=floor.value&&mode==='box')return false;
+  gesture={mode,points,x,y,dx:0,dy:0,vel:velAt(y),id:e.pointerId,base:additive?p.picked:[],
+    prior:p.picked,left:p.left,clip:p.clip,track:p.track,revision:p.revision};
+  emit('interacting',true);
+  return gesture;
 }
 function move(e){
   const d=gesture,{x,y}=where(e);
@@ -237,7 +240,11 @@ function move(e){
 }
 function up(e){
   if(!gesture||e.pointerId!==gesture.id)return;
+  const {x,y}=where(e);
+  if(gesture.mode!=='pan'&&(x<p.head||x>=width.value||y<ruler||y>=height.value))return rollback('outside');
+  if(gesture.clip!==p.clip||gesture.track!==p.track||gesture.revision!==p.revision)return rollback('change');
   const d=gesture;gesture=null;
+  emit('interacting',false);
   if(d.mode==='cc'){
     const ccs=drawController(p.track,lane.value,d.points);
     if(ccs)emit('patch',{ccs});
@@ -250,7 +257,21 @@ function up(e){
   }else if(d.edit&&(d.edit.move||d.edit.shift||d.edit.extend))edit(d.edit);
   queueDraw();
 }
-function cancel(){if(gesture){gesture=null;queueDraw();}}
+function rollback(reason){
+  const d=gesture;
+  if(!d)return;
+  gesture=null;
+  emit('interacting',false);
+  if(reason!=='change'&&reason!=='route'&&d.track===p.track&&d.clip===p.clip&&d.revision===p.revision){
+    if(d.mode==='pan')emit('pan',d.left-p.left);
+    else emit('select',d.prior);
+  }
+  queueDraw();
+}
+const bindDrag=button=>pointerDrag({button,threshold:3,start:down,move,tap:up,commit:up,cancel:rollback});
+const editGesture=bindDrag(0),panGesture=bindDrag(1);
+function startGesture(e){(e.button===1?panGesture:editGesture).down(e);}
+function cancel(reason='escape'){editGesture.cancel(reason);panGesture.cancel(reason);}
 function insert(e){
   const {x,y}=where(e);
   if(p.locked||x<p.head||y<ruler||y>=floor.value||hit(x,y))return;
@@ -259,6 +280,7 @@ function insert(e){
   edit({insert:{start,midi:pitch(y),length:p.grid===1?Math.max(1,Math.round(p.tpb/2)):p.grid}},[]);
 }
 function wheel(e){
+  if(gesture)return;
   if(e.ctrlKey||e.metaKey)emit('zoom',e.deltaY<0?1.2:1/1.2);
   else if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY))emit('pan',(e.deltaX||e.deltaY)/p.zoom);
   else top.value=clamp(top.value-3*Math.sign(e.deltaY),pitchSteps.value-1,127);
@@ -275,14 +297,16 @@ function key(e){
   else return;
   e.preventDefault();e.stopPropagation();
 }
-watch([()=>p.clip.id,()=>p.track],()=>{cancel();hint.value='';center();});
+watch([()=>p.clip.id,()=>p.track],()=>{cancel('change');hint.value='';center();});
+watch([()=>p.revision,()=>p.locked,()=>p.clip,()=>p.zoom,()=>p.grid,()=>p.head,lane],()=>cancel('change'));
 watch([()=>p.zoom,()=>p.left,()=>p.picked,()=>p.clip,()=>p.revision,top,row,lane],queueDraw);
 onMounted(()=>{
   observer=new ResizeObserver(updateSize);observer.observe(surface.value);updateSize();
   themeObserver=new MutationObserver(queueDraw);
   themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
 });
-onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAnimationFrame(frame);});
+onDeactivated(()=>cancel('route'));
+onBeforeUnmount(()=>{cancel('route');observer?.disconnect();themeObserver?.disconnect();cancelAnimationFrame(frame);});
 </script>
 
 <template>
@@ -316,8 +340,8 @@ onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAn
       </template>
     </div>
     <div class="piano" ref="surface">
-      <canvas ref="board" tabindex="0" :aria-label="t('钢琴卷帘')" @keydown="key" @pointerdown="down" @pointermove="move" @pointerup="up"
-        @lostpointercapture="cancel" @pointercancel="cancel" @wheel.prevent="wheel" @dblclick="insert" />
+      <canvas ref="board" tabindex="0" :aria-label="t('钢琴卷帘')" @keydown="key" @pointerdown="startGesture"
+        @wheel.prevent="wheel" @dblclick="insert" />
       <i v-if="headX>=head&&headX<width" :style="{left:headX+'px'}"></i>
       <span v-if="hint" role="status">{{hint}}</span>
     </div>

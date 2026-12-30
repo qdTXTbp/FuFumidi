@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic timing exercise. This B-flat part has two independent voices. -->
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>校准 · B-flat</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>12</divisions><time><beats>7</beats><beat-type>8</beat-type></time><clef><sign>G</sign><line>2</line></clef><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>
+      <barline location="left"><repeat direction="forward"/></barline>
+      <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type><sound tempo="96"/></direction>
+      <note id="a1"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification><notations><tuplet type="start"/></notations></note>
+      <note id="a2"><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>
+      <note id="a3"><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification><notations><tuplet type="stop"/></notations></note>
+      <note id="a4"><pitch><step>A</step><octave>4</octave></pitch><duration>18</duration><voice>1</voice><type>quarter</type><dot/></note>
+      <note id="a5"><pitch><step>E</step><octave>4</octave></pitch><duration>12</duration><tie type="start"/><voice>1</voice><type>quarter</type><notations><tied type="start"/></notations></note>
+      <backup><duration>42</duration></backup>
+      <note id="b1"><pitch><step>E</step><octave>3</octave></pitch><duration>18</duration><voice>2</voice><type>quarter</type><dot/></note>
+      <note id="b2"><pitch><step>C</step><octave>3</octave></pitch><duration>24</duration><voice>2</voice><type>half</type></note>
+    </measure>
+    <measure number="2">
+      <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>142</per-minute></metronome></direction-type><sound tempo="142"/></direction>
+      <note id="a6"><pitch><step>E</step><octave>4</octave></pitch><duration>6</duration><tie type="stop"/><voice>1</voice><type>eighth</type><notations><tied type="stop"/></notations></note>
+      <note id="a7"><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>12</duration><voice>1</voice><type>quarter</type></note>
+      <note id="a8"><pitch><step>B</step><octave>4</octave></pitch><duration>24</duration><voice>1</voice><type>half</type></note>
+      <backup><duration>42</duration></backup>
+      <note id="b3"><pitch><step>D</step><octave>3</octave></pitch><duration>24</duration><voice>2</voice><type>half</type></note>
+      <note id="b4"><pitch><step>A</step><octave>3</octave></pitch><duration>18</duration><voice>2</voice><type>quarter</type><dot/></note>
+      <barline location="right"><repeat direction="backward"/></barline>
+    </measure>
+    <measure number="3">
+      <attributes><time><beats>11</beats><beat-type>16</beat-type></time></attributes>
+      <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>84</per-minute></metronome></direction-type><sound tempo="84"/></direction>
+      <note id="a9"><pitch><step>D</step><octave>4</octave></pitch><duration>12</duration><voice>1</voice><type>quarter</type></note>
+      <note id="a10"><pitch><step>C</step><alter>1</alter><octave>4</octave></pitch><duration>9</duration><voice>1</voice><type>eighth</type><dot/></note>
+      <note id="a11"><pitch><step>A</step><octave>4</octave></pitch><duration>12</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+    <measure number="4">
+      <attributes><time><beats>5</beats><beat-type>4</beat-type></time></attributes>
+      <note id="a12"><pitch><step>D</step><octave>5</octave></pitch><duration>48</duration><voice>1</voice><type>whole</type></note>
+      <note id="silence"><rest/><duration>12</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>

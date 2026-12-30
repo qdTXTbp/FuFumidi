@@ -20,6 +20,7 @@ engine/cover_segments.py text eol=lf
 engine/cover_mix.py text eol=lf
 engine/rvc/adapter.py text eol=lf
 engine/rvc/audio_stream.py text eol=lf
+engine/rvc/optional.py text eol=lf
 engine/rvc/resources.py text eol=lf
 engine/rvc/compat/configs/__init__.py text eol=lf
 engine/rvc/compat/configs/config.py text eol=lf

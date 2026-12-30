@@ -44,6 +44,8 @@ async function listen(){
     player.seek(from);playing.value=true;busy.value=false;
     const frame=()=>{
       if(id!==serial)return;
+      const problem=player.outputIssue||player.backing?.issue;
+      if(problem){error.value=errorText(problem);stop();return;}
       sim.advance(player.position);player.tick(sim);
       if(sim.complete)stop();else raf=requestAnimationFrame(frame);
     };

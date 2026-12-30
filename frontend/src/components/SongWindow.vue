@@ -6,6 +6,7 @@ const props = defineProps({
   rowHeight: { type: Number, required: true },
   pinned: String,
   resetKey: String,
+  selectRange: Function,
 });
 const viewport = ref(null);
 const top = ref(0);
@@ -55,7 +56,8 @@ function remember(e) {
   focused.value = props.items[index]?.id;
 }
 async function move(e) {
-  if (!windowed.value || e.altKey || e.ctrlKey || e.metaKey) return;
+  const extend = e.shiftKey && props.selectRange;
+  if (e.altKey || (!extend && (!windowed.value || e.ctrlKey || e.metaKey))) return;
   const row = e.target.closest('[data-song-index]');
   if (!row || (e.target !== row && e.target.type !== 'checkbox')) return;
   const current = Number(row.dataset.songIndex);
@@ -67,6 +69,9 @@ async function move(e) {
   e.stopPropagation();
   e.preventDefault();
   const next = Math.max(0, Math.min(last, target));
+  // The virtual window captures navigation before row handlers. Delegate
+  // range selection using real list members, including off-screen targets.
+  if (extend) props.selectRange(e, props.items[next], props.items[current]);
   const y = next * props.rowHeight;
   const root = viewport.value;
   if (y < top.value) root.scrollTop = y;
@@ -74,7 +79,7 @@ async function move(e) {
   sync();
   await nextTick();
   const el = root.querySelector('[data-song-index="' + next + '"]');
-  (e.target === row ? el : el?.querySelector('input'))?.focus({ preventScroll: true });
+  (e.target === row ? el : el?.querySelector('input'))?.focus({ preventScroll: windowed.value });
 }
 </script>
 

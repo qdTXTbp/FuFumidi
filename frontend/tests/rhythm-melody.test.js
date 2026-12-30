@@ -1,3 +1,4 @@
+const lanes=6;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { autoChart, adapt, chartHash, chartIssues, settings } from '../src/core/rhythm/chart.js';
@@ -35,7 +36,7 @@ test('off-beat lead survives louder bass ostinato, simultaneous drum hits and a 
   }
   const m=score(notes),before=structuredClone(m.notes);
   assert.deepEqual(line(m),expected);
-  for(const lanes of [4,6])for(const mode of ['fall','perform','story']){
+  for(const mode of ['fall','perform','story']){
     const c=await autoChart(m,{lanes,level:6,mode});
     const ids=new Set(c.targets.flatMap(t=>t.refs));
     for(const n of expected)assert.ok(ids.has(m.notes.indexOf(n)));
@@ -76,7 +77,7 @@ test('a low sustained solo keeps its role under brief high accents in one track'
   const m=score([...ornaments,...solo],['Solo']);
   assert.deepEqual(line(m),solo);
   assert.deepEqual(line(score([...ornaments],['Solo'])),ornaments);
-  for(const lanes of [4,6])for(const mode of ['fall','perform']){
+  for(const mode of ['fall','perform']){
     const chart=await autoChart(m,{level:6,lanes,mode});
     const main=chart.targets.filter(t=>!t.optional);
     assert.ok(main.length>=6);
@@ -144,7 +145,6 @@ test('7.7.2 hashes and hold releases remain reproducible independently of the ne
   const m=await decodeScore(await readSelection('selection-01'));
   // Captured using the tagged v7.7.2 generator, not the implementation under test.
   for(const [mode,lanes,level,hash] of [
-    ['fall',4,6,'76acbad43c1180220efc23d198dbe243fac55ab975e99f06bb7bd63107f8d737'],
     ['fall',6,8,'6c58872deb9e6fb9598d75a04846e86f931629fa43f4a5d3a4cfad23c07bb3f8'],
     ['perform',6,8,'4e943a25d21c8e644c87cf0fc1898100c3d24abb593cd5474529c524c2d9dafb'],
     ['story',6,12,'57df9124e71e18879929acfa0a126ec979ef44fda826d5063c293da78d9fe968']

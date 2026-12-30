@@ -2,6 +2,7 @@
 // 多标签页：已打开曲目的浏览器式标签栏（切换 / 关闭 / 关闭全部 / 拖拽排序 / 键盘）。
 // 标签只是曲目入口，不复制 song 数据；关闭标签不会删除曲目。
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
+import {pointerDrag} from '../core/direct-manipulation.js';
 import Icon from './Icon.vue';
 import { useAppStore } from '../stores/app';
 import { useTabsStore } from '../stores/tabs';
@@ -89,6 +90,11 @@ function onTabKey(e, tb, i) {
   const list = store.tabs;
   if (!list.length) return;
   if (e.key === 'F10' && e.shiftKey) { e.preventDefault(); e.stopPropagation(); openTabMenu(e, tb); return; }
+  if(e.altKey && ['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();e.stopPropagation();
+    shiftTab(tb,e.key==='ArrowLeft'?-1:1);
+    return;
+  }
   if (e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault(); e.stopPropagation();
@@ -120,7 +126,8 @@ function menuAction(action) {
   closeTabMenu();
   const tb = store.tabs.find(x => x.id === id);
   if (!tb) return;
-  if (action === 'pin') store.togglePin(id);
+  if(action==='prev'||action==='next')shiftTab(tb,action==='prev'?-1:1);
+  else if (action === 'pin') store.togglePin(id);
   else if (action === 'keep') store.keep(id);
   else if (action === 'group') void editGroup(tb);
   else if (action === 'ungroup') setGroup(id, '');
@@ -262,63 +269,78 @@ function closeTab(e, id) {
   store.close(id, app.playing);
   void syncAfterClose(previous);
 }
-function onDragStart(e, id) {
-  dragId.value = id;
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('application/x-fufumidi-tab', id);
+function nextTab(tb,delta) {
+  const i=store.tabs.findIndex(x=>x.id===tb.id);
+  const other=store.tabs[i+delta];
+  return i>=0&&other&&!!other.pinned===!!tb.pinned?other:null;
 }
-let edgeFrame = 0;
-let edgeSpeed = 0;
-function stopEdgeScroll() {
-  cancelAnimationFrame(edgeFrame);
-  edgeFrame = edgeSpeed = 0;
+function shiftTab(tb,delta) {
+  const to=nextTab(tb,delta);
+  if(to)store.dropAt(tb.id,to.id,delta>0);
 }
-function scrollAtEdge() {
-  edgeFrame = 0;
-  const el = scrollEl.value;
-  if (!el || !dragId.value || !edgeSpeed) return;
-  const previous = el.scrollLeft;
-  el.scrollLeft += edgeSpeed;
-  if (el.scrollLeft !== previous) edgeFrame = requestAnimationFrame(scrollAtEdge);
+const tabGhost=ref(null);
+let edgeFrame=0, pairTarget=null, lastMove=0;
+function targetAt(s) {
+  const hit=document.elementFromPoint(s.x,s.y);
+  const row=hit?.closest('.song-tab[data-song-id]');
+  if(row && scrollEl.value?.contains(row)) {
+    const other=store.tabs.find(x=>x.id===row.dataset.songId);
+    if(!other||other.id===s.payload.id||!!other.pinned!==s.payload.pinned)return null;
+    const rect=row.getBoundingClientRect();
+    return {id:other.id,after:s.x>rect.left+rect.width/2};
+  }
+  const pair=hit?.closest('[data-pair-target]');
+  if(pair&&app.midiSongs.some(x=>x.id===s.payload.id))return {pair};
+  return null;
 }
-function trackDrag(e) {
-  if (!dragId.value) return;
-  e.preventDefault();
-  const r = scrollEl.value.getBoundingClientRect();
-  const margin = Math.min(36, r.width / 4);
-  edgeSpeed = e.clientX < r.left + margin ? -8 : e.clientX > r.right - margin ? 8 : 0;
-  if (!edgeSpeed) stopEdgeScroll();
-  else if (!edgeFrame) edgeFrame = requestAnimationFrame(scrollAtEdge);
+function showDrop(s) {
+  const target=targetAt(s);
+  if(pairTarget!==target?.pair){
+    pairTarget?.classList.remove('midi-tab-target');
+    pairTarget=target?.pair;
+    pairTarget?.classList.add('midi-tab-target');
+  }
+  dragOver.value=target?.id||'';
+  dragAfter.value=!!target?.after;
+  tabGhost.value={name:s.payload.name,valid:!!target,pair:!!target?.pair,
+    style:{transform:'translate3d('+(s.payload.left+s.dx)+'px,'+(s.payload.top+s.dy)+'px,0)',width:s.payload.width+'px'}};
 }
-function leaveStrip(e) {
-  if (e.currentTarget.contains(e.relatedTarget)) return;
-  stopEdgeScroll();
-  dragOver.value = '';
-}
-function dropSide(e, tab) {
-  const from = store.tabs.find(item => item.id === dragId.value);
-  if (!from || from.id === tab.id || !!from.pinned !== !!tab.pinned) return null;
-  const r = e.currentTarget.getBoundingClientRect();
-  return e.clientX >= r.left + r.width / 2;
-}
-function onDragOver(e, tab) {
-  if (!dragId.value) return;
-  const after = dropSide(e, tab);
-  dragOver.value = after === null ? '' : tab.id;
-  dragAfter.value = !!after;
-  e.dataTransfer.dropEffect = after === null ? 'none' : 'move';
-}
-function onDrop(e, tab) {
-  if (!dragId.value) return;
-  e.preventDefault(); e.stopPropagation();
-  const after = dropSide(e, tab);
-  if (after !== null) store.dropAt(dragId.value, tab.id, after);
-  onDragEnd();
+function slide(now){
+  const s=tabDrag.state;
+  if(!s||!s.moved||!scrollEl.value)return;
+  const b=scrollEl.value.getBoundingClientRect(),margin=Math.min(36,b.width*.25);
+  const amount=(s.y>=b.top&&s.y<=b.bottom&&s.x>=b.left&&s.x<=b.right)?
+    Math.max(0,s.x-b.right+margin)-Math.max(0,b.left+margin-s.x):0;
+  if(amount){scrollEl.value.scrollLeft+=amount/margin*Math.min(32,now-lastMove)*.7;showDrop(s);}
+  lastMove=now;edgeFrame=requestAnimationFrame(slide);
 }
 function onDragEnd() {
-  stopEdgeScroll();
-  dragId.value = dragOver.value = '';
+  cancelAnimationFrame(edgeFrame);edgeFrame=0;
+  pairTarget?.classList.remove('midi-tab-target');pairTarget=null;
+  dragId.value=dragOver.value='';tabGhost.value=null;
 }
+const tabDrag=pointerDrag({
+  capture:false,
+  start(e){
+    if(e.target.closest('button'))return false;
+    const item=store.tabs.find(x=>x.id===e.currentTarget.dataset.songId);
+    if(!item)return false;
+    const {left,top,width}=e.currentTarget.getBoundingClientRect();
+    return {id:item.id,pinned:!!item.pinned,name:item.name,left,top,width};
+  },
+  move(e,s){
+    dragId.value=s.payload.id;
+    showDrop(s);
+    if(!edgeFrame){lastMove=performance.now();edgeFrame=requestAnimationFrame(slide);}
+  },
+  commit(e,s){
+    const to=targetAt(s),id=s.payload.id;
+    onDragEnd();
+    if(to?.pair)to.pair.dispatchEvent(new CustomEvent('fufu-pair-midi',{bubbles:true,detail:{midiId:id}}));
+    else if(to)store.dropAt(id,to.id,to.after);
+  },
+  cancel:onDragEnd,
+});
 function cycle(dir) {
   const list = store.tabs;
   const i = list.findIndex(t => t.id === store.activeId);
@@ -347,9 +369,9 @@ onMounted(() => {
   nextTick(updateArrows);
   try { ro = new ResizeObserver(ensureActiveVisible); if (scrollEl.value) ro.observe(scrollEl.value); } catch (e) {}
 });
-onBeforeUnmount(() => { onDragEnd(); window.removeEventListener('keydown', onKeydown, true); try { ro && ro.disconnect(); } catch (e) {} });
+onBeforeUnmount(() => { tabDrag.cancel('unmount');onDragEnd(); window.removeEventListener('keydown', onKeydown, true); try { ro && ro.disconnect(); } catch (e) {} });
 watch(() => store.tabs.map(tab => [tab.id, tab.name, tab.pinned, tab.preview, groupOf(tab.id)]), () => {
-  if (dragId.value && !store.tabs.some(tb => tb.id === dragId.value)) onDragEnd();
+  if (dragId.value && !store.tabs.some(tb => tb.id === dragId.value)) tabDrag.cancel('deleted');
   if (tabMenu.value && !store.tabs.includes(tabMenu.value.tab)) closeTabMenu();
   nextTick(() => { updateArrows(); ensureActiveVisible(); });
 });
@@ -370,17 +392,22 @@ watch(() => [store.activeId, store.tabs.length], () => {
 </script>
 
 <template>
+  <Teleport to="body">
+    <div v-if="tabGhost" class="st-floating" :class="{invalid:!tabGhost.valid}" :style="tabGhost.style" aria-hidden="true">
+      {{tabGhost.pair?t('关联 MIDI'):tabGhost.name}}
+    </div>
+  </Teleport>
   <div class="song-tabs" data-guide="song-tabs">
     <button v-if="overflow" class="st-arrow" :disabled="!canLeft" :title="t('向左滚动标签')" :aria-label="t('向左滚动标签')" @click="scrollTabs(-1)"><Icon name="back" :size="16" /></button>
     <div ref="scrollEl" class="st-scroll" role="tablist" :aria-label="t('已打开曲目')" @scroll="updateArrows" @wheel="onWheel" v-slide-tabs="'tab'"
-         @dragover="trackDrag" @dragleave="leaveStrip" @drop="onDragEnd">
+         >
       <div v-for="(tb, i) in store.tabs" :key="tb.id" class="song-tab" :class="{ on: store.activeId === tb.id, dragging: dragId === tb.id, over: dragOver === tb.id, after: dragOver === tb.id && dragAfter, pinned: tb.pinned, preview: tb.preview }"
            :style="{ '--tab-group': groupColor(tb.id) }"
            role="tab" :aria-selected="store.activeId === tb.id" :tabindex="store.activeId === tb.id || (!store.activeId && i === 0) ? 0 : -1" :data-song-id="tb.id" :title="tb.name + (tb.preview ? ' · ' + t('连播临时标签，双击保留') : '') + (groupOf(tb.id) ? ' · ' + groupOf(tb.id) : '')"
-           draggable="true" @click="pick(tb.id)" @dblclick="store.keep(tb.id)"
+           @pointerdown="tabDrag.down" @click="pick(tb.id)" @dblclick="store.keep(tb.id)"
            @keydown="onTabKey($event, tb, i)"
            @auxclick="$event.button === 1 && closeTab($event, tb.id)"
-           @contextmenu.prevent="openTabMenu($event, tb)" @dragstart="onDragStart($event, tb.id)" @dragover="onDragOver($event, tb)" @drop="onDrop($event, tb)" @dragend="onDragEnd">
+           @contextmenu.prevent="openTabMenu($event, tb)" >
         <Icon v-if="tb.pinned" name="pin" :size="13" class="st-pin" />
         <Icon v-else-if="tb.preview" name="loop" :size="13" class="st-pin" />
         <Icon v-else name="music" :size="13" />
@@ -414,6 +441,8 @@ watch(() => [store.activeId, store.tabs.length], () => {
       <button v-if="groupOf(tabMenu.tab.id)" class="st-menu-item" @click="menuAction('ungroup')"><Icon name="minus" :size="14" />{{ t('取消分组') }}</button>
       <span class="st-menu-sep"></span>
       <button class="st-menu-item" :disabled="tabMenu.tab.pinned" @click="menuAction('close')">{{ t('关闭标签') }}<kbd>{{ shortcuts.tabClose }}</kbd></button>
+      <button class="st-menu-item" :disabled="!nextTab(tabMenu.tab,-1)" @click="menuAction('prev')">{{t('向左移动')}} · Alt ←</button>
+      <button class="st-menu-item" :disabled="!nextTab(tabMenu.tab,1)" @click="menuAction('next')">{{t('向右移动')}} · Alt →</button>
       <button class="st-menu-item" @click="menuAction('others')">{{ t('关闭其他标签') }}</button>
       <button class="st-menu-item" @click="menuAction('left')">{{ t('关闭左侧标签') }}</button>
       <button class="st-menu-item" @click="menuAction('right')">{{ t('关闭右侧标签') }}</button>
@@ -495,4 +524,10 @@ watch(() => [store.activeId, store.tabs.length], () => {
 .st-all-group { max-width: 90px; font-size: var(--fs-xs); }
 kbd { margin-left: auto; color: var(--text3); font-size: var(--fs-xs); }
 @media (max-width: 760px) { .st-arrow { display: none; } .song-tab { max-width: 165px; } }
+.song-tab{touch-action:pan-y;cursor:grab;}
+.st-floating{position:fixed;z-index:13000;pointer-events:none;left:0;top:0;height:32px;line-height:32px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;border:1px solid var(--accent);color:var(--ink);background:var(--surface);
+  padding:0 var(--sp-2);font-size:var(--fs-sm);border-radius:var(--r-sm);box-sizing:border-box;box-shadow:0 5px 16px var(--shade);}
+.st-floating.invalid{border-color:var(--hairline);opacity:.8;}
+:global(.midi-tab-target){outline:2px solid var(--accent);outline-offset:-2px;}
 </style>

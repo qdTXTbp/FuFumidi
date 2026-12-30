@@ -7,7 +7,9 @@ import { useAppStore } from '../../stores/app';
 import { useSingerStore } from '../../stores/singer';
 import { useDiffsingerStore } from '../../stores/diffsinger';
 import SingerChoices from './SingerChoices.vue';
+import DiffSingerMaker from './DiffSingerMaker.vue';
 import Icon from '../Icon.vue';
+import { isFileDrag, leftDropZone } from '../../core/creation/file-drop.js';
 
 const props = defineProps({ visible: Boolean });
 const emit = defineEmits(['editor','banks']);
@@ -15,7 +17,7 @@ const app = useAppStore();
 const singer = useSingerStore();
 const ds = useDiffsingerStore();
 const steps = ['环境与试唱','数据集','训练参数','导入与验收'];
-const page = ref(0);
+const page = ref(bridge?.dsStudio ? -1 : 0);
 const params = reactive({ project: 'myvoice', experiment: 'myvoice_exp', name: '', author: '',
   maxUpdates:100000, saveInterval:5000, memory:'6g_safe', checkpoint:0 });
 const clips = ref([]);
@@ -34,9 +36,32 @@ function silence() {
   if (url) URL.revokeObjectURL(url);
   url = listening.value = '';
 }
-onBeforeUnmount(() => { silence(); if (task) task.aborted = true; });
-onDeactivated(silence);
-watch([page, () => props.visible], () => { silence(); issue.value = message.value = ''; });
+const accepting=ref(false);
+function clearDrop(){
+  accepting.value=false;
+  window.removeEventListener('blur',clearDrop);
+  window.removeEventListener('dragend',clearDrop,true);
+  window.removeEventListener('keydown',escapeDrop,true);
+}
+function escapeDrop(e){ if(e.key==='Escape') clearDrop(); }
+function offerFiles(e){
+  const ok=props.visible && page.value===1 && !busy.value && isFileDrag(e.dataTransfer);
+  if(e.dataTransfer)e.dataTransfer.dropEffect=ok?'copy':'none';
+  if(!ok)return clearDrop();
+  if(accepting.value)return;
+  accepting.value=true;
+  window.addEventListener('blur',clearDrop);
+  window.addEventListener('dragend',clearDrop,true);
+  window.addEventListener('keydown',escapeDrop,true);
+}
+function dropped(e){
+  const allowed=accepting.value && isFileDrag(e.dataTransfer);
+  clearDrop();
+  if(allowed)pick(e.dataTransfer.files);
+}
+onBeforeUnmount(() => { clearDrop();silence(); if (task) task.aborted = true; });
+onDeactivated(()=>{clearDrop();silence();});
+watch([page, () => props.visible], () => { clearDrop();silence(); issue.value = message.value = ''; });
 async function preview(c) {
   const same = listening.value === c.stem;
   silence();
@@ -56,10 +81,14 @@ async function run(fn) {
   finally { busy.value = false; progress.value = ''; task = null; }
 }
 function pick(files) {
-  if (!files.length) return;
+  if (!files?.length || busy.value || !props.visible || page.value!==1) return;
   const batch = Array.from(files);
   if (input.value) input.value.value = '';
   return run(async () => {
+    if(!batch.some(f=>/\.(wav|mp3|ogg|flac|m4a)$/i.test(f.name)) ||
+        batch.some(f=>!/\.(wav|mp3|ogg|flac|m4a|lab)$/i.test(f.name))) {
+      throw Error('请选择 WAV、FLAC、MP3、M4A、OGG 干声，可同时添加同名 LAB。');
+    }
     if (clips.value.length && !await app.confirmDialog({msg:t('替换当前数据集及标注？')})) return;
     silence();
     task = { aborted:false };
@@ -126,6 +155,11 @@ function acceptBank(folder) {
     await checkBank();
   });
 }
+function installed(result) {
+  imported.value = result;
+  page.value = 3;
+  void run(checkBank);
+}
 function add() {
   const voice = imported.value;
   if (!readyTrainingBank(voice) || singer.busy || busy.value) return;
@@ -140,9 +174,12 @@ function add() {
 <template>
   <section class="training" data-guide="singer-training">
     <nav class="steps">
+      <button v-if="bridge?.dsStudio" type="button" data-guide="ds-local" :aria-pressed="page===-1" :disabled="busy"
+        :class="{active:page===-1}" @click="page=-1"><Icon name="spark" :size="14"/>{{ t('本机制库') }}</button>
       <button v-for="(label,i) in steps" :key="label" type="button" :disabled="busy" :aria-pressed="page === i" :class="{ active:page === i }" @click="page=i"><span>{{ i+1 }}</span>{{ t(label) }}</button>
     </nav>
-    <div class="pane" v-if="page === 0">
+    <DiffSingerMaker v-if="page===-1" :visible="props.visible" @installed="installed"/>
+    <div class="pane" v-else-if="page === 0">
       <div class="row"><b>{{ t('本机合成') }}</b>
         <span>DiffSinger · {{ ds.checking ? t('检测中') : ds.depsOk ? t('推理就绪') : t('缺少依赖') }}</span>
         <span>{{ t('声码器') }} · {{ ds.vocoderInstalled ? t('已就绪') : t('随歌手安装') }}</span>
@@ -162,8 +199,11 @@ function add() {
         <span>{{ threshold }} dB</span>
       </div>
       <input hidden ref="input" type="file" multiple accept=".wav,.mp3,.ogg,.m4a,.flac,.lab" @change="pick($event.target.files)">
-      <button type="button" class="drop" :disabled="busy" @dragover.prevent @drop.prevent.stop="pick($event.dataTransfer.files)" @click="input.click()">
-        <Icon name="import" :size="18"/> {{ t('选择有权训练的干声与同名 LAB') }} · WAV / FLAC / MP3 / M4A / OGG
+      <button type="button" class="drop" :disabled="busy" :class="{accepting}" data-recording-drop
+        :title="busy?t('正在处理录音，请稍候'):t('选择有权训练的干声与同名 LAB')"
+        @dragenter.prevent.stop="offerFiles" @dragover.prevent.stop="offerFiles"
+        @dragleave.stop="leftDropZone($event) && clearDrop()" @drop.prevent.stop="dropped" @click="input.click()">
+        <Icon name="import" :size="18"/> {{ accepting?t('松开以添加录音和标注'):t('选择有权训练的干声与同名 LAB') }} · WAV / FLAC / MP3 / M4A / OGG
       </button>
       <div class="row">
         <b>{{ clips.length }} {{ t('段') }} · {{ seconds.toFixed(1) }} s</b>
@@ -213,7 +253,7 @@ function add() {
         <button type="button" class="btn" data-guide="training-folder" :disabled="busy" @click="acceptBank(true)">{{ t('文件夹') }}</button>
         <button type="button" class="btn" @click="emit('banks')">{{ t('声库管理') }}</button>
       </div>
-      <small>{{ t('先在训练器导出声学与时长 ONNX，再打包声库。') }}</small>
+      <small v-if="!imported">{{ t('先在训练器导出声学与时长 ONNX，再打包声库。') }}</small>
       <div class="row" v-if="imported">
         <b>{{ imported.name }}</b>
         <template v-if="imported.ok">
@@ -223,19 +263,21 @@ function add() {
         <button type="button" class="btn primary" data-guide="training-add" :disabled="busy || !readyTrainingBank(imported) || singer.busy" @click="add">{{ t('添加到声部') }}</button>
       </div>
     </div>
-    <div v-if="message || issue || progress" class="row status" role="status" :class="{ error:issue }">{{ issue || progress || message }}</div>
+    <div v-if="message || issue || progress" class="row status" role="status" aria-live="polite" :class="{ error:issue }">{{ issue || progress || message }}</div>
   </section>
 </template>
 <style scoped>
-.training { overflow:auto;color:var(--ink);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-lg);font-size:var(--fs-sm);flex:1;min-height:0; }
+.training { overflow:auto;color:var(--ink);background:var(--ui-panel,var(--surface));border:1px solid var(--hairline);border-radius:var(--r-lg);font-size:var(--fs-sm);flex:1;min-height:0; }
 .steps,.row,.drop { display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap; }
 .steps { padding:var(--sp-3);border-bottom:1px solid var(--hairline); }
 .steps button { display:flex;gap:var(--sp-2);align-items:center;border:1px solid transparent;border-radius:var(--r-md);background:none;padding:6px 10px;cursor:pointer;color:var(--text2); }
 .steps span { font-variant-numeric:tabular-nums;border:1px solid currentColor;display:grid;place-items:center;width:20px;height:20px;border-radius:50%; }
-.steps .active { color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent); }
+.steps .active { color:var(--ui-link,var(--accent));background:color-mix(in srgb,var(--accent) 10%,transparent); }
 .pane { display:grid;gap:var(--sp-4);padding:var(--sp-4); }
 .pane small,.row span { font-size:var(--fs-xs);color:var(--text2); }
-.drop { justify-content:center;background:var(--canvas);border:1px dashed var(--accent);border-radius:var(--r-lg);padding:28px;color:var(--accent);cursor:pointer; }
+.drop.accepting,.drop:focus-visible { border-color:var(--accent); outline:2px solid var(--accent); outline-offset:2px; background:color-mix(in srgb,var(--accent) 9%,var(--ui-inset)); }
+.drop:disabled {cursor:wait;}
+.drop { justify-content:center;background:var(--ui-inset);border:1px dashed var(--accent);border-radius:var(--r-lg);padding:28px;color:var(--accent);cursor:pointer; }
 .fields { display:grid;gap:var(--sp-3);grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); }
 .fields label { display:grid;gap:var(--sp-2); }
 input:not([type=checkbox],[type=range]),select,textarea { color:var(--ink);border:1px solid var(--hairline);background:var(--canvas);border-radius:var(--r-sm);padding:7px;min-width:0; }

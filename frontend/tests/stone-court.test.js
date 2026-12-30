@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { courtRows, courtPose, createCourt } from '../src/core/viz/stone-court.js';
-import { videoFrameSize, videoSceneHeight } from '../src/core/viz/video-frame.js';
+import { fitsVideoFrame, videoFrameSize, videoResolution, videoSceneHeight } from '../src/core/viz/video-frame.js';
+import { pickVideoCodec } from '../src/core/video_codec.js';
 import { measureMap } from '../src/core/measure_map.js';
 
 function note(start,pitch=64,track=0) {
@@ -77,17 +78,30 @@ test('one stage returns the same draw commands after seeking and rotating',()=>{
   assert.deepEqual(draw(2,1280,720),before);
 });
 
-test('all export resolutions retain the long edge, even dimensions and 16:9 picture above subtitles',()=>{
-  for(const w of [1280,1920,2560,3840]) {
+test('720p and 1080p retain even dimensions and full 16:9 picture above the subtitle strip',()=>{
+  for(const w of [1280,1920]) {
     const h=w*9/16;
     const res=w+'x'+h;
     assert.deepEqual(videoFrameSize(res,'landscape'),{w,h});
     assert.deepEqual(videoFrameSize(res,'portrait'),{w:h,h:w});
     const sub=videoFrameSize(res,'subtitle');
-    assert.equal(sub.h%2,0);
-    assert.equal(sub.h,w*10/16);
-    assert.equal(videoSceneHeight(w,sub.h,'subtitle'),h);
+    assert.deepEqual(sub,w===1920?{w:1728,h:1080}:{w:1280,h:800});
+    assert.equal(fitsVideoFrame(sub.w,sub.h),true);
+    assert.equal(videoSceneHeight(sub.w,sub.h,'subtitle'),sub.w*9/16);
     assert.equal(videoSceneHeight(h,w,'portrait'),w);
   }
   assert.deepEqual(videoFrameSize('bad','portrait'),{w:720,h:1280});
+});
+
+test('legacy oversized presets cannot allocate high-resolution output or start the codec',async()=>{
+  for(const res of ['2560x1440','3840x2160','2160×3840','4K','1440p','2160p']) {
+    assert.equal(videoResolution(res),'1920x1080');
+    assert.deepEqual(videoFrameSize(res,'landscape'),{w:1920,h:1080});
+    assert.deepEqual(videoFrameSize(res,'portrait'),{w:1080,h:1920});
+    assert.deepEqual(videoFrameSize(res,'subtitle'),{w:1728,h:1080});
+  }
+  for (const [w,h] of [[1920,1200],[3840,2160],[2160,3840],[1922,800],[0,0],[1081,1081]]) {
+    assert.equal(fitsVideoFrame(w,h),false);
+    await assert.rejects(pickVideoCodec(w,h,60,8e6), /1080P/);
+  }
 });

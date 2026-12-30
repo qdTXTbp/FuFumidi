@@ -5,6 +5,8 @@ export const AUDITION_STEPS = 12;
 export const RENDER_STEPS = 20;
 
 export function diagnosticLyric(language) {
+  // English ARPAbet banks recognise the interjection or its bare AH phoneme.
+  if (language === 'en') return 'ah';
   return language === 'zh' ? 'la' : starterVowel(language);
 }
 

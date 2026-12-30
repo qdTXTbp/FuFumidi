@@ -1,10 +1,10 @@
 import { clamp } from './score.js';
-import { DEFAULT_KEYS, keyboardEvent, midiEvent, padEvents } from './input.js';
+import { SIX_KEYS, keyboardEvent, midiEvent, padEvents } from './input.js';
 import { listenForPerformance } from '../midiin.js';
 
 // A short-lived capture handle for a game, mapping test or live chart take.
 // Only game actions cross the boundary into the simulation / replay.
-export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pause,shift,
+export function openControls({device,midiId,keys=SIX_KEYS,octave=0,action,pause,shift,
   targets=()=>[],pitched=()=>false,lost=()=>{},connected=()=>{},enabled=()=>true}) {
   let stopped=false,releaseMidi,prev=[],index=-1,wasConnected=false;
   const pressed=new Map(),pitches=new Map();
@@ -57,14 +57,19 @@ export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pa
     if(e.pointerType==='mouse'&&(device==='touch'||e.currentTarget.hasAttribute?.('data-rhythm-key')))return;
     e.preventDefault();
     const token='pnt:'+e.pointerId;
-    e.currentTarget.setPointerCapture?.(e.pointerId);pointers.set(e.pointerId,token);
+    try{e.currentTarget.setPointerCapture?.(e.pointerId);}catch{return;}
+    pointers.set(e.pointerId,{token,pad:e.currentTarget});
     press({kind:'down',token,lane,pitch,...(e.pressure>0&&e.pressure!==.5?{velocity:Math.round(1+e.pressure*126)}:{})},e.timeStamp);
   }
   function mouseUp(e){
     if(device==='pointer')press({kind:'up',token:'mouse:'+e.button},e.timeStamp);
   }
   function pointerUp(e){
-    const token=pointers.get(e.pointerId);if(!token)return;
+    const pointer=pointers.get(e.pointerId);if(!pointer)return;
+    // A touch may transfer implicit capture from a child to the pad. Ignore
+    // that transfer but release this lane if the pad itself loses capture.
+    const {token,pad}=pointer;
+    if(e.type==='lostpointercapture'&&e.target!==pad&&pad.hasPointerCapture?.(e.pointerId))return;
     pointers.delete(e.pointerId);press({kind:'up',token},e.timeStamp);
   }
   function releaseAll(){
@@ -103,6 +108,7 @@ export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pa
   window.addEventListener('mouseup',mouseUp,true);
   window.addEventListener('pointerup',pointerUp,true);
   window.addEventListener('pointercancel',pointerUp,true);
+  window.addEventListener('lostpointercapture',pointerUp,true);
   return {connect,pressed,pitches,releaseAll,pointerDown,poll,close(){
     if(stopped)return;
     stopped=true;releaseMidi?.();pressed.clear();pitches.clear();pointers.clear();
@@ -111,5 +117,6 @@ export function openControls({device,midiId,keys=DEFAULT_KEYS,octave=0,action,pa
     window.removeEventListener('mouseup',mouseUp,true);
     window.removeEventListener('pointerup',pointerUp,true);
     window.removeEventListener('pointercancel',pointerUp,true);
+    window.removeEventListener('lostpointercapture',pointerUp,true);
   }};
 }

@@ -20,6 +20,8 @@ function sha256File(filePath) {
 }
 const { createIntegrity } = require('./integrity');
 const Paths = require('./main/paths');
+const { protocol, nativeImage } = require('electron');
+require('./main/audio-media').registerMediaScheme(protocol);
 const { installLogging } = require('./main/log');
 const GpuService = require('./main/gpu');
 const {
@@ -185,6 +187,7 @@ if (!gotLock) {
     registerOmrIpc({ ipcMain, BrowserWindow, app, path, fs, shell, net, bundledPython });
   // C2 TaskCenter：全局长任务中心（进度/取消/离开页面不丢）。先建中心，再把句柄分给各业务模块。
   const taskCenter = getTaskCenter({
+    readGpu: require('./main/runtime-budget').nvidiaSample,
     emit: (ev) => {
       for (const w of BrowserWindow.getAllWindows()) {
         try { w.webContents.send('task:update', ev); } catch (e) { try { require('./main/log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -194,7 +197,8 @@ if (!gotLock) {
     registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngine, engineWorkerConvert, cancelEngineJob: (...a) => cancelJob(...a), pluginHost, readSettings, center: taskCenter, resolveSeparateModel: (id) => (ModelsService ? ModelsService.resolveSeparateModel(id) : null),
     // 分离前自愈：MSST 模型的配置是**下载时**从上游备齐的，老安装/半装状态在这里补一次
     ensureSepConfig: (id) => (ModelsService && ModelsService.ensureSepConfig ? ModelsService.ensureSepConfig(id) : null) });
-    registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson });
+    let audioLibrary;
+    const videoService = registerVideoIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, runEngineInline, parsePyJson, taskCenter, getAudioLibrary: () => audioLibrary });
     registerPresetsIpc({ ipcMain, runEngineInline, parsePyJson, pyLit });
     // 用户元数据（名字/作者/来源/标签/分类/排序/顶置）：资源中心四页 + 音色工坊共用一张表
     registerUserMetaIpc({ ipcMain });
@@ -213,6 +217,10 @@ if (!gotLock) {
     migrateUserModels();
     ModelsService = registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsDir, engineDir, sha256File, readSettings, resolvePython });
     DbService.registerDbIpc({ ipcMain });
+    audioLibrary = require('./main/audio-library').registerAudioLibrary({
+      ipcMain, dialog, BrowserWindow, protocol, app, shell, nativeImage, Paths,
+      resolvePython: () => bundledPython() || resolvePython(),
+    });
     // 可选 Rust 核心：先建好服务，供曲库文件体检/重复检测等热点路径优先使用
     const RustService = createRustService({ app, path, fs });
     RustService.registerRustIpc({ ipcMain });
@@ -228,7 +236,7 @@ if (!gotLock) {
   registerTaskIpc({ ipcMain, center: taskCenter, e2e: process.env.FUFUMIDI_E2E === '1' });
   // 常规清理不含资产、曲库和草稿。高级清理只接受分类 ID，并使用独立的系统确认框。
   let maintenance;
-  const storageBusy = () => app.isQuiting || DownloadRegistry.activeCount() > 0 ||
+  const storageBusy = () => app.isQuiting || videoService?.busy() || DownloadRegistry.activeCount() > 0 ||
     taskCenter.list().some(task => ['running','paused','canceling'].includes(task.status));
   const manualCleaning = registerStorageIpc({
     ipcMain,
@@ -279,6 +287,15 @@ if (!gotLock) {
     registerUtauIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, net, spawnEngine, createEngineSession: EngineService.createEngineSession });
     // DiffSinger 模块化集成：默认关闭；启用后才按需下载推理依赖与通用声码器（模块内自检）
     registerDiffsingerIpc({ ipcMain, BrowserWindow, path, fs, os, app, dialog, net, spawn, spawnEngine, createEngineSession: EngineService.createEngineSession, resolvePython, engineEnv, readSettings, writeSettings });
+    require('./main/diffsinger-studio').registerDiffsingerStudio({
+      ipcMain, BrowserWindow, dialog, app, Paths, engineDir, taskCenter, net,
+      setupPython: bundledPython,
+      resolvePython: () => bundledPython() || resolvePython(),
+      runtime: () => {
+        const python = resolvePython('engine_diffsinger.py');
+        return { python, runtimeEnv: engineEnv({}, undefined, python) };
+      },
+    });
     // 翻唱模型（RVC）注册表：导入 / 列出 / 删除 / ModelScope 目录 —— 必须在翻唱之前，
     // 因为翻唱的音色下拉要读它。
     registerRvcIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, net, spawnEngine, engineEnv: coverEngineEnv, sha256File });
@@ -381,8 +398,12 @@ if (!gotLock) {
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
     const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
     require('./main/mcp').registerMcpIpc({ ipcMain, app, win: mainWin, rootDir: __dirname });
-    if (hiddenTest) mainWin.webContents.setAudioMuted(true);
+    if (hiddenTest) {
+      mainWin.setSkipTaskbar(true);
+      mainWin.webContents.setAudioMuted(true);
+    }
     formatService = require('./main/format').registerFormatIpc({
+      getAudioLibrary: () => audioLibrary,
       ipcMain, win: mainWin, BrowserWindow, shell, taskCenter, dialog, engineDir,
       resolvePython: () => bundledPython() || resolvePython()
     });
@@ -413,7 +434,9 @@ if (!gotLock) {
       if (splash) splash.webContents.on('did-fail-load', () => setTimeout(() => finishSplash(), 600));
       mainWin.webContents.on('did-fail-load', () => finishSplash());
     }
-    setupTray({ win: mainWin, app, readSettings, rootDir: __dirname });
+    // Isolated UI tests must never register a second desktop tray icon.
+    app.on('before-quit', () => { app.isQuiting = true; });
+    if (!E2E_MODE) setupTray({ win: mainWin, app, readSettings, writeSettings, hasTasks: storageBusy, dialog, rootDir: __dirname });
 
     /* ---------- 操作系统级全局热键 ----------
        默认**一个都不注册**（设置里 global_hotkeys 为空）：系统级热键会和其他软件抢键，
@@ -461,11 +484,19 @@ ipcMain.handle('open-file:take', () => takePendingOpen());
 // ---------- Python 路径解析（跨平台 + 内置运行时优先） ----------
 // 内置运行时：打包时用 python-build-standalone 分发自包含 CPython + 预装依赖，
 // 使应用在任意平台开箱即用，无需用户安装 Python。
-// ---------- 系统托盘：最小化/关闭到托盘后台播放（设置 close_to_tray，默认开） ----------
+// ---------- 系统托盘：仅显式选择时隐藏，最小化始终走系统任务栏 ----------
 let _tray = null;
-function setupTray({ win, app, readSettings, rootDir }) {
-  // 更新包内置图标优先，旧构建和开发模式保留磁盘回退。
-  let toTrayOn = () => { let v = true; try { const s = readSettings(); v = !(s && s.close_to_tray === false); } catch (_) { try { require('./main/log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } return v; };
+function setupTray({ win, app, readSettings, writeSettings, hasTasks, dialog, rootDir }) {
+  const showWin = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  };
+  const close = require('./main/window-close').attachWindowClose({
+    win, app, readSettings, writeSettings, hasTasks, dialog, reveal: showWin,
+    hasTray: () => !!_tray && !_tray.isDestroyed(),
+  });
   try {
     const iconCandidates = [
       path.join(rootDir, 'renderer', 'dist', 'app-icon.png'),
@@ -476,32 +507,25 @@ function setupTray({ win, app, readSettings, rootDir }) {
     const iconPath = iconCandidates.find(p => { try { return p && fs.existsSync(p); } catch (_) { return false; } });
     if (!iconPath) throw new Error('托盘图标缺失: ' + iconCandidates.join(' , '));
     _tray = new Tray(iconPath);
+    app.once('will-quit', disposeTray);
     _tray.setToolTip('FuFumidi');
-    const showWin = () => { if (win.isDestroyed()) return; win.show(); win.focus(); };
     _tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示主窗口', click: showWin },
       { label: '播放 / 暂停', click: () => { if (!win.isDestroyed()) win.webContents.send('tray:control', 'playpause'); } },
       { label: '下一首', click: () => { if (!win.isDestroyed()) win.webContents.send('tray:control', 'next'); } },
       { type: 'separator' },
-      { label: '退出', click: () => { app.isQuiting = true; app.quit(); } },
+      { label: '退出', click: () => close.quit() },
     ]));
     _tray.on('double-click', showWin);
   } catch (e) {
-    console.warn('[tray] 托盘初始化失败（关闭将直接退出）:', e && e.message);
-    _tray = null;
+    console.warn('[tray] 托盘初始化失败（关闭时将询问是否退出）:', e && e.message);
+    disposeTray();
   }
-  // 关闭拦截与 Tray 创建解耦：仅在托盘就绪时隐藏到托盘，
-  // 托盘失败时放行默认行为（避免窗口消失后无法找回）。
-  //
-  // 语义约定（与「最小化到任务栏」保持一致，避免用户误判「窗口被关掉了」）：
-  //   · 最小化 → 走系统默认，保留任务栏图标，可随时点回来；
-  //   · 关闭   → 隐藏到托盘继续后台播放，点托盘「退出」才真正退出。
-  // 早期版本把 minimize 也拦成 win.hide()，导致最小化后任务栏图标消失、
-  // 只剩托盘入口，体验上等同于「窗口被关掉」。这里只保留 close 拦截。
-  win.on('close', (e) => {
-    if (!app.isQuiting && _tray && toTrayOn()) { e.preventDefault(); win.hide(); }
-  });
-  app.on('before-quit', () => { app.isQuiting = true; });
+}
+function disposeTray() {
+  const tray = _tray;
+  _tray = null;
+  if (tray && !tray.isDestroyed()) tray.destroy();
 }
 function bundledPython() {
   const names = process.platform === 'win32' ? ['python.exe'] : ['python', 'python3'];

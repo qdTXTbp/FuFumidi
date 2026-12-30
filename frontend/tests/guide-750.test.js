@@ -6,7 +6,9 @@ import { studioLabs, matchesLab, explainShortcut, lessonMatches } from '../src/c
 
 test('studio labs preserve all original lesson IDs and resume without changing panels', () => {
   const done = lessons.map(l => l.id);
-  assert.equal(done.length, 21);
+  assert.equal(done.length, 26);
+  assert.equal(lessons.filter(l => !l.textOnly).length, 21);
+  assert.deepEqual(lessons.filter(l => l.textOnly).map(l => l.id), ['localAudio','link','rhythm','bank','speech']);
   assert.equal(Object.keys(studioLabs).length, 6);
   for (const [id, lab] of Object.entries(studioLabs)) {
     assert.deepEqual(restoreCourse(JSON.stringify({ id, done })), { id, done });

@@ -13,30 +13,41 @@ function add(row,d){
   if(d.release!=null){row.holds++;row.release+=d.release;}
 }
 function finish(row){
-  return {...row,accuracy:round(100*row.total/Math.max(1,row.count)),
+  return {...row,accuracy:round(100*(row.credit??row.total)/Math.max(1,row.count)),
     offset:round(row.error/Math.max(1,row.count-row.miss)),endOffset:round(row.release/Math.max(1,row.holds))};
 }
-function releaseTimes(events){
-  const pressed=new Map(),durations=new Map();
-  for(const e of events){
-    if(e.kind==='down')pressed.set(e.token,e);
+// Only the currently held keys need a Map. A matching key-up always has
+// a nonzero index, so a typed array can store even a negative playedAt.
+function releaseIndices(events){
+  const pressed=new Map(),releases=new Uint32Array(events.length);
+  for(let i=0;i<events.length;i++){
+    const e=events[i];
+    if(e.kind==='down')pressed.set(e.token,i);
     else if(e.kind==='up'&&pressed.has(e.token)){
-      durations.set(pressed.get(e.token),e.playedAt??e.at);pressed.delete(e.token);
+      releases[pressed.get(e.token)]=i;pressed.delete(e.token);
     }
   }
-  return durations;
+  return releases;
 }
-export function performanceReview(music,chart,replay) {
-  const lanes=Array.from({length:laneCount(chart)},meter);
-  const durations=releaseTimes(replay.events),bars=new Map(),notes=[],actions=[],errors=[];
+export function performanceReview(music,chart,replay,{summaryOnly=false}={}) {
+  const lanes=Array.from({length:laneCount(chart)},()=>({...meter(),credit:0}));
+  const releases=summaryOnly&&replay.options.noteMode==='hard'?null:releaseIndices(replay.events);
+  const bars=new Map(),notes=[],actions=[],errors=[];
   const byIndex=new Map(),hands=laneCount(chart)/2;
+  let hasNotes=false;
   const game=new Playback(music,chart,replay,{
     attack(t,e){
       const {input,at,index,player,mode,rule}=e;
-      const end=durations.get(input);
+      const release=releases?.[game.index-1];
+      const up=release?replay.events[release]:null;
+      const end=up?.playedAt??up?.at;
       byIndex.set(index,{end,velocity:input.velocity});
-      actions.push({input,end,index});
+      if(!summaryOnly)actions.push({input,end,index});
       if(t.extra||t.kind==='pedal'||!t.refs.length)return;
+      if(summaryOnly){
+        hasNotes||=t.refs.some(i=>music.notes[i]);
+        return;
+      }
       const leader=t.refs.find(i=>music.notes[i]?.pitch===t.pitch)??t.refs[0];
       for(const ref of t.refs){
         const n=music.notes[ref];
@@ -47,13 +58,18 @@ export function performanceReview(music,chart,replay) {
           ch:n.ch??(n.drum?9:0),program:n.program||0,bank:n.bank||0,ref,index,player,mode,offset:at-t.at});
       }
     },
-    judge(detail,t){
+    judge(detail,t,_session,credit){
       const d={...detail},bar=barAt(music,t.at);
       const attack=byIndex.get(d.index);
+      byIndex.delete(d.index);
       if(attack?.end!=null&&t.kind==='hold'&&replay.options.noteMode!=='hard')d.release=Math.round((attack.end-t.end)/replay.options.speed);
-      if(!bars.has(bar.i))bars.set(bar.i,{...meter(),bar:bar.i,at:bar.at,syncopation:meter(),bass:meter(),
+      if(!bars.has(bar.i))bars.set(bar.i,{...meter(),bar:bar.i,at:bar.at,credit:0,syncopation:meter(),bass:meter(),
         dynamics:meter(),chords:meter(),combo:0,best:0});
       const b=bars.get(bar.i);
+      // Use the actual dual-pitch credit for review accuracy. Keep the
+      // timing-only challenge tallies and historical score format intact.
+      b.credit+=credit;
+      lanes[t.lane].credit+=credit;
       add(lanes[t.lane],d);add(b,d);
       b.combo=d.points?b.combo+1:0;b.best=Math.max(b.best,b.combo);
       const beat=beatNumber(bar,t.at);
@@ -64,7 +80,7 @@ export function performanceReview(music,chart,replay) {
         add(b.dynamics,{...d,points:d.points*Math.max(0,1-Math.abs(goal-attack.velocity)/64)});
       }
       if(t.refs.length>1||chart.targets[d.index-1]?.at===t.at||chart.targets[d.index+1]?.at===t.at)add(b.chords,d);
-      if(!d.points||d.pitchCorrect===false)errors.push({at:t.at,lane:t.lane,index:d.index,bar:bar.i});
+      if(!summaryOnly&&(!d.points||d.pitchCorrect===false))errors.push({at:t.at,lane:t.lane,index:d.index,bar:bar.i});
     }
   });
   const summary=game.result();
@@ -73,11 +89,13 @@ export function performanceReview(music,chart,replay) {
   const phrases=[];
   for(const row of rows){
     const i=Math.floor(row.bar/4);
-    if(phrases.at(-1)?.id!==i)phrases.push({id:i,bar:row.bar,count:0,total:0});
+    if(phrases.at(-1)?.id!==i)phrases.push({...meter(),id:i,bar:i*4});
     const item=phrases.at(-1);
-    item.count+=row.count;item.total+=row.total;item.accuracy=round(item.total*100/item.count);
+    item.total+=row.credit;
+    for(const key of ['count','miss','early','late','error','release','holds'])item[key]+=row[key];
   }
-  return {summary,actions,notes,errors,lanes:lanes.map(finish),bars:rows,worst,phrases};
+  return {summary,lanes:lanes.map(finish),bars:rows,worst,phrases:phrases.map(finish),
+    ...(summaryOnly?{hasNotes}:{actions,notes,errors})};
 }
 export function challengeResult(report,goal,grade=1){
   const threshold=[65,82,94][clamp(grade,1,3)-1];
@@ -94,7 +112,7 @@ export function challengeResult(report,goal,grade=1){
 // The derived MIDI is never written over the source. For PPQ files preserve the
 // original conductor map. For SMPTE use a linear millisecond time base.
 export function performanceMidi(music,chart,replay,{quantize=false,player=0,report}={}){
-  const take=report||performanceReview(music,chart,replay);
+  const take=report?.notes?report:performanceReview(music,chart,replay);
   const timing=music.timing||{division:1000,tempoMap:[{tick:0,us:1000000,sec:0}],sigMap:[{tick:0,num:4,den:4}]};
   const toTick=ms=>{
     const sec=Math.max(0,ms/1000);

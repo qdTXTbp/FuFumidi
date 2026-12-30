@@ -18,7 +18,7 @@ import { MODES, DEVICES, LEVELS, RULES, SOUNDS, clock, barAt, noteName } from '.
 import { LIBRARY } from '../../core/rhythm/repertoire.js';
 import { label, MODE_ICONS } from '../../core/rhythm/labels.js';
 import { saveFile } from '../../core/rhythm/package.js';
-import { keyName, SIX_PAD_TEXT, PAD_TEXT } from '../../core/rhythm/input.js';
+import { keyName, SIX_PAD_TEXT } from '../../core/rhythm/input.js';
 import { forgetSong } from '../../core/rhythm/archive.js';
 const r=rhythm(),o=r.o,playlists=usePlaylistStore();
 const advanced=ref(false), drawer=ref(null), uploads=ref(0);
@@ -128,8 +128,8 @@ const soundTips={
 const ruleTips={rhythm:'按轨道跟拍，音高自动校正。',dual:'分别评估节奏和音高，错音保留节奏分。',strict:'音高和时机都正确才算命中。'};
 const entryTips={free:'可选段、变速或循环练习',ranked:'固定路线 · 按相同规则排名'};
 const hotkey=computed(()=>{
-  if(o.device==='midi')return o.mode==='perform'&&o.rule!=='rhythm'?t('实际音高'):r.keys.length===6?'C D E F♯ G♯ A♯':'C D E F';
-  if(o.device==='pad')return (r.keys.length===6?SIX_PAD_TEXT:PAD_TEXT).slice(0,r.keys.length).join(' ');
+  if(o.device==='midi')return o.mode==='perform'&&o.rule!=='rhythm'?t('实际音高'):'C D E F♯ G♯ A♯';
+  if(o.device==='pad')return SIX_PAD_TEXT.slice(0,r.keys.length).join(' ');
   if(o.device==='keyboard')return o.mode==='perform'&&o.rule!=='rhythm'?'Z … M / Q … I':r.keys.map(keyName).join(' ');
   return t('点击对应轨道');
 });
@@ -248,7 +248,7 @@ function segment(key,val){
             <LibraryCover :item="r.official||r.music"/>
           </span>
           <div class="rh-banner-front">
-            <small><i></i> {{r.official?(r.official.albumId==='album-0'?t('精选歌单'):r.official.album)+'  /  '+String(r.official.track).padStart(2,'0'):r.fixed?.author||'MIDI'}}　·　{{origin}}</small>
+            <small><i></i> {{r.official?(r.official.albumId==='album-0'?t('精选歌单'):r.official.album)+'  /  '+String(r.official.track).padStart(2,'0'):r.music.recording?t('音频联动'):r.fixed?.author||'MIDI'}}　·　{{origin}}</small>
             <h1 :title="headline">{{headline}}</h1>
             <span class="rh-facts">{{r.official?.artist?r.official.artist+'　·　':''}}{{Math.round(r.music.bpm)}} BPM　·　{{r.official?.meter||(r.music.bars[0].num+'/'+r.music.bars[0].den)}}　·　{{clock(r.music.length)}}</span>
           </div>
@@ -264,9 +264,10 @@ function segment(key,val){
           </i>
         </button>
         <div v-if="!r.official" class="rh-row rh-own">
-          <button class="rh-btn" @click="r.communityMusic=r.music.key;r.setTab('community')">{{t('找社区谱')}} · {{matches}}</button>
+          <button v-if="r.music.recording" class="rh-btn" @click="r.relinkRecording"><Icon name="merge" :size="15"/>{{t('音频联动')}} · {{t('对齐')}}</button>
+          <button v-else class="rh-btn" @click="r.communityMusic=r.music.key;r.setTab('community')">{{t('找社区谱')}} · {{matches}}</button>
           <button class="rh-btn" @click="r.draft()">{{t('自己写谱')}}</button>
-          <button class="rh-btn soft" @click="r.publishForm={kind:'midi'}"><Icon name="cloud" :size="15"/>{{t('上传到社区')}}</button>
+          <button v-if="!r.music.recording" class="rh-btn soft" @click="r.publishForm={kind:'midi'}"><Icon name="cloud" :size="15"/>{{t('上传到社区')}}</button>
         </div>
         <div class="rh-quad">
           <button v-for="x in MODES" :key="x" :disabled="!!r.fixed&&!r.customAuto&&x!==r.fixed.mode"
@@ -287,7 +288,6 @@ function segment(key,val){
         </div>
         <div v-else-if="r.chart&&!r.isAuto()" class="rh-row rh-existing">
           <strong>{{r.keys.length}}K</strong><span>{{origin}}</span>
-          <button v-if="r.keys.length===4" class="rh-btn" @click="r.draft('six')">{{t('另存为六键谱')}}</button>
           <button class="rh-btn text" @click="r.autoVersion(true)">{{t('智能制谱')}}</button>
         </div>
         <div class="rh-settings">
@@ -306,9 +306,6 @@ function segment(key,val){
           </select></label>
         </div>
         <div class="rh-row rh-practice">
-          <div v-if="r.isAuto()" class="rh-seg compact">
-            <button v-for="n in [4,6]" :key="n" :aria-pressed="r.keys.length===n" @click="o.lanes=n;if(n===6&&!o.strategy)o.strategy='smart'">{{n}}K</button>
-          </div>
           <label class="rh-check"><input type="checkbox" v-model="o.rawNotes" @change="o.rawNotes && (o.adaptive=false)">{{t('原样演奏')}}</label>
           <label class="rh-check"><input type="checkbox" v-model="o.adaptive" :disabled="o.entry==='ranked'" @change="o.adaptive && (o.rawNotes=false)">{{t('动态难度')}}</label>
           <span v-if="r.fixed&&!r.customAuto" class="rh-hint">{{t('手工谱跟随作者变体，原样演奏保留全部动作。')}}</span>
@@ -396,13 +393,13 @@ function segment(key,val){
                 <option :value="-1">{{o.mode==='perform'&&!o.rawNotes?t('自动选择主奏'):t('全部声部')}}</option>
                 <option v-for="s in r.music.stems" :key="s.track" :value="s.track">{{s.track===r.music.lead?'★ ':''}}{{s.name||s.track+1}} · {{s.size}}</option>
               </select>
-              <button class="rh-btn" :disabled="!r.chart" @click="r.audition('track',o.track<0?r.music.lead:o.track)">{{r.listening.startsWith('track')?t('停止试听'):t('独奏试听')}}</button>
+              <button v-if="!r.music.recording" class="rh-btn" :disabled="!r.chart" @click="r.audition('track',o.track<0?r.music.lead:o.track)">{{r.listening.startsWith('track')?t('停止试听'):t('独奏试听')}}</button>
               <template v-if="!o.rawNotes">
                 <label class="rh-check" v-if="o.mode!=='perform'"><input type="checkbox" v-model="o.expand">{{t('智能扩展')}}</label>
-                <label>{{t('自动编曲')}} <select v-model="o.arrange"><option v-for="x in ['off','rhythm','bass','full']" :key="x" :value="x">{{label(x==='rhythm'?'drums':x)}}</option></select></label>
+                <label v-if="!r.music.recording">{{t('自动编曲')}} <select v-model="o.arrange"><option v-for="x in ['off','rhythm','bass','full']" :key="x" :value="x">{{label(x==='rhythm'?'drums':x)}}</option></select></label>
               </template>
             </div>
-            <div class="rh-row" v-else>
+            <div class="rh-row" v-else-if="!r.music.recording">
               <button v-for="s in r.music.stems.slice(0,16)" :key="s.track" class="rh-btn" :aria-pressed="r.listening==='track'+s.track" @click="r.audition('track',s.track)">
                 <Icon :name="r.listening==='track'+s.track?'stop':'play'" :size="12"/>{{s.name||s.track+1}} · {{s.size}}
               </button>
@@ -418,7 +415,7 @@ function segment(key,val){
               <span v-if="r.music.timed">SMPTE</span>
 
             </div>
-            <div class="rh-row" v-if="!r.official&&!r.fixed">
+            <div class="rh-row" v-if="!r.official&&!r.fixed&&!r.music.recording">
               <label>{{t('手动标拍')}} <input class="rh-num" type="number" min="0" max="400" v-model.number="tempo"> BPM</label>
               <button class="rh-btn" :disabled="tempo!==0&&(tempo<20||tempo>400)" @click="r.reparse({manualBpm:tempo})">{{t('应用')}}</button>
               <span class="rh-hint">{{t('填 0 恢复原速度图')}}</span>

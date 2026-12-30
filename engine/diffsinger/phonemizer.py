@@ -22,6 +22,7 @@ r"""A 层：音素化器 —— **照搬** `OpenUtau.Core/DiffSinger/DiffSingerB
 """
 
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -265,6 +266,59 @@ def empty_phoneme_reason(groups: Sequence[Sequence], lang_code: str) -> str:
     return '声库词典无法识别这些歌词。请核对轨道语言、歌词和发音。'
 
 
+def _studio_english_timing(groups, positions, axis, g2p):
+    """Protect the audible nucleus when an isolated-word model predicts legato.
+
+    OpenUtau assigns the following onset to the preceding vowel's group. A
+    relative model trained on isolated words may give that group almost no
+    vowel, or spend the entire preroll on one glide. Only redistribute time
+    inside each pair of anchors. Explicit edits are handled separately.
+    """
+    lead = len(groups[0].phonemes) - 1  # ignore padding SP
+    if len(positions) != sum(len(g.phonemes) for g in groups) - 1 or lead >= len(positions):
+        return
+    if lead:
+        start = positions[lead]
+        length = start - positions[0]
+        limit = min(210., 115. + 55. * (lead - 1))
+        # No preroll is available at the beginning of the audio file.
+        # Keep the attack inside the first note instead of losing it in
+        # negative audio time. The next note and the end never move.
+        end = axis.tick_pos_to_ms_pos(groups[2].position)
+        if length > 0 and end > start >= 0:
+            width = min(length, limit, start + (end - start) / 3)
+            anchor = max(start, width)
+            if anchor != start:
+                ratio = (end - anchor) / (end - start)
+                for j in range(lead, lead + len(groups[1].phonemes)):
+                    positions[j] = anchor + (positions[j] - start) * ratio
+            if anchor != start or width != length:
+                for j in range(lead):
+                    positions[j] = anchor - (start - positions[j]) * width / length
+                positions[0] = max(0., anchor - width)
+
+    index = lead
+    for group, following in zip(groups[1:], groups[2:]):
+        phones = group.phonemes
+        n = len(phones)
+        begin = index
+        index += n
+        if (n < 2 or any(p.symbol in ('SP', 'AP') for p in phones)
+                or not g2p.is_vowel(phones[0].symbol)
+                or any(g2p.is_vowel(p.symbol) for p in phones[1:])):
+            continue
+        start = positions[begin]
+        end = axis.tick_pos_to_ms_pos(following.position)
+        span = end - start
+        predicted = end - positions[begin + 1]
+        # Keep at least half a note for the vowel in short syllables. Do
+        # not stretch a single release consonant over a sustained note.
+        budget = min(span * .5, (n - 1) * 145.)
+        if span > 0 and predicted > budget:
+            for j in range(begin + 1, index):
+                positions[j] = end - (end - positions[j]) * budget / predicted
+
+
 def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
                  axis, g2p, lang_code: str, providers,
                  warn: Optional[List[str]] = None) -> List[UPhoneme]:
@@ -359,6 +413,10 @@ def process_part(singer: DsSinger, phrase_notes: Sequence[Sequence],
 
     # ---- 对齐: :476-496
     positions = align_positions(pp, duration_frames, axis, frame_ms)
+    if (lang_code == 'en' and getattr(singer, 'dir', None)
+            and os.path.isfile(os.path.join(singer.dir, 'studio-manifest.json'))
+            and not any(getattr(n, '_app_offsets_ms', None) for word in notes for n in word)):
+        _studio_english_timing(pp, positions, axis, g2p)
 
     # ---- 回写: :498-518
     all_ph = [p for n in pp for p in n.phonemes]

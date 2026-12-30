@@ -7,7 +7,9 @@ import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { setActiveSoundfontRef, tryDefaultGm } from '../audio.js';
 import { t, getLang } from '../core/i18n.js';
-import { orderList, isPinned, togglePin, saveOrder, mergeSubsetOrder } from '../core/usermeta.js';
+import { orderList, isPinned, togglePin, loadUserMeta } from '../core/usermeta.js';
+import CatalogOrderMenu from '../components/CatalogOrderMenu.vue';
+import { useCatalogOrder } from '../core/catalog_order.js';
 
 const app = useAppStore();
 const settings = useSettingsStore();
@@ -111,27 +113,10 @@ const customsShown = computed(() => {
 });
 
 /* ---------------- 顶置 / 拖拽排序（导入的音色库） ---------------- */
-const sfDragId = ref('');
+loadUserMeta();
+const cardOrder=useCatalogOrder('sf',()=>customsOrdered.value.map(x=>x.id),text=>toast(text,'warn'));
+const sfDragId=cardOrder.dragging;
 async function sfPin(it) { await togglePin('sf', it.id); }
-function sfDragStart(it, ev) {
-  sfDragId.value = it.id;
-  try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(it.id)); } catch (e) {}
-}
-function sfDragEnd() { sfDragId.value = ''; }
-async function sfDropOn(it) {
-  const from = sfDragId.value;
-  sfDragId.value = '';
-  if (!from || !it || from === it.id) return;
-  // ★ 搜索时不禁用拖拽：只把**可见项**的新顺序回填到全量顺序里它们占据的位置上
-  const all = customsOrdered.value.map((x) => x.id);
-  const vis = customsShown.value.map((x) => x.id);
-  const i = vis.indexOf(from);
-  const j = vis.indexOf(it.id);
-  if (i < 0 || j < 0) return;
-  vis.splice(j, 0, vis.splice(i, 1)[0]);
-  await saveOrder('sf', mergeSubsetOrder(all, vis));
-}
-
 function fmtSize(b) {
   if (!b) return '—';
   if (b > 1 << 30) return (b / (1 << 30)).toFixed(1) + ' GB';
@@ -491,10 +476,14 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
       <div v-else class="sf-grid">
         <div v-for="item in customsShown" :key="item.id" class="sf-tile"
              :class="{ active: isActive(item), pinned: isPinned('sf', item), dragging: sfDragId === item.id }"
-             draggable="true"
-             @dragstart="sfDragStart(item, $event)" @dragend="sfDragEnd" @dragover.prevent @drop.prevent="sfDropOn(item)">
+             draggable="true" data-order-card tabindex="0" role="group"
+              :aria-label="sfName(item)" :title="t('在组内拖动排序，或按 Alt + ↑ / ↓ 移动')" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+Home Alt+End"
+              @keydown="cardOrder.onKey($event,item.id,()=>customsShown.map(x=>x.id))"
+              @dragstart="cardOrder.start(item.id,$event)" @dragend="cardOrder.finish"
+              @dragover.prevent @drop.prevent="cardOrder.drop(item.id,customsShown.map(x=>x.id))">
           <div class="sf-tile-top">
             <div class="sf-tile-name">{{ sfName(item) }}</div>
+                <CatalogOrderMenu :order="cardOrder" :card-id="item.id" :card-name="sfName(item)" :get-visible="()=>customsShown.map(x=>x.id)" />
             <button class="cat-pin" :class="{ on: isPinned('sf', item) }" @click.stop="sfPin(item)"
                     :title="isPinned('sf', item) ? t('取消顶置') : t('顶置')">📌</button>
             <span class="plg-tag on">{{ sfSourceLabel(item) }}</span>

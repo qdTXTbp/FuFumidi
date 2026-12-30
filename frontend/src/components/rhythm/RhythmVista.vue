@@ -1,4 +1,5 @@
 <script setup>
+import { surfaceSize } from '../../core/rhythm/surface-scale.js';
 import { ref, watch, onMounted, onBeforeUnmount, onActivated } from 'vue';
 import { vista } from '../../core/rhythm/art.js';
 const props=defineProps({ scene:String, map:Boolean });
@@ -7,7 +8,8 @@ let size;
 function draw(){
   const c=el.value;if(!c||c.clientWidth<1||c.clientHeight<1)return;
   const d=Math.min(devicePixelRatio||1,2);
-  c.width=Math.floor(c.clientWidth*d);c.height=Math.floor(c.clientHeight*d);
+  const {w,h}=surfaceSize(c.clientWidth,c.clientHeight,d);
+  c.width=w;c.height=h;
   vista(c.getContext('2d'),c.width,c.height,props.scene,props.map);
 }
 onMounted(()=>{size=new ResizeObserver(draw);size.observe(el.value);draw();});

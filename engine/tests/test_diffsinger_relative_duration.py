@@ -88,3 +88,34 @@ def test_duration_keeps_speaker_and_rejects_unknown_inputs(monkeypatch):
     names.append("unsupported")
     with pytest.raises(session.RenderError, match="unsupported"):
         run()
+
+
+def test_studio_english_preserves_short_vowels_and_note_anchors():
+    from diffsinger.phonemizer import DsPhoneme, PhonemesPerNote, _studio_english_timing
+
+    axis = SimpleNamespace(tick_pos_to_ms_pos=float)
+    g2p = SimpleNamespace(is_vowel=lambda s: s in ('ah', 'uw', 'ay', 'iy'))
+    def group(at, *symbols):
+        return PhonemesPerNote(at, 55, [DsPhoneme(s) for s in symbols])
+
+    groups = [group(-100, 'SP', 'w'), group(400, 'ah', 'n', 't'), group(725, 'uw'),
+              group(1050, 'ay', 'z'), group(1950)]
+    starts = [17., 400., 446., 620., 725., 1050., 1460.]
+    _studio_english_timing(groups, starts, axis, g2p)
+    assert starts[0] == pytest.approx(285)
+    assert starts[1:3] == pytest.approx([400, 562.5])
+    assert starts[4:] == pytest.approx([725, 1050, 1805])
+    assert starts == sorted(starts)
+    # Healthy timings, pauses and a semivowel anchor must not change.
+    other = [group(-100, 'SP'), group(0, 'ah', 't'), group(350, 'SP', 't'),
+             group(600, 'r', 'uw'), group(930)]
+    good = [0., 270., 350., 379., 600., 710.]
+    _studio_english_timing(other, good, axis, g2p)
+    assert good == [0., 270., 350., 379., 600., 710.]
+    early = [group(-100, 'SP', 'th', 'r'), group(0, 'iy', 't'),
+             group(300, 'uw'), group(625)]
+    clipped = [-300., -110., 0., 40., 300.]
+    _studio_english_timing(early, clipped, axis, g2p)
+    assert clipped[0] == 0.
+    assert 0 < clipped[1] < clipped[2]
+    assert clipped[2:] == pytest.approx([100, 200, 300])

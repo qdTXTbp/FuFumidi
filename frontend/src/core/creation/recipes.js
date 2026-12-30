@@ -7,15 +7,58 @@ export const presets={
   correct:['off','light','strict'], arrange:['off','chamber','acoustic','electric'],
   model:['basic','piano_pt','miros','muscriptor','yourmt3','transkun','aria','hft'],
 };
-export function settingsForRecipe(input={}){
-  const steps=Array.isArray(input.steps)?input.steps:[];
-  const get=(key,defaultValue)=>steps.find(s=>s.type===key)?.preset??input[key]??defaultValue;
+const isRecord=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const records=value=>Array.isArray(value)?value.filter(isRecord):[];
+export function settingsForRecipe(input){
+  const steps=records(input?.steps);
   const pick=(key,fallback)=>{
-    const value=get(key,fallback);
+    const value=steps.find(s=>s.type===key)?.preset??input?.[key];
     return presets[key].includes(value)?value:fallback;
   };
   return {correct:pick('correct','light'),arrange:pick('arrange','off'),model:pick('model','basic'),
-    asset:typeof input.asset==='string'?input.asset:'',budget:[64,128,256].includes(input.budget)?input.budget:128};
+    asset:typeof input?.asset==='string'?input.asset:'',budget:[64,128,256].includes(input?.budget)?input.budget:128};
+}
+
+// A current-song render has no project/version. Never match two missing IDs
+// or attach a previous project's checkpoint to a fresh selection.
+function matchesProject(project,source){
+  const {first,last}=source?.region||{};
+  return typeof source?.id==='string'&&source.id&&source.id===project?.id&&
+    typeof source.version==='string'&&source.version&&Number.isSafeInteger(first)&&first>0&&Number.isSafeInteger(last)&&last>=first;
+}
+const stepTypes=['extract','transcribe','correct','arrange','chart','render','deliver'];
+const phases=['running','paused','done','failed','canceled'];
+const restored=state=>state==='running'?'paused':state;
+export function restoreRecipe(project,source){
+  if(!matchesProject(project,source))project=null;
+  const assets=records(project?.assets).filter(a=>a.id&&['audio','video'].includes(a.kind));
+  const recipe=records(project?.recipes).find(r=>r.name==='workbench');
+  const config=settingsForRecipe(recipe);
+  const result={project,assets,config,phase:'',states:{}};
+  if(!recipe)return result;
+  if(config.asset&&!assets.some(a=>a.id===config.asset)){
+    config.asset='';
+    return result;
+  }
+  const job=records(project.jobs).find(j=>j.type==='recipe'&&j.version===source.version&&
+    j.first===source.region.first&&j.last===source.region.last&&isRecord(j.states)&&
+    (j.phase==='ready'||phases.includes(j.phase)));
+  if(!job)return result;
+  result.phase=restored(job.phase);
+  for(const type of stepTypes){
+    const state=job.states[type];
+    if(state==='cached'||phases.includes(state))result.states[type]=restored(state);
+  }
+  return result;
+}
+
+export function recipeChanges(project,source,config,phase,states){
+  ensure(matchesProject(project,source),'projectChanged');
+  const recipe={name:'workbench',...config,steps:['model','correct','arrange'].map(type=>({type,preset:config[type]}))};
+  const job={type:'recipe',version:source.version,first:source.region.first,last:source.region.last,
+    states:{...states},phase:phase||'ready',updated:Date.now()};
+  return {recipes:[recipe,...records(project.recipes).filter(r=>r.name!=='workbench')],
+    jobs:[job,...records(project.jobs).filter(j=>j.type!=='recipe')]};
 }
 
 // Descriptors contain only the dependencies that affect this output. A change
@@ -98,8 +141,10 @@ export async function executeRecipe({plan,scope,budget=128,signal,run,apply,noti
     if(step.type===rerun)forced=true;
     const key=prefix+await sha256(encoded([seed,step]));
     await notify(step,'running');
+    signal.throwIfAborted();
     if(step.type==='deliver')return {paused:false};
     let data=forced?null:await cache.get(key);
+    signal.throwIfAborted();
     const hit=!!data;
     if(!hit){
       data=await run(step);
@@ -112,6 +157,7 @@ export async function executeRecipe({plan,scope,budget=128,signal,run,apply,noti
     signal.throwIfAborted();
     if(!['chart','render'].includes(step.type))seed=await sha256(encoded([key,await sha256(data)]));
     await notify(step,hit?'cached':'done');
+    signal.throwIfAborted();
     if(pause())return {paused:true};
   }
   throw Error('selectFormat');

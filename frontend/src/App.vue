@@ -26,11 +26,13 @@ import { ref, computed, reactive } from 'vue';
 /* 全局 UI 缩放只走 core/display.js 的单一入口（Electron setZoomFactor / CSS zoom）。
    过去这里还监听 workspace.layout.scale 再写一次 documentElement.style.zoom，两套缩放会相乘；
    现在 App 不再直接施缩放，ViewEdit 的“界面缩放”菜单改为调用同一函数。 */
-import { useAppStore, viewParentOf } from './stores/app';
+import { useListening } from './stores/listening.js';
+import { bindAudioLibrary, useAppStore, viewParentOf } from './stores/app';
 import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
 import { updateBlocker, useUpdateGuard } from './core/updateGuard';
+import CloseWindowPrompt from './components/CloseWindowPrompt.vue';
 import { showPluginNotice } from './core/plugin_ui.js';
 import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController, transferDetails } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
@@ -49,8 +51,10 @@ import { viewFromPath } from './router';
 
 import { useStudioLink } from './core/studio_link.js';
 const app = useAppStore();
+const listening = useListening();
+bindAudioLibrary(listening);
 useStudioLink(app);
-useUpdateGuard(() => app.libraryBusy ? 'WORK_ACTIVE' : null);
+useUpdateGuard(() => (app.libraryBusy || listening.loading) ? 'WORK_ACTIVE' : null);
 const state = app;
 const playlistStore = usePlaylistStore();
 const tabsStore = useTabsStore();
@@ -270,7 +274,10 @@ function restoreSessionView() {
 }
 const startTickLoop = () => app.startTickLoop();
 const stopTickLoop = () => app.stopTickLoop();
-const restoreSongs = () => app.restoreSongs();
+const restoreSongs = async () => {
+  await Promise.all([playlistStore.hydrateFromDb(),playlistStore.hydrateFavorites()]);
+  return app.restoreSongs();
+};
 const togglePlay = () => app.togglePlay();
 const seekRatio = (r) => app.seekRatio(r);
 // 方向键短按：按偏好步长跳（秒 / 百分比 / 小节）
@@ -866,7 +873,6 @@ onMounted(() => {
     signalUiReadyAfterPaint();
   });
   setTimeout(restoreSessionView, 350);   // 等首屏路由/曲库恢复稳定后再套用会话
-  playlistStore.hydrateFromDb();
   initGlobal();
   offPluginUi = bridge?.plugins?.onUi?.(event => {
     if (event?.name === '__toast') showPluginNotice(app, event.id, event.payload);
@@ -940,6 +946,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <CloseWindowPrompt v-if="bridge?.windowControls" />
   <template v-if="wpEnabled && wpProvider === 'wallpaper-engine' && wpWeUrl">
     <iframe ref="weFrame" class="app-wallpaper app-wallpaper-engine" :style="wallpaperStyle" :src="wpWeUrl" allow="autoplay" @load="syncWePause"></iframe>
   </template>
@@ -947,7 +954,7 @@ onBeforeUnmount(() => {
     <img v-if="wpKind === 'image'" :key="wpUrl" class="app-wallpaper" :src="wpUrl" alt="" :style="wallpaperStyle" />
     <video v-else :key="wpUrl" ref="bgVideo" class="app-wallpaper" :src="wpUrl" autoplay muted playsinline preload="auto" :style="wallpaperStyle" @timeupdate="onBgTime"></video>
   </template>
-  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen || workModeActive, 'work-mode': workModeActive, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
+  <div class="app-shell" :style="{ '--sidebar-w': state.sidebarWidth + 'px' }" :class="{ 'rhythm-view': state.view==='rhythm', 'side-collapsed': state.view==='rhythm' ? !state.rhythmSidebarOpen : !state.sidebarOpen, 'no-player': !state.playerbarOpen || workModeActive, 'work-mode': workModeActive, 'wallpaper-on': wpEnabled && (wpUrl || wpWeUrl), resizing: state.sidebarResizing, immersive: state.ui.immersive }">
     <PrimaryRail />
     <SideBar />
     <TopBar />
@@ -1073,7 +1080,7 @@ onBeforeUnmount(() => {
   <!-- 全局 Web 弹窗：统一替代 window.confirm / alert / prompt -->
   <Teleport to="body">
     <Transition name="ov">
-      <div v-if="state.dialog" class="ed-modal-mask" role="dialog" aria-modal="true" :aria-label="state.dialog.title" @click.self="cancelDialog" @keydown.esc="cancelDialog">
+      <div v-if="state.dialog" class="ed-modal-mask" v-focus-trap role="dialog" aria-modal="true" :aria-label="state.dialog.title" @click.self="cancelDialog" @keydown.esc="cancelDialog">
         <div class="ed-modal" style="width:min(380px,92vw)">
           <div class="ed-modal-head">
             <b>{{ state.dialog.title }}</b>
@@ -1128,15 +1135,15 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* Preserve dock settings, task notifications, player state and native titlebar. */
-/* Give the vocal roll the available width without changing the saved layout.
+/* Give piano rolls the available width without changing the saved layout.
    Keep the navigation rail in normal mode, including during workbench switches. */
-.app-shell:not(.work-mode,.immersive):has(.studio-host:is(.work-roll,.work-edit)) {
+.app-shell:not(.work-mode,.immersive):has(.studio-host:is(.work-roll,.work-edit),.group-page.creation-open) {
   grid-template-columns:64px 0 minmax(0,1fr);
   grid-template-rows:var(--topbar-h) minmax(0,1fr) 0;
   transition:none;
 }
-.app-shell:has(.studio-host:is(.work-roll,.work-edit)) > :is(.sidebar,.playerbar),
-.app-shell:has(.studio-host:is(.work-roll,.work-edit)) > .work-area :deep(.task-center) { display:none; }
+.app-shell:has(.studio-host:is(.work-roll,.work-edit),.group-page.creation-open) > :is(.sidebar,.playerbar),
+.app-shell:has(.studio-host:is(.work-roll,.work-edit),.group-page.creation-open) > .work-area :deep(.task-center) { display:none; }
 .app-shell.work-mode {
   grid-template-columns: 0 0 minmax(0,1fr);
   grid-template-rows: var(--topbar-h) minmax(0,1fr) 0;

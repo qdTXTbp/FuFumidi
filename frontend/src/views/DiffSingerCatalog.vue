@@ -15,7 +15,9 @@ const indexVoice = makeVoiceIndex(voiceAliases);
 import { pickTrainingBank } from '../core/singer_training.js';
 import ItemMetaEditor from '../components/models/ItemMetaEditor.vue';
 // 用户元数据：名字/作者/标签/分类 + 顶置/排序（四页共用一张表，见 core/usermeta.js）
-import { loadUserMeta, orderList, displayName, authorOf, tagsOf, isPinned, togglePin, saveOrder, mergeSubsetOrder } from '../core/usermeta.js';
+import { loadUserMeta, orderList, displayName, authorOf, tagsOf, isPinned, togglePin } from '../core/usermeta.js';
+import CatalogOrderMenu from '../components/CatalogOrderMenu.vue';
+import { useCatalogOrder } from '../core/catalog_order.js';
 
 loadUserMeta();      // 进页面读一次用户改动（异步，不阻塞渲染）
 
@@ -91,35 +93,14 @@ const external = [
     "https://vcpedia.cn/DiffSinger"
   ]
 ];
-const dragId = ref('');
-function flatDsIds() {
-  const out = [];
-  for (const w of filteredWorks.value) for (const c of w.categories) for (const m of dsOrdered(c.models)) out.push(dsId(m));
-  return out;
-}
 /** **全量**（未过滤）的显示顺序 —— 回填的目标。 */
 function allDsIds() {
   const out = [];
   for (const w of works.value) for (const c of w.categories) for (const m of dsOrdered(c.models)) out.push(dsId(m));
   return out;
 }
-function dragStart(m, ev) {
-  dragId.value = dsId(m);
-  try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', dsId(m)); } catch (e) {}
-}
-function dragEnd() { dragId.value = ''; }
-async function dropOn(m) {
-  const from = dragId.value;
-  dragId.value = '';
-  const to = dsId(m);
-  if (!from || !to || from === to) return;
-  const vis = flatDsIds();
-  const i = vis.indexOf(from);
-  const j = vis.indexOf(to);
-  if (i < 0 || j < 0) return;
-  vis.splice(j, 0, vis.splice(i, 1)[0]);                      // 可见项的新顺序
-  await saveOrder('ds', mergeSubsetOrder(allDsIds(), vis));   // 回填到全量位置上
-}
+const cardOrder=useCatalogOrder('ds',allDsIds,text=>toast(text,'warn'));
+const dragId=cardOrder.dragging;
 const workFilter = ref('author');
 const catFilter = ref('all');
 const stateFilter = ref('all');
@@ -409,9 +390,14 @@ onActivated(() => { if (!loading.value) refresh(); });
           <div class="ds-grid">
             <article v-for="m in dsOrdered(c.models)" :key="m.path" class="ds-card"
               :class="{down:isBusy(m), dragging:dragId === dsId(m)}"
-              draggable="true" @dragstart="dragStart(m,$event)" @dragend="dragEnd" @dragover.prevent @drop.prevent="dropOn(m)">
+              draggable="true" data-order-card tabindex="0" role="group"
+              :aria-label="displayName('ds', m)" :title="t('在组内拖动排序，或按 Alt + ↑ / ↓ 移动')" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+Home Alt+End"
+              @keydown="cardOrder.onKey($event,dsId(m),()=>dsOrdered(c.models).map(dsId))"
+              @dragstart="cardOrder.start(dsId(m),$event)" @dragend="cardOrder.finish"
+              @dragover.prevent @drop.prevent="cardOrder.drop(dsId(m),dsOrdered(c.models).map(dsId))">
               <div class="ds-top row">
                 <strong class="ds-name" :title="displayName('ds', m)">{{displayName('ds', m)}}</strong>
+                <CatalogOrderMenu :order="cardOrder" :card-id="dsId(m)" :card-name="displayName('ds', m)" :get-visible="()=>dsOrdered(c.models).map(dsId)" />
                 <button class="plain" :aria-pressed="isPinned('ds',m)" @click="pin(m)"
                   :title="isPinned('ds',m)?t('取消顶置'):t('顶置')" :aria-label="isPinned('ds',m)?t('取消顶置'):t('顶置')"><Icon name="pin" :size="14"/></button>
                 <button class="plain" :title="t('编辑')" :aria-label="t('编辑')" @click="editItem=m"><Icon name="edit" :size="14"/></button>

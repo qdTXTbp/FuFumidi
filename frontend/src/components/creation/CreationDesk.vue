@@ -10,6 +10,7 @@ import {addNote,noteIssues} from '../../core/creation/review.js';
 import {explanation,labels,seconds} from '../../core/creation/labels.js';
 import {encodeMidi} from '../../core/midi.js';
 import {t} from '../../core/i18n.js';
+import {pointerDrag} from '../../core/direct-manipulation.js';
 import Icon from '../Icon.vue';
 import CreationRoll from './CreationRoll.vue';
 import ReviewInspector from './ReviewInspector.vue';
@@ -27,7 +28,13 @@ const gaps=computed(()=>gapIssues(peaks.value,audio.value?.duration,notes.value)
 const duration=computed(()=>c.doc?clock(c.doc).sec(lastTick(c.doc)):0);
 const nVersion=computed(()=>c.project?c.project.versions.indexOf(c.version)+1:0);
 const running=computed(()=>preparing.value||playing.value);
-const viewWidth=ref(1200),blend=ref(50),solo=ref(null);
+const viewWidth=ref(1200),blend=ref(50),solo=ref(null),popup=ref(false);
+const inspector=computed(()=>viewWidth.value<680?popup.value:c.right);
+function setInspector(open){
+  if(viewWidth.value<680)popup.value=open;
+  else c.right=open;
+}
+watch([()=>c.project?.id,()=>viewWidth.value<680],()=>{popup.value=false;});
 function soloTrack(id){
   if(!id)return;
   const original=solo.value?.muted||c.muted;
@@ -71,7 +78,8 @@ function seek(sec){
 function choose(id){
   const i=notes.value.find(n=>n.id===id);
   if(!i)return;
-  c.focus=id;seek(i.sec);c.panel='review';c.right=true;
+  if(c.track&&c.track!==i.track)c.track=i.track;
+  c.focus=id;seek(i.sec);c.panel='review';setInspector(true);
 }
 async function insert({start,midi}={}){
   if(!c.current)return;
@@ -101,17 +109,33 @@ function mute(id){
 }
 function switchPane(key){
   if(key==='publish'||key==='recipes'){render(key);return;}
-  c.panel=key;c.right=true;
+  c.panel=key;setInspector(true);
 }
-function resize(e,side){
-  const el=e.currentTarget;el.setPointerCapture(e.pointerId);
-  const initial=e.clientX,size=side==='right'?c.width:c.sideWidth;
-  el.onpointermove=evt=>{
-    const dx=evt.clientX-initial;
-    if(side==='right')c.width=Math.min(486,Math.max(228,size-dx));else c.sideWidth=Math.min(340,Math.max(150,size+dx));
-  };
-  el.onlostpointercapture=()=>{el.onpointermove=null;el.onlostpointercapture=null;};
+const grips={
+  left:{prop:'sideWidth',min:150,max:340,initial:198,sign:1,ratio:.24},
+  right:{prop:'width',min:228,max:486,initial:286,sign:-1,ratio:.35},
+};
+const sizeMax=g=>Math.min(g.max,Math.floor(viewWidth.value*g.ratio));
+const sizeNow=g=>Math.min(c[g.prop],sizeMax(g));
+function setSize(g,n){c[g.prop]=Math.max(g.min,Math.min(sizeMax(g),n));}
+function gripKey(e,g){
+  if(resize.active)return;
+  const step=e.shiftKey?32:8;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight')setSize(g,sizeNow(g)+(e.key==='ArrowLeft'?-step:step)*g.sign);
+  else if(e.key==='Home'||e.key==='End')setSize(g,e.key==='Home'?g.min:g.max);
+  else if(e.key==='Enter')setSize(g,g.initial);
+  else return;
+  e.preventDefault();e.stopPropagation();
 }
+const resize=pointerDrag({
+  start(e){
+    const g=grips[e.currentTarget.dataset.grip];
+    return {g,size:sizeNow(g),original:c[g.prop]};
+  },
+  move(e,{payload:{g,size},dx}){setSize(g,size+dx*g.sign);},
+  cancel(reason,{payload:{g,original}}){c[g.prop]=original;},
+  commit(){c.saveLayout();},
+});
 async function loadAudio(){
   const ticket=++waveTicket;
   stop();audio.value=null;peaks.value=null;mode.value='midi';
@@ -159,9 +183,10 @@ function render(tab='single'){
   emit('route','convert');
 }
 function shortcut(e){
+  if(resize.active||root.value?.querySelector('[data-dragging="true"]'))return;
   if(e.defaultPrevented||e.altKey||e.isComposing||e.target.closest?.('input,select,textarea,[contenteditable="true"]'))return;
   const key=e.key.toLowerCase(),command=e.metaKey||e.ctrlKey;
-  if(!command&&e.key==='Escape'){if(running.value)stop();else if(c.preview)c.preview=null;else c.opened=false;}
+  if(!command&&e.key==='Escape'){if(popup.value)popup.value=false;else if(running.value)stop();else if(c.preview)c.preview=null;else c.opened=false;}
   else if(command&&key==='s'&&c.project)c.savePack();
   else if(command&&['z','y'].includes(key)&&c.project){
     const undo=key==='z'&&!e.shiftKey;
@@ -177,7 +202,7 @@ watch([mode,blend],([value,amount])=>listen.mix(value,amount/100));
 watch(loop,()=>{if(running.value)play();});
 watch([()=>c.left,()=>c.right,()=>c.width,()=>c.sideWidth,()=>c.track,()=>c.startBar,()=>c.endBar,()=>c.density,()=>c.muted,()=>c.zoom],()=>{
   clearTimeout(layoutTimer);
-  layoutTimer=setTimeout(()=>c.saveLayout(),550);
+  layoutTimer=setTimeout(()=>{if(!resize.active)c.saveLayout();},550);
 });
 onMounted(()=>{
   c.ready();
@@ -186,7 +211,7 @@ onMounted(()=>{
   window.addEventListener('keydown',shortcut,true);
 });
 onBeforeUnmount(()=>{
-  waveTicket++;stop();observer?.disconnect();clearTimeout(layoutTimer);c.preview=null;c.saveLayout();
+  resize.cancel('unmount');waveTicket++;stop();observer?.disconnect();clearTimeout(layoutTimer);c.preview=null;c.saveLayout();
   window.removeEventListener('keydown',shortcut,true);
 });
 </script>
@@ -230,7 +255,7 @@ onBeforeUnmount(()=>{
       <div class="cd-main">
         <aside class="cd-nav" :class="{mini:!c.left||viewWidth<940}">
           <nav>
-            <button v-for="[key,icon] in tabs" :data-tool="key" :key="key" :aria-label="names[key]" :title="names[key]" :class="{active:c.panel===key&&c.right}" @click="switchPane(key)">
+            <button v-for="[key,icon] in tabs" :data-tool="key" :key="key" :aria-label="names[key]" :title="names[key]" :class="{active:c.panel===key&&inspector}" @click="switchPane(key)">
               <Icon :name="icon" :size="16"/><span>{{names[key]}}</span>
             </button>
           </nav>
@@ -243,27 +268,30 @@ onBeforeUnmount(()=>{
               <button :aria-label="t('锁定')+' '+tr.name" :title="tr.locked?t('解锁'):t('锁定')" @click="c.edit(d=>lockTrack(d,tr.id,!tr.locked),t('轨道锁定'),'lock')"><Icon :name="tr.locked?'lock':'unlock'" :size="13"/></button>
             </div>
           </section>
-          <div class="cd-row"><button v-if="viewWidth>=940" @click="c.left=!c.left" :title="t('折叠侧栏')" :aria-label="t('折叠侧栏')"><Icon name="panel" :size="15"/></button>
+          <div class="cd-row"><button v-if="viewWidth>=940" data-desk-nav @click="c.left=!c.left" :aria-expanded="c.left" :title="c.left?t('折叠侧栏'):t('展开侧栏')" :aria-label="c.left?t('折叠侧栏'):t('展开侧栏')"><Icon name="panel" :size="15"/></button>
             <button v-if="c.left&&viewWidth>=940" @click="c.density=!c.density"><Icon name="compact" :size="15"/>{{t('紧凑')}}</button></div>
         </aside>
-        <div v-if="c.left&&viewWidth>=940" class="cd-grip" @pointerdown="resize($event,'left')"/>
+        <div v-if="c.left&&viewWidth>=940" class="cd-grip" role="separator" tabindex="0" aria-orientation="vertical" data-grip="left"
+            :aria-label="t('声部栏宽度')" :aria-valuemin="grips.left.min" :aria-valuemax="sizeMax(grips.left)" :aria-valuenow="sizeNow(grips.left)"
+            @pointerdown="resize.down" @keydown="gripKey($event,grips.left)" @dblclick="setSize(grips.left,grips.left.initial)"/>
         <main class="cd-center">
           <div class="cd-row cd-tools">
-            <button data-step="review" :class="{active:c.panel!=='arrange'}" @click="switchPane('review')">{{t('校对')}}</button>
-            <button data-step="arrange" :class="{active:c.panel==='arrange'}" @click="switchPane('arrange')">{{t('编排')}}</button>
+            <strong class="cd-desk-title">{{t('校对与编排')}}</strong>
             <button v-if="c.track" :class="{active:solo?.id===c.track}" :aria-label="t('独奏')" :title="t('独奏')" @click="soloTrack(c.track)">S</button>
             <select v-model="c.track" data-track :aria-label="t('筛选声部')"><option value="">{{t('全部声部')}}</option><option v-for="tr in c.available" :value="tr.id" :key="tr.id">{{tr.role?names[tr.role]:tr.name}}</option></select>
             <button v-if="c.track" :class="{active:c.muted.includes(c.track)}" @click="mute(c.track)" :aria-label="t('静音')" :title="t('静音')"><Icon name="volume" :size="14"/></button>
-            <small>{{notes.length}} {{t('个音符')}}</small>
+            <small>{{c.track?c.current?.notes.length:notes.length}} {{t('个音符')}}</small>
             <b v-if="c.preview" class="cd-ellipsis cd-draft">{{t('试听草稿')}} · {{c.preview.title}}</b>
-            <button class="cd-push" @click="c.right=!c.right" :title="t('属性面板')" :aria-label="t('属性面板')"><Icon name="sliders" :size="16"/></button>
+            <button class="cd-push" data-properties :aria-expanded="inspector" @click="setInspector(!inspector)" :title="t('属性面板')" :aria-label="t('属性面板')"><Icon name="sliders" :size="16"/></button>
           </div>
-          <CreationRoll :threshold="threshold" :peaks="peaks" :duration="audio?.duration" :playing="playing" @insert="insert" @choose="choose" @seek="seek" @bars="bars"/>
+          <CreationRoll :threshold="threshold" :peaks="peaks" :duration="audio?.duration" :playing="running" @stop="stop" @insert="insert" @choose="choose" @seek="seek" @bars="bars"/>
         </main>
-        <template v-if="c.right">
-          <div v-if="viewWidth>=940" class="cd-grip" @pointerdown="resize($event,'right')"/>
+        <template v-if="inspector">
+          <div v-if="viewWidth>=940" class="cd-grip" role="separator" tabindex="0" aria-orientation="vertical" data-grip="right"
+            :aria-label="t('属性面板宽度')" :aria-valuemin="grips.right.min" :aria-valuemax="sizeMax(grips.right)" :aria-valuenow="sizeNow(grips.right)"
+            @pointerdown="resize.down" @keydown="gripKey($event,grips.right)" @dblclick="setSize(grips.right,grips.right.initial)"/>
           <aside class="cd-right">
-            <button v-if="viewWidth<680" class="cd-hide" @click="c.right=false">{{t('收起')}}</button>
+            <button v-if="viewWidth<680" class="cd-hide" @click="setInspector(false)">{{t('收起')}}</button>
             <ReviewInspector v-if="c.panel==='review'" :audio="audio" :threshold="threshold" :notes="notes" :gaps="gaps" @threshold="v=>threshold=v" @stop="stop" @play="play" @choose="choose" @seek="seek" @insert="insert"/>
             <MusicInspector v-else-if="['tempo','arrange','expression'].includes(c.panel)" @stop="stop" @play="play" @seek="seek"/>
             <VersionsPanel v-else-if="c.panel==='versions'" @stop="stop" @play="play" @seek="seek"/>

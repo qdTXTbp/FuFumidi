@@ -68,7 +68,8 @@ function publicFiles(entry,raw){
       if(body.format!=='fu-theme'||body.theme?.author!==entry.author||body.theme?.name!==entry.title||
         body.theme?.license!==entry.license||body.theme?.id!==entry.id||body.theme?.version!==entry.version)throw Error('badCatalog');
     }else if(body.format!=='fu-level'||body.kind!==entry.kind||body.id!==entry.id||body.version!==entry.version||
-      body.chart?.musicKey!==entry.musicKey||body.chart?.title!==entry.title||body.chart?.author!==entry.author||
+      entry.lanes!==6||body.chart?.lanes!==6||body.chart.musicKey!==entry.musicKey||body.chart.title!==entry.title||body.chart.author!==entry.author||
+      !Array.isArray(body.chart.variants)||body.chart.variants.some(v=>!v||Object.hasOwn(v,'lanes')&&v.lanes!==6)||
       entry.kind==='light'&&(body.midi!=null||body.assets?.length))throw Error('badCatalog');
   }
   return files;

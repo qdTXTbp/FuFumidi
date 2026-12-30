@@ -69,9 +69,29 @@ onMounted(async () => {
   }
 });
 
+const previousTheme = ref(null), canRedo = ref(false);
+function snapshotTheme() {
+  return {id:current.value,mode:curModeRaw.value,accent:customAccent.value,hue:customHue.value};
+}
+function restoreTheme() {
+  const choice = previousTheme.value;
+  if (!choice) return;
+  previousTheme.value=snapshotTheme();
+  canRedo.value=!canRedo.value;
+  current.value=choice.id;
+  curModeRaw.value=choice.mode;
+  curMode.value=resolveMode(choice.mode);
+  customAccent.value=choice.accent;
+  customHue.value=choice.hue;
+  saveCustomHue(choice.hue);
+  saveTheme(choice.id,choice.id==='custom'?choice.accent:'',choice.mode);
+}
 function pickTheme(th) {
+  if(current.value===th.id && curModeRaw.value===th.mode)return;
+  previousTheme.value=snapshotTheme();
+  canRedo.value=false;
   current.value = th.id;
-  curMode.value = th.mode;
+  curModeRaw.value=curMode.value = th.mode;
   saveTheme(th.id, th.custom ? customAccent.value : '', th.mode);
   toast(t('已应用主题：') + t(th.name) + ' · ' + t(th.mode === 'dark' ? '深色' : '浅色'));
 }
@@ -82,6 +102,8 @@ async function onImage(e) {
   if (!f) return;
   try {
     const { accentHex, hue } = await extractAccentFromImage(f);
+    previousTheme.value=snapshotTheme();
+    canRedo.value=false;
     customAccent.value = accentHex;
     customHue.value = Array.isArray(hue) ? (hue[0] || 0) : 213;
     saveCustomHue(customHue.value);
@@ -96,10 +118,12 @@ async function onImage(e) {
 
 <template>
   <div class="overlay" @click.self="state.ui.themesOpen = false">
-    <div class="overlay-card thm-lib" style="width:780px">
+    <div class="overlay-card thm-lib" style="width:780px" role="dialog" aria-modal="true" :aria-label="t('主题库')" v-focus-trap>
       <div class="settings-head">
         <Icon name="palette" :size="17" />
         <span class="settings-title">{{ t('主题库') }}</span>
+        <button class="btn sm thm-history" :disabled="!previousTheme" @click="restoreTheme">{{ canRedo?t('重做'):t('撤销') }}</button>
+        <button type="button" class="icon-btn" :aria-label="t('关闭')" @click="state.ui.themesOpen=false"><Icon name="close" :size="15" /></button>
       </div>
       <p class="ov-note">{{ t('点击卡片立即换肤。每个主题都有深色与浅色两种基底，也可自定义强调色。') }}</p>
 
@@ -111,26 +135,26 @@ async function onImage(e) {
             <em>{{ listFor(sec.mode).length }}</em>
           </div>
           <div class="thm-grid">
-            <div class="thm-card" v-for="th in listFor(sec.mode)" :key="sec.mode + '-' + th.id"
-                 :class="{ on: isActive(th) }" @click="pickTheme(th)">
-              <div class="thm-prev" :style="{ background: th._pal.bg1, borderColor: th._pal.border }">
-                <div class="thp-side" :style="{ background: th._pal.bg2 }">
+            <button type="button" class="thm-card" :aria-pressed="isActive(th)" v-for="th in listFor(sec.mode)" :key="sec.mode + '-' + th.id"
+                 :aria-label="t(sec.label)+' · '+t(th.name)" :class="{ on: isActive(th) }" @click="pickTheme(th)">
+              <span class="thm-prev" :style="{ background: th._pal.bg1, borderColor: th._pal.border }">
+                <span class="thp-side" :style="{ background: th._pal.bg2 }">
                   <i :style="{ background: th._pal.accent }"></i>
                   <i :style="{ background: th._pal.border2 }"></i>
                   <i :style="{ background: th._pal.border2 }"></i>
-                </div>
-                <div class="thp-main">
+                </span>
+                <span class="thp-main">
                   <i :style="{ background: th._pal.border2 }"></i>
                   <i class="short" :style="{ background: th._pal.border }"></i>
                   <span class="thp-btn" :style="{ background: th._pal.accent }"></span>
-                </div>
-              </div>
-              <div class="thm-name">
+                </span>
+              </span>
+              <span class="thm-name">
                 {{ t(th.name) }}
                 <span class="thm-badge" :style="{ background: th._pal.accent }"></span>
-              </div>
-              <div class="thm-desc">{{ t(th.desc) }}</div>
-            </div>
+              </span>
+              <span class="thm-desc">{{ t(th.desc) }}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -147,3 +171,10 @@ async function onImage(e) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.thm-card { width:100%;min-width:0;color:inherit;font:inherit; }
+.thm-card:focus-visible { outline:2px solid var(--brand);outline-offset:2px; }
+.thm-card .thm-desc { display:block; }
+.thm-history { margin-inline-start:auto; }
+</style>

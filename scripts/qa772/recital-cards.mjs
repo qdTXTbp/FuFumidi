@@ -53,7 +53,7 @@ async function seedWallet(){
   await app.eval('('+async function(){
     if(!window.__fufumidiE2E||location.protocol!=='file:'||!location.pathname.endsWith('/scripts/e2e/artifacts/recital-cards/renderer/index.html'))throw Error('Isolated QA profile required');
     await new Promise((resolve,reject)=>{
-      const q=indexedDB.open('FuFumidi-Rhythm',1);
+      const q=indexedDB.open('FuFumidi-Rhythm');
       q.onupgradeneeded=()=>{
         for(const key of ['songs','drafts','replays','records','profile','assets','packs','metadata'])q.result.createObjectStore(key);
       };
@@ -106,7 +106,7 @@ async function redemption(){
   app.assert((await app.eval('document.querySelector(".rt-bar select").value')).endsWith('/1'),'redeemed preset saved as private revision');
   const wallet=await app.eval('('+function(){
     return new Promise((resolve,reject)=>{
-      const q=indexedDB.open('FuFumidi-Rhythm',1);
+      const q=indexedDB.open('FuFumidi-Rhythm');
       q.onerror=()=>reject(new Error('Reading back test profile'));
       q.onsuccess=()=>{
         const db=q.result,get=db.transaction('profile').objectStore('profile').get('recitalWallet');

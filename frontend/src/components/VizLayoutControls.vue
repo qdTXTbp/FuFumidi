@@ -18,7 +18,7 @@ const name = computed(() => ['C','C♯','D','D♯','E','F','F♯','G','G♯','A'
         {{ id === 'spectrum' ? t('频谱瀑布') : id === 'scope' ? t('波形示波器') : t('实时和弦') }}
       </label>
     </template>
-    <label>{{ t('键盘占比') }} <input type="range" min="10" max="25" step="1" v-model.number="layout.keyboard" /> {{ layout.keyboard }}%</label>
+    <label>{{ t('键盘占比') }} <input type="range" min="10" max="30" step="1" v-model.number="layout.keyboard" /> {{ layout.keyboard }}%</label>
     <label><input type="checkbox" v-model="layout.pedal" />{{ t('显示踏板延音') }}</label>
     <label><input type="checkbox" v-model="layout.lock" />{{ t('锁定音域中心') }}</label>
     <label v-if="layout.lock" :title="t('放大瀑布流后可见音域变化')">

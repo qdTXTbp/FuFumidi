@@ -9,6 +9,11 @@ asarUnpack:
 files:
   - "**/*"
   - "!_artifacts/**"
+  - "!experiments/**"
+  - "!FuFumidiData/**"
+  - "!test-results/**"
+  - "!scripts/qa*/**"
+  - "!engine/**/tests/**"
   - "!dist/**"
   - "!release/**"
   - "!release-base/**"

@@ -1,31 +1,65 @@
 <script setup>
-import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
 import {useCreationStore} from '../../stores/creation.js';
 import {clock,measures,lastTick,moveBeat} from '../../core/creation/document.js';
-import {themeColor,TRACK_FALLBACK} from '../../core/palette.js';
+import {axisFor,clamp,indexParts,nearestStem,noteDrag,pitchRows,rollLayout} from '../../core/creation/roll-layout.js';
+import {drawRoll,partColor} from '../../core/creation/roll-paint.js';
+import {editNote} from '../../core/creation/review.js';
 import {noteName} from '../../core/util.js';
-import {seconds} from '../../core/creation/labels.js';
+import {seconds,labels} from '../../core/creation/labels.js';
+import {pointerDrag} from '../../core/direct-manipulation.js';
 import {t} from '../../core/i18n.js';
 import Icon from '../Icon.vue';
 import ChordStrip from '../arrange/ChordStrip.vue';
 import {recalculateHarmony} from '../../core/arrange_review.js';
-import {detectHarmony,protectChords} from '../../core/chord_track.js';
+import {chordIndex,chordPair,detectHarmony,protectChords} from '../../core/chord_track.js';
+
 const props=defineProps({peaks:Float32Array,duration:Number,threshold:Number,playing:Boolean});
-const emit=defineEmits(['seek','choose','insert','bars']);
-const c=useCreationStore();
-const cv=ref(),wrap=ref(),left=ref(0),drag=ref(null);
-const gutter=43,top=32,wave=72,px=ref(0);
+const emit=defineEmits(['seek','choose','insert','bars','stop']);
+const c=useCreationStore(),names=computed(labels);
+const cv=ref(),wrap=ref(),left=ref(0),cursor=ref('crosshair');
+const showTracks=ref(true),showWave=ref(true),showVelocity=ref(true),showChords=ref(false);
+const width=ref(600),height=ref(380),first=ref(0),drag=shallowRef(null),holding=ref(false);
 const score=computed(()=>c.preview?.doc||c.doc);
-const origin=computed(()=>clock(c.doc));
 const time=computed(()=>clock(score.value));
 const bars=computed(()=>measures(score.value));
-const length=computed(()=>Math.max(.1,time.value.sec(lastTick(score.value))));
+const lastTime=computed(()=>lastTick(score.value));
+const length=computed(()=>Math.max(.1,time.value.sec(lastTime.value)));
 const span=computed(()=>Math.min(length.value,Math.max(1,16/c.zoom)));
-const overview=computed(()=>c.panel==='arrange');
-const visibleTracks=computed(()=>score.value.tracks.filter(t=>t.notes.length));
+const max=computed(()=>Math.max(0,length.value-span.value));
+const parts=computed(()=>indexParts(score.value.tracks,time.value));
+const selected=computed(()=>parts.value.find(p=>p.tr.id===c.track));
+const active=computed(()=>selected.value?.tr.id||'');
+const rows=computed(()=>pitchRows(parts.value,active.value));
+const hasWave=computed(()=>!!props.peaks?.length&&props.duration>0);
+const layout=computed(()=>rollLayout(width.value,height.value,parts.value.length,{
+  overview:showTracks.value,velocity:showVelocity.value,wave:hasWave.value&&showWave.value,
+}));
+const axis=computed(()=>axisFor(layout.value,left.value,span.value));
+const visible=computed(()=>parts.value.slice(first.value,first.value+layout.value.count));
+const tick=computed(()=>time.value.tick(c.playhead));
+const bar=computed(()=>bars.value.at(bars.value.indexAt(tick.value)));
+const pos=computed(()=>axis.value.x(c.playhead));
 const harmony=computed(()=>{
   const manual=score.value.markers.filter(m=>m.kind==='chord');
   return manual.length?manual:analyse(score.value);
+});
+const current=computed(()=>chordPair(harmony.value,tick.value));
+const chords=computed(()=>{
+  const x=axis.value.x,track=harmony.value,out=[];
+  const {width:w,gutter}=layout.value;
+  const from=Math.max(0,chordIndex(track,time.value.tick(left.value)));
+  for(let i=from;i<track.length;i++){
+    const m=track[i],a=Math.max(gutter,x(time.value.sec(m.tick)));
+    if(a>=w)break;
+    const b=Math.min(w,x(time.value.sec(m.end)));
+    if(b>a){
+      const width=b-a;
+      const text=width>=m.name.length*6.9+3?m.name:'·';
+      out.push({m,text,style:{left:a+'px',width:width+'px'}});
+    }
+  }
+  return out;
 });
 function harmonySong(doc){
   return {tpb:doc.tpb,tracks:doc.tracks,sigMap:doc.meters,totalTicks:lastTick(doc)};
@@ -37,263 +71,255 @@ function analyseSelection(){
   if(c.preview||c.busy||!c.region)return;
   writeHarmony(recalculateHarmony(harmonySong(c.doc),null,harmony.value,c.region,bars.value));
 }
-function writeHarmony(chords){
+function writeHarmony(track){
   if(c.preview||c.busy)return;
-  c.edit(doc=>({...doc,markers:[...doc.markers.filter(m=>m.kind!=='chord'),...chords].sort((a,b)=>a.tick-b.tick)}),t('和弦轨'),'arrange');
+  c.edit(doc=>({...doc,markers:[...doc.markers.filter(m=>m.kind!=='chord'),...track].sort((a,b)=>a.tick-b.tick)}),t('和弦轨'),'arrange');
 }
-const max=computed(()=>Math.max(0,length.value-span.value));
-const items=computed(()=>{
-  const events=[],muted=new Set(c.muted);
-  let lo=127,hi=0;
-  for(const [index,tr] of score.value.tracks.entries()){
-    if(!overview.value&&muted.has(tr.id))continue;
-    for(const n of tr.notes){
-      const active=!c.track||tr.id===c.track;
-      if(active){lo=Math.min(lo,n.midi);hi=Math.max(hi,n.midi);}
-      events.push({id:n.id,n,index,track:tr.id,active,start:time.value.sec(n.start),end:time.value.sec(n.end)});
-    }
-  }
-  if(hi<lo){lo=48;hi=72;}
-  const padding=Math.max(2,Math.ceil((22-hi+lo)/2));
-  return {events:events.sort((a,b)=>Number(a.active)-Number(b.active)),lo:Math.max(0,lo-padding),hi:Math.min(127,hi+padding)};
-});
-const pos=computed(()=>gutter+(c.playhead-left.value)/span.value*(px.value-gutter));
-const drawState={notes:[],anchors:[],row:8,body:0};
-let observer,themeObserver,frame;
+const partName=({tr,index})=>(tr.role&&names.value[tr.role])||tr.name||t('轨道')+' '+(index+1);
+function selectTrack(id){
+  if(!c.preview&&id!==c.track){c.track=id;c.focus='';}
+}
+function page(change){
+  first.value=clamp(first.value+change,0,parts.value.length-layout.value.count);
+}
 function keepVisible(sec){
-  if(sec<left.value||sec>=left.value+span.value-.01)left.value=Math.min(max.value,Math.max(0,sec-span.value*.18));
+  if(sec<left.value||sec>=left.value+span.value-.01)left.value=clamp(sec-span.value*.18,0,max.value);
 }
+let observer,themeObserver,frame,hit={notes:[],anchors:[],stems:[],row:1};
+const themeVersion=ref(0);
+function tint(index){void themeVersion.value;return partColor(index);}
 function paint(){
-  const canvas=cv.value;if(!canvas||!score.value)return;
-  const w=canvas.clientWidth,h=canvas.clientHeight;
-  px.value=w;
-  if(w<80||h<80)return;
-  const ratio=Math.min(3,window.devicePixelRatio||1);
-  canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
-  const ctx=canvas.getContext('2d');
-  ctx.setTransform(ratio,0,0,ratio,0,0);
-  const ink=themeColor('--ink'),soft=themeColor('--surface'),bg=themeColor('--canvas'),
-    line=themeColor('--hairline'),secondary=themeColor('--steel'),accent=themeColor('--accent'),warn=themeColor('--amber');
-  const x=sec=>gutter+(sec-left.value)/span.value*(w-gutter);
-  const rect=(color,x,y,width,height,opacity=1)=>{
-    ctx.globalAlpha=opacity;ctx.fillStyle=color;ctx.fillRect(x,y,width,height);ctx.globalAlpha=1;
-  };
-  const label=(str,left,y,color=secondary,font='11px system-ui')=>{
-    ctx.fillStyle=color;ctx.font=font;ctx.fillText(str,left,y);
-  };
-  const body=top+(props.peaks?.length?wave:0)+18;
-  const {lo,hi,events}=items.value;
-  const row=(h-body)/(hi-lo+1);
-  drawState.row=row;drawState.body=body;drawState.notes=[];drawState.anchors=[];
-  rect(bg,0,0,w,h);rect(soft,0,0,w,top);
-  if(!overview.value)for(let note=lo;note<=hi;note++){
-    const y=body+(hi-note)*row,black=[1,3,6,8,10].includes(note%12);
-    if(black)rect(soft,0,y,w,row);
-    if(note%12===0)rect(line,0,y+row-1,w,1);
-    if(black)rect(secondary,0,y,24,Math.max(1,row-.5),.72);
-    if(note%12===0||note%12===5&&row>8)label(noteName(note),6,y+row*.7,ink,'10px system-ui');
-  }
-  const t0=time.value.tick(left.value),t1=time.value.tick(left.value+span.value);
-  const start=bars.value.indexAt(t0),end=bars.value.indexAt(t1);
-  ctx.save();ctx.beginPath();ctx.rect(gutter,0,w-gutter,h);ctx.clip();
-  const a=x(c.region.from),b=x(c.region.to);
-  rect(accent,a,0,b-a,3,.95);
-  rect(accent,a,top,b-a,h-top,.035);
-  const stride=Math.max(1,Math.ceil((end-start+1)*52/(w-gutter)));
-  let anchorCount=0;
-  for(let j=start;j<=end;j+=stride){
-    const bar=bars.value.at(j);
-    const gap=Math.max(1,Math.round(score.value.tpb*4/bar.den));
-    const step=Math.max(gap,Math.ceil(bar.length/48));
-    const originX=x(time.value.sec(bar.start));
-    rect(line,originX,0,1,h);
-    label(String(j+1),originX+5,15,ink,'600 11px system-ui');
-    if(stride>1)continue;
-    for(let tick=bar.start;tick<bar.end&&anchorCount<2048;tick+=step){
-      anchorCount++;
-      const startX=x(time.value.sec(tick));
-      if(tick!==bar.start){
-        rect(line,startX,body,1,h-body,.54);
-        rect(secondary,startX,top-5,1,5,.56);
-      }
-      if(c.panel==='tempo'&&tick>0&&tick<lastTime.value){
-        rect(accent,startX-3,top-10,6,6,.82);drawState.anchors.push({x:startX,tick});
-      }
-    }
-  }
-  for(const point of time.value.map){
-    if(point.tick<t0||point.tick>t1)continue;
-    const cx=x(point.sec);
-    rect(accent,cx,0,1,body,.4);
-    if(c.panel==='tempo'||!point.tick)label('♩ '+Math.round(6e7/point.us),cx+8,28,accent,'10px system-ui');
-    if(point.tick)drawState.anchors.push({x:cx,tick:point.tick});
-  }
-  if(props.peaks?.length){
-    const middle=top+wave/2;
-    rect(accent,gutter,middle,w-gutter,1,.35);
-    const factor=props.peaks.length/props.duration;
-    for(let col=0;col<w-gutter;col++){
-      const idx=(left.value+col/(w-gutter)*span.value)*factor;
-      const stop=Math.min(props.peaks.length,Math.ceil(idx+span.value/(w-gutter)*factor));
-      let amp=0;
-      for(let j=Math.floor(idx);j<stop;j++)amp=Math.max(amp,props.peaks[j]);
-      if(amp)rect(accent,gutter+col,middle-amp*31,1,amp*62,.68);
-    }
-  }
-  rect(soft,gutter,body-18,w,18);
-  for(const m of harmony.value){
-    if(m.kind!=='chord'||m.tick>t1||m.end<=t0)continue;
-    const anchor=x(time.value.sec(m.tick)),limit=x(time.value.sec(m.end));
-    if(limit-anchor>29)label(m.name,anchor+4,body-5,secondary,'600 10px system-ui');
-  }
-  if(a>gutter)rect(secondary,gutter,body,a-gutter,h-body,.06);
-  if(b<w)rect(secondary,b,body,w-b,h-body,.06);
-  const colors=score.value.tracks.map((_,i)=>themeColor('--track-'+(i%8+1),TRACK_FALLBACK[i%8]));
-  if(overview.value){
-    const lanes=visibleTracks.value;
-    const height=(h-body)/Math.max(1,lanes.length);
-    const numbers=new Map(lanes.map((tr,i)=>[tr.id,i]));
-    const groups=new Map(),muted=new Set(c.muted);
-    for(const tr of lanes){
-      const y=body+height*numbers.get(tr.id);
-      if(tr.id===c.track)rect(accent,gutter,y,w-gutter,height,.09);
-      rect(line,gutter,y,w-gutter,1);
-      groups.set(tr.id,{lo:127,hi:0});
-    }
-    for(const {track,n} of events){
-      const range=groups.get(track);if(!range)continue;
-      range.lo=Math.min(range.lo,n.midi);range.hi=Math.max(range.hi,n.midi);
-    }
-    for(const item of events){
-      if(item.end<left.value||item.start>left.value+span.value)continue;
-      const {track,n,index}=item,range=groups.get(track);if(!range)continue;
-      const y=body+numbers.get(track)*height;
-      const start=x(item.start),width=Math.max(2,x(item.end)-start);
-      const opacity=muted.has(track) ? .16 : (!c.track||c.track===track) ? .98 : .57;
-      rect(colors[index],start,y+2,width,Math.max(1,height-4),opacity*.12);
-      const pitch=(range.hi-n.midi+1)/(range.hi-range.lo+2);
-      rect(colors[index],start,y+height*(.1+pitch*.75),width,Math.max(1,Math.min(4,height*.14)),opacity);
-    }
-    ctx.restore();
-    ctx.save();
-    for(const [i,tr] of lanes.entries()){
-      const index=score.value.tracks.indexOf(tr),y=body+i*height;
-      rect(colors[index],0,y+1,3,Math.max(1,height-2));
-      if(height>12)label(String(index+1).padStart(2,'0'),10,y+height/2+3,tr.id===c.track?accent:secondary);
-    }
-  }else for(const item of events){
-    if(item.end<left.value||item.start>left.value+span.value||item.n.midi>hi||item.n.midi<lo)continue;
-    const {n,index,active}=item;
-    const l=x(item.start),y=body+(hi-n.midi)*row;
-    const width=Math.max(3,x(item.end)-l-1),height=Math.max(2,row-.9);
-    const color=n.confidence!=null&&n.confidence<props.threshold?warn:colors[index];
-    rect(color,l,y,width,height,active?.84:.14);
-    if(n.locked)rect(ink,l,y,Math.min(3,width),height,.85);
-    if(item.id===c.focus){
-      ctx.strokeStyle=ink;ctx.lineWidth=1.8;ctx.strokeRect(l-1,y-1,width+2,height+2);
-    }
-    if(active)drawState.notes.push({...item,l,y,width,height});
-  }
-  ctx.restore();
-  rect(line,gutter-1,0,1,h);
-  label(t('小节'),5,20);
-  label('MIDI',5,body-5,secondary,'10px system-ui');
-  if(props.peaks?.length)label(t('原声'),5,top+wave/2+4,accent);
+  if(!cv.value||!score.value)return;
+  hit=drawRoll(cv.value,{
+    layout:layout.value,axis:axis.value,parts:parts.value,visible:visible.value,track:active.value,muted:new Set(c.muted),
+    time:time.value,bars:bars.value,rows:rows.value,region:c.region,score:score.value,left:left.value,span:span.value,
+    threshold:props.threshold,focus:c.focus,tempo:c.panel==='tempo',lastTick:lastTime.value,
+    peaks:props.peaks,duration:props.duration,preview:drag.value,
+  });
 }
-const lastTime=computed(()=>lastTick(score.value));
 function refresh(){cancelAnimationFrame(frame);frame=requestAnimationFrame(paint);}
 function point(e){
   const bounds=cv.value.getBoundingClientRect();
   const x=e.clientX-bounds.left,y=e.clientY-bounds.top;
-  const sec=Math.max(0,Math.min(length.value,left.value+(x-gutter)/(bounds.width-gutter)*span.value));
-  return {x,y,sec};
+  return {x,y,sec:clamp(axis.value.sec(x),0,length.value)};
 }
-function down(e){
-  if(e.button!==0)return;
-  const {x,y,sec}=point(e);
-  if(x<gutter&&(!overview.value||y<drawState.body))return;
-  if(y<top&&c.panel==='tempo'&&!c.preview){
-    const anchor=drawState.anchors.find(a=>Math.abs(x-a.x)<9);
-    if(anchor){drag.value={...anchor,sec,x};cv.value.setPointerCapture(e.pointerId);return;}
+function findNote(x,y){
+  return hit.notes.findLast(p=>p.l-1<=x&&p.l+p.width+1>=x&&p.y<=y&&p.y+p.height+1>=y);
+}
+function action(e){
+  const {x,y,sec}=point(e),{top,body,end,gutter,lanes,strip,velocityHeight}=layout.value;
+  if(x<gutter)return null;
+  if(y<top&&e.shiftKey)return {mode:'bars',sec};
+  if(y<top&&c.panel==='tempo'&&!c.preview&&!c.busy){
+    const anchor=hit.anchors.find(a=>Math.abs(x-a.x)<8);
+    if(anchor)return {mode:'tempo',tick:anchor.tick,x,sec};
   }
-  if(y<top&&e.shiftKey){
-    const at=bars.value.indexAt(time.value.tick(sec))+1;
+  if(y>=lanes&&y<body)return {mode:'track',track:visible.value[Math.floor((y-lanes)/strip)]?.tr.id,sec};
+  if(y<body||c.preview||c.busy)return {mode:'seek',sec};
+  const stem=y>=end&&velocityHeight;
+  const note=stem?nearestStem(hit.stems,x,y,c.focus):findNote(x,y);
+  if(!note)return {mode:'pan',sec};
+  const edge=note.drum?0:Math.min(6,Math.floor(note.width*.22));
+  const mode=note.locked?'locked':stem?'velocity':edge&&x<note.l+edge?'start':edge&&x>note.l+note.width-edge?'end':'move';
+  return {mode,sec,...note};
+}
+const cursors={tempo:'ew-resize',velocity:'ns-resize',start:'ew-resize',end:'ew-resize',
+  move:'grab',pan:'grab',locked:'pointer',seek:'crosshair',bars:'pointer',track:'pointer'};
+function hover(e){
+  if(!gesture.active)cursor.value=cursors[action(e)?.mode]||'default';
+}
+function tap(data){
+  if(data.mode==='bars'){
+    const at=bars.value.indexAt(time.value.tick(data.sec))+1;
     emit('bars',Math.min(c.startBar,at),Math.max(c.startBar,at));
-    return;
+  }else if(data.id)emit('choose',data.id);
+  else{
+    if(data.track)selectTrack(data.track);
+    emit('seek',data.sec);
   }
-  if(overview.value&&y>=drawState.body){
-    const track=visibleTracks.value[Math.floor((y-drawState.body)*visibleTracks.value.length/(cv.value.clientHeight-drawState.body))];
-    if(track)c.track=track.id;
-    if(x>=gutter)emit('seek',sec);
-    return;
-  }
-  const found=drawState.notes.findLast(p=>p.l-2<=x&&p.l+p.width+2>=x&&p.y-2<=y&&p.y+p.height+2>=y);
-  if(found&&!c.preview){emit('choose',found.id);return;}
-  emit('seek',sec);
 }
-function move(e){
-  if(!drag.value)return;
-  const {sec,x}=point(e);
-  drag.value={...drag.value,sec,x};
+function clear(){
+  drag.value=null;holding.value=false;cursor.value='crosshair';
 }
-function release(e){
-  if(!drag.value)return;
-  const {tick,sec}=drag.value;drag.value=null;
-  if(e.type==='pointerup'&&Math.abs(sec-origin.value.sec(tick))>.001)
-    c.edit(d=>moveBeat(d,tick,sec),t('拖动拍点'),'tempo');
+function saveNote(note,patch){
+  if(!patch||c.busy||c.preview||note.locked||!Object.keys(patch).some(k=>patch[k]!==note.n[k]))return;
+  c.focus=note.id;
+  c.edit(d=>editNote(d,note.id,patch,{lockAfter:false}),t('人工校对'),'review');
 }
+const gesture=pointerDrag({
+  start(e){
+    const item=action(e);
+    if(!item)return false;
+    holding.value=true;
+    return {...item,axis:axis.value,time:time.value,keys:rows.value.keys,row:hit.row,initial:left.value,doc:score.value};
+  },
+  move(e,{payload:data,dx,dy}){
+    const {mode,n,id}=data;
+    if(mode==='locked'||mode==='bars')return;
+    if(mode==='pan'){
+      cursor.value='grabbing';left.value=clamp(data.initial-dx*span.value/(width.value-layout.value.gutter),0,max.value);return;
+    }
+    if(!drag.value&&props.playing)emit('stop');
+    const {x,y,sec}=point(e);
+    const view={id,mode,x,y,sec};
+    if(mode==='velocity'){
+      const vel=clamp(Math.round(n.vel-dy*127/(layout.value.velocityHeight-11)),1,127);
+      view.patch={vel};view.label=t('力度')+' '+vel;
+    }else if(n){
+      cursor.value=mode==='move'?'grabbing':'ew-resize';
+      const patch=noteDrag(data,dx,dy),start=data.time.sec(patch.start??n.start),end=data.time.sec(patch.end??n.end);
+      view.patch=patch;view.label=noteName(patch.midi??n.midi)+' · '+seconds(start)+' – '+seconds(end)+' · '+(end-start).toFixed(3)+' s';
+    }else view.label=seconds(sec);
+    drag.value=view;
+  },
+  commit(e,{payload:data}){
+    const next=drag.value;
+    clear();
+    if(!next||score.value!==data.doc)return;
+    if(data.mode==='tempo'){
+      if(!c.preview&&!c.busy&&Math.abs(next.sec-data.time.sec(data.tick))>.001)c.edit(d=>moveBeat(d,data.tick,next.sec),t('拖动拍点'),'tempo');
+    }else if(next.id)saveNote(data,next.patch);
+    else tap({...data,sec:next.sec});
+  },
+  tap(e,{payload:data}){clear();tap(data);},
+  cancel(reason,{payload:data}){if(data.mode==='pan')left.value=clamp(data.initial,0,max.value);clear();},
+});
 function insert(e){
-  if(c.preview)return;
-  if(overview.value){c.panel='review';return;}
-  const {x,y,sec}=point(e);
-  if(y<drawState.body||x<gutter||drawState.notes.some(p=>p.l-2<=x&&p.l+p.width+2>=x&&p.y-2<=y&&p.y+p.height+2>=y))return;
-  emit('insert',{start:origin.value.tick(sec),midi:items.value.hi-Math.floor((y-drawState.body)/drawState.row)});
+  if(c.preview||c.busy)return;
+  const {x,y,sec}=point(e),{body,end,gutter}=layout.value;
+  if(y<body||y>=end||x<gutter||findNote(x,y))return;
+  const midi=rows.value.keys[Math.floor((y-body)/hit.row)];
+  if(midi!=null)emit('insert',{start:time.value.tick(sec),midi});
 }
-function zoom(amount){
-  const at=c.playhead;
-  c.zoom=Math.max(.25,Math.min(12,c.zoom*amount));left.value=Math.min(max.value,Math.max(0,at-span.value*.25));
+function keydown(e){
+  if(gesture.active||e.ctrlKey||e.metaKey)return;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight')emit('seek',c.playhead+(e.key==='ArrowLeft'?-.1:.1));
+  else if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+    const list=hit.notes,idx=list.findIndex(p=>p.id===c.focus);
+    const delta=e.key==='ArrowUp'?1:-1;
+    if(e.altKey&&idx>=0){
+      const note=list[idx];saveNote(note,{vel:clamp(note.n.vel+delta*(e.shiftKey?10:1),1,127)});
+    }else if(list.length)emit('choose',list[idx<0?0:(idx+delta+list.length)%list.length].id);
+  }else return;
+  e.preventDefault();e.stopPropagation();
 }
-watch(()=>c.playhead,sec=>keepVisible(sec));
-watch([left,score,span,items,()=>c.focus,()=>c.region,()=>c.panel,()=>props.peaks,()=>props.threshold],refresh);
+function zoom(amount,x=clamp(pos.value,layout.value.gutter,width.value)){
+  const previous=axis.value;
+  c.zoom=clamp(c.zoom*amount,.25,12);
+  left.value=previous.zoomLeft(x,span.value,length.value);
+}
+function wheel(e){
+  if(gesture.active)return;
+  const {x,y}=point(e),{gutter,lanes,body,count}=layout.value;
+  if(e.ctrlKey||e.metaKey)zoom(Math.exp(-clamp(e.deltaY,-150,150)*.002),clamp(x,gutter,width.value));
+  else if(y>=lanes&&y<body&&parts.value.length>count&&!e.shiftKey)page(Math.sign(e.deltaY));
+  else if(e.shiftKey||Math.abs(e.deltaX)>Math.abs(e.deltaY)){
+    left.value=clamp(left.value+(e.deltaX||e.deltaY)*span.value/(width.value-gutter),0,max.value);
+  }else return;
+  e.preventDefault();e.stopPropagation();
+}
+watch([selected,()=>layout.value.count,parts],()=>{
+  page(0);
+  const i=parts.value.indexOf(selected.value),count=layout.value.count;
+  if(i>=0&&count&&(i<first.value||i>=first.value+count))first.value=Math.max(0,i-count+1);
+},{immediate:true});
+watch(()=>c.project?.id,()=>{first.value=0;left.value=0;keepVisible(c.playhead);});
+watch(()=>c.playhead,sec=>{if(!gesture.active)keepVisible(sec);});
+watch([left,score,span,active,visible,layout,drag,()=>c.muted,()=>c.focus,()=>c.region,()=>c.panel,()=>props.peaks,()=>props.duration,()=>props.threshold],refresh);
+watch([score,active,layout],()=>gesture.cancel('changed'));
 watch(max,v=>{left.value=Math.min(left.value,v);});
 onMounted(()=>{
-  observer=new ResizeObserver(refresh);observer.observe(wrap.value);
-  themeObserver=new MutationObserver(refresh);
+  observer=new ResizeObserver(([entry])=>{
+    width.value=Math.max(120,Math.round(entry.contentRect.width));height.value=Math.max(180,Math.round(entry.contentRect.height));
+    refresh();
+  });
+  observer.observe(wrap.value);
+  themeObserver=new MutationObserver(()=>{themeVersion.value++;refresh();});
   themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['class','style','data-theme']});
   keepVisible(c.playhead);refresh();
 });
-onBeforeUnmount(()=>{observer?.disconnect();themeObserver?.disconnect();cancelAnimationFrame(frame);});
+onBeforeUnmount(()=>{gesture.cancel('unmount');observer?.disconnect();themeObserver?.disconnect();cancelAnimationFrame(frame);});
 </script>
 <template>
-  <div class="cd-roll">
+  <div class="cd-roll" :data-dragging="holding" data-roll-mode="linked">
     <div class="cd-row ruler">
-      <button @click="left=Math.max(0,c.playhead-span*.2)" :title="t('定位播放头')" :aria-label="t('定位播放头')"><Icon name="target" :size="15"/></button>
-      <span>{{seconds(left)}} – {{seconds(Math.min(length,left+span))}}</span>
-      <span class="cd-ellipsis tip"/>
-      <button @click="zoom(.8)" :aria-label="t('缩小')"><Icon name="minus" :size="14"/></button>
-      <button @click="c.zoom=1" :title="t('重置缩放')">{{Math.round(c.zoom*100)}}%</button>
-      <button @click="zoom(1.25)" :aria-label="t('放大')"><Icon name="plus" :size="14"/></button>
+      <button @click="left=clamp(c.playhead-span*.2,0,max)" :title="t('定位播放头')" :aria-label="t('定位播放头')"><Icon name="target" :size="15"/></button>
+      <span class="meter" data-roll-meter>{{+time.bpm(tick).toFixed(1)}} BPM · {{bar.num}}/{{bar.den}}</span>
+      <span class="times">{{seconds(left)}} – {{seconds(Math.min(length,left+span))}}</span>
+      <span class="cd-push"/>
+      <button v-if="hasWave" data-roll-wave :aria-pressed="showWave" :class="{active:showWave}" @click="showWave=!showWave">{{t('原声')}}</button>
+      <button data-roll-parts :aria-pressed="showTracks" :class="{active:showTracks}" @click="showTracks=!showTracks">{{t('声部')}}</button>
+      <template v-if="showTracks&&parts.length>layout.count">
+        <button data-part-prev :disabled="!first" :title="t('上一组声部')" :aria-label="t('上一组声部')" @click="page(-layout.count)"><Icon class="flip" name="chevron" :size="13"/></button>
+        <button data-part-next :disabled="first+layout.count>=parts.length" :title="t('下一组声部')" :aria-label="t('下一组声部')" @click="page(layout.count)"><Icon name="chevron" :size="13"/></button>
+      </template>
+      <button data-roll-velocity :aria-pressed="showVelocity" :class="{active:showVelocity}" @click="showVelocity=!showVelocity">{{t('力度')}}</button>
+      <i class="cd-divider"/>
+      <button @click="zoom(.8)" :disabled="c.zoom<=.25" :aria-label="t('缩小')"><Icon name="minus" :size="14"/></button>
+      <button data-roll-reset @click="zoom(1/c.zoom)" :title="t('重置缩放')">{{Math.round(c.zoom*100)}}%</button>
+      <button @click="zoom(1.25)" :disabled="c.zoom>=12" :aria-label="t('放大')"><Icon name="plus" :size="14"/></button>
     </div>
-    <ChordStrip v-if="harmony.length" :track="harmony" :tick="time.tick(c.playhead)" :editable="!c.preview&&!c.busy"
+    <ChordStrip v-if="showChords&&harmony.length" :track="harmony" :tick="tick" :editable="!c.preview&&!c.busy"
       :range="c.region" @local="analyseSelection" @analyse="writeHarmony(analyse(score))" @change="writeHarmony" @seek="tick=>emit('seek',time.sec(tick))"/>
-    <div class="canvas-wrap" ref="wrap">
-      <canvas :data-roll-mode="overview?'arrange':'review'" data-creation-roll ref="cv" tabindex="0" :aria-label="t('同步钢琴卷帘')" @pointerdown="down" @pointermove="move" @pointerup="release" @pointercancel="release" @dblclick="insert" @keydown.left.prevent="emit('seek',c.playhead-.1)" @keydown.right.prevent="emit('seek',c.playhead+.1)" />
-      <i v-if="pos>=gutter&&pos<=px" :style="{left:pos+'px'}" class="cursor"/>
-      <i v-if="drag" class="anchor" :style="{left:drag.x+'px'}"><span>{{seconds(drag.sec)}}</span></i>
+    <div class="canvas-wrap" ref="wrap" @wheel="wheel">
+      <canvas data-roll-mode="linked" data-creation-roll ref="cv" tabindex="0"
+        :aria-label="t('同步钢琴卷帘')" :aria-description="t('上下键选音，Alt 加上下键调整力度，Esc 取消拖动')"
+        :style="{cursor}" @pointerdown="gesture.down" @pointermove="hover" @dblclick="insert" @keydown="keydown"/>
+      <div class="harmony" :style="{top:layout.top+'px',height:layout.chord+'px'}">
+        <button :style="{width:layout.gutter+'px'}" data-chord-toggle :class="{active:showChords}" :disabled="!harmony.length" :aria-expanded="showChords"
+          :title="t('编辑和弦')" @click="showChords=!showChords">{{t('和弦')}}<Icon name="chevron" :class="{flip:showChords}" :size="11"/></button>
+        <button v-for="{m,text,style} in chords" :key="m.tick" :style="style" :aria-label="m.name" :aria-current="current.now===m?'true':undefined"
+          :title="m.name+' · '+seconds(time.sec(m.tick))" :data-chord-at="m.tick" @click="emit('seek',time.sec(m.tick))">
+          <span>{{text}}</span>
+        </button>
+      </div>
+      <div v-if="visible.length" class="part-titles" :style="{top:layout.lanes+'px',width:layout.gutter+'px'}" role="group" :aria-label="t('声部')">
+        <button v-for="p in visible" :key="p.tr.id" :data-part="p.tr.id" :disabled="!!c.preview" :aria-pressed="p.tr.id===active"
+          :class="{muted:c.muted.includes(p.tr.id)}" :title="partName(p)" :style="{'--tone':tint(p.index),height:layout.strip+'px'}" @click="selectTrack(p.tr.id===active?'':p.tr.id)">
+          <span class="cd-ellipsis">{{partName(p)}}</span><Icon v-if="p.tr.locked" name="lock" :size="11"/>
+        </button>
+      </div>
+      <i v-if="pos>=layout.gutter&&pos<=width" :style="{left:pos+'px'}" class="cursor"/>
+      <i v-if="drag" class="anchor" :style="{left:clamp(drag.x,layout.gutter,width-1)+'px'}"/>
+      <output v-if="drag" class="value-tip" :style="{left:clamp(drag.x+10,6,width-220)+'px',top:clamp(drag.y-32,3,height-32)+'px'}">{{drag.label}}</output>
     </div>
-    <input v-if="max>0" v-model.number="left" type="range" min="0" :max="max" :step="Math.max(.005,span/500)" :aria-label="t('平移时间轴')">
+    <input v-if="max>0" v-model.number="left" data-roll-pan type="range" min="0" :max="max" :step="Math.max(.005,span/500)" :aria-label="t('平移时间轴')" :style="{marginLeft:layout.gutter+'px'}">
+    <div class="roll-info cd-row">
+      <span class="cd-ellipsis part-caption" :style="{'--tone':selected?tint(selected.index):'var(--accent)'}">{{selected?partName(selected):t('全部声部')}}</span>
+      <span v-if="rows.drums" data-roll-drums>{{t('鼓组网格')}}</span>
+      <span class="cd-push">{{t('小节')}} {{bar.index+1}}</span>
+      <span v-if="harmony.length" class="cd-ellipsis" data-roll-chords>{{current.now?.name||'—'}}　→　{{current.next?.name||'—'}}</span>
+    </div>
   </div>
 </template>
 <style scoped>
-.cd-roll{display:flex;flex:1;min-height:154px;flex-direction:column;min-width:0;overflow:hidden}
-.canvas-wrap{flex:1;min-height:0;position:relative;overflow:hidden}
-canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
-.ruler{padding:5px 8px;font-size:var(--fs-xs);font-variant-numeric:tabular-nums;color:var(--steel);border-bottom:1px solid var(--hairline);white-space:nowrap}
-.ruler .tip{margin-left:auto;font-size:var(--fs-xs)}
-.ruler button{border-color:transparent;padding:3px 4px;background:none}
-i{position:absolute;top:0;bottom:0;border-left:1.5px solid var(--danger);pointer-events:none}
+.cd-roll{display:flex;flex:1;min-height:280px;flex-direction:column;min-width:0;container-type:inline-size}
+.canvas-wrap{flex:1;min-height:192px;position:relative;overflow:hidden;isolation:isolate}
+canvas{width:100%;height:100%;display:block;touch-action:none;outline-offset:-2px}
+.ruler,.roll-info{padding:4px 8px;font-size:var(--fs-xs);font-variant-numeric:tabular-nums;color:var(--steel);white-space:nowrap;flex:none;gap:var(--sp-1)}
+.ruler{overflow-x:auto;scrollbar-width:thin;border-bottom:1px solid var(--hairline)}
+.meter{font-weight:600;color:var(--ink)}
+.times{margin-left:12px}
+.roll-info{border-top:1px solid var(--hairline);gap:var(--sp-3);min-height:25px}
+.part-caption{display:flex;align-items:center;gap:var(--sp-2);max-width:55%;color:var(--ink);font-weight:600}
+.part-caption:before,.part-titles button:before{content:'';flex:none;width:7px;height:7px;border-radius:50%;background:var(--tone)}
+.cd-roll .ruler button{border-color:transparent;padding:3px 6px;background:none;min-height:24px;font-size:var(--fs-xs)}
+.flip{transform:rotate(180deg)}
+.harmony,.part-titles{position:absolute;left:0}
+.harmony{width:100%;border-block:1px solid var(--hairline);background:var(--surface)}
+.cd-roll .canvas-wrap button{border:0;background:none;min-height:0;border-radius:0;font-size:var(--fs-xs);justify-content:flex-start;color:var(--steel);padding:0 7px;overflow:hidden;outline-offset:-2px}
+.harmony button{position:absolute;height:100%;text-overflow:ellipsis}
+.cd-roll .harmony button{box-shadow:inset 1px 0 var(--hairline);font-weight:600}
+.cd-roll .harmony button[data-chord-at]{padding:0 1px;justify-content:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cd-roll .harmony button:is(:first-child,[aria-current="true"]){color:var(--accent);background:var(--cd-soft)}
+.cd-roll .part-titles button{display:flex;width:100%;gap:var(--sp-1);box-shadow:inset 0 1px var(--hairline);white-space:nowrap}
+.cd-roll .part-titles button[aria-pressed="true"]{background:color-mix(in srgb,var(--tone) 12%,transparent);color:var(--ink);font-weight:650;box-shadow:inset 3px 0 var(--tone)}
+.part-titles .muted span{text-decoration:line-through}
+.canvas-wrap i{position:absolute;top:0;bottom:0;border-left:1.5px solid var(--danger);pointer-events:none}
 .cursor:after{content:'';position:absolute;top:0;left:-5px;border:5px solid transparent;border-top:8px solid var(--danger)}
-i.anchor{border-color:var(--accent)}
-.anchor span{display:block;padding:4px;background:var(--accent);color:var(--on-accent,white);font-style:normal}
-.cd-roll input[type="range"]{width:calc(100% - 58px);margin:4px 10px 4px auto;height:10px;accent-color:var(--accent)}
+.canvas-wrap .anchor{border-color:var(--accent)}
+.value-tip{position:absolute;max-width:96%;pointer-events:none;padding:5px 9px;border-radius:var(--r-sm);background:var(--accent);color:var(--on-accent,white);font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
+.cd-roll input[type="range"]{width:auto;margin:2px 8px;height:12px;accent-color:var(--accent)}
+@container (max-width: 600px){.times{display:none}.ruler{gap:2px}}
+@container (max-width: 385px){.meter,.cd-divider{display:none}.ruler{padding-inline:3px}.cd-roll .ruler button{padding-inline:4px}}
 </style>

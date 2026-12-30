@@ -58,8 +58,8 @@ async function stage(){
   await app.waitFor('!document.querySelector("[data-sfx-dialog]")');
   await click('[data-settings-close]');
   await app.send('Emulation.setFocusEmulationEnabled',{enabled:true});
-  for(const lanes of [6,4]){
-    await click('[data-lanes="'+lanes+'"]');
+  {
+    const lanes=6;
     await wait('.lv-cream.play:enabled');
     // Capture only node metadata in this disposable test profile. This checks
     // the selected tap actually reaches a live session after a profile reload.
@@ -78,7 +78,7 @@ async function stage(){
     await app.waitFor('document.querySelector(".rs-count,.rs-veil,.rs-pads [data-rhythm-key]")');
     if(await app.eval('!!document.querySelector("[data-resume]")'))await click('[data-resume]');
     await app.waitFor('[...document.querySelectorAll(".rs-pads [data-rhythm-key]")].length==='+lanes+'&&!document.querySelector(".rs-veil")');
-    const first=lanes===6?'A':'D';
+    const first='A';
     const event={key:first.toLowerCase(),code:'Key'+first,windowsVirtualKeyCode:first.charCodeAt(0),nativeVirtualKeyCode:first.charCodeAt(0)};
     await app.send('Input.dispatchKeyEvent',{type:'rawKeyDown',...event});
     await wait('.rs-pad.live');
@@ -95,14 +95,15 @@ async function stage(){
   await sleep(850);
   await app.waitFor('window.__fufumidiE2E');
   await click('.rail-item[aria-label="音游"]');
-  await wait('[data-lanes="4"][aria-pressed=true]');
+  await wait('.lv-floor');
   await click('[data-rhythm-options]:enabled');
   await click('#co-tab-keys');
-  await wait('[data-key-count="4"][aria-pressed=true]');
+  await wait('[data-key-preset]');
+  assert.equal(await app.eval('document.querySelectorAll("[data-bind]").length'),6);
   await click('#co-tab-basic');
   await click('[data-setting=tapSfx]');
   await wait('[data-sfx=remove]:enabled');
-  console.log('4K persisted across reload');
+  console.log('Six-key bindings after reload');
 }
 async function ui(){
   await app.completeFirstRun();

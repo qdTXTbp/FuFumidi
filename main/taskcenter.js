@@ -11,6 +11,7 @@
 // （onCancel 由任务自己实现：杀子进程 / abort 下载）；完成后可带 jump 参数。
 // 纯逻辑与 electron 解耦：createTaskCenter 可在 Node 里单测，registerTaskIpc 才 require electron。
 'use strict';
+const {createGpuMonitor}=require('./runtime-budget');
 
 function createTaskCenter(opts = {}) {
   const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
@@ -26,18 +27,37 @@ function createTaskCenter(opts = {}) {
   const waiting = [];
   const executing = new Set();
   const maxSharedInference = Math.max(1, Number(opts.maxSharedInference) || 4);
+  const eligible = new Set(['transcribe','refine','separate','cover','dsStudio','export']);
+  const gpu = createGpuMonitor({
+    sample:opts.readGpu, now, maxShared:maxSharedInference,
+    changed() { dispatch(); markDirty(); },
+  });
+  function refreshMonitor() {
+    gpu.watch(!!(waiting.length || executing.size) ||
+      [...tasks.values()].some(t=>t.status==='running' && eligible.has(t.kind)));
+  }
   function dispatch() {
+    refreshMonitor();
     while (waiting.length) {
       const next = waiting[0];
-      if (executing.size && (!next.shared || executing.size >= maxSharedInference
-          || !executing.values().next().value.shared)) return;
+      if (executing.size && (!next.shared || executing.size >= gpu.limit
+          || !executing.values().next().value.shared)) break;
       waiting.shift();
+      next.position=0;
+      next.startedAt=now();
       executing.add(next);
       next.resolve(true);
     }
+    // Queue ownership is known even on CPU-only machines, during the first
+    // sample, or when a graphics driver disappears after standby.
+    waiting.forEach((item,index)=>{item.position=index+1;});
+    markDirty();
   }
-  function requestInference(kind) {
-    const entry = { shared: kind === 'transcribe' };
+  function requestInference(kind,owner) {
+    const task=tasks.get(owner?.id);
+    const entry = { shared: kind === 'transcribe',position:0,startedAt:null };
+    if(task?.status==='running' && task.kind===kind)task.inference=entry;
+    function detach(){if(task?.inference===entry)delete task.inference;}
     const ready = new Promise(resolve => { entry.resolve = resolve; });
     waiting.push(entry);
     dispatch();
@@ -45,6 +65,7 @@ function createTaskCenter(opts = {}) {
       const index = waiting.indexOf(entry);
       if (index < 0) return false;
       waiting.splice(index, 1);
+      detach();
       entry.resolve(false);
       dispatch();
       return true;
@@ -53,7 +74,7 @@ function createTaskCenter(opts = {}) {
       ready, cancelWaiting,
       get queued() { return waiting.includes(entry); },
       release() {
-        if (executing.delete(entry)) dispatch();
+        if (executing.delete(entry)) {detach();dispatch();}
         else cancelWaiting();
       },
     };
@@ -68,6 +89,13 @@ function createTaskCenter(opts = {}) {
       startedAt: t.startedAt, endedAt: t.endedAt,
       result: t.result, error: t.error, issue: t.issue, logs: t.logs.slice(-maxLogs),
       cancelable: t.cancelable, modelId: t.modelId, paused: !!t.paused,
+      ...(t.status==='running' && t.inference ? {
+        inference:{position:t.inference.position,startedAt:t.inference.startedAt,
+          active:executing.size,waiting:waiting.length,sharedLimit:gpu.limit},
+      } : {}),
+      ...(gpu.reading && t.status==='running' && eligible.has(t.kind) ? {
+        resources:{...gpu.reading,activeInference:executing.size,queuedInference:waiting.length},
+      } : {}),
     };
   }
   /** 对外只给**可结构化克隆**的快照（内部对象带 onCancel 函数，直接回给 IPC 会报 "could not be cloned"） */
@@ -110,11 +138,13 @@ function createTaskCenter(opts = {}) {
       logs: [], cancelable: !!spec.cancelable, onCancel: typeof spec.onCancel === 'function' ? spec.onCancel : null,
     };
     tasks.set(id, t);
+    refreshMonitor();
     prune();
     markDirty();
     const done = (status, patch) => {
       if (t.status !== 'running') return;
       t.status = status;
+      refreshMonitor();
       t.endedAt = now();
       Object.assign(t, patch || {});
       dirty = true;   // 结束事件必须立即广播（不能依赖上一次 progress 留下的 dirty）
@@ -139,6 +169,7 @@ function createTaskCenter(opts = {}) {
         return true;
       },
       done(result) { done('done', { result, progress: 1 }); },
+      beginCommit() { if (t.status === 'running') { t.cancelable = false; markDirty(); } },
       fail(err, issue) { done('error', { issue, error: String((err && err.message) || err || 'unknown') }); },
       cancel() { return cancel(id); },
       snapshot() { return snapshot(t); },
@@ -152,6 +183,7 @@ function createTaskCenter(opts = {}) {
     if (!t.cancelable) return { ok: false, error: '该任务不可取消' };
     try { if (t.onCancel) t.onCancel(); } catch (e) { /* 取消回调异常也要把状态标掉 */ }
     t.status = 'canceled';
+    refreshMonitor();
     t.endedAt = now();
     dirty = true;
     flush();
@@ -166,6 +198,7 @@ function createTaskCenter(opts = {}) {
     if (t.status !== 'running') return { ok: false, error: '任务已结束' };
     t.status = 'canceled';
     t.paused = paused;
+    refreshMonitor();
     t.endedAt = now();
     dirty = true;
     flush();
@@ -174,7 +207,7 @@ function createTaskCenter(opts = {}) {
   }
   function get(id) { const t = tasks.get(String(id)); return t ? snapshot(t) : null; }
   function size() { return tasks.size; }
-  function clear() { tasks.clear(); dirty = true; flush(); }
+  function clear() { tasks.clear(); refreshMonitor(); dirty = true; flush(); }
   function clearFinished() {
     let n = 0;
     for (const [id, t] of [...tasks]) {

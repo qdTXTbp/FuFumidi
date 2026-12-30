@@ -82,11 +82,11 @@ test('an incomplete legacy tour opens at the catalog without counting removed or
   assert.equal(restoreGuideEntry(chapters, 'ja', 'edit').mode, 'academy');
 });
 
-test('fresh, completed and unreadable guide records leave the new course available', t => {
+test('fresh, completed and unreadable tour records default to the localized task directory', t => {
   const values = prefs(t);
-  assert.deepEqual(restoreGuideEntry(chapters, 'zh'), { done: [], mode: 'academy' });
+  assert.deepEqual(restoreGuideEntry(chapters, 'zh'), { done: [], mode: 'catalog' });
   values.set(TOUR_PROGRESS, JSON.stringify(chapters));
-  assert.deepEqual(restoreGuideEntry(chapters, 'zh'), { done: chapters, mode: 'academy' });
+  assert.deepEqual(restoreGuideEntry(chapters, 'zh'), { done: chapters, mode: 'catalog' });
   values.set(TOUR_PROGRESS, '{');
-  assert.deepEqual(restoreGuideEntry(chapters, 'zh'), { done: [], mode: 'academy' });
+  assert.deepEqual(restoreGuideEntry(chapters, 'zh'), { done: [], mode: 'catalog' });
 });

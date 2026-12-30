@@ -1,6 +1,6 @@
 // -*- coding: utf-8 -*-
 /**
- * `.fufumidi` —— 自包含歌声工程包（P0）。
+ * `.fufu` —— 自包含歌声工程包（P0）。
  *
  * ## 为什么要有它
  *
@@ -39,7 +39,14 @@ export const FORMAT_ID = 'fufumidi-song';
 export const FORMAT_VERSION = 2;
 const sampleRateOf = value => [44100, 48000, 96000, 192000].includes(value) ? value : 0;
 /** 扩展名（不含点） */
-export const PROJECT_EXT = 'fufumidi';
+export const PROJECT_EXT = 'fufu';
+// Portable files have their own revision. Internal drafts and exchanged scores
+// are parsed as song data only, never as existing files to overwrite.
+export const PACKAGE_REVISION = 2;
+export function isNativeProject(filePath, json) {
+  return typeof filePath === 'string' && /[^/\\]\.fufu$/i.test(filePath) &&
+    json?.packageFormat === PROJECT_EXT && json.packageRevision === PACKAGE_REVISION;
+}
 
 /** `files/` 里的资产 id：会成为文件名的一部分，所以字符集必须收紧 */
 const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -49,7 +56,7 @@ const SIG_DENS = [1, 2, 4, 8, 16, 32];
 
 /* ------------------------------------------------------------------ 多点变速 / 拍号 */
 //
-// 这两组字段是 `.fufumidi` 与 OpenUtau `.ustx` 互转的「交换面」：
+// 这两组字段是 `.fufu` 与 OpenUtau `.ustx` 互转的「交换面」：
 //   * ustx 的 tempos/timeSignatures 是多点列表（tick 单位）；
 //   * 本工程的时间轴以**拍**为单位（tick = beat × 480，与 tempo 无关）。
 // `bpm` 标量仍是**首点真源**（BPM 输入框改的是它），序列化时强制回填 tempoMap[0]。
@@ -307,6 +314,7 @@ function serializeTrack(t) {
     id: str(t.id) || genId('tr'),
     name: str(t.name).slice(0, 255),
     kind: t.kind === 'audio' ? 'audio' : 'voice',
+    ...(t.locked===true?{locked:true}:{}),
     fx: serializeFx(t.fx),
     curves: serializeCurves(t.curves),
   };
@@ -394,6 +402,7 @@ export function serializeProject(state) {
 
   const sampleRate = sampleRateOf(s.sampleRate);
   const json = {
+    packageFormat: PROJECT_EXT, packageRevision: PACKAGE_REVISION,
     format: FORMAT_ID,
     version: sampleRate || s.meta?.mix || tracks.some(track => track.emptyAudio || track.freezeOf || track.audio?.startBeat || track.audio?.samplePattern) ? FORMAT_VERSION : 1,
     ...(sampleRate ? { sampleRate } : {}),
@@ -412,6 +421,7 @@ export function serializeProject(state) {
         trackIds: (Array.isArray(g && g.trackIds) ? g.trackIds : []).map((x) => str(x).slice(0, 32)).slice(0, 64),
         muted: !!(g && g.muted),
         solo: !!(g && g.solo),
+        ...(g?.solo && Array.isArray(g.soloBackup) ? { soloBackup: g.soloBackup.map(x => str(x).slice(0, 32)).slice(0, 64) } : {}),
         gainDb: clamp(num(g && g.gainDb, 0), -24, 24),
       })).filter((g) => g.id && g.trackIds.length),
     },
@@ -452,6 +462,7 @@ function parseTrack(t) {
     id: str(t.id) || genId('tr'),
     name: str(t.name).slice(0, 255),
     kind,
+    ...(t.locked===true?{locked:true}:{}),
     // 音频轨的 engine 无意义（不参与渲染），但要给个合法值，别让 UI 拿到 undefined
     engine: vocalEngine(t.engine),
     singer: '',
@@ -566,6 +577,7 @@ export function parseProject(json) {
         trackIds: (Array.isArray(g && g.trackIds) ? g.trackIds : []).map((x) => str(x).slice(0, 32)).slice(0, 64),
         muted: !!(g && g.muted),
         solo: !!(g && g.solo),
+        ...(g?.solo && Array.isArray(g.soloBackup) ? { soloBackup: g.soloBackup.map(x => str(x).slice(0, 32)).slice(0, 64) } : {}),
         gainDb: clamp(num(g && g.gainDb, 0), -24, 24),
       })).filter((g) => g.id && g.trackIds.length),
     },
@@ -608,7 +620,7 @@ export function resolveAssetPaths(tracks, resolved) {
 
 /**
  * 把引擎 `export-project` 输出的导入 JSON（**tick/ms 单位**，忠实 ustx）
- * 转成 `.fufumidi` 的 project.json 形状（**拍**单位），随后走既有
+ * 转成 `.fufu` 的 project.json 形状（**拍**单位），随后走既有
  * `parseProject` 校验 —— 外部工程与本地工程在编辑器里一视同仁。
  *
  * ## 单位与字段映射（tick → 拍：÷480，resolution 固定 480）

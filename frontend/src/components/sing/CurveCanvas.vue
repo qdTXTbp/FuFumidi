@@ -10,12 +10,14 @@
 // 本组件只管「画」和「改本地副本」，落库交给父组件：
 //   拖动过程中 emit('preview')，抬手才 emit('commit') —— 于是一次拖拽 = 一个撤销点。
 //   （store.setPitchCurve 每次调用都会 pushUndo，逐帧提交会把撤销栈冲爆。）
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, shallowRef, watch, onMounted, onDeactivated, onBeforeUnmount, nextTick } from 'vue';
 import { t } from '../../core/i18n.js';
 /* 手写笔 / 触控（M9 收尾）：掌侧误触与第二根手指（曲线是"一路画过去"，被抢指针就会断线） */
-import { claimPointer, isPrimaryPointer, releasePointer } from '../../core/pointer.js';
+import { pointerDrag } from '../../core/direct-manipulation.js';
+import { nearestNode, moveNode, brushStroke, sameNodes } from '../../core/curve_brush.js';
 
 const props = defineProps({
+  owner: {type:String,default:''},
   points: { type: Array, default: () => [] },
   min: { type: Number, default: -1200 },
   max: { type: Number, default: 1200 },
@@ -34,21 +36,33 @@ const props = defineProps({
 const emit = defineEmits(['preview', 'commit']);
 
 const wrap = ref<HTMLCanvasElement | null>(null);
-const local = ref<{ beat: number; value: number }[]>([]);
+type Point = {beat:number;value:number};
+const local = shallowRef<Point[]>([]);
 const hover = ref<{ beat: number; value: number } | null>(null);
 let ro: ResizeObserver | null = null;
 let dragging = false;
-let lineAnchor: { beat: number; value: number } | null = null;
 let snapshot: { beat: number; value: number }[] = [];   // 拖拽起点（Esc 可回退）
 
 function clone(pts: any[]) {
   return (pts || []).map((p: any) => ({ beat: Number(p.beat) || 0, value: Number(p.value ?? p.cents) || 0 }))
     .sort((a, b) => a.beat - b.beat);
 }
-watch(() => props.points, (v) => { if (!dragging) local.value = clone(v); }, { deep: true });
+watch(() => props.points, (v) => {
+  const next=clone(v);
+  if(dragging && sameNodes(next,snapshot))return;
+  if(dragging)gesture.cancel('data');
+  if(sameNodes(next,local.value))return;
+  local.value=next;draw();
+}, { deep: true });
+watch(()=>[props.owner,props.tool,props.locked,props.min,props.max,props.beats,props.height,props.snap],()=>{
+  gesture.cancel('tools');
+  if(wrap.value)wrap.value.style.cursor='';
+  local.value=clone(props.points);hover.value=null;nextTick(draw);
+});
 watch(() => props.ghostPoints, () => { draw(); }, { deep: true });
 onMounted(() => { local.value = clone(props.points); if (typeof ResizeObserver !== 'undefined' && wrap.value) { ro = new ResizeObserver(() => draw()); ro.observe(wrap.value); } nextTick(draw); });
-onBeforeUnmount(() => { if (ro) { ro.disconnect(); ro = null; } });
+onDeactivated(()=>gesture.cancel('route'));
+onBeforeUnmount(() => { gesture.cancel('unmount');ro?.disconnect();ro=null; });
 
 /* ---------------- 坐标换算 ---------------- */
 const W = () => (wrap.value ? wrap.value.clientWidth : 600);
@@ -60,7 +74,7 @@ const beatAt = (x: number) => Math.max(0, Math.min(span(), (x / Math.max(1, W())
 const valAt = (y: number) => Math.max(props.min, Math.min(props.max, props.min + (1 - y / H()) * (props.max - props.min)));
 
 function snapBeat(b: number) {
-  return props.snap > 0 ? Math.round(b / props.snap) * props.snap : Math.round(b * 1000) / 1000;
+  return Math.min(span(),props.snap > 0 ? Math.round(b / props.snap) * props.snap : Math.round(b * 1000) / 1000);
 }
 
 /* ---------------- 绘制 ---------------- */
@@ -81,7 +95,8 @@ function draw() {
   // 小节线 + 拍线
   const per = Math.max(0.25, props.beatsPerBar || 4);
   g.strokeStyle = hair; g.lineWidth = 1;
-  for (let b = 0; b <= span() + 1e-6; b += 1) {
+  const stride=span()<=w/3?1:Math.max(1,per*Math.ceil(span()*4/Math.max(1,w*per)));
+  for (let b = 0; b <= span() + 1e-6; b += stride) {
     const x = Math.round(xOf(b)) + 0.5;
     const bar = Math.abs(b % per) < 1e-6;
     g.globalAlpha = bar ? 0.9 : 0.45;
@@ -166,79 +181,89 @@ function draw() {
 }
 
 /* ---------------- 编辑 ---------------- */
-function pos(e: PointerEvent) {
-  const cv = wrap.value!;
-  const r = cv.getBoundingClientRect();
-  return { x: e.clientX - r.left, y: e.clientY - r.top };
+function pos(e: MouseEvent) {
+  const cv=wrap.value!,r=cv.getBoundingClientRect();
+  // The canvas has a border, CSS zoom and the backing store has its own DPR.
+  const x=(e.clientX-r.left)*cv.offsetWidth/Math.max(1,r.width)-cv.clientLeft;
+  const y=((e.clientY-r.top)*cv.offsetHeight/Math.max(1,r.height)-cv.clientTop)*H()/Math.max(1,cv.clientHeight);
+  return {x,y,beat:snapBeat(beatAt(x)),value:valAt(y)};
 }
-/** 写入一个点：同一拍附近已有就替换，保证按 beat 有序 */
-function putPoint(beat: number, value: number) {
-  const b = snapBeat(beat);
-  const arr = local.value.filter((p) => Math.abs(p.beat - b) > 0.02);
-  arr.push({ beat: b, value });
-  arr.sort((a, b2) => a.beat - b2.beat);
-  local.value = arr;
-}
-function eraseNear(beat: number) {
-  const win = span() / Math.max(1, W()) * 8;
-  const arr = local.value.filter((p) => Math.abs(p.beat - beat) > win);
-  if (arr.length !== local.value.length) local.value = arr;
-}
-function lineFrom(anchor: { beat: number; value: number }, to: { beat: number; value: number }) {
-  const a = Math.min(anchor.beat, to.beat), b = Math.max(anchor.beat, to.beat);
-  const step = span() / Math.max(1, W()) * 4;
-  const arr = local.value.filter((p) => p.beat < a - 1e-6 || p.beat > b + 1e-6);
-  for (let x = a; x <= b + 1e-9; x += step) {
-    const k = b - a < 1e-9 ? 1 : (x - anchor.beat) / (to.beat - anchor.beat);
-    arr.push({ beat: Math.round(x * 1000) / 1000, value: anchor.value + (to.value - anchor.value) * Math.max(0, Math.min(1, k)) });
+type Brush={index:number;anchor:Point;last:Point};
+function applyStroke(d:Brush,p:Point) {
+  if(d.index>=0) {
+    local.value=moveNode(snapshot,d.index,p);
+    hover.value=local.value[d.index];
+  } else {
+    const line=props.tool==='line',erase=props.tool==='erase';
+    const step=props.snap>0?props.snap:span()/Math.max(1,W())*4;
+    local.value=brushStroke(line?snapshot:local.value,line?d.anchor:d.last,p,{
+      step,radius:erase?span()/Math.max(1,W())*8:Math.min(.02,step*.45),erase
+    });
+    hover.value=p;
   }
-  arr.sort((p, q) => p.beat - q.beat);
-  local.value = arr;
-}
-function onDown(e: PointerEvent) {
-  if (!claimPointer(e)) return;
-  if (props.locked) return;
-  const p = pos(e);
-  const beat = beatAt(p.x), value = valAt(p.y);
-  dragging = true;
-  snapshot = clone(local.value);
-  try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch (err) {}
-  if (props.tool === 'erase') eraseNear(beat);
-  else if (props.tool === 'line') { lineAnchor = { beat: snapBeat(beat), value }; putPoint(beat, value); }
-  else putPoint(beat, value);
-  hover.value = { beat, value };
-  emit('preview', clone(local.value));
+  d.last=p;
+  emit('preview',clone(local.value));
   draw();
 }
-function onMove(e: PointerEvent) {
-  if (!isPrimaryPointer(e)) return;
-  const p = pos(e);
-  if (props.locked) {
-    // 锁定时仍然给读数（可以量、不能改）
-    hover.value = { beat: beatAt(p.x), value: valAt(p.y) };
+function begin(e:PointerEvent) {
+  if(props.locked || !wrap.value || !W())return false;
+  const {x,y,beat,value}=pos(e);
+  const index=props.tool==='draw' && !e.altKey ?
+    nearestNode(local.value,x,y,xOf,yOf,e.pointerType==='touch'?13:7):-1;
+  const point={beat,value};
+  const d={index,anchor:point,last:point};
+  snapshot=clone(local.value);dragging=true;
+  if(index<0)applyStroke(d,point);
+  else {
+    hover.value=snapshot[index];
+    wrap.value.style.cursor='grabbing';
     draw();
-    return;
   }
-  const beat = beatAt(p.x), value = valAt(p.y);
-  hover.value = { beat, value };
-  if (!dragging) { draw(); return; }
-  if (props.tool === 'erase') eraseNear(beat);
-  else if (props.tool === 'line' && lineAnchor) lineFrom(lineAnchor, { beat: snapBeat(beat), value });
-  else putPoint(beat, value);
-  emit('preview', clone(local.value));
+  return d;
+}
+function finish(commit:boolean) {
+  dragging=false;
+  if(wrap.value)wrap.value.style.cursor='';
+  if(commit && !props.locked) {
+    if(!sameNodes(local.value,snapshot)) emit('commit',clone(local.value));
+  } else {
+    local.value=clone(props.points);
+    emit('preview',clone(local.value));
+  }
+  hover.value=null;
   draw();
 }
-function onUp(e?: PointerEvent) {
-  if (!releasePointer(e)) return;             // 被挡掉的指针抬起不收尾
-  if (!dragging) return;
-  dragging = false; lineAnchor = null;
-  emit('commit', clone(local.value));
+const gesture=pointerDrag({
+  start:begin,threshold:0,
+  move(e:PointerEvent,s:{payload:Brush}) {
+    const {beat,value}=pos(e);
+    applyStroke(s.payload,{beat,value});
+  },
+  tap(){finish(true);},commit(){finish(true);},cancel(){finish(false);},
+});
+function onMove(e:PointerEvent) {
+  if(gesture.active || e.isPrimary===false || !wrap.value)return;
+  const {beat,value,x,y}=pos(e);
+  const index=!props.locked&&props.tool==='draw'?nearestNode(local.value,x,y,xOf,yOf):-1;
+  hover.value=index<0 ? {beat,value} : local.value[index];
+  wrap.value.style.cursor=index>=0?'grab':'';
   draw();
 }
-function onLeave() { hover.value = null; if (!dragging) draw(); }
-
+function removePoint(e:MouseEvent) {
+  if(props.locked || gesture.active || !wrap.value || !W())return;
+  const {x,y}=pos(e);
+  const index=nearestNode(local.value,x,y,xOf,yOf);
+  if(index<0)return;
+  snapshot=clone(local.value);
+  local.value=local.value.filter((_,i)=>i!==index);
+  finish(true);
+}
+function onLeave() {
+  if (!dragging) {hover.value=null;draw();}
+}
 /* ---------------- 对外动作（父组件的工具条调用） ---------------- */
 function smooth() {
+  if(props.locked || gesture.active)return;
   const pts = clone(local.value); if (pts.length < 3) return;
   const out = pts.map((p, i) => {
     const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
@@ -247,20 +272,24 @@ function smooth() {
   local.value = out; emit('commit', clone(out)); draw();
 }
 function quantize(grid: number) {
+  if(props.locked || gesture.active)return;
   if (!(grid > 0)) return;
   const out = clone(local.value).map((p) => ({ beat: Math.round(p.beat / grid) * grid, value: p.value }))
     .sort((a, b) => a.beat - b.beat)
     .filter((p, i, arr) => i === 0 || Math.abs(p.beat - arr[i - 1].beat) > 1e-6);
   local.value = out; emit('commit', clone(out)); draw();
 }
-function revert() { local.value = clone(snapshot); draw(); emit('commit', clone(local.value)); }
+function revert() {
+  if(props.locked || gesture.cancel('revert') || sameNodes(snapshot,local.value))return;
+  local.value=clone(snapshot);draw();emit('commit',clone(local.value));
+}
 defineExpose({ smooth, quantize, revert, pointCount: () => local.value.length });
 </script>
 
 <template>
   <div class="cc-wrap">
     <canvas ref="wrap" class="cc-canvas" :class="{ locked: locked }" :style="{ height: height + 'px' }"
-            @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointerleave="onLeave"></canvas>
+            @pointerdown="gesture.down" @pointermove="onMove" @pointerleave="onLeave" @contextmenu.prevent="removePoint"></canvas>
   </div>
 </template>
 

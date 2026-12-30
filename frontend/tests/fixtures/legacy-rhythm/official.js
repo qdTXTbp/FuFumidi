@@ -1,4 +1,4 @@
-import { widen } from '../../../src/core/rhythm/six.js';
+import { arrangeCuePulses } from '../../../src/core/rhythm/six.js';
 import { MODES, sorted } from '../../../src/core/rhythm/score.js';
 import { ACTIONS, addFork, blankChart, barNotes, nearestNote, sortEvents } from '../../../src/core/rhythm/chart.js';
 import { AREAS, LIBRARY } from './repertoire.js';
@@ -342,5 +342,5 @@ export function officialChart(music,id,mode,options={}) {
   }
   chart.targets=sorted(chart.targets.filter(t=>ACTIONS.includes(t.kind)));
   sortEvents(chart.events);
-  return options.lanes===6?widen(chart,options):chart;
+  return arrangeCuePulses(chart,options);
 }

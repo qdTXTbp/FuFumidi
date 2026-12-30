@@ -5,15 +5,27 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { introduction } from '../frontend/src/core/rhythm/community.js';
+import { autoChart } from '../frontend/src/core/rhythm/chart.js';
 import { openPack, makePack, joinAsset, LIMIT, PART } from '../frontend/src/core/rhythm/package.js';
-import { MAX_BYTES, digest } from '../frontend/src/core/rhythm/score.js';
+import { MAX_BYTES, digest, decodeScore } from '../frontend/src/core/rhythm/score.js';
 import community from '../main/rhythm.js';
 
 async function read(file, max) {
   const st=await fs.lstat(file);
   if(!st.isFile() || st.size<1 || st.size>max)throw Error('Invalid file size or type: '+path.basename(file));
   return new Uint8Array(await fs.readFile(file));
+}
+
+// A fresh six-key score made from the project's original 16-second study.
+// Include its MIDI so the example works without an installed song library.
+export async function exampleLevel(){
+  const {stageMusic,title}=await import('./qa783/stage-music.mjs');
+  const bytes=stageMusic();
+  const music=await decodeScore(bytes,{title});
+  const score=await autoChart(music,{mode:'fall',lanes:6,level:'6'});
+  const chart={...score,title,source:'custom',version:1,author:'FuFumidi',scene:'sky',
+    description:'六键练习 · 从钢琴独奏到合奏，留意中段的变拍。'};
+  return makePack({chart,bytes,music,id:'arcade-study',kind:'standard',rights:true,credit:'FuFumidi'});
 }
 
 // Re-encode only recognized, reviewed fields. Local source paths and unknown
@@ -23,7 +35,7 @@ export async function stageLevel({out,example,input,midi,parts,index}) {
   const destination=path.resolve(out);
   if(await fs.lstat(destination).catch(e=>e.code==='ENOENT'?null:Promise.reject(e)))
     throw Error('Use a new, empty staging directory');
-  const body=example?(await introduction()).body:await read(input,LIMIT);
+  const body=example?(await exampleLevel()).body:await read(input,LIMIT);
   const {record,music,bytes}=await openPack(body,midi?()=>read(midi,MAX_BYTES):undefined);
   if(!music)throw Error('Supply the matching reference MIDI with --midi for review');
   const packaged=await makePack({...record,music,bytes,rights:true,credit:record.credit});

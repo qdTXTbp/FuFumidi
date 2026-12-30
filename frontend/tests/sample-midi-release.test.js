@@ -223,7 +223,7 @@ test('video fallback keeps black lead-in, writes one frame per interval, include
     toBlob:done=>{frames.push(painted);done(new Blob(['f']));},
   })});
   const bridge = {
-    videoExportBegin:async opts=>({ok:opts.container==='mjpeg',id:'synthetic'}),
+    videoExportBegin:async opts=>({ok:opts.container==='mjpeg' && opts.width===1280 && opts.height===720,id:'synthetic'}),
     videoExportWrite:async (id,bytes)=>({ok:id==='synthetic' && bytes.length===45}),
     videoExportEnd:async payload=>{output=payload;return {ok:true};},
     videoExportAbort:async ()=>{aborted++;},
@@ -231,6 +231,8 @@ test('video fallback keeps black lead-in, writes one frame per interval, include
   const plan = midiSamplePlan(pattern({loop:true}),song);
   const job = {signal:controller.signal,bridge,video,plan,buffer:audioBuffer(2,96000,96000),
     fps:30,height:720,name:'test',progress(){}};
+  await assert.rejects(exportSampleMovie({...job,height:2160}),/1080P/);
+  assert.equal(frames.length,0);
   await exportSampleMovie(job);
   assert.equal(frames.length,45);
   assert.equal(frames[7],-1);

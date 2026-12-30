@@ -138,8 +138,13 @@ function change(id) {
 }
 function seek(event) {
   const src = sources.value.find(s => s.id === selected.value);
-  position.value = Number(event.target.value);
-  if (position.value < region.value.start || position.value > region.value.end) clearRange();
+  const seconds = Number(event.target.value);
+  if (!Number.isFinite(seconds)) return;
+  position.value = Math.max(0, Math.min(duration.value || Infinity,seconds));
+  if (position.value < region.value.start || position.value > region.value.end) {
+    clearRange();
+    emit('range',{start:position.value,end:position.value});
+  }
   if (src && (position.value < src.start || position.value > src.end)) {
     const original = sources.value.find(row => row.id === 'source');
     if (original) {
@@ -304,6 +309,7 @@ defineExpose({ mark, pause: stop, change });
     <CoverWaves :sources="sources" :duration="duration" :position="position" :selected="selected"
       :segments="segments" :proposals="proposals" :changed="changed" :busy="busy"
       :selected-region="markB != null ? marked : null" @range="mark" @choose="change"
+      @seek="seek({target:{value:$event}})"
       @assign="emit('assign',$event)" @pick="emit('pick')" @duration="emit('duration',$event)" />
     <div class="compare-bar">
     <div v-if="switches.length || problem" class="switches" role="group" :aria-label="t('对比试听')">

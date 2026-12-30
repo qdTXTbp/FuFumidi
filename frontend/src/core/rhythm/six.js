@@ -2,9 +2,9 @@ import { barAt, beatNumber, beatTime, lowerBound, sorted, clamp } from './score.
 
 export const STRATEGIES=['smart','exact','simple'];
 export const TEMPLATES=['first','dialogue','finale'];
-export const laneCount=chart=>chart?.lanes===6?6:4;
+export const laneCount=chart=>chart?.lanes===6?6:0;
 export const sixOptions=o=>({lanes:6,algorithm:2,strategy:STRATEGIES.includes(o?.strategy)?o.strategy:'smart'});
-export const matchesLaneSpec=c=>c.lanes==null||c.lanes===4||c.lanes===6&&c.algorithm===2&&STRATEGIES.includes(c.strategy);
+export const matchesLaneSpec=c=>c?.lanes===6&&c.algorithm===2&&STRATEGIES.includes(c.strategy);
 const sameRoute=(a,b)=>!a.route||!b.route||a.route===b.route;
 const overlap=(a,b)=>sameRoute(a,b)&&(a.at===b.at||a.kind==='hold'&&a.end>b.at);
 const DRUM={35:0,36:0,37:1,38:2,40:2,42:3,44:3,46:4,49:5,51:5};
@@ -104,8 +104,9 @@ export function createSixWriter(music,o,chart,template='') {
 }
 
 // Preserve the authored choreography (including route locks and gestures).
-// Four-key source charts are copied; adaptations never edit the original.
-export function widen(chart,o={}) {
+// Route each cue onto a free finger without mutating the source.
+export function arrangeCuePulses(chart,o={}) {
+  if(chart.lanes!==6)throw Error('invalidChart');
   const spec=sixOptions(o);
   const convert=part=>{
     const choose=distributor(),out=[];

@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { noteColorOf, COLOR_MODES, COLOR_PRESETS, hslHex, toHsl } from '../src/core/viz/state/colors.js';
 
-const NOTE = { pitch: 60, color: '#ff5530', vel: 90 };
+const NOTE = { trackIndex: 0, pitch: 60, color: '#ff5530', vel: 90 };
 const hex = /^#[0-9a-f]{6}$/;
 
 test('输出永远是 #rrggbb（两条光栅器都能解析；旧版返回 hsl() 在 GPU 路径会变白）', () => {
@@ -21,9 +21,9 @@ test('轨道色默认与轨道色逐位一致（不改用户既有观感）', ()
   assert.equal(noteColorOf({ colorMode: 'track' }, { pitch: 40, color: '#4f9dff', vel: 60 }), '#4f9dff');
 });
 
-test('四种取色方式互不相同（旧版「按音高/按左右手」在界面上根本看不出来）', () => {
+test('取色方式在双色多轨样本中互不相同（旧版「按音高/按左右手」在界面上根本看不出来）', () => {
   const cols = COLOR_MODES.map((m) => noteColorOf({ colorMode: m.k, hueBase: 0, hueSpan: 330 }, NOTE));
-  assert.equal(new Set(cols).size, COLOR_MODES.length, '四种方式应给出四种不同颜色，实际 ' + JSON.stringify(cols));
+  assert.equal(new Set(cols).size, COLOR_MODES.length, '每种方式应给出不同颜色，实际 ' + JSON.stringify(cols));
 });
 
 test('按音高：色相随音高铺开，且色相基准/跨度真的参与取色', () => {

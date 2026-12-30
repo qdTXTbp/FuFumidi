@@ -7,6 +7,7 @@ import { noteWindow } from '../src/core/note_window.js';
 import * as ranges from '../src/core/workbench_range.js';
 import * as meter from '../src/core/measure_map.js';
 import * as roll from '../src/core/roll_preview.js';
+import * as scoreGestures from '../src/core/score-gestures.js';
 
 const text = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8');
 const noop = () => {};
@@ -16,6 +17,8 @@ const jianpuData = compileFunction(core + '\nreturn jianpuData')();
 function setup(view, app, exposed) {
   const watchers = [];
   const scope = {
+    ...scoreGestures, libraryAudioElement: () => app.media || null,
+    useLinked: () => app.linked || {choice:{value:{}},clock:{value:null}},
     ...roll, ...meter, ...ranges, trackColorOf: (tr,i,opts) => tr.color || opts.seed + i, noteWindow, jianpuData, useAppStore: () => app,
     ref: value => ({value}), computed: getter => ({get value() { return (getter.get || getter)(); }}),
     watch: (source, fn) => watchers.push({source, fn}), defineProps: noop, useUpdateGuard: noop,
@@ -51,6 +54,69 @@ function score() {
     getBoundingClientRect: () => ({top:0,bottom:200,height:200})};
   return ui;
 }
+
+test('score menus skip disabled actions and only return focus on an explicit dismissal',async()=>{
+  const ui=setup('views/ViewScore.vue',{currentSong:{song:song()}},
+    'optionsButton,exportButton,openPanel,dismissScore,outsideScoreMenu,showOpts,showExport,exporting');
+  const seen=[];
+  const control=id=>({focus:()=>seen.push(id),scrollIntoView:noop,isConnected:true});
+  const wrap={
+    contains:t=>t===inside,
+    isConnected:true,
+    querySelectorAll:selector=>{
+      assert.ok(selector.includes(':enabled'));
+      return [control('first'),control('last')];
+    },
+  };
+  const inside=control('inside');
+  const options=ui.optionsButton.value={...control('options'),parentElement:wrap};
+  const trigger=ui.exportButton.value={...control('export'),parentElement:wrap};
+  const event={type:'keydown',key:'ArrowUp',currentTarget:trigger,preventDefault:noop,stopPropagation:noop};
+  ui.openPanel(event,'export');await Promise.resolve();
+  assert.deepEqual(seen,['last']);
+  ui.outsideScoreMenu({target:inside});
+  ui.dismissScore({...event,isComposing:true});assert.equal(ui.showExport.value,true);
+  ui.dismissScore(event);assert.equal(ui.showExport.value,false);
+  assert.deepEqual(seen,['last','export']);
+  ui.openPanel({...event,currentTarget:options,key:'ArrowDown'},'display');await Promise.resolve();
+  assert.equal(ui.showOpts.value,true);
+  ui.outsideScoreMenu({target:control('other')});
+  assert.equal(ui.showOpts.value,false);
+  assert.deepEqual(seen,['last','export','first']);
+  ui.exporting.value=true;
+  ui.openPanel(event,'export');assert.equal(ui.showExport.value,false);
+});
+
+test('score export focus follows the cancel button and respects manual focus changes',async()=>{
+  const ui=setup('views/ViewScore.vue',{currentSong:{song:song()}},'exportButton,exportCancel,exporting');
+  const doc={body:{}};
+  const button=(isExport=false)=>({isConnected:true,ownerDocument:doc,
+    hasAttribute:key=>isExport&&key==='data-score-export',focus(){doc.activeElement=this;}});
+  const trigger=ui.exportButton.value=button(true), cancel=ui.exportCancel.value=button();
+  async function setExporting(value){
+    ui.exporting.value=value;
+    ui.changed(ui.exporting);
+    trigger.disabled=value;
+    await Promise.resolve();
+  }
+  trigger.focus();await setExporting(true);assert.equal(doc.activeElement,cancel);
+  await setExporting(false);assert.equal(doc.activeElement,trigger);
+  await setExporting(true);const other=button();other.focus();
+  await setExporting(false);assert.equal(doc.activeElement,other);
+});
+
+test('score preview shortcuts stay within the current book and leave modifier keys alone',()=>{
+  const ui=setup('views/ViewScore.vue',{currentSong:{song:song()}},'previewOpen,previewPages,previewIdx,pageKey,dismissScore');
+  ui.previewOpen.value=true;ui.previewPages.value=['a','b','c'];
+  const send=(key,modifiers={})=>ui.pageKey({key,preventDefault:noop,stopPropagation:noop,...modifiers});
+  send('ArrowLeft');assert.equal(ui.previewIdx.value,0);
+  send('End',{ctrlKey:true});assert.equal(ui.previewIdx.value,0);
+  send('ArrowRight');assert.equal(ui.previewIdx.value,1);
+  send('End');send('PageDown');assert.equal(ui.previewIdx.value,2);
+  send('Home');assert.equal(ui.previewIdx.value,0);
+  ui.dismissScore({preventDefault:noop,stopPropagation:noop});
+  assert.equal(ui.previewOpen.value,false);
+});
 
 test('rest-only pages follow bar jumps in both directions and respect manual paging', () => {
   const ui = score();
@@ -199,4 +265,46 @@ test('unnamed MIDI uses the library title as palette seed across roll and score,
   const b=setup('views/ViewScore.vue',app,'scoreColors');
   assert.deepEqual(a.colors.value,['untitled.mid0','#22c55e']);
   assert.deepEqual(b.scoreColors.value,a.colors.value);
+});
+
+test('linked score bar jumps seek the recording, never the inactive MIDI player',()=>{
+  const model=song();
+  const map={midiToAudio:x=>x<6?x*1.06+.25:null,audioToMidi:x=>(x-.25)/1.06};
+  const app={isAudio:true,currentSong:{kind:'audio'},curSec:.25,seekSec(v){this.curSec=v},toast:noop,
+    linked:{choice:{value:{midi:{name:'Practice'}}},clock:{value:{map,song:model}}}};
+  const ui=setup('views/ViewScore.vue',app,'goToBar,seekScore,song,currentSong');
+  assert.equal(ui.song.value,model);
+  assert.equal(ui.currentSong.value.name,'Practice');
+  ui.goToBar(2);
+  assert.equal(app.curSec,2.37);
+  ui.seekScore(7);
+  assert.equal(app.curSec,2.37);
+});
+
+test('linked practice loops use current media time and never start MIDI or redirect another source',()=>{
+  const model=song(),record={audioId:'original'},calls=[];
+  const map={midiToAudio:x=>x<=6?x+.4:null,audioToMidi:x=>x-.4};
+  const app={isAudio:true,currentId:'original',curSec:.4,playing:true,currentSong:{kind:'audio'},toast:noop,
+    media:{currentTime:.4,paused:false,seeking:false},
+    seekSec(x){this.curSec=x;this.media.currentTime=x;calls.push(x);},
+    setPracticeLoop:assert.fail,clearPracticeLoop:assert.fail,
+    linked:{choice:{value:{midi:{name:'Practice'}}},clock:{value:{song:model,record,map}}}};
+  const ui=setup('views/ViewScore.vue',app,'startLoop,clearLoop,audioLoop,followAudioLoop,commitRange,scoreRange');
+  assert.equal(ui.startLoop(0,90),false);
+  assert.equal(ui.startLoop(0,6720),false);
+  assert.equal(ui.startLoop(0,1920),true);
+  app.media.currentTime=2.5;
+  app.media.seeking=true;
+  ui.followAudioLoop();
+  assert.deepEqual(calls,[.4]);
+  app.media.seeking=false;
+  ui.followAudioLoop();
+  assert.deepEqual(calls,[.4,.4]);
+  ui.commitRange({from:1920,to:3360},true);
+  assert.equal(calls.at(-1),2.4);
+  app.currentId='elsewhere';app.media.currentTime=5;
+  ui.followAudioLoop();
+  assert.equal(calls.length,3);
+  ui.clearLoop();
+  assert.equal(ui.scoreRange.value,null);
 });

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import Icon from '../Icon.vue';
+import { fieldLocked } from '../../core/rhythm/theme-fields.js';
 import { t } from '../../core/i18n.js';
 const props=defineProps({theme:Object,details:Boolean,locked:Boolean,quiet:Boolean});
 const emit=defineEmits(['layout','details','option','commit']);
@@ -73,7 +74,8 @@ onBeforeUnmount(cleanup);
         </button>
       </div>
     </Transition>
-    <button ref="trigger" type="button" class="lane-trigger" :aria-expanded="opened" aria-haspopup="menu" :disabled="locked" data-theme-layout
+    <button ref="trigger" type="button" class="lane-trigger" :aria-expanded="opened" aria-haspopup="menu" data-theme-layout
+        :disabled="locked||fieldLocked(theme,'layout')" :title="fieldLocked(theme,'layout')?t('请先解锁图层'):undefined"
         @click="toggleModes" @keydown.down.prevent="opened ? focusMode(0) : toggleModes()">
       <svg class="lane-glyph" aria-hidden="true" viewBox="0 0 24 24"><path :d="current.path"/></svg>
       <span :key="current.id">{{current.name}}</span>
@@ -93,13 +95,15 @@ onBeforeUnmount(cleanup);
       </header>
       <div class="stage-options">
         <button v-for="[id,label,on,disabled] in options" :key="id" role="switch" :data-option="id"
-          :aria-checked="on" :class="{inset:id==='centerGuide'}" data-no-sfx :disabled="locked||disabled" @click="emit('option',id,!on)">
+          :aria-checked="on" :class="{inset:id==='centerGuide'}" data-no-sfx :disabled="locked||disabled||fieldLocked(theme,id)"
+          :title="fieldLocked(theme,id)?t('请先解锁图层'):undefined" @click="emit('option',id,!on)">
           {{label}} <span class="stage-knob"><i><Icon :name="on?'check':'minus'" :size="12"/></i></span>
         </button>
         <label v-for="item in [['back',t('背景效果'),level],['glow',t('光效'),Math.round(theme.glow*100)]]" :key="item[0]">
           <span>{{item[1]}}</span><output>{{item[2]}}%</output>
           <input type="range" min="0" max="100" :aria-label="item[1]" :value="item[2]" :style="{ '--quick-fill':item[2]+'%' }" :data-quick="item[0]"
-            :disabled="locked||(item[0]==='back'&&back.locked)" @change="emit('commit')" @input="emit('option',item[0],+$event.target.value/100)">
+            :disabled="locked||fieldLocked(theme,item[0])" :title="fieldLocked(theme,item[0])?t('请先解锁图层'):undefined"
+            @change="emit('commit')" @input="emit('option',item[0],+$event.target.value/100)">
         </label>
       </div>
     </aside>

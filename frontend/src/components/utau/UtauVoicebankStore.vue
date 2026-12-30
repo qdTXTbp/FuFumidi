@@ -9,8 +9,10 @@ import { t } from '../../core/i18n.js';
 import ItemMetaEditor from '../models/ItemMetaEditor.vue';
 // 用户元数据：名字/作者/标签/分类 + 排序/顶置（四页共用一张表，见 core/usermeta.js）
 import {
-  loadUserMeta, orderList, displayName, authorOf, tagsOf, isPinned, togglePin, saveOrder, searchHay, mergeSubsetOrder,
+  loadUserMeta, orderList, displayName, authorOf, tagsOf, isPinned, togglePin, searchHay,
 } from '../../core/usermeta.js';
+import CatalogOrderMenu from '../CatalogOrderMenu.vue';
+import { useCatalogOrder } from '../../core/catalog_order.js';
 
 loadUserMeta();      // 进页面读一次用户改动（异步，不阻塞渲染）
 
@@ -206,27 +208,9 @@ const hasFilter = computed(() => !!query.value.trim() || langFilter.value !== 'a
 function resetFilters() { query.value = ''; langFilter.value = 'all'; stateFilter.value = 'all'; }
 
 /* ---------------- 顶置 / 拖拽排序 / 编辑条目信息（用户要求：四页一致） ---------------- */
-const dragId = ref('');
 const editItem = ref(null);
-function dragStart(it, ev) {
-  dragId.value = it.id;
-  try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(it.id)); } catch (e) {}
-}
-function dragEnd() { dragId.value = ''; }
-async function dropOn(it) {
-  const from = dragId.value;
-  dragId.value = '';
-  if (!from || !it || from === it.id) return;
-  // ★ 分类/搜索不禁用拖拽：只把**可见项**的新顺序回填到全量顺序里它们占据的位置上，
-  //   没显示的条目一个都不动（旧版直接禁用，导致分类视图里排不了序）。
-  const all = ordered.value.map((x) => x.id);
-  const vis = shown.value.map((x) => x.id);
-  const i = vis.indexOf(from);
-  const j = vis.indexOf(it.id);
-  if (i < 0 || j < 0) return;
-  vis.splice(j, 0, vis.splice(i, 1)[0]);
-  await saveOrder('utau', mergeSubsetOrder(all, vis));
-}
+const cardOrder=useCatalogOrder('utau',()=>ordered.value.map(x=>x.id),text=>{msg.value=text;});
+const dragId=cardOrder.dragging;
 async function pin(it) { await togglePin('utau', it.id); }
 // 本组件没有 toast（它用行内状态文字），保存成功后 usermeta.js 已自行刷新表，这里只需关闭
 function onEditClose() { editItem.value = null; }
@@ -320,10 +304,14 @@ function sizeMb(v) { return v ? (v / 1048576).toFixed(1) + ' MB' : ''; }
             <div class="vb-grid">
               <div v-for="it in f.items" :key="it.id" class="vb-card"
                      :class="{ inst: it.installed, down: busyId === it.id, pinned: isPinned('utau', it), dragging: dragId === it.id }"
-                     draggable="true"
-                     @dragstart="dragStart(it, $event)" @dragend="dragEnd" @dragover.prevent @drop.prevent="dropOn(it)">
+                     draggable="true" data-order-card tabindex="0" role="group"
+              :aria-label="t(displayName('utau', it))" :title="t('在组内拖动排序，或按 Alt + ↑ / ↓ 移动')" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+Home Alt+End"
+              @keydown="cardOrder.onKey($event,it.id,()=>f.items.map(x=>x.id))"
+              @dragstart="cardOrder.start(it.id,$event)" @dragend="cardOrder.finish"
+              @dragover.prevent @drop.prevent="cardOrder.drop(it.id,f.items.map(x=>x.id))">
                 <div class="vb-card-top">
                   <span class="vb-name" :title="displayName('utau', it)">{{ t(displayName('utau', it)) }}</span>
+                <CatalogOrderMenu :order="cardOrder" :card-id="it.id" :card-name="t(displayName('utau', it))" :get-visible="()=>f.items.map(x=>x.id)" />
                   <button class="cat-pin" :class="{ on: isPinned('utau', it) }" @click.stop="pin(it)"
                           :title="isPinned('utau', it) ? t('取消顶置') : t('顶置')">📌</button>
                   <span class="vb-badge" :class="{ inst: it.installed }">{{ it.installed ? t('已安装') : t('未安装') }}</span>

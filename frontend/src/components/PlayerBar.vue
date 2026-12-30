@@ -1,9 +1,12 @@
 <script setup>
-import { computed, nextTick, ref, reactive, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, reactive, watch } from 'vue';
+import { pointerDrag } from '../core/direct-manipulation.js';
+import { sliderAxis } from '../core/parameter.js';
 import Icon from './Icon.vue';
 import { useShortcutHints } from '../core/shortcut_hints.js';
 const { hint: shortcutHint } = useShortcutHints();
 import { useAppStore } from '../stores/app';
+import { useListening } from '../stores/listening.js';
 import { getPlayer, getCtx, getSynth } from '../audio.js';
 import { t } from '../core/i18n.js';
 import { playbackPrefs } from '../core/playback_prefs.js';
@@ -24,7 +27,8 @@ function toggleSkipSilence() {
   app.toast(playbackPrefs.skipSilence ? t('跳空白：开') : t('跳空白：关'));
 }
 const state = app;
-const isAudio = computed(() => state.isAudio);
+const audio = useListening();
+const isAudio = computed(() => state.isAudio || (!app.currentSong && audio.audioMode));
 const currentSong = computed(() => app.currentSong);
 const totalStr = computed(() => app.totalStr);
 const curStr = computed(() => app.curStr);
@@ -43,9 +47,9 @@ const setTrackPan = (i, v) => app.setTrackPan(i, v);
 
 // 播放中 rAF 会逐帧改写 state.progress；若用户在拖动进度条，则改为显示本地拖动值，
 // 避免手指/鼠标拖到哪又被拉回播放头位置（表现为“进度条拖不动”）。
-const dragging = ref(false);
-const dragRatio = ref(0);
-const displayProgress = computed(() => (dragging.value ? dragRatio.value : state.progress));
+const canSeek = computed(() => !!currentSong.value && state.totalSec > 0);
+const dragRatio = ref(null);
+const displayProgress = computed(() => dragRatio.value ?? state.progress);
 const compact = ref(false);
 const moreOpen = ref(false);
 
@@ -53,12 +57,48 @@ const pbStyle = computed(() => ({ '--fill': (displayProgress.value * 100) + '%' 
 const volStyle = computed(() => ({ '--fill': (state.volume * 100) + '%' }));
 const tempoStyle = computed(() => ({ '--fill': ((state.tempo - 0.25) / 3.75) * 100 + '%' }));
 
-function onProgressDragStart() { dragging.value = true; }
-function onProgressDragEnd() { dragging.value = false; }
+function moveProgress(e, {payload: {axis, offset, deferred}}) {
+  const ratio = Math.max(0, Math.min(1, axis.ratio(e) - offset));
+  if (ratio === dragRatio.value) return;
+  dragRatio.value = ratio;
+  if (!deferred) seekRatio(ratio);
+}
+function endProgress(e, {payload: {deferred, origin}}) {
+  const target = dragRatio.value;
+  dragRatio.value = null;
+  if (deferred && target !== origin && canSeek.value) seekRatio(target);
+}
+const progressDrag = pointerDrag({
+  threshold: 1, consumeTap: true,
+  start(e, {root}) {
+    if (!canSeek.value) return false;
+    root.focus({preventScroll:true});
+    const axis = sliderAxis(root.getBoundingClientRect(), false, getComputedStyle(root).direction === 'rtl', 13);
+    const origin = state.progress, delta = axis.ratio(e) - origin;
+    dragRatio.value = origin;
+    // Seeking beyond a practice loop clears it. Only the final release may
+    // do that, even when the cursor crosses a boundary during the drag.
+    const deferred = !isAudio.value && !!state.practice;
+    return {axis, origin, deferred, offset:Math.abs(delta) <= axis.hit ? delta : 0};
+  },
+  move: moveProgress, tap: endProgress, commit: endProgress,
+  cancel(reason, {payload: {origin, deferred}}) {
+    const changed = dragRatio.value !== origin;
+    dragRatio.value = null;
+    onProgressLeave();
+    if (changed && !deferred && reason !== 'source' && canSeek.value) seekRatio(origin);
+  },
+});
+function onProgressDragStart(e) {
+  if (e.button !== 0) return;
+  const active = progressDrag.down(e);
+  e.preventDefault();
+  if (active) moveProgress(e, progressDrag.state);
+}
 function onProgressInput(e) {
-  const r = parseFloat(e.target.value);
-  dragRatio.value = r;
-  seekRatio(r);
+  // Native keys and assistive technology keep the range's built-in behavior.
+  if (progressDrag.active || !canSeek.value) { e.target.value = displayProgress.value; return; }
+  seekRatio(Number(e.target.value));
 }
 
 /* ---------------- 进度条悬停预览（用户 2026-10-14 要求，仿参考截图） ----------------
@@ -90,6 +130,11 @@ function onProgressHover(e) {
   hoverTipPct.value = (Math.min(Math.max(x, half), rect.width - half) / rect.width) * 100;
 }
 function onProgressLeave() { hoverRatio.value = -1; }
+watch([currentSong, isAudio, canSeek, () => state.practice], () => {
+  progressDrag.cancel('source');
+  onProgressLeave();
+}, {flush:'sync'});
+onBeforeUnmount(() => progressDrag.cancel('source'));
 
 function stepTempo(d) { setTempo(Math.round((state.tempo + d) * 100) / 100); }
 function commitTempo(input) {
@@ -255,16 +300,31 @@ function applyPreset(name) {
   applyFx(); fxSave();
 }
 function toggleFxOpen() { fxOpen.value = !fxOpen.value; if (fxOpen.value) { fxLoad(); } }
-const crossfadeOn = computed(() => localStorage.getItem('fufumidi_crossfade') !== '0');
-function toggleCrossfade() {
-  const on = localStorage.getItem('fufumidi_crossfade') !== '0';
-  try { localStorage.setItem('fufumidi_crossfade', on ? '0' : '1'); } catch (e) {}
+const midiFade = ref(localStorage.getItem('fufumidi_crossfade') !== '0');
+const crossfadeOn = computed(() => isAudio.value ? audio.prefs.fade>0 : midiFade.value);
+const bypass = computed(() => isAudio.value && audio.prefs.direct);
+async function standardOutput(){
+  audio.prefs.direct=false;
+  audio.savePrefs();
+  if (app.isAudio) await app.applyAudioOutput();
+}
+async function toggleCrossfade() {
+  const on = crossfadeOn.value;
+  if(isAudio.value){
+    audio.prefs.fade=on?0:1;
+    if(!on)audio.prefs.gapless=false;
+    audio.savePrefs();
+    if(app.isAudio)await app.applyAudioOutput();
+  } else {
+    midiFade.value=!on;
+    try { localStorage.setItem('fufumidi_crossfade', on ? '0' : '1'); } catch (e) {}
+  }
   toast(on ? t('曲尾淡出已关闭') : t('曲尾淡出已开启'), 'ok');
 }
 </script>
 
 <template>
-  <footer class="playerbar" :class="{ compact }">
+  <footer class="playerbar" :class="{ compact, 'audio-player': isAudio }">
     <div class="pb-main">
       <div class="pb-transport">
         <button class="tp-btn" data-guide="pb-mode" :title="shortcutHint(t('播放模式：') + modeTitle, 'cycleMode')" :aria-label="t('播放模式')" @click="cycleMode" :class="{ on: playMode !== 'order' }"><Icon :name="modeIcon" :size="15" /></button>
@@ -300,14 +360,15 @@ function toggleCrossfade() {
       </Teleport>
       <div class="pb-title">
         <b>{{ currentSong?.name || t('未选择曲目') }}</b>
-        <small>{{ currentSong ? (currentSong.song ? currentSong.song.tracks.length + t(' 轨 · ') : '') + curStr + ' / ' + totalStr : t('导入 MIDI 开始播放') }}</small>
+        <small>{{ currentSong ? (currentSong.song ? currentSong.song.tracks.length + t(' 轨 · ') : '') + curStr + ' / ' + totalStr : isAudio ? t('添加本地音乐') : t('导入 MIDI 开始播放') }}</small>
       </div>
     </div>
 
     <div class="pb-progress">
       <div class="pb-time"><span>{{ curStr }}</span><span>{{ totalStr }}</span></div>
       <input id="pb-progress" name="pb-progress" type="range" :aria-label="t('播放进度')" min="0" max="1" step="0.0001" :style="pbStyle" :value="displayProgress"
-             @pointerdown="onProgressDragStart" @pointerup="onProgressDragEnd" @pointercancel="onProgressDragEnd"
+             :disabled="!canSeek" :aria-valuetext="curStr+' / '+totalStr"
+             @pointerdown="onProgressDragStart" @blur="progressDrag.cancel('blur')"
              @pointerenter="onProgressHover" @pointermove="onProgressHover" @pointerleave="onProgressLeave"
              @input="onProgressInput">
       <!-- ★ 悬停预览（用户 2026-10-14 要求，仿参考截图）：竖线落在指针处，气泡在正上方 -->
@@ -319,12 +380,12 @@ function toggleCrossfade() {
 
     <div class="pb-right">
       <div class="pb-group pb-tools">
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-midiout" :class="{ 'toggle-on': midiOn }" :title="t('MIDI 硬件输出')" :aria-label="t('MIDI 硬件输出')" @click="toggleMidiOut"><Icon name="midiOut" :size="16" /></button>
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-skip-silence" :class="{ 'toggle-on': playbackPrefs.skipSilence }" :title="t('跳过空白片段（没有音符的段落自动跳过）')" :aria-label="t('跳过空白片段')" @click="toggleSkipSilence" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="skipGap" :size="16" /></button>
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="shortcutHint(t('节拍器'), 'metro')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
-        <button class="tp-btn pb-tool-secondary" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="mixer" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-midiout" :class="{ 'toggle-on': midiOn }" :title="t('MIDI 硬件输出')" :aria-label="t('MIDI 硬件输出')" @click="toggleMidiOut"><Icon name="midiOut" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-skip-silence" :class="{ 'toggle-on': playbackPrefs.skipSilence }" :title="t('跳过空白片段（没有音符的段落自动跳过）')" :aria-label="t('跳过空白片段')" @click="toggleSkipSilence" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="skipGap" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-metro" :class="{ 'toggle-on': state.metro }" :title="shortcutHint(t('节拍器'), 'metro')" :aria-label="t('节拍器')" @click="toggleMetro" :disabled="isAudio" :style="isAudio ? { opacity: .4 } : null"><Icon name="metro" :size="16" /></button>
+        <button v-if="!isAudio" class="tp-btn pb-tool-secondary" data-guide="pb-mixer" :class="{ 'toggle-on': mixerOpen }" :title="t('混音台')" :aria-label="t('混音台')" @click="mixerOpen = !mixerOpen" :disabled="isAudio || !state.tracks.length" :style="isAudio ? { opacity: .4 } : null"><Icon name="mixer" :size="16" /></button>
         <button class="tp-btn pb-tool-secondary" data-guide="pb-fx" :class="{ 'toggle-on': fxOpen || fx.enabled }" :title="t('音效调节')" :aria-label="t('音效调节')" @click="toggleFxOpen"><Icon name="fx" :size="16" /></button>
-        <button class="tp-btn" :class="{ 'toggle-on': compact }" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="compact" :size="16" /></button>
+        <button class="tp-btn pb-compact" :class="{ 'toggle-on': compact }" :aria-pressed="compact" :title="t('紧凑/完整播放栏')" :aria-label="t('紧凑/完整播放栏')" @click="compact = !compact"><Icon name="compact" :size="16" /></button>
         <button class="tp-btn pb-more" :class="{ 'toggle-on': moreOpen }" :title="t('更多播放工具')" :aria-label="t('更多播放工具')" @click="moreOpen = !moreOpen"><Icon name="menu" :size="16" /></button>
       </div>
 
@@ -345,7 +406,7 @@ function toggleCrossfade() {
       <div class="pb-group pb-vol">
         <div class="vol-wrap">
           <span class="vol-ic"><Icon name="volume" :size="16" /></span>
-          <NumSlider :model-value="state.volume" @update:model-value="v => { setVolume(parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="volStyle" input-id="pb-volume" input-name="pb-volume" :aria-label="t('音量')" :input-width="46" no-input />
+          <NumSlider :model-value="state.volume" :default-value="0.85" @update:model-value="v => { setVolume(parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="volStyle" input-id="pb-volume" input-name="pb-volume" :aria-label="t('音量')" :input-width="46" no-input />
         </div>
       </div>
     </div>
@@ -353,10 +414,12 @@ function toggleCrossfade() {
     <Teleport to="body">
       <Transition name="mnu">
         <div v-if="moreOpen" class="pb-more-pop" role="menu" aria-label="更多播放工具">
+          <template v-if="!isAudio">
           <button class="pb-more-item" :class="{ on: midiOn }" @click="toggleMidiOut(); moreOpen = false"><Icon name="midiOut" :size="15" /><span>{{ t('MIDI 硬件输出') }}</span></button>
           <button class="pb-more-item" :class="{ on: playbackPrefs.skipSilence }" :disabled="isAudio" @click="toggleSkipSilence(); moreOpen = false"><Icon name="skipGap" :size="15" /><span>{{ t('跳过空白片段') }}</span></button>
           <button class="pb-more-item" :class="{ on: state.metro }" :disabled="isAudio" @click="toggleMetro(); moreOpen = false"><Icon name="metro" :size="15" /><span>{{ t('节拍器') }}</span></button>
           <button class="pb-more-item" :class="{ on: mixerOpen }" :disabled="isAudio || !state.tracks.length" @click="mixerOpen = true; moreOpen = false"><Icon name="mixer" :size="15" /><span>{{ t('混音台') }}</span></button>
+          </template>
           <button class="pb-more-item" :class="{ on: fxOpen || fx.enabled }" @click="toggleFxOpen(); moreOpen = false"><Icon name="fx" :size="15" /><span>{{ t('音效调节') }}</span></button>
         </div>
       </Transition>
@@ -367,7 +430,7 @@ function toggleCrossfade() {
          导致 fixed 覆盖层被限制在播放条内而无法正常弹出（与 SideBar 弹窗做法一致） -->
     <Teleport to="body">
     <Transition name="ov">
-      <div v-if="mixerOpen" class="mx-overlay" @click.self="mixerOpen = false">
+      <div v-if="mixerOpen" class="mx-overlay" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('混音台')" @keydown.esc.stop.prevent="mixerOpen = false" @click.self="mixerOpen = false">
       <div class="mx-card" :inert="!!instrumentTrack">
         <div class="mx-head">
           <b>{{ t('混音台') }}</b>
@@ -390,11 +453,11 @@ function toggleCrossfade() {
             <button class="chip-btn" :class="{ 'on-mute': tr.mute }" :title="t('静音')" :aria-label="t('静音')" :aria-pressed="!!tr.mute" @click="toggleTrackMute(i)">M</button>
           </div>
           <div class="mt-vol" :title="t('音量 ') + Math.round(tr.vol * 100) + '%'">
-            <NumSlider :model-value="tr.vol" :aria-label="tr.name + ' · ' + t('音量')" @update:model-value="v => { setTrackVol(i, parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="{ '--fill': tr.vol * 100 + '%' }" :input-width="46" no-input />
+            <NumSlider :model-value="tr.vol" :default-value="1" :aria-label="tr.name + ' · ' + t('音量')" @update:model-value="v => { setTrackVol(i, parseFloat(v)) }" :min="0" :max="1" :step="0.01" :range-style="{ '--fill': tr.vol * 100 + '%' }" :input-width="46" no-input />
           </div>
           <div style="width:70px;display:flex;align-items:center;gap:var(--sp-2)" :title="panTitle(i)">
             <span class="muted small">L</span>
-            <NumSlider :model-value="tr.pan" :aria-label="tr.name + ' · ' + t('声像 ')" @update:model-value="v => { setTrackPan(i, parseFloat(v)) }" :min="-1" :max="1" :step="0.01" :range-style="panStyle(i)" :input-width="46" no-input />
+            <NumSlider :model-value="tr.pan" :default-value="0" :aria-label="tr.name + ' · ' + t('声像 ')" @update:model-value="v => { setTrackPan(i, parseFloat(v)) }" :min="-1" :max="1" :step="0.01" :range-style="panStyle(i)" :input-width="46" no-input />
             <span class="muted small">R</span>
           </div>
         </div>
@@ -402,7 +465,7 @@ function toggleCrossfade() {
       <!-- 独立于可滚动的混音卡片，单轨和多轨时都为音色列表留出可用高度。 -->
       <Transition name="ov">
         <div v-if="instrumentTrack" class="mx-instr-mask" @click.self="closeInstrument" @keydown.esc.stop.prevent="closeInstrument">
-          <div class="mx-instr" role="dialog" aria-modal="true" :aria-label="t('选择音色')">
+          <div class="mx-instr" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('选择音色')">
             <div class="mx-head">
               <b>{{ t('选择音色') }}</b>
               <button class="icon-btn" @click="closeInstrument" :title="t('关闭')"><Icon name="close" :size="14" /></button>
@@ -435,20 +498,24 @@ function toggleCrossfade() {
     </Transition>
     <!-- 音效调节弹窗 -->
     <Transition name="ov">
-      <div v-if="fxOpen" class="mx-overlay" @click.self="fxOpen = false">
+      <div v-if="fxOpen" class="mx-overlay" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('音效调节')" @keydown.esc.stop.prevent="fxOpen = false" @click.self="fxOpen = false">
       <div class="mx-card">
         <div class="mx-head">
           <b>{{ t('音效调节') }}</b>
           <button class="icon-btn" @click="fxOpen = false" :title="t('关闭')"><Icon name="close" :size="14" /></button>
         </div>
+        <div v-if="bypass" class="eq-toolbar" role="status">
+          {{ t('直通输出会跳过均衡器') }}
+          <button class="btn sm" @click="standardOutput">{{ t('标准 · EQ') }}</button>
+        </div>
         <div class="eq-toolbar">
           <label class="eq-switch">
-            <input type="checkbox" :checked="fx.enabled" @change="fxToggle"><span>{{ t('启用音效') }}</span>
+            <input type="checkbox" :checked="fx.enabled" :disabled="bypass" @change="fxToggle"><span>{{ t('启用音效') }}</span>
           </label>
-          <label class="eq-switch" :title="t('曲尾轻微淡出，让歌曲间的过渡更顺滑')">
-            <input type="checkbox" :checked="crossfadeOn" @change="toggleCrossfade"><span>{{ t('曲尾淡出') }}</span>
+          <label class="eq-switch" :title="isAudio ? t('开启淡入淡出会关闭无缝衔接') : t('曲尾轻微淡出，让歌曲间的过渡更顺滑')">
+            <input type="checkbox" :checked="crossfadeOn" @change="toggleCrossfade"><span>{{ isAudio ? t('淡入淡出') : t('曲尾淡出') }}</span>
           </label>
-          <select class="eq-preset" :value="fx.preset" @change="applyPreset($event.target.value)">
+          <select class="eq-preset" :aria-label="t('音效调节')" :disabled="bypass" :value="fx.preset" @change="applyPreset($event.target.value)">
             <option v-for="(p, k) in EQ_PRESETS" :key="k" :value="k">{{ t(p.name) }}</option>
             <option value="custom">{{ t('自定义') }}</option>
           </select>
@@ -456,15 +523,15 @@ function toggleCrossfade() {
         <div class="eq-bands">
           <div v-for="(f, i) in EQ_FREQS" :key="i" class="eq-band" :title="f + ' Hz'">
             <span class="eq-val">{{ (fx.gains[i] > 0 ? '+' : '') + (fx.gains[i] || 0) }}</span>
-            <NumSlider :model-value="fx.gains[i]" @update:model-value="v => { setEqGain(i, parseFloat(v)) }" :min="-12" :max="12" :step="0.5" range-class="eq-vslider" :input-width="46" no-input />
+            <NumSlider :model-value="fx.gains[i]" :default-value="0" :aria-label="f+' Hz · dB'" @update:model-value="v => { setEqGain(i, parseFloat(v)) }" :min="-12" :max="12" :step="0.5" :disabled="bypass" range-class="eq-vslider" :input-width="46" no-input />
             <span class="eq-hz">{{ f >= 1000 ? (f / 1000) + 'k' : f }}</span>
           </div>
         </div>
         <div class="eq-xrow">
           <span class="eq-lbl">{{ t('低音增强') }}</span>
-          <NumSlider :model-value="fx.bass" @update:model-value="v => { setBass(parseFloat(v)) }" :min="0" :max="12" :step="0.5" range-class="eq-hslider" :range-style="{ '--fill': (fx.bass / 12 * 100) + '%' }" :input-width="46" no-input />
+          <NumSlider :model-value="fx.bass" :default-value="0" :aria-label="t('低音增强')" @update:model-value="v => { setBass(parseFloat(v)) }" :min="0" :max="12" :step="0.5" :disabled="bypass" range-class="eq-hslider" :range-style="{ '--fill': (fx.bass / 12 * 100) + '%' }" :input-width="46" no-input />
           <span class="eq-lbl">{{ t('空间声') }}</span>
-          <NumSlider :model-value="fx.spatial" @update:model-value="v => { setSpatial(parseFloat(v)) }" :min="0" :max="1" :step="0.05" range-class="eq-hslider" :range-style="{ '--fill': (fx.spatial * 100) + '%' }" :input-width="46" no-input />
+          <NumSlider :model-value="fx.spatial" :default-value="0" :aria-label="t('空间声')" @update:model-value="v => { setSpatial(parseFloat(v)) }" :min="0" :max="1" :step="0.05" :disabled="bypass" range-class="eq-hslider" :range-style="{ '--fill': (fx.spatial * 100) + '%' }" :input-width="46" no-input />
         </div>
         <div class="eq-note">{{ t('提示：开启「启用音效」后调节实时生效，设置自动保存。') }}</div>
       </div>
@@ -511,11 +578,12 @@ function toggleCrossfade() {
 .eq-preset { background: var(--surface); color: var(--ink); border: 1px solid var(--hairline); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-3); font-size: var(--fs-md); }
 .eq-bands { display: flex; gap: var(--sp-3); justify-content: space-between; padding: var(--sp-2) 2px var(--sp-1); }
 .eq-band { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); flex: 1; min-width: 0; }
-.eq-vslider { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 120px; accent-color: var(--accent); }
+.eq-band :deep(.numslider){width:24px;flex:none;justify-content:center;}
+.eq-band :deep(.eq-vslider) { writing-mode: vertical-lr; direction: rtl; width: 24px; height: 120px; accent-color: var(--accent); }
 .eq-hz { font-size: var(--fs-xs); color: var(--stone); }
 .eq-val { font-size: var(--fs-xs); color: var(--steel); min-height: 13px; }
 .eq-xrow { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 2px 2px; }
-.eq-xrow input[type="range"] { flex: 1; accent-color: var(--accent); }
+.eq-xrow :deep(input[type="range"]) { flex: 1; accent-color: var(--accent); }
 .eq-lbl { font-size: var(--fs-sm); color: var(--steel); flex: none; }
 .eq-note { padding: var(--sp-3) 2px 0; font-size: var(--fs-sm); color: var(--stone); }
 .bpm-wrap { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
@@ -595,6 +663,8 @@ function toggleCrossfade() {
 
 /* 进度条悬停预览（仿参考截图）：白底深字气泡 + 落点竖线；纯展示，不挡指针 */
 .pb-progress { position: relative; }
+#pb-progress { touch-action:none; }
+#pb-progress:focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
 .pb-hoverline {
   position: absolute; bottom: -3px; width: 2px; height: 10px;
   background: var(--on-footer); border-radius: var(--r-sm);
@@ -613,4 +683,33 @@ function toggleCrossfade() {
 .playerbar.compact .pb-progress { max-width: 180px; }
 .playerbar.compact .bpm-wrap { display: none; }
 .playerbar.compact .pb-right .vol-wrap { width: 90px; }
+/* In audio mode the second button is compact, not one of the MIDI tools
+   hidden on small screens. Always leave a way back to the full footer. */
+.playerbar.audio-player .pb-tools > .tp-btn.pb-compact { display: grid; }
+.playerbar.audio-player.compact {
+  gap: var(--sp-3);
+  padding-inline: var(--sp-3);
+}
+.audio-player.compact .pb-tools, .audio-player.compact .pb-transport { gap: 0; }
+.audio-player.compact .pb-title {
+  display: block;
+  width: clamp(112px, 16vw, 204px);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.audio-player.compact .pb-title small { display: block; white-space: nowrap; }
+.audio-player.compact .pb-progress { max-width: none; min-width: 84px; }
+.audio-player.compact .pb-group { padding-inline: var(--sp-2); }
+.audio-player.compact .pb-vol { padding-right: 0; }
+.audio-player.compact :is(.pb-time,[data-guide="pb-bookmark"],[data-guide="pb-sleep"],.pb-tempo) { display: none; }
+@media (max-width: 780px) {
+  .playerbar.audio-player.compact { gap: calc(var(--sp-1) * 1.5); padding-inline: calc(var(--sp-1) * 1.5); }
+  .audio-player.compact .pb-main { gap: var(--sp-1); }
+  .audio-player.compact .tp-btn { width: 32px; }
+  .audio-player.compact .pb-group { padding-inline: 4px; }
+  .audio-player.compact .pb-right .vol-wrap { width: 70px; }
+}
+@media (max-width: 620px) {
+  .audio-player.compact .pb-vol { display: none; }
+}
 </style>

@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref,watch} from 'vue';
+import {computed,onDeactivated,ref,watch} from 'vue';
 import {useRouter} from 'vue-router';
 import {useFormatStore} from '../stores/format.js';
 import {useAppStore} from '../stores/app';
@@ -8,7 +8,11 @@ import {stageBlob,sendConversion} from '../core/format-handoff.js';
 import {queueProjectImport} from '../core/project_import_queue.js';
 import {t} from '../core/i18n.js';
 import Icon from '../components/Icon.vue';
+import CreationHeading from '../components/creation/CreationHeading.vue';
 import FormatOptions from '../components/FormatOptions.vue';
+import QueueOrder from '../components/creation/QueueOrder.vue';
+import {jobPositions} from '../core/creation-queue.js';
+import { isFileDrag, leftDropZone, watchFileOffer } from '../core/creation/file-drop.js';
 
 const q=useFormatStore(),app=useAppStore(),router=useRouter();
 const bridge=window.fuBridge?.formats;
@@ -21,7 +25,12 @@ const completed=computed(()=>q.rows.filter(x=>['used','done','skipped'].includes
 const transferNames={score:'送到识谱',transcribe:'送到转录',rhythm:'设为舞台背景',workbench:'送到工作台'};
 const fileIcon=f=>STATUS_ICONS[f?.info?.kind]||'box';
 const label=x=>EXT_LABELS[x]?t(EXT_LABELS[x]):x.toUpperCase();
-const describe=code=>t(MESSAGES[code]||MESSAGES.failed);
+const positions=computed(()=>jobPositions(q.movable));
+const lockText=computed(()=>q.probing?t('正在识别文件'):q.choosing?t('正在选择输出文件夹'):q.running?t('处理中，设置已锁定'):'');
+const formatsHint=()=>t('请拖入音频、视频、MIDI、图片、字幕、PDF、办公文档或压缩包');
+const describe=code=>code==='duplicateInput'?t('已跳过队列中的重复文件')
+  :code==='locked'?lockText.value:code==='unsupported'?t(MESSAGES.unsupported)+' · '+formatsHint():t(MESSAGES[code]||MESSAGES.failed);
+function invalidDrop(message){app.toast(message,'warn');}
 const countBytes=computed(()=>fileSize(q.rows.reduce((sum,file)=>sum+file.size,0)));
 const facts=computed(()=>{
   const s=info.value;
@@ -47,9 +56,22 @@ let generation=0;
 watch(item,()=>{
   generation++;page.value=1;poster.value='';more.value=8;changing.value=false;
 });
+function over(e){
+  // A locked queue still explains the lock when a file is held over it.
+  dragging.value=isFileDrag(e.dataTransfer);
+  if(dragging.value)watchFileOffer(e,()=>{dragging.value=false;});
+  if(e.dataTransfer)e.dataTransfer.dropEffect=dragging.value&&q.canAdd?'copy':'none';
+}
+function leave(e){
+  if(leftDropZone(e))dragging.value=false;
+}
+onDeactivated(()=>{dragging.value=false;});
 function drop(e){
   dragging.value=false;
-  if(e.dataTransfer?.files?.length)void q.add(e.dataTransfer.files);
+  if(!q.canAdd){q.notice='locked';return;}
+  if(!e.dataTransfer?.files?.length){q.notice='unsupported';return;}
+  compact.value='queue';history.value=false;
+  void q.add(e.dataTransfer.files);
 }
 function select(row){
   history.value=false;
@@ -114,18 +136,13 @@ function action(row) {
 </script>
 
 <template>
-  <section class="fc-root" data-format-view @dragover.prevent.stop="dragging=true" @dragleave.self="dragging=false" @drop.stop.prevent="drop">
+  <section class="fc-root" data-format-view @dragover.prevent.stop="over" @dragleave="leave" @drop.stop.prevent="drop">
     <div class="fc-area" :class="{dragging}">
-      <header class="fc-bar">
-        <div class="fc-title"><span class="fc-symbol"><Icon name="convert" :size="19"/></span>
-          <div><h2>{{t('格式转换')}}</h2><p>{{t('本地处理，保留原文件')}}</p></div>
-        </div>
-        <div class="fc-actions">
-          <button class="btn" data-format-history @click="history=!history" :aria-pressed="history"><Icon :name="history?'back':'clock'" :size="15"/>{{history?t('返回队列'):t('本次记录')}} <small v-if="q.history.length">{{q.history.length}}</small></button>
-          <button class="btn primary" data-fc-choose @click="history=false;q.add()" :disabled="q.busy"><Icon name="plus" :size="16"/>{{t('添加文件')}}</button>
-        </div>
-      </header>
-      <div v-if="q.notice" class="fc-bad" role="alert"><Icon name="warn"/>{{describe(q.notice)}}<button @click="q.notice=''" :aria-label="t('关闭')"><Icon name="close"/></button></div>
+      <CreationHeading tab="format" :detail="t('本地处理，保留原文件')">
+        <button class="btn" data-format-history @click="history=!history" :aria-pressed="history"><Icon :name="history?'back':'clock'" :size="15"/>{{history?t('返回队列'):t('本次记录')}} <small v-if="q.history.length">{{q.history.length}}</small></button>
+        <button class="btn primary" data-fc-choose @click="history=false;q.add()" :disabled="!q.canAdd" :title="q.canAdd?(q.running?t('加入下一批'):t('添加文件')):lockText"><Icon name="plus" :size="16"/>{{q.running?t('加入下一批'):t('添加文件')}}</button>
+      </CreationHeading>
+      <div v-if="q.notice" class="fc-bad" role="status"><Icon name="warn"/>{{describe(q.notice)}}<button @click="q.notice=''" :aria-label="t('关闭')"><Icon name="close"/></button></div>
       <div v-if="history" class="fc-card fc-log">
         <h3>{{t('本次记录')}}</h3>
         <div v-if="!q.history.length" class="fc-muted">{{t('转换结束后会在这里保留最近 100 条记录。')}}</div>
@@ -137,7 +154,7 @@ function action(row) {
         </article>
       </div>
       <div v-else-if="!q.rows.length" class="fc-start">
-        <button class="fc-drop" @click="q.add()" data-fc-drop :disabled="q.busy">
+        <button class="fc-drop" @click="q.add()" data-fc-drop :disabled="!q.canAdd" :title="lockText">
           <svg aria-hidden="true" class="fc-art" viewBox="0 0 290 110" fill="none">
             <defs><linearGradient id="fc-fill" x2="0.7" y2="1"><stop stop-color="var(--accent)" stop-opacity=".15"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".03"/></linearGradient></defs>
             <path d="M3 58 C47 58 50 27 82 27 S222 95 283 50 M3 58 C50 58 54 83 85 83 S201 2 283 50" stroke="currentColor" stroke-dasharray="2 4" opacity=".4"/>
@@ -166,24 +183,28 @@ function action(row) {
       </nav>
       <div class="fc-grid" :data-zone="compact">
         <section class="fc-card fc-queue">
-          <header class="fc-split">
+          <header class="fc-split" :title="lockText">
             <label><input type="checkbox" :disabled="q.busy" @change="checkAll" :checked="q.checked.length===q.rows.length" :indeterminate="q.checked.length>0&&q.checked.length<q.rows.length" :aria-label="t('全选')">
               <b>{{t('任务队列')}}</b> <small>{{q.rows.length}}</small></label>
             <button class="fc-link" :disabled="q.busy" @click="q.remove(completed.length?completed:q.rows)">{{completed.length?t('移除已完成'):t('清空')}}</button>
           </header>
+          <div v-if="q.busy" class="fc-work">
+            <span role="status">{{lockText}}</span>
+            <small v-if="q.probing&&q.scan.total">{{q.scan.done}} / {{q.scan.total}}</small>
+            <small v-else-if="q.running">{{q.batch.done}} / {{q.batch.total}}</small>
+          </div>
           <div class="fc-scroll">
-            <div v-for="(row,i) in q.rows" :key="row.id" class="fc-row" :class="{active:item===row}" data-fc-row>
+            <div v-for="row in q.rows" :key="row.id" class="fc-row" :class="{active:item===row}" data-fc-row :data-job-id="row.id" :title="lockText">
+              <QueueOrder v-if="q.rows.length>1" :row-id="row.id" :name="row.name" :positions="positions" :reason="lockText" @move="q.place" @invalid="invalidDrop"/>
+              <span v-else aria-hidden="true"/>
               <input type="checkbox" :aria-label="t('选择')+' '+row.name" v-model="row.checked" :disabled="q.busy" @change="q.mode('')">
-              <button class="fc-entry" @click="select(row)" :title="row.path" :aria-pressed="item===row">
+              <button class="fc-entry" data-grab :disabled="!!(q.busy&&q.group&&item!==row)" @click="select(row)" :title="row.path" :aria-pressed="item===row">
                 <Icon :name="fileIcon(row)" :size="17"/>
-                <span><b>{{row.name}}</b><small :class="{ 'fc-error': row.status==='error','fc-ok':row.status==='done'}">{{t(STATUS_LABELS[row.status])}} · {{row.formats.map(label).join(' + ')||fileSize(row.size)}}</small></span>
+                <span><b>{{row.name}}</b><small :class="{ 'fc-error': row.status==='error','fc-ok':row.status==='done'}">{{t(STATUS_LABELS[row.status])}} · {{row.status==='running'?Math.floor(row.progress*100)+'%':row.formats.map(label).join(' + ')||fileSize(row.size)}}</small></span>
               </button>
-              <button class="fc-icon" :aria-label="t('移除')+' '+row.name" @click="q.remove([row])" :disabled="q.busy"><Icon name="close" :size="13"/></button>
-              <progress v-if="row.status==='running'" :value="row.progress" max="1"/>
-              <div v-if="row.checked && q.rows.length>1" class="fc-order">
-                <button :disabled="i===0||q.busy" @click="q.move(row,-1)">{{t('上移')}}</button>
-                <button :disabled="i===q.rows.length-1||q.busy" @click="q.move(row,1)">{{t('下移')}}</button>
-              </div>
+              <button v-if="row.status==='queued'&&!q.group" class="fc-icon" data-fc-skip :aria-label="t('取消排队')+' '+row.name" :title="t('取消排队')" @click="q.skipQueued(row)" :disabled="q.stopped"><Icon name="stop" :size="14"/></button>
+              <button v-else class="fc-icon" :aria-label="t('移除')+' '+row.name" @click="q.remove([row])" :disabled="q.busy"><Icon name="close" :size="13"/></button>
+              <progress v-if="row.status==='running'" :value="row.progress" :aria-label="row.name" max="1"/>
             </div>
           </div>
           <div class="fc-queue-end">
@@ -202,7 +223,7 @@ function action(row) {
           <div v-if="item.error" class="fc-bad" role="alert">
             {{describe(item.error)}}<details v-if="item.detail"><summary>{{t('技术详情')}}</summary><p>{{item.detail}}</p></details>
           </div>
-          <button v-if="item.status==='error'&&!info" class="btn" @click="q.refresh(item)">{{t('重新识别')}}</button>
+          <button v-if="item.status==='error'&&!info" class="btn" :disabled="q.busy" :title="lockText" @click="q.refresh(item)">{{t('重新识别')}}</button>
           <template v-if="info">
             <div v-if="info.preview" class="fc-poster" :class="info.kind">
               <img :src="'data:image/jpeg;base64,'+(poster||info.preview)" :alt="item.name">
@@ -216,7 +237,7 @@ function action(row) {
               <input type="number" min="1" :max="info.pages" :value="page" :aria-label="t('页码')" @change="viewPage($event.target.value)" :disabled="changing||q.busy"> / {{info.pages}}
               <button class="fc-icon" @click="viewPage(page+1)" :disabled="page>=info.pages||changing||q.busy" :aria-label="t('下一页')"><Icon name="forward"/></button>
             </div>
-            <div v-if="item.status==='running'" class="fc-split"><progress :value="item.progress" max="1"/>{{item.executing.toUpperCase()}} {{Math.floor(item.progress*100)}}%</div>
+            <div v-if="item.status==='running'" class="fc-split"><progress :value="item.progress" max="1" :aria-label="item.name+' · '+item.executing.toUpperCase()"/>{{item.executing.toUpperCase()}} {{Math.floor(item.progress*100)}}%</div>
             <div v-if="item.outputs.length" class="fc-results">
               <div class="fc-split"><b>{{t('已校验文件')}} · {{item.outputs.length}}</b>
                 <button v-if="sheetImages.length>1" class="fc-link" :disabled="sending" @click="deliver('score',sheetImages)">{{t('整组送到识谱')}}</button>
@@ -256,32 +277,30 @@ function action(row) {
           <template v-else>
             <button class="btn" v-if="!q.group && q.rows.length>1" data-fc-run-all :disabled="!q.pending.length||q.busy" @click="q.run()">{{t('处理队列')}} · {{q.pending.length}}</button>
             <button class="btn primary" data-fc-run :disabled="disableRun" @click="action(item)">
-              <Icon :name="item?.status==='error'?'refresh':'play'" :size="14"/>{{item?.status==='error'?t('重试失败项'):q.group?t('处理所选'):t('开始转换')}}
+              <Icon :name="item?.status==='error'?'refresh':'play'" :size="14"/>{{item?.status==='error'?t('重试失败项'):item?.status==='canceled'?t('重试'):q.group?t('处理所选'):t('开始转换')}}
             </button>
           </template>
         </div>
       </footer>
-      <div class="fc-overlay" v-if="dragging" @dragleave.prevent="dragging=false"><Icon name="import" :size="48"/>{{t('松开添加文件')}}</div>
+      <div class="fc-overlay" v-if="dragging"><Icon :name="q.canAdd?'import':'warn'" :size="40"/>{{q.canAdd?(q.running?t('加入下一批'):t('松开添加文件')):lockText}}<small v-if="q.canAdd">{{formatsHint()}}</small></div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .fc-root{container:formats / inline-size;height:100%;min-height:0;display:flex;flex-direction:column;color:var(--ink)}
-.fc-area{position:relative;display:flex;flex:1 1 auto;flex-direction:column;gap:var(--sp-3);min-height:0;margin:0 auto;padding:14px var(--page-pad-x) 18px;width:100%;max-width:1740px;font-size:var(--fs-md)}
+.fc-area{position:relative;display:flex;flex:1 1 auto;flex-direction:column;gap:var(--sp-3);min-height:0;margin:0 auto;padding:14px var(--page-pad-x) 18px;width:100%;font-size:var(--fs-md)}
 .fc-root button:not(:disabled){cursor:pointer}
+.fc-area > .creation-heading{margin-bottom:0}
 .fc-root button:disabled,.fc-root select:disabled{opacity:.5;cursor:default}
-.fc-area h2,.fc-area h3,.fc-area p,.fc-area dl,.fc-area dd{margin:0}
-.fc-area h2{font-size:var(--fs-xl);line-height:1.35;font-weight:700}
+.fc-area h3,.fc-area p,.fc-area dl,.fc-area dd{margin:0}
 .fc-area h3{font-size:var(--fs-lg);font-weight:650;margin:10px 0 13px;overflow-wrap:anywhere}
 .fc-area small,.fc-muted,.fc-area p{color:var(--steel);font-size:var(--fs-sm);line-height:1.5}
-.fc-bar,.fc-title,.fc-actions,.fc-bottom,.fc-area :deep(.fc-split),.fc-pages{display:flex;align-items:center;gap:var(--sp-2)}
-.fc-area :deep(.fc-split),.fc-bar{justify-content:space-between}
-.fc-title{gap:var(--sp-3)}
 .fc-actions{flex-wrap:wrap}
+.fc-actions,.fc-bottom,.fc-area :deep(.fc-split),.fc-pages{display:flex;align-items:center;gap:var(--sp-2)}
+.fc-area :deep(.fc-split){justify-content:space-between}
 .fc-area .btn{min-height:34px;padding:7px 13px;display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-1);white-space:nowrap;font-size:var(--fs-md)}
 .fc-area .btn[aria-pressed=true]{border-color:var(--accent)}
-.fc-symbol{width:39px;height:39px;display:grid;place-items:center;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--canvas));border-radius:var(--r-md)}
 .fc-zones{display:none}
 .fc-start{flex:1;margin:0 auto;width:min(100%,1024px);display:flex;flex-direction:column;gap:var(--sp-4);justify-content:center;min-height:0;overflow:auto;padding:4px 0 5%}
 .fc-drop{width:100%;flex:1;max-height:406px;min-height:204px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-2);
@@ -298,8 +317,8 @@ function action(row) {
 .fc-samples svg,.fc-queue svg,.fc-actions svg{flex-shrink:0}
 .fc-grid{min-height:0;flex:1;display:grid;grid-template-columns:minmax(228px,25fr) minmax(240px,45fr) minmax(284px,30fr);gap:var(--sp-3)}
 .fc-card{background:color-mix(in srgb,var(--canvas) 90%,transparent);border:1px solid var(--hairline);border-radius:var(--r-lg);padding:17px;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
-.fc-area :deep(.fc-link),.fc-icon,.fc-order button{border:0;padding:0;display:inline-flex;align-items:center;gap:var(--sp-1);background:transparent;color:var(--steel);font-size:var(--fs-sm);font-weight:600}
-.fc-area :deep(.fc-link:hover),.fc-order button:not(:disabled):hover{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.fc-area :deep(.fc-link),.fc-icon{border:0;padding:0;display:inline-flex;align-items:center;gap:var(--sp-1);background:transparent;color:var(--steel);font-size:var(--fs-sm);font-weight:600}
+.fc-area :deep(.fc-link:hover){color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .fc-icon{width:23px;height:23px;justify-content:center;border-radius:var(--r-sm);flex:none}
 .fc-icon:hover{background:var(--surface-soft);color:var(--ink)}
 .fc-log{flex:1}
@@ -311,7 +330,7 @@ function action(row) {
 .fc-queue header label{display:inline-flex;align-items:center;gap:var(--sp-1)}
 .fc-queue input{accent-color:var(--accent);margin:0;cursor:pointer;width:14px;height:14px}
 .fc-scroll{flex:1;overflow:auto;min-height:0;padding:7px}
-.fc-row{border:1px solid transparent;display:grid;grid-template-columns:14px minmax(0,1fr) 23px;align-items:center;border-radius:var(--r-md);column-gap:var(--sp-2);padding:0 6px;position:relative}
+.fc-row{border:1px solid transparent;display:grid;grid-template-columns:auto 14px minmax(0,1fr) 28px;align-items:center;border-radius:var(--r-md);column-gap:var(--sp-1);padding:0 6px;position:relative}
 .fc-entry{border:0;background:none;min-width:0;text-align:left;padding:12px 0;display:flex;align-items:center;gap:var(--sp-2);color:var(--slate)}
 .fc-entry span,.fc-entry b,.fc-entry small,.fc-result button span,.fc-folder span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
 .fc-entry b{line-height:1.5;font-weight:600;color:var(--ink);font-size:var(--fs-md)}
@@ -320,7 +339,11 @@ function action(row) {
 .fc-row.active{background:color-mix(in srgb,var(--accent) 7%,transparent);border-color:color-mix(in srgb,var(--accent) 23%,transparent)}
 .fc-row.active .fc-entry>svg{color:var(--accent)}
 .fc-row progress{position:absolute;bottom:1px;left:5px;width:calc(100% - 10px)}
-.fc-order{grid-column:2/-1;display:flex;gap:var(--sp-3);padding-bottom:9px}
+.fc-row[data-sorting]{opacity:.6}
+.fc-row .fc-icon{min-width:28px;min-height:28px;justify-content:center}
+.fc-work{padding:6px 12px;display:flex;align-items:center;justify-content:space-between;color:var(--ui-muted);font-size:var(--fs-xs)}
+.fc-area :is(button,input,select):disabled{cursor:not-allowed;opacity:.55}
+.fc-area :is(button,input,select):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .fc-queue-end{border-top:1px solid var(--hairline-soft)}
 .fc-queue-end select{width:100%;margin-top:9px}
 .fc-area select,.fc-pages input{border-radius:var(--r-sm);padding:6px 9px;color:var(--ink);background:var(--canvas);font-size:var(--fs-sm);min-width:0;height:34px;border:1px solid var(--hairline)}
@@ -362,7 +385,7 @@ function action(row) {
 .fc-folder{max-width:38%;min-width:0}
 .fc-folder svg{flex:none}
 .fc-overlay{position:absolute;inset:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp-2);z-index:3;background:color-mix(in srgb,var(--canvas) 95%,transparent);color:var(--ink);font-size:var(--fs-lg);border:2px dashed var(--accent);border-radius:var(--r-lg)}
-.fc-overlay>*{pointer-events:none}
+.fc-overlay,.fc-overlay>*{pointer-events:none}
 @container formats (max-width:900px){
   .fc-area{padding:12px 14px;gap:var(--sp-2)}
   .fc-grid{grid-template-columns:minmax(184px,26fr) minmax(195px,38fr) minmax(230px,36fr);gap:var(--sp-2)}
@@ -383,8 +406,6 @@ function action(row) {
   .fc-samples{grid-template-columns:1fr;gap:var(--sp-1)}
   .fc-start{justify-content:flex-start}
   .fc-samples>div{padding:8px}
-  .fc-title p,.fc-symbol{display:none}
-  .fc-bar{flex-wrap:wrap}
   .fc-bottom{gap:var(--sp-1);display:grid;grid-template-columns:minmax(60px,1fr) auto auto}
   .fc-folder{max-width:100%}
   .fc-area .btn{font-size:var(--fs-sm)}
@@ -393,7 +414,6 @@ function action(row) {
 }
 @container formats (max-width:510px){
   .fc-area{overflow:auto}
-  .fc-bar h2{font-size:var(--fs-lg)}
   .fc-grid{min-height:175px}
   .fc-bottom{display:flex}
   .fc-folder{max-width:50%}

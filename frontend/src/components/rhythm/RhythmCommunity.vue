@@ -10,7 +10,7 @@ import RhythmDialog from './RhythmDialog.vue';
 import { t } from '../../core/i18n.js';
 import { rhythm, readFile } from './useRhythm.js';
 import { label, SIZE, errorText } from '../../core/rhythm/labels.js';
-import { get, save, assetKeys, removePack, storeSong } from '../../core/rhythm/archive.js';
+import { get, save, assetKeys, removePack, storeSong, supportedEntry } from '../../core/rhythm/archive.js';
 import { LIMIT, PART, checkChart } from '../../core/rhythm/package.js';
 import { attachParts, estimateTransfer, importParts, installLevel, introduction, partIndex } from '../../core/rhythm/community.js';
 import { findLocalMidi } from '../../core/rhythm/match.js';
@@ -27,14 +27,14 @@ const busy=ref(''),host=ref(''),note=ref(''),warn=ref(false),amount=ref(0),total
 const library=ref('installed'),q=ref(''),kind=ref(''),mode=ref(''),withMedia=ref(false);
 const match=ref(null),media=ref(null),removeItem=shallowRef(null),align=shallowRef(null),shift=ref(0);
 const waiting=shallowRef(null),available=shallowRef(new Set());
-const level=ref(''),keys=ref(0),length=ref(''),favorites=ref(false),show=ref(36),trimAll=ref(false);
+const level=ref(''),length=ref(''),favorites=ref(false),show=ref(36),trimAll=ref(false);
 const {sleeve}=useTrackShelf(r);
 const {saved,cached,receipts,quota,usage,pinnedPlan,preferences,platform,repo,valid,open,
   pin,pinnedByUser,source,trim,install,check,stateOf}=useCommunityShelf(r,{
     operate,info,object,guard,api:bridge,begin:bytes=>{total.value=bytes;}
   });
 function unique(rows){
-  return [...new Map(rows.filter(Boolean).map(row=>[signature(row),row])).values()];
+  return [...new Map(rows.filter(supportedEntry).map(row=>[signature(row),row])).values()];
 }
 const rows=computed(()=>library.value==='installed'?unique([...r.packs,...saved.value]):
   unique([starter.value?.row,...remote.value,...r.communityRows]));
@@ -42,16 +42,15 @@ const filtered=computed(()=>rows.value.filter(row=>{
   const chart=row.chart||row;
   if(r.communityMusic&&(!isLevel(row.kind)||chart.musicKey!==r.communityMusic))return false;
   if(favorites.value&&!pinnedByUser(row))return false;
-  if(keys.value&&(!isLevel(row.kind)||(chart.lanes||row.lanes||4)!==keys.value))return false;
   if(length.value&&(!row.duration||length.value!==(row.duration<120000?'short':row.duration<300000?'medium':'long')))return false;
   if(level.value&&(row.level||'custom')!==level.value)return false;
   return (!q.value||[chart.title,chart.author,row.credit,row.description].join(' ').toLowerCase().includes(q.value.trim().toLowerCase()))&&
     (!kind.value||row.kind===kind.value)&&(!mode.value||chart.mode===mode.value);
 }));
 const visible=computed(()=>filtered.value.slice(0,show.value));
-const anyFilter=computed(()=>q.value||mode.value||kind.value||length.value||keys.value||level.value||favorites.value||r.communityMusic);
-function reset(){q.value=mode.value=kind.value=length.value=level.value=r.communityMusic='';keys.value=0;favorites.value=false;}
-watch([q,keys,level,kind,mode,length,favorites,library],()=>{show.value=36;});
+const anyFilter=computed(()=>q.value||mode.value||kind.value||length.value||level.value||favorites.value||r.communityMusic);
+function reset(){q.value=mode.value=kind.value=length.value=level.value=r.communityMusic='';favorites.value=false;}
+watch([q,level,kind,mode,length,favorites,library],()=>{show.value=36;});
 const useLabel=row=>row.kind==='midi'?t('去演奏'):row.kind==='theme'?t('预览主题'):
   row.kind==='sfx'?(r.personalSfx?.hash===row.hash?t('恢复默认'):t('使用音色')):t('用于当前曲目');
 const entryArt=row=>sleeve((row.chart||row).musicKey||row.hash,row.chart?.scene||({theme:'glass',sfx:'radio',midi:'sail',background:'storm'})[row.kind]||'tide');
@@ -59,7 +58,7 @@ const owns=row=>isLevel(row.kind)?!!installed(row):cached.value.has(signature(ro
 const statusTitle=row=>row.level&&row.level!=='custom'?label(row.level):t('自定义');
 watch(kind,v=>{
   if(v&&!isLevel(v)){
-    mode.value=level.value='';keys.value=0;
+    mode.value=level.value='';
     if(v!=='midi')length.value='';
     r.communityMusic='';
   }
@@ -70,7 +69,7 @@ function resumeSubmission(row){
     const source={kind:row.kind,sourceKey};
     if(isLevel(row.kind)){
       const draft=r.drafts.find(d=>d.id===row.id);
-      if(!draft||!draft.chart)throw Error('invalidChart');
+      if(draft?.chart?.lanes!==6)throw Error('invalidChart');
       const bytes=await findLocalMidi(draft.chart.musicKey);
       if(!bytes)throw Error('needMidi');
       if(!await r.choose(bytes,{chart:draft.chart,sequence:draft.chart.sequence,tab:false,assets:draft.assets}))return;
@@ -140,10 +139,11 @@ async function catalog(){
   const directory=source();
   const res=await bridge.catalog(directory);guard();
   if(!res?.ok)throw Error(res?.error||'downloadError');
-  const entries=res.notice?r.communityRows:res.items||[];
+  const entries=(res.notice?r.communityRows:res.items||[]).filter(supportedEntry);
+  const levels=(res.levels||[]).filter(supportedEntry);
   await save('profile','market',{directory,items:entries,at:Date.now()});
-  await save('profile','catalog',{rows:res.levels,host:res.host,at:Date.now()});
-  r.communityRows=entries;remote.value=res.levels||[];host.value=res.host;
+  await save('profile','catalog',{rows:levels,host:res.host,at:Date.now()});
+  r.communityRows=entries;remote.value=levels;host.value=res.host;
   if(res.notice)info(t('部分目录不可用，已保留上次成功的数据。'),true);
 }
 async function object(hash){
@@ -306,7 +306,6 @@ onBeforeUnmount(()=>{leaving=true;abort();off?.();r.communityMusic='';});
       </select>
       <template v-if="!kind||isLevel(kind)">
         <select v-model="mode" :aria-label="t('玩法')"><option value="">{{t('全部玩法')}}</option><option v-for="m in MODES" :key="m" :value="m">{{label(m)}}</option></select>
-        <select v-model.number="keys" :aria-label="t('键数')"><option :value="0">{{t('全部键数')}}</option><option :value="4">4K</option><option :value="6">6K</option></select>
         <select v-model="level" :aria-label="t('难度')"><option value="">{{t('全部难度')}}</option><option v-for="v in LEVELS" :key="v" :value="v">{{label(v)}}</option><option value="custom">{{t('自定义')}}</option></select>
       </template>
       <select v-if="!kind||isLevel(kind)||kind==='midi'" v-model="length" :aria-label="t('时长')">
@@ -355,7 +354,7 @@ onBeforeUnmount(()=>{leaving=true;abort();off?.();r.communityMusic='';});
           <h3 :title="(row.chart||row).title">{{(row.chart||row).title}}</h3>
           <p class="cm-artist">{{(row.chart||row).author}}　·　v{{row.version}} <span v-if="row.license"> · {{row.license}}</span></p>
           <div class="cm-kind">
-            <span v-if="isLevel(row.kind)">{{label((row.chart||row).mode)}} · {{(row.chart||row).lanes||4}}K · {{statusTitle(row)}}</span>
+            <span v-if="isLevel(row.kind)">{{label((row.chart||row).mode)}} · 6K · {{statusTitle(row)}}</span>
             <span v-if="row.duration">{{clock(row.duration)}}</span>
             <span v-if="row.kind==='light'">{{t('需匹配 MIDI')}}</span>
             <span v-else-if="isLevel(row.kind)">{{t('包含 MIDI')}}</span>

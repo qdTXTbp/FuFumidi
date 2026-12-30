@@ -695,6 +695,35 @@ test('swarm-tune L74: 连续 50 步撤销上限与内存规模（300 音符 × 6
   assert.equal(track(s, id).notes.find(n => n.id === 'm59').lyric, 's59', 'redo 回到最新状态');
 });
 
+test('each pitch stroke and clear share one snapshot across both curve representations', () => {
+  const s = freshStore();
+  const original = [{beat:.25,cents:7},{beat:.75,cents:34}];
+  const changed = [{beat:.25,cents:-6},{beat:1,cents:38}];
+  s.setPitchCurve(original);
+  s.setPitchCurve(changed);
+  s.clearPitchCurve();
+  assert.deepEqual(s.activeTrack.pitchCurve,[]);
+  for (const expected of [changed,original]) {
+    s.undo();
+    assert.deepEqual(s.activeTrack.pitchCurve,expected);
+    assert.deepEqual(s.activeTrack.curves.find(c=>c.abbr==='PIT').points,
+      expected.map(p=>({beat:p.beat,value:p.cents})));
+  }
+  s.redo();
+  assert.deepEqual(s.activeTrack.pitchCurve,changed);
+});
+
+test('batch dragging one note past its neighbour keeps storage ordered and restores order on undo', () => {
+  const s = freshStore();
+  const track = s.activeTrack;
+  track.notes = [makeNote('first',1,1,60),makeNote('second',3,1,61)];
+  s.pushUndo();
+  s.applyNoteMoves([{trackId:track.id,noteId:'first',startBeat:4}]);
+  assert.deepEqual(s.activeTrack.notes.map(n=>n.id),['second','first']);
+  s.undo();
+  assert.deepEqual(s.activeTrack.notes.map(n=>n.id),['first','second']);
+});
+
 test('batch moves keep duplicate IDs isolated by track and preserve undo', () => {
   const s = freshStore();
   const first = s.activeTrack;
@@ -982,6 +1011,53 @@ function singerControls(scope, names) {
   return new Function(...Object.keys(scope), js + '\nreturn {' + names.join(',') + '}')(...Object.values(scope));
 }
 
+test('Switching vocal tracks discards late audio picker replies without unlocking the next import',async()=>{
+  const replies=[],durations=[],added=[];
+  const busyImport={value:false};
+  const ui=singerControls({
+    busyImport,projectBusy:{value:false},pinyinBusy:{value:false},
+    store:{addAudioTrack:(...args)=>added.push(args)},t:String,say(){},sayErr:assert.fail,focusVocalTrack(){},
+    window:{fuBridge:{pickAudio:()=>new Promise(resolve=>replies.push(resolve))}},
+    probeDuration:()=>new Promise(resolve=>durations.push(resolve)),
+  },['manualRead','readOwner','beginRead','finishRead','pinyinRequest','cancelPinyin','cancelManualReads','importAudio']);
+  const old=ui.importAudio();
+  replies.shift()('old.wav');await Promise.resolve();
+  assert.equal(durations.length,1);
+  ui.cancelManualReads();
+  assert.equal(busyImport.value,false);
+  const current=ui.importAudio();
+  durations.shift()(4000);await old;
+  assert.equal(busyImport.value,true);
+  replies.shift()('new.wav');await Promise.resolve();
+  durations.shift()(2000);await current;
+  assert.equal(busyImport.value,false);
+  assert.deepEqual(added,[['new.wav','new.wav',2000]]);
+});
+
+test('Pinyin results belong to the original lyrics, input mode and open editor',async()=>{
+  const replies=[],messages=[];
+  const lyricDlg={value:{text:'原',mode:'char'}},pinyinBusy={value:false};
+  const ui=singerControls({
+    lyricDlg,pinyinBusy,lyricTokens:{value:['原']},t:String,say:text=>messages.push(text),sayErr:assert.fail,
+    window:{fuBridge:{singToPinyin:()=>new Promise(resolve=>replies.push(resolve))}},
+  },['pinyinRequest','cancelPinyin','toPinyin']);
+  const send=()=>replies.shift()({ok:true,syllables:['yuan'],alternatives:[['yuan']]});
+  const edit=ui.toPinyin();lyricDlg.value.text='改';send();await edit;
+  assert.equal(lyricDlg.value.text,'改');
+  const mode=ui.toPinyin();lyricDlg.value.mode='line';send();await mode;
+  assert.equal(lyricDlg.value.text,'改');
+  const closed=ui.toPinyin();ui.cancelPinyin();
+  lyricDlg.value={text:'原',mode:'char'};
+  const fresh=ui.toPinyin();
+  send();await closed;
+  assert.equal(pinyinBusy.value,true);
+  assert.equal(messages.length,0);
+  send();await fresh;
+  assert.equal(pinyinBusy.value,false);
+  assert.equal(lyricDlg.value.text,'yuan');
+  assert.equal(messages.length,1);
+});
+
 test('Opening the vocal roll after an audio handoff prioritizes the previous voice without adding a track', () => {
   const audio = { id: 'speech', kind: 'audio' };
   const empty = { id: 'voice1', kind: 'voice', notes: [] };
@@ -1111,9 +1187,11 @@ test('vocal edition isolates obsolete bindings, preserves the score and never wr
   delete json.tracks[0].vocalEdition;
   const before = JSON.stringify(json);
   const filePath = 'test.old.fufumidi';
-  assert.equal(s.applyProjectData({ json, filePath }), '');
+  assert.ok(s.applyProjectData({ json, filePath }));
+  assert.ok(s.applyProjectData({ json, filePath:'renamed.fufu' }));
+  assert.equal(s.activeTrack.singer,'old/location');
+  assert.equal(s.applyProjectData({ json, draft:true }), '');
   assert.equal(JSON.stringify(json), before);
-  assert.equal(s.originalProject, filePath);
   assert.equal(s.projectPath, '');
   assert.equal(s.activeTrack.engine, 'diffsinger');
   assert.equal(s.activeTrack.singer, '');
@@ -1125,9 +1203,8 @@ test('vocal edition isolates obsolete bindings, preserves the score and never wr
   const saved = s.projectSnapshot().json;
   assert.equal(saved.tracks[0].vocalEdition, 2);
   const target = freshStore();
-  assert.equal(target.applyProjectData({ json: saved, filePath: 'new.fufumidi' }), '');
-  assert.equal(target.originalProject, '');
-  assert.equal(target.projectPath, 'new.fufumidi');
+  assert.equal(target.applyProjectData({ json: saved, filePath: 'new.fufu' }), '');
+  assert.equal(target.projectPath, 'new.fufu');
   assert.equal(target.activeTrack.singer, 'ds/new');
 });
 
@@ -1137,11 +1214,11 @@ test('DiffSinger is the only selectable engine, new tracks start unbound and old
     const old = { ...s.projectSnapshot().json.tracks[0], vocalEdition:2, engine,
       singer: engine === 'formant' ? 'fuform:silk' : 'old/utau', notes:[makeNote('a',1,2,60)] };
     const json = {...s.projectSnapshot().json, tracks:[old]};
-    assert.equal(s.applyProjectData({json, filePath:'old.fufumidi'}), '');
+    assert.ok(s.applyProjectData({json, filePath:'old.fufumidi'}));
+    assert.equal(s.applyProjectData({json, draft:true}), '');
     assert.equal(s.activeTrack.engine, 'diffsinger');
     assert.equal(s.activeTrack.singer, '');
     assert.equal(s.projectPath, '');
-    assert.equal(s.originalProject, 'old.fufumidi');
     assert.equal(s.activeTrack.notes.length, 1);
     s.patchTrack(s.activeTrackId, {engine, singer:old.singer});
     assert.ok(await s.renderTrack());
@@ -1163,6 +1240,7 @@ test('phrase boundaries keep extensions and AP with the syllable and respect res
   ]);
   assert.equal(diagnosticLyric('zh'), 'la');
   assert.equal(diagnosticLyric('ja'), 'あ');
+  assert.equal(diagnosticLyric('en'), 'ah');
 });
 
 test('preview level attenuates loud takes only, independent of digital silence', () => {

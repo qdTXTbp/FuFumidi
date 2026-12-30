@@ -23,7 +23,9 @@ import { MIDI_TOOLS } from '../core/midi-tools.js';
 import { recordExport } from '../core/export_history.js';
 import { ensureAudio } from '../audio.js';
 
-import { changeTrackOrder } from '../core/studio_tracks.js';
+import { changeTrackOrder, midiLanesLocked } from '../core/studio_tracks.js';
+import { runStudioEdit, studioHistory } from '../core/studio_history.js';
+import { VELOCITY_LANE } from '../core/editor_gesture.js';
 import { useStudioMidiImport } from '../core/studio_midi_import.js';
 import { publishEditorSelection } from '../core/workbench_range.js';
 import { useDotEditor } from '../core/dot-editor.js';
@@ -49,6 +51,10 @@ const INSP_TABS = [['note', '音符', 'cursor'], ['track', '轨道', 'music'], [
 
 /* 快捷键一览（M1）：以前只写在按钮 title 里，等于没有。只列**代码里真实存在**的手势。 */
 const SHORTCUT_GROUPS = [
+  {name:'钢琴卷帘',rows:[['← → ↑ ↓','移动（上下改音高、左右改位置）'],['Shift+← → · 1 tick','点按微调'],
+    ['Ctrl+Alt + ↔','独立复制'],['Shift+F10','上下文菜单（含参数工具直达）']]},
+  {name:'CC 泳道',rows:[['← →','选择'],['↑ ↓','点按微调'],['Shift+← → · 1 tick','移动'],
+    ['Insert / Del','MIDI 事件'],['Del','重置为默认力度']]},
   { name: '工具与绘制', rows: [['V', '选择工具'], ['B', '画笔工具'], ['E', '橡皮工具'], ['拖拽音符', '移动（上下改音高、左右改位置）'], ['拖音符边缘', '拉伸时值'], ['空白处点击', '画笔工具下插入音符'], ['悬停音符', '就地工具条：力度 / 时值 / 静音 / 删除 / 参数工具'], ['步进输入', '点一下落一个音并自动前进（← → 走指针，Esc 退出）']] },
   { name: '修饰键（画布）', rows: [['← / →', '步进模式下走指针（一步 = 当前步长）'], ['Alt+拖拽', '改力度（2px ≈ 1 级）'], ['Shift+拖拽', '锁定音高，只改时间位置'], ['Ctrl / Shift + 点击', '加选 / 减选'], ['Ctrl+滚轮', '缩放'], ['Shift+滚轮', '横向平移']] },
   { name: '选择', rows: [['拖拽空白', '框选音符'], ['右键音符', '上下文菜单（含参数工具直达）']] },
@@ -73,7 +79,7 @@ import { listTemplates, applyTemplate } from '../core/workspace_templates.js';
 import { previewNoteBatch, sameBatch } from '../core/note_batch.js';
 import NoteBatchDiff from '../components/NoteBatchDiff.vue';
 import { noteName, clamp, KEY_NAME, removeNotes } from '../core/util.js';
-import { fitMenu } from '../core/menu.js';
+import { fitMenu, focusMenuButton } from '../core/menu.js';
 import { MACRO_DOC, macroToCmd, applyMacroScript, parseMacroScript } from '../core/macro.js';
 import { SCALE_TYPES, parseCustomDegrees, scalePitchClasses } from '../core/scale.js';
 import { detectKeySpec, detectChordTrack, chordPcsByName, chordMarkersOf, mergeChordMarkers } from '../core/analysis.js';
@@ -84,6 +90,7 @@ import {
 } from '../core/expression-map.js';
 import { t } from '../core/i18n.js';
 import NumSlider from '../components/NumSlider.vue';
+import { pointerDrag } from '../core/direct-manipulation.js';
 
 const bridge = window.fuBridge;
 
@@ -100,6 +107,7 @@ const EDIT_TOOLS = [
   { id: 'pencil', icon: 'pencil', name: '画笔', hint: '画笔 B' },
   { id: 'erase', icon: 'erase', name: '橡皮', hint: '橡皮 E' },
   { id: 'mute', icon: 'minus', name: '静音', hint: '静音：点击音符切换发声/静音（不删除、不改力度）' },
+  { id: 'pan', icon: 'drag', name: '平移', hint: '平移时间轴' },
 ];
 const snapRatio = ref(0.0625);
 // P1-6：帧吸附（时间域吸附，适合影视配乐）与视频偏移；持久化到 localStorage
@@ -135,6 +143,7 @@ function renameTrack(e) {
   const s = song.value, tr = s && s.tracks[trackIndex.value];
   if (!tr) return;
   const i = trackIndex.value;
+  if(editor.value?.ensureWritable(i)===false){e.target.value=tr.name;return;}
   const v = String(e.target.value || '').trim().slice(0, 64) || (t('音轨 ') + (i + 1));
   e.target.value = v;
   if (tr.name === v) return;
@@ -164,31 +173,34 @@ const menuOpen = ref(false);
 const selectionTools = ref(false);
 const advOpen = ref(false);
 const advPos = ref(null);
-const advDrag = ref(null);
 const advStyle = computed(() => advPos.value ? { left: advPos.value.x + 'px', top: advPos.value.y + 'px', right: 'auto' } : {});
-function startAdvDrag(e) {
-  if (e.button !== 0) return;
-  const panel = e.currentTarget && e.currentTarget.closest('.ed-adv');
-  if (!panel) return;
+function readToolPanel(root) {
+  const panel = root.closest('.ed-adv');
+  if (!panel) return false;
   const r = panel.getBoundingClientRect();
-  advPos.value = { x: r.left, y: r.top };
-  advDrag.value = { dx: e.clientX - r.left, dy: e.clientY - r.top };
-  e.preventDefault();
-  window.addEventListener('pointermove', onAdvDrag);
-  window.addEventListener('pointerup', endAdvDrag, { once: true });
+  return { r, left:panel.offsetLeft, top:panel.offsetTop, scale:r.width/panel.offsetWidth || 1, previous:advPos.value };
 }
-function onAdvDrag(e) {
-  if (!advDrag.value) return;
-  const w = 540, h = Math.min(460, window.innerHeight - 40);
+function moveTools({r,left,top,scale},dx,dy) {
   advPos.value = {
-    x: Math.max(8, Math.min(window.innerWidth - w - 8, e.clientX - advDrag.value.dx)),
-    y: Math.max(8, Math.min(window.innerHeight - h - 8, e.clientY - advDrag.value.dy)),
+    x:left + clamp(dx,8-r.left,Math.max(8-r.left,window.innerWidth-r.right-8))/scale,
+    y:top + clamp(dy,8-r.top,Math.max(8-r.top,window.innerHeight-r.bottom-8))/scale,
   };
 }
-function endAdvDrag() {
-  advDrag.value = null;
-  window.removeEventListener('pointermove', onAdvDrag);
+const toolGrip=pointerDrag({
+  start:e=>readToolPanel(e.currentTarget),
+  move:(e,s)=>moveTools(s.payload,s.dx,s.dy),
+  cancel(reason,s){advPos.value=s.payload.previous;},
+});
+function moveToolsKey(e) {
+  if (toolGrip.active || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home'].includes(e.key)) return;
+  e.stopPropagation();e.preventDefault();
+  if (e.key==='Home') { advPos.value=null; return; }
+  const step=e.shiftKey ? 1 : 12;
+  const pane=readToolPanel(e.currentTarget);
+  if (pane) moveTools(pane, e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0,
+    e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0);
 }
+watch(advOpen,open=>{if(!open)toolGrip.cancel('closed');});
 const recordLocked = ref(false);
 const recOpen = ref(false);   // P0-3b：录音面板
 // 三视图切换：钢琴卷帘 / 鼓组网格（乐谱为独立页面，见 setEditorView）
@@ -196,6 +208,7 @@ const recOpen = ref(false);   // P0-3b：录音面板
 const savedView = () => ws.layout.viewMode === 'score' ? 'score' : 'piano';
 const viewMode = ref(savedView());
 watch(viewMode, value => {
+  if(value!=='piano'&&tool.value==='pan')tool.value='select';
   if (value === 'piano' || value === 'score') ws.layout.viewMode = value;
 }, { flush: 'sync' });
 
@@ -203,7 +216,7 @@ watch(viewMode, value => {
 const vcOpen = ref(false);
 const vcCanvas = ref(null);
 const vcVals = ref([]);
-const vcPainting = ref(false);
+const vcIndex=ref(0),curvePast=ref([]),curveFuture=ref([]);
 
 // 列表编辑器弹窗
 const listOpen = ref(false);
@@ -228,6 +241,7 @@ const CC_OPTIONS = [
   [68, t('CC68 连奏')], [71, t('CC71 共鸣')], [74, t('CC74 亮度')], [91, t('CC91 混响')], [93, t('CC93 合唱')],
   // P1-13 B3：128 是弯音（PB）哨兵值 —— 与 CC 共用同一条泳道，但写的是 bend 事件
   [128, t('弯音 PB（±2 半音）')],
+  [VELOCITY_LANE,t('力度')],
 ];
 
 const sel = reactive({ count: 0, midi: null, name: '', vel: null, start: null, len: null, bend: null });
@@ -269,7 +283,7 @@ const maxLyricsHeight = computed(() => Math.max(LYRICS_MIN, Math.floor(paneHeigh
 const laneHeight = computed(() => Math.min(lyricsHeight.value, maxLyricsHeight.value));
 const lyricsSlim = computed(() => !lyricsExpanded.value && laneHeight.value < 130);
 const resizingLyrics = ref(false);
-let lyricsResize, lyricsDrag;
+let lyricsResize;
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined') return;
   lyricsResize = new ResizeObserver(([entry]) => {
@@ -290,28 +304,25 @@ function enlargeLyrics() {
   if (maxLyricsHeight.value < 176) lyricsMode.value = 'expanded';
   else lyricsHeight.value = Math.min(maxLyricsHeight.value, Math.max(220, laneHeight.value));
 }
-function beginLyricsResize(e) {
-  if (e.button !== 0 || !e.isPrimary || lyricsDrag) return;
-  e.currentTarget.setPointerCapture(e.pointerId);
-  const el = editRoot.value;
-  lyricsDrag = { id: e.pointerId, y: e.clientY, height: laneHeight.value, previous: lyricsHeight.value,
-    scale: el.getBoundingClientRect().height / el.offsetHeight || 1 };
-  resizingLyrics.value = true;
-}
-function moveLyricsResize(e) {
-  const drag = lyricsDrag;
-  if (drag?.id !== e.pointerId) return;
-  const value = drag.height + Math.round((drag.y - e.clientY) / drag.scale);
-  lyricsHeight.value = clamp(value, LYRICS_MIN, maxLyricsHeight.value);
-}
-function finishLyricsResize(e) {
-  const drag = lyricsDrag;
-  if (drag?.id !== e.pointerId) return;
-  if (e.type === 'pointerup' && laneHeight.value !== drag.height) saveLyricsHeight(laneHeight.value);
-  else lyricsHeight.value = drag.previous;
+function finishLyricsResize(commit,{payload}) {
+  if (commit && laneHeight.value !== payload.height) saveLyricsHeight(laneHeight.value);
+  else lyricsHeight.value = payload.previous;
   resizingLyrics.value = false;
-  lyricsDrag = null;
 }
+const lyricsGrip=pointerDrag({
+  start() {
+    if (!lyricsActive.value || lyricsExpanded.value || !editRoot.value) return false;
+    const el = editRoot.value;
+    resizingLyrics.value = true;
+    return {height:laneHeight.value, previous:lyricsHeight.value, scale:el.getBoundingClientRect().height / el.offsetHeight || 1};
+  },
+  move(e,{dy,payload}) {
+    lyricsHeight.value=clamp(payload.height-Math.round(dy/payload.scale),LYRICS_MIN,maxLyricsHeight.value);
+  },
+  commit:(e,s)=>finishLyricsResize(true,s),tap:(e,s)=>finishLyricsResize(false,s),
+  cancel:(reason,s)=>finishLyricsResize(false,s),
+});
+watch([lyricsActive,lyricsExpanded,song],()=>lyricsGrip.cancel('route'));
 function lyricsResizeKey(e) {
   const step = e.shiftKey ? 32 : 8;
   const positions = { Home: LYRICS_MIN, End: maxLyricsHeight.value,
@@ -416,6 +427,8 @@ function resetTempo() {
    勾选若干轨后：这些轨的音符一起显示、一起命中、一起被框选，批量工具（参数工具/移调/量化…）
    直接作用于跨轨选区；撤销走**全量快照**，一次 Ctrl+Z 把所有被改的轨一起还原。 */
 const editTracks = ref([]);           // 额外参与编辑的轨道下标（当前轨始终参与）
+const rollLocked=computed(()=>mountedEditor.value&&midiLanesLocked(song.value,[trackIndex.value,...editTracks.value]));
+const activeTool=computed(()=>rollLocked.value&&tool.value!=='pan'?'select':tool.value);
 const multiEditOn = computed(() => editTracks.value.length > 0);
 function toggleEditTrack(i) {
   const cur = editTracks.value;
@@ -686,7 +699,7 @@ const menuGroups = computed(() => {
       { sep: true },
       ...DENSITIES.map((d) => ({ label: t('密度：') + t(d[1]), hint: ws.layout.density === d[0] ? '✓' : '', run: () => setDensity(d[0]) })),
       ...SCALES.map((s) => ({ label: t('界面缩放：') + Math.round(s * 100) + '%', hint: Math.abs((ws.layout.scale || 1) - s) < 1e-6 ? '✓' : '', run: () => setScale(s) })),
-      { label: multiEditOn.value ? t('退出跨轨编辑') : t('跨轨编辑…'), hint: multiEditOn.value ? t('已选 ') + editTracks.length + t(' 轨') : t('在检查器「轨道」里勾选'), run: () => { inspOpen.value = true; inspTab.value = 'track'; if (multiEditOn.value) clearEditTracks(); } },
+      { label: multiEditOn.value ? t('退出跨轨编辑') : t('跨轨编辑…'), hint: multiEditOn.value ? t('已选 ') + editTrackCount.value + t(' 轨') : t('在检查器「轨道」里勾选'), run: () => { inspOpen.value = true; inspTab.value = 'track'; if (multiEditOn.value) clearEditTracks(); } },
       { label: workModeActive.value ? t('退出工作模式') : t('工作模式'), run: toggleWorkMode },
       { sep: true },
       ...ws.presets.map((p) => ({ label: t('工作区：') + t(p.label), hint: ws.preset === p.id ? '✓' : '', run: () => applyPreset(p.id) })),
@@ -791,8 +804,18 @@ function refreshSel() {
 function onZoom(z) { zoomPct.value = Math.round(z * 100); }
 
 /* ---------------- 工具栏操作 ---------------- */
-function undo() { editor.value?.undo(); refreshSel(); }
-function redo() { editor.value?.redo(); refreshSel(); }
+// Use the same document chronology as StudioBar's keyboard shortcuts. Restoring
+// an older all-track MIDI snapshot out of order could also undo a newer lock.
+const projectHistory=computed(()=>singer.studio?.song===song.value?studioHistory(song.value):null);
+const historyLocked=computed(()=>!!projectHistory.value&&(singer.busy||studioBar.value?.lock));
+function historyStep(action) {
+  if(historyLocked.value)return;
+  if(projectHistory.value)runStudioEdit(song.value,action);
+  else editor.value?.[action]();
+  refreshSel();
+}
+function undo() { historyStep('undo'); }
+function redo() { historyStep('redo'); }
 function del() { editor.value?.deleteSelected(); refreshSel(); }
 function quantize() { recordCmd('quantize 8'); editor.value?.quantizeSelected(); refreshSel(); }
 function trUp() { recordCmd('transpose 1'); editor.value?.transposeSelected(1); refreshSel(); }
@@ -815,7 +838,6 @@ function selectAll() { editor.value?.selectAll(); refreshSel(); }
 /* ---------------- 钢琴卷帘右键菜单 ---------------- */
 const ctxMenu = ref(null);   // { x, y, hit, tick, midi }
 const ctxSub = ref('');      // '' | 'quantize' | 'transpose' | 'velocity'
-const CTX_SUB_W = 158;
 /* ★ 菜单落点不许超出窗口（用户 2026-10-14 报「右键菜单过长超出工具窗口、底部点不到」）。
    旧写法把高度猜成 402，而这个菜单真实高度约 780px（26 项）—— 在窗口下半部右键，底部
    几百像素落到窗口外，永远点不到。现在：渲染后量真实尺寸再夹；高过窗口时菜单自己滚
@@ -827,12 +849,14 @@ const ctxCap = ref(0);        // 菜单可用高度（高过就滚）
 async function placeCtxMenu() {
   await nextTick();
   const el = ctxEl.value;
-  if (!el) return;
+  if (!el||!ctxMenu.value) return;
   const availH = Math.max(120, window.innerHeight - 16);
   ctxCap.value = availH;
   const p = fitMenu(el, ctxMenu.value.x, ctxMenu.value.y);
   ctxPos.value = p || { left: ctxMenu.value.x, top: ctxMenu.value.y };
   ctxH.value = el.offsetHeight || 0;
+  await nextTick();
+  if(ctxMenu.value&&ctxEl.value===el)el.querySelector('button:enabled')?.focus({preventScroll:true});
 }
 function openCtxMenu(p) {
   if (!p) return;
@@ -844,19 +868,45 @@ function openCtxMenu(p) {
   // 打开菜单本身不改选中，但要把检查器同步到最新选择（右键命中音符时画布已改选）
   nextTick(refreshSel);
 }
-function closeCtxMenu() { ctxMenu.value = null; ctxSub.value = ''; ctxPos.value = null; }
+function closeCtxMenu(restore=true) {
+  const anchor=ctxMenu.value?.anchor;
+  ctxMenu.value=null;ctxSub.value='';ctxPos.value=null;
+  if(restore&&anchor?.isConnected)anchor.focus({preventScroll:true});
+}
+onDeactivated(()=>closeCtxMenu(false));
+watch([song,trackIndex,rollLocked],()=>closeCtxMenu(false));
 /* 子菜单：fixed 定位（跟着被悬停的那一行走；贴近右缘时向左翻） */
 const ctxSubPos = ref({ left: 0, top: 0 });
-function openSub(kind, e) {
-  const r = e && e.currentTarget && e.currentTarget.getBoundingClientRect
-    ? e.currentTarget.getBoundingClientRect() : null;
-  if (!r) { ctxSub.value = kind; return; }
-  const flip = r.right + 6 + CTX_SUB_W > window.innerWidth;
-  ctxSubPos.value = {
-    left: flip ? Math.max(8, r.left - CTX_SUB_W - 6) : r.right + 6,
-    top: Math.max(8, Math.min(r.top - 6, window.innerHeight - 96)),
-  };
-  ctxSub.value = kind;
+async function openSub(kind,e,focus=false) {
+  if(rollLocked.value||!ctxMenu.value?.hit)return;
+  const button=e.currentTarget;
+  ctxSub.value=kind;
+  await nextTick();
+  const menu=ctxEl.value?.parentElement?.querySelector('.ctx-sub-fixed');
+  if(!menu||ctxSub.value!==kind||!button?.isConnected)return;
+  const r=button.getBoundingClientRect();
+  const x=r.right+menu.offsetWidth+8>window.innerWidth?r.left-menu.offsetWidth:r.right;
+  ctxSubPos.value=fitMenu(menu,x,r.top-4)||{left:8,top:8};
+  if(focus)menu.querySelector('button:enabled')?.focus({preventScroll:true});
+}
+function contextKeys(e,sub=false){
+  if(e.isComposing)return;
+  if(e.key==='Escape'||(e.key==='ArrowLeft'&&sub)){
+    e.preventDefault();
+    if(sub){
+      const trigger=ctxEl.value?.querySelector('[data-sub="'+ctxSub.value+'"]');
+      ctxSub.value='';trigger?.focus({preventScroll:true});
+    }else closeCtxMenu();
+    return;
+  }
+  if(e.key==='Tab'){e.preventDefault();closeCtxMenu();return;}
+  if(!sub&&e.key==='ArrowRight'&&e.target.dataset.sub){
+    e.preventDefault();
+    void openSub(e.target.dataset.sub,e,true);
+    return;
+  }
+  if(!sub&&['ArrowUp','ArrowDown','ArrowLeft','Home','End'].includes(e.key))ctxSub.value='';
+  focusMenuButton(e,'button:enabled');
 }
 /* M3：右键菜单里直达某条参数工具 / 命令面板 */
 function ctxRunTool(id) { closeCtxMenu(); openMidiTools(id); }
@@ -937,14 +987,15 @@ const CTX_QUANTIZE = [
 ];
 
 /* ---------------- 力度曲线 ---------------- */
+let curveSelection=[];
 function openVelCurve() {
-  if (!editor.value?.selCount()) { toast(t('请先在钢琴卷帘中选择音符'), 'warn'); return; }
-  const n = editor.value.selCount();
-  const v = editor.value.selInfo();
-  // 初始：线性渐变（首音符力度 → 末音符力度）
-  const from = (v && v.vel != null) ? v.vel : 80;
-  const to = 100;
-  vcVals.value = Array.from({ length: n }, (_, i) => n > 1 ? Math.round(from + (to - from) * i / (n - 1)) : from);
+  const notes=editor.value?.selRef()||[];
+  if (!notes.length) { toast(t('请先在钢琴卷帘中选择音符'), 'warn'); return; }
+  // selRef uses the same stable order as applyVelCurve, including chord ties.
+  // Leave untouched notes at their recorded velocity rather than a preset ramp.
+  curveSelection=notes;
+  vcVals.value=notes.map(note=>note.vel);
+  vcIndex.value=0;
   vcOpen.value = true;
   nextTick(drawVelCurve);
 }
@@ -982,13 +1033,76 @@ function drawVelCurve() {
   vcVals.value.forEach((v, i) => {
     const x = x0 + (n > 1 ? i / (n - 1) * xw : 0);
     const y = H - 5 - (v / 127) * (H - 10);
-    g.beginPath(); g.arc(x, y, 2.5, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(x, y, i===vcIndex.value?4.5:2.5, 0, Math.PI * 2); g.fill();
   });
 }
-function vcDown(e) { vcPainting.value = true; vcLast = null; vcPaint(e); }
-function vcMove(e) { if (vcPainting.value) vcPaint(e); }
-function vcUp() { vcPainting.value = false; vcLast = null; }
+// Keep a local undo point for each draft stroke. Applying writes once through
+// the editor's existing project history. Cancelling does not touch the song.
+const curveSnapshot=()=>({values:vcVals.value.slice(),index:vcIndex.value});
+function restoreCurve(snapshot) {
+  vcVals.value=snapshot.values;
+  vcIndex.value=snapshot.index;
+  drawVelCurve();
+}
+function rememberCurve(before) {
+  if(!before.values.some((v,i)=>v!==vcVals.value[i]))return;
+  curvePast.value.push(before);
+  if(curvePast.value.length>Math.max(1,Math.min(24,Math.floor(131072/before.values.length))))curvePast.value.shift();
+  curveFuture.value=[];
+}
+function undoCurve(redo=false) {
+  if(curveGrip.active)return;
+  const from=redo?curveFuture:curvePast, to=redo?curvePast:curveFuture;
+  if(!from.value.length)return;
+  const active=document.activeElement;
+  to.value.push(curveSnapshot());
+  restoreCurve(from.value.pop());
+  if(active?.matches('.vc-inputs button')&&!from.value.length) {
+    nextTick(()=>active.parentElement?.querySelector('button:enabled')?.focus({preventScroll:true}));
+  }
+}
+function curveKeys(e) {
+  if(!(e.ctrlKey||e.metaKey)||e.isComposing)return;
+  const k=e.key.toLowerCase();
+  if(k!=='z'&&k!=='y')return;
+  e.stopPropagation();e.preventDefault();
+  undoCurve(k==='y'||e.shiftKey);
+}
+function editCurvePoint(e,index) {
+  const field=e.currentTarget;
+  const old=index?vcIndex.value+1:vcVals.value[vcIndex.value];
+  const next=Number.isFinite(field.valueAsNumber)?clamp(Math.round(field.valueAsNumber),1,index?vcVals.value.length:127):old;
+  field.value=String(next);
+  if(next===old)return;
+  if(index)vcIndex.value=next-1;
+  else {
+    const before=curveSnapshot();
+    vcVals.value[vcIndex.value]=next;
+    rememberCurve(before);
+  }
+  drawVelCurve();
+}
 let vcLast = null;
+function finishStroke(e,s) { vcLast=null;rememberCurve(s.payload); }
+const curveGrip=pointerDrag({
+  threshold:1,
+  start(e){
+    if(!vcCanvas.value||!vcVals.value.length)return false;
+    vcLast=null;
+    const before=curveSnapshot();
+    vcPaint(e);
+    return before;
+  },
+  move:vcPaint,commit:finishStroke,tap:finishStroke,
+  cancel(reason,s){vcLast=null;restoreCurve(s.payload);},
+});
+watch(vcOpen,open=>{
+  if(!open){
+    curveGrip.cancel('closed');
+    curveSelection=[];
+    curvePast.value=[];curveFuture.value=[];
+  }
+});
 function vcPaint(e) {
   const cv = vcCanvas.value; if (!cv) return;
   const rect = cv.getBoundingClientRect();
@@ -1012,11 +1126,20 @@ function vcPaint(e) {
   } else {
     vcVals.value[idx] = v;
   }
+  vcIndex.value=idx;
   vcLast = { idx, v };
   drawVelCurve();
 }
 function applyVelCurve() {
-  editor.value?.applyVelCurve([...vcVals.value]);
+  if(curveGrip.active)return;
+  const notes=editor.value?.selRef()||[];
+  if (!notes.length || notes.length!==curveSelection.length || notes.some((note,i)=>note!==curveSelection[i])) {
+    vcOpen.value=false;
+    toast(t('请先在钢琴卷帘中选择音符'),'warn');
+    return;
+  }
+  if (!notes.some((note,i)=>note.vel!==vcVals.value[i])) {vcOpen.value=false;return;}
+  if(!editor.value?.applyVelCurve([...vcVals.value])){toast(t('请先在钢琴卷帘中选择音符'),'warn');return;}
   vcOpen.value = false;
   refreshSel();
   toast(t('力度曲线已应用'), 'ok');
@@ -1239,6 +1362,7 @@ function drumClick(e) {
   const midi = DRUM_PITCHES[Math.floor((e.clientY - rect.top) * DRUM_PITCHES.length / rect.height)];
   if (!cell || midi == null) return;
   const hit = drumHit(tr, midi, cell);
+  if(editor.value?.ensureWritable(drumTrack.value)===false)return;
   editor.value?.pushStateForTrack(drumTrack.value, hit ? '删除音符' : '添加音符');
   if (hit) tr.notes.splice(tr.notes.indexOf(hit), 1);
   else tr.notes.splice(firstDrumOnset(tr.notes, cell.start), 0, {
@@ -1252,6 +1376,7 @@ function drumClear() {
   const tr = s.tracks[drumTrack.value]; if (!isDrumTrack(tr)) return;
   const hits = tr.notes.filter(n => DRUM_PITCHES.includes(n.midi));
   if (hits.length) {
+    if(editor.value?.ensureWritable(drumTrack.value)===false)return;
     editor.value?.pushStateForTrack(drumTrack.value, '删除音符');
     removeNotes([tr], new Set(hits));
     editor.value?.notifyExternalEdit();
@@ -1327,6 +1452,7 @@ function writeChordTrackToMidi() {
   if (!tr) return;
   const markers = chordMarkersOf(list);
   const ti = s.tracks.indexOf(tr);
+  if(editor.value?.ensureWritable(ti)===false)return;
   editor.value?.pushStateForTrack(ti, '和弦');
   tr.events = mergeChordMarkers(tr.events || [], markers);
   try { editor.value?.notifyExternalEdit?.(); } catch (e) {}
@@ -1427,12 +1553,35 @@ const helpOpen = ref(false);
 
 // 撤销历史快照
 function openHistory() { historyOpen.value = true; }
+watch([song,editActive],()=>{historyOpen.value=false;});
 /* 依赖 historyOpen：撤销栈是普通数组（不是响应式的），computed 若只依赖 editor，
    第一次打开后就会一直缓存旧列表 —— 再点「历史」看到的还是上一次的快照。 */
 const historyList = computed(() => {
   if (!historyOpen.value) return [];
-  return (editor.value ? editor.value.historySnapshots() : []).slice().reverse();
+  const midi=(editor.value?.historySnapshots()||[]).reverse();
+  if(!projectHistory.value)return midi;
+  let index=0;
+  const names={midi:'MIDI',vocal:'调教',arrange:'编排',lyrics:'歌词',cover:'翻唱'};
+  return [...projectHistory.value.undo].reverse().map(entry=>{
+    const snapshot=entry.kind==='midi'?midi[index++]:null;
+    return {entry,...(snapshot||{label:names[entry.kind.replace(/^saved-/,'')]||'工程'})};
+  });
 });
+function restoreHistoryRow(i) {
+  const row=historyList.value[i],project=projectHistory.value;
+  if(!row||historyLocked.value)return;
+  historyOpen.value=false;
+  // An entry stores the state immediately before its edit. Rewind through it,
+  // stopping at its identity even if a trimmed native snapshot was skipped.
+  if(project){
+    for(let n=0;n<=i&&project.undo.includes(row.entry);n++){
+      if(!runStudioEdit(song.value,'undo'))break;
+    }
+  }else{
+    for(let n=0;n<=i&&editor.value?.canUndo();n++)editor.value.undo();
+  }
+  refreshSel();
+}
 /** 快照体积的人类可读写法（历史面板用） */
 function fmtBytes(n) {
   const v = Math.max(0, Number(n) || 0);
@@ -1459,6 +1608,7 @@ function deleteShortNotes() {
   const sec = 0.08, bpm = s.initialBpm || 120;
   const short = tr.notes.filter(n => (n.end - n.start) / s.tpb * (60 / bpm) < sec);
   if (!short.length) { toast(t('当前轨道没有短于 80ms 的音符'), 'ok'); return; }
+  if(!editor.value?.ensureWritable(trackIndex.value))return;
   editor.value.pushStateForTrack(trackIndex.value, '删除音符');
   removeNotes([tr], new Set(short));
   editor.value.notifyExternalEdit();
@@ -1469,6 +1619,7 @@ function loudScale(f) {
   if (!tr) return;
   const arr = editor.value?.selCount() ? editor.value.selRef() : tr.notes;
   if (!arr.length) { toast(t('没有可处理的音符'), 'warn'); return; }
+  if(!editor.value?.ensureWritable())return;
   editor.value.pushStateForTrack(trackIndex.value, '力度');
   for (const n of arr) n.vel = clamp(Math.round(n.vel * f), 1, 127);
   editor.value.notifyExternalEdit();
@@ -1591,6 +1742,7 @@ function commitBatch() {
     return toast(t('音符已变化，请重新查看差异'), 'warn');
   }
   const scope = sqOpen.value ? sqTarget.value : logicTarget.value;
+  if(canvas.ensureWritable?.(scope==='all'?-1:undefined)===false)return;
   canvas.pushStateForTrack(scope === 'all' ? -1 : trackIndex.value, sqOpen.value ? '量化' : '编辑');
   if (!changes[0].after) {
     removeNotes(s.tracks, new Set(changes.map(c => c.note)));
@@ -1624,6 +1776,7 @@ function openMacroPanel() { customMacros.value = loadCustomMacros(); macroOpen.v
 function runMacro(name) {
   const s = song.value; if (!s) return;
   const selection = name === 'normalize_vel' && editor.value?.selCount() ? editor.value.selRef() : null;
+  if(editor.value?.ensureWritable(selection?undefined:-1)===false)return;
   const script = macroToCmd(name);
   editor.value.pushStateForTrack(name === 'normalize_vel' && editor.value?.selCount() ? trackIndex.value : -1, '宏');
   const result = applyMacroScript(s, script, { selection });
@@ -1645,6 +1798,7 @@ function addCustomMacro() {
 }
 function runCustomMacro(cmd) {
   const s = song.value; if (!s) return;
+  if(editor.value?.ensureWritable(-1)===false)return;
   const lines = parseMacroScript(cmd);
   if (recording.value) for (const line of lines) recordCmd(line);
   const selection = editor.value?.selCount() ? editor.value.selRef() : null;
@@ -1884,6 +2038,7 @@ function applyProgramToTrack(tr, program) {
 }
 function timbreChange() {
   const tr = song.value?.tracks[trackIndex.value]; if (!tr) return;
+  if(editor.value?.ensureWritable(trackIndex.value)===false){timbre.value=tr.program??0;return;}
   editor.value?.pushStateForTrack(trackIndex.value, '音色');
   applyProgramToTrack(tr, Number(timbre.value));
   editor.value?.notifyExternalEdit();
@@ -1891,6 +2046,7 @@ function timbreChange() {
 }
 function timbreAll() {
   const s = song.value; if (!s) return;
+  if(editor.value?.ensureWritable(-1)===false)return;
   editor.value?.pushStateForTrack(-1, '音色');
   for (const tr of s.tracks) if (!tr.isDrum) applyProgramToTrack(tr, Number(timbre.value));
   editor.value?.notifyExternalEdit();
@@ -1898,6 +2054,7 @@ function timbreAll() {
 }
 function smartTimbre() {
   const tr = song.value?.tracks[trackIndex.value]; if (!tr) return;
+  if(editor.value?.ensureWritable(trackIndex.value)===false)return;
   // 按音域/密度/名称智能选择
   const notes = tr.notes;
   if (!notes.length) { toast(t('当前轨道没有音符'), 'warn'); return; }
@@ -1936,24 +2093,52 @@ const inspW = computed({
   get: () => ws.layout.inspW,
   set: (v) => { ws.layout.inspW = Math.max(0, Math.round(v || 0)); },
 });
-const mainStyle = computed(() => (inspW.value >= 140 ? { '--inspector-w': inspW.value + 'px' } : {}));
-// ★ 这个 SFC 是**普通 JS**（没有 lang="ts"），别写类型标注 —— 会直接编译失败
-function startInspResize(e) {
-  const aside = editRoot.value?.querySelector('.ed-insp');
-  if (!aside) return;
-  const startX = e.clientX;
-  const startW = aside.getBoundingClientRect().width;
-  const move = (ev) => {
-    inspW.value = Math.round(Math.max(150, Math.min(window.innerWidth - 420, startW - (ev.clientX - startX))));
-  };
-  const up = () => {
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
-    ws.save();
-  };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
+// Preview dimensions never reach the persisted workspace until release.
+const inspectorPreview=ref(null),inspectorMax=ref(520),inspectorSize=ref(232);
+const mainStyle = computed(() => {
+  const w=inspectorPreview.value ?? inspW.value;
+  return w>=140 ? { '--inspector-w': w+'px' } : {};
+});
+function inspectorMetrics(root) {
+  const aside=root.parentElement?.querySelector('.ed-insp');
+  if (!aside?.offsetWidth) return false;
+  const limit=Math.max(1,Math.floor(aside.parentElement.clientWidth*.45));
+  inspectorMax.value=limit;
+  inspectorSize.value=aside.offsetWidth;
+  return {w:aside.offsetWidth,limit,scale:aside.getBoundingClientRect().width / aside.offsetWidth || 1};
 }
+function resizeInspector(m,px) {
+  return clamp(m.w+Math.round(px/m.scale),Math.min(150,m.limit),m.limit);
+}
+const inspGrip=pointerDrag({
+  start:e=>inspectorMetrics(e.currentTarget),
+  move(e,s){ inspectorPreview.value=resizeInspector(s.payload,-s.dx); },
+  commit(e,s){
+    if(inspectorPreview.value!==s.payload.w)inspW.value=inspectorPreview.value;
+    inspectorPreview.value=null;
+  },
+  cancel(){inspectorPreview.value=null;},
+});
+function inspectorKey(e) {
+  if(inspGrip.active || !['ArrowLeft','ArrowRight','Home','End','Enter'].includes(e.key))return;
+  e.stopPropagation();e.preventDefault();
+  const m=inspectorMetrics(e.currentTarget);
+  if(!m)return;
+  const step=e.shiftKey?1:8;
+  inspW.value=e.key==='Enter'?0:e.key==='End'?m.limit:e.key==='Home'?Math.min(150,m.limit):
+    resizeInspector(m,e.key==='ArrowLeft'?step:-step);
+}
+watch([inspW,inspOpen],()=>{
+  const grip=editRoot.value?.querySelector('.ed-split');
+  if(grip && inspOpen.value)inspectorMetrics(grip);
+},{flush:'post'});
+function cancelEditDrags(){
+  toolGrip.cancel('route');inspGrip.cancel('route');curveGrip.cancel('route');lyricsGrip.cancel('route');
+}
+watch(inspOpen,open=>{if(!open)inspGrip.cancel('closed');});
+watch(song,()=>{cancelEditDrags();vcOpen.value=false;});
+onDeactivated(cancelEditDrags);
+onBeforeUnmount(cancelEditDrags);
 
 /* ---- 识谱校对底图（M0 收尾，§6.4）：原谱页图半透明垫在网格下面 ---- */
 const ulPath = ref(localStorage.getItem('fufumidi_underlay_path') || '');
@@ -2092,6 +2277,9 @@ useStudioMidiImport(() => song.value, () => editor.value, tracks => {
 async function editTrackOrder(action) {
   const s = song.value, index = trackIndex.value, c = editor.value;
   if (!s?.studioId || !c) return;
+  const other=index+(action==='up'?-1:action==='down'?1:0);
+  if((action==='copy'&&s.tracks.length>=256)||(action==='remove'&&s.tracks.length<2))return;
+  if(other<0||other>=s.tracks.length||!c.ensureWritable(index)||!c.ensureWritable(other))return;
   const source = s.tracks[index], rev = s.studioRev;
   if (action === 'remove' && !await app.confirmDialog({msg:t('删除这条轨道及引用它的编排片段？') + ' ' + source.name})) return;
   if (s !== song.value || s.tracks[index] !== source || s.studioRev !== rev) return;
@@ -2503,16 +2691,28 @@ function miniClick(e) {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
-  if (!editActive.value || lyricsExpanded.value || e.defaultPrevented || e.target?.closest?.('.ed-lyrics')) return;
-  if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+  if (!editActive.value || e.defaultPrevented || e.isComposing || historyOpen.value) return;
+  // The last undo or redo disables the focused button, so Chromium can send
+  // the next shortcut to the document instead of the dialog.
+  if (vcOpen.value) { curveKeys(e);return; }
+  if (e.target?.isContentEditable ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) return;
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key === 'z') { e.preventDefault(); undo(); return; }
-  if (mod && e.key === 'y') { e.preventDefault(); redo(); return; }
+  const letter = e.key.toLowerCase();
+  if (mod && !e.altKey && (letter==='z'||letter==='y')) {
+    e.preventDefault();
+    if (letter==='y'||e.shiftKey) redo(); else undo();
+    return;
+  }
+  if (lyricsExpanded.value || e.target?.closest?.('.ed-lyrics')) return;
   if (mod && e.key === 'a') { e.preventDefault(); selectAll(); return; }
   if (mod && e.key === 'c') { e.preventDefault(); copy(); return; }
   if (mod && e.key === 'v') { e.preventDefault(); paste(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (e.shiftKey) void exportMidi(); else void saveMidi(); return; }
-  if (e.key === 'Delete' || e.key === 'Backspace') { del(); return; }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if(e.target?.closest?.('.cc-lane,.ctx-mask,[role=slider],[role=separator]'))return;
+    del();return;
+  }
   if (stepOn.value && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); editor.value?.stepBy(e.key === 'ArrowRight' ? 1 : -1); return; }
   if (e.key === 'Escape' && (advOpen.value || menuOpen.value || stepOn.value || selectionTools.value)) {
     // Let the shell leave work mode only after this interaction has ended.
@@ -2526,9 +2726,13 @@ function onKey(e) {
   if (e.key === '?' || e.key === 'F1') { e.preventDefault(); shortcutsOpen.value = !shortcutsOpen.value; return; }
   if (mod && e.shiftKey && (e.key === 'p' || e.key === 'P')) { e.preventDefault(); syncCommandRegistry(); palOpen.value = true; return; }
   const k = e.key.toLowerCase();
-  if (k === 'v') tool.value = 'select';
-  else if (k === 'b') tool.value = 'pencil';
-  else if (k === 'e') tool.value = 'erase';
+  if(!mod&&!e.altKey&&!e.shiftKey){
+    if(k==='v')tool.value='select';
+    else if(k==='b'||k==='e'){
+      if(rollLocked.value)return void editor.value?.ensureWritable();
+      tool.value=k==='b'?'pencil':'erase';
+    }
+  }
   // C1：上面没显式处理的组合键，交给命令注册表兜底（菜单里带快捷键的动作统一走这里）
   try {
     const regs = commandRegistry.byKeys(e);
@@ -2574,11 +2778,12 @@ function onRecordTake(payload) {
   const take = payload && payload.take;
   const idx = payload && Number.isFinite(payload.trackIndex) ? payload.trackIndex : trackIndex.value;
   if (!s || !s.tracks[idx]) return;
-  if (!midiTakeSize(take) || !editor.value) return;
+  if (!midiTakeSize(take) || !editor.value?.ensureWritable(idx)) return;
   const tr = s.tracks[idx];
   const patch = applyMidiTake(tr,take);
   editor.value.pushStateForTrack(idx,t('MIDI 键盘录音'));
   Object.assign(tr,patch);
+  payload.accept?.();
   editor.value.selectNone();
   editor.value.notifyExternalEdit();
   toast(t('已采用录音：') + midiTakeSize(take) + ' · ' + t('MIDI 事件'),'ok');
@@ -2763,9 +2968,11 @@ defineExpose({ saveMidi, showPiano });
               <option v-for="{ tr, i } in visibleTracks" :key="i" :value="i">{{ i + 1 }} · {{ tr.name || t('轨道') }}</option>
             </select>
           </div>
-          <div class="et-group et-draw">
-            <button v-for="item in EDIT_TOOLS" :key="item.id" class="et-btn" :class="{ active: tool === item.id }"
-                    :title="t(item.hint)" :aria-label="t(item.name)" :aria-pressed="tool === item.id" @click="tool = item.id">
+          <div class="et-group et-draw" role="group" :aria-label="t('工具')" @keydown="focusMenuButton">
+            <span v-if="rollLocked" class="et-caption" role="status"><Icon name="lock" :size="13"/>{{t('轨道已锁定')}}</span>
+            <button v-for="item in EDIT_TOOLS" :key="item.id" class="et-btn" :class="{ active: activeTool === item.id }"
+                    v-show="item.id!=='pan'||viewMode==='piano'" :disabled="rollLocked&&!['select','pan'].includes(item.id)"
+                    :title="t(rollLocked&&!['select','pan'].includes(item.id)?'轨道已锁定':item.hint)" :aria-label="t(item.name)" :aria-pressed="activeTool === item.id" @click="tool = item.id">
               <Icon :name="item.icon" :size="15" /><span class="et-label-main">{{ t(item.name) }}</span>
             </button>
           </div>
@@ -2778,8 +2985,8 @@ defineExpose({ saveMidi, showPiano });
           <button v-else class="et-btn active" :title="t('帧吸附')" @click="openInspectorTab('view')">{{ videoFps }} fps</button>
         </template>
         <div class="et-group">
-          <button class="et-btn" :title="t('撤销 Ctrl+Z')" :aria-label="t('撤销')" @click="undo"><Icon name="undo" :size="15" /></button>
-          <button class="et-btn" :title="t('重做 Ctrl+Y')" :aria-label="t('重做')" @click="redo"><Icon name="redo" :size="15" /></button>
+          <button class="et-btn" :disabled="historyLocked || (projectHistory && !projectHistory.undo.length)" :title="t('撤销 Ctrl+Z')" :aria-label="t('撤销')" @click="undo"><Icon name="undo" :size="15" /></button>
+          <button class="et-btn" :disabled="historyLocked || (projectHistory && !projectHistory.redo.length)" :title="t('重做 Ctrl+Y')" :aria-label="t('重做')" @click="redo"><Icon name="redo" :size="15" /></button>
         </div>
         <span class="et-sep"></span>
         <div class="et-group et-capture">
@@ -2850,8 +3057,13 @@ defineExpose({ saveMidi, showPiano });
       <!-- 高级工具区（折叠，按用途分组） -->
       <Transition name="fade">
       <div v-if="advOpen" class="card ed-adv" :style="advStyle">
-        <div class="adv-drag" :title="t('拖动调整位置')" @pointerdown="startAdvDrag">
-          <span class="adv-grip">⠿</span><b>{{ t('高级工具') }}</b><span class="adv-grow"></span>
+        <div class="adv-drag">
+          <button class="adv-move" type="button" :title="t('拖动调整位置')" :aria-label="t('拖动调整位置')"
+                  aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+                  @pointerdown="toolGrip.down" @keydown="moveToolsKey"
+                  @dblclick="advPos=null" @click="!$event.detail && (advPos=null)">
+            <span class="adv-grip" aria-hidden="true">⠿</span><b>{{ t('高级工具') }}</b>
+          </button>
           <button class="adv-close" :title="t('关闭')" @pointerdown.stop @click="advOpen = false"><Icon name="close" :size="13" /></button>
         </div>
         <div class="adv-row">
@@ -2884,10 +3096,10 @@ defineExpose({ saveMidi, showPiano });
         </div>
         <div class="adv-row">
           <span class="et-label">{{ t('移调') }}</span>
-          <button class="et-btn" :title="t('降半音')" @click="trDown"><Icon name="minus" :size="14" />{{ t('半音') }} -1</button>
-          <button class="et-btn" :title="t('升半音')" @click="trUp"><Icon name="plus" :size="14" />{{ t('半音') }} +1</button>
-          <button class="et-btn" :title="t('降八度')" @click="octDown"><Icon name="minus" :size="14" />{{ t('八度') }} -8</button>
-          <button class="et-btn" :title="t('升八度')" @click="octUp"><Icon name="plus" :size="14" />{{ t('八度') }} +8</button>
+          <button class="et-btn" :title="t('降半音')" @click="trDown"><Icon name="minus" :size="14" />{{ t('降半音') }}</button>
+          <button class="et-btn" :title="t('升半音')" @click="trUp"><Icon name="plus" :size="14" />{{ t('升半音') }}</button>
+          <button class="et-btn" :title="t('降八度')" @click="octDown"><Icon name="minus" :size="14" />{{ t('降 1 个八度') }}</button>
+          <button class="et-btn" :title="t('升八度')" @click="octUp"><Icon name="plus" :size="14" />{{ t('升 1 个八度') }}</button>
         </div>
         <div class="adv-row">
           <span class="et-label">{{ t('音阶') }}</span>
@@ -2928,7 +3140,7 @@ defineExpose({ saveMidi, showPiano });
         </div>
         <div class="adv-row">
           <span class="et-label">{{ t('CC 泳道') }}</span>
-          <select class="select-input" v-model="ccNumber" style="width:auto;max-width:130px">
+          <select class="select-input" v-model="ccNumber" :aria-label="t('CC 泳道')" style="width:auto;max-width:130px">
             <option v-for="c in CC_OPTIONS" :key="c[0]" :value="c[0]">{{ c[1] }}</option>
           </select>
           <button class="et-btn" data-guide="edit-cc-toggle" :class="{ active: ccEnabled }" :title="t('切换 CC 自动化泳道')" @click="ccEnabled = !ccEnabled"><Icon name="cclane" :size="14" />{{ ccEnabled ? t('关闭泳道') : t('显示泳道') }}</button>
@@ -2937,7 +3149,7 @@ defineExpose({ saveMidi, showPiano });
           </select>
           <button class="et-btn" :title="t('MIDI 事件')" @click="openCCList"><Icon name="list" :size="14" />{{ t('MIDI 事件') }}</button>
           <button class="et-btn" :class="{ active: cc2Enabled }" :title="t('切换第二条 CC 泳道')" @click="cc2Enabled = !cc2Enabled"><Icon name="cclane" :size="14" />CC2</button>
-          <select v-model="cc2Number" class="select-input" style="width:auto">
+          <select v-model="cc2Number" class="select-input" :aria-label="t('切换第二条 CC 泳道')" style="width:auto">
             <option v-for="c in CC_OPTIONS" :key="c[0]" :value="c[0]">{{ c[1] }}</option>
           </select>
         </div>
@@ -3025,7 +3237,7 @@ defineExpose({ saveMidi, showPiano });
             <div class="insp-row"><span>{{ t('MPE 弯音') }}</span>
               <input type="number" class="num-input" :value="sel.bend ?? 0" step="0.1" min="-12" max="12" :disabled="!sel.count"
                      @change="e => editor?.setSelBend(+e.target.value)" /></div>
-            <NumSlider :model-value="sel.vel ?? 80" @update:model-value="v => { editor?.setSelVel(+v) }" :min="1" :max="127" :disabled="!sel.vel" range-class="insp-range" data-guide="velocity-slider" :input-width="56" no-input />
+            <NumSlider defer :default-value="80" :aria-label="t('力度')" :model-value="sel.vel ?? 80" @update:model-value="v => { editor?.setSelVel(+v) }" :min="1" :max="127" :disabled="!sel.vel" range-class="insp-range" data-guide="velocity-slider" :input-width="56" no-input />
             <div class="insp-row"><span>{{ t('起点') }}</span>
               <input type="number" class="num-input" :value="sel.start ?? 0" step="1" min="0" :disabled="!sel.start"
                      @change="e => editor?.setSelStart(+e.target.value)" /></div>
@@ -3118,7 +3330,11 @@ defineExpose({ saveMidi, showPiano });
           </div>
         </aside>
 
-        <div v-show="inspOpen" class="ed-split" :title="t('拖动调整检查器宽度')" @pointerdown.prevent="startInspResize"></div>
+        <div v-show="inspOpen" class="ed-split" role="separator" tabindex="0" aria-orientation="vertical"
+             :title="t('拖动调整检查器宽度')" :aria-label="t('拖动调整检查器宽度')" :aria-valuemin="Math.min(150,inspectorMax)"
+             :aria-valuemax="inspectorMax" :aria-valuenow="inspectorPreview ?? inspectorSize"
+             @focus="inspectorMetrics($event.currentTarget)" @pointerdown="inspGrip.down"
+             @keydown="inspectorKey" @dblclick="inspW=0"></div>
 
         <section class="ed-stage">
         <!-- 乐谱工具条：独一条横排（放在主工具条里会把工具栏撑到 256px 高，音符区只剩 187px）。
@@ -3157,7 +3373,7 @@ defineExpose({ saveMidi, showPiano });
         <span class="art-lane-label">{{ t('谱面底图') }}</span>
         <button class="btn sm" @click="pickUnderlay"><Icon name="import" :size="12" />{{ t('选择图片…') }}</button>
         <label class="ul-f">{{ t('不透明度') }}
-          <NumSlider v-model="ulOpacity" :min="0.05" :max="0.9" :step="0.05" no-input />
+          <NumSlider :default-value="0.35" :aria-label="t('不透明度')" v-model="ulOpacity" :min="0.05" :max="0.9" :step="0.05" no-input />
           <em>{{ Math.round(ulOpacity * 100) }}%</em></label>
         <label class="ul-f">{{ t('宽度(拍)') }}
           <input class="num-input" type="number" min="1" max="512" step="1" v-model.number="ulBeats" style="width:64px" /></label>
@@ -3220,7 +3436,7 @@ defineExpose({ saveMidi, showPiano });
 
       <!-- 钢琴卷帘（用 v-show 保活：切到鼓组再切回不会丢撤销历史与视图位置） -->
       <div v-show="viewMode !== 'drum'" class="ed-wrap-rel" :class="{ 'ed-flash': viewFlash }">
-        <EditorCanvas ref="editor" :tool="tool" :snap-ratio="snapRatio" :frame-snap="frameSnapOn ? { fps: videoFps } : null" :track-index="trackIndex"
+        <EditorCanvas ref="editor" :tool="activeTool" :locked="rollLocked" :snap-ratio="snapRatio" :frame-snap="frameSnapOn ? { fps: videoFps } : null" :track-index="trackIndex"
                       :view="viewMode === 'score' ? 'score' : 'piano'"
                       :follow-play="followPlay"
                       :cc-enabled="ccEnabled && viewMode === 'piano'" :cc-number="ccNumber"
@@ -3318,10 +3534,10 @@ defineExpose({ saveMidi, showPiano });
            tabindex="0" aria-orientation="horizontal" :aria-label="t('歌词轨高度')" :title="t('拖动调整歌词轨高度，双击还原')"
            :aria-valuemin="LYRICS_MIN" :aria-valuemax="maxLyricsHeight" :aria-valuenow="laneHeight"
            :style="{ height: LYRICS_GRIP + 'px' }"
-           @pointerdown="beginLyricsResize" @pointermove="moveLyricsResize" @pointerup="finishLyricsResize"
-           @pointercancel="finishLyricsResize" @lostpointercapture="finishLyricsResize"
+           @pointerdown="lyricsGrip.down"
            @dblclick="saveLyricsHeight(LYRICS_MIN)" @keydown="lyricsResizeKey"></div>
       <LyricsLane ref="lyricsLane" :slim="lyricsSlim" :expanded="lyricsExpanded" :active="lyricsActive"
+                  @history="(owner, changed) => editor?.recordLyrics(owner,changed)"
                   @enlarge="enlargeLyrics" @expand="lyricsMode = lyricsExpanded ? 'lane' : 'expanded'" @close="closeLyrics" />
     </section>
 
@@ -3358,14 +3574,22 @@ defineExpose({ saveMidi, showPiano });
     <!-- 力度曲线弹窗 -->
     <Transition name="ov">
     <div v-if="vcOpen" class="ed-modal-mask" v-focus-trap role="dialog" aria-modal="true"
-         :aria-label="t('力度曲线')" @click.self="vcOpen = false" @keydown.esc="vcOpen = false">
+         :aria-label="t('力度曲线')" @click.self="vcOpen = false" @keydown="curveKeys" @keydown.esc.stop.prevent="vcOpen = false">
       <div class="ed-modal">
         <div class="ed-modal-head">
           <b>{{ t('力度曲线') }}</b><span class="muted small">{{ t('在画布上拖拽绘制力度包络，应用到选区 ') }}{{ vcVals.length }}{{ t(' 个音符') }}</span>
-          <button class="icon-btn" style="margin-left:auto" @click="vcOpen = false"><Icon name="minus" :size="14" /></button>
+          <button class="icon-btn" style="margin-left:auto" :aria-label="t('关闭')" @click="vcOpen = false"><Icon name="minus" :size="14" /></button>
         </div>
-        <canvas ref="vcCanvas" class="vc-canvas" style="height:160px"
-                @pointerdown="vcDown" @pointermove="vcMove" @pointerup="vcUp" @pointerleave="vcUp"></canvas>
+        <canvas ref="vcCanvas" class="vc-canvas" role="img" :aria-label="t('力度曲线')" style="height:160px"
+                @pointerdown="curveGrip.down"></canvas>
+        <div class="vc-inputs">
+          <label>{{ t('音符') }} <input type="number" class="num-input" min="1" :max="vcVals.length"
+            :value="vcIndex+1" @change="editCurvePoint($event,true)" /></label>
+          <label>{{ t('力度') }} <input type="number" class="num-input" min="1" max="127"
+            :value="vcVals[vcIndex]" @change="editCurvePoint($event,false)" /></label>
+          <button class="btn sm" :disabled="!curvePast.length" @click="undoCurve()">{{ t('撤销') }}</button>
+          <button class="btn sm" :disabled="!curveFuture.length" @click="undoCurve(true)">{{ t('重做') }}</button>
+        </div>
         <div class="ed-modal-foot">
           <button class="btn sm" @click="vcOpen = false">{{ t('取消') }}</button>
           <button class="btn sm primary" @click="applyVelCurve">{{ t('应用曲线') }}</button>
@@ -3451,7 +3675,7 @@ defineExpose({ saveMidi, showPiano });
               <option value="none">{{ t('无') }}</option><option value="funk">Funk</option><option value="jazz">Jazz</option><option value="rock">Rock</option><option value="latin">Latin</option><option value="custom">{{ t('自定义 Groove') }}</option>
             </select>
           </label>
-          <label class="span2">{{ t('强度') }}<NumSlider v-model="sqStrength" :min="0" :max="100" style="width:100%" no-input /> <span class="muted small">{{ sqStrength }}%</span></label>
+          <label class="span2">{{ t('强度') }}<NumSlider :default-value="60" :aria-label="t('强度')" v-model="sqStrength" :min="0" :max="100" style="width:100%" no-input /> <span class="muted small">{{ sqStrength }}%</span></label>
         </div>
         <NoteBatchDiff :changes="batch" />
         <div class="ed-modal-foot">
@@ -3618,8 +3842,8 @@ defineExpose({ saveMidi, showPiano });
         <div class="ks-list">
           <div v-for="(h, i) in historyList" :key="i" class="ks-row">
             <span class="ks-label">#{{ historyList.length - i }}</span>
-            <span class="muted small"><b>{{ t(h.label) }}</b> · {{ h.ti >= 0 ? t('轨道 ') + (h.ti + 1) : t('全部') }} · {{ h.notes }}{{ t(' 个音符 · ') }}{{ fmtBytes(h.bytes) }} · {{ h.at ? new Date(h.at).toLocaleTimeString() : '—' }}</span>
-            <button class="btn sm" @click="historyOpen = false">{{ t('撤销') }}</button>
+            <span class="muted small"><b>{{ t(h.label) }}</b><template v-if="h.bytes!=null"> · {{ h.ti >= 0 ? t('轨道 ') + (h.ti + 1) : t('全部') }} · {{ h.notes }}{{ t(' 个音符 · ') }}{{ fmtBytes(h.bytes) }} · {{ h.at ? new Date(h.at).toLocaleTimeString() : '—' }}</template></span>
+            <button class="btn sm" :disabled="historyLocked" @click="restoreHistoryRow(i)">{{ t('撤销') }} × {{i+1}}</button>
           </div>
           <div v-if="!historyList.length" class="muted small">{{ t('暂无撤销记录') }}</div>
         </div>
@@ -3652,67 +3876,61 @@ defineExpose({ saveMidi, showPiano });
 
     <!-- 钢琴卷帘右键菜单 -->
     <Transition name="ov">
-      <div v-if="ctxMenu" class="ctx-mask" @click.self="closeCtxMenu" @contextmenu.prevent="closeCtxMenu" @keydown.esc="closeCtxMenu">
-        <div ref="ctxEl" class="ctx-menu" role="menu" :aria-label="t('操作')" :style="ctxMenuStyle()">
-          <button class="ctx-item" @click="ctxCut"><span>{{ t('剪切') }}</span></button>
-          <button class="ctx-item" @click="ctxCopy"><span>{{ t('复制') }}</span><span class="ctx-k">Ctrl+C</span></button>
-          <button class="ctx-item" @click="ctxPaste"><span>{{ t('粘贴到指针处') }}</span><span class="ctx-k">Ctrl+V</span></button>
-          <button class="ctx-item" @click="ctxDup"><span>{{ t('重复') }}</span></button>
+      <div v-if="ctxMenu" class="ctx-mask" @click.self="closeCtxMenu" @contextmenu.prevent="closeCtxMenu" @keydown.stop>
+        <div ref="ctxEl" class="ctx-menu" role="menu" :aria-label="t('操作')" :style="ctxMenuStyle()" @keydown="contextKeys">
+          <span v-if="rollLocked" class="ctx-k" role="status">{{t('轨道已锁定')}}</span>
+          <button role="menuitem" :disabled="rollLocked||!ctxMenu.hit" class="ctx-item" @click="ctxCut"><span>{{ t('剪切') }}</span></button>
+          <button role="menuitem" :disabled="!ctxMenu.hit" class="ctx-item" @click="ctxCopy"><span>{{ t('复制') }}</span><span class="ctx-k">Ctrl+C</span></button>
+          <button role="menuitem" :disabled="rollLocked" class="ctx-item" @click="ctxPaste"><span>{{ t('粘贴到指针处') }}</span><span class="ctx-k">Ctrl+V</span></button>
+          <button role="menuitem" :disabled="rollLocked||!ctxMenu.hit" class="ctx-item" @click="ctxDup"><span>{{ t('重复') }}</span></button>
           <div class="ctx-sep"></div>
 
           <!-- M3：右键直达参数工具（不用先开面板再找工具） -->
-          <button class="ctx-item" @click="ctxRunTool('transpose')"><span>{{ t('参数工具：移调') }}</span><span class="ctx-k">{{ t('拖动即预览') }}</span></button>
-          <button class="ctx-item" @click="ctxRunTool('quantize')"><span>{{ t('参数工具：量化') }}</span></button>
-          <button class="ctx-item" @click="ctxRunTool('velHumanize')"><span>{{ t('参数工具：力度人性化') }}</span></button>
-          <button class="ctx-item" @click="ctxRunTool('swing')"><span>{{ t('参数工具：摇摆') }}</span></button>
-          <button class="ctx-item" @click="ctxRunTool('thin')"><span>{{ t('参数工具：稀疏化') }}</span></button>
-          <button class="ctx-item" @click="openPalette"><span>{{ t('全部命令…') }}</span><span class="ctx-k">Ctrl+Shift+P</span></button>
+          <button role="menuitem" :disabled="rollLocked" class="ctx-item" @click="ctxRunTool('transpose')"><span>{{ t('参数工具：移调') }}</span><span class="ctx-k">{{ t('拖动即预览') }}</span></button>
+          <button role="menuitem" :disabled="rollLocked" class="ctx-item" @click="ctxRunTool('quantize')"><span>{{ t('参数工具：量化') }}</span></button>
+          <button role="menuitem" :disabled="rollLocked" class="ctx-item" @click="ctxRunTool('velHumanize')"><span>{{ t('参数工具：力度人性化') }}</span></button>
+          <button role="menuitem" :disabled="rollLocked" class="ctx-item" @click="ctxRunTool('swing')"><span>{{ t('参数工具：摇摆') }}</span></button>
+          <button role="menuitem" :disabled="rollLocked" class="ctx-item" @click="ctxRunTool('thin')"><span>{{ t('参数工具：稀疏化') }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="openPalette"><span>{{ t('全部命令…') }}</span><span class="ctx-k">Ctrl+Shift+P</span></button>
           <div class="ctx-sep"></div>
 
           <!-- 触发行留在菜单里；子菜单本体搬到了 .ctx-menu 外面（fixed 定位），
                否则菜单一旦因为太高而出现滚动条，子菜单会被滚动区裁掉（用户 2026-10-14 那个 bug）。 -->
-          <div class="ctx-sub-wrap" @mouseenter="openSub('quantize', $event)">
-            <button class="ctx-item" :class="{ on: ctxSub === 'quantize' }"><span>{{ t('量化') }}</span><span class="ctx-arrow">▸</span></button>
-          </div>
-
-          <div class="ctx-sub-wrap" @mouseenter="openSub('transpose', $event)">
-            <button class="ctx-item" :class="{ on: ctxSub === 'transpose' }"><span>{{ t('移调') }}</span><span class="ctx-arrow">▸</span></button>
-          </div>
-
-          <div class="ctx-sub-wrap" @mouseenter="openSub('velocity', $event)">
-            <button class="ctx-item" :class="{ on: ctxSub === 'velocity' }"><span>{{ t('力度') }}</span><span class="ctx-arrow">▸</span></button>
-          </div>
+          <button v-for="[kind,label] in [['quantize','量化'],['transpose','移调'],['velocity','力度']]" :key="kind"
+            class="ctx-item" :class="{on:ctxSub===kind}" role="menuitem" aria-haspopup="menu" :aria-expanded="ctxSub===kind"
+            :data-sub="kind" :disabled="rollLocked||!ctxMenu.hit" @mouseenter="openSub(kind,$event)"
+            @click="openSub(kind,$event,true)"><span>{{t(label)}}</span><span class="ctx-arrow">▸</span></button>
           <div class="ctx-sep"></div>
 
-          <button class="ctx-item" @click="ctxSamePitch"><span>{{ t('选中同音高') }}</span></button>
-          <button class="ctx-item" @click="ctxMute(true)"><span>{{ t('静音选中') }}</span></button>
-          <button class="ctx-item" @click="ctxMute(false)"><span>{{ t('取消静音') }}</span></button>
-          <button class="ctx-item" @click="ctxSelectAll"><span>{{ t('全选') }}</span><span class="ctx-k">Ctrl+A</span></button>
-          <button class="ctx-item" @click="ctxSelectNone"><span>{{ t('取消选择') }}</span></button>
+          <button role="menuitem" :disabled="!ctxMenu.hit" class="ctx-item" @click="ctxSamePitch"><span>{{ t('选中同音高') }}</span></button>
+          <button role="menuitem" :disabled="rollLocked||!ctxMenu.hit" class="ctx-item" @click="ctxMute(true)"><span>{{ t('静音选中') }}</span></button>
+          <button role="menuitem" :disabled="rollLocked||!ctxMenu.hit" class="ctx-item" @click="ctxMute(false)"><span>{{ t('取消静音') }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxSelectAll"><span>{{ t('全选') }}</span><span class="ctx-k">Ctrl+A</span></button>
+          <button role="menuitem" :disabled="!ctxMenu.hit" class="ctx-item" @click="ctxSelectNone"><span>{{ t('取消选择') }}</span></button>
           <div class="ctx-sep"></div>
 
-          <button class="ctx-item" :title="t('拖拽与新建音符只落在当前音阶的调内音')" @click="ctxToggleScaleSnap">
+          <button role="menuitem" class="ctx-item" :title="t('拖拽与新建音符只落在当前音阶的调内音')" @click="ctxToggleScaleSnap">
             <span>{{ t('音阶吸附') }}</span><span v-if="scaleSnap" class="ctx-check">✓</span>
           </button>
-          <button class="ctx-item danger" @click="ctxDelete"><span>{{ t('删除') }}</span><span class="ctx-k">Del</span></button>
+          <button role="menuitem" :disabled="rollLocked||!ctxMenu.hit" class="ctx-item danger" @click="ctxDelete"><span>{{ t('删除') }}</span><span class="ctx-k">Del</span></button>
         </div>
         <!-- ★ 子菜单：fixed 定位的兄弟节点（不放在 .ctx-menu 里，避免被它的滚动区裁掉） -->
-        <div v-if="ctxSub === 'quantize'" class="ctx-menu ctx-sub-fixed" :style="ctxSubStyle">
-          <button class="ctx-item" v-for="q in CTX_QUANTIZE" :key="q[1]" @click="ctxQuantize(q[1])"><span>{{ q[0] }}</span></button>
+        <div v-if="ctxSub === 'quantize'" class="ctx-menu ctx-sub-fixed" role="menu" :aria-label="t('量化')" :style="ctxSubStyle" @keydown="contextKeys($event,true)">
+          <button role="menuitem" class="ctx-item" v-for="q in CTX_QUANTIZE" :key="q[1]" @click="ctxQuantize(q[1])"><span>{{ q[0] }}</span></button>
           <div class="ctx-sep"></div>
-          <button class="ctx-item" @click="ctxQuantize(snapRatio)"><span>{{ t('按当前吸附网格') }}</span><span class="ctx-k">{{ snapRatio ? snapRatio : '—' }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxQuantize(snapRatio)"><span>{{ t('按当前吸附网格') }}</span><span class="ctx-k">{{ snapRatio ? snapRatio : '—' }}</span></button>
         </div>
-        <div v-if="ctxSub === 'transpose'" class="ctx-menu ctx-sub-fixed" :style="ctxSubStyle">
-          <button class="ctx-item" @click="ctxTranspose(1)"><span>{{ t('升 1 个半音') }}</span></button>
-          <button class="ctx-item" @click="ctxTranspose(-1)"><span>{{ t('降 1 个半音') }}</span></button>
-          <button class="ctx-item" @click="ctxTranspose(12)"><span>{{ t('升 1 个八度') }}</span></button>
-          <button class="ctx-item" @click="ctxTranspose(-12)"><span>{{ t('降 1 个八度') }}</span></button>
+        <div v-if="ctxSub === 'transpose'" class="ctx-menu ctx-sub-fixed" role="menu" :aria-label="t('移调')" :style="ctxSubStyle" @keydown="contextKeys($event,true)">
+          <button role="menuitem" class="ctx-item" @click="ctxTranspose(1)"><span>{{ t('升 1 个半音') }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxTranspose(-1)"><span>{{ t('降 1 个半音') }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxTranspose(12)"><span>{{ t('升 1 个八度') }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxTranspose(-12)"><span>{{ t('降 1 个八度') }}</span></button>
         </div>
-        <div v-if="ctxSub === 'velocity'" class="ctx-menu ctx-sub-fixed" :style="ctxSubStyle">
-          <button class="ctx-item" @click="ctxVel(5)"><span>{{ t('力度 +5') }}</span></button>
-          <button class="ctx-item" @click="ctxVel(-5)"><span>{{ t('力度 −5') }}</span></button>
+        <div v-if="ctxSub === 'velocity'" class="ctx-menu ctx-sub-fixed" role="menu" :aria-label="t('力度')" :style="ctxSubStyle" @keydown="contextKeys($event,true)">
+          <button role="menuitem" class="ctx-item" @click="ctxVel(5)"><span>{{ t('力度 +5') }}</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxVel(-5)"><span>{{ t('力度 −5') }}</span></button>
           <div class="ctx-sep"></div>
-          <button class="ctx-item" @click="ctxVelReset"><span>{{ t('重置为默认力度') }}</span><span class="ctx-k">80</span></button>
+          <button role="menuitem" class="ctx-item" @click="ctxVelReset"><span>{{ t('重置为默认力度') }}</span><span class="ctx-k">80</span></button>
         </div>
       </div>
     </Transition>
@@ -3831,7 +4049,10 @@ defineExpose({ saveMidi, showPiano });
 /* 检查器与舞台之间的拖拽分隔条 */
 .ed-split { order: 1; flex: none; width: 7px; margin: 0 -4px; cursor: ew-resize; position: relative; touch-action: none; }
 .ed-split::after { content: ''; position: absolute; inset: 0 3px; border-radius: var(--r-sm); background: transparent; transition: background var(--motion-fast) var(--ease-out); }
-.ed-split:hover::after { background: var(--brand); }
+.ed-split:hover::after,.ed-split:focus-visible::after { background:var(--brand); }
+.ed-split:focus-visible,.adv-move:focus-visible { outline:2px solid var(--accent);outline-offset:1px; }
+.vc-inputs { display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:center;font-size:var(--fs-sm); }
+.vc-inputs label:first-child .num-input { width:84px; }
 /* 窄窗口：逐级收窄检查器，把宽度让给卷帘（默认窗口下保持 232px 不动） */
 @media (max-width: 1120px) { .edit-view { --inspector-w: 200px; } }
 @media (max-width: 1000px) { .edit-view { --inspector-w: 176px; } }
@@ -4140,7 +4361,10 @@ defineExpose({ saveMidi, showPiano });
 .ctx-k { color: var(--text3); font-size: var(--fs-xs); font-family: var(--font-num); flex: none; }
 .ctx-arrow { color: var(--stone); font-size: var(--fs-xs); line-height: 1; }
 .ctx-check { color: var(--accent); font-size: var(--fs-sm); }
-.ctx-sub-wrap { position: relative; }
+.ctx-menu {max-width:calc(100vw - 16px);box-sizing:border-box}
+.ctx-menu .ctx-item {flex:none}
+.ctx-menu .ctx-item:disabled {opacity:.45;cursor:not-allowed}
+.ctx-menu .ctx-item:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
 /* ★ 菜单本体允许滚动（max-height 由 ctxMenuStyle 按窗口算）：旧版把高度猜成 402，
    真实约 780，于是窗口下半部右键时底部几百像素落在窗口外、永远点不到。 */
 .ctx-menu.ctx-sub-fixed { position: fixed; z-index: calc(var(--z-ctx) + 1); min-width: 158px; max-height: 60vh; overflow-y: auto; }
@@ -4155,7 +4379,8 @@ defineExpose({ saveMidi, showPiano });
 .adv-drag:active { cursor: grabbing; }
 .adv-drag b { font-size: var(--fs-xs); font-weight: 600; color: var(--text); }
 .adv-grip { color: var(--accent-sky); letter-spacing: 2px; font-size: var(--fs-sm); }
-.adv-grow { flex: 1; }
+.adv-move { flex:1;min-width:0;display:flex;align-items:center;gap:var(--sp-2);border:0;color:inherit;background:transparent;cursor:grab;touch-action:none; }
+.adv-move:active { cursor:grabbing; }
 .adv-close { border: 0; background: transparent; color: var(--text3); cursor: pointer; padding: 0; display: grid; place-items: center; }
 .adv-close:hover { color: var(--text); }
 .ed-adv .adv-row { min-width: 0; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--hairline); border-radius: var(--r-sm); background: color-mix(in srgb, var(--surface) 46%, transparent); gap: var(--sp-1) var(--sp-1); align-content: flex-start; }

@@ -25,7 +25,7 @@ const note=(at,pitch,until=at+500)=>({at,end:until,pitch,vel:100,track:0,program
 const target=(n,id,lane=0)=>({at:n.at,end:n.at,pitch:n.pitch,lane,refs:[id],kind:'tap'});
 function example(notes,targets,options={}){
   const music={notes,length:4000};
-  const chart={mode:'perform',targets,events:[],extras:[]};
+  const chart={lanes:6,strategy:'smart',algorithm:2,mode:'perform',targets,events:[],extras:[]};
   const context=graph(),o=settings({mode:'perform',sound:'live',...options});
   const player=new MusicClock(music,chart,o,{context,samples:new ArrayBuffer(20)});
   const sim=new Session(music,chart,o,{countIn:0,sound:(...args)=>player.hit(...args),

@@ -1,12 +1,19 @@
 <script setup>
-import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue';
-import { buildSong, parseMidi } from '../../core/midi.js';
+import {stoneScene,stageStyles,sharedSceneOptions} from '../../stores/stoneScene.js';
+import {useVizBgStore} from '../../stores/vizbg';
+import {surfaceSize} from '../../core/rhythm/surface-scale.js';
+import { ref, computed, watch, onBeforeUnmount, onMounted, nextTick } from 'vue';
+import { createTimeMap } from '../../core/media-library/alignment.js';
+import { scoreSong } from '../../core/rhythm/score.js';
+import { stageVideo } from '../../core/rhythm/stage-media.js';
 import { rhythm } from './useRhythm.js';
 import { useTrackShelf } from './useTrackShelf.js';
 import { sleeveScene } from '../../core/rhythm/library-art.js';
 import LibrarySleeve from './LibrarySleeve.vue';
 import { publicBackground } from '../../core/rhythm/theme.js';
-const props=defineProps({look:Object,music:Object,bytes:Object,slow:Boolean});
+const props=defineProps({look:Object,music:Object,bytes:Object,slow:Boolean,quiet:Boolean});
+const vizBg=useVizBgStore();
+const mapping=computed(()=>props.music?.recording?createTimeMap(props.music.recording):null);
 const { sleeve } = useTrackShelf(rhythm());
 // Keep the palette tied to the song even in replays. Never use cover photos
 // as a stage texture. Personal photos remain available via the media picker.
@@ -19,78 +26,115 @@ const css=computed(()=>({
   filter:'brightness('+bg.value.brightness+') blur('+bg.value.blur+'px)',
   transform:bg.value.blur?'scale(1.045)':'none'
 }));
-const stopped=ref(true);
-let viz,serial=0,frame=-Infinity;
+const gradient=ref(null);
+const videoClock=stageVideo(mediaError);
+let viz,serial=0,frame=-Infinity,frozenAt=null,latest=null;
 function clear(){
+  videoClock.stop();
   if(url.value)URL.revokeObjectURL(url.value);
   url.value='';viz?.dispose?.();viz=null;frame=-Infinity;
 }
+function mediaError(event){
+  const node=event.currentTarget||event;
+  if(url.value&&node.getAttribute('src')===url.value)fallback();
+}
 function fallback(){
+  if(failed.value)return;
+  clear();
   failed.value=true;
   emit('fallback');
 }
-async function load(){
+function repaint(){
+  if(latest)render(latest.ms,latest.paused,latest.rate);
+}
+async function load(reset=true){
   const id=++serial;
   clear();failed.value=false;
+  if(reset)frozenAt=null;
   const {type}=bg.value;
-  if(type==='image'||type==='video'){
-    if(props.look.blob instanceof Blob)url.value=URL.createObjectURL(props.look.blob);
-    else fallback();
-  }else if(type==='light'||type==='stone'){
-    try{
+  try{
+    if(type==='image'||type==='video'){
+      if(!(props.look.blob instanceof Blob))return fallback();
+      url.value=URL.createObjectURL(props.look.blob);
+    }else if(type==='light'||type==='stone'){
       const {prepareLightStage,prepareStoneStage,stagePrefs}=await import('../../core/viz/stage.js');
       if(id!==serial)return;
-      const song=buildSong(parseMidi(props.bytes));
-      const config=stagePrefs({aLabels:'off'});
+      const {model:song}=await scoreSong(props.bytes,props.music||{});
+      if(id!==serial)return;
+      const quiet=props.quiet?{aPulse:false,aFocus:false,bBalance:true}:{};
+      const config={...stagePrefs({...sharedSceneOptions(),...quiet,aLabels:'off'}),fx:vizBg.fxOpts(),
+        reducedMotion:props.quiet};
       viz=type==='light'?prepareLightStage(song,config):prepareStoneStage(song,config);
-      render(0,true,1);
-    }catch{fallback();}
-  }
+    }
+    await nextTick();
+    if(id===serial)repaint();
+  }catch{if(id===serial)fallback();}
 }
 function render(ms,paused=false,rate=1){
-  if(failed.value)return;
-  stopped.value=!!(paused||ms<0||props.slow);
+  latest={ms,paused,rate};
+  if(failed.value||!Number.isFinite(ms))return;
   const b=bg.value,v=movie.value;
-  if(v){
-    if(b.frozen||ms<0){v.pause();return;}
-    const time=ms/1000;
-    if(v.duration>0&&Math.abs(v.currentTime-time%v.duration)>.28)v.currentTime=time%v.duration;
-    if(paused){v.pause();return;}
-    v.playbackRate=rate;
-    if(v.paused)v.play().catch(e=>{if(e.name!=='AbortError')fallback();});
+  const fixed=b.frozen||props.quiet;
+  if(fixed)frozenAt??=ms;
+  else frozenAt=null;
+  const target=frozenAt??ms;
+  if(b.type==='video'){
+    if(v&&v.getAttribute('src')===url.value)videoClock.sync(v,target,paused||fixed,rate);
+    return;
   }
-  if(!viz||!canvas.value||b.frozen&&Number.isFinite(frame))return;
   const cap=props.slow?12:Math.round(14+16*b.motion);
-  if(ms>=frame&&ms-frame<rate*1000/cap)return;
-  const cv=canvas.value,w=Math.min(1400,cv.clientWidth),h=Math.max(1,Math.round(w*cv.clientHeight/Math.max(1,cv.clientWidth)));
-  if(!w)return;
+  // Throttle only uninterrupted forward playback. Seek, paused scrub and
+  // surface changes always show the requested frame, even under load.
+  const skip=target===frame||(!paused&&!fixed&&target>frame&&target-frame<rate*1000/cap);
+  if(gradient.value){
+    if(skip)return;
+    const x=b.motion?50-50*Math.cos(target*Math.PI/(1000*(12-8*b.motion))):0;
+    gradient.value.style.backgroundPosition=x+'% '+x*.5+'%';
+    frame=target;
+    return;
+  }
+  if(!viz||!canvas.value)return;
+  const cv=canvas.value;
+  if(!cv.clientWidth||!cv.clientHeight)return;
+  const {w,h}=surfaceSize(cv.clientWidth,cv.clientHeight,Math.min(1,1400/cv.clientWidth));
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
+  else if(skip)return;
   const ctx=cv.getContext('2d');
   try {
-    if(b.type==='stone')viz.draw(ctx,Math.max(0,ms/1000),w,h);
-    else viz.render(ctx,Math.max(0,ms/1000),w,h);
-    frame=ms;
-  }catch{clear();fallback();}
+    const sec=mapping.value ? mapping.value.audioToMidi(target/1000) : Math.max(0,target/1000);
+    if (sec==null)ctx.clearRect(0,0,w,h);
+    else if(b.type==='stone')viz.draw(ctx,sec,w,h);
+    else viz.render(ctx,sec,w,h);
+    frame=target;
+  }catch{fallback();}
 }
-defineExpose({render});
-watch([()=>props.look?.background?.type,()=>props.look?.blob,()=>props.music?.key],load);
-onMounted(load);
+function suspend(){
+  if(latest)latest.paused=true;
+  videoClock.stop();
+}
+defineExpose({render,suspend});
+watch([()=>bg.value.type,()=>props.look?.blob,()=>props.music?.key,()=>props.music?.manualBpm,()=>props.bytes],
+  ()=>load(),{flush:'post'});
+watch([stoneScene,stageStyles,()=>props.quiet],()=>{
+  if(['light','stone'].includes(bg.value.type))void load(false);
+  else repaint();
+},{flush:'post'});
+watch([()=>bg.value.frozen,()=>bg.value.motion,mapping],()=>{frame=-Infinity;repaint();},{flush:'post'});
+onMounted(()=>load());
 onBeforeUnmount(()=>{serial++;clear();});
 </script>
 <template>
   <div class="rh-scene-media" :style="{backgroundColor:bg.color}">
     <LibrarySleeve v-if="bg.type==='sleeve'" :scene="sleeveScene(jacket)" :identity="jacket.id" :style="css" wide/>
     <canvas class="rh-scene-layer" v-else-if="['light','stone'].includes(bg.type)&&!failed" ref="canvas" :style="css"/>
-    <video v-else-if="bg.type==='video'&&url&&!failed" muted loop playsinline class="rh-scene-layer" ref="movie" :src="url" :style="css" @error="fallback"/>
-    <img v-else-if="bg.type==='image'&&url&&!failed" class="rh-scene-layer" :src="url" alt="" :style="css" @error="fallback"/>
-    <div class="rh-scene-layer" v-else-if="bg.type==='gradient'" :style="{...css,backgroundImage:'linear-gradient(136deg,'+bg.color+',var(--rh-deep),var(--rh-pad))',animationDuration:(12-8*bg.motion)+'s',animationPlayState:bg.frozen||!bg.motion||stopped?'paused':'running'}"/>
+    <video v-else-if="bg.type==='video'&&url&&!failed" :key="url" muted loop playsinline class="rh-scene-layer" ref="movie" :src="url" :style="css" @loadedmetadata="repaint" @error="mediaError"/>
+    <img v-else-if="bg.type==='image'&&url&&!failed" :key="'image-'+url" class="rh-scene-layer" :src="url" alt="" :style="css" @error="mediaError"/>
+    <div class="rh-scene-layer" v-else-if="bg.type==='gradient'" ref="gradient" :style="{...css,backgroundImage:'linear-gradient(136deg,'+bg.color+',var(--rh-deep),var(--rh-pad))'}"/>
     <span class="rh-scene-layer" :style="{opacity:bg.mask}"></span>
   </div>
 </template>
 <style scoped>
 .rh-scene-media,.rh-scene-layer {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden;}
 span.rh-scene-layer {background:var(--rh-deep);}
-div.rh-scene-layer {background-size:200% 200%;animation:rh-gradient 8s ease-in-out infinite alternate;}
-@keyframes rh-gradient {to {background-position:100% 50%;}}
-@media(prefers-reduced-motion:reduce){div.rh-scene-layer{animation:none;}}
+div.rh-scene-layer {background-size:200% 200%;}
 </style>

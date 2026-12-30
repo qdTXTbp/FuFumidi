@@ -1,3 +1,4 @@
+const lanes=6;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeMidi } from '../src/core/midi.js';
@@ -24,7 +25,7 @@ async function pulses(){
 test('15 graded charts retain learned attacks, respect sliding limits and never move source notes',async()=>{
   const m=await pulses(),before=structuredClone(m.notes);
   assert.deepEqual(LEVELS,Array.from({length:15},(_,i)=>String(i+1)));
-  for(const lanes of [4,6])for(const speed of [.5,1,1.5]){
+  for(const speed of [.5,1,1.5]){
     let previous=new Set();
     const hashes=new Set();
     for(const level of LEVELS){

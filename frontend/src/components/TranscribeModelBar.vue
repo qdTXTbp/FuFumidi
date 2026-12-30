@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { catalog, catalogId } from '../core/transcribe-models.js';
 import { t } from '../core/i18n.js';
+import { focusMenuButton } from '../core/menu.js';
 import Icon from './Icon.vue';
 
 const props = defineProps({
@@ -27,7 +28,7 @@ const labels = computed(() => ({
 </script>
 
 <template>
-  <div class="tm-options" data-guide="model-options">
+  <div class="tm-options" data-guide="model-options" role="group" :aria-label="mode==='piano'?t('钢琴模型'):t('通用模型')" @keydown="focusMenuButton">
     <button v-for="[key,name] in catalog[mode]" :key="key" type="button" class="tm-model"
       :aria-pressed="key === modelValue" @click="emit('update:modelValue', key)">
       <b>{{ name }}</b>
@@ -54,7 +55,9 @@ const labels = computed(() => ({
 <style scoped>
 .tm-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr));gap:var(--sp-2)}
 .tm-model{font:inherit;cursor:pointer;color:var(--ink);text-align:start;background:var(--canvas);border-radius:var(--r-md);border:1px solid var(--hairline);padding:11px 12px;min-width:0}
-.tm-model:hover{border-color:var(--brand-blue)}
+.tm-model:enabled:hover{border-color:var(--brand-blue)}
+.tm-model:disabled{cursor:not-allowed}
+.tm-model:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tm-model[aria-pressed="true"]{border-color:var(--brand-blue);background:color-mix(in srgb,var(--brand-blue) 11%,var(--surface));color:var(--brand-blue)}
 .tm-model b{display:block;overflow-wrap:anywhere;font-size:var(--fs-sm);line-height:1.45}
 .tm-model span{display:flex;align-items:center;gap:var(--sp-1);justify-content:space-between;font-size:var(--fs-xs);margin-top:4px;color:var(--steel)}

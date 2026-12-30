@@ -119,13 +119,15 @@ test('audio handoff waits for MIDI selection, drains FIFO and prefers finite pro
   const code = esbuild.transformSync(block, { loader: 'ts', target: 'es2022' }).code;
   const { ref, watch, nextTick } = require(path.join(frontend, 'node_modules/vue'));
   const busyImport = ref(false);
-  const midiPick = ref({ tracks: [] });
+  const midiPick = ref(null);
+  const visible = ref(false), tab = ref('editor');
   const queue = ['stem', 'cover', 'fallback', 'invalid'].map(path => ({
     path, kind: 'audio', fileName: path + '.wav', durationMs: 800,
   }));
   const added = [], errors = [], vocalReturns = [];
   const context = {
     focusVocalTrack: () => vocalReturns.push(added.length),
+    visibleRoute: () => visible.value, tab,
     busyImport, midiPick, watch, queueMicrotask, takeProjectImport: () => queue.shift(),
     store: { addAudioTrack: (...args) => added.push(args) },
     window: { fuBridge: { audioDuration: async p => {
@@ -136,7 +138,16 @@ test('audio handoff waits for MIDI selection, drains FIFO and prefers finite pro
   };
   const consume = require('node:vm').runInNewContext(code + '\nconsumeProjectImport', context);
   await consume();
-  assert.equal(queue.length, 4);
+  assert.equal(queue.length, 4, 'an inactive route must leave the pending results intact');
+  visible.value = true;
+  tab.value = 'training';
+  await consume();
+  assert.equal(queue.length, 4, 'the voice builder is not the editor');
+  tab.value = 'editor';
+  midiPick.value = { tracks: [] };
+  await nextTick();
+  await consume();
+  assert.equal(queue.length, 4, 'do not steal focus from the MIDI track picker');
   midiPick.value = null;
   await nextTick();
   await new Promise(resolve => setImmediate(resolve));

@@ -49,6 +49,15 @@ export function ratingIndex(s){
   return RATINGS.findLastIndex(row=>n>=row.min*10);
 }
 export const ratingOf=s=>RATINGS[ratingIndex(s)]?.title||'暂无评级';
+// Performance decoration, deliberately absent from stored scores. A
+// rounded percentage or a partial preview cannot earn a full-chart badge.
+export function streakBadge(s){
+  if(!s||s.failed||!s.cleared||s.miss!==0||s.tails?.miss||
+    !Number.isSafeInteger(s.expected)||s.expected<=0||s.total!==s.expected||
+    s.best!==s.total||['preview','practice','assisted'].includes(s.category))return '';
+  if(s.pitchTotal>0&&s.pitchCorrect!==s.pitchTotal)return '';
+  return s.perfect===s.total&&(!s.tails||s.tails.perfect===s.tails.total)?'AP':'FC';
+}
 export function recordEvaluation(s){
   return {expected:s.expected??s.total,total:s.total,perfect:s.perfect,good:goodHits(s),miss:s.miss,
     completion:completionUnits(s)/10,failed:!!s.failed,rating:ratingOf(s),tails:s.tails};

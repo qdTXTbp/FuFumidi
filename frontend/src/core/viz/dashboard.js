@@ -1,3 +1,4 @@
+import { frequencyRatio, paintFrequency } from './meters.js';
 import { fft } from '../spectrogram.js';
 
 const size = 2048;
@@ -27,7 +28,7 @@ export function spectrumRow(buffer, frame) {
     for (let k = 1; k <= size / 2; k++) {
       const hz = k * buffer.sampleRate / size;
       if (hz > maxHz) break;
-      const col = Math.min(count - 1, Math.floor(count * Math.log1p(hz / 120) / Math.log1p(maxHz / 120)));
+      const col = Math.min(count - 1, Math.floor(count * frequencyRatio(hz, maxHz)));
       const amplitude = Math.sqrt(re[k] ** 2 + im[k] ** 2) * 4 / size;
       row[col] = Math.max(row[col], Math.min(1, 1 + Math.log10(Math.max(1e-4, amplitude)) / 4));
     }
@@ -37,20 +38,10 @@ export function spectrumRow(buffer, frame) {
   return row;
 }
 
-export function paintSpectrum(ctx, w, h, buffer, seconds) {
-  if (!buffer) return;
-  const frame = Math.floor(seconds * fps);
-  const rowH = h / (2 * fps);
-  for (let age = 0; age < 2 * fps; age++) {
-    const row = spectrumRow(buffer, frame - age);
-    if (!row) continue;
-    for (let i = 0; i < row.length; i++) {
-      const v = row[i];
-      if (v <= 0) continue;
-      ctx.fillStyle = 'hsla(' + Math.round(227 - 62 * v) + ',86%,54%,' + v + ')';
-      ctx.fillRect(i * w / row.length, h - (age + 1) * rowH, w / row.length + 0.25, rowH + 0.25);
-    }
-  }
+export function paintSpectrum(ctx,w,h,buffer,seconds,light=false) {
+  const frame=Math.floor(seconds*fps);
+  const rows=Array.from({length:2*fps},(_,age)=>spectrumRow(buffer,frame-age));
+  paintFrequency(ctx,w,h,rows,Math.min(18000,(buffer?.sampleRate||48000)/2),light);
 }
 
 // All sizes use export's 540-unit reference height, including portrait frames.
@@ -62,7 +53,7 @@ export function visualLayout(raw = {}) {
   const integer = (n, low, high, fallback) => Number.isInteger(n) && n >= low && n <= high ? n : fallback;
   return {
     spectrum: values.spectrum, scope: values.scope, chord: values.chord,
-    keyboard: integer(raw?.keyboard, 10, 25, 14),
+    keyboard: integer(raw?.keyboard, 10, 30, 22),
     pedal: raw?.pedal !== false, lock: raw?.lock === true, center: integer(raw?.center, 21, 108, 60),
   };
 }

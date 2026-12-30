@@ -8,7 +8,7 @@ import { t } from '../../core/i18n.js';
 import { listMidiInputs, watchMidiInputs } from '../../core/midiin.js';
 import { feedbackPreset } from '../../core/rhythm/feel.js';
 import { MusicClock } from '../../core/rhythm/audio.js';
-import { keyName, SIX_KEYS, DEFAULT_KEYS, canBind, remapKeys } from '../../core/rhythm/input.js';
+import { keyName, SIX_KEYS, canBind, remapKeys } from '../../core/rhythm/input.js';
 import { DEVICES, noteName } from '../../core/rhythm/score.js';
 import { label, errorText } from '../../core/rhythm/labels.js';
 defineEmits(['close']);
@@ -44,7 +44,7 @@ async function tryFx(preset) {
 const inputs=ref([]),outputs=ref([]),status=ref(''),error=ref(''),binding=ref(-1);
 const active=ref(false);
 const sinks=typeof AudioContext!=='undefined'&&'setSinkId' in AudioContext.prototype;
-let unwatch;
+let unwatch,scan=0;
 async function refresh(){
   if(o.device==='midi'){
     inputs.value=await listMidiInputs();
@@ -57,8 +57,11 @@ async function refresh(){
 }
 async function speakers(){
   if(!sinks)return;
-  const list=await navigator.mediaDevices?.enumerateDevices().catch(()=>[]);
-  outputs.value=(list||[]).filter(v=>v.kind==='audiooutput'&&v.deviceId&&v.deviceId!=='default');
+  const serial=++scan;
+  let list;
+  try{list=await navigator.mediaDevices?.enumerateDevices?.();}catch{return;}
+  if(!list||serial!==scan)return;
+  outputs.value=list.filter(v=>v.kind==='audiooutput'&&v.deviceId&&v.deviceId!=='default');
 }
 function beginMeasure(){
   stopTest();preview?.close();preview=null;binding.value=-1;error.value=status.value='';
@@ -84,12 +87,14 @@ watch(()=>[o.device,r.output,r.midiId],()=>{
 });
 onMounted(()=>{
   refresh();speakers();unwatch=watchMidiInputs(refresh);
+  navigator.mediaDevices?.addEventListener?.('devicechange',speakers);
   window.addEventListener('keydown',bind,true);
   for(const k of ['keyup','keydown'])window.addEventListener(k,measureKeys,true);
   window.addEventListener('blur',stopTest);
   window.addEventListener('gamepadconnected',refresh);window.addEventListener('gamepaddisconnected',refresh);
 });
 onBeforeUnmount(()=>{
+  scan++;navigator.mediaDevices?.removeEventListener?.('devicechange',speakers);
   preview?.close();preview=null;
   for(const k of ['keyup','keydown'])window.removeEventListener(k,measureKeys,true);
   window.removeEventListener('blur',stopTest);
@@ -105,7 +110,9 @@ onBeforeUnmount(()=>{
         <option v-for="x in DEVICES" :key="x" :value="x">{{label(x)}}</option></select>
       </label>
       <label v-if="sinks" class="rh-field"><Icon name="volume" :size="17"/>{{t('音游输出')}}<select v-model="r.output" :disabled="active">
-        <option value="">{{t('系统默认')}}</option><option v-for="(item,i) in outputs" :key="item.deviceId" :value="item.deviceId">{{item.label||t('输出设备')+' '+(i+1)}}</option>
+        <option value="">{{t('系统默认')}}</option>
+        <option v-if="r.output&&!outputs.some(item=>item.deviceId===r.output)" :value="r.output" disabled>{{label('noDevice')}}</option>
+        <option v-for="(item,i) in outputs" :key="item.deviceId" :value="item.deviceId">{{item.label||t('输出设备')+' '+(i+1)}}</option>
       </select></label>
       </div>
       <template v-if="o.device==='keyboard'">
@@ -116,7 +123,7 @@ onBeforeUnmount(()=>{
               :class="{down:pressed.includes(key)}" :aria-label="'P1 · '+(i+1)+' · '+keyName(key)" :aria-pressed="binding===i">{{binding===i?'…':keyName(key)}}</button>
           </div>
           <button :disabled="active" class="rh-btn rh-push" :aria-pressed="rollover" @click="rollover?stopTest():(rollover=true,peak=0)"><Icon name="kbd" :size="16"/>{{t('多键检测')}}</button>
-          <button class="rh-btn text" @click="r.keys=(r.keys.length===6?SIX_KEYS:DEFAULT_KEYS).slice();binding=-1" :disabled="active">{{t('恢复默认')}}</button>
+          <button class="rh-btn text" @click="r.keys=SIX_KEYS.slice();binding=-1" :disabled="active">{{t('恢复默认')}}</button>
         </div>
         <div v-if="o.duet" class="rd-keys"><strong>P2</strong>
           <button v-for="(key,i) in r.partnerKeys" :key="i" class="rh-btn" :disabled="active" :aria-pressed="binding===6+i" @click="binding=i+6"
@@ -135,11 +142,9 @@ onBeforeUnmount(()=>{
           <option v-for="i in inputs" :key="i.id" :value="i.id">{{i.name}}</option>
         </select>
         <button class="rh-btn icon text" :disabled="active" :aria-label="t('刷新')" @click="refresh"><Icon name="refresh"/></button>
-        <p v-if="r.keys.length===6">{{t('六键跟拍使用 C、D、E、F♯、G♯、A♯，相邻高半音同键，踏板使用 CC64。')}}</p>
-        <p v-else>{{t('跟拍用任意八度的 C、D、E、F，沉浸演奏按实际音高。踏板使用 CC64。')}}</p>
+        <p>{{t('六键跟拍使用 C、D、E、F♯、G♯、A♯，相邻高半音同键，踏板使用 CC64。')}}</p>
       </div>
-      <p v-if="o.device==='pad'&&r.keys.length===6">{{t('六键使用 ←、↓、LB、X、A、B。按住 LT 切换后六个半音，RB 踩踏板。')}}</p>
-      <p v-else-if="o.device==='pad'">{{t('方向左、方向下、A、B，开始键暂停')}} · {{t('手柄演奏时用 ←、↓、A、B 弹前四个半音，按住 LT 弹中间四个，RT 弹后四个。↑ 降八度，→ 升八度，RB 踩踏板。')}}</p>
+      <p v-if="o.device==='pad'">{{t('六键使用 ←、↓、LB、X、A、B。按住 LT 切换后六个半音，RB 踩踏板。')}}</p>
       <div class="rh-separator"></div>
       <label v-if="o.duet&&o.device==='midi'" class="rh-field">P2 · MIDI<select v-model="r.partnerId" :disabled="active">
         <option value="">{{t('选择设备')}}</option><option v-for="i in inputs" :key="i.id" :disabled="r.midiId===i.id" :value="i.id">{{i.name}}</option></select></label>

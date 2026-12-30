@@ -14,7 +14,7 @@ const r=rhythm();
 const {shelves,selected:playlist,includes,sleeve}=useTrackShelf(r);
 const display=ref('records'),ask=ref(null),category=ref(''),device=ref(''),mode=ref(''),file=ref(null),q=ref(''),limit=ref(30),key=ref(''),chosen=ref(''),level=ref('');
 const categories=['ranked','free','practice','assisted','duet','external'];
-const filtered=computed(()=>r.records.filter(x=>includes(x.musicKey)&&(!mode.value||mode.value===x.mode)&&(!device.value||device.value===x.device)
+const filtered=computed(()=>r.records.filter(x=>x.lanes===6&&includes(x.musicKey)&&(!mode.value||mode.value===x.mode)&&(!device.value||device.value===x.device)
   &&(!level.value||level.value===String(x.level))&&(!q.value||x.title.toLowerCase().includes(q.value.trim().toLowerCase()))));
 const boards=computed(()=>Array.from(new Map(filtered.value.filter(x=>x.category==='ranked').map(x=>[x.board,x])).values()));
 const current=computed(()=>boards.value.find(x=>x.board===key.value)||boards.value[0]);
@@ -22,7 +22,7 @@ const leaders=computed(()=>leaderboard(filtered.value,current.value?.board));
 const shown=computed(()=>display.value==='ranks'?leaders.value:filtered.value.filter(x=>!category.value||x.category===category.value));
 const active=computed(()=>shown.value.slice(0,limit.value).find(row=>row.id===chosen.value)||shown.value[0]);
 const cover=computed(()=>sleeve(active.value?.musicKey||r.music?.key,r.chart?.scene));
-const history=computed(()=>active.value?.category==='external'?[]:r.records.filter(x=>x.category===active.value?.category&&
+const history=computed(()=>active.value?.category==='external'?[]:r.records.filter(x=>x.lanes===6&&x.category===active.value?.category&&
   x.board===active.value?.board&&Number.isFinite(x.accuracy)).slice(0,10).reverse());
 const points=computed(()=>{
   const items=history.value;
@@ -80,7 +80,7 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
     </div>
     <div class="rh-row" v-if="display==='ranks'&&current">
       <select class="rh-board-select" :value="current.board" @change="key=$event.target.value" :aria-label="t('选择榜单')">
-        <option v-for="b in boards" :key="b.board" :value="b.board">{{b.title}} · {{b.lanes||4}}K · {{label(b.mode)}} · {{difficultyLabel(b)}} · {{label(b.rule)}} · {{b.board.split('/')[3]}}× · {{b.board.slice(0,6)}}</option>
+        <option v-for="b in boards" :key="b.board" :value="b.board">{{b.title}} · 6K · {{label(b.mode)}} · {{difficultyLabel(b)}} · {{label(b.rule)}} · {{b.board.split('/')[3]}}× · {{b.board.slice(0,6)}}</option>
       </select>
       <b class="rh-push">{{t('个人最佳')}} {{leaders[0]?.score.toLocaleString()}}</b>
     </div>
@@ -109,7 +109,7 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
               <span class="rh-track-stamp"><LibraryCover :item="sleeve(row.musicKey)" small/></span>
               <span class="rh-trunc">
                 <strong :title="row.title">{{row.title}}</strong>
-                <small>{{group(row)}} · {{row.lanes||4}}K · {{difficultyLabel(row)}} · {{label(row.mode)}}</small>
+                <small>{{group(row)}} · 6K · {{difficultyLabel(row)}} · {{label(row.mode)}}</small>
                 <small>{{new Date(row.at).toLocaleString()}}</small>
               </span>
               <span class="rr-score" v-if="row.score!=null">
@@ -126,7 +126,7 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
         <div class="rr-jacket">
           <LibraryCover :item="cover" wide/>
           <div>
-            <span>{{cover.shelves[0]||group(active)}}　/　{{active.lanes||4}}K　·　{{difficultyLabel(active)}}</span>
+            <span>{{cover.shelves[0]||group(active)}}　/　6K　·　{{difficultyLabel(active)}}</span>
             <strong :title="active.title">{{active.title}}</strong>
           </div>
         </div>
@@ -160,7 +160,7 @@ const group=row=>label(row.category==='voyage'?'free':row.category);
           <div class="rh-row rr-tools">
             <button class="rh-btn primary" @click="r.watchPlay(active)"><Icon name="play" :size="15"/>{{t('回放')}}</button>
             <button class="rh-btn soft" @click="r.watchPlay(active,true)">{{t('幽灵挑战')}}</button>
-            <button v-if="active.lanes===6&&active.category!=='duet'" class="rh-btn" @click="r.watchPlay(active,true,true)">{{t('与回放合奏')}}</button>
+            <button v-if="active.category!=='duet'" class="rh-btn" @click="r.watchPlay(active,true,true)">{{t('与回放合奏')}}</button>
           </div>
           <div class="rh-row">
             <button class="rh-btn text" v-if="display==='records'&&active.category==='ranked'" @click="ranking(active)">{{t('同榜')}}</button>

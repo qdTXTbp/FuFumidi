@@ -186,6 +186,7 @@
 .re-mark {position:absolute;top:4px;margin:0 0 0 -6px;min-width:15px;height:calc(100% - 8px);padding:2px 4px;white-space:nowrap;
   border-radius:var(--r-sm);font:var(--fs-sm) var(--font-ui);background:var(--accent-sapphire);color:var(--on-sapphire);opacity:.92;touch-action:none;}
 .re-mark:hover,.re-mark.picked {outline:2px solid var(--ink);outline-offset:1px;z-index:3;cursor:move;opacity:1;}
+.re-proposal {position:absolute;top:var(--sp-1);padding:var(--sp-1) var(--sp-2);background:var(--accent);color:var(--on-accent);border-radius:var(--r-sm);font:var(--fs-sm) var(--mono);pointer-events:none;z-index:6;}
 .re-mark.extra {background:var(--accent-sea);}
 .re-mark.optional {border:1px dashed var(--on-sapphire);}
 .re-mark.locked,.re-mark.fork {background:var(--rh-gold);color:var(--rh-deep);}
@@ -321,7 +322,9 @@
   .rh-port {top:calc(var(--y) - 12%);}
 }
 @media(max-width:720px) {
-  .rs-center {display:none;}
+  .rh-stage .rs-center {display:contents;}
+  .rh-stage .rs-center>:not(.rs-diag) {display:none;}
+  .rh-stage .rs-hud .rs-hold {margin-inline-start:auto;}
   .rs-message span {font-size:var(--fs-sm);}
   .rs-hud {gap:var(--sp-3);}
   .rs-score {font-size:var(--fs-xl);}

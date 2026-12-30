@@ -38,6 +38,21 @@ function escape(e){
     document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]'))return;
   wide.value=false;
 }
+// A fading game is still in the document. Stop it from presenting itself as
+// a live modal or receiving keys after control returns to the song selector.
+function retireOverlay(el){
+  const owned=el.contains(document.activeElement)||document.activeElement===document.body;
+  el.inert=true;
+  el.removeAttribute('aria-modal');
+  for(const modal of el.querySelectorAll('[aria-modal=true]'))modal.removeAttribute('aria-modal');
+  if(!owned)return;
+  nextTick(()=>{
+    if(!r.active||r.run||r.result||r.pending||r.settingsPage||guide.value||
+       document.querySelector('dialog[open],[aria-modal=true]'))return;
+    if(document.activeElement!==document.body&&!el.contains(document.activeElement))return;
+    panel.value?.querySelector('.ld-page')?.focus({preventScroll:true});
+  });
+}
 function showGuide(){
   r.stopListening();guide.value=true;
 }
@@ -125,6 +140,7 @@ function navigate(e,i){
       <div class="rh-body" ref="panel" :class="{'rh-vinyl':r.tab==='library'}" :inert="r.run||r.result?true:undefined" id="rh-panel" role="tabpanel" :aria-labelledby="'rh-tab-'+r.tab">
       <div v-if="r.error" class="rh-feedback" role="alert">
         <Icon name="warn" :size="17"/><span>{{r.error}} <template v-if="r.conflict">· {{t('小节')}} {{r.conflict}}</template></span>
+        <button v-if="r.relink||r.music?.recording" class="rh-btn" @click="r.relinkRecording">{{t('检查关联')}}</button>
         <button class="rh-btn text icon rh-push" :aria-label="t('关闭')" @click="r.error=''"><Icon name="close"/></button>
       </div>
       <div class="rh-feedback" role="status" v-if="visible">
@@ -140,7 +156,7 @@ function navigate(e,i){
     <PublishDialog v-if="r.active&&r.publishForm" :source="r.publishForm" @close="r.publishForm=null"/>
     <RhythmSequence v-if="r.pending&&r.active" />
     <Teleport to="body">
-      <Transition name="rh-fade" mode="out-in">
+      <Transition name="rh-fade" mode="out-in" @before-leave="retireOverlay">
         <RhythmStage v-if="r.run" :key="r.run.key" :run="r.run" @leave="r.leave" @restart="r.retry" @finish="r.finish"/>
         <RhythmResult v-else-if="r.result"/>
       </Transition>

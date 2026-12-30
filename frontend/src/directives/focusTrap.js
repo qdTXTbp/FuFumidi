@@ -1,42 +1,55 @@
-// 简易焦点陷阱：让弹窗打开后将 Tab 循环限制在弹窗内部
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+// Trap Tab in the innermost visible dialog, including fixed-position controls.
+// An outer panel must not steal focus from a new modal during a transition.
+const selector = 'button,input,select,textarea,a[href],[tabindex],[contenteditable="true"]';
+const active = [];
+function eligible(node) {
+  if(!node?.isConnected||node.tabIndex<0||node.matches(':disabled')||
+    node.closest('[inert],[hidden],[aria-hidden="true"]')||!node.getClientRects().length)return false;
+  return getComputedStyle(node).visibility==='visible';
+}
+const controls=el=>Array.from(el.querySelectorAll(selector)).filter(eligible);
+const focus=el=>el?.focus({preventScroll:true});
 
 export const vFocusTrap = {
   mounted(el) {
     if (!el || el.dataset.focusTrap === '1') return;
     el.dataset.focusTrap = '1';
-    const onKey = (e) => {
-      if (e.key !== 'Tab') return;
-      const els = Array.from(el.querySelectorAll(FOCUSABLE))
-        .filter(x => x.offsetParent !== null || x === document.activeElement);
-      if (!els.length) return;
-      const first = els[0];
-      const last = els[els.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
+    const doc=el.ownerDocument;
+    const prev=doc.activeElement;
+    active.push(el);
+    const onKey = e => {
+      if(e.key!=='Tab'||e.defaultPrevented||e.isComposing||active.at(-1)!==el)return;
+      const els=controls(el);
+      const current=els.indexOf(doc.activeElement);
+      if(current<0||current===(e.shiftKey?0:els.length-1)){
         e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
+        focus(e.shiftKey?els.at(-1):els[0]);
       }
     };
-    el.addEventListener('keydown', onKey);
-    el._focusTrapCleanup = () => el.removeEventListener('keydown', onKey);
-    // 关闭后把焦点还给「打开它的那个控件」：否则焦点落在被移除的节点上，
-    // 浏览器把焦点丢回 body，键盘用户要重新 Tab 走一整套界面才能回到原处。
-    try { el._focusTrapPrev = document.activeElement; } catch (e) { el._focusTrapPrev = null; }
-    requestAnimationFrame(() => {
-      if (!el.contains(document.activeElement)) {
-        const first = el.querySelector(FOCUSABLE);
-        if (first) first.focus();
-      }
+    el.addEventListener('keydown',onKey);
+    const raf=requestAnimationFrame(()=>{
+      if(!el.isConnected||active.at(-1)!==el||el.contains(doc.activeElement))return;
+      const items=controls(el);
+      const start=items.find(x=>x.hasAttribute('autofocus'))||items[0];
+      if(start)focus(start);
+      else if(el.tabIndex<0){el.tabIndex=-1;focus(el);}
     });
+    el._focusTrapCleanup=()=>{
+      cancelAnimationFrame(raf);
+      el.removeEventListener('keydown',onKey);
+      delete el.dataset.focusTrap;
+      const index=active.indexOf(el);
+      if(index<0)return;
+      active.splice(index,1);
+      if(index!==active.length)return;
+      // Preserve an explicitly chosen destination, e.g. after changing pages.
+      if(doc.activeElement!==doc.body&&doc.activeElement?.isConnected&&!el.contains(doc.activeElement))return;
+      if(eligible(prev))focus(prev);
+      else if(active.length)focus(controls(active.at(-1))[0]);
+    };
   },
   unmounted(el) {
-    if (el._focusTrapCleanup) el._focusTrapCleanup();
-    try {
-      const prev = el._focusTrapPrev;
-      if (prev && prev !== document.body && prev.isConnected && typeof prev.focus === 'function') prev.focus();
-    } catch (e) { /* 打开者已不在文档里（切视图等），不强行找落点 */ }
-  },
+    el._focusTrapCleanup?.();
+    delete el._focusTrapCleanup;
+  }
 };

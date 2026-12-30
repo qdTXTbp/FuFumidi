@@ -1,4 +1,4 @@
-// `.fufumidi` 工程格式的测试。
+// `.fufu` 工程格式的测试。
 //
 // ★ 要验的三件事：
 //   1. **往返不丢字段** —— 存了再打开，音符/轨道/BPM 得原样回来
@@ -470,7 +470,7 @@ test('格式常量稳定（改了就是破坏性变更）', () => {
   assert.equal(FORMAT_ID, 'fufumidi-song');
   assert.equal(FORMAT_VERSION, 2);
   assert.equal(serializeProject(state({ tracks: [voiceTrack(), audioTrack()] })).json.version, 1);
-  assert.equal(PROJECT_EXT, 'fufumidi');
+  assert.equal(PROJECT_EXT, 'fufu');
 });
 
 test('明确空轨可往返，缺失素材仍保留报错路径', () => {

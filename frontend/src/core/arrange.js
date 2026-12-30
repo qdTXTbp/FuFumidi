@@ -224,19 +224,19 @@ export function moveClip(state, clipId, patch = {}) {
 
 /** 拖边改长度：edge='start'|'end'；start 边同步调 offset，保持素材内容不漂移 */
 export function resizeClip(state, clipId, edge, tick) {
-  const next = _clone(state);
-  const c = next.clips.find((x) => x.id === clipId);
-  if (!c) return next;
-  if (clipLocked(state,c)) return state;
+  const c = findClip(state,clipId);
+  if (!c || clipLocked(state,c)) return state;
   const t = Math.max(0, _num(tick, edge === 'start' ? c.startTick : c.endTick));
+  const changed = {...c};
   if (edge === 'start') {
-    const newStart = Math.min(t, c.endTick - 1);
-    c.offsetTick = Math.max(0, c.offsetTick + (newStart - c.startTick));
-    c.startTick = newStart;
+    // Extending past source zero must never shift the underlying notes.
+    changed.startTick = Math.max(c.startTick-c.offsetTick,Math.min(t,c.endTick-1));
+    changed.offsetTick = c.offsetTick+changed.startTick-c.startTick;
   } else {
-    c.endTick = Math.max(c.startTick + 1, t);
+    changed.endTick = Math.max(c.startTick + 1,t);
   }
-  return _withClips(next, next.clips);
+  if(c.startTick===changed.startTick && c.endTick===changed.endTick)return state;
+  return _withClips(state,state.clips.map(item=>item===c?changed:item));
 }
 
 export function splitClip(state, clipId, atTick) {
@@ -299,6 +299,28 @@ export function moveClips(state, ids, ticks, rows = 0) {
   return _withClips(state, state.clips.map(c => !picked.has(c.id) ? c : {
     ...c, startTick:c.startTick+dt, endTick:c.endTick+dt, trackId:state.tracks[lanes.get(c.trackId)+dr].id,
   }));
+}
+
+// In contrast to arrow-key nudging, dropping into empty space or onto a
+// locked lane must reject both axes. Reuse the same copy IDs through a drag.
+export function dragClips(state, ids, ticks, rows, batch = null) {
+  const picked=clipSelection(state,ids);
+  if (!picked.length || !Number.isInteger(rows) || anyLocked(state,picked)) return null;
+  const lanes=new Map(state.tracks.map((tr,i)=>[tr.id,i]));
+  for(const c of picked) {
+    const target=state.tracks[lanes.get(c.trackId)+rows];
+    if(!target || target.locked)return null;
+  }
+  const next=moveClips(state,ids,ticks,rows);
+  if (!batch || next===state) return next;
+  if (batch.ids.length!==picked.length) return null;
+  const copies=new Map(batch.state.clips.map(c=>[c.id,c]));
+  const moved=new Map(next.clips.map(c=>[c.id,c]));
+  const placed=picked.map((c,i)=>{
+    const pos=moved.get(c.id), copy=copies.get(batch.ids[i]);
+    return {...copy,trackId:pos.trackId,startTick:pos.startTick,endTick:pos.endTick};
+  });
+  return _withClips(batch.state,[...state.clips,...placed]);
 }
 
 export function removeClips(state, ids) {

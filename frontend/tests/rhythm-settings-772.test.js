@@ -1,3 +1,4 @@
+const lanes=6;
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boardKey, settings } from '../src/core/rhythm/chart.js';
@@ -12,7 +13,7 @@ const target=(at,end=at,lane=0,i=0)=>({at,end,kind:end===at?'tap':'hold',lane,pi
 function simulation(opts={},targets=[target(500)],lanes=6){
   const music={key,notes:targets.map(t=>({at:t.at,end:t.at+500,pitch:t.pitch,program:25,vel:90})),length:2300,bars:[]};
   const chart={mode:'fall',title:'Timing',source:'custom',version:1,targets,musicKey:key,events:[],extras:[],
-    ...(lanes===6?{lanes,algorithm:2,strategy:'smart'}:{})};
+    lanes,algorithm:2,strategy:'smart'};
   return new Session(music,chart,{level:'6',...opts},{countIn:0});
 }
 const press=(s,at,lane=0)=>s.input({kind:'down',token:'k:'+lane,lane,at});
@@ -41,7 +42,7 @@ test('Changing a modifier isolates the score without altering the stock board or
   applyModifiers(normal,{});
   assert.deepEqual(modifierFlags(normal),[]);
   assert.equal(boardKey(hash,normal),originalBoard);
-  for(const lanes of [4,6]){
+  {
     const sim=simulation({},undefined,lanes);
     press(sim,500);sim.advance(sim.timeLimit);
     const result=replay(sim);
@@ -52,8 +53,8 @@ test('Changing a modifier isolates the score without altering the stock board or
     }
   }
 });
-test('4K and 6K use wall-clock timing windows at half, normal and double speed',()=>{
-  for(const lanes of [4,6])for(const speed of [.5,1,2]){
+test('6K uses wall-clock timing windows at half, normal and double speed',()=>{
+  for(const speed of [.5,1,2]){
     for(const [noteMode,delay,grade] of [
       ['easy',64,'perfect'],['easy',120,'good'],['easy',178,'ok'],['easy',204,'miss'],
       [null,44,'perfect'],[null,90,'good'],[null,150,'ok'],[null,152,'miss'],
@@ -67,7 +68,7 @@ test('4K and 6K use wall-clock timing windows at half, normal and double speed',
   }
 });
 test('Hard notes require a timely release, including early, late, missing and corrected releases',()=>{
-  for(const lanes of [4,6])for(const speed of [.5,1,2]){
+  for(const speed of [.5,1,2]){
     for(const [head,delta,grade] of [[0,0,'perfect'],[52,0,'good'],[0,-52,'good'],[0,100,'ok'],[0,-102,'miss'],[0,104,'miss'],[0,null,'miss']]){
       const s=simulation({noteMode:'hard',speed},[target(500,1100)],lanes);
       press(s,500+head*speed);
@@ -109,7 +110,9 @@ test('Keyboard presets, swaps and calibration are independent per device and mod
   assert.equal(KEY_PRESETS[6][0].map(keyName).join(''),'ASDJKL');
   assert.equal(KEY_PRESETS[6][1].map(keyName).join(''),'SDFJKL');
   assert.equal(KEY_PRESETS[6][2].map(keyName).join(''),'ZXCNM,');
-  for(const n of [4,6])for(const before of KEY_PRESETS[n]){
+  assert.equal(KEY_PRESETS[4],undefined);
+  const n=6;
+  for(const before of KEY_PRESETS[n]){
     assert.equal(validKeys(before,n),true);
     const after=remapKeys(before,0,before[1]);
     assert.equal(validKeys(after,n),true);

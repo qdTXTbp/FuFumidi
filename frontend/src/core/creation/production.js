@@ -111,6 +111,7 @@ async function scorePages(xml,parts,spec,send,signal,progress){
   }
 }
 export async function chartBytes(bytes,options,signal,progress=()=>{}) {
+  ensure(options?.lanes===6,'invalidChart');
   const [{decodeScore},{makePack,openPack},{autoChart}]=await Promise.all([
     import('../rhythm/score.js'),import('../rhythm/package.js'),import('../rhythm/chart.js')]);
   const music=await decodeScore(bytes,{title:options.name});

@@ -21,6 +21,7 @@ export interface FormatRequest {
 }
 export interface FormatBridge {
   choose():Promise<FormatResult>
+  library(audioId:string):Promise<FormatResult & {sourceVersion?:string}>
   drop(files: File[]):Promise<FormatResult>
   release(ids:string[]):Promise<FormatResult>
   inspect(id:string,page?:number):Promise<FormatResult>
@@ -360,6 +361,7 @@ export interface UpdateRelease {
 }
 
 export interface Settings {
+  window_close_action?: 'ask' | 'tray' | 'quit';
   'ai.enabled'?: boolean;
   'ai.provider_cmd'?: string;
   'ai.source'?: 'manual'|'environment';
@@ -820,11 +822,9 @@ export interface ProjectSaveRequest {
   /** `serializeProject()` 产出的清单 */
   json: any;
   assets?: ProjectAssetSource[];
-  /** 旧包原路径禁止写入。revision 用于检查当前文件是否在外部被修改。 */
-  originalPath?: string;
+  /** revision 用于检查当前文件是否在外部被修改。 */
   currentPath?: string;
   revision?: string;
-  migratedAt?: string;
   filePath?: string;
   suggestName?: string;
 }
@@ -835,7 +835,6 @@ export interface ProjectSaveResult {
   error?: string;
   filePath?: string;
   revision?: string;
-  migratedAt?: string;
   code?: string;
   missingIds?: string[];
   /** 缺少源文件时中止保存，原件保持不变。 */
@@ -843,7 +842,6 @@ export interface ProjectSaveResult {
 }
 
 export interface ProjectOpenResult {
-  legacy?: boolean;
   revision?: string;
   code?: string;
   ok: boolean;
@@ -1176,6 +1174,15 @@ export interface StorageReport {
 }
 
 export interface TaskItem {
+  inference?: {
+    position: number; startedAt: number | null;
+    active: number; waiting: number; sharedLimit: number;
+  };
+  resources?: {
+    gpuTotalMiB: number; gpuFreeMiB: number; gpuReserveMiB: number; gpuSharedLimit: number;
+    pressure: 'normal' | 'low' | 'critical'; sampledAt: number;
+    activeInference: number; queuedInference: number;
+  };
   issue?: EngineIssue;
   id: string;
   kind: string;
@@ -1306,7 +1313,133 @@ export type McpStatus = {
 export type McpRequest = { op: 'cancel'; id: string } | {
   op: 'run'; id: string; clientId: string; group: 'snapshot' | 'app' | 'editor'; name: string; args: Record<string, unknown>;
 };
+export type LocalAudioRow = {
+  id:string; fp:string; path:string; displayName:string; folder:string;
+  title:string; album:string; artist:string; genre:string; year:string; tags?:string; trackNumber:number;
+  duration:number; dur:number; added:number; startSec?:number; endSec?:number; size:number; mtimeMs:number;
+  embedded:boolean; coverVersion?:number; hasLyrics:boolean; gain:number; peak:number;
+  tagRevision?:string; tagChanges?:LocalAudioTag[]; tagUndo?:boolean;
+  bitrate:number; sampleRate:number; bits:number; channels:number; container:string; codec:string; mime:string;
+};
+type LocalAudioTag = 'title' | 'artist' | 'album' | 'genre' | 'year' | 'trackNumber' | 'cover';
+type LocalAudioReply<T> = Promise<T | {error:string}>;
+type LocalAudioImport = {cancelled?:boolean;count:number;duplicates:number;failures:number;
+  errors?:Array<{name:string;error:string}>;lists?:Array<{name:string;songIds:string[];
+    manifestKey:string;sequenceKey:string;incomplete:boolean}>};
+export interface LocalAudioBridge {
+  page(after?:number):LocalAudioReply<{rows:LocalAudioRow[];next:number;more:boolean}>;
+  import(kind:'files'|'folder',copy?:boolean):LocalAudioReply<LocalAudioImport>;
+  drop(files:File[],copy?:boolean):LocalAudioReply<LocalAudioImport>;
+  cancel(key:string):LocalAudioReply<boolean>;
+  open(id:string,force?:boolean,slot?:'play'|'next'|'rhythm'|'video'):LocalAudioReply<{url:string;decoded:boolean;duration:number;
+    source?:Pick<LocalAudioRow,'path'|'folder'|'displayName'|'mtimeMs'|'size'>}>;
+  analyze(id:string):LocalAudioReply<{duration:number;peaks:Array<[number,number]>;onsets:number[]}>;
+  frames(id:string,startSec:number,duration:number,fps:number):LocalAudioReply<Array<{
+    time:number;bands:Float32Array;left:Float32Array;right:Float32Array;rms:number;beat:number}>>;
+  onAnalysis(cb:(data:{id:string;percent:number})=>void):()=>void;
+  close(url:string):LocalAudioReply<boolean>;
+  detail(id:string,part:'cover'|'lyrics'|'location'):LocalAudioReply<{data:string}|boolean>;
+  labels(id:string,values:Partial<LocalAudioRow>):LocalAudioReply<LocalAudioRow>;
+  cover(id:string,reset?:boolean):LocalAudioReply<LocalAudioRow|{cancelled:true}>;
+  writeTags(id:string,revision:string,targets:LocalAudioTag[]|['undo']):LocalAudioReply<LocalAudioRow>;
+  locate(id:string):LocalAudioReply<(LocalAudioRow & {relocatedIds?:string[]})|{cancelled:true}>;
+  hide(id:string):LocalAudioReply<boolean>;
+  export(ids:string[],format:'m3u'|'m3u8'|'pls'):LocalAudioReply<{count:number}|{cancelled:true}>;
+  onBatch(cb:(batch:LocalAudioImport & {rows:LocalAudioRow[];visited:number})=>void):()=>void;
+}
+export type DsStudioPath = 'python' | 'environment' | 'workspace' | 'repo' | 'source' | 'vocoder' | 'vocoderRepo' | 'bank' |
+  'config' | 'dictionary' | 'pretrained' | 'peCheckpoint' | 'sofaModel' | 'companion';
+export interface DsStudioReviewItem {
+  name: string;
+  source: string;
+  status: 'accepted' | 'review' | 'rejected';
+  reason: string;
+  reasons: string[];
+  split?: 'train' | 'valid';
+  language?: string;
+  material?: string;
+  sampleRate?: number;
+  channels?: number;
+  seconds?: number;
+  peak?: number;
+  rmsDB?: number;
+  f0Min?: number;
+  f0Max?: number;
+  clipped?: number;
+}
+export interface DsStudioRequest extends Partial<Record<Exclude<DsStudioPath,'environment'>,string>> {
+  action: 'probe' | 'inspect' | 'estimate' | 'prepare' | 'train' | 'export' | 'validate';
+  language?: string;
+  origin?: string;
+  authorized?: boolean;
+  material?: 'singing' | 'speech' | 'mixed' | 'choir' | 'reverb' | 'unknown';
+  groups?: Record<string,string>;
+  device?: 'cpu' | 'cuda';
+  target?: 'acoustic' | 'variance' | 'duration' | 'vocoder';
+  mode?: 'scratch' | 'finetune' | 'vocoder';
+  pe?: 'parselmouth' | 'rmvpe' | 'harvest';
+  steps?: number;
+  interval?: number;
+  smoke?: boolean;
+  resume?: boolean;
+  autoExport?: boolean;
+  companionConfirmed?: boolean;
+  autoDuration?: boolean;
+  takeCacheGiB?: number;
+  autoAlign?: boolean;
+}
+export interface DsStudioResult {
+  ok: boolean;
+  stage?: string;
+  code?: string;
+  error?: string;
+  cancelled?: boolean;
+  report?: string;
+  output?: string;
+  summary?: {
+    ready?: boolean; python?: string; missing?: string[]; warnings?: string[];
+    pythonPath?: string; repo?: string; device?: 'cpu'; reused?: boolean;
+    gpuFreeBytes?: number; gpuTotalBytes?: number; requiredBytes?: number; freeBytes?: number;
+    count?: number; accepted?: number; rejected?: number; review?: number; cached?: number;
+    seconds?: number; trainCount?: number; validationCount?: number; phones?: string[];
+    f0Min?: number; f0Max?: number; sampleRate?: number; hopSize?: number;
+    autoAligned?: number; autoNotes?: number; alignmentCache?: number;
+    steps?: number; checkpoint?: string; inferenceMs?: number; samples?: number; peak?: number;
+    verified?: boolean; installable?: boolean; installIssue?: string;
+    [name: string]: unknown;
+  };
+}
+export interface DsStudioProgress {
+  id: string;
+  action: DsStudioRequest['action'] | 'install' | 'setup';
+  status: 'running' | 'done' | 'error' | 'canceled';
+  stage: string;
+  done: number;
+  total: number;
+  message: string;
+  result?: DsStudioResult;
+}
+type DsStudioResponse = {ok: boolean; id?: string; code?: string; error?: string; canceled?: boolean};
+export interface DsStudioSetupPlan {
+  id:string; environment:string; python:string; repo:string; reusable:boolean; estimated:boolean;
+  freeBytes:number; peakBytes:number; downloadBytes:number; revision:string;
+  packages:{name:string; version:string; bytes:number; source:string}[];
+}
+export interface DsStudioBridge {
+  defaults(): Promise<DsStudioResponse & {python?: string; vocoder?: string; environment?: string; repo?: string; device?: 'cpu'; setupIssue?: string}>;
+  setupPlan(options?:{environment?:string;python?:string;repo?:string}):Promise<DsStudioResponse & Partial<DsStudioSetupPlan>>;
+  setup(options:{id:string;confirmed:true}):Promise<DsStudioResponse>;
+  pick(kind: DsStudioPath): Promise<DsStudioResponse & {path?: string}>;
+  start(request: DsStudioRequest): Promise<DsStudioResponse>;
+  cancel(id: string): Promise<DsStudioResponse>;
+  result(id: string): Promise<DsStudioResponse & Partial<Omit<DsStudioProgress, 'done'|'total'|'message'>>>;
+  review(id: string, filter?: DsStudioReviewItem['status'] | 'all', offset?: number):
+    Promise<DsStudioResponse & {total?: number; items?: DsStudioReviewItem[]}>;
+  install(options: {id:string;name:string}): Promise<DsStudioResponse>;
+  onProgress(callback: (event: DsStudioProgress) => void): () => void;
+}
 export interface FuBridge {
+  localAudio?:LocalAudioBridge;
   mcp?: {
     status(): Promise<McpStatus>;
     setAccess(next: { enabled: boolean; profile: McpProfile; confirmed?: boolean }): Promise<McpStatus>;
@@ -1412,6 +1545,8 @@ export interface FuBridge {
     minimize(): void;
     toggleMaximize(): void;
     close(): void;
+    onCloseRequest(cb:(request:{id:number; mode:'ask'|'quit'; tray:boolean; tasks:boolean; blocked:boolean})=>void):()=>void;
+    answerClose(reply:{id:number;action:'shown'|'cancel'|'tray'|'quit';visible?:boolean;remember?:boolean;confirmed?:boolean}):Promise<{ok:boolean;code?:string}>;
     getState(): Promise<{ maximized: boolean; fullScreen?: boolean }>;
     onState(cb: (s: { maximized: boolean; fullScreen?: boolean }) => void): () => void;
   };
@@ -1456,7 +1591,8 @@ export interface FuBridge {
      ★ 契约漂移实例：桥与主进程 2026 年就实现了它，类型表里一直没写，
        于是 app.ts 里两处调用报 TS2339 —— 类型漏一个成员 = 调用方永远"看不见"这个能力。 */
   pickCover(): Promise<{ ok?: boolean; canceled?: boolean; dataUrl?: string; error?: string }>;
-  pickFile(opts: any): Promise<string | null>;
+  pickFile(opts: {multi:true; filters?:Array<{name:string; extensions:string[]}>}):Promise<string[] | null>;
+  pickFile(opts: {multi?:false; filters?:Array<{name:string; extensions:string[]}>}):Promise<string | null>;
   /** 选目录；defaultPath 可指定对话框初始位置（省略则从系统默认位置开始） */
   pickDirectory(opts?: { defaultPath?: string }): Promise<string | null>;
   readSoundFont(p: string): Promise<Uint8Array | null>;
@@ -1477,10 +1613,14 @@ export interface FuBridge {
      begin → 多次 write（data 为编码后的字节片段）→ end（封装 MP4，弹保存对话框）。
      container: 'h264'（WebCodecs 硬件编码，Annex B）| 'webm'（MediaRecorder 回退路径）。
      targetPath 仅供自动化冒烟跳过对话框，界面不传。 */
-  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg' }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string }>;
-  videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; error?: string }>;
+  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg'; estimatedBytes?: number; width?: number; height?: number }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string; code?: string }>;
+  videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; canceled?: boolean; code?: string; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
-  videoExportEnd(opts: { id: string; saveCopy?: boolean; fps?: number; duration?: number; audio?: any; audioOffset?: number; name?: string; targetPath?: string }): Promise<GeneralResult & { bytes?: number; copy?: boolean }>;
+  videoExportEnd(opts: { id: string; saveCopy?: boolean; name?: string; targetPath?: string } & (
+    | { fps?: number; duration?: number; audio?: any; audioOffset?: number; localAudio?: never }
+    /** startSec is relative to the indexed track or CUE. Duration is in output seconds. */
+    | { fps: number; duration: number; audio?: never; audioOffset?: never; localAudio: { id: string; startSec?: number; rate?: number } }
+  )): Promise<GeneralResult & { bytes?: number; copy?: boolean; code?: string; tracks?: Partial<Record<'vide' | 'soun', { start: number; end: number }>> }>;
   gptVoices(choose?: boolean): Promise<{
     canceled?: boolean; error?: string; detected?: boolean; repo?: string;
     profiles?: Record<string, string[]>;
@@ -1575,6 +1715,7 @@ export interface FuBridge {
 
   // DiffSinger 模块化集成（未启用模块时 status 返回 enabled=false，组件零下载）
   // opts.force：跳过主进程 30s 依赖缓存强制重探（GPU 增强包安装/卸载后调用）
+  dsStudio: DsStudioBridge;
   diffsingerStatus(opts?: { force?: boolean }): Promise<DiffsingerStatus>;
   diffsingerSetEnabled(on: boolean): Promise<GeneralResult & { enabled?: boolean }>;
   diffsingerInstallRuntime(): Promise<GeneralResult>;
@@ -1808,7 +1949,7 @@ export interface FuBridge {
   notify(ev: string, payload: any): void;
   openEditGuide(): Promise<GeneralResult>;
 
-  /** 歌声工程文件（`.fufumidi` 自包含包） */
+  /** 歌声工程文件（`.fufu` 自包含包） */
   project: {
     save(payload: ProjectSaveRequest): Promise<ProjectSaveResult>;
     open(): Promise<ProjectOpenResult>;
@@ -1833,5 +1974,5 @@ export interface StorageMaintenance {
   intervalDays:number;
   keepDays:number;
   running:boolean;
-  last:{at:number;bytes:number;files:number;skipped:number}|null;
+  last:{at:number;bytes:number;files:number;skipped:number;freeBeforeBytes?:number;freeAfterBytes?:number}|null;
 }

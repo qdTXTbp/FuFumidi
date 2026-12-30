@@ -41,8 +41,12 @@ test('创作页四个标题与对应页签使用同一图标', () => {
   const views = { transcribe: 'Transcribe', convert: 'Convert', score: 'ScoreConvert', format: 'Format' };
   for (const { id, ic, label } of CREATE_TABS) {
     const template = parse(read('views/View' + views[id] + '.vue')).descriptor.template.content;
-    const titleIcon = template.match(/class="(?:page-ic|fc-symbol)"[^>]*>\s*<Icon\b[^>]*?\bname="([^"]+)"/);
-    assert.equal(titleIcon?.[1], ic, label);
+    assert.ok(template.includes('<CreationHeading tab="' + id + '"'), label);
+    const heading = read('components/creation/CreationHeading.vue');
+    assert.match(heading, /CREATE_TABS\.find\(x => x.id === props.tab\)/);
+    assert.ok(heading.includes('<Icon :name="item.ic"'));
+    assert.ok(heading.includes('t(item.label)'));
+    assert.ok(icons.has(ic), ic);
   }
 });
 

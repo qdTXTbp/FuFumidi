@@ -4,6 +4,27 @@ const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 function filePathFor(f) { try { return webUtils.getPathForFile(f); } catch (e) { return null; } }
 
 contextBridge.exposeInMainWorld('fuBridge', {
+  localAudio: {
+    page: (after=0) => ipcRenderer.invoke('local-audio:page',after),
+    import: (kind,copy=false) => ipcRenderer.invoke('local-audio:import',kind==='folder'?'folder':'files',copy),
+    drop: (files,copy=false) => ipcRenderer.invoke('local-audio:import','drop',copy,Array.from(files || [],filePathFor).filter(Boolean)),
+    cancel: key => ipcRenderer.invoke('local-audio:cancel',key),
+    open: (id,force=false,slot='play') => ipcRenderer.invoke('local-audio:open',id,force,slot),
+    analyze: id=>ipcRenderer.invoke('local-audio:analyze',id),
+    frames: (id,startSec,duration,fps)=>ipcRenderer.invoke('local-audio:frames',id,startSec,duration,fps),
+    onAnalysis: cb=>{const listener=(_event,data)=>cb(data);ipcRenderer.on('local-audio:analysis',listener);
+      return ()=>ipcRenderer.removeListener('local-audio:analysis',listener);},
+    close: url => ipcRenderer.invoke('local-audio:close',url),
+    detail: (id,part) => ipcRenderer.invoke('local-audio:detail',id,part),
+    labels: (id,values) => ipcRenderer.invoke('local-audio:labels',id,values),
+    cover: (id,reset=false) => ipcRenderer.invoke('local-audio:cover',id,reset),
+    writeTags: (id,revision,targets) => ipcRenderer.invoke('local-audio:write-tags',id,revision,targets),
+    locate: id => ipcRenderer.invoke('local-audio:locate',id),
+    hide: id => ipcRenderer.invoke('local-audio:hide',id),
+    export: (ids,format) => ipcRenderer.invoke('local-audio:export',ids,format),
+    onBatch: cb => { const listener=(_event,batch)=>cb(batch); ipcRenderer.on('local-audio:batch',listener);
+      return ()=>ipcRenderer.removeListener('local-audio:batch',listener); },
+  },
   rhythm: {
     scenes: () => ipcRenderer.invoke('rhythm:scenes'),
     scene: (op,id) => ipcRenderer.invoke('rhythm:scene',op,id),
@@ -50,6 +71,12 @@ contextBridge.exposeInMainWorld('fuBridge', {
     minimize: () => ipcRenderer.send('win:minimize'),
     toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
     close: () => ipcRenderer.send('win:close'),
+    onCloseRequest: (cb) => {
+      const listener = (_e, request) => cb(request);
+      ipcRenderer.on('win:closeRequest', listener);
+      return () => ipcRenderer.removeListener('win:closeRequest', listener);
+    },
+    answerClose: reply => ipcRenderer.invoke('win:answerClose', reply),
     getState: () => ipcRenderer.invoke('win:getState'),
     onState: (cb) => {
       const f = (_e, s) => cb(s);
@@ -176,6 +203,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   pickMusicXML: () => ipcRenderer.invoke('dialog:pickMusicXML'),
   formats: {
     choose: () => ipcRenderer.invoke('format:choose'),
+    library: audioId => ipcRenderer.invoke('format:library',audioId),
     drop: files => ipcRenderer.invoke('format:drop',Array.from(files || []).map(filePathFor).filter(Boolean)),
     release: ids => ipcRenderer.invoke('format:release',ids),
     inspect: (id,page) => ipcRenderer.invoke('format:inspect',{id,page}),
@@ -344,6 +372,22 @@ contextBridge.exposeInMainWorld('fuBridge', {
   utauCancelVoicebankDownload: (id) => ipcRenderer.invoke('utau:cancelVoicebankDownload', id),
   onVoicebankProgress: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('utau:voicebankProgress', w); return () => ipcRenderer.removeListener('utau:voicebankProgress', w); },
   // DiffSinger 模块化集成：启用开关 / 组件安装 / 声库管理 / 渲染（未启用时零下载）
+  dsStudio: {
+    defaults: () => ipcRenderer.invoke('ds-studio:defaults'),
+    setupPlan: (opts = {}) => ipcRenderer.invoke('ds-studio:setup-plan', opts),
+    setup: (opts) => ipcRenderer.invoke('ds-studio:setup', opts),
+    pick: (kind) => ipcRenderer.invoke('ds-studio:pick', kind),
+    start: (request) => ipcRenderer.invoke('ds-studio:start', request),
+    result: (id) => ipcRenderer.invoke('ds-studio:result', id),
+    review: (id, filter = 'all', offset = 0) => ipcRenderer.invoke('ds-studio:review', { id, filter, offset }),
+    cancel: (id) => ipcRenderer.invoke('ds-studio:cancel', id),
+    install: (opts) => ipcRenderer.invoke('ds-studio:install', opts),
+    onProgress: (cb) => {
+      const listener = (_event, payload) => cb(payload);
+      ipcRenderer.on('ds-studio:progress', listener);
+      return () => ipcRenderer.removeListener('ds-studio:progress', listener);
+    },
+  },
   diffsingerStatus: (opts) => ipcRenderer.invoke('diffsinger:status', opts),
   diffsingerSetEnabled: (on) => ipcRenderer.invoke('diffsinger:setEnabled', on),
   diffsingerInstallRuntime: () => ipcRenderer.invoke('diffsinger:installRuntime'),

@@ -58,6 +58,19 @@ test('Chord feedback coalesces independently of the judgement and combo channels
   assert.equal(ctx.nodes.length,7);
   fx.stop();
 });
+test('pausing preserves the separate combo-break trim while a new pass resets the streak',()=>{
+  const context=graph();
+  const clock=new MusicClock({notes:[]},{targets:[],extras:[]},{speed:1,volume:.7},
+    {context,feedback:{key:0,hit:0,wrong:1,break:0}});
+  clock.seek(0);
+  const earned=()=>clock.fx.judge({grade:'perfect',points:1,lane:5},{kind:'tap'},12);
+  const missed=()=>clock.fx.judge({grade:'miss',points:0,lane:5},{kind:'hold'},0);
+  earned();clock.freeze();clock.resume();missed();
+  assert.equal(context.nodes.length,0);
+  earned();clock.seek(0);missed();
+  assert.equal(context.nodes.length,1);
+  clock.close();
+});
 const header=()=>new Uint8Array(Buffer.from('RIFF1234WAVEhello'));
 test('Feedback follows the three displayed grades and keeps a simultaneous hold tail audible',()=>{
   const ctx=graph(),fx=feedback(ctx,ctx.destination,()=>feel());

@@ -4,6 +4,8 @@ import { useAppStore } from '../../stores/app';
 import { useSingerStore } from '../../stores/singer';
 import { createStudio, readStudio, studioDocument } from '../../core/studio_project.js';
 import { runStudioEdit, studioHistory } from '../../core/studio_history.js';
+import { hasPointerDrag } from '../../core/direct-manipulation.js';
+import { focusMenuButton } from '../../core/menu.js';
 import { syncVocalClock } from '../../core/studio_link.js';
 import { protectWrite } from '../../core/updateGuard';
 import { t } from '../../core/i18n.js';
@@ -152,7 +154,7 @@ function bind(tr) {
   });
 }
 function historyKey(e) {
-  if (!active.value || props.launcher || props.vocalTab || app.view !== 'views' || e.isComposing || e.defaultPrevented ||
+  if (!active.value || props.launcher || props.vocalTab || app.view !== 'views' || e.isComposing || e.defaultPrevented || hasPointerDrag(window) ||
     !(e.ctrlKey || e.metaKey) || e.altKey || e.target?.closest?.('input,textarea,select,[contenteditable=true],[role=dialog]')) return;
   const key = e.key.toLowerCase();
   if (key === 's' && !e.shiftKey) {
@@ -179,7 +181,7 @@ defineExpose({newProject, saveProject, openProject, active, lock});
   </template>
   <div v-else class="studio-bar card" data-guide="studio-bar">
     <div class="studio-tools" :class="{ expanded:toolsExpanded }">
-    <div class="studio-controls">
+    <div class="studio-controls" role="group" :aria-label="t('工程')" @keydown="focusMenuButton">
       <button class="btn sm" :class="{ primary: !song && !props.vocalEditor }" :disabled="lock" @click="newProject"><Icon name="plus" :size="14" />{{ t('新建工程') }}</button>
       <button class="btn sm" :disabled="lock" @click="openProject"><Icon name="folder" :size="14" />{{ t('打开工程') }}</button>
       <button v-if="props.vocalEditor" class="btn sm" :class="{ primary: props.vocalEditor.dirty }" data-guide="sing-save" :disabled="lock" :title="t('保存到当前工程文件（Ctrl+S）')" @click="saveProject()"><Icon name="save" :size="14" />{{ t('保存工程') }}</button>

@@ -1,5 +1,5 @@
 import { digest, decodeScore } from './score.js';
-import { get, save, remove, installPack } from './archive.js';
+import { get, save, remove, installPack, supportedEntry } from './archive.js';
 import { joinAsset, openPack, makePack } from './package.js';
 import { findLocalMidi } from './match.js';
 import { readSelection, LIBRARY } from './repertoire.js';
@@ -16,7 +16,7 @@ export async function introduction(){
   const src=await autoChart(music,{mode:'story',lanes:6,level:'6'});
   const chart={...src,title:music.title,author:'FuFumidi',source:'custom',scene:first.scene,goal:72};
   const value=await makePack({chart,bytes,music,id:'local-selection',kind:'light'});
-  Object.assign(value.row,{musicKey:music.key,lanes:6,level:'6',duration:music.length,targets:chart.targets.length});
+  Object.assign(value.row,{musicKey:music.key,level:'6',duration:music.length,targets:chart.targets.length});
   return value;
 }
 // Keep offsets instead of retaining video and audio buffers in the catalogue.
@@ -46,6 +46,7 @@ export function estimateTransfer(row,keys,installed=false,media=true,index=null)
   return {required,reused};
 }
 export async function installLevel(bytes,expected) {
+  if(expected&&!supportedEntry(expected))throw Error('invalidChart');
   const {record,missing,bytes:midi}=expected?.schema===2?await inspect(expected,bytes,findLocalMidi):await openPack(bytes,findLocalMidi,expected);
   if(expected?.schema===2)Object.assign(record,{level:expected.level,license:expected.license,minimum:expected.minimum,credit:expected.credit});
   const saved=await installPack(record,new Map(record.midiHash?[[record.midiHash,midi]]:[]));
@@ -59,6 +60,7 @@ const vault={
 // Local volumes can arrive in any order. Keep verified parts even when an
 // earlier volume is missing, and make complete assets available immediately.
 export async function importParts(record,chunks,{canceled=()=>false,index,storage=vault}={}){
+  if(record.chart&&record.chart.lanes!==6)throw Error('invalidChart');
   const expected=new Map(record.assets.flatMap(a=>a.parts.map(p=>[p.hash,p.size])));
   for(const [hash,read] of chunks){
     if(!expected.has(hash))continue;
@@ -73,6 +75,7 @@ export async function importParts(record,chunks,{canceled=()=>false,index,storag
 export async function attachParts(record,fetchPart,{
   canceled=()=>false,progress=()=>{},index,storage=vault,partial=false,
 }={}){
+  if(record.chart&&record.chart.lanes!==6)throw Error('invalidChart');
   const fresh=()=>{if(canceled())throw Error('canceled');};
   const locations=new Map(index);
   const pending=[];

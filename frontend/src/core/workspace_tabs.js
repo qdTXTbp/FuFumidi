@@ -38,3 +38,19 @@ export function tabParent(view, tab) {
   if (view === 'views' && ['viz', 'score'].includes(tab)) return 'music';
   return view;
 }
+
+// Only the view buttons take part. The project and file actions stay in normal Tab order.
+export function navigateWorkspace(event, select) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.isComposing) return;
+  const items = Array.from(event.currentTarget.querySelectorAll(':scope > button[data-view]:enabled'));
+  const here = items.indexOf(event.target);
+  if (here < 0) return;
+  const next = { ArrowLeft:here-1, ArrowRight:here+1, Home:0, End:items.length-1 }[event.key];
+  if (!Number.isInteger(next)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const item = items[(next+items.length)%items.length];
+  item.focus({preventScroll:true});
+  item.scrollIntoView({block:'nearest',inline:'nearest'});
+  if (item !== event.target) select(item.dataset.view);
+}

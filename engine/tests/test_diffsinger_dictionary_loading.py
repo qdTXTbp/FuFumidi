@@ -79,3 +79,25 @@ def test_txt_count_uses_actual_nonempty_entries(tmp_path):
     assert (name, count) == ('dictionary-zh.txt', 1)
     assert dictionary.query('a') == ['a']
     assert warnings
+
+def test_inspect_unprefixed_english_and_chinese_priority(tmp_path):
+    en = DICTIONARY.replace('zh/', '')
+    (tmp_path / 'dsdict-en.yaml').write_text(en, encoding='utf-8')
+    inspect = g2p.inspect_ds_dictionary
+    assert inspect(tmp_path, [], []) == (['en'], 'dsdict-en.yaml', 3)
+    # A stray phone prefix cannot make a missing dictionary selectable.
+    assert inspect(tmp_path, ['en', 'zh'], []) == (['en'], 'dsdict-en.yaml', 3)
+    (tmp_path / 'dsdict-zh.yaml').write_text(DICTIONARY, encoding='utf-8')
+    assert inspect(tmp_path, ['en', 'zh'], []) == (['zh', 'en'], 'dsdict-zh.yaml', 3)
+
+
+def test_inspect_shared_and_legacy_dictionary(tmp_path):
+    inspect = g2p.inspect_ds_dictionary
+    with pytest.raises(g2p.RenderError):
+        inspect(tmp_path, [], [])
+    (tmp_path / 'dictionary-ja.txt').write_text('あ\ta\n', encoding='utf-8')
+    warnings = []
+    assert inspect(tmp_path, [], warnings) == (['ja'], 'dictionary-ja.txt', 1)
+    assert len(warnings) == 1
+    (tmp_path / 'dsdict.yaml').write_text(DICTIONARY, encoding='utf-8')
+    assert inspect(tmp_path, ['en', 'zh'], []) == (['zh', 'en'], 'dsdict.yaml', 3)

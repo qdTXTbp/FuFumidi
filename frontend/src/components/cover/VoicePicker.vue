@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onDeactivated, ref, watch } from 'vue';
 import { t } from '../../core/i18n.js';
 import { searchVoices } from '../../core/cover_references.js';
 import Icon from '../Icon.vue';
@@ -23,12 +23,29 @@ const supportsFilter = computed(() => props.singers.some(s => s.ready && s.f0 ==
 const rows = computed(() => searchVoices(pitched.value && supportsFilter.value
   ? props.singers.filter(s => s.f0 === true) : props.singers,query.value,pinned.value));
 const active = computed(() => props.singers.find(row => row.id===selected.value));
-watch(() => props.singers,() => {open.value=false;});
+function dismiss() {
+  open.value=false;
+  query.value='';
+}
+watch(() => props.singers,dismiss);
+onDeactivated(dismiss);
 async function toggle() {
-  open.value = !open.value;
+  const opening = !open.value;
+  open.value = opening;
   query.value = '';
   await nextTick();
-  (open.value ? field.value : button.value)?.focus();
+  if (opening === open.value) (opening ? field.value : button.value)?.focus();
+}
+function searchKey(event) {
+  if (!open.value || event.isComposing || event.defaultPrevented) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    toggle();
+  } else if (event.key === 'Enter' && event.target === field.value) {
+    event.preventDefault();
+    pick(rows.value.find(s => s.ready));
+  }
 }
 function pin(id) {
   pinned.value = pinned.value.includes(id) ? pinned.value.filter(row => row!==id) : [...pinned.value,id];
@@ -42,7 +59,7 @@ function pick(row) {
 }
 </script>
 <template>
-  <div class="voices" @keydown.esc.stop="open && toggle()">
+  <div class="voices" @keydown="searchKey">
     <div class="voice-bar">
       <select class="text-input" data-guide="cover-singer" v-model="selected" :aria-label="t('角色音色')" @change="emit('picked');open=false">
         <option v-if="!selected" value="" disabled>{{t('请选择可用音色')}}</option>
@@ -57,7 +74,7 @@ function pick(row) {
         <input type="checkbox" v-model="pitched"/> {{t('仅看可移调音色')}}
       </label>
       <input class="text-input" ref="field" v-model="query" type="search" :aria-label="t('搜索音色')"
-        :placeholder="t('名称、架构、标签')" @keydown.enter.prevent="!$event.isComposing && pick(rows.find(s=>s.ready))"/>
+        :placeholder="t('名称、架构、标签')"/>
       <div class="voice-list">
         <div class="voice-row" v-for="s in rows" :key="s.id">
           <button class="voice-name" :disabled="!s.ready" :aria-pressed="selected===s.id" @click="pick(s)"

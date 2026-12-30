@@ -57,7 +57,7 @@ const check=async name=>{
 };
 async function setUp(v){
   return new Promise((resolve,reject)=>{
-    const request=indexedDB.open('FuFumidi-Rhythm',1);
+    const request=indexedDB.open('FuFumidi-Rhythm');
     request.onupgradeneeded=()=>{for(const id of ['songs','drafts','replays','records','profile','assets','packs','metadata'])request.result.createObjectStore(id);};
     request.onsuccess=()=>{
       const db=request.result,tx=db.transaction(['replays','records','songs','metadata','profile'],'readwrite');
@@ -72,7 +72,7 @@ async function setUp(v){
 async function wallet(){
   return await app.eval('('+function(){
     return new Promise((resolve,reject)=>{
-      const request=indexedDB.open('FuFumidi-Rhythm',1);
+      const request=indexedDB.open('FuFumidi-Rhythm');
       request.onsuccess=()=>{
         const db=request.result;
         const data=db.transaction('profile').objectStore('profile').get('recitalWallet');

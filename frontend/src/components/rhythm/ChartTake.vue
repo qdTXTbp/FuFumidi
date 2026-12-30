@@ -57,6 +57,8 @@ async function begin(){
     audio.seek(sim.now,sim.start);ready=true;
     const update=()=>{
       if(stopped)return;
+      const problem=audio.outputIssue||audio.backing?.issue;
+      if(problem){r.fail(problem);finish();return;}
       ctrl.poll();if(stopped)return;
       sim.advance(audio.position);audio.tick(sim);before.value=Math.ceil((props.from-sim.now)/(500*opts.speed));
       emit('cursor',sim.now);

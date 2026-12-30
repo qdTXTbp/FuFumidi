@@ -14,7 +14,15 @@ const { writeVerifiedZip } = require('./export-archive');
 const { exportDefaultDir } = require('./export-dir');
 const { isCompressedFormat, extFor, encodeAudio } = require('./audio-encode');
 
-const MAX_BYTES = 2 * 1024 * 1024 * 1024;   // 2GB 上限（3 小时 24bit 立体声也够）
+const MAX_BYTES = 2 * 1024 * 1024 * 1024;   // 内存导出上限，时长取决于采样率、声道数和位深
+
+function exportBytes(value, limit = MAX_BYTES, error = '文件过大（> 2GB）') {
+  // Reject oversized IPC arrays before making another copy in the main process.
+  if ((Array.isArray(value) ? value.length : value?.byteLength) > limit) throw new Error(error);
+  const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value || []);
+  if (bytes.length > limit) throw new Error(error);
+  return bytes;
+}
 
 /** Windows 文件名安全化：非法字符替换为 _，去控制字符，压缩空白，去结尾点/空格 */
 function sanitizeName(name, ext) {
@@ -79,9 +87,8 @@ function noteCleanupWarning(warnings, kind, file, err) {
 function writeExport(o = {}) {
   const dir = o.dir;
   if (!dir) return { ok: false, error: '缺少导出目录' };
-  const buf = Buffer.isBuffer(o.bytes) ? o.bytes : Buffer.from(o.bytes || []);
+  const buf = exportBytes(o.bytes);
   if (!buf.length) return { ok: false, error: '没有可写出的音频数据' };
-  if (buf.length > MAX_BYTES) throw new Error('文件过大（> 2GB）');
   const fileName = o.fileName ? path.basename(o.fileName) : sanitizeName(o.name, o.ext);
   const target = path.join(dir, fileName);
   const tmp = path.join(dir, '.' + crypto.randomUUID() + '.tmp');
@@ -164,14 +171,13 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
     // C2：导出属于“长任务必须登记”的范畴（这里写盘很快，但链路/取消/跳转语义先接上）
     const task = center ? center.register({ kind: 'export', title: '导出音频：' + String(p.name || '未命名') }) : null;
     try {
-      let bytes = p.bytes ? Buffer.from(p.bytes) : Buffer.alloc(0);
+      let bytes = exportBytes(p.bytes);
       if (!bytes.length) throw new Error('没有可导出的音频数据');
-      if (bytes.length > MAX_BYTES) return { ok: false, error: '文件过大（> 2GB）' };
       const fmt = String(p.format || 'wav24');
       let ext = String(p.ext || (isCompressedFormat(fmt) ? extFor(fmt) : 'wav')).replace(/^\./, '');
       // V0.2：压缩格式把 WAV 母版交给包内 ffmpeg 转码，之后仍走同一套原子落盘 + manifest。
       if (isCompressedFormat(fmt)) {
-        const enc = await encodeAudio({ bytes, format: fmt, runEngineInline, parsePyJson });
+        const enc = await encodeAudio({ bytes, format: fmt, maxBytes:MAX_BYTES, runEngineInline, parsePyJson });
         if (!enc.ok) {
           if (task) task.fail(enc.error);
           return { ok: false, error: enc.error };
@@ -229,10 +235,9 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
       const names = new Set();
       let total = 0;
       for (const f of filesIn) {
-        const buf = f && f.bytes ? Buffer.from(f.bytes) : Buffer.alloc(0);
+        const buf = exportBytes(f?.bytes, MAX_BYTES - total, '分轨总大小超过 2GB');
         if (!buf.length) throw new Error('分轨文件为空');
         total += buf.length;
-        if (total > MAX_BYTES) throw new Error('分轨总大小超过 2GB');
         const format = String(f.format || '');
         const ext = isCompressedFormat(format) ? extFor(format) : 'wav';
         const original = sanitizeName(f.name, ext);
@@ -243,7 +248,7 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
         names.add(name.toLowerCase());
         items.push({ name, bytes: buf, format });
       }
-      if (!items.length) return { ok: false, error: '没有可打包的音频数据' };
+      if (!items.length) throw new Error('没有可打包的音频数据');
       const suggested = sanitizeName(p.suggestedName || 'stems', 'zip');
       let target = process.env.FUFUMIDI_E2E === '1' && p.targetPath ? String(p.targetPath) : '';
       if (!target) {
@@ -263,7 +268,7 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
       for (const [index, item] of items.entries()) {
         if (!isCompressedFormat(item.format)) continue;
         if (task) task.progress(index / items.length, item.name);
-        const enc = await encodeAudio({ bytes: item.bytes, format: item.format, runEngineInline, parsePyJson });
+        const enc = await encodeAudio({ bytes: item.bytes, format: item.format, maxBytes:MAX_BYTES, runEngineInline, parsePyJson });
         if (!enc.ok || !enc.bytes?.length) throw new Error(item.name + ' · ' + (enc.error || '转码失败'));
         item.bytes = Buffer.from(enc.bytes);
       }

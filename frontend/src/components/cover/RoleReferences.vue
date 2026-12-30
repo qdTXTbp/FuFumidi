@@ -20,6 +20,7 @@ const full = computed(() => props.busy || picking.value || items.value.length >=
 const playing = ref('');
 let player;
 let token = 0;
+let pickRequest = 0;
 let frame = 0;
 function stop() {
   ++token;
@@ -33,8 +34,13 @@ function stop() {
   }
   playing.value = '';
 }
-watch(key, value => {
+function leaveRole() {
+  ++pickRequest;
+  picking.value = false;
   stop();
+}
+watch(key, value => {
+  leaveRole();
   warning.value = '';
   let saved;
   try { saved = JSON.parse(localStorage.getItem(value) || '[]'); }
@@ -42,7 +48,7 @@ watch(key, value => {
   const state = referencesFrom(saved);
   items.value = state.items;
   active.value = state.active;
-}, {immediate:true});
+}, {immediate:true,flush:'sync'});
 function save() {
   try { localStorage.setItem(key.value,JSON.stringify({items:items.value,active:active.value})); }
   catch { warning.value = t('保存失败'); }
@@ -64,12 +70,12 @@ function bind(record) {
 async function choose() {
   if (full.value) return;
   picking.value = true;
-  const original = key.value;
+  const request = ++pickRequest;
   let r;
   try { r = await window.fuBridge.coverPickAudio(); }
-  catch { warning.value = t('读取文件失败'); }
-  finally { picking.value = false; }
-  if (r?.ok && localAudioURL(r.path) && key.value === original) bind({path:r.path});
+  catch { if (request === pickRequest) warning.value = t('读取文件失败'); }
+  finally { if (request === pickRequest) picking.value = false; }
+  if (request === pickRequest && r?.ok && localAudioURL(r.path)) bind({path:r.path});
 }
 async function listen(item = selected.value) {
   if (!item || props.busy) return;
@@ -110,8 +116,8 @@ function remove(row) {
   if (!selected.value) active.value = referenceId(items.value[0]);
   save();
 }
-onBeforeUnmount(stop);
-onDeactivated(stop);
+onBeforeUnmount(leaveRole);
+onDeactivated(leaveRole);
 defineExpose({stop,listen,selected,playingActive:computed(()=>!!active.value && active.value===playing.value)});
 </script>
 <template>

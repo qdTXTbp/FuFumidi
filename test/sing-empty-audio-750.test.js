@@ -8,7 +8,7 @@ const AdmZip = require('adm-zip');
 
 test('empty audio and backing lanes survive undo, actual project IPC, and later binding', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fu-audio-750-'));
-  const file = path.join(tmp, 'project.fufumidi');
+  const file = path.join(tmp, 'project.fufu');
   const oldRoot = process.env.FUFUMIDI_E2E_DATA_ROOT;
   process.env.FUFUMIDI_E2E_DATA_ROOT = tmp;
   const previous = { window: global.window, localStorage: global.localStorage };

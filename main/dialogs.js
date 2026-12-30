@@ -66,11 +66,13 @@ function registerDialogsIpc({ ipcMain, dialog, path, fs, app, spawnEngine, readS
     return r.canceled ? null : r.filePaths[0];
   });
   ipcMain.handle('dialog:pickFile', async (_e, opts) => {
+    const multi = opts?.multi === true;
     const r = await dialog.showOpenDialog({
-      properties: ['openFile'],
-      filters: (opts && opts.filters) || [{ name: '文件', extensions: ['*'] }],
+      properties: multi ? ['openFile', 'multiSelections'] : ['openFile'],
+      filters: opts?.filters || [{ name: '文件', extensions: ['*'] }],
     });
-    return r.canceled ? null : r.filePaths[0];
+    if (r.canceled || !r.filePaths?.length) return null;
+    return multi ? r.filePaths : r.filePaths[0];
   });
   // 选目录：调用方可给 defaultPath（已有目录），省得每次从「此电脑」重新点进去。
   ipcMain.handle('dialog:pickDirectory', async (_e, opts) => {

@@ -97,19 +97,19 @@ function cleanPart(raw) {
 }
 // Whitelist fields, drop any privileged identifiers or injected metadata.
 export function cleanChart(c){
-  if(c?.schema!==1||!matchesLaneSpec(c)||!MODES.includes(c.mode)||typeof c.musicKey!=='string'||!/^[a-f0-9]{64}\.\d{1,5}$/.test(c.musicKey)||
+  if(c?.schema!==1||c.lanes!==6||!matchesLaneSpec(c)||!MODES.includes(c.mode)||typeof c.musicKey!=='string'||!/^[a-f0-9]{64}\.\d{1,5}$/.test(c.musicKey)||
       !Array.isArray(c.variants)||c.variants.length>32||!Array.isArray(c.extras)||c.extras.length>MAX_NOTES||
       !Number.isInteger(c.version)||c.version<1||!Number.isInteger(c.goal)||c.goal<1||c.goal>100||
       (c.manualBpm!=null&&c.manualBpm!==0&&(!Number.isFinite(c.manualBpm)||c.manualBpm<20||c.manualBpm>400))||
       !label(c.title)||!SCENES.includes(c.scene))throw Error('invalidChart');
   const variants=c.variants.map(v=>{
-    if(!v||!label(v.id,64)||v.device!=null&&v.device!==''&&!DEVICES.includes(v.device)||
+    if(!v||Object.hasOwn(v,'lanes')&&v.lanes!==6||!label(v.id,64)||v.device!=null&&v.device!==''&&!DEVICES.includes(v.device)||
       v.level!=null&&v.level!==''&&(!LEVELS.includes(v.level)&&!['easy','hard','adaptive'].includes(v.level))||(!v.device&&!v.level))
       throw Error('invalidChart');
     return {device:v.device||'',level:v.level||'',id:label(v.id,64),...cleanPart(v)};
   });
   if(new Set(variants.map(v=>v.id)).size!==variants.length||new Set(variants.map(v=>v.device+':'+v.level)).size!==variants.length)throw Error('invalidChart');
-  return {schema:1,...(c.lanes===6?sixOptions(c):{}),...(LEVELS.includes(c.level)?{level:c.level}:{}),mode:c.mode,source:'custom',title:label(c.title),author:label(c.author,96),
+  return {schema:1,...sixOptions(c),...(LEVELS.includes(c.level)?{level:c.level}:{}),mode:c.mode,source:'custom',title:label(c.title),author:label(c.author,96),
     description:label(c.description,240),scene:c.scene,version:c.version,musicKey:c.musicKey,
     manualBpm:Number(c.manualBpm)||0,sequence:Number(c.musicKey.split('.')[1]),goal:c.goal,
     variants,...cleanPart(c),
@@ -119,6 +119,7 @@ export function cleanChart(c){
     })};
 }
 export function checkChart(chart,music) {
+  if(chart?.lanes!==6)throw Error('invalidChart');
   const errors=[...chartIssues(chart,music)];
   for(const part of chart.variants||[])errors.push(...chartIssues({...chart,...part},music));
   if(errors.length)throw Error(errors[0]);
@@ -138,7 +139,7 @@ export async function makePack({chart,bytes,music,id,kind,assets=[],rights,credi
   }
   const body=utf8(pack);
   if(body.length>LIMIT)throw Error('tooBig');
-  const row={id,title:clean.title,version:clean.version,kind,mode:clean.mode,author:clean.author,
+  const row={id,title:clean.title,version:clean.version,kind,mode:clean.mode,author:clean.author,lanes:clean.lanes,
     description:clean.description,hash:await digest(body),size:body.length,parts:pack.assets.flatMap(a=>a.parts),
     devices:[...new Set(clean.variants.map(e=>e.device).filter(Boolean))],
     media:pack.assets.map(a=>({hash:a.hash,size:a.size,parts:a.parts.map(p=>p.hash)}))};
@@ -155,7 +156,7 @@ export async function openPack(data,readLocal,expected){
     raw.kind!=='deluxe'&&raw.assets?.length)throw Error('invalid');
   const chart=cleanChart(raw.chart);
   const assets=checkParts(raw.assets||[]);
-  if(expected && (expected.size!==data.length || expected.hash!==hash || expected.id!==raw.id ||
+  if(expected && (expected.lanes!==chart.lanes || expected.size!==data.length || expected.hash!==hash || expected.id!==raw.id ||
       expected.version!==raw.version || expected.kind!==raw.kind||expected.mode!==chart.mode||
       expected.title!==chart.title || expected.author!==chart.author || expected.description!==chart.description ||
       JSON.stringify(expected.devices)!==JSON.stringify([...new Set(chart.variants.map(v=>v.device).filter(Boolean))]) ||
@@ -182,6 +183,7 @@ export async function openPack(data,readLocal,expected){
   return {record,bytes,music};
 }
 export async function localMidiFor(record,readLocal){
+  if(record?.chart?.lanes!==6)throw Error('invalidChart');
   let bytes=await readLocal(record);
   if(!bytes && record.kind==='light'){
     const entry=builtInByKey(record.chart.musicKey);
