@@ -2685,7 +2685,7 @@ onBeforeUnmount(() => {
           <template v-else-if="it.status === 'done' && it.out">
             <TranscriptionSource v-if="it.receipt" :result="it.receipt"/>
             <button v-else-if="it.recording" class="btn sm" :disabled="it.retrying||running" @click="retryImport(it)">{{t('重试入库')}}</button>
-            <button class="btn sm" data-review-result :disabled="creation.busy" @click="reviewResult(it)"><Icon name="roll" :size="13"/>{{t('音符复核')}}</button>
+            <button class="btn sm" data-review-result :title="t('创作工程')+' · '+t('校对与编排')" :disabled="creation.busy" @click="reviewResult(it)"><Icon name="roll" :size="13"/>{{t('校对与编排')}}</button>
             <StudioMidiButton :path="it.out" />
             <button class="btn sm ghost" @click="addResultToProject(it)">{{ t('作为新轨送到调教') }}</button>
           </template>

@@ -61,10 +61,14 @@
 .cd-tracks .cd-row{gap:var(--sp-1)}
 .cd-tracks button{padding-inline:4px;font-size:var(--fs-sm)}
 .cd-grip{position:relative;width:1px;background:var(--hairline);flex:none;cursor:col-resize;touch-action:none;z-index:2}
-.cd-grip:before{position:absolute;content:'';inset:0 -3px}
-.cd-grip:hover{background:var(--accent)}
+.cd-grip:before{position:absolute;content:'';inset:0 -4px}
+.cd-grip:hover,.cd-grip:focus-visible{background:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .cd-center{min-width:0;display:flex;flex:1;flex-direction:column;overflow:auto;background:var(--canvas)}
-.cd-tools{padding:7px var(--cd-gap);border-bottom:1px solid var(--hairline);white-space:nowrap}
+.cd-tools{padding:6px var(--cd-gap);border-bottom:1px solid var(--hairline);white-space:nowrap;overflow-x:auto;scrollbar-width:thin;flex:none}
+.cd-desk-title{padding-inline:3px 8px;font-size:var(--fs-sm);font-weight:650}
+.cd-center{container-type:inline-size}
+@container (max-width: 490px){.cd-tools small{display:none}.cd-tools select{width:116px}.cd-desk-title{padding-right:3px}}
+@container (max-width: 360px){.cd-desk-title{display:none}}
 .cd-tools select{max-width:50%;width:160px}
 .cd-tools button{border-color:transparent}
 .cd-right{flex:0 0 min(35%,var(--cd-right));min-width:0;overflow:auto;scrollbar-width:thin;scrollbar-gutter:stable;background:var(--canvas)}

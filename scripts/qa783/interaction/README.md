@@ -35,3 +35,7 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 `six-profile.json` 保存 HUD 读数。隐藏窗口在这一项测试中按 60 Hz 请求刷新，避免默认 125 ms 唤醒周期使读数出现固定间隔的长帧。显示器实际呈现帧率、端到端输入延迟和 GPU 负载仍需在前台窗口另行采样。
 
 开发态输入事件验证不代表真实触控板、硬件触控笔、MIDI 设备、音频输出延迟或休眠恢复验证。
+
+### Linked review and arrangement
+
+Run `node scripts/qa783/interaction/creation.mjs <fixture-root> <evidence-root>` with the same generated audio fixture root. Set `FU_RECORD=1` for a short silent interaction clip. In a disposable profile this imports the seven-part practice MIDI via the picker, opens the current song from the creation header, changes inspectors, scrubs a chord and percussion, drags and cancels velocities, moves and stretches a note, verifies the inspector lock, attaches a local pulse through the file chooser, checks tempo and time signature, and resizes and closes the desk. The click and release checks use public controls. This case does not run a transcription model or measure physical output latency.

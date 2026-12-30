@@ -24,6 +24,17 @@ import { mcpEn } from './mcpI18n782.js';
 import { studio783En } from './studioI18n783.js';
 import { voice782En } from './voiceI18n782.js';
 export const I18N_MAP = {
+  "展开侧栏": "Expand sidebar",
+  "校对与编排": "Review & arrange",
+  "声部栏宽度": "Parts panel width",
+  "属性面板宽度": "Inspector width",
+  "上一组声部": "Previous parts",
+  "下一组声部": "Next parts",
+  "上下键选音，Alt 加上下键调整力度，Esc 取消拖动": "Up and Down select notes. Alt + Up/Down adjusts velocity. Esc cancels a drag.",
+  "底鼓": "Kick",
+  "军鼓": "Snare",
+  "闭镲": "Closed hat",
+  "开镲": "Open hat",
   '这位歌手的部分低音偏弱。可试着升高八度，或换一位歌手。': 'Some low notes sound weak with this singer. Try moving them up an octave or choosing another singer.',
   '声库模型无法识别该音素。请检查声库文件和轨道语言。': 'The voice model does not recognize this phoneme. Check the voicebank files and the track language.',
   '请先为音符填写歌词。延音符号需要接在有歌词的音符后面。': 'Enter lyrics first. An extension mark must follow a note with lyrics.',

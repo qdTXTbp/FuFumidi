@@ -31,12 +31,12 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
 });
 </script>
 <template>
-  <div class="group-page">
+  <div class="group-page" :class="{'creation-open':creation.opened&&!!creation.doc}">
     <div class="group-tabs" v-slide-tabs role="group" :aria-label="t('创作')" @keydown="navigateWorkspace($event,select)">
-      <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: tab === x.id }" :aria-pressed="tab === x.id" :data-view="x.id" @click="select(x.id)">
+      <button v-for="x in tabs" :key="x.id" class="gp-tab" :class="{ on: !creation.opened && tab === x.id }" :aria-pressed="!creation.opened && tab === x.id" :data-view="x.id" @click="select(x.id)">
         <Icon :name="x.ic" :size="14" /> {{ t(x.label) }}
       </button>
-      <CreationHeader/>
+      <CreationHeader :return-label="t(tabs.find(x=>x.id===tab).label)"/>
     </div>
     <CreationDesk v-if="creation.opened" @route="select"/>
     <div v-show="!creation.opened" class="group-body" :class="{ 'transcribe-host': tab === 'transcribe' }">
