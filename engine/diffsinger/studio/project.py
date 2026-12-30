@@ -112,7 +112,7 @@ class Job:
         self.steps = bounded_int(options.get('steps', 2 if self.smoke else 100000), 1, 10**7, 'steps')
         self.paths = {key: path_arg(options[key], key)
                       for key in ('workspace', 'source', 'repo', 'config', 'cancelFile', 'pretrained',
-                                  'vocoder', 'dictionary', 'peCheckpoint', 'bank', 'vocoderRepo', 'sofaModel')
+                                  'vocoder', 'dictionary', 'peCheckpoint', 'bank', 'vocoderRepo', 'sofaModel', 'companion')
                       if options.get(key)}
         self.workspace = self.paths.get('workspace')
         self.source = self.paths.get('source')

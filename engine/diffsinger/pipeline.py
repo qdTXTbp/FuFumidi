@@ -483,7 +483,7 @@ def _pitch_language(singer, requested=None):
 
 
 def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
-                      pitch_steps=None, tempo_map=None, language=None) -> Dict:
+                      pitch_steps=None, tempo_map=None, language=None, vocoder=None) -> Dict:
     """`pitch-edit` 的实现（编辑功能，**不参与渲染**）。
 
     流程：A 层音素化 → `dspitch` 预测 → 按 `NoteBatchEdits.cs:540-566` 写回 PITD。
@@ -512,7 +512,7 @@ def _pitch_edit_entry(voicebank: str, notes, bpm: float, device: str,
         raise RenderError('notes 必须是非空数组')
     raw_notes = parse_notes(notes)
     providers = resolve_providers(device)
-    singer = load_singer(voicebank)
+    singer = load_singer(voicebank, vocoder) if vocoder else load_singer(voicebank)
     warnings: List[str] = []
     lang = _pitch_language(singer, language)
     g2p, _ = load_ds_g2p(singer.dur.root, lang, warnings)

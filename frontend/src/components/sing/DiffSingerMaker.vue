@@ -17,7 +17,7 @@ const advanced=ref(false), bankName=ref(''), validPaths=ref(false);
 const labels={
   python:'训练 Python',repo:'DiffSinger 仓库',source:'录音目录',workspace:'工作目录',bank:'待验证声库',
   vocoder:'声码器',pretrained:'训练权重',config:'训练配置',peCheckpoint:'RMVPE 权重',
-  trainingVocoder:'参考声码器（可选）',
+  trainingVocoder:'参考声码器（可选）',companion:'配套导出目录（可选）',
   sofaModel:'SOFA 对齐模型',dictionary:'音素字典',vocoderRepo:'SingingVocoders 仓库',
 };
 const types={singing:'歌唱干声',speech:'说话',mixed:'含伴奏',choir:'合唱',reverb:'明显混响',unknown:'待判断'};
@@ -35,7 +35,7 @@ const summary=computed(()=>studio.summary);
 const extraPaths=computed(()=>f.mode==='vocoder'?['config','vocoderRepo','pretrained','trainingVocoder']:[
   'config','dictionary',
   ...(f.mode==='scratch'?[]:['pretrained']),...(f.pe==='rmvpe'?['peCheckpoint']:[]),
-  ...(f.autoAlign?['sofaModel']:[])
+  ...(f.autoAlign?['sofaModel']:[]),...(f.target==='acoustic'?['companion']:[])
 ]);
 const basicPaths=computed(()=>validPaths.value?['bank','workspace','vocoder','python']:[
   'source','workspace','repo','python',...(f.mode!=='vocoder' && f.target==='acoustic'?['vocoder']:[])
@@ -54,6 +54,9 @@ const metricRows=computed(()=>{
     ['跳过缓存写入',s.takeCacheSkipped],
     ['中间数据估算',s.featureBytes?bytes(s.featureBytes):null],
     ['训练与检查点预留',s.modelBytes?bytes(s.modelBytes):null],
+    ['配套模型',s.companionRoles?.join(' · ')],
+    ['配套模型副本',s.companionBytes?bytes(s.companionBytes):null],
+    ['音高预测帧数',s.pitchFrames],
     ['自动对齐 / 音符',s.autoAligned!=null?s.autoAligned+' / '+(s.autoNotes || 0):null],
     ['音素覆盖',s.phones?.length],['基频范围',s.f0Max?s.f0Min+' – '+s.f0Max+' Hz':null],
     ['采样率',s.sampleRate?s.sampleRate+' Hz':null],['帧移',s.hopSize],['Mel 通道',s.melBins],['训练步数',s.steps],
@@ -194,6 +197,10 @@ take3_01,take3,test</pre>
                 <button v-if="f[key]" type="button" class="ds-clear" :aria-label="t('清除')+' '+t(labels[key])" @click="f[key]=''"><Icon name="close" :size="12"/></button>
               </div>
               <div class="ds-checks">
+                <template v-if="f.mode!=='vocoder' && f.target==='acoustic' && f.companion">
+                  <small>{{t('自动导出或单独导出时合并所选模型。若要使用包内时长模型，请取消配套训练。')}}</small>
+                  <label><input v-model="f.companionConfirmed" type="checkbox" data-ds-companion-consent/>{{t('我确认已获准使用所选配套模型')}}</label>
+                </template>
                 <label v-if="f.mode!=='vocoder'"><input type="checkbox" v-model="f.autoAlign"/>{{t('自动对齐')}}</label>
                 <label v-if="f.mode!=='vocoder' && f.target==='acoustic'"><input type="checkbox" v-model="f.autoDuration" :disabled="!f.autoExport"/>{{t('配套训练时长模型')}}</label>
                 <label><input type="checkbox" v-model="f.autoExport"/>{{t('自动导出')}}</label>

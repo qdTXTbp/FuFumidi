@@ -3,14 +3,14 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {modelFile} = require('./singing-resources');
 
-const folders = ['workspace','repo','source','vocoder','vocoderRepo','bank','environment'];
+const folders = ['workspace','repo','source','vocoder','vocoderRepo','bank','companion','environment'];
 const files = {
   python: process.platform === 'win32' ? ['exe'] : ['*'],
   config: ['yaml','yml'], pretrained:['ckpt'], peCheckpoint:['pt','pth','ckpt'],
   dictionary:['txt','tsv','dict'],sofaModel:['onnx'],
 };
 const pathKeys = [...folders.filter(k=>k!=='environment'),...Object.keys(files)];
-const flags = ['smoke','autoDuration','autoExport','authorized','resume','autoAlign'];
+const flags = ['companionConfirmed','smoke','autoDuration','autoExport','authorized','resume','autoAlign'];
 const enums = {
   action:['probe','inspect','estimate','prepare','train','export','validate'],
   mode:['scratch','finetune','vocoder'], target:['acoustic','variance','duration','vocoder'],
@@ -118,6 +118,11 @@ function createPaths({dialog,BrowserWindow,resolvePython,Paths,engineDir}) {
     for (const key of pathKeys) {
       if (options[key] == null || options[key]==='') continue;
       request[key]=await authorize(session,key,options[key]);
+    }
+    if (request.companion) {
+      check(request.companionConfirmed===true,'COMPANION_RIGHTS');
+      check(request.target==='acoustic' && !request.smoke &&
+        ['prepare','train','export','estimate'].includes(request.action),'COMPANION_TARGET');
     }
     const python=request.python || (await defaults(session)).python;
     delete request.python;

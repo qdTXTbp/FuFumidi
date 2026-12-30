@@ -1,7 +1,7 @@
 // A picked path only has meaning in this window. Never put this form in project or sync data.
 export function studioDefaults() {
   return {
-    source:'',workspace:'',python:'',repo:'',vocoder:'',vocoderRepo:'',bank:'',
+    source:'',workspace:'',python:'',repo:'',vocoder:'',vocoderRepo:'',bank:'',companion:'',companionConfirmed:false,
     trainingVocoder:'',vocoderPe:'parselmouth',
     dictionary:'',peCheckpoint:'',sofaModel:'',pretrained:'',config:'',
     material:'singing',language:'zh',origin:'',authorized:false,pe:'parselmouth',
@@ -29,8 +29,12 @@ export function studioRequest(form, action) {
   }
   // Review the same labels training will consume. Vocoder input needs no
   // phones, while duration and variance require word or note boundaries.
-  req.autoDuration=req.target==='acoustic' && (test || (!!form.autoExport && !!form.autoDuration));
+  req.autoDuration=req.target==='acoustic' && (test || ((!!form.autoExport || action==='export') && !!form.autoDuration));
   if (action === 'inspect') return req;
+  if (!test && req.target==='acoustic' && (form.autoExport || action==='export')) {
+    copy('companion');
+    if (req.companion) req.companionConfirmed=form.companionConfirmed===true;
+  }
   copy('repo');
   if (req.mode==='vocoder') {
     req.pe=form.vocoderPe || 'parselmouth';
@@ -62,6 +66,7 @@ export function studioBlocker(r) {
   if (!r.authorized || !r.origin) return '填写来源并确认训练授权';
   if (r.takeCacheGiB!=null && (!Number.isInteger(r.takeCacheGiB)||r.takeCacheGiB<0||r.takeCacheGiB>64)) return '录音缓存上限须为 0 到 64 的整数';
   if (r.action==='inspect') return '';
+  if (r.companion && !r.companionConfirmed) return '请确认配套模型的使用授权';
   if (r.material!=='singing') return '仅歌唱干声可直接训练';
   if (!r.repo) return '请选择 DiffSinger 仓库';
   if (r.mode==='vocoder' && !r.vocoderRepo) return '请选择 SingingVocoders 仓库';
@@ -102,6 +107,10 @@ export const studioIssues={
   mono_16bit_required:'单声道，至少 16 位', recording_format:'录音格式不符', segment_duration:'片段时长异常',
   non_finite:'录音存在无效采样', clipping:'检测到削波', level:'录音电平异常',low_periodicity:'音高不稳定或背景干扰',
   unsafe_file:'不安全的文件路径',no_permission:'缺少训练授权',language_mismatch:'语言与所选不符',
+  COMPANION_TARGET:'配套模型仅用于正式声学导出', COMPANION_MANIFEST:'请选择同语言的正式时长或方差导出目录',
+  COMPANION_ASSET:'配套模型文件缺失或路径异常', COMPANION_PROFILE:'配套模型采样率或帧移不一致',
+  COMPANION_DURATION:'缺少时长模型，请勾选配套训练时长模型', COMPANION_UNUSED:'已有配套时长训练，请取消勾选或更换模型',
+  COMPANION_VARIANCE:'方差模型与声学模型的表现参数不匹配', COMPANION_RIGHTS:'请确认配套模型的使用授权',
   BAD_GROUPS:'请检查录音分组和数据用途', held_out_recording:'仅留作盲听，不参与训练或验证', copy_of_test_recording:'与盲听素材重复，已剔除',
   duplicate_recording:'重复录音',alignment_boundary:'请检查标注边界',unreadable_recording_or_label:'无法读取录音或标注',
   inconsistent_level:'录音间音量差异过大',unaligned_lab:'标注缺少时间',missing_alignment:'缺少音素对齐',

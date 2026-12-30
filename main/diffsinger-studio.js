@@ -28,7 +28,8 @@ function phaseProgress(center,request) {
         if(action==='train')phases.push('train-duration');
         phases.push('export-duration');
         if(vocoder)phases.push('validate');
-      } else if(target==='vocoder')phases.push('validate-vocoder');
+      } else if(target==='acoustic' && request.companion && vocoder) phases.push('validate');
+      else if(target==='vocoder')phases.push('validate-vocoder');
     }
   }
   let progress=0,previous='';

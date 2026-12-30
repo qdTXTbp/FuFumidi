@@ -25,6 +25,8 @@ python -I -B -u engine/diffsinger/studio/cli.py --request <absolute-request.json
 - 训练二值化结果、声码器特征、数据集、环境和检查点独立于录音缓存。上限不代表整个工作目录的大小。预估按冷缓存计算，缓存启用时最多额外计入所选上限。实际回收字节数、跳过写入次数和回收后磁盘剩余量写入任务报告。
 - 预处理前使用当前采样率、帧移和 mel 维度估算 PCM 副本、特征、训练与检查点空间，空间不足时中止。估算按冷缓存计算，实际占用随上游模型和缓存复用变化。
 - 材料声明为 `singing` 才可能通过检查。`speech`、`mixed`、`choir`、`reverb` 和 `unknown` 不进入训练。声学检查只评估电平、周期性、一致性等线索，无法证明来源、演唱身份、无伴奏或使用权。
+- 正式声学导出可在高级参数选择同语言的时长或方差导出目录，需包含本工具写出的 `studio-manifest.json`。确认使用权后点击“预估训练空间”，检查子包、采样率、帧移和复制量。若要使用该包中的时长模型，关闭“配套训练时长模型”。单独导出与自动导出走同一复制和校验路径。诊断模型、缺失文件或校验失败均终止，不会改写所选目录。
+- 按实际 ONNX 端口组装 `dsdur/`、`dspitch/`、`dsvariance/`，各自保留音素与语言表。附带方差时必须覆盖声学模型要求的参数。安装前以本地 CPU 执行小样推理；存在音高包时还要独立执行音高预测，清单保留来源版本、数据指纹和校验值。与 OpenUtau 的实机兼容性须另验。
 - 优先读取 `transcriptions.csv` 的 `name,ph_seq,ph_dur`。时长训练另需 `ph_num`，音高训练另需 `note_seq,note_dur`。时长以秒为单位。可用同名 HTK 计时 `.lab` 或含 phones 与 words 层的 MFA 长格式 TextGrid。多说话人和边界不一致的记录进入复核。可参考 [MakeDiffSinger](https://github.com/openvpi/MakeDiffSinger/tree/main/acoustic_forced_alignment)。
 - `autoAlign` 默认开启。已知音素或同名 `.txt`、未计时 `.lab` 可使用独立元音的有声段测量，较复杂的发音需要 `dictionary` 和本地 [SOFA](https://github.com/openvpi/SOFA/blob/main/onnx_infer.py) 的 `sofaModel` 与同目录 `config.yaml`。未内置歌词识别。建议检查自动生成的音素边界。
 - 音高训练缺少音符时仅接受边界明确的稳定音高。复杂滑音或连奏需校正标注，或在副本上用 [SOME](https://github.com/openvpi/SOME) 补充。训练 F0 提取器由 `pe` 指定，选 [RMVPE](https://github.com/Dream-High/RMVPE) 时另需 `peCheckpoint`。这些外部模型须分别取得授权。

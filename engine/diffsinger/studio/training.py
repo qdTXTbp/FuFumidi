@@ -9,6 +9,7 @@ import tempfile
 import yaml
 
 from . import dataset
+from .companion import plan_companion
 from .jobs import checkpoint_archiver, checkout, copy_file, execute, latest
 from .profiles import dictionary, hyperparameters
 from .project import (StudioError, digest, inside, put_json, put_text, read_json, require, sha)
@@ -185,6 +186,7 @@ def storage_plan(job, rows, hp):
         if base and base.is_file() and job.mode != 'scratch':
             # Three retained snapshots, trainer working copies and staging.
             models = max(models, base.stat().st_size * 8)
+    models += int(job.summary.get('companionBytes', 0))
     job.summary.update(recordingBytes=pcm, featureBytes=features, modelBytes=models,
                        melBins=hp['audio_num_mel_bins'])
     job.free(pcm + features + models)
@@ -197,6 +199,7 @@ def dispatch(job):
     require(job.repo and job.repo.is_dir(), 'NO_CHECKOUT', 'Select the OpenVPI/DiffSinger checkout')
     inspected = dataset.inspect(job)
     hp = hyperparameters(job, job.target)
+    companion = plan_companion(job)
     storage_plan(job, inspected[1], hp)
     if job.action == 'estimate':
         job.notify('estimate', 1, 1)
@@ -230,4 +233,4 @@ def dispatch(job):
             model = job.records['models']['acoustic']
             job.summary.update(checkpoint=model['checkpoint'], steps=model['steps'],
                                sampleRate=hp['audio_sample_rate'], hopSize=hp['hop_size'])
-        return publish(job, out, duration, work)
+        return publish(job, out, duration, work, companion)

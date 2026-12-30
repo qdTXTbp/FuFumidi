@@ -10,6 +10,7 @@ import yaml
 
 from .project import StudioError, inside, put_json, put_text, read_json, require, sha
 from .profiles import mapping
+from .companion import include_companion
 
 
 def update_config(job, bank):
@@ -95,9 +96,14 @@ def validate(job, bank):
     job.notify('validate')
     lang = job.cfg['language']
     check_manifest(job, bank)
-    for folder in (bank, inside(bank, 'dsdur')):
+    folders = [bank, inside(bank, 'dsdur')]
+    for name in ('dspitch', 'dsvariance'):
+        stage = inside(bank, name)
+        if (stage/'dsconfig.yaml').is_file():
+            folders.append(stage)
+    for folder in folders:
         config = mapping(inside(folder, 'dsconfig.yaml'))
-        for key in ('acoustic', 'linguistic', 'dur', 'phonemes', 'languages'):
+        for key in ('acoustic', 'linguistic', 'dur', 'pitch', 'variance', 'phonemes', 'languages'):
             if config.get(key):
                 require(inside(folder, config[key]).is_file(), 'MISSING_ASSET', key)
     vocoder = job.paths.get('vocoder')
@@ -115,6 +121,16 @@ def validate(job, bank):
     params['notes'] = [{'lyric': lyric, 'startBeat': 0., 'durBeat': 1., 'tone': 60}]
     try:
         result = render_phrase(params)
+        if (bank/'dspitch'/'dsconfig.yaml').is_file():
+            from diffsinger.pipeline import _pitch_edit_entry
+            job.check()
+            prediction = _pitch_edit_entry(str(bank), params['notes'], 120, 'cpu',
+                                            pitch_steps=4, language=lang, vocoder=params.get('vocoder'))
+            require(prediction.get('ok') and prediction.get('frames', 0) > 0
+                    and prediction.get('point_count', 0) > 0, 'INVALID_OUTPUT', 'dspitch')
+            job.summary['pitchFrames'] = prediction['frames']
+    except StudioError:
+        raise
     except Exception as exc:
         raise StudioError('RUNTIME_INFERENCE', str(exc)) from exc
     output = np.asarray(result.get('wav', []))
@@ -130,7 +146,7 @@ def validate(job, bank):
     return bank
 
 
-def publish(job, source, duration, work):
+def publish(job, source, duration, work, companion=None):
     folder = inside(job.workspace, 'exports')
     folder.mkdir(parents=True, exist_ok=True)
     lang = job.cfg['language']
@@ -142,6 +158,10 @@ def publish(job, source, duration, work):
         if duration:
             os.replace(duration, source/'dsdur')
             make_dictionary(source/'dsdur', lang)
+        include_companion(job, source, companion)
+        if companion:
+            for stage in job.summary['companionRoles']:
+                make_dictionary(source/stage, lang)
         if (source/'dsdur').is_dir() and job.paths.get('vocoder'):
             validate(job, source)
         else:
@@ -155,6 +175,8 @@ def publish(job, source, duration, work):
                            for k, v in job.records['models'].items()},
                 'files': {p.relative_to(source).as_posix(): sha(p, job.check)
                           for p in source.rglob('*') if p.is_file()}}
+    if companion:
+        manifest['companion'] = job.records['companion']
     put_json(source/'studio-manifest.json', manifest)
     final = folder/(job.target + '-' + job.uid)
     job.check()

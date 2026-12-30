@@ -1348,7 +1348,7 @@ export interface LocalAudioBridge {
   onBatch(cb:(batch:LocalAudioImport & {rows:LocalAudioRow[];visited:number})=>void):()=>void;
 }
 export type DsStudioPath = 'python' | 'environment' | 'workspace' | 'repo' | 'source' | 'vocoder' | 'vocoderRepo' | 'bank' |
-  'config' | 'dictionary' | 'pretrained' | 'peCheckpoint' | 'sofaModel';
+  'config' | 'dictionary' | 'pretrained' | 'peCheckpoint' | 'sofaModel' | 'companion';
 export interface DsStudioReviewItem {
   name: string;
   source: string;
@@ -1383,7 +1383,9 @@ export interface DsStudioRequest extends Partial<Record<Exclude<DsStudioPath,'en
   smoke?: boolean;
   resume?: boolean;
   autoExport?: boolean;
+  companionConfirmed?: boolean;
   autoDuration?: boolean;
+  takeCacheGiB?: number;
   autoAlign?: boolean;
 }
 export interface DsStudioResult {

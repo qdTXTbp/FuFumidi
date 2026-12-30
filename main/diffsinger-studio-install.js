@@ -71,6 +71,12 @@ async function assets(source,data) {
 function checkConfig(stage,data) {
   const lang=data.language;
   const configs=[['',['acoustic','phonemes']],['dsdur/',['linguistic','dur','phonemes']]];
+  for(const [prefix,role] of [['dspitch/','pitch'],['dsvariance/','variance']]) {
+    if (Object.keys(data.files).some(name=>name.startsWith(prefix))) {
+      check(Object.hasOwn(data.files,prefix+'dsconfig.yaml'),'MISSING_ASSET',prefix);
+      configs.push([prefix,['linguistic',role,'phonemes']]);
+    }
+  }
   for(const [prefix,required] of configs) {
     const cfg=readConfig(path.join(stage,prefix,'dsconfig.yaml'));
     check(cfg && required.every(k=>cfg[k]),'INVALID_CONFIG',prefix+'dsconfig.yaml');

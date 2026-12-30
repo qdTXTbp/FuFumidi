@@ -81,3 +81,114 @@ export function listeningReport(meta, takes) {
     })),
   };
 }
+
+// A session belongs to the live singer store, outside its serializable state.
+// Switching panels may unmount the trial without losing prior revealed ratings.
+const sessions=new WeakMap();
+export const MAX_LISTENING_EXCERPTS=64;
+export function listeningSession(owner){
+  if(!sessions.has(owner))sessions.set(owner,createListeningSession());
+  return sessions.get(owner);
+}
+
+function pairKey(banks){
+  if(!Array.isArray(banks)||banks.length!==2)return null;
+  const paths=banks.map(bank=>bankPathKey(typeof bank==='string'?bank:bank?.dir));
+  if(paths.some(path=>!path||path.length>32768)||paths[0]===paths[1])return null;
+  return JSON.stringify(paths); // Order matters. The key never enters the report.
+}
+
+function publicName(bank){
+  const label=typeof bank.name==='string'?bank.name.trim():'';
+  return label&&!/[\\/:\x00-\x1f]/.test(label)&&label!==bank.dir?label.slice(0,128):null;
+}
+
+// Never spread the trial request, a take, an engine response or a bank into
+// an exported row. A directory-derived fallback is not a public bank label.
+function publicExcerpt(report){
+  return {
+    measuredAt:report.measuredAt,coverage:report.coverage.slice(),
+    language:typeof report.language==='string'&&/^[a-z]{2,3}(?:[-_][a-z0-9]{1,8})?$/i.test(report.language)?report.language:null,
+    steps:Number.isSafeInteger(report.steps)?report.steps:null,
+    noteCount:report.noteCount,startBeat:report.startBeat,seconds:report.seconds,
+    takes:report.takes.map(take=>({
+      take:take.take,candidate:take.candidate,
+      renderElapsedMs:Number.isFinite(take.renderElapsedMs)&&take.renderElapsedMs>=0?take.renderElapsedMs:null,
+      device:typeof take.device==='string'&&/^(?:auto|cpu|cuda|gpu|dml|directml|mps)(?::\d{1,2})?$/i.test(take.device)?take.device:null,
+      manual:Object.fromEntries(Object.keys(trialFields).map(k=>[k,take.manual[k]])),
+    })),
+  };
+}
+
+export function createListeningSession(){
+  const groups=new Map(),sources=new WeakMap();
+  let nextSource=0,count=0,pending=null;
+  function begin({banks,project,track,excerpt,meta,plan}){
+    pending=null;
+    const key=pairKey(banks),notes=excerpt?.notes,owner=project||track;
+    const order=plan?.map(take=>take.candidate);
+    if(!key||!owner||typeof owner!=='object'||!Array.isArray(notes)||!notes.length||notes.length>300||
+       meta?.authorized!==true||meta.noteCount!==notes.length||meta.startBeat!==excerpt.start||
+       !Number.isFinite(meta.startBeat)||meta.startBeat<0||meta.seconds!==excerpt.seconds||
+       !Number.isFinite(meta.seconds)||meta.seconds<=0||meta.seconds>20+1e-6||
+       !Array.isArray(meta.coverage)||!order||order.length!==2||!order.includes(1)||!order.includes(2)||
+       !plan.every(take=>bankPathKey(take.request?.voicebank)===bankPathKey(banks[take.candidate-1]?.dir))){
+      throw Error('试听片段已变化，请重新选择');
+    }
+    const end=notes.reduce((last,n)=>Math.max(last,n.startBeat+n.durBeat),meta.startBeat);
+    if(!Number.isFinite(end)||end<=meta.startBeat)throw Error('试听片段已变化，请重新选择');
+    if(!sources.has(owner))sources.set(owner,++nextSource);
+    const source=sources.get(owner),lane=String(track?.id||'');
+    const token=Symbol();
+    pending={token,key,source,lane,end,order,names:banks.map(publicName),
+      meta:{authorized:true,coverage:Object.keys(trialCoverage).filter(k=>meta.coverage.includes(k)),
+        language:meta.language,steps:meta.steps,noteCount:notes.length,startBeat:meta.startBeat,seconds:meta.seconds}};
+    return token;
+  }
+  function cancel(token){if(pending?.token===token)pending=null;}
+  function reveal(token,takes){
+    if(!pending||pending.token!==token||!Array.isArray(takes)||takes.length!==2||
+       !takes.every((take,i)=>take?.heard===true&&take.candidate===pending.order[i]&&take.values))return null;
+    const report=listeningReport(pending.meta,takes);
+    if(!report)return null;
+    const {key,source,lane,end,names}=pending;
+    pending=null; // A repeated click or stale async completion cannot count twice.
+    const group=groups.get(key)||{names,rows:[]};
+    // Only independent excerpts contribute. Adjacent half-open ranges are OK.
+    if(group.rows.some(row=>row.source===source&&row.lane===lane&&row.start<end&&report.startBeat<row.end))
+      return {report,status:'overlap'};
+    if(count>=MAX_LISTENING_EXCERPTS)return {report,status:'full'};
+    group.rows.push({source,lane,start:report.startBeat,end,report:publicExcerpt(report)});
+    groups.set(key,group);count++;
+    return {report,status:'added'};
+  }
+  function summary(banks){
+    const group=groups.get(pairKey(banks));
+    if(!group)return null;
+    const excerpts=group.rows.map(row=>publicExcerpt(row.report));
+    const coverageCounts=Object.fromEntries(Object.keys(trialCoverage).map(k=>
+      [k,excerpts.filter(r=>r.coverage.includes(k)).length]));
+    const candidates=[1,2].map(candidate=>{
+      // Blind A/B order can reverse on every excerpt. Count blanks by the
+      // original candidate number; a recorded zero is still a measurement.
+      const manual=excerpts.map(r=>r.takes.find(t=>t.candidate===candidate).manual);
+      const unmeasured=Object.fromEntries(Object.keys(trialFields).map(k=>
+        [k,manual.filter(row=>row[k]===null).length]));
+      return {candidate,name:group.names[candidate-1],unmeasured};
+    });
+    return {
+      schema:'fufumidi.ds-listening-group/1',evaluation:'manual',heldOutConfirmed:true,
+      excerptCount:excerpts.length,coverageCounts,
+      covered:Object.keys(coverageCounts).filter(k=>coverageCounts[k]>0),
+      unmeasured:Object.keys(coverageCounts).filter(k=>coverageCounts[k]===0),
+      candidates,excerpts,
+    };
+  }
+  function clear(banks){
+    const key=pairKey(banks),group=groups.get(key);
+    if(!group)return false;
+    count-=group.rows.length;
+    return groups.delete(key);
+  }
+  return {begin,cancel,reveal,summary,clear};
+}

@@ -20,6 +20,7 @@ export const useStudioTraining = defineStore('diffsinger-studio', () => {
   const installable=computed(()=>!changed.value && idle.value && mayInstallStudio(last.value,action.value));
 
   // A recording grant must not silently travel to a different recording or a different base.
+  watch(()=>[form.companion,form.language,form.target,form.mode],()=>{form.companionConfirmed=false;},{flush:'sync'});
   watch(()=>[form.source,form.pretrained,form.material,form.origin,form.mode],()=>{form.authorized=false;},{flush:'sync'});
   watch(()=>[environment.value,form.python,form.repo],()=>{setupPlan.value=null;},{flush:'sync'});
   function receive(event) {
