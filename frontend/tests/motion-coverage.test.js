@@ -129,7 +129,9 @@ test('任务中心空态 / 刷新入口 + 无标签时不显示孤立的「全�
 
 test('引导步骤 / 音游舞台切换走 key 重挂载或 Transition', () => {
   assert.match(read('../src/components/GuideOverlay.vue'), /<div class="guide-step" :key="stepIdx">/);
-  assert.match(read('../src/views/ViewRhythm.vue'), /<Transition name="rh-fade" mode="out-in">/);
+  const view = read('../src/views/ViewRhythm.vue');
+  assert.match(view, /<Transition name="rh-fade" mode="out-in" @before-leave="retireOverlay">/);
+  assert.match(view, /function retireOverlay\(el\)[\s\S]*?el\.inert=true;[\s\S]*?removeAttribute\('aria-modal'\)/);
   // 外观抽屉支持 Esc 关闭（之前只能点遮罩）
   assert.match(read('../src/components/AppearancePanel.vue'), /if \(\(e\.key === 'Escape' \|\| e\.key === 'Esc'\) && state\.ui\.appearanceOpen\)/);
 });

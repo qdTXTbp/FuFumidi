@@ -40,7 +40,13 @@ await run(async({dir,$,a,wait,log,move,down,up,btn,click,rect,shot,txt,key,choos
   }
   await click('.rs-hold');await snap('pause');await check('document.querySelector(".rs-panel")?.innerText.includes("音频联动")')
   await click('[data-resume]');await wait(1640);await six();await click('.rs-hold');await snap('resume')
-  await click('.rs-panel button','退出演奏');await wait(880);if(await $('!!document.querySelector(".ld-round")')){await key('Escape');await wait(500)};await click('[data-library=advanced]');await wait(460)
+  await click('.rs-panel button','退出演奏');
+  if(!demo){
+    await check('document.activeElement?.matches(".ld-page")');
+    await key('Escape');
+    await check('!document.querySelector(".ld-page")');
+  }
+  await click('[data-library=advanced]');await wait(460)
   await click('.rh-own button','音频联动 · 对齐');await wait(1050);await snap('relink')
   await check('!!document.querySelector(".pairing [data-pair-confirm]")')
   if(a.exceptions.length)throw Error('Exception')
