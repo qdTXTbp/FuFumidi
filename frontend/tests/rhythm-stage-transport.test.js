@@ -111,6 +111,36 @@ test('the audible frame drives cues independently of key and display calibration
   }
 });
 
+test('late conductor cues and cuts use audible time and never replace a later authored ensemble',()=>{
+  const sim={
+    chart:{
+      scene:'day',
+      events:[{at:400,type:'ensemble',value:'strings'},{at:1200,type:'ensemble',value:'winds'}],
+      targets:[{kind:'cue',refs:[0]},{kind:'cut',refs:[]},{kind:'cue',refs:[1]}],
+    },
+    music:{notes:[{track:0},{track:5}]},
+    gestures:[],phrases:[],choices:[],show:{ensemble:'untouched'}
+  };
+  const at=stageCues(sim);
+  assert.equal(at(500).ensemble,'strings');
+  sim.gestures.push({at:900,index:1},{at:600,index:0});
+  assert.equal(at(599).ensemble,'strings');
+  assert.equal(at(600).ensemble,'0');
+  assert.equal(at(900).ensemble,'all');
+  assert.equal(at(1200).ensemble,'winds');
+  sim.gestures.push({at:875,index:2});
+  assert.equal(at(1200).ensemble,'winds');
+  assert.equal(at(899).ensemble,'5');
+  assert.equal(at(350).ensemble,'all');
+  assert.equal(at(1201).ensemble,'winds');
+  sim.gestures.push({at:1200,index:0},{at:1200,index:2});
+  assert.equal(at(1201).ensemble,'5');
+  sim.gestures.length=0;
+  assert.equal(at(1201).ensemble,'winds');
+  assert.equal(at(601).ensemble,'strings');
+  assert.deepEqual(sim.show,{ensemble:'untouched'});
+});
+
 test('dense sustains, changing beat durations, rehearsal opening and curtain call use absolute song time',()=>{
   const ramp={at:0,end:6000,beat:500,num:4,ramp:[{at:0,unit:0},{at:500,unit:1},{at:3500,unit:3},{at:6000,unit:4}]};
   assert.equal(beatDuration(ramp,400),500);

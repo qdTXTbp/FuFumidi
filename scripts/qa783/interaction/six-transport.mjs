@@ -30,6 +30,8 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
   await click('.lv-band-choice button[data-level="8"]');
   await wait(920);await click('.lv-cream.play:enabled');
   await click('button.play[title*="开始演奏"]:enabled');
+  const compact=process.env.FU_RECHECK==='compact-hud';
+  if(compact)await a.send('Emulation.setDeviceMetricsOverride',{width:715,height:525,deviceScaleFactor:1,mobile:false});
   await visible('.rs-diag');
   const sample=async()=>{
     const state=await $('(()=>{const s=document.querySelector(".rh-stage");return {show:s.dataset.show,keys:Array.from(s.querySelectorAll(".rs-pads.six .rs-pad kbd"),k=>k.innerText.trim()),progress:s.querySelector(".rs-line").getAttribute("aria-valuenow"),time:s.querySelector(".rs-time").innerText,surfaces:Array.from(s.querySelectorAll("canvas"),c=>[c.width,c.height])}})()');
@@ -42,7 +44,17 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
   const event=(k,type)=>a.send('Input.dispatchKeyEvent',{key:k.toLowerCase(),code:'Key'+k,type,windowsVirtualKeyCode:k.charCodeAt(0)});
   const live='document.querySelectorAll(".rs-pad.live").length';
   const started=await sample();
-  assert.equal(await $('document.querySelector(".rs-diag").dataset.frames>0'),true);
+  await until('Number(document.querySelector(".rs-diag")?.dataset.frames)>0');
+  const compactReport=async()=>$('(()=>{const el=document.querySelector(".rs-diag"),d=el.getBoundingClientRect(),keys=[...document.querySelectorAll(".rs-pads.six .rs-pad kbd")];return {width:innerWidth,height:innerHeight,label:el.innerText,rect:d.toJSON(),keys:keys.map(k=>k.getBoundingClientRect().toJSON()),overlap:[".rs-time",".rs-hold",".rs-score",".rs-title",".rs-streak"].filter(s=>{const r=document.querySelector(s)?.getBoundingClientRect();return r?.width&&r.left<d.right&&r.right>d.left&&r.top<d.bottom&&r.bottom>d.top})}})()');
+  const layout=compact?await compactReport():null;
+  if(compact){
+    console.log('HUD',layout.width,layout.height,layout.label,layout.rect,layout.overlap);
+    const {rect:r,keys:v,width,height,label,overlap}=layout;
+    assert.ok(r.left>=0&&r.top>=0&&r.right<=width+1&&r.bottom<=height&&r.width>1);
+    assert.ok(label.trim().length>0&&!label.includes('N/A'));
+    assert.deepEqual(overlap,[]);
+    assert.ok(v.every((key,i)=>key.left>=0&&key.right<=width&&key.bottom<=height&&key.width>1&&(!i||key.left>=v[i-1].right)));
+  }
   try{
     for(const k of keys)await event(k,'keyDown');
     await until(live+'===6');
@@ -53,6 +65,20 @@ await run(async({dir,a,$,wait,click,btn,choose,key})=>{
   await key('Escape');await visible('[data-resume]');
   assert.equal(await $('document.activeElement.matches("[data-resume]")'),true);
   const paused=await sample();
+  if(compact){
+    await wait(370);
+    assert.equal((await sample()).time,paused.time);
+    await click('[data-resume]');
+    await until('Number(document.querySelector(".rs-line")?.getAttribute("aria-valuenow"))>'+paused.progress,16000);
+    const resumed=await sample();
+    await key('Escape');await visible('[data-resume]');
+    await click('.rs-panel button','退出演奏');
+    await until('!document.querySelector("[data-rhythm-stage]")');
+    assert.deepEqual(a.exceptions,[]);assert.deepEqual(a.consoleErrors,[]);
+    fs.writeFileSync(path.join(a.evidence,'compact-hud.json'),JSON.stringify({production,started,layout,paused,resumed},null,2),{flag:'wx'});
+    console.log('PASS narrow HUD, six simultaneous key presses, release, pause and resume',paused.time,resumed.time);
+    return;
+  }
   await click('.rs-panel details summary');
   const bg='select[data-stage-background]';
   await choose(bg,3);
