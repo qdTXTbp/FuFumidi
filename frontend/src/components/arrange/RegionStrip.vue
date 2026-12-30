@@ -46,6 +46,8 @@ function input(r,field,e){
   if(field!=='name')reveal(next);
 }
 function discardInput(e){
+  if(e.isComposing||e.keyCode===229)return;
+  e.preventDefault();e.stopPropagation();
   if(e.target.tagName==='INPUT')e.target.value=current.value[e.target.name];
   toggleEditor(false);
 }
@@ -59,7 +61,12 @@ function key(e,r){
   if(drag.active||e.isComposing||e.ctrlKey||e.metaKey||e.altKey)return;
   if(!['ArrowLeft','ArrowRight','Delete','F2'].includes(e.key))return;
   e.preventDefault();e.stopPropagation();
-  if(e.key==='Delete')return emit('edit',r,null);
+  if(e.key==='Delete'){
+    if(e.repeat)return;
+    emit('edit',r,null);
+    nextTick(()=>toggle.value?.focus({preventScroll:true}));
+    return;
+  }
   emit('select',r.id);
   if(e.key==='F2')return toggleEditor(true);
   const step=(e.shiftKey?1:props.grid)*(e.key==='ArrowLeft'?-1:1);
@@ -70,7 +77,7 @@ let frame=0;
 function projectDrag(s){
   const {source,edge,left}=s.payload;
   const box=root.value.getBoundingClientRect();
-  const valid=s.x>=box.left&&s.x<box.right&&s.y>=box.top-10&&s.y<=box.bottom+10;
+  const valid=s.x>=box.left&&s.x<box.right&&s.y>=box.top&&s.y<box.bottom;
   const at=source[edge||'startTick']+props.scrollX-left+s.dx/props.zoom;
   const grid=s.payload.free?1:props.grid;
   const next=project(source,edge,Math.round(at/grid)*grid);
@@ -139,8 +146,8 @@ onBeforeUnmount(cancel);
       </div>
       <output v-if="draft">{{draft.valid?label(display):t('取消')}}</output>
     </div>
-    <div v-if="details" class="fields" @keydown.esc.stop.prevent="discardInput">
-      <label>{{t('名称')}}<input ref="menu" name="name" maxlength="120" :value="current.name" @change="input(current,'name',$event)" @keydown.enter.prevent="$event.target.blur()"/></label>
+    <div v-if="details" class="fields" @keydown.esc="discardInput">
+      <label>{{t('名称')}}<input ref="menu" name="name" maxlength="120" :value="current.name" @change="input(current,'name',$event)" @keydown.enter="!$event.isComposing && $event.target.blur()"/></label>
       <label>{{t('起点')}}<input type="number" name="startTick" min="0" :max="current.endTick-1" :step="grid" :value="current.startTick" @change="input(current,'startTick',$event)"/></label>
       <label>{{t('终点')}}<input type="number" name="endTick" :min="current.startTick+1" :step="grid" :value="current.endTick" @change="input(current,'endTick',$event)"/></label>
       <span>{{stamp(current.startTick)}} – {{stamp(current.endTick)}} s</span>

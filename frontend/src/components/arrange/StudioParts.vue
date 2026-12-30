@@ -4,8 +4,9 @@ import { pointerDrag } from '../../core/direct-manipulation.js';
 import { canMoveTrack,trackOrder } from './track_order.js';
 import { useClipWaves } from './clip_waves.js';
 import ClipGain from './ClipGain.vue';
-import { audioHandles, audioFades, audioFadePatch, movableAudio, crossfadeParts } from '../../core/studio_clip_gesture.js';
+import { audioHandles, audioFades, audioFadePatch, audioLength, movableAudio, crossfadeParts } from '../../core/studio_clip_gesture.js';
 import { studioParts, partPlan, commitParts } from '../../core/studio_part_motion.js';
+import { studioHistory } from '../../core/studio_history.js';
 import { useSingerStore, newNoteId } from '../../stores/singer';
 import { useAppStore } from '../../stores/app';
 import { t } from '../../core/i18n.js';
@@ -17,8 +18,8 @@ import { saveWavBlocks, wavSource } from '../../core/wav_export.js';
 import Icon from '../Icon.vue';
 
 const props = defineProps({song:Object, zoom:Number, scrollX:Number, head:Number, snap:Boolean, gridTicks:Number, playTick:Number,
-  rowHeight:{type:Number,default:56},panelHeight:Number,showWaves:Boolean,showGain:Boolean});
-const emit=defineEmits(['pan','interacting','wheelTimeline','resizePanel']);
+  rowHeight:{type:Number,default:56},panelHeight:Number,showWaves:Boolean,showGain:Boolean,canUndo:Boolean,canRedo:Boolean});
+const emit=defineEmits(['pan','interacting','wheelTimeline','resizePanel','history']);
 const app = useAppStore(), singer = useSingerStore();
 const selected = ref(''), group=ref([]), fade = ref(30), draft = shallowRef(null), viewport=ref(null);
 const lanes = computed(() => {
@@ -37,6 +38,7 @@ const clock={seconds,atBeat};
 const {rendered:waves,pathFor:wavePath,loading:loadingWave}=useClipWaves(lanes,()=>props.showWaves,clock);
 const parts=computed(()=>studioParts(lanes.value,clock));
 const pickedParts=computed(()=>group.value.map(key=>parts.value.byKey.get(key)).filter(Boolean));
+const lockedSelection=computed(()=>pickedParts.value.some(p=>!p.movable));
 const activePart=computed(()=>pickedParts.value.find(p=>p.track.id===selected.value));
 const pickedLanes=computed(()=>new Set([selected.value,...pickedParts.value.map(p=>p.track.id)]));
 const audioPair=computed(()=>pickedParts.value.length===2&&pickedParts.value.every(p=>p.audio));
@@ -116,9 +118,10 @@ function beginRename(tr) {
   });
 }
 function rename(tr,event) {
-  if(renaming.value!==tr.id||event.isComposing)return;
+  if(renaming.value!==tr.id||event.isComposing||event.keyCode===229)return;
   renaming.value='';
   if(event.type==='keydown'){
+    event.preventDefault();event.stopPropagation();
     const index=lanes.value.indexOf(tr);
     nextTick(()=>viewport.value?.querySelector('[data-track-order][data-index="'+index+'"]')?.focus({preventScroll:true}));
   }
@@ -160,12 +163,29 @@ const moveButtons=[
   ['ArrowLeft','片段左移','←'],['ArrowRight','片段右移','→'],
   ['ArrowUp','片段上移','↑'],['ArrowDown','片段下移','↓'],['copy','独立复制','⧉'],
 ];
+// A moved audio clip takes its destination lane's key. For A+B → B+C, keeping
+// the intersection on undo would leave B selected even though it now holds a
+// different source. Tie the two transient selections to the same undo entry.
+const moveSelections=new WeakMap();
+watch(()=>{
+  const history=studioHistory(props.song);
+  return [history?.undo.at(-1),history?.redo.at(-1)];
+},([undo,redo],[oldUndo,oldRedo])=>{
+  const pick=redo&&redo===oldUndo?moveSelections.get(redo)?.before:
+    undo&&undo===oldRedo?moveSelections.get(undo)?.after:null;
+  if(pick&&pick.keys.every(key=>parts.value.byKey.has(key)))select(pick.id,pick.keys);
+});
 function apply(plan,anchor,focus=false){
   if(!plan?.changed||changing.value)return;
   const keys=commitParts(singer,parts.value,plan,newNoteId);
   const key=keys[plan.keys.indexOf(anchor)],part=parts.value.byKey.get(key);
   if(!part)return;
   select(part.track.id,keys);
+  const entry=studioHistory(props.song)?.undo.at(-1);
+  if(entry?.kind==='vocal')moveSelections.set(entry,{
+    before:{id:plan.items.get(anchor).source.track.id,keys:[...plan.keys]},
+    after:{id:part.track.id,keys},
+  });
   if(!focus)return;
   nextTick(()=>{
     const el=viewport.value;
@@ -195,6 +215,8 @@ function stepPlan(p,key,fine=false){
 }
 function movePart(part,key,fine=false,focus=false){
   if(gesture.active||headGesture.active)return;
+  if(!part.movable||group.value.includes(part.key)&&lockedSelection.value)
+    return app.toast(t('已锁定'),'warn');
   const plan=stepPlan(part,key,fine);
   if(!plan?.changed)return blocked();
   apply(plan,part.key,focus);
@@ -262,9 +284,10 @@ function clearDrag(rollback) {
   emit('interacting',false);
 }
 function rowsAt(s) {
-  const box=viewport.value.getBoundingClientRect();
-  if(s.x<box.left+props.head || s.x>=box.right || s.y<box.top || s.y>=box.bottom)return null;
-  const row= Math.floor((s.y-box.top+viewport.value.scrollTop)/s.payload.height);
+  const el=viewport.value,box=el.getBoundingClientRect();
+  if(s.x<box.left+props.head||s.x>=box.left+el.clientWidth||s.y<box.top||s.y>=box.top+el.clientHeight)return null;
+  const row=Math.floor((s.y-box.top+el.scrollTop)/s.payload.height);
+  if(!lanes.value[row]||(s.payload.edge&&row!==s.payload.row))return null;
   return row-s.payload.row;
 }
 function preview(s) {
@@ -273,9 +296,10 @@ function preview(s) {
   let target=d.anchor+beats;
   if(props.snap&&!d.free&&step>0&&!d.edge.startsWith('fade')&&Math.abs(beats)>1e-6)
     target=Math.round(target/step)*step;
-  const plan=rows===null?null:partPlan(parts.value,d.ids,d.edge?target:target-d.anchor,d.edge?0:rows,d.copy,d.edge);
+  const plan=rows===null?null:partPlan(parts.value,d.ids,d.edge?target:target-d.anchor,rows,d.copy,d.edge);
+  s.root.style.cursor=!plan?'not-allowed':d.edge?'ew-resize':d.copy?'copy':'grabbing';
   const ghosts=new Map();
-  let text=t('无法放置到此轨道');
+  let text=t(d.ids.some(key=>!parts.value.byKey.get(key)?.movable)?'已锁定':'无法放置到此轨道');
   if(plan)for(const [key,item] of plan.items){
     const {source,from,to,audio}=item;
     const id=item.target.id;
@@ -293,12 +317,12 @@ function scrollEdge(now) {
   animation=0;
   const s=gesture.state, el=viewport.value;
   if (!s?.moved || !el) return;
-  const box=el.getBoundingClientRect(), left=box.left+props.head;
-  if(s.x<left || s.x>box.right || s.y<box.top || s.y>box.bottom) return;
+  const box=el.getBoundingClientRect(), left=box.left+props.head,right=box.left+el.clientWidth,bottom=box.top+el.clientHeight;
+  if(s.x<left||s.x>=right||s.y<box.top||s.y>=bottom)return;
   const speed=(v,a,b)=>Math.max(0,1-(b-v)/24)-Math.max(0,1-(v-a)/24);
   const dt=lastFrame?Math.min(36,now-lastFrame):16;
   lastFrame=now;
-  let h=speed(s.x,left,box.right), v=s.payload.edge ? 0 : speed(s.y,box.top,box.bottom);
+  let h=speed(s.x,left,right), v=s.payload.edge ? 0 : speed(s.y,box.top,bottom);
   if (!h && !v) return;
   if (h) emit('pan',h*.5*dt/props.zoom);
   if (v) el.scrollTop+=v*.4*dt;
@@ -326,11 +350,12 @@ const gesture=pointerDrag({
     preview(s);
     if (!animation) animation=requestAnimationFrame(scrollEdge);
   },
-  cancel(reason,s){clearDrag(reason==='route'?null:s);},
+  cancel(reason,s){s.root.style.cursor='';clearDrag(reason==='route'?null:s);},
   tap(e,s){clearDrag();pick(e,s.payload.tr.id,s.payload.key);},
   commit(e,s) {
     const d=s.payload;
     preview(s);
+    s.root.style.cursor='';
     const next=draft.value.moves;
     if (!next || d.revision!==singer.histRev || changing.value) return clearDrag(s);
     clearDrag();
@@ -350,8 +375,8 @@ watch(()=>[singer.histRev,props.zoom,props.head,props.rowHeight,changing.value],
 });
 watch(parts,model=>{
   const keys=group.value.filter(k=>model.byKey.has(k));
-  if(!model.lanes.some(tr=>tr.id===selected.value))select(model.byKey.get(keys.at(-1))?.track.id||'',keys);
-  else if(keys.length!==group.value.length)group.value=keys;
+  if(keys.length!==group.value.length||!model.lanes.some(tr=>tr.id===selected.value))
+    select(model.byKey.get(keys.at(-1))?.track.id||'',keys);
 });
 onBeforeUnmount(cancel);
 onDeactivated(cancel);
@@ -379,12 +404,25 @@ function patch(field,event) {
   singer.editAudioParts([{id:tr.id,to:tr.id,patch}]);
 }
 function mute(tr) {
-  if(changing.value||tr.locked)return;
+  if(changing.value)return;
   if (tr.audio) singer.patchAudio(tr.id,{muted:!(tr.muted || tr.audio.muted)});
   else {singer.pushUndo();singer.patchTrack(tr.id,{muted:!tr.muted});}
 }
+function limitFade(){
+  fade.value=Math.max(0,Math.min(5000,Number(fade.value)||0));
+}
 function split() {
-  const id = singer.splitAudioAt(selected.value, props.playTick/props.song.tpb, seconds, Number(fade.value)||0);
+  const tr=track.value,a=tr?.audio;
+  if(changing.value||!movableAudio(tr))return;
+  limitFade();
+  const beat=props.playTick/props.song.tpb;
+  const pos=(seconds(beat)-seconds(a.startBeat||0))*1000,length=audioLength(a);
+  if(!Number.isFinite(pos)||pos<10||pos>=length-10)return app.toast(t('请将播放头放在音频片段内部'),'warn');
+  // The head retains its fade-in, the tail its fade-out. If either envelope
+  // would overlap, the transport would shorten both fades on that clip.
+  if(pos<(a.fadeIn||0)-1e-6||pos+Math.min(fade.value,length-pos)>length-(a.fadeOut||0)+1e-6)
+    return app.toast(t('切分会覆盖已有淡入或淡出，请移动播放头或缩短交叉淡化。'),'warn');
+  const id = singer.splitAudioAt(tr.id,beat,seconds,fade.value);
   if (!id) return app.toast(t('请将播放头放在音频片段内部'),'warn');
   select(id);
 }
@@ -439,7 +477,7 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
         :class="{picked:pickedLanes.has(tr.id),quiet:tr.muted||tr.audio?.muted,landing:order?.to===i}">
         <div class="head" :style="{width:head+'px'}">
           <input v-if="renaming===tr.id" class="rename" :aria-label="t('轨道名称')" maxlength="64" :value="tr.name"
-            @keydown.enter.stop.prevent="rename(tr,$event)" @keydown.esc.stop.prevent="rename(tr,$event)" @blur="rename(tr,$event)" />
+            @keydown.enter="rename(tr,$event)" @keydown.esc="rename(tr,$event)" @blur="rename(tr,$event)" />
           <button v-else class="name" data-track-order :data-index="i" @click="pick($event,tr.id)" @dblclick="beginRename(tr)"
             :aria-keyshortcuts="changing||tr.locked?undefined:'F2 Alt+ArrowUp Alt+ArrowDown'" :aria-pressed="pickedLanes.has(tr.id)"
             :title="tr.name+' · '+(changing?t('处理中，设置已锁定'):tr.locked?t('轨道已锁定'):t('拖动排序 · Alt + ↑↓')+' · F2')"
@@ -447,8 +485,8 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
             <Icon :name="tr.kind==='voice'?'mic':'music'" :size="13"/>{{ tr.name }}
           </button>
           <button class="flag" :title="t('轨道属性')" :aria-label="t('轨道属性')" @click="open(tr)"><Icon name="edit" :size="13"/></button>
-          <button class="flag" :disabled="changing||tr.locked" :title="t('静音')" :aria-pressed="!!(tr.muted||tr.audio?.muted)" @click="mute(tr)">M</button>
-          <button class="flag" :disabled="changing||tr.locked" :title="t('独奏')" @click="singer.toggleSolo(tr.id)">S</button>
+          <button class="flag" :disabled="changing" :title="t('静音')" :aria-pressed="!!(tr.muted||tr.audio?.muted)" @click="mute(tr)">M</button>
+          <button class="flag" :disabled="changing" :title="t('独奏')" @click="singer.toggleSolo(tr.id)">S</button>
           <button class="flag" :disabled="changing" :aria-pressed="!!tr.locked" :title="t('锁定轨道')" :aria-label="t('锁定轨道')"
             @click="singer.setTrackLocked(tr.id,!tr.locked)"><Icon :name="tr.locked?'lock':'unlock'" :size="12"/></button>
         </div>
@@ -492,7 +530,7 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
     </div>
     <div class="inspect" v-if="track" ref="inspector">
       <button class="btn sm" @click="open(track)">{{ t('轨道属性') }}</button>
-      <span v-if="changing||track.locked||(activePart&&!activePart.movable)" role="status">{{t(changing?'处理中，设置已锁定':'已锁定')}}</span>
+      <span v-if="changing||track.locked||lockedSelection" role="status">{{t(changing?'处理中，设置已锁定':'已锁定')}}</span>
       <button v-if="track.kind==='voice' && track.notes.length && !frozenIds.has(track.id)" class="btn sm" :disabled="changing||track.locked" @click="freeze">{{ t('冻结为音频') }}</button>
       <button v-if="track.freezeOf && lanes.some(src=>src.id===track.freezeOf)" class="btn sm" :disabled="changing||track.locked||lanes.some(src=>src.id===track.freezeOf&&src.locked)" @click="unfreeze">{{ t('解冻声部') }}</button>
       <template v-if="track.audio">
@@ -505,21 +543,21 @@ const fields = [['startBeat','起拍'],['skip','前裁切'],['trim','后裁切']
           <input type="number" :disabled="changing || !movableAudio(track)" :step="field==='startBeat' ? 0.25 : 1" :value="Number((inspected[field]||0).toFixed(3))" @change="patch(field,$event)" />
           {{ field==='gainDb'?'dB':field==='startBeat'?'': 'ms' }}
         </label>
-        <label>{{ t('交叉淡化') }}<input type="number" min="0" max="5000" step="10" :disabled="changing||!movableAudio(track)" v-model.number="fade"/> ms</label>
+        <label>{{ t('交叉淡化') }}<input type="number" min="0" max="5000" step="10" :disabled="changing||!movableAudio(track)" v-model.number="fade" @change="limitFade"/> ms</label>
         <button class="btn sm" :disabled="changing || !movableAudio(track)" @click="split">{{ t('在播放头切分') }}</button>
       </template>
       <template v-else-if="activePart&&group.length===1">
         <label>{{t('起拍')}}<input type="number" min="0" step="0.25" :value="Number(activePart.from.toFixed(4))"
           :disabled="changing||!activePart.movable" @change="editVoice('from',$event)"/></label>
-        <label>{{t('时长')}}<input type="number" min="0.0078125" step="0.25" :value="Number((activePart.to-activePart.from).toFixed(4))"
+        <label>{{t('时长')}}<input type="number" :min="activePart.minLength" step="0.25" :value="Number((activePart.to-activePart.from).toFixed(4))"
           :disabled="changing||!activePart.movable" @change="editVoice('duration',$event)"/></label>
       </template>
       <template v-if="activePart">
         <button v-for="[key,label,icon] in moveButtons" :key="key" class="btn sm" :title="t(label)" :aria-label="t(label)"
           :disabled="!stepPlan(activePart,key)?.changed" @click="movePart(activePart,key)">{{icon}}</button>
       </template>
-      <button class="btn sm" :disabled="changing||!singer.canUndo" @click="singer.undo()">{{ t('撤销') }}</button>
-      <button class="btn sm" :disabled="changing||!singer.canRedo" @click="singer.redo()">{{ t('重做') }}</button>
+      <button class="btn sm" :disabled="changing||!canUndo" @click="emit('history','undo')">{{ t('撤销') }}</button>
+      <button class="btn sm" :disabled="changing||!canRedo" @click="emit('history','redo')">{{ t('重做') }}</button>
     </div>
   </section>
 </template>

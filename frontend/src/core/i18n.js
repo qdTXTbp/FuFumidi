@@ -24,6 +24,7 @@ import { mcpEn } from './mcpI18n782.js';
 import { studio783En } from './studioI18n783.js';
 import { voice782En } from './voiceI18n782.js';
 export const I18N_MAP = {
+  "切分会覆盖已有淡入或淡出，请移动播放头或缩短交叉淡化。": "Splitting here would overlap an existing fade. Move the playhead or shorten the crossfade.",
   "选区已变化，请重新选择音符后填词": "The selection changed. Reselect the notes before adding lyrics.",
   "切分填词请只选择当前声部的音符": "To split notes for lyrics, select notes from the current track only.",
   "旧版音频可用于可视化和练习。要玩音游或导出联动视频，请在音频曲库重新添加原文件并关联 MIDI。": "Legacy tracks support visualization and practice. To play the rhythm game or export a linked video, add the original file to the audio library again and link it to a MIDI file.",

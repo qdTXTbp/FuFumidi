@@ -574,6 +574,10 @@ function afterEdit() {
     return { ...prev, uid:tr.uid, index: i, name: tr.name, program: tr.program, isDrum: tr.isDrum, noteCount: tr.notes.length };
   });
   clearGhostSelection();
+  // Undo replaces the track object. Never keep a keyboard cursor or displayed
+  // velocity tied to an event from an obsolete snapshot.
+  ccCursor.value=null;
+  if(props.ccEnabled)ccDrawLane();
   emit('modify');
   draw();
 }
@@ -638,13 +642,17 @@ function addNote(tick, midi, len) {
   afterEdit();
 }
 function deleteNotes(arr) {
-  const tr = curTrack(); if (!tr || !arr.length) return;
-  if (!pushState('删除音符')) return 0;
-  for (const n of arr) {
-    const i = tr.notes.indexOf(n);
-    if (i >= 0) tr.notes.splice(i, 1);
+  if(!arr.length)return;
+  const remove=new Set(arr.map(toRaw));
+  const edits=[];
+  for(const tr of editTrackList()){
+    const keep=tr.notes.filter(n=>!remove.has(toRaw(n)));
+    if(keep.length!==tr.notes.length)edits.push({tr,keep});
   }
-  afterEdit();
+  if(!edits.length)return;
+  if (!pushState('删除音符')) return 0;
+  for(const {tr,keep} of edits)tr.notes=keep;
+  afterEdit();emit('select');
 }
 function moveNotes(arr, dTick, dMidi) {
   if(!arr.length||!curTrack())return;
@@ -737,17 +745,23 @@ function pasteAt(tick) {
   return newNotes.length;
 }
 function duplicateSelected() {
-  if (!selection.size) return 0;
-  const tr = curTrack(); if (!tr) return 0;
-  const arr = [...selection].sort((a, b) => a.start - b.start);
-  const lastEnd = Math.max(...arr.map(n => n.end));
-  const min = Math.min(...arr.map(n => n.start));
+  if (!selection.size || !curTrack()) return 0;
+  const d={type:'copy'};
+  ownNotes(d,[...selection]);
+  if(!d.notes.length)return 0;
+  let first=Infinity,last=0;
+  for(const note of d.notes){first=Math.min(first,note.start);last=Math.max(last,note.end);}
+  // Keyboard duplication must preserve the same track and MIDI channel as
+  // modifier-dragging the selection, including multichannel format-0 files.
+  const newNotes=projectNotes(d.notes,'copy',last-first,0,0);
   if (!pushState('复制')) return 0;
-  const newNotes = arr.map(n => ({ start: lastEnd + (n.start - min), end: lastEnd + (n.end - min), midi: n.midi, vel: n.vel }));
-  tr.notes.push(...newNotes);
   selection.clear();
-  for (const n of tr.notes.slice(-newNotes.length)) selection.add(n);
-  afterEdit();
+  newNotes.forEach((note,i)=>{
+    const tr=d.owners[i];
+    tr.notes.push(note);
+    selection.add(tr.notes.at(-1));
+  });
+  afterEdit();emit('select');
   return newNotes.length;
 }
 
@@ -1271,6 +1285,9 @@ const gestureLabel = shallowRef(null);
 let ccDraft = null;
 /* 弯音（PB）在编辑器里复用 CC 泳道：ccNumber=128 作为哨兵值 */
 const PB_LANE = 128;
+// midi.js reads/writes unsigned 14-bit data. bendToUnit expects the signed
+// offset from centre, while its inverse already returns an unsigned value.
+const bendUnit=raw=>bendToUnit(raw-8192);
 const laneName=cc=>cc===VELOCITY_LANE?t('力度'):cc===PB_LANE?'Pitch Bend':'CC '+cc;
 const ccCursor=shallowRef(null);
 function resetVelocity(note){
@@ -1300,7 +1317,7 @@ function cursorAt(root,point){
 function cursorRing(g,root){
   const p=ccCursor.value;
   if(!p||p.root!==root||ccDraft)return;
-  const u=p.cc===PB_LANE?bendToUnit(p.value-8192):p.value;
+  const u=p.cc===PB_LANE?bendUnit(p.value):p.value;
   g.strokeStyle=themeColors().sel;g.lineWidth=2;
   g.beginPath();g.arc(tickToX(p.tick),CC_LANE_H-4-u*(CC_LANE_H-12)/127,5,0,Math.PI*2);g.stroke();
 }
@@ -1395,7 +1412,7 @@ function drawCC(g, W, H2, ccNum) {
   if(ccNum===VELOCITY_LANE){if(tr)drawVelocity(g,W,H2,tr,pal);return;}
   const source = ccDraft?.cc === ccNum && ccDraft.tr === tr ? ccDraft.next : tr?.[isPB ? 'events':'ccs'];
   const ccs = (source || []).filter(p=>matchesLane(p,ccNum))
-    .map(p=>isPB ? {tick:p.tick,cv:bendToUnit(p.val)} : p).sort((a,b)=>a.tick-b.tick);
+    .map(p=>isPB ? {tick:p.tick,cv:bendUnit(p.val)} : p).sort((a,b)=>a.tick-b.tick);
   if (!s || !ccs.length) return;
   g.strokeStyle = pal.cc; g.lineWidth = 1.4; g.beginPath();
   for (let i = 0; i < ccs.length; i++) {
@@ -1456,7 +1473,7 @@ function ccHit(e,root,tr,cc) {
     if (!matchesLane(point,cc)) continue;
     const dx = tickToX(point.tick)-x;
     if (Math.abs(dx)>distance) continue;
-    const val = bend ? bendToUnit(point.val):point.cv;
+    const val = bend ? bendUnit(point.val):point.cv;
     const dy = CC_LANE_H-4-(val/127)*(CC_LANE_H-12)-y;
     const d = Math.hypot(dx,dy);
     if (d<=distance) { distance=d; best=point; }
@@ -1510,19 +1527,25 @@ function ccEnd(e,s) {
   const d=ccDraft;
   ccDraft=null;
   s.root.style.cursor='';
+  if(!d||d.tr!==curTrack()||d.revision!==historySeq)return ccDrawLane();
   if(d?.cc===VELOCITY_LANE){
-    if(d.tr===curTrack()&&d.revision===historySeq&&d.tr.notes===d.source&&d.edits.size&&pushState('力度')){
+    if(d.tr.notes!==d.source)return ccDrawLane();
+    if(d.edits.size&&pushState('力度')){
       for(const [note,value] of d.edits)note.vel=value;
       afterEdit();emit('select');
     }
+    if(d.point&&!d.remove)return cursorAt(s.root,d.point);
     return ccDrawLane();
   }
-  if (d && d.source!==d.next && d.tr===curTrack() && d.revision===historySeq) {
-    if (!pushState(d.bend?'Pitch Bend':'CC')) return draw();
+  if (d.tr[d.field]&&d.source!==d.tr[d.field])return ccDrawLane();
+  if (d.source!==d.next) {
+    if (!pushState(d.bend?'Pitch Bend':'CC')) return ccDrawLane();
     d.tr[d.field]=d.next;
     afterEdit();
   }
-  ccDrawLane();
+  const at=d.targetTick??d.last?.tick??d.point?.tick;
+  const node=!d.remove&&d.tr[d.field]?.find(p=>p.tick===at&&d.matches(p));
+  cursorAt(s.root,node);
 }
 const ccGesture=pointerDrag({
   start:ccDown,move:ccPaint,tap:ccEnd,commit:ccEnd,
@@ -1545,9 +1568,11 @@ function ccPaint(e,s) {
   const {point,ch,matches,bend:isPB,cc:ccNum}=d;
   if(point){
     const tick=Math.max(0,point.tick+Math.round(s.dx/pxPerTick.value));
-    const val=clamp(Math.round((isPB?bendToUnit(point.val):point.cv)-s.dy*127/(CC_LANE_H-12)),0,127);
-    // Preserve the original 14-bit value on a horizontal-only bend drag.
-    const value=isPB?(s.dy===0?point.val:unitToBend(val)):val;
+    d.targetTick=tick;
+    const before=isPB?bendUnit(point.val):point.cv;
+    const val=clamp(Math.round(before-s.dy*127/(CC_LANE_H-12)),0,127);
+    // An unchanged lane height must not quantize the original 14-bit value.
+    const value=isPB?(val===before?point.val:unitToBend(val)):val;
     d.next=tick===point.tick && value===(isPB?point.val:point.cv) ? d.source :
       moveController(d.source,point,tick,value,matches,isPB);
     ccDrawLane();
@@ -2483,12 +2508,11 @@ function addPedal() {
 function delPedal() {
   const tr = curTrack(); if (!tr) return 0;
   const span = selSpan(); if (!span || !(tr.ccs || []).length) return 0;
-  if (!pushState('延音踏板')) return 0;
-  const before = tr.ccs.length;
-  tr.ccs = tr.ccs.filter(c => !(c.cc === 64 && c.tick >= span.a && c.tick <= span.b));
-  const removed = before - tr.ccs.length;
-  if (removed) afterEdit();
-  else { redoStack.length = 0; undoStack.pop(); reflectEdit(song(),'midi','drop'); }
+  const next=tr.ccs.filter(c => !(c.cc === 64 && c.tick >= span.a && c.tick <= span.b));
+  const removed=tr.ccs.length-next.length;
+  if(!removed||!pushState('延音踏板'))return 0;
+  tr.ccs=next;
+  afterEdit();
   return removed;
 }
 function canUndo() { return undoStack.length > 0; }
@@ -2646,7 +2670,14 @@ watch(() => props.trackIndex, () => {
   markDirty(); draw();
   if (props.ccEnabled) ccDrawLane();
 });
-watch(() => props.editTracks, () => { cancelInput(); markDirty(); }, { deep: true });
+watch(() => props.editTracks, () => {
+  cancelInput();
+  if(previewBase)cancelPreview();
+  // A deselected lane must not retain writable references in a single-track
+  // selection, where the next edit only snapshots the current track.
+  if(selection.size)selectNotes([...selection]);
+  markDirty();
+}, { deep: true });
 watch([() => props.tool, () => props.locked], () => {
   cancelInput();onHoverLeave();
   if(props.locked&&previewBase)cancelPreview();

@@ -16,10 +16,13 @@ function voiceParts(track,row) {
   const parts=[];
   let i=0,last;
   for(const note of notes){
-    while(i<starts.length&&starts[i]<=note.startBeat)i++;
+    // song_project rounds boundaries to 0.001 beat but stores exact note
+    // onsets. A triplet at 2/3 still belongs to its saved 0.667 boundary.
+    const rounded=Math.round(note.startBeat*1000)/1000;
+    while(i<starts.length&&(starts[i]<=note.startBeat||starts[i]===rounded))i++;
     const boundary=starts[i-1], end=note.startBeat+note.durBeat;
     if(!last || (starts.length?boundary!==last.boundary:note.startBeat-last.to>PART_GAP_BEATS)){
-      last={key:voiceKey(track,note),track,row,boundary,notes:[],from:boundary??note.startBeat,to:end};
+      last={key:voiceKey(track,note),track,row,boundary,notes:[],from:Math.min(boundary??Infinity,note.startBeat),to:end};
       parts.push(last);
     }
     last.notes.push(note);
@@ -27,14 +30,25 @@ function voiceParts(track,row) {
   }
   // A sustained final note can overlap the next part. Assign automation by
   // start, just as notes are assigned, so a point is never moved twice.
-  parts.forEach((part,index)=>{part.until=Math.min(part.to,parts[index+1]?.from??Infinity);});
+  parts.forEach((part,index)=>{
+    part.until=Math.min(part.to,parts[index+1]?.from??Infinity);
+    // The project writer floors each vocal note to 1/8 beat. Bound the
+    // common scale once so reopening a stretch cannot lengthen short notes.
+    const shortest=part.notes.reduce((n,note)=>Math.min(n,note.durBeat),Infinity);
+    part.minLength=(part.to-part.from)*Math.min(1,.125/shortest);
+  });
   return parts;
 }
 
 export function studioParts(lanes,clock) {
   const frozen=new Set(lanes.map(t=>t.freezeOf).filter(Boolean));
+  const emptyStarts=new Map();
   const byKey=new Map(),rows=lanes.map((track,row)=>{
     const parts=track.kind==='voice'?voiceParts(track,row):[];
+    if(track.kind==='voice'&&track.partStarts?.length){
+      const occupied=new Set(parts.map(p=>p.boundary));
+      emptyStarts.set(track,track.partStarts.filter(start=>!occupied.has(start)));
+    }
     if(track.audio&&!track.emptyAudio){
       const [from,to]=audioBounds(track.audio,clock);
       parts.push({key:track.id,track,row,from,to,audio:track.audio});
@@ -46,7 +60,7 @@ export function studioParts(lanes,clock) {
     }
     return parts;
   });
-  return {lanes,clock,frozen,byKey,rows};
+  return {lanes,clock,frozen,byKey,rows,emptyStarts};
 }
 
 /** Project the whole selection before a write. No note copies, PCM edits or
@@ -85,14 +99,17 @@ export function partPlan(model,keys,delta,rows=0,copy=false,edge='') {
     if(!vocal(target)||frozen.has(target.id)||target.engine!==p.track.engine)return null;
     let from=p.from+amount,to=p.to+amount;
     if(edge){
-      const min=Math.min(p.to-p.from,1/128);
+      const min=p.minLength;
       if(edge==='from'){from=clamp(delta,0,p.to-min);to=p.to;}
       else if(edge==='to'){from=p.from;to=clamp(delta,p.from+min,LIMIT);}
       else return null;
     }
     if(!(to>from)||model.rows[row].some(other=>!moving.has(other.key)&&
         other.from<to-EPS&&other.to>from+EPS))return null;
-    const item={source:p,target,from,to};
+    // Crossing an unused explicit boundary would split this one previewed
+    // phrase into two at commit. Leave the marker and the source intact.
+    if(model.emptyStarts.get(target)?.some(t=>t>from+EPS&&t<to-EPS))return null;
+    const item={source:p,target,from,to,ratio:edge?(to-from)/(p.to-p.from):1};
     items.set(p.key,item);voices.push(item);
   }
   const changed=audioChanged||voices.some(v=>copy||v.target!==v.source.track||
@@ -113,7 +130,7 @@ function voicePatches(model,plan,newId,output) {
     const keep=p=>!removed.some(part=>p.beat>=part.from&&p.beat<part.until);
     const partStarts=new Set(track.partStarts||[]);
     for(const p of removed)if(p.boundary!==undefined)partStarts.delete(p.boundary);
-    for(const p of parts)if(!leaving.has(p.key))partStarts.add(p.from);
+    for(const p of parts)if(!leaving.has(p.key)&&p.boundary===undefined)partStarts.add(p.from);
     const patch={
       notes:track.notes.filter(n=>!notes.has(n)),
       partStarts,
@@ -123,9 +140,9 @@ function voicePatches(model,plan,newId,output) {
     patches.set(track,patch);
     return patch;
   }
-  for(const {source:p,target,from,to} of plan.voices){
+  for(const {source:p,target,from,ratio} of plan.voices){
     if(!plan.copy)prepare(p.track);
-    const dest=prepare(target),ratio=(to-from)/(p.to-p.from);
+    const dest=prepare(target);
     const at=beat=>from+(beat-p.from)*ratio;
     const notes=plan.copy?JSON.parse(JSON.stringify(p.notes)):p.notes;
     for(const note of notes){

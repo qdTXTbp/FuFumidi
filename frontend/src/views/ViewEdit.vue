@@ -24,6 +24,7 @@ import { recordExport } from '../core/export_history.js';
 import { ensureAudio } from '../audio.js';
 
 import { changeTrackOrder, midiLanesLocked } from '../core/studio_tracks.js';
+import { runStudioEdit, studioHistory } from '../core/studio_history.js';
 import { VELOCITY_LANE } from '../core/editor_gesture.js';
 import { useStudioMidiImport } from '../core/studio_midi_import.js';
 import { publishEditorSelection } from '../core/workbench_range.js';
@@ -698,7 +699,7 @@ const menuGroups = computed(() => {
       { sep: true },
       ...DENSITIES.map((d) => ({ label: t('密度：') + t(d[1]), hint: ws.layout.density === d[0] ? '✓' : '', run: () => setDensity(d[0]) })),
       ...SCALES.map((s) => ({ label: t('界面缩放：') + Math.round(s * 100) + '%', hint: Math.abs((ws.layout.scale || 1) - s) < 1e-6 ? '✓' : '', run: () => setScale(s) })),
-      { label: multiEditOn.value ? t('退出跨轨编辑') : t('跨轨编辑…'), hint: multiEditOn.value ? t('已选 ') + editTracks.length + t(' 轨') : t('在检查器「轨道」里勾选'), run: () => { inspOpen.value = true; inspTab.value = 'track'; if (multiEditOn.value) clearEditTracks(); } },
+      { label: multiEditOn.value ? t('退出跨轨编辑') : t('跨轨编辑…'), hint: multiEditOn.value ? t('已选 ') + editTrackCount.value + t(' 轨') : t('在检查器「轨道」里勾选'), run: () => { inspOpen.value = true; inspTab.value = 'track'; if (multiEditOn.value) clearEditTracks(); } },
       { label: workModeActive.value ? t('退出工作模式') : t('工作模式'), run: toggleWorkMode },
       { sep: true },
       ...ws.presets.map((p) => ({ label: t('工作区：') + t(p.label), hint: ws.preset === p.id ? '✓' : '', run: () => applyPreset(p.id) })),
@@ -803,8 +804,18 @@ function refreshSel() {
 function onZoom(z) { zoomPct.value = Math.round(z * 100); }
 
 /* ---------------- 工具栏操作 ---------------- */
-function undo() { editor.value?.undo(); refreshSel(); }
-function redo() { editor.value?.redo(); refreshSel(); }
+// Use the same document chronology as StudioBar's keyboard shortcuts. Restoring
+// an older all-track MIDI snapshot out of order could also undo a newer lock.
+const projectHistory=computed(()=>singer.studio?.song===song.value?studioHistory(song.value):null);
+const historyLocked=computed(()=>!!projectHistory.value&&(singer.busy||studioBar.value?.lock));
+function historyStep(action) {
+  if(historyLocked.value)return;
+  if(projectHistory.value)runStudioEdit(song.value,action);
+  else editor.value?.[action]();
+  refreshSel();
+}
+function undo() { historyStep('undo'); }
+function redo() { historyStep('redo'); }
 function del() { editor.value?.deleteSelected(); refreshSel(); }
 function quantize() { recordCmd('quantize 8'); editor.value?.quantizeSelected(); refreshSel(); }
 function trUp() { recordCmd('transpose 1'); editor.value?.transposeSelected(1); refreshSel(); }
@@ -1542,12 +1553,35 @@ const helpOpen = ref(false);
 
 // 撤销历史快照
 function openHistory() { historyOpen.value = true; }
+watch([song,editActive],()=>{historyOpen.value=false;});
 /* 依赖 historyOpen：撤销栈是普通数组（不是响应式的），computed 若只依赖 editor，
    第一次打开后就会一直缓存旧列表 —— 再点「历史」看到的还是上一次的快照。 */
 const historyList = computed(() => {
   if (!historyOpen.value) return [];
-  return (editor.value ? editor.value.historySnapshots() : []).slice().reverse();
+  const midi=(editor.value?.historySnapshots()||[]).reverse();
+  if(!projectHistory.value)return midi;
+  let index=0;
+  const names={midi:'MIDI',vocal:'调教',arrange:'编排',lyrics:'歌词',cover:'翻唱'};
+  return [...projectHistory.value.undo].reverse().map(entry=>{
+    const snapshot=entry.kind==='midi'?midi[index++]:null;
+    return {entry,...(snapshot||{label:names[entry.kind.replace(/^saved-/,'')]||'工程'})};
+  });
 });
+function restoreHistoryRow(i) {
+  const row=historyList.value[i],project=projectHistory.value;
+  if(!row||historyLocked.value)return;
+  historyOpen.value=false;
+  // An entry stores the state immediately before its edit. Rewind through it,
+  // stopping at its identity even if a trimmed native snapshot was skipped.
+  if(project){
+    for(let n=0;n<=i&&project.undo.includes(row.entry);n++){
+      if(!runStudioEdit(song.value,'undo'))break;
+    }
+  }else{
+    for(let n=0;n<=i&&editor.value?.canUndo();n++)editor.value.undo();
+  }
+  refreshSel();
+}
 /** 快照体积的人类可读写法（历史面板用） */
 function fmtBytes(n) {
   const v = Math.max(0, Number(n) || 0);
@@ -2657,7 +2691,7 @@ function miniClick(e) {
 
 /* ---------------- 快捷键 ---------------- */
 function onKey(e) {
-  if (!editActive.value || e.defaultPrevented || e.isComposing) return;
+  if (!editActive.value || e.defaultPrevented || e.isComposing || historyOpen.value) return;
   // The last undo or redo disables the focused button, so Chromium can send
   // the next shortcut to the document instead of the dialog.
   if (vcOpen.value) { curveKeys(e);return; }
@@ -2675,7 +2709,10 @@ function onKey(e) {
   if (mod && e.key === 'c') { e.preventDefault(); copy(); return; }
   if (mod && e.key === 'v') { e.preventDefault(); paste(); return; }
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (e.shiftKey) void exportMidi(); else void saveMidi(); return; }
-  if (e.key === 'Delete' || e.key === 'Backspace') { del(); return; }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if(e.target?.closest?.('.cc-lane,.ctx-mask,[role=slider],[role=separator]'))return;
+    del();return;
+  }
   if (stepOn.value && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { e.preventDefault(); editor.value?.stepBy(e.key === 'ArrowRight' ? 1 : -1); return; }
   if (e.key === 'Escape' && (advOpen.value || menuOpen.value || stepOn.value || selectionTools.value)) {
     // Let the shell leave work mode only after this interaction has ended.
@@ -2948,8 +2985,8 @@ defineExpose({ saveMidi, showPiano });
           <button v-else class="et-btn active" :title="t('帧吸附')" @click="openInspectorTab('view')">{{ videoFps }} fps</button>
         </template>
         <div class="et-group">
-          <button class="et-btn" :title="t('撤销 Ctrl+Z')" :aria-label="t('撤销')" @click="undo"><Icon name="undo" :size="15" /></button>
-          <button class="et-btn" :title="t('重做 Ctrl+Y')" :aria-label="t('重做')" @click="redo"><Icon name="redo" :size="15" /></button>
+          <button class="et-btn" :disabled="historyLocked || (projectHistory && !projectHistory.undo.length)" :title="t('撤销 Ctrl+Z')" :aria-label="t('撤销')" @click="undo"><Icon name="undo" :size="15" /></button>
+          <button class="et-btn" :disabled="historyLocked || (projectHistory && !projectHistory.redo.length)" :title="t('重做 Ctrl+Y')" :aria-label="t('重做')" @click="redo"><Icon name="redo" :size="15" /></button>
         </div>
         <span class="et-sep"></span>
         <div class="et-group et-capture">
@@ -3805,8 +3842,8 @@ defineExpose({ saveMidi, showPiano });
         <div class="ks-list">
           <div v-for="(h, i) in historyList" :key="i" class="ks-row">
             <span class="ks-label">#{{ historyList.length - i }}</span>
-            <span class="muted small"><b>{{ t(h.label) }}</b> · {{ h.ti >= 0 ? t('轨道 ') + (h.ti + 1) : t('全部') }} · {{ h.notes }}{{ t(' 个音符 · ') }}{{ fmtBytes(h.bytes) }} · {{ h.at ? new Date(h.at).toLocaleTimeString() : '—' }}</span>
-            <button class="btn sm" @click="historyOpen = false">{{ t('撤销') }}</button>
+            <span class="muted small"><b>{{ t(h.label) }}</b><template v-if="h.bytes!=null"> · {{ h.ti >= 0 ? t('轨道 ') + (h.ti + 1) : t('全部') }} · {{ h.notes }}{{ t(' 个音符 · ') }}{{ fmtBytes(h.bytes) }} · {{ h.at ? new Date(h.at).toLocaleTimeString() : '—' }}</template></span>
+            <button class="btn sm" :disabled="historyLocked" @click="restoreHistoryRow(i)">{{ t('撤销') }} × {{i+1}}</button>
           </div>
           <div v-if="!historyList.length" class="muted small">{{ t('暂无撤销记录') }}</div>
         </div>

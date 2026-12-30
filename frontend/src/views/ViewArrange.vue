@@ -28,6 +28,7 @@ import { squirclePath } from '../core/canvas_shape.js';
 import { createGestureState, INTENTS } from '../core/gesture.js';
 import { pointerDrag } from '../core/direct-manipulation.js';
 import { trackOrder } from '../components/arrange/track_order.js';
+import { midiLanesLocked } from '../core/studio_tracks.js';
 import { focusMenuButton } from '../core/menu.js';
 import { clipEdge } from '../core/editor_gesture.js';
 // P1-13 B2：撤销/重做走统一历史栈 + C1 命令注册表（菜单/命令面板/快捷键同一份）
@@ -77,7 +78,11 @@ function setGroup(group) {
   if (!selection.value.size) return;
   commit(patchClips(state.value, selection.value, { groupId:group ? crypto.randomUUID() : '' }));
 }
-function nudge(ticks, rows = 0) { commit(moveClips(state.value, selection.value, ticks, rows)); }
+function nudge(ticks, rows = 0) {
+  const next=moveClips(state.value,selection.value,ticks,rows);
+  if(rows&&next===state.value&&selection.value.size)return app.toast(t('无法放置到此轨道'),'warn');
+  commit(next);
+}
 function changeProperty(key, event) {
   const clip = primary.value;
   if (!clip) return;
@@ -95,7 +100,11 @@ function changeProperty(key, event) {
     return;
   }
   if (value === previous) return;
-  if (key === 'startTick') nudge(value-previous);
+  if (key === 'startTick') {
+    nudge(value-previous);
+    // A group can hit tick zero before the primary clip reaches the input.
+    input.value=primary.value?.startTick??previous;
+  }
   else if (selection.value.size === 1) {
     const patch = key === 'length' ? {endTick:clip.startTick+value} : {offsetTick:value};
     commit(patchClips(state.value,selection.value,patch));
@@ -179,9 +188,10 @@ function beginRename(track) {
   });
 }
 function renameTrack(track,event) {
-  if(renameId.value!==track.id)return;
+  if(renameId.value!==track.id||event.isComposing||event.keyCode===229)return;
   renameId.value='';
   if(event.type==='keydown'){
+    event.preventDefault();event.stopPropagation();
     const index=state.value.tracks.indexOf(track);
     nextTick(()=>wrap.value?.querySelector('[data-track-order][data-index="'+index+'"]')?.focus({preventScroll:true}));
     if(event.key==='Escape')return;
@@ -297,6 +307,9 @@ const sourceIndex = computed(() => Number((primary.value?.sourceTrackId || prima
 const sourceTrack = computed(() => song.value?.tracks[sourceIndex.value]);
 const activeMix = computed(() => app.tracks[sourceIndex.value]);
 const frozen = computed(() => selectedClips.value.some(c=>clipLocked(state.value,c)));
+// Moving one unlocked reference is safe. Editing its MIDI source also edits
+// every linked reference, including clips already placed on locked tracks.
+const sourceFrozen=computed(()=>frozen.value||midiLanesLocked({arrange:state.value},[sourceIndex.value]));
 const noteSelection = ref([]);
 const revision = ref(0);
 const destinations=computed(()=>laneDestinations(state.value,selectedClips.value,primary.value?.trackId));
@@ -379,7 +392,7 @@ function midiEdit(edits,picked) {
   state.value={...state.value};
 }
 function patchSource(fields,picked) {
-  if (frozen.value||!sourceTrack.value)return;
+  if (sourceFrozen.value||!sourceTrack.value)return;
   midiEdit([{index:sourceIndex.value,...fields}],picked);
 }
 function analysedChords() {
@@ -518,7 +531,9 @@ function onArrangeKey(e) {
   }
   if (e.target?.closest?.('input,select,textarea,[contenteditable=true]')) return;
   // A focused vocal/audio clip must not delete or move a previous MIDI selection.
-  if (e.target?.closest?.('.parts,.arr-regions') && !((e.ctrlKey||e.metaKey)&&['z','y'].includes(e.key.toLowerCase()))) return;
+  if (e.target?.closest?.('.parts,.arr-regions,.arr-flags,[role=separator]') &&
+      !((e.ctrlKey||e.metaKey)&&['z','y'].includes(e.key.toLowerCase()))) return;
+  if (e.repeat && e.key==='Delete')return;
   if (e.target?.closest?.('dialog, .arr-ctx, [role=dialog]') || document.querySelector('dialog[open]')) return;
   if (timelineInteracting()) {
     if (e.key === 'Escape') { e.preventDefault(); cancelDrag(); }
@@ -538,7 +553,7 @@ const timeline = computed(() => {
   try { return timelineOfSong(s); } catch (e) { return null; }
 });
 const partInteracting=ref(false);
-const regionInteracting=ref(false),regionFocus=ref('');
+const regionInteracting=ref(false),regionFocus=ref(''),addRegionButton=ref(null);
 function timelineInteracting(){
   return gs.active || partInteracting.value || regionInteracting.value || headGesture.active || widthGesture.active || heightGesture.active;
 }
@@ -734,7 +749,7 @@ function paintClip(g, clip, tr, y, W, ink, brand) {
       g.fillRect(x,yy,len,noteH);
     }
   }
-  if ((sel || hot) && width>=14 && !tr.locked) {
+  if ((sel || hot) && width>=14 && !(sel&&selection.value.size>1) && !clipLocked(state.value,clip)) {
     g.fillStyle=sel ? brand : hue;
     g.globalAlpha=1;
     if (start) g.fillRect(left+2,top+height/2-6,2,12);
@@ -1027,7 +1042,7 @@ function previewCanvas() {
   const rows=rowIndex(y)-d.row;
   const within=x>=HEADER_W.value && x<viewWidth.value && y>=RULER_H && y<viewHeight.value;
   let result=null;
-  if (within && d.edge) result=resizeClip(gs.base,d.clip.id,d.edge,tick);
+  if (within && d.edge && rows===0) result=resizeClip(gs.base,d.clip.id,d.edge,tick);
   if (within && !d.edge) {
     if(d.copy && !d.batch && !d.unavailable){
       const clips=clipSelection(gs.base,d.ids);
@@ -1119,7 +1134,7 @@ function focusClip(clip) {
   const fr = focusRangeOfClip(clip);
   const match = /^t(\d+)$/.exec(fr.trackId);
   const trackIndex = match ? Number(match[1]) : song.value?.tracks.findIndex(t => t.name === fr.trackId);
-  if (!song.value?.tracks[trackIndex]) return chooseStep('review',clip);
+  if (!song.value?.tracks[trackIndex]||midiLanesLocked({arrange:state.value},[trackIndex])) return chooseStep('review',clip);
   window.__fufumidiArrangeFocus = { ...fr, keepPlayhead:true, song:song.value, trackIndex, trackName: song.value.tracks[trackIndex].name || '' };
   app.setView('edit');
 }
@@ -1320,6 +1335,7 @@ function editRegion(source,next){
   pushHistory();
   state.value={...state.value,regions};
   regionFocus.value=next?.id||regions[Math.min(index,regions.length-1)]?.id||'';
+  if(!regions.length)nextTick(()=>addRegionButton.value?.focus({preventScroll:true}));
 }
 function addRegionHere() {
   const tl = timeline.value;
@@ -1454,7 +1470,7 @@ onBeforeUnmount(() => {
         <template v-if="step==='arrange'">
           <div class="arr-group">
             <button :disabled="!song" @click="addMarkerHere" :title="t('加标记')"><Icon name="bookmark" :size="15"/><span class="arr-label">{{t('加标记')}}</span></button>
-            <button :disabled="!song" @click="addRegionHere" :title="t('加区间')"><Icon name="cclane" :size="15"/><span class="arr-label">{{t('加区间')}}</span></button>
+            <button ref="addRegionButton" :disabled="!song" @click="addRegionHere" :title="t('加区间')"><Icon name="cclane" :size="15"/><span class="arr-label">{{t('加区间')}}</span></button>
           </div>
           <div class="arr-group">
             <button :disabled="!selected||frozen" @click="splitAtPlayhead" :title="t('在播放头切分')+' · S'" :aria-label="t('在播放头切分')"><Icon name="cut" :size="15"/></button>
@@ -1521,8 +1537,9 @@ onBeforeUnmount(() => {
     <div class="arr-desk">
     <ClipRoll v-if="primary&&sourceTrack&&step==='review'" :track="sourceTrack" :tracks="song.tracks" :clips="state.clips"
       :clip="primary" :revision="revision" :picked="noteSelection" :timeline="timeline" :grid="gridTicks" :tpb="song.tpb"
-      :head="HEADER_W" :play-tick="playTick" :zoom="zoom" :left="scrollX" :locked="frozen"
-      @patch="patchSource" @select="noteSelection=$event" @seek="seek" @pan="pan" @zoom="setZoom" @loop="auditionRange" />
+      :head="HEADER_W" :play-tick="playTick" :zoom="zoom" :left="scrollX" :locked="sourceFrozen"
+      @patch="patchSource" @select="noteSelection=$event" @seek="seek" @pan="pan" @zoom="setZoom" @loop="auditionRange"
+      @interacting="partInteracting=$event" />
     <div class="arr-canvas-wrap" v-show="step==='arrange'" ref="wrap" data-guide="arrange-canvas" @scroll.passive="scrollLanes" @wheel="onWheel">
       <div class="arr-surface" :style="{height:contentHeight+'px'}">
         <div class="arr-viewport">
@@ -1542,7 +1559,7 @@ onBeforeUnmount(() => {
               :class="{chosen:selectedLanes.has(tr.id),quiet:tr.mute,locked:tr.locked,reordering:reorder?.from===ti,landing:reorder?.to===ti}"
               :style="{top: (ti*rowH-scrollY)+'px','--lane': laneColor(tr)}">
               <input v-if="renameId===tr.id" class="arr-rename" :aria-label="t('轨道名称')" maxlength="64"
-                :value="tr.name" @keydown.enter.stop.prevent="!$event.isComposing && renameTrack(tr,$event)" @keydown.esc.stop.prevent="renameTrack(tr,$event)" @blur="renameTrack(tr,$event)" />
+                :value="tr.name" @keydown.enter="renameTrack(tr,$event)" @keydown.esc="renameTrack(tr,$event)" @blur="renameTrack(tr,$event)" />
               <button v-else class="arr-track-title" data-track-order :data-index="ti"
                 :title="(tr.name || t('轨道')+' '+(ti+1))+' · '+(tr.locked?t('轨道已锁定'):t('拖动排序 · Alt + ↑↓')+' · F2')"
                 :aria-keyshortcuts="tr.locked?undefined:'F2 Alt+ArrowUp Alt+ArrowDown'" @keydown="headKey"
@@ -1567,6 +1584,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap"
+      :can-undo="canHistory('undo')" :can-redo="canHistory('redo')" @history="runHistory"
       :show-waves="showWaves" :show-gain="showGain" :panel-height="panelHeight" @resize-panel="resizeParts"
       :grid-ticks="gridTicks" :row-height="rowH" @pan="pan" @interacting="partInteracting=$event" @wheel-timeline="onWheel"/>
     <footer class="arr-foot" v-if="song&&step==='arrange'">
@@ -1577,7 +1595,7 @@ onBeforeUnmount(() => {
     </footer>
     <section v-if="inspect && primary && step==='arrange'" class="arr-properties" data-guide="arrange-properties">
       <header><b>{{t('片段属性')}} · {{selection.size}}</b><button class="btn sm ghost" :aria-label="t('关闭')" @click="inspect=false"><Icon name="close" :size="14"/></button></header>
-      <button class="btn sm" :disabled="frozen" @click="focusClip(primary)"><Icon name="roll" :size="14"/>{{t('聚焦编辑')}}</button>
+      <button class="btn sm" :disabled="sourceFrozen" :title="sourceFrozen?t('轨道已锁定'):undefined" @click="focusClip(primary)"><Icon name="roll" :size="14"/>{{t('聚焦编辑')}}</button>
       <button class="btn sm" @click="chooseStep('review')">{{t('校对')}}</button>
       <template v-if="activeMix">
         <label>{{t('音量')}}<input type="range" min="0" max="1" step=".01" :value="activeMix.vol" @input="app.setTrackVol(sourceIndex,$event.target.valueAsNumber)"></label>
@@ -1618,7 +1636,7 @@ onBeforeUnmount(() => {
     <div v-if="arrCtx" class="arr-ctx-mask" @click.self="closeCtx" @contextmenu.prevent="closeCtx">
       <Transition name="mnu">
       <div class="arr-ctx" ref="contextMenu" role="menu" :aria-label="t('片段')" @keydown.stop="clipMenuNavigation" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
-        <button role="menuitem" @click="ctxFocus"><Icon name="edit" :size="13" />{{ t('聚焦编辑') }}</button>
+        <button role="menuitem" @click="ctxFocus"><Icon name="edit" :size="13" />{{ t(sourceFrozen?'校对':'聚焦编辑') }}</button>
         <button role="menuitem" :disabled="frozen" @click="ctxSplit"><Icon name="cut" :size="13" />{{ t('在播放头切分') }}</button>
         <button role="menuitem" :disabled="frozen" @click="ctxDup(false)"><Icon name="copy" :size="13" />{{ t('联动复制') }}</button>
         <button role="menuitem" :disabled="frozen" @click="ctxDup(true)"><Icon name="copy" :size="13" />{{ t('独立复制') }}</button>
