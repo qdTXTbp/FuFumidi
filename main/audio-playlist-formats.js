@@ -1,4 +1,5 @@
 'use strict';
+const {directMediaPath}=require('./direct-media-path');
 
 // The main process supplies a selected manifest, and optionally directories the
 // user has already granted. A playlist cannot add a directory to that grant.
@@ -70,7 +71,7 @@ async function regularFile(file, signal) {
       continue;
     }
     if (!st.isFile() || st.nlink !== 1) throw failure('NOT_REGULAR');
-    if (path.relative(file, await fs.realpath(file))) throw failure('LINK');
+    if (!directMediaPath(file, await fs.realpath(file))) throw failure('LINK');
     return st;
   }
   throw failure('NOT_REGULAR');

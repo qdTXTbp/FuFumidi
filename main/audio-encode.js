@@ -12,6 +12,7 @@
 // ⚠️ COMPRESSED_FORMATS 与 frontend/src/core/export_options.js 的 codec 字段是两份表，
 //    frontend/tests/audio-encode.test.js 有一条一致性断言，改格式时两边都要动。
 'use strict';
+const {directMediaPath}=require('./direct-media-path');
 const fs = require('fs');
 const path = require('path');
 const Paths = require('./paths');
@@ -119,7 +120,7 @@ async function encodeAudio(o = {}) {
   }
   try {
     fs.mkdirSync(dir, { recursive: true });
-    if(path.relative(path.resolve(dir),fs.realpathSync.native(dir)))throw Error('音频缓存路径无效');
+    if(!directMediaPath(dir,fs.realpathSync.native(dir)))throw Error('音频缓存路径无效');
     reservation=mediaSpaceBudget()(dir,input.length+ceiling+1,written);
     const master=claim(wavPath),encoded=claim(outPath);
     fs.writeFileSync(master, input);

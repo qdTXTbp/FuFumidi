@@ -1,4 +1,5 @@
 'use strict';
+const {directMediaPath}=require('./direct-media-path');
 const {spawn}=require('node:child_process');
 const {mediaSpaceBudget}=require('./runtime-budget');
 const {assertVideoSize}=require('./video-timing');
@@ -91,7 +92,7 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
   function temp() {
     const dir=path.join(Paths.tempDir(),'fufumidi-video');
     fs.mkdirSync(dir,{recursive:true});
-    if(path.relative(dir,fs.realpathSync.native(dir))!=='')throw Error('视频缓存路径无效');
+    if(!directMediaPath(dir,fs.realpathSync.native(dir)))throw Error('视频缓存路径无效');
     return dir;
   }
   function sweep(dir) {

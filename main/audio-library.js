@@ -1,4 +1,5 @@
 'use strict';
+const {directMediaPath}=require('./direct-media-path');
 // Local recordings have their own database. Nothing here is a MIDI mirror,
 // a cloud song/playlist or a download. All paths originate in OS file dialogs,
 // drag events in the preload, or checked, local playlist references.
@@ -276,7 +277,7 @@ async function* walk(folder,signal) {
   for(let i=0;i<dirs.length;i++){
     signal.throwIfAborted();
     const dir=dirs[i];
-    if(keyOf(dir)!==keyOf(await fsp.realpath(dir)))continue;
+    if(!directMediaPath(dir,await fsp.realpath(dir)))continue;
     let stream;
     try{stream=await fsp.opendir(dir);}catch{continue;}
     for await (const entry of stream) {
@@ -395,7 +396,7 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
     if(inputs.length>50000)throw Error('AUDIO_LIMIT');
     const folder=copy?(await choose(win,selectFolder))[0]:null;
     if(copy && !folder)return {cancelled:true};
-    if(folder && (!validPath(folder)||keyOf(await fsp.realpath(folder))!==keyOf(folder)))throw Error('AUDIO_PATH');
+    if(folder && (!validPath(folder)||!directMediaPath(folder,await fsp.realpath(folder))))throw Error('AUDIO_PATH');
     signal.throwIfAborted();
     return importAudio(index(),inputs,{folder,signal,emit:p=>{
       if(owners.get(session.owner)===session && !sender.isDestroyed())sender.send('local-audio:batch',p);

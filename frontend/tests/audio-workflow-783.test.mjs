@@ -26,6 +26,35 @@ function silence(){
   wav.writeUInt32LE(16000,40);return wav;
 }
 
+test('temporary media paths accept native short names and reject a junction named like one', async t=>{
+  const {directMediaPath}=require('../../main/direct-media-path.js');
+  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'fu-local-media-'));
+  t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+  const root=await fs.realpath(tmp);
+  const dir=path.join(root,'Actual audio directory');
+  const pretend=path.join(root,'ALIAS~1');
+  const unrelated=path.join(root,'OTHER~1');
+  await fs.mkdir(dir);
+  await fs.mkdir(unrelated);
+  await fs.writeFile(path.join(dir,'audio.wav'),'fixture');
+  await fs.symlink(dir,pretend,process.platform==='win32'?'junction':'dir');
+  const first=path.join(tmp,'Actual audio directory','audio.wav');
+  const diverted=path.join(pretend,'audio.wav');
+  assert.equal(directMediaPath(first,await fs.realpath(first)),true);
+  assert.equal(directMediaPath(diverted,await fs.realpath(diverted)),false);
+  assert.equal(directMediaPath(unrelated,dir),false);
+  if(process.platform==='win32'){
+    // Test the 8.3 expansion even when TEMP already contains a long name.
+    // NTFS volumes that disable alias creation retain the checks above.
+    const {execFileSync}=require('node:child_process');
+    const short=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+      '[Console]::OutputEncoding=[Text.Encoding]::UTF8; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:FU_ALIAS_ROOT).ShortPath'],
+      {windowsHide:true,encoding:'utf8',env:{...process.env,FU_ALIAS_ROOT:dir}}).trim();
+    assert.ok(short);
+    assert.equal(directMediaPath(short,await fs.realpath(short)),true);
+  }
+});
+
 test('a conversion grant accepts only a live, full recording from the local SQLite index',
   {skip:!process.getBuiltinModule?.('node:sqlite')},async t=>{
     const directory=await fs.mkdtemp(path.join(os.tmpdir(),'fu-audio-input-'));

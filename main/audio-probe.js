@@ -1,4 +1,5 @@
 'use strict';
+const {directMediaPath}=require('./direct-media-path');
 const fs=require('node:fs'), fsp=fs.promises, path=require('node:path');
 const {spawn}=require('node:child_process');
 const {createHash,randomUUID}=require('node:crypto');
@@ -23,7 +24,7 @@ async function inspect(file) {
   const st=await fsp.lstat(p);
   if (!st.isFile() || st.size < 12 || !Number.isSafeInteger(st.size) || st.isSymbolicLink()) throw Error('AUDIO_INVALID');
   const actual=await fsp.realpath(p);
-  if (!validPath(actual) || keyOf(p)!==keyOf(actual)) throw Error('AUDIO_PATH');
+  if (!validPath(actual) || !directMediaPath(p,actual)) throw Error('AUDIO_PATH');
   return {path:actual,size:st.size,mtimeMs:st.mtimeMs,ino:st.ino,dev:st.dev};
 }
 function keyOf(file){return process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file);}
@@ -112,7 +113,7 @@ async function localLyrics(file) {
     try{
       const p=base+ext;
       const st=await fsp.lstat(p);
-      if(!st.isFile() || st.isSymbolicLink() || st.size>512*1024 || keyOf(await fsp.realpath(p))!==keyOf(p))continue;
+      if(!st.isFile() || st.isSymbolicLink() || st.size>512*1024 || !directMediaPath(p,await fsp.realpath(p)))continue;
       handle=await fsp.open(p,'r');
       const buf=Buffer.alloc(st.size);await handle.read(buf,0,st.size,0);
       try{return new TextDecoder('utf8',{fatal:true}).decode(buf);}
@@ -176,7 +177,7 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
     const dir=cacheDir();
     if(!validPath(dir)||keyOf(dir)===keyOf(path.parse(dir).root))throw Error('AUDIO_CACHE');
     const root=await fsp.lstat(dir,{bigint:true});
-    if(!root.isDirectory()||root.isSymbolicLink()||keyOf(await fsp.realpath(dir))!==keyOf(dir))throw Error('AUDIO_CACHE');
+    if(!root.isDirectory()||root.isSymbolicLink()||!directMediaPath(dir,await fsp.realpath(dir)))throw Error('AUDIO_CACHE');
     const list=[];
     for(const n of await fsp.readdir(dir)){
       const scratch=/^fufu-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.work$/.test(n);
@@ -197,7 +198,7 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
       // Keep the final lease check and unlink in the same event-loop turn.
       const folder=fs.lstatSync(dir,{bigint:true,throwIfNoEntry:false});
       if(!folder?.isDirectory()||folder.isSymbolicLink()||folder.dev!==root.dev||folder.ino!==root.ino||
-          keyOf(fs.realpathSync.native(dir))!==keyOf(dir))throw Error('AUDIO_CACHE');
+          !directMediaPath(dir,fs.realpathSync.native(dir)))throw Error('AUDIO_CACHE');
       try{
         const current=fs.lstatSync(file,{bigint:true});
         if(!current.isFile()||current.isSymbolicLink()||current.nlink!==1n||current.dev!==st.dev||
