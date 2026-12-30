@@ -314,6 +314,7 @@ function serializeTrack(t) {
     id: str(t.id) || genId('tr'),
     name: str(t.name).slice(0, 255),
     kind: t.kind === 'audio' ? 'audio' : 'voice',
+    ...(t.locked===true?{locked:true}:{}),
     fx: serializeFx(t.fx),
     curves: serializeCurves(t.curves),
   };
@@ -461,6 +462,7 @@ function parseTrack(t) {
     id: str(t.id) || genId('tr'),
     name: str(t.name).slice(0, 255),
     kind,
+    ...(t.locked===true?{locked:true}:{}),
     // 音频轨的 engine 无意义（不参与渲染），但要给个合法值，别让 UI 拿到 undefined
     engine: vocalEngine(t.engine),
     singer: '',

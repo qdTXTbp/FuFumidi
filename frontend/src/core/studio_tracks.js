@@ -1,5 +1,17 @@
 import { makeMidiTrack } from './studio_project.js';
 
+// A linked clip reads its original MIDI source even after a lane change.
+// Editing that source would also change the sound of a protected lane.
+export function midiLanesLocked(song,indices) {
+  const arrangement=song?.arrange;
+  if(!arrangement?.tracks?.length)return false;
+  const locked=new Set(arrangement.tracks.filter(track=>track.locked).map(track=>track.id));
+  if(!locked.size)return false;
+  const ids=new Set(indices.map(i=>'t'+i));
+  for(const id of ids)if(locked.has(id))return true;
+  return !!arrangement.clips?.some(c=>locked.has(c.trackId)&&ids.has(c.sourceTrackId||c.trackId));
+}
+
 // Keep MIDI indexes, arrangement sources, destinations and track controls in sync.
 export function changeTrackOrder(song,index,action) {
   if (!song.studioId || !song.tracks[index]) return;

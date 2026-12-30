@@ -2,6 +2,7 @@
 import { previousMidi } from '../core/studio_checkpoints.js';
 import { rememberEdit, reflectEdit, forgetEdits } from '../core/studio_history.js';
 import { syncMidiLanes } from '../core/arrange.js';
+import { midiLanesLocked } from '../core/studio_tracks.js';
 import { themeColor, trackColorOf, TRACK_FALLBACK } from '../core/palette.js';
 // 可编辑钢琴卷帘：选择 / 画笔 / 橡皮 · 拖拽移动 · 缩放平移 · 撤销重做
 import { buildChannelState } from '../core/midi.js';
@@ -29,10 +30,11 @@ import { timelineOfSong, iterBars } from '../core/timeline.js';
 import { penPressure, makeLongPress } from '../core/pointer.js';
 import { pointerDrag } from '../core/direct-manipulation.js';
 import { restoreLyrics } from '../core/lyrics_snapshot.js';
-import { clipEdge, groupDelta, moveController, projectNotes, samePose } from '../core/editor_gesture.js';
+import { clipEdge, groupDelta, moveController, projectNotes, samePose, VELOCITY_LANE, firstOnset, velocityStroke } from '../core/editor_gesture.js';
 
 const props = defineProps({
-  tool: { type: String, default: 'select' },      // select | pencil | erase
+  tool: { type: String, default: 'select' },      // select | pencil | erase | mute | pan
+  locked: Boolean,
   snapRatio: { type: Number, default: 0.0625 },   // 拍的比例（0=关）
   frameSnap: { type: Object, default: null },     // P1-6：{ fps } 非空时按帧（时间域）吸附，优先于拍比例
   followPlay: { type: Boolean, default: false },  // P1-13 B4：播放时自动滚动，让播放头留在可视区
@@ -157,6 +159,15 @@ function editTrackList() {
   return idx.filter((i) => s.tracks[i]).map((i) => s.tracks[i]);
 }
 function isMultiEdit() { return (props.editTracks || []).length > 0; }
+function ensureWritable(index) {
+  const s=song();
+  if(!s)return false;
+  const ids=index===undefined?[props.trackIndex,...(props.editTracks||[])]:
+    index<0?s.tracks.map((tr,i)=>i):[index];
+  if(!midiLanesLocked(s,ids))return true;
+  app.toast(t('轨道已锁定'),'warn');
+  return false;
+}
 function topForViewport(pitch) {
   const bottomLimit = Math.min(127, Math.max(0, Math.floor(H.value / rowH.value) - 1));
   return clamp(Math.round(pitch), bottomLimit, 127);
@@ -510,10 +521,11 @@ function pushSnapshot(stack, snap, record = true) {
 }
 /** 记录「修改前」的轨道快照；label 只用于历史面板展示，不影响撤销语义 */
 function pushState(label) {
-  const tr = curTrack(); if (!tr) return;
-  if (isMultiEdit()) { pushStateForTrack(-1, label); return; }   // 跨轨：存全量，撤销才盖得住
+  const tr = curTrack(); if (!tr || !ensureWritable()) return false;
+  if (isMultiEdit()) { pushStateForTrack(-1, label); return true; }   // 跨轨：存全量，撤销才盖得住
   pushSnapshot(undoStack, makeTrackSnapshot(props.trackIndex, label));
   redoStack.length = 0;
+  return true;
 }
 function afterEdit() {
   const s = song(), item = currentSong.value;
@@ -621,13 +633,13 @@ function redo() { restoreHistory(redoStack, undoStack); }
 /* ---------------- 编辑操作 ---------------- */
 function addNote(tick, midi, len) {
   const tr = curTrack(); if (!tr) return;
-  pushState('添加音符');
+  if (!pushState('添加音符')) return 0;
   tr.notes.push({ start: Math.round(tick), end: Math.round(tick + len), midi: clamp(scaleSnapPitch(Math.round(midi), tick), 0, 127), vel: clamp(Math.round(props.defaultVelocity), 1, 127) });
   afterEdit();
 }
 function deleteNotes(arr) {
   const tr = curTrack(); if (!tr || !arr.length) return;
-  pushState('删除音符');
+  if (!pushState('删除音符')) return 0;
   for (const n of arr) {
     const i = tr.notes.indexOf(n);
     if (i >= 0) tr.notes.splice(i, 1);
@@ -635,15 +647,24 @@ function deleteNotes(arr) {
   afterEdit();
 }
 function moveNotes(arr, dTick, dMidi) {
-  const tr = curTrack(); if (!tr) return;
-  const next=projectNotes(arr,'move',dTick,dMidi);
+  if(!arr.length||!curTrack())return;
+  const constrain=props.scaleMode==='constrain'&&dMidi?
+    (m,tick)=>clamp(snapToPcs(m,constrainPcsAt(tick)),0,127):null;
+  const next=projectNotes(arr,'move',dTick,dMidi,0,constrain);
+  if(next.every((n,i)=>samePose(n,arr[i]))||!pushState('移动'))return;
   arr.forEach((n,i)=>Object.assign(n,next[i]));
-  afterEdit();
+  const anchor=next[0],width=canvas.value.clientWidth;
+  if(tickToX(anchor.start)<0||tickToX(anchor.start)>=width)
+    viewTick.value=Math.max(0,anchor.start-width*.5/pxPerTick.value);
+  if(midiToY(anchor.midi)<0||midiToY(anchor.midi)+rowH.value>H.value)
+    viewTop.value=topForViewport(anchor.midi+H.value*.5/rowH.value);
+  manualNavigation();
+  afterEdit();emit('select');ccDrawLane();
 }
 function quantize(arr, ratio) {
   const tr = curTrack(); if (!tr || !arr.length) return;
   const s = song(); const st = (s.tpb * (ratio || props.snapRatio)) || 1;
-  pushState('量化');
+  if (!pushState('量化')) return 0;
   for (const n of arr) {
     const q = tick => Math.max(0, Math.round(tick / st) * st);
     const ns = q(n.start), ne = q(n.end);
@@ -653,13 +674,13 @@ function quantize(arr, ratio) {
 }
 function transpose(arr, d) {
   const tr = curTrack(); if (!tr || !arr.length) return;
-  pushState('移调');
+  if (!pushState('移调')) return 0;
   for (const n of arr) n.midi = clamp(n.midi + d, 0, 127);
   afterEdit();
 }
 function velRamp(arr, dir) {
   const tr = curTrack(); if (!tr || arr.length < 2) return;
-  pushState('力度');
+  if (!pushState('力度')) return 0;
   const sorted = arr.slice().sort((a, b) => a.start - b.start);
   sorted.forEach((n, i) => { n.vel = clamp(Math.round(n.vel + dir * i), 1, 127); });
   afterEdit();
@@ -673,13 +694,13 @@ function sortNotes(ns) {
 /* 静音：仅影响发声与显示，不改动力度/时值（撤销可回退） */
 function toggleMute(n) {
   const tr = curTrack(); if (!tr || !n) return;
-  pushState('静音');
+  if (!pushState('静音')) return 0;
   n.muted = !n.muted;
   afterEdit();
 }
 function setSelMuted(on) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('静音');
+  if (!pushState('静音')) return 0;
   for (const n of selection) n.muted = !!on;
   afterEdit();
 }
@@ -706,7 +727,7 @@ function copySelected() {
 function pasteAt(tick) {
   if (!clipNotes || !clipNotes.length) return 0;
   const tr = curTrack(); if (!tr) return 0;
-  pushState('粘贴');
+  if (!pushState('粘贴')) return 0;
   const min = Math.min(...clipNotes.map(n => n.start));
   const newNotes = clipNotes.map(n => ({ start: Math.max(0, n.start - min + tick), end: Math.max(0, n.end - min + tick), midi: n.midi, vel: n.vel }));
   tr.notes.push(...newNotes);
@@ -721,7 +742,7 @@ function duplicateSelected() {
   const arr = [...selection].sort((a, b) => a.start - b.start);
   const lastEnd = Math.max(...arr.map(n => n.end));
   const min = Math.min(...arr.map(n => n.start));
-  pushState('复制');
+  if (!pushState('复制')) return 0;
   const newNotes = arr.map(n => ({ start: lastEnd + (n.start - min), end: lastEnd + (n.end - min), midi: n.midi, vel: n.vel }));
   tr.notes.push(...newNotes);
   selection.clear();
@@ -929,7 +950,7 @@ function draw(reuseStatic = false) {
   if (s) {
     curTick = seekTick ?? s.secToTick(state.curSec);
     if (props.followPlay && state.playing && seekTick == null && !dragState.value && !ccDraft &&
-        !panGesture.active && performance.now()>=followAfter) {
+        !panning() && performance.now()>=followAfter) {
       const nt = followViewTick({ viewTick: viewTick.value, pxPerTick: pxPerTick.value, width: W, curTick });
       if (nt != null) viewTick.value = nt;
     }
@@ -1250,6 +1271,98 @@ const gestureLabel = shallowRef(null);
 let ccDraft = null;
 /* 弯音（PB）在编辑器里复用 CC 泳道：ccNumber=128 作为哨兵值 */
 const PB_LANE = 128;
+const laneName=cc=>cc===VELOCITY_LANE?t('力度'):cc===PB_LANE?'Pitch Bend':'CC '+cc;
+const ccCursor=shallowRef(null);
+function resetVelocity(note){
+  const value=clamp(Math.round(props.defaultVelocity),1,127);
+  if(value===note.vel||!pushState('力度'))return;
+  note.vel=value;
+  afterEdit();emit('select');ccDrawLane();
+}
+function lanePoints(tr,cc){
+  return cc===VELOCITY_LANE?tr.notes:(tr[cc===PB_LANE?'events':'ccs']||[]).filter(p=>matchesLane(p,cc));
+}
+function cursorAt(root,point){
+  const cc=ccNumberOf(root),velocity=cc===VELOCITY_LANE;
+  if(!point){ccCursor.value=null;ccDrawLane();return;}
+  const tick=velocity?point.start:point.tick;
+  const value=velocity?point.vel:cc===PB_LANE?point.val:point.cv;
+  const label=laneName(cc)+' · '+(velocity?noteName(point.midi)+' · ':'')+tick+' · '+value;
+  ccCursor.value={root,cc,point,tick,value,label};
+  manualNavigation();
+  const x=tickToX(tick);
+  if(x<0||x>=root.clientWidth){
+    viewTick.value=Math.max(0,tick-root.clientWidth*.5/pxPerTick.value);
+    draw();
+  }
+  ccDrawLane();
+}
+function cursorRing(g,root){
+  const p=ccCursor.value;
+  if(!p||p.root!==root||ccDraft)return;
+  const u=p.cc===PB_LANE?bendToUnit(p.value-8192):p.value;
+  g.strokeStyle=themeColors().sel;g.lineWidth=2;
+  g.beginPath();g.arc(tickToX(p.tick),CC_LANE_H-4-u*(CC_LANE_H-12)/127,5,0,Math.PI*2);g.stroke();
+}
+function ccKey(e){
+  if(e.isComposing||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||
+      !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','Insert','Backspace','Delete'].includes(e.key))return;
+  e.preventDefault();e.stopPropagation();
+  const root=e.currentTarget,cc=ccNumberOf(root),tr=curTrack();
+  if(!tr||ccDraft||panning()||dragState.value)return;
+  const bend=cc===PB_LANE,velocity=cc===VELOCITY_LANE;
+  const field=bend?'events':'ccs',list=lanePoints(tr,cc);
+  const index=ccCursor.value?.root===root?list.indexOf(ccCursor.value.point):-1;
+  const horizontal=e.key==='ArrowLeft'||e.key==='ArrowRight';
+  const sign=e.key==='ArrowLeft'||e.key==='ArrowDown'?-1:1;
+  if(e.key==='Insert'&&!velocity){
+    const tick=Math.max(0,Math.round(snapTick(song().secToTick(state.curSec||0))));
+    const ch=tr.ch??0,existing=list.find(p=>p.tick===tick&&(p.ch??ch)===ch);
+    if(existing)return cursorAt(root,existing);
+    if(!pushState(bend?'Pitch Bend':'CC'))return;
+    const point=bend?{tick,ch,type:'bend',val:8192}:{tick,ch,cc,cv:cc===64?127:64};
+    tr[field]=[...(tr[field]||[]),point].sort((a,b)=>a.tick-b.tick);
+    afterEdit();
+    return cursorAt(root,lanePoints(tr,cc).find(p=>toRaw(p)===point));
+  }
+  if(!list.length)return;
+  if(e.key==='Home'||e.key==='End')return cursorAt(root,e.key==='Home'?list[0]:list.at(-1));
+  if(index<0){
+    const first=list.findIndex(p=>(velocity?p.start:p.tick)>=viewTick.value);
+    return cursorAt(root,list[first<0?list.length-1:first]);
+  }
+  const point=list[index];
+  if(horizontal&&(!e.shiftKey||velocity))return cursorAt(root,list[clamp(index+sign,0,list.length-1)]);
+  const remove=e.key==='Delete'||e.key==='Backspace';
+  if(velocity){
+    if(remove)resetVelocity(point);
+    else if(!horizontal&&e.key!=='Insert'){
+      const value=clamp(point.vel+sign*(e.shiftKey?10:1),1,127);
+      if(value!==point.vel&&pushState('力度')){point.vel=value;afterEdit();emit('select');}
+    }
+    return cursorAt(root,point);
+  }
+  const old=bend?point.val:point.cv;
+  const tick=horizontal?Math.max(0,point.tick+sign):point.tick;
+  const value=horizontal?old:clamp(old+sign*(e.shiftKey?(bend?128:10):1),0,bend?16383:127);
+  if((!remove&&tick===point.tick&&value===old)||!pushState(bend?'Pitch Bend':'CC'))return;
+  const matches=p=>matchesLane(p,cc)&&(p.ch??tr.ch??0)===(point.ch??tr.ch??0);
+  tr[field]=remove?tr[field].filter(p=>p!==point):moveController(tr[field],point,tick,value,matches,bend);
+  afterEdit();
+  const next=lanePoints(tr,cc);
+  cursorAt(root,remove?next[Math.min(index,next.length-1)]:next.find(p=>p.tick===tick&&matches(p)));
+}
+function drawVelocity(g,w,h,tr,pal){
+  const notes=tr.notes,edits=ccDraft?.cc===VELOCITY_LANE&&ccDraft.tr===tr?ccDraft.edits:null;
+  const end=xToTick(w+5);
+  for(let i=firstOnset(notes,xToTick(-5));i<notes.length&&notes[i].start<=end;i++){
+    const n=notes[i],val=edits?.get(n)??n.vel;
+    const x=tickToX(n.start),y=h-4-val*(h-12)/127;
+    g.fillStyle=g.strokeStyle=edits?.has(n)||selection.has(n)?pal.sel:pal.cc;
+    g.beginPath();g.moveTo(x,h-4);g.lineTo(x,y);g.stroke();
+    g.beginPath();g.arc(x,y,3,0,Math.PI*2);g.fill();
+  }
+}
 function drawCC(g, W, H2, ccNum) {
   const s = song();
   const pal = themeColors();
@@ -1261,7 +1374,7 @@ function drawCC(g, W, H2, ccNum) {
   const stone = pal.stone;
   const slate = pal.steel;
   g.fillStyle = slate; g.font = '9.5px "FuFumidi Mochi", monospace'; g.textAlign = 'left'; g.textBaseline = 'middle';
-  g.fillText(isPB ? '弯音 PB' : (name + ' ' + ccNum), 6, 10);
+  g.fillText(ccNum===VELOCITY_LANE?laneName(ccNum):isPB ? '弯音 PB' : (name + ' ' + ccNum), 6, 10);
   if (isPB) {
     // 弯音：中间 = 0（精确 8192），上下 = ±2 半音；中心线画重一点
     const marks = [[0, '-2'], [64, '0'], [127, '+2']];
@@ -1279,6 +1392,7 @@ function drawCC(g, W, H2, ccNum) {
     }
   }
   const tr = curTrack();
+  if(ccNum===VELOCITY_LANE){if(tr)drawVelocity(g,W,H2,tr,pal);return;}
   const source = ccDraft?.cc === ccNum && ccDraft.tr === tr ? ccDraft.next : tr?.[isPB ? 'events':'ccs'];
   const ccs = (source || []).filter(p=>matchesLane(p,ccNum))
     .map(p=>isPB ? {tick:p.tick,cv:bendToUnit(p.val)} : p).sort((a,b)=>a.tick-b.tick);
@@ -1307,6 +1421,7 @@ function ccDrawLane() {
   const g = cv.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawCC(g, W, H2, props.ccNumber);
+  cursorRing(g,cv);
   // 第二条泳道
   if (props.cc2Enabled) {
     const cv2 = ccCanvas2.value;
@@ -1315,6 +1430,7 @@ function ccDrawLane() {
       const g2 = cv2.getContext('2d');
       g2.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawCC(g2, W, H2, props.cc2Number);
+      cursorRing(g2,cv2);
     }
   }
 }
@@ -1328,6 +1444,14 @@ function ccHit(e,root,tr,cc) {
   const x = e.clientX-rect.left, y = e.clientY-rect.top;
   const bend = cc === PB_LANE;
   let distance = e.pointerType==='touch' ? 10 : 6, best = null;
+  if(cc===VELOCITY_LANE){
+    const notes=tr?.notes||[],end=xToTick(x+distance);
+    for(let i=firstOnset(notes,xToTick(x-distance));i<notes.length&&notes[i].start<=end;i++){
+      const n=notes[i],d=Math.hypot(tickToX(n.start)-x,CC_LANE_H-4-n.vel*(CC_LANE_H-12)/127-y);
+      if(d<=distance){distance=d;best=n;}
+    }
+    return best;
+  }
   for (const point of tr?.[bend ? 'events':'ccs'] || []) {
     if (!matchesLane(point,cc)) continue;
     const dx = tickToX(point.tick)-x;
@@ -1341,26 +1465,37 @@ function ccHit(e,root,tr,cc) {
 }
 function ccNumberOf(root){return root===ccCanvas2.value ? props.cc2Number : props.ccNumber;}
 function ccHover(e) {
-  if (ccDraft || dragState.value) return;
+  if (ccDraft || dragState.value || panning()) return;
   const root=e.currentTarget;
-  const hit=ccHit(e,root,curTrack(),ccNumberOf(root));
+  if(props.tool==='pan'||props.locked){root.style.cursor=props.tool==='pan'?'grab':'not-allowed';return;}
+  const cc=ccNumberOf(root),hit=ccHit(e,root,curTrack(),cc);
+  if(cc===VELOCITY_LANE){root.style.cursor=props.tool==='erase'?'pointer':hit&&!e.shiftKey?'ns-resize':'crosshair';return;}
   root.style.cursor=props.tool==='erase' ? (hit?'pointer':'not-allowed') : hit && !e.shiftKey?'grab':'crosshair';
 }
 function deleteController(e) {
-  if (ccDraft || dragState.value) return;
+  if (ccDraft || dragState.value || props.tool==='pan') return;
   const root=e.currentTarget, tr=curTrack(), cc=ccNumberOf(root);
   const point=ccHit(e,root,tr,cc);
   if (!point) return;
+  if(cc===VELOCITY_LANE)return resetVelocity(point);
   const field=cc===PB_LANE?'events':'ccs';
-  pushState('CC');
+  if (!pushState('CC')) return 0;
   tr[field]=tr[field].filter(p=>p!==point);
   afterEdit(); ccDrawLane();
 }
 function ccDown(e,s) {
   const tr = curTrack(); if (!tr) return false;
+  ccCursor.value=null;
+  if(!ensureWritable())return false;
   const cc=ccNumberOf(s.root), bend=cc===PB_LANE;
   const point=e.shiftKey && props.tool!=='erase' ? null : ccHit(e,s.root,tr,cc);
   const remove=props.tool==='erase';
+  if(cc===VELOCITY_LANE){
+    ccDraft={tr,cc,point,remove,source:tr.notes,revision:historySeq,edits:new Map()};
+    s.root.style.cursor=point&&!remove?'ns-resize':'crosshair';
+    if(!point||remove)ccPaint(e,s);
+    return;
+  }
   if(remove && !point)return false;
   const field=bend?'events':'ccs', source=tr[field]||[];
   const ch=point?.ch ?? tr.ch ?? 0;
@@ -1375,8 +1510,15 @@ function ccEnd(e,s) {
   const d=ccDraft;
   ccDraft=null;
   s.root.style.cursor='';
+  if(d?.cc===VELOCITY_LANE){
+    if(d.tr===curTrack()&&d.revision===historySeq&&d.tr.notes===d.source&&d.edits.size&&pushState('力度')){
+      for(const [note,value] of d.edits)note.vel=value;
+      afterEdit();emit('select');
+    }
+    return ccDrawLane();
+  }
   if (d && d.source!==d.next && d.tr===curTrack() && d.revision===historySeq) {
-    pushState(d.bend?'Pitch Bend':'CC');
+    if (!pushState(d.bend?'Pitch Bend':'CC')) return draw();
     d.tr[d.field]=d.next;
     afterEdit();
   }
@@ -1388,6 +1530,17 @@ const ccGesture=pointerDrag({
 });
 function ccPaint(e,s) {
   const d=ccDraft;
+  if(d?.cc===VELOCITY_LANE){
+    if(d.point&&!d.remove){
+      const v=clamp(Math.round(d.point.vel-s.dy*127/(CC_LANE_H-12)),1,127);
+      if(v===d.point.vel)d.edits.clear();else d.edits.set(d.point,v);
+    }else{
+      const box=s.root.getBoundingClientRect();
+      velocityStroke(d.source,d,{tick:xToTick(clamp(s.x-box.left,0,box.width)),value:ccYToVal(s.y-box.top)},
+        props.ccMode,(e.pointerType==='touch'?8:4)/pxPerTick.value,d.remove?props.defaultVelocity:null);
+    }
+    return ccDrawLane();
+  }
   if(!d || d.remove) return;
   const {point,ch,matches,bend:isPB,cc:ccNum}=d;
   if(point){
@@ -1668,6 +1821,12 @@ function onDown(e,s) {
   const multi=e.ctrlKey||e.metaKey||e.shiftKey;
   const score=props.view==='score';
   const n=props.tool==='pencil'&&!score?null:hitTest(x,y);
+  if(props.locked&&props.tool==='select'&&n){
+    if(!multi)selection.clear();
+    if(multi&&selection.has(n))selection.delete(n);else selection.add(n);
+    emit('select');draw();return false;
+  }
+  if((n||props.tool!=='select')&&!ensureWritable())return false;
   const d={type:rollType(e,n,x),owner:sg,tr,x0:x,y0:y,revision:historySeq,before:[...selection]};
   if(props.tool==='pencil'&&!n) {
     if(score){
@@ -1774,11 +1933,12 @@ function finishRoll(e,s,cancel=false) {
   } else if(d.target) {
     const tr=editTrackList().find(t=>t.notes.includes(d.target));
     if(tr && d.type==='erase'){
-      pushState('删除音符');tr.notes.splice(tr.notes.indexOf(d.target),1);
+      if (!pushState('删除音符')) return draw();
+      tr.notes.splice(tr.notes.indexOf(d.target),1);
       selection.delete(d.target);afterEdit();
     } else if(tr)toggleMute(d.target);
   } else if(d.type==='create') {
-    pushState('添加音符');
+    if (!pushState('添加音符')) return draw();
     const note={start:d.startTick,end:d.startTick+d.len,midi:d.startMidi,vel:d.vel};
     d.tr.notes.push(note);
     selection.clear();selection.add(note);
@@ -1786,7 +1946,7 @@ function finishRoll(e,s,cancel=false) {
     afterEdit();
   } else if(d.preview && (d.insert || d.preview.some((n,i)=>!samePose(n,d.notes[i])))) {
     const copy=d.type==='copy'||d.insert;
-    pushState(d.insert?'添加音符':copy?'复制':d.type==='vel'?'力度':'移动');
+    if (!pushState(d.insert?'添加音符':copy?'复制':d.type==='vel'?'力度':'移动')) return draw();
     if(copy)selection.clear();
     d.preview.forEach((n,i)=>{
       if(copy){d.owners[i].notes.push(n);selection.add(n);}
@@ -1798,7 +1958,7 @@ function finishRoll(e,s,cancel=false) {
 }
 const rollGesture=pointerDrag({threshold:3,start:onDown,move:onMove,tap:finishRoll,commit:finishRoll,
   cancel(reason,s){finishRoll(null,s,true);}});
-const panGesture=pointerDrag({button:1,threshold:2,
+function makePan(button){return pointerDrag({button,threshold:2,
   start(e,s){
     if(props.view==='score')return false;
     e.preventDefault();s.root.style.cursor='grabbing';manualNavigation();
@@ -1810,16 +1970,23 @@ const panGesture=pointerDrag({button:1,threshold:2,
     viewTop.value=topForViewport(s.payload.top+s.dy/rowH.value);
     manualNavigation();draw();ccDrawLane();
   },
-  commit(e,s){s.root.style.cursor='';},
-  tap(e,s){s.root.style.cursor='';},
+  commit(e,s){s.root.style.cursor=props.tool==='pan'?'grab':'';},
+  tap(e,s){s.root.style.cursor=props.tool==='pan'?'grab':'';},
   cancel(reason,s){
     viewTick.value=s.payload.tick;viewTop.value=s.payload.top;
     s.root.style.cursor='';draw();ccDrawLane();
   }
-});
-function beginRoll(e){if(e.button===1)panGesture.down(e);else rollGesture.down(e);}
+});}
+const panGesture=makePan(1),panTool=makePan(0);
+const panning=()=>panGesture.active||panTool.active;
+function beginRoll(e){
+  if(e.button===1)return panGesture.down(e);
+  if(props.tool==='pan')return panTool.down(e);
+  return (e.currentTarget===canvas.value?rollGesture:ccGesture).down(e);
+}
 function cancelInput(){
-  for(const gesture of [rollGesture,panGesture,rulerGesture,keyGesture,ccGesture])gesture.cancel('route');
+  ccCursor.value=null;
+  for(const gesture of [rollGesture,panGesture,panTool,rulerGesture,keyGesture,ccGesture])gesture.cancel('route');
 }
 /* ---------------- 步进输入（M4） ----------------
    Cubase/Logic 的 Step Input：画笔不在「点哪落哪」，而是落在**指针**上，落完自动前进一格。
@@ -1834,7 +2001,11 @@ function stepAt() { return stepCursor.value; }
    只在**命中的音符发生变化**时才 emit：pointermove 一秒几十次，无脑 emit 会把 Vue 刷爆。 */
 let hoverNote = null;
 function onHoverMove(e) {
-  if (dragState.value || panGesture.active) { onHoverLeave(); return; }
+  if (dragState.value || panning()) { onHoverLeave(); return; }
+  if(props.tool==='pan'||props.locked){
+    e.currentTarget.style.cursor=props.tool==='pan'?'grab':props.tool==='select'?'default':'not-allowed';
+    onHoverLeave();return;
+  }
   const rect = canvas.value.getBoundingClientRect();
   const n = hitTest(e.clientX - rect.left, e.clientY - rect.top);
   e.currentTarget.style.cursor=props.tool==='pencil'?'crosshair':rollCursor(rollType(e,n,e.clientX-rect.left));
@@ -1859,7 +2030,7 @@ function hoverAction(kind) {
   const tr = curTrack(); const n = hoverNote;
   if (!tr || !n || !tr.notes.includes(n)) return 0;
   const targets = (selection.has(n) && selection.size > 1) ? [...selection] : [n];
-  pushState(kind === 'del' ? '删除音符' : kind === 'mute' ? '静音' : (kind === 'velUp' || kind === 'velDown') ? '力度' : '编辑');
+  if (!pushState(kind === 'del' ? '删除音符' : kind === 'mute' ? '静音' : (kind === 'velUp' || kind === 'velDown') ? '力度' : '编辑')) return 0;
   for (const x of targets) {
     if (kind === 'velUp') x.vel = clamp(x.vel + 5, 1, 127);
     else if (kind === 'velDown') x.vel = clamp(x.vel - 5, 1, 127);
@@ -1901,6 +2072,32 @@ function velFromPointer(e) {
 }
 
 /* 右键菜单：命中音符时先选中它，再把坐标交给上层（ViewEdit）弹菜单 */
+function noteMenuKey(e){
+  if(!e.isComposing&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!props.stepOn&&props.view==='piano'&&
+     selection.size&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault();e.stopPropagation();
+    if(dragState.value||panning()||ccDraft||previewBase||!song()||props.locked)return;
+    const notes=[...selection],sign=e.key==='ArrowUp'||e.key==='ArrowRight'?1:-1;
+    if(e.key==='ArrowUp'||e.key==='ArrowDown')return moveNotes(notes,0,sign*(e.shiftKey?12:1));
+    let delta=sign*(e.shiftKey?1:Math.max(1,Math.round(song().tpb*props.snapRatio)));
+    if(!e.shiftKey&&props.frameSnap?.fps){
+      const tick=notes[0].start;
+      delta=snapTick(song().secToTick(Math.max(0,song().baseSec(tick)+sign/props.frameSnap.fps)))-tick;
+    }
+    return moveNotes(notes,delta,0);
+  }
+  if(e.isComposing||!(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')))return;
+  e.preventDefault();e.stopPropagation();
+  if(!song()||!curTrack()||dragState.value||panning()||ccDraft)return;
+  const box=canvas.value.getBoundingClientRect();
+  const note=selection.values().next().value;
+  const tick=note?.start??snapTick(xToTick(box.width/2));
+  emit('ctxmenu',{
+    x:box.left+clamp(tickToX(tick),8,box.width-8),
+    y:box.top+(note&&props.view==='piano'?clamp(midiToY(note.midi),8,box.height-8):box.height/2),
+    hit:!!note,tick,midi:note?.midi??yToMidi(box.height/2),anchor:canvas.value,
+  });
+}
 function onCtxMenu(e) {
   const s = song(), tr = curTrack();
   if (!s || !tr) { emit('ctxmenu', { x: e.clientX, y: e.clientY, hit: false, tick: 0, midi: 60 }); return; }
@@ -1910,14 +2107,14 @@ function onCtxMenu(e) {
   if (n && !selection.has(n)) { selection.clear(); selection.add(n); emit('select'); draw(); }
   emit('ctxmenu', {
     x: e.clientX, y: e.clientY,
-    hit: !!(n || selection.size),
+    hit: !!(n || selection.size),anchor:canvas.value,
     tick: snapTick(xToTick(x)),
     midi: yToMidi(y),
   });
 }
 function onWheel(e) {
   e.preventDefault();
-  if (dragState.value || ccDraft || panGesture.active || seekTick!=null) return;
+  if (dragState.value || ccDraft || panning() || seekTick!=null) return;
   manualNavigation();
   const rect = canvas.value.getBoundingClientRect();
   const mx = clamp(e.clientX - rect.left, 0, rect.width);
@@ -2037,38 +2234,38 @@ function selInfo() {
 }
 function setSelBend(v) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('MPE 弯音');
+  if (!pushState('MPE 弯音')) return 0;
   for (const n of selection) n.bend = clamp(Number(v) || 0, -12, 12);
   afterEdit();
 }
 function setSelVel(v) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('力度');
+  if (!pushState('力度')) return 0;
   for (const n of selection) n.vel = clamp(Math.round(v), 1, 127);
   afterEdit();
 }
 function setSelMidi(m) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('移调');
+  if (!pushState('移调')) return 0;
   for (const n of selection) n.midi = clamp(Math.round(m), 0, 127);
   afterEdit();
 }
 function setSelStart(t) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('移动');
+  if (!pushState('移动')) return 0;
   for (const n of selection) { const d = Math.round(t) - n.start; n.start = Math.max(0, Math.round(t)); n.end = Math.max(n.start + 1, n.end + d); }
   afterEdit();
 }
 function setSelLen(l) {
   const tr = curTrack(); if (!tr || !selection.size) return;
-  pushState('编辑');
+  if (!pushState('编辑')) return 0;
   for (const n of selection) n.end = Math.max(n.start + 1, n.start + Math.round(l));
   afterEdit();
 }
 /* 力度曲线：arr 为按 start 排序后每个选中音符的新力度（1-127） */
 function applyVelCurve(arr) {
   const tr = curTrack(); if (!tr || !selection.size || !arr) return 0;
-  pushState('力度');
+  if (!pushState('力度')) return 0;
   const sorted = [...selection].sort((a, b) => a.start - b.start);
   sorted.forEach((n, i) => { const v = arr[i]; if (v != null) n.vel = clamp(Math.round(v), 1, 127); });
   afterEdit();
@@ -2077,7 +2274,7 @@ function applyVelCurve(arr) {
 /* 列表编辑器：用新数组整体替换当前轨道音符（单个撤销点） */
 function replaceNotes(arr) {
   const tr = curTrack(); if (!tr || !arr) return;
-  pushState('编辑');
+  if (!pushState('编辑')) return 0;
   tr.notes = arr;
   selection.clear();
   afterEdit();
@@ -2110,7 +2307,7 @@ function selectNotes(arr) {
 /* 列表编辑器保存：按选中顺序写回草稿值 */
 function applyDraft(arr) {
   const tr = curTrack(); if (!tr || !selection.size || !arr) return;
-  pushState('编辑');
+  if (!pushState('编辑')) return 0;
   const sorted = [...selection].sort((a, b) => a.start - b.start);
   sorted.forEach((n, i) => {
     const d = arr[i]; if (!d) return;
@@ -2136,7 +2333,7 @@ function beginPreview(order) {
   // 上一次预览没提交就开新的：先把它的结构变更撤干净，避免新增音符泄漏到轨道
   if (previewBase) restorePreviewBase();
   const tr = curTrack();
-  if (!tr || !selection.size) { previewBase = null; return 0; }
+  if (!tr || !selection.size || !ensureWritable()) { previewBase = null; return 0; }
   const arr = (Array.isArray(order) && order.length) ? order.filter((n) => tr.notes.includes(n)) : [...selection];
   if (!arr.length) { previewBase = null; return 0; }
   previewBase = {
@@ -2193,7 +2390,7 @@ function commitPreview() {
   const extras = pb.extra.slice();
   const affected = pb.changed || pb.notes.length;
   restorePreviewBase();                 // 回到预览前，快照才是「修改前」
-  pushState('编辑');                    // 预览 + 结构变更一起落成一个撤销点
+  if (!pushState('编辑')) { cancelPreview(); return 0; }
   pb.notes.forEach((n, i) => {
     const a = final[i];
     n.start = a.start; n.end = a.end; n.midi = a.midi; n.vel = a.vel; n.muted = a.muted;
@@ -2224,6 +2421,7 @@ function editNote(note, patch) {
   for (let i = 0; i < s.tracks.length; i++) {
     const tr = s.tracks[i];
     if (!tr.notes.includes(note)) continue;
+    if(!ensureWritable(i))return 0;
     pushStateForTrack(i, '编辑');
     Object.assign(note, patch);
     afterEdit();
@@ -2238,6 +2436,7 @@ function deleteNoteExternal(note) {
     const tr = s.tracks[i];
     const k = tr.notes.indexOf(note);
     if (k < 0) continue;
+    if(!ensureWritable(i))return 0;
     pushStateForTrack(i, '删除音符');
     tr.notes.splice(k, 1);
     selection.delete(note);
@@ -2250,7 +2449,7 @@ function deleteNoteExternal(note) {
 function insertKeySwitch(midi, tick, len) {
   const tr = curTrack(), s = song();
   if (!tr || !s) return 0;
-  pushState('添加音符');
+  if (!pushState('添加音符')) return 0;
   const st = Math.max(0, Math.round(tick || 0));
   tr.notes.push({ start: st, end: st + Math.max(30, Math.round(len || (s.tpb / 2))), midi: clamp(Math.round(midi), 0, 24), vel: 100 });
   afterEdit();
@@ -2272,7 +2471,7 @@ function selSpan() {
 function addPedal() {
   const tr = curTrack(); if (!tr) return 0;
   const span = selSpan(); if (!span) return 0;
-  pushState('延音踏板');
+  if (!pushState('延音踏板')) return 0;
   const arr = tr.ccs = tr.ccs || [];
   const { a, b } = span;
   arr.push({ tick: a, cc: 64, cv: 127 });
@@ -2284,7 +2483,7 @@ function addPedal() {
 function delPedal() {
   const tr = curTrack(); if (!tr) return 0;
   const span = selSpan(); if (!span || !(tr.ccs || []).length) return 0;
-  pushState('延音踏板');
+  if (!pushState('延音踏板')) return 0;
   const before = tr.ccs.length;
   tr.ccs = tr.ccs.filter(c => !(c.cc === 64 && c.tick >= span.a && c.tick <= span.b));
   const removed = before - tr.ccs.length;
@@ -2335,7 +2534,7 @@ function snapSelToAudio() {
   const secPerTick = s.totalSec > 0 ? s.totalSec / s.totalTicks : 60 / 120 / s.tpb;
   const winSec = 0.08;
   const arr = selection.size ? [...selection] : tr.notes.slice();
-  pushState('对齐');
+  if (!pushState('对齐')) return 0;
   let moved = 0;
   for (const n of arr) {
     const sec = n.start * secPerTick;
@@ -2381,7 +2580,7 @@ defineExpose({
   selectAll, selectNone, selCount, selInfo,
   setSelVel, setSelBend, setSelMidi, setSelStart, setSelLen, applyVelCurve, replaceNotes, selNotes, selRef, selectNotes, applyDraft,
   toggleMute, setSelMuted, selMuted,
-  addPedal, delPedal, selSpan, addNote, deleteNotes, pushStateForTrack, notifyExternalEdit, refreshVisual,
+  addPedal, delPedal, selSpan, addNote, deleteNotes, pushStateForTrack, ensureWritable, notifyExternalEdit, refreshVisual,
   // 参数化工具的实时预览（M2）
   beginPreview, previewing, previewCount, applyPreviewNow, commitPreview, cancelPreview,
   // 悬停工具条（M3）
@@ -2448,7 +2647,12 @@ watch(() => props.trackIndex, () => {
   if (props.ccEnabled) ccDrawLane();
 });
 watch(() => props.editTracks, () => { cancelInput(); markDirty(); }, { deep: true });
-watch(() => props.tool, () => { cancelInput(); markDirty(); draw(); });
+watch([() => props.tool, () => props.locked], () => {
+  cancelInput();onHoverLeave();
+  if(props.locked&&previewBase)cancelPreview();
+  for(const el of [canvas.value,ccCanvas.value,ccCanvas2.value])if(el)el.style.cursor=props.tool==='pan'?'grab':props.locked?'not-allowed':'';
+  markDirty(); draw();
+});
 // 视图切换（卷帘 ↔ 五线谱）：绘制是按需重绘的，不标脏就不会自己画
 watch(() => props.view, () => { cancelInput(); scoreScrollY.value = 0; markDirty(); nextTick(draw); });
 watch([() => props.ccNumber, () => props.cc2Number], () => { cancelInput(); ccDrawLane(); });
@@ -2520,18 +2724,26 @@ onBeforeUnmount(() => {
       <div class="roll-keybed">
         <canvas ref="keys" class="roll-keys" :title="t('试听')" :style="{ height: H + 'px' }"
                 @pointerdown="keyGesture.down"></canvas>
-        <div v-if="ccEnabled" class="cc-caption">{{ ccNumber === PB_LANE ? 'PB' : 'CC ' + ccNumber }}</div>
-        <div v-if="ccEnabled && cc2Enabled" class="cc-caption">{{ cc2Number === PB_LANE ? 'PB' : 'CC ' + cc2Number }}</div>
+        <div v-if="ccEnabled" class="cc-caption">{{ laneName(ccNumber) }}</div>
+        <div v-if="ccEnabled && cc2Enabled" class="cc-caption">{{ laneName(cc2Number) }}</div>
       </div>
     </template>
     <div class="ed-canvas-wrap" ref="wrap" data-guide="edit-canvas" @contextmenu.prevent="onCtxMenu">
-      <canvas ref="canvas" :style="{ height: H + 'px' }" @pointerdown="beginRoll" @pointermove="onHoverMove" @pointerleave="onHoverLeave"></canvas>
+      <canvas ref="canvas" :style="{ height: H + 'px' }" tabindex="0" :aria-label="t(props.view==='score'?'乐谱':'钢琴卷帘')"
+        aria-keyshortcuts="Shift+F10 ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight" aria-haspopup="menu" @keydown="noteMenuKey"
+        @pointerdown="beginRoll" @pointermove="onHoverMove" @pointerleave="onHoverLeave"></canvas>
       <output v-if="gestureLabel" class="roll-edit-label" :style="{left:gestureLabel.x+'px',top:gestureLabel.y+'px'}">{{ gestureLabel.text }}</output>
       <div v-if="ccEnabled" class="cc-lane" :style="{ height: CC_LANE_H + 'px' }">
-        <canvas ref="ccCanvas" class="cc-lane-canvas" @pointerdown="ccGesture.down" @pointermove="ccHover" @contextmenu.stop.prevent="deleteController"></canvas>
+        <canvas ref="ccCanvas" class="cc-lane-canvas" tabindex="0" :aria-label="laneName(ccNumber)"
+          :title="laneName(ccNumber)+' · ←→ ↑↓ · '+(ccNumber===VELOCITY_LANE?t('恢复默认')+' Del':'Insert / Del · Shift+←→')"
+          @keydown="ccKey" @blur="cursorAt($event.currentTarget,null)" @pointerdown="beginRoll" @pointermove="ccHover" @contextmenu.stop.prevent="deleteController"></canvas>
+        <output class="cc-label" v-if="ccCursor?.root===ccCanvas">{{ccCursor.label}}</output>
       </div>
       <div v-if="ccEnabled && cc2Enabled" class="cc-lane" :style="{ height: CC_LANE_H + 'px' }">
-        <canvas ref="ccCanvas2" class="cc-lane-canvas" @pointerdown="ccGesture.down" @pointermove="ccHover" @contextmenu.stop.prevent="deleteController"></canvas>
+        <canvas ref="ccCanvas2" class="cc-lane-canvas" tabindex="0" :aria-label="laneName(cc2Number)"
+          :title="laneName(cc2Number)+' · ←→ ↑↓ · '+(cc2Number===VELOCITY_LANE?t('恢复默认')+' Del':'Insert / Del · Shift+←→')"
+          @keydown="ccKey" @blur="cursorAt($event.currentTarget,null)" @pointerdown="beginRoll" @pointermove="ccHover" @contextmenu.stop.prevent="deleteController"></canvas>
+        <output class="cc-label" v-if="ccCursor?.root===ccCanvas2">{{ccCursor.label}}</output>
       </div>
     </div>
   </div>
@@ -2560,6 +2772,8 @@ onBeforeUnmount(() => {
 .cc-caption { height: v-bind('CC_LANE_H + "px"'); border-top: 1px solid var(--hairline); box-sizing: border-box; }
 .ed-canvas-wrap { position: relative; width: 100%; height: 100%; overflow: hidden; }
 .ed-canvas-wrap canvas { display: block; width: 100%; cursor: crosshair; touch-action: none; }
-.cc-lane { border-top: 1px solid var(--hairline); background: var(--surface); }
+.cc-lane {position:relative;border-top:1px solid var(--hairline);background:var(--surface)}
+.cc-label {position:absolute;right:6px;top:4px;padding:1px 5px;font-size:var(--fs-xs);background:var(--surface);color:var(--text);pointer-events:none}
+.cc-lane-canvas:focus-visible,.ed-canvas-wrap>canvas:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
 .cc-lane-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 </style>

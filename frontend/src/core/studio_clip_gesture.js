@@ -13,9 +13,20 @@ export function audioBounds(a,clock) {
 
 // Match SingTransport.applyFades even for a legacy clip whose two fades overlap.
 export function audioFades(a) {
-  const total=(a.fadeIn || 0)+(a.fadeOut || 0);
-  const k=total>audioLength(a)?audioLength(a)/total:1;
-  return {fadeIn:(a.fadeIn || 0)*k, fadeOut:(a.fadeOut || 0)*k};
+  const length=audioLength(a);
+  const fadeIn=clamp(a.fadeIn || 0,0,length), fadeOut=clamp(a.fadeOut || 0,0,length);
+  const total=fadeIn+fadeOut, k=total>length?length/total:1;
+  return {fadeIn:fadeIn*k,fadeOut:fadeOut*k};
+}
+
+// The opposite handle is fixed at its audible position, including for old
+// projects with overlapping fades. Commit both corrections as a single edit.
+export function audioFadePatch(a,edge,ms) {
+  const opposite=edge==='fadeIn'?'fadeOut':'fadeIn';
+  const fixed=audioFades(a)[opposite];
+  const patch={[edge]:clamp(ms,0,audioLength(a)-fixed)};
+  if (fixed!==(a[opposite] || 0)) patch[opposite]=fixed;
+  return patch;
 }
 
 export function audioHandles(a,clock) {
@@ -25,6 +36,26 @@ export function audioHandles(a,clock) {
     fadeOut:clock.atBeat(sec+(audioLength(a)-fadeOut)/1000)};
 }
 
+// The two source windows stay where they are. Only their overlapping section
+// is faded, in engine milliseconds even when the tempo changes inside it.
+export function crossfadeParts(selected,clock){
+  if(selected.length!==2||selected[0]===selected[1]||!selected.every(movableAudio))return null;
+  const [a,b]=[...selected].sort((x,y)=>(x.audio.startBeat||0)-(y.audio.startBeat||0));
+  const startA=clock.seconds(a.audio.startBeat||0)*1000,startB=clock.seconds(b.audio.startBeat||0)*1000;
+  const endA=startA+audioLength(a.audio),endB=startB+audioLength(b.audio);
+  if(!(startA<startB&&startB<endA&&endA<endB))return null;
+  const ms=endA-startB;
+  // Retain the two outside fades. Refuse an overlap that would shorten either.
+  if(ms>audioLength(a.audio)-audioFades(a.audio).fadeIn+1e-6||
+     ms>audioLength(b.audio)-audioFades(b.audio).fadeOut+1e-6)return null;
+  const moves=[
+    {id:a.id,to:a.id,patch:audioFadePatch(a.audio,'fadeOut',ms)},
+    {id:b.id,to:b.id,patch:audioFadePatch(b.audio,'fadeIn',ms)},
+  ];
+  const plan=audioPlan(selected,moves);
+  return plan&&{moves,ms,changed:plan.some(item=>item.changed)};
+}
+
 /** Values returned here are patches; never mutate the source or copy PCM. */
 export function audioEdge(a,edge,beat,clock) {
   if (!Number.isFinite(beat) || audioLength(a)<=0) return null;
@@ -32,8 +63,7 @@ export function audioEdge(a,edge,beat,clock) {
   const offset=(clock.seconds(Math.max(0,beat))-pos)*1000;
   if (!Number.isFinite(offset)) return null;
   const length=audioLength(a), min=Math.min(1,length);
-  if (edge==='fadeIn') return {fadeIn:clamp(offset,0,Math.max(0,length-(a.fadeOut || 0)))};
-  if (edge==='fadeOut') return {fadeOut:clamp(length-offset,0,Math.max(0,length-(a.fadeIn || 0)))};
+  if (edge==='fadeIn' || edge==='fadeOut') return audioFadePatch(a,edge,edge==='fadeIn'?offset:length-offset);
   if (edge==='skip') {
     // Both ends are hard bounds. Restoring a left trim cannot reveal pre-zero audio.
     const delta=clamp(offset,Math.max(-pos*1000,-a.skip),Math.min(length-min,(clock.seconds(LIMIT)-pos)*1000));

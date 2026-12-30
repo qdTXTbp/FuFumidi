@@ -4,7 +4,7 @@ import { unlinkSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { createPinia, setActivePinia } from 'pinia';
-import { audioBounds, audioEdge, audioFades, audioHandles, audioLength, audioMoves, audioPlan } from '../src/core/studio_clip_gesture.js';
+import { audioBounds, audioEdge, audioFades, audioFadePatch, audioHandles, audioLength, audioMoves, audioPlan } from '../src/core/studio_clip_gesture.js';
 import { createStudio } from '../src/core/studio_project.js';
 import { parseProject } from '../src/core/song_project.js';
 
@@ -46,11 +46,33 @@ test('source and time bounds cannot be crossed, audible fades match transport',(
     assert.equal(audioLength(short),1);
     assert.equal(short.path,a.path);
   }
-  const both={...a,fadeIn:3000,fadeOut:4000};
+  const both={...a,fadeIn:2400,fadeOut:3200};
   assert.deepEqual(audioFades(both),{fadeIn:1500,fadeOut:2000});
+  const overrun=audioFades({...a,fadeIn:3000,fadeOut:4000});
+  assert.ok(Math.abs(overrun.fadeIn-3500*3000/6500)<1e-6);
+  assert.ok(Math.abs(overrun.fadeOut-3500*3500/6500)<1e-6);
   assert.deepEqual(audioEdge({...a,fadeIn:1700},'fadeOut',0,clock),{fadeOut:1800});
   assert.deepEqual(audioEdge({...a,fadeOut:500},'fadeIn',56,clock),{fadeIn:3000});
   assert.equal(audioEdge(a,'skip',Infinity,clock),null);
+});
+
+test('overlong fades match playback and either handle remains editable without moving its opposite',()=>{
+  const tracks=lanes();
+  const audio=tracks[0].audio=Object.freeze({...sample(),fadeIn:9000,fadeOut:7500});
+  // The transport caps each fade at the 4500 ms clip length before fitting the pair.
+  assert.deepEqual(audioFades(audio),{fadeIn:2250,fadeOut:2250});
+  assert.deepEqual(audioFades({...audio,fadeIn:2250}),{fadeIn:1500,fadeOut:3000});
+  for(const [edge,beat,expected] of [
+    ['fadeIn',2,{fadeIn:500,fadeOut:2250}],
+    ['fadeOut',6,{fadeIn:2250,fadeOut:1000}],
+  ]){
+    const patch=audioEdge(audio,edge,beat,clock);
+    assert.deepEqual(patch,expected);
+    assert.deepEqual(audioFadePatch(audio,edge,expected[edge]),expected);
+    const [edit]=audioPlan(tracks,[{id:'a',to:'a',patch}]);
+    assert.equal(edit.changed,true);
+    assert.deepEqual(audioFades(edit.audio),expected);
+  }
 });
 
 test('group edits clamp once, preserve spacing and support overlapping source/target rows',()=>{

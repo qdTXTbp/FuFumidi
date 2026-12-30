@@ -236,6 +236,7 @@ export interface AutomationClip {
 export interface SingTrack {
   id: string;
   name: string;
+  locked?: boolean;
   /**
    * 轨道配色（`#rrggbb`）。
    *
@@ -723,7 +724,7 @@ export const useSingerStore = defineStore('singer', {
     },
     freezeVoice(id:string,path:string,durationMs:number,noVoiceConversion:boolean) {
       const source = this.tracks.find(t => t.id===id && t.kind==='voice');
-      if (!source || !path || this.tracks.some(t=>t.freezeOf===id)) return;
+      if (!source || source.locked || !path || this.tracks.some(t=>t.freezeOf===id)) return;
       const audio = makeAudioTrack(path,path.split(/[\\/]/).pop() || 'freeze.wav',durationMs);
       audio.audioRole = 'audio';
       audio.name = source.name + ' · WAV';
@@ -738,7 +739,8 @@ export const useSingerStore = defineStore('singer', {
     },
     removeTrack(id: string) {
       const i = this.tracks.findIndex(t => t.id === id);
-      if (i < 0 || (this.tracks.length === 1 && !this.tracks[i]?.emptyAudio)) return;
+      if (i < 0 || this.tracks[i]?.locked || (this.tracks.length === 1 && !this.tracks[i]?.emptyAudio)) return;
+      if (this.tracks.some(t=>t.locked && t.id===this.tracks[i]?.freezeOf)) return;
       this.pushUndo();
       const frozen = this.tracks[i]?.freezeOf;
       this.tracks.splice(i, 1);
@@ -773,7 +775,7 @@ export const useSingerStore = defineStore('singer', {
       const i = this.tracks.findIndex(t => t.id === id);
       if (i < 0) return;
       const tr0 = this.tracks[i];
-      if (!tr0) return;
+      if (!tr0 || tr0.locked) return;
       const pal = activePalette();
       const cur = trackColorOf(tr0, i);
       const k = pal.indexOf(cur);
@@ -804,7 +806,7 @@ export const useSingerStore = defineStore('singer', {
     /** Attach only to a still-empty lane. Replacing a missing file uses relink instead. */
     bindAudioToTrack(id: string, path: string, fileName: string, durationMs: number, startBeat = 0, skip = 0): boolean {
       const track = this.tracks.find(t => t.id === id);
-      if (!track || track.kind !== 'audio' || !track.emptyAudio || track.audio ||
+      if (!track || track.locked || track.kind !== 'audio' || !track.emptyAudio || track.audio ||
           !path?.trim() || !Number.isFinite(durationMs) || durationMs < 0) return false;
       this.pushUndo();
       track.audio = {
@@ -819,7 +821,7 @@ export const useSingerStore = defineStore('singer', {
     splitAudioAt(id: string, beat: number, clock: (beat:number) => number, crossfadeMs = 0) {
       const index = this.tracks.findIndex(x => x.id === id);
       const source = this.tracks[index], clip = source?.audio;
-      if (!clip || !Number.isFinite(beat)) return;
+      if (!clip || source?.locked || source?.freezeOf || !Number.isFinite(beat)) return;
       const pos = (clock(beat) - clock(clip.startBeat || 0)) * 1000;
       const length = clip.durationMs - clip.skip - clip.trim;
       if (!Number.isFinite(pos) || pos < 10 || pos >= length - 10) return;
@@ -871,7 +873,7 @@ export const useSingerStore = defineStore('singer', {
     },
     patchAudio(id: string, patch: Partial<AudioClip>) {
       const t = this.tracks.find(x => x.id === id);
-      if (!t || !t.audio) return;
+      if (!t || !t.audio || (t.locked && Object.keys(patch).some(k=>k!=='muted'))) return;
       this.pushUndo();
       if (patch.muted !== undefined) t.muted = false;
       Object.assign(t.audio, patch);
@@ -884,6 +886,7 @@ export const useSingerStore = defineStore('singer', {
      * 清到该下标没有任何覆盖时，把整个下标也删掉 —— 免得 payload 里留一堆空对象。
      */
     setPhonemeExpression(noteId: string, index: number, abbr: string, value: number | null) {
+      if (this.activeTrack?.locked) return;
       if (!Number.isSafeInteger(index) || index < 0) return;
       const n = this.activeTrack?.notes.find(x => x.id === noteId);
       if (!n) return;
@@ -906,6 +909,7 @@ export const useSingerStore = defineStore('singer', {
 
     /** 清空某个音素（下标）的全部覆盖；不传 index 则清空该音符所有音素覆盖 */
     clearPhonemeExpressions(noteId: string, index?: number) {
+      if (this.activeTrack?.locked) return;
       const n = this.activeTrack?.notes.find(x => x.id === noteId);
       if (!n?.phExpressions || (index != null && !n.phExpressions[index])) return;
       this.pushUndo();
@@ -927,7 +931,7 @@ export const useSingerStore = defineStore('singer', {
       const dBeat = (Number(ms) || 0) / 1000 * (this.bpm / 60);
       if (!dBeat) return 0;
       const targets = this.tracks.filter((t) => t.kind === 'voice' && (!trackId || t.id === trackId));
-      if (!targets.length) return 0;
+      if (!targets.length || targets.some(t=>t.locked)) return 0;
       this.pushUndo();
       let n = 0;
       for (const t0 of targets) {
@@ -998,7 +1002,7 @@ export const useSingerStore = defineStore('singer', {
       if (!g || !semitones) return 0;
       const members = new Set(g.trackIds);
       const targets = this.tracks.filter((t) => members.has(t.id));
-      if (!targets.length) return 0;
+      if (!targets.length || targets.some(t=>t.locked)) return 0;
       this.pushUndo();
       let n = 0;
       for (const t of targets) {
@@ -1019,7 +1023,7 @@ export const useSingerStore = defineStore('singer', {
       if (!g || !(step > 0)) return 0;
       const members = new Set(g.trackIds);
       const targets = this.tracks.filter((t) => members.has(t.id));
-      if (!targets.length) return 0;
+      if (!targets.length || targets.some(t=>t.locked)) return 0;
       this.pushUndo();
       let n = 0;
       for (const t of targets) {
@@ -1045,7 +1049,7 @@ export const useSingerStore = defineStore('singer', {
       const members = new Set(g.trackIds);
       const voices = this.tracks.filter(t => t.kind !== 'audio');
       const targets = voices.filter(t => members.has(t.id));
-      if (!targets.length) return 0;
+      if (!targets.length || (patch.gainDb!==undefined && targets.some(t=>t.locked))) return 0;
       const gain = patch.gainDb === undefined ? undefined : Math.max(-24, Math.min(24, Number(patch.gainDb) || 0));
       const priorSolo = this.meta.groups?.find(x => x.solo);
       const before = new Set(priorSolo ? priorSolo.soloBackup || [] : voices.filter(t => t.muted).map(t => t.id));
@@ -1079,6 +1083,7 @@ export const useSingerStore = defineStore('singer', {
       const from = this.tracks.findIndex((t) => t.id === fromId);
       const to = this.tracks.findIndex((t) => t.id === toId);
       if (from < 0 || to < 0 || from === to) return;
+      if (this.tracks.slice(Math.min(from,to),Math.max(from,to)+1).some(t=>t.locked)) return;
       this.pushUndo();
       const [t0] = this.tracks.splice(from, 1);
       if (!t0) return;                       // 理论上取不到；取不到就原样放回（不丢轨）
@@ -1108,9 +1113,19 @@ export const useSingerStore = defineStore('singer', {
       this.selectedId = null;
       this.selectedIds = [];
     },
+    /** Protect edits across the arrangement, piano roll, automation and the
+     * inspector. Listening (mute/solo) stays available on a locked track. */
+    setTrackLocked(id:string, locked:boolean) {
+      const tr=this.tracks.find(t=>t.id===id);
+      if (!tr || this.busy || Boolean(tr.locked)===locked) return false;
+      this.pushUndo();
+      if (locked) tr.locked=true;
+      else delete tr.locked;
+      return true;
+    },
     patchTrack(id: string, patch: Partial<SingTrack>) {
       const t = this.tracks.find(x => x.id === id);
-      if (!t) return;
+      if (!t || 'locked' in patch || (t.locked && Object.keys(patch).some(k=>k!=='muted'))) return;
       if (('engine' in patch && patch.engine !== 'diffsinger') || /^\s*fuform:/i.test(patch.singer || '')) return;
       Object.assign(t, patch);
       // 轨增益 = 可自动化参数（注册表 track.gain）
@@ -1127,6 +1142,7 @@ export const useSingerStore = defineStore('singer', {
      * 「先压限再混响」和「先混响再压限」听感完全不同。
      */
     addFx(id: string, type: string) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       this.pushUndo();
       const t = this.tracks.find(x => x.id === id);
       if (!t) return;
@@ -1135,12 +1151,14 @@ export const useSingerStore = defineStore('singer', {
       t.fx = [...(t.fx || []), f];
     },
     removeFx(id: string, fxId: string) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       this.pushUndo();
       const t = this.tracks.find(x => x.id === id);
       if (t) t.fx = (t.fx || []).filter(f => f.id !== fxId);
     },
     /** 上移（-1）/ 下移（+1）：越界不动（按钮会在 UI 上置灰） */
     moveFx(id: string, fxId: string, delta: number) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       this.pushUndo();
       const t = this.tracks.find(x => x.id === id);
       if (!t || !t.fx) return;
@@ -1157,6 +1175,7 @@ export const useSingerStore = defineStore('singer', {
     },
     /** 改参数 / 开关。参数一律过 `normalizeFx` 钳制，防止脏值进节点。 */
     patchFx(id: string, fxId: string, patch: Partial<FxNode>) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       const t = this.tracks.find(x => x.id === id);
       if (!t || !t.fx) return;
       const i = t.fx.findIndex(f => f.id === fxId);
@@ -1215,6 +1234,7 @@ export const useSingerStore = defineStore('singer', {
      *   不镜像就会出现"子轨画了线、渲出来没变化"这种最难查的错位。
      */
     setCurve(id: string, abbr: string, points: { beat: number; value: number }[]) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       this.pushUndo();
       const t = this.tracks.find(x => x.id === id);
       if (!t) return;
@@ -1232,6 +1252,7 @@ export const useSingerStore = defineStore('singer', {
       if (pid) this.touchParam(pid, null, { trackId: id });
     },
     clearCurve(id: string, abbr: string) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       this.pushUndo();
       const t = this.tracks.find(x => x.id === id);
       if (!t) return;
@@ -1249,7 +1270,7 @@ export const useSingerStore = defineStore('singer', {
     },
     addAutomationClip(raw: any): AutomationClip | null {
       const c = normalizeAutomationClip(raw);
-      if (!c) return null;
+      if (!c || this.tracks.some(t=>t.locked && t.id===c.trackId)) return null;
       this.pushUndo();
       this.automationClips = [...this.automationClips, c];
       return c;
@@ -1258,7 +1279,7 @@ export const useSingerStore = defineStore('singer', {
       const i = this.automationClips.findIndex(c => c.id === id);
       if (i < 0) return false;
       const merged = normalizeAutomationClip({ ...this.automationClips[i], ...patch, id });
-      if (!merged) return false;
+      if (!merged || this.tracks.some(t=>t.locked && (t.id===merged.trackId || t.id===this.automationClips[i]?.trackId))) return false;
       this.pushUndo();
       const list = this.automationClips.slice();
       list[i] = merged;
@@ -1266,14 +1287,15 @@ export const useSingerStore = defineStore('singer', {
       return true;
     },
     removeAutomationClip(id: string): boolean {
-      if (!this.automationClips.some(c => c.id === id)) return false;
+      const clip=this.automationClips.find(c=>c.id===id);
+      if (!clip || this.tracks.some(t=>t.locked && t.id===clip.trackId)) return false;
       this.pushUndo();
       this.automationClips = this.automationClips.filter(c => c.id !== id);
       return true;
     },
     duplicateAutomationClip(id: string): AutomationClip | null {
       const src = this.automationClips.find(c => c.id === id);
-      if (!src) return null;
+      if (!src || this.tracks.some(t=>t.locked && t.id===src.trackId)) return null;
       this.pushUndo();
       const copy = cloneClip(src);
       this.automationClips = [...this.automationClips, copy];
@@ -1281,12 +1303,19 @@ export const useSingerStore = defineStore('singer', {
     },
     /** 拖动中的写回：**不**记撤销（手势开始已记过） */
     replaceAutomationClips(list: AutomationClip[]) {
-      this.automationClips = normalizeAutomationClips(list) as AutomationClip[];
+      const next = normalizeAutomationClips(list) as AutomationClip[];
+      const locked=new Set(this.tracks.filter(t=>t.locked).map(t=>t.id));
+      if (locked.size) {
+        const held=(c:AutomationClip)=>locked.has(c.trackId);
+        if (JSON.stringify(next.filter(held))!==JSON.stringify(this.automationClips.filter(held))) return;
+      }
+      this.automationClips = next;
     },
     /** 拖边裁剪（start 边同步平移内部点，内容不漂移） */
     trimAutomationClip(id: string, edge: 'start' | 'end', beat: number): boolean {
       const i = this.automationClips.findIndex(c => c.id === id);
       if (i < 0) return false;
+      if (this.tracks.some(t=>t.locked && t.id===this.automationClips[i]?.trackId)) return false;
       const next = trimClip(this.automationClips[i], edge, beat) as AutomationClip | null;
       if (!next) return false;
       this.pushUndo();
@@ -1305,7 +1334,7 @@ export const useSingerStore = defineStore('singer', {
       const e = this.lastTweakedParam;
       if (!e) return null;
       const tr = this.tracks.find(t => t.id === e.trackId) || this.activeTrack;
-      if (!tr) return null;
+      if (!tr || tr.locked) return null;
       const from = Math.max(0, Number(startBeat) || 0);
       const to = Math.max(from + 0.25, Number(endBeat) || (from + 4));
       const abbr = curveAbbrOf(e.parameterId);
@@ -1331,6 +1360,7 @@ export const useSingerStore = defineStore('singer', {
 
     /* ---------------- 音符 ---------------- */
     addNote(startBeat: number, pitch: number): string | null {
+      if (this.activeTrack?.locked) return null;
       this.pushUndo();
       const tr = this.activeTrack;
       if (!tr) return null;
@@ -1348,6 +1378,7 @@ export const useSingerStore = defineStore('singer', {
      * 传进来的项可以带 id（原有音符）或不带（新切出来的片段，这里分配）。
      */
     replaceNotes(trackId: string, items: any[]): number {
+      if (this.tracks.some(t=>t.id===trackId && t.locked)) return 0;
       const tr = this.tracks.find((x) => x.id === trackId);
       if (!tr) return 0;
       this.pushUndo();
@@ -1386,6 +1417,7 @@ export const useSingerStore = defineStore('singer', {
       for (const tr of order) {
         const n = tr.notes.find(x => x.id === id);
         if (n) {
+          if (tr.locked) return;
           Object.assign(n, patch);
           if (patch.startBeat !== undefined) {
             tr.notes.sort((a, b) => a.startBeat - b.startBeat);
@@ -1524,7 +1556,7 @@ export const useSingerStore = defineStore('singer', {
     /** 批量移动（键盘方向键）：dBeat 水平、dPitch 半音 */
     moveNotes(ids: string[], dBeat: number, dPitch: number) {
       const set = new Set(ids);
-      if (!set.size) return;
+      if (!set.size || this.tracks.some(t=>t.locked && t.notes.some(n=>set.has(n.id)))) return;
       for (const tr of this.tracks as any[]) {
         let changed = false;
         for (const n of tr.notes) {
@@ -1537,6 +1569,7 @@ export const useSingerStore = defineStore('singer', {
       }
     },
     removeNote(id: string) {
+      if (this.tracks.some(t=>t.locked && t.notes.some(n=>n.id===id))) return;
       this.pushUndo();
       for (const tr of this.tracks) {
         const i = tr.notes.findIndex(x => x.id === id);
@@ -1548,6 +1581,7 @@ export const useSingerStore = defineStore('singer', {
       if (this.selectedId === id) { this.selectedId = null; this.selectedIds = []; }
     },
     clearTrack(id: string) {
+      if (this.tracks.some(t=>t.id===id && t.locked)) return;
       this.pushUndo();
       const tr = this.tracks.find(x => x.id === id);
       if (tr) { tr.notes = []; tr.pitchCurve = []; }
@@ -1579,12 +1613,14 @@ export const useSingerStore = defineStore('singer', {
      *   只改一边会出现"钢琴卷帘里拉了曲线、存出来的工程没有"这种错位。
      */
     setPitchCurve(pts: PitchPoint[]) {
+      if (this.activeTrack?.locked) return;
       const tr = this.activeTrack;
       if (!tr) return;
       // setCurve 统一快照并维护 pitchCurve，不能在入栈前覆盖旧音高。
       this.setCurve(tr.id, 'PIT', pts.map(p => ({ beat: p.beat, value: p.cents })));
     },
     clearPitchCurve() {
+      if (this.activeTrack?.locked) return;
       const tr = this.activeTrack;
       if (!tr) return;
       this.clearCurve(tr.id, 'PIT');
@@ -1631,6 +1667,7 @@ export const useSingerStore = defineStore('singer', {
      */
     applyMidiTrack(trackId: string, midiTrack: any, tpb: number,
                    bpm?: number, replace = true, pushHistory = true): number {
+      if (this.tracks.some(t=>t.id===trackId && t.locked)) return 0;
       const tr = this.tracks.find(t => t.id === trackId);
       if (!tr) return 0;
       if (pushHistory) this.pushUndo();
@@ -2115,7 +2152,7 @@ export const useSingerStore = defineStore('singer', {
       const group = () => this.missingBanks.find(g => g.key === key);
       const valid = () => {
         const current = group()?.tracks;
-        return !this.busy && current?.length === original.length &&
+        return !this.busy && !original.some(tr=>this.tracks.some(t=>t.locked && t.id===tr.id)) && current?.length === original.length &&
           original.every((track, i) => track === current[i]);
       };
       if (!dir || !original.length || !valid()) return translate('声部已变化，请重试');
@@ -2287,6 +2324,7 @@ export const useSingerStore = defineStore('singer', {
         if (!targets.has(mv.noteId)) targets.set(mv.noteId, mv);
       }
       let n = 0;
+      if (this.tracks.some(t=>t.locked && grouped.has(t.id))) return 0;
       for (const tr of this.tracks) {
         const targets = grouped.get(tr.id);
         if (!targets) continue;
@@ -2319,6 +2357,7 @@ export const useSingerStore = defineStore('singer', {
       let n = 0;
       const targets = new Map<string, number>();
       for (const id of ids || []) targets.set(id, (targets.get(id) || 0) + 1);
+      if (this.tracks.some(t=>t.locked && t.notes.some(n=>targets.has(n.id)))) return 0;
       for (const tr of this.tracks) {
         if (!targets.size) break;
         for (const note of tr.notes) {

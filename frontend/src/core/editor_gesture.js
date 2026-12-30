@@ -46,3 +46,31 @@ export function moveController(source,point,tick,value,matches,bend) {
   next.push(bend ? {...point,tick,val:value} : {...point,tick,cv:value});
   return next.sort((a,b)=>a.tick-b.tick);
 }
+
+// A velocity mark belongs to its note, never to the independent MIDI CC list.
+export const VELOCITY_LANE=129;
+export function firstOnset(notes,tick){
+  let a=0,b=notes.length;
+  while(a<b){const i=Math.floor((a+b)/2);if(notes[i].start<tick)a=i+1;else b=i;}
+  return a;
+}
+
+// Freehand extends the last segment. Lines and curves reproject the original
+// span when the pointer reverses. Sample at real onsets, including whole chords.
+export function velocityStroke(notes,draft,point,mode,tolerance,reset){
+  const free=mode==='free'||reset!=null;
+  const edits=free?draft.edits:new Map();
+  const start=(free?draft.last:draft.anchor)||point;
+  const delta=point.tick-start.tick;
+  const lo=Math.min(start.tick,point.tick)-tolerance,hi=Math.max(start.tick,point.tick)+tolerance;
+  for(let i=firstOnset(notes,lo);i<notes.length&&notes[i].start<=hi;i++){
+    const n=notes[i];
+    let q=delta?clamp((n.start-start.tick)/delta,0,1):1;
+    if(mode==='curve')q=q*q*(3-2*q);
+    const value=clamp(Math.round(reset??(start.value+(point.value-start.value)*q)),1,127);
+    if(n.vel===value)edits.delete(n);else edits.set(n,value);
+  }
+  draft.anchor??=point;
+  draft.last=point;
+  draft.edits=edits;
+}

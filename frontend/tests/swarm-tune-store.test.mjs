@@ -1011,6 +1011,53 @@ function singerControls(scope, names) {
   return new Function(...Object.keys(scope), js + '\nreturn {' + names.join(',') + '}')(...Object.values(scope));
 }
 
+test('Switching vocal tracks discards late audio picker replies without unlocking the next import',async()=>{
+  const replies=[],durations=[],added=[];
+  const busyImport={value:false};
+  const ui=singerControls({
+    busyImport,projectBusy:{value:false},pinyinBusy:{value:false},
+    store:{addAudioTrack:(...args)=>added.push(args)},t:String,say(){},sayErr:assert.fail,focusVocalTrack(){},
+    window:{fuBridge:{pickAudio:()=>new Promise(resolve=>replies.push(resolve))}},
+    probeDuration:()=>new Promise(resolve=>durations.push(resolve)),
+  },['manualRead','readOwner','beginRead','finishRead','pinyinRequest','cancelPinyin','cancelManualReads','importAudio']);
+  const old=ui.importAudio();
+  replies.shift()('old.wav');await Promise.resolve();
+  assert.equal(durations.length,1);
+  ui.cancelManualReads();
+  assert.equal(busyImport.value,false);
+  const current=ui.importAudio();
+  durations.shift()(4000);await old;
+  assert.equal(busyImport.value,true);
+  replies.shift()('new.wav');await Promise.resolve();
+  durations.shift()(2000);await current;
+  assert.equal(busyImport.value,false);
+  assert.deepEqual(added,[['new.wav','new.wav',2000]]);
+});
+
+test('Pinyin results belong to the original lyrics, input mode and open editor',async()=>{
+  const replies=[],messages=[];
+  const lyricDlg={value:{text:'原',mode:'char'}},pinyinBusy={value:false};
+  const ui=singerControls({
+    lyricDlg,pinyinBusy,lyricTokens:{value:['原']},t:String,say:text=>messages.push(text),sayErr:assert.fail,
+    window:{fuBridge:{singToPinyin:()=>new Promise(resolve=>replies.push(resolve))}},
+  },['pinyinRequest','cancelPinyin','toPinyin']);
+  const send=()=>replies.shift()({ok:true,syllables:['yuan'],alternatives:[['yuan']]});
+  const edit=ui.toPinyin();lyricDlg.value.text='改';send();await edit;
+  assert.equal(lyricDlg.value.text,'改');
+  const mode=ui.toPinyin();lyricDlg.value.mode='line';send();await mode;
+  assert.equal(lyricDlg.value.text,'改');
+  const closed=ui.toPinyin();ui.cancelPinyin();
+  lyricDlg.value={text:'原',mode:'char'};
+  const fresh=ui.toPinyin();
+  send();await closed;
+  assert.equal(pinyinBusy.value,true);
+  assert.equal(messages.length,0);
+  send();await fresh;
+  assert.equal(pinyinBusy.value,false);
+  assert.equal(lyricDlg.value.text,'yuan');
+  assert.equal(messages.length,1);
+});
+
 test('Opening the vocal roll after an audio handoff prioritizes the previous voice without adding a track', () => {
   const audio = { id: 'speech', kind: 'audio' };
   const empty = { id: 'voice1', kind: 'voice', notes: [] };

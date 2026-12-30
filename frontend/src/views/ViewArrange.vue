@@ -4,6 +4,7 @@
 // 本轮交互：选中/拖拽移动（含跨轨）/拖边缩放/按播放头切分/删除/静音/加标记/加区间/双击聚焦编辑页。
 import { ref, computed, onActivated, onDeactivated, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import ChordStrip from '../components/arrange/ChordStrip.vue';
+import RegionStrip from '../components/arrange/RegionStrip.vue';
 import ReferenceCompare from '../components/arrange/ReferenceCompare.vue';
 import { selectionWindow, recalculateHarmony, exportArrangementTracks, laneDestinations, previewIndex } from '../core/arrange_review.js';
 import ClipRoll from '../components/arrange/ClipRoll.vue';
@@ -26,6 +27,8 @@ import { squirclePath } from '../core/canvas_shape.js';
 // P1-13 B1：手势状态机（拖动/拖边/框选/平移/点击的判定与阈值统一走 core/gesture.js）
 import { createGestureState, INTENTS } from '../core/gesture.js';
 import { pointerDrag } from '../core/direct-manipulation.js';
+import { trackOrder } from '../components/arrange/track_order.js';
+import { focusMenuButton } from '../core/menu.js';
 import { clipEdge } from '../core/editor_gesture.js';
 // P1-13 B2：撤销/重做走统一历史栈 + C1 命令注册表（菜单/命令面板/快捷键同一份）
 import { createTabbedHistoryRegistry } from '../core/history_stack.js';
@@ -37,7 +40,7 @@ import {
 } from '../core/arrange.js';
 
 import { previousArrange } from '../core/studio_checkpoints.js';
-import { rememberEdit, reflectEdit } from '../core/studio_history.js';
+import { rememberEdit, reflectEdit, studioHistory, runStudioEdit } from '../core/studio_history.js';
 import StudioParts from '../components/arrange/StudioParts.vue';
 import { audioLength } from '../core/studio_clip_gesture.js';
 import SampleWorkbench from '../components/arrange/SampleWorkbench.vue';
@@ -106,14 +109,43 @@ const refRevision=ref(0);
 const refAudio = computed(() => {void refRevision.value;return song.value?.arrange?.audio||null;});
 const referencePosition = ref(null);
 let previews = new WeakMap();
-const HEADER_W = ref(160);
+const layoutKey='fufumidi_arrange_layout';
+function readLayout() {
+  try {
+    const p=JSON.parse(localStorage.getItem(layoutKey));
+    if(Number.isInteger(p?.width)&&Number.isInteger(p?.height))return p;
+  } catch {}
+  return {width:160,height:56};
+}
+const savedLayout=readLayout();
+const showWaves=ref(savedLayout.waves===true);
+const showGain=ref(savedLayout.gain===true);
+const panelHeight=ref(Number.isInteger(savedLayout.panel)?Math.max(0,savedLayout.panel):0);
+const headerSize=ref(Math.min(340,Math.max(132,savedLayout.width)));
+const viewWidth = ref(0), viewHeight = ref(0);
+const headerLimit=computed(()=>Math.max(132,Math.min(340,Math.floor((viewWidth.value||800)*.46))));
+const HEADER_W = computed({get:()=>Math.min(headerLimit.value,headerSize.value),set:v=>{headerSize.value=v;}});
 const scrollX = ref(0);      // tick
-const rowH = ref(56);
+const rowH = ref(Math.min(96,Math.max(48,savedLayout.height)));
+function rememberLayout(){
+  try {localStorage.setItem(layoutKey,JSON.stringify({width:headerSize.value,height:rowH.value,
+    panel:panelHeight.value,waves:showWaves.value,gain:showGain.value}));} catch {}
+}
+function resizeParts(height){panelHeight.value=height;rememberLayout();}
+function resetLayout(axis) {
+  if(!axis){panelHeight.value=0;showWaves.value=false;showGain.value=false;}
+  if(axis!=='row')headerSize.value=160;
+  if(axis!=='head'){
+    anchorRows(scrollY.value*56/rowH.value);
+    rowH.value=56;
+  }
+  rememberLayout();
+}
 const RULER_H = 28;
 const inspect = ref(false);
 const showTools = ref(false);
 const toolButton = ref(null);
-const viewWidth = ref(0), viewHeight = ref(0);
+const toolsPanel=ref(null);
 let autoFit = true;
 const scrollY = ref(0);
 const selectedLanes = computed(() => new Set(selectedClips.value.map(c => c.trackId)));
@@ -125,7 +157,10 @@ const rowIndex = y => Math.floor((y - RULER_H + scrollY.value) / rowH.value);
 const visibleLanes = computed(() => {
   const first = Math.max(0,rowIndex(RULER_H)-1);
   const end = Math.max(first,rowIndex(viewHeight.value)+2);
-  return state.value.tracks.slice(first,end).map((tr,i) => ({tr,ti:first+i}));
+  const rows=state.value.tracks.slice(first,end).map((tr,i) => ({tr,ti:first+i}));
+  const pin=reorder.value?.from;
+  if((pin<first || pin>=end)&&state.value.tracks[pin])rows.push({tr:state.value.tracks[pin],ti:pin});
+  return rows;
 });
 let hovered = '';
 function laneColor(tr) {
@@ -134,9 +169,9 @@ function laneColor(tr) {
 function selectLane(tr) {
   setSelection(state.value.clips.filter(c => c.trackId === tr.id).map(c => c.id));
 }
-const renameId=ref(''),reorder=ref(null);
+const renameId=ref('');
 function beginRename(track) {
-  if(track.locked)return;
+  if(track.locked)return app.toast(t('轨道已锁定'),'warn');
   renameId.value=track.id;
   nextTick(()=>{
     const field=wrap.value?.querySelector('.arr-rename');
@@ -146,6 +181,11 @@ function beginRename(track) {
 function renameTrack(track,event) {
   if(renameId.value!==track.id)return;
   renameId.value='';
+  if(event.type==='keydown'){
+    const index=state.value.tracks.indexOf(track);
+    nextTick(()=>wrap.value?.querySelector('[data-track-order][data-index="'+index+'"]')?.focus({preventScroll:true}));
+    if(event.key==='Escape')return;
+  }
   const name=event.target.value.trim().slice(0,64);
   if(!name || track.name===name || track.locked || !state.value.tracks.includes(track))return;
   const index=/^t\d+$/.test(track.id)?Number(track.id.slice(1)):-1;
@@ -154,40 +194,44 @@ function renameTrack(track,event) {
   restoreMidi(song.value,edits);
   state.value=setTrackFlags(state.value,track.id,{name});
 }
-const headGesture=pointerDrag({
-  start(e,s){
-    const index=Number(s.root.dataset.index),base=state.value;
-    if(!base.tracks[index] || base.tracks[index].locked)return false;
-    return {base,index};
-  },
-  move(e,s) {
-    const rect=cv.value.getBoundingClientRect(),y=e.clientY-rect.top;
-    const to=rowIndex(y),{index,base}=s.payload;
-    const valid=base===state.value && y>=RULER_H && y<rect.height && e.clientX>=rect.left && e.clientX<rect.right &&
-      base.tracks[to] && !base.tracks.slice(Math.min(index,to),Math.max(index,to)+1).some(t=>t.locked);
-    reorder.value={from:index,to:valid?to:-1};
-    s.root.style.cursor=valid?'grabbing':'not-allowed';
-  },
-  commit(e,s){
-    const {base,index}=s.payload,to=reorder.value?.to;
-    reorder.value=null;s.root.style.cursor='';
-    if(state.value!==base || !(to>=0) || index===to)return;
-    const tracks=base.tracks.slice();
-    tracks.splice(to,0,...tracks.splice(index,1));
+const {order:reorder,gesture:headGesture,key:headKey}=trackOrder({
+  viewport:wrap,tracks:()=>state.value.tracks,height:()=>rowH.value,ruler:RULER_H,scroll:scrollLanes,
+  invalid:()=>app.toast(t('无法放置到此轨道'),'warn'),
+  commit(from,to){
+    const tracks=state.value.tracks.slice();
+    tracks.splice(to,0,...tracks.splice(from,1));
     pushHistory();
-    state.value={...base,tracks};
-  },
-  cancel(reason,s){reorder.value=null;s.root.style.cursor='';}
+    state.value={...state.value,tracks};
+  }
 });
 function resizeAxis(target,size){
-  target.value=target===rowH ? Math.min(96,Math.max(48,Math.round(size/4)*4)) :
-    Math.min(Math.max(132,Math.min(340,viewWidth.value*.46)),Math.max(132,Math.round(size)));
+  target.value=target===rowH ? Math.min(96,Math.max(48,Math.round(size))) :
+    Math.min(headerLimit.value,Math.max(132,Math.round(size)));
+}
+function anchorRows(top){
+  scrollY.value=top;
+  nextTick(()=>{
+    if(wrap.value && scrollY.value===top)wrap.value.scrollTop=top;
+  });
 }
 function separatorDrag(target) {
   return pointerDrag({threshold:2,
-    start(e,s){return {initial:target.value};},
-    move(e,s){resizeAxis(target,s.payload.initial+(target===rowH?s.dy:s.dx));},
-    cancel(reason,s){target.value=s.payload.initial;}
+    start(e,s){
+      // Resizing a shared row height moves every boundary above this handle.
+      const rows=target===rowH ? Math.max(1,Number(s.root.dataset.row)+1-scrollY.value/rowH.value) : 1;
+      return {initial:target.value,preferred:headerSize.value,left:scrollX.value,top:scrollY.value,rows};
+    },
+    move(e,s){
+      const {initial,top,rows}=s.payload;
+      resizeAxis(target,initial+(target===rowH?s.dy/rows:s.dx));
+      if (target===rowH) anchorRows(top*rowH.value/initial);
+    },
+    commit:rememberLayout,
+    cancel(reason,s){
+      target.value=target===HEADER_W?s.payload.preferred:s.payload.initial;
+      if (target===HEADER_W) scrollX.value=s.payload.left;
+      else anchorRows(s.payload.top);
+    }
   });
 }
 function separatorKey(e,vertical) {
@@ -195,10 +239,23 @@ function separatorKey(e,vertical) {
   const key=vertical?['ArrowLeft','ArrowRight']:['ArrowUp','ArrowDown'];
   if(!key.includes(e.key) && e.key!=='Home')return;
   e.preventDefault();e.stopPropagation();
-  resizeAxis(target,e.key==='Home'?(vertical?160:56):target.value+(e.key===key[0]?-4:4));
+  if(widthGesture.active||heightGesture.active)return;
+  if(e.key==='Home')return resetLayout(vertical?'head':'row');
+  const before=rowH.value;
+  resizeAxis(target,target.value+(e.key===key[0]?-4:4));
+  if(!vertical)anchorRows(scrollY.value*rowH.value/before);
+  rememberLayout();
 }
 const widthGesture=separatorDrag(HEADER_W);
 const heightGesture=separatorDrag(rowH);
+function toggleTools(open=!showTools.value) {
+  showTools.value=open;
+  if(open) nextTick(()=>toolsPanel.value?.querySelector('button:enabled')?.focus());
+  else toolButton.value?.focus();
+}
+function leaveTools(e){
+  if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget)&&e.relatedTarget!==toolButton.value)showTools.value=false;
+}
 function closeTools(event) {
   if (showTools.value && !event.target.closest?.('.arr-popover,.arr-tool-toggle')) showTools.value = false;
 }
@@ -216,6 +273,16 @@ let lastTabKey = tabKey();
 let hist = tabHist.forTab(tabKey());
 const scrollByTab = new Map();   // 每个标签的横向滚动位置（tick）
 const histDepth = ref({ undo: 0, redo: 0 });
+const projectHistory=computed(()=>singer.studio?.song===song.value?studioHistory(song.value):null);
+function canHistory(action) {
+  if(projectHistory.value)return !singer.busy&&!!projectHistory.value[action].length;
+  return !!histDepth.value[action];
+}
+function runHistory(action) {
+  if(timelineInteracting()||!canHistory(action))return;
+  if(projectHistory.value)return runStudioEdit(song.value,action);
+  return action==='undo'?undoArrange():redoArrange();
+}
 const cmdOffs = [];
 
 // Only source tracks created by this view may follow an arrangement undo.
@@ -450,8 +517,10 @@ function onArrangeKey(e) {
     return;
   }
   if (e.target?.closest?.('input,select,textarea,[contenteditable=true]')) return;
+  // A focused vocal/audio clip must not delete or move a previous MIDI selection.
+  if (e.target?.closest?.('.parts,.arr-regions') && !((e.ctrlKey||e.metaKey)&&['z','y'].includes(e.key.toLowerCase()))) return;
   if (e.target?.closest?.('dialog, .arr-ctx, [role=dialog]') || document.querySelector('dialog[open]')) return;
-  if (gs.active) {
+  if (timelineInteracting()) {
     if (e.key === 'Escape') { e.preventDefault(); cancelDrag(); }
     return;
   }
@@ -469,10 +538,15 @@ const timeline = computed(() => {
   try { return timelineOfSong(s); } catch (e) { return null; }
 });
 const partInteracting=ref(false);
+const regionInteracting=ref(false),regionFocus=ref('');
+function timelineInteracting(){
+  return gs.active || partInteracting.value || regionInteracting.value || headGesture.active || widthGesture.active || heightGesture.active;
+}
 const totalTicks = computed(() => {
   const s = song.value;
   if (!s) return 0;
   let end = state.value.clips.reduce((last,c)=>Math.max(last,c.endTick),Math.max(s.totalTicks||0,1920*4));
+  for(const r of state.value.regions)end=Math.max(end,r.endTick);
   if(s.studioId && singer.studio?.song===s) for(const tr of singer.tracks) {
     if (tr.audio) {
       const sec=s.baseSec((tr.audio.startBeat || 0)*s.tpb)+audioLength(tr.audio)/1000;
@@ -499,7 +573,7 @@ function resetState(preserve = false) {
   previews = new WeakMap();
   referencePosition.value = null;
   const key = tabKey();
-  const last = { left:scrollX.value, top:scrollY.value, zoom:zoom.value, autoFit, ids:[...selection.value], inspect:inspect.value, step:step.value };
+  const last = { left:scrollX.value, top:scrollY.value, zoom:zoom.value, autoFit, ids:[...selection.value], inspect:inspect.value, step:step.value,region:regionFocus.value };
   if (key!==lastTabKey) {
     scrollByTab.set(lastTabKey, last);
     if (scrollByTab.size>16) scrollByTab.delete(scrollByTab.keys().next().value);
@@ -521,6 +595,7 @@ function resetState(preserve = false) {
   arrCtx.value = null;
   showTools.value=false;
   inspect.value=!!saved?.inspect;
+  regionFocus.value=saved?.region||'';
   select(saved?.ids);
   step.value = primary.value && saved?.step==='review' ? 'review' : 'arrange';
   nextTick(restoreViewport);
@@ -528,12 +603,21 @@ function resetState(preserve = false) {
 watch([song, () => song.value?.midiLaneRevision], ([current],[previous]) => resetState(current===previous));
 // 同步保留编排快照，只延迟播放器的重排，避免快速切换曲目时把旧编排写到新曲。
 let persistTimer = 0;
-watch(state, () => {
+watch(state, (next,previous) => {
   draw();
   clearTimeout(persistTimer);
   const owner = song.value;
   if (!owner || resetting) return;
   writeArrangeToSong(owner, state.value);
+  if(app.practice){
+    const before=previous.regions.find(r=>r.startTick===app.practice.start&&r.endTick===app.practice.end);
+    if(before){
+      const after=next.regions.find(r=>r.id===before.id);
+      if(!after)app.clearPracticeLoop();
+      else if((before.startTick!==after.startTick||before.endTick!==after.endTick)&&
+              !app.setPracticeLoop(after.startTick,after.endTick))app.clearPracticeLoop();
+    }
+  }
   app.totalSec = owner.totalSec;
   for (const tr of owner.tracks) if (!tr.notes?.length) tr.waitingForNotes = true;
   if (owner.studioId) owner.studioRev++;
@@ -862,7 +946,7 @@ function onDown(e,gesture) {
   if (hit) {
     if (additive && selection.value.has(hit.clip.id))toggle=hit.clip.id;
     if (!selection.value.has(hit.clip.id)) select(additive?[...prior,hit.clip.id]:[hit.clip.id]);
-    if (frozen.value) {draw();return false;}
+    if (frozen.value) {draw();app.toast(t('轨道已锁定'),'warn');return false;}
     dragCtx={clip:hit.clip,edge:copy || selection.value.size>1?'':hit.edge,
       row:rowIndex(y),copy,detach:copy && (independent.value || e.shiftKey),ids:[...selection.value]};
   } else if (!inRuler && !additive && !pan)select();
@@ -883,7 +967,7 @@ function onHover(e) {
   if(next!==hovered){hovered=next;queueResize();}
   e.currentTarget.style.cursor=y<RULER_H?'pointer':!hit?'crosshair':
     clipLocked(state.value,hit.clip)?'not-allowed':(e.ctrlKey||e.metaKey)&&e.altKey?'copy':
-    hit.edge?'ew-resize':'grab';
+    hit.edge&&!(selection.value.has(hit.clip.id)&&selection.value.size>1)?'ew-resize':'grab';
 }
 function onMove(e,gesture) {
   if (gs.base!==state.value) return cancelDrag();
@@ -967,6 +1051,8 @@ function previewCanvas() {
 }
 function onUp() {
   const d=dragCtx,previous=gs;
+  if(previous.moved && (d && !dragLabel.value?.valid || previous.ruler &&
+    (previous.point.x<HEADER_W.value || previous.point.x>=viewWidth.value || previous.point.y<0 || previous.point.y>=viewHeight.value)))return rollbackGesture();
   clearGesture();
   if(previous.base!==state.value)return draw();
   if(d?.preview && previous.moved) {
@@ -981,8 +1067,7 @@ function onUp() {
       const end=Math.max(0,Math.round(tickOfX(previous.point.x)));
       const a=Math.min(start,end), b=Math.max(start,end);
       if(b-a>=Math.max(10,Math.round(20/zoom.value))){
-        pushHistory();
-        state.value=addRegion(state.value,{name:'R'+(regionCount.value+1),startTick:a,endTick:b});
+        insertRegion(a,b);
       }
     } else seek(start);
   }
@@ -994,7 +1079,7 @@ function clearHover() {
   if (hovered) { hovered=''; if(arranging) queueResize(); }
 }
 function onWheel(e) {
-  if (gs.active || headGesture.active || widthGesture.active || heightGesture.active) { e.preventDefault(); return; }
+  if (timelineInteracting()) { e.preventDefault(); return; }
   followAfter=performance.now()+1600;
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault();
@@ -1082,16 +1167,39 @@ function onCtx(e) {
   const hit = hitClip(e.clientX - rect.left, e.clientY - rect.top);
   if (!hit) { arrCtx.value = null; return; }
   if (!selection.value.has(hit.clip.id)) select([hit.clip.id]);
-  arrCtx.value = { x: e.clientX, y: e.clientY, clipId: hit.clip.id };
+  openClipMenu(hit.clip,e.clientX,e.clientY);
+}
+function clipMenuKey(e){
+  if(e.isComposing||!(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')))return;
+  e.preventDefault();e.stopPropagation();
+  if(timelineInteracting()||!primary.value)return;
+  const box=cv.value.getBoundingClientRect(),p=primary.value;
+  const row=state.value.tracks.findIndex(tr=>tr.id===p.trackId);
+  const x=Math.max(HEADER_W.value,Math.min(box.width-10,xOfTick(p.startTick)));
+  const y=Math.max(RULER_H,Math.min(box.height-10,rowTop(row)+rowH.value/2));
+  openClipMenu(p,box.left+x,box.top+y);
+}
+function openClipMenu(clip,x,y){
+  arrCtx.value={x,y,clipId:clip.id};
   nextTick(() => {
     const menu = contextMenu.value;
     if (!menu || !arrCtx.value) return;
-    arrCtx.value.x = Math.max(4, Math.min(e.clientX, window.innerWidth-menu.offsetWidth-4));
-    arrCtx.value.y = Math.max(4, Math.min(e.clientY, window.innerHeight-menu.offsetHeight-4));
+    arrCtx.value.x = Math.max(4, Math.min(x, window.innerWidth-menu.offsetWidth-4));
+    arrCtx.value.y = Math.max(4, Math.min(y, window.innerHeight-menu.offsetHeight-4));
+    menu.querySelector('button:enabled')?.focus({preventScroll:true});
   });
   draw();
 }
-function closeCtx() { arrCtx.value = null; }
+function closeCtx() {
+  if(!arrCtx.value)return;
+  arrCtx.value=null;
+  if(arranging&&cv.value?.isConnected)cv.value.focus({preventScroll:true});
+}
+function clipMenuNavigation(e){
+  if(e.isComposing)return;
+  if(e.key==='Escape'||e.key==='Tab'){e.preventDefault();return closeCtx();}
+  focusMenuButton(e);
+}
 function ctxSplit() { splitAtPlayhead(); closeCtx(); }
 function ctxDup(detach) { duplicateSelected(detach); closeCtx(); }
 function ctxDelete() { deleteSelected(); closeCtx(); }
@@ -1195,12 +1303,29 @@ function addMarkerHere() {
   void bar;
   draw();
 }
+function insertRegion(startTick,endTick){
+  const id=crypto.randomUUID();
+  pushHistory();
+  state.value=addRegion(state.value,{id,name:'R'+(regionCount.value+1),startTick,endTick});
+  regionFocus.value=id;
+}
+function editRegion(source,next){
+  const index=state.value.regions.indexOf(source);
+  if(index<0||!song.value||timelineInteracting())return;
+  if(next&&(source.id!==next.id||source.name===next.name&&source.startTick===next.startTick&&source.endTick===next.endTick))return;
+  const regions=state.value.regions.slice();
+  if(next)regions[index]=next;
+  else regions.splice(index,1);
+  regions.sort((a,b)=>a.startTick-b.startTick);
+  pushHistory();
+  state.value={...state.value,regions};
+  regionFocus.value=next?.id||regions[Math.min(index,regions.length-1)]?.id||'';
+}
 function addRegionHere() {
   const tl = timeline.value;
   let span = 1920;
   try { if (tl) { const b = iterBars(tl, playTick.value, playTick.value + 1920 * 8); if (b.length > 1) span = b[1].ticks * 4; } } catch (e) {}
-  pushHistory();
-  state.value = addRegion(state.value, { name: 'R' + (regionCount.value + 1), startTick: playTick.value, endTick: playTick.value + span });
+  insertRegion(playTick.value,playTick.value+span);
   draw();
 }
 function fitAll() {
@@ -1219,13 +1344,13 @@ function queueResize(){
   resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;draw();});
 }
 watch([scrollX, snap, division, rowH, HEADER_W],queueResize);
-watch([viewWidth,totalTicks],() => {
+watch([viewWidth,totalTicks,HEADER_W],() => {
   if (!arranging || !viewWidth.value) return;
   if (autoFit && step.value==='arrange' && !gs.active) fitAll();
   else pan(0);
 });
 watch(playTick,tick=>{
-  if (!arranging||(!app.playing&&referencePosition.value===null)||gs.active||partInteracting.value||headGesture.active||performance.now()<followAfter||!root.value?.clientWidth)return;
+  if (!arranging||(!app.playing&&referencePosition.value===null)||timelineInteracting()||performance.now()<followAfter||!root.value?.clientWidth)return;
   if (xOfTick(tick)>root.value.clientWidth-16||xOfTick(tick)<HEADER_W.value)
     scrollX.value=Math.max(0,tick-24/zoom.value);
 });
@@ -1250,11 +1375,11 @@ onMounted(async () => {
   // C1：编排页自己的撤销/重做命令（命令面板/快捷键/Menu 都查同一张表）
   cmdOffs.push(commands.register({
     id: 'arrange.undo', title: '撤销', area: 'arrange', keys: 'Mod+Z', undoable: true,
-    when: () => arranging && hist.canUndo(), run: () => { undoArrange(); },
+    when: () => arranging && canHistory('undo'), run: () => runHistory('undo'),
   }));
   cmdOffs.push(commands.register({
     id: 'arrange.redo', title: '重做', area: 'arrange', keys: 'Mod+Shift+Z', undoable: true,
-    when: () => arranging && hist.canRedo(), run: () => { redoArrange(); },
+    when: () => arranging && canHistory('redo'), run: () => runHistory('redo'),
   }));
   const actions = [
     ['selectAll','全选片段','Mod+A',selectAll,() => clipCount.value > 0],
@@ -1274,7 +1399,8 @@ onMounted(async () => {
   for (const [id,title,keys,run,available] of actions) {
     cmdOffs.push(commands.register({
       id:'arrange.'+id, title, area:'arrange', keys, undoable:!['selectAll','deselect'].includes(id),
-      when:() => arranging && step.value==='arrange' && !!song.value && (available ? available() : !!selected.value), run,
+      when:() => arranging && step.value==='arrange' && !!song.value &&
+        (['selectAll','deselect'].includes(id)||!frozen.value) && (available ? available() : !!selected.value), run,
     }));
   }
   document.addEventListener('pointerdown',closeTools,true);
@@ -1303,8 +1429,8 @@ onBeforeUnmount(() => {
       </nav>
       <div class="arr-tools">
         <div class="arr-group">
-          <button data-guide="arrange-undo" :disabled="!histDepth.undo" @click="undoArrange" :title="t('撤销')+' · Ctrl+Z'" :aria-label="t('撤销')"><Icon name="undo" :size="15"/></button>
-          <button data-guide="arrange-redo" :disabled="!histDepth.redo" @click="redoArrange" :title="t('重做')+' · Ctrl+Shift+Z'" :aria-label="t('重做')"><Icon name="redo" :size="15"/></button>
+          <button data-guide="arrange-undo" :disabled="!canHistory('undo')" @click="runHistory('undo')" :title="t('撤销')+' · Ctrl+Z'" :aria-label="t('撤销')"><Icon name="undo" :size="15"/></button>
+          <button data-guide="arrange-redo" :disabled="!canHistory('redo')" @click="runHistory('redo')" :title="t('重做')+' · Ctrl+Shift+Z'" :aria-label="t('重做')"><Icon name="redo" :size="15"/></button>
         </div>
         <div class="arr-group">
           <button :disabled="!song" :aria-pressed="!!app.loop" :title="t('循环')" :aria-label="t('循环')" @click="app.toggleLoop()"><Icon name="loop" :size="15"/></button>
@@ -1344,8 +1470,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <button v-if="step==='arrange'" :disabled="!selected" :aria-pressed="inspect && !!selected" :title="t('片段属性')" @click="inspect=!inspect"><Icon name="sliders" :size="15"/><span class="arr-label">{{t('片段属性')}}</span></button>
-      <button ref="toolButton" class="arr-tool-toggle" :aria-expanded="showTools" @click="showTools=!showTools"><Icon name="menu" :size="15"/>{{t('工具')}}</button>
-      <div v-if="showTools" class="arr-popover" @click="($event.target.closest('button') && (showTools=false))">
+      <button ref="toolButton" class="arr-tool-toggle" :aria-expanded="showTools" aria-controls="arrange-tools"
+        @click="toggleTools()" @keydown.down.stop.prevent="toggleTools(true)"><Icon name="menu" :size="15"/>{{t('工具')}}</button>
+      <div v-if="showTools" id="arrange-tools" ref="toolsPanel" class="arr-popover" role="group" :aria-label="t('工具')"
+        @keydown="focusMenuButton($event,'button:enabled')" @keydown.esc.stop.prevent="toggleTools(false)"
+        @focusout="leaveTools" @click="$event.target.closest('button:enabled') && toggleTools(false)">
         <div>
           <button data-guide="arrange-sampler" :aria-pressed="showSampler" @click="showSampler=!showSampler"><Icon name="fx" :size="15"/>{{t('音 MAD 采样')}}</button>
           <button :disabled="!song" :aria-pressed="showVoices" @click="showVoices=!showVoices"><Icon name="split" :size="15"/>{{t('声部拆分')}}</button>
@@ -1357,13 +1486,25 @@ onBeforeUnmount(() => {
           <button :disabled="selection.size<2 || !joinClips(state,selection)" @click="joinSelected">{{t('合并片段')}}</button>
           <button :disabled="!selected" @click="toggleMute">{{t('静音轨道')}}</button>
           <button :disabled="!selected||frozen" @click="toggleClipMute">{{t('静音片段')}}<kbd>M</kbd></button>
+          <template v-if="song?.studioId">
+            <button :disabled="!audioCount" :aria-pressed="showWaves" @click="showWaves=!showWaves;rememberLayout()">
+              {{t('音频轨')}} · {{t('波形')}} <span v-if="showWaves" aria-hidden="true">✓</span>
+            </button>
+            <button :disabled="!audioCount" :aria-pressed="showGain" @click="showGain=!showGain;rememberLayout()">
+              {{t('音频轨')}} · {{t('增益')}} <span v-if="showGain" aria-hidden="true">✓</span>
+            </button>
+          </template>
           <label>{{t('复制方式')}}
             <select class="arr-grid" v-model="independent" :aria-label="t('复制方式')" :title="independent ? t('新建独立 MIDI 源轨，双击可单独编辑。') : t('共用原 MIDI 源轨，编辑音符会同步到所有引用。')">
               <option :value="false">{{t('联动复制')}} · Ctrl+D</option>
               <option :value="true">{{t('独立复制')}} · Ctrl+Shift+D</option>
             </select>
           </label>
-          <label>{{t('行高')}} <input type="range" min="48" max="96" step="4" v-model.number="rowH">{{rowH}}</label>
+          <label>{{t('行高')}} <input type="range" min="48" max="96" step="4" v-model.number="rowH"
+            @change="rememberLayout" @dblclick="resetLayout('row')">{{rowH}}</label>
+          <label>{{t('轨道头宽度')}} <input type="range" min="132" :max="headerLimit" v-model.number="HEADER_W"
+            @change="rememberLayout" @dblclick="resetLayout('head')">{{HEADER_W}}</label>
+          <button @click="resetLayout()">{{t('重置布局')}}</button>
         </div>
       </div>
     </div>
@@ -1373,6 +1514,10 @@ onBeforeUnmount(() => {
     <ChordStrip v-if="song" :track="harmony" :tick="playTick" editable :range="recalculation"
       @seek="seek" @analyse="analyseHarmony" @local="analyseSelection" @change="writeHarmony" />
     <ArrangeVoices v-if="showVoices && song" />
+    <RegionStrip v-if="song&&regionCount&&step==='arrange'" :regions="state.regions" :selected="regionFocus" :song="song"
+      :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :grid="gridTicks" :loop="app.practice"
+      @select="regionFocus=$event" @edit="editRegion" @pan="pan" @seek="seek" @loop="auditionRange"
+      @interacting="regionInteracting=$event" @wheel-timeline="onWheel"/>
     <div class="arr-desk">
     <ClipRoll v-if="primary&&sourceTrack&&step==='review'" :track="sourceTrack" :tracks="song.tracks" :clips="state.clips"
       :clip="primary" :revision="revision" :picked="noteSelection" :timeline="timeline" :grid="gridTicks" :tpb="song.tpb"
@@ -1381,11 +1526,15 @@ onBeforeUnmount(() => {
     <div class="arr-canvas-wrap" v-show="step==='arrange'" ref="wrap" data-guide="arrange-canvas" @scroll.passive="scrollLanes" @wheel="onWheel">
       <div class="arr-surface" :style="{height:contentHeight+'px'}">
         <div class="arr-viewport">
-          <canvas ref="cv" class="arr-canvas"
+          <canvas ref="cv" class="arr-canvas" tabindex="0" :aria-label="t('编排时间线')"
+              aria-keyshortcuts="Shift+F10" aria-haspopup="menu" @keydown="clipMenuKey"
               @pointerdown="beginCanvas" @pointermove="onHover"
               @pointerleave="clearHover" @dblclick="onDblClick" @contextmenu.prevent="onCtx" />
           <output v-if="dragLabel" class="arr-drag-label" :class="{invalid:!dragLabel.valid}"
             :style="{left:dragLabel.x+'px',top:dragLabel.y+'px'}">{{dragLabel.text}}</output>
+          <output v-if="reorder" class="arr-drag-label" :class="{invalid:reorder.to<0}" :style="{left:HEADER_W+'px',top:RULER_H+'px'}">
+            {{reorder.to<0?t('无法放置到此轨道'):t('拖动排序')+' · '+(reorder.from+1)+' → '+(reorder.to+1)}}
+          </output>
           <i v-if="song && playTick>=scrollX && xOfTick(playTick)<viewWidth" class="arr-headline" :style="{transform:'translateX('+xOfTick(playTick)+'px)'}"></i>
           <div v-if="song" class="arr-corner"><Icon name="layers" :size="13"/>{{t('轨道')}}<b>{{state.tracks.length}}</b></div>
           <div v-if="song" class="arr-heads">
@@ -1393,8 +1542,10 @@ onBeforeUnmount(() => {
               :class="{chosen:selectedLanes.has(tr.id),quiet:tr.mute,locked:tr.locked,reordering:reorder?.from===ti,landing:reorder?.to===ti}"
               :style="{top: (ti*rowH-scrollY)+'px','--lane': laneColor(tr)}">
               <input v-if="renameId===tr.id" class="arr-rename" :aria-label="t('轨道名称')" maxlength="64"
-                :value="tr.name" @keydown.enter.stop.prevent="renameTrack(tr,$event)" @keydown.esc.stop.prevent="renameId=''" @blur="renameTrack(tr,$event)" />
-              <button v-else class="arr-track-title" :data-index="ti" :title="tr.name || t('轨道')+' '+(ti+1)"
+                :value="tr.name" @keydown.enter.stop.prevent="!$event.isComposing && renameTrack(tr,$event)" @keydown.esc.stop.prevent="renameTrack(tr,$event)" @blur="renameTrack(tr,$event)" />
+              <button v-else class="arr-track-title" data-track-order :data-index="ti"
+                :title="(tr.name || t('轨道')+' '+(ti+1))+' · '+(tr.locked?t('轨道已锁定'):t('拖动排序 · Alt + ↑↓')+' · F2')"
+                :aria-keyshortcuts="tr.locked?undefined:'F2 Alt+ArrowUp Alt+ArrowDown'" @keydown="headKey"
                 @click="selectLane(tr)" @dblclick="beginRename(tr)" @keydown.f2.stop.prevent="beginRename(tr)" @pointerdown="headGesture.down">
                 <span>{{String(ti+1).padStart(2,'0')}}</span><b>{{tr.name || t('轨道')+' '+(ti+1)}}</b>
               </button>
@@ -1403,20 +1554,21 @@ onBeforeUnmount(() => {
                 <button class="arr-ms solo" :aria-pressed="!!tr.solo" :title="t('独奏')" :aria-label="t('独奏')" @click.stop="toggleTrackFlag(tr, 'solo')">S</button>
                 <button class="arr-ms" :aria-pressed="!!tr.locked" :title="t('锁定轨道')" :aria-label="t('锁定轨道')" @click.stop="toggleTrackFlag(tr,'locked')"><Icon :name="tr.locked?'lock':'unlock'" :size="12"/></button>
               </div>
-              <span class="arr-split-row" role="separator" aria-orientation="horizontal" :tabindex="ti===0?0:-1"
+              <span class="arr-split-row" role="separator" aria-orientation="horizontal" :data-row="ti" :tabindex="ti===0?0:-1"
                 :aria-label="t('行高')" :aria-valuenow="rowH" aria-valuemin="48" aria-valuemax="96"
-                @pointerdown="heightGesture.down" @dblclick="rowH=56" @keydown="separatorKey($event,false)"></span>
+                @pointerdown="heightGesture.down" @dblclick="resetLayout('row')" @keydown="separatorKey($event,false)"></span>
             </div>
           </div>
           <span v-if="song" role="separator" class="arr-split-col" tabindex="0" aria-orientation="vertical"
-            :aria-valuenow="HEADER_W" :aria-label="t('轨道头宽度')" aria-valuemin="132" aria-valuemax="340"
-            @pointerdown="widthGesture.down" @dblclick="HEADER_W=160" @keydown="separatorKey($event,true)"></span>
+            :aria-valuenow="HEADER_W" :aria-label="t('轨道头宽度')" aria-valuemin="132" :aria-valuemax="headerLimit"
+            @pointerdown="widthGesture.down" @dblclick="resetLayout('head')" @keydown="separatorKey($event,true)"></span>
           <div v-if="!song" class="arr-empty">{{t('还没有载入曲目')}}</div>
         </div>
       </div>
     </div>
     <StudioParts v-if="step==='arrange'&&song?.studioId" :song="song" :head="HEADER_W" :zoom="zoom" :scroll-x="scrollX" :play-tick="playTick" :snap="snap"
-      :grid-ticks="gridTicks" @pan="pan" @interacting="partInteracting=$event" @wheel-timeline="onWheel"/>
+      :show-waves="showWaves" :show-gain="showGain" :panel-height="panelHeight" @resize-panel="resizeParts"
+      :grid-ticks="gridTicks" :row-height="rowH" @pan="pan" @interacting="partInteracting=$event" @wheel-timeline="onWheel"/>
     <footer class="arr-foot" v-if="song&&step==='arrange'">
       <span class="arr-stat"><template v-if="audioCount">{{audioCount}} {{t('音频轨')}} · MIDI </template>{{clipCount}} {{t('片段')}} · {{markerCount}} {{t('标记')}} · {{regionCount}} {{t('区间')}}</span>
       <input type="range" class="arr-pan" min="0" :max="maxScroll" step="any" :disabled="!maxScroll" :value="scrollX"
@@ -1465,12 +1617,12 @@ onBeforeUnmount(() => {
     <Teleport to="body">
     <div v-if="arrCtx" class="arr-ctx-mask" @click.self="closeCtx" @contextmenu.prevent="closeCtx">
       <Transition name="mnu">
-      <div class="arr-ctx" ref="contextMenu" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
-        <button @click="ctxFocus"><Icon name="edit" :size="13" />{{ t('聚焦编辑') }}</button>
-        <button :disabled="frozen" @click="ctxSplit"><Icon name="cut" :size="13" />{{ t('在播放头切分') }}</button>
-        <button :disabled="frozen" @click="ctxDup(false)"><Icon name="copy" :size="13" />{{ t('联动复制') }}</button>
-        <button :disabled="frozen" @click="ctxDup(true)"><Icon name="copy" :size="13" />{{ t('独立复制') }}</button>
-        <button class="danger" :disabled="frozen" @click="ctxDelete"><Icon name="trash" :size="13" />{{ t('删除片段') }}</button>
+      <div class="arr-ctx" ref="contextMenu" role="menu" :aria-label="t('片段')" @keydown.stop="clipMenuNavigation" :style="{ left: arrCtx.x + 'px', top: arrCtx.y + 'px' }">
+        <button role="menuitem" @click="ctxFocus"><Icon name="edit" :size="13" />{{ t('聚焦编辑') }}</button>
+        <button role="menuitem" :disabled="frozen" @click="ctxSplit"><Icon name="cut" :size="13" />{{ t('在播放头切分') }}</button>
+        <button role="menuitem" :disabled="frozen" @click="ctxDup(false)"><Icon name="copy" :size="13" />{{ t('联动复制') }}</button>
+        <button role="menuitem" :disabled="frozen" @click="ctxDup(true)"><Icon name="copy" :size="13" />{{ t('独立复制') }}</button>
+        <button role="menuitem" class="danger" :disabled="frozen" @click="ctxDelete"><Icon name="trash" :size="13" />{{ t('删除片段') }}</button>
       </div>
       </Transition>
     </div>
@@ -1642,6 +1794,8 @@ onBeforeUnmount(() => {
 }
 @keyframes arr-appear { from { opacity:0; transform:translateY(-4px); } }
 .arr-ctx-mask { position: fixed; inset: 0; z-index: var(--z-ctx); }
+.arr-ctx {max-height:calc(100vh - 8px);max-width:calc(100vw - 8px);box-sizing:border-box;overflow:auto;overscroll-behavior:contain}
+.arr-ctx button:focus-visible,.arr-canvas:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
 .arr-ctx { position: fixed; min-width: 168px; padding: var(--sp-1); border: 1px solid color-mix(in srgb, var(--ornament) 32%, var(--hairline)); border-radius: var(--r-md); background-color: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: var(--glass-blur); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 2px; }
 .arr-ctx button { display: flex; align-items: center; gap: var(--sp-2); border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); text-align: left; cursor: pointer; }
 .arr-ctx button:hover { background: color-mix(in srgb, var(--accent-sapphire) 14%, var(--surface)); }
