@@ -6,7 +6,8 @@ from importlib.metadata import version
 import math
 import re
 
-from .project import StudioError, digest, inside, put_json, read_json, require, sha
+from .prep_cache import take_cache
+from .project import StudioError, digest, inside, read_json, require, sha
 
 
 def sound_pitch(wav):
@@ -252,8 +253,9 @@ class Aligner:
         except ImportError:
             return row, {'review': 'parselmouth_required'}
         key = digest([1, item['sha256'], terms, need_notes, pitch_version, None if fast else self.sofa_key])
-        file = inside(self.job.workspace, 'cache/alignment/' + key + '.json')
-        if file.is_file():
+        cache = take_cache(self.job)
+        file = cache.path('alignment', key + '.json')
+        if file and file.is_file():
             try:
                 data = read_json(file)
                 if digest(data['result']) == data['sha256']:
@@ -283,5 +285,5 @@ class Aligner:
             labels.update(note_seq=notes[0], note_dur=notes[1])
             info.update(notes='praat-stable', pitchCenters=notes[2])
         result = {'labels': labels, 'auto': info}
-        put_json(file, {'result': result, 'sha256': digest(result)})
+        cache.save_json(file, {'result': result, 'sha256': digest(result)})
         return {**row, **labels}, info

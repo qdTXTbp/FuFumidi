@@ -49,6 +49,9 @@ const metricRows=computed(()=>{
     ['训练 / 验证',s.trainCount!=null?s.trainCount+' / '+s.validationCount:null],
     ['训练 / 验证时长',s.trainSeconds!=null?s.trainSeconds+' s / '+s.validationSeconds+' s':null],
     ['训练副本与缓存估算',s.recordingBytes?bytes(s.recordingBytes):null],
+    ['录音缓存用量 / 上限',s.takeCacheLimit!=null?bytes(s.takeCacheBytes || 0)+' / '+bytes(s.takeCacheLimit):null],
+    ['已回收录音缓存',s.takeCacheFreed?bytes(s.takeCacheFreed):null],
+    ['跳过缓存写入',s.takeCacheSkipped],
     ['中间数据估算',s.featureBytes?bytes(s.featureBytes):null],
     ['训练与检查点预留',s.modelBytes?bytes(s.modelBytes):null],
     ['自动对齐 / 音符',s.autoAligned!=null?s.autoAligned+' / '+(s.autoNotes || 0):null],
@@ -180,7 +183,9 @@ take3_01,take3,test</pre>
                 </label>
                 <label>{{t('总步数')}}<input v-model.number="f.steps" type="number" min="1" max="10000000" step="1" data-ds="steps"/></label>
                 <label>{{t('保存间隔')}}<input v-model.number="f.interval" type="number" min="1" max="10000000" step="1"/></label>
+                <label>{{t('录音缓存上限')}} · GiB<input v-model.number="f.takeCacheGiB" type="number" min="0" max="64" step="1" data-ds="take-cache" aria-describedby="ds-take-help"/></label>
               </div>
+              <small id="ds-take-help">{{t('设为 0 可停用录音缓存。达到上限时直接处理，数据集和检查点独立保留。')}}</small>
               <div class="ds-file" v-for="key in extraPaths" :key="key">
                 <span>{{t(labels[key])}}</span>
                 <button type="button" :data-pick="key" :title="f[key] || t(labels[key])" :aria-label="t(labels[key])" @click="studio.pick(key)">

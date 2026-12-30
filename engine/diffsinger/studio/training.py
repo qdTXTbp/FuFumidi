@@ -167,7 +167,7 @@ def storage_plan(job, rows, hp):
     """Estimate peak extra space before writing either the PCM cache or dataset."""
     rate, hop = hp['audio_sample_rate'], hp['hop_size']
     padding = job.smoke and 'SP' not in job.summary['phones']
-    pcm = dataset.copy_budget(rows, rate, padding)
+    pcm = dataset.copy_budget(rows, rate, padding, job.summary.get('takeCacheLimit'))
     frames = sum(math.ceil((row['seconds'] + (.2 if padding else 0)) * rate / hop) for row in rows)
     # One float32 mel vector per frame plus alignment, pitch and auxiliary tracks.
     features = frames * (hp['audio_num_mel_bins'] + 24) * 4

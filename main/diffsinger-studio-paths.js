@@ -17,7 +17,7 @@ const enums = {
   device:['cpu','cuda'], pe:['parselmouth','rmvpe','harvest'],
   material:['singing','speech','mixed','choir','reverb','unknown'],
 };
-const keys = new Set([...pathKeys,...flags,...Object.keys(enums),'steps','interval','language','origin','groups']);
+const keys = new Set([...pathKeys,...flags,...Object.keys(enums),'steps','interval','takeCacheGiB','language','origin','groups']);
 function check(ok, code, detail) {
   if (!ok) throw Object.assign(new Error(detail || code), {code});
 }
@@ -93,6 +93,11 @@ function createPaths({dialog,BrowserWindow,resolvePython,Paths,engineDir}) {
     for(const key of ['steps','interval']) if(options[key]!=null) {
       check(Number.isInteger(options[key]) && options[key]>=1 && options[key]<=10000000,'BAD_VALUE',key);
       request[key]=options[key];
+    }
+    if(options.takeCacheGiB!=null) {
+      const n=options.takeCacheGiB;
+      check(Number.isSafeInteger(n) && n>=0 && n<=64,'BAD_VALUE','takeCacheGiB');
+      request.takeCacheGiB=n;
     }
     if(options.origin != null) {
       check(typeof options.origin==='string' && options.origin.length<=4096,'BAD_VALUE','origin');

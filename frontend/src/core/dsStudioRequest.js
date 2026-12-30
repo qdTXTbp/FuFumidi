@@ -5,7 +5,7 @@ export function studioDefaults() {
     trainingVocoder:'',vocoderPe:'parselmouth',
     dictionary:'',peCheckpoint:'',sofaModel:'',pretrained:'',config:'',
     material:'singing',language:'zh',origin:'',authorized:false,pe:'parselmouth',
-    mode:'scratch',target:'acoustic',steps:100000,interval:1000,device:'cuda',
+    mode:'scratch',target:'acoustic',steps:100000,interval:1000,takeCacheGiB:4,device:'cuda',
     autoAlign:true,autoDuration:true,autoExport:true,resume:false
   };
 }
@@ -18,6 +18,7 @@ export function studioRequest(form, action) {
   copy('language');
   if (action === 'validate') { copy('bank','vocoder'); return req; }
   copy('source','origin','material');
+  if (form.takeCacheGiB!=null && form.takeCacheGiB!==4) req.takeCacheGiB=form.takeCacheGiB;
   req.authorized=form.authorized===true;
   req.mode=test?'scratch':form.mode;
   req.target=test?'acoustic':req.mode==='vocoder'?'vocoder':form.target;
@@ -59,6 +60,7 @@ export function studioBlocker(r) {
   if (r.action==='validate') return r.bank ? '' : '请选择待验证声库';
   if (!r.source) return '请选择录音目录';
   if (!r.authorized || !r.origin) return '填写来源并确认训练授权';
+  if (r.takeCacheGiB!=null && (!Number.isInteger(r.takeCacheGiB)||r.takeCacheGiB<0||r.takeCacheGiB>64)) return '录音缓存上限须为 0 到 64 的整数';
   if (r.action==='inspect') return '';
   if (r.material!=='singing') return '仅歌唱干声可直接训练';
   if (!r.repo) return '请选择 DiffSinger 仓库';

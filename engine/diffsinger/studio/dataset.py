@@ -10,7 +10,8 @@ import re
 from collections import Counter
 
 from .alignment import Aligner
-from .project import StudioError, atomic, digest, inside, put_json, put_text, read_json, require, sha
+from .prep_cache import take_cache
+from .project import StudioError, atomic, digest, inside, put_text, read_json, require, sha
 
 
 FIELDS = ('name', 'ph_seq', 'ph_dur', 'ph_num', 'note_seq', 'note_dur', 'note_glide')
@@ -185,8 +186,9 @@ def levels(path):
 
 
 def cached_levels(job, path, key):
-    cache = inside(job.workspace, 'cache/quality-v1/' + key + '.json')
-    if cache.is_file():
+    budget = take_cache(job)
+    cache = budget.path('quality-v1', key + '.json')
+    if cache and cache.is_file():
         try:
             data = read_json(cache)
             if (isinstance(data.get('levels'), dict) and data['levels'].get('signalId')
@@ -195,7 +197,7 @@ def cached_levels(job, path, key):
         except (KeyError, ValueError, OSError, TypeError, AttributeError, StudioError):
             pass
     data = levels(path)
-    put_json(cache, {'levels': data, 'checksum': digest(data)})
+    budget.save_json(cache, {'levels': data, 'checksum': digest(data)})
     return data, False
 
 
@@ -359,11 +361,12 @@ def inspect(job):
     return folder, passed
 
 
-def copy_budget(rows, sample_rate, padding=False):
+def copy_budget(rows, sample_rate, padding=False, cache_limit=None):
     # 32-bit float in the rebuildable cache and the independent training copy.
     # Account for the largest atomic replacement plus headers and CSV labels.
     sizes = [4 * math.ceil((r['seconds'] + (.2 if padding else 0)) * sample_rate) + 4096 for r in rows]
-    return 2 * sum(sizes) + max(sizes, default=0)
+    raw = sum(sizes)
+    return raw + (raw if cache_limit is None else min(raw, cache_limit)) + max(sizes, default=0)
 
 
 def prepare(job, inspected, sample_rate):
@@ -382,8 +385,9 @@ def prepare(job, inspected, sample_rate):
                     'files': [(r['sha256'], r['split'], r['labels']) for r in rows]})
     dest = inside(job.workspace, 'datasets/' + stamp)
     wavs = inside(dest, 'wavs')
-    cache = inside(job.workspace, 'cache/pcm-' + str(sample_rate) + ('-pad' if padding else ''))
-    job.free(copy_budget(rows, sample_rate, padding))
+    budget = take_cache(job)
+    bucket = 'pcm-' + str(sample_rate) + ('-pad' if padding else '')
+    job.free(copy_budget(rows, sample_rate, padding, budget.limit))
     text = io.StringIO()
     fields = [field for field in FIELDS if field != 'note_glide'
               or any(r['labels'].get(field) for r in rows)]
@@ -405,14 +409,14 @@ def prepare(job, inspected, sample_rate):
                     labels['note_glide'] = f"none {labels['note_glide']} none"
         writer.writerow({**labels, 'name': filename})
         source = inside(folder, row['source'])
-        pcm = inside(cache, row['sha256'] + '.wav')
-        checksum = pcm.with_suffix('.sha256')
+        pcm = budget.path(bucket, row['sha256'] + '.wav')
+        checksum = budget.path(bucket, row['sha256'] + '.sha256')
         target = inside(wavs, filename + '.wav')
         # An earlier run may already have cached this take. Check the selected
         # source even on a hit and reject an input that changed since inspection.
         require(source.is_file() and sha(source, job.check) == row['sha256'], 'SOURCE_CHANGED', source.name)
         try:
-            reusable = (pcm.is_file() and checksum.is_file() and checksum.stat().st_size == 64
+            reusable = (pcm and checksum and pcm.is_file() and checksum.is_file() and checksum.stat().st_size == 64
                         and checksum.read_text('ascii') == sha(pcm, job.check))
         except (OSError, UnicodeError):
             reusable = False
@@ -425,9 +429,9 @@ def prepare(job, inspected, sample_rate):
             if padding:
                 import numpy as np
                 data = np.pad(data, round(sample_rate*.10))
-            atomic(pcm, lambda f: sf.write(f, data, sample_rate, format='WAV', subtype='FLOAT'))
-            put_text(checksum, sha(pcm))
-        if not target.is_file() or sha(target) != sha(pcm):
+            atomic(target, lambda f: sf.write(f, data, sample_rate, format='WAV', subtype='FLOAT'))
+            budget.save_pcm(pcm, target)
+        elif not target.is_file() or sha(target) != sha(pcm):
             atomic(target, lambda f: f.write(pcm.read_bytes()))
     put_text(inside(dest, 'transcriptions.csv'), text.getvalue())
     job.records['dataVersion'] = stamp

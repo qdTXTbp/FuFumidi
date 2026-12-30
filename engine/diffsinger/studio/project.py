@@ -207,6 +207,9 @@ class Job:
 
     def finish(self, error=None, output=None):
         result = {'ok': error is None, 'stage': self.stage, 'summary': self.summary}
+        if self.workspace and self.summary.get('takeCacheFreed'):
+            with contextlib.suppress(OSError):
+                self.summary['freeAfterCacheBytes'] = shutil.disk_usage(self.workspace).free
         if output:
             result['output'] = str(output)
         if error:

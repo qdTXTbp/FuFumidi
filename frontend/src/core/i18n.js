@@ -24,6 +24,13 @@ import { mcpEn } from './mcpI18n782.js';
 import { studio783En } from './studioI18n783.js';
 import { voice782En } from './voiceI18n782.js';
 export const I18N_MAP = {
+  "录音缓存用量 / 上限": "Take cache used / limit",
+  "已回收录音缓存": "Take cache reclaimed",
+  "跳过缓存写入": "Skipped cache writes",
+  "录音缓存上限": "Take cache limit",
+  "录音缓存上限须为 0 到 64 的整数": "Enter a whole number from 0 to 64 for the cache limit",
+  "设为 0 可停用录音缓存。达到上限时直接处理，数据集和检查点独立保留。": "Set to 0 to disable caching. At the limit, takes are processed directly. Datasets and checkpoints are stored separately.",
+  "请选择首尾部分重叠且淡化空间足够的两条音频片段": "Select two clips with a partial overlap and enough room for a crossfade",
   "优先处理": "Process next",
   "调整识别优先级不会改变合并页序": "Changing priority keeps the original page order in the merged score.",
   "队列进度": "Queue progress",
