@@ -2,7 +2,56 @@
 
 2026-12-29，开发分支 `feature/piano-studio-783`。此记录区分自动回归、隔离桌面操作和仍待实机确认的项目。未发布安装版。测试素材、用户曲库、录音和权重均不随代码提交。
 
-## 本轮检查
+## 2026-12-30 功能清单与验收顺序
+
+承接 Furina Progress 原 27 项。U9 有独立验收记录，21 项有产品改动，V6、L7、P2d、I6、G2 属于后续验证和交付。此表记录源码与预期行为，不把实现计为运行通过。先补齐功能，再集中修复，随后在面板核对功能验收，最后做集中测试。只有最后一阶段产生的新结果可以作为本轮回归结论。以用户最新要求为准，六键、1080p 上限、新版 `.fufu`、普通音频仅本机，不新增截图。
+
+| 编号 | 已接入的位置和功能 | 验收要点 |
+| --- | --- | --- |
+| U9 | `main/window-close.js`，每次询问，可记住托盘或退出 | 先前已验证取消、记忆、重载、无托盘与任务保护。真托盘留在安装版复核 |
+| U10 | `GuideOverlay.vue`、`guide_lessons.js`，分章重播、搜索、续学 | 七章 41 步。宽窗已有旧记录，窄窗目录最后一个入口需再确认 |
+| V5 | `ViewViz.vue`、`StageBackground.vue`、`ViewConvert.vue` 与场景适配层 | 检查四处呈现同一时刻与配色，原版可切回，失败回退时声音连续 |
+| D2 | `DiffSingerMaker.vue`、`dataset.py`、`alignment.py`，分组留出、音素复核、授权筛选 | 同一来源不跨集合，伴奏和说话录音不直接入训，错误可定位到对应片段 |
+| D3 | `training.py`、`vocoder.py`、`jobs.py`，从零、授权微调、声码器与配置指纹 | 采样率、帧移和 mel 联检，声学与方差分开，损坏快照退回有效快照 |
+| D4 | `companion.py`、`package.py`、`diffsinger-studio-install.js`、`ListeningTrial.vue` | 核对时长、可选音高与方差，实推成功方可安装。盲听需独立授权词谱，手工缺测保留为空。正式成品与 OpenUtau 未验收 |
+| L4 | `AudioLibrary.vue`、`AudioShelf.vue`、`AudioNow.vue`、`listening`，本地索引和独立队列 | 模式切换不中断，离线条目可重定位，原曲与本地标签不进云端 |
+| M3 | `AudioLink.vue`、`ViewViz.vue`、`ViewScore.vue`，音频时钟与分用途锚点 | 暂停、拖动、回跳、变速、循环只由音频发声，检查录音版与谱面关联 |
+| M4 | `useRhythm.js`、`recording.js`、`RhythmStage.vue`，录音选轨、音效与判定 | 输入、画面、设备偏移互不改写，复练和暂停恢复不重复发声 |
+| G1 | `runtime-budget.js`、`task-queue.js`、`prep_cache.py`，设备排队、同卷预留、缓存预算 | 磁盘不足先提示；不清源码、原录音、训练集或可恢复快照，取消后比对实际占用 |
+| U5 | `ViewEdit.vue`、`ViewArrange.vue`、`RecipeEditor.vue`，工作台与创作二级菜单 | 键盘和鼠标能走到同一命令，Esc 回焦，配方跟随当前工程 |
+| U8 | `NumSlider.vue`、`TranscribeModelBar.vue`、轨头与面板分隔条 | 精确值、方向键、拖动、复位与取消；窄窗无裁切，录音受阻保留草稿 |
+| P0b | `stage-art.js`、`show-field.js`，六键投影、重音形纹、长按头尾与和弦 | 三种布局同一落点时刻，画面降级保留头尾和左右手区分 |
+| P0c | `session.js`、`note-assists.js`、`RhythmStage.vue`、独立音效混音 | 按下与松开各有反馈，连击、FC/AP 与同输入历史结果一致 |
+| P1a | `show-clock.js`、`RhythmEditor.vue`、`archive.js`，乐句与手工事件 | 环境演出随指定曲时重建，手工事件与计分键隔离 |
+| P1b | `show-hall.js`、`draw.js` 与既有指挥层，三套演出 | 舞台响应声部、重音与尾声，镜头不移动判定线 |
+| P2b | `RhythmSettings.vue`、`RhythmResult.vue`，分层设置、诊断、分段复练 | 不显示无数据的读数，四小节统计对应同一复练区间 |
+| P2c | `surface-scale.js`、`session.js`、`performance.js`，档位、减动与回放 | 比较同一输入的判定、分数和完成率，单独报告性能与设备限制 |
+| I0 | `direct-manipulation.js`、`scripts/qa783/audit-interaction.mjs`，手势、取消、非拖动替代 | 先前静态表 201 个组件、4058 个模板节点；新增控件需更新清单。静态表不计实测 |
+| I3 | `EditorCanvas.vue`、`StudioParts.vue`、`RegionStrip.vue`、`singer.ts`，力度、移动、裁剪、交叉淡化与锁定 | 锁定/无效落点不动原件，一次撤销恢复。MIDI 和音频／人声分别选组，联动复制仅 MIDI |
+| I4 | `WaveRegion.vue`、`ScoreTaskQueue.vue`、`ScorePageDesk.vue`、转录与格式转换 | 队列可追加、排序、取消、重试；识谱优先级不改变拼谱页序 |
+| I5 | `RhythmThemes.vue`、`RecitalGallery.vue`、`VizNavControls.vue`、`useVizPanel.js`、`ViewScore.vue` | 主题排序与图层精调、面板停靠与恢复、镜头导航及乐谱选区均保留非拖动入口 |
+
+### 集中测试的准入条件
+
+功能和已知缺陷分开上报。面板记录功能验收前不启动以下五项。试验或设备条件尚不足时写明未测的具体项目，不发布合格声明。
+
+| 编号 | 待执行内容 |
+| --- | --- |
+| V6 | 原版与增强版同曲同时间轴对照，真实 MP4、PTS、性能和释放。遵循本轮不截图的要求 |
+| L7 | 格式矩阵、长音频、万首库、休眠、移动与断盘、切换设备及音频零云同步 |
+| P2d | 纯 MIDI 和本地录音两条六键演奏路径，跨刷新率回放、设备延迟、同曲比较 |
+| I6 | 通过可见控件按用户路径操作，记录实际输入、持久化、撤销、资源和失败，不以内部调用替代 |
+| G2 | 完整回归、隔离安装版冒烟和更新验证后再决定是否发布与镜像。阶段提交不等于正式发布 |
+
+### 功能阶段登记的修复清单
+
+- 编辑器弯音中值换算；调教编辑锁与异步回调；跨输入源的撤销边界。
+- 转录队列取消汇总；格式支持提示与详情标签；忙碌时识谱接收。
+- 旧缓存音频的联动引导；低宽度诊断信息；遗留键数文案；临场指挥对声部灯光的影响。
+- 可视化浮窗 Esc 和焦点返回；主题图层数值精度与禁用状态。
+- 超限导出终态、排队进度回退、缓存淘汰前的文件身份复核。禁止通过清空用户目录处理磁盘占用。
+
+## 2026-12-29 既有检查
 
 | 范围 | 已验证 | 尚待验证 |
 | --- | --- | --- |
