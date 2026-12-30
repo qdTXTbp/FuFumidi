@@ -12,7 +12,7 @@ import CreationHeading from '../components/creation/CreationHeading.vue';
 import FormatOptions from '../components/FormatOptions.vue';
 import QueueOrder from '../components/creation/QueueOrder.vue';
 import {jobPositions} from '../core/creation-queue.js';
-import {isFileDrag,leftDropZone} from '../core/creation/file-drop.js';
+import { isFileDrag, leftDropZone, watchFileOffer } from '../core/creation/file-drop.js';
 
 const q=useFormatStore(),app=useAppStore(),router=useRouter();
 const bridge=window.fuBridge?.formats;
@@ -59,6 +59,7 @@ watch(item,()=>{
 function over(e){
   // A locked queue still explains the lock when a file is held over it.
   dragging.value=isFileDrag(e.dataTransfer);
+  if(dragging.value)watchFileOffer(e,()=>{dragging.value=false;});
   if(e.dataTransfer)e.dataTransfer.dropEffect=dragging.value&&q.canAdd?'copy':'none';
 }
 function leave(e){

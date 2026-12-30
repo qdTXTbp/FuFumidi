@@ -7,7 +7,7 @@ import {run} from './ui.mjs';
 
 process.env.FU_NO_CAPTURE='1';
 
-await run(async({a,$,dir,wait,click,rect,log})=>{
+await run(async({a,$,dir,wait,click,rect,log,key})=>{
   const voice=path.join(dir,'audio-fixtures','pair','pulse.wav');
   const mix=path.join(dir,'mix.wav'),midi=path.join(dir,'arcade.mid');
   fs.copyFileSync(voice,mix,fs.constants.COPYFILE_EXCL);
@@ -34,9 +34,11 @@ await run(async({a,$,dir,wait,click,rect,log})=>{
     return list;
   }
   async function drag(q,indicator,files,action='drop'){
+    await ready('!document.querySelector(".tr-inputs [class*=trSwap-]")');
     const box=await rect(q);
     const x=box.left+box.width/2,y=box.top+box.height/2;
-    assert.ok(await $('!!document.elementFromPoint('+x+','+y+')?.closest('+JSON.stringify(q)+')'),q+' must be reachable');
+    const hit='document.elementFromPoint('+x+','+y+')';
+    assert.ok(await $(hit+'?.closest('+JSON.stringify(q)+')!=null'),q+' must be reachable, got '+await $(hit+'?.outerHTML?.slice(0,120)'));
     assert.equal(await $('!!'+query(indicator)),false,q+' starts without a pending drag');
     const send=type=>a.send('Input.dispatchDragEvent',{type,x,y,data:{items:[],files,dragOperationsMask:1}});
     await send('dragEnter');
@@ -52,37 +54,40 @@ await run(async({a,$,dir,wait,click,rect,log})=>{
     await ready('!'+query(indicator));await wait(250);
   }
 
-  await click('.rail-item','工作台');await wait(800);await tab('cover');
-  const source='[data-guide=cover-pick-audio]',lead='[data-guide=cover-pick-lead]',backing='[data-cover-pick-backing]';
-  const coverFiles='#cover-assets [data-relink]';
-  async function assets(){
-    await ready(query('.cv-wrap[aria-busy=false]'));
-    if(!await $(query(source)+'?.getClientRects().length'))await click('[data-guide=cover-assets-toggle]');
-    await rect(source+':enabled');
+  const queueOnly=process.env.FU_RECHECK==='batch-order';
+  if(!queueOnly){
+    await click('.rail-item','工作台');await wait(800);await tab('cover');
+    const source='[data-guide=cover-pick-audio]',lead='[data-guide=cover-pick-lead]',backing='[data-cover-pick-backing]';
+    const coverFiles='#cover-assets [data-relink]';
+    async function assets(){
+      await ready(query('.cv-wrap[aria-busy=false]'));
+      if(!await $(query(source)+'?.getClientRects().length'))await click('[data-guide=cover-assets-toggle]');
+      await rect(source+':enabled');
+    }
+    async function coverDrop(q,file){
+      await assets();
+      await drag(q,q+'.drop-ready',[file],'cancel');
+      await drag(q,q+'.drop-ready',[voice,mix],'reject');
+    }
+    await coverDrop(source,mix);
+    assert.equal(await $('!!'+query(coverFiles)),false);
+    await drag(source,source+'.drop-ready',[mix]);
+    await ready(query('[data-relink=audio]')+'?.title.endsWith("mix.wav")');
+    await assets();await ready(query('[data-cover-step="0"][aria-current=step]'));
+    record('cover whole-song drop, cancel and multiple-file refusal',await names(coverFiles,[mix]));
+    await coverDrop(lead,voice);await names(coverFiles,[mix]);
+    await drag(lead,lead+'.drop-ready',[voice]);
+    await ready(query('[data-relink=audio]')+'?.title.endsWith("pulse.wav")');
+    await assets();await ready(query('[data-cover-step="1"][aria-current=step]'));
+    record('cover dry vocal replaces only on drop',await names(coverFiles,[voice]));
+    await coverDrop(backing,mix);await names(coverFiles,[voice]);
+    await drag(backing,backing+'.drop-ready',[voice]);
+    await assets();await names(coverFiles,[voice]);
+    await drag(backing,backing+'.drop-ready',[mix]);
+    await ready(query('[data-relink=preInst]')+'?.title.endsWith("mix.wav")');
+    await ready(query('[data-relink=preVocals]')+'?.title.endsWith("pulse.wav")');
+    record('cover backing rejects the voice as its own backing and commits a separate file',await names(coverFiles,[voice,voice,mix]));
   }
-  async function coverDrop(q,file){
-    await assets();
-    await drag(q,q+'.drop-ready',[file],'cancel');
-    await drag(q,q+'.drop-ready',[voice,mix],'reject');
-  }
-  await coverDrop(source,mix);
-  assert.equal(await $('!!'+query(coverFiles)),false);
-  await drag(source,source+'.drop-ready',[mix]);
-  await ready(query('[data-relink=audio]')+'?.title.endsWith("mix.wav")');
-  await assets();await ready(query('[data-cover-step="0"][aria-current=step]'));
-  record('cover whole-song drop, cancel and multiple-file refusal',await names(coverFiles,[mix]));
-  await coverDrop(lead,voice);await names(coverFiles,[mix]);
-  await drag(lead,lead+'.drop-ready',[voice]);
-  await ready(query('[data-relink=audio]')+'?.title.endsWith("pulse.wav")');
-  await assets();await ready(query('[data-cover-step="1"][aria-current=step]'));
-  record('cover dry vocal replaces only on drop',await names(coverFiles,[voice]));
-  await coverDrop(backing,mix);await names(coverFiles,[voice]);
-  await drag(backing,backing+'.drop-ready',[voice]);
-  await assets();await names(coverFiles,[voice]);
-  await drag(backing,backing+'.drop-ready',[mix]);
-  await ready(query('[data-relink=preInst]')+'?.title.endsWith("mix.wav")');
-  await ready(query('[data-relink=preVocals]')+'?.title.endsWith("pulse.wav")');
-  record('cover backing rejects the voice as its own backing and commits a separate file',await names(coverFiles,[voice,voice,mix]));
 
   await click('.rail-item','创作');await wait(900);await tab('transcribe');
   const trans='.tr-inputs .tr-drop',accept='.tr-inputs.tr-accept',queue='.tr-batch-item .tb-name';
@@ -91,7 +96,15 @@ await run(async({a,$,dir,wait,click,rect,log})=>{
   await drag(trans,accept,[voice,mix]);await names(queue,[voice,mix]);
   await drag(trans,accept,[voice]);
   record('transcription batch drop, cancel and duplicate handling',await names(queue,[voice,mix]));
+  const ordered=async()=> (await $(rows(queue))).map(name=>path.basename(name));
+  const sorted=await ordered();
+  await click('.tr-batch-item [data-order-grip]:enabled','',0);
+  await click('.tr-batch-item [data-order-step="1"]:enabled');
+  await wait(400);
+  const moved=await ordered();
+  assert.deepEqual(moved,[...sorted].reverse());
   await click('[data-guide=mode-separate]');await wait(760);
+  await ready('!document.querySelector(".tr-inputs [class*=trSwap-]") && document.querySelector(".tr-inputs .tr-drop[aria-disabled]")');
   const sepLabel=query(trans+' .td-txt b')+'.innerText';
   const before=await $(sepLabel);
   await drag(trans,accept,[voice,mix],'reject');
@@ -103,6 +116,16 @@ await run(async({a,$,dir,wait,click,rect,log})=>{
   await click('[data-guide=mode-universal]');await wait(760);
   record('single-file separation preserves the batch and ignores canceled replacement',await names(queue,[voice,mix]));
 
+  assert.deepEqual(await ordered(),moved,'The queue changed order when switching engines');
+  await click('.tr-batch-item [data-order-grip]:enabled','',1);
+  await key('ArrowUp');await wait(400);
+  assert.deepEqual(await ordered(),sorted);
+  await key('Escape');
+  record('queue button move, engine round trip and keyboard restoration',{sorted,moved});
+  if(queueOnly){
+    for(const [file,bytes] of originals)assert.ok(fs.readFileSync(file).equals(bytes),path.basename(file));
+    return;
+  }
   await tab('format');
   const overlay='[data-format-view] .fc-overlay',entries='[data-fc-row] .fc-entry';
   await drag('[data-fc-drop]',overlay,[mix],'cancel');await names(entries,[]);

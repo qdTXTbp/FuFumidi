@@ -29,7 +29,7 @@ import { playDoneChime } from '../core/sfx.js';
 import NumSlider from '../components/NumSlider.vue';
 import QueueOrder from '../components/creation/QueueOrder.vue';
 import {drainPending,jobPositions,mediaInput,reorderJobs,sourceKey} from '../core/creation-queue.js';
-import {isFileDrag,leftDropZone} from '../core/creation/file-drop.js';
+import { isFileDrag, leftDropZone, watchFileOffer } from '../core/creation/file-drop.js';
 import { fidelityDefaults, normalizeFidelity, fidelityOptions, canReviewDrums } from '../core/transcribe-fidelity.js';
 import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
 
@@ -1329,6 +1329,7 @@ const dropOver=ref(false);
 watch([mode,sepBusy,selecting,confirming],()=>{dropOver.value=false;});
 function allowFiles(e){
   const allowed=!sepBusy.value&&!selecting.value&&!confirming.value&&isFileDrag(e.dataTransfer,mode.value==='separate');
+  if(allowed)watchFileOffer(e,()=>{dropOver.value=false;});
   dropOver.value=allowed;
   if(e.dataTransfer)e.dataTransfer.dropEffect=allowed?'copy':'none';
 }

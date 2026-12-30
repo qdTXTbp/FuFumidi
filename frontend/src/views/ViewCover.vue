@@ -27,7 +27,7 @@ import { t } from '../core/i18n.js';
 import { engineHint, executionLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
 import { takeConversion } from '../core/format-handoff.js';
-import { isFileDrag, leftDropZone } from '../core/creation/file-drop.js';
+import { isFileDrag, leftDropZone, watchFileOffer } from '../core/creation/file-drop.js';
 import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS,
   relinkCoverSource, vocalStyle, protectsConsonants } from '../core/cover_profile.js';
 import { useAppStore } from '../stores/app';
@@ -610,6 +610,7 @@ const audioOver=ref('');
 function allowAudioDrop(e,target) {
   const allowed=!busy.value && !deactivated && isFileDrag(e.dataTransfer,true) && (target!=='backing' || !!audio.value);
   if (e.dataTransfer) e.dataTransfer.dropEffect=allowed?'copy':'none';
+  if(allowed)watchFileOffer(e,()=>{if(audioOver.value===target)audioOver.value='';});
   audioOver.value=allowed?target:'';
 }
 function leaveAudioDrop(e,target) {

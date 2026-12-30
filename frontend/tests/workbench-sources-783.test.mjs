@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {isFileDrag,leftDropZone} from '../src/core/creation/file-drop.js';
+import {isFileDrag,leftDropZone,watchFileOffer} from '../src/core/creation/file-drop.js';
 
 // Exercise the actual handlers with pending picker/metadata replies. No local
 // voice models, reference recordings, project store or renderer are required.
@@ -32,11 +32,44 @@ test('file drags count files, ignore string metadata and defer protected paths u
   assert.equal(isFileDrag({types:['Files'],files:[{},{}]},true),false);
 });
 
+test('external drag offers renew until cancel and never clear a valid drop before delivery',()=>{
+  const view=new EventTarget(),timers=new Map();
+  let id=0;
+  view.setTimeout=fn=>{timers.set(++id,fn);return id;};
+  view.clearTimeout=timer=>timers.delete(timer);
+  const zone=()=>({ownerDocument:{defaultView:view},contains:t=>t===view});
+  const a=zone(),b=zone(),cleared=[];
+  const over=z=>watchFileOffer({currentTarget:z},()=>cleared.push(z===a?'a':'b'));
+  over(a);
+  const first=id;
+  over(a);
+  assert.equal(timers.size,1);
+  assert.ok(!timers.has(first));
+  over(b);
+  assert.deepEqual(cleared,['a']);
+  view.dispatchEvent(Object.assign(new Event('keydown'),{key:'Tab'}));
+  assert.equal(timers.size,1);
+  view.dispatchEvent(Object.assign(new Event('keydown'),{key:'Escape'}));
+  assert.deepEqual(cleared,['a','b']);
+  assert.equal(timers.size,0);
+  over(a);
+  view.dispatchEvent(new Event('drop'));
+  assert.deepEqual(cleared,['a','b']);
+  assert.equal(timers.size,0);
+  over(b);timers.get(id)();
+  assert.equal(timers.size,0);
+  view.dispatchEvent(new Event('dragend'));
+  assert.deepEqual(cleared,['a','b','b']);
+  over(a);view.dispatchEvent(new Event('blur'));
+  assert.deepEqual(cleared,['a','b','b','a']);
+  assert.equal(timers.size,0);
+});
+
 test('moving across child icons or adjacent cover drop buttons preserves the active target',()=>{
   const audioOver=ref(''),busy=ref(false);
   const vm=handlerBlocks('ViewCover',[
     ['function allowAudioDrop(', 'async function dropAudio('],
-  ],{audioOver,busy,deactivated:false,audio:ref('voice.wav'),isFileDrag,leftDropZone},'allowAudioDrop,leaveAudioDrop');
+  ],{audioOver,busy,deactivated:false,audio:ref('voice.wav'),isFileDrag,leftDropZone,watchFileOffer},'allowAudioDrop,leaveAudioDrop');
   const icon={nodeType:1},e={dataTransfer:fileTransfer(),currentTarget:{contains:el=>el===icon},relatedTarget:icon};
   vm.allowAudioDrop(e,'backing');
   assert.equal(e.dataTransfer.dropEffect,'copy');
@@ -59,7 +92,7 @@ test('transcription accepts a batch, separation only one file, transitions reset
   let reset;
   const vm=handlerBlocks('ViewTranscribe',[
     ['const dropOver=ref(false)', 'function onDrop(e)'],
-  ],{ref,mode,confirming,selecting:ref(false),sepBusy:ref(false),watch:(_,fn)=>{reset=fn;},isFileDrag,leftDropZone},'allowFiles,dropOver');
+  ],{ref,mode,confirming,selecting:ref(false),sepBusy:ref(false),watch:(_,fn)=>{reset=fn;},isFileDrag,leftDropZone,watchFileOffer},'allowFiles,dropOver');
   function check(dataTransfer,accepted){
     vm.allowFiles({dataTransfer});
     assert.equal(vm.dropOver.value,accepted);
@@ -80,7 +113,7 @@ test('format only offers file drops and keeps the locked queue explanation witho
   let leave;
   const vm=handlerBlocks('ViewFormat',[
     ['function over(e)', 'function drop(e)'],
-  ],{q,dragging,isFileDrag,leftDropZone,onDeactivated:fn=>{leave=fn;}},'over');
+  ],{q,dragging,isFileDrag,leftDropZone,watchFileOffer,onDeactivated:fn=>{leave=fn;}},'over');
   const text={types:['text/uri-list']},file=fileTransfer();
   vm.over({dataTransfer:text});
   assert.equal(text.dropEffect,'none');

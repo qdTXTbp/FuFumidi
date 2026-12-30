@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onActivated, onDeactivated, watch } from 'vue';
-import { isFileDrag, leftDropZone } from '../core/creation/file-drop.js';
+import { isFileDrag, leftDropZone, watchFileOffer } from '../core/creation/file-drop.js';
 import { useRoute, useRouter } from 'vue-router';
 import { takeConversion } from '../core/format-handoff.js';
 import { CHART_RAMP } from '../core/palette.js';
@@ -599,6 +599,7 @@ function leaveDrop(){
 }
 function dragFiles(e:DragEvent) {
   dropOn.value=(!busy.value||canAppend.value) && isFileDrag(e.dataTransfer);
+  if(dropOn.value)watchFileOffer(e,()=>{dropOn.value=false;});
   if(dropOn.value&&busy.value&&!appendDrop)appendDrop=direct.rows;
   if(e.dataTransfer) e.dataTransfer.dropEffect=dropOn.value?'copy':'none';
 }
