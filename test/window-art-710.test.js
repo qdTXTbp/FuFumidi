@@ -48,7 +48,7 @@ test('startup, main and editing guide windows all pass the same current icon to 
   write(path.join(ui, 'splash.html'));
   const main = path.join(application, 'main');
   fs.mkdirSync(main);
-  for (const file of ['system-ipc.js', 'window-icon.js', 'window.js', 'splash.js'])
+  for (const file of ['system-ipc.js', 'window-close.js', 'window-icon.js', 'window.js', 'splash.js'])
     fs.copyFileSync(path.resolve(__dirname, '..', 'main', file), path.join(main, file));
   // No Electron data directories or settings are needed for this IPC handler.
   fs.writeFileSync(path.join(main, 'paths.js'), 'module.exports = {};');
@@ -70,6 +70,7 @@ test('startup, main and editing guide windows all pass the same current icon to 
   require(path.join(main, 'system-ipc.js')).registerSystemIpc({
     BrowserWindow, path, fs, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
   });
+  assert.equal(typeof handlers.get('win:answerClose'), 'function');
   handlers.get('guide:openEdit')();
   assert.deepEqual(windows.map(w => path.basename(w.file)), ['splash.html', 'index.html', 'edit-guide.html']);
   for (const w of windows) assert.equal(w.options.icon, currentIcon);
