@@ -185,8 +185,10 @@ async function saveSingPreset() {
 async function applySingPreset() {
   const t0 = tr.value;
   const p = singPresets.value.find(x => x.name === singPresetSel.value);
-  if (!t0 || !p || t0.kind !== 'voice') return;
-  if (!(await allowVoiceChange(t0, p.singer))) return;
+  if (!t0 || !p || t0.kind !== 'voice' || t0.locked) return;
+  const previous=t0.singer;
+  if (!(await allowVoiceChange(t0, p.singer)) || t0!==tr.value || t0.locked ||
+      !store.tracks.includes(t0) || t0.singer!==previous || store.busy) return;
   store.pushUndo();
   const patch: any = {
     singer: p.singer || '', singerName: p.singerName || '', language: p.language || t0.language,
@@ -327,9 +329,9 @@ const ghostPitch = computed(() => {
 const ghostLabel = computed(() => (refTrack.value ? (refTrack.value.name || t('未命名轨')) : ''));
 const copyToId = ref('');
 const copyTargets = computed(() => store.tracks.filter((x: any) =>
-  x.id !== (tr.value && tr.value.id) && x.kind === 'voice' && targetsFor(x.engine, x.kind).indexOf(curAbbr.value) >= 0));
+  !x.locked && x.id !== (tr.value && tr.value.id) && x.kind === 'voice' && targetsFor(x.engine, x.kind).indexOf(curAbbr.value) >= 0));
 function copyCurveTo(trackId: string) {
-  const t0 = tr.value; if (!t0 || !trackId) return;
+  const t0 = tr.value; if (!t0 || !trackId || !copyTargets.value.some(x=>x.id===trackId)) return;
   const c = curCurve.value; if (!c || !c.points.length) { say(t('这条曲线还没有点')); return; }
   store.setCurve(trackId, curAbbr.value, c.points.map((p: any) => ({ beat: p.beat, value: p.value })));
   say(t('已把 ') + curAbbr.value + t(' 曲线复制到目标轨'), 'ok');
@@ -497,7 +499,7 @@ function bankLabel(bank) {
 const singerTitle = computed(() => tr.value?.singerName || bankFolder(tr.value?.singer));
 const pickingSinger = ref(false);
 async function assignBank(track, dir: string, fromPicker = false) {
-  if (store.busy || pickingSinger.value) return;
+  if (store.busy || pickingSinger.value || track?.locked || (track && !store.tracks.includes(track))) return;
   const hit = bankMenu.value.find(b => b.dir === dir);
   if (dir && !hit) return;
   pickingSinger.value = true;
@@ -505,7 +507,7 @@ async function assignBank(track, dir: string, fromPicker = false) {
     if (track?.kind === 'voice') {
       const previous = track.singer;
       if (!(await allowVoiceChange(track, dir))) return;
-      if (store.busy || !store.tracks.includes(track) || track.singer !== previous) return;
+      if (store.busy || track.locked || !store.tracks.includes(track) || track.singer !== previous) return;
       if (fromPicker && (!visibleRoute() || tr.value !== track || tab.value !== 'editor' || !paletteOpen.value)) return;
       if (previous !== dir || track.singerName !== (hit?.name || '')) {
         store.pushUndo();
@@ -623,7 +625,7 @@ function dismissVoiceDrawer(e: KeyboardEvent) {
 }
 
 async function allowVoiceChange(track, singer = '') {
-  if (store.busy || !track) return false;
+  if (store.busy || !track || track.locked) return false;
   if (!track.singer || track.singer === singer) return true;
   const lost = track.notes.some(n => n.phonemeOverrides?.length) ? [t('音素时间')] : [];
   if (!lost.length) return true;
@@ -631,7 +633,7 @@ async function allowVoiceChange(track, singer = '') {
     title: t('切换歌手'),
     msg: t('以下参数可能失效或被清除') + ' · ' + [...new Set(lost)].join(' / '),
   });
-  return confirmed && !store.busy && store.tracks.includes(track);
+  return confirmed && !store.busy && !track.locked && store.tracks.includes(track);
 }
 function focusPhrase(beat: number, pitch: number, ms: number) {
   if (transport.durationMs) transport.seek(ms);
@@ -1183,7 +1185,8 @@ function onArrMove(e: any) {
   if (store.busy || !e?.trackId || !Number.isFinite(e.delta) ||
       (e.delta===0 && (!e.toTrackId || e.toTrackId===e.trackId))) return;
   const src = store.tracks.find((x: any) => x.id === e.trackId);
-  if (!src || src.locked) return;
+  if (!src || src.locked || src.kind==='audio' || !Number.isFinite(e.from) || !Number.isFinite(e.to) ||
+      e.to<=e.from || e.from+e.delta< -1e-6 || !src.notes.some(n=>n.startBeat>=e.from && n.startBeat<e.to)) return;
   const sameTrack = !e.toTrackId || e.toTrackId === e.trackId;
   if (sameTrack) {
     store.pushUndo();
@@ -1195,7 +1198,7 @@ function onArrMove(e: any) {
     return;
   }
   const dst = store.tracks.find((x: any) => x.id === e.toTrackId);
-  if (!dst || dst.locked || dst.kind === 'audio' || src.kind === 'audio') return;
+  if (!dst || dst.locked || dst.kind === 'audio') return;
   store.pushUndo();
   // 源轨：摘掉区间内的内容
   const movedNotes = src.notes.filter((n: any) => n && n.startBeat >= e.from && n.startBeat < e.to)
@@ -1360,7 +1363,13 @@ const selNotes = computed<any[]>(() => {
   return (tr.value?.notes || []).filter((n: any) => ids.includes(n.id))
     .slice().sort((a: any, b: any) => a.startBeat - b.startBeat);
 });
+const lockedSelection = computed(() => {
+  if (trackLocked.value) return true;
+  const notes = new Set(selNotes.value);
+  return store.tracks.some(x=>x.locked && x.notes.some(n=>notes.has(n)));
+});
 function needMulti(): boolean {
+  if (store.busy || lockedSelection.value) return false;
   if (selNotes.value.length >= 2) return true;
   sayErr(t('这个操作需要先选中 2 个以上音符'), t('在卷帘里框选，或按 Ctrl+A 全选。'));
   return false;
@@ -1368,14 +1377,15 @@ function needMulti(): boolean {
 /** 批量填词：空格分词 → 按音符顺序依次填；只有一个词时所有音符都用它 */
 async function batchLyric() {
   if (!needMulti()) return;
-  const list = selNotes.value;
+  const list = [...selNotes.value], track=tr.value;
   const s = await app.promptDialog({
     title: t('批量填词'),
     msg: t('用空格分词，按音符先后依次填。只填一个词时所有音符都用这个词。'),
     value: '',
     okText: t('填词'),
   });
-  if (s == null) return;
+  if (s == null || !track || track!==tr.value || lockedSelection.value || store.busy || !store.tracks.includes(track) ||
+      list.length!==selNotes.value.length || list.some((n,i)=>n!==selNotes.value[i])) return;
   const words = String(s).trim().split(/\s+/).filter(Boolean);
   if (!words.length) return;
   store.pushUndo();
@@ -2031,7 +2041,7 @@ const lyricTokens = computed(() => tokenizeLyrics(lyricDlg.value?.text || '', ly
 
 async function startNote() {
   const track = tr.value;
-  if (!track?.singer || track.kind !== 'voice' || track.notes.length || store.busy) return;
+  if (!track?.singer || track.locked || track.kind !== 'voice' || track.notes.length || store.busy) return;
   const note = { ...makeNote(track, 0, 62), lyric: diagnosticLyric(track.language), durBeat: 1.5 };
   store.pushUndo();
   store.patchTrack(track.id, { notes: [note] });
@@ -2045,23 +2055,31 @@ function fillPhrase(ids: string[]) {
   store.selectMany(ids);
   openLyricDialog();
 }
+let lyricSelection: {track: typeof tr.value, notes: any[]} | null = null;
+watch(lyricDlg, dialog => { if (!dialog) lyricSelection = null; },{flush:'sync'});
 function openLyricDialog(prefill = '') {
-  if(trackLocked.value){say(t('轨道已锁定，请先解锁'),'warn');return;}
+  if(lockedSelection.value){say(t('轨道已锁定，请先解锁'),'warn');return;}
   if (!selNotes.value.length) {
     sayErr(t('先选中音符再填词'), t('在卷帘里框选，或先按 Ctrl+A 全选。'));
     return;
   }
+  lyricSelection = {track:tr.value, notes:[...selNotes.value]};
   lyricDlg.value = { text: prefill, mode: 'auto', fill: 'seq', align: 'seq', gap: 1 };
 }
 
 function applyLyricDialog() {
-  if(trackLocked.value){say(t('轨道已锁定，请先解锁'),'warn');return;}
+  if(store.busy || busyImport.value) return;
+  if(lockedSelection.value){say(t('轨道已锁定，请先解锁'),'warn');return;}
   const d = lyricDlg.value;
   if (!d) return;
-  const list = selNotes.value;
+  const list = selNotes.value, initial = lyricSelection;
+  if (!initial || !tr.value || tr.value!==initial.track || !list.length ||
+      initial.notes.length!==list.length || initial.notes.some((n,i)=>n!==list[i])) {
+    say(t('选区已变化，请重新选择音符后填词'),'warn');
+    return;
+  }
   const words = lyricTokens.value;
   if (!words.length) { sayErr(t('没有可用的词'), t('换个分词方式，或先把歌词粘进来。')); return; }
-  store.pushUndo();
   let blank = 0;
   /* ★ 对齐方式（P1-8）：
      顺序填在「字数 ≠ 音符数」时一定错位 —— 实测烦恼歌 441 字 / 275 音符，顺序填只能唱到
@@ -2072,7 +2090,8 @@ function applyLyricDialog() {
   if (d.align === 'split') {
     const ordered = [...list].sort((a: any, b: any) => (a.startBeat - b.startBeat));
     const r = splitNotesToFit(ordered, words, Math.max(0.125, Number(d.gap) || 1));
-    const n = store.replaceNotes(tr.value!.id, r.pieces);
+    const n = store.replaceNotes(tr.value.id, r.pieces, ordered.map(note=>note.id));
+    if (!n) { say(t('切分填词请只选择当前声部的音符'),'warn'); return; }
     say(t('按乐句切开长音符：') + String(r.phrases) + t(' 个乐句')
       + String(words.length) + t(' 个字 → ') + String(n) + t(' 个音符')
       + (r.added ? t('（切开 ') + String(r.added) + t(' 处）') : '')
@@ -2082,6 +2101,7 @@ function applyLyricDialog() {
     lyricDlg.value = null;
     return;
   }
+  store.pushUndo();
   if (d.align !== 'seq') {
     const ordered = [...list].sort((a: any, b: any) => (a.startBeat - b.startBeat));
     const r = alignLyrics(ordered, words, d.align, Math.max(0.125, Number(d.gap) || 1));
@@ -2156,9 +2176,10 @@ async function importLyricsFile() {
   if (busyImport.value || projectBusy.value || store.busy) return;
   const b = window.fuBridge as any;
   if (!b || typeof b.pickFile !== 'function') { sayErr(t('桌面版才能导入歌词文件'), t('这是浏览器预览环境。')); return; }
-  const dialog = lyricDlg.value, original = dialog?.text;
+  const dialog = lyricDlg.value, original = dialog?.text, owner = tr.value;
+  if (!owner || owner.locked || owner.kind!=='voice') return;
   const ticket = beginRead(dialog);
-  const current = () => ticket === manualRead && dialog === lyricDlg.value && dialog?.text === original;
+  const current = () => ticket === manualRead && owner===tr.value && !owner.locked && !store.busy && dialog === lyricDlg.value && dialog?.text === original;
   let bytes;
   try {
     const path = await b.pickFile({
@@ -2187,6 +2208,7 @@ async function importLyricsFile() {
 /** LRC：按时间戳把每一行分给该时间窗内的音符（自动对轴，省掉整首手填） */
 function fillFromLrc(text: string) {
   const cur = tr.value;
+  if (store.busy || cur?.locked) return;
   if (!cur || cur.kind !== 'voice') { sayErr(t('当前不是声部轨')); return; }
   const entries: { sec: number; line: string }[] = [];
   for (const raw of text.split(/\r?\n/)) {
@@ -3777,7 +3799,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
         </div>
         <div class="singdlg-foot">
           <span class="sp" />
-          <button class="btn primary" @click="applyLyricDialog"><Icon name="check" :size="12" /> {{ t('填入') }}</button>
+          <button class="btn primary" :disabled="lockedSelection || store.busy || busyImport" @click="applyLyricDialog"><Icon name="check" :size="12" /> {{ t('填入') }}</button>
         </div>
       </div>
 
@@ -3921,7 +3943,7 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
 
       <!-- 选中音符的详细编辑（两边共用一套，引擎特有项按轨道显示） -->
       <!-- 多选批量工具（P2-1）：选中 2 个以上音符才出现，平时不占地方 -->
-      <div v-if="detailOpen && !isAudio && !trackLocked && selNotes.length > 1" class="bulk small">
+      <div v-if="detailOpen && !isAudio && !lockedSelection && selNotes.length > 1" class="bulk small">
         <b>{{ t('已选 ') }}{{ selNotes.length }}{{ t(' 个音符') }}</b>
         <button class="btn sm" @click="openLyricDialog()"><Icon name="edit" :size="12" /> {{ t('批量填词') }}</button>
         <button class="btn sm" :disabled="busyImport || projectBusy || store.busy" @click="importLyricsFile" :title="t('读入 .txt / .lrc：txt 走分词填入，lrc 按时间轴自动对轴')">

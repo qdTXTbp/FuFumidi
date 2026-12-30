@@ -1377,17 +1377,21 @@ export const useSingerStore = defineStore('singer', {
      * 让每个字都有自己的音符。老实现只能逐条 updateNote，改不了个数。
      * 传进来的项可以带 id（原有音符）或不带（新切出来的片段，这里分配）。
      */
-    replaceNotes(trackId: string, items: any[]): number {
-      if (this.tracks.some(t=>t.id===trackId && t.locked)) return 0;
+    replaceNotes(trackId: string, items: any[], selected?: string[]): number {
       const tr = this.tracks.find((x) => x.id === trackId);
-      if (!tr) return 0;
+      if (!tr || tr.locked) return 0;
+      // Split only the notes explicitly selected when the lyric dialog opened.
+      // A stale or multi-track selection must never replace a whole voice track.
+      const ids = selected ? new Set(selected) : null;
+      const retained = ids ? tr.notes.filter(n=>!ids.has(n.id)) : [];
+      if (ids && (!ids.size || !items?.length || tr.notes.length-retained.length!==ids.size)) return 0;
       this.pushUndo();
       const base = makeNote(tr, 0, 60);
       /* ★ id 全局唯一：以前是 `'sn' + Date.now() + i` —— 同一毫秒给两条轨各填一次词，
          两条轨就会拿到一模一样的 id（实测：多轨叠置下点 A 轨的音符、改的却是 B 轨）。
          传进来的 id 只在本轨内没重复过时保留（原有音符要保 id，切分出的新片段不带 id）。 */
-      const used = new Set<string>();
-      tr.notes = (items || []).map((it, i) => {
+      const used = new Set<string>(retained.map(n=>n.id));
+      const replacement = (items || []).map(it => {
         const want = it && typeof it.id === 'string' ? it.id : '';
         const keepId = want && !used.has(want) ? want : nid();
         used.add(keepId);
@@ -1402,12 +1406,13 @@ export const useSingerStore = defineStore('singer', {
         };
         return n;
       });
+      tr.notes = retained.concat(replacement);
       tr.notes.sort((a, b) => a.startBeat - b.startBeat);
       // Keep the old renderSig so staleRenderIds can detect the mismatch; an empty
       // signature was previously ignored and made the replaced notes look current.
       this.selectedIds = [];
       this.selectedId = '';
-      return tr.notes.length;
+      return replacement.length;
     },
     updateNote(id: string, patch: Partial<SingNote>) {
       // 先在**当前轨**里找：多轨叠置时编辑的一定是当前轨的音符
