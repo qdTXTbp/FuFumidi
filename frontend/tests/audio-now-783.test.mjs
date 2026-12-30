@@ -119,7 +119,8 @@ test('Visual tab reads the media clock, only analyses the owned source and relea
   const target={id:'local',title:'sample',channels:2};
   const app=reactive({currentId:'midi',isAudio:false,playing:true,curSec:8});
   const audio=reactive({current:null,selected:target,prefs:{visual:'bars'},savePrefs(){events.push('saved');}});
-  const source={}, el={currentTime:1.15, paused:false, addEventListener(name){events.push(name);},removeEventListener(name){events.push('-'+name);}};
+  const source={};
+  let el={currentTime:1.15, paused:false, addEventListener(name){events.push(name);},removeEventListener(name){events.push('-'+name);}};
   const Observer=class{observe(){} disconnect(){}};
   const doc={addEventListener(){},removeEventListener(){},hidden:false,documentElement:{classList:{contains:()=>false}}};
   const flushFrame=()=>{ const [id,fn]=jobs.entries().next().value;jobs.delete(id);fn(); };
@@ -153,13 +154,17 @@ test('Visual tab reads the media clock, only analyses the owned source and relea
   flushFrame();
   assert.equal(frames.at(-1).mode,'ring');
   assert.equal(totalTaps,1);
+  el={...el,currentTime:1.3}; // A rate change kept the graph but replaced the PCM deck.
+  flushFrame();
+  assert.equal(totalTaps,2);
+  assert.equal(frames.at(-1).time,1.3);
   app.playing=false;
   await nextTick();flushFrame();
-  assert.equal(disposed,1);
+  assert.equal(disposed,2);
   assert.equal(jobs.size,0);
-  assert.deepEqual(events,['seeking','saved','-seeking']);
+  assert.deepEqual(events,['seeking','saved','-seeking','seeking','-seeking']);
   leave();
-  assert.equal(disposed,1);
+  assert.equal(disposed,2);
 });
 test('A drag to a different lyric line suspends following until the user selects it',async t=>{
   const selected={id:'local',title:'clip',duration:30};
@@ -179,4 +184,45 @@ test('A drag to a different lyric line suspends following until the user selects
   assert.equal(ui.list.value.scrollTop,17);
   ui.scrolled();
   assert.equal(ui.follow.value,true);
+});
+
+test('changing cover or title preserves a manually browsed queue page, shrinking the queue keeps a visible page',async t=>{
+  const queue=Array.from({length:68},(_,i)=>({id:'item'+i,duration:10}));
+  const app=reactive({currentId:'item0',isAudio:true,playing:true,curSec:2});
+  const audio=reactive({current:queue[0],favs:new Set(),queue,library:queue});
+  let reads=0;
+  const ui=component('AudioNow',{useListening:()=>audio,useAppStore:()=>app,
+    readLibraryLyrics:async()=>{reads++;return null;},
+  },t);
+  await flush();
+  ui.open('queue');ui.pageBy(1);
+  audio.current={...audio.current,title:'edited',coverVersion:1};
+  await flush();
+  assert.equal(reads,1);
+  assert.equal(ui.follow.value,false);
+  assert.equal(ui.page.value[0].id,'item64');
+  audio.queue=audio.queue.slice(0,3);
+  await flush();
+  assert.equal(ui.page.value.length,3);
+  assert.equal(ui.offset.value,0);
+});
+
+test('switching songs while lyrics load keeps the replacement pending until its own response arrives',async t=>{
+  const app=reactive({currentId:'a',isAudio:true,playing:true,curSec:2});
+  const audio=reactive({current:{id:'a'},favs:new Set(),queue:[],library:[]});
+  const jobs={a:Promise.withResolvers(),b:Promise.withResolvers()};
+  const ui=component('AudioNow',{useListening:()=>audio,useAppStore:()=>app,
+    readLibraryLyrics:item=>jobs[item.id].promise,
+  },t);
+  ui.open('lyrics');
+  app.currentId='b';audio.current={id:'b'};
+  await nextTick();
+  jobs.a.resolve({timed:true,lines:[{sec:0,text:'first'}]});
+  await flush();
+  assert.equal(ui.loading.value,true);
+  assert.equal(ui.items.value.length,0);
+  jobs.b.resolve({timed:true,lines:[{sec:1,text:'second'}]});
+  await flush();
+  assert.equal(ui.loading.value,false);
+  assert.equal(ui.page.value[0].text,'second');
 });

@@ -210,7 +210,10 @@ const fallbackIcon=computed(()=>views.value.find(x=>x[0]===prefs.view)?.[1]||'mu
           </template>
         </div>
       </div>
-      <div v-if="!table.length" class="vacant">
+      <div v-if="!audio.ready" class="vacant" role="status">
+        <Icon name="refresh" :size="24"/><span>{{ t('加载中') }}</span>
+      </div>
+      <div v-else-if="!table.length" class="vacant">
         <span class="disc"><Icon :name="prefs.query?'search':'music'" :size="31"/></span>
         <strong>{{ audio.library.length?t('暂无曲目'):t('添加本地音乐') }}</strong>
         <span v-if="!audio.library.length">{{ t('拖入音频、文件夹或歌单') }}</span>

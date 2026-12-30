@@ -137,3 +137,64 @@ test('recovery refuses ambiguous, stale, unknown, changed or still-present origi
   const known=saveAssociation([],{...audio,duration:0},one,{audioDuration:7});
   assert.equal(known[0].audioDuration,7);
 });
+
+test('late media duration bounds an existing link and stale or studio clocks stay blank',async()=>{
+  const current={...audio,duration:0};
+  const song={totalSec:6,baseSec:n=>n/4,secToTick:s=>s*4};
+  const ref={...one,song};
+  let reads=0;
+  const ctx=fixture({current,songs:[ref],links:saveAssociation([],current,ref),cache:async()=>{reads++;return null;}});
+  const scope=effectScope();
+  try{
+    const view=scope.run(()=>ctx.useLinked());
+    await new Promise(setImmediate);
+    ctx.media.currentTime=5;
+    assert.equal(view.position().sec,5);
+    ctx.library.current.duration=4.25;
+    await nextTick();
+    assert.equal(view.position(),null);
+    assert.equal(view.clock.value.map.audioEnd,4.25);
+    assert.equal(reads,1);
+    Object.assign(ctx.media,{currentTime:3,src:'new',currentSrc:'old'});
+    assert.equal(view.position(),null);
+    ctx.media.currentSrc='new';ctx.app.studioPlaying=true;
+    assert.equal(view.position(),null);
+    ctx.app.studioPlaying=false;
+    assert.equal(view.position().tick,12);
+  }finally{scope.stop();}
+});
+
+test('three-hour linked transport follows media seconds across tempo changes, holds and backward seeks',async t=>{
+  // Only a silent end marker sets the extent. The expected times below
+  // are calculated directly from known tick rates, independently of the map.
+  const events=[0,3456000,5184000].map((tick,i)=>({type:'tempo',tick,us:[500000,1000000,250000][i]}));
+  const song=buildSong({ticksPerBeat:480,format:1,tracks:[{events,notes:[{start:12096000,end:12096000,vel:0}]}]});
+  const current={...audio,duration:10810},ref={...one,song};
+  const marks=[.5,3603,7201,10806],rates=[960,480,1920];
+  const anchors=marks.map((audioSec,i)=>({audioSec,midiSec:i*3600}));
+  const links=saveAssociation([],current,ref,{anchors,offsetSec:.125});
+  const ctx=fixture({current,songs:[ref],links});
+  const scope=effectScope();
+  try{
+    const view=scope.run(()=>ctx.useLinked('practice'));
+    await new Promise(setImmediate);
+    let maxSec=0,count=0;
+    function sample(sec,rate,paused){
+      const i=Math.min(2,Math.floor(sec/3600)), local=sec-3600*i;
+      const mediaSec=.125+marks[i]+local*(marks[i+1]-marks[i])/3600;
+      const tick=events[i].tick+local*rates[i];
+      Object.assign(ctx.media,{currentTime:mediaSec,playbackRate:rate,paused});
+      ctx.app.curSec=1;ctx.app.tempo=rate;
+      const pos=view.position(),back=view.clock.value.map.midiToAudio(sec);
+      assert.ok(pos && back!=null);
+      maxSec=Math.max(maxSec,Math.abs(pos.sec-sec),Math.abs(pos.tick-tick)/rates[i],Math.abs(back-mediaSec));
+      count++;
+    }
+    for(let n=0;n<=21600;n++)sample(n/2,[.5,1,1.5,2][n%4],false);
+    for(const sec of [10799.75,3600,3600,0,7200.25,7199.75,0,10800])sample(sec,1.75,true);
+    t.diagnostic('Linked clock samples='+count+', maximum projection error (ms)='+maxSec*1000);
+    assert.ok(maxSec<1e-8);
+    ctx.media.currentTime=.624;assert.equal(view.position(),null);
+    ctx.media.currentTime=10807;assert.equal(view.position(),null);
+  }finally{scope.stop();}
+});

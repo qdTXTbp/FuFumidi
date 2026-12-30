@@ -290,3 +290,64 @@ test('an engine rebuild restores sub-30s positions before metadata without count
   assert.equal(app.curSec,7.375);
   assert.equal(app.progress,7.375/12);
 });
+
+test('pausing or switching during a background frame gap records the actual local media position',async()=>{
+  const {app,media,storage}=fixture([audio('a'),audio('b')]);
+  await app.playSongById('a');
+  app.curSec=29.9;
+  Object.assign(media,{currentSrc:media.src,duration:90,currentTime:30.25});
+  await app.togglePlay(); // No DOM pause event or animation frame in this fixture.
+  assert.equal(app.curSec,30.25);
+  assert.equal(app.progress,30.25/90);
+  assert.equal(JSON.parse(storage.get('fufumidi_resume')).a,30);
+  await app.togglePlay();
+  media.currentTime=49.75;
+  await app.selectSong('b');
+  assert.equal(JSON.parse(storage.get('fufumidi_resume')).a,49);
+  assert.equal(app.curSec,0);
+});
+
+test('device recovery reads the last media position after a slow health check, without a MIDI restart',async()=>{
+  const {app,media,env}=fixture([audio('a')]);
+  const starts=[];
+  env.ensureAudio().player.play=()=>starts.push('midi');
+  media.play=async()=>starts.push('audio');
+  await app.playSongById('a');
+  Object.assign(media,{currentSrc:media.src,duration:120,currentTime:42.25});
+  app.curSec=30;
+  const wait=Promise.withResolvers();
+  env.ensureEngineHealthy=()=>wait.promise;
+  const recovery=app.healEngineDuringPlay();
+  media.currentTime=43.875;
+  wait.resolve({rebuilt:true});
+  await recovery;
+  assert.equal(media.currentTime,43.875);
+  assert.equal(app.curSec,43.875);
+  assert.deepEqual(starts,['audio','audio']);
+});
+
+test('a seek or stop while a replacement output is connecting wins over the recovery snapshot',async()=>{
+  const {app,media,env}=fixture([audio('a')]);
+  const engine={...env.ensureAudio(),ctx:{state:'running',sampleRate:48000}};
+  let connected,waiting,starts=0;
+  env.ensureAudio=()=>engine;
+  env.navigator={};
+  env.libraryPlayback=({ctx,media})=>({
+    ctx,current:media,mount:idle,reset:idle,refresh:idle,pcm:()=>false,
+    async apply(){if(waiting){waiting.resolve();await connected.promise;}},
+  });
+  media.play=async()=>{starts++;};
+  await app.playSongById('a');
+  for(const stop of [false,true]){
+    Object.assign(media,{currentSrc:media.src,duration:120,currentTime:14.5});
+    waiting=Promise.withResolvers();connected=Promise.withResolvers();
+    const recovery=app.healEngineDuringPlay();
+    await waiting.promise;
+    if(stop)app.stopPlay();else app.seekSec(33.625);
+    connected.resolve();
+    await recovery;
+    assert.equal(starts,2);
+    assert.equal(app.playing,!stop);
+    assert.equal(media.currentTime,stop?0:33.625);
+  }
+});

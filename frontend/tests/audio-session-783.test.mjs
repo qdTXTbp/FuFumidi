@@ -110,3 +110,18 @@ test('paused sub-second scrubbing updates position immediately without a ticking
   assert.equal(ticks.at(-1).position,1.9);
   unbind();
 });
+
+test('background relative seeks use the media clock once even at non-unit speed',async()=>{
+  const {app,el,handlers,calls,ticks,unbind}=start();
+  try{
+    Object.assign(el,{src:'current',currentSrc:'current',currentTime:32.125});
+    app.tempo=1.75;await nextTick();
+    assert.deepEqual(ticks.at(-1),{duration:60,position:32.125,playbackRate:1.75});
+    await handlers.get('seekforward')({seekOffset:2});
+    el.currentTime=34.875;
+    await handlers.get('seekbackward')({seekOffset:.5});
+    el.currentSrc='previous';el.currentTime=55;
+    await handlers.get('seekforward')({seekOffset:1});
+    assert.deepEqual(calls,[34.125,34.375,35.375]);
+  }finally{unbind();}
+});

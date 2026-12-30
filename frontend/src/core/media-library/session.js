@@ -38,9 +38,14 @@ export function bindLibraryMediaSession({ app, watch, bridge, source, media,
     nexttrack:()=>app.skip(1),
     previoustrack:()=>app.skip(-1),
     seekto:({seekTime})=>seek(seekTime),
-    seekforward:({seekOffset})=>seek(app.curSec+offset(seekOffset)),
-    seekbackward:({seekOffset})=>seek(app.curSec-offset(seekOffset)),
+    seekforward:({seekOffset})=>seek(position()+offset(seekOffset)),
+    seekbackward:({seekOffset})=>seek(position()-offset(seekOffset)),
   };
+  // System controls can fire while the UI timer is throttled or suspended.
+  function position(){
+    const el=media(), sec=el?.currentTime;
+    return Number.isFinite(sec) && (!el.src || el.currentSrc===el.src) ? sec : app.curSec;
+  }
   function offset(value){return Number.isFinite(value)&&value>0?value:10;}
   function seek(sec){
     if(Number.isFinite(sec) && Number.isFinite(app.totalSec) && app.totalSec>0)
@@ -78,9 +83,9 @@ export function bindLibraryMediaSession({ app, watch, bridge, source, media,
     try{session.playbackState=app.playing?'playing':'paused';}catch{}
     const duration=app.totalSec;
     if(Number.isFinite(duration) && duration>0 && Number.isFinite(app.curSec)){
-      const position=Math.max(0,Math.min(duration,app.curSec));
+      const current=Math.max(0,Math.min(duration,position()));
       const playbackRate=Number.isFinite(app.tempo)&&app.tempo>0?app.tempo:1;
-      try{session.setPositionState?.({duration,position,playbackRate});}catch{}
+      try{session.setPositionState?.({duration,position:current,playbackRate});}catch{}
     }
   }
   function otherMedia(e){

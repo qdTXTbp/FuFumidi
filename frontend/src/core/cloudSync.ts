@@ -311,12 +311,15 @@ function idbSongs(): Promise<Map<string, LocalSong>> {
           const cursor = rq.result;
           if (!cursor) { db.close(); resolve(out); return; }
           const r = cursor.value;
-          const bytes = midiForSync(r) ? verifiedBytes(r.bytes) : null;
+          const eligible = midiForSync(r);
+          const bytes = eligible ? verifiedBytes(r.bytes) : null;
           if (r?.id) out.set(String(r.id), {
             id:String(r.id), name:String(r.name || ''), kind:r.kind, path:r.path,
             size:Number(r.size) || 0, time:Number(r.time) || 0,
             dur:Number(r.dur) || 0, fp:r.fp || '',
-            bytes:bytes || undefined, invalidBytes:bytes === false,
+            // The projection intentionally omits nested audio metadata. Keep
+            // its veto so a stale SQLite MIDI blob cannot reclaim this ID.
+            bytes:bytes || undefined, invalidBytes:!eligible || bytes === false,
           });
           cursor.continue();
         };

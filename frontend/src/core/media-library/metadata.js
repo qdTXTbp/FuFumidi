@@ -75,7 +75,9 @@ export function audioLabelPatch(row, draft) {
 
 function coverKey(row) {
   if (!row?.id || !(row.embedded || row.coverVersion)) return '';
-  return [row.id, row.fp, row.mtimeMs, row.coverVersion || 0].join(':');
+  // A relocated copy can have the same content and timestamp as an
+  // unavailable original. A visible slot must retry the new location.
+  return [row.id, row.fp, row.mtimeMs, row.coverVersion || 0, row.path].join(':');
 }
 
 // Bound both decoded-cover requests and the encoded cache. Reusing a promise
@@ -118,7 +120,11 @@ export function createAudioCoverPool(read, {limit=48, bytes=6*1024*1024, concurr
   function drain() {
     while (queue.length && active < workers) {
       const item = queue.shift();
-      if (item.wanted.some(check => check())) void run(item);
+      if (item.wanted.some(check => check())) {
+        // Once a read starts its callers only need the shared promise.
+        item.wanted = null;
+        void run(item);
+      }
       else { pending.delete(item.key); item.resolve(''); }
     }
   }
@@ -133,7 +139,7 @@ export function createAudioCoverPool(read, {limit=48, bytes=6*1024*1024, concurr
     }
     const task = pending.get(key);
     if (task) {
-      task.wanted.push(wanted);
+      task.wanted?.push(wanted);
       return task.promise;
     }
     let resolve;
@@ -146,6 +152,13 @@ export function createAudioCoverPool(read, {limit=48, bytes=6*1024*1024, concurr
         const old = queue[i];
         if (old.wanted.some(check => check())) continue;
         queue.splice(i,1);
+        pending.delete(old.key);
+        old.resolve('');
+      }
+      // Preserve the latest viewport even when a full page of thumbnails
+      // still reports visible while its replacement is being mounted.
+      if (queue.length >= 96) {
+        const old = queue.shift();
         pending.delete(old.key);
         old.resolve('');
       }

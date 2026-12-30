@@ -96,6 +96,23 @@ test('Artwork eviction respects both caps, custom cover version and failed reads
   assert.equal(await pool.load(art('a')),data);
 });
 
+test('a busy cover decoder retains no more than one pending page and prioritizes the latest viewport',async()=>{
+  const gate=Promise.withResolvers(),seen=[];
+  const pool=createAudioCoverPool(async id=>{
+    seen.push(id);
+    if(id==='active')await gate.promise;
+    return {data};
+  },{concurrency:1});
+  const first=pool.load(art('active'));
+  const handles=Array.from({length:105},(_,i)=>pool.load(art(String(i))));
+  gate.resolve();
+  assert.equal(await first,data);
+  const results=await Promise.all(handles);
+  assert.deepEqual(seen,['active',...Array.from({length:96},(_,i)=>String(i+9))]);
+  assert.ok(results.slice(0,9).every(src=>src===''));
+  assert.ok(results.slice(9).every(src=>src===data));
+});
+
 test('Cover directive loads only in view, discards recycled rows and releases offscreen sources', async t => {
   let notify, finish;
   const calls=[];
@@ -108,6 +125,7 @@ test('Cover directive loads only in view, discards recycled rows and releases of
   globalThis.window={fuBridge:{localAudio:{detail(id,part){
     calls.push([id,part]);
     if (id==='old') return new Promise(resolve=>{finish=resolve;});
+    if (id==='relocated' && calls.filter(([key])=>key===id).length===1) return {error:'offline'};
     return {data};
   }}}};
   const el={style:{},removeAttribute(key){delete this[key];}};
@@ -128,6 +146,14 @@ test('Cover directive loads only in view, discards recycled rows and releases of
   await flush();
   assert.equal(el.src,data);
   assert.deepEqual(calls,[['old','cover'],['new','cover']]);
+  const moved={...art('relocated'),mtimeMs:12};
+  vAudioCover.updated(el,{value:{...moved,path:'old.wav'}});
+  show(true);await flush();
+  assert.equal(el.src,undefined);
+  vAudioCover.updated(el,{value:{...moved,path:'new.wav'}});
+  show(true);await flush();
+  assert.equal(el.src,data);
+  assert.equal(calls.length,4);
   vAudioCover.unmounted(el);
 });
 
@@ -201,4 +227,25 @@ test('Inspector saves overrides, handles cover cancellation, resets and offline 
   ui.dismiss();
   assert.deepEqual(writes,[['a',{title:'B'}],['a',false],['a',true]]);
   assert.deepEqual(events,[['updated',{id:'a',title:'B'}],['updated',{id:'a',coverVersion:0}],['close']]);
+});
+
+test('legacy playback has no indexed lyrics handle and never requests another recording by its old ID',async t=>{
+  let reads=0;
+  const {ui}=inspector(t,{detail(){reads++;return {error:'AUDIO_MISSING'};}},
+    {row:{id:'legacy',legacy:true},playing:true,editable:false});
+  await flush();
+  assert.equal(reads,0);
+  assert.equal(ui.panel.value,'info');
+  assert.equal(ui.loading.value,false);
+  assert.equal(ui.unavailable.value,false);
+});
+
+test('a failed metadata save preserves the draft and passes the local error code to the library',async t=>{
+  const {ui,events}=inspector(t,{detail:async()=>({}),labels:async()=>({error:'AUDIO_SPACE'})});
+  ui.edit();
+  ui.draft.value.title='Edited';
+  await ui.save('labels');
+  assert.equal(ui.editing.value,true);
+  assert.equal(ui.draft.value.title,'Edited');
+  assert.deepEqual(events,[['error','AUDIO_SPACE']]);
 });

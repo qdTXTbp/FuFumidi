@@ -383,7 +383,7 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
       const item=needDecode?await probe.fallback(row,signal):row;
       try{
         signal.throwIfAborted();
-        return {url:media.issue(session.owner,item,item.done),decoded:needDecode,duration:row.duration};
+        return {url:media.issue(session.owner,item,item.done),decoded:needDecode,duration:item.wave?.duration??row.duration};
       }catch(e){item.done?.();throw e;}
     },true);
   });

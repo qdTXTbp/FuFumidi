@@ -5,6 +5,7 @@
 const {randomBytes} = require('node:crypto');
 const {open} = require('node:fs/promises');
 const {Readable} = require('node:stream');
+const {rangeStream}=require('./audio-ranges');
 const SCHEME = 'fufu-media';
 
 function registerMediaScheme(protocol) {
@@ -25,6 +26,7 @@ function byteRange(input,size) {
 
 function createMediaService() {
   const tickets = new Map();
+  let reading=0;
   const release = (owner,url) => {
     const entry=tickets.get(url);
     if (!entry || entry.owner!==owner) return;
@@ -38,7 +40,7 @@ function createMediaService() {
   function issue(owner,item,done) {
     if (tickets.size>=64) throw Error('MEDIA_LIMIT');
     const url=SCHEME+'://library/'+randomBytes(24).toString('hex');
-    tickets.set(url,{...item,owner,done,streams:new Set()});
+    tickets.set(url,{...item,owner,done,streams:new Set(),reading:0});
     return url;
   }
   async function handle(req) {
@@ -51,29 +53,48 @@ function createMediaService() {
     if (req.method==='OPTIONS') return new Response(null,{status:204,headers:{...headers,
       'access-control-allow-methods':'HEAD, GET','access-control-allow-headers':'Range'}});
     if (!['GET','HEAD'].includes(req.method)) return new Response(null,{status:405,headers:{Allow:'GET, HEAD'}});
-    let file;
+    // Count pending file opens as well as live streams. A stalled reader
+    // otherwise keeps a descriptor and its own network buffer indefinitely.
+    if(req.signal.aborted)return new Response(null,{status:408});
+    if(row.reading>=8 || reading>=64)return new Response(null,{status:429,headers});
+    row.reading++;reading++;
+    let file,stream;
+    const finished=()=>{
+      row.reading--;reading--;
+      if(stream)row.streams.delete(stream);
+    };
     try {
       file=await open(row.path,'r');
       const st=await file.stat();
       if(!st.isFile() || st.size!==row.size || st.mtimeMs!==row.mtimeMs ||
          (row.ino && row.ino!==st.ino) || !tickets.has(req.url)) return new Response(null,{status:410,headers});
-      const range=byteRange(req.headers.get('range'),st.size);
-      if (!range) return new Response(null,{status:416,headers:{...headers,'content-range':'bytes */'+st.size}});
+      const size=row.wave?.size??st.size;
+      const range=byteRange(req.headers.get('range'),size);
+      if (!range) return new Response(null,{status:416,headers:{...headers,'content-range':'bytes */'+size}});
       const {start,end,status}=range;
-      if (status===206) headers['content-range']='bytes '+start+'-'+end+'/'+st.size;
+      if (status===206) headers['content-range']='bytes '+start+'-'+end+'/'+size;
       headers['content-length']=String(end-start+1);
       if(req.method==='HEAD') return new Response(null,{headers,status});
       if (req.signal.aborted) return new Response(null,{status:408});
-      const stream=file.createReadStream({start,end,autoClose:true,highWaterMark:128*1024,signal:req.signal});
-      file=null;
+      if(row.wave){
+        stream=rangeStream(row.wave,{start,end,signal:req.signal});
+      }else{
+        stream=file.createReadStream({start,end,autoClose:true,highWaterMark:128*1024,signal:req.signal});
+        file=null;
+      }
       row.streams.add(stream);
-      stream.once('close',()=>row.streams.delete(stream));
+      stream.once('close',finished);
       // Use a byte-counted high water mark, not the default *chunk count*
       // copied from the Node stream. This keeps a paused 4 GiB source bounded.
       const body=Readable.toWeb(stream,{strategy:{highWaterMark:256*1024,size:chunk=>chunk.byteLength}});
       return new Response(body,{headers,status});
-    } catch { return new Response(null,{status:404,headers}); }
-    finally { if (file) await file.close().catch(()=>{}); }
+    } catch {
+      stream?.destroy();
+      return new Response(null,{status:req.signal.aborted?408:404,headers});
+    } finally {
+      if (file) await file.close().catch(()=>{});
+      if (!stream) finished();
+    }
   }
   const holds=path=>Array.from(tickets.values()).some(row=>row.path===path);
   return {issue,release,close,handle,holds,scheme:SCHEME};

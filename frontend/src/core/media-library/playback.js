@@ -98,7 +98,7 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
   }
   function nativeAt(position,resume) {
     if(!deck)return;
-    generation++;
+    const run=++generation;
     deck.dispose();
     deck=null;
     const el=media();
@@ -110,7 +110,8 @@ export function libraryPlayback({ctx,synth,api,devices,prefs,row,tempo,volume,me
     void graph.apply(row(),prefs(),volume());
     status('fallback');
     if(resume)void el.play().catch(e=>{
-      if(!disposed && el.src===url && e.name!=='AbortError')notify();
+      // The same element can already be playing a different selection.
+      if(!disposed && generation===run && el.src===url && e.name!=='AbortError')notify();
     });
   }
   async function apply() {

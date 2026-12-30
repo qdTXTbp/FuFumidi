@@ -52,6 +52,67 @@ test('a sparse source larger than 4 GiB can seek directly to the tail and cancel
   assert.equal(await res.text(),'tail');
   const all=await api.handle(new Request(url));await all.body.cancel();api.close();
 });
+test('range readers count pending opens, release malformed requests and leave other tickets usable',async t=>{
+  const dir=await scratch(t),file=path.join(dir,'ranges.wav');
+  await fs.writeFile(file,Buffer.alloc(1024*1024));
+  const api=createMediaService(),source={...await inspect(file),mime:'audio/wav'};
+  const first=api.issue(1,source),other=api.issue(2,source);
+  const get=(url,range)=>api.handle(new Request(url,{headers:{Range:range}}));
+  try{
+    for(let i=0;i<10;i++)assert.equal((await get(first,'bytes=8000000-')).status,416);
+    const pending=Array.from({length:8},()=>get(first,'bytes=0-'));
+    assert.equal((await get(first,'bytes=8-')).status,429);
+    const streams=await Promise.all(pending);
+    assert.ok(streams.every(r=>r.status===206));
+    const tail=await get(other,'bytes=-4');
+    assert.equal(tail.status,206);
+    assert.equal((await tail.arrayBuffer()).byteLength,4);
+    await Promise.all(streams.map(r=>r.body.cancel()));
+    // A cancelled read closes its descriptor asynchronously.
+    let retry;
+    for(let i=0;i<100;i++){
+      retry=await get(first,'bytes=-4');
+      if(retry.status!==429)break;
+      await new Promise(r=>setTimeout(r,5));
+    }
+    assert.equal(retry.status,206);
+    assert.equal((await retry.arrayBuffer()).byteLength,4);
+  }finally{api.close();}
+});
+test('cold cache writers cannot reserve the same free space, and waiting requests are cancellable',async t=>{
+  const dir=await scratch(t),file=path.join(dir,'source.wav');
+  await fs.writeFile(file,Buffer.alloc(32));
+  const row={...await inspect(file),sampleRate:48000,channels:2,dur:5,fp:'first'};
+  const api=createAudioProbe({cacheDir:()=>dir});
+  const entered=Promise.withResolvers(),gate=Promise.withResolvers(),queued=Promise.withResolvers();
+  const lstat=fs.lstat;
+  let checks=0,waiting=false;
+  t.mock.method(fs,'statfs',async()=>{
+    if(++checks===1){entered.resolve();await gate.promise;}
+    return {bsize:1,bavail:0};
+  });
+  t.mock.method(fs,'lstat',async(p,...args)=>{
+    try{return await lstat(p,...args);}
+    finally{if(waiting&&typeof p==='string'&&p.endsWith('.flac'))queued.resolve();}
+  });
+  const first=assert.rejects(api.fallback(row),/AUDIO_SPACE/);
+  await entered.promise;
+  const control=new AbortController();
+  waiting=true;
+  const second=assert.rejects(api.fallback({...row,fp:'second'},control.signal),e=>e.name==='AbortError');
+  try{
+    await queued.promise;
+    await new Promise(setImmediate);
+    control.abort();
+    await second;
+    assert.equal(checks,1);
+  }finally{gate.resolve();}
+  await first;
+  await assert.rejects(api.fallback({...row,fp:'third'}),/AUDIO_SPACE/);
+  assert.equal(checks,2);
+  await assert.rejects(api.fallback({...row,fp:'over-limit',dur:10800,sampleRate:192000}),/AUDIO_LONG/);
+  assert.deepEqual(await fs.readdir(dir),['source.wav']);
+});
 test('local index protects files, handles mixed lists, incremental retry, duplicate versions, relocation and restart',async t=>{
   let db;
   t.after(()=>db?.close());
@@ -97,12 +158,15 @@ if(process.env.FU_AUDIO_FIXTURES && process.env.FU_AUDIO_FFMPEG) {
   test('verified fixture matrix, covers, packet duration, real lossless fallbacks and invalid input rejection',async t=>{
     const folder=process.env.FU_AUDIO_FIXTURES,dir=await scratch(t);
     const data=JSON.parse(await fs.readFile(path.join(folder,'manifest.json'),'utf8'));
+    assert.equal(data.generation,'Local test chirps, no recorded music');
     const api=createAudioProbe({ffmpeg:process.env.FU_AUDIO_FFMPEG,cacheDir:()=>dir});
+    const nativeCandidates=new Set(),losslessFallbacks=new Set();
     for(const r of data.media){
       const source=await inspect(path.resolve(folder,r.file)),row=await api.probe(source.path);
       assert.equal(row.codec,r.codec);assert.equal(row.sampleRate,r.sampleRateHz);assert.equal(row.channels,r.channels);
       assert.equal(row.embedded,r.hasCover);if(row.embedded)assert.match(await api.art(source.path),/^data:image\/jpeg;base64,/);
       if(row.container==='aac')assert.ok(Math.abs(row.dur-r.decoderDurationMs/1000)<0.03);
+      (row.mime?nativeCandidates:losslessFallbacks).add(row.container+'/'+row.codec);
       if(!row.mime){
         const result=await api.fallback({...source,...row,fp:r.sha256});
         assert.equal((await api.probe(result.path)).codec,'flac');
@@ -110,6 +174,9 @@ if(process.env.FU_AUDIO_FIXTURES && process.env.FU_AUDIO_FFMPEG) {
         await api.trim(0);await assert.rejects(fs.access(result.path));
       }
     }
-    for(const r of data.sidecars.filter(x=>x.file.startsWith('bad/')))await assert.rejects(api.probe(path.resolve(folder,r.file)));
+    const bad=data.sidecars.filter(x=>x.file.startsWith('bad/'));
+    for(const r of bad)await assert.rejects(api.probe(path.resolve(folder,r.file)));
+    t.diagnostic(JSON.stringify({probed:data.media.length,rejected:bad.length,
+      nativeCandidates:[...nativeCandidates].sort(),losslessFallbacks:[...losslessFallbacks].sort()}));
   });
 }

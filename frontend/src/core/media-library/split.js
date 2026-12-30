@@ -15,7 +15,8 @@ export function audioRecord(row) {
 export function midiForSync(row) {
   if (typeof row?.id !== 'string' || !row.id || /[\\/\0-\x1f]/.test(row.id) ||
       audioRecord(row) || (row.kind && row.kind !== 'midi') ||
-      AUDIO_EXT.test(String(row.path || '').trim())) return false;
+      row.meta?.kind==='audio' || row.audio?.id===row.id ||
+      AUDIO_EXT.test(String(row.path || '').trim()) || AUDIO_EXT.test(String(row.meta?.path || '').trim())) return false;
   const name = String(row.name || '').trim();
   if (!name || audioKey(name) || AUDIO_EXT.test(name)) return false;
   return MIDI_EXT.test(name) || !/\.[a-z0-9]+$/i.test(name);
@@ -33,6 +34,7 @@ export function syncFingerprint(fp) {
 // link.midiId belong to the MIDI side, so they must remain eligible to sync.
 export function localAudioIds(state, original) {
   const ids = new Set(original?.ids || []);
+  for (const id of state?.ids || []) ids.add(id);
   for (const p of state?.playlists || []) for (const id of p.songIds || []) ids.add(id);
   for (const key of ['libraryOrder','queueIds','favorites']) for (const id of state?.[key] || []) ids.add(id);
   for (const key of ['links','transcriptions']) {

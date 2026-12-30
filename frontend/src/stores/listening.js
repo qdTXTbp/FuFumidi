@@ -9,6 +9,7 @@ import { useAppStore } from './app';
 import { usePlaylistStore } from './playlist';
 import { useTabsStore } from './tabs';
 import { t } from '../core/i18n.js';
+import {decodeErrorCode,decodeErrorMessage} from '../core/media-library/decode-errors.js';
 import {saveBatch,candidatesFor,restoreAssociation} from '../core/media-library/pairing.js';
 import {currentResult,transcriptionCandidates,transcriptionRecord} from '../core/media-library/workflow.js';
 import { AUDIO_DEFAULT, AUDIO_STATE, SPLIT_SNAPSHOT, audioRecord, snapshotOf, installSplit } from '../core/media-library/split.js';
@@ -27,13 +28,13 @@ const asRow=s=>s.audio||{id:s.id,legacy:true,title:s.name,displayName:s.name,add
 
 function audioErrorText(code) {
   const msg={linkChanged:t('原音频或 MIDI 已变更，请重新关联'),AUDIO_RELOCATE:t('文件已移动或已更改'),AUDIO_CHANGED:t('文件内容与原记录不同'),
-    AUDIO_LIMIT:t('超出本机缓存限制'),AUDIO_SPACE:t('可用磁盘空间不足'),ENOSPC:t('可用磁盘空间不足'),
+    AUDIO_LIMIT:t('超出本机缓存限制'),AUDIO_SPACE:t('可用磁盘空间不足'),ENOSPC:t('可用磁盘空间不足'),AUDIO_SAVE:t('音频曲库未能保存'),
     EEXIST:t('文件已存在'),AUDIO_INVALID:t('无法读取音频'),AUDIO_DECODE:t('无法读取音频'),
     ENOENT:t('文件不存在'),EACCES:t('无权读取文件'),EPERM:t('无权读取文件'),
     AUDIO_PATH:t('文件格式或路径不受支持'),AUDIO_TIMEOUT:t('读取超时'),
     AUDIO_STREAM:t('未找到音轨'),AUDIO_DURATION:t('无法读取时长'),AUDIO_CUE:t('无效的分轨范围'),
     AUDIO_FFMPEG:t('找不到 FFmpeg'),AUDIO_LIST:t('无效的歌单')};
-  return msg[code]||t('音频操作失败');
+  return msg[code]||decodeErrorMessage(code,t)||t('音频操作失败');
 }
 function notify(err) {
   const code=err?.error||err?.message||err;
@@ -46,7 +47,7 @@ export function groupKeys(row,view) {
   if(view==='genre')return [row.genre||t('未分类')];
   if(view==='folder')return [row.folder||t('未分类')];
   if(view==='tags'){
-    const values=String(row.tags||'').split(/[,，;；]/).map(x=>x.trim()).filter(Boolean);
+    const values=String(row.tags||'').split(/[,，;；、]/).map(x=>x.trim()).filter(Boolean);
     return values.length?[...new Set(values)]:[t('未分类')];
   }
   return [];
@@ -101,8 +102,9 @@ export const useListening=defineStore('listening',{
       else if(this.active?.smart)items=smartItems(this.active.smart,this.library,this.favs,this.stats);
       else if(this.active)items=strings(this.active.songIds,this.byId);
       else items=strings(this.natural,this.byId);
-      const q=query.toLocaleLowerCase().trim();
-      if(q)items=items.filter(s=>[s.title,s.displayName,s.artist,s.album,s.genre,s.tags,s.folder,s.codec].some(x=>x?.toLocaleLowerCase().includes(q)));
+      const q=String(query??'').normalize('NFKC').toLocaleLowerCase().trim();
+      if(q)items=items.filter(s=>[s.title,s.displayName,s.artist,s.album,s.genre,s.tags,s.folder,s.codec]
+        .some(x=>x && String(x).normalize('NFKC').toLocaleLowerCase().includes(q)));
       if(list==='queue'||this.active?.smart)return items;
       const key=sort==='added'?(list==='recent'?'last':list==='most'?'c':'order'):sort;
       if(key!=='order')items=[...items].sort((a,b)=>{
@@ -139,6 +141,7 @@ export const useListening=defineStore('listening',{
       try{
         const raw=JSON.stringify({version:1,libraryOrder,playlists,favorites,stats,privateLists,queueIds,queueCursor,links,origins,transcriptions,activePlaylistId:this.prefs.list});
         localStorage.setItem(AUDIO_STATE,raw);
+        if(this.issue===t('音频曲库未能保存'))this.issue='';
         void window.fuBridge?.dbKvSet?.(AUDIO_STATE,JSON.parse(raw)).catch(()=>{this.issue=t('音频曲库未能保存');});
         return true;
       }catch{this.issue=t('音频曲库未能保存');useAppStore().toast(this.issue,'warn');}
@@ -258,10 +261,12 @@ export const useListening=defineStore('listening',{
       this.prefs.view=view;this.prefs.group='';this.savePrefs();
     },
     newList(name,ids=[]){
-      if(this.locked||!name?.trim())return;
+      if(this.locked||!this.ready||this.loading||!name?.trim())return;
       const id='audio:list:'+crypto.randomUUID();
-      this.playlists.push({id,name:name.trim().slice(0,120),songIds:ids.slice()});
-      this.persist();return id;
+      const previous=this.playlists;
+      this.playlists=[...previous,{id,name:name.trim().slice(0,120),songIds:ids.filter(key=>this.byId.has(key))}];
+      if(this.persist())return id;
+      this.playlists=previous;
     },
     saveSmart(id,name,input){
       const smart=smartRule(input);
@@ -279,22 +284,31 @@ export const useListening=defineStore('listening',{
       return true;
     },
     async create(ids=[]){
+      if(this.locked||!this.ready||this.loading)return;
       const name=await useAppStore().promptDialog({title:t('新建歌单')});
       const id=this.newList(name,ids);if(id)this.selectList(id);
     },
     async editList(list,remove){
-      if(!list || this.locked)return;
+      if(!list || this.locked || !this.ready || this.loading)return;
       const app=useAppStore();
       if(remove){
         if(!await app.confirmDialog({title:t('删除歌单'),msg:list.smart?t('仅删除智能规则，保留全部曲目'):t('仅移除歌单，保留音频和原文件')}))return;
+        const previous=this.playlists,selected=this.prefs.list===list.id;
         this.playlists=this.playlists.filter(p=>p.id!==list.id);
-        if(this.prefs.list===list.id)this.selectList('all');
+        if(selected)this.prefs.list='all';
+        if(!this.persist()){
+          this.playlists=previous;
+          if(selected)this.prefs.list=list.id;
+          return;
+        }
+        if(selected)this.selectList('all');
       }else{
         const name=await app.promptDialog({title:t('重命名'),value:list.name});
         if(!name?.trim())return;
+        const previous=list.name;
         list.name=name.trim().slice(0,120);
+        if(!this.persist())list.name=previous;
       }
-      this.persist();
     },
     orderOf(target){
       if(target==='lists')return this.playlists.map(p=>p.id);
@@ -411,10 +425,11 @@ export const useListening=defineStore('listening',{
       this.detailId='';this.persist();
     },
     replace(row){
+      // Cover and label overrides can succeed when the source is offline.
+      // Only a successful open, import or relocation proves it is back.
       if(!row?.id)return;
-      const app=useAppStore(),item=app.songs.find(s=>s.id===row.id);
+      const app=useAppStore(),item=app.songs.find(s=>s.id===row.id&&s.kind==='audio');
       if(item)Object.assign(item,toItem(row));
-      delete this.missing[row.id];
     },
     async locate(id) {
       const result=await api().locate(id);
@@ -422,6 +437,7 @@ export const useListening=defineStore('listening',{
       if(result.cancelled)return;
       const {relocatedIds,...row}=result;
       this.replace(row);
+      delete this.missing[row.id];
       if(relocatedIds?.length){
         const affected=new Set(relocatedIds);
         const {path,displayName,folder,mtimeMs,size}=row;
@@ -542,13 +558,15 @@ export const useListening=defineStore('listening',{
     async prepare(id){
       this.decoding=true;
       const req=++prepareSerial;
+      pendingProbe?.abort();
+      const controller=pendingProbe=new AbortController();
       try{
         for(const fallback of [false,true]){
           const r=await api().open(id,fallback);
           if("error" in r)throw Error(r.error);
           if(req!==prepareSerial){this.release(r.url);return;}
           try{
-            await testMedia(r.url);
+            await testMedia(r.url,controller.signal);
             if(req!==prepareSerial){this.release(r.url);return;}
             delete this.missing[id];
             return r;
@@ -559,27 +577,36 @@ export const useListening=defineStore('listening',{
         }
       }catch(e){
         if(req===prepareSerial && e.message!=='AUDIO_CANCELLED'){
-          this.missing[id]=e.message;notify(e);
+          // A capacity or decoding error does not invalidate a source path.
+          if(['AUDIO_RELOCATE','AUDIO_CHANGED','ENOENT','ENOTDIR','EACCES','EPERM'].includes(e.message))
+            this.missing[id]=e.message;
+          notify(decodeErrorCode(e)||e);
         }
-      }finally{if(req===prepareSerial)this.decoding=false;}
+      }finally{if(req===prepareSerial){pendingProbe=null;this.decoding=false;}}
     },
     release(url){if(url?.startsWith('fufu-media:'))void api()?.close(url).catch(()=>{});},
     cancelPrepare(){
       if(!this.decoding)return;
-      prepareSerial++;this.decoding=false;void api()?.cancel('play');
+      prepareSerial++;this.decoding=false;
+      pendingProbe?.abort();pendingProbe=null;
+      void api()?.cancel('play');
     },
   },
 });
-let prepareSerial=0;
-function testMedia(url){
+let prepareSerial=0,pendingProbe=null;
+function testMedia(url,signal){
   return new Promise((resolve,reject)=>{
     const audio=new Audio();audio.crossOrigin='anonymous';audio.preload='auto';
     const done=ok=>{
+      signal.removeEventListener('abort',abort);
       clearTimeout(timeout);audio.oncanplay=audio.onerror=null;
       audio.removeAttribute('src');audio.load();
-      if(ok)resolve();else reject(Error('AUDIO_DECODE'));
+      if(ok)resolve();else reject(Error(signal.aborted?'AUDIO_CANCELLED':'AUDIO_DECODE'));
     };
+    const abort=()=>done(false);
     const timeout=setTimeout(()=>done(false),12000);
+    if(signal.aborted){abort();return;}
+    signal.addEventListener('abort',abort,{once:true});
     audio.oncanplay=()=>done(true);audio.onerror=()=>done(false);audio.src=url;
   });
 }

@@ -71,7 +71,7 @@ function drop(e){
     <SmartPlaylist v-if="createSmart" @close="createSmart=false"/>
     <header><b>{{ t('歌单') }}</b>
       <button :title="t('新建智能歌单')" :aria-label="t('新建智能歌单')" :disabled="audio.locked||!audio.ready||audio.loading" @click="toLibrary();createSmart=true"><Icon name="spark" :size="15"/></button>
-      <button :title="t('新建歌单')" :aria-label="t('新建歌单')" :disabled="audio.locked" @click="toLibrary();audio.create()"><Icon name="plus" :size="15"/></button></header>
+      <button :title="t('新建歌单')" :aria-label="t('新建歌单')" :disabled="audio.locked||!audio.ready||audio.loading" @click="toLibrary();audio.create()"><Icon name="plus" :size="15"/></button></header>
     <nav class="lists" tabindex="-1" data-audio-scroll :aria-label="t('歌单')" @pointerdown="drag.down">
       <button v-for="p of audio.playlists" :key="p.id" class="entry" :data-audio-list="p.id" :data-audio-target="p.id" :data-read-only="p.smart?'':null"
         :class="{active:audio.prefs.list===p.id,copying:(audio.dropList||hover)===p.id,

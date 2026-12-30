@@ -3,6 +3,7 @@ import { ref, computed, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
 import { useListening } from '../stores/listening.js';
+import { useAppStore } from '../stores/app';
 import AudioLink from '../components/audio/AudioLink.vue';
 import AudioNow from '../components/audio/AudioNow.vue';
 import { videoRoute } from '../core/media-library/audio-video.js';
@@ -18,6 +19,7 @@ import ViewRoll from './ViewRoll.vue';
 import ViewScore from './ViewScore.vue';
 import { t } from '../core/i18n.js';
 const audio = useListening();
+const app = useAppStore();
 const route = useRoute();
 const sections = computed(() => [
   ['library','list',t('曲目')], ['now','play2',t('正在播放')],
@@ -72,7 +74,7 @@ function onTabKey(e, i) {
 }
 watch(() => route.query.tab, (v) => {
   const id = String(v || '');
-  if (validTab(id)) { tab.value = id; if (route.path==='/music') audio.browse('midi'); }
+  if (validTab(id)) { tab.value = id; if (route.path==='/music' && !app.ui.guideOpen) audio.browse('midi'); }
 });
 </script>
 <template>
@@ -84,7 +86,7 @@ watch(() => route.query.tab, (v) => {
       </div>
       <button v-if="linkedStage" class="btn" @click="linkedStage=''"><Icon name="back" :size="14"/>{{ t('返回对齐') }}</button>
       <div v-if="audio.audioMode" class="group-tabs" role="group" :aria-label="t('视图')" v-slide-tabs>
-        <button v-for="[id,ic,label] of sections" :key="id" class="gp-tab"
+        <button v-for="[id,ic,label] of sections" :key="id" :data-audio-section="id" class="gp-tab"
           :class="{on:audio.prefs.tab===id}" :aria-pressed="audio.prefs.tab===id" @click="openSection(id)">
           <Icon :name="ic" :size="14"/>{{ label }}
         </button>

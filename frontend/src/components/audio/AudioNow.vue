@@ -25,7 +25,7 @@ const details=computed(()=>{
     .filter(Boolean).join('  ·  ');
 });
 const queue=computed(()=>(audio.queue.length || audio.queueCursor?.slot==='' || !owns.value) ? audio.queue : audio.library);
-const lyrics=shallowRef(null), unavailable=ref(false), retry=ref(0);
+const lyrics=shallowRef(null), loading=ref(false), unavailable=ref(false), retry=ref(0);
 const pane=ref('queue'), list=ref(null), follow=ref(true), offset=ref(0);
 const pageSize=64;
 const isLyrics=computed(()=>pane.value==='lyrics');
@@ -61,11 +61,16 @@ function pageBy(dir) {
   offset.value=Math.max(0,offset.value+dir*pageSize);
   place(0);
 }
-watch([row,retry],async ([item],_,onCleanup)=>{
+// A title or cover change replaces the row object, but should not take
+// someone away from the queue or a lyric page they are reading.
+watch([()=>row.value?.id,()=>row.value?.path,()=>row.value?.mtimeMs,()=>row.value?.fp,
+  ()=>row.value?.startSec,()=>row.value?.endSec,()=>row.value?.duration,retry],async (_,__,onCleanup)=>{
+  const item=row.value;
   let valid=true;
   onCleanup(()=>{valid=false;});
   lyrics.value=null;
   unavailable.value=false;
+  loading.value=!!item;
   if (!item) return;
   open(requested||'queue',false);
   try {
@@ -74,9 +79,17 @@ watch([row,retry],async ([item],_,onCleanup)=>{
     lyrics.value=data;
     if (data && requested!=='queue') open('lyrics',false);
   } catch { if (valid) unavailable.value=true; }
+  finally { if(valid)loading.value=false; }
 },{immediate:true});
-watch([index,follow,items,pane],async ()=>{
-  if (!follow.value) return;
+watch([index,follow,items,pane,()=>items.value.length],async ()=>{
+  if (!follow.value) {
+    // A shortened queue can remove the current page and its pager.
+    if(offset.value && offset.value>=items.value.length){
+      offset.value=Math.floor(Math.max(0,items.value.length-1)/pageSize)*pageSize;
+      place(0);
+    }
+    return;
+  }
   if (index.value<0) {
     if (!owns.value || at.value<(lyrics.value?.lines?.[0]?.sec||0)) {
       offset.value=0;
@@ -167,7 +180,7 @@ async function jump(sec) {
         </header>
         <div v-if="!items.length" class="blank">
           <Icon :name="isLyrics?'lyrics':'list'" :size="28"/>
-          <span>{{ isLyrics ? (unavailable?t('无法读取歌词'):t('暂无歌词')) : t('播放队列为空') }}</span>
+          <span role="status">{{ isLyrics ? (loading?t('加载中'):unavailable?t('无法读取歌词'):t('暂无歌词')) : t('播放队列为空') }}</span>
           <button v-if="isLyrics && unavailable" class="btn sm" type="button" @click="retry++">{{ t('重试') }}</button>
           <button v-else-if="!isLyrics" type="button" class="btn sm" @click="audio.selectList('all')">{{ t('选择音频') }}</button>
         </div>

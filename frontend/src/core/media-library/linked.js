@@ -40,7 +40,16 @@ export function useLinked(purpose='viz') {
     if(status!=='confirmed'){
       clock.value=null;problem.value=status==='absent'?'':status;return;
     }
-    if(clock.value?.record===record && old?.midi===midi)return;
+    if(clock.value?.record===record && old?.midi===midi){
+      // Metadata can finish after the MIDI was read. Bound subsequent
+      // lookups to the actual recording without reopening the reference.
+      const duration=audio.current?.duration || record.audioDuration;
+      if(clock.value.map.audioDuration!==duration){
+        try{clock.value=linkedClock(record,clock.value.song,duration);}
+        catch{clock.value=null;problem.value='invalid';}
+      }
+      return;
+    }
     clock.value=null;problem.value='';
     try{
       const song=await readMidiReference(midi);
@@ -49,7 +58,10 @@ export function useLinked(purpose='viz') {
   },{immediate:true});
   function position(){
     const el=libraryAudioElement();
-    if(!clock.value || !el || !app.isAudio || app.currentId!==clock.value.record.audioId)return null;
+    if(!clock.value || !el || !app.isAudio || app.studioPlaying || app.currentId!==clock.value.record.audioId)return null;
+    // A reused HTMLMediaElement can still expose the discarded source's
+    // timeline until its new src becomes current. PCM exposes matching URLs.
+    if(el.src && el.currentSrc!==el.src)return null;
     return clock.value.position(el.currentTime);
   }
   return {clock,position,problem,choice};

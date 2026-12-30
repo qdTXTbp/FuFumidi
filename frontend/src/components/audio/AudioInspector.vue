@@ -48,7 +48,8 @@ watch(() => props.row.id, () => {
   tagDialog.value?.close();
   panel.value = props.playing || props.row.hasLyrics ? 'lyrics' : 'info';
 }, {immediate:true});
-watch([() => props.row.id, () => props.row.path, () => props.row.mtimeMs, retry], async (_values, _previous, onCleanup) => {
+watch([() => props.row.id, () => props.row.path, () => props.row.mtimeMs, () => props.row.fp,
+  () => props.row.startSec, () => props.row.endSec, () => props.row.duration, retry], async (_values, _previous, onCleanup) => {
   let current = true;
   onCleanup(() => { current = false; });
   lines.value = [];
@@ -58,6 +59,7 @@ watch([() => props.row.id, () => props.row.path, () => props.row.mtimeMs, retry]
   offset.value = 0;
   follow.value = true;
   try {
+    if (props.row.legacy) { panel.value='info'; return; }
     // A sibling LRC may exist even when there is no embedded-lyrics flag.
     const result = await window.fuBridge?.localAudio?.detail(props.row.id, 'lyrics');
     if (!current) return;
@@ -152,11 +154,11 @@ async function save(mode) {
     const api = window.fuBridge?.localAudio;
     const row = mode === 'labels' ? await api?.labels(id, patch.value) : await api?.cover(id, mode === 'reset');
     if (row?.cancelled) return;
-    if (!row || row.error || row.id !== id) throw Error('AUDIO_SAVE');
+    if (!row || row.error || row.id !== id) throw Error(row?.error || 'AUDIO_SAVE');
     if (id === props.row.id) editing.value = false;
     emit('updated',row);
-  } catch {
-    emit('error',t('音频曲库未能保存'));
+  } catch (error) {
+    emit('error',error?.message || 'AUDIO_SAVE');
   } finally {
     busy.value = false;
   }

@@ -37,16 +37,26 @@ export async function outputDevices(devices) {
 
 // Serialize setSinkId. A late device switch must never steal the output
 // back from the MIDI engine after the listener has changed modes.
-export function sinkController(ctx,devices,onFallback) {
-  let previous='',wanted='',active=false,epoch=0,tail=Promise.resolve();
+export function sinkController(ctx,devices,onFallback,{page=globalThis.document,host=globalThis.window}={}) {
+  let previous='',wanted='',active=false,restoring=false,epoch=0,scan=0,tail=Promise.resolve();
   const supported=typeof ctx.setSinkId==='function';
   const current=()=>typeof ctx.sinkId==='string'?ctx.sinkId:'';
+  const wakeEvents=[[page,'resume'],[page,'visibilitychange'],[host,'pageshow'],[host,'focus'],[ctx,'statechange']];
+  function wake() {
+    // Some drivers reset the sink without a devicechange event. Reapply
+    // only a lost selection. Never start the transport on wake.
+    if(active && ctx.state==='running' && current()!==wanted)void select(wanted,false,true);
+  }
   function select(id,restore=false,force=false) {
     if(!force && !restore && active && id===wanted)return tail;
     if(!restore && !active) {
-      previous=current();
+      // A rapid MIDI → audio switch can overtake the queued restore. At
+      // that point current() may still be the last library device.
+      if(!restoring)previous=current();
+      restoring=false;
       active=true;
       devices?.addEventListener?.('devicechange',changed);
+      for(const [target,event] of wakeEvents)target?.addEventListener?.(event,wake);
     }
     wanted=id;
     const key=++epoch;
@@ -68,10 +78,10 @@ export function sinkController(ctx,devices,onFallback) {
   }
   async function changed() {
     if(!wanted || !active)return;
-    const key=epoch;
+    const key=epoch,request=++scan;
     try {
       const available=await outputDevices(devices);
-      if(key!==epoch||!active)return;
+      if(key!==epoch||request!==scan||!active)return;
       if(!available.some(d=>d.deviceId===wanted)) {
         const wait=select('');
         onFallback?.();
@@ -85,8 +95,11 @@ export function sinkController(ctx,devices,onFallback) {
   function restore() {
     if(!active)return tail;
     active=false;
+    restoring=true;
     devices?.removeEventListener?.('devicechange',changed);
-    return select(previous,true);
+    for(const [target,event] of wakeEvents)target?.removeEventListener?.(event,wake);
+    const pending=select(previous,true), key=epoch;
+    return pending.finally(()=>{if(key===epoch)restoring=false;});
   }
   return {select,restore,supported};
 }

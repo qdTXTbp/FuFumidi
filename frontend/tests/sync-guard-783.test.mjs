@@ -253,6 +253,27 @@ const oldState={
   links:[{audioId:'audio:file',midiId:valid.id,anchors:[{sourceSec:6,playSec:7}]}],
 };
 const okRemote={songs:[{id:valid.name,updatedAt:2,hasData:true}],playlists:[{...playlist,songIds:[valid.name]}]};
+test('nested local audio ownership vetoes a stale valid MIDI mirror before catalogue exchange in every mode',async()=>{
+  const hidden=['meta-kind','meta-path','embedded-row','state-id'].map(id=>({
+    id,name:'private-'+id+'.mid',kind:'midi',bytes:smf(),
+  }));
+  const rows=[valid,...hidden],idb=structuredClone(rows);
+  idb[1].meta={kind:'audio'};
+  idb[2].meta={path:'offline/private.flac'};
+  idb[3].audio={id:idb[3].id,title:'private-title'};
+  const audio={version:1,ids:[hidden[3].id],links:[{audioId:'audio:unrelated',midiId:valid.id}]};
+  for(const mode of ['merge','pull','push']){
+    const f=fixture({rows,idb,audio,remote:okRemote});
+    const out=await f.sync(mode);
+    assert.ok(out.ok,out.error);
+    assert.doesNotMatch(JSON.stringify(f.requests),/private|meta-kind|meta-path|embedded-row|state-id|audio:/);
+    assert.deepEqual(f.requests.findLast(r=>r.path==='/sync').body.songs.map(r=>r.id),[valid.name]);
+    for(const row of hidden){
+      assert.deepEqual(f.sql.get(row.id),row);
+      assert.deepEqual(f.indexed.get(row.id),idb.find(r=>r.id===row.id));
+    }
+  }
+});
 const withheld=/offline-source|private-|held-|old-private|audio:|local-label|anchors|queueCursor/;
 for(const mode of ['merge','push','pull'])test(mode+' shields old IDs known only by a transcription or a detached queue cursor',async()=>{
   const f=fixture({rows:[valid,...audioLegacy],audio:oldState,remote:okRemote});

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { audioVideoWindow,mediaPosition,signalPages,videoPreview,visualId,videoRoute } from '../src/core/media-library/audio-video.js';
 import { linkedClock } from '../src/core/media-library/pairing.js';
 import { videoClockFor } from '../src/core/viz/video-clock.js';
+import { decodeErrorMessage } from '../src/core/media-library/decode-errors.js';
 const row={id:'source',duration:5400,startSec:397};
 const song={totalSec:12,secToTick:t=>t*100};
 const record={audioId:row.id,offsetSec:.6,anchors:[{audioSec:1,midiSec:1},{audioSec:6,midiSec:5},{audioSec:9,midiSec:9}]};
@@ -88,4 +89,21 @@ test('cancelling a preview during a slow decode never starts it later',async()=>
   const p=videoPreview({open:()=>new Promise(resolve=>{finish=resolve}),async close(id){done.push(id)},async cancel(key){done.push(key)}},()=>assert.fail());
   const setup=p.prepare('a',0,1);p.close();finish({url:'late'});
   await assert.rejects(setup,{name:'AbortError'});assert.deepEqual(done,['video','late']);
+});
+test('a failed video fallback releases the native ticket and offers an actionable local decoding message',async()=>{
+  for(const error of ['AUDIO_LONG','AUDIO_CACHE','AUDIO_SPACE','ENOSPC']){
+    const closed=[];
+    const bridge={
+      async open(id,force,slot){assert.equal(slot,'video');return force?{error}:{url:'native'};},
+      async close(url){closed.push(url);},
+    };
+    const preview=videoPreview(bridge,()=>({pause(){},removeAttribute(){},load(){},set src(url){this.onerror();}}));
+    await assert.rejects(preview.prepare('a',1,1),err=>{
+      assert.equal(err.message,error);
+      assert.match(decodeErrorMessage(err,key=>key),error==='AUDIO_LONG'?/FLAC.*分段/:/缓存.*磁盘/);
+      return true;
+    });
+    preview.close();
+    assert.deepEqual(closed,['native']);
+  }
 });

@@ -46,11 +46,13 @@ function clearHistory() {
   tap?.reset();
   schedule();
 }
-function attach(current) {
-  if (source===current) return;
+function attach(current,media) {
+  // Switching from PCM to native playback preserves the graph input but
+  // replaces the object that emits seek events.
+  if (source===current && element===media) return;
   stopSampling();
   source=current;
-  element=libraryAudioElement();
+  element=media;
   element?.addEventListener('seeking',clearHistory);
   signal=null;
   try { tap=current ? createPlaybackAnalyser(current) : null; }
@@ -68,15 +70,16 @@ function paint() {
   const canvas=surface.value, item=row.value;
   if (!started || !canvas || !ctx || !item || document.hidden) return;
   const el=owns.value ? libraryAudioElement() : null;
-  const time=owns.value ? (el?.currentTime ?? app.curSec) : 0;
+  const changing=el?.src && el.currentSrc!==el.src;
+  const time=owns.value ? (changing ? app.curSec : el?.currentTime ?? app.curSec) : 0;
   if (running.value && !dirty && Math.floor(time*60)===Math.floor(lastTime*60)) {
     requestPaint();
     return;
   }
   dirty=false;
   if (running.value) {
-    attach(libraryAudioSource());
-    if (el?.seeking) signal=null;
+    attach(libraryAudioSource(),el);
+    if (changing || el?.seeking) signal=null;
     else if (tap && !el?.paused) {
       try { signal=tap.read(time,item.channels===1); }
       catch { tap.dispose(); tap=null; signal=null; }

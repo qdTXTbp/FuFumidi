@@ -73,10 +73,61 @@ test('sink reset on resume reapplies only the selected local output; MIDI restor
   assert.deepEqual(calls,['portable','portable','midi']);
 });
 
-test('a preloaded local song never plays through the current graph, even when queue changes during I/O',async t=>{
-  const calls=[],released=[],sources=new Map();
-  let next='b',player;
-  const noop=()=>{};
+test('a rapid audio / MIDI / audio switch preserves MIDI routing through an unfinished restore',async()=>{
+  const gate=Promise.withResolvers(),started=Promise.withResolvers();
+  const ctx={sinkId:'midi',state:'running',async setSinkId(id){
+    if(id==='midi'){started.resolve();await gate.promise;}
+    this.sinkId=id;
+  }};
+  const sink=sinkController(ctx);
+  await sink.select('speakers');
+  const previous=sink.restore();
+  await started.promise;
+  const next=sink.select('headphones');
+  gate.resolve();
+  await Promise.all([previous,next]);
+  assert.equal(ctx.sinkId,'headphones');
+  await sink.restore();
+  assert.equal(ctx.sinkId,'midi');
+  ctx.sinkId='external-midi';
+  await sink.select('speakers');
+  await sink.restore();
+  assert.equal(ctx.sinkId,'external-midi');
+});
+
+test('sleep can reset the output without a devicechange and older enumerations must not override a reconnect',async()=>{
+  const page=new EventTarget(),host=new EventTarget(),devices=new EventTarget(),ctx=new EventTarget();
+  const calls=[],slow=Promise.withResolvers();
+  Object.assign(ctx,{state:'running',sinkId:'midi',async setSinkId(id){calls.push(id);this.sinkId=id;}});
+  const sink=sinkController(ctx,devices,()=>calls.push('fallback'),{page,host});
+  await sink.select('usb');
+  ctx.sinkId='';ctx.state='suspended';
+  page.dispatchEvent(new Event('resume'));
+  await new Promise(setImmediate);
+  assert.equal(ctx.sinkId,'');
+  ctx.state='running';
+  ctx.dispatchEvent(new Event('statechange'));
+  host.dispatchEvent(new Event('pageshow'));
+  await new Promise(setImmediate);
+  assert.equal(ctx.sinkId,'usb');
+  devices.enumerateDevices=()=>slow.promise;
+  devices.dispatchEvent(new Event('devicechange'));
+  devices.enumerateDevices=async()=>[{kind:'audiooutput',deviceId:'usb'}];
+  devices.dispatchEvent(new Event('devicechange'));
+  await new Promise(setImmediate);
+  slow.resolve([]);
+  await new Promise(setImmediate);
+  assert.equal(ctx.sinkId,'usb');
+  await sink.restore();
+  host.dispatchEvent(new Event('focus'));
+  page.dispatchEvent(new Event('resume'));
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,['usb','usb','midi']);
+});
+
+const noop=()=>{};
+function graphFixture(){
+  const sources=new Map();
   const node=()=>({
     links:new Set(),gain:{setValueAtTime:noop,cancelScheduledValues:noop,setTargetAtTime:noop},
     connect(to){this.links.add(to);return to;},
@@ -88,6 +139,13 @@ test('a preloaded local song never plays through the current graph, even when qu
       assert(!sources.has(el),'MediaElementSource can only be constructed once');
       const source=node();sources.set(el,source);return source;
     }});
+  return {ctx,node,sources};
+}
+
+test('a preloaded local song never plays through the current graph, even when queue changes during I/O',async t=>{
+  const calls=[],released=[];
+  let next='b',player;
+  const {ctx,node,sources}=graphFixture();
   const old=globalThis.Audio;
   globalThis.Audio=class extends EventTarget {
     paused=true;currentTime=10;duration=12;playbackRate=1;
@@ -130,4 +188,61 @@ test('a preloaded local song never plays through the current graph, even when qu
   playback.dispose();
   assert.equal(sources.size,2);
   assert.deepEqual(active(),[]);
+});
+
+test('a speed change replaces PCM at its exact clock position, and a stale play error cannot stop the next source',async t=>{
+  const {ctx,node,sources}=graphFixture();
+  const uri='fufu-media://library/'+'a'.repeat(48);
+  const frames=8*ctx.sampleRate;
+  const row={id:'a',mime:'audio/wav',codec:'pcm_s16le',sampleRate:ctx.sampleRate,channels:1,size:44+frames*2};
+  // No media or sound device is opened. Serve only the requested silent ranges.
+  t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+    assert.equal(url,uri);
+    const [,start,end]=/^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+    const bytes=Buffer.alloc(Number(end)-Number(start)+1);
+    if(start==='0'){
+      bytes.write('RIFF');bytes.writeUInt32LE(row.size-8,4);bytes.write('WAVEfmt ',8);
+      bytes.writeUInt32LE(16,16);bytes.writeUInt16LE(1,20);bytes.writeUInt16LE(1,22);
+      bytes.writeUInt32LE(ctx.sampleRate,24);bytes.writeUInt32LE(ctx.sampleRate*2,28);
+      bytes.writeUInt16LE(2,32);bytes.writeUInt16LE(16,34);
+      bytes.write('data',36);bytes.writeUInt32LE(frames*2,40);
+    }
+    return new Response(bytes,{status:206,headers:{'content-length':String(bytes.length)}});
+  });
+  const live=new Set(),failed=Promise.withResolvers();
+  ctx.createBuffer=(_,length)=>({getChannelData:()=>new Float32Array(length)});
+  ctx.createBufferSource=()=>Object.assign(node(),{start(){live.add(this);},stop(){live.delete(this);}});
+  let rate=1,errors=0;
+  const el=Object.assign(new EventTarget(),{
+    src:uri,currentTime:4,paused:true,duration:8,playbackRate:1,
+    removeAttribute(){this.src='';},load:noop,pause(){this.paused=true;},
+    play(){this.paused=false;return failed.promise;},
+  });
+  const playback=libraryPlayback({ctx,synth:{master:node()},row:()=>row,prefs:()=>({gapless:true}),
+    media:()=>el,tempo:()=>rate,volume:()=>1,nextId:()=>null,clock:noop,status:noop,
+    active:()=>true,recover:noop,notify:()=>errors++});
+  t.after(()=>playback.dispose());
+  playback.mount(uri,false);
+  await playback.apply();
+  assert.ok(playback.pcm());
+  await playback.current().play();
+  assert.ok(live.size>0);
+  assert.ok(!sources.get(el).links.has(playback.input));
+  ctx.currentTime=.73;
+  const position=playback.current().currentTime;
+  assert.ok(Math.abs(position-4.7)<1e-9);
+  rate=1.75;
+  await playback.apply();
+  assert.equal(live.size,0);
+  assert.equal(playback.current(),el);
+  assert.equal(el.currentTime,position);
+  assert.equal(el.playbackRate,rate);
+  assert.ok(sources.get(el).links.has(playback.input));
+  playback.reset(false);
+  el.src='fufu-media:replacement';
+  playback.mount(el.src,false);
+  await playback.apply();
+  failed.reject(new Error('late native decoder error'));
+  await new Promise(setImmediate);
+  assert.equal(errors,0);
 });
