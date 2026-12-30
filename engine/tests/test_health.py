@@ -37,6 +37,55 @@ def test_redact_catches_windows_user_paths():
     assert "<user>" in out
 
 
+@pytest.mark.parametrize("user,host", [
+    ("home", "qa-pc"), ("Users", "qa-pc"), ("qa-user", "home"), ("qa-user", "Users"),
+])
+def test_redact_profile_before_colliding_user_or_host(monkeypatch, user, host):
+    monkeypatch.setattr(health.os.path, "expanduser", lambda _: "E:/profiles/" + user)
+    monkeypatch.setattr(health.socket, "gethostname", lambda: host)
+    red = health.make_redactor()
+    raw = r"C:\Users\someone\trace.log | /home/another/f.log | c:/users/第三人/temp"
+    expected = r"C:\Users\<user>\trace.log | /home/<user>/f.log | c:/users/<user>/temp"
+    assert red(raw) == expected
+    assert red(expected) == expected
+
+
+def test_redact_json_paths_and_names_with_spaces(monkeypatch):
+    monkeypatch.setattr(health.os.path, "expanduser", lambda _: "C:/Users/Ann")
+    monkeypatch.setattr(health.socket, "gethostname", lambda: "qa-host")
+    red = health.make_redactor()
+    data = {"home": "C:/Users/Ann/docs", "other": r"C:\Users\Ann Marie\trace.log",
+            "path": "/home/Test Person/file.txt", "reason": "read failed at /home/bob unknown condition",
+            "dir": r"C:\Users\Test Person"}
+    clean = json.loads(red(json.dumps(data)))
+    assert clean == {"home": "<home>/docs", "other": r"C:\Users\<user>\trace.log",
+                     "path": "/home/<user>/file.txt", "reason": "read failed at /home/<user> unknown condition",
+                     "dir": r"C:\Users\<user>"}
+
+
+def test_redact_keeps_log_words_paths_and_placeholders_intact(monkeypatch):
+    monkeypatch.setattr(health.os.path, "expanduser", lambda _: "E:/profiles/Ann")
+    monkeypatch.setattr(health.socket, "gethostname", lambda: "host")
+    red = health.make_redactor()
+    log = "Annual analysis on localhost | https://example.org/home/docs | /home/test failed to open"
+    assert red(log) == log.replace("/home/test", "/home/<user>")
+    assert red("https://users/example/report") == "https://users/example/report"
+    assert red('{"host":"host","user":"Ann"}') == '{"host":"<host>","user":"<user>"}'
+    assert red("Ann @ host, <home> <host> <user>") == "<user> @ <host>, <home> <host> <user>"
+
+
+def test_collect_redacts_text_without_rewriting_json_types(monkeypatch):
+    monkeypatch.setattr(health.os.path, "expanduser", lambda _: "E:/profiles/true")
+    monkeypatch.setattr(health.socket, "gethostname", lambda: "123")
+    monkeypatch.setattr(health, "sys_info", lambda: {"true": True, "123": [123, None, "true @ 123"]})
+    for name in ("gpu_info", "compute_check", "runtime_info", "model_info"):
+        monkeypatch.setattr(health, name, lambda: {})
+    monkeypatch.setattr(health, "recent_errors", lambda: [])
+    monkeypatch.setattr(health, "verdicts", lambda _: [])
+    monkeypatch.setattr(health, "render_text", lambda *_: "ok")
+    assert health.collect()["system"] == {"true": True, "123": [123, None, "<user> @ <host>"]}
+
+
 def test_verdicts_warn_when_gpu_present_but_no_pack():
     """有 NVIDIA 卡、但没启用加速 —— 这正是用户来反馈时最常见的情况。"""
     rep = {"gpu": {"vendor": "nvidia", "name": "RTX 4070", "available": False},

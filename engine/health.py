@@ -39,24 +39,36 @@ def make_redactor():
         host = socket.gethostname() or ""
     except Exception:
         pass
-    # 需要替换的字面量，按长度从长到短（先换长的，避免短串把长串切碎）
-    pairs = []
-    for lit, rep in ((home, "<home>"),
-                     (home.replace("\\", "/"), "<home>"),
-                     (user, "<user>") if len(user) >= 3 else ("", ""),
-                     (host, "<host>") if len(host) >= 3 else ("", "")):
-        if lit:
-            pairs.append((lit, rep))
-    pairs.sort(key=lambda x: -len(x[0]))
+    # 一次匹配完整路径或独立名字。否则机器/用户名恰好是 home、Users 时，
+    # 先替换字面量会破坏路径前缀，后续就认不出其他用户的目录了。
+    def choices(values):
+        return "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True)) or r"(?!)"
+
+    homes = {home, home.replace("\\", "/"), home.replace("\\", "\\\\")} if user and home != "~" else set()
+    names = {s: tag for s, tag in ((host, "<host>"), (user, "<user>")) if len(s) >= 3}
+    pattern = re.compile(
+        r"(?P<marker><(?:home|user|host)>)"
+        # 同时支持普通路径和 JSON 的双反斜杠。含空格的目录名需要下级路径
+        # 或成对引号作为边界，避免吞掉路径末尾的报错说明。
+        r'|(?P<quote>")?(?P<root>(?<!\w)(?i:[a-z]:[\\/]{1,2}users[\\/]{1,2})|(?<![\w./-])/home/)'
+        r'(?!\.{1,2}(?:[\\/]|$))'
+        r'(?:<user>|[^\s\\/"<>|:*?][^\\/"<>|:*?,;\r\n]{0,254}(?<!\s)(?=(?(quote)[\\/"]|[\\/]))'
+        r'|[^\s\\/"<>|:*?,;)\]]+)'
+        rf"|(?P<local>{choices(homes)})(?=$|[\\/\s'\";,)\]])"
+        rf'|(?<!\w)(?P<name>{choices(names)})(?!\w|"\s*:)'
+    )
+
+    def replace(match):
+        if match["root"]:
+            quote = match["quote"] or ""
+            path = match[0][len(quote):]
+            return quote + ("<home>" if path in homes else match["root"] + "<user>")
+        if match["name"]:
+            return names[match["name"]]
+        return match["marker"] or "<home>"
 
     def redact(s):
-        s = str(s)
-        for lit, rep in pairs:
-            s = s.replace(lit, rep)
-        # 兜底：任何 Users\\xxx / home/xxx 形式
-        s = re.sub(r"([A-Za-z]:[\\/]Users[\\/])([^\\/\s]+)", r"\1<user>", s)
-        s = re.sub(r"(/home/)([^/\s]+)", r"\1<user>", s)
-        return s
+        return pattern.sub(replace, str(s))
 
     return redact
 
@@ -433,9 +445,15 @@ def collect():
     #   （这个 bug 单测抓不到 —— 单测调的是 verdicts()，拿到的是元组，一切正常；
     #     只有真跑一次界面才看得出来。）
     rep["verdicts"] = [{"level": _l, "group": _g, "msg": _m} for (_l, _g, _m) in verdicts(rep)]
-    # 落盘前统一过一遍脱敏（路径、环境变量里都可能带用户名）
-    rep_json = redact(json.dumps(rep, ensure_ascii=False, default=str))
-    rep = json.loads(rep_json)
+    # 只处理文本值。用户名可能是 true、123 或 system，不能改坏布尔值、数字或键名。
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [clean(v) for v in value]
+        return value if value is None or isinstance(value, (int, float)) else redact(value)
+
+    rep = clean(rep)
     rep["report_text"] = render_text(rep, redact)
     return rep
 
