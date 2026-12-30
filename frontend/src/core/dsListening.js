@@ -125,8 +125,9 @@ export function createListeningSession(){
   let nextSource=0,count=0,pending=null;
   function begin({banks,project,track,excerpt,meta,plan}){
     pending=null;
-    const key=pairKey(banks),notes=excerpt?.notes,owner=project||track;
-    const order=plan?.map(take=>take.candidate);
+    const lane=typeof track?.id==='string'&&track.id.length<=256?track.id:'';
+    const key=pairKey(banks),notes=excerpt?.notes,owner=lane&&project?project:track;
+    const order=Array.isArray(plan)?plan.map(take=>take?.candidate):null;
     if(!key||!owner||typeof owner!=='object'||!Array.isArray(notes)||!notes.length||notes.length>300||
        meta?.authorized!==true||meta.noteCount!==notes.length||meta.startBeat!==excerpt.start||
        !Number.isFinite(meta.startBeat)||meta.startBeat<0||meta.seconds!==excerpt.seconds||
@@ -138,21 +139,25 @@ export function createListeningSession(){
     const end=notes.reduce((last,n)=>Math.max(last,n.startBeat+n.durBeat),meta.startBeat);
     if(!Number.isFinite(end)||end<=meta.startBeat)throw Error('试听片段已变化，请重新选择');
     if(!sources.has(owner))sources.set(owner,++nextSource);
-    const source=sources.get(owner),lane=String(track?.id||'');
+    const source=sources.get(owner);
     const token=Symbol();
     pending={token,key,source,lane,end,order,names:banks.map(publicName),
       meta:{authorized:true,coverage:Object.keys(trialCoverage).filter(k=>meta.coverage.includes(k)),
-        language:meta.language,steps:meta.steps,noteCount:notes.length,startBeat:meta.startBeat,seconds:meta.seconds}};
+        language:typeof meta.language==='string'&&meta.language.length<=16?meta.language:null,
+        steps:Number.isSafeInteger(meta.steps)?meta.steps:null,noteCount:notes.length,startBeat:meta.startBeat,seconds:meta.seconds}};
     return token;
   }
   function cancel(token){if(pending?.token===token)pending=null;}
   function reveal(token,takes){
     if(!pending||pending.token!==token||!Array.isArray(takes)||takes.length!==2||
        !takes.every((take,i)=>take?.heard===true&&take.candidate===pending.order[i]&&take.values))return null;
-    const report=listeningReport(pending.meta,takes);
-    if(!report)return null;
+    const measured=listeningReport(pending.meta,takes);
+    if(!measured)return null;
     const {key,source,lane,end,names}=pending;
     pending=null; // A repeated click or stale async completion cannot count twice.
+    const row=publicExcerpt(measured);
+    const report={schema:measured.schema,evaluation:measured.evaluation,heldOutConfirmed:true,
+      ...row,takes:row.takes.map(take=>({...take,name:names[take.candidate-1]}))};
     const group=groups.get(key)||{names,rows:[]};
     // Only independent excerpts contribute. Adjacent half-open ranges are OK.
     if(group.rows.some(row=>row.source===source&&row.lane===lane&&row.start<end&&report.startBeat<row.end))

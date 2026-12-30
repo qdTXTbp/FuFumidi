@@ -76,11 +76,14 @@ function toggle(e) {
   else if (!takes.value.length && !rendering.value) void refresh();
 }
 // The authorization applies to this one phrase, not the next project or selection.
-watch([()=>track.value?.id,()=>store.studio?.song?.studioId,()=>store.histRev,()=>store.bpm,()=>store.tempoMap,()=>store.selectedIds,()=>store.selectedId],()=>{
+function invalidateExcerpt(){
   if (rendering.value || takes.value.length) reset();
   else authorized.value=false;
   coverage.value=[];
-},{deep:true});
+}
+watch(()=>store.studio?.song,invalidateExcerpt);
+watch([()=>track.value?.id,()=>store.histRev,()=>store.bpm,()=>store.tempoMap,()=>store.selectedIds,()=>store.selectedId],
+  invalidateExcerpt,{deep:true});
 watch(()=>props.visible,visible=>{ if(!visible)stop(); });
 watch(()=>app.playing,playing=>{ if(playing)stop(); });
 watch(choices,()=>{
