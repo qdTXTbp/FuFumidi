@@ -19,12 +19,17 @@ export function warmDot() {
 // Place Dot in the left margin outside even a wide or curved six-key stage.
 // In focus mode or with no safe margin, keep all space for gameplay.
 export function dotSeat(w,h,fieldWidth) {
-  const available=Math.max(0,(w-fieldWidth)/2);
-  const height=Math.floor(Math.min(190,h*.235,available*1.13));
+  // Reserve the full destination rectangle, including the transparent atlas
+  // edges. The two-pixel inset also covers the wider lip of the pedestal.
+  const available=Math.floor((w-fieldWidth)/2),pad=2;
+  const ratio=DOT_FRAME.width/DOT_FRAME.height;
+  const height=Math.floor(Math.min(190,h*.235,(available-2*pad)/ratio));
   if (height<52) return null;
-  const x=Math.max(height*.46,Math.min(w*.105,available*.55));
+  const width=Math.round(height*ratio);
+  const left=clamp(Math.round(Math.min(w*.105,available*.55)-width/2),pad,available-pad-width);
+  const x=left+width/2;
   const y=Math.max(h*.20,Math.round(h*.545-height));
-  if (x+height*.39>available || y+height>h*.73) return null;
+  if (y+height>h*.73) return null;
   return {x,y,height};
 }
 
