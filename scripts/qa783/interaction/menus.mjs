@@ -14,6 +14,20 @@ await run(async({a,$,dir,wait,click,rect,btn,log,key,move})=>{
   const tool=async id=>{await click('[data-guide='+id+']');await wait(700)};
   fs.writeFileSync(path.join(a.dataRoot,'files.json'),JSON.stringify([path.join(dir,'arcade.mid')]));
   await btn('导入 MIDI');await wait(900);await click('.ed-modal-mask button','确定');await wait(1960);
+  if(process.env.FU_RECHECK==='recipes'){
+    await tool('topbar-wallpaper')
+    await click('.ap-modes button','深色');await key('Escape');await wait(640)
+    await rail('创作');await take('transcribe')
+    await tab('convert');await click('[data-render-tab=publish]')
+    await take('publish');await click('[data-render-tab=recipes]')
+    await rect('[data-recipe]');await take('current-song recipe without a saved job')
+    await tab('score');await take('score')
+    await tab('format');await click('[data-format-history]')
+    await rect('.fc-log');await click('[data-format-history]')
+    assert.equal(await active('.fc-log'),false)
+    await take('format session history and return')
+    return
+  }
   if(process.env.FU_MENU_THEME==='dark'){
     await tool('topbar-wallpaper');
     await click('.ap-modes button','深色');await take('appearance-dark');

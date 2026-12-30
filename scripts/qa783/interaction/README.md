@@ -28,6 +28,17 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 | audio-video | 从音频曲库进入渲染，试听并真实导出 MP4。`FU_VIDEO_MODE=bars` 测音频，设 `FU_LINKED=1` 后可选 waterfall、dash、score 等联动模板。`FU_WARP=1` 加入四个锚点，`FU_CANCEL=1` 中止并重试，`FU_FROM`、`FU_SPEED`、`FU_SECONDS` 分别设置起点、速率与成片秒数，`FU_FULL=1` 导出 1080p60。使用 inspect-linked-video.mjs 比对脉冲起音和落键时刻。纯音频下设 `FU_ALL=1` 测全部模板与切换时的播放位置。联动下 `FU_VIDEO_MODE=orchestra` 可设 `FU_STYLE=ivory` 或 `FU_COURT=1`、`FU_STYLE=night`，`FU_VIDEO_MODE=neotrail` 可设 `FU_STYLE=galaxy`；`FU_PORTRAIT=1` 走竖屏。 |
 | parameters | 音量与均衡器、滚轮焦点、精确输入、复位、取消、模拟笔和返回焦点 |
 
+### 仅复核已知缺陷
+
+以下两条路径使用单个隐藏窗口。两次执行须串行，请将环境变量限定在对应命令进程内。启动前按本文开头的说明准备输入和新目录。默认完整路径仍保留，不设置 `FU_RECHECK` 即可。此处的结果只代表点名的操作。
+
+| 脚本 | 环境变量 | 验证内容 |
+| --- | --- | --- |
+| guide.mjs | `FU_RECHECK=directory`、`FU_NARROW=1` | 715 × 525 下通过搜索恢复课程，实际点击创作、末章与首章，返回目录。检查底栏没有遮住目标 |
+| menus.mjs | `FU_RECHECK=recipes` | 无任务的当前曲目，深色外观下打开创作、转录、渲染发布与配方、识谱、格式转换记录，再回队列。检查渲染进程异常和控制台错误 |
+
+两个脚本都关闭画面采集。其他脚本如需纯文本证据，使用 `FU_NO_CAPTURE=1`、`FU_SKIP_REPAINT=1` 并关闭 `FU_RECORD`。运行依赖视频或画面像素的项目时，缺少证据应记为未测。
+
 ### 六键演出诊断
 
 先设 `FU_PRODUCTION=classic`、`theatre` 或 `prism`，再将 `FU_PROFILE` 设为 `fast`、`balanced` 或 `fine`。该用例需要自动演示，请关闭 `FU_MANUAL`。它从设置页选择对应质量和平面、轻透视或弧形投影，打开诊断 HUD，逐次检查演出模式、六个实际键位和播放进度，在第 13 秒暂停并退出。用 `FU_NARROW=1` 检查 1030 × 710 窗口。

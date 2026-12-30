@@ -33,6 +33,22 @@ await run(async({a,$,wait,log,click,key,rect,move,down,up})=>{
   await see('[data-tour-step="appearance-shortcuts"]')
   await click('.guide-back')
   log('PASS search fields, Escape, resume and arrow navigation')
+  if(process.env.FU_RECHECK==='directory'){
+    // Only the previously obstructed destination and both ends of the list.
+    // This is a local hit-test, not the 41-step guide acceptance.
+    assert.ok(chapters.includes('create'))
+    for(const chapter of new Set(['create',chapters.at(-1),chapters[0]])){
+      await click('[data-tour-chapter="'+chapter+'"]')
+      await see('[data-tour-step^="'+chapter+'-"]')
+      await click('.guide-back')
+      await see('[data-guide-directory]')
+      log('PASS directory entry and return',chapter)
+    }
+    await key('Escape')
+    await gone()
+    assert.deepEqual(a.consoleErrors,[])
+    return
+  }
   const missing=[],overlap=[],unique=new Set()
   for(const chapter of chapters){
     await click('[data-tour-chapter="'+chapter+'"]')
