@@ -3,9 +3,9 @@ import { phraseRange } from './cover_timeline.js';
 const centisecond = n => Math.round(n*100)/100;
 const clamp = (n,lo,hi) => Math.min(hi,Math.max(lo,n));
 
-export function regionPreview(duration, selection, action, anchor, now) {
-  if (![duration,anchor,now].every(Number.isFinite) || duration<=0) return null;
-  const seek = clamp(centisecond(now),0,duration);
+export function regionPreview(duration, selection, action, anchor, now, grabOffset=0) {
+  if (![duration,anchor,now,grabOffset].every(Number.isFinite) || duration<=0) return null;
+  const seek = clamp(centisecond(now-grabOffset),0,duration);
   if (action==='seek') return {seek};
   if (action==='new') {
     const range = phraseRange(anchor,now,duration);

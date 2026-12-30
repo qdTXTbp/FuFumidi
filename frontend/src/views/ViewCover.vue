@@ -11,6 +11,7 @@ import { useUpdateGuard } from '../core/updateGuard';
 import Icon from '../components/Icon.vue';
 import NumSlider from '../components/NumSlider.vue';
 import { coverDropPath } from '../core/wave_region.js';
+import { focusMenuButton } from '../core/menu.js';
 import LogPanel from '../components/LogPanel.vue';
 import { restrictedVoiceSource, projectSources, projectSelection, materializeSelection, coverStamps } from '../core/cover_project.js';
 import { captureCover, restoreCover, setStudioCover } from '../core/studio_cover.js';
@@ -26,6 +27,7 @@ import { t } from '../core/i18n.js';
 import { engineHint, executionLabel } from '../core/engineHint.js';
 import { queueProjectImport } from '../core/project_import_queue.js';
 import { takeConversion } from '../core/format-handoff.js';
+import { isFileDrag, leftDropZone } from '../core/creation/file-drop.js';
 import { DEFAULT_PROFILE, voiceProfile, restoreVoiceProfile, restoreCoverModels, coverDraft, DRAFT_MIX_KEYS,
   relinkCoverSource, vocalStyle, protectsConsonants } from '../core/cover_profile.js';
 import { useAppStore } from '../stores/app';
@@ -375,6 +377,19 @@ function coverName(path) {
 }
 
 let deactivated = false;
+// Only cancel pending source choices. A conversion or draft save can continue
+// while this view is cached and owns its own busy state.
+let sourceRequest = null;
+function beginSourceRead() {
+  draftBusy.value = true;
+  sourceRequest = Symbol();
+  return sourceRequest;
+}
+function endSourceRead(request) {
+  if (!request || request !== sourceRequest) return;
+  sourceRequest = null;
+  draftBusy.value = false;
+}
 async function applyPrefill() {
   const recording=!deactivated&&takeConversion('library-cover');
   if(recording){
@@ -394,20 +409,28 @@ async function applyPrefill() {
     pre = JSON.parse(text);
   } catch { return; }
   if (!pre?.vocals || !pre.instrumental || pre.vocals === pre.instrumental) return;
-  draftBusy.value = true;
+  const request = beginSourceRead();
   try {
     if (audio.value && !await app.confirmDialog({
       msg:t('带入分离结果会替换当前翻唱音频和分段，是否继续？'),
     })) return;
+    if (sourceRequest !== request) return;
     draftPath.value = '';
     replaceSources({audio:pre.audio || pre.vocals,preVocals:pre.vocals,preInst:pre.instrumental},[],0,[]);
     name.value = coverName(audio.value);
     step.value = 1;
     if (pre.outdir) outdir.value = pre.outdir;
     toast(t('已带入音频处理面板的分离结果，可直接开始翻唱'), 'ok');
-  } finally { draftBusy.value = false; }
+  } finally { endSourceRead(request); }
 }
-onDeactivated(() => { deactivated = true; deactivatedForRun.value = true; });
+function leaveCover() {
+  deactivated = true;
+  deactivatedForRun.value = true;
+  audioOver.value = '';
+  endSourceRead(sourceRequest);
+}
+onDeactivated(leaveCover);
+onBeforeUnmount(leaveCover);
 onActivated(() => {
   deactivated = false;
   focusSources();
@@ -585,12 +608,12 @@ async function linkMissingResult(field) {
 
 const audioOver=ref('');
 function allowAudioDrop(e,target) {
-  audioOver.value='';
-  if (!e.dataTransfer) return;
-  const allowed=!busy.value && !deactivated && e.dataTransfer.types.includes('Files') &&
-    e.dataTransfer.items.length===1 && (target!=='backing' || !!audio.value);
-  e.dataTransfer.dropEffect=allowed?'copy':'none';
-  if (allowed) audioOver.value=target;
+  const allowed=!busy.value && !deactivated && isFileDrag(e.dataTransfer,true) && (target!=='backing' || !!audio.value);
+  if (e.dataTransfer) e.dataTransfer.dropEffect=allowed?'copy':'none';
+  audioOver.value=allowed?target:'';
+}
+function leaveAudioDrop(e,target) {
+  if (audioOver.value===target && leftDropZone(e)) audioOver.value='';
 }
 async function dropAudio(e,target) {
   audioOver.value='';
@@ -604,12 +627,12 @@ async function dropAudio(e,target) {
 async function pickAudio(field = '', dry = false, recording = null) {
   if (!bridge?.coverPickAudio) return toast(t('请使用桌面版 FuFumidi'), 'warn');
   if (busy.value || deactivated) return;
-  draftBusy.value = true;
+  const request = beginSourceRead();
   try {
     const r = recording ? {ok:true,path:recording.path} : await bridge.coverPickAudio();
-    if (!r?.ok || !r.path || deactivated) return;
+    if (!r?.ok || !r.path || request !== sourceRequest) return;
     const info=await bridge.audioDuration(r.path);
-    if(deactivated)return;
+    if(request !== sourceRequest)return;
     if(!info?.ok || !Number.isFinite(info.seconds) || info.seconds<=0) return toast(t('读取文件失败'),'warn');
     if (field) {
       const linked = relinkCoverSource({audio:audio.value,preVocals:preVocals.value,preInst:preInst.value},
@@ -619,7 +642,7 @@ async function pickAudio(field = '', dry = false, recording = null) {
       toast(t('重新关联将保留原分段，请核对时长和音色。'), 'info');
       return;
     }
-    if (!await confirmDiscard() || deactivated) return;
+    if (!await confirmDiscard() || request !== sourceRequest) return;
     if (!name.value || name.value === coverName(audio.value)) name.value = coverName(r.path);
     draftPath.value = '';
     replaceSources({audio:r.path,preVocals:'',preInst:''},[],0,[]);
@@ -635,18 +658,18 @@ async function pickAudio(field = '', dry = false, recording = null) {
       const dir = String(r.path).replace(/[\\/][^\\/]*$/, '');
       outdir.value = dir + '\\' + (name.value || 'cover');
     }
-  } catch { toast(t('读取文件失败'),'warn'); }
-  finally { draftBusy.value = false; }
+  } catch { if (request === sourceRequest) toast(t('读取文件失败'),'warn'); }
+  finally { endSourceRead(request); }
 }
 
 async function useProjectSource() {
   const picked = selection.value;
-  if (!picked || running.value || draftBusy.value || importBusy.value || singerStore.busy) return;
-  draftBusy.value = true;
+  if (!picked || deactivated || busy.value || singerStore.busy) return;
+  const request = beginSourceRead();
   try {
-    if (!await confirmDiscard()) return;
+    if (!await confirmDiscard() || request !== sourceRequest) return;
     const linked = await materializeSelection(bridge, picked);
-    if (!linked) return;
+    if (!linked || request !== sourceRequest) return;
     if (!picked.keys.every(key => projectRows.value.some(row => row.key === key)))
       return toast(t('工程音轨已变化，请重新带入。'), 'warn');
     draftPath.value = savedDraft.value = '';
@@ -654,8 +677,8 @@ async function useProjectSource() {
     linkedKeys.value = picked.keys;
     name.value = coverName(linked.audio);
     if (picked.lead.take || picked.backing) { selectedSepId.value = ''; step.value = 1; }
-  } catch (e) { toast(t(e?.message || '保存失败'), 'error'); }
-  finally { draftBusy.value = false; }
+  } catch (e) { if (request === sourceRequest) toast(t(e?.message || '保存失败'), 'error'); }
+  finally { endSourceRead(request); }
 }
 
 async function startCover(isPreview = false) {
@@ -832,6 +855,7 @@ const refs = ref(null);
 const suggestions = ref([]);
 const steps = computed(() => [t('导入与分离'),t('选声试唱'),t('分句修整'),t('混音导出')]);
 const busy = computed(() => running.value || importBusy.value || draftBusy.value);
+watch(busy,()=>{audioOver.value='';});
 const canSeparate = computed(() => !busy.value && !!audio.value && !!outdir.value && !preVocals.value &&
   !projectChanged.value && !missingFiles.value.length && !!selectedSepId.value && !missingSeparator.value);
 const canPreview = computed(() => !!preview.value && (!segments.value.length ||
@@ -944,18 +968,19 @@ function pair(vocals,backing) {
 async function pickBacking(dropped='') {
   if (!audio.value || busy.value || deactivated) return;
   const origin=audio.value;
-  draftBusy.value = true;
+  const request = beginSourceRead();
   try {
     const r = dropped?{ok:true,path:dropped}:await bridge.coverPickAudio();
-    if (!r?.ok || !r.path || deactivated) return;
+    if (!r?.ok || !r.path || request !== sourceRequest) return;
     if (r.path.toLowerCase() === audio.value.toLowerCase()) return toast(t('请为伴奏选择另一份音频'),'warn');
     const info = await bridge.audioDuration(r.path);
+    if (request !== sourceRequest) return;
     if (!info?.ok || !(info.seconds > 0)) return toast(t('读取文件失败'),'error');
     if (sourceDuration.value && Math.abs(sourceDuration.value - info.seconds) > .25 &&
         !await app.confirmDialog({msg:t('伴奏和人声长度不同，仍要从头对齐吗？')})) return;
-    if (!deactivated && audio.value===origin) pair(origin,r.path);
-  } catch { toast(t('读取文件失败'),'error'); }
-  finally { draftBusy.value = false; }
+    if (request === sourceRequest && audio.value===origin) pair(origin,r.path);
+  } catch { if (request === sourceRequest) toast(t('读取文件失败'),'error'); }
+  finally { endSourceRead(request); }
 }
 async function startSeparate() {
   if (!canSeparate.value || deactivated) return;
@@ -1030,7 +1055,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
     <div v-if="!isDesktop" class="card">{{t('请使用桌面版 FuFumidi')}}</div>
     <template v-else>
       <header class="cv-head">
-        <nav class="cv-nav" :aria-label="t('翻唱')">
+        <nav class="cv-nav" :aria-label="t('翻唱')" @keydown="focusMenuButton">
           <button v-for="(label,i) in steps" :key="i" :aria-current="step===i?'step':undefined" :title="label"
             :data-cover-step="i" @click="step=i; assetsOpen=!audio && i===0">
             <b>{{i+1}}</b><span>{{label}}</span>
@@ -1060,11 +1085,11 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             <div class="cv-pair">
               <button class="btn" data-guide="cover-pick-audio" @click="pickAudio()" :disabled="busy"
                 :class="{'drop-ready':audioOver==='source'}" :title="t('拖入音频 / 点击选择')"
-                @dragover.prevent.stop="allowAudioDrop($event,'source')" @dragleave="audioOver=''"
+                @dragover.prevent.stop="allowAudioDrop($event,'source')" @dragleave="leaveAudioDrop($event,'source')"
                 @drop.prevent.stop="dropAudio($event,'source')">{{t('导入整曲')}}</button>
               <button class="btn" data-guide="cover-pick-lead" @click="pickAudio('',true)" :disabled="busy"
                 :class="{'drop-ready':audioOver==='lead'}" :title="t('拖入音频 / 点击选择')"
-                @dragover.prevent.stop="allowAudioDrop($event,'lead')" @dragleave="audioOver=''"
+                @dragover.prevent.stop="allowAudioDrop($event,'lead')" @dragleave="leaveAudioDrop($event,'lead')"
                 @drop.prevent.stop="dropAudio($event,'lead')">{{t('已有干声')}}</button>
             </div>
             <div v-if="audio" class="file-list">
@@ -1077,9 +1102,9 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
             </div>
             <small v-else class="muted">WAV · FLAC · MP3 · M4A · OGG</small>
           <div v-if="missingFiles.length" class="cv-err" role="alert">{{ t('源文件缺失，请重新关联后再生成。') }}</div>
-            <button v-if="audio && !preInst && !missingFiles.length" class="btn sm" @click="pickBacking()" :disabled="busy"
+            <button v-if="audio && !preInst && !missingFiles.length" class="btn sm" data-cover-pick-backing @click="pickBacking()" :disabled="busy"
               :class="{'drop-ready':audioOver==='backing'}" :title="t('拖入音频 / 点击选择')"
-              @dragover.prevent.stop="allowAudioDrop($event,'backing')" @dragleave="audioOver=''"
+              @dragover.prevent.stop="allowAudioDrop($event,'backing')" @dragleave="leaveAudioDrop($event,'backing')"
               @drop.prevent.stop="dropAudio($event,'backing')">
               <Icon name="plus" :size="13"/>{{t('配对伴奏')}}
             </button>
@@ -1318,7 +1343,7 @@ onBeforeUnmount(() => { if (off) { try { off(); } catch (e) {} off = null; } });
           </div>
         </div>
             <div v-else-if="audio" class="cv-row">
-              <button class="btn sm" @click="pickBacking">{{t('配对伴奏')}}</button>
+              <button class="btn sm" :disabled="busy" @click="pickBacking()">{{t('配对伴奏')}}</button>
               <span class="muted small">{{t('仅导出干声')}}</span>
             </div>
             <div v-if="withBacking" class="cv-row">

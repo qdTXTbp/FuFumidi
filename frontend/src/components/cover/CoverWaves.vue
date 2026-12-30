@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import { t } from '../../core/i18n.js';
 import Icon from '../Icon.vue';
 import { takeClock as clock } from '../../core/cover_takes.js';
@@ -56,7 +56,7 @@ function receivePreview(next) {
   drag.value=next?.range || null;
   audition.value=next?.seek ?? null;
 }
-watch([()=>tracks.value.map(r=>r.row?.path||'').join('\n'),magnification],()=>{
+watch([()=>tracks.value.map(r=>r.row?.path||'').join('\n'),()=>props.selected,magnification],()=>{
   gestureLayer.value?.cancel();
 });
 watch(() => props.position, value => {
@@ -69,7 +69,8 @@ watch(() => props.position, value => {
 function zoom(factor) {
   magnification.value = Math.max(1,Math.min(8, magnification.value * factor));
   const el = main.value;
-  if (el) requestAnimationFrame(() => {
+  if (el) nextTick(() => {
+    if (!el.isConnected || el !== main.value) return;
     el.scrollLeft = Math.max(0,props.position / (props.duration || 1) * el.scrollWidth - el.clientWidth / 2);
   });
 }

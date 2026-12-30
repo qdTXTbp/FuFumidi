@@ -17,6 +17,13 @@ test('a moved selection keeps duration and rejects stale or unavailable ranges',
   assert.deepEqual(regionPreview(10,interval,'move',3.7,-7),{range:{start:0,end:1}});
   assert.equal(regionPreview(2,interval,'move',.5,1),null);
 });
+test('grabbing either edge of the playhead preserves its offset, while timebar clicks are absolute',()=>{
+  assert.deepEqual(regionPreview(10,null,'seek',4.2,4.2,.2),{seek:4});
+  assert.deepEqual(regionPreview(10,null,'seek',3.8,5,-.2),{seek:5.2});
+  assert.deepEqual(regionPreview(10,null,'seek',3.8,5),{seek:5});
+  assert.deepEqual(regionPreview(10,null,'seek',4.2,0,.2),{seek:0});
+  assert.equal(regionPreview(10,null,'seek',4.2,5,NaN),null);
+});
 test('backwards drawing, taps, and playhead seek resolve in local seconds',()=>{
   assert.deepEqual(regionPreview(10,null,'new',4,2),{range:{start:2,end:4}});
   assert.deepEqual(regionPreview(10,null,'new',2,2.05),{seek:2.05});

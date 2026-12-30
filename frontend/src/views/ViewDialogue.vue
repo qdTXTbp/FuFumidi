@@ -30,7 +30,7 @@ const progressText=computed(()=>{
 const playing=ref(''), audioProgress=ref(0);
 const referenceWave=ref(null),takeWave=ref(null),waveLoading=ref(false),starting=ref(false);
 let waveTicket=0;
-let frame,player,objectURL,playTicket=0,request=0,alive=true,active=false,sequence=0,offProgress;
+let frame,player,objectURL,playTicket=0,request=0,scanTicket=0,alive=true,active=false,sequence=0,offProgress;
 const newRow=(text='',checked=true)=>({id:'r'+(++sequence),checked,text,take:null});
 const rows=ref([newRow()]);
 const role=computed(()=>voices.value.find(row=>row.key===voice.value));
@@ -163,7 +163,7 @@ function useReference(item){
 async function loadReferences(){
   const ticket=++request;
   references.value=[];useReference(null);
-  if(!voice.value||!bridge?.dialogueRefs)return;
+  if(!active||!voice.value||!bridge?.dialogueRefs){picking.value=false;return;}
   picking.value=true;
   try{
     const data=await bridge.dialogueRefs(voice.value);
@@ -175,11 +175,12 @@ async function loadReferences(){
   finally{if(ticket===request)picking.value=false;}
 }
 async function scan(choose=false){
-  if(!bridge?.gptVoices||pending.value)return;
+  if(!active||!bridge?.gptVoices||pending.value)return;
+  const ticket=++scanTicket;
   scanning.value=true;message.value='';
   try{
     const data=await bridge.gptVoices(choose);
-    if(!alive||data?.canceled)return;
+    if(ticket!==scanTicket||!alive||data?.canceled)return;
     if(data?.error)throw Error(data.error);
     runtime.value=data?.runtime||null;
     voices.value=data?.voices||[];
@@ -191,20 +192,21 @@ async function scan(choose=false){
     voice.value=available?next:'';
     if(!versions.value.includes(version.value))version.value=versions.value.includes('v5turbo')?'v5turbo':versions.value[0]||'';
     if(previous===voice.value&&voice.value&&(choose||!reference.value))await loadReferences();
-  }catch(err){issue(err);}
-  finally{scanning.value=false;}
+  }catch(err){if(ticket===scanTicket)issue(err);}
+  finally{if(ticket===scanTicket)scanning.value=false;}
 }
 async function pickReference(){
-  if(!bridge?.dialoguePick||pending.value)return;
+  if(!active||!bridge?.dialoguePick||pending.value)return;
+  const ticket=++request;
   picking.value=true;message.value='';
   try{
     const data=await bridge.dialoguePick();
-    if(!alive||data?.canceled)return;
+    if(ticket!==request||!alive||data?.canceled)return;
     if(!data?.item?.key)throw Error(data?.error||t('读取文件失败'));
     references.value=[data.item,...references.value.filter(x=>x.key!==data.item.key)];
     useReference(data.item);
-  }catch(err){issue(err);}
-  finally{picking.value=false;}
+  }catch(err){if(ticket===request)issue(err);}
+  finally{if(ticket===request)picking.value=false;}
 }
 watch(voice,()=>{if(voice.value)message.value='';loadReferences();},{flush:'sync'});
 watch(model,key=>{steps.value=defaultSteps(key);consent.value=false;});
@@ -342,9 +344,15 @@ async function save(insert){
 
 onMounted(()=>{active=true;scan();});
 onActivated(()=>{if(!active){active=true;scan();if(reference.value&&!referenceWave.value)updateReference(reference.value);}});
-onDeactivated(()=>{active=false;waveTicket++;waveLoading.value=false;stop();});
+function leaveDialogue(){
+  active=false;
+  ++request;++scanTicket;++waveTicket;
+  picking.value=scanning.value=waveLoading.value=false;
+  stop();
+}
+onDeactivated(leaveDialogue);
 onBeforeUnmount(()=>{
-  active=false;alive=false;++request;++waveTicket;stop();offProgress?.();offProgress=null;
+  alive=false;leaveDialogue();offProgress?.();offProgress=null;
   if(running.value)cancel();
   const keys=rows.value.map(row=>row.take?.key);
   rows.value=[];drop(keys);

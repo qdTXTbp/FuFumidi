@@ -20,18 +20,21 @@ function sample(root,e) {
 function begin(e,state) {
   if(props.disabled || !props.duration) return false;
   const anchor=sample(state.root,e);
-  const action=e.target.closest('[data-wave]')?.dataset.wave || 'new';
+  const handle=e.target.closest('[data-wave]');
+  const action=handle?.dataset.wave || 'new';
+  const grabOffset=handle?.classList.contains('playhead') ? anchor-cursor.value : 0;
   const source=props.selection;
-  if(action==='seek' || action==='new') preview(regionPreview(props.duration,source,'seek',anchor,anchor));
-  return {anchor,action,source};
+  if(action==='seek' || action==='new') preview(regionPreview(props.duration,source,'seek',anchor,anchor,grabOffset));
+  else if(source) preview({range:source});
+  return {anchor,action,source,grabOffset};
 }
 function preview(next) {
   draft.value=next;
   emit('preview',next);
 }
 function move(e,{root,payload}) {
-  const {anchor,action,source}=payload;
-  preview(regionPreview(props.duration,source,action,anchor,sample(root,e)));
+  const {anchor,action,source,grabOffset}=payload;
+  preview(regionPreview(props.duration,source,action,anchor,sample(root,e),grabOffset));
 }
 function publish(value) {
   if (!value || props.disabled) return;
@@ -44,7 +47,7 @@ function publish(value) {
 function finish(e,{root,payload,moved}) {
   const value=moved ? draft.value :
     payload.action==='start' || payload.action==='end' ? null :
-    regionPreview(props.duration,null,'seek',payload.anchor,sample(root,e));
+    regionPreview(props.duration,null,'seek',payload.anchor,sample(root,e),payload.grabOffset);
   preview(null);
   publish(value);
 }
@@ -71,7 +74,7 @@ defineExpose({cancel});
     <div class="timebar" data-wave="seek" role="slider" :aria-label="t('播放位置')" :aria-disabled="disabled||!duration"
       :tabindex="disabled||!duration?-1:0" :aria-valuemax="duration" :aria-valuenow="cursor"
       :aria-valuetext="clock(cursor)" @keydown="keyboard"></div>
-    <div v-if="display" class="highlight" :style="{left:pct(display.start),width:pct(display.end-display.start)}"
+    <div v-if="display && duration>0" class="highlight" :style="{left:pct(display.start),width:pct(display.end-display.start)}"
       data-wave="move" :title="t('移动选区')" role="slider" :aria-label="t('移动选区')" :aria-disabled="disabled"
       :aria-valuemax="duration-(display.end-display.start)" :aria-valuenow="display.start"
       :aria-valuetext="clock(display.start)+' – '+clock(display.end)" :tabindex="disabled?-1:0" @keydown.self="keyboard">

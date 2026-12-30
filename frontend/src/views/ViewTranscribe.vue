@@ -1,5 +1,6 @@
 <script setup>
 import TranscribeModelBar from '../components/TranscribeModelBar.vue';
+import { focusMenuButton } from '../core/menu.js';
 import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
 import { catalogId, pianoOptions, drumStrategy } from '../core/transcribe-models.js';
 import { onActivated, onDeactivated } from 'vue';
@@ -28,6 +29,7 @@ import { playDoneChime } from '../core/sfx.js';
 import NumSlider from '../components/NumSlider.vue';
 import QueueOrder from '../components/creation/QueueOrder.vue';
 import {drainPending,jobPositions,mediaInput,reorderJobs,sourceKey} from '../core/creation-queue.js';
+import {isFileDrag,leftDropZone} from '../core/creation/file-drop.js';
 import { fidelityDefaults, normalizeFidelity, fidelityOptions, canReviewDrums } from '../core/transcribe-fidelity.js';
 import { parseMidi, buildSong, encodeMidi } from '../core/midi.js';
 
@@ -352,9 +354,15 @@ const sepCatCounts = computed(() => {
 // VR / UVR 去噪模型的音轨名来自权重本身（pymss 的 primary/secondary_stem，通常「Noise / No No Noise」），
 // 不是人声/伴奏那一套 —— 面板上别再摆出「人声 / 伴奏」让用户以为能选。
 const sepIsVr = computed(() => /(^|[^a-z])(vr|uvr)/i.test(String((currentSep.value && currentSep.value.arch) || '')));
-function onDocKeydown(e) { if (e && e.key === 'Escape' && sepPickerOpen.value) sepPickerOpen.value = false; }
+function closePickers(e) {
+  if (e?.defaultPrevented || e?.isComposing) return;
+  e?.preventDefault();
+  e?.stopPropagation();
+  sepPickerOpen.value=false;
+  presetMgrOpen.value=false;
+}
 function pickSep(m) {
-  if (!m) return;
+  if (!m || locked.value || mode.value!=='separate') return;
   if (!m.exists) { toast(t('该模型未下载，请先到') + t('模型管理') + t('下载'), 'warn'); return; }
   // 已下载但跑不动（缺 .yaml 配置）的模型：在这里拦住并说清原因，
   // 不要等用户点了「开始分离」才在引擎里炸「该模型缺少配置文件」。
@@ -900,6 +908,7 @@ const sumTime = computed(() => {
 const pendingCount = computed(() => queue.filter(i => i.status === 'pending').length);
 const selecting=ref(false), confirming=ref(false);
 const locked=computed(()=>running.value || busy.value || sepBusy.value || confirming.value);
+watch([mode,locked],()=>closePickers());
 const lockText=computed(()=>locked.value?t('处理中，设置已锁定'):'');
 const canStart=computed(()=>isDesktop&&!locked.value&&!activeModelMissing.value&&
   (pendingCount.value>0 || (chainMode.value&&queues.some(q=>q.id!==activeQid.value&&pendingItemsOf(q).length))));
@@ -1314,13 +1323,14 @@ function pickFolder(){
   });
 }
 const dropOver=ref(false);
+watch([mode,sepBusy,selecting,confirming],()=>{dropOver.value=false;});
 function allowFiles(e){
-  const allowed=!sepBusy.value&&!selecting.value&&!confirming.value;
+  const allowed=!sepBusy.value&&!selecting.value&&!confirming.value&&isFileDrag(e.dataTransfer,mode.value==='separate');
   dropOver.value=allowed;
   if(e.dataTransfer)e.dataTransfer.dropEffect=allowed?'copy':'none';
 }
 function leaveFiles(e){
-  if(!e.currentTarget.contains(e.relatedTarget))dropOver.value=false;
+  if(leftDropZone(e))dropOver.value=false;
 }
 function onDrop(e) {
   dropOver.value=false;
@@ -1530,7 +1540,16 @@ const presetModelHint = computed(() => {
   return (modelPreset.value[key] ? t('本模型使用你指定的预设：') : t('本模型默认预设：')) + nm;
 });
 
+// The bridge writes all presets and bindings to the same file. Keep local
+// changes immediate, and persist them in the order the user made them.
+let presetWrites=Promise.resolve(), presetRead=0;
+function writePreset(operation) {
+  const result=presetWrites.then(operation);
+  presetWrites=result.catch(()=>{});
+  return result;
+}
 async function loadPresets() {
+  const request=++presetRead;
   const local = !bridge || !bridge.presets;
   let list = [], builtins = [];
   const useWebFallback = () => {
@@ -1543,18 +1562,25 @@ async function loadPresets() {
     useWebFallback();
   } else {
     try {
+      const pending=presetWrites;
+      await pending;
+      if (request!==presetRead) return;
       const r = await bridge.presets.list();
+      if (request!==presetRead) return;
       if (r && r.ok && r.presets && Object.keys(r.presets).length) {
         list = Object.entries(r.presets).map(([name, val]) => ({ name, ...val }));
         builtins = r.builtins || [];
         modelDefaults.value = r.model_defaults || {};
-        modelPreset.value = r.model_preset || {};
+        if (pending===presetWrites) modelPreset.value = r.model_preset || {};
       } else {
         // 桌面端后端预设意外为空/失败时兜底前端内置，避免预设列表空导致「应用」无反应
         toast(t('加载预设失败：') + ((r && r.error) || t('返回空列表')) + t('，已使用内置预设'), 'warn');
         useWebFallback();
       }
-    } catch (e) { useWebFallback(); }
+    } catch (e) {
+      if (request!==presetRead) return;
+      useWebFallback();
+    }
   }
   presets.list.splice(0, presets.list.length, ...list);
   presets.builtins.splice(0, presets.builtins.length, ...builtins);
@@ -1719,36 +1745,30 @@ watch([mode, umodel, msSize, pmodel], autoApplyForCurrentModel);
 
 // 行内「应用」按钮：应用当前选中的预设并给出反馈
 async function applySelectedPreset() {
-  if (!presetSel.value) { toast(t('请先选择预设'), 'warn'); return; }
-  if (applyPreset(presetSel.value)) {
-    await bindPresetToCurrentModel(presetSel.value);
-    toast(t('已应用预设：') + presetSel.value, 'ok');
+  const name=presetSel.value;
+  if (!name) { toast(t('请先选择预设'), 'warn'); return; }
+  if (!locked.value && applyPreset(name)) {
+    toast(t('已应用预设：') + name, 'ok');
+    await bindPresetToCurrentModel(name);
   }
 }
 
 /** 用户手动应用预设 = 指定「当前模型用它」→ 写回 model_preset。这就是「记住用户的选择」。 */
 async function bindPresetToCurrentModel(name) {
   const key = currModelKey();
-  if (bridge && bridge.presets && bridge.presets.setModelPreset) {
-    try {
-      const r = await bridge.presets.setModelPreset(key, name);
-      if (r && r.ok) { modelPreset.value = r.model_preset || {}; return; }
-    } catch (e) {}
-  }
-  modelPreset.value = { ...modelPreset.value, [key]: name };   // 网页版：只留在内存里
+  const map = { ...modelPreset.value };
+  if (name) map[key] = name;
+  else delete map[key];
+  modelPreset.value = map;
+  if (!bridge?.presets?.setModelPreset) return;
+  const r=await writePreset(()=>bridge.presets.setModelPreset(key,name)).catch(()=>null);
+  if (!r?.ok || r.saved===false) toast(t('设置保存失败，请重试。'),'warn');
 }
 
 /** 「恢复该模型默认」：解绑本模型的用户指定，回到内置默认。 */
-async function restoreModelDefault() {
-  const key = currModelKey();
-  if (bridge && bridge.presets && bridge.presets.setModelPreset) {
-    try {
-      const r = await bridge.presets.setModelPreset(key, '');
-      if (r && r.ok) modelPreset.value = r.model_preset || {};
-    } catch (e) {}
-  } else {
-    const m = { ...modelPreset.value }; delete m[key]; modelPreset.value = m;
-  }
+function restoreModelDefault() {
+  if (locked.value) return;
+  void bindPresetToCurrentModel('');
   lastModelKey = '';                     // 强制重新套用
   autoApplyForCurrentModel();
   toast(t('已恢复该模型默认预设'));
@@ -1768,60 +1788,44 @@ function onModeChange(m) {
 }
 async function savePreset() {
   if (!bridge || !bridge.presets) { toast(t('请使用桌面版保存预设'), 'warn'); return; }
+  const sourceMode=mode.value;
+  const params = collectPresetParams();
   const name = await app.promptDialog({ title: t('保存预设'), value: '' });
   if (!name || !name.trim()) return;
   // ★ 预设存**全量快照**（collectPresetParams），不是发给引擎的稀疏 cfg ——
   //   否则"保存当前参数"只会存下被显式改动过的那几项，应用时还原不回来。
-  const params = collectPresetParams();
   try {
-    const r = await bridge.presets.save(name.trim(), mode.value, params);
+    const r = await writePreset(()=>bridge.presets.save(name.trim(), sourceMode, params));
     if (r && r.ok) { toast(t('预设已保存'), 'ok'); loadPresets(); }
     else toast(t('保存预设失败：') + ((r && r.error) || ''), 'warn');
   } catch (e) {}
 }
 async function delPreset() {
-  if (!bridge || !bridge.presets || !presetSel.value) return;
-  if (!await app.confirmDialog({ msg: t('删除预设「') + presetSel.value + t('」') + t('？') })) return;
-  try {
-    const r = await bridge.presets.delete(presetSel.value);
-    if (r && r.ok) { toast(t('预设已删除'), 'ok'); loadPresets(); }
-  } catch (e) {}
+  const name=presetSel.value;
+  if (!name || presets.builtins.includes(name)) return;
+  await mgrDelete(name);
 }
-const presetButton=ref(null), presetDialog=ref(null), orderingPreset=ref(false);
+const orderingPreset=ref(false);
 async function openPresetMgr() {
   if(locked.value)return;
   presetMgrOpen.value=true;
-  await nextTick();
-  presetDialog.value?.querySelector('button')?.focus();
   await loadPresets();
 }
-function presetKeys(e){
-  if(e.key==='Escape'){
-    e.preventDefault();e.stopPropagation();
-    presetMgrOpen.value=false;
-  } else if(e.key==='Tab'){
-    const controls=[...e.currentTarget.querySelectorAll('button:not(:disabled)')];
-    if(e.target===(e.shiftKey?controls[0]:controls.at(-1))){
-      e.preventDefault();(e.shiftKey?controls.at(-1):controls[0])?.focus();
-    }
-  }
-}
-watch(presetMgrOpen,open=>{if(!open)nextTick(()=>presetButton.value?.focus());});
 async function mgrApply(name) {
-  if (applyPreset(name)) {
-    await bindPresetToCurrentModel(name);
-    if (bridge && bridge.presets && bridge.presets.lastUsed) {
-      try { await bridge.presets.lastUsed(name); } catch (e) {}
-    }
-  }
+  if (locked.value || orderingPreset.value || !applyPreset(name)) return;
   presetMgrOpen.value = false;
   toast(t('已应用预设：') + name, 'ok');
+  const saved=bindPresetToCurrentModel(name);
+  if (bridge?.presets?.lastUsed) {
+    try { await writePreset(()=>bridge.presets.lastUsed(name)); } catch (e) {}
+  }
+  await saved;
 }
 async function mgrDelete(name) {
   if (!bridge || !bridge.presets) return;
   if (!await app.confirmDialog({ msg: t('删除预设「') + name + t('」') + t('？') })) return;
   try {
-    const r = await bridge.presets.delete(name);
+    const r = await writePreset(()=>bridge.presets.delete(name));
     if (r && r.ok) { toast(t('预设已删除'), 'ok'); await loadPresets(); }
     else toast(t('删除失败：') + ((r && r.error) || ''), 'warn');
   } catch (e) {}
@@ -1829,7 +1833,7 @@ async function mgrDelete(name) {
 async function mgrRestore() {
   if (!bridge || !bridge.presets || !bridge.presets.restore) return;
   try {
-    const r = await bridge.presets.restore();
+    const r = await writePreset(()=>bridge.presets.restore());
     if (r && r.ok) { toast(t('已恢复全部内置预设'), 'ok'); await loadPresets(); }
     else toast(t('恢复失败'), 'warn');
   } catch (e) {}
@@ -1841,7 +1845,7 @@ async function movePreset(from,target,before) {
   if(!reorderJobs(copy,copy.map(p=>p.name),from,target,before,p=>p.name))return;
   orderingPreset.value=true;
   try {
-    const reply=await bridge.presets.reorderTo(from,copy.findIndex(p=>p.name===from));
+    const reply=await writePreset(()=>bridge.presets.reorderTo(from,copy.findIndex(p=>p.name===from)));
     if(reply?.ok)await loadPresets();
     else toast(t('排序失败'),'warn');
   } catch {toast(t('排序失败'),'warn');}
@@ -2280,8 +2284,8 @@ async function previewItem(it){
     if(epoch===previewEpoch){stopSourceAudio();toast(t('原音频试听失败：')+e.message,'warn');}
   }
 }
-onDeactivated(()=>{stopSourceAudio();dropOver.value=false;presetMgrOpen.value=false;});
-watch(()=>creation.opened,value=>{if(value)stopSourceAudio();});
+onDeactivated(()=>{stopSourceAudio();dropOver.value=false;closePickers();});
+watch(()=>creation.opened,value=>{if(value){stopSourceAudio();closePickers();}});
 /** 试听转录 MIDI：结果已自动入库，按输出路径找到对应曲目直接播放。 */
 function playMidiResult() {
   if (!lastOut.value) return;
@@ -2446,7 +2450,6 @@ onActivated(() => {
 });
 let offLog = null, offRefine = null, offModelProg = null, offSeparate = null, offSepProg = null;
 onMounted(() => {
-  window.addEventListener('keydown', onDocKeydown);   // 模型选择抽屉：Esc 关闭
   loadQueue();
   loadPresets();
   loadMsPresets();
@@ -2534,7 +2537,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopSourceAudio();
   try { delete window.__fufumidiTranscribe; } catch (e) {}
-  try { window.removeEventListener('keydown', onDocKeydown); } catch (e) {}
   if (trTimer) clearInterval(trTimer);
   if (offLog) offLog();
   if (offRefine) offRefine();
@@ -2556,7 +2558,7 @@ onBeforeUnmount(() => {
       </div>
     </CreationHeading>
 
-      <div class="tr-modes" :title="lockText" role="group" :aria-label="t('引擎模式')">
+      <div class="tr-modes" :title="lockText" role="group" :aria-label="t('引擎模式')" @keydown="focusMenuButton">
         <button class="tr-mode" :disabled="locked||selecting" :class="{ active: mode === 'universal' }" :aria-pressed="mode === 'universal'" data-guide="mode-universal" @click="onModeChange('universal')">
           <Icon name="transcribe" :size="18" /><b>{{ t('通用识别') }}</b>
         </button>
@@ -2779,11 +2781,11 @@ onBeforeUnmount(() => {
       <div v-if="mode === 'separate'" class="tr-submodels">
         <ModelCatalogLinks group="audio"><div class="fb-label">{{ t('处理模型') }}</div></ModelCatalogLinks>
         <div class="fu-ctl tr-pills">
-          <button class="fu-ctl tr-pill active" @click="sepPickerOpen = true">
+          <button class="fu-ctl tr-pill active" aria-haspopup="dialog" :aria-expanded="sepPickerOpen" @click="sepPickerOpen = true">
             {{ currentSep ? currentSep.name : t('内置 Demucs') }}
             <i v-if="currentSep" class="fu-badge ms-badge">{{ currentSep.exists ? fmtSize2(currentSep.size) : t('未下载') }}</i>
           </button>
-          <button class="fu-ctl tr-pill ghost-like" @click="sepPickerOpen = true"><Icon name="search" :size="13" />{{ t('更换模型') }}</button>
+          <button class="fu-ctl tr-pill ghost-like" aria-haspopup="dialog" :aria-expanded="sepPickerOpen" @click="sepPickerOpen = true"><Icon name="search" :size="13" />{{ t('更换模型') }}</button>
         </div>
 
       </div>
@@ -2791,30 +2793,31 @@ onBeforeUnmount(() => {
       <!-- 模型选择抽屉（搜索 + 分类 + 网格） -->
       <Teleport to="body">
       <Transition name="sepFade">
-        <div v-if="sepPickerOpen" class="sep-scrim" @click.self="sepPickerOpen = false">
+        <div v-if="sepPickerOpen" class="sep-scrim" v-focus-trap role="dialog" aria-modal="true"
+             :aria-label="t('选择音频处理模型')" @keydown.esc="closePickers" @click.self="sepPickerOpen = false">
           <div class="sep-pane">
             <div class="sep-head">
               <b><Icon name="box" :size="15" /> {{ t('选择音频处理模型') }}</b>
               <span class="sep-head-n">{{ sepModelsFiltered.length }} / {{ sepModels.length }}</span>
-              <button class="icon-btn" style="margin-left:auto" @click="sepPickerOpen = false"><Icon name="close" :size="15" /></button>
+              <button class="icon-btn" style="margin-left:auto" :aria-label="t('关闭')" @click="sepPickerOpen = false"><Icon name="close" :size="15" /></button>
             </div>
             <div class="sep-tools">
               <label class="sep-search">
                 <Icon name="search" :size="14" />
-                <input class="text-input" v-model="sepQuery" :placeholder="t('搜索模型名称 / 架构 / 用途…')">
-                <button v-if="sepQuery" class="icon-btn" @click="sepQuery = ''"><Icon name="close" :size="12" /></button>
+                <input class="text-input" ref="sepSearch" autofocus v-model="sepQuery" :aria-label="t('搜索模型名称 / 架构 / 用途…')" :placeholder="t('搜索模型名称 / 架构 / 用途…')">
+                <button v-if="sepQuery" class="icon-btn" :aria-label="t('清空搜索')" @click="sepQuery = ''; $refs.sepSearch.focus()"><Icon name="close" :size="12" /></button>
               </label>
-              <div class="fu-ctl tr-pills">
-                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'all' }" @click="sepCat = 'all'">{{ t('全部') }}<i class="sep-cnt">{{ sepCatCounts.all }}</i></button>
-                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'separate' }" @click="sepCat = 'separate'">{{ t('人声分离') }}<i class="sep-cnt">{{ sepCatCounts.separate }}</i></button>
-                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'multi' }" @click="sepCat = 'multi'">{{ t('多轨分离') }}<i class="sep-cnt">{{ sepCatCounts.multi }}</i></button>
-                <button class="fu-ctl tr-pill" :class="{ active: sepCat === 'repair' }" @click="sepCat = 'repair'">{{ t('修复 · 去噪') }}<i class="sep-cnt">{{ sepCatCounts.repair }}</i></button>
-                <button class="fu-ctl tr-pill ghost-like" :class="{ active: sepOnlyReady }" :title="t('已下载但缺配置文件的模型跑不起来，勾上就看不到它们')" @click="sepOnlyReady = !sepOnlyReady">{{ t('只显示可用') }}</button>
+              <div class="fu-ctl tr-pills" @keydown="focusMenuButton">
+                <button v-for="[id,label] in [['all','全部'],['separate','人声分离'],['multi','多轨分离'],['repair','修复 · 去噪']]" :key="id"
+                  class="fu-ctl tr-pill" :class="{ active: sepCat===id }" :aria-pressed="sepCat===id" @click="sepCat=id">{{ t(label) }}<i class="sep-cnt">{{ sepCatCounts[id] }}</i></button>
+                <button class="fu-ctl tr-pill ghost-like" :class="{ active: sepOnlyReady }" :aria-pressed="sepOnlyReady" :title="t('已下载但缺配置文件的模型跑不起来，勾上就看不到它们')" @click="sepOnlyReady = !sepOnlyReady">{{ t('只显示可用') }}</button>
               </div>
             </div>
 
             <div class="sep-list">
-              <div v-for="m in sepModelsFiltered" :key="m.id" class="sep-item" :class="{ sel: sepModel === m.id, off: !m.exists && !m.downloadable }" @click="m.exists && pickSep(m)">
+              <div v-for="m in sepModelsFiltered" :key="m.id" class="sep-item" role="group" :aria-label="m.name"
+                :class="{ sel: sepModel === m.id, off: !m.exists && !m.downloadable, available: m.exists && !installs[m.id]?.active }"
+                @click="m.exists && !installs[m.id]?.active && pickSep(m)">
                 <div class="si-head">
                   <span class="si-ic"><Icon :name="sepKindIcon(m)" :size="14" /></span>
                   <span class="si-arch">{{ m.arch }}</span>
@@ -2832,7 +2835,8 @@ onBeforeUnmount(() => {
                       <button v-else-if="!m.exists && m.downloadable" class="btn sm" @click.stop="installModel(m.id)">
                         <Icon name="download" :size="13"/>{{ t('下载') }}
                       </button>
-                      <button v-else-if="m.exists && m.sepReady!==false" class="btn sm" @click.stop="pickSep(m)">{{ sepModel===m.id ? t('使用中') : t('使用') }}</button>
+                      <button v-else-if="m.exists && m.sepReady!==false" class="btn sm" :aria-pressed="sepModel===m.id" @click.stop="pickSep(m)">{{ sepModel===m.id ? t('使用中') : t('使用') }}</button>
+                      <button v-else-if="m.exists" class="btn sm ghost" @click.stop="pickSep(m)">{{ t('不可用') }}</button>
                 </div>
               </div>
               <div v-if="!sepModelsFiltered.length" class="sep-none">{{ sepModels.length ? (sepOnlyReady && !sepQuery.trim() && sepCat === 'all' ? t('本机没有「已下载且可用」的处理模型（缺配置的下载后也跑不起来）；取消勾选「只显示可用」可查看全部') : t('没有匹配的模型（清空搜索或换分类）')) : t('没有可选模型（请到模型管理查看）') }}</div>
@@ -3083,7 +3087,7 @@ onBeforeUnmount(() => {
               <button class="btn sm" @click="applySelectedPreset()">{{ t('应用') }}</button>
               <button class="btn sm" @click="savePreset"><Icon name="plus" :size="13" />{{ t('保存') }}</button>
               <button class="btn sm ghost danger" :disabled="!presetSel || presets.builtins.includes(presetSel)" @click="delPreset"><Icon name="trash" :size="13" />{{ t('删除') }}</button>
-              <button ref="presetButton" class="btn sm ghost" @click="openPresetMgr"><Icon name="menu" :size="13" /> {{ t('管理') }}</button>
+              <button class="btn sm ghost" aria-haspopup="dialog" :aria-expanded="presetMgrOpen" @click="openPresetMgr"><Icon name="menu" :size="13" /> {{ t('管理') }}</button>
               <button class="btn sm ghost tr-reset" @click="restoreModelDefault" :title="t('解绑本模型的自定义预设，回到内置默认')">{{ t('恢复该模型默认') }}</button>
             </div>
           </div>
@@ -3186,10 +3190,10 @@ onBeforeUnmount(() => {
     <!-- 预设管理 -->
     <Transition name="ov">
       <div v-if="presetMgrOpen" class="preset-mgr-overlay" @click.self="presetMgrOpen = false">
-      <div class="preset-mgr-card" role="dialog" aria-modal="true" :aria-label="t('参数预设管理')" ref="presetDialog" @keydown="presetKeys">
+      <div class="preset-mgr-card" v-focus-trap role="dialog" aria-modal="true" :aria-label="t('参数预设管理')" @keydown.esc="closePickers">
         <div class="preset-mgr-head">
           <b>{{ t('参数预设管理') }}</b>
-          <button class="icon-btn" @click="presetMgrOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+          <button class="icon-btn" @click="presetMgrOpen = false" :aria-label="t('关闭')" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
         </div>
         <div class="preset-mgr-list">
           <div v-if="!presets.list.length" class="muted small" style="padding:16px">{{ t('暂无预设') }}</div>
@@ -3418,8 +3422,9 @@ onBeforeUnmount(() => {
 .sep-cnt { font-style: normal; margin-left: 5px; font-size: var(--fs-xs); opacity: .72; font-variant-numeric: tabular-nums; }
 .sep-hint { font-size: var(--fs-sm); color: var(--stone); padding: 8px 16px; background: var(--surface-soft); border-bottom: 1px solid var(--hairline); margin-top: 10px; }
 .sep-list { flex: 1; overflow-y: auto; padding: 12px 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: var(--sp-2); align-content: start; }
-.sep-item { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 10px 12px; background: var(--surface); cursor: pointer; transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
-.sep-item:hover { border-color: var(--brand-coral); box-shadow: var(--shadow-sm); }
+.sep-item { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: 10px 12px; background: var(--surface); transition: border-color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
+.sep-item.available { cursor:pointer; }
+.sep-item.available:hover,.sep-item:focus-within { border-color: var(--brand-coral); box-shadow: var(--shadow-sm); }
 .sep-item.sel { border-color: var(--brand-coral); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-coral) 30%, transparent); }
 .sep-item.off { opacity: .45; cursor: not-allowed; }
 .si-head { display: flex; align-items: center; gap: var(--sp-2); }
@@ -3513,12 +3518,24 @@ onBeforeUnmount(() => {
 .sep-pane .si-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sep-item .si-arch { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .sep-pane .sep-item { min-width:0; }
-.sep-pane .sep-tools .tr-pills { flex:1 1 440px; flex-wrap:wrap; }
+.sep-pane .sep-tools .tr-pills { flex:1 1 440px; flex-wrap:wrap; min-width:0; }
 .sep-pane .sep-tools { gap:var(--sp-2); }
-.sep-pane .sep-search { min-width:0; }
+.sep-pane .sep-search { flex:1 1 210px; min-width:0; }
 .sep-list .si-foot { gap:var(--sp-1); flex-wrap:wrap; }
 .sep-pane .sep-list { grid-template-columns:repeat(auto-fill,minmax(min(254px,100%),1fr)); min-width:0; }
 .sep-pane .sep-item.sel { border-color:var(--brand-blue); box-shadow:0 0 0 2px color-mix(in srgb,var(--brand-blue) 20%,transparent); }
+@media(max-width:600px),(max-height:540px){
+  .sep-scrim,.preset-mgr-overlay { padding:var(--sp-2); }
+  .sep-pane,.preset-mgr-card { max-height:calc(100dvh - 2 * var(--sp-2)); max-width:100%; }
+  .preset-mgr-row,.preset-mgr-foot { flex-wrap:wrap; padding:var(--sp-2); }
+  .preset-mgr-row .pm-name { flex-basis:120px; }
+  .preset-mgr-list { padding:var(--sp-2); min-height:0; }
+  .sep-pane .sep-head { padding:var(--sp-2); flex-wrap:wrap; }
+  .sep-pane .sep-tools { padding:var(--sp-2); max-height:36dvh; overflow:auto; }
+  .sep-pane .tr-pills .tr-pill { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+  .sep-pane .sep-list { padding:var(--sp-2); min-height:min(120px,32dvh); }
+  .sep-pane .si-head { flex-wrap:wrap; }
+}
 @container trdesk (max-width: 639px) {
   .tr-layout .tr-drop { min-height:68px; padding:var(--sp-2); }
   .tr-layout .tr-drop-card { gap:var(--sp-2); }

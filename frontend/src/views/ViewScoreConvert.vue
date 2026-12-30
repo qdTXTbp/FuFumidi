@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onActivated, watch } from 'vue';
+import { onActivated, onDeactivated, watch } from 'vue';
+import { isFileDrag, leftDropZone } from '../core/creation/file-drop.js';
 import { useRoute, useRouter } from 'vue-router';
 import { takeConversion } from '../core/format-handoff.js';
 import { CHART_RAMP } from '../core/palette.js';
@@ -20,6 +21,9 @@ import { scoreSelection } from '../core/score-selection.js';
 //   识谱不可能 100% 准，用户得能一眼看出哪里错了，再导入编辑器手工修。
 import { ref, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
 import ScorePageDesk from '../components/creation/ScorePageDesk.vue';
+import ScoreTaskQueue from '../components/creation/ScoreTaskQueue.vue';
+import { createScoreQueue } from '../core/score-queue.js';
+import { sourceKey } from '../core/creation-queue.js';
 import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
 import Icon from '../components/Icon.vue';
 import CreationHeading from '../components/creation/CreationHeading.vue';
@@ -27,7 +31,11 @@ import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
 import { readScoreFile, importScoreBytes } from '../core/score-import.js';
 const directResults = ref<any[]>([]);
+const direct = createScoreQueue();
+const directKind = ref('');
+const addInput = ref<HTMLInputElement|null>(null);
 let directController: AbortController | undefined;
+let disposed = false;
 import { parseMidi } from '../core/midi.js';
 import { retryablePages, pagesSummary } from '../core/score-pages.js';
 
@@ -51,6 +59,8 @@ async function sheetResult(r:any,index:number){
 import {useCreationStore} from '../stores/creation.js';
 const creation=useCreationStore();
 const sourcePaths=ref<string[]>([]);
+const directIndex=computed(()=>Math.max(0,directResults.value.findIndex(row=>row.sourcePath===sourcePaths.value[0])));
+const canAppend=computed(()=>!!directKind.value&&(!busy.value||!!direct.current&&!direct.stopping));
 const midiBytes = ref<Uint8Array | null>(null);
 async function reviewInProject(){
   if(!midiBytes.value)return;
@@ -315,14 +325,99 @@ async function run(cfg: any) {
   return await b.scoreToMidi(cfg);
 }
 
-function selectedInputs(items:any[]) {
+function selectedInputs(items:any[],expected='') {
   const selected=scoreSelection(items);
-  if (selected.error) {
-    err.value=selected.error==='mixed' ? t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。') :
+  if (selected.error || expected&&selected.kind!==expected) {
+    err.value=selected.error==='mixed'||!selected.error ? t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。') :
       selected.error==='format' ? t('PNG · JPG · PDF · MusicXML / MXL · MIDI · 支持多选') : t('拖进来的文件拿不到路径');
     return null;
   }
   return selected.inputs;
+}
+
+async function presentInputs(picked:any[]) {
+  info.value=null;midiBytes.value=null;tracks.value=[];directResults.value=[];
+  files.value=picked.map(it=>it.name||String(it.path||'').split(/[\\/]/).pop()||'page');
+  await loadOverlays([]);
+  sheetInputs.value=[];lastRun.value=null;pages.value=[];
+  sourcePaths.value=picked.map(item=>item?.path||'').filter(Boolean);
+}
+function directRows(inputs:any[],start=0) {
+  return inputs.map(({path},i)=>({id:start+i+1,path,name:path.split(/[\\/]/).pop()}));
+}
+function directName(row:{id:number,name:string}){return row.id+' · '+row.name;}
+function cancelDirect(row:any){
+  if(!row||direct.current!==row||row.cancelRequested)return;
+  row.cancelRequested=true;
+  directController?.abort();
+}
+async function processDirect(){
+  const b=bridge(),type=directKind.value;
+  busy.value=true;canceling.value=false;err.value='';
+  try{
+    while(!disposed){
+      const row=direct.next();
+      if(!row)break;
+      const {name,path}=row;
+      progress.value=0;progressText.value=name;
+      // Each file gets its own signal. Canceling one reader does not stop
+      // the remaining queue or discard files already converted.
+      const controller=directController=new AbortController();
+      try{
+        const bytes=type==='score'?await readScoreFile(b,path):await b.readBinary(path);
+        controller.signal.throwIfAborted();
+        if(!bytes)throw new Error(t('读取文件失败'));
+        let result:any;
+        if(type==='score'){
+          result=await importScoreBytes(bytes,name,controller.signal,(v:number)=>{progress.value=v;});
+        }else{
+          const midi=new Uint8Array(bytes),mid=parseMidi(midi);
+          result={bytes:midi,info:{notes:mid.tracks.reduce((n:number,tr:any)=>n+tr.notes.length,0)}};
+        }
+        controller.signal.throwIfAborted();
+        row.result={...result,kind:type,fileName:name,sourcePath:path};
+        direct.finish(row,'done');
+      }catch(e:any){
+        if(controller.signal.aborted||e?.name==='AbortError')direct.finish(row,'canceled');
+        else{
+          const message=e?.message||(typeof e==='string'?e:'');
+          row.error=type==='score'?message||t('转换失败'):t('无法解析 MIDI');
+          direct.finish(row,'error');
+        }
+      }finally{directController=undefined;progress.value=0;}
+    }
+    if(disposed)return;
+    const sources=[...direct.rows].sort((a,b)=>a.id-b.id);
+    const successes=sources.filter(row=>row.status==='done').map(row=>row.result);
+    if(successes.length){
+      // Retain the selected preview across a retry or append. A failed
+      // replacement also leaves the previous document and its sources intact.
+      const keep=successes.includes(directResults.value[directIndex.value]);
+      if(keep)files.value=sources.map(row=>row.name);
+      else await presentInputs(sources);
+      directResults.value=successes;
+      if(!keep)await applyResult(successes[0]);
+    }
+  }catch(e:any){
+    err.value=String(e?.message||e);
+  }finally{
+    direct.stopping=false;canceling.value=false;busy.value=false;progressText.value='';
+  }
+}
+function retryDirect(row:any){
+  if(!busy.value&&direct.retry(row))void processDirect();
+}
+function appendDirect(inputs:any[]){
+  if(!canAppend.value)return;
+  const valid=selectedInputs(inputs,directKind.value);
+  if(!valid)return;
+  const known=new Set(direct.rows.map(row=>sourceKey(row.path)));
+  const fresh=valid.filter(item=>!known.has(sourceKey(item.path)));
+  if(fresh.length<valid.length)app.toast(t('已跳过队列中的重复文件'),'info');
+  if(!fresh.length)return;
+  err.value='';
+  direct.append(directRows(fresh,direct.rows.length));
+  if(!busy.value)void processDirect();
 }
 
 /** 单选/多选/拖拽都汇到这里。空列表表示调起文件选择器。 */
@@ -341,7 +436,7 @@ async function convert(inputs: any[], label?: string) {
     const base = baseOpts();
     canceling.value = false;
     let r = await run({ ...base, inputs, sharedReader:true,previewRaster:true });
-    if(!r||r.canceled)return;
+    if(!r||r.canceled||canceling.value||disposed)return;
     // A picker can also supply unsupported paths via a typed filename.
     if (r.errorCode==='mixed') {
       err.value=t('不要混着选：图片 / PDF 是一类，MusicXML 是一类，MIDI 是一类。');
@@ -359,46 +454,14 @@ async function convert(inputs: any[], label?: string) {
       return;
     }
     async function replaceSource() {
-      info.value=null;midiBytes.value=null;tracks.value=[];directResults.value=[];
-      const picked=r.inputs||inputs||[];
-      files.value=picked.map((it:any)=>it.name||String(it.path||'').split(/[\\/]/).pop()||'page');
-      await loadOverlays([]);
-      sheetInputs.value=[];lastRun.value=null;pages.value=[];
-      sourcePaths.value=picked.map((item:any)=>item?.path||'').filter(Boolean);
+      direct.reset();
+      directKind.value='';
+      await presentInputs(r.inputs||inputs||[]);
     }
     if (r?.direct) {
-      directController = new AbortController();
-      const successes:any[]=[];
-      const failures: string[] = [];
-      for (const item of r.inputs) {
-        if (canceling.value) break;
-        const path = item.path, name = path.split(/[\\/]/).pop();
-        progressText.value = name;
-        try {
-          const bytes = r.kind === 'score' ? await readScoreFile(b,path) : await b.readBinary(path);
-          if (!bytes) throw new Error(t('读取文件失败'));
-          let result: any;
-          if (r.kind === 'score') result = await importScoreBytes(bytes,name,directController.signal,(v:number)=>{progress.value=v;});
-          else {
-            const mid = parseMidi(new Uint8Array(bytes));
-            result = {bytes:new Uint8Array(bytes),info:{notes:mid.tracks.reduce((n:number,tr:any)=>n+tr.notes.length,0)}};
-          }
-          successes.push({...result,kind:r.kind,fileName:name,sourcePath:path});
-        } catch (e:any) {
-          if (e?.name !== 'AbortError') {
-            // The MIDI reader may reject with a string instead of an Error.
-            const message = e?.message || (typeof e === 'string' ? e : '');
-            failures.push(name+' · '+(r.kind==='score' ? message || t('转换失败') : t('无法解析 MIDI')));
-          }
-        }
-      }
-      if (canceling.value) return;
-      if (successes.length) {
-        await replaceSource();
-        directResults.value=successes;
-        await applyResult(successes[0]);
-      }
-      err.value = failures.join('\n');
+      directKind.value=r.kind;
+      direct.reset(directRows(r.inputs));
+      await processDirect();
       return;
     }
     if ((r.previewRaster||r.needRaster) && Array.isArray(r.inputs)) {
@@ -437,10 +500,15 @@ async function convert(inputs: any[], label?: string) {
 const canceling = ref(false);
 /** 取消当前识别：主进程标记 canceled + 杀掉引擎子进程；界面在结果回来时收尾（busy 由 finally 复位）。 */
 async function cancelRun() {
+  if(direct.current){
+    canceling.value=true;
+    direct.stop();
+    cancelDirect(direct.current);
+    return;
+  }
   const b = bridge();
   if (!b || typeof b.scoreCancel !== 'function') return;
   canceling.value = true;
-  if (directController) { directController.abort(); return; }
   if(desk.value){desk.value.cancel();return;}
   try { await b.scoreCancel(); app.toast(t('正在取消…'), 'warn'); } catch (e) { /* 忽略 */ }
 }
@@ -521,23 +589,51 @@ async function retryPage(n: number) {
 async function pick() { await convert([]); }
 
 /** 拖拽导入：Electron 里 File 对象拿不到路径，走 preload 的 webUtils 桥。 */
+// A short MIDI read can finish between dragenter and drop. Keep the original
+// append target so that releasing the files never replaces that batch.
+let appendDrop:any[]|null=null;
+function leaveDrop(){
+  dropOn.value=false;
+  appendDrop=null;
+}
 function dragFiles(e:DragEvent) {
-  dropOn.value=!busy.value && !!e.dataTransfer?.types.includes('Files');
+  dropOn.value=(!busy.value||canAppend.value) && isFileDrag(e.dataTransfer);
+  if(dropOn.value&&busy.value&&!appendDrop)appendDrop=direct.rows;
   if(e.dataTransfer) e.dataTransfer.dropEffect=dropOn.value?'copy':'none';
 }
 function dragOut(e:DragEvent) {
-  if(!(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) dropOn.value=false;
+  if(leftDropZone(e))leaveDrop();
+}
+onDeactivated(leaveDrop);
+watch([busy,canAppend],()=>{dropOn.value=false;});
+function fileInputs(list:File[]){
+  const b=bridge();
+  try {
+    return list.map(f=>({path:b?.pathForFile?.(f),name:f.name}));
+  }catch{
+    err.value=t('拖进来的文件拿不到路径');
+    return null;
+  }
+}
+function addFiles(e:Event){
+  const input=e.target as HTMLInputElement;
+  const files=Array.from(input.files||[]);
+  input.value='';
+  if(!files.length)return;
+  const inputs=fileInputs(files);
+  if(inputs)appendDirect(inputs);
 }
 async function onDrop(e: DragEvent) {
-  dropOn.value = false;
-  if (busy.value) { app.toast(progressText.value||t('转换中…'),'warn'); return; }
+  const target=appendDrop;
+  leaveDrop();
+  if(target&&target!==direct.rows){app.toast(t('队列已切换，请重新选择文件'),'warn');return;}
+  if (busy.value&&!canAppend.value) { app.toast(progressText.value||t('转换中…'),'warn'); return; }
   const list = Array.from(e.dataTransfer?.files || []);
   if (!list.length) { err.value=t('拖进来的文件拿不到路径');return; }
-  const b=bridge();
-  let inputs;
-  try { inputs=list.map(f=>({path:b?.pathForFile?.(f),name:f.name})); }
-  catch { err.value=t('拖进来的文件拿不到路径');return; }
-  await convert(inputs);
+  const inputs=fileInputs(list);
+  if(!inputs)return;
+  if(target||busy.value)appendDirect(inputs);
+  else await convert(inputs);
 }
 
 /** 试看：把所有声部画成一条紧凑的钢琴卷帘（按声部着色） */
@@ -728,7 +824,13 @@ onMounted(() => {
     });
   }
 });
-onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); for (const u of overlayUrls) URL.revokeObjectURL(u); });
+onBeforeUnmount(() => {
+  disposed=true;
+  if(direct.current){direct.stop();cancelDirect(direct.current);}
+  if (offProgress) offProgress();
+  if (offOmr) offOmr();
+  for (const u of overlayUrls) URL.revokeObjectURL(u);
+});
 </script>
 
 <template>
@@ -744,17 +846,17 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
     </CreationHeading>
 
     <div class="sc-row" v-if="directResults.length>1">
-      <select class="select" :aria-label="t('识谱')" @change="applyResult(directResults[Number(($event.target as HTMLSelectElement).value)])">
+      <select class="select" :aria-label="t('识谱')" :value="directIndex" :disabled="busy" @change="applyResult(directResults[Number(($event.target as HTMLSelectElement).value)])">
         <option v-for="(row,i) in directResults" :key="i" :value="i">{{ row.fileName }} · {{ row.info.notes }}</option>
       </select>
-      <button class="btn sm" @click="app.importFiles(directResults.map(o=>({name:o.name||o.fileName, bytes:o.bytes})))">{{ t('全部导入') }}</button>
+      <button class="btn sm" :disabled="busy" @click="app.importFiles(directResults.map(o=>({name:o.name||o.fileName, bytes:o.bytes})))">{{ t('全部导入') }}</button>
     </div>
     <div class="sc-grid">
     <div class="sc-col">
     <div class="card sc-card sc-in" :class="{ 'sc-drop-on': dropOn }"
          @dragenter.prevent.stop="dragFiles" @dragover.prevent.stop="dragFiles"
          @dragleave.stop="dragOut" @drop.prevent.stop="onDrop">
-      <button v-if="!files.length" type="button" class="sc-dropzone" :disabled="busy" :class="{ over: dropOn }" @click="pick">
+      <button v-if="!files.length&&!direct.rows.length" type="button" class="sc-dropzone" :disabled="busy" :class="{ over: dropOn }" @click="pick">
         <span class="sc-dz-ic"><Icon name="scan" :size="26" /></span>
         <span class="sc-dz-tx">
           <b>{{ dropOn ? t('释放以导入') : t('拖入谱面 / 点击选择') }}</b>
@@ -766,20 +868,30 @@ onBeforeUnmount(() => { if (offProgress) offProgress(); if (offOmr) offOmr(); fo
           <Icon name="import" :size="14" />
           <span>{{ busy ? progressText || t('转换中…') : t('选择谱面文件…') }}</span>
         </button>
-        <button v-if="busy" class="btn sc-cancel" :disabled="canceling" :title="t('取消这次识别')" @click="cancelRun">
+        <template v-if="directKind">
+          <input ref="addInput" type="file" hidden multiple :accept="directKind==='score'?'.musicxml,.xml,.mxl':'.mid,.midi'" @change="addFiles">
+          <button type="button" class="btn sm" data-score-append :disabled="!canAppend" @click="addInput?.click()">
+            {{t('添加文件')}} · {{directKind==='score'?'MusicXML / MXL':'MIDI'}}
+          </button>
+        </template>
+        <button v-if="busy" class="btn sc-cancel" :disabled="canceling" :aria-label="t('取消')+' · '+t('队列')" :title="t('取消这次识别')" @click="cancelRun">
           <Icon name="close" :size="13" /> {{ canceling ? t('正在取消…') : t('取消') }}
         </button>
         <span v-if="model === 'notelia' && !noteliaReady" class="tag warn-tag">NOTELIA · {{ t('未安装') }}</span>
       </div>
-      <div class="sc-prog" v-if="busy">
+      <div class="sc-prog" v-if="busy" role="progressbar" :aria-label="progressText||t('转换中…')" :aria-valuenow="Math.round(progress)">
         <div class="sc-prog-bar" :style="{ transform: 'scaleX(' + ((Math.max(4, progress)) / 100) + ')' }"></div>
       </div>
-      <TransitionGroup v-if="files.length" name="sc-file" tag="ul" class="sc-files">
+      <ScoreTaskQueue v-if="direct.rows.length>1||direct.rows.length===1&&direct.rows[0].status!=='done'"
+        :queue="direct" :name="directName" :busy="busy" :progress="direct.current?progress:0"
+        @select="applyResult($event.result)" @skip="direct.skip" @cancel="cancelDirect" @retry="retryDirect"
+        @invalid="app.toast($event,'warn')"/>
+      <TransitionGroup v-if="files.length&&(direct.rows.length<2||sheetInputs.length)" name="sc-file" tag="ul" class="sc-files">
         <li v-for="(f, i) in files" :key="f + i">
           <Icon name="score" :size="11" /> <span>{{ f }}</span>
         </li>
       </TransitionGroup>
-      <ScorePageDesk v-if="sheetInputs.length" ref="desk" :blocked="model === 'notelia' && !noteliaReady" :inputs="sheetInputs" :options="baseOpts" :name="srcName"
+      <ScorePageDesk v-if="sheetInputs.length" ref="desk" :inert="!!direct.current" :blocked="model === 'notelia' && !noteliaReady" :inputs="sheetInputs" :options="baseOpts" :name="srcName"
         @busy="sheetActivity" @progress="sheetProgress" @result="sheetResult" @reset="resetSheets" @focus="ovIndex = Math.max(0,$event)"/>
     </div>
 

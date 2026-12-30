@@ -9,6 +9,7 @@ import { useDiffsingerStore } from '../../stores/diffsinger';
 import SingerChoices from './SingerChoices.vue';
 import DiffSingerMaker from './DiffSingerMaker.vue';
 import Icon from '../Icon.vue';
+import { isFileDrag, leftDropZone } from '../../core/creation/file-drop.js';
 
 const props = defineProps({ visible: Boolean });
 const emit = defineEmits(['editor','banks']);
@@ -35,9 +36,32 @@ function silence() {
   if (url) URL.revokeObjectURL(url);
   url = listening.value = '';
 }
-onBeforeUnmount(() => { silence(); if (task) task.aborted = true; });
-onDeactivated(silence);
-watch([page, () => props.visible], () => { silence(); issue.value = message.value = ''; });
+const accepting=ref(false);
+function clearDrop(){
+  accepting.value=false;
+  window.removeEventListener('blur',clearDrop);
+  window.removeEventListener('dragend',clearDrop,true);
+  window.removeEventListener('keydown',escapeDrop,true);
+}
+function escapeDrop(e){ if(e.key==='Escape') clearDrop(); }
+function offerFiles(e){
+  const ok=props.visible && page.value===1 && !busy.value && isFileDrag(e.dataTransfer);
+  if(e.dataTransfer)e.dataTransfer.dropEffect=ok?'copy':'none';
+  if(!ok)return clearDrop();
+  if(accepting.value)return;
+  accepting.value=true;
+  window.addEventListener('blur',clearDrop);
+  window.addEventListener('dragend',clearDrop,true);
+  window.addEventListener('keydown',escapeDrop,true);
+}
+function dropped(e){
+  const allowed=accepting.value && isFileDrag(e.dataTransfer);
+  clearDrop();
+  if(allowed)pick(e.dataTransfer.files);
+}
+onBeforeUnmount(() => { clearDrop();silence(); if (task) task.aborted = true; });
+onDeactivated(()=>{clearDrop();silence();});
+watch([page, () => props.visible], () => { clearDrop();silence(); issue.value = message.value = ''; });
 async function preview(c) {
   const same = listening.value === c.stem;
   silence();
@@ -57,10 +81,14 @@ async function run(fn) {
   finally { busy.value = false; progress.value = ''; task = null; }
 }
 function pick(files) {
-  if (!files.length) return;
+  if (!files?.length || busy.value || !props.visible || page.value!==1) return;
   const batch = Array.from(files);
   if (input.value) input.value.value = '';
   return run(async () => {
+    if(!batch.some(f=>/\.(wav|mp3|ogg|flac|m4a)$/i.test(f.name)) ||
+        batch.some(f=>!/\.(wav|mp3|ogg|flac|m4a|lab)$/i.test(f.name))) {
+      throw Error('请选择 WAV、FLAC、MP3、M4A、OGG 干声，可同时添加同名 LAB。');
+    }
     if (clips.value.length && !await app.confirmDialog({msg:t('替换当前数据集及标注？')})) return;
     silence();
     task = { aborted:false };
@@ -171,8 +199,11 @@ function add() {
         <span>{{ threshold }} dB</span>
       </div>
       <input hidden ref="input" type="file" multiple accept=".wav,.mp3,.ogg,.m4a,.flac,.lab" @change="pick($event.target.files)">
-      <button type="button" class="drop" :disabled="busy" @dragover.prevent @drop.prevent.stop="pick($event.dataTransfer.files)" @click="input.click()">
-        <Icon name="import" :size="18"/> {{ t('选择有权训练的干声与同名 LAB') }} · WAV / FLAC / MP3 / M4A / OGG
+      <button type="button" class="drop" :disabled="busy" :class="{accepting}" data-recording-drop
+        :title="busy?t('正在处理录音，请稍候'):t('选择有权训练的干声与同名 LAB')"
+        @dragenter.prevent.stop="offerFiles" @dragover.prevent.stop="offerFiles"
+        @dragleave.stop="leftDropZone($event) && clearDrop()" @drop.prevent.stop="dropped" @click="input.click()">
+        <Icon name="import" :size="18"/> {{ accepting?t('松开以添加录音和标注'):t('选择有权训练的干声与同名 LAB') }} · WAV / FLAC / MP3 / M4A / OGG
       </button>
       <div class="row">
         <b>{{ clips.length }} {{ t('段') }} · {{ seconds.toFixed(1) }} s</b>
@@ -232,7 +263,7 @@ function add() {
         <button type="button" class="btn primary" data-guide="training-add" :disabled="busy || !readyTrainingBank(imported) || singer.busy" @click="add">{{ t('添加到声部') }}</button>
       </div>
     </div>
-    <div v-if="message || issue || progress" class="row status" role="status" :class="{ error:issue }">{{ issue || progress || message }}</div>
+    <div v-if="message || issue || progress" class="row status" role="status" aria-live="polite" :class="{ error:issue }">{{ issue || progress || message }}</div>
   </section>
 </template>
 <style scoped>
@@ -244,7 +275,9 @@ function add() {
 .steps .active { color:var(--ui-link,var(--accent));background:color-mix(in srgb,var(--accent) 10%,transparent); }
 .pane { display:grid;gap:var(--sp-4);padding:var(--sp-4); }
 .pane small,.row span { font-size:var(--fs-xs);color:var(--text2); }
-.drop { justify-content:center;background:var(--canvas);border:1px dashed var(--accent);border-radius:var(--r-lg);padding:28px;color:var(--accent);cursor:pointer; }
+.drop.accepting,.drop:focus-visible { border-color:var(--accent); outline:2px solid var(--accent); outline-offset:2px; background:color-mix(in srgb,var(--accent) 9%,var(--ui-inset)); }
+.drop:disabled {cursor:wait;}
+.drop { justify-content:center;background:var(--ui-inset);border:1px dashed var(--accent);border-radius:var(--r-lg);padding:28px;color:var(--accent);cursor:pointer; }
 .fields { display:grid;gap:var(--sp-3);grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); }
 .fields label { display:grid;gap:var(--sp-2); }
 input:not([type=checkbox],[type=range]),select,textarea { color:var(--ink);border:1px solid var(--hairline);background:var(--canvas);border-radius:var(--r-sm);padding:7px;min-width:0; }

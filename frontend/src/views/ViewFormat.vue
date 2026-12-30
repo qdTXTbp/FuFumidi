@@ -1,5 +1,5 @@
 <script setup>
-import {computed,ref,watch} from 'vue';
+import {computed,onDeactivated,ref,watch} from 'vue';
 import {useRouter} from 'vue-router';
 import {useFormatStore} from '../stores/format.js';
 import {useAppStore} from '../stores/app';
@@ -12,6 +12,7 @@ import CreationHeading from '../components/creation/CreationHeading.vue';
 import FormatOptions from '../components/FormatOptions.vue';
 import QueueOrder from '../components/creation/QueueOrder.vue';
 import {jobPositions} from '../core/creation-queue.js';
+import {isFileDrag,leftDropZone} from '../core/creation/file-drop.js';
 
 const q=useFormatStore(),app=useAppStore(),router=useRouter();
 const bridge=window.fuBridge?.formats;
@@ -56,12 +57,14 @@ watch(item,()=>{
   generation++;page.value=1;poster.value='';more.value=8;changing.value=false;
 });
 function over(e){
-  if(e.dataTransfer)e.dataTransfer.dropEffect=q.canAdd?'copy':'none';
-  dragging.value=true;
+  // A locked queue still explains the lock when a file is held over it.
+  dragging.value=isFileDrag(e.dataTransfer);
+  if(e.dataTransfer)e.dataTransfer.dropEffect=dragging.value&&q.canAdd?'copy':'none';
 }
 function leave(e){
-  if(!e.currentTarget.contains(e.relatedTarget))dragging.value=false;
+  if(leftDropZone(e))dragging.value=false;
 }
+onDeactivated(()=>{dragging.value=false;});
 function drop(e){
   dragging.value=false;
   if(!q.canAdd){q.notice='locked';return;}
