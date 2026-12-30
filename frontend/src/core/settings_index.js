@@ -32,7 +32,7 @@ export const SETTINGS_INDEX = [
   { id: 'download_source', tab: 'update', label: '下载源', hint: '自动 / 国内 / 全球', aliases: ['下载速度', '镜像', 'cnb', 'github'] },
   { id: 'speedtest', tab: 'update', label: '线路测速', aliases: ['下载速度', 'speedtest'] },
   { id: 'autostart', tab: 'update', label: '开机自启', aliases: ['启动', 'autostart'] },
-  { id: 'tray', tab: 'update', label: '最小化 / 关闭到托盘', aliases: ['后台', 'tray'] },
+  { id: 'tray', tab: 'feature', label: '关闭主窗口时', aliases: ['每次询问', '窗口关闭', '关闭窗口', '关闭行为', '最小化到托盘', '退出应用', '记住我的选择', '后台', 'tray', 'quit', 'exit', 'close', 'トレイ', '終了'] },
   { id: 'data_root', tab: 'update', label: '数据目录', aliases: ['存储', '清理', '缓存', 'cache'] },
   { id: 'gpu_install', tab: 'gpu', label: 'GPU 加速', aliases: ['显卡', 'cuda', '加速', 'gpu', 'amd', 'intel', 'xpu', 'rocm', 'directml', 'nvidia', '增强包'] },
   { id: 'cloud_account', tab: 'cloud', label: '云同步', hint: '账号登录 / 同步歌曲与设置', aliases: ['同步', '云', '账号', 'cloud'] },

@@ -361,6 +361,7 @@ export interface UpdateRelease {
 }
 
 export interface Settings {
+  window_close_action?: 'ask' | 'tray' | 'quit';
   'ai.enabled'?: boolean;
   'ai.provider_cmd'?: string;
   'ai.source'?: 'manual'|'environment';
@@ -1537,6 +1538,8 @@ export interface FuBridge {
     minimize(): void;
     toggleMaximize(): void;
     close(): void;
+    onCloseRequest(cb:(request:{id:number; mode:'ask'|'quit'; tray:boolean; tasks:boolean; blocked:boolean})=>void):()=>void;
+    answerClose(reply:{id:number;action:'shown'|'cancel'|'tray'|'quit';visible?:boolean;remember?:boolean;confirmed?:boolean}):Promise<{ok:boolean;code?:string}>;
     getState(): Promise<{ maximized: boolean; fullScreen?: boolean }>;
     onState(cb: (s: { maximized: boolean; fullScreen?: boolean }) => void): () => void;
   };

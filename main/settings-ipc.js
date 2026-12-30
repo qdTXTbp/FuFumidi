@@ -30,6 +30,9 @@ function snapshotSettings(value) {
   for (const key of Object.keys(copy)) if (key.startsWith('ai.')) delete copy[key];
   delete copy.global_hotkeys;
   delete copy.app_shortcuts_v1;
+  // The desktop may update this directly from a close confirmation.
+  delete copy.window_close_action;
+  delete copy.close_to_tray;
   return copy;
 }
 
@@ -64,6 +67,9 @@ function registerSettingsIpc({ ipcMain, readSettings, writeSettings, db, credent
     // hotkeys:apply is the only path that can register system-wide bindings.
     const patch = publicSettings(s || {});
     delete patch.global_hotkeys;
+    if (Object.hasOwn(patch, 'window_close_action') && !['ask', 'tray', 'quit'].includes(patch.window_close_action)) {
+      return { ok: false, code: 'invalid-close-action' };
+    }
     if (Object.hasOwn(patch, 'download_source') && patch.download_source !== cur.download_source &&
         !Object.hasOwn(patch, 'update_preferred_source')) patch.update_preferred_source = '';
     const merged = { ...cur, ...patch };

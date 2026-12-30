@@ -17,6 +17,39 @@ app.on('browser-window-created',(_,win)=>{
 app.setAppPath(root);app.setVersion(require(path.join(root,'package.json')).version);
 app.on('browser-window-created',(_,win)=>{
   win.webContents.setBackgroundThrottling(false);
+  // A native fullscreen transition may reveal a hidden BrowserWindow. Exercise
+  // only the app's immersive layout, never take over the user's display.
+  if(process.env.FU_NO_CAPTURE && !win.isVisible()){
+    let fullscreen=false;
+    win.setFullScreen=value=>{
+      if(fullscreen===!!value)return;
+      fullscreen=!!value;
+      note('isolated immersive '+(fullscreen?'enter':'leave'));
+      win.emit(fullscreen?'enter-full-screen':'leave-full-screen');
+    };
+    win.isFullScreen=()=>fullscreen;
+  }
+  if(process.env.FU_CLOSE_TEST){
+    // The OS tray is never registered in this fixture. Exercise the real close
+    // controller in a hidden BrowserWindow with an isolated preference store.
+    const {readSettings,writeSettings}=require(path.join(root,'main/settings'));
+    const {attachWindowClose}=require(path.join(root,'main/window-close'));
+    const hide=win.hide.bind(win);
+    win.hide=(...args)=>{note('hide requested');return hide(...args);};
+    const mode=process.env.FU_CLOSE_TEST;
+    attachWindowClose({win,app,readSettings,writeSettings,hasTray:()=>mode!=='no-tray',
+      hasTasks:()=>mode==='busy',dialog:{
+        showMessageBox:async()=>{note('unexpected native fallback');return {response:2,checkboxChecked:false};},
+      }});
+  }
+  if(process.env.FU_NO_CAPTURE) {
+    // Keep native layout and paint ticking without taking a frame or exposing
+    // the window. A fully occluded desktop may otherwise suppress animation.
+    const timer=setInterval(()=>{if(!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.invalidate()},40);
+    timer.unref();
+    win.once('closed',()=>clearInterval(timer));
+    return;
+  }
   if(!process.env.FU_SKIP_REPAINT){
     let pending=false;
     // A hidden window can stop requesting frames after a few vsyncs.
@@ -84,4 +117,12 @@ dialog.showOpenDialog=async()=>{
   if(!Array.isArray(files)||files.some(p=>!fs.realpathSync(p).startsWith(base)))throw Error('Only local QA fixtures may be selected');
   return {canceled:false,filePaths:files};
 };
+// Only this fresh, verified E2E data directory can request a graceful shutdown.
+const stop=path.join(dir,'finish-qa');
+const shutdown=fs.watch(dir,(_type,file)=>{
+  if(file!=='finish-qa'||!fs.existsSync(stop)||fs.readFileSync(stop,'utf8')!=='quit')return;
+  shutdown.close();
+  app.quit();
+});
+app.once('will-quit',()=>{shutdown.close();note('will quit')});
 require(path.join(root,'main.js'));

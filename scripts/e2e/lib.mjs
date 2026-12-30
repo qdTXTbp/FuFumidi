@@ -250,6 +250,23 @@ class Harness {
   }
 
   async close() {
+    // A UI run owns a single disposable profile. Ask its harness to exit through
+    // Electron's quit path so DB flush, tray disposal and closing guards can run.
+    if (this.interaction) {
+      try {
+        const child=this.child;
+        if (child.exitCode != null || child.signalCode != null) return;
+        const closed = new Promise(resolve => child.once('exit', resolve));
+        fs.writeFileSync(path.join(this.dataRoot,'finish-qa'), 'quit');
+        let timeout;
+        try {
+          await Promise.race([closed, new Promise((_,reject)=>{
+            timeout=setTimeout(()=>reject(Error('Isolated window did not quit cleanly')),15000);
+          })]);
+        } finally { clearTimeout(timeout); }
+      } finally { this.ws?.close(); }
+      return;
+    }
     try { if (this.ws) this.ws.close(); } catch (_) {}
     try {
       if (process.platform === "win32" && this.child.pid) {
@@ -318,6 +335,7 @@ export async function launchApp(opts = {}) {
   child.stderr.pipe(out);
   const app = new Harness(port, child, logFile);
   app.dataRoot = dataRoot;
+  app.interaction = interaction;
   try {
     await app.connect(opts.connectTimeoutMs || 60000);
   } catch (e) {

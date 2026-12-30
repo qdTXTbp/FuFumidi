@@ -38,6 +38,7 @@ export async function run(test,opts={}){
   const down=(x,y)=>a.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1})
   const up=(x,y)=>a.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1})
   const shot=async(name,clip)=>{
+    if(process.env.FU_NO_CAPTURE)return;
     assert.match(name,/^[\w-]+$/);
     const gameplay=await $('(()=>{const stage=document.querySelector(".rh-stage[data-rhythm-stage]");if(!stage)return null;return {show:stage.dataset.show,keys:[...stage.querySelectorAll(".rs-pad kbd")].map(el=>el.textContent.trim()),time:stage.querySelector(".rs-time")?.innerText,surfaces:[...stage.querySelectorAll("canvas")].map(c=>[c.width,c.height])}})()');
     if(gameplay){
@@ -63,7 +64,25 @@ export async function run(test,opts={}){
     if(scroll){await $('('+x+').scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"})');await sleep(120)}
     return $('('+x+').getBoundingClientRect().toJSON()')
   }
-  async function click(q,tx='',idx=0){let r=await rect(q,tx,idx);let x=r.left+r.width/2,y=r.top+r.height/2;await move(x,y);await down(x,y);await up(x,y);await sleep(180)}
+  async function click(q,tx='',idx=0){
+    // The first hover can advance a suspended transition in a hidden window.
+    // Follow the control until it settles. Send a single physical click, never
+    // retry a submission or bypass the normal pointer hit test.
+    let r=await rect(q,tx,idx);
+    for(let i=0;i<9;i++){
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      await move(x,y);
+      await sleep(55);
+      const next=await rect(q,tx,idx,false);
+      if(Math.abs(next.left+next.width/2-x)<1 && Math.abs(next.top+next.height/2-y)<1 &&
+          await $('(()=>{let e=document.elementFromPoint('+x+','+y+');return !!e?.closest('+JSON.stringify(q)+')})()')){
+        await down(x,y);await up(x,y);await sleep(180);return;
+      }
+      r=next;
+    }
+    const details=await $('(()=>{const e=document.elementFromPoint('+(r.x+r.width/2)+','+(r.y+r.height/2)+');return [e?.tagName,e?.className,e?.parentElement?.className].join(" ")})()');
+    throw Error('Control did not settle: '+q+' '+tx+' under '+details);
+  }
   const btn=(tx,i)=>click('button,[role="button"]',tx,i);
   const txt=()=> $('document.body.innerText.slice(0,1300)');
   const key=async k=>{await a.key(k);await sleep(65)};
@@ -78,7 +97,7 @@ export async function run(test,opts={}){
         else if(await $('!!document.querySelector(".lang-welcome-mask .lw-item")'))break;
         else await sleep(130);
       }
-      await a.waitFor('document.querySelector(".lang-welcome-mask .lw-item")');await sleep(420);await click('.lang-welcome-mask .lw-item');await sleep(640);if(await $('!!document.querySelector(".lang-welcome-mask")')) await click('.lang-welcome-mask .lw-item');await sleep(500);if(await $('!!document.querySelector(".guide-mask")'))await key('Escape');
+      await a.waitFor('document.querySelector(".lang-welcome-mask .lw-item")');await sleep(420);await click('.lang-welcome-mask .lw-item');await a.waitFor('!document.querySelector(".lang-welcome-mask")',{timeout:4200,message:'language selected'});await sleep(500);if(await $('!!document.querySelector(".guide-mask")'))await key('Escape');
     }
     await sleep(950);await key("Escape");await sleep(650);
     for(let n=0;n<4;n++){
@@ -86,6 +105,7 @@ export async function run(test,opts={}){
       if(!q)break;
       await click(q);await sleep(410)
     }
+    await a.waitFor('!document.querySelector(".guide-mask,.lang-welcome-mask,.cl-mask,.ov-leave-active")',{timeout:5400,message:'welcome overlays dismissed'});
     const fixtures=prepare(a.dataRoot);
     await test({a,$,wait:sleep,log,move,down,up,shot,click,rect,btn,key,txt,choose,dir:fixtures});
     assert.deepEqual(a.exceptions,[]);

@@ -11,6 +11,7 @@ const DEFAULT_SETTINGS = {
   theme: 'fufu',
   accent: '',
   ui_mode: 'light',
+  window_close_action: 'ask', // Reconfirm once on upgrade, regardless of the legacy close_to_tray boolean.
   font_size: 'standard',
   density: 'comfortable',
   ui_material: 'default',

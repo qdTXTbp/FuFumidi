@@ -436,7 +436,7 @@ if (!gotLock) {
     }
     // Isolated UI tests must never register a second desktop tray icon.
     app.on('before-quit', () => { app.isQuiting = true; });
-    if (!E2E_MODE) setupTray({ win: mainWin, app, readSettings, rootDir: __dirname });
+    if (!E2E_MODE) setupTray({ win: mainWin, app, readSettings, writeSettings, hasTasks: storageBusy, dialog, rootDir: __dirname });
 
     /* ---------- 操作系统级全局热键 ----------
        默认**一个都不注册**（设置里 global_hotkeys 为空）：系统级热键会和其他软件抢键，
@@ -484,11 +484,19 @@ ipcMain.handle('open-file:take', () => takePendingOpen());
 // ---------- Python 路径解析（跨平台 + 内置运行时优先） ----------
 // 内置运行时：打包时用 python-build-standalone 分发自包含 CPython + 预装依赖，
 // 使应用在任意平台开箱即用，无需用户安装 Python。
-// ---------- 系统托盘：最小化/关闭到托盘后台播放（设置 close_to_tray，默认开） ----------
+// ---------- 系统托盘：仅显式选择时隐藏，最小化始终走系统任务栏 ----------
 let _tray = null;
-function setupTray({ win, app, readSettings, rootDir }) {
-  // 更新包内置图标优先，旧构建和开发模式保留磁盘回退。
-  let toTrayOn = () => { let v = true; try { const s = readSettings(); v = !(s && s.close_to_tray === false); } catch (_) { try { require('./main/log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } return v; };
+function setupTray({ win, app, readSettings, writeSettings, hasTasks, dialog, rootDir }) {
+  const showWin = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  };
+  const close = require('./main/window-close').attachWindowClose({
+    win, app, readSettings, writeSettings, hasTasks, dialog, reveal: showWin,
+    hasTray: () => !!_tray && !_tray.isDestroyed(),
+  });
   try {
     const iconCandidates = [
       path.join(rootDir, 'renderer', 'dist', 'app-icon.png'),
@@ -501,30 +509,18 @@ function setupTray({ win, app, readSettings, rootDir }) {
     _tray = new Tray(iconPath);
     app.once('will-quit', disposeTray);
     _tray.setToolTip('FuFumidi');
-    const showWin = () => { if (win.isDestroyed()) return; win.show(); win.focus(); };
     _tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示主窗口', click: showWin },
       { label: '播放 / 暂停', click: () => { if (!win.isDestroyed()) win.webContents.send('tray:control', 'playpause'); } },
       { label: '下一首', click: () => { if (!win.isDestroyed()) win.webContents.send('tray:control', 'next'); } },
       { type: 'separator' },
-      { label: '退出', click: () => { app.isQuiting = true; app.quit(); } },
+      { label: '退出', click: () => close.quit() },
     ]));
     _tray.on('double-click', showWin);
   } catch (e) {
-    console.warn('[tray] 托盘初始化失败（关闭将直接退出）:', e && e.message);
+    console.warn('[tray] 托盘初始化失败（关闭时将询问是否退出）:', e && e.message);
     disposeTray();
   }
-  // 关闭拦截与 Tray 创建解耦：仅在托盘就绪时隐藏到托盘，
-  // 托盘失败时放行默认行为（避免窗口消失后无法找回）。
-  //
-  // 语义约定（与「最小化到任务栏」保持一致，避免用户误判「窗口被关掉了」）：
-  //   · 最小化 → 走系统默认，保留任务栏图标，可随时点回来；
-  //   · 关闭   → 隐藏到托盘继续后台播放，点托盘「退出」才真正退出。
-  // 早期版本把 minimize 也拦成 win.hide()，导致最小化后任务栏图标消失、
-  // 只剩托盘入口，体验上等同于「窗口被关掉」。这里只保留 close 拦截。
-  win.on('close', (e) => {
-    if (!app.isQuiting && _tray && toTrayOn()) { e.preventDefault(); win.hide(); }
-  });
 }
 function disposeTray() {
   const tray = _tray;

@@ -62,12 +62,13 @@ function registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app
   });
 
   /* 自定义标题栏（Zilux2 Frost）：窗口控制由渲染进程的圆形玻璃按钮触发。
-     关闭仍走 win.close()，与系统关闭按钮同语义（受 close_to_tray 托盘拦截）。 */
+     关闭仍走 win.close()，与系统关闭按钮同语义（共用询问、托盘和退出逻辑）。 */
   const windowOf = (evt) => {
     try { return (BrowserWindow && typeof BrowserWindow.fromWebContents === 'function') ? BrowserWindow.fromWebContents(evt.sender) : null; }
     catch (e) { return null; }
   };
   const alive = (win) => !!win && !(typeof win.isDestroyed === 'function' && win.isDestroyed());
+  require('./window-close').registerCloseIpc(ipcMain);
   ipcMain.handle('win:getState', (evt) => {
     const win = windowOf(evt);
     return {

@@ -32,6 +32,7 @@ import { usePlaylistStore } from './stores/playlist';
 import { useSettingsStore } from './stores/settings';
 import { useVizBgStore } from './stores/vizbg';
 import { updateBlocker, useUpdateGuard } from './core/updateGuard';
+import CloseWindowPrompt from './components/CloseWindowPrompt.vue';
 import { showPluginNotice } from './core/plugin_ui.js';
 import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController, transferDetails } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
@@ -945,6 +946,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <CloseWindowPrompt v-if="bridge?.windowControls" />
   <template v-if="wpEnabled && wpProvider === 'wallpaper-engine' && wpWeUrl">
     <iframe ref="weFrame" class="app-wallpaper app-wallpaper-engine" :style="wallpaperStyle" :src="wpWeUrl" allow="autoplay" @load="syncWePause"></iframe>
   </template>

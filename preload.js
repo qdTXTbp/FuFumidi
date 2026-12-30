@@ -71,6 +71,12 @@ contextBridge.exposeInMainWorld('fuBridge', {
     minimize: () => ipcRenderer.send('win:minimize'),
     toggleMaximize: () => ipcRenderer.send('win:toggleMaximize'),
     close: () => ipcRenderer.send('win:close'),
+    onCloseRequest: (cb) => {
+      const listener = (_e, request) => cb(request);
+      ipcRenderer.on('win:closeRequest', listener);
+      return () => ipcRenderer.removeListener('win:closeRequest', listener);
+    },
+    answerClose: reply => ipcRenderer.invoke('win:answerClose', reply),
     getState: () => ipcRenderer.invoke('win:getState'),
     onState: (cb) => {
       const f = (_e, s) => cb(s);

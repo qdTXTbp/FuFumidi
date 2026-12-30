@@ -579,10 +579,13 @@ function radioKey(e, list, value, set, cur) {
   else if (e.key === 'End') next = list[list.length - 1];
   if (next == null) return;
   e.preventDefault(); e.stopPropagation();
-  set(next);
+  const pending=set(next);
   // 选中项就是唯一的 Tab 落点：切换后把焦点交给它（否则焦点留在 tabindex=-1 的元素上）
   const root = e.currentTarget && e.currentTarget.parentElement;
-  if (root) nextTick(() => { const el = root.querySelector('[role="radio"][aria-checked="true"]'); if (el && el.focus) el.focus(); });
+  if (root) Promise.resolve(pending).then(()=>nextTick()).then(()=>{
+    if(root.isConnected && root.contains(document.activeElement))
+      root.querySelector('[role="radio"][aria-checked="true"]')?.focus();
+  });
 }
 
 /* ---------------- 线路测速 ---------------- */
@@ -676,9 +679,13 @@ async function doUninstall() {
   }
 }
 
-/* ---------------- 常规维护：开机自启 / 关闭到托盘 / 清除用户数据 ---------------- */
+/* ---------------- 窗口行为与常规维护 ---------------- */
 const autoStart = ref(false);
-const closeToTray = ref(true);
+const savingClose = ref(false);
+const closeAction = computed(() => {
+  const value = settingsStore.settings?.window_close_action;
+  return value === 'tray' || value === 'quit' ? value : 'ask';
+});
 const clearBusy = ref(false);
 onMounted(async () => {
   try {
@@ -687,7 +694,6 @@ onMounted(async () => {
       if (r && r.ok) autoStart.value = !!r.openAtLogin;
     }
   } catch (e) {}
-  closeToTray.value = (settingsStore.settings && settingsStore.settings.close_to_tray !== false);
   loadDataRoot();
 });
 async function toggleAutostart() {
@@ -697,11 +703,17 @@ async function toggleAutostart() {
     else app.toast(t('设置失败：') + ((r && r.error) || ''), 'error');
   } catch (e) { app.toast(t('设置失败：') + String(e), 'error'); }
 }
-function toggleCloseToTray() {
-  closeToTray.value = !closeToTray.value;
-  settingsStore.settings.close_to_tray = closeToTray.value;
-  try { if (bridge && bridge.saveSettings) bridge.saveSettings({ close_to_tray: closeToTray.value }); } catch (e) {}
-  app.toast(closeToTray.value ? t('最小化 / 关闭将隐藏到托盘后台播放') : t('关闭按钮将直接退出'), 'ok');
+const CLOSE_ACTIONS=['ask','tray','quit'];
+const closeActionLabels=computed(()=>[t('每次询问'),t('最小化到托盘'),t('退出应用')]);
+async function changeCloseAction(action) {
+  if (savingClose.value || closeAction.value===action || !CLOSE_ACTIONS.includes(action)) return;
+  savingClose.value = true;
+  try {
+    const result = await settingsStore.save({ window_close_action: action });
+    if (!result?.ok) app.toast(t('设置保存失败，请重试。'), 'error');
+  } finally {
+    savingClose.value = false;
+  }
 }
 /* ---------------- 数据目录（依赖 / 环境 / 模型 / 缓存的统一落点） ---------------- */
 const dataRoot = reactive({ root: '', reason: '', from: '', lastRoot: '', installRoot: '', entries: [], busy: false });
@@ -1897,6 +1909,21 @@ onBeforeUnmount(() => {
               {{ t(item.label) }}
             </button>
           </nav>
+          <div v-if="bridge?.windowControls?.answerClose" class="field-row" data-setting="tray">
+            <div>
+              <div class="fr-label" id="window-close-title">{{ t('关闭主窗口时') }}</div>
+              <div class="fr-hint" id="close-action-note">{{ t('选择后立即生效。最小化按钮仍会保留任务栏图标。') }}</div>
+            </div>
+            <div class="fr-ctl">
+              <div id="window-close-action" class="radio-pill" role="radiogroup" aria-labelledby="window-close-title"
+                   aria-describedby="close-action-note" :aria-busy="savingClose">
+                <span v-for="(name,idx) in CLOSE_ACTIONS" :key="name" :data-close-choice="name" role="radio"
+                      :aria-checked="name===closeAction" :aria-disabled="savingClose" :tabindex="name===closeAction?0:-1"
+                      :class="{on:name===closeAction}" @click="changeCloseAction(name)"
+                      @keydown="radioKey($event,CLOSE_ACTIONS,name,changeCloseAction,closeAction)">{{ closeActionLabels[idx] }}</span>
+              </div>
+            </div>
+          </div>
           <div class="field-row" data-setting="engine_mode">
             <div>
               <div class="fr-label">{{ t('默认引擎模式') }}</div>
@@ -2245,7 +2272,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 维护区：开机自启 / 关闭到托盘 / 清除用户数据 / 卸载 -->
+          <!-- 维护区：开机自启 / 清除用户数据 / 卸载 -->
           <div data-setting="autostart" class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
             <div>
               <div class="fr-label">{{ t('开机自启') }}</div>
@@ -2253,15 +2280,6 @@ onBeforeUnmount(() => {
             </div>
             <div class="fr-ctl">
               <button class="btn sm" :class="{ primary: autoStart }" @click="toggleAutostart">{{ autoStart ? t('已开启') : t('已关闭') }}</button>
-            </div>
-          </div>
-          <div data-setting="tray" class="field-row">
-            <div>
-              <div class="fr-label">{{ t('最小化 / 关闭到托盘') }}</div>
-              <div class="fr-hint">{{ t('点击关闭按钮时隐藏到系统托盘，音乐继续播放；从托盘菜单可恢复或退出。') }}</div>
-            </div>
-            <div class="fr-ctl">
-              <button class="btn sm" :class="{ primary: closeToTray }" @click="toggleCloseToTray">{{ closeToTray ? t('已开启') : t('已关闭') }}</button>
             </div>
           </div>
           <div data-setting="data_root" class="field-row" style="margin-top:18px;border-top:1px solid var(--hairline);padding-top:14px">
@@ -2533,6 +2551,9 @@ onBeforeUnmount(() => {
   .settings-body :deep(.field-row > *) { min-width: 0; }
   .settings-body :deep(.fr-ctl) { flex-wrap: wrap; max-width: 62%; justify-content: flex-end; }
   .settings-body :deep(.fr-ctl > *) { max-width: 100%; }
+  #window-close-action {flex-wrap:wrap; row-gap:var(--sp-1);}
+  #window-close-action [role=radio] {flex:1 1 auto; text-align:center; white-space:normal;}
+  #window-close-action [role=radio]:focus-visible {outline:2px solid var(--accent); outline-offset:2px;}
   .settings-body :deep(.fr-hint) { font-size: var(--fs-xs); color: var(--ui-muted); line-height: 1.5; }
   .settings-body :deep(.fr-label) { font-size: var(--fs-sm); }
   .settings-card :deep(.ov-input) { background: var(--ui-field); border-color: var(--ui-edge); }
