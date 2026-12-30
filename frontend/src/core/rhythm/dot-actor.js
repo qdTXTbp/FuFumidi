@@ -1,6 +1,7 @@
 import { DOT_ATLAS, DOT_FRAME, dotFrame } from '../dot-motion.js';
 import { RHYTHM_INK } from '../palette.js';
 import { barAt, beatNumber, clamp } from './score.js';
+import { beatDuration } from './show-clock.js';
 
 // Play the atlas on the same transport as notes. Never start a second RAF or
 // await a texture in the audio loop. All sessions share one decoded image.
@@ -28,37 +29,27 @@ export function dotSeat(w,h,fieldWidth) {
 }
 
 export function createDotClock() {
-  let previous,prevAt=-Infinity,prevCombo=0,prevMiss=-Infinity;
-  let reaction='',started=0,duration=0;
-  function cue(action,ms,at) {reaction=action;duration=ms;started=at;}
-  return function pose(sim, reduce=false) {
-    const now=sim.now;
-    if (previous!==sim || now<prevAt) {
-      previous=sim;prevAt=-Infinity;prevCombo=0;prevMiss=-Infinity;reaction='';
-    }
-    const actor=sim.show.actor;
-    const combo=sim.stats?.combo||0;
-    const tm=sim.last?.at??-Infinity;
-    if (tm>prevAt && tm<=now && !sim.last?.points && tm-prevMiss>1450) {
-      cue('failed',780,tm);prevMiss=tm;
-    } else if (combo>0 && Math.floor(combo/12)>Math.floor(prevCombo/12) && tm>=prevAt) {
-      cue('jump',650,tm);
-    }
-    prevAt=now;prevCombo=combo;
+  return function pose(sim,reduce=false,now=sim.now,show=sim.show) {
+    const actor=show.actor;
     if (reduce) return dotFrame('idle',0,{reduce:true});
     if (now<sim.start) return dotFrame('wave',Math.max(0,now-sim.start+1040));
     if (sim.waiting) return dotFrame('waiting',now);
-    const elapsed=now-(sim.actorAt??-Infinity);
+    const elapsed=now-((show===sim.show?sim.actorAt:show.actorAt)??-Infinity);
     if (['jump','wave','bow'].includes(actor) && elapsed>=0 && elapsed<({jump:653,wave:1040,bow:940})[actor]) {
       return dotFrame(actor,elapsed);
     }
-    if (reaction && now>=started && now<started+duration) return dotFrame(reaction,now-started);
+    const {miss,jump}=sim.reaction||{
+      miss:sim.last&&!sim.last.points?sim.last.at:-Infinity,
+      jump:sim.last?.points&&sim.stats?.combo&&sim.stats.combo%12===0?sim.last.at:-Infinity
+    };
+    const age=sim.now-Math.max(miss,jump);
+    if(age>=0&&age<(miss>=jump?780:650))return dotFrame(miss>=jump?'failed':'jump',age);
     if (actor==='idle' && (elapsed<1150 || (!sim.next || sim.next.at-now>1850))) return dotFrame('idle',now);
     const bar=barAt(sim.music,now);
     if (!bar) return dotFrame('idle',now);
     // Follow tempo ramps and avoid flashing through all six poses at high BPM.
     const beat=beatNumber(bar,now);
-    const stride=bar.beat<350?2:1;
+    const stride=beatDuration(bar,now)<350?2:1;
     const phase=((beat/stride)%1+1)%1;
     return dotFrame('conduct',phase*1000,{cycle:1000});
   };
@@ -122,7 +113,7 @@ function rostrum(c,seat,h,production){
 
 export function makeDotActor() {
   const clock=createDotClock(),image=warmDot();
-  return function paintDot(c,sim,w,h,fieldWidth,reduce,theme,production) {
+  return function paintDot(c,sim,w,h,fieldWidth,reduce,theme,production,now=sim.now,show=sim.show) {
     if (!image?.complete || image.naturalWidth!==DOT_FRAME.width*DOT_FRAME.cols ||
         image.naturalHeight!==DOT_FRAME.height*DOT_FRAME.rows) return;
     const seat=dotSeat(w,h,fieldWidth);
@@ -133,12 +124,12 @@ export function makeDotActor() {
       rostrum(c,seat,h,stage);
     }
     const visual=stage?.visual;
-    let pose=clock(sim,reduce);
-    if(visual&&!reduce&&sim.now>=sim.start&&!sim.waiting){
-      const elapsed=sim.now-(sim.actorAt??-Infinity);
+    let pose=clock(sim,reduce,now,show);
+    if(visual&&!reduce&&now>=sim.start&&!sim.waiting){
+      const elapsed=now-((show===sim.show?sim.actorAt:show.actorAt)??-Infinity);
       if(elapsed>=1150){
         if(visual.close>.08)pose=dotFrame('bow',Math.min(885,visual.close*970));
-        else if(visual.section==='rest'&&!sim.last?.points)pose=dotFrame('waiting',sim.now);
+        else if(visual.section==='rest'&&!sim.last?.points)pose=dotFrame('waiting',now);
         else if(pose.row===7&&visual.emphasis>.12)pose=dotFrame('conduct',Math.pow(visual.beat,.74)*1000,{cycle:1000});
       }
     }

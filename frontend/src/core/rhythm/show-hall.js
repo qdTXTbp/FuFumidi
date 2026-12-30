@@ -165,7 +165,7 @@ export function createScenery(){
   return function scenery(c,w,h,show,visual,budget,media,focus){
     const m=STAGE_MATERIALS[show];
     if(focus){slab(c,0,0,w,h,m.deep);return;}
-    const {activity,pulse,pan,opening,close,time}=visual;
+    const {activity,pulse,pan,voice=0,opening,close,time}=visual;
     if(!media){
       const width=Math.min(c.canvas.width,Math.ceil(w*1.2)),height=Math.min(c.canvas.height,Math.ceil(h*1.2));
       const id=[show,width,height].join('/');
@@ -200,10 +200,18 @@ export function createScenery(){
       c.restore();
     }
     c.save();
+    // Only the back wall and floor follow the featured part. The lane
+    // geometry, note clock and input regions never receive this offset.
+    if(budget.sky&&!visual.empty){
+      const x=w*(.5+voice*.35),tint=voice<0?m.left:m.right;
+      c.globalAlpha=.12+.18*activity+.1*pulse;
+      glow(c,x,h*.36,w*.22,h*.29,tint);
+      oval(c,x,h*.785,w*.135,h*.017,tint);
+    }
     if(show==='prism'){
       c.globalAlpha=.17+.25*activity;
-      for(let j=0;j<3+budget.beams;j++){
-        const d=(j/11+(time*.123))%1;
+      for(let j=0;j<budget.beams;j++){
+        const d=(j/11+time*.123+1)%1;
         const x=d*d*w*.74;
         c.globalAlpha=(.17+.32*activity)*Math.sin(d*Math.PI);
         edge(c,[w*.5-x,h*.05,w*.5-x*.875,h*.41,w*.5-x*1.49,h],m.left,1+d*5);
@@ -215,16 +223,18 @@ export function createScenery(){
       for(let i=0;i<budget.beams;i++){
         const side=i%2?1:-1;
         const x=w*(.5+side*(.12+.049*i));
-        const xx=x+w*(Math.sin(time*.37+i*1.16)*.104+pan*.075+side*.082),y=h*.805;
+        const xx=x+w*(Math.sin(time*.37+i*1.16)*.104+pan*.075+side*.082+voice*.06),y=h*.805;
         c.globalAlpha=.08+.07*activity+.065*pulse;
         const color=i%3?m.left:m.trim;
         polygon(c,[x-2,0,x+2,0,xx+w*.088,y,xx-w*.088,y],ramp(c,x,0,xx,y,m.snow,color,color+'06'));
         oval(c,xx,y,w*.09,h*.013,color);
       }
-      c.globalAlpha=.21+.15*activity+.09*pulse;
-      glow(c,w*(.5+pan*.12),h*.65,w*.72,h*.28,m.left+'5d');
+      if(budget.sky){
+        c.globalAlpha=.21+.15*activity+.09*pulse;
+        glow(c,w*(.5+pan*.12),h*.65,w*.72,h*.28,m.left+'5d');
+      }
       for(let i=0;i<budget.ripples;i++){
-        const d=(time*.2+i/budget.ripples)%1;
+        const d=(time*.2+i/budget.ripples+1)%1;
         const x=w*(i%2?.055:.943)+Math.sin(time+i)*w*.029,y=h*(.756+d*d*.24);
         c.globalAlpha=.32*Math.sin(d*Math.PI)*(.6+activity);
         oval(c,x,y,w*(.003+.051*d),h*.002,m.trim);

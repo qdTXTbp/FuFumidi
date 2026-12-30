@@ -124,7 +124,7 @@ function nudge(e,item){
   const items=primary.value.has(item)?p.selected:[item];
   apply(items,horizontal?nudgeTime(p.music,item.at,step,p.grid)-item.at:0,horizontal?0:step);
 }
-watch([()=>p.part,()=>p.recording,start,stop,()=>p.zoom,()=>p.grid],()=>gesture.cancel('changed'));
+watch([()=>p.part,()=>p.recording,()=>p.visibleRoute,()=>p.track,start,stop,()=>p.zoom,()=>p.grid],()=>gesture.cancel('changed'));
 onDeactivated(()=>gesture.cancel('hidden'));
 onBeforeUnmount(()=>gesture.cancel('unmount'));
 function title(v){

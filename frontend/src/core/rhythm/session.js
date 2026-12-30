@@ -82,6 +82,10 @@ export class Session {
     this.skipRecording=!!callbacks.skipRecording;
     this.override=callbacks.override;
     this.hits=[];
+    this.reaction={miss:-Infinity,jump:-Infinity,milestone:-Infinity};
+    // At most one unfinished visual sustain per lane, independent of frame
+    // cadence. Dense chords can evict a long note from hits before the draw.
+    this.sustainHits=new Map();
   }
   active(i){
     const t=this.chart.targets[i];
@@ -181,17 +185,26 @@ export class Session {
       else {s.combo++;s.best=Math.max(s.best,s.combo);s.offset+=delta;if(delta<-16)s.early++;if(delta>16)s.late++;}
     }
     if(grade===0 && this.firstMiss<0)this.firstMiss=t.at;
+    // Latch the actual milestone. A slow frame may contain many hits after
+    // it, and the renderer must not move this reaction to the latest note.
+    if(!grade&&detail.at-this.reaction.miss>1450)this.reaction.miss=detail.at;
+    if(grade&&this.stats.combo%12===0)this.reaction.jump=detail.at;
+    // A chord may move straight from 24 to 30 before the next paint.
+    if(!grade)this.reaction.milestone=-Infinity;
+    else if(this.stats.combo%25===0)this.reaction.milestone=detail.at;
     this.recent.push(credit);
     if(this.recent.length>8)this.recent.shift();
     this.hits.push(detail);
     if(this.hits.length>24)this.hits.shift();
+    if(t.kind==='hold'&&(!grade||this.options.auto)&&t.end>at&&t.lane>=0&&t.lane<this.lanes)
+      this.sustainHits.set(t.lane,detail);
     // Stop before processing any other note, even if a delayed frame crosses
     // several deadlines. A partial attempt cannot unlock or rank a song.
     if(grade===0&&this.options.noMiss){
       this.failed=this.complete=true;
       this.waiting=this.ranked=false;
     }
-    this.handlers.judge?.(detail,t,this);
+    this.handlers.judge?.(detail,t,this,credit);
   }
   prune(){
     while(this.first<this.limit && (this.status[this.first]>=DONE||this.status[this.first]===HELD))this.first++;

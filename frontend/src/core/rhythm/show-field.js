@@ -97,7 +97,13 @@ export function showSustain(c,g,t,k,tail,head,p,tint,held,muted){
   const shine=ramp(c,0,y,0,bottom,tint+'57',tint+(held?'a7':'90'),tint+(held?'fa':'9e'));
   ribbon(c,g,k,tail,head,width,shine,muted?m.miss:tint,held?2:1.6);
   ribbon(c,g,k,tail,head,width*.68,muted?m.deep+'77':m.deep+'53');
-  if(muted||visual.quiet||!held||bottom-y<16)return;
+  if(muted||!held||bottom-y<16)return;
+  // A caught sustain keeps a fixed bright spine even when moving chevrons
+  // are disabled by a low rendering budget or a motion preference.
+  if(visual.quiet||p.budget?.tier===0){
+    stroke(c,[g.x(k,tail),y,g.x(k,head),bottom],m.snow,2.1);
+    return;
+  }
   const interval=Math.max(26,g.h*.068);
   // Flow on the held portion comes from song time, including after a seek.
   const distance=Math.max(1,bottom-y);
@@ -121,15 +127,15 @@ export function showConnector(c,g,p,lo,hi,q,tint){
 
 // Use the centre of the mesh for the time coordinate in all three views.
 // Density can trim a head's height but cannot change its strike position.
-export function showNote(c,g,k,q,p,t,tint,fit,held,tail,chord,caption,contrast){
+export function showNote(c,g,k,q,p,t,tint,fit,held,tail,chord,caption,contrast,maxHeight=Infinity){
   const {id,m,visual}=p;
   const long=t.kind==='hold',accent=t.kind==='accent'||t.lock;
-  const special=t.kind==='cue'||t.kind==='cut'||t.kind==='pedal';
+  const special=t.kind==='cue'||t.kind==='cut'||t.kind==='pedal'||t.kind==='echo'||t.kind==='step';
   const luminous=id!=='classic',crystal=id==='prism',theatre=id==='theatre';
   const width=g.breadth(q);
   const x=g.x(k,q),y=g.y(k,q);
   const breadth=Math.min(width*.46,Math.max(width*.36,g.h*.071));
-  const w=breadth*(tail?.79:1),h=Math.min(w*.5,Math.max(4,Math.min(g.h*.015,17)*(.59+.41*clamp(fit,.48,1.13))))*(tail?.67:1);
+  const w=breadth*(tail?.79:1),h=Math.min(maxHeight,w*.5,Math.max(4,Math.min(g.h*.015,17)*(.59+.41*clamp(fit,.48,1.13))))*(tail?.67:1);
   const metal=long?mix(tint,m.hold,.45):tint;
   const color=accent?mix(metal,m.trim,.53):metal;
   const border=held?m.hold:m.snow;
@@ -192,8 +198,26 @@ export function showNote(c,g,k,q,p,t,tint,fit,held,tail,chord,caption,contrast){
       stroke(c,[start+sign*h*.1,h*.52,start-sign*h*.44,0,start+sign*h*.1,-h*.52],m.deep,2);
     }
   }
+  // A key hint may cover the centre of the face. Keep the hold and special
+  // marks on the shoulder opposite the hand grooves, including in monochrome.
+  if(special||caption&&long){
+    const x=-dir*w*.61,d=Math.min(w*.12,h*.5);
+    if(long){
+      for(const dy of [-d*.48,d*.48])stroke(c,[x-d,dy+d*.36,x,dy-d*.48,x+d,dy+d*.36],m.deep,1.6);
+    }else if(t.kind==='cut'){
+      stroke(c,[x-d,-d,x+d,d],m.deep,1.8);
+      stroke(c,[x-d,d,x+d,-d],m.deep,1.8);
+    }else if(t.kind==='cue'){
+      stroke(c,[x-d,d,x+d,-d,x-d,-d],m.deep,1.7);
+      stroke(c,[x+d,-d,x+d,d],m.deep,1.7);
+    }else if(t.kind==='echo'){
+      for(const dx of [-d*.52,d*.52])stroke(c,[x+dx-d*.43,-d,x+dx+d*.43,0,x+dx-d*.43,d],m.deep,1.5);
+    }else if(t.kind==='step'){
+      stroke(c,[x-d,d,x,d,x,-d,x+d,-d],m.deep,1.7);
+    }else stroke(c,[x-d,-d,x-d,d,x+d,d,x+d,-d],m.deep,1.8);
+  }
   if(caption){
-    c.font='800 '+Math.round(Math.max(9,Math.min(16,h*1.48)))+'px system-ui';
+    c.font='800 '+Math.round(Math.max(7,Math.min(16,h*1.48)))+'px system-ui';
     c.textBaseline='middle';c.textAlign='center';c.fillStyle=m.deep;
     c.fillText(caption,0,.3,Math.max(10,w*.73));
   }else if(long){
@@ -224,7 +248,7 @@ export function showImpact(c,g,k,p,hit,age,tint,particles){
     c.globalAlpha*=Math.max(0,1-age*1.45);
     for(const s of [-1,1]){
       const centre=s*r*(visual.quiet?.36:.22+.25*q);
-      const drop=release?5+q*r*.21:4;
+      const drop=release?5+(visual.quiet?0:q*r*.21):4;
       stroke(c,[s*r*.86,drop,centre,drop,centre-s*6,drop-5],hue,2.7);
       if(release)stroke(c,[centre+s*4,drop+4,s*r*.72,drop+4],m.snow,1.7);
     }
@@ -232,12 +256,13 @@ export function showImpact(c,g,k,p,hit,age,tint,particles){
   }
   if(visual.quiet){
     stroke(c,[-r*.8,-2,r*.8,-2],hue,4);
+    if(perfect)stroke(c,[-r*.57,3,r*.57,3],m.snow,2);
     c.restore();return;
   }
   const extent=release?1-q*.8:.29+q*.63,halo=r*extent;
   const a=c.globalAlpha;
   c.globalAlpha=a*(1-age);
-  if(id!=='classic')glow(c,0,0,r*1.55,r*.95,hue+'b5');
+  if(id!=='classic'&&budget.tier>0)glow(c,0,0,r*1.55,r*.95,hue+'b5');
   if(id==='prism'){
     stroke(c,[-halo,0,0,-halo*.53,halo,0,0,halo*.53,-halo,0],hue,2.5);
     stroke(c,[-halo*.83,0,0,-halo*.44,halo*.83,0],m.snow,1);

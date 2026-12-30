@@ -1,3 +1,5 @@
+import { signed } from './calibration.js';
+
 // A note-size or visibility challenge must not change touch hit-testing,
 // the music clock, replay events or the positions of the judgment marks.
 export const noteScale=mode=>mode==='easy'?1.22:mode==='hard'?.78:1;
@@ -22,9 +24,16 @@ export function veilPaint(c,h,tint,veil,entry=0){
   }
   return g;
 }
-export function hitOffset(hit,mode){
-  const released=Number.isFinite(hit.release);
-  return released&&(mode==='hard'||hit.grade==='miss')?hit.release:hit.delta;
+// A precise tail cannot explain a weak head. For strict holds, show the
+// less accurate edge. A broken hold always reports the actual release.
+const showRelease=(hit,mode)=>Number.isFinite(hit.release)&&
+  (hit.grade==='miss'||mode==='hard'&&Math.abs(hit.release)>=Math.abs(hit.delta||0));
+export const hitOffset=(hit,mode)=>showRelease(hit,mode)?hit.release:hit.delta;
+export function offsetText(hit,mode,grades){
+  const delta=hitOffset(hit,mode);
+  const tail=showRelease(hit,mode);
+  const side=delta<-16?grades?.early:delta>16?grades?.late:'';
+  return [tail&&grades?.tail,side,signed(delta)].filter(Boolean).join(' ');
 }
 
 // Scoring and exported replay data keep the original four grades. Only

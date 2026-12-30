@@ -1,4 +1,5 @@
 import { t } from '../i18n.js';
+import {decodeErrorMessage} from '../media-library/decode-errors.js';
 const labels={
   fall:'下落式',perform:'沉浸演奏',conduct:'动态指挥',story:'音乐冒险',
   duet:'双人合奏',free:'自由演奏',ranked:'竞技挑战',voyage:'冒险成长',practice:'片段练习',preview:'试玩',assisted:'辅助演奏',external:'朋友的回放',
@@ -34,7 +35,10 @@ const labels={
 };
 export const label=key=>/^(?:[1-9]|1[0-5])$/.test(key)?'Lv.'+key:Object.hasOwn(labels,key)?t(labels[key]):String(key??'');
 export const difficultyLabel=o=>o?.rawNotes?label('original'):label(o?.level)+(o?.adaptive?' · '+label('adaptive'):'');
-export const errorText=e=>Object.hasOwn(labels,e?.message)?label(e.message):t('操作失败')+' · '+String(e?.message||e).slice(0,160);
+export const errorText=e=>{
+  if(e?.message==='AUDIO_LONG'||e?.message==='AUDIO_CACHE')return decodeErrorMessage(e,t);
+  return Object.hasOwn(labels,e?.message)?label(e.message):t('操作失败')+' · '+String(e?.message||e).slice(0,160);
+};
 export const ART=['sky','sail','rain','night','citrus','glass','reed','pixel','radio','beam','storm','tide'];
 export const MODE_ICONS={fall:'roll',perform:'music',conduct:'midiOut',story:'spark'};
 export const SIZE=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';

@@ -20,17 +20,45 @@ function peakGuard(ctx){
   return node;
 }
 
+// A calibrated recording cannot silently switch to another physical output:
+// the old device's timing offset would be applied to the new speaker.
+function watchRecordingOutput(ctx,devices,output,lost){
+  let active=true,request=0;
+  const check=()=>{
+    if(active && (ctx.state==='closed' || ctx.state==='running' && typeof ctx.sinkId==='string' && ctx.sinkId!==output))lost();
+  };
+  async function scan(){
+    const token=++request;
+    if(!active || ctx.state!=='running' || !devices?.enumerateDevices)return;
+    try {
+      const rows=await devices.enumerateDevices();
+      if(active && token===request && ctx.state==='running' &&
+          !rows.some(d=>d.kind==='audiooutput' && d.deviceId===output))lost();
+    }catch{} // A failed query isn't evidence of hardware removal.
+  }
+  ctx.addEventListener?.('sinkchange',check);
+  ctx.addEventListener?.('statechange',check);
+  devices?.addEventListener?.('devicechange',scan);
+  check();
+  return ()=>{
+    active=false;
+    ctx.removeEventListener?.('sinkchange',check);
+    ctx.removeEventListener?.('statechange',check);
+    devices?.removeEventListener?.('devicechange',scan);
+  };
+}
+
 // Independent graph: game voices never mute an entire channel in the editor.
 // The clock is always expressed in song ms, including the lead-in and pauses.
 export class MusicClock {
-  constructor(music,chart,o,{context,samples,tapSfx,output,recordingOptions,feedback:preference,source=rhythmSoundfont,bankFactory=(ctx,out)=>new RhythmBank(ctx,out)}={}) {
+  constructor(music,chart,o,{context,samples,tapSfx,output,devices=globalThis.navigator?.mediaDevices,recordingOptions,feedback:preference,source=rhythmSoundfont,bankFactory=(ctx,out)=>new RhythmBank(ctx,out)}={}) {
     this.music=music;this.chart=chart;this.o=o;
     this.feel=feel(preference);
     this.ctx=context||new AudioContext({latencyHint:this.feel.lowLatency?'interactive':'balanced'});
     this.own=!context;this.enabled=true;
     this.bank=null;this.bankUnavailable=false;
     this.source=source;this.bankFactory=bankFactory;
-    this.samples=samples;this.output=output;
+    this.samples=samples;this.output=output;this.devices=devices;this.outputIssue=null;
     this.tapSfx=tapSfx;this.tapUnavailable=false;this.tapError=null;
     this.live=[];this.suspended=[];this.pedals=new Set();this.mix=this.ctx.createGain();
     this.limiter=this.ctx.createDynamicsCompressor();
@@ -57,9 +85,11 @@ export class MusicClock {
     this.sampleNode=null;this.sampleUnavailable=false;
   }
   async prepare(){
-    if(this.output&&this.output!=='default'&&this.ctx.setSinkId){
+    const explicit=this.output && this.output!=='default';
+    if(explicit && (this.backing || this.ctx.setSinkId)){
       try{await this.ctx.setSinkId(this.output);}catch{throw Error('noDevice');}
     }
+    if(!this.enabled)return;
     if(this.ctx.state!=='running')await this.ctx.resume();
     if(this.ctx.state!=='running')throw Error('soundUnavailable');
     let sample;
@@ -69,7 +99,19 @@ export class MusicClock {
     }
     if(!this.enabled)return;
     this.fx.prepare(sample);
-    if(this.backing)return this.backing.prepare();
+    if(this.backing){
+      await this.backing.prepare();
+      if(!this.enabled)return;
+      if(explicit){
+        this.unwatchOutput=watchRecordingOutput(this.ctx,this.devices,this.output,()=>{
+          if(this.outputIssue || !this.enabled)return;
+          this.outputIssue=Error('noDevice');
+          if(!this.muted)this.freeze();
+        });
+        if(this.outputIssue)throw this.outputIssue;
+      }
+      return;
+    }
     if(this.music.notes.length || this.chart.extras.length){
       let bank;
       try {
@@ -119,6 +161,7 @@ export class MusicClock {
     return Math.round(this.audibleAt(timeStamp)-(this.o.offset||0)*this.o.speed);
   }
   seek(ms,first=ms){
+    if(this.outputIssue||!this.enabled)return;
     this.flush();this.pedals.clear();
     this.suspended=[];this.frozen=null;this.masterTime=ms;this.zero=this.ctx.currentTime;
     const start=Math.max(ms,first);
@@ -156,10 +199,10 @@ export class MusicClock {
     // per attack, including any attacks already scheduled in the lookahead.
     this.suspended=[...new Set(this.live.filter(x=>x.tStop>this.ctx.currentTime).map(x=>x.attack))]
       .filter(x=>x&&!x.released&&x.n.end>at);
-    this.flush();this.muted=true;
+    this.flush({preserveStreak:true});this.muted=true;
   }
   resume(){
-    if(this.frozen===null)return;
+    if(this.frozen===null||this.outputIssue||!this.enabled)return;
     this.masterTime=this.frozen;this.zero=this.ctx.currentTime;
     this.frozen=null;this.muted=false;
     this.backing?.start(this.masterTime,this.backing.first??this.masterTime,this.o.speed);
@@ -168,12 +211,14 @@ export class MusicClock {
     this.suspended=[];
     for(const v of saved)if(!v.released)this.voice(v.n,Math.max(this.masterTime,v.at),v.factor,v.playedPitch,v.token,v.sustain);
   }
-  flush(){
-    this.fx.stop();this.bank?.flush();
+  flush(options){
+    this.fx.stop(options);this.bank?.flush();
     for(const n of this.live){try{n.o.stop();}catch{/* already ended */}}
     this.live=[];
   }
   close(){
+    if(!this.enabled)return;
+    this.unwatchOutput?.();
     this.backing?.close();
     this.enabled=false;this.suspended=[];this.flush();this.bank?.close();this.bank=null;this.mix.disconnect();this.limiter.disconnect();
     this.fxMix.disconnect();this.master.disconnect();this.guard.disconnect();
@@ -257,7 +302,7 @@ export class MusicClock {
     }
   }
   tick(sim) {
-    if(!this.enabled)return;
+    if(!this.enabled||this.outputIssue)return;
     this.live=this.live.filter(n=>n.tStop>this.ctx.currentTime);
     if(sim.waiting){
       if(this.frozen===null)this.freeze(sim.now,true);

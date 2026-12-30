@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pointerDrag} from '../src/core/direct-manipulation.js';
+import {hasPointerDrag,pointerDrag} from '../src/core/direct-manipulation.js';
 import {dialAngle,rotaryGesture,turnDelta,recordWheel} from '../src/core/rhythm/record-wheel.js';
 import {reorderVisible,selectionFor,sameOrder} from '../src/core/list-reorder.js';
 
@@ -69,6 +69,35 @@ test('escape, blur, undo, no button, capture loss, pointercancel and teardown ne
     f.down(d);f.fire('pointermove',30,10);fn();f.fire('pointerup',35,10);assert.equal(d.active,false);
   }
   assert.deepEqual(out,['escape','blur','history','buttons','lostpointercapture','pointercancel','route']);
+});
+test('an earlier workspace history shortcut yields to the active pointer only in its own window',()=>{
+  const f=fixture(),other=fixture(),out=[];
+  f.view.addEventListener('keydown',()=>{if(!hasPointerDrag(f.view))out.push('undo');},{capture:true});
+  const drag=pointerDrag({cancel:reason=>out.push(reason)});
+  f.down(drag);f.fire('pointermove',45,20);
+  assert.equal(hasPointerDrag(other.view),false);
+  f.fire('keydown',0,0,{key:'z',ctrlKey:true});
+  assert.deepEqual(out,['history']);
+  assert.equal(hasPointerDrag(f.view),false);
+  f.fire('pointerup',45,20);f.fire('keydown',0,0,{key:'z',ctrlKey:true});
+  assert.deepEqual(out,['history','undo']);
+});
+test('composition and AltGr keep their keys, and native text undo can still run when a drag ends',()=>{
+  const f=fixture(),out=[];
+  const drag=pointerDrag({cancel:reason=>out.push(reason)});
+  f.down(drag);
+  assert.equal(f.fire('keydown',0,0,{key:'Escape',isComposing:true}).defaultPrevented,false);
+  assert.equal(f.fire('keydown',0,0,{key:'z',altKey:true,ctrlKey:true}).defaultPrevented,false);
+  assert.equal(drag.active,true);
+  f.view.isContentEditable=true;
+  assert.equal(f.fire('keydown',0,0,{key:'z',metaKey:true}).defaultPrevented,false);
+  assert.deepEqual(out,['history']);
+  assert.equal(drag.active,false);
+  f.down(drag);
+  f.view.isContentEditable=false;
+  f.view.closest=query=>query.includes('textarea')?{}:null;
+  assert.equal(f.fire('keydown',0,0,{key:'y',ctrlKey:true}).defaultPrevented,false);
+  assert.deepEqual(out,['history','history']);
 });
 test('continuous turns work across midnight, reverse instantly at the end and restore on escape',()=>{
   assert.equal(dialAngle(0,-1),0);assert.equal(dialAngle(1,0),.25);

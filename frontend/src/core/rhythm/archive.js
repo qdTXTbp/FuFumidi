@@ -215,6 +215,24 @@ export function leaderboard(records,board){
   return records.filter(r=>six(r)&&r.category==='ranked'&&r.board===board)
     .sort((a,b)=>b.score-a.score||b.best-a.best||a.at-b.at);
 }
+// The leaderboard hash intentionally ignores staging. Keep this discriminator
+// in the local score header only, never in the shared input replay. The hash
+// already covers all playable notes, so don't serialize the note list again.
+function stageRevision({chart,assets},options){
+  const variants=(chart.variants||[]).map(v=>[v.id,v.device,v.level,v.events]);
+  return digest(JSON.stringify([chart.version,chart.title,chart.scene,chart.events,variants,
+    options.device,options.level,!!options.adaptive,!!options.rawNotes,
+    (assets||[]).map(a=>[a.hash,a.role,a.mime])]));
+}
+const revision=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
+const stageKey=(hash,id)=>'chart:'+hash+(revision(id)?':'+id:'');
+const stageRange=hash=>IDBKeyRange.bound(stageKey(hash),stageKey(hash)+';',false,true);
+export function readStage(hash,id){
+  if(!revision(hash))throw Error('badReplay');
+  // Unversioned records find the original chart:<hash> first. An imported
+  // replay may also match a local chart saved after staging was versioned.
+  return get('assets',revision(id)?stageKey(hash,id):stageRange(hash));
+}
 export async function recordGame(replay,source,snapshot=null) {
   if(!six(replay?.options))throw Error('badReplay');
   if(snapshot&&!sixSheet(snapshot))throw Error('invalidChart');
@@ -225,10 +243,14 @@ export async function recordGame(replay,source,snapshot=null) {
     lanes:o.lanes,strategy:o.strategy,device:o.device,entry:o.entry,rule:o.rule,category:s.category,score:s.score,accuracy:s.accuracy,
     best:s.best,version:replay.version,official:source?.id,ending:s.ending,
     noteMode:o.noteMode,noMiss:!!o.noMiss,veil:!!o.veil,...recordEvaluation(s)};
+  if(snapshot)header.stageRevision=await stageRevision(snapshot,o);
   // Serialise first clears, saved score and its replay together. A quota
   // error must not leave an earned coin receipt without the corresponding run.
   return run(['replays','records','assets','profile'],'readwrite',(st,out)=>{
-    if(snapshot)st('assets').put(snapshot,'chart:'+replay.hash);
+    if(snapshot){
+      const assets=st('assets'),key=stageKey(replay.hash,header.stageRevision);
+      assets.getKey(key).onsuccess=e=>{if(e.target.result===undefined)assets.add(snapshot,key);};
+    }
     st('replays').put(replay,id);
     const profile=st('profile');
     profile.get(REWARD_KEY).onsuccess=e=>{
@@ -253,14 +275,31 @@ export async function importReplay(value) {
 }
 export function dropReplay(id) {
   return run(['replays','records','assets'],'readwrite',s=>{
-    const store=s('replays');
-    store.get(id).onsuccess=e=>{
-      const hash=e.target.result?.hash;
-      if(hash)store.getAll().onsuccess=all=>{
-        if(!all.target.result.some(r=>r.hash===hash))s('assets').delete('chart:'+hash);
+    const records=s('records'),assets=s('assets');
+    records.get(id).onsuccess=e=>{
+      const board=e.target.result?.board;
+      const hash=typeof board==='string'?board.split('/')[0]:null;
+      if(!revision(hash))return;
+      // The two deletes below are already queued. Inspect only the remaining
+      // small headers, not the full event streams of every long performance.
+      records.getAll().onsuccess=all=>{
+        const live=new Set();
+        for(const row of all.target.result){
+          if(typeof row.board!=='string'||!row.board.startsWith(hash+'/'))continue;
+          // A legacy or imported record can use the first matching snapshot.
+          // Retain this group until that last unversioned reference is gone.
+          if(!revision(row.stageRevision))return;
+          live.add(stageKey(hash,row.stageRevision));
+        }
+        assets.openKeyCursor(stageRange(hash)).onsuccess=event=>{
+          const cursor=event.target.result;
+          if(!cursor)return;
+          if(!live.has(cursor.key))assets.delete(cursor.key);
+          cursor.continue();
+        };
       };
     };
-    store.delete(id);s('records').delete(id);
+    records.delete(id);s('replays').delete(id);
   });
 }
 function persistPack(record,assets) {
@@ -284,13 +323,19 @@ export function removePack(key){
     const packs=s('packs');
     packs.delete(key);
     const hold=(id)=>{if(id)live.add(id);};
+    const retain=row=>{
+      hold(row.midiHash);
+      hold(row.chart?.musicKey?.split('.')[0]);
+      for(const item of row.assets||[]){
+        hold(item.hash);
+        for(const part of item.parts||[])hold('part:'+part.hash);
+      }
+    };
     for(const store of [packs,s('drafts')]){
       store.getAll().onsuccess=e=>{
         for(const p of e.target.result){
-          for(const item of p.assets||[])hold(item.hash);
-          for(const older of p.history||[])for(const item of older.assets||[])hold(item.hash);
-          for(const item of p.assets||[])for(const part of item.parts||[])hold('part:'+part.hash);
-          hold(p.midiHash);
+          retain(p);
+          for(const older of p.history||[])retain(older);
         }
       };
     }
@@ -302,9 +347,7 @@ export function removePack(key){
       const sweep=()=>{for(const id of keys)if(!String(id).startsWith('chart:')&&!live.has(id))archive.delete(id);};
       if(!count)sweep();
       for(const key of charts)archive.get(key).onsuccess=rec=>{
-        const snapshot=rec.target.result;
-        for(const item of snapshot.assets||[])hold(item.hash);
-        hold(snapshot.chart?.musicKey?.split('.')[0]);
+        retain(rec.target.result);
         if(!--count)sweep();
       };
     };

@@ -660,7 +660,9 @@ onBeforeUnmount(()=>{++sequence;window.removeEventListener('keydown',shortcut,tr
             </div>
             <div class="lv-medallions" v-if="group.items.length">
               <button v-for="row in pageRows(group)" :key="row.id" class="lv-medallion" :title="row.title" :aria-pressed="selected(row)"
-                      :class="{chosen:selected(row)}" :data-song="row.id" @contextmenu.prevent="rack.show($event,group,row)" data-no-sfx @click="select(row,false,group.id)" @dblclick="openAlbum(group,row)">
+                      :class="{chosen:selected(row)}" :data-song="row.id" @contextmenu.prevent="rack.show($event,group,row)"
+                      @keydown.shift.f10.prevent.stop="rack.show($event,group,row)" @keydown.context-menu.prevent.stop="rack.show($event,group,row)"
+                      data-no-sfx @click="select(row,false,group.id)" @dblclick="openAlbum(group,row)">
                 <span class="lv-seal">
                   <LibraryCover :item="row" small/>
                   <i v-if="latest.has(row.id)"><Icon name="check" :size="12"/></i>

@@ -15,6 +15,10 @@ export function keyLights(sim) {
     const target = sim.chart.targets[hold.i];
     if (target && target.lane >= 0 && target.lane < sim.lanes) mask |= 1 << target.lane;
   }
+  // Auto resolves at the head, so it has no physical key in sim.holds.
+  if(sim.options.auto)for(const [lane,hit] of sim.sustainHits||[]){
+    if(hit.points&&hit.at<=elapsed&&sim.chart.targets[hit.index].end>elapsed)mask|=1<<lane;
+  }
   return mask;
 }
 

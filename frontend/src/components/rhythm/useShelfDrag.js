@@ -110,10 +110,10 @@ export function useShelfDrag({host,shelf,groups,grid,page,selected,select,r,list
       const p=v?s.y:s.x,lo=v?b.top:b.left,hi=v?b.bottom:b.right;
       const d=p<lo+38?p-lo-38:p>hi-38?p-hi+38:0;
       if(d&&s.x>=b.left&&s.x<=b.right&&s.y>=b.top&&s.y<=b.bottom){
-        const before=el[axis];
         el[axis]+=Math.sign(d)*Math.min(16,Math.ceil(Math.abs(d)/3));
-        if(before!==el[axis])aim(s);
       }
+      // A wheel or trackpad can move the lists under a stationary pointer.
+      if(s.payload.scrollAt!==el[axis]){s.payload.scrollAt=el[axis];aim(s);}
     }
     frame=requestAnimationFrame(()=>scroll(s));
   }
@@ -144,6 +144,9 @@ export function useShelfDrag({host,shelf,groups,grid,page,selected,select,r,list
     },
     commit(e,s){
       const {group,row,kind,base}=s.payload;
+      // Pointerup at identical coordinates does not emit another move. Resolve
+      // the live drop target and membership even if a scroll beat the next RAF.
+      if(kind!=='pan')aim(s);
       const id=over.value,before=side.value==='before';
       const dst=groups.value.find(g=>g.id===id);
       clear();
@@ -151,9 +154,11 @@ export function useShelfDrag({host,shelf,groups,grid,page,selected,select,r,list
       if(!id||!sameOrder(base,order()))return;
       if(kind==='playlist'){
         if(dst?.playlist)edit.sortLists(group.playlist,dst.playlist,before);
-      }else if(group.items.some(x=>x.id===row.id)){
-        if(id==='preview')audition(row);
-        else add(row,dst);
+      }else{
+        const item=groups.value.find(g=>g.id===group.id)?.items?.find(x=>x.id===row.id);
+        if(!canTake(item))return;
+        if(id==='preview')audition(item);
+        else add(item,dst);
       }
     },
     cancel:(_,s)=>{

@@ -6,6 +6,7 @@ import {MusicClock} from '../src/core/rhythm/audio.js';
 import {autoChart} from '../src/core/rhythm/chart.js';
 import {visualTime} from '../src/core/rhythm/stage-art.js';
 import {Recording} from '../src/core/rhythm/recording.js';
+import {errorText} from '../src/core/rhythm/labels.js';
 
 const record=(options={})=>({
   status:'confirmed',audioId:'a',midiId:'m',audioVersion:'a-fp',midiVersion:'m-fp',
@@ -34,6 +35,8 @@ test('confirmed recording and track version define the local key without changin
   assert.notEqual(mapped.key,(await mapRecording(sourceScore,record({offsetSec:.5}))).key);
   assert.equal(await mapRecording(sourceScore,null),sourceScore);
   assert.throws(()=>alignmentKey(record({purposes:['viz']})),/linkChanged/);
+  for(const patch of [{purposes:'rhythm'},{anchors:null},{anchors:[null]},{offsetSec:NaN}])
+    assert.throws(()=>alignmentKey(record(patch)),/linkChanged/);
   await assert.rejects(mapRecording(sourceScore,record({anchors:[{midiSec:1,audioSec:2},{midiSec:0,audioSec:3}]})),/linkChanged/);
 });
 
@@ -108,6 +111,65 @@ test('linked backing obeys independent gain including mute without preparing a M
     player.close();assert.equal(calls.at(-1),'close first');
   }
 });
+
+test('resume and seek in the judgement tail never restart a finished recording, including at a fractional speed',async()=>{
+  const {context,el,calls,recordingOptions}=setup();
+  const clock=new MusicClock({...source(),recording:record()},{targets:[],extras:[]},{volume:.5,speed:1.25},
+    {context,recordingOptions});
+  try{
+    await clock.prepare();clock.seek(5900);
+    el.ended=true;el.currentTime=el.duration;
+    assert.equal(clock.position,6000);context.currentTime+=.25;
+    clock.freeze();assert.equal(clock.position,6312.5);assert.ok(el.paused);
+    context.currentTime+=4;clock.resume();context.currentTime+=.125;
+    assert.equal(clock.position,6468.75);assert.ok(el.paused);
+    clock.seek(6000);context.currentTime+=.25;
+    assert.equal(clock.position,6312.5);assert.ok(el.paused);
+    assert.equal(calls.filter(call=>call==='play').length,1);
+    clock.seek(2400);el.seeking=true;
+    assert.equal(clock.position,2400);
+    el.ended=false;el.seeking=false;
+    assert.equal(clock.position,2400);assert.equal(calls.filter(call=>call==='play').length,2);
+  }finally{clock.close();}
+});
+
+test('linked playback stops on true output loss without reusing calibration; stale probes and disposal cannot stop a new device',async()=>{
+  for(const reason of ['removed','reset','closed']){
+    const {context,el,recordingOptions,calls}=setup();
+    const devices=new EventTarget(),ctx=Object.assign(new EventTarget(),context,{sinkId:'',async setSinkId(id){this.sinkId=id;}});
+    const clock=new MusicClock({...source(),recording:record()},{targets:[],extras:[]},{volume:.5,speed:1,offset:32},
+      {context:ctx,devices,output:'headset',recordingOptions});
+    try{
+      await clock.prepare();clock.seek(1500);
+      const stale=Promise.withResolvers();
+      devices.enumerateDevices=()=>stale.promise;
+      devices.dispatchEvent(new Event('devicechange'));
+      devices.enumerateDevices=async()=>[{kind:'audiooutput',deviceId:'headset'}];
+      devices.dispatchEvent(new Event('devicechange'));
+      stale.resolve([]);await new Promise(setImmediate);
+      assert.equal(clock.outputIssue,null);assert.equal(el.paused,false);
+      if(reason==='removed'){
+        devices.enumerateDevices=async()=>[];
+        devices.dispatchEvent(new Event('devicechange'));
+      }else if(reason==='reset'){
+        ctx.sinkId='';ctx.dispatchEvent(new Event('sinkchange'));
+      }else {
+        const late=Promise.withResolvers();devices.enumerateDevices=()=>late.promise;
+        devices.dispatchEvent(new Event('devicechange'));
+        clock.close();late.resolve([]);
+        await new Promise(setImmediate);
+        assert.equal(clock.outputIssue,null);
+        continue;
+      }
+      await new Promise(setImmediate);
+      assert.equal(clock.outputIssue?.message,'noDevice');assert.ok(el.paused);
+      clock.resume();clock.seek(0);ctx.currentTime+=1;
+      assert.equal(clock.position,1500);
+      assert.equal(calls.filter(x=>x==='play').length,1);
+    }finally{clock.close();}
+    assert.equal(calls.filter(x=>x==='close first').length,1);
+  }
+});
 test('a changed file cannot silently play another take, including during cancellation',async()=>{
   const {context,calls,recordingOptions}=setup({duration:16});
   const changed=new Recording(record(),context,null,recordingOptions);
@@ -119,6 +181,18 @@ test('a changed file cannot silently play another take, including during cancell
   const running=canceled.prepare();canceled.close();finish({url:'late'});
   await assert.rejects(running,/canceled/);
   assert.deepEqual(calls.slice(-2),['cancel','close late']);
+});
+test('the rhythm preview distinguishes long seeks and cache pressure from missing files',async()=>{
+  for(const [error,pattern] of [['AUDIO_LONG',/FLAC.*分段/],['AUDIO_CACHE',/缓存.*磁盘/],
+    ['AUDIO_SPACE',/缓存.*磁盘/],['ENOSPC',/缓存.*磁盘/],['ENOENT',/重新定位/]]){
+    const {context,calls,recordingOptions}=setup({fallback:true});
+    const original=recordingOptions.bridge.open;
+    recordingOptions.bridge.open=async(id,force,slot)=>force?{error}:original(id,force,slot);
+    const backing=new Recording(record(),context,null,recordingOptions);
+    await assert.rejects(backing.prepare(),err=>{assert.match(errorText(err),pattern);return true;});
+    backing.close();
+    assert.deepEqual(calls,[['a',false,'rhythm'],'close first']);
+  }
 });
 
 test('linked track filtering retains each selected source onset after piecewise alignment',async()=>{

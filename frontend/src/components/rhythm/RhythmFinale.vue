@@ -41,7 +41,7 @@ const secondary=computed(()=>game.replay?t('回放结束'):s.failed?t('不容差
     r.result.personal&&s.score?t('个人最佳'):'');
 </script>
 <template>
-  <section class="finale" :class="{quiet:o.reduceMotion}" :style="libraryInk" :data-rank="rank" data-stage-summary>
+  <section class="finale" :class="{quiet:o.reduceMotion||game.feedback?.flash===false}" :style="libraryInk" :data-rank="rank" data-stage-summary>
     <div class="fn-back" aria-hidden="true"><LibraryCover :item="jacket" wide small/></div>
     <div class="fn-haze" aria-hidden="true"></div>
     <svg class="fn-music" viewBox="0 0 1600 1000" preserveAspectRatio="none" aria-hidden="true">

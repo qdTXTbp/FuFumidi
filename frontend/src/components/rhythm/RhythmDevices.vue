@@ -44,7 +44,7 @@ async function tryFx(preset) {
 const inputs=ref([]),outputs=ref([]),status=ref(''),error=ref(''),binding=ref(-1);
 const active=ref(false);
 const sinks=typeof AudioContext!=='undefined'&&'setSinkId' in AudioContext.prototype;
-let unwatch;
+let unwatch,scan=0;
 async function refresh(){
   if(o.device==='midi'){
     inputs.value=await listMidiInputs();
@@ -57,8 +57,11 @@ async function refresh(){
 }
 async function speakers(){
   if(!sinks)return;
-  const list=await navigator.mediaDevices?.enumerateDevices().catch(()=>[]);
-  outputs.value=(list||[]).filter(v=>v.kind==='audiooutput'&&v.deviceId&&v.deviceId!=='default');
+  const serial=++scan;
+  let list;
+  try{list=await navigator.mediaDevices?.enumerateDevices?.();}catch{return;}
+  if(!list||serial!==scan)return;
+  outputs.value=list.filter(v=>v.kind==='audiooutput'&&v.deviceId&&v.deviceId!=='default');
 }
 function beginMeasure(){
   stopTest();preview?.close();preview=null;binding.value=-1;error.value=status.value='';
@@ -84,12 +87,14 @@ watch(()=>[o.device,r.output,r.midiId],()=>{
 });
 onMounted(()=>{
   refresh();speakers();unwatch=watchMidiInputs(refresh);
+  navigator.mediaDevices?.addEventListener?.('devicechange',speakers);
   window.addEventListener('keydown',bind,true);
   for(const k of ['keyup','keydown'])window.addEventListener(k,measureKeys,true);
   window.addEventListener('blur',stopTest);
   window.addEventListener('gamepadconnected',refresh);window.addEventListener('gamepaddisconnected',refresh);
 });
 onBeforeUnmount(()=>{
+  scan++;navigator.mediaDevices?.removeEventListener?.('devicechange',speakers);
   preview?.close();preview=null;
   for(const k of ['keyup','keydown'])window.removeEventListener(k,measureKeys,true);
   window.removeEventListener('blur',stopTest);
@@ -105,7 +110,9 @@ onBeforeUnmount(()=>{
         <option v-for="x in DEVICES" :key="x" :value="x">{{label(x)}}</option></select>
       </label>
       <label v-if="sinks" class="rh-field"><Icon name="volume" :size="17"/>{{t('音游输出')}}<select v-model="r.output" :disabled="active">
-        <option value="">{{t('系统默认')}}</option><option v-for="(item,i) in outputs" :key="item.deviceId" :value="item.deviceId">{{item.label||t('输出设备')+' '+(i+1)}}</option>
+        <option value="">{{t('系统默认')}}</option>
+        <option v-if="r.output&&!outputs.some(item=>item.deviceId===r.output)" :value="r.output" disabled>{{label('noDevice')}}</option>
+        <option v-for="(item,i) in outputs" :key="item.deviceId" :value="item.deviceId">{{item.label||t('输出设备')+' '+(i+1)}}</option>
       </select></label>
       </div>
       <template v-if="o.device==='keyboard'">

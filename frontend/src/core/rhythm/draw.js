@@ -1,4 +1,4 @@
-import { callout, noteScale, visibility, veilPaint, hitOffset } from './note-assists.js';
+import { callout, noteScale, visibility, veilPaint, hitOffset, offsetText } from './note-assists.js';
 import { chord, missedPulse } from './concert-field.js';
 import { gradient, mix } from './concert-ink.js';
 import { edgeLight, holdBloom, impactCore, ribbonFill } from './stage-light.js';
@@ -42,10 +42,10 @@ function targetLabel(t,sim,keys,octave){
   if(sim.options.device==='midi')return pitched&&!t.extra?noteName(t.pitch):['C','D','E','F♯','G♯','A♯'][t.lane];
   return pitched&&!t.extra?noteName(t.pitch):String(t.lane+1);
 }
-function impulses(c,w,h,show,sim,near){
+function impulses(c,w,h,show,sim,near,songTime){
   const intensity=sim.last?clamp(1-(sim.now-sim.last.at)/420,0,1):0;
-  if(show.effect==='none'||sim.options.reduceMotion)return;
-  const age=Math.max(0,sim.now)/1000;
+  if(show.effect==='none')return;
+  const age=Math.max(0,songTime)/1000;
   const hue=colors(show.scene)[2];
   if(show.effect==='pulse'){
     c.fillStyle='rgba(112,205,255,'+(.1*intensity)+')';c.fillRect(0,0,w,h);
@@ -59,7 +59,7 @@ function impulses(c,w,h,show,sim,near){
     }
   }
   if(near && show.effect==='ripple'){
-    const d=clamp((near.at-sim.now)/1100,0,1);
+    const d=clamp((near.at-songTime)/1100,0,1);
     c.strokeStyle=hue+'92';c.lineWidth=2;c.beginPath();c.arc(w*.5,h*.27,22+48*d,0,Math.PI*2);c.stroke();
   }
 }
@@ -79,7 +79,9 @@ export function renderer(canvas){
     }
     const c=canvas.getContext('2d');
     c.setTransform(scale,0,0,scale,0,0);
-    const show=sim.show,now=visualTime(sim,opts),reduce=sim.options.reduceMotion||feel.flash===false;
+    const show=opts.cues||sim.show,now=visualTime(sim,opts);
+    const reduce=(opts.quiet??sim.options.reduceMotion)||feel.flash===false;
+    const songTime=opts.songTime??(sim.now+(opts.inputOffset||0)*sim.options.speed);
     const custom=opts.theme&&!opts.piano;
     const identity=sim.music?.key||show.scene;
     const key=[identity,show.scene,canvas.width,canvas.height].join('/');
@@ -94,8 +96,7 @@ export function renderer(canvas){
     const zoom=view==='close'?1.23:view==='wide'?1:1.12;
     c.clearRect(0,0,w,h);
     if(enhancedStage){
-      const liveTime=sim.now+(opts.inputOffset||0)*sim.options.speed;
-      const visual=performanceAt(sim,liveTime,!!(reduce||opts.focus));
+      const visual=performanceAt(sim,songTime,!!(reduce||opts.focus),show);
       const rows=sim.chart.targets,reach=1780*sim.options.speed/(feel.speed||1);
       const count=lowerBound(rows,now+reach)-lowerBound(rows,now);
       const budget=showBudget(feel,count,opts.lag,visual.quiet);
@@ -104,7 +105,7 @@ export function renderer(canvas){
       scenery(c,w,h,production.id,visual,budget,opts.media,opts.focus);
     }else if(custom&&!opts.media){
       if(opts.focus){c.fillStyle=opts.theme.base;c.fillRect(0,0,w,h);}
-      else stageBackdrop(c,w,h,opts.theme,now,reduce?0:opts.motion,((now%opts.beat+opts.beat)%opts.beat)/opts.beat*1000);
+      else stageBackdrop(c,w,h,opts.theme,songTime,reduce?0:opts.motion,opts.phase);
     }else if(!opts.media)c.drawImage(sky,(view==='right'?1:view==='left'?0:.5)*w*(1-zoom),h*(1-zoom)/2,w*zoom,h*zoom);
     if(opts.media&&!enhancedStage)shadeMedia(c,w,h);
     else if(!custom){
@@ -112,7 +113,7 @@ export function renderer(canvas){
       shade.addColorStop(0,paint.shadeTop);shade.addColorStop(.36,paint.shadeMid);shade.addColorStop(1,paint.shadeBottom);
       c.fillStyle=shade;c.fillRect(0,0,w,h);
     }
-    if(!custom&&!reduce&&!opts.focus)impulses(c,w,h,show,sim,next);
+    if(!custom&&!reduce&&!opts.focus)impulses(c,w,h,show,sim,next,songTime);
     const approach=1780*sim.options.speed/(feel.speed||1);
     const lanes=sim.lanes,mid=(lanes-1)*.5;
     const hues=[...classic,classic[1],classic[0]];
@@ -131,7 +132,7 @@ export function renderer(canvas){
     c.lineCap='round';
     if(!opts.focus&&(!enhancedStage||feel.production==='theatre')){
       const field=custom?recitalLayout(w,h,opts.theme,feel).width:size;
-      dotActor(c,sim,w,h,field,reduce,opts.theme,opts.production);
+      dotActor(c,sim,w,h,field,reduce,opts.theme,opts.production,songTime,show);
     }
     if(conduct){
       const s=Math.min(w/8,70), cy=custom?Math.max(h*.21,125):top-10;
@@ -289,7 +290,7 @@ export function renderer(canvas){
       const showOffset=feel.delta&&Number.isFinite(offset)&&(hit.points!==0||Number.isFinite(hit.release));
       const yy=hy-38-(simple?0:18*f), limit=Math.max(24,slot*.88);
       text(c,hx,yy,callout(hit,opts.grades),clamp(slot/7.8,11,17),col,limit);
-      if(showOffset)text(c,hx,yy+16,(offset>0?'+':'')+offset+' ms',clamp(slot/10,10,13),ICE,limit);
+      if(showOffset)text(c,hx,yy+16,offsetText(hit,sim.options.noteMode,opts.grades),clamp(slot/10,10,13),ICE,limit);
       c.restore();
     }
     if(opts.ghost){

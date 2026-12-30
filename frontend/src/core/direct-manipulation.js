@@ -4,6 +4,9 @@ import {palmRejected, pointerTypeOf} from './pointer.js';
 // A drag owns only the pointer which started it. Keep the listeners outside
 // Vue's render cycle so a virtual row may leave the screen during a gesture.
 const owners = new WeakMap();
+// Persistent capture-phase shortcuts run before the drag's temporary key
+// listener. Let Escape and history commands cancel the current preview first.
+export const hasPointerDrag = view => owners.has(view);
 function suppressClick(view, id, held) {
   const guard = new AbortController();
   const options = {capture:true, signal:guard.signal};
@@ -102,7 +105,16 @@ export function pointerDrag(opts = {}) {
     at('pagehide', () => cancel('pagehide'));
     at('visibilitychange', () => {if (root.ownerDocument.hidden) cancel('hidden');},root.ownerDocument);
     at('keydown', ev => {
-      if (ev.key!=='Escape' && !((ev.ctrlKey||ev.metaKey)&&['z','y'].includes(ev.key?.toLowerCase()))) return;
+      if (ev.isComposing || ev.keyCode===229 || ev.defaultPrevented) return;
+      if (ev.key!=='Escape') {
+        if (ev.altKey || !(ev.ctrlKey||ev.metaKey) || !['z','y'].includes(ev.key?.toLowerCase())) return;
+        // The field may still own focus during a pointer gesture elsewhere.
+        // End the gesture without eating the field's native undo/redo command.
+        if (ev.target?.isContentEditable || ev.target?.closest?.('textarea,input:not([type=range]):not([type=checkbox]):not([type=radio])')) {
+          cancel('history');
+          return;
+        }
+      }
       ev.preventDefault();
       ev.stopImmediatePropagation();
       cancel(ev.key==='Escape'?'escape':'history');

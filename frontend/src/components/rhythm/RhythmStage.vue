@@ -2,7 +2,8 @@
 import { difficultyLabel } from '../../core/rhythm/labels.js';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, nextTick } from 'vue';
 import { layout } from '../../core/rhythm/recital-paint.js';
-import { enhanced, scoreDynamics } from '../../core/rhythm/show-clock.js';
+import { beatDuration, enhanced, scoreDynamics, stageCues, stageFinished, stageTime } from '../../core/rhythm/show-clock.js';
+import { stageVideo } from '../../core/rhythm/stage-media.js';
 import { showInk } from '../../core/rhythm/show-field.js';
 import { bandOf, BANDS } from '../../core/rhythm/evaluation.js';
 import { ownsTheme } from '../../core/rhythm/rewards.js';
@@ -17,7 +18,7 @@ import { MusicClock } from '../../core/rhythm/audio.js';
 import { openControls } from '../../core/rhythm/controls.js';
 import { partnerEvent, roleOf } from '../../core/rhythm/ensemble.js';
 import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
-import { barAt, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
+import { barAt, beatNumber, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
 import { renderer } from '../../core/rhythm/draw.js';
 import { createFrameMeter, frameReading } from '../../core/rhythm/frame-meter.js';
@@ -28,18 +29,22 @@ const props=defineProps({run:{type:Object,required:true}});
 const emit=defineEmits(['leave','finish','restart']);
 const game=props.run;
 const {chart,music,options:o,keys,media=[]}=game;
-const lanes=keys.length,beatIn=clamp(barAt(music,o.from).beat/o.speed,200,1200);
+const lanes=keys.length;
+let beatIn;
 const look=ref(game.look?{...game.look,background:{...game.look.background}}:{theme:preset(),background:publicBackground()});
 const motionQuery=matchMedia('(prefers-reduced-motion: reduce)');
 const systemQuiet=ref(motionQuery.matches);
-function motionChanged(){systemQuiet.value=motionQuery.matches;}
-const noFlash=computed(()=>!game.feedback?.flash||o.reduceMotion||focus.value||systemQuiet.value);
+function motionChanged(){
+  systemQuiet.value=motionQuery.matches;
+  if(ready.value&&halted.value)nextTick(paint);
+}
+const noFlash=computed(()=>game.feedback?.flash===false||o.reduceMotion||focus.value||systemQuiet.value);
 const paintFeel=computed(()=>noFlash.value?{...game.feedback,flash:false}:game.feedback);
 const staged=computed(()=>enhanced(game.feedback)&&!onScreen.value);
 const materials=computed(()=>staged.value?showInk(look.value.theme,game.feedback):null);
 const personal=computed(()=>look.value.background.type!=='author'&&(!staged.value||look.value.background.type!=='sleeve'));
 const flat=computed(()=>look.value.background.type==='sleeve'||look.value.background.type==='color');
-const background=ref(null),focus=ref(game.focus||false);
+const background=ref(null),focus=ref(game.focus||false),slowStage=ref(false);
 const bgFailure=ref(false),mediaInput=ref(null),mediaWarning=ref(''),ghostVisible=ref(true);
 let lastDraw=0,lag=0;
 const meter=game.feedback?.diagnostics?createFrameMeter():null;
@@ -68,12 +73,13 @@ function chooseMedia(e){
   look.value.blob=file;look.value.background.type=file.type.startsWith('video')?'video':'image';
   mediaWarning.value='';bgFailure.value=false;nextTick(paint);
 }
-const canvas=ref(null),screen=ref(null),movie=ref(null);
+const canvas=ref(null),screen=ref(null),movie=ref(null),poster=ref(null);
 const halted=ref(false),ready=ref(false),issue=ref(''),busy=ref(false);
 const octave=ref(o.octave),volume=ref(o.volume),pass=ref(1),finishPass=ref(false),help=ref(false);
 const hud=shallowRef({mode:chart.mode,rule:o.rule,sound:o.sound,now:0,score:0,completion:0,combo:0,progress:0,
   bar:1,count:0,keys:[],pressed:[],lights:0,route:'',waiting:false,caption:'',ranked:false,targets:[]});
-const grades=computed(()=>({perfect:t('完美'),good:t('良好'),ok:t('良好'),miss:t('错失')}));
+const grades=computed(()=>({perfect:t('完美'),good:t('良好'),ok:t('良好'),miss:t('错失'),
+  early:t('偏早'),late:t('偏晚'),tail:t('松开')}));
 const size=shallowRef([window.innerWidth,window.innerHeight]);
 let observe;
 // Use the renderer geometry after transforms and resizing. A tap should land
@@ -120,13 +126,17 @@ const visuals=media.filter(x=>x.info.role!=='sample').map(({info,data})=>({
 }));
 const bankError=ref(''),bankStatus=ref('');
 const visual=shallowRef(visuals[0]||null),videoError=ref(false),sampleError=ref(false);
+const backdrops=new Map(visuals.map(item=>[item.id,item]));
+const movieClock=stageVideo(mediaError);
+let cuesAt,songTime=0,pausedAt=0,frozenAt=null;
 let partner,partnerCursor=0,rounds=0;
 let sim,playback,other,audio,draw,controller,request,ended=false,destroyed=false,updated=-Infinity;
 let wrong='',wrongAt=0;
 const held=new Set();
 function setup(){
   if(enhanced(game.feedback))scoreDynamics(music);
-  lastDraw=0;lag=0;resetMeter();
+  beatIn=clamp(beatDuration(barAt(music,o.from),o.from)/o.speed,200,1200);
+  lastDraw=0;lag=0;slowStage.value=false;resetMeter();
   partnerCursor=0;
   const hooks={countIn:beatIn*2,
     sound:(...args)=>audio.hit(...args),release:token=>audio.lift(token),
@@ -141,30 +151,31 @@ function setup(){
       if(detail.pitchCorrect===false&&detail.playedPitch!=null){
         wrong=noteName(detail.playedPitch)+' → '+noteName(target.pitch);wrongAt=performance.now()+950;
       }
-    },cue:e=>{
-      if(e.type==='backdrop'){
-        videoError.value=false;
-        visual.value=visuals.find(x=>x.id===e.value)||null;
-      }
     },preview:!!game.preview,override:game.override
   };
   playback=game.replay?new Playback(music,chart,game.replay,hooks):null;
   sim=playback?.sim||new Session(music,chart,o,hooks);
+  cuesAt=stageCues(sim);
+  movieClock.stop();frozenAt=null;
   other=game.ghost?new Playback(music,chart,game.ghost):null;
   if(!onlyWatch&&sim.begin===sim.limit)throw Error('noTargets');
   audio.seek(sim.now,sim.start);
-  syncMovie();
   updated=-Infinity;
 }
+function mediaError(event){
+  const node=event.currentTarget||event;
+  if(destroyed||!visual.value||node!==(visual.value.video?movie.value:poster.value)||
+    node.getAttribute('src')!==visual.value.src)return;
+  movieClock.stop();videoError.value=true;
+}
 function syncMovie(){
-  const v=movie.value;if(!v||!sim)return;
-  if(halted.value||sim.waiting||sim.now<sim.start||focus.value){v.pause();return;}
-  v.playbackRate=o.speed;
-  if(v.duration>0){
-    const time=(sim.now/1000)%v.duration;
-    if(Math.abs(v.currentTime-time)>.25)v.currentTime=time;
-  }
-  if(v.paused)v.play().catch(e=>{if(!destroyed&&e.name!=='AbortError')videoError.value=true;});
+  const v=movie.value;
+  if(!v||!sim||destroyed||ended||personal.value||focus.value||videoError.value||
+    v.getAttribute('src')!==visual.value?.src){movieClock.stop();return;}
+  const time=Math.max(sim.start,songTime);
+  if(noFlash.value||look.value.background.frozen)frozenAt??=time;
+  else frozenAt=null;
+  movieClock.sync(v,frozenAt??time,frozenAt!=null||halted.value||sim.waiting||songTime<sim.start,o.speed);
 }
 function advancePartner(at){
   while(game.companion&&partnerCursor<game.companion.length&&game.companion[partnerCursor].at<=at){
@@ -172,7 +183,7 @@ function advancePartner(at){
   }
 }
 function apply(input,stamp){
-  if(ended||!sim||onlyWatch||(!ready.value&&input.kind!=='up'))return;
+  if(ended||!sim||sim.complete||onlyWatch||(!ready.value&&input.kind!=='up'))return;
   if((halted.value||!ready.value)&&input.kind==='down')return;
   const at=halted.value?sim.now:audio.stamp(stamp)+(input.player===2?(o.offset-game.partnerLag)*o.speed:0);
   advancePartner(at);
@@ -185,8 +196,17 @@ function applyChoice(kind,value){
   if(onlyWatch)return;
   apply({kind,value});paint();
 }
-function paint(){
-  const bar=barAt(music,Math.max(0,sim.now));
+function paint(audible){
+  if(!sim||ended||destroyed)return;
+  songTime=stageTime(sim,audible??(halted.value?pausedAt:audio.audibleAt()));
+  const cues=cuesAt(songTime);
+  const scene=cues.backdrop==null?visuals[0]||null:backdrops.get(cues.backdrop)||null;
+  if(scene!==visual.value){
+    movieClock.stop();frozenAt=null;videoError.value=false;visual.value=scene;
+  }
+  syncMovie();
+  const bar=barAt(music,Math.max(0,songTime));
+  const beat=beatNumber(bar,songTime),phase=(beat-Math.floor(beat))*1000;
   held.clear();
   for(const lane of controller?.pressed.values()||[])held.add(lane);
   for(const lane of partner?.pressed.values()||[])held.add(lane);
@@ -196,12 +216,24 @@ function paint(){
   if(inputPitch&&sim.last&&activeNotes.includes(sim.last.playedPitch))pressed.add(sim.last.lane);
   if(held.has(lanes))pressed.add(lanes);
   const wall=performance.now();
-  lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
-  if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
-  draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,lag,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
+  if(!halted.value){
+    lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
+    slowStage.value=lag>6;
+  }
+  if(personal.value&&!focus.value)background.value?.render(Math.max(sim.start,songTime),halted.value||sim.waiting||songTime<sim.start,o.speed);
+  draw(sim,{
+    songTime,cues,phase,beat:bar.beat,grades:grades.value,theme:look.value.theme,flat:flat.value,
+    focus:focus.value,quiet:noFlash.value,slow:slowStage.value,lag,feel:paintFeel.value,
+    motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,
+    media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),
+    partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,pressed,keys,octave:octave.value,
+    ghost:ghostVisible.value?other?.sim:null,domCaption:true
+  });
   const ms=performance.now();
   const lights=noFlash.value||lag>6?0:keyLights(sim);
-  if(ms-updated<42&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
+  const milestone=sim.now-sim.reaction.milestone<420*sim.options.speed?Math.floor(sim.stats.combo/25)*25:0;
+  const caption=t(cues.caption);
+  if(ms-updated<42&&hud.value.milestone===milestone&&hud.value.waiting===sim.waiting&&hud.value.caption===caption&&lights===hud.value.lights&&hud.value.combo===sim.stats.combo&&hud.value.pressed.length===pressed.size&&hud.value.pressed.every(k=>pressed.has(k))
     &&hud.value.activeNotes?.length===activeNotes.length&&hud.value.activeNotes.every(k=>activeNotes.includes(k)))return;
   updated=ms;
   const targets=sim.upcoming(18);
@@ -210,11 +242,11 @@ function paint(){
   const ghost=other?.sim.stats;
   const future=sim.chart.events.slice(sim.eventIndex,sim.eventIndex+12).find(e=>e.type==='mode'&&e.at<=sim.now+2000&&(!e.route||e.route===sim.route));
   hud.value={
-    mode:sim.mode,rule:sim.rule,sound:sim.sound,now:sim.now,score,completion:sim.completion,
-    accuracy:sim.stats.total?sim.stats.credit*100/sim.stats.total:null,bar:bar.i+1,combo:sim.stats.combo,
-    count:clamp(Math.ceil((sim.start-sim.now)/(beatIn*o.speed)),0,2),waiting:sim.waiting,ranked:sim.ranked,
-    reduced:sim.reduced,progress:clamp((sim.now-sim.start)/Math.max(1,sim.end-sim.start),0,1),
-    route:label(sim.route),caption:t(sim.show.caption),pressed:Array.from(pressed),lights,activeNotes,targets:laneTargets,
+    mode:sim.mode,rule:sim.rule,sound:sim.sound,now:songTime,score,completion:sim.completion,
+    accuracy:sim.stats.total?sim.stats.credit*100/sim.stats.total:null,bar:bar.i+1,combo:sim.stats.combo,milestone,
+    count:clamp(Math.ceil((sim.start-songTime)/(beatIn*o.speed)),0,2),waiting:sim.waiting,ranked:sim.ranked,
+    reduced:sim.reduced,progress:clamp((songTime-sim.start)/Math.max(1,sim.end-sim.start),0,1),
+    route:label(sim.route),caption,pressed:Array.from(pressed),lights,activeNotes,targets:laneTargets,
     wrong:wrongAt>ms?wrong:'',incoming:future?.value,next:sim.next,other:ghost?.best??0,
     delta:score-(other?.sim.score||0),
     keys:laneTargets.map((n,l)=>{
@@ -225,16 +257,19 @@ function paint(){
       return o.device==='keyboard'?keyName(keys[l]):String(l+1);
     })
   };
-  syncMovie();
 }
 function frame(timestamp){
   if(ended||destroyed)return;
   controller?.poll();
   if(ready.value&&!halted.value){
-    if(audio.backing?.issue){
-      issue.value=errorText(audio.backing.issue);pause();return;
+    const problem=audio.outputIssue||audio.backing?.issue;
+    if(problem){
+      issue.value=errorText(problem);pause();return;
     }
-    const at=audio.audibleAt()-o.offset*o.speed;
+    if(audio.backing && audio.ctx.state!=='running')pause();
+    if(halted.value){request=requestAnimationFrame(frame);return;}
+    const audible=audio.audibleAt();
+    const at=audible-o.offset*o.speed;
     advancePartner(at);
     if(playback)playback.advance(at);else sim.advance(at);
     other?.advance(sim.now);
@@ -242,18 +277,18 @@ function frame(timestamp){
     // Exclude incidental repaints caused by input, pause or a resize.
     const reading=meter?.sample(timestamp);
     if(reading)frameStats.value=reading;
-    paint();
-    if(sim.complete){
+    paint(audible);
+    if(stageFinished(sim,audible)){
       if(o.loop&&!sim.failed&&!finishPass.value){
         controller?.releaseAll();partner?.releaseAll();
         if(game.ramp){
           rounds=sim.summary().accuracy>=90?rounds+1:0;
           if(rounds===2&&o.speed<1){o.speed=Math.min(1,Math.round((o.speed+.05)*100)/100);rounds=0;}
         }
-        pass.value++;setup();
+        pass.value++;setup();paint(sim.now);
       }else{
         ended=true;
-        audio.freeze();movie.value?.pause();
+        audio.freeze();movieClock.stop();background.value?.suspend();
         const replay=game.replay||replayFrom(sim,game.hash);
         emit('finish',{replay,summary:sim.summary(),passes:pass.value,volume:volume.value});
         return;
@@ -264,9 +299,10 @@ function frame(timestamp){
 }
 function pause(){
   if(halted.value||ended||!ready.value)return;
+  pausedAt=audio.audibleAt();
   halted.value=true;
   resetMeter();
-  audio.freeze();movie.value?.pause();updated=-Infinity;paint();
+  audio.freeze();updated=-Infinity;paint();
   nextTick(()=>screen.value?.querySelector('[data-resume]')?.focus());
 }
 async function resume(){
@@ -276,10 +312,12 @@ async function resume(){
     catch{issue.value=label('soundUnavailable');return;}
     if(destroyed||ended||document.hidden)return;
   }
+  const problem=audio.outputIssue||audio.backing?.issue;
+  if(problem || audio.ctx.state!=='running'){issue.value=errorText(problem||Error('soundUnavailable'));return;}
   audio.resume();
   if(sim.waiting)audio.freeze(sim.now,true);
   lastDraw=0;
-  halted.value=false;screen.value?.focus();syncMovie();
+  halted.value=false;screen.value?.focus();paint();
 }
 function toggle(){if(halted.value)resume();else pause();}
 function lost(){pause();issue.value=label('noDevice');}
@@ -342,6 +380,7 @@ onMounted(()=>{
 onBeforeUnmount(()=>{
   motionQuery.removeEventListener('change',motionChanged);
   observe?.disconnect();destroyed=ended=true;
+  movieClock.stop();
   cancelAnimationFrame(request);controller?.close();partner?.close();audio?.close();
   window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',hidden);
   visuals.forEach(v=>URL.revokeObjectURL(v.src));
@@ -350,10 +389,10 @@ onBeforeUnmount(()=>{
 <template>
   <section class="rh-stage rs-recital" :data-show="staged?game.feedback.production:'theme'" :class="{'rs-quiet':noFlash||hud.reduced}" :style="{...libraryInk,'--rs-first':look.theme.keys[0].color,'--rs-last':look.theme.holdColor||look.theme.keys[5].color,'--rs-ink':look.theme.ink}"   data-rhythm-stage ref="screen" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1" @contextmenu.prevent @keydown.tab="trapTab">
     <div class="rs-performance" :inert="halted">
-    <StageBackground v-if="personal&&!focus" :slow="noFlash||hud.reduced" ref="background" :look="look" :bytes="game.bytes" :music="music" @fallback="bgFailure=true"/>
+    <StageBackground v-if="personal&&!focus" :slow="slowStage||hud.reduced||game.feedback?.quality==='fast'" :quiet="noFlash" ref="background" :look="look" :bytes="game.bytes" :music="music" @fallback="bgFailure=true"/>
     <template v-else-if="!focus&&visual&&!videoError">
-      <video v-if="visual.video" class="rs-media" :src="visual.src" muted playsinline loop ref="movie" @error="videoError=true" />
-      <img v-else class="rs-media" :src="visual.src" alt="" @error="videoError=true">
+      <video v-if="visual.video" :key="visual.src" class="rs-media" :src="visual.src" muted playsinline loop ref="movie" @loadedmetadata="syncMovie" @error="mediaError" />
+      <img v-else :key="'image-'+visual.src" class="rs-media" :src="visual.src" ref="poster" alt="" @error="mediaError">
     </template>
     <canvas ref="canvas" class="rs-display" aria-hidden="true"></canvas>
     <header class="rs-hud">
@@ -363,8 +402,8 @@ onBeforeUnmount(()=>{
         <small v-if="o.duet">P1 · {{o.device==='keyboard'?keys.map(keyName).join(' '):'MIDI'}}　 P2 · {{game.companion?t('回放'):o.device==='keyboard'?game.partnerKeys.map(keyName).join(' '):'MIDI'}}</small>
         <small v-if="staged&&hud.accuracy!=null" class="rs-acc">{{t('演奏准确率')}} {{hud.accuracy.toFixed(2)}}%</small>
       </div>
-      <div class="rs-streak" :class="{'is-running':hud.combo>0,'is-milestone':hud.combo>0&&hud.combo%25===0}">
-        <b :key="hud.combo">{{hud.combo}}</b><small>{{t('连击')}}</small>
+      <div class="rs-streak" :class="{'is-running':hud.combo>0,'is-milestone':!!hud.milestone}">
+        <b :key="hud.combo">{{hud.combo}}</b><small>{{t('连击')}}<template v-if="hud.milestone&&hud.milestone!==hud.combo"> · {{hud.milestone}}×</template></small>
       </div>
       <div class="rs-center">
         <span v-if="frameStats" class="rs-diag" :data-window="frameStats.sequence" :data-frames="frameStats.count"
@@ -435,7 +474,7 @@ onBeforeUnmount(()=>{
           <label class="rh-field">{{t('谱面外观')}}<select :value="look.theme.id===game.look?.theme?.id?-1:look.theme.source" @change="presetChange">
             <option v-if="game.look" value="-1">{{t('开局外观')}}</option>
             <option v-for="p in availableThemes" :key="p.source" :value="p.source">{{t(p.name)}}</option></select></label>
-          <label class="rh-field">{{t('背景')}}<select :value="look.background.type" @change="sceneChange">
+          <label class="rh-field">{{t('背景')}}<select data-stage-background :value="look.background.type" @change="sceneChange">
             <option value="sleeve">{{t('封面配色')}}</option><option value="author">{{t('谱师背景')}}</option><option value="color">{{t('纯色')}}</option>
             <option value="gradient">{{t('动态渐变')}}</option><option value="stone">{{t('镜头石阶')}}</option><option value="light">{{t('光尾')}}</option>
             <option v-if="look.blob" :value="look.blob.type.startsWith('video')?'video':'image'">{{t('本地媒体')}}</option>

@@ -151,12 +151,19 @@ export function useRhythm(){
     if(restore)restoreMain();
   }
   function silenceMain(){
+    // Preparing a new local file may outlive the click that opens the game.
+    // Cancel it even if the previous song was already paused.
+    app.cancelAudioSwitch?.();
     if(app.playing){playingBefore=app.currentId;app.togglePlay().catch(fail);}
   }
   function restoreMain(){
+    if(r.run)return;
     if(playingBefore&&app.currentId===playingBefore&&!app.playing)app.togglePlay().catch(fail);
     playingBefore='';
   }
+  watch(()=>app.playing,playing=>{
+    if(playing && r.active && (r.run || r.listening || r.recordLoading))silenceMain();
+  },{flush:'post'});
   function setTab(tab){
     if(tab!=='community')r.pendingLevels=null;
     stopListening();r.tab=tab;r.error='';
@@ -164,7 +171,7 @@ export function useRhythm(){
   function setMode(mode){
     if(r.fixed&&!r.customAuto||o.mode===mode)return;
     o.mode=mode;o.rule=mode==='perform'&&!r.music?.stems.every(v=>v.drum)?'dual':'rhythm';
-    o.sound=mode==='perform'?'live':'follow';
+    o.sound=mode==='perform'&&!r.music?.recording?'live':'follow';
   }
   function setEntry(entry){
     if(entry!=='ranked')entry='free';
@@ -172,7 +179,7 @@ export function useRhythm(){
       o.from=o.to=0;o.loop=false;o.sameOctave=false;
       if(entry==='ranked'){
         o.adaptive=false;
-        if(['wait','assist'].includes(o.sound))o.sound=o.mode==='perform'?'live':'follow';
+        if(['wait','assist'].includes(o.sound))o.sound=o.mode==='perform'&&!r.music?.recording?'live':'follow';
         o.speed=1;
       }
     }
@@ -264,6 +271,7 @@ export function useRhythm(){
     if(key===(r.music?.key||''))r.look=await lookFor(key);
   }
   async function choose(bytes,meta={}){
+    if(meta.editing&&r.tab!=='studio')return;
     if(!bytes)throw Error('needMidi');
     assertPair(meta.recording);
     const info=inspectMidi(bytes);
@@ -288,9 +296,9 @@ export function useRhythm(){
         }catch(e){app.toast(errorText(e),'warn');}
       }
       if(id!==epoch)return;
-      if(r.oneLook?.key!==music.key)r.oneLook=null;
       const look=await lookFor(music.key,meta.official||null,meta.assets).catch(()=>({theme:preset(),background:performanceBackground(null,meta.assets)}));
-      if(id!==epoch)return;
+      if(id!==epoch||meta.editing&&r.tab!=='studio')return;
+      if(r.oneLook?.key!==music.key)r.oneLook=null;
       r.look=look;
       if(r.selectedDraft?.chart.musicKey!==music.key)r.selectedDraft=null;
       r.relink='';r.music=music;r.official=meta.official||null;r.fixed=meta.chart||null;r.bytes=bytes;
@@ -302,16 +310,21 @@ export function useRhythm(){
         o.mode=mode;o.rule=mode==='perform'?'dual':'rhythm';o.sound=mode==='perform'?'live':'follow';
       }
       if(meta.restore)Object.assign(o,{rawNotes:false,adaptive:false},settings(meta.restore));
-      if(music.recording){o.arrange='off';o.sound='follow';}
+      if(music.recording){
+        o.arrange='off';o.sound='follow';
+        if(o.track>=0&&!music.stems.some(stem=>stem.track===o.track))o.track=-1;
+      }
       if(music.stems.every(v=>v.drum))o.rule='rhythm';
       if(meta.tab!==false)r.tab=meta.tab||'library';
+      // Set the editor mode before flushing the options watcher. A blank
+      // draft can be edited while an automatic chart backs the audition.
+      if(meta.editing){r.fixed=null;r.assets=[];r.packKey='';r.customAuto=true;}
       await nextTick();
       if(id!==epoch)return;
       configuring=false;r.loading=false;
-      // A work-in-progress (including a blank chart) does not have to be playable to edit it.
-      if(meta.editing){r.fixed=null;r.assets=[];r.packKey='';r.customAuto=true;}
       await build();
-      if(id===epoch)remember();
+      if(id!==epoch)return;
+      remember();
       return music;
     }catch(e){if(id===epoch)fail(e);}
     finally{if(id===epoch)r.loading=configuring=false;}
@@ -336,11 +349,17 @@ export function useRhythm(){
       {title:raw.name,keep:true,libraryId:raw.id});
   }
   const localSong=item=>openBytes(()=>get('songs',item.key),{...item});
-  const openItem=async(record,opts={})=>{
+  const openItem=(record,opts={})=>{
     const {chart}=record;
-    const saved=r.local.find(row=>row.key===chart.musicKey) || await get('metadata',chart.musicKey);
-    return openBytes(()=>findLocalMidi(chart.musicKey),{title:chart.title,chart,sequence:chart.sequence,recording:saved?.recording,
-      manualBpm:chart.manualBpm,assets:record.assets,packKey:record.key,...opts});
+    const meta={title:chart.title,chart,sequence:chart.sequence,manualBpm:chart.manualBpm,
+      assets:record.assets,packKey:record.key,...opts};
+    // Claim the request before either read. Otherwise a slow metadata lookup
+    // can take ownership back from the draft the user selected most recently.
+    return openBytes(async()=>{
+      const saved=r.local.find(row=>row.key===chart.musicKey)||await get('metadata',chart.musicKey);
+      if(!Object.hasOwn(opts,'recording'))meta.recording=saved?.recording;
+      return findLocalMidi(chart.musicKey);
+    },meta);
   };
   const reparse=(more={})=>choose(r.bytes,{title:r.music.title,recording:r.music.recording,official:r.official,sequence:r.music.sequence,manualBpm:r.music.manualBpm,keep:!r.official&&!r.fixed,...more});
   function autoVersion(value){
@@ -368,7 +387,7 @@ export function useRhythm(){
     await audition('mix',-1,r.auditionAt,true);
   }
   async function audition(kind='mix',track=-1,at=null,full=false){
-    if(!r.chart)return;
+    if(!r.chart||r.run||!r.active)return;
     assertPair(r.music.recording);
     const tag=kind+track;
     if(r.listening===tag&&at===null){stopListening();return;}
@@ -391,7 +410,8 @@ export function useRhythm(){
       player.seek(from);r.listening=tag;r.recordLoading=false;
       const frame=()=>{
         if(id!==listenId||!player)return;
-        if(player.backing?.issue){fail(player.backing.issue);stopListening();return;}
+        const problem=player.outputIssue||player.backing?.issue;
+        if(problem){fail(problem);stopListening();return;}
         sim.advance(player.position);player.tick(sim);r.auditionAt=sim.now;
         if(sim.complete)stopListening();else listenFrame=requestAnimationFrame(frame);
       };frame();
@@ -406,14 +426,15 @@ export function useRhythm(){
         if(!r.partnerId||r.partnerId===r.midiId)throw Error('noDevice');
       }else if(args.options.device!=='keyboard'||r.partnerKeys.some(k=>r.sixKeys.includes(k)))throw Error('incompatible');
     }
-    const serial=epoch;
+    const serial=epoch,generation=chartEpoch,profile=r.offsetKey;
     const media=await loadMedia(args.assets);
     if(r.personalSfx&&!media.some(v=>v.info.role==='sample')){
       const data=await get('profile','communityFile:'+r.personalSfx.hash);
       if(data)media.push({data,info:{role:'sample',hash:r.personalSfx.hash,mime:r.personalSfx.mime}});
     }
     const look=args.look||await lookFor(args.music.key,args.official,args.assets);
-    if(!r.active||r.run||serial!==epoch)return;
+    if(!r.active||r.run||serial!==epoch||generation!==chartEpoch||profile!==r.offsetKey)return;
+    assertPair(args.music.recording);
     if(r.oneLook?.key===args.music.key&&!args.preview){
       r.oneLook=null;
       lookFor(args.music.key).then(value=>{if(serial===epoch&&!r.oneLook)r.look=value;}).catch(fail);
@@ -433,7 +454,7 @@ export function useRhythm(){
       for(const key of ['duet','challenge','grade','hand'])delete opts[key];
     }
     if(opts.duet&&opts.device!=='midi')opts.rule='rhythm';
-    const selected=r.music, serial=epoch;
+    const selected=r.music, serial=epoch,profile=r.offsetKey;
     const original=extra.chart||r.base;
     const chart=extra.chart?adapt(extra.chart,opts):r.chart;
     if(!chart)throw Error('invalidChart');
@@ -441,7 +462,7 @@ export function useRhythm(){
     const errors=chartIssues(chart,r.music);
     if(errors.length)throw Error(errors[0]);
     const hash=await chartHash(chart);
-    if(epoch!==serial||selected!==r.music||!extra.chart&&(r.base!==original||r.chart!==chart))return;
+    if(epoch!==serial||profile!==r.offsetKey||selected!==r.music||!extra.chart&&(r.base!==original||r.chart!==chart))return;
     const official=!preview&&original.source==='auto'?r.official:null;
     const options={...opts,mode:chart.mode,variant:chart.variant};
     // Gallery trials are disposable. Never consume a pending one-off look,
@@ -487,12 +508,14 @@ export function useRhythm(){
     else if(r.result)r.run={...r.result.game,key:uid()};
     r.result=null;
   }
-  async function rehearse(branch=false,bar=null,hand='',speed=null,grade=null){
+  async function rehearse(branch=false,bar=null,hand='',speed=null,grade=null,measures=3){
     const {game,summary}=r.result;
     const ms=branch?summary.choices.at(-1)?.at:summary.firstMiss;
     const {bars}=game.music;
     const i=bar??barAt(game.music,Math.max(0,ms||0)).i;
-    const opts=settings({...game.options,entry:'free',duet:'',noMiss:false,veil:false,hand,speed:speed||game.options.speed,grade:grade||game.options.grade,from:bars[i].at,to:Math.min(bars[i+2]?.end||game.music.length,game.music.length),
+    const from=Math.max(0,Math.round(bars[i].at));
+    const to=Math.min(Math.round(bars[Math.min(i+measures,bars.length)-1].end),game.music.length);
+    const opts=settings({...game.options,entry:'free',duet:'',noMiss:false,veil:false,hand,speed:speed||game.options.speed,grade:grade||game.options.grade,from,to,
       loop:true,auto:false,offset:o.offset,volume:o.volume});
     await stage({...game,options:opts,replay:null,ghost:null,companion:null,preview:false});
   }
@@ -500,7 +523,7 @@ export function useRhythm(){
     if(!row)throw Error('badReplay');
     const value=await get('replays',row.id);
     if(!value)throw Error('badReplay');
-    const match=await matchReplay(value,r);
+    const match=await matchReplay(value,r,row.stageRevision);
     if(row.category==='external'){
       const {score,accuracy,best,ending}=match.summary;
       const change={...row,score,accuracy,best,ending,...recordEvaluation(match.summary)};
@@ -538,13 +561,14 @@ export function useRhythm(){
   }
 
   async function editDraft(record){
-    if(!await openItem(record,{tab:false,editing:true}))return;
+    const music=await openItem(record,{tab:false,editing:true});
+    if(!music||music!==r.music||!r.active||r.tab!=='studio')return;
     r.error='';
-    r.selectedDraft=record;r.tab='studio';
+    r.selectedDraft=record;
   }
   async function draft(kind='copy',adapted=null){
     if(!r.music||r.loading||r.preparing)throw Error('noNotes');
-    const idAtStart=chartEpoch;
+    const idAtStart=chartEpoch,tabAtStart=r.tab;
     let chart;
     if(adapted)chart=adapted;
     else if(kind==='blank')chart={...blankChart(r.music,o.mode),...sixOptions(o)};
@@ -560,7 +584,7 @@ export function useRhythm(){
     if(!r.official&&r.fixed)record.midiHash=r.music.fingerprint;
     await save('drafts',id,record);
     r.drafts=[record,...r.drafts];
-    if(idAtStart===chartEpoch&&r.active){r.selectedDraft=record;setTab('studio');}
+    if(idAtStart===chartEpoch&&r.active&&r.tab===tabAtStart){r.selectedDraft=record;setTab('studio');}
   }
   function remember(){
     if(!r.ready||configuring)return;
@@ -616,6 +640,9 @@ export function useRhythm(){
     if(!configuring&&r.ready&&r.active)build();
   });
   watch(()=>[o.device,r.midiId,r.output,r.feel.lowLatency],offset);
+  watch([()=>r.output,()=>r.feel.lowLatency],()=>{
+    if(r.recordLoading||r.listening)stopListening();
+  });
   watch(()=>r.performance.recommend,async recommend=>{
     if(!r.ready||!r.music)return;
     const music=r.music,prior=r.look;

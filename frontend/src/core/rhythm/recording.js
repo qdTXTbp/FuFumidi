@@ -1,3 +1,5 @@
+import {decodeErrorCode} from '../media-library/decode-errors.js';
+
 // Only this object owns the linked media URL. No AudioBuffer copy, MIDI
 // sound bank, wall-clock transport or secondary ticker. The context covers
 // count-in and the judgement tail, where the recording has no samples.
@@ -14,7 +16,7 @@ export class Recording {
     for (const force of [false,true]) {
       this.opening=true;
       const item=await this.api.open(this.record.audioId,force,'rhythm').finally(()=>{this.opening=false;});
-      if (!item?.url) throw Error(this.active?'recordingUnavailable':'canceled');
+      if (!item?.url) throw Error(this.active?(decodeErrorCode(item)||'recordingUnavailable'):'canceled');
       this.url=item.url;
       if (!this.active) { this.release(); throw Error('canceled'); }
       try {
@@ -53,6 +55,10 @@ export class Recording {
     el.pause();
     this.first=Math.max(ms,first,0);this.speed=speed;
     this.tail=null; this.started=false; this.elapsed=null;
+    // Calling HTMLMediaElement.play() at EOF rewinds it. A paused judgement
+    // tail or a seek past the last sample must stay on the context clock.
+    this.tailOnly=this.first>=Math.min(el.duration,this.record.audioDuration)*1000;
+    if(this.tailOnly)return;
     this.lastCheck=this.ctx.currentTime;
     el.playbackRate=speed;
     const initial=Math.min(el.duration,this.first/1000);
@@ -60,7 +66,7 @@ export class Recording {
     if (ms>=this.first) this.play();
   }
   play() {
-    if (!this.active || this.started || !this.el) return;
+    if (!this.active || this.started || this.tailOnly || !this.el) return;
     this.started=true;
     const serial=this.serial;
     this.lastCheck=this.ctx.currentTime;
@@ -71,12 +77,12 @@ export class Recording {
   get time() {return this.ctx.currentTime;}
   position(lead) {
     const el=this.el;
-    if (!this.active || !el || this.first==null) return lead;
+    if (!this.active || !el || this.first==null || this.tailOnly) return lead;
     if (!this.started) {
       if (lead<this.first) return lead;
       this.play();
     }
-    if (el.ended) {
+    if (el.ended && !el.seeking) {
       this.tail??=this.time;
       return this.record.audioDuration*1000+(this.time-this.tail)*1000*this.speed;
     }

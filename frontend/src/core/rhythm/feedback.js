@@ -125,11 +125,14 @@ export function feedback(ctx,destination,settings){
     if(!miss&&combo>0&&combo%25===0)trigger('combo',detail.lane);
     streak=combo||0;
   }
-  function stop(){
+  function stop({preserveStreak=false}={}){
     for(const voice of active){
       try{release(voice,ctx.currentTime,.004);}catch{/* already ended */}
     }
-    active.clear();last.clear();streak=0;
+    active.clear();last.clear();
+    // Pause releases voices but the next miss can still break the same
+    // combo. Only a fresh pass, seek or teardown clears that history.
+    if(!preserveStreak)streak=0;
   }
   return {prepare,trigger,judge,stop};
 }

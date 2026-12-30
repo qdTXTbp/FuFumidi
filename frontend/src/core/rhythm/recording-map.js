@@ -4,8 +4,10 @@ import {beatNumber, digest, lowerBound, MAX_DURATION} from './score.js';
 // The game uses integer **recording** milliseconds. Project the score before
 // generating the chart. Never apply device calibration or scroll speed here.
 export function alignmentKey(record) {
-  if (!record || record.status!=='confirmed' || !record.purposes?.includes('rhythm') ||
+  if (!record || record.status!=='confirmed' || !Array.isArray(record.purposes) || !record.purposes.includes('rhythm') ||
       !record.audioId || !record.midiId || !Number.isFinite(record.audioDuration) ||
+      !Array.isArray(record.anchors) || (record.offsetSec!==undefined && !Number.isFinite(record.offsetSec)) ||
+      record.anchors.some(a=>!Number.isFinite(a?.midiSec)||!Number.isFinite(a?.audioSec)) ||
       !(record.audioDuration>0) || !Number.isFinite(record.midiDuration) ||
       !(record.midiDuration>0)) throw Error('linkChanged');
   // Exclude title, collection name and other purposes. Re-confirming an
