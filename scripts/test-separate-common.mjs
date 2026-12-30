@@ -12,18 +12,19 @@ const require = createRequire(import.meta.url);
 const SepCommon = require('../main/separate-common.js');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'sep-common-'));
 const Paths = { tempDir: () => TMP, path };
+const input = path.join(TMP, '本地输入', 'song.flac');
 
 test('输出命名与引擎产物一致（工作流按它查找）', () => {
-  assert.deepEqual(SepCommon.outputNames('E:/a/b/src.flac', path), { vocals: 'src_Vocals.wav', instrumental: 'src_Instrumental.wav' });
-  assert.deepEqual(SepCommon.outputNames('C:/x/下一个远方 (live).wav', path), { vocals: '下一个远方 (live)_Vocals.wav', instrumental: '下一个远方 (live)_Instrumental.wav' });
+  assert.deepEqual(SepCommon.outputNames(path.join(TMP, 'a', 'b', 'src.flac'), path), { vocals: 'src_Vocals.wav', instrumental: 'src_Instrumental.wav' });
+  assert.deepEqual(SepCommon.outputNames(path.join(TMP, '下一个远方 (live).wav'), path), { vocals: '下一个远方 (live)_Vocals.wav', instrumental: '下一个远方 (live)_Instrumental.wav' });
 });
 
 test('参数构造：模型/目录/开关逐项正确（batch 默认 1，避免长曲挤爆显存）', () => {
-  const cfg = { audio: 'E:/song.flac', sep_model: 'v', out_dir: TMP, format: 'wav', tta: true, normalize: true, chunk_size: 1000, num_overlap: 2 };
+  const cfg = { audio: input, sep_model: 'v', out_dir: TMP, format: 'wav', tta: true, normalize: true, chunk_size: 1000, num_overlap: 2 };
   const resolveSeparateModel = () => ({ exists: true, modelPath: 'M.ckpt', configPath: 'C.yaml', arch: 'Mel-Band Roformer' });
   const r = SepCommon.buildSeparateRequest(cfg, { resolveSeparateModel, readSettings: () => ({}), Paths, fs });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.args, ['separate', 'E:/song.flac', '--output', TMP, '--model', 'M.ckpt', '--config', 'C.yaml',
+  assert.deepEqual(r.args, ['separate', input, '--output', TMP, '--model', 'M.ckpt', '--config', 'C.yaml',
     '--arch', 'Mel-Band Roformer', '--chunk-size', '1000', '--num-overlap', '2', '--batch-size', '1',
     '--format', 'wav', '--tta', '--normalize']);
   assert.deepEqual(r.names, { vocals: 'song_Vocals.wav', instrumental: 'song_Instrumental.wav' });
@@ -66,7 +67,7 @@ test('UVR-VR（去噪）模型不需要 yaml 配置也能跑 —— pymss 从权
   assert.equal(SepCommon.archNeedsConfig('Mel-Band Roformer'), true);
   assert.equal(SepCommon.archNeedsConfig('BS-Roformer'), true);
   const noCfgVr = { resolveSeparateModel: () => ({ exists: true, modelPath: 'U.pth', configPath: null, arch: 'UVR-VR' }), readSettings: () => ({}), Paths, fs };
-  const r = SepCommon.buildSeparateRequest({ audio: 'E:/song.flac', sep_model: 'uvr_denoise', out_dir: TMP }, noCfgVr);
+  const r = SepCommon.buildSeparateRequest({ audio: input, sep_model: 'uvr_denoise', out_dir: TMP }, noCfgVr);
   assert.equal(r.ok, true);
   assert.equal(r.args.includes('--config'), false);            // 不能塞一个 null 进去
   assert.equal(r.args[r.args.indexOf('--arch') + 1], 'UVR-VR');
@@ -78,12 +79,17 @@ test('UVR-VR（去噪）模型不需要 yaml 配置也能跑 —— pymss 从权
 
 test('输出目录优先级：调用方 > 设置 > 与输入同目录', () => {
   const resolveSeparateModel = () => ({ exists: true, modelPath: 'm', configPath: 'c', arch: 'A' });
-  const r1 = SepCommon.buildSeparateRequest({ audio: 'a.wav', sep_model: 'x', out_dir: TMP },
-    { resolveSeparateModel, readSettings: () => ({ output_dir: 'Z:/nope' }), Paths, fs });
-  assert.equal(r1.dir, TMP);
-  const r2 = SepCommon.buildSeparateRequest({ audio: 'E:/Music/a.wav', sep_model: 'x' },
-    { resolveSeparateModel, readSettings: () => ({}), Paths, fs });
-  assert.equal(r2.dir.replace(/\\/g, '/'), 'E:/Music');
+  const requested = path.join(TMP, 'requested'), configured = path.join(TMP, 'configured');
+  const build = (out_dir, output_dir) => SepCommon.buildSeparateRequest(
+    { audio: input, sep_model: 'x', out_dir },
+    { resolveSeparateModel, readSettings: () => ({ output_dir }), Paths, fs });
+  assert.equal(build(requested, configured).dir, requested);
+  assert.ok(fs.statSync(requested).isDirectory());
+  assert.equal(fs.existsSync(configured), false);
+  assert.equal(build(undefined, configured).dir, configured);
+  assert.ok(fs.statSync(configured).isDirectory());
+  assert.equal(build().dir, path.dirname(input));
+  assert.ok(fs.statSync(path.dirname(input)).isDirectory());
 });
 
 test('默认模型挑选：优先 duality v2', () => {
@@ -92,4 +98,8 @@ test('默认模型挑选：优先 duality v2', () => {
   assert.equal(SepCommon.pickDefaultSepModel({}), '');
 });
 
-test.after(() => { try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* 清理失败无所谓 */ } });
+test.after(() => {
+  assert.equal(path.dirname(TMP), path.resolve(os.tmpdir()));
+  assert.ok(path.basename(TMP).startsWith('sep-common-'));
+  fs.rmSync(TMP, { recursive: true, maxRetries: 3 });
+});
