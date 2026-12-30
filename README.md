@@ -6,7 +6,7 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
-**[7.8.2 release notes (Chinese)](scripts/release-notes-v7.8.2.md)** · Preview edits with Dot or connect a local AI client. Back up older vocal projects before importing. Only basic notes and lyrics carry over. Choose a singer and save a new copy.
+**[7.8.3 release notes (Chinese)](scripts/release-notes-v7.8.3.md)** · Audio stays local. Back up existing projects before updating. The new `.fufu` format cannot open older projects.
 
 [About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Voices](#singing-voice-conversion-and-dialogue) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
 
@@ -19,6 +19,15 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 **Windows downloads**　[Stable releases](https://github.com/qdTXTbp/FuFumidi/releases/latest) · [CNB mirror](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases)
 
 [Third-party online installer for the portable edition](https://github.com/monologue82/FuInstaller)
+
+### FuFumidi 7.8.3
+
+Development preview. See GitHub Releases for the latest published build.
+
+- **Two libraries.** Browse MIDI and local audio independently without interrupting playback. In MIDI Link, check the offset and add anchors to sync a recording with visualizations, notation or a six-key chart.
+- **Performance and video.** Click or drag across the waterfall keyboard. Select enhanced stone, cloud or light-trail scenes. Choose the scrolling score template in Create → Render for notation videos.
+- **DiffSinger.** Under Singer and Training, inspect authorized solo singing takes and their labels, train or fine-tune locally and compare voicebanks.
+- **Help and exit.** Press `F1` to search the guide or resume a chapter. Closing the main window asks each time by default. You can remember a choice to quit or minimize to the tray.
 
 ### FuFumidi 7.8.2
 
@@ -37,19 +46,19 @@ FuFumidi is a desktop MIDI workstation for musicians and arrangers. Start with a
 
 ### Install or update
 
-For Windows x64, choose `FuFumidi-Setup-7.8.2.exe` or extract the complete portable archive `FuFumidi-7.8.2-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
+For Windows x64, choose `FuFumidi-Setup-7.8.3.exe` or extract the complete portable archive `FuFumidi-7.8.3-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
 
 Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Let the app verify and apply update ZIPs. If in-app updates are unavailable, use the full installer. Avoid extracting update ZIPs over your existing installation.
 
 ### Quick guide
 
-**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a `.fufumidi` project before importing files. Use Import legacy project to open `.fufu` files. All five Workspace tabs support **Work mode**. It hides the sidebar and bottom player and keeps play, stop and seek controls at the top. Exit with the same button or press `Esc` outside text fields and dialogs.
+**Start with an empty session.** Choose New project on the home screen. Add MIDI, drum, backing or audio tracks and save a new `.fufu` project before importing files. Use the earlier version to export material from older projects. All five Workspace tabs support **Work mode**. It hides the sidebar and bottom player and keeps play, stop and seek controls at the top. Exit with the same button or press `Esc` outside text fields and dialogs.
 
 **Set lyrics to a melody.** Open the lyrics lane in Workspace → Edit. Drag its edge to resize it or adjust timing in full screen. Check timed lines or select notes, choose a melody and click **Send to Vocal Editor**. This adds an editable track in Tuning. You can undo it without changing the original lyrics or other tracks. Choose a singer before previewing. Select Include project MIDI in mix to export the backing with the vocal.
 
 **Calibrate rhythm input.** Open latency calibration in the rhythm settings. Choose **Calibrate by ear** and tap each accent through the first pass and the slower and faster checks. Choose **Test visuals** and adjust the visual offset until each note reaches the line on the accent. Choose **Save calibration** to store both offsets for the current device.
 
-**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [21 lessons](docs/FuFumidi-course.md) and [offline manual](docs/FuFumidi-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
+**Play your first song.** Import [Morning.mid](docs/Morning.mid), double-click to play and switch between the piano roll and score. Compare the melody with the bass in the same measure. Press `F1` for the interface tour or open the Chinese Music Workshop. Its [26 lessons](docs/FuFumidi-course.md) and [offline manual](docs/FuFumidi-manual.html) are in Chinese. Download the HTML file to read it locally. The public build offers written lessons, four-beat previews and exercises without recorded narration.
 
 | Task | How to start |
 | --- | --- |
