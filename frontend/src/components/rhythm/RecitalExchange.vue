@@ -45,7 +45,7 @@ onBeforeUnmount(()=>dialog.value?.close());
           <span v-for="(band,i) of BANDS" :key="band.title">{{t(band.title)}}<b><RecitalCoin/>{{BAND_BONUSES[i]}}</b></span>
         </div>
         <p>{{t('高难度自动补齐低档奖励。每首曲目最多获得 120 千音币。')}}</p>
-        <p>{{t('同一首歌的不同键数与歌单共享进度，试玩与演示不计奖励。')}}</p>
+        <p>{{t('同一首歌在不同歌单中共享进度，试玩与演示不计奖励。')}}</p>
       </template>
       <p v-if="theme">{{t('免费预览和试玩，应用或保存前需要兑换。')}}</p>
       <div class="rx-milestone">

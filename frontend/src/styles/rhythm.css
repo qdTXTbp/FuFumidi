@@ -322,7 +322,9 @@
   .rh-port {top:calc(var(--y) - 12%);}
 }
 @media(max-width:720px) {
-  .rs-center {display:none;}
+  .rh-stage .rs-center {display:contents;}
+  .rh-stage .rs-center>:not(.rs-diag) {display:none;}
+  .rh-stage .rs-hud .rs-hold {margin-inline-start:auto;}
   .rs-message span {font-size:var(--fs-sm);}
   .rs-hud {gap:var(--sp-3);}
   .rs-score {font-size:var(--fs-xl);}

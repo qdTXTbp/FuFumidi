@@ -24,6 +24,14 @@ import { mcpEn } from './mcpI18n782.js';
 import { studio783En } from './studioI18n783.js';
 import { voice782En } from './voiceI18n782.js';
 export const I18N_MAP = {
+  "选区已变化，请重新选择音符后填词": "The selection changed. Reselect the notes before adding lyrics.",
+  "切分填词请只选择当前声部的音符": "To split notes for lyrics, select notes from the current track only.",
+  "旧版音频可用于可视化和练习。要玩音游或导出联动视频，请在音频曲库重新添加原文件并关联 MIDI。": "Legacy tracks support visualization and practice. To play the rhythm game or export a linked video, add the original file to the audio library again and link it to a MIDI file.",
+  "按零偏移关联。旧版音频仅用于可视化和练习，其他音频还可用于音游。": "Link with zero offset. Legacy tracks support visualization and practice only. Other tracks also support the rhythm game.",
+  "请拖入音频、视频、MIDI、图片、字幕、PDF、办公文档或压缩包": "Drop audio, video, MIDI, images, subtitles, PDFs, Office documents or archives",
+  "同一首歌在不同歌单中共享进度，试玩与演示不计奖励。": "Song progress is shared across playlists. Trials and demos do not earn coins.",
+  "来自格式转换的待识别文件": "Files from Format Converter awaiting recognition",
+  "打开新谱面前，请先保存当前结果。": "Save your current result before opening a new score.",
   "配套导出目录（可选）": "Companion export (optional)",
   "配套模型": "Companion models",
   "配套模型副本": "Companion copies",

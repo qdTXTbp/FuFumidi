@@ -370,7 +370,7 @@ const handleHint=computed(()=>{
 });
 const readout=computed(()=>{
   const v=layer.value;
-  const pos=movable(v.key)?'X '+Math.round((v.dx||0)*100)+'%  Y '+Math.round((v.dy||0)*100)+'%':
+  const pos=movable(v.key)?'X '+poseNumber(v,'dx')+'%  Y '+poseNumber(v,'dy')+'%':
     ['tracks','tails','heads'].includes(v.key)?keyLabels.value[key.value]+'  '+draft.value.keys[key.value].curve.toFixed(2):'';
   return [pos,Math.round(v.scale*100)+'%',rotatable(v.key)?(v.angle||0)+'°':''].filter(Boolean).join('  ·  ');
 });

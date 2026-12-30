@@ -88,9 +88,29 @@ export function useVizPanel(savePrefs){
     fxPanelSize.value={w:0,h:0};fxPanelPos.value={x:0,y:0,dock:'free'};
     await nextTick();fit();savePrefs();
   }
-  function toggleFxPanel(){fxPanel.value=!fxPanel.value;}
+  let opener=null;
+  function toggleFxPanel(event){
+    if(fxPanel.value){hidePanel(event);return;}
+    opener=event?.currentTarget || document.activeElement;
+    fxPanel.value=true;
+    nextTick(()=>{
+      if(fxPanel.value)fxPanelEl.value?.querySelector('.fx-panel-head')?.focus({preventScroll:true});
+    });
+  }
   function fitPanel(){drag.cancel();fit();}
-  function hidePanel(){drag.cancel();fxPanel.value=false;}
+  function hidePanel(event){
+    const restore=event && opener;
+    opener=null;
+    drag.cancel();
+    fxPanel.value=false;
+    // A tab change, unmount or a newly opened overlay keeps its own focus.
+    if(restore)nextTick(()=>{
+      if(!fxPanel.value && restore.isConnected && !restore.disabled && restore.getClientRects().length &&
+         (!document.activeElement || document.activeElement===document.body || document.activeElement===restore)){
+        restore.focus({preventScroll:true});
+      }
+    });
+  }
   watch(fxPanelEl,(el,_,cleanup)=>{
     if(!el)return;
     fit();

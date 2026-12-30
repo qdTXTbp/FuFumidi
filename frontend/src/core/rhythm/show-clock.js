@@ -27,10 +27,38 @@ export function beatDuration(bar,at){
 // The cursor is local to a playback pass and rewinds with the song.
 export function stageCues(sim){
   const events=sim.chart.events;
-  let previous=Infinity,cursor,choice,phrase,route,show,effectAt;
+  let previous=Infinity,cursor,choice,phrase,route,show,effectAt,ensembleAt;
+  // Conduct inputs have their own audible timestamps. They can be received
+  // early or out of order. Keep the latest cue per instant, including cuts.
+  const live=[];
+  let received=0;
+  function after(at){
+    let lo=0,hi=live.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(live[mid].at<=at)lo=mid+1;
+      else hi=mid;
+    }
+    return lo;
+  }
+  function ensembleAtTime(ms){
+    const gestures=sim.gestures;
+    if(!gestures)return null;
+    if(gestures.length<received){live.length=0;received=0;}
+    while(received<gestures.length){
+      const {at,index}=gestures[received++];
+      const target=sim.chart.targets[index];
+      if(!Number.isFinite(at)||!target||!['cue','cut'].includes(target.kind))continue;
+      const ensemble=target.kind==='cut'?'all':String(sim.music.notes[target.refs[0]]?.track??'all');
+      const i=after(at);
+      if(i&&live[i-1].at===at)live[i-1].ensemble=ensemble;
+      else live.splice(i,0,{at,ensemble});
+    }
+    return live[after(ms)-1];
+  }
   return ms=>{
     if(ms<previous){
-      cursor=choice=phrase=0;route='';effectAt=-Infinity;
+      cursor=choice=phrase=0;route='';effectAt=ensembleAt=-Infinity;
       show={scene:sim.chart.scene,camera:'wide',effect:'none',actor:'idle',caption:'',backdrop:null,ensemble:'all'};
     }
     previous=ms;
@@ -44,6 +72,7 @@ export function stageCues(sim){
       }else if(Object.hasOwn(show,e.type)){
         if(e.type==='actor')show.actorAt=e.at;
         if(e.type==='effect')effectAt=e.at;
+        if(e.type==='ensemble')ensembleAt=e.at;
         show[e.type]=e.value;
       }
       cursor++;
@@ -56,7 +85,8 @@ export function stageCues(sim){
       effectAt=at;
       show.effect=voice==='bloom'?'stars':voice==='calm'?'none':'ripple';
     }
-    return {...show};
+    const conducted=ensembleAtTime(ms);
+    return conducted && conducted.at>=ensembleAt ? {...show,ensemble:conducted.ensemble} : {...show};
   };
 }
 const memo=new WeakMap();

@@ -220,7 +220,7 @@ watch(performanceSong, (song) => {
   if (!song && cvs.roll) clearCanvas(cvs.roll);
 });
 watch(audioOnly, () => {
-  fxPanel.value = false;
+  hidePanel();
   layoutOpen.value = false;
   syncWallpaper();
 });
@@ -443,7 +443,7 @@ watch(mode, (m) => {
   invalidateStageFrame();
   if (m !== 'orchestra' && stageStyles.value[stoneScene.value].style !== 'original') disposeA();
   if (m !== 'neotrail' && stageStyles.value.trail.style !== 'original') disposeB();
-  if (m === 'orchestra' || m === 'neotrail') fxPanel.value = false;
+  if (m === 'orchestra' || m === 'neotrail') hidePanel();
   playModeSwitch();
 });
 
@@ -649,6 +649,19 @@ function onKey(e) {
       e.metaKey || e.ctrlKey || e.altKey) return;
   if (document.querySelector('.overlay,.ed-modal-mask,[role="dialog"][aria-modal="true"],dialog[open],.st-menu,.viz-page [data-stage-options][aria-expanded=true]')) return;
   const tg = e.target;
+  if (e.key === 'Escape' && fxPanel.value) {
+    // Numeric editors and pointer cancellation consume Escape first. A native
+    // select keeps its first Escape so closing the list cannot close the panel.
+    if (fxPanelEl.value?.contains(tg) && (tg?.tagName==='SELECT' || tg?.isContentEditable ||
+        ['text','color','search'].includes(tg?.type))) {
+      fxPanelEl.value.querySelector('.fx-panel-head')?.focus({preventScroll:true});
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    hidePanel(e);
+    return;
+  }
   if (immersive.value && tg?.classList?.contains('hud-seek') && e.key === 'Escape') {
     e.preventDefault(); setImmersive(false); return;
   }
@@ -810,7 +823,7 @@ onBeforeUnmount(() => {
           <!-- 视效：3D 键盘 / 粒子光效 / 落键光柱 / 击键光带 / 音符质感。
                参考 SeeMusic、Synthesia、Lumiric Stage 那类瀑布流的语言：
                「灯、粒子、键的厚度」才是观感差异，而不是把音符块画得更大。 -->
-          <button v-if="!isReplica" class="chip-btn" :class="{ active: fxPanel }" data-guide="viz-fx" :title="t('瀑布流视效（配色 / 3D 键盘 / 粒子 / 光柱 / 光带 / 质感）')" @click="toggleFxPanel">
+          <button v-if="!isReplica" class="chip-btn" :class="{ active: fxPanel }" data-guide="viz-fx" :title="t('瀑布流视效（配色 / 3D 键盘 / 粒子 / 光柱 / 光带 / 质感）')" :aria-expanded="fxPanel" aria-haspopup="dialog" @click="toggleFxPanel">
             <Icon name="spark" :size="12" />{{ t('视效') }}
           </button>
           </template>
@@ -873,7 +886,7 @@ onBeforeUnmount(() => {
                放在文档流里会把画布挤矮，调参数时看不见效果；浮层化后画布保持满幅，
                面板可以拖到不挡视线的地方。拖动手柄**只有标题栏**，滑块/色块照常点。 -->
           <Teleport to="body">
-            <div v-if="fxPanel" ref="fxPanelEl" class="fx-panel"
+            <div v-if="fxPanel" ref="fxPanelEl" role="dialog" :aria-label="t('视效面板')" class="fx-panel"
                  :style="{
                    left: fxPanelPos.x + 'px', top: fxPanelPos.y + 'px',
                    width: fxPanelSize.w ? fxPanelSize.w + 'px' : '', height: fxPanelSize.h ? fxPanelSize.h + 'px' : '',
@@ -902,7 +915,7 @@ onBeforeUnmount(() => {
                     <input type="number" step="1" min="0" :value="fieldValues[key]" :disabled="panelDragging"
                       @change="editField(key,$event.target)"
                       @keydown.enter.prevent.stop="$event.target.blur()"
-                      @keydown.esc.prevent.stop="$event.target.value=fieldValues[key]"/>
+                      @keydown.esc.prevent.stop="$event.target.value=fieldValues[key]; $event.target.blur()"/>
                   </label>
                 </div>
           <WaterfallControls v-if="!audioOnly && !isReplica" :tier="realTier" :fallback="flatFallback" />
@@ -1003,7 +1016,7 @@ onBeforeUnmount(() => {
               <StoneSceneSelect v-if="isReplicaA" />
               <StageStyleControls :scene="isReplicaA ? stoneScene : 'trail'" @panel-close="pokeHud" />
             </template>
-            <button v-else-if="!audioOnly" class="hud-btn" :title="t('视效面板')" @click="toggleFxPanel"><Icon name="spark" :size="14" /></button>
+            <button v-else-if="!audioOnly" class="hud-btn" :title="t('视效面板')" :aria-expanded="fxPanel" aria-haspopup="dialog" @click="toggleFxPanel"><Icon name="spark" :size="14" /></button>
             <span class="hud-name">{{ currentSong?.name || '' }}</span>
             <button class="hud-btn hud-exit" :title="t('退出沉浸模式（Esc）')" @click="setImmersive(false)">
               <Icon name="close" :size="14" />{{ t('退出') }}
