@@ -17,6 +17,7 @@ function phaseProgress(center,request) {
     if(!request.reusable)phases.push('setup-download','setup-install');
     phases.push('setup-verify');
   }
+  if(action==='estimate')phases.unshift('inspect');
   if(['prepare','train','export'].includes(action)) {
     phases.splice(0,1,'inspect','prepare','binarize-'+target);
     if(action==='train')phases.push('train-'+target);

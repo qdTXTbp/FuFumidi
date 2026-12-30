@@ -25,7 +25,7 @@ const filters=computed(()=>({all:'全部',accepted:'通过',review:'待复核',r
   ...(summary.value.reserved?{reserved:'盲听留出'}:{})}));
 const targets={acoustic:'声学模型',duration:'时长模型',variance:'方差模型'};
 const modes={scratch:'从零训练',finetune:'底模微调',vocoder:'声码器微调'};
-const flows={probe:'检查环境',inspect:'录音质检',prepare:'预处理',export:'导出声库'};
+const flows={probe:'检查环境',inspect:'录音质检',estimate:'预估训练空间',prepare:'预处理',export:'导出声库'};
 const plan=computed(()=>studio.setupPlan);
 const stages=key=>studioStages[key] ? t(studioStages[key]) : String(key || '').split('-').map(k=>t(studioStages[k] || k)).join(' · ');
 const describe=issue=>issue?t(studioIssues[issue] || issue):'';
@@ -53,11 +53,11 @@ const metricRows=computed(()=>{
     ['训练与检查点预留',s.modelBytes?bytes(s.modelBytes):null],
     ['自动对齐 / 音符',s.autoAligned!=null?s.autoAligned+' / '+(s.autoNotes || 0):null],
     ['音素覆盖',s.phones?.length],['基频范围',s.f0Max?s.f0Min+' – '+s.f0Max+' Hz':null],
-    ['采样率',s.sampleRate?s.sampleRate+' Hz':null],['帧移',s.hopSize],['训练步数',s.steps],
+    ['采样率',s.sampleRate?s.sampleRate+' Hz':null],['帧移',s.hopSize],['Mel 通道',s.melBins],['训练步数',s.steps],
     ['推理耗时',s.inferenceMs!=null?s.inferenceMs+' ms':null],
     ['输出采样点',s.samples],['当前可用显存',s.gpuFreeBytes!=null?bytes(s.gpuFreeBytes):null],
     ['可用空间',s.freeBytes!=null?bytes(s.freeBytes):null],
-    ['最低空间估算',s.requiredBytes?bytes(s.requiredBytes):null],['Python',s.python]
+    [s.modelBytes?'预计新增峰值':'最低空间估算',s.requiredBytes?bytes(s.requiredBytes):null],['Python',s.python]
   ].filter(([,value])=>value!=null);
 });
 const header=computed(()=>{
@@ -68,7 +68,7 @@ const header=computed(()=>{
   if(s.installed)return t('已安装');
   if(s.verified)return studio.installable?t('推理验证通过'):t('已验证，未安装');
   if(studio.action==='probe' || studio.action==='setup')return s.ready?t('训练环境就绪'):t('训练环境缺少依赖');
-  if(studio.action==='inspect' && !s.ready)return t('待复核');
+  if(['inspect','estimate'].includes(studio.action) && !s.ready)return t('待复核');
   return studio.last ? stages(studio.action)+' · '+t('已完成') : t('质检与进度');
 });
 watch(()=>studio.last, async result=>{
@@ -201,6 +201,9 @@ take3_01,take3,test</pre>
           <button type="button" v-for="(name,id) in flows" :key="id" class="btn sm" :data-ds-action="id"
             :disabled="!studio.idle || singer.busy || !!studio.why(id)" :title="t(studio.why(id)||name)" @click="studio.start(id)">{{t(name)}}</button>
         </div>
+        <small v-if="!validPaths && !studio.why('estimate')" class="ds-muted">
+          {{t('预估会质检所选录音，不启动训练。正式运行时会重新检查空间。')}}
+        </small>
         <div class="ds-actions ds-run">
           <button v-if="canTest" type="button" class="btn" data-ds-action="diagnostic" :disabled="!studio.idle || singer.busy || !!studio.why('diagnostic')"
             :title="t(studio.why('diagnostic') || '仅用于诊断，不可安装')" @click="studio.start('diagnostic')">{{t('诊断小样')}} · CPU · 2 {{t('步')}}</button>
@@ -256,6 +259,17 @@ take3_01,take3,test</pre>
             {{1+studio.offset/50}} / {{Math.ceil(studio.review.total/50)}}
             <button class="btn sm" :disabled="studio.offset+50>=studio.review.total" @click="studio.inspectRows(studio.reviewFilter,studio.offset+50)">{{t('下一页')}}</button>
           </div>
+        </div>
+        <div v-if="studio.action==='estimate' && !studio.busy && !studio.changed && summary.modelBytes"
+             class="ds-budget" role="status">
+          <b>{{t('工作目录')}} · {{f.workspace}}</b>
+          <span>{{t('预计新增峰值')}} {{bytes(summary.requiredBytes)}}</span>
+          <span>{{t('可用空间')}} {{bytes(summary.freeBytes)}}</span>
+          <span v-if="summary.freeBytes>summary.requiredBytes">
+            {{t('预计剩余')}} {{bytes(summary.freeBytes-summary.requiredBytes)}}
+          </span>
+          <span v-else class="ds-alert">{{t('目标盘空间不足')}}</span>
+          <small>{{t('含工作副本、特征、检查点和安全预留。仅估算通过质检的录音。')}}</small>
         </div>
         <dl v-if="metricRows.length">
           <template v-for="([name,value]) in metricRows" :key="name"><dt>{{t(name)}}</dt><dd>{{value}}</dd></template>
@@ -349,6 +363,7 @@ fieldset{padding:0;border:none}
 .ds-setup[open]>summary svg:last-child{transform:rotate(180deg)}
 .ds-setup>summary small{margin-inline-start:auto;font-weight:500;color:var(--ui-muted)}
 .ds-setup>*+*{margin-top:var(--sp-2)}
+.ds-budget {overflow-wrap:anywhere}
 .ds-budget span,.ds-package-list{font-size:var(--fs-xs);color:var(--ui-muted)}
 .ds-package-list{max-height:150px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
 .ds-package-list code,.ds-package-list div{display:block;margin-top:var(--sp-2)}

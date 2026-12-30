@@ -1327,7 +1327,8 @@ export interface LocalAudioBridge {
   import(kind:'files'|'folder',copy?:boolean):LocalAudioReply<LocalAudioImport>;
   drop(files:File[],copy?:boolean):LocalAudioReply<LocalAudioImport>;
   cancel(key:string):LocalAudioReply<boolean>;
-  open(id:string,force?:boolean,slot?:'play'|'next'|'rhythm'|'video'):LocalAudioReply<{url:string;decoded:boolean;duration:number}>;
+  open(id:string,force?:boolean,slot?:'play'|'next'|'rhythm'|'video'):LocalAudioReply<{url:string;decoded:boolean;duration:number;
+    source?:Pick<LocalAudioRow,'path'|'folder'|'displayName'|'mtimeMs'|'size'>}>;
   analyze(id:string):LocalAudioReply<{duration:number;peaks:Array<[number,number]>;onsets:number[]}>;
   frames(id:string,startSec:number,duration:number,fps:number):LocalAudioReply<Array<{
     time:number;bands:Float32Array;left:Float32Array;right:Float32Array;rms:number;beat:number}>>;
@@ -1363,7 +1364,7 @@ export interface DsStudioReviewItem {
   clipped?: number;
 }
 export interface DsStudioRequest extends Partial<Record<Exclude<DsStudioPath,'environment'>,string>> {
-  action: 'probe' | 'inspect' | 'prepare' | 'train' | 'export' | 'validate';
+  action: 'probe' | 'inspect' | 'estimate' | 'prepare' | 'train' | 'export' | 'validate';
   language?: string;
   origin?: string;
   authorized?: boolean;

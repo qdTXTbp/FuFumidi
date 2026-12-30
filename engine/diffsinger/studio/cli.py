@@ -83,8 +83,13 @@ def execute(job):
         else:
             from studio.package import validate
         return validate(job, job.paths['bank'])
-    probe(job)
-    require(job.summary['ready'], 'INCOMPLETE_ENVIRONMENT', ', '.join(job.summary['missing']))
+    # A storage estimate uses the selected profile, without probing CUDA or
+    # invoking the trainer. Recheck the actual environment and free space on run.
+    if job.action != 'estimate':
+        probe(job)
+        require(job.summary['ready'], 'INCOMPLETE_ENVIRONMENT', ', '.join(job.summary['missing']))
+    else:
+        job.free(0)
     if __package__:
         from .training import dispatch
     else:

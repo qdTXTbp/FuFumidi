@@ -126,6 +126,9 @@ def run_vocoder(job):
     hp = profile(job, repo)
     inspected = dataset.inspect(job)
     storage_plan(job, inspected[1], hp)
+    if job.action == 'estimate':
+        job.notify('estimate', 1, 1)
+        return None
     raw = dataset.prepare(job, inspected, hp['audio_sample_rate'])
     tasks = inside(job.workspace, 'tasks')
     tasks.mkdir(exist_ok=True, parents=True)

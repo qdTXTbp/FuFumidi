@@ -12,7 +12,7 @@ const files = {
 const pathKeys = [...folders.filter(k=>k!=='environment'),...Object.keys(files)];
 const flags = ['smoke','autoDuration','autoExport','authorized','resume','autoAlign'];
 const enums = {
-  action:['probe','inspect','prepare','train','export','validate'],
+  action:['probe','inspect','estimate','prepare','train','export','validate'],
   mode:['scratch','finetune','vocoder'], target:['acoustic','variance','duration','vocoder'],
   device:['cpu','cuda'], pe:['parselmouth','rmvpe','harvest'],
   material:['singing','speech','mixed','choir','reverb','unknown'],

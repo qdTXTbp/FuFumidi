@@ -12,8 +12,8 @@ python -I -B -u engine/diffsinger/studio/cli.py --request <absolute-request.json
 
 1. 用 `action=probe` 检查 Python、依赖、设备与 `repo` 指向的 [OpenVPI DiffSinger](https://github.com/openvpi/DiffSinger/blob/main/docs/GettingStarted.md)。训练源码必须可信。训练依赖和应用推理环境分开管理。
 2. 选择 `source` 与独立的 `workspace`。只使用获准用于训练的素材，填写 `origin`、`language`、`material` 和 `authorized`。各路径均使用绝对路径。运行 `inspect` 后检查报告的分组、时长、音域、音素和排除原因。
-3. `prepare` 生成独立数据副本并预处理。采样率、帧移、FFT、窗长、mel 维度和频带跟随配置。声码器所在目录应提供 `vocoder.yaml` 与其指定的 ONNX。禁止用推理 ONNX 恢复训练。
-4. `train` 默认使用 CPU。诊断建议先用 `smoke=true`、`mode=scratch`、`target=acoustic`、`steps=2`，并指定 `vocoder`。此路径使用小网络，可添加首尾静音、合并静音与未覆盖的换气标记，自动训练配套时长模型，导出后通过 FuFumidi 做单字推理。诊断结果不可直接安装。
+3. 在向导中点“预估训练空间”（`estimate`）。该操作读取所选配置和标注，保留质检缓存和报告，按通过质检的录音计算训练副本、特征和模型预留，在生成训练副本之前返回，不启动训练。安装下载量由单独的环境清单提供。实际训练和 `prepare` 都会重新检查空间，空间不足时不写训练副本。`prepare` 生成独立数据副本并预处理。采样率、帧移、FFT、窗长、mel 维度和频带跟随配置。声码器所在目录应提供 `vocoder.yaml` 与其指定的 ONNX。禁止用推理 ONNX 恢复训练。
+4. 命令行 `train` 未指定设备时使用 CPU。向导优先使用 CUDA，内置 CPU 环境以实际选择为准。诊断建议先用 `smoke=true`、`mode=scratch`、`target=acoustic`、`steps=2`，并指定 `vocoder`。此路径使用小网络，可添加首尾静音、合并静音与未覆盖的换气标记，自动训练配套时长模型，导出后通过 FuFumidi 做单字推理。诊断结果不可直接安装。
 5. 正式训练关闭 `smoke`，指定 `steps` 与保存间隔 `interval`，可选 `device=cuda`、`autoExport`、`autoDuration`。步数是目标总步数。取消时由调用方创建该任务的 `cancelFile`。续跑使用新的取消路径与 `resume=true`。用 `export` 可从匹配的上次检查点单独导出。用 `validate` 对 `bank` 运行实际推理。
 
 ## 原始录音与标注

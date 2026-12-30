@@ -77,7 +77,7 @@ export function mayInstallStudio(result,action) {
 }
 export const studioStages={
   setup:'准备训练环境','setup-check':'检查安装目录','setup-download':'下载依赖','setup-install':'安装依赖','setup-verify':'验证训练环境',
-  probe:'检查环境', inspect:'录音质检', prepare:'预处理', train:'训练', diagnostic:'诊断小样',
+  probe:'检查环境', inspect:'录音质检', estimate:'预估训练空间', prepare:'预处理', train:'训练', diagnostic:'诊断小样',
   export:'导出声库', validate:'验证推理', install:'安装声库', binarize:'预处理', acoustic:'声学模型',
   duration:'时长模型', variance:'方差模型', vocoder:'声码器', align:'音素对齐',
 };

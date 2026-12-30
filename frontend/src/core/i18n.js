@@ -24,6 +24,19 @@ import { mcpEn } from './mcpI18n782.js';
 import { studio783En } from './studioI18n783.js';
 import { voice782En } from './voiceI18n782.js';
 export const I18N_MAP = {
+  "预估训练空间": "Estimate training space",
+  "Mel 通道": "Mel bins",
+  "预计新增峰值": "Estimated peak space needed",
+  "预计剩余": "Estimated remaining space",
+  "预估会质检所选录音，不启动训练。正式运行时会重新检查空间。": "Estimation checks the recordings without training. Free space is checked again when training starts.",
+  "含工作副本、特征、检查点和安全预留。仅估算通过质检的录音。": "Includes working copies, features, checkpoints and a safety margin for accepted takes.",
+  "组内排序": "Reorder in group",
+  "移到组首": "Move to top of group",
+  "移到组尾": "Move to bottom of group",
+  "当前组没有其他同类项": "No other matching items in this group",
+  "松开以添加录音和标注": "Drop to add recordings and labels",
+  "正在处理录音，请稍候": "Processing recordings. Please wait.",
+  "请选择 WAV、FLAC、MP3、M4A、OGG 干声，可同时添加同名 LAB。": "Choose dry WAV, FLAC, MP3, M4A or OGG vocals, with optional matching LAB files.",
   "只能在同一分组内排序，置顶项与普通项分开。": "Move within the same group. Pinned items stay separate.",
   "排序未保存，请重试。": "Could not save the order. Try again.",
   "在组内拖动排序，或按 Alt + ↑ / ↓ 移动": "Drag within this group, or press Alt + ↑ / ↓ to move.",

@@ -185,7 +185,8 @@ def storage_plan(job, rows, hp):
         if base and base.is_file() and job.mode != 'scratch':
             # Three retained snapshots, trainer working copies and staging.
             models = max(models, base.stat().st_size * 8)
-    job.summary.update(recordingBytes=pcm, featureBytes=features, modelBytes=models)
+    job.summary.update(recordingBytes=pcm, featureBytes=features, modelBytes=models,
+                       melBins=hp['audio_num_mel_bins'])
     job.free(pcm + features + models)
 
 
@@ -197,6 +198,9 @@ def dispatch(job):
     inspected = dataset.inspect(job)
     hp = hyperparameters(job, job.target)
     storage_plan(job, inspected[1], hp)
+    if job.action == 'estimate':
+        job.notify('estimate', 1, 1)
+        return None
     raw = dataset.prepare(job, inspected, hp['audio_sample_rate'])
     export = job.action == 'export' or (job.action == 'train' and
                                         (job.smoke or job.cfg.get('autoExport') is True))

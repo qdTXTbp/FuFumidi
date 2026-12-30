@@ -98,7 +98,7 @@ class Job:
         require(isinstance(options, dict), 'BAD_REQUEST', 'Expected an object')
         self.cfg = options
         self.action = options.get('action')
-        require(self.action in ('probe', 'inspect', 'prepare', 'train', 'export', 'validate'),
+        require(self.action in ('probe', 'inspect', 'estimate', 'prepare', 'train', 'export', 'validate'),
                 'BAD_ACTION', 'Unsupported studio operation')
         self.mode = options.get('mode', 'scratch')
         self.target = options.get('target', 'vocoder' if self.mode == 'vocoder' else 'acoustic')
