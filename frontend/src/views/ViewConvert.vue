@@ -10,6 +10,7 @@ import { useVizBgStore } from '../stores/vizbg';
 import { t } from '../core/i18n.js';
 import VizLayoutControls from '../components/VizLayoutControls.vue';
 import { audioVisuals, audioVideoWindow, mediaPosition, videoPreview } from '../core/media-library/audio-video.js';
+import { decodeErrorMessage } from '../core/media-library/decode-errors.js';
 import { useAudioVideo, audioFrame } from '../components/creation/useAudioVideo.js';
 import { paintFrequency, paintWave } from '../core/viz/meters.js';
 import { dashboardLayout, visualLayout } from '../core/viz/dashboard.js';
@@ -665,7 +666,8 @@ async function toggleVideoPreview() {
   } catch (error) {
     if (epoch === previewEpoch) {
       stopVideoPreview();
-      toast(t('配乐预览失败') + ' · ' + String(error.message || error), 'warn');
+      const explanation=source.value && decodeErrorMessage(error,t);
+      toast(explanation || t('配乐预览失败') + ' · ' + String(error.message || error), 'warn');
     }
   } finally {
     previewRendering.value = false;

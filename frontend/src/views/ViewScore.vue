@@ -1,5 +1,6 @@
 <script setup>
 import { useUpdateGuard } from '../core/updateGuard';
+import { focusMenuButton } from '../core/menu.js';
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import ExportCompatibility from '../components/ExportCompatibility.vue';
 import ExportHistory from '../components/ExportHistory.vue';
@@ -87,13 +88,51 @@ const soloEmpty = computed(() => {
 const handSuffix = computed(() => handLayout.value?.mode === 'left' ? '-LH' : handLayout.value?.mode === 'right' ? '-RH' : '');
 const staffChoices = ['staff', 'score', 'jianpu', 'guitar', 'bass'];
 const staffLabel = id => ({ staff: t('五线谱'), score: t('总谱'), jianpu: t('简谱'), guitar: t('吉他六线谱'), bass: t('贝斯四线谱') }[id]);
-const showExport = ref(false);
-function closePanels() {
+const showOpts = ref(false), showExport = ref(false);
+const optionsButton = ref(null), exportButton = ref(null);
+function closePanels(restore = false) {
+  const trigger = showOpts.value ? optionsButton.value : showExport.value ? exportButton.value : null;
   showOpts.value = false;
   showExport.value = false;
+  if (restore && trigger?.isConnected) trigger.focus({preventScroll:true});
+}
+function openPanel(event,kind) {
+  const exportingPanel = kind === 'export';
+  const panel = exportingPanel ? showExport : showOpts;
+  if (event.defaultPrevented || event.isComposing || (exportingPanel && exporting.value)) return;
+  const keyboard = event.type === 'keydown';
+  if (keyboard) {
+    if (!['ArrowDown','ArrowUp'].includes(event.key) || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+  } else if (panel.value) return closePanels(true);
+  const root = event.currentTarget.parentElement;
+  closePanels();
+  panel.value = true;
+  nextTick(() => {
+    if (!panel.value || !root.isConnected) return;
+    const items = root.querySelectorAll(exportingPanel ? '.score-output button:enabled' :
+      '.score-options :is(input,select,button):enabled');
+    const next = items[event.key === 'ArrowUp' ? items.length - 1 : 0];
+    next?.focus({preventScroll:true});
+    next?.scrollIntoView({block:'nearest',inline:'nearest'});
+  });
 }
 function outsideScoreMenu(e) {
-  if (!e.target?.closest?.('.score-pop-wrap')) closePanels();
+  if (!showOpts.value && !showExport.value) return;
+  const trigger = showOpts.value ? optionsButton.value : exportButton.value;
+  if (!trigger?.parentElement.contains(e.target)) closePanels();
+}
+function dismissScore(e) {
+  if (e.defaultPrevented || e.isComposing || e.repeat) return;
+  if (previewOpen.value) previewOpen.value = false;
+  else if (splitOpen.value) splitOpen.value = false;
+  else if (showOpts.value || showExport.value) closePanels(true);
+  else if (gestures.active) gestures.cancel();
+  else if (focusReading.value) toggleReading();
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 function setHandSplit(value) {
   splitPitch.value = value === '' ? null : Number(value);
@@ -111,8 +150,31 @@ const status = ref('');
 
 const scoreEl = ref(null);
 const scrollEl = ref(null);
-const showOpts = ref(false);
 const exporting = ref(false);
+const exportCancel = ref(null), previewCancel = ref(null);
+let returnAfterExport;
+watch(exporting,busy => {
+  const doc = exportButton.value?.ownerDocument;
+  const active = doc?.activeElement;
+  if (!active) return;
+  const cancel = previewOpen.value ? previewCancel : exportCancel;
+  // Disable the initiating action but keep the keyboard on a usable control.
+  // Never pull focus away from another control chosen during the export.
+  if (busy) {
+    if (!active.hasAttribute('data-score-export')) return;
+    returnAfterExport = active;
+  } else if (active !== cancel.value) {
+    returnAfterExport = null;
+    return;
+  }
+  const origin = returnAfterExport;
+  if (!busy) returnAfterExport = null;
+  nextTick(() => {
+    const next = busy ? cancel.value : origin;
+    if (!next?.isConnected || next.disabled || (doc.activeElement !== active && doc.activeElement !== doc.body)) return;
+    next.focus({preventScroll:true});
+  });
+});
 useUpdateGuard(() => exporting.value ? 'WORK_ACTIVE' : null);
 function rememberExport(kind, name, path = '') {
   recordExport({ kind, name, path });
@@ -126,6 +188,7 @@ const previewOpen = ref(false);
 const previewBusy = ref(false);
 const previewPages = ref([]);
 const previewIdx = ref(0);
+const previewDialog = ref(null), splitDialog = ref(null);
 const splitOpen = ref(false);
 const splitContent = ref(null);
 const splitPage = ref(0);
@@ -887,6 +950,38 @@ function previewStep(d) {
   if (!previewPages.value.length) return;
   previewIdx.value = Math.max(0, Math.min(previewPages.value.length - 1, previewIdx.value + d));
 }
+function pageKey(e) {
+  if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+  const split = splitOpen.value;
+  const total = split ? pageCount.value : previewPages.value.length;
+  const current = split ? splitPage.value : previewIdx.value;
+  const step = split ? 2 : 1;
+  if (total <= step) return;
+  let next;
+  if (e.key === 'ArrowRight' || e.key === 'PageDown') next = current + step;
+  else if (e.key === 'ArrowLeft' || e.key === 'PageUp') next = current - step;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = total - step;
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+  next = clamp(next,0,total-step);
+  if (current === next) return;
+  if (split) openScoreSplit(next);
+  else previewIdx.value = next;
+}
+watch([previewIdx,splitPage],()=>{
+  const root = previewDialog.value || splitDialog.value;
+  const active = root?.ownerDocument.activeElement;
+  if (!root?.contains(active)) return;
+  nextTick(() => {
+    if (!root.isConnected) return;
+    const thumb = root.querySelector('.pv-thumb.on');
+    if (active.closest('.pv-thumb')) thumb?.focus({preventScroll:true});
+    else if (active.closest('button:disabled')) root.querySelector('[autofocus]')?.focus({preventScroll:true});
+    thumb?.scrollIntoView({block:'nearest',inline:'nearest'});
+  });
+});
 
 /* ---------------- 点击定位播放头 ---------------- */
 function onScoreClick(e) {
@@ -922,7 +1017,7 @@ function scoreWheel(e) {
 function toggleReading() {
   closePanels();
   focusReading.value = !focusReading.value;
-  nextTick(() => scrollEl.value?.focus({preventScroll:true}));
+  nextTick(() => (focusReading.value ? scrollEl.value : optionsButton.value)?.focus({preventScroll:true}));
 }
 async function openEditorAtTick(e) {
   if(e.shiftKey||!song.value)return;
@@ -984,10 +1079,15 @@ onActivated(() => {
   });
 });
 // KeepAlive 保活期间停掉跟随循环，否则离开乐谱页后仍每帧 tickFollow
-onDeactivated(() => { stopGestures();audioLoop.value=null;closePanels(); if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; } });
+onDeactivated(() => {
+  stopGestures();audioLoop.value=null;closePanels();
+  previewOpen.value=splitOpen.value=false;
+  if (followRaf) { cancelAnimationFrame(followRaf); followRaf = 0; }
+});
 onMounted(() => {
   window.addEventListener('fufu:appearance', refreshColors);
   window.addEventListener('pointerdown', outsideScoreMenu, true);
+  window.addEventListener('focusin', outsideScoreMenu, true);
   takeScoreModeHandoff();
   clearTimeout(activationTimer);
   activationTimer = setTimeout(scheduleRender, 320);
@@ -1025,6 +1125,7 @@ onBeforeUnmount(() => {
   stopGestures();
   window.removeEventListener('fufu:appearance', refreshColors);
   window.removeEventListener('pointerdown', outsideScoreMenu, true);
+  window.removeEventListener('focusin', outsideScoreMenu, true);
   clearTimeout(activationTimer);
   cancelXml(); cancelPageTask();
   clearPreview();
@@ -1040,9 +1141,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="score-view" :class="{reading:focusReading}" @keydown.esc="focusReading=false">
+  <div class="score-view" :class="{reading:focusReading}" @keydown.esc="dismissScore">
 
-    <div v-show="!focusReading" class="score-toolbar" :aria-label="t('乐谱工具')" @keydown.esc="closePanels">
+    <div v-show="!focusReading" class="score-toolbar" role="group" :aria-label="t('乐谱工具')">
       <div class="score-field score-track">
         <span class="score-label">{{ t('乐谱轨道') }}</span>
         <span class="trk-sel">
@@ -1053,7 +1154,7 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div class="score-modes" role="group" :aria-label="t('乐谱')">
+      <div class="score-modes" role="group" :aria-label="t('乐谱')" @keydown="focusMenuButton">
         <button v-for="m in staffChoices" :key="m" class="score-mode" :class="{ on: mode === m }" :aria-pressed="mode === m" @click="mode = m; changeMode()">
           {{ staffLabel(m) }}
         </button>
@@ -1076,7 +1177,7 @@ onBeforeUnmount(() => {
       </select>
 
       <div class="score-actions">
-        <button v-if="exporting" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
+        <button v-if="exporting" ref="exportCancel" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
         <button v-if="midiBusy" class="btn sm" @click="cancelXml">{{ t('取消') }} · {{ xmlProgress }}%</button>
         <button v-else class="btn sm score-short" @click="importMusicXML"  :disabled="midiBusy" :aria-label="t('导入 MusicXML 文件')" :title="t('导入 MusicXML 文件')">
           <Icon name="import" :size="14" /><span>{{ t('导入') }}</span>
@@ -1085,10 +1186,10 @@ onBeforeUnmount(() => {
           <Icon name="play2" :size="14" /><span>{{ t('跟随播放') }}</span>
         </button>
         <div class="score-pop-wrap">
-          <button class="btn sm score-short" :aria-expanded="showOpts" @click="showExport=false; showOpts=!showOpts" :title="t('显示选项')" :aria-label="t('显示选项')">
+          <button ref="optionsButton" class="btn sm score-short" :aria-expanded="showOpts" @click="openPanel($event,'display')" @keydown="openPanel($event,'display')" :title="t('显示选项')" :aria-label="t('显示选项')">
             <Icon name="sliders" :size="14" /><span>{{ t('显示') }}</span>
           </button>
-          <div v-if="showOpts" class="score-pop score-options">
+          <div v-if="showOpts" class="score-pop score-options" role="group" :aria-label="t('显示选项')">
             <label v-if="isStaffLike">{{ t('谱面间距') }}
               <select class="select-input" v-model="opts.density">
                 <option value="compact">{{ t('紧凑排版') }}</option>
@@ -1117,23 +1218,23 @@ onBeforeUnmount(() => {
             <small v-if="isStaffLike">{{ t('按住 Shift 点小节可扩选。Ctrl 加滚轮缩放。') }}</small>
             <button class="btn sm" @click="toggleReading" :disabled="!song"><Icon name="expand" :size="14" />{{ t('专注读谱') }}</button>
             <label v-if="!isStaffLike"><input type="checkbox" v-model="opts.multi" />{{ t('多轨显示') }}</label>
-            <button v-if="mode === 'staff'" class="btn sm" @click="closePanels(); openScoreSplit()" :disabled="!song || soloEmpty" :title="t('分屏查看乐谱并点击定位')"><Icon name="viz" :size="14" />{{ t('分屏') }}</button>
+            <button v-if="mode === 'staff'" class="btn sm" @click="closePanels(true); openScoreSplit()" :disabled="!song || soloEmpty || !pageCount" :title="t('分屏查看乐谱并点击定位')"><Icon name="viz" :size="14" />{{ t('分屏') }}</button>
           </div>
         </div>
         <button class="btn sm score-short" @click="previewScore" :disabled="!isStaffLike || previewBusy || !pageCount" :aria-label="t('分页预览')" :title="t('分页预览')">
           <Icon name="eye" :size="14" /><span>{{ previewBusy ? t('生成中…') : t('预览') }}</span>
         </button>
         <div class="score-pop-wrap">
-          <button class="btn sm primary score-menu-button" :aria-expanded="showExport" @click="showOpts=false; showExport=!showExport">
+          <button ref="exportButton" class="btn sm primary score-menu-button" data-score-export :aria-expanded="showExport" :disabled="exporting" @click="openPanel($event,'export')" @keydown="openPanel($event,'export')">
             <Icon name="save" :size="14" />{{ t('导出') }}<Icon name="chevron" :size="12" />
           </button>
-          <div v-if="showExport" class="score-pop score-export">
-            <div class="score-output">
-              <button class="btn sm" @click="closePanels(); exportPdf()" :disabled="!isStaffLike || exporting || !pageCount" :title="t('将全部谱页导出为 PDF')">PDF</button>
-              <button class="btn sm" @click="closePanels(); exportStaffPng()" :disabled="!isStaffLike || exporting || !pageCount">PNG</button>
-              <button class="btn sm" @click="closePanels(); exportMusicXML()" :disabled="!song" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')">{{ t('完整乐谱') }} · XML</button>
-              <button class="btn sm" @click="closePanels(); exportPartMusicXML()" :disabled="!selTrack || soloEmpty" :title="t('导出当前声部的 MusicXML 分谱')">{{ t('当前分谱') }} · XML</button>
-              <button class="btn sm" @click="closePanels(); openXmlBatch([currentSong?.id])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')">{{ t('批量导出') }}</button>
+          <div v-if="showExport" class="score-pop score-export" role="group" :aria-label="t('导出')">
+            <div class="score-output" @keydown="focusMenuButton">
+              <button class="btn sm" @click="closePanels(true); exportPdf()" :disabled="!isStaffLike || exporting || !pageCount" :title="t('将全部谱页导出为 PDF')">PDF</button>
+              <button class="btn sm" @click="closePanels(true); exportStaffPng()" :disabled="!isStaffLike || exporting || !pageCount">PNG</button>
+              <button class="btn sm" @click="closePanels(true); exportMusicXML()" :disabled="!song" :title="t('导出 MusicXML（整份总谱，每个声部一条 part）')">{{ t('完整乐谱') }} · XML</button>
+              <button class="btn sm" @click="closePanels(true); exportPartMusicXML()" :disabled="!selTrack || soloEmpty" :title="t('导出当前声部的 MusicXML 分谱')">{{ t('当前分谱') }} · XML</button>
+              <button class="btn sm" @click="closePanels(true); openXmlBatch([currentSong?.id])" :disabled="!state.songs.length" :title="t('批量导出 MIDI / MusicXML')">{{ t('批量导出') }}</button>
             </div>
             <ExportCompatibility v-if="song" :song="song" format="score" />
             <ExportHistory />
@@ -1144,14 +1245,14 @@ onBeforeUnmount(() => {
 
     <div v-if="song && !focusReading" class="score-practice">
       <div class="score-transport">
-      <button class="btn sm" :disabled="!currentBar.index" @click="goToBar(currentBar.index)" :title="t('上一小节')">‹</button>
+      <button class="btn sm" :disabled="!currentBar.index" @click="goToBar(currentBar.index)" :aria-label="t('上一小节')" :title="t('上一小节')">‹</button>
       <label>{{ t('小节') }}
         <input type="number" min="1" :max="meters.count" :value="currentBar.index+1"
           @change="goToBar($event.target.valueAsNumber); $event.target.value=currentBar.index+1"
           @keydown.enter="$event.target.blur()" />
       </label>
       <span>/ {{ meters.count }} · {{ currentBar.num }}/{{ currentBar.den }}</span>
-      <button class="btn sm" :disabled="currentBar.index+1 >= meters.count" @click="goToBar(currentBar.index+2)" :title="t('下一小节')">›</button>
+      <button class="btn sm" :disabled="currentBar.index+1 >= meters.count" @click="goToBar(currentBar.index+2)" :aria-label="t('下一小节')" :title="t('下一小节')">›</button>
       <button class="btn sm" @click="selectBar">{{ t('选择') }} · {{ t('小节') }} {{ currentBar.index+1 }}</button>
       <template v-if="shared">
         <span>{{ midiToSec(song,shared.from).toFixed(2) }} – {{ midiToSec(song,shared.to).toFixed(2) }} s</span>
@@ -1245,30 +1346,31 @@ onBeforeUnmount(() => {
     </div>
 
     <Transition name="ov">
-      <div v-if="previewOpen" class="pv-overlay" @click.self="previewOpen = false">
+      <div v-if="previewOpen" ref="previewDialog" class="pv-overlay" role="dialog" aria-modal="true" :aria-label="t('乐谱分页预览')"
+           v-focus-trap @keydown="pageKey" @click.self="previewOpen = false">
       <div class="pv-card pv-viewer-card">
         <div class="pv-head">
-          <div class="pv-title"><b>{{ t('乐谱分页预览') }}</b><small v-if="previewPages.length">{{ previewIdx + 1 }} / {{ previewPages.length }}</small></div>
+          <div class="pv-title"><b>{{ t('乐谱分页预览') }}</b><small v-if="previewPages.length" aria-live="polite">{{ previewIdx + 1 }} / {{ previewPages.length }}</small></div>
           <div class="pv-head-actions">
-            <button v-if="exporting" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
-            <button class="btn sm" :disabled="exporting || !previewPages.length"  @click="exportPdf(false)">PDF</button>
-            <button class="btn sm primary" :disabled="exporting || !previewPages.length" @click="exportPdf(true)">{{ t('打印乐谱') }}</button>
+            <button v-if="exporting" ref="previewCancel" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
+            <button class="btn sm" data-score-export :disabled="exporting || !previewPages.length" @click="exportPdf(false)">PDF</button>
+            <button class="btn sm primary" data-score-export :disabled="exporting || !previewPages.length" @click="exportPdf(true)">{{ t('打印乐谱') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(-1)" :disabled="previewIdx === 0">{{ t('上一页') }}</button>
             <button v-if="previewPages.length > 1" class="btn sm ghost" @click="previewStep(1)" :disabled="previewIdx >= previewPages.length - 1">{{ t('下一页') }}</button>
-            <button class="icon-btn" @click="previewOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+            <button class="icon-btn" autofocus @click="previewOpen = false" :aria-label="t('关闭')" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
           </div>
         </div>
         <div class="pv-body">
           <div v-if="previewBusy" class="score-empty">{{ t('正在生成预览…') }}</div>
           <div v-else-if="!previewPages.length" class="score-empty">{{ t('没有可预览的乐谱页') }}</div>
           <div v-else class="pv-viewer">
-            <button class="pv-arrow" :disabled="previewIdx === 0" @click="previewStep(-1)" :title="t('上一页')"><Icon name="back" :size="18" /></button>
-            <div class="pv-paper"><img :src="previewPages[previewIdx]" alt="score page" /></div>
-            <button class="pv-arrow" :disabled="previewIdx >= previewPages.length - 1" @click="previewStep(1)" :title="t('下一页')"><Icon name="forward" :size="18" /></button>
+            <button class="pv-arrow" :disabled="previewIdx === 0" @click="previewStep(-1)" :aria-label="t('上一页')" :title="t('上一页')"><Icon name="back" :size="18" /></button>
+            <div class="pv-paper"><img :src="previewPages[previewIdx]" :alt="t('乐谱')+' '+(previewIdx+1)" /></div>
+            <button class="pv-arrow" :disabled="previewIdx >= previewPages.length - 1" @click="previewStep(1)" :aria-label="t('下一页')" :title="t('下一页')"><Icon name="forward" :size="18" /></button>
           </div>
         </div>
         <div v-if="previewPages.length > 1" class="pv-thumbs">
-          <button v-for="(p, i) in previewPages" :key="i" class="pv-thumb" :class="{ on: i === previewIdx }" @click="previewIdx = i">
+          <button v-for="(p, i) in previewPages" :key="i" class="pv-thumb" :class="{ on: i === previewIdx }" :aria-current="i===previewIdx?'page':null" :tabindex="i===previewIdx?0:-1" @click="previewIdx = i">
             <img :src="p" loading="lazy" alt="" /><span>{{ i + 1 }}</span>
           </button>
         </div>
@@ -1277,16 +1379,17 @@ onBeforeUnmount(() => {
     </Transition>
 
     <Transition name="ov">
-      <div v-if="splitOpen" class="pv-overlay" @click.self="splitOpen = false">
+      <div v-if="splitOpen" ref="splitDialog" class="pv-overlay" role="dialog" aria-modal="true" :aria-label="t('乐谱分屏')"
+           v-focus-trap @keydown="pageKey" @click.self="splitOpen = false">
       <div class="pv-card">
         <div class="pv-head">
           <b>{{ t('乐谱分屏') }}</b>
           <div v-if="pageCount > 2" class="score-pages">
             <button class="btn sm" :disabled="!splitPage" @click="openScoreSplit(splitPage-2)">{{ t('上一页') }}</button>
-            <span>{{ splitPage+1 }}–{{ Math.min(pageCount,splitPage+2) }} / {{ pageCount }}</span>
+            <span aria-live="polite">{{ splitPage+1 }}–{{ Math.min(pageCount,splitPage+2) }} / {{ pageCount }}</span>
             <button class="btn sm" :disabled="splitPage+2 >= pageCount" @click="openScoreSplit(splitPage+2)">{{ t('下一页') }}</button>
           </div>
-          <button class="icon-btn" @click="splitOpen = false" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
+          <button class="icon-btn" autofocus @click="splitOpen = false" :aria-label="t('关闭')" :title="t('关闭')"><Icon name="plus" :size="14" style="transform:rotate(45deg)" /></button>
         </div>
         <div ref="splitContent" class="split-body"></div>
       </div>
@@ -1329,7 +1432,7 @@ onBeforeUnmount(() => {
 .score-mode.on { background:color-mix(in srgb,var(--accent-sapphire) 24%,var(--surface)); color:var(--text); font-weight:600; }
 .score-mode-select { display:none; }
 .score-hands, .score-mode-select, .score-fontsize { width:auto; max-width:13em; padding-right:24px; }
-.score-actions { flex:none; margin-left:auto; }
+.score-actions { flex:none; margin-left:auto; max-width:100%; flex-wrap:wrap; }
 .score-toolbar .btn.sm, .score-practice .btn.sm { min-height:26px; padding:4px 8px; white-space:nowrap; font-size:var(--fs-sm); }
 .score-pop-wrap { display:inline-flex; }
 .score-pop {
@@ -1350,7 +1453,7 @@ onBeforeUnmount(() => {
 .score-pop small { color:var(--text2); font-size:var(--fs-xs); line-height:1.6; }
 .score-export { width:min(404px,100%); }
 .score-output { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:calc(var(--sp-1) * 1.5); }
-.score-output .btn.sm { white-space:normal; }
+.score-output .btn.sm { white-space:normal; overflow-wrap:anywhere; min-width:0; }
 .score-output .btn:last-child { grid-column:1 / -1; }
 .score-practice { color:var(--text2); padding-inline:3px; font-size:var(--fs-sm); font-variant-numeric:tabular-nums; }
 .score-transport, .score-pages { white-space:nowrap; }
@@ -1499,7 +1602,14 @@ onBeforeUnmount(() => {
 .pv-viewer-card { width: min(1080px, 96vw); max-height: 92vh; }
 .pv-title { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
 .pv-title small { color: var(--text3); font-family: var(--font-num); font-size: var(--fs-xs); }
-.pv-head-actions { display: flex; align-items: center; gap: var(--sp-2); }
+.pv-head-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap:wrap; justify-content:flex-end; }
+.score-pop :focus-visible,.pv-overlay button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+@media(max-width:760px),(max-height:520px){
+  .pv-overlay { padding:var(--sp-2); }
+  .pv-head { padding:var(--sp-2); gap:var(--sp-2); flex-wrap:wrap; max-height:40dvh; overflow:auto; }
+  .pv-head-actions { gap:var(--sp-1); }
+  .score-pop { max-height:min(45dvh,360px); }
+}
 .pv-viewer { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: 14px 8px; background: color-mix(in srgb, var(--canvas) 60%, transparent); border-radius: var(--r-md); }
 .pv-paper { flex: 1; min-width: 0; height: 100%; max-height: 66vh; display: flex; align-items: center; justify-content: center; overflow: auto; background: #fff; border-radius: var(--r-sm); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 10px; } /* ui-tokens-allow 分页预览纸面（导出所见即所得，固定纸白） */
 .pv-paper img { max-width: 100%; max-height: 64vh; width: auto; height: auto; object-fit: contain; display: block; }

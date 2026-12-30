@@ -6,6 +6,7 @@ import { styles,scenePrefs } from '../core/viz/scenes/settings.js';
 import NumSlider from './NumSlider.vue';
 
 const props=defineProps({scene:{type:String,required:true},disabled:Boolean});
+const emit=defineEmits(['panel-close']);
 const item=computed(()=>stageStyles.value[props.scene]);
 const names={
   original:'原版',ivory:'象牙石雕',opera:'暖色歌剧院',obsidian:'黑曜石金属',
@@ -24,18 +25,25 @@ function place(){
   pop.style.left=x+'px';pop.style.top=y+'px';
 }
 function onToggle(event){
-  opened.value=event.newState==='open';
+  opened.value=event.newState==='open' && !!panel.value?.isConnected;
   if(opened.value){
     place();window.addEventListener('resize',place);window.addEventListener('scroll',place,true);
-  }else detach();
+  }else {
+    detach();
+    if(panel.value?.isConnected)emit('panel-close');
+  }
 }
 function detach(){
   window.removeEventListener('resize',place);window.removeEventListener('scroll',place,true);
 }
-function close(){panel.value?.hidePopover?.();opened.value=false;detach();}
+function close(){
+  if(panel.value?.isConnected)panel.value.hidePopover?.();
+  opened.value=false;detach();
+}
 function toggle(){
   if(opened.value){close();return;}
-  panel.value?.showPopover();
+  if(!panel.value?.isConnected||props.disabled)return;
+  panel.value.showPopover();
   opened.value=true;place();
 }
 watch([()=>props.scene,()=>props.disabled,()=>item.value.style],close);

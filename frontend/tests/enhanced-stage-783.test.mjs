@@ -10,7 +10,7 @@ const {prepareStoneStage,prepareLightStage,stagePrefs,trailEvents}=await import(
 delete globalThis.document;
 import { stageTimeline } from '../src/core/viz/scenes/timeline.js';
 import { sceneSnapshot,sceneQuality } from '../src/core/viz/scenes/settings.js';
-import { targetSize } from '../src/core/viz/scenes/adapter.js';
+import { enhancedStage, targetSize } from '../src/core/viz/scenes/adapter.js';
 
 test('upstream scenes are the default, switches are independent immutable snapshots',()=>{
   assert.equal(stagePrefs({}).scenes,undefined);
@@ -45,6 +45,43 @@ test('camera and particles use absolute time, releasing the scene also releases 
     stage.seek(2);stage.dispose();stage.dispose();
     assert.equal(stage.getStats().notes,0);
     stage.draw({},1,720,1280);
+  }
+});
+test('rebuilding a scene never imports the other scene’s pedal or lane preferences',()=>{
+  const song=stageSong();
+  const identity=tl=>tl.events.map(n=>[n.id,n.lane,n.release]);
+  for(const scene of ['classic','court']){
+    assert.deepEqual(identity(stageTimeline(song,scene,{bSustain:false})),identity(stageTimeline(song,scene,{bSustain:true})));
+  }
+  assert.deepEqual(identity(stageTimeline(song,'trail',{aVoices:false})),identity(stageTimeline(song,'trail',{aVoices:true})));
+});
+test('an explicit original fallback draws the failing frame once and releases the replacement',()=>{
+  let depth=0,created=0,closed=0;
+  const ctx={save(){depth++;},restore(){depth--;},scale(){}};
+  const frames=[],reports=[];
+  const scenes=sceneSnapshot({classic:{style:'ivory',quality:'low'}});
+  const stage=enhancedStage(stageSong(),'classic',{scenes,fallback:'original',
+    onFallback:(_error,kind)=>reports.push(kind)},()=>{
+    created++;
+    return {draw(_ctx,t){assert.equal(depth,0);frames.push(t);},dispose(){closed++;}};
+  });
+  stage.draw(ctx,1.2,800,600);stage.draw(ctx,.9,800,600,false);
+  assert.equal(stage.getStats().style,'original');
+  assert.equal(scenes.classic.style,'ivory');
+  stage.dispose();stage.dispose();stage.draw(ctx,2,800,600);
+  assert.equal(created,1);assert.equal(closed,1);
+  assert.deepEqual(frames,[1.2,.9]);assert.deepEqual(reports,['original']);
+});
+test('a failed export restores its transform and never falls back to a different style',()=>{
+  const failure=Error('no drawing surface');
+  let depth=0;
+  const ctx={save(){depth++;},restore(){depth--;},scale(){throw failure;}};
+  for(const [name,style] of Object.entries({classic:'ivory',court:'sunset',trail:'galaxy'})){
+    const stage=enhancedStage(stageSong(),name,{scenes:{[name]:{style}},offline:true},
+      ()=>assert.fail('original must not be opened during export'));
+    assert.throws(()=>stage.draw(ctx,1,800,600),e=>e===failure);
+    assert.equal(depth,0);assert.equal(stage.getStats().notes,0);
+    stage.dispose();
   }
 });
 test('realtime cost windows cannot reduce export quality, repeated times do not count',()=>{

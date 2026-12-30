@@ -8,6 +8,23 @@ export function useVizPanel(savePrefs){
   const fxPanel=ref(false),fxPanelEl=ref(null);
   const fxPanelPos=ref({x:0,y:0,dock:'free'}),fxPanelSize=ref({w:0,h:0});
   const dragging=ref(false);
+  const panelFields=ref(false), fieldValues=ref({});
+  function syncFields() {
+    if(panelFields.value && fxPanelEl.value)fieldValues.value=read();
+  }
+  function editField(key,input){
+    if(drag.active || !['x','y','w','h'].includes(key))return;
+    const rect=read(), value=input.valueAsNumber;
+    if(Number.isFinite(value)){
+      const size=key==='w' || key==='h';
+      const next=panelBounds({...rect,[key]:value,dock:size?rect.dock:'free'},...screen());
+      place(next,size);
+      input.value=String(next[key]);
+      savePrefs();
+    }else input.value=String(rect[key]);
+  }
+  watch([fxPanelPos,fxPanelSize,panelFields],syncFields,{flush:'post'});
+  watch(fxPanel,shown=>{if(!shown)panelFields.value=false;});
   const screen=()=>[window.innerWidth,window.innerHeight];
   function read(){
     const el=fxPanelEl.value;
@@ -20,6 +37,7 @@ export function useVizPanel(savePrefs){
   function fit(){
     if(!fxPanelEl.value||drag.active)return;
     const rect=read();
+    syncFields();
     if(!rect.x&&!rect.y)Object.assign(rect,{x:(innerWidth-rect.w)/2,y:innerHeight*.14});
     const next=panelBounds(rect,...screen());
     if(next.x!==rect.x||next.y!==rect.y||next.dock!==rect.dock)place(next);
@@ -81,6 +99,6 @@ export function useVizPanel(savePrefs){
     cleanup(()=>{observer?.disconnect();drag.cancel();});
   },{flush:'post'});
   onBeforeUnmount(()=>drag.cancel());
-  return {fxPanel,fxPanelEl,fxPanelPos,fxPanelSize,dragging,toggleFxPanel,fitPanel,hidePanel,
+  return {fxPanel,fxPanelEl,fxPanelPos,fxPanelSize,dragging,panelFields,fieldValues,editField,toggleFxPanel,fitPanel,hidePanel,
     dockPanel,keyPanel,resetPanelPos,onPanelDown:drag.down};
 }

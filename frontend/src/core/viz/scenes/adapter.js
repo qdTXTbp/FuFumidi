@@ -23,23 +23,31 @@ export function enhancedStage(song,scene,options,makeOriginal) {
   if(style.style==='original')return null;
   const offline=!!options.offline;
   const config={...options,...style,timeOfDay:style.style,
+    // With the opt-in original renderer, the host must perform and report
+    // the switch itself. Canvas fallback is still an enhanced scene.
+    onFallback:options.fallback==='original'?undefined:options.onFallback,
     byVoice:scene==='trail'?style.byVoice:options.aVoices,
     link:options.bSingleArc?'single':options.bLinkMode==='lookahead'?'forward':'double'};
   const quality=sceneQuality(style.quality,offline);
   const fixedMotion=style.reducedMotion||!!options.reducedMotion||(offline&&reduced());
   let timeline,artist,previous,closed=false;
-  const release=()=>{artist?.destroy?.();artist?.dispose?.();artist=null;timeline=null;};
+  const release=()=>{
+    const old=artist;
+    artist=null;timeline=null;
+    if(old?.destroy)old.destroy();
+    else old?.dispose?.();
+  };
   function fallback(err){
     release();
     if(offline)throw err; // never silently change the style mid-stream
     previous=makeOriginal();
-    options.onFallback?.(err);
+    options.onFallback?.(err,'original');
   }
   try {
     timeline=stageTimeline(song,scene,config);
     artist=factories[scene]();
   }catch(err){fallback(err);}
-  function draw(ctx,sec,w,h){
+  function draw(ctx,sec,w,h,playing=true){
     if(closed||!ctx||![w,h,sec].every(Number.isFinite)||w<=0||h<=0)return;
     if(artist){
       const start=performance.now(), [px,py]=targetSize(ctx,w,h);
@@ -49,7 +57,8 @@ export function enhancedStage(song,scene,options,makeOriginal) {
         const info=artist.draw(ctx,timeline,Math.max(0,sec),px,py,{
           ...config,quality:quality.value,reducedMotion:fixedMotion||(!offline&&reduced()),
         });
-        quality.record(sec,performance.now()-start);
+        if(info?.backend==='original')throw new Error(info.reason||'STAGE_UNAVAILABLE');
+        if(playing)quality.record(sec,performance.now()-start);
         return info;
       }catch(err){fallback(err);}
       finally{ctx.restore();}

@@ -5,6 +5,7 @@ import {stageSong} from '../../scripts/qa783/stage-music.mjs';
 import {stageTimeline} from '../src/core/viz/scenes/timeline.js';
 import {trailGraph,linkX,trailCamera,visible} from '../src/core/viz/scenes/trail-geometry.js';
 import {createTrail} from '../src/core/viz/scenes/trail.js';
+import {createSky} from '../src/core/viz/scenes/trail-light.js';
 
 const song=stageSong();
 const scene=stageTimeline(song,'trail',{stageColor:'pitch'});
@@ -128,6 +129,33 @@ function recorder(){
     return createHash('sha256').update(JSON.stringify(commands)).digest('hex');
   }};
 }
+
+test('a lost trail background is rebuilt even at the same size and disposed buffers stay released',t=>{
+  const old=globalThis.OffscreenCanvas,seen=[];
+  t.after(()=>{
+    if(old===undefined)delete globalThis.OffscreenCanvas;
+    else globalThis.OffscreenCanvas=old;
+  });
+  globalThis.OffscreenCanvas=class {
+    constructor(w,h){
+      this.width=w;this.height=h;this.lost=false;
+      this.ctx=recorder().ctx;
+      this.ctx.isContextLost=()=>this.lost;
+    }
+    getContext(){return this.ctx;}
+  };
+  const sky=createSky();
+  const draw=()=>sky.draw({drawImage:cv=>seen.push(cv)},800,480,'aurora','low',true);
+  draw();draw();
+  assert.equal(seen[0],seen[1]);
+  seen[0].lost=true;
+  draw();
+  assert.notEqual(seen[0],seen[2]);
+  assert.deepEqual([seen[0].width,seen[0].height],[1,1]);
+  assert.deepEqual([seen[2].width,seen[2].height],[800,480]);
+  sky.dispose();sky.dispose();
+  assert.deepEqual([seen[2].width,seen[2].height],[1,1]);
+});
 
 test('random access, pause, reduced motion, quality changes, styles, host background and disposal',()=>{
   const r=createTrail();

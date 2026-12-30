@@ -82,6 +82,16 @@ function wheel(e){
   const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?r.height:1);
   display(transformView(pose.value,p,p,Math.exp(-Math.max(-180,Math.min(180,delta))*.0015),0,r.width,r.height));
 }
+const steps=computed(()=>({
+  pan:[['←',t('左移'),-24,0],['↑',t('上移'),0,-24],['↓',t('下移'),0,24],['→',t('右移'),24,0]],
+  turn:[['↶',t('逆时针旋转'),0,0,1,-5],['↷',t('顺时针旋转'),0,0,1,5]],
+  scale:[['−',t('缩小'),0,0,1/1.1,0,pose.value.zoom<=.5],['+',t('放大'),0,0,1.1,0,pose.value.zoom>=5]],
+})[mode.value]);
+function nudge(x,y,z=1,a=0){
+  if(drag.active||!surface.value)return;
+  const r=surface.value.getBoundingClientRect();
+  display(transformView(pose.value,center,{x,y},z,a,r.width,r.height));
+}
 function keydown(e){
   if(e.key==='Escape'){e.stopPropagation();e.preventDefault();close();return;}
   if(drag.active||e.target!==surface.value||e.altKey||e.metaKey||e.ctrlKey)return;
@@ -91,8 +101,7 @@ function keydown(e){
   if(!op&&e.key!=='Home')return;
   e.preventDefault();e.stopPropagation();
   if(!op){reset();return;}
-  const r=surface.value.getBoundingClientRect(),[x,y,z=1,a=0]=op;
-  display(transformView(pose.value,center,{x,y},z,a,r.width,r.height));
+  nudge(...op);
 }
 function select(op){mode.value=op;surface.value.focus({preventScroll:true});}
 onMounted(()=>{surface.value.focus({preventScroll:true});window.addEventListener('resize',cancel);});
@@ -111,6 +120,10 @@ onBeforeUnmount(()=>{
       <span>{{t('仅预览')}}</span>
       <button v-for="[op,label] in options" :key="op" type="button" :data-viz-nav="op"
         :aria-pressed="op===mode" @click="select(op)">{{label}}</button>
+      <div class="nav-step" role="group" :aria-label="t('点按微调')">
+        <button v-for="[icon,label,x,y,z,a,disabled] in steps" :key="label" type="button"
+          :aria-label="label" :title="label" :disabled="disabled" @click="nudge(x,y,z,a)">{{icon}}</button>
+      </div>
       <output>{{Math.round(pose.zoom*100)}}% · {{Math.round(pose.angle)}}°</output>
       <button type="button" data-viz-nav="reset" @click="reset">{{t('复位')}}</button>
       <button type="button" data-viz-nav="close" @click="close" :aria-label="t('退出导航')"><Icon name="close" :size="14"/></button>
@@ -130,6 +143,10 @@ onBeforeUnmount(()=>{
 }
 .viz-nav :is(span,output) { padding:0 5px; color:var(--ui-muted); font-size:var(--fs-xs); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .viz-nav button { display:inline-flex; align-items:center; justify-content:center; color:var(--ink); min-height:27px; min-width:27px; padding:2px 7px; font-size:var(--fs-sm); background:transparent; border:0; border-radius:var(--r-sm); cursor:pointer; }
-.viz-nav button:hover { background:var(--ui-hover); }
+.viz-nav button:enabled:hover { background:var(--ui-hover); }
+.viz-nav .nav-step {display:flex;gap:2px;border-inline:1px solid var(--ui-edge);padding-inline:3px}
+.viz-nav .nav-step button {font:600 16px / 1 var(--font-num, sans-serif);padding:2px}
+.viz-nav .nav-step button:disabled {opacity:.4;cursor:default}
+@media (pointer:coarse){.viz-nav button {min-width:38px;min-height:38px}}
 .viz-nav button[aria-pressed=true] { background:var(--accent); color:var(--t-stage); }
 </style>

@@ -24,6 +24,20 @@ import { mcpEn } from './mcpI18n782.js';
 import { studio783En } from './studioI18n783.js';
 import { voice782En } from './voiceI18n782.js';
 export const I18N_MAP = {
+  "优先处理": "Process next",
+  "调整识别优先级不会改变合并页序": "Changing priority keeps the original page order in the merged score.",
+  "队列进度": "Queue progress",
+  "前移一位": "Move one place earlier",
+  "后移一位": "Move one place later",
+  "轨道已锁定，请先解锁": "Unlock the track to edit it.",
+  "解锁轨道": "Unlock track",
+  "点按微调": "Adjust step by step",
+  "左移": "Move left",
+  "右移": "Move right",
+  "逆时针旋转": "Rotate counterclockwise",
+  "位置与尺寸": "Position and size",
+  "水平位置": "Horizontal position",
+  "垂直位置": "Vertical position",
   "预估训练空间": "Estimate training space",
   "Mel 通道": "Mel bins",
   "预计新增峰值": "Estimated peak space needed",

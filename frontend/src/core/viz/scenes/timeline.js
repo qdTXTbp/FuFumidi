@@ -65,7 +65,9 @@ export function stageTimeline(song, scene, opts={}){
   const seconds=typeof song.baseSec==='function'?t=>song.baseSec(t):t=>t/(2*tpb);
   const tick=typeof song.secToTick==='function'?s=>song.secToTick(s):s=>2*tpb*s;
   const meter=measureMap(song), colors=stageColors(song,opts.fx,opts.stageColor||'track',scene);
-  const release=opts.bSustain===false?null:pedalRelease(song);
+  // Light-trail controls must not alter a stone scene when it is rebuilt
+  // on resize, after a tab change, or by the video exporter.
+  const release=scene==='trail' && opts.bSustain===false?null:pedalRelease(song);
   const events=[], parts=new Map();
   let lo=128,hi=-1,duration=Number(song.totalSec)||0;
   for(let i=0;i<song.tracks.length;i++){
@@ -99,7 +101,7 @@ export function stageTimeline(song, scene, opts={}){
     }
   }
   events.sort((a,b)=>a.start-b.start||a.track-b.track||a.pitch-b.pitch||a.index-b.index);
-  const lanes=lanesFor(parts,opts.aVoices!==false,scene==='court'?6:10);
+  const lanes=lanesFor(parts,scene==='trail'||opts.aVoices!==false,scene==='court'?6:10);
   const nextOnset=new Map();
   const cache=new Map();
   for(let i=events.length-1;i>=0;i--){

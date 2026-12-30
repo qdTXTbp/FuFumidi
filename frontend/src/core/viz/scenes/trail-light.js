@@ -129,21 +129,21 @@ function sky(ctx,w,h,style,quality,dust) {
 }
 
 export function createSky(){
-  let cache=null,key='';
+  let cache=null,layer=null,key='';
   function release(){
     if(cache)cache.width=cache.height=1;
-    cache=null;key='';
+    cache=layer=null;key='';
   }
   return {
     draw(ctx,w,h,style,quality,dust){
       const id=[w,h,style,quality,dust].join('/');
-      if(id!==key){
+      if(id!==key||layer?.isContextLost?.()){
         release();
         if(typeof OffscreenCanvas!=='undefined' && w*h<=16777216){
           try{
             cache=new OffscreenCanvas(w,h);
-            const layer=cache.getContext('2d',{alpha:false});
-            if(layer){sky(layer,w,h,style,quality,dust);key=id;}
+            layer=cache.getContext('2d',{alpha:false});
+            if(layer&&!layer.isContextLost?.()){sky(layer,w,h,style,quality,dust);key=id;}
             else release();
           }catch{release();}
         }

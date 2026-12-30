@@ -55,6 +55,69 @@ function score() {
   return ui;
 }
 
+test('score menus skip disabled actions and only return focus on an explicit dismissal',async()=>{
+  const ui=setup('views/ViewScore.vue',{currentSong:{song:song()}},
+    'optionsButton,exportButton,openPanel,dismissScore,outsideScoreMenu,showOpts,showExport,exporting');
+  const seen=[];
+  const control=id=>({focus:()=>seen.push(id),scrollIntoView:noop,isConnected:true});
+  const wrap={
+    contains:t=>t===inside,
+    isConnected:true,
+    querySelectorAll:selector=>{
+      assert.ok(selector.includes(':enabled'));
+      return [control('first'),control('last')];
+    },
+  };
+  const inside=control('inside');
+  const options=ui.optionsButton.value={...control('options'),parentElement:wrap};
+  const trigger=ui.exportButton.value={...control('export'),parentElement:wrap};
+  const event={type:'keydown',key:'ArrowUp',currentTarget:trigger,preventDefault:noop,stopPropagation:noop};
+  ui.openPanel(event,'export');await Promise.resolve();
+  assert.deepEqual(seen,['last']);
+  ui.outsideScoreMenu({target:inside});
+  ui.dismissScore({...event,isComposing:true});assert.equal(ui.showExport.value,true);
+  ui.dismissScore(event);assert.equal(ui.showExport.value,false);
+  assert.deepEqual(seen,['last','export']);
+  ui.openPanel({...event,currentTarget:options,key:'ArrowDown'},'display');await Promise.resolve();
+  assert.equal(ui.showOpts.value,true);
+  ui.outsideScoreMenu({target:control('other')});
+  assert.equal(ui.showOpts.value,false);
+  assert.deepEqual(seen,['last','export','first']);
+  ui.exporting.value=true;
+  ui.openPanel(event,'export');assert.equal(ui.showExport.value,false);
+});
+
+test('score export focus follows the cancel button and respects manual focus changes',async()=>{
+  const ui=setup('views/ViewScore.vue',{currentSong:{song:song()}},'exportButton,exportCancel,exporting');
+  const doc={body:{}};
+  const button=(isExport=false)=>({isConnected:true,ownerDocument:doc,
+    hasAttribute:key=>isExport&&key==='data-score-export',focus(){doc.activeElement=this;}});
+  const trigger=ui.exportButton.value=button(true), cancel=ui.exportCancel.value=button();
+  async function setExporting(value){
+    ui.exporting.value=value;
+    ui.changed(ui.exporting);
+    trigger.disabled=value;
+    await Promise.resolve();
+  }
+  trigger.focus();await setExporting(true);assert.equal(doc.activeElement,cancel);
+  await setExporting(false);assert.equal(doc.activeElement,trigger);
+  await setExporting(true);const other=button();other.focus();
+  await setExporting(false);assert.equal(doc.activeElement,other);
+});
+
+test('score preview shortcuts stay within the current book and leave modifier keys alone',()=>{
+  const ui=setup('views/ViewScore.vue',{currentSong:{song:song()}},'previewOpen,previewPages,previewIdx,pageKey,dismissScore');
+  ui.previewOpen.value=true;ui.previewPages.value=['a','b','c'];
+  const send=(key,modifiers={})=>ui.pageKey({key,preventDefault:noop,stopPropagation:noop,...modifiers});
+  send('ArrowLeft');assert.equal(ui.previewIdx.value,0);
+  send('End',{ctrlKey:true});assert.equal(ui.previewIdx.value,0);
+  send('ArrowRight');assert.equal(ui.previewIdx.value,1);
+  send('End');send('PageDown');assert.equal(ui.previewIdx.value,2);
+  send('Home');assert.equal(ui.previewIdx.value,0);
+  ui.dismissScore({preventDefault:noop,stopPropagation:noop});
+  assert.equal(ui.previewOpen.value,false);
+});
+
 test('rest-only pages follow bar jumps in both directions and respect manual paging', () => {
   const ui = score();
   const line = () => ({getBoundingClientRect: () => ({top:10,bottom:20,height:10})});

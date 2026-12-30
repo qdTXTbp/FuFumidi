@@ -11,6 +11,25 @@
 
 export const MENU_PAD = 8;
 
+// Move focus without selecting a model or executing a command. Native buttons
+// handle Enter/Space. Nested editors and disabled fieldsets keep their own keys.
+export function focusMenuButton(event,selector=':scope > button:enabled') {
+  if (event.defaultPrevented || event.isComposing || event.keyCode===229 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const keys=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'];
+  if (!keys.includes(event.key)) return;
+  const items=Array.from(event.currentTarget.querySelectorAll(selector))
+    .filter(el=>el.getClientRects().length && !el.closest('[inert],[hidden],[aria-hidden="true"]') &&
+      el.checkVisibility?.({visibilityProperty:true})!==false);
+  const index=items.indexOf(event.target);
+  if (index<0) return;
+  const next=event.key==='Home'?0:event.key==='End'?items.length-1:
+    (index+items.length+(['ArrowUp','ArrowLeft'].includes(event.key)?-1:1))%items.length;
+  event.preventDefault();
+  event.stopPropagation();
+  items[next].focus({preventScroll:true});
+  items[next].scrollIntoView({block:'nearest',inline:'nearest'});
+}
+
 /** 把 (x, y) 夹到「以 (ox, oy) 为原点、宽 w 高 h 的可用区」里，保证整个菜单都在区内。
  *  bounds 省略时按整个窗口算（fixed 定位的菜单用这个）。 */
 export function clampMenu(x, y, menuW, menuH, bounds) {
