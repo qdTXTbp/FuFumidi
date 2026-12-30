@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useListening } from '../stores/listening.js';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
 import { getAppVersion } from '../core/version.js';
@@ -16,6 +17,7 @@ const { keys: shortcutKeys } = useShortcutHints();
 const props = defineProps({ resumeId: String });
 const emit = defineEmits(['tour', 'close']);
 const state = useAppStore();
+const library = useListening();
 const saved = ref(true);
 function restore() {
   try { return restoreCourse(localStorage.getItem(KEY)); }
@@ -41,8 +43,9 @@ const search = ref('');
 const filtered = computed(() => lessons.map((l, i) => ({ ...l, i })).filter(l =>
   lessonMatches(l, stages[stageOf(l.i)], search.value, shortcutKeys.value)));
 const answer = ref(-1);
-const hasNarration = !document.querySelector('meta[name="fufumidi-guide"][content="text-only"]');
-const intro = ref(hasNarration && !props.resumeId && !done.value.length && selected.value === 0);
+const voicePack = !document.querySelector('meta[name="fufumidi-guide"][content="text-only"]');
+const hasNarration = computed(() => voicePack && !lesson.value.textOnly);
+const intro = ref(hasNarration.value && !props.resumeId && !done.value.length && selected.value === 0);
 const caption = computed(() => intro.value ? welcome : lesson.value.caption);
 const recording = computed(() => './guide-voice/' + (intro.value ? 'welcome' : lesson.value.id) + '.ogg');
 const audio = ref(null);
@@ -184,7 +187,7 @@ async function exportStudy() {
 function openPage() {
   stop();
   emit('close');
-  location.hash = startPractice(state, lesson.value);
+  location.hash = startPractice(state, lesson.value, undefined, library);
 }
 function trap(e) {
   if (e.isComposing || e.keyCode === 229) return;

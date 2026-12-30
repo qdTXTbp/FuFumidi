@@ -6,14 +6,17 @@ import { startPractice, takePractice } from '../src/core/guide_practice.js';
 import { WORKSPACE_TABS, CREATE_TABS } from '../src/core/workspace_tabs.js';
 import { parseMidi } from '../src/core/midi.js';
 
-test('guide has unique routes to known pages and an offline clip for each lesson', () => {
+test('guide has unique routes to known pages and offline clips for narrated lessons', () => {
   const router = readFileSync(new URL('../src/router.ts', import.meta.url), 'utf8');
-  assert.equal(lessons.length, 21);
+  assert.equal(lessons.length, 26);
   assert.equal(new Set(lessons.map(l => l.id)).size, lessons.length);
   for (const [i, l] of lessons.entries()) {
     const [page, query] = l.route.split('?');
     assert.ok(stages[stageOf(i)] && router.includes("path: '/" + page + "'"));
-    if (page !== 'home') {
+    if (l.audioTab) {
+      assert.equal(page, 'music');
+      assert.ok(['library', 'link'].includes(l.audioTab));
+    } else if (!['home','rhythm'].includes(page)) {
       const tab = new URLSearchParams(query).get('tab');
       const view = 'View' + page[0].toUpperCase() + page.slice(1);
       const source = readFileSync(new URL('../src/views/' + view + '.vue', import.meta.url), 'utf8');
@@ -30,7 +33,7 @@ test('guide has unique routes to known pages and an offline clip for each lesson
     assert.ok(!existsSync(new URL('../public/guide-voice',import.meta.url)));
     return;
   }
-  for (const id of ['welcome', ...lessons.map(l => l.id)]) {
+  for (const id of ['welcome', ...lessons.filter(l => !l.textOnly).map(l => l.id)]) {
     const bytes = readFileSync(new URL('../public/guide-voice/' + id + '.ogg', import.meta.url));
     assert.ok(bytes.length > 1024 && bytes.subarray(0, 4).toString() === 'OggS' && bytes.includes('OpusHead'));
   }

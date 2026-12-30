@@ -55,7 +55,8 @@ export function restoreGuideEntry(chapterIds, lang, practiceId) {
   const done = chapterIds.filter(id => Array.isArray(raw) && raw.includes(id));
   const course = readJson(COURSE_PROGRESS);
   const hasCourse = typeof course?.id === 'string' && course.id.length > 0;
-  const pendingTour = done.length > 0 && done.length < chapterIds.length;
-  const academy = practiceId || (lang.startsWith('zh') && (hasCourse || !pendingTour));
+  // Start with the localized action directory. A learner returning to an
+  // exercise or to their existing Chinese course still resumes the workshop.
+  const academy = practiceId || (lang.startsWith('zh') && hasCourse);
   return { done, mode: academy ? 'academy' : 'catalog' };
 }
