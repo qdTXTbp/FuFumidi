@@ -1360,10 +1360,23 @@ function queueResize(){
   resizeFrame=requestAnimationFrame(()=>{resizeFrame=0;draw();});
 }
 watch([scrollX, snap, division, rowH, HEADER_W],queueResize);
-watch([viewWidth,totalTicks,HEADER_W],() => {
+// Opening a clip inspector changes the available canvas height. The previous
+// bitmap may keep a scrollbar alive until the next paint. Never replace a
+// captured strip's beat scale halfway through a move or a trim.
+let fitPending = false;
+function fitAfterResize() {
+  fitPending = false;
   if (!arranging || !viewWidth.value) return;
+  if (partInteracting.value || regionInteracting.value) {
+    fitPending = true;
+    return;
+  }
   if (autoFit && step.value==='arrange' && !gs.active) fitAll();
   else pan(0);
+}
+watch([viewWidth,totalTicks,HEADER_W],fitAfterResize);
+watch([partInteracting,regionInteracting],([part,region])=>{
+  if (fitPending && !part && !region) fitAfterResize();
 });
 watch(playTick,tick=>{
   if (!arranging||(!app.playing&&referencePosition.value===null)||timelineInteracting()||performance.now()<followAfter||!root.value?.clientWidth)return;
@@ -1729,7 +1742,7 @@ onBeforeUnmount(() => {
 .arrange-page :deep(.parts .inspect) { flex-wrap:nowrap; overflow:auto hidden; scrollbar-width:thin; }
 .arrange-page :deep(.parts .inspect > *) { flex:none; white-space:nowrap; }
 .arr-desk { flex:1; min-height:154px; min-width:0; display:flex; flex-direction:column; position:relative; }
-.arr-canvas-wrap { flex:1; min-height:130px; position:relative; overflow:hidden auto; padding:0; scrollbar-width:thin; }
+.arr-canvas-wrap { flex:1; min-height:130px; position:relative; overflow:hidden auto; padding:0; scrollbar-width:thin; scrollbar-gutter:stable; }
 .arr-surface { position:relative; min-height:100%; }
 .arr-viewport { position:sticky; top:0; overflow:hidden; }
 .arr-canvas { display:block; width:100%; cursor:crosshair; touch-action:none; }

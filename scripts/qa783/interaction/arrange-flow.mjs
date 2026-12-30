@@ -25,16 +25,26 @@ await run(async({a,$,dir,click,btn,rect,wait,key,move,down,up,log})=>{
     return state;
   }
   const box=q=>rect(q,'',0,false);
+  // Like click(), let a suspended inspector layout settle before pressing.
+  // Once down, always use the original pointer and never retarget a gesture.
   const center=async q=>{
-    const r=await box(q),x=r.left+r.width/2,y=r.top+r.height/2;
-    assert.ok(await $('document.elementFromPoint('+x+','+y+')?.closest('+JSON.stringify(q)+')!=null'),'Unreachable '+q);
-    return {x,y};
+    for(let i=0;i<6;i++){
+      const r=await box(q),x=r.left+r.width/2,y=r.top+r.height/2;
+      await move(x,y);await wait(80);
+      const after=await box(q);
+      if(Math.abs(after.top+after.height/2-y)>=1||Math.abs(after.left+after.width/2-x)>=1)continue;
+      assert.ok(await $('document.elementFromPoint('+x+','+y+')?.closest('+JSON.stringify(q)+')!=null'),'Unreachable '+q);
+      return {x,y};
+    }
+    assert.fail('Unstable handle '+q);
   };
   async function drag(q,dx,dy=0,cancel='',invalid=false){
     const {x,y}=await center(q);
-    await move(x,y);await wait(60);await down(x,y);
+    const beatBefore=await $('document.querySelector(".parts .strip").style.getPropertyValue("--beat")');
+    await down(x,y);
     try{
       for(let i=1;i<=6;i++){await move(x+dx*i/6,y+dy*i/6,1);await wait(38);}
+      assert.equal(await $('document.querySelector(".parts .strip").style.getPropertyValue("--beat")'),beatBefore,'Auto-fit changed the scale during a drag');
       await ready('document.querySelector(".parts .hint")');
       const preview=await $('document.querySelector(".parts .hint").innerText');
       assert.equal(await $('!!document.querySelector(".parts .hint.invalid")'),invalid,preview);
@@ -71,19 +81,30 @@ await run(async({a,$,dir,click,btn,rect,wait,key,move,down,up,log})=>{
   const row=(await box(lane(1))).height;
   assert.ok(beat>8&&row>24,'need usable timeline geometry');
   const q=clip(2),edge=type=>q+' [data-edge='+type+']';
-  await drag(q,beat*2,row,'Escape');assert.deepEqual(await read(),before);
-  await drag(q,beat*2,-row,'',true);assert.deepEqual(await read(),before);
-  await mark('escape and occupied target');
-  const cross=await drag(q,beat*2,row);
-  const shifted=await read();
-  assert.deepEqual(shifted.lanes.map(v=>!!v),[true,false,true]);
-  assert.equal(shifted.fields[0],2);
-  await mark('cross-lane move',cross);
-  await history('Ctrl+z',before,2);
-  await history('Ctrl+y',shifted,3);
-  await history('Ctrl+z',before,2);
-  await mark('undo redo');
-
+  const recheck=process.env.FU_RECHECK;
+  function sourcesUnchanged(){
+    for(const [i,file] of [midi,wav].entries())assert.ok(original[i].equals(fs.readFileSync(file)),'source file changed');
+    assert.deepEqual(a.consoleErrors,[]);
+  }
+  if(recheck!=='part-edges'){
+    await drag(q,beat*2,row,'Escape');assert.deepEqual(await read(),before);
+    await drag(q,beat*2,-row,'',true);assert.deepEqual(await read(),before);
+    await mark('escape and occupied target');
+    const cross=await drag(q,beat*2,row);
+    const shifted=await read();
+    assert.deepEqual(shifted.lanes.map(v=>!!v),[true,false,true]);
+    assert.equal(shifted.fields[0],2);
+    await mark('cross-lane move',cross);
+    await history('Ctrl+z',before,2);
+    await history('Ctrl+y',shifted,3);
+    await history('Ctrl+z',before,2);
+    await mark('undo redo');
+    await drag(q,0,row*2,'',true);
+    assert.deepEqual(await read(),before,'Release below the last track must discard the gesture');
+    sourcesUnchanged();
+    await mark('outside drop rejected and source files unchanged');
+    if(recheck==='part-move')return;
+  }
   let prior=before;
   for(const [field,index,beats,ms] of [['skip',1,2,1000],['trim',2,-2,800],['fadeIn',3,1,500],['fadeOut',4,-1,400]]){
     const source=edge(field),dx=beat*beats;
@@ -105,6 +126,11 @@ await run(async({a,$,dir,click,btn,rect,wait,key,move,down,up,log})=>{
     await history('Ctrl+y',next);
     prior=next;
   }
+  if(recheck==='part-edges'){
+    sourcesUnchanged();
+    await mark('checked clip edges, unchanged source files');
+    return;
+  }
   const first=await center(clip(1));
   await move(first.x,first.y);
   for(const type of ['mousePressed','mouseReleased']){
@@ -117,7 +143,6 @@ await run(async({a,$,dir,click,btn,rect,wait,key,move,down,up,log})=>{
   await mark('move two lanes together',grouped);
   await history('Ctrl+z',prior,2);
   await mark('group undo');
-  for(const [i,file] of [midi,wav].entries())assert.ok(original[i].equals(fs.readFileSync(file)),'source file changed');
-  assert.deepEqual(a.consoleErrors,[]);
+  sourcesUnchanged();
   log('PASS arrangement gestures, original MIDI and WAV unchanged');
 },{w:process.env.FU_NARROW?1030:1440,h:process.env.FU_NARROW?710:900});
