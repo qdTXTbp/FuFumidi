@@ -144,7 +144,7 @@ let partner,partnerCursor=0,rounds=0;
 let sim,playback,other,audio,draw,controller,request,ended=false,destroyed=false,updated=-Infinity;
 let wrong='',wrongAt=0;
 const held=new Set();
-function setup(){
+function setup(deferClock=false){
   if(enhanced(game.feedback))scoreDynamics(music);
   beatIn=clamp(beatDuration(barAt(music,o.from),o.from)/o.speed,200,1200);
   lastDraw=0;lag=0;slowStage.value=false;resetMeter();
@@ -170,8 +170,37 @@ function setup(){
   movieClock.stop();frozenAt=null;
   other=game.ghost?new Playback(music,chart,game.ghost):null;
   if(!onlyWatch&&sim.begin===sim.limit)throw Error('noTargets');
-  audio.seek(sim.now,sim.start);
+  if(!deferClock)audio.seek(sim.now,sim.start);
   updated=-Infinity;
+}
+// Let the renderer submit the opening scenery before the audio count-in.
+// No chart advance, input, audio tick or diagnostic sample belongs to this pass.
+let cancelOpening=null,pauseOnStart=false;
+function prepareOpening(){
+  return new Promise((resolve,reject)=>{
+    let handle,previous,stable=0;
+    const finish=error=>{
+      if(cancelOpening!==finish)return;
+      cancelOpening=null;
+      cancelAnimationFrame(handle);
+      clearTimeout(limit);
+      if(error)reject(error);else resolve();
+    };
+    const step=stamp=>{
+      if(cancelOpening!==finish)return;
+      if(destroyed||ended||document.hidden||pauseOnStart){finish();return;}
+      stable=previous!=null&&stamp>previous&&stamp-previous<35?stable+1:0;
+      if(stable>=2){finish();return;}
+      previous=stamp;
+      try{
+        paint(sim.now);
+        handle=requestAnimationFrame(step);
+      }catch(error){finish(error);}
+    };
+    cancelOpening=finish;
+    const limit=setTimeout(finish,500);
+    step();
+  });
 }
 function mediaError(event){
   const node=event.currentTarget||event;
@@ -194,8 +223,8 @@ function advancePartner(at){
   }
 }
 function apply(input,stamp){
-  if(ended||!sim||sim.complete||onlyWatch||(!ready.value&&input.kind!=='up'))return;
-  if((halted.value||!ready.value)&&input.kind==='down')return;
+  if(ended||!sim||sim.complete||onlyWatch||!ready.value)return;
+  if(halted.value&&input.kind==='down')return;
   const at=halted.value?sim.now:audio.stamp(stamp)+(input.player===2?(o.offset-game.partnerLag)*o.speed:0);
   advancePartner(at);
   if(input.kind==='down')audio.fx.trigger('key',input.lane);
@@ -309,6 +338,7 @@ function frame(timestamp){
   request=requestAnimationFrame(frame);
 }
 function pause(){
+  if(cancelOpening){pauseOnStart=true;cancelOpening();return;}
   if(halted.value||ended||!ready.value)return;
   pausedAt=audio.audibleAt();
   halted.value=true;
@@ -370,8 +400,17 @@ async function start(){
     sampleError.value=audio.sampleUnavailable||audio.tapUnavailable;
     bankStatus.value=audio.backing?t('音频联动'):audio.bank?'SF2':t('内置音色');
     bankError.value=audio.bankUnavailable?(audio.bankMessage||t('音色包加载失败，正在使用内置音色')):'';
-    setup();ready.value=true;screen.value?.focus();
-    if(bankError.value||document.hidden)pause();
+    const prepare=staged.value&&game.feedback.production==='theatre'&&!focus.value&&!personal.value&&
+      !visuals.length&&!document.hidden&&!bankError.value;
+    setup(prepare);
+    if(prepare){
+      await prepareOpening();
+      if(destroyed||ended)return;
+      lastDraw=lag=0;slowStage.value=false;updated=-Infinity;
+      audio.seek(sim.now,sim.start);
+    }
+    ready.value=true;screen.value?.focus();
+    if(bankError.value||document.hidden||pauseOnStart)pause();
     else if(!onlyWatch)audio.fx.trigger('enter');
     frame();
   }catch(e){if(!destroyed){issue.value=errorText(e);halted.value=true;}}
@@ -390,7 +429,7 @@ onMounted(()=>{
 });
 onBeforeUnmount(()=>{
   motionQuery.removeEventListener('change',motionChanged);
-  observe?.disconnect();destroyed=ended=true;
+  observe?.disconnect();destroyed=ended=true;cancelOpening?.();
   movieClock.stop();
   cancelAnimationFrame(request);controller?.close();partner?.close();audio?.close();
   window.removeEventListener('blur',blur);document.removeEventListener('visibilitychange',hidden);
@@ -437,7 +476,7 @@ onBeforeUnmount(()=>{
       <span v-else-if="hud.caption">{{hud.caption}}</span>
       <span v-else-if="sampleError&&hud.count">{{t('采样不可用，已切换到内置音色')}}</span>
     </div>
-    <div v-if="hud.count&&!halted" class="rs-count"><b :key="hud.count">{{hud.count}}</b><span>{{game.replay?t('回放'):onlyWatch?t('自动演示'):controlsText}}</span>
+    <div v-if="ready&&hud.count&&!halted" class="rs-count"><b :key="hud.count">{{hud.count}}</b><span>{{game.replay?t('回放'):onlyWatch?t('自动演示'):controlsText}}</span>
       <span v-if="o.noteMode==='hard'&&!onlyWatch">{{t('在长音尾端松开按键')}}</span>
     </div>
     <div v-if="onScreen" class="rs-pads rs-keyboard" aria-hidden="true">

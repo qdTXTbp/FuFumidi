@@ -35,6 +35,92 @@ function controller(filename,hooks,props){
   return {api,emitted};
 }
 
+function openingFixture(production='theatre',background='sleeve'){
+  const chart=blankChart(music,'fall');
+  chart.targets=[{at:4000,end:4000,lane:2,kind:'tap',pitch:60,extra:true,refs:[]}];
+  const run={music,chart,options:settings({}),keys:SIX_KEYS,feedback:feel({production}),
+    look:{theme:preset(),background:publicBackground({type:background})}};
+  const seeks=[],draws=[],calls=[],queue=new Map();
+  let unmount,limit,id=0;
+  const hooks={computed,nextTick,ref,shallowRef,onMounted(){},onBeforeUnmount(fn){unmount=fn;},
+    document:{hidden:false,removeEventListener(){}},window:{innerWidth:1200,innerHeight:720,removeEventListener(){}},
+    requestAnimationFrame(fn){queue.set(++id,fn);return id;},cancelAnimationFrame(n){queue.delete(n);},
+    setTimeout(fn,ms){assert.equal(ms,500);limit=fn;return 1;},clearTimeout(){limit=null;},
+    matchMedia:()=>({matches:false,removeEventListener(){}}),THEME_CATALOG:[],
+    StageBackground:{},RecitalSwatch:{},Icon:{},label:x=>x,t:x=>x,errorText:e=>String(e),Session,
+    stageVideo,stageTime,stageCues,stageFinished,beatDuration,beatNumber,barAt,clamp,keyName,keyLights,enhanced,scoreDynamics,
+    openControls:()=>({pressed:new Map(),pitches:new Map(),connect(){},poll(){},close(){},releaseAll(){}}),
+    renderer:()=>sim=>draws.push(sim.now),
+    MusicClock:class{
+      ctx={state:'running'};fx={trigger:key=>calls.push(key)};
+      prepare(){} seek(at,start){seeks.push([at,start]);} audibleAt(){return seeks.at(-1)[0];}
+      tick(){calls.push('tick');} freeze(){calls.push('pause');} close(){calls.push('close');}
+    }};
+  const {api}=controller('RhythmStage.vue',hooks,{run});
+  return {api,calls,seeks,draws,queue,unmount,get limit(){return limit;},
+    frame(at){
+      assert.equal(queue.size,1);
+      const [[n,fn]]=queue;
+      queue.delete(n);fn(at);
+    }};
+}
+
+test('theatre warm-up holds the clock and judgement until two stable intervals',async()=>{
+  const f=openingFixture();
+  const start=f.api.start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.api.issue.value,'');
+  const at=f.api.sim.now;
+  assert.equal(f.api.ready.value,false);
+  f.api.apply({kind:'down',lane:2},0);
+  f.api.apply({kind:'up',lane:2},10);
+  for(const t of [100,116,251,267])f.frame(t);
+  assert.deepEqual(f.draws,Array(5).fill(at));
+  assert.deepEqual(f.seeks,[]);
+  assert.deepEqual(f.calls,[]);
+  f.frame(284);await start;
+  assert.equal(f.api.issue.value,'');
+  assert.equal(f.api.ready.value,true);
+  assert.deepEqual(f.seeks,[[at,f.api.sim.start]]);
+  assert.deepEqual(f.calls,['enter','tick']);
+  assert.equal(f.limit,null);
+  f.unmount();
+  assert.equal(f.queue.size,0);
+});
+
+test('theatre opening respects pause, exit and its deadline without a late second start',async()=>{
+  for(const action of ['unmount','pause','deadline']){
+    const f=openingFixture();
+    const start=f.api.start();
+    await new Promise(resolve=>setImmediate(resolve));
+    const [stale]=f.queue.values();
+    const deadline=f.limit;
+    if(action==='unmount')f.unmount();
+    else if(action==='pause')f.api.pause();
+    else deadline();
+    await start;
+    stale(450);deadline();
+    assert.equal(f.api.issue.value,'');
+    assert.equal(f.limit,null);
+    assert.equal(f.seeks.length,action==='unmount'?0:1);
+    assert.deepEqual(f.calls,action==='unmount'?['close']:action==='pause'?['pause']:['enter','tick']);
+    if(action!=='unmount')f.unmount();
+    assert.equal(f.queue.size,0);
+  }
+});
+
+test('classic and personal backgrounds keep their original start path',async()=>{
+  for(const [show,bg] of [['classic','sleeve'],['theatre','gradient']]){
+    const f=openingFixture(show,bg);
+    await f.api.start();
+    assert.equal(f.api.issue.value,'');
+    assert.equal(f.limit,undefined);
+    assert.equal(f.seeks.length,1);
+    assert.deepEqual(f.calls,['enter','tick']);
+    f.unmount();
+  }
+});
+
 test('a single audible sample reaches the real HUD, scenery and board while judgement retains the input offset',async()=>{
   const chart=blankChart(music,'fall');
   chart.events=[{type:'caption',at:1800,value:'next'}];
