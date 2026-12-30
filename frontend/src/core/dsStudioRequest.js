@@ -108,6 +108,7 @@ export const studioIssues={
   non_finite:'录音存在无效采样', clipping:'检测到削波', level:'录音电平异常',low_periodicity:'音高不稳定或背景干扰',
   unsafe_file:'不安全的文件路径',no_permission:'缺少训练授权',language_mismatch:'语言与所选不符',
   COMPANION_TARGET:'配套模型仅用于正式声学导出', COMPANION_MANIFEST:'请选择同语言的正式时长或方差导出目录',
+  COMPANION_GRAPH:'配套模型需要可独立加载的 ONNX 文件，请重新导出并内嵌权重',
   COMPANION_ASSET:'配套模型文件缺失或路径异常', COMPANION_PROFILE:'配套模型采样率或帧移不一致',
   COMPANION_DURATION:'缺少时长模型，请勾选配套训练时长模型', COMPANION_UNUSED:'已有配套时长训练，请取消勾选或更换模型',
   COMPANION_VARIANCE:'方差模型与声学模型的表现参数不匹配', COMPANION_RIGHTS:'请确认配套模型的使用授权',

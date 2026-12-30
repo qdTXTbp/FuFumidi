@@ -17,7 +17,7 @@ import soundfile as sf
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from studio import alignment, cli, dataset, jobs, package, profiles, training, vocoder
+from studio import alignment, cli, companion, dataset, jobs, package, profiles, training, vocoder
 from studio.prep_cache import take_cache
 from studio.project import Job, StudioError, atomic, inside, put_json, read_json, sha
 
@@ -248,6 +248,28 @@ class Studio(unittest.TestCase):
         dataset.inspect(job)
         self.assertFalse(job.summary['ready'])
         self.assertEqual(job.summary['trainCount'], 0)
+
+    def test_companion_onnx_requires_embedded_weights_even_inside_branches(self):
+        try:
+            import onnx
+        except ImportError:
+            self.skipTest('requires the training ONNX environment')
+        helper, tensor = onnx.helper, onnx.TensorProto
+        value = helper.make_tensor_value_info('x', tensor.FLOAT, [1])
+        output = helper.make_tensor_value_info('y', tensor.FLOAT, [1])
+        node = helper.make_node('Identity', ['x'], ['y'])
+        graph = helper.make_graph([node], 'stage', [value], [output])
+        file = self.home/'companion.onnx'
+        file.write_bytes(helper.make_model(graph).SerializeToString())
+        companion._standalone_graph(file)
+        extra = tensor(name='weight', data_type=tensor.FLOAT, data_location=tensor.EXTERNAL)
+        extra.external_data.add(key='location', value='sidecar.bin')
+        nested = helper.make_graph([], 'then_branch', [], [output], initializer=[extra])
+        graph.node[0].attribute.append(helper.make_attribute('then_branch', nested))
+        file.write_bytes(helper.make_model(graph).SerializeToString())
+        with self.assertRaises(StudioError) as err:
+            companion._standalone_graph(file)
+        self.assertEqual(err.exception.code, 'COMPANION_GRAPH')
 
     def test_stale_cached_recording_does_not_hide_a_source_change(self):
         self.wav('a')

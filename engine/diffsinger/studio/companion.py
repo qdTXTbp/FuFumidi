@@ -5,7 +5,7 @@ import re
 
 from .jobs import copy_file
 from .profiles import mapping
-from .project import inside, read_json, require, sha
+from .project import StudioError, inside, read_json, require, sha
 
 _HASH = re.compile('[0-9a-f]{64}')
 _CONTROLS = ('energy', 'breathiness', 'voicing', 'tension')
@@ -22,6 +22,33 @@ def _asset(root, files, name):
     require(not path.is_symlink() and path.resolve() == path and path.is_file(),
             'COMPANION_ASSET', name)
     return path
+
+
+def _standalone_graph(path):
+    """The flat companion format cannot vouch for sidecar tensor files."""
+    import onnx
+    try:
+        graph = onnx.load(str(path), load_external_data=False)
+    except Exception as exc:
+        raise StudioError('COMPANION_GRAPH', path.name) from exc
+    require(graph.graph.output, 'COMPANION_GRAPH', path.name)
+
+    # Walk actual protobuf message fields, including branches of If and Loop.
+    # Do not ask the runtime to resolve a location from within the model.
+    def inspect(message):
+        if isinstance(message, onnx.TensorProto):
+            require(message.data_location != onnx.TensorProto.EXTERNAL and not message.external_data,
+                    'COMPANION_GRAPH', path.name)
+            return
+        for field, value in message.ListFields():
+            if field.message_type is not None:
+                if hasattr(value, 'ListFields'):
+                    inspect(value)
+                else:
+                    for child in value:
+                        inspect(child)
+
+    inspect(graph)
 
 
 def plan_companion(job):
@@ -62,6 +89,9 @@ def plan_companion(job):
         if cfg.get('variance'):
             roles['dsvariance'] = 'variance'
     require(roles, 'COMPANION_UNUSED', 'Duration is already provided by auto training')
+    for key in ['linguistic', *roles.values()]:
+        name = cfg.get(key)
+        require(isinstance(name, str) and name.lower().endswith('.onnx'), 'COMPANION_GRAPH', key)
     common = [cfg.get('linguistic'), cfg.get('phonemes')]
     if cfg.get('languages'):
         common.append(cfg['languages'])
@@ -83,6 +113,8 @@ def plan_companion(job):
         selected[folder] = entries
     for path in set(p for group in selected.values() for p in group.values()):
         require(sha(path, job.check) == hashes[path.name], 'HASH_MISMATCH', path.name)
+        if path.suffix.lower() == '.onnx':
+            _standalone_graph(path)
     # Actual copies are independent for portability in OpenUtau.
     job.summary.update(companionBytes=sum(p.stat().st_size for g in selected.values() for p in g.values()),
                        companionRoles=list(roles))
