@@ -171,17 +171,41 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
   const acquireWriter=permits(1);
   async function trim(target=cacheLimit) {
     const dir=cacheDir();
+    if(!validPath(dir)||keyOf(dir)===keyOf(path.parse(dir).root))throw Error('AUDIO_CACHE');
+    const root=await fsp.lstat(dir,{bigint:true});
+    if(!root.isDirectory()||root.isSymbolicLink()||keyOf(await fsp.realpath(dir))!==keyOf(dir))throw Error('AUDIO_CACHE');
     const list=[];
     for(const n of await fsp.readdir(dir)){
-      if(!/^[\da-f]{64}\.flac$|^[\da-f-]{36}\.work$|^fufu-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.work$/.test(n))continue;
-      const file=path.join(dir,n),st=await fsp.lstat(file).catch(()=>null);
-      if(st?.isFile() && !st.isSymbolicLink())list.push({file,size:st.size,mtime:st.mtimeMs});
+      const scratch=/^fufu-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.work$/.test(n);
+      const published=/^[a-f0-9]{64}\.flac$/.test(n);
+      // Older, unprefixed work files count towards the budget but do not
+      // identify their owner reliably enough for automatic removal.
+      if(!scratch&&!published&&!/^[\da-f-]{36}\.work$/.test(n))continue;
+      const file=path.join(dir,n),st=await fsp.lstat(file,{bigint:true}).catch(()=>null);
+      if(st?.isFile()&&!st.isSymbolicLink())list.push({file,st,scratch,published,size:Number(st.size),mtime:Number(st.mtimeMs)});
     }
     let total=list.reduce((n,x)=>n+x.size,0);
-    for(const {file,size,mtime} of list.sort((a,b)=>a.mtime-b.mtime)){
-      if(inUse.has(file))continue;
-      if(file.endsWith('.work')? Date.now()-mtime<86400000:total<=target)continue;
-      try{await fsp.unlink(file); total-=size;}catch{}
+    let visited=0;
+    for(const {file,st,scratch,published,size,mtime} of list.sort((a,b)=>a.mtime-b.mtime)){
+      if(scratch?Date.now()-mtime<86400000:!published||total<=target)continue;
+      if(++visited%32===0)await new Promise(resolve=>setImmediate(resolve));
+      if(inUse.has(file)||st.nlink!==1n)continue;
+      // Recheck the directory and the exact scanned file after every yield.
+      // Keep the final lease check and unlink in the same event-loop turn.
+      const folder=fs.lstatSync(dir,{bigint:true,throwIfNoEntry:false});
+      if(!folder?.isDirectory()||folder.isSymbolicLink()||folder.dev!==root.dev||folder.ino!==root.ino||
+          keyOf(fs.realpathSync.native(dir))!==keyOf(dir))throw Error('AUDIO_CACHE');
+      try{
+        const current=fs.lstatSync(file,{bigint:true});
+        if(!current.isFile()||current.isSymbolicLink()||current.nlink!==1n||current.dev!==st.dev||
+            current.ino!==st.ino||current.size!==st.size||current.mtimeNs!==st.mtimeNs||current.ctimeNs!==st.ctimeNs){
+          total+=Math.max(0,Number(current.size)-size);
+          continue;
+        }
+        if(inUse.has(file))continue;
+        fs.unlinkSync(file);
+        total-=size;
+      }catch{} // A locked, removed or replaced file gives us no reclaimable space.
     }
     return total;
   }

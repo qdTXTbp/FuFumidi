@@ -704,6 +704,7 @@ const sort = ref('default');
 const running = ref(false);
 const paused = ref(false);
 const cancelAll = ref(false);
+let countWaitingCancellation=null;
 const currentJobId = ref(null);
 /* 运行中的队列 id：运行中允许切换**视图**，但正在跑的队列始终是这个 id；
    顺序转录（chainMode）默认关，用户显式打开后才会一个队列接一个队列跑。 */
@@ -1192,6 +1193,7 @@ function removeItem(it) {
 function cancelItem(it) {
   if(!running.value||cancelAll.value||!queue.includes(it))return;
   if(it.status==='pending'){
+    countWaitingCancellation?.(currentQueue(),it);
     it.status='canceled';
     saveQueue();
   } else if(it.status==='running'&&!it.cancelRequested&&!it.finalizing){
@@ -1259,10 +1261,11 @@ function moveFile(from,to,before){
 
 const queueStat = computed(() => {
   const n = queue.length, d = queue.filter(i => i.status === 'done').length, e = queue.filter(i => i.status === 'error').length;
-  if (paused.value) return t('已暂停')+' · '+d+' / '+n;
-  if (running.value) return t('队列运行中')+' · '+d+' / '+n;
+  const c=queue.filter(i=>i.status==='canceled').length;
+  const canceled=c?' · '+t('已取消')+' '+c:'';
+  if (paused.value||running.value) return (paused.value?t('已暂停'):t('队列运行中'))+' · '+(d+e+c)+' / '+n+canceled;
   if (!n) return t('队列为空');
-  return t('共 ') + n + t(' 首 · 完成 ') + d + (e ? t(' · 失败 ') + e : '');
+  return t('共 ') + n + t(' 首 · 完成 ') + d + (e ? t(' · 失败 ') + e : '') + canceled;
 });
 
 /* ---------------- 音频选择 / 波形 ---------------- */
@@ -2013,8 +2016,14 @@ async function runBatch(only=null) {
     ? t('顺序转录：共 ') + work.length + t(' 个队列 / ') + totals.total + t(' 首')
     : t('转录队列：共 ') + totals.total + t(' 首') + (para > 1 ? t('，并行 ') + para + t(' 路') : t('，顺序处理')));
   let runQ = null;
+  const remainingQueues=()=>work.slice(Math.max(0,totals.queueIndex-1));
+  // Pending rows never reach processOne. Count them here only when this
+  // batch still owns them, including upcoming queues and targeted retries.
+  countWaitingCancellation=(owner,it)=>{
+    if(remainingQueues().some(q=>q.id===owner?.id&&itemsOf(q).includes(it)))totals.canceled++;
+  };
   const totalNow=()=>{
-    const left=work.slice(Math.max(0,totals.queueIndex-1)).reduce((n,q)=>n+itemsOf(q).filter(it=>it.status==='pending'||it.status==='running').length,0);
+    const left=remainingQueues().reduce((n,q)=>n+itemsOf(q).filter(it=>it.status==='pending'||it.status==='running').length,0);
     return totals.done+totals.err+totals.canceled+left;
   };
   let lastCompleted=null;
@@ -2053,7 +2062,7 @@ async function runBatch(only=null) {
     const _allDone = Math.max(1, totals.total);
     const fractional=runItems.reduce((sum,it)=>sum+(it.status==='running'?Math.min(1,(it.progress||0)/100):0),0);
     progress.value=Math.max(3,Math.min(99,Math.round(((totals.done+totals.err+totals.canceled)+fractional)/_allDone*100)));
-    if (!cur) stage.value = t('完成 ') + (totals.done + totals.err) + ' / ' + totals.total + (totals.err ? t(' · 失败 ') + totals.err : '') + ' · ' + fmtTime((Date.now() - t0) / 1000);
+    if (!cur) stage.value = t('完成 ') + (totals.done + totals.err + totals.canceled) + ' / ' + totals.total + (totals.err ? t(' · 失败 ') + totals.err : '') + (totals.canceled?' · '+t('已取消')+' '+totals.canceled:'') + ' · ' + fmtTime((Date.now() - t0) / 1000);
   }, 500);
 
   const runningJobIds = new Set();
@@ -2164,6 +2173,7 @@ async function runBatch(only=null) {
     logLine(issue,true);
     toast(issue,'warn');
   } finally {
+    countWaitingCancellation=null;
     totals.total=totalNow();
     running.value=false;busy.value=false;runningQueueId.value=0;
     clearInterval(trTimer);
@@ -2174,10 +2184,11 @@ async function runBatch(only=null) {
   const dN = totals.done; const eN = totals.err;
   if (totals.canceled) {
     const summary = t('本次转录已取消的任务') + ' · ' + totals.canceled;
+    stage.value=summary;
     logLine(summary);
     toast(summary, 'warn');
   }
-  progress.value = Math.round(dN / Math.max(1, totals.total) * 100);
+  progress.value = Math.round((dN+eN+totals.canceled) / Math.max(1, totals.total) * 100);
   if(dN&&!eN&&!totals.canceled&&!cancelAll.value){
     const last = lastCompleted;
     if (last) { lastOut.value = last.out; lastSource.value = last.path || ''; doneInfo.value = t('成功 ') + dN + t(' 首') + (last.note_count != null ? ' · ' + last.note_count + t(' 个音符') : ''); logLine(doneInfo.value); await analyzeQuality(last.out); }

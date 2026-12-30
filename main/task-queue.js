@@ -6,6 +6,35 @@ const SepCommon = require('./separate-common');
 const Paths = require('./paths');
 const { engineIssue } = require('./engine-issue');
 
+// Some models restart their counters for each stage. Keep one high-water
+// mark per job, including a worker retry through the command-line runner.
+function inferenceProgress(task) {
+  let highest = 0;
+  const number = v => typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN;
+  function report(value, label, showPercent = false) {
+    if (!Number.isFinite(value)) return;
+    highest = Math.min(1, Math.max(highest, value));
+    const percent = highest * 100;
+    // The worker appends a stage percentage to its label before calling us.
+    const suffix = ' ' + Math.round(percent) + '%';
+    const text = showPercent ? label + suffix : label == null ? undefined : String(label).replace(/\s+\d+%$/, suffix);
+    task?.progress(highest, text);
+    return percent;
+  }
+  function update(data, showPercent = false) {
+    if (!data) return;
+    const percent = number(data.percent);
+    const total = number(data.total);
+    const hasPercent = Number.isFinite(percent);
+    const fraction = hasPercent ? percent / 100 :
+      Number.isFinite(total) && total > 0 ? number(data.completed) / total : NaN;
+    if (!Number.isFinite(fraction)) return;
+    const label = data.label || (hasPercent ? '处理中' : '推理中');
+    return report(fraction, label, showPercent);
+  }
+  return { report, update };
+}
+
 function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngine, engineWorkerConvert, cancelEngineJob, pluginHost, readSettings, resolveSeparateModel, ensureSepConfig, center }) {
   const convertChildren = new Map();  // jobId -> 子进程句柄（转录/修正取消用）
 
@@ -59,6 +88,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     const task = center?.register({
       kind: 'transcribe', title: '转录：' + baseName, cancelable: true, onCancel: cancel,
     });
+    const progress = inferenceProgress(task);
     const controller = () => { if (!task || !task.cancel()?.ok) cancel(); };
     active.set(cfg.id, controller);
     const held = [];
@@ -140,22 +170,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
           onLog: send,
           // ★ 回落路径原先没有 onProgress：worker 崩了改用一次性 spawn 时，
           //   任务中心与转录页的进度完全不更新（引擎明明在打 ###PROG）。
-          onProgress: (d) => {
-            if (!task || !d) return;
-            try {
-              const total = Number(d.total) || 0;
-              const done = Number(d.completed) || 0;
-              const prev = Number(cfg.__prog) || 0;   // 单调保护（阶段切换不回退）
-              const push = (v, txt) => { cfg.__prog = Math.max(prev, Math.max(0, Math.min(1, v))); task.progress(cfg.__prog, txt); };
-              if (d.percent != null) {
-                // percent 优先（引擎算好的总进度）；老引擎只有 completed/total
-                const p = Math.max(0, Math.min(100, Number(d.percent) || 0));
-                push(p / 100, (d.label ? String(d.label) : '处理中') + ' ' + Math.round(p) + '%');
-                return;
-              }
-              if (total > 0) push(done / total, '推理中 ' + Math.round(done / total * 100) + '%');
-            } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
-          },
+          onProgress: d => progress.update(d, true),
           onDone: (code, r) => {
             convertChildren.delete(cfg.id);
             if (r.result) return resolve(r.result);
@@ -181,7 +196,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         try {
           cfg.__win = win;
           cfg.__logId = cfg.id;
-          cfg.__task = task;
+          cfg.__task = task && { ...task, progress: progress.report };
           cfg.__isCanceled = () => canceled;
           const result = await engineWorkerConvert(cfg);
           if (canceled || result?.canceled || result?.ok || engineIssue(result)) return finish(result);
@@ -272,6 +287,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     };
     const baseName = String(cfg.midi).replace(/^.*[\\/]/, '') || String(cfg.id);
     const task = center?.register({ kind: 'refine', title: '智能修正：' + baseName, cancelable: true, onCancel: cancel });
+    const progress = inferenceProgress(task);
     active.set(cfg.id, () => { if (!task || !task.cancel()?.ok) cancel(); });
     const finishCanceled = () => {
       if (task) center.markCanceled(task.id);
@@ -292,11 +308,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
             timeoutMs: 2 * 60 * 60 * 1000,
             idleTimeoutMs: 20 * 60 * 1000,
             onLog: (line) => { task?.log(line); send(line); },
-            onProgress: (d) => {
-              if (!task || !d) return;
-              const pct = Number(d.percent);
-              if (Number.isFinite(pct)) task.progress(Math.max(0, Math.min(1, pct / 100)), d.label || '处理中');
-            },
+            onProgress: d => progress.update(d),
             onDone: (code, r) => {
               convertChildren.delete(cfg.id);
               if (r.result) return resolve(r.result);
@@ -372,6 +384,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       kind: 'separate', title: '分离：' + path.basename(String(cfg.audio || 'audio')),
       cancelable: true, onCancel: cancel,
     });
+    const progress = inferenceProgress(task);
     active.set(cfg.id, () => { if (!task || !task.cancel()?.ok) cancel(); });
     try {
       // ★ 配置自愈：MSST 的配置是**下载模型时**从上游取的（不内置到工具里）。老安装、
@@ -399,8 +412,8 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
             if (win && !win.isDestroyed()) win.webContents.send('engine:separate:log', { id: cfg.id, line });
           },
           onProgress(p) {
-            task?.progress((Number(p?.percent) || 0) / 100, p?.label);
-            if (win && !win.isDestroyed()) win.webContents.send('engine:separate:progress', { ...p, id: cfg.id });
+            const percent = progress.update(p);
+            if (percent != null && win && !win.isDestroyed()) win.webContents.send('engine:separate:progress', { ...p, percent, id: cfg.id });
           },
           onDone(code, r) {
             if (code === 0 && r.result?.ok) resolve(r.result);

@@ -19,7 +19,7 @@ import { scoreSelection } from '../core/score-selection.js';
 //   对识谱来说分辨率就是识别率。
 // ★ 识别结果永远配一张「识别对照图」：红圈=认到的符头、绿/蓝/橙框=变化音、品红=小节线。
 //   识谱不可能 100% 准，用户得能一眼看出哪里错了，再导入编辑器手工修。
-import { ref, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
+import { ref, shallowRef, onMounted, onBeforeUnmount, nextTick, computed } from 'vue';
 import ScorePageDesk from '../components/creation/ScorePageDesk.vue';
 import ScoreTaskQueue from '../components/creation/ScoreTaskQueue.vue';
 import { createScoreQueue } from '../core/score-queue.js';
@@ -462,7 +462,7 @@ async function convert(inputs: any[], label?: string) {
       directKind.value=r.kind;
       direct.reset(directRows(r.inputs));
       await processDirect();
-      return;
+      return true;
     }
     if ((r.previewRaster||r.needRaster) && Array.isArray(r.inputs)) {
       await replaceSource();
@@ -470,7 +470,7 @@ async function convert(inputs: any[], label?: string) {
       files.value = r.names?.slice()||[];
       await nextTick();
       sheetInputs.value=r.inputs;
-      return;
+      return true;
     }
     if (!r.ok && !r.canceled && r.kind === 'raster' && Array.isArray(r.inputs)) {
       const filled: any[] = [];
@@ -487,6 +487,7 @@ async function convert(inputs: any[], label?: string) {
     }
     await replaceSource();
     await applyResult(r, label, base);
+    return true;
   } catch (e: any) {
     err.value = String((e && e.message) || e);
   } finally {
@@ -797,6 +798,23 @@ async function saveAs() {
   } catch (e: any) { app.toast(t('保存失败') + '：' + String((e && e.message) || e), 'warn'); }
 }
 
+// Take every one-shot handoff on activation, even during recognition. Keep
+// file groups intact and unproxied for IPC. Never replace a just-finished
+// result before the user has had a chance to save it.
+type IncomingScore={id:number,files:{path:string,name:string}[]};
+const incoming=shallowRef<IncomingScore[]>([]);
+const openingIncoming=ref(0);
+let incomingId=0;
+function removeIncoming(item:IncomingScore){
+  incoming.value=incoming.value.filter(value=>value!==item);
+}
+async function openIncoming(item:IncomingScore){
+  if(busy.value||openingIncoming.value||disposed||!incoming.value.includes(item))return;
+  openingIncoming.value=item.id;
+  try{
+    if(await convert(item.files))removeIncoming(item);
+  }finally{openingIncoming.value=0;}
+}
 let firstActivation = true;
 onActivated(() => {
   if (!firstActivation) {
@@ -804,9 +822,11 @@ onActivated(() => {
     void refreshNotelia();
   }
   firstActivation = false;
-  if (busy.value) return;
   const batch = takeConversion('score');
-  if (batch?.length) void convert(batch);
+  if(!Array.isArray(batch)||!batch.length)return;
+  if(busy.value||incoming.value.length){
+    incoming.value=[...incoming.value,{id:++incomingId,files:batch}];
+  }else void convert(batch);
 });
 onMounted(() => {
   const b = bridge();
@@ -856,6 +876,16 @@ onBeforeUnmount(() => {
     <div class="card sc-card sc-in" :class="{ 'sc-drop-on': dropOn }"
          @dragenter.prevent.stop="dragFiles" @dragover.prevent.stop="dragFiles"
          @dragleave.stop="dragOut" @drop.prevent.stop="onDrop">
+      <section v-if="incoming.length" class="sc-incoming" data-score-incoming :aria-label="t('来自格式转换的待识别文件')">
+        <strong role="status">{{t('来自格式转换的待识别文件')}} · {{incoming.length}}</strong>
+        <span v-if="midiBytes" class="sc-hint">{{t('打开新谱面前，请先保存当前结果。')}}</span>
+        <div v-for="item in incoming" :key="item.id" class="sc-row">
+          <span class="sc-incoming-name" :title="item.files[0]?.path">{{item.files[0]?.name}}</span>
+          <span v-if="item.files.length>1">× {{item.files.length}}</span>
+          <button class="btn sm" :disabled="busy" :aria-label="t('打开')+' · '+item.files[0]?.name" @click="openIncoming(item)">{{t('打开')}}</button>
+          <button class="btn sm ghost" :disabled="openingIncoming===item.id" :aria-label="t('取消排队')+' · '+item.files[0]?.name" @click="removeIncoming(item)">{{t('取消排队')}}</button>
+        </div>
+      </section>
       <button v-if="!files.length&&!direct.rows.length" type="button" class="sc-dropzone" :disabled="busy" :class="{ over: dropOn }" @click="pick">
         <span class="sc-dz-ic"><Icon name="scan" :size="26" /></span>
         <span class="sc-dz-tx">
@@ -1230,6 +1260,8 @@ onBeforeUnmount(() => {
 .sc-in { animation: scIn var(--motion-slow) var(--ease-out) both; }
 @keyframes scIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .sc-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.sc-incoming { display:grid; gap:var(--sp-2); padding-bottom:var(--sp-2); border-bottom:1px solid var(--hairline); }
+.sc-incoming-name { flex:1 1 132px; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 /* 与转录的 .tr-drop 同一套几何：1.5px 虚线 + 14 圆角 + 22 内边距 */
 .sc-dropzone { width:100%; color:inherit; font:inherit; text-align:start; display: flex; align-items: center; gap: var(--sp-4); padding: 20px 22px; border: 1.5px dashed var(--border-strong);
   border-radius: var(--r-lg); background: var(--canvas); cursor: pointer;

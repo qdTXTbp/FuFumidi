@@ -27,7 +27,7 @@ const fileIcon=f=>STATUS_ICONS[f?.info?.kind]||'box';
 const label=x=>EXT_LABELS[x]?t(EXT_LABELS[x]):x.toUpperCase();
 const positions=computed(()=>jobPositions(q.movable));
 const lockText=computed(()=>q.probing?t('正在识别文件'):q.choosing?t('正在选择输出文件夹'):q.running?t('处理中，设置已锁定'):'');
-const formatsHint=()=>t('请拖入音频、视频、图片、字幕、PDF 或压缩包');
+const formatsHint=()=>t('请拖入音频、视频、MIDI、图片、字幕、PDF、办公文档或压缩包');
 const describe=code=>code==='duplicateInput'?t('已跳过队列中的重复文件')
   :code==='locked'?lockText.value:code==='unsupported'?t(MESSAGES.unsupported)+' · '+formatsHint():t(MESSAGES[code]||MESSAGES.failed);
 function invalidDrop(message){app.toast(message,'warn');}
@@ -236,7 +236,7 @@ function action(row) {
               <input type="number" min="1" :max="info.pages" :value="page" :aria-label="t('页码')" @change="viewPage($event.target.value)" :disabled="changing||q.busy"> / {{info.pages}}
               <button class="fc-icon" @click="viewPage(page+1)" :disabled="page>=info.pages||changing||q.busy" :aria-label="t('下一页')"><Icon name="forward"/></button>
             </div>
-            <div v-if="item.status==='running'" class="fc-split"><progress :value="item.progress" max="1"/>{{item.executing.toUpperCase()}} {{Math.floor(item.progress*100)}}%</div>
+            <div v-if="item.status==='running'" class="fc-split"><progress :value="item.progress" max="1" :aria-label="item.name+' · '+item.executing.toUpperCase()"/>{{item.executing.toUpperCase()}} {{Math.floor(item.progress*100)}}%</div>
             <div v-if="item.outputs.length" class="fc-results">
               <div class="fc-split"><b>{{t('已校验文件')}} · {{item.outputs.length}}</b>
                 <button v-if="sheetImages.length>1" class="fc-link" :disabled="sending" @click="deliver('score',sheetImages)">{{t('整组送到识谱')}}</button>

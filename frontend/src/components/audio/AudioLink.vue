@@ -22,6 +22,10 @@ const answer=shallowRef(null),loadError=ref(''),midiError=ref(false),pending=ref
 const usage=ref([...purposes]),offset=ref(0),pins=ref([]),inputA=ref(0),inputM=ref(0);
 const options=computed(()=>({viz:t('可视化'),practice:t('练习'),rhythm:t('音游')}));
 const row=computed(()=> audio.byId.get(audio.alignmentId)||audio.selected||audio.library[0]);
+// Legacy blob playback has no local-audio stream ID. Leave existing links
+// intact, but do not offer new rhythm mappings or launch a stream-only tool.
+const legacyHint=computed(()=>t('旧版音频可用于可视化和练习。要玩音游或导出联动视频，请在音频曲库重新添加原文件并关联 MIDI。'));
+const defaultUsage=source=>purposes.filter(k=>k!=='rhythm'||!source?.legacy);
 const at=computed(()=>row.value && app.currentId===row.value.id?app.curSec:-1);
 const midiIndex=computed(()=>new Map(app.midiSongs.map(m=>[m.id,m])));
 const midi=computed(()=>midiIndex.value.get(midiId.value));
@@ -85,7 +89,7 @@ function pickMidi(id){
   if(p)audio.alignmentFocus={audioId:p.audioId,midiId:id};
   pins.value=Array.isArray(p?.anchors)?p.anchors.filter(a=>Number.isFinite(a?.audioSec)&&Number.isFinite(a?.midiSec)).map(a=>({...a})):[];
   offset.value=p?Math.round((p.offsetSec||0)*100000)/100:0;
-  usage.value=p?[...p.purposes]:[...purposes];answer.value=null;
+  usage.value=p?[...p.purposes]:defaultUsage(row.value);answer.value=null;
   inputM.value=inputA.value=0;
 }
 function point(k,s) {
@@ -210,11 +214,13 @@ async function confirmMany(){
   }
   pending.value=true;
   try{
-    if(!await app.confirmDialog({title:t('确认批量配对')+' · '+rows.length,msg:t('按零偏移关联到可视化、练习和音游')}))return;
+    const hasLegacy=rows.some(p=>audio.byId.get(p.audioId)?.legacy);
+    const msg=hasLegacy?t('按零偏移关联。旧版音频仅用于可视化和练习，其他音频还可用于音游。'):t('按零偏移关联到可视化、练习和音游');
+    if(!await app.confirmDialog({title:t('确认批量配对')+' · '+rows.length,msg}))return;
     if(selected.value.length!==rows.length||rows.some((r,i)=>selected.value[i].id!==r.id)){
       app.toast(t('候选已更改，请重新确认'),'warn');return;
     }
-    if(audio.confirmLinks(rows.map(p=>({...p,source:'sibling'})))){
+    if(audio.confirmLinks(rows.map(p=>({...p,source:'sibling',usage:defaultUsage(audio.byId.get(p.audioId))})))){
       selectAudio(rows[0].audioId);pickMidi(rows[0].midiId);picked.value.clear();batch.value=false;
       app.toast(t('已保存联动'),'ok');
     }
@@ -223,7 +229,10 @@ async function confirmMany(){
 async function open(purpose){
   const pair=saved.value;
   if(!pair?.purposes.includes(purpose)||changed.value||edited.value||!map.value)return;
-  if(purpose==='rhythm')return router.push({path:'/rhythm',query:{audio:pair.audioId}});
+  if(purpose==='rhythm'){
+    if(row.value.legacy)return app.toast(legacyHint.value,'warn');
+    return router.push({path:'/rhythm',query:{audio:pair.audioId}});
+  }
   if(at.value<0)await audio.play(pair.audioId,[row.value]);
   if(at.value<0||saved.value!==pair||changed.value||edited.value)return;
   emit('stage',purpose);
@@ -275,6 +284,11 @@ async function open(purpose){
           </select>
         </label>
         <button class="btn" data-pair-open :disabled="pairBusy" @click="importMidi(row)"><Icon name="folder" :size="15"/>{{pairOver?t('拖入 MIDI 预览配对'):t('导入 MIDI')}}</button>
+      </div>
+      <div v-if="row.legacy" class="line legacy">
+        <span>{{legacyHint}}</span>
+        <button type="button" class="btn" :disabled="audio.locked||audio.loading||!audio.ready||pending"
+          @click="audio.selectList('all');audio.ingest()"><Icon name="plus" :size="15"/>{{t('添加文件')}}</button>
       </div>
       <div v-if="existing.length" class="pairs">
         <div v-for="p of existing" :key="p.midiId" class="saved" :class="{selected:p.midiId===midiId}">
@@ -332,16 +346,19 @@ async function open(purpose){
         </div>
       </div>
       <footer class="line">
-        <label v-for="k of purposes" :key="k"><input type="checkbox" v-model="usage" :value="k">{{options[k]}}</label>
+        <label v-for="k of purposes" :key="k" :title="row.legacy&&k==='rhythm'?legacyHint:undefined">
+          <input type="checkbox" v-model="usage" :value="k" :disabled="row.legacy&&k==='rhythm'">{{options[k]}}
+        </label>
         <span v-if="song&&!map">{{t('请检查偏移和锚点')}}</span>
         <button class="btn primary" data-pair-confirm :disabled="!map||!usage.length||audio.locked||!!loadError" @click="confirm">{{ t('确认关联') }}</button>
         <span class="grow"></span>
         <span v-if="edited">{{t('确认后生效')}}</span>
         <template v-else-if="saved&&!changed&&midi&&map&&!midiError&&!loadError">
-          <button v-if="saved.purposes.includes('viz')" data-pair-video type="button" class="btn" @click="router.push(videoRoute(row,true))">
+          <button v-if="saved.purposes.includes('viz')" data-pair-video type="button" class="btn" :disabled="row.legacy" :title="row.legacy?legacyHint:undefined" @click="router.push(videoRoute(row,true))">
             <Icon name="video" :size="15"/>{{t('导出联动视频')}}
           </button>
-          <button v-for="k of saved.purposes" :key="k" class="btn" @click="open(k)"><Icon :name="k==='rhythm'?'rhythm':k==='viz'?'viz':'score'" :size="15"/>{{options[k]}}</button>
+          <button v-for="k of saved.purposes" :key="k" class="btn" :disabled="row.legacy&&k==='rhythm'"
+            :title="row.legacy&&k==='rhythm'?legacyHint:undefined" @click="open(k)"><Icon :name="k==='rhythm'?'rhythm':k==='viz'?'viz':'score'" :size="15"/>{{options[k]}}</button>
         </template>
       </footer>
     </template>
@@ -353,6 +370,7 @@ async function open(purpose){
 header{justify-content:space-between;gap:var(--sp-3);margin-bottom:var(--sp-4)}
 h2{margin:0;font-size:var(--fs-xl)}
 .line,.pairs,.sources{flex-wrap:wrap;margin-block:var(--sp-3)}
+.legacy span{flex:1 1 260px;line-height:1.55}
 .grow{flex:1}
 .sources label{flex:1;min-width:180px}
 .sources select,.sources input{width:100%;min-width:0;flex:2}
