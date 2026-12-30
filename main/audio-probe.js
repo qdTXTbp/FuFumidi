@@ -4,6 +4,7 @@ const {spawn}=require('node:child_process');
 const {createHash,randomUUID}=require('node:crypto');
 const {pipeline}=require('node:stream/promises');
 const {probeWave}=require('./audio-wave-info');
+const {mediaSpaceBudget}=require('./runtime-budget');
 const {CACHE_BYTES,permits,fallbackPlan,createRangeDecoder}=require('./audio-ranges');
 const EXT='mp3 wav wave flac m4a m4b aac ogg oga opus alac aif aiff aifc ape wma wv wavpack caf dsf dff dts ac3 mka weba'.split(' ');
 const TYPES='mp3,wav,flac,mov,mp4,m4a,3gp,3g2,mj2,aac,ogg,aiff,ape,asf,wv,caf,dsf,iff,dts,ac3,matroska,webm';
@@ -172,7 +173,7 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
     const dir=cacheDir();
     const list=[];
     for(const n of await fsp.readdir(dir)){
-      if(!/^[\da-f]{64}\.flac$|^[\da-f-]{36}\.work$/.test(n))continue;
+      if(!/^[\da-f]{64}\.flac$|^[\da-f-]{36}\.work$|^fufu-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.work$/.test(n))continue;
       const file=path.join(dir,n),st=await fsp.lstat(file).catch(()=>null);
       if(st?.isFile() && !st.isSymbolicLink())list.push({file,size:st.size,mtime:st.mtimeMs});
     }
@@ -208,7 +209,7 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
       if(count>1)inUse.set(file,count-1);
       else inUse.delete(file);
     }
-    let releaseWriter,tmp;
+    let releaseWriter,tmp,reservation;
     try {
       signal?.throwIfAborted();
       if(!(await fsp.lstat(file).catch(()=>null))?.isFile()){
@@ -218,10 +219,15 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
         if((await fsp.lstat(file).catch(()=>null))?.isFile())
           return {...await inspect(file),mime:'audio/flac',done};
         if(!unchanged(row,await inspect(row.path)))throw Error('AUDIO_CHANGED');
-        tmp=path.join(cacheDir(),randomUUID()+'.work');
+        tmp=path.join(cacheDir(),'fufu-'+randomUUID()+'.work');
         if(await trim(cacheLimit-upper)>cacheLimit-upper)throw Error('AUDIO_CACHE');
         const space=await fsp.statfs(cacheDir());
         if(space.bsize*space.bavail<upper+512*MiB)throw Error('AUDIO_SPACE');
+        try{
+          reservation=mediaSpaceBudget()(path.dirname(tmp),upper,()=>{
+            try{return fs.lstatSync(tmp,{throwIfNoEntry:false})?.size||0;}catch{return 0;}
+          },512*MiB);
+        }catch(e){if(e.code==='NO_SPACE')throw Error('AUDIO_SPACE');throw e;}
         const args=[...(start?['-ss',String(start)]:[]),...(row.endSec!=null?['-t',String(span)]:[]),'-map','0:a:0','-map_metadata','-1','-ar',String(hz),'-c:a','flac','-compression_level','1',
           '-sample_fmt','s32','-threads','2','-fs',String(upper),'-f','flac','-n',tmp];
         await processAudio(row.path,args,{signal,timeout:Math.min(1800000,30000+(start+span)*1500)});
@@ -236,6 +242,7 @@ function createAudioProbe({resolvePython,ffmpeg,cacheDir}) {
     }catch(e){done();throw e;}
     finally{
       if(tmp)await fsp.unlink(tmp).catch(()=>{});
+      reservation?.release();
       releaseWriter?.();
     }
   }

@@ -1174,6 +1174,10 @@ export interface StorageReport {
 }
 
 export interface TaskItem {
+  inference?: {
+    position: number; startedAt: number | null;
+    active: number; waiting: number; sharedLimit: number;
+  };
   resources?: {
     gpuTotalMiB: number; gpuFreeMiB: number; gpuReserveMiB: number; gpuSharedLimit: number;
     pressure: 'normal' | 'low' | 'critical'; sampledAt: number;

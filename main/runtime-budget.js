@@ -121,17 +121,21 @@ function createVideoSpaceBudget(io=fs) {
     const written=entry.written();
     return Math.max(0,entry.bytes-(Number.isSafeInteger(written) && written>0?written:0));
   }
-  return function reserve(folder,bytes,written=()=>0) {
+  return function reserve(folder,bytes,written=()=>0,minimumFree=128*MiB) {
     const key=device(folder);
     const volume=[...active].find(other=>other.volume.key===key)?.volume ?? {key,allowance:0,checkedAt:0};
-    const entry={volume,bytes,written};
+    const entry={volume,bytes,written,minimumFree};
     function check(chunk=0) {
       let needed=Math.max(chunk,pending(entry));
-      for(const other of active)if(other!==entry && other.volume===volume)needed+=pending(other);
+      let floor=minimumFree;
+      for(const other of active)if(other!==entry && other.volume===volume){
+        needed+=pending(other);
+        floor=Math.max(floor,other.minimumFree);
+      }
       // A mux watchdog may notice external disk use between two IPC writes.
       // Invalidate the shared allowance even when the check is about to fail.
       volume.allowance=0;
-      return checkVideoSpace(folder,needed,io);
+      return checkVideoSpace(folder,needed+Math.max(0,floor-128*MiB),io);
     }
     check();
     active.add(entry);
@@ -151,4 +155,13 @@ function createVideoSpaceBudget(io=fs) {
   };
 }
 
-module.exports={gpuBudget,nvidiaSample,createGpuMonitor,diskFree,checkVideoSpace,createVideoSpaceBudget};
+// Main-process video, WAV encoding and local decoding can all target the
+// same disk. Count their pending writes once, using the largest free-space
+// floor on that volume. Separate filesystem adapters retain independent state.
+const mediaBudgets=new WeakMap();
+function mediaSpaceBudget(io=fs){
+  if(!mediaBudgets.has(io))mediaBudgets.set(io,createVideoSpaceBudget(io));
+  return mediaBudgets.get(io);
+}
+
+module.exports={gpuBudget,nvidiaSample,createGpuMonitor,diskFree,checkVideoSpace,createVideoSpaceBudget,mediaSpaceBudget};

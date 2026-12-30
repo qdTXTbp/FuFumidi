@@ -134,7 +134,7 @@ function registerDiffsingerStudio(services) {
       try {
         control.signal.throwIfAborted();
         if(request.device==='cuda' && ['train','prepare','export'].includes(action)) {
-          slot=taskCenter?.requestInference?.('dsStudio');
+          slot=taskCenter?.requestInference?.('dsStudio',center);
           if(slot) {
             control.signal.addEventListener('abort',slot.cancelWaiting,{once:true});
             if(slot.queued)notify({stage:'queued'});

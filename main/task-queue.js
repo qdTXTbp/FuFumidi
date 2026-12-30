@@ -169,7 +169,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     });
 
     try {
-      ticket = center?.requestInference?.('transcribe');
+      ticket = center?.requestInference?.('transcribe',task);
       if (ticket?.queued) task?.progress(0, '等待推理资源');
       if (ticket && !(await ticket.ready) || canceled) return finish({ canceled: true });
       task?.progress(0, '准备推理');
@@ -278,7 +278,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       return { ok: false, canceled: true };
     };
     try {
-      ticket = center?.requestInference?.('refine');
+      ticket = center?.requestInference?.('refine',task);
       if (ticket?.queued) {
         task?.progress(0, '等待推理资源');
         try { send('[智能修正] 等待推理资源…'); } catch (e) { /* window may be gone */ }
@@ -384,7 +384,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         }
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
       if (canceled) return { ok: false, canceled: true };
-      ticket = center?.requestInference?.('separate');
+      ticket = center?.requestInference?.('separate',task);
       if (ticket?.queued) task?.progress(0, '等待推理资源');
       if (ticket && !(await ticket.ready) || canceled) return { ok: false, canceled: true };
       task?.progress(0, '准备推理');

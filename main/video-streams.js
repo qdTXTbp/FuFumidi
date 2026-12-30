@@ -1,6 +1,6 @@
 'use strict';
 const {spawn}=require('node:child_process');
-const {createVideoSpaceBudget}=require('./runtime-budget');
+const {mediaSpaceBudget}=require('./runtime-budget');
 const {assertVideoSize}=require('./video-timing');
 const Paths=require('./paths');
 const MiB=1024**2;
@@ -52,7 +52,7 @@ function ownsVideoTemp(fs,file,identity,bytes) {
 
 function createVideoStreams({fs,path,app,taskCenter},mux) {
   const streams=new Map(),canceled=new Set();
-  const reserve=createVideoSpaceBudget(fs);
+  const reserve=mediaSpaceBudget(fs);
   // Electron may hand out different wrappers for the same WebContents.
   // Adapters without a WebContents or event lifetime have one implicit sender.
   const ownerKey=sender=>Number.isSafeInteger(sender?.id) ? sender.id :

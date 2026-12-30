@@ -76,11 +76,15 @@ function visitFolder(area, rel) {
   if (area === 'osTemp') return systemDirs.test(rel);
   if (area !== 'cache') return false;
   const [first, second] = rel.split('/');
+  if(first==='audio-decode-v1')return !second;
   if (!cacheDirs.has(first)) return false;
   if (first === 'pip' && second && !['http','http-v2','wheels','selfcheck'].includes(second)) return false;
   return true;
 }
 function expiry(area, relative, keepDays) {
+  // Only our versioned decoder namespace and a named v4 UUID scratch file.
+  // Do not touch published FLACs, previous namings or nested folders.
+  if(area==='cache' && /^audio-decode-v1\/fufu-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.work$/.test(relative))return 1;
   if (area === 'temp' && paths.resumable.some(re => re.test(relative))) return keepDays;
   if ((area === 'temp' || area === 'osTemp') && paths.osTemp.some(re => re.test(relative))) return 1;
   if (area === 'temp' && paths.temp.some(re => re.test(relative))) return 1;

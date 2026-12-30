@@ -44,6 +44,8 @@ const running = computed(() => list.value.filter((x) => x.status === 'running'))
 const finished = computed(() => list.value.filter((x) => x.status !== 'running'));
 const activeCount = computed(() => running.value.length);
 const resources = computed(() => open.value ? taskResources(running.value, now.value) : null);
+const inference = computed(() => running.value.find(it => it.inference)?.inference);
+const foreground = computed(() => running.value.find(it => !it.inference?.position) || running.value[0]);
 const resourceDetails = computed(() => {
   const r = resources.value;
   return r ? t('预留显存') + ' ' + r.gpuReserveMiB + ' MiB · ' + t('转录并发上限') + ' ' + r.gpuSharedLimit : '';
@@ -265,7 +267,12 @@ function toastCopy() { try { app.toast(t('已复制到剪贴板'), 'ok'); } catc
 function fmtProgress(p) { return Math.max(0, Math.min(100, Math.round((Number(p) || 0) * 100))) + '%'; }
 function fmtDur(ms) { const s = Math.max(0, Math.round((Number(ms) || 0) / 1000)); return s < 60 ? s + 's' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 function elapsed(it) { return fmtDur((it.endedAt || now.value) - it.startedAt); }
-function eta(it) { if (it.status !== 'running') return ''; const p = Number(it.progress) || 0; if (p <= 0 || p >= 1) return ''; return t('剩余约 ') + fmtDur((now.value - it.startedAt) / p * (1 - p)); }
+function eta(it) {
+  if (it.status !== 'running' || it.inference?.position) return '';
+  const p = Number(it.progress) || 0, start = it.inference?.startedAt ?? it.startedAt;
+  if (p <= 0 || p >= 1 || now.value <= start) return '';
+  return t('剩余约 ') + fmtDur((now.value - start) / p * (1 - p));
+}
 function kindLabel(k) { return t(KIND_LABEL[k] || k || '任务'); }
 function iconOf(k) { return KIND_ICON[k] || 'task'; }
 </script>
@@ -278,9 +285,9 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
       <b>{{ t('任务中心') }}</b>
       <template v-if="activeCount">
         <span class="tc-active">{{ activeCount }} {{ t('进行中') }}</span>
-        <span class="tc-summary">{{ displayTitle(running[0]) }}</span>
-        <span class="tc-meter"><i :style="{ width: fmtProgress(running[0].progress) }"></i></span>
-        <span>{{ fmtProgress(running[0].progress) }}</span>
+        <span class="tc-summary">{{ displayTitle(foreground) }}</span>
+        <span class="tc-meter"><i :style="{ width: fmtProgress(foreground.progress) }"></i></span>
+        <span>{{ foreground.inference?.position ? t('排队中') : fmtProgress(foreground.progress) }}</span>
       </template>
       <span v-else-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="tc-summary">{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}</span>
       <span v-else class="tc-summary">{{ counts.error ? counts.error + ' ' + t('失败') : t('当前没有进行中的任务') }}</span>
@@ -314,6 +321,11 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             <i :style="{ transform: 'scaleX(' + resources.freeRatio + ')' }"></i>
             <em :style="{ left: resources.reserveRatio * 100 + '%' }"></em>
           </div>
+        </div>
+        <div v-else-if="inference" class="tc-budget">
+          <span>{{ t('转录并发上限') }} <strong>{{ inference.sharedLimit }}</strong></span>
+          <span class="tc-queue">{{ t('推理中') }} <strong>{{ inference.active }}</strong> ·
+            {{ t('排队中') }} <strong>{{ inference.waiting }}</strong></span>
         </div>
         <button v-if="installer.confirm && !installer.confirm.failed && !installer.busySlug" class="btn sm tc-plugin-review" @click="showPlugins">
           <Icon name="extension" :size="14" />{{ t('待确认安装') }} · {{ installer.confirm.manifest.name }}
@@ -357,15 +369,16 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
                 <span class="tc-title" :title="displayTitle(it)">{{ displayTitle(it) }}</span>
                 <span class="tc-sub">{{ kindLabel(it.kind) }} · {{ elapsed(it) }}<template v-if="eta(it)"> · {{ eta(it) }}</template></span>
               </span>
-              <span class="tc-status" :class="'st-' + it.status">{{ t(it.paused ? '已暂停' : STATUS_LABEL[it.status] || it.status) }}</span>
+              <span v-if="it.inference?.position" class="tc-status st-running">{{ t('排队中') }} {{ it.inference.position }}/{{ it.inference.waiting }}</span>
+              <span v-else class="tc-status" :class="'st-' + it.status">{{ t(it.paused ? '已暂停' : STATUS_LABEL[it.status] || it.status) }}</span>
               <Icon class="tc-toggle" name="chevron" :size="13" />
             </button>
-            <div v-if="it.status === 'running'" class="tc-bar" role="progressbar" :aria-label="displayTitle(it)"
+            <div v-if="it.status === 'running' && !it.inference?.position" class="tc-bar" role="progressbar" :aria-label="displayTitle(it)"
               :aria-valuenow="parseInt(fmtProgress(it.progress), 10)">
               <i :style="{ transform: 'scaleX(' + Math.min(1,Math.max(0, Number(it.progress) || 0)) + ')' }"></i>
             </div>
             <div class="tc-foot">
-              <span>{{ fmtProgress(it.progress) }}</span>
+              <span v-if="!it.inference?.position">{{ fmtProgress(it.progress) }}</span>
               <span v-if="it.result?.execution" class="tc-sub" :title="executionLabel(it.result.execution)">{{ executionLabel(it.result.execution) }}</span>
               <span v-if="it.result?.execution && executionRequestedLabel(it.result.execution)" class="tc-sub">{{ executionRequestedLabel(it.result.execution) }}</span>
               <span v-if="it.error" class="tc-error">{{ engineHint(it.issue) || it.error }}</span>

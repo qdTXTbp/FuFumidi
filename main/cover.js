@@ -220,7 +220,7 @@ function registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, spa
       progress({ percent: 0, text: String(msg), done: true, aborted: job.aborted, ok: false, error: String(msg), issue });
     };
     try {
-      ticket = center?.requestInference?.('cover');
+      ticket = center?.requestInference?.('cover',task);
       if (ticket?.queued) {
         task?.progress(0, '等待推理资源');
         progress({ percent: 0, text: '等待推理资源', done: false });

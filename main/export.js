@@ -171,7 +171,7 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
       let ext = String(p.ext || (isCompressedFormat(fmt) ? extFor(fmt) : 'wav')).replace(/^\./, '');
       // V0.2：压缩格式把 WAV 母版交给包内 ffmpeg 转码，之后仍走同一套原子落盘 + manifest。
       if (isCompressedFormat(fmt)) {
-        const enc = await encodeAudio({ bytes, format: fmt, runEngineInline, parsePyJson });
+        const enc = await encodeAudio({ bytes, format: fmt, maxBytes:MAX_BYTES, runEngineInline, parsePyJson });
         if (!enc.ok) {
           if (task) task.fail(enc.error);
           return { ok: false, error: enc.error };
@@ -263,7 +263,7 @@ function registerExportIpc({ ipcMain, dialog, app, path: nodePath, center, runEn
       for (const [index, item] of items.entries()) {
         if (!isCompressedFormat(item.format)) continue;
         if (task) task.progress(index / items.length, item.name);
-        const enc = await encodeAudio({ bytes: item.bytes, format: item.format, runEngineInline, parsePyJson });
+        const enc = await encodeAudio({ bytes: item.bytes, format: item.format, maxBytes:MAX_BYTES, runEngineInline, parsePyJson });
         if (!enc.ok || !enc.bytes?.length) throw new Error(item.name + ' · ' + (enc.error || '转码失败'));
         item.bytes = Buffer.from(enc.bytes);
       }

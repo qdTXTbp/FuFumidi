@@ -38,18 +38,26 @@ function createTaskCenter(opts = {}) {
   }
   function dispatch() {
     refreshMonitor();
-    if (gpu.reading) markDirty();
     while (waiting.length) {
       const next = waiting[0];
       if (executing.size && (!next.shared || executing.size >= gpu.limit
-          || !executing.values().next().value.shared)) return;
+          || !executing.values().next().value.shared)) break;
       waiting.shift();
+      next.position=0;
+      next.startedAt=now();
       executing.add(next);
       next.resolve(true);
     }
+    // Queue ownership is known even on CPU-only machines, during the first
+    // sample, or when a graphics driver disappears after standby.
+    waiting.forEach((item,index)=>{item.position=index+1;});
+    markDirty();
   }
-  function requestInference(kind) {
-    const entry = { shared: kind === 'transcribe' };
+  function requestInference(kind,owner) {
+    const task=tasks.get(owner?.id);
+    const entry = { shared: kind === 'transcribe',position:0,startedAt:null };
+    if(task?.status==='running' && task.kind===kind)task.inference=entry;
+    function detach(){if(task?.inference===entry)delete task.inference;}
     const ready = new Promise(resolve => { entry.resolve = resolve; });
     waiting.push(entry);
     dispatch();
@@ -57,6 +65,7 @@ function createTaskCenter(opts = {}) {
       const index = waiting.indexOf(entry);
       if (index < 0) return false;
       waiting.splice(index, 1);
+      detach();
       entry.resolve(false);
       dispatch();
       return true;
@@ -65,7 +74,7 @@ function createTaskCenter(opts = {}) {
       ready, cancelWaiting,
       get queued() { return waiting.includes(entry); },
       release() {
-        if (executing.delete(entry)) dispatch();
+        if (executing.delete(entry)) {detach();dispatch();}
         else cancelWaiting();
       },
     };
@@ -80,6 +89,10 @@ function createTaskCenter(opts = {}) {
       startedAt: t.startedAt, endedAt: t.endedAt,
       result: t.result, error: t.error, issue: t.issue, logs: t.logs.slice(-maxLogs),
       cancelable: t.cancelable, modelId: t.modelId, paused: !!t.paused,
+      ...(t.status==='running' && t.inference ? {
+        inference:{position:t.inference.position,startedAt:t.inference.startedAt,
+          active:executing.size,waiting:waiting.length,sharedLimit:gpu.limit},
+      } : {}),
       ...(gpu.reading && t.status==='running' && eligible.has(t.kind) ? {
         resources:{...gpu.reading,activeInference:executing.size,queuedInference:waiting.length},
       } : {}),
