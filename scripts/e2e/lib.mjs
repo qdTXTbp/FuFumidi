@@ -220,6 +220,7 @@ class Harness {
   }
 
   async capturePng() {
+    if (process.env.FU_NO_CAPTURE === "1") throw new Error("Screenshot disabled for this test run");
     const hidden = process.env.FUFUMIDI_E2E_HIDDEN === "1";
     // On Windows a hidden Chromium surface can miss the pending frame.
     // Retry the image request only. Never repeat actions or alter the viewport.

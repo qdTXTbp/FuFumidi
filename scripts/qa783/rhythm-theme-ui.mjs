@@ -47,6 +47,7 @@ async function drag(p,q,cancel=false){
   await sleep(240);
 }
 const snap=async name=>{
+  if(process.env.FU_NO_CAPTURE==='1')return;
   const image=await app.capturePng();
   fs.writeFileSync(file(name+'.png'),Buffer.from(image.data,'base64'),{flag:'wx'});
 };

@@ -37,6 +37,7 @@ async function click(selector,label='',index=0,ratio=.5) {
 }
 const text=sel=>read(first(sel)+'?.innerText');
 const screenshot=async name=>{
+  if(process.env.FU_NO_CAPTURE==='1')return;
   const result=await app.capturePng();
   fs.writeFileSync(file(name+'.png'),Buffer.from(result.data,'base64'),{flag:'wx'});
 };

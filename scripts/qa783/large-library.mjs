@@ -211,7 +211,7 @@ export async function desktop(report,firstAction,secondAction,grant='重新定�
   const root=path.join(ARTIFACTS,'data-'+initial);
   const directory=path.join(root,'qa-outputs');
   const save=record=>fs.writeFileSync(path.join(ARTIFACTS,'library-'+initial+'.json'),JSON.stringify(record,null,2));
-  const args=['--force-device-scale-factor=1','--disable-backgrounding-occluded-windows',
+  const args=['--mute-audio','--force-device-scale-factor=1','--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding','--disable-background-timer-throttling'];
   const run=async(firstRun,action)=>{
     const a=await launchApp({port:firstRun?initial:nextPort(),formatFixture:true,userDataDir,args,
@@ -219,6 +219,7 @@ export async function desktop(report,firstAction,secondAction,grant='重新定�
     try {
       await start(a,firstRun);
       await action(a,report,{save,directory,select:()=>{},capture:async label=>{
+        if(process.env.FU_NO_CAPTURE==='1')return;
         await a.screenshot('large-library-'+initial+'-'+label);
       }});
       assert.deepEqual([...a.exceptions,...a.consoleErrors],[]);
