@@ -206,7 +206,7 @@ function inspect(n,file,parent,context) {
     input:list([/\bpointer/.test(declarative)&&'Pointer Events（鼠标/触摸/笔待分测）',/\b(mouse|click|dblclick|contextmenu|drag|drop)/.test(declarative)&&'鼠标',
       /\btouch/.test(declarative)&&'触摸',/\bwheel/.test(declarative)&&'滚轮/触摸板待分测',(key.length||native)&&'键盘',native&&'原生输入']),
     data:data?'静态入口 '+clean(data,245):'待追踪，未推断结果',cancellation,keyboard,focus,
-    severity,gaps:list(gap)||'未发现本规则的静态疑点',observed:'',result:'',undo:'',status:'未实测',proof:'',
+    severity,gaps:list(gap)||'未发现本规则的静态疑点',observed:'',result:'',undo:'',status:'未实测',defect:'',repair:'',proof:'',
   };
 }
 
@@ -255,7 +255,7 @@ const fields={
   key:'控件位置', fingerprint:'控件指纹',file:'源码路径',line:'行',column:'列',scope:'页面/功能',tag:'标签/角色',
   locator:'静态定位提示',kind:'候选类型',label:'语义/文本',expected:'视觉及动作预期（静态）',bindings:'绑定手势及行号',
   input:'声明的输入线索',data:'数据入口（未执行）',cancellation:'取消/撤销线索',keyboard:'键盘或替代线索',focus:'禁用/焦点线索',
-  severity:'审查优先级',gaps:'静态疑点与复核建议',observed:'实际手势',result:'实际数据结果',undo:'取消/撤销结果',status:'实测状态（仅该手势）',proof:'证据',
+  severity:'审查优先级',gaps:'静态疑点与复核建议',observed:'实际手势',result:'实际数据结果',undo:'取消/撤销结果',status:'实测状态（仅该手势）',defect:'实测问题严重性',repair:'修复方案及复验要求',proof:'证据',
 };
 const statuses=new Set(['通过','部分通过','失败','阻塞']);
 export function withEvidence(rows,evidence=[]) {
@@ -267,14 +267,19 @@ export function withEvidence(rows,evidence=[]) {
     if (!row||row.fingerprint!==e.fingerprint) throw Error('Unknown or stale control');
     if (seen.has(e.key)) throw Error('Duplicate evidence');
     if (!statuses.has(e.status)) throw Error('Explicit test status required');
-    for(const k of ['observed','result','undo','proof']) {
+    // Priority is assigned by the scanner. Only observed problems may carry
+    // an impact rating and remediation; do not promote a source heuristic.
+    const defect=e.defect??'',repair=e.repair??'';
+    if ((defect||repair) && (e.status==='通过' || !['阻断','严重','一般','轻微'].includes(defect) || !repair))
+      throw Error('Invalid defect or remediation for observation');
+    for(const k of ['observed','result','undo','proof',...(repair?['repair']:[])]) {
       const value=e[k];
       if (typeof value!=='string'||!value.trim()||value.length>500||absolute.test(value)||/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value))
         throw Error('Invalid or private evidence field: '+k);
     }
     if (!/^[\p{L}\p{N}._-][\p{L}\p{N}._/@# -]*$/u.test(e.proof)) throw Error('Use a relative evidence ID');
     seen.add(e.key);
-    byKey.set(e.key,{...row,observed:e.observed,result:e.result,undo:e.undo,status:e.status,proof:e.proof});
+    byKey.set(e.key,{...row,observed:e.observed,result:e.result,undo:e.undo,status:e.status,defect,repair,proof:e.proof});
   }
   return [...byKey.values()];
 }
@@ -325,11 +330,11 @@ export function report(files,rows) {
   }
   for(const scope of scopes) {
     content.push('','## '+md(scope),'',
-      '| 位置 | 控件 | 预期与输入 | 事件与数据入口 | 取消、键盘与焦点 | 优先级与待核查项 | 实测手势、结果、撤销与证据 |',
-      '| --- | --- | --- | --- | --- | --- | --- |');
+      '| 位置 | 控件 | 预期与输入 | 事件与数据入口 | 取消、键盘与焦点 | 优先级与待核查项 | 实测手势、结果、撤销与证据 | 严重性与修复方案 |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |');
     for(const r of rows.filter(r=>r.scope===scope)) {
       const cells=[[r.key],[r.tag,r.label,r.kind,r.locator],[r.expected,r.input],[r.bindings,r.data],
-        [r.cancellation,r.keyboard,r.focus],[r.severity,r.gaps],[r.status,r.observed,r.result,r.undo,r.proof]];
+        [r.cancellation,r.keyboard,r.focus],[r.severity,r.gaps],[r.status,r.observed,r.result,r.undo,r.proof],[r.defect,r.repair]];
       content.push('| '+cells.map(items=>items.filter(Boolean).map(md).join('<br>')).join(' | ')+' |');
     }
   }

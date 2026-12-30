@@ -76,6 +76,13 @@ test('only an exact, complete, per-gesture record can change untested to an obse
   const evidence={key,fingerprint,status:'部分通过',observed:'Tab → Enter',result:'显示成功',undo:'未测撤销',proof:'qa/demo.json#steps-1'};
   const tested=withEvidence(rows,[evidence]);
   assert.equal(tested[0].status,'部分通过');
+  const failure={...evidence,status:'失败',defect:'严重',repair:'保留编辑记录并复查撤销'};
+  const marked=withEvidence(rows,[failure]);
+  assert.equal(marked[0].defect,'严重');
+  assert.match(report(1,marked).markdown,/保留编辑记录并复查撤销/);
+  assert.throws(()=>withEvidence(rows,[{...failure,status:'通过'}]),/Invalid/);
+  assert.throws(()=>withEvidence(rows,[{...failure,defect:'P0'}]),/Invalid/);
+  assert.throws(()=>withEvidence(rows,[{...failure,repair:'C:\\private\\demo'}]),/Invalid/);
   assert.equal(rows[0].status,'未实测');
   assert.ok(tested.slice(1).every(r=>r.status==='未实测'));
   assert.throws(()=>withEvidence(rows,[evidence,evidence]),/Duplicate/);
