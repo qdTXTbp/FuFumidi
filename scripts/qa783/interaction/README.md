@@ -28,4 +28,10 @@ foreach ($name in 'wheel','dial','shelf','drag-midi','link-play','six-play','par
 | audio-video | 从音频曲库进入渲染，试听并真实导出 MP4。`FU_VIDEO_MODE=bars` 测音频，设 `FU_LINKED=1` 后可选 waterfall、dash、score 等联动模板。`FU_WARP=1` 加入四个锚点，`FU_CANCEL=1` 中止并重试，`FU_FROM`、`FU_SPEED`、`FU_SECONDS` 分别设置起点、速率与成片秒数，`FU_FULL=1` 导出 1080p60。使用 inspect-linked-video.mjs 比对脉冲起音和落键时刻。纯音频下设 `FU_ALL=1` 测全部模板与切换时的播放位置。联动下 `FU_VIDEO_MODE=orchestra` 可设 `FU_STYLE=ivory` 或 `FU_COURT=1`、`FU_STYLE=night`，`FU_VIDEO_MODE=neotrail` 可设 `FU_STYLE=galaxy`；`FU_PORTRAIT=1` 走竖屏。 |
 | parameters | 音量与均衡器、滚轮焦点、精确输入、复位、取消、模拟笔和返回焦点 |
 
+### 六键演出诊断
+
+先设 `FU_PRODUCTION=classic`、`theatre` 或 `prism`，再将 `FU_PROFILE` 设为 `fast`、`balanced` 或 `fine`。该用例需要自动演示，请关闭 `FU_MANUAL`。它从设置页选择对应质量和平面、轻透视或弧形投影，打开诊断 HUD，逐次检查演出模式、六个实际键位和播放进度，在第 13 秒暂停并退出。用 `FU_NARROW=1` 检查 1030 × 710 窗口。
+
+`six-profile.json` 保存 HUD 读数。隐藏窗口在这一项测试中按 60 Hz 请求刷新，避免默认 125 ms 唤醒周期使读数出现固定间隔的长帧。显示器实际呈现帧率、端到端输入延迟和 GPU 负载仍需在前台窗口另行采样。
+
 开发态输入事件验证不代表真实触控板、硬件触控笔、MIDI 设备、音频输出延迟或休眠恢复验证。

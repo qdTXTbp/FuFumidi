@@ -20,6 +20,7 @@ import { Session, Playback, replayFrom } from '../../core/rhythm/session.js';
 import { barAt, clock, noteName, SOUNDS, RULES, clamp } from '../../core/rhythm/score.js';
 import { keyLights } from '../../core/rhythm/key-feedback.js';
 import { renderer } from '../../core/rhythm/draw.js';
+import { createFrameMeter, frameReading } from '../../core/rhythm/frame-meter.js';
 import { keyName, keyForTarget, SIX_PAD_TEXT, padHint, pianoKeys } from '../../core/rhythm/input.js';
 import { label, errorText } from '../../core/rhythm/labels.js';
 
@@ -41,21 +42,11 @@ const flat=computed(()=>look.value.background.type==='sleeve'||look.value.backgr
 const background=ref(null),focus=ref(game.focus||false);
 const bgFailure=ref(false),mediaInput=ref(null),mediaWarning=ref(''),ghostVisible=ref(true);
 let lastDraw=0,lag=0;
-// Diagnostic samples use wall time only. They cannot advance the transport.
-const performanceReadout=ref('');
-const frameSamples=[];
-let lastSample=0;
-function sampleFrame(ms,previous){
-  if(!game.feedback?.diagnostics||halted.value||!previous||ms<=previous)return;
-  const dt=ms-previous;
-  if(dt>=800){frameSamples.length=0;lastSample=ms;return;}
-  frameSamples.push(dt);
-  if(ms-lastSample<950||frameSamples.length<8)return;
-  const n=frameSamples.length;
-  const rate=1000*n/frameSamples.reduce((sum,d)=>sum+d,0);
-  frameSamples.sort((a,b)=>a-b);
-  performanceReadout.value=rate.toFixed(0)+' FPS · P95 '+frameSamples[Math.ceil(n*.95)-1].toFixed(1)+' ms';
-  lastSample=ms;frameSamples.length=0;
+const meter=game.feedback?.diagnostics?createFrameMeter():null;
+const frameStats=shallowRef(null);
+function resetMeter(){
+  meter?.reset();
+  frameStats.value=null;
 }
 const availableThemes=THEME_CATALOG.filter(p=>ownsTheme(game.wallet,p.source));
 function presetChange(event){
@@ -135,7 +126,7 @@ let wrong='',wrongAt=0;
 const held=new Set();
 function setup(){
   if(enhanced(game.feedback))scoreDynamics(music);
-  lastDraw=0;lag=0;frameSamples.length=0;lastSample=0;
+  lastDraw=0;lag=0;resetMeter();
   partnerCursor=0;
   const hooks={countIn:beatIn*2,
     sound:(...args)=>audio.hit(...args),release:token=>audio.lift(token),
@@ -205,7 +196,6 @@ function paint(){
   if(inputPitch&&sim.last&&activeNotes.includes(sim.last.playedPitch))pressed.add(sim.last.lane);
   if(held.has(lanes))pressed.add(lanes);
   const wall=performance.now();
-  sampleFrame(wall,lastDraw);
   lag=clamp(lag+(lastDraw&&wall-lastDraw>34?2:-.25),0,24);lastDraw=wall;
   if(personal.value&&!focus.value)background.value?.render(sim.now,halted.value||sim.waiting,o.speed);
   draw(sim,{inputOffset:sim.waiting?0:o.offset,grades:grades.value,theme:look.value.theme,flat:flat.value,focus:focus.value,slow:lag>6,lag,motion:noFlash.value||look.value.background.frozen?0:look.value.background.motion,feel:paintFeel.value,partnerKeys:game.partnerKeys,piano:inputPitch&&playableKeys.value,media:!focus.value&&(personal.value||!!visual.value&&!videoError.value),beat:bar.beat,pressed,keys,octave:octave.value,ghost:ghostVisible.value?other?.sim:null,domCaption:true});
@@ -237,7 +227,7 @@ function paint(){
   };
   syncMovie();
 }
-function frame(){
+function frame(timestamp){
   if(ended||destroyed)return;
   controller?.poll();
   if(ready.value&&!halted.value){
@@ -249,6 +239,9 @@ function frame(){
     if(playback)playback.advance(at);else sim.advance(at);
     other?.advance(sim.now);
     audio.tick(sim);
+    // Exclude incidental repaints caused by input, pause or a resize.
+    const reading=meter?.sample(timestamp);
+    if(reading)frameStats.value=reading;
     paint();
     if(sim.complete){
       if(o.loop&&!sim.failed&&!finishPass.value){
@@ -272,6 +265,7 @@ function frame(){
 function pause(){
   if(halted.value||ended||!ready.value)return;
   halted.value=true;
+  resetMeter();
   audio.freeze();movie.value?.pause();updated=-Infinity;paint();
   nextTick(()=>screen.value?.querySelector('[data-resume]')?.focus());
 }
@@ -284,6 +278,7 @@ async function resume(){
   }
   audio.resume();
   if(sim.waiting)audio.freeze(sim.now,true);
+  lastDraw=0;
   halted.value=false;screen.value?.focus();syncMovie();
 }
 function toggle(){if(halted.value)resume();else pause();}
@@ -372,7 +367,8 @@ onBeforeUnmount(()=>{
         <b :key="hud.combo">{{hud.combo}}</b><small>{{t('连击')}}</small>
       </div>
       <div class="rs-center">
-        <span v-if="performanceReadout" class="rs-diag">{{performanceReadout}}</span>
+        <span v-if="frameStats" class="rs-diag" :data-window="frameStats.sequence" :data-frames="frameStats.count"
+              :data-elapsed="frameStats.elapsed" :data-max-frame="frameStats.worst">{{frameReading(frameStats)}}</span>
         <span v-if="onlyWatch||game.preview||hud.ranked">{{game.replay?t('回放'):o.auto?t('自动演示'):game.preview?t('试玩'):label('ranked')}}</span>
         <span v-if="o.loop">{{finishPass?t('最后一轮'):'↻'}} {{pass}}</span><span v-if="hud.route">{{hud.route}}</span>
         <span v-if="hud.reduced">{{t('精简动作')}}</span>

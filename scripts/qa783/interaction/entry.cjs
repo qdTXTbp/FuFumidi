@@ -19,13 +19,15 @@ app.on('browser-window-created',(_,win)=>{
   win.webContents.setBackgroundThrottling(false);
   if(!process.env.FU_SKIP_REPAINT){
     let pending=false;
+    // A hidden window can stop requesting frames after a few vsyncs.
+    // The usual 125 ms nudge introduces an artificial gap in HUD readings.
     const refresh=setInterval(async()=>{
       if(win.isDestroyed()){clearInterval(refresh);return}
       if(pending||busy||capturing)return;
       pending=true;
       try{await win.webContents.capturePage({x:0,y:0,width:2,height:2},{stayHidden:true,stayAwake:true});}
       catch{}finally{pending=false;}
-    },125)
+    },process.env.FU_PROFILE ? 1000/60 : 125)
   }
   win.setBounds({x:0,y:0,width:1440,height:900});
   const marker=path.join(dir,'capture.json');
