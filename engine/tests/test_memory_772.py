@@ -23,12 +23,12 @@ def test_arch_tracks(cap, track):
 def test_plans_and_pressure():
     plans = [mem.plan(12288, 11900, p) for p in ("fast", "balanced", "quality")]
     assert [p.batch for p in plans] == [1, 4, 8]
-    assert [p.cap for p in plans] == [4096, 7864, 10567]
+    assert [p.cap for p in plans] == [4096, 7864, 9340]
     assert mem.plan(12288, 11000, "quality", "low").cap == 4096
     assert mem.plan(4096, 500, "quality").cap == 116
     assert mem.plan(4096, 200, "quality").cap == 0
     assert mem.plan(4096, 1000, "quality", "allow").cap == 808
-    assert mem.plan(8192, 0, "balanced", reclaim=4000).cap == 3318
+    assert mem.plan(8192, 0, "balanced", reclaim=4000).cap == 2635
 
 
 def test_limited_allocator_recovers_after_failure(monkeypatch):

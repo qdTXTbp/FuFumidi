@@ -42,7 +42,8 @@ def plan(total=0, free=None, perf="quality", memory="auto", reclaim=0):
     if not total:
         return Budget(mode, 0, 0, 0, 0, batch, mode == "fast")
     available = min(total, free + max(0, int(reclaim or 0)))
-    reserve = min(1024, max(384, total // 12)) if memory != "allow" else 192
+    # Preserve VRAM for Electron/DWM and non-PyTorch allocations.
+    reserve = min(2560, max(384, total // 12, (total - 4096) // 3)) if memory != "allow" else 192
     limit = min(int(total * share), ceiling or total, max(0, available - reserve))
     if limit < 4400:
         batch = 1
