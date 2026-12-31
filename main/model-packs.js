@@ -63,7 +63,12 @@ function installTools({ fs, FastDL, sha256File }) {
         const dest = path.join(dir, f.path);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         const urls = [f.url];
-        if (spec.kind === 'gpt' && f.url.startsWith('https://huggingface.co/lj1995/GPT-SoVITS/resolve/')) {
+        if (spec.id === 'dettato' && f.url.startsWith('https://files.pythonhosted.org/packages/')) {
+          urls.push(f.url.replace('https://files.pythonhosted.org/', 'https://pypi.tuna.tsinghua.edu.cn/'));
+          urls.push(f.url.replace('https://files.pythonhosted.org/', 'https://mirrors.aliyun.com/pypi/'));
+        }
+        if ((spec.id === 'dettato' && f.url.startsWith('https://huggingface.co/')) ||
+            (spec.kind === 'gpt' && f.url.startsWith('https://huggingface.co/lj1995/GPT-SoVITS/resolve/'))) {
           const mirror = f.url.replace('https://huggingface.co/', 'https://hf-mirror.com/');
           if (channel === 'huggingface') urls.push(mirror);
           else urls.unshift(mirror);

@@ -224,3 +224,16 @@ def test_sampling_end_to_end_reaches_official_call(fake, tmp_path, monkeypatch):
     got = calls["transcribe"][0][1]
     assert got["use_sampling"] is True and got["temperature"] == 0.9
     assert any("采样解码" in s for s in logs)
+
+
+def test_compact_decoding_respects_budget(monkeypatch):
+    import engine_muscriptor as ms
+    import engine_memory
+    from types import SimpleNamespace
+    monkeypatch.setattr(engine_memory, "current", lambda: SimpleNamespace(cap=4096, low=True))
+    model = SimpleNamespace(_fu_compact=True, transcribe=lambda audio, batch_size=None, beam_size=1: None)
+    params = dict(muscriptor_instruments="none", beam_size=2, muscriptor_batch=4)
+    assert ms._transcribe_kwargs(model, "", params, None) == {"batch_size": 1}
+    model._fu_compact = False
+    monkeypatch.setattr(engine_memory, "current", lambda: SimpleNamespace(cap=9000, low=False))
+    assert ms._transcribe_kwargs(model, "", params, None) == {"batch_size": 4, "beam_size": 2}

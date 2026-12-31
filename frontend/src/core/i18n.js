@@ -1340,6 +1340,8 @@ export const I18N_MAP = {
   "低占用": "Low usage",
   "自动安装会选择 CUDA 12.6，实际计算通过后启用。": "Auto install selects CUDA 12.6 and enables it after a successful compute test.",
   "安装 GTX 10 兼容包": "Install GTX 10 support",
+  "解码候选数": "Decoding beams",
+  "越高越耗显存": "More beams use more VRAM",
   "每批分段上限": "Max segments per batch",
   "启动任务时会按可用显存重新计算，驱动和其他程序另计。": "Recalculated from free VRAM at start. Driver and other app allocations are separate.",
   "涟漪": "Ripple",

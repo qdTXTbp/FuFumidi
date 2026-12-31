@@ -79,8 +79,9 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
                      % variant)
 
     _log(log_cb, "Aria-AMT 推理中（钢琴转录，%s）…" % variant)
-    out_dir = os.path.dirname(os.path.abspath(output_midi))
-    os.makedirs(out_dir, exist_ok=True)
+    import tempfile
+    parent = os.path.dirname(os.path.abspath(output_midi))
+    os.makedirs(parent, exist_ok=True)
 
     # 3.2.6 健壮性加固：aria-amt 内部音频加载器（torchaudio/soundfile 系）对非标准
     # MP3（重命名容器/损坏头）会抛晦涩错误。与 muscriptor 引擎同款修复：统一先经
@@ -88,7 +89,16 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
     from audio_io import decode_to_wav, remove_temp
     _stage(log_cb, 3, "解码音频")
     wav = decode_to_wav(audio_path, 16000)
+    scratch = None
     try:
+        # The CLI picks its own file name. Never collect another job's MIDI.
+        scratch = tempfile.TemporaryDirectory(dir=parent, prefix="aria-", ignore_cleanup_errors=True)
+        out_dir = scratch.name
+        import soundfile as sf
+        with sf.SoundFile(wav, mode="r+") as audio:
+            audio.seek(0, 2)
+            import numpy as np
+            audio.write(np.zeros(10 * audio.samplerate, dtype=np.float32))
         cli = _aria_cli()
         cmd = cli + ["transcribe", variant, ckpt,
                      "-load_path", wav,
@@ -155,6 +165,8 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
             os.replace(src, output_midi)
     finally:
         remove_temp(wav)
+        if scratch is not None:
+            scratch.cleanup()
 
     n = _count_notes(output_midi)
     _log(log_cb, f"保存 MIDI → {os.path.basename(output_midi)}（{n} 音符）")

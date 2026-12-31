@@ -173,6 +173,8 @@ function msGroupLabel(id) {
 // 前 30s，medium/CPU）：采样档把「逐块漏鼓」的空块 2→0、镲占比 75%→70%，耗时相当；
 // 代价是每次结果略有不同。只做可选档位，不偷偷改默认。
 const msDecode = ref('greedy');
+const msSegmentBatch = ref(0);
+const msBeam = ref(1);
 const pmodel = ref('piano_pt');          // 钢琴子模型：piano_pt | aria | transkun | hft
 /* ★ Aria-AMT 需要 CUDA（2026-10-17 用户：「Aria-AMT 在转录页标注需要 CUDA」）。
    实测：没有 CUDA 时它直接抛 AssertionError: CUDA device not found，而界面只说「未下载」，
@@ -1628,6 +1630,8 @@ function collectPresetParams() {
     if (umodel.value === 'muscriptor') {
       p.model_size = msSize.value;
       p.muscriptor_decode = msDecode.value;
+      p.muscriptor_batch = msSegmentBatch.value;
+      p.beam_size = msBeam.value;
       // 必须始终显式写：漏了这个键，引擎与队列会把 None 当默认 'probe'（自动锁定）。
       p.muscriptor_instruments = String(msInstruments.value || '').trim() || 'none';
     }
@@ -1673,6 +1677,8 @@ function applyPresetParams(p, opts) {
   if (has('muscriptor_instruments')) msInstruments.value = String(pr.muscriptor_instruments || 'adaptive');
   else if (!keep && umodel.value === 'muscriptor') msInstruments.value = 'adaptive';
   // 解码档：老预设/旧队列没有这个键时回到官方默认贪心（不擅自改用户已有任务的行为）
+  if (has('muscriptor_batch') || !keep) msSegmentBatch.value = Math.max(0, Math.min(4, Math.round(Number(pr.muscriptor_batch) || 0)));
+  if (has('beam_size') || !keep) msBeam.value = Math.max(1, Math.min(3, Math.round(Number(pr.beam_size) || 1)));
   if (has('muscriptor_decode') && ['greedy', 'sample'].indexOf(pr.muscriptor_decode) >= 0) msDecode.value = pr.muscriptor_decode;
   else if (!keep && umodel.value === 'muscriptor') msDecode.value = 'greedy';
   // 性能档：用户手动选过就尊重用户的选择（自动套预设不改它）
@@ -1885,6 +1891,8 @@ function collectParams() {
 
       cfg.model_size = msSize.value;
       cfg.muscriptor_decode = msDecode.value;
+      cfg.muscriptor_batch = msSegmentBatch.value;
+      cfg.beam_size = msBeam.value;
       // ★ 2026-11-13：始终显式传值。留空时若不传这个键，引擎会把 None 解释成
       //   默认 'probe'（自动锁定），与界面「留空 = 官方自动识别」恰好相反 ——
       //   用户点「手动限定」却什么都不填，跑出来仍是会挡掉人声的自动锁定。
@@ -2200,7 +2208,8 @@ async function runBatch(only=null) {
     toast(t('批量转录完成：成功 ') + dN + t(' 首，失败 ') + eN + t(' 首'), 'warn');
   } else if (eN) {
     logLine(t('[失败] ') + eN + t(' 首失败，可在队列中点击「重试」。'), true);
-    toast(t('转录失败'), 'warn');
+    const reason = work.flatMap(itemsOf).find(item => item.status === 'error')?.error;
+    toast([t('转录失败'), String(reason || '').trim().split('\n').pop()?.slice(0, 180)].filter(Boolean).join(' · '), 'warn');
   }
   if (cancelAll.value && !paused.value) logLine(t('已取消转录队列…'), true);
   if(!cancelAll.value&&!totals.canceled&&(dN||eN))playDoneChime(eN>0);
@@ -2938,6 +2947,14 @@ onBeforeUnmount(() => {
               <NumSlider v-model="detail.onset_detail_ms" :default-value="originalDetail.onset_detail_ms" :disabled="locked" input-id="ts-detail.onset_detail_ms" :aria-label="t('起音微调上限')" :min="0" :max="40" :step="5" unit="ms" />
             </div>
             <template v-if="umodel === 'muscriptor'">
+              <div class="tr-slider">
+                <label for="ts-ms-batch">{{ t('每批分段上限') }} <small v-if="!msSegmentBatch">{{ t('自动') }}</small></label>
+                <NumSlider v-model="msSegmentBatch" :default-value="0" :disabled="locked" input-id="ts-ms-batch" :aria-label="t('每批分段上限')" :min="0" :max="4" :step="1" />
+              </div>
+              <div v-if="msDecode === 'greedy'" class="tr-slider">
+                <label for="ts-ms-beam">{{ t('解码候选数') }} <small>{{ t('越高越耗显存') }}</small></label>
+                <NumSlider v-model="msBeam" :default-value="1" :disabled="locked" input-id="ts-ms-beam" :aria-label="t('解码候选数')" :min="1" :max="3" :step="1" />
+              </div>
               <div v-if="msInstruments === 'adaptive'" class="tr-slider">
                 <label for="ts-detail.probe_segment_sec">{{ t('配器分析窗口') }}</label>
                 <NumSlider v-model="detail.probe_segment_sec" :default-value="originalDetail.probe_segment_sec" :disabled="locked" input-id="ts-detail.probe_segment_sec" :aria-label="t('配器分析窗口')" :min="5" :max="20" :step="1" unit="s" />

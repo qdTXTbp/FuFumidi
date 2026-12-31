@@ -1151,7 +1151,26 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   function unpackReady(spec, dest) {
     if (!spec.unpackMarker) return false;
     if (spec.checkOnnx) return !!modelFile(dest, spec.unpackMarker, spec.minSize);
-    return fs.existsSync(path.join(dest, spec.unpackMarker));
+    if (!fs.existsSync(path.join(dest, spec.unpackMarker))) return false;
+    // The dependency directory is extracted before some checkpoints. A canceled
+    // extraction must never short-circuit a repair on the next launch.
+    const has = (rel, min = 1) => {
+      const st = fs.lstatSync(path.join(dest, rel), { throwIfNoEntry: false });
+      return st?.isFile() && st.size >= min;
+    };
+    if (spec.id === 'yourmt3') return has(spec.unpackMarker, 100 * 1024 ** 2)
+      && has('amt/src/utils/audio.py') && has('site/transformers/__init__.py');
+    if (spec.id === 'miros') {
+      if (!has('repo/transcribe.py') || !has('repo/model/musicfm/data/pretrained_msd.pt', 100 * 1024 ** 2)) return false;
+      const folders = rel => {
+        try { return fs.readdirSync(path.join(dest, rel), { withFileTypes: true })
+          .filter(item => item.isDirectory()).map(item => path.join(rel, item.name)); }
+        catch { return []; }
+      };
+      return folders('repo/logs').some(exp => folders(exp).some(run =>
+        has(path.join(run, 'checkpoints/last.ckpt'), 100 * 1024 ** 2)));
+    }
+    return true;
   }
 
   /** 资源目录、免下载判断和解包验收共用同一套文件规则。 */
@@ -1329,7 +1348,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
       if (spec.checkOnnx && !unpackReady(spec, destDir)) {
         throw new Error('配置或模型权重缺失，请修复后再使用。');
       }
-      if (marker && !fs.existsSync(marker)) {
+      if (marker && !unpackReady(spec, destDir)) {
+        keepArchive = true;
+        if (fs.existsSync(marker)) throw new Error(label + ' 解包不完整，缺少模型代码或权重，请重新安装（已保留校验通过的下载包）');
         throw new Error('解包后没找到 ' + spec.unpackMarker + '（包结构不对，请重试或换源）');
       }
       const finalSize = (() => { try { let s = 0; const walk = (q) => { const st = fs.statSync(q); if (st.isFile()) s += st.size; else for (const f of fs.readdirSync(q)) walk(path.join(q, f)); }; walk(destDir); return s; } catch (e) { return spec.size || 0; } })();
