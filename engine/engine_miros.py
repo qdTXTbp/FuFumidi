@@ -266,7 +266,15 @@ def _transcribe_miros_inner(audio_path, output_midi, params=None, log_cb=None, n
     cwd = os.getcwd()
     os.chdir(repo)                      # 上游用相对路径读 config，必须切过去
     try:
-        import transcribe as miros_transcribe
+        # T5 imports optional detection losses. The audio-only runtime does
+        # not need torchvision, whose native ops can target a different torch.
+        from transformers.utils import import_utils
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        guard = (patch.object(import_utils, "_torchvision_available", False)
+                 if hasattr(import_utils, "_torchvision_available") else nullcontext())
+        with guard:
+            import transcribe as miros_transcribe
         try:
             _run_upstream_with_progress(miros_transcribe, audio_path, output_midi, log_cb, device, args)
         except _UpstreamShapeError as exc:

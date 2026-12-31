@@ -144,7 +144,7 @@ def test_full_drive_reports_monotonic_progress(tmp_path):
 
     lines = []
     out = engine_miros._run_upstream_with_progress(mt, str(wav), str(tmp_path / "out.mid"),
-                                                   _capture(lines))
+                                                   _capture(lines), device="cpu")
     assert out and os.path.exists(out)
 
     ps = _prog_lines(lines)

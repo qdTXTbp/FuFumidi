@@ -100,7 +100,7 @@ def _load_model(rt, precision=None):
 def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None, num_threads=None):
     params = params or {}
     rt = find_runtime()
-    if not rt:
+    if not rt or not available():
         raise RuntimeError(TR.runtime_missing_message(_RUNTIME))
     threads = TR.limit_threads(num_threads)
     TR.install_pause(log_cb)

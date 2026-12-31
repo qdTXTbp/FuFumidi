@@ -229,7 +229,7 @@ def compute_check():
 
 
 KEY_DEPS = ("torch", "torchaudio", "onnxruntime", "muscriptor", "piano_transcription_inference",
-            "librosa", "soundfile", "numpy", "transformers")
+            "librosa", "soundfile", "numpy")  # transformers belongs to isolated model runtimes
 
 
 def runtime_info():

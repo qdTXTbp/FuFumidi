@@ -143,7 +143,7 @@ def _ensure_config(weights_path, size):
         pass  # 写失败不阻断转录（muscriptor 会走其他回退，代价是可能架构不匹配）
 
 
-def _load_model(size, device, log_cb):
+def _load_model(size, device, log_cb, *, compact=False):
     """按官方 Quickstart 加载模型：规格名（HF）或本地权重路径。"""
     from muscriptor import TranscriptionModel
 
@@ -166,9 +166,16 @@ def _load_model(size, device, log_cb):
         # state dict on the target device simultaneously. On a 12 GiB GPU
         # that alone can exceed the session budget. Keep the checkpoint on
         # the host until the state dict is released, then move the network
-        # once. No changes to weights, inference precision or sampling.
+        # once. Low budgets use the upstream fp16 option with fp32 conditioners.
         import torch
-        loaded = TranscriptionModel.load_model(load_arg, device="cpu")
+        import inspect
+        import engine_memory
+        budget = engine_memory.current()
+        limit = budget.cap if budget.total else torch.cuda.mem_get_info()[0] // (1024 * 1024)
+        opts = {}
+        if (compact or limit < 8192) and "dtype" in inspect.signature(TranscriptionModel.load_model).parameters:
+            opts["dtype"] = "float16"
+        loaded = TranscriptionModel.load_model(load_arg, device="cpu", **opts)
         network = getattr(loaded, "_model", None)
         if network is not None and hasattr(network, "to") and hasattr(network, "modules"):
             target = torch.device(device)
@@ -179,7 +186,13 @@ def _load_model(size, device, log_cb):
                 if isinstance(vars(layer).get("device"), torch.device):
                     layer.device = target
             loaded._device = target
-            _log(log_cb, "[显存] Large 分步加载，保持原始精度")
+            loaded._fu_compact = bool(opts)
+            # CPU construction bypasses the official CUDA autocast setup.
+            if hasattr(getattr(network, "autocast", None), "enabled"):
+                network.autocast.enabled = True
+                network.autocast.device_type = "cuda"
+                network.autocast.dtype = torch.float16
+            _log(log_cb, "[显存] Large 分步加载 · CUDA " + ("FP16，条件编码 FP32" if opts else "FP32"))
             return loaded
         del loaded
     if device:
@@ -403,6 +416,20 @@ def _transcribe_kwargs(model, wav, params, log_cb):
     except Exception:  # noqa: BLE001
         return {}
     kw = {}
+    # Leave official defaults untouched unless requested or memory constrained.
+    import engine_memory
+    batch = int((params or {}).get("muscriptor_batch") or 0)
+    if getattr(model, "_fu_compact", False) or engine_memory.current().low:
+        batch = 1
+    if "batch_size" in names and batch > 0:
+        kw["batch_size"] = min(4, batch)
+    beam = int((params or {}).get("beam_size") or 1)
+    if beam > 1 and getattr(model, "_fu_compact", False) and engine_memory.current().cap < 5000:
+        _log(log_cb, "[显存] Large 低显存模式使用单候选，保留 GPU 推理")
+        beam = 1
+    if "beam_size" in names and beam > 1 and (params or {}).get("muscriptor_decode") != "sample":
+        kw["beam_size"] = min(3, beam)
+        _log(log_cb, "[模型] 多候选解码 · beam=%d" % kw["beam_size"])
     if "prelude_forcing" in names:
         kw["prelude_forcing"] = True
     else:
@@ -564,6 +591,9 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
         failure = cuda_error_kind(exc)
         if device != "xpu" and not (str(device).startswith("cuda") and failure):
             raise
+        exc.__traceback__ = None
+        import engine_memory
+        engine_memory.trim()
         _log(log_cb, "GPU 加载失败，改用 CPU " + str(exc)[:160])
         device = "cpu"
         init_fallback = "GPU_MEMORY" if failure == "oom" else "GPU_INIT"
@@ -611,7 +641,21 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
             raw_events = _pause_gate_mod.gate_stream(
                 model.transcribe(transcribe_audio, **kw))
             events = _shift_events(_progress_stream(raw_events, log_cb), lead_sec)
-            data = model.events_to_midi_bytes(events, beat_grid=beat_grid)
+            if beat_grid is None:
+                data = model.events_to_midi_bytes(events, beat_grid=None)
+            else:
+                # Retry only serialization if optional beat alignment fails.
+                # Never consume the inference generator twice.
+                captured = list(events)
+                try:
+                    try:
+                        data = model.events_to_midi_bytes(iter(captured), beat_grid=beat_grid)
+                    except (ValueError, IndexError, KeyError, ArithmeticError, AssertionError) as exc:
+                        LAST_BEAT_GRID.update(used=False, reason="节拍网格写入失败")
+                        _log(log_cb, "[对齐] 按原始事件时间重建 MIDI：" + str(exc)[:120])
+                        data = model.events_to_midi_bytes(iter(captured), beat_grid=None)
+                finally:
+                    del captured
             if params.get("drum_review") in ("gaps", "full") or any(
                     params.get(k) for k in ("onset_detail_ms", "velocity_detail", "silence_guard", "performance_bpm")):
                 import audio_fidelity
@@ -632,7 +676,23 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
             # GPU 跑不动（显存不足 / 算力不在 CUDA 包支持范围）→ 换 CPU 重跑同一行调用
             if (oom or kind or _dev == "xpu") and not cpu_retry_done and _dev != "cpu":
                 cpu_retry_done = True
-                model = raw_events = events = None
+                retry_half = (oom and size == "large" and _dev == "cuda"
+                              and not getattr(model, "_fu_compact", True))
+                data = review = model = raw_events = events = None
+                e.__traceback__ = None
+                import engine_memory
+                engine_memory.trim()
+                if retry_half:
+                    _log(log_cb, "[显存] 显存不足，先以 CUDA FP16 重试")
+                    try:
+                        model = _load_model(size, device, log_cb, compact=True)
+                    except RuntimeError as retry_error:
+                        if not engine_memory.oom(retry_error):
+                            raise
+                    else:
+                        cpu_retry_done = False
+                        model._fu_compact = True
+                        continue
                 try:
                     import torch
                     if torch.cuda.is_available():

@@ -326,7 +326,10 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     let slots = Math.max(1, Math.min(4, parseInt(cfg.__slots, 10) || 1));
     try {
       const env = engineEnv();
-      if (env && env.FUFUMIDI_DISABLE_GPU !== '1') slots = Math.max(1, slots - 1); // GPU：自动降 1
+      if (env && env.FUFUMIDI_DISABLE_GPU !== '1') {
+        const heavy = ['muscriptor', 'yourmt3', 'miros'].includes(cfg.model) || cfg.mode === 'aria';
+        slots = heavy ? 1 : Math.max(1, slots - 1);
+      }
     } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
     const load = new Map();
     for (let s = 0; s < slots; s++) load.set(s, 0);
@@ -361,7 +364,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     // ★ 2026-11-08：恢复官方 `instruments` 硬约束（对照官方 API 与第三方 --instrument），
     //   它是「跨块鼓组/音色不稳定」的唯一官方杠杆；默认不传 = 官方自动识别。
     // ★ 2026-11-10：加官方解码档位（greedy / sample），默认 greedy 不改变任何行为。
-    const map = { denoise_mode:'denoise_mode', onset_threshold:'onset_threshold', frame_threshold:'frame_threshold', min_note_length:'min_note_length', min_note_ms:'min_note_ms', merge_gap_ms:'merge_gap_ms', tempo:'tempo', stem_format:'stem_format', model:'model', model_size:'model_size', min_freq:'min_freq', max_freq:'max_freq', muscriptor_instruments:'muscriptor_instruments', muscriptor_decode:'muscriptor_decode',
+    const map = { denoise_mode:'denoise_mode', onset_threshold:'onset_threshold', frame_threshold:'frame_threshold', min_note_length:'min_note_length', min_note_ms:'min_note_ms', merge_gap_ms:'merge_gap_ms', tempo:'tempo', stem_format:'stem_format', model:'model', model_size:'model_size', min_freq:'min_freq', max_freq:'max_freq', muscriptor_instruments:'muscriptor_instruments', muscriptor_decode:'muscriptor_decode', muscriptor_batch:'muscriptor_batch', beam_size:'beam_size',
       release_threshold:'release_threshold', pedal_release:'pedal_release', piano_velocity:'piano_velocity', min_pedal_ms:'min_pedal_ms',
       dettato_parts:'dettato_parts', drum_review:'drum_review', onset_detail_ms:'onset_detail_ms', velocity_detail:'velocity_detail', silence_guard:'silence_guard', miros_precision:'miros_precision', miros_batch:'miros_batch', performance_bpm:'performance_bpm', temperature:'temperature', probe_segment_sec:'probe_segment_sec',
       // ★ 2026-10-21 审计抓到：静音分段的五个键在引擎侧全都有（argparse + Namespace + params），

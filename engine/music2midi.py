@@ -194,7 +194,7 @@ def _resolve_params(args, mode):
             p["device"] = args.basic_device
     if getattr(args, "model_size", None): p["model_size"] = args.model_size
     # muscriptor 批量推理（0=关闭边界质量优先；>=2 开启批量吞吐）
-    _mb = getattr(args, "muscriptor_batch", None)
+    _mb = getattr(args, "muscriptor_batch", None) or getattr(args, "batch_size", None)
     if _mb: p["muscriptor_batch"] = int(_mb)
     # 节拍网格检测（仅 muscriptor 用到）：勾选才加载 Beat This! 权重，
     # 未下载/加载失败时由 engine_muscriptor 自行跳过。必须在这里显式取出——
