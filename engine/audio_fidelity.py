@@ -39,7 +39,7 @@ class Evidence:
             # Use sample positions, not a rounded hop (44100/200 is fractional).
             count = math.ceil(self.duration * self.hz)
             for start in range(0, count, 512):
-                idx = np.rint(np.arange(start, min(start+512, count)) * sr / self.hz).astype("int64")
+                idx = np.rint(np.arange(start, min(start+512, count), dtype=np.int64) * sr / self.hz).astype("int64")
                 left = int(idx[0]) - width // 2
                 right = int(idx[-1]) + width
                 f.seek(max(0, left))
