@@ -29,6 +29,23 @@ export function detectKeySpec(notes) {
 }
 
 export function maxPolyphony(notes) {
+  // Merge two native sorted arrays on long tracks. An end at the same tick
+  // as the next attack is released first, matching the event comparator.
+  if (notes.length >= 4096) {
+    const starts = new Float64Array(notes.length), ends = new Float64Array(notes.length);
+    for (let i=0; i<notes.length; ++i) {
+      starts[i] = notes[i].start;
+      ends[i] = notes[i].end;
+    }
+    starts.sort();
+    ends.sort();
+    let peak=0, released=0;
+    for (let i=0; i<starts.length; ++i) {
+      while (released < ends.length && ends[released] <= starts[i]) ++released;
+      peak = Math.max(peak, i + 1 - released);
+    }
+    return peak;
+  }
   const evs = [];
   for (const n of notes) { evs.push([n.start, 1]); evs.push([n.end, -1]); }
   evs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);

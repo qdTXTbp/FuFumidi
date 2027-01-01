@@ -36,7 +36,7 @@ function progress(){
     state,currentSong:computed(()=>state.currentSong),isAudio:computed(()=>state.isAudio),
     getComputedStyle:()=>({direction:'ltr'}),
     seekRatio(value){seeks.push([state.currentSong.id,value]);state.progress=value;},
-  },'onProgressDragStart,onProgressInput,displayProgress,progressDrag');
+  },'onProgressDragStart,onProgressInput,displayProgress,progressDrag,onProgressHover,hoverRatio');
   return {...api,...el,state,seeks,press:(ratio,opts)=>api.onProgressDragStart(el.down(6.5+ratio*100,opts))};
 }
 
@@ -55,6 +55,26 @@ test('progress ignores secondary presses, preserves thumb grab, and restores liv
   p.press(.8);p.fire('pointerup',120);
   assert.equal(p.state.progress,1);
   p.onProgressInput({target:{value:'0.15'}});assert.equal(p.state.progress,.15);
+});
+
+test('the large-score preview shares one layout read per gesture and releases its bounds',()=>{
+  const p=progress();
+  p.state.currentSong.song={tracks:[{notes:{length:500000}}]};
+  let reads=0;
+  p.root.getBoundingClientRect=()=>({left:0,width:++reads===1?113:226});
+  p.press(.3);
+  for (const x of [50,65,80,88]) {
+    p.fire('pointermove',x);
+    p.onProgressHover(p.down(x));
+    assert.equal(p.hoverRatio.value,x/113);
+  }
+  assert.equal(reads,1);
+  assert.equal(p.seeks.length,0);
+  p.fire('pointerup',88);
+  assert.equal(p.seeks.length,1);
+  p.onProgressHover(p.down(113));
+  assert.equal(reads,2);
+  assert.equal(p.hoverRatio.value,.5);
 });
 
 test('switching from MIDI to audio discards the old gesture without seeking into the next source',()=>{
@@ -77,6 +97,23 @@ test('crossing an active practice loop previews the seek without clearing the lo
   p.fire('pointercancel',86.5);assert.equal(p.state.progress,.3);assert.equal(p.seeks.length,0);
   p.press(.7);p.fire('pointerup',96.5);
   assert.deepEqual(p.seeks,[['one',.9]]);
+});
+
+test('large MIDI previews the thumb locally and seeks only the final page, including taps',()=>{
+  const p=progress();
+  p.state.currentSong.song={tracks:Array.from({length:64},()=>({notes:{length:7813}}))};
+  p.press(.4);
+  p.fire('pointermove',56.5);
+  p.fire('pointermove',96.5);
+  assert.equal(p.displayProgress.value,.9);
+  assert.deepEqual(p.seeks,[]);
+  p.fire('pointerup',96.5);
+  assert.deepEqual(p.seeks,[['one',.9]]);
+  p.press(.2);p.fire('pointercancel',26.5);
+  assert.equal(p.displayProgress.value,.9);
+  assert.equal(p.seeks.length,1);
+  p.press(.5);p.fire('pointerup',56.5);
+  assert.deepEqual(p.seeks,[['one',.9],['one',.5]]);
 });
 
 test('keyboard and pointer sidebar limits agree and temporary narrowing never saves a smaller preference',()=>{

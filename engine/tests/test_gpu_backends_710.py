@@ -176,29 +176,21 @@ def test_dml_probe_and_models_share_dxgi_number_and_serial_options(monkeypatch, 
         return SimpleNamespace(get_providers=lambda: [dml, cpu],
                                run=lambda _, inputs: [2 * inputs["x"]])
 
-    class Model:
-        MODEL_TYPES = SimpleNamespace(ONNX="ONNX")
-
     ort = SimpleNamespace(SessionOptions=SimpleNamespace, ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=42),
                           InferenceSession=session, get_available_providers=lambda: [dml, cpu],
                           get_ep_devices=lambda: [device(3), device(0), device(3)])
     monkeypatch.setitem(sys.modules, "onnxruntime", ort)
-    monkeypatch.setitem(sys.modules, "basic_pitch", SimpleNamespace(inference=SimpleNamespace(Model=Model)))
-    monkeypatch.setattr(perf, "_basic_model_cache", {})
     monkeypatch.setenv("FUFUMIDI_DML_DEVICE", "3")
     model = tmp_path / "unit.onnx"
     model.touch()
     info = gpu.detect()
     assert info["name"] == "Adapter 3" and info["adapter"] == 3
     assert sorted(d["id"] for d in gpu.dml_adapters(ort)) == [0, 3]
-    perf.make_basic_model(1, model_path=str(model))
     _make_session_uncached(str(model), [dml, cpu])
     selected = (dml, {"device_id": 3})
-    assert calls == [([selected], 42, False), ([selected, cpu], 42, False), ([selected, cpu], 42, False)]
-    original = perf.make_basic_model(1, model_path=str(model))
-    assert len(calls) == 3
+    assert calls == [([selected], 42, False), ([selected, cpu], 42, False)]
     monkeypatch.setenv("FUFUMIDI_DML_DEVICE", "0")
-    assert perf.make_basic_model(1, model_path=str(model)) is not original
+    _make_session_uncached(str(model), [dml, cpu])
     assert calls[-1] == ([(dml, {"device_id": 0}), cpu], 42, False)
 
 

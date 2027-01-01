@@ -41,8 +41,7 @@ def test_defaults_values_are_nonempty_dicts():
 
 def test_universal_defaults_have_expected_keys():
     d = engine.DEFAULTS["universal"]
-    for key in ("onset_threshold", "frame_threshold", "minimum_note_length",
-                "melodia_trick", "midi_tempo", "merge_overlap",
+    for key in ("model", "dettato_parts", "midi_tempo", "merge_overlap",
                 "merge_gap_ms", "normalize_vel"):
         assert key in d, f"universal 默认缺 {key!r}"
 
@@ -67,10 +66,10 @@ def test_merge_params_without_override_equals_defaults():
 
 
 def test_merge_params_partial_override():
-    merged = engine.merge_params("universal", {"onset_threshold": 0.9})
-    assert merged["onset_threshold"] == 0.9
+    merged = engine.merge_params("universal", {"merge_gap_ms": 15})
+    assert merged["merge_gap_ms"] == 15
     # 未覆盖的键保留默认值
-    assert merged["frame_threshold"] == engine.DEFAULTS["universal"]["frame_threshold"]
+    assert merged["model"] == engine.DEFAULTS["universal"]["model"] == "dettato"
 
 
 def test_merge_params_unknown_mode():

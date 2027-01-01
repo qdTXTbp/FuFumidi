@@ -30,7 +30,10 @@ import { useStudioMidiImport } from '../core/studio_midi_import.js';
 import { publishEditorSelection } from '../core/workbench_range.js';
 import { useDotEditor } from '../core/dot-editor.js';
 import { invalidateDocument } from '../core/mcp-revision.js';
+import { midiDraft } from '../core/editor-draft.js';
+import { overviewWidth, paintOverviewNotes } from '../core/editor-overview.js';
 import { inject, toRaw } from 'vue';
+import {editingMidi} from '../core/midi-resource.js';
 import { makeMidiTrack } from '../core/studio_project.js';
 import { syncVocalClock } from '../core/studio_link.js';
 import { useSingerStore } from '../stores/singer';
@@ -260,6 +263,7 @@ const router = useRouter();
 const mountedEditor = ref(true);
 const editActive = computed(() => mountedEditor.value && (route.path === '/edit' ||
   (route.path === '/views' && (route.query.tab || 'edit') === 'edit' && route.query.panel !== 'arrange')));
+watch([song,editActive],([s,enabled])=>{if(enabled)editingMidi(s);},{immediate:true});
 const lyricsButton = ref(null);
 const lyricsLane = ref(null);
 const lyricsMode = ref('idle');
@@ -586,25 +590,34 @@ const commands = computed(() => {
     run: () => { void commandRegistry.run(c.id); },
   }));
 });
+// Hidden tools must not subscribe the editor to the playback clock. Recompute
+// the key when the panel opens or an edit changes the notes.
 const toolCtx = computed(() => {
-  const s = song.value;
+  if (!midiToolOpen.value || !editActive.value) return {};
+  void drumRevision.value;
+  const s = toRaw(song.value);
   let spec = scaleSpec.value;
   if (!spec && s) {
     // 没显式设调时按曲目自动判断（与画布 autoScale 同一套：detectKeySpec）
     try {
-      const all = [];
-      for (const tr of s.tracks) if (!tr.isDrum) for (const n of tr.notes) all.push(n);
-      const k = all.length ? detectKeySpec(all) : null;
+      function* melodicNotes() {
+        for (const tr of s.tracks) if (!tr.isDrum) yield* tr.notes;
+      }
+      const k = detectKeySpec(melodicNotes());
       if (k && k.root != null) spec = { root: k.root, type: k.mode || 'major', custom: [] };
     } catch (e) { /* 判断失败就不约束 */ }
   }
   let pcs = [];
   try { pcs = spec ? scalePitchClasses(spec) : []; } catch (e) { pcs = []; }
   const tpb = (s && s.tpb) || 480;
-  // 播放头位置（tick）：Slice 的「按播放头切」要用；tempo 为 0 时按 1 处理，避免除零
-  let playhead = 0;
-  try { if (s) playhead = Math.max(0, Math.round(s.secToTick(state.curSec))); } catch (e) { playhead = 0; }
-  return { tpb, scalePcs: pcs, track: curTrackInfo.value, playhead };
+  return {
+    tpb, scalePcs: pcs, track: curTrackInfo.value,
+    // Slice reads the current position when invoked, including after a seek.
+    get playhead() {
+      try { return s ? Math.max(0, Math.round(s.secToTick(state.curSec))) : 0; }
+      catch { return 0; }
+    },
+  };
 });
 function openMidiTools(toolId) {
   if (!song.value) { toast(t('请先载入 MIDI'), 'warn'); return; }
@@ -2387,8 +2400,7 @@ async function exportMidiPerTrackImpl() {
 
 /* ---------------- P0-2：自动保存 + 崩溃恢复（C3 DocumentSession） ----------------
    脏判定不靠给每个编辑入口埋点（会漏掉 tempo / CC / 轨名 / 演奏法这些改法），
-   而是每 4s **序列化一次当前编辑结果为 MIDI 字节并取哈希**：字节变了就是脏。
-   代价：6 万音符一次 encodeMidi 约几毫秒（远小于一帧预算），换来"任何修改都漏不掉"。
+   每 4s 检查实际写入的字段。大曲仅在确需落盘时完整编码音符，切页、更新保护和定时检查共用指纹。
    落盘 30s 一次；失焦 / 切歌 / 离开视图 / 关窗时立即冲刷。
    草稿只写数据根的 temp/autosave/，**绝不覆盖用户工程文件**；恢复时作为新曲目导入。 */
 const AUTOSAVE_SEC = 30;
@@ -2427,21 +2439,17 @@ useUpdateGuard(() => {
   if (recording.value || recordLocked.value) return 'RECORDING';
   if (flushingAutosave || autoSaveBusy.value) return 'WORK_ACTIVE';
   if (!song.value || song.value.studioId) return null;
-  const bytes = encodeForAutosave();
-  if (!bytes || lastDocId !== docId.value) return 'CHECK_FAILED';
-  return fnv1a(bytes) !== fileHash ? 'UNSAVED' : null;
+  const draft = captureDraft();
+  if (!draft || lastDocId !== docId.value) return 'CHECK_FAILED';
+  return draft.hash !== fileHash ? 'UNSAVED' : null;
 });
 
-function encodeForAutosave(s = song.value) {
+function captureDraft(s = song.value) {
   if (!s || s.studioId) return null;
   try {
-    return encodeMidi(augmentTracks(s.tracks, ksMap.value, exprMap.value), midiSongOptions(s));
+    const raw = toRaw(s);
+    return midiDraft(augmentTracks(raw.tracks, toRaw(ksMap.value), toRaw(exprMap.value)), midiSongOptions(raw));
   } catch (e) { return null; }
-}
-function fnv1a(bytes) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }
-  return (h >>> 0).toString(16) + ':' + bytes.length;
 }
 
 /** 保存按钮：写回当前曲目原文件（不是另存/导出对话框），并同步 IndexedDB/SQLite。 */
@@ -2454,15 +2462,15 @@ async function saveMidiImpl(opts = {}) {
   const s = song.value;
   if (!s) { if (!silent) toast(t('请先载入 MIDI'), 'warn'); return false; }
   try {
-    const bytes = encodeMidi(tracksForExport(), midiSongOptions(s));
+    const snapshot = captureDraft(s);
+    const bytes = snapshot ? snapshot.bytes() : encodeMidi(tracksForExport(), midiSongOptions(s));
     const savingDoc = docId.value;
-    const snapshot = encodeForAutosave();
     const saver = app.saveCurrentSongBytes;
     if (typeof saver !== 'function') { await exportMidi(); return false; }
     const r = await saver.call(app, bytes);
     if (!r || !r.ok) { if (!silent) toast(t('保存失败：') + ((r && r.error) || t('未知错误')), 'warn'); return false; }
     if (!snapshot) return true;
-    const savedHash = fnv1a(snapshot);
+    const savedHash = snapshot.hash;
     savedFiles.set(s, savedHash);
     if (savingDoc !== docId.value || s !== song.value) return true;
     fileHash = lastHash = savedHash;
@@ -2479,9 +2487,8 @@ async function autoSaveTick() {
   if (!autoSaveOn.value || autoSaveBusy.value) return;
   const s = song.value;
   if (!s) return;
-  const bytes = encodeForAutosave();
-  if (!bytes) return;
-  if (fnv1a(bytes) === fileHash) return;
+  const draft = captureDraft(s);
+  if (!draft || draft.hash === fileHash) return;
   autoSaveBusy.value = true;
   try {
     const ok = await saveMidi({ silent: true });
@@ -2502,16 +2509,18 @@ function toggleAutoSave() {
     toast(t('已关闭自动保存'), 'ok');
   }
 }
-async function flushAutosave(reason, s = song.value, d = docId.value) {
+async function flushAutosave(reason, s = song.value, d = docId.value, prepared = null) {
   if (flushingAutosave && reason === 'timer') return false;
   if (!s || !d || !bridge?.project?.autosaveWrite) return false;
   const generation = sessionGeneration;
-  const bytes = encodeForAutosave(s);
-  if (!bytes) return false;
-  const hash = fnv1a(bytes);
+  const draft = prepared || captureDraft(s);
+  if (!draft) return false;
+  const { hash } = draft;
   if (hash === lastHash && !appSession.isDirty(d)) return false;
+  if (!appSession.isDirty(d)) appSession.markDirty(d, 'edit');
   flushingAutosave++;
   try {
+    const bytes = draft.bytes();
     const r = await bridge.project.autosaveWrite({
       docId: d,
       model: { midi: Array.from(bytes), tpb: s.tpb, name: s.name, savedAt: Date.now() },
@@ -2542,20 +2551,20 @@ function bindSessionDoc([d, current], previous) {
   fileHash = lastHash = '';
   if (!d || !current) return;
   if (!appSession.get(d)) appSession.open({ docId: d, kind: 'edit', title: current.name || '' });
-  const bytes = encodeForAutosave(current);
-  lastHash = bytes ? fnv1a(bytes) : '';
+  lastHash = captureDraft(current)?.hash || '';
   if (!savedFiles.has(current)) savedFiles.set(current, lastHash);
   fileHash = savedFiles.get(current);
 }
 async function checkAutosave() {
   const s = song.value, d = docId.value;
+  // Deactivation already flushes the draft. A dirty session (e.g. a failed
+  // flush) must still retry, but hidden readers need no 4-second re-encode.
+  if (!editActive.value && (!d || !appSession.isDirty(d))) return;
   if (!s || !d) return;
-  const bytes = encodeForAutosave();
-  if (!bytes) return;
-  const hash = fnv1a(bytes);
-  if (hash === lastHash) return;
+  const draft = captureDraft(s);
+  if (!draft || (draft.hash === lastHash && !appSession.isDirty(d))) return;
   if (!appSession.isDirty(d)) appSession.markDirty(d, 'edit');
-  if (appSession.shouldAutosave(d, Date.now(), AUTOSAVE_SEC)) await flushAutosave('timer');
+  if (appSession.shouldAutosave(d, Date.now(), AUTOSAVE_SEC)) await flushAutosave('timer', s, d, draft);
 }
 async function loadRecoveryHint() {
   if (!bridge || !bridge.project || !bridge.project.autosaveList) return;
@@ -2635,7 +2644,7 @@ onBeforeUnmount(() => {
 let miniRev = 0;                       // 内容版本：只在真正改动曲目时 +1
 let _miniCache = { key: '', cv: null };
 function drawMini() {
-  const cv = miniEl.value, s = song.value;
+  const cv = miniEl.value, s = toRaw(song.value);
   if (!cv || !s) return;
   const W = cv.clientWidth, H = cv.clientHeight;
   if (!W || !H) return;
@@ -2645,22 +2654,17 @@ function drawMini() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   let count = 0;
   for (const tr of s.tracks) count += tr.notes.length;
-  const key = W + '|' + H + '|' + dpr + '|' + s.totalTicks + '|' + count + '|' + miniRev;
+  const bitmapW = overviewWidth(W, _miniCache.width, count);
+  const key = bitmapW + '|' + H + '|' + dpr + '|' + s.totalTicks + '|' + count + '|' + miniRev;
   const scale = W / Math.max(1, s.totalTicks);
   if (!_miniCache.cv || _miniCache.key !== key) {
     const off = document.createElement('canvas');
-    off.width = Math.floor(W * dpr); off.height = Math.floor(H * dpr);
+    off.width = Math.floor(bitmapW * dpr); off.height = Math.floor(H * dpr);
     const og = off.getContext('2d');
     og.setTransform(dpr, 0, 0, dpr, 0, 0);
-    for (const tr of s.tracks) {
-      og.fillStyle = trackColorOf(tr, tr.index, { total: song.value?.tracks.length || 1, seed: song.value?.name || '' });
-      for (const n of tr.notes) {
-        const x = n.start * scale, w2 = Math.max(1, (n.end - n.start) * scale);
-        const y = 2 + (1 - clamp((n.midi - 24) / 84, 0, 1)) * (H - 6);
-        og.fillRect(x, Math.round(y), w2, 2);
-      }
-    }
-    _miniCache = { key, cv: off };
+    const project = { total: s.tracks.length, seed: s.name || '' };
+    paintOverviewNotes(og, s, bitmapW, H, count, tr => trackColorOf(tr, tr.index, project));
+    _miniCache = { key, cv: off, width: bitmapW };
   }
   g.clearRect(0, 0, W, H);
   g.fillStyle = cssVar('--surface-soft', 'rgba(10,10,10,0.04)'); g.fillRect(0, 0, W, H);

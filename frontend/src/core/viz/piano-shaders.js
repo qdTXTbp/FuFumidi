@@ -47,7 +47,7 @@ void main(){
 export const FRAG = `#version 300 es
 precision highp float;
 ${optics}
-uniform vec3 ivory;
+uniform vec4 ivory;  // linear tint + diffuse fill, before contact shadows
 uniform vec3 ebony;
 in vec3 N;
 in vec3 P;
@@ -134,8 +134,11 @@ void main(){
   float occlusion=1.-surface.z*(.43*contact+.49*seam)*(1.-black);
   float direction=leftH*(1.-smoothstep(-.168,-.06,x-.068*leftH))*
                   (1.-smoothstep(tip,tip+.034*leftH+.0001,z));
-  vec3 body=mix(ivory,ebony,black);
-  float keyBed=mix(.148+.85*exp(-3.25*z),.115+.58*exp(-4.8*z),black);
+  vec3 body=mix(ivory.rgb,ebony,black);
+  // A broad front fill keeps resting ivory readable even without bloom.
+  // Retain the grazing rear light and the separate response of raised ebony.
+  float fill=ivory.a*mix(1.36,1.12,clamp(z,0.,1.));
+  float keyBed=mix(.148+.85*exp(-3.25*z)+fill,.115+.58*exp(-4.8*z),black);
   float overhang=.88+.12*smoothstep(0.,.082,z);
   vec3 base=body*pitchScale*keyBed*overhang*(.15+.85*diffuse);
   base*=max(.15,occlusion)*(1.-.63*material.x*direction)*(1.-press*.21);

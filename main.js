@@ -396,7 +396,7 @@ if (!gotLock) {
     }
 
     const hiddenTest = noSplash && process.env.FUFUMIDI_E2E_HIDDEN === '1';
-    const mainWin = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname, show: noSplash && !hiddenTest });
+    const mainWin = createWindow({ BrowserWindow, shell, pluginHost, dialog, app, rootDir: __dirname, show: noSplash && !hiddenTest });
     require('./main/mcp').registerMcpIpc({ ipcMain, app, win: mainWin, rootDir: __dirname });
     if (hiddenTest) {
       mainWin.setSkipTaskbar(true);
@@ -469,7 +469,7 @@ ipcMain.handle('open-file:take', () => takePendingOpen());
     app.on('activate', () => {
       const wins = BrowserWindow.getAllWindows();
       if (!wins.length) {
-        const win = createWindow({ BrowserWindow, shell, pluginHost, rootDir: __dirname });
+        const win = createWindow({ BrowserWindow, shell, pluginHost, dialog, app, rootDir: __dirname });
         require('./main/mcp').registerMcpIpc({ ipcMain, app, win, rootDir: __dirname });
         return;
       }
@@ -732,8 +732,7 @@ function dataRootSplashHtml() {
 //   内置模型 → resources/models（extraResources，只读分发）
 // 引擎只看 FUFUMIDI_MODELS_DIR（数据根目录）；内置模型通过 NTFS junction 透出（免管理员权限）
 function bundledModelsDir() {
-  const packaged = path.join(process.resourcesPath, 'models');
-  return fs.existsSync(packaged) ? packaged : path.join(__dirname, 'models');
+  return Paths.bundledModelsDir();
 }
 function userModelsDir() {
   return Paths.modelsDir();
@@ -742,11 +741,12 @@ function modelsDir() {
   return userModelsDir();
 }
 // 为内置模型的每个顶层「目录」创建 junction（已存在同名真实目录则跳过）。
-// 只处理目录：文件（如 basic_pitch_quant.onnx）由迁移复制，目录型 reparse 指向文件在目标更新后会变断链
 function linkBundledModels() {
   const from = bundledModelsDir(), to = userModelsDir();
   try {
     for (const name of fs.readdirSync(from)) {
+      // Repairs overlay damaged components in user data. Never point writes into the app.
+      if (name.toLowerCase() === "dettato") continue;
       const src = path.join(from, name);
       let st = null;
       try { st = fs.statSync(src); } catch (_) { continue; }

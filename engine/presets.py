@@ -82,7 +82,6 @@ def _migrate_legacy_once():
 #: ★ 契约：前端 `ViewTranscribe.currentModelKey()` 必须产出同一套键。
 #: 切模型时前端查这张表套用默认预设；用户在界面上指定过就写进 model_preset（见 set_model_preset）。
 MODEL_DEFAULT_PRESET = {
-    "basic":             "Basic Pitch · 最优",
     "yourmt3":            "YourMT3+ · 最优",
     "miros":              "MIROS · 最优",
     "dettato":            "Dettato",
@@ -93,6 +92,7 @@ MODEL_DEFAULT_PRESET = {
     "piano_pt":          "钢琴 · 最优",
     "aria":              "Aria-AMT · 最优",
     "transkun":          "Transkun · 最优",
+    "transkun_v2_aug":   "TransKun V2 Aug",
     "hft":               "hFT-Transformer · 最优",
     "separate":          "分离 · 最优",
 }
@@ -138,12 +138,7 @@ def _builtin_presets():
     u = DEFAULTS["universal"]
     p = DEFAULTS["piano"]
     s = DEFAULTS["separate"]
-    basic = {
-        "model": "basic",
-        "onset_threshold": 0.5, "frame_threshold": 0.3,
-        "minimum_note_length": 128.0,
-        "melodia": True,              # 主旋律强化开（关掉 = 界面的「低音增强」）
-        "min_freq": 0, "max_freq": 0,  # 0 = 不限制音高范围
+    common = {
         "tempo": 0,                   # 0 = 引擎默认 120（自动 BPM 优先）
         "perf": "quality",
         "denoise_mode": "off", "auto_bpm": True,
@@ -160,25 +155,25 @@ def _builtin_presets():
     sep = {k: v for k, v in s.items() if k in
            ("onset_threshold", "frame_threshold", "minimum_note_length", "midi_tempo")}
     return {
-        "Basic Pitch · 最优": {"mode": "universal", "params": dict(basic)},
-        "Dettato": {"mode": "universal", "params": {**basic, "model": "dettato", "dettato_parts": "adaptive"}},
+        "Dettato": {"mode": "universal", "params": {**common, "model": "dettato", "dettato_parts": "adaptive"}},
         "Piano CRNN · ONNX": {"mode": "piano", "params": {
             **piano, "model": "piano_onnx", "merge_gap_ms": 0, "min_pedal_ms": 120}},
-        "YourMT3+ · 最优": {"mode": "universal", "params": {**basic, "model": "yourmt3"}},
-        "MIROS · 最优": {"mode": "universal", "params": {**basic, "model": "miros"}},
+        "YourMT3+ · 最优": {"mode": "universal", "params": {**common, "model": "yourmt3"}},
+        "MIROS · 最优": {"mode": "universal", "params": {**common, "model": "miros"}},
         "MuScriptor · 最优": {
             "mode": "universal",
             "params": {
-                **basic,
+                **common,
                 "model": "muscriptor", "model_size": "medium",
                 "muscriptor_instruments": "adaptive",
-                #   auto_bpm 来自 basic，只在引擎没拿到官方节拍网格时兜底速度。
+                #   auto_bpm 来自通用设置，只在引擎没拿到官方节拍网格时兜底速度。
                 #   ★ 切规格不会把 model 写回 medium —— 见上面 _builtin_presets 的说明。
             },
         },
         "钢琴 · 最优": {"mode": "piano", "params": {**piano, "model": "piano_pt"}},
         "Aria-AMT · 最优": {"mode": "piano", "params": {**piano, "model": "aria"}},
         "Transkun · 最优": {"mode": "piano", "params": {**piano, "model": "transkun"}},
+        "TransKun V2 Aug": {"mode": "piano", "params": {**piano, "model": "transkun_v2_aug"}},
         "hFT-Transformer · 最优": {"mode": "piano", "params": {**piano, "model": "hft"}},
         "分离 · 最优": {
             "mode": "separate",
@@ -194,7 +189,7 @@ def _builtin_presets():
 
 
 #: 数据格式版本。改动结构时**只加迁移分支、不改老分支** —— 这样老用户的文件永远读得进来。
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _migrate_schema(data):
@@ -207,7 +202,7 @@ def _migrate_schema(data):
         · `presets`（用户预设）**一个都不动**。
     """
     v = data.get("schema_version") or 0
-    changed = v != SCHEMA_VERSION
+    changed = v < SCHEMA_VERSION
     if v < 3:
         builtin_names = set(_builtin_presets().keys())
         live = builtin_names | set((data.get("presets") or {}).keys())
@@ -217,6 +212,10 @@ def _migrate_schema(data):
         od = [n for n in (data.get("order") or []) if n in live]
         if od != list(data.get("order") or []):
             data["order"] = od or None
+    if v < 4:
+        from transcribe_migration import migrate_presets
+        migrate_presets(data)
+        data["schema_version"] = SCHEMA_VERSION
     return data, changed
 
 
@@ -251,8 +250,17 @@ def _write_file(data):
         data = dict(data or {})
         data["schema_version"] = SCHEMA_VERSION
         os.makedirs(os.path.dirname(PRESETS_FILE) or ".", exist_ok=True)
-        with open(PRESETS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        import tempfile
+        fd, temp = tempfile.mkstemp(dir=os.path.dirname(PRESETS_FILE) or ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp, PRESETS_FILE)
+        finally:
+            if os.path.exists(temp):
+                os.remove(temp)
         return True
     except Exception:
         return False

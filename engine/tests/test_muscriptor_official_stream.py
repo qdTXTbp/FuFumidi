@@ -226,6 +226,25 @@ def test_sampling_end_to_end_reaches_official_call(fake, tmp_path, monkeypatch):
     assert any("采样解码" in s for s in logs)
 
 
+def test_manual_parallel_batches_respect_upstream_prelude_contract(monkeypatch):
+    import engine_muscriptor as ms
+    import engine_memory
+    from types import SimpleNamespace
+    monkeypatch.setattr(engine_memory, "current", lambda: SimpleNamespace(cap=9000, low=False))
+
+    def transcribe(audio, batch_size=None, prelude_forcing=True):
+        if prelude_forcing and (batch_size or 1) > 1:
+            raise ValueError("batch_size > 1 disables prelude forcing")
+        return batch_size, prelude_forcing
+
+    model = SimpleNamespace(transcribe=transcribe)
+    for batch, expected in [(0, (None, True)), (1, (1, True)), (2, (2, False)), (4, (4, False))]:
+        params = dict(muscriptor_instruments="none", muscriptor_batch=batch)
+        assert transcribe("", **ms._transcribe_kwargs(model, "", params, None)) == expected
+    model._fu_compact = True
+    assert transcribe("", **ms._transcribe_kwargs(model, "", params, None)) == (1, True)
+
+
 def test_compact_decoding_respects_budget(monkeypatch):
     import engine_muscriptor as ms
     import engine_memory

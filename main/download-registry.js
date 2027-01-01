@@ -99,6 +99,11 @@ function start(spec = {}) {
 
   let settled = false;
   let lastText = '';
+  const metrics = require('./task-metrics').installMetrics();
+  const summarize = ok => {
+    const times = metrics.finish(ok);
+    if (times.length) h.log(require('./task-metrics').describe(times));
+  };
   const settle = (fn) => { if (settled) return; settled = true; fn(); };
 
   return {
@@ -108,17 +113,19 @@ function start(spec = {}) {
     isUserAbort: gate,
     progress(p) {
       if (settled) return;
+      metrics.progress(p);
       h.progress(normalize(p));
       const txt = textOf(p);
       if (txt && txt !== lastText) { lastText = txt; h.log(txt); }
     },
     log(line) { if (!settled && line) h.log(String(line)); },
-    done(result) { settle(() => h.done(result)); },
-    fail(err) { settle(() => h.fail(err)); },
+    done(result) { settle(() => { summarize(true); h.done(result); }); },
+    fail(err) { settle(() => { summarize(false); h.fail(err); }); },
     canceled(paused = false) {
       // 不可从任务中心取消的任务（下载桥接）没有 cancelable=true，h.cancel() 会被拒；
       // 用 markCanceled 如实终态化，不留一个永远 running 的幽灵任务。
       settle(() => {
+        summarize(false);
         if (typeof center.markCanceled === 'function') center.markCanceled(h.id, paused);
         else h.cancel();
       });

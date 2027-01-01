@@ -7,19 +7,19 @@ import { noteWindow } from '../src/core/note_window.js';
 import * as ranges from '../src/core/workbench_range.js';
 import * as meter from '../src/core/measure_map.js';
 import * as roll from '../src/core/roll_preview.js';
+import {rollSource} from '../src/core/roll-source.js';
 import * as scoreGestures from '../src/core/score-gestures.js';
 
 const text = path => readFileSync(new URL('../src/' + path, import.meta.url), 'utf8');
 const noop = () => {};
-const core = text('core/score.js').replace(/^import .*;$/gm, '').replace(/^export /gm, '');
-const jianpuData = compileFunction(core + '\nreturn jianpuData')();
+import {compileManual} from '../src/core/score-manual.js';
 
 function setup(view, app, exposed) {
   const watchers = [];
   const scope = {
     ...scoreGestures, libraryAudioElement: () => app.media || null,
     useLinked: () => app.linked || {choice:{value:{}},clock:{value:null}},
-    ...roll, ...meter, ...ranges, trackColorOf: (tr,i,opts) => tr.color || opts.seed + i, noteWindow, jianpuData, useAppStore: () => app,
+    ...roll, rollSource, ...meter, ...ranges, trackColorOf: (tr,i,opts) => tr.color || opts.seed + i, noteWindow, useAppStore: () => app,
     ref: value => ({value}), computed: getter => ({get value() { return (getter.get || getter)(); }}),
     watch: (source, fn) => watchers.push({source, fn}), defineProps: noop, useUpdateGuard: noop,
     onActivated: noop, onDeactivated: noop, onMounted: noop, onBeforeUnmount: noop,
@@ -49,7 +49,7 @@ function score() {
   const app = {currentSong:{song:song()}, curSec:0, seekSec(sec) { this.curSec = sec; }};
   const ui = setup('views/ViewScore.vue', app,
     'app,song,shared,selectBar,loopSelection,mode,opts,follow,paged,page,pageCount,scrollEl,scoreEl,splitOpen,splitContent,openScoreSplit,previewOpen,goToBar,currentBar,tickFollow,scorePageSvgs,onScoreClick,' +
-    'bind(bars){measureFlow=bars;tune=noteWindow([]);},get highlights(){return [...playingSet].map(n=>n.id).sort();}');
+    'bind(bars,notes=[]){measureFlow=bars;tune=noteWindow(notes);},get highlights(){return [...playingSet].map(n=>n.id).sort();}');
   ui.scrollEl.value = {isConnected:true,scrollTop:0,scrollTo:noop,
     getBoundingClientRect: () => ({top:0,bottom:200,height:200})};
   return ui;
@@ -159,10 +159,17 @@ test('numbered notation keeps chords, overlapping voices and rests distinct acro
   ui.mode.value = 'jianpu';
   ui.opts.multi = true;
   ui.follow.value = false;
-  const cell = id => ({querySelector: () => ({id,classList:{add:noop,remove:noop}})});
-  ui.scrollEl.value.querySelector = selector => ({
-    children:selector.includes('"0"') ? [cell('a'),cell('b')] : [cell('c')],
+  const model=compileManual(ui.song.value,{manual:'jianpu',multi:true});
+  const options={pageWidth:1500,scale:60};
+  const {svg,map}=model.render(0,model.paginate(options,false),options);
+  const ids=['a','b','c'];
+  const notes=[...map].map(([id,n])=>{
+    assert.ok(svg.includes('id="'+id+'"'));
+    const index=n.track===1?2:n.midi===60?0:1;
+    return {start:n.sourceTick,end:n.sourceEnd,node:{id:ids[index],classList:{add:noop,remove:noop}}};
   });
+  assert.equal(notes.length,3);
+  ui.bind([],notes);
   ui.tickFollow();
   assert.deepEqual(ui.highlights, ['a','b']);
   ui.onScoreClick({target:{closest:() => ({dataset:{tick:'480'}})}});

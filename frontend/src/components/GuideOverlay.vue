@@ -1,6 +1,6 @@
 <script setup>
 // Localized task directory and spotlight steps. The music workshop keeps its own progress.
-import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick, defineAsyncComponent } from 'vue';
 import { useListening } from '../stores/listening.js';
 import { TOUR_CURSOR, findGuideSteps, restoreTourCursor, spotlightBox, placeGuide } from '../core/guide_navigation.js';
 import { TOUR_PROGRESS, restoreGuideEntry } from '../core/startup_profile.js';
@@ -11,7 +11,17 @@ import { useAppStore } from '../stores/app';
 import LearningCenter from './LearningCenter.vue';
 import { getLang, t } from '../core/i18n.js';
 
+import { guideCatalog } from '../core/guide_catalog.js';
+import { locateStep } from '../core/guide_navigation.js';
+import { GOALS, listenForGuide, routeSuggestion } from '../core/guide_actions.js';
+import { useGuidePractice } from '../core/guide_interaction.js';
+
+const GuideExample=defineAsyncComponent(()=>import('./GuideExample.vue'));
+const collapsed=ref(false),dockRight=ref(null);
+let returnToPractice=false,unlisten;
+const props = defineProps({welcome:Boolean});
 const state = useAppStore();
+const returnFocus=document.activeElement;
 const { keys: shortcutKeys } = useShortcutHints();
 function guideKeys(text) {
   return text.replaceAll('Ctrl+Shift+T', shortcutKeys.value.tabReopen || t('最近关闭'))
@@ -25,137 +35,26 @@ const stepIdx = ref(0);
 const targetRect = ref(null);
 const targetMissing = ref(false);
 
-const CHAPTERS = computed(() => [
-  {
-    id: 'start', icon: 'home', title: t('认识 FuFumidi'), desc: t('六个入口、曲目标签和 Dot 助手'),
-    steps: [
-      { id: 'navigate', title: t('从哪里开始'), desc: t('听歌或看谱选「音乐」，修音符或做歌声选「工作台」，把录音转成 MIDI 或导出视频选「创作」。'),
-        selector: '.primary-rail .rail-items', fallback: '.primary-rail', route: '#/home' },
-      { id: 'tabs', title: t('查找和保留曲目'), desc: t('点顶栏的加号找曲目。双击临时标签可保留，右键可固定或分组。按 Ctrl+Shift+T 恢复刚关掉的标签。'),
-        selector: '.topbar', fallback: '.rail-items', route: '#/home' },
-      { id: 'dot', title: t('向 Dot 问路'), desc: t('点左下角的 Dot，试试询问如何导入 MIDI。需要执行操作时，先核对目标曲目、修改范围和权限。'),
-        selector: '[data-guide="dot"]', fallback: '.rail-items', route: '#/home' },
-      { id: 'help', title: t('随时回来继续'), desc: t('点问号或按 F1 打开引导。可搜索具体操作，也可进入音乐工坊，用练习曲边听边学。'),
-        selector: '[data-guide="topbar-help"]', fallback: '.rail-items', route: '#/home' },
-    ],
-  },
-  {
-    id: 'library', icon: 'music', title: t('音乐与双曲库'), desc: t('导入、播放、音频联动、瀑布流与乐谱'),
-    steps: [
-      { id: 'source', title: t('先选曲库'), desc: t('在「MIDI 曲库」和「音频曲库」之间切换。两边分别保留歌单、收藏和队列。浏览另一边时，当前曲目会继续播放。'),
-        selector: '.music-switch .sources', fallback: '.music-switch', route: '#/music?tab=play', preview: 'midi' },
-      { id: 'import', title: t('导入第一首 MIDI'), desc: t('点导入按钮，或把 MIDI 文件拖进曲库。单击选中，双击播放。可以把曲目拖入歌单，也能用右键菜单添加。'),
-        selector: '[data-guide="sidebar-import"]', fallback: '[data-guide="rail-sidebar"]', route: '#/music?tab=play', preview: 'sidebar' },
-      { id: 'local', title: t('添加本地音频'), desc: t('选「添加文件」或「文件夹」。默认只记录原文件位置，普通音频不参与云同步。移动文件后请在曲库中重新定位。'),
-        selector: '[data-audio-import]', fallback: '.music-switch .sources', route: '#/music?tab=play', preview: 'audio' },
-      { id: 'link', title: t('音频联动与 MIDI 对齐'), desc: t('打开「MIDI 联动」，选择音频和对应的 MIDI，调整偏移和锚点。选好可视化、练习或音游用途后点「确认关联」。声音只来自音频。'),
-        selector: '[data-audio-section="link"]', fallback: '.music-switch .group-tabs', route: '#/music?tab=play', preview: 'link' },
-      { id: 'views', title: t('演奏、可视化、卷帘与乐谱'), desc: t('回到 MIDI 曲库。在「演奏」里独奏或静音声部，用「卷帘」检查起音，在「乐谱」中跟随播放。'),
-        selector: '.music-switch .group-tabs', fallback: '.music-switch', route: '#/music?tab=play', preview: 'midi' },
-      { id: 'viz', title: t('试弹琴键和切换舞台'), desc: t('在瀑布流里单击琴键，或按住鼠标左键划过琴键。查看波形选仪表盘，换舞台选镜头石阶、云上回廊或光尾。'),
-        selector: '.viz-page .vc-head', fallback: '.music-switch .group-tabs', route: '#/music?tab=viz', preview: 'midi' },
-      { id: 'score', title: t('跟谱练习'), desc: t('选择声部和谱面样式，打开跟随播放。想把滚动乐谱做成视频，可到「创作 → 渲染」选择乐谱模板。'),
-        selector: '.score-toolbar', fallback: '.music-switch .group-tabs', route: '#/music?tab=score', preview: 'midi' },
-    ],
-  },
-  {
-    id: 'rhythm', icon: 'rhythm', title: t('六键音游'), desc: t('唱片选曲、六键练习、演出与复练'),
-    steps: [
-      { id: 'pick', title: t('拖动唱片选曲'), desc: t('进入「选曲」，拖动唱片轮盘或用滚轮切歌，W 和 S 也能切换。先选较低难度，再试自动演示。'),
-        selector: '#rh-tab-library', fallback: '.rh-tabs', route: '#/rhythm' },
-      { id: 'keys', title: t('练短按、和弦和长按'), desc: t('点问号进入「演奏指南」。默认左手 A S D，右手 J K L。两个亮键一起按，长按等进度填满再松开。'),
-        selector: '[data-rhythm-guide]', fallback: '.rh-tabs', route: '#/rhythm' },
-      { id: 'show', title: t('演出与延迟校准'), desc: t('在齿轮里选择经典竞技、剧院演出或未来光域。先校准设备和输入延迟，再调下落速度。需要时可减少动效。'),
-        selector: '[data-rhythm-options]', fallback: '.rh-tabs', route: '#/rhythm' },
-      { id: 'retry', title: t('回看成绩和复练'), desc: t('在成绩与回放里查看判定分布。回到薄弱小节慢速复练。需要改音符或编排演出时进入谱面工坊。'),
-        selector: '#rh-tab-history', fallback: '.rh-tabs', route: '#/rhythm' },
-    ],
-  },
-  {
-    id: 'playedit', icon: 'edit', title: t('编辑与人声'), desc: t('工程、卷帘、歌词、编排和三种人声工具'),
-    steps: [
-      { id: 'project', title: t('新建或打开工程'), desc: t('点「工程」新建或打开新版 .fufu 工程。旧版工程无法直接打开，改后缀也不能转换。保存时给新工程另取文件名。'),
-        selector: '[data-edit-project]', fallback: '[data-view="edit"]', route: '#/views?tab=edit' },
-      { id: 'roll', title: t('在大卷帘里编辑'), desc: t('拖动音符改变起点和音高，拖边缘改时值。需要检查器、量化、移调或其他工具时再展开。试完可撤销。'),
-        selector: '[data-guide="edit-canvas"]', fallback: '[data-editor-panel="roll"]', route: '#/views?tab=edit' },
-      { id: 'inspect', title: t('检查器与轨道'), desc: t('选中音符可精确改力度、起点和长度。打开检查器的轨道页，可给声部改名、换色。'),
-        selector: '.edit-view .et-insp', fallback: '[data-editor-panel="roll"]', route: '#/views?tab=edit' },
-      { id: 'lyrics', title: t('在编辑里对齐歌词'), desc: t('在编辑器中展开歌词轨，导入 LRC 或输入歌词，拖动歌词对齐音符。导出字幕前先检查第一句和末句。'),
-        selector: '.ly-strip, .lyr-toolbar', fallback: '[data-editor-panel="roll"]', route: '#/views?tab=edit&panel=lyrics' },
-      { id: 'arrange', title: t('切到编排时间线'), desc: t('点「编排」移动或裁剪片段，拖音频边角调淡入淡出。双击 MIDI 片段可回卷帘。按 Esc 取消拖动。'),
-        selector: '[data-editor-panel="arrange"]', fallback: '[data-view="edit"]', route: '#/views?tab=edit&panel=arrange' },
-      { id: 'slice', title: t('切片与音 MAD 采样'), desc: t('在编排的「工具」中打开「音 MAD 采样」，选音频轨后拖选波形。按键试听切片，确认后另存或加入轨道。'),
-        selector: '.arr-tool-toggle', fallback: '[data-editor-panel="arrange"]', route: '#/views?tab=edit&panel=arrange' },
-      { id: 'analysis', title: t('用分析定位难点'), desc: t('查看调性、和弦和密度报告。找到密集小节后回编辑器，缩小练习范围再复听。'),
-        selector: '[data-view="analyze"]', fallback: '.studio-heading', route: '#/views?tab=analyze' },
-      { id: 'singer', title: t('调教用 DiffSinger'), desc: t('在调教卷帘选歌手，导入 MIDI 或画音符，填词后先试唱一句。音符属性、参数曲线和渲染按需展开。'),
-        selector: '[data-guide="roll-choose"], [data-guide="sing-tools"]', fallback: '[data-view="singer"]', route: '#/views?tab=singer&singTab=editor' },
-      { id: 'training', title: t('制作和盲听声库'), desc: t('在「歌手与训练 → 本机制库」检查环境和授权的歌唱干声。先做诊断，再训练。盲听时用未参加训练和验证的授权词谱。'),
-        selector: '[data-guide="ds-local"]', fallback: '[data-guide="sing-tab-training"], [data-view="singer"]', route: '#/views?tab=singer&singTab=training' },
-      { id: 'cover', title: t('翻唱用 RVC'), desc: t('对已有歌声换音色。整首混音先分离人声和伴奏，干声可以跳过分离。选择授权音色，试听短段再混音导出。'),
-        selector: '.cv-nav', fallback: '[data-view="cover"]', route: '#/views?tab=cover' },
-      { id: 'speech', title: t('台词合成用 GPT-SoVITS'), desc: t('选本机角色，添加有授权的参考语音及原文。输入台词并逐句试听，确认后导出 WAV 或加入编排。'),
-        selector: '[data-view="dialogue"]', fallback: '[data-dialogue]', route: '#/views?tab=dialogue' },
-    ],
-  },
-  {
-    id: 'create', icon: 'create', title: t('转录与创作'), desc: t('选引擎、复核音符、识谱、渲染和格式转换'),
-    steps: [
-      { id: 'engines', title: t('按素材选择引擎'), desc: t('混合录音或人声选「通用识别」，纯钢琴选「钢琴专用」。需要先分离或修复时选「音频处理」。'),
-        selector: '.tr-modes', fallback: '[data-view="transcribe"]', route: '#/transcode?tab=transcribe' },
-      { id: 'queue', title: t('添加录音并运行'), desc: t('把录音拖入队列，选择已下载的模型。先用短片段试跑，按需调节阈值和降噪。切换页面后可在任务中心看进度。'),
-        selector: '[data-guide="audio-drop"]', fallback: '.tr-modes', route: '#/transcode?tab=transcribe' },
-      { id: 'review', title: t('转录后去哪里校对'), desc: t('转录完成后点「校对与编排」。已有 MIDI 时可点右侧「创作工程」，选择「当前曲目」或打开文件，进入音符复核、速度地图和版本对照。'),
-        selector: '[data-creation-open]', fallback: '[data-view="transcribe"]', route: '#/transcode?tab=transcribe' },
-      { id: 'score-input', title: t('识别图片或 PDF 乐谱'), desc: t('选择「识谱」，添加乐谱图片或 PDF，核对页序和识别参数。导出 MIDI 或 MusicXML 前检查节拍、反复与声部。'),
-        selector: '.sc-dropzone', fallback: '[data-view="score"]', route: '#/transcode?tab=score' },
-      { id: 'render', title: t('渲染音频和视频'), desc: t('渲染页可导出音频、分轨或视频。「可视化模板」中可以选择瀑布流、仪表盘、石阶、光尾或滚动乐谱。先预览短段再导出。'),
-        selector: '#ve-visual, #ve-spectrum', fallback: '[data-render-tab="single"], [data-view="convert"]', route: '#/transcode?tab=convert' },
-      { id: 'format', title: t('转换格式并查看记录'), desc: t('添加文件，选择目标格式和输出位置。原文件保留，完成后点「本次记录」查找结果。'),
-        selector: '[data-fc-choose]', fallback: '[data-view="format"]', route: '#/transcode?tab=format' },
-    ],
-  },
-  {
-    id: 'resources', icon: 'box', title: t('资源与存储'), desc: t('下载模型、声库和音色，管理插件与磁盘'),
-    steps: [
-      { id: 'models', title: t('找到对应的模型'), desc: t('模型管理按用途分类。先看模型的适用范围、大小和安装状态，再按需下载。缺少依赖时先查看提示。'),
-        selector: '.vm-tab', fallback: '.rc-tab.on', route: '#/resources?tab=model' },
-      { id: 'bank', title: t('歌声、变声与台词资源'), desc: t('选 DiffSinger 歌手、RVC 音色或 GPT-SoVITS 角色。打开来源查看许可和使用条件，按需安装，先用短句试听。'),
-        selector: '[data-guide="vm-tab-ds"]', fallback: '.rc-tab.on', route: '#/resources?tab=model&m=ds' },
-      { id: 'instruments', title: t('更换 MIDI 播放音色'), desc: t('音色工坊提供内置合成器和 SoundFont 音色库。试听后再应用，播放同一小节比较变化。'),
-        selector: '.sf-card.active-card', fallback: '.rc-tab.on', route: '#/resources?tab=soundfonts' },
-      { id: 'plugins', title: t('查看插件权限'), desc: t('在插件中心核对来源、版本和权限，只启用可信插件。发生异常时先停用最近加入的插件，再查看日志。'),
-        selector: '[data-guide="rc-plugins-tab"]', fallback: '.rc-tabs', route: '#/resources?tab=plugins' },
-      { id: 'space', title: t('检查磁盘占用'), desc: t('打开存储治理查看各类占用。优先清理可重建缓存，先确认文件归属，再处理模型或草稿。'),
-        selector: '[data-guide="rc-storage-tab"]', fallback: '.rc-tabs', route: '#/resources?tab=storage' },
-    ],
-  },
-  {
-    id: 'appearance', icon: 'palette', title: t('外观、任务与设置'), desc: t('调整界面、追踪任务、设置关闭行为'),
-    steps: [
-      { id: 'look', title: t('调整界面与壁纸'), desc: t('点调色板设置主题、字号、密度和界面缩放。使用壁纸时可调整背景强度，想少些动画可打开减弱动态。'),
-        selector: '[data-guide="topbar-wallpaper"]', fallback: '.primary-rail', route: '#/home' },
-      { id: 'tasks', title: t('跟踪后台任务'), desc: t('点底部任务中心查看转录、渲染、下载和训练。展开任务能看进度与日志，已完成的任务可查看输出。'),
-        selector: '[data-guide="task-center-btn"]', fallback: '[data-guide="topbar-settings"]', route: '#/home' },
-      { id: 'exit', title: t('选关闭窗口后的行为'), desc: t('默认每次询问。点关闭后可选最小化到托盘或退出应用，勾选「记住我的选择」后一直沿用。可在「设置 → 功能 → 关闭主窗口时」改回每次询问。'),
-        selector: '[data-guide="topbar-settings"]', fallback: '.primary-rail', route: '#/home' },
-      { id: 'shortcuts', title: t('查找设置和快捷键'), desc: t('在设置里搜索功能或录制快捷键。保存后试一次新按键。忘记引导快捷键时，点问号也能继续。'),
-        selector: '[data-guide="topbar-settings"]', fallback: '.primary-rail', route: '#/home' },
-    ],
-  },
-]);
+const CHAPTERS = computed(() => guideCatalog(t));
 const entry = restoreGuideEntry(CHAPTERS.value.map(c => c.id), getLang(), resumeId.value);
 const cursor=ref(null);
 try { cursor.value=restoreTourCursor(CHAPTERS.value, localStorage.getItem(TOUR_CURSOR)); } catch {}
-const mode = ref(!resumeId.value && cursor.value ? 'catalog' : entry.mode);
+const mode = ref(resumeId.value ? entry.mode : props.welcome ? 'welcome' : 'catalog');
+const suggestion=computed(()=>mode.value==='catalog'?routeSuggestion(CHAPTERS.value,location.hash):null);
+const goals=computed(()=>GOALS.flatMap(([c,s])=>{
+  const chapter=CHAPTERS.value.findIndex(x=>x.id===c), group=CHAPTERS.value[chapter];
+  const at=group?.steps.findIndex(x=>x.id===s);
+  return at>=0 ? [{chapter,at,icon:group.icon,key:c+'.'+s,title:group.steps[at].title}] : [];
+}));
 const query=ref(''), mask=ref(null), lessonCard=ref(null), search=ref(null), cardStyle=ref({});
 const matches=computed(()=>findGuideSteps(CHAPTERS.value,query.value,guideKeys));
 const resumeLabel=computed(()=>cursor.value && CHAPTERS.value[cursor.value.chapter]?.steps[cursor.value.step]?.title);
 const library=useListening();
-let stay=false;
+const usingFallback=ref(false);
 const doneChapters = ref(entry.done);
 const chapter = computed(() => CHAPTERS.value[chapterIdx.value] || CHAPTERS.value[0]);
 const step = computed(() => chapter.value.steps[stepIdx.value] || chapter.value.steps[0]);
+const stepKey=computed(()=>chapter.value.id+'.'+step.value.id);
 const overallDone = computed(() => doneChapters.value.length);
 const overallPct = computed(() => Math.round((overallDone.value / CHAPTERS.value.length) * 100));
 const isDone = (id) => doneChapters.value.includes(id);
@@ -169,7 +68,13 @@ function detach() {
 }
 function layout() {
   const root=mask.value, card=lessonCard.value;
-  if (!anchor || !root || !card || mode.value!=='lesson') return;
+  if(!root||!card||mode.value!=='lesson')return;
+  if(dockRight.value!==null||collapsed.value){
+    const left=dockRight.value?root.clientWidth-card.offsetWidth-12:12;
+    cardStyle.value={left:Math.max(0,left)+'px',top:Math.max(0,root.clientHeight-card.offsetHeight-12)+'px',transform:'none'};
+    return;
+  }
+  if(!anchor)return;
   if(!anchor.isConnected || !anchor.getClientRects().length){
     detach();
     targetRect.value=null;
@@ -178,7 +83,8 @@ function layout() {
     return;
   }
   const w=root.clientWidth, h=root.clientHeight;
-  const box=spotlightBox(anchor.getBoundingClientRect(), w, h, root.getBoundingClientRect().width/w);
+  const scale=root.getBoundingClientRect().width/w;
+  const box=spotlightBox(anchor.getBoundingClientRect(), w, h, scale);
   if(!box && performance.now()<until){
     clearTimeout(measureTimer);
     measureTimer=setTimeout(layout,130);
@@ -190,6 +96,19 @@ function layout() {
   // mounting or its model counts change. Always move if they cover the target.
   const cur=cardStyle.value, x=parseFloat(cur.left),y=parseFloat(cur.top);
   const cw=card.offsetWidth,ch=Math.ceil(card.getBoundingClientRect().height/(root.getBoundingClientRect().width/w));
+  // In the search lesson people immediately click the first result. Reserve
+  // the result together with the input, but keep the highlight on the input.
+  if(box && handsOn.value && stepKey.value==='resources.models'){
+    const result=visible('.vm-card');
+    const row=result&&spotlightBox(result.getBoundingClientRect(),w,h,scale);
+    if(row){
+      const left=Math.min(row.left,box.left), top=Math.min(row.top,box.top);
+      const bounds={left,top,width:Math.max(row.left+row.width,box.left+box.width)-left,
+        height:Math.max(row.top+row.height,box.top+box.height)-top};
+      cardStyle.value=placeGuide(bounds,{width:w,height:h},{width:cw,height:ch});
+      return;
+    }
+  }
   if(box && x>=0 && y>=0 && x+cw<=w && y+ch<=h &&
     (x+cw+8<=box.left || y+ch+8<=box.top || x>=box.left+box.width+8 || y>=box.top+box.height+8))return;
   cardStyle.value=placeGuide(box,{width:w,height:h},{width:cw,height:ch});
@@ -198,18 +117,49 @@ function queueLayout() {
   cancelAnimationFrame(raf);
   raf=requestAnimationFrame(layout);
 }
+function visible(selector,match){
+  if(!selector)return null;
+  return [...document.querySelectorAll(selector)].find(node=>{
+    if(match&&!match(node))return false;
+    if(!node.getClientRects().length || node.offsetWidth<2 || node.offsetHeight<2 ||
+      node.closest('[inert],[hidden],[aria-hidden="true"]') || getComputedStyle(node).visibility!=='visible')return false;
+    return !node.checkVisibility || node.checkVisibility({opacityProperty:true,visibilityProperty:true});
+  });
+}
+function retryTarget(){
+  detach();
+  until=performance.now()+1800;
+  targetMissing.value=false;
+  if(step.value.route && location.hash!==step.value.route)location.hash=step.value.route;
+  nextTick(measureTarget);
+}
+function lessonTarget(item){
+  return resolve(item).target;
+}
+function followTarget(){
+  if(mode.value!=='lesson')return;
+  const next=lessonTarget(step.value)||visible(step.value.fallback);
+  if(next!==anchor){
+    detach();
+    // The routed page can still be fading in. Do not declare its target
+    // unavailable on the first frame of a transition.
+    if(next)until=performance.now()+900;
+    measureTarget();
+  }
+  else if(anchor)queueLayout();
+}
 function measureTarget() {
   if (mode.value!=='lesson') return;
-  const visible=selector=>[...document.querySelectorAll(selector)].find(node=>
-    node.getClientRects().length && node.offsetWidth>=2 && node.offsetHeight>=2 &&
-    !node.closest('[inert]') && getComputedStyle(node).visibility!=='hidden');
+  clearTimeout(measureTimer);
   const item=step.value;
-  const primary=visible(item.selector);
+  const primary=lessonTarget(item);
   if (!primary && performance.now()<until) {
     measureTimer=setTimeout(measureTarget,130);
     return;
   }
-  anchor=primary || (item.fallback && visible(item.fallback));
+  anchor=primary || visible(item.fallback);
+  usingFallback.value=!primary;
+  if(anchor?.matches(':disabled,[aria-disabled="true"]'))usingFallback.value=true;
   if (!anchor) { targetRect.value=null;targetMissing.value=true;return; }
   anchor.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
   layout();
@@ -222,8 +172,15 @@ function measureTarget() {
   measureTimer=setTimeout(layout,350);
 }
 const activeStep=computed(()=>mode.value==='lesson'?step.value:null);
+const {handsOn,minimized,instruction,practiced,completed,record,context,resolve,otherQueue,resetTarget}=useGuidePractice({state,library,stepKey,activeStep,measure:followTarget,find:visible});
 watch(()=>activeStep.value?.preview, (preview,_,cleanup)=>{
   if(!preview)return;
+  if(preview==='player'){
+    const wasOpen=state.playerbarOpen;
+    state.playerbarOpen=true;
+    cleanup(()=>{if(state.playerbarOpen)state.playerbarOpen=wasOpen;});
+    return;
+  }
   const before={mode:library.prefs.mode,tab:library.prefs.tab,sidebar:state.sidebarOpen};
   const audio=preview==='audio'||preview==='link';
   // A preview is temporary. Do not start playback, import files or alter queues.
@@ -231,15 +188,16 @@ watch(()=>activeStep.value?.preview, (preview,_,cleanup)=>{
   if(audio)library.prefs.tab=preview==='link'?'link':'library';
   if(preview==='sidebar')state.sidebarOpen=true;
   cleanup(()=>{
-    if(stay)return;
+    if(preview==='sidebar'&&state.sidebarOpen)state.sidebarOpen=before.sidebar;
+    if(library.prefs.mode!==(audio?'audio':'midi') || (audio && library.prefs.tab!==(preview==='link'?'link':'library')))return;
     library.prefs.mode=before.mode;library.prefs.tab=before.tab;
-    if (preview==='sidebar')state.sidebarOpen=before.sidebar;
   });
 });
 watch(activeStep, s=>{
   detach();
   targetRect.value=null;
-  targetMissing.value=false;
+  targetMissing.value=usingFallback.value=collapsed.value=false;
+  dockRight.value=null;
   cardStyle.value={};
   if(!s)return;
   cursor.value={chapter:chapterIdx.value,step:stepIdx.value};
@@ -253,19 +211,52 @@ watch(activeStep, s=>{
   });
 });
 function tryStep() {
-  stay=true;
-  if (activeStep.value?.preview)library.savePrefs();
-  const el=anchor;
-  close();
-  nextTick(()=>{ if(el?.isConnected) el.focus?.({preventScroll:true}); });
+  dockRight.value=null;collapsed.value=false;
+  handsOn.value=!handsOn.value;
+  if(handsOn.value && !anchor){
+    until=performance.now()+1800;
+    targetMissing.value=false;
+    nextTick(measureTarget);
+  }else nextTick(queueLayout);
+  const el=handsOn.value?anchor:lessonCard.value?.querySelector('[data-tour-try]');
+  nextTick(()=>{ if(el?.isConnected)el.focus?.({preventScroll:true}); });
 }
 function goStep(n) {
+  const live=handsOn.value;
   stepIdx.value = Math.max(0, Math.min(chapter.value.steps.length - 1, n));
+  if(live)handsOn.value=true;
 }
 function openChapter(i, at=0) {
   query.value='';
   chapterIdx.value = i; stepIdx.value = at; mode.value = 'lesson';
 }
+function startGoal(key){
+  const pair=locateStep(CHAPTERS.value,key);
+  if(!pair)return;
+  handsOn.value=false;
+  resetTarget();
+  openChapter(pair.chapter,pair.step);
+  handsOn.value=true;
+}
+function fromAcademy(key){
+  resumeId.value=undefined;
+  if(key)startGoal(key);
+  else mode.value='catalog';
+}
+function startExample(){
+  returnToPractice=handsOn.value;
+  mode.value='example';
+}
+function leaveExample(){
+  mode.value='lesson';
+  if(returnToPractice)handsOn.value=true;
+}
+function dock(){
+  dockRight.value=dockRight.value===null?
+    (lessonCard.value?.getBoundingClientRect().left||0)<window.innerWidth/2:!dockRight.value;
+  nextTick(queueLayout);
+}
+watch(collapsed,()=>nextTick(queueLayout));
 function saveProgress() { try { localStorage.setItem(TOUR_PROGRESS, JSON.stringify(doneChapters.value)); } catch (e) {} }
 function finishChapter() {
   const id = chapter.value.id;
@@ -281,12 +272,30 @@ function markSeen() {
   try { localStorage.setItem(SEEN_KEY, '1'); localStorage.setItem(DONE_KEY, '1'); } catch (e) {}
   try { window.fuBridge && window.fuBridge.saveSettings && window.fuBridge.saveSettings({ guide_done: true }); } catch (e) {}
 }
-function close() { markSeen(); state.ui.guideOpen = false; }
+function close() {
+  const restore=mask.value?.contains(document.activeElement);
+  markSeen(); state.ui.guideOpen=false;
+  if(restore)nextTick(()=>{if(returnFocus?.isConnected) returnFocus.focus?.({preventScroll:true});});
+}
 function startNext() {
   if (cursor.value) return openChapter(cursor.value.chapter,cursor.value.step);
   const i = CHAPTERS.value.findIndex((c) => !doneChapters.value.includes(c.id)); openChapter(i >= 0 ? i : 0); }
 function onKey(e) {
-  if (e.isComposing || document.querySelector('[data-window-close][open]'))return;
+  if(e.isComposing||e.keyCode===229||e.defaultPrevented||document.querySelector('dialog[open],[data-guide-run="true"]'))return;
+  if(mode.value==='example'){
+    if(e.key==='Escape'&&!document.querySelector('[data-guide-example] [data-dragging="true"]')){
+      e.preventDefault();e.stopPropagation();leaveExample();
+    }
+    return;
+  }
+  if(handsOn.value){
+    if(e.key==='Escape'&&mask.value?.contains(e.target)){
+      e.preventDefault();e.stopPropagation();
+      if(collapsed.value)collapsed.value=false;
+      else tryStep();
+    }
+    return;
+  }
   if(mode.value==='catalog' && e.key==='Escape' && query.value){
     e.preventDefault();e.stopImmediatePropagation();query.value='';search.value?.focus();return;
   }
@@ -304,20 +313,46 @@ function onKey(e) {
     }
   }
 }
-onMounted(() => { window.addEventListener('keydown', onKey, true); window.addEventListener('resize', queueLayout); window.addEventListener('scroll',queueLayout,true); });
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize',queueLayout);window.removeEventListener('scroll',queueLayout,true);detach(); });
+onMounted(() => { unlisten=listenForGuide(state,startGoal);window.addEventListener('keydown', onKey, true); window.addEventListener('resize', queueLayout); window.addEventListener('scroll',queueLayout,true); });
+onBeforeUnmount(() => { unlisten?.();window.removeEventListener('keydown', onKey, true); window.removeEventListener('resize',queueLayout);window.removeEventListener('scroll',queueLayout,true);detach(); });
 </script>
 
 <template>
   <Teleport to="body">
-    <div ref="mask" class="guide-mask" :class="{ 'no-target': mode !== 'lesson' || !targetRect }" @click.self="close">
+    <div ref="mask" class="guide-mask" :class="{ 'no-target': mode !== 'lesson' || !targetRect, 'hands-on':handsOn, 'guide-aside':handsOn&&minimized }" @click.self="close">
       <div v-if="mode === 'lesson' && targetRect" class="guide-ring" :style="{ left: targetRect.left + 'px', top: targetRect.top + 'px', width: targetRect.width + 'px', height: targetRect.height + 'px' }"></div>
 
-      <LearningCenter v-if="mode === 'academy'" :resume-id="resumeId" @tour="resumeId = undefined; mode = 'catalog'" @close="close" />
+      <section v-if="mode==='welcome'||mode==='goals'" class="guide-card guide-start" v-focus-trap role="dialog" aria-modal="true" aria-labelledby="greeting" data-guide-welcome>
+        <div class="guide-top">
+          <div><span class="guide-eyebrow">FUFUMIDI</span><h2 id="greeting">{{ mode==='welcome'?t('欢迎使用 FuFumidi'):t('想先做什么？') }}</h2></div>
+          <button class="icon-btn" :title="t('跳过')" :aria-label="t('跳过')" @click="close"><Icon name="close" :size="16"/></button>
+        </div>
+        <template v-if="mode==='welcome'">
+          <p>{{t('在音乐里播放和看谱，在工作台编辑，在创作里把录音转成 MIDI。模型和音色可以按需下载。')}}</p>
+          <p>{{guideKeys(t('可随时跳过，按 F1 或点问号继续。'))}}</p>
+        </template>
+        <div v-else class="guide-goals">
+          <button v-for="g in goals" :key="g.key" :data-guide-goal="g.key" type="button" @click="startGoal(g.key)">
+            <Icon :name="completed.includes(g.key)?'check':g.icon" :size="17"/>{{g.title}}
+          </button>
+        </div>
+        <div class="guide-bottom">
+          <button class="btn ghost sm" @click="close">{{t('稍后再说')}}</button>
+          <button v-if="mode==='welcome'" class="btn sm" data-tour-skip-intro @click="mode='goals'">{{t('跳过介绍')}}</button>
+          <button class="btn primary sm" @click="mode=mode==='welcome'?'goals':'catalog'">{{mode==='welcome'?t('选择目标'):t('所有章节')}}</button>
+        </div>
+      </section>
+      <GuideExample v-else-if="mode==='example'" :playing="!!(state.playing||state.studioPlaying)" @back="leaveExample" @done="record('playedit.roll')" />
+      <LearningCenter v-else-if="mode === 'academy'" :resume-id="resumeId" @tour="fromAcademy" @close="close" />
       <section v-else-if="mode === 'catalog'" v-focus-trap class="guide-card guide-catalog" role="dialog" aria-modal="true" aria-labelledby="guide-title" data-guide-directory>
         <div class="guide-top">
           <div><span class="guide-eyebrow">FUFUMIDI GUIDE</span><h2 id="guide-title">{{ t('新手引导') }}</h2></div>
           <button class="icon-btn" :title="t('跳过')" :aria-label="t('跳过')" @click="close"><Icon name="close" :size="16" /></button>
+        </div>
+        <div class="guide-quick">
+          <button type="button" class="btn sm" @click="mode='goals'">{{t('选择目标')}}</button>
+          <button v-if="suggestion" type="button" class="btn ghost sm" @click="openChapter(suggestion.chapter,suggestion.step)">{{t('当前页')}} · {{suggestion.title}}</button>
+          <span>{{t('实操完成')}} {{completed.length}}</span>
         </div>
         <div class="guide-search">
           <Icon name="search" :size="16"/>
@@ -361,10 +396,14 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); wind
         </div>
       </section>
 
-      <section v-else-if="mode === 'lesson'" ref="lessonCard" class="guide-card guide-lesson" :style="cardStyle" v-focus-trap
-        role="dialog" aria-modal="true" aria-labelledby="guide-step-title" :data-tour-step="chapter.id+'-'+step.id">
+      <section v-else-if="mode === 'lesson'" ref="lessonCard" class="guide-card guide-lesson" :class="{'practice-compact':handsOn&&instruction&&!targetMissing&&!usingFallback,'guide-collapsed':collapsed}" :style="cardStyle" v-focus-trap
+        role="dialog" :aria-modal="!handsOn" :aria-label="collapsed?step.title:undefined" :aria-labelledby="collapsed?undefined:'guide-step-title'" :data-tour-step="chapter.id+'-'+step.id">
         <div class="guide-top">
-          <button class="guide-back" @click="mode = 'catalog'; targetRect = null"><Icon name="back" :size="13" /> {{ t('章节') }}</button>
+          <button v-if="!collapsed" class="guide-back" @click="mode = 'catalog'; targetRect = null"><Icon name="back" :size="13" /> {{ t('章节') }}</button>
+          <div v-if="handsOn" class="guide-actions">
+            <button type="button" class="btn ghost sm" data-tour-collapse :aria-expanded="!collapsed" @click="collapsed=!collapsed">{{collapsed?t('展开提示'):t('收起提示')}}</button>
+            <button type="button" class="icon-btn" data-tour-move :title="t('移到另一侧')" :aria-label="t('移到另一侧')" @click="dock">↔</button>
+          </div>
           <button class="icon-btn" :title="t('跳过')" :aria-label="t('跳过')" @click="close"><Icon name="close" :size="16" /></button>
         </div>
         <div class="guide-ch-line">{{ chapter.title }}<span>{{ stepIdx + 1 }} / {{ chapter.steps.length }}</span></div>
@@ -376,16 +415,34 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); wind
           <span class="guide-ico"><Icon :name="chapter.icon" :size="20" /></span>
           <div aria-live="polite"><h2 id="guide-step-title">{{ step.title }}</h2><p>{{ guideKeys(step.desc) }}</p></div>
         </div>
-        <div class="guide-hint" v-if="targetMissing">{{ t('当前布局未显示这个控件。可先返回普通视图，再从目录重试。') }}</div>
+        <div v-if="practiced" role="status" class="guide-hint guide-success"><Icon name="check" :size="14"/> {{t('实操完成')}}</div>
+        <div v-else-if="instruction && handsOn" class="guide-hint" aria-live="polite">{{t(instruction)}}</div>
+        <div v-if="stepKey==='create.engines'" class="guide-hint" data-guide-gpu-help>{{t('显存占用不能证明正在加速。看结果行的实际设备和日志，区分手选 CPU、缺少 GPU 依赖和显存不足后的回退。')}}</div>
+        <div v-if="!handsOn && !practiced && completed.includes(stepKey)" class="guide-hint">{{t('已练过')}}</div>
+        <button v-if="otherQueue" type="button" class="btn sm" @click="resetTarget">{{t('改用当前队列')}}</button>
+        <div v-if="!practiced && !context && (targetMissing || usingFallback)" class="guide-hint">
+          <template v-if="stepKey==='create.review'">{{t('还没有可复核的结果。可先用已有 MIDI 练习校对，这不会完成转录任务。')}}</template>
+          <template v-else-if="stepKey==='create.run'">{{t('优先选择已就绪的模型并添加待转录的文件。已有结果可直接校对或重试入库。')}}</template>
+          <template v-else-if="stepKey==='create.takes'">{{t('当前曲目只有一个版本。请先打开双版本转录结果。')}}</template>
+          <template v-else-if="stepKey==='playedit.training'">{{t('请切到桌面版，检查声库制作组件。也可从「歌手与训练」进入本机制库。')}}</template>
+          <template v-else-if="stepKey==='create.listen'">{{t('请先在该曲的转录结果中点「校对与编排」。')}}</template>
+          <template v-else-if="['library.viz','library.score'].includes(stepKey)&&!state.currentSong">{{t('请先选择一首 MIDI。')}}</template>
+          <template v-else-if="['playedit.roll','playedit.inspect'].includes(stepKey)">{{t('请先打开 MIDI 或创建工程。')}}</template>
+          <template v-else>{{ t('当前布局未显示这个控件。可先返回普通视图，再从目录重试。') }}</template>
+          <button class="btn ghost sm" @click="retryTarget">{{t('重新定位')}}</button>
+        </div>
+        <button v-if="['playedit.roll','create.queue','create.engines','create.run','create.review','create.listen'].includes(stepKey)" type="button" data-tour-example class="btn sm guide-sample" @click="startExample">
+          <Icon name="music" :size="14"/>{{t('用练习 MIDI 校对')}}
+        </button>
         <div class="guide-bottom">
-          <button type="button" class="btn sm" data-tour-try @click="tryStep">{{ t('去操作') }}</button>
+          <button type="button" class="btn sm" data-tour-try :aria-pressed="handsOn" @click="tryStep">{{ handsOn?t('回到引导'):t('去操作') }}</button>
           <div class="guide-actions">
             <button class="btn ghost sm" @click="prevStep">{{ stepIdx === 0 ? t('章节') : t('上一步') }}</button>
             <button v-if="stepIdx < chapter.steps.length - 1" class="btn primary sm" data-tour-next @click="nextStep">{{ t('下一步') }} <Icon name="forward" :size="13" /></button>
             <button v-else class="btn primary sm" data-tour-finish @click="finishChapter">{{ t('完成本章') }} <Icon name="check" :size="13" /></button>
           </div>
         </div>
-        <div class="guide-foot">{{ guideKeys(t('← → 切换步骤 · Esc 暂停 · F1 返回引导')) }}</div>
+        <div class="guide-foot" v-if="!handsOn">{{ guideKeys(t('← → 切换步骤 · Esc 暂停 · F1 返回引导')) }}</div>
       </section>
 
       <section v-else class="guide-card guide-catalog" role="dialog" v-focus-trap aria-modal="true" :aria-label="t('全部章节已完成')">
@@ -479,4 +536,34 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', onKey, true); wind
 .guide-back,.guide-card button {cursor:pointer;}
 .guide-card :focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
 .guide-card input:focus-visible {outline:none;}
+.guide-start p {line-height:1.7;color:var(--text2);margin:var(--sp-4) 0;}
+.guide-goals {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:var(--sp-2);margin:var(--sp-4) 0;}
+.guide-goals button {display:flex;align-items:center;gap:var(--sp-2);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-md);padding:var(--sp-3);text-align:left;color:var(--text);font-size:var(--fs-sm);}
+.guide-goals button:hover,.guide-goals button:focus-visible {border-color:var(--accent-sky);color:var(--accent-sky);}
+.guide-quick {display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-3);font-size:var(--fs-xs);color:var(--text2);}
+.guide-quick span {margin-inline-start:auto;}
+.guide-mask.hands-on {background:transparent;pointer-events:none;}
+.guide-mask.hands-on .guide-card {pointer-events:auto;max-height:min(54vh,450px);}
+.guide-mask.hands-on .guide-ring {box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-sky) 25%,transparent);}
+.guide-success {color:var(--accent-sky);}
+.guide-mask.guide-aside {visibility:hidden;}
+/* Leave the workspace available while the user is performing a task. */
+.guide-lesson.practice-compact {padding:var(--sp-3);}
+.guide-lesson.practice-compact .guide-progress,
+.guide-lesson.practice-compact .guide-step p,
+.guide-lesson.practice-compact .guide-step .guide-ico {display:none;}
+.guide-lesson.practice-compact .guide-step h2 {font-size:var(--fs-md);margin:0;}
+.guide-lesson.practice-compact .guide-ch-line {display:none;}
+.guide-lesson.practice-compact .guide-step,
+.guide-lesson.practice-compact .guide-hint,
+.guide-lesson.practice-compact .guide-bottom {margin-block:var(--sp-1);}
+.guide-lesson.practice-compact .guide-top {margin-bottom:var(--sp-1);}
+.guide-bottom,.guide-actions {flex-wrap:wrap;}
+.guide-lesson.guide-collapsed{width:max-content;max-width:calc(100vw - 24px);padding:var(--sp-1);}
+.guide-lesson.guide-collapsed>:not(.guide-top){display:none}
+.guide-lesson.guide-collapsed .guide-top{margin:0}
+.guide-card .guide-top,.guide-card .guide-actions,.guide-bottom{flex-wrap:wrap}
+.guide-card .btn,.guide-goals button{height:auto;white-space:normal;overflow-wrap:anywhere}
+.guide-sample{margin:var(--sp-1) 0;color:var(--ui-link)}
+@media (prefers-reduced-motion:reduce){.guide-card,.guide-ring,.guide-mask,.guide-mask *{animation:none!important;transition:none!important}}
 </style>

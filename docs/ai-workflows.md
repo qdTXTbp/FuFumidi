@@ -20,10 +20,10 @@
 
 ### 离线示例 · Basic Pitch
 
-[Python 适配器](../scripts/examples/ai-basic-pitch.py) 供源码版用户和接入开发者试跑。需要本机已有 basic-pitch、随包的 nmp.onnx 和 onnxruntime。将下方两个绝对路径换为自己的 Python 解释器和脚本位置，再把整行填到自备程序配置中。
+[Python 适配器](../scripts/examples/ai-dettato.py) 供源码版用户和接入开发者试跑。需要源码目录中的内置 Dettato 组件和含 CPU Torch 的 Python 环境。将下方两个绝对路径换为自己的 Python 解释器和脚本位置，再把整行填到自备程序配置中。
 
 ```json
-["D:/audio/python.exe","-I","-B","D:/src/FuFumidi/scripts/examples/ai-basic-pitch.py","--tempo","120"]
+["D:/audio/python.exe","-I","-B","D:/src/FuFumidi/scripts/examples/ai-dettato.py"]
 ```
 
 1. 打开创作助手，选 AI 替代转录，选择一小段带间歇的清晰单旋律 WAV。这个示例只读任务目录里的副本，不调用云端。它仅用于音频转录，忽略文字提示与随机种子。每个输入独立启动一次 Python。

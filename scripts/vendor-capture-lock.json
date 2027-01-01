@@ -1,0 +1,9 @@
+{
+  "PORTAUDIO-LICENSE.txt": "8360456d5a6437d96a1cd57df68f44c444b599c597daa47cc0ea029c1d2fb0a4",
+  "sounddevice.py": "db3bfdb3b71c934a6fb169aab41e61a90fd1d1491aa03fccc97e8e895d3c2b58",
+  "_sounddevice.py": "d9b58ccf74bdb1c2487eed3cdd47a367f252929cc5079090ebd343b779483531",
+  "_sounddevice_data/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "sounddevice-0.5.3.dist-info/licenses/LICENSE": "b6eea21bbafbaf7a2177e492f1be6b5efc6f4e708b1980773de51cdaa52f8211",
+  "_sounddevice_data/portaudio-binaries/libportaudio64bit.dll": "433b77811ed6a2509cd15d9af826335c458cd0ef5f424b02b97597c74e170462",
+  "_sounddevice_data/portaudio-binaries/README.md": "b3cb053566b6f38c38bdf4822e53f8f8a2a377e05c503fdd69c52e5d1c6c104c"
+}

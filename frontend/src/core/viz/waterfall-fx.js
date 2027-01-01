@@ -1,26 +1,32 @@
+import { intervalTree, nextLive, visitWindow } from '../event-window.js';
+import {sourceIndex,indexedWindow} from '../midi-index.js';
 import { ensurePm, noise, pedalRelease, vizTrackColor } from '../viz.js';
-import { noteColorOf, mixHex } from './state/colors.js';
+import { frameColorResolver, mixHex } from './state/colors.js';
 import { keyCentre, keyMotion, clip } from './piano.js';
 
 // Keep *all* attacks even on repeated or overlapping keys. The prefix max lets
 // us seek past old polyphony without losing a long note under a later short one.
-export function indexPerformance(song,pedal) {
+export function indexPerformance(song,pedal,bounds=null) {
   const result = new Map();
   if (!song?.tracks) return result;
-  const sustain = pedal ? pedalRelease(song) : null;
+  const sustain = pedal && !bounds ? pedalRelease(song) : null;
   const melodic = song.tracks.filter(t => t.notes?.length);
   song.tracks.forEach((track,i) => {
     if (!track.notes?.length) return;
     const trackIndex = melodic.length > 1 ? melodic.indexOf(track) : undefined;
     const color = vizTrackColor(song,i);
-    for (const n of track.notes || []) {
+    const derived=bounds?sourceIndex(track.notes):null;
+    function add(n,j) {
       const pitch=n.midi;
-      if (!Number.isInteger(pitch) || pitch<21 || pitch>108 || n.muted || n.vel===0 || !(n.end>n.start)) continue;
+      if (!Number.isInteger(pitch) || pitch<21 || pitch>108 || n.muted || n.vel===0 || !(n.end>n.start)) return;
       if (!result.has(pitch)) result.set(pitch,[]);
       const start=song.baseSec(n.start), up=song.baseSec(n.end);
+      const release=pedal&&derived?.sustained?derived.sustained[j]:sustain?sustain(n,track):n.end;
       result.get(pitch).push({pitch, trackIndex, channel:(n.ch??track.ch??0)&15, color, vel:n.vel??90, tick:n.start,
-        upTick:n.end, start, up, end:sustain?song.baseSec(sustain(n,track)):up});
+        upTick:n.end, start, up, end:release===n.end?up:song.baseSec(release)});
     }
+    if(derived)indexedWindow(track.notes,derived,pedal,bounds.from,bounds.to,add);
+    else track.notes.forEach(add);
   });
   for (const list of result.values()) {
     list.sort((a,b)=>a.start-b.start || (a.trackIndex??0)-(b.trackIndex??0));
@@ -30,23 +36,12 @@ export function indexPerformance(song,pedal) {
       item.end=Math.max(item.up,Math.min(item.end,nextStrike.get(item.channel)??Infinity));
       nextStrike.set(item.channel,item.start);
     }
-    let last=0;
-    for (let i=0;i<list.length;i++) {
-      const item=list[i];
-      last=Math.max(last,item.end);
-      item.until=last;
-    }
+    Object.defineProperty(list,'windowIndex',{value:intervalTree(list)});
   }
   return result;
 }
 export function firstVisible(list, time) {
-  let lo=0,hi=list.length;
-  while (lo<hi) {
-    const mid=(lo+hi)>>1;
-    if (list[mid].until<time) lo=mid+1;
-    else hi=mid;
-  }
-  return lo;
+  return nextLive(list,list.windowIndex,time,0,true);
 }
 
 function shape(ctx,x,y,w,h,cut,style) {
@@ -204,6 +199,7 @@ export function performanceFrame(ctx,layout,index,song,tick,seconds,speed,fx,opt
   const ppq=clip(+fx.scrollSpeed||1,.25,4)*top/10;
   const atTick=useTicks?song.secToTick(seconds):tick;
   const horizon=useTicks?song.baseSec(atTick+(top/ppq)*song.tpb):seconds+top/speed;
+  const colorFor=frameColorResolver(fx);
   const byVelocity=(fx.colorMode||fx.colorBy)==='vel';
   function event(n,now,column,manual=false) {
     const {pitch,start}=n;
@@ -216,7 +212,7 @@ export function performanceFrame(ctx,layout,index,song,tick,seconds,speed,fx,opt
     // Cache only within the current pitch and frame. Track identity and
     // velocity colour changes still take effect at the exact event time.
     if(!column.color || column.track!==n.trackIndex || column.base!==n.color || (byVelocity && column.vel!==n.vel)) {
-      column.color=noteColorOf(fx,n);
+      column.color=colorFor(n);
       column.track=n.trackIndex;
       column.base=n.color;
       column.vel=n.vel;
@@ -243,10 +239,7 @@ export function performanceFrame(ctx,layout,index,song,tick,seconds,speed,fx,opt
     const x=keyCentre(m,layout);
     if (x<0 || x>width) continue;
     const column={};
-    for(let i=firstVisible(list,seconds-1.1);i<list.length && list[i].start<=horizon;i++) {
-      const n=list[i];
-      if (n.end>=seconds-1.1) event(n,seconds,column);
-    }
+    visitWindow(list,list.windowIndex,seconds-1.1,horizon,n=>event(n,seconds,column));
   }
   const hand=opts.hand;
   if (hand) for (const item of hand.gestures) event(item,hand.time,{},true);

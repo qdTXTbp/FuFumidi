@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { safeExtractAllTo } = require('./zip-safe');
+const Offline = require('./update-offline');
 
 // Electron has one main process. Keep ownership across awaits and through the
 // hand-off to PowerShell. The next process is guarded by its startup token.
@@ -85,6 +86,10 @@ function allowedFile(relative) {
       || relative.split('/').some((part) => !part || part === '.' || part === '..' || /[. ]$/.test(part)
         || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) return false;
   const lower = relative.toLowerCase();
+  // This subdirectory is reserved exclusively for our fixed offline payload.
+  if (lower === Offline.PREFIX || lower.startsWith(Offline.PREFIX + '/')) {
+    return Offline.inventory().some(g => g.files.some(e => g.stage + '/' + e.path === relative));
+  }
   return ROOT_FILES.has(lower) || /^locales\/[a-z0-9-]+\.pak$/.test(lower)
     || lower.startsWith('resources/app.asar.unpacked/');
 }
@@ -297,7 +302,11 @@ async function recoverInterrupted(app) {
   let result;
   try {
     result = JSON.parse(fs.readFileSync(path.join(root, '.fufumidi-update-result.json'), 'utf8').replace(/^\uFEFF/, ''));
-  } catch (_) { return false; }
+  } catch (error) {
+    if (error.code === 'ENOENT') Offline.resume(root, () => require('./paths').dataRoot());
+    return false;
+  }
+  if (result.phase === 'complete') Offline.resume(root, () => require('./paths').dataRoot());
   // rollbackFailed is not terminal: a file lock held by AV/indexing at the first
   // rollback attempt can prevent Restore-ProgramFiles from finishing. Retry the
   // same journaled rollback on the next launch after the lock is released.
@@ -327,6 +336,8 @@ async function verifyStartup({ app, dataRoot, db }) {
   if (state.token !== token || state.version !== app.getVersion()
       || path.resolve(dataRoot).toLowerCase() !== path.resolve(state.dataRoot).toLowerCase()) throw new Error('Update startup mismatch');
   checkRuntimeRequirements(root, app.getAppPath ? app.getAppPath() : path.join(root, 'resources', 'app.asar'));
+  const offline = Offline.applicable(state.version);
+  if (offline) Offline.preflight(root, dataRoot);
   if (state.database) {
     const digest = fs.readFileSync(path.join(work, 'database.sha256'), 'utf8');
     await db.verifyUpdateDatabase(state.database, digest);
@@ -334,10 +345,10 @@ async function verifyStartup({ app, dataRoot, db }) {
   fs.accessSync(dataRoot, fs.constants.R_OK);
   const status = await db.status();
   if (!status.ok || (state.previousDbMode === 'sqlite' && status.mode !== 'sqlite')) throw new Error('Unable to open library');
-  return { work, token };
+  return offline ? { work, token, offlineDataRoot: dataRoot } : { work, token };
 }
 
-async function acknowledge({ work, token, db }) {
+async function acknowledge({ work, token, db, offlineDataRoot }) {
   fs.writeFileSync(path.join(work, 'ready'), token, { flag: 'wx' });
   const deadline = Date.now() + 15000;
   const result = path.join(path.dirname(work), '.fufumidi-update-result.json');
@@ -358,6 +369,7 @@ async function acknowledge({ work, token, db }) {
     }
     if (record.phase === 'complete') {
       db.commitUpdate();
+      if (offlineDataRoot) Offline.resume(path.dirname(work), () => offlineDataRoot);
       delete process.env.FUFUMIDI_UPDATE_WORK;
       delete process.env.FUFUMIDI_UPDATE_TOKEN;
       return;

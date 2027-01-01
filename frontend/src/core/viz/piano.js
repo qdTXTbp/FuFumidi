@@ -69,67 +69,73 @@ export function crossedKeys(layout, a, b) {
 }
 
 export function pianoInput(getLayout, attack, release, now = () => performance.now()/1000) {
-  let id = null, owner, last, held = null;
-  const gestures = [];
-  const point = (event, layout) => {
-    const r = owner.getBoundingClientRect();
-    return { x: (event.clientX-r.left)*layout.width/r.width, y: (event.clientY-r.top)*layout.height/r.height };
-  };
-  function change(midi) {
-    if ((held?.pitch ?? null) === midi) return;
-    const t = now();
-    if (held) {
-      held.end = t;
-      release(held.handle);
-      held.handle = null;
-      held = null;
+  const touches=new Map();
+  let gestures=[];
+  function point(event,layout,owner){
+    const r=owner.getBoundingClientRect();
+    return {x:(event.clientX-r.left)*layout.width/r.width,y:(event.clientY-r.top)*layout.height/r.height};
+  }
+  function change(contact,midi){
+    if((contact.held?.pitch??null)===midi)return;
+    const t=now();
+    if(contact.held){
+      contact.held.end=t;
+      release(contact.held.handle);
+      contact.held.handle=null;
+      contact.held=null;
     }
-    if (midi != null) {
-      const { handle, velocity } = attack(midi);
-      held = { pitch:midi, start:t, end:Infinity, vel:velocity, handle };
-      gestures.push(held);
+    if(midi!=null){
+      const {handle,velocity}=attack(midi);
+      contact.held={pitch:midi,start:t,end:Infinity,vel:velocity,handle};
+      gestures.push(contact.held);
     }
   }
-  function stop(ev) {
-    if (id == null || (ev?.pointerId != null && ev.pointerId !== id)) return;
-    const old = id;
-    id = null;
-    change(null);
-    if (owner?.hasPointerCapture?.(old)) owner.releasePointerCapture(old);
-    owner = last = null;
+  function stop(ev){
+    const id=ev?.pointerId;
+    const contact=touches.get(id);
+    if(!contact)return;
+    touches.delete(id);
+    change(contact,null);
+    try{
+      if(contact.owner.hasPointerCapture?.(id))contact.owner.releasePointerCapture(id);
+    }catch{}
   }
-  function down(e) {
-    const layout = getLayout();
-    if (e.button !== 0 || id != null || !layout || e.isPrimary === false) return;
-    owner = e.currentTarget;
-    last = point(e, layout);
-    const midi = pickKey(layout,last.x,last.y);
-    if (midi == null) { owner = last = null; return; }
+  function down(e){
+    const layout=getLayout();
+    if(e.button!==0 || touches.has(e.pointerId) || !layout)return;
+    const owner=e.currentTarget;
+    const last=point(e,layout,owner);
+    const midi=pickKey(layout,last.x,last.y);
+    if(midi==null)return;
     e.preventDefault();
-    id = e.pointerId;
-    owner.setPointerCapture?.(id);
-    change(midi);
+    const contact={owner,last,held:null};
+    touches.set(e.pointerId,contact);
+    try{owner.setPointerCapture?.(e.pointerId);}catch{touches.delete(e.pointerId);return;}
+    change(contact,midi);
   }
-  function move(e) {
-    if (id !== e.pointerId) return;
-    const layout = getLayout();
-    if (!layout || !(e.buttons & 1)) return stop(e);
-    for (const sample of [...(e.getCoalescedEvents?.() || []), e]) {
-      const p = point(sample,layout);
-      for (const m of crossedKeys(layout,last,p)) change(m);
-      last = p;
+  function move(e){
+    const contact=touches.get(e.pointerId);
+    if(!contact)return;
+    const layout=getLayout();
+    if(!layout || !(e.buttons&1))return stop(e);
+    for(const sample of [...(e.getCoalescedEvents?.()||[]),e]){
+      const p=point(sample,layout,contact.owner);
+      for(const m of crossedKeys(layout,contact.last,p))change(contact,m);
+      contact.last=p;
     }
   }
-  function snapshot() {
-    const time = now();
-    while (gestures.length && gestures[0].end < time-1.2) gestures.shift();
-    return { time, gestures };
+  function snapshot(){
+    const time=now();
+    if(gestures.some(g=>g.end<time-1.2))gestures=gestures.filter(g=>g.end>=time-1.2);
+    return {time,gestures};
   }
-  function reset() { stop(); gestures.length = 0; }
-  return { down, move, stop, snapshot, reset };
+  function reset(){
+    for(const pointerId of touches.keys())stop({pointerId});
+    gestures.length=0;
+  }
+  return {down,move,stop,snapshot,reset};
 }
 
-// Sample the key from event time, independent of the frame rate and seek path.
 export function keyMotion(age, duration, velocity, tail = 0, sustain = 0) {
   if (age < 0) return { press:0, light:0 };
   const v = clip(velocity / 127, 0, 1);
@@ -147,11 +153,14 @@ export function keyMotion(age, duration, velocity, tail = 0, sustain = 0) {
 export function autoQuality() {
   let tier = 2, epoch = 0, slow = 0, fast = 0, frames = 0;
   return (time, interval, mode) => {
-    if (mode !== 'auto' || interval <= 0 || interval > 300 || !epoch) {
+    // Keep sustained GPU contention in the sample. Only a genuine gap
+    // (background tab, paused playback or system resume) resets the window.
+    const gap = interval <= 0 || interval > 1500;
+    if (mode !== 'auto' || gap || !epoch) {
       epoch = time;
       frames = slow = fast = 0;
       if (mode !== 'auto') return mode === 'low' ? 0 : mode === 'medium' ? 1 : 2;
-      if (interval <= 0 || interval>300) return tier;
+      if (gap) return tier;
     }
     frames++;
     if (interval > 22) slow++;

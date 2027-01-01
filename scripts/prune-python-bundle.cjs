@@ -18,7 +18,7 @@
  *   include/            : CPython 头文件（Python.h），只有编译 C 扩展时需要
  *
  * 删完请务必跑一次导入自检（脚本末尾会提示命令）：
- *   resources\python\python.exe -c "import numpy, scipy, librosa, soundfile, pretty_midi, mido, yaml, PIL, onnxruntime, basic_pitch, torch"
+ *   resources\python\python.exe -c "import numpy, scipy, librosa, soundfile, pretty_midi, mido, yaml, PIL, onnxruntime, safetensors, torch"
  */
 const fs = require('fs');
 const path = require('path');
@@ -135,5 +135,5 @@ if (failed.length) {
 }
 if (!DRY) {
   console.log('下一步：跑一次导入自检 ——');
-  console.log('  "' + path.join(ROOT, 'python.exe') + '" -c "import numpy, scipy, librosa, soundfile, pretty_midi, mido, yaml, PIL, onnxruntime, basic_pitch"');
+  console.log('  "' + path.join(ROOT, 'python.exe') + '" -c "import numpy, scipy, librosa, soundfile, pretty_midi, mido, yaml, PIL, onnxruntime, safetensors"');
 }

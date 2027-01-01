@@ -13,13 +13,15 @@ const props = defineProps({
 });
 const state = useAppStore();
 
+// Player.currentSec already maps the audio clock through the tempo scale.
+const axis = computed(() => props.song ? timelineOfSong(props.song) : null);
+const songTick = computed(() => Math.max(0, Math.round(props.song?.secToTick(state.curSec || 0) || 0)));
 const smpteText = computed(() => {
   const s = props.song;
   const fps = (s && s.smpte && s.smpte.fps) || props.videoFps || 25;
   if (!s) return '00:00:00:00';
   try {
-    const tick = Math.max(0, Math.round(s.secToTick((state.curSec || 0) / (state.tempo || 1))));
-    return timecodeOfTick(timelineOfSong(s), tick, fps);
+    return timecodeOfTick(axis.value, songTick.value, fps);
   } catch (e) {
     const sec = Math.max(0, state.curSec || 0);
     const totalFrames = Math.round(sec * fps);
@@ -31,8 +33,8 @@ const smpteText = computed(() => {
 });
 const posText = computed(() => {
   const s = props.song; if (!s) return '1:1';
-  const tick = Math.max(0, Math.round(s.secToTick(state.curSec / (state.tempo || 1))));
-  try { return formatBarBeat(timelineOfSong(s), tick); } catch (e) {
+  const tick = songTick.value;
+  try { return formatBarBeat(axis.value, tick); } catch (e) {
     const tpb = s.tpb || 480;
     const sig = (s.sigMap && s.sigMap[0]) ? s.sigMap[0].num : 4;
     const per = tpb * sig;
@@ -44,3 +46,8 @@ const posText = computed(() => {
   <span class="st-i">{{ t('位置') }} <b>{{ posText }}</b></span>
   <span class="st-i">SMPTE <b>{{ smpteText }}</b></span>
 </template>
+
+<style scoped>
+.st-i b { display:inline-block; font-family:var(--mono); font-variant-numeric:tabular-nums; }
+.st-i:first-child b { min-width:7ch; }
+</style>

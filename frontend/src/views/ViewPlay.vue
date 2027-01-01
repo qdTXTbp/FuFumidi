@@ -10,6 +10,15 @@ import NumSlider from '../components/NumSlider.vue';
 const app = useAppStore();
 const state = app;
 const currentSong = computed(() => app.currentSong);
+const takeTitle=key=>key==='performance'?t('原演奏'):
+  t('智能编排')+(key.startsWith('arranged_')?' '+key.slice(9):'');
+async function exportCurrentTake(){
+  const s=currentSong.value;
+  if(!s?.__bytes||!s.versions)return;
+  const name=s.name.replace(/_(?:原演奏|智能编排)$/,'')+'_'+takeTitle(s.versions.active)+'.mid';
+  const res=await window.fuBridge?.saveBinary({name,data:s.__bytes,saveCopy:true});
+  if(res&&!res.ok&&res.error)app.toast(res.error,'warn');
+}
 const toggleTrackMute = (i) => app.toggleTrackMute(i);
 const toggleTrackSolo = (i) => app.toggleTrackSolo(i);
 const setTrackVol = (i, v) => app.setTrackVol(i, v);
@@ -56,6 +65,17 @@ function panStyle(i) {
     </div>
 
     <!-- 空状态 -->
+    <div v-if="!state.isAudio&&currentSong?.versions?.takes.length>1" class="take-strip" data-guide="song-versions">
+      <div class="take-tabs" role="group" :aria-label="t('曲目版本')">
+        <button v-for="v in currentSong.versions.takes" :key="v.id" class="btn sm" :class="{primary:v.id===currentSong.versions.active}"
+          :disabled="currentSong.__switching" :aria-pressed="v.id===currentSong.versions.active" @click="app.switchTake(v.id)">
+          {{v.id==='performance'?'A':'B'}} · {{takeTitle(v.id)}}<small v-if="v.step"> · 1/{{v.step*4}} · {{v.strength}}%</small><span v-if="v.edited"> · {{t('已编辑')}}</span>
+        </button>
+      </div>
+      <small v-if="currentSong.versions.active!==currentSong.versions.primary">{{t('本地版本，联动原音前请核对时间映射。')}}</small>
+      <button class="btn sm ghost" @click="exportCurrentTake"><Icon name="download" :size="14"/>{{t('导出当前版本')}}</button>
+    </div>
+
     <div v-if="!currentSong" class="empty card">
       <div class="empty-ic"><Icon name="music" :size="34" /></div>
       <b>{{ t('还没有载入曲目') }}</b>
@@ -131,6 +151,11 @@ function panStyle(i) {
 </template>
 
 <style scoped>
+.take-strip,.take-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2)}
+.take-strip{padding-block:var(--sp-2);gap:var(--sp-3)}
+.take-strip small{font-size:var(--fs-sm);opacity:.8}
+.take-strip>button{margin-inline-start:auto}
+
 .page { width: 100%; min-width: 0; }
 .audio-preview {
   display: flex;

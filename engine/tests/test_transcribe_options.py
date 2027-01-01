@@ -77,7 +77,7 @@ def test_builtin_presets_keep_expected_shape():
 
 def test_builtin_denoise_off_by_default():
     b = P._builtin_presets()
-    for name in ("Basic Pitch · 最优", "MuScriptor · 最优", "钢琴 · 最优", "分离 · 最优"):
+    for name in ("Dettato", "MuScriptor · 最优", "钢琴 · 最优", "分离 · 最优"):
         assert b[name]["params"].get("denoise_mode") == "off"
 
 

@@ -14,7 +14,7 @@
 #
 # ★ 仅本地打包用；正式出包（npm run dist:win）走 electron-builder.yml。
 appId: com.fufumidi.app
-electronVersion: 37.10.3
+electronVersion: 38.8.6
 productName: FuFumidi
 npmRebuild: false
 directories:
@@ -27,7 +27,34 @@ asarUnpack:
   - "renderer/vendor/jssynth/**"
   - "renderer/dist/vendor/js-synth/**"
 files:
-  - "**/*"
+  - "LICENSE"
+  - "package.json"
+  - "main.js"
+  - "main/**"
+  - "preload.js"
+  - "preload-splash.js"
+  - "plugin-contract.js"
+  - "plugin-host.js"
+  - "plugin-worker.js"
+  - "plugin-sandbox-context.js"
+  - "plugins/**"
+  - "shared/mcp-*.json"
+  - "integrity.js"
+  - "runtime-requirements.json"
+  - "renderer/dist/**"
+  - "renderer/vendor/soundfonts/**"
+  - "renderer/edit-guide.html"
+  - "engine/**"
+  - "!engine/_*.txt"
+  - "!engine/_render_*.py"
+  - "!engine/requirements-ci.txt"
+  - "!engine/requirements-dev.txt"
+  - "!engine/singing/openutau/native/linux-*/**"
+  - "!engine/singing/openutau/native/osx/**"
+  - "!engine/singing/openutau/native/win-arm64/**"
+  - "!engine/singing/openutau/native/win-x86/**"
+  - "!engine/vendor_format/**"
+  - "!**/*.{pfx,p12,pem,key,pdb,sqlite,log,pending,part,bak}"
   - "!dist/**"
   - "!.git/**"
   - "!_artifacts/**"
@@ -79,14 +106,63 @@ extraResources:
   # VC++ 2015-2022 x64 运行库：干净 Windows 不自带，缺了 torch/onnxruntime 直接加载失败
   - from: "resources/vcredist"
     to: vcredist
+    filter:
+      - "concrt140.dll"
+      - "msvcp140_1.dll"
+      - "msvcp140_2.dll"
+      - "msvcp140_atomic_wait.dll"
+      - "msvcp140_codecvt_ids.dll"
+      - "msvcp140.dll"
+      - "vccorlib140.dll"
+      - "vcomp140.dll"
+      - "vcruntime140_1.dll"
+      - "vcruntime140_threads.dll"
+      - "vcruntime140.dll"
   - from: "resources/models"
     to: models
+    filter:
+      - "msst-manifest.json"
+      - "piano_transcription/note_F1=0.9677_pedal_F1=0.9186.pth"
+      - "audio-tagger/README.md"
+      - "audio-tagger/model.int8.onnx"
+      - "audio-tagger/class_labels_indices.csv"
+      - "audio-tagger-ced/README.md"
+      - "audio-tagger-ced/model.int8.onnx"
+      - "audio-tagger-ced/class_labels_indices.csv"
+      - "dettato/dettato-2.0.1-py3-none-any.whl"
+      - "dettato/dettato/config.json"
+      - "dettato/dettato/model.safetensors"
+      - "dettato/dettato-grouper/config.json"
+      - "dettato/dettato-grouper/model.safetensors"
+      - "dettato/dettato-evidence/config.json"
+      - "dettato/dettato-evidence/model.safetensors"
+      - "dettato/dettato-drums/config.json"
+      - "dettato/dettato-drums/model.safetensors"
+      - "dettato/LICENSE"
+      - "dettato/NOTICE"
+      - "dettato/cards.json"
   # G2p 神经网络模型（13 个 g2p-*.zip，共 25MB）：歌词 → 音素的多音字消歧
   - from: "resources/g2p"
     to: g2p
+    filter:
+      - "g2p-arpabet-plus.zip"
+      - "g2p-arpabet.zip"
+      - "g2p-de-marzipan.zip"
+      - "g2p-de.zip"
+      - "g2p-es.zip"
+      - "g2p-fil.zip"
+      - "g2p-fr-millefeuille.zip"
+      - "g2p-fr.zip"
+      - "g2p-it.zip"
+      - "g2p-ja-mono.zip"
+      - "g2p-ko.zip"
+      - "g2p-pt.zip"
+      - "g2p-ru.zip"
   # 可选 Rust 核心：缺失时 main/rust.js 自动降级为纯 JS 路径
   - from: "resources/rust-core"
     to: rust-core
+    filter:
+      - "fufumidi-core.exe"
   - from: "resources/elevate.exe"
     to: elevate.exe
   - from: "build/icon.png"

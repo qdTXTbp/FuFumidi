@@ -5,7 +5,8 @@ import Icon from '../components/Icon.vue';
 import SynthVoiceLab from '../components/SynthVoiceLab.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
-import { setActiveSoundfontRef, tryDefaultGm } from '../audio.js';
+import { setActiveSoundfontRef, tryDefaultGm, getSynth, ensureAudio, playbackSource,
+  setManualPreset, applySoundfont, readyForMidi } from '../audio.js';
 import { t, getLang } from '../core/i18n.js';
 import { orderList, isPinned, togglePin, loadUserMeta } from '../core/usermeta.js';
 import CatalogOrderMenu from '../components/CatalogOrderMenu.vue';
@@ -33,7 +34,21 @@ const customs = ref([]);
 const sfDir = ref('');
 const loading = ref(false);
 const busySf = ref(false);          // 大音色加载遮罩（解析需短暂占用主线程）
-const activePath = ref('internal');   // 当前启用的音色来源（'internal' 或 SF2 路径）
+const selectedPath=ref('internal');
+const activePath=computed(()=>playbackSource.value.source || (playbackSource.value.status==='idle'?selectedPath.value:''));
+const choices=computed(()=>{
+  if(!playbackSource.value.preset)return [];
+  const presets=getSynth()?._sf2Presets;
+  return [...(presets||[])].sort((a,b)=>a-b).map(k=>({
+    key:k,text:Math.floor(k/128)+' / '+(k%128)+'  '+(presets.names?.get(k)||'')
+  }));
+});
+function hearPreset(){
+  const {ctx,synth}=ensureAudio();
+  if(ctx.state==='suspended')void ctx.resume();
+  synth.preview(60,undefined,94,.68);
+}
+   // 当前启用的音色来源（'internal' 或 SF2 路径）
 const defaultGm = ref(true);           // P0-5：启动时自动加载内置 GM 音色（设置 default_gm）
 const prog = reactive({});            // 下载进度 { id: { percent, active, error } }
 let offProg = null;
@@ -148,7 +163,7 @@ async function refresh() {
 async function loadActive() {
   try {
     const s = await settings.load() || {};
-    activePath.value = (s && s.active_soundfont) || 'internal';
+    selectedPath.value = (s && s.active_soundfont) || 'internal';
     defaultGm.value = (s && s.default_gm) !== false;
   } catch (e) {}
 }
@@ -170,22 +185,13 @@ async function enable(item) {
   }
   busySf.value = true;
   try {
-    let r = await setActiveSoundfontRef(item.path);
-    // 首次失败：等一小段（音频上下文/刚下载完成就绪）自动重试一次
-    if (!(r && r.using === 'sf2')) {
-      await new Promise(res => setTimeout(res, 400));
-      r = await setActiveSoundfontRef(item.path);
-    }
-    if (r && r.using === 'sf2') {
-      await settings.save({ active_soundfont: item.path });
-      activePath.value = item.path;
-      toast(t('已启用音色「') + sfName(item) + t('」'), 'ok');
-    } else {
-      // 加载失败：回退默认合成器并提示具体原因，避免“显示已启用实则未生效”
-      await settings.save({ active_soundfont: 'internal' });
-      activePath.value = 'internal';
-      toast(t('「') + sfName(item) + t('」加载失败，已回退默认合成器：') + ((r && r.error) || t('未知原因')) + t('。可重启应用后再试一次。'), 'warn');
-    }
+    const r=await setActiveSoundfontRef(item.path);
+    if(r?.superseded)return;
+    if(r?.ok && r.using==='sf2'){
+      const saved=await settings.save({active_soundfont:item.path});
+      if(saved?.ok)selectedPath.value=item.path;
+      toast(saved?.ok?t('已启用音色「')+sfName(item)+t('」'):t('已临时启用，设置保存失败'),saved?.ok?'ok':'warn');
+    }else toast(t('音色加载失败，请在音色工坊重新选择')+' · '+(r?.error||''),'warn');
   } finally {
     busySf.value = false;
   }
@@ -194,7 +200,7 @@ async function enable(item) {
 async function enableInternal() {
   await settings.save({ active_soundfont: 'internal', default_gm: false });
   await setActiveSoundfontRef('internal');
-  activePath.value = 'internal';
+  selectedPath.value = 'internal';
   defaultGm.value = false;
   toast(t('已使用默认合成器（并关闭内置 GM 自动加载）'), 'ok');
 }
@@ -268,11 +274,13 @@ async function importLocal() {
 }
 
 async function removeItem(item) {
-  const isActiveNow = isActive(item);
+  if(isActive(item)){
+    toast(t('请先切换音色，再删除当前音色库'),'warn');
+    return;
+  }
   const r = await (bridge.sfWorkshop.remove(item.id));
   if (r && r.ok) {
     toast(t('已删除音色「') + sfName(item) + t('」'), 'ok');
-    if (isActiveNow) { await settings.save({ active_soundfont: 'internal' }); setActiveSoundfontRef('internal'); activePath.value = 'internal'; toast(t('已回退到默认合成器'), 'warn'); }
     await refresh();
   } else {
     toast(t('删除失败：') + ((r && r.error) || ''), 'error');
@@ -293,31 +301,33 @@ function openOfficial(item) {
 
 async function preview(item) {
   previewBuf[item.id] = true;
-  const prev = activePath.value;
+  const {ctx,synth}=ensureAudio();
+  if(ctx.state==='suspended')void ctx.resume();
+  busySf.value=true;
+  let previous,generation;
   try {
-    busySf.value = true;
-    const r = await setActiveSoundfontRef(item.path);
-    if (!r || r.using !== 'sf2') throw new Error((r && r.error) || t('音色不可用'));
-    const { getSynth, getCtx } = await import('../audio.js');
-    const ctx = getCtx(); const syn = getSynth();
-    if (syn && ctx) {
-      if (ctx.resume) ctx.resume();
-      await new Promise(res => setTimeout(res, 60));
-      syn.preview(67, 0, 100, 0.5);   // G4 钢琴
-      setTimeout(() => syn.preview(72, 0, 100, 0.5), 300);
-      setTimeout(() => syn.preview(76, 0, 100, 0.7), 600);
+    await readyForMidi();
+    previous=synth.soundfont.source;
+    if(previous!==item.path && app.playing){
+      toast(t('请暂停播放后试听其他音色库'),'warn');
+      return;
     }
-    toast(t('已预览「') + sfName(item) + t('」音色'), 'ok');
-  } catch (e) {
-    toast(t('预览失败：') + String(e.message || e), 'error');
-  } finally {
-    previewBuf[item.id] = false;
-    busySf.value = false;
-    // 预览后恢复原选择，不影响用户当前使用的音色
-    setActiveSoundfontRef(prev || 'internal');
+    if(previous!==item.path){
+      const result=await applySoundfont(item.path);
+      if(!result?.ok)throw Error(result?.error||t('音色不可用'));
+    }
+    generation=synth.soundfont.generation;
+    synth.preview(60,undefined,96,.7);
+    await new Promise(resolve=>setTimeout(resolve,850));
+  }catch(e){
+    toast(t('预览失败：')+String(e.message||e),'error');
+  }finally{
+    if(previous && previous!==item.path && synth===getSynth() && generation===synth.soundfont.generation)
+      await applySoundfont(previous);
+    previewBuf[item.id]=false;
+    busySf.value=false;
   }
 }
-
 onMounted(() => {
   refresh();
   if (bridge && bridge.sfWorkshop && bridge.sfWorkshop.onProgress) {
@@ -377,13 +387,25 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
         <span>{{ t('当前使用的音色') }}</span>
         <span class="sf-active-name">{{ usingInternal ? t('默认合成器') : (activePath.split(/[\\/]/).pop() || '') }}</span>
       </div>
-      <div class="sf-active-hint">
+      <div class="sf-active-hint" v-if="playbackSource.status==='loading'" role="status">{{ t('音色加载中，就绪后请重新按键') }}</div>
+      <div class="sf-active-hint" v-else-if="playbackSource.status==='error'" role="alert">{{ t('音色加载失败，请在音色工坊重新选择') }} · {{ playbackSource.error }}</div>
+      <div class="sf-active-hint" v-else>
         {{ usingInternal
           ? t('正在使用内置 Web Audio 合成器（无外部音色文件，兼容性最好）。')
           : t('正在使用所选 SF2 音色库播放，切换后立即生效并长期保存。') }}
       </div>
+      <div v-if="choices.length" class="sf-audition">
+        <label for="sf-preset">{{ t('试弹音色') }}</label>
+        <select class="text-input" id="sf-preset" :value="playbackSource.preset.key"
+          :disabled="busySf" @change="setManualPreset($event.target.value)">
+          <option v-for="p in choices" :key="p.key" :value="p.key">{{p.text}}</option>
+        </select>
+        <button type="button" class="btn sm" :disabled="busySf" @click="hearPreset"><Icon name="play" :size="14"/>{{ t('试听') }}</button>
+        <small>{{ t('仅用于试弹，不改变乐曲音轨') }}</small>
+        <span v-if="playbackSource.alternative" role="status">{{t('原预设不可用，已选用本库可用音色')}}</span>
+      </div>
       <div class="sf-actions" style="margin-top:12px">
-        <button class="btn sm" @click="enableInternal" :disabled="usingInternal">{{ t('使用默认合成器') }}</button>
+        <button class="btn sm" @click="enableInternal" :disabled="usingInternal && !defaultGm && playbackSource.status!=='error'">{{ t('使用默认合成器') }}</button>
         <button class="btn sm" @click="openDir" :disabled="!sfDir">{{ t('打开音色目录') }}</button>
         <button class="btn sm primary" @click="importLocal">{{ t('导入 .sf2 音色') }}</button>
       </div>
@@ -525,6 +547,9 @@ onBeforeUnmount(() => { if (offProg) { try { offProg(); } catch (e) {} offProg =
 
 <style scoped>
 /* P0-5 默认 GM 自动加载开关（只用 token，别写死颜色/字号） */
+.sf-audition { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); margin-block:var(--sp-3); }
+.sf-audition select { width:min(300px,100%); font-variant-numeric:tabular-nums; }
+.sf-audition small { color:var(--ink2); font-size:var(--fs-xs); }
 .sf-defgm { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); font-size: var(--fs-sm); opacity: .85; cursor: pointer; user-select: none; }
 .sf-defgm input { accent-color: var(--brand); cursor: pointer; }
 .sf-card { padding: 18px 20px; margin-bottom: 14px; }

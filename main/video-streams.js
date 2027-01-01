@@ -135,7 +135,7 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
         else drop(id);
         throw e;
       }
-      return {ok:true,id,container,path:file};
+      return {ok:true,id,container,path:file,frameProgress:true};
     } catch(e) {return videoFailure(e);}
   }
 
@@ -143,6 +143,21 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
     const st=streams.get(opts?.id);
     if(!st || st.controller || ownerKey(st.owner)!==ownerKey(evt.sender))return missing(opts?.id);
     try {
+      // Only the owner of an open stream can report timing. Never count
+      // these messages as file writes or allow 100% before a real commit.
+      if (opts.data === null) {
+        if (!Number.isInteger(opts.percent) || opts.percent < 0 || opts.percent >= 100) {
+          return {ok:false, code:'VIDEO_PROGRESS', error:'Invalid video progress'};
+        }
+        if (st.percent === undefined || opts.percent > st.percent) {
+          st.percent = opts.percent;
+          st.task?.progress(st.percent / 100);
+          // The renderer already rate limits these reports. Publish this tick
+          // before replying so the local bar and task center advance together.
+          if (st.task) taskCenter?.flush?.();
+        }
+        return {ok:true,bytes:st.bytes};
+      }
       const buf=byteView(opts.data);
       st.space.beforeWrite(buf.length);
       let written=0;
@@ -153,7 +168,8 @@ function createVideoStreams({fs,path,app,taskCenter},mux) {
       }
       st.bytes+=buf.length;
       if(st.bytes>=st.nextReport) {
-        st.task?.progress(st.estimate?Math.min(.9,.9*st.bytes/st.estimate):0,'MP4 · '+(st.bytes/MiB).toFixed(1)+' MiB');
+        const progress=st.percent!==undefined?st.percent/100:(st.estimate?Math.min(.9,.9*st.bytes/st.estimate):0);
+        st.task?.progress(progress,'MP4 · '+(st.bytes/MiB).toFixed(1)+' MiB');
         st.nextReport=st.bytes+MiB;
       }
       return {ok:true,bytes:st.bytes};

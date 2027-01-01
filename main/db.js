@@ -240,6 +240,9 @@ function createDbService({ app, path: p, fs: f }) {
   }
 
   async function songPut(item, backfill = false) {
+    // Renderer sends compact bytes through IPC. Preserve the pre-existing
+    // on-disk array format for the rollback version and JSON fallback.
+    if(item?.bytes instanceof Uint8Array)item={...item,bytes:Array.from(item.bytes)};
     if (!item || !item.id) return false;
     let written = false;
     await enqueueWrite(async () => {

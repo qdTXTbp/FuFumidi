@@ -18,7 +18,7 @@ export const vFocusTrap = {
     const prev=doc.activeElement;
     active.push(el);
     const onKey = e => {
-      if(e.key!=='Tab'||e.defaultPrevented||e.isComposing||active.at(-1)!==el)return;
+      if(el.getAttribute('aria-modal')==='false'||e.key!=='Tab'||e.defaultPrevented||e.isComposing||active.at(-1)!==el)return;
       const els=controls(el);
       const current=els.indexOf(doc.activeElement);
       if(current<0||current===(e.shiftKey?0:els.length-1)){

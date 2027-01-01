@@ -35,9 +35,17 @@ $metaOut = Join-Path $root "release\update\hashed-$Version"
 $outDir  = Join-Path $root 'release\update'
 $leftImg = Join-Path $root 'Build\updater-left.webp'   # 更新器左侧品牌图
 
-if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $staging | Out-Null
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+# Retain any earlier failed run for diagnosis. Never merge with or remove
+# its staging tree. Only this invocation's verified directories may be cleaned.
+New-Item -ItemType Directory -Force -Path $outDir -ErrorAction Stop | Out-Null
+if ((Test-Path -LiteralPath $staging) -or (Test-Path -LiteralPath $metaOut)) {
+  $runId = [guid]::NewGuid().ToString('N').Substring(0, 10)
+  $staging += '-' + $runId
+  $metaOut += '-' + $runId
+}
+New-Item -ItemType Directory -Path $staging -ErrorAction Stop | Out-Null
+if (Test-Path -LiteralPath $metaOut) { throw 'Kachina hash directory already occupied' }
+if ($KeepStaging) { Write-Host "Keeping $staging and $metaOut" }
 
 Write-Host "[1/4] Copying app body to staging (excluding python/models/wallpapers) ..."
 robocopy $winUnpacked $staging /E /NFL /NDL /NJH /NJS /NP `
@@ -46,6 +54,8 @@ robocopy $winUnpacked $staging /E /NFL /NDL /NJH /NJS /NP `
      "$winUnpacked\resources\wallpapers" `
      "$winUnpacked\resources\wallpaper-thumbs" | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed, code $LASTEXITCODE" }
+& node (Join-Path $PSScriptRoot 'update-offline.cjs') $winUnpacked $staging $Version
+if ($LASTEXITCODE -ne 0) { throw 'Offline update staging failed' }
 
 Write-Host "[2/4] Generating updater FuFumidi.update.exe ..."
 $packArgs = @('pack', '-c', $config, '-o', (Join-Path $staging 'FuFumidi.update.exe'), '--icon', (Join-Path $root 'build\icon.ico'))
@@ -87,8 +97,16 @@ if (Test-Path $leftImg) { $offArgs += '-t'; $offArgs += $leftImg }
 if ($LASTEXITCODE -ne 0) { throw "pack offline failed" }
 
 if (-not $KeepStaging) {
-  Remove-Item $staging -Recurse -Force
-  Remove-Item $metaOut -Recurse -Force
+  $outputRoot = [System.IO.Path]::GetFullPath($outDir)
+  foreach ($tempDir in @($staging, $metaOut)) {
+    $target = Get-Item -LiteralPath $tempDir -Force -ErrorAction Stop
+    if (!$target.PSIsContainer -or $target.Parent.FullName -ne $outputRoot -or
+        ($target.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+        $target.FullName -ne [System.IO.Path]::GetFullPath($tempDir)) {
+      throw "Unexpected staging location $tempDir"
+    }
+    Remove-Item -LiteralPath $target.FullName -Recurse -Force -ErrorAction Stop
+  }
 }
 
 $install = Join-Path $outDir "FuFumidi.Install.$Version.exe"

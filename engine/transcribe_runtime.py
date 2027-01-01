@@ -23,6 +23,7 @@ MIROS（通用）—— 在接入时各自写了一份「找目录 / 塞 sys.pat
         repo/ 或 amt/   上游源码 + 权重
 权重/运行时一律**不随安装包分发**，由 main/models.js 的统一安装通道下载。
 """
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -217,6 +218,72 @@ def restore_paths(dirs=None):
         while p in sys.path:
             sys.path.remove(p)
     _LAST_INSERTED[:] = []
+
+
+# MIROS 4.48 and YourMT3+ 4.45 require mutually exclusive T5 cache and
+# tokenizers APIs. Keep at most two sets of Python modules (no model instances).
+# Reimporting on each file would accumulate torch pytree classes and handlers.
+_HF_ROOTS = frozenset(("transformers", "tokenizers"))
+_hf_packages = {}
+
+
+def _hf_identity(runtime):
+    if runtime not in ("miros", "yourmt3"):
+        return None
+    root = find_runtime(runtime)
+    if not root:
+        return None
+    site = os.path.realpath(os.path.join(root, "site"))
+    try:
+        stamp = tuple(os.stat(os.path.join(site, name, "__init__.py")).st_mtime_ns
+                      for name in sorted(_HF_ROOTS))
+        return site, os.stat(site).st_mtime_ns, stamp
+    except OSError:
+        return None
+
+
+@contextmanager
+def upstream_imports(runtime=None):
+    """Select the installed runtime's own T5 modules for one serial engine job.
+
+    Leave base Torch/CUDA, NumPy and unrelated late imports intact. Restore
+    the host modules and logger even on interruption or a partial import.
+    """
+    import logging
+    roots = _HF_ROOTS | {"model", "model_helper", "transcribe", "utils", "config", "extras"}
+
+    def detach():
+        return {name: sys.modules.pop(name) for name in tuple(sys.modules)
+                if name.partition(".")[0] in roots}
+
+    identity = _hf_identity(runtime)
+    logger = logging.getLogger("transformers")
+    old_handlers = list(logger.handlers)
+    previous = detach()
+    try:
+        cached = _hf_packages.get(runtime)
+        if identity and cached and identity == cached[0]:
+            sys.modules.update(cached[1])
+            if cached[2] is not None:
+                logger.addHandler(cached[2])
+        yield
+        # Do not publish a partially imported or foreign runtime. A new
+        # installation at the same path invalidates its cache automatically.
+        if identity and all(
+            os.path.realpath(getattr(sys.modules.get(k), "__file__", "") or ".") ==
+            os.path.join(identity[0], k, "__init__.py") for k in _HF_ROOTS
+        ):
+            modules = {name: obj for name, obj in tuple(sys.modules.items())
+                       if name.partition(".")[0] in _HF_ROOTS and obj is not None}
+            handler = getattr(modules.get("transformers.utils.logging"), "_default_handler", None)
+            _hf_packages[runtime] = (identity, modules, handler)
+    finally:
+        detach()
+        sys.modules.update(previous)
+        for handler in list(logger.handlers):
+            if handler not in old_handlers:
+                logger.removeHandler(handler)
+        restore_paths()
 
 
 def sanitize_sys_path():
@@ -480,6 +547,9 @@ def select_device(precision=None):
         from engine_gpu import torch_device
         if torch_device() == "cuda":
             return "cuda", (precision or "16")
+    except RuntimeError as exc:
+        if "GPU_MEMORY" in str(exc) or "GPU_RUNTIME" in str(exc):
+            raise
     except Exception:
         pass
     return "cpu", "32"
@@ -743,15 +813,6 @@ def _drop_model_caches():
     engine_pt / engine_perf 拉起来。
     """
     dropped = []
-    ep = sys.modules.get("engine_perf")
-    if ep is not None:
-        cache = getattr(ep, "_basic_model_cache", None)
-        if isinstance(cache, dict) and cache:
-            try:
-                cache.clear()
-                dropped.append("basic-pitch")
-            except Exception:
-                pass
     pt = sys.modules.get("engine_pt")
     if pt is not None and getattr(pt, "_ENGINE", None) is not None:
         try:

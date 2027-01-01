@@ -27,7 +27,7 @@ test('a restarted queue cannot dispatch against an earlier in-flight GPU sample'
     await tick();
     assert.deepEqual(next.map(x=>x.queued),[false,true,true,true]);
     assert.equal(reads.length,2);
-    reads[1]({total:12288,free:6750});
+    reads[1]({total:12288,free:7750});
     await tick();
     assert.deepEqual(next.map(x=>x.queued),[false,false,true,true]);
   } finally {next.forEach(x=>x.release());}
@@ -72,7 +72,7 @@ test('a driver reply spanning standby must be resampled without admitting pendin
     await tick();
     assert.ok(b.queued);
     assert.equal(reads.length,2);
-    reads[1]({total:12288,free:6750});
+    reads[1]({total:12288,free:7750});
     assert.equal(await b.ready,true);
   } finally { a.release();b.release(); }
 });
@@ -95,7 +95,7 @@ test('task drawer reads one live resource snapshot and hides unsupported or stal
   const invalid=sample(12288,11000);
   invalid.resources.gpuFreeMiB=13000;
   const data=taskResources([invalid,critical,old,critical],10500);
-  assert.deepEqual(data,{...critical.resources,freeRatio:1/16,reserveRatio:1/8});
+  assert.deepEqual(data,{...critical.resources,freeRatio:1/16,reserveRatio:2560/12288});
   assert.equal(data.pressure,'critical');
   assert.equal(data.queuedInference,2);
   assert.equal(taskResources([sample(2600,14000)],14500).pressure,'low');

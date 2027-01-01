@@ -5,8 +5,12 @@ import {fidelityOptions,normalizeFidelity,canReviewDrums} from '../src/core/tran
 
 test('every model points to its own downloadable resource',()=>{
   const ids=[...catalog.universal,...catalog.piano].map(([id])=>catalogId(id,'medium'));
-  assert.equal(ids.length,10);
-  assert.equal(new Set(ids).size,10);
+  assert.deepEqual([...ids].sort(), [
+    'aria_amt','dettato','hft_transformer','miros','muscriptor_medium','piano_onnx',
+    'piano_transcription','transkun','transkun_v2_aug','yourmt3',
+  ]);
+  assert.equal(new Set(ids).size,ids.length);
+  assert.ok(ids.includes('transkun') && ids.includes('transkun_v2_aug'));
   assert.ok(ids.includes('dettato') && ids.includes('piano_onnx'));
   for(const size of ['small','medium','large'])assert.equal(catalogId('muscriptor',size),'muscriptor_'+size);
   assert.equal(catalogId('piano_pt'),'piano_transcription');

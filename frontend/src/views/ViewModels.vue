@@ -1,8 +1,11 @@
 <script setup>
+import NativeDettatoImport from '../components/models/NativeDettatoImport.vue';
+import {guideActions} from '../core/guide_actions.js';
 // 模型管理：独立页面，卡片式管理全部模型（转录 / 人声分离 / 其它）
 // - 卡片：用处 + 架构徽标 + 大小 + 状态
 // - 点击卡片 → 右侧详情抽屉（含下载/删除）
-import { modelBytes, modelStatus, progressAfter, visibleModels } from '../core/resource-models.js';
+import { probeTranscription } from '../core/transcribe-probe.js';
+import { rememberModelRun, modelBytes, modelStatus, progressAfter, visibleModels, withModelRuns } from '../core/resource-models.js';
 import { nextTick, ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
@@ -16,6 +19,7 @@ import { audioSources } from '../core/audio_sources750.js';
 import RvcModelPanel from '../components/cover/RvcModelPanel.vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
+import { confirmModelDownload } from '../core/model-terms.js';
 
 const app = useAppStore();
 const toast = (m, type) => app.toast(m, type);
@@ -76,7 +80,7 @@ const activeCount = computed(()=>catalog.value.filter(m=>prog[m.id]?.active).len
 const filtered = computed(()=>!!(query.value || archFilter.value || stateFilter.value!=='all'));
 const stateLabels=computed(()=>({
   installed:t('已安装'), available:t('可下载'), repair:t('需要修复'), external:t('外部来源'),
-  missing:t('缺失'), active:t('下载中')
+  missing:t('缺失'), active:t('下载中'),verified:t('文件已校验'),untried:t('待试运行'),ready:t('运行通过'),attention:t('上次运行异常')
 }));
 const stateOf=m=>modelStatus(m,prog[m.id]);
 const architectures = computed(() => [...new Set(category.value.map(m => m.arch).filter(Boolean))]);
@@ -137,43 +141,71 @@ async function refresh() {
   try {
     loading.value=true;
     const rows=(await bridge.modelList())||[];
-    if(seq!==request)return;
-    list.value=rows;
+    // A newer progress event may already have requested another list. Return
+    // this response to the caller even when only the newer list may be painted.
+    if(seq!==request)return rows;
+    list.value=withModelRuns(rows);
     for (const m of rows) {
       if (m.active && !prog[m.id]?.active) prog[m.id]={active:true,percent:0};
       else if (!m.active && prog[m.id]?.active && !pending.has(m.id)) delete prog[m.id];
     }
     if (detail.value) detail.value = list.value.find(m => m.id === detail.value.id) || null;
+    return rows;
   } catch { if (seq === request) toast(t('加载失败'), 'warn'); }
   finally { if (seq === request) loading.value=false; }
 }
 const pending = new Set();
+const probeId=ref('');
+const probeText=ref('');
+async function testBuiltin(m) {
+  if (probeId.value || m.id!=='dettato' || !m.verified || !bridge?.reviewClip) return;
+  probeText.value='';
+  const id='review-check-'+crypto.randomUUID();
+  probeId.value=id;
+  try {
+    const r=await probeTranscription(bridge,id);
+    if (r.canceled) return;
+    if (r.ok) {
+      rememberModelRun(m,r.execution);
+      probeText.value=[t('试运行通过'),r.execution.device.toUpperCase(),(r.ms/1000).toFixed(1)+' s'].join(' · ');
+    } else {
+      rememberModelRun(m,null,r.issue);
+      probeText.value=t('试运行失败')+(r.issue?' · '+r.issue:'');
+    }
+    await refresh();
+  } catch {
+    probeText.value=t('试运行失败');
+  } finally { probeId.value=''; }
+}
 function setProg(p) {
   prog[p.id] = progressAfter(prog[p.id],p);
 }
 function onProgress(p) {
   if (!p || !p.id) return;
   setProg(p);
-  if ((p.done || p.canceled) && list.value.some(m => m.id === p.id)) refresh();
+  if ((p.done || p.canceled) && !pending.has(p.id) && list.value.some(m => m.id === p.id)) refresh();
 }
 
 /* ---------------- 下载 ---------------- */
 async function startDownload(m) {
   if (!bridge || !bridge.modelDownload || m.downloadable===false || pending.has(m.id)) return;
-  const role=m.id.startsWith('gsv_voice_');
-  if (role && !await app.confirmDialog({
-    title:m.name, msg:[m.use,m.note,'',t('确认已阅读作者条款、具备所需授权并信任此来源的权重。')].join('\n'),
-    okText:t('同意并下载'),
-  })) return;
+  if(m.builtin && m.needsRepair && !await app.confirmDialog({title:m.name,msg:t('只联网修复损坏或缺失的组件')+' · '+human(m.downloadBytes),okText:t('修复')}))return;
+  const role=m.termsRequired || m.id.startsWith('gsv_voice_');
+  if (!await confirmModelDownload(app,m,t)) return;
   if (pending.has(m.id)) return;
   pending.add(m.id);
   if (prog[m.id]?.active) { pending.delete(m.id); return; }
   prog[m.id] = { active: true, percent: 0, speed: 0, received: 0, total: 0 };
-  bridge.modelDownload(m.id, m.kind === 'gpt' ? undefined : 'huggingface', role).then(r => {
+  const guide=guideActions.followJob('resources.install',m.id,'模型正在下载，完成校验后再继续。');
+  bridge.modelDownload(m.id, m.kind === 'gpt' ? undefined : 'huggingface', role).then(async r => {
     prog[m.id] = { active: false, percent: r?.ok ? 100 : 0, done: !!r?.ok, speed: 0 };
     if (!r?.canceled && !r?.ok) { prog[m.id].error = (r && r.error) || t('下载失败'); prog[m.id].done = false; }
-    refresh();
+    const refreshed=await refresh();
+    if(r?.ok&&refreshed?.some(v=>v.id===m.id&&v.exists&&!v.needsRepair&&(!v.builtin||v.verified)))guide('',true);
+    else if(r?.ok&&!refreshed)guide('打开模型详情，确认文件校验状态。',false,true);
+    else guide('下载未完成。可检查资源中心的错误提示并重试。',false,true);
   }).catch(e => {
+    guide('下载未完成。可检查资源中心的错误提示并重试。',false,true);
     prog[m.id] = { active: false, done: false, error: String((e && e.message) || e) };
   }).finally(()=>pending.delete(m.id));
 }
@@ -221,6 +253,7 @@ let trigger;
 function showDetail(m,event){
   trigger=event.currentTarget;
   detail.value=m;
+  if(m.exists&&!m.needsRepair&&(!m.builtin||m.verified))guideActions.follow('resources.install',m.id,'',true);
   nextTick(()=>dismiss.value?.focus());
 }
 function closeDetail() {
@@ -277,7 +310,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
     <div v-else class="vm-filter">
       <label class="vm-search">
         <Icon name="search" :size="15" />
-        <input v-model="query" type="search" :placeholder="t('搜索名称、用途、架构或来源')" :aria-label="t('搜索名称、用途、架构或来源')">
+        <input data-guide="model-search" :data-guide-matches="tabbedList.length" v-model="query" type="search" :placeholder="t('搜索名称、用途、架构或来源')" :aria-label="t('搜索名称、用途、架构或来源')">
       </label>
       <select v-model="archFilter" :aria-label="t('全部架构')">
         <option value="">{{ t('全部架构') }}</option>
@@ -285,6 +318,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
       </select>
       <select v-model="stateFilter" :aria-label="t('全部状态')">
         <option value="all">{{ t('全部状态') }}</option>
+        <option v-for="state in ['ready','verified','untried','attention']" :key="state" :value="state">{{ stateLabels[state] }}</option>
         <option value="installed">{{ t('已安装') }}</option>
         <option value="available">{{ t('可下载') }}</option>
         <option value="active">{{ t('下载中') }}</option>
@@ -302,10 +336,10 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
       <ScoreEngines v-if="listKind==='omr' && !filtered" ref="scoreEngines" />
       <GptVoices v-if="listKind==='gpt' && !filtered" :models="category" :progress="prog" @download="startDownload" @cancel="cancelDownload" />
       <div v-if="showGrid" class="vm-grid" :key="listKind" :class="{ compact }" :aria-busy="loading">
-        <article v-for="m in tabbedList" :key="m.id" class="vm-card" :class="{down:prog[m.id]?.active}">
+        <article v-for="m in tabbedList" :key="m.id" class="vm-card" :data-guide-model-id="m.id" :data-guide-verified="!!m.verified" :data-guide-builtin="!!m.builtin" :class="{down:prog[m.id]?.active}">
           <button type="button" class="vm-open" @click="showDetail(m, $event)" :title="m.use || m.note || m.name" aria-haspopup="dialog">
             <span class="vm-ic"><Icon :name="kindIcon(m)" :size="17"/></span>
-            <span class="vm-identity"><strong :title="m.name">{{m.name}}</strong><small>{{m.arch || kindLabel(m.kind)}}</small></span>
+            <span class="vm-identity"><strong :title="m.name">{{m.name}}</strong><small><template v-if="m.builtin">{{t('内置')}} · </template>{{m.arch || kindLabel(m.kind)}}</small></span>
             <Icon class="vm-next" name="chevron" :size="13"/>
           </button>
           <span class="vm-use" :title="m.use || m.note">{{m.use || m.note}}</span>
@@ -314,7 +348,8 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
               <i></i>{{stateOf(m)==='active' ? (prog[m.id].percent || 0)+'%' : stateLabels[stateOf(m)]}}
             </span>
             <span v-if="!m.external" class="vm-size">{{ human(prog[m.id]?.active ? prog[m.id].total || modelBytes(m) : modelBytes(m)) }}</span>
-            <button v-if="m.external" class="btn sm" @click="openExternal(m)">{{t('打开来源')}}</button>
+            <NativeDettatoImport v-if="m.type==='native-cli'" @installed="refresh"/>
+            <button v-else-if="m.external" class="btn sm" @click="openExternal(m)">{{t('打开来源')}}</button>
             <button v-else-if="prog[m.id]?.active" class="btn sm" @click="cancelDownload(m.id)">{{ t('取消') }}</button>
             <button v-else-if="(m.needsRepair || !m.exists) && m.downloadable !== false" class="btn sm vm-get" @click="startDownload(m)">
               <Icon name="download" :size="13"/>{{m.needsRepair?t('修复'):prog[m.id]?.error?t('重试'):t('下载')}}
@@ -353,6 +388,12 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
               <div class="meta-row"><span class="meta-k">{{ t('架构') }}</span><span>{{ detail.arch || '—' }}</span></div>
               <div class="meta-row"><span class="meta-k">{{ t('分类') }}</span><span>{{ kindLabel(detail.kind) }}</span></div>
               <div class="meta-row"><span class="meta-k">{{ t('大小') }}</span><span>{{ human(modelBytes(detail)) }}</span></div>
+              <div v-if="detail.builtin" class="meta-row"><span class="meta-k">{{t('内置')}}</span><span>{{ human(detail.bundleBytes) }} · {{t('本地')}} {{human(detail.userBytes)}} · SHA-256 {{detail.components - detail.missing.length}}/{{detail.components}}</span></div>
+              <div v-if="detail.license || (detail.termsRequired && detail.homepage)" class="meta-row">
+                <span class="meta-k">{{t('使用条款')}}</span>
+                <button v-if="detail.homepage" class="btn ghost sm" @click="openExternal({url:detail.homepage})">{{ detail.license || t('打开来源') }} ↗</button>
+                <span v-else>{{detail.license}}</span>
+              </div>
               <div v-if="detail.repo" class="meta-row"><span class="meta-k">{{ t('来源') }}</span><span class="mono">{{ detail.repo }}</span></div>
               <!-- ★ 2026-10-21：分卷大小不再硬编码 25MB —— MIROS 的分片是 ~900MB/片，
                    写死会让用户以为下 6×25MB。有 partSizes 就按实际算，没有再只报片数。 -->
@@ -360,7 +401,11 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
               <!-- 运行时包（hFT / YourMT3+ / MIROS）：解包型条目，下的是「运行时 + 权重」一整套 -->
               <div v-if="isRuntimeBundle(detail)" class="meta-row"><span class="meta-k">{{ t('类型') }}</span><span>{{ t('运行时包（含依赖 + 权重，解包后即用）') }}</span></div>
             </div>
-            <p v-if="detail.use && detail.note && detail.use!==detail.note" class="vm-note">{{ detail.note }}</p>
+            <p v-if="detail.run" class="vm-note" data-model-last-run>{{t('上次运行')}} · {{ new Date(detail.run.time).toLocaleString() }} · {{detail.run.problem||detail.run.device?.toUpperCase()||t('运行通过')}}</p>
+          <p v-if="detail.builtin && detail.missing.length" class="vm-note">{{ detail.missing.join(' · ') }}</p>
+          <p v-if="detail.builtin && detail.verified" class="vm-note" role="status">{{ probeId?t('试运行中'):probeText||t('用内置短音验证转录，不读取曲库。') }}</p>
+          <p v-if="detail.verified" class="vm-note">{{t('文件已校验')}}<template v-if="!detail.run && detail.kind==='transcribe'"> · {{t('待试运行')}}</template></p>
+          <p v-if="detail.use && detail.note && detail.use!==detail.note" class="vm-note">{{ detail.note }}</p>
 
             <div v-if="prog[detail.id] && prog[detail.id].active" class="vm-prog-box">
               <div class="vm-prog-bar"><i :style="{ transform: 'scaleX(' + (((prog[detail.id].percent || 0)) / 100) + ')' }"></i></div>
@@ -374,13 +419,18 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
           </div>
 
           <div class="vm-drawer-foot">
-            <div v-if="detail.external" class="df-group">
+            <div v-if="detail.type==='native-cli'" class="df-group">
+              <NativeDettatoImport @installed="refresh"/>
+              <button v-if="detail.exists" class="btn sm ghost danger" @click="deleteModel(detail)">{{t('卸载引擎，保留权重')}}</button>
+            </div>
+            <div v-else-if="detail.external" class="df-group">
               <button class="btn sm primary" @click="openExternal(detail)">{{ t('打开来源') }}</button>
             </div>
             <div v-else-if="detail.downloadable===false" class="df-group">{{stateLabels[stateOf(detail)]}}</div>
             <div v-else-if="!(prog[detail.id] && prog[detail.id].active)" class="df-group">
-              <button v-if="detail.exists && !detail.bundled" class="btn sm ghost danger" @click="deleteModel(detail)">{{ t('删除') }}</button>
-              <button class="btn sm primary" @click="startDownload(detail)">{{ detail.exists ? t('重新下载') : t('下载') }}</button>
+              <button v-if="detail.builtin && detail.verified && bridge?.reviewClip" class="btn sm primary" @click="probeId?bridge.cancel?.(probeId):testBuiltin(detail)">{{probeId?t('取消'):t('试运行')}}</button>
+            <button v-if="detail.exists && !detail.bundled" class="btn sm ghost danger" @click="deleteModel(detail)">{{ t('删除') }}</button>
+              <button v-if="!detail.builtin || !detail.exists" class="btn sm primary" @click="startDownload(detail)">{{ detail.type==='ghsplit'||detail.type==='pack' ? detail.exists||detail.needsRepair ? t('校验并补齐') : t('下载') : detail.exists ? t('重新下载') : t('下载') }}</button>
             </div>
             <button v-else class="btn sm ghost danger" @click="cancelDownload(detail.id)">{{ t('取消下载') }}</button>
           </div>

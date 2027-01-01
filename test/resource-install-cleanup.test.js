@@ -15,7 +15,7 @@ let sandbox;
 const readSettings = () => ({ download_source: sandbox.source });
 for (const [name, exports] of Object.entries({
   settings: { readSettings }, log: { write() {} }, rvc: {list: () => []},
-  paths: { soundfontsDir: () => sandbox.root, tempDir: () => sandbox.root },
+  paths: { bundledModelsDir:()=>path.join(sandbox.root,'bundled'),soundfontsDir: () => sandbox.root, tempDir: () => sandbox.root },
   gpu: {},
   'fast-download': Object.assign(args => Object.assign(createFastDownload(args), {
     async rankMirrors(urls, ctrl, options) {
@@ -26,6 +26,7 @@ for (const [name, exports] of Object.entries({
     async downloadMany(jobs,options) { return sandbox.batch(jobs,options); },
   }),{pure:createFastDownload.pure}),
   'zip-safe': {
+    inspectEntries(file) {return {ok:true,bytes:sandbox.expandedBytes||fs.statSync(file).size};},
     async safeExtractFile(file,dir) {
       sandbox.extracts++;
       if (sandbox.failExtract) return {ok:false,stage:'extract',error:'disk busy'};
@@ -52,13 +53,15 @@ function fixture(t, source='auto') {
     size:bytes.length,minSize:bytes.length,sha256:hash(bytes),partSizes:payloads.map(b=>b.length),
     parts:payloads.map((_,i)=>'https://example.invalid/part'+i),
   };
+  const oldMu={id:'muscriptor_qa',dest:'legacy-muscriptor',downloadable:true,type:'ghsplit',sizeKey:'small',
+    minSize:bytes.length,size:bytes.length,sha256:hash(bytes)};
   const split = { id:'qa_split',dest:'split',downloadable:true,type:'ghsplit',
     minSize:bytes.length,sizeKey:'qa',splitCat:'test' };
   const single = { id:'qa_single',dest:'model.bin',downloadable:true,size:bytes.length,
     minSize:bytes.length,sha256:hash(bytes),url:'https://github.com/test/release.bin',
     mirrors:['https://cnb.cool/test/release.bin'] };
   const hf = {id:'qa_hf',type:'hf',repo:'fixture/offline',dest:'hf',minSize:bytes.length,downloadable:true};
-  for (const spec of [fixture,split,single,hf]) packs.registry[spec.id] = spec;
+  for (const spec of [fixture,split,single,hf,oldMu]) packs.registry[spec.id] = spec;
   const config = {
     ipcMain:{handle:(k,fn)=>handlers.set(k,fn)},path,fs,readSettings,app:{getVersion:()=>'test'},
     BrowserWindow:{fromWebContents:()=>({isDestroyed:()=>false,webContents:{
@@ -94,7 +97,7 @@ function fixture(t, source='auto') {
   });
   t.after(()=>{
     service.closeAll();
-    for (const spec of [fixture,split,single,hf]) delete packs.registry[spec.id];
+    for (const spec of [fixture,split,single,hf,oldMu]) delete packs.registry[spec.id];
     fs.rmSync(root,{recursive:true,force:true});
   });
   sandbox.run=(id='qa_volumes',channel='model:download')=>handlers.get(channel)({sender:{}},id);
@@ -324,4 +327,69 @@ test('soundfont download keeps curated bounds, selected source, speed and manual
   assert.ok(fs.existsSync(file) && !fs.existsSync(file+'.part'));
   assert.ok((await q.run('timbres','sf-workshop:download')).manual);
   assert.equal(fs.readFileSync(local,'utf8'),'custom');
+});
+
+test('before merging, revalidate pinned volumes even if the file size is unchanged',async t=>{
+  const q=fixture(t);
+  packs.registry.qa_volumes.partDigests=q.payloads.map(hash);
+  fs.mkdirSync(q.parts);
+  const names=q.payloads.map((_,i)=>path.join(q.parts,String(i).padStart(3,'0')+'.part'));
+  for(const [i,file] of names.entries())fs.writeFileSync(file,i===1?Buffer.alloc(q.payloads[1].length,0xff):q.payloads[i]);
+  fs.writeFileSync(path.join(q.parts,'my-notes.txt'),'user');
+  fs.writeFileSync(q.archive,Buffer.alloc(q.bytes.length,0xaa));
+  let calls=0;
+  q.batch=async jobs=>{
+    calls++;
+    assert.deepEqual(jobs.map(j=>j.dest),[names[1]]);
+    assert.equal(jobs[0].expectedSha256,hash(q.payloads[1]));
+    fs.writeFileSync(jobs[0].dest,q.payloads[1]);
+  };
+  const result=await q.run();
+  assert.ok(result.ok,result.error);
+  assert.equal(calls,1);
+  assert.deepEqual(fs.readFileSync(path.join(result.path,'installed.bin')),q.bytes);
+  assert.deepEqual(fs.readdirSync(q.parts),['my-notes.txt']);
+});
+
+test('recovery after the expanded-size check fails preserves the verified archive',async t=>{
+  const q=fixture(t);
+  q.expandedBytes=Number.MAX_SAFE_INTEGER;
+  q.batch=async jobs=>jobs.forEach((j,i)=>fs.writeFileSync(j.dest,q.payloads[i]));
+  const failed=await q.run();
+  assert.match(failed.error,/磁盘空间不足/);
+  assert.equal(q.extracts,0);
+  assert.deepEqual(fs.readFileSync(q.archive),q.bytes);
+  q.expandedBytes=0;
+  q.batch=async()=>assert.fail('an already verified archive must not be downloaded again');
+  const result=await q.run();
+  assert.ok(result.ok,result.error);
+  assert.equal(q.extracts,1);
+  assert.equal(fs.existsSync(q.archive),false);
+  assert.deepEqual(fs.readFileSync(path.join(result.path,'installed.bin')),q.bytes);
+});
+
+test('compatible legacy MuScriptor weights and config are kept without requesting another file',async t=>{
+  const q=fixture(t);
+  const manifest=require('../main/muscriptor-parts.json'), original=manifest.small;
+  manifest.small={model:'model.safetensors',size:q.bytes.length,parts:1,
+    sha256:hash(q.bytes),digests:[hash(q.bytes)]};
+  t.after(()=>{manifest.small=original;});
+  const dir=path.join(q.root,'legacy-muscriptor');
+  fs.mkdirSync(dir);
+  const file=path.join(dir,'model.safetensors');
+  fs.writeFileSync(file,q.bytes);
+  const config=path.join(dir,'config.json');
+  const compatible=JSON.stringify({dim:'768',num_heads:12,num_layers:14,card:1393,custom:'keep'});
+  fs.writeFileSync(config,compatible);
+  q.batch=async()=>assert.fail('already verified weights must stay in place');
+  const first=await q.run('muscriptor_qa');
+  assert.ok(first.ok,first.error);
+  assert.equal(fs.readFileSync(config,'utf8'),compatible);
+  fs.writeFileSync(config,JSON.stringify({custom:'keep'}));
+  const second=await q.run('muscriptor_qa');
+  assert.ok(second.ok,second.error);
+  assert.deepEqual(JSON.parse(fs.readFileSync(config,'utf8')),
+    {dim:768,num_heads:12,num_layers:14,card:1393,custom:'keep'});
+  assert.equal(q.probes.length,0);
+  assert.deepEqual(fs.readFileSync(file),q.bytes);
 });

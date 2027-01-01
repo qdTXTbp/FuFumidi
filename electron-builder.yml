@@ -3,6 +3,7 @@ electronVersion: 38.8.6
 # ★ 用本地 node_modules 里已装的 Electron（2026-10-18：本机直连 github.com 不可达，
 #   electron-builder 默认会去 GitHub 下载 electron-v33.4.11-win32-x64.zip 而超时失败）。
 electronDist: node_modules/electron/dist
+afterPack: ./scripts/prune-electron-demo.cjs
 productName: FuFumidi
 npmRebuild: false
 directories:
@@ -14,7 +15,34 @@ asarUnpack:
   - "renderer/vendor/soundfonts/**"
   - "renderer/dist/vendor/js-synth/**"
 files:
-  - "**/*"
+  - "LICENSE"
+  - "package.json"
+  - "main.js"
+  - "main/**"
+  - "preload.js"
+  - "preload-splash.js"
+  - "plugin-contract.js"
+  - "plugin-host.js"
+  - "plugin-worker.js"
+  - "plugin-sandbox-context.js"
+  - "plugins/**"
+  - "shared/mcp-*.json"
+  - "integrity.js"
+  - "runtime-requirements.json"
+  - "renderer/dist/**"
+  - "renderer/vendor/soundfonts/**"
+  - "renderer/edit-guide.html"
+  - "engine/**"
+  - "!engine/_*.txt"
+  - "!engine/_render_*.py"
+  - "!engine/requirements-ci.txt"
+  - "!engine/requirements-dev.txt"
+  - "!engine/singing/openutau/native/linux-*/**"
+  - "!engine/singing/openutau/native/osx/**"
+  - "!engine/singing/openutau/native/win-arm64/**"
+  - "!engine/singing/openutau/native/win-x86/**"
+  - "!engine/vendor_format/**"
+  - "!**/*.{pfx,p12,pem,key,pdb,sqlite,log,pending,part,bak}"
   - "!dist/**"
   - "!.git/**"
   - "!_artifacts/**"
@@ -124,12 +152,13 @@ files:
   - "!engine/.pytest_cache"
   # 开发模式的数据根目录。发布版的数据根目录就是「安装目录旁的 FuFumidiData」，
   # 打进包会被原样铺到用户机器上 —— 实测带进去了开发机曲库里的 MIDI、
-  # basic_pitch 权重与 matplotlib 缓存，等于把本机私有曲目随安装包分发出去。
+  # 旧权重与 matplotlib 缓存，等于把本机私有曲目随安装包分发出去。
   - "!FuFumidiData/**"
   # resources/** 与 models/** 由 extraResources 单独分发到 win-unpacked/resources，
   # 若再打进 app.asar 会重复打包（python 1.3GB / models 160MB），导致体积翻倍
   - "!resources/**"
   - "!models/**"
+  - "!build/notices/**"
   # Tauri 迁移目录与编译产物不进入 Electron 包（否则 src-tauri/target 会让 asar 膨胀到 5GB+）
   - "!src-tauri/**"
   - "!frontend/src/bridge/**"
@@ -145,6 +174,61 @@ electronLanguages:
 extraResources:
   - from: "resources/python"
     to: python
+    filter:
+      - "python.exe"
+      - "pythonw.exe"
+      - "python3.dll"
+      - "python312.dll"
+      - ".fufumidi-engine-ready"
+      - "LICENSE.txt"
+      - "Lib/**"
+      - "DLLs/**"
+      - "concrt140.dll"
+      - "msvcp140_1.dll"
+      - "msvcp140_2.dll"
+      - "msvcp140_atomic_wait.dll"
+      - "msvcp140_codecvt_ids.dll"
+      - "msvcp140.dll"
+      - "vccorlib140.dll"
+      - "vcomp140.dll"
+      - "vcruntime140_1.dll"
+      - "vcruntime140_threads.dll"
+      - "vcruntime140.dll"
+      - "!**/basic_pitch/**"
+      - "!**/basic_pitch-*.dist-info/**"
+      - "!**/basic-pitch*"
+      - "!**/*.pdb"
+      - "!**/*.pyc"
+      - "!**/__pycache__/**"
+      - "!**/site-packages/torch/include/**"
+      - "!**/site-packages/torch/share/cmake/**"
+      - "!**/.pytest_cache/**"
+      - "!**/Lib/test/**"
+      - "!**/site-packages/**/tests/**"
+      - "!**/site-packages/muscriptor/web_dist/**"
+      - "!**/site-packages/onnxruntime/datasets/*.onnx"
+      - "!**/site-packages/joblib/test/**"
+      - "!**/site-packages/matplotlib/mpl-data/sample_data/**"
+      - "!**/site-packages/ml_collections/**/examples/**"
+      - "!**/site-packages/torch/utils/benchmark/examples/**"
+      - "!**/site-packages/pip/_vendor/distlib/{t32,w32,t64-arm,w64-arm}.exe"
+      - "!**/site-packages/setuptools/{cli-32,gui-32}.exe"
+      - "!**/site-packages/torch/**/*.pyi"
+      - "!**/site-packages/onnx/test/**"
+      - "!**/site-packages/onnx/backend/test/**"
+      - "!**/site-packages/onnx/defs/gen_doc.py"
+      - "!**/site-packages/Crypto/SelfTest/**"
+      - "!**/site-packages/moduleconf/testConfig.py"
+      - "!**/*.dist-info/direct_url.json"
+      - "!**/*.lib"
+      - "!**/*.a"
+      - "!**/site-packages/pandas/**"
+      - "!**/site-packages/tensorboard/**"
+      - "!**/site-packages/grpc/**"
+      - "!**/site-packages/seaborn/**"
+      - "!**/site-packages/narwhals/**"
+      - "!**/site-packages/hf_xet/**"
+      - "!**/bp-download*"
   # ★ 2026-10-18：不再单独打包 python312。
   #   做法改成「**3.12 直接顶替 resources/python**」（原来的 3.11 已删），包里只留一份运行时：
   #   · 安装包因此少 1.57 GB（原先两份运行时并存）；
@@ -156,17 +240,66 @@ extraResources:
   # 由 main.js 的 ensureRuntimeDlls 在首次用到引擎时补进 resources/python。
   - from: "resources/vcredist"
     to: vcredist
+    filter:
+      - "concrt140.dll"
+      - "msvcp140_1.dll"
+      - "msvcp140_2.dll"
+      - "msvcp140_atomic_wait.dll"
+      - "msvcp140_codecvt_ids.dll"
+      - "msvcp140.dll"
+      - "vccorlib140.dll"
+      - "vcomp140.dll"
+      - "vcruntime140_1.dll"
+      - "vcruntime140_threads.dll"
+      - "vcruntime140.dll"
   - from: "resources/models"
     to: models
+    filter:
+      - "msst-manifest.json"
+      - "piano_transcription/note_F1=0.9677_pedal_F1=0.9186.pth"
+      - "audio-tagger/README.md"
+      - "audio-tagger/model.int8.onnx"
+      - "audio-tagger/class_labels_indices.csv"
+      - "audio-tagger-ced/README.md"
+      - "audio-tagger-ced/model.int8.onnx"
+      - "audio-tagger-ced/class_labels_indices.csv"
+      - "dettato/dettato-2.0.1-py3-none-any.whl"
+      - "dettato/dettato/config.json"
+      - "dettato/dettato/model.safetensors"
+      - "dettato/dettato-grouper/config.json"
+      - "dettato/dettato-grouper/model.safetensors"
+      - "dettato/dettato-evidence/config.json"
+      - "dettato/dettato-evidence/model.safetensors"
+      - "dettato/dettato-drums/config.json"
+      - "dettato/dettato-drums/model.safetensors"
+      - "dettato/LICENSE"
+      - "dettato/NOTICE"
+      - "dettato/cards.json"
   # G2p 神经网络模型（13 个 g2p-*.zip，共 25MB）：歌词 → 音素的多音字消歧。
   # 来自 OpenUtau.Core/G2p/Data/（上游是 .NET 内嵌资源，我们是磁盘文件）。
   # 路径由 engine/singing/openutau/g2p/models.py 解析：它按
   # 「sys.executable 同级的 g2p/」找 —— 打包后正是 <app>/resources/g2p/。
   - from: "resources/g2p"
     to: g2p
+    filter:
+      - "g2p-arpabet-plus.zip"
+      - "g2p-arpabet.zip"
+      - "g2p-de-marzipan.zip"
+      - "g2p-de.zip"
+      - "g2p-es.zip"
+      - "g2p-fil.zip"
+      - "g2p-fr-millefeuille.zip"
+      - "g2p-fr.zip"
+      - "g2p-it.zip"
+      - "g2p-ja-mono.zip"
+      - "g2p-ko.zip"
+      - "g2p-pt.zip"
+      - "g2p-ru.zip"
   # 可选 Rust 核心（scripts/build-rust.ps1 产物）：缺失时 main/rust.js 自动降级为纯 JS 路径
   - from: "resources/rust-core"
     to: rust-core
+    filter:
+      - "fufumidi-core.exe"
   - from: "resources/elevate.exe"
     to: elevate.exe
   - from: "build/icon.png"

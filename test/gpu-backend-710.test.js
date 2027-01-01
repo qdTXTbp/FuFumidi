@@ -184,7 +184,12 @@ test('IPC status separates installed, verified and selected across repeated back
   const status = await invoke('status');
   assert.equal(status.active, 'rocm');
   assert.equal(status.packs.find(p => p.kind === 'xpu').error, 'device operation failed');
-  assert.deepEqual(calls, ['cuda', 'rocm', 'xpu', 'xpu']);
+  // The independent ORT child has no valid probe response in this fixture.
+  // Torch must remain selected and the failed secondary capability visible.
+  const cuda = status.packs.find(p => p.kind === 'cuda');
+  assert.equal(cuda.passed, true);
+  assert.equal(cuda.acceleration.issue, 'ONNX_PROBE');
+  assert.deepEqual(calls, ['cuda', 'cuda', 'rocm', 'xpu', 'xpu']);
 });
 
 test('ABI mismatch and unknown package never start an interpreter', async t => {

@@ -5,7 +5,7 @@
 param([Parameter(Mandatory=$true)][string]$Version, [switch]$SkipUi,
       [switch]$ForRelease, [switch]$WithoutGuideVoice, [switch]$ConfirmGuideVoiceRights)
 # ★ 不能用 'Stop'：本脚本大量调用原生命令（npm/npx/node/python/kachina-builder），
-#   它们的 stderr 警告（vite chunk 提示、basic-pitch 的 CoreML 警告等）经 2>&1
+#   它们的 stderr 警告（vite chunk 提示等）经 2>&1
 #   重定向时会变成 NativeCommandError 被当成终止性错误，把整条构建冤杀
 #   （2026-11-07 6.4.7 连续三次实测）。真正的失败由每一步的显式
 #   `$LASTEXITCODE -ne 0 → throw` 把关，不依赖它。
@@ -16,6 +16,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Unsafe release output or invalid version' }
 Set-Location $root
 if ($WithoutGuideVoice -and $ConfirmGuideVoiceRights) { throw 'Conflicting guide voice options' }
 if ($ForRelease) {
+  if (-not $env:FUFUMIDI_UPDATE_KEY -or -not (Test-Path -LiteralPath $env:FUFUMIDI_UPDATE_KEY -PathType Leaf)) {
+    throw 'Signed release updates require FUFUMIDI_UPDATE_KEY. Do not distribute unsigned updates. Use the full installer for QA.'
+  }
   & node -e "require('./scripts/release-updates.cjs').checkReleaseBases(process.argv[1],process.env.FUFUMIDI_UPDATE_BASES)" $Version
   if ($LASTEXITCODE -ne 0) { throw 'Release differential baseline preflight failed' }
 }
@@ -38,13 +41,13 @@ if (-not $SkipUi) {
   $previousVoiceMode = $env:FUFUMIDI_WITHOUT_GUIDE_VOICE
   try {
     if ($WithoutGuideVoice) { $env:FUFUMIDI_WITHOUT_GUIDE_VOICE = '1' }
-    & cmd /c "npm --prefix frontend run build"
+    & cmd /d /c "cd frontend && node node_modules/vite/bin/vite.js build"
     if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
   } finally { $env:FUFUMIDI_WITHOUT_GUIDE_VOICE = $previousVoiceMode }
 }
-& node (Join-Path $root 'scripts/stage-format-runtime.cjs')
-if ($LASTEXITCODE -ne 0) { throw 'Format runtime staging failed' }
-& python -I -B (Join-Path $root 'scripts/stage-capture-runtime.py')
+& node (Join-Path $root 'scripts/builtin-dettato.cjs') --check
+if ($LASTEXITCODE -ne 0) { throw 'Bundled Dettato verification failed' }
+& (Join-Path $root 'resources/python/python.exe') -I -B (Join-Path $root 'scripts/stage-capture-runtime.py')
 if ($LASTEXITCODE -ne 0) { throw 'Windows capture backend staging failed' }
 Write-Host "[1/3] electron-builder --win dir" -ForegroundColor Cyan
 # ★ electron-builder 刚写完 200MB 的 FuFumidi.exe 就要回写 asar 完整性，Windows
@@ -53,7 +56,7 @@ Write-Host "[1/3] electron-builder --win dir" -ForegroundColor Cyan
 #   再完整重跑一次 dir；最多 3 次。
 $dirOk = $false
 for ($try = 1; $try -le 3 -and -not $dirOk; $try++) {
-  & cmd /c "npx --no-install electron-builder --win dir --x64 --publish never"
+  & cmd /d /c "node node_modules/electron-builder/cli.js --win dir --x64 --publish never"
   if ($LASTEXITCODE -eq 0) { $dirOk = $true; break }
   Write-Host ("[1/3] 第 " + $try + " 次 dir 失败，挪开半成品后重试…") -ForegroundColor Yellow
   Start-Sleep -Seconds 5
@@ -83,19 +86,24 @@ if ($env:FUFUMIDI_SKIP_PRUNE -eq '1') {
   $env:FUFUMIDI_PY = $pyRoot
   & node (Join-Path $root "scripts\prune-python-bundle.cjs"); if ($LASTEXITCODE -ne 0) { throw "prune-python-bundle failed" }
   & node (Join-Path $root "scripts\prune-python-unused.cjs"); if ($LASTEXITCODE -ne 0) { throw "prune-python-unused failed" }
-  & (Join-Path $pyRoot "python.exe") -c "import cffi, numpy, scipy, librosa, soundfile, pretty_midi, mido, yaml, PIL, onnxruntime, basic_pitch, torch"; if ($LASTEXITCODE -ne 0) { throw "pruned Python import self-check failed" }
+  & (Join-Path $pyRoot "python.exe") -I -B -c "import cffi, numpy, scipy, librosa, soundfile, pretty_midi, mido, yaml, PIL, onnxruntime, safetensors, soxr, moduleconf, transkun.transcribe, torch"; if ($LASTEXITCODE -ne 0) { throw "pruned Python import self-check failed" }
   Remove-Item Env:FUFUMIDI_PY -ErrorAction SilentlyContinue
 } else { Write-Host "[prune] 找不到内置 python，跳过" -ForegroundColor Yellow }
 
 # Verify the pruned interpreter before Kachina and NSIS, even when pruning was skipped.
 if ($ForRelease -or (Test-Path -LiteralPath (Join-Path $pyRoot 'python.exe'))) {
-  & (Join-Path $pyRoot "python.exe") -I -B -c "import torch, torch._dynamo, torchaudio, sympy, networkx, sklearn, matplotlib, matplotlib.axes, fontTools, pygments; assert torch.__version__.split('+')[0].split('.')[:2] == torchaudio.__version__.split('+')[0].split('.')[:2], (torch.__version__, torchaudio.__version__)"
+  & (Join-Path $pyRoot "python.exe") -I -B (Join-Path $PSScriptRoot 'probe-bundled-python.py')
   if ($LASTEXITCODE -ne 0) { throw 'Packaged Python inference dependencies failed' }
   & node -e "console.log(require('./scripts/release-updates.cjs').checkPackagedPip('release/win-unpacked'))"
   if ($LASTEXITCODE -ne 0) { throw 'Packaged Python pip check failed' }
 }
 & node (Join-Path $PSScriptRoot "check-rvc-bundle.cjs") (Join-Path $root "release\win-unpacked\resources\app.asar.unpacked\engine")
 if ($LASTEXITCODE -ne 0) { throw "RVC engine package mismatch" }
+# Audit the exact prepackaged tree. Save the detailed path/hash ledger only
+# when the caller supplies an external path; never include it in an update.
+$auditOut = if ($env:FUFUMIDI_AUDIT_FILE) { $env:FUFUMIDI_AUDIT_FILE } else { '-' }
+& node (Join-Path $PSScriptRoot 'audit-runtime786.cjs') (Join-Path $root 'release/win-unpacked') $auditOut
+if ($LASTEXITCODE -ne 0) { throw 'Offline package inventory check failed' }
 Write-Host "[2/3] build-kachina.ps1" -ForegroundColor Cyan
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build-kachina.ps1") -Version $Version; if ($LASTEXITCODE -ne 0) { throw "kachina failed" }
 Write-Host "[3/3] electron-builder --win nsis (更新器已在 gen 之后同步)" -ForegroundColor Cyan
@@ -103,11 +111,17 @@ Write-Host "[3/3] electron-builder --win nsis (更新器已在 gen 之后同步)
 $packedDir = Join-Path $root 'release\win-unpacked'
 $nsisOk = $false
 for ($try = 1; $try -le 3 -and -not $nsisOk; $try++) {
-  & npx.cmd --no-install electron-builder --win nsis --x64 --prepackaged $packedDir --publish never
+  & node (Join-Path $root 'node_modules/electron-builder/cli.js') --win nsis --x64 --prepackaged $packedDir --publish never
   if ($LASTEXITCODE -eq 0) { $nsisOk = $true; break }
   if ($try -lt 3) { Start-Sleep -Seconds 5 }
 }
 if (-not $nsisOk) { throw "nsis build failed" }
+# A release directory may contain several versions. Report only this build.
+$setupFile = Join-Path $root ("release\FuFumidi Setup " + $Version + ".exe")
+$setup = Get-Item -LiteralPath $setupFile -ErrorAction Stop
+if ($setup.Length -eq 0 -or $setup.VersionInfo.ProductVersion -ne $Version) {
+  throw ("Unexpected NSIS installer identity: " + $setupFile)
+}
 # 断言：安装包同级/win-unpacked 的更新器必须已嵌入配置
 $up = Join-Path $root "release\update\FuFumidi.update.exe"
 if (-not (Test-Path $up)) { throw ("[断言失败] 更新器不存在：" + $up) }
@@ -128,4 +142,4 @@ if ($env:FUFUMIDI_UPDATE_BASES) {
 & node @updateBundleArgs
 if ($LASTEXITCODE -ne 0) { throw "Protected update bundle failed" }
 Write-Host "[ok] 更新器已嵌入配置：" $up -ForegroundColor Green
-Write-Host "[ok] 安装包：" (Get-ChildItem (Join-Path $root "release") -Filter "*.exe" | Where-Object { $_.Name -like "*Setup*" } | ForEach-Object { $_.FullName }) -ForegroundColor Green
+Write-Host "[ok] 安装包：" $setup.FullName -ForegroundColor Green

@@ -9,7 +9,7 @@ stdin 是请求通道，正忙时读不到新指令），文件是唯一既能�
 
   引擎                  断点                                                  粒度
   MuScriptor            惰性 token 流生成器，每 5 秒块 yield 一次              5 秒音频
-  basic-pitch           basic_pitch.inference.get_audio_input() 每窗 yield 一次  约 1.6 秒音频
+  Dettato               转录窗口边界
   piano-transcription   我们自己的分批前向循环，批次之间                        一批（慢机器自适应缩小）
 
 Aria-AMT / Transkun 是外部工具、一次调用跑完整首，仍是「这一首跑完再停」。

@@ -72,12 +72,13 @@ export function parseMidi(bytes, {strict = false} = {}) {
     let staffAtTick = null;
     const close = n => {
       const key = (ch << 8) | n;
-      const a = active.get(key);
-      if (a) {
+      const queue = active.get(key);
+      if (queue) {
+        const a = queue[queue.cursor++];
         const note = { start:a.start, end:tick, midi:n, vel:a.vel, ch:a.ch };
         if (a.staff) note.staff = a.staff;
         notes.push(note);
-        active.delete(key);
+        if (queue.cursor === queue.length) active.delete(key);
       }
     };
     let finished = false;
@@ -138,13 +139,13 @@ export function parseMidi(bytes, {strict = false} = {}) {
           if (v === 0) close(n);
           else {
             const key = (ch << 8) | n;
-            if (active.has(key)) close(n);
+            if (!active.has(key)) active.set(key, Object.assign([], { cursor:0 }));
             const onset = { start:tick, vel:v, ch };
             if (staffAtTick?.has(key)) {
               onset.staff = staffAtTick.get(key);
               staffAtTick.delete(key);
             }
-            active.set(key,onset);
+            active.get(key).push(onset);
           }
         }
         else if (ty === 0xc0) { program = u8(); events.push({ tick, type: 'program', program, ch }); }
@@ -160,8 +161,8 @@ export function parseMidi(bytes, {strict = false} = {}) {
     if (strict && (!finished || active.size)) throw new Error(t('轨道块损坏'));
     p = end;
     bound = bytes.length;
-    for (const [n, a] of active) notes.push({ start: a.start, end: tick, midi: n & 255, vel: a.vel, ch: a.ch });
-    tracks.push({ name, nameEnc, program, ch, notes, events, ccs });
+    for (const [n, queue] of active) for(const a of queue.slice(queue.cursor)) notes.push({ start: a.start, end: tick, midi: n & 255, vel: a.vel, ch: a.ch });
+    tracks.push({ name, nameEnc, program, ch, notes, events, ccs, endTick:tick });
   }
   if (strict && (p !== bytes.length || (!format && ntrks !== 1) || (div & 0x8000 && !smpte)))
     throw new Error(t('轨道块损坏'));
@@ -331,7 +332,10 @@ export function encodeMidi(tracks, opts = {}) {
     let last = 0;
     const body = [];
     for (const e of ev) { body.push(...vlqBytes(e.tick - last), ...e.bytes); last = e.tick; }
-    body.push(...vlqBytes(0), 0xff, 0x2f, 0x00);
+    const tail = Math.max(last, Number.isSafeInteger(tr.endTick) ? tr.endTick : 0,
+      ti===0 && Number.isSafeInteger(opts.endTick) ? opts.endTick : 0);
+    if (tail-last>0x0fffffff) throw new RangeError(t('轨道块损坏'));
+    body.push(...vlqBytes(tail-last), 0xff, 0x2f, 0x00);
     chunks.push([0x4d, 0x54, 0x72, 0x6b, (body.length >>> 24) & 0xff, (body.length >>> 16) & 0xff, (body.length >>> 8) & 0xff, body.length & 0xff, ...body]);
   });
   let total = 0; for (const c of chunks) total += c.length;
@@ -390,6 +394,39 @@ export function buildChannelState(tracks) {
   return chanStateAt;
 }
 
+// Rebind local functions after a worker transfers the immutable timing maps.
+export function songClock(tpb, map, smpte) {
+  // The same mapping is queried once per note during imports and on every
+  // frame during playback. Tempo ramps can contain thousands of events.
+  function tempoAt(value, field) {
+    let lo=0, hi=map.length;
+    while (hi-lo>1) {
+      const mid=(lo+hi)>>>1;
+      if (map[mid][field]<=value) lo=mid;
+      else hi=mid;
+    }
+    return map[lo];
+  }
+  function baseSec(tick) {
+    if (smpte) return tick / (smpte.fps * smpte.ticksPerFrame);
+    const seg = tempoAt(tick,'tick');
+    return seg.sec + (tick - seg.tick) * seg.us / 1e6 / tpb;
+  }
+  function secToTick(sec) {
+    if (smpte) return Math.max(0, Number(sec) || 0) * smpte.fps * smpte.ticksPerFrame;
+    if (sec <= 0) return 0;
+    const prev = tempoAt(sec,'sec');
+    return prev.tick + (sec - prev.sec) * tpb * 1e6 / prev.us;
+  }
+  return {baseSec,secToTick};
+}
+
+export function restoreSongClock(data) {
+  return Object.assign(data,songClock(data.tpb,data.tempoMap,data.smpte),{
+    chanStateAt: buildChannelState(data.tracks),
+  });
+}
+
 export function buildSong(mid, meta = {}) {
   const tpb = mid.ticksPerBeat;
   const tempoEvents = [], sigEvents = [];
@@ -417,28 +454,7 @@ export function buildSong(mid, meta = {}) {
     if (e.tick === l.tick) { l.num = e.num; l.den = e.den; } else sigMap.push({ tick: e.tick, num: e.num, den: e.den });
   }
   const smpte = mid.smpte && mid.smpte.fps ? mid.smpte : null;
-  // The same mapping is queried once per note during imports and on every
-  // frame during playback. Tempo ramps can contain thousands of events.
-  function tempoAt(value, field) {
-    let lo=0, hi=map.length;
-    while (hi-lo>1) {
-      const mid=(lo+hi)>>>1;
-      if (map[mid][field]<=value) lo=mid;
-      else hi=mid;
-    }
-    return map[lo];
-  }
-  function baseSec(tick) {
-    if (smpte) return tick / (smpte.fps * smpte.ticksPerFrame);
-    const seg = tempoAt(tick,'tick');
-    return seg.sec + (tick - seg.tick) * seg.us / 1e6 / tpb;
-  }
-  function secToTick(sec) {
-    if (smpte) return Math.max(0, Number(sec) || 0) * smpte.fps * smpte.ticksPerFrame;
-    if (sec <= 0) return 0;
-    const prev = tempoAt(sec,'sec');
-    return prev.tick + (sec - prev.sec) * tpb * 1e6 / prev.us;
-  }
+  const {baseSec,secToTick}=songClock(tpb,map,smpte);
   const tracks = mid.tracks.map((tk, i) => ({
     index: i,
     name: tk.name || (t('音轨 ') + (i + 1)),
@@ -452,6 +468,7 @@ export function buildSong(mid, meta = {}) {
     isDrum: tk.ch === 9,
     notes: tk.notes.slice().sort((a, b) => a.start - b.start),
     events: tk.events,
+    endTick: tk.endTick || 0,
     ccs: (tk.ccs || []).slice(),
   }));
   const chanStateAt = buildChannelState(tracks);
@@ -461,11 +478,21 @@ export function buildSong(mid, meta = {}) {
     if (tr.events?.some(e => e.type === 'program' && (e.ch ?? tr.ch) === tr.ch))
       tr.program = chanStateAt(tr.ch,0).program ?? 0;
   }
-  let totalTicks = 0;
-  for (const tr of tracks) for (const n of tr.notes) totalTicks = Math.max(totalTicks, n.end);
-  const playbackTailStart = totalTicks;
-  totalTicks += tpb;
-  const song = Object.assign({ format: mid.format, tpb, smpte, tracks, tempoMap: map, sigMap, keySig, copyright, totalTicks, playbackTailStart, chanStateAt, totalSec: 0 }, meta);
+  let lastNoteTick = 0, lastControlTick = 0, fileEndTick = 0;
+  for (const tr of tracks) {
+    for (const n of tr.notes) lastNoteTick = Math.max(lastNoteTick, n.end);
+    for (const c of tr.ccs) lastControlTick = Math.max(lastControlTick, c.tick);
+    for (const e of tr.events) {
+      if (['bend','polytouch','chaintouch','program'].includes(e.type)) lastControlTick = Math.max(lastControlTick,e.tick);
+      fileEndTick = Math.max(fileEndTick, e.tick || 0);
+    }
+    fileEndTick = Math.max(fileEndTick, tr.endTick || 0, lastNoteTick, lastControlTick);
+  }
+  // The end-of-track event can already contain silence. Preserve that tail,
+  // allowing one beat for the release without counting the rest twice.
+  const playbackTailStart = Math.max(lastNoteTick,lastControlTick);
+  const totalTicks = Math.max(fileEndTick,playbackTailStart+tpb);
+  const song = Object.assign({ format: mid.format, tpb, smpte, tracks, tempoMap: map, sigMap, keySig, copyright, totalTicks, lastNoteTick, lastControlTick, fileEndTick, playbackTailStart, chanStateAt, totalSec: 0 }, meta);
   song.totalSec = baseSec(song.totalTicks);
   song.baseSec = baseSec;
   song.secToTick = secToTick;

@@ -946,7 +946,7 @@ def run_audiveris(inputs, workdir, timeout=30 * 60, explicit=None, scale=None, t
 
 #: homr（AI 识谱）—— **用户自行安装**（资源中心），装在数据根下的独立 venv 里。
 #: ★ 为什么必须独立 venv：homr 0.7 要求 numpy>=2.4，而应用自带的运行时是 numpy 1.26
-#:   （librosa / onnxruntime / basic_pitch 都按它固定）—— 装进同一个环境会把引擎拆了。
+#:   （librosa / onnxruntime 都按它固定）—— 装进同一个环境会把引擎拆了。
 HOMR_VERSION = "0.7.0"
 HOMR_CHECKPOINT_BASE = "https://github.com/liebharc/homr/releases/download/onnx_checkpoints/"
 #: CPU 推理要的三个权重包（解包后落在 venv 的 site-packages/homr 里）。名字与 homr 0.7.0

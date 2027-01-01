@@ -28,10 +28,10 @@ function sandbox(t) {
 
 test('GPU policy scales for 12 GiB with reserve, clamps and ignores unreliable samples',()=>{
   assert.deepEqual(gpuBudget(sample(12288),4,50),{sampledAt:50,gpuFreeMiB:12288,gpuTotalMiB:12288,
-    gpuReserveMiB:1536,pressure:'normal',gpuSharedLimit:4});
+    gpuReserveMiB:2560,pressure:'normal',gpuSharedLimit:3});
   assert.equal(gpuBudget(sample(12288),2).gpuSharedLimit,2);
-  assert.equal(gpuBudget(sample(6750),4).gpuSharedLimit,2);
-  assert.equal(gpuBudget(sample(2048),4).pressure,'low');
+  assert.equal(gpuBudget(sample(6750),4).gpuSharedLimit,1);
+  assert.equal(gpuBudget(sample(3200),4).pressure,'low');
   assert.equal(gpuBudget(sample(1536),4).pressure,'critical');
   assert.equal(gpuBudget(sample(0),4).gpuSharedLimit,1);
   for(const s of [undefined,{},sample(99999),sample(-1),sample('1024'),sample(NaN)])assert.equal(gpuBudget(s,4),null);
@@ -49,11 +49,11 @@ test('sampling starts with eligible work. FIFO respects the measured share, excl
   assert.equal(await a.ready,true);
   assert.ok(b.queued);
   assert.equal(task.snapshot().resources,undefined);
-  resolve(sample(6750));
+  resolve(sample(7750));
   await tick();
   assert.equal(await b.ready,true);
   assert.ok(c.queued);
-  assert.deepEqual(task.snapshot().resources,{...gpuBudget(sample(6750),4,700),activeInference:2,queuedInference:3});
+  assert.deepEqual(task.snapshot().resources,{...gpuBudget(sample(7750),4,700),activeInference:2,queuedInference:3});
   assert.equal(download.snapshot().resources,undefined);
   a.release();
   assert.equal(await c.ready,true);

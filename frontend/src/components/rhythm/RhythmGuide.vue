@@ -1,4 +1,5 @@
 <script setup>
+import { guideActions } from '../../core/guide_actions.js';
 import { RATINGS } from '../../core/rhythm/evaluation.js';
 import { computed, ref, onMounted, onBeforeUnmount, reactive } from 'vue';
 import { t } from '../../core/i18n.js';
@@ -33,13 +34,20 @@ function interrupt(){
 }
 function background(){if(document.hidden)interrupt();}
 function pick(i){reset();step.value=i;}
+const report=guideActions.observe('rhythm.keys');
+const played=new Set();
+function pass(i){
+  played.add(i);
+  if(played.size===3)report?.('six-keys',{pressed:3});
+  pick(i+1);
+}
 function down(token,lane,time){
   if(done.value||pressed.has(token))return;
   pressed.set(token,lane);
   if(!lesson.value.lanes.includes(lane)){hint.value=t('试试亮起的键');return;}
   hint.value='';
   if(!lesson.value.lanes.every(active))return;
-  if(step.value<2){pick(step.value+1);return;}
+  if(step.value<2){pass(step.value);return;}
   if(started!==null)return;
   started=time;
   function tick(){
@@ -55,7 +63,7 @@ function up(token,time){
   pressed.delete(token);
   if(step.value!==2||!lesson.value.lanes.includes(lane)||active(lane))return;
   // Use the input timestamps even when the progress animation was late.
-  if(started!==null&&time-started>=duration)pick(3);
+  if(started!==null&&time-started>=duration)pass(2);
   else{reset();hint.value=t('再按久一点');}
 }
 function key(e){
@@ -122,7 +130,7 @@ onBeforeUnmount(()=>{
         <i :style="{transform:'scaleX('+hold+')'}"></i>
       </span>
       <span aria-live="polite" class="rh-eyebrow">{{hold===1?t('松开'):hint}}</span>
-      <button v-if="step===1" class="rh-btn soft rh-push" @click="pick(2)">{{t('双键')}}　{{keyName(keys[0])}} + {{keyName(keys.at(-1))}}</button>
+      <button v-if="step===1" class="rh-btn soft rh-push" @click="pass(1)">{{t('双键')}}　{{keyName(keys[0])}} + {{keyName(keys.at(-1))}}</button>
       <button v-else-if="done" class="rh-btn soft rh-push" @click="pick(0)">{{t('再练一次')}}</button>
       <button v-else class="rh-btn text rh-push" @click="pick(step+1)">{{t('跳过')}} <Icon name="next" :size="14"/></button>
     </div>

@@ -17,19 +17,12 @@ function calibration(){
   return buf;
 }
 await run(async({dir,a,$,wait,click,btn,rect,shot,log})=>{
-  if(process.env.FU_BASIC_MODEL){
-    const model=fs.realpathSync(process.env.FU_BASIC_MODEL);
-    assert.equal(path.basename(model),'basic_pitch_quant.onnx');
-    assert.ok(fs.statSync(model).size<20*1024*1024);
-    fs.mkdirSync(path.join(a.dataRoot,'models'),{recursive:true});
-    fs.copyFileSync(model,path.join(a.dataRoot,'models','basic_pitch_quant.onnx'),fs.constants.COPYFILE_EXCL);
-  }
   const file=path.join(dir,'校音信号.wav'),wave=calibration();
   fs.writeFileSync(file,wave,{flag:'wx'});
   fs.writeFileSync(path.join(a.dataRoot,'files.json'),JSON.stringify([file]));
   await click('.rail-item','创作');await wait(1050);
   await click('[data-guide=mode-universal]');await wait(600);
-  await click('[data-guide=basic-device] button','仅 CPU');
+  await click('[data-guide=dettato-device] button','仅 CPU');
   await click('[data-guide=audio-drop]');await wait(1550);
   const go='[data-guide=start-transcribe]';
   await a.waitFor(`document.querySelector('${go}')?.disabled===false`,{timeout:10000,message:'Missing start control'});

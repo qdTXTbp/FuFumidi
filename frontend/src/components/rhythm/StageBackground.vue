@@ -64,7 +64,13 @@ async function load(reset=true){
       const quiet=props.quiet?{aPulse:false,aFocus:false,bBalance:true}:{};
       const config={...stagePrefs({...sharedSceneOptions(),...quiet,aLabels:'off'}),fx:vizBg.fxOpts(),
         reducedMotion:props.quiet};
-      viz=type==='light'?prepareLightStage(song,config):prepareStoneStage(song,config);
+      if(song.tracks?.reduce((sum,tr)=>sum+(tr.notes?.length||0),0)>24000){
+        const {liveStage}=await import('../../core/viz/live-stage.js');
+        if(id!==serial)return;
+        viz=liveStage(song,config,type==='light',()=>{
+          if(id===serial&&(latest?.paused||bg.value.frozen||props.quiet))repaint();
+        });
+      }else viz=type==='light'?prepareLightStage(song,config):prepareStoneStage(song,config);
     }
     await nextTick();
     if(id===serial)repaint();
@@ -98,13 +104,13 @@ function render(ms,paused=false,rate=1){
   if(!cv.clientWidth||!cv.clientHeight)return;
   const {w,h}=surfaceSize(cv.clientWidth,cv.clientHeight,Math.min(1,1400/cv.clientWidth));
   if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
-  else if(skip)return;
+  else if(skip&&!viz.needsFrame?.())return;
   const ctx=cv.getContext('2d');
   try {
     const sec=mapping.value ? mapping.value.audioToMidi(target/1000) : Math.max(0,target/1000);
     if (sec==null)ctx.clearRect(0,0,w,h);
-    else if(b.type==='stone')viz.draw(ctx,sec,w,h);
-    else viz.render(ctx,sec,w,h);
+    else if(b.type==='stone')viz.draw(ctx,sec,w,h,!paused&&!fixed);
+    else viz.render(ctx,sec,w,h,!paused&&!fixed);
     frame=target;
   }catch{fallback();}
 }

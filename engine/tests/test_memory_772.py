@@ -111,3 +111,18 @@ def test_cpu_loader_only_local_weights(tmp_path):
     assert args == [dict(weights_only=True, map_location="cpu", mmap=True)]
     with pytest.raises(RuntimeError):
         loader.load(tmp_path / "other.ckpt")
+
+
+def test_managed_miros_oom_returns_to_queue_without_cpu_replay(monkeypatch):
+    ctx = SimpleNamespace(cuda=SimpleNamespace(empty_cache=lambda: None,
+                          get_device_capability=lambda idx: (6, 1)), inference_mode=nullcontext)
+    monkeypatch.setattr(adapter, "_clear", lambda _: None)
+    model = Model()
+    try:
+        with mem.attempt("compact", {}):
+            with pytest.raises(RuntimeError, match="GPU_MEMORY"):
+                list(adapter.batches(ctx, model, Tensor(range(8)), "cuda", batch_cap=1))
+        assert [device for device, _ in model.calls] == ["cuda"] * 5
+        assert not mem.managed()
+    finally:
+        engine_perf.reset_execution()

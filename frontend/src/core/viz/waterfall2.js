@@ -1,3 +1,5 @@
+import { upperTime } from '../event-window.js';
+import {sourceIndex} from '../midi-index.js';
 // MIDI time drives both live and offline rendering. The optional hand state
 // exists on the live canvas only. The fallback draws the same key layout in 2D.
 import { WHITE_MIDI, whiteIndexOf, paintVizBgDirect } from '../viz.js';
@@ -223,9 +225,22 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   const theme = resolveTheme(opts.theme || 'studio');
   const c = cacheOf(opts);
   const pedal = opts.layout && opts.layout.pedal === true;
-  if (!c.blocks || c.song !== song || c.pedal !== pedal) {
-    c.blocks = indexPerformance(song, pedal);
-    c.song = song; c.pedal = pedal; c.range = rangeOf(c.blocks);
+  if (!c.blocks || c.song !== song || c.pedal !== pedal || c.revision!==song?.studioRev) {
+    c.song=song;c.pedal=pedal;c.revision=song?.studioRev;
+    c.sliced=!!song?.secToTick && song.tracks.some(t=>sourceIndex(t.notes)) &&
+      song.tracks.every(t=>!t.notes?.length || sourceIndex(t.notes));
+    c.bounds=null;
+    if(c.sliced) {
+      // Keep the fitted keyboard fixed when the visible slice changes.
+      const pitches=new Map();
+      for(const tr of song.tracks)sourceIndex(tr.notes)?.pitches.forEach((has,m)=>{
+        if(has && m>=21 && m<=108)pitches.set(m,[m]);
+      });
+      c.range=rangeOf(pitches);
+    } else {
+      c.blocks=indexPerformance(song,pedal);
+      c.range=rangeOf(c.blocks);
+    }
   }
 
   /* ---------- 时间：秒 + 速度 ---------- */
@@ -233,9 +248,9 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   if (song) {
     d = typeof song.baseSec === 'function' ? song.baseSec(tick) : 0;
     const tm = song.tempoMap || [], sm = song.sigMap || [];
-    let ti = tm.length - 1; while (ti > 0 && tm[ti].sec > d) ti--;
+    const ti=Math.max(0,upperTime(tm,d,'sec')-1);
     if (tm.length) tempo = 60e6 / tm[ti].us;
-    let si = sm.length - 1; while (si > 0 && sm[si].tick > tick) si--;
+    const si=Math.max(0,upperTime(sm,tick)-1);
     if (sm.length) sig = sm[si];
   }
   d += clamp(num(Number(fx.latencyMs), 0) / 1000, -0.2, 0.2);
@@ -251,6 +266,14 @@ export function drawWaterfall2(ctx, w, h, song, tick, opts = {}) {
   const barBeats = Math.max(0.25, sig.num * 4 / (sig.beatType || sig.den || 4));
   const barPx = ppb * barBeats;
   const v = ppb * tempo / 60;
+  if(c.sliced) {
+    const left=song.secToTick(d-1.1);
+    const right=song.smpte ? song.secToTick(d+hitY/v) : song.secToTick(d)+song.tpb*10/scrollSpeed;
+    if(!c.bounds||left<c.bounds.from||right>c.bounds.to) {
+      c.bounds={from:Math.min(left,song.secToTick(d-3)),to:Math.max(right,song.secToTick(song.baseSec(right)+4))};
+      c.blocks=indexPerformance(song,pedal,c.bounds);
+    }
+  }
   const j = song?.tpb && song.secToTick && !song.smpte ? song.secToTick(d) / song.tpb * ppb : d * v;
 
   /* ---------- 音域：默认自适应（100% = 装下这首歌的全部音高） ---------- */

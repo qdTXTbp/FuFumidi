@@ -31,7 +31,6 @@ const audio = useListening();
 const isAudio = computed(() => state.isAudio || (!app.currentSong && audio.audioMode));
 const currentSong = computed(() => app.currentSong);
 const totalStr = computed(() => app.totalStr);
-const curStr = computed(() => app.curStr);
 const togglePlay = () => app.togglePlay();
 const stopPlay = () => app.stopPlay();
 const seekRatio = (r) => app.seekRatio(r);
@@ -49,6 +48,7 @@ const setTrackPan = (i, v) => app.setTrackPan(i, v);
 // 避免手指/鼠标拖到哪又被拉回播放头位置（表现为“进度条拖不动”）。
 const canSeek = computed(() => !!currentSong.value && state.totalSec > 0);
 const dragRatio = ref(null);
+const curStr = computed(() => dragRatio.value === null ? app.curStr : fmtClock(dragRatio.value * app.totalSec));
 const displayProgress = computed(() => dragRatio.value ?? state.progress);
 const compact = ref(false);
 const moreOpen = ref(false);
@@ -73,13 +73,24 @@ const progressDrag = pointerDrag({
   start(e, {root}) {
     if (!canSeek.value) return false;
     root.focus({preventScroll:true});
-    const axis = sliderAxis(root.getBoundingClientRect(), false, getComputedStyle(root).direction === 'rtl', 13);
+    const rect = root.getBoundingClientRect();
+    const axis = sliderAxis(rect, false, getComputedStyle(root).direction === 'rtl', 13);
     const origin = state.progress, delta = axis.ratio(e) - origin;
     dragRatio.value = origin;
     // Seeking beyond a practice loop clears it. Only the final release may
     // do that, even when the cursor crosses a boundary during the drag.
-    const deferred = !isAudio.value && !!state.practice;
-    return {axis, origin, deferred, offset:Math.abs(delta) <= axis.hit ? delta : 0};
+    // Long scores otherwise replace multiple SVG pages and rebuild the
+    // synth queue for every intermediate pointer position. Preview locally
+    // and seek once on release, including a click without any pointermove.
+    let deferred = !isAudio.value && !!state.practice;
+    if (!deferred && !isAudio.value) {
+      let count = 0;
+      for (const track of currentSong.value?.song?.tracks || []) {
+        count += track.notes?.length || 0;
+        if (count >= 50000) { deferred = true; break; }
+      }
+    }
+    return {axis, rect, origin, deferred, offset:Math.abs(delta) <= axis.hit ? delta : 0};
   },
   move: moveProgress, tap: endProgress, commit: endProgress,
   cancel(reason, {payload: {origin, deferred}}) {
@@ -117,12 +128,14 @@ function fmtClock(sec) {
 const hoverTip = computed(() => {
   const d = state.totalSec || 0;
   if (hoverRatio.value < 0 || d <= 0) return '';
-  const at = Math.max(0, Math.min(1, hoverRatio.value)) * d;
+  const at = Math.max(0, Math.min(1, dragRatio.value ?? hoverRatio.value)) * d;
   return fmtClock(at) + ' (-' + fmtClock(Math.max(0, d - at)) + ') / ' + fmtClock(d);
 });
 function onProgressHover(e) {
   const el = e.currentTarget;
-  const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  // Follow the same bounds as sliderAxis during a drag. Measuring again on
+  // every pointermove forces pending score-page layout on the input path.
+  const rect = progressDrag.state?.payload.rect ?? el?.getBoundingClientRect?.();
   if (!rect || !rect.width) return;
   const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
   hoverRatio.value = x / rect.width;

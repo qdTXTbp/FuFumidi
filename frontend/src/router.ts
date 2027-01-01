@@ -79,10 +79,7 @@ const PREFETCH_VIEWS = [
 ];
 export function prefetchHeavyViews(): void {
   const run = () => {
-    for (const load of PREFETCH_VIEWS) {
-      // 失败无所谓：真点击时路由自己还会再加载一次
-      try { void load(); } catch (e) { /* 忽略 */ }
-    }
+    for (const load of PREFETCH_VIEWS) void load().catch(() => {});
   };
   const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
   if (typeof ric === 'function') ric(run, { timeout: 3000 });

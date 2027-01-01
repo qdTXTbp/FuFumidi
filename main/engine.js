@@ -105,7 +105,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
       outBuf = lines.pop();
       for (const l of lines) handleLine(l);
     };
-    const pumpErr = (d) => { _lastActivity = Date.now(); errBuf += errDec.write(d); };
+    const pumpErr = (d) => { _lastActivity = Date.now(); errBuf = (errBuf + errDec.write(d)).slice(-65536); };
     child.stdout.on('data', pumpOut);
     child.stderr.on('data', pumpErr);
     child.on('error', (e) => finish(() => onError && onError(String(e))));
@@ -237,7 +237,8 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
             }
           } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
         }
-        if (ent && ent.win && !ent.win.isDestroyed() && ent.logId) {
+        if (ent?.relay) ent.relay.push(_line);
+        else if (ent && ent.win && !ent.win.isDestroyed() && ent.logId) {
           ent.win.webContents.send('engine:log', { id: ent.logId, line: _line });
         }
       } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -327,7 +328,7 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     try {
       const env = engineEnv();
       if (env && env.FUFUMIDI_DISABLE_GPU !== '1') {
-        const heavy = ['muscriptor', 'yourmt3', 'miros'].includes(cfg.model) || cfg.mode === 'aria';
+        const heavy = ['dettato', 'muscriptor', 'yourmt3', 'miros'].includes(cfg.model) || cfg.mode === 'aria';
         slots = heavy ? 1 : Math.max(1, slots - 1);
       }
     } catch (e) { try { require('./log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
@@ -366,13 +367,13 @@ function createEngineService({ resolvePython, engineDir, engineEnv }) {
     // ★ 2026-11-10：加官方解码档位（greedy / sample），默认 greedy 不改变任何行为。
     const map = { denoise_mode:'denoise_mode', onset_threshold:'onset_threshold', frame_threshold:'frame_threshold', min_note_length:'min_note_length', min_note_ms:'min_note_ms', merge_gap_ms:'merge_gap_ms', tempo:'tempo', stem_format:'stem_format', model:'model', model_size:'model_size', min_freq:'min_freq', max_freq:'max_freq', muscriptor_instruments:'muscriptor_instruments', muscriptor_decode:'muscriptor_decode', muscriptor_batch:'muscriptor_batch', beam_size:'beam_size',
       release_threshold:'release_threshold', pedal_release:'pedal_release', piano_velocity:'piano_velocity', min_pedal_ms:'min_pedal_ms',
-      dettato_parts:'dettato_parts', drum_review:'drum_review', onset_detail_ms:'onset_detail_ms', velocity_detail:'velocity_detail', silence_guard:'silence_guard', miros_precision:'miros_precision', miros_batch:'miros_batch', performance_bpm:'performance_bpm', temperature:'temperature', probe_segment_sec:'probe_segment_sec',
+      checkpoint_id:'checkpoint_id',dettato_native:'dettato_native',dettato_gguf:'dettato_gguf',dettato_parts:'dettato_parts', drum_review:'drum_review', onset_detail_ms:'onset_detail_ms', velocity_detail:'velocity_detail', silence_guard:'silence_guard', miros_precision:'miros_precision', miros_batch:'miros_batch', performance_bpm:'performance_bpm', chord_analysis:'chord_analysis', gpu_attempt:'gpu_attempt', temperature:'temperature', probe_segment_sec:'probe_segment_sec',
       // ★ 2026-10-21 审计抓到：静音分段的五个键在引擎侧全都有（argparse + Namespace + params），
       //   但**这张表里一个都没有** —— 界面上「跳过静音分段（长音频加速）」因此一直是死的。
-      segment_sec:'segment_sec', basic_device:'basic_device', memory_mode:'memory_mode', max_note_hold:'max_note_hold' };
+      segment_sec:'segment_sec', device:'device', memory_mode:'memory_mode', max_note_hold:'max_note_hold' };
     for (const [k, rk] of Object.entries(map)) if (cfg[k] != null) req[rk] = cfg[k];
     for (const k of ['denoise','normalize','auto_bpm','no_merge','no_velnorm','with_drums','export_stems','no_pedal','no_melodia','suppress_octaves','multiple_pitch_bends','timbre_stabilize']) if (cfg[k]) req[k] = true;
-    const p = new Promise((resolve, reject) => { _engineWorkerPending.set(id, { resolve, reject, win: cfg.__win, logId: cfg.__logId || cfg.id, task: cfg.__task || null, child }); });
+    const p = new Promise((resolve, reject) => { _engineWorkerPending.set(id, { resolve, reject, win: cfg.__win, logId: cfg.__logId || cfg.id, relay: cfg.__relay, task: cfg.__task || null, child }); });
     try {
       child.stdin.write(JSON.stringify(req) + '\n');
     } catch (e) {

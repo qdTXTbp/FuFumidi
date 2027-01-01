@@ -10,6 +10,7 @@ import {addNote,noteIssues} from '../../core/creation/review.js';
 import {explanation,labels,seconds} from '../../core/creation/labels.js';
 import {encodeMidi} from '../../core/midi.js';
 import {t} from '../../core/i18n.js';
+import {guideActions} from '../../core/guide_actions.js';
 import {pointerDrag} from '../../core/direct-manipulation.js';
 import Icon from '../Icon.vue';
 import CreationRoll from './CreationRoll.vue';
@@ -25,7 +26,7 @@ const loadingAudio=ref(false),playing=ref(false),preparing=ref(false),mode=ref('
 const tabs=[['review','target'],['tempo','metro'],['arrange','arrange'],['expression','cclane'],['versions','clock'],['assets','layers'],['publish','export'],['recipes','task']];
 const notes=computed(()=>c.doc?noteIssues(c.doc,{threshold:threshold.value}):[]);
 const gaps=computed(()=>gapIssues(peaks.value,audio.value?.duration,notes.value));
-const duration=computed(()=>c.doc?clock(c.doc).sec(lastTick(c.doc)):0);
+const duration=computed(()=>c.doc?clock(c.timeline).sec(lastTick(c.timeline)):0);
 const nVersion=computed(()=>c.project?c.project.versions.indexOf(c.version)+1:0);
 const running=computed(()=>preparing.value||playing.value);
 const viewWidth=ref(1200),blend=ref(50),solo=ref(null),popup=ref(false);
@@ -48,23 +49,39 @@ function soloTrack(id){
 }
 watch(()=>c.project?.id,()=>{solo.value=null;});
 let waveTicket=0,transport=0,observer,layoutTimer;
-const listen=new Listening(sec=>c.playhead=sec,(end,more)=>{
+let onAudition=null;
+const listen=new Listening(sec=>{c.playhead=sec;onAudition?.(sec);},(end,more)=>{
+  onAudition=null;
   c.playhead=end;playing.value=false;
   if(more)play(end);
 });
 function stop(){
-  transport++;playing.value=false;preparing.value=false;listen.stop();
+  onAudition=null;transport++;playing.value=false;preparing.value=false;listen.stop();
 }
 async function play(at=c.playhead){
   if(!c.doc)return;
-  const ticket=++transport;
+  const ticket=++transport,project=c.project?.id,report=guideActions.observe('create.listen');
+  onAudition=null;
   if(app.playing)await app.togglePlay();
   preparing.value=true;playing.value=false;
   try{
     const region=c.region;
     const from=at>=region.from&&at<region.to-.001?at:region.from;
     await listen.play(c.preview?.doc||c.doc,{region,muted:c.muted,audio:audio.value,mode:mode.value,from,loop:loop.value,blend:blend.value/100});
-    if(ticket===transport)playing.value=true;
+    if(ticket!==transport)return;
+    playing.value=true;
+    if(report){
+      const heard=new Set();
+      onAudition=sec=>{
+        const side=mode.value;
+        // A selected option, suspended clock or missing stream is not an audition.
+        if(transport!==ticket||project!==c.project?.id||heard.has(side)||sec<from+.04||
+          (side!=='source'&&side!=='midi')||listen.ctx?.state!=='running'||
+          !listen.gains[side==='source'?0:1]||side==='source'&&!(sec<audio.value?.duration))return;
+        heard.add(side);
+        if(report(project,{from:region.from,to:region.to,mode:side}))onAudition=null;
+      };
+    }
   }catch(e){if(ticket===transport&&e.message!=='canceled')c.error=e.message;}
   finally{if(ticket===transport)preparing.value=false;}
 }
@@ -138,14 +155,14 @@ const resize=pointerDrag({
 });
 async function loadAudio(){
   const ticket=++waveTicket;
-  stop();audio.value=null;peaks.value=null;mode.value='midi';
+  stop();c.sourceSeconds=0;audio.value=null;peaks.value=null;mode.value='midi';
   const asset=c.audio;
   if(!asset){loadingAudio.value=false;return;}
   loadingAudio.value=true;
   try{
-    const buffer=await decodeAsset(asset);
+    const buffer=await decodeAsset(asset,undefined,c.project?.versions.find(v=>v.report?.sampleRate)?.report.sampleRate);
     if(ticket!==waveTicket)return;
-    audio.value=buffer;peaks.value=wavePeaks(buffer,Math.min(256000,Math.max(4096,Math.ceil(buffer.duration*75))));
+    c.sourceSeconds=buffer.duration;audio.value=buffer;peaks.value=wavePeaks(buffer,Math.min(256000,Math.max(4096,Math.ceil(buffer.duration*75))));
   }catch(e){if(ticket===waveTicket)c.error=e.name==='EncodingError'?'invalidClip':e.message;}
   finally{if(ticket===waveTicket)loadingAudio.value=false;}
 }
@@ -216,7 +233,7 @@ onBeforeUnmount(()=>{
 });
 </script>
 <template>
-  <div class="cd" data-creation-desk ref="root" :class="{dense:c.density,narrow:viewWidth<940,tiny:viewWidth<680}"
+  <div class="cd" data-creation-desk ref="root" :data-guide-project="c.project?.id" :data-guide-audio="loadingAudio?'loading':audio?'ready':'none'" :class="{dense:c.density,narrow:viewWidth<940,tiny:viewWidth<680}"
        :style="{'--cd-left':c.sideWidth+'px','--cd-right':c.width+'px'}">
     <input ref="file" type="file" hidden accept=".fuflow,.mid,.midi" @change="openFile">
     <header class="cd-row cd-top">

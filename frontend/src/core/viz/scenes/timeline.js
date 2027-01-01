@@ -68,7 +68,7 @@ export function stageTimeline(song, scene, opts={}){
   // Light-trail controls must not alter a stone scene when it is rebuilt
   // on resize, after a tab change, or by the video exporter.
   const release=scene==='trail' && opts.bSustain===false?null:pedalRelease(song);
-  const events=[], parts=new Map();
+  const events=[], parts=new Map((song.profiles||[]).map(p=>[p.key,{...p}]));
   let lo=128,hi=-1,duration=Number(song.totalSec)||0;
   for(let i=0;i<song.tracks.length;i++){
     const tr=song.tracks[i];
@@ -91,11 +91,12 @@ export function stageTimeline(song, scene, opts={}){
       const lift=release&&!drum?seconds(release(n,tr)):end;
       const bar=meter.at(meter.indexAt(from));
       const accent=Math.abs(from-bar.start)<1e-5;
-      const event={id:i+':'+ch+':'+j,seed:Math.imul(i+1,65537)^Math.imul(ch+1,257)^j,
-        track:i,index:j,ch,part:key,pitch,vel,v:vel/127,drum:!!drum,start,end,release:lift,
+      const original=n.sourceIndex??j;
+      const event={id:i+':'+ch+':'+original,seed:Math.imul(i+1,65537)^Math.imul(ch+1,257)^original,
+        track:i,index:original,ch,part:key,pitch,vel,v:vel/127,drum:!!drum,start,end,release:lift,
         tick:from,beat:from/tpb,offBeat:to/tpb,bar:bar.index,accent,
         denominator:bar.den,program:p.program,carried:!!n.carried};
-      events.push(event);p.count++;p.pitch+=pitch;
+      events.push(event);if(!song.profiles){p.count++;p.pitch+=pitch;}
       duration=Math.max(duration,end);
       if(!drum){lo=Math.min(pitch,lo);hi=Math.max(pitch,hi);}
     }
@@ -124,6 +125,13 @@ export function stageTimeline(song, scene, opts={}){
     e.density=scene==='trail' && opts.bBalance===false?1:right-left;
   }
   for(const lane of lanes)lane.center=lane.sum/Math.max(1,lane.events.length);
+  if(song.profiles) {
+    for(const p of parts.values())if(!p.drum){lo=Math.min(lo,p.lo);hi=Math.max(hi,p.hi);}
+    const counts=lanes.map(()=>0);
+    for(const lane of lanes)lane.sum=0;
+    for(const p of parts.values()){lanes[p.lane].sum+=p.pitch;counts[p.lane]+=p.count;}
+    for(const lane of lanes)lane.center=lane.sum/Math.max(1,counts[lane.index]);
+  }
   if(hi<lo){lo=36;hi=84;}
   // Pad a narrow register without trapping a single pitch at the left edge.
   const mid=(lo+hi)*.5, spread=Math.max(22,hi-lo);

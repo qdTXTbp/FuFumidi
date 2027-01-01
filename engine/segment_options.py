@@ -9,7 +9,7 @@
 **显式可选**的能力：
 
   · **默认 0 / 不传 = 各模型原生块长**（= 训练块长），与「取消分块转录」后的行为
-    完全一致。basic-pitch 一次 predict 跑完整首；MuScriptor 用它自己的 5 秒块。
+    完全一致。MuScriptor 用它自己的 5 秒块。
   · **只有用户在高级参数里把滑条调离 0**，才按用户给的秒数改对应模型的取窗。
   · **预设一律不写这个键** —— 6.1.x 的预设给每个模型都写了值（MuScriptor 5s /
     钢琴 10s / Aria 30s…），切模型就自动套上，那正是「强制开启」。
@@ -23,7 +23,6 @@
 | piano-transcription | PianoTranscription(segment_samples=秒*16000) |
 | MuScriptor | 内部 5 秒块 → 运行时改 transcription_model._SEGMENT_DURATION |
 | Aria-AMT | amt.inference.transcribe.LEN_MS（毫秒），CHUNK_LEN_MS = LEN_MS // STRIDE_FACTOR |
-| basic-pitch | 音频按片段切分后逐段 predict，再合并 MIDI（片段长度=切片秒数） |
 """
 from typing import Optional
 

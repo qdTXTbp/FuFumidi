@@ -86,6 +86,21 @@ test('practice loops keep the audio clock, downbeat and clipped sustains for man
   for(const [,t,e] of hits)assert.ok(e>t && e-t<=1.20000001);
 });
 
+test('score, pause and playhead remain inside the loop before the scheduler wakes',()=>{
+  const {p,ctx}=fixture();
+  p.setLoop(true,1920,3360);
+  p.setScale(2);
+  p.seekTick(1920);
+  for(const pass of [1,2,77]) {
+    ctx.currentTime=10.05+pass*.6;
+    assert.ok(Math.abs(p.currentTick()-1920)<1e-6);
+    ctx.currentTime+=.2;
+    assert.ok(Math.abs(p.currentTick()-2400)<1e-6);
+  }
+  p.pause();
+  assert.ok(Math.abs(p.currentTick()-2400)<1e-6);
+});
+
 test('fast practice resumes at the correct phase after missing multiple entire passes',()=>{
   const {p,ctx}=fixture();
   p.setLoop(true,1920,3360);

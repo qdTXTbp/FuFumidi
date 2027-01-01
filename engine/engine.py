@@ -2,9 +2,9 @@
 """
 统一转录入口：按模式选择引擎
 ============================
-- universal  通用识别（任意歌曲/人声/多乐器）   → basic-pitch
+- universal  通用识别（任意歌曲/人声/多乐器）   → Dettato
 - piano      钢琴专用（最高精度）              → piano-transcription
-- separate   人声/乐器分离（可选增强）         → demucs + basic-pitch
+- separate   人声/乐器分离（独立输出音频）     → MSST
 
 GUI 与命令行只依赖本模块，切换模式即可。
 """
@@ -13,7 +13,7 @@ import os
 
 # 模式定义：显示名 + 描述（GUI 用）
 MODES = {
-    "universal": ("通用识别", "任意歌曲 · 人声 · 多乐器（basic-pitch 兜底 / MuScriptor 可选）"),
+    "universal": ("通用识别", "任意歌曲 · 人声 · 多乐器（内置 Dettato 2.0.1）"),
     "piano":     ("钢琴专用", "纯钢琴高精度（piano-transcription / Aria-AMT / Transkun）"),
     "separate":  ("人声分离", "分声部转录：人声/贝斯/乐器/鼓（需 demucs）"),
 }
@@ -22,9 +22,8 @@ DEFAULT_MODE = "universal"
 
 # 通用转录子模型（universal 模式下的候选模型）
 UNIVERSAL_MODELS = {
-    "basic":    ("Basic Pitch", "Release 内置兜底模型"),
     "muscriptor": ("MuScriptor", "Kyutai 多乐器转录 · 资源中心下载 · Small/Medium/Large"),
-    "dettato":  ("Dettato", "多乐器与独立鼓轨"),
+    "dettato":  ("Dettato", "内置多乐器与独立鼓轨"),
     "yourmt3":  ("YourMT3+", "YPTF+Single · 资源中心下载（运行时+权重）"),
     "miros":    ("MIROS", "AMT Challenge 2025 冠军 · 资源中心下载（运行时+权重）"),
 }
@@ -35,6 +34,7 @@ PIANO_MODELS = {
     "piano_pt": ("piano-transcription（ByteDance）", "内置模型"),
     "piano_onnx": ("Piano CRNN ONNX", "CPU · 含踏板检测"),
     "aria":     ("Aria-AMT（EleutherAI）", "资源中心下载"),
+    "transkun_v2_aug": ("TransKun V2 Aug", "时值已延长，单独安装"),
     "transkun": ("Transkun（Neural Semi-CRF）", "pip 安装含权重"),
     "hft":      ("hFT-Transformer（Sony）", "资源中心下载 · 22 MB · CPU 可跑"),
 }
@@ -42,15 +42,9 @@ PIANO_MODELS = {
 # 各模式默认参数（GUI 滑块与 CLI 共用基准）
 DEFAULTS = {
     "universal": {
-        "onset_threshold": 0.5,
-        "frame_threshold": 0.3,
-        "minimum_note_length": 128.0,
-        "minimum_frequency": None,
-        "maximum_frequency": None,
-        "melodia_trick": True,
+        "model": "dettato",
+        "dettato_parts": "adaptive",
         "midi_tempo": 120.0,
-        # 通用子模型：basic（默认 / Basic Pitch）| muscriptor（可选）
-        "model": "basic",
         "model_size": "medium",
         # 后处理（midi_post）：
         "merge_overlap": True,
@@ -92,8 +86,7 @@ DEFAULTS = {
 def engine_available(mode):
     """该模式的引擎是否可用。"""
     if mode == "universal":
-        # 任一子模型可用即可（basic 兜底 / muscriptor 可选）
-        return _basic_ok() or _muscriptor_ok() or _yourmt3_ok() or _miros_ok() or _dettato_ok()
+        return _dettato_ok() or _muscriptor_ok() or _yourmt3_ok() or _miros_ok()
     if mode == "piano":
         from engine_pt import available as _pt_ok
         if _pt_ok():
@@ -155,10 +148,10 @@ def piano_model_available(model):
             return engine_aria.available()
         except Exception:
             return False
-    if model == "transkun":
+    if model in ("transkun", "transkun_v2_aug"):
         try:
             import engine_transkun
-            return engine_transkun.available()
+            return engine_transkun.available(model)
         except Exception:
             return False
     if model == "hft":
@@ -169,11 +162,6 @@ def piano_model_available(model):
             return False
     # 默认 piano_pt
     from engine_pt import available
-    return available()
-
-
-def _basic_ok():
-    from engine_basic import available
     return available()
 
 
@@ -201,8 +189,7 @@ def _release_gpu_memory():
 def _apply_auto_bpm(midi_path, audio_path, log_cb=None):
     """统一 auto-BPM 后处理：从源音频测速，并把整份 MIDI 换到那个速度上。
 
-    用于未内置测速的子引擎（basic-pitch / MuScriptor / 钢琴系）——它们把 MIDI
-    写成固定 120 BPM。basic（engine_basic）与分轨链路已内置测速，无需此步。
+    用于未内置测速且以固定 120 BPM 写入 MIDI 的引擎。
 
     ★ 2026-10-14 修掉的真缺陷（用户实测：「转写出来结尾拖长音」）：
       旧实现只把 `set_tempo` 的**数值**改成测出来的 BPM，音符的 tick 一个没动 ——
@@ -217,11 +204,9 @@ def _apply_auto_bpm(midi_path, audio_path, log_cb=None):
     import os
     if not midi_path or not os.path.isfile(midi_path):
         return
-    from audio_io import load_audio_float32
     from preprocess import detect_bpm
     try:
-        wav = load_audio_float32(audio_path, 22050)
-        bpm = detect_bpm(wav, 22050)
+        bpm = detect_bpm(audio_path, 22050)
     except Exception as e:
         if log_cb:
             log_cb(f"[auto-bpm] 测速失败，保留默认速度: {e}")
@@ -265,7 +250,31 @@ def _apply_auto_bpm(midi_path, audio_path, log_cb=None):
     if not done:
         first = mid.tracks[0]
         first.insert(0, mido.MetaMessage('set_tempo', tempo=us_new, time=0))
-    mid.save(midi_path)
+    # This is an optional post-process. Never truncate the playable
+    # transcription if disk space, the encoder or the final rename fails.
+    import tempfile
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(midi_path)),
+                                         prefix=".fufu-tempo-", suffix=".mid", delete=False) as out:
+            tmp = out.name
+            mid.save(file=out)
+            out.flush()
+            os.fsync(out.fileno())
+        tracks = len(mid.tracks)
+        del mid
+        parsed = mido.MidiFile(tmp)
+        if len(parsed.tracks) != tracks or not all(
+                tr and tr[-1].type == "end_of_track" for tr in parsed.tracks):
+            raise ValueError("incomplete tempo rewrite")
+        os.replace(tmp, midi_path)
+        tmp = None
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
     if log_cb:
         log_cb(f"[auto-bpm] 已按源音频自动测速：{bpm} BPM"
                + (f"（时间轴按 {us_old}→{us_new} µs/拍 同步缩放，播放时长与原曲一致）"
@@ -297,17 +306,23 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
     # file (possibly a pipe?)」这类误导性错误
     if not os.path.isfile(audio_path):
         raise RuntimeError(f"音频文件不存在或不可读：{audio_path}")
-    params = {**(DEFAULTS.get(mode, {})), **(params or {})}
-    auto_bpm = bool((params or {}).get("auto_bpm"))
-    native_bpm = False   # 子引擎是否已内置测速（basic 是；其余统一走后处理）
+    params = {**DEFAULTS.get(mode, {}), **(params or {})}
+    if mode == "universal":
+        from transcribe_migration import normalize_model
+        params = normalize_model(params, log_cb)
+    auto_bpm = bool(params.get("auto_bpm"))
+    native_bpm = False
     n = 0
     _t_all = _time.perf_counter()
     _t_engine = None
     _engine_label = mode
     import engine_memory
-    cpu_only = (params.get("device") == "cpu" or
-                (params.get("basic_device") == "cpu" and params.get("model", "basic_pitch") in ("basic_pitch", "basic")))
-    budget = engine_memory.begin(perf_mode, params.get("memory_mode", "auto"), log_cb, cpu_only)
+    # A native child owns its own GPU context. Do not reserve a CUDA pool in
+    # its parent or advertise a Torch allocator budget for a Vulkan process.
+    native = (mode == "universal" and params.get("model") == "dettato" and
+              params.get("dettato_native", "off") != "off")
+    skip_torch = native or params.get("device") == "cpu"
+    budget = engine_memory.begin(perf_mode, params.get("memory_mode", "auto"), log_cb, skip_torch)
     try:
         _t_engine = _time.perf_counter()
         if mode == "piano":
@@ -321,7 +336,7 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
                 import engine_aria
                 n = engine_aria.transcribe_aria(audio_path, output_midi, params=params,
                                                 log_cb=log_cb, num_threads=num_threads)
-            elif pmodel == "transkun":
+            elif pmodel in ("transkun", "transkun_v2_aug"):
                 import engine_transkun
                 n = engine_transkun.transcribe_transkun(audio_path, output_midi, params=params,
                                                         log_cb=log_cb, num_threads=num_threads)
@@ -329,11 +344,13 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
                 import engine_hft
                 n = engine_hft.transcribe_hft(audio_path, output_midi, params=params,
                                               log_cb=log_cb, num_threads=num_threads)
-            else:
+            elif pmodel == "piano_pt":
                 import engine_pt
                 params["perf_mode"] = perf_mode   # 性能档 → engine_pt 批量前向上限（自适应）
                 n = engine_pt.transcribe_pt(audio_path, output_midi, log_cb=log_cb,
                                             num_threads=num_threads, **params)
+            else:
+                raise ValueError(f"未知钢琴模型 {pmodel}")
 
         elif mode == "separate":
             # 音频处理（MSST 分离）已改为独立 `separate` 子命令（engine_msst），
@@ -343,9 +360,8 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
                 "请使用新的「音频处理」面板输出分离音轨；需要转 MIDI 请用通用识别或钢琴专用模式。"
             )
 
-        else:
-            # 默认 universal：子模型 basic（Basic Pitch 兜底）| muscriptor（可选）
-            umodel = (params or {}).get("model") or "basic"
+        elif mode == "universal":
+            umodel = params["model"]
             _engine_label = f"universal/{umodel}"
             if umodel == "muscriptor":
                 import engine_muscriptor
@@ -371,10 +387,9 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
                 n = engine_miros.transcribe_miros(audio_path, output_midi, params=params,
                                                   log_cb=log_cb, num_threads=num_threads)
             else:
-                import engine_basic   # 3.2.6 热修：auto-bpm 重构时误删，导致 universal 默认路径 NameError
-                native_bpm = True   # basic 内置节拍测速
-                n = engine_basic.transcribe_basic(audio_path, output_midi, log_cb=log_cb,
-                                                  num_threads=num_threads, **params)
+                raise ValueError(f"未知通用模型 {umodel}")
+        else:
+            raise ValueError(f"未知转录模式 {mode}")
         if log_cb:
             try:
                 import audio_io as _aio
@@ -397,7 +412,8 @@ def transcribe(audio_path, output_midi, mode=None, params=None, log_cb=None,
         if auto_bpm and not native_bpm and not params.get("performance_bpm"):
             _t_bpm = _time.perf_counter()
             try:
-                _apply_auto_bpm(output_midi, audio_path, log_cb)
+                with engine_perf.execution_stage("tempo", "cpu"):
+                    _apply_auto_bpm(output_midi, audio_path, log_cb)
             except Exception as e:
                 if log_cb:
                     log_cb(f"[警告] 自动 BPM 应用失败，保留默认速度: {e}")

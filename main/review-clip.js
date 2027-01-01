@@ -2,8 +2,8 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const models=new Map([
-  ['basic','universal'],['miros','universal'],['muscriptor','universal'],['yourmt3','universal'],['dettato','universal'],
-  ['piano_pt','piano'],['aria','piano'],['transkun','piano'],['hft','piano'],['piano_onnx','piano'],
+  ['miros','universal'],['muscriptor','universal'],['yourmt3','universal'],['dettato','universal'],
+  ['piano_pt','piano'],['aria','piano'],['transkun','piano'],['transkun_v2_aug','piano'],['hft','piano'],['piano_onnx','piano'],
 ]);
 function validWav(data){
   if(!(data instanceof Uint8Array)||data.byteLength<=44||data.byteLength>96*1024**2)return false;
@@ -19,7 +19,10 @@ function validWav(data){
 }
 async function reviewClip(input,root,run){
   if(!input||typeof input.id!=='string'||!/^review-[\w-]{1,64}$/.test(input.id)||
-    !models.has(input.model)||!validWav(input.wav))return {ok:false,issue:'INVALID_INPUT',error:'invalidClip'};
+    !models.has(input.model)||!validWav(input.wav)||
+    (input.modelSize!=null&&!['small','medium','large'].includes(input.modelSize))||
+    (input.instruments!=null&&(typeof input.instruments!=='string'||input.instruments.length>1024||!/^[a-z_, ]*$/.test(input.instruments)))||
+    (input.sampleRate!=null&&input.sampleRate!==Buffer.from(input.wav.buffer,input.wav.byteOffset,input.wav.byteLength).readUInt32LE(24)))return {ok:false,issue:'INVALID_INPUT',error:'invalidClip'};
   // Only a well-formed, bounded PCM/float clip crosses IPC. The caller has no
   // control over the engine input or output path. No plugin sees temporary files.
   let dir;
@@ -28,7 +31,8 @@ async function reviewClip(input,root,run){
     dir=await fs.mkdtemp(path.join(path.resolve(root),'review-'));
     const audio=path.join(dir,'clip.wav'),out=path.join(dir,'take.mid');
     await fs.writeFile(audio,input.wav,{flag:'wx'});
-    const result=await run({id:input.id,mode:models.get(input.model),model:input.model,model_size:'small',
+    const result=await run({id:input.id,mode:models.get(input.model),model:input.model,model_size:input.modelSize||'small',
+      ...(input.model==='muscriptor'&&input.instruments?{muscriptor_instruments:input.instruments}:{}),
       perf:'balanced',auto_bpm:false,name:'Review',audio,out});
     if(!result?.ok)return {ok:false,error:result?.error,issue:result?.issue,canceled:!!result?.canceled};
     if(!result.out||path.dirname(path.resolve(result.out))!==dir||!/^take(?:_\d+)?\.mid$/.test(path.basename(result.out)))

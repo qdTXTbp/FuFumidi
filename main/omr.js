@@ -147,7 +147,7 @@ function registerOmrIpc({ ipcMain, BrowserWindow, app, path, fs, shell, net, bun
    * homr（AI 识谱）—— 用户自行安装的第二个识别引擎
    *
    * ★ 为什么单独一个 venv：homr 0.7 要求 numpy>=2.4，而应用自带的运行时是 numpy 1.26
-   *   （librosa / onnxruntime / basic_pitch 都按它固定）—— 装进同一个环境会把引擎拆了。
+   *   （librosa / onnxruntime 都按它固定）—— 装进同一个环境会把引擎拆了。
    *   所以用自带 python 建**独立 venv**（不继承 site-packages），只放 homr 与它的依赖。
    * ★ 为什么不随安装包分发：homr 代码是 AGPL-3.0，权重还含**非商用**训练数据（PrIMuS，
    *   CC BY-NC）—— 与 Audiveris 同一条路：只在应用内由用户点一下装，卸载就是删目录。
@@ -535,4 +535,5 @@ function registerOmrIpc({ ipcMain, BrowserWindow, app, path, fs, shell, net, bun
   }
 }
 
-module.exports = { registerOmrIpc, exePath, engineDir, VERSION };
+module.exports = { registerOmrIpc, exePath, engineDir, VERSION,
+  installer: { version:VERSION, url:MSI_URL, path:MSI_NAME, size:MSI_BYTES, sha256:MSI_SHA256 } };

@@ -34,7 +34,7 @@ function setup(t) {
     else globalThis.document=old;
   });
   const alive=new Set(),allocations=[],errors=[];
-  const f={oom:0,compile:true,lost:false,disabled:false,broken2d:false,attempts:0};
+  const f={oom:0,compile:true,lost:false,disabled:false,broken2d:false,attempts:0,errorReads:0};
   const gl=new Proxy({
     NO_ERROR:0,FRAMEBUFFER_COMPLETE:1,RGBA16F:2,RGBA8:3,ACTIVE_UNIFORMS:4,
     get drawingBufferWidth(){return f.surface.width;},
@@ -48,7 +48,7 @@ function setup(t) {
       if(f.oom>0){ f.oom--; errors.push(0x505,0x506); return -1; }
       return 1;
     },
-    getError:()=>errors.shift()||0,
+    getError:()=>{f.errorReads++;return errors.shift()||0;},
   },{
     get(o,k){
       if(k in o)return o[k];
@@ -96,6 +96,18 @@ test('Incomplete HDR buffers drain driver errors and retry compact targets in th
   assert.equal(f.allocations.length,5);
   releasePiano();
   assert.equal(f.alive.size,0);
+});
+
+test('steady frames avoid a GPU error fence, then recheck after device recovery',t=>{
+  const f=setup(t);
+  assert.equal(f.draw(),'3d');
+  const reads=f.errorReads;
+  assert.ok(reads>0);
+  for(let i=0;i<12;i++)assert.equal(f.draw(1200+i*32),'3d');
+  assert.equal(f.errorReads,reads);
+  f.lose(); f.restore();
+  assert.equal(f.draw(2000),'3d');
+  assert.ok(f.errorReads>reads);
 });
 
 test('Repeated allocation failure frees partial targets and backs off without losing key layout',t=>{

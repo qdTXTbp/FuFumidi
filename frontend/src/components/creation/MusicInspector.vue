@@ -1,6 +1,7 @@
 <script setup>
 import {computed,watch,ref,reactive,onBeforeUnmount} from 'vue';
 import {useCreationStore} from '../../stores/creation.js';
+import {arrangedDocument} from '../../core/creation/takes.js';
 import {automaticBeats,clock,quantize,retime,setTempo} from '../../core/creation/document.js';
 import {arrange,editMarker,PARTS,proposeForm} from '../../core/creation/arrangement.js';
 import {CURVES,expressive} from '../../core/creation/expression.js';
@@ -43,6 +44,10 @@ function tempoHere(tick){
 }
 function snap(){
   tryPreview(()=>quantize(c.doc,{region:c.region,trackId:c.track,strength:strength.value/100,step:meter.value}),t('吸附节拍'));
+}
+function arrangeSelection(){
+  tryPreview(()=>arrangedDocument(c.doc,{arrangement_strength:strength.value,arrangement_step:meter.value},
+    {region:c.region,trackId:c.track}),t('智能编排'));
 }
 function generate(index){
   variant.value=index;
@@ -104,7 +109,10 @@ onBeforeUnmount(()=>{if(c.preview)reset();});
         <b>{{t('吸附节拍')}}</b>
         <label class="cd-row">{{t('每拍等分')}}<select v-model.number="meter"><option v-for="val in gridSteps" :key="val" :value="val">{{val}}</option></select></label>
         <label class="cd-row">{{t('强度')}}<input type="range" min="0" max="100" v-model.number="strength">{{strength}}%</label>
-        <button data-grid-draft @click="snap">{{t('预览量化版本')}}</button>
+        <div class="cd-row">
+          <button data-grid-draft @click="snap">{{t('预览量化版本')}}</button>
+          <button v-if="[2,3,4,6,8].includes(meter)" data-arrange-draft @click="arrangeSelection">{{t('预览智能编排')}}</button>
+        </div>
       </div>
       <h4>{{t('速度变化')}} · {{time.map.length}}</h4>
       <div class="cd-row" v-for="p in time.map.filter(p=>p.tick>=c.region.start&&p.tick<c.region.end).slice(0,160)" :key="p.tick">

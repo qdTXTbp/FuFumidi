@@ -1,4 +1,6 @@
 import {clock,contains,ensure,int,measures,lastTick} from './document.js';
+import {allowedPart,limitsFor,groupFor} from './instruments.js';
+import {instrumentPairs} from './instrument-match.js';
 const order=(a,b)=>a.start-b.start||a.midi-b.midi;
 export function noteIssues(doc,{threshold=.65,step=4}={}) {
   const result=[], signatures=measures(doc), time=clock(doc);
@@ -142,20 +144,26 @@ export function restorePhrase(doc,snapshot,range,trackId='') {
 
 // A rerun may have a different PPQ, tempo map or per-track ordering.
 // Compare in seconds, constrain deletions to the requested span and retain ties.
-export function reconcile(doc,proposal,{region,trackId='',candidateTrack='',offset=0,policy='review',pass='local'}={}) {
+export function reconcile(doc,proposal,{region,trackId='',candidateTrack='',offset=0,policy='review',pass='local',instruments=''}={}) {
   ensure(region&&region.end>region.start,'range');
   const a=clock(doc),b=clock(proposal),conflicts=[];
   let added=0,removed=0,updated=0,protectedCount=0;
-  const candidates=proposal.tracks.filter(t=>t.notes.length);
-  const claimed=new Set();
-  const aligned=doc.tracks.length===proposal.tracks.length &&
-    doc.tracks.every((t,i)=>t.id===proposal.tracks[i].id && t.ch===proposal.tracks[i].ch);
-  const samePart=new Map(candidates.map(tr=>[tr.id,tr]));
+  const allowed=limitsFor(instruments);
+  const candidates=proposal.tracks.filter(t=>allowedPart(t,allowed) && (!candidateTrack||t.id===candidateTrack) &&
+    t.notes.some(n=>!n.carried && b.sec(n.start)+offset>=region.from && b.sec(n.start)+offset<region.to));
+  const targets=doc.tracks.filter(t=>!t.locked && allowedPart(t,allowed) &&
+    (!trackId||trackId===t.id) && (t.notes.length||trackId));
+  const pairs=instrumentPairs(targets,candidates,{firstSec:a.sec,secondSec:b.sec,region,offset});
+  const chosen=new Map(),claimed=new Set();
+  for(const [target,edge] of pairs)chosen.set(target,edge.source);
+  // In a silent measure the user can still request a specific source to fill a
+  // specific target. Never manufacture a many-track match from program/track IDs.
+  if(!chosen.size&&targets.length===1&&candidates.length===1&&
+      !!(targets[0].isDrum||targets[0].ch===9)===!!(candidates[0].isDrum||candidates[0].ch===9)){
+    chosen.set(targets[0].id,candidates[0]);
+  }
   const tracks=doc.tracks.map(tr=>{
-    if(tr.locked||trackId&&trackId!==tr.id||!tr.notes.length&&!trackId)return tr;
-    const source=candidateTrack?samePart.get(candidateTrack):aligned?samePart.get(tr.id):
-      candidates.find(v=>!claimed.has(v.id)&&v.ch===tr.ch&&v.isDrum===tr.isDrum)||
-      candidates.find(v=>!claimed.has(v.id)&&v.isDrum===tr.isDrum);
+    const source=chosen.get(tr.id);
     if(!source||claimed.has(source.id))return tr;
     claimed.add(source.id);
     const waiting=new Set(),groups=new Map(),notes=[],locked=new Map(),ties=new Map();
@@ -166,10 +174,9 @@ export function reconcile(doc,proposal,{region,trackId='',candidateTrack='',offs
       map.get(k).push(n);
     };
     const nearby=(map,pitch,time)=>[-.065,0,.065].flatMap(dt=>map.get(key(pitch,time+dt))||[]);
-    const positions=new Map();
     for(const n of tr.notes) {
       if(contains(n,region))waiting.add(n);
-      else {positions.set(n.id,notes.length);notes.push(n);}
+      else notes.push(n);
       if(n.start<region.start&&n.end>region.start)ties.set(n.midi,n);
       put(groups,n.midi,a.sec(n.start),n);
       if(n.locked){
@@ -190,13 +197,10 @@ export function reconcile(doc,proposal,{region,trackId='',candidateTrack='',offs
       const prior=matches[0]||(tie?.end>start?tie:null);
       const collision=nearby(locked,n.midi,sec).some(old=>Math.abs(a.sec(old.start)-sec)<.035||
         old.originalMidi===n.midi&&Math.abs(old.originalAt-sec)<.035);
-      if (prior?.locked||collision||prior&&!waiting.has(prior)) {
+      if (prior?.locked||collision||prior&&(!waiting.has(prior)||prior.end>region.end)) {
         if(prior?.locked&&waiting.delete(prior))notes.push(prior);
         protectedCount++;
-        if(prior&&prior.start<region.start&&prior.end>start&&!prior.locked&&end>prior.end&&policy==='replace'){
-          const idx=positions.get(prior.id);
-          if(idx>=0)notes[idx]={...prior,end};
-        }
+        // A note crossing a range edge belongs to both phrases. Keep it byte-for-byte.
         continue;
       }
       let id=prior?.id;
@@ -227,35 +231,132 @@ export function reconcile(doc,proposal,{region,trackId='',candidateTrack='',offs
     return {...tr,notes:notes.sort(order)};
   });
   if(candidates.length)ensure(claimed.size,'incompatible');
-  return {doc:{...doc,tracks},conflicts,added,removed,updated,protectedCount};
+  return {doc:{...doc,tracks},conflicts,added,removed,updated,protectedCount,candidateId:chosen.get(trackId)?.id||''};
 }
 
 // One-to-one onset matching per pitch, with a 50 ms window.
-export function metrics(reference,actual,region) {
-  const groups=new Map();
-  const collect=(doc,side)=>{
-    const time=clock(doc);
-    for (const tr of doc.tracks)for(const note of tr.notes) {
-      const at=time.sec(note.start);
-      if(region&&(at<region.from||at>=region.to))continue;
-      if(!groups.has(note.midi))groups.set(note.midi,[[],[]]);
-      groups.get(note.midi)[side].push([at,time.sec(note.end)]);
-    }
-  };
-  collect(reference,0);collect(actual,1);
-  let matched=0,expected=0,found=0,release=0;
-  for(const [a,b] of groups.values()){
-    a.sort((x,y)=>x[0]-y[0]);b.sort((x,y)=>x[0]-y[0]);
-    expected+=a.length;found+=b.length;
+function measureGroups(a,b,kind){
+  const groups=new Map(),summary=new Map();
+  for(const [i,list] of [a,b].entries())for(const row of list){
+    const tag=kind?row[kind]:'all', key=tag+'|'+row.pitch;
+    if(!groups.has(key))groups.set(key,[[],[],tag]);
+    groups.get(key)[i].push(row);
+  }
+  let matched=0,release=0;
+  for(const [left,right,tag] of groups.values()){
+    left.sort((x,y)=>x.at-y.at||x.end-y.end);right.sort((x,y)=>x.at-y.at||x.end-y.end);
+    if(!summary.has(tag))summary.set(tag,{expected:0,found:0,matched:0});
+    const part=summary.get(tag);
+    part.expected+=left.length;part.found+=right.length;
     let i=0,j=0;
-    while(i<a.length&&j<b.length) {
-      const d=b[j][0]-a[i][0];
-      if(d<-.050000001){j++;continue;}
-      if(d>.050000001){i++;continue;}
-      release+=Math.abs(b[j][1]-a[i][1]);i++;j++;matched++;
+    while(i<left.length&&j<right.length){
+      const d=right[j].at-left[i].at,off=right[j].end-left[i].end;
+      const pedal=kind==='pedal';
+      if(d<-.050000001||pedal&&off<-.100000001){j++;continue;}
+      if(d>.050000001||pedal&&off>.100000001){i++;continue;}
+      release+=Math.abs(off);part.matched++;matched++;i++;j++;
     }
   }
+  for(const row of summary.values())row.f1=2*row.matched/(row.expected+row.found);
+  return {matched,missed:a.length-matched,extra:b.length-matched,f1:a.length+b.length?2*matched/(a.length+b.length):1,
+    releaseMs:matched?release/matched*1000:null,groups:Object.fromEntries(summary)};
+}
+
+function observations(doc,region,offset){
+  const time=clock(doc),notes=[],pedal=[],events=[],programs=new Map();
+  const inside=at=>!region||at>=region.from&&at<region.to;
+  for(const tr of doc.tracks){
+    for(const ev of tr.events||[])if(ev.type==='program'){
+      const ch=ev.ch??tr.ch;
+      if(!programs.has(ch))programs.set(ch,[]);
+      programs.get(ch).push(ev);
+    }
+    for(const e of tr.ccs||[])if(e.cc===64)events.push({...e,ch:e.ch??tr.ch});
+  }
+  for(const list of programs.values())list.sort((a,b)=>a.tick-b.tick);
+  for(const tr of doc.tracks)for(const n of tr.notes){
+    const at=time.sec(n.start)+offset;
+    if(!inside(at)||n.carried)continue;
+    const channel=n.ch??tr.ch;
+    const list=programs.get(channel)||[];
+    let lo=0,hi=list.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(list[mid].tick<=n.start)lo=mid+1;else hi=mid;
+    }
+    const gm=lo?list[lo-1].program:!list.length&&!tr.implicitProgram?tr.program:0;
+    notes.push({at,end:time.sec(n.end)+offset,channel,pitch:n.midi,instrument:channel===9||tr.isDrum?'drums':gm??0});
+  }
+  const held=new Map();
+  for(const e of events.sort((a,b)=>a.tick-b.tick)){
+    const sec=time.sec(e.tick)+offset;
+    if(e.cv>=64){
+      if(!held.has(e.ch))held.set(e.ch,sec);
+    }else if(held.has(e.ch)){
+      const at=held.get(e.ch);held.delete(e.ch);
+      if(inside(at))pedal.push({at,end:sec,pedal:e.ch,pitch:64});
+    }
+  }
+  return {notes,pedal};
+}
+
+export function metrics(reference,actual,region,offset=0) {
+  const a=observations(reference,region,0),b=observations(actual,region,offset);
+  const result=measureGroups(a.notes,b.notes);
   const duration=region?region.to-region.from:clock(reference).sec(lastTick(reference));
-  return {matched,missed:expected-matched,extra:found-matched,f1:expected+found?2*matched/(expected+found):1,
-    releaseMs:matched?release/matched*1000:null,editsPerMinute:(expected+found-2*matched)*60/Math.max(.001,duration)};
+  return {...result,instrument:measureGroups(a.notes,b.notes,'instrument'),
+    channel:measureGroups(a.notes,b.notes,'channel'),pedal:measureGroups(a.pedal,b.pedal,'pedal'),
+    editsPerMinute:(result.extra+result.missed)*60/Math.max(.001,duration)};
+}
+
+export function reviewScores(doc,proposal,merged,{region,trackId,offset=0},candidateId){
+  const scope=(d,id)=>id?{...d,tracks:d.tracks.filter(t=>t.id===id)}:d;
+  const original=scope(doc,trackId);
+  return {agreement:metrics(original,scope(proposal,candidateId),region,offset),
+    mergedAgreement:metrics(original,scope(merged,trackId),region)};
+}
+
+
+// Agreement on the notes is evidence that these parts correspond. It does not
+// decide which instrument is right. Never interpret piano-only output or the
+// implicit GM default as instrument classification.
+function stableProgram(track) {
+  if (!track || track.implicitProgram || track.isDrum || track.ch===9 || !groupFor(track)) return false;
+  if (track.notes.some(n=>n.ch!=null && n.ch!==track.ch)) return false;
+  return !track.events?.some(e=>e.type==='program' && (e.program!==track.program || e.ch!=null && e.ch!==track.ch));
+}
+
+export function voiceDifference(doc,proposal,align,candidateId,score) {
+  const current=doc.tracks.find(t=>t.id===align.trackId);
+  const other=proposal.tracks.find(t=>t.id===candidateId);
+  const classifiers=['muscriptor','dettato','yourmt3','miros'];
+  if (!classifiers.includes(proposal.source?.model) || limitsFor(align.instruments) ||
+      !stableProgram(current) || !stableProgram(other) || groupFor(current)===groupFor(other) ||
+      !(score?.matched>=3 && score.f1>=.75)) return null;
+  const pairs=instrumentPairs(doc.tracks,proposal.tracks,{
+    firstSec:clock(doc).sec,secondSec:clock(proposal).sec,region:align.region,offset:align.offset||0,
+  });
+  const edge=pairs.get(current.id);
+  const bank=t=>!!(t.bank||t.bankMSB||t.bankLSB||t.ccs?.some(e=>[0,32].includes(e.cc)&&e.cv>0));
+  const ambiguous=!edge||edge.source.id!==candidateId||edge.ambiguous;
+  const partial=!edge?.wholeTrack;
+  const specialBank=bank(current)||bank(other);
+  return {track:current.id,from:current.program,to:other.program,
+    ambiguous,partial,specialBank,overlap:edge?.overlap??0,
+    editable:!ambiguous && !partial && !specialBank && !current.locked && !current.notes.some(n=>n.locked) &&
+      !doc.tracks.some(t=>t!==current && (t.notes.some(n=>(n.ch??t.ch)===current.ch) ||
+        t.ccs?.some(e=>(e.ch??t.ch)===current.ch) ||
+        t.events?.some(e=>(e.ch??t.ch)===current.ch && e.type==='program')))};
+}
+
+// Apply only after a separate explicit user action. Keep channel, timing,
+// controllers and the user's track name untouched.
+export function adoptVoice(doc,proposal,align,candidateId) {
+  const {agreement}=reviewScores(doc,proposal,doc,align,candidateId);
+  const suggestion=voiceDifference(doc,proposal,align,candidateId,agreement);
+  ensure(suggestion?.editable,'incompatible');
+  return {...doc,tracks:doc.tracks.map(tr=>tr.id!==suggestion.track?tr:{
+    ...tr,program:suggestion.to,
+    events:tr.events.map(e=>e.type==='program'?{...e,program:suggestion.to}:e),
+  })};
 }

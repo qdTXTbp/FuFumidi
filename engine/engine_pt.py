@@ -282,6 +282,9 @@ def _engine_init(onset_threshold=0.3, frame_threshold=0.1, num_threads=None, per
         except Exception:
             # 设备初始化失败（DirectML/MPS 兼容性等）→ 回退 CPU
             if _device != "cpu":
+                from engine_memory import managed
+                if managed():
+                    raise
                 _DEVICE_FALLBACK = "GPU_INIT"
                 _device = "cpu"
                 _cap = _batch_cap(perf_mode, _device, memory_mode)
@@ -330,7 +333,9 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
     _log(log_cb, "解码音频 → 16000Hz …")
     _emit(log_cb, 3, "解码音频")
     # 1. 加载音频到引擎所需的 16kHz 单声道（任意格式）
-    audio = load_audio_float32(audio_path, 16000)
+    from engine_perf import execution_stage
+    with execution_stage("decode", "cpu"):
+        audio = load_audio_float32(audio_path, 16000)
 
     # ★ 转录前音频链（2026-10-15 方案 A/B）：高通 → 降噪 → 电平统一。
     #   （旧路径同一段代码里跑的是前 0.3 秒估噪的谱减法；现在换成安静帧估噪 + 谱底，
@@ -346,13 +351,14 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
     from engine_gpu import detect as _gpu_detect
     _gpu = _gpu_detect()
     _emit(log_cb, 10, "加载模型")
-    engine = _engine_init(onset_threshold=onset_threshold,
-                          frame_threshold=frame_threshold,
-                          num_threads=num_threads,
-                          perf_mode=kwargs.get("perf_mode", "quality"),
-                          segment_sec=kwargs.get("segment_sec"),
-                          memory_mode=kwargs.get("memory_mode"),
-                          log_cb=log_cb)
+    with execution_stage("load"):
+        engine = _engine_init(onset_threshold=onset_threshold,
+                              frame_threshold=frame_threshold,
+                              num_threads=num_threads,
+                              perf_mode=kwargs.get("perf_mode", "quality"),
+                              segment_sec=kwargs.get("segment_sec"),
+                              memory_mode=kwargs.get("memory_mode"),
+                              log_cb=log_cb)
     # The upstream API spells this field "threshod". Always reset per job.
     engine.offset_threshod = float(kwargs.get("release_threshold", .3))
     engine.pedal_offset_threshold = float(kwargs.get("pedal_release", .2))
@@ -367,7 +373,8 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
     import torch
     with _redirect_stdout():
         # inference_mode + autocast 会让钢琴模型漏掉大量音符，改用普通推理
-        result = engine.transcribe(audio, None)
+        with execution_stage("infer", _dev):
+            result = engine.transcribe(audio, None)
     _emit(log_cb, 92, "整理音符")
 
     # 4. 后处理: 合并同音高近邻短音符 + 过滤过短音符
@@ -379,8 +386,9 @@ def transcribe_pt(audio_path, output_midi, onset_threshold=0.3, frame_threshold=
     _emit(log_cb, 98, "写入 MIDI")
     _log(log_cb, f"保存 MIDI → {os.path.basename(output_midi)}")
     with _redirect_stdout():
-        write_events_to_midi(start_time=0, note_events=notes,
-                             pedal_events=pedals, midi_path=output_midi)
+        with execution_stage("write", "cpu"):
+            write_events_to_midi(start_time=0, note_events=notes,
+                                 pedal_events=pedals, midi_path=output_midi)
 
     # 6. 转录完成：卸载模型（_ENGINE 为模块级全局缓存，需显式置空才能释放 GPU 显存）
     _release_pt_engine()

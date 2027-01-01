@@ -10,16 +10,13 @@ Sony ISMIR2023 hFT-Transformer，MIT License。权重 22 MB，CPU 可跑。
 transcribe_runtime.py —— 本文件只留 hFT 自己的推理逻辑。
 """
 import os
-import sys
 import time
 import pickle
-import types
 
 import transcribe_runtime as TR
 
 _RUNTIME = "hft_transformer"
 _MODEL_REL = os.path.join("hft_transformer", "checkpoint", "MAESTRO-V3", "model_016_003.pkl")
-_AMT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def find_model():
@@ -46,13 +43,15 @@ def _load_model(model_path):
     """pkl 里保存的是 CUDA 张量；用 torch.load patch 强制映射到 CPU。"""
     import torch
     import hft_model
-    if _AMT_DIR not in sys.path:
-        sys.path.insert(0, _AMT_DIR)
-    # pickle 引用 model.model_spec2midi.*，映射到本文件旁的 hft_model
-    pkg = types.ModuleType("model")
-    pkg.model_spec2midi = hft_model
-    sys.modules["model"] = pkg
-    sys.modules["model.model_spec2midi"] = hft_model
+
+    class CheckpointReader(pickle.Unpickler):
+        # Legacy weights reference model.model_spec2midi. Never shadow the
+        # packages of other transcription engines in this persistent process.
+        def find_class(self, module, name):
+            if module == "model.model_spec2midi":
+                return getattr(hft_model, name)
+            return super().find_class(module, name)
+
     _orig_load = torch.load
 
     def _cpu_load(*args, **kwargs):
@@ -66,7 +65,7 @@ def _load_model(model_path):
     torch.load = _cpu_load
     try:
         with open(model_path, "rb") as f:
-            model = pickle.load(f)
+            model = CheckpointReader(f).load()
     finally:
         torch.load = _orig_load
     model = model.to("cpu")
@@ -119,12 +118,15 @@ def transcribe_hft(audio_path, output_midi, params=None, log_cb=None, num_thread
     t_all = time.perf_counter()
     try:
         TR.emit_progress(log_cb, percent=3, label="解码音频")
-        tmp_wav = audio_io.decode_to_wav(audio_path, 16000)
+        from engine_perf import execution_stage
+        with execution_stage("decode", "cpu"):
+            tmp_wav = audio_io.decode_to_wav(audio_path, 16000)
         if log_cb:
             log_cb("hFT：音频解码完成（16 kHz 单声道）")
-        amt = hft_amt.AMT(config, None)       # 先只建空对象
-        amt.model = _load_model(model_path)   # 权重加载（CPU 映射）
-        amt.device = "cpu"
+        with execution_stage("load", "cpu"):
+            amt = hft_amt.AMT(config, None)       # 先只建空对象
+            amt.model = _load_model(model_path)   # 权重加载（CPU 映射）
+            amt.device = "cpu"
         from engine_perf import report_execution
         report_execution("hFT", amt.device)
         # hFT 的 wav2feature 用 torchaudio.load；补丁已在上面统一装好，
@@ -132,32 +134,36 @@ def transcribe_hft(audio_path, output_midi, params=None, log_cb=None, num_thread
         _orig_load = torchaudio.load
         torchaudio.load = _sf_load
         try:
-            feat = amt.wav2feature(tmp_wav)
+            with execution_stage("evidence", "cpu"):
+                feat = amt.wav2feature(tmp_wav)
         finally:
             torchaudio.load = _orig_load
         if log_cb:
             log_cb("hFT：特征 %s，开始推理" % (tuple(feat.shape),))
         t_inf = time.perf_counter()
         TR.emit_progress(log_cb, percent=20, label="推理中")
-        out = amt.transcript(feat, mode="combination")
+        with execution_stage("infer", "cpu"):
+            out = amt.transcript(feat, mode="combination")
         TR.emit_progress(log_cb, percent=90, label="整理音符")
-        _a_onset, _a_off, _a_mpe, _a_vel, o_onset, o_off, o_mpe, o_vel = out
-        onset_th = float(params.get("onset_threshold", 0.5) or 0.5)
-        frame_th = float(params.get("frame_threshold", 0.5) or 0.5)
-        notes = amt.mpe2note(
-            a_onset=o_onset, a_offset=o_off, a_mpe=o_mpe, a_velocity=o_vel,
-            thred_onset=onset_th, thred_offset=frame_th, thred_mpe=frame_th,
-            mode_velocity="ignore_zero", mode_offset="shorter",
-        )
-        if len(notes) == 0:
-            # 高阈值有时会把弱奏整段滤空；用更保守的阈值重试一次，避免产出空 MIDI
+        with execution_stage("review", "cpu"):
+            _a_onset, _a_off, _a_mpe, _a_vel, o_onset, o_off, o_mpe, o_vel = out
+            onset_th = float(params.get("onset_threshold", 0.5) or 0.5)
+            frame_th = float(params.get("frame_threshold", 0.5) or 0.5)
             notes = amt.mpe2note(
                 a_onset=o_onset, a_offset=o_off, a_mpe=o_mpe, a_velocity=o_vel,
-                thred_onset=0.3, thred_offset=0.3, thred_mpe=0.3,
+                thred_onset=onset_th, thred_offset=frame_th, thred_mpe=frame_th,
                 mode_velocity="ignore_zero", mode_offset="shorter",
             )
+            if len(notes) == 0:
+                # 高阈值有时会把弱奏整段滤空；用更保守的阈值重试一次，避免产出空 MIDI
+                notes = amt.mpe2note(
+                    a_onset=o_onset, a_offset=o_off, a_mpe=o_mpe, a_velocity=o_vel,
+                    thred_onset=0.3, thred_offset=0.3, thred_mpe=0.3,
+                    mode_velocity="ignore_zero", mode_offset="shorter",
+                )
         TR.emit_progress(log_cb, percent=98, label="写入 MIDI")
-        amt.note2midi(notes, output_midi)
+        with execution_stage("write", "cpu"):
+            amt.note2midi(notes, output_midi)
         n = len(notes)
         if log_cb:
             log_cb("hFT：推理 %.1fs，输出 %d 个音符 → %s"

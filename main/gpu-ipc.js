@@ -13,7 +13,7 @@ const { hasRvcEncoder, rvcSupported, prepareRvcWheels, cleanupRvcWheels, rvcPipA
 const Gpu = require('./gpu');
 const DownloadRegistry = require('./download-registry');
 const DS = require('./download-source');
-const { chooseGpuInstall, reusable, pipSources } = require('./gpu-track');
+const { chooseGpuInstall, reusable, pipSources, requirements, missingPins, cudaReady } = require('./gpu-track');
 // ★ 统一走 fast-download：多源测速 + Range 分段（8 段 × 4 并发）+ 断点续传 + 慢源自动轮换。
 //   原先这里是内联的 `net.fetch` 单连接流，分卷之间还串行，实测合计只有 3.2 Mbps。
 const createFastDownload = require('./fast-download');
@@ -242,7 +242,23 @@ function registerGpuIpc({
 
   // Each probe starts a new interpreter with just the candidate package.
   // Only a successful device operation can change the preferred backend.
-  async function validatePack(kind, adapter) {
+  async function probeCudaModules(track) {
+    // Use a separate process so an incompatible ORT DLL cannot invalidate
+    // a successful Torch run or leak stale modules into the next attempt.
+    const provider = track === 'cu126' ? 'DmlExecutionProvider' : 'CUDAExecutionProvider';
+    const script = [
+      'import engine_gpu, json',
+      "print('###ACCEL ' + json.dumps(engine_gpu.probe_acceleration(" + JSON.stringify(provider) + ")))",
+    ].join('\n');
+    try {
+      const r = await runEngineInline(script, 'cuda');
+      const found = (r.out || '').match(/###ACCEL\s+(\{.*\})/);
+      if (r.ok !== false && found) return JSON.parse(found[1]);
+    } catch { /* A missing provider is not a failed Torch operation. */ }
+    return { ok:false, provider, issue:'ONNX_PROBE' };
+  }
+
+  async function validatePack(kind, adapter, requiredPins) {
     if (!isGpuKind(kind) || !installedGpuKinds().includes(kind)) return { ok: false, error: '未找到增强包' };
     const minor = currentPythonMinor();
     if (!fitsPython(kind, minor)) {
@@ -257,6 +273,14 @@ function registerGpuIpc({
     if (!verified.ok && (!verified.error || verified.error === 'backend unavailable')) {
       verified.error = KIND_LABEL[kind] + ' 未检测到可用设备，请检查驱动和硬件支持';
     }
+    if (kind === 'cuda' && verified.ok) {
+      const track = verified.cuda_version === '12.6' ? 'cu126' : 'cu128';
+      verified.acceleration = await probeCudaModules(track);
+      if (requiredPins && !cudaReady(verified.acceleration, requiredPins)) {
+        verified.ok = false;
+        verified.error = 'CUDA 组件未通过运行验证，未切换增强包';
+      }
+    }
     const previous = readGpuManifest(kind)?.compute;
     if (kind === 'dml' && !verified.ok && previous?.ok && adapter != null && adapter !== previous.adapter) {
       return { ok: false, kind, verified, error: verified.error, restored: true };
@@ -269,11 +293,11 @@ function registerGpuIpc({
 
   // Capture the selected DXGI device before swapping the package directory.
   // The new manifest must earn its own compute result on that same device.
-  function probeForInstall(kind) {
+  function probeForInstall(kind, requiredPins) {
     const prior = kind === 'dml' && readGpuManifest(kind)?.compute;
     const adapter = prior?.ok === true && Number.isInteger(prior.adapter) &&
       prior.adapter >= 0 && prior.adapter < 64 ? prior.adapter : undefined;
-    return () => validatePack(kind, adapter);
+    return () => validatePack(kind, adapter, requiredPins);
   }
 
   handleChange('gpu:activate', async (_e, kind, adapter) => {
@@ -899,7 +923,8 @@ function registerGpuIpc({
   }
 
   handleChange('gpu:installAuto', async (evt, requested) => {
-    if (requested !== 'rvc') return installAuto(evt, requested);
+    if (requested !== 'rvc') return DownloadRegistry.run({ domain:'runtime', key:'gpu',
+      title:'GPU 增强包', onCancel:cancelInstall }, task => installAuto(evt, requested, task));
     return DownloadRegistry.run({ domain: 'runtime', key: 'rvc', title: 'RVC 推理包',
       onCancel: cancelInstall }, task => installAuto(evt, requested, task));
   });
@@ -933,22 +958,59 @@ function registerGpuIpc({
       if (selection.error) return { ok: false, error: selection.error, gpu: gpuDetect };
       const { kind, track } = selection;
       gpuDetect.track = track;
-      if (!rvc && installedGpuKinds().includes(kind) && fitsPython(kind, currentPythonMinor()) && reusable(selection, readGpuManifest(kind))) {
-        const result = await validatePack(kind);
-        if (result.ok || kind !== 'cuda' || _gpuCanceled) return { ...result, already: result.ok };
-      }
-      stage = fs.mkdtempSync(path.join(Paths.tempDir(), 'gpu-'));
       let reqPath;
+      let pins=[];
+      if (!rvc) {
+        reqPath = path.join(engineDir(), 'requirements-gpu-' + selection.requirements + '.txt');
+        if (kind !== 'dml' && !fs.existsSync(reqPath)) return { ok:false, error:'缺少增强包版本清单',kind,gpu:gpuDetect };
+        pins = kind === 'dml' ? ['onnxruntime-directml==1.24.4'] : requirements(fs.readFileSync(reqPath,'utf8')).pins;
+      }
+      const installed = !rvc && installedGpuKinds().includes(kind) && fitsPython(kind,currentPythonMinor());
+      if (installed && reusable(selection,readGpuManifest(kind))) {
+        const files = await fs.promises.readdir(gpuEnhanceSite(kind)).catch(()=>[]);
+        if (!missingPins(files,pins).length) {
+          const result = await validatePack(kind);
+          if (_gpuCanceled) return {ok:false,canceled:true,kind};
+          if (result.ok && (kind !== 'cuda' || cudaReady(result.verified.acceleration,pins))) {
+            return {...result,already:true};
+          }
+        }
+        send({phase:'verify',percent:0,text:'增强包需要修复，将保留旧包直到验证通过',installing:true});
+      }
+      if (_gpuCanceled) return {ok:false,canceled:true,kind};
+      stage = fs.mkdtempSync(path.join(Paths.tempDir(), 'gpu-'));
       if (rvc) {
         _gpuDownloadCtl = task.ctrl;
         reqPath = await prepareRvcWheels({ stage, cache: Paths.pipCacheDir(), ctrl: task.ctrl, send,
           preference: DS.currentSource(), downloader: createFastDownload({ net, fs, path }) });
-      } else {
-        reqPath = path.join(engineDir(), 'requirements-gpu-' + selection.requirements + '.txt');
-        if (kind !== 'dml' && !fs.existsSync(reqPath)) return { ok: false, error: 'GPU requirement file missing: ' + reqPath, kind, gpu: gpuDetect };
+      }
+      if (kind === 'cuda' || kind === 'dml') {
+        if (currentPythonMinor() !== '3.12' || process.platform !== 'win32' || process.arch !== 'x64') {
+          return {ok:false,kind,error:'增强包需要 Windows x64 和 Python 3.12。'};
+        }
+        _gpuDownloadCtl = task.ctrl;
+        const preference = DS.currentSource();
+        const prepared = await require('./cuda-wheels').prepareComponents({
+          py, pins, stage, cache:Paths.pipCacheDir(), active:gpuEnhanceSite(kind),
+          helper:path.join(engineDir(),'gpu_wheels.py'), env:engineEnv(undefined,null,py),
+          mirrors:pipSources(CUDA_PIP_SOURCES,track,preference), preference,
+          ctrl:task.ctrl, downloader:createFastDownload({net,fs,path}), send
+        });
+        send({phase:'verify',percent:90,text:'正在验证 ' + KIND_LABEL[kind] + '…',installing:true});
+        await stopEngineWorker();
+        task.ctrl.signal.throwIfAborted();
+        const checked = await installGpuSite(kind,prepared.site,
+          {source:'auto',track,requiresPython:requiredPython(kind),components:pins},
+          probeForInstall(kind,kind === 'cuda' ? pins : undefined),
+          {consumeStage:true,signal:task.ctrl.signal});
+        if (checked.ok) {
+          await prepared.release();
+          send({percent:100,done:true});
+        }
+        return {...checked,reused:prepared.reused,updated:prepared.required.length};
       }
       let targetSite;
-      const sourceSets = kind === 'cuda' ? pipSources(CUDA_PIP_SOURCES, track, DS.currentSource()) : [{
+      const sourceSets = [{
         torch: kind === 'xpu' ? 'https://download.pytorch.org/whl/xpu' : '',
         pypi: 'https://pypi.org/simple', label: '官方',
       }];
@@ -965,9 +1027,6 @@ function registerGpuIpc({
         const pipCache = path.join(stage, 'pip-cache');
         // Keep the RVC hash-locked requirements intact. Other packs use
         // direct version pins and a backend-specific index.
-        const pins = rvc ? [] : kind === 'dml' ? ['onnxruntime-directml==1.24.4']
-          : fs.readFileSync(reqPath, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(s => /^[\w-]+==[\w.+-]+$/.test(s));
-        if (!rvc && !pins.length) throw new Error('缺少增强包版本清单');
         const args = rvc ? ['-I', '-B', ...pipCommand(py), ...rvcPipArgs(reqPath, targetSite)]
           : [...pipCommand(py), 'install', '--target', targetSite,
                       '--no-deps', '--no-compile', '--only-binary=:all:', ...pins,
@@ -1042,7 +1101,7 @@ function registerGpuIpc({
         }
         if (!rvc) await stopEngineWorker();
         const checked = await installGpuSite(kind, targetSite, { source: 'auto', track, requiresPython: requiredPython(kind) },
-          probeForInstall(kind), { consumeStage: true, signal: task?.ctrl.signal });
+          probeForInstall(kind, kind === 'cuda' ? pins : undefined), { consumeStage: true, signal: task?.ctrl.signal });
         if (checked.ok && !rvc) send({ percent: 100, done: true });
         return checked;
       }
@@ -1056,7 +1115,7 @@ function registerGpuIpc({
       return { ok: false, error: String((e && e.message) || e) };
     }
     finally {
-      if (rvc) _gpuDownloadCtl = null;
+      _gpuDownloadCtl = null;
       if (stage) await fs.promises.rm(stage, { recursive: true, force: true }).catch(() => {});
     }
   }

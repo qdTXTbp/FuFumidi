@@ -18,12 +18,12 @@ const sourceId = computed(() => catalogId(props.modelValue,props.size));
 const selected = computed(() => props.entries[sourceId.value]);
 const active = computed(() => props.progress[sourceId.value]);
 function ready(id) {
-  if (id === 'basic' || id === 'piano_pt') return props.available[id];
+  if (id === 'piano_pt') return props.available[id];
   return props.available[catalogId(id, props.size)];
 }
 const labels = computed(() => ({
-  basic:t('独奏'), muscriptor:t('多乐器'), dettato:t('乐器与鼓轨'), yourmt3:t('多轨'), miros:t('多轨'),
-  piano_pt:t('含踏板'), piano_onnx:'CPU', aria:'CUDA', transkun:t('分段'), hft:t('轻量'),
+  muscriptor:t('多乐器'), dettato:t('乐器与鼓轨'), yourmt3:t('多轨'), miros:t('多轨'),
+  piano_pt:t('含踏板'), piano_onnx:'CPU', aria:'CUDA', transkun:t('分段'), transkun_v2_aug:t('已延音'), hft:t('轻量'),
 }));
 </script>
 

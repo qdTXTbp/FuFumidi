@@ -74,7 +74,7 @@ if ((Test-Path $py) -and (Test-Path (Join-Path $eng 'music2midi.py'))) {
     $r = [regex]::Match($json, '"' + $m + '"\s*:\s*\{[^}]*"available"\s*:\s*(true|false)')
     Say ('probe.engine.' + $m) ($(if ($r.Success) { $r.Groups[1].Value } else { 'NOMATCH' }))
   }
-  foreach ($lib in @('numpy', 'librosa', 'soundfile', 'pretty_midi', 'scipy', 'onnxruntime', 'torch', 'basic_pitch', 'demucs')) {
+  foreach ($lib in @('numpy', 'librosa', 'soundfile', 'pretty_midi', 'scipy', 'onnxruntime', 'torch', 'safetensors', 'demucs')) {
     $r = [regex]::Match($json, '"' + $lib + '"\s*:\s*(null|"[^"]*")')
     Say ('probe.lib.' + $lib) ($(if ($r.Success) { $r.Groups[1].Value } else { 'NOMATCH' }))
   }

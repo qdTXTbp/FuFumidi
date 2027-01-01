@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {executeRecipe,recipeChanges,restoreRecipe,settingsForRecipe} from '../src/core/creation/recipes.js';
+import {executeRecipe,presets,recipeChanges,recipePlan,restoreRecipe,settingsForRecipe} from '../src/core/creation/recipes.js';
 
 const source={id:'p',version:'v1',region:{first:2,last:4}};
 const recipe={name:'workbench',correct:'strict',arrange:'electric',budget:64};
@@ -46,11 +46,47 @@ test('Broken records, unknown states and missing assets do not cause phantom pro
   }
   const partial={...recipe,steps:[null,{type:'model',preset:'unknown'},{type:'arrange',preset:'chamber'}]};
   const saved=restoreRecipe({...project,recipes:[null,partial],jobs:[{...job,states:{...job.states,other:'done',render:'unknown'}}]},source);
-  assert.deepEqual(saved.config,{correct:'strict',arrange:'chamber',model:'basic',asset:'',budget:64});
+  assert.deepEqual(saved.config,{correct:'strict',arrange:'chamber',model:'dettato',asset:'',budget:64});
   assert.deepEqual(saved.states,{correct:'cached',arrange:'paused'});
   const missing=restoreRecipe({...project,recipes:[{...recipe,asset:'gone'}]},source);
   assert.equal(missing.config.asset,'');
   assert.equal(missing.phase,'');
+});
+
+test('Migrate legacy audio recipes before planning and saving without inheriting stale model results',()=>{
+  const asset={id:'a',kind:'audio',sha256:'audio-hash'};
+  const done={...job,phase:'done',states:{extract:'cached',transcribe:'done',correct:'done',deliver:'done'}};
+  const expected={correct:'strict',arrange:'electric',asset:asset.id,budget:64,model:'dettato'};
+  assert.ok(!presets.model.includes('basic'));
+  for(const legacy of [
+    {...recipe,asset:asset.id,model:'basic'},
+    {name:'workbench',asset:asset.id,budget:64,steps:[{type:'model',preset:'basic_pitch'},
+      {type:'correct',preset:'strict'},{type:'arrange',preset:'electric'}]},
+  ]){
+    const p={...project,assets:[asset],recipes:[legacy],jobs:[done]};
+    const before=structuredClone(p);
+    const saved=restoreRecipe(p,source);
+    assert.deepEqual(saved.config,expected);
+    assert.equal(saved.phase,'');
+    assert.deepEqual(saved.states,{});
+    const plan=recipePlan(legacy,{formats:['midi']},{},null,asset);
+    assert.deepEqual(plan.slice(1,-1).map(step=>step.preset),['dettato','strict','electric']);
+    const changes=recipeChanges(p,source,legacy,done.phase,done.states);
+    assert.equal(changes.recipes[0].model,'dettato');
+    assert.deepEqual(changes.recipes[0].steps.map(step=>step.preset),['dettato','strict','electric']);
+    const reopened=restoreRecipe({...p,...changes},source);
+    assert.deepEqual(reopened.config,expected);
+    assert.equal(reopened.phase,'ready');
+    assert.deepEqual(reopened.states,{});
+    assert.deepEqual(p,before);
+  }
+  const midi=restoreRecipe({...project,recipes:[{...recipe,model:'basic'}]},source);
+  assert.deepEqual(midi.states,{correct:'cached',arrange:'paused'});
+  assert.ok(!recipePlan(midi.config,{formats:['midi']},{}).some(s=>s.type==='transcribe'));
+  const current=restoreRecipe({...project,assets:[asset],recipes:[{...expected,name:'workbench',model:'miros'}],jobs:[done]},source);
+  assert.equal(current.config.model,'miros');
+  assert.equal(current.phase,'done');
+  assert.deepEqual(current.states,done.states);
 });
 
 test('Save replaces only workbench records and a new project starts clean after pause or cancel',()=>{

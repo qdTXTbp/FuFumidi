@@ -1,0 +1,47 @@
+[
+  {
+    "path": "dettato-2.0.1-py3-none-any.whl",
+    "size": 71547,
+    "sha256": "389b458f14de715bd8c3850764c80f84338062c20934529bb4e7ae89453cf6ef"
+  },
+  {
+    "path": "dettato/config.json",
+    "size": 915,
+    "sha256": "d56621d0485d9372c96a5a49279217bed7848b3a6c0290af44caf9f63facb0ff"
+  },
+  {
+    "path": "dettato/model.safetensors",
+    "size": 61227952,
+    "sha256": "696d22c5341c6e3df1bdb5670cb7945b65aa36f06811dfa5dfe73dc06cd53be5"
+  },
+  {
+    "path": "dettato-grouper/config.json",
+    "size": 2229,
+    "sha256": "025e37426753b3b6b648d905d004bad94d4bce49f81511d7125fc37dd468e667"
+  },
+  {
+    "path": "dettato-grouper/model.safetensors",
+    "size": 11603972,
+    "sha256": "4d46f18dc59201d4392b5ee31a3e0640ea89268cf1fa7b8b087dcd910193e07c"
+  },
+  {
+    "path": "dettato-evidence/config.json",
+    "size": 251,
+    "sha256": "5052292c6442556ffc86a849842b227f8a78a31580caa69b63057b2462c769cd"
+  },
+  {
+    "path": "dettato-evidence/model.safetensors",
+    "size": 19731388,
+    "sha256": "25f06767a6ad72a9d409701b11ae500bd54622b3d7ddde8dd51152a148a3833a"
+  },
+  {
+    "path": "dettato-drums/config.json",
+    "size": 1539,
+    "sha256": "99e1e546a015c9527cde1e58d52e0a6f00ba41f375c685604abd54dd4a0b61e2"
+  },
+  {
+    "path": "dettato-drums/model.safetensors",
+    "size": 20195244,
+    "sha256": "fbdf6243f721dc2e445270671a9361104028d331b6b9d4641ce24102cdef9613"
+  }
+]

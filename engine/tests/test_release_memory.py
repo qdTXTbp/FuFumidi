@@ -22,9 +22,6 @@ def test_proc_mem_mb_is_positive():
 
 
 def test_release_memory_clears_model_caches(monkeypatch):
-    # 桩：basic-pitch 会话缓存
-    fake_perf = types.ModuleType("engine_perf")
-    fake_perf._basic_model_cache = {(4, False): object(), (8, False): object()}
     # 桩：钢琴引擎的模块级模型
     released = {"pt": 0}
     fake_pt = types.ModuleType("engine_pt")
@@ -36,19 +33,17 @@ def test_release_memory_clears_model_caches(monkeypatch):
 
     fake_pt._release_pt_engine = _release
 
-    monkeypatch.setitem(sys.modules, "engine_perf", fake_perf)
     monkeypatch.setitem(sys.modules, "engine_pt", fake_pt)
 
     lines = []
     before, after, vram_b, vram_a = TR.release_memory(lambda m: lines.append(m), label="测试 ")
 
-    assert fake_perf._basic_model_cache == {}, "basic-pitch 会话缓存必须被清空"
     assert released["pt"] == 1, "钢琴引擎的 _release_pt_engine 必须被调用一次"
     assert before is None or before > 0
     # 有内存读数时应该打一行可读日志
     if before is not None and after is not None:
         assert lines and lines[0].startswith("[内存] 测试 释放")
-        assert "basic-pitch" in lines[0] and "钢琴" in lines[0]
+        assert "钢琴" in lines[0]
 
 
 def test_release_memory_never_raises_without_caches(monkeypatch):

@@ -161,9 +161,10 @@ test('wiring: every checklist export flow records history only on success; both 
   assert.match(read('frontend/src/views/ViewSing.vue'), /kind:\s*'Singing WAV'/);
   assert.match(read('frontend/src/views/ViewEdit.vue'), /recordExport\(\{\s*kind:\s*'MIDI'/);
   const score = read('frontend/src/views/ViewScore.vue');
-  for (const call of ["rememberExport('PNG'", "rememberExport('PNG ZIP'", "rememberExport('MusicXML'", "rememberExport('MusicXML Part'", "rememberExport('PDF'"]) {
+  for (const call of ["rememberExport('PNG'", "rememberExport('PNG ZIP'", "rememberExport('PDF'"]) {
     assert.ok(score.includes(call), 'ViewScore.vue must call ' + call);
   }
+  assert.match(score, /rememberExport\(part\s*\?\s*'MusicXML Part'\s*:\s*'MusicXML',\s*base\s*\+\s*'\.musicxml',\s*path\)/);
   const home = read('frontend/src/views/ViewHome.vue');
   for (const src of [home, score]) {
     assert.match(src, /import ExportHistory from '\.\.\/components\/ExportHistory\.vue'/);

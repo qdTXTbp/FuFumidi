@@ -175,7 +175,8 @@ function build(canvas,gl,own) {
     if(gl.isContextLost())return false;
     const {top,first,count,tilt}=layout;
     const {width:w,height:h}=layer;
-    if(Math.max(w,h)>maxSize || ((width!==w||height!==h)&&!allocate(w,h)))return false;
+    const resized=width!==w||height!==h;
+    if(Math.max(w,h)>maxSize || (resized&&!allocate(w,h)))return false;
     state.fill(0,0,512);
     for(let m=21;m<=108;m++) state[512+m*4]=0;
     for(const [m,k] of keys) {
@@ -215,7 +216,9 @@ function build(canvas,gl,own) {
     gl.uniform4f(u.material,(fx.keyShadow??65)/100,(fx.keySpec??35)/100,
       (fx.keySpill??45)/100,line?1:0);
     gl.uniform4f(u.surface,(fx.ivoryRoughness??38)/100,(fx.ebonyRoughness??22)/100,(fx.keyAO??85)/100,factor);
-    gl.uniform3fv(u.ivory,rgb(theme.keys?.wkTop||'#c6ccd4').map((c,i)=>c*[.78,.745,.69][i]));
+    const [r,g,b]=rgb(theme.keys?.wkTop||'#c6ccd4');
+    const fill=Number.isFinite(fx.keyFill)?clamp(fx.keyFill,0,150)/100:1;
+    gl.uniform4f(u.ivory,r*.78,g*.745,b*.69,fill);
     gl.uniform3fv(u.ebony,rgb(theme.keys?.bkTop||'#23262b').map(c=>c*.38));
     for(const bucket of groups) {
       gl.bindVertexArray(bucket.vao);
@@ -241,7 +244,9 @@ function build(canvas,gl,own) {
     }
     gl.uniform4f(out.opts,strength,1/factor,line?keyPixels/height:-2,Math.min(710,lineScale));
     plane();
-    if(gl.isContextLost()||failed())return false;
+    // Reading the driver error queue fences pending GPU work on ANGLE.
+    // Only allocation / the first upload needs the synchronous OOM check.
+    if(gl.isContextLost()||(resized&&failed()))return false;
     ctx.drawImage(canvas,0,0,layout.width,layout.height);
     return true;
   }

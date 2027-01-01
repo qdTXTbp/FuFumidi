@@ -96,13 +96,16 @@ def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None
     _emit_prog(log_cb, percent=3, label="加载模型")
     if log_cb:
         log_cb("[模型] 正在加载 MIROS checkpoint + MusicFM 编码器…")
-    model = miros_adapter.load_model(mt, args, output_dir, find_checkpoint(), find_musicfm())
+    from engine_perf import execution_stage
+    with execution_stage("load", "cpu"):
+        model = miros_adapter.load_model(mt, args, output_dir, find_checkpoint(), find_musicfm())
     _emit_prog(log_cb, percent=14, label="解码音频")
 
     # —— ② 解码 + 切段 ——
-    audio, sr = torchaudio.load(uri=audio_path)
-    audio = torch.mean(audio, dim=0).unsqueeze(0)
-    audio = torchaudio.functional.resample(audio, sr, model.audio_cfg["sample_rate"])
+    with execution_stage("decode", "cpu"):
+        audio, sr = torchaudio.load(uri=audio_path)
+        audio = torch.mean(audio, dim=0).unsqueeze(0)
+        audio = torchaudio.functional.resample(audio, sr, model.audio_cfg["sample_rate"])
     frames = int(model.audio_cfg["input_frames"])
     model_sr = int(model.audio_cfg["sample_rate"])
     duration = audio.shape[-1] / float(model_sr)
@@ -126,16 +129,17 @@ def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None
     chunks = miros_adapter.batches(torch, model, audio_segments, device, log_cb,
                                    precision=options.get("miros_precision", "auto"),
                                    batch_cap=options.get("miros_batch", 0))
-    for done, preds in chunks:
-        if preds.ndim != 3 or preds.shape[1] != model.task_manager.num_decoding_channels:
-            raise ValueError("MIROS 返回的声部数不匹配")
-        pred_token_arr.append(preds)
-        _emit_prog(log_cb, completed=done, total=n_items,
-                   percent=20 + 70.0 * done / max(1, n_items), label="推理中")
-        if log_cb and (done == n_items or done * 10 // n_items != prior * 10 // n_items):
-            log_cb("[推理] 已转录 %d/%d 段" % (done, n_items))
-        prior = done
-        _pause_wait()
+    with execution_stage("infer"):
+        for done, preds in chunks:
+            if preds.ndim != 3 or preds.shape[1] != model.task_manager.num_decoding_channels:
+                raise ValueError("MIROS 返回的声部数不匹配")
+            pred_token_arr.append(preds)
+            _emit_prog(log_cb, completed=done, total=n_items,
+                       percent=20 + 70.0 * done / max(1, n_items), label="推理中")
+            if log_cb and (done == n_items or done * 10 // n_items != prior * 10 // n_items):
+                log_cb("[推理] 已转录 %d/%d 段" % (done, n_items))
+            prior = done
+            _pause_wait()
     del audio_segments
     if log_cb:
         log_cb("[计时] 推理 %d 段耗时 %.1fs" % (n_items, time.perf_counter() - t_infer))
@@ -165,8 +169,9 @@ def _run_upstream_with_progress(mt, audio_path, output_midi, log_cb, device=None
 
     # —— ⑤ 写 MIDI ——
     _emit_prog(log_cb, percent=99, label="写入 MIDI")
-    midi_file = mt.write_model_output_as_midi(
-        pred_notes, output_dir, output_base, model.midi_output_inverse_vocab)
+    with execution_stage("write", "cpu"):
+        midi_file = mt.write_model_output_as_midi(
+            pred_notes, output_dir, output_base, model.midi_output_inverse_vocab)
     _emit_prog(log_cb, percent=100, label="完成")
     return midi_file
 
@@ -306,7 +311,7 @@ def _transcribe_miros_inner(audio_path, output_midi, params=None, log_cb=None, n
     if n == 0:
         raise RuntimeError(
             "MIROS 未输出任何音符（音频近乎静音 / 只有噪声 / 权重与素材不匹配）。"
-            "可换 MuScriptor 或 Basic Pitch 再试。")
+            "可换 MuScriptor 或 Dettato 再试。")
     if log_cb:
         log_cb("MIROS：输出 %d 个音符 → %s" % (n, os.path.basename(output_midi)))
     return n
@@ -318,8 +323,6 @@ def transcribe_miros(audio_path, output_midi, params=None, log_cb=None, num_thre
     常驻引擎复用同一个进程；MIROS 的 site 里带着另一套 numpy/torch，
     留在 sys.path 会污染后续 MuScriptor 任务（症状是「scipy 坏了」）。
     """
-    try:
+    with TR.upstream_imports(_RUNTIME):
         return _transcribe_miros_inner(audio_path, output_midi, params=params,
                                        log_cb=log_cb, num_threads=num_threads)
-    finally:
-        TR.restore_paths()

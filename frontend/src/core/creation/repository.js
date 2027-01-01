@@ -1,3 +1,4 @@
+import {records, settingsForRecipe, workbenchSettings} from './recipe-settings.js';
 import {checkDoc,ensure,keyId} from './document.js';
 import {readTrackAudio} from '../sing_transport.js';
 
@@ -61,6 +62,30 @@ export async function cacheFeedback(bytes,data=null){
     tx.onabort=()=>reject(Error('projectStorage'));
   });
 }
+// Local review candidates share the evictable evidence store. Never put source audio here.
+export async function cacheInspection(key,results=null){
+  ensure(/^review-[a-zA-Z0-9_-]{1,64}$/.test(key),'invalidClip');
+  const db=await database();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(['feedback'],results?'readwrite':'readonly');
+    const store=tx.objectStore('feedback');
+    let value;
+    if(results){
+      const at=Date.now();
+      store.put({at,results},key);
+      let count=0;
+      store.index('at').openKeyCursor(null,'prev').onsuccess=e=>{
+        const cursor=e.target.result;
+        if(!cursor)return;
+        if(String(cursor.primaryKey).startsWith('review-')&&(++count>24||cursor.key<at-7*86400000))store.delete(cursor.primaryKey);
+        cursor.continue();
+      };
+    }else store.get(key).onsuccess=e=>{value=e.target.result?.results;};
+    tx.oncomplete=()=>resolve(value);
+    tx.onabort=()=>reject(Error('projectStorage'));
+  });
+}
+
 async function transact(mode,body) {
   const db=await database();
   return new Promise((resolve,reject)=>{
@@ -231,12 +256,18 @@ function references(p){
 // Pack uses a fixed-size header, a checked index and a series of binary blocks.
 // Never deserialize a backup as an instruction to read from the local machine.
 function transferable(p){
-  return {...p,assets:p.assets.map(a=>({...a,name:fileName(a.name),path:''})),
-    recipes:(Array.isArray(p.recipes)?p.recipes:[]).slice(0,128).map(r=>({
-      name:label(r.name),steps:(Array.isArray(r.steps)?r.steps:[]).slice(0,24).map(step=>({
-        type:label(step.type),preset:label(step.preset)
-      }))
-    })),jobs:[]};
+  const media=new Set(p.assets.filter(a=>a.kind==='audio'||a.kind==='video').map(a=>a.id));
+  const recipes=records(p.recipes).slice(0,128).map(r=>{
+    if(r.name==='workbench'){
+      const config=settingsForRecipe(r);
+      if(!media.has(config.asset))config.asset='';
+      return workbenchSettings(config);
+    }
+    return {name:label(r.name),steps:records(r.steps).slice(0,24).map(step=>({
+      type:label(step.type),preset:label(step.preset)
+    }))};
+  });
+  return {...p,assets:p.assets.map(a=>({...a,name:fileName(a.name),path:''})),recipes,jobs:[]};
 }
 export async function backup(p,read=getBlock){
   validateProject(p);

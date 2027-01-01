@@ -170,8 +170,10 @@ export const usePlaylistStore = defineStore('playlist', {
     addToPlaylist(plId: string, ids: string[]) {
       const p = this.playlists.find(x => x.id === plId);
       if (!p) return;
+      const previousCount=p.songIds.length;
       const existing = new Set(p.songIds);
       for (const id of ids) if (id && !existing.has(id)) { existing.add(id); p.songIds.push(id); }
+      if(p.songIds.length===previousCount)return;
       this.persist();
     },
     removeSongs(ids: string[]) {

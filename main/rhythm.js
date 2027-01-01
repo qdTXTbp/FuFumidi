@@ -84,6 +84,7 @@ function createCommunity({fast,getCache,source,task,startUrls=urlsFor}){
         ticket.canceled();return {ok:false,canceled:true,error:'canceled'};
       }
       ticket.fail(String(err?.message||'downloadError'));
+      if(err?.code==='DIGEST_MISMATCH')return {ok:false,error:'badHash'};
       return {ok:false,error:['badCatalog','badHash','unknownObject'].includes(err?.message)?err.message:'downloadError'};
     }finally{running.delete(id);}
   }

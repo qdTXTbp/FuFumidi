@@ -41,12 +41,13 @@ function assertRuntimeRequirements(root,version) {
       throw new Error('Unpacked Python runtime does not match runtime-requirements.json');
     }
   }
+  return pkg;
 }
 
 async function main() {
   const [root, output, version, ...bases] = process.argv.slice(2);
   if (!root || !output || !version) throw new Error('Expected: unpacked-dir output-dir version [base-version=base-dir]');
-  assertRuntimeRequirements(root,version);
+  const pkg = assertRuntimeRequirements(root,version);
   const files = Transaction.findFiles(root).sort();
   Transaction.validateFiles(files);
   // A development-only unsigned full bundle may be built without a baseline.
@@ -74,6 +75,11 @@ async function main() {
   const privateKeyPem = keyPath && fs.readFileSync(keyPath, 'utf8');
   async function writePackage(name, manifestName, selected, index) {
     const zip = new AdmZip();
+    if (pkg.name === 'fufumidi') {
+      const bridge = require('./update-offline.cjs').entries(root, version, index?.baseVersion);
+      Transaction.validateFiles([...selected, ...bridge.keys()], false);
+      for (const [entry, source] of bridge) zip.addLocalFile(source.file, path.posix.dirname(entry));
+    }
     for (const file of selected) {
       const folder = path.posix.dirname(file);
       zip.addLocalFile(path.join(root, file), folder === '.' ? '' : folder);

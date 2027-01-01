@@ -55,7 +55,7 @@ export default defineConfig({
       name: 'midi-worker-messages',
       enforce: 'pre',
       resolveId(source, importer) {
-        if (source === './i18n.js' && importer?.endsWith('/core/midi_deps.js')) {
+        if (source === './i18n.js' && (importer?.endsWith('/core/midi_deps.js') || importer?.endsWith('/core/analysis.js'))) {
           return '\0midi-worker-messages';
         }
       },

@@ -48,13 +48,11 @@ def normalize_loudness(wav, target_rms=0.06):
 
 
 def detect_bpm(wav, sr):
-    """librosa 节拍追踪检测 BPM；失败或不在 40~240 范围返回 None。"""
+    """从单声道数组或源文件分块测速，沿用 librosa 的速度网格与 40~240 BPM 范围。"""
     try:
-        import numpy as np
-        import librosa
-        tempo, _ = librosa.beat.beat_track(y=wav, sr=sr)
-        tempo = float(np.atleast_1d(tempo)[0])
-        if 40 <= tempo <= 240:
+        from bpm_tempo import estimate
+        tempo = estimate(wav, sr)
+        if tempo is not None and 40 <= tempo <= 240:
             return int(round(tempo))
     except Exception:
         pass

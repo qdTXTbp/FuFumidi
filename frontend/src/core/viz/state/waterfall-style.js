@@ -7,7 +7,7 @@ export const styles = [
 ];
 export const effectsDefaults = {
   waterfallStyle:'crystal', performanceTier:'auto', exportTier:'high',
-  keyShadow:65, keySpec:35, keySpill:45, afterglow:160, trailMs:240,
+  keyFill:100, keyShadow:65, keySpec:35, keySpill:45, afterglow:160, trailMs:240,
   columnWidth:78, manualVolume:75, manualVelocity:90, calm:false, fullRange:true, keyLight:true, keyAO:85, ivoryRoughness:38, ebonyRoughness:22, rings:true,
 };
 

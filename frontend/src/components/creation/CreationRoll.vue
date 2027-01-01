@@ -14,13 +14,13 @@ import ChordStrip from '../arrange/ChordStrip.vue';
 import {recalculateHarmony} from '../../core/arrange_review.js';
 import {chordIndex,chordPair,detectHarmony,protectChords} from '../../core/chord_track.js';
 
-const props=defineProps({peaks:Float32Array,duration:Number,threshold:Number,playing:Boolean});
+const props=defineProps({peaks:Float32Array,duration:Number,threshold:Number,playing:Boolean,practice:Object});
 const emit=defineEmits(['seek','choose','insert','bars','stop']);
-const c=useCreationStore(),names=computed(labels);
+const c=props.practice||useCreationStore(),names=computed(labels);
 const cv=ref(),wrap=ref(),left=ref(0),cursor=ref('crosshair');
 const showTracks=ref(true),showWave=ref(true),showVelocity=ref(true),showChords=ref(false);
 const width=ref(600),height=ref(380),first=ref(0),drag=shallowRef(null),holding=ref(false);
-const score=computed(()=>c.preview?.doc||c.doc);
+const score=computed(()=>c.preview?.doc||c.timeline);
 const time=computed(()=>clock(score.value));
 const bars=computed(()=>measures(score.value));
 const lastTime=computed(()=>lastTick(score.value));

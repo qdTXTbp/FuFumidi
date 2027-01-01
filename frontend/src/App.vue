@@ -1,4 +1,5 @@
 <script setup>
+import { showView } from './core/view-switch.js';
 import { onMounted, onBeforeUnmount, watch, defineAsyncComponent, provide } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { navHistory, readSession, writeSession, parseDeepLink } from './core/nav_history.js';
@@ -62,6 +63,9 @@ const settingsStore = useSettingsStore();
 const vizBg = useVizBgStore();
 const firstRunLangOpen = ref(false);
 let guidePending = false;
+const guideIntro=ref(false);
+watch(()=>state.ui.guideOpen,on=>{if(!on)guideIntro.value=false;});
+function welcomeGuide(){ guideIntro.value=true; state.ui.guideOpen=true; }
 const route = useRoute();
 const router = useRouter();
 const workMode = createWorkMode(route, state.ui);
@@ -250,7 +254,7 @@ watch(() => route.fullPath, (p) => {
 
 /* 视图切换时把主滚动区归零：.app-main 才是滚动容器（window 本身不滚动），router 的
    scrollBehavior 只滚 window —— 以前从滚到一半的长页面切到另一页，新页会停在旧的滚动位置。
-   挂在 <Transition mode="out-in"> 的 before-enter（旧页已离开、新页刚插入）上，瞬时归零不走 smooth。 */
+   插入新页面时立即归零，内层列表、谱面等仍由原组件保留位置。 */
 function resetMainScroll() {
   const main = document.querySelector('.app-main');
   if (!main || main.scrollTop === 0) return;
@@ -300,7 +304,7 @@ async function finishLanguage(pick) {
   try { localStorage.setItem('fufumidi_first_run_done', '1'); } catch (e) {}
   try { if (bridge && bridge.saveSettings) await bridge.saveSettings({ lang: chosen, first_run_done: true, ui_mode: loadTheme().mode }); } catch (e) {}
   firstRunLangOpen.value = false;
-  if (guidePending) { guidePending = false; state.ui.guideOpen = true; }
+  if (guidePending) { guidePending = false; welcomeGuide(); }
 }
 
 /* 字号 / 密度 / 全局缩放：取值域与落点都在 core/display.js（设置面板用的是同一份），
@@ -368,7 +372,7 @@ async function initGlobal() {
   const guideE2E = !!(window.fuBridge && window.fuBridge.e2e);
   if (!guideE2E) {
     if (firstRunLangOpen.value) guidePending = true;
-    else if (!firstRunDone && !guideDone && !guideUiSeen) state.ui.guideOpen = true;
+    else if (!firstRunDone && !guideDone && !guideUiSeen) welcomeGuide();
     else if (!firstRunDone) markFirstRunDone();
   }
 
@@ -628,6 +632,9 @@ function onKey(e) {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.__fromGlobalHotkey) return;
   if (e.key === 'Escape') {
     _endHold();
+    // Disabling the last exercise key can move focus to BODY. The browser still
+    // dispatches cancel to the topmost dialog *after* keydown.
+    if (document.querySelector('dialog[open]')) return;
     if (state.ui.paletteOpen || state.ui.settingsOpen || state.ui.themesOpen || state.ui.guideOpen || state.ui.changelogOpen) {
       state.ui.paletteOpen = false;
       state.ui.settingsOpen = false;
@@ -961,7 +968,7 @@ onBeforeUnmount(() => {
     <div class="work-area">
     <main class="app-main">
       <router-view v-slot="{ Component }">
-        <Transition name="view" mode="out-in" @before-enter="resetMainScroll">
+        <Transition :css="false" @before-enter="resetMainScroll" @enter="showView">
           <KeepAlive>
             <component :is="Component" />
           </KeepAlive>
@@ -1064,7 +1071,7 @@ onBeforeUnmount(() => {
       <LanguageWelcome v-if="firstRunLangOpen" @done="finishLanguage" />
     </Transition>
     <Transition name="ov">
-      <GuideOverlay v-if="state.ui.guideOpen" />
+      <GuideOverlay v-if="state.ui.guideOpen" :welcome="guideIntro" />
     </Transition>
     <Transition name="ov">
       <ChangeLogOverlay v-if="state.ui.changelogOpen" />

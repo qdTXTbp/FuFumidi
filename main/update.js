@@ -710,7 +710,7 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
       for await (const { pkg, dest, cached, manifest } of transactionArchives(packages, target, validating)) {
         try {
           if (!cached) {
-            if (!manifest) throw new Error('Invalid signed update manifest');
+            if (!manifest) throw new Error('更新清单缺失或验签信息无效，请使用正式发布页的完整安装包覆盖安装。');
             // Never resume through a link. Keep ordinary partial files for FastDL.
             for (const file of [dest, dest + '.part']) {
               const stat = fs.lstatSync(file, { throwIfNoEntry: false });
@@ -730,7 +730,10 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
             });
             validating();
             const verified = await verifyArchive(dest, manifest);
-            if (!verified.ok) { fs.rmSync(dest, { force: true }); throw new Error(verified.error); }
+            if (!verified.ok) {
+              fs.rmSync(dest, { force: true });
+              throw new Error('更新包验签失败，请使用正式发布页的完整安装包覆盖安装。' + (verified.error || ''));
+            }
           }
           phase = 'preparing';
           progress(phase);

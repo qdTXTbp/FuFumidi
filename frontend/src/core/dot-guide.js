@@ -1,4 +1,15 @@
 // Bounded local intents. Never turn text from a model into an action, route or URL.
+import { guideIntent } from './guide_navigation.js';
+
+const guidedTopics = {
+  import:'library.import', edit:'playedit.roll', transcribe:'create.queue', render:'create.render',
+  omr:'create.score-input', score:'library.score', format:'create.format', arrange:'playedit.arrange',
+  singer:'playedit.singer', cover:'playedit.cover', rhythm:'rhythm.keys', fonts:'resources.instruments',
+  models:'resources.models', gpu:'create.engines', storage:'resources.space', ai:'start.dot', guide:'start.help'
+};
+export function dotGuideStep(topic,query){
+  return guideIntent(query) || (Object.hasOwn(guidedTopics,topic) ? guidedTopics[topic] : null);
+}
 export const TOPICS = Object.freeze({
   import: {title:"导入 MIDI",
     hint:"选择一个或多个 MIDI 文件，确认要加入的歌单。在音乐页点曲名播放，打开工作台继续编辑。",
@@ -8,10 +19,10 @@ export const TOPICS = Object.freeze({
     terms:["编辑","新建","空白","从零","画音符","钢琴卷帘","edit","blank","project","piano roll","ノート","編集","プロジェクト"], related:["arrange","score"]},
   transcribe: {title:"音频转 MIDI",
     hint:"在转录页添加一段音频。先用片段试听核对主旋律和漏音，调整识别引擎和阈值，再处理整曲。",
-    terms:["音频转","mp3转midi","歌曲转midi","转录","提取旋律","识别音频","人声转","transcrib","audio to midi","pitch detection","採譜","音声から","音声認識"], related:["models","gpu"]},
+    terms:["转完了找不到","转完找不到","校对","校對","轉完了找不到","校正","review notes","音频转","mp3转midi","歌曲转midi","转录","提取旋律","识别音频","人声转","transcrib","audio to midi","pitch detection","採譜","音声から","音声認識"], related:["models","gpu"]},
   render: {title:"渲染音频",
     hint:"选择 MIDI、音色库和输出目录。先渲染一小段确认乐器、音量和响度，再导出完整音频。",
-    terms:["渲染","导出音频","midi转","转mp3","转wav","render","midi to audio","midi to mp3","レンダリング","オーディオ書き出し"], related:["fonts","format"]},
+    terms:["导出视频","導出影片","輸出影片","動画を書き出","export video","渲染","导出音频","midi转","转mp3","转wav","render","midi to audio","midi to mp3","レンダリング","オーディオ書き出し"], related:["fonts","format"]},
   omr: {title:"识别乐谱",
     hint:"把扫描图或 PDF 放到识谱页，检查页面顺序和谱表。已有 MusicXML 或 MXL 时可以直接导入，避免再次识别。",
     terms:["识谱","拍照","扫描","图片转","五线谱转","读谱","omr","pdf to","recognize","楽譜認識","画像から"], related:["score","models"]},
@@ -26,7 +37,7 @@ export const TOPICS = Object.freeze({
     terms:["编排","编曲","伴奏","混音","节奏","切片","arrange","mix","編曲","ミックス"], related:["edit","singer"]},
   singer: {title:"歌声调教",
     hint:"用音符和歌词合成歌声。添加歌声轨并选择声库，按乐句对齐歌词，先试听一句再调整音高曲线。",
-    terms:["调教","歌声","人声轨","歌词","utau","diffsinger","svs","vocal synthesis","歌声","調声"], related:["cover","models"]},
+    terms:["制库","製庫","声库制作","聲庫製作","音源制作","train a voicebank","调教","歌声","人声轨","歌词","utau","diffsinger","svs","vocal synthesis","歌声","調声"], related:["cover","models"]},
   cover: {title:"翻唱工作流",
     hint:"导入有权使用的人声或混音，必要时先分离人声。选择已授权的音色，短句试听后再与伴奏混合。",
     terms:["翻唱","换声","变声","分离人声","rvc","svc","cover","voice conversion","声質変換","歌声変換"], related:["singer","models"]},

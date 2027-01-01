@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "source": "https://github.com/hidude562/dettato.cpp",
+  "commit": "705b4f283fc9dd4b4b89e6388a72e6ac961a0cc0",
+  "ggml": "417a024b4fb6bc3116d41af7c067166a039bdf12",
+  "license": "Apache-2.0",
+  "files": {
+    "dettato_cli.exe": {
+      "size": 44473856,
+      "sha256": "d972bc1a1845a0b637f9d7120853fc2467f56492d22fdb52da1bb56ac3d359f7"
+    },
+    "dettato_cpu.exe": {
+      "size": 2396160,
+      "sha256": "1d14656ad3ab2450bcee9f55ec9897baba7b3ba15987702ea6321cd60d6fa69c"
+    },
+    "dettato-f16.gguf": {
+      "size": 73685536,
+      "sha256": "73f08bfcad22c401c1e584229f2b49cb8097a9b539cc81fd29dca573d7585480",
+      "url": "https://huggingface.co/kobimusic/dettato-gguf/resolve/44af4cb592043d2ab71fdff422df70d8750b4fd9/dettato-f16.gguf"
+    },
+    "dettato-f32.gguf": {
+      "size": 130002560,
+      "sha256": "21dd03f39cfb52b0ced919b78566d28320f24c94ab938143ee7871397fcdaed8",
+      "url": "https://huggingface.co/kobimusic/dettato-gguf/resolve/44af4cb592043d2ab71fdff422df70d8750b4fd9/dettato-f32.gguf"
+    }
+  },
+  "notices": {
+    "LICENSE": {
+      "source": "cpp/LICENSE",
+      "size": 11560,
+      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+    },
+    "NOTICE": {
+      "source": "cpp/NOTICE",
+      "size": 1324,
+      "sha256": "b714d9514294f1c2ac16470e92535a39969ffe07a0f911387871b25cf6819e68"
+    },
+    "licenses/SciPy.txt": {
+      "source": "cpp/licenses/SciPy.txt",
+      "size": 1561,
+      "sha256": "442c6596bcfd6c1a9d9a5a8492a58a7d7cd8c78f3c8fcef92e6ff4a6ab51f2b8"
+    },
+    "licenses/pocketfft.md": {
+      "source": "cpp/cpp/third_party/pocketfft/LICENSE.md",
+      "size": 1523,
+      "sha256": "8db000e158c162e7249787852d8c69764706502ccee725c06641b31c1e95c8af"
+    },
+    "licenses/ggml.txt": {
+      "source": "ggml/LICENSE",
+      "size": 1099,
+      "sha256": "bcd8ec749126d45cb06737d0690295d73df4b6e7e194205bcf91190368f27285"
+    },
+    "licenses/SPIRV-Headers.txt": {
+      "source": "SPIRV-Headers/LICENSE",
+      "size": 24005,
+      "sha256": "841a6e68e16bfc98db8eca98d7002d4f2b508c56ce865fd6f1726be30ed489eb"
+    },
+    "licenses/Vulkan-Headers.md": {
+      "source": "Vulkan-Headers/LICENSE.md",
+      "size": 476,
+      "sha256": "f43ba543d73f08f7401d99b697b2b741704eb22b5447a5021fd92b279b297646"
+    },
+    "licenses/Apache-2.0.txt": {
+      "source": "Vulkan-Headers/LICENSES/Apache-2.0.txt",
+      "size": 11560,
+      "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
+    },
+    "licenses/MIT.txt": {
+      "source": "Vulkan-Headers/LICENSES/MIT.txt",
+      "size": 1093,
+      "sha256": "051daae2dae99c2b0fc9d8363cf704b9456ae0e3c89589ac755d506a0b2c10c3"
+    },
+    "licenses/Vulkan-Loader.txt": {
+      "source": "Vulkan-Loader/LICENSE.txt",
+      "size": 11868,
+      "sha256": "557bd2cc07eff373f3f26c8d5726fefe8e7fc4add97796c2fbf24f74a200214a"
+    },
+    "licenses/GGUF-model-card.md": {
+      "source": "cpp/hf/README.md",
+      "size": 3613,
+      "sha256": "dd5f914107812de55c193a461031d4f96b19580447735d404f0ca3fb79661cd8"
+    }
+  }
+}

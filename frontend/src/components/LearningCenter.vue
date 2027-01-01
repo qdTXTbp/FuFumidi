@@ -8,6 +8,7 @@ const appVersion = ref('');
 onMounted(async () => { appVersion.value = await getAppVersion(); });
 import { lessons, morning, restoreCourse, stageOf, stages, welcome } from '../core/guide_lessons.js';
 import { COURSE_PROGRESS as KEY } from '../core/startup_profile.js';
+import { LESSON_STEPS } from '../core/guide_actions.js';
 import { startPractice } from '../core/guide_practice.js';
 import { studioLabs, matchesLab, explainShortcut, lessonMatches } from '../core/guide_studio.js';
 import Icon from './Icon.vue';
@@ -221,7 +222,8 @@ onBeforeUnmount(() => {
         <b>答题进度　{{ done.length }} / {{ lessons.length }}</b>
         <progress :value="done.length" :max="lessons.length" aria-label="答题进度"></progress>
       </div>
-      <button class="btn sm" @click="emit('tour')">{{ t('界面导览') }}</button>
+      <button class="btn sm" v-if="LESSON_STEPS[lesson.id]" @click="emit('tour',LESSON_STEPS[lesson.id])">{{ t('去操作') }}</button>
+        <button class="btn sm" @click="emit('tour')">{{ t('界面导览') }}</button>
       <button class="icon-btn" :aria-label="t('关闭')" @click="emit('close')"><Icon name="close" :size="18" /></button>
     </header>
     <div class="course">

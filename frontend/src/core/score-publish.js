@@ -98,7 +98,7 @@ export async function verifyPdf(size,count,read,signal,report){
 
 export async function publishPages(bridge,svgs,name,mode,signal,report,signature='') {
   const count=svgs.length;
-  if (!count || svgs.some(svg=>!svg)) throw new Error(t('没有可导出的乐谱'));
+  if (!count || (Array.isArray(svgs)&&svgs.some(svg=>!svg))) throw new Error(t('没有可导出的乐谱'));
   let id;
   async function send(op,data={}){
     signal.throwIfAborted();
@@ -111,9 +111,11 @@ export async function publishPages(bridge,svgs,name,mode,signal,report,signature
     id=(await send('begin',{mode,name,count,signature})).id;
     for(let index=1;index<=count;index++){
       report(t('正在写入'),index,count);
+      const svg=svgs.get?await svgs.get(index-1):svgs[index-1];
+      signal.throwIfAborted();
       let page;
-      try {page=await encodePage(svgs[index-1],mode,signal);}
-      catch(e){signal.throwIfAborted();page=await encodePage(svgs[index-1],mode,signal);}
+      try {page=await encodePage(svg,mode,signal);}
+      catch(e){signal.throwIfAborted();page=await encodePage(svg,mode,signal);}
       await send('append',{index,...page});
     }
     const {size}=await send('seal');
