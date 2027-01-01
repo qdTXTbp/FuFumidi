@@ -6,7 +6,8 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { parseMidi } from '../src/core/midi.js';
-import { songToMusicXML, songToMusicXMLTrack } from '../src/core/musicxml_out.js';
+import { sectionOptions } from '../src/core/notation-data.js';
+import { compileFullScore, compileTrackScore, songToMusicXML, songToMusicXMLTrack } from '../src/core/musicxml_out.js';
 
 // npm 包标记为 ESM，项目自带的离线 Verovio 则需要 CommonJS 包装器。
 const filename = fileURLToPath(new URL('../public/vendor/verovio-toolkit-wasm.js', import.meta.url));
@@ -209,4 +210,53 @@ test('左手伴奏越过中央 C 时按独立节奏保留五度和弦', () => {
   const notes = [[43,480], [50,480], [67,240], [55,480], [62,480], [67,240]].map(([midi,d],i) =>
     ({midi,start:i < 3 ? 0 : 480,end:(i < 3 ? 0 : 480) + d}));
   assert.deepEqual([...pianoLayout({notes}).staff],[2,2,1,2,2,1]);
+});
+
+test('Interior sections fill the line, keep original IDs and label each surviving part', () => {
+  const song = { tpb:480, totalTicks:1920*16, tracks:[
+    { name:'Silent here', notes:[{start:0,end:480,midi:66}] },
+    { name:'Flute', notes:Array.from({length:48},(_,i)=>({start:1920+i*480,end:2400+i*480,midi:72})) },
+    { name:'Viola', notes:[{start:1440,end:2400,midi:57}] },
+  ] };
+  const model = compileFullScore(song);
+  const base = { pageWidth:1800, pageHeight:8000, pageMarginLeft:30, pageMarginRight:20,
+    condense:'none', header:'none', footer:'none', adjustPageHeight:true };
+  assert.deepEqual(sectionOptions(base,16,16),base);
+  assert.equal(base.minLastJustification,undefined);
+  const settings={hideEmpty:true};
+  const {xml,noteMap}=model.render(2,13,true,settings);
+  assert.deepEqual(noteMap,model.render(2,13).noteMap);
+  assert.ok([...noteMap.values()].every(n=>n.track===1));
+  assert.equal(model.render(1,3,true,settings).partCount,2); // includes a tied continuation
+  assert.equal(model.render(13,15,true,settings).partCount,1); // all silent
+  assert.equal(model.render(2,13,true,{hideEmpty:false}).partCount,3);
+  assert.match([...model.chunks()].join(''),/<part-name>Silent here/);
+  assert.doesNotMatch(xml,/Silent here|<metronome>/);
+  assert.match(xml,/<time print-object="no">/);
+  toolkit.setOptions(sectionOptions(base,13,16));
+  assert.ok(toolkit.loadData(xml));
+  const systems=toolkit.renderToSVG(1).split('class="system"').slice(1);
+  assert.ok(systems.length>1);
+  for(const system of systems)assert.match(system,/Flute/);
+  for(const score of [model,compileTrackScore(song,1)]) {
+    const short=score.render(2,3,true,settings);
+    assert.ok(toolkit.loadData(short.xml));
+    const line=toolkit.renderToSVG(1).match(/class="staff">\s*<path d="M\d+ \d+ L(\d+)/);
+    assert.ok(Number(line?.[1]) >= 17490, 'intermediate one-bar system must reach right margin');
+  }
+  toolkit.resetOptions();
+});
+
+test('A real tempo and meter change stays visible even when the first instrument is hidden',()=>{
+  const song={tpb:480,totalTicks:4800,tempoMap:[{tick:0,us:500000},{tick:1920,us:600000}],
+    sigMap:[{tick:1920,num:3,den:4}],tracks:[
+      {name:'A',notes:[{start:0,end:480,midi:60}]},
+      {name:'B',notes:[{start:1920,end:2400,midi:64}]},
+    ]};
+  for(const score of [compileFullScore(song),compileTrackScore(song,1)]) {
+    const {xml}=score.render(1,2,false,{hideEmpty:true});
+    assert.match(xml,/<time><beats>3/);
+    assert.equal(xml.match(/<metronome>/g)?.length,1);
+    assert.match(xml,/<sound tempo="100"/);
+  }
 });

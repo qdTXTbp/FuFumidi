@@ -49,6 +49,12 @@ export function unpackNotation({tracks,...header}){
   })};
 }
 
+export function sectionOptions(options, end, bars) {
+  // Verovio sees each independently loaded section as a complete score.
+  // Only the actual end of the piece may have a ragged last system.
+  return end < bars ? {...options, minLastJustification:0, breaksNoWidow:true} : options;
+}
+
 // Deterministic systems. Count the actual notation fragments (including tied
 // continuations) and empty staves. Layout of a target never depends on a seek.
 export function notationRanges(model, options, print=false){

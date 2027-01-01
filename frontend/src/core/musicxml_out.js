@@ -360,18 +360,34 @@ function resumeTempo(song,measure,bpm) {
   return us>0?Number((60e6/us).toFixed(6)):bpm;
 }
 
-function compiledScore(head,parts,bars,info={}) {
+// A worker section is a complete document for Verovio, but only a
+// continuation for the reader. Keep the meter for layout, hiding only repeats.
+function sectionMeter(sig, continued) {
+  const time = continued && !sig.change ? '<time print-object="no">' : '<time>';
+  return time + '<beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time>';
+}
+
+function compiledScore(header,parts,bars,info={}) {
   const tail='</score-partwise>';
-  function render(from=0,to=bars,includeMap=true) {
+  function render(from=0,to=bars,includeMap=true,engraving=null) {
     const noteMap=new Map();
-    let xml=head;
-    for(const part of parts)xml+=part.open+part.body(from,to,includeMap?noteMap:null,true)+'</part>'+part.break;
-    return {...info,xml:xml+tail,bars,partCount:parts.length,noteMap};
+    const continued=!!engraving && from>0;
+    // Count tied fragments too. Retain a time-bearing staff through full rests.
+    let visible=parts;
+    if(engraving?.hideEmpty && parts.length>1) {
+      visible=parts.filter(p=>p.ids[to]>p.ids[from]);
+      if(!visible.length) visible=[parts[0]];
+    }
+    let xml=header(visible,continued,!!engraving);
+    for(const part of visible) {
+      xml+=part.open+part.body(from,to,includeMap?noteMap:null,true,continued,part===visible[0])+'</part>'+part.break;
+    }
+    return {...info,xml:xml+tail,bars,partCount:visible.length,noteMap};
   }
   // Exact XML stream. The view may use self-contained pages, but a full
   // download has a single set of headers, with no restarts at page breaks.
   function* chunks(stride=24) {
-    yield head;
+    yield header(parts,false,false);
     for(const part of parts) {
       yield part.open;
       for(let i=0;i<bars;i+=stride)yield part.body(i,Math.min(bars,i+stride),null,false);
@@ -458,8 +474,8 @@ export function compileTrackScore(song,ti,layout=null,options={}) {
     return best;
   }
 
-  let head = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1">\n';
-  head += '<part-list><score-part id="P1"><part-name>' + escXml(tr.name || 'Track') + '</part-name>' + instrumentXml(tr, 0) + '</score-part></part-list>\n';
+  const head = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1">\n';
+  const partHead = (_,continued) => head + '<part-list><score-part id="P1"><part-name>' + (continued ? '' : escXml(tr.name || 'Track')) + '</part-name>' + instrumentXml(tr, 0) + '</score-part></part-list>\n';
   const avgMidi = upper.length ? upper.reduce((s2, n) => s2 + n.midi, 0) / upper.length : 60;
   let curClef = avgMidi < 55 ? 'F' : 'G';
   if (dual || solo) curClef = mode === 'left' ? 'F' : 'G';
@@ -469,11 +485,11 @@ export function compileTrackScore(song,ti,layout=null,options={}) {
   const info=barIndex(bars,segments,curClef,dual||solo,lowerSegments);
   const chords=Array.from({length:bars},(_,b)=>barChord(b));
   const intro='<part id="P1">\n';
-  function body(from,to,noteMap,standalone) {
+  function body(from,to,noteMap,standalone,continued=false) {
     let xml='',idx=info.ids[from],markIndex=0,lastChordKey='',lastDyn='';
     let curClef=info.clefAt(Math.max(0,from-1));
     const sig=measures.at(from);
-    if(!standalone && from>0) {
+    if((!standalone || continued) && from>0) {
       const prev=chords[from-1];
       if(prev)lastChordKey=prev.root+(prev.minor?'m':'');
       for(let b=from-1;b>=0;b--){
@@ -496,10 +512,10 @@ export function compileTrackScore(song,ti,layout=null,options={}) {
           ? '<staves>2</staves><part-symbol top-staff="1" bottom-staff="2">brace</part-symbol>'
             + '<clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>'
           : '<clef><sign>' + curClef + '</sign><line>' + (curClef === 'F' ? 4 : 2) + '</line></clef>';
-        xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + kf.fifths + '</fifths><mode>' + kf.mode + '</mode></key><time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time>' + staffAttributes + '</attributes>\n';
+        xml += '<attributes><divisions>' + tpb + '</divisions><key><fifths>' + kf.fifths + '</fifths><mode>' + kf.mode + '</mode></key>' + sectionMeter(sig,continued) + staffAttributes + '</attributes>\n';
         const initial=resumeTempo(song,sig,bpmOfSong(song));
         const _bpm0 = b===0 ? bpmOfSong(song) : Math.round(initial);
-        xml += '<direction placement="above"><direction-type>' + metronomeXml(sig, _bpm0) + '</direction-type><sound tempo="' + initial + '"/></direction>\n';
+        if (!continued) xml += '<direction placement="above"><direction-type>' + metronomeXml(sig, _bpm0) + '</direction-type><sound tempo="' + initial + '"/></direction>\n';
       } else if (!dual && !solo && newClef !== curClef) {
         curClef = newClef;
         const clefLine = curClef === 'F' ? 4 : 2;
@@ -576,7 +592,7 @@ export function compileTrackScore(song,ti,layout=null,options={}) {
     }
     return xml;
   }
-  return compiledScore(head,[{open:intro,break:'',body,ids:info.ids}],bars);
+  return compiledScore(partHead,[{open:intro,break:'',body,ids:info.ids}],bars);
 }
 
 /* ============================================================
@@ -619,24 +635,32 @@ export function compileFullScore(song,opts) {
   const fifths = clampInt(kf.fifths != null ? kf.fifths : 0, -7, 7);
   const bpm = bpmOfSong(song);
 
-  let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1">\n';
-  xml += '<part-list>\n';
-  if (parts.length > 1) {
-    xml += '<part-group type="start" number="1"><group-symbol>bracket</group-symbol><group-barline>yes</group-barline></part-group>\n';
-  }
-  parts.forEach((p, i) => {
-    xml += '<score-part id="P' + (i + 1) + '"><part-name>' + escXml(p.tr.name || ('Part ' + (i + 1))) + '</part-name>';
-    if (!o.noMidi) {
-      if (p.tr.isDrum) {
-        const kit = percussionInstruments(p.tr.notes, i + 1);
-        p.drumIds = kit.ids;
-        xml += kit.xml;
-      } else xml += instrumentXml(p.tr, i);
+  const xml = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="3.1">\n';
+  const preamble=xml+'<part-list>\n';
+  parts.forEach((p,i)=>{
+    const name=escXml(p.tr.name || ('Part ' + (i + 1)));
+    p.label='<score-part id="P'+(i+1)+'"><part-name>'+name+'</part-name>';
+    // Later systems use the abbreviation field. Repeat the actual track name
+    // so a changing subset of staves can always be identified.
+    p.abbr='<part-abbreviation>'+name+'</part-abbreviation>';
+    p.instrument='';
+    if(!o.noMidi) {
+      if(p.tr.isDrum) {
+        const kit=percussionInstruments(p.tr.notes,i+1);
+        p.drumIds=kit.ids;
+        p.instrument=kit.xml;
+      } else p.instrument=instrumentXml(p.tr,i);
     }
-    xml += '</score-part>\n';
   });
-  if (parts.length > 1) xml += '<part-group type="stop" number="1"/>\n';
-  xml += '</part-list>\n';
+  function header(visible,_continued,engraving) {
+    let out=preamble;
+    if(visible.length>1)out+='<part-group type="start" number="1"><group-symbol>bracket</group-symbol><group-barline>yes</group-barline></part-group>\n';
+    for(const {part} of visible) {
+      out+=part.label+(engraving && parts.length>1 ? part.abbr : '')+part.instrument+'</score-part>\n';
+    }
+    if(visible.length>1)out+='<part-group type="stop" number="1"/>\n';
+    return out+'</part-list>\n';
+  }
 
   let idSeq = 0;
   const prepared=parts.map((p,pi)=>{
@@ -647,7 +671,7 @@ export function compileFullScore(song,opts) {
     const segmentsByBar = notationSegments(notes, measures, tpb);
     const info=barIndex(bars,segmentsByBar,startClef,tr.isDrum,null,idSeq);
     idSeq=info.ids[bars];
-    function body(from,to,noteMap,standalone) {
+    function body(from,to,noteMap,standalone,continued=false,lead=pi===0) {
       let xml='',idSeq=info.ids[from],curClef=info.clefAt(Math.max(0,from-1));
       const sig=measures.at(from);
       for(let b=from;b<to;b++){
@@ -660,9 +684,9 @@ export function compileFullScore(song,opts) {
           const cl = tr.isDrum ? 3 : curClef === 'F' ? 4 : 2;
           xml += '<attributes><divisions>' + tpb + '</divisions>'
             + (tr.isDrum ? '' : '<key><fifths>' + fifths + '</fifths>' + (kf.mode ? '<mode>' + kf.mode + '</mode>' : '') + '</key>')
-            + '<time><beats>' + sig.num + '</beats><beat-type>' + sig.den + '</beat-type></time>'
+            + sectionMeter(sig,continued)
             + '<clef><sign>' + curClef + '</sign><line>' + cl + '</line></clef></attributes>\n';
-          if (pi === 0) {
+          if (lead && !continued) {
             xml += '<direction placement="above"><direction-type>' + metronomeXml(sig,b===0?bpm:Math.round(resumeTempo(song,sig,bpm)))
               + '</direction-type><sound tempo="' + resumeTempo(song,sig,bpm) + '"/></direction>\n';
           }
@@ -670,7 +694,7 @@ export function compileFullScore(song,opts) {
           curClef = newClef;
           xml += '<attributes><clef><sign>' + curClef + '</sign><line>' + (curClef === 'F' ? 4 : 2) + '</line></clef></attributes>\n';
         }
-        if (pi === 0) xml += changes(b);
+        if (lead) xml += changes(b);
         xml += writeVoices(inBar, measure, tpb, fifths, (seg, voice, isChord) => {
           const dur = seg.end - seg.start;
           const p2 = seg.pitch;
@@ -707,9 +731,9 @@ export function compileFullScore(song,opts) {
       }
       return xml;
     }
-    return {open:'<part id="P'+(pi+1)+'">\n',break:'\n',ids:info.ids,body};
+    return {part:p,open:'<part id="P'+(pi+1)+'">\n',break:'\n',ids:info.ids,body};
   });
-  return compiledScore(xml,prepared,bars,{barLen,fifths,bpm});
+  return compiledScore(header,prepared,bars,{barLen,fifths,bpm});
 }
 
 // 每个声部单独走满一小节，换声部时回到小节头。跨小节的延音保留原声部编号。
