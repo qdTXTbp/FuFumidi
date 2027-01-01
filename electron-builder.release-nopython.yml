@@ -1,5 +1,5 @@
 appId: com.fufumidi.app
-electronVersion: 37.10.3
+electronVersion: 38.8.6
 # ★ 用本地 node_modules 里已装的 Electron（2026-10-18：本机直连 github.com 不可达，
 #   electron-builder 默认会去 GitHub 下载 electron-v33.4.11-win32-x64.zip 而超时失败）。
 electronDist: node_modules/electron/dist
@@ -14,7 +14,34 @@ asarUnpack:
   - "renderer/vendor/soundfonts/**"
   - "renderer/dist/vendor/js-synth/**"
 files:
-  - "**/*"
+  - "LICENSE"
+  - "package.json"
+  - "main.js"
+  - "main/**"
+  - "preload.js"
+  - "preload-splash.js"
+  - "plugin-contract.js"
+  - "plugin-host.js"
+  - "plugin-worker.js"
+  - "plugin-sandbox-context.js"
+  - "plugins/**"
+  - "shared/mcp-*.json"
+  - "integrity.js"
+  - "runtime-requirements.json"
+  - "renderer/dist/**"
+  - "renderer/vendor/soundfonts/**"
+  - "renderer/edit-guide.html"
+  - "engine/**"
+  - "!engine/_*.txt"
+  - "!engine/_render_*.py"
+  - "!engine/requirements-ci.txt"
+  - "!engine/requirements-dev.txt"
+  - "!engine/singing/openutau/native/linux-*/**"
+  - "!engine/singing/openutau/native/osx/**"
+  - "!engine/singing/openutau/native/win-arm64/**"
+  - "!engine/singing/openutau/native/win-x86/**"
+  - "!engine/vendor_format/**"
+  - "!**/*.{pfx,p12,pem,key,pdb,sqlite,log,pending,part,bak}"
   - "!_artifacts/**"
   - "!experiments/**"
   - "!test-results/**"
@@ -97,7 +124,7 @@ files:
   - "!engine/.pytest_cache"
   # 开发模式的数据根目录。发布版的数据根目录就是「安装目录旁的 FuFumidiData」，
   # 打进包会被原样铺到用户机器上 —— 实测带进去了开发机曲库里的 MIDI、
-  # basic_pitch 权重与 matplotlib 缓存，等于把本机私有曲目随安装包分发出去。
+  # 旧权重与 matplotlib 缓存，等于把本机私有曲目随安装包分发出去。
   - "!FuFumidiData/**"
   # resources/** 与 models/** 由 extraResources 单独分发到 win-unpacked/resources，
   # 若再打进 app.asar 会重复打包（python 1.3GB / models 160MB），导致体积翻倍
@@ -127,17 +154,66 @@ extraResources:
   # 由 main.js 的 ensureRuntimeDlls 在首次用到引擎时补进 resources/python。
   - from: "resources/vcredist"
     to: vcredist
+    filter:
+      - "concrt140.dll"
+      - "msvcp140_1.dll"
+      - "msvcp140_2.dll"
+      - "msvcp140_atomic_wait.dll"
+      - "msvcp140_codecvt_ids.dll"
+      - "msvcp140.dll"
+      - "vccorlib140.dll"
+      - "vcomp140.dll"
+      - "vcruntime140_1.dll"
+      - "vcruntime140_threads.dll"
+      - "vcruntime140.dll"
   - from: "resources/models"
     to: models
+    filter:
+      - "msst-manifest.json"
+      - "piano_transcription/note_F1=0.9677_pedal_F1=0.9186.pth"
+      - "audio-tagger/README.md"
+      - "audio-tagger/model.int8.onnx"
+      - "audio-tagger/class_labels_indices.csv"
+      - "audio-tagger-ced/README.md"
+      - "audio-tagger-ced/model.int8.onnx"
+      - "audio-tagger-ced/class_labels_indices.csv"
+      - "dettato/dettato-2.0.1-py3-none-any.whl"
+      - "dettato/dettato/config.json"
+      - "dettato/dettato/model.safetensors"
+      - "dettato/dettato-grouper/config.json"
+      - "dettato/dettato-grouper/model.safetensors"
+      - "dettato/dettato-evidence/config.json"
+      - "dettato/dettato-evidence/model.safetensors"
+      - "dettato/dettato-drums/config.json"
+      - "dettato/dettato-drums/model.safetensors"
+      - "dettato/LICENSE"
+      - "dettato/NOTICE"
+      - "dettato/cards.json"
   # G2p 神经网络模型（13 个 g2p-*.zip，共 25MB）：歌词 → 音素的多音字消歧。
   # 来自 OpenUtau.Core/G2p/Data/（上游是 .NET 内嵌资源，我们是磁盘文件）。
   # 路径由 engine/singing/openutau/g2p/models.py 解析：它按
   # 「sys.executable 同级的 g2p/」找 —— 打包后正是 <app>/resources/g2p/。
   - from: "resources/g2p"
     to: g2p
+    filter:
+      - "g2p-arpabet-plus.zip"
+      - "g2p-arpabet.zip"
+      - "g2p-de-marzipan.zip"
+      - "g2p-de.zip"
+      - "g2p-es.zip"
+      - "g2p-fil.zip"
+      - "g2p-fr-millefeuille.zip"
+      - "g2p-fr.zip"
+      - "g2p-it.zip"
+      - "g2p-ja-mono.zip"
+      - "g2p-ko.zip"
+      - "g2p-pt.zip"
+      - "g2p-ru.zip"
   # 可选 Rust 核心（scripts/build-rust.ps1 产物）：缺失时 main/rust.js 自动降级为纯 JS 路径
   - from: "resources/rust-core"
     to: rust-core
+    filter:
+      - "fufumidi-core.exe"
   - from: "resources/elevate.exe"
     to: elevate.exe
   - from: "build/icon.png"

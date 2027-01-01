@@ -24,7 +24,10 @@ test('页签 / 分段控件都接入 v-slide-tabs 滑动指示器', () => {
 test('motion.css：补齐的面板 / 浮层 / 音游动画规则都在', () => {
   const css = read('../src/styles/motion.css');
   // 分区内容（v-show 重新显示也会重播）
-  assert.match(css, /\.ap-sec,\s*\.profiles,\s*\.settings-body > \*,\s*\.rh-body > \*/);
+  assert.match(css, /\.ap-sec,\s*\.profiles,\s*\.settings-body > \*[^{}]*\{[^}]*fu-section-in/);
+  // Rhythm uses one panel animation, never an additional reveal on each child.
+  assert.doesNotMatch(css, /\.rh-body > \*[^{}]*\{[^}]*fu-reveal-up/);
+  assert.match(read('../src/views/ViewRhythm.vue'), /!reduceViewMotion\(document\)[\s\S]*?panel\.value\.animate/);
   // 抽屉退场向右滑、弹窗卡片收进 ov 名单
   assert.match(css, /\.ov-leave-to \.ap-drawer\s*\{\s*transform: translate3d\(28px, 0, 0\)/);
   for (const cls of ['.plugin-host-card', '.pc-dlg', '.event-box', '.cl-card', '.lang-welcome-card', '.ime']) {
@@ -106,7 +109,10 @@ test('任务中心抽屉：遮罩 tc-fade + 面板 tc-drawer，旧 keyframes 不
 test('视图切换归零主滚动区 + 外观「减少动态效果」开关真正停掉 CSS 动效', () => {
   const app = read('../src/App.vue');
   // .app-main 才是滚动容器；用 Transition 的 before-enter 在新页插入时瞬时归零（不走 smooth）
-  assert.match(app, /<Transition name="view" mode="out-in" @before-enter="resetMainScroll">/);
+  assert.match(app, /<Transition :css="false" @before-enter="resetMainScroll" @enter="showView">/);
+  for (const name of ['ViewMusic', 'ViewResources', 'ViewSing']) {
+    assert.match(read('../src/views/' + name + '.vue'), /<Transition :css="false" @enter="showView">/);
+  }
   assert.match(app, /function resetMainScroll\(\)/);
   assert.match(app, /main\.scrollTo\(\{ top: 0, behavior: 'instant' \}\)/);
 
@@ -145,11 +151,11 @@ test('可视化方式切换：mode-swap 揭幕动画 + 引擎缓存 / 空闲预�
   const kf = viz.match(/@keyframes viz-mode-reveal \{[\s\S]*?\n\}/);
   assert.ok(kf, 'viz-mode-reveal keyframes 存在');
   assert.doesNotMatch(kf[0], /filter:\s*blur/);
-  // 切走时不再 dispose A/B 引擎（旧逻辑每次切回都重新 prepare，50~100ms）
-  assert.doesNotMatch(viz, /if \(m !== 'orchestra'\) disposeA\(\)/);
-  assert.doesNotMatch(viz, /if \(m !== 'neotrail'\) disposeB\(\)/);
-  assert.match(viz, /function warmReplicaStages\(\)/);
-  assert.match(viz, /scheduleWarmStages\(\)/);
+  // Large scores prepare only the selected scene. Hidden workers must stop.
+  assert.match(viz, /if \(m !== 'orchestra'\) disposeA\(\)/);
+  assert.match(viz, /if \(m !== 'neotrail'\) disposeB\(\)/);
+  assert.doesNotMatch(viz, /warmReplicaStages|scheduleWarmStages/);
+  assert.match(viz, /liveStage\(song,liveStageOptions\(\),true\)/);
   // 选项 / 视效 / 曲目变化仍必须让缓存失效
   assert.match(viz, /watch\(\[stoneScene, aFocus, aLabels, aVoices, aPulse\], disposeA\)/);
   assert.match(viz, /function disposeA\(\) \{[^]*?vizA\?\.dispose\?\.\(\);[^]*?vizA = vizASong = null;/);
@@ -180,5 +186,5 @@ test('资源中心不再有「模型下载设置」卡片', () => {
   assert.ok(!res.includes('HuggingFace Token'));
   assert.ok(!res.includes('importLocalModel'));
   assert.ok(!res.includes('hfTokenVisible'));
-  assert.match(res, /bridge\.modelDownload\(m\.id\)/);
+  assert.match(res, /!await confirmModelDownload\(app,\s*m,\s*t\)[^;]*return;[\s\S]*bridge\.modelDownload\(m\.id,\s*undefined,\s*!!m\.termsRequired\)/);
 });

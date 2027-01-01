@@ -4,7 +4,8 @@ import { useRoute } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import { useTasksStore } from '../stores/tasks';
 import { t } from '../core/i18n.js';
-import { TOPICS, dotSearch, dotAction, dotError, dotSuggestions } from '../core/dot-guide.js';
+import { requestGuide } from '../core/guide_actions.js';
+import { TOPICS, dotGuideStep, dotSearch, dotAction, dotError, dotSuggestions } from '../core/dot-guide.js';
 import DotSprite from './DotSprite.vue';
 import DotWorkbench from './DotWorkbench.vue';
 import Icon from './Icon.vue';
@@ -67,6 +68,11 @@ function go(id){
   close();
   nextTick(()=>dotAction(id,app,tasks));
 }
+function showStep(key){
+  if(online.value||loading.value||importing.value)return;
+  close();
+  nextTick(()=>requestGuide(app,key));
+}
 function inspect(){
   const job=firstTask.value;
   if(job){close();tasks.inspect(job.id);}
@@ -79,7 +85,7 @@ function local(id,label,links=[]) {
   workbench.value?.collapse();
   const topic=TOPICS[id];
   const related=topic?[id,...links,...topic.related]:topics.value;
-  append({label,text:topic?t(topic.hint):t('我还没找到对应操作。试试输入“识谱”“音色”或“清理缓存”。'),
+  append({label,guide:dotGuideStep(id,label),text:topic?t(topic.hint):t('我还没找到对应操作。试试输入“识谱”“音色”或“清理缓存”。'),
     links:[...new Set(related)].filter(v=>Object.hasOwn(TOPICS,v)||v==='music').slice(0,3)});
   react(topic?'jump':'review',topic?650:1200);
 }
@@ -194,7 +200,8 @@ onBeforeUnmount(()=>{
               <p class="dot-answer">{{row.text}}</p>
               <small v-if="row.cut">{{t('回复已截断')}}</small>
               <div v-if="row.links" class="dot-shortcuts">
-                <button v-for="(id,k) in row.links" :key="id" type="button" class="btn sm" :class="{primary:k===0}"
+                <button v-if="!online&&row.guide" type="button" class="btn sm" :disabled="loading||importing" :data-guide-topic="row.guide" @click="showStep(row.guide)">{{t('界面导览')}}</button>
+            <button v-for="(id,k) in row.links" :key="id" type="button" class="btn sm" :class="{primary:k===0}"
                   :disabled="loading||importing" :data-action="id" @click="go(id)">{{k===0?t('打开')+' ':''}}{{id==='music'?t('音乐'):t(TOPICS[id].title)}}</button>
               </div>
             </article>

@@ -471,3 +471,50 @@ test('bounded ZIP transfer rejects oversized declarations and chunked bodies and
     assert.deepEqual(sizes, declared ? [] : [[3, 0]]);
   }
 });
+
+test('private HF authorization never crosses a retry, redirect or mirror',async()=>{
+  const calls=[];
+  const dl=createFastDownload({fs,path,nodeFetch:async(url,opts)=>{
+    calls.push([url,opts.headers.Authorization,opts.credentials,opts.headers.Cookie]);
+    if(url==='https://huggingface.co/repo')return new Response('',{status:302,headers:{location:'https://cdn.invalid/download'}});
+    return new Response('ok');
+  }});
+  const headers={Authorization:'Bearer test',Cookie:'test'};
+  for(const url of ['https://huggingface.co/repo','https://hf-mirror.com/repo','https://huggingface.co.invalid/repo'])
+    await dl.downloadBuffer({url,headers,maxBytes:16});
+  assert.deepEqual(calls.map(r=>r[1]),['Bearer test',undefined,undefined,undefined]);
+  assert.ok(calls.every(r=>r[2]==='omit'&&r[3]===undefined));
+});
+
+for(const failure of [200,206,416])test('single stream rejects an unsafe suffix or restarts cleanly · '+failure,async()=>{
+  const body=payload(48218),out=dest('range-786-'+failure);
+  const log=[];
+  fs.writeFileSync(out+'.part',Buffer.alloc(512,255));
+  const dl=createFastDownload({fs,path,nodeFetch:async(_url,o)=>{
+    log.push(o.headers.Range);
+    if (o.headers.Range && failure===416) return new Response('',{status:416});
+    if (o.headers.Range && failure===206) return new Response(body.slice(512),{status:206,
+      headers:{'content-range':'bytes 0-47705/48218'}});
+    return new Response(body,{headers:{'content-length':String(body.length)}});
+  }});
+  await dl.downloadFast({urls:['https://test.invalid/data'],dest:out,singleStream:true,
+    expectSize:body.length,minSize:1});
+  assert.equal(log[0],'bytes=512-');
+  assert.deepEqual(fs.readFileSync(out),body);
+  assert.equal(fs.existsSync(out+'.part.meta'),false);
+});
+
+test('permanent authorization errors stop, cancellation interrupts HTTP rate limit',async()=>{
+  for(const status of [401,403,429,503]){
+    const ctrl=new AbortController();
+    let calls=0;
+    const dl=createFastDownload({fs,path,nodeFetch:async()=>{
+      calls++;
+      if (status>=429)setTimeout(()=>ctrl.abort(),15);
+      return new Response('',{status,headers:{'retry-after':'20'}});
+    }});
+    await assert.rejects(dl.downloadFast({urls:['https://huggingface.co/data'],dest:dest('http-'+status),
+      singleStream:true,ctrl,minSize:1,expectSize:10}),err=>status<429?err.status===status:!!err.cancelled);
+    assert.equal(calls,1);
+  }
+});

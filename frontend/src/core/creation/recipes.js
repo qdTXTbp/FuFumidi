@@ -1,24 +1,10 @@
+import {changedModel, isRecord, records, settingsForRecipe, workbenchSettings} from './recipe-settings.js';
+export {presets, settingsForRecipe} from './recipe-settings.js';
 import {ensure} from './document.js';
 import {sha256} from './repository.js';
 
 const mb=1024**2;
 const encoded=value=>new TextEncoder().encode(JSON.stringify(value));
-export const presets={
-  correct:['off','light','strict'], arrange:['off','chamber','acoustic','electric'],
-  model:['basic','piano_pt','miros','muscriptor','yourmt3','transkun','aria','hft'],
-};
-const isRecord=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
-const records=value=>Array.isArray(value)?value.filter(isRecord):[];
-export function settingsForRecipe(input){
-  const steps=records(input?.steps);
-  const pick=(key,fallback)=>{
-    const value=steps.find(s=>s.type===key)?.preset??input?.[key];
-    return presets[key].includes(value)?value:fallback;
-  };
-  return {correct:pick('correct','light'),arrange:pick('arrange','off'),model:pick('model','basic'),
-    asset:typeof input?.asset==='string'?input.asset:'',budget:[64,128,256].includes(input?.budget)?input.budget:128};
-}
-
 // A current-song render has no project/version. Never match two missing IDs
 // or attach a previous project's checkpoint to a fresh selection.
 function matchesProject(project,source){
@@ -40,6 +26,7 @@ export function restoreRecipe(project,source){
     config.asset='';
     return result;
   }
+  if(changedModel(recipe,config))return result;
   const job=records(project.jobs).find(j=>j.type==='recipe'&&j.version===source.version&&
     j.first===source.region.first&&j.last===source.region.last&&isRecord(j.states)&&
     (j.phase==='ready'||phases.includes(j.phase)));
@@ -52,9 +39,11 @@ export function restoreRecipe(project,source){
   return result;
 }
 
-export function recipeChanges(project,source,config,phase,states){
+export function recipeChanges(project,source,input,phase,states){
   ensure(matchesProject(project,source),'projectChanged');
-  const recipe={name:'workbench',...config,steps:['model','correct','arrange'].map(type=>({type,preset:config[type]}))};
+  const config=settingsForRecipe(input);
+  if(changedModel(input,config)){phase='ready';states={};}
+  const recipe=workbenchSettings(config);
   const job={type:'recipe',version:source.version,first:source.region.first,last:source.region.last,
     states:{...states},phase:phase||'ready',updated:Date.now()};
   return {recipes:[recipe,...records(project.recipes).filter(r=>r.name!=='workbench')],
@@ -63,7 +52,8 @@ export function recipeChanges(project,source,config,phase,states){
 
 // Descriptors contain only the dependencies that affect this output. A change
 // in a codec or credit must not cause another inference pass on the same audio.
-export function recipePlan(cfg,o,needs,bank,asset){
+export function recipePlan(input,o,needs,bank,asset){
+  const cfg=settingsForRecipe(input);
   const steps=[];
   const push=(type,inlet,outlet,preset,params={})=>steps.push({type,inlet,outlet,preset,params});
   if(asset){

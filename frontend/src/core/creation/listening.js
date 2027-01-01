@@ -1,14 +1,16 @@
 import {ensureAudio} from '../../audio.js';
 import {encodeWav} from '../export_audio.js';
 import {renderAudioBuffer} from '../midi_offline.js';
-import {clock,ensure,asSong,fromMidi,keyId,lastTick} from './document.js';
+import {clock,ensure,asSong,fromMidi,keyId,lastTick,reviewTimeline} from './document.js';
 import {selectRegion} from './selection.js';
 import {readAsset} from './repository.js';
-import {metrics,reconcile} from './review.js';
+import {reviewScores,reconcile,voiceDifference} from './review.js';
 
-export async function decodeAsset(asset,read=readAsset) {
+export async function decodeAsset(asset,read=readAsset,sampleRate=0) {
   const bytes=await read(asset);
-  const {ctx}=ensureAudio();
+  const rate=Number(sampleRate);
+  const ctx=rate>=8000 && rate<=192000 && typeof OfflineAudioContext!=='undefined'
+    ? new OfflineAudioContext(1,1,rate) : ensureAudio().ctx;
   ensure(bytes.byteLength<=256*1024**2,'tooLarge');
   return ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
 }
@@ -50,24 +52,32 @@ export function pcmRange(buffer,from,to){
   ensure(channels>0&&(end-start)*channels*3+44<=96*1024**2,'clipRange');
   return encodeWav(Array.from({length:channels},(_,c)=>buffer.getChannelData(c).subarray(start,end)),rate,{bitDepth:24});
 }
-export async function reviewAudio(buffer,doc,{region,trackId,model='basic',id='review-'+keyId(),bridge=window.fuBridge}){
+export async function reviewAudio(buffer,doc,{region,trackId,model='dettato',modelSize='small',instruments='',context=0,
+  id='review-'+keyId(),bridge=window.fuBridge}){
   const start=performance.now();
-  const wav=pcmRange(buffer,region.from,region.to);
-  const result=await bridge.reviewClip({id,model,wav});
+  const left=Math.max(0,region.from-context),right=Math.min(buffer.duration,region.to+context);
+  const offset=Math.round(left*buffer.sampleRate)/buffer.sampleRate;
+  const wav=pcmRange(buffer,offset,right);
+  const result=await bridge.reviewClip({id,model,modelSize,instruments,sampleRate:buffer.sampleRate,wav});
   if(result?.canceled)throw Error('canceled');
   ensure(result?.ok&&result.bytes?.length,result?.error||'model');
-  const proposal=fromMidi(result.bytes,{name:doc.name,engine:'review',model,region,evidenceData:result.note_evidence});
-  ensure(proposal.tracks.some(t=>t.notes.length),'fewNotes');
-  const align={region,trackId,offset:region.from,pass:id};
-  const estimate=reconcile(doc,proposal,{...align,policy:'replace'});
-  const scope=d=>trackId?{...d,tracks:d.tracks.filter(t=>t.id===trackId)}:d;
-  const report={model,region,trackId,elapsed:Math.round(performance.now()-start),
-    agreement:metrics(scope(doc),scope(estimate.doc),region),conflicts:estimate.conflicts.length,device:result.execution?.device||''};
-  return {proposal,align,report,bytes:result.bytes};
+  return prepareReview(doc,result,{region,trackId,model,modelSize,instruments,offset,pass:id,
+    sampleRate:buffer.sampleRate,elapsed:Math.round(performance.now()-start)});
 }
 
-// Both preview sources use the same Web Audio clock. Keeping them running
-// during the A/B switch avoids resynchronizing a media element on every click.
+export function prepareReview(doc,result,settings){
+  const {region,trackId,model,modelSize,instruments,offset,pass,elapsed,sampleRate}=settings;
+  const proposal=fromMidi(result.bytes,{name:doc.name,engine:'review',model,region,evidenceData:result.note_evidence});
+  ensure(proposal.tracks.some(t=>t.notes.length),'fewNotes');
+  const align={region,trackId,offset,pass,instruments};
+  const estimate=reconcile(doc,proposal,{...align,policy:'replace'});
+  ensure(!trackId||estimate.candidateId,'incompatible');
+  const report={model,modelSize,region,trackId,elapsed,sampleRate,offset,pass,instruments,
+    ...reviewScores(doc,proposal,estimate.doc,align,estimate.candidateId),conflicts:estimate.conflicts.length,device:result.execution?.device||''};
+  report.voiceDifference=voiceDifference(doc,proposal,align,estimate.candidateId,report.agreement);
+  return {proposal,align,report,bytes:result.bytes,evidence:result.note_evidence};
+}
+
 export class Listening {
   constructor(tick,end){
     this.tick=tick;this.end=end;this.sources=[];this.gains=[];this.ticket=0;
@@ -93,14 +103,15 @@ export class Listening {
     const epoch=this.ticket,ctx=ensureAudio().ctx;
     this.ctx=ctx;this.mode=mode;this.blend=blend;
     await ctx.resume();
-    const time=clock(doc),full=time.sec(lastTick(doc));
+    const view=reviewTimeline(doc,audio?.duration);
+    const time=clock(view),full=time.sec(lastTick(view));
     const stop=Math.min(full,region.to,loop?region.from+180:from+180);
     if(from>=stop||from<region.from)from=region.from;
     const begin=loop?region.from:from;
     ensure(stop>begin,'range');
     const length=stop-begin;
     const start=time.tick(begin),end=time.tick(stop);
-    const clip=selectRegion(doc,{start,end},{muted,keepLength:true});
+    const clip=selectRegion(view,{start,end},{muted,keepLength:true});
     const check=()=>{if(epoch!==this.ticket)throw Error('canceled');};
     check();
     const midi=await renderAudioBuffer(asSong(clip),{rate:ctx.sampleRate,endSec:length,mode:voice,checkCancelled:check});

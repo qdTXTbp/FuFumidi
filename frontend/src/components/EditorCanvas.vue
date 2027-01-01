@@ -74,14 +74,18 @@ const emit = defineEmits(['select', 'modify', 'zoom', 'ctxmenu', 'hover', 'step'
 // 音符试听：点击/画音符即响一声，不再只能整段播放。
 // 用 synth.preview 而不是播放器，避免抢走当前走带；连续点击有 45ms 节流。
 let _lastAudition = 0;
-function auditionNote(midi, vel) {
+function auditionNote(midi, vel, note = null) {
   const now = performance.now();
   if (now - _lastAudition < 45) return;
   _lastAudition = now;
   try {
     const tr = curTrack();
-    const { synth } = ensureAudio();
-    synth.preview(clamp(Math.round(midi), 0, 127), tr && tr.program != null ? tr.program : 0, clamp(Math.round(vel || 90), 1, 127), 0.32);
+    const { player, synth } = ensureAudio();
+    const ch = note?.ch ?? tr?.ch ?? 0;
+    const tick = note?.start ?? (player.playing ? player.currentTick() : player.pausedTick) ?? 0;
+    const state = song()?.chanStateAt?.(ch, tick);
+    synth.preview(clamp(Math.round(midi), 0, 127), state?.program ?? tr?.program ?? 0,
+      clamp(Math.round(vel || 90), 1, 127), 0.32, { ch, bank: state?.bank ?? 0 });
   } catch (e) {}
 }
 
@@ -177,7 +181,7 @@ function centerMiddleC() {
 }
 /* Center the available pitches, including middle C in an empty project. */
 function computeRange() {
-  const s = song();
+  const s = toRaw(song());
   if (!s) { viewTop.value = 60; return; }
   let lo = 127, hi = 0;
   for (const tr of s.tracks) for (const n of tr.notes) {
@@ -396,7 +400,7 @@ function snapTick(t) {
 let _autoScale = null;
 function autoScale() {
   if (_autoScale) return _autoScale;
-  const s = song();
+  const s = toRaw(song());
   if (!s) return { root: 0, type: 'major' };
   const hist = new Array(12).fill(0);
   for (const tr of s.tracks) for (const n of tr.notes) hist[((n.midi % 12) + 12) % 12]++;
@@ -535,7 +539,7 @@ function afterEdit() {
   for (const tr of s.tracks) sortNotes(tr.notes);   // 跨轨编辑时别的轨也可能被改乱序
   // 重算曲长
   let totalTicks = 0;
-  for (const tr of s.tracks) for (const n of tr.notes) totalTicks = Math.max(totalTicks, n.end);
+  for (const tr of toRaw(s).tracks) for (const n of toRaw(tr.notes)) totalTicks = Math.max(totalTicks, n.end);
   s.chanStateAt = buildChannelState(s.tracks);
   s.playbackTailStart = totalTicks;
   s.totalTicks = Math.max(totalTicks + s.tpb, s.studioId ? 32 * s.tpb : 0, s.studioEndTick || 0);
@@ -785,9 +789,20 @@ function drawScore(g, W, HK) {
   const accent = pal.accent || themeColor('--t-info', '#3d8bfd');
   const draft = dragState.value;
   const projected = draft?.byTrack?.get(tr.index);
-  const scoreNotes = projected ? tr.notes.filter(n=>!draft.mask.has(toRaw(n))).concat(projected) : tr.notes;
+  // Narrow once, before drawing systems. Include notes sustained across the
+  // first visible bar so rests remain correct when scrolling through a tie.
+  const firstSys = Math.max(0, Math.ceil((scoreScrollY.value - 28) / lay.systemH) - 1);
+  const lastSys = Math.min(lay.systems - 1, Math.floor((scoreScrollY.value + HK + 12) / lay.systemH));
+  const left = scoreBarAt(lay, firstSys * barsPerSystem).tick;
+  const lastBar = scoreBarAt(lay, (lastSys + 1) * barsPerSystem - 1);
+  const right = lastBar.tick + lastBar.ticks;
+  const scoreNotes = [];
+  for (const n of toRaw(tr.notes)) {
+    if (n.end >= left && n.start < right && !(projected && draft.mask.has(toRaw(n)))) scoreNotes.push(n);
+  }
+  if (projected) for (const n of projected) if (n.end >= left && n.start < right) scoreNotes.push(n);
   const selSet = projected ? new Set(projected) : selection;
-  for (let sys = 0; sys < lay.systems; sys++) {
+  for (let sys = firstSys; sys <= lastSys; sys++) {
     const y0 = 8 + sys * lay.systemH - scoreScrollY.value;
     if (y0 + lay.systemH < -20 || y0 > HK + 20) continue;
     const top = y0 + lineY0, bottom = top + staffH, midY = top + staffH / 2;
@@ -853,10 +868,11 @@ function drawScore(g, W, HK) {
     g.font = '10px "FuFumidi Mochi", monospace'; g.textAlign = 'left';
     g.fillText(String(firstBar + 1), leftPad + 2, y0 + 10);
   }
-  // 播放头：按 tick 找行，画一条竖线
-  // ★ 这里原来写的是 playTick.value —— 那个名字在本文件里根本没定义，
-  //   一进乐谱视图就抛 ReferenceError（实测）。播放头位置跟迷你条用同一个来源。
-  const pt = (() => { const sg = song(); return sg ? sg.secToTick(state.curSec) : null; })();
+  return lay;
+}
+function paintScorePlayhead(g, lay, HK, pt, accent) {
+  if (!lay) return;
+  const { barsPerSystem } = lay;
   if (pt != null && pt >= 0) {
     const bar = scoreBarIdx(lay, pt);
     const sys = Math.floor(bar / barsPerSystem);
@@ -952,6 +968,23 @@ function paintPlayhead(pal, W, HK, curTick) {
   ctx2d.closePath(); ctx2d.fill();
 }
 
+let scoreSnapshotLayout = null;
+function snapshotBase(cv, keyNow) {
+  // 先把不含播放头的静态层拍进快照（失败时退回每帧全画）。
+  try {
+    if (cv.width > 0 && cv.height > 0) {
+      if (!staticSnapshot) staticSnapshot = document.createElement('canvas');
+      if (staticSnapshot.width !== cv.width) staticSnapshot.width = cv.width;
+      if (staticSnapshot.height !== cv.height) staticSnapshot.height = cv.height;
+      const sg = staticSnapshot.getContext('2d');
+      sg.setTransform(1, 0, 0, 1, 0, 0);
+      sg.clearRect(0, 0, cv.width, cv.height);
+      sg.drawImage(cv, 0, 0);
+      staticKey = keyNow;
+    }
+  } catch (_) { staticSnapshot = null; staticKey = ''; }
+}
+
 function draw(reuseStatic = false) {
   const cv = canvas.value, wEl = wrap.value;
   if (!cv || !wEl || !ctx2d || !wEl.clientWidth) return;
@@ -963,16 +996,25 @@ function draw(reuseStatic = false) {
   let curTick = 0;
   if (s) {
     curTick = seekTick ?? s.secToTick(state.curSec);
-    if (props.followPlay && state.playing && seekTick == null && !dragState.value && !ccDraft &&
+    if (props.view !== 'score' && props.followPlay && state.playing && seekTick == null && !dragState.value && !ccDraft &&
         !panning() && performance.now()>=followAfter) {
       const nt = followViewTick({ viewTick: viewTick.value, pxPerTick: pxPerTick.value, width: W, curTick });
       if (nt != null) viewTick.value = nt;
     }
   }
-  const keyNow = staticKeyOf(W, HK, dpr);
+  const keyNow = props.view === 'score'
+    ? [W, HK, dpr, pxPerTick.value, props.trackIndex, 'score', scoreScrollY.value, scoreClef.value].join('|')
+    : staticKeyOf(W, HK, dpr);
   // 缓存命中：没有 dirty，且视口/尺寸/轨道未变，只贴回静态层再画播放头。
   if (reuseStatic && s && staticSnapshot && staticSnapshot.width === cv.width
-      && staticSnapshot.height === cv.height && keyNow === staticKey) {
+      && staticSnapshot.height === cv.height && keyNow === staticKey &&
+      (props.view !== 'score' || (scoreSnapshotLayout?.s === s && scoreSnapshotLayout.tr === curTrack()))) {
+    if (props.view === 'score') {
+      ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx2d.drawImage(staticSnapshot, 0, 0, cv.width / dpr, cv.height / dpr);
+      paintScorePlayhead(ctx2d, scoreSnapshotLayout, HK, curTick, pal.accent || themeColor('--t-info', '#3d8bfd'));
+      return;
+    }
     const oldPx = lastPlayheadTick == null ? null : tickToX(lastPlayheadTick);
     const newPx = tickToX(curTick);
     ctx2d.save();
@@ -1016,7 +1058,13 @@ function draw(reuseStatic = false) {
     ctx2d.restore();
   }
   if (!s) return;
-  if (props.view === 'score') { drawScore(ctx2d, W, HK); return; }
+  scoreSnapshotLayout = null;
+  if (props.view === 'score') {
+    scoreSnapshotLayout = drawScore(ctx2d, W, HK);
+    snapshotBase(cv, keyNow);
+    paintScorePlayhead(ctx2d, scoreSnapshotLayout, HK, curTick, pal.accent || themeColor('--t-info', '#3d8bfd'));
+    return;
+  }
 
   const lo = Math.max(0, viewTop.value - Math.ceil(HK / rowH.value));
   const hi = viewTop.value;
@@ -1249,19 +1297,7 @@ function draw(reuseStatic = false) {
     ctx2d.strokeRect(sx + 0.5, 0.5, sw - 1, HK - 1);
     ctx2d.fillStyle = pal.curve; ctx2d.fillRect(sx, 0, sw, 3);
   }
-  // 先把不含播放头的静态层拍进快照（失败时退回每帧全画）。
-  try {
-    if (cv.width > 0 && cv.height > 0) {
-      if (!staticSnapshot) staticSnapshot = document.createElement('canvas');
-      if (staticSnapshot.width !== cv.width) staticSnapshot.width = cv.width;
-      if (staticSnapshot.height !== cv.height) staticSnapshot.height = cv.height;
-      const sg = staticSnapshot.getContext('2d');
-      sg.setTransform(1, 0, 0, 1, 0, 0);
-      sg.clearRect(0, 0, cv.width, cv.height);
-      sg.drawImage(cv, 0, 0);
-      staticKey = keyNow;
-    }
-  } catch (_) { staticSnapshot = null; staticKey = ''; }
+  snapshotBase(cv, keyNow);
   paintPlayhead(pal, W, HK, curTick);
   lastPlayheadTick = curTick;
   // 框选
@@ -1671,9 +1707,10 @@ function scoreLayout(W, HK) {
   const sig = (s.sigMap && s.sigMap.length) ? s.sigMap[0] : { num: 4, den: 4 };
   const beatsPerBar = Math.max(1, sig.num * (4 / (sig.den || 4)));
   const barTicks = beatsPerBar * tpb;
-  const sf = scoreKeySf(tr);
+  const plain = toRaw(tr);
+  const sf = scoreKeySf(plain);
   const sharps = sf >= 0;
-  const clef = scoreClefNow(tr);
+  const clef = scoreClefNow(plain);
   const gap = Math.max(5, Math.round(5 * Math.min(1.8, Math.max(0.7, zoom.value))));   // 线间距
   const lineY0 = 30;                                     // 第一行五线谱的顶线（相对行内）
   const staffH = gap * 4;
@@ -1684,7 +1721,7 @@ function scoreLayout(W, HK) {
   const barW = Math.max(96, beatsPerBar * beatPx);
   const barsPerSystem = Math.max(1, Math.floor((W - leftPad - rightPad) / barW));
   const tl = timelineOfSong(s);
-  const lastTick = Math.max(barTicks, maxTickOf(tr), tl.totalTicks || 0);
+  const lastTick = Math.max(barTicks, maxTickOf(plain), tl.totalTicks || 0);
   // P0-6b：小节表按 TimelineModel 分段生成（变拍号时每小节 tick 长度不同）
   let barList = [];
   try { barList = iterBars(tl, 0, lastTick); } catch (e) { barList = []; }
@@ -1862,7 +1899,7 @@ function onDown(e,s) {
       const note={start,end:start+len,midi:scorePitchAt(lay,y,0),vel:props.defaultVelocity,ch:tr.ch??0};
       d.type='score-move'; d.insert=true; d.owners=[tr];d.notes=[note];d.hit=0;d.mask=new Set();
       projectDraft(d,d.notes);
-      auditionNote(note.midi,note.vel);
+      auditionNote(note.midi,note.vel,note);
     } else {
       const midi=yToMidi(y);
       if(midi<0 || midi>127)return false;
@@ -1871,7 +1908,7 @@ function onDown(e,s) {
       d.startMidi=clamp(scaleSnapPitch(midi,d.startTick),0,127);
       d.len=d.step?Math.max(30,Math.round(props.stepTicks||120)):Math.max(sg.tpb,120);
       d.vel=velFromPointer(e);
-      auditionNote(d.startMidi,d.vel);
+      auditionNote(d.startMidi,d.vel,{start:d.startTick});
     }
   } else if(n) {
     if(d.type==='erase' || d.type==='mute') d.target=n;
@@ -1879,7 +1916,7 @@ function onDown(e,s) {
       if(!multi && !selection.has(n))selection.clear();
       d.toggle=multi && selection.has(n);
       selection.add(n);
-      if(!score)auditionNote(n.midi,n.vel);
+      if(!score)auditionNote(n.midi,n.vel,n);
       const targets=d.type.startsWith('resize')?[n]:[...selection];
       ownNotes(d,targets,n);
     }
@@ -2653,6 +2690,7 @@ watch(() => song()?.checkpointRevision, () => {
   selection.clear(); emit('select'); markDirty(); draw(); nextTick(ccDrawLane);
 });
 watch(song, (_,previous) => {
+  scoreSnapshotLayout = null;
   cancelInput();
   forgetEdits(previous,'midi');
   if (previewBase) { restorePreviewBase(); previewBase = null; }
@@ -2738,7 +2776,7 @@ onMounted(async () => {
   startLoop();
 });
 onActivated(() => { markDirty(); startLoop(); });
-onDeactivated(() => { cancelInput(); stopLoop(); });
+onDeactivated(() => { cancelInput(); stopLoop(); scoreSnapshotLayout = null; staticSnapshot = null; });
 onBeforeUnmount(() => {
   cancelInput();
   stopLoop();

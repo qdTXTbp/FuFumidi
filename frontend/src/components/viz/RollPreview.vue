@@ -1,13 +1,13 @@
 <script setup>
 import ChordStrip from '../arrange/ChordStrip.vue';
-import {scoreHarmony} from '../../core/chord_track.js';
+import { rollSource } from '../../core/roll-source.js';
 // 卷帘回放的缩放和走带交互参考 Vencent-Bill / xbGayxZ。
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { scoreMeasureMap, practiceRange, meterPulse } from '../../core/measure_map.js';
 import { useAppStore } from '../../stores/app';
 import { t } from '../../core/i18n.js';
 import {
-  ROLL_LIMITS, collectTracks, rollHeight, TAIL_PAD, rollIndex, zoomScroll,
+  ROLL_LIMITS, collectTracks, rollHeight, TAIL_PAD, zoomScroll,
   barSelection, tempoAtSec,
   isNoteActive, followScroll, centerScrollTop, tempoFactorOf,
 } from '../../core/roll_preview.js';
@@ -80,7 +80,19 @@ let drag = null;
 // ★ currentSong 是**曲库条目**，音符在 item.song.tracks[].notes（tick 域）。
 //   2026-11-21 修复：之前直接读 currentSong.tracks，真实曲目一律空白。
 const songDoc = computed(() => (app.currentSong && app.currentSong.song) || null);
-const harmony=computed(()=>props.page?scoreHarmony(songDoc.value):[]);
+const awake = ref(true);
+const source = computed(() => rollSource(awake.value ? songDoc.value : null));
+// Keep transport and first paint responsive while inferring large scores.
+const resolvedHarmony = ref([]);
+const harmony = computed(() => !props.page ? [] : source.value.loadChords ? resolvedHarmony.value : source.value.chords);
+watch([source, () => props.page], async ([current, page], _, cleanup) => {
+  resolvedHarmony.value = [];
+  if (!page || !current.loadChords) return;
+  const controller = new AbortController();
+  cleanup(() => controller.abort());
+  const result = await current.loadChords(controller.signal);
+  if (result && !controller.signal.aborted && current === source.value) resolvedHarmony.value = result;
+}, {immediate:true});
 const chordTick=computed(()=>songDoc.value?.secToTick(scrub.value??app.curSec)||0);
 const allTracks = computed(() => collectTracks(songDoc.value));
 const playableTracks = computed(() => allTracks.value.filter(tr => tr.count > 0).length);
@@ -96,7 +108,7 @@ watch(songDoc, () => {
   follow.value = true;
 }, { immediate: true });
 
-const model = computed(() => rollIndex(songDoc.value));
+const model = computed(() => source.value.roll);
 const summary = computed(() => model.value.select(picked.value));
 
 function toggleTrack(i) {
@@ -282,6 +294,7 @@ function requestPaint() {
   if (active && !raf) raf = requestAnimationFrame(draw);
 }
 function locate() {
+  if (!active) return;
   const wrap = wrapEl.value;
   if (wrap && follow.value && !drag && !selection.value && scrub.value === null) {
     wrap.scrollLeft = followScroll(currentSec()*pxPerSec.value, wrap.clientWidth-GUTTER, totalWidth.value-GUTTER);
@@ -492,23 +505,24 @@ async function toggleControls() {
 }
 // v-show restores the scrollable inner element in its own post-render hook.
 watch(summary, async ({count}) => {
-  if (!count) return;
+  if (!count || !active) return;
   await nextTick();
+  if (!active) return;
   centerVertical();
   locate();
 }, {flush:'post'});
-watch([() => app.curSec, follow, isPlaying], locate, {flush:'post'});
+watch([() => awake.value ? app.curSec : null, follow, isPlaying], locate, {flush:'post'});
 watch([minHighlight, selection, colors, () => app.practice], requestPaint);
 function activate() {
   if (active) return;
-  active = true;
+  awake.value = active = true;
   observer.observe(wrapEl.value);
   themeObserver.observe(document.documentElement,{attributes:true});
   centerVertical();
   locate();
 }
 function suspend() {
-  active = false;
+  awake.value = active = false;
   cancelAnimationFrame(raf);
   raf = 0;
   cancel();

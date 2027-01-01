@@ -8,6 +8,8 @@ export async function rhythmSoundfont(host = globalThis.window) {
   const setting = key => {
     try { return host.localStorage?.getItem(key); } catch { return null; }
   };
+  if(host.__fufumidi_appliedSoundfont && host.__fufumidi_appliedSoundfont!=='internal')
+    return host.__fufumidi_appliedSoundfont;
   const source = host.__fufumidi_activeSoundfont || setting('fufumidi_soundfont');
   if (source && source !== 'internal') return source;
   const bridge = host.fuBridge;

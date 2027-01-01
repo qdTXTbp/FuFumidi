@@ -891,8 +891,15 @@ async function gpuLoadDetect() {
     const r = await bridge.probe();
     const g = (r && r.gpu) || {};
     gpu.detect = { vendor: g.vendor || null, name: g.name || '', blackwell: !!g.blackwell, needCu128: !!g.need_cu128, available: !!g.available, backend: g.backend || '', archSupported: (g.arch_supported === undefined ? null : g.arch_supported), archReason: g.arch_reason || '',
+      onnx:g.onnx_provider, onnxFailed:g.onnx_gpu===false&&!!g.onnx_requested,
       track: g.cuda_track, capability: g.capability, free: g.vram_free_mb, total: g.vram_total_mb, plans: g.memory_plans };
   } catch (e) { gpu.detect = null; }
+}
+function cudaDependencyFault(pack) {
+  if (pack.kind!=='cuda'||!pack.fits) return false;
+  const caps=pack.acceleration;
+  return caps ? !caps.ok || !caps.torchvisionPack || !caps.torchaudioPack
+    : gpu.active===pack.kind && gpu.detect?.onnxFailed;
 }
 async function activatePack(kind, adapter) {
   if (gpu.busy || app.gpuInstall.active) return;
@@ -1729,9 +1736,25 @@ onBeforeUnmount(() => {
                 <select v-if="pack.adapters?.length" v-model="pack.adapter" class="text-input" :aria-label="t('显卡')" :disabled="gpu.busy || app.gpuInstall.active">
                   <option v-for="a in pack.adapters" :key="a.id" :value="a.id">{{ a.id }} · {{ a.name }} {{ a.memory }}</option>
                 </select>
+                <div v-if="pack.kind==='cuda' && pack.fits" class="small muted" data-gpu-compute>
+                  Torch {{ pack.acceleration?.torch || '' }} · {{ pack.passed ? t('验证通过') : pack.checked ? t('验证未通过') : t('尚未验证设备') }}
+                  <template v-if="pack.acceleration">
+                    · ONNX {{ pack.acceleration.ort || '' }} · {{ pack.acceleration.ok ? pack.acceleration.provider?.replace('ExecutionProvider','') : t('验证未通过') }}
+                    <span v-if="pack.acceleration.cudnn"> · cuDNN {{ pack.acceleration.cudnn }}</span>
+                  </template>
+                  <template v-else-if="gpu.active===pack.kind && gpu.detect?.onnx"> · ONNX {{ gpu.detect.onnx.replace('ExecutionProvider','') }}<span v-if="gpu.detect.onnxFailed"> · {{ t('验证未通过') }}</span></template>
+                  <template v-else> · ONNX {{ t('尚未验证设备') }}</template>
+                  <div v-if="pack.acceleration?.issue==='ONNX_CUDA_MISMATCH'" class="gpu-warn">
+                    {{ t('CUDA 运行库不匹配') }} · Torch {{ pack.acceleration.cuda }} / ONNX {{ pack.acceleration.ortCuda }}
+                  </div>
+                  <div v-if="pack.acceleration && (!pack.acceleration.torchvisionPack || !pack.acceleration.torchaudioPack)" class="gpu-warn">
+                    {{ t('组件缺失或不兼容') }} · {{ [!pack.acceleration.torchvisionPack && 'torchvision', !pack.acceleration.torchaudioPack && 'torchaudio'].filter(Boolean).join(' / ') }}
+                  </div>
+                </div>
                 <div v-if="pack.error && pack.fits" class="gpu-warn" role="alert">{{ pack.error }}</div>
                 <div v-else-if="pack.name" class="small muted">{{ pack.name }}</div>
                 <div class="gpu-extra">
+                  <button v-if="cudaDependencyFault(pack)" class="btn sm" @click="gpuAutoInstall('cuda')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('修复 CUDA 增强包') }}</button>
                   <button v-if="bridge?.gpuActivate" class="btn sm" :disabled="!pack.fits || gpu.busy || app.gpuInstall.active" @click="activatePack(pack.kind, pack.adapter)">{{ t('验证并启用') }}</button>
                   <button class="btn sm danger" :disabled="gpu.busy || app.gpuInstall.active" @click="gpuUninstall(pack.kind)">{{ t('卸载') }}</button>
                 </div>
@@ -1745,7 +1768,7 @@ onBeforeUnmount(() => {
               <button class="btn sm" @click="gpuAutoInstall('xpu')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 Intel XPU') }}</button>
               <button class="btn sm" @click="gpuAutoInstall('dml')" :disabled="gpu.busy || app.gpuInstall.active">{{ t('安装 ONNX DirectML') }}</button>
             </div>
-            <p class="ov-note">{{ t('ONNX DirectML 仅加速兼容的 ONNX 模型，如 Basic Pitch。其他引擎可能使用 CPU。') }}</p>
+            <p class="ov-note">{{ t('ONNX DirectML 仅加速兼容的 ONNX 模型。其他引擎可能使用 CPU。') }}</p>
             <button v-if="app.gpuInstall.active && app.gpuInstall.kind !== 'rvc' && bridge?.gpuCancelInstall" class="btn sm danger" style="margin-top:8px;width:100%" @click="cancelGpuInstall">{{ t('取消安装') }}</button>
             <div v-if="gpu.status" class="gpu-status" role="status">{{ gpu.status }}</div>
             <div v-if="gpu.progress != null" class="gpu-prog">
@@ -1931,7 +1954,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="fr-ctl">
               <select v-model="form.engine_mode" class="ov-input" style="width:200px" :aria-label="t('默认引擎模式')">
-                <option value="universal">{{ t('通用识别（basic_pitch）') }}</option>
+                <option value="universal">{{ t('通用识别（Dettato）') }}</option>
                 <option value="piano">{{ t('钢琴专用（piano_transcription）') }}</option>
                 <option value="separate">{{ t('人声分离（demucs）') }}</option>
               </select>

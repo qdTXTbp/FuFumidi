@@ -83,6 +83,16 @@ test('automatic tier changes require two slow seconds or ten good seconds',()=>{
   assert.equal(q(13040,35,'high'),2);
 });
 
+test('automatic quality responds to sustained stalls but ignores resume gaps',()=>{
+  const q=autoQuality();
+  assert.equal(q(100,16,'auto'),2);
+  for(let t=500;t<2100;t+=400)assert.equal(q(t,400,'auto'),2);
+  assert.equal(q(2100,400,'auto'),1);
+  assert.equal(q(4520,2420,'auto'),1);
+  assert.equal(q(6150,400,'auto'),1);
+  assert.equal(q(6550,400,'auto'),0);
+});
+
 import { fixtureTrack, scenes } from '../../scripts/qa783/piano-scenes.mjs';
 import { performanceFrame } from '../src/core/viz/waterfall-fx.js';
 const fixture={baseSec:t=>t/1000,secToTick:s=>s*1000,tpb:500,tracks:[fixtureTrack()]};

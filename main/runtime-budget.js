@@ -11,7 +11,8 @@ const admissionCap=value=>Number.isFinite(value)?Math.max(1,Math.floor(value)):4
 function gpuBudget(sample, maxShared, at) {
   const total = sample?.total, free = sample?.free;
   if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(free) || free < 0 || free > total) return null;
-  const reserve = Math.min(2048,Math.max(384,Math.ceil(total/8)));
+  // Engine default (MiB). Account for DWM, graphics and non-Torch pools.
+  const reserve = Math.min(2560,Math.max(384,Math.floor(total/12),Math.floor((total-4096)/3)));
   const usable = Math.max(0,free-reserve);
   return {
     gpuTotalMiB:total, gpuFreeMiB:free, gpuReserveMiB:reserve, sampledAt:at,

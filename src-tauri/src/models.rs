@@ -138,17 +138,6 @@ pub fn model_list(app: AppHandle) -> Vec<Value> {
     let dir = models_dir(&app);
     let mut items: Vec<Value> = Vec::new();
 
-    // 内置 basic-pitch
-    let bp = dir.join("basic_pitch_quant.onnx");
-    let (bp_exists, bp_size) = file_info(&bp);
-    items.push(json!({
-        "name": "通用转录（int8 量化）",
-        "path": bp.to_string_lossy(),
-        "size": bp_size,
-        "exists": bp_exists,
-        "note": "basic-pitch ONNX int8 量化模型（CPU 加速）"
-    }));
-
     // 注册表模型
     for m in MODELS {
         let dest = dir.join(m.dest);

@@ -1,8 +1,10 @@
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
+import { ref, shallowRef, toRaw, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import Icon from '../components/Icon.vue';
 import { useAppStore } from '../stores/app';
-import { analyzeSong, barChordScan, barChart, hBarChart, DUR_LABELS, detectModulations, detectSegments, keySpecLabel } from '../core/analysis.js';
+import { barChart, hBarChart, DUR_LABELS, keySpecLabel } from '../core/analysis.js';
+import { drawOnsets } from '../core/song-analysis.js';
+import { analyzeForView } from '../core/song-analysis-view.js';
 import { measureMap } from '../core/measure_map.js';
 
 const app = useAppStore();
@@ -16,8 +18,11 @@ import { trackColorOf } from '../core/palette.js';
 import { t } from '../core/i18n.js';
 
 const densityZoom = ref(1);
-const data = ref(null);
-const extra = ref(null);      // P1-2b：转调段 / 段落聚类
+const failed = ref(false);
+const analysisBatch = 80;
+const visibleMods = ref(analysisBatch), visibleSegments = ref(analysisBatch);
+const data = shallowRef(null);
+const extra = shallowRef(null);      // P1-2b：转调段 / 段落聚类
 const meters = computed(() => measureMap(currentSong.value?.song));
 const range = computed({
   get: () => workbenchRange(currentSong.value?.song, app.practice),
@@ -68,28 +73,35 @@ function cssVar(name, fb) {
   } catch (e) { return fb; }
 }
 
-// 大 MIDI 保护：先清空数据渲染「正在分析…」，下一帧再同步计算统计（避免界面卡死/误以为失效）
-function collect() {
+let job = null;
+function stopAnalysis() {
   clearTimeout(analyzeTimer);
-  extra.value = null;
+  job?.abort();
+  job = null;
+}
+
+// Never retain a running analysis in a hidden KeepAlive page. A late result
+// from a previous song or an earlier studio revision must not replace this one.
+function collect() {
+  stopAnalysis();
+  extra.value = data.value = null;
+  failed.value = false;
+  visibleMods.value = visibleSegments.value = analysisBatch;
   densityStart.value = 0;
-  const song = currentSong.value && currentSong.value.song;
-  if (!song) { data.value = null; return; }
-  data.value = null;
-  analyzeTimer = setTimeout(() => {
-    if (!active.value) return;   // 视图已切走：DOM 不在文档中，算完也没处画
-    let scan;
-    try { scan = barChordScan(song); data.value = analyzeSong(song, scan); }
-    catch (e) { data.value = null; }
-    // P1-2b：转调滑窗（大曲目限制）+ 段落聚类。失败不影响主统计。
+  const song = toRaw(currentSong.value?.song);
+  if (!song || !active.value) return;
+  const request = job = new AbortController();
+  analyzeTimer = setTimeout(async () => {
     try {
-      const notes = song.tracks.filter(tr => !tr.isDrum).flatMap(tr => tr.notes);
-      const skipped = song.totalTicks > 20000 * 16 * (song.tpb || 480);
-      const mods = skipped ? [] :
-        detectModulations(notes, { tpb: song.tpb, windowBeats: 32, hopBeats: 16, minNotes: 8, threshold: 0.03 });
-      const segs = detectSegments(song, { minBars: 2, scan });
-      extra.value = { mods, segs, skipped };
-    } catch (e) { extra.value = { mods: [], segs: [], skipped: true }; }
+      const result = await analyzeForView(song, request.signal);
+      if (job !== request || !result || !active.value) return;
+      extra.value = result.extra;
+      data.value = result.stats;
+    } catch {
+      if (job === request) failed.value = true;
+    } finally {
+      if (job === request) job = null;
+    }
   }, 30);
 }
 
@@ -115,8 +127,10 @@ function draw() {
   // 小节密度（可缩放）
   const {start,counts} = densityWindow.value;
   const bars = counts.length;
+  const focus = range.value;
+  const from = focus && barOf(focus.from), to = focus && barOf(focus.to-1);
   barChart(byId('azDensity'), counts, {
-    hotAt: i => range.value && start+i+1 >= barOf(range.value.from) && start+i+1 <= barOf(range.value.to-1),
+    hotAt: i => focus && start+i+1 >= from && start+i+1 <= to,
     labels: Array.from({length:Math.min(5,bars)},(_,i) => String(start+1+i*Math.ceil(bars/5))),
   });
 
@@ -142,11 +156,12 @@ function draw() {
         ctx.fillRect(x, h / 2 - bh, 1, bh * 2);
       }
     }
-    ctx.fillStyle = 'rgba(255,85,48,0.85)';
-    for (const tr of song.tracks) for (const n of tr.notes) {
-      const x = Math.round(song.baseSec(n.start) / total * w);
+    ctx.fillStyle = 'rgb(255,85,48)';
+    drawOnsets(a.onsets, song.baseSec, total, w, (x, count) => {
+      ctx.globalAlpha = 1 - Math.pow(0.15, count);
       ctx.fillRect(x, 4, 1, h - 8);
-    }
+    });
+    ctx.globalAlpha = 1;
     ctx.fillStyle = cssVar('--slate', 'rgba(10,10,10,0.55)'); ctx.font = '10px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.fillText(t('蓝：音频波形 · 橙：MIDI 起音'), 4, 2);
   }
@@ -242,7 +257,7 @@ function cardValue(a, k) {
   }
 }
 
-watch([currentSong, () => currentSong.value?.song?.studioRev], () => { if (active.value) collect(); });
+watch([currentSong, () => currentSong.value?.song, () => currentSong.value?.song?.studioRev], () => { if (active.value) collect(); });
 watch(data, () => { if (data.value) nextTick(draw); });
 watch([densityZoom,densityStart,range], () => { if (data.value) nextTick(draw); });
 
@@ -258,10 +273,12 @@ onActivated(() => {
 });
 onDeactivated(() => {
   active.value = false;
-  if (analyzeTimer) clearTimeout(analyzeTimer);
+  stopAnalysis();
+  data.value = extra.value = null;
 });
 onBeforeUnmount(() => {
-  if (analyzeTimer) clearTimeout(analyzeTimer);
+  active.value = false;
+  stopAnalysis();
   if (resizeHandler) window.removeEventListener('resize', resizeHandler);
 });
 </script>
@@ -310,24 +327,26 @@ onBeforeUnmount(() => {
       <div class="az-card card" v-if="extra && (extra.mods.length || extra.segs.length || extra.skipped)">
         <h4><Icon name="chart" :size="14" /> {{ t('转调与调性') }}</h4>
         <div class="mod-list" v-if="extra.mods.length">
-          <div class="mod-row" v-for="(m, i) in extra.mods" :key="'m' + i">
+          <div class="mod-row" v-for="(m, i) in extra.mods.slice(0,visibleMods)" :key="'m' + i">
             <b>{{ keySpecLabel(m) }}</b>
             <span>{{ barOf(m.startTick) }}–{{ barOf(m.endTick-1) }} {{ t('小节') }}</span>
             <span class="muted">{{ t('相关度') }} {{ m.score }} · {{ t('最小候选差') }} {{ m.margin }}</span>
             <button class="btn sm" @click="inspect(m.startTick,m.endTick,keySpecLabel(m))">{{ t('定位') }}</button>
           </div>
+          <button v-if="visibleMods < extra.mods.length" class="btn sm" @click="visibleMods += analysisBatch">{{ t('加载更多') }} · {{ visibleMods }} / {{ extra.mods.length }}</button>
         </div>
         <div v-else class="muted small">{{ extra.skipped ? t('曲目过大，已跳过转调滑窗') : t('未检测到转调') }}</div>
       </div>
       <div class="az-card card" v-if="extra && extra.segs.length">
         <h4><Icon name="chart" :size="14" /> {{ t('段落结构') }}</h4>
         <div class="seg-list">
-          <div class="seg-row" v-for="(sg, i) in extra.segs" :key="'s' + i">
+          <div class="seg-row" v-for="(sg, i) in extra.segs.slice(0,visibleSegments)" :key="'s' + i">
             <b>{{ sg.label || t('段落') }} {{ i + 1 }}</b>
             <span>{{ sg.startBar }}–{{ sg.endBar }} {{ t('小节') }}</span>
             <span class="muted">{{ sg.chords.slice(0, 8).map((c) => c.name).join(' ') }}</span>
             <button class="btn sm" @click="inspect(sg.startTick,sg.endTick,sg.label || t('段落'))">{{ t('定位') }}</button>
           </div>
+          <button v-if="visibleSegments < extra.segs.length" class="btn sm" @click="visibleSegments += analysisBatch">{{ t('加载更多') }} · {{ visibleSegments }} / {{ extra.segs.length }}</button>
         </div>
       </div>
 
@@ -372,8 +391,8 @@ onBeforeUnmount(() => {
           <h4><Icon name="chart" :size="14" /> {{ t('调外音定位') }}</h4>
           <div class="az-txt">
             <template v-if="!data.keySpec">{{ t('依据不足') }}</template>
-            <template v-else-if="data.off.length">
-              {{ t('调外音') }} {{ data.off.length }} · {{ data.offNames }}
+            <template v-else-if="data.offCount">
+              {{ t('调外音') }} {{ data.offCount }} · {{ data.offPitches.join(t('、')) }}
               <p class="muted small">{{ t('转调、借用和弦和经过音也可能出现在这里，建议先试听。') }}</p>
               <button v-for="bar in data.offBars" :key="bar" class="btn sm" @click="jumpToBar(bar, t('调外音'))">
                 {{ t('小节') }} {{ bar }}
@@ -395,6 +414,10 @@ onBeforeUnmount(() => {
         <div class="az-card card az-wide"><h4><Icon name="chart" :size="14" /> {{ t('力度动态曲线') }}</h4><div class="chart-wrap cw-short"><canvas id="azVelCurve"></canvas></div></div>
       </div>
     </template>
+    <div v-else-if="failed" class="empty card">
+      <b>{{ t('分析失败') }}</b>
+      <button class="btn sm" @click="collect">{{ t('重试') }}</button>
+    </div>
     <template v-else>
       <div class="empty card"><b>{{ t('正在分析…') }}</b><p>{{ t('正在读取当前曲目并计算统计。') }}</p></div>
     </template>

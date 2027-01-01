@@ -37,7 +37,8 @@ function hasKey(tableText, key) {
   return tableText.includes(`'${key}'`) || tableText.includes(`"${key}"`);
 }
 
-const guideCode = fs.readFileSync(GUIDE, 'utf8');
+const guideCode = [GUIDE,path.join(SRC,'core','guide_catalog.js'),path.join(SRC,'components','GuideExample.vue')]
+  .map(file=>fs.readFileSync(file,'utf8')).join('\n');
 const [guideEn, guideJa] = fs.readFileSync(path.join(SRC, 'core', 'guideI18n750.js'), 'utf8')
   .split('export const guideJa =');
 import { rhythmEn, rhythmJa } from '../src/core/rhythm/locale.js';

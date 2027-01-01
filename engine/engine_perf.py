@@ -10,7 +10,6 @@
 实现方式：
 - 设置 OpenMP / MKL / NumPy / Numba 线程数环境变量（在引擎导入前生效）
 - torch.set_num_threads() 限制 torch 线程
-- basic-pitch 的 onnxruntime 会话用自定义 SessionOptions 限制 intra-op 线程
 （引擎均为懒加载，转码时才生效，不影响 GUI 启动速度。）
 
 自动性能评估（detect_recommended）：根据 CPU 核数 / 内存 / GPU 自动推荐
@@ -19,40 +18,53 @@
 
 import os
 import sys
-from pathlib import Path
 from contextvars import ContextVar
+from contextlib import contextmanager
+from time import perf_counter
 
 # 常驻进程连续处理多个请求，设备信息只属于本次推理。
 _execution = ContextVar("execution", default=None)
-_evidence = ContextVar("note_evidence", default=None)
+_stages = ContextVar("stage_times", default=())
+_STAGE_NAMES = frozenset(("decode", "load", "infer", "review", "write", "beat_grid", "probe", "tempo",
+                          "notes", "evidence", "instruments", "drums", "melody", "harmony", "bass"))
+
+
+@contextmanager
+def execution_stage(name, device=None):
+    """Wall time, including retries. Never synchronize CUDA for instrumentation."""
+    begin = perf_counter()
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        if name in _STAGE_NAMES:
+            entry = {"name": name, "ms": max(0, round((perf_counter()-begin)*1000)), "ok": ok}
+            kind = str(device or "").lower().split(":")[0]
+            if kind in ("cpu", "cuda", "xpu", "mps", "directml", "dml", "rocm", "vulkan"):
+                entry["device"] = "rocm" if kind == "cuda" and os.environ.get("FUFUMIDI_GPU_KINDS") == "rocm" else kind
+            # Preserve review/write timings on long jobs. Exact outcomes and
+            # devices are distinct buckets so failed GPU work stays visible.
+            stages = _stages.get()
+            for i, old in enumerate(stages):
+                if (old["name"] == name and old.get("device") == entry.get("device")
+                        and old["ok"] == ok):
+                    entry["ms"] += old["ms"]
+                    entry["calls"] = old.get("calls", 1) + 1
+                    _stages.set(stages[:i] + (entry,) + stages[i+1:])
+                    break
+            else:
+                _stages.set(stages + (entry,))
 
 
 def reset_execution():
     _execution.set(None)
-    _evidence.set(None)
-
-
-def report_basic_frames(events):
-    """Return observed means of note activations, never velocity or a calibrated probability."""
-    import math
-    values = []
-    for event in events:
-        if len(values) >= 20000:
-            break
-        try:
-            seconds, _, midi, activation = event[:4]
-            t, pitch, score = float(seconds), int(midi), float(activation)
-            if not (math.isfinite(t) and t >= 0 and 0 <= pitch <= 127 and 0 <= score <= 1):
-                continue
-            values.append([round(t * 1000), pitch, round(score, 5)])
-        except (TypeError, ValueError, IndexError, OverflowError):
-            continue
-    _evidence.set({"source": "basic-frame-mean", "values": values} if values else None)
+    _stages.set(())
 
 
 def report_execution(engine, device, fallback=None, *, requested=None, cached=None):
     name = str(device or "").lower().split(":")[0]
-    if name not in ("cpu", "cuda", "xpu", "mps", "directml", "dml", "rocm"):
+    if name not in ("cpu", "cuda", "xpu", "mps", "directml", "dml", "rocm", "vulkan"):
         return
     if name == "cuda" and os.environ.get("FUFUMIDI_GPU_KINDS") == "rocm":
         name = "rocm"
@@ -67,10 +79,32 @@ def report_execution(engine, device, fallback=None, *, requested=None, cached=No
 def execution_result():
     info = _execution.get()
     result = {"execution": dict(info)} if info else {}
-    evidence = _evidence.get()
-    if evidence:
-        result["note_evidence"] = evidence
+    if _stages.get():
+        result["stage_times"] = list(_stages.get())
     return result
+
+
+def failure_result(exc):
+    """Expose stage, exception type and code locations without local paths or signed URLs."""
+    import re
+    import traceback
+
+    msg = str(exc)
+    if len(msg) > 16384:
+        # Do not start in the middle of a path, token or URL.
+        msg = msg[:16384]
+    msg = re.sub(r"(?i)(?:https?://|hf_)[^\s'\"<>]+", "[source]", msg)
+    msg = re.sub(r"(?i)\b(?:bearer\s+|(?:token|password|api[_-]?key|authorization)\s*[:=]\s*(?:bearer\s+)?)[^\s,'\";]+", "[redacted]", msg)
+    msg = re.sub(r"(?i)(?:\b[a-z]:[\\/]|\\\\|(?<![\w.])/(?!/))[^'\"\r\n]+", "[path]", msg)
+    frames = []
+    for frame in traceback.extract_tb(exc.__traceback__, limit=-6):
+        base = os.path.basename(frame.filename)
+        if re.fullmatch(r"[A-Za-z_]\w*\.py", base):
+            frames.append("%s:%s" % (base, frame.lineno))
+    error = ("%s: %s" % (type(exc).__name__, msg.strip()[-600:])).strip()
+    if frames:
+        error += " (" + " > ".join(frames) + ")"
+    return {"ok": False, "error": error, **execution_result()}
 
 
 # 每档限制的线程数；0 表示不限（用全部核心）
@@ -89,7 +123,11 @@ def resolve_threads(perf):
     """返回该性能模式应使用的线程数；None = 不限制（全部核心）。"""
     n = PERF_MODES.get(perf or "quality", 0)
     if n <= 0:
-        return None
+        import engine_memory
+        if not engine_memory.managed():
+            return None
+        # Leave scheduling headroom for the UI and the audio output thread.
+        n = max(1, min(8, (os.cpu_count() or 4) - 2))
     cores = os.cpu_count() or 4
     return max(1, min(int(n), cores))
 
@@ -231,132 +269,3 @@ def detect_recommended():
         res["recommended"] = "fast"
         res["reasons"].append("低配置：建议使用「低配省资源」档以保持流畅（可手动调整）")
     return res
-
-
-def _basic_pitch_model_candidates():
-    """Returns candidate basic-pitch ONNX model paths in preference order."""
-    from basic_pitch import ICASSP_2022_MODEL_PATH
-    p = Path(ICASSP_2022_MODEL_PATH)
-    cands = []
-    models_dir = os.environ.get("FUFUMIDI_MODELS_DIR")
-    if models_dir:
-        cands.append(Path(models_dir) / "basic_pitch_quant.onnx")
-    if p.parent.is_dir():
-        cands.append(p.parent / "nmp.quant.onnx")
-    if not p.is_file():
-        parent = p.parent
-        for name in (p.name + ".onnx", "nmp.onnx"):
-            cand = parent / name
-            if cand.is_file():
-                cands.append(cand)
-        if parent.is_dir():
-            for f in sorted(parent.glob("*.onnx")):
-                if f not in cands:
-                    cands.append(f)
-    if p.is_file():
-        cands.append(p)
-    out = []
-    for c in cands:
-        try:
-            if c.is_file() and str(c) not in out:
-                out.append(str(c))
-        except Exception:
-            pass
-    if not out and p.exists():
-        return [str(p)]
-    return out
-
-
-def _resolve_basic_pitch_model():
-    """Compatibility wrapper returning the first candidate path."""
-    cands = _basic_pitch_model_candidates()
-    return cands[0] if cands else ""
-
-
-_basic_model_cache = {}
-
-def make_basic_model(num_threads, force_cpu=False, model_path=None):
-    """Select an ONNX session, retrying the same weights on CPU if needed."""
-    candidates = [model_path] if model_path else _basic_pitch_model_candidates()
-    try:
-        import onnxruntime as ort
-        from basic_pitch import inference as inf
-        from engine_gpu import detect, onnx_options, onnx_devices
-    except ImportError:
-        # Older basic-pitch installations may only ship a TensorFlow model.
-        return candidates[0] if candidates else ""
-
-    cpu = "CPUExecutionProvider"
-    hardware = {} if force_cpu else detect()
-    primary = hardware.get("onnx_provider") or cpu
-    requested = hardware.get("onnx_requested") or primary
-
-    def fingerprint(file):
-        try:
-            st = os.stat(file)
-            return (file, st.st_ino, st.st_size, st.st_mtime_ns)
-        except OSError:
-            return (file, None)
-
-    adapter = os.environ.get("FUFUMIDI_DML_DEVICE", "") if primary == "DmlExecutionProvider" else None
-    from engine_memory import onnx_limit
-    limit = onnx_limit() if primary == "CUDAExecutionProvider" else 0
-    key = (int(num_threads or 0), primary, requested, adapter, tuple(map(fingerprint, candidates)), limit)
-    for old in list(_basic_model_cache):
-        if old[1] == "CUDAExecutionProvider" and old[-1] != limit:
-            del _basic_model_cache[old]
-    if key in _basic_model_cache:
-        model = _basic_model_cache.pop(key)
-        _basic_model_cache[key] = model
-        model._fu_cached = True
-        return model
-
-    failure = None
-    tried_onnx = False
-    for path in candidates:
-        if not str(path).lower().endswith(".onnx"):
-            continue
-        tried_onnx = True
-        for ep in ([primary, cpu] if primary != cpu else [cpu]):
-            try:
-                so = onnx_options(ort, ep, num_threads)
-                # The Basic Pitch filter bank is sensitive to TF32 rounding.
-                # Keep FP32 for this model only, without changing global torch
-                # precision, other engines, or CPU fallback order.
-                target = (ep, {"use_tf32": "0"}) if ep == "CUDAExecutionProvider" else ep
-                providers = [cpu] if ep == cpu else [target, cpu]
-                session = ort.InferenceSession(path, sess_options=so, providers=onnx_devices(providers))
-                active = session.get_providers()
-                if not active or active[0] != ep:
-                    # ORT may report a successful construction after silently
-                    # switching to CPU. Reopen with the intended CPU options.
-                    del session
-                    continue
-                if hasattr(session, "disable_fallback"):
-                    session.disable_fallback()
-                model = inf.Model.__new__(inf.Model)
-                model.model_type = inf.Model.MODEL_TYPES.ONNX
-                model.model = session
-                model._fu_path = path
-                model._fu_cached = False
-                model._fu_requested = requested
-                model._fu_fallback = None
-                if ep != requested:
-                    model._fu_fallback = "UNSUPPORTED" if hardware.get("arch_supported") is False else "GPU_INIT"
-                    return model  # never cache a CPU session as a working GPU
-                while len(_basic_model_cache) >= 2:
-                    _basic_model_cache.pop(next(iter(_basic_model_cache)))
-                _basic_model_cache[key] = model
-                return model
-            except Exception as exc:
-                failure = str(exc)[:300]
-    if tried_onnx or model_path:
-        raise RuntimeError("Basic Pitch ONNX 初始化失败：" + (failure or "设备不可用"))
-    return candidates[0] if candidates else ""
-
-
-def discard_basic_model(model):
-    """Drop a failed session before asking the CPU for another copy."""
-    for key, value in list(_basic_model_cache.items()):
-        if value is model:
-            del _basic_model_cache[key]

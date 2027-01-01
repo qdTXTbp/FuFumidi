@@ -24,6 +24,9 @@ import platform
 import re
 import socket
 import sys
+
+from torch_layout import recover as _recover_torch_layout
+_recover_torch_layout()
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -136,7 +139,7 @@ def gpu_info():
         for k in ("available", "backend", "device", "name", "vendor", "recommended_backend",
                   "cuda", "rocm", "xpu", "directml", "mps", "cuda_usable",
                   "arch_supported", "arch_reason", "need_cu128", "blackwell",
-                  "capability", "torch_arch_list", "onnx_provider", "onnx_gpu", "note"):
+                  "capability", "torch_arch_list", "onnx_provider", "onnx_gpu", "onnx_requested", "onnx_note", "note"):
             if k in g:
                 d[k] = g[k]
     except Exception as e:
@@ -398,7 +401,7 @@ def render_text(rep, redact):
     for k in ("vendor", "name", "backend", "device", "available", "cuda_usable",
               "arch_supported", "arch_reason", "need_cu128", "capability",
               "installed_kinds", "torch", "torch_cuda_build", "torch_arch_list",
-              "xpu_available", "xpu_name", "onnx_provider", "onnx_providers", "note"):
+              "xpu_available", "xpu_name", "onnx_provider", "onnx_providers", "onnx_requested", "onnx_note", "onnx_gpu", "note"):
         if k in g and g[k] not in (None, "", [], {}):
             L.append("  %-18s %s" % (k, g[k]))
     L.append("")

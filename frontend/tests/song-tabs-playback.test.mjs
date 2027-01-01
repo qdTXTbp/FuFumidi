@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { audioRecord } from '../src/core/media-library/split.js';
+import { cancelMidiJobs, playbackData, trimMidiViews } from '../src/core/midi-resource.js';
+import { sourceIndex } from '../src/core/midi-index.js';
+import { activeVersion } from '../src/core/media-library/midi-versions.js';
+import { guideActions } from '../src/core/guide_actions.js';
+import { bindLibraryMediaSession } from '../src/core/media-library/session.js';
 import { VOCAL_TABS } from '../src/core/workspace_tabs.js';
 import { stripTypeScriptTypes } from 'node:module';
 
@@ -22,7 +27,10 @@ function fixture(songs, storage = new Map()) {
   const player = { stop: idle, play: idle, load: idle, setScale: idle, setMetronome: idle, setLoop: idle, bumpAhead: idle };
   let serial = 0;
   const env = {
-    VOCAL_TABS, audioRecord,
+    VOCAL_TABS, audioRecord, guideActions, bindLibraryMediaSession, activeVersion,
+    cancelMidiJobs, playbackData, trimMidiViews, sourceIndex,
+    readVersions: async () => null, forgetVersions: async () => {}, readyForMidi: async () => true,
+    readMidiSource: async () => midi('parsed').song,
     localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     bridge, t: k => k, window: {}, Blob, Audio: class { constructor() { return media; } },
     URL: { createObjectURL: () => 'blob:' + ++serial, revokeObjectURL: idle },

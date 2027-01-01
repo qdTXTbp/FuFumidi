@@ -13,12 +13,19 @@ test('模型文件固定版本，限制到官方来源和包内相对路径', ()
   assert.equal(registry.dettato.components.length, 9);
   assert.equal(registry.notelia.kind, 'omr');
   assert.equal(registry.piano_onnx.size, 154206740);
+  assert.equal(registry.tsumugi_chords.size,2847976655);
+  assert.equal(registry.tsumugi_chords.termsRequired,true);
+  assert.equal(registry.tsumugi_chords.components.length,55);
   for (const m of Object.values(registry)) {
     assert.equal(new Set(m.components.map(f => f.path)).size, m.components.length);
     for (const f of m.components) {
       assert.match(f.sha256, /^[0-9a-f]{64}$/);
       assert.ok(Number.isSafeInteger(f.size) && f.size > 0);
       assert.ok(!path.isAbsolute(f.path) && !f.path.includes('..'));
+      if(m.id==='tsumugi_chords'&&f.url.startsWith('https://raw.githubusercontent.com/')){
+        assert.match(f.url,/^https:\/\/raw\.githubusercontent\.com\/anime-song\/(?:Tsumugi-Chords|SheetSage2-Refined)\/[0-9a-f]{40}\//);
+        continue;
+      }
       assert.match(f.url, /^https:\/\/(?:huggingface\.co\/[^/]+\/[^/]+\/resolve\/[a-f0-9]{40}\/|files\.pythonhosted\.org\/packages\/|github\.com\/ZFTurbo\/Music-Source-Separation-Training\/releases\/download\/v1\.0\.(?:14|16)\/)/);
     }
   }
@@ -82,4 +89,14 @@ test('同大小坏包不会发布到模型目录', async t => {
   await assert.rejects(run(), /校验失败/);
   assert.equal(fs.existsSync(path.join(root,'dir/a')), false);
   assert.equal((await check()).exists, false);
+});
+
+test('complete pre-rename payloads survive restart and never open another connection',async t=>{
+  const {root,run,sizes,check}=setup(t);
+  fs.mkdirSync(path.join(root,'dir'));
+  for(const key of ['a','b'])fs.writeFileSync(path.join(root,'dir',key+'.pending.part'),key.repeat(3));
+  await run();
+  assert.equal((await check()).exists,true);
+  assert.deepEqual(sizes,[]);
+  assert.deepEqual(fs.readdirSync(path.join(root,'dir')).sort(),['a','b']);
 });

@@ -51,7 +51,7 @@ export default async function (app) {
         app.assert(!(k in params), '预设 ' + n + ' 写了 ' + k + '（这会让它变成强制开启）');
       }
     }
-    app.assert('Basic Pitch · 最优' in pres.presets, '内置预设仍齐全');
+    app.assert('Dettato' in pres.presets, '内置预设仍齐全');
   } else {
     app.assert(false, 'presets.list 返回异常：' + String(presRaw).slice(0, 120));
   }

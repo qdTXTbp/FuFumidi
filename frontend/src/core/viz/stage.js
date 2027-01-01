@@ -1,3 +1,4 @@
+import {segmentable,pagedStage} from './stage-pages.js';
 import { enhancedStage } from './scenes/adapter.js';
 import { sceneSnapshot } from './scenes/settings.js';
 import { createCourt } from './stone-court.js';
@@ -33,15 +34,14 @@ function stageColors(song, fx) {
   };
 }
 
-function assignLanes(notes) {
-  const parts = new Map();
+function assignLanes(notes,profiles) {
+  const parts = new Map((profiles||[]).filter(v=>!v.drum).map(v=>[v.key,{key:v.key,total:v.pitch,count:v.count}]));
   for (const n of notes) {
     if (n.isDrum) { n.lane = 9; continue; }
     const key = n.track*16 + n.channel;
     if (!parts.has(key)) parts.set(key,{key,total:0,count:0});
     const group = parts.get(key);
-    group.total += n.pitch;
-    group.count++;
+    if(!profiles) {group.total += n.pitch;group.count++;}
   }
   const ordered = [...parts.values()].sort((a,b) => a.total/a.count-b.total/b.count || a.key-b.key);
   ordered.forEach((g,i) => { g.lane = Math.floor(i*Math.min(9,ordered.length)/ordered.length); });
@@ -49,6 +49,7 @@ function assignLanes(notes) {
 }
 
 export function prepareStoneStage(song,opts={}) {
+  if(segmentable(song))return pagedStage(song,page=>prepareStoneStage(page,opts));
   const original=()=>originalStone(song,opts);
   return enhancedStage(song,opts.aScene==='court'?'court':'classic',opts,original) || original();
 }
@@ -61,7 +62,7 @@ function originalStone(song,opts) {
     const color = stageColors(song, opts.fx);
     for (const n of mapped.notes) n.color = color(n.track, n.pitch, Math.round(n.velocity * 127));
   }
-  if (opts.aScene !== 'court' && opts.aVoices) assignLanes(mapped.notes);
+  if (opts.aScene !== 'court' && opts.aVoices) assignLanes(mapped.notes,song.profiles);
   const meter = measureMap(song);
   const weights = new Map();
   if (opts.aPulse && song.secToTick) {
@@ -131,6 +132,7 @@ export function trailEvents(song,opts) {
   return mapped;
 }
 export function prepareLightStage(song,opts={},fps) {
+  if(segmentable(song))return pagedStage(song,page=>prepareLightStage(page,opts,fps));
   const original=()=>originalLight(song,opts,fps);
   return enhancedStage(song,'trail',opts,original) || original();
 }

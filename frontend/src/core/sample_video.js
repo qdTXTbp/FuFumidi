@@ -1,3 +1,4 @@
+import { videoProgressReporter } from './video-progress.js';
 import { VIDEO_BLACK } from './palette.js';
 import { pickVideoCodec, waitEncoder } from './video_codec.js';
 import { fitsVideoFrame } from './viz/video-frame.js';
@@ -65,6 +66,7 @@ async function jpeg(canvas) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+
 export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,height,signal,progress}) {
   const check = () => {
     if (signal.aborted) throw new Error('aborted');
@@ -90,6 +92,7 @@ export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,heigh
     estimatedBytes:Math.ceil((codec?.config.bitrate || bitrate) * count / fps / 8)});
   if (!begin?.ok || !begin.id) throw new Error(begin?.error || 'video-export-failed');
   let encoder = null, fault, completed = false;
+  const report = videoProgressReporter(bridge, begin);
   let chunks = [], bytes = 0;
   function append(block) { chunks.push(block); bytes += block.length; }
   async function flush() {
@@ -103,6 +106,7 @@ export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,heigh
     if (!result?.ok) throw new Error(result?.error || 'video-write-failed');
   }
   try {
+    await report(10);
     if (codec) {
       encoder = new VideoEncoder({
         output(chunk) {
@@ -142,13 +146,15 @@ export async function exportSampleMovie({bridge,video,plan,buffer,name,fps,heigh
         }
       } else append(await jpeg(cv));
       if (bytes >= 4 * 1024 * 1024) await flush();
-      progress(10 + 87 * (i + 1) / count);
+      const percent = 10 + 87 * (i + 1) / count;
+      progress(await report(percent));
     }
     await encoder?.flush();
     if (fault) throw fault;
     await flush();
     check();
     progress(98);
+    await report(98);
     const saved = await bridge.videoExportEnd({
       id:begin.id, fps, duration:audio.duration, audio:wav, name, saveCopy:true,
     });

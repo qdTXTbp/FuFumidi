@@ -114,6 +114,31 @@ def test_detect_failure_keeps_file_untouched(tmp_path, fake_bpm):
     assert us == 500000 and abs(onsets[1] - 10.0) < 0.01, (us, onsets)
 
 
+@pytest.mark.parametrize("failure", ["save", "parse", "replace"])
+def test_tempo_write_failure_keeps_original(tmp_path, fake_bpm, monkeypatch, failure):
+    file = tmp_path / "自动测速.mid"
+    path = _write_midi(file)
+    before = file.read_bytes()
+    fake_bpm(150)
+
+    def broken_save(self, *, file):
+        file.write(b"MThd")
+        if failure == "save":
+            raise OSError("disk full")
+
+    def broken_replace(*args):
+        raise PermissionError("locked")
+
+    if failure == "replace":
+        monkeypatch.setattr(os, "replace", broken_replace)
+    else:
+        monkeypatch.setattr(mido.MidiFile, "save", broken_save)
+    with pytest.raises((OSError, EOFError)):
+        E._apply_auto_bpm(path, "fake.wav")
+    assert file.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [file]
+
+
 def test_long_file_has_no_rounding_drift(tmp_path, fake_bpm):
     """100 分钟级素材：按绝对 tick 缩放 → 末尾不能有累积漂移。"""
     notes = tuple((i * 60.0, i * 60.0 + 0.5, 60) for i in range(100))   # 到 5940 秒

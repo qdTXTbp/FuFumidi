@@ -328,7 +328,7 @@ def _instrument_mode(params):
     raw = (params or {}).get("muscriptor_instruments")
     try:
         import instrument_probe
-        return instrument_probe.parse_mode(raw if raw is not None else "probe")
+        return instrument_probe.parse_mode(raw if raw is not None else "adaptive")
     except ImportError:
         # Manual exclusions must still apply if the optional probe is absent.
         parts = raw if isinstance(raw, (tuple, list)) else str(raw or "").split(",")
@@ -396,17 +396,14 @@ def _transcribe_kwargs(model, wav, params, log_cb):
       · prelude_forcing=True —— 官方默认：把上一块没结束的音按原乐器续进下一块。
         管的是「续音」，管不了「新起音被判成别的乐器」。
       · instruments=[...]   —— 官方硬约束：整曲掩掉列表外的 program/drum token。
-        第三方包装 CLI 的 --instrument 就是它。2026-10-18 A/B（medium，30s 双音色）
-        实测「整曲锁定」把音色切换 5 → 0、F1 0.4914 → 0.7692，峰值显存不变，
-        代价约 +1s 预分析（GPU）。因此 **默认 probe**：先用同一模型在 3 段
-        20 秒代表窗上短推理，取并集锁定（drums / voice 探测到就必留，
-        见 instrument_probe）。人声没被锁定的典型症状是「人声断续、伴奏正常」。
+        自动模式先验证窗口证据和尾奏。短片段、声部变化或证据不足时不锁定，
+        保留用户明确指定的整曲锁定或乐器清单。
       · muscriptor_decode='sample' —— 官方 use_sampling=True + temperature=0.9。
         2026-11-10 A/B（NightTheater 前 30s，medium/CPU）：采样把「逐块整段漏鼓」
         的空块 2 → 0、镲占比 75% → 70%，耗时相当；代价是结果略有随机性。
         **默认 greedy**（零额外 kwargs，与官方 Quickstart 逐字一致），只做可选档位。
 
-    取值：muscriptor_instruments = 'probe'(默认) / 'none'、'off'、'free' /
+    取值：muscriptor_instruments = 'adaptive'(默认) / 'probe' / 'none'、'off'、'free' /
           逗号分隔的官方组名 / 组名列表；muscriptor_decode = 'greedy'(默认) / 'sample'。
     预分析失败、或旧 wheel 不认 instruments，都静默退回「官方自动识别」并留日志，
     绝不让预分析拖垮整次转录。
@@ -431,7 +428,11 @@ def _transcribe_kwargs(model, wav, params, log_cb):
         kw["beam_size"] = min(3, beam)
         _log(log_cb, "[模型] 多候选解码 · beam=%d" % kw["beam_size"])
     if "prelude_forcing" in names:
-        kw["prelude_forcing"] = True
+        # Upstream rejects a batch > 1 with prelude forcing. Keep sequential
+        # continuity for Auto, a single segment and every compact retry.
+        kw["prelude_forcing"] = kw.get("batch_size", 1) == 1
+        if not kw["prelude_forcing"]:
+            _log(log_cb, "[模型] 手动并行分段，跨段长音衔接可能变化")
     else:
         # ★ 旧 wheel 没有 teacher forcing：块边界会用错误乐器重新起音、鼓点断续
         #   （官方 issue #3）。内置 Python 运行时受 ignoreFolderPath 保护、
@@ -544,9 +545,16 @@ def _drum_review(model, wav, kw, log_cb, params=None):
             with sf.SoundFile(wav) as f:
                 if start or b < len(f) / f.samplerate:
                     seg = os.path.join(tmp, "excerpt.wav")
-                    f.seek(round(start*f.samplerate))
-                    sf.write(seg, f.read(round((b+1.75-start)*f.samplerate), dtype="float32"),
-                             f.samplerate, subtype="FLOAT")
+                    first = min(len(f), max(0, round(start*f.samplerate)))
+                    limit = min(len(f), round((b+1.75)*f.samplerate))
+                    if first >= limit:
+                        return
+                    f.seek(first)
+                    block = f.read(limit-first, dtype="float32")
+                    if len(block) != limit-first:
+                        raise ValueError("鼓点复核读取不完整，请检查源音频")
+                    start = first / f.samplerate
+                    sf.write(seg, block, f.samplerate, subtype="FLOAT")
             for event in pause_gate.gate_stream(model.transcribe(seg, **opts)):
                 if getattr(event, "instrument", None) == "drums" and hasattr(event, "start_time"):
                     yield float(event.start_time)+start, int(event.pitch)
@@ -578,7 +586,8 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
         device = None
 
     from engine_gpu import torch_device, cuda_error_kind
-    from engine_memory import safe_device
+    from engine_memory import safe_device, managed, compact_retry
+    from engine_perf import execution_stage
     if device is None:
         chosen = str(torch_device())
         device = chosen if chosen in ("cuda", "xpu", "mps") else "cpu"
@@ -586,11 +595,14 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
     device = safe_device(device)
     init_fallback = "GPU_MEMORY" if requested != device else None
     try:
-        model = _load_model(size, device, log_cb)
+        with execution_stage("load"):
+            model = (_load_model(size, device, log_cb, compact=True) if compact_retry() else _load_model(size, device, log_cb))
     except (RuntimeError, ValueError, NotImplementedError, AssertionError) as exc:
         failure = cuda_error_kind(exc)
         if device != "xpu" and not (str(device).startswith("cuda") and failure):
             raise
+        if managed():
+            raise RuntimeError("GPU_MEMORY" if failure == "oom" else "GPU_RUNTIME") from exc
         exc.__traceback__ = None
         import engine_memory
         engine_memory.trim()
@@ -599,7 +611,8 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
         init_fallback = "GPU_MEMORY" if failure == "oom" else "GPU_INIT"
         model = None
     if model is None:
-        model = _load_model(size, device, log_cb)
+        with execution_stage("load"):
+            model = _load_model(size, device, log_cb)
     _dev = getattr(getattr(model, "_device", None), "type", "") or "?"
     from engine_perf import report_execution
     report_execution("MuScriptor", _dev, init_fallback, requested=requested if init_fallback else None)
@@ -608,7 +621,8 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
     # 官方能直读的文件一律原样交给 libsndfile（保持原采样率/声道，由官方重采样）；
     # 只有官方读不了的容器才由内置解码转一份保形状的 WAV。
     import audio_io
-    wav, is_temp = audio_io.prepare_for_muscriptor(audio_path)
+    with execution_stage("decode", "cpu"):
+        wav, is_temp = audio_io.prepare_for_muscriptor(audio_path)
     base_log = ("原始文件直读（重采样交给官方）" if not is_temp
                 else "ffmpeg 转码（保留原始采样率/声道数，重采样交给官方）")
     # ★ 边界对齐修正（默认开启）：只补静音，不重采样/下混/改位深。
@@ -636,32 +650,40 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
                 beat_grid = None
                 LAST_BEAT_GRID.update(used=False, reason="手动速度")
             else:
-                beat_grid = _performance_grid(_detect_grid(model, wav, log_cb), log_cb)
-            kw = _transcribe_kwargs(model, wav, params, log_cb)
-            raw_events = _pause_gate_mod.gate_stream(
-                model.transcribe(transcribe_audio, **kw))
-            events = _shift_events(_progress_stream(raw_events, log_cb), lead_sec)
-            if beat_grid is None:
-                data = model.events_to_midi_bytes(events, beat_grid=None)
-            else:
-                # Retry only serialization if optional beat alignment fails.
-                # Never consume the inference generator twice.
-                captured = list(events)
-                try:
+                with execution_stage("beat_grid"):
+                    beat_grid = _performance_grid(_detect_grid(model, wav, log_cb), log_cb)
+            with execution_stage("probe"):
+                kw = _transcribe_kwargs(model, wav, params, log_cb)
+            with execution_stage("infer", _dev):
+                raw_events = _pause_gate_mod.gate_stream(
+                    model.transcribe(transcribe_audio, **kw))
+                events = _shift_events(_progress_stream(raw_events, log_cb), lead_sec)
+                if lead_sec and params.get("silence_guard", True):
+                    from muscriptor_tail import guarded_tail
+                    events = guarded_tail(events, wav, lead_sec, lambda clip:
+                                          _pause_gate_mod.gate_stream(model.transcribe(clip, **kw)), log_cb)
+                if beat_grid is None:
+                    data = model.events_to_midi_bytes(events, beat_grid=None)
+                else:
+                    # Retry only serialization if optional beat alignment fails.
+                    # Never consume the inference generator twice.
+                    captured = list(events)
                     try:
-                        data = model.events_to_midi_bytes(iter(captured), beat_grid=beat_grid)
-                    except (ValueError, IndexError, KeyError, ArithmeticError, AssertionError) as exc:
-                        LAST_BEAT_GRID.update(used=False, reason="节拍网格写入失败")
-                        _log(log_cb, "[对齐] 按原始事件时间重建 MIDI：" + str(exc)[:120])
-                        data = model.events_to_midi_bytes(iter(captured), beat_grid=None)
-                finally:
-                    del captured
+                        try:
+                            data = model.events_to_midi_bytes(iter(captured), beat_grid=beat_grid)
+                        except (ValueError, IndexError, KeyError, ArithmeticError, AssertionError) as exc:
+                            LAST_BEAT_GRID.update(used=False, reason="节拍网格写入失败")
+                            _log(log_cb, "[对齐] 按原始事件时间重建 MIDI：" + str(exc)[:120])
+                            data = model.events_to_midi_bytes(iter(captured), beat_grid=None)
+                    finally:
+                        del captured
             if params.get("drum_review") in ("gaps", "full") or any(
                     params.get(k) for k in ("onset_detail_ms", "velocity_detail", "silence_guard", "performance_bpm")):
                 import audio_fidelity
-                review = (_drum_review(model, wav, kw, log_cb, params)
-                          if params.get("drum_review") in ("gaps", "full") else None)
-                data = audio_fidelity.checked(data, wav, params, log_cb, review)
+                with execution_stage("review"):
+                    review = (_drum_review(model, wav, kw, log_cb, params)
+                              if params.get("drum_review") in ("gaps", "full") else None)
+                    data = audio_fidelity.checked(data, wav, params, log_cb, review)
             if _midi_note_count_bytes(data) == 0:
                 raise RuntimeError(
                     "识别结果为 0 音符（模型未输出事件；音频可能近乎静音）。未写入空 MIDI。")
@@ -675,6 +697,8 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
                 kind = ""
             # GPU 跑不动（显存不足 / 算力不在 CUDA 包支持范围）→ 换 CPU 重跑同一行调用
             if (oom or kind or _dev == "xpu") and not cpu_retry_done and _dev != "cpu":
+                if managed():
+                    raise RuntimeError("GPU_MEMORY" if oom else "GPU_RUNTIME") from e
                 cpu_retry_done = True
                 retry_half = (oom and size == "large" and _dev == "cuda"
                               and not getattr(model, "_fu_compact", True))
@@ -721,8 +745,9 @@ def transcribe_muscriptor(audio_path, output_midi, params=None, log_cb=None,
             pass
 
     os.makedirs(os.path.dirname(os.path.abspath(output_midi)), exist_ok=True)
-    with open(output_midi, "wb") as f:
-        f.write(data)
+    with execution_stage("write", "cpu"):
+        with open(output_midi, "wb") as f:
+            f.write(data)
 
     n = _count_notes(output_midi)
     _log(log_cb, "保存 MIDI → %s（%d 音符）" % (os.path.basename(output_midi), n))

@@ -1,6 +1,7 @@
 """Bundle a pinned WASAPI backend with the engine, also for updates retaining Python."""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -23,6 +24,24 @@ def stage():
     target = root / "engine" / "vendor_capture"
     if target.resolve() != target:
         sys.exit("Refusing a linked capture staging directory")
+    expected = json.loads((root / "scripts" / "vendor-capture-lock.json").read_text(encoding="utf-8"))
+    if set(expected) != set(PARTS) | {"PORTAUDIO-LICENSE.txt"}:
+        sys.exit("Capture inventory differs from the pinned wheel")
+    # An intact pinned staging tree needs no network access, even on a clean
+    # machine without a pip cache. Never trust a matching filename alone.
+    if target.exists():
+        present = set()
+        for path in target.rglob("*"):
+            if path.resolve() != path:
+                sys.exit("Unexpected link in capture staging directory")
+            if path.is_file():
+                rel = path.relative_to(target).as_posix()
+                if expected.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+                    sys.exit("Unverified capture runtime file: " + rel)
+                present.add(rel)
+        if present == set(expected):
+            print("Verified pinned capture backend offline")
+            return
     cache = os.getenv("FUFUMIDI_CAPTURE_WHEEL")
     if cache:
         data = Path(cache).read_bytes()
@@ -34,14 +53,8 @@ def stage():
     with ZipFile(io.BytesIO(data)) as archive:
         payload = {name: archive.read(name) for name in PARTS}
     payload["PORTAUDIO-LICENSE.txt"] = (root / "scripts" / "portaudio-license.txt").read_bytes()
-    if target.exists():
-        for path in target.rglob("*"):
-            if path.resolve() != path:
-                sys.exit("Unexpected link in capture staging directory")
-            if path.is_dir():
-                continue
-            if payload.get(path.relative_to(target).as_posix()) != path.read_bytes():
-                sys.exit("Capture staging has unexpected content. Use a fresh build directory.")
+    if {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()} != expected:
+        sys.exit("Capture payload did not match the release lock")
     for name, content in payload.items():
         path = target / name
         if not path.exists():

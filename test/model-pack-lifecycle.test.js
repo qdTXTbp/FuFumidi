@@ -12,8 +12,9 @@ const packs = require('../main/model-packs');
 const separation = require('../main/separation-packs');
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
+const paths = {};
 for (const [name, exports] of Object.entries({
-  paths: {}, settings: { readSettings: () => ({}) }, log: { write() {} }, rvc: { list: () => [] },
+  paths, settings: { readSettings: () => ({}) }, log: { write() {} }, rvc: { list: () => [] },
 })) {
   const filename = require.resolve('../main/' + name);
   require.cache[filename] = { id: filename, filename, loaded: true, exports };
@@ -22,6 +23,7 @@ const { registerModelsIpc } = require('../main/models');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fufu-pack-ipc-'));
+  paths.bundledModelsDir=()=>path.join(root,'bundle');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const handlers = new Map(), payloads = new Map(), transfers = [], progress = [];
   const run = (action, id) => handlers.get('model:' + action)({ sender: {} }, id);
@@ -113,6 +115,13 @@ test('model:list verifies all five packs, repairs only damaged files and reflect
     assert.ok((await run('download', id)).ok);
     assert.deepEqual(transfers, [{ url: part.url, start: 0 }]);
     assert.equal(sha256(fs.readFileSync(target)), part.sha256);
+    if (spec.builtin) {
+      const result = await run('delete', id);
+      assert.equal(result.ok, false);
+      assert.match(result.error, /不可卸载/);
+      assert.equal((await item(id)).exists, true);
+      continue;
+    }
     assert.ok((await run('delete', id)).ok);
     assert.ok(!fs.existsSync(ready.path));
     const gone = await item(id);

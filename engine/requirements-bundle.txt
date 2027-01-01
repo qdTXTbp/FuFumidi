@@ -6,9 +6,8 @@
 #   - 分离走 MSST（pymss，见下方）——**不需要 demucs**。原 demucs 链路
 #     （engine_separate.py）已废弃：engine.py 对 mode=="separate" 直接抛错并引导到
 #     「音频处理」面板，music2midi.py 的 separate 子命令由 engine_msst 接管。
-#   - 含 onnxruntime（basic-pitch 通用模型的推理后端，DirectML/CUDA GPU 加速）
 #
-# 由 scripts/bundle-python.js 安装到 app/python/ 内建的独立运行时中，
+# Windows 发行版由 scripts/bundle-python312.js 装配 CPU 轮组和以下依赖，
 # 使应用“开箱即用”，不依赖用户机器上的任何 Python / pip 包。
 #
 # Windows 发布包使用 CPU 版 PyTorch。额外加速库由设置页按显卡型号单独安装。
@@ -21,14 +20,15 @@
 pypinyin>=0.51
 
 # ---- 通用转录引擎（任意歌曲/人声/乐器）----
-basic-pitch>=0.4.0
 mir-eval>=0.6
-onnxruntime>=1.16
+onnxruntime==1.31.1; sys_platform == "win32" and python_version == "3.12"
+onnxruntime>=1.16; sys_platform != "win32" or python_version != "3.12"
 onnx>=1.16,<1.17  # <1.17：避免与 tensorflow<2.15 的 ml-dtypes~=0.4 冲突（量化步骤 ImportError: float4_e2m1fn）
 ml_dtypes>=0.5.4; platform_system == "Darwin"  # macOS 不装 tensorflow，onnxruntime.quantization 需要 ml_dtypes
 
 # ---- 钢琴专用转录引擎 ----
-piano-transcription-inference>=0.0.6
+piano-transcription-inference==0.0.6; sys_platform == "win32" and python_version == "3.12"
+piano-transcription-inference>=0.0.6; sys_platform != "win32" or python_version != "3.12"
 
 # ---- 音频处理（MSST 分离，可选增强）----
 # pymss 为原 MSST 推理库封装，加载 msst_configs 的模型配置进行音轨分离。
@@ -69,9 +69,14 @@ defusedxml==0.7.1
 #   默认值本来就是作者调好的 —— 归入计划 §5「明确不做」那一类。
 #   钉死版本同时保证这三项的默认值不随上游升级漂移。
 transkun==2.0.1
+# The 3.12 Windows build installs TransKun without its training-only dependencies.
+moduleconf==0.1.4
 orjson>=3.10
 
 # ---- MIDI 处理 ----
+# Dettato 2.0.1 is loaded offline from the verified product resources.
+safetensors==0.8.0; sys_platform == "win32" and python_version == "3.12"
+safetensors>=0.4.5; sys_platform != "win32" or python_version != "3.12"
 pretty_midi>=0.2.10
 # mido：engine.py / engine_omr.py 直接 import（47 处）。它以前只是 pretty_midi 的传递依赖 ——
 # 上游哪天换实现就会静默消失，所以显式声明。
@@ -85,7 +90,9 @@ mido>=1.3
 # 它们此前靠 librosa→matplotlib 之类的传递依赖侥幸存在 —— 显式写下来。
 PyYAML>=6.0
 Pillow>=10.0
-muscriptor>=0.1
+muscriptor==0.3.0; sys_platform == "win32" and python_version == "3.12"
+beat-this==1.1.0; sys_platform == "win32" and python_version == "3.12"
+muscriptor>=0.1; sys_platform != "win32" or python_version != "3.12"
 # ---- 数值与信号（通用依赖，随上面包自动解析，这里显式钉住）----
 # ★ numpy 钉 1.26.4（2026-11-12）：MIROS 自带的 scipy 1.14.1 声明 numpy<2.3，
 #   而 3.12 上 pip 默认会装 numpy 2.x，两者相遇时 scipy 直接拒跑。

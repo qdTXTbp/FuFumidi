@@ -1,0 +1,58 @@
+{
+  "models/dettato": [
+    {
+      "path": "LICENSE",
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "NOTICE",
+      "size": 180,
+      "sha256": "29c3755aadce82fbc1b927bc469135c91f37eb91370822164f69ecf8753906bb"
+    },
+    {
+      "path": "cards.json",
+      "size": 1616,
+      "sha256": "435c26ccdb36152f1ef7b0868a261f712fec79fa7b4946c7af1cf70bc3e5a2e6"
+    }
+  ],
+  "python/Lib/site-packages/moduleconf": [
+    {
+      "path": "__init__.py",
+      "size": 30,
+      "sha256": "66cc8dba93f055f0e43a91c819b8f5b2da91436b9b0ff2136d5bdffc57e67379"
+    },
+    {
+      "path": "config_manager.py",
+      "size": 2809,
+      "sha256": "9ad3cea77e2a27b0ae7d1df007d47a354f15ae3d1fc3096cfc7164f454be973c"
+    },
+    {
+      "path": "generate.py",
+      "size": 1818,
+      "sha256": "85b21fae884e68ca6643ea20cc3a19ca4d431029b983c2c857722fde9b9e5cb6"
+    }
+  ],
+  "python/Lib/site-packages/moduleconf-0.1.4.dist-info": [
+    {
+      "path": "LICENSE",
+      "size": 1066,
+      "sha256": "b079f8b51bd88f4825fb46036bd2e1bbe0869e83216f34389f2a802f58d8c12a"
+    },
+    {
+      "path": "METADATA",
+      "size": 3841,
+      "sha256": "0be8c3e304e4511e0c3487474370d2171c0041ced1f847b7f4e26798a562293e"
+    },
+    {
+      "path": "WHEEL",
+      "size": 92,
+      "sha256": "db07a93359e4e034b8785a58ad6d534ea3dca0635f1e184efe2e66e1c3a299ba"
+    },
+    {
+      "path": "top_level.txt",
+      "size": 11,
+      "sha256": "fd0089ba343040217f84d93995b89b8eb47e48f7482c7f7469a17140309d0f7d"
+    }
+  ]
+}

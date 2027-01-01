@@ -56,8 +56,7 @@ const VCRUNTIME = [
 ];
 const VCRUNTIME_SRC = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 
-// basic-pitch 的声明依赖里带 tensorflow，pip 会顺带装上整套 TF（约 1.1GB）。
-// 本应用走 ONNX 后端（basic_pitch_quant.onnx + onnxruntime），出厂运行时不带 TF：
+// Exclude unused training backends from the runtime.
 // 装上它除了白占 1.1GB、把安装包从 551MB 顶到 836MB，还会把 ml-dtypes 钉到 0.2.0，
 // 与 requirements 里 onnx<1.17 的约束互相打架。所以装完直接卸掉。
 const TF_STACK = [
@@ -110,7 +109,6 @@ if (!checkOnly) {
     console.error('[错误] requirements-bundle.txt 安装失败：所有镜像均不可用');
     process.exit(1);
   }
-  // 见 TF_STACK 注释：basic-pitch 会拖来整套 TensorFlow，装完立刻卸掉
   for (const p of TF_STACK) {
     tryRun('"' + python + '" -m pip uninstall -y -q ' + p);
   }

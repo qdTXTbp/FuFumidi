@@ -1,3 +1,4 @@
+import { intervalTree, nextLive, pedalSpans, heldUntil, upperTime } from './event-window.js';
 // 播放器（lookahead 调度 + 变速 / 循环 / 跳转）——从 legacy FuFumidi.html 抽取
 import { measureMap, meterPulse } from './measure_map.js';
 import { clamp } from './util.js';
@@ -17,7 +18,7 @@ function metroClick(ctx, time, accent, out) {
   return o;
 }
 
-import { computeGaps, gapAt, nextSkipTarget, leadingSilenceEnd } from './skip_silence.js';
+import { sortedGaps, nextSkipTarget, leadingSilenceEnd } from './skip_silence.js';
 
 export class Player {
   constructor(synth) {
@@ -25,7 +26,7 @@ export class Player {
     this.song = null; this.events = [];
     // 通道事件（CC / 弯音）与音符分开存放：音符靠 lookahead 建节点，通道事件只是状态变更
     this.ctlEvents = []; this.ccursor = 0;
-    this._ctlByCh = new Map(); this._bendByCh = new Map();
+    this._controlColumns = new Map();
     this.playing = false; this.pausedTick = 0;
     this.scale = 1; this.loop = false; this.loopStart = 0; this.loopEnd = 0;
     this.metro = false; this.metroTick = 0;
@@ -51,7 +52,20 @@ export class Player {
     this.gaps = [];
     this.onSkip = null;          // (fromSec, toSec) => void，给界面做提示用
   }
-  load(song) { this.song = song; this.pausedTick = 0; this.loop = false; this.loopStart = 0; this.loopEnd = 0; this.prepare(); }
+  load(song, prepared) {
+    this.song = song;
+    this.pausedTick = this.loopStart = this.loopEnd = 0;
+    this.loop = false;
+    this.timing = { scheduled:0, late:0, expired:0, maxLateMs:0, maxWakeMs:0 };
+    this._lastWake = null;
+    if (prepared && prepared.song===song && !song.arrange && !song.ksMap && !song.exprMap) {
+      this.meters = measureMap(song);
+      this.events = prepared.events;
+      this._eventTree = prepared.tree;
+      this._indexControls(prepared.controls);
+      this._rebuildGaps();
+    } else this.prepare();
+  }
 
   /** 设置"跳过空白片段"。on=false 即关闭（用户默认）；minGap 是最短空档秒数。*/
   setSkipSilence(on, minGap, lead) {
@@ -63,10 +77,9 @@ export class Player {
 
   _rebuildGaps() {
     if (!this.skipSilence || !this.song) { this.gaps = []; return; }
-    // ★ 量纲（第一版就在这里错了）：events 里的 start/end 是 **tick**，而空档判定与 seek 都用
+    this.gaps = sortedGaps(this.events, this.song.baseSec, this.skipMinGap);
     //   **歌曲秒**。直接拿 tick 当秒算，开头静音算出来的目标是"几万秒"，seek 被钳到曲尾，
     //   play() 又因为"已到曲尾"把位置重置成 0 —— 表现就是「开头跳空白点了没反应」。
-    this.gaps = computeGaps(this._eventsSec(), this.skipMinGap);
   }
 
   /** 事件表换算成"歌曲秒"（events 里是 tick；空档表与 seek 都要用秒）。*/
@@ -79,7 +92,8 @@ export class Player {
   /** 开头静音（默认跳）：把播放位置挪到第一个音符前一点点。返回是否挪了。*/
   skipLeadingSilence(minSec = 1.0, lead = 0.5) {
     if (this.loop && (this.loopStart > 0 || this.loopEnd < this.song.totalTicks)) return false;
-    const end = leadingSilenceEnd(this._eventsSec(), minSec);
+    const first=this.events.find(n=>n.end>n.start);
+    const end = first ? leadingSilenceEnd([{start:this.song.baseSec(first.start),end:this.song.baseSec(first.end)}], minSec) : null;
     if (end == null) return false;
     const target = Math.max(0, end - lead);
     if (this.currentSec() >= target) return false;
@@ -177,8 +191,6 @@ export class Player {
     // 「演奏信息」在 MIDI 里是通道级事件，手机端 BASSMIDI 直接播放它们，电脑端此前完全忽略。
     // 这里与音符放在同一条时间轴上调度；库号 CC0/CC32 除外（音色库选择由 synth 做缺库回退）。
     const ctl = [];
-    const ctlByCh = new Map();
-    const bendByCh = new Map();
     for (const tr of this.song.tracks) {
       const plan0 = plans.get(tr);
       if (plan0) {
@@ -191,49 +203,17 @@ export class Player {
       for (const c of (tr.ccs || [])) {
         if (!c || c.cc == null || c.ch == null || c.cc === 0 || c.cc === 32) continue;
         ctl.push({ start: c.tick || 0, kind: 'cc', ch: c.ch, cc: c.cc, val: c.cv });
-        const a = ctlByCh.get(c.ch); if (a) a.push(c); else ctlByCh.set(c.ch, [c]);
       }
       for (const e of (tr.events || [])) {
         if (e.type !== 'bend' || e.ch == null) continue;
         ctl.push({ start: e.tick || 0, kind: 'bend', ch: e.ch, val: e.val });
-        const a = bendByCh.get(e.ch); if (a) a.push(e); else bendByCh.set(e.ch, [e]);
       }
     }
     ctl.sort((a, b) => a.start - b.start);
-    for (const a of ctlByCh.values()) a.sort((x, y) => x.tick - y.tick);
-    for (const a of bendByCh.values()) a.sort((x, y) => x.tick - y.tick);
-    this.ctlEvents = ctl;
-    this._ctlByCh = ctlByCh;
-    this._bendByCh = bendByCh;
-    // CC64 延音踏板：把每个音符的结束延长到踏板抬起的 tick。
-    const sustainIntervals = new Map();
-    for (const c of ctl) {
-      if (c.kind !== 'cc' || c.cc !== 64) continue;
-      const ch = c.ch & 15;
-      if (c.val >= 64) {
-        if (!sustainIntervals.has(ch)) sustainIntervals.set(ch, []);
-        sustainIntervals.get(ch).push({ on: c.start, off: Infinity });
-      } else {
-        const list = sustainIntervals.get(ch);
-        const last = list && list[list.length - 1];
-        if (last && last.off === Infinity) last.off = c.start;
-      }
-    }
-    if (sustainIntervals.size) {
-      for (const n of this.events) {
-        const list = sustainIntervals.get((n.ch || 0) & 15);
-        if (!list) continue;
-        for (const iv of list) {
-          // ★ 区间没有抬起（off 仍是 Infinity）= 文件缺陷，**不延长**。
-          //   旧实现会把音符延长到曲尾，等于踏板一响整首都挂着 —— 这才是「某个音一直
-          //   响不停」最直接的来源。真正踩到底的曲子由下面补的 CC64=0 收尾即可。
-          if (iv.off === Infinity) continue;
-          if (n.start >= iv.on && n.end < iv.off) {
-            n.end = Math.max(n.end, Math.min(iv.off, this.song.totalTicks || iv.off));
-            break;
-          }
-        }
-      }
+    const pedals=pedalSpans(ctl,this.song.totalTicks);
+    if(pedals.size)for (const n of this.events) {
+      const list=pedals.get(n.ch&15);
+      if(list)n.end=heldUntil(list,n.end);
     }
     // ★ 文件里「踏板按下但没有抬起」的收尾（大量 MIDI 有这种缺陷）：
     //   FluidSynth 的 sustain 是通道级状态，CC64≥64 时所有 note-off 只把声部标记为
@@ -247,13 +227,21 @@ export class Player {
       if (val >= 64) { ctl.push({ start: this.song.totalTicks || 0, kind: 'cc', ch, cc: 64, val: 0 }); sustainPatched = true; }
     }
     if (sustainPatched) ctl.sort((a, b) => a.start - b.start);
-    this.ccursor = 0;
-    // Events are ordered by onset. A held bass can outlast many short notes.
-    let last = 0;
-    this._endPrefix = Float64Array.from(this.events, n => (last = Math.max(last, n.end)));
+    this._indexControls(ctl);
+    this._eventTree=intervalTree(this.events);
     this._rebuildGaps();
   }
   // 通道事件里第一个不早于 tick 的下标
+  _indexControls(ctl) {
+    this.ccursor=0;
+    this.ctlEvents=ctl;
+    const columns=this._controlColumns=new Map();
+    for (const c of ctl) {
+      const key=(c.ch&15)*129+(c.kind==='bend'?128:c.cc);
+      if(!columns.has(key))columns.set(key,[]);
+      columns.get(key).push(c);
+    }
+  }
   _firstCtlIndex(tick) {
     const ev = this.ctlEvents || [];
     let lo = 0, hi = ev.length;
@@ -265,15 +253,15 @@ export class Player {
   _applyCtlBaseline(tick) {
     if (!this.syn || !this.syn.midiEvent) return;
     const t = this.ctx.currentTime;
-    for (const [ch, arr] of this._ctlByCh) {
-      const last = new Map();
-      for (const c of arr) { if (c.tick > tick) break; last.set(c.cc, c.cv); }
-      for (const [cc, val] of last) this.syn.midiEvent(t, { kind: 'cc', ch, cc, val });
+    const current=[];
+    for (const column of this._controlColumns.values()) {
+      const i=upperTime(column,tick,'start')-1;
+      if(i>=0)current.push(column[i]);
     }
-    for (const [ch, arr] of this._bendByCh) {
-      let v = null;
-      for (const e of arr) { if (e.tick > tick) break; v = e.val; }
-      if (v != null) this.syn.midiEvent(t, { kind: 'bend', ch, val: v });
+    // Control columns preserve their original order within each tick.
+    for(const c of current.sort((a,b)=>a.start-b.start)){
+      const {start,...event}=c;
+      this.syn.midiEvent(t,event);
     }
   }
   noteTime(n) { return this.startSec + (this.song.baseSec(n.start) - this.song.baseSec(this.startTick)) * this.scale; }
@@ -295,12 +283,11 @@ export class Player {
     this._timer = setInterval(() => this._sched(), 25);
   }
   _firstIndex(tick) {
-    let lo = 0, hi = this.events.length;
-    while (lo < hi) { const m = (lo + hi) >> 1; if ((this._endPrefix?.[m] ?? this.events[m].end) <= tick) lo = m + 1; else hi = m; }
-    return lo;
+    return nextLive(this.events,this._eventTree,tick);
   }
   pause() {
     if (!this.playing) return;
+    this._lastWake = null;
     const tick = this.currentTick();
     this.playing = false;
     this.pausedTick = tick;
@@ -393,7 +380,21 @@ export class Player {
     // during that interval so a pause or tempo change cannot rewind the head.
     if (this.ctx.currentTime <= this.startSec) return this.startTick;
     const rel = (this.ctx.currentTime - this.startSec) / this.scale;
-    return this.song.secToTick(this.song.baseSec(this.startTick) + rel);
+    let sec = this.song.baseSec(this.startTick) + rel;
+    // A paint or pause can run before the transport's next scheduler tick.
+    // Project the same half-open interval as _sched, even after a long stall.
+    if (this.loop) {
+      const end = this.song.baseSec(this.loopEnd);
+      if (sec >= end - 1e-9) {
+        const start = this.song.baseSec(this.loopStart);
+        const span = end - start;
+        if (span > 0) {
+          const phase = Math.max(0, sec - end) % span;
+          sec = start + (phase > span - 1e-9 ? 0 : phase);
+        }
+      }
+    }
+    return this.song.secToTick(sec);
   }
   // 歌曲时间轴上的当前位置（秒），与 song.totalSec 同量纲 —— 倍速只改变它推进的快慢，
   // 不改变它的刻度。此前返回值多乘了一次 this.scale，于是倍速 ≠ 1 时：播放时间文本翻倍、
@@ -445,8 +446,16 @@ export class Player {
     // SF2 音序器路径：事件写入音频线程音序器后按绝对 tick 自行分发，预排窗口额外扩到
     // 30s——主线程长任务（切页 / 乐谱重绘 / 大文件渲染）阻塞远超 aheadSec 也不会断粮。
     // 其余路径（内置合成器 / ScriptProcessor 回退）维持 aheadSec（预排即创建节点，窗口大内存涨）。
-    const extra = this.syn && this.syn._sf2SeqMode ? 30 : 0;
-    const ahead = this.ctx.currentTime + this.aheadSec + extra;
+    const now=this.ctx.currentTime;
+    const timing=this.timing;
+    if(timing && this._lastWake!=null)timing.maxWakeMs=Math.max(timing.maxWakeMs,(now-this._lastWake)*1000);
+    this._lastWake=now;
+    // Preserve the audio-thread lookahead. Populate distant events in small
+    // batches without ever deferring imminent notes, CCs or hardware callbacks.
+    const sequencer=this.syn?._sf2SeqMode;
+    const ahead = now + this.aheadSec + (sequencer ? 30 : 0);
+    const urgent = now + Math.max(.36,Math.min(.6,this.aheadSec));
+    let scheduledBatch = 0;
     const ev = this.events;
     const cutoff = bounded ? this.noteTime({ start: this.loopEnd }) : Infinity;
     // 节点预算软上限（只对「预排即建节点」的内置合成器路径有效）。
@@ -464,22 +473,29 @@ export class Player {
     while (this.cursor < ev.length) {
       const n = ev[this.cursor];
       if (bounded && n.start >= this.loopEnd) break;
-      if (n.end <= this.startTick) { this.cursor++; continue; }
+      if (n.end <= this.startTick) { this.cursor=nextLive(ev,this._eventTree,this.startTick,this.cursor+1); continue; }
       const t = Math.max(this.startSec, this.noteTime(n));
-      if (t > ahead) break;
+      if (t > ahead || (sequencer && t>urgent && scheduledBatch>=512)) break;
       const e = Math.min(cutoff, this.noteEndTime(n));
-      if (e < this.ctx.currentTime - 0.03) { this.cursor++; continue; }
+      if (e < this.ctx.currentTime - 0.03) { if(timing)timing.expired++; this.cursor++; continue; }
+      if (timing) {
+        timing.scheduled++;
+        const late=this.ctx.currentTime-t;
+        if (late>0) {timing.late++;timing.maxLateMs=Math.max(timing.maxLateMs,late*1000);}
+      }
       this.syn.noteOn(t, n, e);
+      scheduledBatch++;
       this.cursor++;
       if (softCap && this.syn.live.length >= softCap) break;
     }
     // 通道事件（CC / 弯音）：与音符同一条时间轴。它们是状态变更而非发声事件，
     // 迟到也要补发（跳转/主线程卡顿后直接落到最新状态），所以不做丢弃判断。
     const cev = this.ctlEvents;
+    const cbatch=this.ccursor;
     while (this.ccursor < cev.length) {
       const c = cev[this.ccursor];
       const tc = this.noteTime(c);
-      if (tc > ahead || tc >= cutoff) break;
+      if (tc > ahead || tc >= cutoff || (sequencer && tc>urgent && this.ccursor-cbatch>=512)) break;
       this.syn.midiEvent(tc, c);
       this.ccursor++;
     }
@@ -489,9 +505,9 @@ export class Player {
       if (this._cbCursor == null || this._cbCursor > this.cursor) this._cbCursor = this.cursor;
       while (this._cbCursor < this.cursor) {
         const n = this.events[this._cbCursor];
-        if (n.end <= this.startTick) { this._cbCursor++; continue; }
+        if (n.end <= this.startTick) { this._cbCursor=Math.min(this.cursor,nextLive(ev,this._eventTree,this.startTick,this._cbCursor+1)); continue; }
         const t = Math.max(this.startSec, this.noteTime(n));
-        if (t > this.ctx.currentTime + 0.35) break;
+        if (t > this.ctx.currentTime + 0.35 + 1e-9) break;
         const e = Math.min(cutoff, this.noteEndTime(n));
         if (e >= this.ctx.currentTime - 0.03) this.onNote(n, t, e);
         this._cbCursor++;

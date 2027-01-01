@@ -1,4 +1,5 @@
 <script setup>
+import ViewFormat from './ViewFormat.vue';
 import { navigateWorkspace } from '../core/workspace_tabs.js';
 import { defineAsyncComponent, ref, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -14,7 +15,7 @@ import ViewScoreConvert from './ViewScoreConvert.vue';
 import { t } from '../core/i18n.js';
 const route = useRoute();
 const router = useRouter();
-const comps = { transcribe: ViewTranscribe, convert: ViewConvert, score: ViewScoreConvert, format: defineAsyncComponent(() => import('./ViewFormat.vue')) };
+const comps = { transcribe: ViewTranscribe, convert: ViewConvert, score: ViewScoreConvert, format: ViewFormat };
 const validTab = (id) => tabs.some(x => x.id === id);
 const tab = ref(validTab(String(route.query.tab || '')) ? String(route.query.tab) : tabs[0].id);
 const cur = computed(() => comps[tab.value]);

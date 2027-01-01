@@ -14,7 +14,9 @@ const {root,hash,sourceManifest,checkRhythm,verifyCandidate}=require('./candidat
 
 function qaConfig(base,output) {
   if(base.extends || base.npmRebuild!==false || base.electronDist!=='node_modules/electron/dist' ||
-      base.files?.[0]!=='**/*'||!base.files.slice(1).every(p=>typeof p==='string'&&p.startsWith('!')))
+      !Array.isArray(base.files)||base.files.some(p=>typeof p!=='string')||
+      JSON.stringify(base.files.filter(p=>!p.startsWith('!')))!==JSON.stringify(
+        ["LICENSE","package.json","main.js","main/**","preload.js","preload-splash.js","plugin-contract.js","plugin-host.js","plugin-worker.js","plugin-sandbox-context.js","plugins/**","shared/mcp-*.json","integrity.js","runtime-requirements.json","renderer/dist/**","renderer/vendor/soundfonts/**","renderer/edit-guide.html","engine/**"]))
     throw Error('Review changes to the release packaging policy');
   return {...base,directories:{...base.directories,output},
     // extends merges arrays and would copy Python, models and update payloads.

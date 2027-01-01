@@ -45,8 +45,8 @@ jobs:
         run: |
           mkdir -p ci-resources/python ci-resources/models
           cp -a "$(python -c "import sys; print(sys.prefix)")/." ci-resources/python/
-          # basic-pitch model
-          curl -L -o ci-resources/models/basic_pitch_quant.onnx "https://github.com/spotify/basic-pitch/releases/download/v0.3.0/basic_pitch_quant.onnx" || true
+          node scripts/builtin-dettato.cjs --download
+          cp -R resources/models/dettato ci-resources/models/
           # piano model
           curl -L -o ci-resources/models/piano_transcription_model.pth "https://zenodo.org/record/4034264/files/CRNN_note_F1%3D0.9677_pedal_F1%3D0.9186.pth?download=1" || true
 

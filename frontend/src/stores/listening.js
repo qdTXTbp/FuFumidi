@@ -1,3 +1,4 @@
+import { guideActions } from '../core/guide_actions.js';
 import { defineStore } from 'pinia';
 import { markRaw } from 'vue';
 import {reorderVisible,sameOrder} from '../core/list-reorder.js';
@@ -24,7 +25,7 @@ const sortText=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 const toItem=row=>({id:row.id,kind:'audio',name:row.title||row.displayName,song:null,audio:markRaw(row),
   meta:{fp:row.fp,size:row.size,path:row.path,dur:row.duration,time:row.added}});
 const asRow=s=>s.audio||{id:s.id,legacy:true,title:s.name,displayName:s.name,added:s.meta?.time||0,
-  duration:s.meta?.dur||0,size:s.meta?.size,fp:s.meta?.fp,path:s.meta?.path||'',artist:'',tags:''};
+  duration:s.meta?.dur||0,size:s.meta?.size,fp:s.meta?.fp,versions:s.versions,path:s.meta?.path||'',artist:'',tags:''};
 
 function audioErrorText(code) {
   const msg={linkChanged:t('原音频或 MIDI 已变更，请重新关联'),AUDIO_RELOCATE:t('文件已移动或已更改'),AUDIO_CHANGED:t('文件内容与原记录不同'),
@@ -475,6 +476,7 @@ export const useListening=defineStore('listening',{
       else if(r.count)useAppStore().toast(t('已导出')+' '+r.count,'ok');
     },
     async ingest(kind='files',files,destination){
+      const request=Symbol(), guided=guideActions.begin('library.local',request);
       const app=useAppStore();
       if(this.loading||this.locked||!this.ready){
         if(kind==='drop')app.toast(this.locked?t('音频曲库暂时只读'):t('当前任务进行中，请稍后重试'),'warn');
@@ -498,7 +500,7 @@ export const useListening=defineStore('listening',{
           else {items.set(row.id,item);added.push(item);}
           ids.add(row.id);delete this.missing[row.id];
         }
-        if(added.length)app.songs.push(...added);
+        if(added.length){app.songs.push(...added);guided(request);}
       });
       try{
         const res=kind==='drop'?await api().drop(files,this.prefs.copy):await api().import(kind,this.prefs.copy);

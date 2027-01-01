@@ -22,7 +22,7 @@ function pruneOmrRuns(fs, path) {
 
 
 function registerScoreIpc({ ipcMain, dialog, BrowserWindow, app, path, fs, spawnEngine }) {
-  require('./score-stream').registerPageJobs({ipcMain,dialog,app});
+  require('./score-stream').registerPageJobs({ipcMain,dialog,app,tempDir:()=>Paths.tempDir(),BrowserWindow});
   ipcMain.handle('score:exportPngZip', async (evt, opts) => {
     try {
       if (!opts || !Array.isArray(opts.tiles) || !opts.tiles.length) return { ok: false, error: 'empty tiles' };

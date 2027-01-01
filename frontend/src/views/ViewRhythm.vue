@@ -1,5 +1,6 @@
 <script setup>
-import { ref, watch, nextTick, defineAsyncComponent, onDeactivated, onBeforeUnmount } from 'vue';
+import { reduceViewMotion, warmView } from '../core/view-switch.js';
+import { h, ref, watch, nextTick, defineAsyncComponent, onDeactivated, onBeforeUnmount } from 'vue';
 import { t } from '../core/i18n.js';
 import { label } from '../core/rhythm/labels.js';
 import { useRhythm } from '../components/rhythm/useRhythm.js';
@@ -10,13 +11,21 @@ import RhythmLibrary from '../components/rhythm/RhythmLibrary.vue';
 import RhythmSequence from '../components/rhythm/RhythmSequence.vue';
 import RhythmStage from '../components/rhythm/RhythmStage.vue';
 import RhythmResult from '../components/rhythm/RhythmResult.vue';
-const pages={
-  library:RhythmLibrary,
-  themes:defineAsyncComponent(()=>import('../components/rhythm/RhythmThemes.vue')),
-  studio:defineAsyncComponent(()=>import('../components/rhythm/RhythmStudio.vue')),
-  community:defineAsyncComponent(()=>import('../components/rhythm/RhythmCommunity.vue')),
-  history:defineAsyncComponent(()=>import('../components/rhythm/RhythmHistory.vue'))
+const pageLoaders = {
+  themes: () => import('../components/rhythm/RhythmThemes.vue'),
+  studio: () => import('../components/rhythm/RhythmStudio.vue'),
+  community: () => import('../components/rhythm/RhythmCommunity.vue'),
+  history: () => import('../components/rhythm/RhythmHistory.vue'),
 };
+const pages = { library: RhythmLibrary };
+// Keep a real panel in the accessibility tree during the first lazy import.
+for (const [id, loader] of Object.entries(pageLoaders)) {
+  pages[id] = defineAsyncComponent({
+    loader, delay: 0,
+    loadingComponent: () => h('div', { class: 'rh-empty', role: 'status', 'aria-busy': 'true' },
+      [h(Icon, { name: icons[id], size: 18 }), ' ', label(id), ' · ', t('加载中…')]),
+  });
+}
 const icons={library:'music',themes:'palette',studio:'edit',community:'cloud',history:'chart'};
 const keys=Object.keys(pages);
 const PublishDialog=defineAsyncComponent(()=>import('../components/rhythm/RhythmSubmit.vue'));
@@ -87,13 +96,13 @@ watch(()=>r.tab,async(key,previous)=>{
   if(main)main.scrollTop=0;
   if(panel.value){
     panel.value.scrollTop=0;
-    if(!r.o.reduceMotion&&!r.run&&!r.result&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+    if(!r.o.reduceMotion&&!r.run&&!r.result&&!reduceViewMotion(document)){
       const direction=keys.indexOf(key)>keys.indexOf(previous)?1:-1;
       const easing='cubic-bezier(.18,.8,.22,1)';
       arrival=panel.value.animate([
-        {opacity:.52,translate:direction*18+'px 3px'},
-        {opacity:1,translate:'0 0'}
-      ],{duration:245,easing});
+        {opacity:.86},
+      {opacity:1}
+      ],{duration:140,easing});
       turn=view.value?.querySelector('.rh-brand-disc')?.animate([
         {rotate:direction*-52+'deg',scale:'.9'},
         {rotate:'0deg',scale:'1'}
@@ -114,7 +123,7 @@ function navigate(e,i){
 }
 </script>
 <template>
-  <div ref="view" class="group-page rh-scope rh-page" :class="{'rh-expanded':wide,'rh-still':r.o.reduceMotion||r.run||r.result}"
+  <div ref="view" class="group-page rh-scope rh-page" :data-guide-options="!!r.settingsPage" :data-guide-run="!!r.run" :data-guide-keys="!!guide" :class="{'rh-expanded':wide,'rh-still':r.o.reduceMotion||r.run||r.result}"
     :data-section="r.tab" :style="libraryInk" @keydown="escape">
     <RhythmBackdrop/>
     <div class="rh-toolbar" :inert="r.run||r.result?true:undefined">
@@ -126,7 +135,8 @@ function navigate(e,i){
     <div class="group-tabs rh-tabs" role="tablist" :aria-label="t('音游')" v-slide-tabs>
       <button v-for="(key,i) in keys" :key="key" :class="['gp-tab',{on:key===r.tab}]" role="tab"
         :tabindex="r.tab===key?0:-1" :aria-selected="key===r.tab" :id="'rh-tab-'+key" aria-controls="rh-panel"
-        @keydown="navigate($event,i)" data-no-sfx @click="enterSection(key)"><Icon :name="icons[key]" :size="15"/>{{label(key)}}</button>
+        @pointerenter="warmView(pageLoaders[key])" @focus="warmView(pageLoaders[key])"
+              @keydown="navigate($event,i)" data-no-sfx @click="enterSection(key)"><Icon :name="icons[key]" :size="15"/>{{label(key)}}</button>
     </div>
     <div class="rh-tools">
       <button type="button" class="rh-tool" @click="showGuide" :aria-label="t('演奏指南')" :title="t('演奏指南')" :disabled="!r.ready" data-rhythm-guide><Icon name="help" :size="18"/></button>

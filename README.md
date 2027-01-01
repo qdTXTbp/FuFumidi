@@ -6,6 +6,8 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
+**[7.8.6 candidate notes (Chinese)](scripts/release-notes-v7.8.6.md)** · Local verification is in progress. Public downloads still point to the stable release.
+
 **[7.8.5 release notes (Chinese)](scripts/release-notes-v7.8.5.md)** · Audio stays local. Back up existing projects before updating. The new `.fufu` format cannot open older projects.
 
 [About](#about) | [Features](#features) | [Transcriber](#transcriber) | [Voices](#singing-voice-conversion-and-dialogue) | [Editor](#editor) | [Playback](#playback-and-visualization) | [Analysis](#analysis) | [Score](#score) | [Conversion](#conversion-and-video-export) | [Film Scoring](#film-scoring) | [Offline Runtime](#offline-runtime) | [Architecture](#architecture) | [Layout](#repository-layout) | [Getting Started](#getting-started) | [Building](#building-and-packaging) | [Testing](#testing) | [Plugins](#plugins) | [CI](#continuous-integration) | [Credits](#credits) | [License](#license) | [Star History](#star-history)
@@ -71,9 +73,9 @@ Back up projects, drafts, voicebanks and source recordings before opening **Sett
 
 Default shortcuts include `Ctrl+T` to choose a song, `Ctrl+W` to close, `Ctrl+Shift+T` to reopen, and `Ctrl+Tab` or `Ctrl+Shift+Tab` to cycle. `Ctrl+K` opens the command palette.
 
-**Transcription and scores.** If Basic Pitch adds weak octave echoes, try **Reduce false octaves** on a short passage. Leave it off for deliberate octave doubling. Export MusicXML from Convert to share melodic parts, lyrics, tempo changes, key and meter. The full score omits drums and markers.
+**Transcription and scores.** Dettato 2.0.1 works offline. Confirm the model before resuming an older queue. Export MusicXML from Convert to share melodic parts, lyrics, tempo changes, key and meter. The full score omits drums and markers.
 
-**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML accelerates compatible ONNX models such as Basic Pitch. The Piano CRNN ONNX option runs on CPU. Check the [device guide](docs/gpu.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Install GPU packages separately. Use Settings → Updates to update the app.
+**GPU support.** Choose CUDA for NVIDIA, ROCm for supported AMD devices or XPU for supported Intel devices. DirectML accelerates compatible ONNX models. The Piano CRNN ONNX option runs on CPU. Check the [device guide](docs/gpu.md) and [GPU packages](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2). Model, driver and device support vary. Check the backend reported by the task. Install GPU packages separately. Use Settings → Updates to update the app.
 
 **What leaves your computer?** Built-in transcription and editing run locally. Updates, optional downloads, online plugin listings and cloud sync use the network. The assistant is off by default. If you select a remote provider and confirm a job, prompts or selected audio are sent to that provider and charges may apply. A custom adapter controls its own network access.
 
@@ -130,7 +132,7 @@ Install optional models under **Resources → Model Manager**. Once the models a
 
 | Mode | Models | Use |
 | --- | --- | --- |
-| Universal | Basic Pitch, MuScriptor, Dettato, YourMT3+, MIROS | Transcribe multiple instruments. Depending on the model, adjust onsets, velocity, silence filtering and drum review. |
+| Universal | Dettato, MuScriptor, YourMT3+, MIROS | Transcribe multiple instruments. Depending on the model, adjust onsets, velocity, silence filtering and drum review. |
 | Piano | Piano CRNN, CRNN ONNX (CPU), Aria-AMT, Transkun, hFT-Transformer | Check quiet passages, repeated notes and legato. Pedal controls depend on the model. |
 | Audio processing | Demucs, SCNet Tran Small, SCNet Masked Small and others | Separate or restore audio. Both SCNet models produce vocals, drums, bass and a fourth stem for the remaining instruments. |
 
@@ -141,8 +143,8 @@ For images and PDFs, select pages and preview the recognized score. [Notelia](ht
 The engine layer is spread across a small family of Python modules so a specific transcriber can be swapped without touching the UI:
 
 - `engine/engine.py` - front door and dispatch.
-- `engine/engine_basic.py`, `engine/engine_muscriptor.py`, `engine/engine_aria.py`, `engine/engine_pt.py`, `engine/engine_transkun.py` - per-model inference; `engine/engine_msst.py` - MSST source separation.
-- `engine/pause_gate.py` - the file-flag pause/resume gate shared by every streaming transcriber (MuScriptor token stream, basic-pitch window generator, the batched piano forward loop).
+- `engine/engine_dettato.py`, `engine/engine_muscriptor.py`, `engine/engine_aria.py`, `engine/engine_pt.py`, `engine/engine_transkun.py` - per-model inference; `engine/engine_msst.py` - MSST source separation.
+- `engine/pause_gate.py` - the file-flag pause/resume gate shared by every streaming transcriber (MuScriptor token stream, Dettato segment boundaries, the batched piano forward loop).
 - `engine/engine_gpu.py` detects devices and selects available inference backends.
 - `engine/smart_midi.py` - post-transcription correction and smart cleanup.
 - `engine/midi_post.py`, `engine/midi_edit.py` - shared MIDI utilities used by the editor and by plugins.
@@ -266,7 +268,7 @@ The visualization inside the video is one of the four styles above, so the same 
 ## Offline Runtime
 
 - The full installer includes Python and core models. Installed models can run locally without a connection.
-- The base installer ships only the basic-pitch model and downloads additional models on first use, so it is much smaller.
+- The base installer includes Dettato 2.0.1 and the CPU inference runtime. GPU support and other models are optional.
 - `engine/deps.py` performs a dependency check on startup and can auto-repair a broken environment.
 - An integrity check runs in the background at startup and surfaces a warning banner plus a one-click repair action in the Settings view.
 - A SQLite database (`main/db.js`) persists settings, playlists and plugin state locally.
@@ -366,7 +368,7 @@ npm ci
 # Full installer (Python + core models)
 npm run dist:win
 
-# Base installer (basic-pitch only)
+# Base installer (Dettato and CPU Torch)
 npx --no-install electron-builder --config electron-builder.base.yml
 
 # Source archive (7z -mx9)
@@ -379,7 +381,7 @@ npm run build:rust
 Before running any of the installer commands, place the large binaries in the expected locations. The build scripts assume:
 
 - `resources/` - Python runtime, `elevate.exe`, and any platform-specific helpers.
-- `models/` - transcription model weights (basic-pitch, piano transcriber, Demucs).
+- `models/` - transcription model weights (Dettato, piano transcriber, Demucs).
 
 Both `resources/` and `models/` are listed in `.gitignore` because they are large.
 
@@ -493,7 +495,7 @@ texts for the bundled components are next to the files they cover and are listed
 
 ### Transcription, separation and analysis models
 
-- [basic-pitch](https://github.com/spotify/basic-pitch) (Spotify) — general audio-to-MIDI, bundled ONNX model
+- [Dettato](https://github.com/kobimusic/dettato) by KobiMusic provides four-stage transcription under Apache-2.0.
 - [piano-transcription-inference](https://github.com/qiuqiangkong/piano_transcription_inference) / the CRNN model
   published on [Zenodo](https://zenodo.org/record/4034264) — the piano-specific transcriber
 - [Dettato](https://github.com/kobimusic/dettato) for multi-instrument transcription and [Piano CRNN ONNX](https://huggingface.co/stelee/piano-transcription-onnx) for piano

@@ -1,4 +1,6 @@
 import { noteWindow } from './note_window.js';
+import { pageForBar } from './notation-data.js';
+import { scoreHeights } from './score-lru.js';
 
 const svgNS = 'http://www.w3.org/2000/svg';
 
@@ -33,7 +35,8 @@ function element(tag, attrs) {
 
 function barGeometry(bar, measure, noteMap, tpb) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  for (const line of bar.querySelectorAll(':scope > .staff > path')) {
+  if(bar.dataset.bounds)[left,top,right,bottom]=bar.dataset.bounds.split(',').map(Number);
+  else for (const line of bar.querySelectorAll(':scope > .staff > path')) {
     const m = /^M(-?[\d.]+) +(-?[\d.]+) L(-?[\d.]+) +(-?[\d.]+)$/.exec(line.getAttribute('d'));
     if (!m || m[2] !== m[4]) continue;
     left = Math.min(left,+m[1]); right = Math.max(right,+m[3]);
@@ -44,6 +47,7 @@ function barGeometry(bar, measure, noteMap, tpb) {
   for (const n of bar.querySelectorAll('.note')) {
     const tick = noteMap.get(n.id)?.tick;
     if (tick == null || positions.has(tick)) continue;
+    if(n.dataset.x){positions.set(tick,Number(n.dataset.x));continue;}
     const m = /^translate\((-?[\d.]+)/.exec(n.querySelector('.notehead use')?.getAttribute('transform') || '');
     if (m) positions.set(tick,+m[1]+90);
   }
@@ -72,9 +76,106 @@ export function pageInfo(svg) {
 
 // Keep SVG source for printing. Only adjacent pages need live DOM nodes,
 // their click targets, measure geometry and the playback index.
-export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 480) {
-  const pages = [], bars = [], mounted = new Map();
-  let activeBar, cursor, single = false;
+export function createScoreViewport(el, meters, noteMap, expectedPages, tpb=480, demand=null) {
+  const pages=[], fields=new Map(), mounted=new Map();
+  let activeBar, cursor, single=false,range=null, anchor=0;
+  let heights, topGap, bottomGap, pending=[], busy=false;
+  const shells=new Set();
+  // Only mounted measures keep DOM state. Unseen measures need one binary
+  // lookup into the worker's packed breakpoints, not a full object array.
+  const bars=demand?new Proxy({length:demand.breaks[expectedPages]},{
+    get(obj,key){
+      if(typeof key==='symbol'||key in obj)return obj[key];
+      const i=Number(key);
+      if(Number.isInteger(i)&&i>=0&&i<obj.length)return fields.get(i)||{page:pageForBar(demand.breaks,i)};
+    }
+  }):[];
+  if(demand){
+    for(let i=0;i<expectedPages;i++){
+      const first=demand.breaks[i];
+      pages.push({first,count:demand.breaks[i+1]-first});
+    }
+    const estimate=Math.max(20,Math.min(demand.estimate,12000000/expectedPages));
+    heights=scoreHeights(expectedPages,estimate);
+    topGap=document.createElement('div');
+    bottomGap=document.createElement('div');
+    el.replaceChildren(topGap,bottomGap);
+    el.classList.remove('fu-paged');
+  }
+  function gaps(){
+    const a=Math.min(...shells),b=Math.max(...shells)+1;
+    topGap.style.height=(single?0:heights.top(a))+'px';
+    bottomGap.style.height=(single?0:heights.top(expectedPages)-heights.top(b))+'px';
+  }
+  function install(i,data){
+    const p=pages[i];
+    if(!p.sheet||mounted.has(i))return;
+    const {width,height,count}=pageInfo(data.svg);
+    if(count!==p.count)throw Error('Incomplete page · '+(i+1));
+    const size=height*Math.min(1,demand.width/width);
+    const delta=heights.set(i,size+10);
+    p.sheet.style.height=size+'px';
+    p.info=data.map;
+    for(const [k,v] of data.map)noteMap.set(k,v);
+    p.svg=data.svg;
+    mount(i);
+    p.svg=null;
+    if(!single&&i<anchor&&delta)demand.scroll.scrollTop+=delta;
+    select(range);
+    demand.metrics?.(i,data);
+  }
+  async function pump(){
+    if(busy)return;
+    busy=true;
+    try{
+      while(pending.length&&demand.valid()){
+        const i=pending.shift();
+        if(mounted.has(i))continue;
+        try{
+          const data=await demand.read(i,()=>demand.valid()&&shells.has(i));
+          if(!demand.valid()||!shells.has(i))continue;
+          install(i,data);
+          demand.changed(i);
+        }catch(e){
+          if(demand.valid()&&e.name!=='AbortError'&&shells.has(i))demand.error(e,i);
+        }
+      }
+    }finally{busy=false;}
+  }
+  function windowAt(index,end){
+    anchor=index;
+    const a=Math.max(0,index-1),b=Math.min(expectedPages-1,Math.max(index,Math.min(end,index+3))+1);
+    for(const old of shells)if(old<a||old>b){
+      if(mounted.has(old))unmount(old);
+      pages[old].sheet.remove();
+      pages[old].sheet=null;
+      shells.delete(old);
+    }
+    let after=bottomGap;
+    for(let i=b;i>=a;--i){
+      const p=pages[i];
+      if(!p.sheet){
+        const node=p.sheet=document.createElement('div');
+        node.className='score-sheet';
+        node.style.margin=single?'0':'0 0 10px';
+        node.style.height=Math.max(1,heights.heights[i]-10)+'px';
+        node.dataset.page=String(i+1);
+        el.insertBefore(node,after);
+        shells.add(i);
+      }
+      p.sheet.classList.toggle('sheet-visible',i===index);
+      after=p.sheet;
+    }
+    gaps();
+    pending=[];
+    for(const i of [index,...Array.from({length:b-index},(_,k)=>index+k+1),index-1]){
+      if(i<0||mounted.has(i))continue;
+      const data=demand.peek(i);
+      if(data)install(i,data);
+      else pending.push(i);
+    }
+    pump();
+  }
   function append(svg) {
     const {width,height,count} = pageInfo(svg);
     const sheet = document.createElement('div');
@@ -94,7 +195,8 @@ export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 48
     const notes = [];
     let i = first;
     for (const bar of sheet.querySelectorAll('.measure')) {
-      const entry = bars[i];
+      const entry=bars[i];
+      if(demand)fields.set(i,entry);
       entry.line = bar.closest('.system') || bar;
       entry.node = bar;
       if (i < meters.count) {
@@ -121,13 +223,18 @@ export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 48
     sheet.classList.remove('sheet-visible');
     sheet.replaceChildren();
     mounted.delete(index);
-    for (let i = first; i < first+count; ++i) bars[i] = { page:index };
+    if(demand){
+      for(let i=first;i<first+count;i++)fields.delete(i);
+      for(const k of pages[index].info.keys())noteMap.delete(k);
+      pages[index].info=null;
+    }else for(let i=first;i<first+count;i++)bars[i]={page:index};
   }
   function show(index, paged, end = index) {
     if (single !== paged) {
       single = paged;
       el.classList.toggle('fu-paged',paged);
     }
+    if(demand){windowAt(index,end);return;}
     const radius = expectedPages <= 5 ? expectedPages : 1;
     const a = Math.max(index-radius,0), b = Math.min(end+radius,pages.length-1);
     for (const old of mounted.keys()) {
@@ -139,6 +246,7 @@ export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 48
     }
   }
   function pageAt(clientY) {
+    if(demand)return heights.at(clientY-el.getBoundingClientRect().top);
     let lo = 0, hi = pages.length;
     while (lo+1 < hi) {
       const mid = (lo+hi) >> 1;
@@ -161,7 +269,8 @@ export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 48
     }
     if (cursor) cursor.setAttribute('transform','translate('+Math.round(bar.geom.xAt(tick))+',0)');
   }
-  function select(range) {
+  function select(value) {
+    range=value;
     for (const i of mounted.keys()) {
       const {first,count} = pages[i];
       for (let n=first; n<first+count && n<meters.count; n++) {
@@ -202,5 +311,5 @@ export function createScoreViewport(el, meters, noteMap, expectedPages, tpb = 48
     }
     return best;
   }
-  return { append, show, pageAt, visit, mark, select, box, barAt, bars, pages, noteMap };
+  return {append,show,pageAt,visit,mark,select,box,barAt,bars,pages,noteMap,read:demand?.read};
 }

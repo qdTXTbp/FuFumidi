@@ -10,7 +10,7 @@ const { vocoders } = require('../main/singing-resources');
 
 let root;
 for (const [name, exports] of Object.entries({
-  paths: { tempDir: () => root, diffsingerRoot: () => root, diffsingerVoicebanksDir: () => root, voicebanksDir: () => root },
+  paths: { bundledModelsDir: () => path.join(root, 'bundled'), tempDir: () => root, diffsingerRoot: () => root, diffsingerVoicebanksDir: () => root, voicebanksDir: () => root },
   settings: { readSettings: () => ({}) },
   log: { write() {} },
   rvc: { list: () => [] },

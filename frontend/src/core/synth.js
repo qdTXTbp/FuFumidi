@@ -1,4 +1,6 @@
 // Web Audio 合成引擎 + 播放器调度（从 legacy FuFumidi.html 抽取，保持行为一致）
+import { initialSource, requestSource, selectPreset, audition, resolvePreset } from './soundfont-source.js';
+import { PIANO_PARTIALS, shortPianoWave } from './piano-wave.js';
 import { clamp, midiFreq } from './util.js';
 import { t } from './i18n.js';
 import { activeVoice, modelVoice, SYNTH_MODELS, voiceSettings } from './synth_voice.js';
@@ -7,29 +9,43 @@ import { activeVoice, modelVoice, SYNTH_MODELS, voiceSettings } from './synth_vo
 // FluidSynth 的混响与合唱**默认开启**，而 BASSMIDI 两项默认关闭——同一个音色库
 // 在两端因此听感不同（PC 更"湿"、有空间感与轻微失谐，手机端干净贴耳；
 // 单声道音色库如 FluidR3 Mono 尤其明显）。这里显式关闭，让两端听到的是同一个声音。
-export const SF2_SYNTH_SETTINGS = { reverbActive: false, chorusActive: false };
+export const SF2_SYNTH_SETTINGS = { reverbActive: false, chorusActive: false, midiChannelCount:32 };
 
 // 读出 SF2/SF3 里的 (bank, preset) 清单：SF3 只有采样数据是 Vorbis 压缩，
 // 预设头（phdr）与 SF2 完全相同，可直接扫。失败时返回空集合，
 // resolveSf2Bank 会因此始终退回 0 号库（等价于不做库选择，不会更差）。
 // 离线导出渲染（sf2render.js）复用同一份实现，保证导出与播放一致。
 export function indexSf2Presets(buf) {
-  const set = new Set();
-  try {
-    const b = new Uint8Array(buf);
-    // 找 'phdr' 标签（RIFF 结构：[4 字节 id][4 字节长度][数据]）
-    let at = -1;
-    for (let i = 0, n = b.length - 4; i < n; i++) {
-      if (b[i] === 0x70 && b[i + 1] === 0x68 && b[i + 2] === 0x64 && b[i + 3] === 0x72) { at = i; break; }
+  const set=new Set(), names=new Map();
+  Object.defineProperty(set,'names',{value:names});
+  const b=buf instanceof Uint8Array?buf:new Uint8Array(buf);
+  const dv=new DataView(b.buffer,b.byteOffset,b.byteLength);
+  const tag=i=>String.fromCharCode(b[i],b[i+1],b[i+2],b[i+3]);
+  if(b.length<12 || tag(0)!=='RIFF' || tag(8)!=='sfbk')return set;
+  // Skip sample payloads. An accidental phdr in PCM is not a preset table.
+  for(let i=12;i+12<=b.length;){
+    const size=dv.getUint32(i+4,true), end=i+8+size;
+    if(end>b.length)break;
+    if(tag(i)==='LIST' && tag(i+8)==='pdta'){
+      for(let j=i+12;j+8<=end;){
+        const n=dv.getUint32(j+4,true);
+        if(j+8+n>end)break;
+        if(tag(j)==='phdr' && n%38===0 && n>=76){
+          const decode=new TextDecoder('utf-8');
+          for(let o=j+8;o<j+8+n-38;o+=38){
+            const program=dv.getUint16(o+20,true);
+            if(program>127)continue;
+            const key=dv.getUint16(o+22,true)*128+program;
+            names.set(key,decode.decode(b.subarray(o,o+20)).split('\0')[0].trim());
+            set.add(key);
+          }
+          return set;
+        }
+        j+=8+n+(n&1);
+      }
     }
-    if (at < 0) return set;
-    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    const count = Math.floor(dv.getUint32(at + 4, true) / 38) - 1;   // 每条 38 字节，末条是终止记录
-    for (let k = 0; k < count; k++) {
-      const o = at + 8 + k * 38;
-      set.add(dv.getUint16(o + 22, true) * 128 + dv.getUint16(o + 20, true));   // bank * 128 + preset
-    }
-  } catch (e) { /* 解析失败按“未知”处理 */ }
+    i=end+(size&1);
+  }
   return set;
 }
 
@@ -45,6 +61,10 @@ export function resolveSf2Bank(presets, bank, prog) {
   if (!known) return { bank: 0, prog: p };          // 清单没解析出来：不做猜测，保持原行为
   if (b && presets.has(b * 128 + p)) return { bank: b, prog: p };
   if (presets.has(p)) return { bank: 0, prog: p };
+  if(!presets.has(0)){
+    const picked=resolvePreset(presets,p);
+    if(picked)return {bank:picked.bank,prog:picked.program};
+  }
   return { bank: 0, prog: 0 };
 }
 
@@ -186,7 +206,16 @@ export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend
     // 改进的三角钢琴：非谐波泛音 + 低频衰减 + 低通柔化 + 自然延音
     const g = voiceEnv(ctx, time, out, { a: .0018, d: clamp(.4 + 70 / freq, .12, 1.6), s: .025, r: .38, peak, end: endTime });
     const lp = mkFilter('lowpass', Math.min(6800, 900 + freq * 3.2), 0.5, g);
-    for (const [m, amp] of [[1, 1], [1.98, .52], [3.01, .3], [4.02, .18], [5.0, .12], [6.02, .08], [8.01, .05]]) {
+    const wave = shortPianoWave(ctx, freq, tStop - time);
+    if (wave) {
+      const key = ctx.createBufferSource();
+      key.buffer = wave;
+      key.connect(lp);
+      key.start(time);
+      reg(key);
+      return;
+    }
+    for (const [m, amp] of PIANO_PARTIALS) {
       const o = mkOsc('sine', freq * m);
       const og = ctx.createGain(); og.gain.value = amp;
       o.connect(og); og.connect(lp);
@@ -330,6 +359,9 @@ export function playVoice(ctx, time, midi, vel, preset, out, endTime, live, bend
 /* 合成器：多轨混音 + 路由 */
 export class Synth {
   constructor(ctx) {
+    this.soundfont=initialSource();
+    this._manual=new Map();
+    this._sf2Id=null;
     this.ctx = ctx;
     this.master = ctx.createGain(); this.master.gain.value = 0.85;
     this.analyser = ctx.createAnalyser();
@@ -445,26 +477,21 @@ export class Synth {
   }
   // 指定加载的音色：'internal'（内置合成器）或 SF2 来源（网页相对路径 / 桌面绝对路径 / URL）。
   // 由音色工坊切换并持久化（settings.active_soundfont）。
-  async setSoundfont(source) {
-    // 内置合成器：不加载 SF2，回退到 Web Audio playVoice 预设
-    if (!source || source === 'internal') {
-      if (this.sf2Loading) { try { await this.sf2Loading; } catch {} }
-      this.clearSf2();
-      return { ok: true, using: 'internal' };
+  setSoundfont(source,options) { return requestSource(this,source,options); }
+  selectManualPreset(key) { return selectPreset(this,key); }
+  audition(note,velocity,options) { return audition(this,note,velocity,options); }
+  releaseManual() {
+    for (const h of this._manual?.values?.() || []) h.stop(true);
+    this._manual?.clear();
+    if(this.sf2)for(const ch of [16,17]){
+      try { this.sf2.midiAllSoundsOff?.(ch); } catch {}
     }
-    if (this.sf2Loading) { try { await this.sf2Loading; } catch (e) {} }
-    const task = this._loadSf2From(source)
-      .then((r) => { this.sf2Loading = null; return r; })
-      .catch((e) => {
-        console.warn('[synth] SF2 加载失败，回退内置合成器：', e && e.message || e);
-        this.clearSf2();
-        this.sf2Loading = null;
-        return { ok: false, using: 'internal', error: String(e && e.message || e) };
-      });
-    this.sf2Loading = task;
-    return task;
   }
+
   clearSf2() {
+    this.releaseManual();
+    for(const timer of this._sf2Pending||[])clearTimeout(timer);
+    this._sf2Pending=[];
     if (this.sf2Seq) {
       // 停掉 worklet 内的音序器时钟并清空未分发事件（换音色/回退内置前）
       try { if (this.sf2) this.sf2.callFunction('__fuSeqClockStop', null).catch(() => {}); } catch (e) {}
@@ -481,6 +508,9 @@ export class Synth {
     this._seqClockMute = null;
     try { if (this.sf2Node) this.sf2Node.disconnect(); } catch (e) {}
     this.sf2Node = null;
+    try { this.sf2?.close?.(); } catch {}
+    this._sf2Presets=null;
+    this._sf2Id=null;
     this.sf2 = null;
     this.sf2Ready = false;
     this._sf2ChProg = [];
@@ -571,37 +601,44 @@ export class Synth {
     this._workletModulesLoading.catch(() => { this._workletModulesLoading = null; }); // 失败允许重试
     return this._workletModulesLoading;
   }
-  async _loadSf2From(source) {
-    // ★ .sf3 已重新支持：主进程 file:readSoundFont 会先用引擎侧 sf3tool.py 把 sf3
-    //   解码转成标准 sf2（缓存 <原名>.conv.sf2，源更新自动重转），前端拿到的永远是
-    //   可解码的 sf2。此前「直接拒掉 sf3」是因为 wasm 里的 fluid_stat 是桩、sf3 采样
-    //   解不出来（装载成功但永远无声）——现在在装载前就转换掉了。
+  async _loadSf2From(source, current=()=>true) {
     const buf = await this._readSf2Buffer(source);
-    if (!buf) { this.clearSf2(); return { ok: false, using: 'internal', error: t('无法读取音色文件') }; }
-    // 大音色解析时会在主线程占用一小段时间；上限与主进程 file:readSoundFont 一致(512MB)。
-    // 覆盖店内可下载的 FluidR3/Arachno(~141MB)、SGM(~300MB) 与 6 力度层的 Salamander(449.7MB)。
-    // ★ 这个上限的真正原因是 FluidSynth 是 wasm 构建、堆上限 2GiB：更大的音色在 FluidSynth
-    //   解码采样时就会爆堆（MEMFS 副本 + 解码数据 ≈ 2 倍文件体积），在音频线程上会直接崩。
-    //   所以宁可在这里明确拒绝，也不要塞进合成器后崩；要发更大的音色必须先做子集（见
-    //   scripts/sf2-subset.py，Salamander 就是这么从 1.18GB 降到 449.7MB 的）。
-    const MAX_SF2 = 512 * 1024 * 1024;
-    if (buf.byteLength > MAX_SF2) {
-      this.clearSf2();
-      return { ok: false, using: 'internal', error: t('音色包过大（>') + Math.round(MAX_SF2 / 1048576) + 'MB' + t('），超出当前合成器可承载范围，请改用内置音色或更小的音色包。') };
+    if (!current()) return { ok:false, superseded:true };
+    if (!buf) throw Error(t('无法读取音色文件'));
+    const limit = 512 * 1024 * 1024;
+    if (buf.byteLength>limit) throw Error(t('该音色超出加载上限（512MB），暂不支持启用'));
+    const presets=indexSf2Presets(buf);
+    if(!presets.size) throw Error(t('音色库没有可用预设'));
+    if(this.sf2 && this.sf2Ready && Number.isInteger(this._sf2Id)) {
+      // A worklet's sequencer clock is shared. Keep it alive while decoding
+      // another bank, and only unload the previous id after a successful swap.
+      const sf=this.sf2, previous=this._sf2Id;
+      const next=await sf.loadSFont(new Uint8Array(buf));
+      if (!Number.isInteger(next) || next<0) throw Error(t('音色不可用'));
+      if (!current() || sf!==this.sf2) {
+        try{await sf.unloadSFontAsync(next);}catch{}
+        return {ok:false,superseded:true};
+      }
+      this.releaseManual();
+      this._sf2Id=next;
+      this._sf2Presets=presets;
+      this._sf2ChBank=[];this._sf2ChProg=[];this._sf2DrumCh=[];this._knownCh.clear();
+      // Do not block a newer request while FluidSynth releases old samples.
+      try{Promise.resolve(sf.unloadSFontAsync(previous)).catch(()=>{});}catch{}
+      return {ok:true,source,using:'sf2',mode:this.soundfont.backend};
     }
-    // 记下这份音色库里实际存在的 (bank, preset)：回放时若文件指定的库号库里没有，
-    // 就退回 0 号库（见 _sf2ProgramFor），避免 FluidSynth 选不到音色而沿用上一音色。
-    this._sf2Presets = indexSf2Presets(buf);
-    // 首选 AudioWorklet
+    let result;
     try {
-      const r = await this._loadSf2Worklet(buf, source);
-      if (r) return r;
-    } catch (e) {
-      console.warn('[synth] AudioWorklet 合成器初始化失败，回退 ScriptProcessor：', e && e.message || e);
+      result=await this._loadSf2Worklet(buf,source);
+    }catch(e) {
+      this.clearSf2();
+      console.warn('[synth] AudioWorklet',e?.message);
     }
-    // 回退 ScriptProcessor
-    return this._loadSf2ScriptProcessor(buf, source);
+    if(!result && current())result=await this._loadSf2ScriptProcessor(buf,source);
+    if(result?.ok)this._sf2Presets=presets;
+    return result;
   }
+
   async _loadSf2Worklet(buf, source) {
     // ★ 会话级封禁：探测漏网/装载后实测发现毒化时由 audio.js 的自愈写入，
     //   本次会话内不再尝试 worklet 路径（毒化是概率性的，探测通过也不保险）。
@@ -620,7 +657,7 @@ export class Synth {
     try {
       node.connect(this.master);
       // SF2 在 worklet 堆内加载（loadSFont 返回 Promise，缓冲经 structured clone 传入）
-      await syn.loadSFont(new Uint8Array(buf));
+      this._sf2Id=await syn.loadSFont(new Uint8Array(buf));
     } catch (e) {
       try { node.disconnect(); } catch (e2) {}
       throw e;
@@ -723,7 +760,8 @@ export class Synth {
     // 回退路径：缓冲越大越能扛主线程抖动（8192≈186ms）；正常情况不会走到这里
     const node = syn.createAudioNode(this.ctx, 8192);
     node.connect(this.master);
-    await syn.loadSFont(new Uint8Array(buf));
+    try { this._sf2Id=await syn.loadSFont(new Uint8Array(buf)); }
+    catch (e) { node.disconnect();syn.close?.();throw e; }
     this.sf2 = syn;
     this.sf2Node = node;
     this.sf2Ready = true;
@@ -797,11 +835,28 @@ export class Synth {
     if (!!this._sf2DrumCh[ch] === want) return;
     try { this.sf2.midiSetChannelType(ch, want); } catch (e) {}
     this._sf2DrumCh[ch] = want;
+    // Changing a channel's type resets its bank inside FluidSynth.
+    if (this._sf2ChBank) this._sf2ChBank[ch] = undefined;
+    if (this._sf2ChProg) this._sf2ChProg[ch] = undefined;
   }
-  // 音序器路径：CC0（库号）先于 programchange，二者同一 tick（音序器对同一时刻按写入顺序分发）
+  // Select the exact SF2 preset in one event. CC0 is device-mode dependent:
+  // some backends treat it as the high bits of a 14-bit bank, or ignore it.
+  _exactPreset(bank, prog) {
+    return Number.isInteger(this._sf2Id) && this._sf2Id >= 0 &&
+      !!this._sf2Presets?.has(bank * 128 + prog);
+  }
   _seqApplyProgram(ch, note, tick) {
     if (!this.sf2Seq) return;
     const { bank, prog } = this._sf2ProgramFor(note);
+    if (this._sf2ChBank[ch] === bank && this._sf2ChProg[ch] === prog) return;
+    if (this._exactPreset(bank, prog)) {
+      try {
+        this.sf2Seq.sendEventAt({ type: 'programselect', channel: ch, sfontId: this._sf2Id, bank, preset: prog }, tick, true);
+        this._sf2ChBank[ch] = bank;
+        this._sf2ChProg[ch] = prog;
+        return;
+      } catch { /* Older sequencers accept only CC0 + program change. */ }
+    }
     if (this._sf2ChBank[ch] !== bank) {
       try { this.sf2Seq.sendEventAt({ type: 'controlchange', channel: ch, control: 0, value: bank }, tick, true); } catch (e) {}
       this._sf2ChBank[ch] = bank;
@@ -819,6 +874,14 @@ export class Synth {
   // 主线程合成路径（ScriptProcessor 回退）：直接调 js-synth API
   _directApplyProgram(ch, note) {
     const { bank, prog } = this._sf2ProgramFor(note);
+    if (this._exactPreset(bank, prog) && this.sf2.midiProgramSelect) {
+      try {
+        this.sf2.midiProgramSelect(ch, this._sf2Id, bank, prog);
+        this._sf2ChBank[ch] = bank;
+        this._sf2ChProg[ch] = prog;
+        return;
+      } catch { /* Fall through to the MIDI controller path. */ }
+    }
     if (this._sf2ChBank[ch] !== bank) {
       try { this.sf2.midiControl(ch, 0, bank); } catch (e) {}
       this._sf2ChBank[ch] = bank;
@@ -902,15 +965,11 @@ export class Synth {
     this._sf2ChProg[ch] = undefined;
     const cur = this._sf2ChProgOverride[ch];
     if (cur == null || !this.sf2Ready) return;
-    const { bank, prog: p } = resolveSf2Bank(this._sf2Presets, 0, cur);
-    const now = this.ctx.currentTime;
+    const note = { ch, bank: 0, prog: cur };
     if (this._sf2SeqMode && this.sf2Seq) {
-      const tick = this._seqTickFor(now);
-      try { this.sf2Seq.sendEventAt({ type: 'controlchange', channel: ch, control: 0, value: bank }, tick, true); } catch (e) {}
-      try { this.sf2Seq.sendEventAt({ type: 'programchange', channel: ch, preset: p }, tick, true); } catch (e) {}
+      this._seqApplyProgram(ch, note, this._seqTickFor(this.ctx.currentTime));
     } else if (this.sf2) {
-      try { this.sf2.midiControl(ch, 0, bank); } catch (e) {}
-      try { this.sf2.midiProgramChange(ch, p); } catch (e) {}
+      this._directApplyProgram(ch, note);
     }
   }
   _anyChSolo() { for (const k in this.chSolo) if (this.chSolo[k]) return true; return false; }
@@ -960,6 +1019,7 @@ export class Synth {
     this._trimThreshold = Math.max(3000, Math.floor(this.activeNotes.length * 1.25));
   }
   noteOn(time, note, endTime) {
+    if(this.soundfont?.requested && !this.soundfont.ready)return;
     // ★ 入口统一兜底时值：undefined/NaN 的 endTime 会让 SF2 的 off 定时器变成
     //   setTimeout(fn, NaN)（立刻触发或永不触发都是错的），内置合成器那边更糟 ——
     //   振荡器永不停止（见 playVoice 的注释）。这里先钳成有限值。
@@ -1035,26 +1095,18 @@ export class Synth {
     this.activeNotes.push({ midi: note.midi, trk: note.trk, vel: note.vel, start: time, endTime });
     if (this.live.length > this._liveLimit) this.pruneLive(this._liveLimit);
   }
-  preview(midi, prog = 0, vel = 100, dur = 0.7) {
-    if (!this.ctx) return;
+  preview(midi, prog, vel = 100, dur = 0.7, channelState = null) {
+    if (!this.ctx || this.soundfont?.status==='loading') return;
     const t = this.ctx.currentTime;
     this.ensure(1);
     this._trimActive();
-    if (this.sf2Ready && this.sf2) {
-      try {
-        this.sf2.midiProgramChange(0, prog);
-        // ★ 试听直接改的是 ch0 的通道音色，绕过了 _sf2ChProg/_sf2ChBank 这套
-        //   「已下发状态」缓存。不在这里作废缓存的话，下一次播放时若 ch0 的音符
-        //   prog 与缓存值相同就不会重发 Program Change，整条通道会一直用试听的
-        //   那个音色（实测表现为「播放时卡在一个音色上很久」）。
-        this._sf2ChProg[0] = undefined;
-        this._sf2ChBank[0] = undefined;
-        this.sf2.midiNoteOn(0, midi, vel);
-        const timer = setTimeout(() => { try { this.sf2 && this.sf2.midiNoteOff(0, midi); } catch (e) {} }, dur * 1000);
-        this.activeNotes.push({ midi, trk: 0, start: t, endTime: t + dur, timer, sf2: true, ch: 0 });
-      } catch (e) {}
-      return;
+    if(this.sf2Ready && this.sf2) {
+      const pick = channelState ? this._sf2ProgramFor({ ...channelState, prog }) : { bank: 0, prog };
+      const handle=this.audition(midi,vel,{bank:pick.bank,program:pick.prog,preview:true});
+      if(handle)setTimeout(()=>handle.stop(),dur*1000);
+      return handle;
     }
+    if(this.soundfont?.requested && this.soundfont.source!=='internal')return;
     const voice = activeVoice();
     playVoice(this.ctx, t, midi, vel, presetFromMode(voice.mode,prog,false), this.trackGains[0], t + dur, this.live, 1, voice);
     this.activeNotes.push({ midi, trk: 0, start: t, endTime: t + dur });
@@ -1181,6 +1233,7 @@ export class Synth {
     return fixed;
   }
   allStop() {
+    this.releaseManual();
     const t = this.ctx.currentTime;
     // ★ 非有限 tStop 的节点 `x.tStop > t` 恒为真（NaN 比较永远 false → 这里反而漏掉），
     //   所以显式判断：只要不是「已经过去的有限时刻」，一律停掉。

@@ -9,18 +9,46 @@ export function restoreTourCursor(chapters, raw) {
   return step<0 ? null : {chapter,step};
 }
 
+// Search and Dot accept the same questions. Only stable IDs may leave this module.
+const queries = [
+  ['playedit.training', /制库|製庫|声库制作|聲庫製作|训练声库|訓練聲庫|音源制作|音源を作|train (?:a )?voicebank|make (?:a )?voicebank/],
+  ['create.review', /转完.{0,6}找不到|轉完.{0,6}找不到|校对|校對|找结果|找結果|校正|where.{0,10}(?:transcription|result)|review (?:the )?notes/],
+  ['create.engines', /显卡没跑|顯卡沒跑|gpu.{0,8}(?:回退|退回|切到|cpu|fallback|フォールバック|使われない)|没用到显卡|沒用到顯卡|cpu 跑/],
+  ['create.render', /导出视频|導出影片|導出視頻|渲染视频|视频导出|輸出影片|视频怎么导出|export (?:a )?video|動画.{0,4}書き出/],
+  ['create.queue', /把录音转成|把錄音轉成|音频转|音訊轉|audio to midi|音声から/],
+];
+export function guideIntent(query){
+  const term=normalize(String(query||'').slice(0,1600));
+  return queries.find(([,match])=>match.test(term))?.[0];
+}
+export function locateStep(chapters,key){
+  for(const [chapter,group] of chapters.entries()){
+    const step=group.steps.findIndex(s=>key===group.id+'.'+s.id);
+    if(step>=0)return {chapter,step};
+  }
+  return null;
+}
+
 const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().trim();
 export function findGuideSteps(chapters, query, shortcuts=s=>s) {
   const terms=normalize(query).split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
-  const matches=[];
+  const matches=[], intent=guideIntent(query);
   chapters.forEach((c,chapter)=>c.steps.forEach((s,step)=>{
     const title=normalize(s.title);
     const detail=normalize(shortcuts(s.desc));
-    const haystack=[title,detail,normalize(c.title)].join(' ');
-    if (!terms.every(term=>haystack.includes(term))) return;
+    const synonyms={
+      training:'制库 声库制作 diffsinger train voicebank 音源制作',
+      review:'校对与编排 复核 转录失败 入库 导入失败 review 校正',
+      engines:'gpu cuda torch 加速 cpu fallback 回退 兼容性 dettato',
+      models:'模型下载 安装 权重 资源中心 download repair',
+      shortcuts:'F1 帮助 快捷键 help',
+    };
+    const haystack=[title,detail,normalize(c.title),normalize(synonyms[s.id])].join(' ');
+    const exact=intent===c.id+'.'+s.id;
+    if (!exact&&!terms.every(term=>haystack.includes(term))) return;
     const rank=terms.reduce((n,term)=>n+(title.includes(term)?4:detail.includes(term)?1:0),0);
-    matches.push({key:c.id+'-'+s.id,chapter,step,title:s.title,group:c.title,rank});
+    matches.push({key:c.id+'-'+s.id,chapter,step,title:s.title,group:c.title,rank:rank+(exact?1000:0)});
   }));
   return matches.sort((a,b)=>b.rank-a.rank);
 }

@@ -1,4 +1,5 @@
 <script setup>
+import { showView } from '../core/view-switch.js';
 // 资源中心：Python 依赖 / 模型运行时 / 模型文件 / 诊断与配置
 // - Python 依赖：程序运行所需包（universal 组）
 // - 模型运行时：模型推理所需包（piano / separate / muscriptor / aria / transkun 组）+ Rust 核心
@@ -15,6 +16,7 @@ import PluginCenter from './PluginCenter.vue';
 import { useAppStore } from '../stores/app';
 import { useSettingsStore } from '../stores/settings';
 import { t } from '../core/i18n.js';
+import { confirmModelDownload } from '../core/model-terms.js';
 
 const route = useRoute();
 const router = useRouter();
@@ -24,7 +26,8 @@ function selectRc(id) {
   rcTab.value = id;
   router.replace({ query: { ...route.query, tab: id } });
 }
-watch(() => route.query.tab, (v) => {
+watch([() => route.path, () => route.query.tab], ([path, v]) => {
+  if (path !== '/resources' || !v) return;
   const id = String(v || '');
   rcTab.value = rcTabs.includes(id) ? id : 'model';
 });
@@ -484,11 +487,12 @@ async function installModelRuntime(m) {
   await refreshModels();
   modelRtBusy.value = false;
 }
-function downloadModel(m) {
+async function downloadModel(m) {
   if (!bridge || !bridge.modelDownload) { toast(t('当前环境不支持下载模型'), 'warn'); return; }
   if ((modelProg[m.id] && modelProg[m.id].active) || (m && m.active)) return;
+  if (!await confirmModelDownload(app,m,t) || modelProg[m.id]?.active) return;
   modelProg[m.id] = { percent: 0, active: true, error: '' };
-  bridge.modelDownload(m.id).then((r) => {
+  bridge.modelDownload(m.id,undefined,!!m.termsRequired).then((r) => {
     if (r && r.ok) { modelProg[m.id] = { percent: 100, active: false }; toast(t('已下载：') + m.name, 'ok'); }
     else { modelProg[m.id] = { percent: 0, active: false, error: (r && r.error) || t('下载失败') }; toast(t('下载失败：') + ((r && r.error) || ''), 'error'); }
     refreshModels();
@@ -576,7 +580,7 @@ onBeforeUnmount(() => {
       </nav>
     </div>
 
-    <Transition name="group-tab" mode="out-in">
+    <Transition :css="false" @enter="showView">
       <div :key="rcTab" class="rc-tab-content" :class="{ 'rc-grid': rcTab === 'resources' }">
       <template v-if="rcTab === 'model'">
       <ViewModels />

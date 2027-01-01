@@ -156,7 +156,103 @@ class PageWriter {
   }
 }
 
-function registerPageJobs({ipcMain,dialog,app}){
+class MusicXmlWriter extends PageWriter {
+  constructor(file,signature){
+    super(file,'png',1,signature);
+    this.mode='musicxml';
+    this.hash=createHash('sha256');
+    this.index=0;
+    this.tail='';
+  }
+  async append({index,bytes}){
+    requireValid(this.state==='pages'&&index===this.index+1&&bytes instanceof Uint8Array&&
+      bytes.byteLength>0&&bytes.byteLength<=32*MB,'Invalid MusicXML block');
+    const data=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    if(!this.index)requireValid(data.subarray(0,500).toString().startsWith('<?xml ')&&
+      data.subarray(0,500).includes('<score-partwise '),'MusicXML header');
+    await this.write(data);
+    this.tail=(this.tail+data.subarray(-32).toString()).slice(-32);
+    this.hash.update(data);
+    this.index=index;
+  }
+  async seal(){
+    requireValid(this.state==='pages'&&this.index&&this.tail.trimEnd().endsWith('</score-partwise>'),'Incomplete MusicXML');
+    this.pages.push({size:this.pos});
+    const size=await super.seal();
+    const hash=createHash('sha256');
+    for(let at=0;at<size;at+=MB){
+      if(this.cancel)throw cancelled();
+      hash.update(await this.read(at,Math.min(MB,size-at)));
+    }
+    requireValid(hash.digest('hex')===this.hash.digest('hex'),'MusicXML verification failed');
+    return size;
+  }
+}
+
+// Spool pages to a job-private directory. Chromium prints from local files;
+// no page data, application state or untrusted text is interpolated as HTML.
+class PrintJob {
+  constructor(count,tempDir,BrowserWindow){
+    requireValid(Number.isInteger(count)&&count>0&&count<=10000,'Invalid print count');
+    this.id=randomUUID(); this.count=count; this.root=tempDir; this.Window=BrowserWindow;
+    this.files=[];this.pos=0;
+  }
+  async start(){
+    const dir=path.join(this.root(),'fufumidi-score-pdf');
+    await fs.mkdir(dir,{recursive:true});
+    this.dir=await fs.mkdtemp(path.join(dir,'print-'));
+    this.state='pages';
+  }
+  async append({index,bytes,width,height}){
+    requireValid(this.state==='pages'&&index===this.files.length+1&&index<=this.count&&
+      bytes instanceof Uint8Array&&bytes.length>44&&bytes.length<=96*MB,'Invalid print page');
+    const data=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    requireValid(data.subarray(0,8).toString('hex')==='89504e470d0a1a0a'&&data.readUInt32BE(16)===width&&
+      data.readUInt32BE(20)===height&&width>0&&height>0&&width*height<=32100000&&
+      data.subarray(-8).toString('hex')==='49454e44ae426082','Invalid PNG');
+    const name='page-'+index+'.png';
+    this.files.push(name);
+    await fs.writeFile(path.join(this.dir,name),data,{flag:'wx'});
+    this.pos+=data.length;
+  }
+  async seal(){
+    requireValid(this.state==='pages'&&this.files.length===this.count,'Missing print pages');
+    const html='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src file:; style-src \'unsafe-inline\'"><style>'+
+      '@page{size:A4;margin:0}body{margin:0}img{display:block;width:100%;height:296mm;'+
+      'box-sizing:border-box;padding:8mm;object-fit:contain;object-position:center top;break-inside:avoid}img+img{break-before:page}</style>'+
+      this.files.map(name=>'<img src="'+name+'">').join('');
+    this.html=path.join(this.dir,'print.html');
+    await fs.writeFile(this.html,html,{flag:'wx'});
+    this.state='ready';
+    return this.pos;
+  }
+  async publish(verified){
+    requireValid(this.state==='ready'&&verified===this.count,'Print verification');
+    if(this.cancel)throw cancelled();
+    const win=new this.Window({show:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:false}});
+    try{
+      await win.loadFile(this.html);
+      if(this.cancel)throw cancelled();
+      this.state='commit';
+      await new Promise((resolve,reject)=>win.webContents.print({
+        silent:false,printBackground:true,pageSize:'A4',margins:{marginType:'none'}
+      },(ok,reason)=>ok?resolve():reject(/cancel/i.test(reason||'')?cancelled():Error(reason||'Print failed'))));
+      this.state='done';
+    }finally{
+      if(!win.isDestroyed())win.destroy();
+      await this.discard();
+    }
+  }
+  async discard(){
+    if(!this.dir)return;
+    if(this.html)await fs.unlink(this.html).catch(()=>{});
+    for(const name of this.files)await fs.unlink(path.join(this.dir,name)).catch(()=>{});
+    await fs.rmdir(this.dir).catch(()=>{});
+    this.dir=null;
+  }
+}
+
+function registerPageJobs({ipcMain,dialog,app,tempDir,BrowserWindow}){
   const jobs=new Map();
   function schedule(job){
     clearTimeout(job.timer);
@@ -173,14 +269,18 @@ function registerPageJobs({ipcMain,dialog,app}){
     try {
       if(op==='begin'){
         const {mode,count}=payload;
-        requireValid(['pdf','zip','png'].includes(mode),'Unknown output');
+        requireValid(['pdf','zip','png','musicxml','print'].includes(mode),'Unknown output');
+        if(mode==='print')job=new PrintJob(count,tempDir,BrowserWindow);
+        else {
         const save=await dialog.showSaveDialog({
           defaultPath:path.join(exportDefaultDir(app),path.basename(String(payload.name||'score')).replace(/[<>:"|?*]/g,'_')+'.'+mode),
           filters:[{name:mode.toUpperCase(),extensions:[mode]}],properties:['showOverwriteConfirmation']});
         if(save.canceled||!save.filePath||owner.isDestroyed?.()) return {ok:false,canceled:true};
         if(jobs.has(owner)) return {ok:false,error:'Export busy'};
         requireValid(path.extname(save.filePath).toLowerCase()==='.'+mode,'Output extension');
-        job=new PageWriter(save.filePath,mode,count,payload.signature);
+        job=mode==='musicxml'?new MusicXmlWriter(save.filePath,payload.signature)
+          :new PageWriter(save.filePath,mode,count,payload.signature);
+        }
         jobs.set(owner,job);
         job.release=()=>{clearTimeout(job.timer);owner.removeListener('destroyed',job.abort);jobs.delete(owner);};
         job.abort=()=>{
@@ -217,4 +317,4 @@ function registerPageJobs({ipcMain,dialog,app}){
     }
   });
 }
-module.exports={PageWriter,registerPageJobs};
+module.exports={PageWriter,MusicXmlWriter,PrintJob,registerPageJobs};

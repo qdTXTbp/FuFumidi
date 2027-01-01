@@ -47,7 +47,7 @@ jobs:
         run: python engine/deps.py check
 
       - name: Engine probe
-        run: python -c "import sys; sys.path.insert(0,'engine'); import engine_basic; print('probe ok')"
+        run: python -c "import sys; sys.path.insert(0,'engine'); import engine_dettato; print('probe ok')"
 
       - name: Include native capture backend in Windows updates
         if: runner.os == 'Windows'

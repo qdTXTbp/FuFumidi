@@ -583,7 +583,15 @@ function legacyPathOf(name) {
   return spec ? spec.legacy() : path.join(legacyBase(), name);
 }
 
+function bundledModelsDir() {
+  const installed = process.resourcesPath && path.join(process.resourcesPath, "models");
+  if (installed && fs.existsSync(installed)) return installed;
+  const dev = path.join(__dirname, "..", "resources", "models");
+  return fs.existsSync(dev) ? dev : path.join(__dirname, "..", "models");
+}
+
 module.exports = {
+  bundledModelsDir,
   DIR_NAME,
   installRoot,
   legacyBase,

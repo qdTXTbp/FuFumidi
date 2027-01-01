@@ -48,7 +48,9 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
         try:
             from engine_gpu import torch_device as _torch_device
             device = _torch_device()
-        except Exception:
+        except Exception as exc:
+            if "GPU_MEMORY" in str(exc) or "GPU_RUNTIME" in str(exc):
+                raise
             device = "cpu"
     # xpu（Intel）与 cuda 一样是真正的加速设备，只有其它情况才降回 cpu。
     if not (device.startswith("cuda") or device.startswith("xpu")):
@@ -88,7 +90,9 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
     # 内置 ffmpeg 预解码为标准 PCM WAV（16000 = Whisper 系模型原生采样率）再喂模型。
     from audio_io import decode_to_wav, remove_temp
     _stage(log_cb, 3, "解码音频")
-    wav = decode_to_wav(audio_path, 16000)
+    from engine_perf import execution_stage
+    with execution_stage("decode", "cpu"):
+        wav = decode_to_wav(audio_path, 16000)
     scratch = None
     try:
         # The CLI picks its own file name. Never collect another job's MIDI.
@@ -133,7 +137,8 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
             except Exception:
                 _reason = None
             _log(log_cb, "Aria-AMT 将使用 CPU 推理（较慢）" + ("；原因：" + _reason if _reason else ""))
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200, env=env)
+        with execution_stage("infer", device):
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200, env=env)
         # 诊断：无论成败，把 stdout/stderr 尾部透出（原 capture 吞掉，rc==0 且无产物时无从定位）
         tail = (r.stdout or "")[-400:].strip()
         err_tail = (r.stderr or "")[-400:].strip()
@@ -152,17 +157,18 @@ def transcribe_aria(audio_path, output_midi, params=None, log_cb=None,
         from engine_perf import report_execution
         report_execution("Aria", "cuda" if device.startswith("cuda") else "cpu",
                          "UNSUPPORTED" if device.startswith("xpu") else None)
-        mid = _pick_new_midi(out_dir, before)
-        if not mid:
-            raise RuntimeError(
-                "aria-amt 未生成 MIDI 文件"
-                + ("\n[stdout] " + tail if tail else "")
-                + ("\n[stderr] " + err_tail if err_tail else "")
-                + "\n请确认 Aria-AMT 运行时已安装（资源中心 → 运行时 → Aria）且模型权重已下载。"
-            )
-        src = os.path.join(out_dir, mid)
-        if os.path.abspath(src) != os.path.abspath(output_midi):
-            os.replace(src, output_midi)
+        with execution_stage("write", "cpu"):
+            mid = _pick_new_midi(out_dir, before)
+            if not mid:
+                raise RuntimeError(
+                    "aria-amt 未生成 MIDI 文件"
+                    + ("\n[stdout] " + tail if tail else "")
+                    + ("\n[stderr] " + err_tail if err_tail else "")
+                    + "\n请确认 Aria-AMT 运行时已安装（资源中心 → 运行时 → Aria）且模型权重已下载。"
+                )
+            src = os.path.join(out_dir, mid)
+            if os.path.abspath(src) != os.path.abspath(output_midi):
+                os.replace(src, output_midi)
     finally:
         remove_temp(wav)
         if scratch is not None:

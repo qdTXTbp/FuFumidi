@@ -35,7 +35,7 @@ def test_load_presets_contains_builtin():
     presets_map, _ = presets.load_presets()
     assert len(presets_map) >= 1
     # 每个模型的内置默认预设必须始终存在
-    assert "Basic Pitch · 最优" in presets_map
+    assert "Dettato" in presets_map
 
 
 def test_every_preset_has_valid_structure():
@@ -127,10 +127,10 @@ def test_save_preset_blank_name_fails(monkeypatch, tmp_path):
 def test_save_preset_overrides_builtin(monkeypatch, tmp_path):
     monkeypatch.setattr(presets, "PRESETS_FILE", str(tmp_path / "presets.json"))
     # 覆盖内置同名预设
-    presets.save_preset("Basic Pitch · 最优", "piano", {"custom": 1})
+    presets.save_preset("Dettato", "piano", {"custom": 1})
     presets_map, _ = presets.load_presets()
-    assert presets_map["Basic Pitch · 最优"]["mode"] == "piano"
-    assert presets_map["Basic Pitch · 最优"]["params"]["custom"] == 1
+    assert presets_map["Dettato"]["mode"] == "piano"
+    assert presets_map["Dettato"]["params"]["custom"] == 1
 
 
 def test_delete_preset(monkeypatch, tmp_path):
@@ -145,9 +145,9 @@ def test_delete_preset(monkeypatch, tmp_path):
 
 def test_save_last_used_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setattr(presets, "PRESETS_FILE", str(tmp_path / "presets.json"))
-    presets.save_last_used("Basic Pitch · 最优")
+    presets.save_last_used("Dettato")
     _, last_used = presets.load_presets()
-    assert last_used == "Basic Pitch · 最优"
+    assert last_used == "Dettato"
 
 
 def test_preset_names_contains_builtin_and_custom(monkeypatch, tmp_path):
@@ -155,7 +155,7 @@ def test_preset_names_contains_builtin_and_custom(monkeypatch, tmp_path):
     presets.save_preset("追加预设", "separate", {})
     names = presets.preset_names()
     assert isinstance(names, list)
-    assert "Basic Pitch · 最优" in names
+    assert "Dettato" in names
     assert "追加预设" in names
 
 
@@ -217,7 +217,7 @@ def test_v3_removes_old_builtins_but_keeps_user_data(monkeypatch, tmp_path):
         "schema_version": 2,
         "presets": {"我的预设": {"mode": "universal", "params": {"onset_threshold": 0.42}},
                     "通用·标准": {"mode": "piano", "params": {"custom": 1}}},
-        "hidden_builtins": ["通用·标准", "Basic Pitch · 最优"],
+        "hidden_builtins": ["通用·标准", "Dettato"],
         "order": ["通用·标准", "我的预设"],
         "last_used": "人声：最优",
     }
@@ -229,17 +229,18 @@ def test_v3_removes_old_builtins_but_keeps_user_data(monkeypatch, tmp_path):
     # 13 个老内置名确实全删了
     assert not [n for n in presets.REMOVED_BUILTINS if n in presets._builtin_presets()]
     # 用户预设一字不丢（含与老内置同名的那个）
-    assert p["我的预设"]["params"]["onset_threshold"] == 0.42
+    assert p["我的预设"]["previous_786"]["onset_threshold"] == 0.42
+    assert "onset_threshold" not in p["我的预设"]["params"]
     assert p["通用·标准"]["mode"] == "piano" and p["通用·标准"]["params"]["custom"] == 1
     # 新内置**没有**被残留的旧名误伤
-    assert "Basic Pitch · 最优" not in p      # 这条是真的被用户隐藏了
+    assert "Dettato" not in p      # 这条是真的被用户隐藏了
     assert "钢琴 · 最优" in p
     # last_used 指向已不存在的预设 → 空串，交给前端按模型默认决定
     assert last == ""
 
     raw = json.load(open(presets.PRESETS_FILE, encoding="utf-8"))
-    assert presets.SCHEMA_VERSION == 3 and raw["schema_version"] == 3
-    assert raw["hidden_builtins"] == ["Basic Pitch · 最优"]
+    assert presets.SCHEMA_VERSION == 4 and raw["schema_version"] == 4
+    assert raw["hidden_builtins"] == ["Dettato"]
     assert raw["order"] == ["通用·标准", "我的预设"]
     assert sorted(raw["presets"]) == ["我的预设", "通用·标准"]
 

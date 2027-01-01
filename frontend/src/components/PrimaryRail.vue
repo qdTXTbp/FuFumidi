@@ -1,4 +1,5 @@
 <script setup>
+import { warmView } from '../core/view-switch.js';
 // Use the original VIEWS order for shortcuts even when inserting a new rail item.
 // 调教和翻唱只有工作台一个宿主，旧链接也高亮工作台。
 import { computed, ref } from 'vue';
@@ -16,6 +17,13 @@ const state = app;
 const active = computed(() => viewParentOf(state.view));
 const items = ['home', 'music', 'rhythm', 'views', 'transcode', 'resources']
   .map(id => VIEWS.find(view => view.id === id));
+import { useRouter } from 'vue-router';
+const router = useRouter();
+function warmRoute(id) {
+  const view = router.getRoutes().find(route => route.name === id)?.components?.default;
+  // Resolved SFCs are objects. Only unresolved route loaders are functions.
+  if (typeof view === 'function' && !view.displayName && !view.props) warmView(view);
+}
 function go(id) { app.setView(id); }
 function openPalette() { state.ui.paletteOpen = true; }
 function openAppearance() { state.ui.appearanceOpen = true; }
@@ -35,7 +43,7 @@ function togglePlayerbar() { state.playerbarOpen = !state.playerbarOpen; }
     </button>
     <div class="rail-items" v-slide-tabs>
       <button v-for="it in items" :key="it.id" class="rail-item" :class="{ on: active === it.id }"
-              :title="shortcutHint(t(it.label), 'view' + (VIEWS.findIndex(v=>v.id===it.id) + 1))" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @click="go(it.id)">
+              :title="shortcutHint(t(it.label), 'view' + (VIEWS.findIndex(v=>v.id===it.id) + 1))" :aria-label="t(it.label)" :aria-current="active === it.id ? 'page' : null" @pointerenter="warmRoute(it.id)" @focus="warmRoute(it.id)" @click="go(it.id)">
         <Icon :name="it.ic" :size="20" />
         <span class="rail-label">{{ t(it.label) }}</span>
       </button>

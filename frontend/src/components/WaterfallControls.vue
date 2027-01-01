@@ -8,6 +8,7 @@ const store = useVizBgStore();
 const fx = computed(() => store.bg.fx);
 const levels = [['low','流畅'], ['medium','均衡'], ['high','电影级']];
 const sliders = [
+  ['keyFill','白键亮度',0,150,1,'%','keys3d'],
   ['keySpec','键面反射',0,100,1,'%','keys3d'],
   ['ivoryRoughness','白键粗糙度',5,95,1,'%','keys3d'],
   ['ebonyRoughness','黑键粗糙度',5,95,1,'%','keys3d'],
@@ -26,7 +27,7 @@ function choose(id,stage = !fx.value.calm) {
   store.setFxPatch(applyStyle(id,stage));
 }
 function resetStyle() {
-  store.setFxPatch({...applyStyle(fx.value.waterfallStyle), columnWidth:78, keySpec:35, keyShadow:65,
+  store.setFxPatch({...applyStyle(fx.value.waterfallStyle), columnWidth:78, keyFill:100, keySpec:35, keyShadow:65,
     keyAO:85, ivoryRoughness:38, ebonyRoughness:22, rings:true, keySpill:45, afterglow:160, keyLight:true, noteAlpha:1, bloomThr:.5});
 }
 </script>

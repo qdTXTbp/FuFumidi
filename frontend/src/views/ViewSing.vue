@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { showView } from '../core/view-switch.js';
 import { phraseClock } from '../core/phrase_assist.js';
 import { useUpdateGuard, protectWrite } from '../core/updateGuard';
 import { bridge, isDesktop } from '../api';
@@ -4129,9 +4130,8 @@ const nval = (e, d) => { const v = parseFloat(e && e.target ? e.target.value : e
     </aside>
     </div>
 
-    <!-- ==================== 声库（原独立页并入同一入口） ====================
-         页签切换加一次淡入上浮（全局 .view-* 那套）：原来声库面板是整块硬切进来的。 -->
-    <Transition name="view" mode="out-in">
+    <!-- 声库与编辑共用工作台，切换时不等待前一面板退场。 -->
+    <Transition :css="false" @enter="showView">
       <VoicebankPanel v-if="tab === 'banks'" class="sing-banks" key="banks" />
     </Transition>
 

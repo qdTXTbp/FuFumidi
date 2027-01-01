@@ -13,7 +13,9 @@ function inferenceProgress(task) {
   const number = v => typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN;
   function report(value, label, showPercent = false) {
     if (!Number.isFinite(value)) return;
-    highest = Math.min(1, Math.max(highest, value));
+    // The final model window does not confirm a valid, written MIDI.
+    // Only the terminal task callback may publish completion.
+    highest = Math.min(.99, Math.max(highest, value));
     const percent = highest * 100;
     // The worker appends a stage percentage to its label before calling us.
     const suffix = ' ' + Math.round(percent) + '%';
@@ -49,6 +51,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     if (active.has(cfg.id) || convertChildren.has(cfg.id)) return { ok: false, error: 'Job already running', issue: 'BUSY' };
     let canceled = false;
     const win = BrowserWindow.fromWebContents(evt.sender);
+    let exportStem='';
     if (!cfg.out) {
       const rawName = (cfg.name || cfg.audio || 'audio').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
       const base = rawName || 'audio';
@@ -72,7 +75,12 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         dir = path.join(Paths.tempDir(), 'fufumidi');
         try { fs.mkdirSync(dir, { recursive: true }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }
       }
-      cfg.out = path.join(dir, base + '.mid');
+      if(!privateClip && cfg.output_policy==='arranged'){
+        exportStem=path.join(dir,base);
+        const temp=path.join(Paths.tempDir(),'fufumidi');
+        fs.mkdirSync(temp,{recursive:true});
+        cfg.out=path.join(temp,'take-'+require('node:crypto').randomUUID()+'.mid');
+      }else cfg.out = path.join(dir, base + (cfg.output_policy==='dual'?'_原演奏':'') + '.mid');
     }
     const baseName = String(cfg.name || cfg.audio || 'audio').replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '') || '音频';
     let ticket;
@@ -89,6 +97,11 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       kind: 'transcribe', title: '转录：' + baseName, cancelable: true, onCancel: cancel,
     });
     const progress = inferenceProgress(task);
+    const queuedAt = performance.now();
+    let queueMs = 0;
+    const telemetry = require('./inference-log');
+    const relay = telemetry.relay(win,cfg.id);
+    let stopMeasure;
     const controller = () => { if (!task || !task.cancel()?.ok) cancel(); };
     active.set(cfg.id, controller);
     const held = [];
@@ -130,7 +143,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         beam_size: '--beam-size',
         precision: '--precision',
         memory_mode: '--memory-mode',
-        basic_device: '--basic-device',
+        device: '--device',
         muscriptor_batch: '--batch-size',
         // 官方解码档位：worker 失败回退到命令行时也必须带上，否则用户选的采样档会静默失效
         muscriptor_decode: '--muscriptor-decode',
@@ -138,14 +151,15 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
         pedal_release: '--pedal-release',
         piano_velocity: '--piano-velocity',
         min_pedal_ms: '--min-pedal-ms',
-        dettato_parts: '--dettato-parts',
+        checkpoint_id: '--checkpoint-id',
+        dettato_parts: '--dettato-parts', dettato_native:'--dettato-native', dettato_gguf:'--dettato-gguf',
         drum_review: '--drum-review',
         onset_detail_ms: '--onset-detail-ms',
         velocity_detail: '--velocity-detail',
         silence_guard: '--silence-guard',
         miros_precision: '--miros-precision',
         miros_batch: '--miros-batch',
-        performance_bpm: '--performance-bpm',
+        performance_bpm: '--performance-bpm', chord_analysis:'--chord-analysis', gpu_attempt:'--gpu-attempt',
       };
       for (const [k, flag] of Object.entries(map)) {
         if (cfg[k] !== undefined && cfg[k] !== null) args.push(flag, String(cfg[k]));
@@ -160,9 +174,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       if (cfg.muscriptor_instruments) args.push('--muscriptor-instruments', String(cfg.muscriptor_instruments));
       // 同上：这条 spawn 路径要显式补参数，否则回退到命令行时超长音符上限会丢。
       if (cfg.max_note_hold != null) args.push('--max-note-hold', String(cfg.max_note_hold));
-      const send = (line) => {
-        if (win && !win.isDestroyed()) win.webContents.send('engine:log', { id: cfg.id, line });
-      };
+      const send = relay.push;
       try {
         const child = spawnEngine(args, {
           timeoutMs: 6 * 60 * 60 * 1000,
@@ -184,22 +196,27 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     });
 
     try {
-      ticket = center?.requestInference?.('transcribe',task);
+      const exclusive = cfg.device!=='cpu' && (cfg.mode==='aria' ||
+        ['dettato','muscriptor','miros','yourmt3'].includes(cfg.model));
+      ticket = center?.requestInference?.('transcribe',task,exclusive);
       if (ticket?.queued) task?.progress(0, '等待推理资源');
       if (ticket && !(await ticket.ready) || canceled) return finish({ canceled: true });
+      queueMs = Math.round(performance.now() - queuedAt);
+      if (center) stopMeasure=telemetry.inferenceDelay();
       task?.progress(0, '准备推理');
       reserveOutput();
       if (!cfg.audio || !fs.existsSync(cfg.audio)) {
         return finish({ ok: false, issue: 'INVALID_INPUT', error: '输入文件不存在' });
       }
-      if (!cfg.forceSpawn) {
+      if (!cfg.forceSpawn && cfg.gpu_attempt !== 'cpu') {
         try {
           cfg.__win = win;
           cfg.__logId = cfg.id;
+          cfg.__relay = relay;
           cfg.__task = task && { ...task, progress: progress.report };
           cfg.__isCanceled = () => canceled;
           const result = await engineWorkerConvert(cfg);
-          if (canceled || result?.canceled || result?.ok || engineIssue(result)) return finish(result);
+          if (canceled || result?.canceled || result?.ok || engineIssue(result) || (cfg.gpu_attempt && result?.error)) return finish(result);
         } catch (error) {
           if (canceled || error?.canceled || /cancelled|canceled/i.test(error?.message || '')) {
             return finish({ canceled: true });
@@ -214,8 +231,10 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     } catch (error) {
       return finish({ ok: false, error: String(error?.message || error), issue: engineIssue(error) });
     } finally {
+      relay.flush();
       ticket?.release();
       active.delete(cfg.id);
+      try { stopMeasure?.(); } catch { /* metrics are optional */ }
       convertChildren.delete(cfg.id);
       for (const key of held) reserved.delete(key);
     }
@@ -228,7 +247,14 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
       const response = result?.ok && result.out && fs.existsSync(result.out)
         ? result
         : { ...result, ok: false, error: result?.error || '转录失败', issue: engineIssue(result) };
+      if (Array.isArray(response.stage_times)) {
+        const metrics = require('./task-metrics');
+        const stages = metrics.safeStages([{name:'queue',ms:queueMs},...response.stage_times]);
+        task?.log?.(metrics.describe(stages));
+        response.stage_times = stages;
+      }
       if (response.ok) {
+        if(exportStem)response.exportStem=exportStem;
         const { note_evidence, ...summary } = response;
         if (privateClip) delete summary.out;
         task?.done(summary);
@@ -249,7 +275,7 @@ function registerTaskQueueIpc({ ipcMain, BrowserWindow, app, path, fs, spawnEngi
     const f = Paths.pauseFlagFile();
     try {
       if (on) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, String(Date.now())); }
-      else { try { fs.unlinkSync(f); } catch (e2) { try { require('./log').write('WARN', 'optional failure', String((e2 && e2.stack) || e2)); } catch (_) { /* log failure ignored */ } } }
+      else fs.rmSync(f, { force: true });
       return { ok: true, paused: !!on, file: f };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };

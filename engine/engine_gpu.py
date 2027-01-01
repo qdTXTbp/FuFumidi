@@ -25,6 +25,9 @@ import os
 import subprocess
 import sys
 
+from torch_layout import recover as _recover_torch_layout
+_recover_torch_layout()
+
 _cache = None
 
 
@@ -179,14 +182,79 @@ def _driver_tuple(ver):
     return tuple(parts[:2]) if parts else (0, 0)
 
 
+def _smi_path():
+    if os.name == "nt":
+        # Never resolve a device helper from a song directory on Windows.
+        for root, suffix in (("SystemRoot", ("System32",)),
+                             ("ProgramFiles", ("NVIDIA Corporation", "NVSMI"))):
+            folder = os.environ.get(root)
+            if folder and os.path.isabs(folder):
+                exe = os.path.join(folder, *suffix, "nvidia-smi.exe")
+                if os.path.isfile(exe):
+                    return exe
+        return None
+    import shutil
+    return shutil.which("nvidia-smi")
+
+
+def _adapter_free(info, total, rows):
+    """Match the logical CUDA device, even when CUDA_VISIBLE_DEVICES reorders it."""
+    import csv
+    from uuid import UUID
+
+    def key(value):
+        try:
+            return UUID(str(value).strip().lower().removeprefix("gpu-")).hex
+        except (TypeError, ValueError):
+            return None
+
+    wanted = key(getattr(info, "uuid", None))
+    adapters = [row for row in csv.reader(rows.splitlines(), skipinitialspace=True) if row]
+    for row in adapters:
+        if len(row) != 4:
+            continue
+        uid, name, size, free = (x.strip() for x in row)
+        if wanted:
+            if wanted != key(uid):
+                continue
+        elif len(adapters) != 1 or name.casefold() != str(getattr(info, "name", "")).casefold():
+            continue
+        try:
+            size, free = int(size), int(free)
+        except ValueError:
+            continue
+        # WDDM and the CUDA runtime account for driver memory differently.
+        if 0 <= free <= size and abs(size - total) <= max(256, total // 16):
+            return min(total, free)
+    return None
+
+
+def desktop_free_mib(api, total, free):
+    """Take one bounded reading at job admission. Never poll inside inference."""
+    if os.name != "nt" or total <= 0:
+        return free
+    try:
+        info = api.get_device_properties(0)
+        exe = _smi_path()
+        if exe:
+            result = subprocess.run(
+                [exe, "--query-gpu=uuid,name,memory.total,memory.free", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode == 0:
+                idle = _adapter_free(info, total, result.stdout)
+                if idle is not None:
+                    return min(free, idle)
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+        pass
+    return free
+
+
 def _nvidia_smi_info():
     """用 nvidia-smi 查询驱动/显存（不依赖 CUDA torch，GPU 增强包未装时也能显示硬件）。
 
     返回 dict：driver_version / name / vram_total_mb / vram_free_mb；查询失败返回空 dict。
     """
-    import shutil
-    import subprocess
-    exe = shutil.which("nvidia-smi")
+    exe = _smi_path()
     if not exe:
         return {}
     try:
@@ -397,8 +465,11 @@ def _probe():
             import torch as _torch
             _free, _total = _torch.cuda.mem_get_info(0)
             gpu["vram_total_mb"] = int(_total // (1024 * 1024))
-            gpu["vram_free_mb"] = int(_free // (1024 * 1024))
-            gpu["vram_used_mb"] = int((_total - _free) // (1024 * 1024))
+            idle = int(_free // (1024 * 1024))
+            if not gpu.get("rocm"):
+                idle = desktop_free_mib(_torch.cuda, gpu["vram_total_mb"], idle)
+            gpu["vram_free_mb"] = idle
+            gpu["vram_used_mb"] = gpu["vram_total_mb"] - idle
     except Exception:
         pass
     # ---- torch-directml：AMD / Intel 显卡用 DirectML 跑 torch 模型 ----
@@ -416,7 +487,7 @@ def _probe():
                 pass
     except Exception:
         pass
-    # ---- ONNX Runtime 推理后端（通用转录 basic-pitch）----
+    # ---- ONNX Runtime 推理后端（钢琴和音频处理）----
     try:
         import onnxruntime as ort
         providers = ort.get_available_providers()
@@ -449,7 +520,7 @@ def _probe():
         elif "CUDAExecutionProvider" in providers:
             gpu["onnx_requested"] = "CUDAExecutionProvider"
             # onnxruntime-gpu 与 torch 一样是「编译期定算力」：算力不匹配时同样会失败，
-            # 所以 arch 不匹配就显式退回 CPUExecutionProvider（basic-pitch 走这条）。
+            # 所以 arch 不匹配就显式退回 CPUExecutionProvider。
             if gpu.get("arch_supported") is False:
                 gpu["onnx_provider"] = "CPUExecutionProvider"
                 gpu["note"] = gpu.get("arch_reason") or gpu.get("note")
@@ -615,6 +686,54 @@ def onnx_devices(providers):
     return result
 
 
+def probe_acceleration(ep="CUDAExecutionProvider"):
+    """Fresh-process probe. Only fixed capability fields leave the engine."""
+    import sys
+    from importlib import import_module
+    from pathlib import Path
+    report = {"python": "%d.%d" % sys.version_info[:2], "ok": False, "provider": ep}
+    roots = [Path(root).resolve() for root in os.getenv("PYTHONPATH", "").split(os.pathsep) if root]
+    def origin(module):
+        source = Path(module.__file__).resolve()
+        # engine-view on Windows consists of junctions, not copied wheels.
+        return any(source.is_relative_to((base / module.__name__).resolve()) for base in roots)
+
+    try:
+        import torch
+        report.update(torch=str(torch.__version__), cuda=torch.version.cuda,
+                      cudnn=torch.backends.cudnn.version(), torchPack=origin(torch))
+    except Exception:
+        report["torchPack"] = False
+    try:
+        import onnxruntime as ort
+        report.update(ort=ort.__version__, ortPack=origin(ort))
+        try:
+            from onnxruntime.capi import version_info
+            report["ortCuda"] = getattr(version_info, "cuda_version", None)
+            report["ortCudnn"] = getattr(version_info, "cudnn_version", None)
+        except (AttributeError, ImportError):
+            pass
+        if ep not in ort.get_available_providers():
+            report["issue"] = "ONNX_PROVIDER"
+        else:
+            report["ok"], _ = _verify_onnx_provider(ep)
+            if not report["ok"]:
+                cuda, ort_cuda = report.get("cuda"), report.get("ortCuda")
+                mismatch = cuda and ort_cuda and cuda.split(".")[0] != ort_cuda.split(".")[0]
+                report["issue"] = "ONNX_CUDA_MISMATCH" if mismatch else "ONNX_COMPUTE"
+    except Exception:
+        report["issue"] = "ONNX_IMPORT"
+    for name in ("torchaudio", "torchvision", "transformers"):
+        try:
+            module = import_module(name)
+            report[name] = str(module.__version__)
+            if name != "transformers":
+                report[name + "Pack"] = origin(module)
+        except Exception:
+            report[name] = None
+    return report
+
+
 def _verify_onnx_provider(ep):
     """Run a tiny Add model and require `ep` to be in the session's active providers.
 
@@ -745,6 +864,7 @@ _CONSUMERS = (
     ("aria", "扒谱（ARIA-AMT）", ("cuda",), ""),
     ("cover", "翻唱变声（RVC）", ("cuda", "xpu"), ""),
     ("piano_pt", "钢琴专用转录", ("cuda",), "piano_transcription_inference 只支持 CUDA"),
+    ("transkun_v2_aug", "转录（TransKun V2 Aug）", ("cuda", "xpu"), "与 TransKun 共用运行时"),
     ("transkun", "转录（transkun）", ("cuda", "xpu"), "transkun CLI 不认 DirectML 设备名"),
 )
 
@@ -779,7 +899,7 @@ def consumer_devices():
         out.append({"k": key, "name": name, "device": dev_use, "gpu": ok, "why": reason})
     out.append({"k": "diffsinger", "name": "DiffSinger", "device": onnx,
                 "gpu": onnx != "CPUExecutionProvider", "why": "ONNX Runtime"})
-    out.append({"k": "onnx", "name": "ONNX（Basic Pitch 等）", "device": onnx,
+    out.append({"k": "onnx", "name": "ONNX Runtime", "device": onnx,
                 "gpu": onnx != "CPUExecutionProvider",
                 "why": g.get("onnx_note") or "onnxruntime ExecutionProvider"})
     return out

@@ -1,0 +1,86 @@
+{
+  "resources/app.asar.unpacked/engine/singing/openutau/classic/data/mel.onnx": {
+    "bytes": 85404,
+    "sha256": "1493ffc868c6fb8b66104e2c6a2902cbf1a8c02bb09215db014f02e9d0e82f94"
+  },
+  "resources/app.asar.unpacked/renderer/vendor/soundfonts/GeneralUser.sf2": {
+    "bytes": 31281186,
+    "sha256": "f45b6b4a68b6bf3d792fcbb6d7de24dc701a0f89c5900a21ef3aaece993b839a"
+  },
+  "resources/g2p/g2p-arpabet-plus.zip": {
+    "bytes": 4327034,
+    "sha256": "9fc73c72a112084820cccbe1ddecdd36b8c20a757428c16f0a8bacf758f88733"
+  },
+  "resources/g2p/g2p-arpabet.zip": {
+    "bytes": 2459789,
+    "sha256": "23312a3ec764bce8f3e6411db4e26a240f218a0c1c8ec4dbf95726634ed34575"
+  },
+  "resources/g2p/g2p-de-marzipan.zip": {
+    "bytes": 1667265,
+    "sha256": "a991a6aefb2de24e326d186c4dfae4bb7b8c871ae58d29fc379133acc642595c"
+  },
+  "resources/g2p/g2p-de.zip": {
+    "bytes": 1887996,
+    "sha256": "632de5830101038765de92679a3fddfcc216c1ad068ff8df7220c1d44bf811ac"
+  },
+  "resources/g2p/g2p-es.zip": {
+    "bytes": 1777613,
+    "sha256": "8ad48d9ca68a14c3ce684011c1a1f79db253dabc69878d75dcd208cbf2adad92"
+  },
+  "resources/g2p/g2p-fil.zip": {
+    "bytes": 1786083,
+    "sha256": "f32319b4ec5958d1f107d11cc45fac9f4a39f415c6c86c28f4eb1ae49b3f565f"
+  },
+  "resources/g2p/g2p-fr-millefeuille.zip": {
+    "bytes": 1673031,
+    "sha256": "f5407ec5b57441b60a958224e668e7c44326ae34f1b233a13565be4c631bb42d"
+  },
+  "resources/g2p/g2p-fr.zip": {
+    "bytes": 1772222,
+    "sha256": "7820256e7361f9f0469e0ad9e553db67cd4f083011c0e83ecae5cb978c7e9e71"
+  },
+  "resources/g2p/g2p-it.zip": {
+    "bytes": 1692595,
+    "sha256": "9571d89dbfdf5ac40abc67e4fc2fda3768ed00bb37b7f465c847cb6b6fde6017"
+  },
+  "resources/g2p/g2p-ja-mono.zip": {
+    "bytes": 11028,
+    "sha256": "863cca855d7a3dab0bdc5fa35dc493e06cf3f13df620ee022b9c3843e6958fbc"
+  },
+  "resources/g2p/g2p-ko.zip": {
+    "bytes": 1996861,
+    "sha256": "6e3953f5fbfafcc6e784942b98f6d83b1e34bbdeaf08026394b97b07c4fa4016"
+  },
+  "resources/g2p/g2p-pt.zip": {
+    "bytes": 1679178,
+    "sha256": "0b53a47165be26b1186bf30553289e4025d01e5e279f057d94ee0c71b1e8f217"
+  },
+  "resources/g2p/g2p-ru.zip": {
+    "bytes": 2593982,
+    "sha256": "79401a621546794c6a3db09a3870f6ab210b32019b66e60230c9cb4ab340da77"
+  },
+  "resources/models/audio-tagger-ced/model.int8.onnx": {
+    "bytes": 22626947,
+    "sha256": "ccb9f661014c047e5878a140eda1d816b5579a9ac32a196f062240872e32f489"
+  },
+  "resources/models/audio-tagger/model.int8.onnx": {
+    "bytes": 27038066,
+    "sha256": "69304b8a1b96bbe6b7d16c24079f0732c65faf3568a14cb82a8238c709afe76c"
+  },
+  "resources/models/piano_transcription/note_F1=0.9677_pedal_F1=0.9186.pth": {
+    "bytes": 171966578,
+    "sha256": "c3fa9730725bf4a762f1c14bc80cd5986eacda01b026f5a4a2525cd607876141"
+  },
+  "resources/python/Lib/site-packages/pretty_midi/TimGM6mb.sf2": {
+    "bytes": 5994284,
+    "sha256": "82475b91a76de15cb28a104707d3247ba932e228bada3f47bba63c6b31aaf7a1"
+  },
+  "resources/python/Lib/site-packages/transkun/pretrained/2.0.conf": {
+    "bytes": 782,
+    "sha256": "d3d989214eb148230ee5df476d994dcde6af595904d3f968f1221d2e3bea5ac6"
+  },
+  "resources/python/Lib/site-packages/transkun/pretrained/2.0.pt": {
+    "bytes": 56408978,
+    "sha256": "50a80010effc2a59ffcd068a95cd2b29bd7f23a27a3515bc3ccd209c89a3d44c"
+  }
+}

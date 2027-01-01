@@ -87,10 +87,13 @@ function globMatch(pattern, rel) {
 }
 
 // files 列表里以 ! 开头的是排除项（相对仓库根、用 / 分隔）
+const INCLUDES = FILES_PATTERNS.filter(p => !p.startsWith('!'));
 const EXCLUDES = FILES_PATTERNS.filter((p) => p.startsWith('!')).map((p) => p.slice(1).replace(/\\/g, '/'));
 function excluded(rel) {
   const norm = rel.split(path.sep).join('/');
-  return EXCLUDES.some((p) => globMatch(p, norm));
+  const { minimatch } = require('minimatch');
+  return !INCLUDES.some(p => minimatch(norm, p, {dot:true}) || p.startsWith(norm + '/')) ||
+    EXCLUDES.some(p => minimatch(norm, p, {dot:true}));
 }
 
 // 这些目录既不在 app 代码里、又可能非常大（或是指向别处的 junction），一律不遍历。
@@ -101,6 +104,13 @@ const HARD_SKIP_RE = /^(release|gpu-package)/;
 
 if (!fs.existsSync(BASE)) { console.error('找不到干净基线：' + BASE + '（先跑一次 electron-builder --dir）'); process.exit(1); }
 if (!fs.existsSync(RES)) { console.error('找不到安装版：' + RES); process.exit(1); }
+
+// ASAR-only deployment must not leave a 7.8.5 runtime without the required
+// CPU dependencies. Perform this check *before* touching any running app.
+const offline = require('../main/update-offline');
+for (const group of offline.inventory()) {
+  if (!offline.canonical(INSTALL, group)) throw Error('缺少离线组件，请先使用完整安装包覆盖安装：' + group.dest);
+}
 
 // ---- 0) 前置：前端产物新鲜度
 // 血泪教训（2026-10-12）：SettingsPanel.vue 是 <script setup>（**纯 JS，没有 lang="ts"**），
@@ -179,7 +189,7 @@ function overlay(relDir) {
     }
     if (e.isDirectory()) {
       const relU = rel.split(path.sep).join('/');
-      if (excluded(rel) || excluded(relU + '/**')) continue;   // electron-builder.yml 说不打包的，这里也不拷
+      if (excluded(rel)) continue;   // electron-builder.yml 说不打包的，这里也不拷
       if (relU === 'renderer/dist') continue;                  // 上面整目录替换过了
       if (relU === 'renderer/node_modules') continue;
       if (relU === 'engine') continue;                         // engine 走 unpacked 单独同步
@@ -292,7 +302,7 @@ if (notUnpacked.length) console.log('     注意：以下文件因重名未解�
   const dst = path.join(TMP, 'engine');
   const src = path.join(ROOT, 'engine');
   fs.rmSync(dst, { recursive: true, force: true });
-  fs.cpSync(src, dst, { recursive: true, filter: (s) => !s.includes('__pycache__') && !s.includes('.pytest_cache') });
+  fs.cpSync(src, dst, { recursive: true, filter: (s) => !fs.lstatSync(s).isSymbolicLink() && !excluded(path.relative(ROOT, s)) });
   console.log('[3c/7] 已把源码 engine 同步进打包目录（保证 integrity 哈希与部署内容一致）');
 })();
 execSync('"' + ASAR_BIN + '" pack "' + TMP + '" "' + OUT + '" --unpack-dir=engine --unpack="' + unpackExpr + '"', { stdio: 'inherit' });

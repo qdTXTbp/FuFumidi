@@ -6,6 +6,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import Icon from './Icon.vue';
 import StudioMidiButton from './StudioMidiButton.vue';
 import { t } from '../core/i18n.js';
+import { confirmModelDownload } from '../core/model-terms.js';
 import { studioStages } from '../core/dsStudioRequest.js';
 import { useTasksStore } from '../stores/tasks';
 import { usePluginInstallStore } from '../stores/pluginInstall';
@@ -186,7 +187,9 @@ async function retryModel(it) {
   retrying.value.add(it.modelId);
   filter.value = 'all';
   try {
-    const result = await window.fuBridge.modelDownload(it.modelId, 'huggingface');
+    const model = (await window.fuBridge.modelList()).find(m => m.id === it.modelId);
+    if (model && !await confirmModelDownload(app,model,t)) return;
+    const result = await window.fuBridge.modelDownload(it.modelId, 'huggingface', !!model?.termsRequired);
     if (!result?.ok) app.toast(result?.error || t('下载失败'), 'warn');
   } catch (e) { app.toast(String(e), 'warn'); }
   finally { retrying.value.delete(it.modelId); await tasksStore.refresh(); }
@@ -354,7 +357,9 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
             {{ item.label }}<i v-if="item.count">{{ item.count }}</i>
           </button>
         </div>
-        <div id="tc-results" ref="results" role="tabpanel" class="tc-results" :aria-labelledby="'tc-tab-' + filter">
+        <!-- Keep row animation for live task updates. A new filter must replace
+             the list immediately so old, actionable rows never cover results. -->
+        <div id="tc-results" :key="filter + ':' + kindFilter + ':' + query.trim()" ref="results" role="tabpanel" class="tc-results" :aria-labelledby="'tc-tab-' + filter">
         <div v-if="!shown.length" class="tc-empty">
           <span class="tc-empty-ic"><Icon :name="filtered ? 'search' : 'task'" :size="22" /></span>
           <b>{{ filtered ? t('无匹配结果') : t('暂无任务') }}</b>

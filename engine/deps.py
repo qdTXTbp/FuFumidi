@@ -13,6 +13,9 @@ import shutil
 import subprocess
 import sys
 
+from torch_layout import recover as _recover_torch_layout
+_recover_torch_layout()
+
 def _patch_tqdm_compat():
     try:
         from tqdm.auto import tqdm as _tqdm_cls
@@ -29,7 +32,7 @@ _patch_tqdm_compat()
 REQUIRED = {
     "universal": [
         "numpy", "scipy", "librosa", "soundfile", "pretty_midi", "tqdm",
-        "onnxruntime", "basic_pitch", "mir_eval", "resampy",
+        "onnxruntime", "mir_eval", "resampy",
     ],
     "piano": [
         "torch", "piano_transcription_inference",
@@ -46,7 +49,7 @@ REQUIRED = {
         "amt", "ariautils", "safetensors", "orjson",
     ],
     "transkun": [
-        "transkun",
+        "transkun", "moduleconf", "soxr",
     ],
 }
 
@@ -233,6 +236,23 @@ def install(group=None):
                 missing.append(p)
             elif st == "broken":
                 broken.append(p)
+        if g == "transkun" and (missing or broken):
+            pins = {"transkun": "transkun==2.0.1", "moduleconf": "moduleconf==0.1.4", "soxr": "soxr>=0.3.7"}
+            names = missing + broken
+            for mirror in MIRRORS:
+                cmd = list(PIP_BASE) + ["--no-deps"]
+                if broken:
+                    cmd.append("--force-reinstall")
+                if mirror:
+                    cmd += ["-i", mirror]
+                ok, last_err = _pip_run(cmd + [pins[name] for name in names])
+                if ok:
+                    break
+            if not ok:
+                _emit({"ok": False, "error": last_err or "TransKun 依赖安装失败", "group": g})
+                return 1
+            _emit({"ok": True, "installed": names, "group": g})
+            continue
         # 损坏（能找到但导入失败，例如半更新过的 numpy）必须强制重装覆盖，
         # 否则 pip 认为「已满足要求」直接跳过，用户重装多少次都没用（issue #18）。
         if broken:

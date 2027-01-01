@@ -28,27 +28,32 @@ class Evidence:
 
         frames = []
         with sf.SoundFile(path) as f:
-            sr = f.samplerate
-            self.duration = len(f) / sr
-            if self.duration <= 0:
+            sr, total = f.samplerate, len(f)
+            if total <= 0:
                 raise ValueError("empty audio")
+            self.duration = total / sr
             width = max(32, int(.032 * sr))
             fft = 1 << (width - 1).bit_length()
             window = np.hanning(width).astype("float32")
             bounds = [0] + [min(fft // 2, round(hz * fft / sr)) for hz in (175, 1350, 5150)] + [fft // 2+1]
             # Use sample positions, not a rounded hop (44100/200 is fractional).
-            count = math.ceil(self.duration * self.hz)
+            # Keep the grid half-open. For example, ceil(.07 * 200) adds a frame at EOF.
+            count = (total * self.hz + sr - 1) // sr
             for start in range(0, count, 512):
                 idx = np.rint(np.arange(start, min(start+512, count), dtype=np.int64) * sr / self.hz).astype("int64")
                 left = int(idx[0]) - width // 2
                 right = int(idx[-1]) + width
-                f.seek(max(0, left))
-                x = f.read(right-max(0, left), dtype="float32", always_2d=True)
+                begin = max(0, left)
+                size = min(total, right) - begin
+                f.seek(begin)
+                x = f.read(size, dtype="float32", always_2d=True)
+                if len(x) != size:
+                    raise ValueError("truncated audio")
                 mono = x.mean(axis=1)
                 # Preserve audibility of negatively correlated stereo recordings.
                 if x.shape[1] > 1 and np.sum(mono**2) < .08*np.sum(x[:, 0]**2):
                     mono = x[:, 0]
-                mono = np.pad(mono, (max(0, -left), max(0, right-len(f))))
+                mono = np.pad(mono, (max(0, -left), max(0, right-total)))
                 block = np.lib.stride_tricks.sliding_window_view(mono, width)[idx-idx[0]]
                 power = np.abs(np.fft.rfft(block*window, n=fft, axis=-1))**2
                 frames.append(np.stack([power[:, a:b].sum(axis=1) for a, b in zip(bounds, bounds[1:])], axis=1))
@@ -666,12 +671,14 @@ def refine(data, source, params, log=None, infer=None):
     for track, records in zip(m.tracks, tracks):
         track.clear()
         last = 0
+        original_end = max((t for t, msg in records if msg.type == "end_of_track"), default=0)
         for record in sorted(records, key=lambda e: e[0]):
             tick, msg = record
             if id(record) in discarded or msg.type == "end_of_track":
                 continue
             track.append(msg.copy(time=tick-last))
             last = tick
+        track.append(mido.MetaMessage("end_of_track", time=max(0, min(original_end, clock.tick(ev.duration)) - last)))
     result = BytesIO()
     m.save(file=result)
     return result.getvalue()

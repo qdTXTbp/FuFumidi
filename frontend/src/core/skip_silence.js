@@ -47,12 +47,30 @@ export function leadingSilenceEnd(notes, minSec) {
 }
 
 /** sec 落在哪个空档里（不在任何空档返回 null）。*/
+// Linear pass over an already sorted schedule. No per-note seconds copies.
+export function sortedGaps(events,seconds,minGap) {
+  const out=[];
+  let end=null;
+  for (const e of events) {
+    if (!(e.end>e.start))continue;
+    if(end!=null && e.start>end) {
+      const a=seconds(end),b=seconds(e.start);
+      if(b-a>=minGap)out.push({start:a,end:b});
+    }
+    if(end==null||e.end>end)end=e.end;
+  }
+  return out;
+}
+
 export function gapAt(gaps, sec) {
   if (!Array.isArray(gaps) || !Number.isFinite(sec)) return null;
-  for (const g of gaps) {
-    if (sec >= g.start && sec < g.end) return g;
+  let lo=0,hi=gaps.length;
+  while (lo<hi) {
+    const mid=(lo+hi)>>>1;
+    if (gaps[mid].start<=sec)lo=mid+1;else hi=mid;
   }
-  return null;
+  const g=gaps[lo-1];
+  return g && sec<g.end ? g : null;
 }
 
 /**

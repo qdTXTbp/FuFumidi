@@ -151,6 +151,8 @@ def batches(torch, model, segments, requested, log=None, *, precision="auto", ba
         if budget.total:
             weights = sum(p.numel() * p.element_size() for p in model.parameters()) // engine_memory.MIB
             if weights + 400 > budget.cap:
+                if engine_memory.managed():
+                    raise RuntimeError("GPU_MEMORY: MIROS 权重超过显存预算")
                 device, fallback = "cpu", "memory_budget"
         if device == "cuda":
             try:
@@ -159,6 +161,8 @@ def batches(torch, model, segments, requested, log=None, *, precision="auto", ba
                 fallback = _fault(exc)
                 if not fallback:
                     raise
+                if engine_memory.managed():
+                    raise RuntimeError("GPU_MEMORY" if fallback == "oom" else "GPU_RUNTIME") from exc
                 device = "cpu"
             if device == "cpu":
                 model.to("cpu")
@@ -192,6 +196,9 @@ def batches(torch, model, segments, requested, log=None, *, precision="auto", ba
                 if log:
                     log("[MIROS] 当前算子不支持 BF16，切换至 FP32")
             else:
+                if engine_memory.managed():
+                    _clear(torch)
+                    raise RuntimeError("GPU_MEMORY" if error == "oom" else "GPU_RUNTIME")
                 batch, device, use_bf16 = 1, "cpu", False
                 model.to("cpu")
                 report_execution("miros", device, error, requested=requested)

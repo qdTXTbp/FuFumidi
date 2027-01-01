@@ -7,7 +7,7 @@ const { windowIcon } = require('./window-icon');
 const path = require('path');
 const fs = require('fs');
 
-function createWindow({ BrowserWindow, shell, pluginHost, rootDir, show = true }) {
+function createWindow({ BrowserWindow, shell, pluginHost, rootDir, show = true, dialog, app }) {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -60,8 +60,28 @@ function createWindow({ BrowserWindow, shell, pluginHost, rootDir, show = true }
     if (typeof pluginHost.broadcastScripts === 'function') pluginHost.broadcastScripts();
     pushWindowState();
   });
-  win.webContents.on('render-process-gone', (_e, details) => {
-    console.error('[FuFumidi] renderer gone:', JSON.stringify(details));
+  let restoredAt, restoring=false;
+  win.webContents.on('render-process-gone', async (_e, details) => {
+    const closed = () => app?.isQuiting || win.isDestroyed() || win.webContents.isDestroyed();
+    if (closed() || restoring || !['crashed','oom','abnormal-exit','launch-failed'].includes(details?.reason)) return;
+    restoring=true;
+    try {
+      // A dead renderer cannot offer an in-page recovery control. Reload
+      // only our own local entry, never the last third-party URL, at most
+      // once automatically. The main process still owns running jobs.
+      if (restoredAt && performance.now()-restoredAt < 60000) {
+        if (!dialog) return;
+        const answer=await dialog.showMessageBox(win,{type:'warning',title:'FuFumidi',
+          message:'界面进程再次退出',detail:'可以重新加载工作区。已保存的数据和正在运行的后台任务会保留。',
+          buttons:['重新加载','暂不处理'],defaultId:0,cancelId:1});
+        if (answer.response!==0 || closed()) return;
+      }
+      restoredAt=performance.now();
+      await win.loadFile(vueDist);
+      require('./log').write('INFO','renderer recovered',String(details.reason));
+    } catch (err) {
+      require('./log').write('ERROR','renderer recovery failed',String(err?.code||'unknown'));
+    } finally { restoring=false; }
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) shell.openExternal(url);

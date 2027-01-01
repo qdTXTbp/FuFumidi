@@ -1,0 +1,29 @@
+{
+  "version": "2.0.1",
+  "license": "Apache-2.0",
+  "author": "KobiMusic",
+  "wheel": "https://pypi.org/project/dettato/2.0.1/",
+  "notes": "训练资料摘要依据上游各修订版模型卡。原始训练集未随应用分发，许可信息以发布者声明为准。",
+  "cards": {
+    "dettato": {
+      "source": "https://huggingface.co/kobimusic/dettato/blob/a0d1e354d282c4ed458b83b287065587979b053e/README.md",
+      "sha256": "21c3ac62d20b4201c3f9b2de82ca3fc5fe4d47d07287f3d905a21d8c61600474",
+      "training": "合成乐器、URMP 独奏、CC 人声与增强素材。"
+    },
+    "dettato-grouper": {
+      "source": "https://huggingface.co/kobimusic/dettato-grouper/blob/5a94cea2329f53228d7bcf1fd6a9f8d9778cc75b/README.md",
+      "sha256": "62e9cccde47d8f0a350e8288cd959fc7b804480220c4699447cdb6a93378da1d",
+      "training": "Slakh2100、MusicNet、MUSDB18、GuitarSet、Medley-solos-DB、IRMAS、OpenMIC-2018 和合成数据。"
+    },
+    "dettato-evidence": {
+      "source": "https://huggingface.co/kobimusic/dettato-evidence/blob/5633f28ee330a48bc31bdd3f9f98bb1a71206141/README.md",
+      "sha256": "8312311f33a4c5b9e86535e754cbcd8562fa3db18cab489e735ec7554b6143cf",
+      "training": "多阶段合成素材及先前转录器产生的音符与证据。"
+    },
+    "dettato-drums": {
+      "source": "https://huggingface.co/kobimusic/dettato-drums/blob/97801f2328e32e4c87b12586aa81121f62cacacb/README.md",
+      "sha256": "4bf5163099e3ad2cdbd00df4e6abea762c48060f4e1abd22fec341babdc3d8f9",
+      "training": "合成鼓乐、管弦采样库及 MUSDB18-HQ、MusicNet 等无鼓录音。"
+    }
+  }
+}

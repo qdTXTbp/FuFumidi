@@ -1,33 +1,18 @@
 #!/usr/bin/env node
 // ============================================================
-// 装配【Python 3.12 引擎运行时】到 resources/python312
-//
-// 为什么需要第二套运行时：AMD 的 Windows ROCm 轮子只有 **cp312**，而内置运行时是 3.11。
-// 启用 ROCm 增强包时，应用会把引擎解释器切到这套 3.12 运行时（见 main.js 的
-// bundledPython312 / resolvePython / engineEnv）。
-//
-// ★ 两个硬性约定（改坏了 ROCm 就不生效）：
-//   1) 目录里**不能有 python312._pth**。embeddable 发行版带这个文件，它会开启
-//      isolated 模式 —— 直接忽略 PYTHONPATH，而 GPU 增强包正是靠 PYTHONPATH 叠加的。
-//      所以这里用 NuGet 的完整版布局（tools/ 下就是 Lib/Scripts/DLLs/include/libs，
-//      与 resources/python 的 3.11 布局一致），它天然没有 ._pth。
-//   2) 依赖装齐后才写 `.fufumidi-engine-ready` 标记；main.js 只认带标记的 3.12 运行时，
-//      否则会把整个引擎切到一个缺依赖的解释器上（所有转录功能一起挂）。
-//
-// 与 bundle-python.js 的关系：依赖清单、TF 剔除、aria git 包、VC++ 运行库部署全部同源
-//（同一份 engine/requirements-bundle.txt），只有目标目录与运行时来源不同。
-//
-// 用法：
-//   node scripts/bundle-python312.js            # 装配 + 自检（首次会下 ~15MB NuGet + 依赖）
-//   node scripts/bundle-python312.js --check    # 只自检，不安装
-// ============================================================
-'use strict';
+// Stage a clean Windows CPU runtime in resources/python312. The release
+// packager only reads resources/python. Keep the previous folder until the
+// offline probe on the replacement succeeds. --check inspects the release
+// directory when a staging interpreter does not exist.
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
-const pythonDir = path.join(root, 'resources', 'python312');
+const staging = path.join(root, 'resources', 'python312');
+const pythonDir = process.argv.includes('--check') && !fs.existsSync(path.join(staging, 'python.exe'))
+  ? path.join(root, 'resources', 'python') : staging;
+const cpuWheels = ['torch==2.11.0+cpu', 'torchvision==0.26.0+cpu', 'torchaudio==2.11.0+cpu'];
 const python = path.join(pythonDir, process.platform === 'win32' ? 'python.exe' : 'bin/python3');
 const reqFile = path.join(root, 'engine', 'requirements-bundle.txt');
 const depsPy = path.join(root, 'engine', 'deps.py');
@@ -54,16 +39,18 @@ const VCRUNTIME = [
 ];
 const VCRUNTIME_SRC = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 const TF_STACK = ['tensorflow', 'tensorflow-intel', 'tensorflow-estimator', 'tensorflow-io-gcs-filesystem', 'keras'];
+// Lock archive content as well as revisions. Never execute an unverified mirror's default branch.
 const GIT_MIRRORS = [
+  'https://github.com/',
   'https://gh.jasonzeng.dev/https://github.com/',
   'https://ghfast.top/https://github.com/',
   'https://gh-proxy.com/https://github.com/',
-  'https://github.com/',
 ];
-const ARCHIVE_REFS = ['main', 'master'];
 const GIT_PKGS = [
-  { name: 'amt', repo: 'EleutherAI/aria-amt', noDeps: true },
-  { name: 'ariautils', repo: 'EleutherAI/aria-utils', noDeps: false },
+  { name: 'ariautils', repo: 'EleutherAI/aria-utils', rev: '7c815755c6889a784b6a1b3343e9e8daa3e7d128',
+    sha256: '172d7ffee4d8f75c9a331b25d09fe4d10f783a1100788a8072607c1d22a7dde3' },
+  { name: 'amt', repo: 'EleutherAI/aria-amt', rev: 'a1ab73fc901d1759ec3bc173c146b3c6a3040261',
+    sha256: 'e5b3aacf4c4d13e7a855b597340fccf29d37905fe2bcabb51918110db9dc713b' },
 ];
 
 const checkOnly = process.argv.includes('--check');
@@ -74,13 +61,13 @@ function tryRun(cmd) {
 }
 // ★ 必须传 argv 数组、shell:false（2026-10-13 修）：
 //   原来拼字符串走 `shell: true`，而 cmd.exe 里 `>` 是重定向符 ——
-//   `basic-pitch>=0.4.0` 会被拆成「装 basic-pitch」+「stdout 重定向到文件 0.4.0」，
+//   `safetensors>=0.4.0` 会被拆成「装 safetensors」+「stdout 重定向到文件 0.4.0」，
 //   **版本约束静默丢失**，仓库根还会掉下 0.4 / 0.4.0 / 0.6 三个 0 字节垃圾文件。
 //   不传 shell 就没有这一层解析。接受字符串（单参数）或数组（多参数）。
-function pipAnywhere(args) {
+function pipAnywhere(args, mirrors = PIP_MIRRORS) {
   const specs = Array.isArray(args) ? args : [args];
-  for (const m of PIP_MIRRORS) {
-    const argv = ['-m', 'pip', 'install', '--no-input', '-q', '--disable-pip-version-check'];
+  for (const m of mirrors) {
+    const argv = ['-I', '-B', '-m', 'pip', '--isolated', 'install', '--no-compile', '--no-input', '-q', '--disable-pip-version-check'];
     if (m) argv.push('-i', m);
     argv.push.apply(argv, specs);
     if (spawnSync(python, argv, { stdio: 'pipe', encoding: 'utf8' }).status === 0) return true;
@@ -205,14 +192,6 @@ if (!checkOnly) {
   console.log('    ' + (spawnSync('"' + python + '" -m pip --version', { shell: true, encoding: 'utf8' }).stdout || '').trim());
 
   console.log('[3/5] 安装 engine/requirements-bundle.txt');
-  // ★ Python 3.12 上必须把 basic-pitch 拆出来单独装（实测踩到）：
-  //   basic-pitch 声明了 `tensorflow<2.15.1,>=2.4.1; python_version >= "3.11"`，
-  //   而 TensorFlow **从未为 3.12 发布过 2.15.x 轮子**（最早 2.16.0rc0）——
-  //   约束不可能满足，pip 于是报「所有镜像均不可用」，看起来像网络问题，其实是依赖冲突。
-  //   这也正是基础运行时必须停在 3.11 的原因。
-  //   而本脚本本来就要把 TensorFlow 卸掉（见下方 TF_STACK），说明它根本不该进来；
-  //   所以：主清单里剔掉 basic-pitch，再用 --no-deps 单独装它，
-  //   它真正需要的运行时依赖由主清单与下面的补充项提供。
   const reqText = fs.readFileSync(reqFile, 'utf8');
   // ★ transkun 也要单独处理（2026-11-12）：它依赖 ncls，而 ncls 在 Windows 上
   //   **没有任何预编译轮子**，只能现编 —— 需要 MSVC Build Tools，干净构建机没有。
@@ -220,27 +199,28 @@ if (!checkOnly) {
   //   所以这里保持同一口径：主清单剔除，随后用 --no-deps 装 transkun 本体
   //   （ncls 只被它的评估脚本用到，推理入口不 import）。
   const reqFiltered = reqText.split(/\r?\n/)
-    .filter(l => !/^\s*basic-pitch\b/i.test(l) && !/^\s*transkun\b/i.test(l))
+    .filter(l => !/^\s*transkun\b/i.test(l))
     .join('\n');
-  const reqTmp = path.join(require('os').tmpdir(), 'fufumidi-req312.txt');
-  fs.writeFileSync(reqTmp, reqFiltered, 'utf8');
-  if (!pipAnywhere(['-r', reqTmp])) {
-    console.error('[错误] requirements-bundle.txt 安装失败（已剔除 basic-pitch）：所有镜像均不可用');
-    process.exit(1);
+  // A transitive dependency must never select a CUDA build or replace our
+  // CPU ABI. Resolve the remaining dependencies against the pinned trio.
+  if (!pipAnywhere(['--no-deps', '--only-binary=:all:', ...cpuWheels], ['https://download.pytorch.org/whl/cpu'])) {
+    throw Error('Windows CPU PyTorch wheels unavailable');
   }
-  console.log('    单独安装 basic-pitch（--no-deps，绕开 tensorflow<2.15.1 在 3.12 上无解）');
-  if (!pipAnywhere(['--no-deps', 'basic-pitch>=0.4.0'])) {
-    console.error('[错误] basic-pitch 安装失败');
-    process.exit(1);
+  const reqDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fufumidi-req312-'));
+  const reqTmp = path.join(reqDir, 'requirements.txt');
+  try {
+    fs.writeFileSync(reqTmp, reqFiltered, {encoding:'utf8',flag:'wx'});
+    if (!pipAnywhere(['-r', reqTmp, ...cpuWheels])) throw Error('CPU requirements installation failed');
+  } finally {
+    fs.rmSync(reqTmp, {force:true});
+    fs.rmdirSync(reqDir);
   }
   console.log('    单独安装 transkun（--no-deps，绕开只有源码包的 ncls）');
-  pipAnywhere(['--no-deps', 'transkun==2.0.1']);
-  // basic-pitch 真正需要的、主清单没覆盖的运行时依赖（--no-deps 装它就得自己补）
-  // ★ resampy 是 basic-pitch 的依赖，--no-deps 装它就必须自己补上 ——
-  //   漏了它，自检会报 `universal FAIL missing: resampy`，脚本据此拒绝写就绪标记，
-  //   整个 3.12 运行时白装（实测第一轮就漏了这一个）。
+  if (!pipAnywhere(['--no-deps', 'transkun==2.0.1'])) throw Error('TransKun 2.0.1 安装失败');
   pipAnywhere(['scikit-learn>=1.0', 'typing-extensions>=4.0', 'mir-eval>=0.6', 'resampy>=0.4']);
-  // 与 3.11 运行时一致：basic-pitch 会拖来整套 TensorFlow，装完立刻卸掉
+  // Probe the CLI itself, not the nearly empty package initializer.
+  if (spawnSync(python,['-I','-B','-c','import moduleconf, soxr, transkun.transcribe, safetensors.torch, pretty_midi, scipy, soundfile'], {stdio:'inherit'}).status!==0)
+    throw Error('TransKun 推理入口或依赖不可用');
   for (const p of TF_STACK) tryRun('"' + python + '" -m pip uninstall -y -q ' + p);
   if (spawnSync('"' + python + '" -c "import tensorflow"', { shell: true }).status === 0) {
     console.error('[错误] TensorFlow 仍在运行时里（约 1.1GB，不应随包分发）');
@@ -253,10 +233,12 @@ if (!checkOnly) {
 
   console.log('[4/5] 部署 VC++ 2015-2022 x64 运行库');
   const lack = [];
+  const redist = path.join(root, 'resources', 'vcredist');
+  fs.mkdirSync(redist, {recursive:true});
   for (const dll of VCRUNTIME) {
     const src = path.join(VCRUNTIME_SRC, dll);
     if (!fs.existsSync(src)) { lack.push(dll); continue; }
-    try { fs.copyFileSync(src, path.join(pythonDir, dll)); } catch (_) {}
+    for (const dir of [pythonDir, redist]) fs.copyFileSync(src, path.join(dir, dll));
   }
   if (lack.length) {
     console.error('[错误] 宿主机缺这些运行库文件：' + lack.join(', '));
@@ -266,20 +248,19 @@ if (!checkOnly) {
   console.log('    已部署 ' + VCRUNTIME.length + ' 个 DLL');
 
   console.log('[5/5] 安装 aria 组（不在 PyPI，走 GitHub）');
-  const git = tryRun('git --version');
   for (const pkg of GIT_PKGS) {
-    const extra = pkg.noDeps ? ' --no-deps' : '';
-    const specs = [];
-    if (git) for (const m of GIT_MIRRORS) specs.push('git+' + m + pkg.repo + '.git');
-    for (const m of GIT_MIRRORS) for (const ref of ARCHIVE_REFS)
-      specs.push(m + pkg.repo + '/archive/refs/heads/' + ref + '.zip');
     let ok = false;
-    for (const spec of specs) {
-      if (tryRun('"' + python + '" -m pip install --no-input -q --disable-pip-version-check' + extra + ' "' + spec + '"')) {
+    // aria-amt's setup points at unpinned ariautils and obsolete torchaudio.
+    // Both are provided above. Do not let pip replace the verified CPU ABI.
+    for (const origin of GIT_MIRRORS) {
+      const spec = origin + pkg.repo + '/archive/' + pkg.rev + '.zip#sha256=' + pkg.sha256;
+      const args = ['-m','pip','install','--no-input','--no-deps','--force-reinstall',
+        '--disable-pip-version-check','-q',spec];
+      if (spawnSync(python, args, {windowsHide:true,stdio:'inherit'}).status === 0) {
         console.log('    [ok] ' + pkg.name + '  <-  ' + spec); ok = true; break;
       }
     }
-    if (!ok) { console.error('[错误] ' + pkg.name + ' 安装失败：所有镜像 / 分支组合均不可用'); process.exit(1); }
+    if (!ok) throw Error(pkg.name + ' 固定版本下载或校验失败，已停止构建');
   }
 }
 
@@ -289,8 +270,12 @@ if (!fs.existsSync(python)) {
   console.log('    Python 3.12 运行时尚未安装（' + pythonDir + ' 不存在）');
   console.log('    → ROCm 增强包在应用里会显示为「已安装但未启用」，其余功能不受影响。');
   console.log('    运行 `node scripts/bundle-python312.js` 即可装配。');
-  process.exit(0);
+  process.exit(1);
 }
+if (spawnSync(python, ['-I', '-B', '-c',
+  'import sys, torch, torchaudio, torchvision; assert sys.version_info[:2] == (3, 12) and torch.version.cuda is None; ' +
+  'assert [torch.__version__, torchvision.__version__, torchaudio.__version__] == ' + JSON.stringify(cpuWheels.map(x=>x.split('==')[1]))],
+  {stdio:'inherit', windowsHide:true}).status !== 0) throw Error('Unexpected Windows CPU runtime ABI');
 console.log('== 自检 engine/deps.py check ==');
 const r = spawnSync('"' + python + '" "' + depsPy + '" check', { shell: true, encoding: 'utf8' });
 const line = (r.stdout || '').split(/\r?\n/).find((l) => l.indexOf('###RESULT') === 0);

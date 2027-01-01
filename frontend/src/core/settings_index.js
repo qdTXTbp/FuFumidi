@@ -11,7 +11,7 @@
  */
 export const SETTINGS_INDEX = [
   { id: 'sound', tab: 'sound', label: '音效', aliases: ['音量', '提示音', 'sound', 'volume', '音量調整'] },
-  { id: 'engine_mode', tab: 'feature', label: '默认引擎模式', hint: '转录新音频时默认使用的识别引擎', aliases: ['识别引擎', 'basic_pitch', 'piano', 'demucs', '模型'] },
+  { id: 'engine_mode', tab: 'feature', label: '默认引擎模式', hint: '转录新音频时默认使用的识别引擎', aliases: ['识别引擎', 'dettato', 'piano', 'demucs', '模型'] },
   { id: 'perf_mode', tab: 'feature', label: '默认性能模式', hint: '最高质量 / 均衡 / 低配省资源', aliases: ['性能', 'CPU', '省资源', 'perf'] },
   { id: 'output_dir', tab: 'feature', label: '默认输出目录', hint: '转录 / 分离结果的保存位置', aliases: ['保存目录', '转录目录', 'output', '路径'] },
   { id: 'export_dir', tab: 'feature', label: '导出默认目录', hint: 'MusicXML / MIDI / 图片 / 音频 / 视频保存框默认打开的文件夹', aliases: ['导出目录', 'XML', 'MusicXML', '批量导出', '下载文件夹', '保存目录', 'export'] },

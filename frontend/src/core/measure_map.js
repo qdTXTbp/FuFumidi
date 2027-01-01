@@ -48,7 +48,7 @@ export function measureMap(song, through = 0) {
 export function scoreMeasureMap(song, through = 0) {
   const end = song?.playbackTailStart;
   if (!Number.isFinite(end) || end + song.tpb !== song.totalTicks) return measureMap(song, through);
-  return measureMap({ ...song, totalTicks: end, bars: undefined }, through);
+  return measureMap({ ...song, totalTicks: Math.max(end,song.fileEndTick||0), bars: undefined }, through);
 }
 
 // Keep the same relative position within the destination measure. Do the

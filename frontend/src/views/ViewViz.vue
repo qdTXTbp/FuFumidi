@@ -1,5 +1,7 @@
 <script setup>
 import WaterfallControls from '../components/WaterfallControls.vue';
+import { useTasksStore } from '../stores/tasks';
+import { taskResources } from '../core/task-resources.js';
 import { autoQuality, pianoInput } from '../core/viz/piano.js';
 import { pianoMonitor } from '../core/viz/piano-audio.js';
 import VizLayoutControls from '../components/VizLayoutControls.vue';
@@ -12,7 +14,7 @@ import { visualCredit } from '../core/viz/credits.js';
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated } from 'vue';
 import { useAppStore } from '../stores/app';
 import { useVizBgStore } from '../stores/vizbg';
-import { getSynth, ensureAudio, getPlayer } from '../audio.js';
+import { getSynth, ensureAudio, getPlayer, playbackSource } from '../audio.js';
 import { FX_DEFAULT_COLORS } from '../core/palette.js';
 
 const app = useAppStore();
@@ -20,14 +22,17 @@ const currentSong = computed(() => app.currentSong);
 import {useLinked} from '../core/media-library/linked.js';
 const linked=useLinked('viz');
 const audioOnly = computed(() => currentSong.value?.kind === 'audio' && !linked.clock.value);
-const performanceSong = computed(() => linked.clock.value
+import { indexedVisualSong as visualSong } from '../core/visual-source.js';
+// Cached visualizations must not index a large arrangement behind the editor.
+const foreground = ref(false);
+const performanceSong = computed(() => !foreground.value ? null : linked.clock.value
   ? visualSong(linked.clock.value.song)
   : visualSong(currentSong.value?.song, app.tracks));
 import Icon from '../components/Icon.vue';
 // ★ 音符瀑布重写版（2026-12）：core/viz/waterfall2.js —— 与视频导出用同一个函数，
 //   预览与成片是同一幅画。旧的重型管线（scene/compile + webgl2 + bloom）不再参与实时绘制。
 import { drawWaterfall2 } from '../core/viz/waterfall2.js';
-import { rmsFromBytes, smoothEnergyDt, FX_DEFAULTS, visualSong, buildActiveIndex, activeNotesAt } from '../core/viz.js';
+import { rmsFromBytes, smoothEnergyDt, FX_DEFAULTS, buildActiveIndex, activeNotesAt } from '../core/viz.js';
 // 配色：取色方式 / 预设 / 参数范围都来自 state/colors.js（与渲染层同一份，不在 UI 里另写一遍）
 import { COLOR_MODES, COLOR_PRESETS, COLOR_PARAMS } from '../core/viz/state/colors.js';
 import { t } from '../core/i18n.js';
@@ -36,7 +41,8 @@ import StoneSceneSelect from '../components/StoneSceneSelect.vue';
 import { stoneScene,stageStyles,updateStyle } from '../stores/stoneScene.js';
 import StageStyleControls from '../components/StageStyleControls.vue';
 import { surfaceScale } from '../core/rhythm/surface-scale.js';
-import { stagePrefs, prepareStoneStage, prepareLightStage } from '../core/viz/stage.js';
+import { stagePrefs } from '../core/viz/stage.js';
+import { liveStage } from '../core/viz/live-stage.js';
 
 const mode = ref('dash'); // 'dash' | 'waterfall' | 'orchestra' (A) | 'neotrail' (B)
 const wfZoom = ref(1);
@@ -139,9 +145,8 @@ function pickBgImage() { void vizBg.pickImage(); }
 function pickBgWall() { app.ui.wallpaperTarget = 'viz'; app.ui.wallpaperOpen = true; }
 function clearBgWall() { vizBg.clearWall(); }
 // 启动时把上次选过的图/壁纸读回来（路径有效才用；没了就退回主题，不留假档位）
-let foreground = false;
 function syncWallpaper() {
-  if (foreground) vizBg.setWallActive(!audioOnly.value && bg.mode === 'wallpaper');
+  if (foreground.value) vizBg.setWallActive(!audioOnly.value && bg.mode === 'wallpaper');
 }
 onMounted(() => { void vizBg.init().then(syncWallpaper); });
 // 沉浸模式下仪表盘那三张卡片没有意义，直接按瀑布流布局铺满
@@ -188,11 +193,26 @@ watch([currentSong, mode, () => vizBg.layout.spectrum], () => { spec = []; specF
 // 帧间状态交给 core/viz.js 自己按需补齐字段（块、粒子、能量包络都在里面）
 let rollState = {};
 const quality = autoQuality();
+const workload=useTasksStore();
+let resourceCap=2, nextBudget=0;
+function liveCap(now) {
+  if(now>=nextBudget || now+2000<nextBudget){
+    nextBudget=now+500;
+    const reading=taskResources(workload.tasks,Date.now());
+    resourceCap=reading?.pressure==='critical'?0:reading?.pressure==='low'?1:2;
+  }
+  return resourceCap;
+}
 const realTier = ref(2);
 const flatFallback = ref(false);
-const monitor = pianoMonitor(ensureAudio, () => bg.fx);
+const monitor = pianoMonitor(ensureAudio, () => bg.fx, state=>{
+  if(state?.status==='error')app.toast(t('音色加载失败，请在音色工坊重新选择'),'warn');
+  else app.toast(t('音色加载中，就绪后请重新按键'));
+});
+const hasLiveKeys = computed(() => !audioOnly.value && !isReplica.value && bg.fx.keysOn);
+const canImmerse = computed(() => !!currentSong.value || hasLiveKeys.value);
 function activeLayout() {
-  return !audioOnly.value && !isReplica.value && bg.fx.keysOn ? rollState.pianoLayout : null;
+  return hasLiveKeys.value ? rollState.pianoLayout : null;
 }
 const keyboard = pianoInput(activeLayout, monitor.attack, handle => handle.stop());
 function leavePiano() {
@@ -200,7 +220,13 @@ function leavePiano() {
   rollState.pianoLayout = null;
   monitor.close();
 }
-function visibilityChanged() { if (document.hidden) keyboard.reset(); }
+function visibilityChanged() {
+  if(document.hidden){
+    keyboard.reset();
+    if(raf)cancelAnimationFrame(raf);
+    raf=null;lastPaint=0;
+  }else if(foreground.value&&!raf)raf=requestAnimationFrame(tick);
+}
 function keyCursor(event) {
   keyboard.move(event);
   const layout = activeLayout();
@@ -208,6 +234,8 @@ function keyCursor(event) {
   event.currentTarget.style.cursor = layout && (event.clientY - r.top) * layout.height >= layout.top * r.height ? 'pointer' : '';
 }
 watch([currentSong, mode, () => bg.fx.keysOn, () => bg.fx.fullRange, wfZoom], leavePiano);
+watch([()=>playbackSource.value.generation,()=>playbackSource.value.preset?.key],leavePiano);
+watch(()=>app.playing,playing=>{if(!playing)leavePiano();});
 let tdBuf = null, freqBuf = null;
 function frequencies(analyser) {
   if (freqBuf?.length !== analyser.frequencyBinCount) freqBuf = new Uint8Array(analyser.frequencyBinCount);
@@ -217,7 +245,7 @@ function frequencies(analyser) {
 watch(performanceSong, (song) => {
   rollState = {};
   disposeReplicas();
-  if (!song && cvs.roll) clearCanvas(cvs.roll);
+  if (foreground.value && !song && cvs.roll) clearCanvas(cvs.roll);
 });
 watch(audioOnly, () => {
   hidePanel();
@@ -394,19 +422,19 @@ function drawStage(cv, song, seconds) {
   if (isReplicaA.value) {
     if (!vizA || vizASong !== song) {
       disposeA();
-      vizA = prepareStoneStage(song, liveStageOptions());
+      vizA = liveStage(song,liveStageOptions(),false);
       vizASong = song;
     }
   } else if (!vizB || vizBSong !== song) {
     disposeB();
-    vizB = prepareLightStage(song, liveStageOptions());
+    vizB = liveStage(song,liveStageOptions(),true);
     vizBSong = song;
   }
   const stage = isReplicaA.value ? vizA : vizB;
   const old = lastStageFrame;
   const dpr = surfaceScale(cv.clientWidth,cv.clientHeight,window.devicePixelRatio);
   const reduced = document.documentElement.classList.contains('reduce-motion');
-  if (old && old.stage === stage && old.cv === cv && old.seconds === seconds &&
+  if (old && old.stage === stage && old.cv === cv && old.seconds === seconds && !stage.needsFrame?.() &&
       old.w === cv.clientWidth && old.h === cv.clientHeight && old.dpr === dpr &&
       old.reduced === reduced && cv.width === Math.floor(old.w*dpr) && cv.height === Math.floor(old.h*dpr)) return;
   const { ctx, w, h } = clearCanvas(cv);
@@ -415,7 +443,8 @@ function drawStage(cv, song, seconds) {
   if (!app.playing && old?.seconds !== seconds) stage.seek?.(seconds);
   if (isReplicaA.value) stage.draw(ctx, seconds, w, h, app.playing);
   else stage.render(ctx, seconds, w, h, app.playing);
-  if (old?.stage !== stage) renderedStyle.value = stage.getStats?.()?.style || 'original';
+  const stats=stage.getStats?.();
+  renderedStyle.value=stats?.style||(stats?.thread==='worker'&&stats?.notes==null ? '' : 'original');
   lastStageFrame = {stage, cv, seconds, w, h, dpr, reduced};
 }
 watch(() => bg.fx, disposeReplicas, {deep:true});
@@ -425,8 +454,7 @@ watch(stageStyles,(next,old)=>{
 });
 watch([stoneScene, aFocus, aLabels, aVoices, aPulse], disposeA);
 watch([bTilt, bLinkMode, bSingleArc, bSustain, bBalance], disposeB);
-/* 原版准备一次需 50~100ms，切换时保留其缓存。增强场景另有 WebGL 纹理、
-   云层和光尾离屏缓冲，切走时释放，避免同时占用两套舞台资源。 */
+// A scene owns its renderer and worker only while visible.
 const modeAnim = ref(false);
 let modeAnimRaf = 0, modeAnimTimer = 0;
 function playModeSwitch() {
@@ -441,39 +469,12 @@ function playModeSwitch() {
 watch(mode, (m) => {
   // The waterfall can overwrite this very same canvas at the same tick.
   invalidateStageFrame();
-  if (m !== 'orchestra' && stageStyles.value[stoneScene.value].style !== 'original') disposeA();
-  if (m !== 'neotrail' && stageStyles.value.trail.style !== 'original') disposeB();
+  if (m !== 'orchestra') disposeA();
+  if (m !== 'neotrail') disposeB();
   if (m === 'orchestra' || m === 'neotrail') hidePanel();
   playModeSwitch();
 });
 
-/* 空闲预热：首次切到镜头石阶 / 光尾要同步 prepare（≈50 / 80ms），点击那一帧会卡一下。
-   进入页面后趁空闲先把两个引擎算好，首次切换也顺滑。曲目 / 选项 / 视效变化时上面的 watcher
-   会把缓存清掉（vizA / vizB 归 null），不影响正确性。 */
-let warmTimer = 0, warmIdle = 0;
-function warmReplicaStages() {
-  const song = performanceSong.value;
-  if (!song || !foreground || document.hidden || linked.clock.value || stageError.value) return;
-  // Warm-up is optional. Report errors only if that view is actually opened.
-  try {
-    if (!vizA && stageStyles.value[stoneScene.value].style==='original') { vizA = prepareStoneStage(song, liveStageOptions()); vizASong = song; }
-    if (!vizB && stageStyles.value.trail.style==='original') { vizB = prepareLightStage(song, liveStageOptions()); vizBSong = song; }
-  } catch { /* Retry on demand. */ }
-}
-function scheduleWarmStages() {
-  clearTimeout(warmTimer);
-  warmTimer = setTimeout(() => {
-    warmTimer = 0;
-    if (!foreground || !performanceSong.value) return;
-    if (typeof window.requestIdleCallback === 'function') warmIdle = window.requestIdleCallback(() => { warmIdle = 0; warmReplicaStages(); }, { timeout: 1800 });
-    else warmReplicaStages();
-  }, 900);
-}
-function cancelWarmStages() {
-  clearTimeout(warmTimer);
-  warmTimer = 0;
-  if (warmIdle) { try { window.cancelIdleCallback(warmIdle); } catch (e) {} warmIdle = 0; }
-}
 
 // 音乐能量：取自 AnalyserNode 的字节波形，与视频导出侧（viz.rmsAt）是同一个度量，
 // 只是那边的信号源是解码后的 PCM。包络平滑把值存回 rollState，供绘制读取。
@@ -509,12 +510,13 @@ function watchCtxDuringPlay(syn, now) {
   }
 }
 function tick(ts) {
+  if(!foreground.value||document.hidden){raf=null;return;}
   raf = requestAnimationFrame(tick);
   const now = ts || performance.now();
   if (now - lastPaint < MIN_FRAME_MS) return;
   const dt = lastPaint ? Math.min(.15, (now - lastPaint) / 1000) : 1 / 60;
   const sampling=app.playing && !document.hidden && !audioOnly.value && !isReplica.value;
-  realTier.value = quality(now, sampling && lastPaint ? now-lastPaint : 0, bg.fx.performanceTier);
+  realTier.value = Math.min(liveCap(now), quality(now, sampling && lastPaint ? now-lastPaint : 0, bg.fx.performanceTier));
   lastPaint = now;
   const syn = getSynth();
   const song = performanceSong.value;
@@ -588,7 +590,7 @@ let measureTimers = [];
 
 function setImmersive(on) {
   if (on === immersive.value) return;
-  if (on && !currentSong.value) return; // 没载入曲目时无可渲染内容
+  if (on && !canImmerse.value) return;
   immersive.value = on;
   if (on) {
     barsSaved = { sidebar: app.sidebarOpen, playerbar: app.playerbarOpen };
@@ -603,7 +605,7 @@ function setImmersive(on) {
     // 全屏切换会改窗口尺寸，而画布尺寸是"读一次 clientWidth/Height"算出来的：
     // 立刻 + 120ms + 600ms 各重算一次，把过渡期间的空档也覆盖掉（实测只算一次会留底边）。
     const remeasure = () => {
-      if (!foreground || !immersive.value) return;
+      if (!foreground.value || !immersive.value) return;
       try { grabCanvases(); window.dispatchEvent(new Event('resize')); } catch (e) {}
     };
     nextTick(remeasure);
@@ -645,7 +647,7 @@ function pokeHud() {
 }
 
 function onKey(e) {
-  if (!foreground || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
+  if (!foreground.value || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat ||
       e.metaKey || e.ctrlKey || e.altKey) return;
   if (document.querySelector('.overlay,.ed-modal-mask,[role="dialog"][aria-modal="true"],dialog[open],.st-menu,.viz-page [data-stage-options][aria-expanded=true]')) return;
   const tg = e.target;
@@ -734,14 +736,14 @@ watch([wfZoom, mode, aFocus, aLabels, bTilt, bLinkMode, bSingleArc, aVoices, aPu
    原先没有任何 resize 监听：画布尺寸只在挂载与切模式时读一次，
    全屏后就会沿用旧高度，底部留出一条。 */
 function onWindowResize() {
-  if (!foreground) return;
+  if (!foreground.value) return;
   fitPanel();
   try { grabCanvases(); } catch (e) {}
   if (immersive.value) pokeHud();
 }
 
 onMounted(() => {
-  foreground = true;
+  foreground.value = true;
   loadPrefs();
   try { ensureAudio(); } catch (e) { /* 不支持 Web Audio 时仅渲染瀑布 */ }
   grabCanvases();
@@ -756,22 +758,20 @@ onMounted(() => {
 // 离开本页后继续跑会明显拖慢整个应用
 // 动态壁纸的播放跟着"页面在不在台前"走：离开本页就暂停解码（别在看不见的地方烧 GPU）
 onActivated(() => {
-  foreground = true;
+  foreground.value = true;
   grabCanvases();
   if (!raf) raf = requestAnimationFrame(tick);
   syncWallpaper();
-  scheduleWarmStages();
 });
 onDeactivated(() => {
   spec=[];specFrame=-1;lastPaint=0;
   leavePiano();
   rollState = {};
-  foreground = false;
+  foreground.value = false;
   navigating.value=false;
   hidePanel();
   if (raf) cancelAnimationFrame(raf);
   raf = null;
-  cancelWarmStages();
   cancelAnimationFrame(modeAnimRaf);
   clearTimeout(modeAnimTimer);
   modeAnim.value = false;
@@ -783,14 +783,13 @@ onDeactivated(() => {
 });
 onBeforeUnmount(() => {
   leavePiano();
-  foreground = false;
+  foreground.value = false;
   hidePanel();
   if (raf) cancelAnimationFrame(raf);
   raf = null;
   if (hudTimer) { clearTimeout(hudTimer); hudTimer = null; }
   cancelAnimationFrame(modeAnimRaf);
   clearTimeout(modeAnimTimer);
-  cancelWarmStages();
   disposeReplicas();
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('mousemove', onPointerMove);
@@ -838,7 +837,7 @@ onBeforeUnmount(() => {
                   :class="{active:navigating}" :aria-pressed="navigating" :title="t('临时查看画面，导出保持原构图')" @click="navigating=!navigating">
             {{t('镜头导航')}}
           </button>
-          <button class="chip-btn" :disabled="!currentSong && isReplica" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
+          <button class="chip-btn" :disabled="!immersive && !canImmerse" data-guide="viz-immersive" :title="t('沉浸模式')" @click="toggleImmersive">
             <Icon name="expand" :size="13" />{{ t('沉浸模式') }}
           </button>
           <span class="muted small" style="margin-left:10px">{{ linked.problem.value ? t('MIDI 已更改，请重新选择') : linked.clock.value ? t('MIDI 联动')+' · '+linked.choice.value.midi?.name : audioOnly ? t('转录为 MIDI 后可切换音符视图') : vizCredit }}</span>
@@ -996,7 +995,7 @@ onBeforeUnmount(() => {
                并由容器铺 --canvas（否则透出的是卡片那层半透明白，和沉浸态不一致）。 -->
           <canvas id="vizRoll" style="touch-action:none" :data-stage-rendered="renderedStyle || undefined"
                   @contextrestored="invalidateStageFrame"
-                  @pointerdown="keyboard.down" @pointermove="keyCursor" @pointerup="keyboard.stop"
+                  @pointerenter="activeLayout() && monitor.warm()" @pointerdown="keyboard.down" @pointermove="keyCursor" @pointerup="keyboard.stop"
                   @pointercancel="keyboard.stop" @lostpointercapture="keyboard.stop" :class="{ 'cv-transparent': bg.mode === 'transparent' || bg.mode === 'we' }"></canvas>
           <VizNavControls v-if="navigating" @close="endNavigation"/>
           <div v-if="!currentSong && isReplica" class="viz-empty" role="status">
@@ -1005,11 +1004,12 @@ onBeforeUnmount(() => {
             <button class="btn sm" @click="app.setView('music')">{{ t('去曲库') }}</button>
           </div>
           <div v-if="immersive" class="viz-hud" :class="{ 'hud-hidden': !hudOn }" @focusin="pokeHud" @keydown="pokeHud">
-            <button class="hud-btn" :title="app.playing ? t('暂停') : t('播放')" @click="app.togglePlay()">
+            <button v-if="currentSong" class="hud-btn" :title="app.playing ? t('暂停') : t('播放')" @click="app.togglePlay()">
               <Icon :name="app.playing ? 'pause' : 'play'" :size="18" />
             </button>
-            <span class="hud-time">{{ app.curStr }} / {{ app.totalStr }}</span>
-            <input class="hud-seek" type="range" min="0" max="1" step="0.0001" :aria-label="t('播放进度')"
+            <span v-if="currentSong" class="hud-time">{{ app.curStr }} / {{ app.totalStr }}</span>
+            <span v-else-if="hasLiveKeys" class="hud-name">{{ t('点击琴键演奏，按住拖动可滑奏') }}</span>
+            <input v-if="currentSong" class="hud-seek" type="range" min="0" max="1" step="0.0001" :aria-label="t('播放进度')"
                    :value="hudProgress" @pointerdown="onSeekStart" @pointerup="onSeekEnd"
                    @pointercancel="onSeekEnd" @lostpointercapture="onSeekEnd" @blur="onSeekEnd" @input="onSeekInput">
             <template v-if="!audioOnly && isReplica">
@@ -1017,7 +1017,7 @@ onBeforeUnmount(() => {
               <StageStyleControls :scene="isReplicaA ? stoneScene : 'trail'" @panel-close="pokeHud" />
             </template>
             <button v-else-if="!audioOnly" class="hud-btn" :title="t('视效面板')" :aria-expanded="fxPanel" aria-haspopup="dialog" @click="toggleFxPanel"><Icon name="spark" :size="14" /></button>
-            <span class="hud-name">{{ currentSong?.name || '' }}</span>
+            <span v-if="currentSong" class="hud-name">{{ currentSong.name }}</span>
             <button class="hud-btn hud-exit" :title="t('退出沉浸模式（Esc）')" @click="setImmersive(false)">
               <Icon name="close" :size="14" />{{ t('退出') }}
             </button>

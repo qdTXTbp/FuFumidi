@@ -38,6 +38,8 @@ export type PerfMode = 'quality' | 'balanced' | 'fast';
 export type GpuKind = 'cuda' | 'rocm' | 'xpu' | 'dml' | 'rvc';
 
 export interface ConvertRequest {
+  gpu_attempt?: 'first' | 'compact' | 'cpu';
+  chord_analysis?: 'tsumugi';
   /** MuScriptor 乐器组约束：'auto' 或不约束为空；否则是组名列表（如 'voice,drums'，硬约束） */
   muscriptor_instruments?: string;
   audio: string;
@@ -83,7 +85,7 @@ export interface DiagHealthResult {
   raw?: string;
 }
 
-export type EngineIssue = 'GPU_MEMORY' | 'MODEL_MISSING' | 'INVALID_INPUT' | 'RUNTIME_MISSING' | 'NO_SPACE' | 'BUSY';
+export type EngineIssue = 'GPU_RUNTIME' | 'GPU_MEMORY' | 'MODEL_MISSING' | 'INVALID_INPUT' | 'RUNTIME_MISSING' | 'NO_SPACE' | 'BUSY';
 export interface EngineExecution {
   engine: string;
   device: string;
@@ -98,6 +100,11 @@ export interface NoteEvidence {
 }
 
 export interface ConvertResult {
+  exportStem?:string;
+  source_harmony?: {version:1;engine:string;source:'audio';beats:number[];downbeats:number[];
+    keys:[number,number,string][];chords:[number,number,string][];truncated:boolean};
+  harmony_error?: string;
+  stage_times?: Array<{name:string;device?:string;ms:number;ok?:boolean}>;
   note_evidence?: NoteEvidence;
   execution?: EngineExecution;
   issue?: EngineIssue;
@@ -403,6 +410,7 @@ export interface Settings {
   utau_renderer?: string;
   utau_engine?: string;
   /** P0-5：首次播放时后台加载随包内置的 GeneralUser GS（默认 true；关掉则始终用内置合成器） */
+  active_soundfont?: string;
   default_gm?: boolean;
   /** P0-3b：MIDI 键盘录音的输入延迟补偿（ms） */
   midiInputOffsetMs?: number;
@@ -1558,7 +1566,7 @@ export interface FuBridge {
     index?:number; at?:number; total?:number; value?:number; name?:string; path?:string; sha256?:string; documents?:Uint8Array[]
   }):Promise<GeneralResult & {id?:string; free?:number; size?:number; bytes?:Uint8Array; frames?:number; path?:string;
     detail?:string; receipt?:{size:number;sha256:string}; manifest?:Record<string,unknown>}>;
-  reviewClip(cfg: { id:string; model:string; wav:Uint8Array }): Promise<ConvertResult & {bytes?:Uint8Array}>;
+  reviewClip(cfg: { id:string; model:string; wav:Uint8Array; modelSize?:string; instruments?:string; sampleRate?:number }): Promise<ConvertResult & {bytes?:Uint8Array}>;
   separateAudio(cfg: { id: string; audio: string; sep_model: string; [key: string]: unknown }): Promise<
     GeneralResult & { execution?: EngineExecution; outputs?: string[]; out_dir?: string; issue?: EngineIssue }
   >;
@@ -1613,8 +1621,8 @@ export interface FuBridge {
      begin → 多次 write（data 为编码后的字节片段）→ end（封装 MP4，弹保存对话框）。
      container: 'h264'（WebCodecs 硬件编码，Annex B）| 'webm'（MediaRecorder 回退路径）。
      targetPath 仅供自动化冒烟跳过对话框，界面不传。 */
-  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg'; estimatedBytes?: number; width?: number; height?: number }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; error?: string; code?: string }>;
-  videoExportWrite(id: string, data: Uint8Array): Promise<{ ok: boolean; bytes?: number; canceled?: boolean; code?: string; error?: string }>;
+  videoExportBegin(opts: { container?: 'h264' | 'webm' | 'mjpeg'; estimatedBytes?: number; width?: number; height?: number }): Promise<{ ok: boolean; id?: string; container?: string; path?: string; frameProgress?: boolean; error?: string; code?: string }>;
+  videoExportWrite(id: string, data: Uint8Array | null, percent?: number): Promise<{ ok: boolean; bytes?: number; canceled?: boolean; code?: string; error?: string }>;
   videoExportAbort(id: string): Promise<{ ok: boolean }>;
   videoExportEnd(opts: { id: string; saveCopy?: boolean; name?: string; targetPath?: string } & (
     | { fps?: number; duration?: number; audio?: any; audioOffset?: number; localAudio?: never }

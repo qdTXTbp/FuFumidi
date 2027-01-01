@@ -54,15 +54,20 @@ test('通道类型双向同步：鼓 → 旋律必须显式恢复', () => {
   assert.equal(calls.length, 2, '默认就是旋律通道，不该产生多余调用');
 });
 
-test('试听作废 ch0 的已下发缓存，播放时会重新下发音色', () => {
+test('试听走独立端口，不作废 ch0 播放预设', () => {
   const s = Object.create(Synth.prototype);
   s.ctx = { currentTime: 0 };
   s.ensure = () => {};
   s._trimActive = () => {};
   s.sf2Ready = true;
+  s.soundfont={ready:true,source:'fixture',status:'ready'};
+  s._sf2Presets=new Set([0,24]);
+  s._sf2Id=8;
+  s._manual=new Map();
   const calls = [];
   s.sf2 = {
-    midiProgramChange(ch, p) { calls.push(['pc', ch, p]); },
+    midiSetChannelType(){},midiControl(){},
+    midiProgramSelect(ch, id, bank, p) { calls.push(['pc', ch, id, bank, p]); },
     midiNoteOn(ch, midi) { calls.push(['on', ch, midi]); },
     midiNoteOff() {},
   };
@@ -70,9 +75,9 @@ test('试听作废 ch0 的已下发缓存，播放时会重新下发音色', () 
   s._sf2ChBank = [0];
   s.activeNotes = [];
   s.preview(60, 24, 100, 0.2);
-  assert.deepEqual(calls.slice(0, 2), [['pc', 0, 24], ['on', 0, 60]]);
-  assert.equal(s._sf2ChProg[0], undefined, '试听改过 ch0 的 program，缓存必须作废');
-  assert.equal(s._sf2ChBank[0], undefined);
+  assert.deepEqual(calls.slice(0, 2), [['pc',17,8,0,24],['on',17,60]]);
+  assert.equal(s._sf2ChProg[0],0);
+  assert.equal(s._sf2ChBank[0],0);
 });
 
 test('音色库里没有该 program 时退回 0 号钢琴（否则 FluidSynth 沿用上一个音色）', () => {
@@ -82,4 +87,40 @@ test('音色库里没有该 program 时退回 0 号钢琴（否则 FluidSynth �
   assert.deepEqual(resolveSf2Bank(presets, 0, 999), { bank: 0, prog: 0 }, '越界 prog 先钳制再判断');
   // 清单没解析出来时不做猜测（原行为）
   assert.deepEqual(resolveSf2Bank(null, 0, 73), { bank: 0, prog: 73 });
+});
+
+test('SF2 同一时刻直接选字库、库号和音色，不受 CC0 模式影响', () => {
+  const s = makeSeqSynth();
+  s._sf2Id = 8;
+  s._sf2Presets = new Set([0, 395]);
+  const note = {ch: 2, bank: 3, prog: 11};
+  s._seqApplyProgram(2, note, 1234);
+  s._seqApplyProgram(2, note, 1450);
+  assert.deepEqual(s.sf2Seq.sent, [
+    {ev:{type:'programselect',channel:2,sfontId:8,bank:3,preset:11}, tick:1234},
+  ]);
+  const calls = [];
+  s.sf2 = { midiProgramSelect(...args) { calls.push(args); } };
+  s._directApplyProgram(2, note);
+  assert.deepEqual(calls, [[2,8,3,11]]);
+  s._sf2ChProgOverride[2] = 0;
+  s._seqApplyProgram(2,note,1560);
+  assert.deepEqual(s.sf2Seq.sent.at(-1).ev,{type:'programselect',channel:2,sfontId:8,bank:0,preset:0});
+});
+
+test('编辑试听与播放沿用同一通道的音色库选择，仍通过独立声道发声', () => {
+  const s = makeSeqSynth();
+  s.sf2 = {};
+  s.sf2Ready = true;
+  s._sf2Presets = new Set([0,395]);
+  s.ensure = s._trimActive = () => {};
+  const calls = [];
+  s.audition = (m, v, spec) => {calls.push([m,v,spec]);};
+  s.preview(60,11,90,.32,{ch:2,bank:3});
+  s._sf2ChProgOverride[2]=0;
+  s.preview(60,11,90,.32,{ch:2,bank:3});
+  assert.deepEqual(calls, [
+    [60,90,{preview:true,program:11,bank:3}],
+    [60,90,{preview:true,program:0,bank:0}],
+  ]);
 });

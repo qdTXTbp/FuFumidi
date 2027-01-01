@@ -1,3 +1,5 @@
+import {scoreMeasureMap} from './measure_map.js';
+import {jianpuNoteInfo,tabChord} from './score-manual.js';
 // 乐谱生成（从 legacy FuFumidi.html 抽取）：MIDI 轨道 → ABC / 简谱 / 吉他·贝斯 TAB
 import { t } from './i18n.js';
 import { clamp, esc } from './util.js';
@@ -169,27 +171,12 @@ export function songToAbc(s, trkIdx, groupN = 4, opts = {}) {
   return h;
 }
 
-/* ---------------- 简谱 ---------------- */
-export function jianpuNoteInfo(midi, sf) {
-  const root = ((sf * 7) % 12 + 12) % 12;
-  const SCALE = [0, 2, 4, 5, 7, 9, 11];
-  const pc = ((midi % 12) + 12) % 12;
-  let acc = '';
-  let rel = ((pc - root) % 12 + 12) % 12;
-  let idx = SCALE.indexOf(rel);
-  if (idx < 0) { let best = 0, bd = 12; SCALE.forEach((s, i) => { const d = Math.min(Math.abs(rel - s), 12 - Math.abs(rel - s)); if (d < bd) { bd = d; best = i; } }); idx = best; acc = rel > SCALE[best] ? '#' : 'b'; }
-  const oct = Math.floor(midi / 12);
-  const dots = oct >= 6 ? '·' : oct <= 3 ? '˙' : '';
-  return { num: idx + 1, acc, dots };
-}
-
-// 返回简谱渲染数据（供 Vue 模板渲染）
+export {jianpuNoteInfo};
 export function jianpuData(song, trkIdx) {
   const tr = song.tracks[trkIdx];
   if (!tr || !tr.notes.length) return { error: t('该轨道没有音符') };
   if (tr.isDrum) return { error: t('鼓组轨道不适合简谱显示，请切换其它轨道') };
-  const MAX = 20000;
-  const shown = tr.notes.slice(0, MAX);
+  const shown=tr.notes;
   const sf = (song.keySig && song.keySig.sf) || 0;
   const beats = song.tpb;
   const cells = shown.map(n => {
@@ -199,7 +186,7 @@ export function jianpuData(song, trkIdx) {
     const dash = b >= 4 ? '— — —' : b >= 2 ? '—' : '';
     return { start: n.start, end: n.end, acc: info.acc, num: info.num, dots: info.dots, cls, dash };
   });
-  return { cells, truncated: tr.notes.length > MAX, total: tr.notes.length, max: MAX };
+  return {cells,truncated:false,total:tr.notes.length,max:tr.notes.length};
 }
 
 /* ---------------- 吉他 / 贝斯 TAB ---------------- */
@@ -207,49 +194,33 @@ export function tabData(song, trkIdx, strings) {
   const tr = song.tracks[trkIdx];
   if (!tr || !tr.notes.length) return { error: t('该轨道没有音符') };
   if (tr.isDrum) return { error: t('鼓组轨道不适合弦乐 TAB，请切换其它轨道') };
-  const tpb = song.tpb;
-  const step = tpb / 2;   // 每列 = 八分音符
-  const total = Math.ceil(song.totalTicks / step);
-  const grid = Array.from({ length: total }, () => Array(strings.length).fill(null));
-  const minOpen = Math.min(...strings), maxOpen = Math.max(...strings);
-  let placed = 0;
-  for (const n of tr.notes) {
-    let best = null, bestPen = Infinity;
-    for (const delta of [-24, -12, 0, 12, 24]) {
-      const p = n.midi + delta;
-      strings.forEach((s, i) => {
-        const f = p - s;
-        if (f < 0 || f > 24) return;
-        const pen = Math.abs(f - 7) + Math.abs(delta);
-        if (pen < bestPen) { bestPen = pen; best = { i, f }; }
-      });
-    }
-    if (best) {
-      const c = Math.floor(n.start / step);
-      if (c < total) { grid[c][best.i] = best.f; placed++; }
-    }
-  }
-  if (!placed) return { error: t('该轨道音高超出当前乐器范围，无法自动编配把位') };
-  const colsPerBar = 8, barsPerLine = 4;
-  const beatsPerBar = (song.sigMap && song.sigMap[0]) ? song.sigMap[0].num : 4;
-  const totalBars = Math.max(1, song.bars || Math.ceil((tr.notes.length ? tr.notes[tr.notes.length - 1].end : 0) / (tpb * beatsPerBar)));
-  const names = strings.length === 6 ? ['e', 'B', 'G', 'D', 'A', 'E'] : ['G', 'D', 'A', 'E'];
-  const systems = [];
-  for (let start = 0; start < totalBars; start += barsPerLine) {
-    const end = Math.min(totalBars, start + barsPerLine);
-    const lines = strings.map((_, si) => {
-      const cells = [];
-      for (let b = start; b < end; b++) {
-        const barCells = [];
-        for (let c = 0; c < colsPerBar; c++) {
-          const g = grid[b * colsPerBar + c] || [];
-          barCells.push(g[si] == null ? '--' : String(g[si]).padStart(2, ' '));
-        }
-        cells.push(barCells.join(' '));
+  const meters=scoreMeasureMap(song);
+  const names=strings.length===6?['e','B','G','D','A','E']:['G','D','A','E'];
+  const systems=[];
+  let placed=0;
+  const notes=tr.notes.slice().sort((a,b)=>a.start-b.start||b.midi-a.midi);
+  let start=0;
+  for(let b=0;b<meters.count;b+=4){
+    const grid=strings.map(()=>[]);
+    for(let i=b;i<Math.min(b+4,meters.count);i++){
+      const bar=meters.at(i);
+      const times=new Map();
+      for(let j=bar.start;j<bar.end;j+=Math.max(1,song.tpb/2))times.set(j,[]);
+      while(start<notes.length&&notes[start].start<bar.end){
+        const n=notes[start++];
+        if(!times.has(n.start))times.set(n.start,[]);
+        times.get(n.start).push(n);
       }
-      return names[si] + '|' + cells.join(' | ') + '|';
-    });
-    systems.push(lines);
+      for(const time of [...times.keys()].sort((a,b)=>a-b)){
+        const col=strings.map(()=>'--');
+        for(const fingering of tabChord(times.get(time),strings))if(fingering.index>=0){
+          col[fingering.index]=fingering.label.padStart(2,' ');placed++;
+        }
+        col.forEach((v,k)=>grid[k].push(v));
+      }
+      grid.forEach(row=>row.push('|'));
+    }
+    systems.push(grid.map((row,i)=>names[i]+'|'+row.join(' ')));
   }
-  return { systems, placed };
+  return {systems,placed};
 }

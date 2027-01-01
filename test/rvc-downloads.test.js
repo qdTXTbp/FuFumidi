@@ -189,11 +189,19 @@ test('RVC task and UI receive the combined byte count and the two active file ra
   });
   const result = await agent.install(id,true);
   assert.match(result.error,/rate test complete/);
-  assert.deepEqual(task.map(p=>p.speed),[0,1200000,3200000,1200000]);
+  // Preflight verification and disk checks must not count as transferred bytes.
+  const lastBytes = spec.components[1].size + 1000000;
+  assert.deepEqual(task.map(p=>[p.phase,p.bytesDone,p.speed]),[
+    [undefined,0,0], ['verify',0,0], ['download',0,0],
+    [undefined,1000000,1200000], [undefined,3000000,3200000], [undefined,lastBytes,1200000],
+  ]);
   assert.deepEqual(events.slice(0,-1),task);
-  assert.equal(events[2].total,spec.size);
-  assert.equal(events[2].bytesDone,3000000);
-  assert.equal(events[2].percent,Math.floor(3000000/spec.size*100));
+  for (const p of task) {
+    assert.equal(p.total,spec.size);
+    assert.equal(p.received,p.bytesDone);
+    assert.equal(p.percent,Math.floor(p.bytesDone/spec.size*100));
+  }
+  assert.equal(events.at(-1).bytesDone,lastBytes);
   assert.equal(events.at(-1).speed,0);
 });
 
@@ -430,12 +438,15 @@ test('a bad paired index never activates a partial role; retry keeps only valida
   payloads.set(index.url,Buffer.alloc(index.size));
   const failed = await run('download',spec.id,true);
   assert.equal(failed.ok,false);
-  assert.match(failed.error,/校验失败.*voice\.index/);
+  assert.equal(failed.canceled,false);
+  assert.match(failed.error,/voice\.index/);
+  assert.match(failed.error,/SHA256 校验失败/);
   assert.deepEqual(fs.readdirSync(root),[]);
   assert.deepEqual((await run('list')).models,[]);
   payloads.set(index.url,expected);
   assert.ok((await run('download',spec.id,true)).ok);
   assert.equal((await item(spec.id)).state,'ready');
+  assert.deepEqual(fs.readFileSync(path.join(root,spec.id,index.path)),expected);
   assert.ok(transfers.every(url=>url.startsWith(spec.source+'/resolve/')));
 });
 

@@ -481,76 +481,30 @@ input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
 }
 .tc-item:hover { transform: translate3d(0, -1px, 0); box-shadow: var(--sh-1); }
 
-/* ============================================================
-   5. 视图与分组页签切换（App.vue / ViewMusic / ViewViews / ViewTranscode / ViewResources）
-   ============================================================ */
-.view-enter-active {
-  transition: opacity var(--spring-dur-page-in, var(--dur-page)) var(--spring-ease-page-in, var(--ease-standard)),
-              transform var(--spring-dur-page-in, var(--dur-page)) var(--spring-ease-page-in, var(--ease-standard)),
-              filter var(--spring-dur-page-in, var(--dur-page)) var(--spring-ease-page-in, var(--ease-standard));
-  will-change: opacity, transform, filter;
-  backface-visibility: hidden;
+/* Primary pages fade in through showView(). Keep all tabs and content legible
+   in the first frame. Nested reveals must not blur an entire score or canvas. */
+@keyframes fu-section-in {
+  from { opacity: .91; }
+  to { opacity: 1; }
 }
-.view-enter-from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.996); filter: blur(6px); }
-.view-leave-active {
-  transition: opacity var(--spring-dur-page-out, var(--dur-fast)) var(--spring-ease-page-out, var(--ease-standard)),
-              transform var(--spring-dur-page-out, var(--dur-fast)) var(--spring-ease-page-out, var(--ease-standard)),
-              filter var(--spring-dur-page-out, var(--dur-fast)) var(--spring-ease-page-out, var(--ease-standard));
-  will-change: opacity, transform, filter;
-  backface-visibility: hidden;
-}
-.view-leave-to { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.996); filter: blur(4px); }
-/* 常驻页签的分组页只淡入淡出，避免页签栏随页面位移 */
-.group-page.view-enter-from, .group-page.view-leave-to { transform: none; filter: none; }
-
-.group-tab-enter-active, .group-tab-leave-active {
-  transition: opacity var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
-              transform var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)),
-              filter var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard));
-  will-change: opacity, transform, filter;
-}
-.group-tab-enter-from { opacity: 0; transform: translate3d(0, 6px, 0); filter: blur(4px); }
-.group-tab-leave-to { opacity: 0; transform: translate3d(0, -4px, 0); filter: blur(4px); }
-
-/* ============================================================
-   6. 内容入场（首屏 / 切换时错落揭示；只覆盖旧 item-in，复用旧延迟变量）
-   ============================================================ */
+.gp-tab, .rc-tab, .page-head, .home-head,
 .home-card, .mix-track, .plg-item, .stat-card, .az-card, .viz-card, .score-block,
-.tr-batch-item, .tr-mode, .tr-pill, .thm-card, .gp-tab, .rc-tab, .song-tab,
-.pl-item, .sf-tile, .field-row, .ve-card, .tr-card, .tr-drop-card, .guide-card, .cmd-item {
-  animation-name: fu-reveal-up;
-  animation-duration: var(--spring-dur-base, var(--dur-base));
-  animation-timing-function: var(--spring-ease-base, var(--ease-standard));
-  animation-fill-mode: backwards;
+.tr-batch-item, .tr-mode, .tr-pill, .thm-card,
+.pl-item, .sf-tile, .field-row, .ve-card, .tr-card, .tr-drop-card,
+.rc-tab-content, .rc-page, .pc-inst-card {
+  animation: none;
 }
-/* 侧栏曲目可能有上百条：保持旧版只让前 12 条入场，避免首屏开长动画 */
-.song-item:nth-child(-n+12) {
-  animation-name: fu-reveal-up;
-  animation-duration: var(--spring-dur-base, var(--dur-base));
-  animation-timing-function: var(--spring-ease-base, var(--ease-standard));
-  animation-fill-mode: backwards;
-}
-.page-head, .home-head {
-  animation: fu-reveal-down var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
-}
-.gp-tab { animation-name: fu-reveal-scale; }
-.song-tab { animation-name: fu-reveal-scale; animation-duration: var(--spring-dur-fast, var(--dur-fast)); }
-
-/* 6.1 工作台六个子页（编辑/分析/编排/调教/翻唱/台词合成）切换：KeepAlive 重新插入时触发入场 */
 .studio-host > .edit-view, .studio-host > .page,
-.studio-host > .arrange-page, .studio-host > .sing-page, .studio-host > .cv-wrap {
+.studio-host > .arrange-page, .studio-host > .sing-page, .studio-host > .cv-wrap,
+.group-page > .group-body > :first-child, .pc-inst-list,
+.ap-sec, .profiles, .settings-body > *, .tprops > div:not(.tabs) {
+  animation: fu-section-in 120ms var(--ease-standard) backwards;
+}
+.guide-card, .cmd-item, .tc-detail, .toast-detail, .singdlg, .pl-new, .guide-step,
+.song-item:nth-child(-n+12) {
   animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
 }
-/* 6.2 资源中心 / 插件中心子页（按 :key 重挂载）切换入场 */
-.rc-tab-content, .rc-page, .pc-inst-list, .pc-inst-card {
-  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
-}
-/* 6.3 面板内的页签内容 / 展开详情：Vue 重新挂载或 v-show 重新显示时播一次揭示
-   （设置分区、外观分区、音游各页、轨道属性、声库双面板、任务详情、Toast 详情、演唱内嵌面板、引导步骤） */
-.ap-sec, .profiles, .settings-body > *, .rh-body > *, .tprops > div:not(.tabs),
-.tc-detail, .toast-detail, .singdlg, .pl-new, .guide-step {
-  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease-standard)) backwards;
-}
+.song-tab { animation: fu-reveal-scale var(--dur-fast) var(--ease-standard) backwards; }
 
 /* ============================================================
    7. 滑动胶囊指示器（v-slide-tabs 指令，样式对齐参考站 layoutId="nav-active"）

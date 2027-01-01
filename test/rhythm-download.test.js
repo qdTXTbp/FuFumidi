@@ -64,14 +64,15 @@ test('obsolete catalogue rows never authorize downloads or suppress a valid six-
 
 test('two local mirrors exercise real shared download code, fallback, verification and cleanup',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fu-rhythm-dl-'));
-  let failBoth=false,badIndex=false;
+  let objectFailure='',badIndex=false;
   const calls=[],stats=[];
   const server=createServer((req,res)=>{
     calls.push(req.url);
     const index=req.url.endsWith('index.json');
     const bad=req.url.startsWith('/first/');
+    if(!index&&objectFailure==='missing')return res.writeHead(404,{Connection:'close'}).end();
     const content=index?Buffer.from(JSON.stringify(badIndex&&bad?{schema:0}:sample))
-      :bad||failBoth?Buffer.alloc(raw.length,1):raw;
+      :bad||objectFailure==='corrupt'?Buffer.alloc(raw.length,1):raw;
     res.writeHead(200,{'Content-Length':content.length,'Content-Type':'application/octet-stream',
       Connection:'close'});
     res.end(req.method==='HEAD'?undefined:content);
@@ -94,12 +95,17 @@ test('two local mirrors exercise real shared download code, fallback, verificati
   const got=await api.read(level.hash);
   assert.ok(got.ok,got.error);
   assert.deepEqual(Buffer.from(got.data),raw);
-  assert.ok(calls.includes('/second/'+level.hash));
-  assert.equal(fs.existsSync(path.join(dir,level.hash)),false);
-  failBoth=true;
-  assert.equal((await api.read(level.hash)).error,'badHash');
-  assert.equal(fs.existsSync(path.join(dir,level.hash)),false);
-  assert.deepEqual(stats.map(v=>v[1]),['done','done','failed']);
+  const mirrors=['/first/'+level.hash,'/second/'+level.hash];
+  assert.deepEqual(calls.slice(2),mirrors);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+  for(const [failure,error] of [['corrupt','badHash'],['missing','downloadError']]){
+    objectFailure=failure;
+    const before=calls.length;
+    assert.deepEqual(await api.read(level.hash),{ok:false,error});
+    assert.deepEqual(calls.slice(before),mirrors);
+    assert.deepEqual(fs.readdirSync(dir),[]);
+  }
+  assert.deepEqual(stats.map(v=>v[1]),['done','done','failed','failed']);
 });
 
 test('cancellation stops fallback, rejects duplicate jobs and permits a later refresh',async()=>{

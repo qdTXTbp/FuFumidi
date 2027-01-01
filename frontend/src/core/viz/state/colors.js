@@ -128,9 +128,21 @@ export function mixHex(a, b, t) {
  * @param note { pitch, color, vel }
  */
 export function noteColorOf(cfg, note) {
+  return resolveColor(colorConfig(cfg), note);
+}
+
+export function frameColorResolver(cfg) {
+  const c = colorConfig(cfg);
+  return note => resolveColor(c, note);
+}
+
+function colorConfig(cfg) {
   const c = Object.assign({}, COLOR_DEFAULTS, cfg || {});
   // 旧存档只有 colorBy（'track'/'pitch'/'hand'）—— 直接当取色方式用，不丢用户设置
   if (!(cfg && cfg.colorMode) && cfg && cfg.colorBy) c.colorMode = cfg.colorBy;
+  return c;
+}
+function resolveColor(c, note) {
   const pitch = note && note.pitch != null ? note.pitch : 60;
   const base = { h: 210, s: 70, l: 58 };
   switch (c.colorMode) {

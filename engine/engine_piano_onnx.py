@@ -59,26 +59,29 @@ def transcribe_piano_onnx(audio_path, output_midi, params=None, log_cb=None, num
     import pause_gate
     from audio_io import load_audio_float32
     from engine_pt import polish_piano, _sane_min_note_ms, _redirect_stdout
-    from engine_perf import report_execution
+    from engine_perf import report_execution, execution_stage
     from piano_transcription_inference.utilities import RegressionPostProcessor, write_events_to_midi
 
     params = params or {}
     report_execution("Piano CRNN ONNX", "cpu")
     runtime.install_pause(log_cb)
     runtime.emit_progress(log_cb, percent=3, label="解码音频")
-    signal = load_audio_float32(audio_path, _SR)
-    audio_chain.process_array_inplace(signal, _SR, params, log_cb,
-                                      strong_runner=audio_chain.make_strong_runner(log_cb))
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = min(8, max(1, int(num_threads or 4)))
-    options.inter_op_num_threads = 1
-    session = ort.InferenceSession(str(_model()), sess_options=options, providers=["CPUExecutionProvider"])
+    with execution_stage("decode", "cpu"):
+        signal = load_audio_float32(audio_path, _SR)
+        audio_chain.process_array_inplace(signal, _SR, params, log_cb,
+                                          strong_runner=audio_chain.make_strong_runner(log_cb))
+    with execution_stage("load", "cpu"):
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = min(8, max(1, int(num_threads or 4)))
+        options.inter_op_num_threads = 1
+        session = ort.InferenceSession(str(_model()), sess_options=options, providers=["CPUExecutionProvider"])
 
     def progress(i, n):
         pause_gate.wait()
         runtime.emit_progress(log_cb, i, n, 12 + 78 * i / n, "钢琴与踏板")
 
-    outputs = _forward(session, signal, progress)
+    with execution_stage("infer", "cpu"):
+        outputs = _forward(session, signal, progress)
     del signal, session
     pause_gate.wait()
     runtime.emit_progress(log_cb, percent=92, label="整理音符")
@@ -87,9 +90,10 @@ def transcribe_piano_onnx(audio_path, output_midi, params=None, log_cb=None, num
         offset_threshold=_threshold(params, "release_threshold", .3),
         frame_threshold=_threshold(params, "frame_threshold", .1),
         pedal_offset_threshold=_threshold(params, "pedal_release", .2))
-    with _redirect_stdout():
+    with _redirect_stdout(), execution_stage("review", "cpu"):
         notes, pedals = decoder.output_dict_to_midi_events(outputs)
         notes, pedals = polish_piano(notes, pedals, _sane_min_note_ms(params.get("min_note_ms", 60), log_cb),
                                       params.get("merge_gap_ms", 0), params.get("include_pedal", True), params)
-        write_events_to_midi(start_time=0, note_events=notes, pedal_events=pedals, midi_path=output_midi)
+    with _redirect_stdout(), execution_stage("write", "cpu"):
+            write_events_to_midi(start_time=0, note_events=notes, pedal_events=pedals, midi_path=output_midi)
     return len(notes)

@@ -6,6 +6,8 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>中文</strong> | <a href="README-JA.md">日本語</a></p>
 
+**[7.8.6 候选版说明](scripts/release-notes-v7.8.6.md)** · 正在进行本地验收。公开下载链接仍指向正式版。
+
 **[7.8.5 更新说明](scripts/release-notes-v7.8.5.md)** · 普通音频只在本机管理。新版 `.fufu` 与旧工程不兼容，更新前请备份工程和素材。
 
 [项目简介](#项目简介) | [功能特性](#功能特性) | [转录引擎](#转录引擎) | [歌声与台词](#调教翻唱和台词合成) | [编辑器](#编辑器) | [播放与可视化](#播放与可视化) | [分析](#分析) | [乐谱](#乐谱) | [转换与视频导出](#转换与视频导出) | [影视配乐](#影视配乐) | [离线运行](#离线运行) | [架构](#架构) | [目录结构](#目录结构) | [快速开始](#快速开始) | [构建与打包](#构建与打包) | [测试](#测试) | [插件](#插件) | [持续集成](#持续集成) | [致谢](#致谢) | [许可](#许可) | [Star History](#star-history)
@@ -71,9 +73,9 @@ Windows x64 首次安装请选择 `FuFumidi-Setup-7.8.5.exe`。便携版 `FuFumi
 
 默认按键为 `Ctrl+T` 选曲、`Ctrl+W` 关闭、`Ctrl+Shift+T` 恢复、`Ctrl+Tab` 向后切换、`Ctrl+Shift+Tab` 向前切换。`Ctrl+K` 打开命令面板。
 
-**转录与交谱**　通用转录出现成对的八度误音时，可在 Basic Pitch 中开启「减少八度误音」，先对比一段。刻意安排了八度齐奏时保持关闭。转换页可将旋律声部导出为 MusicXML 总谱，包含歌词、速度变化、调号与拍号。鼓轨和标记不写入总谱。
+**转录与交谱**　内置 Dettato 2.0.1 支持离线转录。旧队列开始前请先确认模型。转换页可将旋律声部导出为 MusicXML 总谱，包含歌词、速度变化、调号与拍号。鼓轨和标记不写入总谱。
 
-**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。使用 Basic Pitch 等 ONNX 模型时，也可选择 DirectML。请看[安装与验证步骤](docs/gpu.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。Piano CRNN ONNX 使用 CPU。增强包只增加运行组件，主程序请通过「设置 → 更新」升级。
+**显卡加速**　NVIDIA 可选 CUDA，兼容的 AMD 和 Intel 设备分别可选 ROCm 和 XPU。DirectML 只加速支持它的 ONNX 模型，Dettato 使用 PyTorch。请看[安装与验证步骤](docs/gpu.md)和[增强包下载页](https://github.com/qdTXTbp/FuFumidi/releases/tag/gpu-v2)。驱动、型号和模型都会影响可用性，请核对任务实际使用的后端。Piano CRNN ONNX 使用 CPU。增强包只增加运行组件，主程序请通过「设置 → 更新」升级。
 
 **哪些内容会离开电脑？**　内置转录引擎和编辑器可在本地使用。可选模型下载、更新、在线插件目录和云同步需要网络。创作助手默认关闭。选用远程平台并确认提交后，提示词或所选音频会发给该平台，可能产生费用。自备程序的联网行为由该程序决定。
 
@@ -129,7 +131,7 @@ Windows x64 首次安装请选择 `FuFumidi-Setup-7.8.5.exe`。便携版 `FuFumi
 
 | 模式 | 模型示例 | 用途 |
 | --- | --- | --- |
-| 通用识别 | Basic Pitch、MuScriptor、Dettato、YourMT3+、MIROS | 多乐器转录，按模型调整起音、力度、静音过滤和鼓点复核。 |
+| 通用识别 | Dettato、MuScriptor、YourMT3+、MIROS | 多乐器转录，按模型调整起音、力度、静音过滤和鼓点复核。 |
 | 钢琴专用 | Piano CRNN、CRNN ONNX（CPU）、Aria-AMT、Transkun、hFT-Transformer | 校对弱音、重复键和连奏。支持踏板的模型可调节踏板参数。 |
 | 音频处理 | Demucs、SCNet Tran Small、SCNet Masked Small 等 | 分离或修复音频。两款 SCNet 输出人声、鼓、贝斯和其他声部。 |
 
@@ -140,8 +142,8 @@ MuScriptor 可只复核疑似漏鼓的片段。MuScriptor 和 MIROS 可用 Detta
 引擎层被拆分为一组独立 Python 模块，方便单独替换某个 transcriber 而不改动 UI：
 
 - `engine/engine.py` - 引擎入口与分发。
-- `engine/engine_basic.py`、`engine/engine_muscriptor.py`、`engine/engine_aria.py`、`engine/engine_pt.py`、`engine/engine_transkun.py` - 各模型推理实现；`engine/engine_msst.py` - MSST 音源分离。
-- `engine/pause_gate.py` - 三类引擎共用的「暂停 / 继续」闸门（MuScriptor 的 token 流、basic-pitch 的取窗生成器、钢琴的分批前向循环）。
+- `engine/engine_dettato.py`、`engine/engine_muscriptor.py`、`engine/engine_aria.py`、`engine/engine_pt.py`、`engine/engine_transkun.py` - 各模型推理实现；`engine/engine_msst.py` - MSST 音源分离。
+- `engine/pause_gate.py` - 三类引擎共用的「暂停 / 继续」闸门（MuScriptor 的 token 流、Dettato 的分段边界、钢琴的分批前向循环）。
 - `engine/engine_gpu.py` 负责检测推理设备和选择可用后端。
 - `engine/smart_midi.py` - 转录后修正与智能清理。
 - `engine/midi_post.py`、`engine/midi_edit.py` - 编辑器与插件共用的 MIDI 工具。
@@ -265,7 +267,7 @@ MuScriptor 可只复核疑似漏鼓的片段。MuScriptor 和 MIROS 可用 Detta
 ## 离线运行
 
 - 安装好需要的模型后，内置引擎可离线处理曲目。
-- 基础安装包仅包含 basic-pitch 模型，其余模型首次使用时按需下载，体积更小。
+- 基础包内置 Dettato 2.0.1 与 CPU 推理环境。可选模型及 GPU 增强按需安装。
 - `engine/deps.py` 在启动时执行依赖检测，可自动补全缺失依赖。
 - 启动时后台执行完整性检验，若有缺失会在设置视图显示警告条并提供一键修复。
 - SQLite 数据库（`main/db.js`）持久化设置、歌单与插件状态。
@@ -364,7 +366,7 @@ npm ci
 # 完整安装包（Python + 核心模型）
 npm run dist:win
 
-# 基础安装包（仅 basic-pitch）
+# 基础安装包（内置 Dettato 与 CPU Torch）
 npx --no-install electron-builder --config electron-builder.base.yml
 
 # 源码归档（7z -mx9）
@@ -377,7 +379,7 @@ npm run build:rust
 运行任一安装命令前，请把大体量二进制放到约定位置。构建脚本默认查找：
 
 - `resources/` - Python 运行时、`elevate.exe` 与各平台辅助程序。
-- `models/` - 转录模型权重（basic-pitch、钢琴转录器、Demucs）。
+- `models/` - 转录模型权重（Dettato、钢琴转录器、Demucs）。
 
 `resources/` 与 `models/` 已在 `.gitignore` 中排除，避免大文件进入版本库。
 
@@ -474,7 +476,7 @@ FuFumidi 站在很多人的肩膀上。下面是本工具**随包分发**或**�
 
 ### 转录 / 分离 / 分析模型
 
-- [basic-pitch](https://github.com/spotify/basic-pitch)（Spotify）—— 通用音频转 MIDI，ONNX 模型随包内置
+- [Dettato](https://github.com/kobimusic/dettato)（KobiMusic）提供四段通用转录，版本 2.0.1，Apache-2.0。
 - [piano-transcription-inference](https://github.com/qiuqiangkong/piano_transcription_inference) 与发布在
   [Zenodo](https://zenodo.org/record/4034264) 的 CRNN 模型 —— 钢琴专用转录
 - [Dettato](https://github.com/kobimusic/dettato) 和 [Piano CRNN ONNX](https://huggingface.co/stelee/piano-transcription-onnx) 分别用于多乐器和钢琴转录。

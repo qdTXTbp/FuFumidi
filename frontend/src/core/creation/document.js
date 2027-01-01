@@ -51,11 +51,18 @@ export function clock(doc) {
 export function lastTick(doc) {
   let end=1;
   for (const track of doc.tracks) {
+    end=Math.max(end,track.endTick||0);
     for (const note of track.notes)end=Math.max(end,note.end);
     for (const event of track.ccs)end=Math.max(end,event.tick);
     for (const event of track.events)end=Math.max(end,event.tick);
   }
   return Math.max(end,doc.length||0);
+}
+// Extend the editable viewport only. A longer source never adds a fabricated MIDI event.
+export function reviewTimeline(doc,duration) {
+  if(!doc||!Number.isFinite(duration)||duration<=0)return doc;
+  const end=clock(doc).tick(duration);
+  return end>lastTick(doc)?{...doc,length:end}:doc;
 }
 export function measures(doc) {
   const total=lastTick(doc), pickup=int(doc.pickup,0,total);
@@ -97,6 +104,7 @@ export function checkDoc(doc) {
     unique(tr.id);
     for(const name of ['notes','events','ccs']){list(tr[name],800000);total+=tr[name].length;}
     ensure(total<=1200000,'tooLarge');
+    if(tr.endTick!=null)ensure(stamp(tr.endTick));
     for(const e of [...tr.events,...tr.ccs])ensure(stamp(e.tick));
     for(const n of tr.notes) {
       unique(n.id);
@@ -145,7 +153,7 @@ export function fromMidi(input,{name='',engine='',model='',region=null,observati
     source:{engine,model,region,sourceId},markers:readChords(song.tracks),pickup:0,copyright:song.copyright||'',
     tempos:tempoMap(song.tempoMap),meters:song.sigMap.map(({tick,num,den})=>({tick,num,den})),
     tracks:song.tracks.map((tr,i)=>({
-      id:'t'+i,ch:tr.ch,program:tr.program,implicitProgram:tr.implicitProgram,name:tr.name,nameEnc:tr.nameEnc,
+      id:'t'+i,ch:tr.ch,endTick:tr.endTick||0,program:tr.program,implicitProgram:tr.implicitProgram,name:tr.name,nameEnc:tr.nameEnc,
       isDrum:tr.isDrum,locked:false,events:tr.events.filter(e=>e.type!=='tempo'&&e.type!=='sig'&&!markerChord(e)).map(e=>({...e})),
       ccs:tr.ccs.map(e=>({...e})),notes:tr.notes.map((n,j)=>{
         const end=Math.max(n.start+1,n.end);
@@ -190,7 +198,7 @@ export function toMidi(doc,{format,markers=true}={}) {
     tracks=[{name:doc.name,ch:0,implicitProgram:true,program:-1,events:events.sort(sorted),ccs:ccs.sort(sorted),notes:notes.sort(notesByTime)}];
   }
   return encodeMidi(tracks,{division:doc.tpb,smpte:doc.smpte,tempoMap:doc.tempos,sigMap:doc.meters,
-    copyright:doc.copyright,format,preserveScoreStaff:true});
+    copyright:doc.copyright,format,endTick:format===0?lastTick(doc):doc.length,preserveScoreStaff:true});
 }
 
 export function retime(doc,points,preserveTime=true) {
@@ -206,7 +214,7 @@ export function retime(doc,points,preserveTime=true) {
       const start=remap(n.start);
       return {...n,start,end:Math.max(start+1,remap(n.end))};
     }),
-    events:tr.events.map(move),ccs:tr.ccs.map(move)}));
+    events:tr.events.map(move),ccs:tr.ccs.map(move),...(tr.endTick?{endTick:remap(tr.endTick)}:{})}));
   return {...target,tracks,meters:uniqueAt(doc.meters.map(move)),pickup:remap(doc.pickup||0),
     markers:doc.markers.map(m=>({...move(m),end:Math.max(remap(m.tick)+1,remap(m.end))})),
     ...(doc.length?{length:remap(doc.length)}:{})};

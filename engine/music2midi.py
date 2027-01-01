@@ -4,7 +4,7 @@
 音乐转 MIDI 工具 v2.0
 ======================
 任意歌曲 / 人声 / 乐器 → MIDI 转录工具
-- 通用识别：任意歌曲、人声、多乐器（basic-pitch）
+- 通用识别：任意歌曲、人声、多乐器（Dettato）
 - 钢琴专用：纯钢琴高精度 + 踏板（piano-transcription）
 - 人声分离：demucs 分声部转录（可选增强）
 - 原生支持所有音频/视频格式；内置 MIDI 播放器；参数预设
@@ -23,6 +23,9 @@ import argparse
 import json
 import os
 import sys
+
+from torch_layout import recover as _recover_torch_layout
+_recover_torch_layout()
 import warnings
 
 VERSION = "3.2.2"
@@ -121,23 +124,20 @@ def _resolve_params(args, mode):
     p = dict(DEFAULTS.get(mode, {}))
     if args.preset:
         presets_all, _ = presets.load_presets()
+        from transcribe_migration import OLD_PRESET
         pr = presets_all.get(args.preset)
+        if not pr and args.preset == OLD_PRESET:
+            print("[迁移] 旧默认预设已下线，改用 Dettato。")
+            pr = presets._builtin_presets()["Dettato"]
+        if pr and pr.get("previous_786"):
+            print("[迁移] 已保留旧参数，仅应用兼容的设置。")
         if pr:
-            p.update(pr.get("params", {}))
-            if pr.get("mode"):
-                mode = pr["mode"]
+            mode = pr.get("mode") or mode
+            p = {**DEFAULTS.get(mode, {}), **pr.get("params", {})}
         else:
             print(f"[警告] 找不到预设「{args.preset}」，使用默认参数")
 
     if mode == "universal":
-        if args.onset_threshold is not None: p["onset_threshold"] = args.onset_threshold
-        if args.frame_threshold is not None: p["frame_threshold"] = args.frame_threshold
-        if args.min_note_length is not None: p["minimum_note_length"] = args.min_note_length
-        if args.minimum_frequency is not None: p["minimum_frequency"] = args.minimum_frequency or None
-        if args.maximum_frequency is not None: p["maximum_frequency"] = args.maximum_frequency or None
-        if args.no_melodia: p["melodia_trick"] = False
-        if getattr(args, "multiple_pitch_bends", False): p["multiple_pitch_bends"] = True
-        if getattr(args, "suppress_octaves", False): p["suppress_octaves"] = True
         if args.tempo is not None: p["midi_tempo"] = args.tempo
     elif mode == "piano":
         if args.onset_threshold is not None: p["onset_threshold"] = args.onset_threshold
@@ -178,20 +178,19 @@ def _resolve_params(args, mode):
     _mm = getattr(args, "memory_mode", None)
     if _mm in ("auto", "low", "allow"):
         p["memory_mode"] = str(_mm)
-    # ★★ 2026-11-07：以下 muscriptor 专属参数里，除**官方 instruments 硬约束**外，
-    #   其余（标签模型 / 探测段长 / 批量推理 / 生成参数 / 延长上限 / 音色稳定 / 节拍开关）
-    #   引擎侧已全部不再读取 —— MuScriptor 走官方默认调用（见 engine_muscriptor）。
-    #   保留解析只为兼容旧队列 / 旧预设文件：老配置照样能载入，只是这些键不改变结果。
-    # ★ 2026-11-08：`muscriptor_instruments` 重新生效 —— 它是官方 transcribe() 的
-    #   instruments= 硬约束（第三方包装 CLI 的 --instrument），默认空选仍是官方自动识别。
-    #   ★ no_merge / no_velnorm 与 muscriptor 无关，照旧生效（见下两行）。
+    # 旧预设和手选约束继续生效。未在此处设置的乐器模式由引擎取自适应缺省。
     if getattr(args, "no_merge", False): p["merge_overlap"] = False
     if getattr(args, "no_velnorm", False): p["normalize_vel"] = False
-    # 子模型选择：universal → basic / muscriptor；piano → piano_pt / aria / transkun
     if getattr(args, "model", None): p["model"] = args.model
-    if mode == "universal" and p.get("model", "basic") == "basic":
-        if getattr(args, "basic_device", None) in ("auto", "cpu"):
-            p["device"] = args.basic_device
+    if mode == "universal":
+        from transcribe_migration import normalize_model
+        if getattr(args, "basic_device", None) == "cpu" or getattr(args, "device", None) == "cpu":
+            p["device"] = "cpu"
+        p = normalize_model(p, print)
+        if any(getattr(args, k, None) for k in ("no_melodia", "multiple_pitch_bends", "suppress_octaves",
+                                                "minimum_frequency", "maximum_frequency", "min_note_length",
+                                                "onset_threshold", "frame_threshold")):
+            print("[迁移] 旧通用阈值、音域及弯音参数不适用于当前模型，未应用。")
     if getattr(args, "model_size", None): p["model_size"] = args.model_size
     # muscriptor 批量推理（0=关闭边界质量优先；>=2 开启批量吞吐）
     _mb = getattr(args, "muscriptor_batch", None) or getattr(args, "batch_size", None)
@@ -200,14 +199,20 @@ def _resolve_params(args, mode):
     # 未下载/加载失败时由 engine_muscriptor 自行跳过。必须在这里显式取出——
     # 只放在 worker 的 Namespace 里也不够，参数最终要靠这里进 params。
     if getattr(args, "beat_grid", False): p["beat_grid"] = True
-    # 旋律乐器组（仅 muscriptor 用到）：auto=出结果后智能识别并归并；
-    # 逗号分隔的组名=直接作为硬约束交给模型；不传=不干预。
+    # 显式配置覆盖预设。缺省时保留用户预设，不用 argparse 默认值把它覆盖。
     _mi = getattr(args, "muscriptor_instruments", None)
     if _mi: p["muscriptor_instruments"] = str(_mi)
     # 官方解码档位（2026-11-10）：greedy = 官方 Quickstart 默认，不加任何 kwargs；
     # sample = 官方 use_sampling=True + temperature=0.9，实测能补上逐块漏掉的鼓点。
     # 只认这两个白名单值，别的值一律当默认处理，避免旧配置把怪值带进上游。
     if mode == "universal" and p.get("model") in ("muscriptor", "miros", "dettato"):
+        for field in ("dettato_native", "dettato_gguf"):
+            value = getattr(args, field, None)
+            if value is not None:
+                p[field] = value
+        token = getattr(args, "checkpoint_id", None)
+        if token:
+            p["checkpoint_id"] = token
         for key, low, high in (("velocity_detail", 0, 100), ("onset_detail_ms", 0, 40),
                                ("silence_guard", 0, 1), ("miros_batch", 0, 8),
                                ("performance_bpm", 0, 240)):
@@ -284,8 +289,14 @@ def cmd_convert(args):
         def log(msg):
             print(f"      {msg}")
 
-        note_count = transcribe(src, out, mode=mode, params=params, log_cb=log,
-                                perf_mode=args.perf)
+        import engine_memory
+        attempt = getattr(args, "gpu_attempt", None)
+        if attempt == "cpu":
+            # The queue always spawns a dedicated process for this one song.
+            os.environ.update(FUFUMIDI_DISABLE_GPU="1", CUDA_VISIBLE_DEVICES="")
+        with engine_memory.attempt(attempt, params):
+            note_count = transcribe(src, out, mode=mode, params=params, log_cb=log,
+                                    perf_mode=args.perf)
         # ★ WP2-2（2026-10-14）：这里原先读 `engine_separate.last_stem_exports` 给
         #   `stems` 赋值，但那段**不可达** —— `mode == "separate"` 在 engine.py 的
         #   分发里直接 raise（音频分离已改走 `separate` 子命令 → engine_msst），
@@ -293,18 +304,28 @@ def cmd_convert(args):
         #   随之 `engine/engine_separate.py`（demucs 版分离）成为纯死代码，已删除。
         stems = []
     except Exception as e:
-        # ★ traceback 走 stderr：主进程会把 stderr 尾部 ~400 字符带给界面/日志。
-        #   没有它，用户只能看到最后一行（比如 huggingface_hub 的
-        #   `expected string or bytes-like object`），我们永远定位不到真凶。
-        import sys as _sys
-        import traceback as _tb
-        print(f"[错误] 转录失败: {e}")
-        _tb.print_exc(file=_sys.stderr)
+        # Both the CLI and the resident worker return the failed device/stage.
+        # Keep the error machine-readable even for clips with non-ASCII paths.
+        result = engine_perf.failure_result(e)
+        print("[错误] 转录失败: " + result["error"])
+        print("###RESULT " + json.dumps(result, ensure_ascii=False))
         return 1
 
-    print(f"[2/2] 完成！识别出 {note_count} 个音符")
+    print(f"[2/2] MIDI 已写出，识别出 {note_count} 个音符")
     print(f"      输出: {out}")
-    res = {'ok': True, 'note_count': note_count, 'out': out, **engine_perf.execution_result()}
+    res = {'ok': True, 'note_count': note_count, 'out': out}
+    if getattr(args, "chord_analysis", None) == "tsumugi" and note_count > 0:
+        # Leave the completed MIDI usable even if the optional analyser fails.
+        try:
+            import engine_chords
+            log("Tsumugi-Chords · 分析原音和弦")
+            log("###PROG " + json.dumps({"stage": "harmony", "label": "原音和弦分析", "percent": 99}, ensure_ascii=False))
+            with engine_perf.execution_stage("harmony", "cpu"):
+                res["source_harmony"] = engine_chords.analyze(src)
+        except Exception as exc:
+            res["harmony_error"] = str(exc)[-300:]
+            log("和弦分析不可用，保留转录结果 · " + res["harmony_error"])
+    res.update(engine_perf.execution_result())
     if stems:
         res['stems'] = stems
         for s in stems:
@@ -420,7 +441,7 @@ def cmd_probe():
         except Exception as e:
             out["engines"][m] = {"available": False, "error": str(e)}
     for lib in ("numpy", "librosa", "soundfile", "pretty_midi", "scipy",
-                "onnxruntime", "torch", "basic_pitch", "demucs"):
+                "onnxruntime", "torch", "demucs"):
         try:
             mod = __import__(lib)
             out["libs"][lib] = getattr(mod, "__version__", "ok")
@@ -455,7 +476,7 @@ def run_gui():
         from PySide6.QtWidgets import QApplication, QMessageBox
         app = QApplication([])
         QMessageBox.critical(None, "缺少依赖",
-            "检测到缺少必要的转录引擎（basic-pitch / piano-transcription）。\n\n"
+            "检测到缺少必要的转录引擎（Dettato / piano-transcription）。\n\n"
             "请先双击运行 install.bat 一键安装。")
         return 1
     return gui.run_gui(transcribe, DEFAULT_OUTPUT_DIR, VERSION)
@@ -494,7 +515,7 @@ def build_parser():
                         help="性能模式: quality=最高质量(默认,全部核心) / "
                              "balanced=均衡 / fast=高性能(低配省内存)")
     parser.add_argument("--model", default=None,
-                        help="子模型: universal→basic/muscriptor；piano→piano_pt/aria/transkun")
+                        help="子模型: universal→dettato/muscriptor/miros/yourmt3；piano→piano_pt/aria/transkun")
     parser.add_argument("--model-size", default=None,
                         help="MuScriptor 规格: small / medium / large")
 
@@ -511,25 +532,20 @@ def build_parser():
     g.add_argument("--no-merge", action="store_true", help="关闭重叠音符合并")
     g.add_argument("--no-velnorm", action="store_true", help="关闭力度归一化")
 
-    g = parser.add_argument_group("通用/分离（basic-pitch）参数")
+    g = parser.add_argument_group("通用转录参数")
     g.add_argument("--segment-sec", dest="segment_sec", type=float, default=None,
                    help="识别片段长度（秒，所有转录模型）：0/不传 = 各模型原生块长（默认，不开启）")
-    g.add_argument("--basic-device", choices=["auto", "cpu"], default=None,
-                   help="Basic Pitch device preference (auto or CPU only)")
+    g.add_argument("--device", choices=["auto", "cpu"], help="通用模型推理设备")
+    g.add_argument("--basic-device", choices=["auto", "cpu"], help=argparse.SUPPRESS)
     g.add_argument("--memory-mode", dest="memory_mode", choices=["auto", "low", "allow"], default=None,
                    help="显存策略：low=低显存自动降批（推荐）/ allow=允许驱动借用系统内存 / auto=默认")
     g.add_argument("--timbre-stabilize", action="store_true",
                    help="MuScriptor 音色稳定后处理：把短命孤立乐器轨并入邻近主导轨（默认关；界面预设默认开）")
-    g.add_argument("--min-note-length", type=float, default=None,
-                   help="最短音符时长(ms)（默认 128）")
-    g.add_argument("--min-freq", "--minimum-frequency", dest="minimum_frequency",
-                   type=float, default=None, help="最低音高(Hz)，0=不限")
-    g.add_argument("--max-freq", "--maximum-frequency", dest="maximum_frequency",
-                   type=float, default=None, help="最高音高(Hz)，0=不限")
-    g.add_argument("--no-melodia", action="store_true", help="关闭旋律增强")
-    g.add_argument("--suppress-octaves", action="store_true", help="Basic Pitch：减少同时起音的弱高八度误音")
-    g.add_argument("--multiple-pitch-bends", dest="multiple_pitch_bends", action="store_true",
-                   help="[basic] 允许同一音符挂多条弯音曲线")
+    g.add_argument("--min-note-length", type=float, default=None, help=argparse.SUPPRESS)
+    g.add_argument("--min-freq", "--minimum-frequency", dest="minimum_frequency", type=float, help=argparse.SUPPRESS)
+    g.add_argument("--max-freq", "--maximum-frequency", dest="maximum_frequency", type=float, help=argparse.SUPPRESS)
+    for flag in ("--no-melodia", "--suppress-octaves", "--multiple-pitch-bends"):
+        g.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
     g.add_argument("--beat-grid", action="store_true",
                    help="[muscriptor] 加载 Beat This! 权重做节拍网格检测（未下载/失败时自动跳过）")
     g.add_argument("--audio-tagger-window-sec", dest="audio_tagger_window_sec", type=float, default=None,
@@ -543,9 +559,15 @@ def build_parser():
     g.add_argument("--muscriptor-instruments", dest="muscriptor_instruments", default=None,
                    help="[muscriptor] 乐器组硬约束：逗号分隔的组名（voice / acoustic_piano /"
                         " clean_electric_guitar / synth_lead / flutes / organ / drums …，"
-                        "见 muscriptor list-instruments）。不传=不限定，模型自由判定")
+                        "见 muscriptor list-instruments）。默认 adaptive 自适应，probe 锁定配器，none 自由识别")
+    g.add_argument("--checkpoint-id", default=None, help="本机转录队列断点标识（32 位十六进制）")
+    g.add_argument("--dettato-native", metavar="off|cpu|vulkan[:N]", default=None,
+                   help="按需选用 Dettato.cpp 实验版，缺省为内置 Python 版本")
+    g.add_argument("--dettato-gguf", choices=("f16", "f32"), default=None)
     g.add_argument("--dettato-parts", choices=("adaptive", "short", "official"), default=None)
     g.add_argument("--drum-review", type=str, default=None)
+    g.add_argument("--gpu-attempt", choices=["first", "compact", "cpu"], default=None)
+    g.add_argument("--chord-analysis", choices=["tsumugi"], default=None)
     g.add_argument("--onset-detail-ms", type=int, default=None)
     g.add_argument("--velocity-detail", type=int, default=None)
     g.add_argument("--silence-guard", type=int, default=None)
@@ -657,8 +679,6 @@ def cmd_worker():
                 minimum_frequency=req.get('min_freq'),
                 maximum_frequency=req.get('max_freq'),
                 no_melodia=bool(req.get('no_melodia')),
-                # 多条弯音（basic-pitch 唯一没转发的用户可见参数）：漏了这一项时
-                # 界面勾了也到不了引擎，basic-pitch 会一直按默认 False 跑。
                 multiple_pitch_bends=bool(req.get('multiple_pitch_bends')),
                 suppress_octaves=bool(req.get('suppress_octaves')),
                 tempo=req.get('tempo'),
@@ -669,6 +689,9 @@ def cmd_worker():
                 # 模型仍会自由改判乐器（甩葱歌那类「同一旋律换音色」的根因）。
                 muscriptor_instruments=req.get('muscriptor_instruments'),
                 # 官方解码档位：serve 常驻会话路径同样要带，漏了界面选的采样档会静默失效
+                checkpoint_id=req.get('checkpoint_id'),
+                dettato_native=req.get('dettato_native'),
+                dettato_gguf=req.get('dettato_gguf'),
                 dettato_parts=req.get('dettato_parts'),
                 drum_review=req.get('drum_review'),
                 onset_detail_ms=req.get('onset_detail_ms'),
@@ -676,7 +699,8 @@ def cmd_worker():
                 silence_guard=req.get('silence_guard'),
                 miros_precision=req.get('miros_precision'),
                 miros_batch=req.get('miros_batch'),
-                performance_bpm=req.get('performance_bpm'),
+                performance_bpm=req.get('performance_bpm'), chord_analysis=req.get('chord_analysis'),
+                gpu_attempt=req.get('gpu_attempt') if req.get('gpu_attempt') in ('first', 'compact') else None,
                 muscriptor_decode=req.get('muscriptor_decode'),
                 probe_segment_sec=req.get('probe_segment_sec'),
                 audio_tagger=req.get('audio_tagger'),
@@ -692,7 +716,7 @@ def cmd_worker():
                 # 识别片段长度：漏这一项时界面滑条调了也到不了引擎
                 segment_sec=req.get('segment_sec'),
                 memory_mode=req.get('memory_mode'),
-                basic_device=req.get('basic_device'),
+                device=req.get('device'), basic_device=req.get('basic_device'),
                 timbre_stabilize=bool(req.get('timbre_stabilize')),
                 # ④ 批 B：MuScriptor 生成参数（漏一项界面调了也不生效 —— 同上面几条的坑）
                 temperature=req.get('temperature'),
@@ -710,6 +734,7 @@ def cmd_worker():
                     super().__init__()
                     self._job = job_id
                     self._real = real
+                    self.result = None
 
                 def write(self, s):
                     try:
@@ -720,7 +745,19 @@ def cmd_worker():
                                 self._real.flush()
                     except Exception:
                         pass
-                    return super().write(s)
+                    # Retain the reply once. Long jobs can log millions of progress
+                    # characters; the full transcript was already sent incrementally.
+                    if s.startswith("###RESULT "):
+                        self.result = s
+                        return len(s)
+                    if self.tell() + len(s) > 16384:
+                        tail = (self.getvalue() + s)[-2048:]
+                        self.seek(0)
+                        self.truncate()
+                        super().write(tail)
+                    else:
+                        super().write(s)
+                    return len(s)
 
             _real_stdout = _sys.stdout
             buf = _LogTee(job, _real_stdout)
@@ -730,15 +767,15 @@ def cmd_worker():
                 with contextlib.redirect_stdout(buf):
                     code = cmd_convert(ns)
             except Exception as e:
-                buf.write('\n[worker] convert error: ' + str(e))
+                from engine_perf import failure_result
+                res = failure_result(e)
+                buf.write('\n[worker] convert error: ' + res['error'])
             out = buf.getvalue()
-            for l in out.splitlines():
-                if l.startswith('###RESULT '):
-                    try:
-                        res = _json.loads(l[len('###RESULT '):])
-                    except Exception:
-                        res = None
-                    break
+            if res is None and buf.result is not None:
+                try:
+                    res = _json.loads(buf.result[len('###RESULT '):])
+                except ValueError:
+                    res = None
             if res is None:
                 res = {'ok': code == 0, 'error': out[-600:]}
             if job is not None:

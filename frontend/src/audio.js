@@ -1,6 +1,24 @@
 // 音频引擎单例：AudioContext + Synth + Player
 // 惰性初始化：首次播放 / 导入时才创建，避免阻塞首屏。
 import { Synth } from './core/synth.js';
+import { shallowRef } from 'vue';
+import { initialSource, updateSource } from './core/soundfont-source.js';
+export const playbackSource=shallowRef(initialSource());
+let pendingDefault=null;
+let selection=0;
+
+export async function readyForMidi() {
+  const {synth:s}=ensureAudio();
+  while (s===synth) {
+    const pending=s.sf2Loading || pendingDefault;
+    if (!pending) return s.soundfont.ready;
+    await pending;
+  }
+  return false;
+}
+export function setManualPreset(key) {
+  return synth?.selectManualPreset(Number(key)) || false;
+}
 import { Player } from './core/player.js';
 import { t } from './core/i18n.js';
 import { pickDefaultSoundfont, shouldLazyLoadDefaultGm } from './core/default_soundfont.js';
@@ -36,22 +54,15 @@ export function ensureAudio() {
       let saved = null;
       try { saved = window.__fufumidi_activeSoundfont || localStorage.getItem('fufumidi_soundfont') || null; } catch (e) { saved = window.__fufumidi_activeSoundfont || null; }
       const bridge = (typeof window !== 'undefined') ? window.fuBridge : null;
-      const source = saved && saved !== 'internal' ? saved : (bridge ? undefined : 'web:generaluser');
-      // 记录已应用音色：settings 首次同步时据此判断是否需要竞态自愈补加载。
-      // 此处先按预期值标记，待 setSoundfont 返回结果后如实修正（见下）：
-      // 若启动时 SF2 加载失败（文件被删/移动/损坏，synth 内部会静默回退内置），
-      // 仍保留乐观标记会让 settings 自愈误判「已应用」而跳过补加载。
-      if (typeof window !== 'undefined') window.__fufumidi_appliedSoundfont = source || 'internal';
-      // 诊断钩子：CDP/控制台读取当前播放器实例（只读用途）
-      if (typeof window !== 'undefined') window.__fufumidiActivePlayer = null;
-      s.setSoundfont(source).then((r) => {
-        // 3.2.6 自查修复：SF2 加载失败时 synth 内部已静默回退内置（r.using !== 'sf2'），
-        // 此时如实降级标记，让 settings 同步的自愈机制可识别并补加载；
-        // 成功加载 SF2 时维持上方乐观标记（标记语义 = 已选音色源路径）。
-        if (typeof window !== 'undefined' && (!r || r.using !== 'sf2')) window.__fufumidi_appliedSoundfont = 'internal';
-      }).catch(() => {
-        if (typeof window !== 'undefined') window.__fufumidi_appliedSoundfont = 'internal';
-      });
+      const source = saved || (bridge ? 'internal' : 'web:generaluser');
+      window.__fufumidiActivePlayer = null;
+      window.__fufumidi_appliedSoundfont = null;
+      window.__fufumidi_defaultGmApplied = null;
+      s.onSoundfont=state=>{
+        if(s!==synth)return;
+        playbackSource.value=state;
+        window.__fufumidi_appliedSoundfont=state.source;
+      };
       const p = new Player(s);
       p.onEnd = () => {
         // 播完自动复位（由 store 监听处理 UI 状态）
@@ -71,7 +82,14 @@ export function ensureAudio() {
       ctx = c; synth = s; player = p;
       if (typeof window !== 'undefined') window.__fufumidiActivePlayer = p;
       // P0-5：默认 GM 懒加载（后台进行，不阻塞首屏/首播；失败静默保持内置合成器）
-      void maybeLoadDefaultGm(s);
+      const desired=++selection;
+      if(source==='internal' && bridge){
+        const job=maybeLoadDefaultGm(s,desired).then(loaded=>{
+          if(!loaded && s===synth && desired===selection && s.soundfont.status!=='error')
+            return s.setSoundfont('internal');
+        }).finally(()=>{if(pendingDefault===job)pendingDefault=null;});
+        pendingDefault=job;
+      }else void s.setSoundfont(source);
     } catch (e) {
       // 关掉半成品上下文并保持模块变量为 null，让下一次 ensureAudio 能重新尝试
       try { if (c && c.state !== 'closed') c.close(); } catch (_) {}
@@ -107,34 +125,41 @@ export function ensureAudio() {
  * 只在「用户没显式选过音色」且设置未关闭时，把随包分发的 GeneralUser GS 装进 synth。
  * 判定逻辑在 core/default_soundfont.js（有单测）；这里只做副作用。失败不弹窗，保持内置合成器。
  */
-async function maybeLoadDefaultGm(s) {
+async function maybeLoadDefaultGm(s, request=selection) {
+  const active=()=>s===synth && request===selection;
   try {
-    const bridge = window.fuBridge;
-    if (!bridge || !bridge.soundfonts || typeof bridge.soundfonts.list !== 'function') return;
-    // E2E：默认不加载 29.8MB 音色（避免拖慢所有用例）；专项用例可临时开白名单验证真实加载
-    if (bridge.e2e && (() => { try { return localStorage.getItem('fufumidi_e2e_audio') !== '1'; } catch (e) { return true; } })()) return;
-    let explicit = null, flag = null;
-    try { explicit = localStorage.getItem('fufumidi_soundfont'); } catch (e) {}
-    try { flag = localStorage.getItem('fufumidi_default_gm'); } catch (e) {}
-    if (!shouldLazyLoadDefaultGm({ explicitSource: explicit, defaultGmFlag: flag })) return;
-    const list = await bridge.soundfonts.list();
-    const pick = pickDefaultSoundfont(list);
-    if (!pick) return;
-    const r = await s.setSoundfont(pick.path);
-    if (r && r.using === 'sf2') {
-      try {
-        window.__fufumidi_activeSoundfont = pick.path;
-        window.__fufumidi_appliedSoundfont = pick.path;
-        window.__fufumidi_defaultGmApplied = pick.path;
-      } catch (e) {}
+    const bridge=window.fuBridge;
+    if (!bridge?.soundfonts?.list) return false;
+    let explicit,flag;
+    try {
+      if(bridge.e2e && localStorage.getItem('fufumidi_e2e_audio')!=='1')return false;
+      explicit=localStorage.getItem('fufumidi_soundfont');
+      flag=localStorage.getItem('fufumidi_default_gm');
+    } catch {}
+    if(!shouldLazyLoadDefaultGm({explicitSource:explicit,defaultGmFlag:flag}))return false;
+    updateSource(s,{status:'loading',requested:'default'});
+    const pick=pickDefaultSoundfont(await bridge.soundfonts.list());
+    if(!active())return false;
+    if(!pick) {
+      updateSource(s,{status:'error',error:t('未找到默认 GM 音色，请在音色工坊选择音色')});
+      return false;
     }
-  } catch (e) { /* 默认 GM 加载失败 → 保持内置合成器 */ }
+    const r=await s.setSoundfont(pick.path);
+    if(active() && r?.ok && r.using==='sf2'){
+      window.__fufumidi_defaultGmApplied=pick.path;
+      return true;
+    }
+  }catch(e){
+    if(active())updateSource(s,{status:'error',error:String(e.message||e)});
+  }
+  return false;
 }
 
-// 应用音色切换（音色工坊选择后立即生效 + 播放前使用）
 export function applySoundfont(source) {
-  ensureAudio();
-  return synth.setSoundfont(source);
+  const {synth:s}=ensureAudio();
+  ++selection;
+  pendingDefault=null;
+  return s.setSoundfont(source);
 }
 
 /**
@@ -170,6 +195,14 @@ export async function ensureEngineHealthy() {
   try { sessionStorage.setItem('fufumidi_worklet_banned', '1'); } catch (e) {}
   let running = false;
   for (let i = 0; i < 5 && !running; i++) {
+    if(synth) {
+      ++selection;
+      pendingDefault=null;
+      synth.onSoundfont=null;
+      synth.allStop();
+      synth.clearSf2();
+      synth.soundfont.generation++;
+    }
     try { if (ctx && ctx.state !== 'closed') { try { ctx.close(); } catch (e2) {} } } catch (e) {}
     ctx = null; synth = null; player = null;
     __fufumidiCtxWedged = false;
@@ -187,17 +220,21 @@ export async function ensureEngineHealthy() {
 }
 // 暴露当前 Synth 供 apply / 查询
 export async function setActiveSoundfontRef(v) {
-  if (typeof window !== 'undefined') {
-    window.__fufumidi_activeSoundfont = v;
-    window.__fufumidi_appliedSoundfont = v || 'internal';
-    // 同步写 localStorage：ensureAudio 启动时同步直读（settings 异步加载前即可恢复上次选择）
-    try { localStorage.setItem('fufumidi_soundfont', v || 'internal'); } catch (e) {}
+  const source=v||'internal';
+  const {ctx:c,synth:s}=ensureAudio();
+  const request=++selection;
+  pendingDefault=null;
+  // Do not delay dispatch of the generation change until a suspended
+  // AudioContext wakes up. Later requests must always win.
+  if(c.state==='suspended')void c.resume().catch(()=>{});
+  const result=await s.setSoundfont(source);
+  if(s!==synth || request!==selection)return {ok:false,superseded:true};
+  if(result?.ok) {
+    window.__fufumidi_activeSoundfont=source;
+    window.__fufumidi_defaultGmApplied=null;
+    try { localStorage.setItem('fufumidi_soundfont',source); } catch {}
   }
-  if (!synth) return Promise.resolve({ ok: true, using: 'internal' });
-  // 切换音色前确保 AudioContext 处于运行态（首次交互/切页可能 suspended，
-  // 加载 SF2 时若未 resume 会让某些环境下的初始化/解码异常，表现为「应用失败」）
-  if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
-  return synth.setSoundfont(v || 'internal');
+  return result;
 }
 
 /**
@@ -208,8 +245,9 @@ export async function tryDefaultGm() {
   try {
     ensureAudio();
     if (!synth) return false;
-    await maybeLoadDefaultGm(synth);
-    return String((typeof window !== 'undefined' && window.__fufumidi_appliedSoundfont) || '').indexOf('GeneralUser') >= 0;
+    if(pendingDefault)await pendingDefault;
+    if(window.__fufumidi_defaultGmApplied===synth.soundfont.source && synth.soundfont.ready)return true;
+    return await maybeLoadDefaultGm(synth);
   } catch (e) { return false; }
 }
 

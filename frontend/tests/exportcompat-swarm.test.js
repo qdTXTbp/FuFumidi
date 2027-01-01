@@ -429,8 +429,37 @@ test('视频分片按视图边界追加，取消后拒绝迟到的分片且不�
   assert.equal(fs.existsSync(temp), false);
 });
 
-function registerVideoFake() {
+test('视频进度以编码时间为准，分片和迟到回调不能让任务中心倒退', async () => {
+  const seen = [];
+  const call = registerVideoFake({
+    register: () => ({progress(value) { seen.push(Math.round(value*100)); }}),
+    markCanceled() {},
+  });
+  const begin = await call('video:exportBegin',{container:'h264',estimatedBytes:64*1024*1024});
+  assert.equal(begin.frameProgress,true);
+  const id = begin.id;
+  try {
+    const update = percent => call('video:exportWrite',{id,data:null,percent});
+    assert.equal((await update(20)).bytes,0);
+    for (const invalid of [-1, 101, 100, NaN, 20.1, '40']) {
+      assert.equal((await update(invalid)).ok, false);
+    }
+    await update(56);
+    await update(40);
+    assert.equal((await call('video:exportWrite',{id,data:Uint8Array.of(1,2,3)})).bytes,3);
+    await update(97);
+    assert.deepEqual(seen,[20,56,56,97]);
+    assert.deepEqual([...fs.readFileSync(begin.path)],[1,2,3]);
+  } finally {
+    await call('video:exportAbort',{id});
+  }
+  assert.ok(!fs.existsSync(begin.path));
+  assert.equal((await call('video:exportWrite',{id,data:null,percent:99})).ok,false);
+});
+
+function registerVideoFake(taskCenter) {
   return registerFakeIpc(registerVideoIpc, {
+    taskCenter,
     dialog: { showSaveDialog: async () => ({ canceled: true }) },
     BrowserWindow: { fromWebContents: () => null },
     app: { getPath: () => WORK },

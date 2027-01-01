@@ -2,7 +2,10 @@
 import { TRACK_FALLBACK } from '../core/palette.js';
 import { ref, computed, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue';
 import { useAppStore } from '../stores/app';
-import { KEY_NAME, noteName } from '../core/util.js';
+import { noteName } from '../core/util.js';
+import { toRaw } from 'vue';
+import { overviewWindow, overviewWidth, paintPitchOverview } from '../core/editor-overview.js';
+import { observeDocumentRevision } from '../core/mcp-revision.js';
 
 const app = useAppStore();
 const state = app;
@@ -15,14 +18,49 @@ let raf = null;
 
 // 绘制范围（音高区间，随内容自适应）
 let loNote = 21, hiNote = 108;
+let noteCount = 0;
+let atlas = null;
+let boundsDirty = true;
+function resetNotes() {
+  atlas = null;
+  boundsDirty = true;
+  markDirty();
+}
 
-function computeRange() {
-  const song = currentSong.value && currentSong.value.song;
-  if (!song) { loNote = 21; hiNote = 108; return; }
-  let lo = 108, hi = 21;
-  for (const tr of song.tracks) for (const n of tr.notes) { if (n.midi < lo) lo = n.midi; if (n.midi > hi) hi = n.midi; }
-  loNote = Math.max(0, lo - 3);
-  hiNote = Math.min(127, hi + 3);
+function computeRange(song) {
+  let lo = 127, hi = 0;
+  noteCount = 0;
+  for (const tr of song.tracks) {
+    noteCount += tr.notes.length;
+    for (const n of toRaw(tr.notes)) {
+      if (n.midi < lo) lo = n.midi;
+      if (n.midi > hi) hi = n.midi;
+    }
+  }
+  loNote = hi >= lo ? Math.max(0, lo - 3) : 21;
+  hiNote = hi >= lo ? Math.min(127, hi + 3) : 108;
+  boundsDirty = false;
+}
+
+// The play page shows 60% of the song. Even a correctly clipped view can
+// contain hundreds of thousands of notes, so slide a bounded cached layer.
+function drawOverview(song, w, h, dpr, rowH, pal, viewStart, viewEnd) {
+  const width = overviewWidth(Math.ceil(w / 0.6), atlas?.width, noteCount);
+  const scale = Math.min(dpr, 8192 / width, 8192 / h, Math.sqrt(8388608 / (width * h)));
+  if (!atlas || atlas.width !== width || atlas.height !== h || atlas.scale !== scale || atlas.pal !== pal || atlas.song !== song) {
+    const buffer = document.createElement('canvas');
+    buffer.width = Math.max(1, Math.ceil(width * scale));
+    buffer.height = Math.max(1, Math.ceil(h * scale));
+    const g = buffer.getContext('2d');
+    if (!g) return;
+    g.setTransform(buffer.width / width, 0, 0, buffer.height / h, 0, 0);
+    paintPitchOverview(g, song, width, loNote, hiNote, rowH,
+      (tr, i) => pal.brandColors[(tr.index ?? i) % pal.brandColors.length]);
+    atlas = { width, height: h, scale, pal, song, buffer };
+  }
+  const { buffer } = atlas;
+  const columns = buffer.width / song.totalTicks;
+  ctx2d.drawImage(buffer, viewStart * columns, 0, (viewEnd - viewStart) * columns, buffer.height, 0, 0, w, h);
 }
 function cssVar(name, fb) {
   try {
@@ -55,7 +93,7 @@ function invalidatePalette() { _pal = null; }
 
 function draw() {
   const cv = canvas.value, w = wrap.value;
-  if (!cv || !w) return;
+  if (!active || !visible || !cv || !w || !ctx2d || !w.clientWidth) return;
   const dpr = window.devicePixelRatio || 1;
   const W = w.clientWidth;
   // 高度取容器实测值（styles.css 用 clamp 控制），回退 320px；不再写死
@@ -72,11 +110,12 @@ function draw() {
   g.addColorStop(0, pal.canvas); g.addColorStop(1, pal.surface);
   ctx2d.fillStyle = g; ctx2d.fillRect(0, 0, W, H);
 
-  const song = currentSong.value && currentSong.value.song;
-  if (!song || !song.totalTicks) return;
+  const song = toRaw(currentSong.value?.song);
+  if (!song || !(song.totalTicks > 0)) return;
+  if (boundsDirty) computeRange(song);
 
   const rowH = H / (hiNote - loNote + 1);
-  const tW = Math.max(W, 12);
+  const { tick: curTick, from: viewStart, to: viewEnd, xOf } = overviewWindow(song, state.curSec, W);
 
   // 键盘背景（黑键）
   const isBlack = m => { const p = m % 12; return [1, 3, 6, 8, 10].includes(p); };
@@ -90,50 +129,36 @@ function draw() {
   // 网格线（随主题）
   ctx2d.strokeStyle = pal.hair;
   ctx2d.lineWidth = 1;
-  const tpb = song.tpb, beatPx = tW / song.totalTicks * tpb;
-  for (let b = 0; b * beatPx < W; b++) {
-    const x = b * beatPx;
+  const tpb = Math.max(1, song.tpb || 480);
+  const beatPx = W * tpb / (viewEnd - viewStart);
+  const beatsPerBar = Math.max(1, song.sigMap?.[0]?.num || 4);
+  const step = beatPx >= 5 ? 1 : beatsPerBar * Math.max(1, Math.ceil(10 / (beatPx * beatsPerBar)));
+  const first = Math.ceil(viewStart / tpb / step) * step;
+  for (let b = first; b * tpb < viewEnd; b += step) {
+    const x = xOf(b * tpb);
     ctx2d.beginPath(); ctx2d.moveTo(x, 0); ctx2d.lineTo(x, H);
-    ctx2d.strokeStyle = b % 4 === 0 ? pal.border2 : pal.hair;
+    ctx2d.strokeStyle = b % beatsPerBar === 0 ? pal.border2 : pal.hair;
     ctx2d.stroke();
   }
 
-  // 音符（MiniMax 品牌色编码）
-  const curTick = song.secToTick(state.curSec / state.tempo);
-  const viewStart = Math.max(0, curTick - song.totalTicks * 0.15);
-  const viewEnd = viewStart + song.totalTicks * 0.6;
-  const xOf = tick => (tick - viewStart) / (viewEnd - viewStart) * W;
-
-  const brandColors = pal.brandColors;
-  // 大文件裁剪：notes 按 start 升序，只遍历视口附近区间（前/后各留一个视口宽），避免每帧全量扫描
-  const winTic = viewEnd - viewStart;
-  for (const tr of song.tracks) {
-    const color = brandColors[tr.index % brandColors.length];
-    const ns = tr.notes;
-    if (!ns.length) continue;
-    // 上界二分：第一个 start > viewEnd 的下标。此前这里写成 `let hi2 = 0, lo2 = ns.length`
-    // 配 `while (lo2 < hi2)`，条件一开始就不成立、循环一次都不执行，up 恒等于数组长度 ——
-    // 于是「只遍历视口附近区间」的裁剪完全失效，每帧从视口左界一路扫到全曲末尾。
-    let uLo = 0, uHi = ns.length;
-    while (uLo < uHi) { const m = (uLo + uHi) >> 1; if (ns[m].start <= viewEnd) uLo = m + 1; else uHi = m; }
-    const up = uLo;
-    let a2 = 0, b2 = up, t0lo = viewStart - winTic;
-    while (a2 < b2) { const m = (a2 + b2) >> 1; if (ns[m].start < t0lo) a2 = m + 1; else b2 = m; }
-    const alpha = 0.9;
-    for (let k = a2; k < up; k++) {
-      const n = ns[k];
-      if (n.end < viewStart || n.start > viewEnd) continue;
-      const x = xOf(n.start), w2 = Math.max(2, xOf(n.end) - x);
-      const y = (hiNote - n.midi) * rowH;
-      ctx2d.fillStyle = color;
-      ctx2d.globalAlpha = alpha * 0.35;
-      ctx2d.fillRect(x, y + 1, w2, rowH - 2);
-      ctx2d.globalAlpha = alpha;
-      const borderH = Math.min(4, rowH * 0.5);
-      ctx2d.fillRect(x, y + 1, w2, borderH);
+  if (noteCount >= 8192) {
+    drawOverview(song, W, H, dpr, rowH, pal, viewStart, viewEnd);
+  } else {
+    for (const tr of song.tracks) {
+      ctx2d.fillStyle = pal.brandColors[tr.index % pal.brandColors.length];
+      for (const n of tr.notes) {
+        if (n.end < viewStart || n.start > viewEnd) continue;
+        const x = xOf(n.start), w2 = Math.max(2, xOf(n.end) - x);
+        const inset = Math.min(1, rowH / 4);
+        const y = (hiNote - n.midi) * rowH + inset;
+        ctx2d.globalAlpha = 0.315;
+        ctx2d.fillRect(x, y, w2, rowH - 2 * inset);
+        ctx2d.globalAlpha = 0.9;
+        ctx2d.fillRect(x, y, w2, Math.min(4, rowH * 0.5));
+      }
     }
+    ctx2d.globalAlpha = 1;
   }
-  ctx2d.globalAlpha = 1;
 
   // 播放头（主题令牌：默认与卷帘一致的 coral）
   const px = xOf(curTick);
@@ -168,21 +193,21 @@ let visible = false;
 // 高刷屏 rAF 可达 300fps：播放头连续重绘限流到 ~60fps，省掉 5 倍无谓绘制
 const MIN_FRAME_MS = 15;
 let lastPaint = 0;
-function markDirty() { dirty = true; }
+function markDirty() { dirty = true; startLoop(); }
 function loop(ts) {
+  raf = null;
+  if (!visible || !active) return;
   const now = ts || performance.now();
-  if (visible && (dirty || state.playing) && (dirty || now - lastPaint >= MIN_FRAME_MS)) {
+  if (dirty || (state.playing && now - lastPaint >= MIN_FRAME_MS)) {
     dirty = false; lastPaint = now; draw();
   }
-  raf = requestAnimationFrame(loop);
+  if (state.playing) startLoop();
 }
-function startLoop() { if (!raf) raf = requestAnimationFrame(loop); }
+function startLoop() { if (!raf && active && visible && ctx2d) raf = requestAnimationFrame(loop); }
 function stopLoop() { if (raf) { cancelAnimationFrame(raf); raf = null; } }
 
-function onResize() { markDirty(); draw(); }
-
-watch(() => state.view, v => { if (v === 'music') { markDirty(); draw(); } });
-// 暂停时拖动进度条 / 定位：播放头位置变了也要重画
+function onResize() { markDirty(); }
+watch(() => state.playing, markDirty);
 watch(() => state.curSec, () => { if (!state.playing) markDirty(); });
 
 let ro = null;
@@ -190,7 +215,7 @@ let palObs = null;
 onMounted(async () => {
   await nextTick();
   ctx2d = canvas.value.getContext('2d');
-  computeRange();
+  resetNotes();
   window.addEventListener('resize', onResize);
   // 容器尺寸变化（窗口缩放 / 播放栏收起）时重算高度重绘
   if (typeof ResizeObserver !== 'undefined' && wrap.value) {
@@ -199,17 +224,17 @@ onMounted(async () => {
       if (v !== visible) { visible = v; markDirty(); }
     };
     syncVisible();
-    ro = new ResizeObserver(() => { markDirty(); syncVisible(); draw(); });
+    ro = new ResizeObserver(() => { syncVisible(); markDirty(); });
     ro.observe(wrap.value);
-  }
+  } else { visible = true; }
   if (typeof MutationObserver !== 'undefined') {
     palObs = new MutationObserver(() => { invalidatePalette(); markDirty(); });
     palObs.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
   }
   startLoop();
 });
-onActivated(() => { active = true; markDirty(); startLoop(); });
-onDeactivated(() => { active = false; stopLoop(); });
+onActivated(() => { active = true; markDirty(); });
+onDeactivated(() => { active = false; stopLoop(); atlas = null; });
 onBeforeUnmount(() => {
   active = false;
   stopLoop();
@@ -218,7 +243,11 @@ onBeforeUnmount(() => {
   if (palObs) { palObs.disconnect(); palObs = null; }
 });
 
-watch(() => currentSong.value, () => { computeRange(); markDirty(); draw(); });
+watch(() => {
+  const song = currentSong.value?.song;
+  if (!song) return null;
+  return [song, observeDocumentRevision(song), song.totalTicks, ...song.tracks.flatMap(tr => [tr.notes, tr.notes.length])];
+}, resetNotes);
 </script>
 
 <template>

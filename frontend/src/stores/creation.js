@@ -1,6 +1,6 @@
 import {computed,ref,shallowRef,toRaw} from 'vue';
 import {defineStore} from 'pinia';
-import {fromMidi,ensure,rangeOf,toMidi,measures} from '../core/creation/document.js';
+import {fromMidi,ensure,rangeOf,toMidi,measures,reviewTimeline} from '../core/creation/document.js';
 import {encodeMidi,midiSongOptions} from '../core/midi.js';
 import {backup,emptyProject,fileName,freeze,getProject,listProjects,makeAsset,moveHistory,persist,
   readAsset,readSource,readVersion,relinkAsset,removeProject,restorePack,withAssets} from '../core/creation/repository.js';
@@ -16,8 +16,10 @@ export const useCreationStore=defineStore('creation',()=>{
   const left=ref(true),right=ref(true),density=ref(false),width=ref(286),zoom=ref(1),sideWidth=ref(198);
   const preview=shallowRef(null),renderSelection=shallowRef(null),renderTab=ref('single'),producing=ref(false);
   const version=computed(()=>project.value?.versions.find(v=>v.id===project.value.head));
-  const nBars=computed(()=>doc.value?measures(doc.value).count:1);
-  const region=computed(()=>doc.value?rangeOf(doc.value,startBar.value,endBar.value):null);
+  const sourceSeconds=ref(0);
+  const timeline=computed(()=>reviewTimeline(doc.value,sourceSeconds.value));
+  const nBars=computed(()=>timeline.value?measures(timeline.value).count:1);
+  const region=computed(()=>timeline.value?rangeOf(timeline.value,startBar.value,endBar.value):null);
   const audio=computed(()=>project.value?.assets.find(a=>a.id===doc.value?.source?.sourceId&&a.kind==='audio')||
     project.value?.assets.find(a=>a.kind==='audio'));
   const available=computed(()=>doc.value?.tracks.filter(t=>t.notes.length)||[]);
@@ -36,6 +38,7 @@ export const useCreationStore=defineStore('creation',()=>{
     const changed=project.value?.id!==p.id;
     project.value=p; doc.value=d;preview.value=null;
     if(changed){
+      sourceSeconds.value=0;
       if(!producing.value)renderSelection.value=null;
       const layout=p.layout||{};
       track.value=layout.track||'';
@@ -100,7 +103,7 @@ export const useCreationStore=defineStore('creation',()=>{
     await update({});
   }
   const create=({bytes,name,path='',engine='',model='',source=null,sources=[],observations=[],evidence='',evidenceData=null,region=null,
-    report=null,operation='import',take='v1',original=null})=>guard(async()=>{
+    report=null,operation='import',take='v1',original=null,alternate=null})=>guard(async()=>{
     const entries=[],parents=[];
     for(const item of [...(source?[source]:[]),...sources]){
       let data=item.bytes;
@@ -113,6 +116,12 @@ export const useCreationStore=defineStore('creation',()=>{
     const title=cleanTitle(fileName(name||path));
     const d=fromMidi(bytes,{name:title,engine,model,observations,evidence,evidenceData,region,sourceId:parents[0]||entry.asset.id});
     await storeVersion(emptyProject(title),d,take,{entries,operation,report:report&&plain(report)});
+    if(alternate){
+      const next=fromMidi(alternate.bytes,{name:title,engine,model,sourceId:d.source.sourceId});
+      await storeVersion(project.value,next,alternate.title,{operation:'arrangement',report:plain(alternate.settings||{})});
+      const original=moveHistory(project.value,'undo');
+      activate(await persist(original),d);
+    }
     panel.value='review';opened.value=true;
   });
   const fromCurrent=item=>{
@@ -174,14 +183,14 @@ export const useCreationStore=defineStore('creation',()=>{
     await refresh();if(projects.value.length)await openProject(projects.value[0].id);
   });
   function setBars(first,last=0){
-    const r=rangeOf(doc.value,first,last);
+    const r=rangeOf(timeline.value,first,last);
     startBar.value=r.first;endBar.value=last?r.last:0;
     playhead.value=r.from;preview.value=null;
   }
   function open(panelName='review'){
     panel.value=panelName;opened.value=true;
   }
-  return {project,version,doc,preview,renderTab,producing,projects,track,muted,available,current,panel,opened,busy,error,audio,focus,missing,
+  return {project,version,doc,timeline,sourceSeconds,preview,renderTab,producing,projects,track,muted,available,current,panel,opened,busy,error,audio,focus,missing,
     left,right,density,sideWidth,width,zoom,playhead,startBar,endBar,nBars,region,renderSelection,ready,refresh,select,
     create,fromCurrent,edit,update,history,saveLayout,openPack,savePack,exportMidi,checkAssets,attach,relink,drop,setBars,open};
 });

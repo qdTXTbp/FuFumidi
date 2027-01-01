@@ -53,7 +53,7 @@ export function transcriptionRecord(previous,source,midi,task) {
   }
   return {
     audioId:source.audioId,audioVersion:source.audioVersion,midiId:midi.id,midiVersion:versionOf(midi),
-    version,source:'transcription',taskId:task.id,created:task.created,engine:task.engine,model:task.model,
+    version,source:'transcription',...(task.take?{take:task.take}:{}),taskId:task.id,created:task.created,engine:task.engine,model:task.model,
   };
 }
 

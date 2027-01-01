@@ -53,9 +53,9 @@ function createTaskCenter(opts = {}) {
     waiting.forEach((item,index)=>{item.position=index+1;});
     markDirty();
   }
-  function requestInference(kind,owner) {
+  function requestInference(kind,owner,exclusive=false) {
     const task=tasks.get(owner?.id);
-    const entry = { shared: kind === 'transcribe',position:0,startedAt:null };
+    const entry = { shared: kind === 'transcribe' && exclusive !== true,position:0,startedAt:null };
     if(task?.status==='running' && task.kind===kind)task.inference=entry;
     function detach(){if(task?.inference===entry)delete task.inference;}
     const ready = new Promise(resolve => { entry.resolve = resolve; });

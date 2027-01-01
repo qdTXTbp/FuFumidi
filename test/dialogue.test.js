@@ -34,7 +34,7 @@ const opts={voice:'',version:'v5turbo',reference:'ref',prompt:'早上好。',pro
 test('all linked speech profiles pin one matched pair, no code, audio or dataset', t=>{
   const packs=sources.gpt.flatMap(row=>row.packs||[]);
   assert.equal(sources.gpt.length,26);
-  assert.equal(sources.rvc.filter(row=>row.kind!=='indexes').length,16);
+  assert.equal(sources.rvc.filter(row=>row.kind!=='indexes').length,17);
   assert.equal(packs.length,13);
   assert.deepEqual(packs.sort(),Object.keys(registry).sort());
   const metadata=require('../main/gpt-characters.json');

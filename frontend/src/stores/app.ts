@@ -1,9 +1,13 @@
 // Pinia 应用主 Store：播放 / 歌单 / 混音 / UI / 导入恢复
 // 所有组件直接使用 Pinia store，store.js 兼容层已移除
+import { guideActions } from '../core/guide_actions.js';
 import { defineStore } from 'pinia';
 import { watch } from 'vue';
-import { ensureAudio, ensureEngineHealthy } from '../audio';
+import { ensureAudio, ensureEngineHealthy, readyForMidi } from '../audio';
 import { parseMidi, buildSong } from '../core/midi';
+import { readMidiSource, playbackData, trimMidiViews, cancelMidiJobs } from '../core/midi-resource.js';
+import { sourceIndex } from '../core/midi-index.js';
+import { activeVersion, addArrangement, attachVersions, forgetVersions, readVersions, saveVersion, selectVersion, summaryOf } from '../core/media-library/midi-versions.js';
 import { fmtTime } from '../core/util';
 import { trackColorOf } from '../core/palette';
 import { practiceRange, shiftMeasures } from '../core/measure_map.js';
@@ -356,6 +360,15 @@ function toBytes(v: any): Uint8Array | null {
   return null;
 }
 
+function useTake(item:any,row:any,bytes:Uint8Array) {
+  const take=row.takes[row.active];
+  if(!bytes||!fingerprintMatches(take.fp,item.name,bytes))throw Error(t('版本已失效，请重新导入'));
+  const parsed=buildSong(parseMidi(bytes,{strict:true}),{name:item.name});
+  item.song=parsed;
+  item.__bytes=bytes;
+  item.versions=summaryOf(row);
+  item.meta={...item.meta,fp:take.fp,tracks:parsed.tracks.length,dur:parsed.totalSec,size:bytes.byteLength};
+}
 function loadLibraryTags(): Record<string, any> {
   try {
     const data = JSON.parse(localStorage.getItem('fufumidi_tags') || '{}');
@@ -597,6 +610,7 @@ export const useAppStore = defineStore('app', {
       let ok = 0, dup = 0, linked = 0;
       let hasAudio = false;
       const imported: string[] = [];
+      const guidedImport = opts?.background ? null : guideActions.begin('library.import',items);
       for (const it of items) {
         // 音频曲目（播客/有声书/音乐音频）：不解析 MIDI，按 <audio> 播放
         if (/\.(mp3|wav|flac|m4a|ogg|aac|opus)$/i.test(it.name || '')) {
@@ -630,7 +644,7 @@ export const useAppStore = defineStore('app', {
         if (bytes) {
           const existed = this.songs.find(x => {
             if (x.kind === 'audio') return false;
-            if (x.meta.fp && x.meta.fp === fp) return true;
+            if (x.versions?.primaryFp===fp || x.meta.fp && x.meta.fp === fp) return true;
             if (String(x.name || '') !== name) return false;
             const xf = fpOf(x, name);
             return !!xf && xf === fp;
@@ -647,7 +661,7 @@ export const useAppStore = defineStore('app', {
         const checked = opts?.background && opts.checkedMidi?.bytes === it.bytes ? opts.checkedMidi : null;
         let song: any = null;
         if (!checked) {
-          try { song = buildSong(parseMidi(bytes), { name }); }
+          try { song = await readMidiSource(bytes,name); }
           catch (e: any) { this.toast(t('无法解析 ') + it.name + t('：') + e.message, 'warn'); continue; }
         }
         // 每个 MIDI 曲目都必须对应一个真实 .mid 文件（<数据根目录>/midi），
@@ -662,6 +676,7 @@ export const useAppStore = defineStore('app', {
         };
         const publish = () => {
           this.songs.push(item);
+          guidedImport?.(items);
           listening?.rememberSource(item.id,it.sourcePath);
           imported.push(item.id);
           lastAdded = item.id;
@@ -669,7 +684,8 @@ export const useAppStore = defineStore('app', {
         if (!checked) publish();
         const record = { id: item.id, name: it.name, size: item.meta.size, time: item.meta.time, dur: item.meta.dur, fp: item.meta.fp, path: filePath, bytes };
         const cached = await idbPut(STORE_SONGS, record);
-        const indexed = await dbSongPut({ ...record, bytes: Array.from(bytes as any) });
+        const indexed = await dbSongPut(record);
+        if(song && bytes && bytes.byteLength>=192*1024)trimMidiViews(this.songs,this.currentId,item.id);
         // Do not lose the assistant's last copy when both library stores fail.
         if (checked) {
           if (!cached && !indexed) continue;
@@ -871,6 +887,7 @@ export const useAppStore = defineStore('app', {
       }
       this.songs.splice(i, 1);
       useTabsStore().forget(id);
+      await forgetVersions(id).catch(()=>{});
       await idbDelete(STORE_SONGS, id);
       await dbSongDelete(id);
       // 曲目对应的真实 .mid 文件：只有「删除」语义才删磁盘文件，「移除」只解除歌单归属
@@ -908,12 +925,77 @@ export const useAppStore = defineStore('app', {
     },
     /** 保存当前曲目：覆盖原 .mid、更新内存字节、IndexedDB 与 SQLite。
      *  这是编辑页「保存」按钮的后端；与「导出」不同，不弹保存对话框。 */
+    async registerTakes(id:string, taskId:string, primary:string, outputs:any, files:any) {
+      const item=this.midiSongs.find((s:any)=>s.id===id);
+      if(!item||!outputs[primary])throw Error(t('主版本缺失'));
+      const takes:any={};
+      for(const [key,entry] of Object.entries(outputs) as any){
+        const {bytes,tracks,duration}=entry.checkedMidi;
+        takes[key]={fp:contentFp(item.name,bytes),tracks,duration,step:files[key]?.step,strength:files[key]?.strength,
+          ...(key===primary?{}:{bytes:bytes.slice()})};
+      }
+      const primaryFp=item.versions?.primaryFp||item.meta.fp;
+      if(takes[primary].fp!==primaryFp)throw Error(t('曲目已有独立修改，请另存为新曲目'));
+      item.versions=summaryOf(await attachVersions({id,taskId,primary,primaryFp,takes}));
+      item.__takesLoaded=true;
+    },
+    async addArrangementTake(d:any, base:any, arranged:any, settings:any) {
+      const item=this.midiSongs.find((s:any)=>s.id===d.midiId);
+      if(!item||item.__switching)throw Error(t('版本已失效，请重新导入'));
+      const info=(checked:any)=>({fp:contentFp(item.name,checked.bytes),tracks:checked.tracks,duration:checked.duration});
+      const primary=d.primary||'performance';
+      const row=await addArrangement({
+        id:item.id,primary,taskId:d.id,primaryFp:item.versions?.primaryFp||item.meta.fp,
+        original:info(base),arranged:{...info(arranged),bytes:arranged.bytes.slice(),step:settings.step,strength:settings.strength},
+      });
+      item.versions=summaryOf(row);
+      item.__takesLoaded=true;
+    },
+    async switchTake(key:string) {
+      const item=this.currentSong;
+      if(!item?.versions||item.versions.active===key||item.__switching)return;
+      const switched=guideActions.begin('create.takes',item.id);
+      item.__switching=true;
+      try{
+        const before=selectionEpoch;
+        const row=await readVersions(item.id);
+        if(!activeVersion(row,item.versions.primaryFp)||!Object.prototype.hasOwnProperty.call(row.takes,key))throw Error(t('版本已失效，请重新导入'));
+        const bytes=key===row.primary?await cachedSongBytes({...item,__bytes:null}):toBytes(row.takes[key].bytes);
+        if(!bytes||!fingerprintMatches(row.takes[key].fp,item.name,bytes))throw Error(t('版本已失效，请重新导入'));
+        parseMidi(bytes,{strict:true});
+        if(this.currentSong!==item||selectionEpoch!==before)return;
+        const next=await selectVersion(item.id,key,row.primaryFp);
+        const resume=this.playing, at=this.curSec;
+        useTake(item,next,bytes);
+        if(this.currentSong!==item||selectionEpoch!==before)return;
+        if(await this.selectSong(item.id,'rebuild')){
+          const {player}=ensureAudio();
+          const target=Math.min(at,Math.max(0,item.song.totalSec-.05));
+          player.seekTick(item.song.secToTick(target));
+          this.curSec=target;this.progress=target/Math.max(.01,item.song.totalSec);
+          switched(item.id);
+          if(resume&&!this.playing)this.togglePlay();
+        }
+      }catch(error:any){this.toast(error?.message||t('曲目版本存储不可用'),'warn');}
+      finally{item.__switching=false;}
+    },
     async saveCurrentSongBytes(bytes: any): Promise<{ ok: boolean; path?: string; error?: string }> {
       const s: any = this.currentSong;
       if (s?.studioOnly) return { ok:false, error:t('请使用保存工程') };
       if (!s || !s.song) return { ok: false, error: t('没有当前曲目') };
       const b = toBytes(bytes);
       if (!b) return { ok: false, error: t('MIDI 编码为空') };
+      if(s.__switching)return {ok:false,error:t('版本已切换，请重新打开曲目')};
+      const variants=s.versions;
+      const take={fp:contentFp(s.name,b),tracks:s.song.tracks.length,duration:s.song.totalSec};
+      if(variants&&variants.active!==variants.primary){
+        try{
+          const saved=await saveVersion(s.id,variants.active,{...take,bytes:b.slice()},variants.primaryFp);
+          s.__bytes=b;s.versions=summaryOf(saved);
+          s.meta={...s.meta,size:b.byteLength,time:Date.now(),tracks:take.tracks,dur:take.duration,fp:take.fp};
+          return {ok:true};
+        }catch(e:any){return {ok:false,error:e.message};}
+      }
       const oldPath = String((s.meta && s.meta.path) || '');
       const shared = oldPath && this.songs.some(other => other.id !== s.id && other.meta?.path?.toLowerCase() === oldPath.toLowerCase());
       const filePath = await this.writeMidiFile(s.name, b, shared ? '' : oldPath);
@@ -942,6 +1024,10 @@ export const useAppStore = defineStore('app', {
           fp: s.meta.fp, path: filePath, bytes: Array.from(b as any),
         });
       } catch (e) { /* SQLite 失败不阻断文件保存 */ }
+      if(variants){
+        try{s.versions=summaryOf(await saveVersion(s.id,variants.primary,take,variants.primaryFp));}
+        catch(e:any){this.toast(e.message,'warn');}
+      }
       return { ok: true, path: filePath };
     },
     /** 保存某曲目的轨道显示色覆盖；color='' 表示恢复自动。 */
@@ -1168,6 +1254,7 @@ export const useAppStore = defineStore('app', {
     },
     async selectSong(id: string, source: SongSelection = 'manual', queueTarget?: AudioQueueTarget): Promise<true | undefined> {
       const epoch = ++selectionEpoch;
+      cancelMidiJobs();
       const tabClosed = () => source === 'tab' && !useTabsStore().tabs.some(tab => tab.id === id);
       const duplicate=queueTarget&&listening&&id===this.currentId&&!listening.sameSlot(queueTarget.slot);
       // 切歌前保存上一首的断点（≥30s 且未播完）
@@ -1247,14 +1334,32 @@ export const useAppStore = defineStore('app', {
         commitSongTab(source, id, item.name);
         return true;
       }
+      if (!item.__takesLoaded && item.meta?.fp && !item.studioOnly && typeof indexedDB!=='undefined') {
+        const row=await readVersions(id).catch(()=>null);
+        if(selectionEpoch!==epoch||!this.songs.includes(item)||tabClosed())return;
+        if(activeVersion(row,item.meta.fp)){
+          item.versions=summaryOf(row);
+          if(row.active!==row.primary){
+            try{useTake(item,row,row.takes[row.active].bytes);}
+            catch{
+              item.versions.active=row.primary;
+              this.toast(t('版本已失效，请重新导入'),'warn');
+            }
+          }
+        }
+        item.__takesLoaded=true;
+      }
       if (!item.song) {
         let lastErr = null;
-        const tryParse = (bytes: any): boolean => {
+        const tryParse = async (bytes: any): Promise<boolean> => {
           try {
             const b = toBytes(bytes);
             if (!b) throw new Error('字节为空');
-            const mid = parseMidi(b);
-            item.song = buildSong(mid, { name: item.name });
+            if(selectionEpoch!==epoch)return false;
+            const song=await readMidiSource(b,item.name,'selection');
+            if(selectionEpoch!==epoch||!this.songs.includes(item)||tabClosed())return false;
+            item.__bytes=b;
+            item.song=song;
             item.meta.tracks = item.song.tracks.length;
             return true;
           } catch (e: any) { lastErr = e; return false; }
@@ -1262,14 +1367,12 @@ export const useAppStore = defineStore('app', {
         // 1) 内存中的字节缓冲（本会话导入时缓存）
         //    解析失败说明该缓冲损坏（如 SQLite 大文件字节数组异常），清掉避免下次再用坏缓存
         if (!item.__bytes && item.__dbBytes) item.__bytes = await storedSongBytes(id);
-        if (item.__bytes && !tryParse(item.__bytes)) item.__bytes = null;
-        // 2) IndexedDB 原生字节（最可靠；形态可能是 Uint8Array 或早期版本存入的 ArrayBuffer，由 toBytes 统一）
-        if (!item.song) { const r = await idbGet(STORE_SONGS, id); if (r && r.bytes) tryParse(r.bytes); }
-        // 3) SQLite 字节（兜底，JSON 数字数组对较大 MIDI 可能丢失）
-        if (!item.song && !item.__dbBytes) tryParse(await storedSongBytes(id));
-        // 4) 磁盘上的真实 .mid 文件（每个曲目都必须有；索引字节丢失时靠它救回）
+        if (item.__bytes) await tryParse(item.__bytes);
+        if(selectionEpoch!==epoch)return;
+        if (!item.song) { const r = await idbGet(STORE_SONGS, id); if (r?.bytes) await tryParse(r.bytes); }
+        if (!item.song && !item.__dbBytes) await tryParse(await storedSongBytes(id));
         if (!item.song && item.meta && item.meta.path) {
-          try { const b = await bridge?.readBinary(item.meta.path); if (b) tryParse(b); } catch (e) {}
+          try { const b = await bridge?.readBinary(item.meta.path); if (b) await tryParse(b); } catch (e) {}
         }
         if (selectionEpoch !== epoch || !this.songs.includes(item)) return;
         if (!item.song) this.toast(t('无法解析已保存的 MIDI：') + ((lastErr as any)?.message || ''), 'warn');
@@ -1286,7 +1389,8 @@ export const useAppStore = defineStore('app', {
       this.curSec = 0;
       this.progress = 0;
       if (this.practice) { this.practice = null; this.loop = false; }
-      player.load(item.song);
+      player.load(item.song,playbackData(item.song));
+      trimMidiViews(this.songs,id);
       // 新曲目：清空通道混音状态（音色库模式下混音台按 MIDI 通道生效，见 synth.setChannelVol）
       try { player.syn.resetChannelMix(); } catch (e) {}
       player.setScale(this.tempo);
@@ -1298,13 +1402,17 @@ export const useAppStore = defineStore('app', {
       this.tracks = item.song.tracks.map((tr: any, i: number) => {
         // 混音台生效用的 MIDI 通道：取该轨音符用得最多的通道
         // （轨号与通道并不一一对应，一个通道上也可能有多条轨 → 那些轨会一起变化）
-        const cnt = new Map<number, number>();
-        for (const n of (tr.notes || [])) {
-          const c = n.ch != null ? n.ch : (tr.ch != null ? tr.ch : 0);
-          cnt.set(c, (cnt.get(c) || 0) + 1);
+        let ch=sourceIndex(tr.notes)?.channel;
+        if(ch==null){
+          const cnt=new Map<number,number>();
+          for (const n of tr.notes||[]) {
+            const c=n.ch??tr.ch??0;
+            cnt.set(c,(cnt.get(c)||0)+1);
+          }
+          ch=tr.ch??0;
+          let best=-1;
+          for(const [c,k] of cnt)if(k>best){best=k;ch=c;}
         }
-        let ch = tr.ch != null ? tr.ch : 0, best = -1;
-        for (const [c, k] of cnt) if (k > best) { best = k; ch = c; }
         return {
           index: i,
           name: tr.name,
@@ -1416,6 +1524,10 @@ export const useAppStore = defineStore('app', {
         //   整体重建引擎；重建后旧 player 作废，必须把当前曲重新装回去再播。
         const requested = selectionEpoch;
         const rv = await healthyPlaybackEngine();
+        if (!await readyForMidi()) {
+          if(requested===selectionEpoch) this.toast(t('音色加载失败，请在音色工坊重新选择'),'warn');
+          return;
+        }
         if (requested !== selectionEpoch || !this.currentId) return;
         if (rv.rebuilt) {
           this.playing = false;
@@ -1446,7 +1558,7 @@ export const useAppStore = defineStore('app', {
           await this.togglePlay(true);
           return rv;
         }
-        if (!await this.selectSong(this.currentId, 'rebuild') || selectionEpoch !== requested + 1) return rv;
+        if (!await readyForMidi() || !await this.selectSong(this.currentId, 'rebuild') || selectionEpoch !== requested + 1) return rv;
         const { player } = ensureAudio();
         player.play();
         this.playing = true;
@@ -1524,6 +1636,11 @@ export const useAppStore = defineStore('app', {
         }
         if (epoch !== selectionEpoch || request !== audioPlayRequest) return;
       } else {
+        if (!await readyForMidi()) {
+          if(epoch===selectionEpoch)this.toast(t('音色加载失败，请在音色工坊重新选择'),'warn');
+          return;
+        }
+        if(epoch!==selectionEpoch)return;
         ensureAudio().player.play();
       }
       this.playing = true;
@@ -1540,6 +1657,7 @@ export const useAppStore = defineStore('app', {
         const item = this.songs.find((s: any) => s.id === nid);
         if (!item || item.song || item.kind === 'audio' || _preloading.has(nid)) return;
         _preloading.add(nid);
+        const epoch=selectionEpoch;
         (async () => {
           try {
             const bytes = await cachedSongBytes(item);
@@ -1547,9 +1665,14 @@ export const useAppStore = defineStore('app', {
               try {
                 const b = toBytes(bytes);
                 if (!b) throw new Error('字节为空');
-                item.song = buildSong(parseMidi(b), { name: item.name });
+                if(epoch!==selectionEpoch||b.length>2*1024*1024)return;
+                const song=await readMidiSource(b,item.name,'preload');
+                if(epoch!==selectionEpoch||item.song||!this.songs.includes(item))return;
+                item.__bytes=b;
+                item.song=song;
                 item.meta.tracks = item.song.tracks.length;
-              } catch (e) { item.__bytes = null; }
+                trimMidiViews(this.songs,this.currentId,item.id);
+              } catch { /* An interrupted prefetch must not discard the source. */ }
             }
           } catch (e) {} finally { _preloading.delete(nid); }
         })();

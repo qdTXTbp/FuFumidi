@@ -80,11 +80,9 @@ def _ensure_checkpoint_paths(rt):
             pass
 
 
-def _load_model(rt, precision=None):
+def _load_model(rt, device, prec):
     _ensure_checkpoint_paths(rt)
     import torch
-    device, prec = TR.select_device(precision)
-    _install_paths(rt)
     TR.patch_torchaudio_soundfile()
     from model_helper import load_model_checkpoint
     args = [_EXP + "@model.ckpt", "-p", "2024", "-enc", "perceiver-tf",
@@ -120,7 +118,9 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
     from utils.note2event import mix_notes
     from utils.event2note import merge_zipped_note_events_and_ties_to_notes
     from utils.utils import write_model_output_as_midi
-    device, _prec = TR.select_device(params.get("precision"))
+    from engine_perf import report_execution, execution_stage
+    device, prec = (("cpu", "32") if params.get("device") == "cpu"
+                    else TR.select_device(params.get("precision")))
     if log_cb:
         log_cb("YourMT3+（YPTF+Single）：独立运行时，%s 推理%s"
                % ("GPU" if device == "cuda" else "CPU", "，线程 %d" % threads if threads else ""))
@@ -133,12 +133,19 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
     t_all = time.perf_counter()
     tmp = None
     try:
-        model = _load_model(rt, params.get("precision"))
+        with execution_stage("load", device):
+            model = _load_model(rt, device, prec)
+        # Read the loaded module, not just the requested acceleration.
+        actual = next(model.parameters(), None)
+        if actual is not None:
+            device = str(actual.device).split(":")[0]
+        report_execution("YourMT3+", device)
         TR.emit_progress(log_cb, percent=3, label="加载模型")
-        tmp = audio_io.decode_to_wav(audio_path, 16000)
-        TR.emit_progress(log_cb, percent=14, label="解码音频")
-        data, sr = sf.read(tmp, dtype="float32", always_2d=True)
-        audio = torch.from_numpy(data.T).mean(0, keepdim=True)
+        with execution_stage("decode", "cpu"):
+            tmp = audio_io.decode_to_wav(audio_path, 16000)
+            TR.emit_progress(log_cb, percent=14, label="解码音频")
+            data, sr = sf.read(tmp, dtype="float32", always_2d=True)
+            audio = torch.from_numpy(data.T).mean(0, keepdim=True)
         audio = _resample(audio, sr, model.audio_cfg["sample_rate"])
         segs = slice_padded_array(audio, model.audio_cfg["input_frames"], model.audio_cfg["input_frames"])
         segs = torch.from_numpy(segs.astype("float32", copy=False)).unsqueeze(1)
@@ -153,14 +160,15 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
         pred = []
         TR.emit_progress(log_cb, completed=0, total=n_items, label="推理中")
         import pause_gate as _pg
-        for _i in range(n_items):
-            with torch.inference_mode():
-                _chunk, _ = model.inference_file(bsz=1, audio_segments=segs[_i:_i + 1].to(device))
-            pred.extend(_chunk)
-            _done = _i + 1
-            TR.emit_progress(log_cb, completed=_done, total=n_items,
-                             percent=20 + 70.0 * _done / max(1, n_items), label="推理中")
-            _pg.wait()
+        with execution_stage("infer", device):
+            for _i in range(n_items):
+                with torch.inference_mode():
+                    _chunk, _ = model.inference_file(bsz=1, audio_segments=segs[_i:_i + 1].to(device))
+                pred.extend(_chunk)
+                _done = _i + 1
+                TR.emit_progress(log_cb, completed=_done, total=n_items,
+                                 percent=20 + 70.0 * _done / max(1, n_items), label="推理中")
+                _pg.wait()
         starts = [model.audio_cfg["input_frames"] * i / model.audio_cfg["sample_rate"]
                   for i in range(n_items)]
         TR.emit_progress(log_cb, percent=90, label="整理音符")
@@ -175,7 +183,8 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
         outdir = os.path.dirname(os.path.abspath(output_midi)) or "."
         base = os.path.splitext(os.path.basename(output_midi))[0]
         TR.emit_progress(log_cb, percent=98, label="写入 MIDI")
-        write_model_output_as_midi(mixed, outdir + os.sep, base, model.midi_output_inverse_vocab)
+        with execution_stage("write", "cpu"):
+            write_model_output_as_midi(mixed, outdir + os.sep, base, model.midi_output_inverse_vocab)
         produced = os.path.join(outdir, "model_output", base + ".mid")
         if os.path.exists(produced):
             os.replace(produced, output_midi)
@@ -185,7 +194,7 @@ def _transcribe_yourmt3_inner(audio_path, output_midi, params=None, log_cb=None,
         if n == 0:
             raise RuntimeError(
                 "YourMT3+ 未输出任何音符（音频近乎静音 / 只有噪声 / 权重不匹配）。"
-                "可换 MuScriptor 或 Basic Pitch 再试。")
+                "可换 MuScriptor 或 Dettato 再试。")
         return n
     finally:
         if tmp:
@@ -203,8 +212,6 @@ def _resample(audio, sr, target_sr):
 
 def transcribe_yourmt3(audio_path, output_midi, params=None, log_cb=None, num_threads=None):
     """对外入口：跑完把本次插进 sys.path 的运行时目录清掉，避免污染后续任务。"""
-    try:
+    with TR.upstream_imports(_RUNTIME):
         return _transcribe_yourmt3_inner(audio_path, output_midi, params=params,
                                          log_cb=log_cb, num_threads=num_threads)
-    finally:
-        TR.restore_paths()

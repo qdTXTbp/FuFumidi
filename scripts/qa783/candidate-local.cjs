@@ -20,14 +20,14 @@ const version='7.8.3';
 const win='output/win-unpacked';
 const runtimeFiles=['python.exe','python312.dll','Lib/venv/__init__.py','Lib/venv/scripts/nt/python.exe',
   'Lib/site-packages/pip/__main__.py','Lib/site-packages/pip/__init__.py',
-  ...['numpy','torch','torchaudio','onnxruntime','yaml','mido','basic_pitch'].map(n=>'Lib/site-packages/'+n+'/__init__.py')];
+  ...['numpy','torch','torchaudio','onnxruntime','yaml','mido','safetensors','moduleconf','py7zr','pypdf','pypdfium2_raw'].map(n=>'Lib/site-packages/'+n+'/__init__.py')];
 const modules=['main.js','preload.js','main/window-close.js','main/audio-ranges.js','main/rhythm.js','main/runtime-budget.js',
   'main/project.js','main/project-archive.js','main/diffsinger-studio.js','main/diffsinger-studio-cpu.json',
   ...['download','install','paths','review','run','setup'].map(n=>'main/diffsinger-studio-'+n+'.js'),
   ...['__init__','alignment','cli','companion','dataset','jobs','package','prep_cache','profiles','project','training','vocoder','weights']
     .map(n=>'engine/diffsinger/studio/'+n+'.py'),
   'engine/vendor_capture/sounddevice.py','engine/vendor_capture/_sounddevice_data/portaudio-binaries/libportaudio64bit.dll',
-  'engine/vendor_format/py7zr/__init__.py','engine/vendor_format/pypdf/__init__.py','renderer/dist/app-icon.png'];
+  'renderer/dist/app-icon.png'];
 
 // Deliberately list distributable assets. Never recursively copy a writable
 // resources/ directory, including local model downloads, credentials or caches.
@@ -37,7 +37,7 @@ function projectResources(base) {
   assert.deepEqual(base.extraResources.map(item=>item.from+'='+item.to).sort(),extras.sort(),
     'Review changed release resources before building a local candidate');
   return [
-    'elevate.exe','rust-core/fufumidi-core.exe','models/basic_pitch_quant.onnx','models/msst-manifest.json',
+    'elevate.exe','rust-core/fufumidi-core.exe',...require('../../engine/dettato-lock.json').map(m=>'models/dettato/'+m.path),'models/dettato/LICENSE','models/dettato/NOTICE','models/dettato/cards.json','models/msst-manifest.json',
     'models/piano_transcription/note_F1=0.9677_pedal_F1=0.9186.pth',
     ...['audio-tagger','audio-tagger-ced'].flatMap(name=>['README.md','model.int8.onnx','class_labels_indices.csv']
       .map(file=>'models/'+name+'/'+file)),

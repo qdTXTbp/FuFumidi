@@ -23,7 +23,7 @@ def _audio(tmp_path, release_ms=660, *, sr=24000, attacks=(), cut=False, quiet=T
     return path
 
 
-def _midi(notes):
+def _midi(notes, *, timeline=None):
     # A tempo change before the release ensures all comparisons are in seconds.
     m = mido.MidiFile(type=1, ticks_per_beat=500)
     m.add_track().extend([mido.MetaMessage("set_tempo", tempo=250000),
@@ -41,6 +41,11 @@ def _midi(notes):
         for tick, msg in sorted(events, key=lambda row: row[0]):
             track.append(msg.copy(time=tick - last))
             last = tick
+        if timeline is not None:
+            # Removing a spurious final attack must not shorten its track.
+            end = sum(msg.time for msg in timeline.tracks[len(m.tracks) - 1])
+            assert end >= last
+            track.append(mido.MetaMessage("end_of_track", time=end - last))
     buf = BytesIO()
     m.save(file=buf)
     return buf.getvalue()
@@ -60,7 +65,7 @@ def test_removes_decoder_flash_only_keeps_held_notes_controls_and_tempo(tmp_path
     at = release + 240
     keep = [(110, release-40, 66, 0), (at, 285, 69, 5), (at+24, 18, 43, 9)]
     raw = _midi(keep + _flash(at))
-    assert fidelity.refine(raw, source, {}) == _midi(keep)
+    assert fidelity.refine(raw, source, {}) == _midi(keep, timeline=mido.MidiFile(file=BytesIO(raw)))
     assert fidelity.refine(raw, source, {"silence_guard": False}) == raw
     assert fidelity.refine(raw, source, {"silence_guard": False, "velocity_detail": 1}) == raw
 
@@ -70,7 +75,7 @@ def test_removes_paired_retriggers_keeps_drum_rolls_and_legato(tmp_path):
     keep = [(110, 720, 60, 0), (717, 380, 67, 5), (928, 290, 69, 5)]
     keep += _repeats(720, voices=((42, 9), (38, 9)))
     raw = _midi(keep + _repeats(720))
-    assert fidelity.refine(raw, source, {"silence_guard": True}) == _midi(keep)
+    assert fidelity.refine(raw, source, {"silence_guard": True}) == _midi(keep, timeline=mido.MidiFile(file=BytesIO(raw)))
 
 
 @pytest.mark.parametrize("notes,attacks", [

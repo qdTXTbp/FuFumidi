@@ -98,7 +98,7 @@ async function build(mode,args) {
       names.push(name+'.unpacked');
       if (mode==='base') {
         names.push('fufumidi-base.marker');
-        fs.writeFileSync(path.join(temp,'fufumidi-base.marker'),'base package: no torch/demucs/piano model');
+        fs.writeFileSync(path.join(temp,'fufumidi-base.marker'),'Application code only. Requires matching Dettato 2.0.1 and offline CPU runtime resources from the full installer.');
       }
     }
     publish(temp,dest,names);

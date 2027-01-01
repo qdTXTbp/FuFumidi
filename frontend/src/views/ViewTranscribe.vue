@@ -1,14 +1,23 @@
 <script setup>
+import NativeDettatoImport from '../components/models/NativeDettatoImport.vue';
+import {dettatoSettings,readDettatoSettings,isNative,saveRun} from '../core/native-dettato.js';
+import {convertRecoverable,recoveryInbox,readCpuChoice,saveCpuChoice} from '../core/transcribe-recovery.js';
+import { guideActions } from '../core/guide_actions.js';
 import TranscribeModelBar from '../components/TranscribeModelBar.vue';
 import { focusMenuButton } from '../core/menu.js';
 import ModelCatalogLinks from '../components/ModelCatalogLinks.vue';
+import { rememberModelRun } from '../core/resource-models.js';
+import { arrangeBytes,generateTakes,takeOptions,takeDigest } from '../core/creation/takes.js';
+import { inspectionModels,inspectTake } from '../core/creation/inspection.js';
 import { catalogId, pianoOptions, drumStrategy } from '../core/transcribe-models.js';
+import { migrateTranscribeQueue } from '../core/transcribe-migration.js';
 import { onActivated, onDeactivated } from 'vue';
 import { useCreationStore } from '../stores/creation.js';
 import { cacheFeedback, readSource } from '../core/creation/repository.js';
 import { ensureAudio } from '../audio.js';
 import { takeConversion } from '../core/format-handoff.js';
-import { importedMidi, recordingForTool } from '../core/media-library/workflow.js';
+import { checkOutput, deliverMidi } from '../core/transcription-delivery.js';
+import { recordingForTool } from '../core/media-library/workflow.js';
 import { useListening } from '../stores/listening.js';
 import TranscriptionSource from '../components/audio/TranscriptionSource.vue';
 import { engineHint, executionLabel, executionRequestedLabel, missingPythonModule } from '../core/engineHint.js';
@@ -25,6 +34,7 @@ import { useAppStore } from '../stores/app';
 import { usePlaylistStore } from '../stores/playlist';
 import { clamp, esc, fmtTime } from '../core/util.js';
 import { t } from '../core/i18n.js';
+import { confirmModelDownload } from '../core/model-terms.js';
 import { playDoneChime } from '../core/sfx.js';
 import NumSlider from '../components/NumSlider.vue';
 import QueueOrder from '../components/creation/QueueOrder.vue';
@@ -40,7 +50,6 @@ const creation = useCreationStore();
 const toast = (m, t) => app.toast(m, t);
 // 转录结果属于后台产物：正在播放时只入库，不抢切当前曲目（避免打断播放）
 // target：队列指定的歌单 id | 'all'（只进全部曲目）| undefined（跟随当前歌单）
-const importFiles = (items, target) => app.importFiles(items, target, { keepPlaying: true });
 const setView = (v) => app.setView(v);
 async function addResultToProject(it) {
   if (!it?.out || !bridge?.readBinary) { toast(t('请先完成转录并保留输出文件'), 'warn'); return; }
@@ -59,12 +68,58 @@ async function addResultToProject(it) {
 }
 
 const bridge = window.fuBridge;
+const recovery=ref(null),rememberRecovery=ref(false),savedCpuChoice=ref(readCpuChoice(localStorage));
+const recoveryBusy=ref(false);
+const gpuInbox=recoveryInbox(item=>{
+  recovery.value=item; rememberRecovery.value=false;
+  if(item)persistQueues();
+});
+onBeforeUnmount(()=>gpuInbox.close());
+function answerRecovery(choice){
+  const row=recovery.value;
+  if(!row)return;
+  const remember=rememberRecovery.value&&!row.batch&&row.canCpu;
+  if(remember && ['skip','cpu'].includes(choice))savedCpuChoice.value=choice;
+  gpuInbox.reply(row.id,{choice,remember});
+}
+function clearCpuChoice(){
+  saveCpuChoice(localStorage,'');
+  savedCpuChoice.value='';
+}
+async function managedGpuRepair(action){
+  return gpuInbox.once(action,async()=>{
+    if(!bridge?.gpuStatus||app.gpuInstall.active)return false;
+    const status=await bridge.gpuStatus();
+    const kind=status?.active || status?.selected || status?.packs?.find(p=>p.fits&&p.kind==='cuda')?.kind;
+    if(!kind || !status?.kinds?.includes(kind) || kind==='rvc')return false;
+    if(action==='probe'){
+      const probe=await bridge.gpuActivate?.(kind);
+      const caps=probe?.verified?.acceleration;
+      // A broken tool-managed CUDA stack can be repaired in place. Never
+      // attempt to install system drivers or introduce a new accelerator.
+      if(kind!=='cuda'||!caps||(!caps.error && caps.ok!==false && caps.torchvisionPack!==false && caps.torchaudioPack!==false))
+        return !!probe?.ok;
+    }
+    if(!bridge.gpuInstallAuto || !['cuda','cuda-legacy','xpu','dml','rocm'].includes(kind))return false;
+    recoveryBusy.value=true;
+    try{
+      const r=await bridge.gpuInstallAuto(kind);
+      if(!r?.ok&&r?.error)logLine(String(r.error),true);
+      return !!r?.ok;
+    }finally{recoveryBusy.value=false;}
+  });
+}
+const retryMessages={
+  retry:'正在用小批量重试 GPU', probe:'正在重新检查 GPU 增强包',
+  cpu:'仅本曲切换到 CPU', repair:'正在修复已安装的 GPU 增强包',
+  repairFailed:'修复未完成，请在设置中检查 GPU 增强包和驱动',
+};
 const isDesktop = !!(bridge && bridge.convert);
 
 /* ---------------- 状态 ---------------- */
 const mode = ref('universal');           // universal | piano | separate
 let recognitionMode = 'universal';
-const umodel = ref('basic');             // 通用子模型：basic | muscriptor
+const umodel = ref('dettato');
 const msSize = ref('medium');            // MuScriptor 规格：small | medium | large
 // 官方 instruments= 硬约束（对照官方 API / 第三方 --instrument）。
 // 'probe' = 默认：整曲预分析后锁定（2026-10-18 A/B：音色切换 5→0、F1 0.49→0.77）；
@@ -76,10 +131,9 @@ const originalDetail=fidelityDefaults(), originalPiano=pianoOptions();
 const detail = reactive({...originalDetail});
 const keyDetails = reactive({...originalPiano});
 const supportsPedal = computed(() => mode.value === 'piano' && ['piano_pt','piano_onnx'].includes(pmodel.value));
-const basicThresholds = computed(() => mode.value === 'universal' ? umodel.value === 'basic'
-  : supportsPedal.value || pmodel.value === 'hft');
+const showThresholds = computed(() => mode.value === 'piano' && (supportsPedal.value || pmodel.value === 'hft'));
 const useModelMemory = computed(() => !(mode.value === 'piano' && pmodel.value === 'piano_onnx')
-  && !(mode.value === 'universal' && umodel.value === 'basic' && basicDevice.value === 'cpu'));
+  && !(mode.value === 'universal' && umodel.value === 'dettato' && dettatoDevice.value !== 'auto'));
 const modelEntries = reactive({});
 const installs = reactive({});
 function recordProgress(p) {
@@ -90,14 +144,22 @@ function recordProgress(p) {
 }
 async function installModel(id) {
   if (!id || installs[id]?.active || !bridge?.modelDownload || !modelEntries[id]?.downloadable) return;
+  const model=modelEntries[id];
+  if (!await confirmModelDownload(app,model,t) || installs[id]?.active) return;
   installs[id] = { active:true, percent:0 };
+  const guide=guideActions.followJob('create.engines',id,'模型正在下载，完成校验后再继续。');
   try {
-    const r = await bridge.modelDownload(id, 'huggingface');
-    if (r?.active) return;
+    const r = await bridge.modelDownload(id, 'huggingface', !!model.termsRequired);
+    if (r?.active){guide('打开模型详情，确认文件校验状态。',false,true);return;}
     if (!r?.ok && !r?.canceled && !r?.paused) toast(r?.error || t('下载失败'), 'warn');
     installs[id] = { active:false, percent:r?.ok ? 100 : 0 };
-    await refreshModelStatus();
+    const refreshed=await refreshModelStatus();
+    const item=refreshed?.find(m=>m.id===id);
+    if(r?.ok&&item?.exists&&!item.needsRepair&&(!item.builtin||item.verified)&&activeModelId.value===id)
+      guide('',true,false,{ready:true});
+    else guide(r?.ok?'打开模型详情，确认文件校验状态。':'下载未完成。可检查资源中心的错误提示并重试。',false,true);
   } catch (error) {
+    guide('下载未完成。可检查资源中心的错误提示并重试。',false,true);
     installs[id] = { active:false };
     toast(error.message || t('下载失败'),'warn');
   }
@@ -107,10 +169,11 @@ const drumMethod = computed({
   get: () => drumStrategy(detail.drum_review,umodel.value,!msManual.value),
   set: value => { detail.drum_review = value; }
 });
-const activeModelId = computed(() => mode.value === 'separate' ? sepModel.value :
+const activeModelId = computed(() => nativeMode.value ? nativeWeightId.value : mode.value === 'separate' ? sepModel.value :
   catalogId(mode.value === 'piano' ? pmodel.value : umodel.value, msSize.value));
-const activeModelMissing = computed(() => mode.value !== 'separate' && modelEntries[activeModelId.value]?.downloadable &&
-  modelStatus[activeModelId.value] === false && !(mode.value === 'piano' && pmodel.value === 'piano_pt'));
+const activeModelMissing = computed(() => nativeMode.value ?
+  !modelStatus.dettato_native || !modelStatus[nativeWeightId.value] :
+  mode.value !== 'separate' && modelEntries[activeModelId.value]?.downloadable && modelStatus[activeModelId.value] === false);
 const useDrumPack = computed(() => mode.value === 'universal' &&
   (umodel.value === 'miros' || (umodel.value === 'muscriptor' && canReviewDrums(msInstruments.value))));
 
@@ -205,18 +268,11 @@ function setMemoryMode(v) {
   try { localStorage.setItem('fufumidi_memory_mode', memoryMode.value); } catch (e) {}
 }
 
-const bassBoost = ref(false);            // 低音增强（仅 basic 子模型）：关闭 melodia trick 以保留低音声部
-// 多条弯音曲线（仅 basic 子模型）：basic-pitch 唯一没转发的用户可见参数。
+
 // 开了以后同一音符可以挂多条弯音（颤音/滑音），**会真的落进导出的 MIDI**。
 // 默认关 —— 对钢琴/鼓这类素材它只会让 MIDI 多出大量无用事件。
-const pitchBends = ref(false);
-const suppressOctaves = ref(false);
 // ④ 批 A：引擎早就有、界面一直没入口的模型选项。默认值一律保持「原来的行为」，
 // 所以不碰这些控件时输出与旧版一致（质量相关的开关默认关，见计划文档 §6）。
-const maxFreq = ref(0);                  // 最高音高 Hz（仅 basic，0 = 不限制）：滤掉高频噪声/镲片串音
-const minFreq = ref(0);                  // 最低音高 Hz（仅 basic，0 = 不限制）：滤掉低频隆隆声/次声
-                                         // ★ 2026-10-14：从「低音增强」里独立出来。用户决定**显式控件优先** ——
-                                         //   勾「低音增强」只设 no_melodia（不再顺带把 min_freq 钉成 40）。
 const exportTempo = ref(0);              // 导出 BPM（0 = 用引擎默认 120 / 自动 BPM 优先）
 // ★ 2026-11-07：MuScriptor 的生成参数（采样温度 / 引导系数 / 束搜索 / 跨块延音 / 精度）、
 //   乐器组约束（限定 · 自动探测 · 标签模型 · 探测段长）、节拍网格开关**全部删除**。
@@ -252,11 +308,16 @@ function pickProfile(){
     }
     mode.value='universal';
     if(multi && supported==='muscriptor') msSize.value=['medium','small','large'].find(s=>modelStatus['muscriptor_'+s])||'medium';
-    umodel.value=multi?supported:'basic';
+    umodel.value=multi?supported:'dettato';
   }
 }
 const doneInfo = ref('');
-const basicDevice = ref('auto');
+const dettatoDevice = ref('auto');
+const nativePrecision=ref('f16'),nativeIndex=ref('');
+const nativeMode=computed(()=>mode.value==='universal'&&umodel.value==='dettato'&&
+  ['native-cpu','vulkan'].includes(dettatoDevice.value));
+const nativeWeightId=computed(()=>'dettato_'+nativePrecision.value);
+function selectedDettato(){return dettatoSettings(dettatoDevice.value,nativePrecision.value,nativeIndex.value);}
 const gpuState = ref(null);
 const vramPlan = computed(() => {
   const g = gpuState.value;
@@ -270,8 +331,39 @@ const umBusy = ref(false);
 const umResult = ref('');          // CUDA 统一内存实验输出（P2 实验，不改变转录）
 
 /* ---------------- 模型下载状态（用于标记哪些模型已安装） ---------------- */
-// key → model:list 返回条目的 id；basic / piano_pt 为内置兜底，始终就绪
-const modelStatus = reactive({ basic: true, piano_pt: true });
+// Unknown until the local catalog has been read.
+const modelStatus = reactive({});
+const outputPolicy=ref('dual'),arrangementStep=ref(4),arrangementStrength=ref(45);
+function outputSettings(){
+  return {output_policy:outputPolicy.value,arrangement_step:arrangementStep.value,
+    arrangement_strength:arrangementStrength.value,review_mode:reviewMode.value,review_model:reviewModel.value};
+}
+const reviewMode=ref('smart'),reviewModel=ref('auto');
+const reviewJobs=new Map();
+function stopReview(it){
+  it.skipReview=true;
+  const job=reviewJobs.get(it.id);
+  if(job)void bridge.cancel(job);
+}
+function reviewStatus(info){
+  const label={unavailable:'缺少合适的辅助模型，已保留主结果',clear:'未发现需追加识别的片段',
+    tooLarge:'原音较长，请在校对页选段复核',manual:'可在校对页手动复核',partial:'部分复核未完成，已保留主结果',
+    canceled:'已取消复核，主结果已保留',ready:'复核候选已就绪',failed:'复核未完成，已保留主结果'};
+  return [t(label[info.state]||'正在复核选段…'),info.voices?t('音色存疑')+' × '+info.voices:'',info.aux,
+    info.total?((info.index||info.count||0)+'/'+info.total):'',info.device,info.elapsed?info.elapsed+' ms':''].filter(Boolean).join(' · ');
+}
+async function inspectCandidates(it,cfg,checked,evidence){
+  it.skipReview=false;it.inspecting=true;
+  try{
+    it.review.inspection=await inspectTake({cfg,item:it,bytes:checked.checkedMidi.bytes,evidence,installed:modelStatus,bridge,
+      canceled:()=>it.skipReview||cancelAll.value,
+      update:info=>{reviewJobs.set(it.id,info.id);it.review.inspection=info;}});
+  }catch(error){
+    it.review.inspection={state:'failed',error:String(error.message||error).slice(0,180)};
+    logLine(reviewStatus(it.review.inspection)+' · '+it.review.inspection.error,true);
+  }finally{it.inspecting=false;reviewJobs.delete(it.id);}
+}
+const sourceChords=ref(false);
 async function refreshModelStatus() {
   try {
     if (bridge && bridge.modelList) {
@@ -279,7 +371,8 @@ async function refreshModelStatus() {
       for (const m of arr) {
         if (!m?.id) continue;
         modelEntries[m.id] = m;
-        modelStatus[m.id] = !!m.exists;
+        modelStatus[m.id] = !!m.exists && !m.needsRepair;
+        if (m.id==='piano_transcription')modelStatus.piano_pt=modelStatus[m.id];
         if (m.active && !installs[m.id]?.active) installs[m.id] = { active:true, percent:0 };
       }
       // 音频处理可选模型（分离 + 修复·VR）：kind 为 separate（人声分离）或 other（修复·VR）均可选用
@@ -289,6 +382,7 @@ async function refreshModelStatus() {
       sepModel.value = (sepArr.find(m => m.exists && m.sepReady!==false) || sepArr[0] || {}).id || '';
       if (sepModel.value) applyMsPresetForModel(sepModel.value);
     }
+      return arr;
     }
   } catch (e) {}
 }
@@ -300,17 +394,17 @@ function modelInstalled(key) {
 function currentModelLabel() {
   if (mode.value === 'separate') return currentSep.value?.name || t('音频处理');
   if (mode.value === 'piano' && pmodel.value === 'piano_onnx') return 'Piano CRNN · ONNX';
-  if (mode.value === 'universal' && umodel.value === 'dettato') return 'Dettato';
+  if (mode.value === 'universal' && umodel.value === 'dettato') return nativeMode.value?'Dettato.cpp · '+selectedDettato().dettato_native.toUpperCase()+' · '+nativePrecision.value.toUpperCase():'Dettato';
   if (mode.value === 'universal') {
     if (umodel.value === 'muscriptor') return 'MuScriptor ' + msSize.value.toUpperCase();
     if (umodel.value === 'yourmt3') return 'YourMT3+';
     if (umodel.value === 'miros') return 'MIROS';
-    return 'Basic Pitch';
+    return umodel.value;
   }
   // piano
   if (pmodel.value === 'hft') return 'hFT-Transformer';
   if (pmodel.value === 'piano_pt') return 'piano-transcription';
-  return pmodel.value === 'aria' ? 'Aria-AMT' : 'Transkun';
+  return pmodel.value === 'aria' ? 'Aria-AMT' : pmodel.value === 'transkun_v2_aug' ? 'TransKun V2 Aug' : 'Transkun';
 }
 
 
@@ -776,7 +870,6 @@ const PERF_DESC = () => ({
 // 桌面端由 presets.list 下发（model_defaults）；下面这份是**网页版兜底**（无桥接时用），
 // 两边名字必须逐字一致，否则网页版「切模型自动套默认」找不到预设。
 const WEB_MODEL_DEFAULTS = () => ({
-  basic: 'Basic Pitch · 最优',
   yourmt3: 'YourMT3+ · 最优',
   miros: 'MIROS · 最优', dettato:'Dettato', piano_onnx:'Piano CRNN · ONNX',
   muscriptor_small: 'MuScriptor · 最优',
@@ -784,7 +877,7 @@ const WEB_MODEL_DEFAULTS = () => ({
   muscriptor_large: 'MuScriptor · 最优',
   piano_pt: '钢琴 · 最优',
   aria: 'Aria-AMT · 最优',
-  transkun: 'Transkun · 最优',
+  transkun: 'Transkun · 最优', transkun_v2_aug:'TransKun V2 Aug',
   hft: 'hFT-Transformer · 最优',
   separate: '分离 · 最优',
 });
@@ -793,9 +886,7 @@ const WEB_MODEL_DEFAULTS = () => ({
 // 无桥接时 loadPresets 用这份数据填充，避免「应用预设」因列表为空而失效。
 // 判据同引擎侧：最高质量 + 保证稳定性，不考虑速度性能（perf=quality / fp32 / 中性解码值）。
 const WEB_BUILTIN_PRESETS = () => {
-  const basic = {
-    model: 'basic', onset_threshold: 0.5, frame_threshold: 0.3, minimum_note_length: 128,
-    melodia: true, min_freq: 0, max_freq: 0,
+  const common = {
     tempo: 0, perf: 'quality',
     auto_bpm: true, denoise_mode: 'off',
   };
@@ -805,14 +896,13 @@ const WEB_BUILTIN_PRESETS = () => {
     auto_bpm: true, denoise_mode: 'off',
   };
   return [
-    { name: 'Basic Pitch · 最优', mode: 'universal', params: { ...basic } },
-    { name: 'YourMT3+ · 最优', mode: 'universal', params: { ...basic,
+    { name: 'YourMT3+ · 最优', mode: 'universal', params: { ...common,
       model: 'yourmt3' } },
-    { name: 'MIROS · 最优', mode: 'universal', params: { ...basic,
+    { name: 'MIROS · 最优', mode: 'universal', params: { ...common,
       model: 'miros' } },
-    { name:'Dettato', mode:'universal', params:{...basic,model:'dettato'} },
+    { name:'Dettato', mode:'universal', params:{...common,model:'dettato',dettato_parts:'adaptive'} },
     { name:'Piano CRNN · ONNX', mode:'piano', params:{...piano,model:'piano_onnx',merge_gap_ms:0,min_pedal_ms:120} },
-    { name: 'MuScriptor · 最优', mode: 'universal', params: { ...basic,
+    { name: 'MuScriptor · 最优', mode: 'universal', params: { ...common,
       model: 'muscriptor', model_size: 'medium',
 
       muscriptor_instruments: 'adaptive',
@@ -820,6 +910,7 @@ const WEB_BUILTIN_PRESETS = () => {
     { name: '钢琴 · 最优', mode: 'piano', params: { ...piano, model: 'piano_pt' } },
     { name: 'Aria-AMT · 最优', mode: 'piano', params: { ...piano, model: 'aria' } },
     { name: 'Transkun · 最优', mode: 'piano', params: { ...piano, model: 'transkun' } },
+    { name: 'TransKun V2 Aug', mode: 'piano', params: { ...piano, model: 'transkun_v2_aug' } },
     { name: 'hFT-Transformer · 最优', mode: 'piano', params: { ...piano, model: 'hft' } },
     { name: '分离 · 最优', mode: 'separate', params: {
       onset_threshold: 0.5, frame_threshold: 0.3, minimum_note_length: 128,
@@ -839,14 +930,14 @@ function estSec() {
    · 单曲、队列、多队列顺序都用同一套窗口估算，不再用固定的「倍速」猜。 */
 const TR_ETA_KEY = 'fufumidi_tr_eta_v1';
 const TR_WINDOW_SEC = {
-  basic: 5, yourmt3: 5, miros: 5, dettato: 8, piano_onnx: 10,
+  yourmt3: 5, miros: 5, dettato: 8, piano_onnx: 10,
   muscriptor_small: 5, muscriptor_medium: 5, muscriptor_large: 5,
-  piano_pt: 10, aria: 30, transkun: 16, hft: 5,
+  piano_pt: 10, aria: 30, transkun: 16, transkun_v2_aug:16, hft: 5,
 };
 const TR_DEFAULT_SEC_PER_WINDOW = {
-  basic: 7, yourmt3: 10, miros: 14, dettato: 12, piano_onnx: 4,
+  yourmt3: 10, miros: 14, dettato: 12, piano_onnx: 4,
   muscriptor_small: 6, muscriptor_medium: 11, muscriptor_large: 20,
-  piano_pt: 20, aria: 30, transkun: 18, hft: 10,
+  piano_pt: 20, aria: 30, transkun: 18, transkun_v2_aug:18, hft: 10,
 };
 function trWindowSec(key, params) {
   const seg = Number(params && params.segment_sec);
@@ -925,9 +1016,12 @@ function probePending(){
   void (async()=>{
     try {
       while(waitingForInfo.length) {
-        const [owner,item]=waitingForInfo.shift();
+        const [owner,item,report]=waitingForInfo.shift();
         try {
-          if(queues.includes(owner)&&owner.items?.includes(item))await decodeDuration(item);
+          if(queues.includes(owner)&&owner.items?.includes(item)){
+            await decodeDuration(item);
+            if(report && queues.includes(owner)&&owner.items?.includes(item))report(item.id,{seconds:item.duration});
+          }
         } finally {probingCount.value--;}
       }
     } finally {probingWorkers--;}
@@ -937,6 +1031,7 @@ function probePending(){
 /* ---------------- 队列 ---------------- */
 function addPaths(paths,recording=null,files=null) {
   const q=currentQueue(), known=new Map();
+  const report=guideActions.observe('create.queue');
   for(const item of queue)if(!recording || item.status!=='done')known.set(sourceKey(item.path),item);
   const added=[];
   for(const [index,p] of (paths||[]).entries()) {
@@ -955,7 +1050,8 @@ function addPaths(paths,recording=null,files=null) {
     else queue.push(it);
     const item=existing||queue.at(-1);
     known.set(key,item);added.push(item);
-    if(q&&bridge&&!item.duration){waitingForInfo.push([q,item]);probingCount.value++;}
+    if(q&&bridge&&!item.duration){waitingForInfo.push([q,item,report]);probingCount.value++;}
+    else if(report&&item.duration>0)report(item.id,{seconds:item.duration});
   }
   if(added.length) {
     saveQueue();
@@ -963,15 +1059,26 @@ function addPaths(paths,recording=null,files=null) {
   }
   return added;
 }
+function batchStatus(it) {
+  if(it.status==='done'&&it.delivery?.pending)return t('已生成，待入库');
+  if(it.status==='running'){
+    if(it.waitingForRecovery)return t('转录等待处理');
+    if(it.inspecting)return t('复核中');
+    if(it.analyzingHarmony && !it.finalizing)return t('原音和弦分析');
+    if(it.finalizing)return t('校验与入库');
+    if(it.realPct>=99)return t('收尾中');
+  }
+  return statusTxt(it.status);
+}
 function statusTxt(s) {
   return { pending: t('等待'), running: t('转录中'), done: t('完成'), error: t('失败'), canceled: t('已取消') }[s] || s;
 }
 /* ---------------- 多队列 ---------------- */
 const MODEL_SHORT = () => ({
-  basic: 'Basic Pitch', yourmt3: 'YourMT3+', miros: 'MIROS', dettato: 'Dettato', piano_onnx: 'Piano CRNN · ONNX',
+  yourmt3: 'YourMT3+', miros: 'MIROS', dettato: 'Dettato', piano_onnx: 'Piano CRNN · ONNX',
   muscriptor_small: 'MuScriptor Small', muscriptor_medium: 'MuScriptor Medium',
   muscriptor_large: 'MuScriptor Large', piano_pt: 'piano-transcription', aria: 'Aria-AMT',
-  transkun: 'Transkun', hft: 'hFT-Transformer', separate: t('音频处理'),
+  transkun: 'Transkun', transkun_v2_aug:'TransKun V2 Aug', hft: 'hFT-Transformer', separate: t('音频处理'),
 });
 function currentQueue() { return queues.find((q) => q.id === activeQid.value) || queues[0] || null; }
 /* 每个队列的「转录产物加入哪个歌单」：
@@ -1026,6 +1133,7 @@ function loadQueueSettings(q) {
     if (q.umodel) umodel.value = q.umodel;
     if (q.msSize) msSize.value = q.msSize;
     if (q.pmodel) pmodel.value = q.pmodel;
+    sourceChords.value = q.params?.chord_analysis === 'tsumugi';
     if (q.params) applyPresetParams(q.params, { keepModel: true });
     if (q.preset) presetSel.value = q.preset;
   } finally { presetApplying = false; }
@@ -1042,21 +1150,23 @@ function persistQueues() {
     const dump = queues.map((q) => ({
       id: q.id, name: q.name, profile:q.profile, mode: q.mode, umodel: q.umodel, msSize: q.msSize, pmodel: q.pmodel,
       perf: q.perf, preset: q.preset, modelKey: q.modelKey, params: q.params,
+      migration786:q.migration786,
       playlistTarget: q.playlistTarget || '',
       // 上限 500 条/队列：localStorage 只有几 MB，别让一个超大队列把配额撑爆
-      items: ((q.id === activeQid.value ? queue : (q.items || []))).slice(0, 500).map((it) => ({
+      items: ((q.id === activeQid.value ? queue : (q.items || []))).map((it) => ({
         id: it.id, path: it.path, name: it.name, duration: it.duration || 0,
+        checkpoint: it.status === 'done' ? undefined : it.checkpoint,
         status: ['done', 'error', 'canceled'].includes(it.status) ? it.status : 'pending',
         issue: it.status === 'error' ? it.issue : undefined,
         execution: it.status === 'done' ? it.execution : undefined,
         review: it.review, channels:it.channels, sampleRate:it.sampleRate,
-        recording:it.recording, receipt:it.receipt,
+        recording:it.recording, receipt:it.receipt, delivery:it.delivery,
         out: it.out || '', note_count: it.note_count || 0, error: it.error || '',
         progress: it.status === 'done' ? 100 : 0, realPct: 0,
       })),
     }));
     localStorage.setItem(QUEUES_KEY, JSON.stringify({
-      v: 1, active: activeQid.value,
+      v: 2, active: activeQid.value,
       nextId,
       queues: dump,
     }));
@@ -1161,7 +1271,7 @@ function loadQueue() {
       const d = JSON.parse(raw) || {};
       const arr = Array.isArray(d.queues) ? d.queues.filter((q) => q && q.name) : [];
       if (arr.length) {
-        queues.splice(0, queues.length, ...arr.map((q) => ({ ...q, items: Array.isArray(q.items) ? q.items : [] })));
+        queues.splice(0, queues.length, ...arr.map(q => migrateTranscribeQueue(q,d.v)));
         activeQid.value = queues.some((q) => q.id === d.active) ? d.active : queues[0].id;
         nextId = Math.max(d.nextId || 1, 1 + queues.reduce((m, q) => Math.max(m, ...(q.items || []).map((i) => i.id || 0)), 0));
         loadQueueSettings(currentQueue());
@@ -1179,6 +1289,7 @@ function loadQueue() {
     activeQid.value = q.id;
     queue.splice(0, queue.length);
     if (paths.length) {
+      q.migration786={previous:{},confirm:true};
       addPaths(paths);
       toast(t('已恢复上次未完成的转录队列，共 ') + paths.length + t(' 个'), 'ok');
     }
@@ -1200,6 +1311,7 @@ function cancelItem(it) {
     saveQueue();
   } else if(it.status==='running'&&!it.cancelRequested&&!it.finalizing){
     it.cancelRequested=true;
+    gpuInbox.cancel(it.id);
     Promise.resolve(bridge?.cancel?.('batch'+it.id)).catch(err=>{
       it.cancelRequested=false;
       toast(String(err.message||err),'warn');
@@ -1265,7 +1377,7 @@ const queueStat = computed(() => {
   const n = queue.length, d = queue.filter(i => i.status === 'done').length, e = queue.filter(i => i.status === 'error').length;
   const c=queue.filter(i=>i.status==='canceled').length;
   const canceled=c?' · '+t('已取消')+' '+c:'';
-  if (paused.value||running.value) return (paused.value?t('已暂停'):t('队列运行中'))+' · '+(d+e+c)+' / '+n+canceled;
+  if (paused.value||running.value) return (recovery.value?t('转录等待处理'):paused.value?t('已暂停'):t('队列运行中'))+' · '+(d+e+c)+' / '+n+canceled;
   if (!n) return t('队列为空');
   return t('共 ') + n + t(' 首 · 完成 ') + d + (e ? t(' · 失败 ') + e : '') + canceled;
 });
@@ -1527,7 +1639,7 @@ function currModelKey() {
     if (umodel.value === 'muscriptor') return 'muscriptor_' + msSize.value;
     if (umodel.value === 'yourmt3') return 'yourmt3';
     if (umodel.value === 'miros' || umodel.value === 'dettato') return umodel.value;
-    return 'basic';
+    return umodel.value;
   }
   return pmodel.value;                                  // piano_pt | aria | transkun
 }
@@ -1607,24 +1719,15 @@ function collectPresetParams() {
   const n2 = (v) => parseFloat(Number(v).toFixed(2));
   const iv = (v) => parseInt(v, 10) || 0;
   const p = {
+    ...(mode.value!=='separate'?{...outputSettings(),chord_analysis:sourceChords.value?'tsumugi':'off'}:{}),
     perf: perf.value,
     auto_bpm: autoBpm.value,
     tempo: iv(exportTempo.value),
     denoise_mode: denoiseMode.value || 'off',
   };
   if (mode.value === 'universal') {
-    Object.assign(p, {
-      model: umodel.value,
-      onset_threshold: n2(onset.value), frame_threshold: n2(frame.value),
-      minimum_note_length: iv(minNote.value),
-      melodia: !bassBoost.value,
-      min_freq: iv(minFreq.value), max_freq: iv(maxFreq.value),
-    });
-    if (umodel.value === 'basic') {
-      p.multiple_pitch_bends = pitchBends.value;
-      p.suppress_octaves = suppressOctaves.value;
-      p.basic_device = basicDevice.value;
-    }
+    p.model = umodel.value;
+    if (umodel.value==='dettato') Object.assign(p,selectedDettato());
     Object.assign(p, detailPayload());
 
     if (umodel.value === 'muscriptor') {
@@ -1666,9 +1769,17 @@ function applyPresetParams(p, opts) {
   const has = (k) => pr[k] !== undefined && pr[k] !== null;
   const num = (k) => parseFloat(pr[k]);
   const numOr = (k, d) => (isNaN(num(k)) ? d : num(k));
+  if(mode.value!=='separate'){
+    const opts=takeOptions(pr);
+    if(has('output_policy'))outputPolicy.value=opts.mode;
+    if(has('arrangement_step'))arrangementStep.value=opts.step;
+    if(has('arrangement_strength'))arrangementStrength.value=opts.strength;
+    if(['smart','manual','full'].includes(pr.review_mode))reviewMode.value=pr.review_mode;
+    if(pr.review_model==='auto'||inspectionModels.some(m=>m.key===pr.review_model))reviewModel.value=pr.review_model;
+  }
   if (!keep && has('model')) {
-    if (['basic','muscriptor','yourmt3','miros','dettato'].includes(pr.model)) umodel.value = pr.model;
-    else if (['piano_pt','piano_onnx','aria','transkun','hft'].includes(pr.model)) pmodel.value = pr.model;
+    if (['muscriptor','yourmt3','miros','dettato'].includes(pr.model)) umodel.value = pr.model;
+    else if (['piano_pt','piano_onnx','aria','transkun','transkun_v2_aug','hft'].includes(pr.model)) pmodel.value = pr.model;
   }
   if (!keep && has('model_size') && ['small', 'medium', 'large'].indexOf(pr.model_size) >= 0) msSize.value = pr.model_size;
   // 官方乐器组硬约束：老预设/旧队列没有这个键时回到 A/B 固化的默认 probe
@@ -1700,24 +1811,15 @@ function applyPresetParams(p, opts) {
   //   实测在「套用带 normalize 键的预设」时必然触发，故整行删除。
   // 预设未显式指定 auto_bpm 时保留当前值（默认开），避免把自动测速关掉
   if (has('auto_bpm')) autoBpm.value = !!pr.auto_bpm;
+  if (has('chord_analysis')) sourceChords.value = pr.chord_analysis === 'tsumugi';
   if (has('stem_format') && ['wav', 'flac', 'mp3'].indexOf(pr.stem_format) >= 0) stemFormat.value = pr.stem_format;
   if (has('tempo')) exportTempo.value = Math.max(0, Math.round(numOr('tempo', 0)));
-  if (has('multiple_pitch_bends')) pitchBends.value = !!pr.multiple_pitch_bends;
-  if (has('suppress_octaves')) suppressOctaves.value = !!pr.suppress_octaves;
-  if (has('basic_device') || !keep || pr.model === 'basic') basicDevice.value = pr.basic_device === 'cpu' ? 'cpu' : 'auto';
-  // 主旋律强化：新键 melodia，历史预设写 no_melodia（界面上的「低音增强」= 关掉 melodia）
-  if (has('melodia')) bassBoost.value = pr.melodia === false;
-  else if (has('no_melodia')) bassBoost.value = !!pr.no_melodia;
-  // 音高范围：新键 min_freq/max_freq；历史预设用 minimum_frequency/maximum_frequency（null = 不限制）
-  const freq = (kNew, kOld) => {
-    if (has(kNew)) return Math.max(0, Math.round(numOr(kNew, 0)));
-    if (kOld in pr) return pr[kOld] == null ? 0 : Math.max(0, Math.round(parseFloat(pr[kOld]) || 0));
-    return null;
-  };
-  const lf = freq('min_freq', 'minimum_frequency');
-  if (lf !== null) minFreq.value = lf;
-  const hf = freq('max_freq', 'maximum_frequency');
-  if (hf !== null) maxFreq.value = hf;
+  if (mode.value==='universal' && umodel.value==='dettato'){
+    const option=readDettatoSettings(pr);
+    dettatoDevice.value=option.program;
+    nativePrecision.value=option.precision;
+    nativeIndex.value=option.index;
+  }
   // ★ MuScriptor 的生成参数 / 乐器组 / 标签模型 / 精度键一律不再读取：引擎已回退成
   //   官方默认调用，老预设里残留的这些键会被静默忽略（不报错、不影响结果）。
   // 降噪档位：只认引擎支持的三个值；老预设没有这个键时保持当前值（默认 off）
@@ -1729,6 +1831,7 @@ function applyPresetParams(p, opts) {
 function applyPreset(name, opts) {
   const p = presets.list.find((x) => x.name === name);
   if (!p) return false;
+  if (p.previous_786) toast(t('已迁移至 Dettato，旧阈值、音域及弯音仅保留在历史设置中。'),'warn');
   presetApplying = true;                       // 阻断 watch 的自动套用（防回环）
   try {
     // 手动应用时才跟着切模式；自动套用（keepModel）连模式都不动
@@ -1865,12 +1968,13 @@ async function movePreset(from,target,before) {
 /* ---------------- 参数收集 ---------------- */
 function collectParams() {
   const cfg = {
-    onset_threshold: parseFloat(onset.value.toFixed(2)),
-    frame_threshold: parseFloat(frame.value.toFixed(2)),
-    min_note_length: parseInt(minNote.value, 10),
+    ...(mode.value!=='separate'?outputSettings():{}),
+    ...(sourceChords.value && modelStatus.tsumugi_chords && mode.value!=='separate' ? {chord_analysis:'tsumugi'} : {}),
     auto_bpm: autoBpm.value,
   };
   if (mode.value === 'piano') {
+    cfg.onset_threshold = parseFloat(onset.value.toFixed(2));
+    cfg.frame_threshold = parseFloat(frame.value.toFixed(2));
     cfg.min_note_ms = parseInt(minNote.value, 10);
     cfg.no_pedal = !pedal.value;
     cfg.merge_gap_ms = parseInt(mergeGap.value, 10);
@@ -1880,12 +1984,10 @@ function collectParams() {
   if (mode.value === 'universal') {
     cfg.model = umodel.value;
     Object.assign(cfg, detailPayload());
-    // 低音增强（basic 子模型）：melodia trick 会额外强化主旋律、相对压制伴奏声部，
-    // 旋律密集时低音容易被吞；关闭后低音声部保留更完整。下限 40Hz 过滤次声噪声。
-    // ★ 2026-10-14：只设 no_melodia。原先这里顺带 `cfg.min_freq = 40`，
-    //   会把用户自己设的「最低音高」覆盖掉；用户决定**显式控件优先**。
-    if (bassBoost.value && umodel.value === 'basic') {
-      cfg.no_melodia = true;
+
+    if (umodel.value==='dettato'){
+      Object.assign(cfg,selectedDettato());
+      if(isNative(cfg))delete cfg.dettato_parts;
     }
     if (umodel.value === 'muscriptor') {
 
@@ -1903,24 +2005,15 @@ function collectParams() {
   // 默认值都保持原行为：不勾不改时发出去的请求与旧版一致。
   if (mode.value === 'universal') {
     if (exportTempo.value > 0) cfg.tempo = exportTempo.value;
-    if (umodel.value === 'basic') cfg.basic_device = basicDevice.value;
-    if (umodel.value === 'basic' && pitchBends.value) cfg.multiple_pitch_bends = true;
-    if (umodel.value === 'basic' && suppressOctaves.value) cfg.suppress_octaves = true;
-    if (umodel.value === 'basic' && maxFreq.value > 0) cfg.max_freq = maxFreq.value;
-    if (umodel.value === 'basic' && minFreq.value > 0) cfg.min_freq = minFreq.value;
   }
   // 转录前降噪（默认 off = 旧行为；只有显式选择才发送）
   if (mode.value !== 'separate' && denoiseMode.value && denoiseMode.value !== 'off') cfg.denoise_mode = denoiseMode.value;
-  if (mode.value !== 'separate' && memoryMode.value) cfg.memory_mode = memoryMode.value;
+  if (mode.value !== 'separate' && !isNative(cfg) && memoryMode.value) cfg.memory_mode = memoryMode.value;
   if (mode.value === 'separate') {
     cfg.with_drums = drums.value;
     cfg.export_stems = stemExport.value;
     cfg.stem_format = stemFormat.value || 'wav';
     cfg.sep_model = sepModel.value;
-  }
-  if(['voice','solo'].includes(profile.value)&&cfg.model==='basic'){
-    cfg.multiple_pitch_bends=true;
-    if(profile.value==='voice'){cfg.min_freq=cfg.min_freq||65;cfg.max_freq=cfg.max_freq||1400;}
   }
   if(profile.value==='drums'){
     cfg.with_drums=true;
@@ -1970,27 +2063,68 @@ async function recordingPath(source) {
   }
   throw Error(t('请到音频曲库重新定位原文件'));
 }
-async function importResult(it,bytes,target){
-  const file={name:String(it.out).replace(/^.*[\\/]/,''),bytes};
-  if(!it.recording)return importFiles([file],target);
-  const ids=await app.importFiles([file],target,{background:true,keepPlaying:true});
-  const midi=importedMidi(app.midiSongs,ids,file);
-  if(!midi)throw Error(t('转录结果尚未入库，请先载入校对'));
-  it.receipt=library.rememberTranscription(it.recording,midi,{
-    id:crypto.randomUUID(),created:it.startedAt||Date.now(),engine:it.review?.engine,model:it.review?.model,
-  });
-  if(!it.receipt)throw Error(t('音频曲库未能保存'));
+function logDelivery(it) {
+  if(!it.delivery) return;
+  const labels={queue:'排队',beat_grid:'节拍网格',probe:'预分析',tempo:'自动测速',decode:'解码',load:'加载',infer:'推理',review:'复核',write:'写出',notes:'音符',evidence:'证据',drums:'鼓轨',instruments:'乐器',melody:'旋律',harmony:'和声',bass:'低音'};
+  const summary=(it.review?.stages||[]).filter(s=>Object.hasOwn(labels,s.name)).map(s=>
+    [t(labels[s.name]),s.device?.toUpperCase(),s.ms+' ms',s.ok===false?'×':''].filter(Boolean).join(' '));
+  if(Number.isFinite(it.review?.checkMs))summary.push(t('校验')+' '+it.review.checkMs+' ms');
+  if(Number.isFinite(it.delivery.importMs))summary.push(t(it.delivery.pending?'已生成，待入库':'入库')+' '+it.delivery.importMs+' ms');
+  logLine(summary.join(' · '));
+}
+function newDelivery(target) {
+  return {id:crypto.randomUUID(),target:target || playlist.activePlaylist?.id || 'default',pending:true};
+}
+async function deliverTakes(it,checked,cfg){
+  const d=it.delivery;
+  d.pending=true;
+  const takes=await generateTakes({item:it,checked,cfg,bridge,validate:b=>checkOutput(b,t)});
+  if(d.arrangementError)logLine(t('编排未完成，原演奏已保留')+' · '+d.arrangementError,true);
+  if(!d.primary){d.pending=false;return false;}
+  await deliverMidi(it,takes[d.primary],app,library,t,takes);
+  return true;
+}
+function guideDelivery(it){
+  const d=it.delivery;
+  return {midiId:d?.midiId,dual:d?.policy==='dual'&&!!d.files?.arranged,pending:!!d?.pending};
+}
+const arrangementSource=computed(()=>queue.find(it=>it.path===audioPath.value&&it.status==='done'&&
+  it.delivery?.midiId&&!it.delivery.pending&&it.delivery.baseline));
+const arranging=ref(false);
+async function addArrangement(){
+  const it=arrangementSource.value;
+  if(!it||locked.value||arranging.value)return;
+  const d=it.delivery;
+  const cfg=outputSettings();
+  arranging.value=true;
+  try{
+    const base=checkOutput(await bridge.readBinary(d.baseline),t);
+    const raw=base.checkedMidi.bytes;
+    if(d.sourceDigest&&await takeDigest(raw)!==d.sourceDigest)
+      throw Error(t('原演奏文件已被替换，已保留现有版本'));
+    const current=d.primary==='arranged'?checkOutput(await bridge.readBinary(d.files.arranged.path),t):base;
+    const arranged=checkOutput(arrangeBytes(raw,cfg),t);
+    if(arranged.quality.notes!==base.quality.notes)throw Error(t('编排前后音符数不一致'));
+    await app.addArrangementTake(d,current.checkedMidi,arranged.checkedMidi,takeOptions(cfg));
+    toast(t('编排已存入原曲，可在演奏页切换版本。'),'ok');
+  }catch(e){toast(e.message||t('编排失败'),'warn');}
+  finally{arranging.value=false;}
 }
 async function retryImport(it){
-  if(it.retrying || !/\.midi?$/i.test(it.out))return;
+  if(it.retrying || running.value || !it.out)return;
+  const guide=guideActions.followJob('create.run',it.id,'已开始处理。实际设备和每段耗时会显示在结果及日志中。');
   it.retrying=true;
   try{
-    const bytes=await bridge.readBinary(it.out);
-    if(!bytes?.byteLength)throw Error(t('转录结果文件不存在或为空'));
-    await importResult(it,bytes,effectiveTarget(currentQueue()));
-    persistQueues();
+    const checked=checkOutput(await bridge.readBinary(it.delivery?.baseline||it.out),t);
+    it.delivery ||= newDelivery(effectiveTarget(currentQueue()));
+    it.delivery.target=effectiveTarget({playlistTarget:it.delivery.target}) || playlist.activePlaylist?.id || 'default';
+    const cfg=it.review?.settings||{output_policy:'performance'};
+    if(!await deliverTakes(it,checked,cfg))throw Error(it.delivery.arrangementError);
+    logDelivery(it);
+    guide('',true,false,guideDelivery(it));
+    toast(t('已加入 MIDI 曲库'),'ok');
   }catch(e){toast(e.message,'warn');}
-  finally{it.retrying=false;}
+  finally{guide('文件已写出，点击重试入库，无需重新转录。',false,true);it.retrying=false;persistQueues();}
 }
 async function runBatch(only=null) {
   if(locked.value)return;
@@ -2013,13 +2147,29 @@ async function runBatch(only=null) {
     toast(doneN ? t('队列已完成，可清空后继续添加音频') : t('请先选择音频文件'), doneN ? 'ok' : 'warn');
     return;
   }
+  const migrated=work.filter(q=>q.migration786?.confirm);
+  if (migrated.length) {
+    const summary=migrated.map(q=>q.name+' · '+(MODEL_SHORT()[q.modelKey]||q.modelKey||'Dettato')).join('\n');
+    confirming.value=true;
+    try {
+      if(!await app.confirmDialog({title:t('确认旧队列使用的模型'),
+        msg:summary+'\n'+t('旧通用模型已下线。仅处理待转录文件，已完成的 MIDI 保持不变。'),
+        okText:t('开始转录')}) || currentQueue()!==activeQ) return;
+      for(const q of migrated) q.migration786.confirm=false;
+      persistQueues();
+    } finally { confirming.value=false; }
+  }
   running.value = true; paused.value = false; cancelAll.value = false; busy.value = true; done.value = false; progress.value = 3; stage.value = '';
   userPinnedQueue = false;
-  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}
+  if (!await setPauseFlag(false) || cancelAll.value) {
+    running.value=false;
+    busy.value=false;
+    return;
+  }
   const para = Math.max(1, Math.min(4, parseInt(localStorage.getItem('fufumidi_parallel') || '1', 10) || 1));
   const totals = {
     total: work.reduce((s,q)=>s+itemsOf(q).filter(it=>it.status==='pending').length,0),
-    done: 0, err: 0, canceled: 0, queueIndex: 0, queueCount: work.length,
+    done: 0, pendingImport: 0, err: 0, canceled: 0, queueIndex: 0, queueCount: work.length,
   };
   logLine(chain
     ? t('顺序转录：共 ') + work.length + t(' 个队列 / ') + totals.total + t(' 首')
@@ -2050,23 +2200,22 @@ async function runBatch(only=null) {
     let curP = 0;
     if (cur) {
       // ★ 真实进度优先；没有真实进度、或真实进度已停滞 ≥20s（整曲一次性推理的引擎，
-      //   如 Basic Pitch / Aria / TransKun / hFT 只有一个阶段点）→ 用「已用时间 / 预估耗时」
+      //   如 Aria / TransKun / hFT 只有一个阶段点）→ 用「已用时间 / 预估耗时」
       //   兜底爬升，与已有值取 max 保证单调，上限 92%（完成后由结果跳到 100）。
       //   原来把估算值写回 cur.progress 后，下一轮 `else if (cur.progress > 0)` 就先命中
       //   这个死值，估算只生效一次 —— 表现就是不支持进度透传的引擎一直停在 3%。
       const _est = (cur.startedAt && cur.estMs)
         ? Math.min(92, Math.round((Date.now() - cur.startedAt) / cur.estMs * 100)) : 0;
       const _staleMs = cur._realPctAt ? (Date.now() - cur._realPctAt) : Infinity;
-      if (cur.realPct > 0 && _staleMs < 20000) curP = Math.min(99, cur.realPct);
-      else if (cur.progress >= 100) curP = 100;
-      else curP = Math.max(cur.realPct > 0 ? Math.min(99, cur.realPct) : 0,
-                           _est, Math.min(92, cur.progress || 0));
-      if (curP > 0 && curP < 100) cur.progress = curP;
+      const estimate=cur.realPct>0 && _staleMs<20000 ? 0 : _est;
+      curP = Math.min(99, Math.max(cur.realPct || 0, cur.progress || 0, estimate));
+      cur.progress = curP;
       const elS = (Date.now() - (cur.startedAt || Date.now())) / 1000;
       const estS = ((cur.estMs || estSec() * 1000 || 60000)) / 1000;
       const remains = (curP > 0 && curP < 100 && elS > 0) ? Math.max(0, Math.round(elS / (curP / 100) - elS)) : Math.max(0, Math.round(estS - elS));
       stage.value = (chain ? t('队列 ') + totals.queueIndex + '/' + totals.queueCount + ' · ' : '')
-        + t('已用 ') + fmtTime(elS) + (remains > 0 ? ' · ' + t('剩余约 ') + fmtTime(remains) : '');
+        + t('已用 ') + fmtTime(elS) + (cur.finalizing||cur.realPct>=99 ? ' · ' + batchStatus(cur)
+          : remains > 0 ? ' · ' + t('剩余约 ') + fmtTime(remains) : '');
     }
     const _allDone = Math.max(1, totals.total);
     const fractional=runItems.reduce((sum,it)=>sum+(it.status==='running'?Math.min(1,(it.progress||0)/100):0),0);
@@ -2077,8 +2226,9 @@ async function runBatch(only=null) {
   const runningJobIds = new Set();
   try { window.__fufumidiRunningJobs = runningJobIds; } catch (e) {}
   const processOne = async (it, cfgBase, target) => {
-    it.status = 'running'; it.progress = 0; it.realPct = 0; it.error = ''; it.issue = ''; it.execution = undefined;
-    it.cancelRequested=false;it.finalizing=false;
+    it.status = 'running'; it.analyzingHarmony=false; it.progress = 0; it.realPct = 0; it.error = ''; it.issue = ''; it.execution = undefined;
+    it.delivery=undefined;it.receipt=undefined;it.review=undefined;it.out='';it.note_count=0;
+    it.cancelRequested=false;it.finalizing=false;it.analyzingHarmony=false;
     it.startedAt = Date.now();
     it._etaMeasured = false; it._etaLastAt = 0; it._etaLastCompleted = 0;
     await decodeDuration(it);
@@ -2086,6 +2236,7 @@ async function runBatch(only=null) {
     const _etaParams = (runQ && runQ.params) || collectPresetParams();
     it.estMs = Math.max(5000, (trEstimateSec(_etaKey, it.duration || duration.value, _etaParams) || 60) * 1000);
     const jid = 'batch' + it.id;
+    const guide=guideActions.followJob('create.run',it.id,'已开始处理。实际设备和每段耗时会显示在结果及日志中。');
     runningJobIds.add(jid); currentJobId.value = jid;
     logLine('→ ' + it.name);
     try {
@@ -2095,38 +2246,58 @@ async function runBatch(only=null) {
       cfg.audio = it.path; cfg.id = jid; cfg.out = null;
       cfg.mode = (runQ && runQ.mode) || mode.value;
       cfg.perf = (runQ && runQ.perf) || perf.value;
+      if (cfg.mode==='universal' && cfg.model==='dettato') {
+        if (!/^[a-f0-9]{32}$/.test(it.checkpoint || '')) {
+          it.checkpoint=crypto.randomUUID().replaceAll('-','');
+          persistQueues();
+        }
+        cfg.checkpoint_id=it.checkpoint;
+      }
       cfg.__slots = para;
-      const res = await bridge.convert(cfg);
+      const res = await convertRecoverable(cfg,{
+        run:attempt=>bridge.convert(attempt),
+        ask:async problem=>{
+          it.waitingForRecovery=true;
+          try {
+            guide('任务需要处理，请查看设备提示或任务中心。');
+            return await gpuInbox.ask({...problem,name:it.name,id:it.id});
+          } finally { it.waitingForRecovery=false; }
+        },
+        notify:key=>{logLine(it.name+' · '+t(retryMessages[key]),key==='repairFailed');stage.value=t(retryMessages[key]);},
+        batch:totals.total>1,store:localStorage,repair:managedGpuRepair,
+        cancel:()=>cancelAll.value||it.cancelRequested,
+      });
       it.finalizing=true;
       if(cancelAll.value||it.cancelRequested||res?.canceled){it.status='canceled';totals.canceled++;}
       else if (res && res.ok && res.out) {
-        it.progress = 100; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
+        it.progress = 99; it.execution = res.execution; it.out = res.out; it.note_count = res.note_count || 0;
         try { if (!it._etaMeasured) trRecordEta(_etaKey, it.duration || duration.value, (Date.now() - it.startedAt) / 1000, _etaParams); } catch (e) {}
-        it.review = {engine:cfg.mode,model:cfg.model||'',elapsed:Date.now()-it.startedAt,
-          settings:Object.fromEntries(Object.entries(cfg).filter(([k,v])=>!['id','audio','out'].includes(k)&&
+        it.review = {engine:cfg.mode,sampleRate:it.sampleRate,duration:it.duration,model:cfg.model||'',elapsed:Date.now()-it.startedAt,stages:res.stage_times,sourceHarmony:res.source_harmony,harmonyError:res.harmony_error,
+          settings:Object.fromEntries(Object.entries(cfg).filter(([k,v])=>!['id','audio','out','checkpoint_id'].includes(k)&&
             !k.startsWith('_')&&['boolean','number','string'].includes(typeof v))),
           measured:res.note_evidence?.values?.length||0};
-        try {
-          const bytes = await bridge.readBinary(res.out);
-          if (!bytes?.byteLength)throw Error(t('转录结果文件不存在或为空'));
-          try{
-            it.review.quality=inspectOutput(bytes);
-            it.note_count=it.review.quality.notes;
-            if(res.note_evidence)await cacheFeedback(bytes,res.note_evidence);
-          }catch(err){logLine(it.name+' · '+String(err?.message||err),true);}
-          if(it.recording && it.review.quality?.notes===0){
-            it.status='error';it.error=t('未识别出音符，请更换模型或调整阈值');
-            totals.err++;logLine(it.name+' · '+it.error,true);
-            return;
-          }
-          await importResult(it,bytes,target);
-        } catch (e) {
-          logLine(it.name+' · '+String(e.message||e),true);
-          if(it.recording)toast(t('MIDI 已生成，来源未保存，可重试入库'),'warn');
+        const readAt=performance.now();
+        const checked=checkOutput(await bridge.readBinary(res.out),t);
+        it.review.checkMs=Math.round(performance.now()-readAt);
+        it.review.quality=checked.quality;
+        it.note_count=checked.quality.notes;
+        saveRun(cfg,modelEntries,catalogId,rememberModelRun,it.execution);
+        it.delivery={...newDelivery(target),exportStem:res.exportStem||''};
+        if(res.note_evidence){
+          try{await cacheFeedback(checked.checkedMidi.bytes,res.note_evidence);}
+          catch(err){logLine(it.name+' · '+String(err?.message||err),true);}
         }
-        it.status='done';lastCompleted=it;totals.done++;
+        try { await deliverTakes(it,checked,cfg); }
+        catch (e) {
+          totals.pendingImport++;
+          logLine(it.name+' · '+t('已生成，待入库')+' · '+String(e.message||e),true);
+        }
+        logDelivery(it);
+        await inspectCandidates(it,cfg,checked,res.note_evidence);
+        it.progress=100;it.status='done';lastCompleted=it;totals.done++;
       } else {
         it.issue = res?.issue || '';
+        if(it.issue)saveRun(cfg,modelEntries,catalogId,rememberModelRun,res?.execution,it.issue);
         it.status = 'error'; it.error = (res && res.error) || (res ? 'code ' + res.code : '');
         totals.err += 1;
         logLine(it.name + t('：') + it.error, true);
@@ -2135,6 +2306,8 @@ async function runBatch(only=null) {
       if(cancelAll.value||it.cancelRequested){it.status='canceled';totals.canceled++;}
       else { it.status = 'error'; it.error = (e && e.message) || String(e); totals.err += 1; logLine(it.name + t('：') + it.error, true); }
     } finally {
+      if(it.status==='done'&&it.delivery?.midiId&&!it.delivery.pending)guide('',true,false,guideDelivery(it));
+      else guide(it.delivery?.pending?'文件已写出，点击重试入库，无需重新转录。':'任务需要处理，请查看设备提示或任务中心。',false,true);
       it.cancelRequested=false;it.finalizing=false;
       runningJobIds.delete(jid);
       const rest = [...runningJobIds];
@@ -2161,7 +2334,7 @@ async function runBatch(only=null) {
     const targetLabel = targetName(target);
     logLine(t('开始队列：') + q.name + (chain ? '（' + totals.queueIndex + '/' + totals.queueCount + '）' : '') + t(' · 产物：') + targetLabel);
     const worker=()=>drainPending({
-      items:()=>itemsOf(q),paused:()=>paused.value,stopped:()=>cancelAll.value,
+      items:()=>itemsOf(q),paused:()=>paused.value||!!recovery.value||recoveryBusy.value,stopped:()=>cancelAll.value,
       run:it=>processOne(it,cfgBase,target),
     });
     await Promise.all(Array.from({ length: para }, () => worker()));
@@ -2202,7 +2375,8 @@ async function runBatch(only=null) {
     const last = lastCompleted;
     if (last) { lastOut.value = last.out; lastSource.value = last.path || ''; doneInfo.value = t('成功 ') + dN + t(' 首') + (last.note_count != null ? ' · ' + last.note_count + t(' 个音符') : ''); logLine(doneInfo.value); await analyzeQuality(last.out); }
     done.value = true;
-    toast(chain ? t('顺序转录完成：成功 ') + dN + t(' 首（各队列产物已按各自歌单加入）') : t('批量转录完成：成功 ') + dN + t(' 首'), 'ok');
+    if(totals.pendingImport)toast(t('已生成，待入库')+' · '+totals.pendingImport+t(' 首'),'warn');
+    else toast(chain ? t('顺序转录完成：成功 ') + dN + t(' 首（各队列产物已按各自歌单加入）') : t('批量转录完成：成功 ') + dN + t(' 首'), 'ok');
   } else if(dN&&eN){
     logLine(t('[失败] ') + eN + t(' 首失败，可在队列中点击「重试」。'), true);
     toast(t('批量转录完成：成功 ') + dN + t(' 首，失败 ') + eN + t(' 首'), 'warn');
@@ -2223,17 +2397,7 @@ async function analyzeQuality(path) {
     quality.value=inspectOutput(bytes);
   } catch (e) { quality.value = { error: String(e && e.message || e) }; }
 }
-function inspectOutput(bytes) {
-    const song = buildSong(parseMidi(bytes));
-    const notes = song.tracks.reduce((a, tr) => a.concat(tr.notes || []), []);
-    const longNotes = notes.filter((n) => song.baseSec(n.end) - song.baseSec(n.start) > 15).length;
-    let maxPoly = 0, active = 0;
-    const ev = [];
-    for (const n of notes) { ev.push([n.start, 1]); ev.push([n.end, -1]); }
-    ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    for (const [, d] of ev) { active += d; if (active > maxPoly) maxPoly = active; }
-    return { notes: notes.length, tracks: song.tracks.filter((tr) => (tr.notes || []).length).length, sec: song.totalSec, longNotes, maxPoly };
-}
+function inspectOutput(bytes) { return checkOutput(bytes,t).quality; }
 /** 6.3.2：长音修复 —— 把超过 15 秒的音符截到 15 秒，写回原 MIDI。 */
 async function repairLongNotes() {
   if (!lastOut.value || !quality.value || !quality.value.longNotes) return;
@@ -2259,16 +2423,25 @@ async function repairLongNotes() {
 }
 async function reviewResult(it){
   if(!it?.out||creation.busy)return;
+  const guideDone=guideActions.begin('create.review',it.id);
   stopSourceAudio();
   try{
-    const bytes=await bridge.readBinary(it.out);
+    const bytes=await bridge.readBinary(it.delivery?.baseline||it.out);
     if(!bytes)throw Error(t('转录结果文件不存在或为空'));
+    const alt=it.delivery?.files?.arranged;
+    let alternate=null;
+    if(alt){
+      try{
+        const reviewed=checkOutput(await bridge.readBinary(alt.path),t);
+        alternate={title:t('智能编排'),bytes:reviewed.checkedMidi.bytes,settings:{step:alt.step,strength:alt.strength}};
+      }catch{toast(t('编排未完成，原演奏已保留'),'warn');}
+    }
     const evidenceData=it.review?.measured?await cacheFeedback(bytes).catch(()=>null):null;
     const report=it.review||{};
     const source={kind:'audio',name:it.name,path:it.path};
     const ok=await creation.create({bytes,name:String(it.out).replace(/^.*[\\/]/,''),path:it.out,source,
-      model:report.model||'',engine:report.engine||it.execution?.engine||'',evidenceData,report,operation:'transcribe'});
-    if(!ok)creation.open();
+      model:report.model||'',engine:report.engine||it.execution?.engine||'',evidenceData,report,operation:'transcribe',take:t('原演奏'),alternate});
+    if(ok)guideDone(it.id,{...guideDelivery(it),project:creation.project?.id});else creation.open();
   }catch(e){toast(String(e.message||e),'warn');}
 }
 function stopSourceAudio(){
@@ -2347,12 +2520,27 @@ async function startTranscribe() {
 /* ---------------- 暂停 / 继续（用户 2026-10-14 要求） ----------------
    语义：**当前这首跑完就停**。中途硬停会白扔这一首已经算的部分（引擎只在收尾时落盘 MIDI，
    没有单文件断点），所以暂停落在「不再启动下一首」这个边界上；继续 = 从剩下的 pending 接着跑。 */
-function pauseBatch() {
+async function setPauseFlag(on) {
+  if (!bridge?.setTranscribePause) return true;
+  try {
+    const result=await bridge.setTranscribePause(on);
+    if (result?.ok===false) throw Error(result.error || t('操作失败'));
+    return true;
+  } catch (error) {
+    const message=t('无法更新转录暂停状态')+' · '+String(error?.message||error);
+    logLine(message,true);
+    toast(message,'warn');
+    return false;
+  }
+}
+
+async function pauseBatch() {
   if (!running.value || paused.value) return;
   paused.value = true;
-  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(true); } catch (e) {}
+  if (!await setPauseFlag(true)) { paused.value=false; return; }
+  if (!paused.value || cancelAll.value || !running.value) return;
   // 暂停点在哪取决于引擎（引擎侧见 engine/pause_gate.py 的表）：
-  //  · MuScriptor 卡在 5 秒块之间、basic-pitch 卡在取窗之间 → 当场停住，继续时从原处接着跑；
+  //  · MuScriptor 卡在 5 秒块之间、Dettato 在分段边界 → 当场停住，继续时从原处接着跑；
   //  · 钢琴 piano_pt 卡在我们自己的分批前向之间 → 手里这一批算完就停（秒级），同样不重算；
   //  · Aria-AMT / Transkun 是外部工具、一次调用跑完整首 → 这一首跑完再停（下一首不再启动）。
   const _rq = queues.find((q) => q.id === runningQueueId.value) || currentQueue();
@@ -2367,10 +2555,10 @@ function pauseBatch() {
               : t('已暂停：当前这首跑完停住，点「继续」接着跑'));
   toast(t('已暂停'), 'ok');
 }
-function resumeBatch() {
-  if (!paused.value) return;
+async function resumeBatch() {
+  if (!paused.value || !await setPauseFlag(false)) return;
+  if (!paused.value || cancelAll.value) return; // The user may have cancelled while IPC was pending.
   paused.value = false;
-  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}
   logLine(t('继续转录…'));
   toast(t('继续转录'), 'ok');
   // 正常情况下 worker 还挂在原来的那一首上（不重启、不重算）；只有「暂停恰好落在两首之间、
@@ -2380,11 +2568,12 @@ function resumeBatch() {
 function cancelTranscribe() {
   if((!busy.value&&!paused.value)||cancelAll.value)return;
   cancelAll.value = true;
+  gpuInbox.close();
   paused.value = false;
-  try { if (bridge && bridge.setTranscribePause) bridge.setTranscribePause(false); } catch (e) {}   // 引擎不能卡在暂停里
+  void setPauseFlag(false);   // 引擎不能卡在暂停里
   stage.value = '';
   // 并行模式下取消所有在跑任务
-  const jobs=new Set(window.__fufumidiRunningJobs||[]);
+  const jobs=new Set([...(window.__fufumidiRunningJobs||[]),...reviewJobs.values()]);
   if(currentJobId.value)jobs.add(currentJobId.value);
   for(const jid of jobs)if(bridge?.cancel)void bridge.cancel(jid);
   logLine(t('已请求取消转录队列…'), true);
@@ -2486,8 +2675,10 @@ onMounted(() => {
         try {
           const d = JSON.parse(ln.slice(8));
           const qid = parseInt(String(p.id).replace(/^batch/, ''), 10);
-          const it = queue.find((x) => x.id === qid);
+          const current = queues.find(q=>q.id===runningQueueId.value);
+          const it = (current?.items || queue).find(x=>x.id===qid);
           if (it && d) {
+            if(d.stage==='harmony')it.analyzingHarmony=true;
             // percent 优先：引擎给的是**总进度**（阶段权重已计入，如 MIROS 的
             // 加载模型 3% / 推理 20→90 / 整理音符 90→98）。只给 completed/total
             // 的老引擎（MuScriptor）走分块比例。两者都只前进不后退。
@@ -2579,7 +2770,9 @@ onBeforeUnmount(() => {
       </div>
     </CreationHeading>
 
-      <div class="tr-modes" :title="lockText" role="group" :aria-label="t('引擎模式')" @keydown="focusMenuButton">
+      <div class="tr-modes" :data-guide-mode="mode" :data-guide-model="activeModelId" :data-guide-ready="modelStatus[activeModelId]===true" :data-guide-installing="!!installs[activeModelId]?.active"
+      :data-guide-missing="!!activeModelMissing" :data-guide-repair="!!modelEntries[activeModelId]?.needsRepair"
+      :data-guide-paused="!!paused" :title="lockText" role="group" :aria-label="t('引擎模式')" @keydown="focusMenuButton">
         <button class="tr-mode" :disabled="locked||selecting" :class="{ active: mode === 'universal' }" :aria-pressed="mode === 'universal'" data-guide="mode-universal" @click="onModeChange('universal')">
           <Icon name="transcribe" :size="18" /><b>{{ t('通用识别') }}</b>
         </button>
@@ -2655,7 +2848,20 @@ onBeforeUnmount(() => {
           <button v-if="queue.length" class="btn sm danger" :disabled="locked" :title="lockText" @click="clearQueue">{{ t('清空') }}</button>
         </div>
       </div>
-      <div class="fb-hint" v-if="queue.length && sort !== 'default'" style="margin:-4px 0 6px">{{ t('拖动排序需切回「默认顺序」') }}</div>
+      <section v-if="recovery" class="tr-recover" role="group" data-guide="gpu-recovery" :data-recovery-job="recovery.id" :data-recovery-kind="recovery.issue" :data-recovery-can-cpu="!!recovery.canCpu" :aria-label="t('转录等待处理')">
+          <b role="alert">{{ t('转录等待处理') }} · {{recovery.name}}</b>
+          <p>{{ recovery.issue==='GPU_MEMORY' ? t('小批量重试后显存仍不足') : recovery.canCpu ? t('GPU 初始化或运行失败，队列已暂停') : t('模型运行依赖不完整，请先到资源中心修复') }}</p>
+          <details v-if="recovery.detail"><summary>{{t('查看原因')}}</summary><code>{{recovery.detail}}</code></details>
+          <div class="tr-recover-actions">
+            <button v-if="recovery.canCpu" class="btn primary sm" @click="answerRecovery('cpu')">{{t('本曲用 CPU 继续')}}</button>
+            <button class="btn sm" @click="answerRecovery('retry')">{{t('重试本曲')}}</button>
+            <button v-if="!recovery.vulkan && recovery.issue==='GPU_RUNTIME'" class="btn sm" @click="answerRecovery('repair')">{{t('修复增强包并重试')}}</button>
+            <a v-if="!recovery.canCpu" class="btn sm" href="#/resources?tab=model">{{t('前往资源中心')}}</a>
+            <button class="btn ghost sm" @click="answerRecovery('skip')">{{t('跳过本曲')}}</button>
+            <label v-if="!recovery.batch&&recovery.canCpu"><input type="checkbox" v-model="rememberRecovery"> {{t('单曲任务记住 CPU 或跳过选择')}}</label>
+          </div>
+        </section>
+        <div class="fb-hint" v-if="queue.length && sort !== 'default'" style="margin:-4px 0 6px">{{ t('拖动排序需切回「默认顺序」') }}</div>
       <!-- 多队列：切队列 = 切模型与参数（每个队列自带一份设置） -->
       <div v-if="queues.length" class="tr-queues">
         <span class="fb-label" style="margin:0">{{ t('队列') }}</span>
@@ -2689,30 +2895,39 @@ onBeforeUnmount(() => {
         </label>
       </div>
       <TransitionGroup v-if="queue.length" name="fade" tag="div" class="tr-batch-list">
-        <div class="tr-batch-item" v-for="it in sortedQueue" :key="it.id" :data-job-id="it.id">
+        <div class="tr-batch-item" v-for="it in sortedQueue" :key="it.id" :data-job-id="it.id" :data-job-status="it.status"
+             :data-guide-pending="!!it.delivery?.pending"
+             :data-guide-dual="it.delivery?.policy==='dual'&&!!it.delivery.files?.arranged"
+             :data-guide-loaded="it.duration>0">
           <QueueOrder v-if="queue.length>1" :row-id="it.id" :name="it.name" :positions="filePositions"
             :reason="sort!=='default'?t('拖动排序需切回「默认顺序」'):lockText" @move="moveFile" @invalid="invalidDrop"/>
           <button type="button" class="tb-name" data-grab :title="it.path" :aria-pressed="it.path===audioPath" @click="setPrimary(it.path,true)">{{ it.name }}
             <small class="tb-fileinfo" v-if="it.duration">{{fmtTime(it.duration)}} <template v-if="it.sampleRate"> · {{it.sampleRate}} Hz</template><template v-if="it.channels"> · {{it.channels}} ch</template>
               <template v-if="it.review?.quality"> · {{t('复音峰值')}} {{it.review.quality.maxPoly}} · {{t('超长音')}} {{it.review.quality.longNotes}}</template>
             </small>
-            <small v-if="it.status === 'done' && it.execution" class="muted">{{ [executionLabel(it.execution), executionRequestedLabel(it.execution)].filter(Boolean).join(' · ') }}</small>
+            <small v-if="it.status === 'done' && it.execution" class="muted tb-execution">{{ [executionLabel(it.execution), executionRequestedLabel(it.execution)].filter(Boolean).join(' · ') }}</small>
+            <small v-if="it.delivery?.arrangementError" class="tb-issue" :title="it.delivery.arrangementError">{{t('编排未完成，原演奏已保留')}}</small>
+                    <small v-else-if="it.delivery?.policy==='dual'&&it.delivery?.files?.arranged">{{t('原演奏')}} + {{t('智能编排')}}</small>
+                    <small v-if="it.review?.inspection" class="tb-issue" :title="it.review.inspection.error||''">{{reviewStatus(it.review.inspection)}}</small>
+                    <small v-if="it.status==='done' && it.review?.harmonyError" class="tb-issue" :title="it.review.harmonyError">{{t('和弦分析未完成，MIDI 已保留')}}</small>
             <small v-if="it.status === 'error'" class="tb-issue" :title="it.error">{{ engineHint(it.issue) || it.error }}</small>
           </button>
           <button class="btn sm ghost" data-transcribe-audition :aria-label="t('试听选段')" :title="t('试听选段')" @click="previewItem(it)">
             <Icon :name="previewing===it.path?'stop':'play'" :size="13"/>15s
           </button>
           <span class="tb-bar" role="progressbar" :aria-label="it.name" :aria-valuenow="Math.round(it.progress||0)"><i :style="{ transform:'scaleX('+Math.round(it.progress||0)/100+')' }"></i></span>
-          <span class="tb-badge" :class="it.status">{{statusTxt(it.status)}}{{it.status==='done'&&it.note_count?' · '+it.note_count:it.status==='running'?' · '+Math.round(it.progress||0)+'%':''}}</span>
-          <button v-if="it.status==='error'||it.status==='canceled'" class="btn sm ghost" :title="lockText" :disabled="locked||!isDesktop||activeModelMissing" @click="retryItem(it)">{{ t('重试') }}</button>
+          <span class="tb-badge" :class="it.status">{{batchStatus(it)}}{{it.status==='done'&&it.note_count?' · '+it.note_count:it.status==='running'&&!it.finalizing&&!it.waitingForRecovery&&!it.analyzingHarmony?' · '+Math.round(it.progress||0)+'%':''}}</span>
+          <button v-if="it.status==='error'||it.status==='canceled'" data-guide-retry class="btn sm ghost" :title="lockText" :disabled="locked||!isDesktop||activeModelMissing" @click="retryItem(it)">{{ t('重试') }}</button>
           <template v-else-if="it.status === 'done' && it.out">
-            <TranscriptionSource v-if="it.receipt" :result="it.receipt"/>
-            <button v-else-if="it.recording" class="btn sm" :disabled="it.retrying||running" @click="retryImport(it)">{{t('重试入库')}}</button>
+            <button v-if="it.delivery?.arrangementError" data-guide-retry class="btn sm" :disabled="it.retrying||running" @click="retryImport(it)">{{t('重试编排')}}</button>
+                      <TranscriptionSource v-else-if="it.receipt" :result="it.receipt"/>
+            <button v-else-if="it.recording||it.delivery?.pending" data-guide-retry class="btn sm" :disabled="it.retrying||running" @click="retryImport(it)">{{t('重试入库')}}</button>
             <button class="btn sm" data-review-result :title="t('创作工程')+' · '+t('校对与编排')" :disabled="creation.busy" @click="reviewResult(it)"><Icon name="roll" :size="13"/>{{t('校对与编排')}}</button>
             <StudioMidiButton :path="it.out" />
             <button class="btn sm ghost" @click="addResultToProject(it)">{{ t('作为新轨送到调教') }}</button>
           </template>
-          <button v-if="running&&['pending','running'].includes(it.status)" class="btn sm ghost danger"
+          <button v-if="it.inspecting" class="btn sm ghost" :disabled="it.skipReview" @click="stopReview(it)">{{t('取消复核')}}</button>
+                    <button v-else-if="running&&['pending','running'].includes(it.status)" class="btn sm ghost danger"
             :disabled="cancelAll||it.cancelRequested||it.finalizing" :aria-label="t('取消')+' · '+it.name" @click="cancelItem(it)">{{it.status==='pending'?t('取消排队'):t('取消')}}</button>
           <button v-else-if="!locked" class="btn sm ghost danger" :disabled="it.retrying" :aria-label="t('移除')+' · '+it.name" @click="removeItem(it)">{{ t('移除') }}</button>
         </div>
@@ -2730,18 +2945,35 @@ onBeforeUnmount(() => {
       <Transition :name="swapDir === 'fwd' ? 'trSwapFwd' : 'trSwapBack'" mode="out-in" v-bind="modePanelTransition" @after-leave="onSwapLeft">
       <fieldset :key="mode" class="tr-mode-body" :disabled="locked" :title="lockText" :aria-label="t('引擎模式')">
 
-      <!-- 通用子模型：Basic Pitch（兜底）/ MuScriptor（可选，三档规格） -->
       <div v-if="mode === 'universal'" class="tr-submodels">
         <ModelCatalogLinks group="transcribe"><div class="fb-label">{{ t('通用模型') }}</div></ModelCatalogLinks>
           <TranscribeModelBar mode="universal" v-model="umodel" :size="msSize" :available="modelStatus"
             :progress="installs" :entries="modelEntries" @download="installModel" @cancel="cancelInstall" />
-        <div v-if="umodel === 'basic'" class="tr-queues" data-guide="basic-device">
+        <div v-if="umodel === 'dettato'" class="tr-queues" data-guide="dettato-device">
           <span class="muted small">{{ t('推理设备') }}</span>
-          <button v-for="d in ['auto','cpu']" :key="d" class="fu-ctl tr-pill" :class="{active:basicDevice===d}"
-            :aria-pressed="basicDevice===d" @click="basicDevice=d">{{ d==='auto'?t('自动'):t('仅 CPU') }}</button>
-          <span v-if="basicDevice==='auto' && gpuState?.onnx_provider" class="muted small">
-            {{ t('预计使用') }} {{ executionLabel({device:gpuState.onnx_provider.replace('ExecutionProvider','')}) }}
-          </span>
+          <button v-for="d in ['auto','cpu']" :key="d" class="fu-ctl tr-pill" :class="{active:dettatoDevice===d}"
+            :aria-pressed="dettatoDevice===d" @click="dettatoDevice=d">{{ d==='auto'?t('自动'):t('仅 CPU') }}</button>
+          <button v-for="backend in ['native-cpu','vulkan']" :key="backend" class="fu-ctl tr-pill"
+            :class="{active:dettatoDevice===backend}" :aria-pressed="dettatoDevice===backend"
+            @click="dettatoDevice=backend">Dettato.cpp · {{backend==='vulkan'?'Vulkan':'CPU'}}</button>
+        </div>
+        <div v-if="nativeMode" class="tr-native" data-native-settings>
+          <div class="tr-queues">
+            <span class="muted small">{{t('原生权重')}}</span>
+            <button v-for="p in ['f16','f32']" :key="p" class="fu-ctl tr-pill" :class="{active:nativePrecision===p}"
+              :aria-pressed="nativePrecision===p" @click="nativePrecision=p">{{p.toUpperCase()}} · {{p==='f16'?'70.3':'124'}} MiB</button>
+            <label v-if="dettatoDevice==='vulkan'" class="small">Vulkan ID
+              <input type="number" class="select-input" v-model="nativeIndex" min="0" max="999" :placeholder="t('自动')" />
+            </label>
+          </div>
+          <p class="muted small">{{t('实验性原生转录。分轨与音色可能不同，Vulkan 设备编号取自原生引擎。')}}</p>
+          <div class="tr-queues">
+            <span class="small">Dettato.cpp · {{modelStatus.dettato_native?t('文件已校验'):t('需要原生引擎包')}}</span>
+            <NativeDettatoImport @installed="refreshModelStatus"/>
+            <span v-if="modelStatus[nativeWeightId]" class="small">{{nativePrecision.toUpperCase()}} · {{t('文件已校验')}}</span>
+            <button v-else-if="installs[nativeWeightId]?.active" class="btn sm" @click="cancelInstall(nativeWeightId)">{{t('取消')}} · {{installs[nativeWeightId].percent}}%</button>
+            <button v-else class="btn sm" @click="installModel(nativeWeightId)">{{t('下载')}} {{nativePrecision.toUpperCase()}}</button>
+          </div>
         </div>
         <div v-if="umodel === 'muscriptor'" class="fu-ctl tr-pills">
           <button class="fu-ctl tr-pill" :class="{ active: msSize === 'small' }" @click="msSize = 'small'">Small · 100M</button>
@@ -2795,6 +3027,7 @@ onBeforeUnmount(() => {
           <TranscribeModelBar mode="piano" v-model="pmodel" :size="msSize" :available="modelStatus"
             :progress="installs" :entries="modelEntries" @download="installModel" @cancel="cancelInstall" />
 
+          <div v-if="pmodel === 'transkun_v2_aug'" class="tr-perf-hint">{{ t('此版本的音符时值已包括踏板延音。要保留原始按键时值，请选 No Ext。') }}</div>
           <div v-if="pmodel === 'aria' && !cudaReady" class="tr-perf-hint tr-warn">{{ t('Aria 需要 CUDA') }}</div>
       </div>
 
@@ -2919,6 +3152,36 @@ onBeforeUnmount(() => {
 
       </div>
 
+      <div v-if="mode !== 'separate'" class="tr-delivery" data-guide="review-output">
+        <label>{{t('MIDI 输出')}}<select v-model="outputPolicy" class="fu-ctl" :disabled="locked" data-take-policy>
+          <option value="dual">{{t('双版本')}}</option>
+          <option value="performance">{{t('仅原演奏')}}</option>
+          <option value="arranged">{{t('仅智能编排')}}</option>
+        </select></label>
+        <label>{{t('复核方式')}}<select v-model="reviewMode" class="fu-ctl" :disabled="locked">
+          <option value="smart">{{t('智能局部')}}</option>
+          <option value="full">{{t('全曲多模型')}}</option>
+          <option value="manual">{{t('手动选段')}}</option>
+        </select></label>
+        <label v-if="reviewMode!=='manual'">{{t('辅助模型')}}<select v-model="reviewModel" class="fu-ctl" :disabled="locked">
+          <option value="auto">{{t('自动选择已安装模型')}}</option>
+          <option v-for="m in inspectionModels" :key="m.key" :value="m.key" :disabled="!modelStatus[catalogId(m.id,m.size)]">{{m.name}}</option>
+        </select></label>
+        <small>{{t('复核只生成候选，在校对页试听后决定是否合并。')}}</small>
+        <details v-if="outputPolicy!=='performance'" class="tr-arrange-opts">
+          <summary>{{t('编排参数')}} · 1/{{arrangementStep*4}} · {{arrangementStrength}}%</summary>
+          <div class="row">
+            <label>{{t('量化网格')}}<select v-model.number="arrangementStep" class="fu-ctl" :disabled="locked">
+              <option v-for="step in [2,3,4,6,8]" :key="step" :value="step">1/{{step*4}}</option>
+            </select></label>
+            <label>{{t('量化强度')}} {{arrangementStrength}}%<input type="range" min="0" max="100" v-model.number="arrangementStrength" :disabled="locked"/></label>
+          </div>
+          <div class="row" v-if="arrangementSource">
+            <button class="btn sm" data-save-arrangement :disabled="locked||arranging" @click="addArrangement">{{t('用原演奏另存编排')}}</button>
+            <small>{{arrangementSource.name}} · {{t('仅生成本地版本，无需重新转录。')}}</small>
+          </div>
+        </details>
+      </div>
       <div v-if="mode !== 'separate'" class="tr-perf">
         <div class="fb-label">{{ t('性能模式') }}</div>
         <div class="fu-ctl tr-pills">
@@ -2948,7 +3211,8 @@ onBeforeUnmount(() => {
             </div>
             <template v-if="umodel === 'muscriptor'">
               <div class="tr-slider">
-                <label for="ts-ms-batch">{{ t('每批分段上限') }} <small v-if="!msSegmentBatch">{{ t('自动') }}</small></label>
+                <label for="ts-ms-batch">{{ t('每批分段上限') }} <small v-if="!msSegmentBatch">{{ t('自动') }}</small>
+                  <small v-else-if="msSegmentBatch>1">{{ t('并行可能影响跨段长音') }}</small></label>
                 <NumSlider v-model="msSegmentBatch" :default-value="0" :disabled="locked" input-id="ts-ms-batch" :aria-label="t('每批分段上限')" :min="0" :max="4" :step="1" />
               </div>
               <div v-if="msDecode === 'greedy'" class="tr-slider">
@@ -2979,7 +3243,7 @@ onBeforeUnmount(() => {
             <div class="tr-switch"><label><span><b>{{ t('剔除静音区误音') }}</b></span>
               <input type="checkbox" v-model="detail.silence_guard" :true-value="1" :false-value="0">
             </label></div>
-            <div v-if="umodel==='dettato'" class="tr-switch"><label>
+            <div v-if="!nativeMode && umodel==='dettato'" class="tr-switch"><label>
               <span><b>{{t('短声部分轨')}}</b></span>
               <select v-model="detail.dettato_parts" class="select-input" data-dettato-parts>
                 <option value="adaptive">{{t('自适应')}}</option>
@@ -3006,7 +3270,7 @@ onBeforeUnmount(() => {
               <button v-if="!modelStatus.dettato && umodel!=='dettato'" class="btn sm" :disabled="installs.dettato?.active" @click="installModel('dettato')">{{ installs.dettato?.active ? (installs.dettato?.percent || 0)+'%' : t('下载') }} Dettato</button>
             </div>
           </section>
-          <section class="tr-fields" v-if="basicThresholds">
+          <section class="tr-fields" v-if="showThresholds">
           <div class="tr-group">{{ t('音符识别') }}</div>
           <div class="tr-slider">
             <label for="ts-onset">{{ t('起音阈值') }}</label>
@@ -3021,23 +3285,6 @@ onBeforeUnmount(() => {
             <NumSlider v-model="minNote" :default-value="128" :disabled="locked" input-id="ts-minNote" :aria-label="t('最短音符')" :min="10" :max="300" :step="1" unit="ms" />
             <!-- ★ 钢琴模型的碎音护栏（engine_pt._sane_min_note_ms）：10ms 等于关掉过滤器，
                  实测 30 秒样例 71 → 8037 个音符、3 分钟样例 47967 个 / 517 秒。 -->
-          </div>
-          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
-            <label for="ts-maxFreq">{{ t('最高音高') }}<small v-if="!maxFreq">{{ t('不限制') }}</small></label>
-            <NumSlider v-model="maxFreq" :default-value="0" :disabled="locked" input-id="ts-maxFreq" :aria-label="t('最高音高')" :min="0" :max="8000" :step="50" unit="Hz" />
-          </div>
-          <div class="tr-slider" v-if="mode === 'universal' && umodel === 'basic'">
-            <label for="ts-minFreq">{{ t('最低音高') }}<small v-if="!minFreq">{{ t('不限制') }}</small></label>
-            <NumSlider v-model="minFreq" :default-value="0" :disabled="locked" input-id="ts-minFreq" :aria-label="t('最低音高')" :min="0" :max="2000" :step="5" unit="Hz" />
-          </div>
-          <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
-            <label><span><b>{{ t('多条弯音曲线') }}</b></span><input type="checkbox" v-model="pitchBends"></label>
-          </div>
-          <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
-            <label><span><b>{{ t('减少八度误音') }}</b></span><input type="checkbox" v-model="suppressOctaves"></label>
-          </div>
-          <div class="tr-switch" v-if="mode === 'universal' && umodel === 'basic'">
-            <label><span><b>{{ t('低音增强') }}</b></span><input type="checkbox" v-model="bassBoost"></label>
           </div>
           </section>
           <section class="tr-fields" v-if="supportsPedal">
@@ -3068,7 +3315,7 @@ onBeforeUnmount(() => {
           </section>
           <section class="tr-fields tr-engine">
             <div class="tr-group">{{ t('处理与输出') }}</div>
-          <div class="tr-switch" v-if="supportsPedal || (mode==='universal' && umodel==='basic')" data-guide="denoise-mode">
+          <div class="tr-switch" v-if="supportsPedal" data-guide="denoise-mode">
             <label>
               <span><b>{{ t('转录前降噪') }}</b></span>
               <select class="select-input" v-model="denoiseMode">
@@ -3081,9 +3328,16 @@ onBeforeUnmount(() => {
           <div class="tr-switch">
             <label><span><b>{{ t('自动检测 BPM') }}</b></span><input type="checkbox" v-model="autoBpm"></label>
           </div>
+          <div class="tr-switch" v-if="mode!=='separate'" data-guide="source-chords">
+            <label v-if="modelStatus.tsumugi_chords"><span><b>{{t('原音和弦分析')}}</b><small>Tsumugi-Chords · CPU · {{t('仅限非商业使用')}}</small></span><input v-model="sourceChords" :disabled="locked" type="checkbox"></label>
+            <a v-else class="btn sm ghost" href="#/resources?tab=model">{{t('原音和弦分析')}} · {{t('前往资源中心')}}</a>
+          </div>
           <div class="tr-slider" v-if="mode === 'universal' && !autoBpm">
             <label for="ts-exportTempo">{{ t('导出速度') }}<small v-if="!exportTempo">{{ t('默认 120 BPM') }}</small></label>
             <NumSlider v-model="exportTempo" :default-value="0" :disabled="locked" input-id="ts-exportTempo" :aria-label="t('导出速度')" :min="0" :max="240" :step="1" unit="BPM" />
+          </div>
+          <div v-if="savedCpuChoice" class="tr-switch">
+            <button class="btn sm ghost" @click="clearCpuChoice">{{ savedCpuChoice==='cpu'?t('单曲失败改用 CPU'):t('单曲失败跳过') }} · {{t('恢复每次询问')}}</button>
           </div>
           <div class="tr-switch" v-if="useModelMemory" data-guide="memory-mode">
             <label>
@@ -3145,7 +3399,7 @@ onBeforeUnmount(() => {
         </button>
         <div v-if="busy || paused" class="row" style="gap:var(--sp-2);margin-top:8px">
           <button v-if="busy && !paused" class="btn ghost" style="flex:1;justify-content:center" :disabled="cancelAll" @click="pauseBatch"><Icon name="pause" :size="14" /> {{ t('暂停') }}</button>
-          <button v-else class="btn" style="flex:1;justify-content:center" @click="resumeBatch"><Icon name="play" :size="14" /> {{ t('继续') }}</button>
+          <button v-else data-guide-resume class="btn" style="flex:1;justify-content:center" @click="resumeBatch"><Icon name="play" :size="14" /> {{ t('继续') }}</button>
           <button v-if="busy" class="btn ghost" style="flex:1;justify-content:center" :disabled="cancelAll" @click="cancelTranscribe"><Icon name="stop" :size="14" /> {{ t('取消转录') }}</button>
         </div>
   
@@ -3154,7 +3408,7 @@ onBeforeUnmount(() => {
           <div class="pfill" :style="{ transform: 'scaleX(' + ((progress) / 100) + ')' }"></div><span>{{ progress }}%</span>
         </div>
         </Transition>
-        <div v-if="stage" class="tr-stage muted small">{{ stage }}</div>
+        <div v-if="stage || recovery" class="tr-stage muted small">{{ recovery ? t('转录等待处理') : stage }}</div>
         <Transition name="fade">
         <div v-if="done" class="tr-done">
           <button class="btn sm" @click="setView('play')"><Icon name="play2" :size="13" /> {{ t('打开播放') }}</button>
@@ -3245,6 +3499,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.tr-native { display:grid; gap:var(--sp-2); padding:var(--sp-2) var(--sp-3); border:1px solid var(--hairline); border-radius:var(--r-md); }
+.tr-native .select-input { max-width:7em; }
+.tr-native .tr-queues { flex-wrap:wrap; }
+.tr-native p { margin:0; }
+.tr-delivery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:var(--sp-2) var(--sp-3);padding-block:var(--sp-2);align-items:end}
+.tr-delivery label{display:grid;gap:var(--sp-1);min-width:0;font-size:var(--fs-sm);font-weight:600}
+.tr-delivery select{width:100%;min-width:0;height:32px}
+.tr-arrange-opts{grid-column:1/-1;font-size:var(--fs-sm)}
+.tr-arrange-opts summary{cursor:pointer}
+.tr-arrange-opts .row{gap:var(--sp-3);margin-top:var(--sp-2);flex-wrap:wrap}
+.tr-arrange-opts label{flex:1;min-width:100px}
+.tr-delivery small{grid-column:1/-1;opacity:.8;line-height:1.5}
+
 .tr-view { overflow-x: hidden; max-width: 900px; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-b); }
 .tr-device { flex: 1 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); min-width:0; }
 .tr-device .tag { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
@@ -3265,6 +3532,7 @@ onBeforeUnmount(() => {
 .tr-batch-list { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--canvas); overflow-y: auto; overflow-x: hidden; max-height: min(48vh, 420px); scrollbar-width: thin; scrollbar-gutter: stable; }
 .tr-profile { display:flex;gap:var(--sp-2);align-items:center;flex-wrap:wrap;font-weight:600;font-size:var(--fs-sm);margin:6px 0 12px; }
 .tr-profile select { width:auto;max-width:220px; }
+.tb-execution { display:block; overflow-wrap:anywhere; }
 .tb-fileinfo { display:block;color:var(--steel);text-overflow:ellipsis;overflow:hidden; }
 .tr-batch-item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: 6px 10px; border-bottom: 1px solid var(--hairline-soft); font-size: var(--fs-sm); }
 .tr-batch-item:last-child { border-bottom: none; }
@@ -3289,17 +3557,16 @@ onBeforeUnmount(() => {
 .tr-card { padding: 18px 20px; display: flex; flex-direction: column; gap: var(--sp-3); margin-top: 14px; }
 /* ===== 模式切换动画：只包"随模式变化"的那块，里面的间距与 .tr-card 保持一致 ===== */
 .tr-mode-body { display: flex; flex-direction: column; gap: var(--sp-3); }
-.trSwap-enter-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-out); }
-.trSwap-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
-.trSwap-enter-from { opacity: 0; transform: translateY(6px); }
-.trSwap-leave-to { opacity: 0; transform: translateY(-6px); }
-/* 引擎模式切换：方向感（往后切从右进、往回切从左进）+ 稍慢一点，别像瞬移 */
-.trSwapFwd-enter-active, .trSwapBack-enter-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-slow) var(--ease-out); }
-.trSwapFwd-leave-active, .trSwapBack-leave-active { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
-.trSwapFwd-enter-from { opacity: 0; transform: translateX(16px); }
-.trSwapFwd-leave-to { opacity: 0; transform: translateX(-10px); }
-.trSwapBack-enter-from { opacity: 0; transform: translateX(-16px); }
-.trSwapBack-leave-to { opacity: 0; transform: translateX(10px); }
+.trSwap-enter-active, .trSwapFwd-enter-active, .trSwapBack-enter-active {
+  transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.trSwap-leave-active, .trSwapFwd-leave-active, .trSwapBack-leave-active {
+  transition: opacity 60ms var(--ease-out);
+}
+.trSwap-leave-to, .trSwapFwd-leave-to, .trSwapBack-leave-to { opacity: .84; }
+.trSwap-enter-from { opacity: .8; }
+.trSwapFwd-enter-from { opacity: .8; transform: translateX(4px); }
+.trSwapBack-enter-from { opacity: .8; transform: translateX(-4px); }
 .tr-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3); }
 .tr-mode { border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; background: var(--surface); text-align: left; cursor: pointer; transition: background-color var(--motion-fast) var(--ease-out), border-color var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), box-shadow var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out), opacity var(--motion-fast) var(--ease-out); }
 .tr-mode { min-width: 0; overflow-wrap: anywhere; }
@@ -3502,6 +3769,9 @@ onBeforeUnmount(() => {
 .tr-cuda { margin-left: var(--sp-2); padding: 0 var(--sp-1); border-radius: var(--r-sm);
   font-size: var(--fs-xs); font-weight: 600; color: var(--t-warn);
   border: 1px solid color-mix(in srgb, var(--t-warn) 45%, var(--border)); background: color-mix(in srgb, var(--t-warn) 12%, transparent); }
+.tr-recover {margin:8px 0;padding:var(--sp-3);border:1px solid var(--hairline);border-inline-start:3px solid var(--t-warn);border-radius:var(--r-md);background:var(--surface);overflow-wrap:anywhere;font-size:var(--fs-sm);}
+.tr-recover p {margin:4px 0;color:var(--text2);}
+.tr-recover-actions {display:flex;gap:var(--sp-2);flex-wrap:wrap;align-items:center;margin-top:var(--sp-2);}
 .tr-perf-hint.tr-warn { color: var(--t-warn); }
 
 /* 文件与任务同列，参数在宽屏并排，窄窗口保留自然阅读顺序。 */

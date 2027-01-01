@@ -313,7 +313,7 @@ function gpuPlan(minor) {
     const check = manifest?.compute;
     return { kind, track: require('./gpu-track').trackOf(manifest), fits: fitsPython(kind, minor), abi: packAbi(kind) || requiredPython(kind),
       checked: typeof check?.ok === 'boolean', passed: check?.ok === true,
-      adapters: check?.adapters || [], adapter: check?.adapter ?? 0,
+      acceleration: check?.acceleration, adapters: check?.adapters || [], adapter: check?.adapter ?? 0,
       time: Number(check?.time) || 0, error: check?.error || '', name: check?.name || '' };
   });
   const picked = packs.filter(p => p.fits && (!p.checked || p.passed))
@@ -327,7 +327,7 @@ function recordGpuCheck(kind, result) {
   const target = path.join(gpuEnhanceDir(kind), 'manifest.json');
   const temp = target + '.check';
   const time = Math.max(Date.now(), ...installedGpuKinds().map(k => (Number(readGpuManifest(k)?.compute?.time) || 0) + 1));
-  manifest.compute = { ok: result.ok === true, time, cudaVersion: result.cuda_version, capability: result.capability, adapter: result.adapter, adapters: result.adapters, name: String(result.name || '').slice(0, 128),
+  manifest.compute = { ok: result.ok === true, time, acceleration: result.acceleration, cudaVersion: result.cuda_version, capability: result.capability, adapter: result.adapter, adapters: result.adapters, name: String(result.name || '').slice(0, 128),
     error: String(result.error || '').slice(-350) };
   fs.writeFileSync(temp, JSON.stringify(manifest, null, 2), 'utf8');
   fs.renameSync(temp, target);

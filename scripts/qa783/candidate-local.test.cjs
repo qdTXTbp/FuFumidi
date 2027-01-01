@@ -34,7 +34,7 @@ test('project resources mirror the current builder categories without copying a 
   assert.equal(assets.length,new Set(assets).size);
   assert.equal(assets.filter(n=>n.startsWith('resources/g2p/')).length,13);
   assert.equal(assets.filter(n=>n.startsWith('resources/vcredist/')).length,11);
-  for(const name of ['resources/models/basic_pitch_quant.onnx','resources/models/audio-tagger-ced/model.int8.onnx',
+  for(const name of ['resources/models/dettato/dettato/config.json','resources/models/audio-tagger-ced/model.int8.onnx',
     'resources/rust-core/fufumidi-core.exe','resources/elevate.exe'])assert.ok(assets.includes(name));
   for(const name of assets)assert.match(name,/^resources\/(?:models\/|vcredist\/|g2p\/|rust-core\/|elevate\.exe$)/);
   base.extraResources.push({from:'release/update',to:'update'});

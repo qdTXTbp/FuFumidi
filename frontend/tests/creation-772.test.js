@@ -107,6 +107,20 @@ test('local reruns match real time across PPQs, isolate changes and count duplic
 });
 
 import {backup,emptyProject,freeze,makeAsset,moveHistory,readAsset,readVersion,restorePack,sha256,validateProject} from '../src/core/creation/repository.js';
+test('portable recipes keep settings and in-project media, never local paths or jobs',async()=>{
+  const input=await makeAsset({name:'clip.wav',kind:'audio',path:'D:/private/audio.wav',size:16,embedded:false});
+  const {project,blocks}=await freeze(emptyProject('Clip'),make(),'take',{entries:[input]});
+  const legacy={name:'workbench',correct:'strict',arrange:'electric',model:'basic_pitch',asset:input.asset.id,budget:64};
+  for(const r of [legacy,{...legacy,budget:999,asset:'D:/private/audio.wav',steps:[null,{type:'model',preset:'miros'}]}]){
+    const packed=await backup({...project,recipes:[null,r],jobs:[{phase:'running'}]},k=>blocks.get(k));
+    assert.ok(!new TextDecoder().decode(await packed.arrayBuffer()).includes('D:/private'));
+    const {project:copy}=await restorePack(packed);
+    const model=r===legacy?'dettato':'miros';
+    assert.deepEqual(copy.jobs,[]);
+    assert.deepEqual(copy.recipes,[{...legacy,model,asset:r===legacy?input.asset.id:'',budget:r===legacy?64:128,
+      steps:[{type:'model',preset:model},{type:'correct',preset:'strict'},{type:'arrange',preset:'electric'}]}]);
+  }
+});
 test('portable backups verify every block, share identical snapshots, and cannot request local paths',async()=>{
   const original=fixture(),source=await makeAsset({name:'测试.mid',bytes:original,path:'D:\\private\\测试.mid'});
   const linked=await makeAsset({kind:'score',name:'Score.pdf',path:'D:\\private\\Score.pdf',parents:[source.asset.id],embedded:false,size:4});
@@ -203,10 +217,15 @@ import path from 'node:path';
 const {reviewClip,validWav}=createRequire(import.meta.url)('../../main/review-clip.js');
 const signal={sampleRate:16000,numberOfChannels:1,length:16000*24,duration:24,
   getChannelData(){const data=new Float32Array(this.length);data[16000*5]=1;return data;}};
-test('measured Basic Pitch activations attach to at most one note, separate from MIDI velocity',()=>{
-  const doc=fromMidi(fixture(),{evidenceData:{source:'basic-frame-mean',values:[[0,60,.22],[500,60,.95],[1500,60,7]]}});
+test('legacy MIDI keeps its original model and per-note evidence separate from velocity',async()=>{
+  const doc=fromMidi(fixture(),{model:'basic',evidenceData:{source:'basic-frame-mean',values:[[0,60,.22],[500,60,.95],[1500,60,7]]}});
   assert.deepEqual(doc.tracks[1].notes.slice(0,4).map(n=>n.confidence),[.22,.95,undefined,undefined]);
   assert.ok(doc.tracks[1].notes.every(n=>n.vel===85));
+  const {project,blocks}=await freeze(emptyProject('Legacy'),doc,'original');
+  const restored=await readVersion(project,project.head,k=>blocks.get(k));
+  assert.equal(restored.source.model,'basic');
+  assert.equal(restored.tracks[1].notes[0].evidence,'basic-frame-mean');
+  assert.deepEqual(restored.tracks[1].notes,doc.tracks[1].notes);
   const peaks=wavePeaks(signal);
   assert.equal(gapIssues(peaks,24,[]).length,1);
   assert.equal(gapIssues(peaks,24,[{sec:5,endSec:5.2}]).length,0);
@@ -216,20 +235,35 @@ test('review IPC gets only selected PCM samples, never accepts an output path, a
   t.after(()=>fs.rmdir(dir));
   const wav=pcmRange(signal,3,6);
   assert.ok(validWav(wav));assert.equal(wav.length,3*16000*3+44);
-  const cfg={id:'review-test',wav,model:'basic',out:path.join(dir,'mine.mid')};
-  const invalid=await reviewClip({...cfg,wav:wav.slice(0,-1)},dir,()=>{throw Error('bad');});
-  assert.equal(invalid.issue,'INVALID_INPUT');
+  const cfg={id:'review-test',wav,model:'dettato',out:path.join(dir,'mine.mid')};
+  let calls=0;
+  for(const bad of [{wav:wav.slice(0,-1)},{model:'basic'},{model:'basic_pitch'},{model:'unknown'},
+    {sampleRate:48000},{modelSize:'invalid'},{instruments:'../piano'},{id:'../test'}]){
+    const invalid=await reviewClip({...cfg,...bad},dir,()=>{calls++;});
+    assert.deepEqual(invalid,{ok:false,issue:'INVALID_INPUT',error:'invalidClip'});
+  }
+  assert.equal(calls,0);
+  assert.deepEqual(await fs.readdir(dir),[]);
   const ok=await reviewClip(cfg,dir,async spec=>{
+    assert.equal(spec.model,'dettato');
+    assert.equal(spec.mode,'universal');
+    assert.equal(path.dirname(path.dirname(spec.audio)),dir);
+    assert.equal(path.dirname(spec.out),path.dirname(spec.audio));
     assert.notEqual(spec.out,cfg.out);
+    assert.deepEqual(new Uint8Array(await fs.readFile(spec.audio)),wav);
     await fs.writeFile(spec.out,fixture());
     return {ok:true,out:spec.out};
   });
-  assert.ok(ok.ok);assert.deepEqual(new Uint8Array(ok.bytes),fixture());assert.ok(!ok.out);
+  assert.ok(ok.ok,ok.error);assert.deepEqual(new Uint8Array(ok.bytes),fixture());assert.ok(!ok.out);
+  assert.deepEqual(await fs.readdir(dir),[]);
   assert.equal((await reviewClip(cfg,dir,async()=>({ok:true,out:cfg.out}))).error,'invalidClip');
+  assert.equal((await reviewClip(cfg,dir,async()=>{throw Error('interrupted');})).error,'interrupted');
   assert.ok((await reviewClip(cfg,dir,async()=>({canceled:true}))).canceled);
   assert.deepEqual(await fs.readdir(dir),[]);
   const doc=make(),region=rangeOf(doc,1,1);
   const pending=await reviewAudio(signal,doc,{region,trackId:'t1',bridge:{reviewClip:async c=>{
+    assert.equal(c.model,'dettato');
+    assert.equal(c.sampleRate,signal.sampleRate);
     assert.equal(c.wav.length,2*16000*3+44);
     return ok;
   }}});

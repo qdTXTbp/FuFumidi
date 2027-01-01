@@ -21,7 +21,8 @@ test('production and lockfile include js-yaml and its argparse dependency', () =
 
 test('ASAR runtime audit follows real production files without host resolution', t => {
   // Read-only view of the files that assemble() copies, without creating a build.
-  const entries = new Set(['package.json', 'main.js', 'preload.js', 'preload-splash.js',
+  const engineManifests = ['engine/dettato-lock.json', 'engine/dettato-native-lock.json', 'engine/tsumugi-assets.json'];
+  const entries = new Set([...engineManifests, 'package.json', 'main.js', 'preload.js', 'preload-splash.js',
     'shared/mcp-app.json', 'shared/mcp-editor.json',
     'integrity.js', 'plugin-contract.js', 'plugin-host.js', 'plugin-worker.js', 'plugin-sandbox-context.js']);
   for (const dir of ['main', ...Object.keys(lock).filter(d => d && !lock[d].dev)]) {
@@ -43,7 +44,7 @@ test('ASAR runtime audit follows real production files without host resolution',
     return modified.get(key) || fs.readFileSync(path.join(root, key));
   });
   verifyRuntimeDependencies(archive);
-  for (const name of ['shared/mcp-app.json', 'shared/mcp-editor.json', 'node_modules/js-yaml/package.json', 'node_modules/js-yaml/index.js',
+  for (const name of [...engineManifests, 'shared/mcp-app.json', 'shared/mcp-editor.json', 'node_modules/js-yaml/package.json', 'node_modules/js-yaml/index.js',
     'node_modules/js-yaml/lib/loader.js', 'node_modules/argparse/argparse.js']) {
     entries.delete(name);
     assert.throws(() => verifyRuntimeDependencies(archive), /ASAR/, name);

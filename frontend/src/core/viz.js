@@ -1,3 +1,5 @@
+import { intervalTree, visitWindow, heldUntil } from './event-window.js';
+import {sourceIndex} from './midi-index.js';
 // ============================================================
 // 可视化共享工具（重做后的角色）
 //
@@ -110,7 +112,7 @@ export function visualSong(song, mixer = []) {
   const tracks = song.tracks.map((tr,i) => {
     const row = mixer[i];
     const silent = tr.muted || row?.mute || (solo && !row?.solo);
-    if (!silent && !tr.notes?.some(n => n.muted)) return tr;
+    if (!silent && (sourceIndex(tr.notes) || !tr.notes?.some(n => n.muted))) return tr;
     changed = true;
     return { ...tr, notes: silent ? [] : tr.notes.filter(n => !n.muted) };
   });
@@ -151,8 +153,7 @@ export function pedalRelease(song) {
   return (note,track) => {
     const list = spans.get((note.ch ?? track.ch ?? 0) & 15);
     if (!list || track.isDrum || (note.ch ?? track.ch) === 9) return note.end;
-    const i = firstStartGT(list, note.end) - 1;
-    return i >= 0 ? Math.max(note.end, list[i].end) : note.end;
+    return heldUntil(list,note.end);
   };
 }
 
@@ -529,16 +530,13 @@ export function smoothEnergyDt(prev, target, dt, attack = 0.18, release = 0.22) 
  *  亮块数量与实时（syn.activeNow() 只报真正在响的）对不上。
  *  mute = 被静音的轨 index 数组；solo >= 0 时只算该轨（与混音台语义一致）。 */
 export function buildActiveIndex(song, pedal = false) {
-  const release = pedal ? pedalRelease(song) : null;
+  const release = pedal && song?.tracks?.some(tr=>tr.notes?.length&&!sourceIndex(tr.notes)) ? pedalRelease(song) : null;
   return (song?.tracks || []).map(track => {
+    const ix=sourceIndex(track.notes);
+    if(ix)return {track,notes:track.notes,tree:pedal&&ix.pedalTree||ix.tree,releases:pedal?ix.sustained:null,direct:true};
     const notes = (track.notes || []).map(n => ({ note: n, start: n.start, end: release ? release(n, track) : n.end }))
       .sort((a,b) => a.start - b.start);
-    let last = -Infinity;
-    for (const n of notes) {
-      last = Math.max(last, n.end);
-      n.last = last;
-    }
-    return {track, notes};
+    return {track, notes, tree:intervalTree(notes)};
   });
 }
 
@@ -548,17 +546,15 @@ export function activeNotesAt(song, tick, opts = {}) {
   const minVel = opts.minVel || 1;
   const out = [];
   const index = opts.index || buildActiveIndex(song, opts.pedal === true);
-  for (const {track: tr, notes} of index) {
+  for (const {track: tr, notes, tree, releases, direct} of index) {
     if (opts.pitchedOnly && (tr.isDrum || tr.ch === 9)) continue;
     if (solo >= 0 ? tr.index !== solo : mute.indexOf(tr.index) >= 0) continue;
     if (tr.muted && solo < 0) continue;
-    const start = out.length;
-    for (let i = firstStartGT(notes, tick) - 1; i >= 0 && notes[i].last >= tick; i--) {
-      const {note, end} = notes[i];
-      if (opts.pitchedOnly && (note.ch === 9 || note.isDrum || note.muted || end === tick)) continue;
-      if (end >= tick && (note.vel ?? 127) >= minVel) out.push(note);
-    }
-    for (let a = start, b = out.length - 1; a < b; a++, b--) [out[a], out[b]] = [out[b], out[a]];
+    visitWindow(notes,tree,tick,tick,(row,i)=>{
+      const note=direct?row:row.note,end=releases?releases[i]:row.end;
+      if (opts.pitchedOnly && (note.ch === 9 || note.isDrum || note.muted || end === tick)) return;
+      if ((note.vel ?? 127) >= minVel) out.push(note);
+    },releases);
   }
   return out;
 }

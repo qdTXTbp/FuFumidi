@@ -1,7 +1,11 @@
 import {createTimeMap, matchCandidates, selectAssociation} from './alignment.js';
 
 export const purposes = ['viz', 'practice', 'rhythm'];
-export const versionOf = r => String(r?.fp || r?.meta?.fp || '');
+export const versionOf = r => {
+  const fp=String(r?.fp||r?.meta?.fp||'');
+  const versions=r?.versions;
+  return fp&&versions&&versions.active!==versions.primary?fp+'|take='+versions.active:fp;
+};
 export const candidatesFor = (audio,midi,origins) => {
   const rows=[];
   for(const item of midi) {

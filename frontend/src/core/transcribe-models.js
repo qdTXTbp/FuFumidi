@@ -2,9 +2,8 @@
 // Keep this translation local to the selector, not inside the queue serializer.
 export const catalog = {
   universal: [
-    ['basic', 'Basic Pitch', 'basic_pitch'],
-    ['muscriptor', 'MuScriptor', 'muscriptor'],
     ['dettato', 'Dettato', 'dettato'],
+    ['muscriptor', 'MuScriptor', 'muscriptor'],
     ['yourmt3', 'YourMT3+', 'yourmt3'],
     ['miros', 'MIROS', 'miros'],
   ],
@@ -12,7 +11,8 @@ export const catalog = {
     ['piano_pt', 'Piano CRNN', 'piano_transcription'],
     ['piano_onnx', 'CRNN · ONNX', 'piano_onnx'],
     ['aria', 'Aria-AMT', 'aria_amt'],
-    ['transkun', 'Transkun', 'transkun'],
+    ['transkun', 'TransKun · No Ext', 'transkun'],
+    ['transkun_v2_aug', 'TransKun V2 Aug', 'transkun_v2_aug'],
     ['hft', 'hFT-Transformer', 'hft_transformer'],
   ],
 };

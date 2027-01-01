@@ -101,7 +101,8 @@ async function transactions(dir, root, version, bases, publicKeyB64) {
     const name = base ? 'FuFumidi.Update.from-' + base + '.zip' : tx.FILE;
     const manifest = base ? 'update-transaction-from-' + base + '.json' : tx.MANIFEST;
     const digest = await signedPair(dir, version, name, manifest, publicKeyB64);
-    compareArchive(path.join(dir, name), expected, version, base);
+    const supplement = pkg.name === 'fufumidi' ? require('./update-offline.cjs').entries(root, version, base) : [];
+    compareArchive(path.join(dir, name), new Map([...expected, ...supplement]), version, base);
     rows.push({ name, digest }, { name: manifest, digest: tx.hashFile(path.join(dir, manifest)) });
   }
   return rows;

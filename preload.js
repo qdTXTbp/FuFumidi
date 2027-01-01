@@ -127,7 +127,11 @@ contextBridge.exposeInMainWorld('fuBridge', {
   cancel: (id) => ipcRenderer.invoke('engine:cancel', id),
   setTranscribePause: (on) => ipcRenderer.invoke('engine:set-pause', !!on),
   onEngineLog: (cb) => {
-    const w = (_e, p) => cb(p);
+    const w = (_e, p) => {
+      if (Array.isArray(p?.lines)) {
+        for (const line of p.lines) cb({id:p.id,line});
+      } else cb(p);
+    };
     ipcRenderer.on('engine:log', w);
     return () => ipcRenderer.removeListener('engine:log', w);
   },
@@ -227,7 +231,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
      Annex B 裸 H.264，主进程用 -c:v copy 直接封装，不再跑一遍 libx264 重编码。
      begin → 多次 write → end（或 abort）。 */
   videoExportBegin: (opts) => ipcRenderer.invoke('video:exportBegin', opts || {}),
-  videoExportWrite: (id, data) => ipcRenderer.invoke('video:exportWrite', { id, data }),
+  videoExportWrite: (id, data, percent) => ipcRenderer.invoke('video:exportWrite', { id, data, percent }),
   videoExportAbort: (id) => ipcRenderer.invoke('video:exportAbort', { id }),
   videoExportEnd: (opts) => ipcRenderer.invoke('video:exportEnd', opts || {}),
   // 「变谱」：乐谱（MusicXML/MXL）→ MIDI（返回 base64 字节 + 统计信息）
@@ -336,7 +340,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   modelCancel: (id) => ipcRenderer.invoke('model:cancel', id),
   modelPause: (id) => ipcRenderer.invoke('model:pause', id),
   modelDelete: (id) => ipcRenderer.invoke('model:delete', id),
-  modelImportLocal: (p) => ipcRenderer.invoke('model:importLocal', p),
+  modelImportLocal: (p, target) => ipcRenderer.invoke('model:importLocal', p, target),
   pickModelArchive: () => ipcRenderer.invoke('dialog:pickModelArchive'),
   setFolderWatch: (dir, enabled) => ipcRenderer.invoke('folder:setWatch', dir, enabled),
   onFolderWatch: (cb) => { const w = (_e, p) => cb(p); ipcRenderer.on('folder-watch:file', w); return () => ipcRenderer.removeListener('folder-watch:file', w); },

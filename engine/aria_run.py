@@ -12,6 +12,9 @@ import os
 import runpy
 import sys
 
+from torch_layout import recover as _recover_torch_layout
+_recover_torch_layout()
+
 
 def _inject_segment_env():
     raw = os.environ.get("FUFUMIDI_ARIA_SEGMENT_MS")

@@ -45,20 +45,21 @@ export function selectRegion(doc,selection={},opts={}) {
   const length=end-start,sourceTime=clock(doc),from=sourceTime.sec(start);
   const muted=new Set(opts.muted||[]),solo=opts.solo?new Set(opts.solo):null;
   const chosen=id=>!muted.has(id)&&(!solo||solo.has(id));
-  const inRange=t=>t>=start&&t<end;
+  const atTail=end>=lastTick(doc);
+  const inRange=t=>t>=start&&(t<end||atTail&&t===end);
   const shift=e=>({...e,tick:e.tick-start});
   const carry=stateAt(doc.tracks,start),pedal=pedalState(doc.tracks,start);
   const stateful=new Set(['key','program','bend','chaintouch','polytouch']);
   // Retain silent conductor / setup tracks for shared MIDI channels. Route only
   // the requested instruments' note data to the stem.
   const tracks=doc.tracks.map(tr=>{
-    const out={...tr,notes:[],events:[],ccs:[]};
+    const out={...tr,endTick:Math.max(0,Math.min(length,(tr.endTick||0)-start)),notes:[],events:[],ccs:[]};
     for(const p of carry.values())if(p.tr===tr.id)(p.cc?out.ccs:out.events).push({...p.event,tick:0});
     const setup=out.events.find(e=>e.type==='program'&&(e.ch??tr.ch)===tr.ch);
     if(setup){out.program=setup.program;out.implicitProgram=false;}
     else if(tr.events.some(e=>e.type==='program')){out.implicitProgram=true;out.program=0;}
     for(const e of tr.events)if(inRange(e.tick)&&(e.tick>start||!stateful.has(e.type)))out.events.push(shift(e));
-    for(const e of tr.ccs)if(e.tick>start&&e.tick<end||e.tick===start&&e.cc>=120)out.ccs.push(shift(e));
+    for(const e of tr.ccs)if(e.tick>start&&inRange(e.tick)||e.tick===start&&e.cc>=120)out.ccs.push(shift(e));
     if(chosen(tr.id)){
       const activeNotes=new Map();
       for(const note of tr.notes){

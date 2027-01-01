@@ -1,4 +1,5 @@
 <script setup>
+import { showView } from '../core/view-switch.js';
 import { ref, computed, watch, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Icon from '../components/Icon.vue';
@@ -72,7 +73,8 @@ function onTabKey(e, i) {
     if (els[next]) els[next].focus();
   });
 }
-watch(() => route.query.tab, (v) => {
+watch([() => route.path, () => route.query.tab], ([path, v]) => {
+  if (path !== '/music') return;
   const id = String(v || '');
   if (validTab(id)) { tab.value = id; if (route.path==='/music' && !app.ui.guideOpen) audio.browse('midi'); }
 });
@@ -99,15 +101,15 @@ watch(() => route.query.tab, (v) => {
       </button>
       </div>
     </div>
-    <template v-if="audio.audioMode">
+    <Transition v-if="audio.audioMode" :css="false" @enter="showView">
       <component v-if="linkedStage" :is="comps[linkedStage]"/>
       <AudioLink v-else-if="audio.prefs.tab==='link'" @section="openSection" @stage="openLinked"/>
       <AudioNow v-else-if="audio.prefs.tab==='now'" @link="linkRow"/>
       <AudioVisual v-else-if="audio.prefs.tab==='visual'" @link="linkRow" @export="router.push(videoRoute($event))"/>
       <AudioLibrary v-else @section="openSection"/>
-    </template>
-    <Transition name="group-tab" mode="out-in">
-      <KeepAlive :max="3"><component v-if="!audio.audioMode" :is="cur" :key="tab" /></KeepAlive>
+    </Transition>
+    <Transition :css="false" @enter="showView">
+      <KeepAlive :max="tabs.length"><component v-if="!audio.audioMode" :is="cur" :key="tab" /></KeepAlive>
     </Transition>
   </div>
 </template>

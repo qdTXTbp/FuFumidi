@@ -5,6 +5,7 @@ memory. Resolve free VRAM again before each job in the resident worker. A
 limited allocator is released/restored in finally, including failed imports.
 """
 from contextvars import ContextVar
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 import sys
@@ -57,6 +58,35 @@ def plan(total=0, free=None, perf="quality", memory="auto", reclaim=0):
 _active = ContextVar("fu_gpu_budget", default=None)
 
 
+_attempt = ContextVar("fu_gpu_attempt", default=None)
+
+
+def managed():
+    return _attempt.get() in {"first", "compact", "cpu"}
+
+
+def compact_retry():
+    return _attempt.get() == "compact"
+
+
+@contextmanager
+def attempt(kind, params):
+    """One retry owner per job. Legacy CLI calls retain their old fallback."""
+    if kind not in {"first", "compact", "cpu"}:
+        kind = None
+    token = _attempt.set(kind)
+    try:
+        if kind == "compact":
+            trim()
+            params.update(muscriptor_batch=1, miros_batch=1)
+        elif kind == "cpu":
+            # Only used in an isolated process. Do not persist this choice in a worker.
+            params.update(device="cpu")
+        yield
+    finally:
+        _attempt.reset(token)
+
+
 def current():
     return _active.get() or plan()
 
@@ -73,13 +103,19 @@ def begin(perf, memory="auto", log=None, force_cpu=False):
     if not force_cpu and os.environ.get("FUFUMIDI_DISABLE_GPU") != "1":
         try:
             import engine_gpu
-            device = (engine_gpu.detect() or {}).get("device", "cpu")
+            gpu = engine_gpu.detect() or {}
+            device = gpu.get("device", "cpu")
             if device in ("cuda", "xpu"):
                 import torch
                 api = getattr(torch, device)
                 free, total = api.mem_get_info(0)
                 reserved = getattr(api, "memory_reserved", lambda *_: 0)(0)
-                budget = plan(total // MIB, free // MIB, perf, memory, reserved // MIB)
+                idle = free // MIB
+                if device == "cuda" and not gpu.get("rocm"):
+                    idle = engine_gpu.desktop_free_mib(api, total // MIB, idle)
+                    if log and idle < free // MIB:
+                        log("[GPU] CUDA 可用 %d MiB · 整卡空闲 %d MiB，按较小值规划" % (free // MIB, idle))
+                budget = plan(total // MIB, idle, perf, memory, reserved // MIB)
                 allocator = getattr(api, "memory", api)
                 setter = getattr(allocator, "set_per_process_memory_fraction", None)
                 getter = getattr(allocator, "get_per_process_memory_fraction", None)
@@ -123,12 +159,33 @@ def end(handle, log=None):
             _active.reset(token)
 
 
+def available_mib(device):
+    """Resample at safe core boundaries, accounting for idle allocator blocks."""
+    b = current()
+    name = str(device).split(":")[0]
+    if not b.total or name not in ("cuda", "xpu"):
+        return None
+    try:
+        api = getattr(sys.modules["torch"], name)
+        free, total = api.mem_get_info(0)
+        idle = max(0, api.memory_reserved(0)-api.memory_allocated(0))
+        # Other apps and CuDNN can allocate after admission. Respect both the
+        # live measurement and the per-worker cap established at admission.
+        return max(0, min((free+idle)//MIB - b.reserve, b.cap-api.memory_allocated(0)//MIB))
+    except (KeyError, AttributeError, RuntimeError, OSError):
+        return None
+
+
 def safe_device(device):
     """Respect the same device choice for models whose upstream default is 'auto'."""
     if str(device).split(":")[0] not in ("cuda", "xpu"):
         return device
     b = current()
-    return "cpu" if b.total and b.cap < 384 else device
+    if b.total and b.cap < 384:
+        if managed():
+            raise RuntimeError("GPU_MEMORY: 显存预算过低")
+        return "cpu"
+    return device
 
 
 def onnx_limit():

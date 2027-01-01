@@ -32,7 +32,7 @@ export const useSettingsStore = defineStore('settings', {
       this.saving = true;
       try {
         const r = await fuApi.saveSettings(patch);
-        if (r && r.ok) { Object.assign(this.settings, patch); this._syncSoundfontRef(); }
+        if (r && r.ok) this.setLocal(patch);
         return r;
       } catch (e) {
         return { ok: false, error: String((e as any)?.message || e) };
@@ -42,7 +42,7 @@ export const useSettingsStore = defineStore('settings', {
     },
     setLocal(patch: Partial<Settings>) {
       Object.assign(this.settings, patch);
-      this._syncSoundfontRef();
+      if ('active_soundfont' in patch || 'default_gm' in patch) this._syncSoundfontRef();
     },
     // 把当前音色库选择同步到全局引用 + localStorage（audio.js 启动时同步直读，规避加载竞态）
     _syncSoundfontRef() {
@@ -60,7 +60,13 @@ export const useSettingsStore = defineStore('settings', {
       const gmDefault = (this.settings as any).default_gm !== false;
       const appliedIsDefaultGm = !!(gmDefault && prevApplied && prevApplied !== 'internal' && (window as any).__fufumidi_defaultGmApplied === prevApplied);
       if (prevApplied !== undefined && prevApplied !== sf && !(sf === 'internal' && appliedIsDefaultGm)) {
-        import('../audio').then(({ setActiveSoundfontRef }) => { setActiveSoundfontRef(sf).catch(() => {}); }).catch(() => {});
+        import('../audio').then(({setActiveSoundfontRef,tryDefaultGm,playbackSource}) => {
+          if((this.settings.active_soundfont || 'internal')!==sf)return;
+          const current=playbackSource.value;
+          if(sf==='internal' && gmDefault){
+            if(current.requested!=='default' && current.status!=='loading')void tryDefaultGm();
+          }else if(current.requested!==sf || current.status==='error')void setActiveSoundfontRef(sf).catch(()=>{});
+        }).catch(()=>{});
       }
     },
   },

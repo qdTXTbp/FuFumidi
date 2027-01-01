@@ -63,7 +63,7 @@ import { squirclePath } from '../core/canvas_shape.js';
 // ★ paintVizBg：与「可视化」页**同一个**背景绘制函数（主题/纯色/图片/透明）
 import WaterfallControls from '../components/WaterfallControls.vue';
 import { drawWaterfall2 } from '../core/viz/waterfall2.js';
-import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, buildActiveIndex, visualSong, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
+import { paintVizBg, drawVizSpectrum, drawVizScope, drawVizChord, rmsAt, smoothEnergy, smoothEnergyDt, activeNotesAt, buildActiveIndex, VIZ_REF_H, VIZ_REF_DPR } from '../core/viz.js';
 import { renderAudioBuffer, mixInto } from '../core/midi_offline.js';
 // P0-4b：导出的编码/DSP/选项映射（纯模块，有单测）
 import { videoWav, encodeWav, decodeWavHeader, measureLufs, measurePeakDb, applyLimiter, normalizeLoudness } from '../core/export_audio.js';
@@ -505,6 +505,14 @@ const VE = reactive({
 const vizBg = useVizBgStore();
 const bg = vizBg.bg;
 let vizReady = false, pageActive = false;
+const videoJob = ref(null);
+// Keep the committed result visible briefly without holding the export lock.
+// A new job cancels this timeout, so it cannot clear another job's progress.
+watch(() => VE.veProgress === 100 && !VE.veBusy, (saved, _, onCleanup) => {
+  if (!saved) return;
+  const timer = setTimeout(() => { VE.veProgress = 0; }, 1800);
+  onCleanup(() => clearTimeout(timer));
+});
 async function initVizBg() {
   if (vizReady) return;
   vizReady = true;
@@ -515,6 +523,8 @@ async function initVizBg() {
 
 /** 动态壁纸：与「可视化」页**共用同一份设置** —— 这里挑的壁纸就是导出的背景（同一绘制函数） */
 import { videoPcmWindow } from '../core/viz/video-pcm.js';
+import { indexedVisualSong as visualSong } from '../core/visual-source.js';
+import { videoProgressReporter, frameProgress } from '../core/video-progress.js';
 import { videoClockFor, drainVideoQueue } from '../core/viz/video-clock.js';
 import { fitsVideoFrame, videoFrameSize, videoResolution, videoSceneHeight } from '../core/viz/video-frame.js';
 const resolutionRestored = ref(false);
@@ -879,8 +889,11 @@ function drawVideoFrame(ctx, W, H, tick, s, audioBuf, vf, nowSec, audioSec = now
     ctx.globalAlpha = 1;
   }
   if (VE.showProgress) {
-    ctx.fillStyle = 'rgba(255,255,255,.14)'; ctx.fillRect(pad, H - 7, W - pad * 2, 3);
-    ctx.fillStyle = themeColor('--playhead', '#ff5530'); ctx.fillRect(pad, H - 7, (W - pad * 2) * vf.pct, 3);
+    // Back the timeline on both light key fronts and dark backgrounds.
+    const part = clamp(Number(vf.pct) || 0, 0, 1);
+    ctx.fillStyle = 'rgba(0,0,0,.48)'; ctx.fillRect(pad-1, H-9, W-pad*2+2, 6); /* ui-tokens-allow 视频进度条衬底 */
+    ctx.fillStyle = 'rgba(255,255,255,.38)'; ctx.fillRect(pad, H-8, W-pad*2, 4); /* ui-tokens-allow 视频进度条轨道 */
+    ctx.fillStyle = themeColor('--playhead', '#ff5530'); ctx.fillRect(pad, H-8, (W-pad*2)*part, 4);
   }
   if (VE.showTimecode) {
     ctx.fillStyle = 'rgba(0,0,0,.58)'; ctx.fillRect(W-pad-54,H-34,54,24); /* ui-tokens-allow 导出时间码底色 */
@@ -1148,6 +1161,11 @@ async function renderVideo() {
     if (VE.veCancel) throw new DOMException('Video export cancelled', 'AbortError');
   };
   VE.veBusy = true; VE.veProgress = 0; VE.veStage = item?t('准备原始音轨'):t('准备音频（离线渲染）…'); VE.veCancel = false;
+  nextTick(() => {
+    if (pageActive && VE.veBusy && !creation.opened && videoJob.value?.offsetWidth) {
+      videoJob.value.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    }
+  });
   try {
     const { w:W, h:H } = videoPixels.value;
     // 视频时长与起始（需在音频切片渲染前确定）
@@ -1172,6 +1190,7 @@ async function renderVideo() {
       VE.veProgress = 10 + Math.round(p * 10);
     });
     checkCancelled();
+    VE.veProgress = 20;
     VE.veStage = t('后台渲染中（可继续使用应用）…');
     const bitrate = VE.quality === 'low' ? 4e6 : VE.quality === 'high' ? 16e6 : (VE.quality === 'custom' ? (VE.bitrate * 1e6) : 8e6);
     // ---- 编码路线：优先 WebCodecs + 硬件编码器（GPU），不支持时回退 MediaRecorder ----
@@ -1217,14 +1236,14 @@ async function renderVideo() {
       checkCancelled();
       if (!ready)throw new Error(t('乐谱画布不可用，请重试'));
     };
-    const drawOne = el => {
+    const drawOne = (el, finalFrame = false) => {
       const time=mediaTime(el);
       const signal=withSignal?item.pages.read(time):null;
       if(withSignal && !signal)throw Error(t('读取音频画面失败，请重试'));
       const frame=item?audioFrame(item,time,signal,lyricAtTick):null;
       const nowSec=frame?.sec??time;
       const tick=frame ? frame.tick : s.secToTick(nowSec);
-      const vf={winSec:8,melodyTrack,...(frame||{lyricAt:lyricAtTick(s,tick)}),pct:el/sec,remaining:sec-el};
+      const vf={winSec:8,melodyTrack,...(frame||{lyricAt:lyricAtTick(s,tick)}),pct:finalFrame ? 1 : el/sec,remaining:sec-el};
       ctx.save();
       try {
         ctx.scale(ds, ds);
@@ -1237,6 +1256,8 @@ async function renderVideo() {
         estimatedBytes: Math.ceil((codec.config.bitrate || bitrate) * clock.seconds / 8) });
       if (!begin || !begin.ok) throw new Error((begin && begin.error) || 'export-begin-failed');
       streamId = begin.id;
+      const report = videoProgressReporter(bridge, begin);
+      await report(VE.veProgress);
       checkCancelled();
       VE.veStage = t('逐帧编码中…');
       let pending = [], pendingBytes = 0, encErr = null;
@@ -1248,6 +1269,7 @@ async function renderVideo() {
         for (const c of pending) { out.set(c, off); off += c.length; }
         pending = []; pendingBytes = 0;
         const w = await bridge.videoExportWrite(streamId, out);
+        if (w?.canceled) VE.veCancel = true;
         if (!w?.ok) encErr = encErr || new Error(w?.error || 'write-failed');
       };
       const enc = new VideoEncoder({
@@ -1258,22 +1280,24 @@ async function renderVideo() {
       enc.configure(codec.config);
       const KEY_EVERY = Math.max(1, Math.round(fps * 2));
       const t0 = performance.now();
+      let lastUpdate = t0;
       for (let i = 0; i < totalFrames; i++) {
         if (VE.veCancel || encErr) break;
         if (score || withSignal) await preload(clock.at(i));
-        drawOne(clock.at(i));
+        drawOne(clock.at(i), i + 1 === totalFrames);
         const frame = new VideoFrame(cv, clock.frame(i));
         try { enc.encode(frame, { keyFrame: i % KEY_EVERY === 0 }); }
         finally { frame.close(); }
         // 背压：编码队列积压时等 dequeue，避免长片把编码器内部队列顶爆
         await drainVideoQueue(enc, waitEncoder, () => { checkCancelled(); if (encErr) throw encErr; });
         await flushOut(false);
-        if ((i & 15) === 0) {
+        if ((i & 15) === 0 || i + 1 === totalFrames || performance.now() - lastUpdate >= 100) {
+          lastUpdate = performance.now();
           const done = (i + 1) / totalFrames;
-          VE.veProgress = Math.min(97, 20 + done * 77);
+          VE.veProgress = await report(frameProgress(done));
           const el = (performance.now() - t0) / 1000;
           const eta = done > 0.02 ? Math.round(el / done - el) : 0;
-          VE.veStage = t('逐帧编码中…') + ' ' + Math.round(done * 100) + '%' + (eta > 1 ? ' · ' + t('剩余约') + ' ' + eta + 's' : '');
+          VE.veStage = t('逐帧编码中…') + (eta > 1 ? ' · ' + t('剩余约') + ' ' + eta + 's' : '');
           await new Promise((r) => setTimeout(r, 0));   // 让进度条有机会刷新
         }
       }
@@ -1328,6 +1352,8 @@ async function renderVideo() {
         estimatedBytes: Math.ceil((rec.videoBitsPerSecond || recOpts.videoBitsPerSecond) * sec / 8) }) : null;
       if (bridge?.videoExportBegin && !begin?.ok) throw new Error(begin?.error || 'export-begin-failed');
       streamId = begin?.id ?? null;
+      const report = videoProgressReporter(bridge, begin);
+      await report(VE.veProgress);
       checkCancelled();
       const blobChunks = [];
       let writeChain = Promise.resolve(), streamError = null, stopped = null;
@@ -1339,6 +1365,7 @@ async function renderVideo() {
             if (streamError) return;
             const b = new Uint8Array(await e.data.arrayBuffer());
             const result = await bridge.videoExportWrite(streamId, b);
+            if (result?.canceled) VE.veCancel = true;
             if (!result?.ok) throw new Error(result?.error || 'write-failed');
           }).catch(error => { streamError = error; });
         };
@@ -1383,11 +1410,11 @@ async function renderVideo() {
           try {
             if (score || withSignal)await preload(Math.min(el,sec));
             drawOne(Math.min(el, sec));
+            VE.veProgress = await report(frameProgress(elRaw / sec));
           } catch (error) { streamError = error; return; }
           finally { drawing = false; }
           if (canManual) { try { vtrack.requestFrame(); } catch (e) {} }
           drawDurEst = Math.min(400, drawDurEst * 0.7 + (performance.now() - t1) * 0.3);
-          VE.veProgress = Math.min(97, 20 + (Math.min(elRaw, sec) / sec) * 77);
         };
         VE.veTimer = setInterval(step, ivMs);
         step();
@@ -1396,6 +1423,9 @@ async function renderVideo() {
       await writeChain;
       checkCancelled();
       if (streamError) throw streamError;
+      VE.veProgress = 97;
+      await report(97);
+      checkCancelled();
       VE.veFinalizing = true;
       VE.veStage = t('转码为 MP4…');
       if (streamId) {
@@ -1424,7 +1454,7 @@ async function renderVideo() {
     VE.veProgress = 100;
     VE.veStage = t('完成');
   } catch (e) {
-    if (VE.veCancel && !VE.veFinalizing) {
+    if ((VE.veCancel || e?.name === 'AbortError') && !VE.veFinalizing) {
       VE.veStage = t('已取消');
       toast(t('导出已取消'), 'warn');
     } else toast(t('视频导出失败：') + String(e.message || e), 'warn');
@@ -1579,8 +1609,8 @@ async function renderVideo() {
       </button>
 
       <Transition name="cv">
-        <div v-if="busy || done" class="conv-progress">
-          <div class="pfill" :style="{ transform: 'scaleX(' + ((progress) / 100) + ')' }"></div>
+        <div v-if="busy || done" class="conv-progress" role="progressbar" :aria-label="t('音频导出')" :aria-valuenow="Math.round(progress)">
+          <div class="conv-track"><div class="pfill" :style="{ transform: 'scaleX(' + (progress / 100) + ')' }"></div></div>
           <span>{{ progress }}%</span>
         </div>
       </Transition>
@@ -1727,18 +1757,20 @@ async function renderVideo() {
         <label><input type="checkbox" v-model="VE.showLyrics" /> {{ t('歌词字幕') }}</label>
         <label><input type="checkbox" v-model="VE.showWatermark" /> {{ t('水印') }}</label>
       </div>
+      <div ref="videoJob" class="ve-job" :class="{ 'is-rendering': VE.veBusy }">
       <button class="btn primary big" data-export-mp4 @click="renderVideo" :disabled="VE.veBusy || !videoReady">
         <Icon name="video" :size="16" />{{ VE.veBusy ? VE.veStage || t('导出中…') : t('导出视频 MP4') }}
       </button>
       <Transition name="cv">
-        <div v-if="VE.veBusy" class="conv-progress">
-          <div class="pfill" :style="{ transform: 'scaleX(' + ((VE.veProgress) / 100) + ')' }"></div>
+        <div v-if="VE.veBusy || VE.veProgress === 100" :class="VE.veBusy ? 'conv-progress' : 'conv-complete'" role="progressbar" :aria-label="t('导出视频 MP4')" :aria-valuenow="Math.round(VE.veProgress)" :aria-valuetext="VE.veStage + ' ' + Math.round(VE.veProgress) + '%'">
+          <div class="conv-track"><div class="pfill" :style="{ transform: 'scaleX(' + (VE.veProgress / 100) + ')' }"></div></div>
           <span>{{ Math.round(VE.veProgress) }}%</span>
         </div>
       </Transition>
       <Transition name="cv">
         <button v-if="VE.veBusy && !VE.veFinalizing" :disabled="VE.veCancel" class="btn sm danger" @click="cancelVideo">{{ t('取消导出') }}</button>
       </Transition>
+      </div>
     </div>
     </div>
     </div>
@@ -1784,8 +1816,14 @@ async function renderVideo() {
 .conv-est b { color: var(--ink); font-size: var(--fs-lg); margin-right: 8px; font-variant-numeric: tabular-nums; }
 .conv-est em { font-style: normal; color: var(--stone); }
 .btn.big { width: 100%; padding: 12px 18px; font-size: var(--fs-lg); }
-.conv-progress { display: flex; align-items: center; gap: var(--sp-3); height: 20px; background: var(--surface-soft); border-radius: var(--r-pill); overflow: hidden; padding: 0 12px; font-size: var(--fs-xs); color: var(--steel); font-variant-numeric: tabular-nums; }
-.conv-progress .pfill { height: 100%; background: var(--accent); border-radius: var(--r-pill); transition: transform var(--motion-base) var(--ease-out); }
+.ve-job { grid-column:1/-1; display:grid; gap:var(--sp-2); min-width:0; }
+.ve-job.is-rendering { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+.ve-job.is-rendering > [data-export-mp4] { grid-column:1/-1; white-space:normal; }
+.ve-job.is-rendering .conv-progress:only-child, .ve-job.is-rendering .conv-progress:last-child { grid-column:1/-1; }
+.conv-progress, .conv-complete { display:grid; grid-template-columns:minmax(0,1fr) 4.5ch; min-width:0; align-items:center; gap:var(--sp-3); min-height:24px; font-size:var(--fs-md); color:var(--ink); font-variant-numeric:tabular-nums; }
+.conv-progress > span, .conv-complete > span { text-align:right; white-space:nowrap; }
+.conv-track { overflow:hidden; height:8px; border-radius:var(--r-pill); background:var(--hairline); }
+.conv-progress .pfill, .conv-complete .pfill { width:100%; height:100%; background:var(--accent); border-radius:inherit; transform-origin:left center; transition:none; }
 .conv-done-tip { color: var(--success-text); font-size: var(--fs-md); font-weight: 600; text-align: center; }
 /* 转换页进度/完成提示显隐过渡 */
 .cv-enter-active, .cv-leave-active { transition: opacity var(--motion-base) var(--ease-out), transform var(--motion-base) var(--ease-spring); }
@@ -1827,7 +1865,7 @@ async function renderVideo() {
   .local-video .ve-form-grid {grid-column:2;grid-row:2/span 2;}
   .local-video .ve-preview-wrap {grid-column:1;grid-row:2;}
   .local-video .ve-timeline {grid-column:1;grid-row:3;flex-wrap:wrap;}
-  .local-video .ve-opts,.local-video .ve-card>button,.local-video .conv-progress {grid-column:1/-1;}
+   .local-video .ve-opts,.local-video .ve-card>button {grid-column:1/-1;}
 }
 .conv-duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-3); align-items: stretch; }
 .conv-col { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); height: 100%; }
