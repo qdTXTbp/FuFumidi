@@ -497,6 +497,12 @@ function registerAudioLibrary({ipcMain,dialog,BrowserWindow,protocol,app,shell,n
     const row=await index().usable(id);
     // The audio packet stream and hence the MIDI alignment remain the same.
     return row.recordingVersion?{...row,fp:row.recordingVersion}:row;
-  },probe};
+  },probe,
+  // 主进程内部导入（如 ACE Music 成曲落盘后入库）：只接受可信主进程提供的路径。
+  addPaths(paths){
+    const inputs=(Array.isArray(paths)?paths:[]).filter(p=>typeof p==='string'&&p);
+    if(!inputs.length||inputs.length>64)throw Error('AUDIO_LIMIT');
+    return importAudio(index(),inputs,{folder:null,signal:new AbortController().signal,emit:()=>{}});
+  }};
 }
 module.exports={createIndex,importAudio,registerAudioLibrary};

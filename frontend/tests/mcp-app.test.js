@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reactive, shallowRef, toRaw } from 'vue';
+import { readFileSync } from 'node:fs';
 import { matchesPage, runAppTool } from '../src/core/mcp-app.js';
 import { documentRevision, invalidateDocument } from '../src/core/mcp-revision.js';
 import { readMcpSnapshot } from '../src/core/mcp-snapshot.js';
@@ -122,4 +123,29 @@ test('task results omit titles and an outdated cancel request cannot reach a rep
   const next=(await call('app_running_tasks')).items[0];
   assert.equal((await call('app_cancel_task',{ref:next.ref})).requested,true);
   assert.equal(tasks.canceled,'task-a');
+});
+
+test('创作助手可导航到作曲模块并识别 ACE 任务',async()=>{
+  assert.equal(matchesPage({path:'/transcode',query:{tab:'compose'}},'compose'),true);
+  assert.equal(matchesPage({path:'/transcode',query:{tab:'transcribe'}},'compose'),false);
+  const {app,call,router,signal} = fixture();
+  router.currentRoute.value={path:'/transcode',query:{tab:'compose'}};
+  app.view='transcode';
+  const st=await call('app_status');
+  assert.equal(st.tab,'compose');
+  assert.equal(st.view,'transcode');
+  // 导航到 compose 走 /transcode?tab=compose
+  router.push = async (loc)=>{router.currentRoute.value=loc;};
+  app.setView = (v)=>{app.view=v;};
+  const nav=call('app_navigate',{page:'compose'});
+  await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(router.currentRoute.value,{path:'/transcode',query:{tab:'compose'}});
+  signal.abort();
+  await nav;
+});
+
+test('MCP 工具声明把 compose 列为可导航页面',()=>{
+  const decl = JSON.parse(readFileSync(new URL('../../shared/mcp-app.json', import.meta.url), 'utf8'));
+  const nav = decl.find(t => t.name === 'app_navigate');
+  assert.ok(nav.inputSchema.properties.page.enum.includes('compose'));
 });

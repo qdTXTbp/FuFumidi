@@ -86,16 +86,23 @@ test('export uses the upstream layout, validates every copy, never replaces exis
 test('GPT downloads preserve the pinned revision on both hosts and never accept a tampered mirror file', async t=>{
   const root=temp(t);
   const tools=require('../main/model-packs');
+  const { packAssetName }=require('../main/model-sources');
   const part=registry.gsv_v2.components[0];
   const hash=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const urls=[];
+  // 自托管模型仓库双端（国内 CNB → 国外 GitHub + 镜像）排在前面，HF 双主机保持固定 revision 垫后
+  const selfHosts=['cnb.cool','github.com','gh.jasonzeng.dev','ghfast.top','gh-proxy.com','ghproxy.net','hub.gitmirror.com','raw.gitmirror.com'];
+  const asset=encodeURIComponent(packAssetName('gsv_v2',part.path));
   const FastDL={
     checkDiskSpace(){},
     async downloadMany(items, opts) {
       assert.equal(items.length,1);
       const job=items[0];
       assert.deepEqual(job.urls.map(u=>new URL(u).hostname),opts.hostRank);
-      assert.ok(job.urls.every(u=>new URL(u).pathname===new URL(part.url).pathname));
+      const hosted=job.urls.slice(0,selfHosts.length);
+      assert.deepEqual(hosted.map(u=>new URL(u).hostname),selfHosts);
+      assert.ok(hosted.every(u=>new URL(u).pathname.endsWith('/model-packs-v1/'+asset)));
+      assert.ok(job.urls.slice(selfHosts.length).every(u=>new URL(u).pathname===new URL(part.url).pathname));
       urls.push(opts.hostRank);
       put(job.dest,urls.length===1?'fail':'data');
     },
@@ -107,6 +114,9 @@ test('GPT downloads preserve the pinned revision on both hosts and never accept 
   await assert.rejects(tmp.download(...options), /校验/);
   assert.equal(fs.existsSync(path.join(root,part.path)),false);
   await tmp.download(...options,'huggingface');
-  assert.deepEqual(urls,[['hf-mirror.com','huggingface.co'],['huggingface.co','hf-mirror.com']]);
+  assert.deepEqual(urls,[
+    [...selfHosts,'hf-mirror.com','huggingface.co'],
+    [...selfHosts,'huggingface.co','hf-mirror.com'],
+  ]);
   assert.equal((await tmp.inspect(spec,root)).exists,true);
 });

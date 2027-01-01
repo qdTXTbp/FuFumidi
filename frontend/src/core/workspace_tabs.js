@@ -21,6 +21,7 @@ export const CREATE_TABS = [
   { id: 'convert', label: '渲染', ic: 'render' },
   { id: 'score', label: '识谱', ic: 'scan' },
   { id: 'format', label: '格式转换', ic: 'convert' },
+  { id: 'compose', label: '作曲', ic: 'spark' },
 ];
 
 // Apply this before filtering tabs. A saved link from an earlier layout must

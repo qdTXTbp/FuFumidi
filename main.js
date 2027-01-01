@@ -72,6 +72,8 @@ const { registerDiffsingerIpc } = require('./main/diffsinger');
 const { developmentPython } = require('./main/development-python');
 const { registerCoverIpc } = require('./main/cover');
 const { registerAiIpc } = require('./main/ai-generate');
+const { registerAceMusicIpc } = require('./main/ace-music');
+let AceMusicService = null;
 const aiCredentials = require('./main/ai-credentials').createAiCredentials(app, require('electron').safeStorage);
 const { registerDawprojectIpc } = require('./main/dawproject');
 const { registerPluginIpc } = require('./main/plugin-host');
@@ -219,7 +221,10 @@ if (!gotLock) {
     DbService.registerDbIpc({ ipcMain });
     audioLibrary = require('./main/audio-library').registerAudioLibrary({
       ipcMain, dialog, BrowserWindow, protocol, app, shell, nativeImage, Paths,
-      resolvePython: () => bundledPython() || resolvePython(),
+      // 打包态用内置运行时；开发态必须带脚本名才能命中 developmentPython 的
+      // resources/python（含 imageio_ffmpeg），否则回落到 PATH 上的裸 python，
+      // 探针第一步 import imageio_ffmpeg 就会炸成 AUDIO_DECODE。
+      resolvePython: () => bundledPython() || resolvePython('audio_probe.py'),
     });
     // 可选 Rust 核心：先建好服务，供曲库文件体检/重复检测等热点路径优先使用
     const RustService = createRustService({ app, path, fs });
@@ -305,6 +310,16 @@ if (!gotLock) {
     registerCoverIpc({ ipcMain, BrowserWindow, path, fs, dialog, shell, center: taskCenter, spawnEngine, engineEnv: coverEngineEnv, readSettings, modelsService: ModelsService });
   // 可选 AI 接入，使用本地程序或用户明确选择的平台。
   registerAiIpc({ ipcMain, app, readSettings, dialog, credentials: aiCredentials });
+  // ACE Music V1 Flash（本机作曲服务）：所有 HTTP 访问走主进程回环代理；
+  // 作曲任务登记到任务中心（离开页面不丢），应用内安装（CLI / 运行时 / 模型），
+  // 应用退出时关闭本应用拉起的本地服务。
+  AceMusicService = registerAceMusicIpc({
+    ipcMain, Paths, readSettings, writeSettings, dialog, BrowserWindow,
+    getAudioLibrary: () => audioLibrary, center: taskCenter,
+    FastDL: require('./main/fast-download')({ net, fs, path }),
+    sha256File,
+    runEngineInline,
+  });
   // P2-5 DAW 互通：DAWproject 导出（渲染进程出 XML，主进程写 ZIP）
   registerDawprojectIpc({ ipcMain, dialog, BrowserWindow, app });
   // P2-1 VST3 离线渲染：宿主解释器由 plugin.host_python 指定（不在安装包内）
@@ -899,7 +914,7 @@ let publicationService = null;
 let _quitting = false;
 app.on('before-quit', (e) => {
   if (_quitting) return; // 二次进入（app.quit 重放）直接放行
-  if (!DbService) { try { stopEngineWorker(); } catch (err) { try { require('./main/log').write('WARN', 'optional failure', String((err && err.stack) || err)); } catch (_) { /* log failure ignored */ } } killAll(); if (ModelsService) ModelsService.closeAll(); return; }
+  if (!DbService) { try { stopEngineWorker(); } catch (err) { try { require('./main/log').write('WARN', 'optional failure', String((err && err.stack) || err)); } catch (_) { /* log failure ignored */ } } if (AceMusicService) { try { void AceMusicService.dispose(); } catch (err) { /* 退出清理失败不阻塞 */ } } killAll(); if (ModelsService) ModelsService.closeAll(); return; }
   // 给渲染进程最后一刻的 SQLite 写入（歌单/收藏 fire-and-forget）留出落盘时间，再关闭数据库
   _quitting = true;
   e.preventDefault();
@@ -908,6 +923,10 @@ app.on('before-quit', (e) => {
   if (ModelsService) ModelsService.closeAll();
   setTimeout(async () => {
     if (formatClosed) await Promise.race([formatClosed, new Promise(resolve => setTimeout(resolve, 3500))]);
+    if (AceMusicService) {
+      try { await Promise.race([AceMusicService.dispose(), new Promise(resolve => setTimeout(resolve, 900))]); }
+      catch (err) { /* 退出清理失败不阻塞 */ }
+    }
     try { await DbService.close(); } catch (err) { try { require('./main/log').write('WARN', 'optional failure', String((err && err.stack) || err)); } catch (_) { /* log failure ignored */ } }
     app.quit();
   }, 400);

@@ -89,7 +89,7 @@ const int = (v, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(v) && v >
 const num = v => Number.isFinite(v) && v >= 0 ? v : null;
 const kinds = new Set(['assistant', 'download', 'model', 'update', 'omr', 'transcribe', 'separate', 'cover',
   'export', 'render', 'convert', 'dialogue', 'sing', 'plugin', 'format', 'voicebank', 'soundfont',
-  'tts', 'install', 'refine', 'diffsinger', 'rvc', 'gpt', 'separation', 'utau']);
+  'tts', 'install', 'refine', 'diffsinger', 'rvc', 'gpt', 'separation', 'utau', 'ace', 'aceInstall']);
 const statuses = new Set(['running', 'pending', 'queued', 'done', 'paused', 'error', 'canceled']);
 
 function snapshot(name, data, args) {

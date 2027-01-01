@@ -139,7 +139,7 @@ function transferJobs(jobs) {
 function createDownloads({ net, sha256File, registryRoot, managedDir, discardOwned, activate,
   find, list, broadcast, FastDL = require('./fast-download')({ net, fs, path }),
   manager = require('./download-registry') }) {
-  const { inspect, download } = require('./model-packs').installTools({ fs, sha256File, FastDL: {
+  const { inspect, download } = require('./model-packs').installTools({ fs, sha256File, selfHosted: false, FastDL: {
     checkDiskSpace: FastDL.checkDiskSpace,
     downloadMany: (jobs, options) => {
       const transfers = transferJobs(jobs);

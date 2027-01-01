@@ -109,3 +109,13 @@ test('Dot has sender-bound cancellation independent of the MIDI queue',async t=>
   assert.equal(h['ai:help-cancel'](e),false);
   assert.equal(e.sender.listenerCount('destroyed'),0);
 });
+
+test('Dot 可引导并路由到 ACE 本机作曲模块',()=>{
+  assert.equal(dotSearch('ACE 本机作曲')[0],'ace');
+  assert.equal(dotSearch('怎么写歌')[0],'generate','不抢占原「写歌 → AI 创作助手」意图');
+  assert.ok(dotSuggestions('transcode','compose').includes('ace'));
+  const app={ui:{},setView(view){this.view=view;},syncHash(tab){this.tab=tab;}},tasks={};
+  assert.equal(dotAction('ace',app,tasks),true);
+  assert.equal(app.view,'transcode');
+  assert.equal(app.tab,'compose');
+});

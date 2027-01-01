@@ -329,12 +329,19 @@ input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
    ============================================================ */
 
 /* 4.1 遮罩与卡片直接入场（未包 Transition 的组件内弹窗也能获得入场动效） */
-.overlay, .ed-modal-mask, .mx-overlay, .ap-mask, .plugin-host-mask, .pc-mask, .event-mask, .ime-scrim {
+.overlay, .ed-modal-mask, .mx-overlay, .ap-mask, .plugin-host-mask, .pc-mask, .event-mask, .ime-scrim,
+/* 未被 <Transition> 包裹的遮罩 / 半透明浮层 */
+.st-menu-mask, .guide-mask, .arr-ctx-mask, .tk-menu-mask, .fc-overlay, .wp-card-mask, .vm-scrim {
   animation: fu-overlay-in var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)) backwards;
 }
 .overlay-card, .ed-modal, .mx-card, .mx-panel, .guide-card, .cmd-palette, .rep-card, .pv-card-pop,
-.event-box, .pc-dlg, .plugin-host-card, .cl-card, .lang-welcome-card, .academy, .ime {
+.event-box, .pc-dlg, .plugin-host-card, .cl-card, .lang-welcome-card, .academy, .ime, .vm-drawer,
+/* 原生 <dialog>：showModal 时直接进入，补上卡片弹入与遮罩淡入 */
+.dot-dialog[open], .phrase-dialog[open], .lv-eject-menu[open] {
   animation: fu-pop-in var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)) backwards;
+}
+.dot-dialog[open]::backdrop, .phrase-dialog[open]::backdrop, .lv-eject-menu[open]::backdrop {
+  animation: fu-overlay-in var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease-standard)) backwards;
 }
 
 /* 4.2 Vue <Transition name="ov">：带模糊对焦的退场 + 胶囊回弹入场 */
@@ -405,7 +412,9 @@ input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.35); }
 
 /* 4.3 下拉菜单 / 浮层弹出（v-if 直接挂载或 <Transition name="mnu">） */
 .st-menu, .pb-pop, .lib-filter-pop, .menu-pop, .pl-ctx-menu, .ctx-menu, .ed-pop,
-.arr-ctx, .tk-menu, .clip-ctx, .ctx-menu.ctx-sub-fixed {
+.arr-ctx, .tk-menu, .clip-ctx, .ctx-menu.ctx-sub-fixed,
+/* 未被 <Transition> 包裹的菜单 / 弹出卡片 */
+.al-menu, .arr-popover, .ns-pop, .score-pop-wrap, .track-color-pop {
   transform-origin: top center;
   animation: fu-pop-in var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-bouncy, var(--ease-emphasized)) backwards;
 }

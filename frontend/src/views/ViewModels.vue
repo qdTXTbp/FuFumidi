@@ -17,6 +17,7 @@ import AudioCompatibility from '../components/models/AudioCompatibility.vue';
 import { audioFormats } from '../core/audio_compatibility750.js';
 import { audioSources } from '../core/audio_sources750.js';
 import RvcModelPanel from '../components/cover/RvcModelPanel.vue';
+import AceComposeModels from '../components/models/AceComposeModels.vue';
 import { useAppStore } from '../stores/app';
 import { t } from '../core/i18n.js';
 import { confirmModelDownload } from '../core/model-terms.js';
@@ -36,6 +37,7 @@ const TABS = computed(() => [
   { id: 'ds', label: t('声库 · DiffSinger'), ic: 'spark' },
   { id: 'rvc', label: t('翻唱 · RVC'), ic: 'mic' },
   { id: 'gpt', label: t('语音 · GPT-SoVITS'), ic: 'render' },
+  { id: 'ace', label: t('作曲'), ic: 'spark' },
   { id: 'sources', label: t('更多音源'), ic: 'performance' },
   { id: 'compatibility', label: t('兼容性'), ic: 'info' },
 ]);
@@ -75,6 +77,17 @@ const order = ref('default');
 const catalog = computed(() => list.value.filter(m=>kinds.includes(m.kind)));
 const category = computed(() => listKind.value === 'all' ? catalog.value : list.value.filter(m => m.kind === listKind.value));
 const installed = computed(()=>category.value.filter(m=>m.exists));
+// 识谱页签顶部另有引擎卡片（未筛选时挂载），指标把它们一并算入，与左侧徽标保持一致。
+const OMR_ENGINE_FALLBACK_TOTAL = 3; // 内置识谱 + Audiveris + homr（ScoreEngines 未挂载时的兜底）
+const omrEngineStats = computed(()=>{
+  if (listKind.value !== 'omr') return { total: 0, installed: 0 };
+  const api = scoreEngines.value;
+  const s = api && typeof api.getStats === 'function' ? api.getStats() : null;
+  return s && s.total ? s : { total: OMR_ENGINE_FALLBACK_TOTAL, installed: 0 };
+});
+const omrEngineTotal = computed(()=>listKind.value === 'omr' ? omrEngineStats.value.total : OMR_ENGINE_FALLBACK_TOTAL);
+const installedCount = computed(()=>installed.value.length + omrEngineStats.value.installed);
+const totalCount = computed(()=>category.value.length + omrEngineStats.value.total);
 const footprint = computed(()=>installed.value.reduce((n,m)=>n+modelBytes(m),0));
 const activeCount = computed(()=>catalog.value.filter(m=>prog[m.id]?.active).length);
 const filtered = computed(()=>!!(query.value || archFilter.value || stateFilter.value!=='all'));
@@ -94,11 +107,12 @@ const tabbedList = computed(()=>visibleModels(category.value,prog,{
   arch:archFilter.value, state:stateFilter.value, query:query.value, sort:order.value
 }));
 function countFor(tb) {
-
   if (tb === 'all') return catalog.value.length;
-  if (tb === 'ds' || tb === 'rvc') return null;
+  if (tb === 'ds' || tb === 'rvc' || tb === 'ace') return null;
   if (tb === 'sources') return audioSources.length;
   if (tb === 'compatibility') return audioFormats.length;
+  // 识谱页签除模型列表外还有顶部「识谱引擎」卡片（内置识谱 / Audiveris / homr），一并计入。
+  if (tb === 'omr') return list.value.filter(m => m.kind === tb).length + omrEngineTotal.value;
   return list.value.filter(m => m.kind === tb).length;
 }
 
@@ -294,7 +308,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
       <div class="vm-heading">
         <strong>{{ TABS.find(tb=>tb.id===curTab)?.label }}</strong>
         <template v-if="showGrid">
-          <span class="vm-metric">{{ t('已安装') }} {{installed.length}} / {{category.length}}</span>
+          <span class="vm-metric">{{ t('已安装') }} {{installedCount}} / {{totalCount}}</span>
           <span v-if="footprint" class="vm-metric vm-size" :title="t('本类已安装文件')">{{human(footprint)}}</span>
           <span class="vm-grow"></span>
           <button class="icon-btn" @click="refresh" :disabled="loading" :title="t('刷新')" :aria-label="t('刷新')"><Icon name="refresh" :size="15" /></button>
@@ -303,10 +317,12 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
           </button>
         </template>
       </div>
+    <div :key="curTab" class="vm-tab-body">
     <AudioCompatibility v-if="curTab === 'compatibility'" @catalog="selectCategory" />
     <AudioSources v-else-if="curTab === 'sources'" />
     <DiffSingerCatalog v-else-if="curTab === 'ds'" />
     <RvcModelPanel v-else-if="curTab === 'rvc'" />
+    <AceComposeModels v-else-if="curTab === 'ace'" />
     <div v-else class="vm-filter">
       <label class="vm-search">
         <Icon name="search" :size="15" />
@@ -331,7 +347,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
         <option value="name">{{t('名称')}}</option>
       </select>
       <button v-if="filtered" type="button" class="btn sm ghost" @click="resetFilters">{{ t('清除筛选') }}</button>
-      <span class="vm-count" aria-live="polite">{{ tabbedList.length }} / {{ category.length }}</span>
+      <span v-if="filtered" class="vm-count" aria-live="polite">{{ tabbedList.length }} / {{ category.length }}</span>
     </div>
       <ScoreEngines v-if="listKind==='omr' && !filtered" ref="scoreEngines" />
       <GptVoices v-if="listKind==='gpt' && !filtered" :models="category" :progress="prog" @download="startDownload" @cancel="cancelDownload" />
@@ -365,6 +381,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
           <button v-if="!loading && filtered" class="btn sm" @click="resetFilters">{{t('清除筛选')}}</button>
         </div>
       </div>
+    </div>
     </section>
 
     <Teleport to="body">
@@ -453,6 +470,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
 .vm-tab span:not(.tb-cnt) { overflow-wrap:anywhere; }
 .tb-cnt,.vm-activity b { margin-inline-start:auto; font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }
 .vm-main { min-width:0; container: catalog / inline-size; }
+.vm-tab-body { animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)) backwards; }
 .vm-heading { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2); min-height:36px; margin-bottom:var(--sp-3); }
 .vm-heading strong { font-size:var(--fs-lg); margin-inline-end:var(--sp-1); }
 .vm-metric { color:var(--text2); font-size:var(--fs-xs); white-space:nowrap; }
@@ -463,8 +481,12 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
 .vm-search input { color:var(--text); min-width:0; flex:1; padding:0; border:none; outline:none; box-shadow:none; background:transparent; }
 .vm-filter select { max-width:145px; flex:0 1 auto; text-overflow:ellipsis; }
 .vm-count { font-size:var(--fs-xs); font-variant-numeric:tabular-nums; color:var(--text2); white-space:nowrap; }
-.vm-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,258px),1fr)); gap:var(--sp-3); }
-.vm-card { position:relative; overflow:hidden; min-width:0; padding:var(--sp-3); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-lg); display:flex; flex-direction:column; gap:var(--sp-2); }
+.vm-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,258px),1fr)); gap:var(--sp-3); animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)) backwards; }
+.vm-card { position:relative; overflow:hidden; min-width:0; padding:var(--sp-3); background:var(--surface); border:1px solid var(--hairline); border-radius:var(--r-lg); display:flex; flex-direction:column; gap:var(--sp-2);
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)),
+              border-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)); }
+.vm-card:hover { transform: translate3d(0, -3px, 0); box-shadow: var(--sh-2); }
 .vm-card:hover,.vm-card:focus-within,.vm-card.down { border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline)); }
 .vm-open { display:flex; align-items:center; gap:var(--sp-2); min-width:0; cursor:pointer; text-align:left; color:var(--text); background:transparent; padding:1px; border:0; border-radius:var(--r-sm); }
 .vm-ic { height:32px; width:32px; border-radius:var(--r-md); flex:none; display:grid; place-items:center; background:color-mix(in srgb,var(--accent) 10%,var(--surface)); color:var(--accent); }

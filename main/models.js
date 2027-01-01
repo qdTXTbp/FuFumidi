@@ -27,6 +27,8 @@ function buildModelRegistry(path = require("node:path"), modelPacks = require(".
       arch: 'Piano-Transformer',
       use: '钢琴转录：和弦、旋律与踏板落音，适合纯钢琴曲快速转 MIDI',
       dest: path.join('piano_transcription', 'note_F1=0.9677_pedal_F1=0.9186.pth'),
+      // 自托管双端（国外 GitHub / 国内 CNB · 模型包统一 tag）为主源；Zenodo 原件降级兜底
+      selfHosted: { tag: ModelSources.PACKS_TAG, asset: ModelSources.packAssetName('piano_transcription', 'model.pth') },
       url: 'https://zenodo.org/record/4034264/files/CRNN_note_F1%3D0.9677_pedal_F1%3D0.9186.pth?download=1',
       minSize: 1.6e8, size: 171966578,
       sha256: 'c3fa9730725bf4a762f1c14bc80cd5986eacda01b026f5a4a2525cd607876141',
@@ -318,20 +320,10 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   // 数据源：monologue82/Models 仓库 manifest.json（vocal/multi/single/vr 全部分类）+ 本地目录（models-msst-catalog.js，
   // 简介与 model_viewer.html 逐条一致）。manifest 首次拉取后缓存到 modelsDir/msst-manifest.json，离线可复用。
   const _msstRegistry = {};
-  // 自有 Models 仓库：GitHub 上游 + CNB 整树镜像（两者路径结构一致，只换前缀）
-  const MODELS_GH_REPO = 'monologue82/Models';
-  const MODELS_CNB_REPO = DS.CNB_MIRROR_REPOS.models;
-  const GH_RAW_PREFIXES = [
-    'https://gh.jasonzeng.dev/https://raw.githubusercontent.com',
-    'https://raw.githubusercontent.com',
-    'https://ghfast.top/https://raw.githubusercontent.com',
-    'https://gh-proxy.com/https://raw.githubusercontent.com',
-  ];
-  /** 同一文件在「CNB 镜像 / GitHub 各加速前缀」下的候选地址，按下载源偏好排序 */
+  // 自托管模型仓库（国内 CNB FuFuCloud-mirror/Models / 国外 GitHub monologue82/Models）：
+  // 地址构造与「国内组 / 国外组」排序全部收在 main/model-sources.js，这里只做薄封装。
   function modelSrcUrls(relPath, ref = 'main') {
-    const gh = GH_RAW_PREFIXES.map((h) => `${h}/${MODELS_GH_REPO}/${ref}/${relPath}`);
-    const cnb = DS.cnbRepoRawUrl(MODELS_CNB_REPO, ref, relPath);
-    return DS.orderUrls(cnb, gh, DS.sourceOf(readSettings()));
+    return ModelSources.rawUrls(relPath, { ref, source: DS.sourceOf(readSettings()) });
   }
   function inferMsstArch(name) {
     const n = String(name || '').toLowerCase();
@@ -965,12 +957,23 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     const isAuthErr = (code) => code === 401 || code === 403;
     // gated 模型未带 Token 时直接给出明确指引，避免下载到一半才 401
     if (spec.gated && !token) throw new Error('该模型需要 HuggingFace 授权：请先在 huggingface.co/' + spec.repo + ' 页面接受许可协议，并在上方填写 HF Token（huggingface.co/settings/tokens 创建）');
-    // 该 HF 仓库文件是否已有 CNB 镜像（spec.cnbMirror，见 Aria-AMT 条目）；有则给出 Release 资产直链。
-    // 这些仓库的文件普遍 >100MiB，超过 CNB 的 git raw 上限，所以一律走 Release 资产通道。
-    const cnbMirrorUrl = (rel) => {
+    // 自托管模型仓库（国内 CNB / 国外 GitHub）统一资产：model-packs-v1/<packId>__<包内路径>。
+    // 这些仓库的文件普遍 >100MiB，超过 git raw 上限，所以一律走 Release 资产通道。
+    // spec.cnbMirror 里列过的文件另有一条旧的 CNB FuFuMIDI 仓库镜像（已实际上传），
+    // 保留在同侧候选中：自托管新资产尚未上传时由它 / HF 兜底，不会下不动。
+    const source = DS.sourceOf(readSettings());
+    const selfHostedUrls = (rel) => {
+      const urls = ModelSources.packUrls(spec.id, rel, { source });
       const m = spec && spec.cnbMirror;
-      if (!m || !m.tag || !Array.isArray(m.files) || !m.files.includes(rel)) return null;
-      return DS.cnbRepoReleaseUrl(DS.CNB_MIRROR_REPOS.fufumidi, m.tag, path.basename(rel));
+      if (m && m.tag && Array.isArray(m.files) && m.files.includes(rel)) {
+        const legacy = DS.cnbRepoReleaseUrl(DS.CNB_MIRROR_REPOS.fufumidi, m.tag, path.basename(rel));
+        if (!urls.includes(legacy)) {
+          const at = urls.findIndex((u) => /^https:\/\/cnb\.cool\//i.test(u));
+          if (source !== 'github' && at >= 0) urls.splice(at + 1, 0, legacy);
+          else urls.push(legacy);
+        }
+      }
+      return urls;
     };
     // 带渠道回退的 fetch：成功返回 {res, url}；全渠道失败抛最后错误
     const loadTree = async () => {
@@ -995,15 +998,15 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     const tree = spec.hfFiles?.map(f=>({...f,type:'file',lfs:{oid:f.sha256,size:f.size}})) || await loadTree();
     const files = (tree || []).filter(f => f.type === 'file' && !/^\./.test(path.basename(f.path)));
     if (!files.length) throw new Error('仓库文件列表为空');
-    // 每个文件一组候选地址：CNB 镜像（若有）打头，其余按 HF 渠道顺序；FastDL 会实测选最快的
+    // 每个文件一组候选地址：自托管模型仓库双端（按下载源偏好）打头，HuggingFace 渠道垫底；
+    // FastDL 会实测选最快的，自托管资产尚未上传时自动落到 HF。
     const items = files.map((f) => {
       const rel = f.path;
       if (typeof rel!=='string' || /[\\:\0]/.test(rel) ||
           rel.split('/').some(part=>!part||part==='.'||part==='..'||/[. ]$/.test(part))) throw Error('仓库文件路径无效');
       const enc = rel.split('/').map(encodeURIComponent).join('/');
-      const cnb = cnbMirrorUrl(rel);
       const urls = [
-        ...(cnb ? [cnb] : []),
+        ...selfHostedUrls(rel),
         ...hosts.map((h) => 'https://' + h + '/' + spec.repo + '/resolve/' + (spec.revision || 'main') + '/' + enc),
       ];
       // 注意：**不**用 HF 清单里的 f.size 当 expectSize —— LFS 文件报的是指针大小还是实体大小
@@ -1427,10 +1430,13 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
             ready+=piece.size;
             continue;
           }
+          // 分片按下载源偏好展开成自托管双端候选（CNB ↔ GitHub Release 互推）；
+          // 首选按「国内 / 国外」取 urls[0]，探测失败由 FastDL 顺延到另一侧。
+          const partUrls = ModelSources.expandUrl(spec.parts[i], { source: DS.sourceOf(readSettings()) });
           pending.push({
-            urls: [spec.parts[i]], dest: pp, minSize: expect, expectSize: expect, maxSize: expect,
+            urls: partUrls, dest: pp, minSize: expect, expectSize: expect, maxSize: expect,
             label: label + ' 分片 ' + (i + 1) + '/' + spec.parts.length,
-            ...createFastDownload.pure.pinnedPlan(expect, '', partPlan[i].sha256),
+            ...createFastDownload.pure.pinnedPlan(expect, partUrls[0], partPlan[i].sha256),
           });
         }
         const total = expectArchiveBytes || spec.size || 0;

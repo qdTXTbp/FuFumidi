@@ -5,9 +5,9 @@ import { hasDotEditor } from './dot-editor.js';
 import { inTransition, listControls, inspectOptions, useControl, uiIsBlocked, invalidateControls } from './mcp-controls.js';
 
 const pages = new Set(['home','music','play','viz','roll','score','edit','arrange','lyrics',
-  'analyze','singer','cover','dialogue','transcribe','render','recognize_score','format','resources','rhythm']);
+  'analyze','singer','cover','dialogue','transcribe','render','recognize_score','format','resources','rhythm','compose']);
 const taskKinds = new Set(['cover','transcribe','tts','dialogue','sing','render','omr','model',
-  'assistant','separate','refine','diffsinger','rvc','gpt','download','separation','install','export','convert','plugin','format','voicebank','soundfont']);
+  'assistant','separate','refine','diffsinger','rvc','gpt','download','separation','install','export','convert','plugin','format','voicebank','soundfont','ace','aceInstall']);
 const disabled = (code = 'not_available') => ({ ok: false, code });
 const between = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
 const seconds = v => Number.isFinite(v) ? Math.max(0, Math.round(v * 1000) / 1000) : 0;
@@ -52,6 +52,7 @@ export function matchesPage(route, page) {
   if (page === 'lyrics' || page === 'arrange') return view === 'views' && tab === 'edit' && panel === page;
   if (page === 'edit') return view === 'views' && tab === 'edit' && !panel;
   if (['analyze','singer','cover','dialogue'].includes(page)) return view === 'views' && tab === page;
+  if (page === 'compose') return view === 'transcode' && tab === 'compose';
   const target = {transcribe:'transcribe', render:'convert', recognize_score:'score', format:'format'}[page];
   return !!target && view === 'transcode' && tab === target;
 }
@@ -61,6 +62,7 @@ const pageBody = {
   edit:'.edit-view', lyrics:'.edit-view', arrange:'.arrange-page', analyze:'.studio-host > .page',
   singer:'.sing-page', cover:'.cv-wrap', dialogue:'[data-dialogue]',
   transcribe:'.tr-view', render:'.convert-view', recognize_score:'.sc-wrap', format:'[data-format-view]',
+  compose:'.ace-page',
 };
 
 async function waitForPage(page, { app, router, signal }) {
@@ -110,7 +112,7 @@ function status({ app, router, tasks }) {
   const tab = String(route?.query?.tab || '');
   const view = pages.has(app.view) || ['views','transcode'].includes(app.view) ? app.view : 'other';
   const mode = view === 'transcode' && tab === 'score' ? 'recognize_score'
-    : tab === 'convert' ? 'render' : pages.has(tab) ? tab : '';
+    : tab === 'convert' ? 'render' : tab === 'compose' ? 'compose' : pages.has(tab) ? tab : '';
   const panel = mode === 'edit' && ['lyrics','arrange'].includes(route?.query?.panel) ? route.query.panel : '';
   return { ok:true, view, tab:mode, panel, loaded:!!app.currentSong,
     kind:app.currentSong ? (app.isAudio ? 'audio' : 'midi') : 'none',
@@ -185,6 +187,8 @@ export async function runAppTool(name, args, context) {
         invalidateControls();
         if (args.page === 'recognize_score') {
           await router.push({path:'/transcode',query:{tab:'score'}});
+        } else if (args.page === 'compose') {
+          await router.push({path:'/transcode',query:{tab:'compose'}});
         } else if (args.page === 'roll') {
           await router.push({path:'/music',query:{tab:'roll'}});
         } else app.setView(args.page === 'render' ? 'convert' : args.page);

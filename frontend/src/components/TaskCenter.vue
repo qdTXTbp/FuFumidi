@@ -113,8 +113,8 @@ watch(kindOptions, options => {
   if (kindFilter.value !== 'all' && !options.includes(kindFilter.value)) kindFilter.value = 'all';
 });
 const STATUS_LABEL = { running: '进行中', done: '已完成', error: '失败', canceled: '已取消' };
-const KIND_LABEL = { dsStudio:'本机制库', pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '渲染', format: '格式转换', task: '任务' };
-const KIND_ICON = { dsStudio:'spark', pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
+const KIND_LABEL = { dsStudio:'本机制库', pluginDownload: '插件下载', pluginInstall: '插件安装', pluginRollback: '插件回滚', assistant: '创作助手', cover: '翻唱', ace: '作曲', aceInstall: '作曲组件', transcribe: '转录', download: '下载', model: '模型', render: '渲染', export: '导出', update: '更新', omr: '识谱', separate: '分离', convert: '渲染', format: '格式转换', task: '任务' };
+const KIND_ICON = { dsStudio:'spark', pluginDownload: 'extension', pluginInstall: 'extension', pluginRollback: 'extension', assistant: 'spark', cover: 'mic', ace: 'spark', aceInstall: 'download', transcribe: 'transcribe', convert: 'convert', render: 'render', export: 'export', download: 'download', model: 'model', update: 'update', omr: 'scan', separate: 'splitAudio', task: 'task' };
 
 let timer;
 const prev = new Map();
@@ -222,6 +222,12 @@ function showAssistant() {
   open.value=false;
   tasksStore.openAssistant=true;
   app.setView('transcribe');
+}
+function openCompose(it) {
+  open.value = false;
+  const sid = it?.result?.sessionId ? String(it.result.sessionId) : '';
+  const query = sid ? { tab: 'compose', ace: sid, aceOpen: String(Date.now()) } : { tab: 'compose' };
+  void router.push({ path: '/transcode', query });
 }
 async function doCancel(it) {
   const r = it.modelId
@@ -393,6 +399,7 @@ function iconOf(k) { return KIND_ICON[k] || 'task'; }
               <StudioMidiButton v-if="it.status === 'done' && it.kind === 'assistant'" :task-id="it.id" @sent="open = false" />
               <StudioMidiButton v-else-if="it.status === 'done' && it.kind === 'transcribe' && /\.midi?$/i.test(resultPath(it))"
                 :path="resultPath(it)" @sent="open = false" />
+              <button v-if="it.kind === 'ace'" class="btn sm ghost" @click="openCompose(it)">{{ it.status === 'done' ? t('打开成曲') : t('查看进度') }}</button>
               <button v-if="resultPath(it)" class="btn sm ghost" @click="openResult(it)">{{ t('打开输出文件') }}</button>
               <button v-if="it.modelId && (it.status === 'error' || it.status === 'canceled')" class="btn sm ghost"
                 :disabled="retrying.has(it.modelId) || running.some(task => task.modelId === it.modelId)"

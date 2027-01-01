@@ -34,6 +34,15 @@ const DEFAULT_SETTINGS = {
   'ai.source': 'environment',
   'ai.endpoint': '',
   'ai.model': '',
+  /* ACE Music V1 Flash 本机作曲：留空时自动发现 CLI（应用数据目录 → ~/.local/bin/acemusic.exe）与服务端口（23765–23784） */
+  'ace.cli': '',
+  'ace.models': '',
+  'ace.out': '',
+  'ace.endpoint': '',
+  'ace.runtimeDir': '',
+  /* 乐谱导出的外部转换器（官方约定：MIDI 用 abc2midi，MusicXML 用 abc2xml） */
+  'ace.abc2midi': '',
+  'ace.abc2xml': '',
   /* P2-1 VST3 离线渲染宿主：解释器与插件目录都不随包分发，需用户自备（见 docs/plugins.md） */
   'plugin.host_python': '',
   'plugin.dirs': [],

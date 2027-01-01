@@ -79,6 +79,65 @@
 
 ---
 
+## 2.5 自托管模型仓库：国内 / 国外双端（2026-12-31 统一）
+
+资源中心里所有模型（`main/models.js` 内置条目、MuScriptor / MSST 分卷、`model-packs` 的
+Dettato / piano_onnx / notelia / SCNet / GPT-SoVITS）的文件都托管在**同一组自托管模型仓库**，
+明确分成两组；地址构造与分组排序全部收在 `main/model-sources.js`，别在别处手拼：
+
+| 分组 | 仓库 | 前缀 |
+| --- | --- | --- |
+| 国内 | CNB `FuFuCloud-mirror/Models` | `https://cnb.cool/FuFuCloud-mirror/Models/-/`
+| 国外 | GitHub `monologue82/Models` | `https://github.com/monologue82/Models/` / `https://raw.githubusercontent.com/monologue82/Models/` |
+
+两种存放通道（两端同名同字节）：
+
+- **Git raw**（≤100 MiB 的小文件：`manifest.json`、分卷、`beat_this`）：
+  `ModelSources.rawUrls(relPath)` / `ModelSources.selfHostedRaw(relPath)`
+- **Release 资产**（>100 MiB 或打包文件）：
+  `ModelSources.releaseUrls(tag, asset)` / `ModelSources.selfHostedRelease(tag, asset)`
+
+**模型包资产约定**：统一 release tag `model-packs-v1`，资产名 =
+`ModelSources.packAssetName(packId, path)` = `<packId>__<包内相对路径，/ → __>`，
+再把 `[A-Za-z0-9._-]` 以外的字符统一换成 `.`（GitHub Release 的资产名归一化规则，
+实测 `=` 会落库成 `.`，如 `...epoch=12-step=...` → `...epoch.12-step...`；先归一化再上传，
+两端资产名与客户端拼出的 URL 才一致），例如 `dettato__dettato__config.json`、
+`gsv_v4__gsv-v4-pretrained__s2Gv4.pth`。
+`main/model-packs.js` 的 `packDownloadUrls(spec, part, { source, channel })` 已封装好：
+自托管双端在前（自动 / 国内 → CNB 先，全球 → GitHub 先），原上游（HuggingFace / PyPI /
+ZFTurbo 等）与 hf-mirror / 清华 / 阿里云镜像垫后兜底。
+**自托管仓库里尚未上传的资产会探测失败并自动回落到上游，不会因此下不动。**
+
+排序规则（`ModelSources.mirrorUrls(spec, { source })`）：
+
+1. 先收集三组：国内自托管组 / 国外自托管组 + GitHub 加速镜像 / 第三方兜底组；
+   给条目任意一端的自托管地址（CNB 或 GitHub、raw 或 Release）都会**自动补齐另一端**。
+2. 按 `download_source` 决定两组谁在前：`auto` / `cnb` → 国内先；`github` → 国外先。
+3. 第三方上游地址**永远垫底**。`spec.selfHosted = { tag, asset }` 可显式声明自托管资产
+   （用于 `piano_transcription` 这类只有第三方直链的旧条目）。
+4. 例外：RVC 社区音色（`main/rvc-packs.js`）仍走 `installTools({ selfHosted: false })`，
+   保持 HuggingFace / ModelScope 上游直连 + hf-mirror，不套模型包通道。
+
+**资产清单与上传状态**：`node scripts/model-mirror-manifest.mjs` 生成
+`docs/model-mirror-manifest.json`（28 个模型包 / 59 份资产 / 合计约 7.6 GiB；每行给出
+`asset`、`size`、`sha256`、原上游 `sourceUrl` 与双端下载 URL）。
+**2027-01-01 已将 59 份资产全部上传到两端 `model-packs-v1` Release**（CNB 与 GitHub
+各 59/59，大小逐一与清单一致，合计 7,794.7 MiB），客户端默认优先命中自托管；后续新增资产
+按同一 `asset` 规则补传到两端即可，未上传的资产会自动回落上游。
+
+内置条目（不在 `model-packs` 注册表，直接写在各条目 `url / mirrors` 或 `selfHosted`）：
+- raw 通道（两端已有）：`manifest.json`、`muscriptor/*`、`vocal|multi|single|vr/*`、`beat_this/beat_this-final0.ckpt`
+- Release 通道：`models-extra-v1/{hft-transformer-ismir2023.zip,audio-tagger-20240415.zip}`、
+  `miros-v1/miros-runtime-20261021.z01..z06`、`yourmt3-v1/yourmt3-runtime-20261020.zip`
+  （后两者目前只在 CNB 有资产；GitHub `monologue82/Models` 上建同名 tag 上传后自动双端生效）
+- `aria_amt`（HF 整仓）：`model-packs-v1/aria_amt__<文件>`；旧 CNB `FuFuMIDI` 仓库的
+  `models-extra-v1/piano-medium-double-1.0.safetensors` 保留为兜底
+- `piano_transcription`：`model-packs-v1/piano_transcription__model.pth`（Zenodo 原件兜底）
+
+回归用例：`scripts/test-model-sources.mjs`（双端互推、pack 资产唯一性、国内外顺序、第三方垫底）。
+
+---
+
 ## 3. 适用范围与例外
 
 **必须走 FastDL**：模型权重（含 HuggingFace 整仓）、分卷仓库（MuScriptor / MSST 分离模型 / VR）、
@@ -220,10 +279,12 @@ await FastDL.downloadMany(
 ## 6. 新增一个资源下载点的清单
 
 1. 候选 URL 用 `main/download-source.js` 的 `orderUrls` / `githubMirrorCandidates` 拼接（按用户下载源偏好）。
-   **模型类条目别自己拼** —— 用 `main/model-sources.js` 的 `mirrorUrls(spec, { source })`：
-   它把「国内端（`cnb.cool`）」与「国外端（GitHub raw / Release）」分组后交给 `orderUrls`，
-   于是「设置 → 下载源」里的 自动 / 国内 / 全球 对每一条都真的生效（`mirrors` 以前被无条件排最前，
-   选「全球」等于白选）。回归用例：`scripts/test-model-sources.mjs`。
+   **模型类条目别自己拼** —— 统一走「自托管模型仓库双端」（见 §2.5）：
+   单文件 / raw 条目用 `ModelSources.mirrorUrls(spec, { source })`（自动补齐 CNB ↔ GitHub 另一端），
+   分卷 / HF 整仓用 `ModelSources.rawUrls(relPath)` / `ModelSources.expandUrl(url)`，
+   模型包用 `model-packs.js` 的 `packDownloadUrls(spec, part, { source, channel })`。
+   排序永远是「国内自托管组 / 国外自托管组按下载源排先后 → 第三方上游兜底」，
+   回归用例：`scripts/test-model-sources.mjs`。
 2. 调 `FastDL.downloadFast` 或 `downloadMany`；`label` 必填。
 3. 给出 `minSize`；能拿到确切大小就给 `expectSize`；有官方 SHA-256 就校验。
 4. 大文件先 `checkDiskSpace`。

@@ -1446,6 +1446,134 @@ export interface DsStudioBridge {
   install(options: {id:string;name:string}): Promise<DsStudioResponse>;
   onProgress(callback: (event: DsStudioProgress) => void): () => void;
 }
+export interface AceResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  status?: number;
+}
+export interface AceInstallInfo {
+  cli: { ready: boolean; path: string; managed: boolean };
+  runtime: { ready: boolean; external: boolean; dir: string };
+  models: { ready: boolean; dir: string; missing: string[] };
+  dirs: { models: string; out: string; runtime: string };
+  ready: boolean;
+  needs: string[];
+  running: boolean;
+  step: string;
+  percent: number;
+  text: string;
+  error: string;
+  code: string;
+}
+export interface AceExistingCheck {
+  ok: boolean;
+  cancelled?: boolean;
+  code?: string;
+  error?: string;
+  dir?: string;
+  valid?: boolean;
+  missing?: string[];
+  checks?: {
+    cli: { ok: boolean; path: string; version: string; error: string };
+    models: { ok: boolean; dir: string; missing: string[] };
+    runtime: { ok: boolean; external: boolean; dir: string; from?: string };
+    out: string;
+  };
+}
+export interface AceStatus extends AceResult {
+  found?: boolean;
+  installed?: boolean;
+  cli?: string;
+  endpoint?: string;
+  version?: string;
+  readiness?: string;
+  busy?: boolean;
+  current?: string | null;
+  running?: string[];
+  queued?: string[];
+  lmBackend?: string;
+  flashPrecision?: string;
+  audioBackend?: string;
+  audioDevice?: string;
+  warmupSeconds?: number;
+  starting?: boolean;
+  startup?: { readiness?: string; seconds?: number; models?: { name: string; status: string; seconds: number; error: string }[] };
+  cover?: { ready?: boolean; device?: string };
+  dirs?: { models: string; out: string };
+  config?: { cli: string; models: string; out: string; endpoint: string; abc2midi: string; abc2xml: string };
+  hardware?: { gpuName: string; gpuBytes: number; precision: string; tier: string; staged: boolean };
+  install?: AceInstallInfo;
+}
+export interface AceCreateRequest {
+  caption: string;
+  lyrics?: string;
+  duration?: number;
+  max_duration?: number;
+  seed?: number;
+  abc?: boolean;
+  music?: boolean;
+  streaming?: boolean;
+  score?: string;
+  bpm?: number;
+  keyscale?: string;
+  timesignature?: number;
+  batch?: number;
+}
+export interface AceSessionSummary {
+  id: string;
+  title?: string;
+  caption?: string;
+  status?: string;
+  seconds?: number;
+  seed?: number;
+  rating?: number;
+  workspace?: string;
+  updated?: number;
+  cover?: string;
+}
+export interface AceSessionDetail {
+  id: string;
+  status?: string;
+  options?: Record<string, unknown>;
+  song?: AceSessionSummary;
+}
+export interface AceEvent {
+  seq?: number;
+  event?: string;
+  status?: string;
+  seed?: number;
+  elapsed?: number;
+  metadata?: Record<string, unknown>;
+  text?: string;
+  stage?: string;
+  tokens?: number;
+  seconds?: number;
+  start?: number;
+  end?: number;
+  sample_rate?: number;
+  samples?: number;
+  message?: string;
+  [name: string]: unknown;
+}
+export interface AceExample {
+  id: string;
+  language: string;
+  family: string;
+  style: string;
+  caption: string;
+  lyrics: string;
+}
+export interface AcePrompt {
+  id: string;
+  created?: number;
+  name?: string;
+  caption?: string;
+  lyrics?: string;
+  language?: string;
+  style?: string;
+}
+
 export interface FuBridge {
   localAudio?:LocalAudioBridge;
   mcp?: {
@@ -1514,6 +1642,37 @@ export interface FuBridge {
     forgetAudio(): Promise<void>;
     cancel(): Promise<boolean>;
     generate(req: AiRequest): Promise<AiGenerateResult>;
+  };
+  /** ACE Music V1 Flash 本机作曲：全部经主进程回环代理 */
+  ace?: {
+    status(): Promise<AceStatus>;
+    config(patch: { cli?: string; models?: string; out?: string; endpoint?: string; abc2midi?: string; abc2xml?: string }): Promise<AceStatus>;
+    install(opts?: { source?: 'auto' | 'modelscope' | 'huggingface' }): Promise<AceResult & { already?: boolean; started?: boolean; steps?: string[]; install?: AceInstallInfo }>;
+    installCancel(): Promise<AceResult & { idle?: boolean; stopping?: boolean }>;
+    pickExisting(): Promise<AceExistingCheck>;
+    useExisting(body: { dir: string }): Promise<AceResult & { dir?: string; check?: AceExistingCheck; install?: AceInstallInfo }>;
+    pickPath(kind: 'cli' | 'models' | 'out'): Promise<AceResult & { cancelled?: boolean; kind?: string; path?: string; version?: string }>;
+    start(): Promise<AceResult & { already?: boolean; started?: boolean; starting?: boolean; status?: AceStatus }>;
+    stop(): Promise<AceResult>;
+    create(req: AceCreateRequest): Promise<AceResult & { session?: AceSessionDetail }>;
+    session(id: string): Promise<AceResult & { session?: AceSessionDetail }>;
+    sessions(query?: { q?: string; sort?: 'newest' | 'oldest' | 'liked'; offset?: number }): Promise<AceResult & { sessions?: AceSessionSummary[]; more?: boolean }>;
+    events(id: string, since?: number): Promise<AceResult & { events?: AceEvent[]; status?: string }>;
+    control(id: string, action: 'pause' | 'resume' | 'stop'): Promise<AceResult & { session?: AceSessionDetail }>;
+    retake(id: string, req: { seconds?: number; seed?: number; abc_prefix?: string }): Promise<AceResult & { session?: AceSessionDetail }>;
+    update(id: string, patch: { title?: string; rating?: number }): Promise<AceResult & { song?: AceSessionSummary }>;
+    remove(id: string): Promise<AceResult>;
+    score(id: string): Promise<AceResult & { abc?: string; source?: string; seconds?: number }>;
+    examples(): Promise<AceResult & { examples?: AceExample[] }>;
+    prompts(op: 'list' | 'save' | 'delete', payload?: { id?: string; name?: string; caption?: string; lyrics?: string; language?: string; style?: string }): Promise<AceResult & { prompts?: AcePrompt[]; prompt?: AcePrompt }>;
+    cover(id: string): Promise<AceResult & { data?: string }>;
+    pcm(id: string, start: number, end: number): Promise<AceResult & { data?: Uint8Array }>;
+    exportAudio(id: string, format?: string): Promise<AceResult & { path?: string; bytes?: number }>;
+    saveAudio(id: string, title?: string, format?: 'flac' | 'mp3' | 'wav'): Promise<AceResult & { path?: string; bytes?: number; cancelled?: boolean; format?: string }>;
+    importAudio(id: string): Promise<AceResult & { path?: string; audioId?: string; duplicate?: boolean }>;
+    exportScore(id: string, format?: 'abc' | 'midi' | 'musicxml'): Promise<AceResult & { format?: string; text?: string; data?: Uint8Array; bytes?: number; source?: string }>;
+    uploadAudio(audioId: string): Promise<AceResult & { id?: string; session?: AceSessionSummary }>;
+    uploadFile(): Promise<AceResult & { cancelled?: boolean; id?: string; session?: AceSessionSummary }>;
   };
   /** P1-9 存储治理：分类占用与安全清理 */
   storage?: {

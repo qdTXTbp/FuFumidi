@@ -38,7 +38,7 @@ test('所有图形名称和图案唯一，编译后的 Vue 组件能渲染每个
 });
 
 test('创作页四个标题与对应页签使用同一图标', () => {
-  const views = { transcribe: 'Transcribe', convert: 'Convert', score: 'ScoreConvert', format: 'Format' };
+  const views = { transcribe: 'Transcribe', convert: 'Convert', score: 'ScoreConvert', format: 'Format', compose: 'Compose' };
   for (const { id, ic, label } of CREATE_TABS) {
     const template = parse(read('views/View' + views[id] + '.vue')).descriptor.template.content;
     assert.ok(template.includes('<CreationHeading tab="' + id + '"'), label);
@@ -101,7 +101,7 @@ test('同组功能的图形可区分，窄屏更多菜单与播放栏工具一�
         assert.ok(editor.includes('<Icon name="'+name+'"'));
       }
     }
-    else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'render', 'scan', 'convert']);
+    else if (page === 'ViewTranscode') assert.deepEqual(tabs, ['transcribe', 'render', 'scan', 'convert', 'spark']);
     else assert.ok(tabs.length >= 4, page);
     assert.equal(new Set(tabs).size, tabs.length, page);
   }

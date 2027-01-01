@@ -44,7 +44,6 @@ async function inspect(e) {
 function refresh() { return Promise.all(engines.map(inspect)); }
 onMounted(refresh);
 onActivated(refresh);
-defineExpose({ refresh });
 
 async function install(e) {
   if (busy.value || e.checking || !e.info || ready(e) || !api?.[e.install]) return;
@@ -93,11 +92,19 @@ const rows = computed(() => {
     return { ...row, state, status, action, error:e.error, run:() => install(e), disabled:busy.value };
   })];
 });
+// 供模型中心侧边栏「识谱」计数与顶部已安装指标复用：按卡片实际条目统计。
+function getStats() {
+  return {
+    total: rows.value.length,
+    installed: rows.value.filter(r => r.state === 'ready').length,
+  };
+}
+defineExpose({ refresh, getStats });
 </script>
 
 <template>
   <section class="score-engines" :aria-label="t('识谱引擎')">
-    <article v-for="row in rows" :key="row.id" :data-score-engine="row.id" :data-state="row.state">
+    <article v-for="(row, idx) in rows" :key="row.id" :data-score-engine="row.id" :data-state="row.state" :style="{ '--fu-i': idx }">
       <div class="engine-name">
         <i><Icon :name="row.icon" :size="17"/></i>
         <div>
@@ -119,10 +126,18 @@ const rows = computed(() => {
 </template>
 <style scoped>
 .score-engines { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,236px),1fr)); gap:var(--sp-3); margin-bottom:var(--sp-3); }
-article { position:relative; display:flex; flex-direction:column; min-width:0; gap:var(--sp-2); padding:var(--sp-3); overflow:hidden; border:1px solid var(--hairline); border-radius:var(--r-lg); background:var(--surface); }
-article:focus-within,article:hover { border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline)); }
+article { position:relative; display:flex; flex-direction:column; min-width:0; gap:var(--sp-2); padding:var(--sp-3); overflow:hidden; border:1px solid var(--hairline); border-radius:var(--r-lg); background:var(--surface);
+  animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)) backwards;
+  animation-delay: calc(var(--fu-i, 0) * 55ms);
+  transition: border-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)),
+              transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)),
+              box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)); }
+article:focus-within,article:hover { border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline)); transform: translate3d(0, -2px, 0); box-shadow: var(--sh-1); }
+article[data-state=ready] { border-color: color-mix(in srgb, var(--t-ok) 28%, var(--hairline)); }
 .engine-name,.engine-actions,.engine-actions span { display:flex; align-items:center; gap:var(--sp-2); }
-.engine-name i { display:grid; place-items:center; flex:none; width:32px; height:32px; border-radius:var(--r-md); background:color-mix(in srgb,var(--accent) 10%,var(--surface)); color:var(--accent); }
+.engine-name i { display:grid; place-items:center; flex:none; width:32px; height:32px; border-radius:var(--r-md); background:color-mix(in srgb,var(--accent) 10%,var(--surface)); color:var(--accent);
+  transition: transform var(--spring-dur-base, var(--dur-base)) var(--spring-ease-bouncy, var(--ease-emphasized)), background-color var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-fast, var(--ease)); }
+article:hover .engine-name i { transform: scale(1.1) rotate(-4deg); }
 .engine-name div { display:grid; gap:2px; min-width:0; }
 strong { color:var(--text); font-size:var(--fs-md); font-weight:600; }
 small,.engine-actions { color:var(--text2); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; }

@@ -175,6 +175,9 @@ html { font-family: var(--font-ui); }
   .trk-dot, .tb-status .pulse, .lg-item .dot, .score-live .pulse,
   .score-legend .dot, .vm-dep-ic, .vm-tab .tb-ic, .tp-btn,
   .wp-card-del, .wp-card-dl, .spinner,
+  /* ACE 作曲页的正圆元素：转圈指示器、状态点/波纹、开关滑块、播放键、封面圆角徽标 */
+  .ace-spinner, .ace-gen-spin, .ace-dot, .ace-ping, .ace-play, .ace-switch-thumb,
+  .ace-status-dot, .ace-lib-dot, .ace-step-dot, .ace-fold-ico,
   input[type="range"]::-webkit-slider-thumb { corner-shape: round; }
 }
 

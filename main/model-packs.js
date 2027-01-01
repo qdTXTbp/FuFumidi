@@ -3,7 +3,45 @@
 // 固定到发布者的不可变版本。来源、大小和校验只接受随应用发布的清单。
 const files = require('./model-pack-files.json');
 const path = require('node:path');
+const ModelSources = require('./model-sources');
 const { pinnedPlan } = require('./fast-download').pure;
+
+/**
+ * 一个包内文件的完整候选 URL：
+ *   1) 自托管模型仓库双端（国内 CNB / 国外 GitHub，tag = model-packs-v1，
+ *      资产名 = <packId>__<包内相对路径>）—— 按「下载源」偏好排国内 / 国外先后；
+ *   2) 原上游地址 + 国内镜像兜底（HuggingFace → hf-mirror；PyPI → 清华 / 阿里云）。
+ * 自托管资产尚未上传时，FastDL 的探测会跳过 404，自动落到兜底上游。
+ */
+function packDownloadUrls(spec, part, opts) {
+  const o = opts || {};
+  const urls = [...ModelSources.packUrls(spec.id, part.path, { source: o.source })];
+  const legacy = [];
+  const url = String(part.url || '');
+  if (url.startsWith('https://files.pythonhosted.org/packages/')) {
+    legacy.push(url,
+      url.replace('https://files.pythonhosted.org/', 'https://pypi.tuna.tsinghua.edu.cn/'),
+      url.replace('https://files.pythonhosted.org/', 'https://mirrors.aliyun.com/pypi/'));
+  } else if (url.startsWith('https://huggingface.co/')) {
+    const mirror = url.replace('https://huggingface.co/', 'https://hf-mirror.com/');
+    // 显式渠道 / 全球下载源优先 HF 官方；自动 / 国内优先 hf-mirror
+    const officialFirst = o.channel === 'huggingface' || o.source === 'github';
+    if (officialFirst) legacy.push(url, mirror);
+    else legacy.push(mirror, url);
+  } else if (spec.id === 'tsumugi_chords') {
+    // Source modules are locked to a Git commit AND a per-file digest.
+    // Some networks time out on raw.githubusercontent.com; jsDelivr mirrors the same commit.
+    const match = url.match(/^https:\/\/raw\.githubusercontent\.com\/(anime-song\/(?:Tsumugi-Chords|SheetSage2-Refined))\/([0-9a-f]{40})\/([\w./-]+)$/);
+    if (match && /^[0-9a-f]{64}$/.test(part.sha256 || '') && !match[3].split('/').includes('..')) {
+      legacy.push('https://cdn.jsdelivr.net/gh/' + match[1] + '@' + match[2] + '/' + match[3]);
+    }
+    if (url) legacy.push(url);
+  } else if (url) {
+    legacy.push(url);
+  }
+  for (const u of legacy) if (!urls.includes(u)) urls.push(u);
+  return urls;
+}
 
 function pack(id, kind, name, arch, use, note) {
   const components = id==='tsumugi_chords' ? require('../engine/tsumugi-assets.json') : files[id];
@@ -28,7 +66,7 @@ const registry = {
     '单行五线谱 · 限非商业用途', 'HMSOFT · CC BY-NC 4.0 · 19.7 MB'),
 };
 
-function installTools({ fs, FastDL, sha256File }) {
+function installTools({ fs, FastDL, sha256File, selfHosted = true }) {
   // model:list 在任务运行时也会调用。文件未变时复用已完成的校验。
   const verified = new Map();
   const fingerprint = (st, part) => [st.dev,st.ino,st.size,st.ctimeMs,st.mtimeMs,part.sha256].join('/');
@@ -84,28 +122,12 @@ function installTools({ fs, FastDL, sha256File }) {
     check();
     if (missing.length) {
       fs.mkdirSync(dir, { recursive: true });
+      const source = ModelSources.currentSource();
       const jobs = missing.map(f => {
         const dest = path.join(dir, f.path);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        const urls = [f.url];
-        // Source modules are locked to a Git commit AND a per-file digest.
-        // Some networks time out on raw.githubusercontent.com while larger
-        // HF assets download normally. Never send a token to the CDN.
-        const match = spec.id === 'tsumugi_chords' && f.url.match(
-          /^https:\/\/raw\.githubusercontent\.com\/(anime-song\/(?:Tsumugi-Chords|SheetSage2-Refined))\/([0-9a-f]{40})\/([\w./-]+)$/);
-        if (match && /^[0-9a-f]{64}$/.test(f.sha256) && !match[3].split('/').includes('..')) {
-          urls.unshift('https://cdn.jsdelivr.net/gh/'+match[1]+'@'+match[2]+'/'+match[3]);
-        }
-        if (spec.id === 'dettato' && f.url.startsWith('https://files.pythonhosted.org/packages/')) {
-          urls.push(f.url.replace('https://files.pythonhosted.org/', 'https://pypi.tuna.tsinghua.edu.cn/'));
-          urls.push(f.url.replace('https://files.pythonhosted.org/', 'https://mirrors.aliyun.com/pypi/'));
-        }
-        if ((['dettato','tsumugi_chords'].includes(spec.id) && f.url.startsWith('https://huggingface.co/')) ||
-            (spec.kind === 'gpt' && f.url.startsWith('https://huggingface.co/lj1995/GPT-SoVITS/resolve/'))) {
-          const mirror = f.url.replace('https://huggingface.co/', 'https://hf-mirror.com/');
-          if (channel === 'huggingface') urls.push(mirror);
-          else urls.unshift(mirror);
-        }
+        // 资源中心的模型包走自托管模型仓库双端；RVC 社区音色（selfHosted:false）保持上游直连
+        const urls = selfHosted ? packDownloadUrls(spec, f, { source, channel }) : [f.url];
         // Small configs share a host order. Probe the chosen route for
         // ranges on large weights only, with bounded per-file parallelism.
         return { urls, dest: dest + '.pending', expectSize: f.size, minSize: f.size, maxSize: f.size,
@@ -184,4 +206,4 @@ function installTools({ fs, FastDL, sha256File }) {
   return { inspect, download, valid, verifiedState };
 }
 
-module.exports = { registry, installTools };
+module.exports = { registry, installTools, packDownloadUrls };

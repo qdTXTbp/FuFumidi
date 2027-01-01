@@ -188,3 +188,33 @@ test('资源中心不再有「模型下载设置」卡片', () => {
   assert.ok(!res.includes('hfTokenVisible'));
   assert.match(res, /!await confirmModelDownload\(app,\s*m,\s*t\)[^;]*return;[\s\S]*bridge\.modelDownload\(m\.id,\s*undefined,\s*!!m\.termsRequired\)/);
 });
+
+test('补全缺失动画：ACE 卡片 / 模型中心 / 全局漏网浮层与菜单', () => {
+  const css = read('../src/styles/motion.css');
+  // 未被 <Transition> 包裹的遮罩 / 原生 dialog / 菜单补上进出场
+  for (const cls of ['.st-menu-mask', '.guide-mask', '.arr-ctx-mask', '.tk-menu-mask', '.fc-overlay', '.wp-card-mask', '.vm-scrim']) {
+    assert.ok(css.includes(cls), '遮罩名单应含 ' + cls);
+  }
+  for (const cls of ['.dot-dialog[open]', '.phrase-dialog[open]', '.lv-eject-menu[open]', '.vm-drawer']) {
+    assert.ok(css.includes(cls), '弹层卡片名单应含 ' + cls);
+  }
+  for (const cls of ['.al-menu', '.arr-popover', '.ns-pop', '.score-pop-wrap', '.track-color-pop']) {
+    assert.ok(css.includes(cls), '菜单弹出名单应含 ' + cls);
+  }
+  // 模型中心作曲卡片接入动效体系，并统一到项目 token（不再用不存在的 --text-1 / --ok）
+  const acec = read('../src/components/models/AceComposeModels.vue');
+  assert.ok(acec.includes('fu-reveal-up') && acec.includes('fu-pop-in') && acec.includes('fu-shimmer'));
+  assert.ok(acec.includes('--fu-i'), '三组件卡应错落入场');
+  assert.ok(!acec.includes('--text-1') && !acec.includes('--ok,'), '不再用无效颜色变量');
+  assert.ok(acec.includes('--t-ok') && acec.includes('--t-err'), '改用语义色 token');
+  // 模型中心页签内容 / 卡片入场与详情抽屉
+  const vm = read('../src/views/ViewModels.vue');
+  assert.ok(vm.includes('class="vm-tab-body"') && vm.includes(':key="curTab"'));
+  assert.ok(vm.includes('.vm-tab-body { animation: fu-reveal-up'));
+  assert.ok(vm.includes('.vm-grid {') && vm.includes('animation: fu-reveal-up'));
+  // 作曲页新增交互（药丸状态、自动时长淡变、操作区 / 错误框入场）
+  const vc = read('../src/views/ViewCompose.vue');
+  assert.ok(vc.includes('.ace-actions-extra {') && vc.includes('animation: fu-reveal-up'));
+  assert.ok(vc.includes('.ace-err-box {') && vc.includes('animation: fu-pop-in'));
+  assert.ok(vc.includes('.ace-range, .ace-range-marks { transition: opacity'));
+});

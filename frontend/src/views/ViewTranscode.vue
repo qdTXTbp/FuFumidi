@@ -15,7 +15,7 @@ import ViewScoreConvert from './ViewScoreConvert.vue';
 import { t } from '../core/i18n.js';
 const route = useRoute();
 const router = useRouter();
-const comps = { transcribe: ViewTranscribe, convert: ViewConvert, score: ViewScoreConvert, format: ViewFormat };
+const comps = { transcribe: ViewTranscribe, convert: ViewConvert, score: ViewScoreConvert, format: ViewFormat, compose: defineAsyncComponent(() => import('./ViewCompose.vue')) };
 const validTab = (id) => tabs.some(x => x.id === id);
 const tab = ref(validTab(String(route.query.tab || '')) ? String(route.query.tab) : tabs[0].id);
 const cur = computed(() => comps[tab.value]);
@@ -41,7 +41,7 @@ watch([() => route.path, () => route.query.tab], ([path,v]) => {
     </div>
     <CreationDesk v-if="creation.opened" @route="select"/>
     <div v-show="!creation.opened" class="group-body" :class="{ 'transcribe-host': tab === 'transcribe' }">
-      <KeepAlive :max="4"><component :is="cur" /></KeepAlive>
+      <KeepAlive :max="5"><component :is="cur" /></KeepAlive>
     </div>
   </div>
 </template>

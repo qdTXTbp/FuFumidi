@@ -58,7 +58,10 @@ export const TOPICS = Object.freeze({
     terms:["缓存","清理","存储","空间","磁盘","删除","cache","disk","storage","clean","キャッシュ","削除","容量"], related:["models","guide"]},
   generate: {title:"AI 创作助手",
     hint:"在创作助手里填入风格、速度和配器。也可选择已授权的音频进行转录。先核对发送内容和服务地址再运行。",
-    terms:["生成midi","ai生成","写歌","创作助手","生成音乐","ai作曲","compose","generate","作曲","自動作成"], related:["ai","transcribe"]},
+    terms:["生成midi","ai生成","写歌","创作助手","生成音乐","ai作曲","compose","generate","作曲","自動作成"], related:["ai","transcribe","ace"]},
+  ace: {title:"ACE 本机作曲",
+    hint:"在「创作 → 作曲」填写风格与歌词，可用自动时长，先写乐谱可先看 ABC。启动 ACE 服务后模型会常驻显存，生成完成自动加入音频曲库。",
+    terms:["ace","acemusic","本机作曲","本机生成","整曲生成","一句话写歌","自动时长","先写乐谱","ace music","local compose","ace作曲","ローカル作曲"], related:["generate","models","gpu"]},
   ai: {title:"AI 接入",
     hint:"在设置里开启 AI，选择兼容对话接口并保存地址和模型。专用 MIDI 接口与自备命令可以在创作助手中使用。",
     terms:["ai接入","api","密钥","接入","配置ai","ai设置","ai","provider","接口","設定","対話"], related:["generate","guide"]},
@@ -93,7 +96,7 @@ export function dotSuggestions(view,tab,hasMidi,hasAudio) {
   const group={
     music:hasAudio?['transcribe','cover','fonts','format']:['import','score','fonts','edit'],
     views:['edit','arrange','singer','cover'],
-    transcode:['transcribe','render','omr','format'],
+    transcode:['transcribe','render','omr','format','ace'],
     rhythm:['rhythm','fonts','import','gpu'],
     resources:['models','fonts','storage','gpu'],
   };
@@ -108,6 +111,7 @@ const routes=Object.freeze({
   storage:['resources','storage'],models:['resources','model'],render:['transcode','convert'],
   transcribe:['transcode','transcribe'],rhythm:['rhythm',''],edit:['views','edit'],arrange:['views','arrange'],
   cover:['views','cover'],singer:['views','singer'],score:['music','score'],music:['music','play'],
+  ace:['transcode','compose'],
 });
 export function dotAction(id,app,tasks) {
   if (id==='ai'||id==='gpu') {

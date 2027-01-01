@@ -60,7 +60,11 @@ function run(exe,args,{signal,timeout=15000,max=256*1024,onData}={}) {
       // In that case spawn cannot signal the child or emit an AbortError.
       if(signal?.aborted)return reject(signal.reason);
       if(failure) return reject(failure);
-      if(code!==0) return reject(Error('AUDIO_DECODE'));
+      if(code!==0){
+        // 解码失败必须留痕：stderr 尾部是定位 flac/容器兼容性的唯一线索。
+        try{console.error('[audio-probe] ffmpeg exit '+code+' :: '+String(stderr).slice(-600));}catch(_){/* 日志失败不影响结果 */}
+        return reject(Error('AUDIO_DECODE'));
+      }
       resolve({bytes:Buffer.concat(stdout),stderr});
     });
   });
