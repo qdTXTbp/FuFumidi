@@ -47,7 +47,9 @@ function fixture(t) {
   async function localFetch(url, { headers = {} } = {}) {
     if (url.endsWith('/manifest.json')) return new Response('{}');
     const bytes = payloads.get(url);
-    assert.ok(bytes, 'unexpected URL ' + url);
+    // 自托管双端候选（CNB / GitHub Release）在测试里没有资产 —— 按 404 回落上游，
+    // 与真实场景一致：自托管资产尚未上传时 FastDL 探测到 404 会自动落到兜底上游。
+    if (!bytes) return new Response('', { status: 404 });
     const [, a, b] = /^bytes=(\d+)-(\d*)$/.exec(headers.Range || '') || [];
     const start = Number(a || 0), end = b ? Math.min(+b + 1, bytes.length) : bytes.length;
     if (!b) transfers.push({ url, start }); // exclude bounded speed probes
