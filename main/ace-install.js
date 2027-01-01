@@ -19,7 +19,19 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-const RELEASE_BASE = 'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/';
+// 固定拉取 0.4.4：不跟随上游 `releases/latest`，避免上游发新版本后行为漂移或资产改名导致安装失败。
+// 需要升级时改这里（或临时用环境变量 FUFUMIDI_ACE_CLI_VERSION 覆盖，仅接受 x.y.z 形式的版本号）。
+const ACE_CLI_VERSION_PIN = '0.4.4';
+function aceCliVersion(env = process.env) {
+  const raw = String((env && env.FUFUMIDI_ACE_CLI_VERSION) || '').trim();
+  return /^v?\d+\.\d+\.\d+$/.test(raw) ? raw.replace(/^v/, '') : ACE_CLI_VERSION_PIN;
+}
+function releaseBase(env = process.env) {
+  return 'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v' + aceCliVersion(env) + '/';
+}
+function apiReleaseUrl(env = process.env) {
+  return 'https://api.github.com/repos/ACE-Music/ACE-Music-V1-Flash/releases/tags/v' + aceCliVersion(env);
+}
 const GIB = 1024 * 1024 * 1024;
 const DISK_NEED = { cli: 64 * 1024 * 1024, runtime: 4 * GIB, models: 10 * GIB };
 const SOURCES = new Set(['auto', 'modelscope', 'huggingface']);
@@ -46,9 +58,9 @@ function managedCliPath(dataRoot, platform = process.platform, arch = process.ar
   return path.join(managedBase(dataRoot), 'bin', asset ? asset.binary : (platform === 'win32' ? 'acemusic.exe' : 'acemusic'));
 }
 
-/** 官方 Release 资产候选地址（直连 + 应用统一的 GitHub 加速镜像）。 */
+/** 官方 Release 资产候选地址（固定版本直连 + 应用统一的 GitHub 加速镜像）。 */
 function cliReleaseUrls(assetName) {
-  const url = RELEASE_BASE + assetName;
+  const url = releaseBase() + assetName;
   let list = [url];
   try {
     const MS = require('./model-sources');
@@ -62,6 +74,21 @@ function cliReleaseUrls(assetName) {
 function parseSha256(text) {
   const m = String(text || '').match(/\b([a-f0-9]{64})\b/i);
   return m ? m[1].toLowerCase() : '';
+}
+
+/** 从 GitHub API 的 release 资产里取指定文件的 sha256 digest（`sha256:<hex>`）。 */
+function parseApiDigest(text, assetName) {
+  try {
+    const data = JSON.parse(String(text || ''));
+    const assets = Array.isArray(data && data.assets) ? data.assets : [];
+    const hit = assets.find((a) => a && a.name === assetName && typeof a.digest === 'string');
+    const m = hit && hit.digest.match(/^sha256:([a-f0-9]{64})$/i);
+    return m ? m[1].toLowerCase() : '';
+  } catch (e) { return ''; }
+}
+
+function hostOfUrl(url) {
+  try { return new URL(url).host.toLowerCase(); } catch (e) { return ''; }
 }
 
 /** 解析 acemusic download 的 stderr 进度行（已去 ANSI 亦可）。 */
@@ -313,28 +340,70 @@ async function findFile(root, name, depth) {
  *   runTool(exe, args, opts): 可替换的命令执行器（默认 runTool）
  */
 function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTool, platform = process.platform, arch = process.arch }) {
-  async function fetchChecksum(assetName, ctrl, guard) {
-    const urls = cliReleaseUrls(assetName + '.sha256');
-    let lastErr = null;
-    for (const url of urls) {
-      checkAbort(ctrl, guard);
-      try {
-        const linked = new AbortController();
-        const abort = () => { try { linked.abort(); } catch (e) { /* ignore */ } };
-        if (ctrl && ctrl.signal) {
-          if (ctrl.signal.aborted) linked.abort();
-          else ctrl.signal.addEventListener('abort', abort, { once: true });
-        }
-        const buf = await FastDL.downloadBuffer({ url, ctrl: linked, maxBytes: 4096, connectMs: 8000, stallMs: 8000 });
-        if (ctrl && ctrl.signal) ctrl.signal.removeEventListener('abort', abort);
-        const hash = parseSha256(buf.toString('utf8'));
-        if (hash) return hash;
-      } catch (e) {
-        lastErr = e;
-        checkAbort(ctrl, guard);
-      }
+  /**
+   * 并发向所有候选源取安装包校验值：直连 GitHub + 各加速镜像的 `.sha256` 文件，
+   * 外加 GitHub API release 资产的 `digest` 字段。最先返回有效 sha256 的源胜出，其余立即取消。
+   * （旧实现串行逐个等 8 秒超时：直连超时 + 几个失效镜像就会拖到 40~50 秒才失败，
+   *   且最终只报最后一个源的错误。并发竞速后总耗时 = 最快可用源的延迟，上限 = 单源超时。）
+   * @param {string[]} extraUrls 额外优先尝试的校验文件地址（如下载实际成功的那个镜像）
+   * @returns {Promise<{hash:string, sourceUrl:string}>} sourceUrl 为校验文件对应的安装包地址（API 来源为空）
+   */
+  async function fetchChecksum(assetName, ctrl, guard, extraUrls = []) {
+    const shaUrls = [];
+    for (const u of [...(extraUrls || []), ...cliReleaseUrls(assetName + '.sha256')]) {
+      if (u && !shaUrls.includes(u)) shaUrls.push(u);
     }
-    throw new Error('无法获取命令行校验文件：' + ((lastErr && lastErr.message) || 'network error'));
+    const jobs = shaUrls.map((url) => ({ url, kind: 'sha' }));
+    jobs.push({ url: apiReleaseUrl(), kind: 'api' });
+    let lastErr = null;
+    let winner = null;
+    let settled = false;
+    const cancels = [];
+    await new Promise((resolve) => {
+      let pending = jobs.length;
+      const finish = () => { if (!settled) { settled = true; resolve(); } };
+      const cancelAll = () => { for (const fn of cancels) { try { fn(); } catch (e) { /* 已结束 */ } } };
+      const tick = () => { if (pending <= 0) finish(); };
+      for (const job of jobs) {
+        const local = new AbortController();
+        let unlink = () => {};
+        if (ctrl && ctrl.signal) {
+          const onAbort = () => { try { local.abort(); } catch (e) { /* 已中止 */ } };
+          if (!ctrl.signal.aborted) {
+            ctrl.signal.addEventListener('abort', onAbort, { once: true });
+            unlink = () => { try { ctrl.signal.removeEventListener('abort', onAbort); } catch (e) { /* 清理失败不影响结果 */ } };
+          }
+        }
+        cancels.push(() => { unlink(); try { local.abort(); } catch (e) { /* 已中止 */ } });
+        if (ctrl && ctrl.signal && ctrl.signal.aborted) { pending -= 1; continue; }
+        const run = async () => {
+          const buf = await FastDL.downloadBuffer({
+            url: job.url, ctrl: local,
+            maxBytes: job.kind === 'api' ? 512 * 1024 : 4096,
+            connectMs: 10000, stallMs: 10000,
+          });
+          const text = buf.toString('utf8');
+          const hash = job.kind === 'api' ? parseApiDigest(text, assetName) : parseSha256(text);
+          if (!hash) return null;
+          return { hash, sourceUrl: job.kind === 'sha' ? job.url.replace(/\.sha256(?=$|\?)/i, '') : '' };
+        };
+        Promise.resolve().then(run).then((val) => {
+          pending -= 1;
+          if (settled) return;
+          if (val && val.hash) { winner = val; cancelAll(); finish(); return; }
+          tick();
+        }, (e) => {
+          pending -= 1;
+          lastErr = e || lastErr;
+          if (settled) return;
+          tick();
+        });
+      }
+      if (pending <= 0) finish();
+    });
+    checkAbort(ctrl, guard);
+    if (winner) return winner;
+    throw new Error('无法获取命令行校验文件（已尝试 ' + jobs.length + ' 个下载源）：' + ((lastErr && lastErr.message) || 'network error'));
   }
 
   async function extractBinary(archive, asset, outFile, workDir) {
@@ -369,29 +438,59 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
     const dir = path.join(base, 'downloads');
     fs.mkdirSync(dir, { recursive: true });
     const archive = path.join(dir, asset.name);
-    const expected = await fetchChecksum(asset.name, ctrl, guard);
-    let valid = false;
+    let expected = '';
+    let preferred = '';
+    let checksumErr = null;
     try {
-      valid = fs.statSync(archive).isFile() && (await sha256File(archive)).toLowerCase() === expected;
-    } catch (e) { valid = false; }
+      const chk = await fetchChecksum(asset.name, ctrl, guard);
+      expected = chk.hash;
+      preferred = chk.sourceUrl || '';
+    } catch (e) {
+      checkAbort(ctrl, guard);
+      // 校验文件暂时取不到时不直接失败：先让 FastDL 多源并行测速下载安装包，
+      // 下完再用「实际下载成功的那个源」补取一次校验值；仍取不到才报错。
+      checksumErr = e;
+    }
+    let valid = false;
+    if (expected) {
+      try {
+        valid = fs.statSync(archive).isFile() && (await sha256File(archive)).toLowerCase() === expected;
+      } catch (e) { valid = false; }
+    }
     if (!valid && fs.existsSync(archive)) {
       try { fs.unlinkSync(archive); } catch (e) { /* 覆盖下载会处理 */ }
     }
     if (!valid) {
       const urls = cliReleaseUrls(asset.name);
+      const prefer = preferred && urls.includes(preferred) ? preferred : urls[0];
+      let servedHost = '';
       await FastDL.downloadFast({
         urls,
         dest: archive,
-        preferredUrl: urls[0],
+        preferredUrl: prefer,
         headers: { 'user-agent': 'FuFumidi' },
         isUserAbort: guard,
         ctrl,
         label: asset.name,
         minSize: 1024 * 1024,
         maxSize: 256 * 1024 * 1024,
-        onProgress: (p) => report({ fraction: Math.max(0, Math.min(1, (Number(p.percent) || 0) / 100)), text: '下载 acemusic 命令行 ' + (Number(p.percent) || 0) + '%' }),
+        onProgress: (p) => {
+          if (p && p.host) servedHost = String(p.host).toLowerCase();
+          report({ fraction: Math.max(0, Math.min(1, (Number(p.percent) || 0) / 100)), text: '下载 acemusic 命令行 ' + (Number(p.percent) || 0) + '%' });
+        },
       });
       checkAbort(ctrl, guard);
+      if (!expected) {
+        const extra = servedHost ? cliReleaseUrls(asset.name + '.sha256').filter((u) => hostOfUrl(u) === servedHost) : [];
+        try {
+          const chk = await fetchChecksum(asset.name, ctrl, guard, extra);
+          expected = chk.hash;
+        } catch (e) {
+          checkAbort(ctrl, guard);
+          try { fs.unlinkSync(archive); } catch (err) { /* 校验不可用时不保留未验证安装包 */ }
+          throw checksumErr || e;
+        }
+      }
       const got = (await sha256File(archive)).toLowerCase();
       if (got !== expected) {
         try { fs.unlinkSync(archive); } catch (e) { /* 下次重下 */ }
@@ -535,11 +634,14 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
 module.exports = {
   SOURCES,
   DISK_NEED,
+  ACE_CLI_VERSION_PIN,
+  aceCliVersion,
   cliAssetFor,
   cliReleaseUrls,
   managedBase,
   managedCliPath,
   parseSha256,
+  parseApiDigest,
   parseDownloadProgress,
   defaultRuntimeRoot,
   aceConfigDir,

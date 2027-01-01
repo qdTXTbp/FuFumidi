@@ -210,7 +210,7 @@ test('安装编排：下载并校验 CLI，执行 setup 与模型下载，进度
   assert.ok(res.version.includes('0.4.4'));
 
   const fast = h.calls.fast[0];
-  assert.equal(fast.urls[0], 'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/acemusic-windows-amd64.zip');
+  assert.equal(fast.urls[0], 'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.4.4/acemusic-windows-amd64.zip', '默认锁定 0.4.4，不跟随 latest');
   assert.equal(fast.maxSize, 256 * 1024 * 1024);
   const progress = h.calls.tool.find((c) => c.args[0] === 'download');
   assert.ok(progress.args.includes('--source'));
@@ -299,4 +299,137 @@ test('runTool 可取消：abort 会结束子进程并返回 cancelled', async ()
   setTimeout(() => ctrl.abort(), 120);
   await assert.rejects(() => p, (e) => e.cancelled === true && e.code === 'ACE_CANCELLED');
   assert.ok(Date.now() - started < 8000, '取消应立即终止子进程');
+});
+
+test('parseApiDigest 从 release 资产的 digest 取 sha256', () => {
+  const hash = 'b'.repeat(64);
+  const body = JSON.stringify({ assets: [{ name: 'other.zip', digest: 'sha256:' + 'c'.repeat(64) }, { name: 'acemusic-windows-amd64.zip', digest: 'sha256:' + hash }] });
+  assert.equal(I.parseApiDigest(body, 'acemusic-windows-amd64.zip'), hash);
+  assert.equal(I.parseApiDigest(body, 'missing.zip'), '');
+  assert.equal(I.parseApiDigest('not json', 'acemusic-windows-amd64.zip'), '');
+});
+
+test('校验文件并发竞速：慢源/超时源不拖慢安装，且优先用取到校验值的镜像下载', async (t) => {
+  const root = tmpDir(t);
+  const dataRoot = path.join(root, 'data');
+  const archive = makeZip();
+  const archiveSha = sha(archive);
+  const FastDL = {
+    checkDiskSpace: () => ({ ok: true }),
+    downloadBuffer({ url }) {
+      // 直连与失效镜像迟迟不返回（模拟超时），只有 gh-proxy 镜像快速返回校验值
+      if (url.startsWith('https://gh-proxy.com/') && url.endsWith('.sha256')) {
+        return Promise.resolve(Buffer.from(archiveSha + '  acemusic-windows-amd64.zip\n'));
+      }
+      return new Promise(() => {}); // 永不返回，模拟连接挂起（应被竞速取消，不阻塞安装）
+    },
+    async downloadFast(req) {
+      this.last = req;
+      fs.mkdirSync(path.dirname(req.dest), { recursive: true });
+      fs.writeFileSync(req.dest, archive);
+      return { size: archive.length, total: archive.length };
+    },
+  };
+  const installer = I.createAceInstaller({
+    FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
+    runTool: async (exe, args) => {
+      if (args[0] === '--version') return { code: 0, stdout: 'acemusic 0.4.4', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    platform: 'win32', arch: 'x64',
+  });
+  const started = Date.now();
+  const res = await installer.install({
+    steps: ['cli'],
+    dirs: { cli: installer.managedCliPath() },
+    ctrl: new AbortController(), guard: { aborted: false },
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(res.ok, true);
+  assert.ok(elapsed < 3000, '不应等待慢源/超时源，实际耗时 ' + elapsed + 'ms');
+  assert.equal(FastDL.last.preferredUrl, 'https://gh-proxy.com/https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.4.4/acemusic-windows-amd64.zip',
+    '应把取到校验值的镜像排为首选下载源');
+});
+
+test('校验文件全部超时时仍继续下载，用下载成功的源补取校验值后完成安装', async (t) => {
+  const root = tmpDir(t);
+  const dataRoot = path.join(root, 'data');
+  const archive = makeZip();
+  const archiveSha = sha(archive);
+  let phase = 'before-download';
+  const FastDL = {
+    checkDiskSpace: () => ({ ok: true }),
+    downloadBuffer({ url }) {
+      if (url.endsWith('/latest') && phase === 'before-download') return Promise.reject(new Error('下载超时，请检查网络和代理，或更换下载源 (ETIMEDOUT)'));
+      if (phase === 'after-download' && url.startsWith('https://ghproxy.net/') && url.endsWith('.sha256')) {
+        return Promise.resolve(Buffer.from(archiveSha + '  acemusic-windows-amd64.zip\n'));
+      }
+      return Promise.reject(new Error('下载超时，请检查网络和代理，或更换下载源 (ETIMEDOUT)'));
+    },
+    async downloadFast(req) {
+      this.last = req;
+      req.onProgress?.({ host: 'ghproxy.net', percent: 50 });
+      fs.mkdirSync(path.dirname(req.dest), { recursive: true });
+      fs.writeFileSync(req.dest, archive);
+      phase = 'after-download';
+      req.onProgress?.({ percent: 100 });
+      return { size: archive.length, total: archive.length };
+    },
+  };
+  const installer = I.createAceInstaller({
+    FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
+    runTool: async (exe, args) => {
+      if (args[0] === '--version') return { code: 0, stdout: 'acemusic 0.4.4', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    },
+    platform: 'win32', arch: 'x64',
+  });
+  const res = await installer.install({
+    steps: ['cli'],
+    dirs: { cli: installer.managedCliPath() },
+    ctrl: new AbortController(), guard: { aborted: false },
+  });
+  assert.equal(res.ok, true);
+  assert.ok(fs.existsSync(installer.managedCliPath()));
+});
+
+test('下载成功但始终无法取得校验值时删除未验证安装包并报错', async (t) => {
+  const root = tmpDir(t);
+  const dataRoot = path.join(root, 'data');
+  const archive = makeZip();
+  const FastDL = {
+    checkDiskSpace: () => ({ ok: true }),
+    downloadBuffer: async () => { throw new Error('下载超时，请检查网络和代理，或更换下载源 (ETIMEDOUT)'); },
+    async downloadFast(req) {
+      fs.mkdirSync(path.dirname(req.dest), { recursive: true });
+      fs.writeFileSync(req.dest, archive);
+      return { size: archive.length, total: archive.length };
+    },
+  };
+  const installer = I.createAceInstaller({
+    FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
+    runTool: async () => ({ code: 0, stdout: 'acemusic 0.4.4', stderr: '' }),
+    platform: 'win32', arch: 'x64',
+  });
+  await assert.rejects(
+    () => installer.install({
+      steps: ['cli'],
+      dirs: { cli: installer.managedCliPath() },
+      ctrl: new AbortController(), guard: { aborted: false },
+    }),
+    /无法获取命令行校验文件/,
+  );
+  const leftover = path.join(dataRoot, 'ace-music', 'downloads', 'acemusic-windows-amd64.zip');
+  assert.equal(fs.existsSync(leftover), false, '未验证的安装包应删除');
+});
+
+test('ACE 命令行默认固定拉取 0.4.4（可用环境变量显式覆盖）', () => {
+  assert.equal(I.ACE_CLI_VERSION_PIN, '0.4.4');
+  assert.equal(I.aceCliVersion({}), '0.4.4');
+  assert.equal(I.aceCliVersion({ FUFUMIDI_ACE_CLI_VERSION: '0.5.1' }), '0.5.1');
+  assert.equal(I.aceCliVersion({ FUFUMIDI_ACE_CLI_VERSION: 'latest' }), '0.4.4', '不接受非版本号取值');
+  assert.equal(I.aceCliVersion({ FUFUMIDI_ACE_CLI_VERSION: '0.5.1;rm' }), '0.4.4');
+  const urls = I.cliReleaseUrls('acemusic-windows-amd64.zip');
+  assert.ok(urls[0].includes('/releases/download/v0.4.4/acemusic-windows-amd64.zip'));
+  assert.ok(urls.every((u) => !u.includes('/latest/') && (u.includes('/download/v0.4.4/') || u.includes('/latest/download/v0.4.4/'))), '镜像地址也应锁定 v0.4.4');
 });
