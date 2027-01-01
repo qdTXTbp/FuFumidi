@@ -22,7 +22,7 @@ function back() { try { app.setView('home'); } catch (e) { location.hash = '#/ho
       <button class="btn sm" @click="back">{{ t('返回') }}</button>
     </div>
 
-    <a href="https://acemusic.ai" style="color:inherit;font-size:14px;text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a>
+    <a href="https://acemusic.ai" style="color:inherit;font-size:var(--fs-lg);text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a>
       <LicenseDisclaimer />
 
     <div class="card about-card">
