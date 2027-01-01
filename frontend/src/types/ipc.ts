@@ -1453,6 +1453,8 @@ export interface AceResult {
   status?: number;
 }
 export interface AceInstallInfo {
+  precision?: string;
+  precisions?: {id:string;bytes:number;unique:number;remaining:number}[];
   cli: { ready: boolean; path: string; managed: boolean };
   runtime: { ready: boolean; external: boolean; dir: string };
   models: { ready: boolean; dir: string; missing: string[] };
@@ -1647,7 +1649,7 @@ export interface FuBridge {
   ace?: {
     status(): Promise<AceStatus>;
     config(patch: { cli?: string; models?: string; out?: string; endpoint?: string; abc2midi?: string; abc2xml?: string }): Promise<AceStatus>;
-    install(opts?: { source?: 'auto' | 'modelscope' | 'huggingface' }): Promise<AceResult & { already?: boolean; started?: boolean; steps?: string[]; install?: AceInstallInfo }>;
+    install(opts?: { precision?: 'auto' | 'int4' | 'int8' | 'bf16' | 'fp8' | 'mxfp8'; source?: 'auto' | 'cnb' | 'modelscope' | 'huggingface' }): Promise<AceResult & { already?: boolean; started?: boolean; steps?: string[]; install?: AceInstallInfo }>;
     installCancel(): Promise<AceResult & { idle?: boolean; stopping?: boolean }>;
     pickExisting(): Promise<AceExistingCheck>;
     useExisting(body: { dir: string }): Promise<AceResult & { dir?: string; check?: AceExistingCheck; install?: AceInstallInfo }>;

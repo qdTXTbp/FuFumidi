@@ -1,4 +1,6 @@
 <script setup>
+import AcePrecision from './AcePrecision.vue';
+function openAceCredit() { window.fuBridge?.openExternal('https://acemusic.ai'); }
 // 模型中心 · ACE Music V1 Flash 作曲组件下载卡。
 // 编排复用作曲页的安装器（main/ace-install.js）：命令行 / Python 运行环境 / 模型三步，
 // 主进程统一登记任务中心、支持取消与断点续装；本卡片只展示状态与触发。
@@ -16,6 +18,7 @@ const bridge = window.fuBridge;
 const status = ref(null);
 const busy = ref(false);
 const cancelling = ref(false);
+const precision = ref('');
 const source = ref('auto');
 let timer = null;
 
@@ -57,7 +60,7 @@ async function startInstall() {
   if (!bridge || !bridge.ace || busy.value || running.value) return;
   busy.value = true;
   try {
-    const r = await bridge.ace.install({ source: source.value });
+    const r = await bridge.ace.install({ source: source.value, precision: precision.value || install.value?.precision || 'auto' });
     if (!r || !r.ok) { toast(errorText(r), 'warn'); return; }
     if (r.already) toast(t('ACE Music 组件已就绪'));
     else toast(t('已开始安装 ACE Music，可在任务中心查看进度'));
@@ -94,7 +97,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
       <div class="acec-head">
         <div class="acec-badge"><Icon name="spark" :size="18" /></div>
         <div class="acec-title">
-          <strong>ACE Music V1 Flash</strong>
+          <strong><a href="https://acemusic.ai" style="color:inherit;text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a> V1 Flash</strong>
           <span class="acec-sub">{{ t('整曲作曲模型 · 写词成歌，支持翻唱与重编') }}</span>
         </div>
         <span v-if="online" class="acec-pill on">{{ t('服务运行中') }}</span>
@@ -113,8 +116,9 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
         </div>
       </div>
 
+      <AcePrecision v-model="precision" :info="install" :disabled="running || busy" />
       <p v-if="!ready && missingText" class="acec-need">{{ t('待安装') }}：{{ missingText }}</p>
-      <p v-if="!ready" class="acec-hint">{{ t('模型约 8–13 GB，由 acemusic 从所选模型源下载；已下载的部分会保留，重试即续装。') }}</p>
+
       <p v-if="install && install.dirs" class="acec-hint acec-ellipsis" :title="install.dirs.models">{{ t('安装位置') }}：{{ install.dirs.models }}</p>
 
       <div v-if="running" class="acec-progress">
@@ -125,14 +129,15 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
       </div>
       <p v-else-if="install && install.error" class="acec-err">{{ install.error }}</p>
 
-      <div v-if="!ready && !running" class="acec-actions">
+      <div v-if="!running && (!ready || (precision && precision !== install?.precision))" class="acec-actions">
         <select v-model="source" class="acec-select" :aria-label="t('模型下载源')">
           <option value="auto">{{ t('自动选择源') }}</option>
+          <option value="cnb">CNB</option>
           <option value="modelscope">{{ t('国内源 ModelScope') }}</option>
           <option value="huggingface">{{ t('国外源 Hugging Face') }}</option>
         </select>
         <button class="btn primary" :disabled="busy" @click="startInstall">
-          {{ busy ? t('正在启动安装…') : (missingText ? t('继续安装') : t('一键安装')) }}
+          {{ busy ? t('正在启动安装…') : (ready ? t('应用精度') : install?.cli?.ready ? t('继续安装') : t('一键安装')) }}
         </button>
       </div>
       <div v-else-if="ready" class="acec-actions">
@@ -145,7 +150,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
 
 <style scoped>
 .acec-page { padding: var(--sp-3) var(--sp-4) var(--sp-6); overflow: auto; }
-.acec-card { border: 1px solid var(--hairline); background: var(--surface-soft); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); max-width: 860px;
+.acec-card { border: 1px solid var(--hairline); background: var(--surface); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); max-width: 1024px; margin: 0 auto;
   transition: border-color var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)),
               box-shadow var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease));
   animation: fu-reveal-up var(--spring-dur-base, var(--dur-base)) var(--spring-ease-base, var(--ease)) backwards; }
@@ -191,7 +196,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
 .acec-step { font-size: var(--fs-sm); color: var(--text); flex: none; font-variant-numeric: tabular-nums; }
 .acec-step-text { font-size: var(--fs-xs); color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
 .acec-err { margin: 0; font-size: var(--fs-sm); color: var(--t-err); animation: fu-reveal-up var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-base, var(--ease)) backwards; }
-.acec-actions { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; animation: fu-reveal-up var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-base, var(--ease)) backwards; }
+.acec-actions { border-top:1px solid var(--hairline);padding-top:14px;justify-content:flex-end;display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; animation: fu-reveal-up var(--spring-dur-fast, var(--dur-fast)) var(--spring-ease-base, var(--ease)) backwards; }
 .acec-select { border: 1px solid var(--hairline); background: var(--surface); color: var(--text); border-radius: var(--r-md); padding: 7px 10px; font-size: var(--fs-sm); }
 .acec-okline { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text2); margin-right: auto; }
 @media (max-width: 900px) { .acec-comps { grid-template-columns: 1fr; } }

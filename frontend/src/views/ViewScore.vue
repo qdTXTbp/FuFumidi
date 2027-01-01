@@ -67,17 +67,17 @@ const fontSz = ref(22);
 const follow = ref(true);
 const zoom = ref(0.55);
 const opts = reactive({
-  grid:false, multi:false, density:'normal', beams:true, chords:true, tidy:false,
+  grid:false, multi:false, density:'normal', beams:true, chords:true, tidy:false, hideEmpty:true,
   paper:false, cursor:true,
   tuning:'standard', capo:0, position:'auto', fold:true, fixed:false, lyrics:true,
 });
 const focusReading = ref(false);
-const notation = computed(() => ({ beams:opts.beams, chords:opts.chords, tidy:opts.tidy }));
+const notation = computed(() => ({ beams:opts.beams, chords:opts.chords, tidy:opts.tidy, hideEmpty:mode.value==='score' && opts.hideEmpty }));
 const readingPrefs = computed(() => ({
   density:opts.density, fixed:opts.fixed, lyrics:opts.lyrics, tuning:opts.tuning,
   capo:opts.capo, position:opts.position, fold:opts.fold,
 }));
-const engravingPrefs = computed(() => [opts.density, opts.beams, opts.chords, opts.tidy,
+const engravingPrefs = computed(() => [opts.density, opts.beams, opts.chords, opts.tidy, opts.hideEmpty,
   isStaffLike.value ? '' : JSON.stringify(readingPrefs.value)].join('/'));
 const handMode = ref('auto');
 const splitPitch = ref(null);
@@ -204,6 +204,7 @@ const previewOpen = ref(false);
 const previewBusy = ref(false);
 const previewPages = ref([]);
 const previewIdx = ref(0);
+const previewFitPage = ref(false);
 const previewDialog = ref(null), splitDialog = ref(null);
 const splitOpen = ref(false);
 const splitContent = ref(null);
@@ -969,6 +970,7 @@ async function previewScore() {
   // Native SVG preview keeps glyphs crisp and avoids rasterizing an entire
   // book before showing its first page. Rasterize only on print / PDF / PNG.
   clearPreview();
+  previewFitPage.value=false;
   previewSource=lastNotation;
   previewPages.value=new Array(svgs.length);
   previewIdx.value=Math.min(page.value,svgs.length-1);
@@ -1273,6 +1275,7 @@ onBeforeUnmount(() => {
               <label><input type="checkbox" v-model="opts.grid" />{{ t('按拍网格') }}</label>
               <label><input type="checkbox" v-model="opts.cursor" />{{ t('小节光标') }}</label>
               <label><input type="checkbox" v-model="opts.paper" />{{ t('纸张底色') }}</label>
+              <label v-if="mode==='score' && fullScoreParts>1"><input type="checkbox" v-model="opts.hideEmpty" />{{ t('隐藏空谱表') }}</label>
               <label v-if="isStaffLike"><input type="checkbox" v-model="opts.tidy" />{{ t('整理节奏') }}</label>
               <label v-if="!isStaffLike"><input type="checkbox" v-model="opts.lyrics" />{{ t('歌词对位') }}</label>
               <label v-if="!isStaffLike"><input type="checkbox" v-model="opts.multi" />{{ t('多轨显示') }}</label>
@@ -1408,6 +1411,7 @@ onBeforeUnmount(() => {
         <div class="pv-head">
           <div class="pv-title"><b>{{ t('乐谱分页预览') }}</b><small v-if="previewPages.length" aria-live="polite">{{ previewIdx + 1 }} / {{ previewPages.length }}</small></div>
           <div class="pv-head-actions">
+            <button class="btn sm" @click="previewFitPage = !previewFitPage">{{ previewFitPage ? t('适应宽度') : t('查看整页') }}</button>
             <button v-if="exporting" ref="previewCancel" class="btn sm" @click="cancelPageTask">{{ exportStatus }} · {{ t('取消') }}</button>
             <button class="btn sm" data-score-export :disabled="exporting || !previewPages.length" @click="exportPdf(false)">PDF</button>
             <button class="btn sm primary" data-score-export :disabled="exporting || !previewPages.length" @click="exportPdf(true)">{{ t('打印乐谱') }}</button>
@@ -1421,7 +1425,7 @@ onBeforeUnmount(() => {
           <div v-else-if="!previewPages.length" class="score-empty">{{ t('没有可预览的乐谱页') }}</div>
           <div v-else class="pv-viewer">
             <button class="pv-arrow" :disabled="previewIdx === 0" @click="previewStep(-1)" :aria-label="t('上一页')" :title="t('上一页')"><Icon name="back" :size="18" /></button>
-            <div class="pv-paper"><img :src="previewPages[previewIdx]" :alt="t('乐谱')+' '+(previewIdx+1)" /></div>
+            <div :key="previewIdx" class="pv-paper" :class="{ fit:previewFitPage }" tabindex="0" :aria-label="t('乐谱分页预览')"><img :src="previewPages[previewIdx]" :alt="t('乐谱')+' '+(previewIdx+1)" /></div>
             <button class="pv-arrow" :disabled="previewIdx >= previewPages.length - 1" @click="previewStep(1)" :aria-label="t('下一页')" :title="t('下一页')"><Icon name="forward" :size="18" /></button>
           </div>
         </div>
@@ -1652,7 +1656,10 @@ onBeforeUnmount(() => {
 :deep(.split-body .note:hover) { color:var(--accent); }
 
 /* 乐谱分页预览：单页查看 + 缩略图条 */
-.pv-viewer-card { width: min(1080px, 96vw); max-height: 92vh; }
+.pv-overlay .pv-viewer-card { width: min(1440px, 96vw); height: 92dvh; max-height: 100%; background: var(--canvas) !important; }
+.pv-viewer-card .pv-body { min-height:0; overflow:hidden; }
+.pv-viewer-card .pv-head { flex-wrap:wrap; gap:var(--sp-2); }
+.pv-viewer-card .pv-title { white-space:nowrap; }
 .pv-title { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
 .pv-title small { color: var(--text3); font-family: var(--font-num); font-size: var(--fs-xs); }
 .pv-head-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap:wrap; justify-content:flex-end; }
@@ -1664,15 +1671,17 @@ onBeforeUnmount(() => {
   .score-pop { max-height:min(45dvh,360px); }
 }
 .pv-viewer { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: 14px 8px; background: color-mix(in srgb, var(--canvas) 60%, transparent); border-radius: var(--r-md); }
-.pv-paper { flex: 1; min-width: 0; height: 100%; max-height: 66vh; display: flex; align-items: center; justify-content: center; overflow: auto; background: #fff; border-radius: var(--r-sm); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 10px; } /* ui-tokens-allow 分页预览纸面（导出所见即所得，固定纸白） */
-.pv-paper img { max-width: 100%; max-height: 64vh; width: auto; height: auto; object-fit: contain; display: block; }
+.pv-paper { flex: 1; min-width: 0; height: 100%; min-height:0; box-sizing:border-box; overflow:auto; overscroll-behavior:contain; background: #fff; border-radius: var(--r-sm); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 10px; } /* ui-tokens-allow 分页预览纸面（导出所见即所得，固定纸白） */
+.pv-paper img { width: 100%; height: auto; max-height:none; display:block; }
+.pv-paper.fit img { height:100%; object-fit:contain; }
+.pv-paper:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .pv-arrow { flex: none; width: 34px; height: 46px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--text2); display: grid; place-items: center; cursor: pointer; }
 .pv-arrow:hover:not(:disabled) { color: var(--accent-sky); border-color: color-mix(in srgb, var(--accent-sky) 35%, var(--hairline)); }
 .pv-arrow:disabled { opacity: .3; cursor: default; }
 .pv-thumbs { flex: none; display: flex; gap: var(--sp-2); overflow-x: auto; padding: 8px 2px 2px; }
-.pv-thumb { position: relative; width: 74px; height: 100px; flex: none; padding: 0; border: 1px solid var(--hairline); border-radius: var(--r-sm); overflow: hidden; background: #fff; cursor: pointer; opacity: .72; } /* ui-tokens-allow 缩略图纸面 */
+.pv-thumb { position: relative; width: 74px; height: clamp(42px, 10vh, 100px); flex: none; padding: 0; border: 1px solid var(--hairline); border-radius: var(--r-sm); overflow: hidden; background: #fff; cursor: pointer; opacity: .72; } /* ui-tokens-allow 缩略图纸面 */
 .pv-thumb.on { border-color: var(--accent-sky); opacity: 1; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-sky) 35%, transparent); }
-.pv-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pv-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .pv-thumb span { position: absolute; right: 3px; bottom: 3px; min-width: 16px; height: 16px; line-height: 16px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--canvas) 72%, transparent); color: var(--text2); font: var(--fs-xs) var(--font-num); text-align: center; }
 
 </style>

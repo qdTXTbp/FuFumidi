@@ -129,8 +129,47 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
   const transports = [];
   const nf = nodeFetch || (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   if (nf) transports.push({ id: 'node', fetch: nf });
-  if (net && typeof net.fetch === 'function') transports.push({ id: 'chromium', fetch: (u, o) => net.fetch(u, o) });
+  // Electron net.fetch rejects manual redirects instead of returning the
+  // Location header. Recover one hop only. download-policy still checks
+  // protocol, credentials, header scope and the total redirect limit.
+  async function chromiumFetch(url, options) {
+    try { return await net.fetch(url,options); }
+    catch (error) {
+      if (!/redirect was cancel+ed/i.test(error.message) || !net.request ||
+          options.redirect!=='manual' || options.signal.aborted) throw error;
+      return new Promise((resolve,reject)=>{
+        const req=net.request({url,method:'GET',redirect:'manual',credentials:'omit',useSessionCookies:false});
+        for (const [k,v] of Object.entries(options.headers||{})) req.setHeader(k,v);
+        let ended=false;
+        const stop=(err,redirect)=>{
+          if(ended)return;
+          ended=true;
+          options.signal.removeEventListener('abort',abort);
+          if(err)reject(err);else resolve(redirect);
+          req.abort();
+        };
+        const abort=()=>stop(cancelledError());
+        req.on('error',err=>stop(err));
+        req.once('redirect',(status,_method,location)=>{
+          if(!location)return stop(error);
+          stop(null,{status,headers:new Headers({location})});
+        });
+        req.once('response',()=>stop(error));
+        // Electron may close the request writable before delivering the redirect.
+        options.signal.addEventListener('abort',abort,{once:true});
+        if(options.signal.aborted)abort();else req.end();
+      });
+    }
+  }
+  if (net && typeof net.fetch === 'function') transports.push({ id: 'chromium', fetch: chromiumFetch });
   if (!transports.length) throw new Error('fast-download 需要至少一个 fetch 实现（Node 或 Chromium）');
+  // Keep measured preferences local to each host. Node uses the direct
+  // route, Chromium follows the system network configuration.
+  const routes = new Map();
+  function rememberRoute(url, id) {
+    if (routes.size >= 128) routes.delete(routes.keys().next().value);
+    routes.set(hostOf(url), {id, until:Date.now()+90000});
+  }
   const _fails = {};
   let _prefer = transports[0].id;
   const pickTransports = () => (transports.length < 2 ? transports.slice() : (transports[0].id === _prefer ? transports.slice() : transports.slice().reverse()));
@@ -188,10 +227,10 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
   }
 
   // 小型、需整体校验后才能落盘的文件。仅发出一次业务请求，不对计数接口做 Range 探测。
-  async function downloadBuffer({ url, headers, ctrl, maxBytes, onProgress, connectMs, stallMs }) {
+  async function downloadBuffer({ url, headers, ctrl, maxBytes, onProgress, connectMs, stallMs, transport }) {
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('Invalid byte limit');
     if (ctrl?.signal.aborted) throw cancelledError();
-    const stream = await fetchGuarded(url, { headers, ctrl, connectMs, stallMs, readErrorBody: true });
+    const stream = await fetchGuarded(url, { headers, ctrl, connectMs, stallMs, readErrorBody: true, transport });
     const { res, reader, srcCtrl } = stream;
     const abort = () => { srcCtrl.abort(); void reader.cancel().catch(() => {}); };
     ctrl?.signal.addEventListener('abort', abort, { once: true });
@@ -257,13 +296,15 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     return { res: r, srcCtrl };
   }
 
-  async function fetchGuarded(url, { headers, ctrl, connectMs = 30000, stallMs = 30000, readErrorBody = false } = {}) {
-    const list = pickTransports();
+  async function fetchGuarded(url, { headers, ctrl, connectMs = 30000, stallMs = 30000, readErrorBody = false, transport } = {}) {
+    const hint=routes.get(hostOf(url));
+    const list=transport ? transports.filter(t=>t.id===transport) : pickTransports();
+    if (!transport && hint?.until>Date.now() && list[1]?.id===hint.id) list.reverse();
     let lastErr = null;
     for (const t of list) {
       try {
         const { res, srcCtrl } = await fetchOnce(t, url, { headers, ctrl, connectMs, readErrorBody });
-        recordOk(t.id);
+        if (!transport) recordOk(t.id);
         const raw = res.body.getReader();
         let lastData = Date.now(), stalled=false;
         const watchdog = setInterval(() => {
@@ -279,6 +320,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
               return o;
             } catch(error) {
               if(ctrl?.signal.aborted)throw cancelledError();
+              if (!transport && list.length>1) rememberRoute(url,list.find(x=>x!==t).id);
               throw stalled ? policy.diagnostic({code:'ETIMEDOUT'}) : policy.diagnostic(error);
             }
           },
@@ -297,8 +339,11 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
         lastErr = e;
         // 用户取消：不再换传输层，直接抛给上层（上层据此判 cancelled）
         if (ctrl?.signal.aborted) throw cancelledError();
-        if (e.status) throw e;
-        recordFail(t.id);
+        if (e.status && e.status!==407 && e.status<500) throw e;
+        if (!transport) {
+          recordFail(t.id);
+          if (list.length>1) rememberRoute(url,list.find(x=>x!==t).id);
+        }
       }
     }
     throw lastErr || new Error('HTTP 请求失败（所有传输通道均不可用）');
@@ -362,7 +407,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     const list = [...new Set((urls || []).filter(Boolean))];
     if (!list.length) return [];
     const fast = !!o.fastStart && list.length > 1;
-    const key = (fast ? 'quick|' + (o.expectSize || 0) + '|' : '') + list.join('|');
+    const key = (o.measureRoutes?'dual|':'') + (fast ? 'quick|' + (o.expectSize || 0) + '|' : '') + list.join('|');
     const hit = _rankCache.get(key);
     if (o.useCache !== false && hit && Date.now() - hit.at < RANK_TTL_MS) return hit.ranked;
     const probeBytes = fast && o.expectSize ? Math.min(384 * 1024, o.expectSize) : PROBE_BYTES;
@@ -370,11 +415,11 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     const stopProbes = () => probeCtrl.abort();
     if (ctrl?.signal.aborted) return [];
     if (fast) ctrl?.signal.addEventListener('abort', stopProbes, { once: true });
-    const probe = async (u) => {
+    const probe = async (u,transport) => {
       const t0 = Date.now();
       const gd = await fetchGuarded(u, {
         headers: { 'user-agent': UA_DEFAULT, Range: 'bytes=0-' + (probeBytes - 1) },
-        ctrl: probeCtrl, connectMs: 8000, stallMs: 10000,
+        ctrl: probeCtrl, transport, connectMs: 8000, stallMs: 10000,
       });
       try {
         let got = 0;
@@ -396,17 +441,19 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
           }
         }
         const ms = Math.max(1, Date.now() - t0);
-        return { url: u, mbps: (got / ms) * 1000 / 1048576, total, ranged, firstByteMs:ms, etag:gd.res.headers.get('etag') || '' };
+        return { url: u, transport:gd.transport, mbps: (got / ms) * 1000 / 1048576, total, ranged, firstByteMs:ms, etag:gd.res.headers.get('etag') || '' };
       } finally { try { gd.cleanup(); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } }
     };
     // Stop a stalled runner-up only after a complete, usable sample. Retain
     // interrupted URLs for real retries, without ranking them as measured.
     let grace = null, shortCircuit = false, settled;
     try {
-      settled = await Promise.all(list.map(async (u) => {
+      const probes = o.measureRoutes && transports.length>1
+        ? list.flatMap(u=>transports.map(t=>[u,t.id])) : list.map(u=>[u]);
+      settled = await Promise.all(probes.map(async ([u,transport]) => {
         try {
-          const r = await probe(u);
-          if (fast && !grace && r.mbps >= (o.expectSize ? 0.075 : 1) && r.total >= (o.minSize || 1) &&
+          const r = await probe(u,transport);
+          if (fast && !grace && (r.mbps >= (o.expectSize ? 0.075 : 1) || (o.measureRoutes && o.expectSize <= probeBytes && r.total===o.expectSize && r.mbps>0)) && r.total >= (o.minSize || 1) &&
               (!o.expectSize || r.total === o.expectSize) && (!o.maxSize || r.total <= o.maxSize)) {
             grace = setTimeout(() => { shortCircuit = true; stopProbes(); }, r.mbps >= 1 ? 450 : 900);
           }
@@ -422,6 +469,15 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     if (ctrl?.signal.aborted) return [];
     const ranked = settled.filter((r) => r.mbps > 0).sort((a, b) => b.mbps - a.mbps);
     if (shortCircuit) ranked.push(...settled.filter(r => r.interrupted));
+    if (o.measureRoutes) {
+      const seen=new Set(), hosts=new Set();
+      for(let i=0;i<ranked.length;){
+        const r=ranked[i], host=hostOf(r.url);
+        if(seen.has(r.url)){ranked.splice(i,1);continue;}
+        if(r.mbps>0 && !hosts.has(host)){rememberRoute(r.url,r.transport);hosts.add(host);}
+        seen.add(r.url);i++;
+      }
+    }
     if (ranked.length) _rankCache.set(key, { at: Date.now(), ranked });
     return ranked;
   }
@@ -518,7 +574,13 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     if(expectedSha256 && !/^[0-9a-f]{64}$/i.test(expectedSha256))throw Error('下载清单的 SHA256 无效');
     const abortObj = isUserAbort || {};
     const head = { 'user-agent': UA_DEFAULT, ...(headers || {}) };
-    const report = (p) => { try { onProgress && onProgress({ host: '', label, ...p }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } };
+    let lastBytes = 0;
+    const report = (p) => {
+      if (Number.isFinite(p.received)) lastBytes = p.received;
+      if (p.phase === 'retry' && p.received == null && expectSize) {
+        p = {...p, received:lastBytes, total:expectSize, speed:0};
+      }
+      try { onProgress && onProgress({ host: '', label, ...p }); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } } };
 
     const candidates = [...new Set((urls || []).filter(Boolean))];
     if (!candidates.length) throw new Error('没有可用的下载源');
@@ -539,6 +601,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
       const sole = candidates.length === 1;
       const bytesAt = checkFile;
       const sequential = expectSize ? bytesAt(dest + '.part') : 0;
+      if (sequential && sequential <= expectSize && resumeKey) lastBytes = sequential;
       // Prefer the most complete compatible cache. A failed probe on a
       // previous launch can leave a short sequential fallback alongside
       // completed segments. Never downgrade to that smaller prefix.
@@ -577,7 +640,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
         report({ phase: 'ranked', host: hostOf(ranked[0].url), sources: ranked.length, text: '沿用已测速的源顺序' });
       } else {
         report({ phase: 'probe', text: '正在测速选择最快的下载源…' });
-        ranked = await rankMirrors(candidates, ctrl, { useCache: !noProbe, fastStart: true, expectSize, minSize, maxSize }).catch(() => []);
+        ranked = await rankMirrors(candidates, ctrl, { useCache: !noProbe, fastStart: true, measureRoutes:opts.measureRoutes, expectSize, minSize, maxSize }).catch(() => []);
         checkStop();
         if (!ranked.length) ranked = candidates.map((u) => ({ url: u, mbps: 0, total: 0, ranged: knownRanges }));
         else if (resumeKey) {
@@ -627,7 +690,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
       }
 
       // ---- ③ 单连接 + 断点续传（兜底 / 小文件 / 源不支持 Range）----
-      const result = await runSingle({ order, dest, total, resumeKey, expectedSha256, expectSize: expectSize || (maxSize ? total : 0), label, head, minSize, report, checkStop, stopped, ctrl });
+      const result = await runSingle({ order, measured: opts.measureRoutes ? ranked : null, dest, total, resumeKey, expectedSha256, expectSize: expectSize || (maxSize ? total : 0), label, head, minSize, report, checkStop, stopped, ctrl });
       if (resumeKey || !singleStream) cleanDownloadParts(dest);
       return result;
     } catch(error) {
@@ -688,7 +751,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
     }
 
     let lastSend = 0, lastT = 0, lastR = 0, speed = 0;
-    let lastHost = hostOf(order[0]);
+    let lastHost = hostOf(order[0]), lastTransport = '';
     const sendP = (done) => {
       const now = Date.now();
       if (!done && now - lastSend < 250) return;
@@ -698,7 +761,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
         else if (now - lastT >= 400) { speed = ((downloaded - lastR) / (now - lastT)) * 1000; lastT = now; lastR = downloaded; }
       }
       const pct = total ? Math.min(99, Math.round(downloaded / total * 100)) : 0;
-      report({ received: downloaded, total, percent: pct, speed, host: lastHost, segmented: segCount, label, done: !!done });
+      report({ received: downloaded, total, percent: pct, speed, host: lastHost, transport:lastTransport, segmented: segCount, label, done: !!done });
     };
     sendP(false);
 
@@ -741,7 +804,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
             throw new Error('分段长度超限');
           }
           downloaded += value.length;
-          lastHost = hostOf(url);
+          lastHost = hostOf(url); lastTransport=gd.transport;
           sendP(false);
           const writeStart = Date.now();
           await Promise.race([errP, new Promise((res2, rej2) => ws.write(value, (err) => (err ? rej2(err) : res2())))]);
@@ -910,7 +973,7 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
   // ============================================================
   // 单连接 + 断点续传（兜底路径）
   // ============================================================
-  async function runSingle({ order, dest, total, resumeKey, expectedSha256, expectSize, label, head, minSize, report, checkStop, stopped, ctrl }) {
+  async function runSingle({ order, measured, dest, total, resumeKey, expectedSha256, expectSize, label, head, minSize, report, checkStop, stopped, ctrl }) {
     const part = dest + '.part';
     const meta = part+'.meta';
     const blocked = new Set();
@@ -1023,14 +1086,15 @@ module.exports = function createFastDownload({ net, fs, path, nodeFetch }) {
               sampleAt = now; sampleBytes = received;
             }
             if (now - lastSend >= 250 || received === totalSize) {
-              report({ received, total: totalSize, speed, host: hostOf(url), segmented: 1, label });
+              report({ received, total: totalSize, percent: totalSize ? 100 * received / totalSize : undefined, speed, host: hostOf(url), transport:gd.transport, segmented: 1, label });
               lastSend = now;
             }
 
             if (now - winT >= 3000) {
               const bps = ((received - winB) / (now - winT)) * 1000;
               winT = now; winB = received;
-              if (now - t0 > LOW_WARMUP_MS && order.length > 1 && bps > 0 && bps < LOW_BPS) {
+              if (now - t0 > LOW_WARMUP_MS && order.length > 1 && bps > 0 && bps < LOW_BPS &&
+                  (!measured || measured.some(r => r.url !== url && urls.includes(r.url) && r.mbps * 1048576 > bps * 1.3))) {
                 if (!lowSince) lowSince = now;
                 else if (now - lowSince >= 6000) {
                   try { reader.cancel('slow'); } catch (_) { try { require('./log').write('WARN', 'optional failure', String((_ && _.stack) || _)); } catch (_) { /* log failure ignored */ } }

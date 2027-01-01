@@ -183,7 +183,7 @@ function makeHarness(t, { tamper = false, setupAware } = {}) {
     }
     throw new Error('unexpected tool args: ' + args.join(' '));
   };
-  const installer = I.createAceInstaller({
+  const installer = I.createAceInstaller({cliLock:{},
     FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
     runTool, platform: 'win32', arch: 'x64',
   });
@@ -267,7 +267,7 @@ test('运行环境准备失败与模型不完整都应报错且保留已下内�
       return { code: 0, stdout: '', stderr: '' };
     },
   });
-  shortModels.installer = I.createAceInstaller({
+  shortModels.installer = I.createAceInstaller({cliLock:{},
     FastDL: {
       checkDiskSpace: () => ({ ok: true }),
       downloadBuffer: async () => Buffer.from(shortModels.archiveSha + '  x'),
@@ -330,7 +330,7 @@ test('校验文件并发竞速：慢源/超时源不拖慢安装，且优先用�
       return { size: archive.length, total: archive.length };
     },
   };
-  const installer = I.createAceInstaller({
+  const installer = I.createAceInstaller({cliLock:{},
     FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
     runTool: async (exe, args) => {
       if (args[0] === '--version') return { code: 0, stdout: 'acemusic 0.4.4', stderr: '' };
@@ -376,7 +376,7 @@ test('校验文件全部超时时仍继续下载，用下载成功的源补取�
       return { size: archive.length, total: archive.length };
     },
   };
-  const installer = I.createAceInstaller({
+  const installer = I.createAceInstaller({cliLock:{},
     FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
     runTool: async (exe, args) => {
       if (args[0] === '--version') return { code: 0, stdout: 'acemusic 0.4.4', stderr: '' };
@@ -393,7 +393,7 @@ test('校验文件全部超时时仍继续下载，用下载成功的源补取�
   assert.ok(fs.existsSync(installer.managedCliPath()));
 });
 
-test('下载成功但始终无法取得校验值时删除未验证安装包并报错', async (t) => {
+test('校验源不可用时缓存安装包，重试校验成功后才允许解压', async (t) => {
   const root = tmpDir(t);
   const dataRoot = path.join(root, 'data');
   const archive = makeZip();
@@ -406,7 +406,7 @@ test('下载成功但始终无法取得校验值时删除未验证安装包并�
       return { size: archive.length, total: archive.length };
     },
   };
-  const installer = I.createAceInstaller({
+  const installer = I.createAceInstaller({cliLock:{},
     FastDL, sha256File: fakeSha, dataRoot: () => dataRoot,
     runTool: async () => ({ code: 0, stdout: 'acemusic 0.4.4', stderr: '' }),
     platform: 'win32', arch: 'x64',
@@ -420,7 +420,12 @@ test('下载成功但始终无法取得校验值时删除未验证安装包并�
     /无法获取命令行校验文件/,
   );
   const leftover = path.join(dataRoot, 'ace-music', 'downloads', 'acemusic-windows-amd64.zip');
-  assert.equal(fs.existsSync(leftover), false, '未验证的安装包应删除');
+  assert.ok(fs.existsSync(leftover));
+  assert.equal(fs.existsSync(installer.managedCliPath()),false);
+  FastDL.downloadFast=()=>assert.fail('已缓存，不应重新下载');
+  FastDL.downloadBuffer=async()=>({ok:true,status:206,bytes:Buffer.from(sha(archive))});
+  const res=await installer.install({steps:['cli'],dirs:{cli:installer.managedCliPath()},ctrl:new AbortController(),guard:{aborted:false}});
+  assert.ok(res.ok);
 });
 
 test('ACE 命令行默认固定拉取 0.4.4（可用环境变量显式覆盖）', () => {
@@ -432,4 +437,17 @@ test('ACE 命令行默认固定拉取 0.4.4（可用环境变量显式覆盖）'
   const urls = I.cliReleaseUrls('acemusic-windows-amd64.zip');
   assert.ok(urls[0].includes('/releases/download/v0.4.4/acemusic-windows-amd64.zip'));
   assert.ok(urls.every((u) => !u.includes('/latest/') && (u.includes('/download/v0.4.4/') || u.includes('/latest/download/v0.4.4/'))), '镜像地址也应锁定 v0.4.4');
+});
+
+test('Flash CNB uses the selected LM and a pinned manifest with upstream fallback',()=>{
+  const {plan}=require('../main/ace-flash');
+  for(const p of ['bf16','int8','int4','fp8','mxfp8']){
+    const files=plan(p,'cnb');
+    for(const key of ['LICENSE','NOTICE','LICENSE-APACHE-2.0.txt','dit/weights.safetensors','decoder/weights.safetensors',
+      (p==='bf16'?'lm':'lm-'+p)+'/model.safetensors'])assert.ok(files.some(x=>x.key===key));
+    assert.equal(files.filter(x=>x.key.endsWith('/model.safetensors')).length,1);
+    assert.ok(files.every(x=>x.urls.length===1 && new URL(x.urls[0]).hostname==='cnb.cool' && /^[a-f0-9]{64}$/.test(x.sha256)));
+  }
+  assert.equal(plan('int8','auto').find(f=>f.key==='dit/config.json').urls.length,3);
+  assert.throws(()=>plan('../../test','auto'));
 });

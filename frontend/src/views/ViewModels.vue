@@ -364,14 +364,14 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
               <i></i>{{stateOf(m)==='active' ? (prog[m.id].percent || 0)+'%' : stateLabels[stateOf(m)]}}
             </span>
             <span v-if="!m.external" class="vm-size">{{ human(prog[m.id]?.active ? prog[m.id].total || modelBytes(m) : modelBytes(m)) }}</span>
-            <NativeDettatoImport v-if="m.type==='native-cli'" @installed="refresh"/>
-            <button v-else-if="m.external" class="btn sm" @click="openExternal(m)">{{t('打开来源')}}</button>
+            <button v-if="m.external" class="btn sm" @click="openExternal(m)">{{t('打开来源')}}</button>
             <button v-else-if="prog[m.id]?.active" class="btn sm" @click="cancelDownload(m.id)">{{ t('取消') }}</button>
             <button v-else-if="(m.needsRepair || !m.exists) && m.downloadable !== false" class="btn sm vm-get" @click="startDownload(m)">
               <Icon name="download" :size="13"/>{{m.needsRepair?t('修复'):prog[m.id]?.error?t('重试'):t('下载')}}
             </button>
             <button v-else class="btn sm ghost" @click="showDetail(m,$event)">{{t('详情')}}</button>
           </div>
+          <small v-if="prog[m.id]?.active && prog[m.id]?.host" class="muted">{{prog[m.id].host}} {{prog[m.id].transport==='node'?t('直连'):prog[m.id].transport==='chromium'?t('系统网络'):''}} · {{human(prog[m.id].speed || 0)}}/s</small>
           <div v-if="prog[m.id]?.error" class="vm-error" role="alert" :title="prog[m.id].error">{{prog[m.id].error}}</div>
           <progress v-if="prog[m.id]?.active" class="vm-progress" max="100" :value="prog[m.id].percent || 0" :aria-label="m.name"></progress>
         </article>
@@ -428,6 +428,7 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
               <div class="vm-prog-bar"><i :style="{ transform: 'scaleX(' + (((prog[detail.id].percent || 0)) / 100) + ')' }"></i></div>
               <div class="vm-prog-txt">
                 <span class="pc">{{ (prog[detail.id].percent || 0) }}%</span>
+                <span v-if="prog[detail.id].host">{{prog[detail.id].host}} {{prog[detail.id].transport==='node'?t('直连'):prog[detail.id].transport==='chromium'?t('系统网络'):''}}</span>
                 <span v-if="prog[detail.id].speed">⚡ {{ speedTxt(prog[detail.id].speed) }}</span>
                 <span>{{ human(prog[detail.id].received) }} / {{ human(prog[detail.id].total) }}</span>
               </div>
@@ -436,7 +437,8 @@ onBeforeUnmount(() => { if (off) try { off(); } catch (e) {} });
           </div>
 
           <div class="vm-drawer-foot">
-            <div v-if="detail.type==='native-cli'" class="df-group">
+            <div v-if="detail.type==='native-cli' && !prog[detail.id]?.active" class="df-group">
+              <button v-if="!detail.exists || detail.needsRepair" class="btn sm primary" @click="startDownload(detail)">{{ t('下载') }}</button>
               <NativeDettatoImport @installed="refresh"/>
               <button v-if="detail.exists" class="btn sm ghost danger" @click="deleteModel(detail)">{{t('卸载引擎，保留权重')}}</button>
             </div>

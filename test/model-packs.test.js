@@ -100,3 +100,55 @@ test('complete pre-rename payloads survive restart and never open another connec
   assert.deepEqual(sizes,[]);
   assert.deepEqual(fs.readdirSync(path.join(root,'dir')).sort(),['a','b']);
 });
+
+test('native CLI uses both mirrors, never extracts an unverified ZIP',async t=>{
+  const native=require('../main/dettato-native');
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'native-zip-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const root=path.join(tmp,'dettato-native');
+  let job;
+  const FastDL={checkDiskSpace(){},async downloadFast(o){job=o;fs.writeFileSync(o.dest,'invalid')}};
+  assert.equal(native.registry.dettato_native.downloadable,true);
+  await assert.rejects(native.download(root,{FastDL,ctrl:new AbortController(),guard:{},report(){}}),/SHA-256/);
+  assert.equal(job.expectedSha256,native.asset.hash);
+  assert.deepEqual(job.urls.map(u=>new URL(u).hostname).sort(),['cnb.cool','github.com']);
+  assert.equal(fs.existsSync(root),false);
+});
+
+test('measureRoutes compares actual bytes, selects one transport per source and reuses it',async()=>{
+  const seen=[];
+  const fetcher=(id,ms)=>async()=>{seen.push(id);await new Promise(r=>setTimeout(r,ms));
+    return new Response(Buffer.alloc(4096),{status:206,headers:{'content-range':'bytes 0-4095/4096','content-length':'4096'}})};
+  const dl=require('../main/fast-download')({fs,path,nodeFetch:fetcher('direct',90),net:{fetch:fetcher('system',4)}});
+  const urls=['https://a.example/test','https://b.example/test'];
+  const ranked=await dl.rankMirrors(urls,new AbortController(),{measureRoutes:true,fastStart:true,expectSize:4096});
+  assert.equal(ranked.length,2);
+  assert.ok(ranked.every(x=>x.transport==='chromium' && x.mbps>0));
+  seen.length=0;
+  await dl.downloadBuffer({url:urls[0],maxBytes:4096});
+  assert.deepEqual(seen,['system']);
+});
+
+test('Chromium manual redirects preserve range and strip cross-origin credentials',async()=>{
+  const { EventEmitter }=require('node:events');
+  const net={
+    async fetch(url,options){
+      if(url==='https://huggingface.co/a')throw Error('Redirect was cancelled');
+      assert.equal(url,'https://cdn.example/test');
+      assert.equal(options.headers.Authorization,undefined);
+      assert.equal(options.headers.Range,'bytes=0-1');
+      return new Response(Buffer.from('ok'));
+    },
+    request(options){
+      assert.equal(options.redirect,'manual');
+      const req=new EventEmitter();
+      req.setHeader=()=>{};
+      req.abort=()=>{};
+      req.end=()=>{req.emit('close');req.emit('redirect',302,'GET','https://cdn.example/test')};
+      return req;
+    }
+  };
+  const dl=require('../main/fast-download')({fs,path,net});
+  const result=await dl.downloadBuffer({url:'https://huggingface.co/a',headers:{Authorization:'Bearer test',Range:'bytes=0-1'},maxBytes:100,transport:'chromium'});
+  assert.equal(result.bytes.toString(),'ok');
+});

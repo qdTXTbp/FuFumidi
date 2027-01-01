@@ -561,8 +561,8 @@ test('应用内安装 IPC：检测缺项、登记 aceInstall 任务、推进进�
   let mode = 'ok';
   const factory = () => ({
     managedCliPath: () => path.join(rootTmp, 'data', 'ace-music', 'bin', 'acemusic.exe'),
-    async install({ steps, dirs, runtimeRoot, modelsDir, report, ctrl }) {
-      calls.push({ steps, dirs, runtimeRoot, modelsDir });
+    async install({ steps, dirs, runtimeRoot, modelsDir, report, ctrl, precision }) {
+      calls.push({ steps, dirs, runtimeRoot, modelsDir, precision });
       report({ percent: 30, text: '下载 acemusic 命令行 30%' });
       if (mode === 'hang') {
         await new Promise((resolve, reject) => {
@@ -632,6 +632,12 @@ test('应用内安装 IPC：检测缺项、登记 aceInstall 任务、推进进�
   const again = await handlers['ace:install']({});
   assert.equal(again.ok, true);
   assert.equal(again.already, true);
+  assert.equal(after.install.precisions.length,5);
+  assert.equal((await handlers['ace:install']({}, {precision:'mlx-4bit'})).ok,false);
+  const change=await handlers['ace:install']({}, {precision:'int4',source:'cnb'});
+  assert.deepEqual(change.steps,['models']);
+  assert.ok(await until(()=>current()['ace.precision']==='int4'));
+  assert.equal(calls.at(-1).precision,'int4');
 
   // 取消：另起一套临时目录，让安装停在等待 abort 的状态
   const rootTmp2 = fs.mkdtempSync(path.join(process.cwd(), '.ace-install-ipc2-'));

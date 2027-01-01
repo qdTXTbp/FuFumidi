@@ -88,7 +88,7 @@ function inventory(manifest = {}) {
     const stamp = spec.sizeKey && manifest.muscriptor?.[spec.sizeKey];
     const digest = /^[a-f0-9]{64}$/i;
     const pinned = !spec.sha256 && stamp?.size === spec.size && digest.test(stamp?.sha256 || '') ? {...spec,sha256:stamp.sha256} : spec;
-    record(spec.kind, id, pinned, spec.builtin ? 'bundled' : spec.type === 'native-cli' ? 'local'
+    record(spec.kind, id, pinned, spec.builtin ? 'bundled' : spec.type === 'native-cli' ? 'archive'
       : spec.type || (spec.unpack ? 'archive' : 'download'), spec.runtime || spec.arch);
   }
   record('transcribe','transkun',{version:'2.0.1',license:'MIT',components:[

@@ -684,7 +684,7 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         id: m.id, name: m.name, path: dest, size, exists, verified,
         fingerprint:exists ? require('node:crypto').createHash('sha256').update(identity || fileStamp(m.unpackMarker?path.join(dest,m.unpackMarker):dest)).digest('hex').slice(0,24) : '',
         active: _activeDownloads.has(m.id), termsRequired:!!m.termsRequired, homepage:m.homepage, license:m.license,
-        downloadable: m.downloadable !== false, downloadBytes: m.size || (m.id==='piano_transcription'?171966578:0), splitCat: m.splitCat, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
+        downloadable: m.downloadable !== false, downloadBytes: m.id===nativeDettato.cli ? nativeDettato.asset.bytes : m.size || (m.id==='piano_transcription'?171966578:0), splitCat: m.splitCat, note: m.note, kind: m.kind, arch: m.arch, use: m.use, type: m.type, repo: m.repo, gated: !!m.gated, runtime: m.runtime,
         // sepReady/sepWhy 是转录页的加速状态徽章在读的（b749152），GSV 的 group 已随路线删除
         sepReady: sepInfo ? sepInfo.ready : undefined, sepWhy: sepInfo ? sepInfo.why : undefined,        url: m.url || undefined, external: !!m.external,
         // 随包自带（如乐器组标签模型）：界面可显示「随包附带」，删除只删下载的副本
@@ -1082,7 +1082,9 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
   }
 
   function mirrorUrls(spec) {
-    return ModelSources.mirrorUrls(spec, { source: DS.sourceOf(readSettings()) });
+    const source = DS.sourceOf(readSettings());
+    if (spec.runtime==='dettato-native' && spec.mirrors?.length) return DS.orderUrls(spec.mirrors,[spec.url],source);
+    return ModelSources.mirrorUrls(spec, { source });
   }
 
   // 测速（rankMirrors）、长度探测（remoteSize）、单文件高速下载（downloadSingleFast）
@@ -1471,7 +1473,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         await FastDL.downloadFast({
           urls,
           dest: archive,
-          preferredUrl: preferredModelUrl(urls), resumeKey: spec.sha256, expectedSha256:spec.sha256,
+          measureRoutes: nativeDettato.ids.includes(id),
+        preferredUrl: preferredModelUrl(urls), resumeKey: spec.sha256, expectedSha256:spec.sha256,
           minSize: spec.minSize,
           headers: { 'user-agent': 'FuFumidi' },
           isUserAbort: guardOf(spec.id),
@@ -1555,8 +1558,10 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
     const win = BrowserWindow.fromWebContents(evt.sender);
     // 同一模型已在下载中：阻止重复开启（页面切换/刷新后再进入也不会开第二份）
     if (_activeDownloads.has(id)) return { ok: false, error: '模型下载已在进行中，请稍候', active: true };
+    if(id===nativeDettato.cli && nativeDettato.ids.some(k=>_activeDownloads.has(k)))
+      return {ok:false,error:'原生组件正在安装，请稍后重试'};
     _activeDownloads.add(id);
-    if (spec.type === 'pack') {
+    if (spec.type === 'pack' || id===nativeDettato.cli) {
       _modelCancels.delete(id);
       _modelPause.delete(id);
       const ctrl = new AbortController();
@@ -1565,6 +1570,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
         if (win && !win.isDestroyed()) win.webContents.send('model:progress', p);
       };
       try {
+        if(id===nativeDettato.cli)return await nativeDettato.download(path.join(modelsDir(),spec.dest),
+          {FastDL,valid:packs.valid,ctrl,guard:guardOf(id),report});
         return await packs.download(spec, path.join(modelsDir(), spec.dest), ctrl, guardOf(id), report, channel,
           spec.builtin && path.join(Paths.bundledModelsDir(),spec.dest));
       } catch (e) {
@@ -1674,7 +1681,8 @@ function registerModelsIpc({ ipcMain, BrowserWindow, app, path, fs, net, modelsD
           if (!win || win.isDestroyed()) return;
           win.webContents.send('model:progress', {
             id, received: p.received || 0, total: p.total || spec.size || 0,
-            percent: Math.min(99,p.percent || 0), done: false, speed: p.speed || 0,
+            percent: Math.min(99,p.percent ?? (p.total ? 100*(p.received||0)/p.total : 0)), done: false, speed: p.speed || 0,
+            host:p.host, transport:p.transport, phase:p.phase,
             segmented: p.segmented || 1, text: p.text || p.error || '',
           });
         },

@@ -1,4 +1,5 @@
 <script setup>
+function openAceCredit() { window.fuBridge?.openExternal('https://acemusic.ai'); }
 // P1-7 关于与许可：数据来自 scripts/gen-licenses.mjs 生成的 core/licenses.js
 // （音色库来自 main/soundfonts.js REGISTRY，第三方二进制来自 docs/VENDOR.md）。
 import { visualCredit } from '../core/viz/credits.js';
@@ -21,7 +22,8 @@ function back() { try { app.setView('home'); } catch (e) { location.hash = '#/ho
       <button class="btn sm" @click="back">{{ t('返回') }}</button>
     </div>
 
-    <LicenseDisclaimer />
+    <a href="https://acemusic.ai" style="color:inherit;font-size:14px;text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a>
+      <LicenseDisclaimer />
 
     <div class="card about-card">
       <h4>{{ t('可视化创意与技术来源') }}</h4>

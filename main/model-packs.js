@@ -130,8 +130,9 @@ function installTools({ fs, FastDL, sha256File, selfHosted = true }) {
         const urls = selfHosted ? packDownloadUrls(spec, f, { source, channel }) : [f.url];
         // Small configs share a host order. Probe the chosen route for
         // ranges on large weights only, with bounded per-file parallelism.
+        const measureRoutes = spec.id==='tsumugi_chords' && source==='auto' && urls.length>1 && f.size>=1024*1024;
         return { urls, dest: dest + '.pending', expectSize: f.size, minSize: f.size, maxSize: f.size,
-          label: f.path, noProbe: true, ...pinnedPlan(f.size, urls[0], f.sha256) };
+          label: f.path, noProbe: !measureRoutes, measureRoutes, ...pinnedPlan(f.size, measureRoutes ? undefined : urls[0], f.sha256) };
       });
       const pending = [];
       let ready = size;
@@ -176,10 +177,30 @@ function installTools({ fs, FastDL, sha256File, selfHosted = true }) {
         FastDL.checkDiskSpace(path.join(dir,'download'),required);
         notify(ready,{phase:'download',required,missingBytes});
       }
+      // Tiny source modules share the same pinned repository and mirror family.
+      // Measure one representative file per origin instead of trying ten dead
+      // endpoints in series for each config. Large weights run their own race.
+      if (spec.id==='tsumugi_chords' && source==='auto' && FastDL.rankMirrors) {
+        const samples=new Map();
+        for(const job of pending.filter(j=>!j.measureRoutes)){
+          const key=job.urls.map(u=>new URL(u).host).join('|');
+          if (!samples.has(key)) {
+            check();
+            notify(ready,{phase:'probe',text:job.label});
+            const ranks=await FastDL.rankMirrors(job.urls,ctrl,{
+              fastStart:true,measureRoutes:true,expectSize:job.expectSize,
+            }).catch(()=>[]);
+            check();
+            samples.set(key,ranks.filter(r=>r.mbps>0).map(r=>new URL(r.url).host));
+          }
+          job.hostRank=samples.get(key);
+        }
+      }
       if (pending.length) await FastDL.downloadMany(pending, {
         ctrl, isUserAbort: guard, concurrency: 3, headers: { 'user-agent': 'FuFumidi' },
         hostRank: spec.kind === 'gpt' ? pending[0].urls.map(url => new URL(url).hostname) : undefined,
-        onProgress: p => notify(ready + p.bytesDone, { speed: p.speed || 0, text: p.label }),
+        onProgress: p => notify(ready + p.bytesDone, { speed: p.phase==='ranked' ? 0 : p.speed || 0, text: p.label,
+          host:p.host,transport:p.transport,phase:p.phase }),
       });
       notify(spec.size, {phase:'verify'});
       for (let i = 0; i < jobs.length; i++) {

@@ -42,7 +42,7 @@ test('MIROS volumes have individual digest identities in the original archive or
 test('pinned member bytes, imported native CLI and separate device candidates are auditable',()=>{
   const rows = Object.fromEntries(inventory().map(r=>[r.key,r]));
   const native=rows['transcribe/dettato_native'];
-  assert.equal(native.delivery,'local');
+  assert.equal(native.delivery,'archive');
   assert.deepEqual(native.devices,['cpu','vulkan']);
   assert.equal(native.version,require('../engine/dettato-native-lock.json').commit);
   assert.equal(rows['transcribe/transkun'].bytes,56409760);

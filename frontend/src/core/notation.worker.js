@@ -1,7 +1,7 @@
 import { compileManual } from './score-manual.js';
 import { compileFullScore, compileTrackScore } from './musicxml_out.js';
 import { pianoLayout } from './piano-staff.js';
-import { notationRanges, stackPages, unpackNotation } from './notation-data.js';
+import { notationRanges, sectionOptions, stackPages, unpackNotation } from './notation-data.js';
 import { pageInfo } from './score-viewport.js';
 
 const now=()=>performance.now();
@@ -25,7 +25,7 @@ function getKit(url){
 }
 
 let model,source,notationKey,layout,ranges,options,Kit,kit,current=-1,xmlStream;
-let manualPages;
+let manualPages,engraving;
 function compile(data,settings) {
   const {part,full,hand,split,notation}=settings;
   const song=unpackNotation(data);
@@ -59,6 +59,7 @@ async function configure(req){
     return {layout,compileMs,parts:model.partCount,bars:model.bars};
   }
   options={...req.options};
+  engraving={hideEmpty:!!settings.notation?.hideEmpty};
   if(layout?.mode==='both')options.condense='none';
   manualPages=settings.manual?model.paginate(options,print):null;
   ranges=manualPages?.breaks||notationRanges(model,options,print);
@@ -69,10 +70,10 @@ function load(index,withMap){
   if(!Number.isInteger(index)||index<0||index>=ranges.length-1)throw Error('Invalid section');
   release();
   const start=now();
-  const page=model.render(ranges[index],ranges[index+1],withMap);
+  const page=model.render(ranges[index],ranges[index+1],withMap,engraving);
   const xmlMs=now()-start;
   kit=new Kit();
-  kit.setOptions(options);
+  kit.setOptions(sectionOptions(options,ranges[index+1],model.bars));
   const result=kit.loadData(page.xml);
   const count=kit.getPageCount();
   if(result===false||result<0||count<1||count>10000)throw Error('MusicXML · '+(ranges[index]+1));

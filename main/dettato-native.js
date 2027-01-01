@@ -17,16 +17,16 @@ const total=parts.reduce((n,f)=>n+f.size,0);
 const common={kind:'transcribe',arch:'Dettato.cpp',runtime:'dettato-native'};
 const registry={
   [cli]:{...common,id:cli,name:'Dettato.cpp · CPU / Vulkan',type:'native-cli',dest:dir,
-    components:parts,downloadable:false,size:total,minSize:total,homepage:lock.source,
+    components:parts,downloadable:true,size:total,minSize:total,homepage:lock.source,
     note:'Windows x64 · AVX2 · VC++ x64 · Apache 2.0',
-    use:'导入原生引擎包，再选择 F16 或 F32。实验性支持，乐器分轨结果可能不同。'},
+    use:'下载或导入引擎，再选择 F16 或 F32。实验性支持，乐器分轨结果可能不同。'},
 };
 for(const precision of ['f16','f32']){
   const id='dettato_'+precision;
   const name='dettato-'+precision+'.gguf',entry=lock.files[name];
   registry[id]={...common,id,name:'Dettato.cpp · '+precision.toUpperCase(),dest:path.join(dir,name),
-    minSize:entry.size,...entry,downloadable:true,repo:'kobimusic/dettato-gguf',
-    note:'kobimusic · GGUF · Apache 2.0',use:'仅供 Dettato.cpp 实验引擎使用，须先导入原生引擎包。'};
+    minSize:entry.size,...entry,downloadable:true,mirrors:[require('./model-sources').cnbReleaseUrl('model-packs-v1',name)],repo:'kobimusic/dettato-gguf',
+    note:'kobimusic · GGUF · Apache 2.0',use:'仅供 Dettato.cpp 实验引擎使用，需安装原生引擎包。'};
 }
 function digest(bytes){return crypto.createHash('sha256').update(bytes).digest('hex');}
 function assertFree(active){
@@ -44,8 +44,9 @@ function required(variant='cli'){
 function recover(root){
   for(const v of ['cli','f16','f32'])transaction(root,required(v).map(p=>p.name)).recover();
 }
-async function install(file,root,{valid,checkDiskSpace,active}){
+async function install(file,root,{valid,checkDiskSpace,active,signal}){
   assertFree(active);
+  signal?.throwIfAborted();
   const st=await fs.promises.lstat(file);
   if(!st.isFile()||st.size>200*1024*1024||path.extname(file).toLowerCase()!=='.zip')
     throw Error('请使用 Dettato.cpp 离线 ZIP 安装包');
@@ -81,6 +82,7 @@ async function install(file,root,{valid,checkDiskSpace,active}){
       allow.delete(entry.entryName);
     }
     if(allow.size)throw Error('引擎包不完整');
+    signal?.throwIfAborted();
     const size=await installTree(stage,root,{parts:files,validate:valid});
     return {ok:true,model:cli,size,precision};
   }finally{
@@ -103,4 +105,29 @@ async function uninstall(root,{valid,active}){
     return {ok:true};
   }finally{active.delete(cli);}
 }
-module.exports={registry,dir,cli,ids,install,uninstall,recover};
+const asset = {
+  name:'dettato-native-win-x64-705b4f2.zip', bytes:14718180,
+  hash:'039564c191db8ed6b6264f6b38a9cf7d23320ff3ea4bd4f9a56249908ad8e933',
+};
+async function download(root,{FastDL,valid,ctrl,guard,report}){
+  // The IPC handler holds the native installation lock until commit.
+  const sources=require('./download-source');
+  const urls=sources.orderUrls(
+    sources.cnbRepoReleaseUrl(sources.CNB_MIRROR_REPOS.models,'model-packs-v1',asset.name),
+    sources.GH_WEB+'releases/download/dettato-native-705b4f2/'+asset.name);
+  const dest=path.join(path.dirname(root),asset.name);
+  const notify=p=>report({id:cli,total:asset.bytes,...p});
+  FastDL.checkDiskSpace(dest,asset.bytes*2+total);
+  await FastDL.downloadFast({urls,dest,ctrl,measureRoutes:true,isUserAbort:guard,expectSize:asset.bytes,
+    minSize:asset.bytes,maxSize:asset.bytes,resumeKey:asset.hash,expectedSha256:asset.hash,
+    onProgress:p=>notify({host:p.host,transport:p.transport,phase:p.phase,received:p.received,speed:p.phase==='ranked'?0:p.speed,
+      percent:Math.min(98,Math.floor((p.received||0)*100/asset.bytes))})});
+  ctrl.signal.throwIfAborted();
+  notify({phase:'verify',percent:99,received:asset.bytes});
+  if(digest(await fs.promises.readFile(dest))!==asset.hash)throw Error('引擎包 SHA-256 不匹配');
+  const result=await install(dest,root,{valid,checkDiskSpace:FastDL.checkDiskSpace,active:new Set(),signal:ctrl.signal});
+  await fs.promises.unlink(dest).catch(()=>{});
+  notify({done:true,received:asset.bytes,percent:100});
+  return {...result,path:root};
+}
+module.exports={registry,dir,cli,ids,install,uninstall,recover,download,asset};

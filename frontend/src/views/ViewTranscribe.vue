@@ -2969,7 +2969,11 @@ onBeforeUnmount(() => {
           <p class="muted small">{{t('实验性原生转录。分轨与音色可能不同，Vulkan 设备编号取自原生引擎。')}}</p>
           <div class="tr-queues">
             <span class="small">Dettato.cpp · {{modelStatus.dettato_native?t('文件已校验'):t('需要原生引擎包')}}</span>
-            <NativeDettatoImport @installed="refreshModelStatus"/>
+            <button v-if="installs.dettato_native?.active" class="btn sm" @click="cancelInstall('dettato_native')">{{t('取消')}} · {{installs.dettato_native.percent}}%</button>
+            <template v-else>
+              <button v-if="!modelStatus.dettato_native" class="btn sm primary" @click="installModel('dettato_native')">{{t('下载')}} Dettato.cpp</button>
+              <NativeDettatoImport @installed="refreshModelStatus"/>
+            </template>
             <span v-if="modelStatus[nativeWeightId]" class="small">{{nativePrecision.toUpperCase()}} · {{t('文件已校验')}}</span>
             <button v-else-if="installs[nativeWeightId]?.active" class="btn sm" @click="cancelInstall(nativeWeightId)">{{t('取消')}} · {{installs[nativeWeightId].percent}}%</button>
             <button v-else class="btn sm" @click="installModel(nativeWeightId)">{{t('下载')}} {{nativePrecision.toUpperCase()}}</button>

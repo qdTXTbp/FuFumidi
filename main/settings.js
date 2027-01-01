@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS = {
   'ace.out': '',
   'ace.endpoint': '',
   'ace.runtimeDir': '',
+  'ace.precision': 'auto',
   /* 乐谱导出的外部转换器（官方约定：MIDI 用 abc2midi，MusicXML 用 abc2xml） */
   'ace.abc2midi': '',
   'ace.abc2xml': '',

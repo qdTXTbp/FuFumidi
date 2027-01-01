@@ -34,7 +34,7 @@ function apiReleaseUrl(env = process.env) {
 }
 const GIB = 1024 * 1024 * 1024;
 const DISK_NEED = { cli: 64 * 1024 * 1024, runtime: 4 * GIB, models: 10 * GIB };
-const SOURCES = new Set(['auto', 'modelscope', 'huggingface']);
+const SOURCES = new Set(['auto', 'cnb', 'modelscope', 'huggingface']);
 
 function cliAssetFor(platform = process.platform, arch = process.arch) {
   if (platform === 'win32' && (arch === 'x64' || arch === 'amd64')) {
@@ -339,7 +339,13 @@ async function findFile(root, name, depth) {
  *   dataRoot(): 应用数据根目录
  *   runTool(exe, args, opts): 可替换的命令执行器（默认 runTool）
  */
-function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTool, platform = process.platform, arch = process.arch }) {
+// 0.4.4 Windows asset checked against both GitHub release digest and .sha256.
+const CLI_LOCK = {
+  '0.4.4/acemusic-windows-amd64.zip': {
+    size:8708765, sha256:'fbe5b9e5c09e906ddbc8ee8b6d4da29b1766ed8e12ae1ba3868c26d37539beba',
+  },
+};
+function createAceInstaller({ FastDL, sha256File, dataRoot, cliLock=CLI_LOCK, runTool: run = runTool, platform = process.platform, arch = process.arch }) {
   /**
    * 并发向所有候选源取安装包校验值：直连 GitHub + 各加速镜像的 `.sha256` 文件，
    * 外加 GitHub API release 资产的 `digest` 字段。最先返回有效 sha256 的源胜出，其余立即取消。
@@ -382,7 +388,8 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
             maxBytes: job.kind === 'api' ? 512 * 1024 : 4096,
             connectMs: 10000, stallMs: 10000,
           });
-          const text = buf.toString('utf8');
+          if (buf.ok === false) throw Error('HTTP '+buf.status);
+          const text = Buffer.from(buf.bytes ?? buf).toString('utf8');
           const hash = job.kind === 'api' ? parseApiDigest(text, assetName) : parseSha256(text);
           if (!hash) return null;
           return { hash, sourceUrl: job.kind === 'sha' ? job.url.replace(/\.sha256(?=$|\?)/i, '') : '' };
@@ -438,10 +445,11 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
     const dir = path.join(base, 'downloads');
     fs.mkdirSync(dir, { recursive: true });
     const archive = path.join(dir, asset.name);
-    let expected = '';
+    const pin = cliLock[aceCliVersion()+'/'+asset.name];
+    let expected = pin?.sha256 || '';
     let preferred = '';
     let checksumErr = null;
-    try {
+    if (!expected) try {
       const chk = await fetchChecksum(asset.name, ctrl, guard);
       expected = chk.hash;
       preferred = chk.sourceUrl || '';
@@ -457,17 +465,31 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
         valid = fs.statSync(archive).isFile() && (await sha256File(archive)).toLowerCase() === expected;
       } catch (e) { valid = false; }
     }
+    if (!expected && fs.existsSync(archive)) {
+      // Never install from an unverified cache. Retry metadata before spending bandwidth again.
+      report({fraction:0,text:'重试获取 SHA-256'});
+      expected = (await fetchChecksum(asset.name,ctrl,guard)).hash;
+      valid = (await sha256File(archive)).toLowerCase()===expected;
+    }
     if (!valid && fs.existsSync(archive)) {
       try { fs.unlinkSync(archive); } catch (e) { /* 覆盖下载会处理 */ }
     }
     if (!valid) {
       const urls = cliReleaseUrls(asset.name);
+      const sources = require('./model-sources');
+      if (pin && aceCliVersion()==='0.4.4' && asset.name==='acemusic-windows-amd64.zip') {
+        const mirror = sources.cnbReleaseUrl(sources.PACKS_TAG,'acemusic-0.4.4-windows-amd64.zip');
+        if (sources.currentSource()==='github') urls.push(mirror);
+        else urls.unshift(mirror);
+      }
       const prefer = preferred && urls.includes(preferred) ? preferred : urls[0];
       let servedHost = '';
       await FastDL.downloadFast({
         urls,
         dest: archive,
-        preferredUrl: prefer,
+        preferredUrl: pin ? undefined : prefer,
+        measureRoutes:true,
+        ...(pin ? {singleStream:true,expectSize:pin.size,expectedSha256:expected,resumeKey:expected} : {}),
         headers: { 'user-agent': 'FuFumidi' },
         isUserAbort: guard,
         ctrl,
@@ -476,10 +498,13 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
         maxSize: 256 * 1024 * 1024,
         onProgress: (p) => {
           if (p && p.host) servedHost = String(p.host).toLowerCase();
-          report({ fraction: Math.max(0, Math.min(1, (Number(p.percent) || 0) / 100)), text: '下载 acemusic 命令行 ' + (Number(p.percent) || 0) + '%' });
+          const percent=Math.min(99,Math.floor(p.percent ?? (p.total ? 100*(p.received||0)/p.total : 0)));
+          const route=p.transport==='node'?'直连':p.transport==='chromium'?'系统网络':'';
+          report({fraction:percent/100, text:'acemusic CLI · '+percent+'% · '+servedHost+' '+route});
         },
       });
       checkAbort(ctrl, guard);
+      report({fraction:1,text:'SHA-256 · '+asset.name});
       if (!expected) {
         const extra = servedHost ? cliReleaseUrls(asset.name + '.sha256').filter((u) => hostOfUrl(u) === servedHost) : [];
         try {
@@ -487,7 +512,7 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
           expected = chk.hash;
         } catch (e) {
           checkAbort(ctrl, guard);
-          try { fs.unlinkSync(archive); } catch (err) { /* 校验不可用时不保留未验证安装包 */ }
+          // Keep the archive in downloads only. A retry must still validate it before extraction.
           throw checksumErr || e;
         }
       }
@@ -525,7 +550,7 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
    * 按 steps 顺序安装。steps: ('cli'|'runtime'|'models')[]。
    * report({ percent: 0..100, text, fraction, done })。
    */
-  async function install({ steps, dirs, runtimeRoot, modelsDir, source = 'auto', env = {}, ctrl, guard, report }) {
+  async function install({ steps, dirs, runtimeRoot, modelsDir, source = 'auto', precision: requested = 'auto', env = {}, ctrl, guard, report }) {
     const list = (Array.isArray(steps) ? steps : []).filter((s) => s === 'cli' || s === 'runtime' || s === 'models');
     const send = (percent, text, extra) => {
       if (!report) return;
@@ -540,6 +565,7 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
       ranges[step] = { start: cursor, span };
       cursor += span;
     }
+    if (requested!=='auto' && !require('./ace-flash').precisions.includes(requested)) throw Error('Invalid ACE precision');
     const src = SOURCES.has(source) ? source : 'auto';
     const envBase = { ...process.env, ...(env || {}) };
     const envRuntime = runtimeRoot ? { ...envBase, ACEMUSIC_RUNTIME_DIR: runtimeRoot } : envBase;
@@ -591,8 +617,28 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, runTool: run = runTo
         if (!modelsDir) throw new Error('未指定模型目录');
         fs.mkdirSync(modelsDir, { recursive: true });
         send(at(0), '下载模型（约 8–13 GB）…');
+        if ((src==='auto' || src==='cnb') && platform==='win32' && FastDL.downloadMany && aceCliVersion()==='0.4.4') {
+          let precision=requested==='auto' ? '' : requested;
+          if (!precision) try {
+            const hw=await run(cli,['hardware','--json'],{ctrl,guard,env:envRuntime,timeoutMs:15000});
+            precision=JSON.parse(hw.stdout).recommended.precision;
+          } catch (error) {
+            checkAbort(ctrl,guard);
+            if (src==='cnb') throw error;
+          }
+          if (precision) {
+            await require('./ace-flash').install({precision,source:src,modelsDir,FastDL,sha256File,ctrl,guard,
+              check:()=>checkAbort(ctrl,guard), report:(fraction,text)=>send(at(fraction*0.99),text)});
+            if (!inspectModels(modelsDir).ready) throw Error('ACE Music 模型下载不完整');
+            out.models=modelsDir;
+            send(at(1),'模型下载完成');
+            continue;
+          }
+        }
+        if (src==='cnb') throw Error('CNB 需要 Windows 版 ACE Music 0.4.4');
         const args = ['download', '--models', modelsDir];
         if (src !== 'auto') args.push('--source', src);
+        if (requested!=='auto') args.push('--precision',requested);
         let lastPct = 0;
         let general = '';
         const result = await run(cli, args, {

@@ -1,4 +1,6 @@
 <script setup>
+import AcePrecision from '../components/models/AcePrecision.vue';
+function openAceCredit() { window.fuBridge?.openExternal('https://acemusic.ai'); }
 import { computed, reactive, ref, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount, nextTick } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import Icon from '../components/Icon.vue';
@@ -127,6 +129,7 @@ const installStepLabel = computed(() => {
   const key = installStep.value;
   return key ? t(INSTALL_STEP_LABEL[key] || key) : '';
 });
+const precision = ref('');
 const installSource = ref('auto');
 const installBusy = ref(false);
 const installCancelling = ref(false);
@@ -222,7 +225,7 @@ async function startInstall() {
   installErr.value = '';
   installBusy.value = true;
   try {
-    const r = await bridge.install({ source: installSource.value });
+    const r = await bridge.install({ source: installSource.value, precision: precision.value || installInfo.value?.precision || 'auto' });
     if (!r || !r.ok) { installErr.value = errorText(r); toast(installErr.value, 'warn'); return; }
     if (r.already) toast(t('ACE Music 组件已就绪'));
     else toast(t('已开始安装 ACE Music，可在任务中心查看进度'));
@@ -1338,6 +1341,7 @@ const disabledReason = computed(() => {
 <template>
   <div class="page ace-page">
     <CreationHeading tab="compose" :detail="t('ACE Music V1 Flash · 本机生成整首歌')">
+      <a href="https://acemusic.ai" style="color:inherit;font-size:14px;text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a>
       <div v-if="online && hardwareLabel" class="ace-pill ace-pill-hw" :title="hardwareLabel">
         <Icon name="performance" :size="12" />
         <span class="ace-pill-text">{{ hardwareLabel }}</span>
@@ -1353,6 +1357,7 @@ const disabledReason = computed(() => {
     </CreationHeading>
 
     <section v-if="configOpen" class="card ace-config">
+      <details class="ace-paths" open><summary>{{ t('服务设置') }}</summary>
       <div class="ace-config-grid">
         <div class="ace-field">
           <span>{{ t('acemusic 命令行') }}</span>
@@ -1375,7 +1380,9 @@ const disabledReason = computed(() => {
             <button type="button" class="btn sm ghost" :disabled="configPicking === 'out'" @click="pickConfigPath('out')">{{ t('选择…') }}</button>
           </span>
         </div>
-        <label class="ace-field">
+        </div></details>
+      <details class="ace-paths"><summary>{{ t('高级设置') }}</summary>
+      <div class="ace-config-grid"><label class="ace-field">
           <span>{{ t('服务地址（可选）') }}</span>
           <input v-model="config.endpoint" class="ace-input" type="text" spellcheck="false" placeholder="http://127.0.0.1:23765" />
         </label>
@@ -1388,7 +1395,7 @@ const disabledReason = computed(() => {
           <input v-model="config.abc2xml" class="ace-input" type="text" spellcheck="false" :placeholder="t('留空用 PATH；MusicXML 导出需要 abc2xml')" />
         </label>
       </div>
-      <p class="ace-hint">{{ t('仅在自动发现失败时需要填写；地址只接受本机回环地址。') }}</p>
+      <p class="ace-hint">{{ t('仅在自动发现失败时需要填写；地址只接受本机回环地址。') }}</p></details>
       <div class="ace-row-end">
         <button class="btn sm ghost" @click="configOpen = false">{{ t('取消') }}</button>
         <button class="btn sm primary" :disabled="statusBusy" @click="saveConfig">{{ t('保存') }}</button>
@@ -1443,6 +1450,7 @@ const disabledReason = computed(() => {
       <div v-else key="install" class="ace-gate-body">
         <b class="ace-gate-title">{{ installed ? t('ACE Music 组件未安装完整') : t('未找到 ACE Music V1 Flash') }}</b>
         <p class="ace-hint">{{ t('应用内可一键安装命令行、Python 运行环境与约 8–13 GB 模型；也可在服务设置里指定已有目录。') }}</p>
+        <AcePrecision v-model="precision" :info="installInfo" :disabled="installBusy" />
         <div class="ace-bars">
           <div class="ace-bar-row">
             <span class="ace-bar-name">{{ t('命令行') }}</span>
@@ -1487,10 +1495,11 @@ const disabledReason = computed(() => {
           <button class="btn" :disabled="existingBusy || installRunning || statusBusy" @click="pickExistingInstall">{{ existingBusy ? t('正在校验…') : t('使用本机已有安装') }}</button>
           <select v-model="installSource" class="ace-input ace-select" :aria-label="t('模型下载源')">
             <option value="auto">{{ t('自动选择源') }}</option>
-            <option value="modelscope">{{ t('国内源 ModelScope') }}</option>
+            <option value="cnb">CNB</option>
+          <option value="modelscope">{{ t('国内源 ModelScope') }}</option>
             <option value="huggingface">{{ t('国外源 Hugging Face') }}</option>
           </select>
-          <button class="btn" @click="configOpen = true">{{ t('服务设置') }}</button>
+          <button v-if="!configOpen" class="btn" @click="configOpen = true">{{ t('服务设置') }}</button>
           <button class="btn ghost" :disabled="statusBusy" @click="refreshStatus()">{{ t('重新检测') }}</button>
           <button class="btn primary" :disabled="installBusy || statusBusy" @click="startInstall">
             {{ installBusy ? t('正在启动安装…') : (installNeeds.includes('cli') || !installNeeds.length ? t('一键安装') : t('继续安装')) }}
@@ -1967,9 +1976,11 @@ const disabledReason = computed(() => {
 @keyframes ace-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 
 /* ---------- 服务设置 / 安装门 ---------- */
+.ace-paths summary {cursor:pointer;font-weight:600;padding:6px 0 12px;color:var(--text)}
+.ace-config,.ace-gate {background:var(--surface);border:1px solid var(--hairline)}
 .ace-config { padding: var(--sp-4); margin-bottom: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); animation: ace-rise var(--spring-dur-base, var(--dur-3)) var(--spring-ease-base, var(--ease)) backwards; }
 .ace-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-4); }
-.ace-gate { padding: var(--sp-6) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); max-width: 760px; width: 100%; margin-inline: auto; animation: ace-rise var(--spring-dur-base, var(--dur-3)) var(--spring-ease-base, var(--ease)) backwards; }
+.ace-gate { padding: var(--sp-6) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-3); max-width: 960px; width: 100%; margin-inline: auto; animation: ace-rise var(--spring-dur-base, var(--dur-3)) var(--spring-ease-base, var(--ease)) backwards; }
 .ace-gate-body { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .ace-gate-center { align-items: center; text-align: center; padding-block: var(--sp-4); }
 .ace-gate-ico { display: grid; place-items: center; width: 56px; height: 56px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--hairline)); animation: fu-pop-bouncy var(--spring-dur-bouncy, var(--dur-3)) var(--spring-ease-bouncy, var(--ease)) backwards; }

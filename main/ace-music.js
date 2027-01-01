@@ -15,6 +15,7 @@ const fsp = fs.promises;
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const Flash = require('./ace-flash');
 const AceInstall = require('./ace-install');
 const { encodeAudio } = require('./audio-encode');
 
@@ -483,6 +484,7 @@ function registerAceMusicIpc(deps) {
       },
       runtime: { ready: !!rt.ready, external: !!rt.external, dir: rt.dir },
       models: { ready: models.ready, dir: models.dir, missing: models.missing },
+      precisions: Flash.inventory(tgt.modelsDir), precision: settings['ace.precision'] || 'auto',
       dirs: { models: tgt.modelsDir, out: tgt.outDir, runtime: tgt.runtimeRoot },
       ready: needs.length === 0,
       needs,
@@ -623,10 +625,14 @@ function registerAceMusicIpc(deps) {
     const settings = read();
     const tgt = installTargets(settings);
     const cliPath = resolveCliHere(settings);
+    const precision = raw?.precision ?? settings['ace.precision'] ?? 'auto';
+    if (precision!=='auto' && !Flash.precisions.includes(precision)) return {ok:false,error:'Invalid ACE precision'};
+    const selected = Flash.inventory(tgt.modelsDir).find(p=>p.id===precision);
+    const changed = precision !== (settings['ace.precision'] || 'auto');
     const steps = [];
     if (!cliPath) steps.push('cli');
     if (!tgt.runtime.ready && !tgt.runtime.external) steps.push('runtime');
-    if (!AceInstall.inspectModels(tgt.modelsDir).ready) steps.push('models');
+    if (changed || selected?.remaining || !AceInstall.inspectModels(tgt.modelsDir).ready) steps.push('models');
     if (!steps.length) return { ok: true, already: true, install: installInfoOf(settings) };
     if (!deps.FastDL || !deps.sha256File) {
       return { ok: false, code: 'ACE_INSTALL_UNAVAILABLE', error: '安装器依赖未注入' };
@@ -634,7 +640,7 @@ function registerAceMusicIpc(deps) {
     try {
       fs.mkdirSync(tgt.modelsDir, { recursive: true });
       fs.mkdirSync(tgt.outDir, { recursive: true });
-      deps.FastDL.checkDiskSpace(path.join(tgt.modelsDir, '.ace-install'), AceInstall.diskNeedFor(steps));
+      deps.FastDL.checkDiskSpace(path.join(tgt.modelsDir, '.ace-install'), AceInstall.diskNeedFor(selected ? steps.filter(s=>s!=='models') : steps)+(selected?.remaining || 0));
     } catch (e) {
       return { ok: false, code: 'ACE_NO_SPACE', error: String((e && e.message) || e) };
     }
@@ -698,13 +704,14 @@ function registerAceMusicIpc(deps) {
           dirs: { cli: cliPath || installer.managedCliPath(), out: tgt.outDir },
           runtimeRoot: tgt.runtimeRoot,
           modelsDir: tgt.modelsDir,
-          source: src,
+          source: src, precision,
           ctrl, guard, report,
         });
         if (installRun !== run) return;
         const cur = read();
         const next = { ...cur };
         let dirty = false;
+        if (changed) { next['ace.precision'] = precision; dirty = true; }
         if (res.cli && steps.includes('cli')) { next['ace.cli'] = res.cli; dirty = true; }
         if (!String(cur['ace.models'] || '').trim()) { next['ace.models'] = tgt.modelsDir; dirty = true; }
         if (!String(cur['ace.out'] || '').trim()) { next['ace.out'] = tgt.outDir; dirty = true; }
@@ -1103,7 +1110,8 @@ function registerAceMusicIpc(deps) {
       const env = { ...process.env };
       const runtimeDir = String(settings['ace.runtimeDir'] || '').trim();
       if (runtimeDir) env.ACEMUSIC_RUNTIME_DIR = runtimeDir;
-      const child = spawn(cli, ['service', 'start', '--models', dirs.models, '--out', dirs.out], {
+      const child = spawn(cli, ['service', 'start', '--models', dirs.models, '--out', dirs.out,
+        ...(Flash.precisions.includes(settings['ace.precision']) ? ['--precision',settings['ace.precision']] : [])], {
         detached: true, stdio: 'ignore', windowsHide: true, env,
       });
       spawnedByApp = true;

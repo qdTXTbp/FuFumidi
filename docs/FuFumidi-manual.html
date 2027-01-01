@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FuFumidi 7.9.1 使用说明书与实操课</title>
+<title>FuFumidi 7.9.2 使用说明书与实操课</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#142849;font:16px/1.8 "Segoe UI","Microsoft YaHei",sans-serif}
 body>div{display:grid;grid-template-columns:16rem minmax(0,1fr);max-width:1180px;margin:auto}
@@ -14,7 +14,7 @@ li{padding:.3rem 0 .3rem .4rem}li::marker{font-weight:bold;color:#126a60}blockqu
 summary{cursor:pointer;font-weight:bold}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #d2dfed}th{width:34%}.back{font-size:.9rem}
 @media(max-width:800px){body>div{display:block}nav{position:static;max-height:36vh}main,header,section{padding:1rem}}
 header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
-@page{size:A4;margin:18mm 20mm 19mm;@bottom-left{content:"FUFUMIDI    /    7.9.1     +     音乐工坊";font:9pt "Microsoft YaHei";color:#46627a}@bottom-right{content:counter(page)"  /  "counter(pages);font:9pt Arial;color:#46627a}}
+@page{size:A4;margin:18mm 20mm 19mm;@bottom-left{content:"FUFUMIDI    /    7.9.2     +     音乐工坊";font:9pt "Microsoft YaHei";color:#46627a}@bottom-right{content:counter(page)"  /  "counter(pages);font:9pt Arial;color:#46627a}}
 @media print{.notes{display:block;color:#456273;margin-top:2.5rem;font-size:10pt}.toc{display:block;columns:2;column-gap:2rem;margin-top:2rem}.toc strong,.toc a{display:block;line-height:1.65;font-size:10.5pt}.toc strong{margin-top:.6rem;break-after:avoid}.lesson{font-size:12pt}.lesson h2{font-size:22pt}.lesson li{padding:.55rem 0}.lesson h3{margin-top:2rem}header{border-top:4pt solid #15345a!important;padding-top:6mm!important}header svg{max-width:130mm}body{background:white;font-size:11pt;color:#111}body>div{display:block}nav,.back,header a{display:none}main,header,section{margin:0;padding:0;background:none;color:#111}section{break-before:page}h2,h3{break-after:avoid}p,li,details{break-inside:avoid}header small{color:#111}details:not([open])>*:not(summary){display:block}details::details-content{content-visibility:visible}}
 </style>
 <div id="top"><nav aria-label="目录"><strong>使用说明书</strong><a href="#ref0">选择曲库与播放源</a><a href="#ref1">音游 · 用一首曲子学会跟拍和写谱</a><a href="#ref2">统一工程 · 从空白工作台到混音</a><a href="#ref3">录音、切片和歌声的排错顺序</a><a href="#ref4">从手头的素材出发</a><a href="#ref5">第一次打开与日常操作</a><a href="#ref6">编辑、制谱与创作参数</a><a href="#ref7">平台、维护与故障恢复</a><a href="#keys">快捷键与课程路线</a><strong>播放与练习</strong><a href="#library">01　第一次播放《晨光》</a>
@@ -43,7 +43,7 @@ header svg{display:block;margin:1.5rem 0;width:100%}.toc,.notes{display:none}
 <a href="#appearance">24　搭建专注的工作区</a>
 <a href="#update">25　更新前后保护工程</a>
 <a href="#finale">26　毕业作品 · 八小节短片</a></nav>
-<main><header><small>FUFUMIDI　/　7.9.1　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
+<main><header><small>FUFUMIDI　/　7.9.2　·　桌面版</small><h1>从第一颗音符到一支短片</h1>
 <p>使用说明书与 26 节实操课　·　另附 6 个进阶练习　·　基础课约 178 分钟</p>
 <p>初次使用请从第 1 课开始。按目录或 Ctrl + F 查功能，按 Ctrl + P 打印。配套练习曲可从桌面版的「帮助 → 音乐工坊」或离线网页版保存。</p>
 <a download="Morning.mid" href="data:audio/midi;base64,TVRoZAAAAAYAAQACAeBNVHJrAAABSgD/AwZNZWxvZHkA/1EDCSfAAP9YBAQCGAgAwAAAkDxggmiAPECBNJBAS4JogEBAPJBDS4JogENAeJBFS4JogEVAeJBDYIJogENAeJBAS4JogEBAeJA+S4JogD5AeJA8S4JogDxAeJA+YIJogD5AeJBBS4JogEFAeJBFS4JogEVAeJBDS4JogENAeJBAYIJogEBAeJA+S4JogD5AeJA8S4JogDxAeJA3S4JogDdAeJA8YIE0gDxAPJA+S4E0gD5APJBAS4E0gEBAPJBBS4E0gEFAPJBDS4E0gENAPJBFS4E0gEVAPJBHS4E0gEdAPJBIS4E0gEhAPJBHYIJogEdAeJBDS4JogENAeJBAS4JogEBAeJA+S4JogD5AeJBBYIJogEFAeJBAS4JogEBAeJA+S4JogD5AeJA7S4JogDtAeJA8YI8AgDxAAP8vAE1UcmsAAABXAP8DBEJhc3MAwSAAkTBAjgiBMEB4kS1AjgiBLUB4kTJAjgiBMkB4kStAjgiBK0B4kTBAjgiBMEB4kS1AjgiBLUB4kStAjgiBK0B4kTBAjgiBMEAA/y8A">保存配套练习曲《晨光》 ↓</a>
