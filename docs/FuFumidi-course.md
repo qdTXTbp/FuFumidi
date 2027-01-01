@@ -1,4 +1,4 @@
-# FuFumidi 7.9.0 实操课程与练习册
+# FuFumidi 7.9.1 实操课程与练习册
 
 桌面版 · 26 课与 6 个进阶练习 · 约 178 分钟。配套 [使用说明书](./FuFumidi-manual.html) 和 [原创练习曲《晨光》](./Morning.mid)。
 
