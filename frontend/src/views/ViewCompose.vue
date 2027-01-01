@@ -1341,7 +1341,7 @@ const disabledReason = computed(() => {
 <template>
   <div class="page ace-page">
     <CreationHeading tab="compose" :detail="t('ACE Music V1 Flash · 本机生成整首歌')">
-      <a href="https://acemusic.ai" style="color:inherit;font-size:14px;text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a>
+      <a href="https://acemusic.ai" style="color:inherit;font-size:var(--fs-lg);text-decoration:underline" @click.prevent="openAceCredit">ACE Music</a>
       <div v-if="online && hardwareLabel" class="ace-pill ace-pill-hw" :title="hardwareLabel">
         <Icon name="performance" :size="12" />
         <span class="ace-pill-text">{{ hardwareLabel }}</span>
